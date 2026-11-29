@@ -1,7 +1,7 @@
 import type { DurableObjectSqliteDatabase } from '@earendil-works/pi-durable/storage/sqlite/cloudflare';
 import type { Env } from '../env';
 import { threadOpsSettings } from '../settings';
-import { MemoryManager } from './management';
+import { MemoryAdminError, MemoryManager } from './management';
 import { MemoryStore, MemoryStoreError, type Profile } from './store';
 import type { MemoryEditor } from './editor';
 import { ownerIds } from '../policy';
@@ -72,7 +72,15 @@ export class MemoryAdmin {
   async forgetMemory(ns: string, id: number, expectedVersion?: number): Promise<{ status: "forgotten" | "not_found" }> {
     const store = await this.store(ns);
     if (!await store.get(id)) return { status: "not_found" };
-    await store.forget(id, "admin", "面板遗忘", expectedVersion);
+    try {
+      await store.forget(id, "admin", "面板遗忘", expectedVersion);
+    } catch (error) {
+      if (error instanceof MemoryStoreError) {
+        if (error.message === "没有可修改的记忆，请先用 mem_search 查找") return { status: "not_found" };
+        throw new MemoryAdminError(error.message === "memory_admin:conflict" ? "conflict" : "invalid");
+      }
+      throw error;
+    }
     await this.host.publish();
     this.host.onForget?.(ns);
     return { status: "forgotten" };

@@ -441,14 +441,36 @@ describe("memory routes", () => {
    const thread=env.THREAD.getByName("owner");
    await runInDurableObject(thread,async(_instance,state)=>{
     const store=new MemoryStore(new DurableObjectSqliteDatabase(state.storage),"owner");
+    const targetVersion=await store.revision(row.id);
+    await applyExtraction(store,"source-turn-1",[{kind:"preference",text:"喜欢乌龙茶",subject:"self",confidence:1,supersedes:row.id,source_message_id:"source-1",quote:"喜欢乌龙茶"}],
+     [{text:"喜欢乌龙茶",nickname:"测试",user_id:"10000001",received_at:1899999900,platform_message_id:"source-1",chat_kind:"private",chat_id:"10000001"}],[{id:row.id,version:targetVersion}]);
     await applyExtraction(store,"source-turn",[{kind:"preference",text:"喜欢绿茶",subject:"self",confidence:1,supersedes:row.id,source_message_id:"source",quote:"喜欢绿茶"}],
-     [{text:"喜欢绿茶",nickname:"测试",user_id:"10000001",received_at:1900000000,platform_message_id:"source",chat_kind:"private",chat_id:"10000001"}],[{id:row.id,version:await store.revision(row.id)}]);
+     [{text:"喜欢绿茶",nickname:"测试",user_id:"10000001",received_at:1900000000,platform_message_id:"source",chat_kind:"private",chat_id:"10000001"}],[{id:row.id,version:targetVersion}]);
    });
    await thread.syncAdminView("owner");
-   const pending=await call("GET","/candidates?ns=owner");expect(pending.status).toBe(200);const {candidates}=await pending.json<{candidates:{id:number}[]}>();expect(candidates).toHaveLength(1);
+   const pending=await call("GET","/candidates?ns=owner");expect(pending.status).toBe(200);const {candidates}=await pending.json<{candidates:{id:number}[]}>();expect(candidates).toHaveLength(2);
    expect((await call("POST","/candidates/"+candidates[0].id+"/accept?ns=owner")).status).toBe(200);
+   expect((await(await call("GET","/candidates?ns=owner")).json<{candidates:unknown[]}>()).candidates).toEqual([]);
+   const siblingConflict=await call("POST","/candidates/"+candidates[1].id+"/accept?ns=owner");
+   expect(siblingConflict.status).toBe(409);expect(await siblingConflict.json()).toEqual({error:"conflict"});
+   let orphanId=0;
+   await runInDurableObject(thread,async(_instance,state)=>{
+    const store=new MemoryStore(new DurableObjectSqliteDatabase(state.storage),"owner");
+    const inserted=await store.db.get<{id:number}>("INSERT INTO memory_candidates(ns,input_json,target_id,target_version,status,created_at) VALUES ('owner',?,?,1,'pending',1900000010) RETURNING id",
+     JSON.stringify({kind:"preference",text:"历史遗留孤儿候选",subject:"self",author:"extractor",confidence:1,source_scope:"private:10000001",source_message_id:"source-2",source_turn_id:"source-turn-2"}),row.id);
+    orphanId=inserted!.id;
+   });
+   await thread.syncAdminView("owner");
+   expect((await(await call("GET","/candidates?ns=owner")).json<{candidates:unknown[]}>()).candidates).toEqual([]);
+   const orphanAccept=await call("POST","/candidates/"+orphanId+"/accept?ns=owner");
+   expect(orphanAccept.status).toBe(409);expect(await orphanAccept.json()).toEqual({error:"conflict"});
    const list=await(await call("GET","/list?ns=owner")).json<{items:{id:number;text:string}[]}>();expect(list.items).toHaveLength(1);expect(list.items[0].text).toBe("喜欢绿茶");
    const accepted=await(await call("GET","/"+list.items[0].id+"?ns=owner")).json<{evidence:{quote:string}[]}>();expect(accepted.evidence[0].quote).toBe("喜欢绿茶");
+   expect((await call("POST","/consolidate?ns=owner")).status).toBe(200);
+   await runInDurableObject(thread,async(_instance,state)=>{
+    const store=new MemoryStore(new DurableObjectSqliteDatabase(state.storage),"owner");
+    expect((await store.db.get<{status:string}>("SELECT status FROM memory_candidates WHERE id=?",orphanId))?.status).toBe("rejected");
+   });
    expect((await call("DELETE","/"+list.items[0].id+"?ns=owner")).status).toBe(200);
 
    const p1=await worker.fetch(new Request("https://test/admin/memory/profile",{method:"PUT",headers:{Authorization:"Bearer synthetic-admin"},body:JSON.stringify({ns:"owner",text:"版本一画像",expected:"none"})}),{...env,ADMIN_TOKEN:"synthetic-admin"});

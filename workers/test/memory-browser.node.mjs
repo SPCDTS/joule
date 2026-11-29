@@ -200,3 +200,32 @@ test("画像历史展示前后差异，点击恢复此画像版本携带当前 r
  assert.ok(notices.some(n=>n.includes("已恢复历史画像版本")));
  assert.equal(errors.length,0);
 });
+test("冲突候选在原记忆已变更或绑定常驻规则时返回 409，自动刷新列表并给出明确提示",async()=>{
+ reset();
+ let candidateReads=0;
+ const candidateInput=(kind,text)=>JSON.stringify({kind,text,author:"extractor",confidence:0.9,source_scope:"private:100",source_message_id:"123",source_turn_id:"turn-1"});
+ handler=(url,init)=>{
+  if(url.pathname==="/admin/memory/candidates"){
+   candidateReads++;
+   return Response.json({candidates:candidateReads===1?[
+    {id:11,ns:"owner",target_id:355,target_version:1,status:"pending",created_at:1700000000,input_json:candidateInput("fact","恢复安卓 Mobile MCP 验收")},
+    {id:12,ns:"owner",target_id:356,target_version:1,status:"pending",created_at:1700000010,input_json:candidateInput("rule","修改已批准常驻规则")},
+   ]:[
+    {id:12,ns:"owner",target_id:356,target_version:1,status:"pending",created_at:1700000010,input_json:candidateInput("rule","修改已批准常驻规则")},
+   ]});
+  }
+  if(url.pathname==="/admin/memory/candidates/11/accept")return Response.json({error:"conflict"},{status:409});
+  if(url.pathname==="/admin/memory/candidates/12/accept")return Response.json({error:"rule_management_required"},{status:409});
+  return defaults(url,init);
+ };
+ await ui.loadMemory();
+ await ui.memoryJobs();
+ assert.match($("memory-detail-body").textContent,/待确认冲突（2）/);
+ await click(button("确认更正"));
+ assert.match($("memory-detail-body").textContent,/原记忆已变化或已被替代，本次未应用修改，列表已刷新。/);
+ assert.match($("memory-detail-body").textContent,/待确认冲突（1）/);
+ assert.doesNotMatch($("memory-detail-body").textContent,/恢复安卓 Mobile MCP 验收/);
+ await click(button("确认更正"));
+ assert.match($("memory-detail-body").textContent,/目标记忆已绑定常驻规则/);
+ assert.equal(errors.length,0);
+});
