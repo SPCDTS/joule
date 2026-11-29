@@ -295,4 +295,57 @@ describe("subagents as child Durable Objects", () => {
     await thread("owner").syncAdminView("owner");
     expect((await admin("GET", path)).status).toBe(404);
   });
+
+  it("continues multi-step delegation from [子 agent 完成] turns without duplicate agent_send echo", async () => {
+    const { seen, outputs } = twoModels([
+      spawn("阶段一", { summary: "执行第一阶段" }),
+      { text: "等待阶段一" },
+      outs => ({ tool: "subagent", args: { action: "message", id: idOf(outs[0]), text: "阶段二：继续追问" } }),
+      outs => ({ tool: "agent_send", args: { to: "sub:owner:" + idOf(outs[0]), text: "阶段二补充指令" } }),
+      spawn("阶段三并行检查", { summary: "并行执行阶段三" }),
+      { text: "已续派阶段二与阶段三" },
+      { text: "收到汇报一" },
+      { text: "收到汇报二" },
+      { text: "全部完成" },
+    ], [
+      { text: "阶段一完成" },
+      { text: "续步完成" },
+      { text: "续步完成" },
+      { text: "续步完成" },
+    ]);
+
+    expect(await thread("owner").submit(input(1, "完成多步任务", 10000001))).toEqual({ status: "done" });
+    const allReports = await reports("owner", 4);
+    expect(allReports).toHaveLength(4);
+
+    // 汇报回合中的 subagent(message)、agent_send 与 subagent(spawn) 均放行，不再被误拦
+    expect(outputs.parent[1]).toContain("已把消息交给子 agent");
+    expect(outputs.parent[2]).toContain('"status":"accepted"');
+    expect(outputs.parent[3]).toContain("已派出子 agent");
+    expect(outputs.parent.join("\n")).not.toContain("agent_child_identity_denied");
+    expect(outputs.parent.join("\n")).not.toContain("只能在用户");
+
+    // 汇报回合的 turn-identity 与 system prompt 包含持续推进提示和 DELEGATION_RULE
+    const reportSeen = seen.parent.find(item => item.user.startsWith("[子 agent 完成]"));
+    expect(reportSeen?.identity).toContain("可直接调用 subagent(message/spawn)");
+
+    // 子 agent 收到父会话 follow-up 时不注入“回复来源 Agent 使用 agent_send”提示
+    const followupInputs = seen.child.filter(item => item.user.includes("阶段二"));
+    expect(followupInputs).toHaveLength(2);
+    for (const item of followupInputs) expect(item.user).not.toContain("回复来源 Agent 使用 agent_send");
+
+    // 检查请求快照里的 delegation 规则与子 agent <agent-session> 提示
+    const store = env.REQUESTS.getByName("main");
+    await vi.waitFor(async () => {
+      const page = await store.list({ since: 0, until: Date.now() + 1000, limit: 30 });
+      const parentReportReq = page.requests.find(r => r.actor === "thread" && r.binding?.inputId.startsWith("subagent-report:"));
+      const childReq = page.requests.find(r => r.actor !== "thread" && r.purpose === "subagent");
+      expect(parentReportReq).toBeDefined();
+      expect(childReq).toBeDefined();
+      const parentSnap = await store.requestSnapshot(parentReportReq!.id);
+      const childSnap = await store.requestSnapshot(childReq!.id);
+      expect(parentSnap?.context?.system?.text).toContain("不要每完成一个小步就暂停等用户催促");
+      expect(childSnap?.context?.system?.text).toContain("不要再用 agent_send 向父会话重复发文本汇报");
+    });
+  });
 });

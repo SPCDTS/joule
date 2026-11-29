@@ -1,9 +1,9 @@
-import type { EnvironmentAccess } from "./environments";
+import { intersectEnvironments, noEnvironments, type EnvironmentAccess } from "./environments";
 import type { TurnKind } from "../policy";
 import type { Catalog } from "./catalog";
 import { validateTool } from "./catalog";
 import { MCP_CONFIG } from "./config";
-import { digest } from "./names";
+import { digest, toolNames } from "./names";
 import { Type, type Static } from "typebox";
 import { Check } from "typebox/value";
 export const McpAuthoritySchema = Type.Object({
@@ -49,4 +49,55 @@ export function snapshotCatalogs(snapshot: McpCapabilitySnapshot): Catalog[] {
     // 父端提供的目录快照负责展示；实际权限仍由父端逐次校验，子端不再依赖构建时的服务清单。
     return { ...catalog, tools: catalog.tools.map(tool => validateTool(tool, MCP_CONFIG.limits)) };
   });
+}
+
+/** 续派子任务时把新采集的能力快照收敛到父子任务原快照的交集内，防止权限膨胀。 */
+export function narrowMcpSnapshot(fresh: McpCapabilitySnapshot, parent: McpCapabilitySnapshot): McpCapabilitySnapshot {
+  const empty: McpCapabilitySnapshot = {
+    scope: fresh.scope, actor: fresh.actor, generation: fresh.generation, replyChannel: fresh.replyChannel,
+    catalogJson: "[]", tools: [], resourceAllow: [], environments: [],
+  };
+  if (fresh.scope !== parent.scope || fresh.actor !== parent.actor
+    || fresh.generation !== parent.generation || fresh.replyChannel !== parent.replyChannel) {
+    return empty;
+  }
+  const allowedTools = new Set(parent.tools);
+  const parentSpaces = parent.cua ? new Set(parent.cua.spaces) : undefined;
+  const spaces = fresh.cua && parentSpaces ? fresh.cua.spaces.filter(space => parentSpaces.has(space)) : [];
+  const cua = fresh.cua && spaces.length
+    ? {
+        revision: fresh.cua.revision,
+        spaces,
+        ...(fresh.cua.grants
+          ? { grants: Object.fromEntries(Object.entries(fresh.cua.grants).filter(([space]) => spaces.includes(space))) }
+          : {}),
+      }
+    : undefined;
+  const resourceAllow = (fresh.resourceAllow ?? [])
+    .map(({ server, prefixes }) => {
+      const parentPrefixes = parent.resourceAllow?.find(entry => entry.server === server)?.prefixes ?? [];
+      return { server, prefixes: prefixes.filter(prefix => parentPrefixes.some(allowed => prefix === allowed || prefix.startsWith(allowed))) };
+    })
+    .filter(entry => entry.prefixes.length > 0);
+  const environments = (fresh.environments ?? []).map(({ server, access }) => ({
+    server,
+    access: intersectEnvironments(access, parent.environments?.find(entry => entry.server === server)?.access ?? noEnvironments()),
+  }));
+  const catalogs = snapshotCatalogs(fresh).flatMap(catalog => {
+    if (catalog.serverId === "cua" && !cua) return [];
+    const tools = catalog.tools.filter(tool => allowedTools.has(toolNames(catalog, tool).nativeName));
+    if (!tools.length && !resourceAllow.some(entry => entry.server === catalog.serverId)) return [];
+    return [{ ...catalog, tools }];
+  });
+  return {
+    scope: fresh.scope,
+    actor: fresh.actor,
+    generation: fresh.generation,
+    replyChannel: fresh.replyChannel,
+    catalogJson: JSON.stringify(catalogs),
+    tools: catalogs.flatMap(catalog => catalog.tools.map(tool => toolNames(catalog, tool).nativeName)),
+    resourceAllow,
+    environments,
+    ...(cua ? { cua } : {}),
+  };
 }

@@ -135,7 +135,7 @@ export class ParentSubagents {
   }
 
   async message(caller: SubagentCaller, id: string, text: string, seed: string, ticket?: AgentTicket | (() => Promise<AgentTicket>), nextModel?: ModelSelection): Promise<Reply> {
-    if (nextModel && !caller.identity.as?.owner) return { text: "只有 owner 权限的非子任务交互回合可以切换子 agent 的模型。", error: true };
+    if (nextModel && (caller.identity.turn !== "message" || !caller.identity.as?.owner)) return { text: "只有 owner 权限的非子任务交互回合可以切换子 agent 的模型。", error: true };
     const row = await this.row(id);
     if (!row) return { text: `本会话没有子 agent ${id}`, error: true };
     if (row.status === "cancelled" || row.status === "timeout") return { text: `子 agent ${id} ${STATUS_TEXT[row.status]}，不能再发消息；需要的话重新 spawn。`, error: true };
@@ -178,7 +178,7 @@ export class ParentSubagents {
 
   async setModel(caller: SubagentCaller, id: string, nextModel: ModelSelection, seed: string): Promise<Reply> {
     const thread = await this.host.thread();
-    if (!caller.identity.as?.owner) {
+    if (caller.identity.turn !== "message" || !caller.identity.as?.owner) {
       return { text: "只有 owner 权限的非子任务交互回合可以切换子 agent 的模型。", error: true };
     }
     const check = await this.host.env.REGISTRY.getByName("main").validateModel(nextModel);
@@ -290,7 +290,7 @@ export class ParentSubagents {
     return !!await this.row(id);
   }
 
-  /** 只在用户亲自发消息的回合可用；caller 由 ThreadDO 按当前输入求出，每次执行都重新求。 */
+  /** 只在用户发消息或已确证的子 agent 汇报回合可用；caller 由 ThreadDO 按当前输入求出，每次执行都重新求。 */
   tool(caller: (api: ToolExecutionApi, context: Context, selection: { spawn?: boolean; sandboxId?: string; mcpTools?: McpToolSelection }) => Promise<SubagentCaller | undefined>, model: () => Promise<ModelSelection>) {
     return defineTool({
       name: "subagent", description: DESCRIPTION, parameters: PARAMETERS,
@@ -300,7 +300,7 @@ export class ParentSubagents {
         if ((args.sandboxId || args.mcpTools) && args.action !== "spawn") return reply("sandboxId 与 mcpTools 只用于 spawn；已有子任务不能改绑。", true);
         if (args.model && !["spawn", "message", "set_model"].includes(args.action)) return reply("model 只用于 spawn、message 或 set_model。", true);
         const who = await caller(api, context, { spawn: args.action === "spawn", sandboxId: args.sandboxId, mcpTools: args.mcpTools });
-        if (!who) return reply("子 agent 只能在用户亲自发消息的回合使用；本轮请勿重试。", true);
+        if (!who) return reply("子 agent 只能在用户发消息或已确证的子 agent 汇报回合使用；本轮请勿重试。", true);
         const seed = `${api.conversationId}:${api.taskId}`;
         if (args.action === "set_model") {
           if (!args.id || !args.model) return reply("set_model 需要 id 与 model", true);
@@ -308,7 +308,7 @@ export class ParentSubagents {
           return reply(result.text, result.error);
         }
         if (args.model) {
-          if (!who.identity.as?.owner) {
+          if (who.identity.turn !== "message" || !who.identity.as?.owner) {
             return reply("只有 owner 权限的非子任务交互回合可以指定或切换子 agent 的模型。", true);
           }
           const check = await this.host.env.REGISTRY.getByName("main").validateModel(args.model);

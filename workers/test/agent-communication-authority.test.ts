@@ -456,3 +456,48 @@ it("replays an actual inbox delivery whose receipt was lost after insertion", as
     await s.storage.deleteAlarm();
   });
 });
+
+it("member subagent report turn cannot followup or agent_send to an owner subagent", async () => {
+  const ownerChild = await child(group, { cid: FIXED_CID });
+  const memberCid = "22222222-2222-4222-8222-222222222222";
+  const memberIdentity = { turn: "message", as: { userId: "10000003", nickname: "", owner: false } };
+  const memberOrigin = {
+    generation: 0,
+    target: { kind: "group", groupId: "200000001" },
+    selfId: "99999999",
+    scopeName: "",
+    capabilities: { coding: false },
+  };
+  await seed(group, 10000003, 2);
+  await runInDurableObject(env.THREAD.getByName(group), async (_i, s) => {
+    s.storage.sql.exec(
+      "INSERT INTO subagents(id,task,created_at,status,identity_json,origin_json,timeout_ms,deadline) VALUES(?,'member-task',?,'done',?,?,0,0)",
+      memberCid,
+      Date.now(),
+      JSON.stringify(memberIdentity),
+      JSON.stringify(memberOrigin),
+    );
+  });
+  await env.SUBAGENT.getByName(`sub:${group}:${memberCid}`).start({
+    parent: group, id: memberCid, task: "member-task", identity: memberIdentity, model: { provider: "faux", id: "test" },
+  } as any);
+  await env.THREAD.getByName(group).subagentReport({
+    subagentId: memberCid, requestId: "member-done", text: "done", identity: memberIdentity, outcome: "done", state: { status: "done", version: 1 },
+  } as any);
+
+  await runInDurableObject(env.THREAD.getByName(group), async (i, s) => {
+    s.storage.sql.exec("UPDATE inbound SET turn_id='member-report-turn' WHERE kind='subagent'");
+    const memberReport = s.storage.sql.exec<any>("SELECT * FROM inbound WHERE kind='subagent'").one();
+    const caller = await (i as any).subagentCaller(memberReport, { spawn: false });
+    expect(caller).toMatchObject({ identity: { turn: "subagent", as: { userId: "10000003", owner: false } } });
+    expect(await (i as any).subagents.message(caller, ownerChild.cid, "cross-member-followup", "m1")).toMatchObject({
+      error: true,
+      text: "agent_child_identity_denied",
+    });
+    await expect((i as any).sendAgentMessage({ to: ownerChild.address, text: "cross-member-send" }, "m2", memberReport))
+      .rejects.toThrow("agent_child_identity_denied");
+    await s.storage.deleteAlarm();
+  });
+  await runInDurableObject(env.SUBAGENT.getByName(ownerChild.address), (_i, s) => s.storage.deleteAlarm());
+  await runInDurableObject(env.SUBAGENT.getByName(`sub:${group}:${memberCid}`), (_i, s) => s.storage.deleteAlarm());
+});
