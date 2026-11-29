@@ -1,0 +1,53 @@
+# Agent 评测
+
+在装好依赖的 worktree 中运行。默认使用脚本模型和本地 workerd，每次试验都重新启动 Joule。网页入口、会话、授权检查、派工、工具执行流程和管理端投影使用项目自身的实现。文件读写与 QQ 服务使用合成夹具。终端最后一行是报告路径，浏览器直接打开即可。
+
+```sh
+npm run install:workers
+npm run eval -- list
+npm run eval
+npm run eval -- run --case web-invoice,event-replay --repeat 3 --out .scratch/evals/smoke
+```
+
+## 比较两版
+
+准备两个都已安装依赖、含兼容评测驱动的 worktree，保持 `cases.ts` 完全相同。在当前工作区运行下例，传入两个实际路径。runner 记录提交 SHA 和工作区修改标记，逐题交错执行基线和候选，每轮交换先后次序。用于发布判断时选用干净的提交。
+
+```sh
+npm run eval -- run --baseline-dir ../joule-baseline --candidate-dir . --repeat 3
+```
+
+也可以用一次校准演示检查评分器和界面。下面两版执行相同代码，候选脚本故意报错运费。命令末尾返回 1，报告和证据仍会写完。
+
+```sh
+npm run eval -- run --baseline-profile scripted --profile wrong-amount --case web-invoice --repeat 2
+```
+
+| 配置 | 行为 |
+| --- | --- |
+| `scripted` | 从可见输入和实际工具结果构造下一步，验证宿主契约 |
+| `wrong-amount` | 将运费委派案例的最终差额改为 999 |
+| `wrong-channel` | 在运费委派案例增加一次经本地接收器确认的 QQ 投递 |
+| `projection-timeout` | 注入投影不可确认故障，结果显示证据不足 |
+| `live` | 使用项目的 DeepSeek provider，按实际工具与可见交付评分 |
+
+## 真实模型
+
+手动提供环境变量 `EVAL_DEEPSEEK_KEY` 后可使用下例。该模式会将合成场景及 Joule 自身的提示发给供应商，并产生模型费用。密钥仅在 Node 侧转发至固定推理端点。基线和候选可分别指定 `--baseline-profile`、`--baseline-model` 和 `--profile`、`--model`。每批串行运行。每个真实请求限制序列化输入长度和最多 2,048 个输出 token，`--max-calls` 控制单次试验请求数，`--batch-calls` 控制整批真实请求数。额度耗尽后的未运行项单列。服务端缓存冷热状态未知。
+
+```sh
+npm run eval -- run --profile live --model deepseek-flash --case web-invoice --max-calls 12 --batch-calls 12
+```
+
+## 报告与复核
+
+- 案例覆盖网页委派、QQ 转网页续聊、跨会话记忆隔离、重复网页请求与外部通知、文件错误恢复、派工后撤权和网页入口鉴权。私有判据位于 Node 评分器。文件夹具支持指定文本文件的读写，其他操作返回权限错误。规则评分覆盖当前合成题目；开放式中文答案可在报告中人工复核。
+- 案例矩阵每格对应计划中的一次试验。退步、改进按同题同序号比较。点选案例后，切换基线、候选或试验序号。展开断言可查看期望、实际值并定位网页回复、QQ 回执、源文件前后快照、授权或具体调用节点。
+- 调用树沿实际派工和回合关联展示主 agent、子 agent、模型、工具与结果汇报。每个根节点另有 Pi 原始 span。报告中的模型用量来自同一批 trace。缓存命中率按可测调用的缓存读取 token 之和除以输入 token 之和。价格、缓存计量缺失时显示覆盖数。网页交付时间从用户提交到最后一条网页回复计算。脚本模型的时延与 token 只适用于本地契约验证。
+- 试验执行超时或超出自己的调用预算计为失败。模型服务不可用、投影缺失、批次未执行等显示证据不足。两者都会使 `run` 返回非零状态。每次运行使用新目录，单次试验封存后即可终止运行时。中断后可对已有证据重算，报告会保留计划中缺失的格子。
+
+```sh
+npm run eval -- report --run .scratch/evals/smoke
+```
+
+目录中的 `run.json` 记录案例版本、批次参数与配对清单；`trial-N.json` 保存当次观察；`grades.json` 是按评分器版本重算的判定；`report.html` 内嵌数据和界面，可单独打开。增加案例时更新场景版本与独立评分器，同时为脚本模型补上可重复的行为。

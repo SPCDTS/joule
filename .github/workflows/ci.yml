@@ -52,6 +52,8 @@ jobs:
       - run: npm --prefix workers run typecheck
       - run: python3 -B -m unittest discover -s deploy/cua/ci
       - run: npm run test:ci
+      - name: Exercise agent evaluation and reporting
+        run: npm run eval -- run --case web-invoice
       - name: Run Vitest suite
         shell: bash
         run: npm --prefix workers test -- --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/vitest-report.json"
