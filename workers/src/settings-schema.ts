@@ -17,6 +17,7 @@ export const SettingsSchema = Type.Object({
   extractNamespaces: Type.Array(Type.String({ pattern: `^(owner|group:${QQ_ID}|private:${QQ_ID})$` }), { maxItems: 100 }),
   model: ModelSelectionSchema,
   subagentModel: Type.Optional(ModelSelectionSchema),
+  backgroundModel: Type.Optional(ModelSelectionSchema),
   replyGuard: Type.Optional(Type.Boolean()),
 }, { additionalProperties: false });
 export type Settings = Static<typeof SettingsSchema>;

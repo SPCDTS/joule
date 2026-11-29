@@ -20,11 +20,12 @@ export const effectiveSettings = (env: SettingsEnv, overrides: Settings | null):
 export const replyGuardEnabled = (settings: Settings, env: { MODEL_PROVIDER?: string }): boolean =>
   settings.replyGuard ?? env.MODEL_PROVIDER !== "faux";
 export function settingsRevision(value: Settings): string {
-  const { groupTrigger, allowGroups, allowUsers, extractNamespaces, model, subagentModel, replyGuard } = value;
+  const { groupTrigger, allowGroups, allowUsers, extractNamespaces, model, subagentModel, backgroundModel, replyGuard } = value;
   return sha256Hex(JSON.stringify({
     groupTrigger, allowGroups, allowUsers, extractNamespaces,
     model: { provider: model.provider, id: model.id, reasoningEffort: model.reasoningEffort ?? null },
     ...(subagentModel ? { subagentModel: { provider: subagentModel.provider, id: subagentModel.id, reasoningEffort: subagentModel.reasoningEffort ?? null } } : {}),
+    ...(backgroundModel ? { backgroundModel: { provider: backgroundModel.provider, id: backgroundModel.id, reasoningEffort: backgroundModel.reasoningEffort ?? null } } : {}),
     ...(replyGuard !== undefined ? { replyGuard } : {}),
   })).slice(0, 16);
 }

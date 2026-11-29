@@ -63,9 +63,8 @@ async function conflictPairs(store: MemoryStore): Promise<Pair[]> {
   const checks = new Map((await store.db.all<{ a_id: number; b_id: number; a_updated: number; b_updated: number }>(
     "SELECT a_id, b_id, a_updated, b_updated FROM memory_pair_checks")).map(row => [pairKey(row.a_id, row.b_id), row]));
   const groups = new Map<string, MemoryRow[]>();
-  for (const row of await store.db.all<MemoryRow>("SELECT * FROM memories WHERE ns = ? AND status = 'active' AND subject IS NOT NULL ORDER BY subject, updated_at DESC, id DESC", store.ns)) {
+  for (const row of await store.db.all<MemoryRow>("SELECT * FROM memories WHERE ns = ? AND status = 'active' ORDER BY COALESCE(subject, ''), updated_at DESC, id DESC", store.ns)) {
     const key = normalizeMemoryText(row.subject ?? "");
-    if (!key) continue;
     const list = groups.get(key) ?? [];
     if (list.length < SUBJECT_GROUP_MAX) list.push(row);
     groups.set(key, list);

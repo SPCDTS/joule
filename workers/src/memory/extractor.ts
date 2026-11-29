@@ -1,5 +1,5 @@
 import { Type, type Static } from "typebox";
-import type { Models, Usage } from "@earendil-works/pi-ai";
+import type { Models, ThinkingLevel, Usage } from "@earendil-works/pi-ai";
 import { Check } from "typebox/value";
 import type { SqliteExecutor } from "@earendil-works/chord/sqlite";
 import { MemoryStore, MemoryStoreError } from "./store";
@@ -76,12 +76,16 @@ function knownLine(row: MemoryRow): string {
 }
 
 /** 完整提示：受管说明 + 对话时间与会话说明 + 已知信息 + 对话。 */
-export function buildExtractPrompt(o: { ns: string; at: number; known: readonly MemoryRow[]; material: string }): string {
+export function buildExtractPrompt(o: { ns: string; at: number; known: readonly MemoryRow[]; forgottenInTurn?: readonly MemoryRow[]; material: string }): string {
   const where = o.ns === "owner" ? "owner 私聊（说话人就是 owner 本人，subject 写 self）"
     : o.ns.startsWith("group:") ? "QQ 群聊（关于某人的信息 subject 写 qq:<号>）" : "QQ 私聊（关于说话人的信息 subject 写 qq:<号>）";
-  return [MEMORY_EXTRACT_PROMPT, "", `对话时间：${promptTime(o.at)}`, `会话：${where}`, "",
-    "<已知信息>", o.known.length ? o.known.map(knownLine).join("\n") : "（无）", "</已知信息>", "",
-    "<对话>", o.material, "</对话>"].join("\n");
+  const parts = [MEMORY_EXTRACT_PROMPT, "", `对话时间：${promptTime(o.at)}`, `会话：${where}`, "",
+    "<已知信息>", o.known.length ? o.known.map(knownLine).join("\n") : "（无）", "</已知信息>"];
+  if (o.forgottenInTurn?.length) {
+    parts.push("", "<本轮已显式遗忘（禁止重新提取）>", o.forgottenInTurn.map(knownLine).join("\n"), "</本轮已显式遗忘（禁止重新提取）>");
+  }
+  parts.push("", "<对话>", o.material, "</对话>");
+  return parts.join("\n");
 }
 
 const date = Type.Union([Type.String({ pattern: "^\\d{4}-\\d{2}-\\d{2}(?: \\d{2}:\\d{2})?$" }), Type.Null()]);
@@ -134,12 +138,17 @@ export async function completeWithin(complete: ExtractComplete, prompt: string, 
     })]);
   } finally { clearTimeout(timer); }
 }
-export function directComplete(models: Models, provider: string, id: string): ExtractComplete {
+export function directComplete(models: Models, provider: string, id: string, reasoningEffort?: ThinkingLevel): ExtractComplete {
   return async (prompt, signal) => {
     const model = models.getModel(provider, id);
     if (!model) throw new Error("memory_model_unavailable");
-    // 直接调用 pi-ai，不创建 Harness、不提供工具、不进入主会话历史。Codex 在 Worker 里只能走 SSE，同回合的设置一致。
-    const result = await models.complete(model, { messages: [{ role: "user", content: prompt, timestamp: Date.now() }] }, { signal, maxTokens: 2000, transport: "sse" });
+    // 直接调用 pi-ai，不创建 Harness、不提供工具、不进入主会话历史。推理模型默认使用 low 预算并给足 4096 输出窗口，避免思考耗尽 maxTokens 导致重试失败。
+    const result = await models.streamSimple(model, { messages: [{ role: "user", content: prompt, timestamp: Date.now() }] }, {
+      signal,
+      maxTokens: 4096,
+      transport: "sse",
+      ...(model.reasoning ? { reasoning: reasoningEffort ?? "low" } : {}),
+    }).result();
     if (result.stopReason === "error" || result.stopReason === "aborted" || result.stopReason === "toolUse" || result.stopReason === "length") throw new Error("memory_model_failed");
     return { text: result.content.filter(block => block.type === "text").map(block => block.text).join(""), usage: result.usage };
   };
@@ -164,6 +173,8 @@ export async function applyExtraction(store: MemoryStore, turnId: string, items:
     if(item.supersedes && !snapshot) {drop("unknown_target");continue;}
     const target=snapshot?await store.get(snapshot.id):undefined;
     if(snapshot && (!target||target.status!=="active"||await store.revision(snapshot.id)!==snapshot.version)) {drop("changed_target");continue;}
+    // 同回合刚刚显式记下的记忆已是最新表达，禁止自动抽取用近义句将其标为冲突候选。
+    if(target && target.source_turn_id === turnId && target.author !== "extractor") {drop("same_turn_explicit");continue;}
     if(target && (target.author!=="extractor" || await store.db.get("SELECT 1 FROM memory_rule_bindings WHERE ns=? AND memory_id=? AND state='enabled'",store.ns,target.id))) {
       const quote=item.quote??source.text.slice(0,500);
       const candidate={...input,...(!containsSecret(quote)?{evidence:{speaker:source.user_id,quote}}:{})};
@@ -236,7 +247,19 @@ export class MemoryExtractor {
       const taken = await this.store.db.get(`INSERT INTO extract_daily(day,calls) VALUES (?,1)
         ON CONFLICT(day) DO UPDATE SET calls=calls+1 WHERE calls < 200 RETURNING calls`, day);
       if (!taken) { await finish({ status: "skipped", reason: "quota" }); return false; }
+      const turnStartSec = inputs.length ? Math.floor(Math.min(...inputs.map(r => r.received_at < 1e12 ? r.received_at : r.received_at / 1000))) : 0;
+      const turnExplicit = await this.store.db.all<MemoryRow>(
+        `SELECT * FROM memories WHERE ns = ? AND status = 'active' AND (source_turn_id = ? OR (author <> 'extractor' AND updated_at >= ?)) ORDER BY id DESC LIMIT 10`,
+        this.store.ns, turnId, turnStartSec,
+      );
+      const forgottenInTurn = turnStartSec > 0
+        ? await this.store.db.all<MemoryRow>(
+            `SELECT * FROM memories WHERE ns = ? AND status = 'forgotten' AND updated_at >= ? ORDER BY id DESC LIMIT 10`,
+            this.store.ns, turnStartSec,
+          )
+        : [];
       const matches = new Map<number,{row:MemoryRow;count:number}>();
+      for (const row of turnExplicit) matches.set(row.id, { row, count: 100 });
       for (const query of materialKeywords(material.bodies))for(const row of await this.store.search({query,limit:20})) {
         matches.set(row.id,{row,count:(matches.get(row.id)?.count??0)+1});
       }
@@ -249,7 +272,7 @@ export class MemoryExtractor {
       const known=snapshots.map(entry=>entry.row);
       let stage: "store" | "model" = "store";
       try {
-        const prompt = buildExtractPrompt({ ns: this.store.ns, at: material.last ? material.last.received_at * 1000 : start, known, material: material.text });
+        const prompt = buildExtractPrompt({ ns: this.store.ns, at: material.last ? material.last.received_at * 1000 : start, known, forgottenInTurn, material: material.text });
         const versions = snapshots.map(entry=>({id:entry.row.id,version:entry.version}));
         stage = "model";
         const result = await completeWithin(this.complete, prompt, this.timeoutMs);

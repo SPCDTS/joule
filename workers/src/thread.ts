@@ -1227,11 +1227,20 @@ export class ThreadDO extends DurableObject<Env> {
     return { ns, origin: isWeb(input) ? "web" : input.kind, owner: owner && input.kind !== "event", userId: input.user_id, turnId: input.turn_id, scope: scopeOf(targetOf(input)), messageId: input.platform_message_id };
   }
 
-  // 抽取、摘要与整理都是无工具的单次补全，用当前选择的 provider；MEMORY_EXTRACT_MODEL 只换模型 id。
+  // 抽取、摘要与整理都是无工具的单次补全，优先使用独立后台轻量模型（其次子任务模型，最后主模型）；MEMORY_EXTRACT_MODEL 环境变量可显式覆盖模型 id。
   private readonly complete: ExtractComplete = async (prompt, signal) => {
-    const selection = (await this.loadSettings()).model;
+    const settings = await this.loadSettings();
+    const envModel = this.env.MEMORY_EXTRACT_MODEL?.trim();
+    const selection = envModel
+      ? { provider: settings.model.provider, id: envModel }
+      : settings.backgroundModel ?? settings.subagentModel ?? settings.model;
     signal.throwIfAborted();
-    return directComplete(captureModels(this.models(), this.env, this.ctx, { thread: await this.namespace(), actor: "thread", purpose: "background" }), selection.provider, this.env.MEMORY_EXTRACT_MODEL?.trim() || selection.id)(prompt, signal);
+    return directComplete(
+      captureModels(this.models(), this.env, this.ctx, { thread: await this.namespace(), actor: "thread", purpose: "background" }),
+      selection.provider,
+      selection.id,
+      selection.reasoningEffort,
+    )(prompt, signal);
   };
 
   /** 抽取判定读 60 秒缓存；接纳输入时传 fresh，面板改的模型下一回合就生效。 */

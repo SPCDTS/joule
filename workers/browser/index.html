@@ -244,7 +244,11 @@
         <div class="field"><label for="m-sub-effort">子任务推理强度</label>
           <select id="m-sub-effort"><option value="">模型默认</option><option value="low">low</option><option value="medium">medium</option><option value="high">high</option><option value="xhigh">xhigh</option></select>
         </div>
-        <div class="row"><button id="m-save" class="btn primary" type="button">切换</button><button id="m-sub-reset" class="btn" type="button" hidden>恢复跟随主模型</button><span id="m-meta" class="muted small"></span></div>
+        <div class="field"><label for="m-bg-model">记忆与整理后台模型</label><select id="m-bg-model"></select></div>
+        <div class="field"><label for="m-bg-effort">后台推理强度</label>
+          <select id="m-bg-effort"><option value="">默认 low</option><option value="low">low</option><option value="medium">medium</option><option value="high">high</option><option value="xhigh">xhigh</option></select>
+        </div>
+        <div class="row"><button id="m-save" class="btn primary" type="button">切换</button><button id="m-sub-reset" class="btn" type="button" hidden>恢复跟随主模型</button><button id="m-bg-reset" class="btn" type="button" hidden>恢复后台默认跟随</button><span id="m-meta" class="muted small"></span></div>
       </div>
       <div class="stack">
         <div class="row"><strong>Codex 原生登录</strong><span id="codex-status" class="pill neutral">-</span></div>

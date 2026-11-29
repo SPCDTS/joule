@@ -442,6 +442,23 @@ describe("maintenance suite", () => {
         expect(await run(thread, "consolidate", Date.now())).toEqual({ kind: "consolidate", status: "skipped" });
       });
     });
+
+    it("pairs un-subjected conflicting memories in the empty-subject bucket", async () => {
+      const prompts = fauxModel();
+      const now = Date.now(), sec = Math.floor(now / 1000);
+      await withThread("owner", {}, async (thread, db) => {
+        for (const [id, text] of [[1, "平时主要使用 Linux 台式机办公"], [2, "平时主要使用 macOS 台式机办公"]] as const) {
+          await db.run(`INSERT INTO memories(id,ns,kind,subject,text,status,author,confidence,created_at,updated_at,recall_count,hash)
+            VALUES (?,'owner','fact',NULL,?,'active','extractor',1,?,?,0,?)`,
+            id, text, sec - DAY, sec - DAY, memoryHash("owner", "fact", text));
+        }
+        const report = await run(thread, "consolidate", now);
+        expect(report).toMatchObject({ status: "ok", conflicts: { pairs: 1, superseded: 1 } });
+        expect(prompts).toHaveLength(1);
+        expect(await db.get<{ status: string }>("SELECT status FROM memories WHERE id = 1")).toEqual({ status: "active" });
+        expect(await db.get<{ status: string }>("SELECT status FROM memories WHERE id = 2")).toEqual({ status: "superseded" });
+      });
+    });
   });
   
   describe("audit retention", () => {
@@ -471,7 +488,7 @@ describe("maintenance suite", () => {
       const now = bj("2026-10-24", "03:30"), ctx = createExecutionContext();
       await worker.scheduled(createScheduledController({ cron: MAINTENANCE_CRON, scheduledTime: now }), env, ctx);
       await waitOnExecutionContext(ctx);
-      expect(maintain.mock.calls.map(([job]) => job)).toEqual(["aging", "consolidate", "retention", "aging", "consolidate", "retention"].map(kind => ({ kind, now })));
+      expect(maintain.mock.calls.map(([job]) => job)).toEqual(["aging", "consolidate", "retention", "aging", "consolidate", "retention", "aging", "consolidate", "retention"].map(kind => ({ kind, now })));
       await env.THREAD.getByName(GROUP).syncAdminView(GROUP);
       await env.THREAD.getByName("group:200000002").syncAdminView("group:200000002");
       expect((await env.REQUESTS.getByName("view:thread:" + GROUP).stats()).maintenance.agingLastRun).toBeNull();
