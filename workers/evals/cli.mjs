@@ -2,9 +2,10 @@ import { execFileSync, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { access, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { codexCatalogModel, resolveProfile } from "./local-codex.mjs";
+import { recoveryCases, recoveryContract, recoveryPrompt } from "./recovery.ts";
 import { cases } from "./cases.ts";
 import { grade, graderVersion } from "./grade.mjs";
 import { render } from "./report.mjs";
@@ -20,6 +21,8 @@ const { values: v } = parseArgs({
       "case",
       "repeat",
       "baseline-dir",
+      "harness",
+      "baseline-harness",
       "candidate-dir",
       "baseline-profile",
       "profile",
@@ -55,7 +58,9 @@ async function report(dir, m) {
     if (
       snapshot &&
       (snapshot.caseId !== t.caseId || snapshot.caseVersion !== t.caseVersion ||
-        snapshot.profile !== m.variants[t.variant].profile)
+        snapshot.profile !== m.variants[t.variant].profile ||
+        (snapshot.harness ?? "joule") !== (m.variants[t.variant].harness ?? "joule") ||
+        (snapshot.contract ?? null) !== (m.contract ?? null))
     ) {
       throw Error("试验证据与清单不匹配");
     }
@@ -110,10 +115,14 @@ function revision(dir) {
 }
 async function run() {
   const repeat = integer(v.repeat ?? "1", 1, 30), maxCalls = integer(v["max-calls"] ?? "12", 1, 50);
-  const ids = v.case?.split(",") ?? cases.map((t) => t.id),
+  const harnesses = { baseline: v["baseline-harness"] ?? "joule", candidate: v.harness ?? "joule" };
+  if (Object.values(harnesses).some((h) => !["joule", "codex-cli"].includes(h))) throw Error("未知 harness");
+  const portable = Object.values(harnesses).includes("codex-cli");
+  const ids = v.case?.split(",") ?? (portable ? recoveryCases : cases.map((t) => t.id)),
     subset = ids.map((id) => {
       const task = cases.find((t) => t.id === id);
       if (!task) throw Error("未知案例 " + id);
+      if (portable && !recoveryCases.includes(id)) throw Error("Codex CLI 尚不支持案例 " + id);
       return task;
     });
   if (new Set(ids).size !== ids.length) throw Error("案例 ID 重复");
@@ -123,9 +132,15 @@ async function run() {
   );
   const catalogs = new Map();
   for (const name of ["baseline", "candidate"]) {
-    if (name === "baseline" && !v["baseline-dir"] && !v["baseline-profile"] && !v["baseline-model"]) continue;
+    if (
+      name === "baseline" && !v["baseline-dir"] && !v["baseline-profile"] && !v["baseline-model"] &&
+      !v["baseline-harness"]
+    ) continue;
     const dir = resolve(v[name + "-dir"] ?? repo);
-    const explicit = name === "baseline" ? v["baseline-profile"] : v.profile;
+    const harness = harnesses[name];
+    const explicit = (name === "baseline" ? v["baseline-profile"] : v.profile) ??
+      (harness === "codex-cli" ? "codex" : undefined);
+    if (harness === "codex-cli" && explicit !== "codex") throw Error("原生 Codex CLI 需要 codex 订阅配置");
     const requested = name === "baseline" ? v["baseline-model"] ?? v.model : v.model;
     const profile = await resolveProfile({
       profile: explicit,
@@ -140,7 +155,7 @@ async function run() {
       : profile === "live"
       ? requested ?? "deepseek-flash"
       : "test";
-    if (profile === "codex") {
+    if (profile === "codex" && harness === "joule") {
       // 旧驱动会把未知 profile 当成脚本模型，必须在创建批次前识别。
       try {
         await access(join(dir, "workers/evals/codex-fixture.ts"));
@@ -150,7 +165,13 @@ async function run() {
       if (!catalogs.has(model)) catalogs.set(model, await codexCatalogModel(model));
     }
     if (!suite.equals(await readFile(join(dir, "workers/evals/cases.ts")))) throw Error("对照版本的案例集不同");
-    if (!prepared.has(dir)) {
+    if (portable) {
+      const fixture = await readFile(join(dir, "workers/evals/recovery.ts"));
+      if (!fixture.equals(await readFile(new URL("./recovery.ts", import.meta.url)))) {
+        throw Error("对照版本的文件恢复夹具不同");
+      }
+    }
+    if (harness === "joule" && !prepared.has(dir)) {
       execFileSync(process.execPath, ["scripts/build-admin.mjs"], {
         cwd: join(dir, "workers"),
         env: cleanEnv,
@@ -158,9 +179,17 @@ async function run() {
       });
       prepared.add(dir);
     }
-    console.log(name === "candidate" ? "候选" : "基线", profile, model);
+    console.log(name === "candidate" ? "候选" : "基线", harness, profile, model);
     dirs[name] = dir;
-    variants[name] = { profile, model, revision: revision(dir) };
+    variants[name] = {
+      profile,
+      model,
+      harness,
+      revision: revision(dir),
+      ...(harness === "codex-cli"
+        ? { cliVersion: execFileSync("codex", ["--version"], { encoding: "utf8" }).trim() }
+        : {}),
+    };
   }
   const batchCalls = integer(v["batch-calls"] ?? "120", 1, 10000);
   const dir = resolve(
@@ -184,9 +213,16 @@ async function run() {
     created: new Date().toISOString(),
     suite: createHash("sha256").update(suite).digest("hex"),
     variants,
+    ...(portable ? { contract: recoveryContract } : {}),
     maxCalls,
     batchCalls,
-    cases: subset.map(({ id, title, family, prompt, version }) => ({ id, title, family, prompt, version })),
+    cases: subset.map((task) => ({
+      id: task.id,
+      title: task.title,
+      family: task.family,
+      prompt: portable ? recoveryPrompt(task) : task.prompt,
+      version: task.version,
+    })),
     trials,
   };
   await atomic(join(dir, "run.json"), JSON.stringify(m, null, 2));
@@ -202,6 +238,8 @@ async function run() {
       caseId: t.caseId,
       caseVersion: t.caseVersion,
       profile: target.profile,
+      harness: target.harness,
+      ...(portable ? { contract: recoveryContract } : {}),
       execution,
       diagnostic,
       traces: [],
@@ -210,21 +248,30 @@ async function run() {
       await atomic(path, JSON.stringify(fallback("unrun", "批次模型请求额度已用尽")));
       continue;
     }
-    const error = await processTrial(dirs[t.variant], {
-      ...cleanEnv,
-      EVAL_PROFILE: target.profile,
-      EVAL_CASE: t.caseId,
-      EVAL_RAW: path,
-      EVAL_MODEL: target.model,
-      EVAL_MAX_CALLS: String(limit),
-      ...(target.profile === "live" ? { EVAL_DEEPSEEK_KEY: process.env.EVAL_DEEPSEEK_KEY } : {}),
-      ...(codex
-        ? {
-          EVAL_CODEX_MODEL: JSON.stringify(catalogs.get(target.model)),
-          ...(process.env.CODEX_HOME ? { CODEX_HOME: resolve(process.env.CODEX_HOME) } : {}),
-        }
-        : {}),
-    }, codex ? 205_000 : live ? 110_000 : 35_000);
+    let error = "";
+    if (target.harness === "codex-cli") {
+      const { nativeTrial } = await import(pathToFileURL(join(dirs[t.variant], "workers/evals/native-codex.mjs")).href);
+      const task = subset.find((c) => c.id === t.caseId);
+      const snapshot = await nativeTrial({ task, model: target.model, maxCalls: limit, env: cleanEnv });
+      await atomic(path, JSON.stringify(snapshot, null, 2));
+    } else {
+      error = await processTrial(dirs[t.variant], {
+        ...cleanEnv,
+        EVAL_CONTRACT: portable ? recoveryContract : "",
+        EVAL_PROFILE: target.profile,
+        EVAL_CASE: t.caseId,
+        EVAL_RAW: path,
+        EVAL_MODEL: target.model,
+        EVAL_MAX_CALLS: String(limit),
+        ...(target.profile === "live" ? { EVAL_DEEPSEEK_KEY: process.env.EVAL_DEEPSEEK_KEY } : {}),
+        ...(codex
+          ? {
+            EVAL_CODEX_MODEL: JSON.stringify(catalogs.get(target.model)),
+            ...(process.env.CODEX_HOME ? { CODEX_HOME: resolve(process.env.CODEX_HOME) } : {}),
+          }
+          : {}),
+      }, codex ? 205_000 : live ? 110_000 : 35_000);
+    }
     let snapshot;
     try {
       snapshot = await json(path);

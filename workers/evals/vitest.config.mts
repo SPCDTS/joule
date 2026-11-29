@@ -51,6 +51,7 @@ export default defineConfig({
         EVAL_CODEX_MODEL: codex ? process.env.EVAL_CODEX_MODEL : "",
         DEEPSEEK_API_KEY: EVAL_PROFILE === "live" ? "eval-placeholder" : "",
         EVAL_CASE,
+        EVAL_CONTRACT: process.env.EVAL_CONTRACT ?? "",
         EVAL_PROFILE,
         EVAL_MAX_CALLS: maxCalls,
       },

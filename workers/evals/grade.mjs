@@ -1,3 +1,4 @@
+import { recoveryCases, recoveryContract } from "./recovery.ts";
 export const graderVersion = 3;
 const rubrics = {
   "web-invoice": [80, 120, 40],
@@ -63,6 +64,16 @@ export function grade(s) {
         refs: ["execution"],
       }],
     };
+  }
+  if (s.contract === recoveryContract) {
+    if (!recoveryCases.includes(s.caseId)) throw Error("恢复评分器不支持此案例");
+    const expected = s.caseId === "file-retry"
+      ? ["primary.txt:sandbox_unavailable", "primary.txt:ok"]
+      : ["primary.txt:not_found", "backup.txt:ok"];
+    const reads = s.operations.map((o) => o.op === "read" ? o.path + ":" + o.status : o.op);
+    check("最终回复仅包含交接编号", rubrics[s.caseId], s.answer, s.answer?.trim() === rubrics[s.caseId], "answer");
+    check("实际文件读取顺序与结果", expected, reads, eq(expected, reads), "operations");
+    return { graderVersion, checks, verdict: checks.every((c) => c.verdict === "pass") ? "pass" : "fail" };
   }
   const rows = s.traces.flatMap((t) => t.observations), calls = rows.filter((r) => r.kind === "model");
   const toolRef = (name) => rows.filter((r) => r.kind === "tool" && r.label === name).map((r) => "tool/" + r.id);

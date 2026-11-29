@@ -57,7 +57,8 @@ for (const name of names) {
   const v = m.variants[name];
   const chip = el(
     "span",
-    label[name] + " · " + v.model + " / " + v.profile + " · " + v.revision.slice(0, 8) +
+    label[name] + " · " + (v.harness ?? "joule") + (v.cliVersion ? " (" + v.cliVersion + ")" : "") + " · " + v.model +
+      " / " + v.profile + " · " + v.revision.slice(0, 8) +
       (v.revision.endsWith("+dirty") ? "（有本地改动）" : ""),
     "pill",
   );
@@ -197,10 +198,22 @@ function drawDetail() {
   panel.append(
     el(
       "p",
-      (label[s.execution] ?? s.execution) + " · 评分器 v" + t.graderVersion + " · " + t.calls.length + " 次模型调用",
+      (label[s.execution] ?? s.execution) + " · 评分器 v" + t.graderVersion + " · " +
+        (s.gatewayCalls ?? t.calls.length) + " 次模型调用",
       "muted",
     ),
   );
+  if (s.contract) panel.append(el("p", "最终回复　" + (s.answer ?? "—")));
+  if (s.turnUsage) {
+    panel.append(
+      el(
+        "p",
+        "CLI 回合 token　输入 " + s.turnUsage.input + " · 已缓存 " + s.turnUsage.cached + " · 输出 " +
+          s.turnUsage.output,
+        "muted",
+      ),
+    );
+  }
   const targets = new Map();
   function focus(key) {
     const d = targets.get(key);
@@ -258,6 +271,7 @@ function drawDetail() {
   }
   panel.append(el("h3", "封存证据"));
   const records = {
+    answer: s.answer,
     permissions: s.revoked,
     execution: { execution: s.execution, diagnostic: s.diagnostic },
     commands: s.commands,
@@ -273,6 +287,7 @@ function drawDetail() {
   }
 }
 const evidenceNames = {
+  answer: "最终回复",
   permissions: "撤销的授权数",
   execution: "执行终态",
   commands: "HTTP 回执",
@@ -327,7 +342,22 @@ function drawUsage() {
     table.append(tr);
   }
   box.append(table);
-  if (!groups.size) box.append(el("p", "该条件下没有模型调用。", "empty"));
+  for (
+    const t of trials.filter((t) =>
+      t.snapshot?.harness === "codex-cli" && ["all", "unknown"].includes(by("condition").value)
+    )
+  ) {
+    const s = t.snapshot, u = s.turnUsage;
+    box.append(el(
+      "p",
+      "Codex CLI · " + t.caseId + " #" + t.repeat + " · 网关调用 " + s.gatewayCalls +
+        " 次 · 回合缓存 / 输入 token " + (u ? u.cached + " / " + u.input : "—"),
+      "muted",
+    ));
+  }
+  if (!groups.size && !trials.some((t) => t.snapshot?.harness === "codex-cli")) {
+    box.append(el("p", "该条件下没有模型调用。", "empty"));
+  }
 }
 function view(usageMode) {
   by("cases-view").hidden = usageMode;

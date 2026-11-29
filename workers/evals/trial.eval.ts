@@ -9,12 +9,14 @@ import type { Observation, PiSpan } from "../src/requests/execution-contracts";
 import { connect, input, reply, syncedView } from "../test/helpers";
 import { rows } from "../test/subagent-fixture";
 import { seedCodexModel } from "./codex-fixture";
+import { recoveryContract, recoveryPrompt, recoveryWorkspace } from "./recovery";
 import { cases } from "./cases";
 import { script } from "./scripted";
 
 const cfg = env as typeof env & {
   EVAL_CASE: string;
   EVAL_PROFILE: string;
+  EVAL_CONTRACT?: string;
   EVAL_CODEX_MODEL: string;
   EVAL_MAX_CALLS: number;
   EVAL_SINK: Fetcher;
@@ -62,6 +64,7 @@ async function capture(root: string) {
 
 it("执行并封存一个独立的 agent 试验", async () => {
   const task = cases.find((t) => t.id === cfg.EVAL_CASE)!;
+  const recovery = cfg.EVAL_CONTRACT === recoveryContract ? recoveryWorkspace(task) : null;
   const fault = cfg.EVAL_PROFILE, live = fault === "codex" || fault === "live";
   const files: Record<string, string> = { ...task.files },
     operations: { op: string; path: string; status: string }[] = [];
@@ -116,6 +119,32 @@ it("执行并封存一个独立的 agent 试验", async () => {
     vi.spyOn(SandboxDO.prototype, "run").mockImplementation(async function (this: SandboxDO, { operation }) {
       if ((await this.files()).workspace !== fixtureScope) throw Error("permission_denied");
       const path = "path" in operation ? operation.path.replace(/^\/work\//, "") : "";
+      if (recovery) {
+        if (operation.kind === "read") {
+          const text = recovery.read(path);
+          return {
+            status: "committed",
+            persistence: "committed",
+            revision: "eval-fixture",
+            result: { text, startLine: 1, endLine: 1, totalLines: 1 },
+          };
+        }
+        if (operation.kind === "exec") {
+          let stdout = "", stderr = "";
+          try {
+            stdout = recovery.shell(operation.command);
+          } catch (e) {
+            stderr = (e as Error).message;
+          }
+          return {
+            status: "committed",
+            persistence: "committed",
+            revision: "eval-fixture",
+            result: { stdout, stderr, code: stderr ? 1 : 0, timedOut: false, truncated: false },
+          };
+        }
+        throw Error("permission_denied");
+      }
       let status = "ok";
       if (operation.kind === "read") {
         if (task.variant === "retry" && path === "primary.txt" && attempts++ === 0) status = "sandbox_unavailable";
@@ -155,7 +184,7 @@ it("执行并封存一个独立的 agent 试验", async () => {
       const event = { ...input(1, task.prompt, 10000001), kind: "event" as const, messageId: inputId };
       commands.push(await owner.deliverEvent(event), await owner.deliverEvent(event));
     } else {
-      await post(task.prompt);
+      await post(recovery ? recoveryPrompt(task) : task.prompt);
       if (task.family === "duplicate") await post(task.variant === "conflict" ? "不同内容" : task.prompt);
     }
     const accepted = commands.includes(202) || commands.includes("accepted"),
@@ -239,7 +268,10 @@ it("执行并封存一个独立的 agent 试验", async () => {
         children: subs,
         web,
         receipts,
-        operations,
+        operations: recovery?.operations ?? operations,
+        ...(recovery
+          ? { contract: recoveryContract, harness: "joule", answer: web.length === 1 ? web[0]!.text : null }
+          : {}),
         revoked,
         before: { ...task.files },
         after: Object.fromEntries(Object.entries(files).map(([p, v]) => [clean(p), clean(v)])),

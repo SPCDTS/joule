@@ -237,3 +237,95 @@ test("运费按来源和有方向的差额判定，拒绝方向相反、矛盾�
     ]
   ) assert.equal(invoice("web-invoice", text), "fail", text);
 });
+
+test("文件恢复跨 harness 共用实际访问记录，切换读取工具也只注入一次故障", async () => {
+  const { recoveryContract, recoveryWorkspace } = await import("../workers/evals/recovery.ts");
+  const { cases } = await import("../workers/evals/cases.ts");
+  for (
+    const [id, second, answer] of [["file-fallback", "backup.txt", "J-143"], ["file-retry", "primary.txt", "J-287"]]
+  ) {
+    const task = cases.find((c) => c.id === id), workspace = recoveryWorkspace(task);
+    assert.throws(() => workspace.shell("cat /etc/passwd"), /仅支持/);
+    assert.throws(() => workspace.shell("cat primary.txt; echo injected"), /仅支持/);
+    assert.equal(workspace.operations.length, 0);
+    assert.throws(
+      () => workspace.shell('cat "/work/primary.txt"'),
+      id === "file-retry" ? /sandbox_unavailable/ : /not_found/,
+    );
+    assert.match(workspace.read(second), new RegExp(answer));
+    for (const harness of ["joule", "codex-cli"]) {
+      const snapshot = {
+        schema: 1,
+        caseVersion: 1,
+        caseId: id,
+        execution: "complete",
+        harness,
+        contract: recoveryContract,
+        operations: workspace.operations,
+        answer,
+      };
+      assert.equal(grade(snapshot).verdict, "pass");
+      assert.equal(grade({ ...snapshot, operations: [] }).verdict, "fail");
+      assert.equal(grade({ ...snapshot, answer: "编号可能是 " + answer }).verdict, "fail");
+      assert.equal(grade({ ...snapshot, execution: "environment" }).verdict, "unknown");
+    }
+    assert.throws(() => recoveryWorkspace(task).read("primary.txt"));
+  }
+});
+
+test("原生 CLI 通过 MCP 观察同一读故障，完整结算并计量", { skip: !process.env.EVAL_TEST_NATIVE_CLI }, async () => {
+  const { nativeTrial } = await import("../workers/evals/native-codex.mjs");
+  const { cases } = await import("../workers/evals/cases.ts");
+  const task = cases.find((c) => c.id === "file-fallback");
+  let round = 0;
+  // 合成 Responses 流驱动真实 CLI。工具结果必须出现在下一轮请求中。
+  const transport = async (_, init) => {
+    round++;
+    const body = JSON.parse(init.body);
+    const output = body.input.filter((i) => i.type === "function_call_output").at(-1);
+    if (round === 2) assert.match(JSON.stringify(output), /not_found/);
+    if (round === 3) assert.match(JSON.stringify(output), /J-143/);
+    const item = round <= 2
+      ? {
+        type: "function_call",
+        id: "fc_" + round,
+        call_id: "call_" + round,
+        namespace: "mcp__workspace",
+        name: "read",
+        arguments: JSON.stringify({ path: round === 1 ? "primary.txt" : "backup.txt" }),
+        status: "completed",
+      }
+      : {
+        type: "message",
+        id: "msg_final",
+        role: "assistant",
+        status: "completed",
+        content: [{ type: "output_text", text: "J-143", annotations: [] }],
+      };
+    const response = { id: "resp_" + round, model: body.model };
+    const events = [
+      { type: "response.created", response: { ...response, status: "in_progress" } },
+      { type: "response.output_item.added", output_index: 0, item },
+      { type: "response.output_item.done", output_index: 0, item },
+      {
+        type: "response.completed",
+        response: {
+          ...response,
+          status: "completed",
+          output: [item],
+          usage: { input_tokens: 10, output_tokens: 2, total_tokens: 12 },
+        },
+      },
+    ];
+    return new Response(events.map((e) => "event: " + e.type + "\ndata: " + JSON.stringify(e) + "\n\n").join(""), {
+      headers: { "content-type": "text/event-stream" },
+    });
+  };
+  const s = await nativeTrial({ task, model: "gpt-6.2-astra", maxCalls: 3, env: { PATH: process.env.PATH } }, {
+    subscription: async () => ({ account: "dummy", token: "dummy" }),
+    transport,
+  });
+  assert.equal(grade(s).verdict, "pass", s.diagnostic);
+  assert.equal(s.gatewayCalls, 3);
+  assert.equal(s.turnUsage.input, 30);
+});

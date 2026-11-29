@@ -1,6 +1,6 @@
 # Agent 评测
 
-在装好依赖的 worktree 中运行。本地有可用的 Codex 订阅文件登录时，默认使用 `gpt-6.2-astra` 并消耗订阅额度。未登录时默认运行脚本模型；CI 显式使用 `scripted`。每次试验都在独立的本地 workerd 中启动 Joule。网页入口、会话、授权检查、派工、工具执行流程和管理端投影使用项目自身的实现。文件读写与 QQ 服务使用合成夹具。终端最后一行是报告路径，浏览器直接打开即可。
+在装好依赖的 worktree 中运行。本地有可用的 Codex 订阅文件登录时，默认使用 `gpt-6.2-astra` 并消耗订阅额度。未登录时默认运行脚本模型；CI 显式使用 `scripted`。默认的 Joule harness 在独立的本地 workerd 中执行每次试验。网页入口、会话、授权检查、派工、工具执行流程和管理端投影使用项目自身的实现。文件读写与 QQ 服务使用合成夹具。终端最后一行是报告路径，浏览器直接打开即可。
 
 ```sh
 npm run install:workers
@@ -32,6 +32,18 @@ npm run eval -- run --baseline-profile scripted --profile wrong-amount --case we
 | `codex` | 使用本机 Codex 的 ChatGPT 文件登录；默认模型为 `gpt-6.2-astra` |
 | `deepseek` | 使用 `EVAL_DEEPSEEK_KEY`，报告沿用已有的 `live` 标识 |
 | `live` | 优先使用本地 Codex 订阅；指定 DeepSeek 模型，或仅提供 DeepSeek 密钥时走 DeepSeek |
+
+## 与原生 Codex CLI 比较
+
+`--harness` 选择候选的执行器，`--baseline-harness` 选择基线。默认均为 `joule`。以下命令使用相同的本地订阅和模型，分别在 Joule 和原生 `codex exec` 里各跑两题一次。也可以只传 `--harness codex-cli` 单独运行 CLI。
+
+```sh
+npm run eval -- run --baseline-harness joule --baseline-profile codex --harness codex-cli --model gpt-6.2-astra --case file-fallback,file-retry --max-calls 12 --batch-calls 48
+```
+
+选择原生 CLI 时，两边使用同一版本的文件恢复规则。每次试验独立建立只读虚拟工作区。两边均可用文件读取工具或简单的 `cat <路径>`（可带 `/work/` 前缀）；实际读取共用同一套故障注入逻辑。评分要求最终答案只有编号，并核对真正发生的两次读取的路径、顺序和结果。Joule 从网页投递取答案，CLI 从最终消息取答案。HTTP、QQ 和派工回执留在 Joule 自身的端到端评分中。此模式的默认案例集是两道文件恢复题，显式指定其他案例会在模型调用前报错。
+
+CLI 使用临时工作目录与配置，在只读沙箱中运行。工作区工具通过本地 MCP 提供。模型请求经过与 Joule 相同的限额网关，使用当前 Codex 的文件登录。文件内容和故障状态只在评测进程内存中保存。报告记录 CLI 版本、实际模型请求数及 CLI 回合的汇总 token。比较表中的 Joule 调用树和网页交付耗时仅涵盖 Joule；CLI 的文件操作证据可以从评分断言展开。
 
 ## 真实模型
 
