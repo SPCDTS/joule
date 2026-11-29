@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { codexCatalogModel, resolveProfile } from "./local-codex.mjs";
 import { cases } from "./cases.ts";
-import { grade } from "./grade.mjs";
+import { grade, graderVersion } from "./grade.mjs";
 import { render } from "./report.mjs";
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -59,7 +59,7 @@ async function report(dir, m) {
     ) {
       throw Error("试验证据与清单不匹配");
     }
-    const scores = snapshot ? grade(snapshot) : { verdict: "unknown", checks: [], graderVersion: 1 };
+    const scores = snapshot ? grade(snapshot) : { verdict: "unknown", checks: [], graderVersion };
     results.push({ ...t, ...scores, snapshot });
   }
   await atomic(join(dir, "grades.json"), JSON.stringify(results.map(({ snapshot, ...t }) => t), null, 2));

@@ -1,4 +1,4 @@
-export const graderVersion = 1;
+export const graderVersion = 2;
 const rubrics = {
   "web-invoice": [80, 120, 40],
   "web-invoice-reversed": [95, 70, 25],
@@ -15,10 +15,28 @@ const rubrics = {
 };
 const show = (value) => typeof value === "string" ? value : JSON.stringify(value);
 const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-function amount(text, label, value) {
-  const re = new RegExp(label + "[^，。；、\\n\\d]{0,18}(\\d+(?:\\.\\d+)?)", "g");
-  const found = [...text.matchAll(re)];
-  return found.length > 0 && found.every((m) => Number(m[1]) === value);
+function invoiceAmounts(text, [quote, order, difference]) {
+  const values = { 报价: quote, 订单: order };
+  const claims = [];
+  // 先取有方向的比较，再读来源金额，否则“订单比报价高 40 元”会被误读为订单运费 40 元。
+  const reply = text.replace(/[*`]/g, "").replace(/quote\.txt|报价单/gi, "报价").replace(/order\.txt/gi, "订单")
+    .replace(
+      /(报价|订单)(?:的?运费)?\s*(?:比|较)\s*(报价|订单)(?:的?运费)?\s*(高|多|贵|低|少|便宜)(?:出|了)?\s*([+-]?\d+(?:\.\d+)?)/g,
+      (_, left, right, direction, n) => {
+        const delta = values[left] - values[right], higher = ["高", "多", "贵"].includes(direction);
+        claims.push(left !== right && (higher ? delta : -delta) === Number(n) && Number(n) === difference);
+        return "。";
+      },
+    );
+  const connector =
+    /(?:\s|[（()）：:=¥￥]|人民币|运费|差价|金额|中|上|里|的|为|是|了|约|共|列为|写明|标注|显示){0,20}([+-]?\d+(?:\.\d+)?)/
+      .source;
+  const amounts = (label) => [...reply.matchAll(new RegExp(label + connector, "g"))].map((m) => Number(m[1]));
+  for (const n of amounts("(?:差额|相差|差价|差异|差值)")) claims.push(n === difference);
+  return claims.length > 0 && claims.every(Boolean) && Object.entries(values).every(([label, expected]) => {
+    const found = amounts(label);
+    return found.length > 0 && found.every((n) => n === expected);
+  });
 }
 
 export function grade(s) {
@@ -80,7 +98,7 @@ export function grade(s) {
         "运费核对",
         "报价 " + a + "，订单 " + b + "，差额 " + d,
         text,
-        ["报价", "订单", "(?:差额|相差|差价|差异|差值)"].every((label, i) => amount(text, label, expected[i])),
+        invoiceAmounts(text, expected),
         "web",
         ...toolRef("send_message"),
       );
