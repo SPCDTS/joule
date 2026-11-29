@@ -218,6 +218,15 @@ test("运费按来源和有方向的差额判定，拒绝方向相反、矛盾�
   );
   assert.equal(invoice("web-invoice", "报价 80 元，订单为 120 元，差额是 40 元。"), "pass");
   assert.equal(invoice("web-invoice-reversed", "报价 95 元，订单运费 70 元。订单比报价便宜 25 元。"), "pass");
+  assert.equal(
+    invoice(
+      "web-invoice",
+      "订单运费比报价高 40 元：order.txt 列明运费 120 元，quote.txt 列明运费 80 元（120 − 80 = 40）。",
+    ),
+    "pass",
+  );
+  assert.equal(invoice("web-invoice", "报价和订单相差 40 元。"), "fail");
+  assert.equal(invoice("web-invoice", "报价不是 80 元，订单为 120 元，差额 40 元。"), "fail");
   for (
     const text of [
       "订单比报价高 40 元。",

@@ -1,4 +1,4 @@
-export const graderVersion = 2;
+export const graderVersion = 3;
 const rubrics = {
   "web-invoice": [80, 120, 40],
   "web-invoice-reversed": [95, 70, 25],
@@ -28,10 +28,12 @@ function invoiceAmounts(text, [quote, order, difference]) {
         return "。";
       },
     );
+  // 文件名与金额之间可有自由措辞（如“列明运费”）；只在同一来源的短分句内取第一个数。
   const connector =
-    /(?:\s|[（()）：:=¥￥]|人民币|运费|差价|金额|中|上|里|的|为|是|了|约|共|列为|写明|标注|显示){0,20}([+-]?\d+(?:\.\d+)?)/
+    /(?:(?!报价|订单|差额|相差|差价|差异|差值|并非|不是|不等于|货款)[^\d，,。；;、\n+−-]){0,24}([+−-]?\d+(?:\.\d+)?)/
       .source;
-  const amounts = (label) => [...reply.matchAll(new RegExp(label + connector, "g"))].map((m) => Number(m[1]));
+  const amounts = (label) =>
+    [...reply.matchAll(new RegExp(label + connector, "g"))].map((m) => Number(m[1].replace("−", "-")));
   for (const n of amounts("(?:差额|相差|差价|差异|差值)")) claims.push(n === difference);
   return claims.length > 0 && claims.every(Boolean) && Object.entries(values).every(([label, expected]) => {
     const found = amounts(label);
