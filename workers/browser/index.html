@@ -8,7 +8,7 @@
 <title>Joule 管理台</title>
 <style>/*__ADMIN_CSS__*/</style>
 </head>
-<body>
+<body class="dark">
 <!-- 邮件标识取自 Google Workspace。GitHub 与 QQ 标识分别取自 Primer Octicons、腾讯 TDesign Icons。
      Gmail https://www.gstatic.com/images/branding/productlogos/gmail_2026/v2/web/192px.svg
      GitHub https://github.com/primer/octicons/blob/main/icons/mark-github-16.svg
@@ -80,7 +80,10 @@
 <aside class="sidebar">
   <div class="brand-row">
     <div class="wordmark"><img class="mark" src="/joule.png" alt="Joule">Joule</div>
-    <span class="env-badge">ADMIN</span>
+    <div class="brand-actions">
+      <button id="admin-theme-toggle" class="env-badge theme-btn" type="button" aria-label="切换明暗主题">LIGHT</button>
+      <span class="env-badge">ADMIN</span>
+    </div>
   </div>
   <nav aria-label="管理台导航">
     <button type="button" class="nav-btn" data-view="usage" aria-current="page">
@@ -174,19 +177,27 @@
     </aside>
     <section class="chat-main" aria-label="对话">
       <header class="chat-top">
-        <div><strong id="chat-title">选择会话</strong><small id="chat-subtitle">共享上下文 · 网页发言只回复网页</small></div>
+        <div class="chat-top-title"><strong id="chat-title">选择会话</strong><small id="chat-subtitle">共享上下文 · 网页发言只回复网页</small></div>
         <button id="chat-tools-toggle" class="btn compact chat-mobile-toggle" type="button" aria-controls="chat-tools" aria-expanded="false">会话工具</button>
-        <div id="chat-tools" class="row">
-          <button id="chat-inspector-topo" class="btn compact" type="button" aria-pressed="false">拓扑</button>
-          <button id="chat-inspector-ctx" class="btn compact" type="button" aria-pressed="false">上下文</button>
-          <span class="v-sep" aria-hidden="true"></span>
-          <button id="chat-history" class="btn compact" type="button">历史</button>
-          <button id="chat-compact" class="btn compact" type="button">压缩</button>
-          <button id="chat-reset" class="btn compact" type="button">归档重置</button>
-          <button id="chat-older" class="btn compact" type="button" hidden>更早记录</button>
-          <button id="chat-executions" type="button" class="btn compact">查看执行链路</button>
-          <button id="chat-parent" class="btn compact" type="button" hidden>返回父会话</button>
-          <button id="chat-reload" class="btn compact" type="button">刷新</button>
+        <div id="chat-tools" class="chat-tools">
+          <button id="chat-inspector-ctx" class="btn compact ghost" type="button" aria-pressed="false">上下文</button>
+          <button id="chat-parent" class="btn compact ghost" type="button" hidden>返回父会话</button>
+          <button id="chat-older" class="btn compact ghost" type="button" hidden>更早记录</button>
+          <button id="chat-reload" class="chat-icon-btn" type="button" title="刷新会话" aria-label="刷新会话">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+          </button>
+          <details class="chat-more">
+            <summary class="chat-icon-btn" title="更多操作" aria-label="更多操作">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.5" fill="currentColor" stroke="none"/></svg>
+            </summary>
+            <div class="chat-more-panel" role="menu">
+              <button id="chat-executions" class="chat-menu-item" type="button" role="menuitem">查看执行链路</button>
+              <button id="chat-history" class="chat-menu-item" type="button" role="menuitem">归档历史</button>
+              <hr class="chat-more-sep">
+              <button id="chat-compact" class="chat-menu-item" type="button" role="menuitem">压缩上下文</button>
+              <button id="chat-reset" class="chat-menu-item is-danger" type="button" role="menuitem">归档重置</button>
+            </div>
+          </details>
         </div>
       </header>
       <div id="chat-messages" class="chat-messages" role="log" aria-live="polite" aria-relevant="additions"></div>
@@ -199,18 +210,12 @@
         </div>
       </form>
     </section>
-    <aside id="chat-inspector" class="chat-inspector" hidden aria-label="会话观测面板">
+    <aside id="chat-inspector" class="chat-inspector" hidden aria-label="上下文观测面板">
       <div class="inspector-head">
-        <strong id="chat-inspector-title">Agent 拓扑</strong>
+        <strong id="chat-inspector-title">上下文趋势</strong>
         <button id="chat-inspector-close" class="btn compact" type="button">收起</button>
       </div>
       <div class="inspector-body">
-        <section id="agent-topology" class="agent-topology" aria-labelledby="topology-title" hidden>
-          <div class="topology-head"><div><h2 id="topology-title">24h Agent 拓扑</h2><p>父 agent → 子 agent</p></div>
-            <div class="topology-actions"><span id="topology-count" class="small muted" role="status">进入页面后加载</span><button id="topology-refresh" type="button" class="btn compact">刷新</button></div></div>
-          <div id="topology-graph" class="topology-graph"><p class="topology-empty">正在读取近期活动…</p></div>
-          <div class="topology-foot"><span class="small muted">最多显示最近活跃的 5 个子 agent · 点击切换</span></div>
-        </section>
         <section id="context-monitor" class="context-monitor" aria-label="当前 agent 上下文" hidden>
           <div class="context-monitor-header"><div><strong>上下文趋势</strong><span id="context-monitor-note" class="small muted">查看当前 agent 的逐次请求变化</span></div><button id="context-monitor-toggle" type="button" class="btn compact" aria-expanded="false" aria-controls="context-monitor-body">展开趋势</button></div>
           <div id="context-monitor-body" hidden>

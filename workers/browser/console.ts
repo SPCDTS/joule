@@ -6,7 +6,7 @@ import { Check } from "typebox/value";
 import { readApi } from "./api";
 import { input } from "./dom";
 import { $, ApiError, api, bjTime, duration, el, fail, pill, readToken, state, time } from "./app";
-import { drawTopologyLinks, loadTopology, renderTopology, resetTopology, stopTopology } from "./topology";
+import { loadTopology, resetTopology, stopTopology } from "./topology";
 import { listPages } from "./pagination";
 import { loadChat, resetChatTrace, scheduleConsolePoll } from "./trace";
 import { detailCache, percent } from "./request-detail";
@@ -39,7 +39,7 @@ export function choices(id: string, values: (string | {key: string; name?: strin
 export function renderConsoleThreads(){
   const threads=state.overview&&state.overview.threads||[{key:"owner",name:"主人会话"}];
   choices("req-thread",threads.map(t=>({key:t.key,name:t.name||(t.key==="owner"?"主人会话":t.key)})),"全部会话");
-  renderChatNavigation(threads);renderTopology();
+  renderChatNavigation(threads);
 }
 const chatDrafts=new Map<string,string>();
 export function renderChatHeader(){
@@ -64,22 +64,16 @@ export function chooseSubagent(thread:string,id:string,summary:string){
   if(cs.view!=="chat")consoleView("chat");
   $("chat-title").scrollIntoView({block:"nearest"});
 }
-let inspectorMode: "topo" | "ctx" | null = null;
-function setInspector(mode: "topo" | "ctx" | null) {
-  inspectorMode = mode;
-  $("chat-inspector-topo").setAttribute("aria-pressed", String(mode === "topo"));
-  $("chat-inspector-ctx").setAttribute("aria-pressed", String(mode === "ctx"));
-  $("chat-inspector").hidden = mode === null;
-  $("agent-topology").hidden = mode !== "topo";
-  $("context-monitor").hidden = mode !== "ctx";
-  setContextMonitorExpanded(mode === "ctx");
-  if (mode === "topo") {
-    $("chat-inspector-title").textContent = "Agent 拓扑";
-    renderTopology(true);
-    void loadTopology(true);
-    requestAnimationFrame(() => drawTopologyLinks());
-  } else if (mode === "ctx") {
+let inspectorOpen = false;
+function setInspector(open: boolean) {
+  inspectorOpen = open;
+  $("chat-inspector-ctx").setAttribute("aria-pressed", String(open));
+  $("chat-inspector").hidden = !open;
+  $("context-monitor").hidden = !open;
+  setContextMonitorExpanded(open);
+  if (open) {
     $("chat-inspector-title").textContent = "上下文趋势";
+    void refreshContextMonitor(true);
   }
 }
 export function consoleView(view: string, subtab?: string){
@@ -92,9 +86,9 @@ export function consoleView(view: string, subtab?: string){
   if(view==="executions") void loadExecutions();
   showManagement(view, subtab);$("requests-heading").textContent="用量总览";
   if(view==="chat"){
+    void loadTopology(true);
     loadChat().catch(fail);
-    if(inspectorMode==="topo"){renderTopology(true);loadTopology(true);requestAnimationFrame(()=>drawTopologyLinks());}
-    else if(inspectorMode==="ctx")void refreshContextMonitor(true);
+    if(inspectorOpen)void refreshContextMonitor(true);
   }
   if(view==="usage")loadUsage().catch(fail);
   if(managementPages[view])loadManagement(view).catch(fail);
@@ -102,7 +96,7 @@ export function consoleView(view: string, subtab?: string){
 export function resetConsole(){
   resetExecutions();
   resetMemory();
-  setInspector(null);
+  setInspector(false);
   resetContextMonitor(true);listPages.clear();resetTopology();resetChatNavigation();chatDrafts.clear();
   clearTimeout(cs.timer);cs.timer=undefined;detailCache.clear();resetChatTrace();cs.epoch++;cs.requestVersion++;cs.chatVersion++;cs.detailVersion++;
   $("session-history").close();sh.version++;
@@ -151,11 +145,11 @@ export function drawTokens(u: C.Usage, since: number, until: number){
   for(let at=Math.floor((since+28800000)/step)*step-28800000;at<=until;at+=step)bins.push(map.get(at)||{at,inputTokens:0,outputTokens:0});
   const max=Math.max(3,...bins.map(x=>x.inputTokens+x.outputTokens)),left=48,top=12,width=Math.max(230,svg.clientWidth-64),height=160;
   svg.setAttribute("viewBox","0 0 "+(width+64)+" 210");
-  for(let i=0;i<4;i++){const y=top+height-height*i/3;svg.append(sv("line",{x1:left,x2:left+width,y1:y,y2:y,stroke:"#E4E4E7"}),sv("text",{x:left-9,y:y+4,"text-anchor":"end"},compact(Math.round(max*i/3))));}
+  for(let i=0;i<4;i++){const y=top+height-height*i/3;svg.append(sv("line",{x1:left,x2:left+width,y1:y,y2:y,stroke:"var(--border)"}),sv("text",{x:left-9,y:y+4,"text-anchor":"end"},compact(Math.round(max*i/3))));}
   const cell=width/bins.length,bw=Math.max(2,Math.min(23,cell*.65));
   bins.forEach((b,i)=>{
     const x=left+i*cell+(cell-bw)/2,ih=b.inputTokens/max*height,oh=b.outputTokens/max*height,g=sv("g",{});
-    g.append(sv("title",{},bjTime(b.at)+" 输入 "+nf(b.inputTokens)+" / 输出 "+nf(b.outputTokens)),sv("rect",{x,y:top+height-ih,width:bw,height:ih,fill:"#99F6E4",rx:2}),sv("rect",{x,y:top+height-ih-oh,width:bw,height:oh,fill:"#0F766E",rx:2}));svg.append(g);
+    g.append(sv("title",{},bjTime(b.at)+" 输入 "+nf(b.inputTokens)+" / 输出 "+nf(b.outputTokens)),sv("rect",{x,y:top+height-ih,width:bw,height:ih,fill:"var(--chart-input)",rx:2}),sv("rect",{x,y:top+height-ih-oh,width:bw,height:oh,fill:"var(--chart-output)",rx:2}));svg.append(g);
     if(i%Math.max(1,Math.ceil(bins.length/(width<400?3:6)))===0)svg.append(sv("text",{x:x+bw/2,y:199,"text-anchor":"middle"},step===3600000?bjTime(b.at).slice(-5):bjTime(b.at).slice(0,5)));
   });
   if(!u.summary.measured)svg.append(sv("text",{x:left+width/2,y:85,"text-anchor":"middle"},"暂无已返回的 token 用量"));
@@ -186,7 +180,7 @@ export async function sendChat(event: Event){
     if(current()){cs.awaitingInput="web:"+pending.requestId;cs.chatActive=true;}
     chatDrafts.delete(thread);
     try{sessionStorage.removeItem("joule:web-pending:"+thread);}catch{}
-    if(current()){cs.pending=null;$("chat-input").value="";$("chat-input").readOnly=false;$("chat-send").textContent="发送消息";await loadChat();if(current())$("chat-input").focus();}
+    if(current()){cs.pending=null;const inp=$("chat-input");inp.value="";inp.readOnly=false;inp.style.height="";$("chat-send").textContent="发送消息";await loadChat();if(current())inp.focus();}
   }catch(error){
     if(current()){
       const rejected=error instanceof ApiError && error.status>=400 && error.status<500 && error.status!==429;
@@ -215,9 +209,17 @@ export function initConsole() {
   $("chat-parent").addEventListener("click",()=>chooseChat(cs.chat.thread));
   $("chat-older").addEventListener("click",()=>loadSubagentChat(true));
   $("chat-form").addEventListener("submit",sendChat);
-  $("chat-input").addEventListener("keydown",e=>{if(e.key==="Enter"&&(e.ctrlKey||e.metaKey)){e.preventDefault();$("chat-form").requestSubmit();}});
-  $("chat-reload").addEventListener("click",()=>{cs.chatAfter=null;void refreshContextMonitor(true);loadChat().catch(fail);});
-  $("chat-inspector-topo").addEventListener("click",()=>setInspector(inspectorMode==="topo"?null:"topo"));
-  $("chat-inspector-ctx").addEventListener("click",()=>setInspector(inspectorMode==="ctx"?null:"ctx"));
-  $("chat-inspector-close").addEventListener("click",()=>setInspector(null));
+  const chatInput=$("chat-input");
+  const syncComposerHeight=()=>{chatInput.style.height="auto";chatInput.style.height=Math.min(160,Math.max(48,chatInput.scrollHeight))+"px";};
+  chatInput.addEventListener("input",syncComposerHeight);
+  chatInput.addEventListener("keydown",e=>{if(e.key==="Enter"&&(e.ctrlKey||e.metaKey)){e.preventDefault();$("chat-form").requestSubmit();}});
+  $("chat-reload").addEventListener("click",()=>{cs.chatAfter=null;void loadTopology(true);void refreshContextMonitor(true);loadChat().catch(fail);});
+  $("chat-inspector-ctx").addEventListener("click",()=>setInspector(!inspectorOpen));
+  $("chat-inspector-close").addEventListener("click",()=>setInspector(false));
+  const moreMenu=document.querySelector<HTMLDetailsElement>(".chat-more");
+  if(moreMenu){
+    moreMenu.addEventListener("click",e=>{if(e.target instanceof Element&&e.target.closest("button"))moreMenu.open=false;});
+    document.addEventListener("click",e=>{if(moreMenu.open&&e.target instanceof Node&&!moreMenu.contains(e.target))moreMenu.open=false;});
+    document.addEventListener("keydown",e=>{if(e.key==="Escape"&&moreMenu.open)moreMenu.open=false;});
+  }
 }

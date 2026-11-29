@@ -8,12 +8,6 @@ const $ = <T extends HTMLElement = HTMLElement>(id: string) => {
 
 type NodeMeta = { name: string; role: string; tags: string[] };
 type SeqMeta = { badge: string; text: string; tags: string[] };
-type CompareEntry = {
-  colLabel: string;
-  summary: string;
-  concession: string;
-  rows: readonly [dim: string, other: string, ours: string][];
-};
 
 const nodeMeta: Record<string, NodeMeta> = {
   "in-onebot": {
@@ -136,45 +130,6 @@ const seqMeta: Record<string, SeqMeta> = {
   },
 };
 
-const compareData: Record<string, CompareEntry> = {
-  webhook: {
-    colLabel: "普通聊天 Webhook Bot",
-    summary: "只在 HTTP 请求里同步转发模型和工具，连接超过平台限时就会中途断掉。",
-    concession: "什么时候选它：只需要无状态一问一答、不涉及私有凭证和长耗时构建时，普通 Webhook 更省事。",
-    rows: [
-      ["长耗时派发", "直接在 HTTP RPC 内等待模型 SSE，响应时间一长就被网关或 IoContext 强杀。", "alarm() 首行零前置 await 同步派发 ModelAlarm，waitUntil() 完整消费长流式响应。"],
-      ["多步编排", "每次工具调用都往返一轮模型推理，大段 JSON 返回直接撑爆上下文窗口。", "QuickJS Code Mode 单轮串联多步工具与沙盒调用，中间数据留在沙盒内部消化。"],
-      ["凭证与权限", "环境变量和 Token 挂在同一个上下文里，群聊很容易顺手把敏感信息带出来。", "零信任 Proxy 强注 _meta.caller；共享凭证宿主代附头，群聊和子任务绝不触碰原文。"],
-      ["实时看过程", "做完才回一条长消息，中途干到哪一步、卡在哪全靠猜。", "RequestsDO CQRS 150ms 增量投影，管理台直接看 update_steps 与 TurnTiming 而不打断执行。"],
-      ["闪断与防重", "失败直接整体重试，极易在群里重复发两遍消息或重复写远端接口。", "四元组发送账本持久化追踪状态，断连进入 outcome_unknown 强制核对、严禁自动重放。"],
-    ],
-  },
-  cli: {
-    colLabel: "单机 CLI / 本地 Agent",
-    summary: "绑在一台本机终端里跑，合上电脑盖子就断联，也没法在群里和团队事件联动。",
-    concession: "什么时候选它：就在当前本地仓库旁边改两行代码、不需要定时触发与跨群通知时，本机 CLI 最趁手。",
-    rows: [
-      ["在线与入站", "依赖笔记本一直开机和终端挂着，手机或群里突然 @ 时往往连不上。", "Cloudflare Workers + 9 个 DO 7×24 云端常驻，QQ、Web、GitHub 与 Gmail 随时唤醒。"],
-      ["算力隔离", "所有命令都在宿主机当前目录跑，跑陌生脚本很容易误伤本机环境。", "云端 Container、Cua 真机反向桥、一次性 Windows WSB 按风险级别自动分流。"],
-      ["跨设备协同", "换一台虚拟机或办公 Mac 就要重新配一整套环境与历史上下文。", "云端保留长期记忆、规则和 R2 工作区快照；真机通过 443 反向 WS 即插即用。"],
-      ["审批与风控", "命令往往顺手就跑下去了，缺少统一的资源绑定与高危变更审批记录。", "Cloudflare 资源创建与权限边调整走管理台 10m 一次性审批，拒绝则零写入。"],
-      ["可观测性", "历史日志散落在各次终端滚动缓冲里，很难回溯哪轮工具耗时异常。", "RequestsDO 统一沉淀 1,000 条 ops_logs 与 TTFT 遥测，主人可直接自诊。"],
-    ],
-  },
-  shared: {
-    colLabel: "多群共用简单脚本",
-    summary: "一个机器人号拉进所有群，谁都能调用同样记忆和机器，越权串台风险极高。",
-    concession: "什么时候选它：只在完全可信的两三人内网小脚本里跑固定指令，不需要分会话授权时可以凑合用。",
-    rows: [
-      ["身份隔离", "群聊与私聊混用一套内存和提示词，群友的玩笑可能改写主人的行为规则。", "owner / group / private 命名空间硬隔离，宿主强校验 input 来源并拒信模型伪参。"],
-      ["跨群文件", "靠复制粘贴或公网临时链接传文件，谁能看、能改没有清晰边界。", "agent_send 仅沿显式 Grant 的有向边通信，附件全文扫凭据后只读落盘 /work/agent-files/。"],
-      ["规则生效", "改完配置经常要重启服务，或者等旧缓存过期才生效。", "主线程规则走双版本 CAS，每次 prepare 无缓存直读本地 SQLite 立即生效。"],
-      ["真机分配", "一旦接入个人电脑，所有群都能看见并操作同一台桌面和文件系统。", "管理台按会话精确勾选授权哪台 Cua 设备，桥侧硬屏蔽危险宿主文件传输工具。"],
-      ["冲突自愈", "群里出现互相矛盾的指令后静默覆盖旧记录，很难发现何时被改坏。", "证据记忆冲突自动入队，暂停画像自动复核等待主人拍板，并支持可恢复软遗忘。"],
-    ],
-  },
-};
-
 function renderTags(container: HTMLElement, tags: string[]) {
   const nodes = tags.map(t => {
     const span = document.createElement("span");
@@ -219,16 +174,18 @@ type PixelCell = {
   isCyan: boolean;
 };
 
-const LOGICAL_SIZE = 580;
-const PIXEL_GRID = 76;
+const PIXEL_COLS = 104;
+const PIXEL_ROWS = 70;
+const CELL_STEP = 6.5;
+const LOGICAL_W = PIXEL_COLS * CELL_STEP;
+const LOGICAL_H = PIXEL_ROWS * CELL_STEP;
 
 function buildPixelGrid(): PixelCell[] {
-  const step = LOGICAL_SIZE / PIXEL_GRID;
   return JOULE_PIXELS.map(([gx, gy, r, g, b]) => ({
     gx,
     gy,
-    x: gx * step,
-    y: gy * step,
+    x: gx * CELL_STEP,
+    y: gy * CELL_STEP,
     vx: 0,
     vy: 0,
     r,
@@ -244,24 +201,24 @@ function startPixelEngine(cells: PixelCell[]) {
   if (!ctx || cells.length === 0) return;
 
   const dpr = Math.min(2, window.devicePixelRatio || 1);
-  jouleCanvas.width = LOGICAL_SIZE * dpr;
-  jouleCanvas.height = LOGICAL_SIZE * dpr;
+  jouleCanvas.width = LOGICAL_W * dpr;
+  jouleCanvas.height = LOGICAL_H * dpr;
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-  const step = LOGICAL_SIZE / PIXEL_GRID;
+  const step = CELL_STEP;
   const block = Math.max(2, step - 1.0);
   let pointerX = -9999;
   let pointerY = -9999;
   let pointerActive = false;
   let pulseTime = -9999;
-  let pulseX = LOGICAL_SIZE * 0.5;
-  let pulseY = LOGICAL_SIZE * 0.5;
+  let pulseX = LOGICAL_W * 0.5;
+  let pulseY = LOGICAL_H * 0.5;
 
   const updatePointer = (e: PointerEvent) => {
     const rect = jouleCanvas.getBoundingClientRect();
     if (!rect.width || !rect.height) return;
-    pointerX = ((e.clientX - rect.left) / rect.width) * LOGICAL_SIZE;
-    pointerY = ((e.clientY - rect.top) / rect.height) * LOGICAL_SIZE;
+    pointerX = ((e.clientX - rect.left) / rect.width) * LOGICAL_W;
+    pointerY = ((e.clientY - rect.top) / rect.height) * LOGICAL_H;
     pointerActive = true;
   };
 
@@ -283,13 +240,14 @@ function startPixelEngine(cells: PixelCell[]) {
 
   const frame = (now: number) => {
     const isDark = document.body.classList.contains("dark");
+    const drawBlock = isDark ? Math.max(2, step - 0.65) : block;
     const accentColor = isDark ? "#6fe0a0" : "#0d7148";
     const t = reducedMotion ? 0 : now;
-    const sweep = ((t * 0.048) % (PIXEL_GRID * 2 + 40)) - 20;
+    const sweep = ((t * 0.048) % ((PIXEL_COLS + PIXEL_ROWS) + 40)) - 20;
     const pulseElapsed = now - pulseTime;
     const pulseRadius = pulseElapsed >= 0 && pulseElapsed < 800 ? pulseElapsed * 0.68 : -1;
 
-    ctx.clearRect(0, 0, LOGICAL_SIZE, LOGICAL_SIZE);
+    ctx.clearRect(0, 0, LOGICAL_W, LOGICAL_H);
 
     for (let i = 0; i < cells.length; i++) {
       const c = cells[i]!;
@@ -339,6 +297,17 @@ function startPixelEngine(cells: PixelCell[]) {
       let gg = c.g;
       let bb = c.b;
 
+      if (isDark && !c.isCyan) {
+        const maxC = Math.max(rr, gg, bb);
+        if (maxC <= 32) {
+          rr = 34; gg = 42; bb = 54;
+        } else if (maxC < 150) {
+          rr = Math.min(255, Math.round(Math.pow(rr / 255, 0.74) * 235 + 18));
+          gg = Math.min(255, Math.round(Math.pow(gg / 255, 0.74) * 235 + 18));
+          bb = Math.min(255, Math.round(Math.pow(bb / 255, 0.74) * 235 + 18));
+        }
+      }
+
       if (c.isCore) {
         const glow = Math.round((Math.sin(t * 0.005) * 0.5 + 0.5) * 34);
         rr = Math.min(255, rr + glow);
@@ -360,7 +329,7 @@ function startPixelEngine(cells: PixelCell[]) {
       }
 
       ctx.fillStyle = `rgb(${rr},${gg},${bb})`;
-      ctx.fillRect(c.x, c.y, block, block);
+      ctx.fillRect(c.x, c.y, drawBlock, drawBlock);
     }
 
     if (pointerActive) {
@@ -593,43 +562,17 @@ playBtn.addEventListener("click", () => {
   }, 1600);
 });
 
-/* Chapter 5: Interactive Comparison Table */
-const cmpTabs = Array.from(document.querySelectorAll<HTMLButtonElement>("#cmp-tabs .t-btn"));
-const cmpSummary = $("cmp-summary");
-const cmpColOther = $("cmp-col-other");
-const cmpRows = $("cmp-rows");
-const cmpConcession = $("cmp-concession");
+/* Chapter 5: Highlights Filter */
+const hlFilterBtns = Array.from(document.querySelectorAll<HTMLButtonElement>("#hl-filters .t-btn"));
+const hlCards = Array.from(document.querySelectorAll<HTMLElement>("#hl-grid .hl-card"));
 
-function renderCompare(key: string) {
-  const entry = compareData[key] ?? compareData.webhook!;
-  for (const b of cmpTabs) b.classList.toggle("active", b.dataset.cmp === key);
-  cmpColOther.textContent = entry.colLabel;
-  cmpSummary.textContent = entry.summary;
-  cmpConcession.textContent = entry.concession;
-
-  const rowNodes = entry.rows.map(([dim, other, ours]) => {
-    const row = document.createElement("div");
-    row.className = "cmp-tr";
-
-    const d = document.createElement("div");
-    d.className = "cmp-dim";
-    d.textContent = dim;
-
-    const o = document.createElement("div");
-    o.className = "cmp-bad";
-    o.textContent = other;
-
-    const u = document.createElement("div");
-    u.className = "cmp-good";
-    u.textContent = ours;
-
-    row.replaceChildren(d, o, u);
-    return row;
+for (const btn of hlFilterBtns) {
+  btn.addEventListener("click", () => {
+    const filter = btn.dataset.hlFilter ?? "all";
+    for (const b of hlFilterBtns) b.classList.toggle("active", b === btn);
+    for (const card of hlCards) {
+      const tags = (card.dataset.hl ?? "all").split(/\s+/);
+      card.hidden = filter !== "all" && !tags.includes(filter);
+    }
   });
-  cmpRows.replaceChildren(...rowNodes);
 }
-
-for (const b of cmpTabs) {
-  b.addEventListener("click", () => renderCompare(b.dataset.cmp ?? "webhook"));
-}
-renderCompare("webhook");
