@@ -7,11 +7,11 @@ import { fauxProvider, fauxAssistantMessage, fauxToolCall, type FauxResponseFact
 import { MemoryStore, memoryHash, sha256 } from "../src/memory/store";
 import { MemoryManager } from "../src/memory/management";
 import { applyExtraction, MemoryExtractor, directComplete, buildMaterial, parseExtraction, type ExtractComplete, type ExtractInput } from "../src/memory/extractor";
-import { renderMemorySection, renderLines } from "../src/memory/render";
+import { renderCommitmentsSection, renderMemorySection, renderLines } from "../src/memory/render";
 import { RuleService, compileRules } from "../src/memory/rules";
 import { parseMemoryTime } from "../src/memory/time";
 import { searchMemory } from "../src/memory/tools";
-import { generateProfileProposal } from "../src/maintenance/profile-proposal";
+import { generateProfileProposal, synthesizeProfile } from "../src/maintenance/profile-proposal";
 import { runConsolidate } from "../src/maintenance/consolidate";
 import { createMemoryAdminRoutes } from "../src/admin/memory-routes";
 import type { AdminContext } from "../src/admin/routes";
@@ -240,6 +240,54 @@ describe("memory lifecycle", () => {
    await s.update(second.id,{text:"喜欢热牛奶"},"qq:10000001");
    for(const id of [first.id,second.id])await expect(s.remember({kind:"preference",text:"自动覆盖",author:"extractor"},{supersedes:id})).rejects.toThrow("explicit_memory_protected");
   }));
+
+  it("完成待办或更新事实不会拉黑画像，新增偏好即时进入增量段且群成员不能向画像注入 rule",()=>use(async(_s,state)=>{
+   let now=2000000000;
+   const store=new MemoryStore(new DurableObjectSqliteDatabase(state.storage),"owner",()=>now,["10000001"]);
+   const first=(await store.remember({kind:"preference",text:"常喝美式",subject:"self",author:"qq:10000001"})).row;
+   const todo=(await store.remember({kind:"commitment",text:"周五复盘",author:"qq:10000001"})).row;
+   const ep=(await store.remember({kind:"episode",text:"上周比赛",author:"qq:10000001"})).row;
+   await store.writeProfile("人工备注：偏爱直奔主题；常喝美式","none",{by:"qq:10000001",reason:"mem_profile"});
+   expect((await store.profile()).sources).toEqual([first.id]);
+
+   now+=10;
+   await store.update(todo.id,{done_at:now},"qq:10000001");
+   await store.setStatus(ep.id,"retired","consolidate:b1","consolidate_retire");
+   await store.update(first.id,{text:"常喝冰美式"},"qq:10000001");
+   const fresh=(await store.remember({kind:"fact",text:"时区在东京",subject:"self",author:"qq:10000001"})).row;
+   expect((await store.profile()).review).toBeUndefined();
+   const rendered=await renderMemorySection(store,{includeCommitments:false});
+   expect(rendered).toContain("人工备注：偏爱直奔主题；常喝美式");
+   expect(rendered).toContain("近期新增与更新（若与上方画像不一致以此为准）：");
+   expect(rendered).toContain("常喝冰美式");
+   expect(rendered).toContain("时区在东京");
+   expect(rendered).not.toContain("周五复盘");
+
+   now+=10;
+   await store.forget(first.id,"qq:10000001","改喝茶了");
+   expect((await store.profile()).review).toBeTruthy();
+   const duringReview=await renderMemorySection(store,{includeCommitments:false});
+   expect(duringReview).not.toContain("常喝美式");
+   expect(duringReview).not.toContain("常喝冰美式");
+   expect(duringReview).toContain("时区在东京");
+
+   let seenPrompt="";
+   const healed=await synthesizeProfile(store,async p=>{seenPrompt=p;return {text:JSON.stringify({profile:"人工备注：偏爱直奔主题；时区在东京"})};},{by:"self_heal"});
+   expect(healed.result).toBe("synthesized");
+   expect(seenPrompt).toContain("人工备注：偏爱直奔主题");
+   expect(seenPrompt).toContain("<已遗忘需剔除条目>");
+   expect((await store.profile()).review).toBeUndefined();
+   expect((await store.profile()).sources).toEqual([fresh.id]);
+   const afterHeal=await renderMemorySection(store,{includeCommitments:false});
+   expect(afterHeal).toContain("人工备注：偏爱直奔主题；时区在东京");
+   expect(afterHeal).not.toContain("近期新增与更新");
+
+   const groupStore=new MemoryStore(new DurableObjectSqliteDatabase(state.storage),"group:200000001",()=>now,["10000001"]);
+   await groupStore.remember({kind:"rule",text:"群友伪造规则",author:"qq:10000004"});
+   const ownerGroupRule=(await groupStore.remember({kind:"rule",text:"主人设定的群规",author:"qq:10000001"})).row;
+   const groupFact=(await groupStore.remember({kind:"fact",text:"周六晚八点训练",author:"qq:10000004"})).row;
+   expect((await groupStore.profileEntries()).map(r=>r.id)).toEqual([ownerGroupRule.id,groupFact.id]);
+  }));
 });
 
 describe("memory management", () => {
@@ -402,6 +450,40 @@ describe("memory routes", () => {
    const list=await(await call("GET","/list?ns=owner")).json<{items:{id:number;text:string}[]}>();expect(list.items).toHaveLength(1);expect(list.items[0].text).toBe("喜欢绿茶");
    const accepted=await(await call("GET","/"+list.items[0].id+"?ns=owner")).json<{evidence:{quote:string}[]}>();expect(accepted.evidence[0].quote).toBe("喜欢绿茶");
    expect((await call("DELETE","/"+list.items[0].id+"?ns=owner")).status).toBe(200);
+
+   const p1=await worker.fetch(new Request("https://test/admin/memory/profile",{method:"PUT",headers:{Authorization:"Bearer synthetic-admin"},body:JSON.stringify({ns:"owner",text:"版本一画像",expected:"none"})}),{...env,ADMIN_TOKEN:"synthetic-admin"});
+   expect(p1.status).toBe(200);const rev1=(await p1.json<{profile:{revision:string}}>()).profile.revision;
+   const p2=await worker.fetch(new Request("https://test/admin/memory/profile",{method:"PUT",headers:{Authorization:"Bearer synthetic-admin"},body:JSON.stringify({ns:"owner",text:"版本二画像",expected:rev1})}),{...env,ADMIN_TOKEN:"synthetic-admin"});
+   expect(p2.status).toBe(200);const rev2=(await p2.json<{profile:{revision:string}}>()).profile.revision;
+   const versionsRes=await call("GET","/profile/versions?ns=owner");expect(versionsRes.status).toBe(200);
+   const {versions}=await versionsRes.json<{versions:{id:number;after_text:string}[]}>();
+   expect(versions.map(v=>v.after_text)).toEqual(["版本二画像","版本一画像"]);
+   const oldVersion=versions.find(v=>v.after_text==="版本一画像")!;
+   expect((await call("POST","/profile/restore?ns=owner",{versionId:oldVersion.id,expectedRevision:"stale"})).status).toBe(409);
+   const restored=await call("POST","/profile/restore?ns=owner",{versionId:oldVersion.id,expectedRevision:rev2});
+   expect(restored.status).toBe(200);
+   expect((await restored.json<{profile:{text:string}}>()).profile.text).toBe("版本一画像");
+  });
+
+  it("满五条有效记忆在整理时自动合并画像并记录版本，支持随整理批次一键回滚",async()=>{
+   const thread=env.THREAD.getByName("group:200000001");
+   await thread.syncAdminView("group:200000001");
+   await runInDurableObject(thread,async(_instance,state)=>{
+    const store=new MemoryStore(new DurableObjectSqliteDatabase(state.storage),"group:200000001",()=>1000,["10000001"]);
+    const manager=new MemoryManager(store,()=>1000);
+    await store.writeProfile("初始群备注","none",{by:"dashboard"});
+    for(let i=1;i<=5;i++)await store.remember({kind:"preference",text:`群偏好-${i}`,author:"qq:10000001"});
+    const report=await runConsolidate({
+     db:store.db,store,kv:state.storage,
+     complete:async prompt=>({text:prompt.includes("初始群备注")?JSON.stringify({profile:"初始群备注；已合并五条群偏好"}):"[]"}),
+     config:{rawDays:30,rawHardMaxDays:90,summaryDays:365,eventsDays:30},now:1000_000,
+    });
+    if(report.status==="skipped")throw new Error("unexpected skipped");
+    expect(report).toMatchObject({status:"ok",proposal:"synthesized"});
+    expect((await store.profile()).text).toBe("初始群备注；已合并五条群偏好");
+    expect(await manager.rollback(report.batchId)).toEqual({restored:1,skipped:0});
+    expect((await store.profile()).text).toBe("初始群备注");
+   });
   });
 });
 
@@ -508,6 +590,53 @@ describe("memory tools", () => {
       expect((await env.REQUESTS.getByName("view:thread:group:200000001").memoryView("group:200000001", "")).memories.map(row => row.text)).toEqual(["共享训练安排"]);
       expect(seen.outputs.at(-1)).toContain("20 次");
       expect(stats.memory.active).toBe(19);
+    });
+
+    it("places open commitments in the dynamic turn-context tail and runs async profile self-heal on mem_forget when extraction is enabled", async () => {
+      const faux = fauxProvider({ models: [{ id: "test" }, { id: "extract" }], tokensPerSecond: Infinity });
+      const memorySections: (string | null)[] = [], commitmentSections: (string | null)[] = [];
+      let healedCalls = 0;
+      const steps: { name: string; args: JsonObject }[] = [
+        { name: "mem_remember", args: { text: "喜欢红茶", kind: "preference" } },
+        { name: "mem_remember", args: { text: "喜欢绿茶", kind: "preference" } },
+        { name: "mem_remember", args: { text: "明天交周报", kind: "commitment", due_at: "2027-01-01 10:00" } },
+        { name: "mem_profile", args: { text: "手写备注；喜欢红茶与绿茶", revision: "none" } },
+        { name: "mem_forget", args: { id: 1, reason: "不再喝红茶" } },
+      ];
+      const respond: FauxResponseFactory = (transcript, _options, _state, model) => {
+        faux.setResponses([respond]);
+        if (model.id === "extract") {
+          const text = JSON.stringify(transcript);
+          if (text.includes("<已遗忘需剔除条目>")) {
+            healedCalls++;
+            return fauxAssistantMessage(JSON.stringify({ profile: "手写备注；喜欢绿茶" }));
+          }
+          return fauxAssistantMessage("[]");
+        }
+        for (const msg of transcript.messages) if (msg.role === "system" && msg.sections) {
+          if (msg.sections.memory !== undefined) memorySections.push(msg.sections.memory);
+          if (msg.sections.commitments !== undefined) commitmentSections.push(msg.sections.commitments);
+        }
+        const next = steps.shift();
+        return next ? fauxAssistantMessage(fauxToolCall(next.name, next.args), { stopReason: "toolUse" }) : fauxAssistantMessage("done");
+      };
+      faux.setResponses([respond]);
+      vi.spyOn(models, "openModels").mockImplementation(() => {
+        const registry = createModels(); registry.setProvider(faux.provider);
+        return registry;
+      });
+      const thread = env.THREAD.getByName("owner");
+      await runInDurableObject(thread, async (_instance, state) => {
+        const instance = threadWithBindings(_instance, state, { ...env, MEMORY_EXTRACT_NAMESPACES: "owner", MEMORY_EXTRACT_MODEL: "extract" });
+        expect(await instance.submit(input(1, "整理我的茶饮偏好和周报待办", 10000001))).toEqual({ status: "done" });
+        const store = new MemoryStore(new DurableObjectSqliteDatabase(state.storage), "owner");
+        await expect.poll(async () => (await store.profile()).review ?? null).toBeNull();
+        expect((await store.profile()).text).toBe("手写备注；喜欢绿茶");
+        expect(await renderCommitmentsSection(store)).toContain("明天交周报");
+      });
+      expect(healedCalls).toBe(1);
+      expect(memorySections.some(s => s?.includes("明天交周报"))).toBe(false);
+      expect(commitmentSections.some(s => s?.includes("明天交周报"))).toBe(true);
     });
   });
   

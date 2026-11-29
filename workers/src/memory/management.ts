@@ -3,7 +3,7 @@ import { Check } from "typebox/value";
 import { CandidateInputSchema, type MemoryCandidate, type MemoryEditor } from "./editor";
 import type { SqliteExecutor, SqliteValue } from "@earendil-works/chord/sqlite";
 import { MemoryStore, MemoryStoreError, memoryHash, nowSec, sha256 } from "./store";
-import { MEMORY_KINDS, MEMORY_STATUSES, type MemoryKind, type MemoryLinkRow, type MemoryRow, type MemoryStatus, type MemoryVersionRow } from "./types";
+import { MEMORY_KINDS, MEMORY_STATUSES, type MemoryKind, type MemoryLinkRow, type MemoryRow, type MemoryStatus, type MemoryVersionRow, type ProfileVersionRow } from "./types";
 import { effectiveMemory } from "./lifecycle";
 import { containsSecret } from "./secrets";
 
@@ -154,7 +154,8 @@ export class MemoryManager {
       if (job?.status === "running") throw new MemoryAdminError("conflict");
       const versions = await tx.all<MemoryVersionRow>(`SELECT v.* FROM memory_versions v JOIN memories m ON m.id = v.memory_id
         WHERE m.ns = ? AND v.by = ? AND NOT EXISTS (SELECT 1 FROM memory_imported_versions h WHERE h.version_id = v.id) ORDER BY v.id`, this.store.ns, `consolidate:${batchId}`);
-      if (!versions.length && !job) throw new MemoryAdminError("not_found");
+      const profileChange = await tx.get<ProfileVersionRow>("SELECT * FROM profile_versions WHERE ns = ? AND by = ? ORDER BY id DESC LIMIT 1", this.store.ns, `consolidate:${batchId}`);
+      if (!versions.length && !profileChange && !job) throw new MemoryAdminError("not_found");
       const entries = new Map<number, MemoryVersionRow[]>();
       for (const version of versions) entries.set(version.memory_id, [...entries.get(version.memory_id) ?? [], version]);
       let restored = 0, skipped = 0;
@@ -168,9 +169,45 @@ export class MemoryManager {
         await this.replace(tx, current, { ...current, status: before.status, until: before.until }, `rollback:${batchId}`, "rollback");
         restored++;
       }
+      if (profileChange) {
+        const latestProfile = await tx.get<ProfileVersionRow>("SELECT * FROM profile_versions WHERE ns = ? ORDER BY id DESC LIMIT 1", this.store.ns);
+        const currentProfile = await this.store.profile(tx);
+        const targetText = profileChange.before_text ?? "";
+        if (latestProfile?.id === profileChange.id && currentProfile.revision === profileChange.revision && !currentProfile.review
+          && !containsSecret(targetText) && new TextEncoder().encode(targetText).byteLength <= 4096) {
+          const nextRevision = targetText.trim() ? sha256(targetText).slice(0, 16) : "none";
+          if (!targetText.trim()) {
+            await tx.run("DELETE FROM profile WHERE ns = ?", this.store.ns);
+            await tx.run("DELETE FROM profile_review WHERE ns = ?", this.store.ns);
+            await tx.run("DELETE FROM profile_sources WHERE ns = ?", this.store.ns);
+          } else {
+            await tx.run(`INSERT INTO profile(ns,text,revision,updated_at) VALUES (?,?,?,?)
+              ON CONFLICT(ns) DO UPDATE SET text=excluded.text,revision=excluded.revision,updated_at=excluded.updated_at`,
+              this.store.ns, targetText, nextRevision, this.now());
+            await this.store.approveProfileSources(tx);
+          }
+          await tx.run("INSERT INTO profile_versions(ns, at, by, revision, before_text, after_text, reason) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            this.store.ns, this.now(), `rollback:${batchId}`, nextRevision, profileChange.after_text, targetText, "rollback");
+          restored++;
+        } else {
+          skipped++;
+        }
+      }
       await tx.run("DELETE FROM memory_pair_checks WHERE batch_id = ? AND a_id IN (SELECT id FROM memories WHERE ns = ?)", batchId, this.store.ns);
       return { restored, skipped };
     });
+  }
+  profileVersions(limit = 50) { return this.store.profileVersions(limit); }
+  async restoreProfile(versionId: number, expectedRevision: string) {
+    try {
+      const result = await this.store.restoreProfile(versionId, expectedRevision, "dashboard");
+      if (result.notFound) throw new MemoryAdminError("not_found");
+      if (!result.ok) throw new MemoryAdminError("conflict");
+      return result.current;
+    } catch (error) {
+      if (error instanceof MemoryStoreError) throw new MemoryAdminError("invalid");
+      throw error;
+    }
   }
   async recoverInterruptedJobs() {
     await this.db.run("UPDATE memory_jobs SET status = 'interrupted', finished_at = ? WHERE ns = ? AND status = 'running'", Date.now(), this.store.ns);
@@ -204,9 +241,12 @@ export class MemoryManager {
       if (decision === "accepted") {
         if (row.entries_hash !== await this.store.profileFingerprint(tx)) throw new MemoryAdminError("conflict");
         if (new TextEncoder().encode(row.text).byteLength > 4096 || containsSecret(row.text)) throw new MemoryAdminError("invalid");
+        const existing = await tx.get<{ text: string }>("SELECT text FROM profile WHERE ns = ?", this.store.ns);
         await tx.run(`INSERT INTO profile(ns,text,revision,updated_at) VALUES (?,?,?,?)
           ON CONFLICT(ns) DO UPDATE SET text=excluded.text,revision=excluded.revision,updated_at=excluded.updated_at`, this.store.ns, row.text, revision, this.now());
         await this.store.approveProfileSources(tx);
+        await tx.run("INSERT INTO profile_versions(ns, at, by, revision, before_text, after_text, reason) VALUES (?, ?, 'dashboard', ?, ?, ?, ?)",
+          this.store.ns, this.now(), revision, existing ? existing.text : null, row.text, `accept_proposal:#${id}`);
       }
       await tx.run("UPDATE memory_proposals SET status = ?, decided_at = ?, applied_revision = ? WHERE id = ? AND ns = ?", decision, this.now(), revision, id, this.store.ns);
       return { id, status: decision, revision };

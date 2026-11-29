@@ -29,3 +29,15 @@ export const MemoryJobsSchema = Type.Object({ jobs: Type.Array(Type.Object({ id:
 export const MemoryProposalsSchema = Type.Object({ proposals: Type.Array(Type.Object({ id: Type.Number(), text: Type.String(), based_on_revision: Type.String() })) });
 
 export const MemoryCandidatesSchema=Type.Object({candidates:Type.Array(Type.Object({id:Type.Number(),input_json:Type.String(),target_id:Type.Number(),target_version:Type.Number(),created_at:Type.Number()}))});
+export const ProfileVersionsSchema = Type.Object({
+  versions: Type.Array(Type.Object({
+    id: Type.Number(),
+    ns: Type.String(),
+    at: Type.Number(),
+    by: Type.String(),
+    revision: Type.String(),
+    before_text: Type.Union([Type.String(), Type.Null()]),
+    after_text: Type.String(),
+    reason: Type.Union([Type.String(), Type.Null()]),
+  })),
+});

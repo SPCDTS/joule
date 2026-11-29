@@ -52,6 +52,17 @@ export interface MemoryVersionRow {
   reason: string | null;
 }
 
+export interface ProfileVersionRow {
+  id: number;
+  ns: string;
+  at: number;
+  by: string;
+  revision: string;
+  before_text: string | null;
+  after_text: string;
+  reason: string | null;
+}
+
 export type MemoryRel = "supersedes" | "related";
 export interface MemoryLinkRow { from_id: number; to_id: number; rel: MemoryRel; created_at: number }
 

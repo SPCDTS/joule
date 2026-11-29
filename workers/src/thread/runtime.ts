@@ -18,7 +18,7 @@ import { requestTrace } from '../requests/trace';
 import { MemoryStore } from '../memory/store';
 import { createMemoryTools, type MemoryBinding } from '../memory/tools';
 import { MEMORY_RULE } from '../memory/contracts';
-import { renderMemorySection } from '../memory/render';
+import { renderCommitmentsSection, renderMemorySection } from '../memory/render';
 import { RuleService, renderRules, ruleScopeForInput } from '../memory/rules';
 import { formatBeijingTime } from '../memory/time';
 import { skillRuntimeExtension } from "../skill-runtime/tools";
@@ -87,6 +87,7 @@ export interface ThreadRuntimeHost {
   mcpAuthority(input: InboundRow | undefined): Promise<McpAuthority | undefined>;
   deliver(input: InboundRow, text: string, outputId: string, options?: { target?: Target; attachments?: AssetRef[] }): Promise<{ status: string; message_id?: string; reason?: string }>;
   syncSelfModel(): Promise<void>;
+  scheduleProfileSelfHeal?(): void;
   audit(kind: string, detail: object): Promise<unknown>;
   runtimeWake(wake: ReturnType<Harness['wake']>): Promise<void>;
   closed(): void;
@@ -108,7 +109,7 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
   });
   const monitor = contextSource(host.ctx.storage, () => harness);
   const models = captureModels(host.models(), host.env, host.ctx, { thread: await host.namespace(), actor: "thread", purpose: "conversation" }, trace.binding, monitor.origin), selection = (await host.loadSettings(true)).model;
-  const memory = new MemoryStore(host.database, await host.namespace());
+  const memory = new MemoryStore(host.database, await host.namespace(), undefined, ownerIds(host.env));
   // 相同 storage 对象共享事务队列，避免宿主写入被 Pi 的事务一起回滚。
   const storage = await openDurableObjectSqliteStorage(host.observedStorage, { prefix: "pi_" });
   host.installProjection();
@@ -186,7 +187,7 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
       }),
       section("persona", async (api, c) => (await host.currentInput(harness, api.read, api.conversationId, c))?.persona_text || undefined),
       section("skills", () => host.skills.section(), { tag: false }),
-      section("memory", () => renderMemorySection(memory), { tag: false }),
+      section("memory", () => renderMemorySection(memory, { includeCommitments: false }), { tag: false }),
       section("memory-rules", (api, callContext) => renderRules(async () => {
         const input = await host.currentInput(harness, api.read, api.conversationId, callContext);
         const scope = ruleScopeForInput(memory.ns, input, ownerIds(host.env), await host.sessionGeneration());
@@ -200,7 +201,7 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
       const source = await host.database.get<InboundRow>("SELECT * FROM inbound WHERE turn_id=? AND platform_message_id=? AND user_id=? ORDER BY rowid DESC LIMIT 1", binding.turnId, binding.messageId, binding.userId);
       if (!source) throw new Error("memory_source_denied");
       return host.env.THREAD.getByName(ns).rememberFromOwner(ns, input, options, { inputId: source.message_id, generation: source.session_generation });
-    } }), ...(memory.ns === "owner" ? createGmailTools(async (api, callContext) => {
+    }, onForget: () => host.scheduleProfileSelfHeal?.() }), ...(memory.ns === "owner" ? createGmailTools(async (api, callContext) => {
       const input = await host.currentInput(harness, api, api.conversationId, callContext);
       return input ? host.ownerTurnKind(input) : undefined;
     }, () => host.env.EVENTS.getByName("main")) : []),
@@ -461,6 +462,7 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
         const ms = input.received_at < 1e12 ? input.received_at * 1000 : input.received_at;
         return `现在是北京时间 ${formatBeijingTime(ms)}（${WEEKDAYS[new Date(ms + 8 * 3600_000).getUTCDay()]}）；今天、明天、下周等相对时间按北京时间理解。`;
       }),
+      section("commitments", () => renderCommitmentsSection(memory)),
       section("turn-steps", async (api, callContext) => {
         const input = await host.currentInput(harness, api.read, api.conversationId, callContext);
         if (!input || !stepsTurnAllowed(input.kind)) return undefined;

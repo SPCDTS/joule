@@ -4,7 +4,7 @@ import { api, ApiError, readApi } from "./api";
 import { Type, type Static } from "typebox";
 import { Check } from "typebox/value";
 import * as C from "./app-contracts";
-import { MemoryDetailSchema, MemoryJobsSchema, MemoryProposalsSchema, MemoryCandidatesSchema } from "./history-contracts";
+import { MemoryDetailSchema, MemoryJobsSchema, MemoryProposalsSchema, MemoryCandidatesSchema, ProfileVersionsSchema } from "./history-contracts";
 import { MemoryEditorSchema, CandidateInputSchema } from "../src/memory/editor";
 import { parseMemoryTime, formatBeijingTime } from "../src/memory/time";
 import { ADMIN_PAGE_SIZE } from "../src/admin/pagination";
@@ -14,8 +14,8 @@ import { ruleEditor } from "./memory-rules";
 type Row = Static<typeof C.MemoryRow>;
 type Detail = Static<typeof MemoryDetailSchema>;
 const kinds: Record<string,string> = {fact:"事实",preference:"偏好",rule:"要求",commitment:"承诺 / 待办",episode:"经历"};
-const authors:Record<string,string>={dashboard:"管理台",admin:"管理台",extractor:"自动抽取",import:"导入"};
-const authorName = (author:string) => (authors[author]??(author.startsWith("qq:")?"会话显式记录 · "+author:author));
+const authors:Record<string,string>={dashboard:"管理台",admin:"管理台",extractor:"自动抽取",import:"导入",self_heal:"遗忘自愈",consolidate:"夜间整理"};
+const authorName = (author:string) => (authors[author]??(author.startsWith("qq:")?"会话显式记录 · "+author:author.startsWith("consolidate:")?"整理合并 · "+author.slice(12,20):author.startsWith("rollback:")?"批次回滚 · "+author.slice(9,17):author));
 const statuses: Record<string,string> = {active:"活跃",superseded:"已替代",retired:"已归档",orphaned:"来源已撤回",forgotten:"已遗忘"};
 export const mm = {page:1,key:"",total:0,version:0,loadVersion:0,loadedNs:""};
 const drafts = new Map<string,{text:string;revision:string}>();
@@ -66,7 +66,10 @@ export async function loadMemory() {
     $("profile-meta").textContent=list.profile.review?"待复核 · 暂停使用":list.profile.text?"每轮使用 · "+new TextEncoder().encode(list.profile.text).byteLength+" / 4096 字节":"未创建";
     $("profile-review").hidden=!list.profile.review;$("profile-review").textContent=list.profile.review??"";
     $("profile-text").textContent=list.profile.text||"保存长期偏好与要求，或在“待确认与整理”中生成画像建议。";
-    $("profile-sources").replaceChildren(...(list.profile.sources??[]).slice(0,12).map(id=>el("button",{className:"btn compact",text:"依据 #"+id,onclick:()=>memoryDetail(id,ns)})));
+    $("profile-sources").replaceChildren(
+      el("button",{className:"btn compact",text:"画像历史",onclick:()=>void profileHistory(ns)}),
+      ...(list.profile.sources??[]).slice(0,12).map(id=>el("button",{className:"btn compact",text:"依据 #"+id,onclick:()=>memoryDetail(id,ns)}))
+    );
     if((list.profile.sources?.length??0)>12)$("profile-sources").append(el("span",{text:"共 "+list.profile.sources!.length+" 条依据"}));
     if(!list.items.length){$("memories").append(el("tr",{},[el("td",{colspan:5,text:"没有匹配的记忆。可调整筛选，或新增一条记忆。",className:"muted"})]));return;}
     $("memories").replaceChildren(...list.items.map(row=>el("tr",{},[
@@ -157,9 +160,35 @@ export function memoryEditor(ns:string,value?:Detail) {
   if(!$("memory-detail").open)$("memory-detail").showModal();
 }
 const OperationResult=Type.Object({result:Type.Optional(Type.String()),status:Type.Optional(Type.String()),restored:Type.Optional(Type.Number()),skipped:Type.Optional(Type.Number())});
-const outcomeNames:Record<string,string>={created:"已生成画像建议，请比较后采纳",below_threshold:"有效条目不足，未生成画像建议",unchanged:"依据未变化，已有建议仍可使用",timeout:"模型超时，请稍后重试",model_error:"模型调用失败，请稍后重试",invalid_json:"模型返回格式无效，未应用修改",oversize:"画像超过长度限制，未应用修改",secret:"内容未通过凭据检查，未应用修改",changed:"生成期间依据发生变化，请重新生成",accepted:"已采纳",rejected:"已拒绝",ok:"整理已完成",failed:"整理部分失败，请查看报告",skipped:"没有需要整理的记忆"};
+const outcomeNames:Record<string,string>={created:"已生成画像建议，请比较后采纳",synthesized:"已自动合并更新画像",below_threshold:"有效条目不足，未生成画像建议",unchanged:"依据未变化，已有建议仍可使用",timeout:"模型超时，请稍后重试",model_error:"模型调用失败，请稍后重试",invalid_json:"模型返回格式无效，未应用修改",oversize:"画像超过长度限制，未应用修改",secret:"内容未通过凭据检查，未应用修改",changed:"生成期间依据发生变化，请重新生成",accepted:"已采纳",rejected:"已拒绝",ok:"整理已完成",failed:"整理部分失败，请查看报告",skipped:"没有需要整理的记忆"};
 function outcome(value:unknown) {if(!Check(OperationResult,value))return "请求已完成";if(value.restored!==undefined)return "已回滚 "+value.restored+" 条，跳过 "+(value.skipped??0)+" 条后续已修改的记忆";return outcomeNames[value.result??value.status??""]??"请求已完成";}
 const Report=Type.Object({dedup:Type.Optional(Type.Number()),orphaned:Type.Optional(Type.Number()),retired:Type.Optional(Type.Number()),failed:Type.Optional(Type.Array(Type.String())),conflicts:Type.Optional(Type.Object({superseded:Type.Number(),protected:Type.Number(),skipped:Type.Optional(Type.String())}))});
+export async function profileHistory(ns=state.memoryNs) {
+  const version=++mm.version,session=sessionVersion;
+  try {
+    const profilePromise = state.profile && mm.loadedNs === ns ? Promise.resolve(state.profile) : readApi(C.MemoryList,"GET","/admin/memory/list"+query(ns)+"&limit=1").then(r=>r.profile);
+    const [res,currentProfile] = await Promise.all([readApi(ProfileVersionsSchema,"GET","/admin/memory/profile/versions"+query(ns)),profilePromise]);
+    if(version!==mm.version||session!==sessionVersion||ns!==state.memoryNs)return;
+    $("memory-detail-title").textContent="画像版本历史 · "+humanScope(ns);
+    const items=res.versions.map(v=>el("details",{className:"context-part"},[
+      el("summary",{text:dateText(v.at)+" · "+authorName(v.by)+" · "+(v.reason||"保存画像")}),
+      el("div",{className:"memory-diff"},[
+        el("div",{},[el("strong",{text:"变更前"}),el("pre",{text:v.before_text||"未创建 / 空"})]),
+        el("div",{},[el("strong",{text:"变更后"}),el("pre",{text:v.after_text||"已清空"})])
+      ]),
+      el("button",{className:"btn",text:"恢复此画像版本",onclick:()=>{
+        if(confirm("恢复为此历史画像版本？当前画像仍会保留在版本历史中。")) {
+          void mutate(ns,"POST","/admin/memory/profile/restore",{versionId:v.id,expectedRevision:currentProfile.revision},"已恢复历史画像版本",version);
+        }
+      }})
+    ]));
+    $("memory-detail-body").replaceChildren(
+      el("p",{className:"muted small",text:"展示最近 50 次画像变更（含对话 mem_profile、管理台编辑、夜间自动合并与遗忘重算），支持一键回滚。"}),
+      items.length?paginatedBlock("profile-versions:"+ns,items):el("p",{className:"muted",text:"暂无画像版本记录"})
+    );
+    if(!$("memory-detail").open)$("memory-detail").showModal();
+  } catch(error) {if(version===mm.version&&session===sessionVersion)fail(error);}
+}
 export async function memoryJobs(ns=state.memoryNs) {
   const version=++mm.version;
   try {

@@ -29,18 +29,72 @@ export function formatMemoryLine(row: MemoryRow, label: (scope: string) => strin
 }
 
 const fence = (text: string) => text.replace(/<\/memory\s*>/gi, "</memory_>");
-export async function renderMemorySection(store: MemoryStore): Promise<string | undefined> {
-  const profile = await store.profile();
-  // 待复核画像暂停注入；未完成承诺独立于画像展示。
+const DELTA_MAX_CHARS = 1024;
+
+function formatDeltaEntry(row: MemoryRow): string {
+  const timing = memoryTiming(row);
+  const subject = row.subject && row.subject !== "self" ? ` {${fence(row.subject)}}` : "";
+  return `- #${row.id} [${row.kind}]${subject}${timing ? ` (${timing})` : ""} ${fence(row.text)}`;
+}
+
+function boundedDeltaLines(rows: readonly MemoryRow[]): string[] {
+  const out: string[] = [];
+  let chars = 0;
+  for (const row of rows) {
+    const line = formatDeltaEntry(row);
+    if (out.length > 0 && chars + line.length + 1 > DELTA_MAX_CHARS) break;
+    out.push(line);
+    chars += line.length + 1;
+  }
+  return out;
+}
+
+export async function renderCommitmentsSection(store: MemoryStore): Promise<string | undefined> {
   const commitments = await store.openCommitments();
+  if (!commitments.length) return undefined;
+  return [
+    "未完成的承诺：",
+    ...commitments.map(row => {
+      const timing = memoryTiming(row);
+      return `- #${row.id}${timing ? ` (${timing})` : ""} ${row.text}`;
+    }),
+  ].join("\n");
+}
+
+export async function renderMemorySection(
+  store: MemoryStore,
+  options: { includeCommitments?: boolean } = {},
+): Promise<string | undefined> {
+  const includeCommitments = options.includeCommitments ?? true;
+  const { profile, deltas, fallbackEntries } = await store.profileContextState();
+  const commitments = includeCommitments ? await store.openCommitments() : [];
   const profileText = profile.review ? "" : profile.text.trim();
-  if (!profileText && !commitments.length) return undefined;
-  const parts = [`<memory ns="${store.ns}" profile_revision="${profile.revision}">`, fence(profileText)];
-  if (commitments.length) parts.push("", "未完成的承诺：", ...commitments.map(row => {
-    const timing = memoryTiming(row);
-    return `- #${row.id}${timing ? ` (${timing})` : ""} ${fence(row.text)}`;
-  }));
-  return [...parts, "</memory>"].join("\n");
+  const deltaLines = profile.review ? [] : boundedDeltaLines(deltas);
+  const fallbackLines = profile.review ? boundedDeltaLines(fallbackEntries) : [];
+
+  if (!profileText && !deltaLines.length && !fallbackLines.length && !commitments.length) return undefined;
+
+  const body: string[] = [];
+  if (profileText) body.push(fence(profileText));
+  if (deltaLines.length) {
+    if (body.length) body.push("");
+    body.push(
+      profileText ? "近期新增与更新（若与上方画像不一致以此为准）：" : "当前已知事实与偏好：",
+      ...deltaLines,
+    );
+  }
+  if (fallbackLines.length) {
+    if (body.length) body.push("");
+    body.push("当前有效事实与偏好（原画像含已遗忘条目，正在重算）：", ...fallbackLines);
+  }
+  if (commitments.length) {
+    if (body.length) body.push("");
+    body.push("未完成的承诺：", ...commitments.map(row => {
+      const timing = memoryTiming(row);
+      return `- #${row.id}${timing ? ` (${timing})` : ""} ${fence(row.text)}`;
+    }));
+  }
+  return [`<memory ns="${store.ns}" profile_revision="${profile.revision}">`, ...body, "</memory>"].join("\n");
 }
 export function renderLines(rows: readonly MemoryRow[]): { text: string; shown: MemoryRow[] } {
   const lines: string[] = [], shown: MemoryRow[] = [];

@@ -17,6 +17,7 @@ export interface MemoryAdminHost {
   complete: ExtractComplete;
   prepare(namespace: string): Promise<void>;
   publish(): Promise<void>;
+  onForget?(namespace: string): void;
 }
 
 /** 管理记忆的业务事务；命名空间复核与展示发布由宿主提供。 */
@@ -24,7 +25,7 @@ export class MemoryAdmin {
   constructor(private readonly host: MemoryAdminHost) {}
   async store(namespace: string): Promise<MemoryStore> {
     await this.host.prepare(namespace);
-    return new MemoryStore(this.host.database, namespace);
+    return new MemoryStore(this.host.database, namespace, undefined, ownerIds(this.host.env));
   }
   private async publish<T>(work: Promise<T>): Promise<T> {
     const result = await work;
@@ -64,19 +65,23 @@ export class MemoryAdmin {
   async decideMemoryProposal(ns: string, id: number, decision: "accepted" | "rejected", expectedRevision: string): ReturnType<MemoryManager["decideProposal"]> {
     return this.publish(new MemoryManager(await this.store(ns)).decideProposal(id, decision, expectedRevision));
   }
+  async restoreProfile(ns: string, versionId: number, expectedRevision: string): ReturnType<MemoryManager["restoreProfile"]> {
+    return this.publish(new MemoryManager(await this.store(ns)).restoreProfile(versionId, expectedRevision));
+  }
 
   async forgetMemory(ns: string, id: number, expectedVersion?: number): Promise<{ status: "forgotten" | "not_found" }> {
     const store = await this.store(ns);
     if (!await store.get(id)) return { status: "not_found" };
     await store.forget(id, "admin", "面板遗忘", expectedVersion);
     await this.host.publish();
+    this.host.onForget?.(ns);
     return { status: "forgotten" };
   }
 
   async writeProfile(ns: string, text: string, expected: string): Promise<{ status: "ok" | "conflict"; current: Profile } | { status: "invalid"; reason: string }> {
     const store = await this.store(ns);
     try {
-      const result = await store.writeProfile(text, expected);
+      const result = await store.writeProfile(text, expected, { by: "dashboard", reason: "admin_write_profile" });
       await this.host.publish();
       return { status: result.ok ? "ok" : "conflict", current: result.current };
     } catch (error) {

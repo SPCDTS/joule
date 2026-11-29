@@ -8,7 +8,7 @@ import type { MemoryRow } from "../memory/types";
 import type { MaintenanceContext } from "./index";
 import { MemoryAdminError } from "../memory/management";
 import { classifyError } from "../shared/diagnostics";
-import { generateProfileProposal } from "./profile-proposal";
+import { synthesizeProfile } from "./profile-proposal";
 
 export const CONSOLIDATE_LAST_RUN_KEY = "maint:consolidate_last_run";
 const DAY = 86400;
@@ -184,8 +184,8 @@ async function consolidate({ store, kv, complete, config, now }: MaintenanceCont
     for (const row of rows) { await store.setStatus(row.id, "retired", by, "consolidate_retire"); report.retired++; }
   });
 
-  if (store.ns === "owner") await step("proposal", async () => {
-    const out = await generateProfileProposal(store, complete, batchId);
+  await step("proposal", async () => {
+    const out = await synthesizeProfile(store, complete, { batchId, by });
     report.proposal = out.result;
     report.tokens.input += out.usage?.input ?? 0;
     report.tokens.output += out.usage?.output ?? 0;
