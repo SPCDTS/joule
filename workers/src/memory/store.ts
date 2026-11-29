@@ -1,6 +1,7 @@
 import type { SqliteDatabase, SqliteExecutor, SqliteValue } from "@earendil-works/chord/sqlite";
 import type { MemoryInput, MemoryKind, MemoryPatch, MemoryRow, MemoryStatus, ProfileVersionRow } from "./types";
 import { effectiveMemory } from "./lifecycle";
+import { rankMemoryCandidates, segmentQueryTokens } from "./search";
 import { containsSecret } from "./secrets";
 import { sha256Hex } from "../shared/hash";
 
@@ -196,6 +197,30 @@ export class MemoryStore {
       : q.kind === "commitment" ? "m.due_at IS NULL, m.due_at, m.id" : "m.updated_at DESC, m.id DESC";
     return this.db.all<MemoryRow>(`SELECT m.* FROM ${from} WHERE ${parts.join(" AND ")} ORDER BY ${order} LIMIT ?`,
       ...args, Math.min(20, Math.max(1, q.limit ?? (terms.length ? 10 : 20))));
+  }
+  async searchRanked(q: MemoryQuery): Promise<{ rows: MemoryRow[]; fallback: boolean }> {
+    const rawQuery = q.query?.trim();
+    if (!rawQuery) return { rows: await this.search(q), fallback: false };
+    const args: SqliteValue[] = [this.ns, q.status ?? "active"], parts = ["m.ns = ?", "m.status = ?"];
+    if ((q.status ?? "active") === "active" && !q.history) { parts.push(effectiveMemory("m")); args.push(this.now(), this.now()); }
+    if (q.kind) { parts.push("m.kind = ?"); args.push(q.kind); }
+    if (q.subject) { parts.push("m.subject = ?"); args.push(q.subject.trim()); }
+    const recallTerms = [...new Set([
+      rawQuery,
+      ...rawQuery.split(/\s+/).filter(Boolean).slice(0, 8),
+      ...segmentQueryTokens(rawQuery, 10).map(t => t.term),
+    ])].slice(0, 12);
+    const orClauses: string[] = [];
+    for (const term of recallTerms) {
+      orClauses.push("instr(lower(m.text), lower(?)) > 0 OR instr(lower(COALESCE(m.subject, '')), lower(?)) > 0");
+      args.push(term, term);
+    }
+    if (orClauses.length) parts.push(`(${orClauses.join(" OR ")})`);
+    const candidates = await this.db.all<MemoryRow>(
+      `SELECT m.* FROM memories m WHERE ${parts.join(" AND ")} ORDER BY m.updated_at DESC, m.id DESC LIMIT 120`,
+      ...args,
+    );
+    return rankMemoryCandidates(rawQuery, candidates, q.limit ?? 10);
   }
   recent(limit: number) {
     return this.db.all<MemoryRow>("SELECT * FROM memories WHERE ns = ? AND status = 'active' ORDER BY updated_at DESC, id DESC LIMIT ?", this.ns, limit);

@@ -173,7 +173,7 @@ async function consolidate({ store, kv, complete, config, now }: MaintenanceCont
     if (config.rawDays > 0 && config.rawDays <= ORPHAN_MARGIN_DAYS) return;
     const since = config.rawDays > 0 ? nowSec - (config.rawDays - ORPHAN_MARGIN_DAYS) * DAY : 0;
     const rows = await store.db.all<MemoryRow>(`SELECT * FROM memories m WHERE ns = ? AND status = 'active' AND author = 'extractor'
-      AND source_scope IS NOT NULL AND source_message_id IS NOT NULL AND source_message_id <> '' AND created_at >= ?
+      AND source_scope IS NOT NULL AND source_scope NOT LIKE 'web:%' AND source_message_id IS NOT NULL AND source_message_id <> '' AND created_at >= ?
       AND NOT EXISTS (SELECT 1 FROM messages WHERE scope = m.source_scope AND message_id = m.source_message_id) ORDER BY id`, store.ns, since);
     for (const row of rows) { await store.setStatus(row.id, "orphaned", by, "consolidate_orphan"); report.orphaned++; }
   });

@@ -253,7 +253,7 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
         const {target,...query}=options;
         let text: string;
         if (target && target !== scopeOf(targetOf(input))) {
-          if(isWeb(input)||host.ownerTurnKind(input)!=="message")throw new Error("context_denied");
+          if(host.ownerTurnKind(input)!=="message")throw new Error("context_denied");
           const ns=target.startsWith("private:")&&ownerIds(host.env).includes(target.slice(8))?"owner":target;
           text=await host.env.THREAD.getByName(ns).recallForOwner(ns,target,query,{inputId:input.message_id,generation:input.session_generation});
         } else text=await recall(host.database, scopeOf(targetOf(input)), query);

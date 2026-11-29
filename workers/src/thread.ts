@@ -575,19 +575,23 @@ export class ThreadDO extends DurableObject<Env> {
       answer = result.answer;
       fallbackTurn = result.answer === undefined ? undefined : `answer:${result.answer}`;
     } finally {
-      const extractor = await this.extractor(new MemoryStore(this.database, await this.namespace()));
+      const currentNs = await this.namespace();
+      const extractor = await this.extractor(new MemoryStore(this.database, currentNs));
       const row = await this.database.transaction(async tx => {
         const row = await tx.get<InboundRow>("UPDATE inbound SET status = ?, turn_id = COALESCE(turn_id, ?) WHERE message_id = ? RETURNING *", status, fallbackTurn ?? null, messageId);
         if (status !== "done" || !row?.turn_id) return row;
         const unfinished = await tx.get("SELECT 1 FROM inbound WHERE turn_id = ? AND status != 'done' LIMIT 1", row.turn_id);
         if (unfinished) return row;
-        // 定时与事件回合的输出可能转述外部资料，没有聊天输入的回合不抽取，避免这些资料经抽取变成记忆。
-        if (!await tx.get("SELECT 1 FROM inbound WHERE turn_id = ? AND kind = 'message' AND reply_channel = 'qq' LIMIT 1", row.turn_id)) return row;
+        // 定时与事件回合不抽取；网页对话仅在 owner 会话开放自动抽取，群聊与非主人私聊的网页管理会话保持静默隔离。
+        if (!await tx.get(
+          "SELECT 1 FROM inbound WHERE turn_id = ? AND kind = 'message' AND (reply_channel = 'qq' OR (reply_channel = 'web' AND ? = 'owner')) LIMIT 1",
+          row.turn_id, currentNs,
+        )) return row;
         await extractor.enqueue(row.turn_id, tx);
         if (await tx.get("SELECT 1 FROM extract_queue LIMIT 1")) await this.wakeBy(Date.now() + EXTRACT_ALARM_DELAY_MS);
         return row;
       });
-      const ns = await this.namespace();
+      const ns = currentNs;
       if (row) {
         await this.env.REGISTRY.getByName("main").recordTurn({scope:ns,origin:isWeb(row)?"web":"qq",outcome:status==="done"?"ok":"failed"}).catch(err => {
           logDiag(this.env, this.ctx, { event: "turn_outcome_report_failed", thread: ns, turnId: row.turn_id ?? undefined, error: err });
@@ -1211,8 +1215,13 @@ export class ThreadDO extends DurableObject<Env> {
     await this.initialize();
     if (await this.namespace() !== "owner" || source.generation !== await this.sessionGeneration()) return;
     const input = await this.database.get<InboundRow>("SELECT * FROM inbound WHERE message_id=?", source.inputId);
-    if (!input || input.session_generation !== source.generation || isWeb(input) || this.ownerTurnKind(input) !== "message" || input.user_id === input.self_id) return;
-    return { author: "qq:" + input.user_id, source_scope: scopeOf(targetOf(input)), source_message_id: input.platform_message_id, source_turn_id: input.turn_id };
+    if (!input || input.session_generation !== source.generation || this.ownerTurnKind(input) !== "message" || input.user_id === input.self_id) return;
+    return {
+      author: isWebAdmin(input) ? "admin:web" : "qq:" + input.user_id,
+      source_scope: isWeb(input) ? "web:owner" : scopeOf(targetOf(input)),
+      source_message_id: input.platform_message_id,
+      source_turn_id: input.turn_id,
+    };
   }
 
   async rememberFromOwner(ns: string, input: Omit<MemoryInput, "ns">, options: { supersedes?: number }, source: { inputId: string; generation: number }): ReturnType<MemoryStore["remember"]> {
@@ -1224,7 +1233,8 @@ export class ThreadDO extends DurableObject<Env> {
   private memoryBinding(input: InboundRow, ns: string): MemoryBinding | undefined {
     if (!input.turn_id) return;
     if (input.kind === "agent") return { ns, origin: "agent", owner: false, userId: "", turnId: input.turn_id, scope: ns, messageId: input.message_id };
-    const owner = isWebAdmin(input) ? ns === "owner" : ownerIds(this.env).includes(input.user_id);
+    // 已通过管理口令认证的网页管理员即 owner 本人，在群或私聊网页入口同样具备当前会话 mem_profile 写权限。
+    const owner = isWebAdmin(input) ? true : ownerIds(this.env).includes(input.user_id);
     const expected = isWebAdmin(input) ? ns : owner && input.chat_kind === "private" ? "owner" : scopeOf(targetOf(input));
     if (expected !== ns || input.user_id === input.self_id) return;
     // 事件回合绑定 owner 只为读取范围；写记忆须经主人的一句话，因此不给写权限。
@@ -1315,8 +1325,9 @@ export class ThreadDO extends DurableObject<Env> {
       }
       const runtime = await this.runtime;
       if (runtime) await this.runtimeWake(runtime.harness.wake());
-      // 抽取可能等待模型；后台继续，避免占住唯一的 alarm、阻塞新消息和插话。
-      this.extracting ??= this.extractor(store).then(extractor => extractor.drain()).finally(async () => {
+      // 抽取可能等待模型；后台继续，避免占住唯一的 alarm、阻塞新消息和插话。有进行中回合时刚入队项尊重冷却窗口。
+      const busy = Boolean(await this.database.get("SELECT 1 FROM inbound WHERE status='queued' LIMIT 1"));
+      this.extracting ??= this.extractor(store).then(extractor => extractor.drain(busy ? EXTRACT_ALARM_DELAY_MS : 0)).finally(async () => {
         this.extracting = undefined;
         await this.rearmAlarm();
       });

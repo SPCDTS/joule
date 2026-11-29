@@ -21,8 +21,9 @@ describe("memory write authorization", () => {
     expect(canWriteMemory(JSON.parse(JSON.stringify({ ...member, origin: undefined })))).toBe(false);
     expect(canWriteMemory({ ...member, origin: "schedule" })).toBe(true);
   });
-  it("accepts trusted web administration only in its bound scope", () => {
+  it("accepts trusted web administration only in its bound scope, including group profile updates", () => {
     expect(canWriteMemory({ ...member, origin: "web", userId: "admin:web" })).toBe(true);
+    expect(canWriteMemory({ ...member, origin: "web", owner: true, userId: "admin:web" }, true)).toBe(true);
     expect(canWriteMemory({ ...member, origin: "web", ns: "private:10000004", scope: "private:10000004", userId: "admin:web" })).toBe(true);
     expect(canWriteMemory({ ...member, origin: "web", scope: "group:200000002" })).toBe(false);
   });
