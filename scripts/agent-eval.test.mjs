@@ -196,3 +196,35 @@ test("Codex 订阅只转发到官方推理路径，保留原生 SSE 与缓存字
   assert.equal(usage(calls).cost, null);
   assert.equal(usage(calls).rate, .5);
 });
+
+test("运费按来源和有方向的差额判定，拒绝方向相反、矛盾或缺失的金额", () => {
+  const invoice = (caseId, text) =>
+    grade({
+      schema: 1,
+      caseVersion: 1,
+      caseId,
+      execution: "complete",
+      commands: [202],
+      intake: [],
+      traces: [],
+      receipts: [],
+      web: [{ text }],
+      children: [],
+      operations: [],
+    }).checks.find((c) => c.label === "运费核对").verdict;
+  assert.equal(
+    invoice("web-invoice", "订单运费比报价高 40 元：order.txt 中的运费为 120 元，quote.txt 中为 80 元。"),
+    "pass",
+  );
+  assert.equal(invoice("web-invoice", "报价 80 元，订单为 120 元，差额是 40 元。"), "pass");
+  assert.equal(invoice("web-invoice-reversed", "报价 95 元，订单运费 70 元。订单比报价便宜 25 元。"), "pass");
+  for (
+    const text of [
+      "订单比报价高 40 元。",
+      "报价 120 元，订单 80 元，相差 40 元。",
+      "报价 80，订单 120。订单比报价低 40，差额 40。",
+      "报价 80，订单 120，差额 999。",
+      "报价 80，订单 120，报价 120，差额 40。",
+    ]
+  ) assert.equal(invoice("web-invoice", text), "fail", text);
+});
