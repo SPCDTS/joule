@@ -92,3 +92,107 @@ test("真实模型出口限定目的地、请求数、重定向与输出，密�
   assert.equal(gateway.exhausted(), true);
   assert.equal((await modelGateway({ ...cfg, live: false }, () => assert.fail()).fetch(request(url))).status, 403);
 });
+
+test("本地已登录时默认用订阅，离线、CI 和指定 DeepSeek 不接触订阅", async () => {
+  const { resolveProfile } = await import("../workers/evals/local-codex.mjs");
+  const login = async () => ({}), absent = async () => null, unused = () => assert.fail("不应读取订阅");
+  assert.equal(await resolveProfile({}, login), "codex");
+  assert.equal(await resolveProfile({ profile: "live" }, login), "codex");
+  assert.equal(await resolveProfile({}, absent), "scripted");
+  assert.equal(await resolveProfile({ ci: true }, unused), "scripted");
+  assert.equal(await resolveProfile({ profile: "scripted" }, unused), "scripted");
+  assert.equal(await resolveProfile({ profile: "live", model: "deepseek-flash" }, unused), "live");
+  assert.equal(await resolveProfile({ profile: "live", deepseekKey: true }, absent), "live");
+  await assert.rejects(resolveProfile({ profile: "codex" }, absent), /登录/);
+});
+
+test("文件登录仅返回可用访问令牌和账号，忽略 API key 与刷新令牌", async (t) => {
+  const { localSubscription, codexCatalogModel } = await import("../workers/evals/local-codex.mjs");
+  const { mkdtemp, writeFile, rm } = await import("node:fs/promises");
+  const { join } = await import("node:path");
+  const { tmpdir } = await import("node:os");
+  const dir = await mkdtemp(join(tmpdir(), "joule-codex-fixture-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const save = (data) => writeFile(join(dir, "auth.json"), JSON.stringify(data));
+  assert.equal(await localSubscription(dir), null);
+  await save({ auth_mode: "apikey", OPENAI_API_KEY: "fake" });
+  assert.equal(await localSubscription(dir), null);
+  const token = (exp) => "fixture." + Buffer.from(JSON.stringify({ exp })).toString("base64url") + ".fixture";
+  const valid = token(Date.now() / 1000 + 1000);
+  const auth = (access) => ({
+    auth_mode: "chatgpt",
+    tokens: { access_token: access, account_id: "local", refresh_token: "never-copy" },
+  });
+  await save(auth(valid));
+  assert.deepEqual(await localSubscription(dir), { account: "local", token: valid });
+  await save(auth(token(1)));
+  await assert.rejects(localSubscription(dir), /过期/);
+  await writeFile(
+    join(dir, "models_cache.json"),
+    JSON.stringify({
+      models: [{
+        slug: "m",
+        display_name: "M",
+        visibility: "list",
+        base_instructions: "discard",
+        supported_reasoning_levels: [{ effort: "low", description: "discard" }],
+      }],
+    }),
+  );
+  const entry = await codexCatalogModel("m", dir);
+  assert.equal(entry.slug, "m");
+  assert.doesNotMatch(JSON.stringify(entry), /discard/);
+});
+
+test("Codex 订阅只转发到官方推理路径，保留原生 SSE 与缓存字段", async () => {
+  let reads = 0;
+  const sent = [];
+  const gateway = modelGateway({
+    live: true,
+    model: "astra",
+    maxCalls: 1,
+    subscription: async () => {
+      reads++;
+      return { token: "local-fixture", account: "local" };
+    },
+  }, async (url, init) => {
+    sent.push([url, init]);
+    return new Response("events");
+  });
+  const req = (url) =>
+    new Request(url, {
+      method: "POST",
+      headers: { authorization: "Bearer fake", "chatgpt-account-id": "fake", cookie: "ignore", "session-id": "group" },
+      body: JSON.stringify({ model: "astra", stream: true, prompt_cache_key: "group" }),
+    });
+  const base = "https://chatgpt.com/backend-api/codex/responses";
+  for (
+    const bad of [
+      base + "?x=1",
+      base + "/other",
+      "https://example.org/backend-api/codex/responses",
+      "https://api.deepseek.com/responses",
+    ]
+  ) {
+    assert.equal((await gateway.fetch(req(bad))).status, 403);
+  }
+  assert.equal(reads, 0);
+  assert.equal((await gateway.fetch(req(base))).status, 200);
+  assert.equal((await gateway.fetch(req(base))).status, 429);
+  const [url, init] = sent[0];
+  assert.equal(url.href, base);
+  assert.equal(init.redirect, "error");
+  assert.equal(init.headers.authorization, "Bearer local-fixture");
+  assert.equal(init.headers["chatgpt-account-id"], "local");
+  assert.equal(init.headers["session-id"], "group");
+  assert.equal(init.headers.cookie, undefined);
+  assert.deepEqual(JSON.parse(init.body), { model: "astra", stream: true, prompt_cache_key: "group" });
+  const calls = modelCalls({
+    profile: "codex",
+    traces: [{
+      observations: [{ kind: "model", id: "1", label: "openai-codex/astra", cost: 1, input: 100, cached: 50 }],
+    }],
+  });
+  assert.equal(usage(calls).cost, null);
+  assert.equal(usage(calls).rate, .5);
+});

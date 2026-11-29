@@ -1,9 +1,10 @@
 import { execFileSync, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { access, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { codexCatalogModel, resolveProfile } from "./local-codex.mjs";
 import { cases } from "./cases.ts";
 import { grade } from "./grade.mjs";
 import { render } from "./report.mjs";
@@ -41,7 +42,7 @@ async function atomic(path, data) {
   await rename(tmp, path);
 }
 const file = (dir, t) => join(dir, "trial-" + t.index + ".json");
-const profiles = ["scripted", "wrong-amount", "wrong-channel", "projection-timeout", "live"];
+const profiles = ["scripted", "wrong-amount", "wrong-channel", "projection-timeout", "live", "codex"];
 async function report(dir, m) {
   const results = [];
   for (const t of m.trials) {
@@ -67,7 +68,7 @@ async function report(dir, m) {
   return results;
 }
 
-function processTrial(dir, environment, live) {
+function processTrial(dir, environment, timeoutMs) {
   return new Promise((ok, reject) => {
     const child = spawn(process.execPath, [
       "node_modules/vitest/vitest.mjs",
@@ -92,7 +93,7 @@ function processTrial(dir, environment, live) {
       else {try {
           process.kill(-child.pid, "SIGKILL");
         } catch {}}
-    }, live ? 110_000 : 35_000);
+    }, timeoutMs);
     child.on("error", (e) => {
       clearTimeout(timer);
       reject(e);
@@ -120,15 +121,34 @@ async function run() {
   const cleanEnv = Object.fromEntries(
     ["PATH", "HOME", "TMPDIR", "SystemRoot", "LANG"].flatMap((k) => process.env[k] ? [[k, process.env[k]]] : []),
   );
+  const catalogs = new Map();
   for (const name of ["baseline", "candidate"]) {
     if (name === "baseline" && !v["baseline-dir"] && !v["baseline-profile"] && !v["baseline-model"]) continue;
-    const dir = resolve(v[name + "-dir"] ?? repo),
-      profile = (name === "baseline" ? v["baseline-profile"] : v.profile) ?? "scripted";
+    const dir = resolve(v[name + "-dir"] ?? repo);
+    const explicit = name === "baseline" ? v["baseline-profile"] : v.profile;
+    const requested = name === "baseline" ? v["baseline-model"] ?? v.model : v.model;
+    const profile = await resolveProfile({
+      profile: explicit,
+      model: requested,
+      ci: process.env.CI,
+      deepseekKey: !!process.env.EVAL_DEEPSEEK_KEY,
+    });
     if (!profiles.includes(profile)) throw Error("未知配置 " + profile);
     if (profile === "live" && !process.env.EVAL_DEEPSEEK_KEY) throw Error("live 需要显式提供 EVAL_DEEPSEEK_KEY");
-    const model = profile === "live"
-      ? (name === "baseline" ? v["baseline-model"] ?? v.model : v.model) ?? "deepseek-flash"
+    const model = profile === "codex"
+      ? requested ?? "gpt-6.2-astra"
+      : profile === "live"
+      ? requested ?? "deepseek-flash"
       : "test";
+    if (profile === "codex") {
+      // 旧驱动会把未知 profile 当成脚本模型，必须在创建批次前识别。
+      try {
+        await access(join(dir, "workers/evals/codex-fixture.ts"));
+      } catch {
+        throw Error("对照 worktree 缺少 Codex 订阅评测驱动");
+      }
+      if (!catalogs.has(model)) catalogs.set(model, await codexCatalogModel(model));
+    }
     if (!suite.equals(await readFile(join(dir, "workers/evals/cases.ts")))) throw Error("对照版本的案例集不同");
     if (!prepared.has(dir)) {
       execFileSync(process.execPath, ["scripts/build-admin.mjs"], {
@@ -138,6 +158,7 @@ async function run() {
       });
       prepared.add(dir);
     }
+    console.log(name === "candidate" ? "候选" : "基线", profile, model);
     dirs[name] = dir;
     variants[name] = { profile, model, revision: revision(dir) };
   }
@@ -172,7 +193,8 @@ async function run() {
   let remaining = batchCalls;
   for (const t of trials) {
     const target = variants[t.variant],
-      live = target.profile === "live",
+      codex = target.profile === "codex",
+      live = codex || target.profile === "live",
       limit = live ? Math.min(remaining, maxCalls) : maxCalls;
     const path = file(dir, t);
     const fallback = (execution, diagnostic) => ({
@@ -195,8 +217,14 @@ async function run() {
       EVAL_RAW: path,
       EVAL_MODEL: target.model,
       EVAL_MAX_CALLS: String(limit),
-      ...(live ? { EVAL_DEEPSEEK_KEY: process.env.EVAL_DEEPSEEK_KEY } : {}),
-    }, live);
+      ...(target.profile === "live" ? { EVAL_DEEPSEEK_KEY: process.env.EVAL_DEEPSEEK_KEY } : {}),
+      ...(codex
+        ? {
+          EVAL_CODEX_MODEL: JSON.stringify(catalogs.get(target.model)),
+          ...(process.env.CODEX_HOME ? { CODEX_HOME: resolve(process.env.CODEX_HOME) } : {}),
+        }
+        : {}),
+    }, codex ? 205_000 : live ? 110_000 : 35_000);
     let snapshot;
     try {
       snapshot = await json(path);

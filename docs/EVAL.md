@@ -1,12 +1,12 @@
 # Agent 评测
 
-在装好依赖的 worktree 中运行。默认使用脚本模型和本地 workerd，每次试验都重新启动 Joule。网页入口、会话、授权检查、派工、工具执行流程和管理端投影使用项目自身的实现。文件读写与 QQ 服务使用合成夹具。终端最后一行是报告路径，浏览器直接打开即可。
+在装好依赖的 worktree 中运行。本地有可用的 Codex 订阅文件登录时，默认使用 `gpt-6.2-astra` 并消耗订阅额度。未登录时默认运行脚本模型；CI 显式使用 `scripted`。每次试验都在独立的本地 workerd 中启动 Joule。网页入口、会话、授权检查、派工、工具执行流程和管理端投影使用项目自身的实现。文件读写与 QQ 服务使用合成夹具。终端最后一行是报告路径，浏览器直接打开即可。
 
 ```sh
 npm run install:workers
 npm run eval -- list
-npm run eval
-npm run eval -- run --case web-invoice,event-replay --repeat 3 --out .scratch/evals/smoke
+npm run eval -- run --case web-invoice
+npm run eval -- run --profile scripted --case web-invoice,event-replay --repeat 3 --out .scratch/evals/smoke
 ```
 
 ## 比较两版
@@ -29,14 +29,24 @@ npm run eval -- run --baseline-profile scripted --profile wrong-amount --case we
 | `wrong-amount` | 将运费委派案例的最终差额改为 999 |
 | `wrong-channel` | 在运费委派案例增加一次经本地接收器确认的 QQ 投递 |
 | `projection-timeout` | 注入投影不可确认故障，结果显示证据不足 |
-| `live` | 使用项目的 DeepSeek provider，按实际工具与可见交付评分 |
+| `codex` | 使用本机 Codex 的 ChatGPT 文件登录；默认模型为 `gpt-6.2-astra` |
+| `deepseek` | 使用 `EVAL_DEEPSEEK_KEY`，报告沿用已有的 `live` 标识 |
+| `live` | 优先使用本地 Codex 订阅；指定 DeepSeek 模型，或仅提供 DeepSeek 密钥时走 DeepSeek |
 
 ## 真实模型
 
-手动提供环境变量 `EVAL_DEEPSEEK_KEY` 后可使用下例。该模式会将合成场景及 Joule 自身的提示发给供应商，并产生模型费用。密钥仅在 Node 侧转发至固定推理端点。基线和候选可分别指定 `--baseline-profile`、`--baseline-model` 和 `--profile`、`--model`。每批串行运行。每个真实请求限制序列化输入长度和最多 2,048 个输出 token，`--max-calls` 控制单次试验请求数，`--batch-calls` 控制整批真实请求数。额度耗尽后的未运行项单列。服务端缓存冷热状态未知。
+确认 `codex login status` 显示 ChatGPT 登录，然后运行单个案例。主 agent 和子 agent 共用所选模型。省略 `--case` 会执行完整案例集。终端会在运行前打印所选配置和模型。
 
 ```sh
-npm run eval -- run --profile live --model deepseek-flash --case web-invoice --max-calls 12 --batch-calls 12
+npm run eval -- run --profile codex --case web-invoice --max-calls 12 --batch-calls 12
+```
+
+Node 网关只读本机 Codex 的 `auth.json`（遵循 `CODEX_HOME`），取当前访问令牌发往固定的官方 Codex 推理端点。workerd 中使用合成账号和所选模型的目录条目。登录刷新由 Codex 管理，过期时请先更新 Codex 登录。仅使用系统钥匙串保存凭据的环境目前需要改用 Codex 支持的文件登录才能使用此配置。订阅用量按模型请求和 token 展示；美元成本显示为缺失。
+
+使用 DeepSeek 时，在当前 shell 提供 `EVAL_DEEPSEEK_KEY`。两种真实模型都会将合成场景及 Joule 的提示发给供应商。基线和候选可分别指定 `--baseline-profile`、`--baseline-model` 和 `--profile`、`--model`。每批串行运行，`--max-calls` 限制单次试验请求数，`--batch-calls` 限制整批真实请求数；额度耗尽后的未运行项单列。两者都限制输入长度。DeepSeek 每个请求最多 2,048 个输出 token，Codex 原生协议使用调用数和超时预算。
+
+```sh
+npm run eval -- run --profile deepseek --model deepseek-flash --case web-invoice --max-calls 12 --batch-calls 12
 ```
 
 ## 报告与复核
