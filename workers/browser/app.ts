@@ -9,6 +9,7 @@ import { api, readApi, ApiError, readToken, writeToken } from "./api";
 export { api, ApiError, readToken, writeToken } from "./api";
 import { chooseSubagent, consoleView, cs, renderConsoleThreads, resetConsole, startConsole } from "./console";
 import { loadManagement } from "./management";
+import { openHistory, resetThread } from "./sessions";
 import { paginateChildren } from "./pagination";
 export { loadMemory } from "./memory";
 import { ADMIN_PAGE_SIZE } from "../src/admin/pagination";
@@ -222,11 +223,13 @@ export function renderThreads(threads: C.Overview["threads"]) {
           onclick: () => toggleSubagents(thread.key) }),
       ]),
       el("td", { className: "mono", text: broken ? "-" : time(s.lastSentAt) }),
-      el("td", {}, [
+      el("td", {}, [el("div", { className: "row" }, [
         el("button", { className: "btn compact", type: "button", text: "事件", onclick: () => { state.eventThread=thread.key;$("ev-thread").value=thread.key;state.before=undefined;state.history=[];consoleView("operations","ops-events");$("events-section").scrollIntoView(); } }),
+        el("button", { className: "btn compact", type: "button", text: "归档历史", onclick: () => openHistory(thread.key) }),
+        el("button", { className: "btn compact danger", type: "button", text: "归档重置", onclick: e => { const btn = e.currentTarget instanceof HTMLButtonElement ? e.currentTarget : undefined; void resetThread(thread.key, btn); } }),
         busy ? el("button", { className: "btn compact danger", type: "button", text: "停止", onclick: () => stop(thread.key) }) : null,
         thread.sandbox === "running" ? el("button", { className: "btn compact danger", type: "button", text: "重置沙箱", onclick: () => resetSandbox(thread.key) }) : null,
-      ]),
+      ])]),
     ]));
     const open = state.subagents[thread.key];
     if (open) body.append(el("tr", {}, [el("td", { colspan: 8 }, [renderSubagents(thread.key, open.list)])]));
@@ -799,6 +802,11 @@ export function initApp() {
   $("skill-save").addEventListener("click", saveSkill);
   $("skill-new").addEventListener("click", () => { $("skill-md").value = ""; $("skill-meta").textContent = ""; $("skill-editor").open = true; $("skill-md").focus(); });
   $("mcp-link-copy").addEventListener("click", () => { navigator.clipboard.writeText($("mcp-link-url").value).then(() => notice("已复制"), () => show("复制失败，请手动选择链接", "error")); });
+  const themeBtn = $("admin-theme-toggle");
+  const syncThemeLabel = () => { themeBtn.textContent = document.body.classList.contains("dark") ? "LIGHT" : "DARK"; };
+  syncThemeLabel();
+  themeBtn.addEventListener("click", () => { document.body.classList.toggle("dark"); syncThemeLabel(); });
+  $("status").addEventListener("click", () => { $("status").hidden = true; });
   renderKinds();
   if (readToken()) start(); else showLogin("");
 }

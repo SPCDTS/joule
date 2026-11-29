@@ -44,27 +44,59 @@ export function renderTurnSteps(steps: readonly C.StepItem[], active: boolean): 
     })),
   ]);
 }
-function turnActions(turnId: string) {
+function renderTurnGroup(turnId: string, items: C.ChatMessage[], expanded: Set<string | undefined>) {
   const progress = cs.progress.get(turnId);
-  return el("section", {className:"trace-turn", "data-turn":turnId}, [
-    progress ? renderTurnSteps(progress.steps, progress.active) : null,
-    el("button", {className:"request-link",type:"button",text:"查看本轮执行链路",
-      onclick:()=>openExecutions({thread:cs.chat.thread,turn:turnId})}),
+  const stepsEl = progress ? renderTurnSteps(progress.steps, progress.active) : null;
+  const shortId = turnId.replace(/^turn:/, "").slice(0, 10);
+  const stepSummary = progress?.steps.length
+    ? " · " + progress.steps.filter(s => s.status === "done" || s.status === "skipped").length + "/" + progress.steps.length + " 步"
+    : "";
+  const body = el("div", { className: "chat-turn-body" });
+  let stepsInserted = false;
+  for (const m of items) {
+    if (stepsEl && !stepsInserted && m.role === "assistant") {
+      body.append(stepsEl);
+      stepsInserted = true;
+    }
+    body.append(chatCard(m, m.status ? chatStatus[m.status] || m.status : "", downloadAsset, expanded.has(m.id)));
+  }
+  if (stepsEl && !stepsInserted) body.append(stepsEl);
+
+  return el("section", { className: "chat-turn" + (progress?.active ? " is-active" : ""), "data-turn": turnId }, [
+    el("header", { className: "chat-turn-head" }, [
+      el("span", { className: "chat-turn-meta" }, [
+        el("span", { className: "chat-turn-badge mono", text: "Turn #" + shortId }),
+        el("span", { className: "chat-turn-count", text: items.length + " 条消息" + stepSummary + (progress?.active ? " · 执行中" : "") }),
+      ]),
+      el("button", {
+        className: "request-link chat-turn-link",
+        type: "button",
+        text: "查看本轮执行链路 →",
+        onclick: () => openExecutions({ thread: cs.chat.thread, turn: turnId }),
+      }),
+    ]),
+    body,
   ]);
 }
 const chatStatus: Record<string,string> = {...statuses,accepted:"对端已入箱（非已读）",duplicate:"对端已入箱（重复投递）",unconfirmed:"未确认入箱",waiting:"等待进入模型"};
 export function renderChatMessages(messages:C.ChatMessage[]){
-  const list=$("chat-messages"),nearBottom=list.scrollHeight-list.scrollTop-list.clientHeight<100,first=!list.querySelector(".chat-message"),seen=new Set<string>();
+  const list=$("chat-messages"),nearBottom=list.scrollHeight-list.scrollTop-list.clientHeight<100,first=!list.querySelector(".chat-message");
   const expanded = new Set([...list.querySelectorAll<HTMLDetailsElement>("details[data-entry][open]")].map(node => node.dataset.entry));
   const focused = document.activeElement?.matches("#chat-messages details[data-entry] > summary")
     ? document.activeElement.parentElement?.dataset.entry : undefined;
-  const content: HTMLElement[]=[];
-  for(const m of messages){
-    const message=chatCard(m, m.status ? chatStatus[m.status] || m.status : "", downloadAsset, expanded.has(m.id));
-    if(m.turnId&&!seen.has(m.turnId)&&m.role==="assistant"){seen.add(m.turnId);content.push(turnActions(m.turnId));}
-    content.push(message);
-    if(m.turnId&&!seen.has(m.turnId)&&m.role==="user"){seen.add(m.turnId);content.push(turnActions(m.turnId));}
+  const turns = new Map<string, C.ChatMessage[]>();
+  const blocks: ({ kind: "turn"; turnId: string } | { kind: "message"; msg: C.ChatMessage })[] = [];
+  for (const m of messages) {
+    if (!m.turnId) { blocks.push({ kind: "message", msg: m }); continue; }
+    let bucket = turns.get(m.turnId);
+    if (!bucket) { bucket = []; turns.set(m.turnId, bucket); blocks.push({ kind: "turn", turnId: m.turnId }); }
+    bucket.push(m);
   }
+  const content: HTMLElement[] = blocks.map(block =>
+    block.kind === "turn"
+      ? renderTurnGroup(block.turnId, turns.get(block.turnId)!, expanded)
+      : chatCard(block.msg, block.msg.status ? chatStatus[block.msg.status] || block.msg.status : "", downloadAsset, expanded.has(block.msg.id)),
+  );
   list.replaceChildren(...content);
   if (focused) list.querySelector<HTMLElement>("details[data-entry=" + CSS.escape(focused) + "] > summary")?.focus({ preventScroll: true });
   if(!messages.length)list.append(el("div",{className:"empty-state"},[el("strong",{text:"从这里继续对话"}),"网页发言会进入当前会话，QQ 里的上下文仍然保留。"]));
