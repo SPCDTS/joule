@@ -190,7 +190,7 @@ export function modelCalls(s) {
         round: grouped.has(group) ? "续轮" : "首轮",
         input: r.input,
         cached: r.cached,
-        cost: r.cost,
+        cost: s.profile === "codex" ? null : r.cost,
         condition: s.cacheCondition ?? "unknown",
       });
       grouped.set(group, true);

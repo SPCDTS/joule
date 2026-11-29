@@ -8,10 +8,17 @@ import { executionNodes } from "../browser/execution-tree";
 import type { Observation, PiSpan } from "../src/requests/execution-contracts";
 import { connect, input, reply, syncedView } from "../test/helpers";
 import { rows } from "../test/subagent-fixture";
+import { seedCodexModel } from "./codex-fixture";
 import { cases } from "./cases";
 import { script } from "./scripted";
 
-const cfg = env as typeof env & { EVAL_CASE: string; EVAL_PROFILE: string; EVAL_MAX_CALLS: number; EVAL_SINK: Fetcher };
+const cfg = env as typeof env & {
+  EVAL_CASE: string;
+  EVAL_PROFILE: string;
+  EVAL_CODEX_MODEL: string;
+  EVAL_MAX_CALLS: number;
+  EVAL_SINK: Fetcher;
+};
 const clean = (s: string) => redactSecrets(s).slice(0, 4000);
 type InputRow = {
   message_id: string;
@@ -55,7 +62,7 @@ async function capture(root: string) {
 
 it("执行并封存一个独立的 agent 试验", async () => {
   const task = cases.find((t) => t.id === cfg.EVAL_CASE)!;
-  const fault = cfg.EVAL_PROFILE, live = fault === "live";
+  const fault = cfg.EVAL_PROFILE, live = fault === "codex" || fault === "live";
   const files: Record<string, string> = { ...task.files },
     operations: { op: string; path: string; status: string }[] = [];
   const receipts: { action: string; target: string; messageId: number; text: string; at: number }[] = [],
@@ -66,6 +73,7 @@ it("执行并封存一个独立的 agent 试验", async () => {
   let execution = "complete", diagnostic = "", calls = 0, start = 0, budget = false, revoked = 0;
   const id = crypto.randomUUID(), owner = env.THREAD.getByName("owner");
   try {
+    if (fault === "codex") await seedCodexModel(JSON.parse(cfg.EVAL_CODEX_MODEL));
     await owner.syncAdminView("owner");
     const { socket } = await connect(sockets);
     socket.addEventListener("message", (e) => {
@@ -151,7 +159,7 @@ it("执行并封存一个独立的 agent 试验", async () => {
       if (task.family === "duplicate") await post(task.variant === "conflict" ? "不同内容" : task.prompt);
     }
     const accepted = commands.includes(202) || commands.includes("accepted"),
-      deadline = start + (live ? 85_000 : 12_000);
+      deadline = start + (fault === "codex" ? 180_000 : live ? 85_000 : 12_000);
     // 观测到自己的输入结算、子任务终止及对应汇报消费才算结束。静默也可结算。
     do {
       intake = await inputs();
