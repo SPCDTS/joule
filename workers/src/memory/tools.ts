@@ -11,9 +11,12 @@ import { isMemoryNs, type MemoryInput } from "./types";
 
 export type MemoryBinding = { ns: string; owner: boolean; userId: string; turnId: string; scope: string; messageId: string;
   origin: "message" | "web" | "schedule" | "event" | "subagent" | "agent" };
-export type MemoryToolOptions = { rememberInNamespace?: (
-  ns: string, input: Omit<MemoryInput, "ns">, options: { supersedes?: number }, binding: MemoryBinding
-) => ReturnType<MemoryStore["remember"]> };
+export type MemoryToolOptions = {
+  rememberInNamespace?: (
+    ns: string, input: Omit<MemoryInput, "ns">, options: { supersedes?: number }, binding: MemoryBinding
+  ) => ReturnType<MemoryStore["remember"]>;
+  onForget?: () => void | Promise<void>;
+};
 export function memoryToolNames(ns: string): MemoryTool[] {
   return isMemoryNs(ns) ? ["mem_search", "mem_remember", "mem_update", "mem_forget", "mem_profile"] : ["mem_search"];
 }
@@ -100,11 +103,12 @@ export function createMemoryTools(store: MemoryStore, binding: (api: ToolExecuti
         if (!args.reason.trim()) throw new Error("须写明遗忘原因");
         await store.forget(args.id, `qq:${b.userId}`, args.reason);
         await event("memory_write", { tool: "mem_forget", written: 1 });
+        await options.onForget?.();
         return `已遗忘 #${args.id}（只做标记，版本保留）。`;
       }) }),
     defineTool({ name: "mem_profile", description: memoryDescriptions.mem_profile, parameters: memoryParameters.mem_profile, replay: "unsafe",
-      execute: (args, api, context) => run(api, context, "profile", async () => {
-        const result = await store.writeProfile(args.text, args.revision);
+      execute: (args, api, context) => run(api, context, "profile", async b => {
+        const result = await store.writeProfile(args.text, args.revision, { by: `qq:${b.userId}`, reason: "mem_profile" });
         if (!result.ok) throw new Error(`画像已被修改，当前 revision=${result.current.revision}，当前内容如下；在此基础上修改后重新提交：\n${result.current.text}`);
         await event("memory_write", { tool: "mem_profile", bytes: new TextEncoder().encode(result.current.text).byteLength });
         return `画像已保存（revision=${result.current.revision}），下一轮起进入提示。`;

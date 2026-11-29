@@ -20,6 +20,7 @@ export interface MemoryAdminRpc {
   rollbackMemory(ns: string, batchId: string): ReturnType<MemoryManager["rollback"]>;
   generateMemoryProposal(ns: string): ReturnType<typeof generateProfileProposal>;
   decideMemoryProposal(ns: string, id: number, decision: "accepted" | "rejected", expectedRevision: string): ReturnType<MemoryManager["decideProposal"]>;
+  restoreProfile(ns: string, versionId: number, expectedRevision: string): ReturnType<MemoryManager["restoreProfile"]>;
 }
 /** 展示侧只读接口，由 AgentReadView 提供。 */
 export interface MemoryReadRpc {
@@ -28,12 +29,14 @@ export interface MemoryReadRpc {
   memoryDetail(ns: string, id: number): ReturnType<MemoryManager["detail"]>;
   memoryJobs(ns: string): ReturnType<MemoryManager["jobs"]>;
   memoryProposals(ns: string, status: ProfileProposal["status"] | "all"): ReturnType<MemoryManager["proposals"]>;
+  profileVersions(ns: string): ReturnType<MemoryManager["profileVersions"]>;
 }
 const strict = { additionalProperties: false } as const;
 const ID = Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER });
 const REVISION = Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER });
 const RESTORE = Type.Object({ expectedVersion: REVISION, versionId: Type.Optional(ID) }, strict);
 const DECISION = Type.Object({ expectedRevision: Type.String({ minLength: 1, maxLength: 64 }) }, strict);
+const PROFILE_RESTORE = Type.Object({ versionId: ID, expectedRevision: Type.String({ minLength: 1, maxLength: 64 }) }, strict);
 function nsFrom(ctx: AdminContext) {
   const ns = ctx.url.searchParams.get("ns");
   if (!isMemoryNs(ns)) throw new MemoryAdminError("invalid");
@@ -126,6 +129,14 @@ export function createMemoryAdminRoutes(resolve: (ctx: AdminContext, ns: string)
     { method: "POST", path: /^\/admin\/memory\/proposals\/(?<id>[1-9]\d{0,14})\/(?<decision>accept|reject)$/, handle: guarded(async ctx => {
       const ns = nsFrom(ctx), input = await body(ctx.request, DECISION);
       return json(await resolve(ctx, ns).decideMemoryProposal(ns, Number(ctx.params.id), ctx.params.decision === "accept" ? "accepted" : "rejected", input.expectedRevision));
+    }) },
+    { method: "GET", path: "/admin/memory/profile/versions", handle: guarded(async ctx => {
+      const ns = nsFrom(ctx);
+      return json({ versions: await read(ctx, ns).profileVersions(ns) });
+    }) },
+    { method: "POST", path: "/admin/memory/profile/restore", handle: guarded(async ctx => {
+      const ns = nsFrom(ctx), input = await body(ctx.request, PROFILE_RESTORE);
+      return json({ profile: await resolve(ctx, ns).restoreProfile(ns, input.versionId, input.expectedRevision) });
     }) },
   ];
 }

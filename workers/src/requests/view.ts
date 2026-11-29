@@ -113,6 +113,10 @@ export class AgentReadView {
     return new MemoryManager(await this.adminStore(ns)).proposals(status);
   }
 
+  async profileVersions(ns: string): ReturnType<MemoryManager["profileVersions"]> {
+    return new MemoryManager(await this.adminStore(ns)).profileVersions();
+  }
+
   async memoryView(ns: string, query: string): Promise<{ profile: Profile; memories: MemoryRow[] }> {
     const store = await this.adminStore(ns), q = query.trim(), id = /^#(\d{1,15})$/.exec(q);
     const memories = id ? [await store.get(Number(id[1]))].filter(row => row !== undefined)

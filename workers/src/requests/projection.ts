@@ -5,7 +5,7 @@ import { logDiag } from "../shared/diagnostics";
 
 // 只投影管理展示需要的表；不复制凭据、运行任务、工具恢复状态和完整请求快照。
 export const VIEW_TABLES = ["messages", "inbound", "outbox", "web_outputs", "session_state", "session_resets", "events", "subagents",
-  "memories", "memory_versions", "memory_links", "memory_imported_versions", "memory_jobs", "memory_proposals", "profile", "profile_sources", "profile_review", "memory_evidence", "memory_candidates", "extract_attempts", "extract_queue", "summaries",
+  "memories", "memory_versions", "memory_links", "memory_imported_versions", "memory_jobs", "memory_proposals", "profile", "profile_sources", "profile_review", "profile_versions", "memory_evidence", "memory_candidates", "extract_attempts", "extract_queue", "summaries",
   "mcp_access", "mcp_approvals", "mcp_catalog", "pi_entries", "pi_submissions", "pi_conversations", "meta"] as const;
 export type ViewTable = typeof VIEW_TABLES[number];
 export type ViewInfo = { agingLastRun: number | null; consolidateLastRun: number | null; compacting: boolean };
@@ -184,7 +184,7 @@ export class ProjectionStore {
       const indexes: Partial<Record<ViewTable, string[][]>> = {
         pi_submissions: [["conversation_id","entry_id"],["conversation_id","answer_id"],["input_key"]], pi_entries: [["conversation_id", "id"]], inbound: [["message_id"], ["platform_message_id", "user_id", "chat_kind", "chat_id"], ["status", "reply_channel"]],
         outbox: [["message_id", "id"]], messages: [["time", "id"]], subagents: [["created_at"]], events: [["kind", "at"]],
-        memories: [["ns", "status", "updated_at"]], memory_versions: [["memory_id", "id"]],
+        memories: [["ns", "status", "updated_at"]], memory_versions: [["memory_id", "id"]], profile_versions: [["ns", "id"]],
         mcp_access: [["scope", "server_id"]], mcp_approvals: [["scope", "created_at"]],
       };
       for (const [table, columns] of schemas) {

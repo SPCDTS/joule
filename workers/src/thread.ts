@@ -37,6 +37,7 @@ import { searchMemory, type MemoryBinding } from "./memory/tools";
 import type { memoryParameters } from "./memory/contracts";
 import { MemoryExtractor, directComplete, EXTRACT_ALARM_DELAY_MS, type ExtractComplete } from "./memory/extractor";
 import { runMaintenanceJob, type MaintenanceJob, type MaintenanceReport } from "./maintenance";
+import { synthesizeProfile } from "./maintenance/profile-proposal";
 import { MCP_CATALOG_SCHEMA } from "./mcp/catalog";
 import type { ScheduleAccess } from "./schedule/tools";
 import { parseScheduleInputKey } from "./schedule/run";
@@ -72,6 +73,7 @@ export class ThreadDO extends DurableObject<Env> {
   private readonly alarmCommands: (() => Promise<void>)[] = [];
   private runtimeStarted = false;
   private extracting?: Promise<void>;
+  private selfHealingProfile?: Promise<void>;
   private idleWait?: Promise<void>;
   private switchCompacting?: Promise<void>;
   private readonly skills = new SkillCatalog(() => this.env.REGISTRY.getByName("main"));
@@ -83,6 +85,7 @@ export class ThreadDO extends DurableObject<Env> {
   private readonly memoryAdmin = new MemoryAdmin({
     env: this.env, database: this.database, storage: this.ctx.storage, complete: (prompt, signal) => this.complete(prompt, signal),
     prepare: async ns => { await this.initialize(); await this.bindNamespace(ns); }, publish: () => this.projection.flush(),
+    onForget: ns => this.scheduleProfileSelfHeal(ns),
   });
   private readonly mcpAdmin = new McpAdmin({
     env: this.env, initialize: () => this.initialize(),
@@ -227,6 +230,7 @@ export class ThreadDO extends DurableObject<Env> {
         // 仅刷新本线程设置与动态目录缓存；运行中的回合继续用原模型收尾，新模型在 pump() 的空闲边界生效。
         await this.loadSettings(true);
       },
+      scheduleProfileSelfHeal: () => { void this.namespace().then(ns => { if (ns) this.scheduleProfileSelfHeal(ns); }); },
       audit: (kind, detail) => this.audit(kind, detail), runtimeWake: wake => this.runtimeWake(wake),
       closed: () => { this.runtime = undefined; this.runtimeStarted = false; },
     });
@@ -1262,6 +1266,23 @@ export class ThreadDO extends DurableObject<Env> {
     return new MemoryExtractor(store, this.complete, () => enabled);
   }
 
+  private scheduleProfileSelfHeal(ns: string): void {
+    if (this.selfHealingProfile) return;
+    const job = (async () => {
+      if (!await this.extractEnabled(ns)) return;
+      const store = new MemoryStore(this.database, ns, undefined, ownerIds(this.env));
+      if (!(await store.profile()).review) return;
+      await synthesizeProfile(store, this.complete, { by: "self_heal", reason: "forget_self_heal" });
+      await this.projection.flush();
+    })().catch(error => {
+      logDiag(this.env, this.ctx, { level: "warn", event: "profile_self_heal_failed", thread: ns, error });
+    }).finally(() => {
+      this.selfHealingProfile = undefined;
+    });
+    this.selfHealingProfile = job;
+    this.ctx.waitUntil(job);
+  }
+
   override async alarm(): Promise<void> {
     this.modelAlarm.dispatch();
     await this.initialize();
@@ -1302,7 +1323,7 @@ export class ThreadDO extends DurableObject<Env> {
     if(job.kind==="retention")await this.collectAssets();
     const config = threadOpsSettings((await this.env.REGISTRY.getByName("main").opsSettings()).value, await this.namespace());
     if (job.kind === "consolidate" && !config.consolidate) return { kind: "consolidate", status: "skipped" };
-    return runMaintenanceJob(job.kind, { db: this.database, kv: this.ctx.storage, store: new MemoryStore(this.database, await this.namespace()),
+    return runMaintenanceJob(job.kind, { db: this.database, kv: this.ctx.storage, store: new MemoryStore(this.database, await this.namespace(), undefined, ownerIds(this.env)),
       complete: this.complete, config, now: job.now });
   }
 
@@ -1467,5 +1488,6 @@ export class ThreadDO extends DurableObject<Env> {
   decideMemoryProposal(...args: Parameters<MemoryAdmin['decideMemoryProposal']>): ReturnType<MemoryAdmin['decideMemoryProposal']> { return this.memoryAdmin.decideMemoryProposal(...args); }
   forgetMemory(...args: Parameters<MemoryAdmin['forgetMemory']>): ReturnType<MemoryAdmin['forgetMemory']> { return this.memoryAdmin.forgetMemory(...args); }
   writeProfile(...args: Parameters<MemoryAdmin['writeProfile']>): ReturnType<MemoryAdmin['writeProfile']> { return this.memoryAdmin.writeProfile(...args); }
+  restoreProfile(...args: Parameters<MemoryAdmin['restoreProfile']>): ReturnType<MemoryAdmin['restoreProfile']> { return this.memoryAdmin.restoreProfile(...args); }
 
 }

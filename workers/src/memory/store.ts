@@ -1,5 +1,5 @@
 import type { SqliteDatabase, SqliteExecutor, SqliteValue } from "@earendil-works/chord/sqlite";
-import type { MemoryInput, MemoryKind, MemoryPatch, MemoryRow, MemoryStatus } from "./types";
+import type { MemoryInput, MemoryKind, MemoryPatch, MemoryRow, MemoryStatus, ProfileVersionRow } from "./types";
 import { effectiveMemory } from "./lifecycle";
 import { containsSecret } from "./secrets";
 import { sha256Hex } from "../shared/hash";
@@ -11,11 +11,13 @@ export const normalizeMemoryText = (text: string) => text.normalize("NFKC").repl
 export const memoryHash = (ns: string, kind: MemoryKind, text: string) => sha256(`${ns}\n${kind}\n${normalizeMemoryText(text)}`);
 export const profileEntriesFingerprint = (rows: readonly MemoryRow[]) => sha256(JSON.stringify(rows.map(r => [r.id,r.kind,r.subject,r.text,r.since,r.until])));
 export type Profile = { text: string; revision: string; review?: string; sources?: number[] };
+export type ProfileWriteMeta = { by?: string; reason?: string; sourceIds?: readonly number[] };
 export type MemoryQuery = { query?: string; kind?: MemoryKind; subject?: string; status?: MemoryStatus; history?: boolean; limit?: number };
+const PROFILE_VERSIONS_MAX = 50;
 
 export class MemoryStoreError extends Error {}
 export class MemoryStore {
-  constructor(readonly db: SqliteDatabase, readonly ns: string, private readonly now = nowSec) {}
+  constructor(readonly db: SqliteDatabase, readonly ns: string, private readonly now = nowSec, private readonly ownerIds: readonly string[] = []) {}
 
   get(id: number, tx: SqliteExecutor = this.db): Promise<MemoryRow | undefined> {
     return tx.get<MemoryRow>("SELECT * FROM memories WHERE id = ? AND ns = ?", id, this.ns);
@@ -31,19 +33,28 @@ export class MemoryStore {
       AND NOT EXISTS(SELECT 1 FROM memory_imported_versions h WHERE h.version_id=v.id) ORDER BY id DESC LIMIT 1`,id))?.id ?? 0;
   }
   async profileEntries(tx: SqliteExecutor = this.db) {
-    return tx.all<MemoryRow>(`SELECT * FROM memories WHERE ns=? AND status='active' AND kind IN ('fact','preference','rule')
+    const trustedOwners = ["dashboard", "admin", "admin:web", ...this.ownerIds.map(id => `qq:${id}`)];
+    const ownerPlaceholders = trustedOwners.map(() => "?").join(",");
+    return tx.all<MemoryRow>(`SELECT * FROM memories WHERE ns=? AND status='active'
+      AND (
+        kind IN ('fact','preference')
+        OR (kind='rule' AND ((? = 'owner' AND author <> 'extractor') OR (? <> 'owner' AND author IN (${ownerPlaceholders}))))
+      )
       AND (? <> 'owner' OR subject IS NULL OR subject='self')
       AND NOT EXISTS(SELECT 1 FROM memory_rule_bindings b WHERE b.ns=memories.ns AND b.memory_id=memories.id)
-      AND ${effectiveMemory()} ORDER BY id`, this.ns, this.ns, this.now(), this.now());
+      AND ${effectiveMemory()} ORDER BY id`,
+      this.ns, this.ns, this.ns, ...trustedOwners, this.ns, this.now(), this.now());
   }
   async profileFingerprint(tx: SqliteExecutor = this.db) {
     return profileEntriesFingerprint(await this.profileEntries(tx));
   }
-  async approveProfileSources(tx: SqliteExecutor) {
+  async approveProfileSources(tx: SqliteExecutor, sourceIds?: readonly number[]) {
     await tx.run("DELETE FROM profile_review WHERE ns=?",this.ns);
     await tx.run("DELETE FROM profile_sources WHERE ns=?",this.ns);
-    // 整段自由文本无法精确映射到一句来源，保守关联当前有效条目。
-    await tx.run(`INSERT INTO profile_sources(ns,memory_id) SELECT ns,id FROM memories WHERE ns=? AND status='active' AND ${effectiveMemory()}`,this.ns,this.now(),this.now());
+    const ids = sourceIds ?? (await this.profileEntries(tx)).map(row => row.id);
+    for (const id of new Set(ids)) {
+      await tx.run("INSERT OR IGNORE INTO profile_sources(ns,memory_id) VALUES (?,?)", this.ns, id);
+    }
   }
   private async version(tx: SqliteExecutor, before: MemoryRow | undefined, after: MemoryRow, by: string, reason: string) {
     await tx.run("INSERT INTO memory_versions (memory_id, at, by, before_json, after_json, reason) VALUES (?, ?, ?, ?, ?, ?)",
@@ -203,22 +214,109 @@ export class MemoryStore {
     if (!current) return { text: "", revision: "none" };
     const review = await tx.get<{reason:string}>("SELECT reason FROM profile_review WHERE ns=?",this.ns);
     const sources = await tx.all<{memory_id:number}>("SELECT memory_id FROM profile_sources WHERE ns=? ORDER BY memory_id",this.ns);
-    const expired = sources.length && await tx.get(`SELECT 1 FROM profile_sources s JOIN memories m ON m.id=s.memory_id WHERE s.ns=?
-      AND (m.status<>'active' OR NOT (${effectiveMemory("m")})) LIMIT 1`,this.ns,this.now(),this.now());
+    const forgottenSource = sources.length ? await tx.get<{id:number}>(`SELECT m.id FROM profile_sources s JOIN memories m ON m.id=s.memory_id
+      WHERE s.ns=? AND m.status='forgotten' LIMIT 1`,this.ns) : undefined;
     return { ...current, ...(sources.length ? {sources:sources.map(s=>s.memory_id)} : {}),
-      ...(review || expired ? {review:review?.reason ?? "画像依据已失效，请复核后保存。"} : {}) };
+      ...(review || forgottenSource ? {review:review?.reason ?? `记忆 #${forgottenSource!.id} 已遗忘，请复核画像后保存。`} : {}) };
   }
-  async writeProfile(text: string, expected: string): Promise<{ ok: boolean; current: Profile }> {
+  async forgottenProfileSources(tx: SqliteExecutor = this.db): Promise<MemoryRow[]> {
+    return tx.all<MemoryRow>(`SELECT m.* FROM profile_sources s JOIN memories m ON m.id=s.memory_id
+      WHERE s.ns=? AND m.status='forgotten' ORDER BY m.id`, this.ns);
+  }
+  async supersededProfileSources(tx: SqliteExecutor = this.db): Promise<MemoryRow[]> {
+    return tx.all<MemoryRow>(`SELECT m.* FROM profile_sources s JOIN memories m ON m.id=s.memory_id
+      WHERE s.ns=? AND m.status='superseded' ORDER BY m.id`, this.ns);
+  }
+  /** 计算尚未并入当前画像正文的近期新增或修改条目，以及遗忘重算期间的回退集合。 */
+  async profileContextState(tx: SqliteExecutor = this.db): Promise<{
+    profile: Profile;
+    deltas: MemoryRow[];
+    fallbackEntries: MemoryRow[];
+  }> {
+    const row = await tx.get<{ text: string; revision: string; updated_at: number }>("SELECT text, revision, updated_at FROM profile WHERE ns = ?", this.ns);
+    const profile = await this.profile(tx);
+    const entries = await this.profileEntries(tx);
+    // 面板录入的未批准 rule 须经 <user-agreements> 确认或画像合成，不能直接进入原始增量段绕过审批。
+    const rawEntries = entries.filter(item => item.kind !== "rule" || item.author.startsWith("qq:"));
+    if (profile.review) {
+      return { profile, deltas: [], fallbackEntries: rawEntries.slice(-15) };
+    }
+    if (!row || !row.text.trim()) {
+      return { profile, deltas: rawEntries.slice(-10), fallbackEntries: [] };
+    }
+    const sourceSet = new Set(profile.sources ?? []);
+    const deltas = rawEntries.filter(item => !sourceSet.has(item.id) || item.updated_at > row.updated_at).slice(-10);
+    return { profile, deltas, fallbackEntries: [] };
+  }
+  private async appendProfileVersion(
+    tx: SqliteExecutor,
+    beforeText: string | null,
+    afterText: string,
+    revision: string,
+    by: string,
+    reason: string,
+  ) {
+    await tx.run(
+      "INSERT INTO profile_versions(ns, at, by, revision, before_text, after_text, reason) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      this.ns, this.now(), by, revision, beforeText, afterText, reason,
+    );
+    await tx.run(
+      `DELETE FROM profile_versions WHERE ns = ? AND id NOT IN (
+        SELECT id FROM profile_versions WHERE ns = ? ORDER BY id DESC LIMIT ?
+      )`,
+      this.ns, this.ns, PROFILE_VERSIONS_MAX,
+    );
+  }
+  profileVersions(limit = PROFILE_VERSIONS_MAX, tx: SqliteExecutor = this.db): Promise<ProfileVersionRow[]> {
+    const capped = Math.min(PROFILE_VERSIONS_MAX, Math.max(1, Math.trunc(limit)));
+    return tx.all<ProfileVersionRow>("SELECT * FROM profile_versions WHERE ns = ? ORDER BY id DESC LIMIT ?", this.ns, capped);
+  }
+  async writeProfile(text: string, expected: string, meta: ProfileWriteMeta = {}): Promise<{ ok: boolean; current: Profile }> {
     text = text.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
     if (new TextEncoder().encode(text).byteLength > 4096) throw new MemoryStoreError("画像超过 4 KiB 上限");
     if (containsSecret(text)) throw new MemoryStoreError("画像包含凭据样式的内容，禁止保存");
     return this.db.transaction(async tx => {
+      const existingRow = await tx.get<{ text: string }>("SELECT text FROM profile WHERE ns = ?", this.ns);
       const current = await this.profile(tx);
       if (current.revision !== expected) return { ok: false, current };
-      const revision = sha256(text).slice(0, 16);
-      await tx.run(`INSERT INTO profile (ns, text, revision, updated_at) VALUES (?, ?, ?, ?)
-        ON CONFLICT(ns) DO UPDATE SET text=excluded.text, revision=excluded.revision, updated_at=excluded.updated_at`, this.ns, text, revision, this.now());
-      await this.approveProfileSources(tx);
+      const revision = text.trim() ? sha256(text).slice(0, 16) : "none";
+      if (!text.trim()) {
+        await tx.run("DELETE FROM profile WHERE ns = ?", this.ns);
+        await tx.run("DELETE FROM profile_review WHERE ns = ?", this.ns);
+        await tx.run("DELETE FROM profile_sources WHERE ns = ?", this.ns);
+      } else {
+        await tx.run(`INSERT INTO profile (ns, text, revision, updated_at) VALUES (?, ?, ?, ?)
+          ON CONFLICT(ns) DO UPDATE SET text=excluded.text, revision=excluded.revision, updated_at=excluded.updated_at`, this.ns, text, revision, this.now());
+        await this.approveProfileSources(tx, meta.sourceIds);
+      }
+      if ((existingRow?.text ?? "") !== text || Boolean(current.review)) {
+        await this.appendProfileVersion(tx, existingRow ? existingRow.text : null, text, revision, meta.by ?? "dashboard", meta.reason ?? "write_profile");
+      }
+      return { ok: true, current: await this.profile(tx) };
+    });
+  }
+  async restoreProfile(versionId: number, expected: string, by = "dashboard"): Promise<{ ok: boolean; current: Profile; notFound?: true }> {
+    return this.db.transaction(async tx => {
+      const target = await tx.get<ProfileVersionRow>("SELECT * FROM profile_versions WHERE id = ? AND ns = ?", versionId, this.ns);
+      if (!target) return { ok: false, current: await this.profile(tx), notFound: true };
+      if (containsSecret(target.after_text) || new TextEncoder().encode(target.after_text).byteLength > 4096) {
+        throw new MemoryStoreError("目标历史画像无效或包含敏感内容");
+      }
+      const existingRow = await tx.get<{ text: string }>("SELECT text FROM profile WHERE ns = ?", this.ns);
+      const current = await this.profile(tx);
+      if (current.revision !== expected) return { ok: false, current };
+      const text = target.after_text;
+      const revision = text.trim() ? sha256(text).slice(0, 16) : "none";
+      if (!text.trim()) {
+        await tx.run("DELETE FROM profile WHERE ns = ?", this.ns);
+        await tx.run("DELETE FROM profile_review WHERE ns = ?", this.ns);
+        await tx.run("DELETE FROM profile_sources WHERE ns = ?", this.ns);
+      } else {
+        await tx.run(`INSERT INTO profile (ns, text, revision, updated_at) VALUES (?, ?, ?, ?)
+          ON CONFLICT(ns) DO UPDATE SET text=excluded.text, revision=excluded.revision, updated_at=excluded.updated_at`, this.ns, text, revision, this.now());
+        await this.approveProfileSources(tx);
+      }
+      await this.appendProfileVersion(tx, existingRow ? existingRow.text : null, text, revision, by, `restore:#${versionId}`);
       return { ok: true, current: await this.profile(tx) };
     });
   }

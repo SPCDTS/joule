@@ -24,6 +24,8 @@ function defaults(url, init) {
   if (url.pathname === "/admin/memory/jobs") return Response.json({ jobs: [] });
   if (url.pathname === "/admin/memory/proposals") return Response.json(init.method === "POST" ? { result: "timeout" } : { proposals: [] });
   if (url.pathname === "/admin/memory/candidates") return Response.json({ candidates: [] });
+  if (url.pathname === "/admin/memory/profile/versions") return Response.json({ versions: [{ id: 3, ns: url.searchParams.get("ns") ?? "owner", at: 200, by: "qq:10000001", revision: "rev0", before_text: "最初画像", after_text: "画像历史版本正文", reason: "mem_profile" }] });
+  if (url.pathname === "/admin/memory/profile/restore") return Response.json({ profile: { text: "画像历史版本正文", revision: "rev0" } });
   if (url.pathname === "/admin/memory/1") return Response.json(init.method === "DELETE" ? { status: "forgotten" } : detail(row(url.searchParams.get("ns") === "owner" ? "主人偏好" : "群聊偏好")));
   throw new Error("unexpected " + url);
 }
@@ -183,4 +185,18 @@ test("同编辑器切换scope后，旧bindings失败不覆盖当前作用域",as
  select.value="private:10000002";select.dispatchEvent(new window.Event("change"));await settle();
  assert.ok(button("生成精确批准预览"));const body=$("memory-detail-body").textContent;
  release();await settle();assert.equal($("memory-detail-body").textContent,body);assert.equal(errors.length,0);
+});
+test("画像历史展示前后差异，点击恢复此画像版本携带当前 revision 提交回滚",async()=>{
+ reset();await ui.loadMemory();
+ await click(button("画像历史"));
+ assert.match($("memory-detail-title").textContent,/画像版本历史/);
+ assert.match($("memory-detail-body").textContent,/最初画像/);
+ assert.match($("memory-detail-body").textContent,/画像历史版本正文/);
+ await click(button("恢复此画像版本"));
+ const restoreCall=calls.find(c=>c.path.startsWith("/admin/memory/profile/restore"));
+ assert.ok(restoreCall);
+ assert.equal(restoreCall.body.versionId,3);
+ assert.equal(restoreCall.body.expectedRevision,"rev1");
+ assert.ok(notices.some(n=>n.includes("已恢复历史画像版本")));
+ assert.equal(errors.length,0);
 });
