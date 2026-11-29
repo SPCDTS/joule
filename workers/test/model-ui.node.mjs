@@ -9,15 +9,18 @@ const consoleMock = 'export const cs = {}, consoleView = () => {}, renderConsole
 test("管理台模型卡片支持选择与一键清除子任务默认模型，并在子任务表格展示模型列", async () => {
   const puts = [];
   let currentSubagent = { provider: "openai-codex", id: "gpt-6-astra", reasoningEffort: "high" };
+  let currentBackground;
 
   globalThis.__modelReadApi = async (_schema, method, path, body) => {
     if (method === "PUT" && path === "/admin/model") {
       puts.push(body);
-      currentSubagent = body.subagentModel ?? undefined;
+      if ("subagentModel" in body) currentSubagent = body.subagentModel ?? undefined;
+      if ("backgroundModel" in body) currentBackground = body.backgroundModel ?? undefined;
       return {
         revision: "0123456789abcdef",
         current: body.model,
         ...(currentSubagent ? { subagent: currentSubagent } : {}),
+        ...(currentBackground ? { background: currentBackground } : {}),
         providers: [
           { id: "deepseek", name: "DeepSeek", available: true, models: [{ id: "deepseek-chat", name: "DeepSeek Chat" }, { id: "deepseek-reasoner", name: "DeepSeek Reasoner" }] },
           { id: "openai-codex", name: "ChatGPT 订阅", available: false, reason: "reauth_required", models: [] },
@@ -46,8 +49,8 @@ test("管理台模型卡片支持选择与一键清除子任务默认模型，�
     throw new Error("unexpected api call: " + method + " " + path);
   };
 
-  const { renderModel, saveModel, resetSubagentModel, renderSubagents, renderSettings, saveSettings } = await bundleModule({
-    contents: 'export { renderModel, saveModel, resetSubagentModel, renderSubagents, renderSettings, saveSettings } from "./browser/app.ts";',
+  const { renderModel, saveModel, resetSubagentModel, resetBackgroundModel, renderSubagents, renderSettings, saveSettings } = await bundleModule({
+    contents: 'export { renderModel, saveModel, resetSubagentModel, resetBackgroundModel, renderSubagents, renderSettings, saveSettings } from "./browser/app.ts";',
   }, {
     "./api": 'export class ApiError extends Error {} export const readApi = (...args) => globalThis.__modelReadApi(...args), api = (...args) => globalThis.__modelReadApi(null, ...args), readToken = () => "t", writeToken = () => {};',
     "./console": consoleMock,
@@ -94,6 +97,24 @@ test("管理台模型卡片支持选择与一键清除子任务默认模型，�
     subagentModel: { provider: "deepseek", id: "deepseek-reasoner", reasoningEffort: "medium" },
     expectedRevision: "0123456789abcdef",
   });
+
+  // 选择并一键恢复后台记忆/整理模型
+  document.getElementById("m-bg-model").value = "deepseek/deepseek-chat";
+  document.getElementById("m-bg-effort").value = "low";
+  await saveModel();
+  await settle();
+  assert.deepEqual(puts[2], {
+    model: { provider: "deepseek", id: "deepseek-chat" },
+    subagentModel: { provider: "deepseek", id: "deepseek-reasoner", reasoningEffort: "medium" },
+    backgroundModel: { provider: "deepseek", id: "deepseek-chat", reasoningEffort: "low" },
+    expectedRevision: "0123456789abcdef",
+  });
+  assert.match(document.getElementById("m-current").textContent, /后台模型：deepseek\/deepseek-chat · low/);
+  assert.equal(document.getElementById("m-bg-reset").hidden, false);
+  await resetBackgroundModel();
+  await settle();
+  assert.equal(puts[3].backgroundModel, null);
+  assert.equal(document.getElementById("m-bg-reset").hidden, true);
 
   // 子任务表格展示模型列
   const box = renderSubagents("owner", [{

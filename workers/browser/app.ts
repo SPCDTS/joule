@@ -534,6 +534,7 @@ export async function saveSettings() {
     replyGuard: $("s-reply-guard").value !== "off",
     model: state.settings.value.model,
     ...(state.settings.value.subagentModel ? { subagentModel: state.settings.value.subagentModel } : {}),
+    ...(state.settings.value.backgroundModel ? { backgroundModel: state.settings.value.backgroundModel } : {}),
   };
   try {
     const saved = await readApi(C.Settings, "PUT", "/admin/settings", { value, expectedRevision: state.settings.revision });
@@ -554,21 +555,26 @@ export function renderModel(view: C.ModelView) {
   state.model = view;
   const current = view.current, key = current.provider + "/" + current.id;
   const sub = view.subagent, subKey = sub ? sub.provider + "/" + sub.id : "";
+  const bg = view.background, bgKey = bg ? bg.provider + "/" + bg.id : "";
   $("m-current").textContent = key + (current.reasoningEffort ? " · 推理 " + current.reasoningEffort : "")
-    + (sub ? `（子任务默认：${subKey}${sub.reasoningEffort ? " · " + sub.reasoningEffort : ""}）` : "（子任务跟随主模型）");
-  const select = $("m-model"), subSelect = $("m-sub-model");
-  clear(select); clear(subSelect);
+    + (sub ? `（子任务默认：${subKey}${sub.reasoningEffort ? " · " + sub.reasoningEffort : ""}）` : "（子任务跟随主模型）")
+    + (bg ? `（后台模型：${bgKey}${bg.reasoningEffort ? " · " + bg.reasoningEffort : ""}）` : "");
+  const select = $("m-model"), subSelect = $("m-sub-model"), bgSelect = $("m-bg-model");
+  clear(select); clear(subSelect); clear(bgSelect);
   subSelect.append(el("option", { value: "", text: "跟随主模型" }));
+  bgSelect.append(el("option", { value: "", text: "跟随子任务 / 主模型" }));
   for (const provider of view.providers) {
     const label = provider.name + (provider.available ? "" : "（" + (MODEL_REASONS[provider.reason || ""] || provider.reason) + "）");
-    const group = el("optgroup", { label }), subGroup = el("optgroup", { label });
+    const group = el("optgroup", { label }), subGroup = el("optgroup", { label }), bgGroup = el("optgroup", { label });
     for (const model of provider.models) {
       const value = provider.id + "/" + model.id, text = model.name + " · " + model.id;
       group.append(el("option", { value, text, disabled: !provider.available && value !== key }));
       subGroup.append(el("option", { value, text, disabled: !provider.available && value !== subKey }));
+      bgGroup.append(el("option", { value, text, disabled: !provider.available && value !== bgKey }));
     }
     select.append(group);
     subSelect.append(subGroup);
+    bgSelect.append(bgGroup);
   }
   if (!Array.from(select.options).some(option => option.value === key)) select.append(el("option", { value: key, text: key + "（当前不可用）" }));
   select.value = key;
@@ -578,6 +584,11 @@ export function renderModel(view: C.ModelView) {
   $("m-sub-effort").value = sub?.reasoningEffort || "";
   $("m-sub-effort").disabled = !subKey;
   $("m-sub-reset").hidden = !sub;
+  if (bgKey && !Array.from(bgSelect.options).some(option => option.value === bgKey)) bgSelect.append(el("option", { value: bgKey, text: bgKey + "（当前不可用）" }));
+  bgSelect.value = bgKey;
+  $("m-bg-effort").value = bg?.reasoningEffort || "";
+  $("m-bg-effort").disabled = !bgKey;
+  $("m-bg-reset").hidden = !bg;
   const codex = view.codex, status = $("codex-status");
   status.textContent = CODEX_STATUS[codex.status] || "状态未知";
   status.className = "pill " + (codex.loggedIn ? "ok" : codex.status === "refresh_failed" || codex.needsReauth ? "bad" : "neutral");
@@ -606,8 +617,12 @@ export async function saveModel() {
   const model = parseSelection($("m-model").value, $("m-effort").value);
   const subValue = $("m-sub-model").value;
   const subagentModel = subValue ? parseSelection(subValue, $("m-sub-effort").value) : null;
+  const bgValue = $("m-bg-model").value;
+  const backgroundPatch = bgValue
+    ? { backgroundModel: parseSelection(bgValue, $("m-bg-effort").value) }
+    : state.model.background ? { backgroundModel: null } : {};
   try {
-    renderModel(await readApi(C.ModelView, "PUT", "/admin/model", { model, subagentModel, expectedRevision: state.model.revision }));
+    renderModel(await readApi(C.ModelView, "PUT", "/admin/model", { model, subagentModel, ...backgroundPatch, expectedRevision: state.model.revision }));
     notice("模型已保存，各会话下一回合生效");
     loadSettings().catch(fail);
     refresh();
@@ -621,6 +636,18 @@ export async function resetSubagentModel() {
   try {
     renderModel(await readApi(C.ModelView, "PUT", "/admin/model", { model: state.model.current, subagentModel: null, expectedRevision: state.model.revision }));
     notice("子任务已恢复跟随主模型");
+    loadSettings().catch(fail);
+    refresh();
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 409) loadModel().catch(fail);
+    fail(error);
+  }
+}
+export async function resetBackgroundModel() {
+  if (!state.model) return;
+  try {
+    renderModel(await readApi(C.ModelView, "PUT", "/admin/model", { model: state.model.current, backgroundModel: null, expectedRevision: state.model.revision }));
+    notice("后台模型已恢复跟随默认模型");
     loadSettings().catch(fail);
     refresh();
   } catch (error) {
@@ -790,6 +817,8 @@ export function initApp() {
   $("m-save").addEventListener("click", saveModel);
   $("m-sub-reset").addEventListener("click", resetSubagentModel);
   $("m-sub-model").addEventListener("change", () => { $("m-sub-effort").disabled = !$("m-sub-model").value; });
+  $("m-bg-reset").addEventListener("click", resetBackgroundModel);
+  $("m-bg-model").addEventListener("change", () => { $("m-bg-effort").disabled = !$("m-bg-model").value; });
   $("codex-start").addEventListener("click", codexStart);
   $("codex-refresh").addEventListener("click", codexRefresh);
   $("codex-select").addEventListener("click", codexSelect);

@@ -26,12 +26,13 @@ const PARAMETERS = Type.Object({
   target: Type.Optional(Type.Union([
     Type.Literal("self"),
     Type.Literal("subagent"),
+    Type.Literal("background"),
     Type.Literal("both"),
-  ], { description: "set 必填：self 修改主 agent 模型；subagent 修改子 agent 默认模型（或配合 subagentId 修改指定子任务）；both 同时修改主模型并令子任务默认跟随主模型。" })),
+  ], { description: "set 必填：self 修改主 agent 模型；subagent 修改子 agent 默认模型（或配合 subagentId 修改指定子任务）；background 修改记忆抽取、画像合成与历史摘要的后台轻量模型；both 同时修改主模型并令子任务默认跟随主模型。" })),
   model: Type.Optional(Type.Object({
     ...ModelSelectionSchema.properties,
   }, { additionalProperties: false, description: "目标模型 { provider, id, reasoningEffort? }；必须来自 list 返回的 available=true 供应商模型列表。" })),
-  inheritSelf: Type.Optional(Type.Boolean({ description: "仅当 target='subagent' 且未指定 subagentId 时可用：传 true 清除子任务独立默认模型，恢复跟随主模型。" })),
+  inheritSelf: Type.Optional(Type.Boolean({ description: "仅当 target='subagent'（未传 subagentId）或 target='background' 时可用：传 true 清除独立默认模型，恢复自动跟随上层模型。" })),
   subagentId: Type.Optional(Type.String({ pattern: `^${SUBAGENT_ID}$`, description: "可选（配合 target='subagent' 与 model）：仅切换本会话指定子 agent 实例的模型，不改全局默认。" })),
   replyGuard: Type.Optional(Type.Boolean({ description: "可选：开关主会话防漏发回复兜底（默认开启：用户消息回合若直接输出文字却漏调 send_message 时自动追问一次）。可单独传或与模型切换同传。" })),
 }, { additionalProperties: false });
@@ -67,6 +68,8 @@ export function createModelManagementExtension(deps: ModelManagementDeps) {
               self: view.current,
               subagentDefault: view.subagent ?? null,
               effectiveSubagentDefault: view.subagent ?? view.current,
+              backgroundDefault: view.background ?? null,
+              effectiveBackgroundDefault: view.background ?? view.subagent ?? view.current,
               replyGuard: replyGuardEnabled(settings.value, deps.env),
               reasoningEfforts: REASONING_EFFORTS,
               codexStatus: view.codex.status,
@@ -105,7 +108,7 @@ export function createModelManagementExtension(deps: ModelManagementDeps) {
           }
 
           if (!args.target) {
-            return jsonOut("invalid_arguments：action='set' 必须指定 target（'self' | 'subagent' | 'both'）或单独提供 replyGuard。", true);
+            return jsonOut("invalid_arguments：action='set' 必须指定 target（'self' | 'subagent' | 'background' | 'both'）或单独提供 replyGuard。", true);
           }
 
           if (args.subagentId) {
@@ -123,38 +126,40 @@ export function createModelManagementExtension(deps: ModelManagementDeps) {
           }
 
           if (args.inheritSelf) {
-            if (args.target !== "subagent" || args.model) {
-              return jsonOut("invalid_arguments：inheritSelf=true 仅用于 target='subagent' 且不能同时提供 model。", true);
+            if ((args.target !== "subagent" && args.target !== "background") || args.model) {
+              return jsonOut("invalid_arguments：inheritSelf=true 仅用于 target='subagent' 或 target='background'，且不能同时提供 model。", true);
             }
             try {
-              const saved = await registry.updateModels({ subagentModel: null });
+              const saved = await registry.updateModels(args.target === "subagent" ? { subagentModel: null } : { backgroundModel: null });
               if (!saved.ok) {
-                await deps.audit({ target: "subagent", result: saved.reason }).catch(() => {});
+                await deps.audit({ target: args.target, result: saved.reason }).catch(() => {});
                 return jsonOut({ error: saved.error, reason: saved.reason }, true);
               }
               let synced = true, syncError: string | undefined;
               try { await deps.syncSelfModel(); }
               catch (err) { synced = false; syncError = classifyError(err).code ?? "sync_failed"; }
-              await deps.audit({ target: "subagent", model: "inherit_self", result: synced ? "ok" : "sync_failed" }).catch(() => {});
+              await deps.audit({ target: args.target, model: "inherit_self", result: synced ? "ok" : "sync_failed" }).catch(() => {});
               const current = saved.current.value;
               return jsonOut({
                 status: "updated",
                 synced,
                 ...(syncError ? { syncError } : {}),
-                target: "subagent",
+                target: args.target,
                 self: current.model,
-                subagentDefault: null,
-                effectiveSubagentDefault: current.model,
+                subagentDefault: current.subagentModel ?? null,
+                effectiveSubagentDefault: current.subagentModel ?? current.model,
+                backgroundDefault: current.backgroundModel ?? null,
+                effectiveBackgroundDefault: current.backgroundModel ?? current.subagentModel ?? current.model,
               });
             } catch (error) {
               const code = classifyError(error).code ?? "update_failed";
-              await deps.audit({ target: "subagent", result: code }).catch(() => {});
+              await deps.audit({ target: args.target, result: code }).catch(() => {});
               return jsonOut(`model_error：${code}`, true);
             }
           }
 
           if (!args.model) {
-            return jsonOut("invalid_arguments：action='set' 必须提供 model（或对 target='subagent' 传 inheritSelf=true）。", true);
+            return jsonOut("invalid_arguments：action='set' 必须提供 model（或对 target='subagent'/'background' 传 inheritSelf=true）。", true);
           }
 
           const label = `${args.model.provider}/${args.model.id}`;
@@ -163,7 +168,9 @@ export function createModelManagementExtension(deps: ModelManagementDeps) {
               ? { model: args.model }
               : args.target === "subagent"
                 ? { subagentModel: args.model }
-                : { model: args.model, subagentModel: null };
+                : args.target === "background"
+                  ? { backgroundModel: args.model }
+                  : { model: args.model, subagentModel: null };
             const patch = args.replyGuard !== undefined ? { ...basePatch, replyGuard: args.replyGuard } : basePatch;
             const saved = await registry.updateModels(patch);
             if (!saved.ok) {
@@ -188,6 +195,8 @@ export function createModelManagementExtension(deps: ModelManagementDeps) {
               self: current.model,
               subagentDefault: current.subagentModel ?? null,
               effectiveSubagentDefault: current.subagentModel ?? current.model,
+              backgroundDefault: current.backgroundModel ?? null,
+              effectiveBackgroundDefault: current.backgroundModel ?? current.subagentModel ?? current.model,
               replyGuard: replyGuardEnabled(current, deps.env),
             });
           } catch (error) {

@@ -654,3 +654,74 @@ it("message(model) 通过持久通信入箱后立即使用新模型，且保留�
   await sub.syncAdminView();
   await owner.syncAdminView("owner");
 });
+
+it("model_manage 支持独立配置与恢复 backgroundModel，且记忆抽取按 backgroundModel -> subagentModel -> model 优先级选择", async () => {
+  const bgCalls: { model: string; reasoning?: string; maxTokens?: number }[] = [];
+  const faux = fauxProvider({
+    models: [{ id: "test" }, { id: "worker" }, { id: "bg-pro", reasoning: true }],
+    tokensPerSecond: Infinity,
+  });
+  const parentSteps: ({ tool: string; args: JsonObject } | { text: string })[] = [
+    { tool: "model_manage", args: { action: "set", target: "subagent", model: { provider: "faux", id: "worker" } } },
+    { tool: "model_manage", args: { action: "set", target: "background", model: { provider: "faux", id: "bg-pro" } } },
+    { text: "已设置后台模型" },
+    { tool: "model_manage", args: { action: "set", target: "background", inheritSelf: true } },
+    { text: "已恢复后台模型跟随" },
+  ];
+  const outputs: string[] = [];
+  const seen = new Set<string>();
+  const respond: FauxResponseFactory = transcript => {
+    faux.setResponses([respond]);
+    if (transcript.messages.some(m => m.role === "user" && typeof m.content === "string" && m.content.startsWith(MEMORY_EXTRACT_PROMPT))) {
+      return fauxAssistantMessage("[]");
+    }
+    for (const msg of transcript.messages) {
+      if (msg.role === "toolResult" && !seen.has(msg.toolCallId)) {
+        seen.add(msg.toolCallId);
+        outputs.push(msg.content.filter(b => b.type === "text").map(b => b.text).join(""));
+      }
+    }
+    const next = parentSteps.shift();
+    if (!next) return fauxAssistantMessage("完");
+    if ("tool" in next) return fauxAssistantMessage([fauxToolCall(next.tool, next.args)], { stopReason: "toolUse" });
+    return fauxAssistantMessage(next.text);
+  };
+  faux.setResponses([respond]);
+  vi.spyOn(models, "openModels").mockImplementation(() => {
+    const m = createModels();
+    m.setProvider({
+      ...faux.provider,
+      streamSimple: ((model, ctx, opts) => {
+        if (ctx.messages.some(msg => msg.role === "user" && typeof msg.content === "string" && msg.content.startsWith(MEMORY_EXTRACT_PROMPT))) {
+          bgCalls.push({ model: model.id, reasoning: opts?.reasoning, maxTokens: opts?.maxTokens });
+        }
+        return faux.provider.streamSimple(model, ctx, opts);
+      }) as typeof faux.provider.streamSimple,
+    });
+    return m;
+  });
+
+  const owner = env.THREAD.getByName("owner");
+  expect(await owner.submit(input(1, "设置后台抽取模型为 bg-pro 并验证抽取参数", 10000001))).toEqual({ status: "done" });
+  expect(JSON.parse(outputs[1]!)).toMatchObject({
+    status: "updated",
+    target: "background",
+    backgroundDefault: { provider: "faux", id: "bg-pro" },
+    effectiveBackgroundDefault: { provider: "faux", id: "bg-pro" },
+  });
+  await runInDurableObject(owner, inst => inst.alarm());
+  await expect.poll(() => bgCalls.length).toBe(1);
+  expect(bgCalls[0]).toEqual({ model: "bg-pro", reasoning: "low", maxTokens: 4096 });
+
+  expect(await owner.submit(input(2, "清除后台模型后自动回退到 subagentModel worker", 10000001))).toEqual({ status: "done" });
+  expect(JSON.parse(outputs[2]!)).toMatchObject({
+    status: "updated",
+    target: "background",
+    backgroundDefault: null,
+    effectiveBackgroundDefault: { provider: "faux", id: "worker" },
+  });
+  await runInDurableObject(owner, inst => inst.alarm());
+  await expect.poll(() => bgCalls.length).toBe(2);
+  expect(bgCalls[1]).toEqual({ model: "worker", reasoning: undefined, maxTokens: 4096 });
+  await owner.syncAdminView("owner");
+});

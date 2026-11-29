@@ -39,9 +39,11 @@ export async function maintenanceStatus(db: SqliteDatabase, kv: Pick<DurableObje
   return { agingLastRun: await kv.get<number>(AGING_LAST_RUN_KEY) ?? null, consolidateLastRun: await kv.get<number>(CONSOLIDATE_LAST_RUN_KEY) ?? null, summaries };
 }
 
-/** 逐线程、逐 job 串行 RPC；任何一次失败只记分类，不影响其他线程与后续 job。 */
+/** 逐线程、逐 job 串行 RPC；owner 线程始终纳入维护，任何一次失败只记分类，不影响其他线程与后续 job。 */
 export async function runMaintenance(env: Env, now: number): Promise<void> {
-  for (const key of await env.BRIDGE.getByName("napcat").threadKeys()) {
+  const registered = await env.BRIDGE.getByName("napcat").threadKeys();
+  const keys = registered.includes("owner") ? registered : [...registered, "owner"];
+  for (const key of keys) {
     const thread = env.THREAD.getByName(key);
     for (const kind of MAINTENANCE_KINDS) {
       try {

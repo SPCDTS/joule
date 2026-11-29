@@ -915,5 +915,55 @@ describe("memory extractor", () => {
         expect(stats.memory.extractQueue).toBe(expected);
       }
     });
+
+    it("prepends current-turn explicit writes into <已知信息> and suppresses same-turn explicit supersede candidates", async () => {
+      await useStore(async store => {
+        await material(store, "turn-dedup", "记住我平时喜欢用 Neovim 写代码，并且不再用 Sublime。");
+        const explicit = (await store.remember({
+          kind: "preference",
+          subject: "self",
+          text: "平时喜欢用 Neovim 写代码",
+          author: "qq:10000001",
+          source_turn_id: "turn-dedup",
+          source_scope: "private:10000001",
+          source_message_id: "source-turn-dedup",
+        })).row;
+        const forgotten = (await store.remember({
+          kind: "preference",
+          subject: "self",
+          text: "曾用 Sublime",
+          author: "qq:10000001",
+        })).row;
+        await store.forget(forgotten.id, "qq:10000001", "不再使用");
+
+        let seenPrompt = "";
+        const extractor = new MemoryExtractor(store, async prompt => {
+          seenPrompt = prompt;
+          return {
+            text: JSON.stringify([{
+              kind: "preference",
+              subject: "self",
+              text: "喜欢使用 Neovim 编写代码",
+              confidence: 0.95,
+              supersedes: explicit.id,
+              source_message_id: "source-turn-dedup",
+            }]),
+          };
+        }, () => true);
+        await extractor.enqueue("turn-dedup");
+        await extractor.drain();
+
+        expect(seenPrompt).toContain(`#${explicit.id} [preference] {self} 平时喜欢用 Neovim 写代码`);
+        expect(seenPrompt).toContain("<本轮已显式遗忘（禁止重新提取）>");
+        expect(seenPrompt).toContain("曾用 Sublime");
+        expect(await store.db.all("SELECT * FROM memory_candidates")).toHaveLength(0);
+        expect((await events(store)).at(-1)).toMatchObject({
+          status: "ok",
+          written: 0,
+          pending: 0,
+          dropped: { same_turn_explicit: 1 },
+        });
+      });
+    });
   });
 });

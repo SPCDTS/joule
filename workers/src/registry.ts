@@ -33,8 +33,8 @@ type LoginRow = { state: string; server_id: string; verifier: string; nonce_hash
 export type McpStatus = { server: string; enabled: boolean; credential: "none" | "static" | "oauth"; login: "ok" | "needed" | "error" | "unconfigured" };
 const Pending = Type.Object({ verifier: Type.String(), config: Type.String(), discovery: DiscoverySchema }, { additionalProperties: false });
 const identity = (server: OAuthServer, field: string) => JSON.stringify([server.id, server.credential.accountId, server.credential.revision, field]);
-export type ModelView = { current: ModelSelection; subagent?: ModelSelection; revision: string; providers: ProviderStatus[]; codex: ChatGPTView };
-export type ModelStatus = (ModelSelection & { subagentModel?: ModelSelection; codexLoggedIn: boolean }) | { unavailable: string };
+export type ModelView = { current: ModelSelection; subagent?: ModelSelection; background?: ModelSelection; revision: string; providers: ProviderStatus[]; codex: ChatGPTView };
+export type ModelStatus = (ModelSelection & { subagentModel?: ModelSelection; backgroundModel?: ModelSelection; codexLoggedIn: boolean }) | { unavailable: string };
 export type PutSettingsResult = { ok: true; current: SettingsSnapshot } | { ok: false; error: "conflict"; current: SettingsSnapshot } | { ok: false; error: "invalid_model"; reason: string };
 
 export class RegistryDO extends DurableObject<Env> {
@@ -406,6 +406,11 @@ export class RegistryDO extends DurableObject<Env> {
         const reason = await this.checkModelSelection(providers, value.subagentModel);
         if (reason) return { ok: false, error: "invalid_model" as const, reason };
       }
+      if (value.backgroundModel && (!before.backgroundModel || value.backgroundModel.provider !== before.backgroundModel.provider || value.backgroundModel.id !== before.backgroundModel.id)) {
+        providers ??= await this.providers();
+        const reason = await this.checkModelSelection(providers, value.backgroundModel);
+        if (reason) return { ok: false, error: "invalid_model" as const, reason };
+      }
       // 校验期间可能有别的保存插进来，CAS 放在 await 之后同步完成。
       const current = this.settings();
       if (current.revision !== expectedRevision) return { ok: false, error: "conflict" as const, current };
@@ -416,10 +421,10 @@ export class RegistryDO extends DurableObject<Env> {
     });
   }
 
-  /** Agent 主人工具原子修改自身/子任务默认模型或防漏发开关，串行锁避免与并发设置修改竞态丢失其他字段。 */
-  updateModels(patch: { model?: ModelSelection; subagentModel?: ModelSelection | null; replyGuard?: boolean }): Promise<{ ok: true; current: SettingsSnapshot } | { ok: false; error: "invalid_model"; reason: string }> {
+  /** Agent 主人工具原子修改自身/子任务/后台默认模型或防漏发开关，串行锁避免与并发设置修改竞态丢失其他字段。 */
+  updateModels(patch: { model?: ModelSelection; subagentModel?: ModelSelection | null; backgroundModel?: ModelSelection | null; replyGuard?: boolean }): Promise<{ ok: true; current: SettingsSnapshot } | { ok: false; error: "invalid_model"; reason: string }> {
     return this.lock("settings:model", async () => {
-      if (patch.model || patch.subagentModel) {
+      if (patch.model || patch.subagentModel || patch.backgroundModel) {
         const providers = await this.providers();
         if (patch.model) {
           const reason = await this.checkModelSelection(providers, patch.model);
@@ -429,14 +434,20 @@ export class RegistryDO extends DurableObject<Env> {
           const reason = await this.checkModelSelection(providers, patch.subagentModel);
           if (reason) return { ok: false, error: "invalid_model" as const, reason: `${patch.subagentModel.provider}/${patch.subagentModel.id}: ${reason}` };
         }
+        if (patch.backgroundModel) {
+          const reason = await this.checkModelSelection(providers, patch.backgroundModel);
+          if (reason) return { ok: false, error: "invalid_model" as const, reason: `${patch.backgroundModel.provider}/${patch.backgroundModel.id}: ${reason}` };
+        }
       }
-      const { subagentModel: existingSub, replyGuard: existingGuard, ...rest } = this.settings().value;
+      const { subagentModel: existingSub, backgroundModel: existingBg, replyGuard: existingGuard, ...rest } = this.settings().value;
       const nextSub = patch.subagentModel === undefined ? existingSub : patch.subagentModel ?? undefined;
+      const nextBg = patch.backgroundModel === undefined ? existingBg : patch.backgroundModel ?? undefined;
       const nextGuard = patch.replyGuard === undefined ? existingGuard : patch.replyGuard;
       const next: Settings = {
         ...rest,
         model: patch.model ?? rest.model,
         ...(nextSub ? { subagentModel: nextSub } : {}),
+        ...(nextBg ? { backgroundModel: nextBg } : {}),
         ...(nextGuard !== undefined ? { replyGuard: nextGuard } : {}),
       };
       this.ctx.storage.sql.exec(`INSERT INTO settings (key, value, revision, updated_at) VALUES ('runtime', ?, ?, ?)
@@ -467,6 +478,7 @@ export class RegistryDO extends DurableObject<Env> {
     return {
       current: settings.value.model,
       ...(settings.value.subagentModel ? { subagent: settings.value.subagentModel } : {}),
+      ...(settings.value.backgroundModel ? { background: settings.value.backgroundModel } : {}),
       revision: settings.revision,
       providers: await this.providers(),
       codex: this.chatgpt.view(),
@@ -478,7 +490,7 @@ export class RegistryDO extends DurableObject<Env> {
       ?? (view.current.provider === CODEX_PROVIDER && view.codex.status !== "ready" ? view.codex.status : undefined);
     return problem
       ? { unavailable: `${view.current.provider}/${view.current.id}: ${problem}` }
-      : { ...view.current, ...(view.subagent ? { subagentModel: view.subagent } : {}), codexLoggedIn: view.codex.loggedIn };
+      : { ...view.current, ...(view.subagent ? { subagentModel: view.subagent } : {}), ...(view.background ? { backgroundModel: view.background } : {}), codexLoggedIn: view.codex.loggedIn };
   }
 
   // Thread 侧 CredentialStore 的 RPC；凭据只在 Worker 内部的 DO 之间传递，不经任何 HTTP 响应。
