@@ -227,6 +227,83 @@ describe("web chat suite", () => {
       await expect.poll(async()=> (await (await syncedView("owner")).chatView("owner")).messages.some(m=>m.source==="web"&&m.text==="跟进回复:5")).toBe(true);
       expect(followupPrompts[2]).not.toContain("<turn-steps>");
     });
+
+    it("extracts owner web chat turns without polluting messages, grants cross-session owner tools on web, and keeps group web chat unextracted", async () => {
+      const group = env.THREAD.getByName("group:200000001");
+      await group.ingest(input(1, "周六晚上八点打训练赛", 10000004, 200000001, true));
+
+      const toolOutputs: string[] = [];
+      let extractPrompt = "";
+      fake(ctx => {
+        const userText = latest(ctx.messages);
+        if (userText.startsWith("下面是一段 QQ 对话")) {
+          extractPrompt = userText;
+          const idMatch = /message_id:([0-9a-f-]{36})/.exec(userText);
+          return fauxAssistantMessage(JSON.stringify([{
+            kind: "preference",
+            subject: "self",
+            text: "习惯在网页工作台整理架构笔记",
+            confidence: 0.9,
+            source_message_id: idMatch?.[1],
+          }]));
+        }
+        const last = ctx.messages.at(-1);
+        if (last?.role === "toolResult") {
+          toolOutputs.push(last.content.filter(b => b.type === "text").map(b => b.text).join(""));
+          if (userText.includes("跨群管理") && toolOutputs.length === 1) {
+            return fauxAssistantMessage(fauxToolCall("mem_remember", {
+              kind: "fact",
+              subject: "group:200000001",
+              text: "网页写入的群比赛安排",
+            }), { stopReason: "toolUse" });
+          }
+          if (userText.includes("跨群管理") && toolOutputs.length === 2) {
+            return fauxAssistantMessage(fauxToolCall("send_message", { text: "已完成跨群查询与记忆写入" }), { stopReason: "toolUse" });
+          }
+          return fauxAssistantMessage("done");
+        }
+        if (userText.includes("跨群管理")) {
+          return fauxAssistantMessage(fauxToolCall("qq_context", { target: "group:200000001", query: "训练赛" }), { stopReason: "toolUse" });
+        }
+        if (userText.includes("更新群画像")) {
+          return fauxAssistantMessage([
+            fauxToolCall("mem_profile", { text: "网页管理员维护的群画像", revision: "none" }),
+            fauxToolCall("send_message", { text: "群画像已保存" }),
+          ], { stopReason: "toolUse" });
+        }
+        return fauxAssistantMessage("done");
+      });
+
+      await owner().submitWeb("owner", crypto.randomUUID(), "跨群管理：帮我查一下群里的训练赛记录并记住安排，顺便我平时习惯在网页工作台整理架构笔记");
+      await expect.poll(async () => (await (await syncedView("owner")).chatView("owner")).messages.some(m => m.source === "web" && m.text === "已完成跨群查询与记忆写入")).toBe(true);
+      expect(toolOutputs[0]).toContain("周六晚上八点打训练赛");
+      expect(toolOutputs[1]).toContain("已记住");
+
+      await group.syncAdminView("group:200000001");
+      expect((await env.REQUESTS.getByName("view:thread:group:200000001").memoryView("group:200000001", "比赛")).memories.map(r => r.text)).toEqual(["网页写入的群比赛安排"]);
+
+      // owner 网页对话自动入队并抽取 web_outputs + inbound，但不写入 QQ messages 表，且夜间整理不会将其误判为 orphaned
+      await runInDurableObject(owner(), async inst => { await inst.alarm(); });
+      await expect.poll(() => extractPrompt.length > 0).toBe(true);
+      expect(extractPrompt).toContain("[我] 已完成跨群查询与记忆写入");
+      await owner().maintain({ kind: "consolidate", now: Date.now() });
+      await owner().syncAdminView("owner");
+      const ownerMems = (await env.REQUESTS.getByName("view:thread:owner").memoryView("owner", "架构 笔记")).memories;
+      expect(ownerMems.map(r => r.text)).toEqual(["习惯在网页工作台整理架构笔记"]);
+      await runInDurableObject(owner(), (_inst, state) => {
+        expect(state.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM messages").one().n).toBe(0);
+      });
+
+      // 群会话网页管理员可写 mem_profile，但绝不触发自动抽取，防止泄露管理员私下调试内容
+      await group.submitWeb("group:200000001", crypto.randomUUID(), "更新群画像：测试网页管理员在群会话保存画像".repeat(2));
+      await expect.poll(async () => (await (await syncedView("group:200000001")).chatView("group:200000001")).messages.some(m => m.source === "web" && m.text === "群画像已保存")).toBe(true);
+      await group.syncAdminView("group:200000001");
+      expect((await env.REQUESTS.getByName("view:thread:group:200000001").memoryView("group:200000001", "")).profile.text).toBe("网页管理员维护的群画像");
+      await runInDurableObject(group, (_inst, state) => {
+        expect(state.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM extract_queue").one().n).toBe(0);
+        expect(state.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM messages").one().n).toBe(1);
+      });
+    });
   });
   
   it("QQ 排队消息经展示副本读取后可原样用于增量查询，并沿用同一 ID 更新终态",async()=>{

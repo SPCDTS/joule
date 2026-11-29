@@ -101,7 +101,7 @@ export function parseExtraction(raw: string): ExtractItem[] | undefined {
   if (!Check(Type.Array(Item), value) || value.some(item => !item.text.trim() || (item.subject !== undefined && item.subject !== null && !item.subject.trim()))) return;
   return value;
 }
-export type ExtractInput = { text: string; nickname: string; user_id: string; received_at: number; platform_message_id: string; chat_kind: "group" | "private"; chat_id: string };
+export type ExtractInput = { text: string; nickname: string; user_id: string; received_at: number; platform_message_id: string; chat_kind: "group" | "private"; chat_id: string; reply_channel?: string };
 type ExtractOutput = { text: string; sent_at: number };
 export function buildMaterial(inputs: readonly ExtractInput[], outputs: readonly ExtractOutput[]) {
   const lines = [
@@ -156,8 +156,9 @@ export async function applyExtraction(store: MemoryStore, turnId: string, items:
     let since:number|null,due:number|null;
     try {since=item.since?parseMemoryTime(item.since):null;due=item.kind==="commitment"&&item.due_at?parseMemoryTime(item.due_at):null;}
     catch {drop("invalid_time");continue;}
+    const sourceScope = source.reply_channel === "web" || source.user_id === "admin:web" ? `web:${store.ns}` : `${source.chat_kind}:${source.chat_id}`;
     const input: Omit<MemoryInput,"ns"> = {kind:item.kind,text:item.text,subject:item.subject,since,due_at:due,
-      author:"extractor",confidence:item.confidence,source_turn_id:turnId,source_scope:`${source.chat_kind}:${source.chat_id}`,source_message_id:source.platform_message_id};
+      author:"extractor",confidence:item.confidence,source_turn_id:turnId,source_scope:sourceScope,source_message_id:source.platform_message_id};
     const duplicate=await store.findActiveDuplicate(item.kind,item.text,store.db,input);
     if(!duplicate && written+pending>=5) {drop("over_limit");continue;}
     const snapshot=item.supersedes?known.find(k=>k.id===item.supersedes):undefined;
@@ -198,15 +199,16 @@ export class MemoryExtractor {
       await tx.run("INSERT INTO events(at, kind, detail) VALUES (?, 'memory_extract', ?)", this.now(), JSON.stringify({ status: "skipped", reason: "queue_full", candidates: 0, written: 0 }));
     }
   }
-  async drain(): Promise<void> {
+  async drain(minAgeMs = 0): Promise<void> {
     // 队列保留到终态；领取租约让驱逐后的 alarm 可恢复，最多尝试三次。
     for(let i=0;i<3;i++) {
       const job=await this.store.db.transaction(async tx=>{
+        const now = this.now();
         const next=await tx.get<{turn_id:string}>(`SELECT q.turn_id FROM extract_queue q LEFT JOIN extract_attempts a ON a.turn_id=q.turn_id
-          WHERE COALESCE(a.available_at,0)<=? ORDER BY q.enqueued_at,q.rowid LIMIT 1`,this.now());
+          WHERE q.enqueued_at + ? <= ? AND COALESCE(a.available_at,0)<=? ORDER BY q.enqueued_at,q.rowid LIMIT 1`,minAgeMs,now,now);
         if(!next)return;
         const attempt=await tx.get<{attempts:number}>(`INSERT INTO extract_attempts(turn_id,attempts,available_at,status) VALUES (?,1,?,'running')
-          ON CONFLICT(turn_id) DO UPDATE SET attempts=attempts+1,available_at=excluded.available_at,status='running' RETURNING attempts`,next.turn_id,this.now()+Math.max(60000,this.timeoutMs+10000));
+          ON CONFLICT(turn_id) DO UPDATE SET attempts=attempts+1,available_at=excluded.available_at,status='running' RETURNING attempts`,next.turn_id,now+Math.max(60000,this.timeoutMs+10000));
         return {...next,attempts:attempt?.attempts??1};
       });
       if(!job)break;
@@ -229,7 +231,13 @@ export class MemoryExtractor {
     if (!this.enabled()) { await finish({ status: "skipped", reason: "disabled" }); return false; }
     try {
       const inputs = await this.store.db.all<ExtractInput>("SELECT * FROM inbound WHERE turn_id = ? AND status = 'done' AND kind = 'message' ORDER BY rowid", turnId);
-      const outputs = await this.store.db.all<ExtractOutput>("SELECT text, sent_at FROM outbox WHERE turn_id = ? ORDER BY id", turnId);
+      const outputs = await this.store.db.all<ExtractOutput>(
+        `SELECT text, sent_at FROM outbox WHERE turn_id = ?
+         UNION ALL
+         SELECT w.text, w.at AS sent_at FROM web_outputs w JOIN inbound i ON i.message_id = w.input_id WHERE i.turn_id = ?
+         ORDER BY sent_at`,
+        turnId, turnId,
+      );
       const material = buildMaterial(inputs, outputs);
       if (inputs.reduce((n,row)=>n+row.text.trim().length,0) < 4) { await finish({ status: "skipped", reason: "too_short" }); return false; }
       const day = formatBeijingTime(this.now()).slice(0, 10);

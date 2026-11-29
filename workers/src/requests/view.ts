@@ -116,7 +116,7 @@ export class AgentReadView {
   async memoryView(ns: string, query: string): Promise<{ profile: Profile; memories: MemoryRow[] }> {
     const store = await this.adminStore(ns), q = query.trim(), id = /^#(\d{1,15})$/.exec(q);
     const memories = id ? [await store.get(Number(id[1]))].filter(row => row !== undefined)
-      : q ? await store.search({ query: q, limit: 20 }) : await store.recent(50);
+      : q ? (await store.searchRanked({ query: q, limit: 20 })).rows : await store.recent(50);
     return { profile: await store.profile(), memories };
   }
 

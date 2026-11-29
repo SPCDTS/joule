@@ -4,7 +4,6 @@ import { defineTool, type ToolExecutionApi } from "@earendil-works/pi-durable";
 import { memoryParameters, memoryDescriptions, type MemoryTool } from "./contracts";
 import { MemoryStore } from "./store";
 import { bounded, formatMemoryLine, renderLines } from "./render";
-import { materialKeywords } from "./extractor";
 import { containsSecret } from "./secrets";
 import { parseMemoryTime, parseClearableTime } from "./time";
 import { isMemoryNs, type MemoryInput } from "./types";
@@ -31,15 +30,7 @@ const memoryEvent = (store: MemoryStore, kind: "memory_recall" | "memory_write",
 /** mem_search 的检索与审计；子 agent 经父线程 RPC 只读检索时走同一段。 */
 export async function searchMemory(store: MemoryStore, args: Static<typeof memoryParameters.mem_search>): Promise<string> {
   if (args.query !== undefined && !args.query.trim()) throw new Error("query 不能为空");
-  let rows = await store.search(args), fallback = false;
-  if(!rows.length && args.query) {
-    const hits = new Map<number,{row:typeof rows[number];matches:number}>();
-    for(const term of materialKeywords(args.query,6))for(const row of await store.search({...args,query:term,limit:20})) {
-      const hit=hits.get(row.id);hits.set(row.id,{row,matches:(hit?.matches??0)+1});
-    }
-    rows=[...hits.values()].sort((a,b)=>b.matches-a.matches || Number(a.row.author==="extractor")-Number(b.row.author==="extractor") || b.row.updated_at-a.row.updated_at).slice(0,args.limit??10).map(h=>h.row);
-    fallback=rows.length>0;
-  }
+  const { rows, fallback } = await store.searchRanked(args);
   const {text,shown}=renderLines(rows);
   if (args.query) await store.touchRecall(shown.map(row => row.id));
   await memoryEvent(store, "memory_recall", { tool: "mem_search", returned_count: shown.length, dropped_count: rows.length - shown.length, ids:shown.map(r=>r.id), fallback, chars: text.length });
@@ -72,14 +63,15 @@ export function createMemoryTools(store: MemoryStore, binding: (api: ToolExecuti
       execute: (args, api, context) => run(api, context, true, async b => {
         check(args.text, args.subject);
         if (args.due_at !== undefined && args.kind !== "commitment") throw new Error("due_at 只用于 kind=commitment；episode 的事件日期请填 since。");
+        const actor = b.origin === "web" ? "admin:web" : `qq:${b.userId}`;
         const input: Omit<MemoryInput, "ns"> = { text: args.text, kind: args.kind, subject: args.subject,
           since: args.since === undefined ? null : parseMemoryTime(args.since, "since"),
-          due_at: args.due_at === undefined ? null : parseMemoryTime(args.due_at, "due_at"), author: `qq:${b.userId}`,
-          source_scope: b.scope, source_message_id: b.messageId, source_turn_id: b.turnId, confidence: 1 };
+          due_at: args.due_at === undefined ? null : parseMemoryTime(args.due_at, "due_at"), author: actor,
+          source_scope: b.origin === "web" ? `web:${b.ns}` : b.scope, source_message_id: b.messageId, source_turn_id: b.turnId, confidence: 1 };
         const target = b.ns === "owner" && args.subject && /^(?:group|private):[1-9][0-9]{0,19}$/.test(args.subject) ? args.subject : undefined;
         let result: Awaited<ReturnType<MemoryStore["remember"]>>;
         if (target) {
-          if (!b.owner || b.origin !== "message" || b.scope !== `private:${b.userId}` || !options.rememberInNamespace) throw new Error("本轮不支持通过 subject 跨会话写入。");
+          if (!b.owner || (b.origin !== "message" && b.origin !== "web") || (b.origin === "message" && b.scope !== `private:${b.userId}`) || !options.rememberInNamespace) throw new Error("本轮不支持通过 subject 跨会话写入。");
           result = await options.rememberInNamespace(target, input, { supersedes: args.supersedes }, b);
         } else result = await store.remember(input, { supersedes: args.supersedes });
         await event("memory_write", { tool: "mem_remember", written: result.duplicate ? 0 : 1, superseded: result.superseded ? 1 : 0 });
@@ -89,8 +81,9 @@ export function createMemoryTools(store: MemoryStore, binding: (api: ToolExecuti
     defineTool({ name: "mem_update", description: memoryDescriptions.mem_update, parameters: memoryParameters.mem_update, replay: "unsafe",
       execute: (args, api, context) => run(api, context, true, async b => {
         check(args.text, args.subject);
+        const actor = b.origin === "web" ? "admin:web" : `qq:${b.userId}`;
         const row = await store.update(args.id, { text: args.text, subject: args.subject,
-          until: parseClearableTime(args.until, "until"), due_at: parseClearableTime(args.due_at, "due_at"), done_at: parseClearableTime(args.done_at, "done_at") }, `qq:${b.userId}`);
+          until: parseClearableTime(args.until, "until"), due_at: parseClearableTime(args.due_at, "due_at"), done_at: parseClearableTime(args.done_at, "done_at") }, actor);
         await event("memory_write", { tool: "mem_update", written: 1 });
         return "已更新：" + formatMemoryLine(row);
       }) }),
@@ -98,7 +91,8 @@ export function createMemoryTools(store: MemoryStore, binding: (api: ToolExecuti
       execute: (args, api, context) => run(api, context, true, async b => {
         check(args.reason);
         if (!args.reason.trim()) throw new Error("须写明遗忘原因");
-        await store.forget(args.id, `qq:${b.userId}`, args.reason);
+        const actor = b.origin === "web" ? "admin:web" : `qq:${b.userId}`;
+        await store.forget(args.id, actor, args.reason);
         await event("memory_write", { tool: "mem_forget", written: 1 });
         return `已遗忘 #${args.id}（只做标记，版本保留）。`;
       }) }),
