@@ -8,6 +8,7 @@
   },
   "scripts": {
     "install:workers": "npm --prefix workers ci && npm --prefix runner ci",
+    "eval": "node workers/evals/cli.mjs",
     "dev": "npm --prefix workers run dev",
     "build": "npm --prefix runner run build && npm --prefix workers run build",
     "typecheck": "npm --prefix workers run typecheck && npm --prefix runner run typecheck",

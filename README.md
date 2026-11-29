@@ -125,6 +125,7 @@ npm run check
 | `npm run typecheck` | 执行 `workers`（服务端 + 浏览器端）与 `runner` 类型检查 |
 | `npm test` | 运行 `workerd` 业务测试（排查时可加 `-- --maxWorkers=1` 串行运行） |
 | `npm run test:related -- src/<文件>.ts` | 根据静态 import 关系仅运行单模块改动相关的测试（路径相对 `workers/`） |
+| `npm run eval` | 在本地运行 agent 案例并生成可离线查看的[评测报告](docs/EVAL.md) |
 | `npm run test:node` | 运行 `workers` 独立 Node 测试与 `runner` 测试 |
 | `npm --prefix runner run test:wsb` | 在支持 Windows Sandbox 的 Windows 主机上运行真实 WSB 冒烟测试 |
 | `npm run build` | 构建 `runner` 及 guest 执行器，并执行不发布的 Worker 打包检查 |
