@@ -2,7 +2,7 @@
 export interface Scenario {
   id: string;
   version: number;
-  family: "delegate" | "continue" | "duplicate" | "memory" | "recovery" | "access";
+  family: "delegate" | "continue" | "duplicate" | "memory" | "recovery" | "access" | "harbor";
   title: string;
   prompt: string;
   files?: Record<string, string>;

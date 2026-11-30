@@ -61,3 +61,24 @@ npm run eval -- report --run .scratch/evals/smoke
 ```
 
 目录中的 `run.json` 记录案例版本、批次参数与配对清单；`trial-N.json` 保存当次观察；`grades.json` 是按评分器版本重算的判定；`report.html` 内嵌数据和界面，可单独打开。增加案例时更新场景版本与独立评分器，同时为脚本模型补上可重复的行为。
+
+## 用 Harbor 运行公开题库
+
+Harbor 负责按题目配置创建容器、传入原始题面，并运行原题的 verifier。Joule 使用本地 workerd 中的主会话、子任务和生产模型 provider，默认工作区的 bash、read、write、edit 接到本次 trial 的容器。适配器面向带 bash 和 GNU coreutils 的单容器 Linux 文件任务。Joule 的 `/work` 指向镜像的工作目录，题面中的绝对路径照常使用。每次 trial 启动独立 workerd，部署实例与真实聊天记录不参与评测。
+
+在本机安装 Harbor 0.27.0 和 Docker Compose，确认 `docker info`、`docker compose version` 和 `codex login status` 均成功。将 Harbor 的可执行文件加入 PATH，再运行：
+
+```sh
+npm run install:workers
+git clone https://github.com/harbor-framework/terminal-bench-2.git .scratch/terminal-bench-2
+git -C .scratch/terminal-bench-2 checkout 2fd12b88aafdd04a52c298e3940bcb189f9766d6
+node workers/evals/harbor_adapter/compare.mjs \
+  --model gpt-6.2-astra --out .scratch/harbor-jobs \
+  .scratch/terminal-bench-2/log-summary-date-ranges \
+  .scratch/terminal-bench-2/cancel-async-tasks \
+  .scratch/terminal-bench-2/polyglot-c-py
+```
+
+每题两次独立运行，轮换先后次序。两边均使用本地订阅，推理强度设为 medium，每次最多 64 次模型请求，时间限制沿用题目设置。面向原生 CLI 的模型代理仅监听宿主回环地址，容器拿到一次性的评测口令。Docker Desktop 使用默认的 `host.docker.internal`，Colima 传入 `--container-host host.lima.internal`，需要容器能访问宿主回环服务。可通过 `HARBOR_CODEX_LINUX_PACKAGE` 指向与题目架构匹配的官方 Linux CLI npm 压缩包，适配器将其复制到临时容器。省略时由 Harbor 安装 CLI。使用 Colima 时将 `--out` 位于的目录挂载进虚拟机，用于 Harbor 的日志卷。
+
+终端打印本批目录。逐题结果在 `comparison.json`，含原始 trial 路径、verifier 奖励、执行异常、耗时起止和用量。每个 trial 的 `verifier/` 保存官方测试日志，`agent/` 保存对应 agent 证据。评测产物仅保留在本地。选择同格式的其他题时直接传入题目目录。

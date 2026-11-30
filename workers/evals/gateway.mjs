@@ -1,5 +1,5 @@
 // workerd 只有合成口令。真实 key 由 Node 在最后一跳加入，仅允许模型推理。
-export function modelGateway({ live, model, key, maxCalls, subscription }, transport = fetch) {
+export function modelGateway({ live, model, key, maxCalls, subscription, reasoningEffort }, transport = fetch) {
   let count = 0, exhausted = false, problem = "";
   return {
     calls: () => count,
@@ -20,6 +20,7 @@ export function modelGateway({ live, model, key, maxCalls, subscription }, trans
       }
       const body = await req.json();
       if (body.model !== model) return new Response("eval_model_denied", { status: 403 });
+      if (reasoningEffort) body.reasoning = { ...body.reasoning, effort: reasoningEffort };
       const cap = url.pathname.endsWith("responses") ? "max_output_tokens" : "max_tokens";
       // Codex 不支持 max_output_tokens；沿用生产 provider 的原生请求形态。
       if (!subscription) body[cap] = Math.min(Number(body[cap]) || 2048, 2048);
