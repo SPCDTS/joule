@@ -1,0 +1,23 @@
+import { dirname, relative } from "node:path";
+
+export function renderComparison(batch, model, results) {
+  const rows = new Map();
+  function cell(row) {
+    if (!row) return "待运行";
+    const verdict = row.issue ? "执行异常 · " + row.issue : row.reward == null ? "缺少评分" : "奖励 " + row.reward;
+    const elapsed = (Date.parse(row.ended) - Date.parse(row.started)) / 1000;
+    const tokens = row.usage?.n_input_tokens;
+    const evidence = row.resultPath && relative(batch, dirname(row.resultPath) + "/result.json");
+    return [evidence ? "[" + verdict + "](<" + evidence + ">)" : verdict,
+      Number.isFinite(elapsed) && elapsed >= 0 ? elapsed.toFixed(1) + " 秒" : "",
+      tokens != null ? tokens.toLocaleString("en-US") + " 输入 token" : ""].filter(Boolean).join(" · ");
+  }
+  for (const row of results) {
+    if (!rows.has(row.task)) rows.set(row.task, {});
+    rows.get(row.task)[row.agent] = row;
+  }
+  const lines = ["# Harbor 逐题对比", "", "模型 `" + model + "`，推理强度 medium，每边每题一次。耗时取 Harbor 记录的 agent 执行阶段，输入 token 含缓存。",
+    "", "| 题目 | Joule | 原生 Codex CLI |", "| --- | --- | --- |"];
+  for (const [task, pair] of rows) lines.push("| " + task.replaceAll("|", "\\|") + " | " + cell(pair.joule) + " | " + cell(pair.codex) + " |");
+  return lines.join("\n") + "\n";
+}

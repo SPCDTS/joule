@@ -237,3 +237,15 @@ test("运费按来源和有方向的差额判定，拒绝方向相反、矛盾�
     ]
   ) assert.equal(invoice("web-invoice", text), "fail", text);
 });
+
+test("Harbor 对照保留零分、基础设施异常、缺测和原始证据", async () => {
+  const { renderComparison } = await import("../workers/evals/harbor_adapter/report.mjs");
+  const report = renderComparison("/trials", "example", [
+    { task: "async", agent: "joule", reward: 0, resultPath: "/trials/a/result.json" },
+    { task: "async", agent: "codex", reward: null, issue: "ModelGatewayError" },
+    { task: "logs", agent: "codex", reward: 1, usage: { n_input_tokens: 1234 } },
+  ]);
+  assert.match(report, /\[奖励 0\]\(<a\/result.json>\)/);
+  assert.match(report, /执行异常 · ModelGatewayError/);
+  assert.match(report, /logs \| 待运行 \| 奖励 1 · 1,234 输入 token/);
+});

@@ -79,6 +79,6 @@ node workers/evals/harbor_adapter/compare.mjs \
   .scratch/terminal-bench-2/polyglot-c-py
 ```
 
-每题两次独立运行，轮换先后次序。两边均使用本地订阅，推理强度设为 medium，每次最多 64 次模型请求，时间限制沿用题目设置。面向原生 CLI 的模型代理仅监听宿主回环地址，容器拿到一次性的评测口令。Docker Desktop 使用默认的 `host.docker.internal`，Colima 传入 `--container-host host.lima.internal`，需要容器能访问宿主回环服务。可通过 `HARBOR_CODEX_LINUX_PACKAGE` 指向与题目架构匹配的官方 Linux CLI npm 压缩包，适配器将其复制到临时容器。省略时由 Harbor 安装 CLI。使用 Colima 时将 `--out` 位于的目录挂载进虚拟机，用于 Harbor 的日志卷。
+默认每题两次独立运行，轮换先后次序。修复环境故障后可用 `--agent joule` 或 `--agent codex` 只补跑受影响的一侧。两边均使用本地订阅，推理强度设为 medium，每次最多 64 次模型请求，时间限制沿用题目设置。面向原生 CLI 的模型代理仅监听宿主回环地址，容器拿到一次性的评测口令。Docker Desktop 使用默认的 `host.docker.internal`，Colima 传入 `--container-host host.lima.internal`，需要容器能访问宿主回环服务。可通过 `HARBOR_CODEX_LINUX_PACKAGE` 指向与题目架构匹配的官方 Linux CLI npm 压缩包，适配器将其复制到临时容器。省略时由 Harbor 安装 CLI。使用 Colima 时将 `--out` 位于的目录挂载进虚拟机，用于 Harbor 的日志卷。
 
-终端打印本批目录。逐题结果在 `comparison.json`，含原始 trial 路径、verifier 奖励、执行异常、耗时起止和用量。每个 trial 的 `verifier/` 保存官方测试日志，`agent/` 保存对应 agent 证据。评测产物仅保留在本地。选择同格式的其他题时直接传入题目目录。
+终端打印本批目录。逐题对照表在 `report.md`。机器可读结果在 `comparison.json`，含原始 trial 路径、verifier 奖励、执行异常、耗时起止和用量。每个 trial 的 `verifier/` 保存官方测试日志，`agent/` 保存对应 agent 证据。评测产物仅保留在本地。选择同格式的其他题时直接传入题目目录。

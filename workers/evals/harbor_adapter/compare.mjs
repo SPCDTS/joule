@@ -9,13 +9,16 @@ import { pipeline } from "node:stream/promises";
 import { Readable } from "node:stream";
 import { parseArgs } from "node:util";
 import { localSubscription, codexCatalogModel } from "../local-codex.mjs";
+import { renderComparison } from "./report.mjs";
 import { modelGateway } from "../gateway.mjs";
 
 const { values, positionals } = parseArgs({ allowPositionals: true, options: {
   out: { type: "string", default: ".scratch/harbor-jobs" },
+  agent: { type: "string", default: "both" },
   model: { type: "string", default: "gpt-6.2-astra" },
   "container-host": { type: "string", default: "host.docker.internal" },
 } });
+if (!["both", "joule", "codex"].includes(values.agent)) throw Error("--agent 必须是 both、joule 或 codex");
 if (!positionals.length) throw Error("请传入至少一个 Harbor 题目目录");
 const tasks = positionals.map(p => resolve(p)), root = dirname(fileURLToPath(import.meta.url));
 await Promise.all(tasks.map(p => readFile(join(p, "task.toml"))));
@@ -65,7 +68,13 @@ async function trial(task, agent, index) {
     const args = ["run", "-p", task, "--jobs-dir", batch, "--job-name", job,
       "-a", native ? "harbor_adapter.codex:NativeCodex" : "harbor_adapter.joule:Joule",
       "-m", "openai/" + values.model, "-n", "1", "--max-retries", "0"];
-    if (native) args.push("--base-url", proxy.url, "--ak", "reasoning_effort=medium");
+    if (native) {
+      const config = { model_provider: "subscription", model_providers: { subscription: {
+        name: "Local subscription", base_url: proxy.url, env_key: "OPENAI_API_KEY",
+        wire_api: "responses", supports_websockets: false,
+      } } };
+      args.push("--base-url", proxy.url, "--ak", "reasoning_effort=medium", "--ak", "config=" + JSON.stringify(config));
+    }
     const env = Object.fromEntries(Object.entries(process.env).filter(([k]) =>
       ["HOME", "PATH", "TMPDIR", "CODEX_HOME", "DOCKER_HOST", "DOCKER_CONFIG", "DOCKER_DEFAULT_PLATFORM",
         "HARBOR_CODEX_LINUX_PACKAGE", "HARBOR_CACHE_DIR"].includes(k)));
@@ -92,9 +101,11 @@ async function trial(task, agent, index) {
 
 const results = [];
 for (const [i, task] of tasks.entries()) {
-  for (const agent of i % 2 ? ["codex", "joule"] : ["joule", "codex"]) {
+  const order = i % 2 ? ["codex", "joule"] : ["joule", "codex"];
+  for (const agent of values.agent === "both" ? order : [values.agent]) {
     results.push(await trial(task, agent, i));
     await writeFile(join(batch, "comparison.json"), JSON.stringify({ model: values.model, reasoning: "medium", results }, null, 2));
+    await writeFile(join(batch, "report.md"), renderComparison(batch, values.model, results));
   }
 }
 console.table(results.map(({task, agent, reward, issue}) => ({task, agent, reward, issue})));
