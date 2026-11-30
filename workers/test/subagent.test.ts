@@ -348,4 +348,71 @@ describe("subagents as child Durable Objects", () => {
       expect(childSnap?.context?.system?.text).toContain("不要再用 agent_send 向父会话重复发文本汇报");
     });
   });
+
+  it("injects mode=steer mid-run at the next tool boundary and produces a single report", async () => {
+    const toolStarted = gate(), toolGate = gate();
+    const subagentContextSpy = vi.spyOn(ThreadDO.prototype, "subagentContext").mockImplementation(async () => {
+      toolStarted.open();
+      await toolGate.promise;
+      return "context-ok";
+    });
+    const { seen, outputs } = twoModels([
+      spawn("先查 A", { summary: "执行可纠偏任务" }),
+      { text: "已派出" },
+      outs => ({ tool: "subagent", args: { action: "message", id: idOf(outs[0]), text: "改为只检查 B", mode: "steer" } }),
+      { text: "已发送即时纠偏" },
+      { text: "收到最终结果" },
+    ], [
+      { tool: "qq_context", args: {} },
+      { text: "已按纠偏仅检查 B" },
+    ]);
+
+    expect(await thread("owner").submit(input(1, "先查 A", 10000001))).toEqual({ status: "done" });
+    const sub = await onlySubagent("owner");
+    await toolStarted.promise;
+
+    expect(await thread("owner").submit(input(2, "立刻改查 B", 10000001))).toEqual({ status: "done" });
+    expect(outputs.parent[1]).toContain("已设为即时纠偏");
+    await vi.waitFor(async () => expect((await child("owner", sub.id).status())?.inbox).toMatchObject({ running: 2 }));
+
+    toolGate.open();
+    const delivered = await reports("owner", 1);
+    expect(delivered).toHaveLength(1);
+    expect(delivered[0]!.text).toContain("已按纠偏仅检查 B");
+    expect(seen.child).toHaveLength(2);
+    expect(seen.child[1]!.user).toContain("改为只检查 B");
+
+    await vi.waitFor(async () => {
+      const status = await child("owner", sub.id).status();
+      expect(status?.meta).toMatchObject({ status: "done", reportCount: 1 });
+      expect(status?.inbox).toEqual({ reported: 2 });
+    });
+    expect(await rows("owner", "SELECT 1 FROM inbound WHERE kind = 'subagent'")).toHaveLength(1);
+    subagentContextSpy.mockRestore();
+  });
+
+  it("validates mode=steer bounds and wakes an idle child normally", async () => {
+    const { outputs } = twoModels([
+      spawn("任务一", { mode: "steer" }),
+      spawn("任务一"),
+      { text: "已派出" },
+      { text: "收到首次汇报" },
+      outs => ({ tool: "subagent", args: { action: "message", id: idOf(outs[1]), text: "切模型", mode: "steer", model: { provider: "faux", id: "test" } } }),
+      outs => ({ tool: "subagent", args: { action: "message", id: idOf(outs[1]), text: "空闲时也可发送", mode: "steer" } }),
+      { text: "已发送" },
+      { text: "收到二次汇报" },
+    ], [
+      { text: "首次完成" },
+      { text: "空闲唤醒完成" },
+    ]);
+
+    expect(await thread("owner").submit(input(1, "测试 steer 参数", 10000001))).toEqual({ status: "done" });
+    expect(outputs.parent[0]).toContain("mode 只用于 message");
+    await reports("owner", 1);
+    expect(await thread("owner").submit(input(2, "再次发送", 10000001))).toEqual({ status: "done" });
+    expect(outputs.parent[2]).toContain("不能与 model 切换同用");
+    expect(outputs.parent[3]).toContain("已设为即时纠偏");
+    const all = await reports("owner", 2);
+    expect(all[1]!.text).toContain("空闲唤醒完成");
+  });
 });

@@ -79,7 +79,8 @@ export class ThreadDO extends DurableObject<Env> {
   private switchCompacting?: Promise<void>;
   private readonly skills = new SkillCatalog(() => this.env.REGISTRY.getByName("main"));
   private readonly subagents = new ParentSubagents({ db: this.database, env: this.env, thread: () => this.namespace(),
-    communicate: (to, text, seed, identity, ticket, childModel) => this.sendAgentMessage({ to, text, ...(childModel ? { childModel } : {}) }, seed, undefined, identity, ticket),
+    communicate: (to, text, seed, identity, ticket, childModel, childSteer) =>
+      this.sendAgentMessage({ to, text, ...(childModel ? { childModel } : {}), ...(childSteer ? { childSteer: true as const } : {}) }, seed, undefined, identity, ticket),
     reserveCommunication: (args, seed, at, generation) => this.reserveAgentMessage(args, seed, at, generation),
     wake: input => this.queueInput(input), wakeBy: at => this.wakeBy(at), audit: (kind, detail) => this.audit(kind, detail) });
 
@@ -759,6 +760,8 @@ export class ThreadDO extends DurableObject<Env> {
     if (input && (input.kind === "schedule" || input.kind === "event")) throw new Error("agent_turn_denied");
     // 模型变更仅由已确认 owner 的父任务交互入口附带；普通 Agent 通信没有此管理能力。
     if (args.childModel && (caller?.turn !== "message" || !caller.as?.owner || childAddress(args.to)?.parent !== await this.namespace())) throw new Error("agent_model_denied");
+    // 即时纠偏仅允许父任务经 subagent(action="message", mode="steer") 发起，且不能与模型切换混用。
+    if (args.childSteer && (!caller || args.childModel || childAddress(args.to)?.parent !== await this.namespace())) throw new Error("agent_invalid_message");
     await this.narrowAgentRecipient(args, input, caller);
     const receipt = await sendAgent({ env: this.env, storage: this.ctx.storage, agentSessionId: await this.namespace(), generation,
       readFile: async path => {

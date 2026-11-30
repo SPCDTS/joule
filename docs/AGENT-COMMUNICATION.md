@@ -24,7 +24,7 @@
 
 ## 权限与输出
 
-Thread 使用既有 inbound，Subagent 使用既有 inbox，执行仍经 root.submit，忙时固定 followUp；不创建第二套收件箱。旧 subagent.message 与自动结果汇报使用相同通信服务，spawn/cancel/list 生命周期入口保留。
+Thread 使用既有 inbound，Subagent 使用既有 inbox，执行仍经 root.submit，agent_send 忙时仍固定 followUp，父任务显式 subagent(action="message", mode="steer") 可选 whenBusy: "steer" 在运行中子任务下一工具边界即时注入；不创建第二套收件箱。旧 subagent.message 与自动结果汇报使用相同通信服务，spawn/cancel/list 生命周期入口保留。
 
 通信入站使用独立 kind=agent、空 user_id 及可追踪来源，不伪装成 owner 输入。通信边不包含任意 coding 委托：无论群或 owner 的 Agent 回合都不签发或借用人类 SandboxTask，不能据通信任意写文件或执行命令；正常人类群回合及明确派给子任务的原有 coding 能力不受影响；已接收附件可凭当前代次入箱记录经 read 只读和转发，不能读其他主人文件；MCP 使用接收会话主体 agent:<会话地址> 和 kind=agent，不使用最近群发言人的身份。群 Agent 必须在既有 MCP grant 的 actors 中显式加入 agent:group:<群号>，工具、资源、环境及审批策略仍取该 grant；旧数字用户或 * 不自动授予 Agent。owner Agent 同样 owner=false，仅可使用显式 eventAllow 工具白名单；不获得环境或资源访问，写调用仍需审批。代次重置与 grant 撤销即时生效；不继承发送方权限、不写入新 grant。父子通信地址仍绑定会话；不能保持原派出身份的跨成员或 Agent 追问，在写入子 inbox 之前明确拒绝，不能先给运行中的 owner 子任务注入文本再降权。两入口使用同一校验；原任务与原报告不被拒绝的输入污染。
 

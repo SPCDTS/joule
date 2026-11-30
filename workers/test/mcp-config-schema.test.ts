@@ -165,6 +165,7 @@ describe("MCP fixture config and strict schema", () => {
     const childId = "11111111-1111-4111-8111-111111111111";
     const fromChild = incomingText({ id: "agent:" + "a".repeat(64), from: `sub:owner:${childId}`, to: "owner", text: "阶段进展\n第二行", files: [] }, []);
     expect(fromChild).not.toContain(`agent_send(to="sub:owner:${childId}"`);
+    expect(fromChild).toContain("不可向任何子 agent 追问或转发文件");
     expect(fromChild.split("\n").slice(2).join("\n")).toBe("阶段进展\n第二行");
 
     const fromPeer = incomingText({ id: "agent:" + "b".repeat(64), from: "group:200000001", to: "owner", text: "跨会话正文", files: [] }, []);

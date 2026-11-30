@@ -44,7 +44,7 @@ type Host = {
   db: DurableObjectSqliteDatabase; env: Env;
   /** 父线程键，也是子 DO 名字的一段。 */
   thread(): Promise<string>;
-  communicate(to: string, text: string, seed: string, identity: SubagentIdentity, ticket?: AgentTicket, nextModel?: ModelSelection): Promise<import("../communication/model").AgentReceipt>;
+  communicate(to: string, text: string, seed: string, identity: SubagentIdentity, ticket?: AgentTicket, nextModel?: ModelSelection, childSteer?: boolean): Promise<import("../communication/model").AgentReceipt>;
   reserveCommunication(args: import("../communication/model").AgentSend, seed: string, at: number, generation?: number): Promise<AgentTicket>;
   /** 把汇报作为 kind=subagent 的输入入队，入站键幂等。 */
   wake(input: InboundInput): Promise<"accepted" | "duplicate">;
@@ -69,9 +69,12 @@ const PARAMETERS = Type.Object({
   summary: Type.Optional(Type.String({ minLength: 1, maxLength: 80, description: "spawn 必填：15–30 字中文任务简介（供管理台展示，不含凭据或原始参数）" })),
   id: Type.Optional(Type.String({ pattern: `^${SUBAGENT_ID}$`, description: "message / set_model / cancel 必填：spawn 或 list 返回的子 agent ID" })),
   text: Type.Optional(Type.String({ minLength: 1, maxLength: 20000, description: "message 必填：追加给该子 agent 的说明" })),
+  mode: Type.Optional(Type.Union([Type.Literal("followUp"), Type.Literal("steer")], {
+    description: "message 可选：followUp（默认，当前步骤完成后再处理）或 steer（若子 agent 正在运行，在下一工具边界立即注入纠偏；不可与 model 同用）",
+  })),
   timeoutMs: Type.Optional(Type.Integer({ minimum: MIN_TIMEOUT_MS, description: "spawn 可选：明确截止时长（毫秒）；无硬期限请省略" })),
 }, { additionalProperties: false });
-const DESCRIPTION = "管理后台独立上下文子 agent（spawn 派出 / message 追问 / set_model 切换模型 / list 查看 / cancel 取消）。spawn 立即返回，结果以“[子 agent 完成]”自动唤醒父回合；勿轮询 list。默认继承子任务默认模型或当前主模型，主人会话可通过 model 为单个子任务指定或切换模型。默认继承当前会话已批准的技能与 MCP；传 mcpTools 可按服务与原始工具名收敛权限（空数组为不授 MCP，且不含 MCP 资源读取）。传 sandboxId 绑定 sandbox_list 中的工作区（同 ID 共享文件与运行时；需隔离请先调 sandbox_create 再传入返回 ID；省略则继承父默认工作区）。子 agent 不能直接发 QQ、改权限、改模型或发布技能；可用 agent_send 与授权会话通信。";
+const DESCRIPTION = "管理后台独立上下文子 agent（spawn 派出 / message 追问 / set_model 切换模型 / list 查看 / cancel 取消）。spawn 立即返回，结果以“[子 agent 完成]”自动唤醒父回合；勿轮询 list。对运行中的子任务需紧急纠偏或同步关键契约变更时，传 message(mode=\"steer\") 可在下一工具边界立即注入。默认继承子任务默认模型或当前主模型，主人会话可通过 model 为单个子任务指定或切换模型。默认继承当前会话已批准的技能与 MCP；传 mcpTools 可按服务与原始工具名收敛权限（空数组为不授 MCP，且不含 MCP 资源读取）。传 sandboxId 绑定 sandbox_list 中的工作区（同 ID 共享文件与运行时；需隔离请先调 sandbox_create 再传入返回 ID；省略则继承父默认工作区）。子 agent 不能直接发 QQ、改权限、改模型或发布技能；可用 agent_send 与授权会话通信。";
 
 /** 父线程的子 agent 登记：派出、交代、取消、汇报入队与超时，都经这张表。 */
 export class ParentSubagents {
@@ -134,7 +137,8 @@ export class ParentSubagents {
     });
   }
 
-  async message(caller: SubagentCaller, id: string, text: string, seed: string, ticket?: AgentTicket | (() => Promise<AgentTicket>), nextModel?: ModelSelection): Promise<Reply> {
+  async message(caller: SubagentCaller, id: string, text: string, seed: string, ticket?: AgentTicket | (() => Promise<AgentTicket>), nextModel?: ModelSelection, steer = false): Promise<Reply> {
+    if (nextModel && steer) return { text: "mode='steer' 不能与 model 切换同用；需要切换模型请省略 mode。", error: true };
     if (nextModel && (caller.identity.turn !== "message" || !caller.identity.as?.owner)) return { text: "只有 owner 权限的非子任务交互回合可以切换子 agent 的模型。", error: true };
     const row = await this.row(id);
     if (!row) return { text: `本会话没有子 agent ${id}`, error: true };
@@ -150,7 +154,7 @@ export class ParentSubagents {
     const thread = await this.host.thread();
     let receipt: import("../communication/model").AgentReceipt;
     try {
-      receipt = await this.host.communicate(subagentName(thread, id), text, seed, caller.identity, typeof ticket === "function" ? await ticket() : ticket, nextModel);
+      receipt = await this.host.communicate(subagentName(thread, id), text, seed, caller.identity, typeof ticket === "function" ? await ticket() : ticket, nextModel, steer);
     } catch (error) {
       const current = await this.child(thread, id).status().catch(() => undefined);
       const missing = error instanceof Error && /subagent_missing|no such table: meta|agent_session_ended/.test(error.message) && !current;
@@ -173,7 +177,8 @@ export class ParentSubagents {
     await this.host.db.run("UPDATE subagents SET deadline = ? WHERE id = ? AND status = 'running'", deadline, id);
     if (deadline) await this.host.wakeBy(deadline);
     const modelNote = !nextModel ? "" : receipt.status === "duplicate" ? "（原消息已处理，未重复切换模型）" : `（模型已切换为 ${nextModel.provider}/${nextModel.id}）`;
-    return { dispatch: { actor: id, inputId: receipt.messageId }, text: `已把消息交给子 agent ${id}${modelNote}，回答会作为「[子 agent 完成]」输入交回给你。` };
+    const steerNote = !steer ? "" : receipt.status === "duplicate" ? "（原纠偏消息已处理）" : "（已设为即时纠偏，若正在运行将在下一工具边界立即注入）";
+    return { dispatch: { actor: id, inputId: receipt.messageId }, text: `已把消息交给子 agent ${id}${modelNote}${steerNote}，回答会作为「[子 agent 完成]」输入交回给你。` };
   }
 
   async setModel(caller: SubagentCaller, id: string, nextModel: ModelSelection, seed: string): Promise<Reply> {
@@ -299,6 +304,8 @@ export class ParentSubagents {
       execute: async (args, api, context) => {
         if ((args.sandboxId || args.mcpTools) && args.action !== "spawn") return reply("sandboxId 与 mcpTools 只用于 spawn；已有子任务不能改绑。", true);
         if (args.model && !["spawn", "message", "set_model"].includes(args.action)) return reply("model 只用于 spawn、message 或 set_model。", true);
+        if (args.mode && args.action !== "message") return reply("mode 只用于 message。", true);
+        if (args.mode === "steer" && args.model) return reply("mode='steer' 不能与 model 切换同用；需要切换模型请省略 mode。", true);
         const who = await caller(api, context, { spawn: args.action === "spawn", sandboxId: args.sandboxId, mcpTools: args.mcpTools });
         if (!who) return reply("子 agent 只能在用户发消息或已确证的子 agent 汇报回合使用；本轮请勿重试。", true);
         const seed = `${api.conversationId}:${api.taskId}`;
@@ -324,8 +331,9 @@ export class ParentSubagents {
         if (args.action === "message") {
           if (!args.id || !args.text) return reply("message 需要 id 与 text", true);
           const thread = await this.host.thread();
+          const steer = args.mode === "steer";
           const result = await this.message(who, args.id, args.text, seed, () => durableAgentTicket(api, context,
-            at => this.host.reserveCommunication({ to: subagentName(thread, args.id!), text: args.text, ...(args.model ? { childModel: args.model } : {}) }, seed, at, who.origin.generation)), args.model);
+            at => this.host.reserveCommunication({ to: subagentName(thread, args.id!), text: args.text, ...(args.model ? { childModel: args.model } : {}), ...(steer ? { childSteer: true as const } : {}) }, seed, at, who.origin.generation)), args.model, steer);
           return reply(result.text, result.error, result.dispatch);
         }
         if (args.action === "cancel") {
