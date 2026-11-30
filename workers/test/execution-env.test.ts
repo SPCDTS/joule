@@ -49,3 +49,15 @@ describe("Code Mode 文件环境", () => {
     expect(f.files.createOutputPrefix).not.toHaveBeenCalled();
   });
 });
+
+it("Harbor 的分行读取和附件导出使用相同的容器文件，并执行导出字节上限", async () => {
+  const { harborBlob, harborOperation } = await import("../evals/harbor-operation");
+  const bridge = { fetch: vi.fn(async () => Response.json({ result: btoa("one\ntwo") })) } as unknown as Fetcher;
+  const path = "/work/output.txt";
+  const run = await harborOperation(bridge, { kind: "read", path, offset: 2 });
+  expect(run).toMatchObject({ status: "committed", result: { text: "two", totalLines: 2 } });
+  const blob = await harborBlob(bridge, path);
+  expect(new TextDecoder().decode(blob.bytes)).toBe("one\ntwo");
+  expect(blob.name).toBe("output.txt");
+  await expect(harborBlob(bridge, path, 3)).rejects.toThrow("file_too_large");
+});

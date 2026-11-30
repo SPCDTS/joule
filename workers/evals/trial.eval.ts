@@ -9,7 +9,7 @@ import type { Observation, PiSpan } from "../src/requests/execution-contracts";
 import { connect, input, reply, syncedView } from "../test/helpers";
 import { rows } from "../test/subagent-fixture";
 import { seedCodexModel } from "./codex-fixture";
-import { harborOperation } from "./harbor-operation";
+import { harborBlob, harborOperation } from "./harbor-operation";
 import { cases, type Scenario } from "./cases";
 import { script } from "./scripted";
 
@@ -119,9 +119,23 @@ it("执行并封存一个独立的 agent 试验", async () => {
     }
     let attempts = 0;
     const fixtureScope = "workspace:" + env.SANDBOX.idFromName("owner");
+    if (harbor) {
+      const readBlob = SandboxDO.prototype.readBlob;
+      vi.spyOn(SandboxDO.prototype, "readBlob").mockImplementation(async function (this: SandboxDO, path, revision, maxBytes) {
+        if ((await this.files()).workspace !== fixtureScope || (revision && revision !== "harbor")) {
+          return readBlob.call(this, path, revision, maxBytes);
+        }
+        return harborBlob(harbor, path, maxBytes);
+      });
+    }
     vi.spyOn(SandboxDO.prototype, "run").mockImplementation(async function (this: SandboxDO, { operation }) {
       if ((await this.files()).workspace !== fixtureScope) throw Error("permission_denied");
-      if (harbor) return harborOperation(harbor, operation);
+      if (harbor) {
+        const record = { op: operation.kind, path: "path" in operation ? clean(operation.path) : "", status: "ok" };
+        operations.push(record);
+        try { return await harborOperation(harbor, operation); }
+        catch (error) { record.status = clean(String(error)); throw error; }
+      }
       const path = "path" in operation ? operation.path.replace(/^\/work\//, "") : "";
       let status = "ok";
       if (operation.kind === "read") {
