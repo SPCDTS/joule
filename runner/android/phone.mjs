@@ -61,7 +61,7 @@ export function localArc(tokenFile,port=8080){
  return {async open(){const init=await rpc('initialize',{protocolVersion:version,capabilities:{},clientInfo:{name:'joule-android',version:'1'}});if(!init.capabilities?.tools||!['2025-03-26','2025-06-18','2025-11-25'].includes(init.protocolVersion))throw Error();version=init.protocolVersion;
   await rpc('notifications/initialized',{},true);let cursor;const out=[],seen=new Set();do{const r=await rpc('tools/list',cursor?{cursor}:{});if(!Array.isArray(r.tools)||seen.has(cursor)||seen.size>=64)throw Error();seen.add(cursor);out.push(...r.tools);cursor=r.nextCursor;if(out.length>256)throw Error()}while(cursor);return out},call:(name,args)=>rpc('tools/call',{name,arguments:args})};
 }
-async function main(){process.umask(0o077);const dir=join(process.env.HOME,'.joule-android');privateDir(dir);
+async function main(){process.umask(0o077);const dir=join(process.env.HOME,'.joule-android');if(process.argv[2]!=='check-file')privateDir(dir);
  const options={dir,origin:process.env.JOULE_OWNER_ORIGIN,relayOrigin:process.env.JOULE_RELAY_ORIGIN};
  if(['enroll-file','check-file'].includes(process.argv[2])){
   const file=process.argv[3],downloads=join(process.env.HOME,'downloads');if(!file||!/^[A-Za-z0-9_-]{1,64}\.png$/.test(file)||!lstatSync(downloads).isDirectory())throw Error();
