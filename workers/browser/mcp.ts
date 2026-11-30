@@ -23,7 +23,7 @@ export function mcpUiTools(grant:McpGrant|null) {
   for (const name of server ? server.tools : []) {
     const checkbox = el("input", { type: "checkbox", value: name }); checkbox.checked = !!grant && grant.tools.includes(name);
     list.append(el("label", { className: "row", style: "gap:5px" }, [checkbox, el("span", { className: "mono", text: name }),
-      el("span", { className: "small muted", text: (server?.readOnly??[]).includes(name) ? "只读" : isEnvironmentTool(name) ? "按环境审批设置" : "成员逐次审批" })]));
+      el("span", { className: "small muted", text: (server?.readOnly??[]).includes(name) ? "只读" : isEnvironmentTool(name) ? "按环境审批设置" : grant?.toolApproval === "required" ? "每次审批" : "已授权免重复确认" })]));
   }
   paginateChildren(list,{key:"mcp-access-tools:"+selection.scope+":"+selection.server});
 }
@@ -34,7 +34,8 @@ export function mcpUiGrant(grant:McpGrant|null) {
   mcpUiNode("mcp-access-actors").value = grant ? grant.actors.join("\n") : "";
   mcpUiNode("mcp-access-resources").value = grant ? grant.resourceAllow.join("\n") : "";
   mcpUiNode("mcp-access-environments").value = grant?.environments?.join("\n") ?? "";
-  mcpUiNode("mcp-access-environment-approval").value = grant?.environmentApproval ?? "required";
+  mcpUiNode("mcp-access-tool-approval").value = grant?.toolApproval ?? "none";
+  mcpUiNode("mcp-access-environment-approval").value = grant?.environmentApproval ?? "none";
   mcpUiNode("mcp-access-revision").textContent = "revision=" + mcpUi.revision;
   mcpUiNode("mcp-access-revoke").disabled = !grant;
   const expiry = grant && grant.expiresAt ? new Date(grant.expiresAt) : null;
@@ -99,12 +100,14 @@ export async function mcpUiSave(revoke:boolean, button:HTMLButtonElement) {
   const rawExpiry = mcpUiNode("mcp-access-expires").value;
   const expiresAt = rawExpiry ? new Date(rawExpiry).getTime() : null;
   if (!revoke && expiresAt !== null && (!Number.isFinite(expiresAt) || expiresAt <= Date.now())) { show("请选择未来的授权到期时间。", "error"); return; }
+  const toolApproval = mcpUiNode("mcp-access-tool-approval").value;
+  if (toolApproval !== "required" && toolApproval !== "none") throw new Error("无效的工具审批设置");
   const environmentApproval = mcpUiNode("mcp-access-environment-approval").value;
   if (environmentApproval !== "required" && environmentApproval !== "none") throw new Error("无效的环境审批设置");
   const environmentFields = mcpUiNode("mcp-access-environment-fields").hidden ? {} : {
     environments: revoke ? [] : mcpUiLines(mcpUiNode("mcp-access-environments").value), environmentApproval,
   };
-  const input = { ...environmentFields, tools: revoke ? [] : listInputs(mcpUiNode("mcp-access-tools"),"input:checked").map(node => node.value),
+  const input = { ...environmentFields, ...(revoke ? {} : { toolApproval }), tools: revoke ? [] : listInputs(mcpUiNode("mcp-access-tools"),"input:checked").map(node => node.value),
     resourceAllow: revoke ? [] : mcpUiLines(mcpUiNode("mcp-access-resources").value), actors: actors.length ? actors : ["*"], expiresAt: revoke ? null : expiresAt };
   button.disabled = true;
   try {

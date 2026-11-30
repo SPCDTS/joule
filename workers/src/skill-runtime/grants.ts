@@ -85,7 +85,7 @@ export class SkillGrantStore {
   }
 }
 
-/** 续派子任务时将 Skill 状态授权收敛到原快照内（按 skill + revision 精确匹配）。 */
+/** 保留的纯能力快照交集收敛工具（用于显式权限收窄或未来多层委托复用）：将 Skill 状态授权收敛到原快照内（按 skill + revision 精确匹配）。 */
 export function narrowSkillRuntimeSnapshot(fresh: SkillRuntimeSnapshot, parent: SkillRuntimeSnapshot): SkillRuntimeSnapshot {
   if (fresh.scope !== parent.scope) return { scope: fresh.scope, grants: [] };
   return {

@@ -151,8 +151,8 @@ describe("subagents as child Durable Objects", () => {
     const { outputs, seen } = twoModels([
       spawn("成员的任务"), { text: "好" }, { tool: "schedule", args: { action: "create", name: "提醒", prompt: "提醒喝水", rule: { at: "2030-01-01 08:00" } } }, { text: "完" },
       spawn("主人的任务"), { text: "好" }, { tool: "schedule", args: { action: "create", name: "提醒", prompt: "提醒喝水", rule: { at: "2030-01-01 08:00" } } }, { text: "完" },
-      spawn("私聊主人的任务"), { text: "好" }, { tool: "mem_remember", args: { text: "主人喜欢简洁的回复", kind: "preference" } },
-    ], [{ text: "成员任务的结果" }, { text: "主人任务的结果" }, { text: "私聊任务的结果" }]);
+      spawn("私聊主人的任务"), { text: "好" }, { tool: "mem_remember", args: { text: "主人喜欢简洁的回复", kind: "preference" } }, { tool: "mem_profile", args: { text: "擅改画像", revision: 0 } }, { text: "私聊收尾" }],
+      [{ text: "成员任务的结果" }, { text: "主人任务的结果" }, { text: "私聊任务的结果" }]);
     const group = "group:200000001";
     expect(await thread(group).submit(input(1, "派个子 agent", 10000003, 200000001, true))).toEqual({ status: "done" });
     await reports(group, 1);
@@ -166,7 +166,8 @@ describe("subagents as child Durable Objects", () => {
 
     expect(await thread("owner").submit(input(3, "私聊派一个", 10000001))).toEqual({ status: "done" });
     await reports("owner", 1);
-    expect(outputs.parent[5]).toContain("只读权限");
+    expect(outputs.parent[5]).toContain("已记住");
+    expect(outputs.parent[6]).toContain("画像只能在 owner 本人的回合修改");
   });
 
   it("cancels the child at the deadline from the parent alarm and wakes the parent with a timeout report", async () => {
@@ -327,7 +328,7 @@ describe("subagents as child Durable Objects", () => {
 
     // 汇报回合的 turn-identity 与 system prompt 包含持续推进提示和 DELEGATION_RULE
     const reportSeen = seen.parent.find(item => item.user.startsWith("[子 agent 完成]"));
-    expect(reportSeen?.identity).toContain("可直接调用 subagent(message/spawn)");
+    expect(reportSeen?.identity).toContain("可直接调用 subagent(message/steer/spawn)");
 
     // 子 agent 收到父会话 follow-up 时不注入“回复来源 Agent 使用 agent_send”提示
     const followupInputs = seen.child.filter(item => item.user.includes("阶段二"));
@@ -347,5 +348,143 @@ describe("subagents as child Durable Objects", () => {
       expect(parentSnap?.context?.system?.text).toContain("不要每完成一个小步就暂停等用户催促");
       expect(childSnap?.context?.system?.text).toContain("不要再用 agent_send 向父会话重复发文本汇报");
     });
+  });
+
+  it("injects mode=steer mid-run at the next tool boundary and produces a single report", async () => {
+    const toolStarted = gate(), toolGate = gate();
+    const subagentContextSpy = vi.spyOn(ThreadDO.prototype, "subagentContext").mockImplementation(async () => {
+      toolStarted.open();
+      await toolGate.promise;
+      return "context-ok";
+    });
+    const { seen, outputs } = twoModels([
+      spawn("先查 A", { summary: "执行可纠偏任务" }),
+      { text: "已派出" },
+      outs => ({ tool: "subagent", args: { action: "message", id: idOf(outs[0]), text: "改为只检查 B", mode: "steer" } }),
+      { text: "已发送即时纠偏" },
+      { text: "收到最终结果" },
+    ], [
+      { tool: "qq_context", args: {} },
+      { text: "已按纠偏仅检查 B" },
+    ]);
+
+    expect(await thread("owner").submit(input(1, "先查 A", 10000001))).toEqual({ status: "done" });
+    const sub = await onlySubagent("owner");
+    await toolStarted.promise;
+
+    expect(await thread("owner").submit(input(2, "立刻改查 B", 10000001))).toEqual({ status: "done" });
+    expect(outputs.parent[1]).toContain("已设为即时纠偏");
+    await vi.waitFor(async () => expect((await child("owner", sub.id).status())?.inbox).toMatchObject({ running: 2 }));
+
+    toolGate.open();
+    const delivered = await reports("owner", 1);
+    expect(delivered).toHaveLength(1);
+    expect(delivered[0]!.text).toContain("已按纠偏仅检查 B");
+    expect(seen.child).toHaveLength(2);
+    expect(seen.child[1]!.user).toContain("改为只检查 B");
+
+    await vi.waitFor(async () => {
+      const status = await child("owner", sub.id).status();
+      expect(status?.meta).toMatchObject({ status: "done", reportCount: 1 });
+      expect(status?.inbox).toEqual({ reported: 2 });
+    });
+    expect(await rows("owner", "SELECT 1 FROM inbound WHERE kind = 'subagent'")).toHaveLength(1);
+    subagentContextSpy.mockRestore();
+  });
+
+  it("validates mode=steer bounds and wakes an idle child normally", async () => {
+    const { outputs } = twoModels([
+      spawn("任务一", { mode: "steer" }),
+      spawn("任务一"),
+      { text: "已派出" },
+      { text: "收到首次汇报" },
+      outs => ({ tool: "subagent", args: { action: "message", id: idOf(outs[1]), text: "切模型", mode: "steer", model: { provider: "faux", id: "test" } } }),
+      outs => ({ tool: "subagent", args: { action: "message", id: idOf(outs[1]), text: "空闲时也可发送", mode: "steer" } }),
+      { text: "已发送" },
+      { text: "收到二次汇报" },
+    ], [
+      { text: "首次完成" },
+      { text: "空闲唤醒完成" },
+    ]);
+
+    expect(await thread("owner").submit(input(1, "测试 steer 参数", 10000001))).toEqual({ status: "done" });
+    expect(outputs.parent[0]).toContain("mode 只用于 message");
+    await reports("owner", 1);
+    expect(await thread("owner").submit(input(2, "再次发送", 10000001))).toEqual({ status: "done" });
+    expect(outputs.parent[2]).toContain("不能与 model 切换同用");
+    expect(outputs.parent[3]).toContain("已设为即时纠偏");
+    const all = await reports("owner", 2);
+    expect(all[1]!.text).toContain("空闲唤醒完成");
+  });
+
+  it("preserves MissionLease when own child sends files back so parent forwards to sibling without agent_child_identity_denied", async () => {
+    await env.SANDBOX.getByName("owner").writeFile("/work/contract.md", new TextEncoder().encode("CONTRACT_V1"), "seed-contract", true);
+    const childAGate = gate(), childBGate = gate();
+    const { seen, outputs } = twoModels([
+      spawn("生成契约并交回"),
+      spawn("等待接收契约"),
+      { text: "已派出两个并行子任务" },
+      outs => {
+        const received = seen.parent.findLast(item => item.user.includes("已复制到本工作区"))?.user ?? "";
+        const filePath = /\/work\/agent-files\/[0-9a-f]{64}\/\d+-contract\.md/.exec(received)?.[0] ?? "/work/contract.md";
+        return { tool: "agent_send", args: { to: "sub:owner:" + idOf(outs[1]), text: "转发兄弟契约", files: [filePath] } };
+      },
+      { text: "已转发给兄弟子任务" },
+      { text: "子任务完成" },
+      { text: "子任务完成" },
+      { text: "全部完成" },
+    ], [
+      { tool: "agent_send", args: { to: "owner", text: "契约就绪", files: ["/work/contract.md"] } },
+      { text: "子任务 B 首轮等待", after: childBGate.promise },
+      { text: "子任务 A 完成", after: childAGate.promise },
+      { text: "子任务 B 收到转发契约" },
+    ]);
+
+    expect(await thread("owner").submit(input(1, "协作测试", 10000001))).toEqual({ status: "done" });
+    await vi.waitFor(async () => expect(outputs.parent).toHaveLength(3), { timeout: 10_000 });
+    expect(outputs.parent[2]).toContain('"status":"accepted"');
+    expect(outputs.parent.join("\n")).not.toContain("agent_child_identity_denied");
+
+    childBGate.open();
+    childAGate.open();
+    await reports("owner", 3);
+    expect(seen.child.some(item => item.user.includes("转发兄弟契约") && item.user.includes("contract.md"))).toBe(true);
+  });
+
+  it("routes own-child agent_send back to web in pure web threads without leaking to QQ", async () => {
+    const childDone = gate();
+    const { seen, outputs } = twoModels([
+      spawn("网页任务派出子代理"),
+      { text: "已派出" },
+      { tool: "send_message", args: { text: "尝试越界发QQ", target: "qq:private:10000001" } },
+      { tool: "send_message", args: { text: "网页阶段答复" } },
+      { text: "已同步网页进度" },
+      { text: "收到最终汇报" },
+    ], [
+      { tool: "agent_send", args: { to: "owner", text: "网页任务阶段进展" } },
+      { text: "子任务完成", after: childDone.promise },
+    ]);
+
+    const requestId = crypto.randomUUID();
+    await thread("owner").submitWeb("owner", requestId, "请在网页启动子任务");
+    await vi.waitFor(async () => expect(outputs.parent.some(item => item.includes("网页阶段答复") || item.includes('"status":"sent"'))).toBe(true), { timeout: 10_000 });
+    expect(outputs.child[0]).toContain('"status":"accepted"');
+    expect(outputs.parent.join("\n")).toContain("web_reply_only");
+
+    const agentTurn = seen.parent.find(item => item.user.includes("网页任务阶段进展"));
+    expect(agentTurn?.sections.rules).toContain("本轮来自管理台网页，只回复网页");
+
+    childDone.open();
+    await reports("owner", 1);
+
+    const view = await (await syncedView("owner")).chatView("owner");
+    expect(view.messages.some(msg => msg.source === "web" && msg.text === "网页阶段答复")).toBe(true);
+    expect(await rows("owner", "SELECT 1 FROM outgoing_intents")).toHaveLength(0);
+    const agentRows = await rows<{ reply_channel: string; agent_authority: string | null; mission_id: string | null }>(
+      "owner", "SELECT reply_channel, agent_authority, mission_id FROM inbound WHERE kind = 'agent'",
+    );
+    const [webRow] = await rows<{ mission_id: string | null }>("owner", "SELECT mission_id FROM inbound WHERE message_id = ?", "web:" + requestId);
+    expect(agentRows).toHaveLength(1);
+    expect(agentRows[0]).toEqual({ reply_channel: "web", agent_authority: null, mission_id: webRow?.mission_id ?? null });
   });
 });

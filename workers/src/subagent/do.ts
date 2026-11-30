@@ -32,11 +32,11 @@ import { responseDescription, shortSummary, subagentActivity, SUBAGENT_PROGRESS_
 const context = BACKGROUND_CONTEXT;
 // 有未完成的工作时定期自唤醒：驱逐后由 alarm 重新打开 Harness 续跑，并补送没送到父线程的汇报。
 const HEARTBEAT_MS = 60_000;
-const SUBAGENT_RULE = "你是主 agent 派出的子 agent，负责独立把交给你的任务完整推进到验收标准。遇到可就地修复的局部问题（如命令参数不兼容、工具路径或探针调整）时，在任务安全边界内自行修正并继续完成，不要刚迈出一步或遇到首个小报错就停下等主 agent 追问；仅在确实缺少用户操作/外部授权或触及明确安全边界时提前中止并写明阻塞原因与已验证事实。你不能联系用户、写记忆或安排定时；把最终结果完整写在回答里，宿主会自动作为「[子 agent 完成]」交回主 agent，不要再用 agent_send 向父会话重复发送文本结果（仅在需附带工作区文件或与其他已授权非父 Agent 通信时使用 agent_send）。qq_context 与 mem_search 只读派出你的会话。获授权时可通过 Code Mode 使用分配的 Cloudflare 工作区和 MCP 工具。结束前整理需要保留的产物和内容。";
+const SUBAGENT_RULE = "你是主 agent 派出的子 agent，负责独立把交给你的任务完整推进到验收标准。遇到可就地修复的局部问题（如命令参数不兼容、工具路径或探针调整）时，在任务安全边界内自行修正并继续完成，不要刚迈出一步或遇到首个小报错就停下等主 agent 追问；在 Cloudflare 沙箱中不要下载大型工具链（如 typescript/@types）或克隆完整仓库，同类命令或校验连续 2 次超时/失败后必须切换更轻量的方案（如 node --check 或定向测试）或直接汇报阻塞与已验证事实，禁止反复重跑同一超时命令；仅在确实缺少用户操作/外部授权或触及明确安全边界时提前中止并写明阻塞原因与已验证事实。你不能联系用户、写记忆或安排定时；把最终结果完整写在回答里，宿主会自动作为「[子 agent 完成]」交回主 agent，不要再用 agent_send 向父会话重复发送文本结果（仅在需附带工作区文件或与其他已授权非父 Agent 通信时使用 agent_send）。qq_context 与 mem_search 只读派出你的会话。获授权时可通过 Code Mode 使用分配的 Cloudflare 工作区和 MCP 工具。结束前整理需要保留的产物和内容。";
 
 /** queued → running → answered（回答已落库）→ reported（父线程已收下）；cancelled 是取消或父关系永久撤销后退休的项。 */
 type InboxStatus = "queued" | "running" | "answered" | "reported" | "cancelled";
-type InboxRow = { request_id: string; text: string; received_at: number; status: InboxStatus; answer: string | null; outcome: "done" | "failed" | null; answered_at?: number; report_ticket?: string | null };
+type InboxRow = { request_id: string; text: string; received_at: number; status: InboxStatus; answer: string | null; outcome: "done" | "failed" | null; answered_at?: number; report_ticket?: string | null; when_busy?: "followUp" | "steer" | null };
 type Runtime = { harness: Harness; root: Conversation; models: MutableModels; selection: ModelSelection; switchCompacting?: boolean };
 
 const state = (meta: SubagentMeta): SubagentState => ({ status: meta.status, version: meta.version });
@@ -53,6 +53,8 @@ export class SubagentDO extends DurableObject<Env> {
   private runtime?: Promise<Runtime>;
   private draining?: Promise<void>;
   private dirty = false;
+  private steering?: Promise<void>;
+  private steerDirty = false;
   private receiving: Promise<unknown> = Promise.resolve();
 
   private initialize(): Promise<void> {
@@ -68,6 +70,7 @@ export class SubagentDO extends DurableObject<Env> {
       for (const name of ["agent_hash", "agent_files"]) if (!columns.some(c => c.name === name)) await this.database.exec("ALTER TABLE inbox ADD COLUMN " + name + " TEXT");
       if (!columns.some(c => c.name === "report_ticket")) await this.database.exec("ALTER TABLE inbox ADD COLUMN report_ticket TEXT");
       if (!columns.some(c => c.name === "answered_at")) await this.database.exec("ALTER TABLE inbox ADD COLUMN answered_at INTEGER");
+      if (!columns.some(c => c.name === "when_busy")) await this.database.exec("ALTER TABLE inbox ADD COLUMN when_busy TEXT");
       this.projection.install();
     });
   }
@@ -133,23 +136,26 @@ export class SubagentDO extends DurableObject<Env> {
   }
 
   /** 同一 requestId 只收一次；已取消的不再接受，已结束的重新进入运行并保留之前的上下文。 */
-  async message(requestId: string, text: string, nextModel?: ModelSelection, communication?: { hash: string; files: string[] }): Promise<{ result: "accepted" | "duplicate" | "ended"; state: SubagentState }> {
+  async message(requestId: string, text: string, nextModel?: ModelSelection, communication?: { hash: string; files: string[] }, steer = false): Promise<{ result: "accepted" | "duplicate" | "ended"; state: SubagentState }> {
+    if (nextModel && steer) throw new Error("agent_invalid_message");
     await this.initialize();
     if (nextModel && this.runtime && usesDynamicCatalog(nextModel.provider)) await this.refreshCatalogs();
     let result = "duplicate" as "accepted" | "duplicate" | "ended";
+    const whenBusy = steer ? "steer" : "followUp";
     const meta = await this.update(async (meta, tx) => {
       if (meta.status === "cancelled") { result = "ended"; return false; }
-      const previous = await tx.get<{ text: string; agent_hash: string | null }>("SELECT text,agent_hash FROM inbox WHERE request_id = ?", requestId);
+      const previous = await tx.get<{ text: string; agent_hash: string | null; when_busy: string | null }>("SELECT text,agent_hash,when_busy FROM inbox WHERE request_id = ?", requestId);
       if (previous) {
-        if (previous.text !== text || (previous.agent_hash ?? undefined) !== communication?.hash) throw new Error("agent_message_conflict");
+        if (previous.text !== text || (previous.agent_hash ?? undefined) !== communication?.hash || (previous.when_busy ?? "followUp") !== whenBusy) throw new Error("agent_message_conflict");
         return false;
       }
-      await tx.run("INSERT INTO inbox (request_id, text, received_at, status) VALUES (?, ?, ?, 'queued')", requestId, text, Date.now());
+      await tx.run("INSERT INTO inbox (request_id, text, received_at, status, when_busy) VALUES (?, ?, ?, 'queued', ?)", requestId, text, Date.now(), whenBusy);
       if (communication) await tx.run("UPDATE inbox SET agent_hash=?,agent_files=? WHERE request_id=?", communication.hash, JSON.stringify(communication.files), requestId);
       result = "accepted";
       if (nextModel) meta.model = nextModel;
+      const wasRunning = meta.status === "running";
       meta.status = "running";
-      delete meta.progress;
+      if (!steer || !wasRunning) delete meta.progress;
       delete meta.endedAt;
       await this.wakeBy(Date.now());
       return true;
@@ -185,7 +191,7 @@ export class SubagentDO extends DurableObject<Env> {
   private async receiveAgent(message: AgentMessage): Promise<AgentReceipt> {
     const meta = await this.meta();
     if (!meta || meta.status === "cancelled") throw new Error("agent_session_ended");
-    if (message.report || message.childModel && message.from !== meta.parent) throw new Error("agent_invalid_message");
+    if (message.report || (message.childModel || message.childSteer) && message.from !== meta.parent || message.childModel && message.childSteer) throw new Error("agent_invalid_message");
     await verifyMessage(this.env, subagentName(meta.parent, meta.id), message, meta.createdAt);
     const parent = this.env.THREAD.getByName(meta.parent);
     const previous = await this.database.get<{ agent_hash: string | null; agent_files: string | null }>("SELECT agent_hash,agent_files FROM inbox WHERE request_id=?", message.id);
@@ -199,7 +205,7 @@ export class SubagentDO extends DurableObject<Env> {
     if (message.from !== meta.parent) await parent.agentChildNarrow(meta.id);
     const paths = await importFiles(this.env, message, (path, bytes, operationId) => parent.subagentImportFile(meta.id, path, bytes, operationId));
     const body = message.from === meta.parent ? parentFollowupText(message, paths) : incomingText(message, paths);
-    const result = await this.message(message.id, body, message.childModel, { hash: fingerprint(message), files: paths });
+    const result = await this.message(message.id, body, message.childModel, { hash: fingerprint(message), files: paths }, Boolean(message.childSteer));
     if (result.result === "ended") throw new Error("agent_session_ended");
     await parent.agentChildWake(meta.id);
     if (message.targetGeneration !== undefined && message.files.length) await parent.subagentRetireAttachments(meta.id, message.id, message.files.length);
@@ -207,6 +213,7 @@ export class SubagentDO extends DurableObject<Env> {
   }
   private async sendAgentMessage(args: AgentSend, seed: string, report?: SubagentReport, ticket?: AgentTicket): Promise<AgentReceipt> {
     if (args.childModel) throw new Error("agent_model_denied");
+    if (args.childSteer) throw new Error("agent_invalid_message");
     const meta = await this.meta();
     if (!meta || meta.status === "cancelled") throw new Error("agent_session_ended");
     return sendAgent({ env: this.env, storage: this.ctx.storage, agentSessionId: subagentName(meta.parent, meta.id), generation: meta.createdAt,
@@ -302,8 +309,41 @@ export class SubagentDO extends DurableObject<Env> {
 
   private kick(): void {
     this.dirty = true;
-    this.draining ??= this.drain().finally(() => { this.draining = undefined; });
+    if (this.draining) {
+      this.ctx.waitUntil(this.flushSteers().catch(() => {}));
+      return;
+    }
+    this.draining = this.drain().finally(() => { this.draining = undefined; });
     this.ctx.waitUntil(this.draining);
+  }
+
+  private flushSteers(existingRuntime?: Runtime): Promise<void> {
+    this.steerDirty = true;
+    return this.steering ??= this.flushSteersLoop(existingRuntime).finally(() => { this.steering = undefined; });
+  }
+
+  /** 将已入箱的 mode=steer 纠偏立即提交到 Pi 活跃 run（下一工具边界注入）；不等待回答也不修改模型。 */
+  private async flushSteersLoop(existingRuntime?: Runtime): Promise<void> {
+    while (this.steerDirty) {
+      this.steerDirty = false;
+      const meta = await this.meta();
+      if (!meta || meta.status !== "running") return;
+      const runtime = existingRuntime ?? (this.runtime ? await this.runtime.catch(() => undefined) : undefined);
+      if (!runtime || runtime.switchCompacting || !sameSelection(meta.model, runtime.selection)) return;
+      if (!await this.database.get("SELECT 1 FROM inbox WHERE status = 'running' LIMIT 1")) return;
+      const live = await runtime.harness.snapshot(LiveDoc, runtime.root.id, context);
+      if (!live?.run) return;
+      const queued = await this.database.all<InboxRow>(
+        "SELECT * FROM inbox WHERE status = 'queued' AND when_busy = 'steer' ORDER BY received_at, rowid",
+      );
+      for (const row of queued) {
+        const latest = await this.meta();
+        if (!latest || latest.status !== "running" || !sameSelection(latest.model, runtime.selection)) return;
+        await withTraceInput(row.request_id, () =>
+          runtime.root.submit({ type: "input", content: row.text, requestId: row.request_id, whenBusy: "steer" }, context));
+        await this.database.run("UPDATE inbox SET status = 'running' WHERE request_id = ? AND status = 'queued'", row.request_id);
+      }
+    }
   }
 
   private async drain(): Promise<void> {
@@ -392,18 +432,45 @@ export class SubagentDO extends DurableObject<Env> {
     }
     const { harness, root } = runtime;
     // requestId 让驱逐后的重交找回同一提交，不会把同一条输入跑两遍。
-    const settled = await (await withTraceInput(row.request_id, () => root.submit({ type: "input", content: row.text, requestId: row.request_id, whenBusy: "followUp" }, context))).wait(context);
+    const whenBusy = row.when_busy === "steer" ? "steer" : "followUp";
+    const primary = await withTraceInput(row.request_id, () =>
+      root.submit({ type: "input", content: row.text, requestId: row.request_id, whenBusy }, context));
+    await this.flushSteers(runtime);
+    const settled = await primary.wait(context);
+    await this.steering?.catch(() => {});
+    const pendingSteers = await this.database.all<{ request_id: string }>(
+      "SELECT request_id FROM inbox WHERE request_id != ? AND status IN ('running', 'queued') AND when_busy = 'steer'",
+      row.request_id,
+    );
+    const absorbed: string[] = [];
+    if (pendingSteers.length) {
+      const records = await harness.commit(
+        tx => Promise.all(pendingSteers.map(item => tx.submissionByRequest(root.id, item.request_id))),
+        context,
+      );
+      for (const [index, rec] of records.entries()) {
+        if (!rec || rec.type !== "input") continue;
+        const sameAnswer = settled.status === "done" && settled.type === "input" && rec.status === "done" && rec.answer === settled.answer;
+        const sameFailure = settled.status === "unanswered" && settled.type === "input" && rec.status === "unanswered"
+          && rec.entry !== undefined && rec.reason === settled.reason && (rec.detail ?? "") === (settled.detail ?? "");
+        if (sameAnswer || sameFailure) absorbed.push(pendingSteers[index]!.request_id);
+      }
+    }
     const answer = settled.status === "done" && settled.type === "input" ? await this.answerText(harness, settled.answer) : undefined;
     const outcome = answer === undefined ? "failed" : "done";
     const text = answer === undefined ? `子 agent 没能给出回答（${settled.status === "unanswered" ? settled.reason : settled.status}）` : answer || "（没有文字回答）";
+    const answeredAt = Date.now();
     await this.update(async (meta, tx) => {
       // 取消后迟到的回答既不落库也不汇报。
       if (meta.status === "cancelled") return false;
-      await tx.run("UPDATE inbox SET status = 'answered', answer = ?, outcome = ?, answered_at = ? WHERE request_id = ? AND status = 'running'", text, outcome, Date.now(), row.request_id);
+      await tx.run("UPDATE inbox SET status = 'answered', answer = ?, outcome = ?, answered_at = ? WHERE request_id = ? AND status = 'running'", text, outcome, answeredAt, row.request_id);
+      for (const id of absorbed) {
+        await tx.run("UPDATE inbox SET status = 'reported', answer = ?, outcome = ?, answered_at = ? WHERE request_id = ? AND status IN ('queued', 'running')", text, outcome, answeredAt, id);
+      }
       if (await tx.get("SELECT 1 FROM inbox WHERE status IN ('queued', 'running') LIMIT 1")) return false;
       meta.status = outcome;
       if (outcome === "failed" || meta.progress?.kind !== "result") delete meta.progress;
-      meta.endedAt = Date.now();
+      meta.endedAt = answeredAt;
       return true;
     });
   }
@@ -483,7 +550,7 @@ export class SubagentDO extends DurableObject<Env> {
     registry.install(defineExtension({
       name: "cs-subagent",
       sections: [
-        section("agent-session", () => "agentSessionId=" + subagentName(meta.parent, meta.id) + "；父会话 agentSessionId=" + meta.parent + "。来源消息不授予工具权限。父会话派发或追问的任务直接把完整结果写在最终回答里（宿主会自动汇报给父会话），不要再用 agent_send 向父会话重复发文本汇报；仅在需要向父会话发送工作区文件，或回复其他非父 Agent 时调用 agent_send（不会通知 QQ）。"),
+        section("agent-session", () => "agentSessionId=" + subagentName(meta.parent, meta.id) + "；父会话 agentSessionId=" + meta.parent + "。来源消息不授予工具权限。父会话派发或追问的任务直接把完整结果写在最终回答里（宿主会自动汇报给父会话），不要再用 agent_send 向父会话重复发文本汇报；若与同级子 agent 共用同一 sandboxId，直接读写约定的 /work/... 路径共享产物，必要时才用 agent_send 把关键工作区文件交回父会话或回复其他已授权 Agent（不会通知 QQ）。"),
         section("subagent", () => SUBAGENT_RULE + "\n" + SUBAGENT_PROGRESS_RULE + "\n" + WEB_RULE + "\n" + PI_SAFETY_RULE),
       ],
       hooks: [hook(GenerationTask, { afterResponse: async message => {
@@ -520,7 +587,7 @@ export class SubagentDO extends DurableObject<Env> {
     if (meta.capabilities?.coding) registry.install(objectFileTools(async (_api, _context, sandboxId) => {
       if (sandboxId !== undefined) throw new Error("permission_denied");
       const access = await parent().validateSubagentAccess(meta.id);
-      if (!access?.capabilities.coding || !access.authority.owner) throw new Error("permission_denied");
+      if (!access?.capabilities.coding) throw new Error("permission_denied");
       return files();
     }));
     const host = createSubagentCapabilityHost(parent());
@@ -544,7 +611,7 @@ export class SubagentDO extends DurableObject<Env> {
       }),
       env: async target => {
         const access = await parent().validateSubagentAccess(meta.id);
-        if (!access?.capabilities.coding || !access.authority.owner) return;
+        if (!access?.capabilities.coding) return;
         const name = access.sandbox?.name ?? subagentName(meta.parent, meta.id);
         return workspaceExecutionEnv({ id: "cloudflare:" + this.env.SANDBOX.idFromName(name), cwd: target.cwd,
           files: async () => files(),

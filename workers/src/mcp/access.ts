@@ -51,7 +51,7 @@ export function snapshotCatalogs(snapshot: McpCapabilitySnapshot): Catalog[] {
   });
 }
 
-/** 续派子任务时把新采集的能力快照收敛到父子任务原快照的交集内，防止权限膨胀。 */
+/** 保留的纯能力快照交集收敛工具（用于显式权限收窄或未来多层委托复用）：将新采集的 MCP 快照限制在原快照内，防止权限膨胀。 */
 export function narrowMcpSnapshot(fresh: McpCapabilitySnapshot, parent: McpCapabilitySnapshot): McpCapabilitySnapshot {
   const empty: McpCapabilitySnapshot = {
     scope: fresh.scope, actor: fresh.actor, generation: fresh.generation, replyChannel: fresh.replyChannel,

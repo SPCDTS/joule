@@ -382,3 +382,70 @@ test('点击添加设备新增待接入设备卡，支持切换系统、预选�
   await page.click(buttonWithText(liveCard, '保存授权'));
   assert.deepEqual(deviceGrantWrites, [{ space: newSpace, scopes: [scope], expectedRevision: 'test' }]);
 });
+
+test('MCP 群授权编辑器回显、保留并可切换 toolApproval（默认免重复确认）', async t => {
+  const page = mountDom(ADMIN_PAGE_HTML, { token: 'synthetic-admin' });
+  const mcpUi = await bundleModule('browser/mcp.ts');
+  const byId = id => page.document.getElementById(id);
+  const scope = 'group:200000001', server = 'notion';
+  let currentGrant = {
+    server,
+    tools: ['notion-search', 'notion-create-pages'],
+    actors: ['10000003'],
+    resourceAllow: [],
+    toolApproval: 'required',
+    expiresAt: null,
+    revision: 'rev-1',
+    serverRevision: 'srv-1',
+  };
+  const writes = [];
+  t.mock.method(globalThis, 'fetch', async (path, init) => {
+    if (path === '/admin/overview') return Response.json({ threads: [{ key: scope, name: '测试群' }] });
+    if (path === '/admin/mcp/servers') {
+      return Response.json({
+        servers: [{
+          server: {
+            id: server, enabled: true,
+            tools: { allow: ['notion-search', 'notion-create-pages'], readOnly: ['notion-search'] },
+            resourceAllow: [],
+            credential: { kind: 'none' },
+            transport: { kind: 'http', url: 'https://mcp.example.test', headers: {} },
+            access: { revision: 'srv-1' },
+          },
+          revision: 'srv-1', credentialSet: true, discovered: [],
+        }],
+      });
+    }
+    if (path.startsWith('/admin/mcp/access?')) {
+      if (init?.method === 'PUT') {
+        const body = JSON.parse(init.body);
+        writes.push(body);
+        currentGrant = { ...currentGrant, ...body.input, revision: 'rev-' + (writes.length + 1) };
+        return Response.json({ grant: currentGrant });
+      }
+      return Response.json({ grant: currentGrant });
+    }
+    if (path.startsWith('/admin/mcp/approvals')) return Response.json({ approvals: [] });
+    throw new Error('unexpected fetch: ' + path);
+  });
+
+  mcpUi.initMcp();
+  await mcpUi.mcpUiThreads();
+  byId('mcp-access-thread').value = scope;
+  await mcpUi.mcpUiLoad();
+
+  const toolSelect = byId('mcp-access-tool-approval');
+  assert.equal(toolSelect.value, 'required');
+  assert.match(byId('mcp-access-tools').textContent, /只读/);
+  assert.match(byId('mcp-access-tools').textContent, /每次审批/);
+
+  await mcpUi.mcpUiSave(false, byId('mcp-access-save'));
+  assert.equal(writes[0].input.toolApproval, 'required');
+  assert.equal(toolSelect.value, 'required');
+
+  toolSelect.value = 'none';
+  await mcpUi.mcpUiSave(false, byId('mcp-access-save'));
+  assert.equal(writes[1].input.toolApproval, 'none');
+  assert.equal(toolSelect.value, 'none');
+  assert.match(byId('mcp-access-tools').textContent, /已授权免重复确认/);
+});

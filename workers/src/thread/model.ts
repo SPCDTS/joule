@@ -1,7 +1,7 @@
 import type { Target, TurnKind } from '../policy';
 
 export type InboundRow = {
-  agent_from?: string | null; agent_hash?: string | null; agent_files?: string | null; agent_authority?: string | null;
+  agent_from?: string | null; agent_hash?: string | null; agent_files?: string | null; agent_authority?: string | null; mission_id?: string | null;
   message_id: string; platform_message_id: string; user_id: string; self_id: string; text: string; received_at: number; admitted_at?: number | null;
   status: "queued" | "done" | "failed"; chat_kind: "private" | "group"; chat_id: string; nickname: string;
   persona_text: string | null; session_generation: number; reply_channel: "qq" | "web"; scope_name: string; turn_id: string | null; when_busy: "steer" | "followUp" | null; kind: TurnKind;

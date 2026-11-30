@@ -237,6 +237,7 @@ const tags = {
   "workspace-versions": "p",
   "workspace-child-files": "div",
   "workspace-state": "p",
+  "mcp-access-tool-approval": "select",
   "mcp-access-environment-fields": "div",
   "mcp-access-environments": "textarea",
   "mcp-access-environment-approval": "select",

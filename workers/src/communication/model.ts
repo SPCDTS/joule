@@ -5,9 +5,9 @@ import type { SubagentReport } from "../subagent/model";
 import type { AssetRef } from "../media/repository";
 
 export const SESSION_PATTERN = "^(?:owner|(?:group|private):[1-9][0-9]{0,19}|sub:(?:owner|(?:group|private):[1-9][0-9]{0,19}):[0-9a-f-]{36})$";
-export type AgentMessage = { id: string; from: string; to: string; text: string; files: AssetRef[]; targetGeneration?: number; childModel?: ModelSelection; report?: SubagentReport };
+export type AgentMessage = { id: string; from: string; to: string; text: string; files: AssetRef[]; targetGeneration?: number; childModel?: ModelSelection; childSteer?: true; report?: SubagentReport };
 export type AgentReceipt = { messageId: string; status: "accepted" | "duplicate"; files: string[] };
-export type AgentSend = { to: string; text?: string; files?: string[]; /** 仅父任务已授权的 message(model) 入口，非 agent_send 参数。 */ childModel?: ModelSelection };
+export type AgentSend = { to: string; text?: string; files?: string[]; /** 仅父任务已授权的 message(model) 入口，非 agent_send 参数。 */ childModel?: ModelSelection; /** 仅父任务 subagent.message(mode="steer") 入口，非 agent_send 参数。 */ childSteer?: true };
 export function sessionId(value: string): string {
   if (!new RegExp(SESSION_PATTERN).test(value)) throw new Error("agent_invalid_session");
   return value;
@@ -32,6 +32,7 @@ export const fingerprint = (message: AgentMessage) => sha256Hex(JSON.stringify(m
 export const messageId = (from: string, seed: string) => "agent:" + sha256Hex(from + ":" + seed);
 export function validateSend(input: AgentSend): void {
   sessionId(input.to);
+  if (input.childModel && input.childSteer) throw new Error("agent_invalid_message");
   if (typeof input.text !== "undefined" && (typeof input.text !== "string" || input.text.length > 20000)) throw new Error("agent_invalid_text");
   if ((!input.text?.trim() && !input.files?.length) || (input.files?.length ?? 0) > 5) throw new Error("agent_empty_or_too_large");
   assertNoCredentials(input.text ?? "");

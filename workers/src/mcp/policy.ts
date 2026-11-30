@@ -5,6 +5,7 @@ import { Type, type Static } from "typebox";
 import { Check } from "typebox/value";
 import { MCP_CONFIG, type McpConfig, type McpLimits, type McpServerConfig } from "./config";
 import type { McpAuthority } from "./access";
+import { mcpApprovalRequired } from "../auth/policy";
 import { digest } from "./names";
 import { mcpFailure } from "./result";
 import { boundedJson } from "./schema";
@@ -32,7 +33,7 @@ type Claim = { kind: "execute"; id: string } | { kind: "result"; result: ToolExe
 export class McpPolicyError extends Error {
  constructor(readonly code: "invalid" | "not_found" | "conflict" | "denied") { super(`mcp_policy:${code}`); }
 }
-export const GrantInput = Type.Object({ environments: Type.Optional(EnvIdsSchema), environmentApproval: Type.Optional(Type.Union([Type.Literal("required"), Type.Literal("none")])), tools: Type.Array(Type.String({ minLength: 1, maxLength: 256 }), { maxItems: 200, uniqueItems: true }),
+export const GrantInput = Type.Object({ environments: Type.Optional(EnvIdsSchema), environmentApproval: Type.Optional(Type.Union([Type.Literal("required"), Type.Literal("none")])), toolApproval: Type.Optional(Type.Union([Type.Literal("required"), Type.Literal("none")])), tools: Type.Array(Type.String({ minLength: 1, maxLength: 256 }), { maxItems: 200, uniqueItems: true }),
  resourceAllow: Type.Array(Type.String({ minLength: 1, maxLength: 2048 }), { maxItems: 100, uniqueItems: true }),
  actors: Type.Array(Type.String({ pattern: "^(?:[1-9][0-9]{0,19}|admin:web|agent:group:[1-9][0-9]{0,19}|\\*)$" }), { minItems: 1, maxItems: 100, uniqueItems: true }),
  expiresAt: Type.Union([Type.Integer({ minimum: 0 }), Type.Null()]) }, { additionalProperties: false });
@@ -99,6 +100,7 @@ export class McpPolicyStore {
    if ((previous?.revision ?? "none") !== expected) throw new McpPolicyError("conflict");
    const payload = { scope, server: serverId, tools: [...input.tools].sort(), resourceAllow: [...input.resourceAllow].sort(), actors: [...input.actors].sort(), expiresAt: input.expiresAt,
     ...(input.environments ? { environments: [...input.environments].sort() } : {}), ...(input.environmentApproval ? { environmentApproval: input.environmentApproval } : {}),
+    ...(input.toolApproval ? { toolApproval: input.toolApproval } : {}),
     ...(server.access.revision ? { serverRevision: server.access.revision } : {}) };
    const grant = { ...payload, revision: digest(payload).slice(0, 16) };
    await tx.run("UPDATE mcp_approvals SET status='rejected',decided_by='grant_changed',decided_at=? WHERE scope=? AND server_id=? AND status IN ('pending','approved')", this.now(), scope, serverId);
@@ -124,9 +126,15 @@ export class McpPolicyStore {
     ? { kind: 'selected', envIds: grant.environments ?? [] } : noEnvironments();
  }
  async requiresApproval(authority: McpAuthority, server: McpServerConfig, tool: string): Promise<boolean> {
-  if (authority.owner && authority.kind !== "agent") return false;
-  if (!isEnvironmentTool(tool)) return true;
-  return (await this.grant(authority.scope, server.id))?.environmentApproval !== 'none';
+  const grant = authority.kind === "agent" || authority.kind === "event" || authority.owner ? undefined : await this.grant(authority.scope, server.id);
+  const domain = authority.kind === "agent" || authority.kind === "event"
+    ? "external_untrusted"
+    : authority.kind === "schedule"
+      ? "schedule_run"
+      : authority.kind === "subagent"
+        ? (authority.subagentId ? "mission_subagent" : "mission_continuation")
+        : "direct_human";
+  return mcpApprovalRequired({ domain, owner: authority.owner }, grant, isEnvironmentTool(tool));
  }
  async resourcePrefixes(authority: McpAuthority, server: McpServerConfig): Promise<string[]> {
   if (authority.scope === "owner") return authority.owner && authority.kind !== "event" && authority.kind !== "agent" ? server.resourceAllow : [];

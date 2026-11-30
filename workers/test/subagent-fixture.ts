@@ -15,7 +15,7 @@ export const TOKEN = "test-admin-only";
 
 /** 一步：调工具、给最终文字（可等闸门打开再答）、或一直挂起到被中止；函数步按已有的工具输出求出下一步。 */
 export type Step = { tool: string; args: JsonObject; progress?: string; after?: Promise<void> } | { text: string; after?: Promise<void> } | "hang" | ((outputs: string[]) => Step);
-export type Seen = { tools: string[]; user: string; identity: string };
+export type Seen = { tools: string[]; user: string; identity: string; sections: Record<string, string | undefined> };
 
 /** 父线程与子 agent 共用一个 faux provider；按系统段里有没有 subagent 段分流到各自的脚本。 */
 export function twoModels(parentSteps: Step[], childSteps: Step[]) {
@@ -26,9 +26,10 @@ export function twoModels(parentSteps: Step[], childSteps: Step[]) {
     faux.setResponses([respond]);
     if (transcript.messages.some(message => message.role === "user" && typeof message.content === "string" && message.content.startsWith(MEMORY_EXTRACT_PROMPT))) return fauxAssistantMessage("[]");
     let role: "parent" | "child" = "parent", identity = "";
-    const tools = new Set<string>();
+    const tools = new Set<string>(), sections: Record<string, string | undefined> = {};
     for (const message of transcript.messages) {
       if (message.role !== "system") continue;
+      if (message.sections) Object.assign(sections, message.sections);
       if (message.sections?.subagent) role = "child";
       if (message.sections && "turn-identity" in message.sections) identity = message.sections["turn-identity"] ?? "";
       for (const tool of message.toolsRemoved ?? []) tools.delete(tool.name);
@@ -39,7 +40,7 @@ export function twoModels(parentSteps: Step[], childSteps: Step[]) {
       outputs[role].push(message.content.filter(block => block.type === "text").map(block => block.text).join(""));
     }
     const user = transcript.messages.findLast(message => message.role === "user");
-    seen[role].push({ tools: [...tools], identity,
+    seen[role].push({ tools: [...tools], identity, sections,
       user: typeof user?.content === "string" ? user.content : user?.content.map(block => block.type === "text" ? block.text : "").join("") ?? "" });
     // 段落变化（如本回合身份）以系统消息追加在用户输入之后，按最后一条非系统消息判断轮到谁。
     const last = transcript.messages.findLast(message => message.role !== "system")?.role;

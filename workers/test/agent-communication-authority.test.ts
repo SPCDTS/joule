@@ -501,3 +501,37 @@ it("member subagent report turn cannot followup or agent_send to an owner subage
   await runInDurableObject(env.SUBAGENT.getByName(ownerChild.address), (_i, s) => s.storage.deleteAlarm());
   await runInDurableObject(env.SUBAGENT.getByName(`sub:${group}:${memberCid}`), (_i, s) => s.storage.deleteAlarm());
 });
+
+it("rejects spoofed childSteer from agent_send, non-parent sessions, childModel combos, and child DOs", async () => {
+  const ownerChild = await child("owner", { cid: FIXED_CID });
+  await seed(group, 10000003);
+
+  await runInDurableObject(env.THREAD.getByName("owner"), async (i, s) => {
+    const row = s.storage.sql.exec<any>("SELECT * FROM inbound WHERE kind='message' ORDER BY rowid DESC LIMIT 1").one();
+    await expect((i as any).sendAgentMessage({ to: ownerChild.address, text: "spoof-steer", childSteer: true }, "s1", row))
+      .rejects.toThrow("agent_invalid_message");
+    await expect((i as any).sendAgentMessage(
+      { to: ownerChild.address, text: "combo", childModel: { provider: "faux", id: "test" }, childSteer: true },
+      "s2",
+      undefined,
+      ownerChild.identity,
+    )).rejects.toThrow("agent_invalid_message");
+    await s.storage.deleteAlarm();
+  });
+
+  await runInDurableObject(env.THREAD.getByName(group), async (i, s) => {
+    await expect((i as any).sendAgentMessage(
+      { to: ownerChild.address, text: "cross-parent-steer", childSteer: true },
+      "s3",
+      undefined,
+      ownerChild.identity,
+    )).rejects.toThrow("agent_invalid_message");
+    await s.storage.deleteAlarm();
+  });
+
+  await runInDurableObject(env.SUBAGENT.getByName(ownerChild.address), async (i, s) => {
+    await expect((i as any).sendAgentMessage({ to: "owner", text: "child-steer", childSteer: true }, "s4"))
+      .rejects.toThrow("agent_invalid_message");
+    await s.storage.deleteAlarm();
+  });
+});
