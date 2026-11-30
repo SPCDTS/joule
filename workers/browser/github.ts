@@ -5,7 +5,7 @@ import { CHOICES } from "../src/github/rules";
 import type { GitHubView } from "./app-contracts";
 import { el, pill } from "./dom";
 import { state, bjTime, notice, fail, loadSources } from "./app";
-import { api } from "./api";
+import { api, readToken } from "./api";
 import { GITHUB_OUTCOME_TONE, GITHUB_STATE_LABEL } from "./ops-format";
 
 type GitHubSourceMeta = {
@@ -17,9 +17,19 @@ type GitHubSourceMeta = {
   budget?: { used: number; perHour: number };
 };
 
+let receiptSeq = 0;
+let receiptLogoutBound = false;
+
 async function openReceiptDetail(deliveryId: string) {
+  if (!receiptLogoutBound && typeof document !== "undefined") {
+    receiptLogoutBound = true;
+    document.addEventListener("joule-logout", () => { receiptSeq++; });
+  }
+  const seq = ++receiptSeq;
+  const token = readToken();
   try {
-    const detail = await api("GET", "/admin/github/receipts/" + encodeURIComponent(deliveryId));
+    const detail = await api("GET", "/admin/github/receipts/" + encodeURIComponent(deliveryId), undefined, () => seq === receiptSeq);
+    if (seq !== receiptSeq || !readToken() || readToken() !== token) return;
     const dialog = document.getElementById("ops-detail");
     const title = document.getElementById("ops-detail-title");
     const sub = document.getElementById("ops-detail-id");
@@ -28,7 +38,11 @@ async function openReceiptDetail(deliveryId: string) {
     if (sub) sub.textContent = deliveryId;
     if (body) body.replaceChildren(el("pre", { className: "ops-json", text: JSON.stringify(detail, null, 2) }));
     if (dialog && "showModal" in dialog && typeof dialog.showModal === "function") (dialog as HTMLDialogElement).showModal();
-  } catch (error) { fail(error); }
+  } catch (error) {
+    if (seq !== receiptSeq || !readToken() || readToken() !== token) return;
+    if (error instanceof Error && error.message === "stale_admin_request") return;
+    fail(error);
+  }
 }
 
 export function renderGitHub(source: GitHubSourceMeta, github: GitHubView) {

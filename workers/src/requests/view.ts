@@ -14,9 +14,28 @@ import { safeChatText, transcriptChat, type ChatRow } from "./chat-transcript";
 import type { ProjectionStore, ViewInfo } from "./projection";
 export type EventQuery = { kind?: string; result?: string; since?: number; before?: number; limit: number };
 export type AuditEvent = { id: number; at: number; kind: string; detail: unknown };
-const EVENT_RESULT_PATH: Record<string, string> = { mcp_call: "$.result", mcp_catalog: "$.status", web_search: "$.result", generate_image: "$.result",
-  web_fetch: "$.result", web_import_image: "$.result", runtime_ops: "$.result", model_change: "$.result", media_recall: "$.result", media_send: "$.result",
-  coding_exec: "$.result", coding_read: "$.result", coding_write: "$.result", coding_edit: "$.result", cua_pairing: "$.result" };
+const EVENT_RESULT_PATH: Record<string, string> = {
+  mcp_call: "$.result",
+  mcp_catalog: "$.status",
+  memory_extract: "$.status",
+  cloudflare_management: "$.result",
+  web_search: "$.result",
+  generate_image: "$.result",
+  web_fetch: "$.result",
+  web_import_image: "$.result",
+  runtime_ops: "$.result",
+  model_change: "$.result",
+  media_recall: "$.result",
+  media_send: "$.result",
+  coding_exec: "$.result",
+  coding_read: "$.result",
+  coding_write: "$.result",
+  coding_edit: "$.result",
+  cua_pairing: "$.result",
+  skill_runtime: "$.result",
+  agent_send: "$.status",
+  session_compact: "$.status",
+};
 
 /** 只使用展示数据库；这里没有执行 DO 的绑定或 Harness。 */
 export class AgentReadView {
@@ -85,7 +104,7 @@ export class AgentReadView {
     if (q.since !== undefined) { where.push("at >= ?"); args.push(q.since); }
     if (q.kind) { where.push("kind = ?"); args.push(q.kind); }
     if (q.result) {
-      where.push(`CASE kind ${Object.keys(EVENT_RESULT_PATH).map(() => "WHEN ? THEN json_extract(detail, ?) = ?").join(" ")} ELSE 1 END`);
+      where.push(`CASE kind ${Object.keys(EVENT_RESULT_PATH).map(() => "WHEN ? THEN json_extract(detail, ?) = ?").join(" ")} ELSE 0 END`);
       for (const [kind, path] of Object.entries(EVENT_RESULT_PATH)) args.push(kind, path, q.result);
     }
     if (q.before !== undefined) { where.push("rowid < ?"); args.push(q.before); }

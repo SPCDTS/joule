@@ -463,10 +463,17 @@ export function syncScheduleDialogRule() {
   });
   preview.textContent = rrule ? "预览：" + formatRruleZh(rrule) + "  [" + rrule + "]" : "触发规则无效，请检查时间和参数";
 }
-export function openScheduleDialog(schedule?: C.Schedule) {
-  state.editingScheduleId = schedule?.id ?? null;
-  $("schedule-dialog-title").textContent = schedule ? "编辑定时任务" : "新建定时任务";
-  $("sched-submit").textContent = schedule ? "保存修改" : "创建定时任务";
+function scheduleError(message = "") {
+  const box = $("sched-error");
+  box.textContent = message;
+  box.hidden = !message;
+}
+export function openScheduleDialog(schedule?: C.Schedule, asClone = false) {
+  const isEdit = Boolean(schedule && !asClone);
+  state.editingScheduleId = isEdit ? schedule!.id : null;
+  scheduleError("");
+  $("schedule-dialog-title").textContent = asClone ? "复用新建定时任务" : isEdit ? "编辑定时任务" : "新建定时任务";
+  $("sched-submit").textContent = isEdit ? "保存修改" : "创建定时任务";
 
   const threads = state.overview?.threads ?? [];
   const keys = Array.from(new Set(["owner", ...(schedule ? [schedule.conversation] : []), ...threads.map(t => t.key)]));
@@ -477,7 +484,7 @@ export function openScheduleDialog(schedule?: C.Schedule) {
     convSelect.append(el("option", { value: k, text: label ? label + " (" + k + ")" : k }));
   }
   convSelect.value = schedule?.conversation || "owner";
-  convSelect.disabled = Boolean(schedule);
+  convSelect.disabled = isEdit;
 
   $("sched-name").value = schedule?.name ?? "";
   $("sched-prompt").value = schedule?.prompt ?? "";
@@ -494,7 +501,7 @@ export function openScheduleDialog(schedule?: C.Schedule) {
     $("sched-kind").value = "daily";
   } else if (schedule.rule.kind === "at") {
     $("sched-kind").value = "at";
-    $("sched-at").value = formatUtcToBeijingInput(schedule.rule.at);
+    $("sched-at").value = formatUtcToBeijingInput(asClone && schedule.rule.at <= Date.now() ? defaultAt : schedule.rule.at);
   } else {
     const preset = parseRruleToPreset(schedule.rule.rrule);
     $("sched-kind").value = preset.mode || "custom";
@@ -510,15 +517,16 @@ export function openScheduleDialog(schedule?: C.Schedule) {
 }
 export async function submitScheduleForm(event: Event) {
   event.preventDefault();
+  scheduleError("");
   const name = $("sched-name").value.trim();
   const promptText = $("sched-prompt").value.trim();
   const conversation = $("sched-conv").value || "owner";
-  if (!name || !promptText) { show("任务名称和指令不能为空", "error"); return; }
+  if (!name || !promptText) { scheduleError("任务名称和指令不能为空"); return; }
   const mode = input("sched-kind").value as SchedulePresetMode;
   let rule: { kind: "at"; at: number } | { kind: "rrule"; rrule: string; dtstart: number };
   if (mode === "at") {
     const at = parseBeijingInputToUtc($("sched-at").value);
-    if (at === null) { show("请填写有效的北京时间触发时刻", "error"); return; }
+    if (at === null) { scheduleError("请填写有效的北京时间触发时刻"); return; }
     rule = { kind: "at", at };
   } else {
     const days = [...$("sched-weekdays").querySelectorAll<HTMLInputElement>("input[type=checkbox]")].filter(b => b.checked).map(b => b.value as WeekdayCode);
@@ -530,7 +538,7 @@ export async function submitScheduleForm(event: Event) {
       intervalMinutes: Number($("sched-interval").value),
       custom: $("sched-rrule").value,
     });
-    if (!rrule) { show("触发规则不合法（间隔最少 5 分钟）", "error"); return; }
+    if (!rrule) { scheduleError("触发规则不合法（间隔最少 5 分钟）"); return; }
     rule = { kind: "rrule", rrule, dtstart: Date.now() };
   }
   const submitBtn = $("sched-submit");
@@ -538,7 +546,16 @@ export async function submitScheduleForm(event: Event) {
   try {
     const editingId = state.editingScheduleId;
     if (editingId) {
-      await api("PUT", "/admin/schedules/" + encodeURIComponent(editingId), { name, prompt: promptText, rule });
+      const existing = state.schedules.find(s => s.id === editingId);
+      const ruleUnchanged = Boolean(existing && (
+        (existing.rule.kind === "rrule" && rule.kind === "rrule" && existing.rule.rrule === rule.rrule) ||
+        (existing.rule.kind === "at" && rule.kind === "at" && existing.rule.at === rule.at)
+      ));
+      await api("PUT", "/admin/schedules/" + encodeURIComponent(editingId), {
+        name,
+        prompt: promptText,
+        ...(ruleUnchanged ? {} : { rule }),
+      });
       notice("已保存定时任务「" + name + "」");
     } else {
       await api("POST", "/admin/schedules", { name, prompt: promptText, conversation, rule });
@@ -548,7 +565,7 @@ export async function submitScheduleForm(event: Event) {
     await loadSchedules();
     void loadOverview().catch(() => {});
   } catch (error) {
-    fail(error);
+    if (!(error instanceof ApiError && error.status === 401)) scheduleError(describe(error));
   } finally {
     submitBtn.disabled = false;
   }
@@ -610,7 +627,9 @@ export function renderSchedules(list: C.Schedule[]) {
       ] : ["-"]),
       el("td", {}, [el("div", { className: "row" }, [
         el("button", { className: "btn compact", type: "button", text: expanded ? "收起" : "详情", onclick: toggleExpand }),
-        el("button", { className: "btn compact", type: "button", text: "编辑", onclick: () => openScheduleDialog(s) }),
+        s.status === "completed"
+          ? el("button", { className: "btn compact", type: "button", text: "复用新建", onclick: () => openScheduleDialog(s, true) })
+          : el("button", { className: "btn compact", type: "button", text: "编辑", onclick: () => openScheduleDialog(s) }),
         s.status === "active" ? act("pause", "暂停") : s.status === "paused" ? act("resume", "恢复") : null,
         act("run-now", "立即运行"),
         el("button", { className: "btn compact danger", type: "button", text: armed ? "确认删除" : "删除", onclick: () => armed ? scheduleAction(s.id, "delete") : armSchedule(s.id) }),

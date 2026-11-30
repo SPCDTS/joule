@@ -688,6 +688,7 @@
       <label for="sched-prompt">任务指令（到点后以定时输入投递给目标会话）</label>
       <textarea id="sched-prompt" rows="5" maxlength="8000" required placeholder="例如：检查昨晚的 GitHub 与 Gmail 重要事件，有异常再通过 QQ 汇报给我"></textarea>
     </div>
+    <div id="sched-error" class="source-alert" role="alert" hidden></div>
     <div class="row">
       <button id="sched-submit" class="btn primary" type="submit">创建定时任务</button>
       <button id="sched-cancel" class="btn" type="button">取消</button>

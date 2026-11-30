@@ -41,13 +41,15 @@ function pad2(n: number): string {
   return String(n).padStart(2, "0");
 }
 
-function formatClock(hour?: string, minute?: string): string {
+function formatClock(hour?: string, minute?: string): string | null {
   if (hour === undefined && minute === undefined) return "";
-  if (hour !== undefined && /^\d{1,2}$/.test(hour)) {
-    const m = minute !== undefined && /^\d{1,2}$/.test(minute) ? Number(minute) : 0;
-    return ` ${pad2(Number(hour))}:${pad2(m)}`;
-  }
-  return "";
+  if (hour === undefined || !/^\d{1,2}$/.test(hour)) return null;
+  const h = Number(hour);
+  if (h > 23) return null;
+  if (minute !== undefined && !/^\d{1,2}$/.test(minute)) return null;
+  const m = minute === undefined ? 0 : Number(minute);
+  if (m > 59) return null;
+  return ` ${pad2(h)}:${pad2(m)}`;
 }
 
 function formatByDay(raw: string): string | null {
@@ -75,11 +77,12 @@ export function formatRruleZh(rrule: string): string {
   if (Object.keys(map).some(k => !knownKeys.has(k))) return trimmed;
 
   const clock = formatClock(map.BYHOUR, map.BYMINUTE);
-  if ((map.BYHOUR !== undefined || map.BYMINUTE !== undefined) && !clock) return trimmed;
   let base = "";
   if (freq === "DAILY" && !map.BYDAY && !map.BYMONTHDAY) {
+    if (clock === null) return trimmed;
     base = (interval === 1 ? "每天" : `每 ${interval} 天`) + clock;
   } else if (freq === "WEEKLY" && !map.BYMONTHDAY) {
+    if (clock === null) return trimmed;
     if (map.BYDAY) {
       const label = formatByDay(map.BYDAY);
       if (!label) return trimmed;
@@ -88,6 +91,7 @@ export function formatRruleZh(rrule: string): string {
       base = (interval === 1 ? "每周" : `每 ${interval} 周`) + clock;
     }
   } else if (freq === "MONTHLY" && !map.BYDAY) {
+    if (clock === null) return trimmed;
     if (map.BYMONTHDAY && /^-?\d{1,2}$/.test(map.BYMONTHDAY)) {
       const d = Number(map.BYMONTHDAY);
       const dayText = d === -1 ? "最后 1 天" : d < 0 ? `倒数第 ${Math.abs(d)} 天` : `${d} 日`;
@@ -97,9 +101,12 @@ export function formatRruleZh(rrule: string): string {
     } else {
       return trimmed;
     }
-  } else if (freq === "HOURLY" && !map.BYDAY && !map.BYMONTHDAY) {
+  } else if (freq === "HOURLY" && !map.BYDAY && !map.BYMONTHDAY && map.BYHOUR === undefined) {
     base = interval === 1 ? "每小时" : `每 ${interval} 小时`;
-    if (map.BYMINUTE && /^\d{1,2}$/.test(map.BYMINUTE)) base += ` :${pad2(Number(map.BYMINUTE))}`;
+    if (map.BYMINUTE !== undefined) {
+      if (!/^\d{1,2}$/.test(map.BYMINUTE) || Number(map.BYMINUTE) > 59) return trimmed;
+      base += ` :${pad2(Number(map.BYMINUTE))}`;
+    }
   } else if (freq === "MINUTELY" && !map.BYDAY && !map.BYMONTHDAY && !map.BYHOUR && !map.BYMINUTE) {
     base = `每 ${interval} 分钟`;
   } else {
@@ -188,9 +195,15 @@ export function parseRruleToPreset(rrule: string): Partial<SchedulePreset> {
   if (!map.FREQ || Object.keys(map).some(k => !allowed.has(k)) || (map.INTERVAL && map.INTERVAL !== "1" && map.FREQ !== "MINUTELY" && map.FREQ !== "HOURLY")) {
     return { mode: "custom", custom: clean };
   }
-  const hour = map.BYHOUR && /^\d{1,2}$/.test(map.BYHOUR) ? Number(map.BYHOUR) : null;
-  const minute = map.BYMINUTE && /^\d{1,2}$/.test(map.BYMINUTE) ? Number(map.BYMINUTE) : 0;
-  const time = hour !== null && hour <= 23 && minute <= 59 ? `${pad2(hour)}:${pad2(minute)}` : null;
+  let time: string | null = null;
+  if (map.BYHOUR !== undefined && /^\d{1,2}$/.test(map.BYHOUR)) {
+    const h = Number(map.BYHOUR);
+    const minuteValid = map.BYMINUTE === undefined || (/^\d{1,2}$/.test(map.BYMINUTE) && Number(map.BYMINUTE) <= 59);
+    if (h <= 23 && minuteValid) {
+      const m = map.BYMINUTE === undefined ? 0 : Number(map.BYMINUTE);
+      time = `${pad2(h)}:${pad2(m)}`;
+    }
+  }
 
   if (map.FREQ === "DAILY" && !map.BYDAY && !map.BYMONTHDAY && time) {
     return { mode: "daily", time };

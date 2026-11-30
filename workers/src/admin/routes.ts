@@ -304,7 +304,9 @@ export const ADMIN_ROUTES: AdminRoute[] = [
   { method: "PUT", path: /^\/admin\/schedules\/(?<id>[0-9a-f-]{36})$/, handle: async ({ env, request, params }) => {
     const schedules = env.SCHEDULE.getByName("main"), id = params.id!;
     const value = await readAdminBody(request, ScheduleUpdateSchema, { maxBytes: 32768, tooLargeCode: "too_large" });
-    if (!(await schedules.list()).some(schedule => schedule.id === id)) throw new HttpError(404, "not_found");
+    const existing = (await schedules.list()).find(schedule => schedule.id === id);
+    if (!existing) throw new HttpError(404, "not_found");
+    if (existing.status === "completed") throw new HttpError(400, "已结束的定时任务不可编辑，请复用新建");
     try { return json(await schedules.update(id, value, "admin")); }
     catch (error) { throw new HttpError(400, error instanceof Error ? error.message.slice(0, 200) : "invalid_schedule"); }
   } },

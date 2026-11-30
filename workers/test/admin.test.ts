@@ -239,7 +239,13 @@ describe("admin routes and data views", () => {
       const calls = await adminJson<EventPage>("GET", "/admin/events?thread=owner&kind=mcp_call");
       expect(calls.events.map(e => e.detail.tool)).toEqual(["c", "b", "a"]);
       const ok = await adminJson<EventPage>("GET", "/admin/events?thread=owner&result=ok");
-      expect(ok.events.map(e => e.kind)).toEqual(["memory_write", "mcp_call", "mcp_catalog", "memory_extract", "mcp_call"]);
+      expect(ok.events.map(e => e.kind)).toEqual(["mcp_call", "mcp_catalog", "mcp_call"]);
+      const skipped = await adminJson<EventPage>("GET", "/admin/events?thread=owner&result=skipped");
+      expect(skipped.events.map(e => e.kind)).toEqual(["memory_extract"]);
+      const extractErrors = await adminJson<EventPage>("GET", "/admin/events?thread=owner&kind=memory_extract&result=error");
+      expect(extractErrors.events).toEqual([]);
+      const allErrors = await adminJson<EventPage>("GET", "/admin/events?thread=owner&result=error");
+      expect(allErrors.events.map(e => e.kind)).toEqual(["mcp_catalog"]);
       const catalogErrors = await adminJson<EventPage>("GET", "/admin/events?thread=owner&kind=mcp_catalog&result=error");
       expect(catalogErrors.events.map(e => e.detail.code)).toEqual(["auth_required"]);
       for (const query of ["thread=owner&limit=201", "thread=../owner", "thread=owner&kind=x'y"]) expect((await admin("GET", `/admin/events?${query}`)).status).toBe(400);
@@ -821,5 +827,10 @@ describe("admin schedules web crud", () => {
     expect(updatedRes.status).toBe(200);
     const updated = await updatedRes.json<{ revision: number; name: string; prompt: string; rule: { kind: string } }>();
     expect(updated).toMatchObject({ revision: 2, name: "工作日晨报", prompt: "只汇总未处理事项", rule: { kind: "at" } });
+
+    await runInDurableObject(env.SCHEDULE.getByName("main"), (_instance, state) => {
+      state.storage.sql.exec("UPDATE schedules SET status = 'completed', next_fire_at = NULL WHERE id = ?", created.id);
+    });
+    expect((await call("PUT", "/admin/schedules/" + created.id, { name: "试图复活" })).status).toBe(400);
   });
 });

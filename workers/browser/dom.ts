@@ -325,6 +325,7 @@ const tags = {
   "sched-rrule": "input",
   "sched-preview": "div",
   "sched-prompt": "textarea",
+  "sched-error": "div",
   "sched-submit": "button",
   "sched-cancel": "button",
   "ops-detail": "dialog",

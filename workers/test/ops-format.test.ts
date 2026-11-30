@@ -20,6 +20,9 @@ describe("ops-format helpers", () => {
     expect(formatRruleZh("FREQ=MINUTELY;INTERVAL=15;COUNT=4")).toBe("每 15 分钟（共 4 次）");
     expect(formatRruleZh("FREQ=DAILY;BYHOUR=8;BYMINUTE=0;UNTIL=20261231T000000Z")).toBe("每天 08:00（至 2026-12-31）");
     expect(formatRruleZh("FREQ=DAILY;BYSETPOS=-1")).toBe("FREQ=DAILY;BYSETPOS=-1");
+    expect(formatRruleZh("FREQ=DAILY;BYHOUR=8;BYMINUTE=0,30")).toBe("FREQ=DAILY;BYHOUR=8;BYMINUTE=0,30");
+    expect(formatRruleZh("FREQ=HOURLY;BYMINUTE=0,30")).toBe("FREQ=HOURLY;BYMINUTE=0,30");
+    expect(formatRruleZh("FREQ=HOURLY;BYHOUR=9")).toBe("FREQ=HOURLY;BYHOUR=9");
   });
 
   it("formats relative future times cleanly", () => {
@@ -57,5 +60,7 @@ describe("ops-format helpers", () => {
     expect(buildRruleFromPreset({ mode: "interval", time: "08:00", days: [], monthDay: 1, intervalMinutes: 120, custom: "" })).toBe("FREQ=HOURLY;INTERVAL=2");
     expect(parseRruleToPreset("FREQ=HOURLY;INTERVAL=2")).toEqual({ mode: "interval", intervalMinutes: 120 });
     expect(parseRruleToPreset("FREQ=DAILY;COUNT=5")).toEqual({ mode: "custom", custom: "FREQ=DAILY;COUNT=5" });
+    expect(parseRruleToPreset("FREQ=DAILY;BYHOUR=8;BYMINUTE=0,30")).toEqual({ mode: "custom", custom: "FREQ=DAILY;BYHOUR=8;BYMINUTE=0,30" });
+    expect(parseRruleToPreset("FREQ=HOURLY;BYMINUTE=0,30")).toEqual({ mode: "custom", custom: "FREQ=HOURLY;BYMINUTE=0,30" });
   });
 });

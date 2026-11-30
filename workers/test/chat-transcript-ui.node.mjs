@@ -408,6 +408,7 @@ test("定时任务支持中文规则、按状态筛选、展开指令与历史�
   globalThis.fetch = async (path, init = {}) => {
     requests.push({ path, method: init.method || "GET", body: init.body ? JSON.parse(init.body) : undefined });
     if (path === "/admin/schedules" && init.method === "POST") return Response.json({ id: "s-new", ...JSON.parse(init.body) }, { status: 201 });
+    if (path.startsWith("/admin/schedules/") && init.method === "PUT") return Response.json({ id: "sched-3", ...JSON.parse(init.body) });
     if (path === "/admin/schedules") return Response.json([]);
     if (path === "/admin/overview") return Response.json({
       commit: "test", bridge: { connected: true, selfId: null, ignored: 0 }, model: { unavailable: "test" },
@@ -443,10 +444,33 @@ test("定时任务支持中文规则、按状态筛选、展开指令与历史�
       failures: 2,
       runs: [],
     },
+    {
+      id: "sched-3",
+      name: "半点打卡",
+      prompt: "提醒休息",
+      conversation: "owner",
+      status: "active",
+      rule: { kind: "rrule", rrule: "FREQ=DAILY;BYHOUR=8;BYMINUTE=0,30", dtstart: 1_700_000_000_000 },
+      next_fire_at: Date.now() + 1800_000,
+      failures: 0,
+      runs: [],
+    },
+    {
+      id: "sched-4",
+      name: "一次性提醒",
+      prompt: "发一份确认",
+      conversation: "owner",
+      status: "completed",
+      rule: { kind: "at", at: 1_700_000_000_000 },
+      next_fire_at: null,
+      failures: 0,
+      runs: [],
+    },
   ];
   mod.renderSchedules(items);
   const tbody = document.getElementById("schedules");
   assert.ok(tbody.textContent.includes("每天 08:00"));
+  assert.ok(tbody.textContent.includes("FREQ=DAILY;BYHOUR=8;BYMINUTE=0,30"));
   assert.ok(tbody.textContent.includes("失败 2/3"));
 
   await click([...document.querySelectorAll("#schedule-filters button")].find(b => b.textContent === "有失败"));
@@ -459,8 +483,35 @@ test("定时任务支持中文规则、按状态筛选、展开指令与历史�
   assert.ok(tbody.textContent.includes("检查昨晚重要邮件"));
   assert.ok(tbody.textContent.includes("投递成功"));
 
+  // 编辑多值 RRULE 且仅改标题：保留 custom 且 PUT 不发送 rule，不重置 dtstart
+  const sched3Row = [...tbody.querySelectorAll("tr")].find(r => r.textContent.includes("半点打卡"));
+  await click([...sched3Row.querySelectorAll("button")].find(b => b.textContent === "编辑"));
+  assert.equal(document.getElementById("sched-kind").value, "custom");
+  assert.equal(document.getElementById("sched-rrule").value, "FREQ=DAILY;BYHOUR=8;BYMINUTE=0,30");
+  document.getElementById("sched-name").value = "半点打卡 v2";
+  document.getElementById("schedule-form").dispatchEvent(new window.Event("submit"));
+  await settle();
+  const updated = requests.find(r => r.path === "/admin/schedules/sched-3" && r.method === "PUT");
+  assert.ok(updated);
+  assert.equal(updated.body.name, "半点打卡 v2");
+  assert.equal("rule" in updated.body, false);
+
+  // 已结束任务只渲染「复用新建」且弹窗内展示校验错误
+  mod.renderSchedules(items);
+  const sched4Row = [...tbody.querySelectorAll("tr")].find(r => r.textContent.includes("一次性提醒"));
+  assert.equal([...sched4Row.querySelectorAll("button")].some(b => b.textContent === "编辑"), false);
+  await click([...sched4Row.querySelectorAll("button")].find(b => b.textContent === "复用新建"));
+  assert.equal(document.getElementById("schedule-dialog-title").textContent, "复用新建定时任务");
+  document.getElementById("sched-name").value = "   ";
+  document.getElementById("schedule-form").dispatchEvent(new window.Event("submit"));
+  await settle();
+  assert.equal(document.getElementById("sched-error").hidden, false);
+  assert.match(document.getElementById("sched-error").textContent, /不能为空/);
+  document.getElementById("schedule-dialog").close();
+
   await click(document.getElementById("schedule-new"));
   assert.equal(document.getElementById("schedule-dialog").open, true);
+  assert.equal(document.getElementById("sched-error").hidden, true);
   document.getElementById("sched-name").value = "周报汇总";
   document.getElementById("sched-time").value = "10:15";
   document.getElementById("sched-prompt").value = "整理本周进度";
