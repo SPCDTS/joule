@@ -587,7 +587,7 @@ export class SubagentDO extends DurableObject<Env> {
     if (meta.capabilities?.coding) registry.install(objectFileTools(async (_api, _context, sandboxId) => {
       if (sandboxId !== undefined) throw new Error("permission_denied");
       const access = await parent().validateSubagentAccess(meta.id);
-      if (!access?.capabilities.coding || !access.authority.owner) throw new Error("permission_denied");
+      if (!access?.capabilities.coding) throw new Error("permission_denied");
       return files();
     }));
     const host = createSubagentCapabilityHost(parent());
@@ -611,7 +611,7 @@ export class SubagentDO extends DurableObject<Env> {
       }),
       env: async target => {
         const access = await parent().validateSubagentAccess(meta.id);
-        if (!access?.capabilities.coding || !access.authority.owner) return;
+        if (!access?.capabilities.coding) return;
         const name = access.sandbox?.name ?? subagentName(meta.parent, meta.id);
         return workspaceExecutionEnv({ id: "cloudflare:" + this.env.SANDBOX.idFromName(name), cwd: target.cwd,
           files: async () => files(),

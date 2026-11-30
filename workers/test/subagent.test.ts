@@ -450,4 +450,41 @@ describe("subagents as child Durable Objects", () => {
     await reports("owner", 3);
     expect(seen.child.some(item => item.user.includes("转发兄弟契约") && item.user.includes("contract.md"))).toBe(true);
   });
+
+  it("routes own-child agent_send back to web in pure web threads without leaking to QQ", async () => {
+    const childDone = gate();
+    const { seen, outputs } = twoModels([
+      spawn("网页任务派出子代理"),
+      { text: "已派出" },
+      { tool: "send_message", args: { text: "尝试越界发QQ", target: "qq:private:10000001" } },
+      { tool: "send_message", args: { text: "网页阶段答复" } },
+      { text: "已同步网页进度" },
+      { text: "收到最终汇报" },
+    ], [
+      { tool: "agent_send", args: { to: "owner", text: "网页任务阶段进展" } },
+      { text: "子任务完成", after: childDone.promise },
+    ]);
+
+    const requestId = crypto.randomUUID();
+    await thread("owner").submitWeb("owner", requestId, "请在网页启动子任务");
+    await vi.waitFor(async () => expect(outputs.parent.some(item => item.includes("网页阶段答复") || item.includes('"status":"sent"'))).toBe(true), { timeout: 10_000 });
+    expect(outputs.child[0]).toContain('"status":"accepted"');
+    expect(outputs.parent.join("\n")).toContain("web_reply_only");
+
+    const agentTurn = seen.parent.find(item => item.user.includes("网页任务阶段进展"));
+    expect(agentTurn?.sections.rules).toContain("本轮来自管理台网页，只回复网页");
+
+    childDone.open();
+    await reports("owner", 1);
+
+    const view = await (await syncedView("owner")).chatView("owner");
+    expect(view.messages.some(msg => msg.source === "web" && msg.text === "网页阶段答复")).toBe(true);
+    expect(await rows("owner", "SELECT 1 FROM outgoing_intents")).toHaveLength(0);
+    const agentRows = await rows<{ reply_channel: string; agent_authority: string | null; mission_id: string | null }>(
+      "owner", "SELECT reply_channel, agent_authority, mission_id FROM inbound WHERE kind = 'agent'",
+    );
+    const [webRow] = await rows<{ mission_id: string | null }>("owner", "SELECT mission_id FROM inbound WHERE message_id = ?", "web:" + requestId);
+    expect(agentRows).toHaveLength(1);
+    expect(agentRows[0]).toEqual({ reply_channel: "web", agent_authority: null, mission_id: webRow?.mission_id ?? null });
+  });
 });

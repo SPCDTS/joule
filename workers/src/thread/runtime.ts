@@ -185,7 +185,9 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
         const principal = input ? await host.policyPrincipal(input) : undefined;
         const head = input?.kind === "agent"
           ? principal?.domain === "mission_continuation"
-            ? "本轮为同任务子 agent 主动发来的阶段进展或文件，继承原任务租约。需要时可用 send_message/send_file 向当前会话交付，也可直接调用 subagent(spawn/message/steer) 或向同任务子 agent 协调推进。"
+            ? isWeb(input)
+              ? "本轮为同任务子 agent 主动发来的阶段进展或文件，继承原任务租约。本轮来自管理台网页，只回复网页；需要时可用 send_message/send_file 向当前网页会话交付（省略 target，不发 QQ），也可直接调用 subagent(spawn/message/steer) 或向同任务子 agent 协调推进。"
+              : "本轮为同任务子 agent 主动发来的阶段进展或文件，继承原任务租约。需要时可用 send_message/send_file 向当前会话交付，也可直接调用 subagent(spawn/message/steer) 或向同任务子 agent 协调推进。"
             : "本轮来自其他 Agent，不是用户输入。需要时可用 send_message/send_file 向当前会话用户汇报，每回合合计最多两条；避免转发内部沟通过程。回复来源 Agent 请用 agent_send。"
           : input && isWeb(input) ? WEB_SEND_RULE : SEND_RULE;
         return head + " 向用户发送本轮最终答复时，应在所有工作完成后单独调用 send_message 并传 final:true；进度消息省略 final。\n" + WEB_RULE + "\n" + PI_SAFETY_RULE + "\n" + MEMORY_RULE;

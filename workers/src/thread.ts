@@ -805,11 +805,22 @@ export class ThreadDO extends DurableObject<Env> {
         return { messageId: message.id, status: "duplicate" as const, files: JSON.parse(existing.agent_files ?? "[]") as string[] };
       }
       const generation = await this.sessionGeneration();
-      const authority = await this.database.get<InboundRow>("SELECT * FROM inbound WHERE kind='message' AND session_generation=? AND turn_id IS NOT NULL AND user_id<>self_id ORDER BY rowid DESC LIMIT 1", generation);
-      if (!authority) throw new Error("agent_recipient_not_ready");
       const ownChild = !message.report ? childAddress(message.from) : undefined;
       const ownAccess = ownChild?.parent === ns ? await this.subagentAccess(ownChild.id, true) : undefined;
+      const authority = ownAccess ? undefined : await this.database.get<InboundRow>(
+        "SELECT * FROM inbound WHERE kind='message' AND session_generation=? AND turn_id IS NOT NULL AND user_id<>self_id ORDER BY rowid DESC LIMIT 1",
+        generation,
+      );
+      if (!ownAccess && !authority) throw new Error("agent_recipient_not_ready");
       const missionId = ownAccess?.missionId ?? null;
+      const replyChannel: "qq" | "web" = ownAccess ? (ownAccess.origin.replyChannel ?? "qq") : "qq";
+      const selfId = ownAccess ? ownAccess.origin.selfId : authority!.self_id;
+      const chatKind = ownAccess ? ownAccess.origin.target.kind : authority!.chat_kind;
+      const chatId = ownAccess
+        ? (ownAccess.origin.target.kind === "group" ? ownAccess.origin.target.groupId : ownAccess.origin.target.userId)
+        : authority!.chat_id;
+      const scopeName = ownAccess ? ownAccess.origin.scopeName : authority!.scope_name;
+      const agentAuthority = ownAccess ? null : authority!.message_id;
       if (missionId) {
         await this.missions.bind(message.id, missionId);
         if (ownAccess?.sandboxTask) await this.sandboxTasks.bind(message.id, ownAccess.sandboxTask.id);
@@ -818,9 +829,9 @@ export class ThreadDO extends DurableObject<Env> {
         await this.env.SANDBOX.getByName(ns).writeFile(path, bytes, operationId, true);
       });
       await this.database.transaction(async tx => {
-        await tx.run("INSERT INTO inbound(message_id,platform_message_id,user_id,self_id,text,received_at,status,chat_kind,chat_id,nickname,scope_name,kind,reply_channel,session_generation,when_busy,agent_from,agent_hash,agent_files,agent_authority,mission_id) VALUES(?,?,'',?,?,?,'queued',?,?,?,?,'agent','qq',?,NULL,?,?,?,?,?)",
-          message.id, message.id, authority.self_id, incomingText(message, paths), Date.now(), authority.chat_kind, authority.chat_id, "", authority.scope_name,
-          generation, message.from, hash, JSON.stringify(paths), authority.message_id, missionId);
+        await tx.run("INSERT INTO inbound(message_id,platform_message_id,user_id,self_id,text,received_at,status,chat_kind,chat_id,nickname,scope_name,kind,reply_channel,session_generation,when_busy,agent_from,agent_hash,agent_files,agent_authority,mission_id) VALUES(?,?,'',?,?,?,'queued',?,?,?,?,'agent',?,?,NULL,?,?,?,?,?)",
+          message.id, message.id, selfId, incomingText(message, paths), Date.now(), chatKind, chatId, "", scopeName,
+          replyChannel, generation, message.from, hash, JSON.stringify(paths), agentAuthority, missionId);
         await this.armPump();
       });
       if (message.targetGeneration !== undefined && message.files.length) await this.env.SANDBOX.getByName(ns).retireAgentAttachments(message.id, message.files.length);
@@ -861,12 +872,13 @@ export class ThreadDO extends DurableObject<Env> {
       if (input.mission_id) {
         if (child?.parent !== scope || !input.turn_id) return;
         const access = await this.subagentAccess(child.id, true);
-        if (!access || access.origin.missionId !== input.mission_id) return;
+        const expectedChannel: "qq" | "web" = access?.origin.replyChannel ?? "qq";
+        if (!access || access.origin.missionId !== input.mission_id || input.reply_channel !== expectedChannel) return;
         const as = access.identity.as;
         if (!as) return;
         const liveOwner = as.admin ? scope === "owner" : ownerIds(this.env).includes(as.userId);
         const lease = await this.missions.resolve(input.mission_id, {
-          scope, generation, actor: as.userId, replyChannel: access.origin.replyChannel ?? "qq", liveOwner,
+          scope, generation, actor: as.userId, replyChannel: expectedChannel, liveOwner,
         });
         if (!lease) return;
         return {

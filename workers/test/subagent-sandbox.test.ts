@@ -362,7 +362,7 @@ describe("subagent sandbox, MCP and delegation boundaries", () => {
     });
 
     const childGate = gate();
-    const { outputs } = twoModels([
+    const { seen, outputs } = twoModels([
       spawn("尝试越权绑定 owner 沙箱", { sandboxId: ownerSandbox }),
       spawn("群内第一步检查"),
       { text: "已派出第一步" },
@@ -374,7 +374,7 @@ describe("subagent sandbox, MCP and delegation boundaries", () => {
       outs => ({ tool: "subagent", args: { action: "message", id: idOf(outs[1]), text: "成员 B 越权插话" } }),
       { text: "拦截测试" },
     ], [
-      { tool: "codemode", args: { code: 'text(await tools.bash({command:"echo step1"}));' } },
+      { tool: "codemode", args: { code: 'text(await tools.bash({command:"echo step1"})); text(JSON.stringify(await tools.r2_write({key:"group-out.txt",content:"group-ok"})));' } },
       { text: "第一步完成", after: childGate.promise },
       { tool: "codemode", args: { code: 'text(await tools.bash({command:"echo step2"}));' } },
       { text: "第二步完成" },
@@ -385,6 +385,9 @@ describe("subagent sandbox, MCP and delegation boundaries", () => {
     childGate.open();
     await reports(group, 2);
 
+    expect(seen.child[0]?.sections.sandbox).toContain("单条命令最长 120 秒");
+    expect(outputs.child[0]).toContain("r2://group-out.txt");
+    expect(new TextDecoder().decode(await env.SANDBOX.getByName(group).readObject("r2://group-out.txt"))).toBe("group-ok");
     expect(outputs.parent[2]).toContain("已记住");
     expect(outputs.parent[3]).toContain("画像只能在 owner 本人的回合修改");
     expect(outputs.parent[4]).toContain("已派出子 agent");

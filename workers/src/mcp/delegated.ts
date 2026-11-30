@@ -45,7 +45,7 @@ export function installDelegatedCapabilities(registry: Registry, host: SubagentC
   registry.install(defineExtension({ name: "cs.subagent.coding",
     sections: [section("sandbox", async ({ agent }) => {
       const access = await host.validateSubagentAccess(id);
-      if (!agent.callable.some(tool => tool.name === "bash") || !access?.capabilities.coding || !access.authority.owner) return;
+      if (!agent.callable.some(tool => tool.name === "bash") || !access?.capabilities.coding) return;
       return CLOUDFLARE_DELEGATED_INSTRUCTIONS + (access.sandbox ? "分配给你的资源 ID：" + access.sandbox.id + "。同 ID 的 agent 共享文件；只有父 agent 分配的新资源才独立。" : "这是升级前已派出的独立工作区。");
     })],
     tools: [
