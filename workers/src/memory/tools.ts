@@ -19,13 +19,13 @@ export type MemoryToolOptions = {
 export function memoryToolNames(ns: string): MemoryTool[] {
   return isMemoryNs(ns) ? ["mem_search", "mem_remember", "mem_update", "mem_forget", "mem_profile"] : ["mem_search"];
 }
-/** 输入由宿主确证，执行时仍按来源与本会话范围核对；自动事件与子 agent 一律只读。 */
+/** 输入由宿主确证，执行时仍按来源与本会话范围核对；任务续推/汇报回合可写本会话任务记忆，画像与跨会话仍只限直接人类 owner 回合。 */
 export function canWriteMemory(binding: MemoryBinding, profile = false): boolean {
-  if (!["message", "web", "schedule"].includes(binding.origin) || !isMemoryNs(binding.ns) || !binding.userId || !binding.turnId) return false;
-  if (profile && !binding.owner) return false;
-  if (binding.ns === "owner") return binding.owner && (binding.origin === "web" || binding.scope === `private:${binding.userId}`);
+  if (!["message", "web", "schedule", "subagent"].includes(binding.origin) || !isMemoryNs(binding.ns) || !binding.userId || !binding.turnId) return false;
+  if (profile) return binding.owner && (binding.origin === "message" || binding.origin === "web");
+  if (binding.ns === "owner") return binding.owner && (binding.origin === "web" || binding.scope === `private:${binding.userId}` || (binding.origin === "subagent" && binding.userId === "admin:web"));
   if (binding.scope !== binding.ns) return false;
-  return !binding.ns.startsWith("private:") || binding.origin === "web" || binding.ns === `private:${binding.userId}`;
+  return !binding.ns.startsWith("private:") || binding.origin === "web" || binding.ns === `private:${binding.userId}` || (binding.origin === "subagent" && binding.userId === "admin:web");
 }
 const memoryEvent = (store: MemoryStore, kind: "memory_recall" | "memory_write", detail: object) =>
   store.db.run("INSERT INTO events(at, kind, detail) VALUES (?, ?, ?)", Date.now(), kind, JSON.stringify(detail));
@@ -66,11 +66,12 @@ export function createMemoryTools(store: MemoryStore, binding: (api: ToolExecuti
       execute: (args, api, context) => run(api, context, true, async b => {
         check(args.text, args.subject);
         if (args.due_at !== undefined && args.kind !== "commitment") throw new Error("due_at 只用于 kind=commitment；episode 的事件日期请填 since。");
-        const actor = b.origin === "web" ? "admin:web" : `qq:${b.userId}`;
+        const isWebOrigin = b.origin === "web" || b.userId === "admin:web";
+        const actor = isWebOrigin ? "admin:web" : `qq:${b.userId}`;
         const input: Omit<MemoryInput, "ns"> = { text: args.text, kind: args.kind, subject: args.subject,
           since: args.since === undefined ? null : parseMemoryTime(args.since, "since"),
           due_at: args.due_at === undefined ? null : parseMemoryTime(args.due_at, "due_at"), author: actor,
-          source_scope: b.origin === "web" ? `web:${b.ns}` : b.scope, source_message_id: b.messageId, source_turn_id: b.turnId, confidence: 1 };
+          source_scope: isWebOrigin ? `web:${b.ns}` : b.scope, source_message_id: b.messageId, source_turn_id: b.turnId, confidence: 1 };
         const target = b.ns === "owner" && args.subject && /^(?:group|private):[1-9][0-9]{0,19}$/.test(args.subject) ? args.subject : undefined;
         let result: Awaited<ReturnType<MemoryStore["remember"]>>;
         if (target) {
@@ -84,7 +85,7 @@ export function createMemoryTools(store: MemoryStore, binding: (api: ToolExecuti
     defineTool({ name: "mem_update", description: memoryDescriptions.mem_update, parameters: memoryParameters.mem_update, replay: "unsafe",
       execute: (args, api, context) => run(api, context, true, async b => {
         check(args.text, args.subject);
-        const actor = b.origin === "web" ? "admin:web" : `qq:${b.userId}`;
+        const actor = b.origin === "web" || b.userId === "admin:web" ? "admin:web" : `qq:${b.userId}`;
         const row = await store.update(args.id, { text: args.text, subject: args.subject,
           until: parseClearableTime(args.until, "until"), due_at: parseClearableTime(args.due_at, "due_at"), done_at: parseClearableTime(args.done_at, "done_at") }, actor);
         await event("memory_write", { tool: "mem_update", written: 1 });
@@ -94,7 +95,7 @@ export function createMemoryTools(store: MemoryStore, binding: (api: ToolExecuti
       execute: (args, api, context) => run(api, context, true, async b => {
         check(args.reason);
         if (!args.reason.trim()) throw new Error("须写明遗忘原因");
-        const actor = b.origin === "web" ? "admin:web" : `qq:${b.userId}`;
+        const actor = b.origin === "web" || b.userId === "admin:web" ? "admin:web" : `qq:${b.userId}`;
         await store.forget(args.id, actor, args.reason);
         await event("memory_write", { tool: "mem_forget", written: 1 });
         await options.onForget?.();

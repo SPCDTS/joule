@@ -219,6 +219,15 @@ describe("coding tools suite", () => {
       expect(seen.outputs[0]).toContain("built\n\n[stderr]\nwarning: x\n\nCommand exited with code 2");
       expect(await auditRows("coding_exec")).toEqual([{ result: "ok", commandLength: 4, code: 2, ms: expect.any(Number) }]);
     });
+
+    it("surfaces timeout guidance discouraging repeated slow retries", async () => {
+      vi.spyOn(SandboxDO.prototype, "exec").mockResolvedValue({ stdout: "partial", stderr: "", code: null, timedOut: true, truncated: false });
+      const seen = scriptedModel([{ name: "codemode", args: { code: 'text(await tools.bash({command:"sh check.sh",timeout:30}));' } }, { name: "", args: {} }]);
+      expect(await env.THREAD.getByName("owner").submit(nextInput("检查", 10000001))).toEqual({ status: "done" });
+      expect(seen.outputs[0]).toContain("Command timed out after 30 seconds");
+      expect(seen.outputs[0]).toContain("do not repeat the same slow command");
+      expect(await auditRows("coding_exec")).toEqual([{ result: "timeout", commandLength: 11, code: null, ms: expect.any(Number) }]);
+    });
   
     it("points read at the next offset and repairs edits sent as a JSON string", async () => {
       vi.spyOn(SandboxDO.prototype, "readFile").mockResolvedValue({ text: "a\nb", startLine: 1, endLine: 2, totalLines: 5 });

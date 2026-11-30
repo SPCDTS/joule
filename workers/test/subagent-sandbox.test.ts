@@ -289,7 +289,7 @@ describe("subagent sandbox, MCP and delegation boundaries", () => {
     expect(seen.child.every(turn => !turn.user.includes("FOREIGN-INJECTION"))).toBe(true);
   });
 
-  it("narrows capabilities monotonically when spawning from a subagent report turn", async () => {
+  it("allows report turns to restore live mission MCP capabilities unless revoked, while per-child mcpTools stays scoped", async () => {
     fakeRemote();
     await login();
     vi.spyOn(SandboxDO.prototype, "run").mockImplementation(async function(this: SandboxDO) {
@@ -307,6 +307,7 @@ describe("subagent sandbox, MCP and delegation boundaries", () => {
       { text: "已续派" },
       { text: "续派子任务完成" },
     ], [
+      { tool: "codemode", args: { code: 'text(JSON.stringify(ALL_TOOLS.map(t=>t.name))); text(await tools.bash({command:"pwd"}));' } },
       { text: "子任务 1 完成" },
       { tool: "codemode", args: { code: 'text(JSON.stringify(ALL_TOOLS.map(t=>t.name))); text(await tools.bash({command:"pwd"}));' } },
       { tool: "codemode", after: revokeGate.promise, args: { code: 'text(await tools.bash({command:"id"}));' } },
@@ -319,11 +320,17 @@ describe("subagent sandbox, MCP and delegation boundaries", () => {
     expect(outputs.child[0]).not.toContain("mcp_notion_");
     expect(outputs.child[0]).toContain("sandbox-ok");
 
-    // 撤销原 sandboxTask 后，续派出的子任务 2 后续 bash 立即被拒
+    // 汇报回合续派 Child 2 未传 mcpTools: []，从 MissionLease 恢复完整 MCP 能力后再校验证照撤销。
+    await vi.waitFor(() => expect(outputs.child.length).toBeGreaterThanOrEqual(2), { timeout: 10_000 });
+    expect(outputs.child[1]).toContain("mcp_notion_");
+    expect(outputs.child[1]).toContain("sandbox-ok");
+
+    // 撤销原 sandboxTask 与 MissionLease 后，续派出的子任务 2 后续 bash 立即被拒
     await rows("owner", "UPDATE sandbox_tasks SET revoked_at=1");
+    await rows("owner", "UPDATE missions SET status='revoked', revoked_at=1");
     revokeGate.open();
     await reports("owner", 2);
-    expect(outputs.child[1]).toContain("denied");
+    expect(outputs.child[2]).toContain("denied");
   });
 
   it("denies subagent tool when reporting child was cancelled before report turn runs", async () => {
@@ -341,6 +348,53 @@ describe("subagent sandbox, MCP and delegation boundaries", () => {
     await rows("owner", "UPDATE subagents SET status='cancelled' WHERE id=?", sub.id);
     resume.open();
     await reports("owner", 1);
-    expect(outputs.parent[1]).toContain("子 agent 只能在用户发消息或已确证的子 agent 汇报回合使用");
+    expect(outputs.parent[1]).toContain("子 agent 只能在有效任务回合使用");
+  });
+
+  it("unlocks autonomous multi-step coding and task memory for group members while keeping members and owner isolated", async () => {
+    const group = "group:200000001";
+    const ownerSandbox = (await env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner").list("owner")).assignedSandboxId;
+    const workspaces: string[] = [];
+    vi.spyOn(SandboxDO.prototype, "run").mockImplementation(async function(this: SandboxDO) {
+      const files = await this.files();
+      workspaces.push(files.workspace);
+      return { status: "committed", persistence: "committed", revision: files.revision, result: { stdout: "group-sandbox-ok", stderr: "", code: 0, timedOut: false, truncated: false } };
+    });
+
+    const childGate = gate();
+    const { outputs } = twoModels([
+      spawn("尝试越权绑定 owner 沙箱", { sandboxId: ownerSandbox }),
+      spawn("群内第一步检查"),
+      { text: "已派出第一步" },
+      { tool: "mem_remember", args: { text: "群项目脚手架已生成", kind: "fact" } },
+      { tool: "mem_profile", args: { text: "群成员禁止改画像", revision: 0 } },
+      spawn("群内第二步验证"),
+      { text: "已续派第二步" },
+      { text: "全部完成" },
+      outs => ({ tool: "subagent", args: { action: "message", id: idOf(outs[1]), text: "成员 B 越权插话" } }),
+      { text: "拦截测试" },
+    ], [
+      { tool: "codemode", args: { code: 'text(await tools.bash({command:"echo step1"}));' } },
+      { text: "第一步完成", after: childGate.promise },
+      { tool: "codemode", args: { code: 'text(await tools.bash({command:"echo step2"}));' } },
+      { text: "第二步完成" },
+    ]);
+
+    expect(await thread(group).submit(input(1, "群内自主多步任务", 10000003, 200000001, true))).toEqual({ status: "done" });
+    expect(outputs.parent[0]).toContain("sandbox_not_assigned");
+    childGate.open();
+    await reports(group, 2);
+
+    expect(outputs.parent[2]).toContain("已记住");
+    expect(outputs.parent[3]).toContain("画像只能在 owner 本人的回合修改");
+    expect(outputs.parent[4]).toContain("已派出子 agent");
+    expect(workspaces).toEqual([
+      "workspace:" + env.SANDBOX.idFromName(group),
+      "workspace:" + env.SANDBOX.idFromName(group),
+    ]);
+
+    // 另一位群成员 10000004 不能对成员 10000003 的子任务追问或劫持
+    expect(await thread(group).submit(input(2, "换成员插话", 10000004, 200000001, true))).toEqual({ status: "done" });
+    expect(outputs.parent.at(-1)).toContain("agent_child_identity_denied");
   });
 });

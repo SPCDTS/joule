@@ -185,7 +185,9 @@ export function createCodingExtension(deps: CodingDeps) {
       run: async ({ command, timeout }, sandbox, api) => {
         const seconds = timeout ?? DEFAULT_TIMEOUT_S;
         const run = await sandbox.exec(command, { cwd: WORK_ROOT, timeoutMs: Math.ceil(seconds * 1000), operationId: `task:${api.taskId}` });
-        const status = run.timedOut ? `Command timed out after ${seconds} seconds` : run.code === 0 ? "" : `Command exited with code ${run.code}`;
+        const status = run.timedOut
+          ? `Command timed out after ${seconds} seconds (sandbox commands are capped at ${EXEC_MAX_TIMEOUT_MS / 1000}s; do not repeat the same slow command or install large toolchains—split into smaller steps or use lightweight checks)`
+          : run.code === 0 ? "" : `Command exited with code ${run.code}`;
         const body = [run.stdout, run.stderr ? `[stderr]\n${run.stderr}` : "", status].filter(Boolean).join("\n");
         return { result: text(body || "(no output)", status !== ""), outcome: run.timedOut ? "timeout" : "ok", audit: { code: run.code } };
       },

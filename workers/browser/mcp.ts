@@ -23,7 +23,7 @@ export function mcpUiTools(grant:McpGrant|null) {
   for (const name of server ? server.tools : []) {
     const checkbox = el("input", { type: "checkbox", value: name }); checkbox.checked = !!grant && grant.tools.includes(name);
     list.append(el("label", { className: "row", style: "gap:5px" }, [checkbox, el("span", { className: "mono", text: name }),
-      el("span", { className: "small muted", text: (server?.readOnly??[]).includes(name) ? "只读" : isEnvironmentTool(name) ? "按环境审批设置" : "成员逐次审批" })]));
+      el("span", { className: "small muted", text: (server?.readOnly??[]).includes(name) ? "只读" : isEnvironmentTool(name) ? "按环境审批设置" : "已授权免重复确认" })]));
   }
   paginateChildren(list,{key:"mcp-access-tools:"+selection.scope+":"+selection.server});
 }
@@ -34,7 +34,7 @@ export function mcpUiGrant(grant:McpGrant|null) {
   mcpUiNode("mcp-access-actors").value = grant ? grant.actors.join("\n") : "";
   mcpUiNode("mcp-access-resources").value = grant ? grant.resourceAllow.join("\n") : "";
   mcpUiNode("mcp-access-environments").value = grant?.environments?.join("\n") ?? "";
-  mcpUiNode("mcp-access-environment-approval").value = grant?.environmentApproval ?? "required";
+  mcpUiNode("mcp-access-environment-approval").value = grant?.environmentApproval ?? "none";
   mcpUiNode("mcp-access-revision").textContent = "revision=" + mcpUi.revision;
   mcpUiNode("mcp-access-revoke").disabled = !grant;
   const expiry = grant && grant.expiresAt ? new Date(grant.expiresAt) : null;

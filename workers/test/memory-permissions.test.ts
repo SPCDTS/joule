@@ -13,8 +13,13 @@ describe("memory write authorization", () => {
     expect(canWriteMemory({ ...member, scope: "group:200000002" })).toBe(false);
     expect(canWriteMemory({ ...member, ns: "owner" })).toBe(false);
   });
-  it("treats events, child reports and missing origins as read-only even when they carry owner identity", () => {
-    for (const origin of ["event", "subagent"] as const) {
+  it("allows task-memory writes on subagent continuations (excluding profiles) while keeping events and agents read-only", () => {
+    expect(canWriteMemory({ ...member, owner: true, origin: "subagent" })).toBe(true);
+    expect(canWriteMemory({ ...member, owner: true, origin: "subagent" }, true)).toBe(false);
+    expect(canWriteMemory({ ...member, origin: "subagent" })).toBe(true);
+    expect(canWriteMemory({ ...member, ns: "owner", scope: "private:admin:web", userId: "admin:web", owner: true, origin: "subagent" })).toBe(true);
+    expect(canWriteMemory({ ...member, ns: "owner", scope: "private:admin:web", userId: "admin:web", owner: true, origin: "subagent" }, true)).toBe(false);
+    for (const origin of ["event", "agent"] as const) {
       expect(canWriteMemory({ ...member, owner: true, origin })).toBe(false);
       expect(canWriteMemory({ ...member, owner: true, origin }, true)).toBe(false);
     }
