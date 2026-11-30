@@ -81,14 +81,40 @@ async function control(env: Env, digest: string, params: Record<string,string>) 
   return result;
 }
 
-export async function issuePairing(env: Env) {
+export type CuaPairPlatform = 'android' | 'mac' | 'windows';
+export type IssuedPairing = { ticket: string; expires: number; origin: string };
+export type PairingPayload =
+  | { platform: 'android'; qrFormat: 'json'; claimUrl: string; qrText: string; command?: undefined }
+  | { platform: 'mac' | 'windows'; qrFormat: 'command'; claimUrl: string; qrText: string; command: string };
+
+export async function issuePairingTicket(env: Env): Promise<IssuedPairing> {
   const server = await current(env), revision = serverDigest(server);
   const result = await control(env,connectionDigest(server),{action:'ready'});
   if (result.status !== 'ready') throw new HttpError(503,'pairing_unavailable');
   if (!await env.REGISTRY.getByName('main').mcpServerCurrent('cua',revision)) throw new HttpError(409,'conflict');
   const expires = Date.now()+ttl;
   const payload = [randomUUID(),expires,revision].join('.');
-  return adminJson({ticket:payload+'.'+signature(env,payload),expires,origin:publicOrigin(env.PUBLIC_ORIGIN)});
+  return {ticket:payload+'.'+signature(env,payload),expires,origin:publicOrigin(env.PUBLIC_ORIGIN)};
+}
+
+export async function issuePairing(env: Env) {
+  return adminJson(await issuePairingTicket(env));
+}
+
+export function buildPairingPayload(platform: CuaPairPlatform, issued: IssuedPairing): PairingPayload {
+  const claimUrl = `${issued.origin}/cua/join/claim`;
+  if (platform === 'android') {
+    return {
+      platform,
+      qrFormat: 'json',
+      claimUrl,
+      qrText: JSON.stringify({ v: 1, origin: issued.origin, claimUrl, ticket: issued.ticket, expires: issued.expires }),
+    };
+  }
+  const command = platform === 'windows'
+    ? `$p = Join-Path $env:TEMP ([guid]::NewGuid().ToString() + '.ps1'); try { Invoke-WebRequest -ErrorAction Stop -UseBasicParsing '${issued.origin}/cua/join/windows.ps1' -OutFile $p; & $p '${issued.origin}' '${issued.ticket}' } finally { Remove-Item -LiteralPath $p -ErrorAction SilentlyContinue }`
+    : `(p=$(mktemp) || exit 1; trap 'rm -f "$p"' EXIT; curl -fsS '${issued.origin}/cua/join/mac.sh' -o "$p" && /bin/bash "$p" '${issued.origin}' '${issued.ticket}')`;
+  return { platform, qrFormat: 'command', claimUrl, qrText: command, command };
 }
 
 export async function devicePairing(request: Request, env: Env) {

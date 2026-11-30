@@ -69,6 +69,64 @@ describe("web chat suite", () => {
       expect((await admin("POST",{...command,userId:"10000001"})).status).toBe(400);
       expect((await admin("POST",{requestId:crypto.randomUUID(),text:"  "})).status).toBe(400);
     });
+    it("ends only a confirmed final send, without a model follow-up, and accepts the next turn", async () => {
+      let calls = 0;
+      const results: string[] = [];
+      const send = (text: string, args: {final?: boolean; target?: string} = {}) => fauxToolCall("send_message", {text, ...args});
+      fake(ctx => {
+        calls++;
+        results.push(JSON.stringify(ctx.messages.at(-1)));
+        const batch = [
+          [send("第一轮完成", {final:true})],
+          [send("进度", {final:false})],
+          [send("不可跨入口", {final:true, target:"qq:private:10000001"})],
+          [fauxToolCall("mem_search", {}), send("混合", {final:true})],
+          [send("第二轮完成", {final:true})],
+        ][calls - 1];
+        return batch ? fauxAssistantMessage(batch, {stopReason:"toolUse"}) : fauxAssistantMessage("");
+      });
+      async function turn(text: string) {
+        const requestId = crypto.randomUUID(), id = "web:" + requestId;
+        await owner().submitWeb("owner", requestId, text);
+        const view = async () => (await syncedView("owner")).chatView("owner");
+        await expect.poll(async () => (await view()).messages.find(m => m.id === id)?.status).toBe("done");
+        const messages = (await view()).messages;
+        const turnId = messages.find(m => m.id === id)!.turnId!;
+        return {turnId, output: messages.filter(m => m.turnId === turnId && m.source === "web" && m.role === "assistant").map(m => m.text)};
+      }
+      const first = await turn("第一轮");
+      expect(first.output).toEqual(["第一轮完成"]);
+      const store = env.REQUESTS.getByName("main");
+      await expect.poll(async () => {
+        const trace = await store.agentTraceDetail("owner", first.turnId);
+        const tool = trace.observations.find(r => r.kind === "tool" && r.label === "send_message");
+        return tool && (await store.toolDetail(tool.id))?.result?.text;
+      }).toContain('"status":"sent"');
+      expect(calls).toBe(1);
+      expect((await turn("第二轮")).output).toEqual(["进度", "混合", "第二轮完成"]);
+      expect(calls).toBe(5);
+      expect(results[3]).toContain("web_reply_only");
+    });
+    it.each(["queued", "unknown", "failed"])("returns the %s QQ receipt to the model even for a final send", async status => {
+      let receipt: unknown;
+      fake(ctx => {
+        const last = ctx.messages.at(-1);
+        if (last?.role === "toolResult") {
+          const block = last.content.find(part => part.type === "text");
+          receipt = block && JSON.parse(block.text);
+          return fauxAssistantMessage("");
+        }
+        return fauxAssistantMessage(fauxToolCall("send_message", {text:"回复", final:true}), {stopReason:"toolUse"});
+      });
+      const bridge = status === "queued" ? undefined : await connect(sockets);
+      const run = owner().submit(input(1, "测试最终投递", 10000001));
+      if (bridge) {
+        const {echo} = await action(bridge.frames, 0, "send_private_msg");
+        bridge.socket.send(JSON.stringify({echo, status:status === "failed" ? "failed" : "ok", retcode:status === "failed" ? 1 : 0, data:{}}));
+      }
+      await run;
+      await expect.poll(() => receipt).toMatchObject({status});
+    });
     it("does not let QQ input steer a web run or change its delivery channel",async()=>{
       let started=false,release!:()=>void;
       const gate=new Promise<void>(r=>{release=r;});

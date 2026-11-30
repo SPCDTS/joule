@@ -35,6 +35,7 @@ export const Subagents = Type.Array(Type.Object({ id: Type.String(), task: Type.
   deadline: optionalNumber, endedAt: optionalNumber, lastReportAt: optionalNumber, spawner: optionalText }));
 export type Subagents = Static<typeof Subagents>;
 export const EventDetail = Type.Object({ server: Type.Optional(Type.String()), action: Type.Optional(Type.String()), source: Type.Optional(Type.String()),
+  platform: Type.Optional(Type.String()),
   tool: Type.Optional(Type.String()), ms: Type.Optional(Type.Number()), inputBytes: Type.Optional(Type.Number()), outputBytes: Type.Optional(Type.Number()),
   result: Type.Optional(Type.String()), tools: Type.Optional(Type.Number()), rejected: Type.Optional(Type.Number()), digest: Type.Optional(Type.String()),
   code: Type.Optional(Type.Union([Type.Number(), Type.String(), Type.Null()])), status: Type.Optional(Type.String()), results: Type.Optional(Type.Number()),

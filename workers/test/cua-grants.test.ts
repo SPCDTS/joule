@@ -1,5 +1,6 @@
 import { createExecutionContext, env, reset, runInDurableObject, waitOnExecutionContext } from 'cloudflare:test';
-import { createRegistry } from '@earendil-works/pi-durable';
+import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
+import { createRegistry, type ToolExecutionApi } from '@earendil-works/pi-durable';
 import { DurableObjectSqliteDatabase } from '@earendil-works/pi-durable/storage/sqlite/cloudflare';
 import { ThreadMcp, type McpAuthority } from '../src/mcp';
 import { MCP_CATALOG_SCHEMA, restoreCatalog } from '../src/mcp/catalog';
@@ -14,8 +15,10 @@ import { manageMcp } from '../src/mcp/manage';
 import { cuaCards, type CuaDirectory } from '../src/cua/contracts';
 import { CuaGrants } from '../src/cua/grants';
 import { cuaResult } from '../src/cua/discovery';
+import { issuePairingTicket } from '../src/cua/pairing';
 import { MCP_CONFIG } from '../src/mcp/config';
 import { MediaRepository } from '../src/media/repository';
+import { createCuaPairingExtension } from '../src/tools/cua-pairing';
 
 afterEach(reset);
 const id = 'cua', scope = 'group:123456', device = 'direct:fixture-a.test:8080', second = 'direct:fixture-b.test:8080';
@@ -954,4 +957,66 @@ it('按设备原子保存授权会保留未变会话的 grant_id，且离线或�
     expect((await putDevice({space:device,scopes:[],expectedRevision:rev3})).status).toBe(200);
     expect((await registry.cuaGrantsList()).grants).toEqual([]);
   } finally { try { ws.close(1000); } catch {} }
+});
+
+it('cua_pair_device 仅限 owner 生成接入二维码存 R2，不泄露裸票据且正确映射失败码',async () => {
+  const repo = new MediaRepository({ bucket: env.ASSETS, scope: 'owner' });
+  const audits: object[] = [];
+  const fakeApi = {} as unknown as ToolExecutionApi;
+  let allow = false;
+  let pairReply: Record<string, unknown> = { status: 'ready' };
+
+  const node = await directoryNode();
+  const ws = (await worker.fetch(new Request(env.PUBLIC_ORIGIN + '/mcp/reverse/cua', { headers: { Upgrade: 'websocket', Authorization: bearer } }), env)).webSocket!;
+  ws.addEventListener('message', ev => {
+    const frame = JSON.parse(String(ev.data));
+    if (frame.close || frame.message?.method !== 'joule/cua/pair') return;
+    ws.send(JSON.stringify({ session: frame.session, message: { jsonrpc: '2.0', id: frame.message.id, result: pairReply } }));
+  });
+  ws.accept();
+
+  const ext = createCuaPairingExtension({
+    allowed: async () => allow,
+    issue: () => issuePairingTicket(adminEnv()),
+    repository: repo,
+    audit: async detail => { audits.push(detail); },
+  });
+  const tool = ext.tools?.[0]!;
+
+  try {
+    const denied = await tool.execute({ platform: 'android' }, fakeApi, BACKGROUND_CONTEXT);
+    expect(denied.isError).toBe(true);
+    expect(audits).toHaveLength(0);
+
+    allow = true;
+    const androidRes = await tool.execute({ platform: 'android' }, fakeApi, BACKGROUND_CONTEXT);
+    expect(androidRes.isError).toBeFalsy();
+    const androidText = (androidRes.output?.[0] as { type: 'text'; text: string }).text;
+    const androidData = JSON.parse(androidText) as { platform: string; qrFormat: string; claimUrl: string; send: { images: string[] }; command?: string; qrSchema?: string[] };
+    expect(androidData.platform).toBe('android');
+    expect(androidData.qrFormat).toBe('json');
+    expect(androidData.claimUrl).toBe(env.PUBLIC_ORIGIN + '/cua/join/claim');
+    expect(androidData.command).toBeUndefined();
+    expect(androidData.qrSchema).toEqual(['v', 'origin', 'claimUrl', 'ticket', 'expires']);
+    expect(androidData.send.images).toHaveLength(1);
+    const storedAndroid = await repo.get(androidData.send.images[0]!);
+    expect(storedAndroid.ref.mime).toBe('image/png');
+    expect([...storedAndroid.bytes.subarray(0, 8)]).toEqual([137, 80, 78, 71, 13, 10, 26, 10]);
+    expect(audits.at(-1)).toMatchObject({ result: 'ok', platform: 'android', asset: androidData.send.images[0] });
+    expect(JSON.stringify(audits)).not.toContain('Bearer');
+
+    const macRes = await tool.execute({ platform: 'mac' }, fakeApi, BACKGROUND_CONTEXT);
+    const macData = JSON.parse((macRes.output?.[0] as { type: 'text'; text: string }).text) as { command: string; send: { images: string[] } };
+    expect(macData.command).toContain('/cua/join/mac.sh');
+    expect(macData.send.images).toHaveLength(1);
+
+    pairReply = { status: 'full' };
+    const fullRes = await tool.execute({ platform: 'android' }, fakeApi, BACKGROUND_CONTEXT);
+    expect(fullRes.isError).toBe(true);
+    expect((fullRes.output?.[0] as { text: string }).text).toContain('pairing_full');
+    expect(audits.at(-1)).toEqual({ result: 'pairing_full', platform: 'android' });
+  } finally {
+    try { ws.close(); } catch {}
+    try { node.ws.close(); } catch {}
+  }
 });
