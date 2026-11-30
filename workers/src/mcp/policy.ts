@@ -189,9 +189,9 @@ export class McpPolicyStore {
    return { kind: "execute", id };
   });
  }
- async finish(id: string, result: ToolExecutionResult, unknown = false) {
+ async finish(id: string, result: ToolExecutionResult, unknown = false, safeReceipt?: ToolExecutionResult) {
   await this.initialize();
-  const state = unknown ? "unknown" : "succeeded", json = unknown ? null : receipt(result, this.config.limits);
+  const state = unknown ? "unknown" : "succeeded", json = unknown ? null : receipt(safeReceipt ?? result, this.config.limits);
   await this.db.transaction(async tx => {
    await tx.run("UPDATE mcp_invocations SET status=?,result_json=? WHERE id=?", state, json, id);
    await tx.run("UPDATE mcp_approvals SET status=?,result_json=? WHERE id=?", unknown ? "unknown" : result.isError ? "rejected" : "succeeded", json, id);

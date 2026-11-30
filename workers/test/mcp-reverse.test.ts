@@ -15,11 +15,11 @@ import { manageMcp } from "../src/mcp/manage";
 
 afterEach(reset);
 const id = "fixture-node", bearer = "Bearer " + "a".repeat(43);
-const upgrade = (auth = "", suffix = "") => worker.fetch(new Request(env.PUBLIC_ORIGIN + "/mcp/reverse/" + id + suffix,
+const upgrade = (auth = "", suffix = "", serverId = id) => worker.fetch(new Request(env.PUBLIC_ORIGIN + "/mcp/reverse/" + serverId + suffix,
   { headers: { Upgrade: "websocket", ...(auth ? { Authorization: auth } : {}) } }), env);
 const limits = { ...MCP_CONFIG.limits, connectMs: 2000, callMs: 2000 };
-async function node(label: string, beforeReply?: (s: WebSocket) => void) {
-  const socket = (await upgrade(bearer)).webSocket!;
+async function node(label: string, beforeReply?: (s: WebSocket) => void | Promise<void>, serverId = id, names = ["hello"]) {
+  const socket = (await upgrade(bearer, "", serverId)).webSocket!;
   const sessions = new Map<string, Transport>();
   async function receive(e: MessageEvent) {
     const frame = JSON.parse(String(e.data)) as { session: string; message: JSONRPCMessage; close?: true };
@@ -27,8 +27,8 @@ async function node(label: string, beforeReply?: (s: WebSocket) => void) {
     if (frame.close) { await transport?.close(); sessions.delete(frame.session); return; }
     if (!transport) {
       const sdk = new Server({ name: label, version: "1" }, { capabilities: { tools: {} } });
-      sdk.setRequestHandler(ListToolsRequestSchema, () => ({ tools: [{ name: "hello", inputSchema: { type: "object" } }] }));
-      sdk.setRequestHandler(CallToolRequestSchema, () => { beforeReply?.(socket); return { content: [{ type: "text", text: label }] }; });
+      sdk.setRequestHandler(ListToolsRequestSchema, () => ({ tools: names.map(name => ({ name, inputSchema: { type: "object" as const } })) }));
+      sdk.setRequestHandler(CallToolRequestSchema, async () => { await beforeReply?.(socket); return { content: [{ type: "text", text: serverId === "android" ? "private-fixture-reply" : label }] }; });
       transport = { async start() {}, async send(message) { socket.send(JSON.stringify({ session: frame.session, message })); },
         async close() { this.onclose?.(); } };
       sessions.set(frame.session, transport);
@@ -183,5 +183,88 @@ it("requires the normal approval and preserves unknown outcome when an approved 
       expect(calls).toBe(1);
       replacement.close(1000);
     } finally { await mcp.close(); }
+  });
+});
+
+it("gates Android replies and records only a redacted receipt through ThreadMcp", async () => {
+  const serverId = "android", names = ["list_devices", "list_tools", "call_tool"];
+  const owner: McpAuthority = { kind: "message", scope: "owner", actor: "fixture-owner", owner: true, generation: 1, replyChannel: "web" };
+  const scope = "group:200000001";
+  const actor: McpAuthority = { ...owner, kind: "subagent", scope, owner: false, actor: "10000003", subagentId: "selected" };
+  const registry = env.REGISTRY.getByName("main");
+  const draft = await registry.mcpServerPut({ id: serverId, transport: "reverse-websocket" }, "absent");
+  await registry.mcpCredentialPut(serverId, draft.revision, { Authorization: bearer });
+  for (const who of [owner, actor]) await runInDurableObject(env.THREAD.getByName(who.scope), async (_instance, state) => {
+  const registry = env.REGISTRY.getByName("main");
+  let calls = 0, onDispatch: (() => Promise<void>) | undefined;
+  const socket = await node("android", async () => { calls++; await onDispatch?.(); }, serverId, names);
+  try {
+    expect(await manageMcp(env, { action: "probe", id: serverId, expectedRevision: (await registry.mcpServerGet(serverId)).revision })).toMatchObject({ status: "ready" });
+    const active = await registry.mcpServerActivate(serverId, (await registry.mcpServerGet(serverId)).revision, { allow: names, readOnly: names.slice(0, 2) });
+    if ("error" in active) throw new Error("activation_failed");
+      const db = new DurableObjectSqliteDatabase(state.storage);
+      await db.exec(MCP_CATALOG_SCHEMA + "CREATE TABLE IF NOT EXISTS events(at INTEGER,kind TEXT,detail TEXT)");
+      const mcp = new ThreadMcp(db, env, createRegistry(), async () => who, { ...MCP_CONFIG, servers: [active.server], limits }, { scope: who.scope });
+      try {
+        await mcp.restore();
+        let version = "none";
+        const grant = async (tools: string[], required = true) => {
+          version = (await mcp.setAccess(scope, serverId, { tools, actors: [actor.actor], resourceAllow: [], toolApproval: required ? "required" : "none", expiresAt: null }, version, owner)).revision;
+        };
+        if (!who.owner) await grant(names, false);
+        await mcp.refreshAll();
+        const snapshotFor = (selected: string[]) => mcp.captureCapabilities(who, [{ server: serverId, tools: selected }]);
+        const snapshot = await snapshotFor(["call_tool"]), empty = await snapshotFor([]);
+        const write = { name: snapshot.tools[0]!, args: {}, operationId: "approved-once", snapshot };
+        if (!who.owner) {
+          const direct = await mcp.invoke({ ...write, operationId: "child-direct" }, async () => who);
+          expect(JSON.stringify(direct.output)).toContain("private-fixture-reply");
+          await grant(names);
+        }
+        const before = calls;
+        expect((await mcp.invoke({ ...write, snapshot: empty }, async () => ({ ...who, kind: "subagent", subagentId: "unselected" }))).isError).toBe(true);
+        expect(calls).toBe(before);
+        const invoke = () => mcp.invoke(write, async () => who);
+        const first = await invoke();
+        if (who.owner) expect(JSON.stringify(first.output)).toContain("private-fixture-reply");
+        else {
+          expect(JSON.stringify(first)).toContain("pending");
+          expect(calls).toBe(before);
+          const pending = (await mcp.policy.list(scope))[0]!;
+          const receipt = JSON.stringify(await mcp.reviewApproval(scope, pending.id, "approve", owner, async () => who));
+          expect(receipt).toContain("already_dispatched");
+          expect(receipt).not.toContain("private-fixture-reply");
+          expect((await mcp.policy.approval(pending.id, scope))?.status).toBe("succeeded");
+        }
+        expect(JSON.stringify(await invoke())).toContain("already_dispatched");
+        expect(calls).toBe(before + 1);
+        for (const table of ["mcp_approvals", "mcp_invocations"])
+          expect(JSON.stringify(state.storage.sql.exec("SELECT result_json FROM " + table).toArray())).not.toContain("private-fixture-reply");
+        if (who.owner) return;
+        for (const raw of names) {
+          const snap = await snapshotFor([raw]), call = { name: snap.tools[0]!, args: {}, operationId: "revoke-" + raw, snapshot: snap };
+          const prior = calls;
+          const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+          onDispatch = async () => { entered.resolve(); await release.promise; };
+          const initial = mcp.invoke(call, async () => who);
+          let flight: Promise<unknown> = initial;
+          if (raw === "call_tool") {
+            expect(JSON.stringify(await initial)).toContain("pending");
+            expect(calls).toBe(prior);
+            const pending = (await mcp.policy.list(scope)).find(p => p.operation_id === call.operationId)!;
+            flight = mcp.reviewApproval(scope, pending.id, "approve", owner, async () => who);
+          }
+          try { await entered.promise; await grant([]); } finally { release.resolve(); }
+          const reply = await flight;
+          expect(JSON.stringify(reply)).toContain(raw === "call_tool" ? "outcome_unknown" : "denied");
+          expect(JSON.stringify(reply)).not.toContain("private-fixture-reply");
+          expect(calls).toBe(prior + 1);
+          expect((await mcp.invoke(call, async () => who)).isError).toBe(true);
+          expect(calls).toBe(prior + 1);
+          onDispatch = undefined;
+          await grant(names);
+        }
+      } finally { onDispatch = undefined; await mcp.close(); }
+  } finally { socket.close(1000); }
   });
 });

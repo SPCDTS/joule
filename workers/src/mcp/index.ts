@@ -211,6 +211,8 @@ export class ThreadMcp {
   }
   private async call(entry: Entry, tool: CatalogTool, name: string, args: unknown, input: ReturnType<typeof compileMcpSchema>,
     output: ReturnType<typeof compileMcpSchema> | undefined, authorize: () => Promise<McpAuthorization>, operationId: string, context: Context, environmentLimit?: EnvironmentAccess, snapshot?: McpCapabilitySnapshot): Promise<ToolExecutionResult> {
+    const publication: { allowed?: () => Promise<boolean> } = {};
+    let result: ToolExecutionResult;
     const started = Date.now(); let dispatched = false, claimId: string | undefined, classification = "not_started", errorCode: string | undefined, inputBytes = 0, outputBytes = 0;
     const authorized = async () => {
       const authority = mcpAuthority(await authorize());
@@ -233,7 +235,7 @@ export class ThreadMcp {
         return mcpFailure(classification);
       }
       inputBytes = jsonBytes(owned);
-      return await this.queued(entry, context.abortSignal, async signal => {
+      result = await this.queued(entry, context.abortSignal, async signal => {
         if (!await authorized() || !await this.current(entry)) { classification = "denied"; return mcpFailure(classification); }
         const connection = await this.connect(entry, signal);
         if (entry.changed !== entry.discovered || Date.now() - entry.listedAt >= this.config.limits.catalogTtlMs) await this.refresh(entry, signal);
@@ -371,15 +373,20 @@ export class ThreadMcp {
         outputBytes = jsonBytes(remote);
         const result = convertMcpResult(remote, output, this.config.limits);
         classification = remote.isError ? "remote_error" : result.isError ? "result_rejected" : "ok";
-        if (nativeAndroidCall) {
-          const recipient = await authorized();
-          if (!recipient || callerScope(recipient) !== scope || !await this.current(entry)) {
-            if (claimId) await this.policy.finish(claimId,mcpFailure('outcome_unknown'),true);
-            return mcpFailure('denied');
+        if (entry.server.id === 'android') {
+          publication.allowed = async () => {
+            if (!await this.current(entry)) return false;
+            const recipient = await authorized();
+            return !!recipient && callerScope(recipient) === scope;
+          };
+          if (!await publication.allowed()) {
+            classification = nativeAndroidCall ? 'outcome_unknown' : 'denied';
+            if (claimId) await this.policy.finish(claimId, mcpFailure(classification), true);
+            return mcpFailure(classification);
           }
         }
-        // A native reply may contain private device data. Never cache it in a mutation receipt.
-        if (claimId) await this.policy.finish(claimId, nativeAndroidCall ? mcpFailure('already_dispatched') : result);
+        // Preserve the approval outcome without persisting private reply content.
+        if (claimId) await this.policy.finish(claimId, result, false, entry.server.id === 'android' ? mcpFailure('already_dispatched') : undefined);
         return result;
       });
     } catch (error) {
@@ -393,6 +400,12 @@ export class ThreadMcp {
     } finally {
       await this.event("mcp_call", { server: entry.server.id, tool: name, ms: Date.now() - started, result: classification, ...(errorCode ? { code: errorCode } : {}), inputBytes, outputBytes });
     }
+    // Receipt and audit writes yield. Recheck the recipient after both, before returning data.
+    if (publication.allowed) {
+      try { if (await publication.allowed()) return result; } catch { /* fail closed */ }
+      return mcpFailure(tool.name === 'call_tool' ? 'outcome_unknown' : 'denied');
+    }
+    return result;
   }
   private async allowed(entry: Entry, authority: McpAuthority, tool?: string): Promise<boolean> {
     if (entry.server.id === 'cua') return entry.server.transport.kind === 'reverse-websocket' && !!entry.server.access.revision
@@ -449,6 +462,14 @@ export class ThreadMcp {
           && authority.replyChannel === original.replyChannel && authority.subagentId === original.subagentId ? authority : undefined;
       };
       result = await this.invoke({ name: row.tool_name, args, operationId: row.operation_id }, authorize);
+      // The reviewer is not the original recipient. Never forward a native device payload to the admin RPC.
+      // Failures after dispatch can contain private remote text too; expose only a local status.
+      if (row.server_id === "android") {
+        const stored = await this.policy.approval(id, scope);
+        return { status: "reviewed" as const, result: stored.status === "succeeded"
+          ? { output: [{ type: "text" as const, text: "already_dispatched" }] }
+          : mcpFailure(stored.status === "unknown" ? "outcome_unknown" : "denied") };
+      }
       return { status: "reviewed" as const, result };
     } finally {
       // 未进入 claim 的失败审批不能留下可执行的 approved；条件更新不覆盖 executing/unknown。
