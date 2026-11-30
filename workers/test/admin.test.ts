@@ -646,3 +646,133 @@ describe("model egress", () => {
     expect(result.probes.every(probe => "error" in probe && probe.error === "body_limit")).toBe(true);
   });
 });
+
+describe("admin live websocket", () => {
+  const TOKEN = "test-admin-live";
+  const sockets: WebSocket[] = [];
+  afterEach(async () => {
+    for (const socket of sockets.splice(0)) try { socket.close(); } catch { /* ignore */ }
+    await reset();
+    await abortAllDurableObjects();
+    vi.restoreAllMocks();
+  });
+
+  function call(method: string, path: string, headers: Record<string, string> = {}, token: string | null = TOKEN) {
+    return worker.fetch(new Request(`https://test${path}`, {
+      method,
+      headers: { ...(token === null ? {} : { Authorization: `Bearer ${token}` }), ...headers },
+    }), { ...env, ADMIN_TOKEN: TOKEN });
+  }
+
+  async function issueTicket(): Promise<string> {
+    const res = await call("POST", "/admin/live/ticket");
+    expect(res.status).toBe(200);
+    const body = await res.json<{ ticket: string; expiresAt: number }>();
+    expect(body.ticket).toMatch(/^[a-f0-9]{64}$/);
+    expect(body.expiresAt).toBeGreaterThan(Date.now());
+    return body.ticket;
+  }
+
+  async function openLive(ticket: string, origin = "https://test") {
+    const res = await call("GET", `/admin/live?ticket=${ticket}`, { Upgrade: "websocket", Origin: origin }, null);
+    expect(res.status).toBe(101);
+    const ws = res.webSocket!;
+    expect(ws).toBeTruthy();
+    const messages: string[] = [];
+    const waiters: ((raw: string) => void)[] = [];
+    ws.addEventListener("message", event => {
+      const raw = String(event.data);
+      const next = waiters.shift();
+      if (next) next(raw);
+      else messages.push(raw);
+    });
+    ws.accept();
+    sockets.push(ws);
+    const nextMessage = () => messages.length
+      ? Promise.resolve(messages.shift()!)
+      : new Promise<string>(resolve => { waiters.push(resolve); });
+    return { ws, nextMessage };
+  }
+
+  it("enforces bearer ticket issuance, single-use ticket, origin check and ping/pong", async () => {
+    expect((await call("POST", "/admin/live/ticket", {}, null)).status).toBe(401);
+    expect((await call("POST", "/admin/live/ticket", {}, "wrong")).status).toBe(401);
+
+    const ticket = await issueTicket();
+    expect((await call("GET", `/admin/live?ticket=${ticket}`, {}, null)).status).toBe(426);
+    expect((await call("GET", `/admin/live?ticket=${ticket}`, { Upgrade: "websocket", Origin: "https://evil.example" }, null)).status).toBe(403);
+    expect((await call("GET", "/admin/live?ticket=invalid", { Upgrade: "websocket", Origin: "https://test" }, null)).status).toBe(401);
+
+    const { ws, nextMessage } = await openLive(ticket);
+    expect((await call("GET", `/admin/live?ticket=${ticket}`, { Upgrade: "websocket", Origin: "https://test" }, null)).status).toBe(401);
+
+    ws.send("ping");
+    expect(await nextMessage()).toBe("pong");
+  });
+
+  it("broadcasts invalidation notices on agent, request, tool and projection writes and clears topology cache", async () => {
+    const store = env.REQUESTS.getByName("main");
+    const initialTopo = await store.agentTopology();
+    expect(initialTopo.nodes).toEqual([]);
+
+    const { nextMessage } = await openLive(await issueTicket());
+
+    await store.recordAgent({
+      thread: "owner",
+      actor: "child-live-1",
+      summary: "检索源码",
+      description: { kind: "progress", text: "读取 routes.ts", updatedAt: Date.now() },
+      status: "running",
+      version: 1,
+      updatedAt: Date.now(),
+    });
+    const agentNotice = JSON.parse(await nextMessage());
+    expect(agentNotice).toMatchObject({ type: "invalidate", topics: ["topology", "chat"], thread: "owner", actor: "child-live-1" });
+    expect((await store.agentTopology()).nodes.some(n => n.kind === "subagent" && n.actor === "child-live-1")).toBe(true);
+
+    const now = Date.now();
+    await store.record({
+      request: {
+        id: crypto.randomUUID(), startedAt: now, endedAt: now + 10, thread: "owner", actor: "thread",
+        purpose: "conversation", provider: "faux", model: "test", status: "done",
+        inputTokens: 10, outputTokens: 2, cacheRead: 0, cacheWrite: 0, reasoningTokens: 0, durationMs: 10, contextWindow: 1000,
+        binding: { turnId: "turn:live-1", inputId: "qq:1", generation: 0 },
+      },
+      context: snapshot({ messages: [] }),
+    });
+    const reqNotice = JSON.parse(await nextMessage());
+    expect(reqNotice).toMatchObject({ type: "invalidate", topics: ["chat", "topology", "usage"], thread: "owner" });
+
+    await store.recordTool({
+      id: crypto.randomUUID(), thread: "owner", binding: { turnId: "turn:live-1", inputId: "qq:1", generation: 0 },
+      callId: "call-1", name: "read_file", startedAt: now, endedAt: now + 5, status: "done",
+      arguments: { text: "{}", chars: 2, truncated: false },
+    });
+    const toolNotice = JSON.parse(await nextMessage());
+    expect(toolNotice).toMatchObject({ type: "invalidate", topics: ["chat", "topology"], thread: "owner" });
+
+    const owner = env.THREAD.getByName("owner");
+    await owner.submit(input(99, "实时推送消息", 10000001));
+    await owner.syncAdminView("owner");
+    const projNotice = JSON.parse(await nextMessage());
+    expect(projNotice).toMatchObject({ type: "invalidate", thread: "owner" });
+    expect(projNotice.topics).toContain("chat");
+  });
+
+  it("caps concurrent admin live sockets by closing the oldest socket", async () => {
+    const first = await openLive(await issueTicket());
+    const closed = new Promise<number>(resolve => {
+      first.ws.addEventListener("close", event => resolve(event.code));
+    });
+    for (let i = 0; i < 16; i++) {
+      await openLive(await issueTicket());
+    }
+    expect(await closed).toBe(4000);
+    const newest = sockets.at(-1)!;
+    const msg = new Promise<string>(resolve => {
+      newest.addEventListener("message", e => resolve(String(e.data)), { once: true });
+    });
+    await env.REQUESTS.getByName("main").notifyAdmin({ topics: ["chat"], thread: "owner" });
+    expect(JSON.parse(await msg)).toMatchObject({ type: "invalidate", topics: ["chat"], thread: "owner" });
+  });
+});

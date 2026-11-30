@@ -8,11 +8,17 @@ export const VIEW_TABLES = ["messages", "inbound", "outbox", "web_outputs", "ses
   "memories", "memory_versions", "memory_links", "memory_imported_versions", "memory_jobs", "memory_proposals", "profile", "profile_sources", "profile_review", "profile_versions", "memory_evidence", "memory_candidates", "extract_attempts", "extract_queue", "summaries",
   "mcp_access", "mcp_approvals", "mcp_catalog", "pi_entries", "pi_submissions", "pi_conversations", "meta"] as const;
 export type ViewTable = typeof VIEW_TABLES[number];
+export const CHAT_NOTIFY_TABLES: ReadonlySet<ViewTable> = new Set([
+  "messages", "inbound", "outbox", "web_outputs", "session_resets", "subagents", "pi_entries", "pi_submissions", "meta",
+]);
 export type ViewInfo = { agingLastRun: number | null; consolidateLastRun: number | null; compacting: boolean };
 type Value = string | number | null;
 type Schema = { table: ViewTable; columns: string[] };
 type Change = { seq: number; table_name: ViewTable; row_key: number; value: string | null };
-export type ProjectionBatch = { scope: string; schemas: Schema[]; changes: Change[]; at: number; complete: boolean; info: ViewInfo };
+export type ProjectionBatch = {
+  scope: string; schemas: Schema[]; changes: Change[]; at: number; complete: boolean; info: ViewInfo;
+  notifyTopics?: ("chat" | "topology")[];
+};
 const quote = (name: string) => '"' + name + '"';
 export const viewName = (scope: string) => "view:" + scope;
 
@@ -130,7 +136,7 @@ export class ProjectionPublisher {
     const readSchemas = () => sql.exec<{ name: ViewTable; columns_json: string }>("SELECT * FROM admin_projection_tables").toArray()
       .map(row => ({ table: row.name, columns: JSON.parse(row.columns_json) as string[] }));
     const initialInfo = await this.readInfo();
-    let changed = false;
+    let changed = false, chatChanged = false, subagentsChanged = false;
     for (;;) {
       const rows = sql.exec<Change>("SELECT * FROM admin_projection_changes ORDER BY seq LIMIT 100").toArray();
       if (!rows.length) break;
@@ -138,13 +144,21 @@ export class ProjectionPublisher {
       const changes = rows.filter(row => { if (bytes >= 512_000) return false; bytes += row.value?.length ?? 0; return true; });
       const last = changes.at(-1)!;
       changed = true;
+      for (const row of changes) {
+        if (CHAT_NOTIFY_TABLES.has(row.table_name)) chatChanged = true;
+        if (row.table_name === "subagents") subagentsChanged = true;
+      }
       await this.env.REQUESTS.getByName(viewName(scope)).applyProjection({ scope, schemas: readSchemas(), changes, at: Date.now(), complete: false, info: initialInfo });
       sql.exec("DELETE FROM admin_projection_changes WHERE seq<=?", last.seq);
     }
     // 中间批次 RPC 期间 KV（如 maint:*）或压缩任务可能已更新，落盘 complete 前重新读取最新 info。
     const info = await this.readInfo();
     if (changed || this.lastInfo !== JSON.stringify(info)) {
-      await this.env.REQUESTS.getByName(viewName(scope)).applyProjection({ scope, schemas: readSchemas(), changes: [], at: Date.now(), complete: true, info });
+      const notifyTopics: ("chat" | "topology")[] = chatChanged ? (subagentsChanged ? ["chat", "topology"] : ["chat"]) : [];
+      await this.env.REQUESTS.getByName(viewName(scope)).applyProjection({
+        scope, schemas: readSchemas(), changes: [], at: Date.now(), complete: true, info,
+        ...(notifyTopics.length ? { notifyTopics } : {}),
+      });
       this.lastInfo = JSON.stringify(info);
     }
     this.retryAt = undefined;

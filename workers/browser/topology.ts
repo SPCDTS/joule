@@ -3,6 +3,7 @@ import { cs } from "./console";
 import { readApi } from "./api";
 import { AgentTopologySchema, type AgentFamily, type AgentNode, type AgentTopology } from "./topology-contracts";
 import { refreshChatChildren, renderChatNavigation } from "./chat-navigation";
+import { isLiveConnected } from "./live";
 
 type SubagentTopologyNode = Extract<AgentNode, { kind: "subagent" }>;
 type ThreadTopologyNode = Extract<AgentNode, { kind: "thread" }>;
@@ -30,8 +31,9 @@ export const topology: {
   timer: ReturnType<typeof setTimeout> | undefined;
   version: number;
   pending: boolean;
+  rerun: boolean;
   inViewport: boolean;
-} = { data: null, timer: undefined, version: 0, pending: false, inViewport: true };
+} = { data: null, timer: undefined, version: 0, pending: false, rerun: false, inViewport: true };
 
 export function topologyThreadNode(thread: string): ThreadTopologyNode | undefined {
   return topology.data?.nodes.find((n): n is ThreadTopologyNode => n.kind === "thread" && n.thread === thread);
@@ -54,6 +56,7 @@ export function stopTopology() {
   topology.timer = undefined;
   topology.version++;
   topology.pending = false;
+  topology.rerun = false;
 }
 
 export function resetTopology() {
@@ -65,7 +68,7 @@ export function scheduleTopology() {
   clearTimeout(topology.timer);
   topology.timer = undefined;
   if (cs.view === "chat" && !document.hidden && topology.data?.nodes.some(n => n.activity === "active")) {
-    topology.timer = setTimeout(() => void loadTopology(true), 10000);
+    topology.timer = setTimeout(() => void loadTopology(true), isLiveConnected() ? 30000 : 10000);
   }
 }
 
@@ -76,7 +79,8 @@ export function refreshTopologyAfterTurn() {
 }
 
 export async function loadTopology(force = false) {
-  if (cs.view !== "chat" || document.hidden || !readToken() || topology.pending) return;
+  if (cs.view !== "chat" || document.hidden || !readToken()) return;
+  if (topology.pending) { if (force) topology.rerun = true; return; }
   if (!force && topology.data && Date.now() - topology.data.sampledAt < 10000) return;
   const version = ++topology.version, epoch = cs.epoch;
   topology.pending = true;
@@ -93,7 +97,8 @@ export async function loadTopology(force = false) {
   } finally {
     if (version === topology.version) {
       topology.pending = false;
-      scheduleTopology();
+      if (topology.rerun) { topology.rerun = false; void loadTopology(true); }
+      else scheduleTopology();
     }
   }
 }

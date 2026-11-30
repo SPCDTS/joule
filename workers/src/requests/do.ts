@@ -4,7 +4,9 @@ import type { PiSpan } from "./execution-contracts";
 import { ToolStore } from "./tool-store";
 import { ContextStore, contextMetadata } from "./context-store";
 import { MAX_CODEMODE_CATALOG_BYTES, MAX_CODEMODE_CATALOGS, type StoredCodemodeCatalog } from "./codemode-catalog";
-import { ProjectionStore, viewName, type ProjectionBatch } from "./projection";
+import { ProjectionStore, CHAT_NOTIFY_TABLES, viewName, type ProjectionBatch } from "./projection";
+import { AdminLiveHub } from "./live-hub";
+import type { AdminLiveTopic } from "./live-types";
 import { AgentReadView } from "./view";
 import { subagentName, RETENTION_MS, type SubagentMeta } from "../subagent/model";
 import { DurableObject } from "cloudflare:workers";
@@ -33,6 +35,25 @@ export class RequestsDO extends DurableObject<Env> {
   contextPart(id: string, part: string) { return new ContextStore(this.ctx.storage.sql).part(id, part); }
   codemodeTools(id: string) { return new ContextStore(this.ctx.storage.sql).codemode(id); }
   private topologyCache?: AgentTopology;
+  private liveHub?: AdminLiveHub;
+  private live() { return this.liveHub ??= new AdminLiveHub(this.ctx); }
+  private isMain() { return this.ctx.id.equals(this.env.REQUESTS.idFromName("main")); }
+  issueLiveTicket() {
+    if (!this.isMain()) throw new Error("live_scope_mismatch");
+    return this.live().issueTicket();
+  }
+  notifyAdmin(input: { topics: AdminLiveTopic[]; thread?: string; actor?: string }): void {
+    if (this.isMain()) this.live().broadcast(input);
+  }
+  override fetch(request: Request): Response | Promise<Response> {
+    if (this.isMain() && request.method === "GET" && new URL(request.url).pathname === "/connect") {
+      return this.live().upgrade(request);
+    }
+    return new Response("not found", { status: 404 });
+  }
+  override webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): void { this.live().handleMessage(ws, message); }
+  override webSocketClose(ws: WebSocket): void { this.live().handleClose(ws); }
+  override webSocketError(ws: WebSocket): void { this.live().handleClose(ws); }
   private retentionStore?: RequestRetention;
   private retention() { return this.retentionStore ??= new RequestRetention(this.ctx.storage); }
   private readonly projection = new ProjectionStore(this.ctx, this.env);
@@ -45,6 +66,27 @@ export class RequestsDO extends DurableObject<Env> {
       const meta: SubagentMeta | undefined = row ? JSON.parse(row.value) : undefined;
       if (meta?.endedAt) await this.ctx.storage.setAlarm(meta.endedAt + RETENTION_MS);
       else await this.ctx.storage.deleteAlarm();
+    }
+    if (batch.complete) {
+      const topics: AdminLiveTopic[] = batch.notifyTopics ? [...batch.notifyTopics] : (() => {
+        let chat = false, subagents = false;
+        for (const change of batch.changes) {
+          if (CHAT_NOTIFY_TABLES.has(change.table_name)) chat = true;
+          if (change.table_name === "subagents") subagents = true;
+        }
+        return chat ? (subagents ? ["chat", "topology"] : ["chat"]) : [];
+      })();
+      if (topics.length) {
+        let thread: string | undefined, actor: string | undefined;
+        if (batch.scope.startsWith("thread:")) thread = batch.scope.slice(7);
+        else if (batch.scope.startsWith("sub:")) {
+          const rest = batch.scope.slice(4), sep = rest.lastIndexOf(":");
+          if (sep > 0) { thread = rest.slice(0, sep); actor = rest.slice(sep + 1); }
+        }
+        if (thread) {
+          this.ctx.waitUntil(this.env.REQUESTS.getByName("main").notifyAdmin({ topics, thread, ...(actor ? { actor } : {}) }).catch(() => {}));
+        }
+      }
     }
   }
 
@@ -127,6 +169,8 @@ export class RequestsDO extends DurableObject<Env> {
     this.ctx.storage.sql.exec(`INSERT INTO agent_activity(thread,actor,updated,version,record) VALUES(?,?,?,?,?)
       ON CONFLICT(thread,actor) DO UPDATE SET updated=excluded.updated,version=excluded.version,record=excluded.record
       WHERE excluded.version>agent_activity.version`, activity.thread, activity.actor, activity.updatedAt, activity.version, JSON.stringify(activity));
+    this.topologyCache = undefined;
+    this.live().broadcast({ topics: ["topology", "chat"], thread: activity.thread, actor: activity.actor });
     if (await this.ctx.storage.getAlarm() === null) await this.ctx.storage.setAlarm(Date.now() + 3600_000);
   }
   private insertDiag(entry: DiagRecord): void {
@@ -200,6 +244,9 @@ export class RequestsDO extends DurableObject<Env> {
       ON CONFLICT(id) DO UPDATE SET started=excluded.started,bytes=excluded.bytes,payload=excluded.payload`,
       r.id, r.startedAt, new TextEncoder().encode(payload).byteLength, payload);
     else sql.exec("DELETE FROM request_details WHERE id=?", r.id);
+    this.topologyCache = undefined;
+    const actor = r.actor && r.actor !== "thread" ? r.actor : undefined;
+    this.live().broadcast({ topics: r.binding?.turnId ? ["chat", "topology", "usage"] : ["topology", "usage"], thread: r.thread, ...(actor ? { actor } : {}) });
     const more = retention.trim({ kind: "request", id: r.id });
     if (more || await this.ctx.storage.getAlarm() === null) await this.ctx.storage.setAlarm(Date.now() + (more ? 1000 : 3600_000));
   }
@@ -216,6 +263,9 @@ export class RequestsDO extends DurableObject<Env> {
       ON CONFLICT(id) DO UPDATE SET record=excluded.record,payload=excluded.payload,bytes=excluded.bytes`,
       trace.id, trace.thread, trace.binding.turnId, trace.callId, trace.startedAt, JSON.stringify(summary), payload, payload === null ? 0 : new TextEncoder().encode(payload).byteLength);
     if (summary.dispatch) this.executionStore().bind(summary);
+    this.topologyCache = undefined;
+    const actor = summary.actor && summary.actor !== "thread" ? summary.actor : undefined;
+    this.live().broadcast({ topics: ["chat", "topology"], thread: trace.thread, ...(actor ? { actor } : {}) });
     const more = retention.trim({ kind: "tool", id: trace.id });
     if (more || await this.ctx.storage.getAlarm() === null) await this.ctx.storage.setAlarm(Date.now() + (more ? 1000 : 3600_000));
   }
@@ -226,6 +276,8 @@ export class RequestsDO extends DurableObject<Env> {
        ON CONFLICT(thread,input_id) DO UPDATE SET turn_id=excluded.turn_id,ended=excluded.ended,record=excluded.record`,
       timing.thread, timing.inputId, timing.turnId, timing.endedAt, JSON.stringify(timing),
     );
+    this.topologyCache = undefined;
+    this.live().broadcast({ topics: ["chat", "topology"], thread: timing.thread });
     if (await this.ctx.storage.getAlarm() === null) await this.ctx.storage.setAlarm(Date.now() + 3600_000);
   }
   recentTurns(thread?: string, limit = 20, excludeTurnId?: string): TurnTiming[] {
@@ -253,6 +305,7 @@ export class RequestsDO extends DurableObject<Env> {
     sql.exec("DELETE FROM codemode_catalogs WHERE updated < ?", now - 7 * DAY);
     sql.exec("DELETE FROM tool_traces WHERE started < ? OR (started < ? AND NOT EXISTS (SELECT 1 FROM requests r WHERE r.thread=tool_traces.thread AND r.turn_id=tool_traces.turn_id))", now - 30 * DAY, now - 3600_000);
     sql.exec("UPDATE tool_traces SET payload=NULL,bytes=0 WHERE payload IS NOT NULL AND started < ?", now - 7 * DAY);
+    this.live().pruneExpired(now);
     const stale = sql.exec<{ id: string; record: string }>("SELECT id,record FROM requests WHERE status='running' AND started < ?", now - 3600_000).toArray();
     for (const row of stale) {
       const r: RequestRecord = JSON.parse(row.record); r.status = "interrupted";

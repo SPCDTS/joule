@@ -7,12 +7,17 @@ import * as C from "./request-contracts";
 import { readApi } from "./api";
 import { loadTopology, refreshTopologyAfterTurn } from "./topology";
 import { loadSubagentChat, resetSubagentChat } from "./subagent-chat";
-export function resetChatTrace(){resetSubagentChat();cs.fingerprint="";cs.messages.clear();cs.progress.clear();cs.chatAfter=null;cs.chatRevision=undefined;cs.chatActive=false;cs.chatLoading=false;cs.awaitingInput=null;}
+import { isLiveConnected } from "./live";
+export function resetChatTrace(){resetSubagentChat();cs.fingerprint="";cs.messages.clear();cs.progress.clear();cs.chatAfter=null;cs.chatRevision=undefined;cs.chatActive=false;cs.chatLoading=false;cs.chatPendingReload=false;cs.awaitingInput=null;}
+export function requestChatReload(){
+  if(cs.chatLoading){cs.chatPendingReload=true;return;}
+  loadChat().catch(fail);
+}
 export function scheduleConsolePoll(){
   clearTimeout(cs.timer);cs.timer=undefined;
   if(document.hidden||!readToken())return;
-  if(cs.view==="chat"&&cs.chatActive)cs.timer=setTimeout(()=>loadChat().catch(fail),2500);
-  if(cs.view==="usage"&&cs.requestActive)cs.timer=setTimeout(()=>{cs.until=Date.now();loadUsage().catch(fail);},5000);
+  if(cs.view==="chat"&&cs.chatActive)cs.timer=setTimeout(()=>loadChat().catch(fail),isLiveConnected()?15000:2500);
+  if(cs.view==="usage"&&cs.requestActive)cs.timer=setTimeout(()=>{cs.until=Date.now();loadUsage().catch(fail);},isLiveConnected()?15000:5000);
 }
 async function fetchProgress(thread: string, messages: C.ChatMessage[]) {
   const params = new URLSearchParams();
@@ -103,6 +108,17 @@ export function renderChatMessages(messages:C.ChatMessage[]){
   if(cs.locateTurn){const target=[...list.querySelectorAll<HTMLElement>("section[data-turn]")].find(n=>n.dataset.turn===cs.locateTurn);if(target){target.scrollIntoView({block:"nearest"});cs.locateTurn=null;}}
   else if(nearBottom||first)list.scrollTop=list.scrollHeight;
 }
+let lastSyncedAt: number | undefined;
+let lastProgressOk = true;
+export function syncChatStateBanner() {
+  if (cs.view !== "chat" || cs.chat.kind !== "thread") return;
+  const text = cs.pending
+    ? "上次发送结果未确认，重试沿用原编号。"
+    : cs.chatActive
+      ? (isLiveConnected() ? "本轮执行中，实时推送中…" : "本轮执行中，正在增量更新…")
+      : (isLiveConnected() ? "实时推送已连接 · 回复仅显示网页。" : "回复仅显示网页。空闲时停止自动刷新，点击刷新查看新消息。");
+  $("chat-state").textContent = text + (lastProgressOk ? "" : " · 步骤进度暂不可用") + (lastSyncedAt ? " · 数据同步于 " + time(lastSyncedAt) : "");
+}
 export async function loadChat(){
   if(cs.chat.kind==="subagent")return loadSubagentChat();
   if(cs.chatLoading)return;cs.chatLoading=true;
@@ -121,14 +137,20 @@ export async function loadChat(){
     cs.progress=new Map((progress ?? []).map(row=>[row.turnId,row]));
     if(cs.awaitingInput&&cs.messages.has(cs.awaitingInput)&&cs.messages.get(cs.awaitingInput)?.status!=="queued")cs.awaitingInput=null;
     cs.chatActive=!!cs.awaitingInput||!!d.active||[...cs.progress.values()].some(r=>r.active);
+    lastProgressOk=progress!==null;
+    lastSyncedAt=d.syncedAt;
     $("chat-title").textContent=(state.overview&&state.overview.threads.find(t=>t.key===thread)?.name)||thread;
-    $("chat-state").textContent=cs.pending?"上次发送结果未确认，重试沿用原编号。":cs.chatActive?"本轮执行中，正在增量更新…":"回复仅显示网页。空闲时停止自动刷新，点击刷新查看新消息。";
-    if(progress===null)$("chat-state").textContent+=" · 步骤进度暂不可用";
-    if(d.syncedAt)$("chat-state").textContent+=" · 数据同步于 "+time(d.syncedAt);
+    syncChatStateBanner();
     const fingerprint=JSON.stringify([messages,progress]);
     if(fingerprint!==cs.fingerprint){if(cs.fingerprint)refreshTopologyAfterTurn();cs.fingerprint=fingerprint;renderChatMessages(messages);}
     void refreshContextMonitor();
-  }finally{if(version===cs.chatVersion){cs.chatLoading=false;scheduleConsolePoll();}}
+  }finally{
+    if(version===cs.chatVersion){
+      cs.chatLoading=false;
+      if(cs.chatPendingReload){cs.chatPendingReload=false;void loadChat().catch(fail);}
+      else scheduleConsolePoll();
+    }
+  }
 }
 
 export function initTrace() {
