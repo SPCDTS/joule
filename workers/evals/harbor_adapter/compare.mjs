@@ -9,7 +9,7 @@ import { pipeline } from "node:stream/promises";
 import { Readable } from "node:stream";
 import { parseArgs } from "node:util";
 import { localSubscription, codexCatalogModel } from "../local-codex.mjs";
-import { renderComparison } from "./report.mjs";
+import { nativeExecutorUnavailable, renderComparison } from "./report.mjs";
 import { modelGateway } from "../gateway.mjs";
 
 const { values, positionals } = parseArgs({ allowPositionals: true, options: {
@@ -89,9 +89,12 @@ async function trial(task, agent, index) {
       const resultPath = join(jobDir, item.name, "result.json");
       const result = await readFile(resultPath, "utf8").then(JSON.parse).catch(() => null);
       if (!result) continue;
-      const rewards = result.verifier_result?.rewards;
-      const issue = result.exception_info?.exception_type ?? (native && (!proxy.gateway.calls() || proxy.gateway.problem() || proxy.gateway.exhausted()) ? "ModelGatewayError" : null);
-      return { task: basename(task), agent, reward: issue ? null : rewards?.reward ?? null, issue,
+      const officialReward = result.verifier_result?.rewards?.reward ?? null;
+      const trajectory = native && officialReward === 0
+        ? await readFile(join(dirname(resultPath), "agent", "trajectory.json"), "utf8").then(JSON.parse).catch(() => null)
+        : null;
+      const issue = result.exception_info?.exception_type ?? (native && (!proxy.gateway.calls() || proxy.gateway.problem() || proxy.gateway.exhausted()) ? "ModelGatewayError" : nativeExecutorUnavailable(trajectory) ? "NativeExecutorUnavailable" : null);
+      return { task: basename(task), agent, officialReward, reward: issue ? null : officialReward, issue,
         resultPath, started: result.agent_execution?.started_at, ended: result.agent_execution?.finished_at,
         usage: result.agent_result ?? null };
     }

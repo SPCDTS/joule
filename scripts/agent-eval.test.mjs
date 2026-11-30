@@ -249,3 +249,15 @@ test("Harbor 对照保留零分、基础设施异常、缺测和原始证据", a
   assert.match(report, /执行异常 · ModelGatewayError/);
   assert.match(report, /logs \| 待运行 \| 奖励 1 · 1,234 输入 token/);
 });
+
+test("区分原生执行器整体掉线与正常命令失败，保留恢复后的 trial", async () => {
+  const { nativeExecutorUnavailable } = await import("../workers/evals/harbor_adapter/report.mjs");
+  const step = (content) => ({
+    tool_calls: [{ function_name: "exec", tool_call_id: "call1" }],
+    observation: { results: [{ content, source_call_id: "call1" }] },
+  });
+  const closed = step("gRPC code-mode session closed");
+  assert.equal(nativeExecutorUnavailable({ steps: [closed, closed] }), true);
+  assert.equal(nativeExecutorUnavailable({ steps: [closed, step("process exited with code 1")] }), false);
+  assert.equal(nativeExecutorUnavailable({ steps: [] }), false);
+});

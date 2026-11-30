@@ -1,5 +1,18 @@
 import { dirname, relative } from "node:path";
 
+// 只看原生执行器自身返回的错误，工具执行中正常的非零退出码仍交给官方 verifier。
+export function nativeExecutorUnavailable(trajectory) {
+  const outputs = [];
+  for (const step of trajectory?.steps ?? []) {
+    const calls = new Set((step.tool_calls ?? []).filter(c => c.function_name === "exec").map(c => c.tool_call_id));
+    for (const result of step.observation?.results ?? []) {
+      if (calls.has(result.source_call_id)) outputs.push(result.content);
+    }
+  }
+  const transport = /^(?:gRPC code-mode session closed$|gRPC code-mode execution failed:.*code-mode host transport failed|The exec runtime was replaced\. Stored values and running cells were lost\.)/s;
+  return outputs.length > 0 && outputs.every(output => typeof output === "string" && transport.test(output));
+}
+
 export function renderComparison(batch, model, results) {
   const rows = new Map();
   function cell(row) {
