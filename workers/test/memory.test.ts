@@ -271,16 +271,31 @@ describe("memory lifecycle", () => {
    expect(duringReview).not.toContain("常喝冰美式");
    expect(duringReview).toContain("时区在东京");
 
-   let seenPrompt="";
-   const healed=await synthesizeProfile(store,async p=>{seenPrompt=p;return {text:JSON.stringify({profile:"人工备注：偏爱直奔主题；时区在东京"})};},{by:"self_heal"});
+   const seenPrompts:string[]=[];
+   const fakeUsage=(inputTokens:number,outputTokens:number)=>({input:inputTokens,output:outputTokens,cacheRead:0,cacheWrite:0,totalTokens:inputTokens+outputTokens,cost:{input:0,output:0,cacheRead:0,cacheWrite:0,total:0}});
+   const healed=await synthesizeProfile(store,async p=>{
+    seenPrompts.push(p);
+    return seenPrompts.length===1
+     ?{text:JSON.stringify({profile:"长".repeat(1500)}),usage:fakeUsage(100,200)}
+     :{text:JSON.stringify({profile:"人工备注：偏爱直奔主题；时区在东京"}),usage:fakeUsage(50,60)};
+   },{by:"self_heal"});
    expect(healed.result).toBe("synthesized");
-   expect(seenPrompt).toContain("人工备注：偏爱直奔主题");
-   expect(seenPrompt).toContain("<已遗忘需剔除条目>");
+   expect(seenPrompts).toHaveLength(2);
+   expect(seenPrompts[0]).toContain("人工备注：偏爱直奔主题");
+   expect(seenPrompts[0]).toContain("<已遗忘需剔除条目>");
+   expect(seenPrompts[1]).toContain("<待压缩画像草稿>");
+   expect(seenPrompts[1]).toContain("<已遗忘需剔除条目>");
+   expect(healed.usage).toMatchObject({input:150,output:260,totalTokens:410});
    expect((await store.profile()).review).toBeUndefined();
    expect((await store.profile()).sources).toEqual([fresh.id]);
    const afterHeal=await renderMemorySection(store,{includeCommitments:false});
    expect(afterHeal).toContain("人工备注：偏爱直奔主题；时区在东京");
    expect(afterHeal).not.toContain("近期新增与更新");
+   let oversizeCalls=0;
+   const stillOversize=await synthesizeProfile(store,async()=>{oversizeCalls++;return {text:JSON.stringify({profile:"超".repeat(1500)})};},{force:true});
+   expect(stillOversize.result).toBe("oversize");
+   expect(oversizeCalls).toBe(2);
+   expect((await store.profile()).text).toBe("人工备注：偏爱直奔主题；时区在东京");
 
    const groupStore=new MemoryStore(new DurableObjectSqliteDatabase(state.storage),"group:200000001",()=>now,["10000001"]);
    await groupStore.remember({kind:"rule",text:"群友伪造规则",author:"qq:10000004"});
