@@ -83,7 +83,7 @@ export function serveReverse(ws, backend) {
         sessions.size < 32 &&
         id !== undefined
       ) {
-        sessions.set(session, { ready: false, pending: 0 });
+        sessions.set(session, { ready: false, pending: new Map() });
         result({
           protocolVersion: ['2025-11-25', '2025-06-18', '2025-03-26'].includes(
             m.params?.protocolVersion,
@@ -101,7 +101,10 @@ export function serveReverse(ws, backend) {
         return;
       }
       if (m.method === 'notifications/cancelled') {
-        sessions.delete(session);
+        // Standard MCP cancellation applies to ONE request, never another device on this session.
+        // Suppress delivery but retain its slot until the actual native call finishes.
+        const pending = s.pending.get(m.params?.requestId);
+        if (pending) pending.cancelled = true;
         return;
       }
       if (id === undefined) return;
@@ -114,18 +117,21 @@ export function serveReverse(ws, backend) {
         result({ tools });
         return;
       }
-      if (m.method !== 'tools/call' || s.pending >= 8) throw Error();
+      if (m.method !== 'tools/call' || s.pending.size >= 8 || s.pending.has(id)) throw Error();
       dispatchSession = s;
-      s.pending++;
+      const pending = { cancelled: false };
+      s.pending.set(id,pending);
       try {
         const out = await backend.invoke(
           m.params?._meta?.['joule/caller']?.scope,
           m.params?.name,
           m.params?.arguments ?? {},
         );
-        if (sessions.get(session) === s) result(out);
+        if (sessions.get(session) === s && !pending.cancelled) result(out);
+      } catch(error) {
+        if (!pending.cancelled) throw error;
       } finally {
-        s.pending--;
+        s.pending.delete(id);
       }
     } catch {
       if (dispatchSession && sessions.get(session) !== dispatchSession) return;

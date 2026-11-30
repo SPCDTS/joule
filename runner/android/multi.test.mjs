@@ -124,3 +124,19 @@ test('single-device configuration migrates its exact binding, invitation and spe
   assert.deepEqual(dispatched,[]);assert.deepEqual(readdirSync(used),[marker]);
   assert.deepEqual((await backend.invoke(scope,'list_tools',{space:second.space})).structuredContent.tools,[]);
 });
+
+test('reverse cancellation affects one request, keeps other devices and slots intact',async t=>{
+  const { EventEmitter }=await import('node:events'), socket=new EventEmitter(), frames=[];
+  socket.readyState=1;socket.send=raw=>frames.push(JSON.parse(raw).message);
+  socket.terminate=()=>assert.fail('unexpected close');
+  const a=Promise.withResolvers(),b=Promise.withResolvers(),active=[];
+  serveReverse(socket,{invoke:async(_scope,_name,args)=>{active.push(args.device);return (args.device==='a'?a:b).promise;}});
+  t.after(()=>socket.emit('close'));
+  const session=randomUUID(),emit=m=>socket.emit('message',Buffer.from(JSON.stringify({session,message:{jsonrpc:'2.0',...m}})),false);
+  emit({id:0,method:'initialize',params:{}});emit({method:'notifications/initialized'});
+  for(const [id,device] of [[1,'a'],[2,'b']])emit({id,method:'tools/call',params:{name:'call_tool',arguments:{device}}});
+  emit({method:'notifications/cancelled',params:{requestId:1}});
+  assert.deepEqual(active,['a','b']);b.resolve({content:[]});a.resolve({content:[]});
+  await new Promise(resolve=>setImmediate(resolve));emit({id:3,method:'ping'});
+  assert.deepEqual(frames.map(f=>f.id),[0,2,3]);assert.deepEqual(frames[2].result,{});
+});

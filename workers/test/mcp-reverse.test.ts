@@ -1,3 +1,4 @@
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { env, reset, runInDurableObject } from "cloudflare:test";
 import { afterEach, expect, it } from "vitest";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
@@ -18,7 +19,7 @@ const id = "fixture-node", bearer = "Bearer " + "a".repeat(43);
 const upgrade = (auth = "", suffix = "", serverId = id) => worker.fetch(new Request(env.PUBLIC_ORIGIN + "/mcp/reverse/" + serverId + suffix,
   { headers: { Upgrade: "websocket", ...(auth ? { Authorization: auth } : {}) } }), env);
 const limits = { ...MCP_CONFIG.limits, connectMs: 2000, callMs: 2000 };
-async function node(label: string, beforeReply?: (s: WebSocket) => void | Promise<void>, serverId = id, names = ["hello"]) {
+async function node(label: string, beforeReply?: (s: WebSocket, args?: Record<string, unknown>) => void | Promise<void>, serverId = id, names = ["hello"]) {
   const socket = (await upgrade(bearer, "", serverId)).webSocket!;
   const sessions = new Map<string, Transport>();
   async function receive(e: MessageEvent) {
@@ -28,7 +29,7 @@ async function node(label: string, beforeReply?: (s: WebSocket) => void | Promis
     if (!transport) {
       const sdk = new Server({ name: label, version: "1" }, { capabilities: { tools: {} } });
       sdk.setRequestHandler(ListToolsRequestSchema, () => ({ tools: names.map(name => ({ name, inputSchema: { type: "object" as const } })) }));
-      sdk.setRequestHandler(CallToolRequestSchema, async () => { await beforeReply?.(socket); return { content: [{ type: "text", text: serverId === "android" ? "private-fixture-reply" : label }] }; });
+      sdk.setRequestHandler(CallToolRequestSchema, async req => { await beforeReply?.(socket,req.params.arguments); return { content: [{ type: "text", text: serverId === "android" ? "private-fixture-reply" : label }] }; });
       transport = { async start() {}, async send(message) { socket.send(JSON.stringify({ session: frame.session, message })); },
         async close() { this.onclose?.(); } };
       sessions.set(frame.session, transport);
@@ -307,5 +308,62 @@ it("gates Android replies and records only a redacted receipt through ThreadMcp"
         expect(JSON.stringify(await flight)).toContain("private-fixture-reply");
       } finally { onDispatch = undefined; await mcp.close(); }
   } finally { socket.close(1000); }
+  });
+});
+
+it("Android device lanes dispatch B while A is held; A stays FIFO and cancelled work cannot dispatch", async () => {
+  const reg=env.REGISTRY.getByName("main"), serverId="android", group="group:200000001";
+  const owner:McpAuthority={scope:"owner",actor:"admin:web",generation:1,kind:"message",owner:true,replyChannel:"web"};
+  const actor:McpAuthority={...owner,scope:group,owner:false,actor:"10000003"};
+  const draft=await reg.mcpServerPut({id:serverId,transport:"reverse-websocket"},"absent");
+  const record=await reg.mcpCredentialPut(serverId,draft.revision,{Authorization:bearer});
+  await runInDurableObject(env.THREAD.getByName(group),async(_instance,state)=>{
+    const calls:string[]=[], hold=new Map<string,{entered:ReturnType<typeof Promise.withResolvers<void>>;release:ReturnType<typeof Promise.withResolvers<void>>}>();
+    const block=(id:string)=>{const h={entered:Promise.withResolvers<void>(),release:Promise.withResolvers<void>()};hold.set(id,h);return h;};
+    const socket=await node("android",async(_ws,args)=>{
+      const id=String(args?.item);calls.push(id);const h=hold.get(id); if(h){h.entered.resolve();await h.release.promise;}
+    },serverId,["call_tool"]);
+    const reg=env.REGISTRY.getByName("main");expect(await manageMcp(env,{action:"probe",id:serverId,expectedRevision:record.revision})).toMatchObject({status:"ready"});
+    const active=await reg.mcpServerActivate(serverId,(await reg.mcpServerGet(serverId)).revision,{allow:["call_tool"]});
+    if("error" in active) throw Error("activation_failed");
+    const db=new DurableObjectSqliteDatabase(state.storage);await db.exec(MCP_CATALOG_SCHEMA+"CREATE TABLE IF NOT EXISTS events(at INTEGER,kind TEXT,detail TEXT)");
+    const mcp=new ThreadMcp(db,env,createRegistry(),async()=>actor,{...MCP_CONFIG,servers:[active.server],limits:{...limits,callMs:3000,queuedPerConnection:4}},{scope:group});
+    try {
+      await mcp.restore();
+      const settings={tools:["call_tool"],actors:[actor.actor,"10000004"],resourceAllow:[],expiresAt:null};
+      let g=await mcp.setAccess(group,serverId,settings,"none",owner);await mcp.refreshAll();
+      const snap=await mcp.captureCapabilities(actor), name=snap.tools[0]!;
+      const run=(space:string,item:string,who=actor,context=BACKGROUND_CONTEXT)=>mcp.invoke({name,args:{space,item},operationId:item},async()=>who,context);
+      const a="android:device-a",b="android:device-b", c="android:device-c", other={...actor,actor:"10000004"};
+      const A=block("a1"), first=run(a,"a1");await A.entered.promise;
+      const second=run(a,"a2");
+      const B=block("b1"), independent=run(b,"b1");
+      const sequence=await Promise.race([B.entered.promise.then(()=>"B-dispatched"),new Promise(resolve=>setTimeout(()=>resolve("B-blocked-by-A"),800))]);
+      if(sequence!=="B-dispatched"){A.release.resolve();B.release.resolve();await Promise.all([first,second,independent]);}
+      expect(sequence).toBe("B-dispatched");
+      expect(calls).toEqual(["a1","b1"]);
+      B.release.resolve();expect((await independent).isError).not.toBe(true);
+      // An actual deadline while queued must not invoke or close another device's connection.
+      const deadline=AbortSignal.timeout(60);
+      await expect(run(a,"cancelled",actor,{...BACKGROUND_CONTEXT,abortSignal:deadline})).rejects.toThrow();
+      expect((await run(c,"c1",other)).isError).not.toBe(true);
+      expect(calls).not.toContain("cancelled");expect(calls).not.toContain("a2");
+      A.release.resolve();expect((await first).isError).not.toBe(true);expect((await second).isError).not.toBe(true);
+      expect(calls.filter(x=>x.startsWith("a"))).toEqual(["a1","a2"]);
+      const heldA=block("held-a"), withheld=run(a,"held-a");await heldA.entered.promise;
+      const heldB=block("held-b"), surviving=run(b,"held-b",other);await heldB.entered.promise;
+      g=await mcp.setAccess(group,serverId,{...settings,actors:[other.actor]},g.revision,owner);
+      heldA.release.resolve();heldB.release.resolve();
+      expect((await withheld).isError).toBe(true);expect((await surviving).isError).not.toBe(true);
+      expect((await run(a,"revoked")).isError).toBe(true);expect(calls).not.toContain("revoked");
+      expect(g.actors).toEqual([other.actor]);
+      // Fill the shared four-request budget with four different targets, not four per lane.
+      const groupOfFour=["a","b","c","d"].map(k=>{const h=block("fill-"+k);return {h,p:run("android:"+k,"fill-"+k,other)};});
+      await Promise.all(groupOfFour.map(x=>x.h.entered.promise));
+      const over=await run("android:e","overflow",other);
+      expect(over.isError).toBe(true);expect(calls).not.toContain("overflow");
+      groupOfFour.forEach(x=>x.h.release.resolve());
+      for(const x of groupOfFour)expect((await x.p).isError).not.toBe(true);
+    } finally {for(const h of hold.values())h.release.resolve();await mcp.close();socket.close(1000);}
   });
 });

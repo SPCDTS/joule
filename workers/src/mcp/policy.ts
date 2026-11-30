@@ -212,12 +212,13 @@ export class McpPolicyStore {
    return { kind: "execute", id };
   });
  }
- async finish(id: string, result: ToolExecutionResult, unknown = false, safeReceipt?: ToolExecutionResult) {
+ async finish(id: string, result: ToolExecutionResult, unknown = false, safeReceipt?: ToolExecutionResult, executingOnly = false) {
   await this.initialize();
+  const guard = executingOnly ? " AND status='executing'" : "";
   const state = unknown ? "unknown" : "succeeded", json = unknown ? null : receipt(safeReceipt ?? result, this.config.limits);
   await this.db.transaction(async tx => {
-   await tx.run("UPDATE mcp_invocations SET status=?,result_json=? WHERE id=?", state, json, id);
-   await tx.run("UPDATE mcp_approvals SET status=?,result_json=? WHERE id=?", unknown ? "unknown" : result.isError ? "rejected" : "succeeded", json, id);
+   await tx.run("UPDATE mcp_invocations SET status=?,result_json=? WHERE id=?" + guard, state, json, id);
+   await tx.run("UPDATE mcp_approvals SET status=?,result_json=? WHERE id=?" + guard, unknown ? "unknown" : result.isError ? "rejected" : "succeeded", json, id);
   });
  }
  async rejectUnclaimedApproval(scope: string, id: string, result: ToolExecutionResult) {
