@@ -8,7 +8,7 @@ import { renderQrPng } from "../shared/qrcode-png";
 
 export interface CuaPairingDeps {
   allowed(api: ToolExecutionApi, context: Context): Promise<boolean>;
-  issue(): Promise<IssuedPairing>;
+  issue(platform: "android" | "mac" | "windows"): Promise<IssuedPairing>;
   repository: Pick<MediaRepository, "put">;
   audit(detail: object): Promise<unknown>;
 }
@@ -46,7 +46,7 @@ export function createCuaPairingExtension(deps: CuaPairingDeps) {
             return { isError: true, output: [{ type: "text", text: "此工具仅限 owner 私聊交互回合或鉴权的 owner 网页；本轮请勿重试。" }] };
           }
           try {
-            const issued = await deps.issue();
+            const issued = await deps.issue(platform);
             const payload = buildPairingPayload(platform, issued);
             const png = renderQrPng(payload.qrText);
             const ref = await deps.repository.put({

@@ -1,0 +1,28 @@
+[Unit]
+Description=Existing Joule android reverse service and private device listener
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+SupplementaryGroups=joule-android-policy
+StateDirectory=joule-android
+StateDirectoryMode=0700
+UMask=0077
+WorkingDirectory=/opt/joule/android
+EnvironmentFile=/etc/joule/android/config
+LoadCredential=reverse-token:/etc/joule/android/reverse-token
+BindReadOnlyPaths=/etc/joule/android/access
+Environment=ANDROID_POLICY=/etc/joule/android/access/policy.json
+ExecStart=/usr/bin/node /opt/joule/android/vps.mjs
+Restart=always
+RestartSec=5
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+LimitNOFILE=1024
+
+[Install]
+WantedBy=multi-user.target

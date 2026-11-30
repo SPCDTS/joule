@@ -1,0 +1,64 @@
+import {realpathSync,readFileSync,writeFileSync,mkdirSync,statSync,lstatSync,openSync,fstatSync,closeSync,constants,mkdtempSync,rmSync} from 'node:fs';
+import {join} from 'node:path';
+import {generateKeyPairSync,createPrivateKey,createPublicKey,sign} from 'node:crypto';
+import {execFileSync} from 'node:child_process';
+import {pathToFileURL} from 'node:url';
+import {WebSocket} from 'ws';
+const protocol='joule-android-v1';
+function privateDir(dir){mkdirSync(dir,{recursive:true,mode:0o700});if(statSync(dir).mode&0o077)throw Error()}
+export async function claim(q,{dir,origin,relayOrigin,request=fetch}){
+ privateDir(dir);if(!q||q.v!==1||q.origin!==origin||new URL(origin).origin!==origin||!origin.startsWith('https://')||q.claimUrl!==origin+'/cua/join/android/claim'||typeof q.ticket!=='string'||q.ticket.length>512||!Number.isSafeInteger(q.expires)||Date.now()>=q.expires||q.expires>Date.now()+600000)throw Error();
+ const key=join(dir,'device.pem');try{writeFileSync(key,generateKeyPairSync('ed25519').privateKey.export({format:'pem',type:'pkcs8'}),{flag:'wx',mode:0o600})}catch(e){if(e.code!=='EEXIST')throw e}
+ const pk=createPublicKey(createPrivateKey(readFileSync(key))).export({format:'der',type:'spki'}).subarray(-32).toString('hex');
+ const res=await request(q.claimUrl,{method:'POST',redirect:'error',headers:{Authorization:'Bearer '+q.ticket,'X-Android-Public-Key':pk},signal:AbortSignal.timeout(8000)});
+ if(!res.ok)throw Error();const b=await res.json();
+ if(!/^android:[a-z0-9-]{1,48}$/.test(b.space)||!relayOrigin.startsWith('wss://')||new URL(relayOrigin).origin!==relayOrigin||b.relay!==relayOrigin+'/relay/v1/connect')throw Error();
+ writeFileSync(join(dir,'route.json'),JSON.stringify({space:b.space,relay:b.relay}),{mode:0o600,flag:'wx'});
+}
+export async function connect({url,space,key,arc,onReady=()=>{}}){
+ const tools=await arc.open();const names=new Set(tools.map(t=>t.name));
+ const ws=new WebSocket(url,protocol,{maxPayload:8*1024*1024,followRedirects:false,perMessageDeflate:false,rejectUnauthorized:true,handshakeTimeout:8000});
+ return new Promise((ok,no)=>{let stage=0,busy=false;const timer=setTimeout(()=>ws.terminate(),10000);
+ ws.on('error',()=>ws.terminate());ws.on('close',()=>{clearTimeout(timer);ok()});
+ ws.on('message',async(b,bin)=>{try{
+  if(bin)throw Error();const m=JSON.parse(b);
+  if(!stage){if(m.type!=='challenge'||m.space!==space||!/^[a-f0-9]{64}$/.test(m.nonce))throw Error();stage++;
+   ws.send(JSON.stringify({type:'hello',space,sig:sign(null,Buffer.from(['JOULE-ANDROID/1',space,m.nonce].join('\n')),key).toString('base64'),tools}));return}
+  if(stage===1){if(m.type!=='ready')throw Error();stage++;clearTimeout(timer);onReady();return}
+  if(m.type!=='call'||!names.has(m.name)||busy||!/^[a-f0-9]{32}$/.test(m.id))throw Error();busy=true;
+  const data=await arc.call(m.name,m.arguments);if(ws.readyState===1)ws.send(JSON.stringify({type:'reply',id:m.id,result:data}));busy=false;
+ }catch{ws.terminate()}})});
+}
+// Fixed localhost only. ARC authentication never leaves the phone; do not share its token with the relay.
+export function localArc(tokenFile,port=8080){
+ function token(){
+  const fd=openSync(tokenFile,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
+  try{const st=fstatSync(fd);if(!st.isFile()||st.uid!==process.getuid()||(st.mode&0o077)||st.nlink!==1||st.size<1||st.size>1024)throw Error();
+    const value=readFileSync(fd,'utf8').trim();if(!value||/[\r\n]/.test(value))throw Error();return value;
+  }finally{closeSync(fd)}
+ }let seq=0,session,version='2025-11-25';
+ async function rpc(method,params,note=false){
+  const id=++seq,res=await fetch('http://127.0.0.1:'+port+'/mcp',{method:'POST',redirect:'error',signal:AbortSignal.timeout(45000),headers:{Authorization:'Bearer '+token(),Accept:'application/json, text/event-stream','Content-Type':'application/json','MCP-Protocol-Version':version,...session?{'Mcp-Session-Id':session}:{}},body:JSON.stringify({jsonrpc:'2.0',...note?{}:{id},method,params})});
+  if(method==='initialize')session=res.headers.get('mcp-session-id');
+  if(note&&[202,204].includes(res.status))return;if(!res.ok)throw Error();let bytes=0,buffer='';const decoder=new TextDecoder();
+  const sse=res.headers.get('content-type')?.startsWith('text/event-stream');
+  for await(const chunk of res.body){bytes+=chunk.length;if(bytes>7*1024*1024)throw Error();buffer+=decoder.decode(chunk,{stream:true});
+   if(sse){let end;while((end=/\r?\n\r?\n/.exec(buffer))){const frame=buffer.slice(0,end.index);buffer=buffer.slice(end.index+end[0].length);const data=frame.split(/\r?\n/).filter(l=>l.startsWith('data:')).map(l=>l.slice(5).trimStart()).join('\n');if(data){const msg=JSON.parse(data);if(msg.id===id&&msg.jsonrpc==='2.0'&&msg.result)return msg.result}}}}
+  const msg=JSON.parse(buffer+decoder.decode());if(msg.id!==id||msg.jsonrpc!=='2.0'||!msg.result)throw Error();return msg.result;
+ }
+ return {async open(){const init=await rpc('initialize',{protocolVersion:version,capabilities:{},clientInfo:{name:'joule-android',version:'1'}});if(!init.capabilities?.tools||!['2025-03-26','2025-06-18','2025-11-25'].includes(init.protocolVersion))throw Error();version=init.protocolVersion;
+  await rpc('notifications/initialized',{},true);let cursor;const out=[],seen=new Set();do{const r=await rpc('tools/list',cursor?{cursor}:{});if(!Array.isArray(r.tools)||seen.has(cursor)||seen.size>=64)throw Error();seen.add(cursor);out.push(...r.tools);cursor=r.nextCursor;if(out.length>256)throw Error()}while(cursor);return out},call:(name,args)=>rpc('tools/call',{name,arguments:args})};
+}
+async function main(){process.umask(0o077);const dir=join(process.env.HOME,'.joule-android');privateDir(dir);
+ if(process.argv[2]==='enroll'){const tmp=mkdtempSync(join(dir,'qr-'));try{
+ const png=join(tmp,'input.png');execFileSync('termux-storage-get',[png],{stdio:'ignore',timeout:120000});if(statSync(png).size>2*1024*1024)throw Error();
+ const qr=execFileSync('zbarimg',['--quiet','--raw',png],{maxBuffer:2048,stdio:['ignore','pipe','ignore']});await claim(JSON.parse(qr),{dir,origin:process.env.JOULE_OWNER_ORIGIN,relayOrigin:process.env.JOULE_RELAY_ORIGIN});
+ }finally{rmSync(tmp,{recursive:true,force:true})}return}
+ if(process.argv[2]!=='run')throw Error();
+ const defaultCache=join(process.env.HOME,'.arc-lan-auth-v1');
+ if(!process.env.ARC_TOKEN_FILE){const d=lstatSync(defaultCache);if(!d.isDirectory()||d.uid!==process.getuid()||(d.mode&0o777)!==0o700)throw Error()}
+ const route=JSON.parse(readFileSync(join(dir,'route.json'))),key=createPrivateKey(readFileSync(join(dir,'device.pem')));
+ if(!route.relay.startsWith('wss://')||route.relay!==process.env.JOULE_RELAY_ORIGIN+'/relay/v1/connect')throw Error();
+ for(;;){try{await connect({url:route.relay,space:route.space,key,arc:localArc(process.env.ARC_TOKEN_FILE||join(process.env.HOME,'.arc-lan-auth-v1','arc.key'))})}catch{}await new Promise(r=>setTimeout(r,4000+Math.random()*2000))}
+}
+if(process.argv[1]&&import.meta.url===pathToFileURL(realpathSync(process.argv[1])).href)main().catch(()=>{console.error('Android operation failed; do not replay enrollment automatically');process.exitCode=1});

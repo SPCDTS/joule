@@ -995,7 +995,7 @@ it('cua_pair_device 仅限 owner 生成接入二维码存 R2，不泄露裸票�
     const androidData = JSON.parse(androidText) as { platform: string; qrFormat: string; claimUrl: string; send: { images: string[] }; command?: string; qrSchema?: string[] };
     expect(androidData.platform).toBe('android');
     expect(androidData.qrFormat).toBe('json');
-    expect(androidData.claimUrl).toBe(env.PUBLIC_ORIGIN + '/cua/join/claim');
+    expect(androidData.claimUrl).toBe(env.PUBLIC_ORIGIN + '/cua/join/android/claim');
     expect(androidData.command).toBeUndefined();
     expect(androidData.qrSchema).toEqual(['v', 'origin', 'claimUrl', 'ticket', 'expires']);
     expect(androidData.send.images).toHaveLength(1);

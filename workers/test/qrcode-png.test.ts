@@ -46,7 +46,7 @@ it("renderQrPng 生成合法 8-bit 灰度二维码 PNG（含四周白边与黑�
   const sample = JSON.stringify({
     v: 1,
     origin: "https://agent.example.test",
-    claimUrl: "https://agent.example.test/cua/join/claim",
+    claimUrl: "https://agent.example.test/cua/join/android/claim",
     ticket: `${crypto.randomUUID()}.${Date.now() + 600_000}.${"a".repeat(64)}.${"b".repeat(64)}`,
     expires: Date.now() + 600_000,
   });
@@ -90,7 +90,7 @@ it("buildPairingPayload 区分 android JSON 与 mac/windows 接入命令", () =>
   assert.deepEqual(JSON.parse(android.qrText), {
     v: 1,
     origin: issued.origin,
-    claimUrl: "https://agent.example.test/cua/join/claim",
+    claimUrl: "https://agent.example.test/cua/join/android/claim",
     ticket: issued.ticket,
     expires: issued.expires,
   });

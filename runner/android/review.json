@@ -1,0 +1,186 @@
+{
+  "android_get_screen_state": {
+    "tier": "sensitive",
+    "signature": "471e900627417a4e61b078e2b0ad4b6a978191d7ef38c2b9483161ab5d0cc27f"
+  },
+  "android_press_back": {
+    "tier": "interaction",
+    "signature": "72ed2438bcf247584e109bab1a9a9b1a77a5dd2c6b1618ea169ba3d5710baa03"
+  },
+  "android_press_home": {
+    "tier": "interaction",
+    "signature": "8e9024e0f388fdca4e7c12dd60c8093781640881fe7fcf6a735e6ff54ba051e5"
+  },
+  "android_press_recents": {
+    "tier": "interaction",
+    "signature": "ef7eeb9782a84933929fd93a617e16057486aeb3db34e5ff67cdd4584b219dd0"
+  },
+  "android_open_notifications": {
+    "tier": "sensitive",
+    "signature": "1602f29fbc8d003b0d43a7f06fd07fe01585af64ab57f21d61c981b1f6fd1e71"
+  },
+  "android_open_quick_settings": {
+    "tier": "sensitive",
+    "signature": "da0cf7bb4af5d8278fb73ab1db8d3936816013997eda0fd873b6a7bde659f3a7"
+  },
+  "android_dismiss_keyboard": {
+    "tier": "interaction",
+    "signature": "44aacaf2318c8e27593115f124e82cdf120ad6d1496fdf3a6231eab08d7d7f78"
+  },
+  "android_tap": {
+    "tier": "interaction",
+    "signature": "48ce4711ed284fc232184d0fd3cb21f8cc2eb7c530b980e43948ff06711be85b"
+  },
+  "android_long_press": {
+    "tier": "interaction",
+    "signature": "2ed0e4d1b3145f11544abce958bf164d76aab5d7b48bb26e1394682ce09a5420"
+  },
+  "android_double_tap": {
+    "tier": "interaction",
+    "signature": "0d4df209b7889a92669008a332e4d2ad80b330af262db23941a5ba0d80955c4f"
+  },
+  "android_swipe": {
+    "tier": "interaction",
+    "signature": "e6ff930f19f0b35af5bbd30f13e00594a0899c814de6ce0992df61053f6a97d6"
+  },
+  "android_scroll": {
+    "tier": "interaction",
+    "signature": "7bd9116349834e954d67e8f90d85faa7dc373ad1a9f4c1a3620858c2fc2fd87d"
+  },
+  "android_pinch": {
+    "tier": "interaction",
+    "signature": "34431469030e8c415b3a873a240337b2384da9a3d4cae745e6e386b1db81d931"
+  },
+  "android_custom_gesture": {
+    "tier": "interaction",
+    "signature": "996705df4dad5ccf4f3cdada5de3facb73b2448eda71fee429a664c289a850c0"
+  },
+  "android_find_nodes": {
+    "tier": "sensitive",
+    "signature": "0d29f0751c1ae0acef39cdc1a66190c799e572c6df9bcbabcd6a1c79b512df0d"
+  },
+  "android_click_node": {
+    "tier": "interaction",
+    "signature": "0ae5dc03ed64db91c2f40f699c9fb00cdd92dc6ba68b8cafbd428835c0df1e3e"
+  },
+  "android_long_click_node": {
+    "tier": "interaction",
+    "signature": "2bd42f645913d6168d7f058a75e7ec26ade5c7c03e48e16c1f9467e10923b9a8"
+  },
+  "android_perform_node_action": {
+    "tier": "sensitive",
+    "signature": "c60d82fc8e1fd0bf4a3a44f3a061271039950600d883f090ae8eb8c95f687061"
+  },
+  "android_tap_node": {
+    "tier": "interaction",
+    "signature": "b0cc8fcf51ced42b32d9df8bed061d85c52505d7d41373219752a564d2b671b6"
+  },
+  "android_scroll_to_node": {
+    "tier": "interaction",
+    "signature": "e490e575264eb682e976179637eef0d40a9b254479bc6fc3eb6135268589689d"
+  },
+  "android_scroll_node": {
+    "tier": "interaction",
+    "signature": "5f83dff087df21a7dc6dc324cde77cc76273708f05d956a645e42e129e374b2b"
+  },
+  "android_type_append_text": {
+    "tier": "sensitive",
+    "signature": "21a4c47006acbd1718a322884e50ed826024bcc456de592be491d715ce8204f6"
+  },
+  "android_type_insert_text": {
+    "tier": "sensitive",
+    "signature": "503267e76e3ebb0eb7330a402e504030a4bc8856d05959b6294ec04fdfb6ee45"
+  },
+  "android_type_replace_text": {
+    "tier": "sensitive",
+    "signature": "4c0519723bff9cf26561b796a6c8b471c267488496e4b45498d4165053426788"
+  },
+  "android_type_clear_text": {
+    "tier": "sensitive",
+    "signature": "f998300d08fe83cfdf140e2ff515598bcd82e988c285d2c0ff5f4b794ca60167"
+  },
+  "android_press_key": {
+    "tier": "interaction",
+    "signature": "15f3e847badca1d2b6c35b0eca4bcb354cf07dfb7c15ae6fb9362166f396228c"
+  },
+  "android_get_clipboard": {
+    "tier": "sensitive",
+    "signature": "ae88b37caa78c23d225b92171a2b4eea79e1fa75e765fd9b3fd2e65ebcc7dfa8"
+  },
+  "android_set_clipboard": {
+    "tier": "sensitive",
+    "signature": "b18a2293da85330dc933ccda6b69a0d3135734c6b46edcdcc18e2d312264fb06"
+  },
+  "android_wait_for_node": {
+    "tier": "sensitive",
+    "signature": "8ea5762853655338763af955cd5dde20174fcdce83fb230150d33751b0f2dbd4"
+  },
+  "android_wait_for_idle": {
+    "tier": "read",
+    "signature": "6b6e7397a099c5e48138221bd96e155496eb04819cbd0d17bd9b08e1bf4d6e08"
+  },
+  "android_get_node_details": {
+    "tier": "sensitive",
+    "signature": "4a5ea8d6537477444a9785bd49f8485e32037a028600acb52115d6ee5b53a267"
+  },
+  "android_list_storage_locations": {
+    "tier": "sensitive",
+    "signature": "a0504cb7979b54138143be400e6b38721af81f7d60681366f172976f7cf7f230"
+  },
+  "android_list_files": {
+    "tier": "sensitive",
+    "signature": "f3e5a59b0d5fe04f33aef3d0a6af83530f085ead6f5ea5db003d4ea7de9f4809"
+  },
+  "android_read_file": {
+    "tier": "sensitive",
+    "signature": "056a711e17fa5c4d9432759d6375e8766e63132dce652fa64b778804c8ddd1d5"
+  },
+  "android_write_file": {
+    "tier": "sensitive",
+    "signature": "7356f95ce684786c0e5bdd21b03a4f8c0d59aaa9fc747ae12974fa0bb21fd7ba"
+  },
+  "android_append_file": {
+    "tier": "sensitive",
+    "signature": "8a7feff377d319002ab8b2ca698e07f6a0bc6dccca83cde962a7f32dadbdcd97"
+  },
+  "android_file_replace": {
+    "tier": "sensitive",
+    "signature": "1338d6e64333dc9983fdd02e2cb8c14273dc5c9a7c30e2ab276550362efb2c79"
+  },
+  "android_download_from_url": {
+    "tier": "restricted",
+    "signature": "6f3f92c8fdf001480d2a993d07485695a6530d60a84c57f0007cec11aeb35eef"
+  },
+  "android_delete_file": {
+    "tier": "sensitive",
+    "signature": "4455895a3ca46313bf1e7d6691cf1acc69516322a9fd0e6f59425a46ef88e293"
+  },
+  "android_open_app": {
+    "tier": "interaction",
+    "signature": "088bd50bf509a2098dfa9e14cb5ed6961d3ef24763374a7da6d985e5dffc6012"
+  },
+  "android_list_apps": {
+    "tier": "sensitive",
+    "signature": "43e135b3be587a54c4acb3e3796ab185dcfd1fcf7ab144e11a7898071a9378a2"
+  },
+  "android_close_app": {
+    "tier": "sensitive",
+    "signature": "b887c35602e3d9810d602982d5abe5994cccc7c293b224fd43bcbfff5741c944"
+  },
+  "android_send_intent": {
+    "tier": "restricted",
+    "signature": "e92070348b6eb7aaf1dc110b27d3c87698523f1aaba93d2fa5141c7f2c2f2a87"
+  },
+  "android_open_uri": {
+    "tier": "restricted",
+    "signature": "f737275f4ee8ef807b399a626fedbfbb22b214a0e98681373cb1a5f2972b2bb5"
+  },
+  "android_get_shared_content": {
+    "tier": "restricted",
+    "signature": "90776e0df00657f3d188cd080ffc880eaa57154b5e337ab68d7d9fffdfb14301"
+  },
+  "android_share_file_via_web": {
+    "tier": "restricted",
+    "signature": "e4316ee8f3e557574a48b2ad4c7c1df4db6b8983ad64b6ffb5f769bb2a748b62"
+  }
+}

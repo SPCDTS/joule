@@ -18,6 +18,7 @@
 		path /relay/v1/connect
 		header Upgrade websocket
 		header X-Cua-Machine-Id {args[0]}
+		not header Sec-WebSocket-Protocol joule-android-v1
 	}
 	handle @{args[0]} {
 		reverse_proxy 127.0.0.1:{args[1]} {

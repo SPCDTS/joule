@@ -338,7 +338,8 @@ export class ThreadMcp {
           return result;
         }
         const grantRevision = isEnvironmentTool(tool.name) && authority.scope !== 'owner' ? (await this.policy.grant(authority.scope, entry.server.id))?.revision : undefined;
-        const mutation = !(entry.server.tools.readOnly ?? entry.server.tools.eventAllow).includes(tool.name);
+        const nativeAndroidCall = entry.server.id === 'android' && tool.name === 'call_tool';
+        const mutation = nativeAndroidCall || !(entry.server.tools.readOnly ?? entry.server.tools.eventAllow).includes(tool.name);
         if (mutation) {
           const claim = await this.policy.claim({ authority, server: entry.server.id, name, contract: toolNames(entry.catalog, current).fullDigest,
             args: owned, operationId }, await this.policy.requiresApproval(authority, entry.server, tool.name));
@@ -370,7 +371,15 @@ export class ThreadMcp {
         outputBytes = jsonBytes(remote);
         const result = convertMcpResult(remote, output, this.config.limits);
         classification = remote.isError ? "remote_error" : result.isError ? "result_rejected" : "ok";
-        if (claimId) await this.policy.finish(claimId, result);
+        if (nativeAndroidCall) {
+          const recipient = await authorized();
+          if (!recipient || callerScope(recipient) !== scope || !await this.current(entry)) {
+            if (claimId) await this.policy.finish(claimId,mcpFailure('outcome_unknown'),true);
+            return mcpFailure('denied');
+          }
+        }
+        // A native reply may contain private device data. Never cache it in a mutation receipt.
+        if (claimId) await this.policy.finish(claimId, nativeAndroidCall ? mcpFailure('already_dispatched') : result);
         return result;
       });
     } catch (error) {

@@ -50,6 +50,12 @@ jobs:
         run: npm --prefix runner ci
       # 包含类型检查、测试卫生门禁、Vitest（附耗时摘要与红线）、独立 Node 测试及不发布的打包检查。
       - run: npm --prefix workers run typecheck
+      - if: needs.native-changes.outputs.changed == 'true'
+        run: |
+          npm --prefix runner run test:android
+          node deploy/android/build.mjs "$RUNNER_TEMP/android-release"
+          (cd "$RUNNER_TEMP" && apt-get download caddy && dpkg-deb -x caddy_*.deb caddy-test)
+          CADDY_BIN="$RUNNER_TEMP/caddy-test/usr/bin/caddy" node deploy/android/route-test.mjs
       - run: python3 -B -m unittest discover -s deploy/cua/ci
       - run: npm run test:ci
       - name: Exercise agent evaluation and reporting

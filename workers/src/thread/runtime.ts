@@ -388,7 +388,7 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
     }));
     registry.install(createCuaPairingExtension({
       allowed: ownerMayManage,
-      issue: () => issuePairingTicket(host.env),
+      issue: platform => issuePairingTicket(host.env, platform === "android" ? "android" : "cua"),
       repository: new MediaRepository({ bucket: host.env.ASSETS, scope: memory.ns }),
       audit: detail => host.audit("cua_pairing", detail),
     }));

@@ -12,11 +12,13 @@
     "start": "node src/cli.ts",
     "test": "node --test test/*.test.ts",
     "test:wsb": "npm run build && node scripts/smoke-wsb.ts",
-    "typecheck": "tsc -p tsconfig.json --noEmit"
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test:android": "node --test android/*.test.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.1",
-    "typebox": "1.3.27"
+    "typebox": "1.3.27",
+    "ws": "8.23.0"
   },
   "devDependencies": {
     "@types/node": "26.6.5",
