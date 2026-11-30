@@ -13,7 +13,7 @@ import {WebSocket,WebSocketServer} from 'ws';
 import {build} from 'esbuild';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {android,digest} from './native.mjs';
-import {claim,connect,localArc} from './phone.mjs';
+import {claim,connect,localArc,decodeQR} from './phone.mjs';
 import {serveReverse} from './vps.mjs';
 
 test('test ticket -> Worker claim -> signed device -> native ARC over HTTP -> scoped reply + revocation', {timeout:15000},async()=>{
@@ -47,7 +47,9 @@ test('test ticket -> Worker claim -> signed device -> native ARC over HTTP -> sc
  BRIDGE:{getByName:()=>({fetch:async()=>{const sid=randomUUID(),sock=new EventTarget();sock.accept=()=>{};sock.readyState=1;
  sock.send=data=>send(sid,JSON.parse(data));sock.close=()=>{pending.delete(sid);hub.send(JSON.stringify({session:sid,close:true}))};
  pending.set(sid,m=>sock.dispatchEvent(new MessageEvent('message',{data:JSON.stringify(m)})));return {webSocket:sock}}})}};
- const ticket=await issuePairingTicket(env,'android'),q=JSON.parse(buildPairingPayload('android',ticket).qrText);
+ const encoder=join(dir,'render.mjs');await build({entryPoints:[fileURLToPath(new URL('../../workers/src/shared/qrcode-png.ts',import.meta.url))],platform:'node',format:'esm',bundle:true,outfile:encoder});
+ const {renderQrPng}=await import(pathToFileURL(encoder));
+ const ticket=await issuePairingTicket(env,'android'),q=decodeQR(Buffer.from(renderQrPng(buildPairingPayload('android',ticket).qrText)));
  const request=(url,init)=>devicePairing(new Request(url,init),env);
  assert.equal((await request(origin+'/cua/join/claim',{method:'POST',headers:{Authorization:'Bearer '+ticket.ticket,'X-Cua-Client':'a'.repeat(64)}})).status,401);
  const phoneDir=join(dir,'phone');await claim(q,{dir:phoneDir,origin,relayOrigin:ro,request});

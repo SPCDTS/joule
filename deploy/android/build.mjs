@@ -7,5 +7,5 @@ import {createHash} from 'node:crypto';
 const require=createRequire(new URL('../../runner/package.json',import.meta.url)),{build}=require('esbuild');
 const src=fileURLToPath(new URL('../../runner/android/',import.meta.url)),out=resolve(process.argv[2]);mkdirSync(out,{recursive:false,mode:0o700});
 for(const entry of ['phone','vps'])await build({entryPoints:[join(src,entry+'.mjs')],outfile:join(out,entry+'.mjs'),bundle:true,platform:'node',format:'esm',target:'node24',banner:{js:"import {createRequire as __requireFrom} from 'node:module'; const require=__requireFrom(import.meta.url);"}});
-copyFileSync(join(src,'review.json'),join(out,'review.json'));copyFileSync(require.resolve('ws/package.json').replace(/package\.json$/,'LICENSE'),join(out,'ws-LICENSE'));
-writeFileSync(join(out,'SHA256SUMS'),['phone.mjs','vps.mjs','review.json','ws-LICENSE'].map(f=>createHash('sha256').update(readFileSync(join(out,f))).digest('hex')+'  '+f).join('\n')+'\n');
+copyFileSync(join(src,'review.json'),join(out,'review.json'));for(const dep of ['ws','jsqr','pngjs'])copyFileSync(require.resolve(dep+'/package.json').replace(/package\.json$/,'LICENSE'),join(out,dep+'-LICENSE'));
+writeFileSync(join(out,'SHA256SUMS'),['phone.mjs','vps.mjs','review.json','ws-LICENSE','jsqr-LICENSE','pngjs-LICENSE'].map(f=>createHash('sha256').update(readFileSync(join(out,f))).digest('hex')+'  '+f).join('\n')+'\n');

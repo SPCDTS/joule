@@ -4,6 +4,18 @@ import {generateKeyPairSync,createPrivateKey,createPublicKey,sign} from 'node:cr
 import {execFileSync} from 'node:child_process';
 import {pathToFileURL} from 'node:url';
 import {WebSocket} from 'ws';
+import jsQR from 'jsqr';
+import pngjs from 'pngjs';
+export function decodeQR(bytes){
+ if(!Buffer.isBuffer(bytes)||bytes.length<33||bytes.length>2*1024*1024||bytes.subarray(0,8).toString('hex')!=='89504e470d0a1a0a'||bytes.toString('ascii',12,16)!=='IHDR')throw Error();
+ const h=bytes.readUInt32BE(20),w=bytes.readUInt32BE(16);if(!w||!h||h>1536||w>1536||bytes[28]!==0)throw Error();
+ const img=pngjs.PNG.sync.read(bytes),code=jsQR(new Uint8ClampedArray(img.data),w,h);
+ if(!code||code.data.length>2048)throw Error();return JSON.parse(code.data);
+}
+function readQR(path){
+ const fd=openSync(path,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
+ try{const s=fstatSync(fd);if(!s.isFile()||s.uid!==process.getuid()||s.size>2*1024*1024||s.nlink!==1)throw Error();return decodeQR(readFileSync(fd))}finally{closeSync(fd)}
+}
 const protocol='joule-android-v1';
 function privateDir(dir){mkdirSync(dir,{recursive:true,mode:0o700});if(statSync(dir).mode&0o077)throw Error()}
 export async function claim(q,{dir,origin,relayOrigin,request=fetch}){
@@ -50,9 +62,18 @@ export function localArc(tokenFile,port=8080){
   await rpc('notifications/initialized',{},true);let cursor;const out=[],seen=new Set();do{const r=await rpc('tools/list',cursor?{cursor}:{});if(!Array.isArray(r.tools)||seen.has(cursor)||seen.size>=64)throw Error();seen.add(cursor);out.push(...r.tools);cursor=r.nextCursor;if(out.length>256)throw Error()}while(cursor);return out},call:(name,args)=>rpc('tools/call',{name,arguments:args})};
 }
 async function main(){process.umask(0o077);const dir=join(process.env.HOME,'.joule-android');privateDir(dir);
+ const options={dir,origin:process.env.JOULE_OWNER_ORIGIN,relayOrigin:process.env.JOULE_RELAY_ORIGIN};
+ if(['enroll-file','check-file'].includes(process.argv[2])){
+  const file=process.argv[3],downloads=join(process.env.HOME,'downloads');if(!file||!/^[A-Za-z0-9_-]{1,64}\.png$/.test(file)||!lstatSync(downloads).isDirectory())throw Error();
+  const qr=readQR(join(downloads,file));if(process.argv[2]==='check-file'){
+   if(qr.v!==1||qr.probe!=='joule-android-preflight'||Object.keys(qr).length!==2)throw Error();
+   console.log('Sample verified; no claim attempted');return;
+  }
+  await claim(qr,options);return;
+ }
  if(process.argv[2]==='enroll'){const tmp=mkdtempSync(join(dir,'qr-'));try{
  const png=join(tmp,'input.png');execFileSync('termux-storage-get',[png],{stdio:'ignore',timeout:120000});if(statSync(png).size>2*1024*1024)throw Error();
- const qr=execFileSync('zbarimg',['--quiet','--raw',png],{maxBuffer:2048,stdio:['ignore','pipe','ignore']});await claim(JSON.parse(qr),{dir,origin:process.env.JOULE_OWNER_ORIGIN,relayOrigin:process.env.JOULE_RELAY_ORIGIN});
+ await claim(readQR(png),options);
  }finally{rmSync(tmp,{recursive:true,force:true})}return}
  if(process.argv[2]!=='run')throw Error();
  const defaultCache=join(process.env.HOME,'.arc-lan-auth-v1');
