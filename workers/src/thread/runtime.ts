@@ -33,6 +33,8 @@ import { cleanOutgoing } from '../send-clean';
 import { createWebPageTool } from '../tools/web-page';
 import { createImageTool } from '../tools/imagegen';
 import { createAccessExtension } from '../tools/access';
+import { createCuaPairingExtension } from '../tools/cua-pairing';
+import { issuePairingTicket } from '../cua/pairing';
 import { createCloudflareExtension } from '../tools/cloudflare';
 import { createModelManagementExtension } from '../tools/model';
 import { createOpsExtension } from '../tools/ops';
@@ -364,6 +366,12 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
         return id ? 'qq:' + id : undefined;
       },
       registry:()=>host.env.REGISTRY.getByName("main"),bridge:()=>host.env.BRIDGE.getByName("napcat"),
+    }));
+    registry.install(createCuaPairingExtension({
+      allowed: ownerMayManage,
+      issue: () => issuePairingTicket(host.env),
+      repository: new MediaRepository({ bucket: host.env.ASSETS, scope: memory.ns }),
+      audit: detail => host.audit("cua_pairing", detail),
     }));
   }
   registry.install(createWorkspaceAdminExtension({
