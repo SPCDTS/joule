@@ -11,7 +11,7 @@ import { MCP_POLICY_SCHEMA } from "./mcp/policy";
 import { createWorkspaceAdminApi, type WorkspaceAdminApi, type WorkspaceMergeInput } from "./sandbox/admin";
 import type { Delivery, DeliverySource } from "./delivery";
 import { MediaRepository, gcMediaTickets, type AssetRef } from "./media/repository";
-import type { McpAuthority, McpToolSelection } from "./mcp/access";
+import { narrowMcpSnapshot, type McpAuthority, type McpToolSelection } from "./mcp/access";
 import type { SubagentCodingOperation, SubagentCapabilityHost } from "./mcp/delegated";
 import { DurableObject } from "cloudflare:workers";
 import { MemoryManager } from "./memory/management";
@@ -43,6 +43,7 @@ import type { ScheduleAccess } from "./schedule/tools";
 import { parseScheduleInputKey } from "./schedule/run";
 import type { EventRunStatus } from "./events/model";
 import { SkillCatalog } from "./skills";
+import { narrowSkillRuntimeSnapshot } from "./skill-runtime/grants";
 import { executeResolvedSkillBash, jsonToolResult, skillRuntimeErrorCode } from "./skill-runtime/tools";
 import { ParentSubagents, SUBAGENT_SCHEMA, type SubagentCaller, type SubagentOrigin } from "./subagent/parent";
 import { subagentName, RETENTION_MS, type SubagentIdentity, type ParentSubagentStatus, type SubagentReport } from "./subagent/model";
@@ -722,9 +723,32 @@ export class ThreadDO extends DurableObject<Env> {
   private async narrowAgentRecipient(args: AgentSend, input?: InboundRow, caller?: SubagentIdentity): Promise<void> {
     const child = childAddress(args.to);
     if (child?.parent === await this.namespace()) {
-      const identity = caller ?? (input?.kind === "message" ? { turn: "message" as const,
-        as: { userId: input.user_id, nickname: input.nickname, owner: isWebAdmin(input) || ownerIds(this.env).includes(input.user_id),
-          ...(isWebAdmin(input) ? { admin: true as const } : {}) } } : { turn: "agent" as const });
+      let identity: SubagentIdentity | undefined = caller;
+      if (!identity) {
+        if (input?.kind === "message") {
+          identity = {
+            turn: "message",
+            as: {
+              userId: input.user_id, nickname: input.nickname,
+              owner: isWebAdmin(input) || ownerIds(this.env).includes(input.user_id),
+              ...(isWebAdmin(input) ? { admin: true as const } : {}),
+            },
+          };
+        } else if (input?.kind === "subagent") {
+          const report = await this.subagentReportSource(input);
+          identity = report
+            ? {
+                turn: "subagent",
+                as: {
+                  userId: input.user_id, nickname: input.nickname, owner: report.owner,
+                  ...(isWebAdmin(input) ? { admin: true as const } : {}),
+                },
+              }
+            : { turn: "agent" };
+        } else {
+          identity = { turn: "agent" };
+        }
+      }
       await this.subagents.narrow(child.id, identity);
     }
   }
@@ -1020,34 +1044,66 @@ export class ThreadDO extends DurableObject<Env> {
     return { bytes };
   }
 
-  private async subagentCaller(input: InboundRow | undefined, { spawn = false, sandboxId, mcpTools }: { spawn?: boolean; sandboxId?: string; mcpTools?: McpToolSelection }): Promise<SubagentCaller | undefined> {
-    if (input?.kind !== "message" || !input.turn_id || input.user_id === input.self_id || input.session_generation !== await this.sessionGeneration()) return;
+  private async subagentReportSource(input: InboundRow | undefined) {
+    if (input?.kind !== "subagent" || !input.turn_id || input.user_id === input.self_id || input.session_generation !== await this.sessionGeneration()) return;
+    const sourceId = /^subagent-report:([0-9a-f-]{36}):/.exec(input.message_id)?.[1];
+    if (!sourceId) return;
+    const sourceAccess = await this.subagentAccess(sourceId, true);
+    if (!sourceAccess) return;
     const owner = isWebAdmin(input) ? this.ctx.id.equals(this.env.THREAD.idFromName("owner")) : ownerIds(this.env).includes(input.user_id);
+    if (sourceAccess.authority.actor !== input.user_id
+      || sourceAccess.authority.generation !== input.session_generation
+      || sourceAccess.authority.replyChannel !== input.reply_channel
+      || sourceAccess.authority.owner !== owner) return;
+    return { sourceId, sourceAccess, owner };
+  }
+
+  private async subagentCaller(input: InboundRow | undefined, { spawn = false, sandboxId, mcpTools }: { spawn?: boolean; sandboxId?: string; mcpTools?: McpToolSelection }): Promise<SubagentCaller | undefined> {
+    if (!input || !input.turn_id || input.user_id === input.self_id || input.session_generation !== await this.sessionGeneration()) return;
+    if (input.kind !== "message" && input.kind !== "subagent") return;
+    const report = input.kind === "subagent" ? await this.subagentReportSource(input) : undefined;
+    if (input.kind === "subagent" && !report) return;
+    const parentAccess = report?.sourceAccess;
+    const owner = report ? report.owner : isWebAdmin(input) ? this.ctx.id.equals(this.env.THREAD.idFromName("owner")) : ownerIds(this.env).includes(input.user_id);
     let capabilities: SubagentCaller["origin"]["capabilities"] = { coding: false };
     if (spawn) {
-      const authority = await this.mcpAuthority(input), { mcp } = await this.open();
-      const task = await this.sandboxTaskForInput(input), coding = !!task?.permissions.coding && authority?.scope === "owner";
+      const authority = parentAccess ? parentAccess.authority : await this.mcpAuthority(input);
+      const { mcp } = await this.open();
+      const task = await this.sandboxTaskForInput(input);
       const scope = await this.namespace();
+      const coding = !!task?.permissions.coding && (parentAccess ? !!parentAccess.capabilities.coding && scope === "owner" && owner : authority?.scope === "owner");
       let resource;
       if (coding) {
         const resources = this.env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner");
-        const id = sandboxId ?? (await resources.list(scope)).assignedSandboxId;
+        // owner 汇报回合已具备 ownerTaskAllowed，允许显式指定同域工作区；省略时优先沿用来源子任务的工作区或默认工作区。
+        const id = sandboxId ?? parentAccess?.capabilities.sandboxId ?? (await resources.list(scope)).assignedSandboxId;
         resource = await resources.get(scope, id);
         if (!resource) throw new Error("sandbox_not_assigned");
       } else if (sandboxId) throw new Error("permission_denied");
-      const skillRuntime = scope === "owner" || scope.startsWith("group:")
+      const freshMcp = authority && mcp && (!parentAccess || parentAccess.capabilities.mcp)
+        ? await mcp.captureCapabilities(authority, mcpTools)
+        : undefined;
+      const narrowedMcp = freshMcp && parentAccess?.capabilities.mcp
+        ? narrowMcpSnapshot(freshMcp, parentAccess.capabilities.mcp)
+        : freshMcp;
+      const freshSkillRuntime = (scope === "owner" || scope.startsWith("group:")) && (!parentAccess || parentAccess.capabilities.skillRuntime)
         ? await this.env.REGISTRY.getByName("main").skillRuntimeSnapshot(scope)
         : undefined;
+      const skillRuntime = freshSkillRuntime && parentAccess?.capabilities.skillRuntime
+        ? narrowSkillRuntimeSnapshot(freshSkillRuntime, parentAccess.capabilities.skillRuntime)
+        : freshSkillRuntime;
       capabilities = {
         coding,
         ...(resource ? { sandboxId: resource.id } : {}),
         ...(task ? { sandboxTask: task.id } : {}),
-        ...(authority && mcp ? { mcp: await mcp.captureCapabilities(authority, mcpTools) } : {}),
+        ...(narrowedMcp && (!parentAccess || narrowedMcp.tools.length || narrowedMcp.resourceAllow?.length) ? { mcp: narrowedMcp } : {}),
         ...(skillRuntime?.grants.length ? { skillRuntime } : {}),
       };
     }
-    return { identity: { turn: "message", as: { userId: input.user_id, nickname: input.nickname, owner, ...(isWebAdmin(input) ? { admin: true as const } : {}) } },
-      origin: { capabilities, generation: input.session_generation, target: targetOf(input), selfId: input.self_id, scopeName: input.scope_name, ...(isWeb(input) ? { replyChannel: "web" as const } : {}) } };
+    return {
+      identity: { turn: input.kind, as: { userId: input.user_id, nickname: input.nickname, owner, ...(isWebAdmin(input) ? { admin: true as const } : {}) } },
+      origin: { capabilities, generation: input.session_generation, target: targetOf(input), selfId: input.self_id, scopeName: input.scope_name, ...(isWeb(input) ? { replyChannel: "web" as const } : {}) },
+    };
   }
 
   /** 调用方在数据库事务内合并时间，避免入站、模型恢复和维护任务覆盖彼此。 */

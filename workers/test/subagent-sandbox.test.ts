@@ -288,4 +288,59 @@ describe("subagent sandbox, MCP and delegation boundaries", () => {
     expect(report?.text).toContain("owner-result");
     expect(seen.child.every(turn => !turn.user.includes("FOREIGN-INJECTION"))).toBe(true);
   });
+
+  it("narrows capabilities monotonically when spawning from a subagent report turn", async () => {
+    fakeRemote();
+    await login();
+    vi.spyOn(SandboxDO.prototype, "run").mockImplementation(async function(this: SandboxDO) {
+      return {
+        status: "committed", persistence: "committed", revision: (await this.files()).revision,
+        result: { stdout: "sandbox-ok", stderr: "", code: 0, timedOut: false, truncated: false },
+      };
+    });
+
+    const revokeGate = gate();
+    const { outputs } = twoModels([
+      spawn("受限子任务", { mcpTools: [] }),
+      { text: "已派出受限子任务" },
+      spawn("从汇报回合续派的子任务"),
+      { text: "已续派" },
+      { text: "续派子任务完成" },
+    ], [
+      { text: "子任务 1 完成" },
+      { tool: "codemode", args: { code: 'text(JSON.stringify(ALL_TOOLS.map(t=>t.name))); text(await tools.bash({command:"pwd"}));' } },
+      { tool: "codemode", after: revokeGate.promise, args: { code: 'text(await tools.bash({command:"id"}));' } },
+      { text: "子任务 2 完成" },
+    ]);
+    expect(await thread("owner").refreshMcp()).toEqual(expect.arrayContaining([expect.objectContaining({ server: "notion", status: "ok" })]));
+
+    await thread("owner").submit(input(1, "启动受限任务", 10000001));
+    await vi.waitFor(() => expect(outputs.child.length).toBeGreaterThanOrEqual(1), { timeout: 10_000 });
+    expect(outputs.child[0]).not.toContain("mcp_notion_");
+    expect(outputs.child[0]).toContain("sandbox-ok");
+
+    // 撤销原 sandboxTask 后，续派出的子任务 2 后续 bash 立即被拒
+    await rows("owner", "UPDATE sandbox_tasks SET revoked_at=1");
+    revokeGate.open();
+    await reports("owner", 2);
+    expect(outputs.child[1]).toContain("denied");
+  });
+
+  it("denies subagent tool when reporting child was cancelled before report turn runs", async () => {
+    const ready = gate(), resume = gate();
+    const { seen, outputs } = twoModels([
+      spawn("即将被取消的子任务"),
+      { text: "已派出" },
+      { tool: "subagent", after: resume.promise, args: { action: "spawn", task: "不应被派出", summary: "拦截测试" } },
+      { text: "已拦截" },
+    ], [{ text: "赶在取消前回答", after: ready.promise }]);
+    await thread("owner").submit(input(1, "再派一个", 10000001));
+    const sub = await onlySubagent("owner");
+    ready.open();
+    await vi.waitFor(() => expect(seen.parent.some(r => r.user.includes("赶在取消前回答"))).toBe(true), { timeout: 10_000 });
+    await rows("owner", "UPDATE subagents SET status='cancelled' WHERE id=?", sub.id);
+    resume.open();
+    await reports("owner", 1);
+    expect(outputs.parent[1]).toContain("子 agent 只能在用户发消息或已确证的子 agent 汇报回合使用");
+  });
 });

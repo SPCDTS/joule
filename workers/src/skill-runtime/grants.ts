@@ -84,3 +84,12 @@ export class SkillGrantStore {
     this.sql.exec("DELETE FROM skill_runtime_grants WHERE skill=?", skill);
   }
 }
+
+/** 续派子任务时将 Skill 状态授权收敛到原快照内（按 skill + revision 精确匹配）。 */
+export function narrowSkillRuntimeSnapshot(fresh: SkillRuntimeSnapshot, parent: SkillRuntimeSnapshot): SkillRuntimeSnapshot {
+  if (fresh.scope !== parent.scope) return { scope: fresh.scope, grants: [] };
+  return {
+    scope: fresh.scope,
+    grants: fresh.grants.filter(grant => parent.grants.some(allowed => allowed.skill === grant.skill && allowed.revision === grant.revision)),
+  };
+}

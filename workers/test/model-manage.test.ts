@@ -725,3 +725,28 @@ it("model_manage 支持独立配置与恢复 backgroundModel，且记忆抽取�
   expect(bgCalls[1]).toEqual({ model: "worker", reasoning: undefined, maxTokens: 4096 });
   await owner.syncAdminView("owner");
 });
+
+it("子任务汇报回合（kind=subagent）仍严禁通过 subagent 工具指定或切换模型", async () => {
+  const { outputs } = setupModels(
+    [
+      { tool: "subagent", args: { action: "spawn", task: "基础子任务", summary: "模型隔离测试" } },
+      { text: "已派出" },
+      out => ({ tool: "subagent", args: { action: "spawn", task: "越权指定模型", summary: "越权spawn", model: { provider: "faux", id: "pro" } } }),
+      out => ({ tool: "subagent", args: { action: "message", id: /子 agent ([0-9a-f-]{36})/.exec(out[0]!)![1]!, text: "越权切换", model: { provider: "faux", id: "pro" } } }),
+      out => ({ tool: "subagent", args: { action: "set_model", id: /子 agent ([0-9a-f-]{36})/.exec(out[0]!)![1]!, model: { provider: "faux", id: "pro" } } }),
+      { text: "汇报回合结束" },
+    ],
+    [{ text: "子任务完成" }],
+  );
+
+  const owner = env.THREAD.getByName("owner");
+  expect(await owner.submit(input(1, "测试汇报回合模型隔离", 10000001))).toEqual({ status: "done" });
+  const cid = idOf(outputs.parent[0]!);
+  await waitForCompletedReports(cid, 1);
+  expect(outputs.parent[1]).toContain("只有 owner 权限的非子任务交互回合");
+  expect(outputs.parent[2]).toContain("只有 owner 权限的非子任务交互回合");
+  expect(outputs.parent[3]).toContain("只有 owner 权限的非子任务交互回合");
+  const subRows = await runInDurableObject(owner, (_i, s) => s.storage.sql.exec("SELECT id FROM subagents").toArray());
+  expect(subRows).toHaveLength(1);
+  expect((await env.SUBAGENT.getByName(subagentName("owner", cid)).status())?.meta.model).toEqual({ provider: "faux", id: "test" });
+});

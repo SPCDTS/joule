@@ -1,4 +1,6 @@
 import { describe, it, expect } from "vitest";
+import { narrowMcpSnapshot, type McpCapabilitySnapshot } from "../src/mcp/access";
+import { incomingText } from "../src/communication/service";
 import { MCP_CONFIG, parseMcpConfig, DEFAULT_MCP_LIMITS } from "../src/mcp/config";
 import { compileMcpSchema } from "../src/mcp/schema";
 import { makeCatalog } from "../src/mcp/catalog";
@@ -76,5 +78,97 @@ describe("MCP fixture config and strict schema", () => {
     const output = compileMcpSchema({ type: "object", properties: { ok: { type: "boolean" } }, required: ["ok"] }, DEFAULT_MCP_LIMITS);
     expect(convertMcpResult({ content: [], structuredContent: { ok: true } }, output, DEFAULT_MCP_LIMITS).structuredOutput).toEqual({ ok: true });
     expect(convertMcpResult({ content: [], structuredContent: { ok: 1 } }, output, DEFAULT_MCP_LIMITS).isError).toBe(true);
+  });
+
+  it("narrowMcpSnapshot strictly intersects tools, cua spaces, resourceAllow and environments", () => {
+    const server = MCP_CONFIG.servers[0];
+    const catalog = makeCatalog(server, sampleTools.slice(0, 2), DEFAULT_MCP_LIMITS).revision;
+    const cuaCatalog = {
+      serverId: "cua",
+      configDigest: "cfg",
+      scopeDigest: "scope",
+      digest: "cua-digest",
+      tools: [
+        { name: "list_spaces", description: "list", inputSchema: { type: "object" } },
+        { name: "space_bash", description: "bash", inputSchema: { type: "object" } },
+      ],
+    };
+    const [fetchTool, searchTool] = catalog.tools.map(t => toolNames(catalog, t).nativeName);
+    const [cuaList, cuaBash] = cuaCatalog.tools.map(t => toolNames(cuaCatalog, t).nativeName);
+    const base: Omit<McpCapabilitySnapshot, "catalogJson" | "tools"> = {
+      scope: "owner", actor: "10000001", generation: 2, replyChannel: "qq",
+    };
+    const parent: McpCapabilitySnapshot = {
+      ...base,
+      catalogJson: JSON.stringify([{ ...catalog, tools: [catalog.tools[0]] }, cuaCatalog]),
+      tools: [fetchTool!, cuaList!],
+      cua: { revision: "rev-1", spaces: ["dev-a", "dev-b", "dev-c"], grants: { "dev-a": "g1", "dev-b": "g2", "dev-c": "g3" } },
+      resourceAllow: [{ server: "notion", prefixes: ["page://team/"] }],
+      environments: [
+        { server: "notion", access: { kind: "selected", envIds: ["dev", "prod"] } },
+        { server: "other", access: { kind: "all" } },
+      ],
+    };
+    const fresh: McpCapabilitySnapshot = {
+      ...base,
+      catalogJson: JSON.stringify([catalog, cuaCatalog]),
+      tools: [fetchTool!, searchTool!, cuaList!, cuaBash!],
+      cua: { revision: "rev-1", spaces: ["dev-b", "dev-c", "dev-d"], grants: { "dev-b": "g2", "dev-c": "g3-rotated", "dev-d": "g4" } },
+      resourceAllow: [
+        { server: "notion", prefixes: ["page://team/sub/", "page://other/"] },
+        { server: "extra", prefixes: ["repo://"] },
+      ],
+      environments: [
+        { server: "notion", access: { kind: "selected", envIds: ["prod", "staging"] } },
+        { server: "extra", access: { kind: "all" } },
+      ],
+    };
+    const narrowed = narrowMcpSnapshot(fresh, parent);
+    expect(narrowed.tools).toEqual([fetchTool, cuaList]);
+    expect(narrowed.cua).toEqual({ revision: "rev-1", spaces: ["dev-b"], grants: { "dev-b": "g2" } });
+    expect(narrowed.resourceAllow).toEqual([{ server: "notion", prefixes: ["page://team/sub/"] }]);
+    expect(narrowed.environments).toEqual([
+      { server: "notion", access: { kind: "selected", envIds: ["prod"] } },
+      { server: "extra", access: { kind: "selected", envIds: [] } },
+    ]);
+
+    // Cua revision mismatch drops cua and all cua tools
+    const rotatedRev = narrowMcpSnapshot({ ...fresh, cua: { ...fresh.cua!, revision: "rev-2" } }, parent);
+    expect(rotatedRev.cua).toBeUndefined();
+    expect(rotatedRev.tools).toEqual([fetchTool]);
+
+    // Missing parent.cua.grants or fresh.cua.grants cannot borrow grants across snapshots
+    const missingParentGrants = narrowMcpSnapshot(fresh, { ...parent, cua: { revision: "rev-1", spaces: ["dev-b"] } });
+    expect(missingParentGrants.cua).toBeUndefined();
+    expect(missingParentGrants.tools).toEqual([fetchTool]);
+    const missingFreshGrants = narrowMcpSnapshot({ ...fresh, cua: { revision: "rev-1", spaces: ["dev-b"] } }, parent);
+    expect(missingFreshGrants.cua).toBeUndefined();
+    expect(missingFreshGrants.tools).toEqual([fetchTool]);
+
+    // Owner-scope Cua without grants on either side intersects spaces cleanly and omits grants
+    const ownerNarrowed = narrowMcpSnapshot(
+      { ...fresh, cua: { revision: "rev-1", spaces: ["dev-b", "dev-d"] } },
+      { ...parent, cua: { revision: "rev-1", spaces: ["dev-a", "dev-b"] } },
+    );
+    expect(ownerNarrowed.cua).toEqual({ revision: "rev-1", spaces: ["dev-b"] });
+    expect(ownerNarrowed.tools).toEqual([fetchTool, cuaList]);
+
+    // Origin mismatch or disjoint cua spaces drop capabilities completely
+    expect(narrowMcpSnapshot({ ...fresh, actor: "999" }, parent).tools).toEqual([]);
+    const noCuaParent = { ...parent, cua: { revision: "rev-1", spaces: ["only-old"], grants: { "only-old": "g0" } } };
+    const noCua = narrowMcpSnapshot(fresh, noCuaParent);
+    expect(noCua.cua).toBeUndefined();
+    expect(noCua.tools).toEqual([fetchTool]);
+  });
+
+  it("incomingText preserves 2-line header and avoids agent_send echo trap for own child", () => {
+    const childId = "11111111-1111-4111-8111-111111111111";
+    const fromChild = incomingText({ id: "agent:" + "a".repeat(64), from: `sub:owner:${childId}`, to: "owner", text: "阶段进展\n第二行", files: [] }, []);
+    expect(fromChild).not.toContain(`agent_send(to="sub:owner:${childId}"`);
+    expect(fromChild.split("\n").slice(2).join("\n")).toBe("阶段进展\n第二行");
+
+    const fromPeer = incomingText({ id: "agent:" + "b".repeat(64), from: "group:200000001", to: "owner", text: "跨会话正文", files: [] }, []);
+    expect(fromPeer).toContain('agent_send(to="group:200000001")');
+    expect(fromPeer.split("\n").slice(2).join("\n")).toBe("跨会话正文");
   });
 });

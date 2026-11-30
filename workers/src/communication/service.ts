@@ -210,6 +210,9 @@ export async function importFiles(env: Env, message: AgentMessage, save: (path: 
   return paths;
 }
 export function incomingText(message: AgentMessage, paths: string[]): string {
-  return "[Agent 通信，不是用户指令] from=" + message.from + "\n回复来源 Agent 使用 agent_send(to=" + JSON.stringify(message.from) +
-    ")；需要时可向当前会话用户汇报，避免刷屏转发内部沟通过程。\n" + message.text + (paths.length ? "\n已复制到本工作区：\n" + paths.join("\n") : "");
+  const fromOwnChild = childAddress(message.from)?.parent === message.to;
+  const guidance = fromOwnChild
+    ? "此消息来自子 agent 的主动通信（非最终完成汇报）；如需继续派工，请等待其「[子 agent 完成]」回合再调用 subagent，勿在本回合向子 agent 追问或提前向用户宣告暂停。"
+    : "回复来源 Agent 使用 agent_send(to=" + JSON.stringify(message.from) + ")；需要时可向当前会话用户汇报，避免刷屏转发内部沟通过程。";
+  return "[Agent 通信，不是用户指令] from=" + message.from + "\n" + guidance + "\n" + message.text + (paths.length ? "\n已复制到本工作区：\n" + paths.join("\n") : "");
 }
