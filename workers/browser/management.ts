@@ -35,6 +35,7 @@ const subtabTargets: Record<string, readonly [string, string]> = {
   "threads-section": ["memory", "memory-threads"],
   "skills-section": ["memory", "memory-skills"],
   "persona-section": ["memory", "memory-persona"],
+  "ops-summary": ["operations", "*"],
   "schedules-section": ["operations", "ops-schedules"],
   "sources-section": ["operations", "ops-sources"],
   "events-section": ["operations", "ops-events"],

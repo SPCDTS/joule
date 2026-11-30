@@ -74,5 +74,39 @@ for (const integratedConsole of [false, true]) {
     assert.equal(body().children.length, 1);
     assert.equal(body().firstElementChild.lastElementChild.textContent, "silent");
     assert.equal(pager().hidden, true);
+
+    const receiptCalls = [];
+    globalThis.fetch = async (path, options) => {
+      receiptCalls.push({ path, method: options.method });
+      return new Response(JSON.stringify({ delivery_id: "d0", repository: "a/b", event: "issues", action: "opened", state: "finished", outcome: "silent" }));
+    };
+    const deliveryBtn = body().children[0].children[1].querySelector("button");
+    assert.ok(deliveryBtn);
+    await click(deliveryBtn, 4);
+    assert.deepEqual(receiptCalls, [{ path: "/admin/github/receipts/d0", method: "GET" }]);
+    assert.equal(document.getElementById("ops-detail").open, true);
+    assert.match(document.getElementById("ops-detail-body").textContent, /"delivery_id": "d0"/);
+
+    document.getElementById("ops-detail").close();
+    let releaseFirst;
+    github.receipts = [
+      { ...github.receipts[0], delivery_id: "d-slow" },
+      { ...github.receipts[0], delivery_id: "d-fast" },
+    ];
+    card = render();
+    globalThis.fetch = async path => {
+      if (path.endsWith("d-slow")) {
+        await new Promise(resolve => { releaseFirst = resolve; });
+        return new Response(JSON.stringify({ delivery_id: "d-slow" }));
+      }
+      return new Response(JSON.stringify({ delivery_id: "d-fast" }));
+    };
+    const [slowBtn, fastBtn] = [...body().querySelectorAll("button")];
+    const p1 = click(slowBtn, 2);
+    await click(fastBtn, 4);
+    assert.match(document.getElementById("ops-detail-body").textContent, /"delivery_id": "d-fast"/);
+    releaseFirst();
+    await p1;
+    assert.match(document.getElementById("ops-detail-body").textContent, /"delivery_id": "d-fast"/);
   });
 }

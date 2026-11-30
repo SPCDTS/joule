@@ -44,11 +44,12 @@ export const EventDetail = Type.Object({ server: Type.Optional(Type.String()), a
   usage: Type.Optional(Type.Object({ totalTokens: Type.Optional(Type.Number()) })),
 });
 export type EventDetail = Static<typeof EventDetail>;
-export const Events = Type.Object({ events: Type.Array(Type.Object({ at: Type.Number(), kind: Type.String(), detail: Type.Unknown() })), next: Type.Optional(Type.Number()) });
-const Run = Type.Object({ status: Type.String(), ended_at: optionalNumber, started_at: optionalNumber, fire_at: Type.Number(), reason: optionalText });
-export const Schedules = Type.Array(Type.Object({ id: Type.String(), name: Type.String(), conversation: Type.String(), status: Type.String(),
-  rule: Type.Union([Type.Object({ kind: Type.Literal("rrule"), rrule: Type.String() }), Type.Object({ kind: Type.Literal("at"), at: Type.Number() })]),
+export const Events = Type.Object({ events: Type.Array(Type.Object({ id: Type.Optional(Type.Number()), at: Type.Number(), kind: Type.String(), detail: Type.Unknown() })), next: Type.Optional(Type.Number()) });
+const Run = Type.Object({ fire_key: Type.Optional(Type.String()), status: Type.String(), ended_at: optionalNumber, started_at: optionalNumber, fire_at: Type.Number(), reason: optionalText, sent: optionalNumber, skipped_count: optionalNumber, note: optionalText });
+export const Schedules = Type.Array(Type.Object({ id: Type.String(), revision: optionalNumber, name: Type.String(), prompt: Type.Optional(Type.String()), conversation: Type.String(), status: Type.String(),
+  rule: Type.Union([Type.Object({ kind: Type.Literal("rrule"), rrule: Type.String(), dtstart: optionalNumber }), Type.Object({ kind: Type.Literal("at"), at: Type.Number() })]),
   runs: Type.Array(Run), pause_reason: optionalText, next_fire_at: optionalNumber, failures: Type.Number(),
+  created_by: optionalText, created_at: optionalNumber, updated_at: optionalNumber,
 }));
 export type Schedule = Static<typeof Schedules>[number];
 export const SourceSettings = Type.Object({ intervalS: Type.Number(), mergeWindowS: Type.Number(), budgetPerHour: Type.Number(),

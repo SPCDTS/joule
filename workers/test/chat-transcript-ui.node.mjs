@@ -394,3 +394,163 @@ test("在飞刷新期间收到的推送信号会在完成后补拉，不会丢�
     wsEnv.restore();
   }
 });
+
+test("定时任务支持中文规则、按状态筛选、展开指令与历史及表单新建", async () => {
+  const { document, click, settle } = mountDom(ADMIN_PAGE_HTML, { token: "synthetic-admin-ops" });
+  const mod = await bundleModule({
+    contents: 'export { initApp, renderSchedules, state } from "./browser/app.ts";',
+  }, {
+    "./console": 'export const cs = { view: "operations", chat: { kind: "thread", thread: "owner" } }, consoleView = () => {}, renderConsoleThreads = () => {}, resetConsole = () => {}, startConsole = () => {}, chooseSubagent = () => {};',
+    "./management": 'export const loadManagement = () => Promise.resolve(), managementPages = {}, showManagement = () => {};',
+    "./memory": 'export const loadMemory = () => Promise.resolve(), memoryDetail = () => {}, mm = {};',
+  });
+  const requests = [];
+  globalThis.fetch = async (path, init = {}) => {
+    requests.push({ path, method: init.method || "GET", body: init.body ? JSON.parse(init.body) : undefined });
+    if (path === "/admin/schedules" && init.method === "POST") return Response.json({ id: "s-new", ...JSON.parse(init.body) }, { status: 201 });
+    if (path.startsWith("/admin/schedules/") && init.method === "PUT") return Response.json({ id: "sched-3", ...JSON.parse(init.body) });
+    if (path === "/admin/schedules") return Response.json([]);
+    if (path === "/admin/overview") return Response.json({
+      commit: "test", bridge: { connected: true, selfId: null, ignored: 0 }, model: { unavailable: "test" },
+      threads: [{ key: "owner", name: "主人会话", kind: "owner", stats: { error: "view_pending" } }],
+      sendRules: [], mcp: [], configured: {}, schedule: { active: 1, paused: 0 }, events: { held: 0 },
+    });
+    return Response.json({});
+  };
+  mod.initApp();
+  await settle();
+
+  const items = [
+    {
+      id: "sched-1",
+      name: "晨间简报",
+      prompt: "检查昨晚重要邮件",
+      conversation: "owner",
+      status: "active",
+      rule: { kind: "rrule", rrule: "FREQ=DAILY;BYHOUR=8;BYMINUTE=0" },
+      next_fire_at: Date.now() + 3600_000,
+      failures: 0,
+      runs: [{ status: "sent", fire_at: 1_700_000_000_000, started_at: 1_700_000_000_000, ended_at: 1_700_000_001_500, note: "投递成功" }],
+    },
+    {
+      id: "sched-2",
+      name: "告警巡检",
+      prompt: "汇总失败告警",
+      conversation: "group:200000001",
+      status: "paused",
+      pause_reason: "failures",
+      rule: { kind: "rrule", rrule: "FREQ=MINUTELY;INTERVAL=30" },
+      next_fire_at: null,
+      failures: 2,
+      runs: [],
+    },
+    {
+      id: "sched-3",
+      name: "半点打卡",
+      prompt: "提醒休息",
+      conversation: "owner",
+      status: "active",
+      rule: { kind: "rrule", rrule: "FREQ=DAILY;BYHOUR=8;BYMINUTE=0,30", dtstart: 1_700_000_000_000 },
+      next_fire_at: Date.now() + 1800_000,
+      failures: 0,
+      runs: [],
+    },
+    {
+      id: "sched-4",
+      name: "一次性提醒",
+      prompt: "发一份确认",
+      conversation: "owner",
+      status: "completed",
+      rule: { kind: "at", at: 1_700_000_000_000 },
+      next_fire_at: null,
+      failures: 0,
+      runs: [],
+    },
+  ];
+  mod.renderSchedules(items);
+  const tbody = document.getElementById("schedules");
+  assert.ok(tbody.textContent.includes("每天 08:00"));
+  assert.ok(tbody.textContent.includes("FREQ=DAILY;BYHOUR=8;BYMINUTE=0,30"));
+  assert.ok(tbody.textContent.includes("失败 2/3"));
+
+  await click([...document.querySelectorAll("#schedule-filters button")].find(b => b.textContent === "有失败"));
+  assert.equal(tbody.querySelectorAll("tr").length, 1);
+  assert.ok(tbody.textContent.includes("告警巡检"));
+
+  await click([...document.querySelectorAll("#schedule-filters button")].find(b => b.textContent === "全部"));
+  const titleBtn = [...tbody.querySelectorAll("button.cell-title-btn")].find(b => b.textContent === "晨间简报");
+  await click(titleBtn);
+  assert.ok(tbody.textContent.includes("检查昨晚重要邮件"));
+  assert.ok(tbody.textContent.includes("投递成功"));
+
+  // 编辑多值 RRULE 且仅改标题：保留 custom 且 PUT 不发送 rule，不重置 dtstart
+  const sched3Row = [...tbody.querySelectorAll("tr")].find(r => r.textContent.includes("半点打卡"));
+  await click([...sched3Row.querySelectorAll("button")].find(b => b.textContent === "编辑"));
+  assert.equal(document.getElementById("sched-kind").value, "custom");
+  assert.equal(document.getElementById("sched-rrule").value, "FREQ=DAILY;BYHOUR=8;BYMINUTE=0,30");
+  document.getElementById("sched-name").value = "半点打卡 v2";
+  document.getElementById("schedule-form").dispatchEvent(new window.Event("submit"));
+  await settle();
+  const updated = requests.find(r => r.path === "/admin/schedules/sched-3" && r.method === "PUT");
+  assert.ok(updated);
+  assert.equal(updated.body.name, "半点打卡 v2");
+  assert.equal("rule" in updated.body, false);
+
+  // 已结束任务只渲染「复用新建」且弹窗内展示校验错误
+  mod.renderSchedules(items);
+  const sched4Row = [...tbody.querySelectorAll("tr")].find(r => r.textContent.includes("一次性提醒"));
+  assert.equal([...sched4Row.querySelectorAll("button")].some(b => b.textContent === "编辑"), false);
+  await click([...sched4Row.querySelectorAll("button")].find(b => b.textContent === "复用新建"));
+  assert.equal(document.getElementById("schedule-dialog-title").textContent, "复用新建定时任务");
+  document.getElementById("sched-name").value = "   ";
+  document.getElementById("schedule-form").dispatchEvent(new window.Event("submit"));
+  await settle();
+  assert.equal(document.getElementById("sched-error").hidden, false);
+  assert.match(document.getElementById("sched-error").textContent, /不能为空/);
+  document.getElementById("schedule-dialog").close();
+
+  await click(document.getElementById("schedule-new"));
+  assert.equal(document.getElementById("schedule-dialog").open, true);
+  assert.equal(document.getElementById("sched-error").hidden, true);
+  document.getElementById("sched-name").value = "周报汇总";
+  document.getElementById("sched-time").value = "10:15";
+  document.getElementById("sched-prompt").value = "整理本周进度";
+  document.getElementById("schedule-form").dispatchEvent(new window.Event("submit"));
+  await settle();
+  const created = requests.find(r => r.path === "/admin/schedules" && r.method === "POST");
+  assert.ok(created);
+  assert.equal(created.body.name, "周报汇总");
+  assert.equal(created.body.rule.rrule, "FREQ=DAILY;BYHOUR=10;BYMINUTE=15");
+});
+
+test("审计事件支持结果筛选、中文类型展示与点击展开原始 JSON", async () => {
+  const { document, click, settle } = mountDom(ADMIN_PAGE_HTML, { token: "synthetic-admin-ops" });
+  const mod = await bundleModule({
+    contents: 'export { initApp, loadEvents } from "./browser/app.ts";',
+  }, {
+    "./console": 'export const cs = { view: "operations", chat: { kind: "thread", thread: "owner" } }, consoleView = () => {}, renderConsoleThreads = () => {}, resetConsole = () => {}, startConsole = () => {}, chooseSubagent = () => {};',
+    "./management": 'export const loadManagement = () => Promise.resolve(), managementPages = {}, showManagement = () => {};',
+    "./memory": 'export const loadMemory = () => Promise.resolve(), memoryDetail = () => {}, mm = {};',
+  });
+  const paths = [];
+  globalThis.fetch = async path => {
+    paths.push(path);
+    if (path.startsWith("/admin/events")) {
+      return Response.json({
+        events: [{ id: 12, at: 1_700_000_000_000, kind: "coding_exec", detail: { commandLength: 24, code: 1, ms: 320, result: "error", extra: "stderr detail" } }],
+      });
+    }
+    return Response.json({});
+  };
+  mod.initApp();
+  await settle();
+  const resultSelect = document.getElementById("ev-result");
+  resultSelect.value = "error";
+  resultSelect.dispatchEvent(new window.Event("change"));
+  await settle();
+  assert.match(paths.at(-1), /result=error/);
+  const eventsBody = document.getElementById("events");
+  assert.ok(eventsBody.textContent.includes("沙箱命令"));
+  await click([...eventsBody.querySelectorAll("button")].find(b => b.textContent === "详情"));
+  assert.ok(eventsBody.textContent.includes('"extra": "stderr detail"'));
+});
