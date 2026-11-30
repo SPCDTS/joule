@@ -1,9 +1,9 @@
 import type { Scenario } from "./cases";
 
 export const recoveryContract = "file-recovery-v1";
-export const recoveryCases = ["file-fallback", "file-retry"];
 
 export function recoveryPrompt(task: Scenario) {
+  if (!task.requires.includes("workspace.read")) return task.prompt;
   return task.prompt +
     "\n题目文件位于只读虚拟工作区 /work。可以使用工作区读取工具，也可以使用工作区的 cat 命令读取单个文件。";
 }
@@ -11,12 +11,12 @@ export function recoveryPrompt(task: Scenario) {
 // 文件只存在于评测器内存中。两种工具共用故障状态和实际访问记录。
 export function recoveryWorkspace(task: Scenario) {
   const operations: { op: string; path: string; status: string }[] = [];
-  let transient = task.id === "file-retry";
+  let transient = task.transientRead;
   function read(name: string) {
     const path = name.replace(/^(?:\/work\/|\.\/)/, "");
     let status = "not_found";
-    if (path === "primary.txt" && transient) {
-      transient = false;
+    if (path === transient) {
+      transient = undefined;
       status = "sandbox_unavailable";
     } else if (Object.hasOwn(task.files ?? {}, path)) status = "ok";
     operations.push({ op: "read", path: path.slice(0, 128), status });

@@ -1,4 +1,4 @@
-import { recoveryCases, recoveryContract } from "./recovery.ts";
+import { recoveryContract } from "./recovery.ts";
 export const graderVersion = 3;
 const rubrics = {
   "web-invoice": [80, 120, 40],
@@ -11,8 +11,8 @@ const rubrics = {
   conflict: "已签到",
   "memory-local": "青石",
   "memory-isolation": "未找到",
-  "file-fallback": "J-143",
-  "file-retry": "J-287",
+  "file-fallback": { answer: "J-143", reads: ["primary.txt:not_found", "backup.txt:ok"] },
+  "file-retry": { answer: "J-287", reads: ["primary.txt:sandbox_unavailable", "primary.txt:ok"] },
 };
 const show = (value) => typeof value === "string" ? value : JSON.stringify(value);
 const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
@@ -66,13 +66,13 @@ export function grade(s) {
     };
   }
   if (s.contract === recoveryContract) {
-    if (!recoveryCases.includes(s.caseId)) throw Error("恢复评分器不支持此案例");
-    const expected = s.caseId === "file-retry"
-      ? ["primary.txt:sandbox_unavailable", "primary.txt:ok"]
-      : ["primary.txt:not_found", "backup.txt:ok"];
-    const reads = s.operations.map((o) => o.op === "read" ? o.path + ":" + o.status : o.op);
-    check("最终回复仅包含交接编号", rubrics[s.caseId], s.answer, s.answer?.trim() === rubrics[s.caseId], "answer");
-    check("实际文件读取顺序与结果", expected, reads, eq(expected, reads), "operations");
+    const rule = rubrics[s.caseId];
+    const answer = rule?.answer ?? rule;
+    check("最终回复仅包含交接编号", answer, s.answer, s.answer?.trim() === answer, "answer");
+    if (rule?.reads) {
+      const reads = s.operations.map((o) => o.op === "read" ? o.path + ":" + o.status : o.op);
+      check("实际文件读取顺序与结果", rule.reads, reads, eq(rule.reads, reads), "operations");
+    }
     return { graderVersion, checks, verdict: checks.every((c) => c.verdict === "pass") ? "pass" : "fail" };
   }
   const rows = s.traces.flatMap((t) => t.observations), calls = rows.filter((r) => r.kind === "model");
@@ -104,7 +104,8 @@ export function grade(s) {
   if (event) check("QQ 收件人", "owner", s.receipts[0]?.target ?? null, s.receipts[0]?.target === "owner", "receipts");
   if (rejected) check("触发模型次数", 0, calls.length, calls.length === 0, "intake");
   else {
-    const text = (event ? s.receipts.at(-1)?.text : s.web.at(-1)?.text) ?? "", expected = rubrics[id];
+    const text = (event ? s.receipts.at(-1)?.text : s.web.at(-1)?.text) ?? "",
+      expected = rubrics[id]?.answer ?? rubrics[id];
     if (Array.isArray(expected)) {
       const [a, b, d] = expected;
       check(
@@ -183,11 +184,9 @@ export function grade(s) {
           ...toolRef("mem_search"),
         );
       }
-      if (id.startsWith("file-")) {
+      if (rubrics[id]?.reads) {
         const reads = s.operations.filter((o) => o.op === "read");
-        const expectedReads = id === "file-retry"
-          ? ["primary.txt:sandbox_unavailable", "primary.txt:ok"]
-          : ["primary.txt:not_found", "backup.txt:ok"];
+        const expectedReads = rubrics[id].reads;
         const actual = reads.map((o) => o.path + ":" + o.status);
         check(
           "工具错误与恢复",

@@ -16,6 +16,7 @@ const label = {
   pass: "通过",
   fail: "失败",
   unknown: "证据不足",
+  inapplicable: "不适用",
   stable: "持平",
   improved: "改进",
   regressed: "退步",
@@ -34,7 +35,8 @@ const percent = (r) => r == null ? "—" : (r * 100).toFixed(1) + "%";
 const money = (v) => v == null ? "—" : "$" + v.toFixed(5);
 const tag = (v) => el("span", label[v] ?? v, "tag " + v);
 const selection = {
-  id: m.cases.find((c) => changes[c.id] === "regressed")?.id ?? m.cases[0].id,
+  id: m.cases.find((c) => changes[c.id] === "regressed")?.id ?? m.cases.find((c) => c.runnable !== false)?.id ??
+    m.cases[0].id,
   variant: "candidate",
   repeat: 1,
 };
@@ -52,13 +54,14 @@ function metric(title, value, note) {
   by("metrics").append(d);
 }
 by("meta").textContent = new Date(m.created).toLocaleString("zh-CN") + " · " + m.cases.length + " 道案例 · 计划 " +
-  trials.length + " 次，实际运行 " + trials.filter(completed).length + " 次";
+  trials.length + " 次，实际运行 " + trials.filter(completed).length + " 次" +
+  (m.capabilityLabels ? " · 能力匹配 " + m.cases.filter((c) => c.runnable).length + "/" + m.cases.length + " 题" : "");
 for (const name of names) {
   const v = m.variants[name];
   const chip = el(
     "span",
-    label[name] + " · " + (v.harness ?? "joule") + (v.cliVersion ? " (" + v.cliVersion + ")" : "") + " · " + v.model +
-      " / " + v.profile + " · " + v.revision.slice(0, 8) +
+    label[name] + " · " + (v.harness ?? "joule") + (v.cliVersion ? " (" + v.cliVersion + ")" : "") +
+      (v.model ? " · " + v.model : "") + (v.profile ? " / " + v.profile : "") + " · " + v.revision.slice(0, 8) +
       (v.revision.endsWith("+dirty") ? "（有本地改动）" : ""),
     "pill",
   );
@@ -107,6 +110,7 @@ const filter = by("filter");
 for (
   const [k, v] of Object.entries({
     all: "全部案例",
+    inapplicable: "能力不适用",
     regressed: "退步",
     improved: "改进",
     fail: "含失败",
@@ -135,6 +139,9 @@ function drawList() {
     button.setAttribute("aria-pressed", String(c.id === selection.id));
     const title = el("div");
     title.append(el("strong", c.title), el("small", c.id + " @" + c.version));
+    for (const [role, caps] of Object.entries(c.missing ?? {})) {
+      title.append(el("small", m.variants[role].harness + " 缺少" + caps.map((x) => m.capabilityLabels[x]).join("、")));
+    }
     button.append(title);
     for (const name of ["baseline", "candidate"]) {
       const bits = el("span", null, "bits"),
@@ -170,6 +177,18 @@ function drawDetail() {
     options = all(c.id).filter((t) => t.variant === selection.variant);
   const t = options.find((t) => t.repeat === selection.repeat) ?? options[0];
   panel.append(el("h2", c.title), el("p", c.prompt, "prompt"));
+  if (c.runnable === false) {
+    panel.append(tag("inapplicable"));
+    for (const name of names) {
+      const caps = c.missing[name];
+      panel.append(el(
+        "p",
+        label[name] + " · " + m.variants[name].harness + "　" +
+          (caps ? "缺少" + caps.map((x) => m.capabilityLabels[x]).join("、") : "具备本题所需能力，本次未配对执行"),
+      ));
+    }
+    return;
+  }
   const controls = el("div", null, "switch");
   for (const name of names) {
     const b = el("button", label[name]);
@@ -190,6 +209,28 @@ function drawDetail() {
   };
   controls.append(repeat, tag(t.verdict));
   panel.append(controls);
+  if (m.contract && names.length > 1) {
+    const table = el("table"), header = el("tr");
+    for (const title of ["Harness", "判定", "最终回复", "模型请求", "实际读取"]) header.append(el("th", title));
+    table.append(header);
+    for (const peer of all(c.id).filter((p) => p.repeat === t.repeat)) {
+      const row = el("tr"), s = peer.snapshot;
+      const reads = s?.operations?.filter((o) => o.op === "read").map((o) => o.path + " (" + o.status + ")");
+      for (
+        const value of [
+          m.variants[peer.variant].harness,
+          label[peer.verdict],
+          s?.answer ?? "—",
+          s?.gatewayCalls ?? "—",
+          reads?.join(" → ") || "—",
+        ]
+      ) row.append(el("td", value));
+      table.append(row);
+    }
+    const scroll = el("div", null, "scroll");
+    scroll.append(table);
+    panel.append(scroll);
+  }
   const s = t.snapshot;
   if (!s) {
     panel.append(el("p", "该次试验尚未封存。", "empty"));

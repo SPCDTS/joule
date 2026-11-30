@@ -329,3 +329,53 @@ test("原生 CLI 通过 MCP 观察同一读故障，完整结算并计量", { sk
   assert.equal(s.gatewayCalls, 3);
   assert.equal(s.turnUsage.input, 30);
 });
+
+test("按参与方能力交集选题，题号和题目顺序不参与匹配", async () => {
+  const { cases } = await import("../workers/evals/cases.ts");
+  const { harnessCapabilities, planCases } = await import("../workers/evals/capabilities.ts");
+  const { recoveryWorkspace } = await import("../workers/evals/recovery.ts");
+  const retry = cases.find((t) => t.id === "file-retry");
+  const other = { ...retry, id: "new-case", files: { "extra.txt": "合成内容" }, transientRead: "extra.txt" };
+  const participants = { baseline: harnessCapabilities.joule, candidate: harnessCapabilities["codex-cli"] };
+  const plan = planCases([other, ...cases], participants);
+  assert.equal(plan.length, cases.length + 1);
+  assert.deepEqual(plan.filter((r) => r.runnable).map((r) => r.task.id), ["new-case", "file-fallback", "file-retry"]);
+  const workspace = recoveryWorkspace(other);
+  assert.throws(() => workspace.read("extra.txt"), /sandbox_unavailable/);
+  assert.equal(workspace.read("extra.txt"), "合成内容");
+  assert.deepEqual(plan.find((r) => r.task.id === "memory-isolation").missing, {
+    candidate: ["memory.search", "memory.isolation"],
+  });
+  assert.deepEqual(planCases([other], { baseline: [], candidate: ["workspace.read"] })[0].missing, {
+    baseline: ["workspace.read", "workspace.readFault"],
+    candidate: ["workspace.readFault"],
+  });
+  assert.ok(planCases(cases, { candidate: harnessCapabilities.joule }).every((r) => r.runnable));
+});
+
+test("全不适用批次在没有登录或 CLI 时也生成有缺项的报告", async (t) => {
+  const { execFileSync } = await import("node:child_process");
+  const { mkdtemp, readFile, rm } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const dir = await mkdtemp(join(tmpdir(), "eval-capabilities-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const out = join(dir, "report");
+  execFileSync(process.execPath, [
+    "workers/evals/cli.mjs",
+    "run",
+    "--harness",
+    "codex-cli",
+    "--baseline-harness",
+    "joule",
+    "--case",
+    "anonymous,memory-local",
+    "--out",
+    out,
+  ], { env: { ...process.env, CODEX_HOME: dir } });
+  const html = await readFile(join(out, "report.html"), "utf8");
+  const data = JSON.parse(html.match(/id="data">([^<]*)<\/script>/)[1]);
+  assert.deepEqual(data.trials, []);
+  assert.deepEqual(data.changes, { anonymous: "inapplicable", "memory-local": "inapplicable" });
+  assert.deepEqual(data.manifest.cases[0].missing, { candidate: ["web.auth"] });
+});

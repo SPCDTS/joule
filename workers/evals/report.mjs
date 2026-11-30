@@ -4,6 +4,7 @@ import { change, modelCalls, usage } from "./grade.mjs";
 export async function render(manifest, results) {
   const trials = results.map((t) => ({ ...t, calls: modelCalls(t.snapshot ?? {}) }));
   const changes = Object.fromEntries(manifest.cases.map((c) => {
+    if (c.runnable === false) return [c.id, "inapplicable"];
     const paired = trials.filter((t) => t.caseId === c.id);
     return [
       c.id,

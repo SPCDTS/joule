@@ -147,7 +147,7 @@ it("执行并封存一个独立的 agent 试验", async () => {
       }
       let status = "ok";
       if (operation.kind === "read") {
-        if (task.variant === "retry" && path === "primary.txt" && attempts++ === 0) status = "sandbox_unavailable";
+        if (path === task.transientRead && attempts++ === 0) status = "sandbox_unavailable";
         else if (!Object.hasOwn(files, path)) status = "not_found";
       } else if (operation.kind === "write") files[path] = operation.text;
       else status = "permission_denied";

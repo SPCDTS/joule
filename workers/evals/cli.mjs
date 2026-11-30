@@ -5,7 +5,8 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { codexCatalogModel, resolveProfile } from "./local-codex.mjs";
-import { recoveryCases, recoveryContract, recoveryPrompt } from "./recovery.ts";
+import { capabilityLabels, harnessCapabilities, planCases } from "./capabilities.ts";
+import { recoveryContract, recoveryPrompt } from "./recovery.ts";
 import { cases } from "./cases.ts";
 import { grade, graderVersion } from "./grade.mjs";
 import { render } from "./report.mjs";
@@ -115,33 +116,58 @@ function revision(dir) {
 }
 async function run() {
   const repeat = integer(v.repeat ?? "1", 1, 30), maxCalls = integer(v["max-calls"] ?? "12", 1, 50);
-  const harnesses = { baseline: v["baseline-harness"] ?? "joule", candidate: v.harness ?? "joule" };
-  if (Object.values(harnesses).some((h) => !["joule", "codex-cli"].includes(h))) throw Error("未知 harness");
+  const harnesses = { candidate: v.harness ?? "joule" };
+  const compare = ["baseline-harness", "baseline-profile", "baseline-model", "baseline-dir"].some((key) =>
+    v[key] !== undefined
+  );
+  if (compare) harnesses.baseline = v["baseline-harness"] ?? "joule";
+  if (Object.values(harnesses).some((h) => !Object.hasOwn(harnessCapabilities, h))) throw Error("未知 harness");
   const portable = Object.values(harnesses).includes("codex-cli");
-  const ids = v.case?.split(",") ?? (portable ? recoveryCases : cases.map((t) => t.id)),
-    subset = ids.map((id) => {
+  const ids = v.case?.split(",") ?? cases.map((t) => t.id);
+  if (new Set(ids).size !== ids.length) throw Error("案例 ID 重复");
+  const participants = {}, dirs = {};
+  for (const [name, harness] of Object.entries(harnesses)) {
+    const dir = resolve(v[name + "-dir"] ?? repo);
+    dirs[name] = dir;
+    const supported = dir === repo
+      ? harnessCapabilities
+      : (await import(pathToFileURL(join(dir, "workers/evals/capabilities.ts")).href)).harnessCapabilities;
+    if (!Object.hasOwn(supported, harness)) throw Error("对照版本不支持 harness " + harness);
+    participants[name] = supported[harness];
+  }
+  const selected = planCases(
+    ids.map((id) => {
       const task = cases.find((t) => t.id === id);
       if (!task) throw Error("未知案例 " + id);
-      if (portable && !recoveryCases.includes(id)) throw Error("Codex CLI 尚不支持案例 " + id);
       return task;
-    });
-  if (new Set(ids).size !== ids.length) throw Error("案例 ID 重复");
-  const variants = {}, dirs = {}, prepared = new Set(), suite = await readFile(new URL("./cases.ts", import.meta.url));
+    }),
+    participants,
+  );
+  const subset = selected.filter((row) => row.runnable).map((row) => row.task);
+  const variants = {}, prepared = new Set(), suite = await readFile(new URL("./cases.ts", import.meta.url));
   const cleanEnv = Object.fromEntries(
     ["PATH", "HOME", "TMPDIR", "SystemRoot", "LANG"].flatMap((k) => process.env[k] ? [[k, process.env[k]]] : []),
   );
   const catalogs = new Map();
   for (const name of ["baseline", "candidate"]) {
-    if (
-      name === "baseline" && !v["baseline-dir"] && !v["baseline-profile"] && !v["baseline-model"] &&
-      !v["baseline-harness"]
-    ) continue;
-    const dir = resolve(v[name + "-dir"] ?? repo);
+    if (!harnesses[name]) continue;
+    const dir = dirs[name];
     const harness = harnesses[name];
     const explicit = (name === "baseline" ? v["baseline-profile"] : v.profile) ??
       (harness === "codex-cli" ? "codex" : undefined);
     if (harness === "codex-cli" && explicit !== "codex") throw Error("原生 Codex CLI 需要 codex 订阅配置");
     const requested = name === "baseline" ? v["baseline-model"] ?? v.model : v.model;
+    if (!suite.equals(await readFile(join(dir, "workers/evals/cases.ts")))) throw Error("对照版本的案例集不同");
+    if (!subset.length) {
+      variants[name] = {
+        harness,
+        capabilities: participants[name],
+        profile: explicit,
+        model: requested,
+        revision: revision(dir),
+      };
+      continue;
+    }
     const profile = await resolveProfile({
       profile: explicit,
       model: requested,
@@ -164,7 +190,6 @@ async function run() {
       }
       if (!catalogs.has(model)) catalogs.set(model, await codexCatalogModel(model));
     }
-    if (!suite.equals(await readFile(join(dir, "workers/evals/cases.ts")))) throw Error("对照版本的案例集不同");
     if (portable) {
       const fixture = await readFile(join(dir, "workers/evals/recovery.ts"));
       if (!fixture.equals(await readFile(new URL("./recovery.ts", import.meta.url)))) {
@@ -180,8 +205,8 @@ async function run() {
       prepared.add(dir);
     }
     console.log(name === "candidate" ? "候选" : "基线", harness, profile, model);
-    dirs[name] = dir;
     variants[name] = {
+      capabilities: participants[name],
       profile,
       model,
       harness,
@@ -216,15 +241,20 @@ async function run() {
     ...(portable ? { contract: recoveryContract } : {}),
     maxCalls,
     batchCalls,
-    cases: subset.map((task) => ({
+    capabilityLabels,
+    cases: selected.map(({ task, missing, runnable }) => ({
       id: task.id,
       title: task.title,
       family: task.family,
-      prompt: portable ? recoveryPrompt(task) : task.prompt,
+      prompt: portable && runnable ? recoveryPrompt(task) : task.prompt,
       version: task.version,
+      requires: task.requires,
+      runnable,
+      missing,
     })),
     trials,
   };
+  console.log("能力匹配：" + subset.length + "/" + selected.length + " 道可运行");
   await atomic(join(dir, "run.json"), JSON.stringify(m, null, 2));
   let remaining = batchCalls;
   for (const t of trials) {

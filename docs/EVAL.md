@@ -35,13 +35,13 @@ npm run eval -- run --baseline-profile scripted --profile wrong-amount --case we
 
 ## 与原生 Codex CLI 比较
 
-`--harness` 选择候选的执行器，`--baseline-harness` 选择基线。默认均为 `joule`。以下命令使用相同的本地订阅和模型，分别在 Joule 和原生 `codex exec` 里各跑两题一次。也可以只传 `--harness codex-cli` 单独运行 CLI。
+`--harness` 选择候选的执行器，`--baseline-harness` 选择基线。默认均为 `joule`。以下命令使用相同的本地订阅和模型，自动选择两边都能运行的题，在 Joule 和原生 `codex exec` 中各跑一次。也可以只传 `--harness codex-cli` 单独运行 CLI。
 
 ```sh
-npm run eval -- run --baseline-harness joule --baseline-profile codex --harness codex-cli --model gpt-6.2-astra --case file-fallback,file-retry --max-calls 12 --batch-calls 48
+npm run eval -- run --baseline-harness joule --baseline-profile codex --harness codex-cli --model gpt-6.2-astra --max-calls 12 --batch-calls 48
 ```
 
-选择原生 CLI 时，两边使用同一版本的文件恢复规则。每次试验独立建立只读虚拟工作区。两边均可用文件读取工具或简单的 `cat <路径>`（可带 `/work/` 前缀）；实际读取共用同一套故障注入逻辑。评分要求最终答案只有编号，并核对真正发生的两次读取的路径、顺序和结果。Joule 从网页投递取答案，CLI 从最终消息取答案。HTTP、QQ 和派工回执留在 Joule 自身的端到端评分中。此模式的默认案例集是两道文件恢复题，显式指定其他案例会在模型调用前报错。
+选择原生 CLI 时，两边使用同一版本的文件恢复规则。每次试验独立建立只读虚拟工作区。两边均可用文件读取工具或简单的 `cat <路径>`（可带 `/work/` 前缀）；实际读取共用同一套故障注入逻辑。评分要求最终答案只有编号，并核对真正发生的两次读取的路径、顺序和结果。Joule 从网页投递取答案，CLI 从最终消息取答案。HTTP、QQ 和派工回执留在 Joule 自身的端到端评分中。每道题在 `cases.ts` 声明所需能力，适配器在 `capabilities.ts` 声明可提供的操作和证据。runner 只调度所有参与方都满足要求的题。报告保留完整题单，逐题标明哪个 harness 缺什么能力；这些题不消耗调用预算，也不进入通过率。显式传 `--case` 时，同样的规则只应用于选中的题。若没有共同可运行题，仍生成一份仅含能力差异的报告。
 
 CLI 使用临时工作目录与配置，在只读沙箱中运行。工作区工具通过本地 MCP 提供。模型请求经过与 Joule 相同的限额网关，使用当前 Codex 的文件登录。文件内容和故障状态只在评测进程内存中保存。报告记录 CLI 版本、实际模型请求数及 CLI 回合的汇总 token。比较表中的 Joule 调用树和网页交付耗时仅涵盖 Joule；CLI 的文件操作证据可以从评分断言展开。
 
