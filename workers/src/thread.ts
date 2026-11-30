@@ -1075,6 +1075,7 @@ export class ThreadDO extends DurableObject<Env> {
       let resource;
       if (coding) {
         const resources = this.env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner");
+        // owner 汇报回合已具备 ownerTaskAllowed，允许显式指定同域工作区；省略时优先沿用来源子任务的工作区或默认工作区。
         const id = sandboxId ?? parentAccess?.capabilities.sandboxId ?? (await resources.list(scope)).assignedSandboxId;
         resource = await resources.get(scope, id);
         if (!resource) throw new Error("sandbox_not_assigned");

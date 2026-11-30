@@ -62,17 +62,25 @@ export function narrowMcpSnapshot(fresh: McpCapabilitySnapshot, parent: McpCapab
     return empty;
   }
   const allowedTools = new Set(parent.tools);
-  const parentSpaces = parent.cua ? new Set(parent.cua.spaces) : undefined;
-  const spaces = fresh.cua && parentSpaces ? fresh.cua.spaces.filter(space => parentSpaces.has(space)) : [];
-  const cua = fresh.cua && spaces.length
-    ? {
-        revision: fresh.cua.revision,
-        spaces,
-        ...(fresh.cua.grants
-          ? { grants: Object.fromEntries(Object.entries(fresh.cua.grants).filter(([space]) => spaces.includes(space))) }
-          : {}),
-      }
-    : undefined;
+  const cua = (() => {
+    if (!fresh.cua || !parent.cua || fresh.cua.revision !== parent.cua.revision) return undefined;
+    const parentSpaces = new Set(parent.cua.spaces);
+    const hasGrants = fresh.cua.grants !== undefined || parent.cua.grants !== undefined;
+    const spaces = fresh.cua.spaces.filter(space => {
+      if (!parentSpaces.has(space)) return false;
+      if (!hasGrants) return true;
+      const freshGrant = fresh.cua!.grants?.[space];
+      return freshGrant !== undefined && freshGrant === parent.cua!.grants?.[space];
+    });
+    if (!spaces.length) return undefined;
+    return {
+      revision: fresh.cua.revision,
+      spaces,
+      ...(hasGrants
+        ? { grants: Object.fromEntries(spaces.map(space => [space, fresh.cua!.grants![space]!])) }
+        : {}),
+    };
+  })();
   const resourceAllow = (fresh.resourceAllow ?? [])
     .map(({ server, prefixes }) => {
       const parentPrefixes = parent.resourceAllow?.find(entry => entry.server === server)?.prefixes ?? [];
