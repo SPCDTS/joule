@@ -402,9 +402,34 @@
   </section>
 
   <!-- 任务与事件 -->
+  <section class="card ops-summary-card" id="ops-summary">
+    <div class="section-head">
+      <h2 class="h2">运行概览</h2>
+      <span class="muted small">点击任务行或收件 / 事件可展开完整指令与详情</span>
+      <div class="grow"></div>
+      <button id="ops-refresh" class="btn compact" type="button">刷新本页</button>
+    </div>
+    <div class="cua-kpi-grid ops-kpi-grid">
+      <div class="cua-kpi"><span class="muted small">定时任务</span><strong id="ops-stat-schedules">-</strong></div>
+      <div class="cua-kpi"><span class="muted small">最近触发</span><strong id="ops-stat-next">-</strong></div>
+      <div class="cua-kpi"><span class="muted small">事件来源</span><strong id="ops-stat-sources">-</strong></div>
+      <div class="cua-kpi"><span class="muted small">事件积压</span><strong id="ops-stat-held">-</strong></div>
+    </div>
+  </section>
+
   <section class="card" id="schedules-section">
-    <div class="section-head"><h2 class="h2">定时任务</h2><span class="muted small">存在 ScheduleDO，时间均为北京时间；连续失败 3 次自动暂停</span></div>
-    <div class="scroll"><table class="wide"><thead><tr><th>名称</th><th>会话</th><th>规则</th><th>状态</th><th>下次触发</th><th>连续失败</th><th>最近运行</th><th></th></tr></thead><tbody id="schedules"></tbody></table></div>
+    <div class="section-head">
+      <h2 class="h2">定时任务</h2>
+      <span class="muted small">存在 ScheduleDO，时间均为北京时间；连续失败 3 次自动暂停</span>
+      <div class="grow"></div>
+      <button id="schedule-new" class="btn primary" type="button">+ 新建定时任务</button>
+    </div>
+    <div class="ops-toolbar" aria-label="定时任务筛选">
+      <div id="schedule-filters" class="row"></div>
+      <div class="grow"></div>
+      <input id="schedule-search" type="search" class="search-sm" placeholder="搜索任务名、会话或指令…">
+    </div>
+    <div class="scroll"><table class="wide"><thead><tr><th>任务</th><th>规则</th><th>状态</th><th>下次触发</th><th>最近运行</th><th></th></tr></thead><tbody id="schedules"></tbody></table></div>
   </section>
 
   <section class="card" id="sources-section">
@@ -413,8 +438,18 @@
   </section>
 
   <section class="card" id="events-section">
-    <div class="section-head"><h2 class="h2">审计事件</h2><span class="muted small">只记元数据，不含正文</span><div class="grow"></div><div id="event-kinds" class="row"></div><label for="ev-thread">线程</label><select id="ev-thread"></select></div>
-    <div class="scroll"><table class="wide"><thead><tr><th>时间</th><th>线程</th><th>类型</th><th>详情</th><th>结果</th></tr></thead><tbody id="events"></tbody></table></div>
+    <div class="section-head">
+      <h2 class="h2">审计事件</h2>
+      <span class="muted small">只记元数据，不含正文</span>
+      <div class="grow"></div>
+      <button id="ev-refresh" class="btn compact" type="button">刷新</button>
+    </div>
+    <div class="ops-toolbar" aria-label="审计事件筛选">
+      <label class="ops-filter-field">线程 <select id="ev-thread"></select></label>
+      <label class="ops-filter-field">结果 <select id="ev-result"><option value="">全部结果</option><option value="ok">成功 (ok)</option><option value="error">异常 (error)</option><option value="timeout">超时 (timeout)</option><option value="skipped">已跳过 (skipped)</option></select></label>
+      <div id="event-kinds" class="row"></div>
+    </div>
+    <div class="scroll"><table class="wide"><thead><tr><th>时间</th><th>类型</th><th>详情</th><th>结果</th></tr></thead><tbody id="events"></tbody></table></div>
     <div class="pager"><span id="events-meta" class="muted small"></span><div class="row"><button id="ev-prev" class="btn" type="button">上一页</button><button id="ev-next" class="btn" type="button">下一页</button></div></div>
   </section>
 
@@ -611,6 +646,57 @@
   <header class="detail-head"><div><h2 id="session-history-title">会话历史与归档</h2><small id="session-history-scope"></small></div><button id="session-history-refresh" class="btn" type="button">刷新</button><button id="session-history-close" class="btn" type="button">关闭</button></header>
   <div id="session-history-body" class="detail-body"></div>
   <div class="pager"><span class="muted small">每次加载 __ADMIN_PAGE_SIZE__ 条，重置前的消息、工具记录仍可查看</span><button id="session-history-older" class="btn" type="button">更早记录</button></div>
+</dialog>
+<dialog id="schedule-dialog" class="detail-dialog" aria-labelledby="schedule-dialog-title">
+  <header class="detail-head"><div><h2 id="schedule-dialog-title">新建定时任务</h2></div><button id="schedule-dialog-close" class="btn" type="button">关闭</button></header>
+  <form id="schedule-form" class="detail-body stack">
+    <div class="grid-fields">
+      <div class="field"><label for="sched-name">任务名称</label><input id="sched-name" type="text" maxlength="64" required placeholder="例如：每日晨报提醒"></div>
+      <div class="field"><label for="sched-conv">目标会话</label><select id="sched-conv"><option value="owner">owner</option></select></div>
+      <div class="field"><label for="sched-kind">触发频率</label>
+        <select id="sched-kind">
+          <option value="daily">每天</option>
+          <option value="weekly">每周指定星期</option>
+          <option value="monthly">每月指定日期</option>
+          <option value="interval">固定间隔（分钟 / 小时）</option>
+          <option value="at">一次性（指定北京时间）</option>
+          <option value="custom">自定义 RRULE</option>
+        </select>
+      </div>
+    </div>
+    <div class="grid-fields">
+      <div class="field" id="sched-time-wrap"><label for="sched-time">执行时间（北京时间）</label><input id="sched-time" type="time" value="08:00"></div>
+      <div class="field" id="sched-monthday-wrap" hidden><label for="sched-monthday">每月日期（1~31，-1 表示月末）</label><input id="sched-monthday" type="number" min="-31" max="31" step="1" value="1"></div>
+      <div class="field" id="sched-interval-wrap" hidden><label for="sched-interval">间隔分钟数（最少 5 分钟）</label><input id="sched-interval" type="number" min="5" max="43200" step="1" value="30"></div>
+      <div class="field" id="sched-at-wrap" hidden><label for="sched-at">触发时间（北京时间）</label><input id="sched-at" type="datetime-local"></div>
+      <div class="field" id="sched-rrule-wrap" hidden><label for="sched-rrule">RRULE 规则串</label><input id="sched-rrule" type="text" class="mono" placeholder="FREQ=DAILY;BYHOUR=8;BYMINUTE=0"></div>
+    </div>
+    <div class="field" id="sched-weekdays-wrap" hidden>
+      <label>执行星期（北京时间）</label>
+      <div id="sched-weekdays" class="schedule-weekdays">
+        <label class="github-check"><input type="checkbox" value="MO" checked><span>周一</span></label>
+        <label class="github-check"><input type="checkbox" value="TU" checked><span>周二</span></label>
+        <label class="github-check"><input type="checkbox" value="WE" checked><span>周三</span></label>
+        <label class="github-check"><input type="checkbox" value="TH" checked><span>周四</span></label>
+        <label class="github-check"><input type="checkbox" value="FR" checked><span>周五</span></label>
+        <label class="github-check"><input type="checkbox" value="SA"><span>周六</span></label>
+        <label class="github-check"><input type="checkbox" value="SU"><span>周日</span></label>
+      </div>
+    </div>
+    <div id="sched-preview" class="schedule-preview muted small"></div>
+    <div class="field">
+      <label for="sched-prompt">任务指令（到点后以定时输入投递给目标会话）</label>
+      <textarea id="sched-prompt" rows="5" maxlength="8000" required placeholder="例如：检查昨晚的 GitHub 与 Gmail 重要事件，有异常再通过 QQ 汇报给我"></textarea>
+    </div>
+    <div class="row">
+      <button id="sched-submit" class="btn primary" type="submit">创建定时任务</button>
+      <button id="sched-cancel" class="btn" type="button">取消</button>
+    </div>
+  </form>
+</dialog>
+<dialog id="ops-detail" class="detail-dialog" aria-labelledby="ops-detail-title">
+  <header class="detail-head"><div><h2 id="ops-detail-title">详情</h2><div id="ops-detail-id" class="detail-id"></div></div><button id="ops-detail-close" class="btn" type="button">关闭</button></header>
+  <div id="ops-detail-body" class="detail-body"></div>
 </dialog>
 </main>
 </div>

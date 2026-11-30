@@ -218,6 +218,12 @@ export function initConsole() {
   $("chat-reload").addEventListener("click",()=>{cs.chatAfter=null;void loadTopology(true);void refreshContextMonitor(true);loadChat().catch(fail);});
   $("chat-inspector-ctx").addEventListener("click",()=>setInspector(!inspectorOpen));
   $("chat-inspector-close").addEventListener("click",()=>setInspector(false));
+  document.addEventListener("joule-open-thread", e => {
+    if (e instanceof CustomEvent && typeof e.detail === "string" && e.detail) {
+      chooseChat(e.detail);
+      consoleView("chat");
+    }
+  });
   const moreMenu=document.querySelector<HTMLDetailsElement>(".chat-more");
   if(moreMenu){
     moreMenu.addEventListener("click",e=>{if(e.target instanceof Element&&e.target.closest("button"))moreMenu.open=false;});

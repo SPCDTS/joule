@@ -20,6 +20,7 @@ import { ModelSelectionSchema, QQ_ID, SettingsSchema, type Settings } from "../s
 import { PROVIDER_SECRET_NAMES } from "../models";
 import { catalogFailure, modelLoginErrorCode, refreshFailure, TokenResponseSchema } from "../models/providers/codex";
 import type { EventQuery } from "../requests/view";
+import { CreateSchema as ScheduleCreateSchema, UpdateSchema as ScheduleUpdateSchema } from "../schedule/model";
 import { SkillError, parseSkill } from "../skills";
 import { SUBAGENT_ID } from "../subagent/model";
 import { ADMIN_APP_JS, ADMIN_PAGE_HTML } from "./app.generated";
@@ -295,6 +296,18 @@ export const ADMIN_ROUTES: AdminRoute[] = [
   } },
 
   { method: "GET", path: "/admin/schedules", handle: async ({ env }) => json(await env.SCHEDULE.getByName("main").list()) },
+  { method: "POST", path: "/admin/schedules", handle: async ({ env, request }) => {
+    const value = await readAdminBody(request, ScheduleCreateSchema, { maxBytes: 32768, tooLargeCode: "too_large" });
+    try { return json(await env.SCHEDULE.getByName("main").create(value, "admin"), 201); }
+    catch (error) { throw new HttpError(400, error instanceof Error ? error.message.slice(0, 200) : "invalid_schedule"); }
+  } },
+  { method: "PUT", path: /^\/admin\/schedules\/(?<id>[0-9a-f-]{36})$/, handle: async ({ env, request, params }) => {
+    const schedules = env.SCHEDULE.getByName("main"), id = params.id!;
+    const value = await readAdminBody(request, ScheduleUpdateSchema, { maxBytes: 32768, tooLargeCode: "too_large" });
+    if (!(await schedules.list()).some(schedule => schedule.id === id)) throw new HttpError(404, "not_found");
+    try { return json(await schedules.update(id, value, "admin")); }
+    catch (error) { throw new HttpError(400, error instanceof Error ? error.message.slice(0, 200) : "invalid_schedule"); }
+  } },
   { method: "POST", path: /^\/admin\/schedules\/(?<id>[0-9a-f-]{36})\/(?<action>pause|resume|delete|run-now)$/, handle: async ({ env, params }) => {
     const schedules = env.SCHEDULE.getByName("main"), id = params.id!, action = params.action!;
     if (!(await schedules.list()).some(schedule => schedule.id === id)) throw new HttpError(404, "not_found");

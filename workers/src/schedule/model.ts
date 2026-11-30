@@ -19,7 +19,7 @@ const fields = {
   rule: RuleSchema,
 };
 export const CreateSchema = Type.Object({ ...fields, conversation: Type.String({ pattern: "^(owner|(group|private):[1-9][0-9]{0,15})$" }) }, { additionalProperties: false });
-const UpdateSchema = Type.Object({ name: Type.Optional(fields.name), prompt: Type.Optional(fields.prompt), rule: Type.Optional(fields.rule) }, { additionalProperties: false });
+export const UpdateSchema = Type.Object({ name: Type.Optional(fields.name), prompt: Type.Optional(fields.prompt), rule: Type.Optional(fields.rule) }, { additionalProperties: false });
 
 function trimmed<T extends { name?: string; prompt?: string }>(value: T): T {
   const result = { ...value, ...(value.name === undefined ? {} : { name: value.name.trim() }), ...(value.prompt === undefined ? {} : { prompt: value.prompt.trim() }) };

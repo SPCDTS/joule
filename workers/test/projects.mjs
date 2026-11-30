@@ -12,6 +12,7 @@ export const NODE_TESTS = [
   "test/mcp-transport.test.ts",
   "test/memory-permissions.test.ts",
   "test/memory-search.test.ts",
+  "test/ops-format.test.ts",
   "test/policy.test.ts",
   "test/qrcode-png.test.ts",
   "test/skill-runtime-manifest.test.ts",

@@ -776,3 +776,50 @@ describe("admin live websocket", () => {
     expect(JSON.parse(await msg)).toMatchObject({ type: "invalidate", topics: ["chat"], thread: "owner" });
   });
 });
+
+describe("admin schedules web crud", () => {
+  const TOKEN = "test-admin-schedules";
+  afterEach(async () => { await reset(); await abortAllDurableObjects(); vi.restoreAllMocks(); });
+
+  function call(method: string, path: string, body?: unknown, token: string | null = TOKEN) {
+    return worker.fetch(new Request(`https://test${path}`, {
+      method,
+      headers: {
+        ...(token === null ? {} : { Authorization: `Bearer ${token}` }),
+        ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    }), { ...env, ADMIN_TOKEN: TOKEN });
+  }
+
+  it("creates, validates and updates schedules from admin routes", async () => {
+    const valid = {
+      name: "每日晨报",
+      conversation: "owner",
+      prompt: "整理昨晚的重要通知",
+      rule: { kind: "rrule", rrule: "FREQ=DAILY;BYHOUR=8;BYMINUTE=0", dtstart: Date.now() },
+    };
+    expect((await call("POST", "/admin/schedules", valid, null)).status).toBe(401);
+    expect((await call("POST", "/admin/schedules", {
+      ...valid,
+      rule: { kind: "rrule", rrule: "FREQ=MINUTELY;INTERVAL=1", dtstart: Date.now() },
+    })).status).toBe(400);
+    expect((await call("POST", "/admin/schedules", { ...valid, prompt: "   " })).status).toBe(400);
+
+    const createdRes = await call("POST", "/admin/schedules", valid);
+    expect(createdRes.status).toBe(201);
+    const created = await createdRes.json<{ id: string; revision: number; name: string; prompt: string; status: string }>();
+    expect(created).toMatchObject({ name: "每日晨报", prompt: "整理昨晚的重要通知", status: "active", revision: 1 });
+
+    expect((await call("PUT", "/admin/schedules/" + crypto.randomUUID(), { name: "不存在" })).status).toBe(404);
+
+    const updatedRes = await call("PUT", "/admin/schedules/" + created.id, {
+      name: "工作日晨报",
+      prompt: "只汇总未处理事项",
+      rule: { kind: "at", at: Date.now() + 3600_000 },
+    });
+    expect(updatedRes.status).toBe(200);
+    const updated = await updatedRes.json<{ revision: number; name: string; prompt: string; rule: { kind: string } }>();
+    expect(updated).toMatchObject({ revision: 2, name: "工作日晨报", prompt: "只汇总未处理事项", rule: { kind: "at" } });
+  });
+});
