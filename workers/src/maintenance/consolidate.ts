@@ -150,8 +150,12 @@ async function consolidate({ store, kv, complete, config, now }: MaintenanceCont
     }
   };
 
-  await step("prune", () => store.db.run(`DELETE FROM memory_pair_checks WHERE NOT EXISTS (SELECT 1 FROM memories m WHERE m.id = a_id AND m.status = 'active')
-    OR NOT EXISTS (SELECT 1 FROM memories m WHERE m.id = b_id AND m.status = 'active')`));
+  await step("prune", async () => {
+    await store.db.run(`DELETE FROM memory_pair_checks WHERE NOT EXISTS (SELECT 1 FROM memories m WHERE m.id = a_id AND m.status = 'active')
+      OR NOT EXISTS (SELECT 1 FROM memories m WHERE m.id = b_id AND m.status = 'active')`);
+    await store.db.run(`UPDATE memory_candidates SET status = 'rejected' WHERE ns = ? AND status = 'pending'
+      AND NOT EXISTS (SELECT 1 FROM memories m WHERE m.id = memory_candidates.target_id AND m.ns = memory_candidates.ns AND m.status = 'active')`, store.ns);
+  });
   await step("dedup", async () => {
     const rows = await store.db.all<MemoryRow>(`SELECT m.* FROM memories m JOIN (SELECT hash FROM memories WHERE ns = ? AND status = 'active'
       GROUP BY hash HAVING COUNT(*) > 1) d ON d.hash = m.hash WHERE m.ns = ? AND m.status = 'active' ORDER BY m.hash, m.created_at, m.id`, store.ns, store.ns);

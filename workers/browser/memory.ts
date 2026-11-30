@@ -189,17 +189,28 @@ export async function profileHistory(ns=state.memoryNs) {
     if(!$("memory-detail").open)$("memory-detail").showModal();
   } catch(error) {if(version===mm.version&&session===sessionVersion)fail(error);}
 }
-export async function memoryJobs(ns=state.memoryNs) {
+export async function memoryJobs(ns=state.memoryNs, statusText?: string) {
   const version=++mm.version;
   try {
     const profilePromise = state.profile && mm.loadedNs === ns ? Promise.resolve(state.profile) : readApi(C.MemoryList,"GET","/admin/memory/list"+query(ns)+"&limit=1").then(r=>r.profile);
     const [jobs,proposals,candidates,profile]=await Promise.all([readApi(MemoryJobsSchema,"GET","/admin/memory/jobs"+query(ns)),readApi(MemoryProposalsSchema,"GET","/admin/memory/proposals"+query(ns)),readApi(MemoryCandidatesSchema,"GET","/admin/memory/candidates"+query(ns)),profilePromise]);
     if(version!==mm.version||ns!==state.memoryNs)return;
-    const progress=el("p",{className:"muted small",role:"status",text:"整理与生成建议会调用模型；冲突和画像均需确认后应用。"});
+    const progress=el("p",{className:"muted small",role:"status",text:statusText??"整理与生成建议会调用模型；冲突和画像均需确认后应用。"});
     const action=async(path:string,data:unknown={})=>{
       const buttons=[...$("memory-detail-body").querySelectorAll("button")];buttons.forEach(b=>b.disabled=true);progress.textContent="正在处理，请稍候…";
       try{const result=await api("POST",path+query(ns),data);notice(outcome(result));if(ns===state.memoryNs)await loadMemory();if(version===mm.version)await memoryJobs(ns);}
-      catch(error){buttons.forEach(b=>b.disabled=false);progress.textContent=error instanceof ApiError&&error.status===409?"依据已变化，本次没有应用修改。请刷新并重新确认。":"操作失败，请稍后重试。";}
+      catch(error){
+        buttons.forEach(b=>b.disabled=false);
+        if(error instanceof ApiError&&error.status===409){
+          const code=typeof error.body==="object"&&error.body!==null&&"error" in error.body?(error.body as {error?:unknown}).error:undefined;
+          if(code==="rule_management_required"){progress.textContent="目标记忆已绑定常驻规则，请先在记忆详情的规则管理中修改或撤销批准。";return;}
+          const msg="原记忆已变化或已被替代，本次未应用修改，列表已刷新。";
+          if(ns===state.memoryNs)await loadMemory();
+          if(version===mm.version)await memoryJobs(ns,msg);
+          return;
+        }
+        progress.textContent="操作失败，请稍后重试。";
+      }
     };
     const pending=candidates.candidates.map(c=>{
       const data=parsed(c.input_json);if(!Check(CandidateInputSchema,data))return el("p",{text:"候选 #"+c.id+" 格式不受支持"});

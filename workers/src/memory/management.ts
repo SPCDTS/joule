@@ -46,22 +46,39 @@ export class MemoryManager {
     if (containsSecret(input.text) || input.subject && containsSecret(input.subject) || !input.text.trim()
       || input.until != null && input.since != null && input.until <= input.since
       || input.kind !== "commitment" && (input.due_at != null || input.done_at != null)) throw new MemoryAdminError("invalid");
-    if (id === null) return (await this.store.remember({...input,author:"dashboard"})).row;
-    try { return await this.store.update(id,input,"dashboard",expectedVersion); }
-    catch(error) { if(error instanceof MemoryStoreError)throw new MemoryAdminError(error.message==="memory_admin:conflict"?"conflict":"invalid");throw error; }
+    try {
+      if (id === null) return (await this.store.remember({...input,author:"dashboard"})).row;
+      return await this.store.update(id,input,"dashboard",expectedVersion);
+    } catch(error) { if(error instanceof MemoryStoreError)throw new MemoryAdminError(error.message==="memory_admin:conflict"?"conflict":"invalid");throw error; }
   }
-  candidates() { return this.db.all<MemoryCandidate>("SELECT * FROM memory_candidates WHERE ns=? AND status='pending' ORDER BY id DESC LIMIT 100",this.store.ns); }
+  candidates() {
+    return this.db.all<MemoryCandidate>(
+      "SELECT c.* FROM memory_candidates c JOIN memories m ON m.id = c.target_id AND m.ns = c.ns WHERE c.ns = ? AND c.status = 'pending' AND m.status = 'active' ORDER BY c.id DESC LIMIT 100",
+      this.store.ns,
+    );
+  }
   async decideCandidate(id: number, accept: boolean) {
     return this.db.transaction(async tx => {
       const candidate = await tx.get<MemoryCandidate>("SELECT * FROM memory_candidates WHERE id=? AND ns=?",id,this.store.ns);
       if (!candidate) throw new MemoryAdminError("not_found");
       if (candidate.status !== "pending") throw new MemoryAdminError("conflict");
       if (accept) {
-        const input: unknown = JSON.parse(candidate.input_json);
+        let input: unknown;
+        try { input = JSON.parse(candidate.input_json); } catch { throw new MemoryAdminError("invalid"); }
         if (!Check(CandidateInputSchema,input) || containsSecret(input.text) || input.subject && containsSecret(input.subject)) throw new MemoryAdminError("invalid");
-        const saved=await this.store.remember({...input,author:"dashboard"},{supersedes:candidate.target_id,expectedTargetVersion:candidate.target_version,reason:"confirmed_conflict"},tx);
+        const target = await this.store.get(candidate.target_id, tx);
+        if (!target || target.status !== "active" || await this.store.revision(target.id, tx) !== candidate.target_version) throw new MemoryAdminError("conflict");
+        let saved;
+        try {
+          saved = await this.store.remember({...input,author:"dashboard"},{supersedes:candidate.target_id,expectedTargetVersion:candidate.target_version,reason:"confirmed_conflict"},tx);
+        } catch (error) {
+          if (error instanceof MemoryStoreError) throw new MemoryAdminError(error.message === "memory_admin:conflict" ? "conflict" : "invalid");
+          throw error;
+        }
         if(input.evidence && input.source_scope && input.source_message_id && !containsSecret(input.evidence.quote))
           await tx.run("INSERT OR IGNORE INTO memory_evidence(memory_id,scope,message_id,speaker,quote) VALUES (?,?,?,?,?)",saved.row.id,input.source_scope,input.source_message_id,input.evidence.speaker,input.evidence.quote);
+        if (saved.superseded)
+          await tx.run("UPDATE memory_candidates SET status='rejected' WHERE ns=? AND target_id=? AND status='pending' AND id<>?",this.store.ns,candidate.target_id,id);
       }
       await tx.run("UPDATE memory_candidates SET status=? WHERE id=?",accept?"accepted":"rejected",id);
       return {status:accept?"accepted":"rejected"};
