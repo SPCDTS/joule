@@ -10,6 +10,10 @@
 
 设置使用 revision CAS；保存时发生冲突会返回 409，不能覆盖别人刚写入的版本。owner 来自 `QQ_OWNER`，管理页不能把普通用户提升为 owner。
 
+## 最终答复与进度消息
+
+本轮工作完成时，单独调用 `send_message({text, final: true})`。只有网页写入成功或 QQ 回执为 `sent` 才请求结束本轮；仅入队、结果未知或失败时继续处理。进度消息省略 `final`（默认 `false`）。混合工具批次沿用 Pi 的规则：只有所有调用都请求终止才结束。下一条用户消息仍会开启新回合。
+
 ## 模型与 ChatGPT 登录
 
 模型选择保存在 Registry，后续回合读取当前配置。DeepSeek 使用 `DEEPSEEK_API_KEY`，Gemini 使用 `GEMINI_API_KEY`。ChatGPT 订阅使用 Codex 原生 OAuth，provider id `openai-codex` 和已有会话模型选择保留，推理走 `chatgpt.com/backend-api/codex/responses`，复用 pi-ai 的 Codex SSE 适配。
