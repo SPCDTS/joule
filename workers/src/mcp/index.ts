@@ -214,9 +214,20 @@ export class ThreadMcp {
     const publication: { allowed?: () => Promise<boolean> } = {};
     let result: ToolExecutionResult;
     const started = Date.now(); let dispatched = false, claimId: string | undefined, classification = "not_started", errorCode: string | undefined, inputBytes = 0, outputBytes = 0;
+    let androidOrigin: string | undefined, androidPermit: string[] | undefined;
     const authorized = async () => {
       const authority = mcpAuthority(await authorize());
-      if (!authority || !await this.allowed(entry, authority, tool.name)) return;
+      if (!authority) return;
+      if (entry.server.id === "android") {
+        const origin = mcpCallerScope(authority, this.options.callerNamespace ?? authority.scope);
+        if (androidOrigin !== undefined && androidOrigin !== origin) return;
+        androidOrigin = origin;
+        if (authority.scope !== "owner") {
+          const now = await this.policy.androidPermit(authority, entry.server, tool.name);
+          if (!now.length || (androidPermit && !androidPermit.some(epoch => now.includes(epoch)))) return;
+          androidPermit ??= now;
+        } else if (!await this.allowed(entry, authority, tool.name)) return;
+      } else if (!await this.allowed(entry, authority, tool.name)) return;
       if (isEnvironmentTool(tool.name) && !environmentCallAllowed(intersectEnvironments(await this.policy.environments(authority, entry.server), environmentLimit), tool.name, args)) return;
       return authority;
     };
@@ -342,9 +353,11 @@ export class ThreadMcp {
         const grantRevision = isEnvironmentTool(tool.name) && authority.scope !== 'owner' ? (await this.policy.grant(authority.scope, entry.server.id))?.revision : undefined;
         const nativeAndroidCall = entry.server.id === 'android' && tool.name === 'call_tool';
         const mutation = nativeAndroidCall || !(entry.server.tools.readOnly ?? entry.server.tools.eventAllow).includes(tool.name);
-        if (mutation) {
+        // Keep only a dispatch tombstone for Android listings as well: replaying an old
+        // operation after re-grant is not a new discovery. Read-only listings need no new approval.
+        if (mutation || entry.server.id === "android") {
           const claim = await this.policy.claim({ authority, server: entry.server.id, name, contract: toolNames(entry.catalog, current).fullDigest,
-            args: owned, operationId }, await this.policy.requiresApproval(authority, entry.server, tool.name));
+            args: owned, operationId }, mutation && await this.policy.requiresApproval(authority, entry.server, tool.name));
           if (claim.kind === "result") { classification = "receipt"; return claim.result; }
           if (claim.kind === "pending") {
             classification = "approval_pending";
@@ -473,7 +486,7 @@ export class ThreadMcp {
       return { status: "reviewed" as const, result };
     } finally {
       // 未进入 claim 的失败审批不能留下可执行的 approved；条件更新不覆盖 executing/unknown。
-      await this.policy.rejectUnclaimedApproval(scope, id, result);
+      await this.policy.rejectUnclaimedApproval(scope, id, row.server_id === 'android' ? mcpFailure('denied') : result);
     }
   }
   /** 派出时复用本地目录快照；不会为每个子 agent 再拉取一次远端目录。 */

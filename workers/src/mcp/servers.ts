@@ -229,6 +229,8 @@ export class McpServerStore {
     if (input.allow.some(name => !tools.some(tool => tool.name === name))) throw new McpSetupError("invalid");
     const next = parseMcpConfig({ version: 1, enabled: true, servers: [{ ...server, enabled: true,
       tools: { allow: input.allow, readOnly: input.readOnly ?? [], eventAllow: [] }, resourceAllow: input.resourceAllow ?? [] }] }).servers[0]!;
+    // A restored identical allowlist must not resurrect calls from its previous activation.
+    if (id === "android" && (!server.enabled || serverDigest(next) !== serverDigest(server))) next.publicationRevision = crypto.randomUUID();
     const accepted = makeCatalog(next, tools, MCP_CONFIG.limits);
     if (accepted.rejected) return { error: "tools_rejected" as const, rejected: accepted.rejected, rejectedTools: accepted.rejectedTools,
       message: "部分所选工具的定义不受支持，未修改服务状态或工具选择。请根据 rejectedTools 调整选择后重试，无需重新填写凭据。" };
@@ -240,6 +242,7 @@ export class McpServerStore {
     const server = this.parse(row), revision = crypto.randomUUID();
     // 暂停前已派出的调用和子任务继续使用旧版本；已保存的会话分配由 Registry 迁到新版本。
     if (id === 'cua') server.access.revision = revision;
+    if (id === 'android') server.publicationRevision = revision;
     this.sql.exec("UPDATE mcp_servers SET config=?,revision=? WHERE id=?", JSON.stringify({ ...server, enabled: false }), revision, id);
     return this.get(id);
   }

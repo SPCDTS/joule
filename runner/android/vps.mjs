@@ -55,7 +55,7 @@ export function serveReverse(ws, backend) {
     sessions.clear();
   });
   ws.on('message', async (data, binary) => {
-    let session, id;
+    let session, id, dispatchSession;
     try {
       if (binary) throw Error();
       if (data.toString() === 'pong') return;
@@ -83,7 +83,7 @@ export function serveReverse(ws, backend) {
         sessions.size < 32 &&
         id !== undefined
       ) {
-        sessions.set(session, { ready: false });
+        sessions.set(session, { ready: false, pending: 0 });
         result({
           protocolVersion: ['2025-11-25', '2025-06-18', '2025-03-26'].includes(
             m.params?.protocolVersion,
@@ -114,8 +114,9 @@ export function serveReverse(ws, backend) {
         result({ tools });
         return;
       }
-      if (m.method !== 'tools/call' || s.busy) throw Error();
-      s.busy = true;
+      if (m.method !== 'tools/call' || s.pending >= 8) throw Error();
+      dispatchSession = s;
+      s.pending++;
       try {
         const out = await backend.invoke(
           m.params?._meta?.['joule/caller']?.scope,
@@ -124,9 +125,10 @@ export function serveReverse(ws, backend) {
         );
         if (sessions.get(session) === s) result(out);
       } finally {
-        s.busy = false;
+        s.pending--;
       }
     } catch {
+      if (dispatchSession && sessions.get(session) !== dispatchSession) return;
       if (session && id !== undefined)
         send(session, {
           jsonrpc: '2.0',
@@ -161,6 +163,7 @@ async function main() {
     policyFile: env.ANDROID_POLICY,
     review: JSON.parse(readFileSync(new URL('./review.json', import.meta.url))),
     space: env.ANDROID_SPACE,
+    maxDevices: Number(env.ANDROID_MAX_DEVICES ?? 1),
     relay: relay.href,
   });
   const token = readFileSync(

@@ -1,12 +1,10 @@
 import {
   readFileSync,
-  writeFileSync,
   mkdirSync,
   statSync,
-  linkSync,
-  unlinkSync,
 } from 'node:fs';
 import { join } from 'node:path';
+import { registry } from './registry.mjs';
 import { createHash, createPublicKey, randomBytes, verify } from 'node:crypto';
 import { WebSocketServer } from 'ws';
 import { Check } from 'typebox/value';
@@ -36,46 +34,12 @@ export const signed = (space, nonce) =>
 const hex = /^[a-f0-9]{64}$/,
   uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
 const read = (p) => JSON.parse(readFileSync(p, 'utf8'));
-export function android({ http, state, policyFile, review, space, relay }) {
-  if (!/^android:[a-z0-9-]{1,48}$/.test(space) || statSync(state).mode & 0o077)
-    throw Error('bad configuration');
-  const file = join(state, 'binding.json'),
-    uses = join(state, 'used');
+export function android({ http, state, policyFile, review, space: legacySpace, maxDevices = 1, relay }) {
+  const dir = statSync(state);
+  if (!dir.isDirectory() || dir.mode & 0o077) throw Error('bad configuration');
+  const directory = registry(state, legacySpace, maxDevices);
+  const uses = join(state, 'used'), peers = new Map();
   mkdirSync(uses, { recursive: true, mode: 0o700 });
-  function bound() {
-    try {
-      return read(file);
-    } catch (e) {
-      if (e.code === 'ENOENT') return;
-      throw e;
-    }
-  }
-  function control(p) {
-    const prev = bound();
-    if (p.action === 'ready') return { status: prev ? 'full' : 'ready' };
-    if (
-      p.action !== 'claim' ||
-      !uuid.test(p.invitation) ||
-      !hex.test(p.publicKey)
-    )
-      return { status: 'invalid' };
-    if (prev) return { status: 'used' }; // once, even after restart
-    const tmp = file + '.' + randomBytes(12).toString('hex');
-    writeFileSync(
-      tmp,
-      JSON.stringify({ publicKey: p.publicKey, invitation: p.invitation }),
-      { flag: 'wx', mode: 0o600 },
-    );
-    try {
-      linkSync(tmp, file);
-    } catch (e) {
-      if (e.code === 'EEXIST') return { status: 'used' };
-      throw e;
-    } finally {
-      unlinkSync(tmp);
-    }
-    return { status: 'ok', space, relay };
-  }
   const wss = new WebSocketServer({
     noServer: true,
     maxPayload: 8 * 1024 * 1024,
@@ -83,25 +47,29 @@ export function android({ http, state, policyFile, review, space, relay }) {
     handleProtocols: (s) =>
       s.size === 1 && s.has(protocol) ? protocol : false,
   });
-  let peer, waiting;
   function invalidate(p) {
-    if (peer !== p) return;
-    peer = undefined;
-    if (waiting) {
-      const w = waiting;
-      waiting = undefined;
+    if (peers.get(p.space) !== p) return;
+    peers.delete(p.space);
+    if (p.waiting) {
+      const w = p.waiting;
+      p.waiting = undefined;
       clearTimeout(w.timer);
       w.reject(Error('outcome_unknown'));
     }
   }
   http.on('upgrade', (req, s, h) => {
+    // A selector is not proof of identity. A legacy client without the header may only use its old alias.
+    let space;
+    try {
+      space = req.headers['x-joule-android-space'] ?? directory.legacy();
+      if (typeof space !== 'string' || !directory.get(space)) return s.destroy();
+    } catch { return s.destroy(); }
     if (
       req.url !== path ||
       req.headers['sec-websocket-protocol'] !== protocol ||
       req.headers['x-cua-machine-id'] ||
       req.headers.origin ||
-      !bound() ||
-      wss.clients.size >= 4
+      wss.clients.size >= maxDevices + 3
     )
       return s.destroy();
     wss.handleUpgrade(req, s, h, (ws) => {
@@ -127,9 +95,9 @@ export function android({ http, state, policyFile, review, space, relay }) {
           if (binary) denied();
           const m = JSON.parse(buf);
           if (!p) {
-            const b = bound();
+            const b = directory.get(space);
             if (
-              peer ||
+              peers.has(space) ||
               m.type !== 'hello' ||
               m.space !== space ||
               !b ||
@@ -165,20 +133,21 @@ export function android({ http, state, policyFile, review, space, relay }) {
                 denied();
               tools.set(t.name, t);
             }
-            p = peer = { ws, tools, key: b.publicKey };
+            p = { ws, tools, space, binding: digest(b) };
+            peers.set(space,p);
             clearTimeout(timer);
             ws.send(JSON.stringify({ type: 'ready' }));
             return;
           }
           if (
-            peer !== p ||
-            !waiting ||
-            m.id !== waiting.id ||
+            peers.get(space) !== p ||
+            !p.waiting ||
+            m.id !== p.waiting.id ||
             m.type !== 'reply'
           )
             denied();
-          const w = waiting;
-          waiting = undefined;
+          const w = p.waiting;
+          p.waiting = undefined;
           clearTimeout(w.timer);
           if (!obj(m.result) || !Array.isArray(m.result.content)) {
             w.reject(Error('outcome_unknown'));
@@ -191,8 +160,13 @@ export function android({ http, state, policyFile, review, space, relay }) {
       });
     });
   });
-  function permitted(scope, name) {
-    if (!hex.test(scope) || !peer || bound()?.publicKey !== peer.key) return;
+  // One coherent local read per authorization point, never reuse it across the remote await.
+  const view = () => ({ bindings: directory.snapshot(), policy: read(policyFile) });
+  function permitted(scope, peer, name, current) {
+    if (!peer || peers.get(peer.space)!==peer) return;
+    const b=current.bindings.get(peer.space);
+    if (!b || digest(b)!==peer.binding) return;
+    const space=peer.space;
     const t = peer.tools.get(name),
       r = Object.hasOwn(review, name) && review[name];
     if (
@@ -202,7 +176,7 @@ export function android({ http, state, policyFile, review, space, relay }) {
       digest(t) !== r.signature
     )
       return;
-    const g = read(policyFile)?.[scope]?.[space]?.[name],
+    const g = current.policy?.[scope]?.[space]?.[name],
       now = Date.now();
     if (
       !obj(g) ||
@@ -221,21 +195,16 @@ export function android({ http, state, policyFile, review, space, relay }) {
     return g;
   }
   async function invoke(scope, name, args) {
-    if (!hex.test(scope) || !obj(args)) denied();
+    if (typeof scope!=='string' || !hex.test(scope) || !obj(args)) denied();
+    const space=args.space, peer=peers.get(space), current=view();
     if (name === 'list_devices' || name === 'list_tools') {
-      if (
-        name === 'list_tools'
-          ? args.space !== space || Object.keys(args).length !== 1
-          : Object.keys(args).length
-      )
-        denied();
-      const allowed = peer
-        ? [...peer.tools.values()].filter((t) => permitted(scope, t.name))
-        : [];
-      const value =
-        name === 'list_devices'
-          ? { devices: allowed.length ? [{ space, online: true }] : [] }
-          : { tools: allowed };
+      if (name === 'list_tools'
+          ? typeof space!=='string' || !/^android:[a-z0-9-]{1,48}$/.test(space) || Object.keys(args).length!==1
+          : Object.keys(args).length) denied();
+      const value = name==='list_devices'
+        ? { devices: [...peers.values()].filter(p=>[...p.tools.keys()].some(n=>permitted(scope,p,n,current)))
+              .map(p=>({space:p.space,online:true})).sort((a,b)=>a.space.localeCompare(b.space)) }
+        : { tools: peer ? [...peer.tools.values()].filter(t=>permitted(scope,peer,t.name,current)) : [] };
       return {
         content: [{ type: 'text', text: JSON.stringify(value) }],
         structuredContent: value,
@@ -243,17 +212,17 @@ export function android({ http, state, policyFile, review, space, relay }) {
     }
     if (
       name !== 'call_tool' ||
-      args.space !== space ||
+      !peer ||
       !obj(args.arguments) ||
       typeof args.tool !== 'string' ||
       Object.keys(args).length !== 3
     )
       denied();
-    const g = permitted(scope, args.tool);
+    const g = permitted(scope, peer, args.tool,current);
     if (
       !g ||
       (g.args && g.args !== digest(args.arguments)) ||
-      waiting ||
+      peer.waiting ||
       !Check(peer.tools.get(args.tool).inputSchema, args.arguments)
     )
       denied();
@@ -273,7 +242,7 @@ export function android({ http, state, policyFile, review, space, relay }) {
     const p = peer,
       id = randomBytes(16).toString('hex');
     const result = await new Promise((resolve, reject) => {
-      waiting = {
+      p.waiting = {
         id,
         resolve,
         reject,
@@ -297,13 +266,13 @@ export function android({ http, state, policyFile, review, space, relay }) {
         },
       );
     });
-    const after = permitted(scope, args.tool);
-    if (peer !== p || !after || digest(after) !== digest(g))
+    const after = permitted(scope, peer, args.tool,view());
+    if (peers.get(space) !== p || !after || digest(after) !== digest(g))
       throw Error('outcome_unknown');
     return result;
   }
   return {
-    control,
+    control: p=>directory.control(p,relay),
     invoke,
     close() {
       for (const c of wss.clients) c.terminate();

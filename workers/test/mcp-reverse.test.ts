@@ -6,7 +6,7 @@ import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { createRegistry } from "@earendil-works/pi-durable";
 import { DurableObjectSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import { ThreadMcp, type McpAuthority } from "../src/mcp";
-import { connectionDigest } from "../src/mcp/names";
+import { connectionDigest, serverDigest } from "../src/mcp/names";
 import { MCP_CATALOG_SCHEMA } from "../src/mcp/catalog";
 import worker from "../src/index";
 import { McpConnection } from "../src/mcp/connection";
@@ -208,8 +208,8 @@ it("gates Android replies and records only a redacted receipt through ThreadMcp"
       try {
         await mcp.restore();
         let version = "none";
-        const grant = async (tools: string[], required = true) => {
-          version = (await mcp.setAccess(scope, serverId, { tools, actors: [actor.actor], resourceAllow: [], toolApproval: required ? "required" : "none", expiresAt: null }, version, owner)).revision;
+        const grant = async (tools: string[], required = true, actors = [actor.actor]) => {
+          version = (await mcp.setAccess(scope, serverId, { tools, actors, resourceAllow: [], toolApproval: required ? "required" : "none", expiresAt: null }, version, owner)).revision;
         };
         if (!who.owner) await grant(names, false);
         await mcp.refreshAll();
@@ -240,7 +240,17 @@ it("gates Android replies and records only a redacted receipt through ThreadMcp"
         expect(calls).toBe(before + 1);
         for (const table of ["mcp_approvals", "mcp_invocations"])
           expect(JSON.stringify(state.storage.sql.exec("SELECT result_json FROM " + table).toArray())).not.toContain("private-fixture-reply");
-        if (who.owner) return;
+        if (who.owner) {
+          // A service disable -> identical activation is not the same publication generation.
+          const old = serverDigest(active.server);
+          const disabled = await registry.mcpServerDisable(serverId, active.revision);
+          const again = await registry.mcpServerActivate(serverId, disabled.revision, { allow: names, readOnly: names.slice(0, 2) });
+          if ("error" in again) throw new Error("activation_failed");
+          expect(connectionDigest(again.server)).toBe(connectionDigest(active.server));
+          expect(await registry.mcpServerCurrent(serverId, old)).toBe(false);
+          expect(await registry.mcpServerCurrent(serverId, serverDigest(again.server))).toBe(true);
+          return;
+        }
         for (const raw of names) {
           const snap = await snapshotFor([raw]), call = { name: snap.tools[0]!, args: {}, operationId: "revoke-" + raw, snapshot: snap };
           const prior = calls;
@@ -264,6 +274,37 @@ it("gates Android replies and records only a redacted receipt through ThreadMcp"
           onDispatch = undefined;
           await grant(names);
         }
+        await grant(names, false);
+        for (const raw of names) {
+          const snap = await snapshotFor([raw]);
+          const call = { name: snap.tools[0]!, args: {}, operationId: "old-" + raw, snapshot: snap };
+          const prior = calls, entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+          onDispatch = async () => { entered.resolve(); await release.promise; };
+          const flight = mcp.invoke(call, async () => who);
+          try {
+            await entered.promise;
+            // Same actor, tool, expiry, approval mode and scope after re-grant. New edge generation.
+            await grant(names.filter(n => n !== raw), false);
+            await grant(names, false);
+          } finally { release.resolve(); }
+          const old = await flight;
+          expect(old.isError).toBe(true);
+          expect(JSON.stringify(old)).not.toContain("private-fixture-reply");
+          expect(JSON.stringify(old)).toContain(raw === "call_tool" ? "outcome_unknown" : "denied");
+          onDispatch = undefined;
+          expect((await mcp.invoke(call, async () => who)).isError).toBe(true);
+          expect(calls).toBe(prior + 1);
+          expect(JSON.stringify(await mcp.invoke({ ...call, operationId: "new-" + raw }, async () => who))).toContain("private-fixture-reply");
+          expect(calls).toBe(prior + 2);
+        }
+        // Changing an unrelated actor/tool must not invalidate a surviving relationship.
+        const snap = await snapshotFor(["list_tools"]);
+        const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+        onDispatch = async () => { entered.resolve(); await release.promise; };
+        const flight = mcp.invoke({name:snap.tools[0]!,args:{},operationId:"unrelated",snapshot:snap}, async () => who);
+        try { await entered.promise; await grant(["list_tools"], false, [actor.actor,"10000004"]); }
+        finally { release.resolve(); }
+        expect(JSON.stringify(await flight)).toContain("private-fixture-reply");
       } finally { onDispatch = undefined; await mcp.close(); }
   } finally { socket.close(1000); }
   });

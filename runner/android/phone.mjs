@@ -126,6 +126,7 @@ export async function connect({ url, space, key, arc, onReady = () => {} }) {
   const tools = await arc.open();
   const names = new Set(tools.map((t) => t.name));
   const ws = new WebSocket(url, protocol, {
+    headers: { "X-Joule-Android-Space": space },
     maxPayload: 8 * 1024 * 1024,
     followRedirects: false,
     perMessageDeflate: false,
