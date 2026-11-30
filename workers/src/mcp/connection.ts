@@ -48,7 +48,8 @@ export class McpConnection {
       if (cua !== (server.id === 'cua') || (cua && server.transport.kind !== 'reverse-websocket')) {
         throw new McpConnectionError('cua_identity', 'Cua 聚合节点需要以 cua 登记反向连接');
       }
-      if (server.id === 'android' && (server.transport.kind !== 'reverse-websocket' || connection.client.getServerVersion()?.name !== 'android')) {
+      const android = connection.client.getServerVersion()?.name === 'android';
+      if (android !== (server.id === 'android') || (android && server.transport.kind !== 'reverse-websocket')) {
         throw new McpConnectionError('android_identity', 'Android 原生设备服务需要以 android 登记反向连接');
       }
       if (!connection.client.getServerCapabilities()?.tools && !connection.client.getServerCapabilities()?.resources) throw new McpConnectionError("protocol_error", "protocol_error");

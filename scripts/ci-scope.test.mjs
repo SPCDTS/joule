@@ -13,3 +13,12 @@ test('runner、CI 配置和未知基线保留 Windows 原生检查', () => {
     assert.deepEqual(checkScope(paths), { code: true, native: true });
   }
 });
+
+test('standalone Android deployment and exact shared Caddy route trigger native CI', () => {
+  for (const file of ['deploy/android/Caddyfile.inc','deploy/android/policy.mjs','deploy/android/build.mjs','deploy/android/rollback-test.mjs','deploy/cua/Caddyfile']) {
+    assert.deepEqual(checkScope([file]), { code:true, native:true }, file);
+  }
+  for (const file of ['deploy/android-old/Caddyfile.inc','deploy/cua/Caddyfile.example','deploy/cua/other.mjs']) {
+    assert.deepEqual(checkScope([file]), { code:true, native:false }, file);
+  }
+});

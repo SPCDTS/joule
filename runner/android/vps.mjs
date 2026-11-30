@@ -41,24 +41,31 @@ const tools = [
     false,
   ),
 ];
-export function serveReverse(ws, backend) {
+export function serveReverse(ws, backend, clock = globalThis) {
   const sessions = new Map();
   const send = (id, m) => {
-    if (ws.readyState === 1)
+    if (!ended && ws.readyState === 1)
       ws.send(JSON.stringify({ session: id, message: m }));
   };
-  const beat = setInterval(() => {
-    if (ws.readyState === 1) ws.send('ping');
+  let ended = false, awaitingPong = false;
+  const retire = () => {
+    ended = true;
+    clock.clearInterval(beat);
+    sessions.clear(); // Discard delivery routes, never replay an in-flight native call.
+  };
+  const beat = clock.setInterval(() => {
+    if (ended || ws.readyState !== 1) return;
+    if (awaitingPong) { retire(); ws.terminate(); return; }
+    awaitingPong = true;
+    ws.send('ping');
   }, 25000);
-  ws.once('close', () => {
-    clearInterval(beat);
-    sessions.clear();
-  });
+  ws.once('close', retire);
   ws.on('message', async (data, binary) => {
     let session, id, dispatchSession;
     try {
       if (binary) throw Error();
-      if (data.toString() === 'pong') return;
+      if (ended) return;
+      if (data.toString() === 'pong') { awaitingPong = false; return; }
       const f = JSON.parse(data);
       session = f.session;
       if (typeof session !== 'string' || !/^[0-9a-f-]{36}$/.test(session))

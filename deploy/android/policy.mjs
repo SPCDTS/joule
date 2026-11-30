@@ -7,7 +7,7 @@ import {
   unlinkSync,
   mkdirSync,
   rmdirSync,
-  chmodSync,
+  openSync, closeSync, fsyncSync, fchmodSync,
 } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
@@ -91,10 +91,16 @@ try {
       };
     }
     tmp = join(dir, '.policy-' + randomUUID());
-    writeFileSync(tmp, JSON.stringify(p) + '\n', { flag: 'wx', mode: 0o640 });
-    chmodSync(tmp, 0o640);
+    const fd = openSync(tmp, 'wx', 0o640);
+    try {
+      writeFileSync(fd, JSON.stringify(p) + '\n');
+      fchmodSync(fd, 0o640);
+      fsyncSync(fd);
+    } finally { closeSync(fd); }
     renameSync(tmp, path);
     tmp = undefined;
+    const dirfd = openSync(dir, 'r');
+    try { fsyncSync(dirfd); } finally { closeSync(dirfd); }
   } finally {
     if (tmp)
       try {
@@ -103,6 +109,6 @@ try {
     rmdirSync(lock);
   }
 } catch {
-  console.error('Policy update rejected; no automatic recovery or retries');
+  console.error('Policy update failed or durability unconfirmed; inspect state, do not automatically retry');
   process.exitCode = 1;
 }

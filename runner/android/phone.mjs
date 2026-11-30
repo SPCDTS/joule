@@ -124,7 +124,6 @@ export async function claim(q, { dir, origin, relayOrigin, request = fetch }) {
 }
 export async function connect({ url, space, key, arc, onReady = () => {} }) {
   const tools = await arc.open();
-  const names = new Set(tools.map((t) => t.name));
   const ws = new WebSocket(url, protocol, {
     headers: { "X-Joule-Android-Space": space },
     maxPayload: 8 * 1024 * 1024,
@@ -133,17 +132,38 @@ export async function connect({ url, space, key, arc, onReady = () => {} }) {
     rejectUnauthorized: true,
     handshakeTimeout: 8000,
   });
-  return new Promise((ok, no) => {
+  return phoneLink(ws, { space, key, arc, tools, onReady });
+}
+// The link owns its own timers and outstanding replies; a new connection never inherits either.
+export function phoneLink(ws, { space, key, arc, tools, onReady }, clock = globalThis) {
+  const names = new Set(tools.map(t => t.name));
+  return new Promise(ok => {
     let stage = 0,
       busy = false;
-    const timer = setTimeout(() => ws.terminate(), 10000);
-    ws.on('error', () => ws.terminate());
+    let ended = false, timer;
+    const stop = () => {
+      if (ended) return;
+      ended = true;
+      clock.clearTimeout(timer);
+      ws.terminate();
+    };
+    const arm = ms => {
+      clock.clearTimeout(timer);
+      timer = clock.setTimeout(stop, ms);
+    };
+    arm(10000); // An unauthenticated peer cannot extend the signed handshake.
+    const heartbeat = () => { if (!ended && stage === 2) arm(75000); };
+    ws.on('ping', heartbeat);
+    ws.on('error', stop);
     ws.on('close', () => {
-      clearTimeout(timer);
+      ended = true;
+      clock.clearTimeout(timer);
+      ws.off('ping', heartbeat);
       ok();
     });
     ws.on('message', async (b, bin) => {
       try {
+        if (ended) return;
         if (bin) throw Error();
         const m = JSON.parse(b);
         if (!stage) {
@@ -171,7 +191,7 @@ export async function connect({ url, space, key, arc, onReady = () => {} }) {
         if (stage === 1) {
           if (m.type !== 'ready') throw Error();
           stage++;
-          clearTimeout(timer);
+          heartbeat();
           onReady();
           return;
         }
@@ -182,13 +202,14 @@ export async function connect({ url, space, key, arc, onReady = () => {} }) {
           !/^[a-f0-9]{32}$/.test(m.id)
         )
           throw Error();
+        heartbeat();
         busy = true;
         const data = await arc.call(m.name, m.arguments);
-        if (ws.readyState === 1)
+        if (!ended && ws.readyState === 1)
           ws.send(JSON.stringify({ type: 'reply', id: m.id, result: data }));
         busy = false;
       } catch {
-        ws.terminate();
+        stop();
       }
     });
   });

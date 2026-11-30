@@ -367,3 +367,13 @@ it("Android device lanes dispatch B while A is held; A stays FIFO and cancelled 
     } finally {for(const h of hold.values())h.release.resolve();await mcp.close();socket.close(1000);}
   });
 });
+
+it.each([["fixture-node","android"],["android","unrelated-node"]])("rejects a mismatched reserved Android identity (%s / %s)",async(serverId,label)=>{
+  const registry=env.REGISTRY.getByName("main");
+  const draft=await registry.mcpServerPut({id:serverId,transport:"reverse-websocket"},"absent");
+  const record=await registry.mcpCredentialPut(serverId,draft.revision,{Authorization:bearer});
+  const socket=await node(label,undefined,serverId);
+  try {
+    await expect(McpConnection.open(record.server,env,limits,AbortSignal.timeout(3000),()=>{})).rejects.toMatchObject({code:"android_identity"});
+  } finally {socket.close(1000);}
+});
