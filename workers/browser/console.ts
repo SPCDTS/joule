@@ -9,6 +9,7 @@ import { $, ApiError, api, bjTime, duration, el, fail, pill, readToken, state, t
 import { loadTopology, resetTopology, stopTopology } from "./topology";
 import { listPages } from "./pagination";
 import { loadChat, resetChatTrace, scheduleConsolePoll } from "./trace";
+import { startLive, stopLive } from "./live";
 import { detailCache, percent } from "./request-detail";
 import { loadManagement, managementPages, showManagement } from "./management";
 import { sh } from "./sessions";
@@ -18,14 +19,14 @@ import type { Static } from "typebox";
 export interface ConsoleState {
   view: string; until: number; requestVersion: number; detailVersion: number;
   chat: C.ChatTarget; chatVersion: number; fingerprint: string; timer: number | undefined; resizeTimer?: number; sending: boolean; epoch: number;
-  pending: Static<typeof C.PendingChat> | null; chatActive: boolean; requestActive: boolean; chatLoading: boolean;
+  pending: Static<typeof C.PendingChat> | null; chatActive: boolean; requestActive: boolean; chatLoading: boolean; chatPendingReload: boolean;
   messages: Map<string, C.ChatMessage>; progress: Map<string, C.TurnProgress>;
   chatAfter: number | null; chatRevision?:number; detailId: string | null;
   chart?: { u: C.Usage; since: number; until: number }; awaitingInput?: string | null; locateTurn?: string | null;
 }
 export const cs: ConsoleState = { view:"usage", until:Date.now(), requestVersion:0, detailVersion:0,
   chat:{kind:"thread",thread:"owner"}, chatVersion:0, fingerprint:"", timer:undefined, sending:false, epoch:0, pending:null,
-  chatActive:false,requestActive:false,chatLoading:false,messages:new Map(),progress:new Map(),chatAfter:null,detailId:null };
+  chatActive:false,requestActive:false,chatLoading:false,chatPendingReload:false,messages:new Map(),progress:new Map(),chatAfter:null,detailId:null };
 export const nf = (n: unknown) => typeof n === "number" ? n.toLocaleString("zh-CN") : "—";
 export const compact = (n: number) => n>=1e6?(n/1e6).toFixed(1)+"M":n>=1000?(n/1000).toFixed(1)+"k":nf(n);
 export const statuses: Record<string, string>={running:"进行中",done:"完成",error:"错误",aborted:"已取消",interrupted:"采集未完成",queued:"排队 / 执行中",failed:"失败"};
@@ -94,6 +95,7 @@ export function consoleView(view: string, subtab?: string){
   if(managementPages[view])loadManagement(view).catch(fail);
 }
 export function resetConsole(){
+  stopLive(true);
   resetExecutions();
   resetMemory();
   setInspector(false);
@@ -102,7 +104,7 @@ export function resetConsole(){
   $("session-history").close();sh.version++;
   $("request-detail").close();$("detail-body").replaceChildren();$("chat-messages").replaceChildren();
 }
-export function startConsole(){if(cs.chat.kind==="thread")restorePending();expandChatThread(cs.chat.thread);renderChatHeader();renderConsoleThreads();consoleView(cs.view);}
+export function startConsole(){if(cs.chat.kind==="thread")restorePending();expandChatThread(cs.chat.thread);renderChatHeader();renderConsoleThreads();consoleView(cs.view);startLive();}
 function usageParams(){
   const p=new URLSearchParams({since:String(cs.until-Number($("req-range").value)*3600000),until:String(cs.until)});
   for(const [key,id] of [["thread","req-thread"],["model","req-model"],["status","req-status"],["purpose","req-purpose"]])if(input(id).value)p.set(key,input(id).value);

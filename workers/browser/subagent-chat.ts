@@ -41,7 +41,7 @@ export async function loadSubagentChat(older=false){
   }catch(error){
     if(!valid())return;
     cs.chatActive=false;$("chat-state").textContent="子会话读取失败，请点击刷新重试。";$("chat-older").disabled=!next;fail(error);
-  }finally{if(valid()){cs.chatLoading=false;scheduleConsolePoll();}}
+  }finally{if(valid()){cs.chatLoading=false;if(cs.chatPendingReload){cs.chatPendingReload=false;void loadSubagentChat().catch(fail);}else scheduleConsolePoll();}}
 }
 function renderSubagentMessages(older:boolean){
   const host=$("chat-messages"),height=host.scrollHeight,top=host.scrollTop,atBottom=height-top-host.clientHeight<100;
