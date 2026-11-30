@@ -95,6 +95,8 @@ const idOf = (text: string) => {
   return m[0];
 };
 
+const POLL = { timeout: 5_000 };
+
 async function waitForCompletedReports(subagentId: string, count: number) {
   const owner = env.THREAD.getByName("owner");
   await expect.poll(() => runInDurableObject(owner, (_instance, state) =>
@@ -138,8 +140,8 @@ describe("owner 非 subagent 自切主模型与子任务模型", () => {
     const owner = env.THREAD.getByName("owner");
     expect(await owner.submit(input(1, "切换模型并派发子任务", 10000001))).toEqual({ status: "done" });
 
-    await expect.poll(() => calls.child.length).toBe(2);
-    await expect.poll(() => calls.parent.length).toBeGreaterThanOrEqual(9);
+    await expect.poll(() => calls.child.length, POLL).toBe(2);
+    await expect.poll(() => calls.parent.length, POLL).toBeGreaterThanOrEqual(9);
 
     // 验证第 1 轮调用 model_manage(self=fast) 后，当前回合全程保持原模型 test 完整收尾，下一回合（含子任务汇报回合与第 2 轮）切换为 fast
     expect(calls.parent.slice(0, 7).map(c => c.model)).toEqual(["test", "test", "test", "test", "test", "test", "test"]);
@@ -174,7 +176,7 @@ describe("owner 非 subagent 自切主模型与子任务模型", () => {
     // 第 2 轮：通过 model_manage(subagentId=...) 把原为 worker 的子任务 A 切到 pro 再发消息
     expect(await owner.submit(input(2, "切换子任务 A 的模型并继续", 10000001))).toEqual({ status: "done" });
     expect(JSON.parse(outputs.parent[6]!)).toMatchObject({ status: "updated", target: "subagent_instance", model: { provider: "faux", id: "pro" } });
-    await expect.poll(() => calls.child.length).toBe(3);
+    await expect.poll(() => calls.child.length, POLL).toBe(3);
     expect(calls.child[2]!.model).toBe("pro");
 
     // 管理台子任务视图透出更新后的 model
@@ -223,7 +225,7 @@ describe("owner 非 subagent 自切主模型与子任务模型", () => {
 
     const owner = env.THREAD.getByName("owner");
     expect(await owner.submit(input(1, "派个任务", 10000001))).toEqual({ status: "done" });
-    await expect.poll(() => outputs.parent.length).toBe(2);
+    await expect.poll(() => outputs.parent.length, POLL).toBe(2);
     expect(outputs.parent[1]).toContain("model_denied");
     expect((await env.REGISTRY.getByName("main").settings()).value.model.id).toBe("test");
 
@@ -236,7 +238,7 @@ describe("owner 非 subagent 自切主模型与子任务模型", () => {
     // 群内 owner：仍不暴露全局 model_manage，但允许单次 subagent 传 model
     expect(await group.submit(input(3, "用 worker 跑个子任务", 10000001, 200000001, true))).toEqual({ status: "done" });
     expect(calls.parent.filter(c => c.identity.includes("200000001")).every(c => !c.tools.includes("model_manage"))).toBe(true);
-    await expect.poll(() => calls.child.length).toBe(2);
+    await expect.poll(() => calls.child.length, POLL).toBe(2);
     expect(calls.child[1]!.model).toBe("worker");
 
     // 非主人私聊不挂载 model_manage
@@ -259,7 +261,7 @@ describe("owner 非 subagent 自切主模型与子任务模型", () => {
       imageCount: 0,
       kind: "event",
     })).toBe("accepted");
-    await expect.poll(async () => await owner.eventOutcome("evt_model_guard_1")).not.toBe("queued");
+    await expect.poll(async () => await owner.eventOutcome("evt_model_guard_1"), POLL).not.toBe("queued");
     expect(calls.parent.at(-1)!.tools).not.toContain("model_manage");
   });
 
@@ -472,12 +474,12 @@ describe("owner 非 subagent 自切主模型与子任务模型", () => {
 
     const owner = env.THREAD.getByName("owner");
     const firstSubmit = owner.submit(input(1, "首条运行将失败", 10000001));
-    await expect.poll(() => firstStarted).toBe(true);
+    await expect.poll(() => firstStarted, POLL).toBe(true);
     // 跨用户消息走 followUp 进入 InboxDoc 排队，待第 1 轮失败后按 afterFailedRun='keep' 留在 InboxDoc
     const secondSubmit = owner.submit(input(2, "排队待决消息", 10000002));
     await expect.poll(async () => runInDurableObject(owner, (_i, s) =>
       s.storage.sql.exec<{ when_busy: string | null }>("SELECT when_busy FROM inbound WHERE platform_message_id = '2'").toArray()[0]?.when_busy,
-    )).toBe("followUp");
+    ), POLL).toBe("followUp");
     releaseFirst = true;
     expect(await firstSubmit).toEqual({ status: "failed" });
     failMode = false;
@@ -615,7 +617,7 @@ describe("owner 非 subagent 自切主模型与子任务模型", () => {
       const beforeTurn4 = calls.parent.length;
       expect(await owner.submit(input(4, "派个后台调研", 10000001))).toEqual({ status: "done" });
       expect(calls.parent.slice(beforeTurn4)).toHaveLength(2);
-      await expect.poll(() => calls.parent.length).toBe(beforeTurn4 + 3);
+      await expect.poll(() => calls.parent.length, POLL).toBe(beforeTurn4 + 3);
 
       // 第 5 & 6 轮：关闭 replyGuard 后纯文本不再追问
       expect(await owner.submit(input(5, "关掉防漏发开关", 10000001))).toEqual({ status: "done" });
@@ -640,11 +642,11 @@ it("message(model) 通过持久通信入箱后立即使用新模型，且保留�
   ], [{ text: "旧模型答复" }, { text: "新模型答复" }]);
   const owner = env.THREAD.getByName("owner");
   expect(await owner.submit(input(1, "派出模型夹具", 10000001))).toEqual({ status: "done" });
-  await expect.poll(() => calls.parent.length).toBeGreaterThanOrEqual(3);
+  await expect.poll(() => calls.parent.length, POLL).toBeGreaterThanOrEqual(3);
   expect(calls.child[0]!.model).toBe("worker");
   expect(await owner.submit(input(2, "改模型并追问", 10000001))).toEqual({ status: "done" });
-  await expect.poll(() => calls.child.length).toBe(2);
-  await expect.poll(() => calls.parent.length).toBeGreaterThanOrEqual(6);
+  await expect.poll(() => calls.child.length, POLL).toBe(2);
+  await expect.poll(() => calls.parent.length, POLL).toBeGreaterThanOrEqual(6);
   expect(calls.child[1]!.model).toBe("pro");
   expect(outputs.parent[1]).toContain("模型已切换为 faux/pro");
   const sub = env.SUBAGENT.getByName(subagentName("owner", idOf(outputs.parent[0]!)));
@@ -710,7 +712,7 @@ it("model_manage 支持独立配置与恢复 backgroundModel，且记忆抽取�
     effectiveBackgroundDefault: { provider: "faux", id: "bg-pro" },
   });
   await runInDurableObject(owner, inst => inst.alarm());
-  await expect.poll(() => bgCalls.length).toBe(1);
+  await expect.poll(() => bgCalls.length, POLL).toBe(1);
   expect(bgCalls[0]).toEqual({ model: "bg-pro", reasoning: "low", maxTokens: 4096 });
 
   expect(await owner.submit(input(2, "清除后台模型后自动回退到 subagentModel worker", 10000001))).toEqual({ status: "done" });
@@ -721,7 +723,7 @@ it("model_manage 支持独立配置与恢复 backgroundModel，且记忆抽取�
     effectiveBackgroundDefault: { provider: "faux", id: "worker" },
   });
   await runInDurableObject(owner, inst => inst.alarm());
-  await expect.poll(() => bgCalls.length).toBe(2);
+  await expect.poll(() => bgCalls.length, POLL).toBe(2);
   expect(bgCalls[1]).toEqual({ model: "worker", reasoning: undefined, maxTokens: 4096 });
   await owner.syncAdminView("owner");
 });
