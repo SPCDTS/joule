@@ -33,6 +33,8 @@ relay.example.org {
 			disable_http_challenge
 		}
 	}
+	# Empty wildcard is valid on desktop-only hosts.
+	import /opt/cs-agent/cua/android-route*.caddy
 	import join computer-alpha 18181
 	import join computer-bravo 18182
 	handle {

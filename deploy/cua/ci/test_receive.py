@@ -25,7 +25,7 @@ class ArtifactTest(unittest.TestCase):
                 archive.writestr(name, data)
         data = stream.getvalue()
         self.artifact["digest"] = "sha256:" + hashlib.sha256(data).hexdigest()
-        with patch.object(receive, "github", side_effect=[self.artifact, self.run, {"object": {"sha": "abc"}}, self.unit]):
+        with patch.object(receive, "github", side_effect=[self.artifact, self.run, {"object": {"sha": "abc"}}, *[self.unit for _ in receive.SOURCES]]):
             return receive.verified_archive("1", data + b"!" if corrupt else data)
 
     def test_only_trusted_main_archive(self):
@@ -54,6 +54,11 @@ class InstallTest(unittest.TestCase):
         self.new = dict.fromkeys(self.files, b"new")
         self.enterContext(patch.object(receive, "ROOT", self.root))
         self.enterContext(patch.object(receive, "FILES", self.files))
+        site = self.root / "site.json"
+        site.write_text('{"releaseProfile":"native-v1"}')
+        self.new[receive.ENV] = b"# profile=native-v1\nnew"
+        self.enterContext(patch.object(receive, "SITE", site))
+        self.systemctl = self.enterContext(patch.object(receive, "systemctl"))
         self.restart = self.enterContext(patch.object(receive, "restart"))
         self.health = self.enterContext(patch.object(receive, "healthy"))
 
@@ -62,7 +67,8 @@ class InstallTest(unittest.TestCase):
         receive.install("next", self.new)
         self.restart.assert_called_once()
         self.assertEqual((self.root / ".ci-release").read_text(), "next\n")
-        self.assertEqual([p.read_bytes() for p in self.files.values()], list(self.new.values()))
+        self.assertTrue(all(p.read_bytes() == self.new[n] for n,p in self.files.items() if n != receive.ENV))
+        self.assertIn(receive.site_stamp(), self.files[receive.ENV].read_bytes().splitlines())
 
     def test_rollback_and_interrupted_recovery(self):
         self.health.side_effect = [RuntimeError("disconnected"), RuntimeError("rollback interrupted")]
@@ -70,8 +76,56 @@ class InstallTest(unittest.TestCase):
             receive.install("first", self.new)
         self.assertTrue((self.root / ".ci-rollback/pending").exists())
         self.assertFalse((self.root / ".ci-release").exists())
-        self.assertTrue(all(path.read_bytes() == b"old" for path in self.files.values()))
+        self.assertEqual(self.files[receive.ROUTE].read_bytes(), receive.OFF)
+        self.assertTrue(all(path.read_bytes() == b"old" for name, path in self.files.items() if name not in receive.OPTIONAL))
         self.health.side_effect = None
         receive.install("retry", self.new)
         self.assertFalse((self.root / ".ci-rollback/pending").exists())
         self.assertEqual((self.root / ".ci-release").read_text(), "retry\n")
+
+    def test_legacy_pending_without_optional_files(self):
+        backup = self.root / ".ci-rollback"
+        backup.mkdir()
+        for name in self.files.keys() - receive.OPTIONAL:
+            (backup/name).write_bytes(b"legacy")
+        (backup/"pending").write_bytes(b"1")
+        (backup/"release").write_bytes(b"previous")
+        # Mismatched new profile is rejected, but only after old pending recovery.
+        receive.SITE.write_text('{"releaseProfile":"future-authority"}')
+        with self.assertRaisesRegex(ValueError, "profile"):
+            receive.install("candidate", self.new)
+        self.assertFalse((backup/"pending").exists())
+        self.assertTrue(all(not self.files[name].exists() for name in receive.OPTIONAL))
+        self.assertEqual((self.root/".ci-release").read_bytes(), b"previous")
+
+    def test_rollback_may_not_reactivate_previous_authority(self):
+        receive.install("first", self.new)
+        receive.SITE.write_text('{"releaseProfile":"next-authority"}')
+        next_release = {**self.new, receive.ENV:b"# profile=next-authority\nnew"}
+        self.health.side_effect = [RuntimeError("new driver failed"), None]
+        with self.assertRaisesRegex(RuntimeError, "new driver failed"):
+            receive.install("second", next_release)
+        self.assertEqual(self.files[receive.ROUTE].read_bytes(), receive.OFF)
+        self.assertEqual(self.files[receive.ENV].read_bytes(), b"CUA_ANDROID_CONFIG=\n")
+        self.assertEqual((self.root/".ci-release").read_bytes(), b"first\n")
+
+    def test_same_code_site_change_restarts_and_never_restores_old_site(self):
+        receive.install("first", self.new)
+        receive.SITE.write_text('{"releaseProfile":"native-v1","maxDevices":3}')
+        self.health.side_effect = [RuntimeError("bad settings"), None]
+        with self.assertRaisesRegex(RuntimeError, "bad settings"):
+            receive.install("second", self.new)
+        self.assertEqual(self.files[receive.ROUTE].read_bytes(), receive.OFF)
+        self.assertEqual(self.files[receive.ENV].read_bytes(), b"CUA_ANDROID_CONFIG=\n")
+        self.assertIn('"maxDevices":3', receive.SITE.read_text())
+
+    def test_pending_disable_reloads_even_if_disk_already_off(self):
+        receive.install("first", self.new)
+        receive.SITE.unlink()
+        self.health.side_effect = [RuntimeError("failed"), RuntimeError("interrupted")]
+        with self.assertRaisesRegex(RuntimeError, "interrupted"):
+            receive.install("off", self.new)
+        self.systemctl.reset_mock()
+        self.health.side_effect = None
+        receive.install("retry-off", self.new)
+        self.systemctl.assert_called_with("reload","caddy.service")

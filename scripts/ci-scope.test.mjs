@@ -15,7 +15,7 @@ test('runner、CI 配置和未知基线保留 Windows 原生检查', () => {
 });
 
 test('standalone Android deployment and exact shared Caddy route trigger native CI', () => {
-  for (const file of ['deploy/android/Caddyfile.inc','deploy/android/policy.mjs','deploy/android/build.mjs','deploy/android/rollback-test.mjs','deploy/cua/Caddyfile']) {
+  for (const file of ['deploy/android/Caddyfile.inc','deploy/android/policy.mjs','deploy/android/build.mjs','deploy/android/rollback-test.mjs','deploy/cua/Caddyfile','deploy/cua/ci/receive.py','deploy/cua/cua-directory-bridge.service']) {
     assert.deepEqual(checkScope([file]), { code:true, native:true }, file);
   }
   for (const file of ['deploy/android-old/Caddyfile.inc','deploy/cua/Caddyfile.example','deploy/cua/other.mjs']) {
