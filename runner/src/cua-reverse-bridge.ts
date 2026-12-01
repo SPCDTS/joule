@@ -15,7 +15,8 @@ const requestBytes = 700 * 1024;
 const maxImageBytes = 4 * 1024 * 1024;
 const maxErrorTextLength = 4000;
 const sessionId = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
-const deviceId = /^(?:relay:[a-z0-9][a-z0-9-]{6,62}[a-z0-9]|direct:(?:[a-zA-Z0-9._-]+|\[[0-9a-fA-F:]+\]):[0-9]{1,5})$/;
+const androidId = /^android:[a-z0-9-]{1,48}$/;
+const deviceId = /^(?:android:[a-z0-9-]{1,48}|relay:[a-z0-9][a-z0-9-]{6,62}[a-z0-9]|direct:(?:[a-zA-Z0-9._-]+|\[[0-9a-fA-F:]+\]):[0-9]{1,5})$/;
 const jobIdPattern = /^[A-Za-z0-9._-]{1,128}$/;
 const envKeyPattern = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
 const driverToolPattern = /^[a-zA-Z0-9_.-]{1,128}$/;
@@ -280,12 +281,14 @@ function spaceCards(data: unknown) {
   });
 }
 
-function driverDirectory(data: unknown) {
+function driverDirectory(data: unknown, native = false) {
   if (!isRecord(data) || data.service !== 'driver' || !Array.isArray(data.tools)) throw invalidDirectory();
   const tools = data.tools.map(row => {
     if (!isRecord(row) || typeof row.name !== 'string' || typeof row.description !== 'string') throw invalidDirectory();
     if (row.inputSchema !== undefined && !isRecord(row.inputSchema)) throw invalidDirectory();
-    return {name:row.name, description:row.description, inputSchema:row.inputSchema};
+    return {name:row.name, description:row.description, inputSchema:row.inputSchema,
+      ...(native && isRecord(row.outputSchema)?{outputSchema:row.outputSchema}:{}),
+      ...(native && isRecord(row.annotations)?{annotations:row.annotations}:{})};
   });
   return {service:'driver',services:['driver'],count:tools.length,tools};
 }
@@ -311,6 +314,11 @@ function validatedImage(data: unknown, mimeType: unknown) {
   return {type:'image' as const, mimeType:detected, data};
 }
 
+export interface AndroidDriver {
+  cards(): {id:string; name:string; os:string; status:string}[];
+  control(params:unknown): Record<string,unknown>;
+  invoke(scope:string, name:string, args:Record<string,unknown>): Promise<unknown>;
+}
 class DirectorySession {
   readonly server = new Server({name:'cua-spaces',version:'1'}, {capabilities:{tools:{}}});
   readonly client = new Client({name:'joule-cua-directory',version:'1'}, {capabilities:{}});
@@ -320,7 +328,7 @@ class DirectorySession {
   ready = false;
   done?: Promise<void>;
 
-  constructor(socketPath: string, send: (reply: JSONRPCMessage) => void) {
+  constructor(socketPath: string, send: (reply: JSONRPCMessage) => void, android?: AndroidDriver) {
     this.transport = { async start() {}, async close() { this.onclose?.(); }, async send(reply) { send(reply); } };
     this.upstream = new StreamableHTTPClientTransport(localMcp, {fetch:localFetch(socketPath),
       reconnectionOptions:{maxRetries:0, initialReconnectionDelay:0, maxReconnectionDelay:0, reconnectionDelayGrowFactor:1}});
@@ -333,7 +341,45 @@ class DirectorySession {
     this.server.setRequestHandler(CallToolRequestSchema, async ({params}, {signal}) => {
       const normalized = parseToolArgs(params.name, params.arguments ?? {});
       if (!normalized) throw new McpError(ErrorCode.InvalidParams,'不支持此设备操作或参数。');
-      const cards = spaceCards(await this.readDirectory('list_spaces',{},signal));
+      // Only the authenticated native backend owns android: IDs. Never forward these to the desktop socket.
+      if (typeof normalized.space === 'string' && androidId.test(normalized.space)) {
+        const caller = params._meta?.['joule/caller'];
+        if (!android || !isRecord(caller) || typeof caller.scope !== 'string' || !/^[a-f0-9]{64}$/.test(caller.scope)
+          || (params.name !== 'list_tools' && params.name !== 'call_tool') || normalized.service !== 'driver')
+          throw new McpError(ErrorCode.InvalidParams,'Android driver unavailable');
+        signal.throwIfAborted();
+        try {
+          if (params.name === 'list_tools') {
+            const result = CallToolResultSchema.parse(await android.invoke(caller.scope,'list_tools',{space:normalized.space}));
+            const rows = result.structuredContent?.tools;
+            if (!Array.isArray(rows)) throw invalidDirectory();
+            const filter = String(normalized.name ?? '').toLowerCase();
+            const tools = rows.filter(t=>isRecord(t) && typeof t.name==='string' && t.name.toLowerCase().includes(filter))
+              .map(t=>({...t,description:typeof t.description==='string'?t.description:''}));
+            const catalog=driverDirectory({service:'driver',tools},true);
+            return {content:[{type:'text',text:JSON.stringify(catalog)}]};
+          }
+          const result=CallToolResultSchema.parse(await android.invoke(caller.scope,'call_tool',
+            {space:normalized.space,tool:normalized.tool,arguments:normalized.arguments}));
+          signal.throwIfAborted();
+          return {content:result.content,isError:result.isError,structuredContent:result.structuredContent};
+        } catch { throw new McpError(ErrorCode.InternalError,'Android 操作不可用或结果不确定。'); }
+      }
+      const cards = spaceCards(await this.readDirectory('list_spaces',{},signal)).filter(card=>!card.id!.startsWith('android:'));
+      if (params.name === 'list_spaces' && android) {
+        // Android unavailability must not suppress desktop cards or close their transport.
+        try {
+          const caller=params._meta?.['joule/caller'];
+          if(isRecord(caller) && caller.scope==='owner') cards.push(...android.cards()); // admin directory only
+          else if(isRecord(caller) && typeof caller.scope==='string' && /^[0-9a-f]{64}$/.test(caller.scope)) {
+            const listed=CallToolResultSchema.parse(await android.invoke(caller.scope,'list_devices',{})).structuredContent?.devices;
+            if(Array.isArray(listed)) {
+              const visible=new Set(listed.filter(isRecord).map(d=>d.space));
+              cards.push(...android.cards().filter(c=>visible.has(c.id)));
+            }
+          }
+        } catch { /* omit unavailable Android directory */ }
+      }
       if (params.name === 'list_spaces') return {content:[{type:'text',text:JSON.stringify(cards)}]};
 
       // Cua 还接受裸名称、URL 和未登记的地址。只使用本次目录中的唯一规范 ID。
@@ -428,7 +474,7 @@ class DirectorySession {
 }
 
 type Session = { directory: DirectorySession; request?: {id: string | number; timer: NodeJS.Timeout} };
-export function serveConnection(socket: WebSocket, socketPath: string, pairing?: PairingSlots) {
+export function serveConnection(socket: WebSocket, socketPath: string, pairing?: PairingSlots, android?: AndroidDriver) {
   const sessions = new Map<string,Session>();
   let inFlight = 0, closed = false, pongDeadline: NodeJS.Timeout | undefined;
   function send(frame: object) {
@@ -462,6 +508,11 @@ export function serveConnection(socket: WebSocket, socketPath: string, pairing?:
     const msg = parsed.data;
     let s = sessions.get(id);
     // 管理员控制帧独占一次性逻辑连接；普通 MCP 工具会话和 tools/call 都不能进入这里。
+    if (android && !s && msg.method === 'joule/android/pair' && 'id' in msg) {
+      let result:Record<string,unknown>={status:'unavailable'};
+      try { result=android.control(msg.params ?? {}); } catch { /* no private details */ }
+      send({session:id,message:{jsonrpc:'2.0',id:msg.id,result}});return;
+    }
     if (pairing && !s && (msg.method === pairMethod || msg.method === 'cs-agent/cua/pair') && 'id' in msg) {
       let result: Record<string,unknown> = {status:'unavailable'};
       try { result = pairing.request(msg.params ?? {}); } catch { /* 不把本机错误或凭据返回给客户端。 */ }
@@ -493,7 +544,7 @@ export function serveConnection(socket: WebSocket, socketPath: string, pairing?:
         if (active?.directory !== directory || active.directory.done || !('id' in reply) || reply.id !== active.request?.id) return;
         release(active);
         try { send({session:id,message:reply}); } catch { drop(id,true); }
-      });
+      },android);
       s = {directory}; sessions.set(id,s);
     }
     if ('id' in msg) {
@@ -508,7 +559,12 @@ export function serveConnection(socket: WebSocket, socketPath: string, pairing?:
   const heartbeat = setInterval(() => {
     if (closed || socket.readyState !== WebSocket.OPEN) return;
     socket.send('ping');
-    if (!pongDeadline) pongDeadline = setTimeout(() => socket.close(4001,'heartbeat'),10_000);
+    if (!pongDeadline) pongDeadline = setTimeout(() => {
+      // Do not wait for a close handshake on the exact link that stopped answering.
+      void stop();
+      const ws=socket as WebSocket & {terminate?:()=>void};
+      if(ws.terminate) ws.terminate(); else ws.close(4001,'heartbeat');
+    },10_000);
   },30_000);
   const stop = () => {
     closed = true;

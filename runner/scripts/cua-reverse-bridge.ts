@@ -2,6 +2,8 @@ import { accessSync, constants, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { PairingSlots, pairingCaddy, startPairedRelays } from '../src/cua-pairing.ts';
 import { setTimeout as delay } from 'node:timers/promises';
+import { directorySocket } from '../src/directory-socket.mjs';
+import { startAndroidDriver } from '../android/directory-host.mjs';
 import { registration, serveConnection } from '../src/cua-reverse-bridge.ts';
 
 if (process.argv[2] === '--print-pair-caddy') {
@@ -27,12 +29,16 @@ process.once('SIGTERM',stop);
 process.once('SIGINT',stop);
 
 async function run() {
-  // Node 内置 WebSocket 的握手选项支持 Authorization。令牌只发给固定的 WSS 注册地址。
-  const Socket = WebSocket as typeof import('undici-types').WebSocket;
+  // Optional software-only local driver. Desktop registration has no dependency on Android.
+  let android;
+  if(process.env.CUA_ANDROID_CONFIG) {
+    try { android=await startAndroidDriver(process.env.CUA_ANDROID_CONFIG,controller.signal); }
+    catch { console.error('Android driver unavailable; desktop directory remains active.'); }
+  }
   let retryMs = 1000;
   while (!controller.signal.aborted) {
-    const socket = new Socket(endpoint,{headers:{Authorization:'Bearer ' + token}});
-    const shutdown = serveConnection(socket as unknown as WebSocket,socketPath,pairing);
+    const socket = directorySocket(endpoint,token);
+    const shutdown = serveConnection(socket,socketPath,pairing,android);
     let openedAt = 0;
     await new Promise<void>(resolve => {
       const finish = () => {
@@ -41,7 +47,7 @@ async function run() {
         controller.signal.removeEventListener('abort',finish);
         socket.removeEventListener('error',finish);
         socket.removeEventListener('close',finish);
-        if (socket.readyState < WebSocket.CLOSING) socket.close();
+        if (socket.readyState < WebSocket.CLOSING) socket.terminate();
         resolve();
       };
       // 握手失败可能只产生 error；超时、退出和已建立连接断开都走同一条清理路径。

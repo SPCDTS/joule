@@ -1,10 +1,4 @@
-import { createServer } from 'node:http';
-import { realpathSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
-import { once } from 'node:events';
-import { WebSocket } from 'ws';
-import { android, obj } from './native.mjs';
+// Test-only reference for pre-unification clients. No runnable entry point or Worker credential.
 const space = { type: 'string', pattern: '^android:[a-z0-9-]{1,48}$' };
 const tool = (name, description, props, readOnlyHint) => ({
   name,
@@ -152,61 +146,3 @@ export function serveReverse(ws, backend, clock = globalThis) {
     }
   });
 }
-async function main() {
-  const env = process.env,
-    relay = new URL(env.ANDROID_RELAY_URL),
-    reverse = new URL(env.ANDROID_REVERSE_URL);
-  for (const u of [relay, reverse])
-    if (u.protocol !== 'wss:' || u.search || u.hash || u.username || u.password)
-      throw Error();
-  if (
-    relay.pathname !== '/relay/v1/connect' ||
-    reverse.pathname !== '/mcp/reverse/android'
-  )
-    throw Error();
-  const port = Number(env.ANDROID_PORT || 18876);
-  if (!Number.isInteger(port) || port < 1024 || port > 65535) throw Error();
-  const http = createServer((_, r) => {
-    r.writeHead(404);
-    r.end();
-  });
-  const backend = android({
-    http,
-    state: env.STATE_DIRECTORY,
-    policyFile: env.ANDROID_POLICY,
-    review: JSON.parse(readFileSync(new URL('./review.json', import.meta.url))),
-    space: env.ANDROID_SPACE,
-    maxDevices: Number(env.ANDROID_MAX_DEVICES ?? 1),
-    relay: relay.href,
-  });
-  const token = readFileSync(
-    join(env.CREDENTIALS_DIRECTORY, 'reverse-token'),
-    'utf8',
-  ).trim();
-  http.listen(port, '127.0.0.1');
-  await once(http, 'listening');
-  const ws = new WebSocket(reverse, {
-    headers: { Authorization: 'Bearer ' + token },
-    maxPayload: 1024 * 1024,
-    handshakeTimeout: 10000,
-    perMessageDeflate: false,
-    followRedirects: false,
-  });
-  try {
-    await once(ws, 'open');
-    serveReverse(ws, backend);
-    await once(ws, 'close');
-  } finally {
-    backend.close();
-    ws.terminate();
-    http.close();
-  }
-}
-if (
-  process.argv[1] &&
-  import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href
-)
-  main().catch(() => {
-    console.error('Android service unavailable');
-    process.exitCode = 1;
-  });

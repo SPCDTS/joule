@@ -11,14 +11,13 @@ const require = createRequire(
 const src = fileURLToPath(new URL('../../runner/android/', import.meta.url)),
   out = resolve(process.argv[2]);
 mkdirSync(out, { recursive: false, mode: 0o700 });
-for (const entry of ['phone', 'vps'])
-  await build({
-    entryPoints: [join(src, entry + '.mjs')],
-    outfile: join(out, entry + '.mjs'),
+await build({
+    entryPoints: [join(src, 'phone.mjs')],
+    outfile: join(out, 'phone.mjs'),
     bundle: true,
     platform: 'node',
     format: 'esm',
-    target: entry === 'phone' ? 'node22' : 'node24',
+    target: 'node22',
     banner: {
       js: "import {createRequire as __requireFrom} from 'node:module'; const require=__requireFrom(import.meta.url);",
     },
@@ -41,7 +40,6 @@ writeFileSync(
   join(out, 'SHA256SUMS'),
   [
     'phone.mjs',
-    'vps.mjs',
     'review.json',
     'preflight.png',
     'ws-LICENSE',

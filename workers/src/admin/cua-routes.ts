@@ -91,7 +91,7 @@ export const CUA_ROUTES: AdminRoute[] = [
     if (additions.length) {
       const view = await directory(env);
       if (!view.available) throw new HttpError(503,'cua_directory_unavailable');
-      if (additions.some(id => !view.devices.some(row => row.id === id && Check(CuaDeviceId,row.id)))) {
+      if (additions.some(id => !view.devices.some(row => row.id === id && Check(CuaDeviceId,row.id) && (!row.id.startsWith('android:') || row.status==='ready')))) {
         throw new HttpError(400,'unknown_space');
       }
       revision = view.revision;
@@ -111,7 +111,7 @@ export const CUA_ROUTES: AdminRoute[] = [
     if (additions.length) {
       const view = await directory(env);
       if (!view.available) throw new HttpError(503,'cua_directory_unavailable');
-      if (!view.devices.some(row => row.id === input.space && Check(CuaDeviceId,row.id))) {
+      if (!view.devices.some(row => row.id === input.space && Check(CuaDeviceId,row.id) && (!row.id.startsWith('android:') || row.status==='ready'))) {
         throw new HttpError(400,'unknown_space');
       }
       revision = view.revision;

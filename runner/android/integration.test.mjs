@@ -14,10 +14,11 @@ import { build } from 'esbuild';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { android, digest } from './native.mjs';
 import { claim, connect, localArc, decodeQR } from './phone.mjs';
-import { serveReverse } from './vps.mjs';
+import { desktopFixture } from './desktop.fixture.mjs';
+import { serveConnection } from '../src/cua-reverse-bridge.ts';
 
 test(
-  'test ticket -> Worker claim -> signed device -> native ARC over HTTP -> scoped reply + revocation',
+  'one cua registration: owner QR → signed synthetic Xiaomi screen; unauthorized zero dispatch, phone loss leaves desktop usable',
   { timeout: 15000 },
   async () => {
     const dir = mkdtempSync(join(tmpdir(), 'joule-android-')),
@@ -58,7 +59,7 @@ test(
         mcpCallerScope,
       } = await import(pathToFileURL(workerModule));
       const one = {
-        name: 'android_wait_for_idle',
+        name: 'android_get_screen_state',
         inputSchema: {
           type: 'object',
           properties: { timeout: { type: 'integer' } },
@@ -73,7 +74,7 @@ test(
         annotations: { readOnlyHint: false },
       };
       const review = {
-        [one.name]: { tier: 'read', signature: digest(one) },
+        [one.name]: { tier: 'sensitive', signature: digest(one) },
         [two.name]: { tier: 'interaction', signature: digest(two) },
       };
       const authority = {
@@ -97,7 +98,7 @@ test(
           kind: 'subagent',
           subagentId: 'not-granted',
         }),
-        space = 'android:test-phone',
+        space = 'android:xiaomi-test',
         origin = 'https://worker.example';
       const token = randomBytes(32).toString('hex'),
         tokenPath = join(dir, 'arc-token');
@@ -131,7 +132,7 @@ test(
             onDispatch?.();
             result = {
               content: [{ type: 'text', text: 'fixture-native-reply' }],
-              structuredContent: { roundTrip: true },
+              structuredContent: { roundTrip: true, screen: '合成小米：设置' },
             };
           }
           res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -191,7 +192,9 @@ test(
       );
       sockets.push(upstream);
       await once(upstream, 'open');
-      serveReverse(upstream, backend);
+      const {desktop,socketPath,desktopHttp}=await desktopFixture(dir,space);
+      servers.push(desktopHttp);
+      const stopBridge=serveConnection(upstream,socketPath,undefined,backend);
       const [hub] = await connectPromise;
       sockets.push(hub);
       const pending = new Map();
@@ -203,7 +206,7 @@ test(
       const send = (sid, msg) =>
         hub.send(JSON.stringify({ session: sid, message: msg }));
       const registry = {
-        id: 'android',
+        id: 'cua',
         enabled: true,
         transport: {
           kind: 'reverse-websocket',
@@ -218,7 +221,7 @@ test(
         REGISTRY: {
           getByName: () => ({
             mcpConfig: async () => ({ enabled: true, servers: [registry] }),
-            mcpServerCurrent: async (id) => id === 'android',
+            mcpServerCurrent: async (id) => id === 'cua',
           }),
         },
         BRIDGE: {
@@ -295,7 +298,7 @@ test(
         arc: localArc(tokenPath, arcPort),
         onReady: ready,
       });
-      await online;
+      await Promise.race([online,phone.then(()=>{throw Error('phone closed before ready')})]);
       const grant = (args) => ({
         version: randomUUID(),
         start: Date.now() - 10,
@@ -304,8 +307,8 @@ test(
         ...(args ? { args: digest(args) } : {}),
       });
       policy = {
-        [owner]: { [space]: { [one.name]: grant(), [two.name]: grant({}) } },
-        [child]: { [space]: { [one.name]: grant() } },
+        [owner]: { [space]: { [one.name]: grant({timeout:100}), [two.name]: grant({}) } },
+        [child]: { [space]: { [one.name]: grant({timeout:200}) } },
       };
       save();
       const limits = {
@@ -346,23 +349,20 @@ test(
       const a = await session(owner),
         b = await session(child),
         x = await session(outsider);
-      const list = await a('list_tools', { space });
-      assert.deepEqual(list.result.structuredContent.tools, [one, two]);
-      assert.deepEqual(
-        (await b('list_tools', { space })).result.structuredContent.tools,
-        [one],
-      );
-      assert.deepEqual(
-        (await x('list_devices', {})).result.structuredContent.devices,
-        [],
-      );
-      const call = (fn, n, args) =>
-        fn('call_tool', { space, tool: n, arguments: args });
-      assert.equal(
-        (await call(a, one.name, { timeout: 100 })).result.structuredContent
-          .roundTrip,
-        true,
-      );
+      const decode=r=>JSON.parse(r.result.content[0].text);
+      const cards=decode(await a('list_spaces',{}));
+      assert.equal(cards.filter(c=>c.id===space).length,1);
+      assert.deepEqual(cards.find(c=>c.id===space),{id:space,name:space,os:'android',status:'ready'});
+      const list=async fn=>decode(await fn('list_tools',{space,service:'driver'})).tools.map(t=>t.name);
+      assert.deepEqual(await list(a),[one.name,two.name]);assert.deepEqual(await list(b),[one.name]);
+      assert.deepEqual(await list(x),[]);assert.ok(!decode(await x('list_spaces',{})).some(c=>c.id===space));
+      const call=(fn,n,args)=>fn('call_tool',{space,service:'driver',tool:n,arguments:args});
+      assert.ok((await call(x,one.name,{timeout:100})).error);assert.equal(calls,0);
+      assert.ok((await call(a,one.name,{timeout:111})).error);assert.equal(calls,0);
+      assert.equal((await call(a,one.name,{timeout:100})).result.structuredContent.screen,'合成小米：设置');
+      assert.ok((await call(a,one.name,{timeout:100})).error);assert.equal(calls,1);
+      const details=decode(await a('list_tools',{space,service:'driver',name:'press_back'})).tools;
+      assert.equal(details.length,1);assert.deepEqual(details[0].outputSchema,two.outputSchema);assert.deepEqual(details[0].annotations,two.annotations);
       assert.equal(
         (await call(b, one.name, { timeout: 200 })).result.structuredContent
           .roundTrip,
@@ -377,6 +377,7 @@ test(
       assert.equal(calls, 3);
       assert.ok((await call(a, one.name, {})).error);
       assert.equal(calls, 3);
+      policy[child][space][one.name]=grant({timeout:100});save();
       onDispatch = () => {
         delete policy[child];
         save();
@@ -387,6 +388,11 @@ test(
       assert.equal(calls, 4);
       backend.close();
       await phone;
+      assert.equal((await a('call_tool',{space:desktop,service:'driver',tool:'screenshot',arguments:{}})).result.content[0].text,'desktop alive');
+      const admin=await session('owner');
+      assert.equal(decode(await admin('list_spaces',{})).find(c=>c.id===space).status,'offline');
+      assert.ok((await call(a,one.name,{timeout:100})).error);assert.equal(calls,4);
+      await stopBridge();
       upstream.close();
       multiplex.close();
     } finally {

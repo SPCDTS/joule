@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import { phoneLink } from './phone.mjs';
-import { serveReverse } from './vps.mjs';
+import { serveReverse } from './legacy-reverse.fixture.mjs';
 
 // No wall-clock sleeps, real endpoints or replaying emulator. Exercise the production link handlers.
 function clock() {

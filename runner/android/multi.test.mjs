@@ -11,7 +11,9 @@ import { WebSocketServer, WebSocket } from 'ws';
 import { android, digest, path } from './native.mjs';
 import { registry } from './registry.mjs';
 import { connect } from './phone.mjs';
-import { serveReverse } from './vps.mjs';
+import { serveReverse } from './legacy-reverse.fixture.mjs';
+import { serveConnection } from '../src/cua-reverse-bridge.ts';
+import { desktopFixture } from './desktop.fixture.mjs';
 const method = {name:'android_probe', inputSchema:{type:'object', additionalProperties:false}};
 const review = {[method.name]:{tier:'read',signature:digest(method)}};
 const grant = () => ({version:randomUUID(),start:Date.now()-1,end:Date.now()+60000,uses:8});
@@ -29,19 +31,21 @@ test('one reverse registration multiplexes two signed phone links without sharin
   const bridge=new WebSocketServer({host:'127.0.0.1',port:0}); await once(bridge,'listening');
   const accepted=once(bridge,'connection'), serviceSocket=new WebSocket('ws://127.0.0.1:'+bridge.address().port);
   const [worker]=await accepted; await once(serviceSocket,'open');
-  serveReverse(serviceSocket,backend);
-  t.after(()=>{
+  const {socketPath,desktopHttp}=await desktopFixture(dir);
+  const stopBridge=serveConnection(serviceSocket,socketPath,undefined,backend);
+  t.after(async()=>{
+    await stopBridge();desktopHttp.closeAllConnections();desktopHttp.close();
     for(const s of transports.values()) s.destroy();
     backend.close(); http.close(); worker.terminate(); serviceSocket.terminate(); bridge.close();
     rmSync(dir,{force:true,recursive:true});
   });
   const session=randomUUID(), pending=new Map();
   worker.on('message',buf=>{
-    const f=JSON.parse(buf); assert.equal(f.session,session); pending.get(f.message.id)?.(f.message); pending.delete(f.message.id);
+    if(buf.toString()==='ping'){worker.send('pong');return;}const f=JSON.parse(buf); if(f.close)return;pending.get(f.message.id)?.(f.message); pending.delete(f.message.id);
   });
-  function rpc(method,params={}) {
+  function rpc(method,params={},sid=session) {
     const id=randomUUID(),future=new Promise(resolve=>pending.set(id,resolve));
-    worker.send(JSON.stringify({session,message:{jsonrpc:'2.0',id,method,params}})); return future;
+    worker.send(JSON.stringify({session:sid,message:{jsonrpc:'2.0',id,method,params}})); return future;
   }
   const enroll=(publicKey,invitation=randomUUID())=>rpc('joule/android/pair',{action:'claim',invitation,publicKey});
   const a=keypair(),b=keypair(),ticket=randomUUID();
@@ -50,8 +54,6 @@ test('one reverse registration multiplexes two signed phone links without sharin
   assert.equal((await enroll(a.publicKey)).result.status,'used');
   b.space=(await enroll(b.publicKey)).result.space; assert.notEqual(a.space,b.space);
   assert.equal((await rpc('joule/android/pair',{action:'ready'})).result.status,'full');
-  assert.equal((await rpc('initialize',{protocolVersion:'2025-11-25'})).result.serverInfo.name,'android');
-  worker.send(JSON.stringify({session,message:{jsonrpc:'2.0',method:'notifications/initialized'}}));
   const A='a'.repeat(64),B='b'.repeat(64), policy={
     [A]:{[a.space]:{[method.name]:grant()}},[B]:{[b.space]:{[method.name]:grant()}}
   };
@@ -67,12 +69,20 @@ test('one reverse registration multiplexes two signed phone links without sharin
   // B cannot sign into A, even when A is offline. Knowing the selector is insufficient.
   await dial(b,1,a.space).done;
   let left=dial(a,0); const right=dial(b,1); await Promise.all([left.ready,right.ready]);
-  const request=(scope,name,args={})=>rpc('tools/call',{name,arguments:args,_meta:{'joule/caller':{scope}}});
+  // Same single physical registration; independent child MCP sessions like ThreadMcp's bounded device lanes.
+  const request=async(scope,name,args={})=>{
+    const sid=randomUUID();
+    try {
+      const initialized=await rpc('initialize',{protocolVersion:'2025-11-25',capabilities:{},clientInfo:{name:'test',version:'1'}},sid);
+      assert.equal(initialized.result.serverInfo.name,'cua-spaces');
+      worker.send(JSON.stringify({session:sid,message:{jsonrpc:'2.0',method:'notifications/initialized'}}));
+      return await rpc('tools/call',{name,arguments:name==='list_spaces'?{}:{...args,service:'driver'},_meta:{'joule/caller':{scope}}},sid);
+    } finally {worker.send(JSON.stringify({session:sid,close:true}));}
+  };
   const call=(scope,space)=>request(scope,'call_tool',{space,tool:method.name,arguments:{}});
-  const cards=async scope=>(await request(scope,'list_devices')).result.structuredContent.devices.map(d=>d.space);
-  assert.deepEqual(await cards(A),[a.space]); assert.deepEqual(await cards(B),[b.space]);
-  assert.deepEqual((await request(A,'list_tools',{space:b.space})).result.structuredContent.tools,[]);
-  assert.deepEqual((await request(A,'list_tools',{space:'android:nonexistent'})).result.structuredContent.tools,[]);
+  const cards=async scope=>JSON.parse((await request(scope,'list_spaces')).result.content[0].text).filter(c=>c.os==='android').map(c=>c.id);
+  assert.deepEqual(await cards(A),[a.space]);assert.deepEqual(await cards(B),[b.space]);
+  for(const target of [b.space,'android:nonexistent'])assert.deepEqual(JSON.parse((await request(A,'list_tools',{space:target})).result.content[0].text).tools,[]);
   assert.ok((await call(A,b.space)).error); assert.ok((await call(B,a.space)).error); assert.deepEqual(counts,[0,0]);
   const entered=Promise.withResolvers(), release=Promise.withResolvers();
   hooks[0]=async()=>{entered.resolve();await release.promise;};

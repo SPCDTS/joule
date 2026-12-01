@@ -34,6 +34,14 @@ const MCP_RULE = "MCP 默认仅 owner 私聊可用，群仅可使用显式授权
 export class ThreadMcp {
   private readonly entries = new Map<string, Entry>();
   private stopped = false;
+  // Includes connections currently opening and the entire lifetime of private Android child sessions.
+  private reservedConnections = 0;
+  private async reserved<T>(work:()=>Promise<T>):Promise<T> {
+    if(this.reservedConnections+[...this.entries.values()].filter(e=>e.connection).length >= this.config.limits.connections)
+      throw new Error('connections_busy');
+    this.reservedConnections++;
+    try{return await work();}finally{this.reservedConnections--;}
+  }
   readonly policy: McpPolicyStore;
   constructor(private readonly db: SqliteDatabase, private readonly env: Env, private readonly registry: Registry,
     private readonly authorize: AuthorizeMcp, private config: McpConfig = MCP_CONFIG, private readonly options: { scope?: string; callerNamespace?: string; current?(id: string, digest: string): Promise<boolean> } = {}) {
@@ -91,7 +99,7 @@ export class ThreadMcp {
     await this.loadGrantedCuaTools();
   }
   private current(entry: Entry) {
-    if (entry.server.id === "android" && (this.stopped || this.entries.get("android") !== entry)) return Promise.resolve(false);
+    if ((entry.server.id === "android" || entry.server.id === "cua") && (this.stopped || this.entries.get(entry.server.id) !== entry)) return Promise.resolve(false);
     return this.options.current ? this.options.current(entry.server.id, serverDigest(entry.server)) : Promise.resolve(true); }
   get scope() { return this.options.scope; }
   private event(kind: "mcp_catalog" | "mcp_call", detail: object) {
@@ -195,12 +203,11 @@ export class ThreadMcp {
     }
     if (entry.connection?.reverseDisconnected) { await entry.connection.close(); entry.connection = undefined; }
     if (!entry.connection) {
-      if ([...this.entries.values()].filter(e => e.connection).length >= this.config.limits.connections) throw new Error("connections_busy");
-      entry.connection = await McpConnection.open(entry.server, this.env, this.config.limits, signal, () => { entry.changed++; });
+      await this.reserved(async()=>{entry.connection = await McpConnection.open(entry.server, this.env, this.config.limits, signal, () => { entry.changed++; });});
       entry.changed++;
     }
     entry.lastUsed = Date.now();
-    return entry.connection;
+    return entry.connection!;
   }
   private async refresh(entry: Entry, signal: AbortSignal): Promise<void> {
     try {
@@ -240,6 +247,7 @@ export class ThreadMcp {
     output: ReturnType<typeof compileMcpSchema> | undefined, authorize: () => Promise<McpAuthorization>, operationId: string, context: Context, environmentLimit?: EnvironmentAccess, snapshot?: McpCapabilitySnapshot): Promise<ToolExecutionResult> {
     const publication: { allowed?: () => Promise<boolean> } = {};
     let result: ToolExecutionResult;
+    let cuaAndroid=false, protectedDirectory=false;
     const started = Date.now(); let dispatched = false, claimId: string | undefined, classification = "not_started", errorCode: string | undefined, inputBytes = 0, outputBytes = 0;
     let androidOrigin: string | undefined, androidPermit: string[] | undefined;
     const authorized = async () => {
@@ -260,7 +268,8 @@ export class ThreadMcp {
     };
     const callerScope = (authority: McpAuthority) => mcpCallerScope(authority, this.options.callerNamespace ?? authority.scope);
     try {
-      if (!await authorized()) { classification = "denied"; return mcpFailure(classification); }
+      const initial=await authorized();
+      if (!initial) { classification = "denied"; return mcpFailure(classification); }
       let owned;
       try {
         owned = boundedJson(args, this.config.limits.argumentBytes, this.config.limits.schemaDepth * 3 + 3);
@@ -274,7 +283,19 @@ export class ThreadMcp {
       }
       inputBytes = jsonBytes(owned);
       const space = (owned as Record<string,unknown>).space;
-      const laneKey = entry.server.id !== "android" ? undefined : tool.name === "list_devices" ? "@directory"
+      cuaAndroid=entry.server.id==='cua' && typeof space==='string' && /^android:[a-z0-9-]{1,48}$/.test(space)
+        && (tool.name==='list_tools' || tool.name==='call_tool');
+      const initialRevision=entry.server.access.revision;
+      const initialGrant=cuaAndroid && initial.scope!=='owner' && initialRevision
+        ? (await this.env.REGISTRY.getByName('main').cuaGrantVersions(initial.scope,initialRevision))[String(space)] : undefined;
+      const initialList=entry.server.id==='cua' && tool.name==='list_spaces' && initial.scope!=='owner' && initialRevision
+        ? await this.env.REGISTRY.getByName('main').cuaGrantVersions(initial.scope,initialRevision) : undefined;
+      // A unified owner directory may contain native identities. Never cache its body or replay an
+      // old discovery after revoke/regrant. Desktop-only non-owner lists preserve their semantics.
+      protectedDirectory=entry.server.id==='cua' && tool.name==='list_spaces' && (initial.scope==='owner' ||
+        Object.keys(initialList??{}).some(id=>id.startsWith('android:')));
+      if(cuaAndroid && (!initialRevision || (initial.scope!=='owner' && !initialGrant))) {classification='denied';return mcpFailure(classification);}
+      const laneKey = cuaAndroid && this.config.limits.connections>1 ? String(space) : entry.server.id !== "android" ? undefined : tool.name === "list_devices" ? "@directory"
         : (tool.name === "call_tool" || tool.name === "list_tools") && typeof space === "string" && /^android:[a-z0-9-]{1,48}$/.test(space) ? space : undefined;
       result = await this.queued(entry, context.abortSignal, async signal => {
         if (!await authorized() || !await this.current(entry)) { classification = "denied"; return mcpFailure(classification); }
@@ -301,12 +322,17 @@ export class ThreadMcp {
           }
           const assignments = () => authority.scope === 'owner' ? undefined : this.env.REGISTRY.getByName('main').cuaGrantVersions(authority.scope,revision);
           const before = await assignments();
+          if((cuaAndroid || protectedDirectory) && (callerScope(initial)!==scope || initialRevision!==revision ||
+            (cuaAndroid && authority.scope!=='owner' && before?.[String(space)]!==initialGrant))) {
+            classification='denied'; return mcpFailure(classification);
+          }
           const permitted = (current: Record<string,string> | undefined) => {
             const frozen = snapshot?.cua;
             if (authority.scope === 'owner') return frozen?.spaces;
             if (!current || !before) return [];
             // 撤销再授予同一 ID 会产生新分配。旧快照缺少分配版本时不能借用今天的授权。
             return Object.keys(current).filter(id => before[id] === current[id] &&
+              (!initialList || initialList[id]===current[id]) &&
               (!frozen || (frozen.spaces.includes(id) && frozen.grants?.[id] === current[id])));
           };
           if (!cuaQueryAllowed(tool.name, owned, permitted(before))) { classification = 'denied'; return mcpFailure(classification); }
@@ -319,10 +345,18 @@ export class ThreadMcp {
             const effective = permitted(await assignments());
             if (cuaQueryAllowed(tool.name, owned, effective)) return {effective};
           };
-          if (mutation) {
-            const grant = before && typeof owned.space === 'string' ? before[owned.space] : null;
+          if(cuaAndroid) publication.allowed=async()=>!signal.aborted && !!await currentAccess();
+          if (mutation || cuaAndroid || protectedDirectory) {
+            const grant = before && typeof owned.space === 'string' ? before[owned.space] : (protectedDirectory && initialList
+              ? Object.entries(initialList).filter(([id])=>id.startsWith('android:')).sort(([a],[b])=>a.localeCompare(b)) : null);
             const contract = digest([toolNames(entry.catalog,current).fullDigest, revision, grant]);
-            const claim = await this.policy.claim({authority,server:entry.server.id,name,contract,args:owned,operationId}, false);
+            const claim = await this.policy.claim({authority,server:entry.server.id,name,contract,args:owned,operationId},
+              cuaAndroid && mutation && (!authority.owner || await this.policy.requiresApproval(authority,entry.server,tool.name)));
+            if(cuaAndroid && claim.kind==='pending' && await currentAccess()) {
+              classification='approval_pending';
+              return {output:[{type:'text',text:JSON.stringify({status:'pending',approval:{id:claim.approval.id,actor:authority.actor,
+                scope:authority.scope,server:'cua',tool:tool.name,expiresAt:claim.approval.expires_at,replyChannel:authority.replyChannel}})}]};
+            }
             if (claim.kind === 'execute') claimId = claim.id;
             if (claim.kind === 'pending' || !await currentAccess()) {
               classification = 'denied';
@@ -333,8 +367,17 @@ export class ThreadMcp {
             if (claim.kind === 'result') { classification = 'receipt'; return claim.result; }
           }
           signal.throwIfAborted();
-          dispatched = mutation;
-          const remote = await connection.callTool(tool.name, owned, {scope}, signal);
+          // The directory bridge permits one in-flight operation per logical MCP session. Use one
+          // budgeted child session per Android lane; never cancel/tear down the desktop session.
+          const invoke=async(c:McpConnection)=>{
+            if(cuaAndroid && !await currentAccess()) throw new Error('denied');
+            signal.throwIfAborted();dispatched=mutation;
+            return c.callTool(tool.name,owned,{scope},signal);
+          };
+          const remote = cuaAndroid && laneKey!==undefined ? await this.reserved(async()=>{
+            const child=await McpConnection.open(entry.server,this.env,this.config.limits,signal,()=>{});
+            try{return await invoke(child);}finally{await child.close();}
+          }) : await invoke(connection);
           outputBytes = jsonBytes(remote);
           // 在途撤权时丢弃设备内容。写操作一旦发出，失去回执后就不能安全地重试。
           const access = await currentAccess();
@@ -345,6 +388,10 @@ export class ThreadMcp {
             return result;
           }
           const {effective} = access;
+          if(protectedDirectory) publication.allowed=async()=>{
+            const final=await currentAccess();
+            return !signal.aborted && !!final && (!effective || effective.every(id=>final.effective?.includes(id)));
+          };
           const result = await cuaResult(tool.name,owned,remote,effective,this.config.limits,this.env,authority.scope,revision);
           const savedImages = tool.name === 'call_tool' && Boolean(result.output?.some(part => part.type === 'image'));
           if (claimId) {
@@ -353,25 +400,25 @@ export class ThreadMcp {
                 if (!await currentAccess()) {
                   classification = 'outcome_unknown';
                   const unknown = mcpFailure(classification);
-                  await this.policy.finish(claimId,unknown,true);
+                  await this.policy.finish(claimId,unknown,true,undefined,cuaAndroid);
                   return unknown;
                 }
                 classification = 'remote_error';
-                await this.policy.finish(claimId,result);
+                await this.policy.finish(claimId,result,false,(cuaAndroid || protectedDirectory)?mcpFailure('already_dispatched'):undefined,cuaAndroid || protectedDirectory);
                 return result;
               }
               classification = 'outcome_unknown';
               const unknown = mcpFailure(classification);
-              await this.policy.finish(claimId,unknown,true);
+              await this.policy.finish(claimId,unknown,true,undefined,cuaAndroid);
               return unknown;
             }
             if (!await currentAccess()) {
               classification = 'outcome_unknown';
               const unknown = mcpFailure(classification);
-              await this.policy.finish(claimId,unknown,true);
+              await this.policy.finish(claimId,unknown,true,undefined,cuaAndroid);
               return unknown;
             }
-            await this.policy.finish(claimId,result);
+            await this.policy.finish(claimId,result,false,(cuaAndroid || protectedDirectory)?mcpFailure('already_dispatched'):undefined,cuaAndroid || protectedDirectory);
           }
           if (tool.name === 'list_spaces') {
             // 读取别名需要额外的存储请求。发布结果前按最新会话和设备授权收口。
@@ -445,10 +492,10 @@ export class ThreadMcp {
       if (error instanceof McpPolicyError) { classification = "operation_" + error.code; return mcpFailure(classification); }
       errorCode = mcpErrorCode(error);
       classification = dispatched ? "outcome_unknown" : "not_started";
-      if (claimId) await this.policy.finish(claimId, mcpFailure(classification, errorCode), dispatched,undefined,entry.server.id === "android");
+      if (claimId) await this.policy.finish(claimId, mcpFailure(classification, errorCode), dispatched,undefined,cuaAndroid || protectedDirectory || entry.server.id === "android");
       // Cancellation/queue pressure/remote denial on A is not a transport failure on B.
       // A genuinely disconnected reverse transport is recovered by the serialized prepare path.
-      if(entry.server.id !== "android") { await entry.connection?.close(); entry.connection = undefined; entry.changed++; }
+      if(!cuaAndroid && entry.server.id !== "android") { await entry.connection?.close(); entry.connection = undefined; entry.changed++; }
       if (context.abortSignal?.aborted) throw error;
       return mcpFailure(classification, errorCode);
     } finally {
@@ -503,11 +550,12 @@ export class ThreadMcp {
     current: (original: McpAuthority) => Promise<McpAuthority | undefined>) {
     const row = await this.policy.decide(scope, id, decision, reviewer);
     if (decision === "reject") return { status: "rejected" as const };
-    let result = mcpFailure("denied");
+    let result = mcpFailure("denied"), privateAndroid=row.server_id==="android";
     try {
       let original: unknown, args: unknown;
       try { original = JSON.parse(row.authority_json); args = JSON.parse(row.args_json); }
       catch { return { status: "denied" as const }; }
+      if(row.server_id==='cua' && args && typeof args==='object' && 'space' in args && typeof args.space==='string' && args.space.startsWith('android:')) privateAndroid=true;
       if (!Check(McpAuthoritySchema, original)) return { status: "denied" as const };
       const authorize = async () => {
         const authority = await current(original);
@@ -518,7 +566,7 @@ export class ThreadMcp {
       result = await this.invoke({ name: row.tool_name, args, operationId: row.operation_id }, authorize);
       // The reviewer is not the original recipient. Never forward a native device payload to the admin RPC.
       // Failures after dispatch can contain private remote text too; expose only a local status.
-      if (row.server_id === "android") {
+      if (privateAndroid) {
         const stored = await this.policy.approval(id, scope);
         return { status: "reviewed" as const, result: stored.status === "succeeded"
           ? { output: [{ type: "text" as const, text: "already_dispatched" }] }
@@ -527,7 +575,7 @@ export class ThreadMcp {
       return { status: "reviewed" as const, result };
     } finally {
       // 未进入 claim 的失败审批不能留下可执行的 approved；条件更新不覆盖 executing/unknown。
-      await this.policy.rejectUnclaimedApproval(scope, id, row.server_id === 'android' ? mcpFailure('denied') : result);
+      await this.policy.rejectUnclaimedApproval(scope, id, privateAndroid ? mcpFailure('denied') : result);
     }
   }
   /** 派出时复用本地目录快照；不会为每个子 agent 再拉取一次远端目录。 */

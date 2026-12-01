@@ -31,9 +31,9 @@ function verifyTicket(env: Env, request: Request, audience: Audience) {
   return {invitation:invitation!,revision:revision!,client:sha256Hex(client)};
 }
 
-async function current(env: Env, audience: Audience) {
+async function current(env: Env) {
   const config = await env.REGISTRY.getByName('main').mcpConfig();
-  const server = config.servers.find(s => s.id === audience && s.enabled && s.transport.kind === 'reverse-websocket' && s.credential.kind === 'managed');
+  const server = config.servers.find(s => s.id === 'cua' && s.enabled && s.transport.kind === 'reverse-websocket' && s.credential.kind === 'managed');
   if (!config.enabled || !server) throw new HttpError(503,'pairing_unavailable');
   return server;
 }
@@ -89,10 +89,10 @@ export type PairingPayload =
   | { platform: 'mac' | 'windows'; qrFormat: 'command'; claimUrl: string; qrText: string; command: string };
 
 export async function issuePairingTicket(env: Env, audience: Audience = 'cua'): Promise<IssuedPairing> {
-  const server = await current(env,audience), revision = serverDigest(server);
+  const server = await current(env), revision = serverDigest(server);
   const result = await control(env,connectionDigest(server),{action:'ready'},audience);
   if (result.status !== 'ready') throw new HttpError(503,'pairing_unavailable');
-  if (!await env.REGISTRY.getByName('main').mcpServerCurrent(audience,revision)) throw new HttpError(409,'conflict');
+  if (!await env.REGISTRY.getByName('main').mcpServerCurrent('cua',revision)) throw new HttpError(409,'conflict');
   const expires = Date.now()+ttl;
   const payload = [randomUUID(),expires,revision].join('.');
   return {ticket:payload+'.'+signature(env,payload,audience),expires,origin:publicOrigin(env.PUBLIC_ORIGIN)};
@@ -128,7 +128,7 @@ export async function devicePairing(request: Request, env: Env) {
   if (request.method !== 'POST' || (audience !== 'android' && url.pathname !== '/cua/join/claim')) return adminJson({error:'not_found'},404);
   try {
     const {invitation,revision,client} = verifyTicket(env,request,audience);
-    const server = await current(env,audience);
+    const server = await current(env);
     if (serverDigest(server) !== revision) throw new HttpError(401,'invalid_pairing');
     const publicKey = request.headers.get('X-Android-Public-Key') ?? '';
     if (audience === 'android' && !/^[0-9a-f]{64}$/.test(publicKey)) throw new HttpError(400,'invalid_request');
@@ -138,13 +138,13 @@ export async function devicePairing(request: Request, env: Env) {
       if (result.status !== 'ok' || typeof result.space !== 'string' || !/^android:[a-z0-9-]{1,48}$/.test(result.space) || typeof result.relay !== 'string') throw new HttpError(503,'pairing_unavailable');
       const endpoint = new URL(result.relay);
       if (endpoint.protocol !== 'wss:' || endpoint.pathname !== '/relay/v1/connect' || endpoint.search || endpoint.hash || endpoint.username || endpoint.password) throw new HttpError(503,'pairing_unavailable');
-      if (!await env.REGISTRY.getByName('main').mcpServerCurrent(audience,revision)) throw new HttpError(409,'conflict');
+      if (!await env.REGISTRY.getByName('main').mcpServerCurrent('cua',revision)) throw new HttpError(409,'conflict');
       return adminJson({v:1,space:result.space,relay:endpoint.href});
     }
     if (!Check(claimResult,result)) throw new HttpError(503,'pairing_unavailable');
     const relay = new URL(result.relay);
     if (relay.protocol !== 'wss:' || relay.origin !== result.relay) throw new HttpError(503,'pairing_unavailable');
-    if (!await env.REGISTRY.getByName('main').mcpServerCurrent(audience,revision)) throw new HttpError(409,'conflict');
+    if (!await env.REGISTRY.getByName('main').mcpServerCurrent('cua',revision)) throw new HttpError(409,'conflict');
     return new Response([result.relay,result.machineId,result.registration,result.deviceToken].join('\n')+'\n',
       {headers:{...API_HEADERS,'Content-Type':'text/plain; charset=utf-8'}});
   } catch (error) {

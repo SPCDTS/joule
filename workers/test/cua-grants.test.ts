@@ -970,14 +970,14 @@ it('cua_pair_device 仅限 owner 生成接入二维码存 R2，不泄露裸票�
   const ws = (await worker.fetch(new Request(env.PUBLIC_ORIGIN + '/mcp/reverse/cua', { headers: { Upgrade: 'websocket', Authorization: bearer } }), env)).webSocket!;
   ws.addEventListener('message', ev => {
     const frame = JSON.parse(String(ev.data));
-    if (frame.close || frame.message?.method !== 'joule/cua/pair') return;
+    if (frame.close || !['joule/cua/pair','joule/android/pair'].includes(frame.message?.method)) return;
     ws.send(JSON.stringify({ session: frame.session, message: { jsonrpc: '2.0', id: frame.message.id, result: pairReply } }));
   });
   ws.accept();
 
   const ext = createCuaPairingExtension({
     allowed: async () => allow,
-    issue: () => issuePairingTicket(adminEnv()),
+    issue: platform => issuePairingTicket(adminEnv(),platform==='android'?'android':'cua'),
     repository: repo,
     audit: async detail => { audits.push(detail); },
   });
@@ -1019,4 +1019,72 @@ it('cua_pair_device 仅限 owner 生成接入二维码存 R2，不泄露裸票�
     try { ws.close(); } catch {}
     try { node.ws.close(); } catch {}
   }
+});
+
+// The reverse fixture only substitutes hardware; ThreadMcp, registry, grants/admin, SDK and DO storage are real.
+it('unified Android owner directory preserves aliases, bounded device lanes, FIFO and redacted receipts',async()=>{
+  await runInDurableObject(env.THREAD.getByName('owner'),async(_i,state)=>{
+  const a='android:xiaomi-a',b='android:xiaomi-b',method='android_get_screen_state',entered=Promise.withResolvers<void>(),release=Promise.withResolvers<void>();
+  const seen:string[]=[];
+  const {ws}=await directoryNode(async(name,args)=>{
+    if(name==='list_spaces')return {content:[{type:'text',text:JSON.stringify([a,b].map(id=>({id,name:id,os:'android',status:'ready'})))}]};
+    if(name==='call_tool'){
+      const label=String((args?.arguments as {label:string}).label);seen.push(label);
+      if(label==='first'){entered.resolve();await release.promise;}
+      return {content:[{type:'text',text:'synthetic-private-screen'}],structuredContent:{screen:'小米测试屏幕'}};
+    }
+  });
+  const who:McpAuthority={scope:'owner',kind:'message',actor:'owner',owner:true,generation:1,replyChannel:'qq'};
+  try{
+    const view=await (await admin('devices')).json<CuaDirectory>();
+    expect(view.devices.find(d=>d.id===a)?.os).toBe('android');
+    expect((await admin('name',{space:a,name:'合成小米',expectedName:'',expectedRevision:view.revision})).status).toBe(200);
+      const db=new DurableObjectSqliteDatabase(state.storage);await db.exec(MCP_CATALOG_SCHEMA+'CREATE TABLE IF NOT EXISTS events(at INTEGER,kind TEXT,detail TEXT)');
+      const registry=env.REGISTRY.getByName('main'); const config=await registry.mcpConfig('owner'),mcp=new ThreadMcp(db,env,createRegistry(),async()=>who,{...config,servers:config.servers.filter(s=>s.id==='cua')},{scope:'owner',current:(id,d)=>registry.mcpServerCurrent(id,d)});
+      try{
+        await mcp.restore();await mcp.refreshAll();const snap=await mcp.captureCapabilities(who);
+        const tool=(s:string)=>snap.tools.find(n=>n.startsWith('mcp_cua_'+s+'_'))!;
+        const go=(space:string,label:string,op=label)=>mcp.invoke({name:tool('call_tool'),args:{space,service:'driver',tool:method,arguments:{label}},operationId:op},async()=>who);
+        const listed=await mcp.invoke({name:tool('list_spaces'),args:{},operationId:'ls'},async()=>who);
+        expect(JSON.stringify(listed.structuredOutput)).toContain('合成小米');
+        const relist=await mcp.invoke({name:tool('list_spaces'),args:{},operationId:'ls'},async()=>who);
+        expect(JSON.stringify(relist)).toContain('already_dispatched');expect(JSON.stringify(relist)).not.toContain('合成小米');
+        const first=go(a,'first');await Promise.race([entered.promise,first.then(r=>{throw Error('dispatch failed: '+JSON.stringify(r));}),new Promise((_,no)=>setTimeout(()=>no(Error('no first dispatch')),1000))]);
+        const next=go(a,'next');expect((await go(b,'other')).structuredOutput).toEqual({screen:'小米测试屏幕'});
+        expect(seen).toEqual(['first','other']);release.resolve();await first;await next;
+        expect(seen).toEqual(['first','other','next']);
+        const replay=await go(a,'first');expect(JSON.stringify(replay)).not.toContain('synthetic-private-screen');expect(seen).toHaveLength(3);
+        expect((await mcp.invoke({name:tool('space_bash'),args:{space:a,command:'echo no'},operationId:'wrong-driver'},async()=>who)).isError).toBe(true);
+      }finally{release.resolve();await mcp.close();}
+  }finally{ws.close(1000);}
+  });
+});
+
+it('unassigned Android receives zero dispatch; revoke/regrant during approved native operation suppresses payload and redispatch',async()=>{
+  const chat='group:123456';
+  await runInDurableObject(env.THREAD.getByName(chat),async(_i,state)=>{
+  const a='android:xiaomi-a',entered=Promise.withResolvers<void>(),release=Promise.withResolvers<void>();let count=0;
+  const {ws}=await directoryNode(async(name)=>{
+    if(name==='list_spaces')return {content:[{type:'text',text:JSON.stringify([{id:a,name:a,os:'android',status:'ready'},{id:device,name:'desktop',os:'macos',status:'ready'}])}]};
+    if(name==='call_tool'){count++;entered.resolve();await release.promise;return {content:[{type:'text',text:'withhold-this-screen'}]};}
+  });
+  const set=async(space:string,scopes:string[])=>expect((await admin('device-grants',{space,scopes,expectedRevision:(await env.REGISTRY.getByName('main').cuaGrantsList()).revision})).status).toBe(200);
+  const who:McpAuthority={scope:chat,kind:'message',actor:'123456',owner:false,generation:1,replyChannel:'qq'},reviewer:McpAuthority={...who,scope:'owner',actor:'owner',owner:true};
+  try{
+    await set(device,[chat]);
+      const db=new DurableObjectSqliteDatabase(state.storage);await db.exec(MCP_CATALOG_SCHEMA+'CREATE TABLE IF NOT EXISTS events(at INTEGER,kind TEXT,detail TEXT)');
+      const registry=env.REGISTRY.getByName('main'); const config=await registry.mcpConfig(chat),mcp=new ThreadMcp(db,env,createRegistry(),async()=>who,{...config,limits:{...config.limits,connections:1}},{scope:chat,current:(id,d)=>registry.mcpServerCurrent(id,d)});
+      try{
+        await mcp.restore();const snap=await mcp.captureCapabilities(who),name=snap.tools.find(n=>n.startsWith('mcp_cua_call_tool_'))!;
+        const go=(operationId:string)=>mcp.invoke({name,args:{space:a,service:'driver',tool:'android_get_screen_state',arguments:{}},operationId},async()=>who);
+        expect((await go('unassigned')).isError).toBe(true);expect(count).toBe(0);
+        await set(a,[chat]);const pending=await go('private-op');
+        const p=JSON.parse((pending.output![0] as {text:string}).text);expect(p.status).toBe('pending');expect(count).toBe(0);
+        const review=mcp.reviewApproval(chat,p.approval.id,'approve',reviewer,async()=>who);
+        await Promise.race([entered.promise,review.then(r=>{throw Error('review not dispatched: '+JSON.stringify(r));}),new Promise((_,no)=>setTimeout(()=>no(Error('no review dispatch')),1000))]);await set(a,[]);await set(a,[chat]);release.resolve();
+        const result=await review;expect(JSON.stringify(result)).not.toContain('withhold-this-screen');expect(JSON.stringify(result)).toContain('outcome_unknown');
+        expect((await go('private-op')).isError).toBe(true);expect(count).toBe(1);
+      }finally{release.resolve();await mcp.close();}
+  }finally{ws.close(1000);}
+  });
 });

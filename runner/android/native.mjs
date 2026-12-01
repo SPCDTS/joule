@@ -272,6 +272,7 @@ export function android({ http, state, policyFile, review, space: legacySpace, m
     return result;
   }
   return {
+    cards: () => [...directory.snapshot().keys()].sort().map(id=>({id,name:id,os:'android',status:peers.has(id)?'ready':'offline'})),
     control: p=>directory.control(p,relay),
     invoke,
     close() {
