@@ -1204,8 +1204,11 @@ it('owner admin HTTP lists and approves the private QQ caller using only its ori
     expect((await route('POST',decision,chat,false)).status).toBe(401);
     expect((await route('POST',decision,'private:10000004')).status).toBe(404);
     expect(calls).toHaveLength(0);
+    const issuingAfter=Date.now();
     await approveInConsole(chat,(path,init)=>worker.fetch(new Request(env.PUBLIC_ORIGIN+path,init),adminEnv()));
     expect(calls).toHaveLength(1);expect(calls[0]).toMatchObject({'joule/caller':{scope:mcpCallerScope(JSON.parse(row.authority_json),env.THREAD.idFromName(chat).toString())}});
+    const deadline=(calls[0] as {'joule/caller':{android:{expires:number}}})['joule/caller'].android.expires;
+    expect(deadline).toBeGreaterThanOrEqual(issuingAfter+55_000);expect(deadline).toBeLessThanOrEqual(Date.now()+55_000);
     expect((await route('POST',decision)).status).toBe(409);expect(calls).toHaveLength(1);
   }finally{for(const socket of loopbacks)socket.close();ws.close();vi.restoreAllMocks();}
 });

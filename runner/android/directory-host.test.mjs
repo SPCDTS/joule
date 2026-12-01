@@ -1,3 +1,4 @@
+import {issueAndroidClaim} from './online.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createServer} from 'node:net';
@@ -29,6 +30,6 @@ test('optional directory host binds loopback without a second registration; unre
   await Promise.race([ready.promise,done.then(()=>{throw Error('handshake failed');})]);
   assert.equal(driver.cards()[0].status,'ready');
   assert.deepEqual((await driver.invoke(scope,'list_tools',{space},{version:1,scope,op:'list_tools',space,caps:['screen']})).structuredContent.tools,[]);
-  await assert.rejects(driver.invoke(scope,'call_tool',{space,tool:method,arguments:{}},{version:1,scope,space,op:'call_tool',caps:['screen'],tool:method,expires:Date.now()+10_000,claim:'a'.repeat(64)}));assert.equal(calls,0);
+  await assert.rejects(driver.invoke(scope,'call_tool',{space,tool:method,arguments:{}},{version:1,scope,space,op:'call_tool',caps:['screen'],tool:method,...issueAndroidClaim('a'.repeat(64))}));assert.equal(calls,0);
   controller.abort();await done;
 });

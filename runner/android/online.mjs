@@ -16,3 +16,14 @@ export function reviewedCapability(name,tier) {
  if(cap==='screen')return (name==='android_wait_for_idle'?tier==='read':tier==='sensitive')?cap:undefined;
  return cap==='sensitive' && ['read','interaction','sensitive'].includes(tier) ? cap : undefined;
 }
+
+// Signed-in Worker and VPS use different wall clocks. Reserve 5 s inside the existing
+// 60 s future ceiling; there is no grace after the absolute deadline.
+export const MAX_CLAIM_FUTURE_MS=60_000;
+export const CLAIM_SKEW_RESERVE_MS=5_000;
+export const CLAIM_TTL_MS=MAX_CLAIM_FUTURE_MS-CLAIM_SKEW_RESERVE_MS;
+export function issueAndroidClaim(claim,now=Date.now()) {
+  if(typeof claim!=='string' || !/^[a-f0-9]{64}$/.test(claim) || !Number.isSafeInteger(now) ||
+    !Number.isSafeInteger(now+CLAIM_TTL_MS))throw Error('android_denied');
+  return {claim,expires:now+CLAIM_TTL_MS};
+}

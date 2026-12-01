@@ -1,4 +1,4 @@
-import { androidCapability, capabilities } from '../../../runner/android/online.mjs';
+import { androidCapability, capabilities, issueAndroidClaim } from '../../../runner/android/online.mjs';
 import { isEnvironmentTool, intersectEnvironments, environmentCallAllowed, noEnvironments, type EnvironmentAccess } from "./environments";
 import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context";
 import type { SqliteDatabase } from "@earendil-works/chord/sqlite";
@@ -383,7 +383,7 @@ export class ThreadMcp {
             signal.throwIfAborted();dispatched=mutation;
             const visible=permitted(before);
             const android=tool.name==='list_spaces' ? {version:1,op:'list_spaces',scope,spaces:visible?.filter(id=>id.startsWith('android:'))??'bound'} :
-              cuaAndroid ? {version:1,op:tool.name,scope,space,caps,...(capability ? {tool:owned.tool,argsDigest:digest(owned.arguments??{}),claim:claimId,expires:Date.now()+60_000,reviewed:capability==='sensitive'} : {})} : undefined;
+              cuaAndroid ? {version:1,op:tool.name,scope,space,caps,...(capability ? {tool:owned.tool,argsDigest:digest(owned.arguments??{}),...issueAndroidClaim(claimId),reviewed:capability==='sensitive'} : {})} : undefined;
             return c.callTool(tool.name,owned,{scope,...(android?{android}:{})},signal);
           };
           const remote = cuaAndroid && laneKey!==undefined ? await this.reserved(async()=>{

@@ -1,3 +1,4 @@
+import {MAX_CLAIM_FUTURE_MS} from './online.mjs';
 import {mkdirSync,readdirSync,rmSync,openSync,closeSync,fsyncSync,readFileSync,writeFileSync,renameSync} from 'node:fs';
 import {join} from 'node:path';
 const syncDir=p=>{const fd=openSync(p,'r');try{fsyncSync(fd);}finally{closeSync(fd);}};
@@ -5,7 +6,7 @@ const denied=()=>{throw Error('android_denied');};
 // One configured state writer. Never dispatch until the one-shot marker is durable. Track the
 // highest observed minute before cleanup: a backward wall-clock jump can't resurrect a swept claim.
 export function consume(state,permit,now=Date.now()) {
-  if (!Number.isSafeInteger(permit.expires)||permit.expires<=now||permit.expires>now+60_000||
+  if (!Number.isSafeInteger(permit.expires)||permit.expires<=now||permit.expires>now+MAX_CLAIM_FUTURE_MS||
     typeof permit.claim!=='string'||!/^[a-f0-9]{64}$/.test(permit.claim))denied();
   const current=Math.floor(now/60000),epoch=Math.floor(permit.expires/60000);
   const root=join(state,'online-claims'),floor=join(state,'online-clock');
