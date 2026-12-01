@@ -10,6 +10,9 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { CallToolRequestSchema, ListToolsRequestSchema, type CallToolResult, type JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js';
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 import worker from '../src/index';
+import { input } from './helpers';
+import { createSubagentCapabilityHost } from '../src/mcp/delegated';
+import { rows, spawn, thread, twoModels } from './subagent-fixture';
 import { adminEnv } from './mcp-helpers';
 import { manageMcp } from '../src/mcp/manage';
 import { cuaCards, type CuaDirectory } from '../src/cua/contracts';
@@ -1106,4 +1109,43 @@ it('real non-owner subagent approval binds frozen target and generation before, 
       }finally{release.resolve();await mcp.close();}
   }finally{ws.close(1000);}
   });
+});
+
+it('spawned sibling cannot consume a real child Code Mode approval; old delegated device epochs stay denied',async()=>{
+  const chat='group:200000001',space='android:spawned',args={space,service:'driver',tool:'android_get_screen_state',arguments:{}};
+  let calls=0;
+  const {ws,registry}=await directoryNode(name=>{
+    if(name==='list_spaces')return {content:[{type:'text',text:JSON.stringify([{id:space,name:'fixture',os:'android',status:'ready'}])}]};
+    if(name==='call_tool'){calls++;return {content:[{type:'text',text:'private-child-screen'}]};}
+  });
+  const grant=async(scopes:string[])=>expect((await admin('device-grants',{space,scopes,expectedRevision:(await registry.cuaGrantsList()).revision})).status).toBe(200);
+  const parent=thread(chat),childHost=createSubagentCapabilityHost(parent),ids:string[]=[];
+  try{
+    await grant([chat]);
+    twoModels([spawn('child A'),spawn('child B'),{text:'done'}],[
+      {tool:'codemode',args:{code:'const n=ALL_TOOLS.find(x=>x.name.startsWith("mcp_cua_call_tool_")).name;text(await tools[n]('+JSON.stringify(args)+'));'}},'hang','hang'
+    ]);
+    expect(await parent.submit(input(1,'委托两项',10000003,200000001,true))).toEqual({status:'done'});
+    const list=await rows<{id:string}>(chat,'SELECT id FROM subagents');ids.push(...list.map(c=>c.id));expect(ids).toHaveLength(2);
+    type Approval={id:string;authority_json:string;operation_id:string;tool_name:string};
+    const approvals=()=>rows<Approval>(chat,"SELECT id,authority_json,operation_id,tool_name FROM mcp_approvals WHERE status='pending'");
+    await vi.waitFor(async()=>expect(await approvals()).toHaveLength(1));
+    const [first]=await approvals();const auth=JSON.parse(first!.authority_json);
+    expect(auth).toMatchObject({scope:chat,kind:'subagent',actor:'10000003',owner:false});expect(ids).toContain(auth.subagentId);
+    const sibling=ids.find(id=>id!==auth.subagentId)!;
+    const prefix='sub:'+auth.subagentId+':';expect(first!.operation_id.startsWith(prefix)).toBe(true);
+    const replay={name:first!.tool_name,args,operationId:first!.operation_id.slice(prefix.length)};
+    expect(calls).toBe(0);
+    const result=await parent.mcpReviewApproval(chat,first!.id,'approve');
+    expect(result).toMatchObject({status:'reviewed',result:{output:[{type:'text',text:'already_dispatched'}]}});
+    expect(JSON.stringify(result)).not.toContain('private-child-screen');expect(calls).toBe(1);
+    const own=await childHost.subagentMcp(auth.subagentId,replay);
+    expect(JSON.stringify(own)).toContain('already_dispatched');expect(JSON.stringify(own)).not.toContain('private-child-screen');
+    const other=await childHost.subagentMcp(sibling,replay);
+    expect(JSON.stringify(other)).toContain('pending');expect(JSON.stringify(other)).not.toContain('private-child-screen');expect(calls).toBe(1);
+    const [second]=await approvals();expect(second!.id).not.toBe(first!.id);expect(JSON.parse(second!.authority_json).subagentId).toBe(sibling);
+    await grant([]);expect((await childHost.subagentMcp(sibling,{...replay,operationId:'revoked'})).isError).toBe(true);
+    await grant([chat]);expect((await childHost.subagentMcp(auth.subagentId,{...replay,operationId:'regranted'})).isError).toBe(true);
+    const stale=await parent.mcpReviewApproval(chat,second!.id,'approve');expect(JSON.stringify(stale)).not.toContain('private-child-screen');expect(calls).toBe(1);
+  }finally{for(const id of ids)await parent.cancelSubagent(id);ws.close(1000);vi.restoreAllMocks();}
 });

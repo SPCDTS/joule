@@ -399,12 +399,22 @@ test(
       assert.equal(calls, 4);
       assert.ok((await call(b, one.name, {})).error);
       assert.equal(calls, 4);
+      // A live desktop really disappears (not merely slow) while the same phone/session remains signed in.
+      assert.ok(decode(await a('list_spaces',{})).some(c=>c.id===desktop));
+      desktopHttp.closeAllConnections();await new Promise(resolve=>desktopHttp.close(resolve));
+      assert.deepEqual(decode(await a('list_spaces',{})).map(c=>c.id),[space]);
+      policy[owner][space][one.name]=grant({timeout:300});save();onDispatch=()=>{};
+      assert.ok((await call(x,one.name,{timeout:300})).error);assert.equal(calls,4);
+      assert.equal((await call(a,one.name,{timeout:300})).result.structuredContent.screen,'合成小米：设置');assert.equal(calls,5);
+      const restored=await desktopFixture(dir,space);servers.push(restored.desktopHttp);
+      assert.ok(decode(await a('list_spaces',{})).some(c=>c.id===desktop));
+      assert.equal((await a('call_tool',{space:desktop,service:'driver',tool:'screenshot',arguments:{}})).result.content[0].text,'desktop alive');
       backend.close();
       await phone;
       assert.equal((await a('call_tool',{space:desktop,service:'driver',tool:'screenshot',arguments:{}})).result.content[0].text,'desktop alive');
       const admin=await session('owner');
       assert.equal(decode(await admin('list_spaces',{})).find(c=>c.id===space).status,'offline');
-      assert.ok((await call(a,one.name,{timeout:100})).error);assert.equal(calls,4);
+      assert.ok((await call(a,one.name,{timeout:100})).error);assert.equal(calls,5);
       await stopBridge();
       upstream.close();
       multiplex.close();
