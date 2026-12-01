@@ -17,6 +17,8 @@ npm run check
 
 完整检查将测试拆分为轻量 `node` 池（`workers/test/projects.mjs` 中的 `NODE_TESTS`）与按文件隔离（`isolate: true`）的 `workers` 池，在 `workers` 池内通过全局 `workers/test/setup-workers.ts` 与每用例清理隔离 DO 状态，本机最多并发 2 个测试文件、CI 最多 3 个；排查时可以用 `npm test -- --maxWorkers=1` 或 `--sequence.shuffle` 验证隔离。
 
+管理台的 Web Components 使用项目锁定的 UI SDK。组件接口见安装包内的 `workers/node_modules/@ui-sdk/web/docs/llms.txt`。修改导航、标签或弹出菜单后，运行 `npm --prefix workers run test:admin-ui`，通过本机 Chrome / Chromium 验证键盘、焦点、窄屏和组件关联。可用 `CHROME_BIN` 指定浏览器可执行文件。
+
 #### DO 后台任务与跨用例竞态规避
 
 `cloudflare:test` 的 `reset()` 底层调用 `deleteAllDurableObjects()`，仅重置当前仍在 `ActorNamespace` 中活跃的 DO；一方面，若在 `reset()` 之前调用 `abortAllDurableObjects()`，会把 DO 从活跃映射移除导致存储未被清空、把脏数据漏给下一用例，还可能让遗留后台 Promise 抛出未捕获的 `Application called abortAllDurableObjects()` 异常；另一方面，若 DO 在用例内因 `ctx.waitUntil()`（如模型记账、20ms `pi-telemetry` 批量上报）提前被驱逐或测试 `afterEach` 先调用 `vi.restoreAllMocks()`，遗留后台任务还会打到真实网络、还原真实 provider，甚至使已驱逐 DO 的持久状态污染同文件后续用例（如在相同消息 ID 上返回 `{ deduped: true }`）。因此：

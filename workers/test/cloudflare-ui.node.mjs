@@ -29,23 +29,23 @@ test('管理台启动后仍显示失败原因，展开时加载 Cloudflare 授�
   const { completeCloudflareLogin } = await bundleModule({contents: "import './browser/main.ts'; export { completeCloudflareLogin } from './browser/cloudflare.ts';"});
   await page.settle();
   assert.deepEqual(rewrites,['/admin/']); assert.ok(editor.open);
-  assert.equal(element('mcp-section').hidden, false);
-  assert.equal(element('model-section').hidden, true);
-  assert.equal(page.document.querySelector('#manage-subtabs button[data-subtab="models-mcp"]')?.getAttribute('aria-selected'), 'true');
+  assert.equal(element('mcp-section').closest('ui-tabs-panel').hidden, false);
+  assert.equal(element('model-section').closest('ui-tabs-panel').hidden, true);
+  assert.equal(page.document.querySelector('ui-tabs-tab[value="models-mcp"] button')?.getAttribute('aria-selected'), 'true');
   assert.equal(element('status').hidden,false); assert.match(element('status').textContent,/授权未完成/);
   assert.equal(calls.filter(p=>p==='/admin/cloudflare').length,1);
   assert.ok(!calls.some(p=>p.endsWith('/complete')));
 
-  await page.click(page.document.querySelector('#manage-subtabs button[data-subtab="models-core"]'));
-  assert.equal(element('mcp-section').hidden, true);
+  await page.click(page.document.querySelector('ui-tabs-tab[value="models-core"] button'));
+  assert.equal(element('mcp-section').closest('ui-tabs-panel').hidden, true);
 
   t.mock.timers.enable({apis:['setTimeout']});
   location.hash = '#cloudflare?state=expected&code=sample';
   sessionStorage.setItem('joule-cloudflare-state','expected');
   await completeCloudflareLogin();
   assert.deepEqual(exchanges,[{state:'expected',code:'sample'}]);
-  assert.equal(element('mcp-section').hidden, false);
-  assert.equal(page.document.querySelector('#manage-subtabs button[data-subtab="models-mcp"]')?.getAttribute('aria-selected'), 'true');
+  assert.equal(element('mcp-section').closest('ui-tabs-panel').hidden, false);
+  assert.equal(page.document.querySelector('ui-tabs-tab[value="models-mcp"] button')?.getAttribute('aria-selected'), 'true');
   assert.match(element('status').textContent,/example.test/);
   assert.equal(element('status').className,'status-line info');
   t.mock.timers.tick(6000);

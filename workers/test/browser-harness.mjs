@@ -1,4 +1,5 @@
-import { build } from "esbuild";
+import { build, buildSync } from "esbuild";
+import { runInThisContext } from "node:vm";
 import { parseHTML } from "linkedom";
 import { fileURLToPath } from "node:url";
 
@@ -6,12 +7,12 @@ const WORKERS_DIR = fileURLToPath(new URL("..", import.meta.url));
 const DOM_GLOBALS = [
   "document", "HTMLElement", "HTMLInputElement", "HTMLButtonElement",
   "HTMLSelectElement", "HTMLTextAreaElement", "HTMLTableCellElement",
-  "SVGSVGElement", "Event",
+  "SVGSVGElement", "Event", "Element", "Node", "CustomEvent", "ShadowRoot", "Document", "MutationObserver",
+  "HTMLFieldSetElement", "HTMLFormElement", "HTMLAnchorElement", "customElements",
 ];
 
-/**
- * 挂载 linkedom DOM 到 globalThis，并修补 linkedom 在表单属性与 dialog 方法上的差异。
- */
+let sdkScript;
+
 export function mountDom(html = "<!doctype html><html><body></body></html>", { token } = {}) {
   const { window } = parseHTML(html);
   for (const key of DOM_GLOBALS) {
@@ -41,6 +42,17 @@ export function mountDom(html = "<!doctype html><html><body></body></html>", { t
     dialog.close = function () { this.open = false; };
   }
 
+  if (window.document.querySelector("ui-button")) {
+    globalThis.matchMedia = query => ({ media: query, matches: query.includes("max-width"), addEventListener() {}, removeEventListener() {} });
+    globalThis.getComputedStyle = () => ({ direction: "ltr", getPropertyValue: () => "" });
+    window.Element.prototype.getAnimations = () => [];
+    globalThis.requestAnimationFrame = callback => setTimeout(callback, 0);
+    globalThis.cancelAnimationFrame = clearTimeout;
+    // 每个 linkedom 文档有自己的 customElements 注册表，同一份打包结果需要重新执行。
+    sdkScript ??= buildSync({ absWorkingDir: WORKERS_DIR, entryPoints: ["browser/ui-sdk.ts"], bundle: true,
+      format: "iife", platform: "browser", write: false }).outputFiles[0].text;
+    runInThisContext(sdkScript, { filename: "admin-ui-sdk.test.js" });
+  }
   const storage = new Map(token ? [["joule-admin-token", token]] : []);
   globalThis.sessionStorage = {
     getItem: key => storage.get(key) ?? null,
@@ -52,7 +64,7 @@ export function mountDom(html = "<!doctype html><html><body></body></html>", { t
     for (let i = 0; i < ticks; i++) await new Promise(resolve => setImmediate(resolve));
   };
   const click = async (node, ticks = 10) => {
-    node.dispatchEvent(new window.Event("click"));
+    node.dispatchEvent(new window.Event("click", { bubbles: true, cancelable: true }));
     await settle(ticks);
   };
   return { window, document: window.document, storage, settle, click };

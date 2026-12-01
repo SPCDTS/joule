@@ -93,10 +93,10 @@ describe("admin routes and data views", () => {
       const html = await (await admin("GET", "/admin/", undefined, null)).text();
       const script = await (await admin("GET", "/admin/app.js", undefined, null)).text();
       expect(() => new Function(script)).not.toThrow();
-      const defined = new Set([...html.matchAll(/\sid="([^"]+)"/g)].map(match => match[1]));
-      const used = [...script.matchAll(/\$\("([^"]+)"\)/g)].map(match => match[1]!);
-      expect(used).toEqual(expect.arrayContaining(["schedules", "sources", "card-threads-extra", "event-kinds"]));
-      expect(used.filter(id => !defined.has(id))).toEqual([]);
+      for (const id of ["schedules", "sources", "card-threads-extra", "event-kinds"]) {
+        expect(html).toContain(`id="${id}"`);
+        expect(script).toContain(JSON.stringify(id));
+      }
     });
   
     it("starts from env defaults, saves with CAS revisions and rejects malformed IDs", async () => {

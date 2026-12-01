@@ -36,11 +36,9 @@ export async function sessionHistory(older:boolean){
     fail(error);
   }
 }
-export async function compactChat(){
-  if(cs.chat.kind!=="thread")return;
-  $("chat-compact").disabled=true;
-  try{await api("POST","/admin/threads/"+encodeURIComponent(cs.chat.thread)+"/compact",{});notice("已开始压缩上下文，原始记录仍保留");}
-  catch(error){fail(error);}finally{$("chat-compact").disabled=false;}
+export async function compactChat(thread: string){
+  try{await api("POST","/admin/threads/"+encodeURIComponent(thread)+"/compact",{});notice("已开始压缩上下文，原始记录仍保留");}
+  catch(error){fail(error);}
 }
 export async function resetThread(thread: string, trigger?: HTMLButtonElement) {
   if(!confirm("归档并重置 "+thread+" 的模型上下文？聊天记录、长期记忆和工作区文件会保留，正在运行的子任务会取消。"))return;
@@ -48,15 +46,7 @@ export async function resetThread(thread: string, trigger?: HTMLButtonElement) {
   try{await api("POST","/admin/threads/"+encodeURIComponent(thread)+"/reset",{requestId:crypto.randomUUID(),label:"手动归档 "+new Date().toLocaleString("zh-CN")});notice("已归档，下一条消息使用新的模型上下文");}
   catch(error){fail(error);}finally{if(trigger)trigger.disabled=false;}
 }
-export async function resetChat(){
-  if(cs.chat.kind!=="thread")return;
-  return resetThread(cs.chat.thread,$("chat-reset"));
-}
-
 export function initSessions() {
-  $("chat-history").addEventListener("click",()=>{if(cs.chat.kind==="thread")openHistory(cs.chat.thread);});
-  $("chat-compact").addEventListener("click",compactChat);
-  $("chat-reset").addEventListener("click",resetChat);
   $("session-history-close").addEventListener("click",()=>{$("session-history").close();});
   $("session-history").addEventListener("close",()=>{sh.version++;});
   $("session-history-refresh").addEventListener("click",()=>sessionHistory(false));

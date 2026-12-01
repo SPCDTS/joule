@@ -1,0 +1,288 @@
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import { mkdir, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { build } from "esbuild";
+import { ADMIN_APP_JS, ADMIN_PAGE_HTML, JOULE_PNG_BASE64 } from "../src/admin/app.generated.ts";
+import { bundleModule } from "../test/browser-harness.mjs";
+import { openChrome } from "./test-support/chrome.mjs";
+
+const workers = fileURLToPath(new URL("../", import.meta.url));
+const bundleScript = contents => build({ stdin: { contents, resolveDir: workers }, platform: "browser", target: "es2022", bundle: true, write: false })
+  .then(result => result.outputFiles[0].text);
+const [agentScript, { renderEventInput }] = await Promise.all([
+  bundleScript('import "./browser/main"; import {createAgent} from "@ui-sdk/web/agent"; window.qaAgent = createAgent();'),
+  bundleModule("src/events/model.ts"),
+]);
+const files = {
+  "/admin/": ["text/html; charset=utf-8", ADMIN_PAGE_HTML],
+  "/admin/app.js": ["text/javascript", ADMIN_APP_JS],
+  "/admin/?agent-test": ["text/html; charset=utf-8", ADMIN_PAGE_HTML.replace('src="/admin/app.js"', 'src="/admin/test-agent.js"')],
+  "/admin/test-agent.js": ["text/javascript", agentScript],
+  "/joule.png": ["image/png", Buffer.from(JOULE_PNG_BASE64, "base64")],
+};
+const server = createServer((req, res) => {
+  const file = files[req.url];
+  if (!file) { res.writeHead(404).end(); return; }
+  res.setHeader("content-security-policy", "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self'");
+  res.writeHead(200, { "content-type": file[0] }).end(file[1]);
+});
+
+function eventMessages() {
+  const at = Date.UTC(2026, 11, 1, 2, 30);
+  return [
+    ["gmail", "m-demo-42", "管理台键盘验收记录", "设计组", "桌面与手机的会话切换已完成验收。"],
+    ["github", "https://github.com/example/project/pull/42", "example/project: 适配管理台会话导航", "reviewer", "opened"],
+  ].map(([source, ref, title, actor, summary], i) => {
+    const occurredAt = at + i * 60_000;
+    const event = { source, ref, title, actor, summary, occurredAt, kind: "notice", externalId: ref };
+    return { id: ref, role: "user", source, name: "", text: renderEventInput(source, [event], 0, occurredAt).split("\n[说明]")[0],
+      at: occurredAt, status: null, turnId: null, assets: [] };
+  });
+}
+function fixtures(messages) {
+  sessionStorage.setItem("joule-admin-token", "synthetic-browser-test");
+  window.qaCalls = [];
+  window.qaConfirmations = [];
+  window.confirm = message => { window.qaConfirmations.push(message); return false; };
+  window.fetch = async (url, init = {}) => {
+    const path = String(url).split("?")[0], method = init.method || "GET";
+    window.qaCalls.push({ path, method });
+    if (path === "/admin/overview") return Response.json({
+      commit: "preview", bridge: { connected: true, ignored: 0 }, model: { provider: "demo", id: "演示模型" }, sendRules: [], mcp: [],
+      configured: {}, schedule: { active: 0, paused: 0 }, events: { held: 0 },
+      threads: ["owner", "group:demo"].map((key, i) => ({ key, kind: i ? "group" : "owner", name: i ? "演示会话" : "主人会话", stats: { error: "view_pending" } })),
+    });
+    if (path.endsWith("/chat")) return Response.json({ messages, revision: 1, delta: false, active: 0 });
+    if (path === "/admin/threads/owner/subagents") return Response.json([{ id: "sample-child", summary: "检查样例", task: "查看测试结果", status: "done", createdAt: 1, lastActiveAt: Date.now() }]);
+    if (path.endsWith("/subagents") || path === "/admin/schedules") return Response.json([]);
+    if (path === "/admin/agent-topology") return new Promise(resolve => {
+      window.qaFinishTopology = () => resolve(Response.json({ nodes: [], since: 0, sampledAt: Date.now() }));
+    });
+    if (path === "/admin/subagents/sample-child/history") return Response.json({ summary: "检查样例", status: "done", syncedAt: 2, entries: [] });
+    if (path.endsWith("/history")) return Response.json({ entries: [] });
+    if (method === "POST" && path === "/admin/threads/owner/compact") {
+      return new Promise(resolve => { window.qaFinishCompact = () => resolve(Response.json({})); });
+    }
+    // 本次验收只操作控件，其他服务读取保持未完成以隔离后端、外部连接和轮询时序。
+    return new Promise(() => {});
+  };
+}
+
+async function test({ call, evaluate, errors }) {
+  const locate = selector => evaluate(s => !!document.querySelector(s)?.checkVisibility(), selector);
+  const waitHidden = selector => evaluate(async s => {
+    const until = performance.now() + 2000;
+    while (document.querySelector(s)?.checkVisibility()) {
+      if (performance.now() >= until) throw Error("面板未在退出动画后收起：" + s);
+      await new Promise(requestAnimationFrame);
+    }
+  }, selector);
+  const click = selector => evaluate(s => document.querySelector(s).click(), selector);
+  const point = async selector => {
+    const { x, y } = await evaluate(s => {
+      const el = document.querySelector(s);
+      if (!el?.checkVisibility()) throw Error("找不到可点击的元素：" + s);
+      el.scrollIntoView({ block: "nearest" });
+      const rect = el.getBoundingClientRect(); return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+    }, selector);
+    await call("Input.dispatchMouseEvent", { type: "mousePressed", button: "left", clickCount: 1, x, y });
+    await call("Input.dispatchMouseEvent", { type: "mouseReleased", button: "left", clickCount: 1, x, y }); await settle();
+  };
+  const focus = selector => evaluate(s => document.querySelector(s).focus(), selector);
+  const active = () => evaluate(() => document.activeElement?.getAttribute("value") || document.activeElement?.id || document.activeElement?.textContent.trim());
+  const settle = () => evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+  const selected = () => evaluate(() => [...document.querySelectorAll('[role="tab"][aria-selected="true"]')].find(n => n.checkVisibility())?.textContent.trim());
+  const count = path => evaluate(p => window.qaCalls.filter(c => c.path === p).length, path);
+  const visibleEntries = () => evaluate(() => window.qaAgent.snapshot().filter(x => !x.offPage && x.component !== "more" && x.component !== "closed"));
+  const perform = async (ref, action, args = []) => {
+    const result = await evaluate((ref, action, args) => window.qaAgent.act({ steps: [{ ref, action, args }] }), ref, action, args);
+    assert.equal(result.ok, true, JSON.stringify(result.error)); await settle();
+  };
+  const keys = { ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Home: 36, End: 35, Enter: 13, Escape: 27 };
+  const key = async name => {
+    const params = { key: name, code: name, windowsVirtualKeyCode: keys[name] };
+    await call("Input.dispatchKeyEvent", { type: name === "Enter" ? "keyDown" : "rawKeyDown", text: name === "Enter" ? "\r" : "", ...params });
+    await call("Input.dispatchKeyEvent", { type: "keyUp", ...params });
+    await settle();
+  };
+  const viewport = (width, height) => call("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: width < 600 });
+  const screenshot = async name => {
+    if (!process.env.ADMIN_UI_SCREENSHOTS) return;
+    const { data } = await call("Page.captureScreenshot", { format: "png" });
+    await mkdir(process.env.ADMIN_UI_SCREENSHOTS, { recursive: true });
+    await writeFile(join(process.env.ADMIN_UI_SCREENSHOTS, name + ".png"), Buffer.from(data, "base64"));
+  };
+  await call("Page.addScriptToEvaluateOnNewDocument", { source: "(" + fixtures.toString() + ")(" + JSON.stringify(eventMessages()) + ")" });
+  await viewport(1440, 960);
+  const navigate = async path => {
+    await call("Page.navigate", { url: "http://127.0.0.1:" + server.address().port + path });
+    await evaluate(async () => { if (document.readyState !== "complete") await new Promise(r => addEventListener("load", r, { once: true })); });
+    await settle(); assert.ok(await locate("#app")); assert.deepEqual(errors, []);
+  };
+  const more = 'button[aria-label="更多操作"]';
+  await navigate("/admin/");
+  assert.equal(await evaluate(() => typeof window.qaAgent), "undefined");
+  await point('[data-view="models"]');
+  await focus('[data-management="models"] [role="tab"][aria-selected="true"]');
+  const first = await selected();
+  await key("ArrowRight"); assert.equal(await selected(), first);
+  await key("Enter"); assert.notEqual(await selected(), first);
+  await point('[data-view="chat"]'); await focus(more); await key("ArrowDown");
+  assert.equal(await active(), "executions"); await key("Escape");
+  assert.ok(await evaluate(s => document.activeElement.matches(s), more));
+
+  await navigate("/admin/?agent-test");
+
+  const views = { models: 3, memory: 4, operations: 3, access: 6 };
+  for (const [view, expected] of Object.entries(views)) {
+    await click('[data-view="' + view + '"]'); await settle();
+    const labels = await evaluate(() => [...document.querySelectorAll('[role="tab"]')].filter(el => el.checkVisibility()).map(el => el.textContent.trim()));
+    assert.equal(labels.length, expected, view);
+    assert.equal(await selected(), labels[0]);
+    await evaluate(() => [...document.querySelectorAll('[role="tab"]')].find(n => n.checkVisibility() && n.getAttribute("aria-selected") === "true").focus());
+    const before = await count("/admin/cua/devices");
+    await key("ArrowRight");
+    assert.equal(await selected(), labels[0], "方向键移动不能加载新的面板");
+    assert.equal(await evaluate(() => document.activeElement.textContent.trim()), labels[1]);
+    if (view === "access") assert.equal(await count("/admin/cua/devices"), before);
+    await key("Enter");
+    assert.equal(await selected(), labels[1], view);
+    if (view === "access") assert.equal(await count("/admin/cua/devices"), before + 1);
+    const linked = await evaluate(() => {
+      const tab = [...document.querySelectorAll('[role="tab"][aria-selected="true"]')].find(el => el.checkVisibility());
+      const panel = document.getElementById(tab.getAttribute("aria-controls"));
+      return panel?.checkVisibility() && panel.getAttribute("aria-labelledby") === tab.id;
+    });
+    assert.ok(linked, "活动标签必须关联可见面板");
+    const entries = await visibleEntries();
+    for (const entry of entries) assert.ok(entry.label, "缺少名称：" + JSON.stringify(entry));
+    const tabs = entries.find(x => x.component === "tabs");
+    assert.ok(tabs, "Agent 应能发现当前标签组");
+    await perform(tabs.ref, "setValue", [labels.at(-1)]);
+    assert.equal(await selected(), labels.at(-1));
+  }
+  await screenshot("desktop-management");
+
+  const nav = (await visibleEntries()).find(x => x.component === "button" && x.label === "会话对话");
+  assert.ok(nav, "Agent 应可找到侧栏导航"); await perform(nav.ref, "press");
+  assert.ok(await locate("#view-chat"));
+  assert.ok(await locate("article .mail-item"));
+  assert.ok(await locate('article a[href="https://github.com/example/project/pull/42"]'));
+  await screenshot("desktop-chat");
+  const owner = 'ui-tree-item[value="owner"]', childValue = "subagent:owner/sample-child";
+  const child = 'ui-tree-item[value="' + childValue + '"]', group = 'ui-tree-item[value="group:demo"]';
+  const chatTitle = () => evaluate(() => document.getElementById("chat-title").textContent);
+  await focus(owner); await key("ArrowDown");
+  assert.equal(await active(), childValue, "方向键应移动到子 agent");
+  assert.equal(await chatTitle(), "主人会话");
+  assert.equal(await evaluate(s => document.querySelector(s).getAttribute("aria-selected"), owner), "true");
+  await evaluate(() => window.qaFinishTopology()); await settle();
+  assert.equal(await active(), childValue, "异步刷新后应保持当前子 agent 的键盘焦点");
+  await key("Enter"); assert.equal(await chatTitle(), "检查样例", "Enter 应激活当前子 agent");
+  await point(owner + " .chat-thread-title"); assert.equal(await chatTitle(), "主人会话", "鼠标应可激活父会话");
+  await focus(owner); await key("ArrowLeft"); assert.equal(await locate(child), false);
+  await key("ArrowDown"); assert.equal(await active(), "group:demo"); assert.equal(await chatTitle(), "主人会话");
+  await key("Enter"); assert.equal(await chatTitle(), "演示会话");
+  await point(owner + " .chat-thread-title"); assert.equal(await chatTitle(), "主人会话");
+  assert.ok(await locate(child));
+  const tree = (await visibleEntries()).find(x => x.component === "tree" && x.label === "会话与子 agent");
+  assert.ok(tree, "Agent 应可找到会话与子 agent 树");
+  for (const name of ["检查样例", "主人会话"]) {
+    const item = tree.items.find(item => item.label.startsWith(name));
+    assert.ok(item, "Agent 应列出 " + name);
+    await perform(tree.ref, "setValue", [item.label]); assert.equal(await chatTitle(), name);
+  }
+  assert.equal(await count("/admin/context-timeline"), 0);
+  await click("#chat-inspector-ctx"); await settle();
+  assert.ok(await locate("#chat-inspector")); assert.equal(await count("/admin/context-timeline"), 1);
+  await click("#chat-inspector-close"); await settle();
+  assert.equal(await active(), "chat-inspector-ctx"); assert.equal(await locate("#chat-inspector"), false);
+  await focus(more); await key("ArrowDown");
+  assert.equal(await active(), "executions");
+  await key("ArrowDown"); assert.equal(await active(), "history");
+  await screenshot("desktop-menu");
+  await key("Escape");
+  assert.ok(await evaluate(selector => document.activeElement.matches(selector), more));
+  await focus(more); await key("ArrowDown"); await key("End"); await key("Enter");
+  assert.equal(await evaluate(() => window.qaConfirmations.length), 1);
+  assert.equal(await count("/admin/threads/owner/reset"), 0);
+  const menu = (await visibleEntries()).find(x => x.component === "menu");
+  assert.ok(menu);
+  const deny = await evaluate(ref => window.qaAgent.act({ steps: [{ ref, action: "press", args: ["归档重置"] }] }), menu.ref);
+  assert.equal(deny.ok, false, "Agent 选择归档重置须先经用户确认");
+  assert.equal(await evaluate(() => window.qaConfirmations.length), 1);
+  assert.equal(await count("/admin/threads/owner/reset"), 0);
+  await perform(menu.ref, "press", ["归档历史"]);
+  assert.ok(await locate("#session-history[open]")); await key("Escape");
+
+  await point(more); assert.ok(await locate('[role="menu"]'));
+  await point("#chat-title"); assert.equal(await locate('[role="menu"]'), false);
+  await point(more); assert.ok(await locate('[role="menu"]'));
+  const anotherView = (await visibleEntries()).find(x => x.component === "button" && x.label === "会话与记忆");
+  assert.ok(anotherView); await perform(anotherView.ref, "press");
+  await point('[data-view="chat"]');
+  assert.equal(await locate('[role="menu"]'), false);
+
+  const compact = 'ui-menu-item[value="compact"]';
+  await point(more); await point(compact); await point(compact);
+  assert.equal(await count("/admin/threads/owner/compact"), 1, "多次选择同一项应只发起一次压缩");
+  await point(child + " .chat-child-title");
+  assert.equal(await evaluate(() => document.getElementById("chat-title").textContent), "检查样例");
+  assert.equal(await locate('[role="menu"]'), false);
+  await point(more);
+  assert.equal(await locate(compact), false, "只读子会话不能压缩上下文");
+  await point(owner + " .chat-thread-title"); await point(more); await point(compact);
+  assert.equal(await count("/admin/threads/owner/compact"), 1, "切回同一会话仍应复用进行中的压缩");
+  await evaluate(() => window.qaFinishCompact()); await settle();
+  await key("Escape");
+  if (await locate("#status")) await point("#status");
+
+  for (const width of [390, 320]) {
+    await viewport(width, 844); await settle();
+    for (const [trigger, panel] of [["chat-switcher", "chat-thread-list"], ["chat-tools-toggle", "chat-tools"]]) {
+      assert.ok(await locate("#" + trigger)); await waitHidden("#" + panel);
+      await focus("#" + trigger); await key("Enter"); assert.ok(await locate("#" + panel));
+      await key("Enter"); await waitHidden("#" + panel);
+      const label = await evaluate(id => document.getElementById(id).textContent.trim(), trigger);
+      const disclosure = (await visibleEntries()).find(x => x.label === label && x.component === "collapsible");
+      assert.ok(disclosure, "Agent 应可找到 " + label);
+      await perform(disclosure.ref, "open"); assert.ok(await locate("#" + panel));
+      await perform(disclosure.ref, "close"); await waitHidden("#" + panel);
+    }
+    await screenshot("mobile-chat-" + width);
+    assert.equal(await evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    await point("#chat-switcher");
+    await point(group + " .chat-thread-title"); assert.equal(await chatTitle(), "演示会话");
+    await waitHidden("#chat-thread-list"); assert.equal(await active(), "chat-switcher");
+    await point("#chat-switcher"); await point(owner + " .chat-thread-title");
+    if (width === 320) {
+      await point('[data-view="access"]');
+      assert.ok(await evaluate(() => {
+        const tabs = document.querySelector('[data-management="access"] [role="tablist"]');
+        return tabs.scrollWidth > tabs.clientWidth && document.documentElement.scrollWidth <= innerWidth;
+      }), "窄屏权限页的六个标签应在标签栏内部滚动");
+      await point('[data-view="chat"]');
+    }
+  }
+  await viewport(1440, 960); await settle();
+  await focus(more); await key("ArrowDown"); await key("ArrowDown"); await key("Enter");
+  assert.ok(await evaluate(() => document.getElementById("session-history").contains(document.activeElement)), "历史弹窗应接管焦点");
+  await key("Escape"); assert.ok(await evaluate(s => document.activeElement.matches(s), more), "关闭历史后应回到更多操作");
+  await key("ArrowDown"); await key("ArrowDown"); await key("Enter");
+  await point("#session-history-close"); assert.ok(await evaluate(s => document.activeElement.matches(s), more));
+  assert.deepEqual(await evaluate(() => window.qaCalls.filter(c => c.method !== "GET" && c.path !== "/admin/live/ticket")), [
+    { path: "/admin/threads/owner/compact", method: "POST" },
+  ]);
+  assert.deepEqual(errors, []);
+}
+
+try {
+  server.listen(0, "127.0.0.1"); await once(server, "listening");
+  await openChrome(test);
+  console.log("管理台桌面与窄屏、键盘、焦点、控件关联和 UI SDK Agent 回归通过。");
+} finally {
+  server.closeAllConnections(); server.close();
+}

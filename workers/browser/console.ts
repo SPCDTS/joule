@@ -12,7 +12,7 @@ import { loadChat, resetChatTrace, scheduleConsolePoll } from "./trace";
 import { startLive, stopLive } from "./live";
 import { detailCache, percent } from "./request-detail";
 import { loadManagement, managementPages, showManagement } from "./management";
-import { sh } from "./sessions";
+import { compactChat, openHistory, resetThread, sh } from "./sessions";
 import { expandChatThread, renderChatNavigation, resetChatNavigation } from "./chat-navigation";
 import { loadSubagentChat } from "./subagent-chat";
 import type { Static } from "typebox";
@@ -47,11 +47,21 @@ export function renderChatHeader(){
   const target=cs.chat,child=target.kind==="subagent",name=state.overview?.threads.find(t=>t.key===target.thread)?.name||(target.thread==="owner"?"主人会话":target.thread);
   $("chat-title").textContent=child?(target.summary||"子 agent "+target.id.slice(0,6)):name;
   $("chat-subtitle").textContent=child?name+" / 子 agent "+target.id.slice(0,6)+" · 只读会话":"共享上下文 · 网页发言只回复网页";
-  for(const id of ["chat-history","chat-compact","chat-reset","chat-form"] as const)$(id).hidden=child;
+  $("chat-form").hidden = child;
+  const menu = $("chat-actions-content");
+  const threadActions = menu.querySelector("ui-menu-group");
+  if (child) threadActions?.remove();
+  else if (!threadActions) menu.append($("chat-thread-actions").content.cloneNode(true));
   $("chat-older").hidden=!child;$("chat-parent").hidden=!child;
 }
 function selectChat(target:C.ChatTarget){
-  $("chat-switcher").setAttribute("aria-expanded", "false");
+  $("chat-actions").api.close();
+  if (window.matchMedia("(max-width: 820px)").matches) {
+    const navigation = $("chat-navigation-disclosure");
+    const restoreFocus = navigation.contains(document.activeElement);
+    navigation.api.close();
+    if (restoreFocus) navigation.api.focus();
+  }
   if(cs.chat.kind==="thread"&&!cs.pending)chatDrafts.set(cs.chat.thread,$("chat-input").value);
   clearTimeout(cs.timer);cs.chat=target;cs.chatVersion++;resetChatTrace();resetContextMonitor();expandChatThread(target.thread);
   $("chat-messages").replaceChildren(el("div",{className:"empty-state",text:"正在载入对话…"}));$("chat-state").textContent="正在载入…";
@@ -65,20 +75,18 @@ export function chooseSubagent(thread:string,id:string,summary:string){
   if(cs.view!=="chat")consoleView("chat");
   $("chat-title").scrollIntoView({block:"nearest"});
 }
-let inspectorOpen = false;
-function setInspector(open: boolean) {
-  inspectorOpen = open;
-  $("chat-inspector-ctx").setAttribute("aria-pressed", String(open));
+function renderInspector(open: boolean) {
   $("chat-inspector").hidden = !open;
-  $("context-monitor").hidden = !open;
   setContextMonitorExpanded(open);
-  if (open) {
-    $("chat-inspector-title").textContent = "上下文趋势";
-    void refreshContextMonitor(true);
-  }
 }
 export function consoleView(view: string, subtab?: string){
-  if(cs.view!==view){clearTimeout(cs.timer);stopTopology();detailCache.clear();cs.requestVersion++;if(cs.view==="chat"){cs.chatVersion++;cs.chatLoading=false;}}
+  if(cs.view!==view){
+    clearTimeout(cs.timer);stopTopology();detailCache.clear();cs.requestVersion++;
+    if(cs.view==="chat"){
+      $("chat-actions").api.close();
+      cs.chatVersion++;cs.chatLoading=false;
+    }
+  }
   if(cs.view!=="usage"&&view==="usage")cs.until=Date.now();
   cs.view=view;
   document.querySelectorAll<HTMLElement>("[data-view]").forEach(b=>{if(b.dataset.view===view)b.setAttribute("aria-current","page");else b.removeAttribute("aria-current");});
@@ -89,7 +97,7 @@ export function consoleView(view: string, subtab?: string){
   if(view==="chat"){
     void loadTopology(true);
     loadChat().catch(fail);
-    if(inspectorOpen)void refreshContextMonitor(true);
+    if($("chat-inspector-toggle").pressed)void refreshContextMonitor(true);
   }
   if(view==="usage")loadUsage().catch(fail);
   if(managementPages[view])loadManagement(view).catch(fail);
@@ -98,7 +106,8 @@ export function resetConsole(){
   stopLive(true);
   resetExecutions();
   resetMemory();
-  setInspector(false);
+  $("chat-actions").api.close();
+  $("chat-inspector-toggle").api.setPressed(false);
   resetContextMonitor(true);listPages.clear();resetTopology();resetChatNavigation();chatDrafts.clear();
   clearTimeout(cs.timer);cs.timer=undefined;detailCache.clear();resetChatTrace();cs.epoch++;cs.requestVersion++;cs.chatVersion++;cs.detailVersion++;
   $("session-history").close();sh.version++;
@@ -194,19 +203,55 @@ export async function sendChat(event: Event){
 }
 
 export function initConsole() {
-  for (const id of ["chat-switcher", "chat-tools-toggle"]) {
-    const toggle = $(id);
-    toggle.addEventListener("click", () => toggle.setAttribute("aria-expanded", String(toggle.getAttribute("aria-expanded") !== "true")));
+  const narrow = window.matchMedia("(max-width: 820px)");
+  for (const id of ["chat-navigation-disclosure", "chat-tools-disclosure"] as const) {
+    const disclosure = $(id);
+    let mobileOpen = false;
+    disclosure.addEventListener("openchange", event => {
+      if (narrow.matches) mobileOpen = event.detail.value;
+    });
+    const syncSize = () => disclosure.api.setOpen(!narrow.matches || mobileOpen);
+    narrow.addEventListener("change", syncSize);
+    syncSize();
   }
   window.addEventListener("resize",()=>{clearTimeout(cs.resizeTimer);cs.resizeTimer=setTimeout(()=>{if(cs.chart&&cs.view==="usage")drawTokens(cs.chart.u,cs.chart.since,cs.chart.until);},100);});
-  document.querySelectorAll<HTMLElement>("[data-view]").forEach(b=>b.addEventListener("click",()=>{if(b.dataset.view)consoleView(b.dataset.view);}));
+  for (const button of document.querySelectorAll<HTMLButtonElement>(".nav-btn[data-view]")) {
+    button.closest("ui-button")!.addEventListener("action", () => consoleView(button.dataset.view!));
+  }
   ["req-range","req-thread","req-model","req-purpose","req-status"].forEach(id=>$(id).addEventListener("change",refreshUsage));
   $("req-refresh").addEventListener("click",refreshUsage);
   $("usage-executions").addEventListener("click",()=>openExecutions({
     thread:input("req-thread").value,model:input("req-model").value,purpose:input("req-purpose").value,
     status:input("req-status").value,range:input("req-range").value,
   }));
-  $("chat-executions").addEventListener("click",()=>openExecutions({thread:cs.chat.thread,...(cs.chat.kind==="subagent"?{actor:cs.chat.id}:{})}));
+  // 切换父子会话时菜单项会重新挂载，同一会话的在途操作仍需去重。
+  const pendingActions = new Map<string, Promise<void>>();
+  const chatMenu = $("chat-actions");
+  chatMenu.addEventListener("action", event => {
+    const target = cs.chat;
+    const action = event.detail.value;
+    if (action === "executions") {
+      openExecutions({thread: target.thread, ...(target.kind === "subagent" ? {actor: target.id} : {})});
+      return;
+    }
+    if (target.kind !== "thread") return;
+    if (action === "history") {
+      // 原生对话框关闭时会把焦点交还给 showModal 前聚焦的元素。
+      chatMenu.api.close();
+      chatMenu.api.focus();
+      openHistory(target.thread);
+      return;
+    }
+    if (action !== "compact" && action !== "reset") return;
+    const key = action + "/" + target.thread;
+    let pending = pendingActions.get(key);
+    if (!pending) {
+      pending = (action === "compact" ? compactChat(target.thread) : resetThread(target.thread))
+        .finally(() => pendingActions.delete(key));
+      pendingActions.set(key, pending);
+    }
+    event.detail.waitUntil(pending);
+  });
   $("detail-close").addEventListener("click",()=>{$("request-detail").close();cs.detailVersion++;});
   $("chat-parent").addEventListener("click",()=>chooseChat(cs.chat.thread));
   $("chat-older").addEventListener("click",()=>loadSubagentChat(true));
@@ -216,18 +261,15 @@ export function initConsole() {
   chatInput.addEventListener("input",syncComposerHeight);
   chatInput.addEventListener("keydown",e=>{if(e.key==="Enter"&&(e.ctrlKey||e.metaKey)){e.preventDefault();$("chat-form").requestSubmit();}});
   $("chat-reload").addEventListener("click",()=>{cs.chatAfter=null;void loadTopology(true);void refreshContextMonitor(true);loadChat().catch(fail);});
-  $("chat-inspector-ctx").addEventListener("click",()=>setInspector(!inspectorOpen));
-  $("chat-inspector-close").addEventListener("click",()=>setInspector(false));
+  $("chat-inspector-toggle").addEventListener("pressedchange", event => renderInspector(event.detail.value));
+  $("chat-inspector-close").addEventListener("click", () => {
+    $("chat-inspector-toggle").api.setPressed(false);
+    ($("chat-tools-disclosure").open ? $("chat-inspector-ctx") : $("chat-tools-toggle")).focus();
+  });
   document.addEventListener("joule-open-thread", e => {
     if (e instanceof CustomEvent && typeof e.detail === "string" && e.detail) {
       chooseChat(e.detail);
       consoleView("chat");
     }
   });
-  const moreMenu=document.querySelector<HTMLDetailsElement>(".chat-more");
-  if(moreMenu){
-    moreMenu.addEventListener("click",e=>{if(e.target instanceof Element&&e.target.closest("button"))moreMenu.open=false;});
-    document.addEventListener("click",e=>{if(moreMenu.open&&e.target instanceof Node&&!moreMenu.contains(e.target))moreMenu.open=false;});
-    document.addEventListener("keydown",e=>{if(e.key==="Escape"&&moreMenu.open)moreMenu.open=false;});
-  }
 }

@@ -1,3 +1,4 @@
+import "./ui-sdk";
 import { initExecutions } from "./executions";
 import { initContextMonitor } from "./context-monitor";
 import { initApp } from "./app";
