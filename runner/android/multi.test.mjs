@@ -8,14 +8,14 @@ import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import { WebSocketServer, WebSocket } from 'ws';
-import { android, digest, path } from './native.mjs';
-import { envelope } from './online.fixture.mjs';
+import {android,toolSignature,digest,path} from './native.mjs';
+import {envelope} from './online.fixture.mjs';
 import { registry } from './registry.mjs';
 import { connect } from './phone.mjs';
 import { serveConnection } from '../src/cua-reverse-bridge.ts';
 import { desktopFixture } from './desktop.fixture.mjs';
-const method = {name:'android_wait_for_idle', inputSchema:{type:'object', additionalProperties:false}};
-const review = {[method.name]:{tier:'read',signature:digest(method)}};
+const method={name:'android_wait_for_idle',inputSchema:{type:'object',additionalProperties:false}};
+const review={[method.name]:{tier:'read',signature:toolSignature(method)}};
 const grant = () => ({version:randomUUID(),start:Date.now()-1,end:Date.now()+60000,uses:8});
 const keypair = () => {
   const {privateKey,publicKey}=generateKeyPairSync('ed25519');

@@ -13,7 +13,7 @@ import { WebSocket, WebSocketServer } from 'ws';
 import { build } from 'esbuild';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {envelope} from './online.fixture.mjs';
-import { android, digest } from './native.mjs';
+import {android,toolSignature} from './native.mjs';
 import { claim, connect, localArc, decodeQR } from './phone.mjs';
 import { desktopFixture } from './desktop.fixture.mjs';
 import { serveConnection } from '../src/cua-reverse-bridge.ts';
@@ -75,8 +75,8 @@ test(
         annotations: { readOnlyHint: false },
       };
       const review = {
-        [one.name]: { tier: 'sensitive', signature: digest(one) },
-        [two.name]: { tier: 'interaction', signature: digest(two) },
+        [one.name]: { tier: 'sensitive', signature: toolSignature(one) },
+        [two.name]: { tier: 'interaction', signature: toolSignature(two) },
       };
       const authority = {
         kind: 'message',

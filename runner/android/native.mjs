@@ -3,6 +3,7 @@ import {consume} from './online-claim.mjs';
 import {
   statSync,
 } from 'node:fs';
+import {reviewContract} from './review-contract.mjs';
 import { registry } from './registry.mjs';
 import { createHash, createPublicKey, randomBytes, verify } from 'node:crypto';
 import { WebSocketServer } from 'ws';
@@ -28,6 +29,7 @@ const canon = (x) =>
       : JSON.stringify(x);
 export const digest = (x) =>
   createHash('sha256').update(canon(x)).digest('hex');
+export const toolSignature = tool => digest(reviewContract(tool));
 export const signed = (space, nonce) =>
   Buffer.from(['JOULE-ANDROID/1', space, nonce].join('\n'));
 const hex = /^[a-f0-9]{64}$/;
@@ -169,7 +171,7 @@ export function android({ http, state, review, space: legacySpace, maxDevices = 
       !t ||
       !r ||
       !['read', 'interaction', 'sensitive'].includes(r.tier) ||
-      digest(t) !== r.signature
+      toolSignature(t) !== r.signature
     )
       return;
     // Production accepts authorization only on the authenticated Worker reverse channel; a
