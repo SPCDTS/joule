@@ -24,6 +24,7 @@ export async function approveInConsole(scope,send) {
     button.dispatchEvent(new window.Event('click'));
     await vi.waitFor(()=>expect(doc.getElementById('mcp-approval-result').textContent).toContain('already_dispatched'));
     await vi.waitFor(()=>expect(doc.querySelector('#mcp-approvals-list')?.textContent).not.toContain('批准并执行一次'));
+    await vi.waitFor(()=>expect(button.disabled).toBe(false));
     expect(seen.filter(([p])=>p.includes('/approve?'))).toHaveLength(1);
     expect(doc.getElementById('mcp-approval-result').textContent).not.toContain('private-native-reply');
   }finally{vi.unstubAllGlobals();}
