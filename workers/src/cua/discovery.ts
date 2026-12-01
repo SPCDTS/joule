@@ -1,3 +1,4 @@
+import {androidCapability,type AndroidCapability} from '../../../runner/android/online.mjs';
 import { copyJson } from '@earendil-works/chord/json';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import type { ToolExecutionResult } from '@earendil-works/pi-durable';
@@ -47,6 +48,8 @@ export function cuaSubject(a: McpAuthority) {
 }
 export const CuaSnapshot = Type.Object({
   revision: Type.String(), spaces: Type.Array(Type.String({minLength:1, maxLength:256}), {maxItems:1024}),
+  native:Type.Optional(Type.Literal(1)),
+  caps:Type.Optional(Type.Record(CuaDeviceId,Type.Record(Type.String({pattern:'^(screen|interaction|sensitive)$'}),Type.String({pattern:'^[a-f0-9]{32}$'})),{maxProperties:64})),
   grants: Type.Optional(Type.Record(CuaDeviceId,Type.String({pattern:'^[a-f0-9]{32}$'}),{maxProperties:64})),
 });
 const toolQuery = Type.Object({
@@ -154,7 +157,7 @@ export function cuaOutput(server:string, name:string) {
   if (name === 'list_tools') return toolsOutput;
 }
 export async function cuaResult(tool: string, args: Record<string,unknown>, remote: CallToolResult, spaces: string[] | undefined, limits: McpLimits,
-  env: Env, scope: string, revision: string): Promise<ToolExecutionResult> {
+  env: Env, scope: string, revision: string, caps:readonly AndroidCapability[] = []): Promise<ToolExecutionResult> {
   try {
     if (isCuaDeviceOperation(tool)) {
       const converted = convertMcpResult(remote, undefined, limits);
@@ -231,7 +234,7 @@ export async function cuaResult(tool: string, args: Record<string,unknown>, remo
       const data:unknown = JSON.parse(block.text);
       if (!Check(driverDirectory,data)) return mcpFailure('cua_directory_invalid');
       const native=typeof args.space==='string' && args.space.startsWith('android:');
-      directory = {tools:data.tools.map(({name,description,inputSchema,outputSchema,annotations}) => ({name,description,
+      directory = {tools:data.tools.filter(t=>!native || caps.some(c=>c===androidCapability(t.name))).map(({name,description,inputSchema,outputSchema,annotations}) => ({name,description,
         ...(inputSchema ? {inputSchema} : {}),...(native && outputSchema?{outputSchema}:{}),...(native && annotations?{annotations}:{})}))};
     }
     const structuredOutput = boundedJson(directory,limits.structuredBytes,limits.schemaDepth * 3 + 3);

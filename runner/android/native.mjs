@@ -1,9 +1,8 @@
+import {androidCapability} from './online.mjs';
+import {consume} from './online-claim.mjs';
 import {
-  readFileSync,
-  mkdirSync,
   statSync,
 } from 'node:fs';
-import { join } from 'node:path';
 import { registry } from './registry.mjs';
 import { createHash, createPublicKey, randomBytes, verify } from 'node:crypto';
 import { WebSocketServer } from 'ws';
@@ -31,15 +30,12 @@ export const digest = (x) =>
   createHash('sha256').update(canon(x)).digest('hex');
 export const signed = (space, nonce) =>
   Buffer.from(['JOULE-ANDROID/1', space, nonce].join('\n'));
-const hex = /^[a-f0-9]{64}$/,
-  uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
-const read = (p) => JSON.parse(readFileSync(p, 'utf8'));
-export function android({ http, state, policyFile, review, space: legacySpace, maxDevices = 1, relay }) {
+const hex = /^[a-f0-9]{64}$/;
+export function android({ http, state, review, space: legacySpace, maxDevices = 1, relay }) {
   const dir = statSync(state);
   if (!dir.isDirectory() || dir.mode & 0o077) throw Error('bad configuration');
   const directory = registry(state, legacySpace, maxDevices);
-  const uses = join(state, 'used'), peers = new Map();
-  mkdirSync(uses, { recursive: true, mode: 0o700 });
+  const peers = new Map();
   const wss = new WebSocketServer({
     noServer: true,
     maxPayload: 8 * 1024 * 1024,
@@ -161,8 +157,8 @@ export function android({ http, state, policyFile, review, space: legacySpace, m
     });
   });
   // One coherent local read per authorization point, never reuse it across the remote await.
-  const view = () => ({ bindings: directory.snapshot(), policy: read(policyFile) });
-  function permitted(scope, peer, name, current) {
+  const view = () => ({ bindings: directory.snapshot() });
+  function permitted(scope, peer, name, current, online,operation) {
     if (!peer || peers.get(peer.space)!==peer) return;
     const b=current.bindings.get(peer.space);
     if (!b || digest(b)!==peer.binding) return;
@@ -176,25 +172,15 @@ export function android({ http, state, policyFile, review, space: legacySpace, m
       digest(t) !== r.signature
     )
       return;
-    const g = current.policy?.[scope]?.[space]?.[name],
-      now = Date.now();
-    if (
-      !obj(g) ||
-      !uuid.test(g.version) ||
-      !Number.isSafeInteger(g.start) ||
-      !Number.isSafeInteger(g.end) ||
-      now < g.start ||
-      now >= g.end ||
-      g.end - g.start > (r.tier === 'read' ? 300000 : 120000) ||
-      !Number.isInteger(g.uses) ||
-      g.uses < 1 ||
-      g.uses > (r.tier === 'read' ? 8 : 1) ||
-      (r.tier !== 'read' && !hex.test(g.args || ''))
-    )
-      return;
-    return g;
+    // Production accepts authorization only on the authenticated Worker reverse channel; a
+    // model's tool arguments, a claimed device ID or an old VPS file do not confer authority.
+    const cap=androidCapability(name);
+    if(!cap || online?.version!==1 || online.scope!==scope || online.op!==operation) return;
+    if(operation==='list_spaces')return online.spaces==='bound' || (Array.isArray(online.spaces)&&online.spaces.includes(space)) ? {directory:true} : undefined;
+    if(online.space!==space || !Array.isArray(online.caps) || !online.caps.includes(cap))return;
+    return {cap};
   }
-  async function invoke(scope, name, args) {
+  async function invoke(scope, name, args, online) {
     if (typeof scope!=='string' || !hex.test(scope) || !obj(args)) denied();
     const space=args.space, peer=peers.get(space), current=view();
     if (name === 'list_devices' || name === 'list_tools') {
@@ -202,9 +188,9 @@ export function android({ http, state, policyFile, review, space: legacySpace, m
           ? typeof space!=='string' || !/^android:[a-z0-9-]{1,48}$/.test(space) || Object.keys(args).length!==1
           : Object.keys(args).length) denied();
       const value = name==='list_devices'
-        ? { devices: [...peers.values()].filter(p=>[...p.tools.keys()].some(n=>permitted(scope,p,n,current)))
+        ? { devices: [...peers.values()].filter(p=>[...p.tools.keys()].some(n=>permitted(scope,p,n,current,online,'list_spaces')))
               .map(p=>({space:p.space,online:true})).sort((a,b)=>a.space.localeCompare(b.space)) }
-        : { tools: peer ? [...peer.tools.values()].filter(t=>permitted(scope,peer,t.name,current)) : [] };
+        : { tools: peer ? [...peer.tools.values()].filter(t=>permitted(scope,peer,t.name,current,online,'list_tools')) : [] };
       return {
         content: [{ type: 'text', text: JSON.stringify(value) }],
         structuredContent: value,
@@ -218,27 +204,17 @@ export function android({ http, state, policyFile, review, space: legacySpace, m
       Object.keys(args).length !== 3
     )
       denied();
-    const g = permitted(scope, peer, args.tool,current);
+    const g = permitted(scope, peer, args.tool,current,online,'call_tool');
     if (
       !g ||
-      (g.args && g.args !== digest(args.arguments)) ||
+      !g.cap ||
       peer.waiting ||
+      Object.keys(args.arguments).some(k=>!Object.hasOwn(peer.tools.get(args.tool).inputSchema.properties??{},k)) ||
       !Check(peer.tools.get(args.tool).inputSchema, args.arguments)
     )
       denied();
-    let used = false;
-    for (let i = 0; i < g.uses; i++) {
-      try {
-        mkdirSync(join(uses, digest([scope, space, args.tool, g.version, i])), {
-          mode: 0o700,
-        });
-        used = true;
-        break;
-      } catch (e) {
-        if (e.code !== 'EEXIST') throw e;
-      }
-    }
-    if (!used) denied();
+    if(online.tool!==args.tool || online.argsDigest!==digest(args.arguments) || (g.cap==='sensitive' && online.reviewed!==true)) denied();
+    consume(state,online);
     const p = peer,
       id = randomBytes(16).toString('hex');
     const result = await new Promise((resolve, reject) => {
@@ -266,7 +242,7 @@ export function android({ http, state, policyFile, review, space: legacySpace, m
         },
       );
     });
-    const after = permitted(scope, peer, args.tool,view());
+    const after = permitted(scope, peer, args.tool,view(),online,'call_tool');
     if (peers.get(space) !== p || !after || digest(after) !== digest(g))
       throw Error('outcome_unknown');
     return result;

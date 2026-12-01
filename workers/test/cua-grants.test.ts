@@ -1070,6 +1070,12 @@ it('unified Android owner directory preserves aliases, bounded device lanes, FIF
         expect(seen).toEqual(['first','other','next']);
         const replay=await go(a,'first');expect(JSON.stringify(replay)).not.toContain('synthetic-private-screen');expect(seen).toHaveLength(3);
         expect((await mcp.invoke({name:tool('space_bash'),args:{space:a,command:'echo no'},operationId:'wrong-driver'},async()=>who)).isError).toBe(true);
+        const nativeCall=(tool:string,operationId:string)=>mcp.invoke({name:toolName,args:{space:a,service:'driver',tool,arguments:{label:tool}},operationId},async()=>who);
+        const toolName=tool('call_tool');
+        const danger=await nativeCall('android_get_clipboard','owner-danger');expect(JSON.stringify(danger)).toContain('pending');
+        expect(seen).not.toContain('android_get_clipboard');
+        for(const op of ['tap1','tap2'])expect((await nativeCall('android_tap',op)).isError).not.toBe(true);
+        expect(seen.filter(n=>n==='android_tap')).toHaveLength(2);
         const fill=[a,b,'android:c','android:d'].map((id,i)=>go(id,'fill-'+i));await Promise.race([fillEntered.promise,Promise.all(fill).then(()=>{throw Error('lanes not filled');})]);
         expect((await go('android:e','overflow')).isError).toBe(true);expect(seen).not.toContain('overflow');fillRelease.resolve();
         for(const r of await Promise.all(fill))expect(r.isError).not.toBe(true);
@@ -1077,6 +1083,11 @@ it('unified Android owner directory preserves aliases, bounded device lanes, FIF
   }finally{ws.close(1000);}
   });
 });
+
+async function capsFor(scope:string,space:string,caps:string[]) {
+  const expectedRevision=(await env.REGISTRY.getByName('main').cuaGrantsList()).revision;
+  expect((await admin('capabilities',{scope,space,caps,expectedRevision})).status).toBe(200);
+}
 
 it('real non-owner subagent approval binds frozen target and generation before, during and after dispatch',async()=>{
   const chat='group:123456';
@@ -1086,7 +1097,7 @@ it('real non-owner subagent approval binds frozen target and generation before, 
     if(name==='list_spaces')return {content:[{type:'text',text:JSON.stringify([{id:a,name:a,os:'android',status:'ready'},{id:device,name:'desktop',os:'macos',status:'ready'}])}]};
     if(name==='call_tool'){count++;if(hold){entered.resolve();await release.promise;}return {content:[{type:'text',text:'withhold-this-screen'}]};}
   });
-  const set=async(space:string,scopes:string[])=>expect((await admin('device-grants',{space,scopes,expectedRevision:(await env.REGISTRY.getByName('main').cuaGrantsList()).revision})).status).toBe(200);
+  const set=async(space:string,scopes:string[])=>{expect((await admin('device-grants',{space,scopes,expectedRevision:(await env.REGISTRY.getByName('main').cuaGrantsList()).revision})).status).toBe(200);if(space===a)for(const subject of scopes)await capsFor(subject,space,['sensitive']);};
   const who:McpAuthority={scope:chat,kind:'message',actor:'123456',owner:false,generation:1,replyChannel:'qq'},reviewer:McpAuthority={...who,scope:'owner',actor:'owner',owner:true};
   try{
     await set(device,[chat]);
@@ -1096,7 +1107,7 @@ it('real non-owner subagent approval binds frozen target and generation before, 
         await mcp.restore();const snap=await mcp.captureCapabilities(who),name=snap.tools.find(n=>n.startsWith('mcp_cua_call_tool_'))!;
         const child:McpAuthority={...who,kind:'subagent',subagentId:crypto.randomUUID()};
         let frozen=snap,live=child;
-        const go=(operationId:string)=>mcp.invoke({name,args:{space:a,service:'driver',tool:'android_get_screen_state',arguments:{}},operationId,snapshot:frozen},async()=>live);
+        const go=(operationId:string)=>mcp.invoke({name,args:{space:a,service:'driver',tool:'android_get_clipboard',arguments:{}},operationId,snapshot:frozen},async()=>live);
         const pending=async(op:string)=>{const r=await go(op);expect(r.isError,JSON.stringify(r)).not.toBe(true);const p=JSON.parse((r.output![0] as {text:string}).text);expect(p.status).toBe('pending');return p.approval.id as string;};
         const approve=(id:string)=>mcp.reviewApproval(chat,id,'approve',reviewer,async()=>({authority:live,snapshot:frozen}));
         expect((await go('unassigned')).isError).toBe(true);expect(count).toBe(0);
@@ -1127,13 +1138,13 @@ it('real non-owner subagent approval binds frozen target and generation before, 
 });
 
 it('spawned sibling cannot consume a real child Code Mode approval; old delegated device epochs stay denied',async()=>{
-  const chat='group:200000001',space='android:spawned',args={space,service:'driver',tool:'android_get_screen_state',arguments:{}};
+  const chat='group:200000001',space='android:spawned',args={space,service:'driver',tool:'android_get_clipboard',arguments:{}};
   let calls=0;
   const {ws,registry}=await directoryNode(name=>{
     if(name==='list_spaces')return {content:[{type:'text',text:JSON.stringify([{id:space,name:'fixture',os:'android',status:'ready'}])}]};
     if(name==='call_tool'){calls++;return {content:[{type:'text',text:'private-child-screen'}]};}
   });
-  const grant=async(scopes:string[])=>expect((await admin('device-grants',{space,scopes,expectedRevision:(await registry.cuaGrantsList()).revision})).status).toBe(200);
+  const grant=async(scopes:string[])=>{expect((await admin('device-grants',{space,scopes,expectedRevision:(await registry.cuaGrantsList()).revision})).status).toBe(200);for(const subject of scopes)await capsFor(subject,space,['sensitive']);};
   const parent=thread(chat),childHost=createSubagentCapabilityHost(parent),ids:string[]=[];
   try{
     await grant([chat]);
@@ -1174,11 +1185,12 @@ it('owner admin HTTP lists and approves the private QQ caller using only its ori
   const route=(verb:string,path:string,key=chat,auth=true)=>worker.fetch(new Request(env.PUBLIC_ORIGIN+'/admin/mcp/'+path+'?scope='+encodeURIComponent(key),{method:verb,headers:auth?{Authorization:'Bearer synthetic-admin'}:{}}),adminEnv());
   try {
     expect((await admin('device-grants',{space,scopes:[chat],expectedRevision:(await registry.cuaGrantsList()).revision})).status).toBe(200);
+    await capsFor(chat,space,['sensitive']);
     for(const row of await registry.mcpServersList())if(row.server.id!=='cua' && row.server.enabled)await registry.mcpServerDisable(row.server.id,row.revision);
     await thread('owner').syncAdminView('owner');
-    const {outputs,seen}=twoModels([{tool:'codemode',args:{code:'const n=ALL_TOOLS.find(x=>x.name.startsWith("mcp_cua_call_tool_")).name;text(await tools[n]({space:"android:private",service:"driver",tool:"android_get_screen_state",arguments:{}}));'}},{text:'done'}],[]);
+    const {outputs,seen}=twoModels([{tool:'codemode',args:{code:'const n=ALL_TOOLS.find(x=>x.name.startsWith("mcp_cua_call_tool_")).name;text(await tools[n]({space:"android:private",service:"driver",tool:"android_get_clipboard",arguments:{}}));'}},{text:'done'}],[]);
     const notifier=await connect(loopbacks);
-    notifier.socket.send(JSON.stringify(event(7,'读取已分配的手机',10000003)));
+    notifier.socket.send(JSON.stringify(event(7,'读取已分配手机的剪贴板',10000003)));
     await vi.waitFor(()=>expect(outputs.parent.join(' ')).toContain('pending'));
     expect(outputs.parent.join(' '),JSON.stringify(seen.parent.map(r=>r.tools))).toContain('pending');expect(calls).toHaveLength(0);
     await thread(chat).syncAdminView(chat);
@@ -1196,4 +1208,57 @@ it('owner admin HTTP lists and approves the private QQ caller using only its ori
     expect(calls).toHaveLength(1);expect(calls[0]).toMatchObject({'joule/caller':{scope:mcpCallerScope(JSON.parse(row.authority_json),env.THREAD.idFromName(chat).toString())}});
     expect((await route('POST',decision)).status).toBe(409);expect(calls).toHaveLength(1);
   }finally{for(const socket of loopbacks)socket.close();ws.close();vi.restoreAllMocks();}
+});
+
+it('online Android capabilities enforce per-device assignments, frozen intersection, capability ABA and reply revocation',async()=>{
+  const chat='private:2000000001',space='android:cap-test',other='android:cap-other',read='android_get_screen_state',tap='android_tap';
+  await runInDurableObject(env.THREAD.getByName(chat),async(_i,state)=>{
+  const entries:string[]=[],entered=Promise.withResolvers<void>(),release=Promise.withResolvers<void>();
+  const {ws,registry}=await directoryNode(async(name,args,meta)=>{
+    if(name==='list_spaces')return {content:[{type:'text',text:JSON.stringify([space,other].map(id=>({id,name:id,os:'android',status:'ready'})))}]};
+    if(name==='list_tools')return {content:[{type:'text',text:JSON.stringify({service:'driver',tools:[read,tap,'android_get_clipboard','android_unknown'].map(name=>({name,description:'fixture'}))})}]};
+    if(name==='call_tool'){
+      expect(meta).toMatchObject({'joule/caller':{android:{space,tool:args!.tool,claim:expect.stringMatching(/^[a-f0-9]{64}$/),argsDigest:expect.stringMatching(/^[a-f0-9]{64}$/)}}});
+      entries.push(String(args!.tool));if((args!.arguments as {hold?:boolean}).hold){entered.resolve();await release.promise;}
+      return {content:[{type:'text',text:'private-rc2-body'}]};
+    }
+  });
+  const rev=async()=>(await registry.cuaGrantsList()).revision;
+  try {
+    expect((await admin('capabilities',{scope:chat,space,caps:['screen'],expectedRevision:await rev()},false)).status).toBe(401);
+    expect((await admin('capabilities',{scope:chat,space,caps:['screen'],expectedRevision:await rev()})).status).toBe(400);
+    expect((await admin('device-grants',{space,scopes:[chat],expectedRevision:await rev()})).status).toBe(200);
+      const db=new DurableObjectSqliteDatabase(state.storage);await db.exec(MCP_CATALOG_SCHEMA+'CREATE TABLE IF NOT EXISTS events(at INTEGER,kind TEXT,detail TEXT)');
+      const who:McpAuthority={scope:chat,actor:'2000000001',generation:1,kind:'message',owner:false,replyChannel:'qq'};
+      const child:McpAuthority={...who,kind:'subagent',subagentId:crypto.randomUUID()};
+      const cfg=await registry.mcpConfig(chat),mcp=new ThreadMcp(db,env,createRegistry(),async()=>who,cfg,{scope:chat,current:(id,d)=>registry.mcpServerCurrent(id,d)});
+      try{
+        await mcp.restore();const base=await mcp.captureCapabilities(who);let frozen=base;
+        const alias=(n:string)=>base.tools.find(t=>t.startsWith('mcp_cua_'+n+'_'))!;
+        const go=(tool:string,op:string,delegated=false,args:Record<string,unknown>={},target=space)=>mcp.invoke({name:alias('call_tool'),args:{space:target,service:'driver',tool,arguments:args},operationId:op,...(delegated?{snapshot:frozen}:{})},async()=>delegated?child:who);
+        expect((await go(read,'before')).isError).toBe(true);expect(entries).toEqual([]);
+        await capsFor(chat,space,['screen']);
+        expect((await go(read,'old-child',true)).isError).toBe(true);
+        const listed=await mcp.invoke({name:alias('list_tools'),args:{space,service:'driver'},operationId:'catalog'},async()=>who);
+        expect(listed.structuredOutput).toMatchObject({tools:[{name:read}]});
+        frozen=await mcp.captureCapabilities(who);
+        expect((await go(read,'read1',true)).isError).not.toBe(true);
+        await capsFor(chat,space,['screen','interaction']);
+        expect((await go(read,'read2',true)).isError).not.toBe(true);
+        expect((await go(tap,'child-tap',true)).isError).toBe(true);
+        expect((await go(tap,'private-tap',false,{x:20,y:50})).isError).not.toBe(true);
+        expect((await go(tap,'wrong-device',false,{},other)).isError).toBe(true);
+        expect((await go('android_get_clipboard','not-assigned')).isError).toBe(true);
+        expect((await go('android_open_uri','restricted')).isError).toBe(true);
+        const waiting=go(read,'revoked-in-flight',true,{hold:true});
+        await Promise.race([entered.promise,waiting.then(()=>{throw Error('expected native dispatch');})]);
+        await capsFor(chat,space,['interaction']);await capsFor(chat,space,['screen','interaction']);release.resolve();
+        const withheld=JSON.stringify(await waiting);expect(withheld).toContain('outcome_unknown');expect(withheld).not.toContain('private-rc2-body');
+        expect((await go(read,'stale',true)).isError).toBe(true);
+        expect(JSON.stringify(await go(read,'direct-again'))).toContain('private-rc2-body');
+        expect(JSON.stringify(await go(read,'direct-again'))).not.toContain('private-rc2-body');
+        expect(entries).toEqual([read,read,tap,read,read]);
+      } finally {release.resolve();await mcp.close();}
+  }finally{release.resolve();ws.close();}
+  });
 });

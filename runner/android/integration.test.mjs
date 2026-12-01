@@ -12,6 +12,7 @@ import { randomUUID, randomBytes, createPrivateKey } from 'node:crypto';
 import { WebSocket, WebSocketServer } from 'ws';
 import { build } from 'esbuild';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import {envelope} from './online.fixture.mjs';
 import { android, digest } from './native.mjs';
 import { claim, connect, localArc, decodeQR } from './phone.mjs';
 import { desktopFixture } from './desktop.fixture.mjs';
@@ -103,8 +104,7 @@ test(
       const token = randomBytes(32).toString('hex'),
         tokenPath = join(dir, 'arc-token');
       writeFileSync(tokenPath, token, { mode: 0o600 });
-      let calls = 0,
-        onDispatch;
+      let calls = 0;
       const arcPort = await listen(
         createServer(async (req, res) => {
           assert.equal(req.url, '/mcp');
@@ -129,7 +129,6 @@ test(
               : { tools: [one], nextCursor: '2' };
           else {
             calls++;
-            onDispatch?.();
             result = {
               content: [{ type: 'text', text: 'fixture-native-reply' }],
               structuredContent: { roundTrip: true, screen: '合成小米：设置' },
@@ -171,15 +170,10 @@ test(
           cert: readFileSync(cert),
         }),
         devicePort = await listen(deviceHttp),
-        ro = 'wss://127.0.0.1:' + devicePort,
-        policyFile = join(dir, 'policy.json');
-      let policy = {};
-      const save = () => writeFileSync(policyFile, JSON.stringify(policy));
-      save();
+        ro = 'wss://127.0.0.1:' + devicePort;
       backend = android({
         http: deviceHttp,
         state: dir,
-        policyFile,
         review,
         space,
         relay: ro + '/relay/v1/connect',
@@ -298,18 +292,6 @@ test(
         onReady: ready,
       });
       await Promise.race([online,phone.then(()=>{throw Error('phone closed before ready')})]);
-      const grant = (args) => ({
-        version: randomUUID(),
-        start: Date.now() - 10,
-        end: Date.now() + 60000,
-        uses: args ? 1 : 8,
-        ...(args ? { args: digest(args) } : {}),
-      });
-      policy = {
-        [owner]: { [space]: { [one.name]: grant({timeout:100}), [two.name]: grant({}) } },
-        [child]: { [space]: { [one.name]: grant({timeout:200}) } },
-      };
-      save();
       const limits = {
         messageBytes: 8 * 1024 * 1024,
         catalogBytes: 65536,
@@ -330,13 +312,14 @@ test(
           (await con.listTools(AbortSignal.timeout(2000))).length,
           3,
         );
-        return async (name, args) => {
+        return async (name, args, override) => {
           try {
             return {
               result: await con.callTool(
                 name,
                 args,
-                { scope },
+                {scope,android:override??envelope(scope,scope===owner?'bound':scope===child?[space]:[],
+                  scope===owner?['screen','interaction','sensitive']:['screen'],name,args)},
                 AbortSignal.timeout(3000),
               ),
             };
@@ -357,15 +340,18 @@ test(
       assert.deepEqual(await list(x),[]);assert.ok(!decode(await x('list_spaces',{})).some(c=>c.id===space));
       const call=(fn,n,args)=>fn('call_tool',{space,service:'driver',tool:n,arguments:args});
       assert.ok((await call(x,one.name,{timeout:100})).error);assert.equal(calls,0);
-      assert.ok((await call(a,one.name,{timeout:111})).error);assert.equal(calls,0);
-      assert.equal((await call(a,one.name,{timeout:100})).result.structuredContent.screen,'合成小米：设置');
-      assert.ok((await call(a,one.name,{timeout:100})).error);assert.equal(calls,1);
+      const input={space,service:'driver',tool:one.name,arguments:{timeout:100}},permit=envelope(owner,'bound',['screen'],'call_tool',input);
+      assert.ok((await a('call_tool',{...input,arguments:{timeout:111}},permit)).error);assert.equal(calls,0);
+      assert.equal((await a('call_tool',input,permit)).result.structuredContent.screen,'合成小米：设置');
+      assert.ok((await a('call_tool',input,permit)).error);assert.equal(calls,1);
+      assert.deepEqual(decode(await a('list_tools',{space,service:'driver'},permit)).tools,[]); // a call permit is not a discovery permit
+      assert.ok((await b('call_tool',input,{...permit,claim:'e'.repeat(64)})).error);assert.equal(calls,1);
       const stall={stall:false,hits:0,blockInit:true,inits:0};
       const {desktopHttp}=await desktopFixture(dir,space,stall);servers.push(desktopHttp);
       const cold=await session(owner);
       assert.deepEqual(decode(await cold('list_spaces',{})).map(c=>c.id),[space]);assert.equal(stall.inits,2);
       assert.deepEqual(await list(cold),[one.name,two.name]);
-      assert.ok((await call(cold,one.name,{timeout:100})).error);assert.equal(calls,1);
+      assert.ok((await cold('call_tool',input,permit)).error);assert.equal(calls,1);
       stall.blockInit=false;
       assert.ok(decode(await a('list_spaces',{})).some(c=>c.id===desktop));
       stall.stall=true;
@@ -385,25 +371,13 @@ test(
       assert.ok((await call(b, two.name, {})).error);
       assert.ok((await call(a, two.name, { bad: true })).error);
       assert.equal(calls, 2);
-      assert.ok((await call(a, two.name, {})).result);
-      assert.ok((await call(a, two.name, {})).error);
-      assert.equal(calls, 3);
-      assert.ok((await call(a, one.name, {})).error);
-      assert.equal(calls, 3);
-      policy[child][space][one.name]=grant({timeout:100});save();
-      onDispatch = () => {
-        delete policy[child];
-        save();
-      };
-      assert.ok((await call(b, one.name, { timeout: 100 })).error);
-      assert.equal(calls, 4);
-      assert.ok((await call(b, one.name, {})).error);
-      assert.equal(calls, 4);
+      assert.ok((await call(a,two.name,{})).result);assert.ok((await call(a,two.name,{})).result);
+      assert.equal(calls,4);
+      assert.ok((await call(a,one.name,{})).error);assert.equal(calls,4);
       // A live desktop really disappears (not merely slow) while the same phone/session remains signed in.
       assert.ok(decode(await a('list_spaces',{})).some(c=>c.id===desktop));
       desktopHttp.closeAllConnections();await new Promise(resolve=>desktopHttp.close(resolve));
       assert.deepEqual(decode(await a('list_spaces',{})).map(c=>c.id),[space]);
-      policy[owner][space][one.name]=grant({timeout:300});save();onDispatch=()=>{};
       assert.ok((await call(x,one.name,{timeout:300})).error);assert.equal(calls,4);
       assert.equal((await call(a,one.name,{timeout:300})).result.structuredContent.screen,'合成小米：设置');assert.equal(calls,5);
       const restored=await desktopFixture(dir,space);servers.push(restored.desktopHttp);

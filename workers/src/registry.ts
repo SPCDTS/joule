@@ -225,6 +225,8 @@ export class RegistryDO extends DurableObject<Env> {
   cuaDirectoryToolsJson(scope:string, serverRevision:string, configDigest:string) {
     if (this.cuaAssigned(scope,serverRevision).length) return this.mcpServers.cuaDirectoryToolsJson(configDigest);
   }
+  cuaCapEpochs(scope:string,revision:string,space?:string,grant?:string) {return this.cuaGrants.capEpochs(scope,revision,space,grant);}
+  cuaCapsPut(input:import('./cua/contracts').CuaCapsInput,verified?:string) {return this.cuaGrants.setCapabilities(input,verified);}
   cuaGrantsList() { return this.cuaGrants.list(); }
   cuaNames(ids:string[],serverRevision:string) { return this.cuaGrants.names(ids,serverRevision); }
   cuaRename(input:CuaNameInput,verifiedRevision:string) { return this.cuaGrants.rename(input,verifiedRevision); }

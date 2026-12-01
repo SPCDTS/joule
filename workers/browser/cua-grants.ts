@@ -144,7 +144,7 @@ function mergedDevices(view: CuaDirectory | undefined): { valid: Device[]; all: 
 }
 
 function canGrantNew(view: CuaDirectory | undefined, card: Device): boolean {
-  return Boolean(view?.enabled && view.online && view.available && !card.missing);
+  return Boolean(view?.enabled && view.online && view.available && !card.missing && (!card.id.startsWith('android:') || card.status==='ready'));
 }
 
 function deviceOnlineForFilter(view: CuaDirectory | undefined, card: Device): boolean {
@@ -707,11 +707,32 @@ function renderDeviceCardNode(view: CuaDirectory, card: Device, scopes: ScopeCho
     el('div', { className: 'row' }, [discardBtn, saveBtn]),
   ]);
 
+  // Device assignment alone grants no native actions; edit each assigned subject separately.
+  const capabilityRows=card.id.startsWith('android:') ? [...saved].map(scope=>{
+    const prior=view.grants.find(g=>g.scope===scope)?.capabilities?.[card.id]??[];
+    const draft=new Set(prior),epoch=cs.epoch,token=readToken();
+    const current=()=>Boolean(token) && cs.epoch===epoch && readToken()===token;
+    const save=el('button',{type:'button',text:'保存此会话能力',disabled:true,onclick:async()=>{
+      if(!current() || directory!==view || savingSpaces.has(card.id))return;
+      savingSpaces.add(card.id);save.disabled=true;
+      try {await readApi(CuaGrantList,'PUT','/admin/cua/capabilities',{space:card.id,scope,caps:[...draft],expectedRevision:view.revision},current);
+        if(current())show('会话能力已更新。','info');
+      }catch(e){if(current())fail(e);}finally{savingSpaces.delete(card.id);if(current())await loadCuaGrants();}
+    }});
+    const checks=(['screen','interaction','sensitive'] as const).map((cap,i)=>{
+      const input=el('input',{type:'checkbox',checked:draft.has(cap),disabled:isBusy||(!allowNew&&!draft.has(cap))});
+      input.addEventListener('change',()=>{if(input.checked)draft.add(cap);else draft.delete(cap);
+        save.disabled=draft.size===prior.length && prior.every(c=>draft.has(c));});
+      return el('label',{},[input,el('span',{text:['读屏','常规交互','敏感操作（逐次审批）'][i]})]);
+    });
+    return el('div',{className:'row','data-native-scope':scope},[el('span',{text:scope}),...checks,save]);
+  }) : [];
   cardEl.replaceChildren(
     header,
     ...(renameRow ? [renameRow] : []),
     metaRow,
     checklist,
+    ...capabilityRows,
     footer,
   );
   return cardEl;

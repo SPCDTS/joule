@@ -14,7 +14,7 @@ test('optional directory host binds loopback without a second registration; unre
   t.after(()=>rmSync(dir,{force:true,recursive:true}));writeFileSync(policyFile,'{}');
   const listener=createServer();listener.listen(0,'127.0.0.1');await once(listener,'listening');
   const port=listener.address().port;await new Promise(r=>listener.close(r));
-  const cfg={state:dir,policyFile,maxDevices:2,port,relay:'wss://relay.example/relay/v1/connect'};
+  const cfg={state:dir,maxDevices:2,port,relay:'wss://relay.example/relay/v1/connect'};
   const controller=new AbortController();t.after(()=>controller.abort());
   writeFileSync(config,JSON.stringify({...cfg,relay:'ws://relay.example/relay/v1/connect'}));
   await assert.rejects(startAndroidDriver(config,controller.signal));
@@ -28,7 +28,7 @@ test('optional directory host binds loopback without a second registration; unre
     arc:{open:async()=>[{name:method,inputSchema:{type:'object',properties:{unreviewed:{type:'string'}}}}],call:async()=>{calls++;return {content:[]};}}});
   await Promise.race([ready.promise,done.then(()=>{throw Error('handshake failed');})]);
   assert.equal(driver.cards()[0].status,'ready');
-  assert.deepEqual((await driver.invoke(scope,'list_tools',{space})).structuredContent.tools,[]);
-  await assert.rejects(driver.invoke(scope,'call_tool',{space,tool:method,arguments:{}}));assert.equal(calls,0);
+  assert.deepEqual((await driver.invoke(scope,'list_tools',{space},{version:1,scope,op:'list_tools',space,caps:['screen']})).structuredContent.tools,[]);
+  await assert.rejects(driver.invoke(scope,'call_tool',{space,tool:method,arguments:{}},{version:1,scope,space,op:'call_tool',caps:['screen'],tool:method,expires:Date.now()+10_000,claim:'a'.repeat(64)}));assert.equal(calls,0);
   controller.abort();await done;
 });

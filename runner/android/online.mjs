@@ -1,0 +1,9 @@
+// Explicit online capabilities, independent of driver discovery. New/unreviewed methods stay denied.
+export const capabilities = Object.freeze(['screen','interaction','sensitive']);
+const methods = new Map();
+for (const [cap,names] of [
+ ['screen','get_screen_state find_nodes wait_for_node get_node_details wait_for_idle'],
+ ['interaction','press_back press_home press_recents dismiss_keyboard tap long_press double_tap swipe scroll pinch click_node long_click_node tap_node scroll_to_node scroll_node'],
+ ['sensitive','get_clipboard set_clipboard open_notifications open_quick_settings perform_node_action custom_gesture type_append_text type_insert_text type_replace_text type_clear_text press_key list_storage_locations list_files read_file write_file append_file file_replace delete_file open_app list_apps close_app'],
+]) for(const name of names.split(' ')) methods.set('android_'+name,cap);
+export const androidCapability = name => methods.get(name);

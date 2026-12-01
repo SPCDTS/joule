@@ -13,7 +13,7 @@ export const McpAuthoritySchema = Type.Object({
 });
 export type McpAuthority = Static<typeof McpAuthoritySchema>;
 export type McpCapabilitySnapshot = {
-  cua?: { revision:string; spaces:string[]; grants?:Record<string,string> };
+  cua?: { revision:string; spaces:string[]; grants?:Record<string,string>; native?:1; caps?:Record<string,Record<string,string>> };
   scope: string; actor: string; generation: number; replyChannel: "web" | "qq"; catalogJson: string; tools: string[]; resourceAllow?: { server: string; prefixes: string[] }[]; environments?: { server: string; access: EnvironmentAccess }[];
 };
 // Resolved internally by the parent DO, never supplied by the reviewer or model.
@@ -76,6 +76,9 @@ export function narrowMcpSnapshot(fresh: McpCapabilitySnapshot, parent: McpCapab
     });
     if (!spaces.length) return undefined;
     return {
+      ...(fresh.cua.native===1 && parent.cua.native===1 ? {native:1 as const} : {}),
+      ...(fresh.cua.caps && parent.cua.caps ? {caps:Object.fromEntries(spaces.map(id=>[id,
+        Object.fromEntries(Object.entries(fresh.cua!.caps![id]??{}).filter(([k,v])=>parent.cua!.caps![id]?.[k]===v))]))} : {}),
       revision: fresh.cua.revision,
       spaces,
       ...(hasGrants

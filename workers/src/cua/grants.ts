@@ -1,5 +1,5 @@
 import { Check } from 'typebox/value';
-import { CuaDeviceGrantInput, CuaGrantInput, CuaNameInput, CuaScope, type CuaGrantList } from './contracts';
+import { CuaCapsInput, Caps, CuaDeviceGrantInput, CuaGrantInput, CuaNameInput, CuaScope, type CuaGrantList } from './contracts';
 
 /** 配置和授权共用 Registry SQLite。连接变化与清退旧授权在同一次 SQL 写入中生效。 */
 export class CuaGrants {
@@ -33,6 +33,10 @@ export class CuaGrants {
       BEGIN DELETE FROM cua_device_grants;
         UPDATE mcp_server_meta SET value=lower(hex(randomblob(16))) WHERE key='cua_grants_revision'; END;`);
     const sql = this.storage.sql;
+    if (!sql.exec<{name:string}>('PRAGMA table_info(cua_device_grants)').toArray().some(row => row.name==='cap_epochs'))
+      sql.exec("ALTER TABLE cua_device_grants ADD COLUMN cap_epochs TEXT NOT NULL DEFAULT '{}'");
+    if (!sql.exec<{name:string}>('PRAGMA table_info(cua_device_grants)').toArray().some(row => row.name === 'capabilities'))
+      sql.exec("ALTER TABLE cua_device_grants ADD COLUMN capabilities TEXT NOT NULL DEFAULT '[]'");
     if (!sql.exec<{name:string}>('PRAGMA table_info(cua_device_grants)').toArray().some(row => row.name === 'grant_id')) {
       sql.exec("ALTER TABLE cua_device_grants ADD COLUMN grant_id TEXT NOT NULL DEFAULT ''");
       sql.exec('UPDATE cua_device_grants SET grant_id=lower(hex(randomblob(16)))');
@@ -81,15 +85,39 @@ export class CuaGrants {
     return Object.fromEntries(Array.from(rows,row => [row.space_id,row.grant_id]));
   }
 
+  capEpochs(scope:string,revision:string,space?:string,grant?:string):Record<string,Record<string,string>> {
+    if(!Check(CuaScope,scope) || this.serverRevision()!==revision)return {};
+    const rows=this.storage.sql.exec<{space_id:string;cap_epochs:string}>("SELECT space_id,cap_epochs FROM cua_device_grants WHERE scope=? AND server_revision=? AND space_id LIKE 'android:%' AND (? IS NULL OR (space_id=? AND grant_id=?))",scope,revision,space??null,space??null,grant??null);
+    return Object.fromEntries(Array.from(rows,r=>[r.space_id,JSON.parse(r.cap_epochs)]));
+  }
+
+  setCapabilities(input:CuaCapsInput,verified?:string) {
+    if (!Check(CuaCapsInput,input)) return {status:'invalid' as const};
+    return this.storage.transactionSync(()=>{
+      if (this.revision()!==input.expectedRevision) return {status:'conflict' as const};
+      const revision=this.serverRevision(false);
+      if (!revision || (verified!==undefined && this.serverRevision()!==verified)) return {status:'conflict' as const};
+      const row=this.storage.sql.exec<{capabilities:string;cap_epochs:string}>('SELECT capabilities,cap_epochs FROM cua_device_grants WHERE scope=? AND space_id=? AND server_revision=?',input.scope,input.space,revision).toArray()[0];
+      if (!row || (verified===undefined && input.caps.some(c=>!JSON.parse(row.capabilities).includes(c)))) return {status:'invalid' as const};
+      const next=JSON.stringify([...input.caps].sort());
+      if(next!==row.capabilities) {
+        const old=JSON.parse(row.cap_epochs) as Record<string,string>;
+        const epochs=Object.fromEntries(input.caps.map(cap=>[cap,old[cap]??crypto.randomUUID().replaceAll('-','')]));
+        this.storage.sql.exec('UPDATE cua_device_grants SET capabilities=?,cap_epochs=?,updated_at=? WHERE scope=? AND space_id=?',next,JSON.stringify(epochs),Date.now(),input.scope,input.space);
+        this.storage.sql.exec("UPDATE mcp_server_meta SET value=? WHERE key='cua_grants_revision'",crypto.randomUUID());
+      }
+      return {status:'ok' as const,...this.list()};
+    });
+  }
+
   list(): CuaGrantList {
-    const byScope = new Map<string,string[]>();
-    for (const row of this.storage.sql.exec<{scope:string; space_id:string}>(`SELECT scope,space_id FROM cua_device_grants
-      WHERE server_revision=? ORDER BY scope,space_id`, this.serverRevision(false) ?? '')) {
-      let ids = byScope.get(row.scope);
-      if (!ids) { ids = []; byScope.set(row.scope, ids); }
-      ids.push(row.space_id);
+    const byScope=new Map<string,CuaGrantList['grants'][number]>();
+    for(const row of this.storage.sql.exec<{scope:string;space_id:string;capabilities:string}>('SELECT scope,space_id,capabilities FROM cua_device_grants WHERE server_revision=? ORDER BY scope,space_id',this.serverRevision(false)??'')) {
+      const grant=byScope.get(row.scope)??{scope:row.scope,spaces:[]};grant.spaces.push(row.space_id);
+      if(row.space_id.startsWith('android:')) (grant.capabilities??={})[row.space_id]=JSON.parse(row.capabilities);
+      byScope.set(row.scope,grant);
     }
-    return {revision:this.revision(), grants:[...byScope].map(([scope,spaces]) => ({scope,spaces}))};
+    return {revision:this.revision(),grants:[...byScope.values()]};
   }
 
   replace(input: CuaGrantInput, verifiedRevision?: string) {

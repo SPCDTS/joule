@@ -21,7 +21,11 @@ export const CuaNameInput = Type.Object({
 }, {additionalProperties:false});
 export type CuaNameInput = Static<typeof CuaNameInput>;
 export const CuaNameResult = Type.Object({name:displayName});
-const Grant = Type.Object({scope:CuaScope, spaces:Type.Array(CuaDeviceId)});
+export const AndroidCap=Type.Union([Type.Literal('screen'),Type.Literal('interaction'),Type.Literal('sensitive')]);
+export const Caps=Type.Array(AndroidCap,{uniqueItems:true,maxItems:3});
+export const CuaCapsInput=Type.Object({scope:CuaScope,space:Type.String({pattern:'^android:[a-z0-9-]{1,48}$'}),caps:Caps,expectedRevision:Type.String({minLength:1,maxLength:64})},{additionalProperties:false});
+export type CuaCapsInput=Static<typeof CuaCapsInput>;
+const Grant = Type.Object({scope:CuaScope, spaces:Type.Array(CuaDeviceId), capabilities:Type.Optional(Type.Record(CuaDeviceId,Caps))});
 export const CuaGrantList = Type.Object({revision:Type.String(), grants:Type.Array(Grant)});
 export type CuaGrantList = Static<typeof CuaGrantList>;
 export const Card = Type.Object({id:Type.String(), name:Type.String(), os:Type.String(), status:Type.String()});

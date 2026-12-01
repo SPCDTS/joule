@@ -1,3 +1,4 @@
+import { CuaCapsInput } from '../cua/contracts';
 import { renderQrPng } from '../shared/qrcode-png';
 import { buildPairingPayload, issuePairingTicket, issuePairing } from '../cua/pairing';
 import { Check } from 'typebox/value';
@@ -86,6 +87,22 @@ export const CUA_ROUTES: AdminRoute[] = [
     const result = await env.REGISTRY.getByName('main').cuaRename(input,view.revision);
     if (result.status !== 'ok') throw new HttpError(result.status === 'conflict' ? 409 : 400,result.status);
     return adminJson({name:result.name});
+  }},
+  {method:'PUT',path:'/admin/cua/capabilities',handle:async ({env,request})=>{
+    const input=await readAdminBody(request,CuaCapsInput,{maxBytes:4096});
+    const registry=env.REGISTRY.getByName('main'), list=await registry.cuaGrantsList();
+    if(list.revision!==input.expectedRevision)throw new HttpError(409,'conflict');
+    const grant=list.grants.find(g=>g.scope===input.scope&&g.spaces.includes(input.space));
+    if(!grant)throw new HttpError(400,'unassigned_space');
+    let revision:string|undefined;
+    if(input.caps.some(c=>!grant.capabilities?.[input.space]?.includes(c))){
+      const view=await directory(env);
+      if(!view.available || !view.revision || !view.devices.some(d=>d.id===input.space&&d.status==='ready'))throw new HttpError(409,'device_unavailable');
+      revision=view.revision;
+    }
+    const result=await registry.cuaCapsPut(input,revision);
+    if(result.status!=='ok')throw new HttpError(result.status==='conflict'?409:400,result.status);
+    return adminJson({revision:result.revision,grants:result.grants});
   }},
   {method:'PUT',path:'/admin/cua/grants',handle:async ({env,request}) => {
     const input = await readAdminBody(request,CuaGrantInput,{maxBytes:32768});

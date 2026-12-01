@@ -483,3 +483,23 @@ test('Android 配对按钮只显式签发一次，隐藏后页面不再保留图
   assert.equal(calls,1);assert.equal(box.hidden,false);assert.equal(box.querySelector('img').getAttribute('src'),'data:image/png;base64,iVBORw==');
   assert.ok(!JSON.stringify([...page.storage.values()]).includes('iVBOR'));await page.click(buttonWithText(box,'隐藏二维码'));assert.equal(box.hidden,true);assert.equal(box.querySelector('img'),null);
 });
+
+test('Android 能力针对已分配设备及单个会话保存，其他会话不继承',async t=>{
+  const page=mountDom(ADMIN_PAGE_HTML,{token:'synthetic-admin'}),ui=await bundleModule('browser/cua-grants.ts');
+  const a='android:ui-caps',q='private:123456',g='group:123456',view={setup:'managed',configured:true,enabled:true,online:true,available:true,
+    revision:'initial',devices:[{id:a,name:a,os:'android',status:'ready',scopes:[q,g]}],threads:[{key:q},{key:g}],
+    grants:[{scope:q,spaces:[a],capabilities:{[a]:[]}},{scope:g,spaces:[a],capabilities:{[a]:['screen']}}]};
+  const puts=[];
+  t.mock.method(globalThis,'fetch',async(path,init)=>{
+    if(path==='/admin/cua/devices')return Response.json(view);
+    assert.equal(path,'/admin/cua/capabilities');assert.equal(init.method,'PUT');const body=JSON.parse(init.body);puts.push(body);
+    view.grants[0].capabilities[a]=body.caps;view.revision='after';return Response.json({revision:view.revision,grants:view.grants});
+  });
+  ui.initCuaGrants();await ui.loadCuaGrants();
+  const get=scope=>cardBySpace(page,a).querySelector('[data-native-scope="'+scope+'"]');
+  const checks=get(q).querySelectorAll('input');assert.ok([...checks].every(c=>!c.hasAttribute('checked')));
+  assert.ok(get(g).querySelector('input').hasAttribute('checked'));
+  toggleCheckbox(page,checks[1],true);await page.click(buttonWithText(get(q),'保存此会话能力'));
+  assert.deepEqual(puts,[{space:a,scope:q,caps:['interaction'],expectedRevision:'initial'}]);
+  assert.deepEqual(view.grants[1].capabilities[a],['screen']);
+});

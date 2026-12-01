@@ -318,7 +318,7 @@ function validatedImage(data: unknown, mimeType: unknown) {
 export interface AndroidDriver {
   cards(): {id:string; name:string; os:string; status:string}[];
   control(params:unknown): Record<string,unknown>;
-  invoke(scope:string, name:string, args:Record<string,unknown>): Promise<unknown>;
+  invoke(scope:string, name:string, args:Record<string,unknown>, online?:unknown): Promise<unknown>;
 }
 class DirectorySession {
   readonly server = new Server({name:'cua-spaces',version:'1'}, {capabilities:{tools:{}}});
@@ -390,7 +390,7 @@ class DirectorySession {
         signal.throwIfAborted();
         try {
           if (params.name === 'list_tools') {
-            const result = CallToolResultSchema.parse(await android.invoke(caller.scope,'list_tools',{space:normalized.space}));
+            const result = CallToolResultSchema.parse(await android.invoke(caller.scope,'list_tools',{space:normalized.space},caller.android));
             const rows = result.structuredContent?.tools;
             if (!Array.isArray(rows)) throw invalidDirectory();
             const filter = String(normalized.name ?? '').toLowerCase();
@@ -400,7 +400,7 @@ class DirectorySession {
             return {content:[{type:'text',text:JSON.stringify(catalog)}]};
           }
           const result=CallToolResultSchema.parse(await android.invoke(caller.scope,'call_tool',
-            {space:normalized.space,tool:normalized.tool,arguments:normalized.arguments}));
+            {space:normalized.space,tool:normalized.tool,arguments:normalized.arguments},caller.android));
           signal.throwIfAborted();
           return {content:result.content,isError:result.isError,structuredContent:result.structuredContent};
         } catch { throw new McpError(ErrorCode.InternalError,'Android 操作不可用或结果不确定。'); }
@@ -416,7 +416,7 @@ class DirectorySession {
           const caller=params._meta?.['joule/caller'];
           if(isRecord(caller) && caller.scope==='owner') cards.push(...android.cards()); // admin directory only
           else if(isRecord(caller) && typeof caller.scope==='string' && /^[0-9a-f]{64}$/.test(caller.scope)) {
-            const listed=CallToolResultSchema.parse(await android.invoke(caller.scope,'list_devices',{})).structuredContent?.devices;
+            const listed=CallToolResultSchema.parse(await android.invoke(caller.scope,'list_devices',{},caller.android)).structuredContent?.devices;
             if(Array.isArray(listed)) {
               const visible=new Set(listed.filter(isRecord).map(d=>d.space));
               cards.push(...android.cards().filter(c=>visible.has(c.id)));

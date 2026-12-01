@@ -1,3 +1,4 @@
+import { androidCapability, capabilities } from '../../../runner/android/online.mjs';
 import { isEnvironmentTool, intersectEnvironments, environmentCallAllowed, noEnvironments, type EnvironmentAccess } from "./environments";
 import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context";
 import type { SqliteDatabase } from "@earendil-works/chord/sqlite";
@@ -279,6 +280,10 @@ export class ThreadMcp {
       const initialRevision=entry.server.access.revision;
       const initialGrant=cuaAndroid && initial.scope!=='owner' && initialRevision
         ? (await this.env.REGISTRY.getByName('main').cuaGrantVersions(initial.scope,initialRevision))[String(space)] : undefined;
+      const epochs=async (a:McpAuthority,rev:string,grant:string|undefined)=>a.scope==='owner' ?
+        Object.fromEntries(capabilities.map(c=>[c,rev])) as Record<string,string> :
+        grant ? (await this.env.REGISTRY.getByName('main').cuaCapEpochs(a.scope,rev,String(space),grant))[String(space)]??{} : {};
+      const initialCaps=cuaAndroid && initialRevision ? await epochs(initial,initialRevision,initialGrant):{};
       const initialList=entry.server.id==='cua' && tool.name==='list_spaces' && initial.scope!=='owner' && initialRevision
         ? await this.env.REGISTRY.getByName('main').cuaGrantVersions(initial.scope,initialRevision) : undefined;
       // A unified owner directory may contain native identities. Never cache its body or replay an
@@ -326,12 +331,23 @@ export class ThreadMcp {
               (!frozen || (frozen.spaces.includes(id) && frozen.grants?.[id] === current[id])));
           };
           if (!cuaQueryAllowed(tool.name, owned, permitted(before))) { classification = 'denied'; return mcpFailure(classification); }
+          const capability=cuaAndroid && tool.name==='call_tool' ? androidCapability(owned.tool) : undefined;
+          const observed=cuaAndroid ? await epochs(authority,revision,initialGrant) : {};
+          const caps=capabilities.filter(c=>observed[c] && observed[c]===initialCaps[c] &&
+            (!snapshot || (snapshot.cua?.native===1 && (authority.scope==='owner' || snapshot.cua.caps?.[String(space)]?.[c]===observed[c]))));
+          if(cuaAndroid && (owned.service!=='driver' || (tool.name==='call_tool' && (!capability || !caps.includes(capability))))) {
+            classification='denied';return mcpFailure(classification);
+          }
           const mutation = !cuaCallIsReadOnly(tool.name, owned);
           // 旧版保存的 call_tool 是只读授权。更新节点的工具目录不会自动授予设备写操作。
           if (mutation && entry.server.tools.readOnly?.includes(tool.name)) { classification = 'denied'; return mcpFailure(classification); }
           const currentAccess = async () => {
             const recipient = await authorized();
             if (!recipient || callerScope(recipient) !== scope || !await this.current(entry)) return;
+            if(cuaAndroid) {
+              const live=await epochs(recipient,revision,initialGrant);
+              if((capability?[capability]:caps).some(c=>live[c]!==observed[c]))return;
+            }
             const effective = permitted(await assignments());
             if (cuaQueryAllowed(tool.name, owned, effective)) return {effective};
           };
@@ -340,10 +356,11 @@ export class ThreadMcp {
             const grant = before && typeof owned.space === 'string' ? before[owned.space] : (protectedDirectory && initialList
               ? Object.entries(initialList).filter(([id])=>id.startsWith('android:')).sort(([a],[b])=>a.localeCompare(b)) : null);
             const parts:unknown[]=[toolNames(entry.catalog,current).fullDigest, revision, grant];
+            if(cuaAndroid)parts.push('android-online-v1',capability? [capability,observed[capability]] : caps.map(c=>[c,observed[c]]));
             if(cuaAndroid && authority.subagentId && snapshot) parts.push(delegationDigest(snapshot));
             const contract=digest(parts);
             const claim = await this.policy.claim({authority,server:entry.server.id,name,contract,args:owned,operationId},
-              cuaAndroid && mutation && (!authority.owner || await this.policy.requiresApproval(authority,entry.server,tool.name)));
+              cuaAndroid && mutation && capability==='sensitive');
             if(cuaAndroid && claim.kind==='pending' && await currentAccess()) {
               classification='approval_pending';
               return {output:[{type:'text',text:JSON.stringify({status:'pending',approval:{id:claim.approval.id,actor:authority.actor,
@@ -364,7 +381,10 @@ export class ThreadMcp {
           const invoke=async(c:McpConnection)=>{
             if(cuaAndroid && !await currentAccess()) throw new Error('denied');
             signal.throwIfAborted();dispatched=mutation;
-            return c.callTool(tool.name,owned,{scope},signal);
+            const visible=permitted(before);
+            const android=tool.name==='list_spaces' ? {version:1,op:'list_spaces',scope,spaces:visible?.filter(id=>id.startsWith('android:'))??'bound'} :
+              cuaAndroid ? {version:1,op:tool.name,scope,space,caps,...(capability ? {tool:owned.tool,argsDigest:digest(owned.arguments??{}),claim:claimId,expires:Date.now()+60_000,reviewed:capability==='sensitive'} : {})} : undefined;
+            return c.callTool(tool.name,owned,{scope,...(android?{android}:{})},signal);
           };
           const remote = cuaAndroid && laneKey!==undefined ? await this.reserved(async()=>{
             const child=await McpConnection.open(entry.server,this.env,this.config.limits,signal,()=>{});
@@ -384,7 +404,7 @@ export class ThreadMcp {
             const final=await currentAccess();
             return !signal.aborted && !!final && (!effective || effective.every(id=>final.effective?.includes(id)));
           };
-          const result = await cuaResult(tool.name,owned,remote,effective,this.config.limits,this.env,authority.scope,revision);
+          const result = await cuaResult(tool.name,owned,remote,effective,this.config.limits,this.env,authority.scope,revision,caps);
           const savedImages = tool.name === 'call_tool' && Boolean(result.output?.some(part => part.type === 'image'));
           if (claimId) {
             if (result.isError) {
@@ -579,7 +599,7 @@ export class ThreadMcp {
           try {
             // 派发子任务最多等设备目录三秒，排队和连接也计入这段时间。
             spaces = await this.queued(entry, AbortSignal.timeout(3_000), async signal => {
-              const remote = await (await this.connect(entry,signal)).callTool('list_spaces',{}, {scope:mcpCallerScope(authority, this.options.callerNamespace ?? authority.scope)},signal);
+              const remote = await (await this.connect(entry,signal)).callTool('list_spaces',{}, {scope:mcpCallerScope(authority, this.options.callerNamespace ?? authority.scope),android:{version:1,op:'list_spaces',scope:mcpCallerScope(authority,this.options.callerNamespace??authority.scope),spaces:'bound'}},signal);
               return cuaCards(remote).map(row => row.id);
             });
           } catch { continue; }
@@ -588,7 +608,8 @@ export class ThreadMcp {
           spaces = Object.keys(grants);
         }
         if (!spaces.length || spaces.length > 1024 || !await this.current(entry)) continue;
-        cua = {revision,spaces,...(grants ? {grants} : {})};
+        const native=spaces.some(id=>id.startsWith('android:'));
+        cua = {revision,spaces,...(grants ? {grants} : {}),...(native ? {native:1 as const,...(grants?{caps:await this.env.REGISTRY.getByName('main').cuaCapEpochs(authority.scope,revision)}:{})}:{})};
       }
       const prefixes = entry.server.id !== 'cua' && selection === undefined ? await this.policy.resourcePrefixes(authority, entry.server) : [];
       if (prefixes.length) resourceAllow.push({ server: entry.server.id, prefixes });

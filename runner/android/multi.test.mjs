@@ -9,11 +9,12 @@ import { once } from 'node:events';
 import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import { WebSocketServer, WebSocket } from 'ws';
 import { android, digest, path } from './native.mjs';
+import { envelope } from './online.fixture.mjs';
 import { registry } from './registry.mjs';
 import { connect } from './phone.mjs';
 import { serveConnection } from '../src/cua-reverse-bridge.ts';
 import { desktopFixture } from './desktop.fixture.mjs';
-const method = {name:'android_probe', inputSchema:{type:'object', additionalProperties:false}};
+const method = {name:'android_wait_for_idle', inputSchema:{type:'object', additionalProperties:false}};
 const review = {[method.name]:{tier:'read',signature:digest(method)}};
 const grant = () => ({version:randomUUID(),start:Date.now()-1,end:Date.now()+60000,uses:8});
 const keypair = () => {
@@ -21,8 +22,8 @@ const keypair = () => {
   return {key:privateKey,publicKey:publicKey.export({format:'der',type:'spki'}).subarray(-32).toString('hex')};
 };
 test('one reverse registration multiplexes two signed phone links without sharing grants, replies or pending work', {timeout:12000},async t=>{
-  const dir=mkdtempSync(join(tmpdir(),'android-two-')), policyFile=join(dir,'policy.json'), http=createServer();
-  const backend=android({http,state:dir,policyFile,review,maxDevices:2,relay:'fixture'});
+  const dir=mkdtempSync(join(tmpdir(),'android-two-')), http=createServer();
+  const backend=android({http,state:dir,review,maxDevices:2,relay:'fixture'});
   const transports=new Map();
   http.prependListener('upgrade',(q,s)=>transports.set(q.headers['x-joule-android-space'],s));
   http.listen(0,'127.0.0.1'); await once(http,'listening');
@@ -53,10 +54,8 @@ test('one reverse registration multiplexes two signed phone links without sharin
   assert.equal((await enroll(a.publicKey)).result.status,'used');
   b.space=(await enroll(b.publicKey)).result.space; assert.notEqual(a.space,b.space);
   assert.equal((await rpc('joule/android/pair',{action:'ready'})).result.status,'full');
-  const A='a'.repeat(64),B='b'.repeat(64), policy={
-    [A]:{[a.space]:{[method.name]:grant()}},[B]:{[b.space]:{[method.name]:grant()}}
-  };
-  const save=()=>writeFileSync(policyFile,JSON.stringify(policy)); save();
+  const A='a'.repeat(64),B='b'.repeat(64);
+  const subjects={[A]:[a.space],[B]:[b.space]};
   const counts=[0,0],hooks=[];
   function dial(k,index,space=k.space) {
     const ready=Promise.withResolvers();
@@ -75,7 +74,7 @@ test('one reverse registration multiplexes two signed phone links without sharin
       const initialized=await rpc('initialize',{protocolVersion:'2025-11-25',capabilities:{},clientInfo:{name:'test',version:'1'}},sid);
       assert.equal(initialized.result.serverInfo.name,'cua-spaces');
       worker.send(JSON.stringify({session:sid,message:{jsonrpc:'2.0',method:'notifications/initialized'}}));
-      return await rpc('tools/call',{name,arguments:name==='list_spaces'?{}:{...args,service:'driver'},_meta:{'joule/caller':{scope}}},sid);
+      return await rpc('tools/call',{name,arguments:name==='list_spaces'?{}:{...args,service:'driver'},_meta:{'joule/caller':{scope,android:envelope(scope,subjects[scope],['screen'],name,args)}}},sid);
     } finally {worker.send(JSON.stringify({session:sid,close:true}));}
   };
   const call=(scope,space)=>request(scope,'call_tool',{space,tool:method.name,arguments:{}});
@@ -88,11 +87,11 @@ test('one reverse registration multiplexes two signed phone links without sharin
   const old=call(A,a.space); await entered.promise;
   assert.ok((await call(A,a.space)).error); // one native dispatch per device, no queue
   assert.equal((await call(B,b.space)).result.content[0].text,'B-only'); // same reverse session while A is held
-  const bVersion=policy[B][b.space][method.name].version;
-  delete policy[A][a.space][method.name];save();
+  const binding=join(dir,'binding.json'), original=JSON.parse(readFileSync(binding));
+  writeFileSync(binding,JSON.stringify({...original,devices:original.devices.filter(d=>d.space!==a.space)}));
   assert.deepEqual(await cards(A),[]);assert.deepEqual(await cards(B),[b.space]);
-  policy[A][a.space][method.name]=grant();save();release.resolve();
-  assert.ok((await old).error); assert.deepEqual(counts,[1,1]); hooks[0]=undefined;
+  release.resolve();
+  assert.ok((await old).error); assert.deepEqual(counts,[1,1]); hooks[0]=undefined;writeFileSync(binding,JSON.stringify(original));
   assert.equal((await call(A,a.space)).result.content[0].text,'A-only');
   const held=Promise.withResolvers(),resume=Promise.withResolvers(); hooks[0]=async()=>{held.resolve();await resume.promise;};
   const lost=call(A,a.space);await held.promise;transports.get(a.space).destroy();await left.done;
@@ -101,8 +100,9 @@ test('one reverse registration multiplexes two signed phone links without sharin
   left=dial(a,0);await left.ready;
   assert.equal((await call(A,a.space)).result.content[0].text,'A-only');
   assert.equal((await call(B,b.space)).result.content[0].text,'B-only');
-  assert.deepEqual(counts,[4,3]);assert.equal(policy[B][b.space][method.name].version,bVersion);
-  assert.equal(readdirSync(join(dir,'used')).length,7);
+  assert.deepEqual(counts,[4,3]);const receipts=join(dir,'online-claims');
+  assert.equal(readdirSync(receipts).reduce((n,b)=>n+readdirSync(join(receipts,b)).length,0),7);
+
 });
 test('single-device configuration migrates its exact binding, invitation and spent version without widening access', async t=>{
   const dir=mkdtempSync(join(tmpdir(),'android-import-'));t.after(()=>rmSync(dir,{force:true,recursive:true}));
