@@ -16,7 +16,7 @@ export async function startAndroidDriver(path,signal) {
   signal.throwIfAborted();
   const http=createServer((_,r)=>{r.writeHead(404);r.end();});
   const driver=android({http,state,review:reviewed,space,maxDevices,relay:u.href});
-  const close=()=>{driver.close();http.close();};
+  const close = () => { driver.close(); http.closeAllConnections?.(); http.close(); };
   try {
     http.listen(port,'127.0.0.1');await once(http,'listening',{signal});
     signal.throwIfAborted();signal.addEventListener('abort',close,{once:true});return driver;

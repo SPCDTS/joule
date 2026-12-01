@@ -315,6 +315,42 @@ function validatedImage(data: unknown, mimeType: unknown) {
   return {type:'image' as const, mimeType:detected, data};
 }
 
+function sanitizeCallResult(result: CallToolResult): CallToolResult {
+  if (result.isError) {
+    const message = result.content
+      .flatMap(part => part.type === 'text' ? [part.text] : [])
+      .join('\n')
+      .trim()
+      .slice(0, maxErrorTextLength);
+    return { isError: true, content: [{ type: 'text', text: message || 'Cua 设备操作返回错误。' }] };
+  }
+  const content: CallToolResult['content'] = [];
+  let imageCount = 0;
+  for (const part of result.content) {
+    if (part.type === 'text') {
+      content.push({ type: 'text', text: part.text });
+    } else if (part.type === 'image') {
+      const checked = imageCount < 4 ? validatedImage(part.data, part.mimeType) : undefined;
+      if (checked) {
+        imageCount++;
+        content.push(checked);
+      } else {
+        content.push({ type: 'text', text: '[Cua 图片超出格式或大小限制，已省略]' });
+      }
+    } else if (part.type === 'resource') {
+      content.push({ type: 'text', text: 'text' in part.resource ? `[Cua 资源：${part.resource.uri}]\n${part.resource.text}` : '[Cua 二进制资源已省略]' });
+    } else if (part.type === 'resource_link') {
+      content.push({ type: 'text', text: `[Cua 链接，未访问] ${part.uri}` });
+    } else if (part.type === 'audio') {
+      content.push({ type: 'text', text: '[Cua 音频已省略]' });
+    }
+  }
+  return {
+    content,
+    ...(isRecord(result.structuredContent) ? { structuredContent: result.structuredContent } : {}),
+  };
+}
+
 export interface AndroidDriver {
   cards(): {id:string; name:string; os:string; status:string}[];
   control(params:unknown): Record<string,unknown>;
@@ -363,51 +399,57 @@ class DirectorySession {
   constructor(socketPath:string,send:(reply:JSONRPCMessage)=>void,android?:AndroidDriver) {
     this.socketPath=socketPath;this.android=android;
     this.transport = { async start() {}, async close() { this.onclose?.(); }, async send(reply) { send(reply); } };
-    this.server.setRequestHandler(ListToolsRequestSchema, async (req, {signal}) => {
-      const probe=android ? AbortSignal.any([signal,AbortSignal.timeout(750)]) : signal;
-      const wrappers=['list_spaces','list_tools','call_tool'];
+    this.server.setRequestHandler(ListToolsRequestSchema, async (req, { signal }) => {
+      const probe = android ? AbortSignal.any([signal, AbortSignal.timeout(1_200)]) : signal;
+      const wrappers = ['list_spaces', 'list_tools', 'call_tool'];
       try {
-        const client=await this.desktopClient(probe);
-        const page=await client.request({method:'tools/list',params:{cursor:req.params?.cursor}},ListToolsResultSchema,{signal:probe});
-        const names=page.tools.map(t=>t.name).filter(n=>Object.hasOwn(bridgeTools,n) && (!android || !wrappers.includes(n)));
-        if(android && !req.params?.cursor) names.unshift(...wrappers);
-        return {nextCursor:page.nextCursor,tools:names.map(n=>bridgeTools[n]!)};
+        const client = await this.desktopClient(probe);
+        const page = await client.request({ method: 'tools/list', params: { cursor: req.params?.cursor } }, ListToolsResultSchema, { signal: probe });
+        const names = page.tools.map(t => t.name).filter(n => Object.hasOwn(bridgeTools, n) && (!android || !wrappers.includes(n)));
+        if (android && !req.params?.cursor) names.unshift(...wrappers);
+        return { nextCursor: page.nextCursor, tools: names.map(n => bridgeTools[n]!) };
       } catch {
-        if(android)void this.discardDesktop();signal.throwIfAborted();
-        if(android) return {tools:req.params?.cursor ? [] : wrappers.map(n=>bridgeTools[n]!)};
+        if (android) void this.discardDesktop(); signal.throwIfAborted();
+        if (android) return { tools: req.params?.cursor ? [] : wrappers.map(n => bridgeTools[n]!) };
         throw new McpError(ErrorCode.InternalError, '无法读取 Cua 工具目录');
       }
     });
-    this.server.setRequestHandler(CallToolRequestSchema, async ({params}, {signal}) => {
+    this.server.setRequestHandler(CallToolRequestSchema, async ({ params }, { signal }) => {
       const normalized = parseToolArgs(params.name, params.arguments ?? {});
-      if (!normalized) throw new McpError(ErrorCode.InvalidParams,'不支持此设备操作或参数。');
+      if (!normalized) throw new McpError(ErrorCode.InvalidParams, '不支持此设备操作或参数。');
       // Only the authenticated native backend owns android: IDs. Never forward these to the desktop socket.
-      if (typeof normalized.space === 'string' && androidId.test(normalized.space)) {
+      if (typeof normalized.space === 'string' && normalized.space.startsWith('android:')) {
+        if (!androidId.test(normalized.space)) throw new McpError(ErrorCode.InvalidParams, 'Android 设备 ID 不合法。');
         const caller = params._meta?.['joule/caller'];
         if (!android || !isRecord(caller) || typeof caller.scope !== 'string' || !/^[a-f0-9]{64}$/.test(caller.scope)
           || (params.name !== 'list_tools' && params.name !== 'call_tool') || normalized.service !== 'driver')
-          throw new McpError(ErrorCode.InvalidParams,'Android driver unavailable');
+          throw new McpError(ErrorCode.InvalidParams, 'Android driver unavailable');
         signal.throwIfAborted();
         try {
           if (params.name === 'list_tools') {
-            const result = CallToolResultSchema.parse(await android.invoke(caller.scope,'list_tools',{space:normalized.space},caller.android));
+            const result = CallToolResultSchema.parse(await android.invoke(caller.scope, 'list_tools', { space: normalized.space }, caller.android));
             const rows = result.structuredContent?.tools;
             if (!Array.isArray(rows)) throw invalidDirectory();
             const filter = String(normalized.name ?? '').toLowerCase();
-            const tools = rows.filter(t=>isRecord(t) && typeof t.name==='string' && t.name.toLowerCase().includes(filter))
-              .map(t=>({...t,description:typeof t.description==='string'?t.description:''}));
-            const catalog=driverDirectory({service:'driver',tools},true);
-            return {content:[{type:'text',text:JSON.stringify(catalog)}]};
+            const tools = rows.filter(t => isRecord(t) && typeof t.name === 'string' && t.name.toLowerCase().includes(filter))
+              .map(t => ({ ...t, description: typeof t.description === 'string' ? t.description : '' }));
+            const catalog = driverDirectory({ service: 'driver', tools }, true);
+            return { content: [{ type: 'text', text: JSON.stringify(catalog) }] };
           }
-          const result=CallToolResultSchema.parse(await android.invoke(caller.scope,'call_tool',
-            {space:normalized.space,tool:normalized.tool,arguments:normalized.arguments},caller.android));
+          const result = CallToolResultSchema.parse(await android.invoke(caller.scope, 'call_tool',
+            { space: normalized.space, tool: normalized.tool, arguments: normalized.arguments }, caller.android));
           signal.throwIfAborted();
-          return {content:result.content,isError:result.isError,structuredContent:result.structuredContent};
-        } catch { throw new McpError(ErrorCode.InternalError,'Android 操作不可用或结果不确定。'); }
+          return sanitizeCallResult(result);
+        } catch (err) {
+          if (isRecord(err) && err.code === 'invalid_params') {
+            throw new McpError(ErrorCode.InvalidParams, 'Android 操作参数不合法。');
+          }
+          throw new McpError(ErrorCode.InternalError, 'Android 操作不可用或结果不确定。');
+        }
       }
-      let cards:ReturnType<typeof spaceCards>=[];
-      const optional=params.name==='list_spaces' && android;
-      const probe=optional ? AbortSignal.any([signal,AbortSignal.timeout(750)]) : signal;
+      let cards: ReturnType<typeof spaceCards> = [];
+      const optional = params.name === 'list_spaces' && android;
+      const probe = optional ? AbortSignal.any([signal, AbortSignal.timeout(1_200)]) : signal;
       try {cards=spaceCards(await this.readDirectory('list_spaces',{},probe)).filter(card=>!card.id!.startsWith('android:'));}
       catch(e){if(android)void this.discardDesktop();signal.throwIfAborted();if(!optional) throw e;}
       if (params.name === 'list_spaces' && android) {
@@ -440,46 +482,14 @@ class DirectorySession {
     });
   }
 
-  private async forwardOperation(name: string, upstreamArgs: Record<string,unknown>, signal: AbortSignal): Promise<CallToolResult> {
+  private async forwardOperation(name: string, upstreamArgs: Record<string, unknown>, signal: AbortSignal): Promise<CallToolResult> {
     let result: CallToolResult;
     try {
-      result = await (await this.desktopClient(signal)).request({method:'tools/call',params:{name,arguments:upstreamArgs}},CallToolResultSchema,{signal});
+      result = await (await this.desktopClient(signal)).request({ method: 'tools/call', params: { name, arguments: upstreamArgs } }, CallToolResultSchema, { signal });
     } catch {
-      throw new McpError(ErrorCode.InternalError,'Cua 未能完成设备操作。',{reason:'device_operation_failed'});
+      throw new McpError(ErrorCode.InternalError, 'Cua 未能完成设备操作。', { reason: 'device_operation_failed' });
     }
-    if (result.isError) {
-      const message = result.content
-        .flatMap(part => part.type === 'text' ? [part.text] : [])
-        .join('\n')
-        .trim()
-        .slice(0, maxErrorTextLength);
-      return {isError:true, content:[{type:'text', text:message || 'Cua 设备操作返回错误。'}]};
-    }
-    const content: CallToolResult['content'] = [];
-    let imageCount = 0;
-    for (const part of result.content) {
-      if (part.type === 'text') {
-        content.push({type:'text', text:part.text});
-      } else if (part.type === 'image') {
-        const checked = imageCount < 4 ? validatedImage(part.data, part.mimeType) : undefined;
-        if (checked) {
-          imageCount++;
-          content.push(checked);
-        } else {
-          content.push({type:'text', text:'[Cua 图片超出格式或大小限制，已省略]'});
-        }
-      } else if (part.type === 'resource') {
-        content.push({type:'text', text:'text' in part.resource ? `[Cua 资源：${part.resource.uri}]\n${part.resource.text}` : '[Cua 二进制资源已省略]'});
-      } else if (part.type === 'resource_link') {
-        content.push({type:'text', text:`[Cua 链接，未访问] ${part.uri}`});
-      } else if (part.type === 'audio') {
-        content.push({type:'text', text:'[Cua 音频已省略]'});
-      }
-    }
-    return {
-      content,
-      ...(isRecord(result.structuredContent) ? {structuredContent:result.structuredContent} : {}),
-    };
+    return sanitizeCallResult(result);
   }
 
   private async call(name: string, args: Record<string,unknown>, signal: AbortSignal): Promise<CallToolResult> {

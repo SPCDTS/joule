@@ -57,7 +57,7 @@ export class ThreadMcp {
     this.registry.install(defineExtension({ name: "cs.mcp.control",
       sections: [section("mcp-policy", () => {
         const visible = this.entries.has("cua") && (this.scope === "owner" || !!this.config.cuaSpaces?.length);
-        const cua = visible ? " Cua 设备工具按已启用清单开放：先用 list_spaces 取完整设备 ID；list_tools(service='driver') 查 Driver 参数；space_bash 跑短命令（最长 50 秒）；space_job 在 Linux/macOS 跑后台长任务；space_write 写文件；call_tool(service='driver') 调桌面工具（返回图片会自动保存并给出 structuredContent.imageId / imageIds，可用于 send_message.images）。" : "";
+        const cua = visible ? " Cua 设备工具按已启用清单开放：先用 list_spaces 取完整设备 ID；list_tools(service='driver') 查 Driver 参数；桌面支持 space_bash（最长 50 秒）、space_job、space_write 与 call_tool(service='driver')（返回图片会自动保存并给出 structuredContent.imageId / imageIds）；Android 仅支持 list_spaces、list_tools(service='driver') 与 call_tool(service='driver')，敏感操作需经管理员在线审批。" : "";
         return MCP_RULE + MCP_RESULT_INSTRUCTIONS + cua;
       })],
       tools: [
@@ -245,11 +245,30 @@ export class ThreadMcp {
           execute: async (args, api, context) => mcpCodemodeResult(await this.call(entry, tool, name, args, input, output, () => this.authorize(api, context), String(api.taskId), context)) });
       }) }));
   }
+  private async cuaState(entry: Entry, scope: string, revision: string, space?: string, grant?: string) {
+    if (this.stopped || this.entries.get('cua') !== entry) return { current: false as const };
+    const reg = this.env.REGISTRY.getByName('main') as unknown as {
+      cuaAccessState?: (s: string, r: string, d: string, sp?: string, g?: string) => Promise<{
+        current: boolean; grants?: Record<string, string>; caps?: Record<string, Record<string, string>>;
+      }>;
+      cuaGrantVersions: (s: string, r: string) => Promise<Record<string, string>>;
+      cuaCapEpochs: (s: string, r: string, sp?: string, g?: string) => Promise<Record<string, Record<string, string>>>;
+    };
+    if (typeof reg.cuaAccessState === 'function') {
+      return reg.cuaAccessState(scope, revision, serverDigest(entry.server), space, grant);
+    }
+    const [ok, grants, caps] = await Promise.all([
+      this.current(entry),
+      scope === 'owner' ? Promise.resolve(undefined) : reg.cuaGrantVersions(scope, revision),
+      scope !== 'owner' && space !== undefined && grant ? reg.cuaCapEpochs(scope, revision, space, grant) : Promise.resolve(undefined),
+    ]);
+    return { current: ok, grants, caps };
+  }
   private async call(entry: Entry, tool: CatalogTool, name: string, args: unknown, input: ReturnType<typeof compileMcpSchema>,
     output: ReturnType<typeof compileMcpSchema> | undefined, authorize: () => Promise<McpAuthorization>, operationId: string, context: Context, environmentLimit?: EnvironmentAccess, snapshot?: McpCapabilitySnapshot): Promise<ToolExecutionResult> {
     const publication: { allowed?: () => Promise<boolean> } = {};
     let result: ToolExecutionResult;
-    let cuaAndroid=false, protectedDirectory=false;
+    let cuaAndroid = false, protectedDirectory = false, laneKey: string | undefined;
     const started = Date.now(); let dispatched = false, claimId: string | undefined, classification = "not_started", errorCode: string | undefined, inputBytes = 0, outputBytes = 0;
     const authorized = async () => {
       const authority = mcpAuthority(await authorize());
@@ -259,8 +278,9 @@ export class ThreadMcp {
       return authority;
     };
     const callerScope = (authority: McpAuthority) => mcpCallerScope(authority, this.options.callerNamespace ?? authority.scope);
+    const ownerCaps = (rev: string) => Object.fromEntries(capabilities.map(c => [c, rev])) as Record<string, string>;
     try {
-      const initial=await authorized();
+      const initial = await authorized();
       if (!initial) { classification = "denied"; return mcpFailure(classification); }
       let owned;
       try {
@@ -274,40 +294,48 @@ export class ThreadMcp {
         return mcpFailure(classification);
       }
       inputBytes = jsonBytes(owned);
-      const space = (owned as Record<string,unknown>).space;
-      cuaAndroid=entry.server.id==='cua' && typeof space==='string' && /^android:[a-z0-9-]{1,48}$/.test(space)
-        && (tool.name==='list_tools' || tool.name==='call_tool');
-      const initialRevision=entry.server.access.revision;
-      const initialGrant=cuaAndroid && initial.scope!=='owner' && initialRevision
-        ? (await this.env.REGISTRY.getByName('main').cuaGrantVersions(initial.scope,initialRevision))[String(space)] : undefined;
-      const epochs=async (a:McpAuthority,rev:string,grant:string|undefined)=>a.scope==='owner' ?
-        Object.fromEntries(capabilities.map(c=>[c,rev])) as Record<string,string> :
-        grant ? (await this.env.REGISTRY.getByName('main').cuaCapEpochs(a.scope,rev,String(space),grant))[String(space)]??{} : {};
-      const initialCaps=cuaAndroid && initialRevision ? await epochs(initial,initialRevision,initialGrant):{};
-      const initialList=entry.server.id==='cua' && tool.name==='list_spaces' && initial.scope!=='owner' && initialRevision
-        ? await this.env.REGISTRY.getByName('main').cuaGrantVersions(initial.scope,initialRevision) : undefined;
+      const space = (owned as Record<string, unknown>).space;
+      cuaAndroid = entry.server.id === 'cua' && typeof space === 'string' && /^android:[a-z0-9-]{1,48}$/.test(space)
+        && (tool.name === 'list_tools' || tool.name === 'call_tool');
+      const initialRevision = entry.server.access.revision;
+      const needPreState = entry.server.id === 'cua' && initialRevision && initial.scope !== 'owner' && (cuaAndroid || tool.name === 'list_spaces');
+      const initialState = needPreState
+        ? await this.cuaState(entry, initial.scope, initialRevision, cuaAndroid ? String(space) : undefined)
+        : undefined;
+      const initialGrant = cuaAndroid && initial.scope !== 'owner' ? initialState?.grants?.[String(space)] : undefined;
+      const initialCaps = cuaAndroid && initialRevision
+        ? (initial.scope === 'owner' ? ownerCaps(initialRevision) : (initialState?.caps?.[String(space)] ?? {}))
+        : {};
+      const initialList = tool.name === 'list_spaces' ? initialState?.grants : undefined;
       // A unified owner directory may contain native identities. Never cache its body or replay an
       // old discovery after revoke/regrant. Desktop-only non-owner lists preserve their semantics.
-      protectedDirectory=entry.server.id==='cua' && tool.name==='list_spaces' && (initial.scope==='owner' ||
-        Object.keys(initialList??{}).some(id=>id.startsWith('android:')));
-      if(cuaAndroid && (!initialRevision || (initial.scope!=='owner' && !initialGrant))) {classification='denied';return mcpFailure(classification);}
-      const laneKey = cuaAndroid && this.config.limits.connections>1 ? String(space) : undefined;
+      protectedDirectory = entry.server.id === 'cua' && tool.name === 'list_spaces' && (initial.scope === 'owner' ||
+        Object.keys(initialList ?? {}).some(id => id.startsWith('android:')));
+      if (cuaAndroid && (!initialRevision || (initial.scope !== 'owner' && (!initialState?.current || !initialGrant)))) {
+        classification = 'denied'; return mcpFailure(classification);
+      }
+      laneKey = cuaAndroid && this.config.limits.connections > 1 ? String(space) : undefined;
       result = await this.queued(entry, context.abortSignal, async signal => {
-        if (!await authorized() || !await this.current(entry)) { classification = "denied"; return mcpFailure(classification); }
+        if (!await authorized()) { classification = "denied"; return mcpFailure(classification); }
+        const needsRefresh = () => !entry.catalog || entry.changed !== entry.discovered || Date.now() - entry.listedAt >= this.config.limits.catalogTtlMs;
         const prepare = async () => {
           const connection = await this.connect(entry, signal);
-          if (entry.changed !== entry.discovered || Date.now() - entry.listedAt >= this.config.limits.catalogTtlMs) await this.refresh(entry, signal);
+          if (needsRefresh()) await this.refresh(entry, signal);
+          if (entry.changed !== entry.discovered) throw new Error("catalog_changed_during_refresh");
           return connection;
         };
-        // Only SDK connection/catalog setup is shared and serialized; the device RPC is not.
-        const connection = laneKey === undefined ? await prepare() : await this.chain(entry,signal,prepare);
-        if (entry.changed !== entry.discovered) throw new Error("catalog_changed_during_refresh");
+        // Only SDK connection/catalog setup is shared and serialized; steady-state Android lanes skip entry.tail.
+        const connection = laneKey === undefined
+          ? await prepare()
+          : needsRefresh()
+            ? await this.chain(entry, signal, prepare)
+            : entry.connection;
         const current = entry.catalog?.tools.find(t => t.name === tool.name);
         if (!entry.catalog || !current || toolNames(entry.catalog, current).nativeName !== name || !entry.server.tools.allow.includes(tool.name)) {
           classification = "tool_retired"; return mcpFailure(classification);
         }
         const authority = await authorized();
-        if (!authority || !await this.current(entry)) { classification = "denied"; return mcpFailure(classification); }
+        if (!authority) { classification = "denied"; return mcpFailure(classification); }
         const scope = callerScope(authority);
         if (entry.server.id === 'cua') {
           const revision = entry.server.access.revision;
@@ -315,128 +343,140 @@ export class ThreadMcp {
               ((authority.subagentId || authority.kind === 'subagent') && !snapshot?.cua)) {
             classification = 'denied'; return mcpFailure(classification);
           }
-          const assignments = () => authority.scope === 'owner' ? undefined : this.env.REGISTRY.getByName('main').cuaGrantVersions(authority.scope,revision);
-          const before = await assignments();
-          if((cuaAndroid || protectedDirectory) && (callerScope(initial)!==scope || initialRevision!==revision ||
-            (cuaAndroid && authority.scope!=='owner' && before?.[String(space)]!==initialGrant))) {
-            classification='denied'; return mcpFailure(classification);
+          const postState = await this.cuaState(entry, authority.scope, revision, cuaAndroid ? String(space) : undefined, cuaAndroid ? initialGrant : undefined);
+          if (!postState.current) { classification = 'denied'; return mcpFailure(classification); }
+          const before = postState.grants;
+          if ((cuaAndroid || protectedDirectory) && (callerScope(initial) !== scope || initialRevision !== revision ||
+            (cuaAndroid && authority.scope !== 'owner' && before?.[String(space)] !== initialGrant))) {
+            classification = 'denied'; return mcpFailure(classification);
           }
-          const permitted = (current: Record<string,string> | undefined) => {
+          const permitted = (cur: Record<string, string> | undefined) => {
             const frozen = snapshot?.cua;
             if (authority.scope === 'owner') return frozen?.spaces;
-            if (!current || !before) return [];
+            if (!cur || !before) return [];
             // 撤销再授予同一 ID 会产生新分配。旧快照缺少分配版本时不能借用今天的授权。
-            return Object.keys(current).filter(id => before[id] === current[id] &&
-              (!initialList || initialList[id]===current[id]) &&
-              (!frozen || (frozen.spaces.includes(id) && frozen.grants?.[id] === current[id])));
+            return Object.keys(cur).filter(id => before[id] === cur[id] &&
+              (!initialList || initialList[id] === cur[id]) &&
+              (!frozen || (frozen.spaces.includes(id) && frozen.grants?.[id] === cur[id])));
           };
           if (!cuaQueryAllowed(tool.name, owned, permitted(before))) { classification = 'denied'; return mcpFailure(classification); }
-          const capability=cuaAndroid && tool.name==='call_tool' ? androidCapability(owned.tool) : undefined;
-          const observed=cuaAndroid ? await epochs(authority,revision,initialGrant) : {};
-          const caps=capabilities.filter(c=>observed[c] && observed[c]===initialCaps[c] &&
-            (!snapshot || (snapshot.cua?.native===1 && (authority.scope==='owner' || snapshot.cua.caps?.[String(space)]?.[c]===observed[c]))));
-          if(cuaAndroid && (owned.service!=='driver' || (tool.name==='call_tool' && (!capability || !caps.includes(capability))))) {
-            classification='denied';return mcpFailure(classification);
+          const capability = cuaAndroid && tool.name === 'call_tool' ? androidCapability(owned.tool) : undefined;
+          const observed = cuaAndroid
+            ? (authority.scope === 'owner' ? ownerCaps(revision) : (postState.caps?.[String(space)] ?? {}))
+            : {};
+          const caps = capabilities.filter(c => observed[c] && observed[c] === initialCaps[c] &&
+            (!snapshot || (snapshot.cua?.native === 1 && (authority.scope === 'owner' || snapshot.cua.caps?.[String(space)]?.[c] === observed[c]))));
+          if (cuaAndroid && (owned.service !== 'driver' || (tool.name === 'call_tool' && (!capability || !caps.includes(capability))))) {
+            classification = 'denied'; return mcpFailure(classification);
           }
           const mutation = !cuaCallIsReadOnly(tool.name, owned);
           // 旧版保存的 call_tool 是只读授权。更新节点的工具目录不会自动授予设备写操作。
           if (mutation && entry.server.tools.readOnly?.includes(tool.name)) { classification = 'denied'; return mcpFailure(classification); }
           const currentAccess = async () => {
             const recipient = await authorized();
-            if (!recipient || callerScope(recipient) !== scope || !await this.current(entry)) return;
-            if(cuaAndroid) {
-              const live=await epochs(recipient,revision,initialGrant);
-              if((capability?[capability]:caps).some(c=>live[c]!==observed[c]))return;
+            if (!recipient || callerScope(recipient) !== scope) return;
+            const st = await this.cuaState(entry, recipient.scope, revision, cuaAndroid ? String(space) : undefined, cuaAndroid ? initialGrant : undefined);
+            if (!st.current) return;
+            if (cuaAndroid) {
+              const live = recipient.scope === 'owner' ? ownerCaps(revision) : (st.caps?.[String(space)] ?? {});
+              if ((capability ? [capability] : caps).some(c => live[c] !== observed[c])) return;
             }
-            const effective = permitted(await assignments());
-            if (cuaQueryAllowed(tool.name, owned, effective)) return {effective};
+            const effective = permitted(st.grants);
+            if (cuaQueryAllowed(tool.name, owned, effective)) return { effective };
           };
-          if(cuaAndroid) publication.allowed=async()=>!signal.aborted && !!await currentAccess();
           if (mutation || cuaAndroid || protectedDirectory) {
             const grant = before && typeof owned.space === 'string' ? before[owned.space] : (protectedDirectory && initialList
-              ? Object.entries(initialList).filter(([id])=>id.startsWith('android:')).sort(([a],[b])=>a.localeCompare(b)) : null);
-            const parts:unknown[]=[toolNames(entry.catalog,current).fullDigest, revision, grant];
-            if(cuaAndroid)parts.push('android-online-v1',capability? [capability,observed[capability]] : caps.map(c=>[c,observed[c]]));
-            if(cuaAndroid && authority.subagentId && snapshot) parts.push(delegationDigest(snapshot));
-            const contract=digest(parts);
-            const claim = await this.policy.claim({authority,server:entry.server.id,name,contract,args:owned,operationId},
-              cuaAndroid && mutation && capability==='sensitive');
-            if(cuaAndroid && claim.kind==='pending' && await currentAccess()) {
-              classification='approval_pending';
-              return {output:[{type:'text',text:JSON.stringify({status:'pending',approval:{id:claim.approval.id,actor:authority.actor,
-                scope:authority.scope,server:'cua',tool:tool.name,expiresAt:claim.approval.expires_at,replyChannel:authority.replyChannel}})}]};
+              ? Object.entries(initialList).filter(([id]) => id.startsWith('android:')).sort(([a], [b]) => a.localeCompare(b)) : null);
+            const parts: unknown[] = [toolNames(entry.catalog, current).fullDigest, revision, grant];
+            if (cuaAndroid) parts.push('android-online-v1', capability ? [capability, observed[capability]] : caps.map(c => [c, observed[c]]));
+            if (cuaAndroid && authority.subagentId && snapshot) parts.push(delegationDigest(snapshot));
+            const contract = digest(parts);
+            const claim = await this.policy.claim({ authority, server: entry.server.id, name, contract, args: owned, operationId },
+              cuaAndroid && mutation && capability === 'sensitive');
+            if (claim.kind === 'result') { classification = 'receipt'; return claim.result; }
+            const accessOk = await currentAccess();
+            if (cuaAndroid && claim.kind === 'pending' && accessOk) {
+              classification = 'approval_pending';
+              return { output: [{ type: 'text', text: JSON.stringify({ status: 'pending', approval: { id: claim.approval.id, actor: authority.actor,
+                scope: authority.scope, server: 'cua', tool: tool.name, expiresAt: claim.approval.expires_at, replyChannel: authority.replyChannel } }) }] };
             }
             if (claim.kind === 'execute') claimId = claim.id;
-            if (claim.kind === 'pending' || !await currentAccess()) {
+            if (claim.kind === 'pending' || !accessOk) {
               classification = 'denied';
-              const result = mcpFailure(classification);
-              if (claimId) await this.policy.finish(claimId,result);
-              return result;
+              const failure = mcpFailure(classification);
+              if (claimId) await this.policy.finish(claimId, failure);
+              return failure;
             }
-            if (claim.kind === 'result') { classification = 'receipt'; return claim.result; }
           }
           signal.throwIfAborted();
           // The directory bridge permits one in-flight operation per logical MCP session. Use one
           // budgeted child session per Android lane; never cancel/tear down the desktop session.
-          const invoke=async(c:McpConnection)=>{
-            if(cuaAndroid && !await currentAccess()) throw new Error('denied');
-            signal.throwIfAborted();dispatched=mutation;
-            const visible=permitted(before);
-            const android=tool.name==='list_spaces' ? {version:1,op:'list_spaces',scope,spaces:visible?.filter(id=>id.startsWith('android:'))??'bound'} :
-              cuaAndroid ? {version:1,op:tool.name,scope,space,caps,...(capability ? {tool:owned.tool,argsDigest:digest(owned.arguments??{}),...issueAndroidClaim(claimId),reviewed:capability==='sensitive'} : {})} : undefined;
-            return c.callTool(tool.name,owned,{scope,...(android?{android}:{})},signal);
+          const invoke = async (c: McpConnection, recheck: boolean) => {
+            if (recheck && !await currentAccess()) throw new Error('denied');
+            signal.throwIfAborted(); dispatched = mutation;
+            const visible = permitted(before);
+            const android = tool.name === 'list_spaces' ? { version: 1, op: 'list_spaces', scope, spaces: visible?.filter(id => id.startsWith('android:')) ?? 'bound' } :
+              cuaAndroid ? { version: 1, op: tool.name, scope, space, caps, ...(capability ? { tool: owned.tool, argsDigest: digest(owned.arguments ?? {}), ...issueAndroidClaim(claimId), reviewed: capability === 'sensitive' } : {}) } : undefined;
+            return c.callTool(tool.name, owned, { scope, ...(android ? { android } : {}) }, signal);
           };
-          const remote = cuaAndroid && laneKey!==undefined ? await this.reserved(async()=>{
-            const child=await McpConnection.open(entry.server,this.env,this.config.limits,signal,()=>{});
-            try{return await invoke(child);}finally{await child.close();}
-          }) : await invoke(connection);
+          const remote = laneKey !== undefined ? await this.reserved(async () => {
+            const child = await McpConnection.open(entry.server, this.env, this.config.limits, signal, () => {});
+            try { return await invoke(child, cuaAndroid); } finally { await child.close(); }
+          }) : await invoke(connection!, false);
           outputBytes = jsonBytes(remote);
           // 在途撤权时丢弃设备内容。写操作一旦发出，失去回执后就不能安全地重试。
           const access = await currentAccess();
           if (!access) {
             classification = mutation ? 'outcome_unknown' : 'denied';
-            const result = mcpFailure(classification);
-            if (claimId) await this.policy.finish(claimId,result,true);
-            return result;
+            const failure = mcpFailure(classification);
+            if (claimId) await this.policy.finish(claimId, failure, true, undefined, cuaAndroid);
+            return failure;
           }
-          const {effective} = access;
-          if(protectedDirectory) publication.allowed=async()=>{
-            const final=await currentAccess();
-            return !signal.aborted && !!final && (!effective || effective.every(id=>final.effective?.includes(id)));
-          };
-          const result = await cuaResult(tool.name,owned,remote,effective,this.config.limits,this.env,authority.scope,revision,caps);
+          const { effective } = access;
+          const result = await cuaResult(tool.name, owned, remote, effective, this.config.limits, this.env, authority.scope, revision, caps);
           const savedImages = tool.name === 'call_tool' && Boolean(result.output?.some(part => part.type === 'image'));
+          const safeStore = cuaAndroid || protectedDirectory;
           if (claimId) {
             if (result.isError) {
               if (remote.isError) {
-                if (!await currentAccess()) {
+                if (savedImages && !await currentAccess()) {
                   classification = 'outcome_unknown';
                   const unknown = mcpFailure(classification);
-                  await this.policy.finish(claimId,unknown,true,undefined,cuaAndroid);
+                  await this.policy.finish(claimId, unknown, true, undefined, cuaAndroid);
                   return unknown;
                 }
                 classification = 'remote_error';
-                await this.policy.finish(claimId,result,false,(cuaAndroid || protectedDirectory)?mcpFailure('already_dispatched'):undefined,cuaAndroid || protectedDirectory);
+                await this.policy.finish(claimId, result, false, safeStore ? mcpFailure('already_dispatched') : undefined, safeStore);
+                publication.allowed = cuaAndroid || protectedDirectory
+                  ? async () => !signal.aborted && !!(await currentAccess())
+                  : undefined;
                 return result;
               }
               classification = 'outcome_unknown';
               const unknown = mcpFailure(classification);
-              await this.policy.finish(claimId,unknown,true,undefined,cuaAndroid);
+              await this.policy.finish(claimId, unknown, true, undefined, cuaAndroid);
               return unknown;
             }
-            if (!await currentAccess()) {
+            if (savedImages && !await currentAccess()) {
               classification = 'outcome_unknown';
               const unknown = mcpFailure(classification);
-              await this.policy.finish(claimId,unknown,true,undefined,cuaAndroid);
+              await this.policy.finish(claimId, unknown, true, undefined, cuaAndroid);
               return unknown;
             }
-            await this.policy.finish(claimId,result,false,(cuaAndroid || protectedDirectory)?mcpFailure('already_dispatched'):undefined,cuaAndroid || protectedDirectory);
+            await this.policy.finish(claimId, result, false, safeStore ? mcpFailure('already_dispatched') : undefined, safeStore);
           }
           if (tool.name === 'list_spaces') {
             // 读取别名需要额外的存储请求。发布结果前按最新会话和设备授权收口。
-            const latest = permitted(await assignments()), target = await authorized();
-            if (!target || callerScope(target) !== scope || !await this.current(entry) ||
-                (latest && effective?.some(id => !latest.includes(id)))) { classification = 'denied'; return mcpFailure(classification); }
+            publication.allowed = async () => {
+              if (signal.aborted) return false;
+              const final = await currentAccess();
+              return !!final && (!effective || effective.every(id => final.effective?.includes(id)));
+            };
+          } else if (cuaAndroid) {
+            if (!claimId && savedImages && !await currentAccess()) {
+              classification = 'denied'; return mcpFailure(classification);
+            }
+            publication.allowed = async () => !signal.aborted && !!(await currentAccess());
           } else if (!claimId && savedImages) {
             // 只读 call_tool 保存截图需要额外的存储请求，落盘前按当前目标设备授权收口。
             if (!await currentAccess()) { classification = 'denied'; return mcpFailure(classification); }
@@ -445,8 +485,8 @@ export class ThreadMcp {
           return result;
         }
         const grantRevision = isEnvironmentTool(tool.name) && authority.scope !== 'owner' ? (await this.policy.grant(authority.scope, entry.server.id))?.revision : undefined;
-        const mutation=!(entry.server.tools.readOnly ?? entry.server.tools.eventAllow).includes(tool.name);
-        if(mutation) {
+        const mutation = !(entry.server.tools.readOnly ?? entry.server.tools.eventAllow).includes(tool.name);
+        if (mutation) {
           const claim = await this.policy.claim({ authority, server: entry.server.id, name, contract: toolNames(entry.catalog, current).fullDigest,
             args: owned, operationId }, mutation && await this.policy.requiresApproval(authority, entry.server, tool.name));
           if (claim.kind === "result") { classification = "receipt"; return claim.result; }
@@ -461,33 +501,33 @@ export class ThreadMcp {
         const currentAuthority = await authorized();
         if (!currentAuthority || callerScope(currentAuthority) !== scope || !await this.current(entry)) {
           classification = "denied";
-          const result = mcpFailure(classification);
-          if (claimId) await this.policy.finish(claimId, result);
-          return result;
+          const failure = mcpFailure(classification);
+          if (claimId) await this.policy.finish(claimId, failure);
+          return failure;
         }
         const environments = isEnvironmentTool(tool.name) ? intersectEnvironments(await this.policy.environments(currentAuthority, entry.server), environmentLimit) : undefined;
         const grantChanged = grantRevision !== undefined && (await this.policy.grant(currentAuthority.scope, entry.server.id))?.revision !== grantRevision;
         if (grantChanged || environments && !environmentCallAllowed(environments, tool.name, owned)) {
-          classification = 'denied'; const result = mcpFailure(classification);
-          if (claimId) await this.policy.finish(claimId, result);
-          return result;
+          classification = 'denied'; const failure = mcpFailure(classification);
+          if (claimId) await this.policy.finish(claimId, failure);
+          return failure;
         }
         signal.throwIfAborted(); dispatched = true;
-        const remote = await connection.callTool(tool.name, owned, { scope, ...(environments ? { environments } : {}) }, signal);
+        const remote = await connection!.callTool(tool.name, owned, { scope, ...(environments ? { environments } : {}) }, signal);
         outputBytes = jsonBytes(remote);
-        const result = convertMcpResult(remote, output, this.config.limits);
-        classification = remote.isError ? "remote_error" : result.isError ? "result_rejected" : "ok";
-        if(claimId) await this.policy.finish(claimId,result);
-        return result;
-      },laneKey);
+        const converted = convertMcpResult(remote, output, this.config.limits);
+        classification = remote.isError ? "remote_error" : converted.isError ? "result_rejected" : "ok";
+        if (claimId) await this.policy.finish(claimId, converted);
+        return converted;
+      }, laneKey);
     } catch (error) {
       if (error instanceof McpPolicyError) { classification = "operation_" + error.code; return mcpFailure(classification); }
       errorCode = mcpErrorCode(error);
       classification = dispatched ? "outcome_unknown" : "not_started";
-      if (claimId) await this.policy.finish(claimId, mcpFailure(classification, errorCode), dispatched,undefined,cuaAndroid || protectedDirectory);
-      // Cancellation/queue pressure/remote denial on A is not a transport failure on B.
-      // A genuinely disconnected reverse transport is recovered by the serialized prepare path.
-      if(!cuaAndroid) { await entry.connection?.close(); entry.connection = undefined; entry.changed++; }
+      if (claimId) await this.policy.finish(claimId, mcpFailure(classification, errorCode), dispatched, undefined, cuaAndroid || protectedDirectory);
+      // Cancellation/queue pressure/remote denial on an isolated Android lane is not a transport failure on desktop.
+      // When laneKey is undefined (connections === 1), an Android error used the shared entry.connection directly.
+      if (!(cuaAndroid && laneKey !== undefined)) { await entry.connection?.close(); entry.connection = undefined; entry.changed++; }
       if (context.abortSignal?.aborted) throw error;
       return mcpFailure(classification, errorCode);
     } finally {
@@ -542,34 +582,38 @@ export class ThreadMcp {
     current: (original: McpAuthority) => Promise<McpReviewOrigin | undefined>) {
     const row = await this.policy.decide(scope, id, decision, reviewer);
     if (decision === "reject") return { status: "rejected" as const };
-    let result = mcpFailure("denied"), privateAndroid=false;
+    let result = mcpFailure("denied"), isAndroid = false, privateAndroid = false;
     try {
       let original: unknown, args: unknown;
       try { original = JSON.parse(row.authority_json); args = JSON.parse(row.args_json); }
       catch { return { status: "denied" as const }; }
-      if(row.server_id==='cua' && args && typeof args==='object' && 'space' in args && typeof args.space==='string' && args.space.startsWith('android:')) privateAndroid=true;
       if (!Check(McpAuthoritySchema, original)) return { status: "denied" as const };
-      const resolved=privateAndroid && row.server_id==='cua' && original.subagentId ? await current(original) : undefined;
-      const snapshot=resolved && 'snapshot' in resolved ? resolved.snapshot : undefined;
+      isAndroid = row.server_id === 'cua' && Boolean(args && typeof args === 'object' && 'space' in args && typeof args.space === 'string' && args.space.startsWith('android:'));
+      privateAndroid = isAndroid && original.scope !== 'owner';
+      const resolved = isAndroid && original.subagentId ? await current(original) : undefined;
+      const snapshot = resolved && 'snapshot' in resolved ? resolved.snapshot : undefined;
       // Reopen only the named child's persisted delegation, never today's parent catalog. The claim
       // also binds its original digest. Re-read the active mission on every dispatch/delivery check.
-      const frozen=snapshot && delegationDigest(snapshot);
+      const frozen = snapshot && delegationDigest(snapshot);
       const authorize = async () => {
-        const live=await current(original);
-        if(frozen && (!live || !('snapshot' in live) || delegationDigest(live.snapshot)!==frozen)) return;
-        const authority=live && ('authority' in live ? live.authority : live);
+        const live = await current(original);
+        if (frozen && (!live || !('snapshot' in live) || delegationDigest(live.snapshot) !== frozen)) return;
+        const authority = live && ('authority' in live ? live.authority : live);
         return authority && Check(McpAuthoritySchema, authority) && authority.kind === original.kind && authority.owner === original.owner
           && authority.scope === original.scope && authority.actor === original.actor && authority.generation === original.generation
           && authority.replyChannel === original.replyChannel && authority.subagentId === original.subagentId ? authority : undefined;
       };
       result = await this.invoke({ name: row.tool_name, args, operationId: row.operation_id, snapshot }, authorize);
-      // The reviewer is not the original recipient. Never forward a native device payload to the admin RPC.
-      // Failures after dispatch can contain private remote text too; expose only a local status.
+      // For non-owner approvals, the admin reviewer is not the original recipient; never forward
+      // private device payloads or remote error text to the admin RPC.
       if (privateAndroid) {
         const stored = await this.policy.approval(id, scope);
-        return { status: "reviewed" as const, result: stored.status === "succeeded"
-          ? { output: [{ type: "text" as const, text: "already_dispatched" }] }
-          : mcpFailure(stored.status === "unknown" ? "outcome_unknown" : "denied") };
+        if (stored.status === "succeeded") {
+          return { status: "reviewed" as const, result: { output: [{ type: "text" as const, text: "already_dispatched" }] } };
+        }
+        if (stored.status === "unknown") return { status: "reviewed" as const, result: mcpFailure("outcome_unknown") };
+        const dispatchedRemoteError = stored.status === "rejected" && Boolean(stored.result_json?.includes('"already_dispatched"'));
+        return { status: "reviewed" as const, result: mcpFailure(dispatchedRemoteError ? "remote_error" : "denied") };
       }
       return { status: "reviewed" as const, result };
     } finally {

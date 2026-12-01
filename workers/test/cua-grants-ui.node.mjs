@@ -481,6 +481,7 @@ test('Android 配对按钮只显式签发一次，隐藏后页面不再保留图
   });
   ui.initCuaGrants();await ui.loadCuaGrants();assert.equal(calls,0);await page.click(btn);
   assert.equal(calls,1);assert.equal(box.hidden,false);assert.equal(box.querySelector('img').getAttribute('src'),'data:image/png;base64,iVBORw==');
+  assert.equal(box.querySelector('a[download="joule-android-pair.png"]').getAttribute('href'),'data:image/png;base64,iVBORw==');
   assert.ok(!JSON.stringify([...page.storage.values()]).includes('iVBOR'));await page.click(buttonWithText(box,'隐藏二维码'));assert.equal(box.hidden,true);assert.equal(box.querySelector('img'),null);
 });
 
@@ -499,7 +500,13 @@ test('Android 能力针对已分配设备及单个会话保存，其他会话不
   const get=scope=>cardBySpace(page,a).querySelector('[data-native-scope="'+scope+'"]');
   const checks=get(q).querySelectorAll('input');assert.ok([...checks].every(c=>!c.hasAttribute('checked')));
   assert.ok(get(g).querySelector('input').hasAttribute('checked'));
-  toggleCheckbox(page,checks[1],true);await page.click(buttonWithText(get(q),'保存此会话能力'));
+  toggleCheckbox(page,checks[1],true);
+  // 重渲染（例如搜索筛选）不会丢失未保存的能力勾选草稿
+  const search=page.document.getElementById('cua-search');
+  search.value='ui-caps';search.dispatchEvent(new page.window.Event('input'));
+  assert.equal(get(q).querySelectorAll('input')[1].checked,true);
+  assert.equal(buttonWithText(get(q),'保存此会话能力').disabled,false);
+  await page.click(buttonWithText(get(q),'保存此会话能力'));
   assert.deepEqual(puts,[{space:a,scope:q,caps:['interaction'],expectedRevision:'initial'}]);
   assert.deepEqual(view.grants[1].capabilities[a],['screen']);
 });

@@ -13,8 +13,8 @@ StateDirectory=cs-agent-cua-pairing
 StateDirectoryMode=0700
 ReadWritePaths=/var/lib/cs-agent-cua
 EnvironmentFile=/etc/cs-agent/cua/bridge.env
-# Site/authority data are not delivered in the release archive.
-EnvironmentFile=-/opt/cs-agent/cua/android-managed.env
+# Optional non-secret Android driver settings; keeps desktop-only deployments untouched.
+EnvironmentFile=-/etc/cs-agent/cua-android.env
 ReadWritePaths=-/var/lib/cs-agent-cua-android
 Environment=CUA_SOCKET_PATH=/run/cs-agent-cua/cua.sock
 ExecStart=/usr/bin/node /opt/cs-agent/cua/reverse-mcp-bridge.cjs

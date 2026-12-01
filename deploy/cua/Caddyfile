@@ -34,7 +34,7 @@ relay.example.org {
 		}
 	}
 	# Empty wildcard is valid on desktop-only hosts.
-	import /opt/cs-agent/cua/android-route*.caddy
+	import /etc/caddy/cua-android*.caddy
 	import join computer-alpha 18181
 	import join computer-bravo 18182
 	handle {

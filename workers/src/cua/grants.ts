@@ -1,5 +1,5 @@
 import { Check } from 'typebox/value';
-import { CuaCapsInput, Caps, CuaDeviceGrantInput, CuaGrantInput, CuaNameInput, CuaScope, type CuaGrantList } from './contracts';
+import { CuaCapsInput, CuaDeviceGrantInput, CuaGrantInput, CuaNameInput, CuaScope, type CuaGrantList } from './contracts';
 
 /** 配置和授权共用 Registry SQLite。连接变化与清退旧授权在同一次 SQL 写入中生效。 */
 export class CuaGrants {
@@ -85,10 +85,20 @@ export class CuaGrants {
     return Object.fromEntries(Array.from(rows,row => [row.space_id,row.grant_id]));
   }
 
-  capEpochs(scope:string,revision:string,space?:string,grant?:string):Record<string,Record<string,string>> {
-    if(!Check(CuaScope,scope) || this.serverRevision()!==revision)return {};
-    const rows=this.storage.sql.exec<{space_id:string;cap_epochs:string}>("SELECT space_id,cap_epochs FROM cua_device_grants WHERE scope=? AND server_revision=? AND space_id LIKE 'android:%' AND (? IS NULL OR (space_id=? AND grant_id=?))",scope,revision,space??null,space??null,grant??null);
-    return Object.fromEntries(Array.from(rows,r=>[r.space_id,JSON.parse(r.cap_epochs)]));
+  capEpochs(scope: string, revision: string, space?: string, grant?: string): Record<string, Record<string, string>> {
+    if (!Check(CuaScope, scope) || this.serverRevision() !== revision) return {};
+    const rows = space !== undefined && grant !== undefined
+      ? this.storage.sql.exec<{ space_id: string; cap_epochs: string }>(
+        "SELECT space_id,cap_epochs FROM cua_device_grants WHERE scope=? AND server_revision=? AND space_id=? AND grant_id=? AND space_id LIKE 'android:%'",
+        scope, revision, space, grant)
+      : space !== undefined
+      ? this.storage.sql.exec<{ space_id: string; cap_epochs: string }>(
+        "SELECT space_id,cap_epochs FROM cua_device_grants WHERE scope=? AND server_revision=? AND space_id=? AND space_id LIKE 'android:%'",
+        scope, revision, space)
+      : this.storage.sql.exec<{ space_id: string; cap_epochs: string }>(
+        "SELECT space_id,cap_epochs FROM cua_device_grants WHERE scope=? AND server_revision=? AND space_id LIKE 'android:%'",
+        scope, revision);
+    return Object.fromEntries(Array.from(rows, r => [r.space_id, JSON.parse(r.cap_epochs)]));
   }
 
   setCapabilities(input:CuaCapsInput,verified?:string) {

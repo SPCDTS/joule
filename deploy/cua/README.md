@@ -58,21 +58,16 @@ REVERSE_MCP_TOKEN=<管理员生成并在服务凭据中保存的令牌>
 3. 在 GitHub 仓库的 **Settings → Environments → vps** 仅放行 `main` 分支，配置四项环境秘密。用 `VPS_HOST`、`VPS_PORT` 填写已经开放的 SSH 地址和端口，`VPS_DEPLOY_KEY` 填写这把专用私钥。`VPS_KNOWN_HOSTS` 填写 `cua-vps ssh-ed25519 <主机公钥>`，主机公钥取自已经核对指纹的管理员 SSH 记录。桥的业务令牌继续由 VPS 上的 `bridge.env` 提供。
 4. 手动运行主分支 `ci` 可重试当前版本。部署会等待本次桥进程成功连接 Worker，并检查目录服务和 Unix socket。升级失败时自动恢复原先的程序和受管配置（授权体系不匹配时 Android 保持禁用）；中断的部署会在下次发布时先恢复。可在 VPS 运行 `cat /opt/cs-agent/cua/.ci-release` 核对最近一次成功的提交，并用 `journalctl -u cua-directory-bridge` 查启动原因。
 
-### Android 选择启用（与桌面属于同一发布事务）
+### Android 选择启用（沿用 2 文件 CI 发布包）
 
-仅桌面主机无需 Caddy 变更、Android 状态、手机或新凭据。先按上节在**另行批准的**维护窗口核对并更新 root 持有的受限接收器。旧接收器会拒绝四文件归档而不修改现网。不要给 CI 写入接收器、共享 Caddy 主配置、绑定、授权或消费记录的权限。
+仅桌面主机无需 Caddy 变更、Android 状态、手机或新凭据；`deploy Cua VPS` 仍打包并原子替换 `reverse-mcp-bridge.cjs` 与 `cua-directory-bridge.service` 两个固定文件，直接兼容现有 VPS 接收器。
 
-Android 首次选择启用是站点配置，不是另装服务：将模板中仅匹配 Android 的 import 放进原 TLS 站点、放在原桌面 join 前；保留桌面匹配和兜底，不要覆盖共享 Caddyfile。确保 Caddy 能读取 root 持有的发布目录，443 可在回环通过站点名称完成受信 TLS。管理模式固定回环端口 18876。创建或沿用私有的 `/var/lib/cs-agent-cua-android`（服务账号拥有，0700），不要从旧备份拷回状态。将下列**非秘密**站点文件作为 `/etc/cs-agent/cua/android.json` 安装：root 可写，服务账号可读、不可写；清除旧 bridge.env/drop-in 手工 Android 启动参数及旧路由，避免绕开受管禁用开关。
+Android 首次选择启用为 VPS 站点可选配置，不另起第二套反向桥服务（详细手机端操作见 [Android 接入说明](../android/README.md)）：
+1. 保持 `/etc/cs-agent/cua` 为 `0700 root:root` 密钥目录；创建 `/var/lib/cs-agent-cua-android`（`0700 cua-directory:cua-directory`），并在 `/etc/cs-agent/cua-android.json`（`0640 root:cua-directory`）写入站点配置，在 `/etc/cs-agent/cua-android.env`（`0640 root:cua-directory`）写入 `CUA_ANDROID_CONFIG=/etc/cs-agent/cua-android.json`。
+2. 在 Caddy 公网 TLS 站点内桌面 `import join` 前导入 `/etc/caddy/cua-android.caddy`（即 [Caddyfile.inc](../android/Caddyfile.inc)），并确认 `(join)` 包含 `not header Sec-WebSocket-Protocol joule-android-v1`。
+3. 启用了 `/etc/cs-agent/cua-android.json` 时，CI 发布接收器 `receive.py` 在桥连接后额外轮询校验 `127.0.0.1:18876` 监听与回环 TLS `/relay/v1/connect` 路由（仅当出现 `404 + X-Joule-Android-Route: worker-caps-v1` 时视为就绪），失败则自动回滚为上一版本。
 
-```json
-{"releaseProfile":"worker-caps-v1","state":"/var/lib/cs-agent-cua-android","maxDevices":2,"relay":"wss://relay.example.org/relay/v1/connect","port":18876}
-```
-
-从旧 native-v1 切换时，**先**由既有受控发布移走站点 opt-in、关闭 Android，确认共享 TLS 上 Android 不可达而桌面仍可用；**再**显式设置 worker-caps-v1 并发布。profile 不匹配仅拒装，不能当作已经停掉旧桥的证据。不得导入旧策略或自动补发能力。降级只能在已确认的桌面模式下进行，不恢复旧权限模型。在线授权输入由当前权限实现单独管理，发布器不读取、不生成、不恢复。授权体系或状态兼容性发生不兼容更改时，必须更换制品 env 的 profile，并经站点管理员独立确认新 profile；不可把新的权限模型伪装为旧 profile。已有 legacy alias 若需迁移必须从可信原配置保留 `space`。先清理不再使用的旧权限源；不要并行运行新旧 writer。
-
-发布只原子替换四个固定文件。GitHub 当前 main、运行、归档摘要、文件白名单及三个配置对照源码全部通过才写盘。无站点文件时下发空 Android 配置及惰性片段；相同桌面制品无需 reload Caddy。启用时同一 bridge PID 必须连接 Worker 且拥有预期 Android 监听 socket；通过回环 TLS 请求检查真实路由及后端应答，无需配对、任何设备私钥、已在线手机或一次性权限。失败（包括桌面仍在线但 Android 未加载）自动回滚，未完成的 journal 下次先恢复；站点文件只记录摘要，使同一程序的配置变更也触发重启；若站点已禁用、站点配置已变更或授权 profile 不兼容，回滚只恢复桌面，绝不重新启用早期权限模型。不要在发布期间并发编辑站点配置。要退回仅桌面，在经批准的维护窗口移走非秘密站点 opt-in，再使用既有受控发布；不删除、恢复或轮换绑定/凭据/授权版本/消费记录。
-
-本地隔离验收：构建 `npm --prefix runner run build:cua`，运行 `python3 -B -m unittest discover -s deploy/cua/ci` 和 `CADDY_BIN=/absolute/path/to/caddy python3 -B deploy/cua/ci/exercise.py`。后者使用临时 TLS、实际打包桥、独立 Caddy 和合成 WSS 手机/桌面对端。用正式 ThreadMcp / CuaGrants、SDK 和本地 SQLite 独立验证未授权零派发、真实一次消费和回滚后撤权（单独的 workerd 全测覆盖真实 DO/HTTP）。不使用系统 systemd、既有凭据或真实设备。Linux 用 /proc；macOS 隔离演练用 lsof 确认真实监听 PID，生产接收器仍使用 Linux /proc。可用 RC3_LEGACY_BRIDGE 指向已验证旧提交的本地打包桥，覆盖旧 profile 在线时拒装、先受控关闭并验证桌面再切换、以及仅桌面降级。需要 Node 24、OpenSSL、未占用的回环 18876 和 CI 固定版本 Caddy。
+本地隔离验收：构建 `npm --prefix runner run build:cua`，运行 `python3 -B -m unittest discover -s deploy/cua/ci` 和 `CADDY_BIN=/absolute/path/to/caddy python3 -B deploy/cua/ci/exercise.py`。后者使用动态分配回环端口、临时 TLS、实际打包桥、独立 Caddy 与正式 `ThreadMcp` / `CuaGrants` 验证仅桌面、启用 Android 与失败回滚。
 
 ### 共享 Caddy 时仅开放 443/TCP
 

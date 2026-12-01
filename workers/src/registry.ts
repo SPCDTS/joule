@@ -226,6 +226,18 @@ export class RegistryDO extends DurableObject<Env> {
     if (this.cuaAssigned(scope,serverRevision).length) return this.mcpServers.cuaDirectoryToolsJson(configDigest);
   }
   cuaCapEpochs(scope:string,revision:string,space?:string,grant?:string) {return this.cuaGrants.capEpochs(scope,revision,space,grant);}
+  cuaAccessState(scope: string, serverRevision: string, configDigest: string, space?: string, grant?: string): {
+    current: boolean;
+    grants?: Record<string, string>;
+    caps?: Record<string, Record<string, string>>;
+  } {
+    if (!MCP_CONFIG.enabled || !this.mcpServers.current('cua', configDigest)) return { current: false };
+    if (scope === 'owner') return { current: true };
+    const grants = this.cuaGrants.grantVersions(scope, serverRevision);
+    const grantId = space !== undefined ? (grant ?? grants[space]) : undefined;
+    const caps = space !== undefined && grantId ? this.cuaGrants.capEpochs(scope, serverRevision, space, grantId) : undefined;
+    return { current: true, grants, ...(caps ? { caps } : {}) };
+  }
   cuaCapsPut(input:import('./cua/contracts').CuaCapsInput,verified?:string) {return this.cuaGrants.setCapabilities(input,verified);}
   cuaGrantsList() { return this.cuaGrants.list(); }
   cuaNames(ids:string[],serverRevision:string) { return this.cuaGrants.names(ids,serverRevision); }

@@ -1,4 +1,5 @@
 import {
+  existsSync,
   realpathSync,
   readFileSync,
   writeFileSync,
@@ -32,13 +33,13 @@ export function decodeQR(bytes) {
     bytes.subarray(0, 8).toString('hex') !== '89504e470d0a1a0a' ||
     bytes.toString('ascii', 12, 16) !== 'IHDR'
   )
-    throw Error();
+    throw Error('invalid_png');
   const h = bytes.readUInt32BE(20),
     w = bytes.readUInt32BE(16);
-  if (!w || !h || h > 1536 || w > 1536 || bytes[28] !== 0) throw Error();
+  if (!w || !h || h > 1536 || w > 1536 || bytes[28] !== 0) throw Error('qr_image_too_large');
   const img = pngjs.PNG.sync.read(bytes),
     code = jsQR(new Uint8ClampedArray(img.data), w, h);
-  if (!code || code.data.length > 2048) throw Error();
+  if (!code || code.data.length > 2048) throw Error('qr_decode_failed');
   return JSON.parse(code.data);
 }
 function readQR(path) {
@@ -54,7 +55,7 @@ function readQR(path) {
       s.size > 2 * 1024 * 1024 ||
       s.nlink !== 1
     )
-      throw Error();
+      throw Error('invalid_qr_file');
     return decodeQR(readFileSync(fd));
   } finally {
     closeSync(fd);
@@ -63,24 +64,35 @@ function readQR(path) {
 const protocol = 'joule-android-v1';
 function privateDir(dir) {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
-  if (statSync(dir).mode & 0o077) throw Error();
+  if (statSync(dir).mode & 0o077) throw Error('state_dir_insecure');
+}
+function validHttpsOrigin(value) {
+  if (typeof value !== 'string' || !value.startsWith('https://')) return false;
+  try { return new URL(value).origin === value; } catch { return false; }
+}
+function validWssOrigin(value) {
+  if (typeof value !== 'string' || !value.startsWith('wss://')) return false;
+  try { return new URL(value).origin === value; } catch { return false; }
 }
 export async function claim(q, { dir, origin, relayOrigin, request = fetch }) {
   privateDir(dir);
+  const now = Date.now();
+  if (!validHttpsOrigin(origin)) throw Error('invalid_owner_origin');
+  if (!validWssOrigin(relayOrigin)) throw Error('invalid_relay_origin');
+  if (existsSync(join(dir, 'route.json'))) throw Error('already_enrolled');
   if (
     !q ||
     q.v !== 1 ||
     q.origin !== origin ||
-    new URL(origin).origin !== origin ||
-    !origin.startsWith('https://') ||
     q.claimUrl !== origin + '/cua/join/android/claim' ||
     typeof q.ticket !== 'string' ||
     q.ticket.length > 512 ||
-    !Number.isSafeInteger(q.expires) ||
-    Date.now() >= q.expires ||
-    q.expires > Date.now() + 600000
+    !Number.isSafeInteger(q.expires)
   )
-    throw Error();
+    throw Error('invalid_qr_payload');
+  if (now >= q.expires) throw Error('qr_expired');
+  // Tolerate up to 60s clock lag on mobile devices relative to edge Worker time.
+  if (q.expires > now + 660000) throw Error('qr_clock_skew');
   const key = join(dir, 'device.pem');
   try {
     writeFileSync(
@@ -107,15 +119,13 @@ export async function claim(q, { dir, origin, relayOrigin, request = fetch }) {
     },
     signal: AbortSignal.timeout(8000),
   });
-  if (!res.ok) throw Error();
+  if (!res.ok) throw Error('claim_http_' + res.status);
   const b = await res.json();
   if (
     !/^android:[a-z0-9-]{1,48}$/.test(b.space) ||
-    !relayOrigin.startsWith('wss://') ||
-    new URL(relayOrigin).origin !== relayOrigin ||
     b.relay !== relayOrigin + '/relay/v1/connect'
   )
-    throw Error();
+    throw Error('invalid_claim_response');
   writeFileSync(
     join(dir, 'route.json'),
     JSON.stringify({ space: b.space, relay: b.relay }),
@@ -231,9 +241,9 @@ export function localArc(tokenFile, port = 8080) {
         st.size < 1 ||
         st.size > 1024
       )
-        throw Error();
+        throw Error('arc_token_mode_invalid');
       const value = readFileSync(fd, 'utf8').trim();
-      if (!value || /[\r\n]/.test(value)) throw Error();
+      if (!value || /[\r\n]/.test(value)) throw Error('arc_token_invalid');
       return value;
     } finally {
       closeSync(fd);
@@ -242,6 +252,22 @@ export function localArc(tokenFile, port = 8080) {
   let seq = 0,
     session,
     version = '2025-11-25';
+  const decodeRpcMessage = (method, id, msg) => {
+    if (msg?.id !== id || msg.jsonrpc !== '2.0') return;
+    if ('result' in msg && msg.result !== undefined) return msg.result;
+    if (msg.error && method === 'tools/call') {
+      return { isError: true, content: [{ type: 'text', text: String(msg.error?.message || 'arc_error').slice(0, 500) }] };
+    }
+    throw Error('arc_rpc_error');
+  };
+  const parseSseData = (frame) => {
+    const data = frame
+      .split(/\r?\n/)
+      .filter((l) => l.startsWith('data:'))
+      .map((l) => l.slice(5).trimStart())
+      .join('\n');
+    return data ? JSON.parse(data) : undefined;
+  };
   async function rpc(method, params, note = false) {
     const id = ++seq,
       res = await fetch('http://127.0.0.1:' + port + '/mcp', {
@@ -263,8 +289,11 @@ export function localArc(tokenFile, port = 8080) {
         }),
       });
     if (method === 'initialize') session = res.headers.get('mcp-session-id');
-    if (note && [202, 204].includes(res.status)) return;
-    if (!res.ok) throw Error();
+    if (note && [200, 202, 204].includes(res.status)) {
+      await res.body?.cancel().catch(() => {});
+      return;
+    }
+    if (!res.ok) throw Error('arc_http_' + res.status);
     let bytes = 0,
       buffer = '';
     const decoder = new TextDecoder();
@@ -273,29 +302,35 @@ export function localArc(tokenFile, port = 8080) {
       ?.startsWith('text/event-stream');
     for await (const chunk of res.body) {
       bytes += chunk.length;
-      if (bytes > 7 * 1024 * 1024) throw Error();
+      if (bytes > 7 * 1024 * 1024) throw Error('arc_response_too_large');
       buffer += decoder.decode(chunk, { stream: true });
       if (sse) {
         let end;
         while ((end = /\r?\n\r?\n/.exec(buffer))) {
           const frame = buffer.slice(0, end.index);
           buffer = buffer.slice(end.index + end[0].length);
-          const data = frame
-            .split(/\r?\n/)
-            .filter((l) => l.startsWith('data:'))
-            .map((l) => l.slice(5).trimStart())
-            .join('\n');
-          if (data) {
-            const msg = JSON.parse(data);
-            if (msg.id === id && msg.jsonrpc === '2.0' && msg.result)
-              return msg.result;
+          const msg = parseSseData(frame);
+          if (msg) {
+            const decoded = decodeRpcMessage(method, id, msg);
+            if (decoded !== undefined) return decoded;
           }
         }
       }
     }
-    const msg = JSON.parse(buffer + decoder.decode());
-    if (msg.id !== id || msg.jsonrpc !== '2.0' || !msg.result) throw Error();
-    return msg.result;
+    const tail = buffer + decoder.decode();
+    if (sse) {
+      for (const frame of tail.split(/\r?\n\r?\n/)) {
+        const msg = parseSseData(frame);
+        if (msg) {
+          const decoded = decodeRpcMessage(method, id, msg);
+          if (decoded !== undefined) return decoded;
+        }
+      }
+      throw Error('arc_sse_incomplete');
+    }
+    const decoded = decodeRpcMessage(method, id, JSON.parse(tail));
+    if (decoded === undefined) throw Error('arc_rpc_mismatch');
+    return decoded;
   }
   return {
     async open() {
@@ -310,7 +345,7 @@ export function localArc(tokenFile, port = 8080) {
           init.protocolVersion,
         )
       )
-        throw Error();
+        throw Error('arc_incompatible_protocol');
       version = init.protocolVersion;
       await rpc('notifications/initialized', {}, true);
       let cursor;
@@ -319,11 +354,11 @@ export function localArc(tokenFile, port = 8080) {
       do {
         const r = await rpc('tools/list', cursor ? { cursor } : {});
         if (!Array.isArray(r.tools) || seen.has(cursor) || seen.size >= 64)
-          throw Error();
+          throw Error('arc_tools_list_invalid');
         seen.add(cursor);
         out.push(...r.tools);
         cursor = r.nextCursor;
-        if (out.length > 256) throw Error();
+        if (out.length > 256) throw Error('arc_too_many_tools');
       } while (cursor);
       return out;
     },
@@ -344,10 +379,11 @@ async function main() {
       downloads = join(process.env.HOME, 'downloads');
     if (
       !file ||
-      !/^[A-Za-z0-9_-]{1,64}\.png$/.test(file) ||
+      file.includes('..') ||
+      !/^[A-Za-z0-9][A-Za-z0-9._ -]{0,127}\.png$/i.test(file) ||
       !lstatSync(downloads).isDirectory()
     )
-      throw Error();
+      throw Error('invalid_png_filename');
     const qr = readQR(join(downloads, file));
     if (process.argv[2] === 'check-file') {
       if (
@@ -355,7 +391,7 @@ async function main() {
         qr.probe !== 'joule-android-preflight' ||
         Object.keys(qr).length !== 2
       )
-        throw Error();
+        throw Error('invalid_preflight_qr');
       console.log('Sample verified; no claim attempted');
       return;
     }
@@ -370,14 +406,14 @@ async function main() {
         stdio: 'ignore',
         timeout: 120000,
       });
-      if (statSync(png).size > 2 * 1024 * 1024) throw Error();
+      if (statSync(png).size > 2 * 1024 * 1024) throw Error('qr_image_too_large');
       await claim(readQR(png), options);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
     return;
   }
-  if (process.argv[2] !== 'run') throw Error();
+  if (process.argv[2] !== 'run') throw Error('unsupported_command');
   const defaultCache = join(process.env.HOME, '.arc-lan-auth-v1');
   if (!process.env.ARC_TOKEN_FILE) {
     const d = lstatSync(defaultCache);
@@ -386,15 +422,20 @@ async function main() {
       d.uid !== process.getuid() ||
       (d.mode & 0o777) !== 0o700
     )
-      throw Error();
+      throw Error('arc_cache_dir_insecure');
   }
+  const rawPort = process.env.ARC_PORT;
+  const arcPort = rawPort === undefined || rawPort === '' ? 8080 : Number(rawPort);
+  if (!Number.isInteger(arcPort) || arcPort < 1024 || arcPort > 65535) throw Error('invalid_arc_port');
   const route = JSON.parse(readFileSync(join(dir, 'route.json'))),
     key = createPrivateKey(readFileSync(join(dir, 'device.pem')));
   if (
+    !validWssOrigin(process.env.JOULE_RELAY_ORIGIN) ||
     !route.relay.startsWith('wss://') ||
     route.relay !== process.env.JOULE_RELAY_ORIGIN + '/relay/v1/connect'
   )
-    throw Error();
+    throw Error('invalid_relay_origin');
+  let backoffMs = 2000;
   for (;;) {
     try {
       await connect({
@@ -404,19 +445,23 @@ async function main() {
         arc: localArc(
           process.env.ARC_TOKEN_FILE ||
             join(process.env.HOME, '.arc-lan-auth-v1', 'arc.key'),
+          arcPort,
         ),
+        onReady: () => { backoffMs = 2000; },
       });
     } catch {}
-    await new Promise((r) => setTimeout(r, 4000 + Math.random() * 2000));
+    await new Promise((r) => setTimeout(r, backoffMs + Math.random() * 1000));
+    backoffMs = Math.min(30000, backoffMs * 2);
   }
 }
 if (
   process.argv[1] &&
   import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href
 )
-  main().catch(() => {
+  main().catch((err) => {
+    const code = typeof err?.message === 'string' && /^[a-z0-9_]{1,48}$/.test(err.message) ? err.message : 'error';
     console.error(
-      'Android operation failed; do not replay enrollment automatically',
+      'Android operation failed (' + code + '); do not replay enrollment automatically',
     );
     process.exitCode = 1;
   });

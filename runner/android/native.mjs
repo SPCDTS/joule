@@ -38,6 +38,8 @@ export function android({ http, state, review, space: legacySpace, maxDevices = 
   if (!dir.isDirectory() || dir.mode & 0o077) throw Error('bad configuration');
   const directory = registry(state, legacySpace, maxDevices);
   const peers = new Map();
+  const preAuth = new Set();
+  const maxPreAuth = Math.max(4, maxDevices + 3);
   const wss = new WebSocketServer({
     noServer: true,
     maxPayload: 8 * 1024 * 1024,
@@ -67,10 +69,11 @@ export function android({ http, state, review, space: legacySpace, maxDevices = 
       req.headers['sec-websocket-protocol'] !== protocol ||
       req.headers['x-cua-machine-id'] ||
       req.headers.origin ||
-      wss.clients.size >= maxDevices + 3
+      preAuth.size >= maxPreAuth
     )
       return s.destroy();
     wss.handleUpgrade(req, s, h, (ws) => {
+      preAuth.add(ws);
       const nonce = randomBytes(32).toString('hex'),
         timer = setTimeout(() => ws.terminate(), 5000);
       let p;
@@ -83,6 +86,7 @@ export function android({ http, state, review, space: legacySpace, maxDevices = 
       ws.on('pong', () => (alive = true));
       ws.on('error', () => ws.terminate());
       ws.once('close', () => {
+        preAuth.delete(ws);
         clearInterval(beat);
         clearTimeout(timer);
         if (p) invalidate(p);
@@ -95,7 +99,6 @@ export function android({ http, state, review, space: legacySpace, maxDevices = 
           if (!p) {
             const b = directory.get(space);
             if (
-              peers.has(space) ||
               m.type !== 'hello' ||
               m.space !== space ||
               !b ||
@@ -123,16 +126,23 @@ export function android({ http, state, review, space: legacySpace, maxDevices = 
               denied();
             const tools = new Map();
             for (const t of m.tools) {
-              if (
-                !/^android_[a-zA-Z0-9_]{1,110}$/.test(t.name) ||
-                !obj(t.inputSchema) ||
-                tools.has(t.name)
-              )
-                denied();
+              if (!obj(t) || typeof t.name !== 'string' || !/^android_[a-zA-Z0-9_]{1,110}$/.test(t.name) || !obj(t.inputSchema)) {
+                continue;
+              }
+              if (tools.has(t.name)) denied();
               tools.set(t.name, t);
             }
+            if (!tools.size) denied();
+            const prev = peers.get(space);
+            if (prev) {
+              invalidate(prev);
+              prev.ws.terminate();
+            } else if (peers.size >= maxDevices) {
+              denied();
+            }
+            preAuth.delete(ws);
             p = { ws, tools, space, binding: digest(b) };
-            peers.set(space,p);
+            peers.set(space, p);
             clearTimeout(timer);
             ws.send(JSON.stringify({ type: 'ready' }));
             return;
@@ -198,23 +208,16 @@ export function android({ http, state, review, space: legacySpace, maxDevices = 
         structuredContent: value,
       };
     }
-    if (
-      name !== 'call_tool' ||
-      !peer ||
-      !obj(args.arguments) ||
-      typeof args.tool !== 'string' ||
-      Object.keys(args).length !== 3
-    )
-      denied();
-    const g = permitted(scope, peer, args.tool,current,online,'call_tool');
-    if (
-      !g ||
-      !g.cap ||
-      peer.waiting ||
-      Object.keys(args.arguments).some(k=>!Object.hasOwn(peer.tools.get(args.tool).inputSchema.properties??{},k)) ||
-      !Check(peer.tools.get(args.tool).inputSchema, args.arguments)
-    )
-      denied();
+    if (name !== 'call_tool' || typeof args.tool !== 'string' || !obj(args.arguments) || Object.keys(args).length !== 3) {
+      throw Object.assign(Error('invalid_params'), { code: 'invalid_params' });
+    }
+    if (!peer) denied();
+    const g = permitted(scope, peer, args.tool, current, online, 'call_tool');
+    if (!g || !g.cap || peer.waiting) denied();
+    const schema = peer.tools.get(args.tool).inputSchema;
+    if (Object.keys(args.arguments).some(k => !Object.hasOwn(schema.properties ?? {}, k)) || !Check(schema, args.arguments)) {
+      throw Object.assign(Error('invalid_params'), { code: 'invalid_params' });
+    }
     if(online.tool!==args.tool || online.argsDigest!==digest(args.arguments) || (g.cap==='sensitive' && online.reviewed!==true)) denied();
     consume(state,online);
     const p = peer,

@@ -131,7 +131,6 @@ export async function devicePairing(request: Request, env: Env) {
     const server = await current(env);
     if (serverDigest(server) !== revision) throw new HttpError(401,'invalid_pairing');
     const publicKey = request.headers.get('X-Android-Public-Key') ?? '';
-    if (audience === 'android' && !/^[0-9a-f]{64}$/.test(publicKey)) throw new HttpError(400,'invalid_request');
     const result = await control(env,connectionDigest(server),audience === 'android'
       ? {action:'claim', invitation, publicKey} : {action:'claim',invitation,client},audience);
     if (audience === 'android') {

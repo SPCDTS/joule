@@ -1173,7 +1173,48 @@ it('spawned sibling cannot consume a real child Code Mode approval; old delegate
     await grant([]);expect((await childHost.subagentMcp(sibling,{...replay,operationId:'revoked'})).isError).toBe(true);
     await grant([chat]);expect((await childHost.subagentMcp(auth.subagentId,{...replay,operationId:'regranted'})).isError).toBe(true);
     const stale=await parent.mcpReviewApproval(chat,second!.id,'approve');expect(JSON.stringify(stale)).not.toContain('private-child-screen');expect(calls).toBe(1);
-  }finally{for(const id of ids)await parent.cancelSubagent(id);ws.close(1000);vi.restoreAllMocks();}
+  }finally{for(const id of ids)await parent.cancelSubagent(id);ws.close(1000);}
+});
+
+it('已完成子 agent 审批可正常执行一次，owner 自审敏感读操作返回结果且重放保持脱敏，纯 Android 目录也能完成自动启用',async()=>{
+  const registry=env.REGISTRY.getByName('main');
+  await admin('setup',{token:bearer.slice(7)});
+  const pendingSetup=await registry.mcpServerGet(id);
+  expect(await registry.cuaFinishSetup(pendingSetup.revision,['list_spaces','list_tools','call_tool'].map(name=>({name,inputSchema:{type:'object'}})))).toBe(true);
+  const activated=await registry.mcpServerGet(id);
+  expect(activated.server.tools.allow).toEqual(['list_spaces','list_tools','call_tool']);
+  await registry.mcpServerRemove(id,activated.revision);
+
+  const space='android:owner-done',args={space,service:'driver',tool:'android_get_clipboard',arguments:{}};
+  let calls=0;
+  const {ws}=await directoryNode(name=>{
+    if(name==='list_spaces')return {content:[{type:'text',text:JSON.stringify([{id:space,name:'owner-phone',os:'android',status:'ready'}])}]};
+    if(name==='call_tool'){calls++;return {content:[{type:'text',text:'owner-clipboard-secret'}]};}
+  });
+  const ownerThread=thread('owner'),childHost=createSubagentCapabilityHost(ownerThread),ids:string[]=[];
+  try{
+    twoModels([spawn('owner-child'),{text:'waiting'}],[
+      {tool:'codemode',args:{code:'const n=ALL_TOOLS.find(x=>x.name.startsWith("mcp_cua_call_tool_")).name;text(await tools[n]('+JSON.stringify(args)+'));'}},{text:'child-done'}
+    ]);
+    expect(await ownerThread.submit(input(1,'帮我看下手机剪贴板',10000001))).toEqual({status:'done'});
+    const list=await rows<{id:string;status:string}>('owner','SELECT id,status FROM subagents');
+    ids.push(...list.map(c=>c.id));expect(list).toHaveLength(1);
+    await vi.waitFor(async()=>expect(await rows<{status:string}>('owner',"SELECT status FROM subagents")).toMatchObject([{status:'done'}]));
+    const [approval]=await rows<{id:string;operation_id:string;tool_name:string}>('owner',"SELECT id,operation_id,tool_name FROM mcp_approvals WHERE status='pending'");
+    expect(approval).toBeTruthy();
+    const reviewed=await ownerThread.mcpReviewApproval('owner',approval!.id,'approve');
+    expect(reviewed.status).toBe('reviewed');
+    expect(JSON.stringify(reviewed.result)).toContain('owner-clipboard-secret');
+    expect(calls).toBe(1);
+    const receipts=await rows<{status:string;result_json:string}>('owner','SELECT status,result_json FROM mcp_invocations');
+    expect(receipts).toHaveLength(1);
+    expect(receipts[0]!.result_json).toContain('already_dispatched');
+    expect(receipts[0]!.result_json).not.toContain('owner-clipboard-secret');
+    await ownerThread.cancelSubagent(ids[0]!);
+    const replay=await childHost.subagentMcp(ids[0]!,{name:approval!.tool_name,args,operationId:'after-cancel'});
+    expect(replay.isError).toBe(true);
+    expect(calls).toBe(1);
+  }finally{for(const subId of ids)await ownerThread.cancelSubagent(subId);ws.close(1000);}
 });
 
 it('owner admin HTTP lists and approves the private QQ caller using only its original Cua grant',async()=>{
@@ -1210,7 +1251,7 @@ it('owner admin HTTP lists and approves the private QQ caller using only its ori
     const deadline=(calls[0] as {'joule/caller':{android:{expires:number}}})['joule/caller'].android.expires;
     expect(deadline).toBeGreaterThanOrEqual(issuingAfter+55_000);expect(deadline).toBeLessThanOrEqual(Date.now()+55_000);
     expect((await route('POST',decision)).status).toBe(409);expect(calls).toHaveLength(1);
-  }finally{for(const socket of loopbacks)socket.close();ws.close();vi.restoreAllMocks();}
+  }finally{for(const socket of loopbacks)socket.close();ws.close();}
 });
 
 it('online Android capabilities enforce per-device assignments, frozen intersection, capability ABA and reply revocation',async()=>{

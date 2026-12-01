@@ -31,9 +31,12 @@ process.once('SIGINT',stop);
 async function run() {
   // Optional software-only local driver. Desktop registration has no dependency on Android.
   let android;
-  if(process.env.CUA_ANDROID_CONFIG) {
-    try { android=await startAndroidDriver(process.env.CUA_ANDROID_CONFIG,controller.signal); }
-    catch { console.error('Android driver unavailable; desktop directory remains active.'); }
+  if (process.env.CUA_ANDROID_CONFIG) {
+    try { android = await startAndroidDriver(process.env.CUA_ANDROID_CONFIG, controller.signal); }
+    catch (err) {
+      const reason = err instanceof Error ? (err as NodeJS.ErrnoException).code || err.message : 'unknown';
+      console.error('Android driver unavailable (' + reason + '); desktop directory remains active.');
+    }
   }
   let retryMs = 1000;
   while (!controller.signal.aborted) {

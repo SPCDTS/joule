@@ -32,6 +32,10 @@ export const CREDENTIAL: Record<string, string> = { oauth: "OAuth（CIMD）", st
 export const ERRORS: Record<string, string> = {
   cua_directory_unavailable: "暂时无法读取 Cua 设备目录，请检查节点连接后刷新。",
   unknown_space: "设备已不在当前目录中，请刷新设备列表。",
+  pairing_full: "VPS 的设备配对名额已用完。",
+  pairing_unavailable: "VPS 配对服务暂不可用，请核对桥连接和设备接入配置。",
+  device_unavailable: "目标设备当前未就绪或已离线，请确认设备在线后重试。",
+  unassigned_space: "请先为该会话分配目标设备，再保存设备能力。",
   device_oauth_state: "授权请求已过期，请从当前标签页重新授权。",
   device_oauth_zone: "没有找到匹配的活动域名。请核对授权账户、部署域名或 DEVICE_TUNNEL_DOMAIN。",
   device_oauth_refresh_missing: "Cloudflare 未授予离线续期权限，请重新授权。",

@@ -112,7 +112,7 @@ test('single-device configuration migrates its exact binding, invitation and spe
   writeFileSync(file,raw);mkdirSync(used);const marker=digest([scope,legacy,method.name,g.version,0]);mkdirSync(join(used,marker));
   const policy=JSON.stringify({[scope]:{[legacy]:{[method.name]:g}}});writeFileSync(policyFile,policy);
   assert.throws(()=>registry(dir,undefined,2));assert.equal(readFileSync(file,'utf8'),raw);
-  const http=createServer(), backend=android({http,state:dir,space:legacy,maxDevices:2,policyFile,review,relay:'test'});
+  const http=createServer(), backend=android({http,state:dir,space:legacy,maxDevices:2,review,relay:'test'});
   t.after(()=>{backend.close();http.close();});
   assert.equal(backend.control({action:'claim',publicKey:b.publicKey,invitation:invite}).status,'used');
   const second=backend.control({action:'claim',publicKey:b.publicKey,invitation:randomUUID()});assert.equal(second.status,'ok');

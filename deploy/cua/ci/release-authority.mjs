@@ -27,7 +27,7 @@ export async function releaseAuthority(dir,session,count){
  raw.exec('CREATE TABLE mcp_servers (id TEXT PRIMARY KEY,config TEXT,secret TEXT);CREATE TABLE mcp_server_meta(key TEXT PRIMARY KEY,value TEXT);');
  raw.prepare('INSERT INTO mcp_servers VALUES(?,?,?)').run('cua',JSON.stringify(server),'fixture');
  const grants=new CuaGrants({sql,transactionSync:fn=>{raw.exec('BEGIN IMMEDIATE');try{const v=fn();raw.exec('COMMIT');return v;}catch(e){raw.exec('ROLLBACK');throw e;}}});grants.initialize();
- const reg={cuaCapEpochs:(...a)=>grants.capEpochs(...a),cuaGrantVersions:(...a)=>grants.grantVersions(...a),cuaDirectoryToolsJson:async()=>undefined,cuaNames:async()=>({})};
+ const reg={cuaCapEpochs:(...a)=>grants.capEpochs(...a),cuaGrantVersions:(...a)=>grants.grantVersions(...a),cuaAccessState:(s,rev,_d,sp,g)=>{const gr=grants.grantVersions(s,rev);const id=sp!==undefined?(g??gr[sp]):undefined;return {current:true,grants:gr,...(sp!==undefined&&id?{caps:grants.capEpochs(s,rev,sp,id)}:{})};},cuaDirectoryToolsJson:async()=>undefined,cuaNames:async()=>({})};
  const env={PUBLIC_ORIGIN:'https://worker.invalid',REGISTRY:{getByName:()=>reg},BRIDGE:{getByName:()=>({fetch:session})}};
  const db=new NodeSqliteDatabase(new DatabaseSync(join(dir,'thread.sqlite')));
  await db.exec(MCP_CATALOG_SCHEMA+'CREATE TABLE events(at INTEGER,kind TEXT,detail TEXT);');

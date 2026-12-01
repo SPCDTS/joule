@@ -1,36 +1,44 @@
-# Native Android driver in the Cua directory (opt-in; no rollout)
+# Android 设备接入（Cua 目录可选扩展）
 
-Only the existing managed reverse registration **cua** is needed. The Worker, admin Devices page, aliases and private/group device assignments use the same Cua revision and grant IDs as desktops. No Android MCP registration, reverse credential or second systemd service. Android and desktop remain separate drivers; Android IDs never go to the desktop Unix socket, and desktop-reported Android IDs are ignored.
+Android 设备通过现有 `cua` 反向通道（`cua-directory-bridge`）并入同一设备目录，共用管理台设备卡、别名与会话授权；不另建独立 MCP 服务或第二套守护进程。未显式配置站点开关时默认不启用，不影响既有桌面设备接入。
 
-## Optional configuration — testing and managed release
+## 一、VPS 可选开通步骤
 
-For the controlled VPS artifact and rollback, follow [the existing Cua deployment](../cua/README.md); do not install another unit, copy driver code, or update the live site from a PR. The following is the standalone local test configuration, not a second release procedure. The existing directory bridge can read an administrator-controlled absolute JSON path in `CUA_ANDROID_CONFIG`. Without it Android is disabled; desktop behavior is unchanged. Example (non-secret placeholders):
+1. **准备状态目录与非秘密站点配置**（将 `/etc/cs-agent/cua` 继续保持为 `0700 root:root` 密钥目录，把非秘密 Android 配置放在服务账号可读的独立路径）：
 
-```json
-{"releaseProfile":"worker-caps-v1","state":"/private/android-state","maxDevices":2,"relay":"wss://relay.example/relay/v1/connect","port":18876}
-```
+   ```sh
+   install -d -m 0700 -o cua-directory -g cua-directory /var/lib/cs-agent-cua-android
+   cat > /etc/cs-agent/cua-android.json <<'EOF'
+   {"releaseProfile":"worker-caps-v1","state":"/var/lib/cs-agent-cua-android","maxDevices":2,"relay":"wss://r-cua.example.org/relay/v1/connect","port":18876}
+   EOF
+   chown root:cua-directory /etc/cs-agent/cua-android.json
+   chmod 0640 /etc/cs-agent/cua-android.json
 
-Provide a private writable driver state directory. The production bridge does not read the former policy file; preserve historical files only for backup, not for online authorization. The bridge process must have only the necessary filesystem access. For migration stop the old driver before changing ownership/listeners; retain live binding, grant and consumption state outside the release journal. Do not start a second writer or automatically modify any group grants. Preserve the original named legacy slot only via the `space` configuration field from **trusted original configuration**; a v1 binding did not record its alias. Keep binding.json, policy, used markers and versions intact. New device IDs derive from Ed25519 public keys; duplicate keys or invitations are rejected.
+   cat > /etc/cs-agent/cua-android.env <<'EOF'
+   CUA_ANDROID_CONFIG=/etc/cs-agent/cua-android.json
+   EOF
+   chown root:cua-directory /etc/cs-agent/cua-android.env
+   chmod 0640 /etc/cs-agent/cua-android.env
+   ```
 
-Phone connects **directly to the VPS**, on the existing TLS site and `/relay/v1/connect` with Android subprotocol. The Android matcher routes only to the independent loopback listener. No Mac, ADB, USB forwarding, broad filesystem access, or desktop driver between phone and VPS. The ordinary directory bridge connects to the Worker over its existing WSS credential. Enable the existing Cua service and approved wrappers before issuing `cua_pair_device(platform=android)`. Tickets keep separate Android HMAC domain/method, expiry and claim URL: a desktop ticket cannot claim Android or vice versa. The phone generates its key locally; private key and ARC credential never leave it.
+2. **配置 Caddy 子协议分流**：将 [Caddyfile.inc](Caddyfile.inc) 安装到 `/etc/caddy/cua-android.caddy`（`0644 root:root`），确保共享 443 TLS 站点内的 `import /etc/caddy/cua-android*.caddy` 位于桌面 `import join ...` 之前，且 `(join)` 包含 `not header Sec-WebSocket-Protocol joule-android-v1`。校验后执行 `systemctl reload caddy && systemctl restart cua-directory-bridge`。
+3. **回退到仅桌面模式**：删除 `/etc/cs-agent/cua-android.env`、`/etc/cs-agent/cua-android.json` 与 `/etc/caddy/cua-android.caddy` 后重载 Caddy 并重启 `cua-directory-bridge`；`/var/lib/cs-agent-cua-android` 中的 `binding.json` 与消费记录可原地保留，不与桌面混用。
 
-## Directory and permissions
+## 二、权限与安全边界
 
-- The Devices page shows registered Android IDs, online/offline state and owner-managed aliases beside desktop cards. Add a device assignment only while the Android is online; offline revocation remains possible. Use `cua.list_spaces`, `cua.list_tools({space,service:"driver"})`, then `cua.call_tool({space,service:"driver",tool,arguments})`. Native Android supports neither desktop shell, jobs nor file writes.
-- Owner: on a paired, reviewed device, screen reads and ordinary gestures can repeat as distinct operations; sensitive methods always require online approval. Group and non-owner private chats must **first** be assigned the exact device, **then** receive explicit screen, interaction and/or supervised-sensitive capability on its card. A device assignment by itself enables no native actions. No historical offline policy is imported. The method allowlist is deliberately finite; unknown and restricted methods are denied.
-- A child can use only the intersection of its dispatch snapshot and current capabilities; revoke/regrant changes the capability epoch. Approval executes at most once under the original chat/actor/child generation. The reviewer gets a redacted receipt. The native bridge independently verifies the signed phone, reviewed schema, exact target/method and Worker-issued short-lived operation claim. A receipt is not a replay. Revocation suppresses further disclosure; it cannot undo input already delivered.
-- Grant screen only to chats allowed to see displayed private information. Ordinary interaction allows actual UI gestures: the system cannot infer the intent or downstream app consequences of a tap. Do not grant interaction on a sensitive app/session to an untrusted subject. Clipboard, file, text entry and other supervised methods need independent approval; restricted intent/network methods remain unavailable.
+- **可用工具**：Android 设备仅开放 `cua.list_spaces`、`cua.list_tools(service="driver")` 与 `cua.call_tool(service="driver")`，不支持 `space_bash`、`space_job`、`space_write`。
+- **主人会话**：已绑定设备上的读屏（`screen`）与常规交互（`interaction`）可直接调用；剪贴板/文件读取/文本输入等敏感操作（`sensitive`）每次仍需在管理台在线审批。
+- **非主人群聊 / 私聊**：先在管理台「Cua 设备与会话授权」为该会话分配设备，再按会话单独勾选「读屏 / 常规交互 / 敏感操作（逐次审批）」三项能力；仅分配设备默认不开放任何原生动作。
 
-## Phone setup and local acceptance
+## 三、手机端（Termux + ARC）接入说明
 
-Primary phone receive entry: share the **original PNG** to **Termux** from the Android Sharesheet; its file receiver offers **Open directory**. Choose a new plain filename such as enroll-once.png and Open directory (NOT Edit). This saves it under Termux-private ~/downloads; no broad storage permission, Termux:API, clipboard or editor hook is needed. In a known Termux prompt run `node /private/path/phone.mjs enroll-file enroll-once.png`. Only a basename inside that private directory is accepted. The phone decodes PNG locally using its bundled decoder. Delete the one-use local image after successful enrollment. The included preflight.png is a **non-secret** Worker-encoded PNG containing JSON `{"v":1,"probe":"joule-android-preflight"}`, ; verify it with `check-file preflight.png` instead of enroll-file (no claim/network/enrollment). Not ARC's ordinary share receiver. Set non-secret JOULE_OWNER_ORIGIN (exact HTTPS Worker origin) and JOULE_RELAY_ORIGIN (exact WSS public relay origin). Optional alternative for devices already equipped with Termux:API: `node /private/path/phone.mjs enroll` uses `termux-storage-get` to open the Android document picker; choose the privately delivered QR PNG, no clipboard/command-line ticket. It decodes in a private temp directory and removes that private copy on completion. The user controls deletion of the original. Use a dedicated known Termux prompt; never inject commands into an unknown task. Don't issue until the UI, both approved endpoints and remaining enrollment capacity are confirmed.
-
-After private delivery and claim, the existing phone connector uses its pinned relay origin and local ARC credential. No real enrollment is performed by automated tests. Node 24: install the pinned runner and Worker dependencies, build Worker admin sources, run `npm --prefix runner run test:android`, `npm --prefix runner run build:cua` and the Worker Cua grant tests. The phone bundle and its checksum manifest are produced by `deploy/android/build.mjs`; the VPS code already lives in the directory bridge. Retain the desktop Caddy route/rollback tests. Do not enable the optional driver, update a live Caddy configuration or deploy the VPS through this change.
-
-For rollback use the managed procedure in the Cua deployment guide to disable the Android matcher and optional driver configuration without changing the desktop reverse registration or revoking desktop assignments. Retain spent markers and binding identity; do not restore old grant versions or replay uncertain requests. #75's device-assignment approach was consulted, not merged. This branch retains reviewed native ARC operations rather than adopting a text-only driver.
-
-Registry writes require a private local filesystem with atomic rename and file/directory fsync. A leftover .device-registry-lock after a crash blocks new claims/startup; inspect state offline rather than clearing locks or replaying a claim automatically. Do not point a v1 service at v2 state, restore an earlier ledger/used directory/authorization version, or run parallel service processes. For rollback, disable the Android route and retain the current ledger. A replacement key is a new identity, not an alias takeover. A full key rotation/retirement UI is not provided here.
-
-The authenticated owner device page also has a dedicated Android pairing button. It requests the Android audience from the same Cua control connection and displays an expiring QR image in the current page only. It does not create an assignment, copy an old grant, or enable the driver. Do not forward the image. The former independent MCP identity is retired: stored rows are ignored, never mapped onto Cua. Register the reviewed native backend only as described above.
-
-The online-clock v2 floor stores milliseconds, including observed expiry; a v1 minute is conservatively rounded up to the end of that minute. Older binaries reject the new floor. Releases never restore this state, grants, or consumed claims. Only downgrade in desktop-only mode.
+1. 使用 `node deploy/android/build.mjs <输出目录>` 生成手机端分发包（`phone.mjs`、`preflight.png`、`SHA256SUMS` 与依赖许可证），核对 `sha256sum -c SHA256SUMS` 后放到 Termux 私有目录。
+2. 预检非秘密样图：将 `preflight.png` 放入 Termux `~/downloads/`，运行：
+   `node /path/to/phone.mjs check-file preflight.png`
+3. 首次配对认领：
+   - **分享原图模式**：在 QQ 或管理台（「+ 添加 Android 设备」->「下载二维码 PNG」）获取一次性二维码**原图 PNG**，通过系统分享到 **Termux** -> 选择 **Open directory** 存至 `~/downloads/enroll-once.png`（不要截屏压缩或选 Edit）。
+   - 设置环境变量后执行认领（认领成功后可删除该一次性的 PNG，请勿重复认领）：
+     `JOULE_OWNER_ORIGIN=https://agent.example.org JOULE_RELAY_ORIGIN=wss://r-cua.example.org node /path/to/phone.mjs enroll-file enroll-once.png`
+   - 若设备已装 `Termux:API`，也可用 `node /path/to/phone.mjs enroll` 通过系统文件选择器选图。
+4. 常驻运行连接：确认 ARC 的 LAN 服务已启动（默认监听 `127.0.0.1:8080`，可通过 `ARC_PORT` 覆盖），令牌目录 `~/.arc-lan-auth-v1` 为 `0700` 且 `arc.key` 为 `0600`（或通过 `ARC_TOKEN_FILE` 指定），建议开启 `termux-wake-lock` 并关闭系统省电限制，然后运行：
+   `JOULE_RELAY_ORIGIN=wss://r-cua.example.org node /path/to/phone.mjs run`

@@ -146,5 +146,10 @@ export function initMcp() {
   mcpUiNode("mcp-approvals-pending").addEventListener("change", mcpUiApprovals);
   mcpUiNode("mcp-access-save").addEventListener("click", () => mcpUiSave(false, mcpUiNode("mcp-access-save")));
   mcpUiNode("mcp-access-revoke").addEventListener("click", () => mcpUiSave(true, mcpUiNode("mcp-access-revoke")));
+  document.addEventListener("joule-logout", () => {
+    loadedScope = "";
+    mcpUiNode("mcp-approval-result").replaceChildren();
+    mcpUiNode("mcp-approval-result").hidden = true;
+  });
   mcpUiGrant(null);
 }

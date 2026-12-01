@@ -1,5 +1,6 @@
 // A single private ledger for the service. Never recycle enrollment invitations or aliases.
-import { readFileSync, writeFileSync, openSync, closeSync, fsyncSync, renameSync, unlinkSync, mkdirSync, rmdirSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+import { readFileSync, writeFileSync, openSync, closeSync, fsyncSync, renameSync, unlinkSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 const validSpace = /^android:[a-z0-9-]{1,48}$/, key = /^[a-f0-9]{64}$/,
@@ -10,11 +11,16 @@ const derived = publicKey => 'android:' + createHash('sha256').update(Buffer.fro
 export function registry(state, legacySpace, capacity) {
   if (!Number.isInteger(capacity) || capacity < 1 || capacity > 32 ||
       (legacySpace !== undefined && !valid(validSpace,legacySpace))) bad();
-  const file=join(state,'binding.json'), lock=join(state,'.device-registry-lock');
+  const file = join(state, 'binding.json'), lockDb = join(state, 'registry-lock.sqlite');
+  let cached = null;
   function load() {
-    let raw;
-    try { raw=JSON.parse(readFileSync(file,'utf8')); }
-    catch(e) { if(e.code==='ENOENT') return {v:2,devices:[]}; throw e; }
+    let st;
+    try { st = statSync(file, { bigint: true }); }
+    catch (e) { if (e.code === 'ENOENT') { cached = null; return { v: 2, devices: [] }; } throw e; }
+    if (cached && cached.mtimeNs === st.mtimeNs && cached.ctimeNs === st.ctimeNs && cached.size === st.size) {
+      return cached.data;
+    }
+    const raw = JSON.parse(readFileSync(file, 'utf8'));
     if (raw?.v === undefined) {
       if (!legacySpace || !valid(key,raw?.publicKey) || !valid(invite,raw?.invitation) ||
           Object.keys(raw).sort().join(',') !== 'invitation,publicKey') bad();
@@ -29,6 +35,7 @@ export function registry(state, legacySpace, capacity) {
         spaces.has(d.space) || keys.has(d.publicKey) || invitations.has(d.invitation)) bad();
       spaces.add(d.space); keys.add(d.publicKey); invitations.add(d.invitation);
     }
+    cached = { mtimeNs: st.mtimeNs, ctimeNs: st.ctimeNs, size: st.size, data: raw };
     return raw;
   }
   function save(data) {
@@ -37,6 +44,7 @@ export function registry(state, legacySpace, capacity) {
     try {
       fd=openSync(temp,'wx',0o600); writeFileSync(fd,JSON.stringify({...data,v:2})+'\n'); fsyncSync(fd); closeSync(fd); fd=undefined;
       renameSync(temp,file);
+      cached = null;
       const dir=openSync(state,'r'); try { fsyncSync(dir); } finally { closeSync(dir); }
     } finally {
       if(fd!==undefined) closeSync(fd);
@@ -44,8 +52,18 @@ export function registry(state, legacySpace, capacity) {
     }
   }
   function locked(fn) {
-    mkdirSync(lock,{mode:0o700});
-    try {return fn(load());} finally {rmdirSync(lock);}
+    const db = new DatabaseSync(lockDb);
+    try {
+      db.exec('PRAGMA busy_timeout=500; BEGIN IMMEDIATE');
+      const result = fn(load());
+      db.exec('COMMIT');
+      return result;
+    } catch (err) {
+      try { db.exec('ROLLBACK'); } catch {}
+      throw err;
+    } finally {
+      db.close();
+    }
   }
   // Import only with the explicitly supplied original ANDROID_SPACE. Keep policy and used/ untouched.
   locked(data=>{if(data.v===1) save(data);});

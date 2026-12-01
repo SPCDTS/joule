@@ -159,8 +159,12 @@ export class McpServerStore {
     try {
       return this.storage.transactionSync(() => {
         if (this.cuaSetupState() !== 'pending') return false;
+        const discovered = new Set(tools.map(t => t.name));
+        if (!['list_spaces', 'list_tools', 'call_tool'].every(name => discovered.has(name))) {
+          throw new McpSetupError("invalid");
+        }
         const probed = this.recordProbe('cua', expected, { tools });
-        const result = this.activate('cua', probed.revision, { allow: [...cuaTools] });
+        const result = this.activate('cua', probed.revision, { allow: cuaTools.filter(name => discovered.has(name)) });
         if ('error' in result) throw new McpSetupError("invalid");
         this.sql.exec("DELETE FROM mcp_server_meta WHERE key='cua_auto_setup'");
         return true;

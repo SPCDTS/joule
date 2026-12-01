@@ -10,7 +10,7 @@ const require = createRequire(
   { build } = require('esbuild');
 const src = fileURLToPath(new URL('../../runner/android/', import.meta.url)),
   out = resolve(process.argv[2]);
-mkdirSync(out, { recursive: false, mode: 0o700 });
+mkdirSync(out, { recursive: true, mode: 0o700 });
 await build({
     entryPoints: [join(src, 'phone.mjs')],
     outfile: join(out, 'phone.mjs'),
@@ -26,26 +26,19 @@ copyFileSync(
   new URL('./preflight.png', import.meta.url),
   join(out, 'preflight.png'),
 );
-copyFileSync(join(src, 'review.json'), join(out, 'review.json'));
 for (const dep of ['ws', 'jsqr', 'pngjs'])
   copyFileSync(
     require.resolve(dep + '/package.json').replace(/package\.json$/, 'LICENSE'),
     join(out, dep + '-LICENSE'),
   );
-copyFileSync(
-  join(src, '../node_modules/typebox/license'),
-  join(out, 'typebox-LICENSE'),
-);
 writeFileSync(
   join(out, 'SHA256SUMS'),
   [
     'phone.mjs',
-    'review.json',
     'preflight.png',
     'ws-LICENSE',
     'jsqr-LICENSE',
     'pngjs-LICENSE',
-    'typebox-LICENSE',
   ]
     .map(
       (f) =>

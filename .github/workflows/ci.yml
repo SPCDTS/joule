@@ -54,8 +54,12 @@ jobs:
         run: |
           npm --prefix runner run test:android
           node deploy/android/build.mjs "$RUNNER_TEMP/android-release"
+          (cd "$RUNNER_TEMP/android-release" && sha256sum -c SHA256SUMS)
+          mkdir -p "$RUNNER_TEMP/phone-check/downloads"
+          cp "$RUNNER_TEMP/android-release/preflight.png" "$RUNNER_TEMP/phone-check/downloads/"
+          HOME="$RUNNER_TEMP/phone-check" node "$RUNNER_TEMP/android-release/phone.mjs" check-file preflight.png
           # Exercise the same version as the deployed relay. Older distro builds do not expand {args[0]}.
-          (cd "$RUNNER_TEMP" && curl --fail --silent --show-error --location --proto '=https' -o caddy.tgz https://github.com/caddyserver/caddy/releases/download/v2.11.9/caddy_2.11.9_linux_amd64.tar.gz && echo '5b8cb7faf8726a2028ad96a66e54e6e81e8f361bc6175e5d22bbd997cc5177fb  caddy.tgz' | sha256sum -c - && tar xzf caddy.tgz caddy)
+          (cd "$RUNNER_TEMP" && curl --fail --silent --show-error --location --retry 3 --retry-delay 2 --proto '=https' -o caddy.tgz https://github.com/caddyserver/caddy/releases/download/v2.11.9/caddy_2.11.9_linux_amd64.tar.gz && echo '5b8cb7faf8726a2028ad96a66e54e6e81e8f361bc6175e5d22bbd997cc5177fb  caddy.tgz' | sha256sum -c - && tar xzf caddy.tgz caddy)
           CADDY_BIN="$RUNNER_TEMP/caddy" node deploy/android/route-test.mjs
           CADDY_BIN="$RUNNER_TEMP/caddy" node deploy/android/rollback-test.mjs
           npm --prefix runner run build:cua
@@ -182,7 +186,7 @@ jobs:
       - name: Stage bridge and service
         run: |
           mkdir "$RUNNER_TEMP/cua-vps"
-          sh deploy/cua/ci/stage.sh "$RUNNER_TEMP/cua-vps"
+          cp runner/dist/reverse-mcp-bridge.cjs deploy/cua/cua-directory-bridge.service "$RUNNER_TEMP/cua-vps/"
       - id: artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
