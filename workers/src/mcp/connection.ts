@@ -39,6 +39,7 @@ export class McpConnection {
     this.client.setNotificationHandler(ToolListChangedNotificationSchema, () => { if (!this.closing) onChanged(); });
   }
   static async open(server: McpServerConfig, env: Env, limits: McpLimits, signal: AbortSignal, onChanged: () => void): Promise<McpConnection> {
+    if(server.id==="android")throw new McpConnectionError("cua_identity","独立 Android 注册已停用。");
     const managed = server.transport.kind === "streamable-http" && server.credential.kind === "managed" ? await env.REGISTRY.getByName("main").mcpCredentialHeaders(server.id, connectionDigest(server)) : {};
     const connection = new McpConnection(server, env, limits, onChanged, managed, signal);
     try {
@@ -48,10 +49,7 @@ export class McpConnection {
       if (cua !== (server.id === 'cua') || (cua && server.transport.kind !== 'reverse-websocket')) {
         throw new McpConnectionError('cua_identity', 'Cua 聚合节点需要以 cua 登记反向连接');
       }
-      const android = connection.client.getServerVersion()?.name === 'android';
-      if (android !== (server.id === 'android') || (android && server.transport.kind !== 'reverse-websocket')) {
-        throw new McpConnectionError('android_identity', 'Android 原生设备服务需要以 android 登记反向连接');
-      }
+      if(connection.client.getServerVersion()?.name==='android') throw new McpConnectionError('cua_identity','独立 Android 节点不能作为通用工具连接。');
       if (!connection.client.getServerCapabilities()?.tools && !connection.client.getServerCapabilities()?.resources) throw new McpConnectionError("protocol_error", "protocol_error");
       return connection;
     } catch (error) { await connection.close(); throw connection.failure ?? safeError(error); }

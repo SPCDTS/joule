@@ -3,9 +3,9 @@ import { Type } from "typebox";
 import type { AdminContext, AdminRoute } from "./routes";
 import { adminJson as json, HttpError, readAdminBody } from "./http";
 import type { McpAdminRpc, McpReadRpc } from "../mcp/contracts";
-function scope(ctx: AdminContext) {
+function scope(ctx: AdminContext, approvals=false) {
  const value = ctx.url.searchParams.get("scope");
- if (value !== "owner" && !/^group:[1-9][0-9]{0,19}$/.test(value ?? "")) throw new Error("mcp_policy:invalid");
+ if (!(approvals && /^private:[1-9][0-9]{0,19}$/.test(value ?? "")) && value !== "owner" && !/^group:[1-9][0-9]{0,19}$/.test(value ?? "")) throw new Error("mcp_policy:invalid");
  return value!;
 }
 export function createMcpAdminRoutes(resolve: (ctx: AdminContext, scope: string) => McpAdminRpc, read: (ctx: AdminContext, scope: string) => McpReadRpc): AdminRoute[] {
@@ -32,10 +32,10 @@ export function createMcpAdminRoutes(resolve: (ctx: AdminContext, scope: string)
    return json(await resolve(ctx, target).mcpSetAccess(target, value.server, value.input, value.expected));
   }) },
   { method: "GET", path: "/admin/mcp/approvals", handle: guarded(async ctx => {
-   const target = scope(ctx); return json({ approvals: await read(ctx, target).mcpApprovals(target) });
+   const target = scope(ctx,true); return json({ approvals: await read(ctx, target).mcpApprovals(target) });
   }) },
   { method: "POST", path: /^\/admin\/mcp\/approvals\/(?<id>[a-f0-9]{64})\/(?<decision>approve|reject)$/, handle: guarded(async ctx => {
-   const target = scope(ctx); return json(await resolve(ctx, target).mcpReviewApproval(target, ctx.params.id!, ctx.params.decision === "approve" ? "approve" : "reject"));
+   const target = scope(ctx,true); return json(await resolve(ctx, target).mcpReviewApproval(target, ctx.params.id!, ctx.params.decision === "approve" ? "approve" : "reject"));
   }) },
  ];
 }

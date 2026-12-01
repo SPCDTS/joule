@@ -425,3 +425,21 @@ test('配对走独立反向管理方法，旧桥与 tools/call 都不能签发�
     assert.deepEqual(JSON.parse(ws.frames.at(-1)!),{session,close:true});
   } finally { await stop(); await stopOld(); }
 });
+
+test('cancel one native logical session: late result suppressed and sibling still usable on same Cua link',async()=>{
+  const ws=new FixtureSocket(), entered=Promise.withResolvers<void>(),release=Promise.withResolvers<void>();let calls=0;
+  const stop=serveConnection(ws as unknown as WebSocket,'/unused.sock',undefined,{
+    cards:()=>[],control:()=>({status:'unavailable'}),invoke:async(_scope,_method,args)=>{
+      calls++;if(args.space==='android:a'){entered.resolve();await release.promise;}
+      return {content:[{type:'text',text:args.space==='android:a'?'withhold-A':'safe-B'}]};
+    }
+  });
+  const a=randomUUID(),b=randomUUID(),params=(space:string)=>({name:'call_tool',arguments:{space,service:'driver',tool:'test_read',arguments:{}},_meta:{'joule/caller':{scope:'a'.repeat(64)}}});
+  try{
+    for(const s of [a,b])await ws.rpc(s,'initialize',{protocolVersion:'2025-11-25',capabilities:{},clientInfo:{name:'fixture',version:'1'}});
+    ws.frame(a,{jsonrpc:'2.0',id:73,method:'tools/call',params:params('android:a')});await entered.promise;
+    ws.frame(a,{jsonrpc:'2.0',method:'notifications/cancelled',params:{requestId:73}});
+    release.resolve();const reply=await ws.rpc(b,'tools/call',params('android:b'));
+    assert.equal(reply.result.content[0].text,'safe-B');assert.equal(calls,2);assert.ok(!ws.frames.some(f=>f.includes('withhold-A')));
+  }finally{release.resolve();await stop();}
+});

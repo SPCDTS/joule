@@ -2,6 +2,7 @@ import { createExecutionContext, env, reset, runInDurableObject, waitOnExecution
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { createRegistry, type ToolExecutionApi } from '@earendil-works/pi-durable';
 import { DurableObjectSqliteDatabase } from '@earendil-works/pi-durable/storage/sqlite/cloudflare';
+import { mcpCallerScope } from '../src/mcp/access';
 import { ThreadMcp, type McpAuthority } from '../src/mcp';
 import { MCP_CATALOG_SCHEMA, restoreCatalog } from '../src/mcp/catalog';
 import { serverDigest, toolNames } from '../src/mcp/names';
@@ -10,7 +11,8 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { CallToolRequestSchema, ListToolsRequestSchema, type CallToolResult, type JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js';
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 import worker from '../src/index';
-import { input } from './helpers';
+import { connect,event,input } from './helpers';
+import {approveInConsole} from './private-approval-browser.fixture.mjs';
 import { createSubagentCapabilityHost } from '../src/mcp/delegated';
 import { rows, spawn, thread, twoModels } from './subagent-fixture';
 import { adminEnv } from './mcp-helpers';
@@ -86,7 +88,7 @@ const admin = (path:string, input?:unknown, authorized = true) => worker.fetch(n
   body:input ? JSON.stringify(input) : undefined,
 }),adminEnv());
 
-type DirectoryQuery = (name:string,args?:Record<string,unknown>) => CallToolResult | void | Promise<CallToolResult | void>;
+type DirectoryQuery = (name:string,args?:Record<string,unknown>,meta?:unknown) => CallToolResult | void | Promise<CallToolResult | void>;
 async function connectDirectory(onQuery?: DirectoryQuery, ctx?: ExecutionContext) {
   const ws = (await worker.fetch(new Request(env.PUBLIC_ORIGIN+'/mcp/reverse/cua',{headers:{Upgrade:'websocket',Authorization:bearer}}),env,ctx)).webSocket!;
   const sessions = new Map<string,Transport>();
@@ -102,7 +104,7 @@ async function connectDirectory(onQuery?: DirectoryQuery, ctx?: ExecutionContext
         name,inputSchema:fixtureSchemas[name] ?? {type:'object' as const},
       }))}));
       server.setRequestHandler(CallToolRequestSchema,async ({params}) => {
-        const override = await onQuery?.(params.name,params.arguments);
+        const override = await onQuery?.(params.name,params.arguments,params._meta);
         if (override) return override;
         if (params.name === 'space_bash') return {content:[{type:'text',text:`bash:${String(params.arguments?.command ?? '')}\n[exit 0]`}]};
         if (params.name === 'space_write') return {content:[{type:'text',text:`wrote:${String(params.arguments?.path ?? '')}:${String((params.arguments?.content as string | undefined)?.length ?? 0)}`}]};
@@ -967,13 +969,14 @@ it('cua_pair_device 仅限 owner 生成接入二维码存 R2，不泄露裸票�
   const audits: object[] = [];
   const fakeApi = {} as unknown as ToolExecutionApi;
   let allow = false;
-  let pairReply: Record<string, unknown> = { status: 'ready' };
+  let pairReply: Record<string, unknown> = { status: 'ready' };const methods:string[]=[];
 
   const node = await directoryNode();
   const ws = (await worker.fetch(new Request(env.PUBLIC_ORIGIN + '/mcp/reverse/cua', { headers: { Upgrade: 'websocket', Authorization: bearer } }), env)).webSocket!;
   ws.addEventListener('message', ev => {
     const frame = JSON.parse(String(ev.data));
     if (frame.close || !['joule/cua/pair','joule/android/pair'].includes(frame.message?.method)) return;
+    methods.push(frame.message.method);
     ws.send(JSON.stringify({ session: frame.session, message: { jsonrpc: '2.0', id: frame.message.id, result: pairReply } }));
   });
   ws.accept();
@@ -987,6 +990,11 @@ it('cua_pair_device 仅限 owner 生成接入二维码存 R2，不泄露裸票�
   const tool = ext.tools?.[0]!;
 
   try {
+    const issue=(auth:boolean)=>worker.fetch(new Request(env.PUBLIC_ORIGIN+'/admin/cua/pair/android',{method:'POST',headers:auth?{Authorization:'Bearer synthetic-admin'}:{}}),adminEnv());
+    expect((await issue(false)).status).toBe(401);expect(methods).toEqual([]);
+    const qr=await issue(true);expect(qr.status).toBe(200);expect(qr.headers.get('cache-control')).toBe('no-store');
+    const rendered=await qr.json<{png:string;expires:number}>();expect(Object.keys(rendered).sort()).toEqual(['expires','png']);expect(rendered.png).toMatch(/^iVBOR/);
+    expect(methods).toEqual(['joule/android/pair']);
     const denied = await tool.execute({ platform: 'android' }, fakeApi, BACKGROUND_CONTEXT);
     expect(denied.isError).toBe(true);
     expect(audits).toHaveLength(0);
@@ -1014,6 +1022,7 @@ it('cua_pair_device 仅限 owner 生成接入二维码存 R2，不泄露裸票�
     expect(macData.send.images).toHaveLength(1);
 
     pairReply = { status: 'full' };
+    expect((await issue(true)).status).toBe(409);expect(methods.at(-1)).toBe('joule/android/pair');
     const fullRes = await tool.execute({ platform: 'android' }, fakeApi, BACKGROUND_CONTEXT);
     expect(fullRes.isError).toBe(true);
     expect((fullRes.output?.[0] as { text: string }).text).toContain('pairing_full');
@@ -1028,12 +1037,13 @@ it('cua_pair_device 仅限 owner 生成接入二维码存 R2，不泄露裸票�
 it('unified Android owner directory preserves aliases, bounded device lanes, FIFO and redacted receipts',async()=>{
   await runInDurableObject(env.THREAD.getByName('owner'),async(_i,state)=>{
   const a='android:xiaomi-a',b='android:xiaomi-b',method='android_get_screen_state',entered=Promise.withResolvers<void>(),release=Promise.withResolvers<void>();
-  const seen:string[]=[];
+  const seen:string[]=[],fillEntered=Promise.withResolvers<void>(),fillRelease=Promise.withResolvers<void>();let fillCount=0;
   const {ws}=await directoryNode(async(name,args)=>{
     if(name==='list_spaces')return {content:[{type:'text',text:JSON.stringify([a,b].map(id=>({id,name:id,os:'android',status:'ready'})))}]};
     if(name==='call_tool'){
       const label=String((args?.arguments as {label:string}).label);seen.push(label);
       if(label==='first'){entered.resolve();await release.promise;}
+      if(label.startsWith('fill-')){if(++fillCount===4)fillEntered.resolve();await fillRelease.promise;}
       return {content:[{type:'text',text:'synthetic-private-screen'}],structuredContent:{screen:'小米测试屏幕'}};
     }
   });
@@ -1043,22 +1053,27 @@ it('unified Android owner directory preserves aliases, bounded device lanes, FIF
     expect(view.devices.find(d=>d.id===a)?.os).toBe('android');
     expect((await admin('name',{space:a,name:'合成小米',expectedName:'',expectedRevision:view.revision})).status).toBe(200);
       const db=new DurableObjectSqliteDatabase(state.storage);await db.exec(MCP_CATALOG_SCHEMA+'CREATE TABLE IF NOT EXISTS events(at INTEGER,kind TEXT,detail TEXT)');
-      const registry=env.REGISTRY.getByName('main'); const config=await registry.mcpConfig('owner'),mcp=new ThreadMcp(db,env,createRegistry(),async()=>who,{...config,servers:config.servers.filter(s=>s.id==='cua')},{scope:'owner',current:(id,d)=>registry.mcpServerCurrent(id,d)});
+      const registry=env.REGISTRY.getByName('main'); const config=await registry.mcpConfig('owner'),mcp=new ThreadMcp(db,env,createRegistry(),async()=>who,{...config,limits:{...config.limits,connections:6,queuedPerConnection:4},servers:config.servers.filter(s=>s.id==='cua')},{scope:'owner',current:(id,d)=>registry.mcpServerCurrent(id,d)});
       try{
         await mcp.restore();await mcp.refreshAll();const snap=await mcp.captureCapabilities(who);
         const tool=(s:string)=>snap.tools.find(n=>n.startsWith('mcp_cua_'+s+'_'))!;
-        const go=(space:string,label:string,op=label)=>mcp.invoke({name:tool('call_tool'),args:{space,service:'driver',tool:method,arguments:{label}},operationId:op},async()=>who);
+        const go=(space:string,label:string,op=label,context=BACKGROUND_CONTEXT)=>mcp.invoke({name:tool('call_tool'),args:{space,service:'driver',tool:method,arguments:{label}},operationId:op},async()=>who,context);
         const listed=await mcp.invoke({name:tool('list_spaces'),args:{},operationId:'ls'},async()=>who);
         expect(JSON.stringify(listed.structuredOutput)).toContain('合成小米');
         const relist=await mcp.invoke({name:tool('list_spaces'),args:{},operationId:'ls'},async()=>who);
         expect(JSON.stringify(relist)).toContain('already_dispatched');expect(JSON.stringify(relist)).not.toContain('合成小米');
         const first=go(a,'first');await Promise.race([entered.promise,first.then(r=>{throw Error('dispatch failed: '+JSON.stringify(r));}),new Promise((_,no)=>setTimeout(()=>no(Error('no first dispatch')),1000))]);
+        await expect(go(a,'cancelled','cancelled',{...BACKGROUND_CONTEXT,abortSignal:AbortSignal.timeout(40)})).rejects.toThrow();
+        expect(seen).not.toContain('cancelled');
         const next=go(a,'next');expect((await go(b,'other')).structuredOutput).toEqual({screen:'小米测试屏幕'});
         expect(seen).toEqual(['first','other']);release.resolve();await first;await next;
         expect(seen).toEqual(['first','other','next']);
         const replay=await go(a,'first');expect(JSON.stringify(replay)).not.toContain('synthetic-private-screen');expect(seen).toHaveLength(3);
         expect((await mcp.invoke({name:tool('space_bash'),args:{space:a,command:'echo no'},operationId:'wrong-driver'},async()=>who)).isError).toBe(true);
-      }finally{release.resolve();await mcp.close();}
+        const fill=[a,b,'android:c','android:d'].map((id,i)=>go(id,'fill-'+i));await Promise.race([fillEntered.promise,Promise.all(fill).then(()=>{throw Error('lanes not filled');})]);
+        expect((await go('android:e','overflow')).isError).toBe(true);expect(seen).not.toContain('overflow');fillRelease.resolve();
+        for(const r of await Promise.all(fill))expect(r.isError).not.toBe(true);
+      }finally{release.resolve();fillRelease.resolve();await mcp.close();}
   }finally{ws.close(1000);}
   });
 });
@@ -1148,4 +1163,37 @@ it('spawned sibling cannot consume a real child Code Mode approval; old delegate
     await grant([chat]);expect((await childHost.subagentMcp(auth.subagentId,{...replay,operationId:'regranted'})).isError).toBe(true);
     const stale=await parent.mcpReviewApproval(chat,second!.id,'approve');expect(JSON.stringify(stale)).not.toContain('private-child-screen');expect(calls).toBe(1);
   }finally{for(const id of ids)await parent.cancelSubagent(id);ws.close(1000);vi.restoreAllMocks();}
+});
+
+it('owner admin HTTP lists and approves the private QQ caller using only its original Cua grant',async()=>{
+  const chat='private:10000003',space='android:private',calls:unknown[]=[],loopbacks:WebSocket[]=[];
+  const {ws,registry}=await directoryNode((name,_args,meta)=>{
+    if(name==='list_spaces')return {content:[{type:'text',text:JSON.stringify([{id:space,name:'device',os:'android',status:'ready'}])}]};
+    if(name==='call_tool'){calls.push(meta);return {content:[{type:'text',text:'private-native-reply'}]};}
+  });
+  const route=(verb:string,path:string,key=chat,auth=true)=>worker.fetch(new Request(env.PUBLIC_ORIGIN+'/admin/mcp/'+path+'?scope='+encodeURIComponent(key),{method:verb,headers:auth?{Authorization:'Bearer synthetic-admin'}:{}}),adminEnv());
+  try {
+    expect((await admin('device-grants',{space,scopes:[chat],expectedRevision:(await registry.cuaGrantsList()).revision})).status).toBe(200);
+    for(const row of await registry.mcpServersList())if(row.server.id!=='cua' && row.server.enabled)await registry.mcpServerDisable(row.server.id,row.revision);
+    await thread('owner').syncAdminView('owner');
+    const {outputs,seen}=twoModels([{tool:'codemode',args:{code:'const n=ALL_TOOLS.find(x=>x.name.startsWith("mcp_cua_call_tool_")).name;text(await tools[n]({space:"android:private",service:"driver",tool:"android_get_screen_state",arguments:{}}));'}},{text:'done'}],[]);
+    const notifier=await connect(loopbacks);
+    notifier.socket.send(JSON.stringify(event(7,'读取已分配的手机',10000003)));
+    await vi.waitFor(()=>expect(outputs.parent.join(' ')).toContain('pending'));
+    expect(outputs.parent.join(' '),JSON.stringify(seen.parent.map(r=>r.tools))).toContain('pending');expect(calls).toHaveLength(0);
+    await thread(chat).syncAdminView(chat);
+    expect((await route('GET','approvals',chat,false)).status).toBe(401);
+    expect((await route('GET','access',chat)).status).toBe(400);
+    expect((await route('GET','approvals','private:001')).status).toBe(400);
+    const rows=await (await route('GET','approvals')).json<{approvals:{id:string;scope:string;actor:string;status:string;server_id:string;authority_json:string}[]}>();
+    expect(rows.approvals).toHaveLength(1);const row=rows.approvals[0]!;
+    expect(row).toMatchObject({scope:chat,actor:'10000003',status:'pending',server_id:'cua'});
+    const decision='approvals/'+row.id+'/approve';
+    expect((await route('POST',decision,chat,false)).status).toBe(401);
+    expect((await route('POST',decision,'private:10000004')).status).toBe(404);
+    expect(calls).toHaveLength(0);
+    await approveInConsole(chat,(path,init)=>worker.fetch(new Request(env.PUBLIC_ORIGIN+path,init),adminEnv()));
+    expect(calls).toHaveLength(1);expect(calls[0]).toMatchObject({'joule/caller':{scope:mcpCallerScope(JSON.parse(row.authority_json),env.THREAD.idFromName(chat).toString())}});
+    expect((await route('POST',decision)).status).toBe(409);expect(calls).toHaveLength(1);
+  }finally{for(const socket of loopbacks)socket.close();ws.close();vi.restoreAllMocks();}
 });

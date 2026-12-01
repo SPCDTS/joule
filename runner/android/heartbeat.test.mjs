@@ -1,9 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { generateKeyPairSync, randomUUID } from 'node:crypto';
+import { generateKeyPairSync } from 'node:crypto';
 import { phoneLink } from './phone.mjs';
-import { serveReverse } from './legacy-reverse.fixture.mjs';
 
 // No wall-clock sleeps, real endpoints or replaying emulator. Exercise the production link handlers.
 function clock() {
@@ -42,21 +41,4 @@ test('phone: pre-ready ping cannot extend handshake; ready ping and calls renew 
   assert.equal(ready,2);assert.equal(count,1);assert.equal(a.frames.length,1);assert.equal(b.frames.length,1);
   call(b,'c');await new Promise(setImmediate);assert.equal(count,2);assert.equal(b.frames.at(-1).id,'c'.repeat(32));
   b.closeNow();await again;c.tick(150000);assert.equal(b.terminated,0);assert.equal(c.count(),0);
-});
-test('reverse: only current text pong acknowledges a probe; blackout retires sessions without replay',async()=>{
-  const c=clock(),a=new Socket(),b=new Socket(),session=randomUUID(),hold=Promise.withResolvers();let count=0;
-  const backend={invoke:async()=>++count===1?hold.promise:{content:[]}};
-  const emit=(ws,msg)=>ws.frame({session,message:{jsonrpc:'2.0',...msg}});
-  const init=ws=>{emit(ws,{id:0,method:'initialize',params:{}});emit(ws,{method:'notifications/initialized'});};
-  const call=(ws,id)=>emit(ws,{id,method:'tools/call',params:{name:'call_tool',arguments:{}}});
-  serveReverse(a,backend,c);init(a);call(a,1);
-  c.tick(25000);assert.equal(a.frames.at(-1),'ping');a.emit('message',Buffer.from('pong'),false);
-  c.tick(25000);assert.equal(a.terminated,0);emit(a,{id:3,method:'ping'});c.tick(24999);assert.equal(a.terminated,0);
-  c.tick(1);assert.equal(a.terminated,1);assert.equal(c.count(),0);
-  a.emit('message',Buffer.from('pong'),false);call(a,5);assert.equal(count,1);
-  serveReverse(b,backend,c);init(b);hold.resolve({content:[{type:'text',text:'old'}]});await new Promise(setImmediate);
-  assert.equal(count,1);assert.ok(!a.frames.some(f=>f.message?.id===1));assert.ok(!b.frames.some(f=>f.message?.id===1));
-  a.closeNow();c.tick(25000);assert.equal(b.frames.at(-1),'ping');
-  call(b,2);await new Promise(setImmediate);assert.equal(count,2);assert.equal(b.frames.at(-1).message.id,2);
-  b.closeNow();c.tick(150000);assert.equal(c.count(),0);assert.equal(b.terminated,0);
 });

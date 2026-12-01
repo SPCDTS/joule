@@ -29,7 +29,7 @@ const Credential = Type.Union([
     registration: Type.Optional(Type.Literal("cimd")), clientMetadataUrl: clean(4096, 1), scope: Type.Optional(clean(256)) }, strict),
 ]);
 const Server = Type.Object({
-  id: Type.String({ pattern: "^[A-Za-z][A-Za-z0-9_-]{0,63}$" }), publicationRevision: Type.Optional(clean(128, 1)), enabled: Type.Optional(Type.Boolean()),
+  id: Type.String({ pattern: "^[A-Za-z][A-Za-z0-9_-]{0,63}$" }), enabled: Type.Optional(Type.Boolean()),
   transport: Type.Object({ kind: Type.Union([Type.Literal("streamable-http"), Type.Literal("reverse-websocket")]), url: clean(4096, 1),
     headers: Type.Optional(Type.Record(Header, clean(8192), strict)), secretHeaders: Type.Optional(Type.Record(Header, Variable, strict)) }, strict),
   resourceAllow: Type.Optional(Type.Array(clean(2048, 1), { maxItems: 100, uniqueItems: true })),
@@ -58,7 +58,8 @@ export function parseMcpConfig(value: unknown): McpConfig {
   // 配置错误只给固定分类，避免原始校验错误把误填的凭据带进日志。
   try {
     if (!Check(Config, value) || new Set(value.servers.map(s => s.id)).size !== value.servers.length) throw new Error();
-    const servers = value.servers.map(server => {
+    // Retired independent registration: never expose it or translate its grants to cua.
+    const servers = value.servers.filter(server=>server.id !== 'android').map(server => {
       httpsUrl(server.transport.url);
       const headers = server.transport.headers ?? {}, secretHeaders = server.transport.secretHeaders ?? {};
       if (server.transport.kind === "reverse-websocket" && server.credential.kind !== "managed") throw new Error();

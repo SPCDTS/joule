@@ -60,7 +60,6 @@ export async function manageMcp(env: Env, input: McpManageRequest) {
         const setup = setupFailure(error);
         if (setup === "conflict") throw new McpSetupError("conflict");
         const failure = safeError(error).code;
-        if (failure === "android_identity") return { status: "unavailable", code: failure, message: "请将原生 Android 服务作为独立的 android 反向连接接入。" };
         if (failure === "cua_identity") return { status: "unavailable", code: failure, message: "请将 Cua 目录桥登记为名为 cua 的反向连接，并为其他 MCP 服务使用独立 ID。" };
         if (record.server.transport.kind === "reverse-websocket") return { status: "unavailable", code: failure, message: "请确认已保存注册凭据，节点已使用该凭据连接注册端点，然后重新检测。" };
         const code = setup === "credentials_required" ? setup : failure;

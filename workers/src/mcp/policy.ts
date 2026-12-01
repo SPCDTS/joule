@@ -20,9 +20,7 @@ CREATE TABLE IF NOT EXISTS mcp_approvals(
 CREATE INDEX IF NOT EXISTS mcp_approvals_scope ON mcp_approvals(scope,created_at);
 CREATE TABLE IF NOT EXISTS mcp_invocations(id TEXT PRIMARY KEY,payload_digest TEXT NOT NULL,status TEXT NOT NULL,result_json TEXT,approval_id TEXT);
 `;
-const AndroidEpochs = Type.Object({ policy: Type.String(), tools: Type.Record(Type.String(), Type.String()), actors: Type.Record(Type.String(), Type.String()) });
-type AndroidEpochs = Static<typeof AndroidEpochs>;
-export type McpGrant = McpGrantInput & { scope: string; server: string; revision: string; serverRevision?: string; androidEpochs?: AndroidEpochs };
+export type McpGrant = McpGrantInput & { scope: string; server: string; revision: string; serverRevision?: string };
 export type McpGrantInput = Static<typeof GrantInput>;
 export type McpApproval = {
  id: string; scope: string; actor: string; generation: number; reply_channel: "web" | "qq"; server_id: string;
@@ -31,6 +29,13 @@ export type McpApproval = {
  created_at: number; decided_by: string | null; decided_at: number | null; result_json: string | null;
 };
 export type McpCallClaim = { authority: McpAuthority; server: string; name: string; contract: string; args: unknown; operationId: string };
+// Opening private-scope approvals does not open generic MCP grants or historical unrelated approvals.
+export function reviewableScopeRow(row:Pick<McpApproval,'scope'|'server_id'|'args_json'|'tool_name'>) {
+ if(row.server_id==='android')return false; // never resume a retired service approval
+ if(!row.scope.startsWith('private:'))return true;
+ if(row.server_id!=='cua' || !/^mcp_cua_call_tool_[0-9a-f]{12}$/.test(row.tool_name))return false;
+ try {const a=JSON.parse(row.args_json);return typeof a?.space==='string' && /^android:[a-z0-9-]{1,48}$/.test(a.space) && a.service==='driver';}catch{return false;}
+}
 type Claim = { kind: "execute"; id: string } | { kind: "result"; result: ToolExecutionResult } | { kind: "pending"; approval: McpApproval };
 export class McpPolicyError extends Error {
  constructor(readonly code: "invalid" | "not_found" | "conflict" | "denied") { super(`mcp_policy:${code}`); }
@@ -45,17 +50,6 @@ const Result = Type.Object({ isError: Type.Optional(Type.Boolean()), structuredO
 // 旧的人类通配符不自动授予 Agent；会话主体必须显式列入当前 grant。
 function actorAllowed(grant: McpGrant, authority: McpAuthority): boolean {
  return grant.actors.includes(authority.actor) || authority.kind !== "agent" && grant.actors.includes("*");
-}
-
-// A re-granted edge always gets a fresh epoch. Keep surviving actor/tool edges stable,
-// so editing another actor's assignment does not invalidate this invocation.
-function androidEpochs(previous: McpGrant | undefined, next: Omit<McpGrant, "revision">): AndroidEpochs {
- const unchanged = previous && previous.serverRevision === next.serverRevision && previous.expiresAt === next.expiresAt
-   && (previous.toolApproval ?? "none") === (next.toolApproval ?? "none");
- const prior = unchanged ? previous : undefined;
- const edges = (kind: "actors" | "tools") => Object.fromEntries(next[kind].map(name => [name,
-   prior?.[kind].includes(name) ? prior.androidEpochs?.[kind][name] ?? prior.revision : crypto.randomUUID()]));
- return { policy: prior ? prior.androidEpochs?.policy ?? prior.revision : crypto.randomUUID(), tools: edges("tools"), actors: edges("actors") };
 }
 
 function receiptOutput(value: unknown, limits: McpLimits) {
@@ -98,7 +92,7 @@ export class McpPolicyStore {
   const row = await this.db.get<{ value_json: string }>("SELECT value_json FROM mcp_access WHERE scope=? AND server_id=?", scope, server);
   if (!row) return;
   const value: unknown = JSON.parse(row.value_json);
-  const schema = Type.Object({ ...GrantInput.properties, scope: Type.Literal(scope), server: Type.Literal(server), revision: Type.String(), serverRevision: Type.Optional(Type.String()), androidEpochs: Type.Optional(AndroidEpochs) });
+  const schema = Type.Object({ ...GrantInput.properties, scope: Type.Literal(scope), server: Type.Literal(server), revision: Type.String(), serverRevision: Type.Optional(Type.String()) });
   if (!Check(schema, value)) throw new McpPolicyError("invalid");
   return value;
  }
@@ -109,15 +103,13 @@ export class McpPolicyStore {
     || input.tools.some(name => !server.tools.allow.includes(name))
     || input.resourceAllow.some(prefix => !server.resourceAllow.some(allowed => prefix.startsWith(allowed)))) throw new McpPolicyError("invalid");
   return this.db.transaction(async tx => {
-   const previous = await tx.get<{ revision: string; value_json: string }>("SELECT revision,value_json FROM mcp_access WHERE scope=? AND server_id=?", scope, serverId);
+   const previous = await tx.get<{ revision: string }>("SELECT revision FROM mcp_access WHERE scope=? AND server_id=?", scope, serverId);
    if ((previous?.revision ?? "none") !== expected) throw new McpPolicyError("conflict");
    const payload = { scope, server: serverId, tools: [...input.tools].sort(), resourceAllow: [...input.resourceAllow].sort(), actors: [...input.actors].sort(), expiresAt: input.expiresAt,
     ...(input.environments ? { environments: [...input.environments].sort() } : {}), ...(input.environmentApproval ? { environmentApproval: input.environmentApproval } : {}),
     ...(input.toolApproval ? { toolApproval: input.toolApproval } : {}),
     ...(server.access.revision ? { serverRevision: server.access.revision } : {}) };
-   const grant = serverId === "android"
-     ? { ...payload, androidEpochs: androidEpochs(previous ? JSON.parse(previous.value_json) : undefined, payload), revision: crypto.randomUUID() }
-     : { ...payload, revision: digest(payload).slice(0, 16) };
+   const grant = { ...payload, revision: digest(payload).slice(0, 16) };
    await tx.run("UPDATE mcp_approvals SET status='rejected',decided_by='grant_changed',decided_at=? WHERE scope=? AND server_id=? AND status IN ('pending','approved')", this.now(), scope, serverId);
    await tx.run("INSERT INTO mcp_access(scope,server_id,value_json,revision) VALUES (?,?,?,?) ON CONFLICT(scope,server_id) DO UPDATE SET value_json=excluded.value_json,revision=excluded.revision",
     scope, serverId, JSON.stringify(grant), grant.revision);
@@ -132,14 +124,6 @@ export class McpPolicyStore {
   const grant = await this.grant(authority.scope, server.id);
   return !!grant && this.matches(server, grant) && (grant.expiresAt === null || grant.expiresAt > this.now()) && actorAllowed(grant, authority)
    && (tool !== undefined ? grant.tools.includes(tool) : uri !== undefined ? grant.resourceAllow.some(prefix => uri.startsWith(prefix)) : grant.resourceAllow.length > 0);
- }
- async androidPermit(authority: McpAuthority, server: McpServerConfig, tool: string) {
-  if (server.id !== "android" || authority.kind === "event" || !authority.scope.startsWith("group:")) return [];
-  const g = await this.grant(authority.scope, server.id);
-  if (!g || !this.matches(server,g) || (g.expiresAt !== null && g.expiresAt <= this.now()) || !g.tools.includes(tool)) return [];
-  const epochs = g.androidEpochs;
-  return g.actors.filter(a => a === authority.actor || (a === "*" && authority.kind !== "agent")).map(a =>
-    digest([authority.scope, a, tool, epochs?.policy ?? g.revision, epochs?.actors[a] ?? g.revision, epochs?.tools[tool] ?? g.revision]));
  }
  async environments(authority: McpAuthority, server: McpServerConfig): Promise<EnvironmentAccess> {
   if (authority.scope === 'owner') return authority.owner && authority.kind !== 'agent' ? { kind: 'all' } : noEnvironments();
@@ -231,7 +215,7 @@ export class McpPolicyStore {
   await this.initialize();
   return this.db.transaction(async tx => {
    const row = await tx.get<McpApproval>("SELECT * FROM mcp_approvals WHERE id=? AND scope=?", id, scope);
-   if (!row) throw new McpPolicyError("not_found");
+   if (!row || !reviewableScopeRow(row)) throw new McpPolicyError("not_found");
    if (row.status !== "pending" || row.expires_at <= this.now()) throw new McpPolicyError("conflict");
    await tx.run("UPDATE mcp_approvals SET status=?,decided_by=?,decided_at=? WHERE id=?", decision === "approve" ? "approved" : "rejected", reviewer.actor, this.now(), id);
    return { ...row, status: decision === "approve" ? "approved" as const : "rejected" as const };

@@ -43,6 +43,7 @@ let directory: CuaDirectory | undefined;
 let sequence = 0;
 let enabling = false;
 let issuingPair = false;
+let androidExpiry:ReturnType<typeof setTimeout>|undefined;
 let pendingSequence = 0;
 let setupTimer: ReturnType<typeof setTimeout> | undefined;
 let activeFilter: CardFilter = 'all';
@@ -72,7 +73,12 @@ function buildJoinCommand(platform: Platform, origin: string, ticket: string) {
     : `(p=$(mktemp) || exit 1; trap 'rm -f "$p"' EXIT; curl -fsS '${origin}/cua/join/mac.sh' -o "$p" && /bin/bash "$p" '${origin}' '${ticket}')`;
 }
 
+function clearAndroidPair() {
+  clearTimeout(androidExpiry);
+  const box=$('cua-android-qr');box.replaceChildren();box.hidden=true;
+}
 function clearPendingCards() {
+  clearAndroidPair();
   for (const card of pendingCards) clearTimeout(card.timer);
   pendingCards.length = 0;
 }
@@ -228,6 +234,7 @@ function renderFilterBar(view: CuaDirectory | undefined, devices: Device[]) {
 function updateTopActions() {
   const busy = anyBusy();
   $('cua-grant-reload').disabled = busy;
+  $('cua-android-add').disabled=busy || issuingPair || !directory?.enabled || !directory.online;
   $('cua-pair-add').disabled = busy || issuingPair || !directory?.enabled || !directory.online;
 }
 
@@ -801,6 +808,21 @@ async function saveDeviceGrants(space: string) {
   }
 }
 
+async function issueAndroidPair() {
+  const epoch=cs.epoch,token=readToken();
+  if(!token || issuingPair || !directory?.enabled || !directory.online)return;
+  const current=()=>epoch===cs.epoch && readToken()===token;
+  issuingPair=true;clearAndroidPair();updateTopActions();
+  try {
+    const {png,expires}=await readApi(Type.Object({png:Type.String({pattern:'^[A-Za-z0-9+/]+=*$',maxLength:262144}),expires:Type.Integer()}),'POST','/admin/cua/pair/android',undefined,current);
+    if(!current() || !directory?.enabled || !directory.online || expires<=Date.now())return;
+    const box=$('cua-android-qr');box.replaceChildren(el('p',{text:'Android 一次性接入码，仅私下交给目标设备。扫码不授予工具权限。'}),
+      el('img',{src:'data:image/png;base64,'+png,alt:'Android 配对二维码'}),
+      el('button',{type:'button',text:'隐藏二维码',onclick:clearAndroidPair}));box.hidden=false;
+    androidExpiry=setTimeout(clearAndroidPair,Math.min(600000,expires-Date.now()));
+    if(typeof androidExpiry==='object' && androidExpiry && 'unref' in androidExpiry)(androidExpiry as {unref:()=>void}).unref();
+  }catch(e){if(current())fail(e);}finally{issuingPair=false;updateTopActions();}
+}
 async function issuePendingCard(existingCard?: PendingCard) {
   const epoch = cs.epoch, token = readToken();
   if (!token || issuingPair || !directory?.enabled || !directory.online) return;
@@ -898,7 +920,7 @@ export async function loadCuaGrants() {
       clearPendingCards();
     } else if (pendingCards.length === 1) {
       const pending = pendingCards[0]!;
-      const newlyJoined = validDevices.filter(d => !pending.baselineIds.has(d.id));
+      const newlyJoined = validDevices.filter(d => !d.id.startsWith("android:") && !pending.baselineIds.has(d.id));
       if (newlyJoined.length === 1) {
         const joined = newlyJoined[0]!;
         const pre = [...pending.preScopes];
@@ -992,6 +1014,7 @@ export function initCuaGrants() {
   issuingPair = false;
   enabling = false;
 
+  $('cua-android-add').addEventListener('click',()=>void issueAndroidPair());
   $('cua-pair-add').addEventListener('click', () => void issuePendingCard());
   $('cua-bridge-copy').addEventListener('click', async () => {
     const url = directory?.bridgeUrl;

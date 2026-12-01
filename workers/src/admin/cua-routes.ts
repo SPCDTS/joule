@@ -1,4 +1,5 @@
-import { issuePairing } from '../cua/pairing';
+import { renderQrPng } from '../shared/qrcode-png';
+import { buildPairingPayload, issuePairingTicket, issuePairing } from '../cua/pairing';
 import { Check } from 'typebox/value';
 import { CuaDeviceGrantInput, CuaDeviceId, CuaGrantInput, CuaNameInput, CuaScope, CuaSetupInput, cuaCards, deviceAlias, type CuaCard } from '../cua/contracts';
 import type { Env } from '../env';
@@ -36,6 +37,12 @@ async function directory(env: Env) {
 }
 
 export const CUA_ROUTES: AdminRoute[] = [
+  // Owner-admin route, explicit user gesture only. Distinct Android audience, no desktop fallback.
+  {method:'POST',path:'/admin/cua/pair/android',handle:async({env})=>{
+    const issued=await issuePairingTicket(env,'android');
+    const png=renderQrPng(buildPairingPayload('android',issued).qrText);
+    return adminJson({expires:issued.expires,png:Buffer.from(png).toString('base64')});
+  }},
   {method:'POST',path:'/admin/cua/pair',handle:({env}) => issuePairing(env)},
   {method:'PUT',path:'/admin/cua/setup',handle:async ({env,request}) => {
     const {token} = await readAdminBody(request,CuaSetupInput,{maxBytes:1024});

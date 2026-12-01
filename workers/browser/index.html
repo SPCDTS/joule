@@ -476,12 +476,14 @@
   <section class="card" id="cua-grants-section">
     <div class="section-head">
       <h2 class="h2">Cua 设备与会话授权</h2>
-      <span class="muted small">主人默认可使用全部设备；在设备卡中勾选会话即可免审使用已启用的 Cua 工具</span>
+      <span class="muted small">主人默认可使用全部设备；在设备卡中分配会话；Android 原生调用仍受设备策略及审批约束</span>
       <div class="grow"></div>
       <button type="button" class="btn" id="cua-grant-reload">刷新设备与分配</button>
-      <button type="button" class="btn primary" id="cua-pair-add" disabled>+ 添加设备</button>
+      <button type="button" class="btn primary" id="cua-pair-add" disabled>+ 添加桌面设备</button>
+      <button type="button" class="btn" id="cua-android-add" disabled>+ 添加 Android 设备</button>
     </div>
     <div class="stack">
+      <div id="cua-android-qr" hidden></div>
       <form id="cua-setup-form" class="cua-setup-card stack" hidden>
         <p class="muted small">首次启用后，Joule 将在 VPS 桥连接时检测并启用设备目录、Shell、后台任务、文件写入和桌面工具。</p>
         <div class="row"><label for="cua-setup-token">VPS 桥令牌</label><input id="cua-setup-token" type="password" required minlength="32" maxlength="256" autocomplete="new-password" spellcheck="false">

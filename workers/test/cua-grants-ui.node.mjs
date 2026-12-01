@@ -449,3 +449,37 @@ test('MCP 群授权编辑器回显、保留并可切换 toolApproval（默认免
   assert.equal(toolSelect.value, 'none');
   assert.match(byId('mcp-access-tools').textContent, /已授权免重复确认/);
 });
+
+test('仅启用 Cua：私聊审批独立于通用授权编辑器，按钮审批保留 scope 与脱敏回执',async t=>{
+  const page=mountDom(ADMIN_PAGE_HTML,{token:'synthetic-admin'}),ui=await bundleModule('browser/mcp.ts');
+  const scope='private:10000003',id='a'.repeat(64),seen=[];let pending=true;
+  const row={id,scope,status:'pending',server_id:'cua',tool_name:'mcp_cua_call_tool_0123456789ab',actor:'10000003',generation:1,reply_channel:'qq',operation_id:'op',contract:'contract',args_json:'{}',created_at:1,expires_at:Date.now()+60000,result_json:null};
+  t.mock.method(globalThis,'fetch',async(path,init)=>{
+    seen.push([init.method,path]);
+    if(path==='/admin/overview')return Response.json({threads:[{key:scope},{key:'private:001'}]});
+    if(path==='/admin/mcp/servers')return Response.json({servers:[{server:{id:'cua',enabled:true,transport:{url:'https://fixture.test',headers:{}},credential:{kind:'managed'},resourceAllow:[],access:{},tools:{allow:['call_tool']}},credentialSet:true,revision:'1',discovered:null}]});
+    if(path==='/admin/mcp/approvals/'+id+'/approve?scope='+encodeURIComponent(scope)){pending=false;return Response.json({status:'reviewed',result:{output:[{type:'text',text:'already_dispatched'}]}});}
+    if(path.startsWith('/admin/mcp/approvals?scope='))return Response.json({approvals:pending && path.endsWith(encodeURIComponent(scope))?[row]:[]});
+    throw Error('unexpected request '+path);
+  });
+  ui.initMcp();await ui.mcpUiThreads();
+  const select=page.document.getElementById('mcp-access-thread');assert.deepEqual([...select.options].map(o=>o.value),['owner',scope]);
+  select.value=scope;select.dispatchEvent(new page.window.Event('change'));await page.settle();
+  assert.equal(page.document.getElementById('mcp-access-editor').hidden,true);
+  const approve=buttonWithText(page.document,'批准并执行一次');assert.ok(approve);await page.click(approve);
+  assert.equal(pending,false);const result=page.document.getElementById('mcp-approval-result');assert.equal(result.hidden,false);assert.match(result.textContent,/already_dispatched/);
+  assert.equal(seen.filter(([verb])=>verb==='POST').length,1);assert.ok(!seen.some(([,path])=>path.startsWith('/admin/mcp/access?')));
+});
+
+test('Android 配对按钮只显式签发一次，隐藏后页面不再保留图片，不写授权',async t=>{
+  const page=mountDom(ADMIN_PAGE_HTML,{token:'synthetic-admin'}),ui=await bundleModule('browser/cua-grants.ts');
+  const btn=page.document.getElementById('cua-android-add'),box=page.document.getElementById('cua-android-qr');
+  let calls=0;
+  t.mock.method(globalThis,'fetch',async(path,init)=>{
+    if(path==='/admin/cua/devices')return Response.json({setup:'managed',configured:true,enabled:true,online:true,available:true,tools:['list_spaces'],revision:'0',devices:[],threads:[],grants:[],bridgeUrl:'wss://fixture.test/mcp/reverse/cua'});
+    assert.equal(init.method,'POST');assert.equal(path,'/admin/cua/pair/android');calls++;return Response.json({expires:Date.now()+60000,png:'iVBORw=='});
+  });
+  ui.initCuaGrants();await ui.loadCuaGrants();assert.equal(calls,0);await page.click(btn);
+  assert.equal(calls,1);assert.equal(box.hidden,false);assert.equal(box.querySelector('img').getAttribute('src'),'data:image/png;base64,iVBORw==');
+  assert.ok(!JSON.stringify([...page.storage.values()]).includes('iVBOR'));await page.click(buttonWithText(box,'隐藏二维码'));assert.equal(box.hidden,true);assert.equal(box.querySelector('img'),null);
+});
