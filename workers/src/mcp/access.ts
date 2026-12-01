@@ -16,6 +16,8 @@ export type McpCapabilitySnapshot = {
   cua?: { revision:string; spaces:string[]; grants?:Record<string,string> };
   scope: string; actor: string; generation: number; replyChannel: "web" | "qq"; catalogJson: string; tools: string[]; resourceAllow?: { server: string; prefixes: string[] }[]; environments?: { server: string; access: EnvironmentAccess }[];
 };
+// Resolved internally by the parent DO, never supplied by the reviewer or model.
+export type McpReviewOrigin = McpAuthority | { authority:McpAuthority; snapshot:McpCapabilitySnapshot };
 export const McpToolSelectionSchema = Type.Array(Type.Object({
   server: Type.String({ minLength: 1, maxLength: 64 }),
   tools: Type.Array(Type.String({ minLength: 1, maxLength: 256 }), { minItems: 1, maxItems: 200, uniqueItems: true }),

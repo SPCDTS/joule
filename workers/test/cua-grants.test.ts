@@ -1060,13 +1060,13 @@ it('unified Android owner directory preserves aliases, bounded device lanes, FIF
   });
 });
 
-it('unassigned Android receives zero dispatch; revoke/regrant during approved native operation suppresses payload and redispatch',async()=>{
+it('real non-owner subagent approval binds frozen target and generation before, during and after dispatch',async()=>{
   const chat='group:123456';
   await runInDurableObject(env.THREAD.getByName(chat),async(_i,state)=>{
-  const a='android:xiaomi-a',entered=Promise.withResolvers<void>(),release=Promise.withResolvers<void>();let count=0;
+  const a='android:xiaomi-a';let entered=Promise.withResolvers<void>(),release=Promise.withResolvers<void>(),count=0,hold=false;
   const {ws}=await directoryNode(async(name)=>{
     if(name==='list_spaces')return {content:[{type:'text',text:JSON.stringify([{id:a,name:a,os:'android',status:'ready'},{id:device,name:'desktop',os:'macos',status:'ready'}])}]};
-    if(name==='call_tool'){count++;entered.resolve();await release.promise;return {content:[{type:'text',text:'withhold-this-screen'}]};}
+    if(name==='call_tool'){count++;if(hold){entered.resolve();await release.promise;}return {content:[{type:'text',text:'withhold-this-screen'}]};}
   });
   const set=async(space:string,scopes:string[])=>expect((await admin('device-grants',{space,scopes,expectedRevision:(await env.REGISTRY.getByName('main').cuaGrantsList()).revision})).status).toBe(200);
   const who:McpAuthority={scope:chat,kind:'message',actor:'123456',owner:false,generation:1,replyChannel:'qq'},reviewer:McpAuthority={...who,scope:'owner',actor:'owner',owner:true};
@@ -1076,14 +1076,33 @@ it('unassigned Android receives zero dispatch; revoke/regrant during approved na
       const registry=env.REGISTRY.getByName('main'); const config=await registry.mcpConfig(chat),mcp=new ThreadMcp(db,env,createRegistry(),async()=>who,{...config,limits:{...config.limits,connections:1}},{scope:chat,current:(id,d)=>registry.mcpServerCurrent(id,d)});
       try{
         await mcp.restore();const snap=await mcp.captureCapabilities(who),name=snap.tools.find(n=>n.startsWith('mcp_cua_call_tool_'))!;
-        const go=(operationId:string)=>mcp.invoke({name,args:{space:a,service:'driver',tool:'android_get_screen_state',arguments:{}},operationId},async()=>who);
+        const child:McpAuthority={...who,kind:'subagent',subagentId:crypto.randomUUID()};
+        let frozen=snap,live=child;
+        const go=(operationId:string)=>mcp.invoke({name,args:{space:a,service:'driver',tool:'android_get_screen_state',arguments:{}},operationId,snapshot:frozen},async()=>live);
+        const pending=async(op:string)=>{const r=await go(op);expect(r.isError,JSON.stringify(r)).not.toBe(true);const p=JSON.parse((r.output![0] as {text:string}).text);expect(p.status).toBe('pending');return p.approval.id as string;};
+        const approve=(id:string)=>mcp.reviewApproval(chat,id,'approve',reviewer,async()=>({authority:live,snapshot:frozen}));
         expect((await go('unassigned')).isError).toBe(true);expect(count).toBe(0);
-        await set(a,[chat]);const pending=await go('private-op');
-        const p=JSON.parse((pending.output![0] as {text:string}).text);expect(p.status).toBe('pending');expect(count).toBe(0);
-        const review=mcp.reviewApproval(chat,p.approval.id,'approve',reviewer,async()=>who);
+        await set(a,[chat]);expect((await go('not-in-frozen')).isError).toBe(true);
+        frozen=await mcp.captureCapabilities(who);
+        const ok=await approve(await pending('once'));expect(JSON.stringify(ok)).toContain('already_dispatched');expect(JSON.stringify(ok)).not.toContain('withhold-this-screen');
+        expect(JSON.stringify(await go('once'))).not.toContain('withhold-this-screen');expect(count).toBe(1);
+        const pre=await pending('pre');await set(a,[]);await set(a,[chat]);await approve(pre);
+        expect(count).toBe(1);expect((await go('pre')).isError).toBe(true);
+        frozen=await mcp.captureCapabilities(who);
+        const stale=await pending('old-generation');live={...child,generation:2};await approve(stale);expect(count).toBe(1);live=child;
+        const widened=await pending('snapshot-changed');const originalFrozen=frozen;
+        frozen={...frozen,tools:frozen.tools.filter(t=>t===name)};await approve(widened);expect(count).toBe(1);frozen=originalFrozen;
+        const mismatch=await pending('wrong-child');live={...child,subagentId:crypto.randomUUID()};await approve(mismatch);expect(count).toBe(1);live=child;
+        hold=true;const during=approve(await pending('during-generation'));
+        await Promise.race([entered.promise,during.then(()=>{throw Error('expected dispatch');})]);
+        live={...child,generation:2};release.resolve();
+        const lost=await during;expect(JSON.stringify(lost)).toContain('outcome_unknown');expect(JSON.stringify(lost)).not.toContain('withhold-this-screen');
+        live=child;expect(JSON.stringify(await go('during-generation'))).not.toContain('withhold-this-screen');expect(count).toBe(2);
+        entered=Promise.withResolvers<void>();release=Promise.withResolvers<void>();
+        const review=approve(await pending('private-op'));
         await Promise.race([entered.promise,review.then(r=>{throw Error('review not dispatched: '+JSON.stringify(r));}),new Promise((_,no)=>setTimeout(()=>no(Error('no review dispatch')),1000))]);await set(a,[]);await set(a,[chat]);release.resolve();
         const result=await review;expect(JSON.stringify(result)).not.toContain('withhold-this-screen');expect(JSON.stringify(result)).toContain('outcome_unknown');
-        expect((await go('private-op')).isError).toBe(true);expect(count).toBe(1);
+        expect((await go('private-op')).isError).toBe(true);expect(count).toBe(3);
       }finally{release.resolve();await mcp.close();}
   }finally{ws.close(1000);}
   });

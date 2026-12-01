@@ -192,8 +192,7 @@ test(
       );
       sockets.push(upstream);
       await once(upstream, 'open');
-      const {desktop,socketPath,desktopHttp}=await desktopFixture(dir,space);
-      servers.push(desktopHttp);
+      const desktop='relay:desktop-test',socketPath=join(dir,'desktop.sock'); // deliberately absent at cold start
       const stopBridge=serveConnection(upstream,socketPath,undefined,backend);
       const [hub] = await connectPromise;
       sockets.push(hub);
@@ -361,6 +360,18 @@ test(
       assert.ok((await call(a,one.name,{timeout:111})).error);assert.equal(calls,0);
       assert.equal((await call(a,one.name,{timeout:100})).result.structuredContent.screen,'合成小米：设置');
       assert.ok((await call(a,one.name,{timeout:100})).error);assert.equal(calls,1);
+      const stall={stall:false,hits:0,blockInit:true,inits:0};
+      const {desktopHttp}=await desktopFixture(dir,space,stall);servers.push(desktopHttp);
+      const cold=await session(owner);
+      assert.deepEqual(decode(await cold('list_spaces',{})).map(c=>c.id),[space]);assert.equal(stall.inits,2);
+      assert.deepEqual(await list(cold),[one.name,two.name]);
+      assert.ok((await call(cold,one.name,{timeout:100})).error);assert.equal(calls,1);
+      stall.blockInit=false;
+      assert.ok(decode(await a('list_spaces',{})).some(c=>c.id===desktop));
+      stall.stall=true;
+      const partial=decode(await a('list_spaces',{}));
+      assert.deepEqual(partial.map(c=>c.id),[space]);assert.equal(stall.hits,1);
+      const denied=decode(await x('list_spaces',{}));assert.ok(!denied.some(c=>c.id===space));
       const details=decode(await a('list_tools',{space,service:'driver',name:'press_back'})).tools;
       assert.equal(details.length,1);assert.deepEqual(details[0].outputSchema,two.outputSchema);assert.deepEqual(details[0].annotations,two.annotations);
       assert.equal(
@@ -368,6 +379,8 @@ test(
           .roundTrip,
         true,
       );
+      stall.stall=false;
+      assert.ok(decode(await a('list_spaces',{})).some(c=>c.id===desktop));
       assert.ok((await call(x, one.name, {})).error);
       assert.ok((await call(b, two.name, {})).error);
       assert.ok((await call(a, two.name, { bad: true })).error);

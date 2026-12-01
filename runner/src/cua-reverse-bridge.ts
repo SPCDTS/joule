@@ -107,14 +107,15 @@ export function registration(env: NodeJS.ProcessEnv) {
 }
 
 /** SDK 管理会话头、Content-Type、JSON 及 SSE。代理只访问启动配置中的同一个本机 socket。 */
-function localFetch(socketPath: string): FetchLike {
+function localFetch(socketPath: string, lifetime:AbortSignal): FetchLike {
   return async (url, init = {}) => {
     if (String(url) !== localMcp.href) throw new Error('local_endpoint_required');
     // 发现服务不发布订阅通知；SDK 支持服务端拒绝独立 GET 事件流。
     if (init.method === 'GET') return new Response(null, {status:405});
     if (init.method !== 'POST' && init.method !== 'DELETE') throw new Error('local_method_denied');
     if (init.body != null && (typeof init.body !== 'string' || Buffer.byteLength(init.body) > requestBytes)) throw new Error('request_limit');
-    const signal = init.signal ? AbortSignal.any([init.signal, AbortSignal.timeout(55_000)]) : AbortSignal.timeout(55_000);
+    const localLimit=init.method==='DELETE' ? AbortSignal.timeout(2_000) : AbortSignal.any([lifetime,AbortSignal.timeout(55_000)]);
+    const signal=AbortSignal.any([localLimit,...(init.signal ? [init.signal] : [])]);
     return new Promise<Response>((resolve, reject) => {
       const req = request({ socketPath, path:'/mcp', method:init.method, signal,
         headers:{...Object.fromEntries(new Headers(init.headers)), host:'localhost'} }, res => {
@@ -321,22 +322,61 @@ export interface AndroidDriver {
 }
 class DirectorySession {
   readonly server = new Server({name:'cua-spaces',version:'1'}, {capabilities:{tools:{}}});
-  readonly client = new Client({name:'joule-cua-directory',version:'1'}, {capabilities:{}});
-  readonly upstream: StreamableHTTPClientTransport;
+  private desktop?:ReturnType<DirectorySession['newDesktop']>;
+  private newDesktop() {
+    const lifetime=new AbortController();
+    return {client:new Client({name:'joule-cua-directory',version:'1'}, {capabilities:{}}),lifetime,
+      upstream:new StreamableHTTPClientTransport(localMcp,{fetch:localFetch(this.socketPath,lifetime.signal),
+        reconnectionOptions:{maxRetries:0,initialReconnectionDelay:0,maxReconnectionDelay:0,reconnectionDelayGrowFactor:1}})};
+  }
+  private retiring?:Promise<void>;
+  private discardDesktop() {
+    const prev=this.desktop;
+    if(!prev)return this.retiring;
+    this.desktop=undefined;
+    prev.lifetime.abort(); // abort old reads immediately; only a bounded DELETE may outlive them
+    this.retiring=(async()=>{
+      try {await prev.upstream.terminateSession();}catch{/* peer may already be offline */}
+      finally {await prev.client.close().catch(()=>{});this.retiring=undefined;}
+    })();
+    return this.retiring;
+  }
+  private async desktopClient(signal:AbortSignal) {
+    signal.throwIfAborted();
+    if(this.desktop)return this.desktop.client;
+    if(this.retiring)throw Error('desktop_retiring');
+    // serveConnection admits one operation at a time per logical session.
+    const d=this.newDesktop();this.desktop=d;
+    try {
+      await d.client.connect(d.upstream,{signal,timeout:10_000});
+      if(d.client.getServerVersion()?.name!=='cua-spaces' || !d.client.getServerCapabilities()?.tools) throw Error('wrong_local_server');
+      signal.throwIfAborted();return d.client;
+    } catch(e){this.discardDesktop();throw e;}
+  }
   readonly controller = new AbortController();
   readonly transport: Transport;
   ready = false;
   done?: Promise<void>;
 
-  constructor(socketPath: string, send: (reply: JSONRPCMessage) => void, android?: AndroidDriver) {
+  private readonly socketPath:string;
+  private readonly android?:AndroidDriver;
+  constructor(socketPath:string,send:(reply:JSONRPCMessage)=>void,android?:AndroidDriver) {
+    this.socketPath=socketPath;this.android=android;
     this.transport = { async start() {}, async close() { this.onclose?.(); }, async send(reply) { send(reply); } };
-    this.upstream = new StreamableHTTPClientTransport(localMcp, {fetch:localFetch(socketPath),
-      reconnectionOptions:{maxRetries:0, initialReconnectionDelay:0, maxReconnectionDelay:0, reconnectionDelayGrowFactor:1}});
     this.server.setRequestHandler(ListToolsRequestSchema, async (req, {signal}) => {
+      const probe=android ? AbortSignal.any([signal,AbortSignal.timeout(750)]) : signal;
+      const wrappers=['list_spaces','list_tools','call_tool'];
       try {
-        const page = await this.client.request({method:'tools/list',params:{cursor:req.params?.cursor}}, ListToolsResultSchema,{signal});
-        return {nextCursor:page.nextCursor, tools:page.tools.filter(t => Object.hasOwn(bridgeTools,t.name)).map(t => bridgeTools[t.name]!)};
-      } catch { throw new McpError(ErrorCode.InternalError, '无法读取 Cua 工具目录'); }
+        const client=await this.desktopClient(probe);
+        const page=await client.request({method:'tools/list',params:{cursor:req.params?.cursor}},ListToolsResultSchema,{signal:probe});
+        const names=page.tools.map(t=>t.name).filter(n=>Object.hasOwn(bridgeTools,n) && (!android || !wrappers.includes(n)));
+        if(android && !req.params?.cursor) names.unshift(...wrappers);
+        return {nextCursor:page.nextCursor,tools:names.map(n=>bridgeTools[n]!)};
+      } catch {
+        if(android)void this.discardDesktop();signal.throwIfAborted();
+        if(android) return {tools:req.params?.cursor ? [] : wrappers.map(n=>bridgeTools[n]!)};
+        throw new McpError(ErrorCode.InternalError, '无法读取 Cua 工具目录');
+      }
     });
     this.server.setRequestHandler(CallToolRequestSchema, async ({params}, {signal}) => {
       const normalized = parseToolArgs(params.name, params.arguments ?? {});
@@ -365,7 +405,11 @@ class DirectorySession {
           return {content:result.content,isError:result.isError,structuredContent:result.structuredContent};
         } catch { throw new McpError(ErrorCode.InternalError,'Android 操作不可用或结果不确定。'); }
       }
-      const cards = spaceCards(await this.readDirectory('list_spaces',{},signal)).filter(card=>!card.id!.startsWith('android:'));
+      let cards:ReturnType<typeof spaceCards>=[];
+      const optional=params.name==='list_spaces' && android;
+      const probe=optional ? AbortSignal.any([signal,AbortSignal.timeout(750)]) : signal;
+      try {cards=spaceCards(await this.readDirectory('list_spaces',{},probe)).filter(card=>!card.id!.startsWith('android:'));}
+      catch(e){if(android)void this.discardDesktop();signal.throwIfAborted();if(!optional) throw e;}
       if (params.name === 'list_spaces' && android) {
         // Android unavailability must not suppress desktop cards or close their transport.
         try {
@@ -399,7 +443,7 @@ class DirectorySession {
   private async forwardOperation(name: string, upstreamArgs: Record<string,unknown>, signal: AbortSignal): Promise<CallToolResult> {
     let result: CallToolResult;
     try {
-      result = await this.client.request({method:'tools/call',params:{name,arguments:upstreamArgs}},CallToolResultSchema,{signal});
+      result = await (await this.desktopClient(signal)).request({method:'tools/call',params:{name,arguments:upstreamArgs}},CallToolResultSchema,{signal});
     } catch {
       throw new McpError(ErrorCode.InternalError,'Cua 未能完成设备操作。',{reason:'device_operation_failed'});
     }
@@ -440,7 +484,7 @@ class DirectorySession {
 
   private async call(name: string, args: Record<string,unknown>, signal: AbortSignal): Promise<CallToolResult> {
     try {
-      const result = await this.client.request({method:'tools/call',params:{name,arguments:args}},CallToolResultSchema,{signal});
+      const result = await (await this.desktopClient(signal)).request({method:'tools/call',params:{name,arguments:args}},CallToolResultSchema,{signal});
       if (!result.isError) return result;
     } catch { /* 上游报错可能包含窗口标题、设备路径或命令输出。 */ }
     const directory = name === 'list_spaces' || name === 'list_tools';
@@ -454,8 +498,7 @@ class DirectorySession {
     try { return JSON.parse(block.text); } catch { throw invalidDirectory(); }
   }
   async start() {
-    await this.client.connect(this.upstream, {signal:this.controller.signal,timeout:10_000});
-    if (this.client.getServerVersion()?.name !== 'cua-spaces' || !this.client.getServerCapabilities()?.tools) throw new Error('wrong_local_server');
+    if(!this.android) await this.desktopClient(this.controller.signal);
     this.controller.signal.throwIfAborted();
     await this.server.connect(this.transport);
     this.ready = true;
@@ -465,9 +508,7 @@ class DirectorySession {
     this.controller.abort();
     this.done = (async () => {
       await this.server.close().catch(() => {});
-      const deadline = setTimeout(() => { void this.client.close().catch(() => {}); }, 2000);
-      try { await this.upstream.terminateSession(); } catch { /* 断线后会话不能重用。 */ }
-      finally { clearTimeout(deadline); await this.client.close().catch(() => {}); }
+      await this.discardDesktop();
     })();
     return this.done;
   }
