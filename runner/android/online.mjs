@@ -7,3 +7,12 @@ for (const [cap,names] of [
  ['sensitive','get_clipboard set_clipboard open_notifications open_quick_settings perform_node_action custom_gesture type_append_text type_insert_text type_replace_text type_clear_text press_key list_storage_locations list_files read_file write_file append_file file_replace delete_file open_app list_apps close_app'],
 ]) for(const name of names.split(' ')) methods.set('android_'+name,cap);
 export const androidCapability = name => methods.get(name);
+
+// A stricter future risk review must not accidentally leave a formerly routine gesture
+// executable without approval. Screen capture is the intentionally explicit capability.
+export function reviewedCapability(name,tier) {
+ const cap=androidCapability(name);
+ if(cap==='interaction')return tier==='interaction'?cap:undefined;
+ if(cap==='screen')return (name==='android_wait_for_idle'?tier==='read':tier==='sensitive')?cap:undefined;
+ return cap==='sensitive' && ['read','interaction','sensitive'].includes(tier) ? cap : undefined;
+}

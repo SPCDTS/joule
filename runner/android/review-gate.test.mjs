@@ -42,4 +42,7 @@ test('static review gates both discovery and dispatch on a signed loopback peer'
   for (const tool of tools.slice(1)) await assert.rejects(call(tool.name),/android_denied/);
   assert.deepEqual(dispatched,[]);
   await call(allowed.name); assert.deepEqual(dispatched,[allowed.name]);
+  review[allowed.name].tier='sensitive'; // a risk upgrade cannot inherit the old routine gesture capability
+  await assert.rejects(call(allowed.name),/android_denied/);
+  assert.deepEqual(dispatched,[allowed.name]);
 });

@@ -1,4 +1,4 @@
-import {androidCapability} from './online.mjs';
+import {reviewedCapability} from './online.mjs';
 import {consume} from './online-claim.mjs';
 import {
   statSync,
@@ -176,7 +176,7 @@ export function android({ http, state, review, space: legacySpace, maxDevices = 
       return;
     // Production accepts authorization only on the authenticated Worker reverse channel; a
     // model's tool arguments, a claimed device ID or an old VPS file do not confer authority.
-    const cap=androidCapability(name);
+    const cap=reviewedCapability(name,r.tier);
     if(!cap || online?.version!==1 || online.scope!==scope || online.op!==operation) return;
     if(operation==='list_spaces')return online.spaces==='bound' || (Array.isArray(online.spaces)&&online.spaces.includes(space)) ? {directory:true} : undefined;
     if(online.space!==space || !Array.isArray(online.caps) || !online.caps.includes(cap))return;
