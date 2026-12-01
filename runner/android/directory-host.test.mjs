@@ -15,10 +15,11 @@ test('optional directory host binds loopback without a second registration; unre
   t.after(()=>rmSync(dir,{force:true,recursive:true}));writeFileSync(policyFile,'{}');
   const listener=createServer();listener.listen(0,'127.0.0.1');await once(listener,'listening');
   const port=listener.address().port;await new Promise(r=>listener.close(r));
-  const cfg={state:dir,maxDevices:2,port,relay:'wss://relay.example/relay/v1/connect'};
+  const cfg={releaseProfile:'worker-caps-v1',state:dir,maxDevices:2,port,relay:'wss://relay.example/relay/v1/connect'};
   const controller=new AbortController();t.after(()=>controller.abort());
   writeFileSync(config,JSON.stringify({...cfg,relay:'ws://relay.example/relay/v1/connect'}));
   await assert.rejects(startAndroidDriver(config,controller.signal));
+  for(const stale of [{...cfg,releaseProfile:'native-v1'},{...cfg,policyFile}]){writeFileSync(config,JSON.stringify(stale));await assert.rejects(startAndroidDriver(config,controller.signal));}
   writeFileSync(config,JSON.stringify(cfg));const driver=await startAndroidDriver(config,controller.signal);
   const {privateKey,publicKey}=generateKeyPairSync('ed25519');
   const binding=driver.control({action:'claim',publicKey:publicKey.export({type:'spki',format:'der'}).subarray(-32).toString('hex'),invitation:randomUUID()});

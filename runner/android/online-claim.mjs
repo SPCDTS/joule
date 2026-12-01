@@ -1,6 +1,6 @@
 import {MAX_CLAIM_FUTURE_MS} from './online.mjs';
 import {DatabaseSync} from 'node:sqlite';
-import {mkdirSync,readdirSync,rmSync,openSync,closeSync,fsyncSync,readFileSync,writeFileSync,renameSync} from 'node:fs';
+import {existsSync,mkdirSync,readdirSync,rmSync,openSync,closeSync,fsyncSync,readFileSync,writeFileSync,renameSync} from 'node:fs';
 import {join} from 'node:path';
 const syncDir=p=>{const fd=openSync(p,'r');try{fsyncSync(fd);}finally{closeSync(fd);}};
 const denied=()=>{throw Error('android_denied');};
@@ -21,13 +21,16 @@ function readFloor(file) {
 // SQLite supplies an OS-backed writer lock, released on process death (no stale PID lock).
 // High-water and marker files keep the existing rename + file/directory fsync contract.
 // Never restore this directory from a release archive; no dispatch before durable success.
-export function consume(state,permit,now=Date.now()) {
-  if(!Number.isSafeInteger(now)||now<0||!Number.isSafeInteger(permit.expires)||
+export function consume(state,permit,clockSample) {
+  if(!Number.isSafeInteger(permit.expires)||
     typeof permit.claim!=='string'||!/^[a-f0-9]{64}$/.test(permit.claim))denied();
   const db=new DatabaseSync(join(state,'online-ledger-lock.sqlite'));
   try {
     db.exec('PRAGMA busy_timeout=500; BEGIN IMMEDIATE');
+    const now=clockSample===undefined?Date.now():clockSample;
+    if(!Number.isSafeInteger(now)||now<0)denied();
     const floor=join(state,'online-clock'),{last,legacy}=readFloor(floor);
+    if(last===-1&&existsSync(join(state,'online-claims')))denied();
     if(now>last || legacy){
       const temp=floor+'.tmp',fd=openSync(temp,'w',0o600);
       try{writeFileSync(fd,'ms-v2:'+Math.max(last,now));fsyncSync(fd);}finally{closeSync(fd);}

@@ -1,3 +1,4 @@
+import {releaseAuthority} from './release-authority.mjs';
 // Loopback-only native peers for exercise.py; never use a service/device credential.
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
@@ -13,6 +14,16 @@ const file = n => join(dir, n);
 const ca = readFileSync(file('site.pem'));
 const path = '/relay/v1/connect', protocol = 'joule-android-v1', space = 'android:fixture';
 const token = 'rc3-public-loopback-test-value-only';
+let hub, wireCalls=0, phoneCalls=0, authorize;
+const sessions=new Map();
+async function session(){
+ if(!hub || hub.readyState!==1)throw Error('no loopback bridge');
+ const sid=randomUUID(),socket=new EventTarget(),connected=hub;
+ socket.accept=()=>{};socket.readyState=1;socket.send=s=>{const message=JSON.parse(s);if(message.method==='tools/call'&&message.params.name==='call_tool')wireCalls++;
+   connected.send(JSON.stringify({session:sid,message}));};
+ socket.close=()=>{sessions.delete(sid);if(connected.readyState===1)connected.send(JSON.stringify({session:sid,close:true}));};
+ sessions.set(sid,socket);return {webSocket:socket};
+}
 if (mode === 'serve') {
   const keys = generateKeyPairSync('ed25519');
   writeFileSync(file('fixture-key'), keys.privateKey.export({ type:'pkcs8',format:'pem' }), {mode:0o600});
@@ -27,11 +38,16 @@ if (mode === 'serve') {
     const ws = new WebSocketServer({noServer:true});
     server.on('upgrade',(q,s,h) => {
       if (!check(q)) return s.destroy();
-      ws.handleUpgrade(q,s,h,peer => { if(echo) peer.on('message',b => peer.send(b)); });
+      ws.handleUpgrade(q,s,h,peer => { if(echo) peer.on('message',b => peer.send(b));else{
+        hub=peer;peer.on('message',raw=>{const s=raw.toString();if(s==='ping'){peer.send('pong');return;}
+          const f=JSON.parse(s);if(f.message)sessions.get(f.session)?.dispatchEvent(new MessageEvent('message',{data:JSON.stringify(f.message)}));
+        });
+      }});
     });
     server.listen(0,'127.0.0.1'); await once(server,'listening');
   }
   local.listen(file('cua.sock')); await once(local,'listening');
+  authorize=await releaseAuthority(dir,session,()=>[wireCalls,phoneCalls]);
   console.log(JSON.stringify([worker.address().port,desktop.address().port]));
   const {createInterface}=await import('node:readline');
   for await (const line of createInterface({input:process.stdin})) {
@@ -50,8 +66,13 @@ async function probe(which,port) {
     const challenge=JSON.parse(await msg());
     assert.equal(challenge.type,'challenge'); assert.equal(challenge.space,space);
     const ready=msg(), sig=sign(null,Buffer.from(['JOULE-ANDROID/1',space,challenge.nonce].join('\n')),readFileSync(file('fixture-key')));
-    ws.send(JSON.stringify({type:'hello',space,tools:[{name:'android_test',inputSchema:{type:'object'}}],sig:sig.toString('base64')}));
-    assert.equal(JSON.parse(await ready).type,'ready'); ws.close();
+    ws.send(JSON.stringify({type:'hello',space,tools:[{name:'android_press_back',inputSchema:{type:'object',properties:{},required:[]}}],sig:sig.toString('base64')}));
+    assert.equal(JSON.parse(await ready).type,'ready');
+    if(which==='authorize'||which==='revoked'){
+      ws.on('message',raw=>{const m=JSON.parse(raw);assert.equal(m.type,'call');assert.equal(m.name,'android_press_back');phoneCalls++;ws.send(JSON.stringify({type:'reply',id:m.id,result:{content:[{type:'text',text:'synthetic-back'}]}}));});
+      await authorize(which);
+    }
+    const closed=once(ws,'close',{signal:AbortSignal.timeout(3000)});ws.close();await closed;
   } else {
     await once(ws,'open'); const ack=msg(), v=randomUUID(); ws.send(v); assert.equal(await ack,v); ws.close();
   }

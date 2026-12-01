@@ -4,6 +4,8 @@ Only the service manager, Worker and desktop relay peers are test doubles.
 import json
 import os
 import socket
+import selectors
+import sys
 import subprocess
 import tempfile
 import time
@@ -41,10 +43,6 @@ def exercise(d, stack):
     state = d / "state"
     root.mkdir()
     state.mkdir(mode=0o700)
-    used = state / "used"
-    used.mkdir(mode=0o700)
-    policy = d / "policy.json"
-    policy.write_text("{}")
     site = d / "android.json"
     ready = d / "connected"
     paths = {name: root / name for name in receive.FILES}
@@ -63,7 +61,17 @@ def exercise(d, stack):
     stack.enter_context(patch.dict(os.environ, {"SSL_CERT_FILE":str(d/"site.pem")}))
     peer = subprocess.Popen([*NODE,"serve",str(d)],stdout=subprocess.PIPE,stdin=subprocess.PIPE,text=True)
     stack.callback(stop,peer)
-    worker, desktop = json.loads(peer.stdout.readline())
+    def response(label):
+        with selectors.DefaultSelector() as sel:
+            sel.register(peer.stdout,selectors.EVENT_READ)
+            if not sel.select(10):
+                raise TimeoutError("loopback peer stalled: "+label)
+            line=peer.stdout.readline().strip()
+            if not line:
+                raise RuntimeError("loopback peer exited: "+label)
+            return line
+    worker, desktop = json.loads(response("startup"))
+
     pub, admin = free(), free()
     config = d / "Caddyfile"
     snippet = (HERE.parent/"Caddyfile").read_text().split("(join) {",1)[1].split("\n}\n",1)[0]
@@ -106,7 +114,7 @@ https://127.0.0.1:{pub} {{
     def probe(which):
         peer.stdin.write(f"{which} {pub}\n")
         peer.stdin.flush()
-        assert peer.stdout.readline().strip()=="ok"
+        assert response(which)=="ok"
     proc, invocation = None, None
     stack.callback(lambda: stop(proc))
     def systemctl(*a):
@@ -120,7 +128,7 @@ https://127.0.0.1:{pub} {{
             env = dict(PATH=os.environ["PATH"],HOME=str(d),RUNTIME_DIRECTORY=str(d),
                        NODE_EXTRA_CA_CERTS=str(d/"site.pem"),CUA_SOCKET_PATH=str(d/"cua.sock"),
                        REVERSE_MCP_URL=f"wss://127.0.0.1:{worker}/mcp/reverse/cua",REVERSE_MCP_TOKEN=TOKEN)
-            if paths[receive.ENV].exists() and good[receive.ENV] in paths[receive.ENV].read_bytes():
+            if paths[receive.ENV].exists() and b"CUA_ANDROID_CONFIG=/etc/cs-agent/cua/android.json" in paths[receive.ENV].read_bytes().splitlines():
                 env["CUA_ANDROID_CONFIG"] = str(site)
             invocation = uuid.uuid4().hex
             proc = subprocess.Popen(["node",str(paths["reverse-mcp-bridge.cjs"])],env=env)
@@ -145,34 +153,76 @@ https://127.0.0.1:{pub} {{
             time.sleep(.03)
         return False
     stack.enter_context(patch.object(receive,"connected",connected))
+    if sys.platform=="darwin":
+        # Production uses Linux /proc. On macOS verify the same listener against the actual PID;
+        # do not stub TLS health, Caddy reload, file installation or service restart.
+        def listener(pid):
+            check=subprocess.run(["/usr/sbin/lsof","-nP","-a","-p",pid,"-iTCP@127.0.0.1:"+str(receive.PORT),"-sTCP:LISTEN","-Fn"],capture_output=True,text=True,timeout=3)
+            if "n127.0.0.1:"+str(receive.PORT) not in check.stdout.splitlines():
+                raise RuntimeError("Android listener not owned by connected bridge")
+        stack.enter_context(patch.object(receive,"verify_android_listener",listener))
+    origin=dict(state=str(state),relay=f"wss://127.0.0.1:{pub}/relay/v1/connect",space="android:fixture")
+    legacy={**good,**{n:good[n].replace(b"worker-caps-v1",b"native-v1") for n in receive.OPTIONAL}}
+    legacy_bin=os.environ.get("RC3_LEGACY_BRIDGE")
+    if legacy_bin:
+        # Optional previously-frozen real bridge. Use an EMPTY historical policy only to
+        # start the legacy binary. Never use it to simulate a grant or post-update revocation.
+        legacy["reverse-mcp-bridge.cjs"]=Path(legacy_bin).read_bytes()
+        policy=d/"disabled-historical-policy.json";policy.write_text("{}")
+        site.write_text(json.dumps(dict(**origin,releaseProfile="native-v1",policyFile=str(policy))))
+        for n,f in paths.items():f.write_bytes(legacy[n])
+        caddy("reload");receive.restart();assert connected(str(proc.pid))
+        probe("desktop");probe("android")
+        try:receive.install("premature",good)
+        except ValueError as err:assert "profile" in str(err)
+        else:raise AssertionError("mismatched authority installed")
+        probe("android")
+        site.unlink()
+        receive.install("quiesced",legacy)
+        probe("off");probe("desktop")
+        print("historical bridge: mismatch refused without changing running service; controlled disable verified Android 404 + desktop WSS",flush=True)
     receive.install("desktop",good)
-    probe("desktop"); probe("off")
-    print("desktop-only release: existing WSS join verified; Android unavailable",flush=True)
-    site.write_text(json.dumps(dict(releaseProfile="native-v1",state=str(state),policyFile=str(policy),relay=f"wss://127.0.0.1:{pub}/relay/v1/connect",space="android:fixture")))
+    probe("desktop");probe("off")
+    print("desktop-only default: WSS echo + Android 404",flush=True)
+    site.write_text(json.dumps(dict(**origin,releaseProfile="worker-caps-v1")))
     receive.install("both",good)
-    probe("desktop"); probe("android")
-    print("updated release: desktop WSS echo + Ed25519 Android signed ready via shared TLS",flush=True)
-    installed = {n:f.read_bytes() for n,f in paths.items()}
-    before = (state/"binding.json").read_bytes()
-    # Simulate an operator revocation and an already-consumed authorization after promotion.
-    policy.write_text('{"revoked":true}')
-    (used/"spent").write_text("already consumed")
-    bad = dict(good)
-    bad["reverse-mcp-bridge.cjs"] = b"delete process.env.CUA_ANDROID_CONFIG;\n" + good["reverse-mcp-bridge.cjs"]
-    try:
-        receive.install("broken",bad)
+    probe("desktop");probe("android");probe("authorize")
+    print("signed handshake separate from ThreadMcp/CuaGrants check: ungranted zero; exactly one authorized dispatch; replay and revoked snapshot zero",flush=True)
+    installed={n:f.read_bytes() for n,f in paths.items()}
+    def ledger():
+        return {f.relative_to(state):f.read_bytes() for f in state.rglob("*") if f.is_file()} | {
+          "markers":sorted(str(p.relative_to(state)) for p in (state/"online-claims").glob("*/*"))}
+    before=ledger()
+    assert len(before["markers"])==1
+    bad=dict(good)
+    bad["reverse-mcp-bridge.cjs"]=b"delete process.env.CUA_ANDROID_CONFIG;\n"+good["reverse-mcp-bridge.cjs"]
+    try:receive.install("broken",bad)
     except RuntimeError as err:
-        if "listener not owned" not in str(err):
-            raise
-    else:
-        raise AssertionError("broken optional driver passed deployment health")
+        if "listener not owned" not in str(err):raise
+    else:raise AssertionError("broken optional driver passed deployment health")
+    assert (root/".ci-release").read_text()=="both\n" and not (root/".ci-rollback/pending").exists()
+    assert all(f.read_bytes()==installed[n] for n,f in paths.items()) and ledger()==before
+    probe("desktop");probe("android");probe("revoked");assert ledger()==before
+    print("failed candidate rolled back: both handshakes; real original subject and retired grant_id denied, zero new wire/device calls; binding/clock/spent bytes unchanged",flush=True)
+    # A site edit invalidates the saved opt-in even when the executable/profile is
+    # otherwise unchanged. Failing this candidate must restore only desktop.
+    site.write_text(json.dumps(dict(**origin,releaseProfile="worker-caps-v1",maxDevices=2)))
+    try:receive.install("broken-new-site",bad)
+    except RuntimeError as err:assert "listener not owned" in str(err)
+    else:raise AssertionError("bad changed-site candidate passed")
+    assert paths[receive.ROUTE].read_bytes()==receive.OFF
+    assert paths[receive.ENV].read_bytes()==b"CUA_ANDROID_CONFIG=\n"
+    assert paths["reverse-mcp-bridge.cjs"].read_bytes()==installed["reverse-mcp-bridge.cjs"]
     assert (root/".ci-release").read_text()=="both\n"
-    assert not (root/".ci-rollback/pending").exists()
-    assert all(f.read_bytes()==installed[n] for n,f in paths.items())
-    assert before==(state/"binding.json").read_bytes() and (used/"spent").read_text()=="already consumed"
-    assert policy.read_text()=='{"revoked":true}'
-    probe("desktop"); probe("android")
-    print("automatic rollback: previous bridge restored; both handshakes verified; external binding/revocation/spent marker unchanged")
+    probe("off");probe("desktop");assert ledger()==before
+    print("incompatible site rollback: actual previous executable with Android explicitly OFF; desktop WSS recovered; ledger unchanged",flush=True)
+    # An incompatible downgrade must not reactivate native-v1, even via a pending journal.
+    try:receive.install("unsafe-downgrade",legacy)
+    except ValueError as err:assert "profile" in str(err)
+    else:raise AssertionError("incompatible downgrade accepted")
+    site.unlink();receive.install("desktop-downgrade",legacy)
+    probe("off");probe("desktop");assert ledger()==before
+    print("downgrade: only desktop restored, Android 404, no authorization/binding/ledger restoration",flush=True)
 
 
 if __name__ == "__main__":

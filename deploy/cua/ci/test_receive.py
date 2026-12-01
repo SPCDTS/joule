@@ -50,13 +50,13 @@ class InstallTest(unittest.TestCase):
         self.root = Path(temp.name)
         self.files = {name: self.root / name for name in receive.FILES}
         for path in self.files.values():
-            path.write_bytes(b"old")
+            path.write_bytes(receive.OFF if path==self.files[receive.ROUTE] else b"old")
         self.new = dict.fromkeys(self.files, b"new")
         self.enterContext(patch.object(receive, "ROOT", self.root))
         self.enterContext(patch.object(receive, "FILES", self.files))
         site = self.root / "site.json"
-        site.write_text('{"releaseProfile":"native-v1"}')
-        self.new[receive.ENV] = b"# profile=native-v1\nnew"
+        site.write_text('{"releaseProfile":"worker-caps-v1"}')
+        self.new[receive.ENV] = b"# profile=worker-caps-v1\nnew"
         self.enterContext(patch.object(receive, "SITE", site))
         self.systemctl = self.enterContext(patch.object(receive, "systemctl"))
         self.restart = self.enterContext(patch.object(receive, "restart"))
@@ -98,20 +98,27 @@ class InstallTest(unittest.TestCase):
         self.assertTrue(all(not self.files[name].exists() for name in receive.OPTIONAL))
         self.assertEqual((self.root/".ci-release").read_bytes(), b"previous")
 
-    def test_rollback_may_not_reactivate_previous_authority(self):
-        receive.install("first", self.new)
-        receive.SITE.write_text('{"releaseProfile":"next-authority"}')
-        next_release = {**self.new, receive.ENV:b"# profile=next-authority\nnew"}
-        self.health.side_effect = [RuntimeError("new driver failed"), None]
-        with self.assertRaisesRegex(RuntimeError, "new driver failed"):
-            receive.install("second", next_release)
-        self.assertEqual(self.files[receive.ROUTE].read_bytes(), receive.OFF)
-        self.assertEqual(self.files[receive.ENV].read_bytes(), b"CUA_ANDROID_CONFIG=\n")
-        self.assertEqual((self.root/".ci-release").read_bytes(), b"first\n")
+    def test_switch_needs_explicit_desktop_only_release(self):
+        self.files[receive.ENV].write_bytes(b"# profile=native-v1\nCUA_ANDROID_CONFIG=/old\n")
+        self.files[receive.ROUTE].write_bytes(b"old active route")
+        with self.assertRaisesRegex(ValueError,"disable previous"):
+            receive.install("new",self.new)
+        self.restart.assert_not_called()
+
+    def test_pending_incompatible_rollback_only_recovers_desktop(self):
+        journal=self.root/".ci-rollback";journal.mkdir()
+        for n in self.files:(journal/n).write_bytes(self.files[n].read_bytes())
+        (journal/receive.ENV).write_bytes(b"# profile=native-v1\n" + receive.site_stamp() + b"\n")
+        (journal/"release").write_bytes(b"old");(journal/"pending").write_bytes(b"1")
+        with self.assertRaisesRegex(ValueError,"profile"):
+            receive.install("unsupported",{**self.new,receive.ENV:b"# profile=native-v1\n"})
+        self.assertEqual(self.files[receive.ROUTE].read_bytes(),receive.OFF)
+        self.assertEqual(self.files[receive.ENV].read_bytes(),b"CUA_ANDROID_CONFIG=\n")
+        self.assertEqual((self.root/".ci-release").read_bytes(),b"old")
 
     def test_same_code_site_change_restarts_and_never_restores_old_site(self):
         receive.install("first", self.new)
-        receive.SITE.write_text('{"releaseProfile":"native-v1","maxDevices":3}')
+        receive.SITE.write_text('{"releaseProfile":"worker-caps-v1","maxDevices":3}')
         self.health.side_effect = [RuntimeError("bad settings"), None]
         with self.assertRaisesRegex(RuntimeError, "bad settings"):
             receive.install("second", self.new)

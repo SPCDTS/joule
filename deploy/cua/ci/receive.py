@@ -105,7 +105,7 @@ def connected(pid):
     return pid != "0" and check.returncode == 0
 
 
-def android_health(pid):
+def verify_android_listener(pid):
     # A competing process on the same port must not make a disabled/broken driver green.
     with open("/proc/net/tcp") as sockets:
         inodes = {row[9] for line in sockets.readlines()[1:] if (row := line.split())
@@ -118,6 +118,8 @@ def android_health(pid):
             continue
     if not any(f"socket:[{inode}]" in owned for inode in inodes):
         raise RuntimeError("Android listener not owned by connected bridge")
+def android_health(pid):
+    verify_android_listener(pid)
     site = json.loads(SITE.read_bytes())
     url = urlsplit(site["relay"])
     if (url.scheme != "wss" or not url.hostname or url.username or url.password or
@@ -133,7 +135,7 @@ def android_health(pid):
                          "Connection: close\r\n\r\n").encode("ascii"))
             with http.client.HTTPResponse(tls) as response:
                 response.begin()
-                if response.status != 404 or response.getheader("X-Joule-Android-Route") != "native-v1":
+                if response.status != 404 or response.getheader("X-Joule-Android-Route") != "worker-caps-v1":
                     raise RuntimeError("Android TLS route did not reach driver")
 
 
@@ -173,8 +175,8 @@ def site_matches(environment):
     except (ValueError, OSError):
         return False
     profile = site.get("releaseProfile") if isinstance(site, dict) else None
-    return (isinstance(profile, str) and re.fullmatch(r"[a-z0-9-]{1,48}", profile)
-            and f"# profile={profile}".encode() in environment.splitlines())
+    return (profile == "worker-caps-v1" and "policyFile" not in site
+            and [line for line in environment.splitlines() if line.startswith(b"# profile=")] == [b"# profile=worker-caps-v1"])
 
 
 def site_stamp():
@@ -210,7 +212,7 @@ def install(head, files):
         reload_route = route_active() or (reload_flag.exists() and reload_flag.read_bytes() == b"1")
         prior_env = backup / ENV
         old_env = prior_env.read_bytes() if prior_env.exists() else b""
-        disable = not (site_matches(old_env) and site_stamp() in old_env.splitlines())
+        disable = incompatible or not (site_matches(old_env) and site_stamp() in old_env.splitlines())
         for name, path in FILES.items():
             saved = backup / name
             value = saved.read_bytes() if saved.exists() else None
@@ -240,6 +242,8 @@ def install(head, files):
         raise ValueError("Android site profile does not match this release")
     previous = {name: (b"" if name in OPTIONAL and not path.exists() else path.read_bytes())
                 for name, path in FILES.items()}
+    if files[ROUTE] != OFF and route_active() and not site_matches(previous[ENV]):
+        raise ValueError("disable previous Android profile and verify desktop before switching authority")
     previous_stamp = stamp.read_bytes() if stamp.exists() else b""
     if previous == files and previous_stamp:
         healthy(True)

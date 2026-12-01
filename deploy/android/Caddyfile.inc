@@ -10,6 +10,6 @@ handle @joule_android {
  @mixed header X-Cua-Machine-Id *
  respond @mixed 400
  reverse_proxy 127.0.0.1:18876 {
-  header_down X-Joule-Android-Route native-v1
+  header_down X-Joule-Android-Route worker-caps-v1
  }
 }
