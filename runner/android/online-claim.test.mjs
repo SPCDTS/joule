@@ -1,3 +1,5 @@
+import {spawn,spawnSync} from 'node:child_process';
+import {readFileSync,writeFileSync} from 'node:fs';
 import {issueAndroidClaim} from './online.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -32,4 +34,24 @@ test('production issuance to durable consumption: 80ms transit, signed clock off
  // unused claim at a rolled-back local time: positive construction must not bypass the guard.
  const future=worker+120_000;consume(dir,issueAndroidClaim('f'.repeat(64),future),future);
  assert.throws(()=>consume(dir,issue(),worker+network),/android_denied/);
+});
+
+test('expired unused claim cannot return on same-minute rollback or restart; old floor migrates conservatively',async t=>{
+ const dir=mkdtempSync(join(tmpdir(),'rc2-restart-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
+ const base=6_000_000, unused=issueAndroidClaim('a'.repeat(64),base), fresh=issueAndroidClaim('b'.repeat(64),base+55_000);
+ const script="import {consume} from "+JSON.stringify(new URL('./online-claim.mjs',import.meta.url).href)+";try{consume(process.argv[1],JSON.parse(process.argv[2]),Number(process.argv[3]));}catch(e){console.error(e.message);process.exitCode=2;}";
+ const args=(p,now)=>['--input-type=module','-e',script,dir,JSON.stringify(p),String(now)];
+ const run=(p,now)=>spawnSync(process.execPath,args(p,now),{encoding:'utf8',timeout:4000});
+ writeFileSync(join(dir,'online-clock'),String(Math.floor(base/60000)-1));
+ assert.equal(run(unused,base-500).status,2);
+ assert.equal(readFileSync(join(dir,'online-clock'),'utf8'),'ms-v2:'+String(base-1));
+ // First observe expiry (no successful operation at that time), then go back by 1001 ms.
+ assert.equal(run(unused,unused.expires+1).status,2);
+ assert.equal(readFileSync(join(dir,'online-clock'),'utf8'),'ms-v2:'+String(unused.expires+1));
+ assert.equal(run(unused,unused.expires-1000).status,2);
+ assert.equal(run(fresh,unused.expires-1000).status,2);
+ const now=unused.expires+2;
+ const launch=()=>new Promise((ok,no)=>{const proc=spawn(process.execPath,args(fresh,now),{stdio:'ignore',timeout:4000});proc.once('error',no);proc.once('exit',ok);});
+ assert.deepEqual((await Promise.all([launch(),launch()])).sort(),[0,2]);
+ assert.equal(run(fresh,now+1).status,2);
 });
