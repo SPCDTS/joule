@@ -184,6 +184,7 @@ https://127.0.0.1:{pub} {{
                                     space="android:fixture", releaseProfile="worker-caps-v1", port=android_port)))
     write_caddy(True)
     caddy("reload")
+    receive.restart()
     receive.install("both", good)
     probe("desktop")
     probe("android")
