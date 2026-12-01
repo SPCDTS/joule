@@ -255,6 +255,8 @@ tr:last-child td{border-bottom:0}
 .chat-children-trigger::before{content:"";width:5px;height:5px;border:solid currentColor;border-width:1.5px 1.5px 0 0;transform:rotate(45deg)}
 .chat-children-trigger[data-expanded]::before{transform:rotate(135deg)}
 .chat-children{margin:2px 0 6px 14px;padding-left:14px}
+/* 收起时立即隐藏整组，避免 SDK 等待子行持续旋转的运行指示器。 */
+.chat-children[data-closed]{display:none}
 .chat-children>*{position:relative}
 .chat-children>::before{content:"";position:absolute;left:-14px;top:0;width:10px;height:15px;border-left:1px solid var(--border-strong);border-bottom:1px solid var(--border-strong);border-bottom-left-radius:5px;pointer-events:none}
 .chat-children>:not(:last-child)::after{content:"";position:absolute;left:-14px;top:12px;bottom:-2px;width:1px;background:var(--border-strong);pointer-events:none}
