@@ -116,7 +116,7 @@ export function createImageTool(deps: {
   const record = (detail: object) => deps.record(detail).catch(() => { console.error({ event: "image_audit_failed" }); });
   return defineTool({
     name: "generate_image", replay: "unsafe", parameters: ImageParameters,
-    description: "使用已登录的 Codex / ChatGPT 订阅生成一张图片，或按图片资产 ID 编辑图片；DeepSeek 与 GPT 均可调用。需要用户明确要求生成或修改图片。结果已存为本会话私有图片资产；用 send_message 的 images 发送返回的资产 ID，网页回合仅展示网页。中断后不要自动重试。",
+    description: "使用已登录的 Codex / ChatGPT 订阅生成一张图片，或按图片资产 ID 编辑图片；DeepSeek 与 GPT 均可调用。需要用户明确要求生成或修改图片。结果已存为本会话私有图片资产；用 send_message 的 images 发送返回的资产 ID，网页回合默认仅展示在网页（显式指定 target 时可发往 QQ）。中断后不要自动重试。",
     execute: async (options, api, context) => {
       if (!await deps.allowed(api, context)) return { isError: true, output: [{ type: "text", text: "本回合无权生成图片。" }] };
       const start = Date.now();

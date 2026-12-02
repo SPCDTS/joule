@@ -48,7 +48,7 @@ import { ParentSubagents, SUBAGENT_SCHEMA, type SubagentCaller, type SubagentOri
 import { subagentName, RETENTION_MS, type SubagentIdentity, type ParentSubagentStatus, type SubagentReport } from "./subagent/model";
 import { SandboxTasks, SANDBOX_TASK_SCHEMA, type SandboxTask, type SandboxSubject } from "./sandbox/task-access";
 import {
-  MISSION_SCHEMA, MissionStore, canMessageChild, canOrchestrateSubagents, canUseCoding, type PolicyPrincipal,
+  MISSION_SCHEMA, MissionStore, canDeliverCrossScope, canMessageChild, canOrchestrateSubagents, canUseCoding, type PolicyPrincipal,
 } from "./auth/policy";
 
 const context = BACKGROUND_CONTEXT;
@@ -245,14 +245,16 @@ export class ThreadDO extends DurableObject<Env> {
     });
   }
 
-  /** 网页输出只入本线程；QQ 副作用由 Bridge 的稳定意图负责恢复与防重。 */
+  /** 网页默认只写本线程 web_outputs；仅直接人类管理员显式指定 target 时走 Bridge 稳定意图投递到授权 QQ 会话。 */
   private async deliver(input: InboundRow, text: string, outputId: string, options: { target?: Target; attachments?: AssetRef[] } = {}): Promise<{ status: string; message_id?: string; reason?: string }> {
     if (input.kind === "agent") assertNoCredentials(text);
     if (input.session_generation !== await this.sessionGeneration()) return { status: "rejected", reason: "session_generation_revoked" };
     if (isWeb(input)) {
-      if (options.target) return { status: "rejected", reason: "web_reply_only" };
-      await this.database.run("INSERT OR IGNORE INTO web_outputs(id,input_id,text,at,assets_json) VALUES(?,?,?,?,?)", outputId, input.message_id, text, Date.now(), JSON.stringify(options.attachments ?? []));
-      return { status: "sent", message_id: outputId };
+      if (!options.target) {
+        await this.database.run("INSERT OR IGNORE INTO web_outputs(id,input_id,text,at,assets_json) VALUES(?,?,?,?,?)", outputId, input.message_id, text, Date.now(), JSON.stringify(options.attachments ?? []));
+        return { status: "sent", message_id: outputId };
+      }
+      if (input.kind !== "message" || !isWebAdmin(input)) return { status: "rejected", reason: "web_reply_only" };
     }
     const thread = await this.namespace(), target = options.target ?? targetOf(input), id = thread + ":" + input.session_generation + ":" + outputId;
     const source = { thread, inputId: input.message_id, generation: input.session_generation, scope: scopeOf(targetOf(input)) };
@@ -272,7 +274,7 @@ export class ThreadDO extends DurableObject<Env> {
     try {
       receipt = await bridge.deliver({ id, operationAt: operation.created_at,
         runId: thread + ":" + (input.turn_id ?? input.message_id), target, text, source, attachments: options.attachments,
-        ...(target.kind === "group" && input.kind === "message" && scopeOf(target) === source.scope ? { atUserId: input.user_id } : {}) });
+        ...(target.kind === "group" && !isWeb(input) && input.kind === "message" && scopeOf(target) === source.scope ? { atUserId: input.user_id } : {}) });
     } catch (error) {
       receipt = await bridge.delivery(id).catch(() => undefined);
       if (!receipt) throw error;
@@ -285,7 +287,12 @@ export class ThreadDO extends DurableObject<Env> {
     await this.initialize();
     if (source.thread !== await this.namespace() || source.generation !== await this.sessionGeneration()) return false;
     const input = await this.database.get<InboundRow>("SELECT * FROM inbound WHERE message_id=?", source.inputId);
-    if (!input || isWeb(input) || input.session_generation !== source.generation || source.scope !== scopeOf(targetOf(input)) || input.user_id === input.self_id) return false;
+    if (!input || input.session_generation !== source.generation || source.scope !== scopeOf(targetOf(input))) return false;
+    if (isWeb(input)) {
+      const principal = await this.resolvePolicyPrincipal(input);
+      return !!principal?.admin && canDeliverCrossScope(principal) && (principal.owner || scopeOf(target) === source.scope);
+    }
+    if (input.user_id === input.self_id) return false;
     if (input.kind === "agent") return scopeOf(target) === source.scope && !!await this.outgoingSelfId(this.database, input);
     if (scopeOf(target) === source.scope) return true;
     return input.kind === "message" && this.env.REGISTRY.getByName("main").canAccess({ user: "qq:" + input.user_id, cap: "send", scope: source.scope, target: "qq:" + scopeOf(target) });
@@ -299,6 +306,8 @@ export class ThreadDO extends DurableObject<Env> {
   }
 
   private async projectDelivery(receipt: Delivery): Promise<void> {
+    const currentNs = await this.namespace();
+    let crossTarget: { ns: string; message: InboundInput } | undefined;
     await this.database.transaction(async tx => {
       const pending = await tx.get<{ input_id: string; target_json: string; text: string; assets_json: string }>("SELECT * FROM outgoing_intents WHERE id=?", receipt.id);
       if (!pending) return;
@@ -309,12 +318,25 @@ export class ThreadDO extends DurableObject<Env> {
       await tx.run("INSERT INTO outbox(message_id,text,sent_at,turn_id,input_id,delivery_id) VALUES(?,?,?,?,?,?)", receipt.messageId ?? "", pending.text, receipt.updatedAt, input.turn_id, input.message_id, receipt.id);
       const target: Target = JSON.parse(pending.target_json);
       if (!receipt.messageId) return;
-      const selfId = await this.outgoingSelfId(tx, input);
+      const selfId = receipt.senderId || await this.outgoingSelfId(tx, input);
       if (!selfId) return;
-      await recordMessage(tx, { messageId: receipt.messageId, selfId, userId: selfId,
+      const targetNs = target.kind === "private" && ownerIds(this.env).includes(target.userId) ? "owner" : scopeOf(target);
+      const sameScope = scopeOf(target) === scopeOf(targetOf(input));
+      const selfMessage: InboundInput = {
+        messageId: receipt.messageId, selfId, userId: selfId,
         nickname: "机器人", target, text: pending.text || "[附件]", routeText: pending.text, time: Math.floor(receipt.updatedAt / 1000),
-        mentionedSelf: false, replyToId: input.kind === "message" && scopeOf(target) === scopeOf(targetOf(input)) ? input.platform_message_id : null, imageCount: 0, scopeName: input.scope_name }, true);
+        mentionedSelf: false, replyToId: !isWeb(input) && input.kind === "message" && sameScope ? input.platform_message_id : null,
+        imageCount: 0, ...(sameScope && input.scope_name ? { scopeName: input.scope_name } : {}),
+      };
+      if (targetNs === currentNs) await recordMessage(tx, selfMessage, true);
+      else crossTarget = { ns: targetNs, message: selfMessage };
     });
+    const targetCopy = crossTarget as { ns: string; message: InboundInput } | undefined;
+    if (targetCopy) {
+      this.ctx.waitUntil(this.env.THREAD.getByName(targetCopy.ns).ingest(targetCopy.message).catch(error => {
+        logDiag(this.env, this.ctx, { event: "cross_thread_self_ingest_failed", thread: currentNs, error, detail: { target: targetCopy.ns } });
+      }));
+    }
   }
 
   async syncDeliveries(): Promise<void> {
@@ -610,7 +632,14 @@ export class ThreadDO extends DurableObject<Env> {
           const receivedAt = Math.round(row.received_at < 1e12 ? row.received_at * 1000 : row.received_at);
           const effectiveAdmittedAt = row.admitted_at ?? receivedAt;
           const out = isWeb(row)
-            ? await this.database.get<{ first_sent: number | null; delivery_wait: number | null }>("SELECT MIN(at) AS first_sent, 0 AS delivery_wait FROM web_outputs WHERE input_id = ?", messageId)
+            ? await this.database.get<{ first_sent: number | null; delivery_wait: number | null }>(
+                `SELECT MIN(sent_at) AS first_sent, COALESCE(MAX(wait_ms), 0) AS delivery_wait FROM (
+                   SELECT at AS sent_at, 0 AS wait_ms FROM web_outputs WHERE input_id = ?
+                   UNION ALL
+                   SELECT o.sent_at, o.sent_at - COALESCE(i.created_at, o.sent_at) AS wait_ms FROM outbox o LEFT JOIN outgoing_intents i ON i.id = o.delivery_id WHERE o.input_id = ?
+                 )`,
+                messageId, messageId,
+              )
             : await this.database.get<{ first_sent: number | null; delivery_wait: number | null }>(
                 "SELECT MIN(o.sent_at) AS first_sent, MAX(o.sent_at - COALESCE(i.created_at, o.sent_at)) AS delivery_wait FROM outbox o LEFT JOIN outgoing_intents i ON i.id = o.delivery_id WHERE o.input_id = ?",
                 messageId,

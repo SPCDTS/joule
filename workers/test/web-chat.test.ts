@@ -79,7 +79,7 @@ describe("web chat suite", () => {
         const batch = [
           [send("第一轮完成", {final:true})],
           [send("进度", {final:false})],
-          [send("不可跨入口", {final:true, target:"qq:private:10000001"})],
+          [send("显式发往QQ", {final:true, target:"qq:private:10000001"})],
           [fauxToolCall("mem_search", {}), send("混合", {final:true})],
           [send("第二轮完成", {final:true})],
         ][calls - 1];
@@ -105,7 +105,63 @@ describe("web chat suite", () => {
       expect(calls).toBe(1);
       expect((await turn("第二轮")).output).toEqual(["进度", "混合", "第二轮完成"]);
       expect(calls).toBe(5);
-      expect(results[3]).toContain("web_reply_only");
+      expect(results[3]).toContain('\\"status\\":\\"queued\\"');
+    });
+    it("delivers explicit target QQ sends from web admin turns without leaking at:admin:web or cross-group scopes", async () => {
+      const { socket, frames } = await connect(sockets);
+      socket.send(JSON.stringify({ post_type: "meta_event", self_id: 42 }));
+      await expect.poll(() => env.BRIDGE.getByName("napcat").status()).toMatchObject({ selfId: "42" });
+
+      let ownerStep = 0;
+      const ownerReceipts: string[] = [];
+      fake(ctx => {
+        const last = ctx.messages.at(-1);
+        if (last?.role === "toolResult") ownerReceipts.push(JSON.stringify(last.content));
+        const step = ownerStep++;
+        if (step === 0) return fauxAssistantMessage(fauxToolCall("send_message", { text: "网页发到群里", target: "qq:group:200000001", final: true }), { stopReason: "toolUse" });
+        if (step === 1) return fauxAssistantMessage(fauxToolCall("send_message", { text: "已向群发送", final: true }), { stopReason: "toolUse" });
+        return fauxAssistantMessage("");
+      });
+      const ownerReq = crypto.randomUUID();
+      await owner().submitWeb("owner", ownerReq, "帮我给群里发一句话");
+      const groupFrame = await action(frames, 0, "send_group_msg");
+      expect(groupFrame.params).toEqual({
+        group_id: "200000001",
+        message: [{ type: "text", data: { text: "网页发到群里" } }],
+      });
+      reply(socket, groupFrame.echo, 90000101);
+      await expect.poll(async () => (await (await syncedView("owner")).chatView("owner")).messages.find(m => m.id === "web:" + ownerReq)?.status).toBe("done");
+      const ownerPage = await (await syncedView("owner")).chatView("owner");
+      expect(ownerPage.messages.filter(m => m.source === "web" && m.role === "assistant").map(m => m.text)).toEqual(["已向群发送"]);
+      expect(ownerReceipts[0]).toContain('\\"status\\":\\"sent\\"');
+      expect(await runInDurableObject(owner(), (_instance, state) => state.storage.sql.exec("SELECT * FROM messages").toArray())).toEqual([]);
+      await expect.poll(() => runInDurableObject(env.THREAD.getByName("group:200000001"), (_instance, state) =>
+        state.storage.sql.exec("SELECT scope, message_id, is_self, reply_to_id, text FROM messages").toArray(),
+      )).toEqual([{ scope: "group:200000001", message_id: "90000101", is_self: 1, reply_to_id: null, text: "网页发到群里" }]);
+
+      let groupStep = 0;
+      const groupReceipts: string[] = [];
+      fake(ctx => {
+        groupReceipts.push(JSON.stringify(ctx.messages));
+        const step = groupStep++;
+        if (step === 0) return fauxAssistantMessage([
+          fauxToolCall("send_message", { text: "越界发其他群", target: "qq:group:200000002" }),
+          fauxToolCall("send_message", { text: "发回本群", target: "qq:group:200000001" }),
+        ], { stopReason: "toolUse" });
+        if (step === 1) return fauxAssistantMessage(fauxToolCall("send_message", { text: "本群已发，外群被拒", final: true }), { stopReason: "toolUse" });
+        return fauxAssistantMessage("");
+      });
+      const groupThread = env.THREAD.getByName("group:200000001"), groupReq = crypto.randomUUID();
+      await groupThread.submitWeb("group:200000001", groupReq, "在本群发一句并试发外群");
+      const sameGroupFrame = await action(frames, 1, "send_group_msg");
+      expect(sameGroupFrame.params).toEqual({
+        group_id: "200000001",
+        message: [{ type: "text", data: { text: "发回本群" } }],
+      });
+      reply(socket, sameGroupFrame.echo, 90000102);
+      await expect.poll(async () => (await (await syncedView("group:200000001")).chatView("group:200000001")).messages.find(m => m.id === "web:" + groupReq)?.status).toBe("done");
+      expect(groupReceipts.join("\n")).toContain("send_denied");
+      expect(frames).toHaveLength(2);
     });
     it.each(["queued", "unknown", "failed"])("returns the %s QQ receipt to the model even for a final send", async status => {
       let receipt: unknown;

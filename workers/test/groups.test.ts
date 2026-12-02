@@ -273,7 +273,7 @@ describe("group coding", () => {
       }
     });
   
-    it("群网页回合使用所属工作区，send_file 只写网页输出", async () => {
+    it("群网页回合使用所属工作区，send_file 默认写网页输出，显式指定本群 target 时发往 QQ", async () => {
       await installRuntime(group);
       const seen = inspectThenSend(), thread = env.THREAD.getByName(group);
       await thread.submitWeb(group, crypto.randomUUID(), "下载图片");
@@ -285,6 +285,23 @@ describe("group coding", () => {
       });
       expect(seen.images).toContain(data);
       expect(await env.BRIDGE.getByName("napcat").deliveryList()).toHaveLength(0);
+
+      const { socket, frames } = await connect(sockets);
+      const faux = fauxProvider({ models: [{ id: "test", input: ["text", "image"] }], tokensPerSecond: Infinity });
+      let sendStep = 0;
+      const sendRespond: FauxResponseFactory = () => {
+        faux.setResponses([sendRespond]);
+        if (sendStep++ === 0) return fauxAssistantMessage(fauxToolCall("send_file", { path: "out/jersey.png", name: "队服.png", target: "qq:group:200000001" }), { stopReason: "toolUse" });
+        return fauxAssistantMessage(fauxToolCall("send_message", { text: "已发往本群", final: true }), { stopReason: "toolUse" });
+      };
+      faux.setResponses([sendRespond]);
+      vi.spyOn(models, "openModels").mockImplementation(() => { const registry = createModels(); registry.setProvider(faux.provider); return registry; });
+      await runInDurableObject(thread, async instance => { (instance as unknown as { runtime?: unknown; modelsCache?: unknown }).runtime = undefined; (instance as unknown as { modelsCache?: unknown }).modelsCache = undefined; });
+      await thread.submitWeb(group, crypto.randomUUID(), "把队服图片发到本群");
+      const sent = await action(frames);
+      expect(sent.params).toMatchObject({ group_id: "200000001", message: [{ type: "image", data: { file: expect.stringContaining("/media/object?token=") } }] });
+      reply(socket, sent.echo);
+      await expect.poll(async () => (await chat()).active, { timeout: 5000 }).toBe(0);
     });
   
     it("群执行中会话代次撤销后，后续嵌套调用和发送均拒绝", async () => {

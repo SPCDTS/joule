@@ -57,7 +57,7 @@ import { isWeb, isWebAdmin, targetOf, type InboundRow, type ToolProfile } from '
 
 const context = BACKGROUND_CONTEXT;
 const WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
-const WEB_SEND_RULE = "回复通道：本轮来自已通过管理口令认证的网页管理员，不是 QQ 消息。与原 QQ 会话共享上下文，但本轮回复只展示在网页，不向 QQ 发送。用户只能看到 send_message 写入的文字/图片和 send_file 发送的工作区附件，不得用其他工具绕过此入口。网页消息同样按纯文本原样显示，不渲染 Markdown 链接，严禁写入内置联网搜索的内部引用标记（如 turn…search、turn…view、cite）。";
+const WEB_SEND_RULE = "回复通道：本轮来自已通过管理口令认证的网页管理员，不是 QQ 消息。与原 QQ 会话共享上下文；默认省略 target，回复只展示在网页，不向 QQ 发送。仅当管理员明确要求向 QQ 发送消息或文件时，才在 send_message / send_file 中填写 target（如 qq:group:ID 或 qq:private:ID）发往对应 QQ 会话，并在发送后省略 target 再调用 send_message（传 final:true）在网页向管理员汇报结果。用户只能看到 send_message 写入的文字/图片和 send_file 发送的工作区附件，不得用其他工具绕过此入口。网页与 QQ 消息均按纯文本原样显示，不渲染 Markdown 链接，严禁写入内置联网搜索的内部引用标记（如 turn…search、turn…view、cite）。";
 const REPLY_GUARD_PROMPT = "系统提示：你刚才直接输出的文字用户看不到，且本轮尚未调用 send_message 或 send_file 发送任何内容。若需要将上述内容回复给用户，请立即调用 send_message 发送纯文本回复；若本轮确实无需对外回复，请直接结束且不要输出正文。";
 const EVENT_MODEL_TOOLS = new Set(["send_message", "qq_context", "mem_search", "gmail_search", "gmail_read", "web_page", "read_skill",
   "codemode"]);
@@ -245,7 +245,7 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
         })),
         target: Type.Optional(Type.String({
           pattern: "^qq:(group|private):[1-9][0-9]{0,19}$",
-          description: "默认回复当前会话。指定 QQ 目标用 qq:group:ID 或 qq:private:ID，跨会话须授权。网页回合请省略，只回复网页。",
+          description: "默认回复当前通道（网页回合省略时只展示在网页）。指定 QQ 目标用 qq:group:ID 或 qq:private:ID（跨会话须授权；网页管理员明确要求发 QQ 时填写）。",
         })),
       }, { additionalProperties: false }),
       // 发 QQ 是外部副作用，中断后禁止自动重放，避免重复发送。
@@ -260,7 +260,7 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
         const receipt = await host.deliver(input, cleanOutgoing(text), String(api.taskId), { target: to, attachments });
         return {
           output: [{ type: "text", text: JSON.stringify(receipt) }],
-          ...(final && receipt.status === "sent" ? { control: { terminate: true as const } } : {}),
+          ...(final && receipt.status === "sent" && (!isWeb(input) || !to) ? { control: { terminate: true as const } } : {}),
         };
       },
     }), defineTool({
@@ -445,7 +445,7 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
       if (input?.kind === "agent" && principal?.domain === "external_untrusted") return { exportAsset: (path, scope, name) => host.exportAgentFile(input, path, scope, name) };
       return workspaceFor(sandboxId);
     },
-    deliver: async (ref, api, c) => { const input = await host.currentInput(harness, api, api.conversationId, c); if(!input)throw new Error("media_scope_denied"); return host.deliver(input,"",String(api.taskId),{attachments:[ref]}); },
+    deliver: async (ref, api, c, target) => { const input = await host.currentInput(harness, api, api.conversationId, c); if(!input)throw new Error("media_scope_denied"); return host.deliver(input,"",String(api.taskId),{target,attachments:[ref]}); },
     record: (kind, detail) => host.audit(kind, detail),
     log: event => {
       if (event.state === "failure") {
