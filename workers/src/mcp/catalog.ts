@@ -4,6 +4,7 @@ import type { SqliteDatabase } from "@earendil-works/chord/sqlite";
 import { Type } from "typebox";
 import { Check } from "typebox/value";
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
+import { CUA_DEVICE_ID_PATTERN } from "../cua/contracts";
 import type { McpLimits, McpServerConfig } from "./config";
 import { compileMcpSchema, McpSchemaError } from "./schema";
 import { digest, jsonBytes, serverDigest, toolNames, type CatalogIdentity } from "./names";
@@ -28,6 +29,25 @@ export function validateTool(value: unknown, limits: McpLimits): CatalogTool {
   return { name: value.name, description: value.description, inputSchema: ownedSchema(value.inputSchema, limits),
     ...(value.outputSchema ? { outputSchema: ownedSchema(value.outputSchema, limits) } : {}) };
 }
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** 桌面桥接声明的 space 正则仅覆盖桌面设备；聚合层在 list_tools / call_tool 入口放开完整 CuaDeviceId（含 android:*）。 */
+function normalizeCuaToolInputSchema(serverId: string, toolName: string, inputSchema: unknown): unknown {
+  if (serverId !== "cua" || (toolName !== "list_tools" && toolName !== "call_tool")) return inputSchema;
+  if (!isRecord(inputSchema) || !isRecord(inputSchema.properties)) return inputSchema;
+  const space = inputSchema.properties.space;
+  if (!isRecord(space) || typeof space.pattern !== "string" || space.pattern === CUA_DEVICE_ID_PATTERN) return inputSchema;
+  return {
+    ...inputSchema,
+    properties: {
+      ...inputSchema.properties,
+      space: { ...space, pattern: CUA_DEVICE_ID_PATTERN },
+    },
+  };
+}
+
 function catalog(server: McpServerConfig, tools: CatalogTool[]): Catalog {
   const payload = { serverId: server.id, configDigest: serverDigest(server), scopeDigest: ownerScope, tools };
   return { ...payload, digest: digest(payload) };
@@ -38,7 +58,8 @@ export function makeCatalog(server: McpServerConfig, tools: readonly Tool[], lim
   for (const tool of tools) {
     if (!server.tools.allow.includes(tool.name)) continue;
     try { accepted.push(validateTool({ name: tool.name, description: tool.description ?? tool.name,
-      inputSchema: tool.inputSchema, ...(tool.outputSchema ? { outputSchema: tool.outputSchema } : {}) }, limits)); }
+      inputSchema: normalizeCuaToolInputSchema(server.id, tool.name, tool.inputSchema),
+      ...(tool.outputSchema ? { outputSchema: tool.outputSchema } : {}) }, limits)); }
     catch (error) {
       rejected++;
       if (rejectedTools.length < 20) rejectedTools.push({ name: tool.name.slice(0, 128), reason: error instanceof McpSchemaError ? error.reason : "schema_invalid" });
@@ -70,6 +91,7 @@ export async function restoreCatalog(db: SqliteDatabase, server: McpServerConfig
     if (!Check(Type.Object({ tool: Type.Unknown(), configDigest: Type.Literal(serverDigest(server)) }, { additionalProperties: false }), stored)) throw new Error("catalog_invalid");
     const tool = validateTool(stored.tool, limits);
     if (tool.name !== row.remote_name || !server.tools.allow.includes(tool.name)) throw new Error("catalog_invalid");
+    if (normalizeCuaToolInputSchema(server.id, tool.name, tool.inputSchema) !== tool.inputSchema) throw new Error("catalog_invalid");
     tools.push(tool);
   }
   const revision = catalog(server, tools);

@@ -5,8 +5,8 @@ import { Check } from 'typebox/value';
 export const CuaBridgeToken = Type.String({ minLength:32, maxLength:256, pattern:'^[A-Za-z0-9._~-]+$' });
 export const CuaSetupInput = Type.Object({ token:CuaBridgeToken }, {additionalProperties:false});
 export const CuaScope = Type.String({pattern:'^(group|private):[1-9][0-9]{0,19}$'});
-export const CuaDeviceId = Type.String({maxLength:256,
-  pattern:'^(?:android:[a-z0-9][a-z0-9-]{0,47}|relay:[a-z0-9][a-z0-9-]{6,62}[a-z0-9]|direct:(?:[a-zA-Z0-9._-]+|\\[[0-9a-fA-F:]+\\]):[0-9]{1,5})$'});
+export const CUA_DEVICE_ID_PATTERN = '^(?:android:[a-z0-9][a-z0-9-]{0,47}|relay:[a-z0-9][a-z0-9-]{6,62}[a-z0-9]|direct:(?:[a-zA-Z0-9._-]+|\\[[0-9a-fA-F:]+\\]):[0-9]{1,5})$';
+export const CuaDeviceId = Type.String({maxLength:256, pattern:CUA_DEVICE_ID_PATTERN});
 export const CuaGrantInput = Type.Object({
   scope:CuaScope, spaces:Type.Array(CuaDeviceId, {uniqueItems:true, maxItems:64}), expectedRevision:Type.String({minLength:1,maxLength:64}),
 }, {additionalProperties:false});

@@ -66,7 +66,7 @@ export class ThreadMcp {
     this.registry.install(defineExtension({ name: "cs.mcp.control",
       sections: [section("mcp-policy", () => {
         const visible = this.entries.has("cua") && (this.scope === "owner" || !!this.config.cuaSpaces?.length);
-        const cua = visible ? " Cua 设备工具按已启用清单开放：先用 list_spaces 取完整设备 ID；list_tools(service='driver') 查 Driver 参数；桌面支持 space_bash（最长 50 秒）、space_job、space_write 与 call_tool(service='driver')（返回图片会自动保存并给出 structuredContent.imageId / imageIds）；Android 仅支持 list_spaces、list_tools(service='driver') 与 call_tool(service='driver')，敏感操作需经管理员在线审批。" : "";
+        const cua = visible ? " Cua 设备工具按已启用清单开放：先用 list_spaces 取完整设备 ID；list_tools(service='driver') 查 Driver 参数；桌面支持 space_bash（最长 50 秒）、space_job、space_write 与 call_tool(service='driver')（返回图片会自动保存并给出 structuredContent.imageId / imageIds）；Android 仅支持 list_spaces、list_tools(service='driver') 与 call_tool(service='driver')；主人会话免管理台审批，但执行删除/改写文件、读写剪贴板等高敏操作前应先在会话内向主人确认；非主人会话的敏感操作需管理员在线审批。" : "";
         return MCP_RULE + MCP_RESULT_INSTRUCTIONS + cua;
       })],
       tools: [
@@ -166,12 +166,12 @@ export class ThreadMcp {
   // 从管理台探测过的契约构建首次工具目录。初次实际调用仍须连接设备桥并核对最新契约。
   private async loadGrantedCuaTools() {
     const entry = this.entries.get('cua'), scope = this.scope;
-    const enabled = scope === 'owner' ? Boolean(this.config.cuaAndroid?.devices.length) : Boolean(this.config.cuaSpaces?.length);
+    const enabled = scope === 'owner' ? Boolean(this.config.cuaAndroid?.devices.length || this.config.cuaDesktop) : Boolean(this.config.cuaSpaces?.length);
     if (!scope || !enabled || !entry?.server.access.revision || entry.catalog ||
         !entry.server.tools.allow.some(isCuaTool)) return;
     return entry.loadingCatalog ??= this.env.REGISTRY.getByName('main').cuaDirectoryToolsJson(scope,entry.server.access.revision,serverDigest(entry.server))
       .then(json => {
-        const stillEnabled = scope === 'owner' ? Boolean(this.config.cuaAndroid?.devices.length) : Boolean(this.config.cuaSpaces?.length);
+        const stillEnabled = scope === 'owner' ? Boolean(this.config.cuaAndroid?.devices.length || this.config.cuaDesktop) : Boolean(this.config.cuaSpaces?.length);
         if (!json || this.stopped || this.entries.get('cua') !== entry || !stillEnabled || entry.catalog) return;
         const tools = ListToolsResultSchema.parse(JSON.parse(json)).tools;
         entry.catalog = makeCatalog(entry.server,tools,this.config.limits).revision;
@@ -500,7 +500,7 @@ export class ThreadMcp {
             if (cuaAndroid && authority.subagentId && snapshot) parts.push(delegationDigest(snapshot));
             const contract = digest(parts);
             const claim = await this.policy.claim({ authority, server: entry.server.id, name, contract, args: owned, operationId },
-              cuaAndroid && mutation && capability === 'sensitive');
+              cuaAndroid && mutation && capability === 'sensitive' && !(authority.scope === 'owner' && authority.owner));
             if (claim.kind === 'result') { classification = 'receipt'; return claim.result; }
             const accessOk = await currentAccess();
             if (cuaAndroid && claim.kind === 'pending' && accessOk) {
