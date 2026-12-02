@@ -459,7 +459,14 @@ describe("多账号目录恢复与共享生图", () => {
     faux.setResponses([respond]);
     vi.spyOn(spec, "create").mockImplementation(options => ({ ...original(options), stream: faux.provider.stream, streamSimple: faux.provider.streamSimple }));
     const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a/mQAAAAASUVORK5CYII=";
+    let alarmDispatched = 0;
+    const originalDispatch = ModelAlarm.prototype.dispatch;
+    vi.spyOn(ModelAlarm.prototype, "dispatch").mockImplementation(function (this: ModelAlarm) {
+      if (this.pending) alarmDispatched++;
+      return originalDispatch.call(this);
+    });
     network({ [CODEX_BASE_URL + "/images/generations"]: async request => {
+      expect(alarmDispatched).toBe(1);
       expect(request.headers.get("authorization")).toBe("Bearer " + accessToken());
       expect(request.headers.get("chatgpt-account-id")).toBe("account-subject-a");
       expect(request.headers.get("x-codex-imagegen-request-id")).toMatch(/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/);

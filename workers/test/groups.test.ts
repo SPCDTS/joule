@@ -7,6 +7,7 @@ import { fauxProvider, fauxAssistantMessage, fauxToolCall, type FauxResponseFact
 import * as models from "../src/models";
 import { SandboxDO } from "../src/sandbox/do";
 import { RegistryDO } from "../src/registry";
+import { ThreadDO } from "../src/thread";
 import { MCP_CONFIG } from "../src/mcp/config";
 import { MediaRepository, readMediaToken } from "../src/media/repository";
 import { WorkspaceManager } from "../src/sandbox/workspace";
@@ -18,7 +19,7 @@ import { action, adminHealth, connect, event, input, reply, syncedView } from ".
 describe("group messaging", () => {
   const sockets: WebSocket[] = [];
   const group = () => env.THREAD.getByName("group:200000001");
-  afterEach(async () => { for (const socket of sockets.splice(0)) socket.close(); await reset(); });
+  afterEach(async () => { for (const socket of sockets.splice(0)) socket.close(); await reset(); vi.restoreAllMocks(); });
   
   describe("group conversations", () => {
     it("ingests allowed group chatter without starting Pi and persists the cached group name", async () => {
@@ -36,10 +37,16 @@ describe("group messaging", () => {
     });
   
     it("replies to a real group mention with at, records self history, and deduplicates across eviction", async () => {
+      const submitSpy = vi.spyOn(ThreadDO.prototype, "submit");
+      const deliverSpy = vi.spyOn(ThreadDO.prototype, "deliverMessage");
       const { socket, frames } = await connect(sockets);
       const raw = event(2, "帮忙", 10000004, 200000001, true);
       socket.send(JSON.stringify(raw));
       const frame = await action(frames);
+      // 桥接投递应在回执未返回、回合仍在运行时就已返回，不把跨 DO RPC 挂到回合结束。
+      expect(deliverSpy).toHaveBeenCalledTimes(1);
+      await expect(deliverSpy.mock.results[0]!.value).resolves.toBe("accepted");
+      expect(submitSpy).not.toHaveBeenCalled();
       expect(frame.params).toEqual({ group_id: "200000001", message: [
         { type: "at", data: { qq: "10000004" } }, { type: "text", data: { text: "echo: [@你]帮忙" } },
       ] });

@@ -53,7 +53,13 @@ async function imageResponse(response: Response): Promise<Static<typeof ImageRes
   return value;
 }
 
-export async function generateImage(options: ImageOptions, deps: { models: Pick<Models, "getAuth">; repository: MediaRepository; signal?: AbortSignal; operationId: string }) {
+export async function generateImage(options: ImageOptions, deps: {
+  models: Pick<Models, "getAuth">;
+  repository: MediaRepository;
+  signal?: AbortSignal;
+  operationId: string;
+  fetch?: typeof globalThis.fetch;
+}) {
   if (!options.prompt.trim() || options.background === "transparent" && options.output_format === "jpeg") throw new ImageGenerationError("invalid_request");
   const auth = await deps.models.getAuth(CODEX_PROVIDER).catch(() => { throw new ImageGenerationError("auth_failed"); });
   if (!auth?.auth.apiKey || auth.auth.baseUrl !== CODEX_BASE_URL) throw new ImageGenerationError("login_required");
@@ -75,8 +81,8 @@ export async function generateImage(options: ImageOptions, deps: { models: Pick<
     headers.set("x-codex-imagegen-request-id", deps.operationId);
     headers.set("x-codex-image-turn-id", deps.operationId);
     const { images: _references, ...parameters } = options;
-    // 与 Magpie 相同的 Codex 专用图片接口；不发送到公开计费 API，不自动重试。
-    const response = await fetch(CODEX_BASE_URL + (images.length ? "/images/edits" : "/images/generations"), {
+    // 与 Magpie 相同的 Codex 专用图片接口；经宿主注入的 ModelAlarm 在独立 alarm 首行派发，避免继承入站 RPC 上下文。
+    const response = await (deps.fetch ?? fetch)(CODEX_BASE_URL + (images.length ? "/images/edits" : "/images/generations"), {
       method: "POST", redirect: "manual", headers, signal,
       body: JSON.stringify({ ...parameters, model: "gpt-image-2", n: 1, output_format: options.output_format ?? "png", ...(images.length ? { images } : {}) }),
     });
@@ -102,6 +108,7 @@ export async function generateImage(options: ImageOptions, deps: { models: Pick<
 export function createImageTool(deps: {
   models: Pick<Models, "getAuth">;
   repository: MediaRepository;
+  fetch?: typeof globalThis.fetch;
   allowed(api: ToolExecutionApi, context: Context): Promise<boolean>;
   record(detail: object): Promise<unknown>;
 }) {

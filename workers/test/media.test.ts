@@ -507,5 +507,10 @@ describe("imagegen", () => {
     await expect(generateImage({ prompt: "画猫" }, { models, repository: new MediaRepository({ bucket: env.ASSETS, scope: "owner" }), operationId: "limited" }))
       .rejects.toMatchObject({ code: "rate_limit", diagnostic: { status: 429, requestId: "req-image-test" } });
     expect(fetch).toHaveBeenCalledTimes(1);
+    const customFetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(Response.json({ data: [{ b64_json: png }] }));
+    const routed = await generateImage({ prompt: "独立闹钟出站" }, { models, repository: new MediaRepository({ bucket: env.ASSETS, scope: "owner" }), operationId: "alarm-fetch", fetch: customFetch });
+    expect(routed.ref.kind).toBe("image");
+    expect(customFetch).toHaveBeenCalledTimes(1);
+    expect(fetch).toHaveBeenCalledTimes(1);
   });
 });
