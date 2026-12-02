@@ -139,9 +139,14 @@ describe("web chat suite", () => {
         state.storage.sql.exec("SELECT scope, message_id, is_self, reply_to_id, text FROM messages").toArray(),
       )).toEqual([{ scope: "group:200000001", message_id: "90000101", is_self: 1, reply_to_id: null, text: "网页发到群里" }]);
 
-      let groupStep = 0;
+      let groupStep = 0, crossOwnerStep = 0;
       const groupReceipts: string[] = [];
       fake(ctx => {
+        if (latest(ctx.messages).includes("把结果发我私聊")) {
+          return crossOwnerStep++ === 0
+            ? fauxAssistantMessage(fauxToolCall("send_message", { text: "群里转给主人私聊", target: "qq:private:10000001", final: true }), { stopReason: "toolUse" })
+            : fauxAssistantMessage("");
+        }
         groupReceipts.push(JSON.stringify(ctx.messages));
         const step = groupStep++;
         if (step === 0) return fauxAssistantMessage([
@@ -162,6 +167,18 @@ describe("web chat suite", () => {
       await expect.poll(async () => (await (await syncedView("group:200000001")).chatView("group:200000001")).messages.find(m => m.id === "web:" + groupReq)?.status).toBe("done");
       expect(groupReceipts.join("\n")).toContain("send_denied");
       expect(frames).toHaveLength(2);
+
+      const crossRun = groupThread.submit(input(103, "把结果发我私聊", 10000001, 200000001, true));
+      const ownerPrivateFrame = await action(frames, 0, "send_private_msg");
+      expect(ownerPrivateFrame.params).toEqual({
+        user_id: "10000001",
+        message: [{ type: "text", data: { text: "群里转给主人私聊" } }],
+      });
+      reply(socket, ownerPrivateFrame.echo, 90000103);
+      expect(await crossRun).toEqual({ status: "done" });
+      await expect.poll(() => runInDurableObject(owner(), (_instance, state) =>
+        state.storage.sql.exec("SELECT scope, message_id, is_self, reply_to_id, text FROM messages").toArray(),
+      )).toEqual([{ scope: "private:10000001", message_id: "90000103", is_self: 1, reply_to_id: null, text: "群里转给主人私聊" }]);
     });
     it.each(["queued", "unknown", "failed"])("returns the %s QQ receipt to the model even for a final send", async status => {
       let receipt: unknown;

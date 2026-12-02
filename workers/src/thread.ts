@@ -165,11 +165,15 @@ export class ThreadDO extends DurableObject<Env> {
     }
   }
 
+  private targetThread(target: Target): string {
+    return target.kind === "private" && ownerIds(this.env).includes(target.userId) ? "owner" : scopeOf(target);
+  }
+
   async ingest(input: InboundInput): Promise<{ repliedToSelf: boolean }> {
     await this.initialize();
     // 汇报来自本线程自己派出的子 agent，命名空间在派出时已绑定；userId 可能为空（基础权限），不能按它重算命名空间。
     if (input.kind === "subagent") return { repliedToSelf: false };
-    const ns = input.target.kind === "private" && ownerIds(this.env).includes(input.userId) ? "owner" : scopeOf(input.target);
+    const ns = this.targetThread(input.target);
     if (input.kind === "event" && ns !== "owner") throw new Error("event input must bind the owner thread");
     await this.bindNamespace(ns);
     // 定时与事件等非聊天输入不进消息库，qq_context 与记忆抽取只看到真实聊天。
@@ -258,7 +262,7 @@ export class ThreadDO extends DurableObject<Env> {
     }
     const thread = await this.namespace(), target = options.target ?? targetOf(input), id = thread + ":" + input.session_generation + ":" + outputId;
     const source = { thread, inputId: input.message_id, generation: input.session_generation, scope: scopeOf(targetOf(input)) };
-    if (!await this.validateDeliverySource(source, target)) return { status: "rejected", reason: "send_denied" };
+    if (!/^(group|private):[1-9][0-9]{0,19}$/.test(source.scope) || !await this.validateDeliverySource(source, target)) return { status: "rejected", reason: "send_denied" };
     // 同一 SQL 写入同时预留名额，避免并发工具调用越限；稳定 id 重试仍读取原意图。
     const agentTurn = input.kind === "agent" && (await this.resolvePolicyPrincipal(input))?.domain === "external_untrusted";
     const withinBudget = agentTurn ? ` WHERE (SELECT COUNT(*) FROM outgoing_intents WHERE input_id IN
@@ -320,7 +324,7 @@ export class ThreadDO extends DurableObject<Env> {
       if (!receipt.messageId) return;
       const selfId = receipt.senderId || await this.outgoingSelfId(tx, input);
       if (!selfId) return;
-      const targetNs = target.kind === "private" && ownerIds(this.env).includes(target.userId) ? "owner" : scopeOf(target);
+      const targetNs = this.targetThread(target);
       const sameScope = scopeOf(target) === scopeOf(targetOf(input));
       const selfMessage: InboundInput = {
         messageId: receipt.messageId, selfId, userId: selfId,
