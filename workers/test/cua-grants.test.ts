@@ -1,11 +1,12 @@
 import { createExecutionContext, env, reset, runInDurableObject, waitOnExecutionContext } from 'cloudflare:test';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
-import { createRegistry, type ToolExecutionApi } from '@earendil-works/pi-durable';
+import type { JsonObject, ToolExecutionApi } from '@earendil-works/pi-durable';
+import { createRegistry } from '@earendil-works/pi-durable';
 import { DurableObjectSqliteDatabase } from '@earendil-works/pi-durable/storage/sqlite/cloudflare';
 import { mcpCallerScope } from '../src/mcp/access';
 import { ThreadMcp, type McpAuthority } from '../src/mcp';
-import { MCP_CATALOG_SCHEMA, restoreCatalog } from '../src/mcp/catalog';
-import { serverDigest, toolNames } from '../src/mcp/names';
+import { MCP_CATALOG_SCHEMA, restoreCatalog, saveCatalog } from '../src/mcp/catalog';
+import { digest, serverDigest, toolNames } from '../src/mcp/names';
 import { afterEach, expect, it, vi } from 'vitest';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { CallToolRequestSchema, ListToolsRequestSchema, type CallToolResult, type JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js';
@@ -32,6 +33,7 @@ const id = 'cua', scope = 'group:123456', device = 'direct:fixture-a.test:8080',
 const bearer = 'Bearer '+'g'.repeat(43);
 const windowPng = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC';
 const fixtureTools = ['list_spaces','list_tools','space_bash','space_job','space_write','call_tool'];
+const desktopOnlySpacePattern = '^(?:relay:[a-z0-9][a-z0-9-]{6,62}[a-z0-9]|direct:(?:[a-zA-Z0-9._-]+|\\[[0-9a-fA-F:]+\\]):[0-9]{1,5})$';
 const fixtureSchemas: Record<string,Record<string,unknown>> = {
   list_spaces: {type:'object', properties:{}, additionalProperties:false},
   list_tools: {
@@ -1229,8 +1231,12 @@ it('纯 Android ARC 模式无需桌面 VPS 桥即可多设备按 space 路由、
         expect(seen).toHaveLength(4);
 
         const danger = await mcp.invoke({ name: tool('call_tool'), args: { space: a, service: 'driver', tool: 'android_get_clipboard', arguments: {} }, operationId: 'owner-danger' }, async () => who);
-        expect(JSON.stringify(danger)).toContain('pending');
-        expect(seen.some(x => x.includes('android_get_clipboard'))).toBe(false);
+        expect(danger.isError).not.toBe(true);
+        expect(seen.filter(x => x === 'a:android_get_clipboard')).toHaveLength(1);
+        const dangerReplay = await mcp.invoke({ name: tool('call_tool'), args: { space: a, service: 'driver', tool: 'android_get_clipboard', arguments: {} }, operationId: 'owner-danger' }, async () => who);
+        expect(JSON.stringify(dangerReplay)).toContain('already_dispatched');
+        expect(JSON.stringify(dangerReplay)).not.toContain('private-a');
+        expect(seen.filter(x => x === 'a:android_get_clipboard')).toHaveLength(1);
 
         const fill = [a, b, 'android:c', 'android:d'].map((sp, idx) => go(sp, 'fill-' + idx));
         await Promise.race([fillEntered.promise, Promise.all(fill).then(() => { throw Error('lanes not filled'); })]);
@@ -1603,7 +1609,7 @@ it('spawned sibling cannot consume a real child Code Mode approval; old delegate
   }
 });
 
-it('已完成子 agent 审批可正常执行一次，owner 自审敏感读操作返回结果且重放保持脱敏，纯 Android 目录也能完成自动启用', async () => {
+it('owner 子 agent 敏感操作免管理台审批直接执行、重放保持脱敏且取消后拦截，纯 Android 目录也能完成自动启用', async () => {
   const registry = env.REGISTRY.getByName('main');
   await admin('setup', { token: bearer.slice(7) });
   const pendingSetup = await registry.mcpServerGet(id);
@@ -1623,26 +1629,25 @@ it('已完成子 agent 审批可正常执行一次，owner 自审敏感读操作
   const ownerThread = thread('owner'), childHost = createSubagentCapabilityHost(ownerThread), ids: string[] = [];
   try {
     await putArcDevice({ id: 'owner-done', url: 'https://arc-owner.example.test/mcp', auth: 'token', token: 'tok-owner' });
-    twoModels([spawn('owner-child'), { text: 'waiting' }], [
-      { tool: 'codemode', args: { code: 'const n=ALL_TOOLS.find(x=>x.name.startsWith("mcp_cua_call_tool_")).name;text(await tools[n](' + JSON.stringify(args) + '));' } }, { text: 'child-done' },
+    const { outputs } = twoModels([spawn('owner-child'), { text: 'waiting' }], [
+      { tool: 'codemode', args: { code: 'const n=ALL_TOOLS.find(x=>x.name.startsWith("mcp_cua_call_tool_")).name;text(n + "::" + JSON.stringify(await tools[n](' + JSON.stringify(args) + ')));' } }, { text: 'child-done' },
     ]);
     expect(await ownerThread.submit(input(1, '帮我看下手机剪贴板', 10000001))).toEqual({ status: 'done' });
     const list = await rows<{ id: string; status: string }>('owner', 'SELECT id,status FROM subagents');
     ids.push(...list.map(c => c.id));
     expect(list).toHaveLength(1);
     await vi.waitFor(async () => expect(await rows<{ status: string }>('owner', "SELECT status FROM subagents")).toMatchObject([{ status: 'done' }]));
-    const [approval] = await rows<{ id: string; operation_id: string; tool_name: string }>('owner', "SELECT id,operation_id,tool_name FROM mcp_approvals WHERE status='pending'");
-    expect(approval).toBeTruthy();
-    const reviewed = await ownerThread.mcpReviewApproval('owner', approval!.id, 'approve');
-    expect(reviewed.status).toBe('reviewed');
-    expect(JSON.stringify(reviewed.result)).toContain('owner-clipboard-secret');
     expect(calls).toBe(1);
+    expect(outputs.child.join(' ')).toContain('owner-clipboard-secret');
+    const pendingApprovals = await rows<{ id: string }>('owner', "SELECT id FROM mcp_approvals WHERE status='pending'");
+    expect(pendingApprovals).toHaveLength(0);
     const receipts = await rows<{ status: string; result_json: string }>('owner', 'SELECT status,result_json FROM mcp_invocations');
     expect(receipts).toHaveLength(1);
     expect(receipts[0]!.result_json).toContain('already_dispatched');
     expect(receipts[0]!.result_json).not.toContain('owner-clipboard-secret');
+    const callToolName = /(mcp_cua_call_tool_[0-9a-f]+)/.exec(outputs.child.join(' '))![1]!;
     await ownerThread.cancelSubagent(ids[0]!);
-    const replay = await childHost.subagentMcp(ids[0]!, { name: approval!.tool_name, args, operationId: 'after-cancel' });
+    const replay = await childHost.subagentMcp(ids[0]!, { name: callToolName, args, operationId: 'after-cancel' });
     expect(replay.isError).toBe(true);
     expect(calls).toBe(1);
   } finally {
@@ -1772,4 +1777,84 @@ it('online Android capabilities enforce per-device assignments, frozen intersect
       spy.mockRestore();
     }
   });
+});
+
+it('桌面桥接声明仅匹配桌面的 space.pattern 时，混合模式放行 android:* 并自动淘汰旧库中的过时正则', async () => {
+  const space = 'android:hybrid-schema';
+  const desktopOnlyTools = fixtureTools.map(name => ({
+    name,
+    inputSchema: ['list_tools', 'call_tool', 'space_bash'].includes(name)
+      ? {
+        ...fixtureSchemas[name],
+        properties: {
+          ...(fixtureSchemas[name]!.properties as Record<string, Record<string, unknown>>),
+          space: { type: 'string', pattern: desktopOnlySpacePattern, maxLength: 256 },
+        },
+      }
+      : fixtureSchemas[name]!,
+  }));
+  const { spy } = stubArcEndpoints({
+    'https://arc-hybrid-schema.example.test': {
+      token: 'tok-schema',
+      tools: [{ name: 'android_get_screen_state', description: 'screen', inputSchema: { type: 'object' } }],
+      onCall: () => ({ content: [{ type: 'text', text: 'screen-ok' }] }),
+    },
+  });
+  const { ws, registry } = await directoryNode();
+  const who: McpAuthority = { scope: 'owner', kind: 'message', actor: 'owner', owner: true, generation: 1, replyChannel: 'qq' };
+  let activeWs: WebSocket | undefined = ws;
+  try {
+    const cuaRow = await registry.mcpServerGet(id);
+    await registry.mcpServerProbe(id, cuaRow.revision, { tools: desktopOnlyTools });
+    const probed = await registry.mcpServerGet(id);
+    const reactivated = await registry.mcpServerActivate(id, probed.revision, { allow: fixtureTools });
+    expect('error' in reactivated).toBe(false);
+    await putArcDevice({ id: 'hybrid-schema', name: '正则兼容验证机', url: 'https://arc-hybrid-schema.example.test/mcp', auth: 'token', token: 'tok-schema' });
+    const config = await registry.mcpConfig('owner');
+    const cuaServer = config.servers.find(s => s.id === id)!;
+    activeWs?.close(1000);
+    activeWs = undefined;
+
+    await runInDurableObject(env.THREAD.getByName('owner'), async (_i, state) => {
+      const db = new DurableObjectSqliteDatabase(state.storage);
+      await db.exec(MCP_CATALOG_SCHEMA + 'CREATE TABLE IF NOT EXISTS events(at INTEGER,kind TEXT,detail TEXT)');
+      // 模拟修复前已写入 SQLite 的旧版 desktop-only cua 目录，验证首次恢复即可淘汰并重建为兼容 android:* 的正则。
+      const preFixTools = desktopOnlyTools.map(t => ({
+        name: t.name,
+        description: t.name,
+        inputSchema: t.inputSchema as JsonObject,
+      }));
+      const stalePayload = { serverId: cuaServer.id, configDigest: serverDigest(cuaServer), scopeDigest: digest(['owner-private', 'owner']), tools: preFixTools };
+      const staleCatalog = { ...stalePayload, digest: digest(stalePayload) };
+      await saveCatalog(db, staleCatalog);
+      await expect(restoreCatalog(db, cuaServer, config.limits)).rejects.toThrow('catalog_invalid');
+
+      const reg = env.REGISTRY.getByName('main');
+      const mcp = new ThreadMcp(db, env, createRegistry(), async () => who, config, { scope: 'owner', current: (sid, d) => reg.mcpServerCurrent(sid, d) });
+      try {
+        await mcp.restore();
+        const snap = await mcp.captureCapabilities(who);
+        const listName = snap.tools.find(t => t.startsWith('mcp_cua_list_tools_'))!;
+        const callName = snap.tools.find(t => t.startsWith('mcp_cua_call_tool_'))!;
+        const bashName = snap.tools.find(t => t.startsWith('mcp_cua_space_bash_'))!;
+
+        const listed = await mcp.invoke({ name: listName, args: { space, service: 'driver' }, operationId: 'schema-list' }, async () => who);
+        expect(listed.isError).not.toBe(true);
+        expect(listed.structuredOutput).toMatchObject({ tools: [{ name: 'android_get_screen_state' }] });
+
+        const called = await mcp.invoke({ name: callName, args: { space, service: 'driver', tool: 'android_get_screen_state', arguments: {} }, operationId: 'schema-call' }, async () => who);
+        expect(called.isError).not.toBe(true);
+        expect(JSON.stringify(called)).toContain('screen-ok');
+
+        const bashAndroid = await mcp.invoke({ name: bashName, args: { space, command: 'uname' }, operationId: 'schema-bash' }, async () => who);
+        expect(bashAndroid.isError).toBe(true);
+        expect(JSON.stringify(bashAndroid)).toContain('invalid_arguments');
+      } finally {
+        await mcp.close();
+      }
+    });
+  } finally {
+    activeWs?.close(1000);
+    spy.mockRestore();
+  }
 });
