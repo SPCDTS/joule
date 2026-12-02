@@ -2,7 +2,7 @@ import { Type, type Static } from "typebox";
 import { Check } from "typebox/value";
 import { renderToolSignature } from "@earendil-works/pi-codemode/declarations";
 import { ListToolsResultSchema, type Tool } from "@modelcontextprotocol/sdk/types.js";
-import { MCP_CONFIG, parseMcpConfig, publicOrigin, type McpServerConfig } from "./config";
+import { MCP_CONFIG, parseMcpConfig, publicOrigin, setupUrl as checkSetupUrl, type McpServerConfig } from "./config";
 import { cuaTools, isCuaReadOnlyTool, isCuaTool } from "../cua/discovery";
 import { CuaBridgeToken } from "../cua/contracts";
 import { secretsEqual } from "../auth";
@@ -27,12 +27,8 @@ export class McpSetupError extends Error {
   constructor(readonly code: "invalid" | "not_found" | "conflict" | "probe_required" | "credentials_required") { super("mcp_setup:" + code); }
 }
 export function setupUrl(raw: string): string {
-  let url: URL;
-  try { url = new URL(raw); } catch { throw new McpSetupError("invalid"); }
-  const host = url.hostname.toLowerCase();
-  if (url.protocol !== "https:" || url.username || url.password || url.hash || host === "localhost" || host.endsWith(".localhost")
-    || host.endsWith(".local") || host.startsWith("[") || /^\d+(?:\.\d+)*$/.test(host)) throw new McpSetupError("invalid");
-  return url.href;
+  try { return checkSetupUrl(raw); }
+  catch { throw new McpSetupError("invalid"); }
 }
 
 /** 配置和凭据共用 Registry；mcp.json 只在首次初始化时导入，之后部署不覆盖运行时修改。 */
@@ -47,14 +43,16 @@ export class McpServerStore {
       this.sql.exec("INSERT INTO mcp_server_meta VALUES('initialized','1')");
     }
   }
+  // Historical standalone rows stay quarantined: never open their credential or copy a grant to Cua.
   private row(id: string, expected?: string): Row {
+    if(id==="android")throw new McpSetupError("not_found");
     const row = this.sql.exec<Row>("SELECT * FROM mcp_servers WHERE id=?", id).toArray()[0];
     if (!row) throw new McpSetupError("not_found");
     if (expected !== undefined && row.revision !== expected) throw new McpSetupError("conflict");
     return row;
   }
   private parse(row: Pick<Row, "config">): McpServerConfig { return parseMcpConfig({ version: 1, enabled: true, servers: [JSON.parse(row.config)] }).servers[0]!; }
-  config() { return { ...MCP_CONFIG, servers: this.sql.exec<Pick<Row, "config">>("SELECT config FROM mcp_servers ORDER BY rowid").toArray().map(row => this.parse(row)) }; }
+  config() { return { ...MCP_CONFIG, servers: this.sql.exec<Pick<Row, "config">>("SELECT config FROM mcp_servers WHERE id!='android' ORDER BY rowid").toArray().map(row => this.parse(row)) }; }
   private discoveredTools(raw: string, schemaBudget: { remaining: number }) {
     const tools = ListToolsResultSchema.parse(JSON.parse(raw)).tools;
     return tools.map(tool => {
@@ -112,6 +110,7 @@ export class McpServerStore {
     return this.config().servers.map(server => this.get(server.id, schemaBudget));
   }
   current(id: string, digest: string) {
+    if(id==="android")return false;
     const row = this.sql.exec<Pick<Row, "config">>("SELECT config FROM mcp_servers WHERE id=?", id).toArray()[0];
     if (!row || !MCP_CONFIG.enabled) return false;
     const server = this.parse(row);
@@ -156,8 +155,12 @@ export class McpServerStore {
     try {
       return this.storage.transactionSync(() => {
         if (this.cuaSetupState() !== 'pending') return false;
+        const discovered = new Set(tools.map(t => t.name));
+        if (!['list_spaces', 'list_tools', 'call_tool'].every(name => discovered.has(name))) {
+          throw new McpSetupError("invalid");
+        }
         const probed = this.recordProbe('cua', expected, { tools });
-        const result = this.activate('cua', probed.revision, { allow: [...cuaTools] });
+        const result = this.activate('cua', probed.revision, { allow: cuaTools.filter(name => discovered.has(name)) });
         if ('error' in result) throw new McpSetupError("invalid");
         this.sql.exec("DELETE FROM mcp_server_meta WHERE key='cua_auto_setup'");
         return true;
@@ -172,7 +175,7 @@ export class McpServerStore {
     return this.writeSetup(input, expected, crypto.randomUUID(), null);
   }
   private writeSetup(input: ServerSetupInput, expected: string, revision: string, secret: string | null) {
-    if (!Check(ServerSetup, input)) throw new McpSetupError("invalid");
+    if (!Check(ServerSetup, input) || input.id==="android") throw new McpSetupError("invalid");
     if (input.id === 'cua' && !('transport' in input)) throw new McpSetupError('invalid');
     const previous = this.sql.exec<Row>("SELECT * FROM mcp_servers WHERE id=?", input.id).toArray()[0];
     if ((previous?.revision ?? "absent") !== expected) throw new McpSetupError("conflict");
@@ -257,6 +260,7 @@ export class McpServerStore {
     return this.get(id);
   }
   async reverseRegistration(id: string, bearer: string) {
+    if(id==="android")return null;
     // 公开注册请求不读取发现目录，也不把凭据从 Registry 传给边缘入口。
     const row = this.sql.exec<Pick<Row, "config" | "secret">>("SELECT config,secret FROM mcp_servers WHERE id=?", id).toArray()[0];
     if (!row?.secret || !MCP_CONFIG.enabled) return null;

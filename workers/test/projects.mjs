@@ -2,6 +2,7 @@
 export const NODE_TESTS = [
   "test/chat-navigation-layout.test.ts",
   "test/codemode-catalog.test.ts",
+  "test/cua-android.test.ts",
   "test/events-model.test.ts",
   "test/execution-env.test.ts",
   "test/github-app.test.ts",

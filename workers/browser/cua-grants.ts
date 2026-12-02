@@ -43,18 +43,50 @@ let directory: CuaDirectory | undefined;
 let sequence = 0;
 let enabling = false;
 let issuingPair = false;
+let savingAndroid = false;
 let pendingSequence = 0;
 let setupTimer: ReturnType<typeof setTimeout> | undefined;
 let activeFilter: CardFilter = 'all';
 let searchQuery = '';
 let boundDoc: Document | undefined;
 
+type AndroidDraft = {
+  mode: 'create' | 'edit';
+  expectedRevision: string;
+  id: string;
+  name: string;
+  url: string;
+  auth: 'token' | 'oauth';
+  token: string;
+  scope: string;
+  enabled: boolean;
+};
+
+type AndroidTestReport =
+  | { ok: true; totalTools: number; supportedTools: number; byCap: { screen: number; interaction: number; sensitive: number } }
+  | { ok: false; code: string };
+
+const AndroidPutResponse = Type.Object({ device: Type.Object({ space: Type.String(), revision: Type.String() }) });
+const AndroidTestResponse = Type.Union([
+  Type.Object({ ok: Type.Literal(true), totalTools: Type.Integer(), supportedTools: Type.Integer(),
+    byCap: Type.Object({ screen: Type.Integer(), interaction: Type.Integer(), sensitive: Type.Integer() }) }),
+  Type.Object({ ok: Type.Literal(false), code: Type.String() }),
+]);
+const AndroidOAuthResponse = Type.Object({ url: Type.String() });
+
+let androidDraft: AndroidDraft | null = null;
+
 const pendingCards: PendingCard[] = [];
 const draftsBySpace = new Map<string, Set<string>>();
+const capDrafts = new Map<string, Set<string>>();
 const sessionFilterBySpace = new Map<string, SessionFilter>();
 const renamingSpaces = new Set<string>();
 const renameDrafts = new Map<string, string>();
 const savingSpaces = new Set<string>();
+const testingSpaces = new Set<string>();
+const deletingSpaces = new Set<string>();
+const testResultsBySpace = new Map<string, AndroidTestReport>();
+const oauthUrlsBySpace = new Map<string, string>();
 const updating = new Map<string, { epoch: number; token: string; done: Promise<void> }>();
 
 function pendingNameWrites() {
@@ -63,7 +95,7 @@ function pendingNameWrites() {
 }
 
 function anyBusy() {
-  return savingSpaces.size > 0 || pendingNameWrites().length > 0;
+  return savingSpaces.size > 0 || savingAndroid || testingSpaces.size > 0 || pendingNameWrites().length > 0;
 }
 
 function buildJoinCommand(platform: Platform, origin: string, ticket: string) {
@@ -72,6 +104,12 @@ function buildJoinCommand(platform: Platform, origin: string, ticket: string) {
     : `(p=$(mktemp) || exit 1; trap 'rm -f "$p"' EXIT; curl -fsS '${origin}/cua/join/mac.sh' -o "$p" && /bin/bash "$p" '${origin}' '${ticket}')`;
 }
 
+function clearAndroidForm() {
+  androidDraft = null;
+  const box = $('cua-android-panel');
+  box.replaceChildren();
+  box.hidden = true;
+}
 function clearPendingCards() {
   for (const card of pendingCards) clearTimeout(card.timer);
   pendingCards.length = 0;
@@ -79,13 +117,19 @@ function clearPendingCards() {
 
 function clearAllCuaState() {
   clearTimeout(setupTimer);
+  clearAndroidForm();
   clearPendingCards();
   directory = undefined;
   draftsBySpace.clear();
+  capDrafts.clear();
   sessionFilterBySpace.clear();
   renamingSpaces.clear();
   renameDrafts.clear();
   savingSpaces.clear();
+  testingSpaces.clear();
+  deletingSpaces.clear();
+  testResultsBySpace.clear();
+  oauthUrlsBySpace.clear();
   activeFilter = 'all';
   searchQuery = '';
   $('cua-setup-token').value = '';
@@ -138,14 +182,22 @@ function mergedDevices(view: CuaDirectory | undefined): { valid: Device[]; all: 
 }
 
 function canGrantNew(view: CuaDirectory | undefined, card: Device): boolean {
+  if (card.id.startsWith('android:')) return !card.missing && card.status === 'ready';
   return Boolean(view?.enabled && view.online && view.available && !card.missing);
 }
 
 function deviceOnlineForFilter(view: CuaDirectory | undefined, card: Device): boolean {
+  if (card.id.startsWith('android:')) return !card.missing && card.status === 'ready';
   return Boolean(view?.enabled && view.online && view.available && !card.missing && card.status !== 'offline' && card.status !== 'disconnected');
 }
 
 function deviceStatusPill(view: CuaDirectory | undefined, card: Device): HTMLElement {
+  if (card.id.startsWith('android:')) {
+    if (card.missing) return pill('已移除', 'neutral');
+    if (card.status === 'disabled') return pill('已停用', 'warn');
+    if (card.status === 'auth_required') return pill(card.arc?.auth === 'oauth' ? '待 OAuth 授权' : '缺少凭据', 'warn');
+    return pill('ARC 直连 · 已就绪', 'ok');
+  }
   if (!view?.configured) return pill('未配置', 'neutral');
   if (!view.enabled) return pill('服务停用', 'warn');
   if (!view.online) return pill('Relay 离线', 'bad');
@@ -156,14 +208,17 @@ function deviceStatusPill(view: CuaDirectory | undefined, card: Device): HTMLEle
 
 function relayBadge(view: CuaDirectory | undefined): { text: string; tone: string } {
   if (!view) return { text: '未加载设备目录', tone: 'neutral' };
-  if (view.setup === 'new') return { text: '未配置 VPS Relay', tone: 'neutral' };
+  const hasAndroid = view.devices.some(d => d.id.startsWith('android:'));
+  if (!view.configured || view.setup === 'new') {
+    if (hasAndroid) return { text: 'Android ARC 已接入（桌面桥未配置）', tone: 'ok' };
+    return { text: view.setup === 'new' ? '未配置 VPS Relay' : '未配置 Cua 服务', tone: 'neutral' };
+  }
   if (view.setup === 'pending') {
     return view.online
       ? { text: 'VPS Relay 已连接（检测工具中）', tone: 'warn' }
       : { text: '等待 VPS Relay 连接', tone: 'warn' };
   }
-  if (!view.configured) return { text: '未配置 Cua 服务', tone: 'neutral' };
-  if (!view.enabled) return { text: 'Cua 服务已停用', tone: 'warn' };
+  if (!view.enabled) return hasAndroid ? { text: '仅 Android ARC（桌面已停用）', tone: 'warn' } : { text: 'Cua 服务已停用', tone: 'warn' };
   if (!view.online) return { text: 'VPS Relay 未连接（离线）', tone: 'bad' };
   if (view.error) return { text: 'VPS Relay 已连接（目录异常）', tone: 'warn' };
   if (!view.available) return { text: 'VPS Relay 已连接（未启用目录）', tone: 'warn' };
@@ -227,7 +282,8 @@ function renderFilterBar(view: CuaDirectory | undefined, devices: Device[]) {
 
 function updateTopActions() {
   const busy = anyBusy();
-  $('cua-grant-reload').disabled = busy;
+  $('cua-grant-reload').disabled = busy || issuingPair;
+  $('cua-android-add').disabled = busy || !readToken();
   $('cua-pair-add').disabled = busy || issuingPair || !directory?.enabled || !directory.online;
 }
 
@@ -460,8 +516,8 @@ function renderDeviceCardNode(view: CuaDirectory, card: Device, scopes: ScopeCho
   const saved = new Set(card.scopes);
   const draft = draftsBySpace.get(card.id) ?? new Set(saved);
   const allowNew = canGrantNew(view, card);
-  const isBusy = savingSpaces.has(card.id) || pendingNameWrites().length > 0;
-  const canRename = Boolean(view.online && view.available && !card.missing);
+  const isBusy = savingSpaces.has(card.id) || testingSpaces.has(card.id) || pendingNameWrites().length > 0;
+  const canRename = Boolean(!card.missing && (card.id.startsWith('android:') ? card.arc?.enabled : view.online && view.available));
   const isRenaming = canRename && renamingSpaces.has(card.id);
 
   let toAdd = 0;
@@ -631,6 +687,95 @@ function renderDeviceCardNode(view: CuaDirectory, card: Device, scopes: ScopeCho
     card.missing ? pill('仅可撤销已有授权', 'neutral') : null,
   ]);
 
+  let arcBlock: HTMLElement | null = null;
+  if (card.arc) {
+    const arc = card.arc;
+    const isTesting = testingSpaces.has(card.id);
+    const confirmingDelete = deletingSpaces.has(card.id);
+    const oauthUrl = oauthUrlsBySpace.get(card.id);
+    const report = testResultsBySpace.get(card.id);
+    const reportText = report
+      ? report.ok
+        ? `测试通过：共 ${report.totalTools} 个工具，受管支持 ${report.supportedTools} 个（读屏 ${report.byCap.screen} · 交互 ${report.byCap.interaction} · 敏感 ${report.byCap.sensitive}）`
+        : `连接测试失败：${report.code}`
+      : '';
+    arcBlock = el('div', { className: 'stack flat-stack' }, [
+      el('div', { className: 'row' }, [
+        el('span', { className: 'muted small mono', text: arc.url }),
+        pill(arc.auth === 'oauth' ? (arc.ready ? 'OAuth 已授权' : 'OAuth 待登录') : (arc.credentialSet ? 'Bearer Token' : '无 Token'), arc.ready ? 'ok' : 'warn'),
+      ]),
+      el('div', { className: 'row' }, [
+        el('button', {
+          type: 'button',
+          className: 'btn compact',
+          text: isTesting ? '测试中…' : '测试连接',
+          disabled: isBusy || !arc.ready,
+          onclick: () => void testAndroidDevice(card.id),
+        }),
+        arc.auth === 'oauth'
+          ? el('button', {
+              type: 'button',
+              className: 'btn compact primary',
+              text: arc.ready ? '重新授权 OAuth' : 'OAuth 授权',
+              disabled: isBusy || !arc.enabled,
+              onclick: () => void oauthAndroidDevice(card.id),
+            })
+          : null,
+        arc.auth === 'oauth' && oauthUrl
+          ? el('a', {
+              className: 'btn compact primary',
+              href: oauthUrl,
+              target: '_blank',
+              rel: 'noopener noreferrer',
+              text: '打开 OAuth 授权页',
+            })
+          : null,
+        el('button', {
+          type: 'button',
+          className: 'btn compact',
+          text: '编辑',
+          disabled: isBusy,
+          onclick: () => openAndroidPanel({
+            mode: 'edit',
+            expectedRevision: arc.revision,
+            id: card.id,
+            name: card.defaultName || card.name,
+            url: arc.url,
+            auth: arc.auth,
+            token: '',
+            scope: arc.scope ?? '',
+            enabled: arc.enabled,
+          }),
+        }),
+        confirmingDelete
+          ? el('button', {
+              type: 'button',
+              className: 'btn compact danger',
+              text: '确认删除',
+              disabled: isBusy,
+              onclick: () => void removeAndroidDevice(card.id, arc.revision),
+            })
+          : el('button', {
+              type: 'button',
+              className: 'btn compact',
+              text: '删除',
+              disabled: isBusy,
+              onclick: () => { deletingSpaces.add(card.id); renderAll(); },
+            }),
+        confirmingDelete
+          ? el('button', {
+              type: 'button',
+              className: 'btn compact',
+              text: '取消',
+              disabled: isBusy,
+              onclick: () => { deletingSpaces.delete(card.id); renderAll(); },
+            })
+          : null,
+      ]),
+      reportText ? el('small', { className: 'muted', text: reportText }) : null,
+    ]);
+  }
+
   function setCardDraft(next: Set<string>) {
     const same = next.size === saved.size && [...saved].every(k => next.has(k));
     if (same) draftsBySpace.delete(card.id);
@@ -700,11 +845,62 @@ function renderDeviceCardNode(view: CuaDirectory, card: Device, scopes: ScopeCho
     el('div', { className: 'row' }, [discardBtn, saveBtn]),
   ]);
 
+  // Device assignment alone grants no native actions; edit each assigned subject separately.
+  const scopeLabel = (key: string) => {
+    const match = scopes.find(s => s.key === key);
+    return match?.name ? `${match.name} · ${key}` : key;
+  };
+  const capabilityRows = card.id.startsWith('android:') ? [...saved].map(scope => {
+    const key = `${card.id}\0${scope}`;
+    const prior = view.grants.find(g => g.scope === scope)?.capabilities?.[card.id] ?? [];
+    let draft = capDrafts.get(key);
+    if (!draft) {
+      draft = new Set(prior);
+      capDrafts.set(key, draft);
+    }
+    const isDirty = () => draft!.size !== prior.length || prior.some(c => !draft!.has(c));
+    const epoch = cs.epoch, token = readToken();
+    const current = () => Boolean(token) && cs.epoch === epoch && readToken() === token;
+    const save = el('button', {
+      type: 'button',
+      className: 'btn compact primary',
+      text: '保存此会话能力',
+      disabled: isBusy || !isDirty(),
+      onclick: async () => {
+        if (!current() || directory !== view || savingSpaces.has(card.id)) return;
+        savingSpaces.add(card.id);
+        renderAll();
+        try {
+          await readApi(CuaGrantList, 'PUT', '/admin/cua/capabilities', { space: card.id, scope, caps: [...draft!], expectedRevision: view.revision }, current);
+          capDrafts.delete(key);
+          if (current()) show('会话能力已更新。', 'info');
+        } catch (e) {
+          if (current()) fail(e);
+        } finally {
+          savingSpaces.delete(card.id);
+          if (current()) await loadCuaGrants();
+          else renderAll();
+        }
+      },
+    });
+    const checks = (['screen', 'interaction', 'sensitive'] as const).map((cap, i) => {
+      const input = el('input', { type: 'checkbox', checked: draft!.has(cap), disabled: isBusy || (!allowNew && !draft!.has(cap)) });
+      input.addEventListener('change', () => {
+        if (input.checked) draft!.add(cap);
+        else draft!.delete(cap);
+        save.disabled = isBusy || !isDirty();
+      });
+      return el('label', {}, [input, el('span', { text: ['读屏', '常规交互', '敏感操作（逐次审批）'][i] })]);
+    });
+    return el('div', { className: 'row', 'data-native-scope': scope }, [el('span', { text: scopeLabel(scope) }), ...checks, save]);
+  }) : [];
   cardEl.replaceChildren(
     header,
     ...(renameRow ? [renameRow] : []),
     metaRow,
+    ...(arcBlock ? [arcBlock] : []),
     checklist,
+    ...capabilityRows,
     footer,
   );
   return cardEl;
@@ -725,11 +921,101 @@ function matchesSearch(q: string, card: Device, scopes: ScopeChoice[]): boolean 
   return hay.some(item => item.includes(q));
 }
 
+function renderAndroidPanel() {
+  const box = $('cua-android-panel');
+  const draft = androidDraft;
+  if (!draft) {
+    box.replaceChildren();
+    box.hidden = true;
+    return;
+  }
+  box.hidden = false;
+  const idInput = el('input', {
+    type: 'text',
+    value: draft.id,
+    placeholder: '例如 phone-1（将生成 android:phone-1）',
+    readonly: draft.mode === 'edit',
+    disabled: savingAndroid,
+  }) as HTMLInputElement;
+  idInput.addEventListener('input', () => { draft.id = idInput.value; });
+  const nameInput = el('input', {
+    type: 'text',
+    value: draft.name,
+    placeholder: '显示名称（可选，例如 小米15）',
+    disabled: savingAndroid,
+  }) as HTMLInputElement;
+  nameInput.addEventListener('input', () => { draft.name = nameInput.value; });
+  const urlInput = el('input', {
+    type: 'url',
+    value: draft.url,
+    placeholder: 'https://phone1.example.com/mcp',
+    disabled: savingAndroid,
+  }) as HTMLInputElement;
+  urlInput.addEventListener('input', () => { draft.url = urlInput.value; });
+  const authSelect = el('select', { disabled: savingAndroid }, [
+    el('option', { value: 'token', text: 'Bearer Token' }),
+    el('option', { value: 'oauth', text: 'OAuth 2.1（CIMD）' }),
+  ]) as HTMLSelectElement;
+  authSelect.value = draft.auth;
+  const tokenInput = el('input', {
+    type: 'password',
+    value: draft.token,
+    autocomplete: 'new-password',
+    placeholder: draft.mode === 'edit' ? '留空保留原 Token；改 URL 时必填' : '填写 ARC Bearer Token',
+    disabled: savingAndroid,
+  }) as HTMLInputElement;
+  tokenInput.addEventListener('input', () => { draft.token = tokenInput.value; });
+  const scopeInput = el('input', {
+    type: 'text',
+    value: draft.scope,
+    placeholder: 'OAuth Scope（可留空）',
+    disabled: savingAndroid,
+  }) as HTMLInputElement;
+  scopeInput.addEventListener('input', () => { draft.scope = scopeInput.value; });
+  const enabledInput = el('input', { type: 'checkbox', checked: draft.enabled, disabled: savingAndroid }) as HTMLInputElement;
+  enabledInput.addEventListener('change', () => { draft.enabled = enabledInput.checked; });
+
+  const tokenRow = el('div', { className: 'row', hidden: draft.auth !== 'token' }, [
+    el('label', { text: 'Bearer Token' }),
+    tokenInput,
+  ]);
+  const scopeRow = el('div', { className: 'row', hidden: draft.auth !== 'oauth' }, [
+    el('label', { text: 'OAuth Scope' }),
+    scopeInput,
+  ]);
+  authSelect.addEventListener('change', () => {
+    draft.auth = authSelect.value === 'oauth' ? 'oauth' : 'token';
+    tokenRow.hidden = draft.auth !== 'token';
+    scopeRow.hidden = draft.auth !== 'oauth';
+  });
+
+  const form = el('form', { className: 'stack' }, [
+    el('strong', { text: draft.mode === 'edit' ? `编辑 Android 设备（${draft.id}）` : '添加 Android 设备（原版 ARC）' }),
+    el('p', { className: 'muted small', text: '手机仅需安装原版 ARC 并启用无障碍与远程 MCP（推荐自有 Cloudflare Tunnel，例如 https://phone1.example.com/mcp；也支持 ARC 内置 *.d.arc-tunnel.io/mcp）。保存后无需重启任何服务，直接按 Space ID 路由。' }),
+    el('div', { className: 'row' }, [el('label', { text: '设备 ID' }), idInput, el('label', { text: '显示名称' }), nameInput]),
+    el('div', { className: 'row' }, [el('label', { text: 'MCP 地址' }), urlInput, el('label', { text: '认证方式' }), authSelect]),
+    tokenRow,
+    scopeRow,
+    el('div', { className: 'row' }, [
+      el('label', {}, [enabledInput, el('span', { text: '启用此设备' })]),
+      el('div', { className: 'grow' }),
+      el('button', { type: 'button', className: 'btn compact', text: '取消', disabled: savingAndroid, onclick: clearAndroidForm }),
+      el('button', { type: 'submit', className: 'btn compact primary', text: savingAndroid ? '保存中…' : '保存设备', disabled: savingAndroid }),
+    ]),
+  ]);
+  form.addEventListener('submit', (event: Event) => {
+    event.preventDefault();
+    void submitAndroidPanel();
+  });
+  box.replaceChildren(form);
+}
+
 function renderAll() {
   const view = directory;
   const devices = mergedDevices(view);
   const scopes = scopeChoices(view);
 
+  renderAndroidPanel();
   updateRelaySummary(view, devices, scopes);
   renderFilterBar(view, devices.all);
   updateTopActions();
@@ -761,7 +1047,7 @@ function renderAll() {
       className: 'cua-empty',
       text: devices.all.length || pendingCards.length
         ? '当前筛选或搜索条件下暂无匹配设备。'
-        : '暂无设备卡。点击右上角「+ 添加设备」可将新机器接入当前工作区。',
+        : '暂无设备卡。点击右上角「+ 添加桌面设备」或「+ 添加 Android 设备」可将新机器接入当前工作区。',
     }));
   }
 
@@ -801,6 +1087,128 @@ async function saveDeviceGrants(space: string) {
   }
 }
 
+function openAndroidPanel(existing?: AndroidDraft) {
+  if (!readToken() || savingAndroid) return;
+  androidDraft = existing ?? {
+    mode: 'create',
+    expectedRevision: 'absent',
+    id: '',
+    name: '',
+    url: '',
+    auth: 'token',
+    token: '',
+    scope: '',
+    enabled: true,
+  };
+  renderAll();
+}
+
+async function submitAndroidPanel() {
+  const draft = androidDraft;
+  const epoch = cs.epoch, token = readToken();
+  if (!draft || !token || savingAndroid) return;
+  const id = draft.id.trim().toLowerCase();
+  if (!/^(?:android:)?[a-z0-9][a-z0-9-]{0,47}$/.test(id)) {
+    show('设备 ID 只能使用小写字母、数字和连字符（如 phone-1）。', 'error');
+    return;
+  }
+  const url = draft.url.trim();
+  if (!url) { show('请填写 ARC MCP 地址。', 'error'); return; }
+  const isCurrent = () => cs.epoch === epoch && readToken() === token;
+  savingAndroid = true;
+  renderAll();
+  try {
+    await readApi(AndroidPutResponse, 'PUT', '/admin/cua/android/devices', {
+      id,
+      ...(draft.name.trim() ? { name: draft.name.trim() } : {}),
+      url,
+      auth: draft.auth,
+      ...(draft.auth === 'token' && draft.token.trim() ? { token: draft.token.trim() } : {}),
+      ...(draft.auth === 'oauth' && draft.scope.trim() ? { scope: draft.scope.trim() } : {}),
+      enabled: draft.enabled,
+      expectedRevision: draft.expectedRevision,
+    }, isCurrent);
+    if (!isCurrent()) return;
+    const msg = draft.auth === 'oauth' ? 'Android 设备已保存，请点击卡片上的「OAuth 授权」完成登录。' : 'Android 设备已保存。';
+    clearAndroidForm();
+    show(msg, 'info');
+  } catch (error) {
+    if (isCurrent()) fail(error);
+  } finally {
+    savingAndroid = false;
+    if (isCurrent()) await loadCuaGrants();
+    else renderAll();
+  }
+}
+
+async function testAndroidDevice(space: string) {
+  const epoch = cs.epoch, token = readToken();
+  if (!token || testingSpaces.has(space)) return;
+  const isCurrent = () => cs.epoch === epoch && readToken() === token;
+  testingSpaces.add(space);
+  renderAll();
+  try {
+    const report = await readApi(AndroidTestResponse, 'POST', `/admin/cua/android/devices/${encodeURIComponent(space)}/test`, undefined, isCurrent);
+    if (!isCurrent()) return;
+    testResultsBySpace.set(space, report);
+    show(report.ok ? `连接成功：支持 ${report.supportedTools} 个 Android 工具。` : `连接测试失败：${report.code}`, report.ok ? 'info' : 'error');
+  } catch (error) {
+    if (isCurrent()) fail(error);
+  } finally {
+    testingSpaces.delete(space);
+    if (isCurrent()) renderAll();
+  }
+}
+
+async function oauthAndroidDevice(space: string) {
+  const epoch = cs.epoch, token = readToken();
+  if (!token || testingSpaces.has(space)) return;
+  const isCurrent = () => cs.epoch === epoch && readToken() === token;
+  testingSpaces.add(space);
+  renderAll();
+  try {
+    const { url } = await readApi(AndroidOAuthResponse, 'POST', `/admin/cua/android/devices/${encodeURIComponent(space)}/oauth/start`, undefined, isCurrent);
+    if (!isCurrent()) return;
+    oauthUrlsBySpace.set(space, url);
+    const popup = typeof window !== 'undefined' && typeof window.open === 'function'
+      ? window.open(url, '_blank', 'noopener,noreferrer')
+      : null;
+    show(
+      popup
+        ? '已生成 OAuth 登录链接并尝试打开新窗口，请在手机 ARC 同意授权后点击「刷新设备与分配」。'
+        : '已生成 OAuth 登录链接（浏览器拦截弹窗时请直接点击设备卡中的「打开 OAuth 授权页」），授权后点击「刷新设备与分配」。',
+      'info',
+    );
+  } catch (error) {
+    if (isCurrent()) fail(error);
+  } finally {
+    testingSpaces.delete(space);
+    if (isCurrent()) renderAll();
+  }
+}
+
+async function removeAndroidDevice(space: string, expectedRevision: string) {
+  const epoch = cs.epoch, token = readToken();
+  if (!token || savingSpaces.has(space)) return;
+  const isCurrent = () => cs.epoch === epoch && readToken() === token;
+  savingSpaces.add(space);
+  deletingSpaces.delete(space);
+  renderAll();
+  try {
+    await api('DELETE', `/admin/cua/android/devices/${encodeURIComponent(space)}`, { expectedRevision }, isCurrent);
+    if (!isCurrent()) return;
+    testResultsBySpace.delete(space);
+    oauthUrlsBySpace.delete(space);
+    if (androidDraft?.mode === 'edit' && androidDraft.id === space) clearAndroidForm();
+    show('Android 设备已删除。', 'info');
+  } catch (error) {
+    if (isCurrent()) fail(error);
+  } finally {
+    savingSpaces.delete(space);
+    if (isCurrent()) await loadCuaGrants();
+    else renderAll();
+  }
+}
 async function issuePendingCard(existingCard?: PendingCard) {
   const epoch = cs.epoch, token = readToken();
   if (!token || issuingPair || !directory?.enabled || !directory.online) return;
@@ -898,7 +1306,7 @@ export async function loadCuaGrants() {
       clearPendingCards();
     } else if (pendingCards.length === 1) {
       const pending = pendingCards[0]!;
-      const newlyJoined = validDevices.filter(d => !pending.baselineIds.has(d.id));
+      const newlyJoined = validDevices.filter(d => !d.id.startsWith("android:") && !pending.baselineIds.has(d.id));
       if (newlyJoined.length === 1) {
         const joined = newlyJoined[0]!;
         const pre = [...pending.preScopes];
@@ -916,20 +1324,29 @@ export async function loadCuaGrants() {
     directory = data;
 
     // 清理已经不再存在于当前目录且不在已保存授权中的草稿，避免失效设备长期滞留。
-    const presentIds = new Set(mergedDevices(data).all.map(d => d.id));
+    const presentDevices = new Map(mergedDevices(data).all.map(d => [d.id, new Set(d.scopes)]));
+    for (const spaceId of [...oauthUrlsBySpace.keys()]) {
+      const dev = data.devices.find(d => d.id === spaceId);
+      if (!dev || dev.arc?.ready) oauthUrlsBySpace.delete(spaceId);
+    }
     for (const spaceId of [...draftsBySpace.keys()]) {
-      if (!presentIds.has(spaceId)) draftsBySpace.delete(spaceId);
+      if (!presentDevices.has(spaceId)) draftsBySpace.delete(spaceId);
+    }
+    for (const key of [...capDrafts.keys()]) {
+      const [spaceId = '', scope = ''] = key.split('\0');
+      if (!presentDevices.get(spaceId)?.has(scope)) capDrafts.delete(key);
     }
 
     $('cua-setup-form').hidden = data.setup !== 'new';
     if ($('cua-setup-form').hidden) $('cua-setup-token').value = '';
     if (data.setup === 'pending') scheduleSetupRefresh();
 
+    const hasAndroid = validDevices.some(d => d.id.startsWith('android:'));
     $('cua-grant-status').textContent = data.setup === 'pending'
       ? (data.online ? 'VPS 已连接，正在检测工具。若持续未启用，请核对 VPS 桥版本。' : 'Joule 已保存配置，等待 VPS 连接。')
-      : !data.configured ? '尚未配置 Cua 反向 MCP 服务。'
-      : !data.enabled ? 'Cua 服务已停用。'
-      : !data.online ? 'Cua 节点离线，可撤销已有分配。'
+      : !data.configured ? (hasAndroid ? '' : '尚未配置桌面反向 Cua 或 Android（ARC）设备。')
+      : !data.enabled ? (hasAndroid ? '桌面 Cua 已停用，Android 设备仍可用。' : 'Cua 服务已停用。')
+      : !data.online ? (hasAndroid ? '桌面 Cua 节点离线（Android 设备仍可用），桌面仅可撤销已有分配。' : 'Cua 节点离线，可撤销已有分配。')
       : data.error ? '设备目录读取失败，可撤销已有分配。'
       : !data.available ? '请在 Cua 服务中启用 list_spaces 目录。'
       : !data.devices.length ? '控制节点尚未列出设备。'
@@ -979,19 +1396,27 @@ export function initCuaGrants() {
   if (boundDoc === document) return;
   boundDoc = document;
   clearTimeout(setupTimer);
+  clearAndroidForm();
   clearPendingCards();
   directory = undefined;
   draftsBySpace.clear();
+  capDrafts.clear();
   sessionFilterBySpace.clear();
   renamingSpaces.clear();
   renameDrafts.clear();
   savingSpaces.clear();
+  testingSpaces.clear();
+  deletingSpaces.clear();
+  testResultsBySpace.clear();
+  oauthUrlsBySpace.clear();
   updating.clear();
   activeFilter = 'all';
   searchQuery = '';
   issuingPair = false;
+  savingAndroid = false;
   enabling = false;
 
+  $('cua-android-add').addEventListener('click', () => openAndroidPanel());
   $('cua-pair-add').addEventListener('click', () => void issuePendingCard());
   $('cua-bridge-copy').addEventListener('click', async () => {
     const url = directory?.bridgeUrl;

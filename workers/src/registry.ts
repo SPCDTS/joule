@@ -10,7 +10,7 @@ import type { Env } from "./env";
 import { MCP_CONFIG, isOAuthServer, publicOrigin, referencedSecret, type McpConfig, type OAuthServer } from "./mcp/config";
 import { TokenVault, randomSecret, sha256 } from "./mcp/crypto";
 import { DiscoverySchema, discover, exchange, TokenRejected, type OAuthTokens } from "./mcp/oauth";
-import { OAuthFailure } from "./mcp/oauth-fetch";
+import { OAuthFailure, oauthErrorCode } from "./mcp/oauth-fetch";
 import { defaultSettings, effectiveSettings, settingsRevision, ModelSelectionSchema, type ModelSelection, type Settings, type SettingsSnapshot, defaultOpsSettings, opsSettingsRevision, OpsSettingsSchema, type OpsSettings, type OpsSettingsSnapshot } from "./settings";
 import { MODEL_CREDENTIALS_SCHEMA, SqlCredentialStore, openModels, providerStatuses, selectionProblem, usesDynamicCatalog, type CredentialLease, type ProviderStatus } from "./models";
 import { CHATGPT_SCHEMA, ChatGPTAccounts, CODEX_PROVIDER, accountCodexCatalog, fetchCatalog, type ChatGPTView, type RefreshFailure } from "./models/providers/codex";
@@ -24,6 +24,8 @@ import type { Change, CloudflareInventory } from './cloudflare/contracts';
 import { CloudflareGrant } from './cloudflare/cloudflare';
 import { retirePairedDevices } from './mcp/retire-paired-devices';
 import { CuaGrants } from './cua/grants';
+import { AndroidDeviceStore } from './cua/android-devices';
+import { CUA_ANDROID_BASE_TOOLS, arcServerConfig, arcServerId, arcSpaceFromServerId, normalizeAndroidSpace, virtualCuaServer, type AndroidDevicePutInput } from './cua/android';
 import type { CuaDeviceGrantInput, CuaGrantInput, CuaNameInput } from './cua/contracts';
 import type { Static } from 'typebox';
 import { connectionDigest } from "./mcp/names";
@@ -48,6 +50,7 @@ export class RegistryDO extends DurableObject<Env> {
   private readonly vault = new TokenVault(this.env.OAUTH_STORE_KEY);
   private readonly skillGrants = new SkillGrantStore(this.ctx.storage.sql);
   private readonly mcpServers = new McpServerStore(this.ctx.storage, this.vault, this.env.PUBLIC_ORIGIN);
+  private readonly androidDevices = new AndroidDeviceStore(this.ctx.storage, this.vault, this.env.PUBLIC_ORIGIN);
   private readonly cuaGrants = new CuaGrants(this.ctx.storage);
   private readonly cloudflare = new CloudflareGrant(this.ctx.storage.sql, this.vault, this.env);
   private readonly cloudManager = new CloudflareManagement(this.ctx.storage.sql, scope => this.lock('cf:grant', async () => {
@@ -82,7 +85,7 @@ export class RegistryDO extends DurableObject<Env> {
       ${CHATGPT_SCHEMA}
       ${SKILLS_SCHEMA};
     `);
-    ctx.storage.transactionSync(() => { this.mcpServers.initialize(); this.cuaGrants.initialize(); retirePairedDevices(ctx.storage.sql); this.cloudflare.initialize(); this.cloudManager.initialize(); });
+    ctx.storage.transactionSync(() => { this.mcpServers.initialize(); this.androidDevices.initialize(); this.cuaGrants.initialize(); retirePairedDevices(ctx.storage.sql); this.cloudflare.initialize(); this.cloudManager.initialize(); });
   }
 
   cloudflareStart() { return this.cloudflare.start(); }
@@ -214,21 +217,91 @@ export class RegistryDO extends DurableObject<Env> {
 
   mcpConfig(scope?: string): McpConfig {
     const config = this.mcpServers.config();
+    const desktopServer = config.servers.find(row => row.id === 'cua' && row.enabled && row.transport.kind === 'reverse-websocket');
+    const android = config.enabled ? this.androidDevices.listEnabledSync() : { revision: 'empty', devices: [] };
+    config.cuaDesktop = Boolean(config.enabled && desktopServer);
+    if (android.devices.length) {
+      config.cuaAndroid = android;
+      if (!desktopServer) {
+        config.servers = config.servers.filter(row => row.id !== 'cua');
+        config.servers.push(virtualCuaServer('android', this.env.PUBLIC_ORIGIN));
+      }
+    }
     if (scope !== undefined && scope !== 'owner') {
-      const server = config.servers.find(row => row.id === 'cua' && row.enabled);
-      config.cuaSpaces = config.enabled && server?.access.revision ? this.cuaGrants.assigned(scope,server.access.revision) : [];
+      config.cuaSpaces = config.enabled && (desktopServer || android.devices.length)
+        ? this.cuaGrants.assigned(scope, desktopServer?.access.revision)
+        : [];
     }
     return config;
   }
-  cuaAssigned(scope:string, serverRevision:string) { return MCP_CONFIG.enabled ? this.cuaGrants.assigned(scope,serverRevision) : []; }
-  cuaGrantVersions(scope:string, serverRevision:string): Record<string,string> { return MCP_CONFIG.enabled ? this.cuaGrants.grantVersions(scope,serverRevision) : {}; }
+  cuaAssigned(scope:string, serverRevision?:string) { return MCP_CONFIG.enabled ? this.cuaGrants.assigned(scope,serverRevision) : []; }
+  cuaGrantVersions(scope:string, serverRevision?:string): Record<string,string> { return MCP_CONFIG.enabled ? this.cuaGrants.grantVersions(scope,serverRevision) : {}; }
   cuaDirectoryToolsJson(scope:string, serverRevision:string, configDigest:string) {
-    if (this.cuaAssigned(scope,serverRevision).length) return this.mcpServers.cuaDirectoryToolsJson(configDigest);
+    if (scope !== 'owner' && !this.cuaAssigned(scope,serverRevision).length) return;
+    return this.mcpServers.cuaDirectoryToolsJson(configDigest)
+      ?? (this.androidDevices.listEnabledSync().devices.length > 0 ? JSON.stringify({ tools: CUA_ANDROID_BASE_TOOLS }) : undefined);
   }
+  cuaCapEpochs(scope:string,revision:string,space?:string,grant?:string) {return this.cuaGrants.capEpochs(scope,revision,space,grant);}
+  cuaAccessState(scope: string, serverRevision: string, configDigest: string, space?: string, grant?: string): {
+    current: boolean;
+    deviceRevision?: string;
+    grants?: Record<string, string>;
+    caps?: Record<string, Record<string, string>>;
+  } {
+    if (!MCP_CONFIG.enabled) return { current: false };
+    if (space?.startsWith('android:')) {
+      const deviceRevision = this.androidDevices.enabledRevisionSync(space);
+      if (!deviceRevision) return { current: false };
+      if (scope === 'owner') return { current: true, deviceRevision };
+      const grants = this.cuaGrants.grantVersions(scope, serverRevision);
+      const grantId = grant ?? grants[space];
+      const caps = grantId ? this.cuaGrants.capEpochs(scope, serverRevision, space, grantId) : undefined;
+      return { current: true, deviceRevision, grants, ...(caps ? { caps } : {}) };
+    }
+    const desktopOk = this.mcpServers.current('cua', configDigest);
+    if (space === undefined) {
+      const androidOk = this.androidDevices.listEnabledSync().devices.length > 0;
+      if (!desktopOk && !androidOk) return { current: false };
+      if (scope === 'owner') return { current: true };
+      return { current: true, grants: this.cuaGrants.grantVersions(scope, serverRevision) };
+    }
+    if (!desktopOk) return { current: false };
+    if (scope === 'owner') return { current: true };
+    return { current: true, grants: this.cuaGrants.grantVersions(scope, serverRevision) };
+  }
+  cuaAndroidList() { return this.androidDevices.list(server => this.oauthState(server)); }
+  cuaAndroidGet(space: string) { return this.androidDevices.get(space, server => this.oauthState(server)); }
+  cuaAndroidServer(space: string) {
+    const dev = this.androidDevices.listEnabledSync().devices.find(d => d.space === space);
+    return dev ? arcServerConfig(dev, this.env.PUBLIC_ORIGIN) : undefined;
+  }
+  cuaAndroidPut(input: AndroidDevicePutInput) {
+    const key = normalizeAndroidSpace(input.id) ?? input.id;
+    return this.lock('cua:android:' + key, () => this.androidDevices.put(input, server => this.oauthState(server)));
+  }
+  cuaAndroidRemove(space: string, expectedRevision: string) {
+    const key = normalizeAndroidSpace(space) ?? space;
+    return this.lock('cua:android:' + key, async () => this.androidDevices.remove(space, expectedRevision));
+  }
+  async cuaAndroidOAuthStart(space: string): Promise<{ ok: true; url: string } | { ok: false; error: string }> {
+    const server = this.androidDevices.oauthServer(space);
+    if (!server) return { ok: false, error: 'not_found' };
+    try {
+      await discover(server);
+      const { url } = await this.loginLink(arcServerId(space));
+      return { ok: true, url };
+    } catch (error) {
+      const code = oauthErrorCode(error);
+      return { ok: false, error: code === 'oauth_network' ? 'unavailable' : code === 'unconfigured' ? 'unconfigured' : 'oauth_not_supported' };
+    }
+  }
+  cuaCapsPut(input:import('./cua/contracts').CuaCapsInput,verified?:string) {return this.cuaGrants.setCapabilities(input,verified);}
   cuaGrantsList() { return this.cuaGrants.list(); }
-  cuaNames(ids:string[],serverRevision:string) { return this.cuaGrants.names(ids,serverRevision); }
+  cuaNames(ids:string[],desktopRevision?:string) { return this.cuaGrants.names(ids,desktopRevision); }
   cuaRename(input:CuaNameInput,verifiedRevision:string) { return this.cuaGrants.rename(input,verifiedRevision); }
-  cuaGrantsPut(input:CuaGrantInput, verifiedRevision?:string) { return this.cuaGrants.replace(input,verifiedRevision); }
+  cuaGrantsPut(input:CuaGrantInput, verifiedDesktopRevision?:string, verifiedAndroidRevisions?:Record<string,string>) {
+    return this.cuaGrants.replace(input,verifiedDesktopRevision,verifiedAndroidRevisions);
+  }
   cuaDeviceGrantsPut(input:CuaDeviceGrantInput, verifiedRevision?:string) { return this.cuaGrants.replaceForDevice(input,verifiedRevision); }
   cuaSetup(token: string) { return this.lock('cua:setup', () => this.mcpServers.setupCua(token)); }
   cuaSetupState() { return this.mcpServers.cuaSetupState(); }
@@ -250,7 +323,11 @@ export class RegistryDO extends DurableObject<Env> {
   }
   mcpCredentialPut(id: string, expected: string, headers: unknown) { return this.mcpServers.credentialPut(id, expected, headers); }
   mcpReverseRegistration(id: string, bearer: string) { return this.mcpServers.reverseRegistration(id, bearer); }
-  mcpCredentialHeaders(id: string, digest: string) { return this.mcpServers.credentialHeaders(id, digest); }
+  mcpCredentialHeaders(id: string, digest: string) {
+    const androidSpace = arcSpaceFromServerId(id);
+    if (androidSpace) return this.androidDevices.credentialHeaders(androidSpace, digest);
+    return this.mcpServers.credentialHeaders(id, digest);
+  }
 
   // 技能目录只经面板写入；Thread 读目录与正文。
   skillsList(): SkillSummary[] {
@@ -520,9 +597,24 @@ export class RegistryDO extends DurableObject<Env> {
   codexRefreshCatalog() { return this.chatgpt.refreshCatalog(); }
 
   private server(id: string): OAuthServer {
+    const androidSpace = arcSpaceFromServerId(id);
+    if (androidSpace) {
+      const server = MCP_CONFIG.enabled ? this.androidDevices.oauthServer(androidSpace) : undefined;
+      if (!server) throw new OAuthFailure("server_unavailable");
+      return server;
+    }
     const server = this.mcpServers.config().servers.find(server => server.id === id);
     if (!MCP_CONFIG.enabled || !server || !isOAuthServer(server)) throw new OAuthFailure("server_unavailable");
     return server;
+  }
+  private async oauthState(server: OAuthServer): Promise<"ok" | "needed" | "error" | "unconfigured"> {
+    if (!this.vault.configured) return "unconfigured";
+    const row = this.row(server);
+    let state: "ok" | "needed" | "error" = await this.ctx.storage.get(`oauth_error:${server.id}`)
+      ? "error"
+      : !row || (row.expires_at !== null && row.expires_at <= Date.now() && !row.refresh_token) ? "needed" : "ok";
+    if (row) try { await this.vault.decrypt(row.access_token, identity(server, "access")); } catch { state = "error"; }
+    return state;
   }
   private lock<T>(id: string, work: () => Promise<T>): Promise<T> {
     const run = (this.locks.get(id) ?? Promise.resolve()).catch(() => {}).then(work);
@@ -658,14 +750,8 @@ export class RegistryDO extends DurableObject<Env> {
     const servers = this.mcpServers.config().servers;
     return Promise.all(servers.map(async server => {
       let login: McpStatus["login"] = "ok";
-      if (isOAuthServer(server)) {
-        if (!this.vault.configured) login = "unconfigured";
-        else {
-          const row = this.row(server);
-          login = await this.ctx.storage.get(`oauth_error:${server.id}`) ? "error" : !row || (row.expires_at !== null && row.expires_at <= Date.now() && !row.refresh_token) ? "needed" : "ok";
-          if (row) try { await this.vault.decrypt(row.access_token, identity(server, "access")); } catch { login = "error"; }
-        }
-      } else if (server.credential.kind === "managed") login = this.mcpServers.get(server.id).credentialSet ? "ok" : "needed";
+      if (isOAuthServer(server)) login = await this.oauthState(server);
+      else if (server.credential.kind === "managed") login = this.mcpServers.get(server.id).credentialSet ? "ok" : "needed";
       else if (server.credential.kind === "external-account" && Object.values(server.transport.secretHeaders).some(ref => !referencedSecret(this.env, ref))) login = "unconfigured";
       return { server: server.id, enabled: MCP_CONFIG.enabled && server.enabled,
         credential: server.credential.kind === "external-account" || server.credential.kind === "managed" ? "static" : server.credential.kind, login };

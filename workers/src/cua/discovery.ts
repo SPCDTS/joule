@@ -1,3 +1,4 @@
+import { androidCapability, type AndroidCapability } from './android';
 import { copyJson } from '@earendil-works/chord/json';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import type { ToolExecutionResult } from '@earendil-works/pi-durable';
@@ -33,6 +34,7 @@ export function cuaCallIsReadOnly(name: string, args: Record<string, unknown>) {
   if (isCuaReadOnlyTool(name)) return true;
   if (name === 'space_job') return args.action === 'list' || args.action === 'status' || args.action === 'logs';
   if (name === 'call_tool') {
+    if (typeof args.space==='string' && args.space.startsWith('android:')) return false; // desktop read hints never authorize native calls
     if (typeof args.tool !== 'string') return false;
     if (CUA_DRIVER_READ_ONLY_TOOLS.has(args.tool)) return true;
     // check_permissions 默认会弹出系统授权对话框，仅明确传 prompt=false 时才是纯只读查询。
@@ -46,6 +48,8 @@ export function cuaSubject(a: McpAuthority) {
 }
 export const CuaSnapshot = Type.Object({
   revision: Type.String(), spaces: Type.Array(Type.String({minLength:1, maxLength:256}), {maxItems:1024}),
+  native:Type.Optional(Type.Literal(1)),
+  caps:Type.Optional(Type.Record(CuaDeviceId,Type.Record(Type.String({pattern:'^(screen|interaction|sensitive)$'}),Type.String({pattern:'^[a-f0-9]{32}$'})),{maxProperties:64})),
   grants: Type.Optional(Type.Record(CuaDeviceId,Type.String({pattern:'^[a-f0-9]{32}$'}),{maxProperties:64})),
 });
 const toolQuery = Type.Object({
@@ -129,6 +133,8 @@ function validSpaceJob(args: unknown): args is { space: string; action: string }
 export function cuaQueryAllowed(tool: string, args: unknown, spaces?: readonly string[]) {
   if (spaces?.length === 0) return false;
   if (tool === 'list_spaces') return Check(Type.Object({}, {additionalProperties:false}), args);
+  if (isPlainRecord(args) && typeof args.space === 'string' && args.space.startsWith('android:')
+      && tool !== 'list_tools' && tool !== 'call_tool') return false;
   let valid = false;
   if (tool === 'list_tools') valid = Check(toolQuery, args);
   else if (tool === 'space_bash') valid = Check(bashQuery, args) && !args.command.includes('\0');
@@ -139,7 +145,8 @@ export function cuaQueryAllowed(tool: string, args: unknown, spaces?: readonly s
   return !spaces || spaces.includes(args.space);
 }
 const toolList = Type.Array(Type.Object({
-  name:Type.String(), description:Type.String(), inputSchema:Type.Optional(Type.Record(Type.String(), Type.Unknown())),
+  name:Type.String(), description:Type.Optional(Type.String()), inputSchema:Type.Optional(Type.Record(Type.String(), Type.Unknown())),
+  outputSchema:Type.Optional(Type.Record(Type.String(), Type.Unknown())),annotations:Type.Optional(Type.Record(Type.String(),Type.Unknown())),
 }));
 const driverDirectory = Type.Object({service:Type.Literal('driver'), tools:toolList});
 const spacesOutput = Type.Object({spaces:Type.Array(Card)});
@@ -150,7 +157,7 @@ export function cuaOutput(server:string, name:string) {
   if (name === 'list_tools') return toolsOutput;
 }
 export async function cuaResult(tool: string, args: Record<string,unknown>, remote: CallToolResult, spaces: string[] | undefined, limits: McpLimits,
-  env: Env, scope: string, revision: string): Promise<ToolExecutionResult> {
+  env: Env, scope: string, revision: string, caps:readonly AndroidCapability[] = []): Promise<ToolExecutionResult> {
   try {
     if (isCuaDeviceOperation(tool)) {
       const converted = convertMcpResult(remote, undefined, limits);
@@ -224,9 +231,21 @@ export async function cuaResult(tool: string, args: Record<string,unknown>, remo
     else {
       const block = remote.content[0];
       if (remote.content.length !== 1 || block?.type !== 'text') return mcpFailure('cua_directory_invalid');
-      const data:unknown = JSON.parse(block.text);
-      if (!Check(driverDirectory,data)) return mcpFailure('cua_directory_invalid');
-      directory = {tools:data.tools.map(({name,description,inputSchema}) => ({name,description,...(inputSchema ? {inputSchema} : {})}))};
+      const data: unknown = JSON.parse(block.text);
+      if (!Check(driverDirectory, data)) return mcpFailure('cua_directory_invalid');
+      const native = typeof args.space === 'string' && args.space.startsWith('android:');
+      const filterName = native && typeof args.name === 'string' && args.name ? args.name : undefined;
+      directory = {
+        tools: data.tools
+          .filter(t => !native || (caps.some(c => c === androidCapability(t.name)) && (!filterName || t.name === filterName || t.name.includes(filterName))))
+          .map(({ name, description, inputSchema, outputSchema, annotations }) => ({
+            name,
+            description: description ?? '',
+            ...(inputSchema ? { inputSchema } : {}),
+            ...(native && outputSchema ? { outputSchema } : {}),
+            ...(native && annotations ? { annotations } : {}),
+          })),
+      };
     }
     const structuredOutput = boundedJson(directory,limits.structuredBytes,limits.schemaDepth * 3 + 3);
     return {structuredOutput, output:[{type:'text',text: tool === 'list_spaces' ? '设备卡见 structuredContent.spaces。' : 'Driver 工具目录见 structuredContent.tools。'}]};

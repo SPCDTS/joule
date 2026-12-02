@@ -39,15 +39,19 @@ export class McpConnection {
     this.client.setNotificationHandler(ToolListChangedNotificationSchema, () => { if (!this.closing) onChanged(); });
   }
   static async open(server: McpServerConfig, env: Env, limits: McpLimits, signal: AbortSignal, onChanged: () => void): Promise<McpConnection> {
+    if(server.id==="android")throw new McpConnectionError("cua_identity","独立 Android 注册已停用。");
     const managed = server.transport.kind === "streamable-http" && server.credential.kind === "managed" ? await env.REGISTRY.getByName("main").mcpCredentialHeaders(server.id, connectionDigest(server)) : {};
     const connection = new McpConnection(server, env, limits, onChanged, managed, signal);
     try {
       await connection.client.connect(connection.transport, { signal, timeout: limits.connectMs, maxTotalTimeout: limits.connectMs });
       signal.throwIfAborted();
-      const cua = connection.client.getServerVersion()?.name === 'cua-spaces';
-      if (cua !== (server.id === 'cua') || (cua && server.transport.kind !== 'reverse-websocket')) {
+      const serverName = connection.client.getServerVersion()?.name;
+      const cua = serverName === 'cua-spaces';
+      const arcDevice = server.id.startsWith('cua-android:');
+      if (cua !== (server.id === 'cua' && server.transport.kind === 'reverse-websocket') || (cua && server.transport.kind !== 'reverse-websocket')) {
         throw new McpConnectionError('cua_identity', 'Cua 聚合节点需要以 cua 登记反向连接');
       }
+      if (!arcDevice && serverName === 'android') throw new McpConnectionError('cua_identity', '独立 Android 节点不能作为通用工具连接。');
       if (!connection.client.getServerCapabilities()?.tools && !connection.client.getServerCapabilities()?.resources) throw new McpConnectionError("protocol_error", "protocol_error");
       return connection;
     } catch (error) { await connection.close(); throw connection.failure ?? safeError(error); }
@@ -106,7 +110,7 @@ export class McpConnection {
     return this.client.request({ method: "resources/read", params: { uri } }, ReadResourceResultSchema,
       { signal, timeout: this.limits.callMs, maxTotalTimeout: this.limits.callMs, resetTimeoutOnProgress: false });
   }
-  async callTool(name: string, args: Record<string, unknown>, caller: { scope: string; environments?: EnvironmentAccess }, signal: AbortSignal) {
+  async callTool(name: string, args: Record<string, unknown>, caller: { scope: string; environments?: EnvironmentAccess; android?: Record<string,unknown> }, signal: AbortSignal) {
     if (this.closing || this.failure) throw this.failure ?? new McpConnectionError("closed", "closed");
     // 直接 request 避免 SDK 的逐页 outputSchema 缓存影响早期页面的工具；校验由完整目录负责。
     try { return await this.client.request({ method: "tools/call", params: { name, arguments: args, _meta: { "joule/caller": caller, "cs-agent/caller": caller } } }, CallToolResultSchema,

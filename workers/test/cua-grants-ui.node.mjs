@@ -449,3 +449,140 @@ test('MCP 群授权编辑器回显、保留并可切换 toolApproval（默认免
   assert.equal(toolSelect.value, 'none');
   assert.match(byId('mcp-access-tools').textContent, /已授权免重复确认/);
 });
+
+test('仅启用 Cua：私聊审批独立于通用授权编辑器，按钮审批保留 scope 与脱敏回执',async t=>{
+  const page=mountDom(ADMIN_PAGE_HTML,{token:'synthetic-admin'}),ui=await bundleModule('browser/mcp.ts');
+  const scope='private:10000003',id='a'.repeat(64),seen=[];let pending=true;
+  const row={id,scope,status:'pending',server_id:'cua',tool_name:'mcp_cua_call_tool_0123456789ab',actor:'10000003',generation:1,reply_channel:'qq',operation_id:'op',contract:'contract',args_json:'{}',created_at:1,expires_at:Date.now()+60000,result_json:null};
+  t.mock.method(globalThis,'fetch',async(path,init)=>{
+    seen.push([init.method,path]);
+    if(path==='/admin/overview')return Response.json({threads:[{key:scope},{key:'private:001'}]});
+    if(path==='/admin/mcp/servers')return Response.json({servers:[{server:{id:'cua',enabled:true,transport:{url:'https://fixture.test',headers:{}},credential:{kind:'managed'},resourceAllow:[],access:{},tools:{allow:['call_tool']}},credentialSet:true,revision:'1',discovered:null}]});
+    if(path==='/admin/mcp/approvals/'+id+'/approve?scope='+encodeURIComponent(scope)){pending=false;return Response.json({status:'reviewed',result:{output:[{type:'text',text:'already_dispatched'}]}});}
+    if(path.startsWith('/admin/mcp/approvals?scope='))return Response.json({approvals:pending && path.endsWith(encodeURIComponent(scope))?[row]:[]});
+    throw Error('unexpected request '+path);
+  });
+  ui.initMcp();await ui.mcpUiThreads();
+  const select=page.document.getElementById('mcp-access-thread');assert.deepEqual([...select.options].map(o=>o.value),['owner',scope]);
+  select.value=scope;select.dispatchEvent(new page.window.Event('change'));await page.settle();
+  assert.equal(page.document.getElementById('mcp-access-editor').hidden,true);
+  const approve=buttonWithText(page.document,'批准并执行一次');assert.ok(approve);await page.click(approve);
+  assert.equal(pending,false);const result=page.document.getElementById('mcp-approval-result');assert.equal(result.hidden,false);assert.match(result.textContent,/already_dispatched/);
+  assert.equal(seen.filter(([verb])=>verb==='POST').length,1);assert.ok(!seen.some(([,path])=>path.startsWith('/admin/mcp/access?')));
+});
+
+test('Android（ARC）设备可在未启用桌面桥时添加、测试连接与删除', async t => {
+  const page = mountDom(ADMIN_PAGE_HTML, { token: 'synthetic-admin' }), ui = await bundleModule('browser/cua-grants.ts');
+  const btn = page.document.getElementById('cua-android-add'), panel = page.document.getElementById('cua-android-panel');
+  const view = {
+    setup: 'new', configured: false, enabled: false, online: false, available: false,
+    revision: 'r0', devices: [], threads: [], grants: [],
+  };
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (path, init) => {
+    calls.push([init?.method ?? 'GET', path, init?.body ? JSON.parse(init.body) : undefined]);
+    if (path === '/admin/cua/devices') return Response.json(view);
+    if (path === '/admin/cua/android/devices' && init.method === 'PUT') {
+      const body = JSON.parse(init.body);
+      const space = body.id.startsWith('android:') ? body.id : 'android:' + body.id;
+      const dev = {
+        id: space, name: body.name || body.id, defaultName: body.name || body.id, os: 'android',
+        status: body.auth === 'token' ? 'ready' : 'auth_required', scopes: [],
+        arc: { url: body.url, auth: body.auth, enabled: true, revision: 'rev-' + calls.length, credentialSet: body.auth === 'token', ready: body.auth === 'token', ...(body.auth === 'oauth' ? { oauthStatus: 'needed' } : {}) },
+      };
+      view.devices = [...view.devices.filter(d => d.id !== space), dev];
+      view.available = true;
+      return Response.json({ device: { space, revision: dev.arc.revision } });
+    }
+    if (path.endsWith('/test') && init.method === 'POST') {
+      return Response.json({ ok: true, totalTools: 10, supportedTools: 8, byCap: { screen: 2, interaction: 3, sensitive: 3 } });
+    }
+    if (path.endsWith('/oauth/start') && init.method === 'POST') {
+      return Response.json({ url: 'https://arc.example.test/oauth/authorize?state=st1' });
+    }
+    if (path.startsWith('/admin/cua/android/devices/') && init.method === 'DELETE') {
+      view.devices = [];
+      return Response.json({ removed: true });
+    }
+    throw Error('unexpected request ' + path);
+  });
+
+  ui.initCuaGrants();
+  await ui.loadCuaGrants();
+  assert.equal(btn.disabled, false);
+  await page.click(btn);
+  assert.equal(panel.hidden, false);
+
+  const inputs = panel.querySelectorAll('input');
+  inputs[0].value = 'phone-1'; inputs[0].dispatchEvent(new page.window.Event('input'));
+  inputs[1].value = '小米15'; inputs[1].dispatchEvent(new page.window.Event('input'));
+  inputs[2].value = 'https://phone1.example.test/mcp'; inputs[2].dispatchEvent(new page.window.Event('input'));
+  inputs[3].value = 'arc-secret-token'; inputs[3].dispatchEvent(new page.window.Event('input'));
+  const form = panel.querySelector('form');
+  form.dispatchEvent(new page.window.Event('submit', { cancelable: true }));
+  await page.settle();
+
+  assert.equal(panel.hidden, true);
+  const putCall = calls.find(([m, p]) => m === 'PUT' && p === '/admin/cua/android/devices');
+  assert.deepEqual(putCall[2], {
+    id: 'phone-1', name: '小米15', url: 'https://phone1.example.test/mcp',
+    auth: 'token', token: 'arc-secret-token', enabled: true, expectedRevision: 'absent',
+  });
+  const card = cardBySpace(page, 'android:phone-1');
+  assert.ok(card);
+  await page.click(buttonWithText(card, '测试连接'));
+  assert.match(cardBySpace(page, 'android:phone-1').textContent, /受管支持 8 个/);
+
+  // 切换到 OAuth 模式并触发 OAuth 登录；当 window.open 被拦截返回 null 时，设备卡直接显示可点击的授权链接
+  await page.click(buttonWithText(cardBySpace(page, 'android:phone-1'), '编辑'));
+  const authSelect = panel.querySelector('select');
+  authSelect.value = 'oauth';
+  authSelect.dispatchEvent(new page.window.Event('change'));
+  panel.querySelector('form').dispatchEvent(new page.window.Event('submit', { cancelable: true }));
+  await page.settle();
+  const prevOpen = globalThis.window?.open;
+  globalThis.window = { open: () => null };
+  try {
+    await page.click(buttonWithText(cardBySpace(page, 'android:phone-1'), 'OAuth 授权'));
+  } finally {
+    if (prevOpen === undefined) delete globalThis.window;
+    else globalThis.window = { open: prevOpen };
+  }
+  const link = cardBySpace(page, 'android:phone-1').querySelector('a[href="https://arc.example.test/oauth/authorize?state=st1"]');
+  assert.ok(link);
+  assert.equal(link.textContent, '打开 OAuth 授权页');
+
+  await page.click(buttonWithText(cardBySpace(page, 'android:phone-1'), '删除'));
+  await page.click(buttonWithText(cardBySpace(page, 'android:phone-1'), '确认删除'));
+  assert.equal(calls.some(([m, p]) => m === 'DELETE' && p.includes('android%3Aphone-1')), true);
+});
+
+test('Android 能力针对已分配设备及单个会话保存，其他会话不继承，且离线桌面不影响 Android 能力保存', async t => {
+  const page = mountDom(ADMIN_PAGE_HTML, { token: 'synthetic-admin' }), ui = await bundleModule('browser/cua-grants.ts');
+  const a = 'android:ui-caps', q = 'private:123456', g = 'group:123456', view = {
+    setup: 'new', configured: false, enabled: false, online: false, available: true,
+    revision: 'initial',
+    devices: [{ id: a, name: a, os: 'android', status: 'ready', scopes: [q, g], arc: { url: 'https://phone.example.test/mcp', auth: 'token', enabled: true, revision: 'r1', credentialSet: true, ready: true } }],
+    threads: [{ key: q }, { key: g }],
+    grants: [{ scope: q, spaces: [a], capabilities: { [a]: [] } }, { scope: g, spaces: [a], capabilities: { [a]: ['screen'] } }],
+  };
+  const puts = [];
+  t.mock.method(globalThis, 'fetch', async (path, init) => {
+    if (path === '/admin/cua/devices') return Response.json(view);
+    assert.equal(path, '/admin/cua/capabilities'); assert.equal(init.method, 'PUT'); const body = JSON.parse(init.body); puts.push(body);
+    view.grants[0].capabilities[a] = body.caps; view.revision = 'after'; return Response.json({ revision: view.revision, grants: view.grants });
+  });
+  ui.initCuaGrants(); await ui.loadCuaGrants();
+  const get = scope => cardBySpace(page, a).querySelector('[data-native-scope="' + scope + '"]');
+  const checks = get(q).querySelectorAll('input'); assert.ok([...checks].every(c => !c.hasAttribute('checked')));
+  assert.ok(get(g).querySelector('input').hasAttribute('checked'));
+  toggleCheckbox(page, checks[1], true);
+  // 重渲染（例如搜索筛选）不会丢失未保存的能力勾选草稿
+  const search = page.document.getElementById('cua-search');
+  search.value = 'ui-caps'; search.dispatchEvent(new page.window.Event('input'));
+  assert.equal(get(q).querySelectorAll('input')[1].checked, true);
+  assert.equal(buttonWithText(get(q), '保存此会话能力').disabled, false);
+  await page.click(buttonWithText(get(q), '保存此会话能力'));
+  assert.deepEqual(puts, [{ space: a, scope: q, caps: ['interaction'], expectedRevision: 'initial' }]);
+  assert.deepEqual(view.grants[1].capabilities[a], ['screen']);
+});

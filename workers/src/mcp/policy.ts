@@ -29,6 +29,13 @@ export type McpApproval = {
  created_at: number; decided_by: string | null; decided_at: number | null; result_json: string | null;
 };
 export type McpCallClaim = { authority: McpAuthority; server: string; name: string; contract: string; args: unknown; operationId: string };
+// Opening private-scope approvals does not open generic MCP grants or historical unrelated approvals.
+export function reviewableScopeRow(row:Pick<McpApproval,'scope'|'server_id'|'args_json'|'tool_name'>) {
+ if(row.server_id==='android')return false; // never resume a retired service approval
+ if(!row.scope.startsWith('private:'))return true;
+ if(row.server_id!=='cua' || !/^mcp_cua_call_tool_[0-9a-f]{12}$/.test(row.tool_name))return false;
+ try {const a=JSON.parse(row.args_json);return typeof a?.space==='string' && /^android:[a-z0-9-]{1,48}$/.test(a.space) && a.service==='driver';}catch{return false;}
+}
 type Claim = { kind: "execute"; id: string } | { kind: "result"; result: ToolExecutionResult } | { kind: "pending"; approval: McpApproval };
 export class McpPolicyError extends Error {
  constructor(readonly code: "invalid" | "not_found" | "conflict" | "denied") { super(`mcp_policy:${code}`); }
@@ -189,12 +196,13 @@ export class McpPolicyStore {
    return { kind: "execute", id };
   });
  }
- async finish(id: string, result: ToolExecutionResult, unknown = false) {
+ async finish(id: string, result: ToolExecutionResult, unknown = false, safeReceipt?: ToolExecutionResult, executingOnly = false) {
   await this.initialize();
-  const state = unknown ? "unknown" : "succeeded", json = unknown ? null : receipt(result, this.config.limits);
+  const guard = executingOnly ? " AND status='executing'" : "";
+  const state = unknown ? "unknown" : "succeeded", json = unknown ? null : receipt(safeReceipt ?? result, this.config.limits);
   await this.db.transaction(async tx => {
-   await tx.run("UPDATE mcp_invocations SET status=?,result_json=? WHERE id=?", state, json, id);
-   await tx.run("UPDATE mcp_approvals SET status=?,result_json=? WHERE id=?", unknown ? "unknown" : result.isError ? "rejected" : "succeeded", json, id);
+   await tx.run("UPDATE mcp_invocations SET status=?,result_json=? WHERE id=?" + guard, state, json, id);
+   await tx.run("UPDATE mcp_approvals SET status=?,result_json=? WHERE id=?" + guard, unknown ? "unknown" : result.isError ? "rejected" : "succeeded", json, id);
   });
  }
  async rejectUnclaimedApproval(scope: string, id: string, result: ToolExecutionResult) {
@@ -207,7 +215,7 @@ export class McpPolicyStore {
   await this.initialize();
   return this.db.transaction(async tx => {
    const row = await tx.get<McpApproval>("SELECT * FROM mcp_approvals WHERE id=? AND scope=?", id, scope);
-   if (!row) throw new McpPolicyError("not_found");
+   if (!row || !reviewableScopeRow(row)) throw new McpPolicyError("not_found");
    if (row.status !== "pending" || row.expires_at <= this.now()) throw new McpPolicyError("conflict");
    await tx.run("UPDATE mcp_approvals SET status=?,decided_by=?,decided_at=? WHERE id=?", decision === "approve" ? "approved" : "rejected", reviewer.actor, this.now(), id);
    return { ...row, status: decision === "approve" ? "approved" as const : "rejected" as const };

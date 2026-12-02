@@ -2,6 +2,7 @@ import { createExecutionContext, env, reset, runInDurableObject, waitOnExecution
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { createRegistry, type ToolExecutionApi } from '@earendil-works/pi-durable';
 import { DurableObjectSqliteDatabase } from '@earendil-works/pi-durable/storage/sqlite/cloudflare';
+import { mcpCallerScope } from '../src/mcp/access';
 import { ThreadMcp, type McpAuthority } from '../src/mcp';
 import { MCP_CATALOG_SCHEMA, restoreCatalog } from '../src/mcp/catalog';
 import { serverDigest, toolNames } from '../src/mcp/names';
@@ -10,6 +11,12 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { CallToolRequestSchema, ListToolsRequestSchema, type CallToolResult, type JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js';
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 import worker from '../src/index';
+import { RegistryDO } from '../src/registry';
+import type { Env } from '../src/env';
+import { connect,event,input } from './helpers';
+import {approveInConsole} from './private-approval-browser.fixture.mjs';
+import { createSubagentCapabilityHost } from '../src/mcp/delegated';
+import { rows, spawn, thread, twoModels } from './subagent-fixture';
 import { adminEnv } from './mcp-helpers';
 import { manageMcp } from '../src/mcp/manage';
 import { cuaCards, type CuaDirectory } from '../src/cua/contracts';
@@ -83,7 +90,7 @@ const admin = (path:string, input?:unknown, authorized = true) => worker.fetch(n
   body:input ? JSON.stringify(input) : undefined,
 }),adminEnv());
 
-type DirectoryQuery = (name:string,args?:Record<string,unknown>) => CallToolResult | void | Promise<CallToolResult | void>;
+type DirectoryQuery = (name:string,args?:Record<string,unknown>,meta?:unknown) => CallToolResult | void | Promise<CallToolResult | void>;
 async function connectDirectory(onQuery?: DirectoryQuery, ctx?: ExecutionContext) {
   const ws = (await worker.fetch(new Request(env.PUBLIC_ORIGIN+'/mcp/reverse/cua',{headers:{Upgrade:'websocket',Authorization:bearer}}),env,ctx)).webSocket!;
   const sessions = new Map<string,Transport>();
@@ -99,7 +106,7 @@ async function connectDirectory(onQuery?: DirectoryQuery, ctx?: ExecutionContext
         name,inputSchema:fixtureSchemas[name] ?? {type:'object' as const},
       }))}));
       server.setRequestHandler(CallToolRequestSchema,async ({params}) => {
-        const override = await onQuery?.(params.name,params.arguments);
+        const override = await onQuery?.(params.name,params.arguments,params._meta);
         if (override) return override;
         if (params.name === 'space_bash') return {content:[{type:'text',text:`bash:${String(params.arguments?.command ?? '')}\n[exit 0]`}]};
         if (params.name === 'space_write') return {content:[{type:'text',text:`wrote:${String(params.arguments?.path ?? '')}:${String((params.arguments?.content as string | undefined)?.length ?? 0)}`}]};
@@ -959,7 +966,7 @@ it('按设备原子保存授权会保留未变会话的 grant_id，且离线或�
   } finally { try { ws.close(1000); } catch {} }
 });
 
-it('cua_pair_device 仅限 owner 生成接入二维码存 R2，不泄露裸票据且正确映射失败码',async () => {
+it('cua_pair_device 仅限 owner 生成桌面接入二维码存 R2，不泄露裸票据且正确映射失败码', async () => {
   const repo = new MediaRepository({ bucket: env.ASSETS, scope: 'owner' });
   const audits: object[] = [];
   const fakeApi = {} as unknown as ToolExecutionApi;
@@ -984,39 +991,785 @@ it('cua_pair_device 仅限 owner 生成接入二维码存 R2，不泄露裸票�
   const tool = ext.tools?.[0]!;
 
   try {
-    const denied = await tool.execute({ platform: 'android' }, fakeApi, BACKGROUND_CONTEXT);
+    const denied = await tool.execute({ platform: 'mac' }, fakeApi, BACKGROUND_CONTEXT);
     expect(denied.isError).toBe(true);
     expect(audits).toHaveLength(0);
 
     allow = true;
-    const androidRes = await tool.execute({ platform: 'android' }, fakeApi, BACKGROUND_CONTEXT);
-    expect(androidRes.isError).toBeFalsy();
-    const androidText = (androidRes.output?.[0] as { type: 'text'; text: string }).text;
-    const androidData = JSON.parse(androidText) as { platform: string; qrFormat: string; claimUrl: string; send: { images: string[] }; command?: string; qrSchema?: string[] };
-    expect(androidData.platform).toBe('android');
-    expect(androidData.qrFormat).toBe('json');
-    expect(androidData.claimUrl).toBe(env.PUBLIC_ORIGIN + '/cua/join/claim');
-    expect(androidData.command).toBeUndefined();
-    expect(androidData.qrSchema).toEqual(['v', 'origin', 'claimUrl', 'ticket', 'expires']);
-    expect(androidData.send.images).toHaveLength(1);
-    const storedAndroid = await repo.get(androidData.send.images[0]!);
-    expect(storedAndroid.ref.mime).toBe('image/png');
-    expect([...storedAndroid.bytes.subarray(0, 8)]).toEqual([137, 80, 78, 71, 13, 10, 26, 10]);
-    expect(audits.at(-1)).toMatchObject({ result: 'ok', platform: 'android', asset: androidData.send.images[0] });
-    expect(JSON.stringify(audits)).not.toContain('Bearer');
-
     const macRes = await tool.execute({ platform: 'mac' }, fakeApi, BACKGROUND_CONTEXT);
-    const macData = JSON.parse((macRes.output?.[0] as { type: 'text'; text: string }).text) as { command: string; send: { images: string[] } };
+    expect(macRes.isError).toBeFalsy();
+    const macData = JSON.parse((macRes.output?.[0] as { type: 'text'; text: string }).text) as { platform: string; qrFormat: string; claimUrl: string; command: string; send: { images: string[] } };
+    expect(macData.platform).toBe('mac');
+    expect(macData.qrFormat).toBe('command');
+    expect(macData.claimUrl).toBe(env.PUBLIC_ORIGIN + '/cua/join/claim');
     expect(macData.command).toContain('/cua/join/mac.sh');
     expect(macData.send.images).toHaveLength(1);
+    const storedMac = await repo.get(macData.send.images[0]!);
+    expect(storedMac.ref.mime).toBe('image/png');
+    expect([...storedMac.bytes.subarray(0, 8)]).toEqual([137, 80, 78, 71, 13, 10, 26, 10]);
+    expect(audits.at(-1)).toMatchObject({ result: 'ok', platform: 'mac', asset: macData.send.images[0] });
+    expect(JSON.stringify(audits)).not.toContain('Bearer');
+
+    const winRes = await tool.execute({ platform: 'windows' }, fakeApi, BACKGROUND_CONTEXT);
+    const winData = JSON.parse((winRes.output?.[0] as { type: 'text'; text: string }).text) as { command: string; send: { images: string[] } };
+    expect(winData.command).toContain('/cua/join/windows.ps1');
+    expect(winData.send.images).toHaveLength(1);
 
     pairReply = { status: 'full' };
-    const fullRes = await tool.execute({ platform: 'android' }, fakeApi, BACKGROUND_CONTEXT);
+    const fullRes = await tool.execute({ platform: 'mac' }, fakeApi, BACKGROUND_CONTEXT);
     expect(fullRes.isError).toBe(true);
     expect((fullRes.output?.[0] as { text: string }).text).toContain('pairing_full');
-    expect(audits.at(-1)).toEqual({ result: 'pairing_full', platform: 'android' });
+    expect(audits.at(-1)).toEqual({ result: 'pairing_full', platform: 'mac' });
   } finally {
     try { ws.close(); } catch {}
     try { node.ws.close(); } catch {}
   }
+});
+
+type ArcEndpointMock = {
+  token?: string;
+  oauth?: { accessToken: string };
+  tools?: Array<{ name: string; description: string; inputSchema: Record<string, unknown> }>;
+  onCall?: (toolName: string, args: Record<string, unknown>, auth: string | null) => CallToolResult | Promise<CallToolResult>;
+};
+
+const defaultArcTools = [
+  'android_get_screen_state',
+  'android_tap',
+  'android_get_clipboard',
+  'android_open_uri',
+  'android_unknown',
+].map(name => ({ name, description: 'fixture ' + name, inputSchema: { type: 'object' } }));
+
+function stubArcEndpoints(endpoints: Record<string, ArcEndpointMock>) {
+  const originalFetch = globalThis.fetch;
+  const handle = async (inputReq: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const req = new Request(inputReq, init);
+    const url = new URL(req.url);
+    const cfg = endpoints[url.origin];
+    if (!cfg) return originalFetch(inputReq, init);
+    if (url.pathname.startsWith('/.well-known/oauth-protected-resource')) return new Response(null, { status: 404 });
+    if (url.pathname === '/.well-known/oauth-authorization-server') {
+      if (!cfg.oauth) return new Response(null, { status: 404 });
+      return Response.json({
+        issuer: `${url.origin}/`,
+        authorization_endpoint: `${url.origin}/authorize`,
+        token_endpoint: `${url.origin}/token`,
+        response_types_supported: ['code'],
+        grant_types_supported: ['authorization_code', 'refresh_token'],
+        code_challenge_methods_supported: ['S256'],
+        client_id_metadata_document_supported: true,
+        token_endpoint_auth_methods_supported: ['none'],
+      });
+    }
+    if (url.pathname === '/token' && req.method === 'POST') {
+      if (!cfg.oauth) return new Response(null, { status: 404 });
+      return Response.json({
+        access_token: cfg.oauth.accessToken,
+        token_type: 'Bearer',
+        expires_in: 3600,
+        refresh_token: 'arc-refresh-token',
+      });
+    }
+    if (url.pathname !== '/mcp') return new Response(null, { status: 404 });
+    if (req.method === 'GET') return new Response(null, { status: 405 });
+    if (req.method === 'DELETE') return new Response(null, { status: 204 });
+    const auth = req.headers.get('authorization');
+    const expected = cfg.oauth?.accessToken ?? cfg.token;
+    if (expected && auth !== 'Bearer ' + expected) {
+      return Response.json({ error: 'unauthorized' }, { status: 401 });
+    }
+    const msg = await req.json() as { id?: number | string; method: string; params?: Record<string, unknown> };
+    if (msg.method === 'initialize') {
+      return Response.json({
+        jsonrpc: '2.0',
+        id: msg.id,
+        result: {
+          protocolVersion: '2025-03-26',
+          capabilities: { tools: {} },
+          serverInfo: { name: 'android-remote-control-mcp', version: '1.14.0' },
+        },
+      }, { headers: { 'Mcp-Session-Id': 'arc-session-1' } });
+    }
+    if (msg.method === 'notifications/initialized') return new Response(null, { status: 202 });
+    if (msg.method === 'tools/list') {
+      return Response.json({ jsonrpc: '2.0', id: msg.id, result: { tools: cfg.tools ?? defaultArcTools } });
+    }
+    if (msg.method === 'tools/call') {
+      const name = String(msg.params?.name ?? '');
+      const args = (msg.params?.arguments as Record<string, unknown> | undefined) ?? {};
+      const result = cfg.onCall
+        ? await cfg.onCall(name, args, auth)
+        : { content: [{ type: 'text' as const, text: `${url.origin}:${name}` }] };
+      return Response.json({ jsonrpc: '2.0', id: msg.id, result });
+    }
+    return new Response(null, { status: 400 });
+  };
+  const spy = vi.spyOn(globalThis, 'fetch').mockImplementation(handle);
+  return { spy, handle };
+}
+
+async function putArcDevice(input: { id: string; name?: string; url: string; auth: 'token' | 'oauth'; token?: string; scope?: string; enabled?: boolean; expectedRevision?: string }) {
+  const res = await admin('android/devices', input);
+  expect(res.status, await res.clone().text()).toBe(200);
+  return res.json<{ device: { space: string; revision: string } }>();
+}
+
+async function capsFor(scope: string, space: string, caps: string[]) {
+  const expectedRevision = (await env.REGISTRY.getByName('main').cuaGrantsList()).revision;
+  expect((await admin('capabilities', { scope, space, caps, expectedRevision })).status).toBe(200);
+}
+
+it('纯 Android ARC 模式无需桌面 VPS 桥即可多设备按 space 路由、自动保存截图并遵守通道上限与回执脱敏', async () => {
+  await runInDurableObject(env.THREAD.getByName('owner'), async (_i, state) => {
+    const a = 'android:xiaomi-a', b = 'android:xiaomi-b', method = 'android_get_screen_state';
+    const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+    const fillEntered = Promise.withResolvers<void>(), fillRelease = Promise.withResolvers<void>();
+    const seen: string[] = [];
+    let fillCount = 0;
+    const onCall = (originTag: string) => async (name: string, args: Record<string, unknown>) => {
+      const label = String(args.label ?? name);
+      seen.push(`${originTag}:${label}`);
+      if (label === 'first') { entered.resolve(); await release.promise; }
+      if (label.startsWith('fill-')) { if (++fillCount === 4) fillEntered.resolve(); await fillRelease.promise; }
+      if (label === 'shot') return { content: [{ type: 'image' as const, mimeType: 'image/png', data: windowPng }] };
+      return { content: [{ type: 'text' as const, text: `private-${originTag}` }], structuredContent: { origin: originTag } };
+    };
+    const { spy } = stubArcEndpoints({
+      'https://arc-a.example.test': {
+        token: 'tok-a',
+        tools: [
+          { name: 'android_get_screen_state', description: 'screen', inputSchema: { type: 'object' } },
+          { name: 'android_tap', inputSchema: { type: 'object' } } as unknown as { name: string; description: string; inputSchema: Record<string, unknown> },
+          { name: 'android_get_clipboard', description: 'clip', inputSchema: { type: 'object' } },
+          { name: 'android_open_uri', description: 'uri', inputSchema: { type: 'object' } },
+          { name: 'android_unknown', inputSchema: { type: 'object' } } as unknown as { name: string; description: string; inputSchema: Record<string, unknown> },
+        ],
+        onCall: onCall('a'),
+      },
+      'https://arc-b.example.test': { token: 'tok-b', onCall: onCall('b') },
+      'https://arc-c.example.test': { token: 'tok-c', onCall: onCall('c') },
+      'https://arc-d.example.test': { token: 'tok-d', onCall: onCall('d') },
+      'https://arc-e.example.test': { token: 'tok-e', onCall: onCall('e') },
+    });
+    const who: McpAuthority = { scope: 'owner', kind: 'message', actor: 'owner', owner: true, generation: 1, replyChannel: 'qq' };
+    try {
+      // 未配置任何桌面 VPS 桥时直接添加多台 ARC 设备并测试连接
+      expect((await admin('android/devices', { id: 'bad', url: 'http://insecure.example.test/mcp', auth: 'token', token: 'x' })).status).toBe(400);
+      expect((await admin('android/devices', { id: 'bad', url: 'https://127.0.0.1/mcp', auth: 'token', token: 'x' })).status).toBe(400);
+      expect((await admin('android/devices', { id: 'bad', url: 'https://arc-a.example.test/mcp', auth: 'token' })).status).toBe(400);
+
+      for (const [slug, url, token] of [
+        ['xiaomi-a', 'https://arc-a.example.test/mcp', 'tok-a'],
+        ['xiaomi-b', 'https://arc-b.example.test/mcp', 'tok-b'],
+        ['c', 'https://arc-c.example.test/mcp', 'tok-c'],
+        ['d', 'https://arc-d.example.test/mcp', 'tok-d'],
+        ['e', 'https://arc-e.example.test/mcp', 'tok-e'],
+      ] as const) {
+        await putArcDevice({ id: slug, url, auth: 'token', token });
+      }
+      const probeRes = await worker.fetch(new Request(`${env.PUBLIC_ORIGIN}/admin/cua/android/devices/${encodeURIComponent(a)}/test`, {
+        method: 'POST', headers: { Authorization: 'Bearer synthetic-admin' },
+      }), adminEnv());
+      expect(probeRes.status).toBe(200);
+      expect(await probeRes.json()).toEqual({ ok: true, totalTools: 5, supportedTools: 3, byCap: { screen: 1, interaction: 1, sensitive: 1 } });
+
+      const view = await (await admin('devices')).json<CuaDirectory>();
+      expect(view.configured).toBe(false);
+      expect(view.available).toBe(true);
+      expect(view.devices.find(d => d.id === a)?.arc?.url).toBe('https://arc-a.example.test/mcp');
+      expect((await admin('name', { space: a, name: '合成小米', expectedName: '', expectedRevision: view.revision })).status).toBe(200);
+
+      const db = new DurableObjectSqliteDatabase(state.storage);
+      await db.exec(MCP_CATALOG_SCHEMA + 'CREATE TABLE IF NOT EXISTS events(at INTEGER,kind TEXT,detail TEXT)');
+      const registry = env.REGISTRY.getByName('main');
+      const config = await registry.mcpConfig('owner');
+      const mcp = new ThreadMcp(db, env, createRegistry(), async () => who,
+        { ...config, limits: { ...config.limits, connections: 6, queuedPerConnection: 4 }, servers: config.servers.filter(s => s.id === 'cua') },
+        { scope: 'owner', current: (sid, d) => registry.mcpServerCurrent(sid, d) });
+      try {
+        await mcp.restore();
+        const snap = await mcp.captureCapabilities(who);
+        const tool = (s: string) => snap.tools.find(n => n.startsWith('mcp_cua_' + s + '_'))!;
+        const go = (space: string, label: string, op = label, context = BACKGROUND_CONTEXT) =>
+          mcp.invoke({ name: tool('call_tool'), args: { space, service: 'driver', tool: method, arguments: { label } }, operationId: op }, async () => who, context);
+
+        const listed = await mcp.invoke({ name: tool('list_spaces'), args: {}, operationId: 'ls' }, async () => who);
+        expect(JSON.stringify(listed.structuredOutput)).toContain('合成小米');
+        expect(JSON.stringify(listed.structuredOutput)).toContain(b);
+        const relist = await mcp.invoke({ name: tool('list_spaces'), args: {}, operationId: 'ls' }, async () => who);
+        expect(JSON.stringify(relist)).toContain('already_dispatched');
+        expect(JSON.stringify(relist)).not.toContain('合成小米');
+
+        // list_tools 过滤掉高危/未审查工具（android_open_uri, android_unknown），且容忍缺失可选 description
+        const toolsRes = await mcp.invoke({ name: tool('list_tools'), args: { space: a, service: 'driver' }, operationId: 'lt-a' }, async () => who);
+        const toolsListed = (toolsRes.structuredOutput as { tools: Array<{ name: string; description?: string }> }).tools;
+        const toolNamesListed = toolsListed.map(t => t.name);
+        expect(toolNamesListed.sort()).toEqual(['android_get_clipboard', 'android_get_screen_state', 'android_tap']);
+        expect(toolsListed.find(t => t.name === 'android_tap')?.description).toBe('');
+
+        // 截图自动保存 R2 并输出 imageId
+        const shot = await go(a, 'shot');
+        expect((shot.structuredOutput as { imageId?: string }).imageId).toMatch(/^[a-z0-9-]+$/i);
+
+        // 单设备串行 FIFO、跨设备并行、4 通道上限与脱敏重放
+        const first = go(a, 'first');
+        await Promise.race([entered.promise, first.then(r => { throw Error('dispatch failed: ' + JSON.stringify(r)); }), new Promise((_, no) => setTimeout(() => no(Error('no first dispatch')), 1000))]);
+        await expect(go(a, 'cancelled', 'cancelled', { ...BACKGROUND_CONTEXT, abortSignal: AbortSignal.timeout(40) })).rejects.toThrow();
+        expect(seen).not.toContain('a:cancelled');
+        const next = go(a, 'next');
+        expect((await go(b, 'other')).structuredOutput).toEqual({ origin: 'b' });
+        expect(seen).toEqual(['a:shot', 'a:first', 'b:other']);
+        release.resolve();
+        await first;
+        await next;
+        expect(seen).toEqual(['a:shot', 'a:first', 'b:other', 'a:next']);
+        const replay = await go(a, 'first');
+        expect(JSON.stringify(replay)).not.toContain('private-a');
+        expect(seen).toHaveLength(4);
+
+        const danger = await mcp.invoke({ name: tool('call_tool'), args: { space: a, service: 'driver', tool: 'android_get_clipboard', arguments: {} }, operationId: 'owner-danger' }, async () => who);
+        expect(JSON.stringify(danger)).toContain('pending');
+        expect(seen.some(x => x.includes('android_get_clipboard'))).toBe(false);
+
+        const fill = [a, b, 'android:c', 'android:d'].map((sp, idx) => go(sp, 'fill-' + idx));
+        await Promise.race([fillEntered.promise, Promise.all(fill).then(() => { throw Error('lanes not filled'); })]);
+        expect((await go('android:e', 'overflow')).isError).toBe(true);
+        expect(seen).not.toContain('e:overflow');
+        fillRelease.resolve();
+        for (const r of await Promise.all(fill)) expect(r.isError).not.toBe(true);
+      } finally {
+        release.resolve();
+        fillRelease.resolve();
+        await mcp.close();
+      }
+    } finally {
+      spy.mockRestore();
+    }
+  });
+});
+
+it('桌面与 Android ARC 混合模式：合并目录、过滤伪造 android ID、轮换互不误伤，并支持 ARC OAuth 2.1（CIMD）登录', async () => {
+  await runInDurableObject(env.THREAD.getByName('owner'), async (_i, state) => {
+    const phoneToken = 'android:hybrid-tok', phoneOauth = 'android:hybrid-oauth';
+    const seenAuth: string[] = [];
+    const { spy } = stubArcEndpoints({
+      'https://arc-hybrid-tok.example.test': {
+        token: 'tok-hybrid',
+        onCall: (_name, _args, auth) => { seenAuth.push(`tok:${auth}`); return { content: [{ type: 'text', text: 'tok-ok' }] }; },
+      },
+      'https://arc-hybrid-oauth.example.test': {
+        oauth: { accessToken: 'oauth-access-42' },
+        onCall: (_name, _args, auth) => { seenAuth.push(`oauth:${auth}`); return { content: [{ type: 'text', text: 'oauth-ok' }] }; },
+      },
+    });
+    const { ws, registry } = await directoryNode(name => {
+      if (name === 'list_spaces') {
+        return { content: [{ type: 'text', text: JSON.stringify([{ id: device, name: 'mac-mini', os: 'macos', status: 'ready' }, { id: 'android:spoofed', name: 'evil', os: 'android', status: 'ready' }]) }] };
+      }
+    });
+    let activeWs = ws;
+    const who: McpAuthority = { scope: 'owner', kind: 'message', actor: 'owner', owner: true, generation: 1, replyChannel: 'qq' };
+    try {
+      const savedTok = await putArcDevice({ id: 'hybrid-tok', name: '主力机', url: 'https://arc-hybrid-tok.example.test/mcp', auth: 'token', token: 'tok-hybrid' });
+      await putArcDevice({ id: 'hybrid-oauth', name: '备用机', url: 'https://arc-hybrid-oauth.example.test/mcp', auth: 'oauth' });
+
+      // OAuth 设备初始为 auth_required，经 /oauth/start -> /mcp/oauth/start -> /mcp/oauth/callback 后变为 ready
+      let dirView = await (await admin('devices')).json<CuaDirectory>();
+      expect(dirView.devices.map(d => d.id)).toEqual([device, phoneOauth, phoneToken]);
+      expect(dirView.devices.some(d => d.id === 'android:spoofed')).toBe(false);
+      expect(dirView.devices.find(d => d.id === phoneOauth)?.status).toBe('auth_required');
+
+      const startResp = await worker.fetch(new Request(`${env.PUBLIC_ORIGIN}/admin/cua/android/devices/${encodeURIComponent(phoneOauth)}/oauth/start`, {
+        method: 'POST', headers: { Authorization: 'Bearer synthetic-admin' },
+      }), adminEnv());
+      expect(startResp.status).toBe(200);
+      const { url: loginUrl } = await startResp.json<{ url: string }>();
+      const redirectResp = await worker.fetch(new Request(loginUrl), env);
+      expect(redirectResp.status).toBe(302);
+      const authz = new URL(redirectResp.headers.get('location')!);
+      expect(authz.origin).toBe('https://arc-hybrid-oauth.example.test');
+      const cbResp = await worker.fetch(new Request(`${env.PUBLIC_ORIGIN}/mcp/oauth/callback?code=arc-code&state=${encodeURIComponent(authz.searchParams.get('state')!)}`), env);
+      expect(cbResp.status).toBe(200);
+
+      dirView = await (await admin('devices')).json<CuaDirectory>();
+      expect(dirView.devices.find(d => d.id === phoneOauth)?.status).toBe('ready');
+
+      // 混部模式：桌面与 Android 同时存在时，restore/captureCapabilities 保留 space_bash 等桌面专属工具；
+      // 桌面离线回退到 Android 后，恢复在线可立即切回桌面（不被 5 分钟 TTL 屏蔽），且跨池空闲淘汰共享 connections 上限
+      const db = new DurableObjectSqliteDatabase(state.storage);
+      await db.exec(MCP_CATALOG_SCHEMA + 'CREATE TABLE IF NOT EXISTS events(at INTEGER,kind TEXT,detail TEXT)');
+      const onlineConfig = await registry.mcpConfig('owner');
+      const hybridMcp = new ThreadMcp(db, env, createRegistry(), async () => who,
+        { ...onlineConfig, servers: onlineConfig.servers.filter(s => s.id === 'cua') },
+        { scope: 'owner', current: (sid, d) => registry.mcpServerCurrent(sid, d) });
+      try {
+        await hybridMcp.restore();
+        const snap = await hybridMcp.captureCapabilities(who);
+        expect(snap.tools.some(t => t.startsWith('mcp_cua_space_bash_'))).toBe(true);
+        const lsName = snap.tools.find(t => t.startsWith('mcp_cua_list_spaces_'))!;
+        const bashName = snap.tools.find(t => t.startsWith('mcp_cua_space_bash_'))!;
+        const callName = snap.tools.find(t => t.startsWith('mcp_cua_call_tool_'))!;
+
+        const bothOnline = await hybridMcp.invoke({ name: lsName, args: {}, operationId: 'h-both-1' }, async () => who);
+        expect(JSON.stringify(bothOnline.structuredOutput)).toContain(device);
+        expect(JSON.stringify(bothOnline.structuredOutput)).toContain(phoneToken);
+        const bash1 = await hybridMcp.invoke({ name: bashName, args: { space: device, command: 'uname' }, operationId: 'h-bash-1' }, async () => who);
+        expect(bash1.isError).not.toBe(true);
+        expect(JSON.stringify(bash1)).toContain('bash:uname');
+
+        ws.close(1000);
+        const offlineList = await hybridMcp.invoke({ name: lsName, args: {}, operationId: 'h-ls-off' }, async () => who);
+        expect(JSON.stringify(offlineList.structuredOutput)).toContain(phoneToken);
+        expect(JSON.stringify(offlineList.structuredOutput)).not.toContain(device);
+        expect((await hybridMcp.invoke({ name: callName, args: { space: phoneToken, service: 'driver', tool: 'android_tap', arguments: {} }, operationId: 'h-tok-1' }, async () => who)).isError).not.toBe(true);
+
+        const reconnected = await connectDirectory(name => {
+          if (name === 'list_spaces') {
+            return { content: [{ type: 'text', text: JSON.stringify([{ id: device, name: 'mac-mini', os: 'macos', status: 'ready' }]) }] };
+          }
+        });
+        activeWs = reconnected.ws;
+        const onlineList = await hybridMcp.invoke({ name: lsName, args: {}, operationId: 'h-ls-on' }, async () => who);
+        expect(JSON.stringify(onlineList.structuredOutput)).toContain(device);
+        expect(JSON.stringify(onlineList.structuredOutput)).toContain(phoneToken);
+        const bash2 = await hybridMcp.invoke({ name: bashName, args: { space: device, command: 'pwd' }, operationId: 'h-bash-on' }, async () => who);
+        expect(bash2.isError).not.toBe(true);
+        expect(JSON.stringify(bash2)).toContain('bash:pwd');
+
+        // 跨池空闲连接淘汰：connections=1, idleMs=1 时，打开过的 ARC 连接空闲超时后可直接被桌面/另一台设备复用而不报 connections_busy
+        const tightMcp = new ThreadMcp(db, env, createRegistry(), async () => who,
+          { ...onlineConfig, limits: { ...onlineConfig.limits, connections: 1, idleMs: 1 }, servers: onlineConfig.servers.filter(s => s.id === 'cua') },
+          { scope: 'owner', current: (sid, d) => registry.mcpServerCurrent(sid, d) });
+        try {
+          await tightMcp.restore();
+          const tSnap = await tightMcp.captureCapabilities(who);
+          const tCall = tSnap.tools.find(t => t.startsWith('mcp_cua_call_tool_'))!;
+          const tBash = tSnap.tools.find(t => t.startsWith('mcp_cua_space_bash_'))!;
+          expect((await tightMcp.invoke({ name: tCall, args: { space: phoneToken, service: 'driver', tool: 'android_tap', arguments: {} }, operationId: 'tight-1' }, async () => who)).isError).not.toBe(true);
+          await new Promise(resolve => setTimeout(resolve, 10));
+          expect((await tightMcp.invoke({ name: tCall, args: { space: phoneOauth, service: 'driver', tool: 'android_tap', arguments: {} }, operationId: 'tight-2' }, async () => who)).isError).not.toBe(true);
+          await new Promise(resolve => setTimeout(resolve, 10));
+          const deskTight = await tightMcp.invoke({ name: tBash, args: { space: device, command: 'echo ok' }, operationId: 'tight-3' }, async () => who);
+          expect(deskTight.isError).not.toBe(true);
+          expect(JSON.stringify(deskTight)).toContain('bash:echo ok');
+        } finally {
+          await tightMcp.close();
+        }
+      } finally {
+        await hybridMcp.close();
+      }
+
+      // 分配桌面与 Android 给群，轮换桌面凭据只清桌面授权，不误伤 Android 授权
+      expect((await admin('device-grants', { space: device, scopes: [scope], expectedRevision: dirView.revision })).status).toBe(200);
+      expect((await admin('device-grants', { space: phoneToken, scopes: [scope], expectedRevision: (await registry.cuaGrantsList()).revision })).status).toBe(200);
+      activeWs.close(1000);
+      const cuaRow = await registry.mcpServerGet(id);
+      await registry.mcpCredentialPut(id, cuaRow.revision, { Authorization: 'Bearer ' + 'z'.repeat(43) });
+      expect((await registry.cuaGrantsList()).grants).toEqual([{ scope, spaces: [phoneToken], capabilities: { [phoneToken]: [] } }]);
+
+      // 桌面轮换停用后，Android 仍可通过统一 cua 入口调用，并带上 OAuth / Token 凭据
+      const config = await registry.mcpConfig('owner');
+      const mcp = new ThreadMcp(db, env, createRegistry(), async () => who,
+        { ...config, servers: config.servers.filter(s => s.id === 'cua') },
+        { scope: 'owner', current: (sid, d) => registry.mcpServerCurrent(sid, d) });
+      try {
+        await mcp.restore();
+        const snap = await mcp.captureCapabilities(who);
+        const callName = snap.tools.find(t => t.startsWith('mcp_cua_call_tool_'))!;
+        const r1 = await mcp.invoke({ name: callName, args: { space: phoneToken, service: 'driver', tool: 'android_tap', arguments: {} }, operationId: 'h-tok' }, async () => who);
+        const r2 = await mcp.invoke({ name: callName, args: { space: phoneOauth, service: 'driver', tool: 'android_tap', arguments: {} }, operationId: 'h-oauth' }, async () => who);
+        expect(r1.isError).not.toBe(true);
+        expect(r2.isError).not.toBe(true);
+        expect(seenAuth).toEqual([
+          'tok:Bearer tok-hybrid',
+          'tok:Bearer tok-hybrid',
+          'oauth:Bearer oauth-access-42',
+          'tok:Bearer tok-hybrid',
+          'oauth:Bearer oauth-access-42',
+        ]);
+
+        // 缺少 OAUTH_STORE_KEY 时显式返回 503 unconfigured，而非 500
+        await runInDurableObject(registry, async (_inst, regState) => {
+          const unconfiguredReg = new RegistryDO(regState, { ...env, OAUTH_STORE_KEY: undefined });
+          const unconfiguredRes = await worker.fetch(new Request(`${env.PUBLIC_ORIGIN}/admin/cua/android/devices`, {
+            method: 'PUT',
+            headers: { Authorization: 'Bearer synthetic-admin', 'Content-Type': 'application/json' },
+            body: JSON.stringify({ id: 'no-vault', url: 'https://arc-novault.example.test/mcp', auth: 'token', token: 'tok' }),
+          }), { ...adminEnv(), REGISTRY: { getByName: () => unconfiguredReg } as unknown as Env['REGISTRY'] });
+          expect(unconfiguredRes.status).toBe(503);
+          expect(await unconfiguredRes.json()).toEqual({ error: 'unconfigured' });
+        });
+
+        // 更换某台 Android 设备的 URL 会自动清除其旧授权并让旧子 agent 快照失效
+        await putArcDevice({ id: 'hybrid-tok', name: '主力机', url: 'https://arc-hybrid-tok.example.test/mcp?v=2', auth: 'token', token: 'tok-hybrid-2', expectedRevision: savedTok.device.revision });
+        expect((await registry.cuaGrantsList()).grants).toEqual([]);
+        const child: McpAuthority = { ...who, kind: 'subagent', subagentId: crypto.randomUUID() };
+        const staleChild = await mcp.invoke({ name: callName, args: { space: phoneToken, service: 'driver', tool: 'android_tap', arguments: {} }, operationId: 'stale-snap', snapshot: snap }, async () => child);
+        expect(staleChild.isError).toBe(true);
+      } finally {
+        await mcp.close();
+      }
+    } finally {
+      try { activeWs.close(1000); } catch {}
+      spy.mockRestore();
+    }
+  });
+});
+
+it('real non-owner subagent approval binds frozen target and generation before, during and after dispatch', async () => {
+  const chat = 'group:123456';
+  await runInDurableObject(env.THREAD.getByName(chat), async (_i, state) => {
+    const a = 'android:xiaomi-a';
+    let entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>(), count = 0, hold = false;
+    const { spy } = stubArcEndpoints({
+      'https://arc-sub.example.test': {
+        token: 'tok-sub',
+        onCall: async () => {
+          count++;
+          if (hold) { entered.resolve(); await release.promise; }
+          return { content: [{ type: 'text', text: 'withhold-this-screen' }] };
+        },
+      },
+    });
+    const set = async (space: string, scopes: string[]) => {
+      expect((await admin('device-grants', { space, scopes, expectedRevision: (await env.REGISTRY.getByName('main').cuaGrantsList()).revision })).status).toBe(200);
+      if (space === a) for (const subject of scopes) await capsFor(subject, space, ['sensitive']);
+    };
+    const who: McpAuthority = { scope: chat, kind: 'message', actor: '123456', owner: false, generation: 1, replyChannel: 'qq' };
+    const reviewer: McpAuthority = { ...who, scope: 'owner', actor: 'owner', owner: true };
+    try {
+      await putArcDevice({ id: 'xiaomi-a', url: 'https://arc-sub.example.test/mcp', auth: 'token', token: 'tok-sub' });
+      const other = 'android:xiaomi-other';
+      await putArcDevice({ id: 'xiaomi-other', url: 'https://arc-sub.example.test/mcp', auth: 'token', token: 'tok-sub' });
+      await set(other, [chat]);
+
+      const db = new DurableObjectSqliteDatabase(state.storage);
+      await db.exec(MCP_CATALOG_SCHEMA + 'CREATE TABLE IF NOT EXISTS events(at INTEGER,kind TEXT,detail TEXT)');
+      const registry = env.REGISTRY.getByName('main');
+      const config = await registry.mcpConfig(chat);
+      const mcp = new ThreadMcp(db, env, createRegistry(), async () => who,
+        { ...config, limits: { ...config.limits, connections: 2 } },
+        { scope: chat, current: (sid, d) => registry.mcpServerCurrent(sid, d) });
+      try {
+        await mcp.restore();
+        const snap = await mcp.captureCapabilities(who), name = snap.tools.find(n => n.startsWith('mcp_cua_call_tool_'))!;
+        const child: McpAuthority = { ...who, kind: 'subagent', subagentId: crypto.randomUUID() };
+        let frozen = snap, live = child;
+        const go = (operationId: string) => mcp.invoke({ name, args: { space: a, service: 'driver', tool: 'android_get_clipboard', arguments: {} }, operationId, snapshot: frozen }, async () => live);
+        const pending = async (op: string) => {
+          const r = await go(op);
+          expect(r.isError, JSON.stringify(r)).not.toBe(true);
+          const p = JSON.parse((r.output![0] as { text: string }).text);
+          expect(p.status).toBe('pending');
+          return p.approval.id as string;
+        };
+        const approve = (approvalId: string) => mcp.reviewApproval(chat, approvalId, 'approve', reviewer, async () => ({ authority: live, snapshot: frozen }));
+
+        expect((await go('unassigned')).isError).toBe(true);
+        expect(count).toBe(0);
+        await set(a, [chat]);
+        expect((await go('not-in-frozen')).isError).toBe(true);
+        await mcp.syncConfig(await registry.mcpConfig(chat));
+        frozen = await mcp.captureCapabilities(who);
+        const ok = await approve(await pending('once'));
+        expect(JSON.stringify(ok)).toContain('already_dispatched');
+        expect(JSON.stringify(ok)).not.toContain('withhold-this-screen');
+        expect(JSON.stringify(await go('once'))).not.toContain('withhold-this-screen');
+        expect(count).toBe(1);
+
+        const pre = await pending('pre');
+        await set(a, []);
+        await set(a, [chat]);
+        await approve(pre);
+        expect(count).toBe(1);
+        expect((await go('pre')).isError).toBe(true);
+
+        frozen = await mcp.captureCapabilities(who);
+        const stale = await pending('old-generation');
+        live = { ...child, generation: 2 };
+        await approve(stale);
+        expect(count).toBe(1);
+        live = child;
+
+        const widened = await pending('snapshot-changed');
+        const originalFrozen = frozen;
+        frozen = { ...frozen, tools: frozen.tools.filter(t => t === name) };
+        await approve(widened);
+        expect(count).toBe(1);
+        frozen = originalFrozen;
+
+        const mismatch = await pending('wrong-child');
+        live = { ...child, subagentId: crypto.randomUUID() };
+        await approve(mismatch);
+        expect(count).toBe(1);
+        live = child;
+
+        hold = true;
+        const during = approve(await pending('during-generation'));
+        await Promise.race([entered.promise, during.then(() => { throw Error('expected dispatch'); })]);
+        live = { ...child, generation: 2 };
+        release.resolve();
+        const lost = await during;
+        expect(JSON.stringify(lost)).toContain('outcome_unknown');
+        expect(JSON.stringify(lost)).not.toContain('withhold-this-screen');
+        live = child;
+        expect(JSON.stringify(await go('during-generation'))).not.toContain('withhold-this-screen');
+        expect(count).toBe(2);
+
+        entered = Promise.withResolvers<void>();
+        release = Promise.withResolvers<void>();
+        const review = approve(await pending('private-op'));
+        await Promise.race([entered.promise, review.then(r => { throw Error('review not dispatched: ' + JSON.stringify(r)); }), new Promise((_, no) => setTimeout(() => no(Error('no review dispatch')), 1000))]);
+        await set(a, []);
+        await set(a, [chat]);
+        release.resolve();
+        const result = await review;
+        expect(JSON.stringify(result)).not.toContain('withhold-this-screen');
+        expect(JSON.stringify(result)).toContain('outcome_unknown');
+        expect((await go('private-op')).isError).toBe(true);
+        expect(count).toBe(3);
+      } finally {
+        release.resolve();
+        await mcp.close();
+      }
+    } finally {
+      spy.mockRestore();
+    }
+  });
+});
+
+it('spawned sibling cannot consume a real child Code Mode approval; old delegated device epochs stay denied', async () => {
+  const chat = 'group:200000001', space = 'android:spawned', args = { space, service: 'driver', tool: 'android_get_clipboard', arguments: {} };
+  let calls = 0;
+  const { spy } = stubArcEndpoints({
+    'https://arc-spawned.example.test': {
+      token: 'tok-spawned',
+      onCall: () => { calls++; return { content: [{ type: 'text', text: 'private-child-screen' }] }; },
+    },
+  });
+  const registry = env.REGISTRY.getByName('main');
+  const grant = async (scopes: string[]) => {
+    expect((await admin('device-grants', { space, scopes, expectedRevision: (await registry.cuaGrantsList()).revision })).status).toBe(200);
+    for (const subject of scopes) await capsFor(subject, space, ['sensitive']);
+  };
+  const parent = thread(chat), childHost = createSubagentCapabilityHost(parent), ids: string[] = [];
+  try {
+    await putArcDevice({ id: 'spawned', url: 'https://arc-spawned.example.test/mcp', auth: 'token', token: 'tok-spawned' });
+    await grant([chat]);
+    twoModels([spawn('child A'), spawn('child B'), { text: 'done' }], [
+      { tool: 'codemode', args: { code: 'const n=ALL_TOOLS.find(x=>x.name.startsWith("mcp_cua_call_tool_")).name;text(await tools[n](' + JSON.stringify(args) + '));' } }, 'hang', 'hang',
+    ]);
+    expect(await parent.submit(input(1, '委托两项', 10000003, 200000001, true))).toEqual({ status: 'done' });
+    const list = await rows<{ id: string }>(chat, 'SELECT id FROM subagents');
+    ids.push(...list.map(c => c.id));
+    expect(ids).toHaveLength(2);
+    type Approval = { id: string; authority_json: string; operation_id: string; tool_name: string };
+    const approvals = () => rows<Approval>(chat, "SELECT id,authority_json,operation_id,tool_name FROM mcp_approvals WHERE status='pending'");
+    await vi.waitFor(async () => expect(await approvals()).toHaveLength(1));
+    const [first] = await approvals();
+    const auth = JSON.parse(first!.authority_json);
+    expect(auth).toMatchObject({ scope: chat, kind: 'subagent', actor: '10000003', owner: false });
+    expect(ids).toContain(auth.subagentId);
+    const sibling = ids.find(sid => sid !== auth.subagentId)!;
+    const prefix = 'sub:' + auth.subagentId + ':';
+    expect(first!.operation_id.startsWith(prefix)).toBe(true);
+    const replay = { name: first!.tool_name, args, operationId: first!.operation_id.slice(prefix.length) };
+    expect(calls).toBe(0);
+    const result = await parent.mcpReviewApproval(chat, first!.id, 'approve');
+    expect(result).toMatchObject({ status: 'reviewed', result: { output: [{ type: 'text', text: 'already_dispatched' }] } });
+    expect(JSON.stringify(result)).not.toContain('private-child-screen');
+    expect(calls).toBe(1);
+    const own = await childHost.subagentMcp(auth.subagentId, replay);
+    expect(JSON.stringify(own)).toContain('already_dispatched');
+    expect(JSON.stringify(own)).not.toContain('private-child-screen');
+    const other = await childHost.subagentMcp(sibling, replay);
+    expect(JSON.stringify(other)).toContain('pending');
+    expect(JSON.stringify(other)).not.toContain('private-child-screen');
+    expect(calls).toBe(1);
+    const [secondApproval] = await approvals();
+    expect(secondApproval!.id).not.toBe(first!.id);
+    expect(JSON.parse(secondApproval!.authority_json).subagentId).toBe(sibling);
+    await grant([]);
+    expect((await childHost.subagentMcp(sibling, { ...replay, operationId: 'revoked' })).isError).toBe(true);
+    await grant([chat]);
+    expect((await childHost.subagentMcp(auth.subagentId, { ...replay, operationId: 'regranted' })).isError).toBe(true);
+    const stale = await parent.mcpReviewApproval(chat, secondApproval!.id, 'approve');
+    expect(JSON.stringify(stale)).not.toContain('private-child-screen');
+    expect(calls).toBe(1);
+  } finally {
+    for (const sid of ids) await parent.cancelSubagent(sid);
+    spy.mockRestore();
+  }
+});
+
+it('已完成子 agent 审批可正常执行一次，owner 自审敏感读操作返回结果且重放保持脱敏，纯 Android 目录也能完成自动启用', async () => {
+  const registry = env.REGISTRY.getByName('main');
+  await admin('setup', { token: bearer.slice(7) });
+  const pendingSetup = await registry.mcpServerGet(id);
+  expect(await registry.cuaFinishSetup(pendingSetup.revision, ['list_spaces', 'list_tools', 'call_tool'].map(name => ({ name, inputSchema: { type: 'object' } })))).toBe(true);
+  const activated = await registry.mcpServerGet(id);
+  expect(activated.server.tools.allow).toEqual(['list_spaces', 'list_tools', 'call_tool']);
+  await registry.mcpServerRemove(id, activated.revision);
+
+  const space = 'android:owner-done', args = { space, service: 'driver', tool: 'android_get_clipboard', arguments: {} };
+  let calls = 0;
+  const { spy } = stubArcEndpoints({
+    'https://arc-owner.example.test': {
+      token: 'tok-owner',
+      onCall: () => { calls++; return { content: [{ type: 'text', text: 'owner-clipboard-secret' }] }; },
+    },
+  });
+  const ownerThread = thread('owner'), childHost = createSubagentCapabilityHost(ownerThread), ids: string[] = [];
+  try {
+    await putArcDevice({ id: 'owner-done', url: 'https://arc-owner.example.test/mcp', auth: 'token', token: 'tok-owner' });
+    twoModels([spawn('owner-child'), { text: 'waiting' }], [
+      { tool: 'codemode', args: { code: 'const n=ALL_TOOLS.find(x=>x.name.startsWith("mcp_cua_call_tool_")).name;text(await tools[n](' + JSON.stringify(args) + '));' } }, { text: 'child-done' },
+    ]);
+    expect(await ownerThread.submit(input(1, '帮我看下手机剪贴板', 10000001))).toEqual({ status: 'done' });
+    const list = await rows<{ id: string; status: string }>('owner', 'SELECT id,status FROM subagents');
+    ids.push(...list.map(c => c.id));
+    expect(list).toHaveLength(1);
+    await vi.waitFor(async () => expect(await rows<{ status: string }>('owner', "SELECT status FROM subagents")).toMatchObject([{ status: 'done' }]));
+    const [approval] = await rows<{ id: string; operation_id: string; tool_name: string }>('owner', "SELECT id,operation_id,tool_name FROM mcp_approvals WHERE status='pending'");
+    expect(approval).toBeTruthy();
+    const reviewed = await ownerThread.mcpReviewApproval('owner', approval!.id, 'approve');
+    expect(reviewed.status).toBe('reviewed');
+    expect(JSON.stringify(reviewed.result)).toContain('owner-clipboard-secret');
+    expect(calls).toBe(1);
+    const receipts = await rows<{ status: string; result_json: string }>('owner', 'SELECT status,result_json FROM mcp_invocations');
+    expect(receipts).toHaveLength(1);
+    expect(receipts[0]!.result_json).toContain('already_dispatched');
+    expect(receipts[0]!.result_json).not.toContain('owner-clipboard-secret');
+    await ownerThread.cancelSubagent(ids[0]!);
+    const replay = await childHost.subagentMcp(ids[0]!, { name: approval!.tool_name, args, operationId: 'after-cancel' });
+    expect(replay.isError).toBe(true);
+    expect(calls).toBe(1);
+  } finally {
+    for (const subId of ids) await ownerThread.cancelSubagent(subId);
+    spy.mockRestore();
+  }
+});
+
+it('owner admin HTTP lists and approves the private QQ caller using only its original Cua grant', async () => {
+  const chat = 'private:10000003', space = 'android:private', calls: string[] = [], loopbacks: WebSocket[] = [];
+  const { spy, handle } = stubArcEndpoints({
+    'https://arc-private.example.test': {
+      token: 'tok-private',
+      onCall: name => { calls.push(name); return { content: [{ type: 'text', text: 'private-native-reply' }] }; },
+    },
+  });
+  const registry = env.REGISTRY.getByName('main');
+  const route = (verb: string, path: string, key = chat, auth = true) => worker.fetch(new Request(env.PUBLIC_ORIGIN + '/admin/mcp/' + path + '?scope=' + encodeURIComponent(key), { method: verb, headers: auth ? { Authorization: 'Bearer synthetic-admin' } : {} }), adminEnv());
+  try {
+    await putArcDevice({ id: 'private', url: 'https://arc-private.example.test/mcp', auth: 'token', token: 'tok-private' });
+    expect((await admin('device-grants', { space, scopes: [chat], expectedRevision: (await registry.cuaGrantsList()).revision })).status).toBe(200);
+    await capsFor(chat, space, ['sensitive']);
+    for (const row of await registry.mcpServersList()) if (row.server.id !== 'cua' && row.server.enabled) await registry.mcpServerDisable(row.server.id, row.revision);
+    await thread('owner').syncAdminView('owner');
+    const { outputs, seen } = twoModels([{ tool: 'codemode', args: { code: 'const n=ALL_TOOLS.find(x=>x.name.startsWith("mcp_cua_call_tool_")).name;text(await tools[n]({space:"android:private",service:"driver",tool:"android_get_clipboard",arguments:{}}));' } }, { text: 'done' }], []);
+    const notifier = await connect(loopbacks);
+    notifier.socket.send(JSON.stringify(event(7, '读取已分配手机的剪贴板', 10000003)));
+    await vi.waitFor(() => expect(outputs.parent.join(' ')).toContain('pending'));
+    expect(outputs.parent.join(' '), JSON.stringify(seen.parent.map(r => r.tools))).toContain('pending');
+    expect(calls).toHaveLength(0);
+    await thread(chat).syncAdminView(chat);
+    expect((await route('GET', 'approvals', chat, false)).status).toBe(401);
+    expect((await route('GET', 'access', chat)).status).toBe(400);
+    expect((await route('GET', 'approvals', 'private:001')).status).toBe(400);
+    const approvalRows = await (await route('GET', 'approvals')).json<{ approvals: { id: string; scope: string; actor: string; status: string; server_id: string; authority_json: string }[] }>();
+    expect(approvalRows.approvals).toHaveLength(1);
+    const row = approvalRows.approvals[0]!;
+    expect(row).toMatchObject({ scope: chat, actor: '10000003', status: 'pending', server_id: 'cua' });
+    const decision = 'approvals/' + row.id + '/approve';
+    expect((await route('POST', decision, chat, false)).status).toBe(401);
+    expect((await route('POST', decision, 'private:10000004')).status).toBe(404);
+    expect(calls).toHaveLength(0);
+    await approveInConsole(chat, (path, init) => worker.fetch(new Request(env.PUBLIC_ORIGIN + path, init), adminEnv()), handle as typeof fetch);
+    expect(calls).toEqual(['android_get_clipboard']);
+    expect((await route('POST', decision)).status).toBe(409);
+    expect(calls).toHaveLength(1);
+  } finally {
+    for (const socket of loopbacks) socket.close();
+    spy.mockRestore();
+  }
+});
+
+it('online Android capabilities enforce per-device assignments, frozen intersection, capability ABA and reply revocation', async () => {
+  const chat = 'private:2000000001', space = 'android:cap-test', other = 'android:cap-other', read = 'android_get_screen_state', tap = 'android_tap';
+  await runInDurableObject(env.THREAD.getByName(chat), async (_i, state) => {
+    const entries: string[] = [], entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+    const { spy } = stubArcEndpoints({
+      'https://arc-cap.example.test': {
+        token: 'tok-cap',
+        onCall: async (name, args) => {
+          entries.push(name);
+          if ((args as { hold?: boolean }).hold) { entered.resolve(); await release.promise; }
+          return { content: [{ type: 'text', text: 'private-rc2-body' }] };
+        },
+      },
+      'https://arc-other.example.test': {
+        token: 'tok-other',
+        onCall: name => { entries.push('other:' + name); return { content: [{ type: 'text', text: 'other-body' }] }; },
+      },
+    });
+    const registry = env.REGISTRY.getByName('main');
+    const rev = async () => (await registry.cuaGrantsList()).revision;
+    try {
+      await putArcDevice({ id: 'cap-test', url: 'https://arc-cap.example.test/mcp', auth: 'token', token: 'tok-cap' });
+      await putArcDevice({ id: 'cap-other', url: 'https://arc-other.example.test/mcp', auth: 'token', token: 'tok-other' });
+      expect((await admin('capabilities', { scope: chat, space, caps: ['screen'], expectedRevision: await rev() }, false)).status).toBe(401);
+      expect((await admin('capabilities', { scope: chat, space, caps: ['screen'], expectedRevision: await rev() })).status).toBe(400);
+      expect((await admin('device-grants', { space, scopes: [chat], expectedRevision: await rev() })).status).toBe(200);
+
+      const db = new DurableObjectSqliteDatabase(state.storage);
+      await db.exec(MCP_CATALOG_SCHEMA + 'CREATE TABLE IF NOT EXISTS events(at INTEGER,kind TEXT,detail TEXT)');
+      const who: McpAuthority = { scope: chat, actor: '2000000001', generation: 1, kind: 'message', owner: false, replyChannel: 'qq' };
+      const child: McpAuthority = { ...who, kind: 'subagent', subagentId: crypto.randomUUID() };
+      const cfg = await registry.mcpConfig(chat);
+      const mcp = new ThreadMcp(db, env, createRegistry(), async () => who, cfg, { scope: chat, current: (sid, d) => registry.mcpServerCurrent(sid, d) });
+      try {
+        await mcp.restore();
+        const base = await mcp.captureCapabilities(who);
+        let frozen = base;
+        const alias = (n: string) => base.tools.find(t => t.startsWith('mcp_cua_' + n + '_'))!;
+        const go = (toolName: string, op: string, delegated = false, args: Record<string, unknown> = {}, target = space) =>
+          mcp.invoke({ name: alias('call_tool'), args: { space: target, service: 'driver', tool: toolName, arguments: args }, operationId: op, ...(delegated ? { snapshot: frozen } : {}) }, async () => (delegated ? child : who));
+
+        expect((await go(read, 'before')).isError).toBe(true);
+        expect(entries).toEqual([]);
+        await capsFor(chat, space, ['screen']);
+        expect((await go(read, 'old-child', true)).isError).toBe(true);
+        const listed = await mcp.invoke({ name: alias('list_tools'), args: { space, service: 'driver' }, operationId: 'catalog' }, async () => who);
+        expect(listed.structuredOutput).toMatchObject({ tools: [{ name: read }] });
+        frozen = await mcp.captureCapabilities(who);
+        expect((await go(read, 'read1', true)).isError).not.toBe(true);
+        await capsFor(chat, space, ['screen', 'interaction']);
+        expect((await go(read, 'read2', true)).isError).not.toBe(true);
+        expect((await go(tap, 'child-tap', true)).isError).toBe(true);
+        expect((await go(tap, 'private-tap', false, { x: 20, y: 50 })).isError).not.toBe(true);
+        expect((await go(tap, 'wrong-device', false, {}, other)).isError).toBe(true);
+        expect((await go('android_get_clipboard', 'not-assigned')).isError).toBe(true);
+        expect((await go('android_open_uri', 'restricted')).isError).toBe(true);
+        const waiting = go(read, 'revoked-in-flight', true, { hold: true });
+        await Promise.race([entered.promise, waiting.then(() => { throw Error('expected native dispatch'); })]);
+        await capsFor(chat, space, ['interaction']);
+        await capsFor(chat, space, ['screen', 'interaction']);
+        release.resolve();
+        const withheld = JSON.stringify(await waiting);
+        expect(withheld).toContain('outcome_unknown');
+        expect(withheld).not.toContain('private-rc2-body');
+        expect((await go(read, 'stale', true)).isError).toBe(true);
+        expect(JSON.stringify(await go(read, 'direct-again'))).toContain('private-rc2-body');
+        expect(JSON.stringify(await go(read, 'direct-again'))).not.toContain('private-rc2-body');
+        expect(entries).toEqual([read, read, tap, read, read]);
+      } finally {
+        release.resolve();
+        await mcp.close();
+      }
+    } finally {
+      release.resolve();
+      spy.mockRestore();
+    }
+  });
 });

@@ -29,7 +29,7 @@ export function mcpUiTools(grant:McpGrant|null) {
 }
 export function mcpUiGrant(grant:McpGrant|null) {
   mcpUi.revision = grant ? grant.revision : "none";
-  mcpUiNode("mcp-access-editor").hidden = !mcpUiSelection().scope.startsWith("group:");
+  mcpUiNode("mcp-access-editor").hidden = !mcpUiSelection().scope.startsWith("group:") || !mcpUiSelection().server;
   mcpUiNode("mcp-access-note").textContent = grant ? "已加载当前授权；保存使用 revision 防止覆盖别人的修改。" : "尚无群授权。owner 私聊沿用默认策略。";
   mcpUiNode("mcp-access-actors").value = grant ? grant.actors.join("\n") : "";
   mcpUiNode("mcp-access-resources").value = grant ? grant.resourceAllow.join("\n") : "";
@@ -64,9 +64,12 @@ export function mcpUiApprovals() {
   if (!rows.length) list.append(el("div", { className: "muted", text: mcpUiNode("mcp-approvals-pending").checked ? "当前没有待审批调用。" : "当前没有调用审批记录。" }));
   paginateChildren(list,{key:"mcp-approvals:"+mcpUiNode("mcp-approvals-pending").checked});
 }
+let loadedScope="";
 export async function mcpUiLoad() {
   if (!readToken()) return;
-  const version = ++mcpUi.version; mcpUi.loaded = false;
+  const version = ++mcpUi.version; mcpUi.loaded = false; mcpUi.approvals=[]; mcpUiApprovals();
+  const scope=mcpUiSelection().scope;
+  if(scope!==loadedScope){loadedScope=scope;mcpUiNode("mcp-approval-result").replaceChildren();mcpUiNode("mcp-approval-result").hidden=true;}
   try {
     const data = await readApi(McpServersSchema,"GET", "/admin/mcp/servers");
     if (version !== mcpUi.version) return;
@@ -75,11 +78,15 @@ export async function mcpUiLoad() {
     select.replaceChildren(...mcpUiServers.map(server => el("option", {value:server.id,text:server.label,title:server.id})));
     if(mcpUiServers.some(server=>server.id===selected))select.value=selected;
     const selection = mcpUiSelection();
-    if(!selection.server){mcpUiGrant(null);mcpUiNode("mcp-access-note").textContent="请先在模型与连接页启用 MCP 服务。";return;}
-    const result = await Promise.all([readApi(McpAccessSchema,"GET", "/admin/mcp/access" + mcpUiQuery(selection)), readApi(McpApprovalsSchema,"GET", "/admin/mcp/approvals?scope=" + encodeURIComponent(selection.scope))]);
-    if (version !== mcpUi.version) return;
-    mcpUiGrant(result[0].grant); mcpUi.loaded = true; mcpUi.approvals = result[1].approvals || []; mcpUiApprovals();
-    if(result[0].grant && result[0].grant.serverRevision!==mcpUiServers.find(server=>server.id===selection.server)?.revision)mcpUiNode("mcp-access-note").textContent="连接或凭据已更换，旧群授权已失效；请核实并重新保存授权。";
+    const editGrant=!!selection.server && !selection.scope.startsWith('private:');
+    const [access,review]=await Promise.all([
+      editGrant ? readApi(McpAccessSchema,"GET","/admin/mcp/access"+mcpUiQuery(selection)) : Promise.resolve(null),
+      readApi(McpApprovalsSchema,"GET","/admin/mcp/approvals?scope="+encodeURIComponent(selection.scope))
+    ]);
+    if(version!==mcpUi.version)return;
+    mcpUiGrant(access?.grant??null);mcpUi.loaded=editGrant;mcpUi.approvals=review.approvals;mcpUiApprovals();
+    if(!editGrant)mcpUiNode("mcp-access-note").textContent="此处仅查看审批；Cua 设备授权请在设备页管理。";
+    else if(access?.grant && access.grant.serverRevision!==mcpUiServers.find(s=>s.id===selection.server)?.revision)mcpUiNode("mcp-access-note").textContent="连接或凭据已更换，旧群授权已失效；请核实并重新保存授权。";
   } catch (error) { fail(error); }
 }
 export async function mcpUiThreads() {
@@ -87,7 +94,7 @@ export async function mcpUiThreads() {
   try {
     const overview = await readApi(McpThreadsSchema,"GET", "/admin/overview"), select = mcpUiNode("mcp-access-thread"), selected = select.value;
     select.replaceChildren(el("option", { value: "owner", text: "owner（默认私聊策略）" }));
-    for (const thread of overview.threads || []) if (thread.key.startsWith("group:")) select.append(el("option", { value: thread.key, text: (thread.name ? thread.name + " · " : "") + thread.key }));
+    for (const thread of overview.threads || []) if (/^(?:group|private):[1-9][0-9]{0,19}$/.test(thread.key)) select.append(el("option", { value: thread.key, text: (thread.name ? thread.name + " · " : "") + thread.key }));
     if ([...select.options].some(option => option.value === selected)) select.value = selected;
     await mcpUiLoad();
   } catch (error) { fail(error); }
@@ -117,9 +124,12 @@ export async function mcpUiSave(revoke:boolean, button:HTMLButtonElement) {
   } catch (error) { fail(error); } finally { button.disabled = false; }
 }
 export async function mcpUiDecide(row:McpApproval, decision:"approve"|"reject", button:HTMLButtonElement) {
+  const version=mcpUi.version;
+  if(row.scope!==mcpUiSelection().scope)return;
   button.disabled = true;
   try {
     const result = await readApi(McpDecisionSchema,"POST", "/admin/mcp/approvals/" + encodeURIComponent(row.id) + "/" + decision + "?scope=" + encodeURIComponent(row.scope));
+    if(version!==mcpUi.version || row.scope!==mcpUiSelection().scope)return;
     const target = mcpUiNode("mcp-approval-result"); target.hidden = false;
     target.replaceChildren(el("strong", { text: decision === "approve" ? "审批执行结果" : "已拒绝调用" }),
       el("pre", { className: "profile-text mono", text: result.result ? mcpUiResult(result.result) : JSON.stringify(result, null, 2) }));
@@ -136,5 +146,10 @@ export function initMcp() {
   mcpUiNode("mcp-approvals-pending").addEventListener("change", mcpUiApprovals);
   mcpUiNode("mcp-access-save").addEventListener("click", () => mcpUiSave(false, mcpUiNode("mcp-access-save")));
   mcpUiNode("mcp-access-revoke").addEventListener("click", () => mcpUiSave(true, mcpUiNode("mcp-access-revoke")));
+  document.addEventListener("joule-logout", () => {
+    loadedScope = "";
+    mcpUiNode("mcp-approval-result").replaceChildren();
+    mcpUiNode("mcp-approval-result").hidden = true;
+  });
   mcpUiGrant(null);
 }

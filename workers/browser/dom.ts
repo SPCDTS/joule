@@ -243,6 +243,8 @@ const tags = {
   "mcp-access-section": "section",
   "open-cua-settings": "button",
   "cua-grants-section": "section",
+  "cua-android-add": "button",
+  "cua-android-panel": "div",
   "cua-pair-add": "button",
   "cua-setup-form": "form",
   "cua-setup-token": "input",

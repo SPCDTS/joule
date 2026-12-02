@@ -81,11 +81,11 @@ async function control(env: Env, digest: string, params: Record<string,string>) 
   return result;
 }
 
-export type CuaPairPlatform = 'android' | 'mac' | 'windows';
+export type CuaPairPlatform = 'mac' | 'windows';
 export type IssuedPairing = { ticket: string; expires: number; origin: string };
-export type PairingPayload =
-  | { platform: 'android'; qrFormat: 'json'; claimUrl: string; qrText: string; command?: undefined }
-  | { platform: 'mac' | 'windows'; qrFormat: 'command'; claimUrl: string; qrText: string; command: string };
+export type PairingPayload = {
+  platform: CuaPairPlatform; qrFormat: 'command'; claimUrl: string; qrText: string; command: string;
+};
 
 export async function issuePairingTicket(env: Env): Promise<IssuedPairing> {
   const server = await current(env), revision = serverDigest(server);
@@ -103,14 +103,6 @@ export async function issuePairing(env: Env) {
 
 export function buildPairingPayload(platform: CuaPairPlatform, issued: IssuedPairing): PairingPayload {
   const claimUrl = `${issued.origin}/cua/join/claim`;
-  if (platform === 'android') {
-    return {
-      platform,
-      qrFormat: 'json',
-      claimUrl,
-      qrText: JSON.stringify({ v: 1, origin: issued.origin, claimUrl, ticket: issued.ticket, expires: issued.expires }),
-    };
-  }
   const command = platform === 'windows'
     ? `$p = Join-Path $env:TEMP ([guid]::NewGuid().ToString() + '.ps1'); try { Invoke-WebRequest -ErrorAction Stop -UseBasicParsing '${issued.origin}/cua/join/windows.ps1' -OutFile $p; & $p '${issued.origin}' '${issued.ticket}' } finally { Remove-Item -LiteralPath $p -ErrorAction SilentlyContinue }`
     : `(p=$(mktemp) || exit 1; trap 'rm -f "$p"' EXIT; curl -fsS '${issued.origin}/cua/join/mac.sh' -o "$p" && /bin/bash "$p" '${issued.origin}' '${issued.ticket}')`;

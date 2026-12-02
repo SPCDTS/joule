@@ -4,7 +4,7 @@ import type { AssetRef } from "../media/repository";
 import { MemoryManager, type MemoryListQuery, type ProfileProposal } from "../memory/management";
 import { MemoryStore, type Profile } from "../memory/store";
 import type { MemoryRow } from "../memory/types";
-import type { McpApproval, McpGrant } from "../mcp/policy";
+import { reviewableScopeRow, type McpApproval, type McpGrant } from "../mcp/policy";
 import type { SubagentView, SubagentOrigin } from "../subagent/parent";
 import { clip, type ParentSubagentStatus, type SubagentIdentity, type SubagentMeta } from "../subagent/model";
 import { shortSummary } from "../subagent/activity";
@@ -199,8 +199,8 @@ export class AgentReadView {
   }
   async mcpApprovals(scope: string): Promise<McpApproval[]> {
     await this.initialize(); await this.bindNamespace(scope);
-    const rows = await this.database.all<McpApproval>("SELECT * FROM mcp_approvals WHERE scope=? ORDER BY created_at DESC LIMIT 100",scope);
-    return rows.map(row => row.expires_at <= Date.now() && ["pending","approved"].includes(row.status) ? {...row,status:"expired"} : row);
+    const rows = await this.database.all<McpApproval>("SELECT * FROM mcp_approvals WHERE scope=? AND server_id!='android' AND (scope NOT LIKE 'private:%' OR server_id='cua') ORDER BY created_at DESC LIMIT 100",scope);
+    return rows.filter(reviewableScopeRow).map(row => row.expires_at <= Date.now() && ["pending","approved"].includes(row.status) ? {...row,status:"expired"} : row);
   }
   async child(id: string) {
     await this.initialize();

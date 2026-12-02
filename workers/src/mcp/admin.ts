@@ -1,6 +1,6 @@
 import type { Env } from '../env';
 import type { ThreadMcp } from './index';
-import type { McpAuthority } from './access';
+import type { McpAuthority, McpReviewOrigin } from './access';
 import type { McpGrantInput } from './policy';
 import type { McpAdminRpc } from './contracts';
 import type { McpChange } from './manage';
@@ -11,7 +11,7 @@ export interface McpAdminHost {
   prepare(scope: string): Promise<void>;
   open(): Promise<ThreadMcp | undefined>;
   generation(): Promise<number>;
-  currentAuthority(original: McpAuthority): Promise<McpAuthority | undefined>;
+  currentAuthority(original: McpAuthority): Promise<McpReviewOrigin | undefined>;
   publish(): Promise<void>;
   audit(kind: string, detail: object): Promise<unknown>;
 }

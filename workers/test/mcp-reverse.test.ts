@@ -15,11 +15,11 @@ import { manageMcp } from "../src/mcp/manage";
 
 afterEach(reset);
 const id = "fixture-node", bearer = "Bearer " + "a".repeat(43);
-const upgrade = (auth = "", suffix = "") => worker.fetch(new Request(env.PUBLIC_ORIGIN + "/mcp/reverse/" + id + suffix,
+const upgrade = (auth = "", suffix = "", serverId = id) => worker.fetch(new Request(env.PUBLIC_ORIGIN + "/mcp/reverse/" + serverId + suffix,
   { headers: { Upgrade: "websocket", ...(auth ? { Authorization: auth } : {}) } }), env);
 const limits = { ...MCP_CONFIG.limits, connectMs: 2000, callMs: 2000 };
-async function node(label: string, beforeReply?: (s: WebSocket) => void) {
-  const socket = (await upgrade(bearer)).webSocket!;
+async function node(label: string, beforeReply?: (s: WebSocket, args?: Record<string, unknown>) => void | Promise<void>, serverId = id, names = ["hello"]) {
+  const socket = (await upgrade(bearer, "", serverId)).webSocket!;
   const sessions = new Map<string, Transport>();
   async function receive(e: MessageEvent) {
     const frame = JSON.parse(String(e.data)) as { session: string; message: JSONRPCMessage; close?: true };
@@ -27,8 +27,8 @@ async function node(label: string, beforeReply?: (s: WebSocket) => void) {
     if (frame.close) { await transport?.close(); sessions.delete(frame.session); return; }
     if (!transport) {
       const sdk = new Server({ name: label, version: "1" }, { capabilities: { tools: {} } });
-      sdk.setRequestHandler(ListToolsRequestSchema, () => ({ tools: [{ name: "hello", inputSchema: { type: "object" } }] }));
-      sdk.setRequestHandler(CallToolRequestSchema, () => { beforeReply?.(socket); return { content: [{ type: "text", text: label }] }; });
+      sdk.setRequestHandler(ListToolsRequestSchema, () => ({ tools: names.map(name => ({ name, inputSchema: { type: "object" as const } })) }));
+      sdk.setRequestHandler(CallToolRequestSchema, async req => { await beforeReply?.(socket,req.params.arguments); return { content: [{ type: "text", text: label }] }; });
       transport = { async start() {}, async send(message) { socket.send(JSON.stringify({ session: frame.session, message })); },
         async close() { this.onclose?.(); } };
       sessions.set(frame.session, transport);
@@ -184,4 +184,23 @@ it("requires the normal approval and preserves unknown outcome when an approved 
       replacement.close(1000);
     } finally { await mcp.close(); }
   });
+});
+
+it("rejects retired Android registrations and aliases without reviving historical records",async()=>{
+  const registry=env.REGISTRY.getByName("main");
+  await runInDurableObject(registry,instance=>{
+    for(const input of [{id:"android",transport:"reverse-websocket" as const},{id:"android",url:"https://fixture.example/tools",auth:"none" as const}])
+      expect(()=>instance.mcpServerPut(input,"absent")).toThrow("invalid");
+  });
+  const draft=await registry.mcpServerPut({id,transport:"reverse-websocket"},"absent");
+  const record=await registry.mcpCredentialPut(id,draft.revision,{Authorization:bearer});
+  await runInDurableObject(registry,(_instance,state)=>{
+    state.storage.sql.exec("INSERT INTO mcp_servers(id,config,revision,secret) SELECT 'android',json_set(config,'$.id','android','$.enabled',json('true')),'old',secret FROM mcp_servers WHERE id=?",id);
+  });
+  expect((await registry.mcpConfig()).servers.some(r=>r.id==="android")).toBe(false);
+  expect(await registry.mcpServerCurrent("android","old")).toBe(false);
+  expect((await upgrade(bearer,"","android")).webSocket).toBeNull();
+  const socket=await node("android");
+  try {await expect(McpConnection.open(record.server,env,limits,AbortSignal.timeout(3000),()=>{})).rejects.toMatchObject({code:"cua_identity"});}
+  finally{socket.close();}
 });

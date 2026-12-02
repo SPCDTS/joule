@@ -1740,7 +1740,7 @@ export class ThreadDO extends DurableObject<Env> {
     }
   }
 
-  private async currentMcpAuthority(original: McpAuthority): Promise<McpAuthority | undefined> {
+  private async currentMcpAuthority(original: McpAuthority) {
     if (original.kind === "agent") {
       const scope = await this.namespace();
       if (original.scope !== scope || original.actor !== "agent:" + scope || original.replyChannel !== "qq"
@@ -1751,7 +1751,7 @@ export class ThreadDO extends DurableObject<Env> {
     if (original.subagentId) {
       const access = await this.subagentAccess(original.subagentId, true), snapshot = access?.capabilities.mcp;
       return access && snapshot && snapshot.scope === original.scope && snapshot.actor === original.actor && snapshot.generation === original.generation
-        && snapshot.replyChannel === original.replyChannel ? access.authority : undefined;
+        && snapshot.replyChannel === original.replyChannel ? { authority: access.authority, snapshot } : undefined;
     }
     const input = await this.database.get<InboundRow>('SELECT * FROM inbound WHERE user_id=? AND reply_channel=? AND session_generation=? AND kind=? ORDER BY rowid DESC LIMIT 1',
       original.actor, original.replyChannel, original.generation, original.kind);
