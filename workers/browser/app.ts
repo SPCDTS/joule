@@ -720,7 +720,7 @@ export function renderSource(source: C.Sources["sources"][number], view: C.Sourc
   const editing = state.editingSource === source.id && state.sourceForms[source.id];
   const form = editing || (state.sourceForms[source.id] = sourceForm(source));
   const runs = view.runs.filter(run => run.source === source.id);
-  const title = source.id === "gmail" ? "Gmail" : source.id;
+  const title = source.id === "gmail" ? "Gmail" : source.id === "mailbox" ? "Joule 邮箱" : source.id;
   const card = el("div", { className: "source" }, [
     el("div", { className: "source-head" }, [
       el("strong", { text: title }),

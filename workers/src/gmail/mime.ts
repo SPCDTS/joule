@@ -1,4 +1,5 @@
 import { Type, type Static } from "typebox";
+import { ADDRESS_PATTERN } from "../mail/model";
 import { GmailError } from "./http";
 
 const Header = Type.Object({ name: Type.String(), value: Type.String() });
@@ -45,7 +46,7 @@ function addresses(value: string): string {
     const address = named?.[2] ?? trimmed;
     const name = named?.[1]?.trim();
     // 保守接受常见邮箱；不支持 quoted local-part、注释、地址组或含逗号的显示名。
-    if (address.length > 254 || !/^[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+)*@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+$/u.test(address) ||
+    if (address.length > 254 || !ADDRESS_PATTERN.test(address) ||
         (name && (name.length > 200 || /["\\:;()]/u.test(name)))) throw new GmailError("input");
     if (!name) return address;
     return `${/^[\x20-\x7e]*$/u.test(name) ? `"${name}"` : encodedWords(name)} <${address}>`;
@@ -67,7 +68,7 @@ export function buildMime(draft: MailDraft, reply?: ReplyHeaders): string {
   return `${headers.join("\r\n")}\r\n\r\n${body}\r\n`;
 }
 
-function htmlText(html: string): string {
+export function htmlText(html: string): string {
   const entities: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };
   return html.replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/giu, "")
     .replace(/<(?:br\b[^>]*|\/(?:p|div|li|h[1-6]))\s*>/giu, "\n").replace(/<[^>]*>/gu, "")

@@ -5,6 +5,7 @@ import { threadView, workspaceView } from "./read-views";
 import { ADMIN_PAGE_SIZE } from "./pagination";
 import { workspaceRoutes } from "./workspace-routes";
 import { createMcpAdminRoutes } from "./mcp-routes";
+import { MAIL_ROUTES } from "./mail-routes";
 import { CLOUDFLARE_ROUTES } from './cloudflare-routes';
 import { MCP_SERVER_ROUTES } from "./mcp-servers-routes";
 import { CUA_ROUTES } from './cua-routes';
@@ -153,6 +154,7 @@ export const ADMIN_ROUTES: AdminRoute[] = [
   ...CUA_ROUTES,
   ...SKILL_RUNTIME_ROUTES,
   ...CLOUDFLARE_ROUTES,
+  ...MAIL_ROUTES,
   ...accessRoutes(),
   ...workspaceRoutes({forThread:async(thread,ctx)=>{
     const stub=ctx.env.THREAD.getByName(thread), view=workspaceView(ctx.env,thread);

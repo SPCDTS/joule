@@ -23,6 +23,13 @@ npm run check
 
 实际部署编码沙箱需要可用的 Docker；这是构建 Cloudflare coding 镜像的依赖，不是恢复旧 Docker Compose 服务。
 
+## 启用 Joule 邮箱
+
+1. 在 Cloudflare Email Service 为选定域名接入 Email Routing 和 Email Sending，并按控制台提示验证 DNS。已有其他邮箱服务的域名应先核对 MX 记录。[接入收信](https://developers.cloudflare.com/email-service/get-started/route-emails/) · [接入发信](https://developers.cloudflare.com/email-service/get-started/send-emails/)
+2. 在 GitHub 的 `workers` 部署环境设置变量 `MAIL_DOMAIN`（例如 `mail.example.com`）和 `MAIL_ZONE_ID`（所属 DNS 区域的 ID）。本地部署也可在部署档案的 `vars` 中填写。部署脚本根据实际 Worker 名称配置路由目标，并添加 `MAILER` 发信绑定。
+3. 创建仅限目标 Zone、具有 **Email Routing Rules Write** 权限的 API 令牌，在 Joule Worker 的 Secrets 中保存为 `MAIL_ROUTING_TOKEN`。此令牌用于管理员点击创建时登记精确地址规则。[路由 API](https://developers.cloudflare.com/api/resources/email_routing/subresources/rules/methods/create/)
+4. 完成部署后，进入「管理 → 任务与事件 → Joule 邮箱」，填写邮箱名称并点击「创建邮箱」。之后每个新地址均在此创建。Workers Free 可主动发给账号内已验证的目的地址，主动发给其他收件人需要 Workers Paid。[套餐说明](https://developers.cloudflare.com/email-service/platform/pricing/)
+
 ## 凭据与 NapCat
 
 私有配置不进入 Git。`.env.example` 只列上传脚本使用的配置名；真实 `.env`、`secrets/` 继续由 Git 忽略。

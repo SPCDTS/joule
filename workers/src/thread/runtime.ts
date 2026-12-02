@@ -28,6 +28,7 @@ import { ThreadMcp } from '../mcp';
 import type { McpAuthority, McpToolSelection } from '../mcp/access';
 import { createScheduleExtension, type ScheduleAccess } from '../schedule/tools';
 import type { ScheduleConversation } from '../schedule/types';
+import { createMailTools } from '../mail/tools';
 import { createGmailTools } from '../gmail/tools';
 import { cleanOutgoing } from '../send-clean';
 import { createWebPageTool } from '../tools/web-page';
@@ -59,7 +60,7 @@ const context = BACKGROUND_CONTEXT;
 const WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
 const WEB_SEND_RULE = "回复通道：本轮来自已通过管理口令认证的网页管理员，不是 QQ 消息。与原 QQ 会话共享上下文；默认省略 target，回复只展示在网页，不向 QQ 发送。仅当管理员明确要求向 QQ 发送消息或文件时，才在 send_message / send_file 中填写 target（如 qq:group:ID 或 qq:private:ID）发往对应 QQ 会话，并在发送后省略 target 再调用 send_message（传 final:true）在网页向管理员汇报结果。用户只能看到 send_message 写入的文字/图片和 send_file 发送的工作区附件，不得用其他工具绕过此入口。网页与 QQ 消息均按纯文本原样显示，不渲染 Markdown 链接，严禁写入内置联网搜索的内部引用标记（如 turn…search、turn…view、cite）。";
 const REPLY_GUARD_PROMPT = "系统提示：你刚才直接输出的文字用户看不到，且本轮尚未调用 send_message 或 send_file 发送任何内容。若需要将上述内容回复给用户，请立即调用 send_message 发送纯文本回复；若本轮确实无需对外回复，请直接结束且不要输出正文。";
-const EVENT_MODEL_TOOLS = new Set(["send_message", "qq_context", "mem_search", "gmail_search", "gmail_read", "web_page", "read_skill",
+const EVENT_MODEL_TOOLS = new Set(["send_message", "qq_context", "mem_search", "gmail_search", "gmail_read", "mail_list", "mail_read", "web_page", "read_skill",
   "codemode"]);
 
 export type Runtime = { harness: Harness; root: Conversation; registry: Registry; selection: ModelSelection; profile: ToolProfile; mcp?: ThreadMcp; recovered: boolean; switchCompacting?: boolean };
@@ -119,6 +120,10 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
   const storage = await openDurableObjectSqliteStorage(host.observedStorage, { prefix: "pi_" });
   host.installProjection();
   const registry = createRegistry();
+  const ownerMailTurn = async (api: ToolExecutionApi, callContext: Context): Promise<TurnKind | undefined> => {
+    const input = await host.currentInput(harness, api, api.conversationId, callContext);
+    return input ? host.ownerTurnKind(input) : undefined;
+  };
   const remindedInputs = new Set<string>();
   registry.install(trace.extension);
   registry.install(monitor.extension);
@@ -215,10 +220,9 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
       const source = await host.database.get<InboundRow>("SELECT * FROM inbound WHERE turn_id=? AND platform_message_id=? AND user_id=? ORDER BY rowid DESC LIMIT 1", binding.turnId, binding.messageId, binding.userId);
       if (!source) throw new Error("memory_source_denied");
       return host.env.THREAD.getByName(ns).rememberFromOwner(ns, input, options, { inputId: source.message_id, generation: source.session_generation });
-    }, onForget: () => host.scheduleProfileSelfHeal?.() }), ...(memory.ns === "owner" ? createGmailTools(async (api, callContext) => {
-      const input = await host.currentInput(harness, api, api.conversationId, callContext);
-      return input ? host.ownerTurnKind(input) : undefined;
-    }, () => host.env.EVENTS.getByName("main")) : []),
+    }, onForget: () => host.scheduleProfileSelfHeal?.() }), ...(memory.ns === "owner" ? [
+      ...createGmailTools(ownerMailTurn, () => host.env.EVENTS.getByName("main")), ...createMailTools(ownerMailTurn, host.env),
+    ] : []),
     agentSendTool(async (args, seed, api, c) => {
       const input = await host.currentInput(harness, api, api.conversationId, c);
       if (!input) throw new Error("agent_input_missing");

@@ -9,7 +9,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 
 // 部署档案只携带环境身份；绑定、迁移、构建规则仍只有 wrangler.jsonc 一份来源。
-export function deploymentConfig(base, profile) {
+export function deploymentConfig(base, profile, env = {}) {
   if (!object(base) || !object(profile) || Object.keys(profile).some(key => !['name', 'routes', 'r2_buckets', 'vars'].includes(key))) {
     throw new Error('部署档案仅允许 name、routes、r2_buckets、vars');
   }
@@ -20,7 +20,15 @@ export function deploymentConfig(base, profile) {
   if (!Array.isArray(profile.r2_buckets) || profile.r2_buckets.length !== 1 || profile.r2_buckets[0]?.binding !== 'ASSETS'
     || !/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(profile.r2_buckets[0]?.bucket_name ?? '')) throw new Error('请配置 ASSETS 的 R2 桶');
   if (profile.routes !== undefined && (!Array.isArray(profile.routes) || profile.routes.some(route => !object(route) || typeof route.pattern !== 'string'))) throw new Error('routes 格式无效');
-  return { ...base, ...profile, vars: { ...base.vars, ...profile.vars } };
+  const vars = { ...base.vars, ...profile.vars };
+  const domain = (vars.MAIL_DOMAIN || env.MAIL_DOMAIN || '').trim().toLowerCase();
+  const zone = (vars.MAIL_ZONE_ID || env.MAIL_ZONE_ID || '').trim();
+  if (domain || zone) {
+    if (!/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(domain) || !/^[a-f0-9]{32}$/.test(zone))
+      throw new Error('启用邮箱需要有效的 MAIL_DOMAIN 与 MAIL_ZONE_ID');
+    Object.assign(vars, { MAIL_DOMAIN: domain, MAIL_ZONE_ID: zone, MAIL_WORKER: profile.name });
+  }
+  return { ...base, ...profile, vars, ...(domain ? { send_email: [{ name: 'MAILER' }] } : {}) };
 }
 
 export async function prepareDeployment(profilePath, registerClient = false) {
@@ -29,7 +37,7 @@ export async function prepareDeployment(profilePath, registerClient = false) {
   const base = parse(source, errors, { allowTrailingComma: true });
   if (errors.length) throw new Error('wrangler.jsonc 无效');
   const profile = JSON.parse(await readFile(resolve(root, profilePath), 'utf8'));
-  const config = deploymentConfig(base, profile);
+  const config = deploymentConfig(base, profile, process.env);
   if (registerClient) config.vars.DEVICE_CLOUDFLARE_OAUTH_CLIENT_ID = await ensureCloudflareClient(config.vars);
   const path = resolve(root, 'wrangler.deploy.json');
   await writeFile(path, JSON.stringify(config, null, 2) + '\n', 'utf8');

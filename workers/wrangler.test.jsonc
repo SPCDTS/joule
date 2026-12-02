@@ -11,6 +11,7 @@
   // */5：外部事件轮询兜底（Gmail 推送优先）；UTC 19:30 = 北京 03:30：聊天摘要与清理、记忆整理、审计保留（src/maintenance）。
   // index.ts 的 scheduled 按 cron 字符串分派
   "triggers": { "crons": ["*/5 * * * *", "30 19 * * *"] },
+  "send_email": [{ "name": "MAILER" }],
   "r2_buckets": [{ "binding": "ASSETS", "bucket_name": "joule-bucket" }],
   "durable_objects": {
     "bindings": [
@@ -43,6 +44,10 @@
   // QQ_OWNER、NAPCAT_TOKEN、DEEPSEEK_API_KEY、OAUTH_STORE_KEY 等都是 secrets（wrangler secret put），不写在这里
   "vars": {
     "JOULE_COMMIT": "dev",
+    "MAIL_DOMAIN": "mail.example.test",
+    "MAIL_WORKER": "joule",
+    "MAIL_ZONE_ID": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "MAIL_ROUTING_TOKEN": "synthetic-test-token",
     "PUBLIC_ORIGIN": "https://agent.spcdts.dev",
     "QQ_GROUP_MENTIONS": true,
     "MEMORY_EXTRACT_MODEL": "",

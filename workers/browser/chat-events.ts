@@ -47,7 +47,7 @@ function githubRef(ref: string) {
 
 function eventItem(source: string, item: EventItem) {
   const time = el("time", { title: "事件时间（北京时间）", text: item.time });
-  if (source === "gmail") return el("li", { className: "event-item mail-item" }, [
+  if (source === "gmail" || source === "mailbox") return el("li", { className: "event-item mail-item" }, [
     el("h4", { text: item.title || "（无主题）" }),
     el("div", { className: "event-byline" }, [el("span", { text: item.actor }), time]),
     item.summary ? el("p", { text: item.summary }) : null,
@@ -85,7 +85,7 @@ function githubAction(summary: string) {
 }
 
 export function eventContent(source: string, batch: EventBatch, key: string, open: boolean): HTMLElement {
-  const unit = source === "gmail" ? "封邮件" : "条事件";
+  const unit = source === "gmail" || source === "mailbox" ? "封邮件" : "条事件";
   const partial = batch.items.length < batch.count;
   const metadata: string[] = [];
   if (source === "event") metadata.push(batch.source);

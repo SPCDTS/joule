@@ -1,3 +1,6 @@
+import { MailStore } from "../mail/store";
+import type { Incoming } from "../mail/messages";
+import type { SendDraft } from "../mail/model";
 import { DurableObject } from "cloudflare:workers";
 import { GitHubConnections } from "../github/connections";
 import { GitHubCapabilities } from "../github/capabilities";
@@ -55,7 +58,8 @@ export class EventsDO extends DurableObject<Env> {
   private readonly githubConnections: GitHubConnections;
   private readonly auth: GmailAuth;
   private readonly gmail: GmailClient;
-  private readonly sources: ReadonlyMap<string, EventSource>;
+  private readonly mail: MailStore;
+  private readonly sources: Map<string, EventSource>;
   private readonly polls = new Map<string, Promise<void>>();
   private readonly again = new Set<string>();
   private readonly sends = new Map<string, Promise<GmailResult>>();
@@ -73,10 +77,34 @@ export class EventsDO extends DurableObject<Env> {
       related:delivery=>this.githubConnections.related(delivery),
       lifecycle:delivery=>this.githubConnections.lifecycle(delivery),
     });
+    this.mail = new MailStore(this.sql, env);
     this.auth = new GmailAuth(this.sql, env);
     this.gmail = new GmailClient(this.auth);
     this.sources = new Map<string, EventSource>([["gmail", { id: "gmail", configured: () => this.auth.configured(), poll: (cursor, limit, signal) => this.gmail.events(cursor, limit, signal) }], ["github", { id: "github", configured: () => this.githubConnections.configured() }]]);
+    if (this.mail.settings().addresses.length) this.registerMailSource();
     for (const id of this.sources.keys()) this.sql.exec("INSERT OR IGNORE INTO event_source (id, settings_json) VALUES (?, ?)", id, JSON.stringify(id === 'github' ? DEFAULT_GITHUB.settings : DEFAULT_SETTINGS));
+  }
+
+  private registerMailSource() {
+    this.sources.set("mailbox", { id: "mailbox", configured: () => true });
+    this.sql.exec("INSERT OR IGNORE INTO event_source(id,settings_json) VALUES('mailbox',?)", JSON.stringify(DEFAULT_SETTINGS));
+  }
+  mailSettings() { return this.mail.settings(); }
+  async createMailbox(local: string) {
+    const address = await this.mail.create(local);
+    this.registerMailSource();
+    return address;
+  }
+  hasMailbox(address: string) { return this.mail.has(address); }
+  mailList(address: string, before?: number) { return this.mail.list(address, before); }
+  mailMessage(id: string) { return this.mail.message(id); }
+  sendMail(draft: SendDraft) { return this.mail.send(draft); }
+  async receiveMail(message: Incoming) {
+    if (!this.mail.receive(message)) return;
+    await this.accept("mailbox", [{ source: "mailbox", externalId: message.id, ref: message.id, occurredAt: Date.now(),
+      kind: "email", title: message.subject, actor: message.sender, summary: "寄给 " + message.mailbox, labels: ["INBOX"] }], message.id);
+    this.mail.markNotified(message.id);
+    await this.schedule();
   }
 
   refreshGitHubCapabilities(force=false) { return this.githubCapabilities.refresh(force); }
@@ -368,6 +396,7 @@ export class EventsDO extends DurableObject<Env> {
   async tick(): Promise<void> {
     const sync = this.githubConnections.configured() ? this.githubConnections.sync() : Promise.resolve();
     for (const id of this.sources.keys()) {
+      if (id === "mailbox") continue;
       if (id === "github") await sync;
       await this.poll(id);
     }
