@@ -145,7 +145,7 @@ export function cuaQueryAllowed(tool: string, args: unknown, spaces?: readonly s
   return !spaces || spaces.includes(args.space);
 }
 const toolList = Type.Array(Type.Object({
-  name:Type.String(), description:Type.String(), inputSchema:Type.Optional(Type.Record(Type.String(), Type.Unknown())),
+  name:Type.String(), description:Type.Optional(Type.String()), inputSchema:Type.Optional(Type.Record(Type.String(), Type.Unknown())),
   outputSchema:Type.Optional(Type.Record(Type.String(), Type.Unknown())),annotations:Type.Optional(Type.Record(Type.String(),Type.Unknown())),
 }));
 const driverDirectory = Type.Object({service:Type.Literal('driver'), tools:toolList});
@@ -240,7 +240,7 @@ export async function cuaResult(tool: string, args: Record<string,unknown>, remo
           .filter(t => !native || (caps.some(c => c === androidCapability(t.name)) && (!filterName || t.name === filterName || t.name.includes(filterName))))
           .map(({ name, description, inputSchema, outputSchema, annotations }) => ({
             name,
-            description,
+            description: description ?? '',
             ...(inputSchema ? { inputSchema } : {}),
             ...(native && outputSchema ? { outputSchema } : {}),
             ...(native && annotations ? { annotations } : {}),

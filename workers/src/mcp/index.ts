@@ -130,7 +130,7 @@ export class ThreadMcp {
     await this.loadGrantedCuaTools();
   }
   private bootstrapCuaCatalog(entry: Entry): void {
-    if (entry.server.id !== 'cua' || entry.catalog || !this.config.cuaAndroid?.devices.length || !entry.server.tools.allow.some(isCuaTool)) return;
+    if (entry.server.id !== 'cua' || this.config.cuaDesktop || entry.catalog || !this.config.cuaAndroid?.devices.length || !entry.server.tools.allow.some(isCuaTool)) return;
     const tools = CUA_ANDROID_BASE_TOOLS.filter(t => entry.server.tools.allow.includes(t.name));
     if (!tools.length) return;
     entry.catalog = makeCatalog(entry.server, tools, this.config.limits).revision;
@@ -166,11 +166,13 @@ export class ThreadMcp {
   // 从管理台探测过的契约构建首次工具目录。初次实际调用仍须连接设备桥并核对最新契约。
   private async loadGrantedCuaTools() {
     const entry = this.entries.get('cua'), scope = this.scope;
-    if (!scope || scope === 'owner' || !this.config.cuaSpaces?.length || !entry?.server.access.revision || entry.catalog ||
+    const enabled = scope === 'owner' ? Boolean(this.config.cuaAndroid?.devices.length) : Boolean(this.config.cuaSpaces?.length);
+    if (!scope || !enabled || !entry?.server.access.revision || entry.catalog ||
         !entry.server.tools.allow.some(isCuaTool)) return;
     return entry.loadingCatalog ??= this.env.REGISTRY.getByName('main').cuaDirectoryToolsJson(scope,entry.server.access.revision,serverDigest(entry.server))
       .then(json => {
-        if (!json || this.stopped || this.entries.get('cua') !== entry || !this.config.cuaSpaces?.length || entry.catalog) return;
+        const stillEnabled = scope === 'owner' ? Boolean(this.config.cuaAndroid?.devices.length) : Boolean(this.config.cuaSpaces?.length);
+        if (!json || this.stopped || this.entries.get('cua') !== entry || !stillEnabled || entry.catalog) return;
         const tools = ListToolsResultSchema.parse(JSON.parse(json)).tools;
         entry.catalog = makeCatalog(entry.server,tools,this.config.limits).revision;
         this.install(entry,entry.catalog);
@@ -247,11 +249,32 @@ export class ThreadMcp {
       }).catch(() => {});
     }
   }
+  private async evictIdle(activeEntry?: Entry, activeSpace?: string): Promise<void> {
+    const now = Date.now(), idleMs = this.config.limits.idleMs;
+    for (const other of this.entries.values()) {
+      const arcPending = [...(other.lanes?.values() ?? [])].reduce((sum, lane) => sum + lane.pending, 0);
+      const mainPending = other.pending - arcPending;
+      if (other.connection && (mainPending <= 0 || (other === activeEntry && !activeSpace && (other.server.id !== "cua" || mainPending === 1))) && now - other.lastUsed >= idleMs) {
+        const connection = other.connection;
+        other.connection = undefined;
+        other.changed++;
+        await connection.close().catch(() => {});
+      }
+      if (other.arcConnections) {
+        for (const [id, cached] of [...other.arcConnections.entries()]) {
+          const lanePending = other.lanes?.get(id)?.pending ?? 0;
+          const selfIdle = other === activeEntry && id === activeSpace && lanePending <= 1;
+          if ((lanePending === 0 || selfIdle) && now - cached.lastUsed >= idleMs) {
+            other.arcConnections.delete(id);
+            await cached.connection.close().catch(() => {});
+          }
+        }
+      }
+    }
+  }
   private async connect(entry: Entry, signal: AbortSignal): Promise<McpConnection> {
     // 在下一次请求时回收，不占用 P1b 的抽取 alarm，也不靠常驻计时器阻止 DO 休眠。
-    for (const other of this.entries.values()) if (other.connection && (other.pending === 0 || (other === entry && (other.server.id !== "cua" || other.pending === 1))) && Date.now() - other.lastUsed >= this.config.limits.idleMs) {
-      await other.connection.close(); other.connection = undefined; other.changed++;
-    }
+    await this.evictIdle(entry);
     if (entry.connection?.reverseDisconnected) { await entry.connection.close(); entry.connection = undefined; }
     if (!entry.connection) {
       await this.reserved(async()=>{entry.connection = await McpConnection.open(entry.server, this.env, this.config.limits, signal, () => { entry.changed++; });});
@@ -263,13 +286,8 @@ export class ThreadMcp {
   private async connectArc(entry: Entry, space: string, signal: AbortSignal): Promise<McpConnection> {
     const device = this.config.cuaAndroid?.devices.find(d => d.space === space && d.enabled);
     if (!device) throw new Error("denied");
+    await this.evictIdle(entry, space);
     const pool = entry.arcConnections ??= new Map();
-    for (const [id, cached] of pool) {
-      if (id !== space && !entry.lanes?.get(id)?.pending && Date.now() - cached.lastUsed >= this.config.limits.idleMs) {
-        pool.delete(id);
-        await cached.connection.close().catch(() => {});
-      }
-    }
     const existing = pool.get(space);
     if (existing && existing.revision === device.revision) {
       existing.lastUsed = Date.now();
@@ -413,7 +431,7 @@ export class ThreadMcp {
           this.bootstrapCuaCatalog(entry);
         } else if (entry.server.id === 'cua' && tool.name === 'list_spaces' && this.config.cuaAndroid?.devices.length) {
           try { connection = await prepare(); }
-          catch { this.bootstrapCuaCatalog(entry); connection = undefined; }
+          catch { connection = undefined; }
         } else {
           connection = await prepare();
         }
@@ -505,7 +523,7 @@ export class ThreadMcp {
               if (!await currentAccess()) throw new Error('denied');
               signal.throwIfAborted();
               if (tool.name === 'list_tools') {
-                const tools = await activeArcConn.listTools(signal);
+                const tools = (await activeArcConn.listTools(signal)).map(t => ({ ...t, description: t.description ?? '' }));
                 return { content: [{ type: 'text' as const, text: JSON.stringify({ service: 'driver', tools }) }] };
               }
               dispatched = mutation;

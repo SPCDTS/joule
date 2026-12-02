@@ -138,7 +138,7 @@ export class AndroidDeviceStore {
 
   async put(input: unknown, oauthStatus: OAuthStateCheck): Promise<
     | { status: "ok"; device: AndroidDeviceView }
-    | { status: "invalid" | "invalid_url" | "conflict" | "token_required" | "device_limit" }
+    | { status: "invalid" | "invalid_url" | "conflict" | "token_required" | "device_limit" | "unconfigured" }
   > {
     if (!Check(AndroidDevicePutInput, input)) return { status: "invalid" };
     const space = normalizeAndroidSpace(input.id);
@@ -175,6 +175,7 @@ export class AndroidDeviceStore {
     if (input.auth === "oauth") {
       secret = null;
     } else if (rawToken.length > 0) {
+      if (!this.vault.configured) return { status: "unconfigured" };
       secret = await this.vault.encrypt(JSON.stringify({ Authorization: "Bearer " + rawToken }), JSON.stringify([serverId, revision]));
     }
 

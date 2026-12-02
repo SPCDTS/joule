@@ -87,7 +87,8 @@ export const CUA_ROUTES: AdminRoute[] = [
       const input = await readAdminBody(request, AndroidDevicePutInput, { maxBytes: 16384 });
       const result = await env.REGISTRY.getByName('main').cuaAndroidPut(input);
       if (result.status !== 'ok') {
-        throw new HttpError(result.status === 'conflict' ? 409 : 400, result.status);
+        const status = result.status === 'conflict' ? 409 : result.status === 'unconfigured' ? 503 : 400;
+        throw new HttpError(status, result.status);
       }
       return adminJson({ device: result.device });
     },

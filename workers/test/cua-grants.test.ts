@@ -11,6 +11,8 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { CallToolRequestSchema, ListToolsRequestSchema, type CallToolResult, type JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js';
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 import worker from '../src/index';
+import { RegistryDO } from '../src/registry';
+import type { Env } from '../src/env';
 import { connect,event,input } from './helpers';
 import {approveInConsole} from './private-approval-browser.fixture.mjs';
 import { createSubagentCapabilityHost } from '../src/mcp/delegated';
@@ -1134,7 +1136,17 @@ it('纯 Android ARC 模式无需桌面 VPS 桥即可多设备按 space 路由、
       return { content: [{ type: 'text' as const, text: `private-${originTag}` }], structuredContent: { origin: originTag } };
     };
     const { spy } = stubArcEndpoints({
-      'https://arc-a.example.test': { token: 'tok-a', onCall: onCall('a') },
+      'https://arc-a.example.test': {
+        token: 'tok-a',
+        tools: [
+          { name: 'android_get_screen_state', description: 'screen', inputSchema: { type: 'object' } },
+          { name: 'android_tap', inputSchema: { type: 'object' } } as unknown as { name: string; description: string; inputSchema: Record<string, unknown> },
+          { name: 'android_get_clipboard', description: 'clip', inputSchema: { type: 'object' } },
+          { name: 'android_open_uri', description: 'uri', inputSchema: { type: 'object' } },
+          { name: 'android_unknown', inputSchema: { type: 'object' } } as unknown as { name: string; description: string; inputSchema: Record<string, unknown> },
+        ],
+        onCall: onCall('a'),
+      },
       'https://arc-b.example.test': { token: 'tok-b', onCall: onCall('b') },
       'https://arc-c.example.test': { token: 'tok-c', onCall: onCall('c') },
       'https://arc-d.example.test': { token: 'tok-d', onCall: onCall('d') },
@@ -1189,10 +1201,12 @@ it('纯 Android ARC 模式无需桌面 VPS 桥即可多设备按 space 路由、
         expect(JSON.stringify(relist)).toContain('already_dispatched');
         expect(JSON.stringify(relist)).not.toContain('合成小米');
 
-        // list_tools 过滤掉高危/未审查工具（android_open_uri, android_unknown）
+        // list_tools 过滤掉高危/未审查工具（android_open_uri, android_unknown），且容忍缺失可选 description
         const toolsRes = await mcp.invoke({ name: tool('list_tools'), args: { space: a, service: 'driver' }, operationId: 'lt-a' }, async () => who);
-        const toolNamesListed = ((toolsRes.structuredOutput as { tools: Array<{ name: string }> }).tools).map(t => t.name);
+        const toolsListed = (toolsRes.structuredOutput as { tools: Array<{ name: string; description?: string }> }).tools;
+        const toolNamesListed = toolsListed.map(t => t.name);
         expect(toolNamesListed.sort()).toEqual(['android_get_clipboard', 'android_get_screen_state', 'android_tap']);
+        expect(toolsListed.find(t => t.name === 'android_tap')?.description).toBe('');
 
         // 截图自动保存 R2 并输出 imageId
         const shot = await go(a, 'shot');
@@ -1254,6 +1268,7 @@ it('桌面与 Android ARC 混合模式：合并目录、过滤伪造 android ID�
         return { content: [{ type: 'text', text: JSON.stringify([{ id: device, name: 'mac-mini', os: 'macos', status: 'ready' }, { id: 'android:spoofed', name: 'evil', os: 'android', status: 'ready' }]) }] };
       }
     });
+    let activeWs = ws;
     const who: McpAuthority = { scope: 'owner', kind: 'message', actor: 'owner', owner: true, generation: 1, replyChannel: 'qq' };
     try {
       const savedTok = await putArcDevice({ id: 'hybrid-tok', name: '主力机', url: 'https://arc-hybrid-tok.example.test/mcp', auth: 'token', token: 'tok-hybrid' });
@@ -1280,17 +1295,80 @@ it('桌面与 Android ARC 混合模式：合并目录、过滤伪造 android ID�
       dirView = await (await admin('devices')).json<CuaDirectory>();
       expect(dirView.devices.find(d => d.id === phoneOauth)?.status).toBe('ready');
 
+      // 混部模式：桌面与 Android 同时存在时，restore/captureCapabilities 保留 space_bash 等桌面专属工具；
+      // 桌面离线回退到 Android 后，恢复在线可立即切回桌面（不被 5 分钟 TTL 屏蔽），且跨池空闲淘汰共享 connections 上限
+      const db = new DurableObjectSqliteDatabase(state.storage);
+      await db.exec(MCP_CATALOG_SCHEMA + 'CREATE TABLE IF NOT EXISTS events(at INTEGER,kind TEXT,detail TEXT)');
+      const onlineConfig = await registry.mcpConfig('owner');
+      const hybridMcp = new ThreadMcp(db, env, createRegistry(), async () => who,
+        { ...onlineConfig, servers: onlineConfig.servers.filter(s => s.id === 'cua') },
+        { scope: 'owner', current: (sid, d) => registry.mcpServerCurrent(sid, d) });
+      try {
+        await hybridMcp.restore();
+        const snap = await hybridMcp.captureCapabilities(who);
+        expect(snap.tools.some(t => t.startsWith('mcp_cua_space_bash_'))).toBe(true);
+        const lsName = snap.tools.find(t => t.startsWith('mcp_cua_list_spaces_'))!;
+        const bashName = snap.tools.find(t => t.startsWith('mcp_cua_space_bash_'))!;
+        const callName = snap.tools.find(t => t.startsWith('mcp_cua_call_tool_'))!;
+
+        const bothOnline = await hybridMcp.invoke({ name: lsName, args: {}, operationId: 'h-both-1' }, async () => who);
+        expect(JSON.stringify(bothOnline.structuredOutput)).toContain(device);
+        expect(JSON.stringify(bothOnline.structuredOutput)).toContain(phoneToken);
+        const bash1 = await hybridMcp.invoke({ name: bashName, args: { space: device, command: 'uname' }, operationId: 'h-bash-1' }, async () => who);
+        expect(bash1.isError).not.toBe(true);
+        expect(JSON.stringify(bash1)).toContain('bash:uname');
+
+        ws.close(1000);
+        const offlineList = await hybridMcp.invoke({ name: lsName, args: {}, operationId: 'h-ls-off' }, async () => who);
+        expect(JSON.stringify(offlineList.structuredOutput)).toContain(phoneToken);
+        expect(JSON.stringify(offlineList.structuredOutput)).not.toContain(device);
+        expect((await hybridMcp.invoke({ name: callName, args: { space: phoneToken, service: 'driver', tool: 'android_tap', arguments: {} }, operationId: 'h-tok-1' }, async () => who)).isError).not.toBe(true);
+
+        const reconnected = await connectDirectory(name => {
+          if (name === 'list_spaces') {
+            return { content: [{ type: 'text', text: JSON.stringify([{ id: device, name: 'mac-mini', os: 'macos', status: 'ready' }]) }] };
+          }
+        });
+        activeWs = reconnected.ws;
+        const onlineList = await hybridMcp.invoke({ name: lsName, args: {}, operationId: 'h-ls-on' }, async () => who);
+        expect(JSON.stringify(onlineList.structuredOutput)).toContain(device);
+        expect(JSON.stringify(onlineList.structuredOutput)).toContain(phoneToken);
+        const bash2 = await hybridMcp.invoke({ name: bashName, args: { space: device, command: 'pwd' }, operationId: 'h-bash-on' }, async () => who);
+        expect(bash2.isError).not.toBe(true);
+        expect(JSON.stringify(bash2)).toContain('bash:pwd');
+
+        // 跨池空闲连接淘汰：connections=1, idleMs=1 时，打开过的 ARC 连接空闲超时后可直接被桌面/另一台设备复用而不报 connections_busy
+        const tightMcp = new ThreadMcp(db, env, createRegistry(), async () => who,
+          { ...onlineConfig, limits: { ...onlineConfig.limits, connections: 1, idleMs: 1 }, servers: onlineConfig.servers.filter(s => s.id === 'cua') },
+          { scope: 'owner', current: (sid, d) => registry.mcpServerCurrent(sid, d) });
+        try {
+          await tightMcp.restore();
+          const tSnap = await tightMcp.captureCapabilities(who);
+          const tCall = tSnap.tools.find(t => t.startsWith('mcp_cua_call_tool_'))!;
+          const tBash = tSnap.tools.find(t => t.startsWith('mcp_cua_space_bash_'))!;
+          expect((await tightMcp.invoke({ name: tCall, args: { space: phoneToken, service: 'driver', tool: 'android_tap', arguments: {} }, operationId: 'tight-1' }, async () => who)).isError).not.toBe(true);
+          await new Promise(resolve => setTimeout(resolve, 10));
+          expect((await tightMcp.invoke({ name: tCall, args: { space: phoneOauth, service: 'driver', tool: 'android_tap', arguments: {} }, operationId: 'tight-2' }, async () => who)).isError).not.toBe(true);
+          await new Promise(resolve => setTimeout(resolve, 10));
+          const deskTight = await tightMcp.invoke({ name: tBash, args: { space: device, command: 'echo ok' }, operationId: 'tight-3' }, async () => who);
+          expect(deskTight.isError).not.toBe(true);
+          expect(JSON.stringify(deskTight)).toContain('bash:echo ok');
+        } finally {
+          await tightMcp.close();
+        }
+      } finally {
+        await hybridMcp.close();
+      }
+
       // 分配桌面与 Android 给群，轮换桌面凭据只清桌面授权，不误伤 Android 授权
       expect((await admin('device-grants', { space: device, scopes: [scope], expectedRevision: dirView.revision })).status).toBe(200);
       expect((await admin('device-grants', { space: phoneToken, scopes: [scope], expectedRevision: (await registry.cuaGrantsList()).revision })).status).toBe(200);
+      activeWs.close(1000);
       const cuaRow = await registry.mcpServerGet(id);
       await registry.mcpCredentialPut(id, cuaRow.revision, { Authorization: 'Bearer ' + 'z'.repeat(43) });
       expect((await registry.cuaGrantsList()).grants).toEqual([{ scope, spaces: [phoneToken], capabilities: { [phoneToken]: [] } }]);
 
-      // 离线桌面桥时，Android 仍可通过统一 cua 入口调用，并带上 OAuth / Token 凭据
-      ws.close(1000);
-      const db = new DurableObjectSqliteDatabase(state.storage);
-      await db.exec(MCP_CATALOG_SCHEMA + 'CREATE TABLE IF NOT EXISTS events(at INTEGER,kind TEXT,detail TEXT)');
+      // 桌面轮换停用后，Android 仍可通过统一 cua 入口调用，并带上 OAuth / Token 凭据
       const config = await registry.mcpConfig('owner');
       const mcp = new ThreadMcp(db, env, createRegistry(), async () => who,
         { ...config, servers: config.servers.filter(s => s.id === 'cua') },
@@ -1303,7 +1381,25 @@ it('桌面与 Android ARC 混合模式：合并目录、过滤伪造 android ID�
         const r2 = await mcp.invoke({ name: callName, args: { space: phoneOauth, service: 'driver', tool: 'android_tap', arguments: {} }, operationId: 'h-oauth' }, async () => who);
         expect(r1.isError).not.toBe(true);
         expect(r2.isError).not.toBe(true);
-        expect(seenAuth).toEqual(['tok:Bearer tok-hybrid', 'oauth:Bearer oauth-access-42']);
+        expect(seenAuth).toEqual([
+          'tok:Bearer tok-hybrid',
+          'tok:Bearer tok-hybrid',
+          'oauth:Bearer oauth-access-42',
+          'tok:Bearer tok-hybrid',
+          'oauth:Bearer oauth-access-42',
+        ]);
+
+        // 缺少 OAUTH_STORE_KEY 时显式返回 503 unconfigured，而非 500
+        await runInDurableObject(registry, async (_inst, regState) => {
+          const unconfiguredReg = new RegistryDO(regState, { ...env, OAUTH_STORE_KEY: undefined });
+          const unconfiguredRes = await worker.fetch(new Request(`${env.PUBLIC_ORIGIN}/admin/cua/android/devices`, {
+            method: 'PUT',
+            headers: { Authorization: 'Bearer synthetic-admin', 'Content-Type': 'application/json' },
+            body: JSON.stringify({ id: 'no-vault', url: 'https://arc-novault.example.test/mcp', auth: 'token', token: 'tok' }),
+          }), { ...adminEnv(), REGISTRY: { getByName: () => unconfiguredReg } as unknown as Env['REGISTRY'] });
+          expect(unconfiguredRes.status).toBe(503);
+          expect(await unconfiguredRes.json()).toEqual({ error: 'unconfigured' });
+        });
 
         // 更换某台 Android 设备的 URL 会自动清除其旧授权并让旧子 agent 快照失效
         await putArcDevice({ id: 'hybrid-tok', name: '主力机', url: 'https://arc-hybrid-tok.example.test/mcp?v=2', auth: 'token', token: 'tok-hybrid-2', expectedRevision: savedTok.device.revision });
@@ -1315,7 +1411,7 @@ it('桌面与 Android ARC 混合模式：合并目录、过滤伪造 android ID�
         await mcp.close();
       }
     } finally {
-      try { ws.close(1000); } catch {}
+      try { activeWs.close(1000); } catch {}
       spy.mockRestore();
     }
   });

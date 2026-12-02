@@ -497,6 +497,9 @@ test('Android（ARC）设备可在未启用桌面桥时添加、测试连接与�
     if (path.endsWith('/test') && init.method === 'POST') {
       return Response.json({ ok: true, totalTools: 10, supportedTools: 8, byCap: { screen: 2, interaction: 3, sensitive: 3 } });
     }
+    if (path.endsWith('/oauth/start') && init.method === 'POST') {
+      return Response.json({ url: 'https://arc.example.test/oauth/authorize?state=st1' });
+    }
     if (path.startsWith('/admin/cua/android/devices/') && init.method === 'DELETE') {
       view.devices = [];
       return Response.json({ removed: true });
@@ -529,6 +532,25 @@ test('Android（ARC）设备可在未启用桌面桥时添加、测试连接与�
   assert.ok(card);
   await page.click(buttonWithText(card, '测试连接'));
   assert.match(cardBySpace(page, 'android:phone-1').textContent, /受管支持 8 个/);
+
+  // 切换到 OAuth 模式并触发 OAuth 登录；当 window.open 被拦截返回 null 时，设备卡直接显示可点击的授权链接
+  await page.click(buttonWithText(cardBySpace(page, 'android:phone-1'), '编辑'));
+  const authSelect = panel.querySelector('select');
+  authSelect.value = 'oauth';
+  authSelect.dispatchEvent(new page.window.Event('change'));
+  panel.querySelector('form').dispatchEvent(new page.window.Event('submit', { cancelable: true }));
+  await page.settle();
+  const prevOpen = globalThis.window?.open;
+  globalThis.window = { open: () => null };
+  try {
+    await page.click(buttonWithText(cardBySpace(page, 'android:phone-1'), 'OAuth 授权'));
+  } finally {
+    if (prevOpen === undefined) delete globalThis.window;
+    else globalThis.window = { open: prevOpen };
+  }
+  const link = cardBySpace(page, 'android:phone-1').querySelector('a[href="https://arc.example.test/oauth/authorize?state=st1"]');
+  assert.ok(link);
+  assert.equal(link.textContent, '打开 OAuth 授权页');
 
   await page.click(buttonWithText(cardBySpace(page, 'android:phone-1'), '删除'));
   await page.click(buttonWithText(cardBySpace(page, 'android:phone-1'), '确认删除'));

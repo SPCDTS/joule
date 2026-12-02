@@ -237,7 +237,7 @@ export class RegistryDO extends DurableObject<Env> {
   cuaAssigned(scope:string, serverRevision?:string) { return MCP_CONFIG.enabled ? this.cuaGrants.assigned(scope,serverRevision) : []; }
   cuaGrantVersions(scope:string, serverRevision?:string): Record<string,string> { return MCP_CONFIG.enabled ? this.cuaGrants.grantVersions(scope,serverRevision) : {}; }
   cuaDirectoryToolsJson(scope:string, serverRevision:string, configDigest:string) {
-    if (!this.cuaAssigned(scope,serverRevision).length) return;
+    if (scope !== 'owner' && !this.cuaAssigned(scope,serverRevision).length) return;
     return this.mcpServers.cuaDirectoryToolsJson(configDigest)
       ?? (this.androidDevices.listEnabledSync().devices.length > 0 ? JSON.stringify({ tools: CUA_ANDROID_BASE_TOOLS }) : undefined);
   }

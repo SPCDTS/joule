@@ -86,6 +86,7 @@ const savingSpaces = new Set<string>();
 const testingSpaces = new Set<string>();
 const deletingSpaces = new Set<string>();
 const testResultsBySpace = new Map<string, AndroidTestReport>();
+const oauthUrlsBySpace = new Map<string, string>();
 const updating = new Map<string, { epoch: number; token: string; done: Promise<void> }>();
 
 function pendingNameWrites() {
@@ -128,6 +129,7 @@ function clearAllCuaState() {
   testingSpaces.clear();
   deletingSpaces.clear();
   testResultsBySpace.clear();
+  oauthUrlsBySpace.clear();
   activeFilter = 'all';
   searchQuery = '';
   $('cua-setup-token').value = '';
@@ -690,6 +692,7 @@ function renderDeviceCardNode(view: CuaDirectory, card: Device, scopes: ScopeCho
     const arc = card.arc;
     const isTesting = testingSpaces.has(card.id);
     const confirmingDelete = deletingSpaces.has(card.id);
+    const oauthUrl = oauthUrlsBySpace.get(card.id);
     const report = testResultsBySpace.get(card.id);
     const reportText = report
       ? report.ok
@@ -716,6 +719,15 @@ function renderDeviceCardNode(view: CuaDirectory, card: Device, scopes: ScopeCho
               text: arc.ready ? '重新授权 OAuth' : 'OAuth 授权',
               disabled: isBusy || !arc.enabled,
               onclick: () => void oauthAndroidDevice(card.id),
+            })
+          : null,
+        arc.auth === 'oauth' && oauthUrl
+          ? el('a', {
+              className: 'btn compact primary',
+              href: oauthUrl,
+              target: '_blank',
+              rel: 'noopener noreferrer',
+              text: '打开 OAuth 授权页',
             })
           : null,
         el('button', {
@@ -1157,10 +1169,16 @@ async function oauthAndroidDevice(space: string) {
   try {
     const { url } = await readApi(AndroidOAuthResponse, 'POST', `/admin/cua/android/devices/${encodeURIComponent(space)}/oauth/start`, undefined, isCurrent);
     if (!isCurrent()) return;
-    if (typeof window !== 'undefined' && typeof window.open === 'function') {
-      window.open(url, '_blank', 'noopener,noreferrer');
-    }
-    show('已生成 OAuth 登录链接，请在新窗口（或手机 ARC）同意授权后点击「刷新设备与分配」。', 'info');
+    oauthUrlsBySpace.set(space, url);
+    const popup = typeof window !== 'undefined' && typeof window.open === 'function'
+      ? window.open(url, '_blank', 'noopener,noreferrer')
+      : null;
+    show(
+      popup
+        ? '已生成 OAuth 登录链接并尝试打开新窗口，请在手机 ARC 同意授权后点击「刷新设备与分配」。'
+        : '已生成 OAuth 登录链接（浏览器拦截弹窗时请直接点击设备卡中的「打开 OAuth 授权页」），授权后点击「刷新设备与分配」。',
+      'info',
+    );
   } catch (error) {
     if (isCurrent()) fail(error);
   } finally {
@@ -1180,6 +1198,7 @@ async function removeAndroidDevice(space: string, expectedRevision: string) {
     await api('DELETE', `/admin/cua/android/devices/${encodeURIComponent(space)}`, { expectedRevision }, isCurrent);
     if (!isCurrent()) return;
     testResultsBySpace.delete(space);
+    oauthUrlsBySpace.delete(space);
     if (androidDraft?.mode === 'edit' && androidDraft.id === space) clearAndroidForm();
     show('Android 设备已删除。', 'info');
   } catch (error) {
@@ -1306,6 +1325,10 @@ export async function loadCuaGrants() {
 
     // 清理已经不再存在于当前目录且不在已保存授权中的草稿，避免失效设备长期滞留。
     const presentDevices = new Map(mergedDevices(data).all.map(d => [d.id, new Set(d.scopes)]));
+    for (const spaceId of [...oauthUrlsBySpace.keys()]) {
+      const dev = data.devices.find(d => d.id === spaceId);
+      if (!dev || dev.arc?.ready) oauthUrlsBySpace.delete(spaceId);
+    }
     for (const spaceId of [...draftsBySpace.keys()]) {
       if (!presentDevices.has(spaceId)) draftsBySpace.delete(spaceId);
     }
@@ -1385,6 +1408,7 @@ export function initCuaGrants() {
   testingSpaces.clear();
   deletingSpaces.clear();
   testResultsBySpace.clear();
+  oauthUrlsBySpace.clear();
   updating.clear();
   activeFilter = 'all';
   searchQuery = '';
