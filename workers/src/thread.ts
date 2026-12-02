@@ -215,7 +215,7 @@ export class ThreadDO extends DurableObject<Env> {
     await this.initialize();
     return openThreadRuntime({
       env: this.env, ctx: this.ctx, observedStorage: this.observedStorage, database: this.database, skills: this.skills, subagents: this.subagents,
-      namespace: () => this.namespace(), models: () => this.models(), loadSettings: fresh => this.loadSettings(fresh),
+      namespace: () => this.namespace(), models: () => this.models(), modelFetch: this.modelAlarm.fetch, loadSettings: fresh => this.loadSettings(fresh),
       installProjection: () => this.projection.install(), currentInput: (harness, read, id, context) => this.currentInput(harness, read, id, context),
       memoryBinding: (input, ns) => this.memoryBinding(input, ns), sessionGeneration: () => this.sessionGeneration(),
       agentSend: (input, args, seed, ticket) => this.sendAgentMessage(args, seed, input, undefined, ticket),
@@ -677,6 +677,12 @@ export class ThreadDO extends DurableObject<Env> {
       return { status: "queued" };
     }
     return admission.completion;
+  }
+
+  /** QQ 桥接的投递入口：入站行落库并唤醒 alarm 后立即返回，避免桥接长连接 RPC 在整轮期间占用执行 DO 的出站上下文。 */
+  async deliverMessage(input: InboundInput): Promise<"accepted" | "duplicate"> {
+    if ((input.kind ?? "message") !== "message") throw new Error("deliverMessage requires a message input");
+    return this.queueInput(input);
   }
 
   /** 事件服务的投递入口：入站行落库即返回，回合结果由 settle 回报事件服务。 */
@@ -1537,7 +1543,7 @@ export class ThreadDO extends DurableObject<Env> {
     const requested = await this.database.transaction(async () => {
       const requested = await this.ctx.storage.get<boolean>(AGENT_WAKE);
       await this.ctx.storage.delete(AGENT_WAKE);
-      await this.ctx.storage.setAlarm(Date.now() + RECOVERY_MS);
+      await this.ctx.storage.setAlarm(this.modelAlarm.pending ? Date.now() : Date.now() + RECOVERY_MS);
       return requested;
     });
     try {

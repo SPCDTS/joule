@@ -129,7 +129,7 @@ export class BridgeDO extends DurableObject<Env> {
       if(input.target.kind==="group")input.scopeName=await this.groupName(input.target.groupId);
       const target=this.env.THREAD.getByName(thread),{repliedToSelf}=await target.ingest(input);
       if(allowTrigger&&(input.text.trim()||input.media?.length)&&isTriggered(policy,input,repliedToSelf)){
-        this.ctx.waitUntil(target.submit(input).catch(error=>logDiag(this.env,this.ctx,{event:"submit_failed",thread,error,detail:{messageId:input.messageId,length:input.text.length}})));
+        await target.deliverMessage(input);
       }
     },error=>{
       this.ctx.storage.sql.exec("DELETE FROM seen WHERE key=?",key);

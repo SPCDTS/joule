@@ -78,6 +78,7 @@ export interface ThreadRuntimeHost {
   exportAgentFile(input: InboundRow, path: string, scope: string, name?: string): Promise<AssetRef>;
   readAgentFile(input: InboundRow, path: string, options: { offset?: number; limit?: number }): Promise<import("../sandbox/client").ReadResult>;
   models(): MutableModels;
+  modelFetch?: typeof globalThis.fetch;
   loadSettings(fresh?: boolean): Promise<Settings>;
   installProjection(): void;
   currentInput(harness: Harness, read: Pick<Harness, 'snapshot'>, conversationId: Conversation['id'], context: Context): Promise<InboundRow | undefined>;
@@ -226,7 +227,7 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
       return host.agentSend(input, args, seed, ticket);
     }),
     createWebPageTool(),
-    createImageTool({ models: host.models(), repository: new MediaRepository({ bucket: host.env.ASSETS, scope: memory.ns }),
+    createImageTool({ models: host.models(), fetch: host.modelFetch, repository: new MediaRepository({ bucket: host.env.ASSETS, scope: memory.ns }),
       allowed: async (api, c) => { const input = await host.currentInput(harness, api, api.conversationId, c); return !!input && input.kind === "message" && input.session_generation === await host.sessionGeneration(); },
       record: detail => host.audit("generate_image", detail),
     }),
