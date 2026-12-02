@@ -1,4 +1,4 @@
-import {androidCapability,type AndroidCapability} from '../../../runner/android/online.mjs';
+import { androidCapability, type AndroidCapability } from './android';
 import { copyJson } from '@earendil-works/chord/json';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import type { ToolExecutionResult } from '@earendil-works/pi-durable';
@@ -231,11 +231,21 @@ export async function cuaResult(tool: string, args: Record<string,unknown>, remo
     else {
       const block = remote.content[0];
       if (remote.content.length !== 1 || block?.type !== 'text') return mcpFailure('cua_directory_invalid');
-      const data:unknown = JSON.parse(block.text);
-      if (!Check(driverDirectory,data)) return mcpFailure('cua_directory_invalid');
-      const native=typeof args.space==='string' && args.space.startsWith('android:');
-      directory = {tools:data.tools.filter(t=>!native || caps.some(c=>c===androidCapability(t.name))).map(({name,description,inputSchema,outputSchema,annotations}) => ({name,description,
-        ...(inputSchema ? {inputSchema} : {}),...(native && outputSchema?{outputSchema}:{}),...(native && annotations?{annotations}:{})}))};
+      const data: unknown = JSON.parse(block.text);
+      if (!Check(driverDirectory, data)) return mcpFailure('cua_directory_invalid');
+      const native = typeof args.space === 'string' && args.space.startsWith('android:');
+      const filterName = native && typeof args.name === 'string' && args.name ? args.name : undefined;
+      directory = {
+        tools: data.tools
+          .filter(t => !native || (caps.some(c => c === androidCapability(t.name)) && (!filterName || t.name === filterName || t.name.includes(filterName))))
+          .map(({ name, description, inputSchema, outputSchema, annotations }) => ({
+            name,
+            description,
+            ...(inputSchema ? { inputSchema } : {}),
+            ...(native && outputSchema ? { outputSchema } : {}),
+            ...(native && annotations ? { annotations } : {}),
+          })),
+      };
     }
     const structuredOutput = boundedJson(directory,limits.structuredBytes,limits.schemaDepth * 3 + 3);
     return {structuredOutput, output:[{type:'text',text: tool === 'list_spaces' ? '设备卡见 structuredContent.spaces。' : 'Driver 工具目录见 structuredContent.tools。'}]};

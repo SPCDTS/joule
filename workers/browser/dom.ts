@@ -245,7 +245,7 @@ const tags = {
   "open-cua-settings": "button",
   "cua-grants-section": "section",
   "cua-android-add": "button",
-  "cua-android-qr": "div",
+  "cua-android-panel": "div",
   "cua-pair-add": "button",
   "cua-setup-form": "form",
   "cua-setup-token": "input",

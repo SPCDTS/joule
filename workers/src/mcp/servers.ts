@@ -2,7 +2,7 @@ import { Type, type Static } from "typebox";
 import { Check } from "typebox/value";
 import { renderToolSignature } from "@earendil-works/pi-codemode/declarations";
 import { ListToolsResultSchema, type Tool } from "@modelcontextprotocol/sdk/types.js";
-import { MCP_CONFIG, parseMcpConfig, publicOrigin, type McpServerConfig } from "./config";
+import { MCP_CONFIG, parseMcpConfig, publicOrigin, setupUrl as checkSetupUrl, type McpServerConfig } from "./config";
 import { cuaTools, isCuaReadOnlyTool, isCuaTool } from "../cua/discovery";
 import { CuaBridgeToken } from "../cua/contracts";
 import { secretsEqual } from "../auth";
@@ -27,12 +27,8 @@ export class McpSetupError extends Error {
   constructor(readonly code: "invalid" | "not_found" | "conflict" | "probe_required" | "credentials_required") { super("mcp_setup:" + code); }
 }
 export function setupUrl(raw: string): string {
-  let url: URL;
-  try { url = new URL(raw); } catch { throw new McpSetupError("invalid"); }
-  const host = url.hostname.toLowerCase();
-  if (url.protocol !== "https:" || url.username || url.password || url.hash || host === "localhost" || host.endsWith(".localhost")
-    || host.endsWith(".local") || host.startsWith("[") || /^\d+(?:\.\d+)*$/.test(host)) throw new McpSetupError("invalid");
-  return url.href;
+  try { return checkSetupUrl(raw); }
+  catch { throw new McpSetupError("invalid"); }
 }
 
 /** 配置和凭据共用 Registry；mcp.json 只在首次初始化时导入，之后部署不覆盖运行时修改。 */

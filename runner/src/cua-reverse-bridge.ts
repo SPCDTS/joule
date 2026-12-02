@@ -15,8 +15,7 @@ const requestBytes = 700 * 1024;
 const maxImageBytes = 4 * 1024 * 1024;
 const maxErrorTextLength = 4000;
 const sessionId = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
-const androidId = /^android:[a-z0-9-]{1,48}$/;
-const deviceId = /^(?:android:[a-z0-9-]{1,48}|relay:[a-z0-9][a-z0-9-]{6,62}[a-z0-9]|direct:(?:[a-zA-Z0-9._-]+|\[[0-9a-fA-F:]+\]):[0-9]{1,5})$/;
+const deviceId = /^(?:relay:[a-z0-9][a-z0-9-]{6,62}[a-z0-9]|direct:(?:[a-zA-Z0-9._-]+|\[[0-9a-fA-F:]+\]):[0-9]{1,5})$/;
 const jobIdPattern = /^[A-Za-z0-9._-]{1,128}$/;
 const envKeyPattern = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
 const driverToolPattern = /^[a-zA-Z0-9_.-]{1,128}$/;
@@ -107,15 +106,14 @@ export function registration(env: NodeJS.ProcessEnv) {
 }
 
 /** SDK 管理会话头、Content-Type、JSON 及 SSE。代理只访问启动配置中的同一个本机 socket。 */
-function localFetch(socketPath: string, lifetime:AbortSignal): FetchLike {
+function localFetch(socketPath: string): FetchLike {
   return async (url, init = {}) => {
     if (String(url) !== localMcp.href) throw new Error('local_endpoint_required');
     // 发现服务不发布订阅通知；SDK 支持服务端拒绝独立 GET 事件流。
     if (init.method === 'GET') return new Response(null, {status:405});
     if (init.method !== 'POST' && init.method !== 'DELETE') throw new Error('local_method_denied');
     if (init.body != null && (typeof init.body !== 'string' || Buffer.byteLength(init.body) > requestBytes)) throw new Error('request_limit');
-    const localLimit=init.method==='DELETE' ? AbortSignal.timeout(2_000) : AbortSignal.any([lifetime,AbortSignal.timeout(55_000)]);
-    const signal=AbortSignal.any([localLimit,...(init.signal ? [init.signal] : [])]);
+    const signal = init.signal ? AbortSignal.any([init.signal, AbortSignal.timeout(55_000)]) : AbortSignal.timeout(55_000);
     return new Promise<Response>((resolve, reject) => {
       const req = request({ socketPath, path:'/mcp', method:init.method, signal,
         headers:{...Object.fromEntries(new Headers(init.headers)), host:'localhost'} }, res => {
@@ -282,14 +280,12 @@ function spaceCards(data: unknown) {
   });
 }
 
-function driverDirectory(data: unknown, native = false) {
+function driverDirectory(data: unknown) {
   if (!isRecord(data) || data.service !== 'driver' || !Array.isArray(data.tools)) throw invalidDirectory();
   const tools = data.tools.map(row => {
     if (!isRecord(row) || typeof row.name !== 'string' || typeof row.description !== 'string') throw invalidDirectory();
     if (row.inputSchema !== undefined && !isRecord(row.inputSchema)) throw invalidDirectory();
-    return {name:row.name, description:row.description, inputSchema:row.inputSchema,
-      ...(native && isRecord(row.outputSchema)?{outputSchema:row.outputSchema}:{}),
-      ...(native && isRecord(row.annotations)?{annotations:row.annotations}:{})};
+    return {name:row.name, description:row.description, inputSchema:row.inputSchema};
   });
   return {service:'driver',services:['driver'],count:tools.length,tools};
 }
@@ -315,157 +311,29 @@ function validatedImage(data: unknown, mimeType: unknown) {
   return {type:'image' as const, mimeType:detected, data};
 }
 
-function sanitizeCallResult(result: CallToolResult): CallToolResult {
-  if (result.isError) {
-    const message = result.content
-      .flatMap(part => part.type === 'text' ? [part.text] : [])
-      .join('\n')
-      .trim()
-      .slice(0, maxErrorTextLength);
-    return { isError: true, content: [{ type: 'text', text: message || 'Cua 设备操作返回错误。' }] };
-  }
-  const content: CallToolResult['content'] = [];
-  let imageCount = 0;
-  for (const part of result.content) {
-    if (part.type === 'text') {
-      content.push({ type: 'text', text: part.text });
-    } else if (part.type === 'image') {
-      const checked = imageCount < 4 ? validatedImage(part.data, part.mimeType) : undefined;
-      if (checked) {
-        imageCount++;
-        content.push(checked);
-      } else {
-        content.push({ type: 'text', text: '[Cua 图片超出格式或大小限制，已省略]' });
-      }
-    } else if (part.type === 'resource') {
-      content.push({ type: 'text', text: 'text' in part.resource ? `[Cua 资源：${part.resource.uri}]\n${part.resource.text}` : '[Cua 二进制资源已省略]' });
-    } else if (part.type === 'resource_link') {
-      content.push({ type: 'text', text: `[Cua 链接，未访问] ${part.uri}` });
-    } else if (part.type === 'audio') {
-      content.push({ type: 'text', text: '[Cua 音频已省略]' });
-    }
-  }
-  return {
-    content,
-    ...(isRecord(result.structuredContent) ? { structuredContent: result.structuredContent } : {}),
-  };
-}
-
-export interface AndroidDriver {
-  cards(): {id:string; name:string; os:string; status:string}[];
-  control(params:unknown): Record<string,unknown>;
-  invoke(scope:string, name:string, args:Record<string,unknown>, online?:unknown): Promise<unknown>;
-}
 class DirectorySession {
   readonly server = new Server({name:'cua-spaces',version:'1'}, {capabilities:{tools:{}}});
-  private desktop?:ReturnType<DirectorySession['newDesktop']>;
-  private newDesktop() {
-    const lifetime=new AbortController();
-    return {client:new Client({name:'joule-cua-directory',version:'1'}, {capabilities:{}}),lifetime,
-      upstream:new StreamableHTTPClientTransport(localMcp,{fetch:localFetch(this.socketPath,lifetime.signal),
-        reconnectionOptions:{maxRetries:0,initialReconnectionDelay:0,maxReconnectionDelay:0,reconnectionDelayGrowFactor:1}})};
-  }
-  private retiring?:Promise<void>;
-  private discardDesktop() {
-    const prev=this.desktop;
-    if(!prev)return this.retiring;
-    this.desktop=undefined;
-    prev.lifetime.abort(); // abort old reads immediately; only a bounded DELETE may outlive them
-    this.retiring=(async()=>{
-      try {await prev.upstream.terminateSession();}catch{/* peer may already be offline */}
-      finally {await prev.client.close().catch(()=>{});this.retiring=undefined;}
-    })();
-    return this.retiring;
-  }
-  private async desktopClient(signal:AbortSignal) {
-    signal.throwIfAborted();
-    if(this.desktop)return this.desktop.client;
-    if(this.retiring)throw Error('desktop_retiring');
-    // serveConnection admits one operation at a time per logical session.
-    const d=this.newDesktop();this.desktop=d;
-    try {
-      await d.client.connect(d.upstream,{signal,timeout:10_000});
-      if(d.client.getServerVersion()?.name!=='cua-spaces' || !d.client.getServerCapabilities()?.tools) throw Error('wrong_local_server');
-      signal.throwIfAborted();return d.client;
-    } catch(e){this.discardDesktop();throw e;}
-  }
+  readonly client = new Client({name:'joule-cua-directory',version:'1'}, {capabilities:{}});
+  readonly upstream: StreamableHTTPClientTransport;
   readonly controller = new AbortController();
   readonly transport: Transport;
   ready = false;
   done?: Promise<void>;
 
-  private readonly socketPath:string;
-  private readonly android?:AndroidDriver;
-  constructor(socketPath:string,send:(reply:JSONRPCMessage)=>void,android?:AndroidDriver) {
-    this.socketPath=socketPath;this.android=android;
+  constructor(socketPath: string, send: (reply: JSONRPCMessage) => void) {
     this.transport = { async start() {}, async close() { this.onclose?.(); }, async send(reply) { send(reply); } };
-    this.server.setRequestHandler(ListToolsRequestSchema, async (req, { signal }) => {
-      const probe = android ? AbortSignal.any([signal, AbortSignal.timeout(1_200)]) : signal;
-      const wrappers = ['list_spaces', 'list_tools', 'call_tool'];
+    this.upstream = new StreamableHTTPClientTransport(localMcp, {fetch:localFetch(socketPath),
+      reconnectionOptions:{maxRetries:0, initialReconnectionDelay:0, maxReconnectionDelay:0, reconnectionDelayGrowFactor:1}});
+    this.server.setRequestHandler(ListToolsRequestSchema, async (req, {signal}) => {
       try {
-        const client = await this.desktopClient(probe);
-        const page = await client.request({ method: 'tools/list', params: { cursor: req.params?.cursor } }, ListToolsResultSchema, { signal: probe });
-        const names = page.tools.map(t => t.name).filter(n => Object.hasOwn(bridgeTools, n) && (!android || !wrappers.includes(n)));
-        if (android && !req.params?.cursor) names.unshift(...wrappers);
-        return { nextCursor: page.nextCursor, tools: names.map(n => bridgeTools[n]!) };
-      } catch {
-        if (android) void this.discardDesktop(); signal.throwIfAborted();
-        if (android) return { tools: req.params?.cursor ? [] : wrappers.map(n => bridgeTools[n]!) };
-        throw new McpError(ErrorCode.InternalError, '无法读取 Cua 工具目录');
-      }
+        const page = await this.client.request({method:'tools/list',params:{cursor:req.params?.cursor}}, ListToolsResultSchema,{signal});
+        return {nextCursor:page.nextCursor, tools:page.tools.filter(t => Object.hasOwn(bridgeTools,t.name)).map(t => bridgeTools[t.name]!)};
+      } catch { throw new McpError(ErrorCode.InternalError, '无法读取 Cua 工具目录'); }
     });
-    this.server.setRequestHandler(CallToolRequestSchema, async ({ params }, { signal }) => {
+    this.server.setRequestHandler(CallToolRequestSchema, async ({params}, {signal}) => {
       const normalized = parseToolArgs(params.name, params.arguments ?? {});
-      if (!normalized) throw new McpError(ErrorCode.InvalidParams, '不支持此设备操作或参数。');
-      // Only the authenticated native backend owns android: IDs. Never forward these to the desktop socket.
-      if (typeof normalized.space === 'string' && normalized.space.startsWith('android:')) {
-        if (!androidId.test(normalized.space)) throw new McpError(ErrorCode.InvalidParams, 'Android 设备 ID 不合法。');
-        const caller = params._meta?.['joule/caller'];
-        if (!android || !isRecord(caller) || typeof caller.scope !== 'string' || !/^[a-f0-9]{64}$/.test(caller.scope)
-          || (params.name !== 'list_tools' && params.name !== 'call_tool') || normalized.service !== 'driver')
-          throw new McpError(ErrorCode.InvalidParams, 'Android driver unavailable');
-        signal.throwIfAborted();
-        try {
-          if (params.name === 'list_tools') {
-            const result = CallToolResultSchema.parse(await android.invoke(caller.scope, 'list_tools', { space: normalized.space }, caller.android));
-            const rows = result.structuredContent?.tools;
-            if (!Array.isArray(rows)) throw invalidDirectory();
-            const filter = String(normalized.name ?? '').toLowerCase();
-            const tools = rows.filter(t => isRecord(t) && typeof t.name === 'string' && t.name.toLowerCase().includes(filter))
-              .map(t => ({ ...t, description: typeof t.description === 'string' ? t.description : '' }));
-            const catalog = driverDirectory({ service: 'driver', tools }, true);
-            return { content: [{ type: 'text', text: JSON.stringify(catalog) }] };
-          }
-          const result = CallToolResultSchema.parse(await android.invoke(caller.scope, 'call_tool',
-            { space: normalized.space, tool: normalized.tool, arguments: normalized.arguments }, caller.android));
-          signal.throwIfAborted();
-          return sanitizeCallResult(result);
-        } catch (err) {
-          if (isRecord(err) && err.code === 'invalid_params') {
-            throw new McpError(ErrorCode.InvalidParams, 'Android 操作参数不合法。');
-          }
-          throw new McpError(ErrorCode.InternalError, 'Android 操作不可用或结果不确定。');
-        }
-      }
-      let cards: ReturnType<typeof spaceCards> = [];
-      const optional = params.name === 'list_spaces' && android;
-      const probe = optional ? AbortSignal.any([signal, AbortSignal.timeout(1_200)]) : signal;
-      try {cards=spaceCards(await this.readDirectory('list_spaces',{},probe)).filter(card=>!card.id!.startsWith('android:'));}
-      catch(e){if(android)void this.discardDesktop();signal.throwIfAborted();if(!optional) throw e;}
-      if (params.name === 'list_spaces' && android) {
-        // Android unavailability must not suppress desktop cards or close their transport.
-        try {
-          const caller=params._meta?.['joule/caller'];
-          if(isRecord(caller) && caller.scope==='owner') cards.push(...android.cards()); // admin directory only
-          else if(isRecord(caller) && typeof caller.scope==='string' && /^[0-9a-f]{64}$/.test(caller.scope)) {
-            const listed=CallToolResultSchema.parse(await android.invoke(caller.scope,'list_devices',{},caller.android)).structuredContent?.devices;
-            if(Array.isArray(listed)) {
-              const visible=new Set(listed.filter(isRecord).map(d=>d.space));
-              cards.push(...android.cards().filter(c=>visible.has(c.id)));
-            }
-          }
-        } catch { /* omit unavailable Android directory */ }
-      }
+      if (!normalized) throw new McpError(ErrorCode.InvalidParams,'不支持此设备操作或参数。');
+      const cards = spaceCards(await this.readDirectory('list_spaces',{},signal));
       if (params.name === 'list_spaces') return {content:[{type:'text',text:JSON.stringify(cards)}]};
 
       // Cua 还接受裸名称、URL 和未登记的地址。只使用本次目录中的唯一规范 ID。
@@ -482,19 +350,51 @@ class DirectorySession {
     });
   }
 
-  private async forwardOperation(name: string, upstreamArgs: Record<string, unknown>, signal: AbortSignal): Promise<CallToolResult> {
+  private async forwardOperation(name: string, upstreamArgs: Record<string,unknown>, signal: AbortSignal): Promise<CallToolResult> {
     let result: CallToolResult;
     try {
-      result = await (await this.desktopClient(signal)).request({ method: 'tools/call', params: { name, arguments: upstreamArgs } }, CallToolResultSchema, { signal });
+      result = await this.client.request({method:'tools/call',params:{name,arguments:upstreamArgs}},CallToolResultSchema,{signal});
     } catch {
-      throw new McpError(ErrorCode.InternalError, 'Cua 未能完成设备操作。', { reason: 'device_operation_failed' });
+      throw new McpError(ErrorCode.InternalError,'Cua 未能完成设备操作。',{reason:'device_operation_failed'});
     }
-    return sanitizeCallResult(result);
+    if (result.isError) {
+      const message = result.content
+        .flatMap(part => part.type === 'text' ? [part.text] : [])
+        .join('\n')
+        .trim()
+        .slice(0, maxErrorTextLength);
+      return {isError:true, content:[{type:'text', text:message || 'Cua 设备操作返回错误。'}]};
+    }
+    const content: CallToolResult['content'] = [];
+    let imageCount = 0;
+    for (const part of result.content) {
+      if (part.type === 'text') {
+        content.push({type:'text', text:part.text});
+      } else if (part.type === 'image') {
+        const checked = imageCount < 4 ? validatedImage(part.data, part.mimeType) : undefined;
+        if (checked) {
+          imageCount++;
+          content.push(checked);
+        } else {
+          content.push({type:'text', text:'[Cua 图片超出格式或大小限制，已省略]'});
+        }
+      } else if (part.type === 'resource') {
+        content.push({type:'text', text:'text' in part.resource ? `[Cua 资源：${part.resource.uri}]\n${part.resource.text}` : '[Cua 二进制资源已省略]'});
+      } else if (part.type === 'resource_link') {
+        content.push({type:'text', text:`[Cua 链接，未访问] ${part.uri}`});
+      } else if (part.type === 'audio') {
+        content.push({type:'text', text:'[Cua 音频已省略]'});
+      }
+    }
+    return {
+      content,
+      ...(isRecord(result.structuredContent) ? {structuredContent:result.structuredContent} : {}),
+    };
   }
 
   private async call(name: string, args: Record<string,unknown>, signal: AbortSignal): Promise<CallToolResult> {
     try {
-      const result = await (await this.desktopClient(signal)).request({method:'tools/call',params:{name,arguments:args}},CallToolResultSchema,{signal});
+      const result = await this.client.request({method:'tools/call',params:{name,arguments:args}},CallToolResultSchema,{signal});
       if (!result.isError) return result;
     } catch { /* 上游报错可能包含窗口标题、设备路径或命令输出。 */ }
     const directory = name === 'list_spaces' || name === 'list_tools';
@@ -508,7 +408,8 @@ class DirectorySession {
     try { return JSON.parse(block.text); } catch { throw invalidDirectory(); }
   }
   async start() {
-    if(!this.android) await this.desktopClient(this.controller.signal);
+    await this.client.connect(this.upstream, {signal:this.controller.signal,timeout:10_000});
+    if (this.client.getServerVersion()?.name !== 'cua-spaces' || !this.client.getServerCapabilities()?.tools) throw new Error('wrong_local_server');
     this.controller.signal.throwIfAborted();
     await this.server.connect(this.transport);
     this.ready = true;
@@ -518,14 +419,16 @@ class DirectorySession {
     this.controller.abort();
     this.done = (async () => {
       await this.server.close().catch(() => {});
-      await this.discardDesktop();
+      const deadline = setTimeout(() => { void this.client.close().catch(() => {}); }, 2000);
+      try { await this.upstream.terminateSession(); } catch { /* 断线后会话不能重用。 */ }
+      finally { clearTimeout(deadline); await this.client.close().catch(() => {}); }
     })();
     return this.done;
   }
 }
 
 type Session = { directory: DirectorySession; request?: {id: string | number; timer: NodeJS.Timeout} };
-export function serveConnection(socket: WebSocket, socketPath: string, pairing?: PairingSlots, android?: AndroidDriver) {
+export function serveConnection(socket: WebSocket, socketPath: string, pairing?: PairingSlots) {
   const sessions = new Map<string,Session>();
   let inFlight = 0, closed = false, pongDeadline: NodeJS.Timeout | undefined;
   function send(frame: object) {
@@ -559,11 +462,6 @@ export function serveConnection(socket: WebSocket, socketPath: string, pairing?:
     const msg = parsed.data;
     let s = sessions.get(id);
     // 管理员控制帧独占一次性逻辑连接；普通 MCP 工具会话和 tools/call 都不能进入这里。
-    if (android && !s && msg.method === 'joule/android/pair' && 'id' in msg) {
-      let result:Record<string,unknown>={status:'unavailable'};
-      try { result=android.control(msg.params ?? {}); } catch { /* no private details */ }
-      send({session:id,message:{jsonrpc:'2.0',id:msg.id,result}});return;
-    }
     if (pairing && !s && (msg.method === pairMethod || msg.method === 'cs-agent/cua/pair') && 'id' in msg) {
       let result: Record<string,unknown> = {status:'unavailable'};
       try { result = pairing.request(msg.params ?? {}); } catch { /* 不把本机错误或凭据返回给客户端。 */ }
@@ -595,7 +493,7 @@ export function serveConnection(socket: WebSocket, socketPath: string, pairing?:
         if (active?.directory !== directory || active.directory.done || !('id' in reply) || reply.id !== active.request?.id) return;
         release(active);
         try { send({session:id,message:reply}); } catch { drop(id,true); }
-      },android);
+      });
       s = {directory}; sessions.set(id,s);
     }
     if ('id' in msg) {
@@ -610,12 +508,7 @@ export function serveConnection(socket: WebSocket, socketPath: string, pairing?:
   const heartbeat = setInterval(() => {
     if (closed || socket.readyState !== WebSocket.OPEN) return;
     socket.send('ping');
-    if (!pongDeadline) pongDeadline = setTimeout(() => {
-      // Do not wait for a close handshake on the exact link that stopped answering.
-      void stop();
-      const ws=socket as WebSocket & {terminate?:()=>void};
-      if(ws.terminate) ws.terminate(); else ws.close(4001,'heartbeat');
-    },10_000);
+    if (!pongDeadline) pongDeadline = setTimeout(() => socket.close(4001,'heartbeat'),10_000);
   },30_000);
   const stop = () => {
     closed = true;

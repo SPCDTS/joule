@@ -6,7 +6,7 @@ export const CuaBridgeToken = Type.String({ minLength:32, maxLength:256, pattern
 export const CuaSetupInput = Type.Object({ token:CuaBridgeToken }, {additionalProperties:false});
 export const CuaScope = Type.String({pattern:'^(group|private):[1-9][0-9]{0,19}$'});
 export const CuaDeviceId = Type.String({maxLength:256,
-  pattern:'^(?:android:[a-z0-9-]{1,48}|relay:[a-z0-9][a-z0-9-]{6,62}[a-z0-9]|direct:(?:[a-zA-Z0-9._-]+|\\[[0-9a-fA-F:]+\\]):[0-9]{1,5})$'});
+  pattern:'^(?:android:[a-z0-9][a-z0-9-]{0,47}|relay:[a-z0-9][a-z0-9-]{6,62}[a-z0-9]|direct:(?:[a-zA-Z0-9._-]+|\\[[0-9a-fA-F:]+\\]):[0-9]{1,5})$'});
 export const CuaGrantInput = Type.Object({
   scope:CuaScope, spaces:Type.Array(CuaDeviceId, {uniqueItems:true, maxItems:64}), expectedRevision:Type.String({minLength:1,maxLength:64}),
 }, {additionalProperties:false});
@@ -23,7 +23,7 @@ export type CuaNameInput = Static<typeof CuaNameInput>;
 export const CuaNameResult = Type.Object({name:displayName});
 export const AndroidCap=Type.Union([Type.Literal('screen'),Type.Literal('interaction'),Type.Literal('sensitive')]);
 export const Caps=Type.Array(AndroidCap,{uniqueItems:true,maxItems:3});
-export const CuaCapsInput=Type.Object({scope:CuaScope,space:Type.String({pattern:'^android:[a-z0-9-]{1,48}$'}),caps:Caps,expectedRevision:Type.String({minLength:1,maxLength:64})},{additionalProperties:false});
+export const CuaCapsInput=Type.Object({scope:CuaScope,space:Type.String({pattern:'^android:[a-z0-9][a-z0-9-]{0,47}$'}),caps:Caps,expectedRevision:Type.String({minLength:1,maxLength:64})},{additionalProperties:false});
 export type CuaCapsInput=Static<typeof CuaCapsInput>;
 const Grant = Type.Object({scope:CuaScope, spaces:Type.Array(CuaDeviceId), capabilities:Type.Optional(Type.Record(CuaDeviceId,Caps))});
 export const CuaGrantList = Type.Object({revision:Type.String(), grants:Type.Array(Grant)});
@@ -33,13 +33,23 @@ export type CuaCard = Static<typeof Card>;
 export function deviceAlias(names: Record<string,string>, id: string): string | undefined {
   if (Object.hasOwn(names,id)) return names[id];
 }
+export const ArcDeviceSummary = Type.Object({
+  url:Type.String(),
+  auth:Type.Union([Type.Literal('token'),Type.Literal('oauth')]),
+  scope:Type.Optional(Type.String()),
+  enabled:Type.Boolean(),
+  revision:Type.String(),
+  credentialSet:Type.Boolean(),
+  ready:Type.Boolean(),
+  oauthStatus:Type.Optional(Type.Union([Type.Literal('ok'),Type.Literal('needed'),Type.Literal('error'),Type.Literal('unconfigured')])),
+});
 export const CuaDirectory = Type.Object({
   setup:Type.Optional(Type.Union([Type.Literal('new'),Type.Literal('pending'),Type.Literal('managed')])),
   bridgeUrl:Type.Optional(Type.String()),
   configured:Type.Boolean(), online:Type.Boolean(), enabled:Type.Boolean(), available:Type.Boolean(),
   error:Type.Optional(Type.Literal('directory_unavailable')),
   tools:Type.Optional(Type.Array(Type.String())),
-  revision:Type.String(), devices:Type.Array(Type.Object({...Card.properties, defaultName:Type.Optional(Type.String()), alias:Type.Optional(displayName), scopes:Type.Array(CuaScope)})),
+  revision:Type.String(), devices:Type.Array(Type.Object({...Card.properties, defaultName:Type.Optional(Type.String()), alias:Type.Optional(displayName), scopes:Type.Array(CuaScope), arc:Type.Optional(ArcDeviceSummary)})),
   grants:Type.Array(Grant), threads:Type.Array(Type.Object({key:CuaScope, name:Type.Optional(Type.String())})),
 });
 export type CuaDirectory = Static<typeof CuaDirectory>;

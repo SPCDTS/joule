@@ -42,7 +42,18 @@ type ServerInput = Static<typeof Server>;
 export type McpServerConfig = ServerInput & { enabled: boolean; transport: ServerInput["transport"] & { headers: Record<string, string>; secretHeaders: Record<string, string> };
   resourceAllow: string[]; tools: { allow: string[]; eventAllow: string[]; readOnly?: string[] } };
 export type OAuthServer = McpServerConfig & { credential: Extract<ServerInput["credential"], { kind: "oauth" }> };
-export type McpConfig = { version: 1; enabled: boolean; servers: McpServerConfig[]; limits: McpLimits; cuaSpaces?: string[] };
+export type McpConfig = {
+  version: 1;
+  enabled: boolean;
+  servers: McpServerConfig[];
+  limits: McpLimits;
+  cuaSpaces?: string[];
+  cuaDesktop?: boolean;
+  cuaAndroid?: {
+    revision: string;
+    devices: Array<{ space: string; name: string; url: string; auth: "token" | "oauth"; scope?: string; enabled: boolean; revision: string; ready: boolean }>;
+  };
+};
 
 export function httpsUrl(value: string): URL {
   const url = new URL(value);
@@ -53,6 +64,14 @@ export function publicOrigin(value: string): string {
   const url = httpsUrl(value);
   if (url.pathname !== "/" || url.search) throw new Error("unconfigured");
   return url.origin;
+}
+export function setupUrl(raw: string): string {
+  let url: URL;
+  try { url = new URL(raw); } catch { throw new Error("mcp_setup:invalid"); }
+  const host = url.hostname.toLowerCase();
+  if (url.protocol !== "https:" || url.username || url.password || url.hash || host === "localhost" || host.endsWith(".localhost")
+    || host.endsWith(".local") || host.startsWith("[") || /^\d+(?:\.\d+)*$/.test(host)) throw new Error("mcp_setup:invalid");
+  return url.href;
 }
 export function parseMcpConfig(value: unknown): McpConfig {
   // 配置错误只给固定分类，避免原始校验错误把误填的凭据带进日志。

@@ -2,7 +2,7 @@
 import {parseHTML} from 'linkedom/worker';
 import {vi,expect} from 'vitest';
 import {ADMIN_PAGE_HTML} from '../src/admin/app.generated.ts';
-export async function approveInConsole(scope,send) {
+export async function approveInConsole(scope,send,remoteFetch) {
   const {window}=parseHTML(ADMIN_PAGE_HTML),doc=window.document;
   const seen=[];
   try {
@@ -11,8 +11,11 @@ export async function approveInConsole(scope,send) {
     vi.stubGlobal('sessionStorage',{getItem:key=>key==='joule-admin-token'?'synthetic-admin':null});
     Object.defineProperty(window.HTMLSelectElement.prototype,'value',{configurable:true,get(){return [...this.options].find(o=>o.hasAttribute('selected'))?.value??this.options[0]?.value??'';},set(value){for(const o of this.options){if(o.value===value)o.setAttribute('selected','');else o.removeAttribute('selected');}}});
     vi.stubGlobal('fetch',async(path,init)=>{
-      if(typeof path!=='string' || !path.startsWith('/admin/'))throw Error('unexpected browser destination');
-      const res=await send(path,init);seen.push([path,res.status]);return res;
+      if(typeof path==='string' && path.startsWith('/admin/')){
+        const res=await send(path,init);seen.push([path,res.status]);return res;
+      }
+      if(remoteFetch)return remoteFetch(path,init);
+      throw Error('unexpected browser destination');
     });
     const ui=await import('../browser/mcp.ts');ui.initMcp();await ui.mcpUiThreads();
     const select=doc.getElementById('mcp-access-thread');

@@ -77,31 +77,20 @@ it("renderQrPng 生成合法 8-bit 灰度二维码 PNG（含四周白边与黑�
   assert.equal(black + white, parsed.width * parsed.height);
 });
 
-it("buildPairingPayload 区分 android JSON 与 mac/windows 接入命令", () => {
+it("buildPairingPayload 生成 mac/windows 桌面接入命令", () => {
   const issued = {
     ticket: `${crypto.randomUUID()}.${Date.now() + 600_000}.${"a".repeat(64)}.${"b".repeat(64)}`,
     expires: Date.now() + 600_000,
     origin: "https://agent.example.test",
   };
 
-  const android = buildPairingPayload("android", issued);
-  assert.equal(android.qrFormat, "json");
-  assert.equal(android.command, undefined);
-  assert.deepEqual(JSON.parse(android.qrText), {
-    v: 1,
-    origin: issued.origin,
-    claimUrl: "https://agent.example.test/cua/join/android/claim",
-    ticket: issued.ticket,
-    expires: issued.expires,
-  });
-
   const mac = buildPairingPayload("mac", issued);
   assert.equal(mac.qrFormat, "command");
-  assert.ok(mac.command?.includes("/cua/join/mac.sh"));
-  assert.ok(mac.command?.includes(issued.ticket));
+  assert.ok(mac.command.includes("/cua/join/mac.sh"));
+  assert.ok(mac.command.includes(issued.ticket));
 
   const win = buildPairingPayload("windows", issued);
   assert.equal(win.qrFormat, "command");
-  assert.ok(win.command?.includes("/cua/join/windows.ps1"));
-  assert.ok(win.command?.includes(issued.ticket));
+  assert.ok(win.command.includes("/cua/join/windows.ps1"));
+  assert.ok(win.command.includes(issued.ticket));
 });

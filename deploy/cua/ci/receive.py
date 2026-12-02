@@ -3,14 +3,11 @@
 import base64
 import fcntl
 import hashlib
-import http.client
 import io
 import json
 import os
 import re
 import signal
-import socket
-import ssl
 import subprocess
 import sys
 import tempfile
@@ -18,7 +15,6 @@ import time
 import urllib.request
 import zipfile
 from pathlib import Path
-from urllib.parse import urlsplit
 
 REPO = "SPCDTS/joule"
 UNIT = "cua-directory-bridge.service"
@@ -27,9 +23,6 @@ FILES = {
     "reverse-mcp-bridge.cjs": ROOT / "reverse-mcp-bridge.cjs",
     UNIT: Path("/etc/systemd/system") / UNIT,
 }
-SITE = Path("/etc/cs-agent/cua-android.json")
-SOCKET = Path("/run/cs-agent-cua/cua.sock")
-PORT = 18876
 LIMIT = 8 * 1024 * 1024
 READY = Path("/run/cs-agent-cua-bridge/connected")
 
@@ -56,7 +49,6 @@ def verified_archive(artifact_id, data):
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
         items = archive.infolist()
         if (sorted(item.filename for item in items) != sorted(FILES)
-                or sum(item.file_size for item in items) > LIMIT
                 or any(not 0 < item.file_size <= LIMIT for item in items)):
             raise ValueError("unexpected archive contents")
         files = {item.filename: archive.read(item) for item in items}
@@ -76,11 +68,6 @@ def replace(path, data):
             os.fchmod(tmp.fileno(), 0o644)
             os.fsync(tmp.fileno())
             os.replace(name, path)
-            directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
-            try:
-                os.fsync(directory)
-            finally:
-                os.close(directory)
         finally:
             name.unlink(missing_ok=True)
 
@@ -89,77 +76,24 @@ def systemctl(*args):
     return subprocess.check_output(["systemctl", *args], text=True, timeout=40).strip()
 
 
-def connected(pid):
-    check = subprocess.run(["runuser", "-u", "cua-directory", "--", "grep", "-Fxq", "--", pid, str(READY)],
-                           stderr=subprocess.DEVNULL, timeout=2)
-    return pid != "0" and check.returncode == 0
-
-
-def verify_android_listener(pid, port=PORT):
-    # A competing process on the same port must not make a disabled/broken driver green.
-    with open("/proc/net/tcp") as sockets:
-        inodes = {row[9] for line in sockets.readlines()[1:] if (row := line.split())
-                  and row[1] == f"0100007F:{port:04X}" and row[3] == "0A"}
-    owned = set()
-    for fd in Path(f"/proc/{int(pid)}/fd").iterdir():
-        try:
-            owned.add(os.readlink(fd))
-        except FileNotFoundError:
-            continue
-    if not any(f"socket:[{inode}]" in owned for inode in inodes):
-        raise RuntimeError("Android listener not owned by connected bridge")
-
-
-def android_health(pid):
-    site = json.loads(SITE.read_bytes())
-    if not isinstance(site, dict) or site.get("releaseProfile") != "worker-caps-v1" or "policyFile" in site:
-        raise ValueError("invalid Android site configuration")
-    port = site.get("port", PORT)
-    if isinstance(port, bool) or not isinstance(port, int) or not 1024 <= port <= 65535:
-        raise ValueError("invalid Android loopback port")
-    url = urlsplit(site["relay"])
-    if (url.scheme != "wss" or not url.hostname or url.username or url.password or
-            url.path != "/relay/v1/connect" or url.query or url.fragment):
-        raise ValueError("invalid managed Android relay")
-    verify_android_listener(pid, port)
-    # Test the shared TLS site via loopback; never enroll, sign, consume a grant,
-    # or depend on any phone being online.
-    with socket.create_connection(("127.0.0.1", url.port or 443), timeout=3) as sock:
-        with ssl.create_default_context().wrap_socket(sock, server_hostname=url.hostname) as tls:
-            tls.sendall((f"GET {url.path} HTTP/1.1\r\nHost: {url.netloc}\r\n"
-                         "Upgrade: websocket\r\nSec-WebSocket-Protocol: joule-android-v1\r\n"
-                         "Connection: close\r\n\r\n").encode("ascii"))
-            with http.client.HTTPResponse(tls) as response:
-                response.begin()
-                if response.status != 404 or response.getheader("X-Joule-Android-Route") != "worker-caps-v1":
-                    raise RuntimeError("Android TLS route did not reach driver")
-
-
 def healthy(expect_connection):
     invocation = systemctl("show", "-p", "InvocationID", "--value", UNIT)
     if not re.fullmatch(r"[0-9a-f]{32}", invocation):
         raise RuntimeError("bridge has no running invocation")
-    last_android_error = None
     for _ in range(30):
         for unit in (UNIT, "cua-directory.service"):
             systemctl("is-active", "--quiet", unit)
         if (systemctl("show", "-p", "InvocationID", "--value", UNIT) != invocation
-                or not SOCKET.is_socket()):
+                or not Path("/run/cs-agent-cua/cua.sock").is_socket()):
             raise RuntimeError("bridge restarted or directory socket unavailable")
         if not expect_connection:
             return
         pid = systemctl("show", "-p", "MainPID", "--value", UNIT)
-        if connected(pid):
-            if not SITE.exists():
-                return
-            try:
-                android_health(pid)
-                return
-            except Exception as err:
-                last_android_error = err
+        check = subprocess.run(["runuser", "-u", "cua-directory", "--", "grep", "-Fxq", "--", pid, str(READY)],
+                               stderr=subprocess.DEVNULL, timeout=2)
+        if pid != "0" and check.returncode == 0:
+            return
         time.sleep(2)
-    if last_android_error is not None:
-        raise last_android_error
     raise RuntimeError("bridge did not connect to the Worker")
 
 

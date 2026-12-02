@@ -8,14 +8,14 @@ import { renderQrPng } from "../shared/qrcode-png";
 
 export interface CuaPairingDeps {
   allowed(api: ToolExecutionApi, context: Context): Promise<boolean>;
-  issue(platform: "android" | "mac" | "windows"): Promise<IssuedPairing>;
+  issue(): Promise<IssuedPairing>;
   repository: Pick<MediaRepository, "put">;
   audit(detail: object): Promise<unknown>;
 }
 
 const Parameters = Type.Object(
   {
-    platform: Type.Union([Type.Literal("android"), Type.Literal("mac"), Type.Literal("windows")]),
+    platform: Type.Union([Type.Literal("mac"), Type.Literal("windows")]),
   },
   { additionalProperties: false },
 );
@@ -26,7 +26,7 @@ const FAILURE_MESSAGES: Record<string, string> = {
   conflict: "Cua 配置已更新，请稍后重试。",
 };
 
-/** 仅限 owner 交互回合调用；签发一次性 10 分钟设备接入票据并渲染为私有 R2 二维码图片。 */
+/** 仅限 owner 交互回合调用；签发一次性 10 分钟桌面设备接入票据并渲染为私有 R2 二维码图片。 */
 export function createCuaPairingExtension(deps: CuaPairingDeps) {
   // 审计异常不应覆盖已经签发的接入二维码资产。
   const audit = (detail: object) => deps.audit(detail).catch(() => { console.error({ event: "cua_pairing_audit_failed" }); });
@@ -40,13 +40,13 @@ export function createCuaPairingExtension(deps: CuaPairingDeps) {
         callers: ["model", "tools"],
         parameters: Parameters,
         description:
-          "仅限 owner 私聊或鉴权 owner 网页调用：为新设备签发一次性（10 分钟有效）Cua 接入二维码 PNG（存为本会话私有媒体资产并返回 send.images）。platform='android' 编码供 Termux/ARC 解析的结构化 JSON（v、origin、claimUrl、ticket、expires）；'mac'/'windows' 编码桌面接入命令并返回 command。生成后请立即通过 send_message 的 images 发送二维码并提醒主人不要转发给他人；中断后不要自动重试。",
+          "仅限 owner 私聊或鉴权 owner 网页调用：为新的 mac/windows 桌面设备签发一次性（10 分钟有效）Cua 接入命令与二维码 PNG（存为本会话私有媒体资产并返回 send.images）；Android 设备请在管理台「Cua 设备与会话授权」直接登记 ARC 地址。生成后请立即通过 send_message 的 images 发送二维码并提醒主人不要转发给他人；中断后不要自动重试。",
         execute: async ({ platform }, api, context): Promise<ToolExecutionResult> => {
           if (!await deps.allowed(api, context)) {
             return { isError: true, output: [{ type: "text", text: "此工具仅限 owner 私聊交互回合或鉴权的 owner 网页；本轮请勿重试。" }] };
           }
           try {
-            const issued = await deps.issue(platform);
+            const issued = await deps.issue();
             const payload = buildPairingPayload(platform, issued);
             const png = renderQrPng(payload.qrText);
             const ref = await deps.repository.put({
@@ -64,9 +64,7 @@ export function createCuaPairingExtension(deps: CuaPairingDeps) {
               expiresInMinutes: 10,
               image: ref,
               send: { images: [ref.id] },
-              ...(payload.command
-                ? { command: payload.command }
-                : { qrSchema: ["v", "origin", "claimUrl", "ticket", "expires"] }),
+              command: payload.command,
             };
             return { output: [{ type: "text", text: JSON.stringify(body) }] };
           } catch (error) {

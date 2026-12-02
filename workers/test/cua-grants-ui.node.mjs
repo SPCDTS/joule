@@ -471,42 +471,96 @@ test('仅启用 Cua：私聊审批独立于通用授权编辑器，按钮审批�
   assert.equal(seen.filter(([verb])=>verb==='POST').length,1);assert.ok(!seen.some(([,path])=>path.startsWith('/admin/mcp/access?')));
 });
 
-test('Android 配对按钮只显式签发一次，隐藏后页面不再保留图片，不写授权',async t=>{
-  const page=mountDom(ADMIN_PAGE_HTML,{token:'synthetic-admin'}),ui=await bundleModule('browser/cua-grants.ts');
-  const btn=page.document.getElementById('cua-android-add'),box=page.document.getElementById('cua-android-qr');
-  let calls=0;
-  t.mock.method(globalThis,'fetch',async(path,init)=>{
-    if(path==='/admin/cua/devices')return Response.json({setup:'managed',configured:true,enabled:true,online:true,available:true,tools:['list_spaces'],revision:'0',devices:[],threads:[],grants:[],bridgeUrl:'wss://fixture.test/mcp/reverse/cua'});
-    assert.equal(init.method,'POST');assert.equal(path,'/admin/cua/pair/android');calls++;return Response.json({expires:Date.now()+60000,png:'iVBORw=='});
+test('Android（ARC）设备可在未启用桌面桥时添加、测试连接与删除', async t => {
+  const page = mountDom(ADMIN_PAGE_HTML, { token: 'synthetic-admin' }), ui = await bundleModule('browser/cua-grants.ts');
+  const btn = page.document.getElementById('cua-android-add'), panel = page.document.getElementById('cua-android-panel');
+  const view = {
+    setup: 'new', configured: false, enabled: false, online: false, available: false,
+    revision: 'r0', devices: [], threads: [], grants: [],
+  };
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (path, init) => {
+    calls.push([init?.method ?? 'GET', path, init?.body ? JSON.parse(init.body) : undefined]);
+    if (path === '/admin/cua/devices') return Response.json(view);
+    if (path === '/admin/cua/android/devices' && init.method === 'PUT') {
+      const body = JSON.parse(init.body);
+      const space = body.id.startsWith('android:') ? body.id : 'android:' + body.id;
+      const dev = {
+        id: space, name: body.name || body.id, defaultName: body.name || body.id, os: 'android',
+        status: body.auth === 'token' ? 'ready' : 'auth_required', scopes: [],
+        arc: { url: body.url, auth: body.auth, enabled: true, revision: 'rev-' + calls.length, credentialSet: body.auth === 'token', ready: body.auth === 'token', ...(body.auth === 'oauth' ? { oauthStatus: 'needed' } : {}) },
+      };
+      view.devices = [...view.devices.filter(d => d.id !== space), dev];
+      view.available = true;
+      return Response.json({ device: { space, revision: dev.arc.revision } });
+    }
+    if (path.endsWith('/test') && init.method === 'POST') {
+      return Response.json({ ok: true, totalTools: 10, supportedTools: 8, byCap: { screen: 2, interaction: 3, sensitive: 3 } });
+    }
+    if (path.startsWith('/admin/cua/android/devices/') && init.method === 'DELETE') {
+      view.devices = [];
+      return Response.json({ removed: true });
+    }
+    throw Error('unexpected request ' + path);
   });
-  ui.initCuaGrants();await ui.loadCuaGrants();assert.equal(calls,0);await page.click(btn);
-  assert.equal(calls,1);assert.equal(box.hidden,false);assert.equal(box.querySelector('img').getAttribute('src'),'data:image/png;base64,iVBORw==');
-  assert.equal(box.querySelector('a[download="joule-android-pair.png"]').getAttribute('href'),'data:image/png;base64,iVBORw==');
-  assert.ok(!JSON.stringify([...page.storage.values()]).includes('iVBOR'));await page.click(buttonWithText(box,'隐藏二维码'));assert.equal(box.hidden,true);assert.equal(box.querySelector('img'),null);
+
+  ui.initCuaGrants();
+  await ui.loadCuaGrants();
+  assert.equal(btn.disabled, false);
+  await page.click(btn);
+  assert.equal(panel.hidden, false);
+
+  const inputs = panel.querySelectorAll('input');
+  inputs[0].value = 'phone-1'; inputs[0].dispatchEvent(new page.window.Event('input'));
+  inputs[1].value = '小米15'; inputs[1].dispatchEvent(new page.window.Event('input'));
+  inputs[2].value = 'https://phone1.example.test/mcp'; inputs[2].dispatchEvent(new page.window.Event('input'));
+  inputs[3].value = 'arc-secret-token'; inputs[3].dispatchEvent(new page.window.Event('input'));
+  const form = panel.querySelector('form');
+  form.dispatchEvent(new page.window.Event('submit', { cancelable: true }));
+  await page.settle();
+
+  assert.equal(panel.hidden, true);
+  const putCall = calls.find(([m, p]) => m === 'PUT' && p === '/admin/cua/android/devices');
+  assert.deepEqual(putCall[2], {
+    id: 'phone-1', name: '小米15', url: 'https://phone1.example.test/mcp',
+    auth: 'token', token: 'arc-secret-token', enabled: true, expectedRevision: 'absent',
+  });
+  const card = cardBySpace(page, 'android:phone-1');
+  assert.ok(card);
+  await page.click(buttonWithText(card, '测试连接'));
+  assert.match(cardBySpace(page, 'android:phone-1').textContent, /受管支持 8 个/);
+
+  await page.click(buttonWithText(cardBySpace(page, 'android:phone-1'), '删除'));
+  await page.click(buttonWithText(cardBySpace(page, 'android:phone-1'), '确认删除'));
+  assert.equal(calls.some(([m, p]) => m === 'DELETE' && p.includes('android%3Aphone-1')), true);
 });
 
-test('Android 能力针对已分配设备及单个会话保存，其他会话不继承',async t=>{
-  const page=mountDom(ADMIN_PAGE_HTML,{token:'synthetic-admin'}),ui=await bundleModule('browser/cua-grants.ts');
-  const a='android:ui-caps',q='private:123456',g='group:123456',view={setup:'managed',configured:true,enabled:true,online:true,available:true,
-    revision:'initial',devices:[{id:a,name:a,os:'android',status:'ready',scopes:[q,g]}],threads:[{key:q},{key:g}],
-    grants:[{scope:q,spaces:[a],capabilities:{[a]:[]}},{scope:g,spaces:[a],capabilities:{[a]:['screen']}}]};
-  const puts=[];
-  t.mock.method(globalThis,'fetch',async(path,init)=>{
-    if(path==='/admin/cua/devices')return Response.json(view);
-    assert.equal(path,'/admin/cua/capabilities');assert.equal(init.method,'PUT');const body=JSON.parse(init.body);puts.push(body);
-    view.grants[0].capabilities[a]=body.caps;view.revision='after';return Response.json({revision:view.revision,grants:view.grants});
+test('Android 能力针对已分配设备及单个会话保存，其他会话不继承，且离线桌面不影响 Android 能力保存', async t => {
+  const page = mountDom(ADMIN_PAGE_HTML, { token: 'synthetic-admin' }), ui = await bundleModule('browser/cua-grants.ts');
+  const a = 'android:ui-caps', q = 'private:123456', g = 'group:123456', view = {
+    setup: 'new', configured: false, enabled: false, online: false, available: true,
+    revision: 'initial',
+    devices: [{ id: a, name: a, os: 'android', status: 'ready', scopes: [q, g], arc: { url: 'https://phone.example.test/mcp', auth: 'token', enabled: true, revision: 'r1', credentialSet: true, ready: true } }],
+    threads: [{ key: q }, { key: g }],
+    grants: [{ scope: q, spaces: [a], capabilities: { [a]: [] } }, { scope: g, spaces: [a], capabilities: { [a]: ['screen'] } }],
+  };
+  const puts = [];
+  t.mock.method(globalThis, 'fetch', async (path, init) => {
+    if (path === '/admin/cua/devices') return Response.json(view);
+    assert.equal(path, '/admin/cua/capabilities'); assert.equal(init.method, 'PUT'); const body = JSON.parse(init.body); puts.push(body);
+    view.grants[0].capabilities[a] = body.caps; view.revision = 'after'; return Response.json({ revision: view.revision, grants: view.grants });
   });
-  ui.initCuaGrants();await ui.loadCuaGrants();
-  const get=scope=>cardBySpace(page,a).querySelector('[data-native-scope="'+scope+'"]');
-  const checks=get(q).querySelectorAll('input');assert.ok([...checks].every(c=>!c.hasAttribute('checked')));
+  ui.initCuaGrants(); await ui.loadCuaGrants();
+  const get = scope => cardBySpace(page, a).querySelector('[data-native-scope="' + scope + '"]');
+  const checks = get(q).querySelectorAll('input'); assert.ok([...checks].every(c => !c.hasAttribute('checked')));
   assert.ok(get(g).querySelector('input').hasAttribute('checked'));
-  toggleCheckbox(page,checks[1],true);
+  toggleCheckbox(page, checks[1], true);
   // 重渲染（例如搜索筛选）不会丢失未保存的能力勾选草稿
-  const search=page.document.getElementById('cua-search');
-  search.value='ui-caps';search.dispatchEvent(new page.window.Event('input'));
-  assert.equal(get(q).querySelectorAll('input')[1].checked,true);
-  assert.equal(buttonWithText(get(q),'保存此会话能力').disabled,false);
-  await page.click(buttonWithText(get(q),'保存此会话能力'));
-  assert.deepEqual(puts,[{space:a,scope:q,caps:['interaction'],expectedRevision:'initial'}]);
-  assert.deepEqual(view.grants[1].capabilities[a],['screen']);
+  const search = page.document.getElementById('cua-search');
+  search.value = 'ui-caps'; search.dispatchEvent(new page.window.Event('input'));
+  assert.equal(get(q).querySelectorAll('input')[1].checked, true);
+  assert.equal(buttonWithText(get(q), '保存此会话能力').disabled, false);
+  await page.click(buttonWithText(get(q), '保存此会话能力'));
+  assert.deepEqual(puts, [{ space: a, scope: q, caps: ['interaction'], expectedRevision: 'initial' }]);
+  assert.deepEqual(view.grants[1].capabilities[a], ['screen']);
 });

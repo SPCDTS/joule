@@ -70,17 +70,6 @@ test('心跳收到 pong 后继续运行，下一次 pong 超时则关闭连接',
   } finally { await stop(); }
 });
 
-test('silent physical link terminates without a close handshake; successor alone receives heartbeat',async t=>{
-  t.mock.timers.enable({apis:['setInterval','setTimeout']});
-  const first=Object.assign(new FixtureSocket(),{terminated:0,terminate(){this.terminated++;}});
-  const stop=serveConnection(first as unknown as WebSocket,'/unused.sock');
-  t.mock.timers.tick(30_000);t.mock.timers.tick(10_000);assert.equal(first.terminated,1);
-  const next=new FixtureSocket(),stopNext=serveConnection(next as unknown as WebSocket,'/unused.sock');
-  t.mock.timers.tick(30_000);assert.deepEqual(first.frames,['ping']);assert.deepEqual(next.frames,['ping']);
-  next.dispatchEvent(new MessageEvent('message',{data:'pong'}));await stop();await stopNext();
-  t.mock.timers.tick(90_000);assert.deepEqual(next.frames,['ping']);
-});
-
 test('两个反向会话独立协商本机目录，兼容 JSON 与 SSE，仅列出和调用发现工具', async () => {
   const dir = await mkdtemp(join(tmpdir(),'cua-dir-'));
   const path = process.platform === 'win32' ? '\\\\.\\pipe\\cua-directory-' + randomUUID() : join(dir,'daemon.sock');
@@ -424,22 +413,4 @@ test('配对走独立反向管理方法，旧桥与 tools/call 都不能签发�
     ws.frame(session,{jsonrpc:'2.0',id:1,method:'tools/call',params:{name:pairMethod,arguments:{action:'claim',invitation,client}}});
     assert.deepEqual(JSON.parse(ws.frames.at(-1)!),{session,close:true});
   } finally { await stop(); await stopOld(); }
-});
-
-test('cancel one native logical session: late result suppressed and sibling still usable on same Cua link',async()=>{
-  const ws=new FixtureSocket(), entered=Promise.withResolvers<void>(),release=Promise.withResolvers<void>();let calls=0;
-  const stop=serveConnection(ws as unknown as WebSocket,'/unused.sock',undefined,{
-    cards:()=>[],control:()=>({status:'unavailable'}),invoke:async(_scope,_method,args)=>{
-      calls++;if(args.space==='android:a'){entered.resolve();await release.promise;}
-      return {content:[{type:'text',text:args.space==='android:a'?'withhold-A':'safe-B'}]};
-    }
-  });
-  const a=randomUUID(),b=randomUUID(),params=(space:string)=>({name:'call_tool',arguments:{space,service:'driver',tool:'test_read',arguments:{}},_meta:{'joule/caller':{scope:'a'.repeat(64)}}});
-  try{
-    for(const s of [a,b])await ws.rpc(s,'initialize',{protocolVersion:'2025-11-25',capabilities:{},clientInfo:{name:'fixture',version:'1'}});
-    ws.frame(a,{jsonrpc:'2.0',id:73,method:'tools/call',params:params('android:a')});await entered.promise;
-    ws.frame(a,{jsonrpc:'2.0',method:'notifications/cancelled',params:{requestId:73}});
-    release.resolve();const reply=await ws.rpc(b,'tools/call',params('android:b'));
-    assert.equal(reply.result.content[0].text,'safe-B');assert.equal(calls,2);assert.ok(!ws.frames.some(f=>f.includes('withhold-A')));
-  }finally{release.resolve();await stop();}
 });

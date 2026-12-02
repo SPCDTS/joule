@@ -33,7 +33,7 @@ REVERSE_MCP_TOKEN=<管理员生成并在服务凭据中保存的令牌>
 
 ### 通过 GitHub Actions 发布反向桥
 
-每次推送到 `main` 或在 Actions 选中 `main` 手动运行 `ci`，`deploy Cua VPS` 都会核对 VPS 版本。它等待 `workers check` 和本次需要的 Worker 发布成功，用 runner 的锁文件构建自包含桥，并一起发布 bundle、systemd unit、Android 启动配置模板和 Caddy 路由片段；不会发布设备数据或权限。相同内容只检查连接并更新提交记录。原生 Cua 和 Relay 的安装、共享 Caddy 的路由、配对容量和设备凭据由控制机管理员维护。管理台配对还需完成下方「首次配置 VPS 配对入口」。
+每次推送到 `main` 或在 Actions 选中 `main` 手动运行 `ci`，`deploy Cua VPS` 都会核对 VPS 版本。它等待 `workers check` 和本次需要的 Worker 发布成功，用 runner 的锁文件构建桥，并将 bundle 和对应的 systemd unit 一起发布。相同内容只检查连接并更新提交记录。原生 Cua 和 Relay 的安装、共享 Caddy 的路由、配对容量和设备凭据由控制机管理员维护。管理台配对还需完成下方「首次配置 VPS 配对入口」。
 
 **首次接入一台已运行反向桥的 VPS**
 
@@ -56,18 +56,7 @@ REVERSE_MCP_TOKEN=<管理员生成并在服务凭据中保存的令牌>
    ```
 
 3. 在 GitHub 仓库的 **Settings → Environments → vps** 仅放行 `main` 分支，配置四项环境秘密。用 `VPS_HOST`、`VPS_PORT` 填写已经开放的 SSH 地址和端口，`VPS_DEPLOY_KEY` 填写这把专用私钥。`VPS_KNOWN_HOSTS` 填写 `cua-vps ssh-ed25519 <主机公钥>`，主机公钥取自已经核对指纹的管理员 SSH 记录。桥的业务令牌继续由 VPS 上的 `bridge.env` 提供。
-4. 手动运行主分支 `ci` 可重试当前版本。部署会等待本次桥进程成功连接 Worker，并检查目录服务和 Unix socket。升级失败时自动恢复原先的程序和受管配置（授权体系不匹配时 Android 保持禁用）；中断的部署会在下次发布时先恢复。可在 VPS 运行 `cat /opt/cs-agent/cua/.ci-release` 核对最近一次成功的提交，并用 `journalctl -u cua-directory-bridge` 查启动原因。
-
-### Android 选择启用（沿用 2 文件 CI 发布包）
-
-仅桌面主机无需 Caddy 变更、Android 状态、手机或新凭据；`deploy Cua VPS` 仍打包并原子替换 `reverse-mcp-bridge.cjs` 与 `cua-directory-bridge.service` 两个固定文件，直接兼容现有 VPS 接收器。
-
-Android 首次选择启用为 VPS 站点可选配置，不另起第二套反向桥服务（详细手机端操作见 [Android 接入说明](../android/README.md)）：
-1. 保持 `/etc/cs-agent/cua` 为 `0700 root:root` 密钥目录；创建 `/var/lib/cs-agent-cua-android`（`0700 cua-directory:cua-directory`），并在 `/etc/cs-agent/cua-android.json`（`0640 root:cua-directory`）写入站点配置，在 `/etc/cs-agent/cua-android.env`（`0640 root:cua-directory`）写入 `CUA_ANDROID_CONFIG=/etc/cs-agent/cua-android.json`。
-2. 在 Caddy 公网 TLS 站点内桌面 `import join` 前导入 `/etc/caddy/cua-android.caddy`（即 [Caddyfile.inc](../android/Caddyfile.inc)），并确认 `(join)` 包含 `not header Sec-WebSocket-Protocol joule-android-v1`。
-3. 启用了 `/etc/cs-agent/cua-android.json` 时，CI 发布接收器 `receive.py` 在桥连接后额外轮询校验 `127.0.0.1:18876` 监听与回环 TLS `/relay/v1/connect` 路由（仅当出现 `404 + X-Joule-Android-Route: worker-caps-v1` 时视为就绪），失败则自动回滚为上一版本。
-
-本地隔离验收：构建 `npm --prefix runner run build:cua`，运行 `python3 -B -m unittest discover -s deploy/cua/ci` 和 `CADDY_BIN=/absolute/path/to/caddy python3 -B deploy/cua/ci/exercise.py`。后者使用动态分配回环端口、临时 TLS、实际打包桥、独立 Caddy 与正式 `ThreadMcp` / `CuaGrants` 验证仅桌面、启用 Android 与失败回滚。
+4. 手动运行主分支 `ci` 可重试当前版本。部署会等待本次桥进程成功连接 Worker，并检查目录服务和 Unix socket。升级失败时自动恢复原先的 bundle 和 unit；中断的部署会在下次发布时先恢复。可在 VPS 运行 `cat /opt/cs-agent/cua/.ci-release` 核对最近一次成功的提交，并用 `journalctl -u cua-directory-bridge` 查启动原因。
 
 ### 共享 Caddy 时仅开放 443/TCP
 
