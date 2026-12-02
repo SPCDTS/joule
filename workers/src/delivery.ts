@@ -21,7 +21,7 @@ export const SystemIntentSchema = Type.Object({ id: Type.String({ minLength: 1, 
 export type SystemQqIntent = Static<typeof SystemIntentSchema>;
 export type AuthorizedQqIntent = SystemQqIntent & { source: DeliverySource };
 export type DeliveryState = "queued" | "sending" | "sent" | "unknown" | "failed" | "rejected";
-export type Delivery = { id: string; state: DeliveryState; payloadHash: string; createdAt: number; updatedAt: number; messageId?: string; error?: string };
+export type Delivery = { id: string; state: DeliveryState; payloadHash: string; createdAt: number; updatedAt: number; messageId?: string; error?: string; senderId?: string };
 type Row = { id: string; state: DeliveryState; payload_hash: string; payload_json: string; created_at: number; updated_at: number; message_id: string | null; error: string | null; echo: string | null; connection_id: string | null; mention: number; started_at:number|null; sender_id:string|null; operation_at:number };
 export type StoredDelivery = { receipt: Delivery; intent: SystemQqIntent|null; echo: string | null; connectionId: string | null; mention: boolean; attemptedAt:number|null; senderId:string|null };
 
@@ -64,17 +64,17 @@ export class DeliveryStore {
     if(!row)return;
     const value:unknown=JSON.parse(row.payload_json);if(value!==null&&!Check(SystemIntentSchema,value))throw new Error("invalid_stored_delivery");
     return {receipt:{id:row.id,state:row.state,payloadHash:row.payload_hash,createdAt:row.created_at,updatedAt:row.updated_at,
-      ...(row.message_id?{messageId:row.message_id}:{}),...(row.error?{error:row.error}:{})},intent:value,echo:row.echo,connectionId:row.connection_id,mention:row.mention===1,attemptedAt:row.started_at,senderId:row.sender_id};
+      ...(row.message_id?{messageId:row.message_id}:{}),...(row.error?{error:row.error}:{}),...(row.sender_id?{senderId:row.sender_id}:{})},intent:value,echo:row.echo,connectionId:row.connection_id,mention:row.mention===1,attemptedAt:row.started_at,senderId:row.sender_id};
   }
   required(id:string):StoredDelivery {const value=this.get(id);if(!value)throw new Error("delivery_not_found");return value;}
   list(input:{state?:DeliveryState;limit?:number;before?:AdminCursor}={}):Delivery[] {
     const limit=Math.min(200,Math.max(1,input.limit??50)),where:string[]=[],args:(string|number)[]=[];
     if(input.state){where.push("state=?");args.push(input.state);}
     if(input.before){where.push("(created_at<? OR (created_at=? AND id>?))");args.push(input.before.at,input.before.at,input.before.id);}
-    const rows=this.storage.sql.exec<Pick<Row,"id"|"state"|"payload_hash"|"created_at"|"updated_at"|"message_id"|"error">>(
-      "SELECT id,state,payload_hash,created_at,updated_at,message_id,error FROM delivery_intents"+(where.length?" WHERE "+where.join(" AND "):"")+" ORDER BY created_at DESC,id LIMIT ?",...args,limit);
+    const rows=this.storage.sql.exec<Pick<Row,"id"|"state"|"payload_hash"|"created_at"|"updated_at"|"message_id"|"error"|"sender_id">>(
+      "SELECT id,state,payload_hash,created_at,updated_at,message_id,error,sender_id FROM delivery_intents"+(where.length?" WHERE "+where.join(" AND "):"")+" ORDER BY created_at DESC,id LIMIT ?",...args,limit);
     return rows.toArray().map(row=>({id:row.id,state:row.state,payloadHash:row.payload_hash,createdAt:row.created_at,updatedAt:row.updated_at,
-      ...(row.message_id?{messageId:row.message_id}:{}),...(row.error?{error:row.error}:{})}));
+      ...(row.message_id?{messageId:row.message_id}:{}),...(row.error?{error:row.error}:{}),...(row.sender_id?{senderId:row.sender_id}:{})}));
   }
   begin(id:string,echo:string,connectionId:string,target:Target,senderId?:string):StoredDelivery {
     return this.storage.transactionSync(()=>{

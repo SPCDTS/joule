@@ -1,7 +1,7 @@
 import type { Context } from "@earendil-works/chord/context";
 import { Type } from "typebox";
 import { defineExtension, defineTool, type ToolExecutionApi, type ToolExecutionResult } from "@earendil-works/pi-durable";
-import type { InboundMedia } from "../policy";
+import type { InboundMedia, Target } from "../policy";
 import { MediaTrace, mediaErrorDetail, type MediaLog } from "../media/diagnostics";
 import { MediaRepository, type AssetRef } from "../media/repository";
 import { ResourceIdSchema } from "../sandbox/resources";
@@ -21,7 +21,7 @@ export type MediaDeps = {
   repository(api: ToolExecutionApi, context: Context): Promise<MediaRepository>;
   lookup(messageId: string, api: ToolExecutionApi, context: Context, selection?: MediaSelection, trace?: MediaTrace): Promise<InboundMedia[]>;
   sandbox(api: ToolExecutionApi, context: Context, sandboxId?: string): Promise<{ exportAsset(path: string, scope: string, name?: string): Promise<AssetRef> }>;
-  deliver(ref: AssetRef, api: ToolExecutionApi, context: Context): Promise<unknown>;
+  deliver(ref: AssetRef, api: ToolExecutionApi, context: Context, target?: Target): Promise<unknown>;
   record?(kind: "media_recall" | "media_send", detail: object): Promise<unknown>;
   log?: MediaLog;
 };
@@ -105,11 +105,17 @@ export function createMediaExtension(deps: MediaDeps) {
   });
   return defineExtension({ name: "cs.media", tools: [recall(true), recall(false), defineTool({
     name: "send_file", replay: "unsafe", description: "Send a private r2:// object or a committed /work file from this workspace through the current authorized reply route. The file must be at most 10MiB. Owner turns may specify sandboxId to send from an owned Cloudflare resource, including a subagent's assigned workspace. Omit it for the current workspace.",
-    parameters: Type.Object({ path: Type.String({ minLength: 1, maxLength: 1024 }), name: Type.Optional(Type.String({ minLength: 1, maxLength: 255 })), sandboxId: Type.Optional(ResourceIdSchema) }, { additionalProperties: false }),
+    parameters: Type.Object({
+      path: Type.String({ minLength: 1, maxLength: 1024 }),
+      name: Type.Optional(Type.String({ minLength: 1, maxLength: 255 })),
+      sandboxId: Type.Optional(ResourceIdSchema),
+      target: Type.Optional(Type.String({ pattern: "^qq:(group|private):[1-9][0-9]{0,19}$", description: "默认发送到当前回复通道（网页回合省略时只展示在网页）；需发往指定 QQ 会话时填 qq:group:ID 或 qq:private:ID。" })),
+    }, { additionalProperties: false }),
     execute: (args, api, context) => boundary("media_send", api, context, {}, async trace => {
       const repository = await trace.run("repository", () => deps.repository(api, context)), sandbox = await deps.sandbox(api, context, args.sandboxId);
       const ref = await trace.run("export", () => sandbox.exportAsset(args.path, repository.scope, args.name));
-      return text(JSON.stringify(await trace.run("deliver", () => deps.deliver(ref, api, context))));
+      const to: Target | undefined = args.target ? args.target.startsWith("qq:group:") ? { kind: "group", groupId: args.target.slice(9) } : { kind: "private", userId: args.target.slice(11) } : undefined;
+      return text(JSON.stringify(await trace.run("deliver", () => deps.deliver(ref, api, context, to))));
     }),
   })].map(tool => ({ ...tool, callers: ["model"] as const })) });
 }
