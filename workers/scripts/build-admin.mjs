@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 const root = new URL("../", import.meta.url);
 const [result, css, htmlTemplate, landingJs, landingCss, landingTemplate, iconSvg, joulePng, pagination, macJoin, windowsJoin] = await Promise.all([
   build({
-    absWorkingDir: fileURLToPath(root), entryPoints: ["browser/main.ts"], bundle: true,
+    absWorkingDir: fileURLToPath(root), entryPoints: ["browser/main.ts"], bundle: true, minify: true, metafile: true,
     format: "iife", platform: "browser", target: "es2022", write: false,
     legalComments: "none", charset: "utf8", logLevel: "warning",
   }),
@@ -39,6 +39,14 @@ const joulePngBase64 = joulePng.toString("base64");
 const pageHtml = htmlTemplate
   .replace("/*__ADMIN_CSS__*/", () => css.outputFiles[0].text.trim())
   .replace("__ADMIN_PAGE_SIZE__", pageSize);
+// 压缩会重命名 $，因此在实际打包的管理台源文件中校验静态元素引用。
+const pageIds = new Set([...htmlTemplate.matchAll(/\sid="([^"]+)"/g)].map(match => match[1]));
+await Promise.all(Object.keys(result.metafile.inputs).filter(path => path.startsWith("browser/")).map(async path => {
+  const source = await readFile(new URL(path, root), "utf8");
+  for (const [, , id] of source.matchAll(/\$\(\s*(["'])([^"']+)\1\s*\)/g)) {
+    if (!pageIds.has(id)) throw new Error(path + " 引用了页面中不存在的元素 #" + id);
+  }
+}));
 const landingHtml = landingTemplate
   .replace("/*__LANDING_CSS__*/", () => landingCss.outputFiles[0].text.trim());
 await mkdir(new URL("src/admin/", root), { recursive: true });

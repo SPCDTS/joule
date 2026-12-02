@@ -12,9 +12,6 @@ const target = () => cs.chat.thread + "/" + (cs.chat.kind === "thread" ? "thread
 export function resetContextMonitor(clear = false) {
   version++; loading = false; updatedAt = 0; signature = ""; cursor = next = undefined; pages = []; points = [];
   if (clear) expanded = false;
-  $("context-monitor-body").hidden = !expanded;
-  $("context-monitor-toggle").setAttribute("aria-expanded", String(expanded));
-  $("context-monitor-toggle").textContent = expanded ? "收起趋势" : "展开趋势";
   $("context-monitor-note").textContent = cs.chat.kind === "subagent" ? "当前子 agent 的独立上下文" : "当前主会话的上下文";
   $("context-monitor-chart").replaceChildren();
   $("context-monitor-selection").replaceChildren();
@@ -92,14 +89,10 @@ export function drawContextTrend() {
 export function setContextMonitorExpanded(open: boolean) {
   if (expanded === open) return;
   expanded = open;
-  $("context-monitor-body").hidden = !expanded;
-  $("context-monitor-toggle").setAttribute("aria-expanded", String(expanded));
-  $("context-monitor-toggle").textContent = expanded ? "收起趋势" : "展开趋势";
   if (expanded) { drawContextTrend(); void refreshContextMonitor(true); }
 }
 
 export function initContextMonitor() {
-  $("context-monitor-toggle").addEventListener("click", () => setContextMonitorExpanded(!expanded));
   $("context-monitor-refresh").addEventListener("click", () => { cursor = next = undefined; pages = []; void refreshContextMonitor(true); });
   $("context-monitor-older").addEventListener("click", () => { if (next && !loading) { pages.push(cursor); cursor = next; void refreshContextMonitor(true); } });
   $("context-monitor-newer").addEventListener("click", () => { if (pages.length && !loading) { cursor = pages.pop(); void refreshContextMonitor(true); } });

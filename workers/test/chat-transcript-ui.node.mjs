@@ -36,6 +36,65 @@ test("会话对话和刷新使用相同来源标签、待入模项原位更新�
   clearTimeout(cs.timer);
 });
 
+test("会话操作菜单随父子会话切换，归档重置只在确认后提交", async () => {
+  const {document, window, settle} = mountDom(ADMIN_PAGE_HTML, {token:"synthetic-admin-test"});
+  const {cs, initConsole, renderChatHeader} = await bundleModule("browser/console.ts");
+  const requests = [];
+  const confirmations = [];
+  let approve = false;
+  let completeRequest;
+  globalThis.fetch = async (path, options) => {
+    requests.push([path, options.method]);
+    await new Promise(resolve => { completeRequest = resolve; });
+    return Response.json({});
+  };
+  const originalConfirm = globalThis.confirm;
+  globalThis.confirm = message => { confirmations.push(message); return approve; };
+  try {
+    initConsole();
+    await settle();
+    const menu = document.getElementById("chat-actions");
+    const items = () => [...document.querySelectorAll("#chat-actions-content ui-menu-item")].map(item => item.getAttribute("value"));
+    const select = async value => {
+      const pending = [];
+      menu.dispatchEvent(new window.CustomEvent("action", {detail:{value, waitUntil: task => pending.push(task)}}));
+      await Promise.all(pending);
+    };
+    const parent = {kind:"thread", thread:"owner"};
+    cs.chat = parent;
+    renderChatHeader();
+    assert.deepEqual(items(), ["executions", "history", "compact", "reset"]);
+    await select("reset");
+    assert.match(confirmations[0], /归档并重置 owner/);
+    assert.deepEqual(requests, []);
+    cs.chat = {kind:"subagent", thread:"owner", id:"sub-test", summary:"子任务"};
+    renderChatHeader();
+    assert.deepEqual(items(), ["executions"]);
+    await select("reset");
+    await select("compact");
+    assert.equal(confirmations.length, 1);
+    assert.deepEqual(requests, []);
+    cs.chat = parent;
+    renderChatHeader();
+    renderChatHeader();
+    assert.deepEqual(items(), ["executions", "history", "compact", "reset"]);
+    approve = true;
+    const firstReset = select("reset");
+    cs.chat = {kind:"subagent", thread:"owner", id:"sub-test", summary:"子任务"};
+    renderChatHeader();
+    cs.chat = parent;
+    renderChatHeader();
+    const secondReset = select("reset");
+    assert.equal(confirmations.length, 2);
+    assert.deepEqual(requests, [["/admin/threads/owner/reset", "POST"]]);
+    completeRequest();
+    await Promise.all([firstReset, secondReset]);
+  } finally {
+    globalThis.confirm = originalConfirm;
+    clearTimeout(cs.timer);
+  }
+});
+
 test("会话卡片直接呈现消息内容，合批展开状态随刷新保留", async () => {
   const { document } = mountDom(ADMIN_PAGE_HTML);
   const { renderChatMessages } = await bundleModule("browser/trace.ts");
