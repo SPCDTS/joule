@@ -5,6 +5,8 @@ import { Diagnostic, type RefreshDiagnostic } from "./app-contracts";
 export { Diagnostic, type RefreshDiagnostic };
 
 export const TOKEN_KEY = "joule-admin-token";
+export const ADMIN_CSRF_HEADER = "X-Joule-Admin";
+const SessionResult = Type.Object({ ok: Type.Literal(true), session: Type.String({ minLength: 1, maxLength: 128 }) });
 const ErrorBody = Type.Object({
   error: Type.Optional(Type.String()), reason: Type.Optional(Type.String()), current: Type.Optional(Type.Unknown()),
   diagnostic: Type.Optional(Diagnostic),
@@ -17,7 +19,10 @@ export class ApiError extends Error {
     this.body = Check(ErrorBody, value) ? value : null;
   }
 }
-export const readToken = () => {
+
+let cookieSession: string | null = null;
+
+const readBearerToken = () => {
   try {
     const current = sessionStorage.getItem(TOKEN_KEY);
     if (current) return current;
@@ -30,17 +35,98 @@ export const readToken = () => {
     return null;
   } catch { return null; }
 };
-export const writeToken = (value: string | null) => { try { if (value) sessionStorage.setItem(TOKEN_KEY, value); else sessionStorage.removeItem(TOKEN_KEY); } catch {} };
+
+export const readToken = () => cookieSession ?? readBearerToken();
+export const writeToken = (value: string | null) => {
+  if (!value) cookieSession = null;
+  try {
+    if (value) sessionStorage.setItem(TOKEN_KEY, value);
+    else {
+      sessionStorage.removeItem(TOKEN_KEY);
+      sessionStorage.removeItem("cs-agent-admin-token");
+    }
+  } catch {}
+};
+
+export async function adminFetch(path: string, init: RequestInit = {}): Promise<Response> {
+  const bearer = cookieSession ? null : readBearerToken();
+  const headers: Record<string, string> = {
+    [ADMIN_CSRF_HEADER]: "1",
+    ...(bearer ? { Authorization: "Bearer " + bearer } : {}),
+    ...(init.headers as Record<string, string> | undefined),
+  };
+  return fetch(path, {
+    ...init,
+    headers,
+    cache: "no-store",
+    credentials: bearer ? "omit" : "same-origin",
+    referrerPolicy: "no-referrer",
+  });
+}
+
+export async function loginSession(token: string): Promise<boolean> {
+  const response = await fetch("/admin/session", {
+    method: "POST",
+    headers: { [ADMIN_CSRF_HEADER]: "1", "Content-Type": "application/json" },
+    body: JSON.stringify({ token }),
+    cache: "no-store",
+    credentials: "same-origin",
+    referrerPolicy: "no-referrer",
+  });
+  if (response.status === 401) { writeToken(null); return false; }
+  const raw = await response.text();
+  let data: unknown;
+  try { data = raw ? JSON.parse(raw) : null; } catch { data = { error: raw.slice(0, 60) }; }
+  if (!response.ok || !Check(SessionResult, data)) throw new ApiError(response.status, data);
+  writeToken(null);
+  cookieSession = "session:" + data.session;
+  return true;
+}
+
+export async function restoreSession(): Promise<boolean> {
+  if (readToken()) return true;
+  try {
+    const response = await fetch("/admin/session", {
+      method: "GET",
+      headers: { [ADMIN_CSRF_HEADER]: "1" },
+      cache: "no-store",
+      credentials: "same-origin",
+      referrerPolicy: "no-referrer",
+    });
+    if (!response.ok) return false;
+    const data: unknown = await response.json();
+    if (!Check(SessionResult, data)) return false;
+    cookieSession = "session:" + data.session;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function logoutSession(): Promise<void> {
+  writeToken(null);
+  try {
+    await fetch("/admin/session", {
+      method: "DELETE",
+      headers: { [ADMIN_CSRF_HEADER]: "1" },
+      cache: "no-store",
+      credentials: "same-origin",
+      referrerPolicy: "no-referrer",
+    });
+  } catch {}
+}
 
 /** 返回值在调用方按所需视图 schema 校验，写操作可以直接忽略正文。 */
 export async function api(method: string, path: string, body?: unknown, isCurrent: () => boolean = () => true): Promise<unknown> {
   if (!isCurrent()) throw new Error("stale_admin_request");
-  const token = readToken();
-  if (!token) { showLogin(""); throw new ApiError(401, null); }
-  const headers: Record<string, string> = { Authorization: "Bearer " + token };
+  if (!readToken()) { showLogin(""); throw new ApiError(401, null); }
+  const headers: Record<string, string> = {};
   if (body !== undefined) headers["Content-Type"] = "application/json";
-  const response = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body),
-    cache: "no-store", credentials: "omit", referrerPolicy: "no-referrer" });
+  const response = await adminFetch(path, {
+    method,
+    headers,
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
   if (!isCurrent()) throw new Error("stale_admin_request");
   if (response.status === 401) { writeToken(null); showLogin("口令无效或已失效，请重新输入"); throw new ApiError(401, null); }
   const raw = await response.text();

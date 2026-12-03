@@ -41,6 +41,11 @@ export function mountDom(html = "<!doctype html><html><body></body></html>", { t
     dialog.showModal = function () { this.open = true; };
     dialog.close = function () { this.open = false; };
   }
+  for (const form of window.document.querySelectorAll("form")) {
+    form.reset ??= function () {
+      for (const field of this.querySelectorAll("input, textarea")) field.value = "";
+    };
+  }
 
   if (window.document.querySelector("ui-button")) {
     globalThis.matchMedia = query => ({ media: query, matches: query.includes("max-width"), addEventListener() {}, removeEventListener() {} });

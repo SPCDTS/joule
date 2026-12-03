@@ -1,4 +1,4 @@
-import { $, ApiError, api, describe, el, readToken } from "./app";
+import { $, adminFetch, ApiError, api, describe, el, readToken, showLogin, writeToken } from "./app";
 import { readApi } from "./api";
 import { ManifestSchema, WorkspaceChildSchema, WorkspaceMergedSchema, type WorkspaceFile, type WorkspaceManifest, type WorkspaceChild } from "./integration-contracts";
 import { paginateChildren } from "./pagination";
@@ -10,7 +10,9 @@ export const status=(message:string,bad=false)=>{get("workspace-state").textCont
 export const fail=(error:unknown)=>status(error instanceof ApiError&&error.status===409?"文件版本已改变，请重新检查后选择合并。":typeof describe==="function"?describe(error):"工作区操作失败。",true);
 export async function action(button:HTMLButtonElement,work:()=>Promise<unknown>){button.disabled=true;try{await work();}catch(error){fail(error);}finally{button.disabled=false;if(button.id==="workspace-merge")button.disabled=!state.selected.size;}}
 export async function download(t:string,revision:string,file:WorkspaceFile){
-  const query=new URLSearchParams({path:file.path,revision}),response=await fetch(base(t)+"/file?"+query,{headers:{Authorization:"Bearer "+readToken()},cache:"no-store",credentials:"omit",referrerPolicy:"no-referrer"});
+  if(!readToken()){showLogin("");throw new ApiError(401,null);}
+  const query=new URLSearchParams({path:file.path,revision}),response=await adminFetch(base(t)+"/file?"+query);
+  if(response.status===401){writeToken(null);showLogin("口令无效或已失效，请重新输入");throw new ApiError(401,null);}
   if(!response.ok)throw new Error("下载失败，请重新登录或加载工作区。");
   const url=URL.createObjectURL(await response.blob()),link=make("a");link.href=url;link.download=file.path.split("/").pop()??"download";link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
 }

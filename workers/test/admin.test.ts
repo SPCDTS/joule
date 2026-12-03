@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { Errors } from "typebox/value";
 import * as C from "../browser/contracts";
 import worker from "../src/index";
+import { ADMIN_CSRF_HEADER, ADMIN_SESSION_MAX_AGE_S, issueAdminSession } from "../src/auth";
 import { RegistryDO } from "../src/registry";
 import { threadView } from "../src/admin/read-views";
 import { snapshot } from "../src/requests/snapshot";
@@ -87,6 +88,134 @@ describe("admin routes and data views", () => {
       expect(html.match(/<script[^>]*>/g)).toEqual(['<script src="/admin/app.js" defer>']);
       const script = await (await admin("GET", "/admin/app.js", undefined, null)).text();
       for (const sink of ["innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "localStorage", "document.cookie"]) expect(script).not.toContain(sink);
+    });
+
+    it("issues derived HttpOnly session cookies, enforces CSRF/origin boundaries, supports renewal & media assets, and keeps /onebot Bearer-only", async () => {
+      const adminEnvWithToken = { ...env, ADMIN_TOKEN: TOKEN, NAPCAT_TOKEN: TOKEN };
+
+      // 1) POST /admin/session 防 CSRF 门禁与口令校验
+      expect((await worker.fetch(new Request("https://test/admin/session", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token: TOKEN }),
+      }), adminEnvWithToken)).status).toBe(403);
+
+      expect((await worker.fetch(new Request("https://test/admin/session", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", [ADMIN_CSRF_HEADER]: "1", Origin: "https://evil.example" },
+        body: JSON.stringify({ token: TOKEN }),
+      }), adminEnvWithToken)).status).toBe(403);
+
+      expect((await worker.fetch(new Request("https://test/admin/session", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", [ADMIN_CSRF_HEADER]: "1", "Sec-Fetch-Site": "cross-site" },
+        body: JSON.stringify({ token: TOKEN }),
+      }), adminEnvWithToken)).status).toBe(403);
+
+      const badLogin = await worker.fetch(new Request("https://test/admin/session", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", [ADMIN_CSRF_HEADER]: "1" },
+        body: JSON.stringify({ token: "wrong-token" }),
+      }), adminEnvWithToken);
+      expect(badLogin.status).toBe(401);
+      expect(badLogin.headers.get("Set-Cookie")).toContain("__Host-joule_admin=;");
+      expect(badLogin.headers.get("Set-Cookie")).toContain("Max-Age=0");
+
+      const loginRes = await worker.fetch(new Request("https://test/admin/session", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", [ADMIN_CSRF_HEADER]: "1", Origin: "https://test", "Sec-Fetch-Site": "same-origin" },
+        body: JSON.stringify({ token: TOKEN }),
+      }), adminEnvWithToken);
+      expect(loginRes.status).toBe(200);
+      const loginBody = await loginRes.json<{ ok: boolean; session: string }>();
+      expect(loginBody.ok).toBe(true);
+      expect(loginBody.session).toMatch(/^[a-f0-9]{32}$/);
+      const setCookie = loginRes.headers.get("Set-Cookie") ?? "";
+      expect(setCookie).toContain(`Max-Age=${ADMIN_SESSION_MAX_AGE_S}`);
+      expect(setCookie).toContain("Path=/; ");
+      expect(setCookie).toContain("HttpOnly; Secure; SameSite=Strict");
+      expect(setCookie).not.toContain(TOKEN);
+      const cookiePair = setCookie.split(";")[0]!;
+      expect(cookiePair.startsWith("__Host-joule_admin=v1.")).toBe(true);
+
+      // 2) 持有 Cookie + X-Joule-Admin 可访问管理台读写接口与私有媒体资产，无需 Authorization 头
+      const overviewRes = await worker.fetch(new Request("https://test/admin/overview", {
+        headers: { Cookie: cookiePair, [ADMIN_CSRF_HEADER]: "1" },
+      }), adminEnvWithToken);
+      expect(overviewRes.status).toBe(200);
+
+      const png = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3]);
+      const uploadRes = await worker.fetch(new Request("https://test/media/assets/owner?name=test.png", {
+        method: "POST",
+        headers: { Cookie: cookiePair, [ADMIN_CSRF_HEADER]: "1" },
+        body: png,
+      }), adminEnvWithToken);
+      expect(uploadRes.status).toBe(201);
+      const uploaded = await uploadRes.json<{ id: string }>();
+      const downloadNoCsrf = await worker.fetch(new Request(`https://test/media/assets/owner/${uploaded.id}`, {
+        headers: { Cookie: cookiePair },
+      }), adminEnvWithToken);
+      expect(downloadNoCsrf.status).toBe(401);
+      const downloadOk = await worker.fetch(new Request(`https://test/media/assets/owner/${uploaded.id}`, {
+        headers: { Cookie: cookiePair, [ADMIN_CSRF_HEADER]: "1" },
+      }), adminEnvWithToken);
+      expect(downloadOk.status).toBe(200);
+      expect(new Uint8Array(await downloadOk.arrayBuffer())).toEqual(png);
+
+      // 3) Cookie 鉴权安全边界：缺自定义头、跨站 Origin/Sec-Fetch-Site、重复同名 Cookie、降级 Cookie 名、显式错误 Bearer、/onebot 隔离、轮换 ADMIN_TOKEN 立即失效、过期票据拒绝
+      expect((await worker.fetch(new Request("https://test/admin/overview", {
+        headers: { Cookie: cookiePair },
+      }), adminEnvWithToken)).status).toBe(401);
+      expect((await worker.fetch(new Request("https://test/admin/overview", {
+        headers: { Cookie: cookiePair, [ADMIN_CSRF_HEADER]: "1", Origin: "https://attacker.example" },
+      }), adminEnvWithToken)).status).toBe(401);
+      expect((await worker.fetch(new Request("https://test/admin/overview", {
+        headers: { Cookie: cookiePair, [ADMIN_CSRF_HEADER]: "1", "Sec-Fetch-Site": "cross-site" },
+      }), adminEnvWithToken)).status).toBe(401);
+      expect((await worker.fetch(new Request("https://test/admin/overview", {
+        headers: { Cookie: `${cookiePair}; ${cookiePair}`, [ADMIN_CSRF_HEADER]: "1" },
+      }), adminEnvWithToken)).status).toBe(401);
+      expect((await worker.fetch(new Request("https://test/admin/overview", {
+        headers: { Cookie: cookiePair.replace("__Host-joule_admin=", "joule_admin="), [ADMIN_CSRF_HEADER]: "1" },
+      }), adminEnvWithToken)).status).toBe(401);
+      expect((await worker.fetch(new Request("https://test/admin/overview", {
+        headers: { Cookie: cookiePair, [ADMIN_CSRF_HEADER]: "1", Authorization: "Bearer wrong" },
+      }), adminEnvWithToken)).status).toBe(401);
+      expect((await worker.fetch(new Request("https://test/onebot", {
+        headers: { Cookie: cookiePair, [ADMIN_CSRF_HEADER]: "1", Upgrade: "websocket" },
+      }), adminEnvWithToken)).status).toBe(401);
+      expect((await worker.fetch(new Request("https://test/admin/overview", {
+        headers: { Cookie: cookiePair, [ADMIN_CSRF_HEADER]: "1" },
+      }), { ...adminEnvWithToken, ADMIN_TOKEN: "rotated-admin-token" })).status).toBe(401);
+
+      const expired = issueAdminSession(TOKEN, Date.now() - (ADMIN_SESSION_MAX_AGE_S + 10) * 1000);
+      expect((await worker.fetch(new Request("https://test/admin/session", {
+        headers: { Cookie: `__Host-joule_admin=${expired.ticket}`, [ADMIN_CSRF_HEADER]: "1" },
+      }), adminEnvWithToken)).status).toBe(401);
+
+      // 4) GET /admin/session 滑动续期（剩余有效期 < 15 天自动重签发新票据）与 DELETE /admin/session 登出清除
+      const freshCheck = await worker.fetch(new Request("https://test/admin/session", {
+        headers: { Cookie: cookiePair, [ADMIN_CSRF_HEADER]: "1" },
+      }), adminEnvWithToken);
+      expect(freshCheck.status).toBe(200);
+      expect(freshCheck.headers.get("Set-Cookie")).toBeNull();
+
+      const aging = issueAdminSession(TOKEN, Date.now() - 20 * 86400_000);
+      const renewCheck = await worker.fetch(new Request("https://test/admin/session", {
+        headers: { Cookie: `__Host-joule_admin=${aging.ticket}`, [ADMIN_CSRF_HEADER]: "1" },
+      }), adminEnvWithToken);
+      expect(renewCheck.status).toBe(200);
+      const renewedCookie = renewCheck.headers.get("Set-Cookie") ?? "";
+      expect(renewedCookie.startsWith("__Host-joule_admin=v1.")).toBe(true);
+      expect(renewedCookie).not.toContain(aging.ticket);
+
+      expect((await worker.fetch(new Request("https://test/admin/session", { method: "DELETE" }), adminEnvWithToken)).status).toBe(403);
+      const logoutRes = await worker.fetch(new Request("https://test/admin/session", {
+        method: "DELETE",
+        headers: { Cookie: cookiePair, [ADMIN_CSRF_HEADER]: "1" },
+      }), adminEnvWithToken);
+      expect(logoutRes.status).toBe(200);
+      expect(logoutRes.headers.get("Set-Cookie")).toContain("Max-Age=0");
     });
   
     it("serves a script that parses and only looks up element ids the page defines", async () => {

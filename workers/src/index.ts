@@ -3,7 +3,7 @@ import { devicePairing } from "./cua/pairing";
 import { finishCuaSetup } from "./cua/setup";
 import { registerReverse } from "./mcp/reverse-route";
 import { handleMediaRequest } from "./media/routes";
-import { authenticated } from "./auth";
+import { authenticated, authenticatedAdmin } from "./auth";
 import { ICON_SVG, JOULE_PNG_BASE64, LANDING_APP_JS, LANDING_PAGE_HTML } from "./admin/app.generated";
 import { API_HEADERS } from "./admin/http";
 import { handleAdmin } from "./admin/routes";
@@ -92,7 +92,7 @@ export default {
     }
     if (request.method === "GET" && path === "/healthz") return Response.json({ ok: true }, { headers: { "Cache-Control": "no-store" } });
     if (path.startsWith("/cua/join/")) return devicePairing(request,env);
-    const media = await handleMediaRequest(request, { bucket: env.ASSETS, authenticateAdmin: req => authenticated(req, env.ADMIN_TOKEN) });
+    const media = await handleMediaRequest(request, { bucket: env.ASSETS, authenticateAdmin: req => authenticatedAdmin(req, env.ADMIN_TOKEN) });
     if (media) return media;
     if (request.method === "POST" && path === "/github/webhook") {
       let timer: ReturnType<typeof setTimeout> | undefined;

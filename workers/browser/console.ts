@@ -3,9 +3,9 @@ import { refreshContextMonitor, resetContextMonitor, setContextMonitorExpanded }
 import { resetMemory } from "./memory";
 import * as C from "./request-contracts";
 import { Check } from "typebox/value";
-import { readApi } from "./api";
+import { adminFetch, readApi } from "./api";
 import { input } from "./dom";
-import { $, ApiError, api, bjTime, duration, el, fail, pill, readToken, state, time } from "./app";
+import { $, ApiError, api, bjTime, duration, el, fail, pill, readToken, showLogin, state, time, writeToken } from "./app";
 import { loadTopology, resetTopology, stopTopology } from "./topology";
 import { listPages } from "./pagination";
 import { loadChat, resetChatTrace, scheduleConsolePoll } from "./trace";
@@ -174,7 +174,9 @@ export function restorePending(){
 }
 export async function downloadAsset(ref: C.Asset){
   try{
-    const response=await fetch("/media/assets/"+encodeURIComponent(ref.scope)+"/"+encodeURIComponent(ref.id),{headers:{Authorization:"Bearer "+readToken()},cache:"no-store",credentials:"omit",referrerPolicy:"no-referrer"});
+    if(!readToken()){showLogin("");throw new ApiError(401,null);}
+    const response=await adminFetch("/media/assets/"+encodeURIComponent(ref.scope)+"/"+encodeURIComponent(ref.id));
+    if(response.status===401){writeToken(null);showLogin("口令无效或已失效，请重新输入");throw new ApiError(401,null);}
     if(!response.ok)throw new ApiError(response.status,{});const url=URL.createObjectURL(await response.blob()),a=document.createElement("a");
     a.href=url;a.download=ref.name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
   }catch(error){fail(error);}

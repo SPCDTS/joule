@@ -33,5 +33,4 @@ initCuaGrants();
 initSkillRuntime();
 initMcpServers();
 initCloudflare();
-initApp();
-void completeCloudflareLogin();
+void initApp().then(() => completeCloudflareLogin());
