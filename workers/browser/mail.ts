@@ -104,7 +104,7 @@ export function initMail() {
     event.preventDefault();
     const epoch = session, button = $("mail-send-button"); button.disabled = true;
     const draft = { from: $("mail-address").value, to: $("mail-to").value.trim(), subject: $("mail-subject").value,
-      text: $("mail-text").value, replyToId: reply?.to === $("mail-to").value.trim() ? reply.id : undefined };
+      text: $("mail-text").value, replyToId: reply?.to.toLowerCase() === $("mail-to").value.trim().toLowerCase() ? reply.id : undefined };
     const signature = JSON.stringify(draft);
     if (pending?.signature !== signature) pending = { key: crypto.randomUUID(), signature };
     try {

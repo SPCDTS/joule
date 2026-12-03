@@ -71,7 +71,16 @@ function fixtures(messages) {
       if (method === "POST") { window.qaMailbox = JSON.parse(init.body).local + "@example.test"; return Response.json({ address: window.qaMailbox }); }
       return Response.json({ configured: true, domain: "example.test", addresses: window.qaMailbox ? [window.qaMailbox] : [] });
     }
-    if (path === "/admin/mail/messages") return Response.json({ messages: [], next: null });
+    if (path.startsWith("/admin/mail/")) {
+      const mail = { id: "a".repeat(64), seq: 1, mailbox: window.qaMailbox, recipient: window.qaMailbox,
+        sender: "Alice@Example.test", replyTo: "Alice@Example.test", subject: "进度", at: Date.now(), status: "received" };
+      if (path === "/admin/mail/messages") return Response.json({ messages: [mail], next: null });
+      if (path === "/admin/mail/messages/" + mail.id) return Response.json({message: mail, text: "请查收", attachments: []});
+      if (path === "/admin/mail/send") {
+        window.qaReply = JSON.parse(init.body);
+        return Response.json({...mail, status: "sent"});
+      }
+    }
     if (path.endsWith("/history")) return Response.json({ entries: [] });
     if (method === "POST" && path === "/admin/threads/owner/compact") {
       return new Promise(resolve => { window.qaFinishCompact = () => resolve(Response.json({})); });
@@ -183,6 +192,15 @@ async function test({ call, evaluate, errors }) {
       await focus("#mail-local"); await key("Enter"); await settle();
       assert.equal(await evaluate(() => document.querySelector("#mail-address").value), "joule@example.test");
       assert.ok(await locate("#mail-list"));
+      await click("#mail-list button"); await settle();
+      await evaluate(() => [...document.querySelectorAll("#mail-detail button")].find(b => b.textContent === "回复来信").click());
+      await evaluate(() => {
+        document.querySelector("#mail-to").value = "alice@example.test";
+        document.querySelector("#mail-text").value = "收到";
+        document.querySelector("#mail-send").requestSubmit();
+      });
+      await settle();
+      assert.equal(await evaluate(() => window.qaReply.replyToId), "a".repeat(64));
     }
     await perform(tabs.ref, "setValue", [labels.at(-1)]);
     assert.equal(await selected(), labels.at(-1));
@@ -306,6 +324,7 @@ async function test({ call, evaluate, errors }) {
   await point("#session-history-close"); assert.ok(await evaluate(s => document.activeElement.matches(s), more));
   assert.deepEqual(await evaluate(() => window.qaCalls.filter(c => c.method !== "GET" && c.path !== "/admin/live/ticket")), [
     { path: "/admin/mailboxes", method: "POST" },
+    { path: "/admin/mail/send", method: "POST" },
     { path: "/admin/threads/owner/compact", method: "POST" },
   ]);
   assert.deepEqual(errors, []);

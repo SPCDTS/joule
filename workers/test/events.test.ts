@@ -415,7 +415,7 @@ describe("events owner turns and gmail tools", () => {
       const send = vi.fn().mockResolvedValue({messageId: "accepted"});
       await runInDurableObject(events(), async (_instance, storage) => {
         const service = new EventsDO(storage, {...env, MAILER: {send}});
-        const draft = {from: address, to: "reply@example.test", subject: "Re: 测试", text: "收到", replyToId: id, idempotencyKey: "reply-001"};
+        const draft = {from: address, to: "REPLY@EXAMPLE.TEST", subject: "Re: 测试", text: "收到", replyToId: id, idempotencyKey: "reply-001"};
         await expect(service.sendMail({...draft, to: sender})).rejects.toThrow("mail_invalid_reply");
         const sent = await service.sendMail(draft);
         const rawReply = await (await env.ASSETS.get(rawKey(sent.id)))!.text();

@@ -55,15 +55,16 @@ export class MailStore {
   async send(draft: SendDraft) {
     if (!Check(SendDraft, draft) || !this.has(draft.from) || !this.env.MAILER) throw new Error("mail_invalid");
     const id = sha256Hex(JSON.stringify(["out", draft.from, draft.idempotencyKey]));
-    const fingerprint = sha256Hex(JSON.stringify([draft.to, draft.subject, draft.text, draft.replyToId ?? ""]));
     const messageId = "<" + id + "@" + draft.from.split("@")[1] + ">";
     let reply;
     if (draft.replyToId) {
       const original = this.sql.exec<{message_id:string;reply_to:string}>("SELECT message_id,reply_to FROM mail_message WHERE id=? AND mailbox=? AND status='received'", draft.replyToId, draft.from).toArray()[0];
-      if (!original || original.reply_to !== draft.to) throw new Error("mail_invalid_reply");
+      if (!original || original.reply_to.toLowerCase() !== draft.to.toLowerCase()) throw new Error("mail_invalid_reply");
+      draft = { ...draft, to: original.reply_to };
       if (original.message_id) reply = { messageId: original.message_id, subject: "", references: "" };
     }
     const mime = buildMime(draft, reply);
+    const fingerprint = sha256Hex(JSON.stringify([draft.to, draft.subject, draft.text, draft.replyToId ?? ""]));
     this.sql.exec("INSERT OR IGNORE INTO mail_message(id,mailbox,sender,recipient,subject,at,status,message_id,fingerprint) VALUES(?,?,?,?,?,?,'preparing',?,?)",
       id, draft.from, draft.from, draft.to, draft.subject, Date.now(), messageId, fingerprint);
     const existing = this.sql.exec<{fingerprint:string;status:string;at:number}>("SELECT fingerprint,status,at FROM mail_message WHERE id=?", id).one();
