@@ -303,6 +303,50 @@ test("执行链路从根回合展开子任务，可筛选 Pi 调用并导出相�
   assert.deepEqual(pi.links,[{traceId:native.links[0].trace,spanId:native.links[0].id},{traceId:childSpan.traceId,spanId:childSpan.spanId}]);
 });
 
+test("异常回合直接显示具体调用，切换筛选后迟到的完整页不会覆盖异常结果", async () => {
+  const {document, click, settle} = mountDom(ADMIN_PAGE_HTML, {token:"synthetic-admin-test"});
+  const {openExecutions} = await bundleModule("browser/executions.ts");
+  const summary = {thread:"owner",root:"turn:example",started:100,last:190,running:0,failures:4,requests:3,tools:1,
+    children:0,input:null,output:null,cost:null,priced:0,cached:null,cacheInput:null,measured:0};
+  const model = {kind:"model",id:"m1",label:"demo/model",actor:"thread",turn:summary.root,inputId:"input",status:"done",
+    started:100,ended:110,input:null,output:null,cached:null,written:null,cost:null,firstEvent:null,alarmWait:null,reasoning:null,
+    callId:"",calls:["c1"],parentCall:"",dispatch:""};
+  const tool = {...model,kind:"tool",id:"t1",callId:"c1",calls:[],label:"read_file",status:"error"};
+  const turn = {...model,kind:"turn",id:"input",label:"qq",status:"failed",ended:190};
+  let issues = [tool,{...model,id:"m2",status:"interrupted"},{...model,id:"m3",status:"aborted"},turn];
+  let finishFull;
+  let delayFull = true;
+  globalThis.fetch = async path => {
+    if (path.startsWith("/admin/agent-traces?")) return Response.json({traces:[summary]});
+    const params = new URL(path, "https://local").searchParams;
+    if (params.get("outcome") === "error") return Response.json({observations:issues});
+    if (delayFull) await new Promise(resolve => { finishFull = resolve; });
+    return Response.json({observations:[model,...issues]});
+  };
+  openExecutions({thread:"owner",turn:summary.root}); await settle();
+  const node = id => document.querySelector(`.execution-node[data-observation="${id}"]`);
+  const toggle = () => document.querySelector(".execution-tree-head button");
+  assert.equal(toggle().getAttribute("aria-pressed"),"true");
+  assert.equal(node("m1"),null);
+  assert.match(node("t1").textContent,/工具 · read_file调用失败/);
+  assert.match(node("m2").textContent,/采集未完成/);
+  assert.match(node("m3").textContent,/已取消/);
+  assert.match(node("input").textContent,/结算失败/);
+  assert.equal(document.querySelector(".execution-node.agent .execution-issue"),null);
+  await click(node("t1"));
+  assert.match(document.querySelector(".execution-evidence").textContent,/调用 ID c1/);
+  await click(toggle());
+  assert.ok(finishFull);
+  await click(toggle());
+  finishFull(); await settle();
+  assert.equal(node("m1"),null);
+  delayFull = false;
+  await click(toggle()); assert.ok(node("m1")); assert.match(node("t1").textContent,/调用失败/);
+  issues = [turn];
+  await click(toggle());
+  assert.match(document.querySelector(".execution-tree").textContent,/仅记录到回合结算失败/);
+});
+
 function installMockWs(protocol = "https:", host = "example.test") {
   const prevWs = globalThis.WebSocket;
   const prevLoc = globalThis.location;

@@ -237,6 +237,35 @@ describe("requests core", () => {
       expect(await store.requestSnapshot(req.request.id,true)).not.toHaveProperty("related");
       expect((await store.detail(req.request.id,true))?.related).toHaveLength(2);
     });
+    it("执行链路先筛异常再分页，保留调用和回合结算各自的状态", async () => {
+      const store = env.REQUESTS.getByName("main");
+      const root = "turn:issue-pages", at = Date.now() - 1000;
+      await runInDurableObject(store, (_instance, state) => {
+        state.storage.sql.exec(`WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<161)
+          INSERT INTO requests(id,started,thread,turn_id,model,purpose,status,record)
+          SELECT 'm'||n,?1+n,'owner',?2,'test','conversation',
+            CASE WHEN n<=80 THEN 'done' WHEN n=81 THEN 'aborted' WHEN n=82 THEN 'interrupted' ELSE 'error' END,
+            json_object('endedAt',?1+n+1) FROM seq`, at, root);
+      });
+      await store.recordTool({id:"tool-error", thread:"owner", binding:{turnId:root,inputId:"web:test",generation:0},
+        name:"read_file", callId:"tool-call", status:"error", startedAt:at+162, endedAt:at+163, arguments:{text:"private payload",chars:15,truncated:false}});
+      await store.recordTurnTiming({thread:"owner", turnId:root, inputId:"web:test", kind:"message", origin:"web", status:"failed",
+        receivedAt:at+163, admittedAt:at+163, queueWaitMs:0, firstDeliveredAt:null, deliveryWaitMs:null, endedAt:at+164, totalMs:1});
+      const endpoint = "https://test/admin/agent-traces/detail?thread=owner&root=" + root;
+      const get = (query: string) => worker.fetch(new Request(endpoint + query, {headers:{Authorization:"Bearer test"}}), {...env,ADMIN_TOKEN:"test"});
+      type Page = Awaited<ReturnType<typeof store.agentTraceDetail>>;
+      const full = await (await get("")).json<Page>();
+      expect(full.observations).toHaveLength(80);
+      expect(full.observations.every(row => row.status === "done")).toBe(true);
+      const issues = await (await get("&outcome=error")).json<Page>();
+      expect(issues.observations).toHaveLength(80);
+      expect(issues.observations.slice(0,3).map(row => row.status)).toEqual(["aborted","interrupted","error"]);
+      const tail = await (await get("&outcome=error&cursor=" + encodeURIComponent(issues.next!))).json<Page>();
+      expect(tail.observations.map(row => [row.kind,row.status])).toEqual([["model","error"],["tool","error"],["turn","failed"]]);
+      expect(tail.next).toBeUndefined();
+      expect(JSON.stringify(tail)).not.toContain("private payload");
+      expect((await get("&outcome=invalid")).status).toBe(400);
+    });
     it("按执行根和时间窗口限制账本读取，并保留旧请求的独立执行根", async () => {
       const store = env.REQUESTS.getByName("main"), now = Date.now();
       const root = { turnId: "turn:root", inputId: "web:root", generation: 0 };
