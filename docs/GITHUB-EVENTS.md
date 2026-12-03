@@ -62,6 +62,7 @@ Worker Secrets（通过 `wrangler secret put` 写入，不入库不落日志）�
 - `rules`（最多 100 项）：`{ event, actions, subject? }`，`event` 匹配 `^[a-z_]{1,40}$`；`actions` 必填 `"*"` 或 1～32 项非空字符串数组（`[""]` 仅匹配缺失 action 的事件）；`subject` 仅 `issue_comment` 支持 `any | issue | pull_request`。
 - `selections` 与 `rules` 为 **OR**；`commentFilters`（`{ excludeConnectedUser, ignoreBots }`，默认均 `false`）与 `settings.filters` 对所有匹配规则共享生效（不可被另一条 OR 绕过）。
 - **专用与通用事件**：`issues`、`pull_request`、`release`、`push`（`push.after` 须为精确 40/64 位十六进制）、`workflow_run` 及三类评论（`issue_comment`、`pull_request_review`、`pull_request_review_comment`，不保存 diff_hunk/代码）走专用校验；其他仓库级普通事件在权限交集与显式规则满足时走受限通用摘要（不遍历原始 payload）。`meta`、`membership`、`organization`、`org_block`、`team`、`team_add`、`personal_access_token_request`、`deployment_protection_rule` 不开放普通订阅。
+- `pull_request.closed` 根据布尔值 `merged` 区分已合并、未合并和状态未知，订阅动作仍是 `closed`。`workflow_run` 摘要按可用字段补充 head SHA、关联 PR 编号（最多三个）和分支，不推断缺失关联。删除 ref 的 push 指向仓库而非不存在的零 SHA 提交。
 - **事件回合权限与调度**：评论与事件正文仅作外部资料，进入限权事件回合，宿主拒绝 shell、写文件、MCP 写入、派子 agent 与授权操作。每来源预算按滚动 60 分钟 `event_run` 批次计数，合并窗口从最早待处理事件起算（每批最多 10 条），不随新事件重置。
 
 ## 4. 连接失败诊断
