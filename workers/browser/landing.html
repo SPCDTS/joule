@@ -5,22 +5,162 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
 <link rel="icon" type="image/png" href="/joule.png">
-<title>Joule · 让个人 AI 在云端与真机间长期共事</title>
+<title>Joule · 你的云端个人智能体</title>
 <style>/*__LANDING_CSS__*/</style>
 </head>
 <body class="dark">
+<svg width="0" height="0" style="position:absolute;overflow:hidden;pointer-events:none" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+  <symbol id="chat-logo-gmail" viewBox="0 0 192 192">
+    <path fill="url(#chat-logo-gmail-a)" d="M146 44h38v110c0 6.627-5.373 12-12 12h-20a6 6 0 0 1-6-6z" />
+    <path fill="#fc413d" d="M46 44H8v110c0 6.627 5.373 12 12 12h20a6 6 0 0 0 6-6z" />
+    <path fill="url(#chat-logo-gmail-b)" d="M39.226 30.456c-8.033-6.752-20.018-5.714-26.77 2.319-6.752 8.032-5.714 20.017 2.319 26.77l76.078 63.949a8 8 0 0 0 10.295 0l76.078-63.95c8.032-6.752 9.07-18.737 2.318-26.77-6.752-8.032-18.737-9.07-26.769-2.318L96 78.18z" />
+    <defs>
+      <linearGradient id="chat-logo-gmail-a" x1="165" x2="165" y1="44" y2="166" gradientUnits="userSpaceOnUse">
+        <stop stop-color="#60d673" /><stop offset=".17" stop-color="#42c868" /><stop offset=".39" stop-color="#0ebc5f" /><stop offset=".62" stop-color="#00a9bb" /><stop offset=".86" stop-color="#3c90ff" /><stop offset="1" stop-color="#3186ff" />
+      </linearGradient>
+      <linearGradient id="chat-logo-gmail-b" x1="8" x2="184" y1="46.13" y2="46.13" gradientUnits="userSpaceOnUse">
+        <stop offset=".08" stop-color="#ff63a0" /><stop offset=".3" stop-color="#fc413d" /><stop offset=".65" stop-color="#fc413d" /><stop offset=".72" stop-color="#fc5c30" /><stop offset=".86" stop-color="#feb10c" /><stop offset=".91" stop-color="#fec700" /><stop offset=".96" stop-color="#ffdb0f" />
+      </linearGradient>
+    </defs>
+  </symbol>
+  <symbol id="chat-logo-github" viewBox="0 0 16 16">
+    <path d="M6.766 11.328c-2.063-.25-3.516-1.734-3.516-3.656 0-.781.281-1.625.75-2.188-.203-.515-.172-1.609.063-2.062.625-.078 1.468.25 1.968.703.594-.187 1.219-.281 1.985-.281.765 0 1.39.094 1.953.265.484-.437 1.344-.765 1.969-.687.218.422.25 1.515.046 2.047.5.593.766 1.39.766 2.203 0 1.922-1.453 3.375-3.547 3.64.531.344.89 1.094.89 1.954v1.625c0 .468.391.734.86.547C13.781 14.359 16 11.53 16 8.03 16 3.61 12.406 0 7.984 0 3.563 0 0 3.61 0 8.031a7.88 7.88 0 0 0 5.172 7.422c.422.156.828-.125.828-.547v-1.25c-.219.094-.5.156-.75.156-1.031 0-1.64-.562-2.078-1.609-.172-.422-.36-.672-.719-.719-.187-.015-.25-.093-.25-.187 0-.188.313-.328.625-.328.453 0 .844.281 1.25.86.313.452.64.655 1.031.655s.641-.14 1-.5c.266-.265.47-.5.657-.656" />
+  </symbol>
+  <symbol id="chat-logo-qq" viewBox="0 0 24 25">
+    <path d="M6.79544 3.03531C8.05204 1.23874 10.0126 0.042174 12.7493 0.0424805C15.486 0.042787 17.4464 1.23932 18.7029 3.03575C19.9429 4.80872 20.478 7.13344 20.478 9.40764C20.478 9.54481 20.4745 9.74203 20.4711 9.90466L20.4666 10.1056L21.4578 12.5837C21.7412 13.3235 22.0251 14.1027 22.2345 14.7765C22.7325 16.3766 22.9107 17.5377 22.9255 18.3241C22.9328 18.7145 22.9003 19.0333 22.8345 19.2751C22.8021 19.3938 22.755 19.5194 22.6821 19.6296C22.6205 19.7226 22.4702 19.9091 22.2032 19.9414C21.9344 19.9739 21.713 19.8452 21.6002 19.7698C21.4647 19.6792 21.3338 19.5593 21.2156 19.4377C20.9767 19.1921 20.7243 18.871 20.5007 18.5654C20.4885 18.5488 20.4764 18.5322 20.4644 18.5156C20.1949 19.4871 19.6651 20.4984 18.8593 21.3764C19.2446 21.535 19.6304 21.7284 19.9335 21.9535C20.2212 22.1677 20.4027 22.4274 20.466 22.7125C20.5274 22.9887 20.4666 23.2386 20.3639 23.4124C20.2655 23.5785 20.1164 23.6694 20.023 23.7166C19.9188 23.7693 19.8041 23.8071 19.6949 23.8358C19.4753 23.8936 19.2031 23.9339 18.9091 23.9631C18.3165 24.022 17.5559 24.0434 16.7725 24.0422C15.2449 24.0398 13.5672 23.951 12.7528 23.8643C11.9383 23.9513 10.2605 24.0401 8.73288 24.0424C7.94939 24.0436 7.18876 24.0222 6.59608 23.9632C6.30207 23.9339 6.02982 23.8936 5.81012 23.8358C5.70089 23.8071 5.58628 23.7693 5.48207 23.7167C5.38879 23.6696 5.24052 23.5795 5.14207 23.4142C5.03786 23.2397 4.97592 22.9888 5.03753 22.7117C5.10123 22.4252 5.28375 22.1659 5.57249 21.9527C5.8763 21.7289 6.26103 21.5357 6.64501 21.3773C5.8388 20.499 5.30885 19.4873 5.0393 18.5154C5.02719 18.532 5.01503 18.5487 5.00282 18.5654C4.77918 18.8711 4.52676 19.1921 4.2879 19.4377C4.16971 19.5593 4.03884 19.6791 3.90345 19.7697C3.79082 19.8451 3.56935 19.9739 3.30055 19.9414L3.29911 19.9412C3.03518 19.9085 2.88493 19.7259 2.82169 19.6312C2.74791 19.5207 2.7002 19.3947 2.66748 19.2756C2.60087 19.0332 2.5681 18.714 2.57516 18.3237C2.58938 17.5372 2.76718 16.3763 3.26333 14.777C3.47269 14.1032 3.75615 13.3238 4.04036 12.5834L4.0431 12.5763L5.03119 10.1062C5.02991 10.0515 5.02831 9.98107 5.02672 9.9042C5.02336 9.74129 5.01996 9.5443 5.01996 9.40764C5.01996 7.13342 5.55527 4.80842 6.79544 3.03531Z" />
+  </symbol>
+  <symbol id="ico-cf" viewBox="0 0 24 24">
+    <path fill="#f38020" d="M16.5088 16.8447c.1475-.5068.0908-.9707-.1553-1.3154-.2246-.3164-.6045-.499-1.0615-.5205l-8.6592-.1123a.1559.1559 0 0 1-.1333-.0713c-.0283-.042-.0351-.0986-.021-.1553.0278-.084.1123-.1484.2036-.1562l8.7359-.1123c1.0351-.0489 2.1601-.8868 2.5537-1.9136l.499-1.3013c.0215-.0561.0293-.1128.0147-.168-.5625-2.5463-2.835-4.4453-5.5499-4.4453-2.5039 0-4.6284 1.6177-5.3876 3.8614-.4927-.3658-1.1187-.5625-1.794-.499-1.2026.119-2.1665 1.083-2.2861 2.2856-.0283.31-.0069.6128.0635.894C1.5683 13.171 0 14.7754 0 16.752c0 .1748.0142.3515.0352.5273.0141.083.0844.1475.1689.1475h15.9814c.0909 0 .1758-.0645.2032-.1553l.12-.4268zm2.7568-5.5634c-.0771 0-.1611 0-.2383.0112-.0566 0-.1054.0415-.127.0976l-.3378 1.1744c-.1475.5068-.0918.9707.1543 1.3164.2256.3164.6055.498 1.0625.5195l1.8437.1133c.0557 0 .1055.0263.1329.0703.0283.043.0351.1074.0214.1562-.0283.084-.1132.1485-.204.1553l-1.921.1123c-1.041.0488-2.1582.8867-2.5527 1.914l-.1406.3585c-.0283.0713.0215.1416.0986.1416h6.5977c.0771 0 .1474-.0489.169-.126.1122-.4082.1757-.837.1757-1.2803 0-2.6025-2.125-4.727-4.7344-4.727"/>
+  </symbol>
+  <symbol id="ico-worker" viewBox="0 0 24 24">
+    <path fill="currentColor" d="m8.213.063 8.879 12.136-8.67 11.739h2.476l8.665-11.735-8.89-12.14Zm4.728 0 9.02 11.992-9.018 11.883h2.496L24 12.656v-1.199L15.434.063ZM7.178 2.02.01 11.398l-.01 1.2 7.203 9.644 1.238-1.676-6.396-8.556 6.361-8.313Z"/>
+  </symbol>
+  <symbol id="ico-db" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+    <ellipse cx="12" cy="5" rx="9" ry="3"/>
+    <path d="M3 5V19A9 3 0 0 0 21 19V5"/>
+    <path d="M3 12A9 3 0 0 0 21 12"/>
+  </symbol>
+  <symbol id="ico-container" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M22 7.7c0-.6-.4-1.2-.8-1.5l-6.3-3.9a1.72 1.72 0 0 0-1.7 0l-10.3 6c-.5.2-.9.8-.9 1.4v6.6c0 .5.4 1.2.8 1.5l6.3 3.9a1.72 1.72 0 0 0 1.7 0l10.3-6c.5-.3.9-1 .9-1.5Z"/>
+    <path d="M10 21.9V14L2.1 9.1"/>
+    <path d="m10 14 11.9-6.9"/>
+    <path d="M14 19.8v-8.1"/>
+    <path d="M18 17.5V9.4"/>
+  </symbol>
+  <symbol id="ico-bucket" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M10 16h.01"/>
+    <path d="M2.212 11.577a2 2 0 0 0-.212.896V18a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-5.527a2 2 0 0 0-.212-.896L18.55 5.11A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>
+    <path d="M21.946 12.013H2.054"/>
+    <path d="M6 16h.01"/>
+  </symbol>
+  <symbol id="ico-tunnel" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+    <path d="m10.586 5.414-5.172 5.172"/>
+    <path d="m18.586 13.414-5.172 5.172"/>
+    <path d="M6 12h12"/>
+    <circle cx="12" cy="20" r="2"/>
+    <circle cx="12" cy="4" r="2"/>
+    <circle cx="20" cy="12" r="2"/>
+    <circle cx="4" cy="12" r="2"/>
+  </symbol>
+  <symbol id="ico-openai" viewBox="0 0 24 24">
+    <path fill="currentColor" d="M22.2819 9.8211a5.9847 5.9847 0 0 0-.5157-4.9108 6.0462 6.0462 0 0 0-6.5098-2.9A6.0651 6.0651 0 0 0 4.9807 4.1818a5.9847 5.9847 0 0 0-3.9977 2.9 6.0462 6.0462 0 0 0 .7427 7.0966 5.98 5.98 0 0 0 .511 4.9107 6.051 6.051 0 0 0 6.5146 2.9001A5.9847 5.9847 0 0 0 13.2599 24a6.0557 6.0557 0 0 0 5.7718-4.2058 5.9894 5.9894 0 0 0 3.9977-2.9001 6.0557 6.0557 0 0 0-.7475-7.0729zm-9.022 12.6081a4.4755 4.4755 0 0 1-2.8764-1.0408l.1419-.0804 4.7783-2.7582a.7948.7948 0 0 0 .3927-.6813v-6.7369l2.02 1.1686a.071.071 0 0 1 .038.052v5.5826a4.504 4.504 0 0 1-4.4945 4.4944zm-9.6607-4.1254a4.4708 4.4708 0 0 1-.5346-3.0137l.142.0852 4.783 2.7582a.7712.7712 0 0 0 .7806 0l5.8428-3.3685v2.3324a.0804.0804 0 0 1-.0332.0615L9.74 19.9502a4.4992 4.4992 0 0 1-6.1408-1.6464zM2.3408 7.8956a4.485 4.485 0 0 1 2.3655-1.9728V11.6a.7664.7664 0 0 0 .3879.6765l5.8144 3.3543-2.0201 1.1685a.0757.0757 0 0 1-.071 0l-4.8303-2.7865A4.504 4.504 0 0 1 2.3408 7.872zm16.5963 3.8558L13.1038 8.364 15.1192 7.2a.0757.0757 0 0 1 .071 0l4.8303 2.7913a4.4944 4.4944 0 0 1-.6765 8.1042v-5.6772a.79.79 0 0 0-.407-.667zm2.0107-3.0231l-.142-.0852-4.7735-2.7818a.7759.7759 0 0 0-.7854 0L9.409 9.2297V6.8974a.0662.0662 0 0 1 .0284-.0615l4.8303-2.7866a4.4992 4.4992 0 0 1 6.6802 4.66zM8.3065 12.863l-2.02-1.1638a.0804.0804 0 0 1-.038-.0567V6.0742a4.4992 4.4992 0 0 1 7.3757-3.4537l-.142.0805L8.704 5.459a.7948.7948 0 0 0-.3927.6813zm1.0976-2.3654l2.602-1.4998 2.6069 1.4998v2.9994l-2.5974 1.4997-2.6067-1.4997Z"/>
+  </symbol>
+  <symbol id="ico-gemini" viewBox="0 0 24 24">
+    <path fill="currentColor" d="M11.04 19.32Q12 21.51 12 24q0-2.49.93-4.68.96-2.19 2.58-3.81t3.81-2.55Q21.51 12 24 12q-2.49 0-4.68-.93a12.3 12.3 0 0 1-3.81-2.58 12.3 12.3 0 0 1-2.58-3.81Q12 2.49 12 0q0 2.49-.96 4.68-.93 2.19-2.55 3.81a12.3 12.3 0 0 1-3.81 2.58Q2.49 12 0 12q2.49 0 4.68.96 2.19.93 3.81 2.55t2.55 3.81"/>
+  </symbol>
+  <symbol id="ico-deepseek" viewBox="0 0 24 24">
+    <path fill="currentColor" d="M23.748 4.482c-.254-.124-.364.113-.512.234-.051.039-.094.09-.137.136-.372.397-.806.657-1.373.626-.829-.046-1.537.214-2.163.848-.133-.782-.575-1.248-1.247-1.548-.352-.156-.708-.311-.955-.65-.172-.241-.219-.51-.305-.774-.055-.16-.11-.323-.293-.35-.2-.031-.278.136-.356.276-.313.572-.434 1.202-.422 1.84.027 1.436.633 2.58 1.838 3.393.137.093.172.187.129.323-.082.28-.18.552-.266.833-.055.179-.137.217-.329.14a5.526 5.526 0 01-1.736-1.18c-.857-.828-1.631-1.742-2.597-2.458a11.365 11.365 0 00-.689-.471c-.985-.957.13-1.743.388-1.836.27-.098.093-.432-.779-.428-.872.004-1.67.295-2.687.684a3.055 3.055 0 01-.465.137 9.597 9.597 0 00-2.883-.102c-1.885.21-3.39 1.102-4.497 2.623C.082 8.606-.231 10.684.152 12.85c.403 2.284 1.569 4.175 3.36 5.653 1.858 1.533 3.997 2.284 6.438 2.14 1.482-.085 3.133-.284 4.994-1.86.47.234.962.327 1.78.397.63.059 1.236-.03 1.705-.128.735-.156.684-.837.419-.961-2.155-1.004-1.682-.595-2.113-.926 1.096-1.296 2.746-2.642 3.392-7.003.05-.347.007-.565 0-.845-.004-.17.035-.237.23-.256a4.173 4.173 0 001.545-.475c1.396-.763 1.96-2.015 2.093-3.517.02-.23-.004-.467-.247-.588zM11.581 18c-2.089-1.642-3.102-2.183-3.52-2.16-.392.024-.321.471-.235.763.09.288.207.486.371.739.114.167.192.416-.113.603-.673.416-1.842-.14-1.897-.167-1.361-.802-2.5-1.86-3.301-3.307-.774-1.393-1.224-2.887-1.298-4.482-.02-.386.093-.522.477-.592a4.696 4.696 0 011.529-.039c2.132.312 3.946 1.265 5.468 2.774.868.86 1.525 1.887 2.202 2.891.72 1.066 1.494 2.082 2.48 2.914.348.292.625.514.891.677-.802.09-2.14.11-3.054-.614zm1-6.44a.306.306 0 01.415-.287.302.302 0 01.2.288.306.306 0 01-.31.307.303.303 0 01-.304-.308zm3.11 1.596c-.2.081-.399.151-.59.16a1.245 1.245 0 01-.798-.254c-.274-.23-.47-.358-.552-.758a1.73 1.73 0 01.016-.588c.07-.327-.008-.537-.239-.727-.187-.156-.426-.199-.688-.199a.559.559 0 01-.254-.078c-.11-.054-.2-.19-.114-.358.028-.054.16-.186.192-.21.356-.202.767-.136 1.146.016.352.144.618.408 1.001.782.391.451.462.576.685.914.176.265.336.537.445.848.067.195-.019.354-.25.452z"/>
+  </symbol>
+  <symbol id="ico-browser" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="2" y="4" width="20" height="16" rx="2"/>
+    <path d="M10 4v4"/>
+    <path d="M2 8h20"/>
+    <path d="M6 4v4"/>
+  </symbol>
+  <symbol id="ico-vps" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+    <rect width="20" height="8" x="2" y="2" rx="2" ry="2"/>
+    <rect width="20" height="8" x="2" y="14" rx="2" ry="2"/>
+    <line x1="6" x2="6.01" y1="6" y2="6"/>
+    <line x1="6" x2="6.01" y1="18" y2="18"/>
+  </symbol>
+  <symbol id="ico-android" viewBox="0 0 24 24">
+    <path fill="currentColor" d="M18.4395 5.5586c-.675 1.1664-1.352 2.3318-2.0274 3.498-.0366-.0155-.0742-.0286-.1113-.043-1.8249-.6957-3.484-.8-4.42-.787-1.8551.0185-3.3544.4643-4.2597.8203-.084-.1494-1.7526-3.021-2.0215-3.4864a1.1451 1.1451 0 0 0-.1406-.1914c-.3312-.364-.9054-.4859-1.379-.203-.475.282-.7136.9361-.3886 1.5019 1.9466 3.3696-.0966-.2158 1.9473 3.3593.0172.031-.4946.2642-1.3926 1.0177C2.8987 12.176.452 14.772 0 18.9902h24c-.119-1.1108-.3686-2.099-.7461-3.0683-.7438-1.9118-1.8435-3.2928-2.7402-4.1836a12.1048 12.1048 0 0 0-2.1309-1.6875c.6594-1.122 1.312-2.2559 1.9649-3.3848.2077-.3615.1886-.7956-.0079-1.1191a1.1001 1.1001 0 0 0-.8515-.5332c-.5225-.0536-.9392.3128-1.0488.5449zm-.0391 8.461c.3944.5926.324 1.3306-.1563 1.6503-.4799.3197-1.188.0985-1.582-.4941-.3944-.5927-.324-1.3307.1563-1.6504.4727-.315 1.1812-.1086 1.582.4941zM7.207 13.5273c.4803.3197.5506 1.0577.1563 1.6504-.394.5926-1.1038.8138-1.584.4941-.48-.3197-.5503-1.0577-.1563-1.6504.4008-.6021 1.1087-.8106 1.584-.4941z"/>
+  </symbol>
+  <symbol id="ico-apple" viewBox="0 0 24 24">
+    <path fill="currentColor" d="M12.152 6.896c-.948 0-2.415-1.078-3.96-1.04-2.04.027-3.91 1.183-4.961 3.014-2.117 3.675-.546 9.103 1.519 12.09 1.013 1.454 2.208 3.09 3.792 3.039 1.52-.065 2.09-.987 3.935-.987 1.831 0 2.35.987 3.96.948 1.637-.026 2.676-1.48 3.676-2.948 1.156-1.688 1.636-3.325 1.662-3.415-.039-.013-3.182-1.221-3.22-4.857-.026-3.04 2.48-4.494 2.597-4.559-1.429-2.09-3.623-2.324-4.39-2.376-2-.156-3.675 1.09-4.61 1.09zM15.53 3.83c.843-1.012 1.4-2.427 1.245-3.83-1.207.052-2.662.805-3.532 1.818-.78.896-1.454 2.338-1.273 3.714 1.338.104 2.715-.688 3.559-1.701"/>
+  </symbol>
+  <symbol id="ico-linux" viewBox="0 0 24 24">
+    <path fill="currentColor" d="M12.504 0c-.155 0-.315.008-.48.021-4.226.333-3.105 4.807-3.17 6.298-.076 1.092-.3 1.953-1.05 3.02-.885 1.051-2.127 2.75-2.716 4.521-.278.832-.41 1.684-.287 2.489a.424.424 0 00-.11.135c-.26.268-.45.6-.663.839-.199.199-.485.267-.797.4-.313.136-.658.269-.864.68-.09.189-.136.394-.132.602 0 .199.027.4.055.536.058.399.116.728.04.97-.249.68-.28 1.145-.106 1.484.174.334.535.47.94.601.81.2 1.91.135 2.774.6.926.466 1.866.67 2.616.47.526-.116.97-.464 1.208-.946.587-.003 1.23-.269 2.26-.334.699-.058 1.574.267 2.577.2.025.134.063.198.114.333l.003.003c.391.778 1.113 1.132 1.884 1.071.771-.06 1.592-.536 2.257-1.306.631-.765 1.683-1.084 2.378-1.503.348-.199.629-.469.649-.853.023-.4-.2-.811-.714-1.376v-.097l-.003-.003c-.17-.2-.25-.535-.338-.926-.085-.401-.182-.786-.492-1.046h-.003c-.059-.054-.123-.067-.188-.135a.357.357 0 00-.19-.064c.431-1.278.264-2.55-.173-3.694-.533-1.41-1.465-2.638-2.175-3.483-.796-1.005-1.576-1.957-1.56-3.368.026-2.152.236-6.133-3.544-6.139zm.529 3.405h.013c.213 0 .396.062.584.198.19.135.33.332.438.533.105.259.158.459.166.724 0-.02.006-.04.006-.06v.105a.086.086 0 01-.004-.021l-.004-.024a1.807 1.807 0 01-.15.706.953.953 0 01-.213.335.71.71 0 00-.088-.042c-.104-.045-.198-.064-.284-.133a1.312 1.312 0 00-.22-.066c.05-.06.146-.133.183-.198.053-.128.082-.264.088-.402v-.02a1.21 1.21 0 00-.061-.4c-.045-.134-.101-.2-.183-.333-.084-.066-.167-.132-.267-.132h-.016c-.093 0-.176.03-.262.132a.8.8 0 00-.205.334 1.18 1.18 0 00-.09.4v.019c.002.089.008.179.02.267-.193-.067-.438-.135-.607-.202a1.635 1.635 0 01-.018-.2v-.02a1.772 1.772 0 01.15-.768c.082-.22.232-.406.43-.533a.985.985 0 01.594-.2zm-2.962.059h.036c.142 0 .27.048.399.135.146.129.264.288.344.465.09.199.14.4.153.667v.004c.007.134.006.2-.002.266v.08c-.03.007-.056.018-.083.024-.152.055-.274.135-.393.2.012-.09.013-.18.003-.267v-.015c-.012-.133-.04-.2-.082-.333a.613.613 0 00-.166-.267.248.248 0 00-.183-.064h-.021c-.071.006-.13.04-.186.132a.552.552 0 00-.12.27.944.944 0 00-.023.33v.015c.012.135.037.2.08.334.046.134.098.2.166.268.01.009.02.018.034.024-.07.057-.117.07-.176.136a.304.304 0 01-.131.068 2.62 2.62 0 01-.275-.402 1.772 1.772 0 01-.155-.667 1.759 1.759 0 01.08-.668 1.43 1.43 0 01.283-.535c.128-.133.26-.2.418-.2zm1.37 1.706c.332 0 .733.065 1.216.399.293.2.523.269 1.052.468h.003c.255.136.405.266.478.399v-.131a.571.571 0 01.016.47c-.123.31-.516.643-1.063.842v.002c-.268.135-.501.333-.775.465-.276.135-.588.292-1.012.267a1.139 1.139 0 01-.448-.067 3.566 3.566 0 01-.322-.198c-.195-.135-.363-.332-.612-.465v-.005h-.005c-.4-.246-.616-.512-.686-.71-.07-.268-.005-.47.193-.6.224-.135.38-.271.483-.336.104-.074.143-.102.176-.131h.002v-.003c.169-.202.436-.47.839-.601.139-.036.294-.065.466-.065zm2.8 2.142c.358 1.417 1.196 3.475 1.735 4.473.286.534.855 1.659 1.102 3.024.156-.005.33.018.513.064.646-1.671-.546-3.467-1.089-3.966-.22-.2-.232-.335-.123-.335.59.534 1.365 1.572 1.646 2.757.13.535.16 1.104.021 1.67.067.028.135.06.205.067 1.032.534 1.413.938 1.23 1.537v-.043c-.06-.003-.12 0-.18 0h-.016c.151-.467-.182-.825-1.065-1.224-.915-.4-1.646-.336-1.77.465-.008.043-.013.066-.018.135-.068.023-.139.053-.209.064-.43.268-.662.669-.793 1.187-.13.533-.17 1.156-.205 1.869v.003c-.02.334-.17.838-.319 1.35-1.5 1.072-3.58 1.538-5.348.334a2.645 2.645 0 00-.402-.533 1.45 1.45 0 00-.275-.333c.182 0 .338-.03.465-.067a.615.615 0 00.314-.334c.108-.267 0-.697-.345-1.163-.345-.467-.931-.995-1.788-1.521-.63-.4-.986-.87-1.15-1.396-.165-.534-.143-1.085-.015-1.645.245-1.07.873-2.11 1.274-2.763.107-.065.037.135-.408.974-.396.751-1.14 2.497-.122 3.854a8.123 8.123 0 01.647-2.876c.564-1.278 1.743-3.504 1.836-5.268.048.036.217.135.289.202.218.133.38.333.59.465.21.201.477.335.876.335.039.003.075.006.11.006.412 0 .73-.134.997-.268.29-.134.52-.334.74-.4h.005c.467-.135.835-.402 1.044-.7zm2.185 8.958c.037.6.343 1.245.882 1.377.588.134 1.434-.333 1.791-.765l.211-.01c.315-.007.577.01.847.268l.003.003c.208.199.305.53.391.876.085.4.154.78.409 1.066.486.527.645.906.636 1.14l.003-.007v.018l-.003-.012c-.015.262-.185.396-.498.595-.63.401-1.746.712-2.457 1.57-.618.737-1.37 1.14-2.036 1.191-.664.053-1.237-.2-1.574-.898l-.005-.003c-.21-.4-.12-1.025.056-1.69.176-.668.428-1.344.463-1.897.037-.714.076-1.335.195-1.814.12-.465.308-.797.641-.984l.045-.022zm-10.814.049h.01c.053 0 .105.005.157.014.376.055.706.333 1.023.752l.91 1.664.003.003c.243.533.754 1.064 1.189 1.637.434.598.77 1.131.729 1.57v.006c-.057.744-.48 1.148-1.125 1.294-.645.135-1.52.002-2.395-.464-.968-.536-2.118-.469-2.857-.602-.369-.066-.61-.2-.723-.4-.11-.2-.113-.602.123-1.23v-.004l.002-.003c.117-.334.03-.752-.027-1.118-.055-.401-.083-.71.043-.94.16-.334.396-.4.69-.533.294-.135.64-.202.915-.47h.002v-.002c.256-.268.445-.601.668-.838.19-.201.38-.336.663-.336zm7.159-9.074c-.435.201-.945.535-1.488.535-.542 0-.97-.267-1.28-.466-.154-.134-.28-.268-.373-.335-.164-.134-.144-.333-.074-.333.109.016.129.134.199.2.096.066.215.2.36.333.292.2.68.467 1.167.467.485 0 1.053-.267 1.398-.466.195-.135.445-.334.648-.467.156-.136.149-.267.279-.267.128.016.034.134-.147.332a8.097 8.097 0 01-.69.468zm-1.082-1.583V5.64c-.006-.02.013-.042.029-.05.074-.043.18-.027.26.004.063 0 .16.067.15.135-.006.049-.085.066-.135.066-.055 0-.092-.043-.141-.068-.052-.018-.146-.008-.163-.065zm-.551 0c-.02.058-.113.049-.166.066-.047.025-.086.068-.14.068-.05 0-.13-.02-.136-.068-.01-.066.088-.133.15-.133.08-.031.184-.047.259-.005.019.009.036.03.03.05v.02h.003z"/>
+  </symbol>
+  <symbol id="ico-laptop" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M18 5a2 2 0 0 1 2 2v8.526a2 2 0 0 0 .212.897l1.068 2.127a1 1 0 0 1-.9 1.45H3.62a1 1 0 0 1-.9-1.45l1.068-2.127A2 2 0 0 0 4 15.526V7a2 2 0 0 1 2-2z"/>
+    <path d="M20.054 15.987H3.946"/>
+  </symbol>
+  <symbol id="ico-windows" viewBox="0 0 24 24">
+    <path fill="currentColor" d="M21 13v5c0 1.57 -1.248 2.832 -2.715 2.923l-.113 .003l-.042 .018a1 1 0 0 1 -.336 .056l-.118 -.008l-4.676 -.585v-7.407zm-10 0v7.157l-5.3 -.662c-1.514 -.151 -2.7 -1.383 -2.7 -2.895v-3.6zm0 -9.158v7.158h-8v-3.6c0 -1.454 1.096 -2.648 2.505 -2.87zm10 2.058v5.1h-8v-7.409l4.717 -.589c1.759 -.145 3.283 1.189 3.283 2.898"/>
+  </symbol>
+  <symbol id="ico-shield" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/>
+    <path d="m9 12 2 2 4-4"/>
+  </symbol>
+  <symbol id="ico-js" viewBox="0 0 24 24">
+    <path fill="currentColor" d="M0 0h24v24H0V0zm22.034 18.276c-.175-1.095-.888-2.015-3.003-2.873-.736-.345-1.554-.585-1.797-1.14-.091-.33-.105-.51-.046-.705.15-.646.915-.84 1.515-.66.39.12.75.42.976.9 1.034-.676 1.034-.676 1.755-1.125-.27-.42-.404-.601-.586-.78-.63-.705-1.469-1.065-2.834-1.034l-.705.089c-.676.165-1.32.525-1.71 1.005-1.14 1.291-.811 3.541.569 4.471 1.365 1.02 3.361 1.244 3.616 2.205.24 1.17-.87 1.545-1.966 1.41-.811-.18-1.26-.586-1.755-1.336l-1.83 1.051c.21.48.45.689.81 1.109 1.74 1.756 6.09 1.666 6.871-1.004.029-.09.24-.705.074-1.65l.046.067zm-8.983-7.245h-2.248c0 1.938-.009 3.864-.009 5.805 0 1.232.063 2.363-.138 2.711-.33.689-1.18.601-1.566.48-.396-.196-.597-.466-.83-.855-.063-.105-.11-.196-.127-.196l-1.825 1.125c.305.63.75 1.172 1.324 1.517.855.51 2.004.675 3.207.405.783-.226 1.458-.691 1.811-1.411.51-.93.402-2.07.397-3.346.012-2.054 0-4.109 0-6.179l.004-.056z"/>
+  </symbol>
+  <symbol id="ico-alarm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="12" cy="13" r="8"/>
+    <path d="M12 9v4l2 2"/>
+    <path d="M5 3 2 6"/>
+    <path d="m22 6-3-3"/>
+    <path d="M6.38 18.7 4 21"/>
+    <path d="M17.64 18.67 20 21"/>
+  </symbol>
+  <symbol id="ico-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>
+  </symbol>
+  <symbol id="ico-inbox" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+    <polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/>
+    <path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>
+  </symbol>
+  <symbol id="ico-cpu" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+    <rect width="16" height="16" x="4" y="4" rx="2"/>
+    <rect width="6" height="6" x="9" y="9" rx="1"/>
+    <path d="M15 2v2"/><path d="M15 20v2"/><path d="M2 15h2"/><path d="M2 9h2"/><path d="M20 15h2"/><path d="M20 9h2"/><path d="M9 2v2"/><path d="M9 20v2"/>
+  </symbol>
+  <symbol id="ico-wrench" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/>
+  </symbol>
+  <symbol id="ico-lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+    <rect width="18" height="11" x="3" y="11" rx="2" ry="2"/>
+    <path d="M7 11V7a5 5 0 0 1 10 0v4"/>
+  </symbol>
+  <symbol id="ico-layers" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+    <path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/>
+    <path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"/>
+    <path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/>
+  </symbol>
+  <symbol id="ico-filter" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+    <polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/>
+  </symbol>
+  <symbol id="ico-file" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/>
+    <path d="M14 2v4a2 2 0 0 0 2 2h4"/>
+    <path d="M10 9H8"/>
+    <path d="M16 13H8"/>
+    <path d="M16 17H8"/>
+  </symbol>
+</svg>
 <header id="top-nav" class="nav">
   <div class="wrap nav-inner">
-    <a class="logo" href="#overview">
+    <a class="logo" href="#top">
       <img class="logo-icon" src="/joule.png" alt="Joule">
       <span>Joule</span>
     </a>
     <nav class="nav-links" aria-label="页面导航">
-      <a href="#arch">系统架构</a>
-      <a href="#overview">实况工作流</a>
-      <a href="#memory">记忆与规则</a>
-      <a href="#compute">算力与设备</a>
-      <a href="#highlights">亮点实现</a>
+      <a href="#overview" data-nav="overview">物理部署</a>
+      <a href="#loop" data-nav="loop">事件循环</a>
+      <a href="#memory" data-nav="memory">记忆系统</a>
+      <a href="#persistence" data-nav="persistence">持久化</a>
+      <a href="#context" data-nav="context">上下文工程</a>
     </nav>
     <div class="nav-actions">
       <button id="theme-toggle" class="icon-btn" type="button" aria-label="切换明暗主题">
@@ -31,829 +171,1442 @@
 </header>
 
 <main>
-  <section class="wrap hero" aria-label="系统概览与朱尔形象">
+  <section id="top" class="wrap hero" aria-label="系统概览与朱尔形象">
     <div class="hero-left">
-      <p class="tagline"><b>[single-owner]</b> always-on cloud brain · zero-trust execution · role-isolated durable objects</p>
-      <pre class="banner" aria-label="JOULE">     ██╗ ██████╗ ██╗   ██╗██╗     ███████╗
+      <pre class="banner" aria-hidden="true">     ██╗ ██████╗ ██╗   ██╗██╗     ███████╗
      ██║██╔═══██╗██║   ██║██║     ██╔════╝
      ██║██║   ██║██║   ██║██║     █████╗  
 ██   ██║██║   ██║██║   ██║██║     ██╔══╝  
 ╚█████╔╝╚██████╔╝╚██████╔╝███████╗███████╗
  ╚════╝  ╚═════╝  ╚═════╝ ╚══════╝╚══════╝</pre>
+      <h1 class="hero-title">
+        跑在 Cloudflare DO 的 <em>Personal Agent</em>，<br>
+        <em>Hibernate</em> when idle, <em>resume</em> on demand.
+      </h1>
       <p class="hero-sub">
-        <em>向 QQ 或网页发一句指令，常驻云端大脑负责记忆、拆解步骤、跨群协同与防呆，</em>按场景调度 Cloudflare 容器、Cua 个人设备或一次性 Windows 沙盒。
+        在 Joule 里，QQ Message、Gmail Event、GitHub Webhook 和定时任务都是事件，统一进入同一个 Inbox，随时可以扩展新来源。没有事件时 Durable Object 保持休眠，事件到达再唤醒处理；状态与记忆用 Cloudflare SQLite &amp; R2 实现持久化，需要执行时再拉起 Cloudflare Sandbox，或连回你自己的 Mac 与 Windows 机器。
       </p>
-      <div class="hero-buttons">
-        <a class="btn btn-primary" href="#arch">看系统架构 ↓</a>
-        <a class="btn btn-outline" href="#overview">看它怎么干活 ↓</a>
-      </div>
     </div>
 
     <div class="hero-art">
-      <canvas id="joule-canvas" class="ascii-canvas" width="580" height="580" role="img" aria-label="Interactive Joule Pixel Portrait"></canvas>
+      <canvas id="joule-canvas" class="ascii-canvas" width="580" height="580" role="img" aria-label="可交互像素朱尔画像"></canvas>
     </div>
   </section>
 
-  <!-- Chapter 1: Overall System Architecture & Role-Isolated Durable Objects Topology -->
-  <section id="arch" class="wrap chap" aria-label="整体系统架构与专职 Durable Objects 分层拓扑">
+  <!-- Chapter 01: Physical Deployment & Real Usage -->
+  <section id="overview" class="wrap chap" aria-label="物理部署与实测用量">
     <div class="chap-head">
-      <div>
-        <p class="eyebrow">SYSTEM ARCHITECTURE</p>
-        <h2 class="chap-title">常驻云端个人大脑，<br><span class="dim">串联多端入口与三类混合算力。</span></h2>
-      </div>
-      <p class="chap-lead">
-        从 QQ 私聊与群聊、Web 管理台或定时与外部事件发起任务，由免服务器常驻的云端大脑统一负责长期记忆、多步编排与零信任凭证隔离，再按任务风险与环境需求自动调度云端容器、个人真机或一次性沙盒。
-      </p>
+      <p class="eyebrow">01 / PHYSICAL DEPLOYMENT &amp; USAGE</p>
+      <h2 class="chap-title">物理部署架构</h2>
     </div>
 
-    <div class="ui-panel" style="margin-bottom:24px" aria-label="工作方式与能力全景">
-      <div class="arch-toolbar">
-        <div class="panel-title">工作方式与能力全景 · QQ / Web / 事件入站 → 云端个人大脑 → 三类混合算力</div>
+    <div class="deploy-stage">
+      <div class="deploy-scroll">
+        <svg id="deploy-svg" class="deploy-svg" viewBox="0 0 1100 432" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Joule 物理部署架构图">
+          <defs>
+            <marker id="dep-arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto">
+              <path d="M 0 1.2 L 9 5 L 0 8.8 z" class="dep-arr-fill"/>
+            </marker>
+          </defs>
+
+          <!-- Zone Kickers & Domain Plates -->
+          <text x="12" y="80" class="dep-kicker">LLM APIs</text>
+          <rect x="12" y="88" width="172" height="212" rx="14" class="dep-plate"/>
+
+          <rect x="294" y="88" width="478" height="212" rx="14" class="dep-plate"/>
+          <use href="#ico-cf" x="308" y="275" width="15" height="15"/>
+          <text x="329" y="286" class="dep-kicker">CLOUDFLARE EDGE</text>
+
+          <text x="866" y="80" class="dep-kicker">USER DEVICES</text>
+          <rect x="866" y="88" width="222" height="212" rx="14" class="dep-plate"/>
+          <text x="874" y="286" class="dep-kicker">PUBLIC · 443</text>
+          <text x="1026" y="286" text-anchor="middle" class="dep-kicker">NAT</text>
+
+          <text x="463" y="357" class="dep-kicker">SANDBOX · NAT</text>
+          <rect x="463" y="364" width="208" height="54" rx="14" class="dep-plate"/>
+
+          <text x="866" y="357" class="dep-kicker">ANDROID · NAT</text>
+          <rect x="866" y="364" width="222" height="54" rx="14" class="dep-plate"/>
+
+          <!-- Internal Cloudflare Edge Hierarchy (Static Hairlines) -->
+          <path class="dep-internal-edge" d="M385 144 V162"/>
+          <path class="dep-internal-edge" d="M385 153 H710 V162"/>
+          <path class="dep-internal-edge" d="M385 204 V222"/>
+          <path class="dep-internal-edge" d="M466 183 H494"/>
+          <path class="dep-internal-edge" d="M480 183 V243 H494"/>
+
+          <!-- Monochrome Network Flow Connectors -->
+          <path class="dep-wire dep-wire-dash" d="M347 54 V98" marker-end="url(#dep-arr)"/>
+          <text x="337" y="74" text-anchor="end" class="dep-edge-lbl">WSS 443 · NAT</text>
+          <path class="dep-wire" d="M465 54 V98" marker-end="url(#dep-arr)"/>
+          <path class="dep-wire" d="M583 54 V98" marker-end="url(#dep-arr)"/>
+          <path class="dep-wire" d="M710 54 V98" marker-end="url(#dep-arr)"/>
+
+          <path class="dep-wire dep-wire-dash" d="M304 183 H188" marker-end="url(#dep-arr)"/>
+          <text x="239" y="174" text-anchor="middle" class="dep-edge-lbl">SSE</text>
+
+          <!-- Single Merged Reverse WSS Bus (VPS + Android -> Cua MCP Server) -->
+          <path class="dep-wire dep-wire-dash" d="M874 213 H766" marker-end="url(#dep-arr)"/>
+          <path class="dep-wire dep-wire-dash" d="M874 391 H852 V213"/>
+          <text x="812" y="204" text-anchor="middle" class="dep-edge-lbl">Reverse WSS</text>
+
+          <path class="dep-wire dep-wire-dash" d="M974 123 H928" marker-end="url(#dep-arr)"/>
+          <path class="dep-wire dep-wire-dash" d="M974 183 H928" marker-end="url(#dep-arr)"/>
+          <path class="dep-wire dep-wire-dash" d="M974 243 H928" marker-end="url(#dep-arr)"/>
+          <text x="949" y="114" text-anchor="middle" class="dep-edge-lbl">TLS 443</text>
+
+          <path class="dep-wire" d="M480 243 V322 H511" marker-end="url(#dep-arr)"/>
+          <text x="472" y="320" text-anchor="end" class="dep-edge-lbl">MCP HTTP</text>
+          <path class="dep-wire dep-wire-dash" d="M567 370 V339" marker-end="url(#dep-arr)"/>
+          <text x="575" y="356" class="dep-edge-lbl">cloudflared</text>
+          <g class="dep-node dep-tunnel-tag">
+            <rect class="box" x="515" y="309" width="104" height="26" rx="13"/>
+            <use href="#ico-tunnel" x="527" y="315" width="14" height="14" style="color:var(--muted)"/>
+            <text x="546" y="326" class="dep-edge-lbl">CF Tunnel</text>
+          </g>
+
+          <!-- Top Row: 4 Separate Entry Channels -->
+          <g class="dep-node">
+            <rect class="box" x="294" y="14" width="106" height="40" rx="10"/>
+            <use href="#chat-logo-qq" x="312" y="26" width="16" height="16" style="fill:#38bdf8"/>
+            <text x="334" y="39" class="dep-title">NapCat</text>
+          </g>
+
+          <g class="dep-node">
+            <rect class="box" x="412" y="14" width="106" height="40" rx="10"/>
+            <use href="#chat-logo-github" x="430" y="26" width="16" height="16" style="fill:var(--ink)"/>
+            <text x="453" y="39" class="dep-title">GitHub</text>
+          </g>
+
+          <g class="dep-node">
+            <rect class="box" x="530" y="14" width="106" height="40" rx="10"/>
+            <use href="#chat-logo-gmail" x="551" y="26" width="16" height="16"/>
+            <text x="574" y="39" class="dep-title">Gmail</text>
+          </g>
+
+          <g class="dep-node">
+            <rect class="box" x="648" y="14" width="124" height="40" rx="10"/>
+            <use href="#ico-browser" x="661" y="26" width="16" height="16" style="color:#38bdf8"/>
+            <text x="683" y="39" class="dep-title">Web Console</text>
+          </g>
+
+          <!-- Column 1: LLM APIs Vertical Stack -->
+          <g class="dep-node">
+            <rect class="box" x="24" y="102" width="148" height="42" rx="10"/>
+            <use href="#ico-deepseek" x="49" y="115" width="16" height="16" style="color:#4D6BFE"/>
+            <text x="72" y="128" class="dep-title">DeepSeek</text>
+          </g>
+
+          <g class="dep-node">
+            <rect class="box" x="24" y="162" width="148" height="42" rx="10"/>
+            <use href="#ico-gemini" x="55" y="175" width="16" height="16" style="color:#60a5fa"/>
+            <text x="78" y="188" class="dep-title">Gemini</text>
+          </g>
+
+          <g class="dep-node">
+            <rect class="box" x="24" y="222" width="148" height="42" rx="10"/>
+            <use href="#ico-openai" x="39" y="235" width="16" height="16" style="color:var(--ink)"/>
+            <text x="61" y="248" class="dep-title">OpenAI Codex</text>
+          </g>
+
+          <!-- Column 2: Cloudflare Edge + Virtual Cua MCP Server -->
+          <g class="dep-node">
+            <rect class="box" x="304" y="102" width="458" height="42" rx="10"/>
+            <use href="#ico-worker" x="493" y="113" width="20" height="20" style="color:#f38020"/>
+            <text x="521" y="128" class="dep-title">Workers</text>
+          </g>
+
+          <g class="dep-node">
+            <rect class="box" x="304" y="162" width="162" height="42" rx="10"/>
+            <use href="#ico-db" x="325" y="174" width="18" height="18" style="color:var(--accent)"/>
+            <text x="350" y="188" class="dep-title">Durable Objects</text>
+          </g>
+
+          <g class="dep-node">
+            <rect class="box" x="304" y="222" width="162" height="42" rx="10"/>
+            <use href="#ico-bucket" x="333" y="235" width="16" height="16" style="color:#38bdf8"/>
+            <text x="357" y="248" class="dep-title">Cloudflare R2</text>
+          </g>
+
+          <g class="dep-node">
+            <rect class="box" x="494" y="162" width="146" height="42" rx="10"/>
+            <use href="#ico-js" x="530" y="175" width="16" height="16" style="color:#e5a00d"/>
+            <text x="554" y="188" class="dep-title">QuickJS</text>
+          </g>
+
+          <g class="dep-node">
+            <rect class="box" x="494" y="222" width="146" height="42" rx="10"/>
+            <use href="#ico-container" x="520" y="235" width="16" height="16" style="color:var(--accent)"/>
+            <text x="544" y="248" class="dep-title">CF Sandbox</text>
+          </g>
+
+          <g class="dep-node">
+            <rect class="box" x="658" y="162" width="104" height="102" rx="10"/>
+            <use href="#ico-tunnel" x="701" y="184" width="18" height="18" style="color:var(--accent)"/>
+            <text x="710" y="222" text-anchor="middle" class="dep-title">Cua MCP</text>
+            <text x="710" y="238" text-anchor="middle" class="dep-title">Server</text>
+          </g>
+
+          <g class="dep-node">
+            <rect class="box" x="489" y="370" width="156" height="42" rx="10"/>
+            <use href="#ico-windows" x="498" y="383" width="16" height="16" style="color:#38bdf8"/>
+            <text x="520" y="396" class="dep-title">Windows Sandbox</text>
+          </g>
+
+          <!-- Right Top Block: USER DEVICES (VPS + Mac / Linux / Windows) -->
+          <g class="dep-node">
+            <rect class="box" x="874" y="102" width="50" height="162" rx="10"/>
+            <use href="#ico-vps" x="889" y="160" width="20" height="20" style="color:var(--accent)"/>
+            <text x="899" y="198" text-anchor="middle" class="dep-title">VPS</text>
+          </g>
+
+          <g class="dep-node">
+            <rect class="box" x="974" y="102" width="104" height="42" rx="10"/>
+            <use href="#ico-apple" x="1002" y="115" width="16" height="16" style="color:var(--ink)"/>
+            <text x="1024" y="128" class="dep-title">Mac</text>
+          </g>
+
+          <g class="dep-node">
+            <rect class="box" x="974" y="162" width="104" height="42" rx="10"/>
+            <use href="#ico-linux" x="998" y="175" width="16" height="16" style="color:var(--ink)"/>
+            <text x="1020" y="188" class="dep-title">Linux</text>
+          </g>
+
+          <g class="dep-node">
+            <rect class="box" x="974" y="222" width="104" height="42" rx="10"/>
+            <use href="#ico-windows" x="990" y="235" width="16" height="16" style="color:#38bdf8"/>
+            <text x="1012" y="248" class="dep-title">Windows</text>
+          </g>
+
+          <!-- Right Bottom Block: Standalone Android Joined into Reverse WSS Bus -->
+          <g class="dep-node">
+            <rect class="box" x="874" y="370" width="204" height="42" rx="10"/>
+            <use href="#ico-android" x="941" y="383" width="16" height="16" style="color:#3ddc84"/>
+            <text x="963" y="396" class="dep-title">Android</text>
+          </g>
+        </svg>
       </div>
 
-      <div class="svg-wrap">
-        <svg viewBox="0 0 1120 330" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Joule 工作方式与能力概念图">
+      <div class="usage-strip" aria-label="最近 Cloudflare 计费周期资源消耗统计">
+        <div class="usage-strip-head">
+          <span>最近 Cloudflare 计费周期资源消耗统计</span>
+        </div>
+        <div class="usage-strip-grid">
+          <div class="usage-cell">
+            <div class="usage-k">Workers</div>
+            <div class="usage-v">2.76 万</div>
+            <div class="usage-meta">0.3% · CPU 39s</div>
+          </div>
+          <div class="usage-cell">
+            <div class="usage-k">Durable Objects</div>
+            <div class="usage-v">59.7 万</div>
+            <div class="usage-meta">59.7% · 13.4 万 GB-s</div>
+          </div>
+          <div class="usage-cell">
+            <div class="usage-k">CF Sandbox</div>
+            <div class="usage-v">14.0 GiB-h</div>
+            <div class="usage-meta">56.0% · 95.6 vCPU-m</div>
+          </div>
+          <div class="usage-cell">
+            <div class="usage-k">SQLite / R2</div>
+            <div class="usage-v">342 / 152 MiB</div>
+            <div class="usage-meta">6.8% / 1.5%</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Chapter 02: Event-Driven Agent Loop (Animated Diagram) -->
+  <section id="loop" class="wrap chap" aria-label="事件驱动的 Agent Loop">
+    <div class="chap-head">
+      <p class="eyebrow">02 / EVENT-DRIVEN AGENT LOOP</p>
+      <h2 class="chap-title">事件驱动的 Agent Loop</h2>
+    </div>
+
+    <div class="deploy-stage">
+      <div class="deploy-scroll">
+        <svg id="loop-svg" class="deploy-svg" data-beat="all" viewBox="0 0 1160 392" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="ThreadDO 与 pi-durable 的事件驱动 Agent Loop">
           <defs>
-            <linearGradient id="gBrain" x1="0" y1="0" x2="1" y2="1">
-              <stop offset="0%" stop-color="#6FE0A0" stop-opacity=".16"/>
-              <stop offset="100%" stop-color="#6FE0A0" stop-opacity=".04"/>
+            <marker id="loop-arr-in" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+              <path d="M 0 1.2 L 9 5 L 0 8.8 z" class="loop-arr-in"/>
+            </marker>
+            <marker id="loop-arr-wake" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+              <path d="M 0 1.2 L 9 5 L 0 8.8 z" class="loop-arr-wake"/>
+            </marker>
+            <marker id="loop-arr-exec" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+              <path d="M 0 1.2 L 9 5 L 0 8.8 z" class="loop-arr-exec"/>
+            </marker>
+            <marker id="loop-arr-tool" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+              <path d="M 0 1.2 L 9 5 L 0 8.8 z" class="loop-arr-tool"/>
+            </marker>
+            <marker id="loop-arr-async" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto">
+              <path d="M 0 1.2 L 9 5 L 0 8.8 z" class="loop-arr-async"/>
+            </marker>
+            <marker id="loop-arr-muted" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+              <path d="M 0 1.2 L 9 5 L 0 8.8 z" class="loop-arr-buf"/>
+            </marker>
+          </defs>
+
+          <!-- Top Legend -->
+          <line x1="976" y1="22" x2="998" y2="22" class="dep-wire"/>
+          <text x="1004" y="26" class="dep-kicker">同步调用</text>
+          <line x1="1070" y1="22" x2="1092" y2="22" class="dep-wire dep-wire-dash loop-async"/>
+          <text x="1098" y="26" class="dep-kicker loop-lbl-async">异步调用</text>
+
+          <!-- Left Plate: Event Sources -->
+          <text x="12" y="26" class="dep-kicker">EVENT SOURCES</text>
+          <rect x="12" y="34" width="158" height="344" rx="14" class="dep-plate"/>
+          <text x="91" y="348" text-anchor="middle" class="loop-sub">统一转为 InboundInput</text>
+
+          <!-- Center Outer Plate: ThreadDO Host Shell (LLM & Tools live outside) -->
+          <use href="#ico-cf" x="236" y="14" width="15" height="15"/>
+          <text x="257" y="26" class="dep-kicker">THREADDO · CLOUDFLARE DURABLE OBJECT</text>
+          <rect x="234" y="34" width="606" height="344" rx="14" class="dep-plate"/>
+
+          <!-- Center Inner Kernel Plate: pi-durable Harness -->
+          <rect x="248" y="170" width="578" height="194" rx="12" class="dep-plate loop-kernel-plate"/>
+          <text x="264" y="354" class="dep-kicker loop-kernel-kicker">PI-DURABLE HARNESS · 持久化状态机内核（pi_* SQLite）</text>
+
+          <!-- Sync Chain 1 (Blue): Event Sources <-> inbound -->
+          <path class="dep-wire loop-wire loop-in" d="M174 79 H244" marker-start="url(#loop-arr-in)" marker-end="url(#loop-arr-in)"/>
+          <text x="202" y="69" text-anchor="middle" class="dep-edge-lbl loop-lbl-in">INSERT</text>
+          <text x="202" y="95" text-anchor="middle" class="dep-edge-lbl loop-lbl-in">accepted</text>
+
+          <!-- Async: inbound -> alarm() -->
+          <path class="dep-wire dep-wire-dash loop-wire loop-async" d="M396 79 H458" marker-end="url(#loop-arr-async)"/>
+          <text x="429" y="70" text-anchor="middle" class="dep-edge-lbl loop-lbl-async">armPump()</text>
+
+          <!-- Sync Chain 2 (Green): alarm() <-> Harness -->
+          <path class="dep-wire loop-wire loop-wake" d="M552 110 V184" marker-start="url(#loop-arr-wake)" marker-end="url(#loop-arr-wake)"/>
+          <text x="542" y="136" text-anchor="end" class="dep-edge-lbl loop-lbl-wake">root.submit() · resume()</text>
+          <text x="542" y="156" text-anchor="end" class="dep-edge-lbl loop-lbl-wake">Submission</text>
+
+          <!-- Internal SQLite Buffer (Muted): Harness <-> InboxDoc -->
+          <path class="dep-wire loop-wire loop-buf" d="M448 258 H516" marker-start="url(#loop-arr-muted)" marker-end="url(#loop-arr-muted)"/>
+          <text x="482" y="248" text-anchor="middle" class="dep-edge-lbl loop-lbl-buf">忙碌暂存</text>
+          <text x="482" y="274" text-anchor="middle" class="dep-edge-lbl loop-lbl-buf">边界消费</text>
+
+          <!-- LLM Request-Response (Purple): Harness <-> External LLM -->
+          <path class="dep-wire loop-wire loop-exec" d="M814 218 H950" marker-start="url(#loop-arr-exec)" marker-end="url(#loop-arr-exec)"/>
+          <text x="897" y="208" text-anchor="middle" class="dep-edge-lbl loop-lbl-exec">SSE 请求</text>
+          <text x="897" y="234" text-anchor="middle" class="dep-edge-lbl loop-lbl-exec">text / tool_call</text>
+
+          <!-- Synchronous Tool Request-Response (Rose): Harness <-> External Tools -->
+          <path class="dep-wire loop-wire loop-tool" d="M814 302 H950" marker-start="url(#loop-arr-tool)" marker-end="url(#loop-arr-tool)"/>
+          <text x="897" y="292" text-anchor="middle" class="dep-edge-lbl loop-lbl-tool">tool_call</text>
+          <text x="897" y="318" text-anchor="middle" class="dep-edge-lbl loop-lbl-tool">tool_result</text>
+
+          <!-- Async: onWake() & deleteAlarm() -> Hibernate -->
+          <path class="dep-wire dep-wire-dash loop-wire loop-async" d="M606 188 V110" marker-end="url(#loop-arr-async)"/>
+          <text x="616" y="148" text-anchor="start" class="dep-edge-lbl loop-lbl-async">onWake() 续拨闹钟</text>
+
+          <path class="dep-wire dep-wire-dash loop-wire loop-async" d="M632 79 H716" marker-end="url(#loop-arr-async)"/>
+          <text x="676" y="70" text-anchor="middle" class="dep-edge-lbl loop-lbl-async">deleteAlarm()</text>
+
+          <!-- Concurrent Animated Signal Pulses (5 bouncing sync/buffer dots + 3 async dots) -->
+          <circle class="loop-dot loop-dot-in" r="3.2">
+            <animateMotion dur="2.4s" begin="-0.4s" repeatCount="indefinite" path="M170 79 H260 H170"/>
+          </circle>
+          <circle class="loop-dot loop-dot-wake" r="3.2">
+            <animateMotion dur="2.6s" begin="-0.5s" repeatCount="indefinite" path="M552 106 V196 V106"/>
+          </circle>
+          <circle class="loop-dot loop-dot-buf" r="3.2">
+            <animateMotion dur="2.7s" begin="-0.9s" repeatCount="indefinite" path="M530 258 H436 H530"/>
+          </circle>
+          <circle class="loop-dot loop-dot-exec" r="3.2">
+            <animateMotion dur="2.8s" begin="-0.5s" repeatCount="indefinite" path="M802 218 H964 H802"/>
+          </circle>
+          <circle class="loop-dot loop-dot-tool" r="3.2">
+            <animateMotion dur="3.1s" begin="-1.4s" repeatCount="indefinite" path="M802 302 H964 H802"/>
+          </circle>
+          <circle class="loop-dot loop-dot-async" r="3.4">
+            <animateMotion dur="2.3s" begin="-0.5s" repeatCount="indefinite" path="M396 79 H458"/>
+          </circle>
+          <circle class="loop-dot loop-dot-async" r="3.4">
+            <animateMotion dur="2.2s" begin="-1.3s" repeatCount="indefinite" path="M606 188 V110"/>
+          </circle>
+          <circle class="loop-dot loop-dot-async" r="3.4">
+            <animateMotion dur="2.6s" begin="-1.5s" repeatCount="indefinite" path="M632 79 H716"/>
+          </circle>
+
+          <!-- Left Column Nodes: Event Sources -->
+          <g class="dep-node">
+            <rect class="box" x="21" y="56" width="140" height="42" rx="10"/>
+            <use href="#chat-logo-qq" x="39" y="69" width="16" height="16" style="fill:#38bdf8"/>
+            <text x="61" y="82" class="dep-title">QQ / Web</text>
+          </g>
+
+          <g class="dep-node">
+            <rect class="box" x="21" y="118" width="140" height="42" rx="10"/>
+            <use href="#chat-logo-github" x="29" y="131" width="16" height="16" style="fill:var(--ink)"/>
+            <text x="51" y="144" class="dep-title">GitHub / Gmail</text>
+          </g>
+
+          <g class="dep-node">
+            <rect class="box" x="21" y="180" width="140" height="42" rx="10"/>
+            <use href="#ico-alarm" x="36" y="193" width="16" height="16" style="color:#f38020"/>
+            <text x="58" y="206" class="dep-title">ScheduleDO</text>
+          </g>
+
+          <g class="dep-node">
+            <rect class="box" x="21" y="242" width="140" height="42" rx="10"/>
+            <use href="#ico-tunnel" x="30" y="255" width="16" height="16" style="color:var(--accent)"/>
+            <text x="52" y="268" class="dep-title">Subagent 汇报</text>
+          </g>
+
+          <!-- ThreadDO Top Row Nodes -->
+          <g class="dep-node">
+            <rect class="box" x="248" y="52" width="148" height="54" rx="10"/>
+            <use href="#ico-db" x="273" y="62" width="14" height="14" style="color:var(--loop-in)"/>
+            <text x="292" y="74" class="dep-title">inbound 队列</text>
+            <text x="322" y="93" text-anchor="middle" class="loop-sub">SQLite 去重 · 写完即返</text>
+          </g>
+
+          <g class="dep-node">
+            <rect class="box" x="462" y="52" width="170" height="54" rx="10"/>
+            <use href="#ico-alarm" x="496" y="62" width="14" height="14" style="color:var(--amber)"/>
+            <text x="515" y="74" class="dep-title">alarm() 调度</text>
+            <text x="547" y="93" text-anchor="middle" class="loop-sub">dispatch · pump · 65s</text>
+          </g>
+
+          <g class="dep-node is-sleep">
+            <rect class="box" x="720" y="52" width="106" height="54" rx="10"/>
+            <use href="#ico-moon" x="733" y="62" width="14" height="14" style="color:var(--faint)"/>
+            <text x="752" y="74" class="dep-title">Hibernate</text>
+            <text x="773" y="93" text-anchor="middle" class="loop-sub">无闹钟 · 零计费</text>
+          </g>
+
+          <!-- pi-durable Inner Kernel Nodes -->
+          <g class="dep-node">
+            <rect class="box" x="264" y="224" width="180" height="68" rx="10"/>
+            <use href="#ico-inbox" x="315" y="239" width="15" height="15" style="color:var(--muted)"/>
+            <text x="335" y="251" class="dep-title">InboxDoc</text>
+            <text x="354" y="271" text-anchor="middle" class="loop-sub">steer 插话 / followUp 排队</text>
+          </g>
+
+          <g class="dep-node">
+            <rect class="box" x="520" y="188" width="290" height="144" rx="10"/>
+            <use href="#ico-cpu" x="607" y="229" width="16" height="16" style="color:var(--accent)"/>
+            <text x="629" y="242" class="dep-title">Harness 状态机</text>
+            <text x="665" y="264" text-anchor="middle" class="loop-sub">Generation · ToolTask</text>
+            <text x="665" y="280" text-anchor="middle" class="loop-sub">pi_* 落库 · 驱逐续跑</text>
+          </g>
+
+          <!-- External Nodes (Outside ThreadDO): LLM & Tools -->
+          <g class="dep-node">
+            <rect class="box" x="954" y="184" width="194" height="68" rx="10"/>
+            <use href="#ico-deepseek" x="998" y="196" width="14" height="14" style="color:#4D6BFE"/>
+            <use href="#ico-gemini" x="1018" y="196" width="14" height="14" style="color:#60a5fa"/>
+            <use href="#ico-openai" x="1038" y="196" width="14" height="14" style="color:var(--ink)"/>
+            <text x="1060" y="208" class="dep-title">LLM</text>
+            <text x="1051" y="233" text-anchor="middle" class="loop-sub">DeepSeek · Gemini · Codex</text>
+          </g>
+
+          <g class="dep-node">
+            <rect class="box" x="954" y="268" width="194" height="68" rx="10"/>
+            <use href="#ico-wrench" x="984" y="280" width="14" height="14" style="color:var(--loop-tool)"/>
+            <text x="1004" y="292" class="dep-title">Registry &amp; Tools</text>
+            <use href="#ico-js" x="968" y="306" width="12" height="12" style="color:#e5a00d"/>
+            <use href="#ico-container" x="984" y="306" width="12" height="12" style="color:var(--accent)"/>
+            <text x="1002" y="316" class="loop-sub">QuickJS · MCP · Sandbox</text>
+          </g>
+        </svg>
+      </div>
+    </div>
+  </section>
+
+  <!-- Chapter 03: Memory System -->
+  <section id="memory" class="wrap chap" aria-label="记忆系统">
+    <div class="chap-head">
+      <p class="eyebrow">03 / MEMORY SYSTEM</p>
+      <h2 class="chap-title">记忆系统</h2>
+      <p class="chap-note">记忆按会话隔离在 ThreadDO SQLite。原始条目落盘后定期合成为 4 KiB 核心画像，每轮注入稳定画像与待合入画像增量，未完成承诺在变动时增量更新。</p>
+    </div>
+
+    <div class="deploy-stage">
+      <div class="deploy-scroll">
+        <svg id="memory-svg" class="deploy-svg diag-svg" viewBox="0 0 1160 440" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Joule 记忆写入入口、ThreadDO SQLite 物化画像与上下文读取示意图">
+          <defs>
+            <!-- Subtle dot-grid canvas -->
+            <pattern id="mem-v2-dotGrid" width="22" height="22" patternUnits="userSpaceOnUse">
+              <circle cx="11" cy="11" r="1.05" fill="var(--dot)" />
+            </pattern>
+            <radialGradient id="mem-v2-gridMaskGrad" cx="50%" cy="50%" r="54%">
+              <stop offset="55%" stop-color="white" stop-opacity="1" />
+              <stop offset="100%" stop-color="white" stop-opacity="0" />
+            </radialGradient>
+            <mask id="mem-v2-gridMask">
+              <rect width="1160" height="440" fill="url(#mem-v2-gridMaskGrad)" />
+            </mask>
+
+            <!-- Upward distillation veil gradient -->
+            <linearGradient id="mem-v2-distillGrad" x1="540" y1="226" x2="540" y2="166" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="var(--amber)" stop-opacity="0.18" />
+              <stop offset="100%" stop-color="var(--accent)" stop-opacity="0.22" />
             </linearGradient>
-            <marker id="mMapOr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
-              <path d="M0 1L8 5L0 9z" fill="#FF5A36"/>
+
+            <!-- Ambient emerald aura behind 4 KiB core dossier -->
+            <radialGradient id="mem-v2-dossierAura" cx="50%" cy="50%" r="50%">
+              <stop offset="0%" stop-color="var(--accent)" stop-opacity="0.16" />
+              <stop offset="100%" stop-color="var(--accent)" stop-opacity="0" />
+            </radialGradient>
+
+            <filter id="mem-v2-elevShadow" x="-10%" y="-12%" width="120%" height="132%">
+              <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#000000" flood-opacity="0.22" />
+            </filter>
+
+            <marker id="mem-v2-arr-emerald" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto">
+              <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="var(--accent)" />
             </marker>
-            <marker id="mMapCy" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
-              <path d="M0 1L8 5L0 9z" fill="#6FE0A0"/>
+            <marker id="mem-v2-arr-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto">
+              <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="var(--amber)" />
             </marker>
+            <marker id="mem-v2-arr-muted" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+              <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="var(--muted)" />
+            </marker>
+            <clipPath id="mem-v2-avatarClip">
+              <circle cx="376" cy="60" r="11.5" />
+            </clipPath>
           </defs>
 
-          <!-- Left Column: Entry Workflows -->
-          <text x="140" y="28" text-anchor="middle" fill="#FF7A59" font-size="11" font-family="ui-monospace,monospace" letter-spacing="1">1 · 入口：随时发起或自动触发</text>
+          <!-- Background Dot Grid -->
+          <rect width="1160" height="440" fill="url(#mem-v2-dotGrid)" mask="url(#mem-v2-gridMask)" />
 
-          <rect x="28" y="46" width="224" height="76" rx="10" fill="rgba(255,90,54,.08)" stroke="rgba(255,90,54,.5)"/>
-          <text x="44" y="72" fill="#FF9E85" font-size="13.5" font-weight="650">QQ 私聊与群聊</text>
-          <text x="44" y="92" fill="#E6E5DE" font-size="11">像给助理发消息一样下任务</text>
-          <text x="44" y="109" fill="#9C9B93" font-size="10.5">图文语音 · 附件经 get_file 直存 /work</text>
+          <!-- Subtle Ambient Glow behind Hot Dossier -->
+          <ellipse cx="540" cy="104" rx="220" ry="78" fill="url(#mem-v2-dossierAura)" />
 
-          <rect x="28" y="134" width="224" height="76" rx="10" fill="rgba(255,90,54,.08)" stroke="rgba(255,90,54,.5)"/>
-          <text x="44" y="160" fill="#FF9E85" font-size="13.5" font-weight="650">Web 管理台</text>
-          <text x="44" y="180" fill="#E6E5DE" font-size="11">三栏续聊 · 实时步骤进度卡片</text>
-          <text x="44" y="197" fill="#9C9B93" font-size="10.5">Cua 设备勾选分配 · CF 变更审批</text>
+          <!-- ==================== CONNECTION WIRES (ZERO CROSSINGS) ==================== -->
+          <!-- Left -> Center -->
+          <path d="M 234 78 H 344" stroke="var(--accent)" stroke-width="1.8" marker-end="url(#mem-v2-arr-emerald)" />
+          <text x="289" y="68" text-anchor="middle" class="t-edge" fill="var(--accent)">直接保存</text>
+          <circle class="loop-dot" r="3" fill="var(--accent)">
+            <animateMotion dur="2.1s" begin="-0.3s" repeatCount="indefinite" path="M 234 78 H 344" />
+          </circle>
 
-          <rect x="28" y="222" width="224" height="76" rx="10" fill="rgba(255,90,54,.08)" stroke="rgba(255,90,54,.5)"/>
-          <text x="44" y="248" fill="#FF9E85" font-size="13.5" font-weight="650">自动事件与日程</text>
-          <text x="44" y="268" fill="#E6E5DE" font-size="11">定时提醒 · GitHub 多身份 · Gmail</text>
-          <text x="44" y="285" fill="#9C9B93" font-size="10.5">三层去重配额，到期或来信主动处理</text>
+          <path d="M 234 161 C 280 161, 280 263, 326 263" stroke="var(--accent)" stroke-width="1.8" fill="none" marker-end="url(#mem-v2-arr-emerald)" />
+          <text x="282" y="150" text-anchor="middle" class="t-edge" fill="var(--accent)">mem_remember</text>
+          <circle class="loop-dot" r="3" fill="var(--accent)">
+            <animateMotion dur="2.0s" begin="-0.9s" repeatCount="indefinite" path="M 234 161 C 280 161, 280 263, 326 263" />
+          </circle>
 
-          <!-- Flow Arrows Left -> Center -->
-          <path d="M252 84 C296 84, 296 130, 338 130" stroke="#FF5A36" stroke-width="2" class="flow-dash" marker-end="url(#mMapOr)"/>
-          <path d="M252 172 L338 172" stroke="#FF5A36" stroke-width="1.8" marker-end="url(#mMapOr)"/>
-          <path d="M252 260 C296 260, 296 214, 338 214" stroke="#FF5A36" stroke-width="1.8" marker-end="url(#mMapOr)"/>
+          <path d="M 234 336 C 276 336, 286 288, 326 288" stroke="var(--amber)" stroke-width="1.7" fill="none" stroke-dasharray="4 4" marker-end="url(#mem-v2-arr-amber)" />
+          <text x="268" y="308" text-anchor="middle" class="t-edge" fill="var(--amber)">抽取</text>
+          <circle class="loop-dot" r="3" fill="var(--amber)">
+            <animateMotion dur="2.7s" begin="-1.3s" repeatCount="indefinite" path="M 234 336 C 276 336, 286 288, 326 288" />
+          </circle>
+          <rect x="242" y="346" width="76" height="24" rx="6" fill="var(--amber-soft)" stroke="var(--amber)" stroke-opacity="0.52" stroke-dasharray="3 2" stroke-width="1" />
+          <text x="280" y="362" text-anchor="middle" class="t-sans" style="font-size:12px;font-weight:600" fill="var(--amber)">我位于北京</text>
 
-          <!-- Center Column: Cloud Personal Brain -->
-          <text x="560" y="28" text-anchor="middle" fill="#6FE0A0" font-size="11" font-family="ui-monospace,monospace" letter-spacing="1">2 · 云端个人大脑：记忆、编排与防呆</text>
-          <rect x="342" y="42" width="436" height="270" rx="14" fill="url(#gBrain)" stroke="rgba(111,224,160,.55)" stroke-width="1.5"/>
-          <text x="560" y="63" text-anchor="middle" fill="#A7F3D0" font-size="11.5" font-weight="600">常驻云端大脑 · 一次托付 · 异步跑完回传结果</text>
+          <!-- Center -> Right -->
+          <!-- 1. Dossier -> Context Prefix Core -->
+          <path d="M 732 124 H 856" stroke="var(--accent)" stroke-width="2" marker-end="url(#mem-v2-arr-emerald)" />
+          <text x="794" y="113" text-anchor="middle" class="t-edge" fill="var(--accent)">稳定前缀</text>
+          <circle class="loop-dot" r="3.2" fill="var(--accent)">
+            <animateMotion dur="2.0s" begin="-0.4s" repeatCount="indefinite" path="M 732 124 H 856" />
+          </circle>
 
-          <rect x="362" y="76" width="190" height="76" rx="8" fill="#111412" stroke="rgba(111,224,160,.45)"/>
-          <text x="457" y="99" text-anchor="middle" fill="#6FE0A0" font-size="13" font-weight="650">长记性 · 守规则</text>
-          <text x="457" y="119" text-anchor="middle" fill="#E6E5DE" font-size="10.5">带原文证据的长期记忆</text>
-          <text x="457" y="136" text-anchor="middle" fill="#9C9B93" font-size="10.5">批准的规则变更，实时生效</text>
+          <!-- 2. Delta Row -> Context Prefix Delta -->
+          <path d="M 750 276 C 776 276, 784 155, 856 155" stroke="var(--accent)" stroke-width="1.6" stroke-dasharray="5 3" marker-end="url(#mem-v2-arr-emerald)" />
+          <text x="805" y="146" text-anchor="middle" class="t-edge" fill="var(--accent)">画像增量</text>
+          <circle class="loop-dot" r="3" fill="var(--accent)">
+            <animateMotion dur="2.4s" begin="-1.1s" repeatCount="indefinite" path="M 750 276 C 776 276, 784 155, 856 155" />
+          </circle>
 
-          <rect x="568" y="76" width="190" height="76" rx="8" fill="#111412" stroke="rgba(111,224,160,.45)"/>
-          <text x="663" y="99" text-anchor="middle" fill="#6FE0A0" font-size="13" font-weight="650">长任务不阻塞 · 跨群协同</text>
-          <text x="663" y="119" text-anchor="middle" fill="#E6E5DE" font-size="10.5">后台子任务 + update_steps 进度</text>
-          <text x="663" y="136" text-anchor="middle" fill="#9C9B93" font-size="10.5">agent_send 按有向授权边收发文件</text>
+          <!-- 3. Bidirectional mem_search -->
+          <path d="M 754 324 C 798 324, 814 243, 856 243" stroke="var(--muted)" stroke-width="1.6" stroke-dasharray="3 4" marker-start="url(#mem-v2-arr-muted)" marker-end="url(#mem-v2-arr-muted)" />
+          <text x="802" y="278" text-anchor="middle" class="t-edge" fill="var(--muted)">mem_search</text>
 
-          <rect x="362" y="162" width="190" height="76" rx="8" fill="#111412" stroke="rgba(111,224,160,.45)"/>
-          <text x="457" y="185" text-anchor="middle" fill="#6FE0A0" font-size="13" font-weight="650">脚本编排 · 自观测自管</text>
-          <text x="457" y="205" text-anchor="middle" fill="#E6E5DE" font-size="10.5">一段脚本跑完多步，不撑爆上下文</text>
-          <text x="457" y="222" text-anchor="middle" fill="#9C9B93" font-size="10.5">runtime-ops 自诊 · model_manage 切模</text>
+          <!-- 4. Commitments -> Turn 3 Dynamic Update -->
+          <path d="M 750 352 C 798 352, 814 300, 856 300" stroke="var(--amber)" stroke-width="1.8" marker-end="url(#mem-v2-arr-amber)" />
+          <text x="810" y="352" text-anchor="middle" class="t-edge" fill="var(--amber)">变动更新</text>
+          <circle class="loop-dot" r="3" fill="var(--amber)">
+            <animateMotion dur="2.4s" begin="-0.7s" repeatCount="indefinite" path="M 750 352 C 798 352, 814 300, 856 300" />
+          </circle>
 
-          <rect x="568" y="162" width="190" height="76" rx="8" fill="#111412" stroke="rgba(111,224,160,.45)"/>
-          <text x="663" y="185" text-anchor="middle" fill="#6FE0A0" font-size="13" font-weight="650">单主人零越权 · 凭证代查</text>
-          <text x="663" y="205" text-anchor="middle" fill="#E6E5DE" font-size="10.5">硬校验 input 来源 · 拒绝模型伪参</text>
-          <text x="663" y="222" text-anchor="middle" fill="#9C9B93" font-size="10.5">共享凭证由宿主代查，群不触碰原文</text>
+          <!-- ==================== LEFT COLUMN: CONCRETE INPUT SILHOUETTES ==================== -->
+          <!-- 1. Admin Console Pill -->
+          <g>
+            <rect x="20" y="46" width="214" height="64" rx="32" fill="var(--panel)" stroke="var(--line-strong)" stroke-width="1" />
+            <circle cx="44" cy="70" r="5" fill="var(--accent)" />
+            <text x="58" y="75" class="t-title" fill="var(--ink)">管理台直接编辑</text>
+            <text x="44" y="96" class="t-mono" fill="var(--muted)">编辑画像 · 遗忘触发重建</text>
+          </g>
 
-          <rect x="362" y="250" width="396" height="44" rx="8" fill="#0B0C0B" stroke="rgba(111,224,160,.4)"/>
-          <text x="560" y="276" text-anchor="middle" fill="#A7F3D0" font-size="11.5" font-weight="600">基于 Cloudflare Workers &amp; Durable Objects · 免服务器常驻运行</text>
+          <!-- 2. Explicit Chat Speech Bubble -->
+          <g>
+            <path d="M 34 134 H 220 A 14 14 0 0 1 234 148 V 174 A 14 14 0 0 1 220 188 H 46 L 30 198 L 34 186 A 14 14 0 0 1 20 174 V 148 A 14 14 0 0 1 34 134 Z"
+              fill="var(--panel)" stroke="var(--accent)" stroke-opacity="0.48" stroke-width="1.3" />
+            <g transform="translate(31, 152) scale(0.72)" fill="var(--accent)">
+              <path d="M6.79544 3.03531C8.05204 1.23874 10.0126 0.042174 12.7493 0.0424805C15.486 0.042787 17.4464 1.23932 18.7029 3.03575C19.9429 4.80872 20.478 7.13344 20.478 9.40764C20.478 9.54481 20.4745 9.74203 20.4711 9.90466L20.4666 10.1056L21.4578 12.5837C21.7412 13.3235 22.0251 14.1027 22.2345 14.7765C22.7325 16.3766 22.9107 17.5377 22.9255 18.3241C22.9328 18.7145 22.9003 19.0333 22.8345 19.2751C22.8021 19.3938 22.755 19.5194 22.6821 19.6296C22.6205 19.7226 22.4702 19.9091 22.2032 19.9414C21.9344 19.9739 21.713 19.8452 21.6002 19.7698C21.4647 19.6792 21.3338 19.5593 21.2156 19.4377C20.9767 19.1921 20.7243 18.871 20.5007 18.5654C20.4885 18.5488 20.4764 18.5322 20.4644 18.5156C20.1949 19.4871 19.6651 20.4984 18.8593 21.3764C19.2446 21.535 19.6304 21.7284 19.9335 21.9535C20.2212 22.1677 20.4027 22.4274 20.466 22.7125C20.5274 22.9887 20.4666 23.2386 20.3639 23.4124C20.2655 23.5785 20.1164 23.6694 20.023 23.7166C19.9188 23.7693 19.8041 23.8071 19.6949 23.8358C19.4753 23.8936 19.2031 23.9339 18.9091 23.9631C18.3165 24.022 17.5559 24.0434 16.7725 24.0422C15.2449 24.0398 13.5672 23.951 12.7528 23.8643C11.9383 23.9513 10.2605 24.0401 8.73288 24.0424C7.94939 24.0436 7.18876 24.0222 6.59608 23.9632C6.30207 23.9339 6.02982 23.8936 5.81012 23.8358C5.70089 23.8071 5.58628 23.7693 5.48207 23.7167C5.38879 23.6696 5.24052 23.5795 5.14207 23.4142C5.03786 23.2397 4.97592 22.9888 5.03753 22.7117C5.10123 22.4252 5.28375 22.1659 5.57249 21.9527C5.8763 21.7289 6.26103 21.5357 6.64501 21.3773C5.8388 20.499 5.30885 19.4873 5.0393 18.5154C5.02719 18.532 5.01503 18.5487 5.00282 18.5654C4.77918 18.8711 4.52676 19.1921 4.2879 19.4377C4.16971 19.5593 4.03884 19.6791 3.90345 19.7697C3.79082 19.8451 3.56935 19.9739 3.30055 19.9414L3.29911 19.9412C3.03518 19.9085 2.88493 19.7259 2.82169 19.6312C2.74791 19.5207 2.7002 19.3947 2.66748 19.2756C2.60087 19.0332 2.5681 18.714 2.57516 18.3237C2.58938 17.5372 2.76718 16.3763 3.26333 14.777C3.47269 14.1032 3.75615 13.3238 4.04036 12.5834L4.0431 12.5763L5.03119 10.1062C5.02991 10.0515 5.02831 9.98107 5.02672 9.9042C5.02336 9.74129 5.01996 9.5443 5.01996 9.40764C5.01996 7.13342 5.55527 4.80842 6.79544 3.03531Z" />
+            </g>
+            <text x="53" y="166" class="t-title" fill="var(--ink)">“记住我日常用 M4 Mac”</text>
+          </g>
 
-          <!-- Flow Arrows Center -> Right -->
-          <path d="M778 112 C820 112, 822 84, 864 84" stroke="#6FE0A0" stroke-width="2" class="flow-dash" marker-end="url(#mMapCy)"/>
-          <path d="M778 172 L864 172" stroke="#6FE0A0" stroke-width="2" class="flow-dash" marker-end="url(#mMapCy)"/>
-          <path d="M778 232 C820 232, 822 260, 864 260" stroke="#6FE0A0" stroke-width="2" class="flow-dash" marker-end="url(#mMapCy)"/>
+          <!-- 3. Async Extraction Multi-Step Turn Card -->
+          <g>
+            <rect x="20" y="220" width="214" height="182" rx="14" fill="var(--panel)" stroke="var(--amber)" stroke-opacity="0.58" stroke-width="1.3" />
+            <!-- Header strip -->
+            <circle cx="34" cy="236" r="3.5" fill="var(--amber)" />
+            <text x="44" y="241" class="t-title" style="font-size:12.5px" fill="var(--ink)">异步抽取</text>
+            <text x="220" y="241" text-anchor="end" class="t-mono" fill="var(--muted)">回合结算</text>
+            <line x1="32" y1="249" x2="222" y2="249" stroke="var(--line-strong)" stroke-opacity="0.55" stroke-width="1" />
 
-          <!-- Right Column: Task-Matched Compute -->
-          <text x="980" y="28" text-anchor="middle" fill="#6FE0A0" font-size="11" font-family="ui-monospace,monospace" letter-spacing="1">3 · 算力：按场景自动选对环境</text>
+            <!-- Bubble 1: User asks weather -->
+            <rect x="30" y="257" width="194" height="28" rx="8" fill="var(--ink)" fill-opacity="0.045" stroke="var(--line-strong)" stroke-opacity="0.4" stroke-width="0.8" />
+            <text x="38" y="275" class="t-sans" fill="var(--ink)">我：明天天气怎么样？</text>
 
-          <rect x="868" y="46" width="224" height="76" rx="10" fill="rgba(111,224,160,.07)" stroke="rgba(111,224,160,.45)"/>
-          <text x="884" y="72" fill="#6FE0A0" font-size="13.5" font-weight="650">轻量编程与检索</text>
-          <text x="884" y="92" fill="#E6E5DE" font-size="11" font-family="ui-monospace,monospace">Cloudflare Containers</text>
-          <text x="884" y="109" fill="#9C9B93" font-size="10.5">空闲 3m 休眠 · R2 快照与附件直存</text>
+            <!-- Bubble 2: Joule asks location -->
+            <rect x="30" y="292" width="194" height="28" rx="8" fill="var(--accent-soft)" stroke="var(--accent)" stroke-opacity="0.35" stroke-width="0.8" />
+            <circle cx="40" cy="306" r="3" fill="var(--accent)" />
+            <text x="49" y="310" class="t-sans" fill="var(--ink)">Joule：你在哪个城市？</text>
 
-          <rect x="868" y="134" width="224" height="76" rx="10" fill="rgba(111,224,160,.07)" stroke="rgba(111,224,160,.45)"/>
-          <text x="884" y="160" fill="#6FE0A0" font-size="13.5" font-weight="650">个人设备与持久 VM (Cua)</text>
-          <text x="884" y="180" fill="#E6E5DE" font-size="11">Mac / Linux / Windows 持久 VM</text>
-          <text x="884" y="197" fill="#9C9B93" font-size="10.5">反向 WS 免 Tunnel · 按会话勾选分配</text>
+            <!-- Bubble 3: User answers with amber highlight -->
+            <rect x="30" y="327" width="194" height="28" rx="8" fill="var(--ink)" fill-opacity="0.045" stroke="var(--line-strong)" stroke-opacity="0.4" stroke-width="0.8" />
+            <text x="38" y="345" class="t-sans" fill="var(--ink)">我：我在</text>
+            <rect x="90" y="332" width="34" height="18" rx="4" fill="var(--amber-soft)" stroke="var(--amber)" stroke-opacity="0.55" stroke-width="0.9" />
+            <text x="107" y="345" text-anchor="middle" class="t-sans" style="font-size:12px;font-weight:600" fill="var(--amber)">北京</text>
 
-          <rect x="868" y="222" width="224" height="76" rx="10" fill="rgba(251,191,36,.07)" stroke="rgba(251,191,36,.45)"/>
-          <text x="884" y="248" fill="#FDE68A" font-size="13.5" font-weight="650">一次性临时沙盒 (WSB)</text>
-          <text x="884" y="268" fill="#E6E5DE" font-size="11">Windows runner/ 专职宿主服务</text>
-          <text x="884" y="285" fill="#9C9B93" font-size="10.5">同 session 复用 · 关闭/取消即整机销毁</text>
+            <!-- Bubble 4: Joule gives weather -->
+            <rect x="30" y="362" width="194" height="28" rx="8" fill="var(--accent-soft)" stroke="var(--accent)" stroke-opacity="0.35" stroke-width="0.8" />
+            <circle cx="40" cy="376" r="3" fill="var(--accent)" />
+            <text x="49" y="380" class="t-sans" fill="var(--ink)">Joule：北京明日晴 12°C</text>
+          </g>
+
+          <!-- ==================== CENTER: HOT DOSSIER ON TOP, COLD LEDGER ON BOTTOM ==================== -->
+          <!-- Upward Distillation Funnel connecting Ledger -> Dossier -->
+          <path d="M 416 226 C 436 196, 456 184, 472 166 H 608 C 624 184, 644 196, 664 226 Z" fill="url(#mem-v2-distillGrad)" />
+          <path d="M 440 226 C 454 198, 468 186, 480 166" stroke="var(--amber)" stroke-opacity="0.45" stroke-width="1.2" stroke-dasharray="3 3" />
+          <path d="M 640 226 C 626 198, 612 186, 600 166" stroke="var(--accent)" stroke-opacity="0.45" stroke-width="1.2" stroke-dasharray="3 3" />
+          <circle class="loop-dot" r="2.8" fill="var(--amber)">
+            <animateMotion dur="2.5s" begin="-0.2s" repeatCount="indefinite" path="M 455 224 C 470 198, 482 184, 496 166" />
+          </circle>
+          <circle class="loop-dot" r="2.8" fill="var(--accent)">
+            <animateMotion dur="2.3s" begin="-1.2s" repeatCount="indefinite" path="M 625 224 C 610 198, 598 184, 584 166" />
+          </circle>
+
+          <!-- Floating Funnel Pill -->
+          <rect x="414" y="185" width="252" height="24" rx="12" fill="var(--bg)" stroke="var(--line-strong)" stroke-width="1" />
+          <text x="540" y="201" text-anchor="middle" class="t-mono" fill="var(--amber)">夜间合成 · 遗忘脱离旧画像重算</text>
+
+          <!-- Top Hero: Elevated 4 KiB Core Dossier Card -->
+          <g filter="url(#mem-v2-elevShadow)">
+            <rect x="348" y="40" width="384" height="126" rx="12" fill="var(--panel)" stroke="var(--line-strong)" stroke-width="1.2" />
+          </g>
+          <!-- Owner Avatar Silhouette -->
+          <g>
+            <circle cx="376" cy="60" r="12" fill="var(--accent-soft)" stroke="var(--accent)" stroke-opacity="0.45" stroke-width="1" />
+            <g clip-path="url(#mem-v2-avatarClip)" fill="var(--accent)">
+              <circle cx="376" cy="56.2" r="3.6" />
+              <path d="M 366.5 71.5 C 367.5 65.5, 371.2 63, 376 63 C 380.8 63, 384.5 65.5, 385.5 71.5 Z" />
+            </g>
+          </g>
+          <text x="396" y="65" class="t-title" fill="var(--ink)">核心画像 · profile</text>
+          <rect x="620" y="49" width="96" height="22" rx="11" fill="var(--accent-soft)" />
+          <text x="668" y="64" text-anchor="middle" class="t-mono" fill="var(--accent)">4 KiB 上限</text>
+          <line x1="364" y1="80" x2="716" y2="80" stroke="var(--line)" stroke-width="1" />
+          <text x="368" y="102" class="t-sans" fill="var(--ink)">他常驻北京，日常使用 M4 Mac，平时直接说事即可。</text>
+          <text x="368" y="124" class="t-sans" fill="var(--muted)">协作时希望先自行排查推进，汇报先给结论，不附多余链接；</text>
+          <text x="368" y="146" class="t-sans" fill="var(--muted)">长期约定验证通过后再提 PR，并持续跟进远端 CI 至终态。</text>
+
+          <!-- Bottom Ledger: ThreadDO SQLite Table -->
+          <g>
+            <rect x="330" y="226" width="420" height="176" rx="10" fill="var(--panel)" stroke="var(--line)" stroke-width="1.1" />
+            <!-- Table Header Strip -->
+            <path d="M 330 236 A 10 10 0 0 1 340 226 H 740 A 10 10 0 0 1 750 236 V 250 H 330 Z" fill="var(--surface)" />
+            <line x1="330" y1="250" x2="750" y2="250" stroke="var(--line)" stroke-width="1" />
+            <text x="346" y="242" class="t-mono" fill="var(--ink)">ThreadDO SQLite · memories</text>
+            <text x="734" y="242" text-anchor="end" class="t-mono" fill="var(--faint)">按会话隔离</text>
+
+            <!-- Row 1: Explicit Delta above Watermark -->
+            <circle cx="348" cy="263" r="3.5" fill="var(--accent)" />
+            <text x="360" y="267" class="t-mono" fill="var(--accent)">fact</text>
+            <text x="404" y="267" class="t-sans" fill="var(--ink)">日常使用 M4 Mac</text>
+            <rect x="682" y="254" width="52" height="18" rx="5" fill="var(--accent-soft)" />
+            <text x="708" y="267" text-anchor="middle" class="t-mono" fill="var(--accent)">待合入</text>
+
+            <!-- Row 2: Async Extracted Delta above Watermark -->
+            <circle cx="348" cy="288" r="3.5" fill="var(--amber)" />
+            <text x="360" y="292" class="t-mono" fill="var(--amber)">fact</text>
+            <text x="404" y="292" class="t-sans" fill="var(--ink)">我位于北京</text>
+            <rect x="682" y="279" width="52" height="18" rx="5" fill="var(--amber-soft)" />
+            <text x="708" y="292" text-anchor="middle" class="t-mono" fill="var(--amber)">待合入</text>
+
+            <!-- Watermark Divider -->
+            <line x1="342" y1="307" x2="662" y2="307" stroke="var(--accent)" stroke-opacity="0.55" stroke-width="1.2" stroke-dasharray="3 3" />
+            <text x="734" y="311" text-anchor="end" class="t-mono" fill="var(--accent)">上次合成线</text>
+
+            <!-- Row 3: Owner-only Rule -->
+            <circle cx="348" cy="327" r="3.5" fill="var(--muted)" />
+            <text x="360" y="331" class="t-mono" fill="var(--muted)">rule</text>
+            <text x="404" y="331" class="t-sans" fill="var(--muted)">PR 检查通过后再合入 main</text>
+            <text x="734" y="331" text-anchor="end" class="t-mono" fill="var(--faint)">仅主人</text>
+
+            <!-- Row 4: Commitment -->
+            <circle cx="348" cy="352" r="3.5" fill="var(--amber)" />
+            <text x="360" y="356" class="t-mono" fill="var(--amber)">todo</text>
+            <text x="404" y="356" class="t-sans" fill="var(--ink)">周五前核对账单</text>
+            <rect x="688" y="343" width="46" height="18" rx="5" fill="var(--amber-soft)" />
+            <text x="711" y="356" text-anchor="middle" class="t-mono" fill="var(--amber)">待办</text>
+
+            <!-- Row 5: Forgotten Tombstone -->
+            <text x="344" y="385" class="t-mono" fill="var(--danger)">×</text>
+            <text x="360" y="383" class="t-mono" fill="var(--danger)">fact</text>
+            <text x="404" y="383" class="t-sans" fill="var(--faint)">旧住址信息</text>
+            <line x1="402" y1="379" x2="472" y2="379" stroke="var(--danger)" stroke-opacity="0.7" stroke-width="1.3" />
+            <rect x="634" y="370" width="100" height="18" rx="5" fill="var(--danger-soft)" />
+            <text x="684" y="383" text-anchor="middle" class="t-mono" fill="var(--danger)">墓碑 · 禁复活</text>
+          </g>
+
+          <!-- ==================== RIGHT COLUMN: LLM CONTEXT WINDOW MEMORY-MAP ==================== -->
+          <g filter="url(#mem-v2-elevShadow)">
+            <rect x="862" y="40" width="274" height="362" rx="12" fill="var(--panel)" stroke="var(--line-strong)" stroke-width="1.1" />
+          </g>
+          <!-- Header -->
+          <text x="880" y="66" class="t-title" fill="var(--ink)">每轮上下文窗口</text>
+          <text x="1118" y="66" text-anchor="end" class="t-mono" fill="var(--faint)">每次请求</text>
+          <line x1="876" y1="78" x2="1122" y2="78" stroke="var(--line)" stroke-width="1" />
+
+          <!-- Top Emerald Band: Prefix-Cached <memory> -->
+          <rect x="876" y="88" width="208" height="88" rx="8" fill="var(--accent-soft)" stroke="var(--accent)" stroke-opacity="0.35" stroke-width="1" />
+          <text x="888" y="106" class="t-mono" fill="var(--accent)">&lt;memory&gt; · 命中前缀缓存</text>
+          <rect x="888" y="114" width="184" height="22" rx="4" fill="var(--panel)" />
+          <text x="896" y="129" class="t-sans" fill="var(--ink)">4 KiB 核心画像（含规则）</text>
+          <rect x="888" y="142" width="184" height="26" rx="4" fill="var(--panel)" stroke="var(--accent)" stroke-opacity="0.45" stroke-dasharray="3 2" />
+          <text x="896" y="159" class="t-mono" fill="var(--accent)">+ 待合入画像增量</text>
+
+          <!-- Ruler Ticks on Right Margin -->
+          <line x1="1092" y1="88" x2="1092" y2="176" stroke="var(--accent)" stroke-width="2.5" stroke-linecap="round" />
+          <text x="1126" y="102" text-anchor="end" class="t-mono" fill="var(--faint)">0K</text>
+          <text x="1126" y="172" text-anchor="end" class="t-mono" fill="var(--faint)">4K</text>
+
+          <!-- Turn 1-2 Band: History + On-demand Search -->
+          <text x="880" y="200" class="t-mono" fill="var(--faint)">Turn 1–2 · 对话与工具记录</text>
+          <rect x="880" y="208" width="176" height="5" rx="2.5" fill="var(--line)" />
+          <rect x="880" y="218" width="132" height="5" rx="2.5" fill="var(--line)" />
+          <rect x="876" y="229" width="208" height="28" rx="7" fill="var(--surface)" stroke="var(--line-strong)" stroke-dasharray="3 3" />
+          <text x="888" y="247" class="t-mono" fill="var(--muted)">mem_search 按需召回</text>
+          <line x1="1092" y1="186" x2="1092" y2="258" stroke="var(--line-strong)" stroke-width="2" stroke-linecap="round" />
+          <text x="1126" y="226" text-anchor="end" class="t-mono" fill="var(--faint)">T1–2</text>
+
+          <!-- Turn 3 Band: Commitments Diff Update + Turn 3 Content -->
+          <rect x="876" y="266" width="208" height="68" rx="8" fill="var(--amber-soft)" stroke="var(--amber)" stroke-opacity="0.45" stroke-width="1" />
+          <text x="888" y="284" class="t-mono" fill="var(--amber)">Turn 3 · commitments 更新</text>
+          <text x="888" y="304" class="t-sans" fill="var(--ink)">未完成待办：周五前核对账单</text>
+          <rect x="888" y="316" width="144" height="6" rx="3" fill="var(--amber)" fill-opacity="0.28" />
+          <line x1="1092" y1="266" x2="1092" y2="334" stroke="var(--amber)" stroke-width="2.5" stroke-linecap="round" />
+          <text x="1126" y="304" text-anchor="end" class="t-mono" fill="var(--amber)">T3</text>
+
+          <!-- Turn 4 Band: New Turn Appended After Unchanged Commitments -->
+          <rect x="876" y="342" width="208" height="50" rx="8" fill="var(--surface)" stroke="var(--line-strong)" stroke-width="1" />
+          <text x="888" y="361" class="t-mono" fill="var(--ink)">Turn 4 · 新回合直接续接</text>
+          <text x="888" y="380" class="t-sans" fill="var(--muted)">待办未变不重发，保前缀缓存</text>
+          <line x1="1092" y1="342" x2="1092" y2="392" stroke="var(--line-strong)" stroke-width="2" stroke-linecap="round" />
+          <text x="1126" y="371" text-anchor="end" class="t-mono" fill="var(--faint)">T4</text>
         </svg>
-      </div>
-    </div>
-
-    <div class="chap-head" style="margin-top:56px">
-      <div>
-        <p class="eyebrow">DURABLE OBJECTS TOPOLOGY &amp; LIFECYCLE</p>
-        <h2 class="chap-title">多类专职 Durable Objects，<br><span class="dim">把会话执行、接入调度与只读观测彻底拆开。</span></h2>
-      </div>
-      <p class="chap-lead">
-        按职责拆分为会话编排（ThreadDO / SubagentDO）、接入与路由（BridgeDO / RegistryDO）、定时与外部事件（ScheduleDO / EventsDO）、只读观测与沙盒工作区（RequestsDO / SandboxDO / WorkspaceDO）几类状态核心：主对话通过单 alarm() 串行推进，观测只查 150ms 增量投影，互不阻塞。
-      </p>
-    </div>
-
-    <div class="ui-panel">
-      <div class="arch-toolbar">
-        <div class="panel-title">工程分层拓扑 · 点击或悬停节点查看职责</div>
-        <div class="pills" id="route-filters" role="group" aria-label="链路过滤">
-          <button class="t-btn active" data-route="all" type="button">全景 (All)</button>
-          <button class="t-btn" data-route="qq" type="button">QQ 消息链路</button>
-          <button class="t-btn" data-route="admin" type="button">管理台只读 (CQRS)</button>
-          <button class="t-btn" data-route="async" type="button">异步子任务与编码</button>
-        </div>
-      </div>
-
-      <div class="svg-wrap">
-        <svg id="arch-svg" viewBox="0 0 1120 450" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="交互式分层架构拓扑图">
-          <defs>
-            <marker id="mOr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
-              <path d="M0 1L8 5L0 9z" fill="#FF5A36"/>
-            </marker>
-            <marker id="mCy" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
-              <path d="M0 1L8 5L0 9z" fill="#6FE0A0"/>
-            </marker>
-          </defs>
-
-          <rect x="16" y="14" width="236" height="422" rx="10" fill="rgba(255,90,54,.03)" stroke="rgba(255,90,54,.24)"/>
-          <text x="134" y="36" text-anchor="middle" fill="#FF7A59" font-size="11" font-family="ui-monospace,monospace" letter-spacing="1">INGRESS / 边界接入</text>
-
-          <rect x="282" y="14" width="504" height="422" rx="10" fill="rgba(111,224,160,.03)" stroke="rgba(111,224,160,.24)"/>
-          <text x="534" y="36" text-anchor="middle" fill="#6FE0A0" font-size="11" font-family="ui-monospace,monospace" letter-spacing="1">DURABLE OBJECTS / 四类专职状态核心</text>
-
-          <rect x="816" y="14" width="288" height="422" rx="10" fill="rgba(230,229,222,.025)" stroke="rgba(180,178,166,.22)"/>
-          <text x="960" y="36" text-anchor="middle" fill="#E6E5DE" font-size="11" font-family="ui-monospace,monospace" letter-spacing="1">EXECUTION &amp; STORAGE / 执行与存储</text>
-
-          <!-- Edges -->
-          <path class="svg-edge flow-dash" data-routes="all qq" d="M236 86 L306 86" stroke="#FF5A36" stroke-width="2" marker-end="url(#mOr)"/>
-          <path class="svg-edge flow-dash" data-routes="all admin" d="M236 176 C268 176, 510 176, 548 184" stroke="#6FE0A0" stroke-width="2" marker-end="url(#mCy)"/>
-          <path class="svg-edge flow-dash" data-routes="all admin" d="M236 184 C272 184, 272 282, 306 282" stroke="#FF5A36" stroke-width="1.6"/>
-          <path class="svg-edge flow-dash" data-routes="all async" d="M236 270 L306 364" stroke="#FF5A36" stroke-width="1.8"/>
-          <path class="svg-edge flow-dash" data-routes="all async" d="M236 362 L306 368" stroke="#FF5A36" stroke-width="1.8"/>
-
-          <path class="svg-edge flow-dash" data-routes="all qq" d="M466 86 L548 86" stroke="#6FE0A0" stroke-width="2"/>
-          <path class="svg-edge flow-dash" data-routes="all qq async" d="M630 118 L630 220" stroke="#6FE0A0" stroke-width="1.8"/>
-          <path class="svg-edge flow-dash" data-routes="all qq admin" d="M386 248 L548 112" stroke="#34D399" stroke-width="1.6"/>
-          <path class="svg-edge flow-dash" data-routes="all qq admin async" d="M630 118 L630 156" stroke="#6FE0A0" stroke-width="1.8"/>
-          <path class="svg-edge flow-dash" data-routes="all async" d="M466 364 L548 258" stroke="#6FE0A0" stroke-width="1.8"/>
-          <path class="svg-edge flow-dash" data-routes="all async" d="M548 358 L466 358" stroke="#6FE0A0" stroke-width="1.5"/>
-
-          <path class="svg-edge flow-dash" data-routes="all qq async" d="M766 86 L836 78" stroke="#6FE0A0" stroke-width="1.8"/>
-          <path class="svg-edge flow-dash" data-routes="all async" d="M766 250 L836 78" stroke="#6FE0A0" stroke-width="1.6"/>
-          <path class="svg-edge flow-dash" data-routes="all async" d="M766 358 L836 226" stroke="#6FE0A0" stroke-width="1.8"/>
-          <path class="svg-edge flow-dash" data-routes="all qq async" d="M716 118 L836 296" stroke="#A7F3D0" stroke-width="1.7"/>
-          <path class="svg-edge flow-dash" data-routes="all qq async" d="M716 268 L836 376" stroke="#FF5A36" stroke-width="1.7"/>
-          <path class="svg-edge flow-dash" data-routes="all async" d="M766 382 L836 146" stroke="#6FE0A0" stroke-width="1.6"/>
-
-          <!-- INGRESS NODES -->
-          <g class="svg-node" tabindex="0" data-node="in-onebot" data-routes="all qq">
-            <rect class="box" x="32" y="58" width="204" height="54" rx="8" fill="#121412" stroke="rgba(255,90,54,.55)"/>
-            <text x="134" y="90" text-anchor="middle" fill="#FF9E85" font-size="13" font-weight="650" font-family="ui-monospace,monospace">/onebot &amp; /media/</text>
-          </g>
-
-          <g class="svg-node" tabindex="0" data-node="in-admin" data-routes="all admin">
-            <rect class="box" x="32" y="150" width="204" height="54" rx="8" fill="#121412" stroke="rgba(255,90,54,.55)"/>
-            <text x="134" y="182" text-anchor="middle" fill="#FF9E85" font-size="13" font-weight="650" font-family="ui-monospace,monospace">/admin/ &amp; /mcp/reverse/*</text>
-          </g>
-
-          <g class="svg-node" tabindex="0" data-node="in-hooks" data-routes="all async">
-            <rect class="box" x="32" y="242" width="204" height="54" rx="8" fill="#121412" stroke="rgba(255,90,54,.5)"/>
-            <text x="134" y="274" text-anchor="middle" fill="#FF9E85" font-size="13" font-weight="650">GitHub · Gmail 事件</text>
-          </g>
-
-          <g class="svg-node" tabindex="0" data-node="in-cron" data-routes="all async">
-            <rect class="box" x="32" y="334" width="204" height="54" rx="8" fill="#121412" stroke="rgba(255,90,54,.5)"/>
-            <text x="134" y="366" text-anchor="middle" fill="#FF9E85" font-size="13" font-weight="650" font-family="ui-monospace,monospace">Workers Cron (*/5)</text>
-          </g>
-
-          <!-- DO NODES -->
-          <g class="svg-node" tabindex="0" data-node="do-bridge" data-routes="all qq">
-            <rect class="box" x="306" y="58" width="160" height="54" rx="8" fill="#121412" stroke="rgba(111,224,160,.55)"/>
-            <text x="386" y="90" text-anchor="middle" fill="#A7F3D0" font-size="13.5" font-weight="650" font-family="ui-monospace,monospace">BridgeDO</text>
-          </g>
-
-          <g class="svg-node selected" tabindex="0" data-node="do-thread" data-routes="all qq admin async">
-            <rect class="box" x="548" y="58" width="218" height="54" rx="8" fill="rgba(111,224,160,.14)" stroke="#6FE0A0" stroke-width="1.5"/>
-            <text x="657" y="90" text-anchor="middle" fill="#F0EFE9" font-size="13.5" font-weight="700" font-family="ui-monospace,monospace">ThreadDO (Master)</text>
-          </g>
-
-          <g class="svg-node" tabindex="0" data-node="do-requests" data-routes="all qq admin async">
-            <rect class="box" x="548" y="156" width="218" height="52" rx="8" fill="rgba(111,224,160,.1)" stroke="#6FE0A0"/>
-            <text x="657" y="187" text-anchor="middle" fill="#6FE0A0" font-size="13" font-weight="650" font-family="ui-monospace,monospace">RequestsDO (CQRS)</text>
-          </g>
-
-          <g class="svg-node" tabindex="0" data-node="do-registry" data-routes="all qq admin">
-            <rect class="box" x="306" y="236" width="160" height="54" rx="8" fill="#121412" stroke="rgba(52,211,153,.55)"/>
-            <text x="386" y="268" text-anchor="middle" fill="#6EE7B7" font-size="13.5" font-weight="650" font-family="ui-monospace,monospace">RegistryDO</text>
-          </g>
-
-          <g class="svg-node" tabindex="0" data-node="do-sub" data-routes="all qq async">
-            <rect class="box" x="548" y="232" width="218" height="54" rx="8" fill="#121412" stroke="rgba(111,224,160,.55)"/>
-            <text x="657" y="264" text-anchor="middle" fill="#A7F3D0" font-size="13.5" font-weight="650" font-family="ui-monospace,monospace">SubagentDO</text>
-          </g>
-
-          <g class="svg-node" tabindex="0" data-node="do-sched" data-routes="all async">
-            <rect class="box" x="306" y="336" width="160" height="54" rx="8" fill="#121412" stroke="rgba(111,224,160,.5)"/>
-            <text x="386" y="368" text-anchor="middle" fill="#A7F3D0" font-size="12" font-weight="650" font-family="ui-monospace,monospace">ScheduleDO / EventsDO</text>
-          </g>
-
-          <g class="svg-node" tabindex="0" data-node="do-sandbox" data-routes="all async">
-            <rect class="box" x="548" y="336" width="218" height="54" rx="8" fill="#121412" stroke="rgba(111,224,160,.5)"/>
-            <text x="657" y="368" text-anchor="middle" fill="#6FE0A0" font-size="12.5" font-weight="650" font-family="ui-monospace,monospace">SandboxDO &amp; WorkspaceDO</text>
-          </g>
-
-          <!-- EXECUTION & STORAGE NODES -->
-          <g class="svg-node" tabindex="0" data-node="ex-llm" data-routes="all qq async">
-            <rect class="box" x="836" y="50" width="250" height="52" rx="8" fill="#121412" stroke="rgba(111,224,160,.45)"/>
-            <text x="961" y="81" text-anchor="middle" fill="#6FE0A0" font-size="13" font-weight="650">LLM / Codex SSE (ModelAlarm)</text>
-          </g>
-
-          <g class="svg-node" tabindex="0" data-node="ex-r2" data-routes="all async">
-            <rect class="box" x="836" y="122" width="250" height="52" rx="8" fill="#121412" stroke="rgba(111,224,160,.4)"/>
-            <text x="961" y="153" text-anchor="middle" fill="#6FE0A0" font-size="13" font-weight="650">R2 去重快照 &amp; SQLite 状态</text>
-          </g>
-
-          <g class="svg-node" tabindex="0" data-node="ex-cscoding" data-routes="all async">
-            <rect class="box" x="836" y="196" width="250" height="52" rx="8" fill="#121412" stroke="rgba(111,224,160,.45)"/>
-            <text x="961" y="227" text-anchor="middle" fill="#6FE0A0" font-size="13" font-weight="650">Sandbox cs.coding (Containers)</text>
-          </g>
-
-          <g class="svg-node" tabindex="0" data-node="ex-device" data-routes="all qq async">
-            <rect class="box" x="836" y="272" width="250" height="52" rx="8" fill="#121412" stroke="rgba(167,243,208,.5)"/>
-            <text x="961" y="303" text-anchor="middle" fill="#A7F3D0" font-size="13" font-weight="650">Cua 反向桥 (个人设备 &amp; VM)</text>
-          </g>
-
-          <g class="svg-node" tabindex="0" data-node="ex-runner" data-routes="all qq async">
-            <rect class="box" x="836" y="348" width="250" height="52" rx="8" fill="#121412" stroke="rgba(255,90,54,.55)"/>
-            <text x="961" y="379" text-anchor="middle" fill="#FF9E85" font-size="13" font-weight="650">Windows runner/ (临时 WSB)</text>
-          </g>
-        </svg>
-      </div>
-
-      <div class="inspector" id="arch-inspector">
-        <div class="insp-main">
-          <span class="insp-name" id="insp-name">ThreadDO</span>
-          <span class="insp-role" id="insp-role">主对话状态机：单 alarm() 合并批处理，维护 update_steps 实时步骤卡、agent_send 跨会话通信与 QuickJS 编排。</span>
-        </div>
-        <div class="insp-tags" id="insp-tags">
-          <span class="tag-mini">ModelAlarm</span>
-          <span class="tag-mini">agent_send</span>
-          <span class="tag-mini">update_steps</span>
-        </div>
-      </div>
-    </div>
-
-    <div id="sequence" class="ui-panel" style="margin-top:24px" aria-label="5 泳道消息生命周期时序">
-      <div class="arch-toolbar">
-        <div class="panel-title">消息生命周期时序 · 5 泳道 6 步</div>
-        <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px">
-          <button class="t-btn joule active" id="seq-play" type="button">▶ 逐步演示</button>
-          <button class="t-btn" id="seq-reset" type="button">重置</button>
-          <div class="pills" id="seq-pills" role="group" aria-label="时序步骤">
-            <button class="t-btn active" data-step="all" type="button">全部</button>
-            <button class="t-btn" data-step="1" type="button">①</button>
-            <button class="t-btn" data-step="2" type="button">②</button>
-            <button class="t-btn" data-step="3" type="button">③</button>
-            <button class="t-btn" data-step="4" type="button">④</button>
-            <button class="t-btn" data-step="5" type="button">⑤</button>
-            <button class="t-btn" data-step="6" type="button">⑥</button>
-          </div>
-        </div>
-      </div>
-
-      <div class="svg-wrap">
-        <svg id="seq-svg" viewBox="0 0 1120 420" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="5泳道消息生命周期时序图">
-          <defs>
-            <marker id="mSeqOr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 1L8 5L0 9z" fill="#FF5A36"/></marker>
-            <marker id="mSeqVi" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 1L8 5L0 9z" fill="#A7F3D0"/></marker>
-            <marker id="mSeqCy" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 1L8 5L0 9z" fill="#6FE0A0"/></marker>
-            <marker id="mSeqGr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 1L8 5L0 9z" fill="#34D399"/></marker>
-          </defs>
-
-          <rect x="28" y="16" width="154" height="40" rx="8" fill="rgba(255,90,54,.1)" stroke="rgba(255,90,54,.55)"/>
-          <text x="105" y="41" text-anchor="middle" fill="#FF9E85" font-size="13" font-weight="650">QQ / 网页入站</text>
-
-          <rect x="242" y="16" width="156" height="40" rx="8" fill="rgba(111,224,160,.08)" stroke="rgba(111,224,160,.5)"/>
-          <text x="320" y="41" text-anchor="middle" fill="#A7F3D0" font-size="13" font-weight="650" font-family="ui-monospace,monospace">BridgeDO</text>
-
-          <rect x="462" y="16" width="156" height="40" rx="8" fill="rgba(111,224,160,.16)" stroke="#6FE0A0" stroke-width="1.4"/>
-          <text x="540" y="41" text-anchor="middle" fill="#F0EFE9" font-size="13" font-weight="700" font-family="ui-monospace,monospace">ThreadDO</text>
-
-          <rect x="688" y="16" width="174" height="40" rx="8" fill="rgba(255,90,54,.1)" stroke="rgba(255,90,54,.55)"/>
-          <text x="775" y="41" text-anchor="middle" fill="#FF9E85" font-size="13" font-weight="650">ModelAlarm / LLM</text>
-
-          <rect x="922" y="16" width="174" height="40" rx="8" fill="rgba(111,224,160,.08)" stroke="rgba(111,224,160,.5)"/>
-          <text x="1009" y="41" text-anchor="middle" fill="#6FE0A0" font-size="13" font-weight="650">QuickJS / 执行端</text>
-
-          <line x1="105" y1="56" x2="105" y2="404" stroke="rgba(255,255,255,.14)" stroke-dasharray="4 5"/>
-          <line x1="320" y1="56" x2="320" y2="404" stroke="rgba(255,255,255,.14)" stroke-dasharray="4 5"/>
-          <line x1="540" y1="56" x2="540" y2="404" stroke="rgba(255,255,255,.18)" stroke-dasharray="4 5"/>
-          <line x1="775" y1="56" x2="775" y2="404" stroke="rgba(255,255,255,.14)" stroke-dasharray="4 5"/>
-          <line x1="1009" y1="56" x2="1009" y2="404" stroke="rgba(255,255,255,.14)" stroke-dasharray="4 5"/>
-
-          <g class="seq-step" data-step="1">
-            <rect x="128" y="74" width="172" height="24" rx="5" fill="rgba(255,90,54,.14)"/>
-            <text x="214" y="90" text-anchor="middle" fill="#FF9E85" font-size="11.5" font-weight="600">① 验签 QQ_OWNER + 入账</text>
-            <line x1="105" y1="106" x2="314" y2="106" stroke="#FF5A36" stroke-width="2.2" marker-end="url(#mSeqOr)"/>
-            <circle cx="105" cy="106" r="4" fill="#FF5A36"/>
-          </g>
-
-          <g class="seq-step" data-step="2">
-            <rect x="342" y="128" width="178" height="24" rx="5" fill="rgba(111,224,160,.14)"/>
-            <text x="431" y="144" text-anchor="middle" fill="#A7F3D0" font-size="11.5" font-weight="600">② 单 alarm() 合并批处理</text>
-            <line x1="320" y1="160" x2="534" y2="160" stroke="#A7F3D0" stroke-width="2.2" marker-end="url(#mSeqVi)"/>
-            <circle cx="320" cy="160" r="4" fill="#A7F3D0"/>
-          </g>
-
-          <g class="seq-step" data-step="3">
-            <rect x="448" y="180" width="184" height="32" rx="6" fill="rgba(52,211,153,.13)" stroke="rgba(52,211,153,.45)"/>
-            <text x="540" y="200" text-anchor="middle" fill="#6EE7B7" font-size="11.5" font-weight="600">③ 装配窗口 &amp; 直读规则</text>
-          </g>
-
-          <g class="seq-step" data-step="4">
-            <rect x="560" y="228" width="194" height="24" rx="5" fill="rgba(255,90,54,.15)"/>
-            <text x="657" y="244" text-anchor="middle" fill="#FF9E85" font-size="11.5" font-weight="600">④ alarm() 首行同步 dispatch()</text>
-            <line x1="540" y1="260" x2="769" y2="260" stroke="#FF5A36" stroke-width="2.2" marker-end="url(#mSeqOr)"/>
-          </g>
-
-          <g class="seq-step" data-step="5">
-            <rect x="795" y="286" width="194" height="24" rx="5" fill="rgba(111,224,160,.14)"/>
-            <text x="892" y="302" text-anchor="middle" fill="#6FE0A0" font-size="11.5" font-weight="600">⑤ QuickJS / Subagent / agent_send</text>
-            <line x1="775" y1="318" x2="1003" y2="318" stroke="#6FE0A0" stroke-width="2.2" marker-end="url(#mSeqCy)"/>
-            <line x1="1009" y1="332" x2="546" y2="332" stroke="#6FE0A0" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#mSeqCy)"/>
-          </g>
-
-          <g class="seq-step" data-step="6">
-            <rect x="332" y="356" width="196" height="24" rx="5" fill="rgba(52,211,153,.14)"/>
-            <text x="430" y="372" text-anchor="middle" fill="#6EE7B7" font-size="11.5" font-weight="600">⑥ 账本回执 + 150ms CQRS 投影</text>
-            <line x1="540" y1="388" x2="326" y2="388" stroke="#34D399" stroke-width="2.2" marker-end="url(#mSeqGr)"/>
-            <line x1="320" y1="400" x2="111" y2="400" stroke="#34D399" stroke-width="1.8" marker-end="url(#mSeqGr)"/>
-          </g>
-        </svg>
-      </div>
-
-      <div class="inspector">
-        <div class="insp-main">
-          <span class="insp-name" id="seq-badge">STEP ALL</span>
-          <span class="insp-role" id="seq-caption">点击数字步骤 ①–⑥ 或“逐步演示”，观察请求如何在 5 条泳道间安全流转。</span>
-        </div>
-        <div class="insp-tags" id="seq-tags">
-          <span class="tag-mini">Zero-Await Dispatch</span>
-          <span class="tag-mini">update_steps</span>
-          <span class="tag-mini">150ms Debounce</span>
-        </div>
       </div>
     </div>
   </section>
 
-  <!-- Chapter 1: Interactive 5-Step Live Workflow Stage -->
-  <section id="overview" class="wrap chap" aria-label="实况工作流">
+  <!-- Chapter 04: Persistence Design -->
+  <section id="persistence" class="wrap chap" aria-label="持久化设计">
     <div class="chap-head">
-      <div>
-        <p class="eyebrow">LIVE WORKFLOW</p>
-        <h2 class="chap-title">不是一问一答的聊天框，<br><span class="dim">从交代到交付都看得见。</span></h2>
-      </div>
-      <p class="chap-lead">
-        在 QQ 群里 @ 一句、传一张日志包，剩下的全部交给云端大脑。每条请求都会在隔离的 Durable Object 里完成零等待派发、脚本编排、凭证代查与账本回执，管理台全程实时同步，但不惊动正在执行的主线程。
-      </p>
+      <p class="eyebrow">04 / PERSISTENCE DESIGN</p>
+      <h2 class="chap-title">持久化设计</h2>
     </div>
 
-    <div class="wf-grid">
-      <div class="wf-stepper" id="wf-stepper" role="tablist" aria-label="工作流步骤">
-        <button class="wf-step active" type="button" data-wf="1" aria-selected="true">
-          <div class="wf-step-head"><span class="wf-num">1</span><span>交代与直存</span></div>
-          <p class="wf-desc">OneBot 验签校验 QQ_OWNER 身份，附带的截图和 HAR 日志通过 get_file 直接落进 /work。</p>
-          <span class="wf-bar"><i></i></span>
-        </button>
-        <button class="wf-step" type="button" data-wf="2" aria-selected="false">
-          <div class="wf-step-head"><span class="wf-num">2</span><span>零等待派发</span></div>
-          <p class="wf-desc">ThreadDO.alarm() 首行零前置 await 同步触发 modelAlarm.dispatch()，长流式思考不因 IoContext 回收中断。</p>
-          <span class="wf-bar"><i></i></span>
-        </button>
-        <button class="wf-step" type="button" data-wf="3" aria-selected="false">
-          <div class="wf-step-head"><span class="wf-num">3</span><span>脚本与拆步</span></div>
-          <p class="wf-desc">QuickJS Code Mode 单轮串联多步工具与沙盒调用，中间件直接丢弃不撑爆上下文，前端同步更新步骤卡。</p>
-          <span class="wf-bar"><i></i></span>
-        </button>
-        <button class="wf-step" type="button" data-wf="4" aria-selected="false">
-          <div class="wf-step-head"><span class="wf-num">4</span><span>跨群与代查</span></div>
-          <p class="wf-desc">共享 Token 由宿主 Proxy 代附认证头，群线程绝不触碰原文；agent_send 沿有向授权边跨群投递只读附件。</p>
-          <span class="wf-bar"><i></i></span>
-        </button>
-        <button class="wf-step" type="button" data-wf="5" aria-selected="false">
-          <div class="wf-step-head"><span class="wf-num">5</span><span>审批与账本</span></div>
-          <p class="wf-desc">敏感绑定申请进入管理台审批流；SQLite 触发器 150ms 投影至 RequestsDO，四元组账本严禁 unknown 自动重放。</p>
-          <span class="wf-bar"><i></i></span>
-        </button>
-      </div>
-
-      <div class="app-stage" aria-label="Joule 运行实况界面">
-        <div class="stage-top">
-          <span class="stage-dots"><i></i><i></i><i></i></span>
-          <span>joule · runtime live view</span>
-          <span>ThreadDO(owner) ⇄ RequestsDO</span>
-        </div>
-
-        <div class="stage-body">
-          <div class="stage-col">
-            <div class="spot-box spotlight" data-spot="1">
-              <div class="msg-meta">
-                <span><span class="msg-author">主人 (QQ 群)</span> · 10:14</span>
-                <span class="mono">QQ_OWNER ✓</span>
-              </div>
-              <p class="msg-text">@Joule 看下刚才 502 报错的网关包，跑完压测把结果和修复 PR 发到运维群。</p>
-              <div class="file-chip">↓ gateway.har (2.4 MB) → /work/gateway.har</div>
-            </div>
-
-            <div class="spot-box" data-spot="3">
-              <div class="msg-meta">
-                <span><span class="msg-author">Joule · update_steps</span> · 执行卡</span>
-                <span class="badge-run">● 进行中 2/3</span>
-              </div>
-              <div class="check-list">
-                <div class="check-item"><span>① 解析 gateway.har 过滤 502 状态帧</span><span class="badge-ok">✓ 完成</span></div>
-                <div class="check-item"><span>② QuickJS 聚合上游 P99 延迟分布</span><span class="badge-run">● 840ms</span></div>
-                <div class="check-item"><span>③ agent_send 推送复盘至运维群</span><span class="mono" style="color:#7d7e77">○ 排队</span></div>
-              </div>
-            </div>
-
-            <div class="spot-box" data-spot="5">
-              <div class="msg-meta">
-                <span><span class="msg-author">Cloudflare 资源审批</span> · 高危变更拦截</span>
-                <span class="badge-run">等你拍板</span>
-              </div>
-              <p class="msg-text">申请新建并绑定 KV 命名空间 <code style="color:#6fe0a0">edge-cache-prod</code>（仅限批准后执行一次）。</p>
-              <div class="approve-actions">
-                <span class="mini-btn solid">批准执行</span>
-                <span class="mini-btn">拒绝</span>
-                <span class="mono" style="font-size:11px;color:#7d7e77;margin-left:auto">10m 过期 · 无自动重试</span>
-              </div>
+    <div class="ctx-board">
+      <div class="ctx-grid">
+        <!-- Card 1: Full-width /work Workspace Lifecycle -->
+        <article class="ctx-card ctx-card-span">
+          <div class="ctx-card-head">
+            <span class="ctx-kicker">01 / WORKSPACE · /work 临时容器如何持久化到 R2</span>
+            <div class="ctx-badges">
+              <span class="ctx-badge is-exec"><i class="ctx-swatch"></i>正常提交</span>
+              <span class="ctx-badge is-amber"><i class="ctx-swatch"></i>归档 / GC</span>
+              <span class="ctx-badge is-joule"><i class="ctx-swatch"></i>异常销毁回滚</span>
             </div>
           </div>
 
-          <div class="stage-col">
-            <div class="spot-box" data-spot="2">
-              <div class="msg-meta">
-                <span><span class="msg-author">ModelAlarm · ThreadDO.alarm()</span></span>
-                <span class="badge-ok">0ms pre-await</span>
-              </div>
-              <div class="term-line"><em>line 1:</em> <b>modelAlarm.dispatch()</b> // 零前置 await</div>
-              <div class="term-line"><em>stream:</em> waitUntil(SSE) · Codex Zstd→JSON 还原</div>
-              <div class="term-line"><em>budget:</em> TTFT <b>280ms</b> · Turn 1.8s · 不惧 IoContext 回收</div>
-            </div>
+          <div class="ctx-svg-scroll">
+            <svg id="per-workspace-svg" class="ctx-svg" viewBox="0 0 1120 246" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="/work 临时容器冷启还原、SHA-256 增量提交、异常销毁回滚与后台 GC 流程图">
+              <defs>
+                <marker id="per-arr-exec" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto">
+                  <path d="M 0 1.2 L 9 5 L 0 8.8 z" class="loop-arr-exec"/>
+                </marker>
+                <marker id="per-arr-accent" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto">
+                  <path d="M 0 1.2 L 9 5 L 0 8.8 z" class="loop-arr-wake"/>
+                </marker>
+                <marker id="per-arr-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto">
+                  <path d="M 0 1.2 L 9 5 L 0 8.8 z" class="loop-arr-async"/>
+                </marker>
+                <marker id="per-arr-in" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto">
+                  <path d="M 0 1.2 L 9 5 L 0 8.8 z" class="loop-arr-in"/>
+                </marker>
+                <marker id="per-arr-joule" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto">
+                  <path d="M 0 1.2 L 9 5 L 0 8.8 z" class="ctx-fill-joule"/>
+                </marker>
+                <marker id="per-arr-muted" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto">
+                  <path d="M 0 1.2 L 9 5 L 0 8.8 z" class="dep-arr-fill"/>
+                </marker>
+              </defs>
 
-            <div class="spot-box" data-spot="4">
-              <div class="msg-meta">
-                <span><span class="msg-author">Host Proxy · Zero-Trust</span></span>
-                <span class="mono" style="color:#a7f3d0">_meta.caller 强注</span>
-              </div>
-              <div class="term-line"><em>cred:</em> credential_request("gh-prod") → <b>宿主代附头</b></div>
-              <div class="term-line"><em>send:</em> agent_send(to="group:ops", files=["report.md"])</div>
-              <div class="term-line"><em>path:</em> /work/agent-files/9a2c <b>[只读隔离]</b></div>
-            </div>
+              <!-- Step Labels -->
+              <text x="16" y="16" class="ctx-t-axis">① 冷启还原</text>
+              <text x="354" y="16" class="ctx-t-axis">② 扫描与 SHA-256 去重</text>
+              <text x="642" y="16" class="ctx-t-axis">③ 原子提交</text>
+              <text x="804" y="16" class="ctx-t-axis">④ R2 不可变快照与克隆</text>
 
-            <div class="spot-box" data-spot="5">
-              <div class="msg-meta">
-                <span><span class="msg-author">RequestsDO (CQRS) &amp; 发送账本</span></span>
-                <span class="mono" style="color:#6fe0a0">150ms 触发器</span>
-              </div>
-              <div class="ledger-mini">
-                <div class="ledger-row"><span>onebot:group:ops · req_8f2a</span><span class="badge-ok">sent ✓</span></div>
-                <div class="ledger-row"><span>cua:mac-mini · space_write</span><span class="badge-warn">outcome_unknown · 禁重放</span></div>
-              </div>
+              <!-- Step 1: Restore into Ephemeral Container -->
+              <rect x="16" y="26" width="122" height="32" rx="6" class="ctx-seg-dyn"/>
+              <text x="77" y="40" text-anchor="middle" class="ctx-t-mono ctx-fill-amber">.tar.zst 归档</text>
+              <text x="77" y="53" text-anchor="middle" class="ctx-t-axis">15m 整包快照</text>
+
+              <rect x="16" y="68" width="122" height="32" rx="6" class="per-panel"/>
+              <text x="77" y="82" text-anchor="middle" class="ctx-t-mono">R2 差量 Blob</text>
+              <text x="77" y="95" text-anchor="middle" class="ctx-t-axis">按哈希补齐</text>
+
+              <path d="M 138 42 H 158 V 84 H 138" class="ctx-pipe-muted"/>
+              <path d="M 158 63 H 176" class="ctx-pipe-muted" marker-end="url(#per-arr-amber)"/>
+              <circle class="loop-dot" r="2.8" fill="var(--amber)">
+                <animateMotion dur="2.2s" begin="-0.3s" repeatCount="indefinite" path="M 138 42 H 158 V 63 H 176"/>
+              </circle>
+
+              <rect x="178" y="26" width="140" height="74" rx="10" class="per-ephemeral"/>
+              <use href="#ico-container" x="190" y="38" width="15" height="15" style="color:var(--loop-exec)"/>
+              <text x="211" y="50" class="ctx-t-title">Lite 容器</text>
+              <text x="248" y="70" text-anchor="middle" class="ctx-t-sub">/work 临时视图</text>
+              <text x="248" y="88" text-anchor="middle" class="ctx-t-axis ctx-fill-exec">空闲 3m 销毁</text>
+
+              <!-- Step 2: Scan & SHA-256 Dedup -->
+              <path d="M 318 63 H 350" class="ctx-beam-exec" marker-end="url(#per-arr-exec)"/>
+              <circle class="loop-dot" r="2.8" fill="var(--loop-exec)">
+                <animateMotion dur="1.8s" begin="-0.7s" repeatCount="indefinite" path="M 318 63 H 350"/>
+              </circle>
+
+              <rect x="354" y="26" width="252" height="74" rx="8" class="per-panel"/>
+              <rect x="362" y="32" width="236" height="18" rx="4" class="ctx-chip"/>
+              <text x="370" y="45" class="ctx-t-mono">app.ts</text>
+              <text x="590" y="45" text-anchor="end" class="ctx-t-axis">已存在 · 跳过</text>
+
+              <rect x="362" y="54" width="236" height="18" rx="4" class="per-seg-exec"/>
+              <text x="370" y="67" class="ctx-t-mono">util.ts</text>
+              <text x="590" y="67" text-anchor="end" class="ctx-t-mono ctx-fill-exec">新增 · 上传</text>
+
+              <rect x="362" y="76" width="236" height="18" rx="4" class="per-seg-exec"/>
+              <text x="370" y="89" class="ctx-t-mono">out.png</text>
+              <text x="590" y="89" text-anchor="end" class="ctx-t-mono ctx-fill-exec">新增 · 上传</text>
+
+              <text x="480" y="116" text-anchor="middle" class="ctx-t-axis">≤10 MiB 单文件 / ≤50 MiB 总量 · 禁软链</text>
+
+              <!-- Step 3: Epoch Fence Commit -->
+              <path d="M 606 63 H 638" class="per-beam-accent" marker-end="url(#per-arr-accent)"/>
+              <circle class="loop-dot" r="2.8" fill="var(--accent)">
+                <animateMotion dur="1.8s" begin="-1.2s" repeatCount="indefinite" path="M 606 63 H 638"/>
+              </circle>
+
+              <rect x="642" y="26" width="128" height="74" rx="8" class="ctx-seg-prefix"/>
+              <text x="706" y="48" text-anchor="middle" class="ctx-t-title ctx-fill-accent">写者 epoch 校验</text>
+              <text x="706" y="67" text-anchor="middle" class="ctx-t-sub">原子切 head</text>
+              <text x="706" y="86" text-anchor="middle" class="ctx-t-mono ctx-fill-accent">v2 ──▶ v3</text>
+
+              <!-- Step 4: R2 Immutable Snapshots -->
+              <path d="M 770 48 H 800" class="ctx-beam-exec" marker-end="url(#per-arr-exec)"/>
+              <circle class="loop-dot" r="2.8" fill="var(--loop-exec)">
+                <animateMotion dur="1.8s" begin="-0.5s" repeatCount="indefinite" path="M 770 48 H 800"/>
+              </circle>
+
+              <rect x="804" y="26" width="144" height="40" rx="6" class="per-seg-exec"/>
+              <text x="876" y="43" text-anchor="middle" class="ctx-t-mono ctx-fill-exec">head → v3 清单</text>
+              <text x="876" y="57" text-anchor="middle" class="ctx-t-axis">app · util · out.png</text>
+
+              <rect x="958" y="26" width="146" height="40" rx="6" class="ctx-seg-win"/>
+              <text x="1031" y="43" text-anchor="middle" class="ctx-t-mono ctx-fill-in">v2 清单 · pin 1h</text>
+              <text x="1031" y="57" text-anchor="middle" class="ctx-t-axis">克隆 / 跨区深拷贝</text>
+
+              <path d="M 852 66 V 77 M 990 66 L 878 77" class="ctx-pipe-muted"/>
+              <path d="M 920 66 L 964 77" class="ctx-beam-exec"/>
+              <path d="M 1058 66 L 1068 77" class="ctx-pipe-amber"/>
+
+              <rect x="804" y="78" width="96" height="22" rx="4" class="per-panel"/>
+              <text x="852" y="93" text-anchor="middle" class="ctx-t-mono">app.ts (共享)</text>
+
+              <rect x="906" y="78" width="118" height="22" rx="4" class="per-seg-exec"/>
+              <text x="965" y="93" text-anchor="middle" class="ctx-t-mono ctx-fill-exec">util · out.png</text>
+
+              <rect x="1030" y="78" width="74" height="22" rx="4" class="per-tomb-pill"/>
+              <text x="1067" y="93" text-anchor="middle" class="ctx-t-axis ctx-fill-amber">旧块 待GC</text>
+
+              <!-- Bottom Divider -->
+              <line x1="16" y1="134" x2="1104" y2="134" class="per-divider"/>
+
+              <!-- Bottom Left: Failure Destroy & Rollback -->
+              <path d="M 248 100 V 154" class="per-err-line" marker-end="url(#per-arr-joule)"/>
+              <circle class="loop-dot" r="2.8" fill="var(--joule)">
+                <animateMotion dur="2.4s" begin="-1.0s" repeatCount="indefinite" path="M 248 100 V 154"/>
+              </circle>
+              <text x="238" y="124" text-anchor="end" class="ctx-t-mono ctx-fill-joule">超时 / 超限 / 失联</text>
+
+              <rect x="16" y="158" width="518" height="68" rx="10" class="per-err-pill"/>
+              <text x="32" y="184" class="ctx-t-title ctx-fill-joule">异常立即销毁容器 · 标 unknown 绝不重放</text>
+              <text x="32" y="206" class="ctx-t-sub">未提交脏文件随容器丢弃 · 下次冷启自动回滚至上一已提交快照</text>
+
+              <!-- Bottom Right: Progressive SQLite GC & Temp Cleanup -->
+              <rect x="564" y="158" width="540" height="68" rx="10" class="per-panel"/>
+              <text x="580" y="184" class="ctx-t-title ctx-fill-amber">后台渐进回收 · 留最新 3 版清单 + 24h 宽限期</text>
+              <text x="1088" y="184" text-anchor="end" class="ctx-t-mono">SQLite 7 阶段 · 30s/步</text>
+              <text x="580" y="206" class="ctx-t-sub">r2://.tmp/&lt;13位ms&gt;/ 按字典序前缀每小时清理超 7 天临时文件</text>
+            </svg>
+          </div>
+        </article>
+
+        <!-- Card 2: Skill Publish CAS & Encrypted State -->
+        <article class="ctx-card">
+          <div class="ctx-card-head">
+            <span class="ctx-kicker">02 / SKILL · 双版本 CAS 发布与静态加密运行态</span>
+            <div class="ctx-badges">
+              <span class="ctx-badge is-accent"><i class="ctx-swatch"></i>CAS / 加密</span>
+              <span class="ctx-badge is-amber"><i class="ctx-swatch"></i>出口 / 回收</span>
             </div>
           </div>
-        </div>
+
+          <svg id="per-skill-svg" class="ctx-svg" viewBox="0 0 540 284" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Skill 双版本 CAS 发布、群授权隔离与静态加密运行时闭环图">
+            <defs>
+              <marker id="sk-arr-accent" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto">
+                <path d="M 0 1.2 L 9 5 L 0 8.8 z" class="loop-arr-wake"/>
+              </marker>
+              <marker id="sk-arr-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto">
+                <path d="M 0 1.2 L 9 5 L 0 8.8 z" class="loop-arr-async"/>
+              </marker>
+            </defs>
+
+            <!-- Top Half: Publish CAS & Group Grants -->
+            <rect x="16" y="20" width="118" height="58" rx="8" class="per-seg-exec"/>
+            <text x="75" y="44" text-anchor="middle" class="ctx-t-title">/work 编写</text>
+            <text x="75" y="63" text-anchor="middle" class="ctx-t-sub">锁 rev · pin 1h</text>
+
+            <path d="M 134 49 H 180" class="per-beam-accent" marker-end="url(#sk-arr-accent)"/>
+            <circle class="loop-dot" r="2.8" fill="var(--accent)">
+              <animateMotion dur="2.0s" begin="-0.4s" repeatCount="indefinite" path="M 134 49 H 180"/>
+            </circle>
+            <text x="157" y="41" text-anchor="middle" class="ctx-t-mono ctx-fill-accent">CAS</text>
+
+            <rect x="184" y="14" width="164" height="70" rx="8" class="ctx-seg-prefix"/>
+            <text x="266" y="35" text-anchor="middle" class="ctx-t-title ctx-fill-accent">RegistryDO</text>
+            <text x="266" y="53" text-anchor="middle" class="ctx-t-mono">skills ≤256K+512K</text>
+            <text x="266" y="70" text-anchor="middle" class="ctx-t-sub">UUID 修订 · 删留墓碑</text>
+
+            <path d="M 348 49 H 392" class="per-beam-accent" marker-end="url(#sk-arr-accent)"/>
+            <circle class="loop-dot" r="2.8" fill="var(--accent)">
+              <animateMotion dur="2.0s" begin="-1.1s" repeatCount="indefinite" path="M 348 49 H 392"/>
+            </circle>
+            <text x="370" y="41" text-anchor="middle" class="ctx-t-mono ctx-fill-accent">授权</text>
+
+            <rect x="396" y="20" width="128" height="58" rx="8" class="ctx-seg-prefix"/>
+            <text x="460" y="44" text-anchor="middle" class="ctx-t-title">≤64 信任群</text>
+            <text x="460" y="63" text-anchor="middle" class="ctx-t-sub">子任务验 UUID</text>
+
+            <text x="270" y="102" text-anchor="middle" class="ctx-t-axis">目录 60s TTL · read_skill 直读 · 撤权后旧子任务永不复活</text>
+
+            <!-- Divider -->
+            <line x1="16" y1="118" x2="524" y2="118" class="per-divider"/>
+            <text x="270" y="135" text-anchor="middle" class="ctx-t-axis">高敏登录态（Cookie / Token）与代码隔离</text>
+
+            <!-- Bottom Half: Encrypted Runtime State -->
+            <rect x="16" y="148" width="198" height="88" rx="8" class="per-panel"/>
+            <text x="115" y="167" text-anchor="middle" class="ctx-t-title">R2 静态密文帧</text>
+
+            <rect x="24" y="176" width="46" height="24" rx="4" class="ctx-seg-dyn"/>
+            <text x="47" y="192" text-anchor="middle" class="ctx-t-mono ctx-fill-amber">CSENC1</text>
+            <rect x="72" y="176" width="24" height="24" rx="4" class="ctx-seg-win"/>
+            <text x="84" y="192" text-anchor="middle" class="ctx-t-mono ctx-fill-in">IV</text>
+            <rect x="98" y="176" width="70" height="24" rx="4" class="ctx-seg-prefix"/>
+            <text x="133" y="192" text-anchor="middle" class="ctx-t-mono ctx-fill-accent">AES-GCM</text>
+            <rect x="170" y="176" width="36" height="24" rx="4" class="per-seg-exec"/>
+            <text x="188" y="192" text-anchor="middle" class="ctx-t-mono ctx-fill-exec">Tag</text>
+
+            <text x="115" y="220" text-anchor="middle" class="ctx-t-axis">AAD 绑定 skill+hash · 0o600 直传</text>
+
+            <!-- Bidirectional Sync -->
+            <path d="M 216 168 H 280" class="ctx-beam-amber" marker-end="url(#sk-arr-amber)"/>
+            <circle class="loop-dot" r="2.8" fill="var(--amber)">
+              <animateMotion dur="2.2s" begin="-0.6s" repeatCount="indefinite" path="M 216 168 H 280"/>
+            </circle>
+            <text x="248" y="160" text-anchor="middle" class="ctx-t-sub ctx-fill-amber">冷启解密</text>
+            <text x="248" y="194" text-anchor="middle" class="ctx-t-axis">串行 ≤4</text>
+            <path d="M 282 214 H 218" class="per-beam-accent" marker-end="url(#sk-arr-accent)"/>
+            <circle class="loop-dot" r="2.8" fill="var(--accent)">
+              <animateMotion dur="2.2s" begin="-1.4s" repeatCount="indefinite" path="M 282 214 H 218"/>
+            </circle>
+            <text x="248" y="230" text-anchor="middle" class="ctx-t-sub ctx-fill-accent">加密提交</text>
+
+            <!-- skill-state Container -->
+            <rect x="284" y="148" width="154" height="88" rx="8" class="per-ephemeral"/>
+            <rect x="292" y="156" width="138" height="21" rx="4" class="per-panel"/>
+            <text x="361" y="170" text-anchor="middle" class="ctx-t-mono">/opt/skill 只读</text>
+            <rect x="292" y="181" width="138" height="21" rx="4" class="ctx-seg-prefix"/>
+            <text x="361" y="195" text-anchor="middle" class="ctx-t-mono ctx-fill-accent">/work/state 加密</text>
+            <rect x="292" y="206" width="138" height="21" rx="4" class="ctx-seg-dyn"/>
+            <text x="361" y="220" text-anchor="middle" class="ctx-t-mono ctx-fill-amber">/work/out 出口</text>
+
+            <path d="M 438 216 H 460" class="ctx-beam-amber" marker-end="url(#sk-arr-amber)"/>
+            <circle class="loop-dot" r="2.8" fill="var(--amber)">
+              <animateMotion dur="1.6s" begin="-0.8s" repeatCount="indefinite" path="M 438 216 H 460"/>
+            </circle>
+            <rect x="464" y="196" width="60" height="40" rx="6" class="ctx-spill-box"/>
+            <text x="494" y="213" text-anchor="middle" class="ctx-t-mono">r2://</text>
+            <text x="494" y="227" text-anchor="middle" class="ctx-t-mono">.tmp</text>
+
+            <text x="270" y="266" text-anchor="middle" class="ctx-t-axis">仅留 3 版清单 · 淘汰即删孤儿密文 · 异常销毁不提交</text>
+          </svg>
+        </article>
+
+        <!-- Card 3: Thread, Simplified Memory & Outbox -->
+        <article class="ctx-card">
+          <div class="ctx-card-head">
+            <span class="ctx-kicker">03 / MEMORY &amp; THREAD · 会话隔离、零唤醒投影与防重放</span>
+            <div class="ctx-badges">
+              <span class="ctx-badge is-in"><i class="ctx-swatch"></i>150ms 异步投影</span>
+              <span class="ctx-badge is-accent"><i class="ctx-swatch"></i>写 / CAS 直达</span>
+            </div>
+          </div>
+
+          <svg id="per-memory-svg" class="ctx-svg" viewBox="0 0 540 284" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="ThreadDO 会话隔离存储、RequestsDO 19 表零唤醒投影、管理台 CAS 直写与 Outbox 防重放图">
+            <defs>
+              <marker id="mem-arr-in" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto">
+                <path d="M 0 1.2 L 9 5 L 0 8.8 z" class="loop-arr-in"/>
+              </marker>
+              <marker id="mem-arr-accent" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto">
+                <path d="M 0 1.2 L 9 5 L 0 8.8 z" class="loop-arr-wake"/>
+              </marker>
+              <marker id="mem-arr-joule" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto">
+                <path d="M 0 1.2 L 9 5 L 0 8.8 z" class="ctx-fill-joule"/>
+              </marker>
+              <marker id="mem-arr-muted" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto">
+                <path d="M 0 1.2 L 9 5 L 0 8.8 z" class="dep-arr-fill"/>
+              </marker>
+            </defs>
+
+            <!-- Top Left: ThreadDO SQLite Source -->
+            <rect x="16" y="14" width="206" height="148" rx="8" class="per-panel"/>
+            <text x="119" y="34" text-anchor="middle" class="ctx-t-title">ThreadDO · 按会话隔离</text>
+
+            <rect x="24" y="44" width="190" height="32" rx="5" class="ctx-seg-win"/>
+            <text x="34" y="64" class="ctx-t-mono ctx-fill-in">pi_* 对话</text>
+            <text x="206" y="64" text-anchor="end" class="ctx-t-sub">单事务续跑</text>
+
+            <rect x="24" y="82" width="190" height="32" rx="5" class="ctx-seg-prefix"/>
+            <text x="34" y="102" class="ctx-t-mono ctx-fill-accent">memories</text>
+            <text x="206" y="102" text-anchor="end" class="ctx-t-sub">hash 去重 · 墓碑</text>
+
+            <rect x="24" y="120" width="190" height="32" rx="5" class="ctx-seg-dyn"/>
+            <text x="34" y="140" class="ctx-t-mono ctx-fill-amber">profile</text>
+            <text x="206" y="140" text-anchor="end" class="ctx-t-sub">≤4K · rev CAS</text>
+
+            <!-- Top Right: CQRS Mirror & Direct CAS Write -->
+            <path d="M 222 60 C 266 60, 276 48, 320 48" class="ctx-beam-in" stroke-dasharray="4 3" marker-end="url(#mem-arr-in)"/>
+            <circle class="loop-dot" r="2.8" fill="var(--loop-in)">
+              <animateMotion dur="2.4s" begin="-0.3s" repeatCount="indefinite" path="M 222 60 C 266 60, 276 48, 320 48"/>
+            </circle>
+            <path d="M 222 98 C 266 98, 276 76, 320 76" class="ctx-beam-in" stroke-dasharray="4 3" marker-end="url(#mem-arr-in)"/>
+            <circle class="loop-dot" r="2.8" fill="var(--loop-in)">
+              <animateMotion dur="2.6s" begin="-1.3s" repeatCount="indefinite" path="M 222 98 C 266 98, 276 76, 320 76"/>
+            </circle>
+            <text x="272" y="37" text-anchor="middle" class="ctx-t-mono ctx-fill-in">150ms 触发器</text>
+            <text x="282" y="105" text-anchor="middle" class="ctx-t-axis">19 表批推</text>
+
+            <rect x="324" y="14" width="200" height="90" rx="8" class="per-mirror"/>
+            <use href="#ico-moon" x="336" y="26" width="14" height="14" style="color:var(--loop-in)"/>
+            <text x="356" y="37" class="ctx-t-title ctx-fill-in">RequestsDO 副本</text>
+            <text x="424" y="61" text-anchor="middle" class="ctx-t-mono">view:thread / sub · 零唤醒</text>
+            <text x="424" y="83" text-anchor="middle" class="ctx-t-axis">30d/20k 元数据 · 7d/32 MiB 正文</text>
+
+            <path d="M 324 138 H 226" class="per-beam-accent" marker-end="url(#mem-arr-accent)"/>
+            <circle class="loop-dot" r="2.8" fill="var(--accent)">
+              <animateMotion dur="2.2s" begin="-0.8s" repeatCount="indefinite" path="M 324 138 H 226"/>
+            </circle>
+            <text x="275" y="130" text-anchor="middle" class="ctx-t-mono ctx-fill-accent">写 / CAS</text>
+
+            <rect x="324" y="114" width="200" height="48" rx="8" class="ctx-seg-prefix"/>
+            <text x="424" y="135" text-anchor="middle" class="ctx-t-title ctx-fill-accent">管理台写 · 凭据硬拦截</text>
+            <text x="424" y="152" text-anchor="middle" class="ctx-t-axis">写入直达 ThreadDO 再刷副本</text>
+
+            <!-- Divider -->
+            <line x1="16" y1="178" x2="524" y2="178" class="per-divider"/>
+
+            <!-- Bottom: Outbox No-Replay Ledger -->
+            <rect x="16" y="196" width="114" height="38" rx="6" class="per-panel"/>
+            <text x="73" y="219" text-anchor="middle" class="ctx-t-sub">先写 Outbox</text>
+
+            <path d="M 130 215 H 160" class="ctx-pipe-muted" marker-end="url(#mem-arr-muted)"/>
+            <circle class="loop-dot" r="2.8" fill="var(--muted)">
+              <animateMotion dur="1.7s" begin="-0.4s" repeatCount="indefinite" path="M 130 215 H 160"/>
+            </circle>
+
+            <rect x="164" y="196" width="118" height="38" rx="6" class="ctx-seg-win"/>
+            <text x="223" y="219" text-anchor="middle" class="ctx-t-sub">发 QQ / 邮件</text>
+
+            <path d="M 282 210 C 314 198, 326 198, 348 198" class="per-beam-accent" marker-end="url(#mem-arr-accent)"/>
+            <circle class="loop-dot" r="2.8" fill="var(--accent)">
+              <animateMotion dur="2.1s" begin="-1.0s" repeatCount="indefinite" path="M 282 210 C 314 198, 326 198, 348 198"/>
+            </circle>
+            <path d="M 282 220 C 314 234, 326 234, 348 234" class="per-err-line" marker-end="url(#mem-arr-joule)"/>
+            <circle class="loop-dot" r="2.8" fill="var(--joule)">
+              <animateMotion dur="2.5s" begin="-1.6s" repeatCount="indefinite" path="M 282 220 C 314 234, 326 234, 348 234"/>
+            </circle>
+
+            <rect x="352" y="186" width="110" height="24" rx="5" class="ctx-seg-prefix"/>
+            <text x="407" y="202" text-anchor="middle" class="ctx-t-mono ctx-fill-accent">送达 sent ✓</text>
+
+            <rect x="352" y="222" width="110" height="24" rx="5" class="per-err-pill"/>
+            <text x="407" y="238" text-anchor="middle" class="ctx-t-mono ctx-fill-joule">断连 unknown</text>
+
+            <line x1="470" y1="220" x2="470" y2="248" class="per-wall"/>
+            <text x="478" y="238" class="ctx-t-mono ctx-fill-joule">禁重放</text>
+
+            <text x="270" y="268" text-anchor="middle" class="ctx-t-axis">遗忘触发画像重算 · SubagentDO 结束 14 天自动 deleteAll()</text>
+          </svg>
+        </article>
       </div>
     </div>
   </section>
 
-  <!-- Chapter 2: 50/50 Split for Team Memory & CAS Rules -->
-  <section id="memory" class="wrap chap" aria-label="记忆与主线程行为规则">
-    <div class="split-2">
-      <div>
-        <p class="eyebrow">MEMORY &amp; RULES</p>
-        <h2 class="chap-title">聊过的偏好带证据记下，<br><span class="dim">定下的规矩每轮必读。</span></h2>
-        <p class="chap-lead" style="margin-top:16px">
-          哪些偏好从聊天里自动沉淀，哪些硬规则必须每轮遵守，在主线程里统一管理。后台抽取必须附带原话引文，主人显式规则与核心画像在每轮准备阶段直接注入，修改后下一轮立刻生效。
-        </p>
-
-        <div class="kv-rows">
-          <div class="kv-row">
-            <span class="kv-key">原文引文</span>
-            <span class="kv-val">后台租约摘录强制附对话引文，避免模型凭空臆断偏好。</span>
-          </div>
-          <div class="kv-row">
-            <span class="kv-key">每轮直读</span>
-            <span class="kv-val">每次准备上下文直读 SQLite 核心画像与有效条目，不靠提示词拼凑缓存。</span>
-          </div>
-          <div class="kv-row">
-            <span class="kv-key">版本校验</span>
-            <span class="kv-val">核心画像采用 revision CAS 校验，遗忘记忆后自动触发画像自愈重建。</span>
-          </div>
-        </div>
-      </div>
-
-      <div class="ui-panel" aria-label="主线程规则与证据记忆面板">
-        <div class="panel-head">
-          <div>
-            <div class="panel-title">主线程规则与证据记忆</div>
-            <div class="panel-sub">owner ThreadDO · 回合前直读</div>
-          </div>
-          <div class="pills" id="mem-filters" role="group" aria-label="筛选记忆类型">
-            <button class="t-btn active" type="button" data-kind="all">全部</button>
-            <button class="t-btn" type="button" data-kind="rule">行为规则</button>
-            <button class="t-btn" type="button" data-kind="evidence">证据记忆</button>
-            <button class="t-btn" type="button" data-kind="conflict">待确认</button>
-          </div>
-        </div>
-        <div class="panel-list" id="mem-list">
-          <div class="mem-row" data-kind="rule">
-            <span class="kind-pill rule">规则</span>
-            <div class="mem-body">
-              <p>功能更新必须走独立分支与 PR，等待检查通过后再合并，禁止直推 main。</p>
-              <div class="mem-src">来自管理台 /admin/memory · 核心规则 · 下轮生效</div>
-            </div>
-          </div>
-          <div class="mem-row" data-kind="evidence">
-            <span class="kind-pill">证据</span>
-            <div class="mem-body">
-              <p>网关与数据库变更先在预发环境跑回归，结果贴回群里。</p>
-              <div class="mem-src">引文：「预发先跑完再动线上」 · 来自运维群 · 4 天前</div>
-            </div>
-          </div>
-          <div class="mem-row" data-kind="evidence">
-            <span class="kind-pill">证据</span>
-            <div class="mem-body">
-              <p>周报与故障复盘默认附带 TurnTiming 与上游状态码分布。</p>
-              <div class="mem-src">引文：「以后复盘都带上耗时分布」 · 来自主人私聊 · 1 周前</div>
-            </div>
-          </div>
-          <div class="mem-row" data-kind="rule">
-            <span class="kind-pill rule">规则</span>
-            <div class="mem-body">
-              <p>群聊与子任务严禁读取共享凭证原文，统一由宿主 Proxy 代为附头。</p>
-              <div class="mem-src">全局安全基线 · 主人显式规则 · 常驻生效</div>
-            </div>
-          </div>
-          <div class="mem-row" data-kind="conflict">
-            <span class="kind-pill conflict">待审</span>
-            <div class="mem-body">
-              <p>周五下午 16:00 后是否允许自动合并非紧急依赖更新？</p>
-              <div class="mem-src">来自群聊讨论 · 待主人确认后转为常驻规则</div>
-            </div>
-          </div>
-        </div>
-      </div>
-    </div>
-  </section>
-
-  <!-- Chapter 3: Reversed 50/50 Split for Hybrid Compute & Devices -->
-  <section id="compute" class="wrap chap" aria-label="混合算力与真机分配">
-    <div class="split-2 flip">
-      <div class="ui-panel" aria-label="算力与设备面板">
-        <div class="panel-head">
-          <div>
-            <div class="panel-title">可用算力与设备 · 4</div>
-            <div class="panel-sub">按会话与风险等级按需调度</div>
-          </div>
-          <div class="pills" id="mach-filters" role="group" aria-label="筛选算力场景">
-            <button class="t-btn active" type="button" data-mach="all">全部算力</button>
-            <button class="t-btn" type="button" data-mach="code">日常改码</button>
-            <button class="t-btn" type="button" data-mach="cua">操控真机</button>
-            <button class="t-btn" type="button" data-mach="wsb">高危沙盒</button>
-          </div>
-        </div>
-
-        <div class="panel-list" id="mach-list">
-          <div class="mach-group-label">个人设备与持久 VM · CUA 反向 WEBSOCKET 桥</div>
-          <div class="mach-row" data-mach="all cua">
-            <div>
-              <div class="mach-name">办公室 MacBook Pro <span class="mono" style="font-size:11px;color:#7d7e77">join.sh</span></div>
-              <div class="mach-meta">macOS · /mcp/reverse/cua · 桌面截图自动入库 imageId · 仅限主人私聊</div>
-            </div>
-            <span class="status-dot online">● 在线</span>
-          </div>
-          <div class="mach-row" data-mach="all cua code">
-            <div>
-              <div class="mach-name">ubuntu-workstation <span class="mono" style="font-size:11px;color:#7d7e77">持久 Linux VM</span></div>
-              <div class="mach-meta">space_bash / space_job 常驻项目盘 · 反向 443 出站免开公网端口</div>
-            </div>
-            <span class="status-dot online">● 在线</span>
-          </div>
-
-          <div class="mach-group-label">云端容器与一次性虚拟沙盒</div>
-          <div class="mach-row" data-mach="all code">
-            <div>
-              <div class="mach-name">SandboxDO · cs.coding <span class="mono" style="font-size:11px;color:#7d7e77">uid 1000</span></div>
-              <div class="mach-meta">Cloudflare Container · 空闲 3m 休眠 · R2 去重快照 + QQ 附件直落盘</div>
-            </div>
-            <span class="status-dot online">● 按需唤醒</span>
-          </div>
-          <div class="mach-row" data-mach="all wsb">
-            <div>
-              <div class="mach-name">win-runner · WSB <span class="mono" style="font-size:11px;color:#7d7e77">127.0.0.1:7791</span></div>
-              <div class="mach-meta">Windows Sandbox (wsb.exe) · 固定 6 个 env_* · 关闭即整机销毁</div>
-            </div>
-            <span class="status-dot ephemeral">◐ 用完即焚</span>
-          </div>
-        </div>
-      </div>
-
-      <div>
-        <p class="eyebrow">HYBRID COMPUTE</p>
-        <h2 class="chap-title">给不同风险的活，<br><span class="dim">分配最合适的一台机器。</span></h2>
-        <p class="chap-lead" style="margin-top:16px">
-          轻量代码与文件检索直接在 Cloudflare 容器按需运行；需要用现成开发环境或桌面 GUI 时，通过反向 WebSocket 桥派给主人电脑或持久 VM；遇到来历不明的安装包或脚本，扔进一次性 Windows Sandbox 用完即焚。
-        </p>
-
-        <div class="kv-rows">
-          <div class="kv-row">
-            <span class="kv-key">自己的电脑</span>
-            <span class="kv-val">一行脚本主动 443 连出，管理台按会话精确勾选哪台设备可用。</span>
-          </div>
-          <div class="kv-row">
-            <span class="kv-key">云端容器</span>
-            <span class="kv-val">免运维 Linux 环境，R2 去重快照保留项目工作区，空闲 3 分钟休眠。</span>
-          </div>
-          <div class="kv-row">
-            <span class="kv-key">一次性沙盒</span>
-            <span class="kv-val">同 session 复用、取消即销毁，独立 Guardian 守护防失控超时。</span>
-          </div>
-        </div>
-      </div>
-    </div>
-  </section>
-
-  <!-- Chapter 5: Highlights Under the Hood -->
-  <section id="highlights" class="wrap chap" aria-label="核心工程亮点实现解析">
+  <!-- Chapter 05: Context Engineering -->
+  <section id="context" class="wrap chap" aria-label="上下文工程">
     <div class="chap-head">
-      <div>
-        <p class="eyebrow">HOW IT WORKS UNDER THE HOOD</p>
-        <h2 class="chap-title">六个关键工程亮点，<br><span class="dim">拆开看底层是怎么实现的。</span></h2>
-      </div>
-      <p class="chap-lead">
-        不靠提示词祈祷模型“听话”，而是把流式保活、多步沙盒编排、凭证隔离、断连防重放、零唤醒观测和跨群文件投递全部做成运行时与存储层的硬约束。
-      </p>
+      <p class="eyebrow">05 / CONTEXT ENGINEERING</p>
+      <h2 class="chap-title">上下文工程</h2>
     </div>
 
-    <div class="hl-toolbar">
-      <div class="pills" id="hl-filters" role="group" aria-label="筛选技术亮点">
-        <button class="t-btn active" type="button" data-hl-filter="all">全部实现 (6)</button>
-        <button class="t-btn" type="button" data-hl-filter="runtime">运行时与编排</button>
-        <button class="t-btn" type="button" data-hl-filter="security">零信任与防呆</button>
-        <button class="t-btn" type="button" data-hl-filter="storage">存储与可观测</button>
+    <div class="ctx-board">
+      <div class="ctx-grid">
+        <!-- Card 1: Full-width Payload Anatomy & KV Prefix Cache -->
+        <article class="ctx-card ctx-card-span">
+          <div class="ctx-card-head">
+            <span class="ctx-kicker">01 / PAYLOAD ANATOMY · KV PREFIX CACHE</span>
+            <div class="ctx-badges">
+              <span class="ctx-badge is-accent"><i class="ctx-swatch"></i>KV 稳定前缀（静态 System + 历史）</span>
+              <span class="ctx-badge is-amber"><i class="ctx-swatch"></i>&lt;turn-context&gt;（随 user 注入）</span>
+              <span class="ctx-badge is-in"><i class="ctx-swatch"></i>ContextView</span>
+            </div>
+          </div>
+
+          <div class="ctx-svg-scroll">
+            <svg id="ctx-anatomy-svg" class="ctx-svg" viewBox="0 0 1120 208" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Joule 请求载荷布局与 KV 前缀缓存分界图">
+              <defs>
+                <pattern id="ctx-hatch" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+                  <line x1="0" y1="0" x2="0" y2="8" class="ctx-hatch-line"/>
+                </pattern>
+              </defs>
+
+              <!-- Single Proportional Track: Static System + Frozen History = Full KV Hit -->
+              <path d="M 24 46 V 38 H 768 V 46" class="ctx-bracket-accent"/>
+              <circle class="loop-dot" r="2.8" fill="var(--accent)">
+                <animateMotion dur="4.2s" begin="-1.2s" repeatCount="indefinite" path="M 24 38 H 768"/>
+              </circle>
+              <text x="396" y="30" text-anchor="middle" class="ctx-t-mono ctx-fill-accent">KV CACHE HIT · 静态 System + 全部历史整段命中（全模型通用）</text>
+              <text x="1096" y="30" text-anchor="end" class="ctx-t-axis">Codex / Gemini / Claude / DeepSeek</text>
+
+              <!-- Static System Prefix (x=24..504) -->
+              <g class="ctx-seg">
+                <rect x="24" y="56" width="94" height="54" rx="6" class="ctx-seg-prefix"/>
+                <text x="71" y="79" text-anchor="middle" class="ctx-t-title">rules</text>
+                <text x="71" y="97" text-anchor="middle" class="ctx-t-sub">静态全渠道</text>
+              </g>
+              <g class="ctx-seg">
+                <rect x="120" y="56" width="74" height="54" rx="6" class="ctx-seg-prefix"/>
+                <text x="157" y="79" text-anchor="middle" class="ctx-t-title">persona</text>
+                <text x="157" y="97" text-anchor="middle" class="ctx-t-sub">人格</text>
+              </g>
+              <g class="ctx-seg">
+                <rect x="196" y="56" width="96" height="54" rx="6" class="ctx-seg-prefix"/>
+                <text x="244" y="79" text-anchor="middle" class="ctx-t-title">skills</text>
+                <text x="244" y="97" text-anchor="middle" class="ctx-t-sub">60s · digest</text>
+              </g>
+              <g class="ctx-seg">
+                <rect x="294" y="56" width="112" height="54" rx="6" class="ctx-seg-prefix"/>
+                <text x="350" y="79" text-anchor="middle" class="ctx-t-title">&lt;memory&gt;</text>
+                <text x="350" y="97" text-anchor="middle" class="ctx-t-sub">4KiB + Δ1024</text>
+              </g>
+              <g class="ctx-seg">
+                <rect x="408" y="56" width="96" height="54" rx="6" class="ctx-seg-prefix"/>
+                <text x="456" y="79" text-anchor="middle" class="ctx-t-title">codemode</text>
+                <text x="456" y="97" text-anchor="middle" class="ctx-t-sub">3k 目录</text>
+              </g>
+
+              <!-- Frozen Cached History (x=508..768) -->
+              <g class="ctx-seg">
+                <rect x="508" y="56" width="64" height="54" rx="6" class="ctx-seg-win-head"/>
+                <text x="540" y="79" text-anchor="middle" class="ctx-t-title">Head</text>
+                <text x="540" y="97" text-anchor="middle" class="ctx-t-sub">摘要</text>
+              </g>
+              <g class="ctx-seg">
+                <rect x="574" y="56" width="194" height="54" rx="6" class="ctx-seg-win"/>
+                <text x="671" y="79" text-anchor="middle" class="ctx-t-title">Kept Turns</text>
+                <text x="671" y="97" text-anchor="middle" class="ctx-t-sub">含历史 &lt;turn-context&gt;</text>
+              </g>
+
+              <!-- Cache Cut (x=774) -->
+              <line x1="774" y1="36" x2="774" y2="128" class="ctx-cut-line"/>
+              <rect x="736" y="116" width="76" height="17" rx="8.5" class="ctx-cut-pill"/>
+              <text x="774" y="127.5" text-anchor="middle" class="ctx-t-pill ctx-fill-joule">CACHE CUT</text>
+
+              <!-- Current Turn + Dynamic Turn Context + Free Headroom -->
+              <g class="ctx-seg">
+                <rect x="780" y="56" width="70" height="54" rx="6" class="ctx-seg-win"/>
+                <text x="815" y="79" text-anchor="middle" class="ctx-t-title">Current</text>
+                <text x="815" y="97" text-anchor="middle" class="ctx-t-sub">本轮 user</text>
+              </g>
+              <g class="ctx-seg">
+                <rect x="852" y="56" width="160" height="54" rx="6" class="ctx-seg-dyn"/>
+                <text x="932" y="79" text-anchor="middle" class="ctx-t-title">&lt;turn-context&gt;</text>
+                <text x="932" y="97" text-anchor="middle" class="ctx-t-sub">turn-id·time·commit·steps</text>
+              </g>
+              <rect x="1014" y="56" width="82" height="54" rx="6" fill="url(#ctx-hatch)" class="ctx-seg-free"/>
+              <text x="1055" y="87" text-anchor="middle" class="ctx-t-axis">FREE</text>
+
+              <!-- Annotations -->
+              <text x="264" y="150" text-anchor="middle" class="ctx-t-axis">低频 system 改动：Gemini preserveGooglePrefixCache 原地补丁兜底</text>
+              <text x="932" y="150" text-anchor="middle" class="ctx-t-axis">入箱随 user 持久化 · 管理台 UI 自动剥离</text>
+
+              <!-- Bottom Precision Ruler -->
+              <line x1="24" y1="172" x2="1096" y2="172" class="ctx-ruler-line"/>
+              <line x1="24" y1="166" x2="24" y2="178" class="ctx-ruler-tick"/>
+              <line x1="506" y1="166" x2="506" y2="178" class="ctx-ruler-tick"/>
+              <line x1="774" y1="166" x2="774" y2="178" class="ctx-ruler-tick-joule"/>
+              <line x1="916" y1="166" x2="916" y2="178" class="ctx-ruler-tick"/>
+              <line x1="1014" y1="166" x2="1014" y2="178" class="ctx-ruler-tick"/>
+              <line x1="1096" y1="166" x2="1096" y2="178" class="ctx-ruler-tick"/>
+
+              <text x="24" y="194" text-anchor="start" class="ctx-t-axis">0 B</text>
+              <text x="265" y="194" text-anchor="middle" class="ctx-t-axis">静态 System（零每轮改写）</text>
+              <text x="506" y="194" text-anchor="middle" class="ctx-t-axis">历史边界</text>
+              <text x="774" y="194" text-anchor="middle" class="ctx-t-axis ctx-fill-joule">前缀命中终点</text>
+              <text x="916" y="194" text-anchor="middle" class="ctx-t-axis ctx-fill-accent">bg -49k</text>
+              <text x="1014" y="194" text-anchor="middle" class="ctx-t-axis ctx-fill-amber">block -16k</text>
+              <text x="1096" y="194" text-anchor="end" class="ctx-t-axis">100%</text>
+            </svg>
+          </div>
+        </article>
+
+        <!-- Card 2: Compaction Waveform & Non-Destructive Tape -->
+        <article class="ctx-card">
+          <div class="ctx-card-head">
+            <span class="ctx-kicker">02 / WINDOW GUARD · 4 TRIGGERS</span>
+            <span class="ctx-badge is-accent"><i class="ctx-swatch"></i>head → firstKept</span>
+          </div>
+
+          <svg id="ctx-compact-svg" class="ctx-svg" viewBox="0 0 540 288" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="四路压缩锯齿水位曲线与非破坏 head 前移示意图">
+            <defs>
+              <linearGradient id="ctx-wave-grad" x1="0" y1="30" x2="0" y2="178" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" class="ctx-wave-stop-top"/>
+                <stop offset="100%" class="ctx-wave-stop-bot"/>
+              </linearGradient>
+              <pattern id="ctx-tape-hatch" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+                <line x1="0" y1="0" x2="0" y2="7" class="ctx-hatch-line"/>
+              </pattern>
+            </defs>
+
+            <!-- Oscilloscope Plot Axes -->
+            <line x1="42" y1="26" x2="42" y2="176" class="ctx-axis-line"/>
+            <line x1="42" y1="176" x2="508" y2="176" class="ctx-axis-line"/>
+            <text x="36" y="38" text-anchor="end" class="ctx-t-axis">100%</text>
+            <text x="36" y="179" text-anchor="end" class="ctx-t-axis">0</text>
+            <text x="508" y="190" text-anchor="end" class="ctx-t-axis">Turns →</text>
+
+            <!-- Threshold Guides -->
+            <line x1="42" y1="36" x2="508" y2="36" class="ctx-thresh-joule"/>
+            <text x="506" y="31" text-anchor="end" class="ctx-t-mono ctx-fill-joule">overflow 兜底</text>
+
+            <line x1="42" y1="68" x2="508" y2="68" class="ctx-thresh-amber"/>
+            <text x="506" y="63" text-anchor="end" class="ctx-t-mono ctx-fill-amber">-16k blocking</text>
+
+            <line x1="42" y1="102" x2="508" y2="102" class="ctx-thresh-accent"/>
+            <text x="506" y="97" text-anchor="end" class="ctx-t-mono ctx-fill-accent">-49k bg</text>
+
+            <!-- Model Switch Vertical Cut -->
+            <line x1="354" y1="28" x2="354" y2="176" class="ctx-thresh-exec"/>
+            <rect x="296" y="8" width="116" height="17" rx="8.5" class="ctx-pill-exec"/>
+            <text x="354" y="20" text-anchor="middle" class="ctx-t-pill ctx-fill-exec">model_switch · 2k</text>
+
+            <!-- Sawtooth Area & Curve -->
+            <path d="M 46 164 L 154 102 L 166 146 L 266 68 L 278 146 L 354 110 L 366 156 L 408 134 L 408 176 L 46 176 Z" fill="url(#ctx-wave-grad)"/>
+            <path d="M 46 164 L 154 102 L 166 146 L 266 68 L 278 146 L 354 110 L 366 156 L 408 134" class="ctx-wave-line"/>
+            <circle class="loop-dot" r="3.2" fill="var(--accent)">
+              <animateMotion dur="5.2s" begin="-1.8s" repeatCount="indefinite" path="M 46 164 L 154 102 L 166 146 L 266 68 L 278 146 L 354 110 L 366 156 L 408 134"/>
+            </circle>
+
+            <!-- Trigger Dots & Labels -->
+            <circle cx="154" cy="102" r="4" class="ctx-dot-accent"/>
+            <text x="148" y="92" text-anchor="end" class="ctx-t-mono ctx-fill-accent">bg 异步</text>
+
+            <circle cx="266" cy="68" r="4" class="ctx-dot-amber"/>
+            <text x="260" y="58" text-anchor="end" class="ctx-t-mono ctx-fill-amber">blocking</text>
+
+            <circle cx="354" cy="110" r="4" class="ctx-dot-exec"/>
+            <text x="362" y="124" text-anchor="start" class="ctx-t-axis ctx-fill-exec">CJK 0.28/0.85</text>
+
+            <!-- Non-Destructive Append-Only Tape -->
+            <text x="22" y="210" class="ctx-t-axis">SQLITE APPEND-ONLY TAPE</text>
+
+            <rect x="22" y="218" width="212" height="34" rx="6" fill="url(#ctx-tape-hatch)" class="ctx-seg-free"/>
+            <text x="128" y="239" text-anchor="middle" class="ctx-t-sub">历史原文保留 · 可分叉</text>
+
+            <rect x="238" y="218" width="76" height="34" rx="6" class="ctx-seg-prefix"/>
+            <text x="276" y="239" text-anchor="middle" class="ctx-t-mono">摘要</text>
+
+            <rect x="318" y="218" width="136" height="34" rx="6" class="ctx-seg-win"/>
+            <text x="386" y="239" text-anchor="middle" class="ctx-t-sub">Kept 20k · 不拆工具对</text>
+
+            <rect x="458" y="218" width="60" height="34" rx="6" class="ctx-seg-win"/>
+            <text x="488" y="239" text-anchor="middle" class="ctx-t-sub">当前</text>
+
+            <!-- Head Pointer -->
+            <path d="M 238 268 V 255" class="ctx-pointer-accent"/>
+            <path d="M 234 259 L 238 253 L 242 259" class="ctx-pointer-accent"/>
+            <text x="238" y="282" text-anchor="middle" class="ctx-t-mono ctx-fill-accent">head = firstKept</text>
+            <text x="518" y="282" text-anchor="end" class="ctx-t-axis">0 删除 · 保护 toolCall/Result</text>
+          </svg>
+        </article>
+
+        <!-- Card 3: Offload Funnel, Pull Caps & Subagent Isolation -->
+        <article class="ctx-card">
+          <div class="ctx-card-head">
+            <span class="ctx-kicker">03 / WORKING SET · OFFLOAD &amp; ISOLATION</span>
+            <span class="ctx-badge is-in"><i class="ctx-swatch"></i>按需入窗</span>
+          </div>
+
+          <svg id="ctx-offload-svg" class="ctx-svg" viewBox="0 0 540 288" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="CodeMode 折叠漏斗、按需拉取限额闸门与 SubagentDO 上下文隔离图">
+            <!-- Right Context Bus Collector -->
+            <rect x="444" y="16" width="76" height="256" rx="10" class="ctx-bus-box"/>
+            <text x="482" y="134" text-anchor="middle" class="ctx-t-mono ctx-fill-in">CONTEXT</text>
+            <text x="482" y="150" text-anchor="middle" class="ctx-t-mono ctx-fill-in">WINDOW</text>
+            <text x="482" y="168" text-anchor="middle" class="ctx-t-axis">有界入窗</text>
+
+            <!-- Lane 1: QuickJS CodeMode Funnel -->
+            <rect x="16" y="18" width="100" height="20" rx="5" class="ctx-chip"/>
+            <text x="66" y="32" text-anchor="middle" class="ctx-t-mono">Sandbox</text>
+            <rect x="16" y="42" width="100" height="20" rx="5" class="ctx-chip"/>
+            <text x="66" y="56" text-anchor="middle" class="ctx-t-mono">R2 Storage</text>
+            <rect x="16" y="66" width="100" height="20" rx="5" class="ctx-chip"/>
+            <text x="66" y="80" text-anchor="middle" class="ctx-t-mono">MCP ×N</text>
+
+            <path d="M 116 28 H 148 M 116 52 H 148 M 116 76 H 148" class="ctx-pipe-muted"/>
+
+            <polygon points="148,18 302,38 302,66 148,86" class="ctx-funnel-amber"/>
+            <text x="218" y="48" text-anchor="middle" class="ctx-t-title">QuickJS codemode</text>
+            <text x="218" y="64" text-anchor="middle" class="ctx-t-axis">callers:["tools"]</text>
+
+            <path d="M 302 52 H 442" class="ctx-beam-amber"/>
+            <circle cx="442" cy="52" r="3" class="ctx-dot-amber"/>
+            <circle class="loop-dot" r="2.8" fill="var(--amber)">
+              <animateMotion dur="2.2s" begin="-0.4s" repeatCount="indefinite" path="M 302 52 H 442"/>
+            </circle>
+            <text x="372" y="44" text-anchor="middle" class="ctx-t-mono ctx-fill-amber">1 入口 · 3k</text>
+
+            <!-- Spill to R2 -->
+            <path d="M 272 68 V 82 H 316" class="ctx-pipe-amber"/>
+            <circle class="loop-dot" r="2.8" fill="var(--amber)">
+              <animateMotion dur="2.0s" begin="-1.1s" repeatCount="indefinite" path="M 272 68 V 82 H 316"/>
+            </circle>
+            <rect x="318" y="70" width="110" height="22" rx="5" class="ctx-spill-box"/>
+            <text x="373" y="85" text-anchor="middle" class="ctx-t-mono">&gt;10k → r2://</text>
+
+            <!-- Lane 2: Pull-Only Metered Valve -->
+            <rect x="16" y="110" width="100" height="17" rx="4" class="ctx-chip"/>
+            <text x="66" y="122" text-anchor="middle" class="ctx-t-sub">QQ FTS5</text>
+            <rect x="16" y="131" width="100" height="17" rx="4" class="ctx-chip"/>
+            <text x="66" y="143" text-anchor="middle" class="ctx-t-sub">记忆库</text>
+            <rect x="16" y="152" width="100" height="17" rx="4" class="ctx-chip"/>
+            <text x="66" y="164" text-anchor="middle" class="ctx-t-sub">Skills</text>
+            <rect x="16" y="173" width="100" height="17" rx="4" class="ctx-chip"/>
+            <text x="66" y="185" text-anchor="middle" class="ctx-t-sub">媒体附件</text>
+
+            <path d="M 116 118.5 H 190 M 116 139.5 H 190 M 116 160.5 H 190 M 116 181.5 H 190" class="ctx-pipe-muted"/>
+
+            <rect x="190" y="106" width="152" height="88" rx="8" class="ctx-gate-box"/>
+            <text x="200" y="122" class="ctx-t-mono">qq_context</text>
+            <text x="332" y="122" text-anchor="end" class="ctx-t-mono ctx-fill-in">2,480字</text>
+            <text x="200" y="143" class="ctx-t-mono">mem_search</text>
+            <text x="332" y="143" text-anchor="end" class="ctx-t-mono ctx-fill-in">2,500字</text>
+            <text x="200" y="164" class="ctx-t-mono">read_skill</text>
+            <text x="332" y="164" text-anchor="end" class="ctx-t-mono ctx-fill-in">20k字</text>
+            <text x="200" y="185" class="ctx-t-mono">qq_image</text>
+            <text x="332" y="185" text-anchor="end" class="ctx-t-mono ctx-fill-in">按需</text>
+
+            <path d="M 342 150 H 442" class="ctx-beam-in"/>
+            <circle cx="442" cy="150" r="3" class="ctx-dot-in"/>
+            <circle class="loop-dot" r="2.8" fill="var(--loop-in)">
+              <animateMotion dur="2.1s" begin="-0.9s" repeatCount="indefinite" path="M 342 150 H 442"/>
+            </circle>
+            <text x="392" y="142" text-anchor="middle" class="ctx-t-mono ctx-fill-in">按需拉取</text>
+
+            <!-- Lane 3: Subagent Isolation Capsule -->
+            <rect x="16" y="208" width="312" height="64" rx="12" class="ctx-capsule-exec"/>
+            <text x="30" y="232" class="ctx-t-title">SubagentDO</text>
+            <rect x="138" y="216" width="74" height="18" rx="9" class="ctx-pill-exec"/>
+            <text x="175" y="229" text-anchor="middle" class="ctx-t-pill ctx-fill-exec">0 父历史</text>
+            <rect x="218" y="216" width="96" height="18" rx="9" class="ctx-pill-exec"/>
+            <text x="266" y="229" text-anchor="middle" class="ctx-t-pill ctx-fill-exec">独立 SQLite</text>
+            <text x="30" y="256" class="ctx-t-axis">共享 /work (sandboxId) · 零上下文污染</text>
+
+            <!-- Isolation Wall -->
+            <line x1="342" y1="204" x2="342" y2="274" class="ctx-wall-line"/>
+            <path d="M 328 240 H 442" class="ctx-beam-exec"/>
+            <circle cx="442" cy="240" r="3" class="ctx-dot-exec"/>
+            <circle class="loop-dot" r="2.8" fill="var(--loop-exec)">
+              <animateMotion dur="2.4s" begin="-1.5s" repeatCount="indefinite" path="M 328 240 H 442"/>
+            </circle>
+            <text x="392" y="232" text-anchor="middle" class="ctx-t-mono ctx-fill-exec">脱敏终报</text>
+          </svg>
+        </article>
+      </div>
+
+      <!-- Strip 04: Zero-Wakeup Observability -->
+      <div class="ctx-telemetry" aria-label="RequestsDO 零唤醒上下文遥测">
+        <div class="ctx-tel-head">
+          <span class="ctx-kicker">04 / OBSERVABILITY · RequestsDO</span>
+          <span class="ctx-tel-specs mono">指纹消费 contextSource · 轮间 Diff · 96k 快照 / 32 MiB · 零唤醒</span>
+        </div>
+        <div class="ctx-stack-bar" role="presentation">
+          <span class="ctx-stack-seg is-sys" style="width: 24%"></span>
+          <span class="ctx-stack-seg is-tools" style="width: 14%"></span>
+          <span class="ctx-stack-seg is-user" style="width: 16%"></span>
+          <span class="ctx-stack-seg is-asst" style="width: 20%"></span>
+          <span class="ctx-stack-seg is-result" style="width: 18%"></span>
+          <span class="ctx-stack-seg is-think" style="width: 8%"></span>
+        </div>
+        <div class="ctx-tel-legend mono">
+          <span><i class="is-sys"></i>system</span>
+          <span><i class="is-tools"></i>tools</span>
+          <span><i class="is-user"></i>user</span>
+          <span><i class="is-asst"></i>assistant</span>
+          <span><i class="is-result"></i>toolResult</span>
+          <span><i class="is-think"></i>thinking</span>
+        </div>
       </div>
     </div>
 
-    <div class="hl-grid" id="hl-grid">
-      <article class="hl-card" data-hl="all runtime">
-        <div class="hl-head">
-          <div class="hl-title-wrap">
-            <span class="hl-num">01</span>
-            <h3 class="hl-title"><code>alarm()</code> 首行零等待派发</h3>
-          </div>
-          <span class="kind-pill rule">ModelAlarm</span>
-        </div>
-        <div class="hl-block">
-          <span class="hl-label">解决痛点</span>
-          <p class="hl-text">Worker HTTP 请求一旦超时或调用方断连，挂载在该请求 IoContext 上的长耗时 LLM SSE 流会被运行时直接强杀。</p>
-        </div>
-        <div class="hl-block">
-          <span class="hl-label">底层实现</span>
-          <p class="hl-text">入站请求仅将消息写入 SQLite 并调用 <code>setAlarm(now)</code> 立即返回；DO 自身 <code>alarm()</code> 唤醒时，<strong>首行零前置 await 同步触发 <code>modelAlarm.dispatch()</code></strong>，使网络连接绑定在 DO 独立 Alarm 上下文中，再配合 <code>waitUntil()</code>、<code>128 KiB</code> 滑动窗口装配与 Codex <code>Zstd → JSON</code> 增量流式解码，长思考既不断连也不突破 <code>128 MiB</code> 内存上限。</p>
-        </div>
-        <pre class="hl-code">alarm() { const req = this.modelAlarm.dispatch(); /* line 1: 0 pre-await */ ctx.waitUntil(this.consumeSse(req)); }</pre>
-      </article>
-
-      <article class="hl-card" data-hl="all runtime">
-        <div class="hl-head">
-          <div class="hl-title-wrap">
-            <span class="hl-num">02</span>
-            <h3 class="hl-title">QuickJS-WASI 单轮脚本编排</h3>
-          </div>
-          <span class="kind-pill rule">Code Mode</span>
-        </div>
-        <div class="hl-block">
-          <span class="hl-label">解决痛点</span>
-          <p class="hl-text">传统 Tool Calling 每调一次工具就要往返一轮模型推理，中间返回的几兆日志或 JSON 会直接塞满并污染主对话上下文。</p>
-        </div>
-        <div class="hl-block">
-          <span class="hl-label">底层实现</span>
-          <p class="hl-text">在 Worker 内嵌 QuickJS-WASI 沙盒，模型单轮生成一段 JS 编排脚本，在沙盒内同步或循环调用宿主注入的 <code>codemode.*</code> 桥接接口（检索代码、过滤 HAR、串联多个 MCP 工具）；庞大中间数据在 QuickJS 线性内存内就地过滤与聚合，最终仅把精简结论写回模型上下文。</p>
-        </div>
-        <pre class="hl-code">QuickJS.eval(script) -&gt; codemode.read("/work/gateway.har") -&gt; filter(502) -&gt; return summary (0 intermediate tokens)</pre>
-      </article>
-
-      <article class="hl-card" data-hl="all security">
-        <div class="hl-head">
-          <div class="hl-title-wrap">
-            <span class="hl-num">03</span>
-            <h3 class="hl-title">零信任宿主 Proxy 与先脱敏再截断</h3>
-          </div>
-          <span class="kind-pill">Zero-Trust Proxy</span>
-        </div>
-        <div class="hl-block">
-          <span class="hl-label">解决痛点</span>
-          <p class="hl-text">群聊或外部事件存在 Prompt Injection 风险，模型可能被诱导伪造 <code>caller: "owner"</code> 或把环境变量里的 Token 截断后带出。</p>
-        </div>
-        <div class="hl-block">
-          <span class="hl-label">底层实现</span>
-          <p class="hl-text">所有工具路由经过宿主 Proxy 时，<strong>无条件丢弃模型伪造的身份参数并强制覆写 <code>_meta.caller = threadNamespace</code></strong>；调用共享凭证时模型只传别名 <code>credential_request("gh-prod")</code>，由宿主出站层代附 <code>Authorization</code> 头；所有工具输出与日志严格执行<strong>「先全量正则检测脱敏、再按预算截断」</strong>，杜绝截断边界劈开密钥绕过检测。</p>
-        </div>
-        <pre class="hl-code">args._meta = { caller: this.threadNs }; /* overwrite untrusted model args */ output = truncate(redactSecretsAndPii(raw));</pre>
-      </article>
-
-      <article class="hl-card" data-hl="all security">
-        <div class="hl-head">
-          <div class="hl-title-wrap">
-            <span class="hl-num">04</span>
-            <h3 class="hl-title">四元组发送账本与 <code>outcome_unknown</code> 禁重放</h3>
-          </div>
-          <span class="kind-pill conflict">Outbound Ledger</span>
-        </div>
-        <div class="hl-block">
-          <span class="hl-label">解决痛点</span>
-          <p class="hl-text">OneBot WebSocket 或真机反向桥在发送瞬间若发生网络闪断，传统超时重试极易在群里重复刷屏，或让真机重复执行写操作。</p>
-        </div>
-        <div class="hl-block">
-          <span class="hl-label">底层实现</span>
-          <p class="hl-text">每次出站投递前先在本地 SQLite 登记 <code>(channel, target, request_id, payload_hash)</code> 四元组状态机（<code>pending → sent / failed / outcome_unknown</code>）；一旦连接中途断开且未收到明确回执，账本立即锁定为 <code>outcome_unknown</code> 并挂起通道断路器，<strong>运行时硬性禁止自动重放</strong>，直至对端状态核对完成。</p>
-        </div>
-        <pre class="hl-code">INSERT INTO send_ledger(ch, target, req_id, hash, state) -&gt; onDisconnectWithoutAck =&gt; state = "outcome_unknown" (NO_AUTO_REPLAY)</pre>
-      </article>
-
-      <article class="hl-card" data-hl="all storage">
-        <div class="hl-head">
-          <div class="hl-title-wrap">
-            <span class="hl-num">05</span>
-            <h3 class="hl-title">SQLite 触发器 + <code>150ms</code> 防抖 CQRS 投影</h3>
-          </div>
-          <span class="kind-pill rule">CQRS 150ms</span>
-        </div>
-        <div class="hl-block">
-          <span class="hl-label">解决痛点</span>
-          <p class="hl-text">如果查进度、看日志或统计 TTFT 耗时都要直接 RPC 访问 <code>ThreadDO</code>，高频刷新会争抢单线程 DO 锁，甚至把已休眠的历史会话全部唤醒。</p>
-        </div>
-        <div class="hl-block">
-          <span class="hl-label">底层实现</span>
-          <p class="hl-text"><code>ThreadDO</code> 与 <code>SubagentDO</code> 在本地 SQLite 写入步骤卡（<code>update_steps</code>）、消息或 <code>TurnTiming</code> 时，通过触发器推进变更版本号，并以 <strong><code>150ms</code> 防抖窗口</strong>单向增量推送到全局 <code>RequestsDO</code>；外界所有观测请求只读 <code>RequestsDO</code> 投影表，对工作线程实现<strong>零唤醒、零锁竞争</strong>。</p>
-        </div>
-        <pre class="hl-code">SQLite AFTER WRITE -&gt; scheduleProjection(150ms debounce) -&gt; RequestsDO.applyDelta(threadId, rev, patch)</pre>
-      </article>
-
-      <article class="hl-card" data-hl="all storage">
-        <div class="hl-head">
-          <div class="hl-title-wrap">
-            <span class="hl-num">06</span>
-            <h3 class="hl-title">有向授权边 <code>agent_send</code> 与 R2 去重工作区</h3>
-          </div>
-          <span class="kind-pill">Directed Grant &amp; R2</span>
-        </div>
-        <div class="hl-block">
-          <span class="hl-label">解决痛点</span>
-          <p class="hl-text">跨群协同需要把主线程产出的补丁或报告发往指定群聊，但绝不能让群会话反向穿透私聊工作区，且容器休眠后文件不能丢。</p>
-        </div>
-        <div class="hl-block">
-          <span class="hl-label">底层实现</span>
-          <p class="hl-text"><code>agent_send</code> 仅允许沿显式登记的 <code>Grant(from → to)</code> 有向边单向通信；随消息传递的附件先通过全文凭据与 PII 扫描，再以 <code>/work/agent-files/&lt;id&gt;/</code> <strong>只读落盘</strong>至目标沙盒；容器 <code>/work</code> 目录按文件 SHA-256 增量同步至 R2 去重快照，空闲 <code>3m</code> 休眠后再次唤醒可按 manifest 秒级还原。</p>
-        </div>
-        <pre class="hl-code">assertGrant(callerNs -&gt; targetNs); scanSecrets(file); mountReadOnly("/work/agent-files/" + id); r2Snapshot.syncBySha256()</pre>
-      </article>
+    <div class="arch-refs mono">
+      <span class="arch-refs-label">代码与文档</span>
+      <a href="https://github.com/SPCDTS/joule/blob/main/docs/ARCHITECTURE.md" target="_blank" rel="noopener noreferrer">ARCHITECTURE.md ↗</a>
+      <a href="https://github.com/SPCDTS/joule/blob/main/docs/CLOUD-PARITY.md" target="_blank" rel="noopener noreferrer">CLOUD-PARITY.md ↗</a>
+      <a href="https://github.com/SPCDTS/joule/blob/main/docs/MEMORY-SYSTEM.md" target="_blank" rel="noopener noreferrer">MEMORY-SYSTEM.md ↗</a>
+      <a href="https://github.com/SPCDTS/joule/blob/main/docs/EVAL.md" target="_blank" rel="noopener noreferrer">EVAL.md ↗</a>
+      <a href="https://github.com/SPCDTS/joule/tree/main/workers/src" target="_blank" rel="noopener noreferrer">workers/src/ ↗</a>
     </div>
   </section>
 </main>
 
 <footer class="wrap foot">
   <div class="foot-row">
-    <a class="logo" href="#overview">
+    <a class="logo" href="#top">
       <img class="logo-icon" src="/joule.png" alt="Joule">
       <span>Joule <span class="logo-sub">// commit: __JOULE_COMMIT__</span></span>
     </a>
     <div class="foot-links">
-      <a href="/healthz">/healthz</a>
-      <a href="/joule.png">/joule.png</a>
-      <a href="https://github.com/SPCDTS/joule" target="_blank" rel="noreferrer">GitHub ↗</a>
+      <a href="#top">回到顶部 ↑</a>
+      <a href="https://github.com/SPCDTS/joule" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
     </div>
   </div>
 </footer>
