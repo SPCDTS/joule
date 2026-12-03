@@ -54,7 +54,7 @@ const str = (v: unknown, max: number): string | undefined => typeof v === "strin
 const positive = (v: unknown): v is number => Number.isSafeInteger(v) && Number(v) > 0;
 export type GitHubDelivery = {
   deliveryId: string; bodyHash: string; repository: string; repositoryId: number; event: string; action: string;
-  installationId?: number; lifecycleUserId?: number; lifecycle?: boolean;
+  installationId?: number; lifecycleUserId?: number; lifecycle?: boolean; revalidateOnly?: boolean;
   receivedAt: number; normalized: ExternalEvent | null;
   commentSubject?: string; authorId?: number; authorType?: string; generic?: boolean;
 };
@@ -85,8 +85,14 @@ export async function readWebhook(request: Request, secret: string | undefined):
     const action = str(p?.action,40), userId = object(p?.sender)?.id;
     if (!action || !/^[a-z_]+$/.test(action) || event === "github_app_authorization" && (action !== "revoked" || !positive(userId)))
       throw new WebhookError(400,"invalid_lifecycle");
+    const hasSubResource = ["issue", "pull_request", "comment", "review", "release", "workflow_run", "discussion"].some(k => p?.[k] !== undefined);
+    const revalidateOnly = !hasSubResource && (
+      event === "repository" && positive(repo?.id) && ["renamed", "edited", "created", "publicized", "archived", "unarchived"].includes(action)
+      || event === "installation_repositories" && action === "added" && Array.isArray(p?.repositories_added) && (!Array.isArray(p?.repositories_removed) || p.repositories_removed.length === 0)
+    );
     return {deliveryId,bodyHash:sha256Hex(bytes), repository:"",repositoryId:0,
-      installationId:positive(installationId)?installationId:undefined,lifecycleUserId:positive(userId)?userId:undefined,lifecycle:true,event,action,receivedAt:Date.now(),normalized:null};
+      installationId:positive(installationId)?installationId:undefined,lifecycleUserId:positive(userId)?userId:undefined,
+      lifecycle:true,...(revalidateOnly?{revalidateOnly:true}:{}),event,action,receivedAt:Date.now(),normalized:null};
   }
 
   const repository = str(repo?.full_name, 140), repositoryId = repo?.id;

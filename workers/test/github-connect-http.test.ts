@@ -840,6 +840,57 @@ it("PR1 repair a stale alarm preserves held work throughout slow verification",a
   expect(i.githubReceipt("slow-alarm")?.state).toBe("held");
  });
 });
+it("expires proof into wait on benign repository rename or repo addition without dropping arrivals, while subresource bodies still revoke",async()=>{
+ mockGitHub();await harness(async(e,i,ctx)=>{
+  await connect(e);await enable(i);
+  await webhook(e,payload(456,1),"before-rename");
+  expect((await webhook(e,{action:"renamed",installation:{id:456},repository:{id:457,full_name:"owner/joule"},changes:{repository:{name:{from:"repo456"}}}},"repo-renamed","repository")).status).toBe(202);
+  expect(i.githubConnectionsView().installations.find(b=>b.installationId===456)).toMatchObject({status:"active",until:0,repositories:[]});
+  expect(i.githubReceipt("before-rename")?.state).toBe("held");
+  expect((await webhook(e,{...payload(456,2),repository:{id:457,full_name:"owner/joule"}},"during-rename-wait")).status).toBe(202);
+  expect(i.githubReceipt("during-rename-wait")?.state).toBe("held");
+  ctx.storage.sql.exec("UPDATE github_receipt SET state='enqueued',input_key='rename-wait-run' WHERE delivery_id='during-rename-wait'");
+  expect(i.claimGitHubRun("rename-wait-run")).toBe("wait");
+  await i.alarm();
+  expect(i.githubConnectionsView().installations.find(b=>b.installationId===456)?.repositories).toHaveLength(1);
+  expect(i.claimGitHubRun("rename-wait-run")).toBe("start");
+  expect((await webhook(e,{action:"added",installation:{id:456},repositories_added:[{id:888,full_name:"owner/extra"}],repositories_removed:[]},"repos-added","installation_repositories")).status).toBe(202);
+  expect(i.githubConnectionsView().installations.find(b=>b.installationId===456)?.status).toBe("active");
+  expect((await webhook(e,{action:"created",installation:{id:789},repository:{id:790},comment:{id:1}},"comment-as-repo","repository")).status).toBe(202);
+  expect(i.githubConnectionsView().installations.find(b=>b.installationId===789)?.status).toBe("revoked");
+ });
+});
+it("revalidates legacy and unconfirmed webhook revocations on tick once, sealing confirmed suspensions until unsuspend",async()=>{
+ const gh=mockGitHub();await harness(async(e,i,ctx)=>{
+  await connect(e);await enable(i);
+  await webhook(e,payload(456,1),"pre-revoke");
+  await webhook(e,{action:"deleted",installation:{id:456},repository:{id:99999}},"other-repo-delete","repository");
+  expect(i.githubReceipt("pre-revoke")?.state).toBe("suppressed");
+  // Simulate pre-fix persisted SQLite shape without confirmedRevoked field.
+  const raw456=JSON.parse(ctx.storage.sql.exec<{value:string}>("SELECT value FROM github_installations WHERE id=456").one().value);
+  delete raw456.confirmedRevoked;
+  ctx.storage.sql.exec("UPDATE github_installations SET value=? WHERE id=456",JSON.stringify(raw456));
+  gh.suspended.add(789);
+  await webhook(e,{action:"suspend",installation:{id:789}},"real-suspend","installation");
+  vi.spyOn(i,"poll").mockResolvedValue();
+  await i.tick();
+  expect(i.githubConnectionsView().installations.find(b=>b.installationId===456)?.status).toBe("active");
+  expect(i.githubReceipt("pre-revoke")?.state).toBe("suppressed");
+  expect(i.githubConnectionsView().installations.find(b=>b.installationId===789)?.status).toBe("revoked");
+  expect((await webhook(e,payload(456,2),"recovered-event")).status).toBe(202);
+  expect(i.githubReceipt("recovered-event")?.state).toBe("held");
+  gh.fetcher.mockClear();
+  await i.tick();
+  const paths=gh.fetcher.mock.calls.map(([u])=>new URL(String(u)).pathname);
+  expect(paths).not.toContain("/user/installations/789/repositories");
+  expect(paths).not.toContain("/app/installations/789");
+  gh.suspended.delete(789);
+  await webhook(e,{action:"unsuspend",installation:{id:789}},"real-unsuspend","installation");
+  expect(i.githubConnectionsView().installations.find(b=>b.installationId===789)?.status).toBe("revoked");
+  await i.tick();
+  expect(i.githubConnectionsView().installations.find(b=>b.installationId===789)?.status).toBe("active");
+ });
+});
 
 describe("safe GitHub connect diagnostics",()=>{
  const sensitive="synthetic-secret-code-state-browser-verifier-header-query";

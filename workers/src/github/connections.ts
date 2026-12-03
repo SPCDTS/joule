@@ -6,7 +6,7 @@ import { TokenVault, randomSecret, sha256 } from "../mcp/crypto";
 
 type Identity = { id: number; login: string; generation: number; cipher: string };
 export type InstallationView = { installationId: number; user: GitHubUser; repositories: AuthorizedRepository[]; status: "active" | "revoked"; until: number };
-type Binding = InstallationView & { generation: number; retryAt?: number; failures?: number };
+type Binding = InstallationView & { generation: number; retryAt?: number; failures?: number; confirmedRevoked?: boolean };
 const digest = async (s: string) => (await sha256(s)).toString("hex");
 const aad = (id: number, generation: number) => JSON.stringify(["github-app-owner", id, generation]);
 /** Owner identities and installations are independently authorized; old snapshots confer no authority. */
@@ -14,7 +14,7 @@ export class GitHubConnections {
   private readonly vault: TokenVault;
   private readonly client: GitHubAppClient;
   private readonly connecting = new Set<{userId:number;installations:number[];revoked:boolean;revokedUsers:Set<number>}>();
-  private readonly syncing = new Map<number, Promise<void>>();
+  private readonly syncing = new Map<number, { restore: boolean; task: Promise<void> }>();
   constructor(private readonly storage: DurableObjectStorage, private readonly secrets: GitHubAppSecrets & { GITHUB_APP_STORE_KEY?: string },
     private readonly revoke: (installationId: number) => void) {
     this.vault = new TokenVault(secrets.GITHUB_APP_STORE_KEY);
@@ -37,7 +37,7 @@ export class GitHubConnections {
   snapshot() {
     return { configured: this.configured(), slug: this.secrets.GITHUB_APP_SLUG ?? "",
       identities: this.identities().map(({id,login}) => ({id,login})),
-      installations: this.bindings().map(({generation: _, ...b}) => ({...b, repositories: b.until > Date.now() && b.status === "active" ? b.repositories : []})) };
+      installations: this.bindings().map(({generation: _g, confirmedRevoked: _c, ...b}) => ({...b, repositories: b.until > Date.now() && b.status === "active" ? b.repositories : []})) };
   }
   authorization(installationId: number, repositoryId: number): "allow" | "wait" | "deny" {
     if (!this.configured()) return "deny";
@@ -116,7 +116,7 @@ export class GitHubConnections {
         if (pending.revoked) { mark("revoked"); throw new GitHubAppError("unauthorized"); }
         if (row.epoch !== this.epoch()) { mark("state_epoch"); throw new GitHubAppError("unauthorized"); }
         for (const b of this.bindings().filter(b => b.user.id === discovered.user.id)) {
-          if (!prepared.some(next => next.installationId === b.installationId)) this.invalidate(b.installationId);
+          if (!prepared.some(next => next.installationId === b.installationId)) this.invalidate(b.installationId, true);
           else if (b.status !== "active") this.revoke(b.installationId);
         }
         this.storage.sql.exec("INSERT OR REPLACE INTO github_identities VALUES(?,?)",discovered.user.id,JSON.stringify({...discovered.user,generation,cipher}));
@@ -129,20 +129,28 @@ export class GitHubConnections {
       return this.snapshot();
     } finally { this.connecting.delete(pending); }
   }
-  invalidate(id: number) {
+  invalidate(id: number, confirmed = false) {
     this.storage.transactionSync(() => {
       const b = this.bindings().find(b => b.installationId === id);
       for(const pending of this.connecting) if(pending.installations.includes(id)) pending.revoked=true;
       if (!b) return; // Unknown external installations must not reset unrelated owner OAuth.
-      this.save({...b,status:"revoked",repositories:[],until:0,generation:b.generation+1}); this.revoke(id);
+      this.save({...b,status:"revoked",repositories:[],until:0,retryAt:0,failures:0,confirmedRevoked:confirmed,generation:b.generation+1}); this.revoke(id);
       this.storage.sql.exec("UPDATE github_connect_epoch SET epoch=epoch+1 WHERE id=1");
       this.storage.sql.exec("DELETE FROM github_connect_state");
+    });
+  }
+  expire(id: number) {
+    this.storage.transactionSync(() => {
+      const b = this.bindings().find(b => b.installationId === id);
+      if (!b) return;
+      if (b.status === "active") this.save({...b,until:0,retryAt:0,generation:b.generation+1});
+      else if (b.confirmedRevoked) this.save({...b,confirmedRevoked:false,retryAt:0,generation:b.generation+1});
     });
   }
   disconnectUser(id: number) {
     this.storage.transactionSync(() => {
       for(const pending of this.connecting) if(pending.userId===id) pending.revoked=true;
-      for (const b of this.bindings().filter(b => b.user.id === id)) this.invalidate(b.installationId);
+      for (const b of this.bindings().filter(b => b.user.id === id)) this.invalidate(b.installationId, true);
       this.storage.sql.exec("DELETE FROM github_identities WHERE id=?",id);
       this.storage.sql.exec("UPDATE github_connect_epoch SET epoch=epoch+1 WHERE id=1");
       this.storage.sql.exec("DELETE FROM github_connect_state");
@@ -167,20 +175,36 @@ export class GitHubConnections {
           else pending.revokedUsers.add(id);
         }
       }
-    } else if(d.installationId) this.invalidate(d.installationId);
+    } else if(d.installationId) {
+      if (d.revalidateOnly) this.expire(d.installationId);
+      else this.invalidate(d.installationId);
+    }
   }
   disconnectInstallation(id: number) {
-    this.storage.transactionSync(() => { this.invalidate(id); this.storage.sql.exec("DELETE FROM github_installations WHERE id=?",id); });
+    this.storage.transactionSync(() => { this.invalidate(id, true); this.storage.sql.exec("DELETE FROM github_installations WHERE id=?",id); });
   }
-  needsSync() { return this.configured() && this.bindings().some(b => b.status === "active" && b.until <= Date.now() && (b.retryAt ?? 0) <= Date.now()); }
+  private shouldSync(b: Binding, restore = false) {
+    return (restore || b.status === "active" || !b.confirmedRevoked) && (restore || (b.retryAt ?? 0) <= Date.now());
+  }
+  needsSync() {
+    const ids = new Set(this.identities().map(u => u.id));
+    return this.configured() && this.bindings().some(b => ids.has(b.user.id) && (b.status !== "active" || b.until <= Date.now()) && this.shouldSync(b));
+  }
   async sync(userId?: number, restore = false) {
     // Pause all identities before the first network yield; Gmail flushes must not
     // enqueue a later identity while this synchronization is still in flight.
     for (const b of this.bindings()) if ((userId === undefined || b.user.id === userId) && b.status === "active" && !this.syncing.has(b.user.id)) this.save({...b,until:0});
     for (const u of this.identities().filter(u => userId === undefined || u.id === userId)) {
-      let task = this.syncing.get(u.id);
-      if (!task) { task = this.syncIdentity(u,restore).finally(() => this.syncing.delete(u.id)); this.syncing.set(u.id,task); }
-      await task;
+      let current = this.syncing.get(u.id);
+      if (current && restore && !current.restore) await current.task.catch(() => {});
+      current = this.syncing.get(u.id);
+      if (!current) {
+        const entry = { restore, task: Promise.resolve() };
+        entry.task = this.syncIdentity(u, restore).finally(() => { if (this.syncing.get(u.id) === entry) this.syncing.delete(u.id); });
+        this.syncing.set(u.id, entry);
+        current = entry;
+      }
+      await current.task;
     }
   }
   private async syncIdentity(u: Identity, restore: boolean) {
@@ -188,7 +212,7 @@ export class GitHubConnections {
     const bindingCurrent = (b: Binding) => identityCurrent() && this.bindings().some(current =>
       current.installationId === b.installationId && current.user.id === u.id && current.generation === b.generation);
     if (!identityCurrent()) return;
-    const targets = this.bindings().filter(b => b.user.id === u.id && (restore || b.status === "active") && (restore || (b.retryAt ?? 0) <= Date.now()));
+    const targets = this.bindings().filter(b => b.user.id === u.id && this.shouldSync(b, restore));
     if (!targets.length) return;
     // Suspend permits during verification without discarding the last intersection.
     for (const b of targets) this.save({...b,until:0});
@@ -215,11 +239,11 @@ export class GitHubConnections {
           if (!bindingCurrent(b)) continue;
           this.storage.transactionSync(() => {
             // Revoke pending receipts removed from the authoritative intersection before publishing it.
-            this.save({...b,repositories,status:"active",until:auth.expiresAt,retryAt:0,failures:0});
+            this.save({...b,repositories,status:"active",until:auth.expiresAt,retryAt:0,failures:0,confirmedRevoked:false});
             this.revoke(b.installationId);
           });
         } catch (error) { if (bindingCurrent(b)) {
-          if (error instanceof GitHubAppError && ["unauthorized","reauthorization_required"].includes(error.code)) this.invalidate(b.installationId);
+          if (error instanceof GitHubAppError && ["unauthorized","reauthorization_required"].includes(error.code)) this.invalidate(b.installationId, true);
           else this.defer(b);
         } }
       }

@@ -44,7 +44,7 @@ Worker Secrets（通过 `wrangler secret put` 写入，不入库不落日志）�
 - **令牌加密与刷新**：每个身份的 user access/refresh token 独立 AES-256-GCM 加密（AAD 绑定用途、用户 ID、单调 generation）；access 到期前 2 分钟按身份 single-flight 刷新。installation token 仅内存缓存最多 4 分钟，永不落库或传前端。
 - **固定上游边界**：仅允许 GitHub 固定 HTTPS origin，`redirect: "manual"`，单次 10 秒 / 1 MiB / 最多 10 页（1,000 项），单身份最多 20 个安装、最多 20 个身份。
 - **授权新鲜度与退避**：10 分钟快照到期视为 `wait`（允许受配额约束的 held 收件，禁止入队执行）；5 分钟 Cron 与 alarm 后台复验，网络/限流失败持久化每安装指数退避（1～15 分钟），明确撤销或权限拒绝立即 `deny`。
-- **生命周期保守失效**：`github_app_authorization.revoked` 仅撤销匹配用户 ID（含未完成首次 OAuth 的最多 256 个撤销用户 ID 内存竞争检查）；`installation` / `installation_repositories` / `repository` 任意 action 只失效该安装并吊销未获许可积压，**绝不凭 webhook 自动恢复**，恢复必须经权威 API 显式同步，已抑制积压永不复活。
+- **生命周期保守失效与权威重验**：`github_app_authorization.revoked` 仅撤销匹配用户 ID（含未完成首次 OAuth 的最多 256 个撤销用户 ID 内存竞争检查）；签名体确认为非缩权的仓库元数据变更（`repository` 的 `renamed`/`edited`/`created`/`publicized`/`archived`/`unarchived`）或纯新增安装仓库（`installation_repositories.added` 且 `repositories_removed` 为空）仅将当前安装快照置为过期（转入 `wait`，保留既有授权仓库待决收件并阻止未复验执行）；其余 `installation` / `installation_repositories` / `repository` 动作立即将该安装标为未确证 `revoked` 并吊销待决积压。**绝不凭 webhook 直接恢复授权**——后台 Cron / alarm 对未确证 `revoked` 安装经权威 GitHub API 复验一次（仍有效则按最新交集恢复 `active`，确证已卸载/挂起则封存为已确证 `revoked` 停止轮询），已抑制积压永不复活。
 
 ## 3. 去重域、配额隔离与事件规则
 
