@@ -422,6 +422,20 @@ describe("mcp environments", () => {
   const actor: McpAuthority = { kind: 'message', scope: group, actor: '10000003', owner: false, generation: 1, replyChannel: 'web' };
   const owner: McpAuthority = { ...actor, scope: 'owner', actor: '10000001', owner: true };
   
+  it("按账号查询空会话不建表，也不登记投影 alarm", async () => {
+    const scope = "private:10000009", stub = env.THREAD.getByName(scope);
+    const response = await worker.fetch(new Request("https://test/admin/permissions?user=qq:10000009", {
+      headers:{Authorization:"Bearer mcp-test"},
+    }), {...env,ADMIN_TOKEN:"mcp-test"});
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({scope,mcp:[]});
+    expect(await stub.mcpGrant(scope,"notion")).toBeNull();
+    await runInDurableObject(stub, async (instance,state) => {
+      await expect(instance.mcpGrants("private:10000008")).rejects.toThrow("namespace mismatch");
+      expect(state.storage.sql.exec("SELECT name FROM sqlite_master WHERE name IN ('inbound','mcp_access','thread_namespace','admin_projection_state')").toArray()).toEqual([]);
+      expect(await state.storage.getAlarm()).toBeNull();
+    });
+  });
   it("owner 工具仅开放指定私聊和 MCP 工具，面板撤权后不能继续调用", async () => {
     const remote = fakeRemote(); await login();
     const scope = "private:10000003", server = "notion", finish = { name: "", args: {} };

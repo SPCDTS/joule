@@ -1771,13 +1771,17 @@ export class ThreadDO extends DurableObject<Env> {
     return this.mcpAuthority(input);
   }
 
+  private async hasMcpGrants(scope: string) {
+    if (!this.ctx.id.equals(this.env.THREAD.idFromName(scope))) throw new Error("thread namespace mismatch");
+    return !!await this.database.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='mcp_access'");
+  }
   async mcpGrants(scope: string) {
-    await this.initialize(); await this.bindNamespace(scope);
+    if (!await this.hasMcpGrants(scope)) return [];
     const rows = await this.database.all<{ value_json: string }>("SELECT value_json FROM mcp_access WHERE scope=? ORDER BY server_id", scope);
     return rows.map(row => JSON.parse(row.value_json) as import("./mcp/policy").McpGrant);
   }
   async mcpGrant(scope: string, server: string) {
-    await this.initialize(); await this.bindNamespace(scope);
+    if (!await this.hasMcpGrants(scope)) return null;
     const row = await this.database.get<{ value_json: string }>("SELECT value_json FROM mcp_access WHERE scope=? AND server_id=?", scope, server);
     return row ? JSON.parse(row.value_json) as import("./mcp/policy").McpGrant : null;
   }
