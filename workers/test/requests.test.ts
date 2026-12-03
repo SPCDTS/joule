@@ -4,7 +4,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { createAssistantMessageEventStream, type AssistantMessage, type StreamOptions } from "@earendil-works/pi-ai";
 import { fauxProvider, fauxAssistantMessage } from "@earendil-works/pi-ai/providers/faux";
-import { createRegistry, defineExtension, defineTool, Harness } from "@earendil-works/pi-durable";
+import { createRegistry, defineExtension, defineTool, GenerationTask, Harness } from "@earendil-works/pi-durable";
 import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import { Type } from "typebox";
 import { installCodemode } from "../src/codemode";
@@ -538,6 +538,69 @@ describe("requests context monitor", () => {
       await runDurableObjectAlarm(store);
       const expired = await store.codemodeTools(firstId);
       expect(expired).toMatchObject({ catalogAvailable: false, summary: { total: 9 } });
+    });
+
+    it("contextSource 按消息序列指纹单次消费，交错请求不串台且未命中不泄露旧值", async () => {
+      const context = BACKGROUND_CONTEXT;
+      await runInDurableObject(env.THREAD.getByName("context-source-concurrency"), async (_instance, state) => {
+        const base = createModels(), faux = fauxProvider({ models: [{ id: "test" }], tokensPerSecond: Infinity });
+        faux.setResponses([fauxAssistantMessage("A完成"), fauxAssistantMessage("B完成")]);
+        base.setProvider(faux.provider);
+
+        const openConv = async (prefix: string, toolName: string) => {
+          const storage = await openDurableObjectSqliteStorage(state.storage, { prefix });
+          const registry = createRegistry();
+          registry.install(defineExtension({
+            name: `ext-${prefix}`,
+            tools: [defineTool({
+              name: toolName,
+              description: "工具 " + toolName,
+              parameters: Type.Object({ q: Type.String() }, { additionalProperties: false }),
+              callers: ["tools"],
+              execute: async () => ({ output: [{ type: "text", text: "ok" }] }),
+            })],
+          }));
+          const cm = installCodemode(registry, { allowed: async () => true });
+          const harness = await Harness.open(storage, { models: base, registry }, context);
+          const root = await harness.root(context, { agent: { model: { provider: faux.provider.id, modelId: "test" } } });
+          await (await root.submit({ type: "input", content: `消息-${prefix}` }, context)).wait(context);
+          return { harness, root, close: async () => { await harness.close(context); await cm.close(); } };
+        };
+
+        const convA = await openConv("csa_", "alpha_tool");
+        const convB = await openConv("csb_", "beta_tool");
+        let activeHarness = convA.harness;
+        const source = contextSource(state.storage, () => activeHarness);
+        const beforeRequestHook = source.extension.hooks?.find(
+          (h): h is { task: string; handlers: { beforeRequest?: (req: { messages: readonly import("@earendil-works/pi-ai").Message[] }, api: never, ctx: typeof context) => Promise<unknown> } } =>
+            "task" in h && h.task === GenerationTask.definition.name,
+        )?.handlers.beforeRequest;
+        expect(beforeRequestHook).toBeDefined();
+
+        try {
+          const viewA = await convA.root.context(context);
+          const viewB = await convB.root.context(context);
+          const apiA = { conversationId: convA.root.id, taskId: "task-a" } as never;
+          const apiB = { conversationId: convB.root.id, taskId: "task-b" } as never;
+
+          await beforeRequestHook!({ messages: viewA.messages }, apiA, context);
+          activeHarness = convB.harness;
+          await beforeRequestHook!({ messages: viewB.messages }, apiB, context);
+
+          // 乱序读取（浅拷贝数组模拟 generation.js），仍精准匹配各自归属的 codemode 目录
+          const gotB = source.origin({ messages: [...viewB.messages] });
+          const gotA = source.origin({ messages: [...viewA.messages] });
+          expect(gotB?.codemode?.tools.map(t => t.name)).toContain("beta_tool");
+          expect(gotA?.codemode?.tools.map(t => t.name)).toContain("alpha_tool");
+
+          // 单次消费：再次读取相同上下文或未登记上下文均返回 undefined，不泄露陈旧值
+          expect(source.origin({ messages: [...viewA.messages] })).toBeUndefined();
+          expect(source.origin({ messages: [{ role: "user", content: "unregistered", timestamp: 999 }] })).toBeUndefined();
+        } finally {
+          await convA.close();
+          await convB.close();
+        }
+      });
     });
   });
 });
