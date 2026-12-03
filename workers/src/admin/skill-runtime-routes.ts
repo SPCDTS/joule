@@ -1,20 +1,8 @@
-import { Type } from "typebox";
 import { Check } from "typebox/value";
 import type { AdminRoute } from "./routes";
-import { HttpError, adminJson as json, readAdminBody } from "./http";
+import { HttpError, adminJson as json } from "./http";
 import { isQqConversationScope } from "../shared/qq-scope";
-import { SkillGroupSchema, SkillNameSchema } from "../skill-runtime/manifest";
-
-const strict = { additionalProperties: false } as const;
-
-function mapSkillRuntimeError(error: unknown): never {
-  const code = error instanceof Error ? error.message : "";
-  if (code === "skill_not_found") throw new HttpError(404, "skill_not_found");
-  if (/^(invalid_skill|skill_invalid_grant|skill_grant_limit)$/.test(code)) {
-    throw new HttpError(400, code);
-  }
-  throw error;
-}
+import { SkillNameSchema } from "../skill-runtime/manifest";
 
 export const SKILL_RUNTIME_ROUTES: AdminRoute[] = [
   {
@@ -38,22 +26,6 @@ export const SKILL_RUNTIME_ROUTES: AdminRoute[] = [
         .filter(thread => isQqConversationScope(thread.key))
         .map(thread => ({ key: thread.key, ...(thread.name ? { name: thread.name } : {}) }));
       return json({ skills, groups });
-    },
-  },
-  {
-    method: "PUT",
-    path: /^\/admin\/skill-runtime\/(?<name>[^/]{1,128})\/grants$/,
-    handle: async ({ env, params, request }) => {
-      if (!Check(SkillNameSchema, params.name)) throw new HttpError(400, "invalid_skill");
-      const body = await readAdminBody(request, Type.Object({
-        group: SkillGroupSchema,
-        enabled: Type.Boolean(),
-      }, strict));
-      try {
-        return json(await env.REGISTRY.getByName("main").skillRuntimeGrant(params.name, body.group, body.enabled));
-      } catch (error) {
-        mapSkillRuntimeError(error);
-      }
     },
   },
   {

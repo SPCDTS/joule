@@ -4,7 +4,7 @@ import { HttpError } from "../admin/http";
 import { MCP_CONFIG } from "../mcp/config";
 import { McpConnection } from "../mcp/connection";
 import { connectionDigest, serverDigest } from "../mcp/names";
-import { cuaCards, CuaDeviceId, type CuaCard, type CuaCapsInput, type CuaGrantInput } from "./contracts";
+import { cuaCards, CuaDeviceId, type CuaCard, type CuaCapsInput, type CuaGrantInput, type CuaDeviceGrantInput } from "../cua/contracts";
 
 export async function cuaDirectory(env: Env) {
   const registry = env.REGISTRY.getByName('main');
@@ -86,6 +86,32 @@ export async function setCuaScopeCaps(env: Env, input: CuaCapsInput) {
     revision = dev.revision;
   }
   const result = await registry.cuaCapsPut(input, revision);
+  if (result.status !== 'ok') throw new HttpError(result.status === 'conflict' ? 409 : 400, result.status);
+  return { revision: result.revision, grants: result.grants };
+}
+
+export async function setDeviceScopes(env: Env, input: CuaDeviceGrantInput) {
+  const registry = env.REGISTRY.getByName('main');
+  const current = await registry.cuaGrantsList();
+  if (current.revision !== input.expectedRevision) throw new HttpError(409, 'conflict');
+  const prior = current.grants.filter(grant => grant.spaces.includes(input.space)).map(grant => grant.scope);
+  const additions = input.scopes.filter(scope => !prior.includes(scope));
+  let revision: string | undefined;
+  if (additions.length) {
+    if (input.space.startsWith('android:')) {
+      const dev = await registry.cuaAndroidGet(input.space);
+      if (!dev || !dev.enabled || !dev.ready || !Check(CuaDeviceId, input.space)) throw new HttpError(400, 'unknown_space');
+      revision = dev.revision;
+    } else {
+      const view = await cuaDirectory(env);
+      if (!view.available) throw new HttpError(503, 'cua_directory_unavailable');
+      if (!view.devices.some(row => row.id === input.space && Check(CuaDeviceId, row.id))) {
+        throw new HttpError(400, 'unknown_space');
+      }
+      revision = view.revision;
+    }
+  }
+  const result = await registry.cuaDeviceGrantsPut(input, revision);
   if (result.status !== 'ok') throw new HttpError(result.status === 'conflict' ? 409 : 400, result.status);
   return { revision: result.revision, grants: result.grants };
 }

@@ -426,24 +426,39 @@ describe("mcp environments", () => {
     const remote = fakeRemote(); await login();
     const scope = "private:10000003", server = "notion", finish = { name: "", args: {} };
     const grant = { tools: ["notion-search"], resourceAllow: [], actors: ["10000003"], expiresAt: null };
-    const call = {name:"codemode", args:{code:'const t=ALL_TOOLS.find(x=>x.name.startsWith("mcp_notion_notion_search_"));text(await tools[t.name]({query:"probe"}));'}};
+    const call = {name:"codemode", args:{code:'const t=ALL_TOOLS.find(x=>x.name.startsWith("mcp_notion_notion_search_"));if(t)text(await tools[t.name]({query:"probe"}));else text("未列出该工具");'}};
+    const user = "qq:10000003", registry = env.REGISTRY.getByName("main");
+    await registry.grantPut({user, caps:["workspace","schedule"], scopes:[scope]}, "qq:10000001");
+    await registry.skillPut({name:"shop", description:"测试技能", body:"---\nname: shop\ndescription: 测试技能\n---\n读取商品。", files:{}});
+    await registry.skillRuntimeGrant("shop", scope, true);
+    const inspect = (target: string, auth = true) => worker.fetch(new Request("https://test/admin/permissions?user=" + user + "&scope=" + target,
+      { headers: auth ? { Authorization:"Bearer mcp-test" } : {} }), { ...env, ADMIN_TOKEN:"mcp-test" });
     const seen = scriptTurns([
-      {name:"auth_mcp_grant",args:{scope,server,expected:"none",input:grant}}, finish,
+      {name:"auth_manage",args:{change:{action:"set_mcp",input:{scope,server,expected:"none",input:grant}}}},
+      {name:"auth_list",args:{user}}, finish,
       call, finish, call, finish,
     ]);
     await env.THREAD.getByName("owner").submit(input(1, "给测试私聊授权", 10000001));
     const thread = env.THREAD.getByName(scope);
     const saved = await thread.mcpGrant(scope,server);
     expect(saved).toMatchObject(grant);
+    const view = await (await inspect(scope)).json();
+    expect(view).toMatchObject({ user, scope, caps:["workspace","schedule"], skills:["shop"], devices:[],
+      mcp:[expect.objectContaining({server, tools:["notion-search"], status:"current"})] });
+    expect(JSON.parse(seen.outputs[1]!).permissions).toEqual(view);
+    expect(await (await inspect(group)).json()).toMatchObject({caps:[],skills:[],devices:[],mcp:[]});
+    expect((await inspect("private:10000004")).status).toBe(400);
+    expect((await inspect(scope, false)).status).toBe(401);
     await thread.submit(input(2,"搜索",10000003));
     expect(remote.state.calls).toBe(1);
     const revoked = await worker.fetch(new Request("https://test/admin/mcp/access?scope="+scope, {method:"PUT",
       headers:{Authorization:"Bearer mcp-test","Content-Type":"application/json"},
       body:JSON.stringify({server,expected:saved!.revision,input:{...grant,tools:[]}})}),{...env,ADMIN_TOKEN:"mcp-test"});
     expect(revoked.status).toBe(200);
+    expect(await (await inspect(scope)).json()).toMatchObject({skills:["shop"],mcp:[]});
     await thread.submit(input(3,"再搜索",10000003));
     expect(remote.state.calls).toBe(1);
-    expect(seen.outputs.at(-1)).toContain("denied");
+    expect(seen.outputs.at(-1)).toContain("未列出该工具");
   });
   it('管理 API 保存环境范围与独立审批设置，读投影返回同一授权', async () => {
     fakeRemote(); await login();

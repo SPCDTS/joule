@@ -2,9 +2,7 @@ import { ADMIN_PAGE_SIZE, readAdminCursor, nextAdminCursor } from "./pagination"
 import { Type } from "typebox";
 import type { AdminRoute } from "./routes";
 import { adminJson as json, readAdminBody } from "./http";
-import { GrantInputSchema, GrantRevokeSchema } from "../grants";
 import { OpsSettingsSchema } from "../settings";
-import { ownerIds } from "../policy";
 import { parseSkill } from "../skills";
 
 const strict={additionalProperties:false};
@@ -20,15 +18,6 @@ export function accessRoutes():AdminRoute[]{const routes:AdminRoute[]=[
   {method:"PUT",path:"/admin/persona",handle:async({env,request})=>{
     const input=await read(request,Type.Object({text:Type.String({maxLength:65536}),expected:Type.String({minLength:1,maxLength:100})},strict));
     const result=await env.REGISTRY.getByName("main").setPersona(input.text,input.expected);return json(result,result.ok?200:409);
-  }},
-  {method:"GET",path:"/admin/grants",handle:async({env})=>json({grants:await env.REGISTRY.getByName("main").grantsList()})},
-  {method:"POST",path:"/admin/grants",handle:async({env,request})=>{
-    const owner=ownerIds(env)[0];if(!owner)return json({error:"owner_required"},403);
-    return json(await env.REGISTRY.getByName("main").grantPut(await read(request,GrantInputSchema),`qq:${owner}`));
-  }},
-  {method:"POST",path:"/admin/grants/revoke",handle:async({env,request})=>{
-    const owner=ownerIds(env)[0];if(!owner)return json({error:"owner_required"},403);
-    return json(await env.REGISTRY.getByName("main").grantRevoke(await read(request,GrantRevokeSchema),`qq:${owner}`));
   }},
   {method:"GET",path:"/admin/ops-settings",handle:async({env})=>json(await env.REGISTRY.getByName("main").opsSettings())},
   {method:"PUT",path:"/admin/ops-settings",handle:async({env,request})=>{

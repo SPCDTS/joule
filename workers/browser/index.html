@@ -536,7 +536,7 @@
   <div class="console-head manage-head">
     <div class="head-title"><h1>权限与运维</h1><p class="muted small">用户与会话授权、额度、保留期、告警与发送记录。</p></div>
     <ui-tabs-list class="subtabs" aria-label="权限与运维">
-      <ui-tabs-tab value="access-grants-tab"><button class="subtab" type="button">QQ 用户授权</button></ui-tabs-tab>
+      <ui-tabs-tab value="access-grants-tab"><button class="subtab" type="button">授权总览</button></ui-tabs-tab>
       <ui-tabs-tab value="access-cua-tab"><button class="subtab" type="button">Cua 设备分配</button></ui-tabs-tab>
       <ui-tabs-tab value="access-mcp-tab"><button class="subtab" type="button">MCP 会话授权与审批</button></ui-tabs-tab>
       <ui-tabs-tab value="access-skills-tab"><button class="subtab" type="button">Skill 会话授权与状态</button></ui-tabs-tab>
@@ -549,6 +549,15 @@
   </section>
 
   <ui-tabs-panel value="access-grants-tab" keep-mounted>
+  <section class="card">
+    <div class="section-head"><h2 class="h2">按账号查看显式授权</h2></div>
+    <form id="permission-query" class="row">
+      <div class="field"><label for="permission-user">查询 QQ 号</label><input id="permission-user" type="text" inputmode="numeric" pattern="[1-9][0-9]{0,19}" required></div>
+      <div class="field"><label for="permission-group">所在群号（留空查本人私聊）</label><input id="permission-group" type="text" inputmode="numeric" pattern="[1-9][0-9]{0,19}"></div>
+      <button class="btn" type="submit">查看会话授权</button>
+    </form>
+    <div id="permission-result" class="stack" aria-live="polite"></div>
+  </section>
   <section class="card" id="grants-section">
     <div class="section-head"><h2 class="h2">用户能力与适用会话</h2><span class="muted small">owner 来自服务端配置；此处不能升级 owner。</span></div>
     <div class="scroll"><table class="wide"><thead><tr><th>用户</th><th>能力</th><th>目标 / 来源</th><th>期限</th><th></th></tr></thead><tbody id="access-grants"><tr><td colspan="5" class="muted">尚未加载</td></tr></tbody></table></div>

@@ -1771,6 +1771,11 @@ export class ThreadDO extends DurableObject<Env> {
     return this.mcpAuthority(input);
   }
 
+  async mcpGrants(scope: string) {
+    await this.initialize(); await this.bindNamespace(scope);
+    const rows = await this.database.all<{ value_json: string }>("SELECT value_json FROM mcp_access WHERE scope=? ORDER BY server_id", scope);
+    return rows.map(row => JSON.parse(row.value_json) as import("./mcp/policy").McpGrant);
+  }
   async mcpGrant(scope: string, server: string) {
     await this.initialize(); await this.bindNamespace(scope);
     const row = await this.database.get<{ value_json: string }>("SELECT value_json FROM mcp_access WHERE scope=? AND server_id=?", scope, server);

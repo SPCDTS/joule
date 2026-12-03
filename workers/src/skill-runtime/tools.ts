@@ -18,7 +18,6 @@ export type SkillRuntimeRegistry = Pick<
   ReturnType<Env["REGISTRY"]["getByName"]>,
   | "skillRuntimeList"
   | "skillRuntimeResolve"
-  | "skillRuntimeGrant"
   | "skillRuntimeAuthResolved"
 >;
 export type SkillRuntimeSandbox = Pick<
@@ -36,6 +35,7 @@ export type SkillRuntimeHost = {
   namespace: string;
   caller(api: ToolExecutionApi, context: Context): Promise<SkillRuntimeCaller | undefined>;
   registry: SkillRuntimeRegistry;
+  setGrant(skill: string, scope: string, enabled: boolean): Promise<unknown>;
   sandbox(name: string): SkillRuntimeSandbox;
   audit(op: string, detail: object): Promise<unknown>;
 };
@@ -213,7 +213,7 @@ export function skillRuntimeExtension(host: SkillRuntimeHost) {
         enabled: Type.Boolean(),
       }, strict),
       execute: ({ skill, group, enabled }, api, context) => run(api, context, "grant", skill,
-        () => host.registry.skillRuntimeGrant(skill, group, enabled), { group, enabled }),
+        () => host.setGrant(skill, group, enabled), { group, enabled }),
     }),
   ] : [];
 

@@ -33,7 +33,8 @@ import { createGmailTools } from '../gmail/tools';
 import { cleanOutgoing } from '../send-clean';
 import { createWebPageTool } from '../tools/web-page';
 import { createImageTool } from '../tools/imagegen';
-import { createAccessExtension } from '../tools/access';
+import { createAccessExtension } from '../auth/tools';
+import { PermissionManagement } from '../auth/management';
 import { createCuaPairingExtension } from '../tools/cua-pairing';
 import { issuePairingTicket } from '../cua/pairing';
 import { createCloudflareExtension } from '../tools/cloudflare';
@@ -352,7 +353,9 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
     if (principal && canManageControlPlane(principal)) return input;
   };
   const ownerMayManage = async (api: ToolExecutionApi, c: Context) => !!await ownerManagementInput(api, c);
+  const permissions = new PermissionManagement(host.env);
   registry.install(skillRuntimeExtension({
+    setGrant: (skill, scope, enabled) => permissions.apply({ action: "set_skill", input: {skill, scope, enabled} }),
     namespace: memory.ns,
     registry: host.env.REGISTRY.getByName("main"),
     caller: async (api, c) => {
@@ -391,7 +394,7 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
       audit: detail => host.audit('runtime_ops', detail),
     }));
     registry.install(createAccessExtension({
-      env: host.env,
+      permissions,
       allowManage: async (api, c) => {
         const input = await ownerManagementInput(api, c);
         if (!input) return;

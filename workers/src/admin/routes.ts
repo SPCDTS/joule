@@ -4,7 +4,7 @@ import { healthReport } from "./health";
 import { threadView, workspaceView } from "./read-views";
 import { ADMIN_PAGE_SIZE } from "./pagination";
 import { workspaceRoutes } from "./workspace-routes";
-import { createMcpAdminRoutes } from "./mcp-routes";
+import { PERMISSION_ROUTES } from "../auth/routes";
 import { MAIL_ROUTES } from "./mail-routes";
 import { CLOUDFLARE_ROUTES } from './cloudflare-routes';
 import { MCP_SERVER_ROUTES } from "./mcp-servers-routes";
@@ -161,7 +161,7 @@ export const ADMIN_ROUTES: AdminRoute[] = [
     return {list:()=>view.list(),download:input=>view.download(input),
       resetRuntime:()=>stub.workspaceResetRuntime(thread),inspectChild:input=>view.inspectChild(input),mergeChild:input=>stub.workspaceMergeChild(thread,input)};
   }}),
-  ...createMcpAdminRoutes((ctx, scope) => ctx.env.THREAD.getByName(scope), (ctx, scope) => threadView(ctx.env, scope)),
+  ...PERMISSION_ROUTES,
   ...createRuleAdminRoutes(),
   ...createMemoryAdminRoutes((ctx, ns) => ctx.env.THREAD.getByName(ns), (ctx, ns) => threadView(ctx.env, ns)),
 

@@ -14,7 +14,7 @@ import { OAuthFailure, oauthErrorCode } from "./mcp/oauth-fetch";
 import { defaultSettings, effectiveSettings, settingsRevision, ModelSelectionSchema, type ModelSelection, type Settings, type SettingsSnapshot, defaultOpsSettings, opsSettingsRevision, OpsSettingsSchema, type OpsSettings, type OpsSettingsSnapshot } from "./settings";
 import { MODEL_CREDENTIALS_SCHEMA, SqlCredentialStore, openModels, providerStatuses, selectionProblem, usesDynamicCatalog, type CredentialLease, type ProviderStatus } from "./models";
 import { CHATGPT_SCHEMA, ChatGPTAccounts, CODEX_PROVIDER, accountCodexCatalog, fetchCatalog, type ChatGPTView, type RefreshFailure } from "./models/providers/codex";
-import { GrantStore, digest, type GrantAccess } from "./grants";
+import { GrantStore, digest, type GrantAccess } from "./auth/grants";
 import { AlertStore, type AlertInput, type TurnReport } from "./alerts";
 import { ownerIds } from "./policy";
 import { SKILLS_SCHEMA, parseSkill, type Skill, type SkillInput, type SkillSummary } from "./skills";
@@ -215,6 +215,13 @@ export class RegistryDO extends DurableObject<Env> {
     for (const origin of ["qq", "web"] as const) this.resolveAlert("credential_login", "skill:" + skill, origin);
   }
 
+  mcpPermissionCatalog() {
+    const config = this.mcpServers.config();
+    return config.servers.filter(server => server.id !== "cua").map(server => ({
+      server: server.id, enabled: config.enabled && server.enabled, revision: server.access.revision,
+      tools: server.tools.allow, resourceAllow: server.resourceAllow,
+    }));
+  }
   mcpConfig(scope?: string): McpConfig {
     const config = this.mcpServers.config();
     const desktopServer = config.servers.find(row => row.id === 'cua' && row.enabled && row.transport.kind === 'reverse-websocket');
@@ -296,7 +303,7 @@ export class RegistryDO extends DurableObject<Env> {
     }
   }
   cuaCapsPut(input:import('./cua/contracts').CuaCapsInput,verified?:string) {return this.cuaGrants.setCapabilities(input,verified);}
-  cuaGrantsList() { return this.cuaGrants.list(); }
+  cuaGrantsList(scope?: string) { return this.cuaGrants.list(scope); }
   cuaNames(ids:string[],desktopRevision?:string) { return this.cuaGrants.names(ids,desktopRevision); }
   cuaRename(input:CuaNameInput,verifiedRevision:string) { return this.cuaGrants.rename(input,verifiedRevision); }
   cuaGrantsPut(input:CuaGrantInput, verifiedDesktopRevision?:string, verifiedAndroidRevisions?:Record<string,string>) {
@@ -402,7 +409,7 @@ export class RegistryDO extends DurableObject<Env> {
   private bumpSkillRevision(name: string): void {
     this.ctx.storage.sql.exec("INSERT INTO settings(key,value,revision,updated_at) VALUES (?,'',?,?) ON CONFLICT(key) DO UPDATE SET revision=excluded.revision,updated_at=excluded.updated_at",`skill:${name}`,crypto.randomUUID(),Date.now());
   }
-  grantsList() { return this.grantStore.list(); }
+  grantsList(user?: string) { return this.grantStore.list(user); }
   grantPut(input: unknown, actor: string) { this.requireGrantOwner(actor); return this.grantStore.put(input,actor); }
   grantRevoke(input: unknown, actor: string) { this.requireGrantOwner(actor); return this.grantStore.revoke(input); }
   privateWorkspaceScopes() { return this.grantStore.privateWorkspaceScopes(); }

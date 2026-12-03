@@ -38,7 +38,7 @@ const toRecord = (row: Row): SkillRuntimeGrantRecord => ({
   updatedAt: row.updated_at,
 });
 
-/** 持久化按 Skill 与群粒度拆分的加密状态沙箱授权。 */
+/** 持久化按技能与会话拆分的加密状态沙箱授权。 */
 export class SkillGrantStore {
   constructor(private readonly sql: SqlStorage) {}
 

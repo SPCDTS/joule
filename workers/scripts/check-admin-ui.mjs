@@ -50,6 +50,8 @@ function fixtures(messages) {
   window.fetch = async (url, init = {}) => {
     const path = String(url).split("?")[0], method = init.method || "GET";
     window.qaCalls.push({ path, method });
+    if (path === "/admin/permissions") return Response.json({user:"qq:10000003",scope:"private:10000003",isOwner:false,caps:["workspace"],
+      targets:[],expiresAt:null,devices:[],skills:["shop"],mcp:[]});
     if (path === "/admin/overview") return Response.json({
       commit: "preview", bridge: { connected: true, ignored: 0 }, model: { provider: "demo", id: "演示模型" }, sendRules: [], mcp: [],
       configured: {}, schedule: { active: 0, paused: 0 }, events: { held: 0 },
@@ -210,6 +212,12 @@ async function test({ call, evaluate, errors }) {
     for (const entry of entries) assert.ok(entry.label, "缺少名称：" + JSON.stringify(entry));
     const tabs = entries.find(x => x.component === "tabs");
     assert.ok(tabs, "Agent 应能发现当前标签组");
+    if (view === "access") {
+      await perform(tabs.ref, "setValue", ["授权总览"]);
+      await evaluate(() => { document.getElementById("permission-user").value = "10000003"; });
+      await focus("#permission-user"); await key("Enter"); await settle();
+      assert.match(await evaluate(() => document.getElementById("permission-result").textContent), /qq:10000003.*shop/);
+    }
     if (view === "operations") {
       await perform(tabs.ref, "setValue", ["Joule 邮箱"]);
       await focus("#mail-local"); await key("Enter"); await settle();

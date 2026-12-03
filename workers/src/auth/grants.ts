@@ -1,12 +1,12 @@
 import { Type, type Static } from "typebox";
 import { Check } from "typebox/value";
-import { ownerIds } from "./policy";
-import { QqConversationScope } from "./shared/qq-scope";
-import { sha256Hex } from "./shared/hash";
+import { ownerIds } from "../policy";
+import { QqConversationScope } from "../shared/qq-scope";
+import { sha256Hex } from "../shared/hash";
 
 const strict = { additionalProperties: false };
 export const GrantCapSchema = Type.Union([Type.Literal("send"), Type.Literal("schedule"), Type.Literal("workspace")]);
-const UserSchema = Type.String({ pattern: "^qq:[1-9][0-9]{0,19}$" });
+export const UserSchema = Type.String({ pattern: "^qq:[1-9][0-9]{0,19}$" });
 const ScopeSchema = QqConversationScope;
 const TargetSchema = Type.String({ pattern: "^qq:(group|private):[1-9][0-9]{0,19}$" });
 export const GrantInputSchema = Type.Object({ user: UserSchema, caps: Type.Array(GrantCapSchema, { minItems: 1, maxItems: 3, uniqueItems: true }),
@@ -36,8 +36,12 @@ export class GrantStore {
     storage.sql.exec(`CREATE TABLE IF NOT EXISTS grants (user TEXT PRIMARY KEY, value TEXT, revision INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS grant_imports (dataset TEXT NOT NULL, source_hash TEXT NOT NULL, receipt TEXT NOT NULL, PRIMARY KEY(dataset,source_hash));`);
   }
-  list(now = Date.now()): (Grant & { expired: boolean; revision: number })[] {
-    return this.storage.sql.exec<{ value: string; revision: number }>("SELECT value,revision FROM grants WHERE value IS NOT NULL ORDER BY user").toArray().map(row => {
+  list(user?: string, now = Date.now()): (Grant & { expired: boolean; revision: number })[] {
+    const sql = "SELECT value,revision FROM grants WHERE value IS NOT NULL";
+    const rows = user === undefined
+      ? this.storage.sql.exec<{value:string;revision:number}>(sql + " ORDER BY user")
+      : this.storage.sql.exec<{value:string;revision:number}>(sql + " AND user=?", user);
+    return rows.toArray().map(row => {
       const value: unknown = JSON.parse(row.value);
       if (!Check(GrantSchema, value)) throw new Error("invalid_stored_grant");
       return { ...value, revision: row.revision, expired: value.expires_at !== undefined && value.expires_at <= now };

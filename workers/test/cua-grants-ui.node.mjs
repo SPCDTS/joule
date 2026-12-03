@@ -410,6 +410,38 @@ test('QQ 用户授权表单可以单独授予并撤销本人工作区', async t 
   assert.equal(grants.length, 0);
 });
 
+test('按账号汇总四类授权，切换账号会清空过期查询结果', async t => {
+  const page = mountDom(ADMIN_PAGE_HTML, { token: 'synthetic-admin' });
+  const ui = await bundleModule('browser/access.ts');
+  const byId = id => page.document.getElementById(id);
+  const late = Promise.withResolvers();
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async path => {
+    const url = new URL(path, 'https://fixture.test');
+    assert.equal(url.pathname, '/admin/permissions');
+    const target = url.searchParams.get('user');
+    if (++calls === 1) await late.promise;
+    return Response.json({user: target, scope: 'private:' + target.slice(3), isOwner:false, caps:['workspace'], expiresAt:null,
+      targets:[], devices:[{id:'android:sample',caps:['screen']}], skills:['shop'], mcp:[{server:'notion',status:'expired',
+      tools:['search'],resources:[],environments:[],expiresAt:1,toolApproval:'required',environmentApproval:'none'}]});
+  });
+  ui.initAccess();
+  const form = byId('permission-query'), user = byId('permission-user');
+  for (const value of ['10000003','10000004']) {
+    user.value = value;
+    user.dispatchEvent(new page.window.Event('input', {bubbles:true}));
+    form.dispatchEvent(new page.window.Event('submit', {cancelable:true}));
+    await page.settle();
+  }
+  const result = byId('permission-result');
+  for (const expected of ['10000004','本人私聊工作区','android:sample','shop','notion','已到期']) assert.ok(result.textContent.includes(expected));
+  late.resolve();
+  await page.settle();
+  assert.ok(!result.textContent.includes('10000003'));
+  page.document.dispatchEvent(new page.window.Event('joule-logout'));
+  assert.equal(result.textContent, '');
+});
+
 for (const scope of ['group:200000001', 'private:10000003']) test(`MCP ${scope} 授权编辑器回显、保留并可切换 toolApproval`, async t => {
   const page = mountDom(ADMIN_PAGE_HTML, { token: 'synthetic-admin' });
   const mcpUi = await bundleModule('browser/mcp.ts');
