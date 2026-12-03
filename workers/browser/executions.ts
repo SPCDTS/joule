@@ -203,37 +203,65 @@ async function selectExecution(summary: TraceSummary) {
   const tree = el("div", { className: "execution-tree" }),
     more = el("button", { className: "btn compact", type: "button", text: "加载更多节点" }),
     inspect = el("div", { className: "execution-evidence" });
-  host.append(tree, more, inspect);
-  more.hidden = true;
+  let onlyIssues = summary.failures > 0 && !!scope.turn && !target;
+  let filterVersion = 0;
   const all: Observation[] = [];
   let cursor: string | undefined;
+  const heading = el("strong");
+  const scale = el("span", { className: "execution-scale" });
+  const toggle = el("ui-toggle", { "default-pressed": onlyIssues }, [
+    el("button", { type: "button", className: "btn compact", text: "只看异常" }),
+  ]);
+  toggle.addEventListener("pressedchange", event => {
+    onlyIssues = event.detail.value;
+    filterVersion++;
+    target = undefined;
+    cursor = undefined;
+    all.length = 0;
+    inspect.replaceChildren();
+    tree.replaceChildren();
+    more.hidden = true;
+    void load();
+  });
+  host.append(el("div", { className: "execution-tree-head" }, [heading, toggle, scale]), tree, more, inspect);
+  more.hidden = true;
   async function load() {
+    const currentFilter = filterVersion;
+    const active = () => version === selection && currentFilter === filterVersion && cs.view === "executions";
+    heading.textContent = onlyIssues ? "异常节点" : "调用树";
     more.disabled = true;
     const params = new URLSearchParams({ thread: summary.thread, root: summary.root });
+    if (onlyIssues) params.set("outcome", "error");
     try {
       do {
         if (cursor) params.set("cursor", cursor);
         const part = await readApi(TraceDetail, "GET", "/admin/agent-traces/detail?" + params);
-        if (version !== selection || cs.view !== "executions") return;
+        if (!active()) return;
         all.push(...part.observations);
         cursor = part.next;
         if (!target || part.observations.some(row => row.id === target)) break;
       } while (cursor);
       more.hidden = cursor === undefined;
-      renderTree(tree, all, summary, inspect);
+      more.textContent = "加载更多节点";
+      renderTree(tree, all, summary, inspect, scale, onlyIssues);
+      if (!all.length) tree.append(hint(onlyIssues ? "没有已记录的异常节点" : "该执行的明细已过期"));
+      if (!cursor && all.some(row => row.kind === "turn" && row.status === "failed") &&
+          !all.some(row => row.kind !== "turn" && issueLabel(row))) {
+        tree.prepend(hint("仅记录到回合结算失败，链路中没有异常的模型或工具调用记录。"));
+      }
       if (target) {
         const node = Array.from(tree.querySelectorAll<HTMLButtonElement>("[data-observation]")).find(b => b.dataset.observation === target);
         if (node) { node.click(); node.scrollIntoView?.({block:"nearest"}); }
         target = undefined;
       }
     } catch (error) {
-      if (version === selection) {
+      if (active()) {
         more.hidden = false;
         more.textContent = "重试加载";
         fail(error);
       }
     } finally {
-      more.disabled = false;
+      if (active()) more.disabled = false;
     }
   }
   const download = button("导出执行链路 · OTLP JSON", async () => {
@@ -289,7 +317,13 @@ async function selectExecution(summary: TraceSummary) {
   more.onclick = () => void load();
   await load();
 }
-function renderTree(box: HTMLElement, rows: Observation[], summary: TraceSummary, inspect: HTMLElement) {
+function issueLabel(row: Observation) {
+  if (row.status === "interrupted") return "采集未完成";
+  if (row.status === "aborted") return "已取消";
+  if (row.status === "error" || row.status === "failed") return row.kind === "turn" ? "结算失败" : "调用失败";
+  return "";
+}
+function renderTree(box: HTMLElement, rows: Observation[], summary: TraceSummary, inspect: HTMLElement, scale: HTMLElement, onlyIssues: boolean) {
   const nodes = executionNodes(rows);
   const children = new Map<string, TreeNode[]>();
   for (const n of nodes.values()) {
@@ -300,39 +334,47 @@ function renderTree(box: HTMLElement, rows: Observation[], summary: TraceSummary
   }
   const earliest = Math.min(summary.started, ...rows.map((r) => r.started)),
     latest = Math.max(summary.last, ...rows.map((r) => r.ended ?? r.started));
-  box.replaceChildren(
-    el("div", { className: "execution-axis" }, [
-      el("strong", { text: "调用树" }),
-      el("span", { text: "0 ───── " + duration(latest - earliest) }),
-    ]),
-  );
-  const seen = new Set<string>();
-  function draw(node: TreeNode, depth: number) {
-    if (seen.has(node.id)) return;
-    seen.add(node.id);
+  box.replaceChildren();
+  scale.textContent = "0 ───── " + duration(latest - earliest);
+  function appendRow(node: TreeNode, depth: number) {
     const bar = el("span", { className: "execution-bar" }),
       width = Math.max(1, latest - earliest);
     bar.style.marginLeft = Math.min(99, (100 * (node.start - earliest)) / width) + "%";
     bar.style.width = Math.max(0.8, (100 * ((node.end ?? latest) - node.start)) / width) + "%";
-    const title = el("span", { className: "execution-node-title", text: node.title });
-    title.style.paddingLeft = Math.min(7, depth) * 12 + "px";
-    const row = el("button", { type: "button", className: "execution-node " + node.kind, title: node.title }, [
-      title,
+    const observation = node.kind !== "agent" ? node.row : undefined;
+    const issue = observation && issueLabel(observation);
+    const name = issue && observation?.kind !== "turn"
+      ? (node.kind === "model" ? "模型 · " : "工具 · ") + node.title : node.title;
+    const label = el("span", { className: "execution-node-label" }, [
+      el("span", { className: "execution-node-title", text: name }),
+      issue ? el("span", { className: "execution-issue", text: issue }) : null,
+    ]);
+    label.style.paddingInlineStart = `min(${Math.min(7, depth) * 12}px, 15%)`;
+    const row = el("button", { type: "button", className: "execution-node " + node.kind, title: name,
+      "data-issue": issue ? observation?.status : undefined }, [
+      label,
       el("span", { className: "execution-track" }, [bar]),
       el("small", { text: timeRange(node.start, node.end) }),
     ]);
-    if (node.kind !== "agent" && node.row) row.dataset.observation = node.row.id;
+    if (observation) row.dataset.observation = observation.id;
     row.onclick = () => {
       box.querySelector('[aria-current="true"]')?.removeAttribute("aria-current");
       row.setAttribute("aria-current","true");
       if (node.row) showEvidence(inspect, node.row, node.kind, summary.thread);
     };
     box.append(row);
+  }
+  const seen = new Set<string>();
+  function draw(node: TreeNode, depth: number) {
+    if (seen.has(node.id)) return;
+    seen.add(node.id);
+    if (onlyIssues && node.kind === "agent") {
+      box.append(el("div", { className: "execution-group" }, [node.title, el("code", { text: node.row?.turn })]));
+    } else appendRow(node, depth);
     for (const child of children.get(node.id) ?? []) draw(child, depth + 1);
   }
   for (const n of children.get("") ?? []) draw(n, 0);
   for (const n of nodes.values()) if (!seen.has(n.id)) draw(n, 0);
-  if (!rows.length) box.append(hint("该执行的明细已过期"));
 }
 function showEvidence(host: HTMLElement, r: Observation, kind: string, thread: string) {
   const inner = el("div", {}),
@@ -342,9 +384,13 @@ function showEvidence(host: HTMLElement, r: Observation, kind: string, thread: s
     el("h3", { text: kind === "agent" ? r.turn : r.label }),
     el("p", {
       className: "small muted",
-      text: [r.actor, r.inputId, statuses[r.status] ?? r.status].filter(Boolean).join(" · "),
+      text: [r.actor, r.inputId, kind === "agent" ? "" : (issueLabel(r) || statuses[r.status] || r.status)].filter(Boolean).join(" · "),
     }),
   );
+  if ((kind === "tool" || kind === "model") && issueLabel(r)) {
+    const id = kind === "tool" ? "调用 ID " + (r.callId || r.id) : "请求 ID " + r.id;
+    inner.append(el("p", { className: "execution-call-id" }, [el("code", { text: id })]));
+  }
   if (kind === "model") {
     inner.append(
       el("div", { className: "execution-metrics" }, [

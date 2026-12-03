@@ -24,7 +24,7 @@ export class RequestsDO extends DurableObject<Env> {
   private executionStore() { return this.executions ??= new ExecutionStore(this.ctx.storage.sql); }
   agentTraces(q: TraceQuery) { return this.executionStore().list(q); }
   agentTraceAnalysis(thread: string,root: string) { return this.executionStore().analysis(thread,root); }
-  agentTraceDetail(thread: string, root: string, cursor?: import("../admin/pagination").AdminCursor) { return this.executionStore().detail(thread,root,cursor); }
+  agentTraceDetail(thread: string, root: string, cursor?: import("../admin/pagination").AdminCursor, onlyIssues = false) { return this.executionStore().detail(thread,root,cursor,onlyIssues); }
   async recordPiSpans(spans: PiSpan[]) {
     new PiStore(this.ctx.storage.sql).write(spans);
     if (await this.ctx.storage.getAlarm() === null) await this.ctx.storage.setAlarm(Date.now()+86400_000);

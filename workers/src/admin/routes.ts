@@ -201,7 +201,10 @@ export const ADMIN_ROUTES: AdminRoute[] = [
     if (!/^(turn|request):[a-zA-Z0-9:_-]{1,180}$/.test(root)) throw new HttpError(400,"invalid_query");
     let cursor; try { cursor=readAdminCursor(url); } catch { throw new HttpError(400,"invalid_cursor"); }
     const store=env.REQUESTS.getByName("main");
-    return json(url.pathname.endsWith("/analysis")?await store.agentTraceAnalysis(thread,root):await store.agentTraceDetail(thread,root,cursor));
+    if (url.pathname.endsWith("/analysis")) return json(await store.agentTraceAnalysis(thread,root));
+    const outcome = url.searchParams.get("outcome");
+    if (outcome && outcome !== "error") throw new HttpError(400,"invalid_query");
+    return json(await store.agentTraceDetail(thread,root,cursor,outcome === "error"));
   } },
   { method: "GET", path: "/admin/agent-traces/runtime", handle: async ({env,url}) => {
     const thread=threadParam(url), actor=url.searchParams.get("actor")??"", input=url.searchParams.get("input")??"", before=url.searchParams.get("before");

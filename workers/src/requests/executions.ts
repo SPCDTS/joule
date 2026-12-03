@@ -29,6 +29,7 @@ const turnFacts = `SELECT 'turn' AS kind,input_id AS id,thread,turn_id AS turn,'
   json_extract(record,'$.origin') AS label,NULL AS input,NULL AS output,NULL AS cached,NULL AS cost FROM turn_timings`;
 const allFacts = [modelFacts, toolFacts, turnFacts];
 const sameInput = "d.thread=f.thread AND d.actor=f.actor AND d.input_id=f.input_id";
+const abnormalStatus = "status IN ('error','failed','interrupted','aborted')";
 
 // 直接回合走 turn_id 索引，派工回合从根的派工边逐一按输入查。两组排斥，汇报不会被算入两个根。
 function rootFacts(root: string, sources: string[]) {
@@ -139,7 +140,7 @@ export class ExecutionStore {
     const rows = this.sql
       .exec<TraceSummary>(
         `SELECT thread,root,MIN(started) started,MAX(last) last,
-      SUM(status='running') running,SUM(status IN ('error','failed','interrupted','aborted')) failures,
+      SUM(status='running') running,SUM(${abnormalStatus}) failures,
       SUM(kind='model') requests,SUM(kind='tool') tools,COUNT(DISTINCT CASE WHEN actor!='thread' THEN actor END) children,
       SUM(input) input,SUM(output) output,SUM(cost) cost,COUNT(cost) priced,SUM(cached) cached,
       SUM(CASE WHEN cached IS NOT NULL THEN input END) cacheInput,COUNT(cached) measured
@@ -174,8 +175,11 @@ export class ExecutionStore {
       .toArray();
     return { groups: groups.slice(0, 100), more: groups.length > 100 };
   }
-  detail(thread: string, root: string, cursor?: AdminCursor) {
+  detail(thread: string, root: string, cursor?: AdminCursor, onlyIssues = false) {
     // Fetch metadata only. Prompt, tool output and attachments remain behind their own detail endpoints.
+    const conditions = [];
+    if (onlyIssues) conditions.push(abnormalStatus);
+    if (cursor) conditions.push("(started>? OR (started=? AND kind||'/'||id>?))");
     const rows = this.sql
       .exec<{
         id: string;
@@ -196,7 +200,7 @@ export class ExecutionStore {
       }>(
         `
       WITH page AS (SELECT * FROM (${rootFacts(root, allFacts)})
-        ${cursor ? "WHERE (started>? OR (started=? AND kind||'/'||id>?))" : ""} ORDER BY started,kind,id LIMIT 81)
+        ${conditions.length ? "WHERE " + conditions.join(" AND ") : ""} ORDER BY started,kind,id LIMIT 81)
       SELECT p.*,CASE p.kind WHEN 'model' THEN (SELECT record FROM requests WHERE id=p.id)
         WHEN 'tool' THEN (SELECT record FROM tool_traces WHERE id=p.id)
         ELSE (SELECT record FROM turn_timings WHERE thread=p.thread AND input_id=p.id) END AS record FROM page p ORDER BY started,kind,id`,

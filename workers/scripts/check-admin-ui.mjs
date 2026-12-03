@@ -56,6 +56,25 @@ function fixtures(messages) {
       threads: ["owner", "group:demo"].map((key, i) => ({ key, kind: i ? "group" : "owner", name: i ? "演示会话" : "主人会话", stats: { error: "view_pending" } })),
     });
     if (path.endsWith("/chat")) return Response.json({ messages, revision: 1, delta: false, active: 0 });
+    if (path.startsWith("/admin/agent-traces")) {
+      const thread = "owner", root = "turn:demo", started = Date.UTC(2026, 11, 1, 2, 32);
+      if (path === "/admin/agent-traces") return Response.json({traces:[{
+        thread, root, started, last:started+1200, running:0, failures:2, requests:1, tools:2, children:0,
+        input:420, output:28, cached:0, cacheInput:420, measured:1, cost:null, priced:0,
+      }]});
+      if (path === "/admin/agent-traces/detail") {
+        const model = {id:"demo-model",kind:"model",actor:"thread",turn:root,inputId:"demo-input",label:"demo/model",status:"done",
+          started,ended:started+650,input:420,output:28,cached:0,written:null,cost:null,firstEvent:120,alarmWait:null,reasoning:null,
+          callId:"",calls:["demo-read","demo-send"],parentCall:"",dispatch:""};
+        const rows = [model,
+          {...model,id:"demo-read",kind:"tool",label:"read_file",callId:"demo-read",started:started+660,ended:started+730},
+          {...model,id:"demo-send",kind:"tool",label:"send_message",callId:"demo-send",status:"error",started:started+750,ended:started+1150},
+          {...model,id:"demo-input",kind:"turn",label:"qq",status:"failed",ended:started+1200},
+        ];
+        const onlyIssues = new URL(url,location.origin).searchParams.get("outcome") === "error";
+        return Response.json({observations: onlyIssues ? rows.filter(row=>row.status!=="done") : rows});
+      }
+    }
     if (path === "/admin/threads/owner/subagents") return Response.json([{ id: "sample-child", summary: "检查样例", task: "查看测试结果", status: "running", createdAt: 1, lastActiveAt: Date.now() }]);
     if (path.endsWith("/subagents") || path === "/admin/schedules") return Response.json([]);
     if (path === "/admin/agent-topology") return new Promise(resolve => {
@@ -134,9 +153,13 @@ async function test({ call, evaluate, errors }) {
     await settle();
   };
   const viewport = (width, height) => call("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: width < 600 });
-  const screenshot = async name => {
+  const screenshot = async (name, selector) => {
     if (!process.env.ADMIN_UI_SCREENSHOTS) return;
-    const { data } = await call("Page.captureScreenshot", { format: "png" });
+    const clip = selector && await evaluate(s => {
+      const r = document.querySelector(s).getBoundingClientRect();
+      return { x:r.x + scrollX, y:r.y + scrollY, width:r.width, height:r.height, scale:1 };
+    }, selector);
+    const { data } = await call("Page.captureScreenshot", { format: "png", clip });
     await mkdir(process.env.ADMIN_UI_SCREENSHOTS, { recursive: true });
     await writeFile(join(process.env.ADMIN_UI_SCREENSHOTS, name + ".png"), Buffer.from(data, "base64"));
   };
@@ -322,6 +345,23 @@ async function test({ call, evaluate, errors }) {
   await key("Escape"); assert.ok(await evaluate(s => document.activeElement.matches(s), more), "关闭历史后应回到更多操作");
   await key("ArrowDown"); await key("ArrowDown"); await key("Enter");
   await point("#session-history-close"); assert.ok(await evaluate(s => document.activeElement.matches(s), more));
+  await point('[data-view="executions"]');
+  const failedTool = '[data-observation="demo-send"]';
+  assert.ok(await locate('[data-observation="demo-read"]'));
+  assert.match(await evaluate(s=>document.querySelector(s).textContent, failedTool), /send_message调用失败/);
+  const issueToggle = (await visibleEntries()).find(x => x.component === "toggle" && x.label === "只看异常");
+  assert.ok(issueToggle);
+  await focus(".execution-tree-head button"); await key("Enter");
+  assert.equal(await locate('[data-observation="demo-read"]'), false);
+  await point(failedTool);
+  assert.ok(await locate(".execution-evidence code"));
+  await screenshot("execution-issues", ".execution-inspector");
+  await viewport(320, 844); await settle();
+  assert.ok(await evaluate(s => {
+    const row = document.querySelector(s).getBoundingClientRect();
+    const badge = document.querySelector(s + " .execution-issue").getBoundingClientRect();
+    return badge.left >= row.left && badge.right <= row.right && row.right <= innerWidth;
+  }, failedTool), "窄屏调用名称和失败标签应在节点内可见");
   assert.deepEqual(await evaluate(() => window.qaCalls.filter(c => c.method !== "GET" && c.path !== "/admin/live/ticket")), [
     { path: "/admin/mailboxes", method: "POST" },
     { path: "/admin/mail/send", method: "POST" },
