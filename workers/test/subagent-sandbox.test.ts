@@ -112,6 +112,30 @@ describe("subagent sandbox, MCP and delegation boundaries", () => {
     expect(exported).not.toHaveBeenCalled();
   });
 
+  it.each([false,true])("私聊父回合沿汇报来源审批自身的 MCP 写调用，子任务持有 MCP=%s", async delegated => {
+    const remote = fakeRemote(); await login();
+    remote.state.tools = [{name:"notion-create-pages",inputSchema:{type:"object"}}];
+    const scope = "private:10000003", stub = thread(scope);
+    const write: Step = {tool:"codemode",args:{code:'const t=ALL_TOOLS.find(x=>x.name.startsWith("mcp_notion_notion_create_pages_"));text(await tools[t.name]({}));'}};
+    twoModels([spawn("核实资料",delegated ? {} : {mcpTools:[]}),{text:"已派出"},write,write,{text:"等待批准"}],
+      delegated ? [write,{text:"请主会话继续"}] : [{text:"请主会话继续"}]);
+    await stub.mcpSetAccess(scope,"notion",{tools:["notion-create-pages"],actors:["10000003"],resourceAllow:[],expiresAt:null,toolApproval:"required"},"none");
+    expect(await stub.submit(input(1,"核实后写入",10000003))).toMatchObject({status:"done"});
+    await reports(scope,1);
+    const approvals = await rows<{id:string;authority_json:string}>(scope,"SELECT id,authority_json FROM mcp_approvals WHERE status='pending'");
+    expect(approvals).toHaveLength(delegated ? 3 : 2);
+    const parent = approvals.filter(row=>JSON.parse(row.authority_json).continuationInputId);
+    expect(parent).toHaveLength(2);
+    const revoked = parent[1]!;
+    for (const approval of approvals.filter(row=>row.id !== revoked.id)) {
+      expect((await stub.mcpReviewApproval(scope,approval.id,"approve")).status).toBe("reviewed");
+    }
+    expect(remote.state.calls).toBe(approvals.length - 1);
+    await rows(scope,"UPDATE missions SET status='revoked', revoked_at=1");
+    expect((await stub.mcpReviewApproval(scope,revoked.id,"approve")).result?.isError).toBe(true);
+    expect(remote.state.calls).toBe(approvals.length - 1);
+  });
+
   it("uses spawn.mcpTools and preserves structured results through child Code Mode", async () => {
     const remote = fakeRemote(); await login();
     remote.state.tools = [

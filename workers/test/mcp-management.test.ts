@@ -283,6 +283,37 @@ describe("mcp approvals", () => {
         await mcp.close();
       });
     });
+    it("私聊撤权重授后旧子任务不能调用工具或取回资源，读取途中撤权不发布正文", async () => {
+      const remote = fakeRemote(); await login();
+      const scope = "private:10000003", who: McpAuthority = {...actor, scope, replyChannel:"qq"};
+      await env.THREAD.getByName(scope).syncAdminView(scope);
+      await runInDurableObject(env.THREAD.getByName(scope), async (_instance, state) => {
+        const db = new DurableObjectSqliteDatabase(state.storage);
+        const mcp = new ThreadMcp(db, env, createRegistry(), async () => who, MCP_CONFIG, {scope});
+        const input = {tools:["notion-search"], actors:[who.actor], resourceAllow:["notion://docs/"], expiresAt:null};
+        const empty = {...input, tools:[], resourceAllow:[]};
+        try {
+          let grant = await mcp.setAccess(scope,"notion",input,"none",reviewer);
+          await mcp.refreshAll();
+          const snapshot = await mcp.captureCapabilities(who);
+          const read = {name:"mcp_resources_read",args:{server:"notion",uri:"notion://docs/start"},operationId:"read"};
+          expect((await mcp.invoke({...read,snapshot},async()=>who)).isError).not.toBe(true);
+          remote.state.beforeResourceRead = async () => { grant = await mcp.setAccess(scope,"notion",empty,grant.revision,reviewer); };
+          const result = await mcp.invoke(read,async()=>who);
+          expect(result.isError).toBe(true);
+          expect(JSON.stringify(result)).not.toContain("合成文档正文");
+          remote.state.beforeResourceRead = undefined;
+          await mcp.setAccess(scope,"notion",input,grant.revision,reviewer);
+          expect((await mcp.invoke({...read,snapshot},async()=>who)).isError).toBe(true);
+          const tool = {name:snapshot.tools[0]!,args:{query:"测试"},operationId:"tool"};
+          expect((await mcp.invoke({...tool,snapshot},async()=>who)).isError).toBe(true);
+          expect(remote.state.calls).toBe(0);
+          const renewed = await mcp.captureCapabilities(who);
+          expect((await mcp.invoke({...tool,snapshot:renewed},async()=>who)).isError).not.toBe(true);
+          expect((await mcp.invoke({...read,snapshot:renewed},async()=>who)).isError).not.toBe(true);
+        } finally { await mcp.close(); }
+      });
+    });
     it("does not replay an executing write after the runtime restarts", async () => {
       await env.THREAD.getByName("owner").syncAdminView("owner");
       await runInDurableObject(env.THREAD.getByName("owner"), async (_instance, state) => {

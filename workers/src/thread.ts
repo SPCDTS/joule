@@ -1056,7 +1056,7 @@ export class ThreadDO extends DurableObject<Env> {
       kind: principal.domain === "mission_continuation" ? "subagent" : principal.domain === "schedule_run" ? "schedule" : "message",
       scope: principal.scope, actor: principal.actor, owner: principal.owner,
       generation: principal.generation, replyChannel: principal.replyChannel,
-      ...(principal.sourceChildId ? { subagentId: principal.sourceChildId } : {}),
+      ...(principal.sourceChildId ? { subagentId: principal.sourceChildId, continuationInputId: principal.inputId } : {}),
     };
   }
 
@@ -1754,6 +1754,10 @@ export class ThreadDO extends DurableObject<Env> {
   }
 
   private async currentMcpAuthority(original: McpAuthority) {
+    if (original.continuationInputId) {
+      const input = await this.database.get<InboundRow>("SELECT * FROM inbound WHERE message_id=?", original.continuationInputId);
+      return this.mcpAuthority(input);
+    }
     if (original.kind === "agent") {
       const scope = await this.namespace();
       if (original.scope !== scope || original.actor !== "agent:" + scope || original.replyChannel !== "qq"

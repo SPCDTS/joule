@@ -148,6 +148,7 @@ export function createSubagentCapabilityHost(stub: object): SubagentCapabilityHo
       if (value === null || value === undefined) return;
       const snapshot = Type.Object({ scope: Type.String(), actor: Type.String(), generation: Type.Integer({ minimum: 0 }),
         replyChannel: Type.Union([Type.Literal("web"), Type.Literal("qq")]), catalogJson: Type.String(), tools: Type.Array(Type.String()), environments: Type.Optional(EnvironmentSnapshotsSchema),
+        grantRevisions: Type.Optional(Type.Record(Type.String(), Type.String())),
         cua: Type.Optional(CuaSnapshot), resourceAllow: Type.Optional(Type.Array(Type.Object({ server: Type.String(), prefixes: Type.Array(Type.String()) }))) });
       const schema = Type.Object({
         authority: McpAuthoritySchema,

@@ -616,6 +616,10 @@ export class ThreadMcp {
         const privateCall = authority.scope.startsWith("private:");
         const scopedGrant = privateCall || isEnvironmentTool(tool.name) && authority.scope !== "owner";
         const grantRevision = scopedGrant ? (await this.policy.grant(authority.scope, entry.server.id))?.revision : undefined;
+        if (privateCall && (!grantRevision || (snapshot && snapshot.grantRevisions?.[entry.server.id] !== grantRevision))) {
+          classification = "denied";
+          return mcpFailure(classification);
+        }
         const mutation = !(entry.server.tools.readOnly ?? entry.server.tools.eventAllow).includes(tool.name);
         if (privateCall) {
           publication.allowed = async () => {
@@ -739,11 +743,12 @@ export class ThreadMcp {
       if (!Check(McpAuthoritySchema, original)) return { status: "denied" as const };
       isAndroid = row.server_id === 'cua' && Boolean(args && typeof args === 'object' && 'space' in args && typeof args.space === 'string' && args.space.startsWith('android:'));
       privateAndroid = isAndroid && original.scope !== 'owner';
-      const resolved = (isAndroid || original.scope.startsWith("private:")) && original.subagentId ? await current(original) : undefined;
+      const delegated = !original.continuationInputId && !!original.subagentId;
+      const resolved = (isAndroid || original.scope.startsWith("private:")) && delegated ? await current(original) : undefined;
       const snapshot = resolved && 'snapshot' in resolved ? resolved.snapshot : undefined;
       // Reopen only the named child's persisted delegation, never today's parent catalog. The claim
       // also binds its original digest. Re-read the active mission on every dispatch/delivery check.
-      if (original.scope.startsWith('private:') && original.subagentId && !snapshot) return { status: 'denied' as const };
+      if (original.scope.startsWith('private:') && delegated && !snapshot) return { status: 'denied' as const };
       const frozen = snapshot && delegationDigest(snapshot);
       const authorize = async () => {
         const live = await current(original);
@@ -751,7 +756,8 @@ export class ThreadMcp {
         const authority = live && ('authority' in live ? live.authority : live);
         return authority && Check(McpAuthoritySchema, authority) && authority.kind === original.kind && authority.owner === original.owner
           && authority.scope === original.scope && authority.actor === original.actor && authority.generation === original.generation
-          && authority.replyChannel === original.replyChannel && authority.subagentId === original.subagentId ? authority : undefined;
+          && authority.replyChannel === original.replyChannel && authority.subagentId === original.subagentId
+          && authority.continuationInputId === original.continuationInputId ? authority : undefined;
       };
       result = await this.invoke({ name: row.tool_name, args, operationId: row.operation_id, snapshot }, authorize);
       // For non-owner approvals, the admin reviewer is not the original recipient; never forward
@@ -774,11 +780,15 @@ export class ThreadMcp {
   /** 派出时复用本地目录快照；不会为每个子 agent 再拉取一次远端目录。 */
   async captureCapabilities(authority: McpAuthority, selection?: McpToolSelection): Promise<McpCapabilitySnapshot> {
     const catalogs: Catalog[] = [], resourceAllow: { server: string; prefixes: string[] }[] = [];
+    const grantRevisions: Record<string, string> = {};
     let cua: McpCapabilitySnapshot['cua'];
     const environments: NonNullable<McpCapabilitySnapshot["environments"]> = [];
     for (const entry of this.entries.values()) if (entry.catalog) {
       const selected = selection?.filter(row => row.server === entry.server.id).flatMap(row => row.tools);
       if (selected?.length === 0) continue;
+      const privateGrant = authority.scope.startsWith("private:") && entry.server.id !== "cua";
+      const revision = privateGrant ? (await this.policy.grant(authority.scope, entry.server.id))?.revision : undefined;
+      if (privateGrant && !revision) continue;
       const tools: CatalogTool[] = [];
       for (const tool of entry.catalog.tools) {
         if ((!selected || selected.includes(tool.name)) && entry.server.tools.allow.includes(tool.name)
@@ -821,9 +831,12 @@ export class ThreadMcp {
       const prefixes = entry.server.id !== 'cua' && selection === undefined ? await this.policy.resourcePrefixes(authority, entry.server) : [];
       if (prefixes.length) resourceAllow.push({ server: entry.server.id, prefixes });
       if (tools.some(tool => isEnvironmentTool(tool.name))) environments.push({ server: entry.server.id, access: await this.policy.environments(authority, entry.server) });
-      if (tools.length || prefixes.length) catalogs.push({ ...entry.catalog, tools });
+      if (tools.length || prefixes.length) {
+        catalogs.push({ ...entry.catalog, tools });
+        if (revision) grantRevisions[entry.server.id] = revision;
+      }
     }
-    return { scope: authority.scope, actor: authority.actor, generation: authority.generation, replyChannel: authority.replyChannel, catalogJson: JSON.stringify(catalogs), tools: catalogs.flatMap(c => c.tools.map(t => toolNames(c,t).nativeName)), resourceAllow, environments, ...(cua ? {cua} : {}) };
+    return { scope: authority.scope, actor: authority.actor, generation: authority.generation, replyChannel: authority.replyChannel, catalogJson: JSON.stringify(catalogs), tools: catalogs.flatMap(c => c.tools.map(t => toolNames(c,t).nativeName)), resourceAllow, environments, ...(Object.keys(grantRevisions).length ? {grantRevisions} : {}), ...(cua ? {cua} : {}) };
   }
   async invoke(call: { name: string; args: unknown; operationId: string; snapshot?: McpCapabilitySnapshot },
     authorize: () => Promise<McpAuthority | undefined>, context: Context = BACKGROUND_CONTEXT): Promise<ToolExecutionResult> {
@@ -835,7 +848,7 @@ export class ThreadMcp {
       const args = call.args;
       if (call.snapshot && !call.snapshot.resourceAllow?.some(r => r.server === args.server && r.prefixes.length)) return mcpFailure("denied");
       const action = call.name === "mcp_resources_list" ? "list" : call.name === "mcp_resources_templates" ? "templates" : call.name === "mcp_resources_read" ? "read" : undefined;
-      return action ? this.resourceCall(args.server, action, args.uri, checked, context, call.snapshot?.resourceAllow?.find(r => r.server === args.server)?.prefixes ?? (call.snapshot ? [] : undefined)) : mcpFailure("denied");
+      return action ? this.resourceCall(args.server, action, args.uri, checked, context, call.snapshot) : mcpFailure("denied");
     }
     for (const entry of this.entries.values()) {
       const tool = entry.catalog?.tools.find(t => entry.catalog && toolNames(entry.catalog, t).nativeName === call.name);
@@ -855,17 +868,27 @@ export class ThreadMcp {
     }));
   }
   private async resourceCall(serverId: string, action: "list" | "templates" | "read", uri: string | undefined,
-    authorize: () => Promise<McpAuthorization>, context: Context, snapshotPrefixes?: readonly string[]): Promise<ToolExecutionResult> {
+    authorize: () => Promise<McpAuthorization>, context: Context, snapshot?: McpCapabilitySnapshot): Promise<ToolExecutionResult> {
     const entry = this.entries.get(serverId);
     if (!entry || entry.server.id === 'cua' || !entry.server.resourceAllow.length) return mcpFailure("denied");
-    const allowed = async () => { const authority = mcpAuthority(await authorize()); return !!authority && await this.allowed(entry, authority); };
-    if (!await allowed()) return mcpFailure("denied");
+    const origin = mcpAuthority(await authorize());
+    if (!origin || !await this.allowed(entry, origin)) return mcpFailure("denied");
+    const scoped = origin.scope !== "owner";
+    const revision = scoped ? (await this.policy.grant(origin.scope, serverId))?.revision : undefined;
+    if (scoped && !revision) return mcpFailure("denied");
+    if (origin.scope.startsWith("private:") && snapshot && snapshot.grantRevisions?.[serverId] !== revision) return mcpFailure("denied");
+    const snapshotPrefixes = snapshot?.resourceAllow?.find(r => r.server === serverId)?.prefixes;
+    const allowed = async () => {
+      const live = mcpAuthority(await authorize());
+      return !!live && live.kind === origin.kind && live.owner === origin.owner && sameMcpOrigin(live, origin)
+        && live.subagentId === origin.subagentId && live.continuationInputId === origin.continuationInputId
+        && this.entries.get(serverId) === entry && await this.current(entry)
+        && await this.allowed(entry, live) && (!scoped || (await this.policy.grant(live.scope, serverId))?.revision === revision);
+    };
     try {
-      return await this.queued(entry, context.abortSignal, async signal => {
-        if (!await allowed() || !await this.current(entry)) return mcpFailure("denied");
-        const authority = mcpAuthority(await authorize());
-        if (!authority) return mcpFailure("denied");
-        const currentPrefixes = await this.policy.resourcePrefixes(authority, entry.server);
+      const result = await this.queued(entry, context.abortSignal, async signal => {
+        if (!await allowed()) return mcpFailure("denied");
+        const currentPrefixes = await this.policy.resourcePrefixes(origin, entry.server);
         const prefixes = snapshotPrefixes === undefined ? currentPrefixes : currentPrefixes.flatMap(a => snapshotPrefixes.flatMap(b =>
           a.startsWith(b) ? [a] : b.startsWith(a) ? [b] : []));
         if (!prefixes.length) return mcpFailure("denied");
@@ -878,8 +901,9 @@ export class ThreadMcp {
             : entry.resources.templates.filter(r => allowedResource(r.uriTemplate.replace(/\{[^}]+\}/g, "item"), prefixes));
           return convertMcpResult({ content: [{ type: "text", text: JSON.stringify(data) }] }, undefined, this.config.limits);
         }
-        if (!uri || !allowedResource(uri, prefixes) || !resourceInCatalog(uri, entry.resources.rows, entry.resources.templates) || !await allowed() || !await this.current(entry)) return mcpFailure("denied");
+        if (!uri || !allowedResource(uri, prefixes) || !resourceInCatalog(uri, entry.resources.rows, entry.resources.templates) || !await allowed()) return mcpFailure("denied");
         const result = await connection.readResource(uri, signal);
+        if (!await allowed()) return mcpFailure("denied");
         if (result.contents.some(content => !allowedResource(content.uri, prefixes))) return mcpFailure("result_rejected");
         const content = [];
         for (const resource of result.contents) {
@@ -887,7 +911,7 @@ export class ThreadMcp {
           else if (/^image\/(png|jpeg|webp|gif)$/.test(resource.mimeType ?? "") && Buffer.byteLength(resource.blob, "base64") <= 4 * 1024 * 1024) {
             content.push({ type: "image", data: resource.blob, mimeType: resource.mimeType });
           } else {
-            const asset = await new MediaRepository({ bucket: this.env.ASSETS, scope: authority.scope }).put({
+            const asset = await new MediaRepository({ bucket: this.env.ASSETS, scope: origin.scope }).put({
               bytes: new Uint8Array(Buffer.from(resource.blob, "base64")), mime: resource.mimeType, kind: "file",
               name: new URL(resource.uri).pathname.split("/").at(-1) || "mcp-resource",
             });
@@ -896,6 +920,7 @@ export class ThreadMcp {
         }
         return convertMcpResult({ content }, undefined, this.config.limits);
       });
+      return await allowed() ? result : mcpFailure("denied");
     } catch (error) { return mcpFailure("resource_unavailable", mcpErrorCode(error)); }
   }
   async close(): Promise<void> {
