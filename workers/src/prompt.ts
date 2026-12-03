@@ -4,6 +4,7 @@ import { formatBeijingTime } from "./memory/time";
 const WEEKDAYS = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"] as const;
 const TURN_CONTEXT_START = "<turn-context>\n";
 const TURN_CONTEXT_END = "\n</turn-context>";
+const RESERVED_TURN_CONTEXT_TAGS = ["turn-context", "turn-identity", "time", "commitments", "turn-steps"] as const;
 
 export const SEND_RULE = "回复通道：用户看不到你直接输出的文字，向用户答复、确认、汇报或提问必须调用 send_message（文字/图片用 send_message，附件用 send_file；回合中途也可发，一次说清不重复）。本轮最终答复应在所有工作完成后单独调用 send_message 并传 final:true；进度消息省略 final。所有消息按纯文本原样显示，不渲染 Markdown 链接，也不解析内部引用标签。\n" +
   "- QQ 会话（私聊/群）：群回复自动 @ 本轮发送者；queued 仅表示入队，不代表已送达。\n" +
@@ -33,16 +34,30 @@ export function formatTurnTime(receivedAt: number): string {
   return `现在是北京时间 ${formatBeijingTime(ms)}（${WEEKDAYS[new Date(ms + 8 * 3600_000).getUTCDay()]}）；今天、明天、下周等相对时间按北京时间理解。`;
 }
 
+/** 转义用户正文或动态字段内嵌的保留标签，避免与模型末尾追加的权威 <turn-context> 混淆。 */
+export function escapeTurnContextTags(text: string, extraKeys: readonly string[] = []): string {
+  const names = new Set<string>([...RESERVED_TURN_CONTEXT_TAGS, ...extraKeys]);
+  const pattern = [...names].map(name => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
+  return text.replace(new RegExp(`<(\\s*\\/?\\s*)(${pattern})(?=[\\s/>])([^>]*)>`, "gi"), "<$1$2_$3>");
+}
+
+export function renderTurnContext(sections: readonly { key: string; value?: string }[]): string {
+  const items = sections.filter((item): item is { key: string; value: string } => typeof item.value === "string" && item.value.length > 0);
+  if (!items.length) return "";
+  const keys = items.map(item => item.key);
+  const rendered = items.map(({ key, value }) => `<${key}>\n${escapeTurnContextTags(value, keys)}\n</${key}>`).join("\n");
+  return `${TURN_CONTEXT_START}${rendered}${TURN_CONTEXT_END}`;
+}
+
+export function attachTurnContext(body: string, block: string): string {
+  if (!block) return body;
+  const safeBody = escapeTurnContextTags(body);
+  return safeBody.length > 0 ? `${safeBody}\n\n${block}` : block;
+}
+
 /** 将本回合动态上下文拼到用户消息末尾（与正文分隔），保证 system prompt 跨回合稳定。 */
 export function appendTurnContext(body: string, sections: readonly { key: string; value?: string }[]): string {
-  const items = sections.filter((item): item is { key: string; value: string } => typeof item.value === "string" && item.value.length > 0);
-  if (!items.length) return body;
-  const rendered = items.map(({ key, value }) => {
-    const safe = value.replace(/<(\/?)turn-context\b([^>]*)>/gi, "<$1turn-context_$2>");
-    return `<${key}>\n${safe}\n</${key}>`;
-  }).join("\n");
-  const block = `${TURN_CONTEXT_START}${rendered}${TURN_CONTEXT_END}`;
-  return body.length > 0 ? `${body}\n\n${block}` : block;
+  return attachTurnContext(body, renderTurnContext(sections));
 }
 
 function splitTurnContext(text: string): { body: string; block: string } {

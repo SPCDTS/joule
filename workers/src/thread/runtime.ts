@@ -5,6 +5,7 @@ import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context'
 import { Type } from 'typebox';
 import { createRegistry, defineExtension, defineTool, GenerationTask, hook, Harness, section, type Conversation, type Registry, type ToolExecutionApi } from '@earendil-works/pi-durable';
 import { openDurableObjectSqliteStorage, type DurableObjectSqliteDatabase } from '@earendil-works/pi-durable/storage/sqlite/cloudflare';
+import type { Message } from '@earendil-works/pi-ai';
 import type { MutableModels } from '@earendil-works/pi-ai/models';
 import type { Env } from '../env';
 import { ownerIds, scopeOf, type Target, type TurnKind } from '../policy';
@@ -80,6 +81,8 @@ export interface ThreadRuntimeHost {
   loadSettings(fresh?: boolean): Promise<Settings>;
   installProjection(): void;
   currentInput(harness: Harness, read: Pick<Harness, 'snapshot'>, conversationId: Conversation['id'], context: Context): Promise<InboundRow | undefined>;
+  prepareTurnContexts(harness: Harness, read: Pick<Harness, 'snapshot'>, conversationId: Conversation['id'], context: Context): Promise<void>;
+  injectTurnContexts(conversationId: Conversation['id'], messages: readonly Message[]): Promise<{ messages: readonly Message[] } | undefined>;
   memoryBinding(input: InboundRow, namespace: string): Promise<MemoryBinding | undefined> | MemoryBinding | undefined;
   policyPrincipal(input: InboundRow | undefined): Promise<PolicyPrincipal | undefined>;
   sessionGeneration(): Promise<number>;
@@ -123,6 +126,15 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
   };
   const remindedInputs = new Set<string>();
   registry.install(trace.extension);
+  registry.install(defineExtension({
+    name: "cs-turn-context",
+    hooks: [hook(GenerationTask, {
+      beforeRequest: async ({ messages }, api, callContext) => {
+        await host.prepareTurnContexts(harness, api, api.conversationId, callContext);
+        return host.injectTurnContexts(api.conversationId, messages);
+      },
+    })],
+  }));
   registry.install(monitor.extension);
   registry.install(defineExtension({
     name: "cs-workers",

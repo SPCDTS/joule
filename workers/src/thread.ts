@@ -21,8 +21,9 @@ import type { Env } from "./env";
 import { withTraceInput } from "./requests/pi-telemetry";
 import { inboundKey, ownerIds, scopeOf, type InboundInput, type Target, type TurnKind } from "./policy";
 import { threadOpsSettings, effectiveSettings, replyGuardEnabled, type ModelSelection, type Settings } from "./settings";
-import { appendTurnContext, EVENT_TURN_IDENTITY, formatTurnTime, subagentTurnIdentity, turnIdentity } from "./prompt";
+import { attachTurnContext, escapeTurnContextTags, EVENT_TURN_IDENTITY, formatTurnTime, renderTurnContext, subagentTurnIdentity, turnIdentity } from "./prompt";
 import { MESSAGE_SCHEMA, markMessageRecalled, recordMessage, recall, withReplyContext, type RecallOptions } from "./context";
+import type { Message, UserMessage } from "@earendil-works/pi-ai";
 import type { MutableModels } from "@earendil-works/pi-ai/models";
 import { ModelAlarm, hydrateCatalogs, modelChange, modelEgressDiagnostics, openModels, planSwitchCompaction, remoteCredentials, sameSelection, type ProviderCatalogs } from "./models";
 import { captureModels } from "./requests/capture";
@@ -122,7 +123,7 @@ export class ThreadDO extends DurableObject<Env> {
         nickname: "TEXT NOT NULL DEFAULT ''", self_id: "TEXT NOT NULL DEFAULT ''",
         scope_name: "TEXT NOT NULL DEFAULT ''", platform_message_id: "TEXT NOT NULL DEFAULT ''", when_busy: "TEXT", turn_id: "TEXT",
         persona_text: "TEXT", session_generation: "INTEGER NOT NULL DEFAULT 0", kind: "TEXT NOT NULL DEFAULT 'message'", reply_channel: "TEXT NOT NULL DEFAULT 'qq'",
-        admitted_at: "INTEGER", agent_from: "TEXT", agent_hash: "TEXT", agent_files: "TEXT", agent_authority: "TEXT", mission_id: "TEXT",
+        admitted_at: "INTEGER", agent_from: "TEXT", agent_hash: "TEXT", agent_files: "TEXT", agent_authority: "TEXT", mission_id: "TEXT", turn_context: "TEXT",
       })) if (!columns.some(column => column.name === name)) await tx.exec(`ALTER TABLE inbound ADD COLUMN ${name} ${definition}`);
       const outboxColumns = await tx.all<{ name: string }>("PRAGMA table_info(outbox)");
       const subagentColumns = await tx.all<{ name: string }>("PRAGMA table_info(subagents)");
@@ -211,6 +212,8 @@ export class ThreadDO extends DurableObject<Env> {
       env: this.env, ctx: this.ctx, observedStorage: this.observedStorage, database: this.database, skills: this.skills, subagents: this.subagents,
       namespace: () => this.namespace(), models: () => this.models(), modelFetch: this.modelAlarm.fetch, loadSettings: fresh => this.loadSettings(fresh),
       installProjection: () => this.projection.install(), currentInput: (harness, read, id, context) => this.currentInput(harness, read, id, context),
+      prepareTurnContexts: (harness, read, id, context) => this.prepareTurnContexts(harness, read, id, context),
+      injectTurnContexts: (id, messages) => this.injectTurnContexts(id, messages),
       memoryBinding: (input, ns) => this.memoryBinding(input, ns), sessionGeneration: () => this.sessionGeneration(),
       agentSend: (input, args, seed, ticket) => this.sendAgentMessage(args, seed, input, undefined, ticket),
       agentReserve: async (input, args, seed, at) => {
@@ -352,10 +355,94 @@ export class ThreadDO extends DurableObject<Env> {
     return this.database.run("INSERT INTO events(at, kind, detail) VALUES (?, ?, ?)", Date.now(), kind, JSON.stringify(detail));
   }
 
+  private async prepareTurnContexts(harness: Harness, read: Pick<Harness, "snapshot">, conversationId: Conversation["id"], callContext: Context): Promise<void> {
+    const live = await read.snapshot(LiveDoc, conversationId, callContext);
+    if (!live?.run?.inputs.length) return;
+    const keys: string[] = [];
+    for (const id of live.run.inputs) {
+      const record = await (await harness.submission(id, callContext))?.status(callContext);
+      if (record?.requestId) keys.push(record.requestId);
+    }
+    if (!keys.length) return;
+    const turnId = `turn:${live.run.inputs[0]}`;
+    await this.database.transaction(async tx => {
+      for (const key of keys) await tx.run("UPDATE inbound SET turn_id = ? WHERE message_id = ?", turnId, key);
+    });
+    for (const key of keys) {
+      const row = await this.database.get<InboundRow>("SELECT * FROM inbound WHERE message_id = ?", key);
+      if (!row || row.turn_context !== null) continue;
+      const block = renderTurnContext(await this.turnContextSections(row));
+      await this.database.run("UPDATE inbound SET turn_context = ? WHERE message_id = ? AND turn_context IS NULL", block, key);
+    }
+  }
+
+  private async injectTurnContexts(conversationId: Conversation["id"], messages: readonly Message[]): Promise<{ messages: readonly Message[] } | undefined> {
+    const userTimestamps: number[] = [];
+    for (const message of messages) {
+      if (message.role === "user") userTimestamps.push(message.timestamp);
+    }
+    if (!userTimestamps.length) return undefined;
+    const minTs = Math.min(...userTimestamps);
+    const maxTs = Math.max(...userTimestamps);
+    const rows = await this.database.all<{ ts: number; content: string | null; content_type: string | null; turn_context: string }>(
+      `SELECT json_extract(e.record, '$.model[0].timestamp') AS ts,
+              json_extract(e.record, '$.model[0].content') AS content,
+              json_type(e.record, '$.model[0].content') AS content_type,
+              i.turn_context AS turn_context
+       FROM pi_entries e
+       JOIN pi_submissions s ON s.conversation_id = e.conversation_id
+         AND json_extract(s.record, '$.type') = 'input'
+         AND json_extract(s.record, '$.entry') = e.id
+       JOIN inbound i ON i.message_id = json_extract(s.record, '$.requestId')
+       WHERE e.conversation_id = ?
+         AND json_extract(e.record, '$.kind') = 'pi.user'
+         AND i.turn_context IS NOT NULL AND i.turn_context != ''
+         AND json_extract(e.record, '$.model[0].timestamp') BETWEEN ? AND ?
+       ORDER BY e.id ASC`,
+      conversationId, minTs, maxTs,
+    );
+    if (!rows.length) return undefined;
+    const textOfUser = (content: UserMessage["content"]): string =>
+      typeof content === "string" ? content : content.flatMap(b => (b.type === "text" ? [b.text] : [])).join("\n");
+    const rowText = (row: { content: string | null; content_type: string | null }): string | undefined => {
+      if (row.content === null) return undefined;
+      if (row.content_type !== "array") return row.content;
+      try {
+        return textOfUser(JSON.parse(row.content) as UserMessage["content"]);
+      } catch {
+        return undefined;
+      }
+    };
+    let cursor = 0;
+    let changed = false;
+    const next = messages.map(message => {
+      if (message.role !== "user") return message;
+      const rawText = textOfUser(message.content);
+      let matchedIndex = -1;
+      for (let i = cursor; i < rows.length; i++) {
+        const row = rows[i]!;
+        if (Number(row.ts) === message.timestamp && rowText(row) === rawText) {
+          matchedIndex = i;
+          break;
+        }
+      }
+      if (matchedIndex < 0) return message;
+      cursor = matchedIndex + 1;
+      const block = rows[matchedIndex]!.turn_context;
+      changed = true;
+      if (typeof message.content === "string") {
+        return { ...message, content: attachTurnContext(message.content, block) };
+      }
+      const blocks = message.content.map(part => part.type === "text" ? { ...part, text: escapeTurnContextTags(part.text) } : part);
+      return { ...message, content: [...blocks, { type: "text" as const, text: block }] };
+    });
+    return changed ? { messages: next } : undefined;
+  }
+
   private async turnContextSections(row: InboundRow): Promise<{ key: string; value?: string }[]> {
     const ns = await this.namespace();
     const owners = ownerIds(this.env);
-    const principal = await this.resolvePolicyPrincipal(row, { allowPendingTurn: true });
+    const principal = await this.resolvePolicyPrincipal(row, { readOnly: true });
     let identity: string;
     if (row.kind === "agent") {
       if (principal?.domain === "mission_continuation") {
@@ -406,9 +493,8 @@ export class ThreadDO extends DurableObject<Env> {
       whenBusy = !isWeb(row) && row.kind === "message" && active?.kind === "message" && !isWeb(active) && active.user_id === row.user_id && !inbox?.items.some(item => item.mode === "followUp") ? "steer" : "followUp";
       await this.database.run("UPDATE inbound SET when_busy = ? WHERE message_id = ?", whenBusy, row.message_id);
     }
-    const rawContent = row.kind === "message" && !isWeb(row)
+    const content = row.kind === "message" && !isWeb(row)
       ? await withReplyContext(this.database, scopeOf(targetOf(row)), row.platform_message_id, row.text) : row.text;
-    const content = appendTurnContext(rawContent, await this.turnContextSections(row));
     const submitted = await withTraceInput(row.message_id, () => root.submit({ type: "input", content, requestId: row.message_id, whenBusy }, context));
     await this.database.run("UPDATE inbound SET admitted_at = COALESCE(admitted_at, ?) WHERE message_id = ?", Date.now(), row.message_id);
     return submitted;
@@ -940,7 +1026,7 @@ export class ThreadDO extends DurableObject<Env> {
   }
 
   /** 全线程单一权限入口：按执行域与有效任务租约解析主体，不再由各工具各自判断 kind。 */
-  private async resolvePolicyPrincipal(input: InboundRow | undefined, { allowPendingTurn = false }: { allowPendingTurn?: boolean } = {}): Promise<PolicyPrincipal | undefined> {
+  private async resolvePolicyPrincipal(input: InboundRow | undefined, { readOnly = false }: { readOnly?: boolean } = {}): Promise<PolicyPrincipal | undefined> {
     if (!input) return;
     const generation = await this.sessionGeneration();
     const scope = await this.namespace();
@@ -948,7 +1034,7 @@ export class ThreadDO extends DurableObject<Env> {
     if (input.kind === "agent") {
       const child = input.agent_from ? childAddress(input.agent_from) : undefined;
       if (input.mission_id) {
-        if (child?.parent !== scope || (!input.turn_id && !allowPendingTurn)) return;
+        if (child?.parent !== scope || !input.turn_id) return;
         const access = await this.subagentAccess(child.id, true);
         const expectedChannel: "qq" | "web" = access?.origin.replyChannel ?? "qq";
         if (!access || access.origin.missionId !== input.mission_id || input.reply_channel !== expectedChannel) return;
@@ -962,7 +1048,7 @@ export class ThreadDO extends DurableObject<Env> {
         return {
           domain: "mission_continuation", scope: lease.scope, actor: lease.actor, owner: lease.owner,
           ...(lease.admin ? { admin: true as const } : {}), generation: lease.generation, replyChannel: lease.replyChannel,
-          missionId: lease.id, sourceChildId: child.id, turnId: input.turn_id ?? "", inputId: input.message_id,
+          missionId: lease.id, sourceChildId: child.id, turnId: input.turn_id, inputId: input.message_id,
         };
       }
       if (!await this.agentAuthority(input)) return;
@@ -971,7 +1057,7 @@ export class ThreadDO extends DurableObject<Env> {
         generation, replyChannel: "qq", ...(input.turn_id ? { turnId: input.turn_id } : {}), inputId: input.message_id,
       };
     }
-    if ((!input.turn_id && !allowPendingTurn) || input.user_id === input.self_id) return;
+    if (!input.turn_id || input.user_id === input.self_id) return;
     if (input.kind === "message") {
       const liveOwner = isWebAdmin(input) ? scope === "owner" : ownerIds(this.env).includes(input.user_id);
       if (scope === "owner" && !liveOwner) return;
@@ -984,6 +1070,12 @@ export class ThreadDO extends DurableObject<Env> {
         lease = await this.missions.resolve(existingId, {
           scope, generation, actor: input.user_id, replyChannel: input.reply_channel, liveOwner,
         });
+      } else if (readOnly) {
+        return {
+          domain: "direct_human", scope, actor: input.user_id, owner: liveOwner,
+          ...(isWebAdmin(input) ? { admin: true as const } : {}), generation, replyChannel: input.reply_channel,
+          missionId: "", turnId: input.turn_id, inputId: input.message_id,
+        };
       } else {
         try {
           lease = await this.missions.issue({
@@ -996,39 +1088,41 @@ export class ThreadDO extends DurableObject<Env> {
         }
       }
       if (!lease) return;
-      if (!input.mission_id) await this.database.run("UPDATE inbound SET mission_id = ? WHERE message_id = ? AND mission_id IS NULL", lease.id, input.message_id);
+      if (!readOnly && !input.mission_id) await this.database.run("UPDATE inbound SET mission_id = ? WHERE message_id = ? AND mission_id IS NULL", lease.id, input.message_id);
       return {
         domain: "direct_human", scope, actor: input.user_id, owner: liveOwner,
         ...(isWebAdmin(input) ? { admin: true as const } : {}), generation, replyChannel: input.reply_channel,
-        missionId: lease.id, turnId: input.turn_id ?? "", inputId: input.message_id,
+        missionId: lease.id, turnId: input.turn_id, inputId: input.message_id,
       };
     }
     if (input.kind === "subagent") {
-      const report = await this.subagentReportSource(input, allowPendingTurn);
+      const report = await this.subagentReportSource(input);
       if (!report) return;
-      try { await this.missions.bind(input.message_id, report.sourceAccess.missionId); }
-      catch (error) {
-        if (error instanceof Error && (error.message === "mission_revoked" || error.message === "mission_binding_conflict")) return;
-        throw error;
+      if (!readOnly) {
+        try { await this.missions.bind(input.message_id, report.sourceAccess.missionId); }
+        catch (error) {
+          if (error instanceof Error && (error.message === "mission_revoked" || error.message === "mission_binding_conflict")) return;
+          throw error;
+        }
+        if (!input.mission_id) await this.database.run("UPDATE inbound SET mission_id = ? WHERE message_id = ? AND mission_id IS NULL", report.sourceAccess.missionId, input.message_id);
       }
-      if (!input.mission_id) await this.database.run("UPDATE inbound SET mission_id = ? WHERE message_id = ? AND mission_id IS NULL", report.sourceAccess.missionId, input.message_id);
       return {
         domain: "mission_continuation", scope, actor: report.sourceAccess.authority.actor, owner: report.owner,
         ...(isWebAdmin(input) ? { admin: true as const } : {}), generation, replyChannel: report.sourceAccess.authority.replyChannel,
-        missionId: report.sourceAccess.missionId, sourceChildId: report.sourceId, turnId: input.turn_id ?? "", inputId: input.message_id,
+        missionId: report.sourceAccess.missionId, sourceChildId: report.sourceId, turnId: input.turn_id, inputId: input.message_id,
       };
     }
     if (input.kind === "schedule") {
       const liveOwner = isWebAdmin(input) ? scope === "owner" : ownerIds(this.env).includes(input.user_id);
       return {
         domain: "schedule_run", scope, actor: input.user_id, owner: liveOwner,
-        generation, replyChannel: input.reply_channel, turnId: input.turn_id ?? "", inputId: input.message_id,
+        generation, replyChannel: input.reply_channel, turnId: input.turn_id, inputId: input.message_id,
       };
     }
     if (input.kind === "event") {
       return {
         domain: "external_untrusted", scope, actor: input.user_id || "event", owner: false,
-        generation, replyChannel: input.reply_channel, turnId: input.turn_id ?? "", inputId: input.message_id,
+        generation, replyChannel: input.reply_channel, turnId: input.turn_id, inputId: input.message_id,
       };
     }
     return;
@@ -1288,8 +1382,8 @@ export class ThreadDO extends DurableObject<Env> {
     return { bytes };
   }
 
-  private async subagentReportSource(input: InboundRow | undefined, allowPendingTurn = false) {
-    if (input?.kind !== "subagent" || (!input.turn_id && !allowPendingTurn) || input.user_id === input.self_id || input.session_generation !== await this.sessionGeneration()) return;
+  private async subagentReportSource(input: InboundRow | undefined) {
+    if (input?.kind !== "subagent" || !input.turn_id || input.user_id === input.self_id || input.session_generation !== await this.sessionGeneration()) return;
     const sourceId = /^subagent-report:([0-9a-f-]{36}):/.exec(input.message_id)?.[1];
     if (!sourceId) return;
     const sourceAccess = await this.subagentAccess(sourceId, true);

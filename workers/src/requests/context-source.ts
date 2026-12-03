@@ -4,6 +4,7 @@ import { Check } from "typebox/value";
 import { CompactionPlan, type ContextHead } from "./context-types";
 import { captureCodemodeCatalog, type StoredCodemodeCatalog } from "./codemode-catalog";
 import { messageKey, textOf } from "./snapshot";
+import { escapeTurnContextTags, stripTurnContext } from "../prompt";
 import { classifyError } from "../shared/diagnostics";
 
 export type ContextOrigin = {
@@ -99,6 +100,12 @@ export function contextSource(storage: DurableObjectStorage, harness: () => Harn
 
 export function contextOrigin(view: ContextView, messages: readonly Message[], plan?: CompactionPlan): ContextOrigin {
   const head = view.head, actual = new Set(messages.map(messageKey)), tags = new Map<string, { summary: boolean; phase?: "retained" | "added" }>();
+  const enrichedUsers = new Map<string, string>();
+  for (const msg of messages) {
+    if (msg.role !== "user") continue;
+    const raw = textOf(msg), stripped = stripTurnContext(raw);
+    if (stripped !== raw) enrichedUsers.set(JSON.stringify([msg.role, msg.timestamp, stripped]), messageKey(msg));
+  }
   let capturedHead: ContextHead | undefined;
   // 后台摘要尚未出现在这次固定请求中时，不能提前标为已应用。
   const applied = CompactionEntry.is(head) && head.model?.some(message => actual.has(messageKey(message)));
@@ -111,8 +118,13 @@ export function contextOrigin(view: ContextView, messages: readonly Message[], p
     const entry = view.entries[index];
     if (!entry) return;
     for (const message of contribution) {
-      const key = messageKey(message);
-      if (!actual.has(key)) continue;
+      let key = messageKey(message);
+      if (!actual.has(key)) {
+        if (message.role !== "user") continue;
+        const matched = enrichedUsers.get(JSON.stringify([message.role, message.timestamp, escapeTurnContextTags(textOf(message))]));
+        if (!matched) continue;
+        key = matched;
+      }
       const summary = !!applied && entry.id === head?.id;
       tags.set(key, { summary, ...(!summary && capturedHead?.kind === "compaction" && capturedHead.plan
         ? { phase: Number(entry.id) <= capturedHead.plan.selectedThrough ? "retained" : "added" } : {}) });

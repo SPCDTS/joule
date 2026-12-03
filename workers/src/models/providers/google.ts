@@ -1,4 +1,5 @@
-import type { Api, Message, Model, ProviderStreams, SystemMessage, TranscriptContext } from "@earendil-works/pi-ai";
+import type { Api, Message, Model, ProviderStreams, SystemMessage, TranscriptContext, UserMessage } from "@earendil-works/pi-ai";
+type UserBlock = Exclude<UserMessage["content"], string>[number];
 import type { Provider } from "@earendil-works/pi-ai/models";
 import { lazyStream } from "@earendil-works/pi-ai/api/lazy";
 import { googleProvider } from "@earendil-works/pi-ai/providers/google";
@@ -32,16 +33,29 @@ function geminiModels(): readonly Model<"google-generative-ai">[] {
 function normalizeGoogleContents(contents: unknown): unknown {
   if (!Array.isArray(contents)) return contents;
   let mutated = false;
-  const next = contents.map((entry: unknown) => {
-    if (!isRecord(entry) || entry.role !== "model" || !Array.isArray(entry.parts)) return entry;
-    const hasSignature = entry.parts.some((p: unknown) => isRecord(p) && typeof p.thoughtSignature === "string" && p.thoughtSignature.length > 0);
-    if (hasSignature) return entry;
-    const idx = entry.parts.findIndex((p: unknown) => isRecord(p) && isRecord(p.functionCall));
-    if (idx < 0) return entry;
-    mutated = true;
-    const parts = entry.parts.map((p: unknown, i: number) => i === idx && isRecord(p) ? { ...p, thoughtSignature: SKIP_THOUGHT_SIGNATURE } : p);
-    return { ...entry, parts };
-  });
+  const next: unknown[] = [];
+  for (const entry of contents) {
+    let normalized = entry;
+    if (isRecord(entry) && entry.role === "model" && Array.isArray(entry.parts)) {
+      const hasSignature = entry.parts.some((p: unknown) => isRecord(p) && typeof p.thoughtSignature === "string" && p.thoughtSignature.length > 0);
+      if (!hasSignature) {
+        const idx = entry.parts.findIndex((p: unknown) => isRecord(p) && isRecord(p.functionCall));
+        if (idx >= 0) {
+          mutated = true;
+          const parts = entry.parts.map((p: unknown, i: number) => i === idx && isRecord(p) ? { ...p, thoughtSignature: SKIP_THOUGHT_SIGNATURE } : p);
+          normalized = { ...entry, parts };
+        }
+      }
+    }
+    const prev = next[next.length - 1];
+    if (isRecord(prev) && prev.role === "user" && Array.isArray(prev.parts)
+      && isRecord(normalized) && normalized.role === "user" && Array.isArray(normalized.parts)) {
+      mutated = true;
+      next[next.length - 1] = { ...prev, parts: [...prev.parts, ...normalized.parts] };
+      continue;
+    }
+    next.push(normalized);
+  }
   return mutated ? next : contents;
 }
 
@@ -71,10 +85,22 @@ function systemContentText(message: SystemMessage): string {
   return message.content.filter(block => block.type === "text").map(block => block.text).join("\n");
 }
 
+function lastNonSystemIndex(list: readonly Message[]): number {
+  for (let i = list.length - 1; i >= 0; i--) {
+    if (list[i]!.role !== "system") return i;
+  }
+  return -1;
+}
+
+function toUserBlocks(content: UserMessage["content"]): UserBlock[] {
+  if (typeof content === "string") return content.length > 0 ? [{ type: "text", text: content }] : [];
+  return [...content];
+}
+
 /**
  * Gemini 适配器会在发请求前把全部 system 消息折叠回首条 systemInstruction。
- * 为避免动态段（time / turn-identity / commitments 等）每次变化都击穿首条系统指令和整段历史缓存，
- * 保留首条系统消息字节不变，将后续连续 system 段的净文本差量按原位置转入 user 消息（并避开未闭合 toolCall 区间）；
+ * 当 skills / memory / persona / delegation / tools 等低频 system 段发生变化时，
+ * 保留首条系统消息字节不变，将后续连续 system 段的净文本差量按原位置并入相邻 user / toolResult 轮次（避开未闭合 toolCall 区间，且绝不产连续 role:"user"）；
  * 仅携带 toolsAdded / toolsRemoved 的工具存根保留原位以维持 getCurrentTools() 语义。
  */
 export function preserveGooglePrefixCache(context: TranscriptContext): TranscriptContext {
@@ -94,12 +120,14 @@ export function preserveGooglePrefixCache(context: TranscriptContext): Transcrip
   const deferredUpdates: { text: string; timestamp: number }[] = [];
 
   const appendUserUpdate = (text: string, timestamp: number) => {
-    const prev = out[out.length - 1];
+    const idx = lastNonSystemIndex(out);
+    const prev = idx >= 0 ? out[idx] : undefined;
     if (prev?.role === "user") {
-      const content = typeof prev.content === "string"
-        ? (prev.content.length > 0 ? [{ type: "text" as const, text: prev.content }, { type: "text" as const, text }] : [{ type: "text" as const, text }])
-        : [...prev.content, { type: "text" as const, text }];
-      out[out.length - 1] = { ...prev, content };
+      out[idx] = { ...prev, content: [...toUserBlocks(prev.content), { type: "text" as const, text }] };
+      return;
+    }
+    if (prev?.role === "toolResult") {
+      out[idx] = { ...prev, content: [...prev.content, { type: "text" as const, text }] };
       return;
     }
     out.push({ role: "user", content: text, timestamp });
@@ -118,6 +146,7 @@ export function preserveGooglePrefixCache(context: TranscriptContext): Transcrip
     if (message.role === "system") {
       const before = new Map(shown);
       const textParts: string[] = [];
+      const toolStubs: SystemMessage[] = [];
       let lastTimestamp = message.timestamp;
       let j = i;
       for (; j < messages.length && messages[j]!.role === "system"; j++) {
@@ -130,7 +159,7 @@ export function preserveGooglePrefixCache(context: TranscriptContext): Transcrip
           else shown.set(key, value);
         }
         if (sys.toolsAdded?.length || sys.toolsRemoved?.length) {
-          out.push({
+          toolStubs.push({
             role: "system",
             content: "",
             ...(sys.toolsAdded?.length ? { toolsAdded: sys.toolsAdded } : {}),
@@ -150,6 +179,7 @@ export function preserveGooglePrefixCache(context: TranscriptContext): Transcrip
         if (pendingToolCalls.size > 0) deferredUpdates.push({ text: deltaText, timestamp: lastTimestamp });
         else appendUserUpdate(deltaText, lastTimestamp);
       }
+      for (const stub of toolStubs) out.push(stub);
       i = j - 1;
       continue;
     }
@@ -164,6 +194,14 @@ export function preserveGooglePrefixCache(context: TranscriptContext): Transcrip
     if (pendingToolCalls.size > 0) {
       pendingToolCalls.clear();
       flushDeferred();
+    }
+    if (message.role === "user") {
+      const idx = lastNonSystemIndex(out);
+      const prev = idx >= 0 ? out[idx] : undefined;
+      if (prev?.role === "user") {
+        out[idx] = { ...prev, content: [...toUserBlocks(prev.content), ...toUserBlocks(message.content)] };
+        continue;
+      }
     }
     out.push(message);
     if (message.role === "assistant") {

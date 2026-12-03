@@ -89,9 +89,12 @@ describe("message context", () => {
       expect(frame.params.message?.[0]?.data.text).not.toContain("另一会话");
       reply(socket, frame.echo);
       expect(await running).toEqual({ status: "done" });
-      const entries = await runInDurableObject(thread, (_instance, state) => state.storage.sql.exec("SELECT * FROM pi_entries").toArray());
-      expect(JSON.stringify(entries)).toContain("本回合的人：owner 成员10000001(10000001)，会话：私聊(10000001)");
-      expect(JSON.stringify(entries)).toContain("qq_context");
+      const rows = await runInDurableObject(thread, (_instance, state) => ({
+        entries: state.storage.sql.exec("SELECT * FROM pi_entries").toArray(),
+        inbound: state.storage.sql.exec("SELECT turn_context FROM inbound").toArray(),
+      }));
+      expect(JSON.stringify(rows.inbound)).toContain("本回合的人：owner 成员10000001(10000001)，会话：私聊(10000001)");
+      expect(JSON.stringify(rows.entries)).toContain("qq_context");
     });
   
     it("returns send-rule rejections to the model without self history or outbox receipts", async () => {
