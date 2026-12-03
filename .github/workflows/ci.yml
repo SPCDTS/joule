@@ -137,6 +137,8 @@ jobs:
       - run: node scripts/deploy.mjs deployments/production.json --prepare-for-deploy
         working-directory: workers
         env:
+          MAIL_DOMAIN: ${{ vars.MAIL_DOMAIN }}
+          MAIL_ZONE_ID: ${{ vars.MAIL_ZONE_ID }}
           DEVICE_CLOUDFLARE_OAUTH_CLIENT_ID: ${{ vars.DEVICE_CLOUDFLARE_OAUTH_CLIENT_ID }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}

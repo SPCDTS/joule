@@ -446,6 +446,7 @@
     <ui-tabs-list class="subtabs" aria-label="任务与事件">
       <ui-tabs-tab value="ops-schedules"><button class="subtab" type="button">定时任务</button></ui-tabs-tab>
       <ui-tabs-tab value="ops-sources"><button class="subtab" type="button">事件来源</button></ui-tabs-tab>
+      <ui-tabs-tab value="ops-mail"><button class="subtab" type="button">Joule 邮箱</button></ui-tabs-tab>
       <ui-tabs-tab value="ops-events"><button class="subtab" type="button">审计事件</button></ui-tabs-tab>
     </ui-tabs-list>
   </div>
@@ -481,6 +482,30 @@
   </section>
   </ui-tabs-panel>
 
+  <ui-tabs-panel value="ops-mail" keep-mounted>
+    <section class="card">
+      <div class="section-head"><h2 class="h2">Joule 邮箱</h2><button class="btn" type="button" id="mail-refresh">刷新邮箱</button></div>
+      <form id="mail-create" class="row">
+        <label for="mail-local">邮箱名称</label><input id="mail-local" value="joule" maxlength="64" required pattern="[a-z0-9]+([._+\-][a-z0-9]+)*" autocomplete="off">
+        <span id="mail-domain"></span><button id="mail-create-button" class="btn" type="submit" disabled>创建邮箱</button>
+      </form>
+      <p id="mail-state" class="muted small" role="status"></p>
+      <div id="mail-inbox" hidden>
+        <label for="mail-address">当前邮箱</label> <select id="mail-address"></select>
+        <div id="mail-list" class="stack"></div>
+        <button id="mail-more" type="button" class="btn" hidden>更早的邮件</button>
+        <div id="mail-detail" class="stack" aria-live="polite"></div>
+        <details id="mail-compose" class="source form-disclosure"><summary>写邮件</summary>
+          <form id="mail-send" class="stack">
+            <div class="field"><label for="mail-to">收件人</label><input id="mail-to" type="email" maxlength="254" required></div>
+            <div class="field"><label for="mail-subject">主题</label><input id="mail-subject" maxlength="500" required></div>
+            <div class="field"><label for="mail-text">正文</label><textarea id="mail-text" rows="6" maxlength="100000" required></textarea></div>
+            <button id="mail-send-button" class="btn" type="submit">发送邮件</button>
+          </form>
+        </details>
+      </div>
+    </section>
+  </ui-tabs-panel>
   <ui-tabs-panel value="ops-sources" keep-mounted>
   <section class="card" id="sources-section">
     <div class="section-head"><h2 class="h2">事件来源</h2><span class="muted small">新事件经过滤、合并窗口、安静时段与每小时预算后投给 owner 线程；时间均为北京时间</span></div>

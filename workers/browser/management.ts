@@ -1,5 +1,6 @@
 import type { UiTabsElement } from "@ui-sdk/web";
 import { $, loadEvents, loadMemory, loadModel, loadSchedules, loadSettings, loadSkills, loadSources } from "./app";
+import { initMail, loadMail } from "./mail";
 import { loadMcpServers } from "./mcp-servers";
 import { loadCuaGrants } from "./cua-grants";
 import { loadSkillRuntime } from "./skill-runtime";
@@ -30,7 +31,8 @@ export function showManagement(view: string, subtab?: string) {
 export function loadManagement(view: string) {
   if (view === "models") return Promise.all([loadSettings(), loadModel(), loadMcpServers()]);
   if (view === "memory") return Promise.all([loadMemory(), loadSkills(), loadAccessPersona()]);
-  if (view === "operations") return Promise.all([loadEvents(), loadSchedules(), loadSources()]);
+  if (view === "operations") return Promise.all([loadEvents(), loadSchedules(), loadSources(),
+    (managementPages.operations as UiTabsElement).value === "ops-mail" && loadMail()]);
   if (view === "access") return loadAccess();
   return Promise.resolve();
 }
@@ -39,6 +41,11 @@ export function initManagement() {
   for (const page of $("view-manage").querySelectorAll<HTMLElement>("[data-management]")) {
     managementPages[page.dataset.management!] = page;
   }
+  initMail();
+  const operations = managementPages.operations as UiTabsElement;
+  operations.addEventListener("valuechange", event => {
+    if (!operations.hidden && event.detail.value === "ops-mail") void loadMail();
+  });
   const access = managementPages.access as UiTabsElement;
   access.addEventListener("valuechange", event => {
     if (!access.hidden) loadAccessSubtab(event.detail.value);

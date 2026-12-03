@@ -35,6 +35,11 @@ test('默认部署不连接维护者的资源，生产档案保留现有资源�
   assert.equal(config.name, 'cs-agent');
   assert.equal(config.r2_buckets[0].bucket_name, 'joule-bucket');
   assert.equal(config.vars.PUBLIC_ORIGIN, 'https://agent.spcdts.dev');
+  assert.equal(config.send_email, undefined);
+  const mail = deploymentConfig(base, profile, {MAIL_DOMAIN: 'mail.example.test', MAIL_ZONE_ID: 'a'.repeat(32)});
+  assert.deepEqual(mail.send_email, [{name: 'MAILER'}]);
+  assert.equal(mail.vars.MAIL_WORKER, profile.name);
+  assert.throws(() => deploymentConfig(base, profile, {MAIL_DOMAIN: 'mail.example.test'}), /MAIL_ZONE_ID/);
   assert.deepEqual(config.durable_objects, base.durable_objects);
   assert.deepEqual(config.migrations, base.migrations);
   assert.equal(config.migrations.at(-1).tag, 'v12');

@@ -4,6 +4,8 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createRegistry, type ToolExecutionApi } from "@earendil-works/pi-durable";
 import { DurableObjectSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import worker from "../src/index";
+import { rawKey } from "../src/mail/messages";
+import { ensureRoute } from "../src/mail/routing";
 import { EventsDO } from "../src/events/do";
 import { DEFAULT_SETTINGS, type SourceSettings } from "../src/events/model";
 import { DEFAULT_GITHUB } from "../src/github/model";
@@ -308,8 +310,8 @@ describe("events owner turns and gmail tools", () => {
     google.addMail(id, { subject: "Q4 预算确认", body: "请在周五前确认预算。" });
     await events().notify("gmail");
   }
-  const EVENT_TOOLS = ["send_message", "qq_context", "mem_search", "gmail_search", "gmail_read", "web_page", "read_skill"];
-  const WRITE_TOOLS = ["mem_remember", "mem_update", "mem_forget", "mem_profile", "gmail_send"];
+  const EVENT_TOOLS = ["send_message", "qq_context", "mem_search", "gmail_search", "gmail_read", "mail_list", "mail_read", "web_page", "read_skill"];
+  const WRITE_TOOLS = ["mem_remember", "mem_update", "mem_forget", "mem_profile", "gmail_send", "mail_send"];
   const SANDBOX_TOOLS = ["read", "write", "edit", "bash"];
   
   describe("event turns in the owner thread", () => {
@@ -365,6 +367,123 @@ describe("events owner turns and gmail tools", () => {
     });
   });
   
+  describe("Joule 自有邮箱", () => {
+    const address = "joule@mail.example.test", sender = "alice@example.test";
+    const admin = (path: string, body?: unknown, token = "synthetic-admin") => worker.fetch(new Request("https://test.invalid/admin/" + path, {
+      method: body ? "POST" : "GET", body: body ? JSON.stringify(body) : undefined,
+      headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+    }), { ...env, ADMIN_TOKEN: "synthetic-admin" });
+
+    it("管理台按地址建路由，重复投递只归档一次，正文、附件和原件均可取回", async () => {
+      let rule: unknown;
+      let creates = 0;
+      vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+        const req = new Request(input, init);
+        expect(req.headers.get("Authorization")).toBe("Bearer synthetic-test-token");
+        expect(new URL(req.url).pathname).toBe("/client/v4/zones/" + "a".repeat(32) + "/email/routing/rules");
+        if (req.method === "POST") {
+          creates++;
+          rule = await req.json();
+          expect(rule).toMatchObject({ enabled: true, matchers: [{ type: "literal", field: "to", value: address }], actions: [{ type: "worker", value: ["joule"] }] });
+          return Response.json({ success: true, result: rule });
+        }
+        return Response.json({ success: true, result: rule ? [rule] : [] });
+      });
+      expect((await admin("mailboxes", {local: "joule"}, "bad")).status).toBe(401);
+      expect(await (await admin("mailboxes", {local: "joule"})).json()).toEqual({address});
+      expect((await admin("mailboxes", {local: "joule"})).status).toBe(200);
+      expect(creates).toBe(1);
+      await expect(ensureRoute({...env, MAIL_DOMAIN: "abcdefghijklmnopqrstuv.example.test"}, "a".repeat(64))).rejects.toThrow("mail_address_too_long");
+      const raw = ["From: " + sender, "To: " + address, "Message-ID: <thread@example.test>", "Subject: =?utf-8?B?5rWL6K+V?=",
+        "Content-Type: multipart/mixed; boundary=x", "", "--x", "Content-Type: text/plain; charset=utf-8", "", "你好 Joule",
+        "--x", "Content-Type: text/plain", 'Content-Disposition: attachment; filename="test.txt"', "", "attachment", "--x--", ""].join("\r\n");
+      const reject = vi.fn();
+      const incoming = (to: string) => ({ from: sender, to, raw: new Response(raw).body!, rawSize: Buffer.byteLength(raw),
+        headers: new Headers({"Message-ID": "<thread@example.test>", "Reply-To": "Alice <reply@example.test>", Subject: "=?utf-8?B?5rWL6K+V?="}), setReject: reject } as unknown as ForwardableEmailMessage);
+      await worker.email(incoming("other@mail.example.test"), env);
+      expect(reject).toHaveBeenCalledWith("Unknown mailbox");
+      await worker.email(incoming(address), env);
+      await worker.email(incoming(address), env);
+      const {messages} = await events().mailList(address);
+      expect(messages).toHaveLength(1);
+      const id = messages[0].id;
+      expect(await (await admin("mail/messages/" + id)).json()).toMatchObject({message: {subject: "测试", sender, replyTo: "reply@example.test", mailbox: address}, text: expect.stringContaining("你好 Joule"), attachments: ["test.txt"]});
+      expect((await admin("mail/messages/" + id + "/raw", undefined, "bad")).status).toBe(401);
+      expect(new TextDecoder().decode(await (await admin("mail/messages/" + id + "/raw")).arrayBuffer())).toBe(raw);
+      expect(await sql("SELECT source FROM event_held WHERE source='mailbox'")).toHaveLength(1);
+      const seen = scriptedModel([{name:"mail_read",args:{id}}]);
+      await env.THREAD.getByName("owner").submit(input(41, "读一下刚收到的邮件", 10000001));
+      expect(seen.outputs[0]).toContain("你好 Joule");
+      const send = vi.fn().mockResolvedValue({messageId: "accepted"});
+      await runInDurableObject(events(), async (_instance, storage) => {
+        const service = new EventsDO(storage, {...env, MAILER: {send}});
+        const draft = {from: address, to: "REPLY@EXAMPLE.TEST", subject: "Re: 测试", text: "收到", replyToId: id, idempotencyKey: "reply-001"};
+        await expect(service.sendMail({...draft, to: sender})).rejects.toThrow("mail_invalid_reply");
+        const sent = await service.sendMail(draft);
+        const rawReply = await (await env.ASSETS.get(rawKey(sent.id)))!.text();
+        expect(rawReply).toContain("In-Reply-To: <thread@example.test>");
+        expect(rawReply).toContain("To: reply@example.test");
+      });
+      const large = new Uint8Array(4 * 1024 * 1024 + 1);
+      const big = { ...incoming(address), raw: new Response(large).body!, rawSize: large.length, headers: new Headers() };
+      await worker.email(big, env);
+      const latest = (await events().mailList(address)).messages[0];
+      expect((await env.ASSETS.head(rawKey(latest.id)))?.size).toBe(large.length);
+      expect(await (await admin("mail/messages/" + latest.id)).json()).toMatchObject({text: expect.stringContaining("下载完整邮件")});
+      // R2 已接受原件但 SQLite 尚未记账时，大件重投可仅凭首次归档补回索引。
+      await runInDurableObject(events(), (_instance, state) => { state.storage.sql.exec("DELETE FROM mail_message WHERE id=?", id); });
+      const replay = { ...incoming(address), rawSize: large.length, get raw(): ReadableStream<Uint8Array> { throw new Error("unexpected_body_read"); } };
+      replay.headers.set("Subject", "changed on retry");
+      await worker.email(replay, env);
+      expect(await events().mailMessage(id)).toMatchObject({subject: "测试", sender});
+      await env.ASSETS.delete(rawKey(id));
+      for (const suffix of ["", "/raw"]) {
+        const response = await admin("mail/messages/" + id + suffix);
+        expect(response.status).toBe(503);
+        expect(await response.json()).toEqual({error: "mail_archive_unavailable"});
+      }
+      seen.steps.push({name:"mail_read", args:{id}}, {name:"mail_send", args:{
+        from: address, to: sender, subject: "回复", text: "收到", replyToId: id, idempotencyKey: "wrong-recipient",
+      }});
+      await env.THREAD.getByName("owner").submit(input(42, "再读一次", 10000001));
+      expect(seen.outputs[1]).toContain("邮件归档暂时不可用");
+      expect(seen.outputs[2]).toContain("回复地址与原件不符");
+      rule = { enabled: true, matchers: [{ type: "literal", field: "to", value: address }], actions: [{ type: "forward", value: [sender] }] };
+      expect((await admin("mailboxes", {local: "joule"})).status).toBe(409);
+      expect(creates).toBe(1);
+    });
+
+    it("并发发信只投递一次，网络结果未知时重试复用归档", async () => {
+      const send = vi.fn().mockResolvedValue({messageId: "synthetic"});
+      const draft = {from: address, to: sender, subject: "进度", text: "已完成", idempotencyKey: "same-draft"};
+      await runInDurableObject(events(), async (_instance, state) => {
+        const box = new EventsDO(state, {...env, MAILER: {send}});
+        state.storage.sql.exec("INSERT INTO mail_address VALUES(?)", address);
+        const started = Promise.withResolvers<void>(), release = Promise.withResolvers<{messageId: string}>();
+        send.mockImplementationOnce(() => { started.resolve(); return release.promise; });
+        const firstCall = box.sendMail(draft), secondCall = box.sendMail(draft);
+        await started.promise;
+        const laterCall = box.sendMail(draft);
+        await expect(box.sendMail({...draft, text:"other"})).rejects.toThrow("mail_key_conflict");
+        release.resolve({messageId: "synthetic"});
+        const [first, second, later] = await Promise.all([firstCall, secondCall, laterCall]);
+        expect(first.status).toBe("sent");
+        expect(second).toEqual(first);
+        expect(later).toEqual(first);
+        expect(box.mailMessage(first.id)?.status).toBe("sent");
+        expect(await (await env.ASSETS.get(rawKey(first.id)))?.text()).toContain("From: " + address);
+        expect(send).toHaveBeenCalledTimes(1);
+        await expect(box.sendMail({...draft, text:"other"})).rejects.toThrow("mail_key_conflict");
+        send.mockRejectedValueOnce(new Error("connection lost"));
+        const uncertain = {...draft, idempotencyKey: "uncertain-key"};
+        expect((await box.sendMail(uncertain)).status).toBe("unknown");
+        expect((await new EventsDO(state, {...env, MAILER:{send}}).sendMail(uncertain)).status).toBe("unknown");
+        expect(send).toHaveBeenCalledTimes(2);
+        await expect(box.sendMail({...draft, from:sender})).rejects.toThrow("mail_invalid");
+      });
+    });
+  });
+
   describe("Gmail tools", () => {
     it("searches, then sends once per idempotencyKey in an owner message turn", async () => {
       const google = fakeGoogle();

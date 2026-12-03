@@ -67,6 +67,20 @@ function fixtures(messages) {
       };
     });
     if (path === "/admin/subagents/sample-child/history") return Response.json({ summary: "检查样例", status: "running", syncedAt: 2, entries: [] });
+    if (path === "/admin/mailboxes") {
+      if (method === "POST") { window.qaMailbox = JSON.parse(init.body).local + "@example.test"; return Response.json({ address: window.qaMailbox }); }
+      return Response.json({ configured: true, domain: "example.test", addresses: window.qaMailbox ? [window.qaMailbox] : [] });
+    }
+    if (path.startsWith("/admin/mail/")) {
+      const mail = { id: "a".repeat(64), seq: 1, mailbox: window.qaMailbox, recipient: window.qaMailbox,
+        sender: "Alice@Example.test", replyTo: "Alice@Example.test", subject: "进度", at: Date.now(), status: "received" };
+      if (path === "/admin/mail/messages") return Response.json({ messages: [mail], next: null });
+      if (path === "/admin/mail/messages/" + mail.id) return Response.json({message: mail, text: "请查收", attachments: []});
+      if (path === "/admin/mail/send") {
+        window.qaReply = JSON.parse(init.body);
+        return Response.json({...mail, status: "sent"});
+      }
+    }
     if (path.endsWith("/history")) return Response.json({ entries: [] });
     if (method === "POST" && path === "/admin/threads/owner/compact") {
       return new Promise(resolve => { window.qaFinishCompact = () => resolve(Response.json({})); });
@@ -148,7 +162,7 @@ async function test({ call, evaluate, errors }) {
 
   await navigate("/admin/?agent-test");
 
-  const views = { models: 3, memory: 4, operations: 3, access: 6 };
+  const views = { models: 3, memory: 4, operations: 4, access: 6 };
   for (const [view, expected] of Object.entries(views)) {
     await click('[data-view="' + view + '"]'); await settle();
     const labels = await evaluate(() => [...document.querySelectorAll('[role="tab"]')].filter(el => el.checkVisibility()).map(el => el.textContent.trim()));
@@ -173,6 +187,21 @@ async function test({ call, evaluate, errors }) {
     for (const entry of entries) assert.ok(entry.label, "缺少名称：" + JSON.stringify(entry));
     const tabs = entries.find(x => x.component === "tabs");
     assert.ok(tabs, "Agent 应能发现当前标签组");
+    if (view === "operations") {
+      await perform(tabs.ref, "setValue", ["Joule 邮箱"]);
+      await focus("#mail-local"); await key("Enter"); await settle();
+      assert.equal(await evaluate(() => document.querySelector("#mail-address").value), "joule@example.test");
+      assert.ok(await locate("#mail-list"));
+      await click("#mail-list button"); await settle();
+      await evaluate(() => [...document.querySelectorAll("#mail-detail button")].find(b => b.textContent === "回复来信").click());
+      await evaluate(() => {
+        document.querySelector("#mail-to").value = "alice@example.test";
+        document.querySelector("#mail-text").value = "收到";
+        document.querySelector("#mail-send").requestSubmit();
+      });
+      await settle();
+      assert.equal(await evaluate(() => window.qaReply.replyToId), "a".repeat(64));
+    }
     await perform(tabs.ref, "setValue", [labels.at(-1)]);
     assert.equal(await selected(), labels.at(-1));
   }
@@ -294,6 +323,8 @@ async function test({ call, evaluate, errors }) {
   await key("ArrowDown"); await key("ArrowDown"); await key("Enter");
   await point("#session-history-close"); assert.ok(await evaluate(s => document.activeElement.matches(s), more));
   assert.deepEqual(await evaluate(() => window.qaCalls.filter(c => c.method !== "GET" && c.path !== "/admin/live/ticket")), [
+    { path: "/admin/mailboxes", method: "POST" },
+    { path: "/admin/mail/send", method: "POST" },
     { path: "/admin/threads/owner/compact", method: "POST" },
   ]);
   assert.deepEqual(errors, []);

@@ -1,3 +1,4 @@
+import { receiveMail } from "./mail/messages";
 import { devicePairing } from "./cua/pairing";
 import { finishCuaSetup } from "./cua/setup";
 import { registerReverse } from "./mcp/reverse-route";
@@ -48,6 +49,7 @@ const CRONS: Record<string, (env: Env, scheduledTime: number) => Promise<void>> 
 };
 
 export default {
+  email: receiveMail,
   async fetch(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
     const url = new URL(request.url), path = url.pathname;
     if (request.method === "GET" && ["/admin/github/oauth/callback","/admin/github/callback"].includes(path)) {
