@@ -58,14 +58,14 @@
   </symbol>
 </svg>
 <div id="login" class="login" hidden>
-  <form id="login-form" class="card login-card" autocomplete="off">
+  <form id="login-form" class="card login-card">
     <div class="login-brand">
       <div class="wordmark"><img class="mark" src="/joule.png" alt="Joule">Joule</div>
       <span class="env-badge">ADMIN</span>
     </div>
     <div class="login-title">
       <h1>进入管理台</h1>
-      <p class="muted small">口令仅存于当前标签页会话，不会写入本地磁盘。</p>
+      <p class="muted small">验证后下发 HttpOnly 安全会话票据（30 天有效），前端不留存明文口令。</p>
     </div>
     <div class="field">
       <label for="login-token">管理口令（ADMIN_TOKEN）</label>

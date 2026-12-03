@@ -13,7 +13,15 @@ import { SKILL_RUNTIME_ROUTES } from "./skill-runtime-routes";
 import { accessRoutes } from "./access-routes";
 import { createMemoryAdminRoutes } from "./memory-routes";
 import { Type } from "typebox";
-import { authenticated } from "../auth";
+import {
+  authenticated,
+  authenticatedAdmin,
+  formatAdminSessionCookie,
+  issueAdminSession,
+  sameOriginAdminRequest,
+  secretsEqual,
+  verifyAdminSessionCookie,
+} from "../auth";
 import type { Env } from "../env";
 import { oauthErrorCode } from "../mcp/oauth-fetch";
 import { ModelSelectionSchema, QQ_ID, SettingsSchema, type Settings } from "../settings";
@@ -183,6 +191,45 @@ export const ADMIN_ROUTES: AdminRoute[] = [
     handle: async () => new Response(ADMIN_PAGE_HTML, { headers: { ...API_HEADERS, "Content-Security-Policy": CSP, "Content-Type": "text/html; charset=utf-8" } }) },
   { method: "GET", path: "/admin/app.js", public: true,
     handle: async () => new Response(ADMIN_APP_JS, { headers: { ...API_HEADERS, "Content-Security-Policy": CSP, "Content-Type": "text/javascript; charset=utf-8" } }) },
+  { method: "GET", path: "/admin/session", public: true, handle: async ({ env, request, url }) => {
+    if (!env.ADMIN_TOKEN) return plain("unauthorized", 401);
+    if (request.headers.get("Authorization") !== null) {
+      return await authenticated(request, env.ADMIN_TOKEN) ? json({ ok: true, session: "bearer" }) : plain("unauthorized", 401);
+    }
+    const verified = verifyAdminSessionCookie(request, env.ADMIN_TOKEN);
+    if (!verified) return plain("unauthorized", 401);
+    if (verified.shouldRenew) {
+      const renewed = issueAdminSession(env.ADMIN_TOKEN);
+      return Response.json({ ok: true, session: renewed.sessionId }, {
+        status: 200,
+        headers: { ...API_HEADERS, "Set-Cookie": formatAdminSessionCookie(url, renewed.ticket, renewed.maxAge) },
+      });
+    }
+    return json({ ok: true, session: verified.sessionId });
+  } },
+  { method: "POST", path: "/admin/session", public: true, handle: async ({ env, request, url }) => {
+    if (!env.ADMIN_TOKEN) return plain("unauthorized", 401);
+    if (!sameOriginAdminRequest(request, url)) return plain("forbidden", 403);
+    const { token } = await body(request, Type.Object({ token: Type.String({ minLength: 1, maxLength: 512 }) }, strict), 4096);
+    if (!secretsEqual(token, env.ADMIN_TOKEN)) {
+      return new Response("unauthorized", {
+        status: 401,
+        headers: { ...API_HEADERS, "Content-Type": "text/plain; charset=utf-8", "Set-Cookie": formatAdminSessionCookie(url, null) },
+      });
+    }
+    const issued = issueAdminSession(env.ADMIN_TOKEN);
+    return Response.json({ ok: true, session: issued.sessionId }, {
+      status: 200,
+      headers: { ...API_HEADERS, "Set-Cookie": formatAdminSessionCookie(url, issued.ticket, issued.maxAge) },
+    });
+  } },
+  { method: "DELETE", path: "/admin/session", public: true, handle: async ({ request, url }) => {
+    if (!sameOriginAdminRequest(request, url)) return plain("forbidden", 403);
+    return Response.json({ ok: true }, {
+      status: 200,
+      headers: { ...API_HEADERS, "Set-Cookie": formatAdminSessionCookie(url, null) },
+    });
+  } },
 
   { method: "POST", path: "/admin/diagnostics/model-egress", handle: async ({ env }) => json(await env.THREAD.getByName("owner").modelEgressDiagnostics()) },
   { method: "GET", path: "/admin/logs", handle: async ({ env, url }) => json(await env.REQUESTS.getByName("main").queryLogs(diagQuery(url))) },
@@ -534,7 +581,7 @@ export async function handleAdmin(request: Request, env: Env, ctx?: ExecutionCon
   for (const route of ADMIN_ROUTES) {
     const params = route.method === request.method ? match(route.path, path) : undefined;
     if (!params) continue;
-    if (!route.public && !await authenticated(request, env.ADMIN_TOKEN)) return plain("unauthorized", 401);
+    if (!route.public && !await authenticatedAdmin(request, env.ADMIN_TOKEN)) return plain("unauthorized", 401);
     try { return await route.handle({ env, ctx, request, url, params }); }
     catch (error) {
       if (error instanceof Error && error.message.includes("view_pending")) return json({error:"view_pending"}, 503);

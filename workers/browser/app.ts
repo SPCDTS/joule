@@ -5,8 +5,8 @@ import type { Static } from "typebox";
 import type { RefreshDiagnostic } from "./api";
 import { $, input, el, clear, pill } from "./dom";
 export { $, input, el, clear, pill } from "./dom";
-import { api, readApi, ApiError, readToken, writeToken } from "./api";
-export { api, ApiError, readToken, writeToken } from "./api";
+import { api, readApi, ApiError, loginSession, logoutSession, readToken, restoreSession } from "./api";
+export { adminFetch, api, ApiError, readToken, writeToken } from "./api";
 import { chooseSubagent, consoleView, cs, renderConsoleThreads, resetConsole, startConsole } from "./console";
 import { loadManagement } from "./management";
 import { openHistory, resetThread } from "./sessions";
@@ -151,6 +151,8 @@ export function showLogin(message: string) {
   resetConsole();
   clearInterval(state.timer);
   state.timer = undefined;
+  clearTimeout(state.noticeTimer);
+  state.noticeTimer = undefined;
   $("schedule-dialog").close();
   $("ops-detail").close();
   $("app").hidden = true;
@@ -1125,16 +1127,24 @@ export async function mcpRefresh(server: string) {
   refresh();
 }
 
-export function initApp() {
-  $("login-form").addEventListener("submit", event => {
+export function initApp(): Promise<void> {
+  $("login-form").addEventListener("submit", async event => {
     event.preventDefault();
     const value = $("login-token").value.trim();
     $("login-token").value = "";
     if (!value) return;
-    writeToken(value);
-    start();
+    const submitBtn = $("login-form").querySelector<HTMLButtonElement>("button[type='submit']");
+    if (submitBtn) submitBtn.disabled = true;
+    try {
+      if (await loginSession(value)) start();
+      else showLogin("口令无效或已失效，请重新输入");
+    } catch (error) {
+      showLogin(describe(error));
+    } finally {
+      if (submitBtn) submitBtn.disabled = false;
+    }
   });
-  $("logout").addEventListener("click", () => { writeToken(null); showLogin("已登出"); });
+  $("logout").addEventListener("click", () => { void logoutSession(); showLogin("已登出"); });
   $("ev-thread").addEventListener("change", () => selectThread($("ev-thread").value));
   $("ev-result").addEventListener("change", () => { state.eventResult = $("ev-result").value; resetEvents(); });
   $("ev-refresh").addEventListener("click", () => { loadEvents().catch(fail); });
@@ -1179,5 +1189,6 @@ export function initApp() {
   $("status").addEventListener("click", () => { $("status").hidden = true; });
   renderScheduleFilters();
   renderKinds();
-  if (readToken()) start(); else showLogin("");
+  if (readToken()) { start(); return Promise.resolve(); }
+  return restoreSession().then(ok => { if (ok) start(); else showLogin(""); });
 }
