@@ -10,9 +10,12 @@ export const McpAuthoritySchema = Type.Object({
   kind: Type.Union([Type.Literal("message"), Type.Literal("schedule"), Type.Literal("event"), Type.Literal("subagent"), Type.Literal("agent")]),
   scope: Type.String(), actor: Type.String(), owner: Type.Boolean(), generation: Type.Integer({ minimum: 0 }),
   replyChannel: Type.Union([Type.Literal("web"), Type.Literal("qq")]), subagentId: Type.Optional(Type.String()),
+  // 父会话处理汇报时，由宿主保存原入站 ID，审批重放用它重新解析任务租约。
+  continuationInputId: Type.Optional(Type.String()),
 });
 export type McpAuthority = Static<typeof McpAuthoritySchema>;
 export type McpCapabilitySnapshot = {
+  grantRevisions?: Record<string, string>;
   cua?: { revision:string; spaces:string[]; grants?:Record<string,string>; native?:1; caps?:Record<string,Record<string,string>> };
   scope: string; actor: string; generation: number; replyChannel: "web" | "qq"; catalogJson: string; tools: string[]; resourceAllow?: { server: string; prefixes: string[] }[]; environments?: { server: string; access: EnvironmentAccess }[];
 };
@@ -33,7 +36,7 @@ export type McpAuthorization = TurnKind | McpAuthority | undefined;
 export function mcpAuthority(value: McpAuthorization): McpAuthority | undefined {
   return typeof value === "string" ? { kind: value, scope: "owner", actor: "owner", owner: true, generation: 0, replyChannel: "qq" } : value;
 }
-export function sameMcpOrigin(authority: McpAuthority, snapshot: McpCapabilitySnapshot): boolean {
+export function sameMcpOrigin(authority: McpAuthority, snapshot: Pick<McpCapabilitySnapshot, "scope" | "actor" | "generation" | "replyChannel">): boolean {
   return authority.scope === snapshot.scope && authority.actor === snapshot.actor && authority.generation === snapshot.generation
     && authority.replyChannel === snapshot.replyChannel;
 }
@@ -86,18 +89,21 @@ export function narrowMcpSnapshot(fresh: McpCapabilitySnapshot, parent: McpCapab
         : {}),
     };
   })();
+  const grantRevisions = Object.fromEntries(Object.entries(fresh.grantRevisions ?? {}).filter(([server, revision]) =>
+    parent.grantRevisions?.[server] === revision));
+  const validGrant = (server: string) => !fresh.scope.startsWith("private:") || server === "cua" || Object.hasOwn(grantRevisions, server);
   const resourceAllow = (fresh.resourceAllow ?? [])
     .map(({ server, prefixes }) => {
       const parentPrefixes = parent.resourceAllow?.find(entry => entry.server === server)?.prefixes ?? [];
       return { server, prefixes: prefixes.filter(prefix => parentPrefixes.some(allowed => prefix === allowed || prefix.startsWith(allowed))) };
     })
-    .filter(entry => entry.prefixes.length > 0);
-  const environments = (fresh.environments ?? []).map(({ server, access }) => ({
+    .filter(entry => entry.prefixes.length > 0 && validGrant(entry.server));
+  const environments = (fresh.environments ?? []).filter(entry => validGrant(entry.server)).map(({ server, access }) => ({
     server,
     access: intersectEnvironments(access, parent.environments?.find(entry => entry.server === server)?.access ?? noEnvironments()),
   }));
   const catalogs = snapshotCatalogs(fresh).flatMap(catalog => {
-    if (catalog.serverId === "cua" && !cua) return [];
+    if (!validGrant(catalog.serverId) || catalog.serverId === "cua" && !cua) return [];
     const tools = catalog.tools.filter(tool => allowedTools.has(toolNames(catalog, tool).nativeName));
     if (!tools.length && !resourceAllow.some(entry => entry.server === catalog.serverId)) return [];
     return [{ ...catalog, tools }];
@@ -110,6 +116,7 @@ export function narrowMcpSnapshot(fresh: McpCapabilitySnapshot, parent: McpCapab
     catalogJson: JSON.stringify(catalogs),
     tools: catalogs.flatMap(catalog => catalog.tools.map(tool => toolNames(catalog, tool).nativeName)),
     resourceAllow,
+    ...(fresh.grantRevisions ? {grantRevisions} : {}),
     environments,
     ...(cua ? { cua } : {}),
   };

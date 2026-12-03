@@ -383,11 +383,70 @@ test('点击添加设备新增待接入设备卡，支持切换系统、预选�
   assert.deepEqual(deviceGrantWrites, [{ space: newSpace, scopes: [scope], expectedRevision: 'test' }]);
 });
 
-test('MCP 群授权编辑器回显、保留并可切换 toolApproval（默认免重复确认）', async t => {
+test('QQ 用户授权表单可以单独授予并撤销本人工作区', async t => {
+  const page = mountDom(ADMIN_PAGE_HTML, { token: 'synthetic-admin' });
+  const ui = await bundleModule('browser/access.ts');
+  const byId = id => page.document.getElementById(id);
+  let grants = [];
+  t.mock.method(globalThis, 'fetch', async (path, init) => {
+    if (path === '/admin/grants' && init.method === 'POST') {
+      const input = JSON.parse(init.body);
+      assert.deepEqual(input, { user: 'qq:10000003', caps: ['workspace'], targets: [] });
+      grants = [{ ...input, expired: false }];
+    } else if (path === '/admin/grants/revoke') {
+      assert.deepEqual(JSON.parse(init.body), { user: 'qq:10000003' });
+      grants = [];
+    } else assert.equal(path, '/admin/grants');
+    return Response.json({ grants });
+  });
+  ui.initAccess();
+  byId('access-grant-user').value = '10000003';
+  byId('access-grant-send').checked = false;
+  byId('access-grant-workspace').checked = true;
+  byId('access-grant-form').dispatchEvent(new page.window.Event('submit', { cancelable: true }));
+  await page.settle();
+  assert.match(byId('access-grants').textContent, /本人私聊工作区/);
+  await page.click(buttonWithText(byId('access-grants'), '撤销'));
+  assert.equal(grants.length, 0);
+});
+
+test('按账号汇总四类授权，切换账号会清空过期查询结果', async t => {
+  const page = mountDom(ADMIN_PAGE_HTML, { token: 'synthetic-admin' });
+  const ui = await bundleModule('browser/access.ts');
+  const byId = id => page.document.getElementById(id);
+  const late = Promise.withResolvers();
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async path => {
+    const url = new URL(path, 'https://fixture.test');
+    assert.equal(url.pathname, '/admin/permissions');
+    const target = url.searchParams.get('user');
+    if (++calls === 1) await late.promise;
+    return Response.json({user: target, scope: 'private:' + target.slice(3), isOwner:false, caps:['workspace'], expiresAt:null,
+      targets:[], devices:[{id:'android:sample',caps:['screen']}], skills:['shop'], mcp:[{server:'notion',status:'expired',
+      tools:['search'],resources:[],environments:[],expiresAt:1,toolApproval:'required',environmentApproval:'none'}]});
+  });
+  ui.initAccess();
+  const form = byId('permission-query'), user = byId('permission-user');
+  for (const value of ['10000003','10000004']) {
+    user.value = value;
+    user.dispatchEvent(new page.window.Event('input', {bubbles:true}));
+    form.dispatchEvent(new page.window.Event('submit', {cancelable:true}));
+    await page.settle();
+  }
+  const result = byId('permission-result');
+  for (const expected of ['10000004','本人私聊工作区','android:sample','shop','notion','已到期']) assert.ok(result.textContent.includes(expected));
+  late.resolve();
+  await page.settle();
+  assert.ok(!result.textContent.includes('10000003'));
+  page.document.dispatchEvent(new page.window.Event('joule-logout'));
+  assert.equal(result.textContent, '');
+});
+
+for (const scope of ['group:200000001', 'private:10000003']) test(`MCP ${scope} 授权编辑器回显、保留并可切换 toolApproval`, async t => {
   const page = mountDom(ADMIN_PAGE_HTML, { token: 'synthetic-admin' });
   const mcpUi = await bundleModule('browser/mcp.ts');
   const byId = id => page.document.getElementById(id);
-  const scope = 'group:200000001', server = 'notion';
+  const server = 'notion';
   let currentGrant = {
     server,
     tools: ['notion-search', 'notion-create-pages'],
@@ -419,7 +478,7 @@ test('MCP 群授权编辑器回显、保留并可切换 toolApproval（默认免
     if (path.startsWith('/admin/mcp/access?')) {
       if (init?.method === 'PUT') {
         const body = JSON.parse(init.body);
-        writes.push(body);
+        writes.push({ ...body, scope: new URL(path, "https://fixture.test").searchParams.get("scope") });
         currentGrant = { ...currentGrant, ...body.input, revision: 'rev-' + (writes.length + 1) };
         return Response.json({ grant: currentGrant });
       }
@@ -440,6 +499,7 @@ test('MCP 群授权编辑器回显、保留并可切换 toolApproval（默认免
   assert.match(byId('mcp-access-tools').textContent, /每次审批/);
 
   await mcpUi.mcpUiSave(false, byId('mcp-access-save'));
+  assert.equal(writes[0].scope, scope);
   assert.equal(writes[0].input.toolApproval, 'required');
   assert.equal(toolSelect.value, 'required');
 

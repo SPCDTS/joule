@@ -1,7 +1,7 @@
 import type { AdminCursor } from "./admin/pagination";
 import { Type, type Static } from "typebox";
 import { Check } from "typebox/value";
-import { digest } from "./grants";
+import { digest } from "./auth/grants";
 import type { Target } from "./policy";
 
 const strict = { additionalProperties: false };

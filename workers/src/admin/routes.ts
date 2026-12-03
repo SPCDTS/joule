@@ -4,7 +4,7 @@ import { healthReport } from "./health";
 import { threadView, workspaceView } from "./read-views";
 import { ADMIN_PAGE_SIZE } from "./pagination";
 import { workspaceRoutes } from "./workspace-routes";
-import { createMcpAdminRoutes } from "./mcp-routes";
+import { PERMISSION_ROUTES } from "../auth/routes";
 import { MAIL_ROUTES } from "./mail-routes";
 import { CLOUDFLARE_ROUTES } from './cloudflare-routes';
 import { MCP_SERVER_ROUTES } from "./mcp-servers-routes";
@@ -160,7 +160,7 @@ export const ADMIN_ROUTES: AdminRoute[] = [
     return {list:()=>view.list(),download:input=>view.download(input),
       resetRuntime:()=>stub.workspaceResetRuntime(thread),inspectChild:input=>view.inspectChild(input),mergeChild:input=>stub.workspaceMergeChild(thread,input)};
   }}),
-  ...createMcpAdminRoutes((ctx, scope) => ctx.env.THREAD.getByName(scope), (ctx, scope) => threadView(ctx.env, scope)),
+  ...PERMISSION_ROUTES,
   ...createMemoryAdminRoutes((ctx, ns) => ctx.env.THREAD.getByName(ns), (ctx, ns) => threadView(ctx.env, ns)),
 
   { method: "GET", path: new RegExp("^/admin/threads/(?<key>" + THREAD_KEY + ")/history$"), handle: async ({ env, params, url }) => {
@@ -278,10 +278,11 @@ export const ADMIN_ROUTES: AdminRoute[] = [
     const bridge = env.BRIDGE.getByName("napcat"), owner = threadView(env, "owner"), registry = env.REGISTRY.getByName("main");
     const unavailable = () => ({ error: "unavailable" as const });
     // 定时与事件只给总览卡片一行小字，任一个 DO 出错都不能拖垮整页。
-    const [status, list, model, accounts, counts, schedule, events] = await Promise.all([
+    const [status, list, model, accounts, counts, schedule, events, workspaceScopes] = await Promise.all([
       bridge.status(), bridge.threadList(), registry.modelStatus(), registry.status(), owner.mcpToolCounts().catch(() => null),
-      env.SCHEDULE.getByName("main").status().catch(unavailable), env.EVENTS.getByName("main").health().catch(unavailable),
+      env.SCHEDULE.getByName("main").status().catch(unavailable), env.EVENTS.getByName("main").health().catch(unavailable), registry.privateWorkspaceScopes().catch(() => []),
     ]);
+    const privateWorkspaces = new Set(workspaceScopes);
     const { threads: _keys, sendRules, ...connection } = status;
     // owner 线程总是列出，Bridge 还没见过 owner 私聊时也能从面板查看它的事件与记忆。
     const keys = list.some(thread => thread.key === "owner") ? list : [{ key: "owner", seenAt: 0, name: undefined }, ...list];
@@ -289,8 +290,8 @@ export const ADMIN_ROUTES: AdminRoute[] = [
     const threads = await Promise.all(keys.map(async ({ key, name, seenAt }) => {
       let stats;
       try { stats = await threadView(env, key).stats(); } catch (error) { stats = { error: error instanceof Error && error.message.includes("view_pending") ? "view_pending" : "unavailable" }; }
-      // 主人与群会话各有独立 Linux 沙箱；读取状态不会启动容器。
-      const sandbox = key === "owner" || key.startsWith("group:") ? await env.SANDBOX.getByName(key).status().catch(() => "unavailable" as const) : undefined;
+      // 读取已获工作区权限的会话状态不会启动容器。
+      const sandbox = key === "owner" || key.startsWith("group:") || privateWorkspaces.has(key) ? await env.SANDBOX.getByName(key).status().catch(() => "unavailable" as const) : undefined;
       return { key, ...(name ? { name } : {}), kind: threadKind(key), seenAt, stats, ...(sandbox ? { sandbox } : {}) };
     }));
     return json({ commit: env.JOULE_COMMIT, bridge: connection, model, sendRules, threads, schedule, events,

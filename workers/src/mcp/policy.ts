@@ -3,6 +3,7 @@ import type { SqliteDatabase } from "@earendil-works/chord/sqlite";
 import type { ToolExecutionResult } from "@earendil-works/pi-durable";
 import { Type, type Static } from "typebox";
 import { Check } from "typebox/value";
+import { isQqConversationScope } from "../shared/qq-scope";
 import { MCP_CONFIG, type McpConfig, type McpLimits, type McpServerConfig } from "./config";
 import type { McpAuthority } from "./access";
 import { mcpApprovalRequired } from "../auth/policy";
@@ -29,11 +30,14 @@ export type McpApproval = {
  created_at: number; decided_by: string | null; decided_at: number | null; result_json: string | null;
 };
 export type McpCallClaim = { authority: McpAuthority; server: string; name: string; contract: string; args: unknown; operationId: string };
-// Opening private-scope approvals does not open generic MCP grants or historical unrelated approvals.
-export function reviewableScopeRow(row:Pick<McpApproval,'scope'|'server_id'|'args_json'|'tool_name'>) {
+// 旧私聊只有 Android 审批合法。普通 MCP 仅展示经新授权链路创建的审批。
+export function reviewableScopeRow(row:Pick<McpApproval,'scope'|'server_id'|'args_json'|'tool_name'|'authority_json'>) {
  if(row.server_id==='android')return false; // never resume a retired service approval
  if(!row.scope.startsWith('private:'))return true;
- if(row.server_id!=='cua' || !/^mcp_cua_call_tool_[0-9a-f]{12}$/.test(row.tool_name))return false;
+ if(row.server_id!=='cua') {
+   try { return JSON.parse(row.authority_json).privateToolGrant === true; } catch { return false; }
+ }
+ if(!/^mcp_cua_call_tool_[0-9a-f]{12}$/.test(row.tool_name))return false;
  try {const a=JSON.parse(row.args_json);return typeof a?.space==='string' && /^android:[a-z0-9-]{1,48}$/.test(a.space) && a.service==='driver';}catch{return false;}
 }
 type Claim = { kind: "execute"; id: string } | { kind: "result"; result: ToolExecutionResult } | { kind: "pending"; approval: McpApproval };
@@ -49,6 +53,8 @@ const Result = Type.Object({ isError: Type.Optional(Type.Boolean()), structuredO
 
 // 旧的人类通配符不自动授予 Agent；会话主体必须显式列入当前 grant。
 function actorAllowed(grant: McpGrant, authority: McpAuthority): boolean {
+ if (authority.scope.startsWith("private:") && (authority.scope !== `private:${authority.actor}` || authority.replyChannel !== "qq"
+   || authority.kind !== "message" && authority.kind !== "subagent")) return false;
  return grant.actors.includes(authority.actor) || authority.kind !== "agent" && grant.actors.includes("*");
 }
 
@@ -99,7 +105,7 @@ export class McpPolicyStore {
  async setGrant(scope: string, serverId: string, input: unknown, expected: string) {
   await this.initialize();
   const server = this.config.servers.find(s => s.enabled && s.id === serverId);
-  if (!/^group:[1-9][0-9]{0,19}$/.test(scope) || !server || !Check(GrantInput, input)
+  if (!isQqConversationScope(scope) || !server || !Check(GrantInput, input)
     || input.tools.some(name => !server.tools.allow.includes(name))
     || input.resourceAllow.some(prefix => !server.resourceAllow.some(allowed => prefix.startsWith(allowed)))) throw new McpPolicyError("invalid");
   return this.db.transaction(async tx => {
@@ -109,7 +115,7 @@ export class McpPolicyStore {
     ...(input.environments ? { environments: [...input.environments].sort() } : {}), ...(input.environmentApproval ? { environmentApproval: input.environmentApproval } : {}),
     ...(input.toolApproval ? { toolApproval: input.toolApproval } : {}),
     ...(server.access.revision ? { serverRevision: server.access.revision } : {}) };
-   const grant = { ...payload, revision: digest(payload).slice(0, 16) };
+   const grant = { ...payload, revision: scope.startsWith("private:") ? crypto.randomUUID() : digest(payload).slice(0, 16) };
    await tx.run("UPDATE mcp_approvals SET status='rejected',decided_by='grant_changed',decided_at=? WHERE scope=? AND server_id=? AND status IN ('pending','approved')", this.now(), scope, serverId);
    await tx.run("INSERT INTO mcp_access(scope,server_id,value_json,revision) VALUES (?,?,?,?) ON CONFLICT(scope,server_id) DO UPDATE SET value_json=excluded.value_json,revision=excluded.revision",
     scope, serverId, JSON.stringify(grant), grant.revision);
@@ -120,7 +126,7 @@ export class McpPolicyStore {
   if (authority.scope === "owner") return authority.kind === "agent"
     ? tool !== undefined && server.tools.eventAllow.includes(tool)
     : authority.owner && (authority.kind !== "event" || tool !== undefined && server.tools.eventAllow.includes(tool));
-  if (authority.kind === "event" || !authority.scope.startsWith("group:")) return false;
+  if (authority.kind === "event" || !isQqConversationScope(authority.scope)) return false;
   const grant = await this.grant(authority.scope, server.id);
   return !!grant && this.matches(server, grant) && (grant.expiresAt === null || grant.expiresAt > this.now()) && actorAllowed(grant, authority)
    && (tool !== undefined ? grant.tools.includes(tool) : uri !== undefined ? grant.resourceAllow.some(prefix => uri.startsWith(prefix)) : grant.resourceAllow.length > 0);
@@ -145,7 +151,7 @@ export class McpPolicyStore {
  }
  async resourcePrefixes(authority: McpAuthority, server: McpServerConfig): Promise<string[]> {
   if (authority.scope === "owner") return authority.owner && authority.kind !== "event" && authority.kind !== "agent" ? server.resourceAllow : [];
-  if (authority.kind === "event" || !authority.scope.startsWith("group:")) return [];
+  if (authority.kind === "event" || !isQqConversationScope(authority.scope)) return [];
   const grant = await this.grant(authority.scope, server.id);
   return grant && this.matches(server, grant) && (grant.expiresAt === null || grant.expiresAt > this.now()) && actorAllowed(grant, authority)
     ? grant.resourceAllow.filter(prefix => server.resourceAllow.some(global => prefix.startsWith(global))) : [];
@@ -181,7 +187,7 @@ export class McpPolicyStore {
    if (approvalRequired && !approval) {
     approval = await tx.get<McpApproval>(`INSERT INTO mcp_approvals(id,scope,actor,generation,reply_channel,server_id,tool_name,contract,args_json,authority_json,
       operation_id,payload_digest,expires_at,status,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,'pending',?) RETURNING *`,
-      id, a.scope, a.actor, a.generation, a.replyChannel, call.server, call.name, call.contract, JSON.stringify(call.args), JSON.stringify(a), call.operationId, payload, now + 10 * 60_000, now);
+      id, a.scope, a.actor, a.generation, a.replyChannel, call.server, call.name, call.contract, JSON.stringify(call.args), JSON.stringify(a.scope.startsWith("private:") && call.server !== "cua" ? { ...a, privateToolGrant: true } : a), call.operationId, payload, now + 10 * 60_000, now);
     if (!approval) throw new McpPolicyError("invalid");
    }
    if (approval) {

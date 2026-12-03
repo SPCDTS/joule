@@ -11,6 +11,7 @@ import worker from "../src/index";
 import { RegistryDO } from "../src/registry";
 import { threadWithBindings } from "./thread-fixture";
 import { MCP_CONFIG } from "../src/mcp/config";
+import { scriptedModel as scriptTurns } from "./events-helpers";
 import { McpPolicyStore } from "../src/mcp/policy";
 import { ThreadMcp, type McpAuthority } from "../src/mcp";
 import { MCP_CATALOG_SCHEMA, makeCatalog } from "../src/mcp/catalog";
@@ -223,52 +224,94 @@ describe("mcp approvals", () => {
   const actor: McpAuthority = { kind: "message", scope: group, actor: "10000003", owner: false, generation: 2, replyChannel: "web" };
   const reviewer: McpAuthority = { kind: "message", scope: "owner", actor: "10000001", owner: true, generation: 1, replyChannel: "web" };
   describe("scoped MCP exact-call approval", () => {
-    it("keeps groups closed by default and executes each approved write once while rejecting later requests", async () => {
+    it.each(["group:200000001", "private:10000003"])("keeps %s closed by default and executes each approved write once", async scope => {
+      const caller: McpAuthority = { ...actor, scope, replyChannel: scope.startsWith("private:") ? "qq" : "web" };
       const remote = fakeRemote(); await login();
       remote.state.tools = [{ name: "notion-create-pages", description: "创建页面",
         inputSchema: { type: "object", properties: { title: { type: "string" } }, required: ["title"], additionalProperties: false } }];
-      await env.THREAD.getByName(group).syncAdminView(group);
-      await runInDurableObject(env.THREAD.getByName(group), async (_instance, state) => {
+      await env.THREAD.getByName(scope).syncAdminView(scope);
+      await runInDurableObject(env.THREAD.getByName(scope), async (_instance, state) => {
         const db = new DurableObjectSqliteDatabase(state.storage); await db.exec(MCP_CATALOG_SCHEMA);
-        const registry = createRegistry(), mcp = new ThreadMcp(db, env, registry, async () => actor, MCP_CONFIG, { scope: group });
+        const registry = createRegistry(), mcp = new ThreadMcp(db, env, registry, async () => caller, MCP_CONFIG, { scope: scope });
         await mcp.restore(); await mcp.refreshAll();
         const catalog = makeCatalog(MCP_CONFIG.servers[0]!, remote.state.tools, MCP_CONFIG.limits).revision;
         const name = toolNames(catalog, catalog.tools[0]!).nativeName;
         const call = { name, args: { title: "已审阅的合成标题" }, operationId: "write-one" };
-        expect((await mcp.invoke(call, async () => actor)).isError).toBe(true);
+        expect((await mcp.invoke(call, async () => caller)).isError).toBe(true);
         expect(registry.snapshot().tools().some(t => t.tool.name === name)).toBe(false);
-        let grant = await mcp.setAccess(group, "notion", { tools: ["notion-create-pages"], environments: ["group852"], environmentApproval: "none", resourceAllow: [], actors: [actor.actor], expiresAt: null }, "none", reviewer);
+        let grant = await mcp.setAccess(scope, "notion", { tools: ["notion-create-pages"], environments: ["group852"], environmentApproval: "none", resourceAllow: [], actors: [caller.actor], expiresAt: null }, "none", reviewer);
         expect(grant.tools).toEqual(["notion-create-pages"]);
         await mcp.refreshAll();
         expect(registry.snapshot().tools().some(t => t.tool.name === name)).toBe(true);
-        // 默认未设 toolApproval: "required" 时，已授权群工具在有效租约内免重复确认直接执行。
-        expect((await mcp.invoke({ ...call, operationId: "write-auto" }, async () => actor)).isError).not.toBe(true);
+        if (scope.startsWith("private:")) {
+          expect((await mcp.invoke(call, async () => ({ ...caller, actor: "10000004" }))).isError).toBe(true);
+          expect((await mcp.invoke(call, async () => ({ ...caller, replyChannel: "web" }))).isError).toBe(true);
+        }
+        expect((await mcp.invoke({ ...call, operationId: "write-auto" }, async () => caller)).isError).not.toBe(true);
         expect(remote.state.calls).toBe(1);
-        expect(await mcp.policy.list(group)).toEqual([]);
-        grant = await mcp.setAccess(group, "notion", { tools: ["notion-create-pages"], environments: ["group852"], environmentApproval: "none", toolApproval: "required", resourceAllow: [], actors: [actor.actor], expiresAt: null }, grant.revision, reviewer);
-        expect(JSON.stringify((await mcp.invoke(call, async () => actor)).output)).toContain("pending");
+        expect(await mcp.policy.list(scope)).toEqual([]);
+        grant = await mcp.setAccess(scope, "notion", { tools: ["notion-create-pages"], environments: ["group852"], environmentApproval: "none", toolApproval: "required", resourceAllow: [], actors: [caller.actor], expiresAt: null }, grant.revision, reviewer);
+        expect(JSON.stringify((await mcp.invoke(call, async () => caller)).output)).toContain("pending");
         expect(remote.state.calls).toBe(1);
-        const pending = (await mcp.policy.list(group))[0]!;
-        expect(pending).toMatchObject({ actor: actor.actor, generation: 2, reply_channel: "web", status: "pending" });
+        const pending = (await mcp.policy.list(scope))[0]!;
+        expect(pending).toMatchObject({ actor: caller.actor, generation: 2, reply_channel: caller.replyChannel, status: "pending" });
         expect(JSON.parse(pending.args_json)).toEqual(call.args);
-        expect(await mcp.reviewApproval(group, pending.id, "approve", reviewer, async () => actor)).toMatchObject({ status: "reviewed" });
+        expect(await mcp.reviewApproval(scope, pending.id, "approve", reviewer, async () => caller)).toMatchObject({ status: "reviewed" });
         expect(remote.state.calls).toBe(2);
-        await mcp.invoke(call, async () => actor);
+        await mcp.invoke(call, async () => caller);
         expect(remote.state.calls).toBe(2);
         const second = { ...call, operationId: "write-two", args: { title: "拒绝标题" } };
-        await mcp.invoke(second, async () => actor);
-        const rejected = (await mcp.policy.list(group)).find(p => p.operation_id === "write-two")!;
-        expect(await mcp.reviewApproval(group, rejected.id, "reject", reviewer, async () => actor)).toEqual({ status: "rejected" });
-        expect((await mcp.invoke(second, async () => actor)).isError).toBe(true);
+        await mcp.invoke(second, async () => caller);
+        const rejected = (await mcp.policy.list(scope)).find(p => p.operation_id === "write-two")!;
+        expect(await mcp.reviewApproval(scope, rejected.id, "reject", reviewer, async () => caller)).toEqual({ status: "rejected" });
+        expect((await mcp.invoke(second, async () => caller)).isError).toBe(true);
         expect(remote.state.calls).toBe(2);
-        const third = { ...call, operationId: "write-three" }; await mcp.invoke(third, async () => actor);
-        const frozen = (await mcp.policy.list(group)).find(p => p.operation_id === "write-three")!;
-        const changed = await mcp.reviewApproval(group, frozen.id, "approve", reviewer, async () => ({ ...actor, replyChannel: "qq" }));
+        const third = { ...call, operationId: "write-three" }; await mcp.invoke(third, async () => caller);
+        const frozen = (await mcp.policy.list(scope)).find(p => p.operation_id === "write-three")!;
+        const changed = await mcp.reviewApproval(scope, frozen.id, "approve", reviewer, async () => ({ ...caller, replyChannel: caller.replyChannel === "qq" ? "web" : "qq" }));
         expect(changed).toMatchObject({ result: { isError: true } });
         expect(remote.state.calls).toBe(2);
-        await mcp.setAccess(group, "notion", { tools: [], resourceAllow: [], actors: [actor.actor], expiresAt: null }, grant.revision, reviewer);
-        expect((await mcp.invoke({ ...call, operationId: "after-revoke" }, async () => actor)).isError).toBe(true);
+        const empty = { tools: [], resourceAllow: [], actors: [caller.actor], expiresAt: null };
+        if (scope.startsWith("private:")) {
+          grant = await mcp.setAccess(scope, "notion", { ...empty, tools: ["notion-create-pages"], toolApproval: "none" }, grant.revision, reviewer);
+          remote.state.beforeCall = async () => { await mcp.setAccess(scope, "notion", empty, grant.revision, reviewer); };
+          const revokedInFlight = await mcp.invoke({ ...call, operationId: "in-flight" }, async () => caller);
+          expect(revokedInFlight.isError).toBe(true);
+          expect(JSON.stringify(revokedInFlight.output)).toContain("outcome_unknown");
+        } else await mcp.setAccess(scope, "notion", empty, grant.revision, reviewer);
+        expect((await mcp.invoke({ ...call, operationId: "after-revoke" }, async () => caller)).isError).toBe(true);
         await mcp.close();
+      });
+    });
+    it("私聊撤权重授后旧子任务不能调用工具或取回资源，读取途中撤权不发布正文", async () => {
+      const remote = fakeRemote(); await login();
+      const scope = "private:10000003", who: McpAuthority = {...actor, scope, replyChannel:"qq"};
+      await env.THREAD.getByName(scope).syncAdminView(scope);
+      await runInDurableObject(env.THREAD.getByName(scope), async (_instance, state) => {
+        const db = new DurableObjectSqliteDatabase(state.storage);
+        const mcp = new ThreadMcp(db, env, createRegistry(), async () => who, MCP_CONFIG, {scope});
+        const input = {tools:["notion-search"], actors:[who.actor], resourceAllow:["notion://docs/"], expiresAt:null};
+        const empty = {...input, tools:[], resourceAllow:[]};
+        try {
+          let grant = await mcp.setAccess(scope,"notion",input,"none",reviewer);
+          await mcp.refreshAll();
+          const snapshot = await mcp.captureCapabilities(who);
+          const read = {name:"mcp_resources_read",args:{server:"notion",uri:"notion://docs/start"},operationId:"read"};
+          expect((await mcp.invoke({...read,snapshot},async()=>who)).isError).not.toBe(true);
+          remote.state.beforeResourceRead = async () => { grant = await mcp.setAccess(scope,"notion",empty,grant.revision,reviewer); };
+          const result = await mcp.invoke(read,async()=>who);
+          expect(result.isError).toBe(true);
+          expect(JSON.stringify(result)).not.toContain("合成文档正文");
+          remote.state.beforeResourceRead = undefined;
+          await mcp.setAccess(scope,"notion",input,grant.revision,reviewer);
+          expect((await mcp.invoke({...read,snapshot},async()=>who)).isError).toBe(true);
+          const tool = {name:snapshot.tools[0]!,args:{query:"测试"},operationId:"tool"};
+          expect((await mcp.invoke({...tool,snapshot},async()=>who)).isError).toBe(true);
+          expect(remote.state.calls).toBe(0);
+          const renewed = await mcp.captureCapabilities(who);
+          expect((await mcp.invoke({...tool,snapshot:renewed},async()=>who)).isError).not.toBe(true);
+          expect((await mcp.invoke({...read,snapshot:renewed},async()=>who)).isError).not.toBe(true);
+        } finally { await mcp.close(); }
       });
     });
     it("does not replay an executing write after the runtime restarts", async () => {
@@ -410,6 +453,58 @@ describe("mcp environments", () => {
   const actor: McpAuthority = { kind: 'message', scope: group, actor: '10000003', owner: false, generation: 1, replyChannel: 'web' };
   const owner: McpAuthority = { ...actor, scope: 'owner', actor: '10000001', owner: true };
   
+  it("按账号查询空会话不建表，也不登记投影 alarm", async () => {
+    const scope = "private:10000009", stub = env.THREAD.getByName(scope);
+    const response = await worker.fetch(new Request("https://test/admin/permissions?user=qq:10000009", {
+      headers:{Authorization:"Bearer mcp-test"},
+    }), {...env,ADMIN_TOKEN:"mcp-test"});
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({scope,mcp:[]});
+    expect(await stub.mcpGrant(scope,"notion")).toBeNull();
+    await runInDurableObject(stub, async (instance,state) => {
+      await expect(instance.mcpGrants("private:10000008")).rejects.toThrow("namespace mismatch");
+      expect(state.storage.sql.exec("SELECT name FROM sqlite_master WHERE name IN ('inbound','mcp_access','thread_namespace','admin_projection_state')").toArray()).toEqual([]);
+      expect(await state.storage.getAlarm()).toBeNull();
+    });
+  });
+  it("owner 工具仅开放指定私聊和 MCP 工具，面板撤权后不能继续调用", async () => {
+    const remote = fakeRemote(); await login();
+    const scope = "private:10000003", server = "notion", finish = { name: "", args: {} };
+    const grant = { tools: ["notion-search"], resourceAllow: [], actors: ["10000003"], expiresAt: null };
+    const call = {name:"codemode", args:{code:'const t=ALL_TOOLS.find(x=>x.name.startsWith("mcp_notion_notion_search_"));if(t)text(await tools[t.name]({query:"probe"}));else text("未列出该工具");'}};
+    const user = "qq:10000003", registry = env.REGISTRY.getByName("main");
+    await registry.grantPut({user, caps:["workspace","schedule"], scopes:[scope]}, "qq:10000001");
+    await registry.skillPut({name:"shop", description:"测试技能", body:"---\nname: shop\ndescription: 测试技能\n---\n读取商品。", files:{}});
+    await registry.skillRuntimeGrant("shop", scope, true);
+    const inspect = (target: string, auth = true) => worker.fetch(new Request("https://test/admin/permissions?user=" + user + "&scope=" + target,
+      { headers: auth ? { Authorization:"Bearer mcp-test" } : {} }), { ...env, ADMIN_TOKEN:"mcp-test" });
+    const seen = scriptTurns([
+      {name:"auth_manage",args:{change:{action:"set_mcp",input:{scope,server,expected:"none",input:grant}}}},
+      {name:"auth_list",args:{user}}, finish,
+      call, finish, call, finish,
+    ]);
+    await env.THREAD.getByName("owner").submit(input(1, "给测试私聊授权", 10000001));
+    const thread = env.THREAD.getByName(scope);
+    const saved = await thread.mcpGrant(scope,server);
+    expect(saved).toMatchObject(grant);
+    const view = await (await inspect(scope)).json();
+    expect(view).toMatchObject({ user, scope, caps:["workspace","schedule"], skills:["shop"], devices:[],
+      mcp:[expect.objectContaining({server, tools:["notion-search"], status:"current"})] });
+    expect(JSON.parse(seen.outputs[1]!).permissions).toEqual(view);
+    expect(await (await inspect(group)).json()).toMatchObject({caps:[],skills:[],devices:[],mcp:[]});
+    expect((await inspect("private:10000004")).status).toBe(400);
+    expect((await inspect(scope, false)).status).toBe(401);
+    await thread.submit(input(2,"搜索",10000003));
+    expect(remote.state.calls).toBe(1);
+    const revoked = await worker.fetch(new Request("https://test/admin/mcp/access?scope="+scope, {method:"PUT",
+      headers:{Authorization:"Bearer mcp-test","Content-Type":"application/json"},
+      body:JSON.stringify({server,expected:saved!.revision,input:{...grant,tools:[]}})}),{...env,ADMIN_TOKEN:"mcp-test"});
+    expect(revoked.status).toBe(200);
+    expect(await (await inspect(scope)).json()).toMatchObject({skills:["shop"],mcp:[]});
+    await thread.submit(input(3,"再搜索",10000003));
+    expect(remote.state.calls).toBe(1);
+    expect(seen.outputs.at(-1)).toContain("未列出该工具");
+  });
   it('管理 API 保存环境范围与独立审批设置，读投影返回同一授权', async () => {
     fakeRemote(); await login();
     const path = '/admin/mcp/access?scope=' + encodeURIComponent(group) + '&server=notion';

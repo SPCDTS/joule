@@ -1,6 +1,8 @@
-import { $, input, ApiError, api, el, fail, show, time } from "./app";
+import { $, input, el, fail, show, time } from "./app";
+import { accessCell, accessEmpty, accessRun } from "./access-common";
+import { initPermissions, loadAccessGrants } from "./permissions";
 import { readApi } from "./api";
-import { PersonaSchema, PersonaSavedSchema, GrantsSchema, OpsSchema, OpsSavedSchema, AlertsSchema, DeliveriesSchema, ReconciledSchema, type Persona, type OpsSnapshot, type MaintenanceOverride } from "./integration-contracts";
+import { PersonaSchema, PersonaSavedSchema, OpsSchema, OpsSavedSchema, AlertsSchema, DeliveriesSchema, ReconciledSchema, type Persona, type OpsSnapshot, type MaintenanceOverride } from "./integration-contracts";
 import { listPager, paginateChildren, renderListPager } from "./pagination";
 import { cs } from "./console";
 type PageState = { cursor: string | undefined; history: Array<string | undefined>; version: number };
@@ -10,29 +12,9 @@ export const accessRetentionNames: Array<Exclude<keyof MaintenanceOverride,"cons
 export const accessRetentionLabels={rawDays:"原文",rawHardMaxDays:"原文上限",summaryDays:"摘要",eventsDays:"事件"};
 export const accessStates: Record<string,string>={queued:"等待发送",sending:"等待回执",sent:"已确认",unknown:"结果不明",failed:"失败",rejected:"已拒绝",panel:"仅面板",pending:"待通知",resolved:"已恢复"};
 export const accessErrors: Record<string,string>={delivery_evidence_expired:"查证资料已到期",delivery_source_revoked:"原始输入或权限已失效",session_generation_revoked:"会话已切换",owner_alert_disabled:"owner 告警已关闭",delivery_operation_expired:"操作已过期"};
-export const accessWords=(text: string)=>text.split(/[\s,，]+/).map(value=>value.trim()).filter(Boolean);
-export const accessCell=(text: string)=>el("td",{text,className:"cell-text"});
-export function accessEmpty(id: string,count: number,text="暂无记录"){$(id).replaceChildren(el("tr",{},[el("td",{colspan:count,text:text||"暂无记录",className:"muted"})]));}
-export async function accessRun(button: HTMLButtonElement | null,action: ()=>Promise<unknown>){
-  if(button)button.disabled=true;
-  try{await action();}catch(error){
-    if(error instanceof ApiError&&error.status===409)show("数据已有其他修改。请手动刷新，核对后再保存。","error");else fail(error);
-  }finally{if(button)button.disabled=false;}
-}
 export async function loadAccessPersona(){
   const value=await readApi(PersonaSchema,"GET","/admin/persona");accessState.persona=value;
   $("access-persona").value=value.text;$("access-persona-revision").textContent="修订 "+value.revision.slice(0,8);$("access-persona-save").disabled=false;
-}
-export async function loadAccessGrants(){
-  const data=await readApi(GrantsSchema,"GET","/admin/grants"),body=$("access-grants");body.replaceChildren();
-  for(const grant of data.grants){
-    const revoke=el("button",{type:"button",className:"btn danger compact",text:"撤销"});
-    revoke.addEventListener("click",()=>accessRun(revoke,async()=>{await api("POST","/admin/grants/revoke",{user:grant.user});await loadAccessGrants();show("授权已撤销","info");}));
-    const targets=grant.targets.length?grant.targets.join("、"):"无主动发送目标",scopes=grant.scopes===undefined?"任意来源":grant.scopes.length?grant.scopes.join("、"):"无允许来源";
-    body.append(el("tr",{},[accessCell(grant.user),accessCell(grant.caps.map(cap=>cap==="send"?"主动发送":"定时").join("、")),accessCell(targets+" / "+scopes),accessCell((grant.expired?"已过期 · ":"")+(grant.expires_at?time(grant.expires_at):"长期")),el("td",{},[revoke])]));
-  }
-  if(!data.grants.length)accessEmpty("access-grants",5);
-  paginateChildren($("access-grants"));
 }
 export function renderAccessOverrides(){
   const body=$("access-overrides");body.replaceChildren();
@@ -102,15 +84,7 @@ export function initAccess() {
       const result=await readApi(PersonaSavedSchema,"PUT","/admin/persona",{text:$("access-persona").value,expected:persona.revision});
       accessState.persona=result.value;$("access-persona-revision").textContent="修订 "+result.value.revision.slice(0,8);show("人格已保存，下一回合生效","info");
     });});
-    $("access-grant-restrict").addEventListener("change",()=>{$("access-grant-scopes").disabled=!$("access-grant-restrict").checked;});
-    $("access-grant-form").addEventListener("submit",event=>{event.preventDefault();const form=$("access-grant-form");accessRun(form.querySelector('button[type="submit"]'),async()=>{
-      const user=$("access-grant-user").value.trim(),caps=[];if($("access-grant-send").checked)caps.push("send");if($("access-grant-schedule").checked)caps.push("schedule");
-      if(!caps.length){show("至少选择一项授权能力","error");return;}
-      const input: {user:string;caps:string[];targets:string[];scopes?:string[];expires_in_hours?:number}={user:user.startsWith("qq:")?user:"qq:"+user,caps,targets:accessWords($("access-grant-targets").value)};
-      if($("access-grant-restrict").checked)input.scopes=accessWords($("access-grant-scopes").value);
-      if($("access-grant-hours").value.trim())input.expires_in_hours=Number($("access-grant-hours").value);
-      await api("POST","/admin/grants",input);await loadAccessGrants();show("授权已保存","info");
-    });});
+    initPermissions();
     $("access-override-add").addEventListener("click",()=>{
       const thread=$("access-override-thread").value.trim();if(!/^(owner|(group|private):[1-9][0-9]{4,15})$/.test(thread)){show("会话必须是 owner、group:群号或 private:QQ号","error");return;}
       const value: MaintenanceOverride={};for(const name of accessRetentionNames){const field=input("access-override-"+name);if(field.value.trim()){if(!field.checkValidity()){field.reportValidity();return;}value[name]=Number(field.value);}}

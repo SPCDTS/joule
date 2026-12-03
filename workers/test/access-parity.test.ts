@@ -123,6 +123,16 @@ describe("registry access and configuration",()=>{
     expect(await r.canAccess({user,cap:"send",scope:"group:200000001",target:"qq:private:10000004"})).toBe(false);
     expect(await r.canAccess({user,cap:"schedule",scope:"group:200000001"})).toBe(true);
     await expect(async()=>await r.grantPut({user,caps:["send"]},user)).rejects.toThrow("owner_required");
+    const scope = "private:10000003";
+    await r.grantPut({ user, caps: ["workspace"], expires_in_hours: 0.0123456789 }, "qq:10000001");
+    const lease = await r.privateWorkspaceEpoch(user, scope);
+    expect(lease).toBeTruthy();
+    expect(await r.privateWorkspaceEpoch(user, "private:10000004")).toBeUndefined();
+    await r.grantPut({ user, caps: ["workspace","schedule"] }, "qq:10000001");
+    expect(await r.privateWorkspaceEpoch(user, scope)).toBe(lease);
+    await r.grantPut({ user, caps: ["workspace"], scopes: [] }, "qq:10000001");
+    expect(await r.privateWorkspaceScopes()).not.toContain(scope);
+    expect(await r.privateWorkspaceEpoch(user, scope)).toBeUndefined();
   });
   it("separates persona and ops CAS from runtime settings and detects skill ABA updates",async()=>{
     const r=registry(),initial=await r.persona();expect(initial).toEqual({text:"",revision:"0"});

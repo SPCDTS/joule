@@ -13,9 +13,9 @@ const key = Type.String({ minLength: 1, description: "Private R2 key or r2:// re
 const path = Type.String({ minLength: 1, description: "File in the assigned Linux /work workspace" });
 const reply = (text: string): ToolExecutionResult => ({ output: [{ type: "text", text }] });
 
-export function objectFileTools(access: (api: ToolExecutionApi, context: Context, sandboxId?: string) => Promise<Access>) {
-  async function run(api: ToolExecutionApi, context: Context, fn: (store: Access) => Promise<ToolExecutionResult>, sandboxId?: string) {
-    try { return await fn(await access(api, context, sandboxId)); }
+export function objectFileTools(access: (api: ToolExecutionApi, context: Context, sandboxId?: string, readKey?: string) => Promise<Access>) {
+  async function run(api: ToolExecutionApi, context: Context, fn: (store: Access) => Promise<ToolExecutionResult>, sandboxId?: string, readKey?: string) {
+    try { return await fn(await access(api, context, sandboxId, readKey)); }
     catch (error) { return { ...reply(sandboxFailure(error)), isError: true }; }
   }
   return defineExtension({ name: "cs.object-files", tools: [
@@ -32,7 +32,7 @@ export function objectFileTools(access: (api: ToolExecutionApi, context: Context
           return { ...reply(text), structuredOutput: { kind: "text", text } };
         }
         return readToolResult(decodeFileRead(bytes, args));
-      }, args.sandboxId) }),
+      }, args.sandboxId, args.path === undefined ? args.key : undefined) }),
     defineTool({ name: "r2_write", callers: ["tools"], replay: "unsafe",
       description: "Store text under a private R2 key, or upload an existing /work file using path. Supply exactly one of content and path. The object persists independently of bash. Keys beginning with .tmp/ are reserved for temporary outputs.",
       parameters: Type.Object({ key, content: Type.Optional(Type.String()), path: Type.Optional(path) }, { additionalProperties: false }),

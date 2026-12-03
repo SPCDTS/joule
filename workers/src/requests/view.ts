@@ -182,7 +182,10 @@ export class AgentReadView {
   }
   async mcpApprovals(scope: string): Promise<McpApproval[]> {
     await this.initialize(); await this.bindNamespace(scope);
-    const rows = await this.database.all<McpApproval>("SELECT * FROM mcp_approvals WHERE scope=? AND server_id!='android' AND (scope NOT LIKE 'private:%' OR server_id='cua') ORDER BY created_at DESC LIMIT 100",scope);
+    const rows = await this.database.all<McpApproval>(`SELECT * FROM mcp_approvals WHERE scope=? AND server_id!='android'
+      AND (scope NOT LIKE 'private:%' OR server_id='cua' OR CASE WHEN json_valid(authority_json)
+        THEN json_extract(authority_json,'$.privateToolGrant')=1 ELSE 0 END)
+      ORDER BY created_at DESC LIMIT 100`, scope);
     return rows.filter(reviewableScopeRow).map(row => row.expires_at <= Date.now() && ["pending","approved"].includes(row.status) ? {...row,status:"expired"} : row);
   }
   async child(id: string) {

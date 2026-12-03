@@ -156,14 +156,14 @@ export class CuaGrants {
     });
   }
 
-  list(): CuaGrantList {
+  list(scope?: string): CuaGrantList {
     const desktopRev = this.serverRevision(false) ?? '';
     const byScope = new Map<string, CuaGrantList['grants'][number]>();
     for (const row of this.storage.sql.exec<{ scope: string; space_id: string; capabilities: string }>(`SELECT scope,space_id,capabilities FROM cua_device_grants
-      WHERE (space_id LIKE 'android:%' AND EXISTS (
+      WHERE (? IS NULL OR scope=?) AND ((space_id LIKE 'android:%' AND EXISTS (
         SELECT 1 FROM cua_android_devices d WHERE d.space_id=cua_device_grants.space_id AND d.revision=cua_device_grants.server_revision
-      )) OR (? != '' AND space_id NOT LIKE 'android:%' AND server_revision=?)
-      ORDER BY scope,space_id`, desktopRev, desktopRev)) {
+      )) OR (? != '' AND space_id NOT LIKE 'android:%' AND server_revision=?))
+      ORDER BY scope,space_id`, scope ?? null, scope ?? null, desktopRev, desktopRev)) {
       const grant = byScope.get(row.scope) ?? { scope: row.scope, spaces: [] };
       grant.spaces.push(row.space_id);
       if (row.space_id.startsWith('android:')) (grant.capabilities ??= {})[row.space_id] = JSON.parse(row.capabilities);

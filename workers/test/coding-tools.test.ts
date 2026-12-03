@@ -44,6 +44,33 @@ describe("coding tools suite", () => {
   });
   
   describe("coding tools", () => {
+    it("owner 授权自己的普通 QQ 私聊工作区，管理台撤权后同一会话不能再使用或导出文件", async () => {
+      const user = "qq:10000003", scope = "private:10000003";
+      const finish = { name: "", args: {} };
+      const seen = scriptedModel([
+        { name: "auth_grant", args: { user, caps: ["workspace", "schedule"], scopes: [scope] } }, finish,
+        { name: "codemode", args: { code: 'text(await tools.r2_write({key:"trial.txt",content:"私聊文件"}))' } },
+        { name: "schedule", args: { action: "list" } }, finish,
+        { name: "codemode", args: { code: 'text(await tools.r2_read({key:"trial.txt"}))' } },
+        { name: "send_file", args: { path: "r2://trial.txt" } }, finish,
+      ]);
+      await env.THREAD.getByName("owner").submit(nextInput("授权给测试号"));
+      const result = await (await admin("GET", "/admin/grants")).json();
+      expect(result).toMatchObject({ grants: [expect.objectContaining({ user, caps: ["workspace", "schedule"] })] });
+      const thread = env.THREAD.getByName(scope);
+      await thread.submit(nextInput("保存文件并查看定时", 10000003));
+      expect(new TextDecoder().decode(await env.SANDBOX.getByName(scope).readObject("trial.txt"))).toBe("私聊文件");
+      expect(seen.outputs).toContain("没有可见的定时任务。");
+      const revoked = await worker.fetch(new Request("https://test/admin/grants/revoke", { method: "POST",
+        headers: { Authorization: "Bearer test-admin-only", "Content-Type": "application/json" },
+        body: JSON.stringify({ user, caps: ["workspace"] }) }), { ...env, ADMIN_TOKEN: "test-admin-only" });
+      expect(revoked.status).toBe(200);
+      const exported = vi.spyOn(SandboxDO.prototype, "exportAsset");
+      await thread.submit(nextInput("读取并发送旧文件", 10000003));
+      expect(seen.outputs.at(-2)).toContain("denied");
+      expect(seen.outputs.at(-1)).toContain("permission_denied");
+      expect(exported).not.toHaveBeenCalled();
+    });
     it("R2 普通读写不启动 Linux，显式取入和上传才在两处复制文件", async () => {
       const sandbox = env.SANDBOX.getByName("owner");
       const host = runtime();
@@ -251,6 +278,9 @@ describe("coding tools suite", () => {
       expect(overview.threads.find(thread => thread.key === "owner")?.sandbox).toBe("unavailable");
       expect(overview.threads.find(thread => thread.key === "group:200000001")?.sandbox).toBe("unavailable");
       expect(overview.threads.find(thread => thread.key === "private:10000003")?.sandbox).toBeUndefined();
+      await env.REGISTRY.getByName("main").grantPut({user:"qq:10000003",caps:["workspace"]},"qq:10000001");
+      const granted = await (await admin("GET", "/admin/overview")).json<{threads:{key:string;sandbox?:string}[]}>();
+      expect(granted.threads.find(t => t.key === "private:10000003")?.sandbox).toBe("unavailable");
       const response = await admin("POST", "/admin/threads/owner/sandbox/reset");
       expect([response.status, await response.json()]).toEqual([503, { error: "sandbox_unavailable" }]);
       expect((await admin("POST", "/admin/threads/nobody/sandbox/reset")).status).toBe(404);

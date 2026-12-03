@@ -6,7 +6,7 @@ const SubjectSchema = Type.Object({ scope: Type.String(), actor: Type.String(), 
   replyChannel: Type.Union([Type.Literal("qq"), Type.Literal("web")]), owner: Type.Boolean() }, { additionalProperties: false });
 const PermissionsSchema = Type.Object({ coding: Type.Boolean() });
 const TaskSchema = Type.Object({ id: Type.String(), sourceInputId: Type.String(), subject: SubjectSchema, workspace: Type.String(),
-  permissions: PermissionsSchema, createdAt: Type.Number() }, { additionalProperties: false });
+  permissions: PermissionsSchema, workspaceEpoch: Type.Optional(Type.String()), createdAt: Type.Number() }, { additionalProperties: false });
 function parseTask(value: unknown): Static<typeof TaskSchema> {
   if (!Check(TaskSchema, value)) throw new Error("invalid_request");
   return { ...value, permissions: { coding: value.permissions.coding } };

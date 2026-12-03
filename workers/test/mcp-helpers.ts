@@ -24,6 +24,7 @@ export function fakeRemote(endpoint = "https://mcp.notion.com/mcp") {
     tokenStatus: 200, tokenError: "invalid_grant", expires: 3600, cimd: true,
     tokenEndpoint: `${issuer}/token`, resourceIssuer: issuer, failCalls: false, failPage: false,
     toolResult: undefined as CallToolResult | undefined,
+    beforeResourceRead: undefined as (() => Promise<void>) | undefined,
     beforeCall: undefined as (() => Promise<void>) | undefined,
   };
   const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
@@ -56,7 +57,7 @@ export function fakeRemote(endpoint = "https://mcp.notion.com/mcp") {
         result = rpc.params?.cursor ? { tools: state.tools.slice(2) } : { tools: state.tools.slice(0, 2), nextCursor: "page2" };
       } else if (rpc.method === "resources/list") result = { resources: state.resources };
       else if (rpc.method === "resources/templates/list") result = { resourceTemplates: state.templates };
-      else if (rpc.method === "resources/read") { state.resourceReads++; result = { contents: [{ uri: rpc.params?.uri, ...(state.resourceBlob ?? { mimeType: "text/plain", text: "合成文档正文" }) }] }; }
+      else if (rpc.method === "resources/read") { state.resourceReads++; await state.beforeResourceRead?.(); result = { contents: [{ uri: rpc.params?.uri, ...(state.resourceBlob ?? { mimeType: "text/plain", text: "合成文档正文" }) }] }; }
       else if (rpc.method === "tools/call") {
         state.calls++;
         await state.beforeCall?.();

@@ -17,7 +17,7 @@
   - **模型与接入**：分「模型与账号」「MCP 与设备」「QQ 响应与状态」子标签，涵盖模型切换（CAS）、Codex 原生多账号授权/目录刷新/登出、动态 MCP 服务、反向节点连接状态、Cloudflare 账户授权及 QQ 响应设置。
   - **会话与记忆**：分「长期记忆」「活跃会话」「技能目录」「全局人格」子标签，涵盖长期记忆筛选/增删改/遗忘恢复、会话画像直编与一键整理合成（详见 [记忆系统](MEMORY-SYSTEM.md)）、会话状态与停止/重置、技能 `SKILL.md` 编辑与全局人格设定。
   - **任务与事件**：分「定时任务」「事件来源」「审计事件」子标签，涵盖定时任务管理、GitHub App 与 Gmail 事件来源配置、审计事件（每页 10 条）。
-  - **权限与运维**：分「跨会话授权」「Cua 设备分配」「MCP 群授权与审批」「Skill 群授权与状态」「额度与保留期」「告警与发送账本」子标签，涵盖跨目标发送/定时授权、Cua 设备按会话分配、群 MCP 授权与置顶逐次审批、Skill 信任群共享授权与加密登录态查看/清空、运维设置 CAS、告警与 QQ 发送账本/核对。
+  - **权限与运维**：分「授权总览」「Cua 设备分配」「MCP 会话授权与审批」「Skill 会话授权与状态」「额度与保留期」「告警与发送账本」子标签，涵盖私聊工作区、跨目标发送、定时任务、Cua 设备按会话分配、MCP 工具授权与逐次审批、Skill 会话授权与加密登录态查看/清空、运维设置 CAS、告警与 QQ 发送账本/核对。
   - **工作区**：双栏展示持久文件列表与鉴权下载、停止容器（保留 R2 快照）、检查与选择合并子任务工作区。
 
 聊天与管理只读视图来自执行对象主动推送到 `RequestsDO` 的最终一致展示副本；首次同步前返回 `503 view_pending`，不会因查询唤醒执行 DO。管理写命令仍直接进入业务 DO 并尽力同步展示结果。
@@ -34,9 +34,9 @@
 | 会话与续聊 | `GET/POST /admin/threads/:key/chat`、`GET /admin/threads/:key/history`、`GET /admin/threads/:key/progress`、`POST /admin/threads/:key/{stop,compact,reset}`、`GET /admin/threads/:key/subagents`、`GET /admin/subagents/:id/history`、`POST /admin/subagents/:id/cancel` | 网页续聊（202 入队）、历史分页、聊天步骤进度与子任务控制 |
 | 模型与设置 | `GET/PUT /admin/settings`、`GET/PUT /admin/model`、`POST /admin/model/oauth/codex/{start,select,catalog,logout}`、`POST /admin/send-rules/release` | 运行设置 CAS、主模型与子任务默认模型选择、Codex 多账号管理与解封发送规则 |
 | 记忆与画像 | `GET /admin/memory[/list]`、`POST /admin/memory/{entries,consolidate}`、`PUT/DELETE /admin/memory/:id`、`POST /admin/memory/:id/restore`、`PUT /admin/memory/profile` | 记忆增删改查、遗忘/恢复、画像编辑与手动整理合成 |
-| 技能、权限与运维 | `GET/PUT/DELETE /admin/skills[/:name]`、`POST /admin/skills/:name/{enable,disable,publish}`、`GET /admin/skill-runtime`、`PUT /admin/skill-runtime/:name/grants`、`POST /admin/skill-runtime/:name/state/clear`、`GET/PUT /admin/persona`、`GET/POST /admin/grants[/revoke]`、`GET/PUT /admin/ops-settings`、`GET /admin/alerts`、`GET /admin/deliveries[/:id]`、`POST /admin/deliveries/:id/reconcile` | 技能、Skill 信任群授权与加密登录态管理、人设、授权、运维设置、告警与发送账本核对 |
+| 技能、权限与运维 | `GET/PUT/DELETE /admin/skills[/:name]`、`POST /admin/skills/:name/{enable,disable,publish}`、`GET /admin/skill-runtime`、`PUT /admin/skill-runtime/:name/grants`、`POST /admin/skill-runtime/:name/state/clear`、`GET/PUT /admin/persona`、`GET/POST /admin/grants[/revoke]`、`GET/PUT /admin/ops-settings`、`GET /admin/alerts`、`GET /admin/deliveries[/:id]`、`POST /admin/deliveries/:id/reconcile` | 技能、Skill 会话授权与加密登录态管理、人设、授权、运维设置、告警与发送账本核对 |
 | 定时与事件 | `GET /admin/schedules`、`POST /admin/schedules/:id/{pause,resume,delete,run-now}`、`GET /admin/event-sources`、`POST /admin/event-sources/:source/{pause,resume}`、`PUT /admin/event-sources/:source/settings`、`/admin/github/*` | 定时任务与 GitHub / Gmail 事件来源管理 |
-| MCP 与设备 | `/admin/mcp/servers*`、`POST /admin/mcp/manage`、`POST /admin/mcp/:server/{login-link,logout,refresh}`、`GET/PUT /admin/mcp/access`、`GET /admin/mcp/approvals`、`POST /admin/mcp/approvals/:id/{approve,reject}` | 动态 MCP 服务、节点在线状态、群授权与逐次审批 |
+| MCP 与设备 | `/admin/mcp/servers*`、`POST /admin/mcp/manage`、`POST /admin/mcp/:server/{login-link,logout,refresh}`、`GET/PUT /admin/mcp/access`、`GET /admin/mcp/approvals`、`POST /admin/mcp/approvals/:id/{approve,reject}` | 动态 MCP 服务、节点在线状态、会话授权与逐次审批 |
 | Cua 设备目录与分配 | `GET /admin/cua/devices`、`GET/PUT /admin/cua/grants` | 查看桥接状态、设备卡片与已有分配。写入时携带 `expectedRevision` 并替换指定会话的设备列表；删除已有分配时可离线操作。 |
 | Cloudflare 账户管理 | `GET /admin/cloudflare`、`POST /admin/cloudflare/start`、`POST /admin/cloudflare/complete`、`GET /admin/cloudflare/changes`、`POST /admin/cloudflare/changes/:id/{approve,reject}` | 查看账户授权及审核模型提交的资源变更 |
 | 工作区与媒体 | `GET /admin/threads/:thread/workspace[/file\|/children/:childId]`、`POST /admin/threads/:thread/workspace/{reset-runtime,merge}`、`POST /admin/threads/:key/sandbox/reset`、`POST/GET /media/assets/:scope[/:id]` | 持久工作区只读/下载/合并、容器停止与私有媒体 |
@@ -59,6 +59,21 @@
 - **按需刷新**：对话活跃时每 2.5 秒增量读取，用量页有运行中请求每 5 秒刷新，拓扑有活动时服务端 10 秒缓存刷新，上下文趋势展开后最多每 10 秒随活跃会话刷新；空闲、离页或标签页隐藏时全部停止轮询。
 - **网页通道隔离**：网页输入写入 `inbound`（`reply_channel = "web"`、`user_id = "admin:web"`），不进入 QQ `messages`、`outbox` 或自动记忆抽取；同一子任务不允许跨回复入口追加指令。
 - **视觉规范**：系统中文无衬线字体、`tabular-nums` 数字、动态内容一律走 `textContent`；桌面 224px 侧栏，窄屏（820px 及以下）顶部横向导航 + 表格横向滚动。
+
+## 给普通 QQ 私聊授权
+
+目标会话写作 `private:<QQ号>`。在「权限与运维」操作，或在 owner 私聊中用自然语言说明目标、能力和范围。两个入口读写同一份授权。在「授权总览」输入 QQ 号即可一次查看该账号在本人私聊的用户能力、设备、MCP 服务与技能，也可填写群号核对该群中的授权。owner 使用 `auth_list({user:"qq:<QQ号>"})` 查询同一视图，可传 `scope:"group:<群号>"`。owner 可用 `auth_manage` 修改四类授权，例如 `{"change":{"action":"set_skill","input":{"scope":"private:1234567","skill":"shop","enabled":true}}}`。已有 `auth_grant`、`auth_revoke` 和 `skill_grant` 继续使用同一管理模块。总览列出显式授权，owner 与群工作区的内置权限由运行策略决定。QQ 接入与会话归属仍按「QQ 响应与状态」配置。
+
+| 能力 | 管理台入口与限制 | owner 会话中的工具 |
+| --- | --- | --- |
+| 工作区 | 「授权总览」勾选「本人私聊工作区」。账号可在自己的私聊里操作文件、运行命令，撤权后旧子任务失去访问权，重新授权后由新任务使用。 | `auth_list`、`auth_grant`、`auth_revoke` |
+| 跨会话发送 | 「授权总览」勾选「主动发送」，逐条指定可发送的 QQ 目标。 | 同上 |
+| 定时任务 | 「授权总览」勾选「定时任务」，可限制来源会话及有效期。 | 同上 |
+| 设备 | 「Cua 设备分配」把指定设备分给目标会话。Android 另外设置屏幕、交互或敏感能力。 | `auth_devices` 查询，`auth_manage` 分配设备或修改能力 |
+| 指定 MCP 工具 | 「MCP 会话授权与审批」选择私聊、服务和工具，可设到期时间，并对写操作要求逐次审批。私聊子任务只使用派出时的授权版本。修改或重新授予该服务后，需要重新派出子任务。 | `auth_mcp_list` 查询，`auth_manage` 设置 |
+| 可执行技能 | 「Skill 会话授权与状态」按技能授权或撤销。授权允许该会话通过技能使用其共享登录态，单独授予技能时仍可读取和发送该技能的产物。 | `skill_grant` |
+
+例如，给 owner 发「查一下 QQ 1234567 现有的授权，保留已有能力，再开放它本人私聊的工作区」；也可以要求「给 private:1234567 开放 notion 服务的 notion-search，其他工具维持原授权」。QQ 用户授权的保存操作会替换该账号的能力、范围和期限。撤销某项能力可使用 `auth_revoke` 指定该项。设备、MCP 和技能分别在各自的入口撤销。
 
 ## Agent 执行链路
 
