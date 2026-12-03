@@ -10,6 +10,7 @@
 - 单模块改动在功能分支运行相关测试和类型检查后推送并创建 PR；共享入口、DO 生命周期、构建/测试配置或跨模块改动运行 `npm run check`。GitHub 的 `workers check` 必须成功才可合并；`scripts/wt.ps1 land` 已停用。通过 GitHub 合并后，主工作区只运行 `git pull --ff-only` 更新。
 - `scripts/wt.ps1 rm <名称>`（或 `<前缀/名称>`）清理 worktree；脚本会先断开已知的依赖目录链接。
 - 提交前检查暂存区差异，排除私有数据、凭据和无关改动。`scripts/hooks/pre-commit` 仍禁止在主工作区直接提交；不得绕过钩子或分支保护直推 main。
+- 执行 `git commit` 时保留操作者 Author/Committer，并按 [AGENTS.md](AGENTS.md) 的「Git 提交署名（Co-author）」约定在提交信息末尾追加与自身 Agent 匹配的唯一一条 `Co-authored-by` trailer。
 
 ## 验证与部署
 

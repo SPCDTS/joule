@@ -10,6 +10,14 @@
 - 每个提交只包含一项完整逻辑变更及其必要测试和文档。提交前检查暂存区，排除私有数据和凭据。
 - 使用当前操作者已获授权的 GitHub 身份，不把个人凭据或环境特定的 App 私钥路径写进公共说明。
 
+## Git 提交署名（Co-author）
+
+- 执行 `git commit` 时保留当前操作者的 Author/Committer，在提交信息末尾空一行追加**与自身 Agent 身份匹配**的唯一一条 `Co-authored-by` trailer（不得冒用其他 Agent，也不要重复追加同类 trailer）：
+  - Antigravity：`Co-authored-by: Google Antigravity <242056456+google-antigravity@users.noreply.github.com>`
+  - Claude Code：`Co-authored-by: Claude <noreply@anthropic.com>`
+  - Codex：`Co-authored-by: OpenAI Codex <codex@openai.com>`
+  - Pi / 其他 Agent：`Co-authored-by: <Agent Name> <noreply@local>`
+
 ## 验证与文件
 
 - 在各 worktree 独立安装依赖：`npm run install:workers`。不要共享或清理其他 worktree 的 node_modules。
