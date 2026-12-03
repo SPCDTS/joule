@@ -442,7 +442,8 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
     allowed: async (api, c, kind) => {
       const principal = await host.policyPrincipal(await host.currentInput(harness, api, api.conversationId, c));
       if (!principal || !canUseMedia(principal, kind)) return false;
-      return principal.domain !== "mission_continuation" || kind !== "media_send" || await codingAllowed(api, c);
+      return principal.domain !== "mission_continuation" || kind !== "media_send" || await codingAllowed(api, c)
+        || memory.ns.startsWith("private:") && canUseSkillRuntime(principal);
     },
     scope: async (api, c) => {
       const input = await host.currentInput(harness, api, api.conversationId, c);

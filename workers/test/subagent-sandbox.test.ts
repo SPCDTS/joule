@@ -205,6 +205,31 @@ describe("subagent sandbox, MCP and delegation boundaries", () => {
     expect(inspection?.analysis?.metrics.chars.result).toBeLessThan(1000);
   });
 
+  it("仅授技能的私聊在子任务汇报后只投递获授技能的产物", async () => {
+    const scope = "private:10000003", registry = env.REGISTRY.getByName("main");
+    await registry.skillPut({name:"shop",description:"生成预览",body:"---\nname: shop\ndescription: 生成预览\n---\n生成预览。",files:{}});
+    await registry.skillRuntimeGrant("shop",scope,true);
+    const png = Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aH1sAAAAASUVORK5CYII="),c=>c.charCodeAt(0));
+    vi.spyOn(SandboxDO.prototype,"skillBash").mockResolvedValue({stdout:"",stderr:"",code:0,timedOut:false,truncated:false,
+      stateRevision:"v1",outputs:[{path:"preview.png",bytes:png.length,data:png}]});
+    let path = "";
+    const {outputs} = twoModels([spawn("生成预览"),{text:"已派出"},
+      {tool:"send_file",args:{path:"/work/private.txt"}},
+      () => ({tool:"send_file",args:{path}}),{text:"已完成"}],[
+      {tool:"codemode",args:{code:'const r=await tools.skill_bash({skill:"shop",command:"render"});text(r.outputs[0].path);'}},
+      results => { path = /r2:\/\/[^\s"]+\.png/.exec(results.join(""))?.[0] ?? ""; return {text:path}; },
+    ]);
+    const {socket,frames} = await connect(sockets);
+    await thread(scope).submit(input(1,"生成并发送预览",10000003));
+    const frame = await action(frames,0,"send_private_msg");
+    expect(frame.params.user_id).toBe("10000003");
+    expect(frame.params.message?.some(m=>m.type==="image")).toBe(true);
+    reply(socket,frame.echo);
+    await reports(scope,1);
+    expect(path).toContain("/skill-outputs/shop/");
+    expect(outputs.parent.join(" ")).toMatch(/permission_denied|媒体访问被拒绝/);
+  });
+
   it.each([false, true])("子 agent 自动输出沿用分配资源，父 agent 可按 ID 核对原图再发送，shared=%s", async shared => {
     const resources = env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner"), { assignedSandboxId } = await resources.list("owner");
     const resource = shared ? await resources.get("owner", assignedSandboxId) : await resources.create("owner", "image-env", {});
