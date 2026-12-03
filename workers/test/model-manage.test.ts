@@ -430,6 +430,71 @@ describe("owner 非 subagent 自切主模型与子任务模型", () => {
     expect(events.at(-1)).toMatchObject({ kind: "chat", model: "fallback-128k", hasSummary: true });
   });
 
+  it("约 2,600 汉字对话切模时真实生成 CompactionEntry 并记录单条 session_compact 审计", async () => {
+    const events: { kind: "chat" | "compact"; model: string; hasSummary: boolean }[] = [];
+    const faux = fauxProvider({
+      models: [
+        { id: "test", contextWindow: 1_000_000 },
+        { id: "small-256k", contextWindow: 256_000 },
+      ],
+      tokensPerSecond: Infinity,
+    });
+    let activeModel = "unknown";
+    let stepIndex = 0;
+    const chatSteps: Step[] = [
+      { text: "第一轮回复：" + "中".repeat(2_600) },
+      { tool: "model_manage", args: { action: "set", target: "self", model: { provider: "faux", id: "small-256k" } } },
+      { text: "第二轮收尾" },
+      { text: "第三轮已在 256K 模型读取摘要后继续" },
+    ];
+    const respond: FauxResponseFactory = async transcript => {
+      faux.setResponses([respond]);
+      if (transcript.messages.some(m => m.role === "user" && typeof m.content === "string" && m.content.startsWith(MEMORY_EXTRACT_PROMPT))) {
+        return fauxAssistantMessage("[]");
+      }
+      const isCompact = transcript.messages.some(
+        m => m.role === "system" && typeof m.content === "string" && m.content.includes("context summarization assistant"),
+      );
+      const hasSummary = JSON.stringify(transcript.messages).includes("<summary>");
+      if (isCompact) {
+        events.push({ kind: "compact", model: activeModel, hasSummary });
+        return fauxAssistantMessage(`## Goal\n延续中文任务（由 ${activeModel} 压缩）\n\n## Progress\n### Done\n- [x] 已压缩历史`);
+      }
+      events.push({ kind: "chat", model: activeModel, hasSummary });
+      const next = chatSteps[stepIndex++];
+      if (!next || typeof next === "function") return fauxAssistantMessage("完");
+      if ("tool" in next) return fauxAssistantMessage([fauxToolCall(next.tool, next.args)], { stopReason: "toolUse" });
+      return fauxAssistantMessage(next.text);
+    };
+    faux.setResponses([respond]);
+    const wrapped = {
+      ...faux.provider,
+      stream: ((m, c, o) => { activeModel = m.id; return faux.provider.stream(m, c, o); }) as typeof faux.provider.stream,
+      streamSimple: ((m, c, o) => { activeModel = m.id; return faux.provider.streamSimple(m, c, o); }) as typeof faux.provider.streamSimple,
+    };
+    vi.spyOn(models, "openModels").mockImplementation(() => {
+      const m = createModels();
+      m.setProvider(wrapped);
+      return m;
+    });
+
+    const owner = env.THREAD.getByName("owner");
+    expect(await owner.submit(input(1, "先写入约 2600 汉字上下文", 10000001))).toEqual({ status: "done" });
+    expect(await owner.submit(input(2, "切到 256K 模型", 10000001))).toEqual({ status: "done" });
+    expect(await owner.submit(input(3, "验证摘要已生成", 10000001))).toEqual({ status: "done" });
+
+    const compactIdx = events.findIndex(e => e.kind === "compact");
+    expect(compactIdx).toBe(3);
+    expect(events[compactIdx]).toMatchObject({ kind: "compact", model: "test" });
+    expect(events[compactIdx + 1]).toMatchObject({ kind: "chat", model: "small-256k", hasSummary: true });
+
+    const audits = await runInDurableObject(owner, (_inst, state) =>
+      state.storage.sql.exec<{ kind: string; detail: string }>("SELECT kind, detail FROM events WHERE kind = 'session_compact'").toArray(),
+    );
+    expect(audits).toHaveLength(1);
+    expect(JSON.parse(audits[0]!.detail)).toMatchObject({ reason: "model_switch", model: "faux/test" });
+  });
+
   it("失败回合在 InboxDoc 保留待决排队项时，切换模型后新消息不死锁且由新模型统一承接", async () => {
     const seen: { model: string; texts: string[] }[] = [];
     let firstStarted = false;

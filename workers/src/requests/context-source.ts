@@ -14,10 +14,52 @@ export type ContextOrigin = {
 const size = (messages: readonly Message[]) => messages.reduce((n, message) => n + (message.role === "system" ? 0 : textOf(message).length), 0);
 const count = (messages: readonly Message[]) => messages.filter(message => message.role !== "system").length;
 const PLAN_KEY = "context-monitor:compaction";
+const MAX_PENDING = 16;
+
+function messagesFingerprint(messages: readonly Message[]): string {
+  let a = 0x811c9dc5;
+  let b = 5381;
+  for (const message of messages) {
+    const key = messageKey(message);
+    for (let i = 0; i < key.length; i++) {
+      const code = key.charCodeAt(i);
+      a = Math.imul(a ^ code, 0x01000193) >>> 0;
+      b = ((b << 5) + b + code) >>> 0;
+    }
+    a = Math.imul(a ^ 0xff, 0x01000193) >>> 0;
+    b = ((b << 5) + b + 0xff) >>> 0;
+  }
+  return `${messages.length}:${a.toString(36)}:${b.toString(36)}`;
+}
 
 /** 只读引擎上下文，旁路记录一次压缩选择；失败不影响生成，也不替换任何模型消息。 */
 export function contextSource(storage: DurableObjectStorage, harness: () => Harness) {
-  let origin: ContextOrigin | undefined;
+  const pending = new Map<string, ContextOrigin[]>();
+  let pendingCount = 0;
+  const enqueue = (messages: readonly Message[], entry: ContextOrigin) => {
+    const key = messagesFingerprint(messages);
+    const list = pending.get(key) ?? [];
+    list.push(entry);
+    pending.set(key, list);
+    pendingCount++;
+    while (pendingCount > MAX_PENDING) {
+      const oldestKey = pending.keys().next().value;
+      if (oldestKey === undefined) break;
+      const oldest = pending.get(oldestKey)!;
+      oldest.shift();
+      pendingCount--;
+      if (oldest.length === 0) pending.delete(oldestKey);
+    }
+  };
+  const consume = (messages: readonly Message[]): ContextOrigin | undefined => {
+    const key = messagesFingerprint(messages);
+    const list = pending.get(key);
+    if (!list?.length) return undefined;
+    const matched = list.shift();
+    pendingCount--;
+    if (list.length === 0) pending.delete(key);
+    return matched;
+  };
   const extension = defineExtension({ name: "cs.context-monitor", hooks: [
     hook(CompactionTask, { beforeCompact: async (selected, api, context) => {
       try {
@@ -34,7 +76,6 @@ export function contextSource(storage: DurableObjectStorage, harness: () => Harn
       } catch (error) { console.error({ event: "context_compaction_capture_failed", ...classifyError(error) }); }
     } }),
     hook(GenerationTask, { beforeRequest: async (request, api, context) => {
-      origin = undefined;
       try {
         const conversation = await harness().conversation(api.conversationId, context);
         if (!conversation) return;
@@ -46,14 +87,14 @@ export function contextSource(storage: DurableObjectStorage, harness: () => Harn
         } catch (error) {
           console.error({ event: "context_codemode_capture_failed", ...classifyError(error) });
         }
-        origin = {
+        enqueue(request.messages, {
           ...contextOrigin(view, request.messages, Check(CompactionPlan, saved) ? saved : undefined),
           ...(codemode ? { codemode } : {}),
-        };
+        });
       } catch (error) { console.error({ event: "context_origin_capture_failed", ...classifyError(error) }); }
     } }),
   ] });
-  return { extension, origin: (_input: Context) => origin };
+  return { extension, origin: (input: Context) => consume(input.messages) };
 }
 
 export function contextOrigin(view: ContextView, messages: readonly Message[], plan?: CompactionPlan): ContextOrigin {

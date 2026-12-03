@@ -13,7 +13,7 @@ import { createRegistry, defineExtension, defineTool, GenerationTask, Harness, h
 import { DurableObjectSqliteDatabase, openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import type { MutableModels } from "@earendil-works/pi-ai/models";
 import type { Env } from "../env";
-import { ModelAlarm, SWITCH_KEEP_RECENT_TOKENS, loadProviderCatalogs, modelChange, openModels, remoteCredentials, sameSelection, selectionFromAgent, shouldCompactBeforeSwitch, usesDynamicCatalog, type ProviderCatalogs } from "../models";
+import { ModelAlarm, loadProviderCatalogs, modelChange, openModels, planSwitchCompaction, remoteCredentials, sameSelection, selectionFromAgent, usesDynamicCatalog, type ProviderCatalogs } from "../models";
 import type { ModelSelection } from "../settings";
 import { captureModels } from "../requests/capture";
 import { requestTrace } from "../requests/trace";
@@ -37,7 +37,7 @@ const SUBAGENT_RULE = "你是主 agent 派出的子 agent，负责独立把交�
 /** queued → running → answered（回答已落库）→ reported（父线程已收下）；cancelled 是取消或父关系永久撤销后退休的项。 */
 type InboxStatus = "queued" | "running" | "answered" | "reported" | "cancelled";
 type InboxRow = { request_id: string; text: string; received_at: number; status: InboxStatus; answer: string | null; outcome: "done" | "failed" | null; answered_at?: number; report_ticket?: string | null; when_busy?: "followUp" | "steer" | null };
-type Runtime = { harness: Harness; root: Conversation; models: MutableModels; selection: ModelSelection; switchCompacting?: boolean };
+type Runtime = { harness: Harness; root: Conversation; models: MutableModels; selection: ModelSelection; switchCompactKeepTokens?: number };
 
 const state = (meta: SubagentMeta): SubagentState => ({ status: meta.status, version: meta.version });
 const parentFollowupText = (message: AgentMessage, paths: string[]) =>
@@ -329,7 +329,7 @@ export class SubagentDO extends DurableObject<Env> {
       const meta = await this.meta();
       if (!meta || meta.status !== "running") return;
       const runtime = existingRuntime ?? (this.runtime ? await this.runtime.catch(() => undefined) : undefined);
-      if (!runtime || runtime.switchCompacting || !sameSelection(meta.model, runtime.selection)) return;
+      if (!runtime || runtime.switchCompactKeepTokens !== undefined || !sameSelection(meta.model, runtime.selection)) return;
       if (!await this.database.get("SELECT 1 FROM inbox WHERE status = 'running' LIMIT 1")) return;
       const live = await runtime.harness.snapshot(LiveDoc, runtime.root.id, context);
       if (!live?.run) return;
@@ -378,19 +378,22 @@ export class SubagentDO extends DurableObject<Env> {
     return true;
   }
 
-  private async runSwitchCompact(runtime: Runtime): Promise<boolean> {
-    runtime.switchCompacting = true;
+  private async runSwitchCompact(runtime: Runtime, keepRecentTokens: number): Promise<"compacted" | "noop" | "failed"> {
+    runtime.switchCompactKeepTokens = keepRecentTokens;
     try {
       const task = await runtime.root.compact(undefined, context);
       const done = await runtime.harness.waitForTask(task, context);
       if (done.state.status === "terminal" && done.state.outcome.status === "completed") {
         const subId = done.state.outcome.result.submissionId;
-        if (subId !== undefined) await (await runtime.harness.submission(subId, context))?.wait(context);
-        return true;
+        if (subId !== undefined) {
+          await (await runtime.harness.submission(subId, context))?.wait(context);
+          return "compacted";
+        }
+        return "noop";
       }
-      return false;
+      return "failed";
     } finally {
-      runtime.switchCompacting = false;
+      runtime.switchCompactKeepTokens = undefined;
     }
   }
 
@@ -398,22 +401,25 @@ export class SubagentDO extends DurableObject<Env> {
     if (usesDynamicCatalog(next.provider)) await this.refreshCatalogs();
     else if (usesDynamicCatalog(runtime.selection.provider)) await this.refreshCatalogs().catch(() => {});
     const view = await runtime.root.context(context);
-    if (!shouldCompactBeforeSwitch(view, runtime.selection, next)) {
+    const plan = runtime.selection.provider === next.provider && runtime.selection.id === next.id
+      ? undefined
+      : planSwitchCompaction(view);
+    if (!plan) {
       await runtime.root.configure(modelChange(next), context);
       runtime.selection = next;
       return;
     }
     const callable = async (s: ModelSelection) =>
       Boolean(runtime.models.getModel(s.provider, s.id)) && Boolean(await runtime.models.checkAuth(s.provider).catch(() => false));
-    let compacted = false;
+    let settled = false;
     if (await callable(runtime.selection)) {
-      try { compacted = await this.runSwitchCompact(runtime); }
+      try { settled = (await this.runSwitchCompact(runtime, plan.keepRecentTokens)) !== "failed"; }
       catch (error) { logDiag(this.env, this.ctx, { level: "warn", event: "subagent_switch_compact_failed", thread: meta.parent, actor: meta.id, error }); }
     }
     await runtime.root.configure(modelChange(next), context);
     runtime.selection = next;
-    if (!compacted && await callable(next)) {
-      try { await this.runSwitchCompact(runtime); }
+    if (!settled && await callable(next)) {
+      try { await this.runSwitchCompact(runtime, plan.keepRecentTokens); }
       catch (error) { logDiag(this.env, this.ctx, { level: "warn", event: "subagent_switch_fallback_compact_failed", thread: meta.parent, actor: meta.id, error }); }
     }
   }
@@ -607,7 +613,7 @@ export class SubagentDO extends DurableObject<Env> {
     const harness = await Harness.open(storage, { models, registry, telemetry: agentTelemetry(this.env, this.ctx, meta.parent, meta.id),
       settings: () => ({
         stream: { transport: "sse" },
-        ...(runtimeRef?.switchCompacting ? { compaction: { keepRecentTokens: SWITCH_KEEP_RECENT_TOKENS }, retry: { enabled: false } } : {}),
+        ...(runtimeRef?.switchCompactKeepTokens !== undefined ? { compaction: { keepRecentTokens: runtimeRef.switchCompactKeepTokens }, retry: { enabled: false } } : {}),
       }),
       env: async target => {
         const access = await parent().validateSubagentAccess(meta.id);

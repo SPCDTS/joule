@@ -23,7 +23,7 @@ import { inboundKey, ownerIds, scopeOf, type InboundInput, type Target, type Tur
 import { threadOpsSettings, effectiveSettings, type ModelSelection, type Settings } from "./settings";
 import { MESSAGE_SCHEMA, markMessageRecalled, recordMessage, recall, withReplyContext, type RecallOptions } from "./context";
 import type { MutableModels } from "@earendil-works/pi-ai/models";
-import { ModelAlarm, hydrateCatalogs, modelChange, modelEgressDiagnostics, openModels, remoteCredentials, sameSelection, shouldCompactBeforeSwitch, type ProviderCatalogs } from "./models";
+import { ModelAlarm, hydrateCatalogs, modelChange, modelEgressDiagnostics, openModels, planSwitchCompaction, remoteCredentials, sameSelection, type ProviderCatalogs } from "./models";
 import { captureModels } from "./requests/capture";
 import { logDiag } from "./shared/diagnostics";
 import { MEMORY_SCHEMA, MemoryStore, MemoryStoreError } from "./memory/store";
@@ -379,32 +379,35 @@ export class ThreadDO extends DurableObject<Env> {
       && Boolean(await models.checkAuth(selection.provider).catch(() => false));
   }
 
-  private async runSwitchCompact(runtime: Runtime): Promise<{ ok: boolean; taskId: number }> {
-    runtime.switchCompacting = true;
+  private async runSwitchCompact(runtime: Runtime, keepRecentTokens: number): Promise<{ status: "compacted" | "noop" | "failed"; taskId: number }> {
+    runtime.switchCompactKeepTokens = keepRecentTokens;
     try {
       const task = await runtime.root.compact(undefined, context);
       const done = await runtime.harness.waitForTask(task, context);
       if (done.state.status === "terminal" && done.state.outcome.status === "completed") {
         const subId = done.state.outcome.result.submissionId;
-        if (subId !== undefined) await (await runtime.harness.submission(subId, context))?.wait(context);
-        return { ok: true, taskId: Number(task) };
+        if (subId !== undefined) {
+          await (await runtime.harness.submission(subId, context))?.wait(context);
+          return { status: "compacted", taskId: Number(task) };
+        }
+        return { status: "noop", taskId: Number(task) };
       }
-      return { ok: false, taskId: Number(task) };
+      return { status: "failed", taskId: Number(task) };
     } finally {
-      runtime.switchCompacting = false;
+      runtime.switchCompactKeepTokens = undefined;
     }
   }
 
-  private async compactAndSwitchModel(runtime: Runtime, selection: ModelSelection): Promise<void> {
+  private async compactAndSwitchModel(runtime: Runtime, selection: ModelSelection, keepRecentTokens: number): Promise<void> {
     const from = runtime.selection;
-    let compacted = false;
+    let settled = false;
     if (await this.modelCallable(from)) {
       try {
-        const res = await this.runSwitchCompact(runtime);
-        compacted = res.ok;
-        if (res.ok) {
+        const res = await this.runSwitchCompact(runtime, keepRecentTokens);
+        settled = res.status !== "failed";
+        if (res.status === "compacted") {
           await this.audit("session_compact", { taskId: res.taskId, status: "terminal", reason: "model_switch", model: `${from.provider}/${from.id}` });
-        } else {
+        } else if (res.status === "failed") {
           logDiag(this.env, this.ctx, { level: "warn", event: "model_switch_compact_failed", thread: await this.namespace(), detail: { from: `${from.provider}/${from.id}`, to: `${selection.provider}/${selection.id}` } });
         }
       } catch (error) {
@@ -413,10 +416,10 @@ export class ThreadDO extends DurableObject<Env> {
     }
     await runtime.root.configure(modelChange(selection), context);
     runtime.selection = selection;
-    if (!compacted && await this.modelCallable(selection)) {
+    if (!settled && await this.modelCallable(selection)) {
       try {
-        const res = await this.runSwitchCompact(runtime);
-        if (res.ok) {
+        const res = await this.runSwitchCompact(runtime, keepRecentTokens);
+        if (res.status === "compacted") {
           await this.audit("session_compact", { taskId: res.taskId, status: "terminal", reason: "model_switch_fallback", model: `${selection.provider}/${selection.id}` });
         }
       } catch (error) {
@@ -443,12 +446,15 @@ export class ThreadDO extends DurableObject<Env> {
       return;
     }
     const view = await runtime.root.context(context);
-    if (!shouldCompactBeforeSwitch(view, runtime.selection, selection)) {
+    const plan = runtime.selection.provider === selection.provider && runtime.selection.id === selection.id
+      ? undefined
+      : planSwitchCompaction(view);
+    if (!plan) {
       await runtime.root.configure(modelChange(selection), context);
       runtime.selection = selection;
       return;
     }
-    const job = this.compactAndSwitchModel(runtime, selection)
+    const job = this.compactAndSwitchModel(runtime, selection, plan.keepRecentTokens)
       .catch(async error => {
         logDiag(this.env, this.ctx, { event: "model_switch_failed", thread: await this.namespace().catch(() => undefined), error });
       })
