@@ -367,7 +367,6 @@ describe("subagent sandbox, MCP and delegation boundaries", () => {
       spawn("群内第一步检查"),
       { text: "已派出第一步" },
       { tool: "mem_remember", args: { text: "群项目脚手架已生成", kind: "fact" } },
-      { tool: "mem_profile", args: { text: "群成员禁止改画像", revision: 0 } },
       spawn("群内第二步验证"),
       { text: "已续派第二步" },
       { text: "全部完成" },
@@ -389,8 +388,7 @@ describe("subagent sandbox, MCP and delegation boundaries", () => {
     expect(outputs.child[0]).toContain("r2://group-out.txt");
     expect(new TextDecoder().decode(await env.SANDBOX.getByName(group).readObject("r2://group-out.txt"))).toBe("group-ok");
     expect(outputs.parent[2]).toContain("已记住");
-    expect(outputs.parent[3]).toContain("画像只能在 owner 本人的回合修改");
-    expect(outputs.parent[4]).toContain("已派出子 agent");
+    expect(outputs.parent[3]).toContain("已派出子 agent");
     expect(workspaces).toEqual([
       "workspace:" + env.SANDBOX.idFromName(group),
       "workspace:" + env.SANDBOX.idFromName(group),

@@ -151,7 +151,7 @@ describe("subagents as child Durable Objects", () => {
     const { outputs, seen } = twoModels([
       spawn("成员的任务"), { text: "好" }, { tool: "schedule", args: { action: "create", name: "提醒", prompt: "提醒喝水", rule: { at: "2030-01-01 08:00" } } }, { text: "完" },
       spawn("主人的任务"), { text: "好" }, { tool: "schedule", args: { action: "create", name: "提醒", prompt: "提醒喝水", rule: { at: "2030-01-01 08:00" } } }, { text: "完" },
-      spawn("私聊主人的任务"), { text: "好" }, { tool: "mem_remember", args: { text: "主人喜欢简洁的回复", kind: "preference" } }, { tool: "mem_profile", args: { text: "擅改画像", revision: 0 } }, { text: "私聊收尾" }],
+      spawn("私聊主人的任务"), { text: "好" }, { tool: "mem_remember", args: { text: "主人喜欢简洁的回复", kind: "preference" } }, { text: "私聊收尾" }],
       [{ text: "成员任务的结果" }, { text: "主人任务的结果" }, { text: "私聊任务的结果" }]);
     const group = "group:200000001";
     expect(await thread(group).submit(input(1, "派个子 agent", 10000003, 200000001, true))).toEqual({ status: "done" });
@@ -167,7 +167,6 @@ describe("subagents as child Durable Objects", () => {
     expect(await thread("owner").submit(input(3, "私聊派一个", 10000001))).toEqual({ status: "done" });
     await reports("owner", 1);
     expect(outputs.parent[5]).toContain("已记住");
-    expect(outputs.parent[6]).toContain("画像只能在 owner 本人的回合修改");
   });
 
   it("cancels the child at the deadline from the parent alarm and wakes the parent with a timeout report", async () => {

@@ -396,10 +396,10 @@ describe("web chat suite", () => {
         if (userText.includes("跨群管理")) {
           return fauxAssistantMessage(fauxToolCall("qq_context", { target: "group:200000001", query: "训练赛" }), { stopReason: "toolUse" });
         }
-        if (userText.includes("更新群画像")) {
+        if (userText.includes("更新群记忆")) {
           return fauxAssistantMessage([
-            fauxToolCall("mem_profile", { text: "网页管理员维护的群画像", revision: "none" }),
-            fauxToolCall("send_message", { text: "群画像已保存" }),
+            fauxToolCall("mem_remember", { kind: "fact", text: "网页管理员维护的群记忆" }),
+            fauxToolCall("send_message", { text: "群记忆已保存" }),
           ], { stopReason: "toolUse" });
         }
         return fauxAssistantMessage("done");
@@ -425,11 +425,11 @@ describe("web chat suite", () => {
         expect(state.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM messages").one().n).toBe(0);
       });
 
-      // 群会话网页管理员可写 mem_profile，但绝不触发自动抽取，防止泄露管理员私下调试内容
-      await group.submitWeb("group:200000001", crypto.randomUUID(), "更新群画像：测试网页管理员在群会话保存画像".repeat(2));
-      await expect.poll(async () => (await (await syncedView("group:200000001")).chatView("group:200000001")).messages.some(m => m.source === "web" && m.text === "群画像已保存")).toBe(true);
+      // 群会话网页管理员可写群记忆，但绝不触发自动抽取，防止泄露管理员私下调试内容
+      await group.submitWeb("group:200000001", crypto.randomUUID(), "更新群记忆：测试网页管理员在群会话保存记忆".repeat(2));
+      await expect.poll(async () => (await (await syncedView("group:200000001")).chatView("group:200000001")).messages.some(m => m.source === "web" && m.text === "群记忆已保存")).toBe(true);
       await group.syncAdminView("group:200000001");
-      expect((await env.REQUESTS.getByName("view:thread:group:200000001").memoryView("group:200000001", "")).profile.text).toBe("网页管理员维护的群画像");
+      expect((await env.REQUESTS.getByName("view:thread:group:200000001").memoryView("group:200000001", "管理员维护")).memories.map(r => r.text)).toContain("网页管理员维护的群记忆");
       await runInDurableObject(group, (_inst, state) => {
         expect(state.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM extract_queue").one().n).toBe(0);
         expect(state.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM messages").one().n).toBe(1);

@@ -415,8 +415,6 @@ describe("browser contracts", () => {
       "/admin/overview": C.Overview, "/admin/settings": C.Settings, "/admin/model": C.ModelView,
       "/admin/schedules": C.Schedules, "/admin/event-sources": C.Sources,
       "/admin/memory?ns=owner": C.MemoryView, "/admin/memory/list?ns=owner": C.MemoryList,
-      "/admin/memory/1?ns=owner": C.MemoryDetailSchema, "/admin/memory/jobs?ns=owner": C.MemoryJobsSchema,
-      "/admin/memory/proposals?ns=owner": C.MemoryProposalsSchema,
       "/admin/skills": C.Skills, "/admin/skills/browser-check": C.Skill,
       "/admin/persona": C.PersonaSchema, "/admin/grants": C.GrantsSchema, "/admin/ops-settings": C.OpsSchema,
       "/admin/alerts": C.AlertsSchema, "/admin/deliveries": C.DeliveriesSchema, "/admin/mcp/servers": C.McpServersSchema,

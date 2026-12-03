@@ -1,9 +1,8 @@
 import type { SqliteValue } from "@earendil-works/chord/sqlite";
 import { ROOT_CONVERSATION_ID, type EntryRecord } from "@earendil-works/pi-durable";
 import type { AssetRef } from "../media/repository";
-import { MemoryManager, type MemoryListQuery, type ProfileProposal } from "../memory/management";
-import { MemoryStore, type Profile } from "../memory/store";
-import type { MemoryRow } from "../memory/types";
+import { MemoryStore, type MemoryListQuery } from "../memory/store";
+import type { MemoryRow, Profile } from "../memory/types";
 import { reviewableScopeRow, type McpApproval, type McpGrant } from "../mcp/policy";
 import type { SubagentView, SubagentOrigin } from "../subagent/parent";
 import { clip, type ParentSubagentStatus, type SubagentIdentity, type SubagentMeta } from "../subagent/model";
@@ -115,32 +114,16 @@ export class AgentReadView {
     return rows.length > limit ? { events, next: events[events.length - 1].id } : { events };
   }
 
-  async memoryCandidates(ns: string) { return new MemoryManager(await this.adminStore(ns)).candidates(); }
-  async memoryList(ns: string, query: MemoryListQuery): ReturnType<MemoryManager["list"]> {
-    return new MemoryManager(await this.adminStore(ns)).list(query);
-  }
-
-  async memoryDetail(ns: string, id: number): ReturnType<MemoryManager["detail"]> {
-    return new MemoryManager(await this.adminStore(ns)).detail(id);
-  }
-
-  async memoryJobs(ns: string): ReturnType<MemoryManager["jobs"]> {
-    return new MemoryManager(await this.adminStore(ns)).jobs();
-  }
-
-  async memoryProposals(ns: string, status: ProfileProposal["status"] | "all"): ReturnType<MemoryManager["proposals"]> {
-    return new MemoryManager(await this.adminStore(ns)).proposals(status);
-  }
-
-  async profileVersions(ns: string): ReturnType<MemoryManager["profileVersions"]> {
-    return new MemoryManager(await this.adminStore(ns)).profileVersions();
+  async memoryList(ns: string, query: MemoryListQuery): ReturnType<MemoryStore["list"]> {
+    return (await this.adminStore(ns)).list(query);
   }
 
   async memoryView(ns: string, query: string): Promise<{ profile: Profile; memories: MemoryRow[] }> {
     const store = await this.adminStore(ns), q = query.trim(), id = /^#(\d{1,15})$/.exec(q);
     const memories = id ? [await store.get(Number(id[1]))].filter(row => row !== undefined)
-      : q ? (await store.searchRanked({ query: q, limit: 20 })).rows : await store.recent(50);
-    return { profile: await store.profile(), memories };
+      : (await store.search({ query: q || undefined, limit: q ? 20 : 50 })).rows;
+    const p = await store.profile();
+    return { profile: { text: p.text, revision: p.revision }, memories };
   }
 
   async mcpToolCounts(): Promise<Record<string, number>> {

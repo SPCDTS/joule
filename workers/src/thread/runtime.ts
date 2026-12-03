@@ -19,7 +19,6 @@ import { MemoryStore } from '../memory/store';
 import { createMemoryTools, type MemoryBinding } from '../memory/tools';
 import { MEMORY_RULE } from '../memory/contracts';
 import { renderCommitmentsSection, renderMemorySection } from '../memory/render';
-import { RuleService, renderRules, ruleScopeForInput } from '../memory/rules';
 import { formatBeijingTime } from '../memory/time';
 import { skillRuntimeExtension } from "../skill-runtime/tools";
 import { installCodemode } from '../codemode';
@@ -207,11 +206,6 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
       section("persona", async (api, c) => (await host.currentInput(harness, api.read, api.conversationId, c))?.persona_text || undefined),
       section("skills", () => host.skills.section(), { tag: false }),
       section("memory", () => renderMemorySection(memory, { includeCommitments: false }), { tag: false }),
-      section("memory-rules", (api, callContext) => renderRules(async () => {
-        const input = await host.currentInput(harness, api.read, api.conversationId, callContext);
-        const scope = ruleScopeForInput(memory.ns, input, ownerIds(host.env), await host.sessionGeneration());
-        return scope ? new RuleService(memory, scope).read() : undefined;
-      }, detail => console.log({event:"memory_rules_render", ...detail})), { tag:false }),
     ],
     tools: [...createMemoryTools(memory, async (api, callContext) => {
       const input = await host.currentInput(harness, api, api.conversationId, callContext);
