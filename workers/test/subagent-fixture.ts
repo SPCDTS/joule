@@ -10,6 +10,7 @@ import { MediaRepository, scopePrefix } from "../src/media/repository";
 import { sha256 } from "../src/media/model";
 import type { SubagentView } from "../src/subagent/parent";
 import { syncedView } from "./helpers";
+import { extractTurnContextSection } from "../src/prompt";
 
 export const TOKEN = "test-admin-only";
 
@@ -31,7 +32,6 @@ export function twoModels(parentSteps: Step[], childSteps: Step[]) {
       if (message.role !== "system") continue;
       if (message.sections) Object.assign(sections, message.sections);
       if (message.sections?.subagent) role = "child";
-      if (message.sections && "turn-identity" in message.sections) identity = message.sections["turn-identity"] ?? "";
       for (const tool of message.toolsRemoved ?? []) tools.delete(tool.name);
       for (const tool of message.toolsAdded ?? []) tools.add(tool.name);
     }
@@ -40,8 +40,9 @@ export function twoModels(parentSteps: Step[], childSteps: Step[]) {
       outputs[role].push(message.content.filter(block => block.type === "text").map(block => block.text).join(""));
     }
     const user = transcript.messages.findLast(message => message.role === "user");
-    seen[role].push({ tools: [...tools], identity, sections,
-      user: typeof user?.content === "string" ? user.content : user?.content.map(block => block.type === "text" ? block.text : "").join("") ?? "" });
+    const userText = typeof user?.content === "string" ? user.content : user?.content.map(block => block.type === "text" ? block.text : "").join("") ?? "";
+    identity = extractTurnContextSection(userText, "turn-identity");
+    seen[role].push({ tools: [...tools], identity, sections, user: userText });
     // 段落变化（如本回合身份）以系统消息追加在用户输入之后，按最后一条非系统消息判断轮到谁。
     const last = transcript.messages.findLast(message => message.role !== "system")?.role;
     let step = last === "user" || last === "toolResult" ? (role === "parent" ? parentSteps : childSteps).shift() : undefined;

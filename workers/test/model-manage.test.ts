@@ -10,6 +10,7 @@ import { RegistryDO } from "../src/registry";
 import { settingsRevision, type Settings, type SettingsSnapshot } from "../src/settings";
 import { subagentName } from "../src/subagent/model";
 import { input } from "./helpers";
+import { extractTurnContextSection } from "../src/prompt";
 
 const TOKEN = "test-admin-only";
 afterEach(async () => {
@@ -46,10 +47,14 @@ function setupModels(parentSteps: Step[], childSteps: Step[]) {
     for (const message of transcript.messages) {
       if (message.role !== "system") continue;
       if (message.sections?.subagent) role = "child";
-      if (message.sections && "turn-identity" in message.sections) identity = message.sections["turn-identity"] ?? "";
       for (const t of message.toolsRemoved ?? []) tools.delete(t.name);
       for (const t of message.toolsAdded ?? []) tools.add(t.name);
     }
+    const lastUser = transcript.messages.findLast(m => m.role === "user");
+    const lastUserText = typeof lastUser?.content === "string"
+      ? lastUser.content
+      : lastUser?.content.map(b => b.type === "text" ? b.text : "").join("") ?? "";
+    identity = extractTurnContextSection(lastUserText, "turn-identity");
     for (const message of transcript.messages) {
       if (message.role === "toolResult" && !captured.has(message.toolCallId)) {
         captured.add(message.toolCallId);

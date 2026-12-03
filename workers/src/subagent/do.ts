@@ -22,7 +22,7 @@ import { createWebPageTool } from "../tools/web-page";
 import { QQ_CONTEXT_DESCRIPTION, QQ_CONTEXT_PARAMETERS } from "../context";
 import { memoryDescriptions, memoryParameters } from "../memory/contracts";
 import { formatBeijingTime } from "../memory/time";
-import { PI_SAFETY_RULE, WEB_RULE } from "../prompt";
+import { appendTurnContext, PI_SAFETY_RULE, WEB_RULE } from "../prompt";
 import { stripProviderMarkup } from "../send-clean";
 import { classifyError, logDiag } from "../shared/diagnostics";
 import { createSubagentCapabilityHost, installDelegatedCapabilities } from "../mcp/delegated";
@@ -42,6 +42,8 @@ type Runtime = { harness: Harness; root: Conversation; models: MutableModels; se
 const state = (meta: SubagentMeta): SubagentState => ({ status: meta.status, version: meta.version });
 const parentFollowupText = (message: AgentMessage, paths: string[]) =>
   [message.text, paths.length ? "已复制到本工作区：\n" + paths.join("\n") : ""].filter(Boolean).join("\n");
+const subagentInputContent = (row: InboxRow) =>
+  appendTurnContext(row.text, [{ key: "time", value: `现在是北京时间 ${formatBeijingTime(row.received_at)}。` }]);
 
 export class SubagentDO extends DurableObject<Env> {
   private readonly modelAlarm = new ModelAlarm(this.ctx);
@@ -340,7 +342,7 @@ export class SubagentDO extends DurableObject<Env> {
         const latest = await this.meta();
         if (!latest || latest.status !== "running" || !sameSelection(latest.model, runtime.selection)) return;
         await withTraceInput(row.request_id, () =>
-          runtime.root.submit({ type: "input", content: row.text, requestId: row.request_id, whenBusy: "steer" }, context));
+          runtime.root.submit({ type: "input", content: subagentInputContent(row), requestId: row.request_id, whenBusy: "steer" }, context));
         await this.database.run("UPDATE inbox SET status = 'running' WHERE request_id = ? AND status = 'queued'", row.request_id);
       }
     }
@@ -440,7 +442,7 @@ export class SubagentDO extends DurableObject<Env> {
     // requestId 让驱逐后的重交找回同一提交，不会把同一条输入跑两遍。
     const whenBusy = row.when_busy === "steer" ? "steer" : "followUp";
     const primary = await withTraceInput(row.request_id, () =>
-      root.submit({ type: "input", content: row.text, requestId: row.request_id, whenBusy }, context));
+      root.submit({ type: "input", content: subagentInputContent(row), requestId: row.request_id, whenBusy }, context));
     await this.flushSteers(runtime);
     const settled = await primary.wait(context);
     await this.steering?.catch(() => {});
@@ -599,13 +601,6 @@ export class SubagentDO extends DurableObject<Env> {
     const host = createSubagentCapabilityHost(parent());
     // 运行时也可能为已完成任务的历史查看而打开。实际权限由父线程逐次复核。
     const delegated = installDelegatedCapabilities(registry, host, meta.id, meta.capabilities ?? {});
-    registry.install(defineExtension({
-      name: "cs-subagent-turn",
-      sections: [section("time", async () => {
-        const row = await this.database.get<{ received_at: number }>("SELECT received_at FROM inbox WHERE status = 'running' ORDER BY received_at DESC LIMIT 1");
-        return row ? `现在是北京时间 ${formatBeijingTime(row.received_at)}。` : undefined;
-      })],
-    }));
     // 与 ThreadDO 相同：DO 里的连接跨不了请求，Codex 固定走 SSE。
     const storage = await openDurableObjectSqliteStorage(this.observedStorage, { prefix: "pi_" });
     this.projection.install();

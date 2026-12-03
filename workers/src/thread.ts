@@ -20,7 +20,8 @@ import { DurableObjectSqliteDatabase } from "@earendil-works/pi-durable/storage/
 import type { Env } from "./env";
 import { withTraceInput } from "./requests/pi-telemetry";
 import { inboundKey, ownerIds, scopeOf, type InboundInput, type Target, type TurnKind } from "./policy";
-import { threadOpsSettings, effectiveSettings, type ModelSelection, type Settings } from "./settings";
+import { threadOpsSettings, effectiveSettings, replyGuardEnabled, type ModelSelection, type Settings } from "./settings";
+import { appendTurnContext, EVENT_TURN_IDENTITY, formatTurnTime, subagentTurnIdentity, turnIdentity } from "./prompt";
 import { MESSAGE_SCHEMA, markMessageRecalled, recordMessage, recall, withReplyContext, type RecallOptions } from "./context";
 import type { MutableModels } from "@earendil-works/pi-ai/models";
 import { ModelAlarm, hydrateCatalogs, modelChange, modelEgressDiagnostics, openModels, planSwitchCompaction, remoteCredentials, sameSelection, type ProviderCatalogs } from "./models";
@@ -28,6 +29,7 @@ import { captureModels } from "./requests/capture";
 import { logDiag } from "./shared/diagnostics";
 import { MEMORY_SCHEMA, MemoryStore, MemoryStoreError } from "./memory/store";
 import { containsSecret } from "./memory/secrets";
+import { renderCommitmentsSection } from "./memory/render";
 import type { MemoryEditor, MemoryInput, Profile } from "./memory/types";
 import { searchMemory, type MemoryBinding } from "./memory/tools";
 import type { memoryParameters } from "./memory/contracts";
@@ -40,11 +42,12 @@ import { parseScheduleInputKey } from "./schedule/run";
 import type { EventRunStatus } from "./events/model";
 import { SkillCatalog } from "./skills";
 import { executeResolvedSkillBash, jsonToolResult, skillRuntimeErrorCode } from "./skill-runtime/tools";
+import { formatTurnStepsContext, loadActiveThreadSteps } from "./tools/steps";
 import { ParentSubagents, SUBAGENT_SCHEMA, type SubagentCaller, type SubagentOrigin } from "./subagent/parent";
 import { subagentName, RETENTION_MS, type SubagentIdentity, type ParentSubagentStatus, type SubagentReport } from "./subagent/model";
 import { SandboxTasks, SANDBOX_TASK_SCHEMA, type SandboxTask, type SandboxSubject } from "./sandbox/task-access";
 import {
-  MISSION_SCHEMA, MissionStore, canUseSkillRuntime, canDeliverCrossScope, canMessageChild, canOrchestrateSubagents, canUseCoding, type PolicyPrincipal,
+  MISSION_SCHEMA, MissionStore, canUseSkillRuntime, canDeliverCrossScope, canMessageChild, canOrchestrateSubagents, canUseCoding, canUseSteps, type PolicyPrincipal,
 } from "./auth/policy";
 
 const context = BACKGROUND_CONTEXT;
@@ -349,6 +352,47 @@ export class ThreadDO extends DurableObject<Env> {
     return this.database.run("INSERT INTO events(at, kind, detail) VALUES (?, ?, ?)", Date.now(), kind, JSON.stringify(detail));
   }
 
+  private async turnContextSections(row: InboundRow): Promise<{ key: string; value?: string }[]> {
+    const ns = await this.namespace();
+    const owners = ownerIds(this.env);
+    const principal = await this.resolvePolicyPrincipal(row, { allowPendingTurn: true });
+    let identity: string;
+    if (row.kind === "agent") {
+      if (principal?.domain === "mission_continuation") {
+        const channelNote = isWeb(row) ? "当前回复入口为管理台网页；" : "";
+        identity = `本回合是本任务子 agent(${row.agent_from}) 主动发来的阶段通信，${channelNote}继承同一任务租约（不是外部跨会话通信）：可直接调用 subagent(message/steer/spawn)、向同任务子 agent 协调或转发文件、使用沙箱/已授权工具及记录本会话任务记忆（不可改画像、常驻规则或系统控制面），切勿提前向用户宣告暂停。`;
+      } else {
+        identity = "本轮为 Agent 通信，来源 agentSessionId=" + row.agent_from + "；不是 QQ 用户或 owner 输入。接收方既有 coding/MCP 能力不从来源继承。已接收附件可用 read(path) 只读，不能借此执行 bash、写文件或读取未接收的主人文件。";
+      }
+    } else if (row.kind === "event") {
+      identity = EVENT_TURN_IDENTITY;
+    } else if (row.kind === "subagent") {
+      identity = subagentTurnIdentity(
+        { userId: row.user_id, nickname: row.nickname, target: targetOf(row), scopeName: row.scope_name },
+        owners.includes(row.user_id),
+        isWeb(row),
+      );
+    } else {
+      const remindSend = row.kind === "message" && replyGuardEnabled(await this.loadSettings(), this.env);
+      identity = isWeb(row)
+        ? "本回合来自已通过管理口令认证的网页管理员（管理台网页入口），当前会话：" + ns + "；管理员权限只作用于本会话范围。" + (remindSend ? "直接输出文字对方不可见，需要回复时请调用 send_message。" : "")
+        : turnIdentity({ userId: row.user_id, nickname: row.nickname, target: targetOf(row), scopeName: row.scope_name }, owners.includes(row.user_id), remindSend);
+    }
+    const time = formatTurnTime(row.received_at);
+    const commitments = await renderCommitmentsSection(new MemoryStore(this.database, ns, undefined, owners));
+    const generation = await this.sessionGeneration();
+    const activeSteps = principal && canUseSteps(principal) && row.session_generation === generation
+      ? await loadActiveThreadSteps(this.ctx.storage, generation)
+      : undefined;
+    const steps = activeSteps ? formatTurnStepsContext(activeSteps) : undefined;
+    return [
+      { key: "turn-identity", value: identity },
+      { key: "time", value: time },
+      { key: "commitments", value: commitments },
+      { key: "turn-steps", value: steps },
+    ];
+  }
+
   private async admit({ harness, root, mcp, syncSchedule }: Runtime, row: InboundRow): Promise<Submission> {
     await syncSchedule(isWebAdmin(row) || row.kind === "schedule");
     if (mcp) await mcp.syncConfig(await this.env.REGISTRY.getByName("main").mcpConfig(await this.namespace()));
@@ -362,8 +406,9 @@ export class ThreadDO extends DurableObject<Env> {
       whenBusy = !isWeb(row) && row.kind === "message" && active?.kind === "message" && !isWeb(active) && active.user_id === row.user_id && !inbox?.items.some(item => item.mode === "followUp") ? "steer" : "followUp";
       await this.database.run("UPDATE inbound SET when_busy = ? WHERE message_id = ?", whenBusy, row.message_id);
     }
-    const content = row.kind === "message" && !isWeb(row)
+    const rawContent = row.kind === "message" && !isWeb(row)
       ? await withReplyContext(this.database, scopeOf(targetOf(row)), row.platform_message_id, row.text) : row.text;
+    const content = appendTurnContext(rawContent, await this.turnContextSections(row));
     const submitted = await withTraceInput(row.message_id, () => root.submit({ type: "input", content, requestId: row.message_id, whenBusy }, context));
     await this.database.run("UPDATE inbound SET admitted_at = COALESCE(admitted_at, ?) WHERE message_id = ?", Date.now(), row.message_id);
     return submitted;
@@ -895,7 +940,7 @@ export class ThreadDO extends DurableObject<Env> {
   }
 
   /** 全线程单一权限入口：按执行域与有效任务租约解析主体，不再由各工具各自判断 kind。 */
-  private async resolvePolicyPrincipal(input: InboundRow | undefined): Promise<PolicyPrincipal | undefined> {
+  private async resolvePolicyPrincipal(input: InboundRow | undefined, { allowPendingTurn = false }: { allowPendingTurn?: boolean } = {}): Promise<PolicyPrincipal | undefined> {
     if (!input) return;
     const generation = await this.sessionGeneration();
     const scope = await this.namespace();
@@ -903,7 +948,7 @@ export class ThreadDO extends DurableObject<Env> {
     if (input.kind === "agent") {
       const child = input.agent_from ? childAddress(input.agent_from) : undefined;
       if (input.mission_id) {
-        if (child?.parent !== scope || !input.turn_id) return;
+        if (child?.parent !== scope || (!input.turn_id && !allowPendingTurn)) return;
         const access = await this.subagentAccess(child.id, true);
         const expectedChannel: "qq" | "web" = access?.origin.replyChannel ?? "qq";
         if (!access || access.origin.missionId !== input.mission_id || input.reply_channel !== expectedChannel) return;
@@ -917,7 +962,7 @@ export class ThreadDO extends DurableObject<Env> {
         return {
           domain: "mission_continuation", scope: lease.scope, actor: lease.actor, owner: lease.owner,
           ...(lease.admin ? { admin: true as const } : {}), generation: lease.generation, replyChannel: lease.replyChannel,
-          missionId: lease.id, sourceChildId: child.id, turnId: input.turn_id, inputId: input.message_id,
+          missionId: lease.id, sourceChildId: child.id, turnId: input.turn_id ?? "", inputId: input.message_id,
         };
       }
       if (!await this.agentAuthority(input)) return;
@@ -926,7 +971,7 @@ export class ThreadDO extends DurableObject<Env> {
         generation, replyChannel: "qq", ...(input.turn_id ? { turnId: input.turn_id } : {}), inputId: input.message_id,
       };
     }
-    if (!input.turn_id || input.user_id === input.self_id) return;
+    if ((!input.turn_id && !allowPendingTurn) || input.user_id === input.self_id) return;
     if (input.kind === "message") {
       const liveOwner = isWebAdmin(input) ? scope === "owner" : ownerIds(this.env).includes(input.user_id);
       if (scope === "owner" && !liveOwner) return;
@@ -955,11 +1000,11 @@ export class ThreadDO extends DurableObject<Env> {
       return {
         domain: "direct_human", scope, actor: input.user_id, owner: liveOwner,
         ...(isWebAdmin(input) ? { admin: true as const } : {}), generation, replyChannel: input.reply_channel,
-        missionId: lease.id, turnId: input.turn_id, inputId: input.message_id,
+        missionId: lease.id, turnId: input.turn_id ?? "", inputId: input.message_id,
       };
     }
     if (input.kind === "subagent") {
-      const report = await this.subagentReportSource(input);
+      const report = await this.subagentReportSource(input, allowPendingTurn);
       if (!report) return;
       try { await this.missions.bind(input.message_id, report.sourceAccess.missionId); }
       catch (error) {
@@ -970,20 +1015,20 @@ export class ThreadDO extends DurableObject<Env> {
       return {
         domain: "mission_continuation", scope, actor: report.sourceAccess.authority.actor, owner: report.owner,
         ...(isWebAdmin(input) ? { admin: true as const } : {}), generation, replyChannel: report.sourceAccess.authority.replyChannel,
-        missionId: report.sourceAccess.missionId, sourceChildId: report.sourceId, turnId: input.turn_id, inputId: input.message_id,
+        missionId: report.sourceAccess.missionId, sourceChildId: report.sourceId, turnId: input.turn_id ?? "", inputId: input.message_id,
       };
     }
     if (input.kind === "schedule") {
       const liveOwner = isWebAdmin(input) ? scope === "owner" : ownerIds(this.env).includes(input.user_id);
       return {
         domain: "schedule_run", scope, actor: input.user_id, owner: liveOwner,
-        generation, replyChannel: input.reply_channel, turnId: input.turn_id, inputId: input.message_id,
+        generation, replyChannel: input.reply_channel, turnId: input.turn_id ?? "", inputId: input.message_id,
       };
     }
     if (input.kind === "event") {
       return {
         domain: "external_untrusted", scope, actor: input.user_id || "event", owner: false,
-        generation, replyChannel: input.reply_channel, turnId: input.turn_id, inputId: input.message_id,
+        generation, replyChannel: input.reply_channel, turnId: input.turn_id ?? "", inputId: input.message_id,
       };
     }
     return;
@@ -1243,8 +1288,8 @@ export class ThreadDO extends DurableObject<Env> {
     return { bytes };
   }
 
-  private async subagentReportSource(input: InboundRow | undefined) {
-    if (input?.kind !== "subagent" || !input.turn_id || input.user_id === input.self_id || input.session_generation !== await this.sessionGeneration()) return;
+  private async subagentReportSource(input: InboundRow | undefined, allowPendingTurn = false) {
+    if (input?.kind !== "subagent" || (!input.turn_id && !allowPendingTurn) || input.user_id === input.self_id || input.session_generation !== await this.sessionGeneration()) return;
     const sourceId = /^subagent-report:([0-9a-f-]{36}):/.exec(input.message_id)?.[1];
     if (!sourceId) return;
     const sourceAccess = await this.subagentAccess(sourceId, true);

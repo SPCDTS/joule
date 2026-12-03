@@ -1,6 +1,7 @@
 import type { Provider } from "@earendil-works/pi-ai/models";
 import { fauxProvider, fauxToolCall, fauxAssistantMessage, type FauxResponseFactory } from "@earendil-works/pi-ai/providers/faux";
 import type { ProviderSpec } from "../../src/models";
+import { stripTurnContext } from "../../src/prompt";
 
 function echoProvider(): Provider {
   const faux = fauxProvider({ models: [{ id: "test" }, { id: "test-alt" }], tokensPerSecond: Infinity });
@@ -9,8 +10,9 @@ function echoProvider(): Provider {
     faux.setResponses([respond]);
     if (transcript.messages.at(-1)?.role === "toolResult") return fauxAssistantMessage("done");
     const user = transcript.messages.findLast(message => message.role === "user");
-    const text = typeof user?.content === "string" ? user.content
+    const rawText = typeof user?.content === "string" ? user.content
       : user?.content.filter(block => block.type === "text").map(block => block.text).join("") ?? "";
+    const text = stripTurnContext(rawText);
     return fauxAssistantMessage(fauxToolCall("send_message", { text: `echo: ${text}` }), { stopReason: "toolUse" });
   };
   faux.setResponses([respond]);
