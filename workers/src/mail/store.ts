@@ -16,6 +16,7 @@ const rejectedSend = new Set([
 const fields = "seq,id,mailbox,sender,recipient,reply_to AS replyTo,subject,at,status";
 export class MailStore {
   private readonly creates = new Map<string, Promise<string>>();
+  private readonly sends = new Map<string, Promise<MailSummary>>();
   constructor(private sql: SqlStorage, private env: Env) {
     sql.exec("CREATE TABLE IF NOT EXISTS mail_address(address TEXT PRIMARY KEY);" +
       "CREATE TABLE IF NOT EXISTS mail_message(seq INTEGER PRIMARY KEY, id TEXT UNIQUE NOT NULL, mailbox TEXT NOT NULL, sender TEXT NOT NULL," +
@@ -67,13 +68,20 @@ export class MailStore {
       id, draft.from, draft.from, draft.to, draft.subject, Date.now(), messageId, fingerprint);
     const existing = this.sql.exec<{fingerprint:string;status:string;at:number}>("SELECT fingerprint,status,at FROM mail_message WHERE id=?", id).one();
     if (existing.fingerprint !== fingerprint) throw new Error("mail_key_conflict");
+    const pending = this.sends.get(id);
+    if (pending) return pending;
     if (existing.status !== "preparing") return this.message(id)!;
     const raw = "From: " + draft.from + "\r\nDate: " + new Date(existing.at).toUTCString() + "\r\nMessage-ID: " + messageId + "\r\n" + mime;
+    const task = this.dispatch(id, draft, messageId, raw, this.env.MAILER).finally(() => this.sends.delete(id));
+    this.sends.set(id, task);
+    return task;
+  }
+  private async dispatch(id: string, draft: SendDraft, messageId: string, raw: string, mailer: SendEmail) {
     await this.env.ASSETS.put(rawKey(id), raw);
     // 先持久化发送占位；两次并发调用或中途中断后，只允许一个调用越过外部投递边界。
     if (this.sql.exec("UPDATE mail_message SET status='unknown' WHERE id=? AND status='preparing'", id).rowsWritten) {
       try {
-        const accepted = await this.env.MAILER.send(new EmailMessage(draft.from, draft.to, raw));
+        const accepted = await mailer.send(new EmailMessage(draft.from, draft.to, raw));
         this.sql.exec("UPDATE mail_message SET status='sent',message_id=? WHERE id=?", accepted?.messageId || messageId, id);
       } catch (error) {
         const code = error instanceof Error && "code" in error ? String(error.code) : "";

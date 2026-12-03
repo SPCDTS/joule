@@ -439,8 +439,17 @@ describe("events owner turns and gmail tools", () => {
       await runInDurableObject(events(), async (_instance, state) => {
         const box = new EventsDO(state, {...env, MAILER: {send}});
         state.storage.sql.exec("INSERT INTO mail_address VALUES(?)", address);
-        const [first, second] = await Promise.all([box.sendMail(draft), box.sendMail(draft)]);
-        expect(second.id).toBe(first.id);
+        const started = Promise.withResolvers<void>(), release = Promise.withResolvers<{messageId: string}>();
+        send.mockImplementationOnce(() => { started.resolve(); return release.promise; });
+        const firstCall = box.sendMail(draft), secondCall = box.sendMail(draft);
+        await started.promise;
+        const laterCall = box.sendMail(draft);
+        await expect(box.sendMail({...draft, text:"other"})).rejects.toThrow("mail_key_conflict");
+        release.resolve({messageId: "synthetic"});
+        const [first, second, later] = await Promise.all([firstCall, secondCall, laterCall]);
+        expect(first.status).toBe("sent");
+        expect(second).toEqual(first);
+        expect(later).toEqual(first);
         expect(box.mailMessage(first.id)?.status).toBe("sent");
         expect(await (await env.ASSETS.get(rawKey(first.id)))?.text()).toContain("From: " + address);
         expect(send).toHaveBeenCalledTimes(1);
