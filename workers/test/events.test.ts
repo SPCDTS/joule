@@ -430,6 +430,12 @@ describe("events owner turns and gmail tools", () => {
       const latest = (await events().mailList(address)).messages[0];
       expect((await env.ASSETS.head(rawKey(latest.id)))?.size).toBe(large.length);
       expect(await (await admin("mail/messages/" + latest.id)).json()).toMatchObject({text: expect.stringContaining("下载完整邮件")});
+      // R2 已接受原件但 SQLite 尚未记账时，大件重投可仅凭首次归档补回索引。
+      await runInDurableObject(events(), (_instance, state) => { state.storage.sql.exec("DELETE FROM mail_message WHERE id=?", id); });
+      const replay = { ...incoming(address), rawSize: large.length, get raw(): ReadableStream<Uint8Array> { throw new Error("unexpected_body_read"); } };
+      replay.headers.set("Subject", "changed on retry");
+      await worker.email(replay, env);
+      expect(await events().mailMessage(id)).toMatchObject({subject: "测试", sender});
       await env.ASSETS.delete(rawKey(id));
       for (const suffix of ["", "/raw"]) {
         const response = await admin("mail/messages/" + id + suffix);

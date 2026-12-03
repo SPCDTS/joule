@@ -29,14 +29,18 @@ export async function receiveMail(message: ForwardableEmailMessage, env: Env) {
   const replyTo = headerAddress(message.headers.get("Reply-To")) || sender;
   const headerId = message.headers.get("Message-ID")?.trim() ?? "";
   const messageId = validMessageId(headerId) ? headerId : "";
-  const save = async (raw: Uint8Array | ReadableStream, digest: string) => {
-    const id = sha256Hex(JSON.stringify(["in", mailbox, message.from, messageId || digest]));
-    await archive(env, { id, mailbox, sender, replyTo, subject, messageId }, raw);
-  };
   const subject = singleLine(decodeWords(message.headers.get("Subject")?.slice(0, 4096) ?? "")).slice(0, 300);
+  const metadata = (identity: string): Incoming => ({
+    id: sha256Hex(JSON.stringify(["in", mailbox, message.from, identity])), mailbox, sender, replyTo, subject, messageId,
+  });
   if (message.rawSize <= PREVIEW_BYTES) {
     const raw = await readBoundedBytes(new Response(message.raw), { maxBytes: PREVIEW_BYTES });
-    return save(raw, messageId ? "" : sha256Hex(raw));
+    return archive(env, metadata(messageId || sha256Hex(raw)), raw);
+  }
+  if (messageId) {
+    const meta = metadata(messageId);
+    const first = await env.ASSETS.head(rawKey(meta.id));
+    if (first) return events.receiveMail(archivedMetadata(meta, first));
   }
   // 大件经限长流写入已有的临时对象区；进程中断留下的临时文件由每小时维护回收。
   const temp = ASSET_PREFIX + "/temporary-files/" + Date.now() + "/mail-ingress/" + crypto.randomUUID();
@@ -49,7 +53,7 @@ export async function receiveMail(message: ForwardableEmailMessage, env: Env) {
     await Promise.all([env.ASSETS.put(temp, sized.readable), input.pipeTo(sized.writable)]);
     const stored = await env.ASSETS.get(temp);
     if (!stored) throw new Error("mail_archive_unavailable");
-    await save(stored.body, messageId ? "" : hash.digest("hex"));
+    await archive(env, metadata(messageId || hash.digest("hex")), stored.body);
   } finally { await env.ASSETS.delete(temp); }
 }
 
@@ -62,11 +66,15 @@ async function archive(env: Env, meta: Incoming, raw: Uint8Array | ReadableStrea
   if (!saved) {
     const first = await env.ASSETS.head(rawKey(id));
     if (!first) throw new Error("mail_archive_unavailable");
-    meta.sender = first.customMetadata?.sender ?? meta.sender;
-    meta.replyTo = first.customMetadata?.replyTo ?? meta.replyTo;
-    meta.subject = Buffer.from(first.customMetadata?.subject ?? "", "base64").toString("utf8");
+    meta = archivedMetadata(meta, first);
   }
   await env.EVENTS.getByName("main").receiveMail(meta);
+}
+
+function archivedMetadata(meta: Incoming, object: R2Object): Incoming {
+  const stored = object.customMetadata;
+  return { ...meta, sender: stored?.sender ?? meta.sender, replyTo: stored?.replyTo ?? meta.replyTo,
+    subject: Buffer.from(stored?.subject ?? "", "base64").toString("utf8") };
 }
 
 function archiveUnavailable(): never { throw new Error("mail_archive_unavailable"); }
