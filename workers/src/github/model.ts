@@ -52,6 +52,26 @@ export async function verifySignature(bytes: Uint8Array, signature: string, secr
 const object = (v: unknown): Record<string, unknown> | undefined => v !== null && typeof v === "object" && !Array.isArray(v) ? v as Record<string, unknown> : undefined;
 const str = (v: unknown, max: number): string | undefined => typeof v === "string" && v.length <= max ? v : undefined;
 const positive = (v: unknown): v is number => Number.isSafeInteger(v) && Number(v) > 0;
+const objectId = (v: unknown): v is string => typeof v === "string" && [40, 64].includes(v.length) && !/[^0-9a-f]/i.test(v);
+
+function workflowSummary(action: string, run: Record<string, unknown>): string {
+  const parts = [action, str(run.conclusion, 64)].filter(Boolean);
+  if (objectId(run.head_sha) && !/^0+$/.test(run.head_sha)) parts.push("head_sha=" + run.head_sha);
+  if (Array.isArray(run.pull_requests)) {
+    const numbers = new Set<number>();
+    for (const pr of run.pull_requests) {
+      const n = object(pr)?.number;
+      if (positive(n)) numbers.add(n);
+      if (numbers.size === 3) break;
+    }
+    for (const n of numbers) parts.push("PR #" + n);
+  }
+  // Last so an unusually long branch cannot displace the validated IDs.
+  const branch = str(run.head_branch, 512);
+  if (branch) parts.push("head_branch=" + branch);
+  return parts.join(" ");
+}
+
 export type GitHubDelivery = {
   deliveryId: string; bodyHash: string; repository: string; repositoryId: number; event: string; action: string;
   installationId?: number; lifecycleUserId?: number; lifecycle?: boolean; revalidateOnly?: boolean;
@@ -108,16 +128,27 @@ export async function readWebhook(request: Request, secret: string | undefined):
   if (event === "issues" || event === "pull_request") {
     valid = !!item && positive(item.number) && typeof item.title === "string" && item.title.length <= 4096 && !!action
       && (event !== "issues" || !item.pull_request);
-    if (valid) { title = String(item!.title); path = (event === "issues" ? "/issues/" : "/pull/") + item!.number; summary = action; }
+    if (valid) {
+      title = String(item!.title); path = (event === "issues" ? "/issues/" : "/pull/") + item!.number;
+      summary = action;
+      if (event === "pull_request" && action === "closed") {
+        summary = item!.merged === true ? "closed (merged)" : item!.merged === false ? "closed (not merged)" : "closed (merge status unknown)";
+      }
+    }
   } else if (event === "release") {
     valid = !!item && positive(item.id) && typeof item.tag_name === "string" && item.tag_name.length <= 256 && !!action;
     if (valid) { title = str(item!.name, 4096) ?? String(item!.tag_name); path = "/releases"; summary = action + " " + item!.tag_name; }
   } else if (event === "workflow_run") {
     valid = !!item && positive(item.id) && typeof item.name === "string" && item.name.length <= 4096 && !!action;
-    if (valid) { title = String(item!.name); path = "/actions/runs/" + item!.id; summary = action + " " + (str(item!.conclusion, 64) ?? ""); }
+    if (valid) { title = String(item!.name); path = "/actions/runs/" + item!.id; summary = workflowSummary(action, item!); }
   } else if (event === "push") {
-    valid = !action && typeof p.ref === "string" && p.ref.length <= 512 && typeof p.after==="string" && [40,64].includes(p.after.length) && !/[^0-9a-f]/i.test(p.after);
-    if (valid) { title = "Push " + p.ref; path = "/commit/" + p.after; summary = "Repository push"; }
+    valid = !action && typeof p.ref === "string" && p.ref.length <= 512 && objectId(p.after);
+    if (valid) {
+      const deleted = p.deleted === true || /^0+$/.test(String(p.after));
+      title = "Push " + p.ref;
+      path = deleted ? "" : "/commit/" + p.after;
+      summary = deleted ? "Deleted ref" : "Repository push";
+    }
   } else if (["issue_comment", "pull_request_review", "pull_request_review_comment"].includes(event)) {
     const subject = object(event === "issue_comment" ? p.issue : p.pull_request);
     const comment = object(event === "pull_request_review" ? p.review : p.comment);

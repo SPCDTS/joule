@@ -5,6 +5,7 @@ import * as C from "../browser/contracts";
 import worker from "../src/index";
 import type { Env } from "../src/env";
 import { EventsDO } from "../src/events/do";
+import { renderEventInput } from "../src/events/model";
 import { DEFAULT_GITHUB, MAX_BODY, parseGitHubConfig, readWebhook, verifySignature, type GitHubDelivery } from "../src/github/model";
 import { PENDING_LIMIT, RETENTION_MS } from "../src/github/inbox";
 import { GitHubAppClient } from "../src/github/app";
@@ -65,6 +66,39 @@ describe("github webhook events and inbox", () => {
       }
       for (const after of ["a".repeat(39), "a".repeat(65), "g".repeat(40), "a".repeat(40) + "\n", null, ["a".repeat(40)]]) {
         await expect(parse(after)).rejects.toMatchObject({ status: 400 });
+      }
+    });
+    it("renders only explicit merge outcomes, without changing the closed action used by rules", async () => {
+      for (const [merged, outcome] of [[true, "merged"], [false, "not merged"], [undefined, "merge status unknown"], ["true", "merge status unknown"]] as const) {
+        const body = payload({ action: "closed", pull_request: { number: 12, title: "Fix", merged } });
+        const d = await readWebhook(await request(JSON.stringify(body), "close", "pull_request"), secret);
+        expect(d.action).toBe("closed");
+        expect(renderEventInput("github", [d.normalized!], 0, 0)).toContain("closed (" + outcome + ")");
+      }
+    });
+    it("keeps CI usable without optional GitHub associations, and bounds the ones it renders", async () => {
+      const run = async (fields: object) => {
+        const body = payload({ action: "completed", workflow_run: { id: 17, name: "CI", conclusion: "success", ...fields } });
+        return (await readWebhook(await request(JSON.stringify(body), "ci", "workflow_run"), secret)).normalized!;
+      };
+      for (const fields of [{}, { head_sha: "not-a-sha", head_branch: null, pull_requests: [{ number: "12" }, null] }]) {
+        expect((await run(fields)).summary).toBe("completed success");
+      }
+      const event = await run({ head_branch: "a".repeat(510), head_sha: "f".repeat(64),
+        pull_requests: [null, { number: 0 }, ...[12, 12, 13, 14, 15].map(number => ({ number }))] });
+      expect(event.summary).toHaveLength(500);
+      expect(event.summary).toContain("head_sha=" + "f".repeat(64) + " PR #12 PR #13 PR #14 head_branch=");
+      expect(event.summary).not.toContain("#15");
+    });
+    it("renders a repository link instead of a commit when the ref is deleted", async () => {
+      for (const [after, deleted] of [["0".repeat(40), true], ["0".repeat(64), undefined], ["a".repeat(40), true]] as const) {
+        const body = payload({ action: undefined, ref: "refs/heads/old", after, deleted });
+        const d = await readWebhook(await request(JSON.stringify(body), "delete", "push"), secret);
+        const text = renderEventInput("github", [d.normalized!], 0, 0);
+        expect(d.normalized?.ref).toBe("https://github.com/SPCDTS/cs_agent");
+        expect(text).toContain("refs/heads/old");
+        expect(text).toContain("Deleted ref");
+        expect(text).not.toContain("/commit/");
       }
     });
     it("constructs GitHub-only links and strips external body/routing and control characters", async () => {
@@ -166,12 +200,21 @@ describe("github webhook events and inbox", () => {
     });
     it("recovers durable held work into one owner event with restricted event profile", async () => {
       const model = scriptedModel([]);
+      await configure({ selections: ["issues.opened", "workflow_run.completed"] });
       await events().receiveGitHub(await delivery());
+      const sha = "c".repeat(40);
+      const ci = payload({ action: "completed", workflow_run: { id: 17, name: "Check", conclusion: "success", head_sha: sha,
+        head_branch: "fix/[notes", pull_requests: [{ number: 12, url: "https://untrusted.invalid" }], ignored: "payload-canary" } });
+      expect((await worker.fetch(await request(JSON.stringify(ci), "ci-batch", "workflow_run"),
+        { ...env, GITHUB_APP_WEBHOOK_SECRET: secret })).status).toBe(202);
       await sql("UPDATE event_held SET received_at=received_at-61000 WHERE source='github'");
       await runDurableObjectAlarm(events());
-      await vi.waitFor(async () => expect(await sql("SELECT state FROM github_receipt")).toEqual([{ state: "finished" }]), { timeout: 10000 });
+      await vi.waitFor(async () => expect(await sql("SELECT state FROM github_receipt")).toEqual([{ state: "finished" }, { state: "finished" }]), { timeout: 10000 });
       expect(await sql("SELECT source FROM event_run")).toEqual([{ source: "github" }]);
       expect(model.requests[0]?.user).toContain("https://github.com/SPCDTS/cs_agent/issues/1");
+      expect(model.requests[0]?.user).toContain("https://github.com/SPCDTS/cs_agent/actions/runs/17");
+      expect(model.requests[0]?.user).toContain("completed success head_sha=" + sha + " PR #12 head_branch=fix/(notes");
+      expect(model.requests[0]?.user).not.toMatch(/payload-canary|untrusted\.invalid/);
       expect(model.requests[0]?.tools).not.toContain("remember");
       expect(await sql("SELECT 1 FROM event_held WHERE source='github'")).toEqual([]);
     });
