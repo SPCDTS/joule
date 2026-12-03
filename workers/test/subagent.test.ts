@@ -471,7 +471,7 @@ describe("subagents as child Durable Objects", () => {
     expect(outputs.parent.join("\n")).toContain("web_reply_only");
 
     const agentTurn = seen.parent.find(item => item.user.includes("网页任务阶段进展"));
-    expect(agentTurn?.sections.rules).toContain("本轮来自管理台网页，只回复网页");
+    expect(agentTurn?.identity).toContain("当前回复入口为管理台网页");
 
     childDone.open();
     await reports("owner", 1);

@@ -222,8 +222,14 @@ describe("web chat suite", () => {
       reply(socket,sent.echo);await qq;
       await expect.poll(async()=> (await (await syncedView("owner")).chatView("owner")).queued).toBe(0);
       expect((await (await syncedView("owner")).chatView("owner")).messages.filter(m=>m.source==="web"&&m.role==="assistant").map(m=>m.text)).toEqual(["网页回复"]);
-      expect(seen[0]?.split("不向 QQ 发送")).toHaveLength(2);
-      expect(seen[1]).not.toContain("本轮来自已通过管理口令认证的网页管理员");
+      const extractSection = (prompt: string, key: string) => {
+        const match = new RegExp(`<${key}>\\n([\\s\\S]*?)\\n</${key}>`).exec(prompt);
+        return match?.[1] ?? "";
+      };
+      expect(extractSection(seen[0]!, "rules")).toBe(extractSection(seen[1]!, "rules"));
+      expect(extractSection(seen[0]!, "turn-identity")).toContain("管理台网页入口");
+      expect(extractSection(seen[1]!, "turn-identity")).not.toContain("管理台网页入口");
+      expect(extractSection(seen[1]!, "turn-identity")).toContain("本回合的人：");
       expect(seen[1]?.indexOf("<rules>")).toBe(0);
       expect(seen[1]!.indexOf("<codemode>")).toBeLessThan(seen[1]!.indexOf("<turn-identity>"));
       expect(seen[1]!.indexOf("<turn-identity>")).toBeLessThan(seen[1]!.indexOf("<time>"));
