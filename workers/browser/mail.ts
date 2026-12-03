@@ -10,6 +10,8 @@ const errors: Record<string, string> = {
   mail_route_permission: "Cloudflare 拒绝创建路由，请检查该域的路由令牌权限。",
   mail_route_unavailable: "未能确认 Cloudflare 邮件路由，请检查域名接入后重试。",
   mail_unconfigured: "请先配置收发信域名和路由令牌。",
+  mail_archive_unavailable: "邮件归档暂时不可用，请稍后重试。",
+  mail_key_conflict: "发送标识已用于另一封邮件，请核对已发送记录。",
   mail_invalid_reply: "这封来信无法按原邮件回复，请另写一封邮件。",
   mail_invalid: "请检查发件地址、收件地址和邮件主题。",
 };

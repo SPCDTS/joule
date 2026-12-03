@@ -428,6 +428,18 @@ describe("events owner turns and gmail tools", () => {
       const latest = (await events().mailList(address)).messages[0];
       expect((await env.ASSETS.head(rawKey(latest.id)))?.size).toBe(large.length);
       expect(await (await admin("mail/messages/" + latest.id)).json()).toMatchObject({text: expect.stringContaining("下载完整邮件")});
+      await env.ASSETS.delete(rawKey(id));
+      for (const suffix of ["", "/raw"]) {
+        const response = await admin("mail/messages/" + id + suffix);
+        expect(response.status).toBe(503);
+        expect(await response.json()).toEqual({error: "mail_archive_unavailable"});
+      }
+      seen.steps.push({name:"mail_read", args:{id}}, {name:"mail_send", args:{
+        from: address, to: sender, subject: "回复", text: "收到", replyToId: id, idempotencyKey: "wrong-recipient",
+      }});
+      await env.THREAD.getByName("owner").submit(input(42, "再读一次", 10000001));
+      expect(seen.outputs[1]).toContain("邮件归档暂时不可用");
+      expect(seen.outputs[2]).toContain("回复地址与原件不符");
       rule = { enabled: true, matchers: [{ type: "literal", field: "to", value: address }], actions: [{ type: "forward", value: [sender] }] };
       expect((await admin("mailboxes", {local: "joule"})).status).toBe(409);
       expect(creates).toBe(1);

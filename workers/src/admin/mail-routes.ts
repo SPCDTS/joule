@@ -2,12 +2,13 @@ import { Type } from "typebox";
 import type { AdminRoute } from "./routes";
 import { adminJson, API_HEADERS, HttpError, readAdminBody } from "./http";
 import { LocalPart, SendDraft } from "../mail/model";
-import { rawKey, readMail } from "../mail/messages";
+import { readRawMail, readMail } from "../mail/messages";
 
 const statuses: Record<string, number> = { mail_invalid: 400, mail_invalid_reply: 400, mail_address_taken: 409,
-  mail_key_conflict: 409, mail_route_unavailable: 502, mail_unconfigured: 503, mail_route_permission: 403 };
-async function mutation(work: () => Promise<unknown>) {
-  try { return adminJson(await work()); }
+  mail_key_conflict: 409, mail_route_unavailable: 502, mail_unconfigured: 503, mail_route_permission: 403,
+  mail_archive_unavailable: 503 };
+async function mailResponse(work: () => Promise<Response>) {
+  try { return await work(); }
   catch (error) {
     if (error instanceof Error && Object.hasOwn(statuses, error.message)) throw new HttpError(statuses[error.message], error.message);
     throw error;
@@ -17,7 +18,7 @@ export const MAIL_ROUTES: AdminRoute[] = [
   { method: "GET", path: "/admin/mailboxes", handle: async ({env}) => adminJson(await env.EVENTS.getByName("main").mailSettings()) },
   { method: "POST", path: "/admin/mailboxes", handle: async ({env, request}) => {
     const {local} = await readAdminBody(request, Type.Object({local: LocalPart}, {additionalProperties: false}), {maxBytes: 512});
-    return mutation(async () => ({address: await env.EVENTS.getByName("main").createMailbox(local)}));
+    return mailResponse(async () => adminJson({address: await env.EVENTS.getByName("main").createMailbox(local)}));
   } },
   { method: "GET", path: "/admin/mail/messages", handle: async ({env, url}) => {
     const box = url.searchParams.get("mailbox"), cursor = url.searchParams.get("before");
@@ -25,20 +26,19 @@ export const MAIL_ROUTES: AdminRoute[] = [
     if (!box || box.length > 254 || (before !== undefined && (!Number.isSafeInteger(before) || before < 1))) throw new HttpError(400, "mail_invalid");
     return adminJson(await env.EVENTS.getByName("main").mailList(box, before));
   } },
-  { method: "GET", path: /^\/admin\/mail\/messages\/(?<id>[a-f0-9]{64})$/, handle: async ({env, params}) => {
+  { method: "GET", path: /^\/admin\/mail\/messages\/(?<id>[a-f0-9]{64})$/, handle: ({env, params}) => mailResponse(async () => {
     const detail = await readMail(env, params.id);
     if (!detail) throw new HttpError(404, "mail_missing");
     return adminJson(detail);
-  } },
-  { method: "GET", path: /^\/admin\/mail\/messages\/(?<id>[a-f0-9]{64})\/raw$/, handle: async ({env, params}) => {
+  }) },
+  { method: "GET", path: /^\/admin\/mail\/messages\/(?<id>[a-f0-9]{64})\/raw$/, handle: ({env, params}) => mailResponse(async () => {
     if (!await env.EVENTS.getByName("main").mailMessage(params.id)) throw new HttpError(404, "mail_missing");
-    const file = await env.ASSETS.get(rawKey(params.id));
-    if (!file) throw new HttpError(503, "mail_archive_unavailable");
+    const file = await readRawMail(env, params.id);
     return new Response(file.body, { headers: { ...API_HEADERS, "Content-Type": "application/octet-stream",
       "Content-Disposition": 'attachment; filename="' + params.id + '.eml"', "Content-Security-Policy": "sandbox" } });
-  } },
+  }) },
   { method: "POST", path: "/admin/mail/send", handle: async ({env, request}) => {
     const draft = await readAdminBody(request, SendDraft, {maxBytes: 420_000});
-    return mutation(() => env.EVENTS.getByName("main").sendMail(draft));
+    return mailResponse(async () => adminJson(await env.EVENTS.getByName("main").sendMail(draft)));
   } },
 ];

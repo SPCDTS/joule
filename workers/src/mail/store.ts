@@ -78,7 +78,7 @@ export class MailStore {
     return task;
   }
   private async dispatch(id: string, draft: SendDraft, messageId: string, raw: string, mailer: SendEmail) {
-    await this.env.ASSETS.put(rawKey(id), raw);
+    await this.env.ASSETS.put(rawKey(id), raw).catch(() => { throw new Error("mail_archive_unavailable"); });
     // 先持久化发送占位；两次并发调用或中途中断后，只允许一个调用越过外部投递边界。
     if (this.sql.exec("UPDATE mail_message SET status='unknown' WHERE id=? AND status='preparing'", id).rowsWritten) {
       try {

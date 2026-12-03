@@ -69,16 +69,21 @@ async function archive(env: Env, meta: Incoming, raw: Uint8Array | ReadableStrea
   await env.EVENTS.getByName("main").receiveMail(meta);
 }
 
+function archiveUnavailable(): never { throw new Error("mail_archive_unavailable"); }
+export async function readRawMail(env: Env, id: string) {
+  const object = await env.ASSETS.get(rawKey(id)).catch(archiveUnavailable);
+  return object ?? archiveUnavailable();
+}
+
 export async function readMail(env: Env, id: string) {
   const message = await env.EVENTS.getByName("main").mailMessage(id);
   if (!message) return null;
-  const object = await env.ASSETS.get(rawKey(id));
-  if (!object) throw new Error("mail_archive_unavailable");
+  const object = await readRawMail(env, id);
   if (object.size > PREVIEW_BYTES) {
     await object.body.cancel();
     return { message, text: "原件超过 4 MiB，请在管理台下载完整邮件和附件。", attachments: [] };
   }
-  const raw = await object.arrayBuffer();
+  const raw = await object.arrayBuffer().catch(archiveUnavailable);
   let parsed;
   try {
     parsed = await PostalMime.parse(raw, { maxNestingDepth: 24, maxHeadersSize: 128 * 1024, maxPartCount: 256, maxRfc822NestingDepth: 1 });
