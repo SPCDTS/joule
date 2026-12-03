@@ -6,7 +6,7 @@ import { readRawMail, readMail } from "../mail/messages";
 
 const statuses: Record<string, number> = { mail_invalid: 400, mail_invalid_reply: 400, mail_address_taken: 409,
   mail_key_conflict: 409, mail_route_unavailable: 502, mail_unconfigured: 503, mail_route_permission: 403,
-  mail_archive_unavailable: 503 };
+  mail_archive_unavailable: 503, mail_address_too_long: 400 };
 async function mailResponse(work: () => Promise<Response>) {
   try { return await work(); }
   catch (error) {

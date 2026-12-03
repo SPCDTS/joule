@@ -12,6 +12,7 @@ const errors: Record<string, string> = {
   mail_unconfigured: "请先配置收发信域名和路由令牌。",
   mail_archive_unavailable: "邮件归档暂时不可用，请稍后重试。",
   mail_key_conflict: "发送标识已用于另一封邮件，请核对已发送记录。",
+  mail_address_too_long: "完整邮箱地址最多 90 个字符，请缩短名称。",
   mail_invalid_reply: "这封来信无法按原邮件回复，请另写一封邮件。",
   mail_invalid: "请检查发件地址、收件地址和邮件主题。",
 };

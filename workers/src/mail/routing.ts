@@ -18,6 +18,7 @@ export async function ensureRoute(env: Env, local: string) {
   if (!Check(LocalPart, local)) throw new Error("mail_invalid");
   if (!routingConfigured(env)) throw new Error("mail_unconfigured");
   const address = local + "@" + env.MAIL_DOMAIN;
+  if (address.length > 90) throw new Error("mail_address_too_long");
   const endpoint = "https://api.cloudflare.com/client/v4/zones/" + env.MAIL_ZONE_ID + "/email/routing/rules";
   const headers = { Authorization: "Bearer " + env.MAIL_ROUTING_TOKEN, "Content-Type": "application/json" };
   const request = async (url: string, init?: RequestInit) => {

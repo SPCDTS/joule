@@ -5,6 +5,7 @@ import { createRegistry, type ToolExecutionApi } from "@earendil-works/pi-durabl
 import { DurableObjectSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import worker from "../src/index";
 import { rawKey } from "../src/mail/messages";
+import { ensureRoute } from "../src/mail/routing";
 import { EventsDO } from "../src/events/do";
 import { DEFAULT_SETTINGS, type SourceSettings } from "../src/events/model";
 import { DEFAULT_GITHUB } from "../src/github/model";
@@ -392,6 +393,7 @@ describe("events owner turns and gmail tools", () => {
       expect(await (await admin("mailboxes", {local: "joule"})).json()).toEqual({address});
       expect((await admin("mailboxes", {local: "joule"})).status).toBe(200);
       expect(creates).toBe(1);
+      await expect(ensureRoute({...env, MAIL_DOMAIN: "abcdefghijklmnopqrstuv.example.test"}, "a".repeat(64))).rejects.toThrow("mail_address_too_long");
       const raw = ["From: " + sender, "To: " + address, "Message-ID: <thread@example.test>", "Subject: =?utf-8?B?5rWL6K+V?=",
         "Content-Type: multipart/mixed; boundary=x", "", "--x", "Content-Type: text/plain; charset=utf-8", "", "你好 Joule",
         "--x", "Content-Type: text/plain", 'Content-Disposition: attachment; filename="test.txt"', "", "attachment", "--x--", ""].join("\r\n");
