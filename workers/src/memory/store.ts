@@ -156,7 +156,11 @@ export class MemoryStore {
     return { items, total, page, limit, profile: await this.profile() };
   }
   openCommitments() {
-    return this.db.all<MemoryRow>(`SELECT * FROM memories WHERE ns=? AND kind='commitment' AND status='active' AND done_at IS NULL AND ${effectiveMemory()} ORDER BY due_at IS NULL, due_at, id LIMIT 10`, this.ns, this.now(), this.now());
+    return this.db.all<MemoryRow>(
+      `SELECT * FROM memories WHERE ns=? AND kind='commitment' AND status='active' AND done_at IS NULL AND ${effectiveMemory()}
+       ORDER BY due_at IS NULL, due_at, CASE WHEN author = 'extractor' THEN 1 ELSE 0 END, updated_at DESC, id DESC LIMIT 10`,
+      this.ns, this.now(), this.now(),
+    );
   }
   async touchRecall(ids: readonly number[]) {
     await this.db.transaction(async tx => { for (const id of ids) await tx.run("UPDATE memories SET last_recalled_at=?, recall_count=recall_count+1 WHERE ns=? AND id=?", this.now(), this.ns, id); });
