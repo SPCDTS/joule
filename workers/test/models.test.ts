@@ -761,7 +761,7 @@ describe("Gemini provider 与原生搜索适配", () => {
     expect(modelTurn?.parts[0]?.thoughtSignature).toBe("skip_thought_signature_validator");
   });
 
-  it("clampCompactionContext 在小窗口兜底压缩时保留既有摘要与尾部对话并严格限制字符预算", () => {
+  it("clampCompactionContext 在小窗口兜底压缩时按 CJK-aware 预算保留摘要与尾部对话，兼顾中英文", () => {
     const smallModel = {
       ...models.openModels({ ...env, GEMINI_API_KEY: "test-gemini-key" }, store()).getModel("google", "gemini-4-carbon")!,
       contextWindow: 32_000,
@@ -778,11 +778,49 @@ describe("Gemini provider 与原生搜索适配", () => {
     }, { maxTokens: 8_000 });
     const userMsg = clamped.messages[1]!;
     const outText = userMsg.role === "user" && typeof userMsg.content !== "string" && userMsg.content[0]?.type === "text" ? userMsg.content[0].text : "";
-    // 32_000 - (16_384 + 4_096) = 11_520 tokens -> 上限 23_040 字符
-    expect(outText.length).toBeLessThanOrEqual(23_040);
+    // 32_000 - (16_384 + 4_096) = 11_520 tokens（扣减 system 后 <= 11_520）
+    expect(models.estimateTextTokens(outText)).toBeLessThanOrEqual(11_520);
+    expect(outText.length).toBeLessThanOrEqual(15_000);
     expect(outText).toContain("保留既有核心目标");
     expect(outText).toContain("omitted to fit summarization context window");
     expect(outText).toContain("[Assistant]: 最新回复");
     expect(outText).toContain("The messages above are a conversation to summarize.");
+
+    // 纯英文长历史在同等 32_000 窗口下，保留字符数应显著高于旧的 23_040 硬上限且估算 token 仍在预算内
+    const enMiddle = Array.from({ length: 40 }, (_, i) => `[User]: Earlier history turn ${i} ${"word ".repeat(500)}`).join("\n\n");
+    const enRecent = `[User]: Latest context ${"tail ".repeat(200)}\n\n[Assistant]: Latest reply`;
+    const enPrompt = `<conversation>\n${priorSummary}\n\n${enMiddle}\n\n${enRecent}\n</conversation>\n\nThe messages above are a conversation to summarize.`;
+    const enClamped = models.clampCompactionContext(smallModel, {
+      messages: [
+        { role: "system", content: "You are a context summarization assistant.", timestamp: 1 },
+        { role: "user", content: [{ type: "text", text: enPrompt }], timestamp: 2 },
+      ],
+    }, { maxTokens: 8_000 });
+    const enUserMsg = enClamped.messages[1]!;
+    const enOutText = enUserMsg.role === "user" && typeof enUserMsg.content !== "string" && enUserMsg.content[0]?.type === "text" ? enUserMsg.content[0].text : "";
+    expect(models.estimateTextTokens(enOutText)).toBeLessThanOrEqual(11_520);
+    expect(enOutText.length).toBeGreaterThan(30_000);
+    expect(enOutText).toContain("[Assistant]: Latest reply");
+  });
+
+  it("shouldCompactBeforeSwitch 使用 CJK-aware 估算，中文不再被 3.5x 系数高估门槛", () => {
+    const current = { provider: "openai-codex", id: "gpt-6-luna" };
+    const next = { provider: "deepseek", id: "deepseek-v4-pro" };
+    const makeView = (text: string) => ({
+      head: undefined,
+      entries: [],
+      contributions: [
+        [{ role: "user" as const, content: text, timestamp: 1 }],
+        [{ role: "assistant" as const, api: "openai-codex-responses" as const, provider: "openai-codex", model: "gpt-6-luna",
+          content: [{ type: "text" as const, text: "收到" }],
+          usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+          stopReason: "stop" as const, timestamp: 2 }],
+      ],
+      messages: [],
+    });
+    // 2_600 汉字约 2_210 tokens（> 2_000），旧的 3.5 chars/token 仅估为 ~743 tokens 而漏触发
+    expect(models.shouldCompactBeforeSwitch(makeView("中".repeat(2_600)), current, next)).toBe(true);
+    // 3_000 英文字符约 840 tokens（<= 2_000），不触发无意义切模压缩
+    expect(models.shouldCompactBeforeSwitch(makeView("a".repeat(3_000)), current, next)).toBe(false);
   });
 });
