@@ -1,6 +1,6 @@
-import type { Context, Tool } from "@earendil-works/pi-ai";
+import type { Context, Message, Tool, TranscriptContext } from "@earendil-works/pi-ai";
 import { lazyStream } from "@earendil-works/pi-ai/api/lazy";
-import { normalizeContext } from "@earendil-works/pi-ai/utils/transcript";
+import { collapseSystemMessages, getCurrentSystemPrompt, getCurrentTools, normalizeContext } from "@earendil-works/pi-ai/utils/transcript";
 import { zstdDecompressSync } from "node:zlib";
 import { env, reset, runInDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -658,6 +658,99 @@ describe("Gemini provider 与原生搜索适配", () => {
     expect(replayedAssistant && "content" in replayedAssistant ? replayedAssistant.content.some(b => b.type === "thinking") : true).toBe(false);
     const replayedSystem = seenContext?.messages.find(m => m.role === "system");
     expect(replayedSystem && "toolsAdded" in replayedSystem ? replayedSystem.toolsAdded : []).toEqual([]);
+  });
+
+  it("preserveGooglePrefixCache 锁定首条 systemInstruction、增量进 user 历史、仅发净差量且不插断工具调用", async () => {
+    const gemini = models.openModels({ ...env, GEMINI_API_KEY: "test-gemini-key" }, store()).getModel("google", "gemini-4-neon")!;
+    const seenContexts: TranscriptContext[] = [];
+    const wrapped = withGoogleSearch({
+      stream: () => { throw new Error("unused"); },
+      streamSimple: (m, ctx) => lazyStream(m, async () => (async function* () {
+        seenContexts.push(ctx);
+        yield {
+          type: "done" as const,
+          reason: "stop" as const,
+          message: { ...fauxAssistantMessage("ok"), provider: "google", api: "google-generative-ai" as const, model: m.id },
+        };
+      })()),
+    });
+
+    const baseTools: Tool[] = [{ name: "send_message", description: "send", parameters: {} as Tool["parameters"] }];
+    const extraTool: Tool = { name: "schedule", description: "sched", parameters: {} as Tool["parameters"] };
+    const turn1Assistant = {
+      ...fauxAssistantMessage("第一轮回复"),
+      provider: "google",
+      api: "google-generative-ai" as const,
+      model: gemini.id,
+    };
+    const turn2ToolCall = {
+      ...fauxAssistantMessage("", { stopReason: "toolUse" }),
+      provider: "google",
+      api: "google-generative-ai" as const,
+      model: gemini.id,
+      content: [{ type: "toolCall" as const, id: "gc_1", name: "send_message", arguments: { text: "hi" } }],
+    };
+    const turn2ToolResult = {
+      role: "toolResult" as const,
+      toolCallId: "gc_1",
+      toolName: "send_message",
+      content: [{ type: "text" as const, text: "sent" }],
+      isError: false,
+      timestamp: 5,
+    };
+
+    const baselineSystem = {
+      role: "system" as const,
+      content: "",
+      sections: { rules: "静态规则", persona: "朱尔", time: "21:00", "turn-steps": "步骤1" },
+      toolsAdded: baseTools,
+      timestamp: 1,
+    };
+
+    // 第 2 轮：time 变更且 tool-only 增加 extraTool；随后在 toolCall 与 toolResult 之间出现系统段变更。
+    const turn2Messages: Message[] = [
+      baselineSystem,
+      { role: "user" as const, content: "你好", timestamp: 2 },
+      turn1Assistant,
+      { role: "user" as const, content: "现在几点", timestamp: 3 },
+      { role: "system" as const, content: "", sections: { time: "21:01" }, toolsAdded: [extraTool], timestamp: 3 },
+      turn2ToolCall,
+      { role: "system" as const, content: "", sections: { time: "21:02" }, timestamp: 4 },
+      turn2ToolResult,
+    ];
+    await wrapped.streamSimple(gemini, normalizeContext({ messages: turn2Messages }), { apiKey: "test" }).result();
+
+    // 第 3 轮：在已有历史之后因 section 重排产生 remove-all + re-add-all（新增 commitments 于 turn-steps 之前）。
+    const turn3Messages: Message[] = [
+      ...turn2Messages,
+      { role: "user" as const, content: "记一个承诺", timestamp: 6 },
+      { role: "system" as const, content: "", sections: { rules: null, persona: null, time: null, "turn-steps": null }, timestamp: 6 },
+      { role: "system" as const, content: "", sections: { rules: "静态规则", persona: "朱尔", time: "21:03", commitments: "承诺A", "turn-steps": "步骤1" }, timestamp: 6 },
+    ];
+    await wrapped.streamSimple(gemini, normalizeContext({ messages: turn3Messages }), { apiKey: "test" }).result();
+
+    expect(seenContexts).toHaveLength(2);
+    const collapsedBaseline = getCurrentSystemPrompt([baselineSystem]);
+    expect(getCurrentSystemPrompt(collapseSystemMessages(seenContexts[0]!).messages)).toBe(collapsedBaseline);
+    expect(getCurrentSystemPrompt(collapseSystemMessages(seenContexts[1]!).messages)).toBe(collapsedBaseline);
+    expect(getCurrentTools(seenContexts[0]!.messages).map(t => t.name)).toEqual(["send_message", "schedule"]);
+
+    // 验证 turn2 前缀在 turn3 中完全字节一致，且第 2 轮的 21:02 更新延后到 toolResult 之后而不破坏工具配对。
+    const ctx2 = seenContexts[0]!.messages;
+    const ctx3 = seenContexts[1]!.messages;
+    expect(ctx3.slice(0, ctx2.length)).toEqual(ctx2);
+
+    const tcIndex = ctx2.findIndex(m => m.role === "assistant" && m.content.some(b => b.type === "toolCall"));
+    expect(ctx2[tcIndex + 1]?.role).toBe("toolResult");
+    expect(ctx2[tcIndex + 2]).toMatchObject({ role: "user", content: expect.stringContaining("21:02") });
+
+    // remove-all + re-add-all 只向历史注入净变化的 commitments 与 21:03，不重复注入静态规则。
+    const lastTurn3User = ctx3[ctx3.length - 1]!;
+    expect(lastTurn3User.role).toBe("user");
+    const lastText = JSON.stringify(lastTurn3User.content);
+    expect(lastText).toContain("承诺A");
+    expect(lastText).toContain("21:03");
+    expect(lastText).not.toContain("静态规则");
   });
 
   it("跨供应商无签名 functionCall 自动补齐跳过校验哨兵，保留原生签名并修正 -latest 推理配置", async () => {
