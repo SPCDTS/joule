@@ -1,4 +1,5 @@
 import type { Api, Context, Message, Model, SimpleStreamOptions } from "@earendil-works/pi-ai";
+import { estimateMessageTokens as piEstimateMessageTokens } from "@earendil-works/pi-ai/utils/estimate";
 import { getSystemMessageText } from "@earendil-works/pi-ai/utils/text";
 import type { ContextView } from "@earendil-works/pi-durable";
 import type { ModelSelection } from "../settings";
@@ -87,22 +88,115 @@ export function selectionFromAgent(
   };
 }
 
-/** 仅在跨模型（provider 或 model id 变化）且除首部摘要与 system 外的对话超出阈值时执行切模前压缩。 */
-export function shouldCompactBeforeSwitch(view: ContextView, current: ModelSelection, next: ModelSelection): boolean {
-  if (current.provider === next.provider && current.id === next.id) return false;
+function isCutCandidate(contributions: ContextView["contributions"], index: number): boolean {
+  const first = contributions[index]?.[0];
+  if (first?.role === "assistant") return true;
+  if (first?.role !== "user") return false;
+  let calls = new Set<string>();
+  for (let before = index - 1; before >= 0; before--) {
+    const assistant = contributions[before]?.findLast(message => message.role === "assistant");
+    if (!assistant || assistant.role !== "assistant") continue;
+    calls = new Set(assistant.content.flatMap(content => content.type === "toolCall" ? [content.id] : []));
+    break;
+  }
+  if (calls.size === 0) return true;
+  for (let after = index; after < contributions.length; after++) {
+    const list = contributions[after]!;
+    for (let position = 0; position < list.length; position++) {
+      const message = list[position]!;
+      if (message.role === "assistant" && (after > index || position > 0)) return true;
+      if (message.role === "toolResult" && calls.has(message.toolCallId)) return false;
+    }
+  }
+  return true;
+}
+
+function hasDialogueBefore(contributions: ContextView["contributions"], start: number, cut: number): boolean {
+  for (let i = start; i < cut; i++) {
+    if (contributions[i]!.some(msg => msg.role !== "system")) return true;
+  }
+  return false;
+}
+
+function simulateSelectCut(
+  contributions: ContextView["contributions"],
+  start: number,
+  candidates: readonly number[],
+  keepRecentTokens: number,
+): number | undefined {
+  let kept = 0;
+  let cut: number | undefined;
+  for (let index = contributions.length - 1; index >= start; index--) {
+    for (const message of contributions[index]!) kept += piEstimateMessageTokens(message);
+    if (kept < keepRecentTokens) continue;
+    cut = candidates.find(candidate => candidate >= index) ?? candidates.at(-1);
+    break;
+  }
+  if (cut === undefined) return undefined;
+  return hasDialogueBefore(contributions, start, cut) ? cut : undefined;
+}
+
+/**
+ * 基于 CJK-aware 估算从尾部定位切模预压缩应保留的目标切点，并将其换算为 pi-durable
+ * `selectCut` 使用的 `pi-ai` 口径 `keepRecentTokens`，避免中文 2,353～7,000 字区间空跑。
+ */
+export function planSwitchCompaction(
+  view: ContextView,
+  targetKeepRecentTokens = SWITCH_KEEP_RECENT_TOKENS,
+): { cut: number; keepRecentTokens: number } | undefined {
+  const { contributions } = view;
   const start = view.head === undefined ? 0 : 1;
   let dialogueTokens = 0;
   let nonSystemEntries = 0;
-  for (let i = start; i < view.contributions.length; i++) {
+  const candidates: number[] = [];
+  for (let i = start; i < contributions.length; i++) {
+    if (isCutCandidate(contributions, i)) candidates.push(i);
     let hasDialogue = false;
-    for (const msg of view.contributions[i]!) {
+    for (const msg of contributions[i]!) {
       if (msg.role === "system") continue;
       dialogueTokens += estimateMessageTokens(msg);
       hasDialogue = true;
     }
     if (hasDialogue) nonSystemEntries++;
   }
-  return nonSystemEntries >= 2 && dialogueTokens > SWITCH_KEEP_RECENT_TOKENS;
+  if (nonSystemEntries < 2 || dialogueTokens <= targetKeepRecentTokens || candidates.length === 0) return undefined;
+
+  let kept = 0;
+  let cut: number | undefined;
+  for (let index = contributions.length - 1; index >= start; index--) {
+    for (const msg of contributions[index]!) {
+      if (msg.role === "system") continue;
+      kept += estimateMessageTokens(msg);
+    }
+    if (kept < targetKeepRecentTokens) continue;
+    cut = candidates.find(candidate => candidate >= index) ?? candidates.at(-1);
+    break;
+  }
+  if (cut === undefined || !hasDialogueBefore(contributions, start, cut)) {
+    cut = candidates.find(candidate => candidate > start && hasDialogueBefore(contributions, start, candidate));
+  }
+  if (cut === undefined) return undefined;
+
+  const piSuffix = new Array<number>(contributions.length + 1).fill(0);
+  for (let i = contributions.length - 1; i >= start; i--) {
+    let entryTokens = 0;
+    for (const msg of contributions[i]!) entryTokens += piEstimateMessageTokens(msg);
+    piSuffix[i] = piSuffix[i + 1]! + entryTokens;
+  }
+
+  for (const candidate of candidates) {
+    if (candidate < cut) continue;
+    const keepRecentTokens = Math.max(1, piSuffix[candidate]!);
+    const verifiedCut = simulateSelectCut(contributions, start, candidates, keepRecentTokens);
+    if (verifiedCut !== undefined) return { cut: verifiedCut, keepRecentTokens };
+  }
+  return undefined;
+}
+
+/** 仅在跨模型（provider 或 model id 变化）且存在有效 CJK-aware 预压缩切点时执行切模前压缩。 */
+export function shouldCompactBeforeSwitch(view: ContextView, current: ModelSelection, next: ModelSelection): boolean {
+  if (current.provider === next.provider && current.id === next.id) return false;
+  return planSwitchCompaction(view) !== undefined;
 }
 
 const CONVERSATION_OPEN = "<conversation>\n";

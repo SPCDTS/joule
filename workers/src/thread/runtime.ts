@@ -11,7 +11,7 @@ import { ownerIds, scopeOf, type Target, type TurnKind } from '../policy';
 import { replyGuardEnabled, type Settings, type ModelSelection } from '../settings';
 import { QQ_CONTEXT_DESCRIPTION, QQ_CONTEXT_PARAMETERS, recall } from '../context';
 import { DELEGATION_RULE, EVENT_TURN_IDENTITY, PI_SAFETY_RULE, SEND_RULE, WEB_RULE, subagentTurnIdentity, turnIdentity } from '../prompt';
-import { SWITCH_KEEP_RECENT_TOKENS, hostedSearchSteps, modelChange, selectionFromAgent } from '../models';
+import { hostedSearchSteps, modelChange, selectionFromAgent } from '../models';
 import { captureModels } from '../requests/capture';
 import { contextSource } from '../requests/context-source';
 import { requestTrace } from '../requests/trace';
@@ -62,7 +62,7 @@ const REPLY_GUARD_PROMPT = "系统提示：你刚才直接输出的文字用户�
 const EVENT_MODEL_TOOLS = new Set(["send_message", "qq_context", "mem_search", "gmail_search", "gmail_read", "mail_list", "mail_read", "web_page", "read_skill",
   "codemode"]);
 
-export type Runtime = { harness: Harness; root: Conversation; registry: Registry; selection: ModelSelection; profile: ToolProfile; syncSchedule(privileged: boolean): Promise<void>; mcp?: ThreadMcp; recovered: boolean; switchCompacting?: boolean };
+export type Runtime = { harness: Harness; root: Conversation; registry: Registry; selection: ModelSelection; profile: ToolProfile; syncSchedule(privileged: boolean): Promise<void>; mcp?: ThreadMcp; recovered: boolean; switchCompactKeepTokens?: number };
 
 /** 装配模块只能使用显式宿主能力；执行状态、准入队列和 alarm 仍由 ThreadDO 拥有。 */
 export interface ThreadRuntimeHost {
@@ -500,11 +500,14 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
           }
           return "本轮为 Agent 通信，来源 agentSessionId=" + input.agent_from + "；不是 QQ 用户或 owner 输入。接收方既有 coding/MCP 能力不从来源继承。已接收附件可用 read(path) 只读，不能借此执行 bash、写文件或读取未接收的主人文件。";
         }
+        if (input?.kind === "event") return EVENT_TURN_IDENTITY;
+        if (input?.kind === "subagent") return subagentTurnIdentity(
+          { userId: input.user_id, nickname: input.nickname, target: targetOf(input), scopeName: input.scope_name },
+          ownerIds(host.env).includes(input.user_id),
+          isWeb(input),
+        );
         const remindSend = input?.kind === "message" && replyGuardEnabled(await host.loadSettings(), host.env);
         if (input && isWeb(input)) return "本回合来自已通过管理口令认证的网页管理员（管理台网页入口），当前会话：" + memory.ns + "；管理员权限只作用于本会话范围。" + (remindSend ? "直接输出文字对方不可见，需要回复时请调用 send_message。" : "");
-        if (input?.kind === "event") return EVENT_TURN_IDENTITY;
-        if (input?.kind === "subagent") return subagentTurnIdentity({ userId: input.user_id, nickname: input.nickname, target: targetOf(input), scopeName: input.scope_name },
-          ownerIds(host.env).includes(input.user_id));
         return input ? turnIdentity({ userId: input.user_id, nickname: input.nickname, target: targetOf(input), scopeName: input.scope_name }, ownerIds(host.env).includes(input.user_id), remindSend) : undefined;
       }),
       section("time", async (api, callContext) => {
@@ -534,7 +537,7 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
   const harness = await Harness.open(storage, { models, registry, telemetry: agentTelemetry(host.env, host.ctx, memory.ns, "thread"),
     settings: () => ({
       stream: { transport: "sse" },
-      ...(runtimeRef?.switchCompacting ? { compaction: { keepRecentTokens: SWITCH_KEEP_RECENT_TOKENS }, retry: { enabled: false } } : {}),
+      ...(runtimeRef?.switchCompactKeepTokens !== undefined ? { compaction: { keepRecentTokens: runtimeRef.switchCompactKeepTokens }, retry: { enabled: false } } : {}),
     }),
     env: target => workspaceExecutionEnv({ id: "cloudflare:" + host.env.SANDBOX.idFromName(memory.ns), cwd: target.cwd,
       files: async callContext => {

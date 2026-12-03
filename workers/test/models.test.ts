@@ -818,8 +818,14 @@ describe("Gemini provider 与原生搜索适配", () => {
       ],
       messages: [],
     });
-    // 2_600 汉字约 2_210 tokens（> 2_000），旧的 3.5 chars/token 仅估为 ~743 tokens 而漏触发
-    expect(models.shouldCompactBeforeSwitch(makeView("中".repeat(2_600)), current, next)).toBe(true);
+    // 2_600 汉字约 2_210 tokens（> 2_000），旧的 3.5 chars/token 仅估为 ~743 tokens 而漏触发；
+    // planSwitchCompaction 需换算为 pi-ai 口径（< 2_000），保证 pi-durable selectCut 能切出有效前缀。
+    const zhView = makeView("中".repeat(2_600));
+    const plan = models.planSwitchCompaction(zhView);
+    expect(plan).toBeDefined();
+    expect(plan!.cut).toBe(1);
+    expect(plan!.keepRecentTokens).toBeLessThan(2_000);
+    expect(models.shouldCompactBeforeSwitch(zhView, current, next)).toBe(true);
     // 3_000 英文字符约 840 tokens（<= 2_000），不触发无意义切模压缩
     expect(models.shouldCompactBeforeSwitch(makeView("a".repeat(3_000)), current, next)).toBe(false);
   });
