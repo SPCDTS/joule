@@ -52,7 +52,7 @@ const FAILURES: Record<SandboxFailure, string> = {
   invalid_request: "参数无效。",
   sandbox_error: "沙箱返回了意外错误。",
 };
-const NOT_ALLOWED = "本回合无权使用沙箱工具；仅当前有效的主人私聊或群消息回合可用。";
+const NOT_ALLOWED = "本回合无权使用沙箱工具。";
 
 export const SandboxReadOutput = Type.Union([
   Type.Object({ kind: Type.Literal("text"), text: Type.String() }, { additionalProperties: false }),

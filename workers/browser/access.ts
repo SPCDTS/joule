@@ -23,13 +23,14 @@ export async function loadAccessPersona(){
   const value=await readApi(PersonaSchema,"GET","/admin/persona");accessState.persona=value;
   $("access-persona").value=value.text;$("access-persona-revision").textContent="修订 "+value.revision.slice(0,8);$("access-persona-save").disabled=false;
 }
+const accessCapLabels: Record<string, string> = { send: "主动发送", schedule: "定时任务", workspace: "本人私聊工作区" };
 export async function loadAccessGrants(){
   const data=await readApi(GrantsSchema,"GET","/admin/grants"),body=$("access-grants");body.replaceChildren();
   for(const grant of data.grants){
     const revoke=el("button",{type:"button",className:"btn danger compact",text:"撤销"});
     revoke.addEventListener("click",()=>accessRun(revoke,async()=>{await api("POST","/admin/grants/revoke",{user:grant.user});await loadAccessGrants();show("授权已撤销","info");}));
     const targets=grant.targets.length?grant.targets.join("、"):"无主动发送目标",scopes=grant.scopes===undefined?"任意来源":grant.scopes.length?grant.scopes.join("、"):"无允许来源";
-    body.append(el("tr",{},[accessCell(grant.user),accessCell(grant.caps.map(cap=>cap==="send"?"主动发送":"定时").join("、")),accessCell(targets+" / "+scopes),accessCell((grant.expired?"已过期 · ":"")+(grant.expires_at?time(grant.expires_at):"长期")),el("td",{},[revoke])]));
+    body.append(el("tr",{},[accessCell(grant.user),accessCell(grant.caps.map(cap=>accessCapLabels[cap] ?? cap).join("、")),accessCell(targets+" / "+scopes),accessCell((grant.expired?"已过期 · ":"")+(grant.expires_at?time(grant.expires_at):"长期")),el("td",{},[revoke])]));
   }
   if(!data.grants.length)accessEmpty("access-grants",5);
   paginateChildren($("access-grants"));
@@ -105,6 +106,7 @@ export function initAccess() {
     $("access-grant-restrict").addEventListener("change",()=>{$("access-grant-scopes").disabled=!$("access-grant-restrict").checked;});
     $("access-grant-form").addEventListener("submit",event=>{event.preventDefault();const form=$("access-grant-form");accessRun(form.querySelector('button[type="submit"]'),async()=>{
       const user=$("access-grant-user").value.trim(),caps=[];if($("access-grant-send").checked)caps.push("send");if($("access-grant-schedule").checked)caps.push("schedule");
+      if($("access-grant-workspace").checked)caps.push("workspace");
       if(!caps.length){show("至少选择一项授权能力","error");return;}
       const input: {user:string;caps:string[];targets:string[];scopes?:string[];expires_in_hours?:number}={user:user.startsWith("qq:")?user:"qq:"+user,caps,targets:accessWords($("access-grant-targets").value)};
       if($("access-grant-restrict").checked)input.scopes=accessWords($("access-grant-scopes").value);

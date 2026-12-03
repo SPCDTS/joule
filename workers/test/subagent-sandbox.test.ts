@@ -17,6 +17,27 @@ afterEach(async () => {
 });
 
 describe("subagent sandbox, MCP and delegation boundaries", () => {
+  it("私聊子任务逐次复核创建时的工作区授权", async () => {
+    const scope = "private:10000003", user = "qq:10000003";
+    const registry = env.REGISTRY.getByName("main");
+    await registry.grantPut({ user, caps: ["workspace"], scopes: [scope] }, "qq:10000001");
+    const ready = gate();
+    twoModels([spawn("等待文件"), { text: "已派出" }], [{ text: "已完成", after: ready.promise }]);
+    await thread(scope).submit(input(1, "派个子任务", 10000003));
+    const { id } = await onlySubagent(scope);
+    try {
+      expect(await thread(scope).validateSubagentAccess(id)).toMatchObject({ capabilities: { coding: true }, sandbox: { name: scope } });
+      await registry.grantRevoke({ user, caps: ["workspace"] }, "qq:10000001");
+      expect(await thread(scope).validateSubagentAccess(id)).toMatchObject({ capabilities: { coding: false } });
+      const denied = await runInDurableObject(thread(scope), async instance => {
+        if (!(instance instanceof ThreadDO)) throw new Error("wrong fixture");
+        return (await instance.subagentCoding(id, { kind: "write", operationId: "late", path: "late.txt", content: "late" })).isError;
+      });
+      expect(denied).toBe(true);
+      await registry.grantPut({ user, caps: ["workspace"], scopes: [scope] }, "qq:10000001");
+      expect(await thread(scope).validateSubagentAccess(id)).toMatchObject({ capabilities: { coding: false } });
+    } finally { ready.open(); await reports(scope, 1); }
+  });
   it.each(["qq", "web"] as const)("continues the parent's sandbox task after a %s child report with MCP disabled", async channel => {
     const ready = gate();
     await seedPublishSkill();

@@ -63,7 +63,7 @@ const REPLY_GUARD_PROMPT = "系统提示：你刚才直接输出的文字用户�
 const EVENT_MODEL_TOOLS = new Set(["send_message", "qq_context", "mem_search", "gmail_search", "gmail_read", "mail_list", "mail_read", "web_page", "read_skill",
   "codemode"]);
 
-export type Runtime = { harness: Harness; root: Conversation; registry: Registry; selection: ModelSelection; profile: ToolProfile; mcp?: ThreadMcp; recovered: boolean; switchCompacting?: boolean };
+export type Runtime = { harness: Harness; root: Conversation; registry: Registry; selection: ModelSelection; profile: ToolProfile; syncSchedule(privileged: boolean): Promise<void>; mcp?: ThreadMcp; recovered: boolean; switchCompacting?: boolean };
 
 /** 装配模块只能使用显式宿主能力；执行状态、准入队列和 alarm 仍由 ThreadDO 拥有。 */
 export interface ThreadRuntimeHost {
@@ -313,7 +313,7 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
     if (!resource) throw new Error("invalid_request");
     return host.env.SANDBOX.getByName(resource.name);
   };
-  if (memory.ns === "owner" || memory.ns.startsWith("group:")) registry.install(createCodingExtension({
+  registry.install(createCodingExtension({
     allowed: async (api, context, kind) => await codingAllowed(api, context) || kind === "coding_read" && await agentFileAllowed(api, context),
     readFile: async ({ path, workspace, sandboxId, ...options }, api, context) => {
       const input = await host.currentInput(harness, api, api.conversationId, context);
@@ -330,9 +330,19 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
     },
     record: (kind, detail) => host.audit(kind, detail),
   }));
-  if (memory.ns === "owner" || memory.ns.startsWith("group:")) registry.install(objectFileTools(async (api, c, sandboxId) => {
+  async function privateSkills(api: ToolExecutionApi, c: Context) {
+    if (!memory.ns.startsWith("private:")) return [];
+    const principal = await host.policyPrincipal(await host.currentInput(harness, api, api.conversationId, c));
+    if (!principal || !canUseSkillRuntime(principal)) return [];
+    return (await host.env.REGISTRY.getByName("main").skillRuntimeSnapshot(memory.ns)).grants;
+  }
+  async function privateSkillOutputAllowed(api: ToolExecutionApi, c: Context, path: string) {
+    const match = /^r2:\/\/\.tmp\/\d{13}\/skill-outputs\/([^/]+)\/[0-9a-f-]{36}\/.+$/u.exec(path);
+    return !!match && (await privateSkills(api, c)).some(grant => grant.skill === match[1]);
+  }
+  registry.install(objectFileTools(async (api, c, sandboxId, readKey) => {
     const allowed = sandboxId ? ownerTaskAllowed : codingAllowed;
-    if (!await allowed(api, c)) throw new Error("permission_denied");
+    if (!await allowed(api, c) && !(readKey && !sandboxId && await privateSkillOutputAllowed(api, c, readKey))) throw new Error("permission_denied");
     return workspaceFor(sandboxId);
   }));
   const ownerManagementInput = async (api: ToolExecutionApi, c: Context) => {
@@ -342,20 +352,18 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
     if (principal && canManageControlPlane(principal)) return input;
   };
   const ownerMayManage = async (api: ToolExecutionApi, c: Context) => !!await ownerManagementInput(api, c);
-  if (memory.ns === "owner" || memory.ns.startsWith("group:")) {
-    registry.install(skillRuntimeExtension({
-      namespace: memory.ns,
-      registry: host.env.REGISTRY.getByName("main"),
-      caller: async (api, c) => {
-        const input = await host.currentInput(harness, api, api.conversationId, c);
-        const principal = await host.policyPrincipal(input);
-        if (!principal || !canUseSkillRuntime(principal)) return;
-        return { scope: memory.ns, origin: principal.replyChannel };
-      },
-      sandbox: name => host.env.SANDBOX.getByName(name),
-      audit: (op, detail) => host.audit("skill_runtime", { op, ...detail }),
-    }));
-  }
+  registry.install(skillRuntimeExtension({
+    namespace: memory.ns,
+    registry: host.env.REGISTRY.getByName("main"),
+    caller: async (api, c) => {
+      const input = await host.currentInput(harness, api, api.conversationId, c);
+      const principal = await host.policyPrincipal(input);
+      if (!principal || !canUseSkillRuntime(principal)) return;
+      return { scope: memory.ns, origin: principal.replyChannel, manageGrants: canManageControlPlane(principal) };
+    },
+    sandbox: name => host.env.SANDBOX.getByName(name),
+    audit: (op, detail) => host.audit("skill_runtime", { op, ...detail }),
+  }));
   if (memory.ns === 'owner') {
     registry.install(createModelManagementExtension({
       env: host.env,
@@ -383,6 +391,7 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
       audit: detail => host.audit('runtime_ops', detail),
     }));
     registry.install(createAccessExtension({
+      env: host.env,
       allowManage: async (api, c) => {
         const input = await ownerManagementInput(api, c);
         if (!input) return;
@@ -447,6 +456,12 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
       const input = await host.currentInput(harness, api, api.conversationId, callContext);
       const principal = await host.policyPrincipal(input);
       if (input?.kind === "agent" && principal?.domain === "external_untrusted") return { exportAsset: (path, scope, name) => host.exportAgentFile(input, path, scope, name) };
+      if (memory.ns.startsWith("private:") && !await codingAllowed(api, callContext)) return {
+        exportAsset: async (path, scope, name) => {
+          if (!await privateSkillOutputAllowed(api, callContext, path)) throw new Error("permission_denied");
+          return (await workspaceFor()).exportAsset(path, scope, name);
+        },
+      };
       return workspaceFor(sandboxId);
     },
     deliver: async (ref, api, c, target) => { const input = await host.currentInput(harness, api, api.conversationId, c); if(!input)throw new Error("media_scope_denied"); return host.deliver(input,"",String(api.taskId),{target,attachments:[ref]}); },
@@ -471,12 +486,18 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
     change => host.audit("mcp_management", { ...change, source: "agent" })));
   const codemode = installCodemode(registry, {
     allowed: async (api, callContext) => await codingAllowed(api, callContext) || await agentFileAllowed(api, callContext) || await mcp.canUseCodemode(api, callContext)
-      || (memory.ns === "owner" && await ownerMayManage(api, callContext)),
+      || (await privateSkills(api, callContext)).length > 0 || (memory.ns === "owner" && await ownerMayManage(api, callContext)),
   });
-  if (memory.ns === "owner" || memory.ns.startsWith("group:")) {
-    registry.install(createScheduleExtension(host.env, memory.ns as ScheduleConversation, async (api, callContext) =>
-      host.scheduleAccess(await host.currentInput(harness, api, api.conversationId, callContext))));
+  const schedule = createScheduleExtension(host.env, memory.ns as ScheduleConversation, async (api, callContext) =>
+    host.scheduleAccess(await host.currentInput(harness, api, api.conversationId, callContext)));
+  let scheduleVisible: boolean | undefined;
+  async function syncSchedule(privileged: boolean) {
+    const visible = !memory.ns.startsWith("private:") || privileged || await host.env.REGISTRY.getByName("main")
+      .canAccess({ user: "qq:" + memory.ns.slice(8), scope: memory.ns, cap: "schedule" });
+    if (visible !== scheduleVisible) registry.install(visible ? schedule : defineExtension({ name: schedule.name, tools: [] }));
+    scheduleVisible = visible;
   }
+  await syncSchedule(false);
   // 每回合变化的身份与时间置于系统提示末尾：既避免打散前序大段规则和 codemode 的前缀缓存，又靠近当前消息。
   let turnStepsCache: { key: string; value: string | undefined } | undefined;
   registry.install(defineExtension({
@@ -539,7 +560,7 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
   // 已有会话保留持久化 AgentDoc 中的原模型，交由 pump() -> syncModel() 先按原模型压缩后再切换。
   const persistedAgent = selectionFromAgent(await root.agent(context), selection);
   if (!persistedAgent.persisted) await root.configure(modelChange(selection), context);
-  const runtime: Runtime = { harness, root, registry, selection: persistedAgent.selection, profile: "chat", mcp, recovered: false };
+  const runtime: Runtime = { harness, root, registry, selection: persistedAgent.selection, profile: "chat", syncSchedule, mcp, recovered: false };
   runtimeRef = runtime;
   await applyToolProfile(runtime, await host.ctx.storage.get<ToolProfile>("tool_profile") ?? "chat", host.ctx.storage);
   // 快照先装配，远端离线不阻塞 Harness 恢复；首次执行仍强制核对完整目录。

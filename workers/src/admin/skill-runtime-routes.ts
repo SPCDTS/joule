@@ -2,6 +2,7 @@ import { Type } from "typebox";
 import { Check } from "typebox/value";
 import type { AdminRoute } from "./routes";
 import { HttpError, adminJson as json, readAdminBody } from "./http";
+import { isQqConversationScope } from "../shared/qq-scope";
 import { SkillGroupSchema, SkillNameSchema } from "../skill-runtime/manifest";
 
 const strict = { additionalProperties: false } as const;
@@ -34,7 +35,7 @@ export const SKILL_RUNTIME_ROUTES: AdminRoute[] = [
         }
       }));
       const groups = threads
-        .filter(thread => thread.key.startsWith("group:"))
+        .filter(thread => isQqConversationScope(thread.key))
         .map(thread => ({ key: thread.key, ...(thread.name ? { name: thread.name } : {}) }));
       return json({ skills, groups });
     },

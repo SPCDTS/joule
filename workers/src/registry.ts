@@ -405,6 +405,8 @@ export class RegistryDO extends DurableObject<Env> {
   grantsList() { return this.grantStore.list(); }
   grantPut(input: unknown, actor: string) { this.requireGrantOwner(actor); return this.grantStore.put(input,actor); }
   grantRevoke(input: unknown, actor: string) { this.requireGrantOwner(actor); return this.grantStore.revoke(input); }
+  privateWorkspaceScopes() { return this.grantStore.privateWorkspaceScopes(); }
+  privateWorkspaceEpoch(user: string, scope: string) { return this.grantStore.workspaceEpoch(user, scope); }
   canAccess(input: GrantAccess): boolean { return this.grantStore.canAccess(input); }
   private requireGrantOwner(actor: string): void { if (!actor.startsWith("qq:") || !ownerIds(this.env).includes(actor.slice(3))) throw new Error("owner_required"); }
 

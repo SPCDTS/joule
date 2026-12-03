@@ -534,12 +534,12 @@
 
   <ui-tabs class="manage-page" data-management="access" activation="manual" default-value="access-grants-tab" hidden>
   <div class="console-head manage-head">
-    <div class="head-title"><h1>权限与运维</h1><p class="muted small">发送授权、额度、保留期、告警与发送记录。</p></div>
+    <div class="head-title"><h1>权限与运维</h1><p class="muted small">用户与会话授权、额度、保留期、告警与发送记录。</p></div>
     <ui-tabs-list class="subtabs" aria-label="权限与运维">
-      <ui-tabs-tab value="access-grants-tab"><button class="subtab" type="button">跨会话授权</button></ui-tabs-tab>
+      <ui-tabs-tab value="access-grants-tab"><button class="subtab" type="button">QQ 用户授权</button></ui-tabs-tab>
       <ui-tabs-tab value="access-cua-tab"><button class="subtab" type="button">Cua 设备分配</button></ui-tabs-tab>
-      <ui-tabs-tab value="access-mcp-tab"><button class="subtab" type="button">MCP 群授权与审批</button></ui-tabs-tab>
-      <ui-tabs-tab value="access-skills-tab"><button class="subtab" type="button">Skill 群授权与状态</button></ui-tabs-tab>
+      <ui-tabs-tab value="access-mcp-tab"><button class="subtab" type="button">MCP 会话授权与审批</button></ui-tabs-tab>
+      <ui-tabs-tab value="access-skills-tab"><button class="subtab" type="button">Skill 会话授权与状态</button></ui-tabs-tab>
       <ui-tabs-tab value="access-ops-tab"><button class="subtab" type="button">额度与保留期</button></ui-tabs-tab>
       <ui-tabs-tab value="access-logs-tab"><button class="subtab" type="button">告警与发送账本</button></ui-tabs-tab>
     </ui-tabs-list>
@@ -550,13 +550,13 @@
 
   <ui-tabs-panel value="access-grants-tab" keep-mounted>
   <section class="card" id="grants-section">
-    <div class="section-head"><h2 class="h2">主动发送与定时授权</h2><span class="muted small">owner 来自服务端配置；此处不能升级 owner。</span></div>
+    <div class="section-head"><h2 class="h2">用户能力与适用会话</h2><span class="muted small">owner 来自服务端配置；此处不能升级 owner。</span></div>
     <div class="scroll"><table class="wide"><thead><tr><th>用户</th><th>能力</th><th>目标 / 来源</th><th>期限</th><th></th></tr></thead><tbody id="access-grants"><tr><td colspan="5" class="muted">尚未加载</td></tr></tbody></table></div>
     <div class="stack">
       <details id="grant-editor" class="source form-disclosure">
         <summary>+ 新增 / 修改用户授权</summary>
         <form id="access-grant-form" class="stack flat-stack">
-          <div class="row"><div class="field"><label for="access-grant-user">用户 QQ 号</label><input id="access-grant-user" type="text" placeholder="QQ 号或 qq:QQ号" required></div><label><input id="access-grant-send" type="checkbox" checked> 主动发送</label><label><input id="access-grant-schedule" type="checkbox"> 定时任务</label><div class="field"><label for="access-grant-hours">有效小时数（留空为长期）</label><input id="access-grant-hours" type="number" min="0.01" max="876000" step="any"></div></div>
+          <div class="row"><div class="field"><label for="access-grant-user">用户 QQ 号</label><input id="access-grant-user" type="text" placeholder="QQ 号或 qq:QQ号" required></div><label><input id="access-grant-send" type="checkbox" checked> 主动发送</label><label><input id="access-grant-schedule" type="checkbox"> 定时任务</label><label><input id="access-grant-workspace" type="checkbox"> 本人私聊工作区（文件和命令）</label><div class="field"><label for="access-grant-hours">有效小时数（留空为长期）</label><input id="access-grant-hours" type="number" min="0.01" max="876000" step="any"></div></div>
           <div class="pair"><div class="field grow"><label for="access-grant-targets">可主动发送的目标（每行一个，空表示不允许跨会话发送）</label><textarea id="access-grant-targets" class="mid-area" placeholder="qq:group:群号&#10;qq:private:QQ号"></textarea></div><div class="field grow"><label><input id="access-grant-restrict" type="checkbox"> 限制授权来源会话</label><textarea id="access-grant-scopes" class="mid-area" placeholder="group:群号&#10;private:QQ号" disabled></textarea><span class="muted small">不勾选时允许任意来源；勾选但留空时不允许任何来源。</span></div></div>
           <div class="row"><button class="btn primary" type="submit">保存该用户授权</button><span class="muted small">保存会替换该用户现有授权；撤销立即生效。</span></div>
         </form>
@@ -609,7 +609,7 @@
 
   <ui-tabs-panel value="access-mcp-tab" keep-mounted>
   <section class="card" id="mcp-access-section">
-    <div class="section-head"><h2 class="h2">MCP 群授权与逐次审批</h2><span class="muted small">默认仅 owner 私聊可用；群必须明确授权</span></div>
+    <div class="section-head"><h2 class="h2">MCP 会话授权与逐次审批</h2><span class="muted small">默认仅 owner 私聊可用；普通私聊与群需明确授权</span></div>
     <div class="stack">
       <div class="row">
         <label for="mcp-access-thread">线程</label><select id="mcp-access-thread"><option value="owner">owner</option></select>
@@ -622,7 +622,7 @@
         <div id="mcp-approvals-list" class="stack flat-stack"><div class="muted">点击刷新加载审批。</div></div>
         <div id="mcp-approval-result" class="source" hidden></div>
       </div>
-      <div id="mcp-access-note" class="muted small">选择群线程后加载授权。所有刷新均由按钮触发。</div>
+      <div id="mcp-access-note" class="muted small">选择目标会话后加载授权。所有刷新均由按钮触发。</div>
       <div id="mcp-access-editor" class="stack flat-stack" hidden>
         <div class="field"><label>明确允许的工具（未勾选即禁止）</label><div id="mcp-access-tools" class="row"></div></div>
         <div class="pair">
@@ -653,8 +653,8 @@
   <ui-tabs-panel value="access-skills-tab" keep-mounted>
   <section class="card" id="skill-runtime-section">
     <div class="section-head">
-      <h2 class="h2">Skill 群授权与状态</h2>
-      <span class="muted small">登录态保存在技能专属加密状态库中，仅主人可管理或清空；授权给信任群后，群会话及子任务可直接复用该技能的加密登录态沙箱</span>
+      <h2 class="h2">Skill 会话授权与状态</h2>
+      <span class="muted small">登录态保存在技能专属加密状态库中，仅主人可管理或清空；授权后，指定私聊或群会话及其子任务可直接复用该技能的加密登录态沙箱</span>
       <div class="grow"></div>
       <button type="button" id="skill-runtime-refresh" class="btn">刷新</button>
     </div>

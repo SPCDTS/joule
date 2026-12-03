@@ -1668,11 +1668,13 @@ it('owner admin HTTP lists and approves the private QQ caller using only its ori
   const route = (verb: string, path: string, key = chat, auth = true) => worker.fetch(new Request(env.PUBLIC_ORIGIN + '/admin/mcp/' + path + '?scope=' + encodeURIComponent(key), { method: verb, headers: auth ? { Authorization: 'Bearer synthetic-admin' } : {} }), adminEnv());
   try {
     await putArcDevice({ id: 'private', url: 'https://arc-private.example.test/mcp', auth: 'token', token: 'tok-private' });
-    expect((await admin('device-grants', { space, scopes: [chat], expectedRevision: (await registry.cuaGrantsList()).revision })).status).toBe(200);
-    await capsFor(chat, space, ['sensitive']);
     for (const row of await registry.mcpServersList()) if (row.server.id !== 'cua' && row.server.enabled) await registry.mcpServerDisable(row.server.id, row.revision);
     await thread('owner').syncAdminView('owner');
-    const { outputs, seen } = twoModels([{ tool: 'codemode', args: { code: 'const n=ALL_TOOLS.find(x=>x.name.startsWith("mcp_cua_call_tool_")).name;text(await tools[n]({space:"android:private",service:"driver",tool:"android_get_clipboard",arguments:{}}));' } }, { text: 'done' }], []);
+    const { outputs, seen } = twoModels([
+      { tool: 'codemode', args: { code: `const d=await tools.auth_devices({scope:"${chat}"});const g=await tools.auth_device_grant({scope:"${chat}",spaces:["${space}"],expectedRevision:d.revision});text(await tools.auth_device_caps({scope:"${chat}",space:"${space}",caps:["sensitive"],expectedRevision:g.revision}));` } },
+      { text: '授权完成' }, { tool: 'codemode', args: { code: 'const n=ALL_TOOLS.find(x=>x.name.startsWith("mcp_cua_call_tool_")).name;text(await tools[n]({space:"android:private",service:"driver",tool:"android_get_clipboard",arguments:{}}));' } }, { text: 'done' }], []);
+    await thread('owner').submit(input(5, '仅授权测试手机', 10000001));
+    expect((await (await admin('grants')).json<{grants:unknown[]}>()).grants, outputs.parent.join(" ")).toEqual(expect.arrayContaining([expect.objectContaining({scope:chat, spaces:[space]})]));
     const notifier = await connect(loopbacks);
     notifier.socket.send(JSON.stringify(event(7, '读取已分配手机的剪贴板', 10000003)));
     await vi.waitFor(() => expect(outputs.parent.join(' ')).toContain('pending'));

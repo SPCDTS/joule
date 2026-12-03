@@ -195,15 +195,16 @@ export function canMessageChild(p: PolicyPrincipal, child: { actor: string; owne
   return canOrchestrateSubagents(p) && p.actor === child.actor && p.owner === child.owner;
 }
 
-/** Tier 1：沙箱读写与命令执行。owner 域须为 owner；group 域开放给同群有效任务及子任务。 */
-export function canUseCoding(p: PolicyPrincipal): boolean {
+/** 私聊授权只适用于同一 QQ 主体的直接任务及其租约。 */
+export function canUseCoding(p: Pick<PolicyPrincipal, "domain" | "scope" | "actor" | "owner" | "replyChannel">, privateWorkspace = false): boolean {
   return (p.domain === "direct_human" || p.domain === "mission_continuation" || p.domain === "mission_subagent")
-    && (p.scope === "owner" ? p.owner : p.scope.startsWith("group:"));
+    && (p.scope === "owner" ? p.owner : p.scope.startsWith("group:")
+      || privateWorkspace && !p.owner && p.replyChannel === "qq" && p.scope === `private:${p.actor}`);
 }
 
 /** Tier 1：技能运行时执行（与沙箱同域同级）。 */
 export function canUseSkillRuntime(p: PolicyPrincipal): boolean {
-  return canUseCoding(p);
+  return canUseCoding(p, true);
 }
 
 /** Tier 1：写本会话任务记忆（mem_remember / mem_update / mem_forget）。 */

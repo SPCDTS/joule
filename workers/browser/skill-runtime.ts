@@ -97,24 +97,24 @@ function renderSkillCard(
           revokeBtn,
         ]);
       })
-    : [el("div", { className: "muted small", text: "尚未授权任何群。" })];
+    : [el("div", { className: "muted small", text: "尚未授权任何会话。" })];
 
-  const groupSelect = el("select", { "aria-label": `${item.skill} 目标群` }, [
+  const groupSelect = el("select", { "aria-label": `${item.skill} 目标会话` }, [
     ...groups.map(g => el("option", { value: g.key, text: g.name ? `${g.name} · ${g.key}` : g.key })),
-    el("option", { value: "__custom__", text: "手动输入 group:群号…" }),
+    el("option", { value: "__custom__", text: "手动输入会话…" }),
   ]);
   const customInput = el("input", {
     type: "text",
-    placeholder: "group:群号",
+    placeholder: "private:QQ号 或 group:群号",
     hidden: groups.length > 0,
   });
-  const saveBtn = el("button", { type: "submit", className: "btn primary compact", text: "授权给该群" });
-  const grantHint = el("span", { className: "muted small", text: "仅限完全信任群：授权后群可通过 skill_bash 共享该技能登录态" });
+  const saveBtn = el("button", { type: "submit", className: "btn primary compact", text: "授权给该会话" });
+  const grantHint = el("span", { className: "muted small", text: "授权后，该会话可通过 skill_bash 使用此技能保存的登录态。" });
 
   const syncTargetState = () => {
     const target = (groupSelect.value === "__custom__" ? customInput.value : groupSelect.value).trim();
     const granted = item.grants.some(g => g.group === target);
-    saveBtn.textContent = granted ? "刷新群授权" : "授权给该群";
+    saveBtn.textContent = granted ? "刷新会话授权" : "授权给该会话";
   };
   groupSelect.addEventListener("change", () => {
     customInput.hidden = groupSelect.value !== "__custom__";
@@ -130,8 +130,8 @@ function renderSkillCard(
   grantForm.addEventListener("submit", async event => {
     event.preventDefault();
     const group = (groupSelect.value === "__custom__" ? customInput.value : groupSelect.value).trim();
-    if (!/^group:[1-9][0-9]{0,19}$/.test(group)) {
-      show("请选择群或输入有效的 group:群号", "error");
+    if (!/^(group|private):[1-9][0-9]{0,19}$/.test(group)) {
+      show("请选择会话或输入 private:QQ号、group:群号", "error");
       return;
     }
     saveBtn.disabled = true;
@@ -155,7 +155,7 @@ function renderSkillCard(
     el("div", { className: "muted small", text: item.description }),
     stateBox,
     el("div", { className: "stack flat-stack" }, [
-      el("h3", { className: "sub-h3", text: "已授权群" }),
+      el("h3", { className: "sub-h3", text: "已授权会话" }),
       ...grantRows,
       grantForm,
     ]),

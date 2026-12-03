@@ -192,6 +192,7 @@ const tags = {
   "access-grant-user": "input",
   "access-grant-send": "input",
   "access-grant-schedule": "input",
+  "access-grant-workspace": "input",
   "access-grant-hours": "input",
   "access-grant-targets": "textarea",
   "access-grant-restrict": "input",

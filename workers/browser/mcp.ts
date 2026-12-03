@@ -29,9 +29,9 @@ export function mcpUiTools(grant:McpGrant|null) {
 }
 export function mcpUiGrant(grant:McpGrant|null) {
   mcpUi.revision = grant ? grant.revision : "none";
-  mcpUiNode("mcp-access-editor").hidden = !mcpUiSelection().scope.startsWith("group:") || !mcpUiSelection().server;
-  mcpUiNode("mcp-access-note").textContent = grant ? "已加载当前授权；保存使用 revision 防止覆盖别人的修改。" : "尚无群授权。owner 私聊沿用默认策略。";
-  mcpUiNode("mcp-access-actors").value = grant ? grant.actors.join("\n") : "";
+  mcpUiNode("mcp-access-editor").hidden = mcpUiSelection().scope === "owner" || !mcpUiSelection().server;
+  mcpUiNode("mcp-access-note").textContent = grant ? "已加载当前授权；保存使用 revision 防止覆盖别人的修改。" : "尚无会话授权。owner 私聊沿用默认策略。";
+  mcpUiNode("mcp-access-actors").value = grant ? grant.actors.join("\n") : mcpUiSelection().scope.startsWith("private:") ? mcpUiSelection().scope.slice(8) : "";
   mcpUiNode("mcp-access-resources").value = grant ? grant.resourceAllow.join("\n") : "";
   mcpUiNode("mcp-access-environments").value = grant?.environments?.join("\n") ?? "";
   mcpUiNode("mcp-access-tool-approval").value = grant?.toolApproval ?? "none";
@@ -78,7 +78,7 @@ export async function mcpUiLoad() {
     select.replaceChildren(...mcpUiServers.map(server => el("option", {value:server.id,text:server.label,title:server.id})));
     if(mcpUiServers.some(server=>server.id===selected))select.value=selected;
     const selection = mcpUiSelection();
-    const editGrant=!!selection.server && !selection.scope.startsWith('private:');
+    const editGrant=!!selection.server;
     const [access,review]=await Promise.all([
       editGrant ? readApi(McpAccessSchema,"GET","/admin/mcp/access"+mcpUiQuery(selection)) : Promise.resolve(null),
       readApi(McpApprovalsSchema,"GET","/admin/mcp/approvals?scope="+encodeURIComponent(selection.scope))
@@ -86,7 +86,7 @@ export async function mcpUiLoad() {
     if(version!==mcpUi.version)return;
     mcpUiGrant(access?.grant??null);mcpUi.loaded=editGrant;mcpUi.approvals=review.approvals;mcpUiApprovals();
     if(!editGrant)mcpUiNode("mcp-access-note").textContent="此处仅查看审批；Cua 设备授权请在设备页管理。";
-    else if(access?.grant && access.grant.serverRevision!==mcpUiServers.find(s=>s.id===selection.server)?.revision)mcpUiNode("mcp-access-note").textContent="连接或凭据已更换，旧群授权已失效；请核实并重新保存授权。";
+    else if(access?.grant && access.grant.serverRevision!==mcpUiServers.find(s=>s.id===selection.server)?.revision)mcpUiNode("mcp-access-note").textContent="连接或凭据已更换，旧会话授权已失效；请核实并重新保存授权。";
   } catch (error) { fail(error); }
 }
 export async function mcpUiThreads() {
@@ -100,7 +100,7 @@ export async function mcpUiThreads() {
   } catch (error) { fail(error); }
 }
 export async function mcpUiSave(revoke:boolean, button:HTMLButtonElement) {
-  const selection = mcpUiSelection(); if (!selection.scope.startsWith("group:")) return;
+  const selection = mcpUiSelection(); if (selection.scope === "owner") return;
   if (!mcpUi.loaded) { show("请先刷新当前线程的授权。", "error"); return; }
   const actors = mcpUiLines(mcpUiNode("mcp-access-actors").value);
   if (!revoke && !actors.length) { show("请明确填写允许成员；* 表示全部成员。", "error"); return; }
