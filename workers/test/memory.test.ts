@@ -68,6 +68,21 @@ describe("memory store & render", () => {
       const com = await renderCommitmentsSection(store);
       expect(com).toContain("周五提交报告");
       expect(renderLines((await store.search({ query: "报告" })).rows).text).toContain("截止 2026-09-18 18:00");
+
+      // openCommitments prioritizes due_at, then explicit newest over legacy extractor rows
+      for (let i = 0; i < 10; i++) {
+        await store.db.run(
+          "INSERT INTO memories(ns,kind,text,author,created_at,updated_at,hash) VALUES ('owner','commitment',?,'extractor',?,?,?)",
+          `旧抽取待办${i}`, 100 + i, 100 + i, `ext-c-${i}`,
+        );
+      }
+      sec = 2000;
+      await store.remember({ kind: "commitment", text: "最新显式待办", author: "qq:10000001" });
+      sec = 2001;
+      await store.remember({ kind: "commitment", text: "更早截止待办", author: "qq:10000001", due_at: parseMemoryTime("2026-09-17 09:00") });
+      const ordered = await store.openCommitments();
+      expect(ordered.slice(0, 3).map(r => r.text)).toEqual(["更早截止待办", "周五提交报告", "最新显式待办"]);
+      expect(ordered.filter(r => r.author === "extractor")).toHaveLength(7);
     }, () => sec);
   });
 });
@@ -207,7 +222,7 @@ describe("memory tools in the real Harness", () => {
 
   it("blocks subagent/schedule turns from creating, superseding, updating, or forgetting kind=rule", async () => {
     await env.THREAD.getByName("owner").syncAdminView("owner");
-    await runInDurableObject(env.THREAD.getByName("owner"), async (_inst, state) => {
+    await runInDurableObject(env.THREAD.getByName("owner"), async (inst, state) => {
       const store = new MemoryStore(new DurableObjectSqliteDatabase(state.storage), "owner");
       const rule = await store.remember({ kind: "rule", text: "既有规则", author: "qq:10000001" });
       let currentBinding: MemoryBinding = {
@@ -227,6 +242,14 @@ describe("memory tools in the real Harness", () => {
         expect((await callTool("mem_remember", { text: `普通事实-${origin}`, kind: "fact" })).isError).toBeUndefined();
       }
       expect(await store.get(rule.row.id)).toMatchObject({ text: "既有规则", status: "active" });
+
+      // Admin cannot create new commitments or convert other kinds into commitments, but can update existing commitments
+      const existingCom = await store.remember({ kind: "commitment", text: "现有待办", author: "qq:10000001" });
+      const factRow = await store.remember({ kind: "fact", text: "普通事实条目", author: "qq:10000001" });
+      await expect(inst.saveMemory("owner", null, { kind: "commitment", text: "后台新建待办" })).rejects.toThrow("memory_admin:invalid");
+      await expect(inst.saveMemory("owner", factRow.row.id, { kind: "commitment", text: "转为待办" })).rejects.toThrow("memory_admin:invalid");
+      const closed = await inst.saveMemory("owner", existingCom.row.id, { kind: "commitment", text: "现有待办", done_at: 1700000000 });
+      expect(closed.done_at).toBe(1700000000);
     });
   });
 });
@@ -247,6 +270,7 @@ describe("memory extractor & consolidation", () => {
       const explicit = await store.remember({ kind: "preference", text: "喜欢咖啡旧款", author: "dashboard" });
       const items = [
         { kind: "fact", text: "低可信", confidence: 0.5 },
+        { kind: "commitment", text: "不应自动抽取的待办", confidence: 0.95 },
         { kind: "fact", text: "token=synthetic-only", confidence: 1 },
         { kind: "fact", text: "引用不匹配", confidence: 1, quote: "原文不存在这段" },
         { kind: "preference", text: "喜欢咖啡新款", confidence: 0.9, supersedes: explicit.row.id },
@@ -264,7 +288,7 @@ describe("memory extractor & consolidation", () => {
       expect(await store.db.all("SELECT * FROM memories WHERE author = 'extractor'")).toHaveLength(5);
       expect(await store.db.all("SELECT * FROM extract_receipts")).toHaveLength(1);
       const ev = JSON.parse((await store.db.get<{ detail: string }>("SELECT detail FROM events WHERE kind='memory_extract'"))!.detail);
-      expect(ev).toMatchObject({ status: "ok", written: 5, dropped: { low_confidence: 1, secret: 1, invalid_source: 1, explicit_protected: 1, over_limit: 1 } });
+      expect(ev).toMatchObject({ status: "ok", written: 5, dropped: { low_confidence: 1, commitment_disabled: 1, secret: 1, invalid_source: 1, explicit_protected: 1, over_limit: 1 } });
 
       // Enforcing 200/day budget
       await store.db.run("INSERT OR REPLACE INTO extract_daily(day, calls) VALUES (?, 200)", new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10));

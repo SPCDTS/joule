@@ -1808,6 +1808,12 @@ export class ThreadDO extends DurableObject<Env> {
       || input.until != null && input.since != null && input.until <= input.since
       || input.kind !== "commitment" && (input.due_at != null || input.done_at != null)) throw new Error("memory_admin:invalid");
     const store = await this.memoryStore(ns);
+    if (input.kind === "commitment") {
+      if (id === null) throw new Error("memory_admin:invalid");
+      const before = await store.get(id);
+      if (!before) throw new Error("memory_admin:not_found");
+      if (before.kind !== "commitment") throw new Error("memory_admin:invalid");
+    }
     try {
       const row = id === null ? (await store.remember({ ...input, author: "dashboard" })).row : await store.update(id, input, "dashboard");
       await this.projection.flush();

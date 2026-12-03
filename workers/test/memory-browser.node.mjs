@@ -41,6 +41,10 @@ test("乱序响应不覆盖当前会话，支持行内编辑与遗忘", async ()
   const form = $("memory-detail-body").querySelector("form"); form.querySelector("textarea").value = "修正内容";
   form.dispatchEvent(new window.Event("submit", { cancelable: true })); await settle();
   const put = calls.find(c => c.method === "PUT"); assert.equal(put.body.text, "修正内容");
+  await click($("mem-add"));
+  const kindOptions = [...$("memory-detail-body").querySelector("select").options].map(o => o.value);
+  assert.ok(!kindOptions.includes("commitment"));
+  await click($("memory-detail-close"));
   await click(button("遗忘"));
   assert.equal(calls.find(c => c.method === "DELETE").path, "/admin/memory/1?ns=group%3A200");
   assert.equal(errors.length, 0);

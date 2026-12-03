@@ -70,7 +70,8 @@ export function memoryEditor(ns: string, row?: Row) {
   const version = ++mm.version, form = el("form", { className: "memory-edit-grid" }), fields = new Map<string, HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>();
   const field = (n: string, l: string, node: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement, full = false) => { fields.set(n, node); node.setAttribute("aria-label", l); form.append(el("label", { className: "field" + (full ? " full" : "") }, [el("span", { text: l }), node])); };
   const text = el("textarea", { maxlength: 500, required: true }); text.value = row?.text ?? ""; field("text", "记忆内容", text, true);
-  const kind = el("select", {}, Object.entries(kinds).map(([k, l]) => el("option", { value: k, text: l }))); kind.value = row?.kind ?? "fact"; field("kind", "类型", kind);
+  const allowedKinds = Object.entries(kinds).filter(([k]) => k !== "commitment" || row?.kind === "commitment");
+  const kind = el("select", {}, allowedKinds.map(([k, l]) => el("option", { value: k, text: l }))); kind.value = row?.kind ?? "fact"; field("kind", "类型", kind);
   field("subject", "对象", el("input", { type: "text", maxlength: 40, value: row?.subject ?? "", placeholder: "self、qq:账号或对象名称" }));
   for (const [n, l] of [["since", "生效 / 发生时间"], ["until", "失效时间"], ["due_at", "承诺截止时间"], ["done_at", "承诺完成时间"]] as const) {
     field(n, l, el("input", { type: "text", placeholder: "YYYY-MM-DD HH:mm（北京时间）", value: row?.[n] == null ? "" : formatBeijingTime(row[n] * 1000) }));
