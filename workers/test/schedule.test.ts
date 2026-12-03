@@ -213,6 +213,29 @@ describe("schedule suite", () => {
       expect(seen.sections.some(text => text.includes("晨报"))).toBe(true);
     });
   
+    it("定时回合与未授权 QQ 输入同批入队时，定时任务仍可暂停自己", async () => {
+      const scope = "private:10000003", stub = env.THREAD.getByName(scope);
+      const {outputs} = script([{name:"schedule_control",args:{action:"pause",reason:"任务已结束"}},"done",
+        {name:"schedule",args:{action:"list"}},"done"]);
+      const created = await directory().create({name:"检查",prompt:"暂停本任务",conversation:scope,rule:daily},"admin:web");
+      const fireAt = Date.now(), fireKey = created.id + "@" + fireAt;
+      await directory().recordRun(created.id,{fire_key:fireKey,fire_at:fireAt,status:"queued"});
+      await stub.ingest(input(1,"初始化会话",10000003));
+      await runInDurableObject(stub, (_instance,state) => {
+        const put = (key:string,kind:string,user:string,body:string) => state.storage.sql.exec(
+          "INSERT INTO inbound(message_id,platform_message_id,user_id,self_id,text,received_at,status,chat_kind,chat_id,kind,reply_channel,session_generation) VALUES(?,?,?,'10000000',?,?,'queued','private','10000003',?,'qq',(SELECT generation FROM session_state WHERE id=1))",
+          key,key,user,body,fireAt,kind);
+        put("run_" + fireKey,"schedule","admin:web","暂停本任务");
+        put("qq-after-schedule","message","10000003","列出定时任务");
+        return state.storage.setAlarm(Date.now());
+      });
+      await runDurableObjectAlarm(stub);
+      await expect.poll(async ()=>(await find(created.id)).status).toBe("paused");
+      await expect.poll(()=>outputs.length).toBe(2);
+      expect(outputs[0]).toContain("paused");
+      expect(outputs[1]).not.toContain(created.id);
+    });
+
     it("offers no schedule tools in a non-owner private thread", async () => {
       const seen = script([]);
       await runInDurableObject(env.THREAD.getByName("private:10000003"), async (_instance, state) => {

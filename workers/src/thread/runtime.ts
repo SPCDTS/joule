@@ -501,7 +501,8 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
     if (visible !== scheduleVisible) registry.install(visible ? schedule : defineExtension({ name: schedule.name, tools: [] }));
     scheduleVisible = visible;
   }
-  await syncSchedule(false);
+  const savedProfile = await host.ctx.storage.get<ToolProfile>("tool_profile") ?? "chat";
+  await syncSchedule(savedProfile === "private_schedule" || savedProfile === "web");
   // 每回合变化的身份与时间置于系统提示末尾：既避免打散前序大段规则和 codemode 的前缀缓存，又靠近当前消息。
   let turnStepsCache: { key: string; value: string | undefined } | undefined;
   registry.install(defineExtension({
@@ -566,7 +567,7 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
   if (!persistedAgent.persisted) await root.configure(modelChange(selection), context);
   const runtime: Runtime = { harness, root, registry, selection: persistedAgent.selection, profile: "chat", syncSchedule, mcp, recovered: false };
   runtimeRef = runtime;
-  await applyToolProfile(runtime, await host.ctx.storage.get<ToolProfile>("tool_profile") ?? "chat", host.ctx.storage);
+  await applyToolProfile(runtime, savedProfile, host.ctx.storage);
   // 快照先装配，远端离线不阻塞 Harness 恢复；首次执行仍强制核对完整目录。
   if (mcp) host.ctx.waitUntil(mcp.refreshAll().then(() => {}));
   // 只读打开保持暂停；提交、等待与恢复都由 alarm 进入，不能在查看历史时启动模型。

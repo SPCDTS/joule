@@ -8,8 +8,9 @@ export type InboundRow = {
 };
 
 // 档位绑定本轮来源，不能让事件或网页回合继承其他回合的工具权限。
-export type ToolProfile = 'chat' | 'event' | 'web' | 'agent';
+export type ToolProfile = 'chat' | 'event' | 'web' | 'agent' | 'private_schedule';
 export const isWeb = (row: InboundRow) => row.reply_channel === 'web';
 export const isWebAdmin = (row: InboundRow) => isWeb(row) && row.user_id === 'admin:web';
-export const profileOf = (row: InboundRow): ToolProfile => row.kind === 'agent' ? 'agent' : isWeb(row) ? 'web' : row.kind === 'event' ? 'event' : 'chat';
+export const profileOf = (row: InboundRow): ToolProfile => row.kind === 'agent' ? 'agent' : isWeb(row) ? 'web' : row.kind === 'event' ? 'event' :
+  row.kind === 'schedule' && row.chat_kind === 'private' ? 'private_schedule' : 'chat';
 export const targetOf = (row: InboundRow): Target => row.chat_kind === 'group' ? { kind: 'group', groupId: row.chat_id } : { kind: 'private', userId: row.chat_id };
