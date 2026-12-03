@@ -28,6 +28,10 @@ export function canWriteMemory(binding: MemoryBinding): boolean {
   return !binding.ns.startsWith("private:") || binding.origin === "web" || binding.ns === `private:${binding.userId}` || (binding.origin === "subagent" && binding.userId === "admin:web");
 }
 
+export function canWriteRuleMemory(binding: MemoryBinding): boolean {
+  return canWriteMemory(binding) && binding.owner && (binding.origin === "message" || binding.origin === "web");
+}
+
 const memoryEvent = (store: MemoryStore, kind: "memory_recall" | "memory_write", detail: object) =>
   store.db.run("INSERT INTO events(at, kind, detail) VALUES (?, ?, ?)", Date.now(), kind, JSON.stringify(detail));
 
@@ -57,12 +61,16 @@ export function createMemoryTools(store: MemoryStore, binding: (api: ToolExecuti
   const check = (...texts: (string | undefined)[]) => {
     if (texts.some(t => t !== undefined && containsSecret(t))) throw new Error("内容包含凭据样式的信息，拒绝写入记忆。请删除凭据后再调用。");
   };
+  const requireRuleWrite = (b: MemoryBinding) => {
+    if (!canWriteRuleMemory(b)) throw new Error("常驻规则（kind=rule）仅限主人直接对话修改；本轮请勿重试。");
+  };
   const tools = [
     defineTool({ name: "mem_search", description: memoryDescriptions.mem_search, parameters: memoryParameters.mem_search, replay: "safe",
       execute: (args, api, context) => run(api, context, false, () => searchMemory(store, args)) }),
     defineTool({ name: "mem_remember", description: memoryDescriptions.mem_remember, parameters: memoryParameters.mem_remember, replay: "unsafe",
       execute: (args, api, context) => run(api, context, true, async b => {
         check(args.text, args.subject);
+        if (args.kind === "rule") requireRuleWrite(b);
         if (args.due_at !== undefined && args.kind !== "commitment") throw new Error("due_at 只用于 kind=commitment；episode 的事件日期请填 since。");
         const isWebOrigin = b.origin === "web" || b.userId === "admin:web";
         const input: Omit<MemoryInput, "ns"> = {
@@ -78,13 +86,17 @@ export function createMemoryTools(store: MemoryStore, binding: (api: ToolExecuti
           if (!b.owner || (b.origin !== "message" && b.origin !== "web") || (b.origin === "message" && b.scope !== `private:${b.userId}`) || !options.rememberInNamespace)
             throw new Error("本轮不支持通过 subject 跨会话写入。");
           result = await options.rememberInNamespace(target, input, { supersedes: args.supersedes }, b);
-        } else result = await store.remember(input, { supersedes: args.supersedes });
+        } else {
+          if (args.supersedes !== undefined && (await store.get(args.supersedes))?.kind === "rule") requireRuleWrite(b);
+          result = await store.remember(input, { supersedes: args.supersedes });
+        }
         await memoryEvent(store, "memory_write", { tool: "mem_remember", written: result.duplicate ? 0 : 1, superseded: result.superseded ? 1 : 0 });
         return (result.duplicate ? "已有相同的记忆，未重复记录：" : "已记住：") + formatMemoryLine(result.row) + (result.superseded ? `（取代 #${result.superseded.id}）` : "");
       }) }),
     defineTool({ name: "mem_update", description: memoryDescriptions.mem_update, parameters: memoryParameters.mem_update, replay: "unsafe",
       execute: (args, api, context) => run(api, context, true, async b => {
         check(args.text, args.subject);
+        if ((await store.get(args.id))?.kind === "rule") requireRuleWrite(b);
         const actor = b.origin === "web" || b.userId === "admin:web" ? "admin:web" : `qq:${b.userId}`;
         const row = await store.update(args.id, {
           text: args.text, subject: args.subject, until: parseClearableTime(args.until, "until"),
@@ -94,9 +106,10 @@ export function createMemoryTools(store: MemoryStore, binding: (api: ToolExecuti
         return "已更新：" + formatMemoryLine(row);
       }) }),
     defineTool({ name: "mem_forget", description: memoryDescriptions.mem_forget, parameters: memoryParameters.mem_forget, replay: "unsafe",
-      execute: (args, api, context) => run(api, context, true, async () => {
+      execute: (args, api, context) => run(api, context, true, async b => {
         check(args.reason);
         if (!args.reason.trim()) throw new Error("须写明遗忘原因");
+        if ((await store.get(args.id))?.kind === "rule") requireRuleWrite(b);
         if (!await store.forget(args.id)) throw new Error("没有可修改的记忆，请先用 mem_search 查找");
         await memoryEvent(store, "memory_write", { tool: "mem_forget", written: 1 });
         await options.onForget?.();

@@ -49,7 +49,7 @@ CS2 Workshop 是外部项目。此仓库的 `scripts/workshop-local.*` 只维护
 
 ## 聊天、记忆与技能
 
-每个 Thread 保存自己的聊天记录、摘要与记忆；查询按线程作用域限制。后台维护负责摘要、保留期和记忆整理。管理页支持当前条目、版本、关系、画像建议、恢复、整理回滚及主人私聊回复规则；具体接口在 `src/admin/memory-routes.ts` 与 `src/admin/rule-routes.ts`。
+每个 Thread 保存自己的聊天记录、摘要与记忆；查询按线程作用域限制。后台维护负责摘要、保留期和记忆整理。管理页支持核心画像编辑、记忆条目增删改与恢复、手动整理；具体接口在 `src/admin/memory-routes.ts`。
 
 技能在 Registry 存储，目录只向模型提供名称与描述，正文通过 `read_skill` 按需读取。管理页负责编辑、启停、删除；也可用 `scripts/import-skills.mjs` 从本地技能目录生成请求体。工作区中的技能经过 `skill_inspect` 与 `skill_publish` 检查和双版本 CAS 后发布，见 [云端功能与契约](../docs/CLOUD-PARITY.md#3-私有媒体持久工作区与-code-mode-文件环境)。
 

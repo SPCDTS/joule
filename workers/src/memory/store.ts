@@ -120,7 +120,7 @@ export class MemoryStore {
     });
   }
   async forget(id: number): Promise<boolean> {
-    return !!(await this.db.get("UPDATE memories SET status='forgotten', updated_at=? WHERE id=? AND ns=? RETURNING id", this.now(), id, this.ns));
+    return !!(await this.db.get("UPDATE memories SET status='forgotten', updated_at=? WHERE id=? AND ns=? AND status='active' RETURNING id", this.now(), id, this.ns));
   }
   async restore(id: number, by = "dashboard"): Promise<MemoryRow | undefined> {
     const row = await this.get(id);
@@ -174,7 +174,7 @@ export class MemoryStore {
     const p = await this.profile(tx), entries = await this.profileEntries(tx);
     return { profile: { text: p.text, revision: p.revision }, deltas: (!p.text.trim() ? entries : entries.filter(r => r.updated_at > p.updated_at)).slice(-10) };
   }
-  async writeProfile(text: string, expected: string): Promise<{ ok: boolean; current: Profile }> {
+  async writeProfile(text: string, expected: string, updatedAt?: number): Promise<{ ok: boolean; current: Profile }> {
     text = text.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
     if (new TextEncoder().encode(text).byteLength > PROFILE_MAX_BYTES) throw new MemoryStoreError("画像超过 4 KiB 上限");
     if (containsSecret(text)) throw new MemoryStoreError("画像包含凭据样式的内容，禁止保存");
@@ -184,7 +184,7 @@ export class MemoryStore {
       const clean = text.trim() ? text : "", revision = clean ? sha256(clean).slice(0, 16) : "none";
       if (!clean) await tx.run("DELETE FROM profile WHERE ns = ?", this.ns);
       else await tx.run("INSERT INTO profile(ns,text,revision,updated_at) VALUES (?,?,?,?) ON CONFLICT(ns) DO UPDATE SET text=excluded.text,revision=excluded.revision,updated_at=excluded.updated_at",
-        this.ns, clean, revision, this.now());
+        this.ns, clean, revision, updatedAt ?? this.now());
       return { ok: true, current: { text: clean, revision } };
     });
   }

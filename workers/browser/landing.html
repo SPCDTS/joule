@@ -552,10 +552,10 @@
   <section id="memory" class="wrap chap" aria-label="记忆与主线程行为规则">
     <div class="split-2">
       <div>
-        <p class="eyebrow">MEMORY &amp; CAS RULES</p>
+        <p class="eyebrow">MEMORY &amp; RULES</p>
         <h2 class="chap-title">聊过的偏好带证据记下，<br><span class="dim">定下的规矩每轮必读。</span></h2>
         <p class="chap-lead" style="margin-top:16px">
-          哪些偏好从聊天里自动沉淀，哪些硬规则必须每轮遵守，在主线程里分开管理。后台抽取必须附带原话引文，冲突自动暂停待审；显式规则则走双版本 CAS，修改后下一轮立刻生效。
+          哪些偏好从聊天里自动沉淀，哪些硬规则必须每轮遵守，在主线程里统一管理。后台抽取必须附带原话引文，主人显式规则与核心画像在每轮准备阶段直接注入，修改后下一轮立刻生效。
         </p>
 
         <div class="kv-rows">
@@ -565,11 +565,11 @@
           </div>
           <div class="kv-row">
             <span class="kv-key">每轮直读</span>
-            <span class="kv-val">每次 prepare 无缓存直读 SQLite 规则表，不靠提示词拼凑缓存。</span>
+            <span class="kv-val">每次准备上下文直读 SQLite 核心画像与有效条目，不靠提示词拼凑缓存。</span>
           </div>
           <div class="kv-row">
-            <span class="kv-key">双版本锁</span>
-            <span class="kv-val">memory_version + binding_revision 双 CAS 校验与触发器锁定。</span>
+            <span class="kv-key">版本校验</span>
+            <span class="kv-val">核心画像采用 revision CAS 校验，遗忘记忆后自动触发画像自愈重建。</span>
           </div>
         </div>
       </div>
@@ -584,7 +584,7 @@
             <button class="t-btn active" type="button" data-kind="all">全部</button>
             <button class="t-btn" type="button" data-kind="rule">行为规则</button>
             <button class="t-btn" type="button" data-kind="evidence">证据记忆</button>
-            <button class="t-btn" type="button" data-kind="conflict">冲突待审</button>
+            <button class="t-btn" type="button" data-kind="conflict">待确认</button>
           </div>
         </div>
         <div class="panel-list" id="mem-list">
@@ -592,7 +592,7 @@
             <span class="kind-pill rule">规则</span>
             <div class="mem-body">
               <p>功能更新必须走独立分支与 PR，等待检查通过后再合并，禁止直推 main。</p>
-              <div class="mem-src">来自管理台 /admin/memory/rules · memory_version #18 · 实时生效</div>
+              <div class="mem-src">来自管理台 /admin/memory · 核心规则 · 下轮生效</div>
             </div>
           </div>
           <div class="mem-row" data-kind="evidence">
@@ -613,14 +613,14 @@
             <span class="kind-pill rule">规则</span>
             <div class="mem-body">
               <p>群聊与子任务严禁读取共享凭证原文，统一由宿主 Proxy 代为附头。</p>
-              <div class="mem-src">全局安全基线 · SQLite 触发器锁定 · 常驻生效</div>
+              <div class="mem-src">全局安全基线 · 主人显式规则 · 常驻生效</div>
             </div>
           </div>
           <div class="mem-row" data-kind="conflict">
             <span class="kind-pill conflict">待审</span>
             <div class="mem-body">
               <p>周五下午 16:00 后是否允许自动合并非紧急依赖更新？</p>
-              <div class="mem-src">与显式规则 #12 冲突 · 已暂停画像自动复核，等待主人确认</div>
+              <div class="mem-src">来自群聊讨论 · 待主人确认后转为常驻规则</div>
             </div>
           </div>
         </div>

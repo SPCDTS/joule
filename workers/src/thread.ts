@@ -74,6 +74,7 @@ export class ThreadDO extends DurableObject<Env> {
   private runtimeStarted = false;
   private extracting?: Promise<void>;
   private selfHealingProfile?: Promise<void>;
+  private selfHealRerun = false;
   private idleWait?: Promise<void>;
   private switchCompacting?: Promise<void>;
   private readonly skills = new SkillCatalog(() => this.env.REGISTRY.getByName("main"));
@@ -229,7 +230,7 @@ export class ThreadDO extends DurableObject<Env> {
         // 仅刷新本线程设置与动态目录缓存；运行中的回合继续用原模型收尾，新模型在 pump() 的空闲边界生效。
         await this.loadSettings(true);
       },
-      scheduleProfileSelfHeal: () => { void this.namespace().then(ns => { if (ns) this.scheduleProfileSelfHeal(ns); }); },
+      scheduleProfileSelfHeal: ns => this.scheduleProfileSelfHeal(ns),
       audit: (kind, detail) => this.audit(kind, detail), runtimeWake: wake => this.runtimeWake(wake),
       closed: () => { this.runtime = undefined; this.runtimeStarted = false; },
     });
@@ -1543,18 +1544,28 @@ export class ThreadDO extends DurableObject<Env> {
   }
 
   private scheduleProfileSelfHeal(ns: string): void {
-    if (this.selfHealingProfile) return;
+    if (!ns) return;
+    if (this.selfHealingProfile) { this.selfHealRerun = true; return; }
+    this.selfHealRerun = false;
     const job = (async () => {
-      if (!await this.extractEnabled(ns)) return;
-      const store = new MemoryStore(this.database, ns, undefined, ownerIds(this.env));
-      if (!(await store.profile()).text.trim()) return;
-      await synthesizeProfile(store, this.complete, { force: true });
-      await this.projection.flush();
-    })().catch(error => {
-      logDiag(this.env, this.ctx, { level: "warn", event: "profile_self_heal_failed", thread: ns, error });
-    }).finally(() => {
-      this.selfHealingProfile = undefined;
-    });
+      try {
+        const store = new MemoryStore(this.database, ns, undefined, ownerIds(this.env));
+        do {
+          this.selfHealRerun = false;
+          if (!(await store.profile()).text.trim()) break;
+          await synthesizeProfile(store, this.complete, { force: true, rebuild: true });
+          await this.projection.flush();
+        } while (this.selfHealRerun);
+      } catch (error) {
+        logDiag(this.env, this.ctx, { level: "warn", event: "profile_self_heal_failed", thread: ns, error });
+      } finally {
+        this.selfHealingProfile = undefined;
+        if (this.selfHealRerun) {
+          this.selfHealRerun = false;
+          this.scheduleProfileSelfHeal(ns);
+        }
+      }
+    })();
     this.selfHealingProfile = job;
     this.ctx.waitUntil(job);
   }
