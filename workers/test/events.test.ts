@@ -311,7 +311,7 @@ describe("events owner turns and gmail tools", () => {
     await events().notify("gmail");
   }
   const EVENT_TOOLS = ["send_message", "qq_context", "mem_search", "gmail_search", "gmail_read", "mail_list", "mail_read", "web_page", "read_skill"];
-  const WRITE_TOOLS = ["mem_remember", "mem_update", "mem_forget", "mem_profile", "gmail_send", "mail_send"];
+  const WRITE_TOOLS = ["mem_remember", "mem_update", "mem_forget", "gmail_send", "mail_send"];
   const SANDBOX_TOOLS = ["read", "write", "edit", "bash"];
   
   describe("event turns in the owner thread", () => {

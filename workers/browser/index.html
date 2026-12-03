@@ -384,18 +384,14 @@
     <div class="memory-toolbar" aria-label="记忆筛选">
       <label>状态 <select id="mem-status"><option value="active">活跃</option><option value="all">全部状态</option><option value="superseded">已替代</option><option value="retired">已归档</option><option value="orphaned">来源已撤回</option><option value="forgotten">已遗忘</option></select></label>
       <label>类型 <select id="mem-kind"><option value="">全部类型</option><option value="fact">事实</option><option value="preference">偏好</option><option value="rule">要求</option><option value="commitment">承诺 / 待办</option><option value="episode">经历</option></select></label>
-      <label>有效状态 <select id="mem-validity"><option value="">全部时间</option><option value="current">当前有效</option><option value="expired">已过期</option><option value="future">尚未生效</option><option value="open">未完成承诺</option><option value="done">已完成承诺</option></select></label>
-      <label>来源 <select id="mem-source"><option value="">全部来源</option><option value="explicit">显式记录</option><option value="extractor">自动抽取</option></select></label>
       <div class="grow"></div>
-      <button id="mem-jobs" class="btn" type="button">待确认与整理</button>
+      <button id="mem-consolidate" class="btn" type="button">整理与合成画像</button>
       <button id="mem-refresh" class="btn" type="button">刷新</button>
       <button id="mem-add" class="btn primary" type="button">新增记忆</button>
     </div>
     <div class="memory-profile">
       <div class="row"><strong>会话画像</strong><span id="profile-meta" class="muted small"></span><div class="grow"></div><button id="profile-toggle" class="btn compact" type="button">编辑画像</button><button id="profile-save" class="btn primary compact" type="button" hidden>保存画像</button></div>
-      <p id="profile-review" class="memory-review" hidden></p>
       <div id="profile-text" class="profile-text muted"></div>
-      <div id="profile-sources" class="row small"></div>
       <textarea id="profile-edit" hidden aria-label="编辑画像"></textarea>
     </div>
     <div class="memory-entries" aria-live="polite">

@@ -1,6 +1,5 @@
 import { assertNoCredentials, childAddress, fingerprint, type AgentMessage, type AgentReceipt, type AgentSend } from "./communication/model";
 import { importFiles, incomingText, proves, reserveAgent, sendAgent, verifyMessage, type AgentTicket } from "./communication/service";
-import { MemoryAdmin } from "./memory/admin";
 import { McpAdmin } from "./mcp/admin";
 import { openThreadRuntime, applyToolProfile, type Runtime } from "./thread/runtime";
 import { isWeb, isWebAdmin, profileOf, targetOf, type InboundRow, type ToolProfile } from "./thread/model";
@@ -14,7 +13,6 @@ import { MediaRepository, gcMediaTickets, type AssetRef } from "./media/reposito
 import { type McpAuthority, type McpToolSelection } from "./mcp/access";
 import type { SubagentCodingOperation, SubagentCapabilityHost } from "./mcp/delegated";
 import { DurableObject } from "cloudflare:workers";
-import { MemoryManager } from "./memory/management";
 import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context";
 import type { Static } from "typebox";
 import { InboxDoc, LiveDoc, type Harness, type Conversation, type SettledSubmissionRecord, type Submission } from "@earendil-works/pi-durable";
@@ -28,16 +26,14 @@ import type { MutableModels } from "@earendil-works/pi-ai/models";
 import { ModelAlarm, hydrateCatalogs, modelChange, modelEgressDiagnostics, openModels, remoteCredentials, sameSelection, shouldCompactBeforeSwitch, type ProviderCatalogs } from "./models";
 import { captureModels } from "./requests/capture";
 import { logDiag } from "./shared/diagnostics";
-import { MEMORY_SUPPORT_SCHEMA, MEMORY_LIFECYCLE_TRIGGERS } from "./memory/lifecycle";
-import { MEMORY_SCHEMA } from "./memory/schema";
-import { MEMORY_RULE_SCHEMA } from "./memory/rule-schema";
-import { MemoryStore } from "./memory/store";
-import type { MemoryInput } from "./memory/types";
+import { MEMORY_SCHEMA, MemoryStore, MemoryStoreError } from "./memory/store";
+import { containsSecret } from "./memory/secrets";
+import type { MemoryEditor, MemoryInput, Profile } from "./memory/types";
 import { searchMemory, type MemoryBinding } from "./memory/tools";
 import type { memoryParameters } from "./memory/contracts";
 import { MemoryExtractor, directComplete, EXTRACT_ALARM_DELAY_MS, type ExtractComplete } from "./memory/extractor";
 import { runMaintenanceJob, type MaintenanceJob, type MaintenanceReport } from "./maintenance";
-import { synthesizeProfile } from "./maintenance/profile-proposal";
+import { runConsolidate, synthesizeProfile } from "./maintenance/consolidate";
 import { MCP_CATALOG_SCHEMA } from "./mcp/catalog";
 import type { ScheduleAccess } from "./schedule/tools";
 import { parseScheduleInputKey } from "./schedule/run";
@@ -78,6 +74,7 @@ export class ThreadDO extends DurableObject<Env> {
   private runtimeStarted = false;
   private extracting?: Promise<void>;
   private selfHealingProfile?: Promise<void>;
+  private selfHealRerun = false;
   private idleWait?: Promise<void>;
   private switchCompacting?: Promise<void>;
   private readonly skills = new SkillCatalog(() => this.env.REGISTRY.getByName("main"));
@@ -87,11 +84,6 @@ export class ThreadDO extends DurableObject<Env> {
     reserveCommunication: (args, seed, at, generation) => this.reserveAgentMessage(args, seed, at, generation),
     wake: input => this.queueInput(input), wakeBy: at => this.wakeBy(at), audit: (kind, detail) => this.audit(kind, detail) });
 
-  private readonly memoryAdmin = new MemoryAdmin({
-    env: this.env, database: this.database, storage: this.ctx.storage, complete: (prompt, signal) => this.complete(prompt, signal),
-    prepare: async ns => { await this.initialize(); await this.bindNamespace(ns); }, publish: () => this.projection.flush(),
-    onForget: ns => this.scheduleProfileSelfHeal(ns),
-  });
   private readonly mcpAdmin = new McpAdmin({
     env: this.env, initialize: () => this.initialize(),
     prepare: async scope => { await this.initialize(); await this.bindNamespace(scope); }, open: async () => (await this.open()).mcp,
@@ -109,9 +101,6 @@ export class ThreadDO extends DurableObject<Env> {
         CREATE TABLE IF NOT EXISTS outbox (id INTEGER PRIMARY KEY, message_id TEXT NOT NULL, text TEXT NOT NULL, sent_at INTEGER NOT NULL);
         ${MESSAGE_SCHEMA}
         ${MEMORY_SCHEMA}
-        ${MEMORY_SUPPORT_SCHEMA}
-        ${MEMORY_LIFECYCLE_TRIGGERS}
-        ${MEMORY_RULE_SCHEMA}
         ${MCP_CATALOG_SCHEMA}
         ${MCP_POLICY_SCHEMA}
         ${SUBAGENT_SCHEMA}
@@ -149,8 +138,6 @@ export class ThreadDO extends DurableObject<Env> {
       await tx.run("UPDATE inbound SET platform_message_id = message_id WHERE platform_message_id = ''");
     }).then(async () => {
       this.projection.install();
-      const ns = await this.namespace();
-      if (ns) await new MemoryManager(new MemoryStore(this.database, ns)).recoverInterruptedJobs();
     });
   }
 
@@ -243,7 +230,7 @@ export class ThreadDO extends DurableObject<Env> {
         // 仅刷新本线程设置与动态目录缓存；运行中的回合继续用原模型收尾，新模型在 pump() 的空闲边界生效。
         await this.loadSettings(true);
       },
-      scheduleProfileSelfHeal: () => { void this.namespace().then(ns => { if (ns) this.scheduleProfileSelfHeal(ns); }); },
+      scheduleProfileSelfHeal: ns => this.scheduleProfileSelfHeal(ns),
       audit: (kind, detail) => this.audit(kind, detail), runtimeWake: wake => this.runtimeWake(wake),
       closed: () => { this.runtime = undefined; this.runtimeStarted = false; },
     });
@@ -1347,7 +1334,7 @@ export class ThreadDO extends DurableObject<Env> {
   private rearmAlarm(): Promise<void> {
     return this.database.transaction(async tx => {
       const deadline = await this.subagents.nextDeadline(tx), now = Date.now();
-      const extraction = await tx.get<{at:number|null}>(`SELECT MIN(MAX(COALESCE(a.available_at,0),?)) AS at FROM extract_queue q LEFT JOIN extract_attempts a ON a.turn_id=q.turn_id`,now+EXTRACT_ALARM_DELAY_MS);
+      const extraction = await tx.get<{ at: number | null }>("SELECT CASE WHEN EXISTS(SELECT 1 FROM extract_queue) THEN ? END AS at", now + EXTRACT_ALARM_DELAY_MS);
       const due = [await this.ctx.storage.get(AGENT_WAKE) !== undefined ? now : undefined,
         await this.ctx.storage.get<number>(RUNTIME_WAKE),
         extraction?.at ?? undefined,
@@ -1488,10 +1475,16 @@ export class ThreadDO extends DurableObject<Env> {
     };
   }
 
+  private async memoryStore(ns: string): Promise<MemoryStore> {
+    await this.initialize();
+    await this.bindNamespace(ns);
+    return new MemoryStore(this.database, ns, undefined, ownerIds(this.env));
+  }
+
   async rememberFromOwner(ns: string, input: Omit<MemoryInput, "ns">, options: { supersedes?: number }, source: { inputId: string; generation: number }): ReturnType<MemoryStore["remember"]> {
     const origin = await this.env.THREAD.getByName("owner").validateMemorySource(source);
     if (!origin) throw new Error("memory_source_denied");
-    return (await this.memoryAdmin.store(ns)).remember({ ...input, ...origin }, options);
+    return (await this.memoryStore(ns)).remember({ ...input, ...origin }, options);
   }
 
   private async memoryBinding(input: InboundRow, ns: string): Promise<MemoryBinding | undefined> {
@@ -1564,18 +1557,28 @@ export class ThreadDO extends DurableObject<Env> {
   }
 
   private scheduleProfileSelfHeal(ns: string): void {
-    if (this.selfHealingProfile) return;
+    if (!ns) return;
+    if (this.selfHealingProfile) { this.selfHealRerun = true; return; }
+    this.selfHealRerun = false;
     const job = (async () => {
-      if (!await this.extractEnabled(ns)) return;
-      const store = new MemoryStore(this.database, ns, undefined, ownerIds(this.env));
-      if (!(await store.profile()).review) return;
-      await synthesizeProfile(store, this.complete, { by: "self_heal", reason: "forget_self_heal" });
-      await this.projection.flush();
-    })().catch(error => {
-      logDiag(this.env, this.ctx, { level: "warn", event: "profile_self_heal_failed", thread: ns, error });
-    }).finally(() => {
-      this.selfHealingProfile = undefined;
-    });
+      try {
+        const store = new MemoryStore(this.database, ns, undefined, ownerIds(this.env));
+        do {
+          this.selfHealRerun = false;
+          if (!(await store.profile()).text.trim()) break;
+          await synthesizeProfile(store, this.complete, { force: true, rebuild: true });
+          await this.projection.flush();
+        } while (this.selfHealRerun);
+      } catch (error) {
+        logDiag(this.env, this.ctx, { level: "warn", event: "profile_self_heal_failed", thread: ns, error });
+      } finally {
+        this.selfHealingProfile = undefined;
+        if (this.selfHealRerun) {
+          this.selfHealRerun = false;
+          this.scheduleProfileSelfHeal(ns);
+        }
+      }
+    })();
     this.selfHealingProfile = job;
     this.ctx.waitUntil(job);
   }
@@ -1794,20 +1797,50 @@ export class ThreadDO extends DurableObject<Env> {
   refreshMcp(...args: Parameters<McpAdmin['refreshMcp']>): ReturnType<McpAdmin['refreshMcp']> { return this.mcpAdmin.refreshMcp(...args); }
   recordMcpChange(...args: Parameters<McpAdmin['recordMcpChange']>): ReturnType<McpAdmin['recordMcpChange']> { return this.mcpAdmin.recordMcpChange(...args); }
 
-  rulePropose(...args: Parameters<MemoryAdmin['rulePropose']>) { return this.memoryAdmin.rulePropose(...args); }
-  ruleConfirm(...args: Parameters<MemoryAdmin['ruleConfirm']>) { return this.memoryAdmin.ruleConfirm(...args); }
-  ruleRevoke(...args: Parameters<MemoryAdmin['ruleRevoke']>) { return this.memoryAdmin.ruleRevoke(...args); }
-  ruleList(...args: Parameters<MemoryAdmin['ruleList']>) { return this.memoryAdmin.ruleList(...args); }
-  ruleReceipt(...args: Parameters<MemoryAdmin['ruleReceipt']>) { return this.memoryAdmin.ruleReceipt(...args); }
-  saveMemory(...args: Parameters<MemoryAdmin['saveMemory']>) { return this.memoryAdmin.saveMemory(...args); }
-  decideMemoryCandidate(...args: Parameters<MemoryAdmin['decideMemoryCandidate']>) { return this.memoryAdmin.decideMemoryCandidate(...args); }
-  restoreMemory(...args: Parameters<MemoryAdmin['restoreMemory']>): ReturnType<MemoryAdmin['restoreMemory']> { return this.memoryAdmin.restoreMemory(...args); }
-  consolidateMemory(...args: Parameters<MemoryAdmin['consolidateMemory']>): ReturnType<MemoryAdmin['consolidateMemory']> { return this.memoryAdmin.consolidateMemory(...args); }
-  rollbackMemory(...args: Parameters<MemoryAdmin['rollbackMemory']>): ReturnType<MemoryAdmin['rollbackMemory']> { return this.memoryAdmin.rollbackMemory(...args); }
-  generateMemoryProposal(...args: Parameters<MemoryAdmin['generateMemoryProposal']>): ReturnType<MemoryAdmin['generateMemoryProposal']> { return this.memoryAdmin.generateMemoryProposal(...args); }
-  decideMemoryProposal(...args: Parameters<MemoryAdmin['decideMemoryProposal']>): ReturnType<MemoryAdmin['decideMemoryProposal']> { return this.memoryAdmin.decideMemoryProposal(...args); }
-  forgetMemory(...args: Parameters<MemoryAdmin['forgetMemory']>): ReturnType<MemoryAdmin['forgetMemory']> { return this.memoryAdmin.forgetMemory(...args); }
-  writeProfile(...args: Parameters<MemoryAdmin['writeProfile']>): ReturnType<MemoryAdmin['writeProfile']> { return this.memoryAdmin.writeProfile(...args); }
-  restoreProfile(...args: Parameters<MemoryAdmin['restoreProfile']>): ReturnType<MemoryAdmin['restoreProfile']> { return this.memoryAdmin.restoreProfile(...args); }
+  async saveMemory(ns: string, id: number | null, input: MemoryEditor) {
+    if (containsSecret(input.text) || input.subject && containsSecret(input.subject) || !input.text.trim()
+      || input.until != null && input.since != null && input.until <= input.since
+      || input.kind !== "commitment" && (input.due_at != null || input.done_at != null)) throw new Error("memory_admin:invalid");
+    const store = await this.memoryStore(ns);
+    try {
+      const row = id === null ? (await store.remember({ ...input, author: "dashboard" })).row : await store.update(id, input, "dashboard");
+      await this.projection.flush();
+      return row;
+    } catch (error) {
+      if (error instanceof MemoryStoreError) throw new Error(error.message === "not_found" ? "memory_admin:not_found" : "memory_admin:invalid");
+      throw error;
+    }
+  }
+  async forgetMemory(ns: string, id: number): Promise<{ status: "forgotten" | "not_found" }> {
+    const store = await this.memoryStore(ns);
+    if (!await store.forget(id)) return { status: "not_found" };
+    await this.projection.flush();
+    this.scheduleProfileSelfHeal(ns);
+    return { status: "forgotten" };
+  }
+  async restoreMemory(ns: string, id: number) {
+    const store = await this.memoryStore(ns);
+    const row = await store.restore(id);
+    if (!row) throw new Error("memory_admin:not_found");
+    await this.projection.flush();
+    return row;
+  }
+  async consolidateMemory(ns: string) {
+    const store = await this.memoryStore(ns);
+    const report = await runConsolidate({ store, kv: this.ctx.storage, complete: this.complete, now: Date.now() }, { force: true });
+    await this.projection.flush();
+    return report;
+  }
+  async writeProfile(ns: string, text: string, expected: string): Promise<{ status: "ok" | "conflict"; current: Profile } | { status: "invalid"; reason: string }> {
+    const store = await this.memoryStore(ns);
+    try {
+      const result = await store.writeProfile(text, expected);
+      await this.projection.flush();
+      return { status: result.ok ? "ok" : "conflict", current: result.current };
+    } catch (error) {
+      if (error instanceof MemoryStoreError) return { status: "invalid", reason: error.message };
+      throw error;
+    }
+  }
 
 }

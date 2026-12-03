@@ -12,7 +12,6 @@ import { CUA_ROUTES } from './cua-routes';
 import { SKILL_RUNTIME_ROUTES } from "./skill-runtime-routes";
 import { accessRoutes } from "./access-routes";
 import { createMemoryAdminRoutes } from "./memory-routes";
-import { createRuleAdminRoutes } from "./rule-routes";
 import { Type } from "typebox";
 import { authenticated } from "../auth";
 import type { Env } from "../env";
@@ -162,7 +161,6 @@ export const ADMIN_ROUTES: AdminRoute[] = [
       resetRuntime:()=>stub.workspaceResetRuntime(thread),inspectChild:input=>view.inspectChild(input),mergeChild:input=>stub.workspaceMergeChild(thread,input)};
   }}),
   ...PERMISSION_ROUTES,
-  ...createRuleAdminRoutes(),
   ...createMemoryAdminRoutes((ctx, ns) => ctx.env.THREAD.getByName(ns), (ctx, ns) => threadView(ctx.env, ns)),
 
   { method: "GET", path: new RegExp("^/admin/threads/(?<key>" + THREAD_KEY + ")/history$"), handle: async ({ env, params, url }) => {

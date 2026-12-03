@@ -97,7 +97,7 @@ export const ModelView = Type.Object({ revision: Type.String(), current: ModelSe
     accounts: Type.Array(Account), activeId: optionalText }),
 });
 export type ModelView = Static<typeof ModelView>;
-export const Profile = Type.Object({ text: Type.String(), revision: Type.String(), review: Type.Optional(Type.String()), sources: Type.Optional(Type.Array(Type.Number())) });
+export const Profile = Type.Object({ text: Type.String(), revision: Type.String() });
 export type Profile = Static<typeof Profile>;
 export const MemoryRow = Type.Object({ id: Type.Number(), text: Type.String(), kind: Type.String(), status: Type.String(), subject: optionalText,
   since: optionalNumber, until: optionalNumber, due_at: optionalNumber, done_at: optionalNumber, source_scope: optionalText, source_message_id: optionalText, confidence: Type.Optional(Type.Number()), recall_count: Type.Optional(Type.Number()), author: Type.String(), updated_at: Type.Number() });

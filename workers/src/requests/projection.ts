@@ -1,11 +1,10 @@
 import { DurableObjectSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
-import { MEMORY_SUPPORT_SCHEMA } from "../memory/lifecycle";
 import type { Env } from "../env";
 import { logDiag } from "../shared/diagnostics";
 
 // 只投影管理展示需要的表；不复制凭据、运行任务、工具恢复状态和完整请求快照。
 export const VIEW_TABLES = ["messages", "inbound", "outbox", "web_outputs", "session_state", "session_resets", "events", "subagents",
-  "memories", "memory_versions", "memory_links", "memory_imported_versions", "memory_jobs", "memory_proposals", "profile", "profile_sources", "profile_review", "profile_versions", "memory_evidence", "memory_candidates", "extract_attempts", "extract_queue", "summaries",
+  "memories", "profile", "extract_queue", "summaries",
   "mcp_access", "mcp_approvals", "mcp_catalog", "pi_entries", "pi_submissions", "pi_conversations", "meta"] as const;
 export type ViewTable = typeof VIEW_TABLES[number];
 export const CHAT_NOTIFY_TABLES: ReadonlySet<ViewTable> = new Set([
@@ -55,6 +54,12 @@ export class ProjectionPublisher {
   install(): void {
     const sql = this.ctx.storage.sql;
     sql.exec("CREATE TABLE IF NOT EXISTS admin_projection_tables(name TEXT PRIMARY KEY, columns_json TEXT NOT NULL); CREATE TABLE IF NOT EXISTS admin_projection_changes(seq INTEGER PRIMARY KEY AUTOINCREMENT,table_name TEXT NOT NULL,row_key INTEGER NOT NULL,value TEXT,UNIQUE(table_name,row_key))");
+    for (const { name } of sql.exec<{ name: string }>("SELECT name FROM admin_projection_tables").toArray()) {
+      if ((VIEW_TABLES as readonly string[]).includes(name) || !/^[a-z_]+$/.test(name)) continue;
+      for (const action of ["insert", "update", "delete"]) sql.exec("DROP TRIGGER IF EXISTS admin_projection_" + name + "_" + action);
+      sql.exec("DELETE FROM admin_projection_changes WHERE table_name=?", name);
+      sql.exec("DELETE FROM admin_projection_tables WHERE name=?", name);
+    }
     for (const table of VIEW_TABLES) {
       if (table === "pi_submissions" && !sql.exec("SELECT 1 FROM sqlite_master WHERE name='inbound'").toArray().length) continue;
       const actual = sql.exec<{ name: string }>("SELECT name FROM pragma_table_info(?)", table).toArray().map(column => column.name);
@@ -169,7 +174,6 @@ export class ProjectionStore {
   readonly db: DurableObjectSqliteDatabase;
   constructor(private readonly ctx: DurableObjectState, private readonly env: Env) {
     this.db = new DurableObjectSqliteDatabase(ctx.storage);
-    ctx.storage.sql.exec(MEMORY_SUPPORT_SCHEMA);
   }
   status() {
     const exists = this.ctx.storage.sql.exec("SELECT 1 FROM sqlite_master WHERE name='admin_projection_state'").toArray().length;
@@ -198,7 +202,7 @@ export class ProjectionStore {
       const indexes: Partial<Record<ViewTable, string[][]>> = {
         pi_submissions: [["conversation_id","entry_id"],["conversation_id","answer_id"],["input_key"]], pi_entries: [["conversation_id", "id"]], inbound: [["message_id"], ["platform_message_id", "user_id", "chat_kind", "chat_id"], ["status", "reply_channel"]],
         outbox: [["message_id", "id"]], messages: [["time", "id"]], subagents: [["created_at"]], events: [["kind", "at"]],
-        memories: [["ns", "status", "updated_at"]], memory_versions: [["memory_id", "id"]], profile_versions: [["ns", "id"]],
+        memories: [["ns", "status", "updated_at"]],
         mcp_access: [["scope", "server_id"]], mcp_approvals: [["scope", "created_at"]],
       };
       for (const [table, columns] of schemas) {
@@ -213,7 +217,7 @@ export class ProjectionStore {
         sql.exec("CREATE INDEX IF NOT EXISTS view_pi_agent_results ON pi_entries(conversation_id,json_extract(record,'$.model[0].toolName'),json_extract(record,'$.model[0].timestamp'),id)");
       }
       if (schemas.has("memories")) {
-        sql.exec("CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(text,subject,content='memories',content_rowid='id',tokenize='trigram'); CREATE TRIGGER IF NOT EXISTS memory_view_insert AFTER INSERT ON memories BEGIN INSERT INTO memories_fts(rowid,text,subject) VALUES(new.id,new.text,new.subject); END; CREATE TRIGGER IF NOT EXISTS memory_view_delete AFTER DELETE ON memories BEGIN INSERT INTO memories_fts(memories_fts,rowid,text,subject) VALUES('delete',old.id,old.text,old.subject); END");
+        sql.exec("DROP TRIGGER IF EXISTS memory_view_insert; DROP TRIGGER IF EXISTS memory_view_delete; DROP TABLE IF EXISTS memories_fts;");
       }
       let latest = revision;
       for (const change of batch.changes) {

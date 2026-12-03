@@ -19,7 +19,6 @@ import { MemoryStore } from '../memory/store';
 import { createMemoryTools, type MemoryBinding } from '../memory/tools';
 import { MEMORY_RULE } from '../memory/contracts';
 import { renderCommitmentsSection, renderMemorySection } from '../memory/render';
-import { RuleService, renderRules, ruleScopeForInput } from '../memory/rules';
 import { formatBeijingTime } from '../memory/time';
 import { skillRuntimeExtension } from "../skill-runtime/tools";
 import { installCodemode } from '../codemode';
@@ -94,7 +93,7 @@ export interface ThreadRuntimeHost {
   mcpAuthority(input: InboundRow | undefined): Promise<McpAuthority | undefined>;
   deliver(input: InboundRow, text: string, outputId: string, options?: { target?: Target; attachments?: AssetRef[] }): Promise<{ status: string; message_id?: string; reason?: string }>;
   syncSelfModel(): Promise<void>;
-  scheduleProfileSelfHeal?(): void;
+  scheduleProfileSelfHeal?(ns: string): void;
   audit(kind: string, detail: object): Promise<unknown>;
   runtimeWake(wake: ReturnType<Harness['wake']>): Promise<void>;
   closed(): void;
@@ -208,11 +207,6 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
       section("persona", async (api, c) => (await host.currentInput(harness, api.read, api.conversationId, c))?.persona_text || undefined),
       section("skills", () => host.skills.section(), { tag: false }),
       section("memory", () => renderMemorySection(memory, { includeCommitments: false }), { tag: false }),
-      section("memory-rules", (api, callContext) => renderRules(async () => {
-        const input = await host.currentInput(harness, api.read, api.conversationId, callContext);
-        const scope = ruleScopeForInput(memory.ns, input, ownerIds(host.env), await host.sessionGeneration());
-        return scope ? new RuleService(memory, scope).read() : undefined;
-      }, detail => console.log({event:"memory_rules_render", ...detail})), { tag:false }),
     ],
     tools: [...createMemoryTools(memory, async (api, callContext) => {
       const input = await host.currentInput(harness, api, api.conversationId, callContext);
@@ -221,7 +215,7 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
       const source = await host.database.get<InboundRow>("SELECT * FROM inbound WHERE turn_id=? AND platform_message_id=? AND user_id=? ORDER BY rowid DESC LIMIT 1", binding.turnId, binding.messageId, binding.userId);
       if (!source) throw new Error("memory_source_denied");
       return host.env.THREAD.getByName(ns).rememberFromOwner(ns, input, options, { inputId: source.message_id, generation: source.session_generation });
-    }, onForget: () => host.scheduleProfileSelfHeal?.() }), ...(memory.ns === "owner" ? [
+    }, onForget: () => host.scheduleProfileSelfHeal?.(memory.ns) }), ...(memory.ns === "owner" ? [
       ...createGmailTools(ownerMailTurn, () => host.env.EVENTS.getByName("main")), ...createMailTools(ownerMailTurn, host.env),
     ] : []),
     agentSendTool(async (args, seed, api, c) => {

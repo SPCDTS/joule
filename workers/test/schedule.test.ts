@@ -294,7 +294,7 @@ describe("maintenance suite", () => {
   const bj = (date: string, time = "10:00") => Date.parse(`${date}T${time}:00+08:00`);
   const GROUP = "group:200000001";
   
-  /** 按提示词分辨三种调用：冲突判定按送审对数全判 a_supersedes_b，周摘要与日摘要返回固定文本。 */
+  /** 按提示词分辨三种调用：画像合成返回固定 JSON，周摘要与日摘要返回固定文本。 */
   function fauxModel() {
     const prompts: string[] = [];
     const faux = fauxProvider({ models: [{ id: "test" }], tokensPerSecond: Infinity });
@@ -303,10 +303,7 @@ describe("maintenance suite", () => {
       const user = transcript.messages.findLast(message => message.role === "user");
       const prompt = typeof user?.content === "string" ? user.content : "";
       prompts.push(prompt);
-      if (prompt.includes("<数据>")) {
-        const pairs = prompt.match(/"pair":\d/g)?.length ?? 0;
-        return fauxAssistantMessage(JSON.stringify(Array.from({ length: pairs }, (_, i) => ({ pair: i + 1, verdict: "a_supersedes_b" }))));
-      }
+      if (prompt.includes("<当前画像>")) return fauxAssistantMessage(JSON.stringify({ profile: "合成后的主人画像" }));
       return fauxAssistantMessage(prompt.includes("一周内每天的摘要") ? "本周围绕烟雾弹训练做了安排。" : "成员讨论了烟雾弹训练。");
     };
     faux.setResponses([respond]);
@@ -414,72 +411,47 @@ describe("maintenance suite", () => {
   });
   
   describe("memory consolidation", () => {
-    it("dedups, supersedes extractor-written conflicts, protects explicit writes, orphans and retires with versions and an event", async () => {
+    it("dedups exact duplicates, retires stale undated extractor commitments, synthesizes profile, and records event & stats", async () => {
       const prompts = fauxModel();
       const owner = env.THREAD.getByName("owner");
-      await owner.ingest(input(1, "还在的来源消息", 10000001));
       const now = Date.now(), sec = Math.floor(now / 1000);
-      type Seed = { id: number; kind?: MemoryKind; subject?: string; text: string; author?: string; source_scope?: string; source_message_id?: string; created_at?: number; updated_at?: number; last_recalled_at?: number };
-      const seeds: Seed[] = [
-        { id: 1, text: "早上喝咖啡" }, { id: 2, text: "早上喝咖啡。", created_at: sec - 5 * DAY },
-        { id: 3, kind: "preference", subject: "咖啡", text: "每天早上喜欢喝美式咖啡", author: "qq:10000001" },
-        { id: 4, kind: "preference", subject: "咖啡", text: "每天早上喜欢喝拿铁咖啡" },
-        { id: 5, kind: "rule", subject: "训练", text: "每周三晚上练习烟雾弹投掷" },
-        { id: 6, kind: "rule", subject: "训练", text: "每周三晚上练习闪光弹投掷", author: "qq:10000001" },
-        { id: 7, text: "来源已撤回", source_scope: "private:10000001", source_message_id: "404", created_at: sec - DAY },
-        { id: 8, text: "来源还在", source_scope: "private:10000001", source_message_id: "1", created_at: sec - DAY },
-        { id: 9, kind: "episode", text: "很久以前的比赛", created_at: sec - 200 * DAY },
-        { id: 10, kind: "episode", text: "最近还被想起的比赛", created_at: sec - 200 * DAY, last_recalled_at: sec - 10 * DAY },
-      ];
       await owner.syncAdminView("owner");
       await withThread("owner", {}, async (thread, db) => {
+        const seeds: { id: number; kind?: MemoryKind; text: string; author?: string; due_at?: number | null; updated_at?: number }[] = [
+          { id: 1, text: "早上喝咖啡" },
+          { id: 2, text: "早上喝咖啡。", updated_at: sec - 5 * DAY },
+          { id: 3, kind: "commitment", text: "陈旧自动待办", updated_at: sec - 20 * DAY },
+          { id: 4, kind: "commitment", text: "有截止待办", due_at: sec + DAY, updated_at: sec - 20 * DAY },
+          { id: 5, kind: "commitment", text: "主人手动待办", author: "qq:10000001", updated_at: sec - 20 * DAY },
+          { id: 6, kind: "preference", text: "偏好简洁", author: "qq:10000001" },
+          { id: 7, kind: "preference", text: "关注性能", author: "qq:10000001" },
+          { id: 8, kind: "fact", text: "使用 macOS", author: "qq:10000001" },
+          { id: 9, kind: "fact", text: "养了两只猫", author: "qq:10000001" },
+        ];
         for (const s of seeds) {
-          const kind = s.kind ?? "fact", created = s.created_at ?? sec - 10 * DAY, updated = s.updated_at ?? sec - 10 * DAY;
-          await db.run(`INSERT INTO memories(id,ns,kind,subject,text,status,author,source_scope,source_message_id,confidence,created_at,updated_at,last_recalled_at,recall_count,hash)
-            VALUES (?,'owner',?,?,?,'active',?,?,?,1,?,?,?,0,?)`,
-            s.id, kind, s.subject ?? null, s.text, s.author ?? "extractor", s.source_scope ?? null, s.source_message_id ?? null, created, updated, s.last_recalled_at ?? null, memoryHash("owner", kind, s.text));
+          const kind = s.kind ?? "fact", updated = s.updated_at ?? sec - 10 * DAY;
+          await db.run(`INSERT INTO memories(id,ns,kind,text,due_at,status,author,confidence,created_at,updated_at,recall_count,hash)
+            VALUES (?,'owner',?,?,?,'active',?,1,?,?,0,?)`,
+            s.id, kind, s.text, s.due_at ?? null, s.author ?? "extractor", updated, updated, memoryHash("owner", kind, s.text));
         }
-        expect(await run(thread, "consolidate", now)).toMatchObject({ status: "ok", dedup: 1, orphaned: 1, retired: 1,
-          conflicts: { pairs: 2, superseded: 1, protected: 1 } });
+        expect(await run(thread, "consolidate", now)).toMatchObject({ status: "ok", dedup: 1, retiredCommitments: 1, profile: "synthesized" });
         expect(prompts).toHaveLength(1);
         const status = Object.fromEntries((await db.all<{ id: number; status: string }>("SELECT id, status FROM memories ORDER BY id")).map(r => [r.id, r.status]));
-        expect(status).toEqual({ 1: "active", 2: "superseded", 3: "active", 4: "superseded", 5: "active", 6: "active", 7: "orphaned", 8: "active", 9: "retired", 10: "active" });
-        expect(await db.all("SELECT from_id, to_id FROM memory_links WHERE rel = 'supersedes' ORDER BY to_id")).toEqual([{ from_id: 1, to_id: 2 }, { from_id: 3, to_id: 4 }]);
-        const versions = await db.all<{ memory_id: number; by: string; reason: string }>("SELECT memory_id, by, reason FROM memory_versions WHERE by LIKE 'consolidate:%' ORDER BY memory_id");
-        expect(versions.map(v => [v.memory_id, v.reason])).toEqual([[2, "consolidate_duplicate"], [4, "consolidate_conflict"], [7, "consolidate_orphan"], [9, "consolidate_retire"]]);
-        expect(new Set(versions.map(v => v.by)).size).toBe(1);
-  
-        expect(await run(thread, "consolidate", now)).toMatchObject({ dedup: 0, conflicts: { pairs: 0 } });
+        expect(status).toEqual({ 1: "active", 2: "superseded", 3: "retired", 4: "active", 5: "active", 6: "active", 7: "active", 8: "active", 9: "active" });
+
+        expect(await run(thread, "consolidate", now)).toMatchObject({ dedup: 0, retiredCommitments: 0, profile: "unchanged" });
         expect(prompts).toHaveLength(1);
         const events = await db.all<{ detail: string }>("SELECT detail FROM events WHERE kind = 'memory_consolidate'");
         expect(events).toHaveLength(2);
-        expect(JSON.parse(events[0]!.detail)).toMatchObject({ batchId: versions[0]!.by.slice(12), dedup: 1, retired: 1, tokens: expect.any(Object), ms: expect.any(Number) });
-        expect(events.map(e => e.detail).join()).not.toMatch(/咖啡|比赛|撤回/);
+        expect(events.map(e => e.detail).join()).not.toMatch(/咖啡|待办|猫/);
         await thread.syncAdminView("owner");
         expect((await env.REQUESTS.getByName("view:thread:owner").stats()).maintenance.consolidateLastRun).toBe(now);
       });
     });
-  
+
     it("skips threads without memories", async () => {
       await withThread(GROUP, {}, async thread => {
         expect(await run(thread, "consolidate", Date.now())).toEqual({ kind: "consolidate", status: "skipped" });
-      });
-    });
-
-    it("pairs un-subjected conflicting memories in the empty-subject bucket", async () => {
-      const prompts = fauxModel();
-      const now = Date.now(), sec = Math.floor(now / 1000);
-      await withThread("owner", {}, async (thread, db) => {
-        for (const [id, text] of [[1, "平时主要使用 Linux 台式机办公"], [2, "平时主要使用 macOS 台式机办公"]] as const) {
-          await db.run(`INSERT INTO memories(id,ns,kind,subject,text,status,author,confidence,created_at,updated_at,recall_count,hash)
-            VALUES (?,'owner','fact',NULL,?,'active','extractor',1,?,?,0,?)`,
-            id, text, sec - DAY, sec - DAY, memoryHash("owner", "fact", text));
-        }
-        const report = await run(thread, "consolidate", now);
-        expect(report).toMatchObject({ status: "ok", conflicts: { pairs: 1, superseded: 1 } });
-        expect(prompts).toHaveLength(1);
-        expect(await db.get<{ status: string }>("SELECT status FROM memories WHERE id = 1")).toEqual({ status: "active" });
-        expect(await db.get<{ status: string }>("SELECT status FROM memories WHERE id = 2")).toEqual({ status: "superseded" });
       });
     });
   });
