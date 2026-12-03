@@ -48,7 +48,7 @@ import { ParentSubagents, SUBAGENT_SCHEMA, type SubagentCaller, type SubagentOri
 import { subagentName, RETENTION_MS, type SubagentIdentity, type ParentSubagentStatus, type SubagentReport } from "./subagent/model";
 import { SandboxTasks, SANDBOX_TASK_SCHEMA, type SandboxTask, type SandboxSubject } from "./sandbox/task-access";
 import {
-  MISSION_SCHEMA, MissionStore, canDeliverCrossScope, canMessageChild, canOrchestrateSubagents, canUseCoding, type PolicyPrincipal,
+  MISSION_SCHEMA, MissionStore, canUseSkillRuntime, canDeliverCrossScope, canMessageChild, canOrchestrateSubagents, canUseCoding, type PolicyPrincipal,
 } from "./auth/policy";
 
 const context = BACKGROUND_CONTEXT;
@@ -362,7 +362,8 @@ export class ThreadDO extends DurableObject<Env> {
     return this.database.run("INSERT INTO events(at, kind, detail) VALUES (?, ?, ?)", Date.now(), kind, JSON.stringify(detail));
   }
 
-  private async admit({ harness, root, mcp }: Runtime, row: InboundRow): Promise<Submission> {
+  private async admit({ harness, root, mcp, syncSchedule }: Runtime, row: InboundRow): Promise<Submission> {
+    await syncSchedule(isWebAdmin(row) || row.kind === "schedule");
     if (mcp) await mcp.syncConfig(await this.env.REGISTRY.getByName("main").mcpConfig(await this.namespace()));
     if (row.persona_text === null) await this.database.run("UPDATE inbound SET persona_text=? WHERE message_id=? AND persona_text IS NULL", (await this.env.REGISTRY.getByName("main").persona()).text, row.message_id);
     let whenBusy = row.when_busy;
@@ -995,9 +996,18 @@ export class ThreadDO extends DurableObject<Env> {
     return;
   }
 
+  // 私聊任务绑定签发时的授权；撤销后再授权也只能签发新任务。
+  private async codingAccess(principal: Parameters<typeof canUseCoding>[0]): Promise<true | string | undefined> {
+    if (canUseCoding(principal)) return true;
+    if (!canUseCoding(principal, true)) return;
+    return this.env.REGISTRY.getByName("main").privateWorkspaceEpoch("qq:" + principal.actor, principal.scope);
+  }
+
   private async sandboxTaskForInput(input: InboundRow | undefined): Promise<SandboxTask | undefined> {
     const principal = await this.resolvePolicyPrincipal(input);
-    if (!principal || !canUseCoding(principal)) return;
+    if (!principal) return;
+    const access = await this.codingAccess(principal);
+    if (!access) return;
     if (principal.domain === "mission_continuation" && principal.sourceChildId) {
       const access = await this.subagentAccess(principal.sourceChildId, true);
       if (!access?.sandboxTask) return;
@@ -1017,11 +1027,13 @@ export class ThreadDO extends DurableObject<Env> {
     if (id === undefined && principal.domain === "direct_human") {
       const task = await this.sandboxTasks.issue({
         sourceInputId: input!.message_id, subject, workspace: this.env.SANDBOX.idFromName(principal.scope).toString(),
+        ...(typeof access === "string" ? { workspaceEpoch: access } : {}),
         permissions: { coding: true },
       });
       id = task.id;
     }
-    return id ? this.sandboxTasks.resolve(id, subject) : undefined;
+    const task = id ? await this.sandboxTasks.resolve(id, subject) : undefined;
+    return access === true || task?.workspaceEpoch === access ? task : undefined;
   }
 
   private async mcpAuthority(input: InboundRow | undefined): Promise<McpAuthority | undefined> {
@@ -1044,7 +1056,7 @@ export class ThreadDO extends DurableObject<Env> {
       kind: principal.domain === "mission_continuation" ? "subagent" : principal.domain === "schedule_run" ? "schedule" : "message",
       scope: principal.scope, actor: principal.actor, owner: principal.owner,
       generation: principal.generation, replyChannel: principal.replyChannel,
-      ...(principal.sourceChildId ? { subagentId: principal.sourceChildId } : {}),
+      ...(principal.sourceChildId ? { subagentId: principal.sourceChildId, continuationInputId: principal.inputId } : {}),
     };
   }
 
@@ -1086,7 +1098,7 @@ export class ThreadDO extends DurableObject<Env> {
     };
     const subject = { scope, actor: as.userId, owner: as.owner, generation: access.origin.generation, replyChannel } satisfies SandboxSubject;
     // 兼容旧子任务：只从宿主保存且当前仍有效的身份和能力迁移一次授权。
-    if (!capabilities.sandboxTask && capabilities.coding) {
+    if (!capabilities.sandboxTask && capabilities.coding && !scope.startsWith("private:")) {
       const task = await this.sandboxTasks.issue({ sourceInputId: "legacy-child:" + id, subject, workspace: this.env.SANDBOX.idFromName(scope).toString(),
         permissions: { coding: true } });
       capabilities.sandboxTask = task.id;
@@ -1094,7 +1106,8 @@ export class ThreadDO extends DurableObject<Env> {
     }
     const task = capabilities.sandboxTask ? await this.sandboxTasks.resolve(capabilities.sandboxTask, subject) : undefined;
     const sandbox = sandboxId === undefined ? null : await this.env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner").get(scope, sandboxId);
-    const scopeCoding = scope === "owner" ? as.owner : scope.startsWith("group:");
+    const accessGrant = coding && await this.codingAccess({ ...subject, domain: "mission_subagent" });
+    const scopeCoding = accessGrant === true || typeof accessGrant === "string" && task?.workspaceEpoch === accessGrant;
     // 显式分配的旧远程资源或缺失资源一律拒绝，只有从未绑定 ID 的旧子任务沿用原工作区。
     capabilities.coding = !!task?.permissions.coding && !!coding && scopeCoding && (sandboxId === undefined || !!sandbox);
     return {
@@ -1261,7 +1274,7 @@ export class ThreadDO extends DurableObject<Env> {
       const { mcp } = await this.open();
       const task = await this.sandboxTaskForInput(input);
       const scope = principal.scope;
-      const coding = canUseCoding(principal) && !!task?.permissions.coding;
+      const coding = !!task?.permissions.coding;
       let resource;
       if (coding) {
         const resources = this.env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner");
@@ -1273,7 +1286,7 @@ export class ThreadDO extends DurableObject<Env> {
       const freshMcp = authority && mcp
         ? await mcp.captureCapabilities(authority, mcpTools)
         : undefined;
-      const skillRuntime = scope === "owner" || scope.startsWith("group:")
+      const skillRuntime = canUseSkillRuntime(principal)
         ? await this.env.REGISTRY.getByName("main").skillRuntimeSnapshot(scope)
         : undefined;
       capabilities = {
@@ -1741,6 +1754,10 @@ export class ThreadDO extends DurableObject<Env> {
   }
 
   private async currentMcpAuthority(original: McpAuthority) {
+    if (original.continuationInputId) {
+      const input = await this.database.get<InboundRow>("SELECT * FROM inbound WHERE message_id=?", original.continuationInputId);
+      return this.mcpAuthority(input);
+    }
     if (original.kind === "agent") {
       const scope = await this.namespace();
       if (original.scope !== scope || original.actor !== "agent:" + scope || original.replyChannel !== "qq"
@@ -1758,6 +1775,20 @@ export class ThreadDO extends DurableObject<Env> {
     return this.mcpAuthority(input);
   }
 
+  private async hasMcpGrants(scope: string) {
+    if (!this.ctx.id.equals(this.env.THREAD.idFromName(scope))) throw new Error("thread namespace mismatch");
+    return !!await this.database.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='mcp_access'");
+  }
+  async mcpGrants(scope: string) {
+    if (!await this.hasMcpGrants(scope)) return [];
+    const rows = await this.database.all<{ value_json: string }>("SELECT value_json FROM mcp_access WHERE scope=? ORDER BY server_id", scope);
+    return rows.map(row => JSON.parse(row.value_json) as import("./mcp/policy").McpGrant);
+  }
+  async mcpGrant(scope: string, server: string) {
+    if (!await this.hasMcpGrants(scope)) return null;
+    const row = await this.database.get<{ value_json: string }>("SELECT value_json FROM mcp_access WHERE scope=? AND server_id=?", scope, server);
+    return row ? JSON.parse(row.value_json) as import("./mcp/policy").McpGrant : null;
+  }
   mcpSetAccess(...args: Parameters<McpAdmin['mcpSetAccess']>): ReturnType<McpAdmin['mcpSetAccess']> { return this.mcpAdmin.mcpSetAccess(...args); }
   mcpReviewApproval(...args: Parameters<McpAdmin['mcpReviewApproval']>): ReturnType<McpAdmin['mcpReviewApproval']> { return this.mcpAdmin.mcpReviewApproval(...args); }
   refreshMcp(...args: Parameters<McpAdmin['refreshMcp']>): ReturnType<McpAdmin['refreshMcp']> { return this.mcpAdmin.refreshMcp(...args); }

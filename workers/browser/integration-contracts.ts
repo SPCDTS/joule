@@ -53,6 +53,13 @@ export const McpServersSchema = Type.Object({ servers: Type.Array(McpServerRecor
 export type McpServerRecord = Static<typeof McpServerRecordSchema>;
 export const McpGrantSchema = Type.Object({ environments: Type.Optional(strings()), environmentApproval: Type.Optional(Type.Union([Type.Literal("required"), Type.Literal("none")])), toolApproval: Type.Optional(Type.Union([Type.Literal("required"), Type.Literal("none")])), revision: Type.String(), tools: strings(), actors: strings(), resourceAllow: strings(), expiresAt: nullableNumber(), serverRevision: Type.Optional(Type.String()) });
 export type McpGrant = Static<typeof McpGrantSchema>;
+export const PermissionViewSchema = Type.Object({
+  user: Type.String(), scope: Type.String(), isOwner: Type.Boolean(), caps: strings(), targets: strings(), expiresAt: nullableNumber(),
+  devices: Type.Array(Type.Object({ id: Type.String(), caps: strings() })), skills: strings(),
+  mcp: Type.Array(Type.Object({ server: Type.String(), status: Type.String(), tools: strings(), resources: strings(),
+    environments: strings(), toolApproval: Type.String(), environmentApproval: Type.String(), expiresAt: nullableNumber() })),
+});
+export type PermissionView = Static<typeof PermissionViewSchema>;
 export const McpAccessSchema = Type.Object({ grant: Type.Union([McpGrantSchema, Type.Null()]) });
 const McpApprovalSchema = Type.Object({ id: Type.String(), scope: Type.String(), status: Type.String(), server_id: Type.String(), tool_name: Type.String(),
   actor: Type.String(), generation: Type.Number(), reply_channel: Type.String(), operation_id: Type.String(), contract: Type.String(), args_json: Type.String(),

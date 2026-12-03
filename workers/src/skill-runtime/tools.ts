@@ -13,12 +13,11 @@ import {
 } from "./manifest";
 import type { SkillRuntimeSnapshot } from "./grants";
 
-export type SkillRuntimeCaller = { scope: string; origin: "qq" | "web" };
+export type SkillRuntimeCaller = { scope: string; origin: "qq" | "web"; manageGrants?: boolean };
 export type SkillRuntimeRegistry = Pick<
   ReturnType<Env["REGISTRY"]["getByName"]>,
   | "skillRuntimeList"
   | "skillRuntimeResolve"
-  | "skillRuntimeGrant"
   | "skillRuntimeAuthResolved"
 >;
 export type SkillRuntimeSandbox = Pick<
@@ -36,6 +35,7 @@ export type SkillRuntimeHost = {
   namespace: string;
   caller(api: ToolExecutionApi, context: Context): Promise<SkillRuntimeCaller | undefined>;
   registry: SkillRuntimeRegistry;
+  setGrant(skill: string, scope: string, enabled: boolean): Promise<unknown>;
   sandbox(name: string): SkillRuntimeSandbox;
   audit(op: string, detail: object): Promise<unknown>;
 };
@@ -128,6 +128,7 @@ export function skillRuntimeExtension(host: SkillRuntimeHost) {
       if (!caller || caller.scope !== host.namespace || (op !== "list" && op !== "bash" && caller.scope !== "owner")) {
         throw new Error("skill_denied");
       }
+      if (op === "grant" && !caller.manageGrants) throw new Error("skill_denied");
       scope = caller.scope;
       const value = await work(caller);
       if (value && typeof value === "object" && "code" in value && (typeof value.code === "number" || value.code === null)) {
@@ -203,7 +204,7 @@ export function skillRuntimeExtension(host: SkillRuntimeHost) {
     }),
     defineTool({
       name: "skill_grant",
-      description: "仅主人交互回合可用：授予或撤销指定群使用某技能加密状态沙箱（skill_bash）的权限。",
+      description: "仅主人交互回合可用：授予或撤销指定私聊或群使用某技能加密状态沙箱（skill_bash）的权限。",
       replay: "unsafe",
       structuredOutputSchema: resultSchema,
       parameters: Type.Object({
@@ -212,13 +213,13 @@ export function skillRuntimeExtension(host: SkillRuntimeHost) {
         enabled: Type.Boolean(),
       }, strict),
       execute: ({ skill, group, enabled }, api, context) => run(api, context, "grant", skill,
-        () => host.registry.skillRuntimeGrant(skill, group, enabled), { group, enabled }),
+        () => host.setGrant(skill, group, enabled), { group, enabled }),
     }),
   ] : [];
 
   return defineExtension({
     name: "cs.skill-runtime",
-    namespace: { name: "skills", description: "技能专属加密状态沙箱与信任群共享授权" },
+    namespace: { name: "skills", description: "技能专属加密状态沙箱与指定会话共享授权" },
     tools: [
       ...ownerTools,
       defineTool({
@@ -233,7 +234,7 @@ export function skillRuntimeExtension(host: SkillRuntimeHost) {
       }),
       defineTool({
         name: "skill_bash",
-        description: "在技能专属加密状态沙箱中执行命令（群仅限主人已授权的技能）。/opt/skill 为只读 SKILL.md 与技能附件；/work/state（SKILL_STATE_DIR、HOME、XDG_*）保存持久登录态并在正常退出后自动加密写回 R2；/work/out（SKILL_OUT_DIR）中的产物会自动写入 r2://.tmp/...，outputs[].path 可直接传给 send_file({ path })。",
+        description: "在技能专属加密状态沙箱中执行命令（群与普通私聊限用主人已授权的技能）。/opt/skill 为只读 SKILL.md 与技能附件；/work/state（SKILL_STATE_DIR、HOME、XDG_*）保存持久登录态并在正常退出后自动加密写回 R2；/work/out（SKILL_OUT_DIR）中的产物会自动写入 r2://.tmp/...，outputs[].path 可直接传给 send_file({ path })。",
         replay: "unsafe",
         structuredOutputSchema: resultSchema,
         parameters: Type.Object({

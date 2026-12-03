@@ -17,6 +17,27 @@ afterEach(async () => {
 });
 
 describe("subagent sandbox, MCP and delegation boundaries", () => {
+  it("私聊子任务逐次复核创建时的工作区授权", async () => {
+    const scope = "private:10000003", user = "qq:10000003";
+    const registry = env.REGISTRY.getByName("main");
+    await registry.grantPut({ user, caps: ["workspace"], scopes: [scope] }, "qq:10000001");
+    const ready = gate();
+    twoModels([spawn("等待文件"), { text: "已派出" }], [{ text: "已完成", after: ready.promise }]);
+    await thread(scope).submit(input(1, "派个子任务", 10000003));
+    const { id } = await onlySubagent(scope);
+    try {
+      expect(await thread(scope).validateSubagentAccess(id)).toMatchObject({ capabilities: { coding: true }, sandbox: { name: scope } });
+      await registry.grantRevoke({ user, caps: ["workspace"] }, "qq:10000001");
+      expect(await thread(scope).validateSubagentAccess(id)).toMatchObject({ capabilities: { coding: false } });
+      const denied = await runInDurableObject(thread(scope), async instance => {
+        if (!(instance instanceof ThreadDO)) throw new Error("wrong fixture");
+        return (await instance.subagentCoding(id, { kind: "write", operationId: "late", path: "late.txt", content: "late" })).isError;
+      });
+      expect(denied).toBe(true);
+      await registry.grantPut({ user, caps: ["workspace"], scopes: [scope] }, "qq:10000001");
+      expect(await thread(scope).validateSubagentAccess(id)).toMatchObject({ capabilities: { coding: false } });
+    } finally { ready.open(); await reports(scope, 1); }
+  });
   it.each(["qq", "web"] as const)("continues the parent's sandbox task after a %s child report with MCP disabled", async channel => {
     const ready = gate();
     await seedPublishSkill();
@@ -91,6 +112,30 @@ describe("subagent sandbox, MCP and delegation boundaries", () => {
     expect(exported).not.toHaveBeenCalled();
   });
 
+  it.each([false,true])("私聊父回合沿汇报来源审批自身的 MCP 写调用，子任务持有 MCP=%s", async delegated => {
+    const remote = fakeRemote(); await login();
+    remote.state.tools = [{name:"notion-create-pages",inputSchema:{type:"object"}}];
+    const scope = "private:10000003", stub = thread(scope);
+    const write: Step = {tool:"codemode",args:{code:'const t=ALL_TOOLS.find(x=>x.name.startsWith("mcp_notion_notion_create_pages_"));text(await tools[t.name]({}));'}};
+    twoModels([spawn("核实资料",delegated ? {} : {mcpTools:[]}),{text:"已派出"},write,write,{text:"等待批准"}],
+      delegated ? [write,{text:"请主会话继续"}] : [{text:"请主会话继续"}]);
+    await stub.mcpSetAccess(scope,"notion",{tools:["notion-create-pages"],actors:["10000003"],resourceAllow:[],expiresAt:null,toolApproval:"required"},"none");
+    expect(await stub.submit(input(1,"核实后写入",10000003))).toMatchObject({status:"done"});
+    await reports(scope,1);
+    const approvals = await rows<{id:string;authority_json:string}>(scope,"SELECT id,authority_json FROM mcp_approvals WHERE status='pending'");
+    expect(approvals).toHaveLength(delegated ? 3 : 2);
+    const parent = approvals.filter(row=>JSON.parse(row.authority_json).continuationInputId);
+    expect(parent).toHaveLength(2);
+    const revoked = parent[1]!;
+    for (const approval of approvals.filter(row=>row.id !== revoked.id)) {
+      expect((await stub.mcpReviewApproval(scope,approval.id,"approve")).status).toBe("reviewed");
+    }
+    expect(remote.state.calls).toBe(approvals.length - 1);
+    await rows(scope,"UPDATE missions SET status='revoked', revoked_at=1");
+    expect((await stub.mcpReviewApproval(scope,revoked.id,"approve")).result?.isError).toBe(true);
+    expect(remote.state.calls).toBe(approvals.length - 1);
+  });
+
   it("uses spawn.mcpTools and preserves structured results through child Code Mode", async () => {
     const remote = fakeRemote(); await login();
     remote.state.tools = [
@@ -158,6 +203,31 @@ describe("subagent sandbox, MCP and delegation boundaries", () => {
     expect(item?.execution).toMatchObject({ calls: 2, failures: 1, label: "bash ×2" });
     expect(observations.find(row=>row.id===request!.id)?.calls).toContain(root.callId);
     expect(inspection?.analysis?.metrics.chars.result).toBeLessThan(1000);
+  });
+
+  it("仅授技能的私聊在子任务汇报后只投递获授技能的产物", async () => {
+    const scope = "private:10000003", registry = env.REGISTRY.getByName("main");
+    await registry.skillPut({name:"shop",description:"生成预览",body:"---\nname: shop\ndescription: 生成预览\n---\n生成预览。",files:{}});
+    await registry.skillRuntimeGrant("shop",scope,true);
+    const png = Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aH1sAAAAASUVORK5CYII="),c=>c.charCodeAt(0));
+    vi.spyOn(SandboxDO.prototype,"skillBash").mockResolvedValue({stdout:"",stderr:"",code:0,timedOut:false,truncated:false,
+      stateRevision:"v1",outputs:[{path:"preview.png",bytes:png.length,data:png}]});
+    let path = "";
+    const {outputs} = twoModels([spawn("生成预览"),{text:"已派出"},
+      {tool:"send_file",args:{path:"/work/private.txt"}},
+      () => ({tool:"send_file",args:{path}}),{text:"已完成"}],[
+      {tool:"codemode",args:{code:'const r=await tools.skill_bash({skill:"shop",command:"render"});text(r.outputs[0].path);'}},
+      results => { path = /r2:\/\/[^\s"]+\.png/.exec(results.join(""))?.[0] ?? ""; return {text:path}; },
+    ]);
+    const {socket,frames} = await connect(sockets);
+    await thread(scope).submit(input(1,"生成并发送预览",10000003));
+    const frame = await action(frames,0,"send_private_msg");
+    expect(frame.params.user_id).toBe("10000003");
+    expect(frame.params.message?.some(m=>m.type==="image")).toBe(true);
+    reply(socket,frame.echo);
+    await reports(scope,1);
+    expect(path).toContain("/skill-outputs/shop/");
+    expect(outputs.parent.join(" ")).toMatch(/permission_denied|媒体访问被拒绝/);
   });
 
   it.each([false, true])("子 agent 自动输出沿用分配资源，父 agent 可按 ID 核对原图再发送，shared=%s", async shared => {

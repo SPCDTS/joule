@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { ADMIN_PAGE_HTML } from "../src/admin/app.generated.ts";
 import { bundleModule, mountDom } from "./browser-harness.mjs";
 
-test("管理台 Skill 群授权与状态支持渲染、授权保存、撤销与二次确认清空状态", async t => {
+test("管理台 Skill 群与私聊授权支持渲染、授权保存、撤销与二次确认清空状态", async t => {
   const page = mountDom(ADMIN_PAGE_HTML, { token: "synthetic-admin" });
   const ui = await bundleModule("browser/skill-runtime.ts");
   const state = {
@@ -25,7 +25,7 @@ test("管理台 Skill 群授权与状态支持渲染、授权保存、撤销与�
         },
       },
     ],
-    groups: [{ key: "group:200000001", name: "测试群" }],
+    groups: [{ key: "group:200000001", name: "测试群" }, {key:"private:10000003", name:"测试私聊"}],
   };
 
   t.mock.method(globalThis, "fetch", async (url, init = {}) => {
@@ -63,7 +63,14 @@ test("管理台 Skill 群授权与状态支持渲染、授权保存、撤销与�
   const revokeBtn = [...root.querySelectorAll("button")].find(b => b.textContent === "撤销");
   assert.ok(revokeBtn);
   await page.click(revokeBtn);
-  assert.match(root.textContent, /尚未授权任何群/);
+  assert.match(root.textContent, /尚未授权任何会话/);
+
+  const privateForm = root.querySelector("form");
+  privateForm.querySelector("select").value = "private:10000003";
+  privateForm.dispatchEvent(new page.window.Event("submit", { cancelable: true }));
+  await page.settle();
+  assert.equal(state.skills[0].grants[0].group, "private:10000003");
+  assert.match(root.textContent, /测试私聊 \(private:10000003\)/);
 
   const clearBtn = [...root.querySelectorAll("button")].find(b => b.textContent === "清空登录态");
   assert.ok(clearBtn);

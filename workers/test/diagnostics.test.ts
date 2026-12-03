@@ -454,7 +454,7 @@ describe("ops observability tools", () => {
       const jsonLine = seen.outputs[1]!.split("\n").find(line => line.startsWith("RESULT_JSON:"))!;
       const codemodeOut = JSON.parse(jsonLine.slice("RESULT_JSON:".length));
       expect(codemodeOut).toMatchObject({
-        access: expect.arrayContaining(["auth_grant","auth_revoke","auth_list","qq_chats","edge_list","edge_revoke","edge_grant"]),
+        access: expect.arrayContaining(["auth_grant","auth_revoke","auth_list","auth_manage","qq_chats","edge_list","edge_revoke","edge_grant"]),
         runtime: expect.arrayContaining(["ops_health","ops_usage","ops_requests","ops_inspect","ops_logs","sandbox_list","sandbox_create"]),
         priorFound: true,
         hasSelfTurn: false,
@@ -483,7 +483,7 @@ describe("ops observability tools", () => {
         const thread = threadWithBindings(_instance, state, { ...env, MEMORY_EXTRACT_NAMESPACES: "" });
         expect(await thread.submit(input(2, "看看日志", 10000001, 200000001, true))).toEqual({ status: "done" });
       });
-      for (const hidden of ["ops_health", "auth_list", "auth_grant", "auth_revoke", "qq_chats", "edge_list", "edge_grant", "edge_revoke"]) {
+      for (const hidden of ["ops_health", "auth_manage", "auth_list", "auth_grant", "auth_revoke", "qq_chats", "edge_list", "edge_grant", "edge_revoke"]) {
         expect(groupSeen.requests.flatMap(request => request.tools)).not.toContain(hidden);
       }
       expect(groupSeen.requests.map(request => request.sections.codemode).join("\n")).not.toMatch(/^## access\b/m);

@@ -195,6 +195,33 @@ describe("skill state sandbox & trusted group sharing", () => {
     });
   });
 
+  it("本人私聊可独立获授指定技能，在撤权前只能读取该技能的产物", async () => {
+    await seedShopSkill();
+    const scope = "private:10000003", finish = { name: "", args: {} };
+    const bash = vi.spyOn(SandboxDO.prototype, "skillBash").mockResolvedValue({
+      stdout: "ok", stderr: "", code: 0, timedOut: false, truncated: false, stateRevision: "v1",
+      outputs: [{ path: "out.txt", bytes: 6, data: encoder.encode("result") }],
+    });
+    const seen = scriptedModel([
+      { name: "codemode", args: { code: `text(await tools.skill_grant({skill:"shop",group:"${scope}",enabled:true}))` } }, finish,
+      { name: "codemode", args: { code: 'const s=await tools.skill_bash({skill:"shop",command:"test"});text(await tools.r2_read({key:s.outputs[0].path}));' } },
+      { name: "codemode", args: { code: 'text(await tools.r2_read({key:"unrelated"}));' } }, finish,
+      { name: "codemode", args: { code: 'text(await tools.skill_bash({skill:"shop",command:"again"}));' } }, finish,
+    ]);
+    await env.THREAD.getByName("owner").submit(input(1, "给测试私聊授权技能", 10000001));
+    expect(seen.outputs[0]).toContain('"enabled":true');
+    await env.THREAD.getByName(scope).submit(input(2, "运行技能", 10000003));
+    expect(seen.outputs[1]).toContain("result");
+    expect(seen.outputs[2]).toContain("permission_denied");
+    const revoke = await worker.fetch(new Request("https://test/admin/skill-runtime/shop/grants", { method: "PUT",
+      headers: { Authorization: "Bearer skill-test", "Content-Type": "application/json" },
+      body: JSON.stringify({group:scope,enabled:false}) }), {...env,ADMIN_TOKEN:"skill-test"});
+    expect(revoke.status).toBe(200);
+    await env.THREAD.getByName(scope).submit(input(3, "再次运行", 10000003));
+    expect(seen.outputs.at(-1)).toContain("denied");
+    expect(bash).toHaveBeenCalledTimes(1);
+  });
+
   it("零配置普通 Skill：主人导入/登录并授权群后，群可用 skill_bash 复用状态与输出，未授权与管理越权被拦截", async () => {
     await seedShopSkill();
     const secret = "owner-cookie-secret-xyz";

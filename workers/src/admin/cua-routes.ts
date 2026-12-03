@@ -1,3 +1,4 @@
+import { cuaDirectory } from "../auth/devices";
 import { Check } from 'typebox/value';
 import {
   AndroidDeviceDeleteInput,
@@ -5,59 +6,17 @@ import {
   androidCapability,
 } from '../cua/android';
 import {
-  CuaCapsInput,
-  CuaDeviceGrantInput,
-  CuaDeviceId,
-  CuaGrantInput,
   CuaNameInput,
   CuaScope,
   CuaSetupInput,
-  cuaCards,
   deviceAlias,
-  type CuaCard,
 } from '../cua/contracts';
 import { issuePairing } from '../cua/pairing';
-import type { Env } from '../env';
 import { MCP_CONFIG, publicOrigin } from '../mcp/config';
 import { McpConnection, safeError } from '../mcp/connection';
 import { setupFailure } from '../mcp/manage';
-import { connectionDigest, serverDigest } from '../mcp/names';
 import { adminJson, HttpError, readAdminBody } from './http';
 import type { AdminRoute } from './routes';
-
-async function directory(env: Env) {
-  const registry = env.REGISTRY.getByName('main');
-  const config = await registry.mcpConfig();
-  const server = config.servers.find(row => row.id === 'cua' && row.transport.kind === 'reverse-websocket');
-  const view = {
-    configured: !!server,
-    enabled: !!(config.enabled && server?.enabled),
-    online: false,
-    available: false,
-    revision: server?.access.revision,
-    tools: server?.tools.allow ?? [],
-    devices: [] as CuaCard[],
-    error: undefined as 'directory_unavailable' | undefined,
-  };
-  if (!server) return view;
-  const bridge = env.BRIDGE.getByName('mcp-reverse:' + connectionDigest(server));
-  const signal = AbortSignal.timeout(MCP_CONFIG.limits.callMs);
-  let connection: McpConnection | undefined;
-  try {
-    view.online = await bridge.reverseOnline();
-    if (!view.enabled || !view.online || !server.tools.allow.includes('list_spaces')) return view;
-    connection = await McpConnection.open(server, env, config.limits, signal, () => {});
-    const result = await connection.callTool('list_spaces', {}, { scope: 'owner' }, signal);
-    const devices = cuaCards(result).filter(row => !row.id.startsWith('android:'));
-    if (!await registry.mcpServerCurrent('cua', serverDigest(server))) throw new HttpError(409, 'conflict');
-    return { ...view, available: true, devices };
-  } catch (error) {
-    if (error instanceof HttpError) throw error;
-    return { ...view, error: 'directory_unavailable' as const };
-  } finally {
-    await connection?.close();
-  }
-}
 
 const ANDROID_DEVICE_PATH = /^\/admin\/cua\/android\/devices\/(?<space>android:[a-z0-9][a-z0-9-]{0,47})$/;
 const ANDROID_TEST_PATH = /^\/admin\/cua\/android\/devices\/(?<space>android:[a-z0-9][a-z0-9-]{0,47})\/test$/;
@@ -146,7 +105,6 @@ export const CUA_ROUTES: AdminRoute[] = [
       return adminJson({ url: result.url });
     },
   },
-  { method: 'GET', path: '/admin/cua/grants', handle: async ({ env }) => adminJson(await env.REGISTRY.getByName('main').cuaGrantsList()) },
   {
     method: 'GET',
     path: '/admin/cua/devices',
@@ -158,7 +116,7 @@ export const CUA_ROUTES: AdminRoute[] = [
         registry.cuaSetupState(),
         registry.cuaAndroidList(),
       ]);
-      const view = await directory(env);
+      const view = await cuaDirectory(env);
       const ids = [...view.devices.map(row => row.id), ...androidDevices.map(d => d.space)];
       const names: Record<string, string> = await registry.cuaNames(ids, view.revision);
       const after = await registry.cuaGrantsList();
@@ -226,7 +184,7 @@ export const CUA_ROUTES: AdminRoute[] = [
         if (!dev || !dev.enabled) throw new HttpError(400, 'unknown_space');
         verifiedRevision = dev.revision;
       } else {
-        const view = await directory(env);
+        const view = await cuaDirectory(env);
         if (!view.available || !view.revision) throw new HttpError(503, 'cua_directory_unavailable');
         if (!view.devices.some(device => device.id === input.space)) throw new HttpError(400, 'unknown_space');
         verifiedRevision = view.revision;
@@ -234,94 +192,6 @@ export const CUA_ROUTES: AdminRoute[] = [
       const result = await registry.cuaRename(input, verifiedRevision);
       if (result.status !== 'ok') throw new HttpError(result.status === 'conflict' ? 409 : 400, result.status);
       return adminJson({ name: result.name });
-    },
-  },
-  {
-    method: 'PUT',
-    path: '/admin/cua/capabilities',
-    handle: async ({ env, request }) => {
-      const input = await readAdminBody(request, CuaCapsInput, { maxBytes: 4096 });
-      const registry = env.REGISTRY.getByName('main');
-      const list = await registry.cuaGrantsList();
-      if (list.revision !== input.expectedRevision) throw new HttpError(409, 'conflict');
-      const grant = list.grants.find(g => g.scope === input.scope && g.spaces.includes(input.space));
-      if (!grant) throw new HttpError(400, 'unassigned_space');
-      let revision: string | undefined;
-      if (input.caps.some(c => !grant.capabilities?.[input.space]?.includes(c))) {
-        const dev = await registry.cuaAndroidGet(input.space);
-        if (!dev || !dev.enabled || !dev.ready) throw new HttpError(409, 'device_unavailable');
-        revision = dev.revision;
-      }
-      const result = await registry.cuaCapsPut(input, revision);
-      if (result.status !== 'ok') throw new HttpError(result.status === 'conflict' ? 409 : 400, result.status);
-      return adminJson({ revision: result.revision, grants: result.grants });
-    },
-  },
-  {
-    method: 'PUT',
-    path: '/admin/cua/grants',
-    handle: async ({ env, request }) => {
-      const input = await readAdminBody(request, CuaGrantInput, { maxBytes: 32768 });
-      const registry = env.REGISTRY.getByName('main');
-      const current = await registry.cuaGrantsList();
-      if (current.revision !== input.expectedRevision) throw new HttpError(409, 'conflict');
-      const prior = current.grants.find(grant => grant.scope === input.scope)?.spaces ?? [];
-      const additions = input.spaces.filter(id => !prior.includes(id));
-      const desktopAdditions = additions.filter(id => !id.startsWith('android:'));
-      const androidAdditions = additions.filter(id => id.startsWith('android:'));
-      let desktopRevision: string | undefined;
-      let androidRevisions: Record<string, string> | undefined;
-      if (desktopAdditions.length) {
-        const view = await directory(env);
-        if (!view.available) throw new HttpError(503, 'cua_directory_unavailable');
-        if (desktopAdditions.some(id => !view.devices.some(row => row.id === id && Check(CuaDeviceId, row.id)))) {
-          throw new HttpError(400, 'unknown_space');
-        }
-        desktopRevision = view.revision;
-      }
-      if (androidAdditions.length) {
-        const androidDevices = await registry.cuaAndroidList();
-        const bySpace = new Map(androidDevices.map(d => [d.space, d]));
-        androidRevisions = {};
-        for (const id of androidAdditions) {
-          const dev = bySpace.get(id);
-          if (!dev || !dev.enabled || !dev.ready || !Check(CuaDeviceId, id)) throw new HttpError(400, 'unknown_space');
-          androidRevisions[id] = dev.revision;
-        }
-      }
-      const result = await registry.cuaGrantsPut(input, desktopRevision, androidRevisions);
-      if (result.status !== 'ok') throw new HttpError(result.status === 'conflict' ? 409 : 400, result.status);
-      return adminJson({ revision: result.revision, grants: result.grants });
-    },
-  },
-  {
-    method: 'PUT',
-    path: '/admin/cua/device-grants',
-    handle: async ({ env, request }) => {
-      const input = await readAdminBody(request, CuaDeviceGrantInput, { maxBytes: 32768 });
-      const registry = env.REGISTRY.getByName('main');
-      const current = await registry.cuaGrantsList();
-      if (current.revision !== input.expectedRevision) throw new HttpError(409, 'conflict');
-      const prior = current.grants.filter(grant => grant.spaces.includes(input.space)).map(grant => grant.scope);
-      const additions = input.scopes.filter(scope => !prior.includes(scope));
-      let revision: string | undefined;
-      if (additions.length) {
-        if (input.space.startsWith('android:')) {
-          const dev = await registry.cuaAndroidGet(input.space);
-          if (!dev || !dev.enabled || !dev.ready || !Check(CuaDeviceId, input.space)) throw new HttpError(400, 'unknown_space');
-          revision = dev.revision;
-        } else {
-          const view = await directory(env);
-          if (!view.available) throw new HttpError(503, 'cua_directory_unavailable');
-          if (!view.devices.some(row => row.id === input.space && Check(CuaDeviceId, row.id))) {
-            throw new HttpError(400, 'unknown_space');
-          }
-          revision = view.revision;
-        }
-      }
-      const result = await registry.cuaDeviceGrantsPut(input, revision);
-      if (result.status !== 'ok') throw new HttpError(result.status === 'conflict' ? 409 : 400, result.status);
-      return adminJson({ revision: result.revision, grants: result.grants });
     },
   },
 ];
