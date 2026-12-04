@@ -1,6 +1,6 @@
 # 本机 CS2 Workshop 接入
 
-本章记录维护者已有实例；新部署应使用自己的域名和动态 MCP 接入。云端通过 `https://workshop.spcdts.dev/mcp` 调用本机官方 MCP。Tunnel 名为 `cs-workshop-local`，入口仅转发 `/mcp`，其余路径返回 404。本机 MCP 绑定 `127.0.0.1:3721`，使用 Bearer 令牌鉴权。
+本章记录维护者已有实例；新部署应使用自己的域名和动态 MCP 接入。云端通过 `https://workshop.spcdts.dev/mcp` 调用本机官方 MCP。Tunnel 名为 `cs-workshop-local`，入口仅转发 `/mcp`，其余路径返回 404。本机 MCP 使用 Bearer 令牌鉴权，绑定 `127.0.0.1:0`，让系统在启动时分配可监听的端口。公网 `/mcp` 地址保持固定。
 
 ## 执行与权限
 
@@ -20,7 +20,9 @@
 | `secrets/workshop/tunnel-credentials.json` | cloudflared 创建的 Tunnel 凭据 |
 | `data/workshop-bridge/cloudflared.exe` | 从 Cloudflare 官方发布下载的程序 |
 | `data/workshop-bridge/local.json` | 官方 CLI 路径、cloudflared 路径、允许访问的本机根目录 |
-| `data/workshop-bridge/tunnel.json` | 本机管理的 Tunnel 配置 |
+| `data/workshop-bridge/tunnel.json` | Tunnel 配置模板，`/mcp` 的本机地址仅作为占位 |
+| `data/workshop-bridge/tunnel.active.json` | 本轮实际使用的配置，记录 CLI 报告的端口和对应 Host 头 |
+| `data/workshop-bridge/launcher/` | 登录计划任务使用的启动脚本副本，执行 `Install` 时更新 |
 | `data/workshop-bridge/*.log` | 连接进程日志，重启时保留上一份 |
 
 `local.json` 示例：
@@ -76,15 +78,15 @@ Cloudflare 使用官方命令行；`cloudflared tunnel login` 需要一次浏览
 .\scripts\workshop-local.ps1 -Action Stop
 ```
 
-计划任务 `cs-agent-workshop` 在当前用户登录后隐藏运行，使用交互会话和普通权限。不要安装成 SYSTEM 服务，Steam / CS2 需要用户桌面。电脑关机、睡眠或用户未登录时，本地能力不可用。
+计划任务（本机沿用 `cs-agent-workshop`，新建时名为 `joule-workshop`）在当前用户登录后隐藏运行，使用交互会话和普通权限。不要安装成 SYSTEM 服务，Steam / CS2 需要用户桌面。电脑关机、睡眠或用户未登录时，本地能力不可用。
 
-连接脚本仅守护官方 MCP 与 cloudflared 两个进程。进程退出后等待 5 秒重启，不查询或重放业务任务。停止连接不等于取消 Dispatcher 中的制作任务；维护前仍按 Workshop 既有流程确认任务状态。可直接运行 `node scripts/workshop-local.mjs <主工作区路径>` 进行诊断。
+连接脚本先启动官方 MCP，取得实际监听地址后，再用该端口生成 Tunnel 的回源地址与 HTTP Host 头，随后启动 cloudflared。任一进程退出时，脚本收回另一端，等 5 秒重新建立连接，业务任务不会重放。更新连接脚本后再次执行 `Install` 即可替换本机已安装版本。停止连接不等于取消 Dispatcher 中的制作任务；维护前仍按 Workshop 既有流程确认任务状态。可直接运行 `node scripts/workshop-local.mjs <主工作区路径>` 进行诊断。
 
 ## 网络与验证
 
 系统代理与虚拟网卡是不同的入口。本机曾出现 FlClash 虚拟网卡将 Tunnel 流量送入不可用代理线路、TLS 被断开的情况；关闭虚拟网卡后直连验证成功。若恢复虚拟网卡，需要给 `cloudflared.exe` 配置可用的独立分流，并重新验证。不要把虚拟 DNS 地址写入 Tunnel 配置，也不要关闭 TLS 校验。
 
-Tunnel 使用出站 7844 端口，无需开放本机入站端口。现有配置使用 HTTP/2。检查 `tunnel.log` 中的 `Registered tunnel connection`，以及本机 `http://127.0.0.1:20241/ready`；预检查某个区域失败不等于实际连接失败。
+Tunnel 使用出站 7844 端口，无需开放本机入站端口。现有配置使用 HTTP/2。检查 `tunnel.log` 中的 `Registered tunnel connection`，以及本机 `http://127.0.0.1:20241/ready`；`readyConnections` 只反映 Tunnel 到 Cloudflare 的链路。若外部返回 502，同时检查 `Status` 输出中的 `Origin`、`McpListening` 和 `mcp.log`。Windows 的 TCP 排除范围可以用 `netsh interface ipv4 show excludedportrange protocol=tcp` 查看，自动分配端口适用于保留范围随后变化的情况。
 
 只读验收包括：无令牌返回 401、有令牌获取 9 个工具与 3 个资源、读取指南和 `workshop_status(action="machine")`、云端刷新目录。异步幂等与失联行为由 Workshop 的隔离测试验证，接入测试不启动真实制作或投稿。
 
