@@ -3,7 +3,8 @@ import { importFiles, incomingText, proves, reserveAgent, sendAgent, verifyMessa
 import { McpAdmin } from "./mcp/admin";
 import { openThreadRuntime, applyToolProfile, type Runtime } from "./thread/runtime";
 import { isWeb, isWebAdmin, profileOf, targetOf, type InboundRow, type ToolProfile } from "./thread/model";
-import { workPath } from "./sandbox/client";
+import { sandboxFailure, sandboxPath, SCRATCH_ROOT, workPath } from "./sandbox/client";
+import type { WorkspaceOperation } from "./sandbox/workspace";
 import { decodeFileRead } from "./sandbox/read";
 import { ProjectionPublisher, observeWrites } from "./requests/projection";
 import { MCP_POLICY_SCHEMA } from "./mcp/policy";
@@ -1332,7 +1333,16 @@ export class ThreadDO extends DurableObject<Env> {
     if (!access?.capabilities.coding) return { isError: true, output: [{ type: "text", text: "delegation_denied" }] };
     const name = access.sandbox?.name ?? subagentName(await this.namespace(), id), sandbox = this.env.SANDBOX.getByName(name);
     // 旧子任务沿用原资源目录；创建 subagent 不触发初始化或克隆。
-    const op = operation.kind === "write" ? { kind: "write" as const, path: operation.path, text: operation.content } : operation;
+    let op: WorkspaceOperation;
+    try {
+      op = operation.kind === "write"
+        ? { kind: "write", path: sandboxPath(operation.path, SCRATCH_ROOT), text: operation.content }
+        : operation.kind === "exec"
+          ? { kind: "exec", command: operation.command, cwd: sandboxPath(operation.cwd ?? SCRATCH_ROOT, SCRATCH_ROOT), timeoutMs: operation.timeoutMs }
+          : { ...operation, path: sandboxPath(operation.path, SCRATCH_ROOT) };
+    } catch (error) {
+      return { isError: true, output: [{ type: "text", text: sandboxFailure(error) }] };
+    }
     const result = await sandbox.run({ operationId: "sub:" + id + ":" + operation.operationId, operation: op });
     if (result.status === "committed" && "kind" in result.result && result.result.kind === "image")
       return { output: [{ type: "image", data: result.result.data, mimeType: result.result.mimeType }],

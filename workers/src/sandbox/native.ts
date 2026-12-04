@@ -4,17 +4,35 @@ import { Check } from "typebox/value";
 import { FILE_MAX_BYTES } from "../media/model";
 import { classifyError } from "../shared/diagnostics";
 import { decodeFileRead } from "./read";
-import { EXEC_MAX_TIMEOUT_MS, WORK_ROOT, SandboxError, sandboxFailure, workPath, type RuntimeSnapshot, type SandboxClient } from "./client";
+import { EXEC_MAX_TIMEOUT_MS, OUT_ROOT, SCRATCH_ROOT, WORK_ROOT, SandboxError, sandboxFailure, sandboxPath, workPath, type RuntimeSnapshot, type SandboxClient } from "./client";
 
 export type NativeContainer = Pick<Container, "exec">;
 export type NativeFiles = Pick<Files, "readFile" | "writeFile" | "stat" | "readDirectory" | "mkdir" | "remove">;
-type Dependencies = { container(): Promise<NativeContainer>; backup?(): Promise<Pick<DirectoryBackup, "backup" | "restore">>; files?(container: NativeContainer): NativeFiles };
+export const SCRATCH_EXCLUDES = [
+  ".git/", "node_modules/", ".wrangler/", "__pycache__/", ".pytest_cache/",
+  ".mypy_cache/", ".ruff_cache/", ".cache/", ".npm/", ".uv-cache/", ".venv/",
+] as const;
+type Dependencies = {
+  container(): Promise<NativeContainer>;
+  backup?(): Promise<Pick<DirectoryBackup, "backup" | "restore">>;
+  scratchBackup?(): Promise<Pick<DirectoryBackup, "backup" | "restore">>;
+  dirCache?(): Promise<{ bucket: R2Bucket; prefix: string; backup(): Promise<Pick<DirectoryBackup, "backup" | "restore">> }>;
+  files?(container: NativeContainer): NativeFiles;
+};
 const user = "1000:1000", strict = { additionalProperties: false };
 const File = Type.Object({ path: Type.String(), sha256: Type.String({ pattern: "^[a-f0-9]{64}$" }), bytes: Type.Integer({ minimum: 0, maximum: FILE_MAX_BYTES }), mime: Type.String(), mode: Type.Integer({ minimum: 0, maximum: 511 }) }, strict);
 const Snapshot = Type.Object({ files: Type.Array(File), directories: Type.Array(Type.String()), totalBytes: Type.Integer({ minimum: 0 }) }, strict);
-const Exec = Type.Object({ stdout: Type.String(), stderr: Type.String(), code: Type.Union([Type.Integer(), Type.Null()]), timedOut: Type.Boolean(), truncated: Type.Boolean() }, strict);
 const SkillOutput = Type.Object({ path: Type.String(), bytes: Type.Integer({ minimum: 0 }), sha256: Type.String({ pattern: "^[a-f0-9]{64}$" }) }, strict);
+const ScratchFingerprint = Type.Object({ empty: Type.Boolean(), signature: Type.String({ pattern: "^[a-f0-9]{64}$" }) }, strict);
+const Exec = Type.Object({
+  stdout: Type.String(), stderr: Type.String(), code: Type.Union([Type.Integer(), Type.Null()]), timedOut: Type.Boolean(), truncated: Type.Boolean(),
+  outFiles: Type.Optional(Type.Array(SkillOutput)), outError: Type.Optional(Type.String()), scratch: Type.Optional(ScratchFingerprint),
+}, strict);
 const SkillExec = Type.Object({ stdout: Type.String(), stderr: Type.String(), code: Type.Union([Type.Integer(), Type.Null()]), timedOut: Type.Boolean(), truncated: Type.Boolean(), outputs: Type.Array(SkillOutput) }, strict);
+const BackupRecordSchema = Type.Object({
+  id: Type.String({ minLength: 1 }), dir: Type.String({ minLength: 1 }), size: Type.Integer({ minimum: 0 }),
+  name: Type.Optional(Type.String()), sha256: Type.String({ pattern: "^[a-f0-9]{64}$" }), format: Type.Literal("tar+zstd/1"),
+}, { additionalProperties: true });
 const Ready = Type.Object({ ready: Type.Literal(true) }, strict);
 const Cleared = Type.Object({ cleared: Type.Literal(true) }, strict);
 const Failure = Type.Object({ error: Type.String(), issues: Type.Optional(Type.Unknown()) }, strict);
@@ -56,7 +74,12 @@ export function nativeSandboxClient(deps: Dependencies): SandboxClient {
       return value;
     });
   }
-  const resolve = (path: string) => helper("resolve", { path: workPath(path) }, Type.String({ pattern: "^/work(?:/|$)" }));
+  const resolve = (path: string) => {
+    const normalized = sandboxPath(path, WORK_ROOT);
+    const inWork = normalized === WORK_ROOT || normalized.startsWith(WORK_ROOT + "/");
+    return helper("resolve", inWork ? { path: normalized } : { path: normalized, allowSandbox: true },
+      Type.String({ pattern: inWork ? "^/work(?:/|$)" : "^/(?:work|scratch|out)(?:/|$)" }));
+  };
   async function bytes(path: string): Promise<Uint8Array> {
     const absolute = await resolve(path), fs = await files();
     const stat = await fs.stat(absolute, { user });
@@ -91,6 +114,40 @@ export function nativeSandboxClient(deps: Dependencies): SandboxClient {
       },
       restoreDirectory: async (record: DirectoryBackupRecord) => (await deps.backup!()).restore(record, { dir: WORK_ROOT }),
     } : {}),
+    ...(deps.scratchBackup ? {
+      backupScratch: async () => (await deps.scratchBackup!()).backup({ dir: SCRATCH_ROOT, exclude: SCRATCH_EXCLUDES, gitignore: true }),
+      restoreScratch: async (record: DirectoryBackupRecord) => (await deps.scratchBackup!()).restore(record, { dir: SCRATCH_ROOT }),
+    } : {}),
+    scratchFingerprint: () => helper("scratchFingerprint", {}, ScratchFingerprint),
+    scanOut: () => helper("scanOut", {}, Type.Array(SkillOutput)),
+    readOutBlob: path => boundary(() => {
+      const normalized = sandboxPath(path.startsWith("/") ? path : `${OUT_ROOT}/${path}`, WORK_ROOT);
+      if (!normalized.startsWith(`${OUT_ROOT}/`)) throw new SandboxError("path_denied");
+      return bytes(normalized);
+    }),
+    clearOut: async () => { await helper("clearOut", {}, Cleared); },
+    ...(deps.dirCache ? {
+      restoreCachedDir: async (cacheKey: string, targetDir: string) => {
+        if (!/^[a-zA-Z0-9._-]{1,128}$/.test(cacheKey) || !targetDir.startsWith("/opt/") || targetDir.includes("..") || targetDir.includes("\0")) return false;
+        try {
+          const cache = await deps.dirCache!();
+          const object = await cache.bucket.get(`${cache.prefix}${cacheKey}.json`);
+          if (!object) return false;
+          const record: unknown = await object.json();
+          if (!Check(BackupRecordSchema, record)) return false;
+          await (await cache.backup()).restore(record, { dir: targetDir });
+          return true;
+        } catch {
+          return false;
+        }
+      },
+      saveCachedDir: async (cacheKey: string, sourceDir: string) => {
+        if (!/^[a-zA-Z0-9._-]{1,128}$/.test(cacheKey) || !sourceDir.startsWith("/opt/") || sourceDir.includes("..") || sourceDir.includes("\0")) return;
+        const cache = await deps.dirCache!();
+        const record = await (await cache.backup()).backup({ dir: sourceDir });
+        await cache.bucket.put(`${cache.prefix}${cacheKey}.json`, JSON.stringify(record), { httpMetadata: { contentType: "application/json" } });
+      },
+    } : {}),
     restore: (snapshot, readBlob, base) => boundary(async () => {
       const stage = "/tmp/sandbox-import-" + crypto.randomUUID(), fs = await files();
       await fs.mkdir(stage, { user });
@@ -111,14 +168,14 @@ export function nativeSandboxClient(deps: Dependencies): SandboxClient {
     exec: (command, options) => {
       if (!Number.isFinite(options.timeoutMs)) return Promise.reject(new SandboxError("invalid_request"));
       const timeoutMs = Math.min(EXEC_MAX_TIMEOUT_MS, Math.max(1, Math.trunc(options.timeoutMs)));
-      return helper("exec", { command, cwd: workPath(options.cwd ?? WORK_ROOT), timeoutMs }, Exec, timeoutMs);
+      return helper("exec", { command, cwd: sandboxPath(options.cwd ?? WORK_ROOT, WORK_ROOT), timeoutMs }, Exec, timeoutMs);
     },
     readFile: (path, options = {}) => boundary(async () => decodeFileRead(await bytes(path), options)),
     writeFile: (path, text) => boundary(() => write(path, text)),
     mkdir: path => boundary(async () => { await (await files()).mkdir(await resolve(path), { recursive: true, user }); }),
     remove: path => boundary(async () => {
       const absolute = await resolve(path);
-      if (absolute === WORK_ROOT) throw new SandboxError("path_denied");
+      if (absolute === WORK_ROOT || absolute === SCRATCH_ROOT || absolute === OUT_ROOT) throw new SandboxError("path_denied");
       await (await files()).remove(absolute, { recursive: true, force: true, user });
     }),
     editFile: (path, edits) => boundary(async () => {

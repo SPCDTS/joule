@@ -112,6 +112,7 @@ export class SkillStateManager {
   private queue: Promise<unknown> = Promise.resolve();
   private pending = 0;
   private hydrated = false;
+  private materializedDepsHash = "";
 
   constructor(private readonly deps: Deps) {}
 
@@ -160,6 +161,7 @@ export class SkillStateManager {
     const manifest = await this.loadManifest(skill);
     if (this.hydrated && this.deps.runtimeReady()) return manifest;
     this.hydrated = false;
+    this.materializedDepsHash = "";
     await this.deps.resetRuntime();
     if (!this.deps.runtime.skillStateRestore) throw new Error("sandbox_unavailable");
     await this.deps.runtime.skillStateRestore(
@@ -261,10 +263,23 @@ export class SkillStateManager {
       throw new Error("sandbox_unavailable");
     }
     try {
-      await this.deps.runtime.materializeSkill(code);
+      if (code.installNpmDeps && code.depsHash && this.materializedDepsHash !== code.depsHash) {
+        const cacheKey = "node24-npm-" + code.depsHash;
+        const restored = this.deps.runtime.restoreCachedDir
+          ? await this.deps.runtime.restoreCachedDir(cacheKey, "/opt/skill-deps").catch(() => false)
+          : false;
+        await this.deps.runtime.materializeSkill(code);
+        this.materializedDepsHash = code.depsHash;
+        if (!restored && this.deps.runtime.saveCachedDir) {
+          await this.deps.runtime.saveCachedDir(cacheKey, "/opt/skill-deps").catch(() => {});
+        }
+      } else {
+        await this.deps.runtime.materializeSkill(code);
+      }
       const res = await exec();
       if (res.timedOut || res.code === null) {
         this.hydrated = false;
+        this.materializedDepsHash = "";
         await this.deps.resetRuntime().catch(() => {});
         return {
           stdout: res.stdout, stderr: res.stderr, code: res.code, timedOut: res.timedOut, truncated: res.truncated,
@@ -291,6 +306,7 @@ export class SkillStateManager {
       };
     } catch (error) {
       this.hydrated = false;
+      this.materializedDepsHash = "";
       await this.deps.resetRuntime().catch(() => {});
       throw error;
     }

@@ -6,7 +6,7 @@ import { Check } from "typebox/value";
 import type { SandboxDO } from "../sandbox/do";
 import { CreateResourceSchema, ResourceIdSchema, ResourceListSchema, SandboxResourceSchema } from "../sandbox/resources";
 import { CLOUDFLARE_INSTRUCTIONS, CLOUDFLARE_RESOURCE_INSTRUCTIONS } from "../sandbox/registration";
-import { EXEC_MAX_TIMEOUT_MS, sandboxFailure, WORK_ROOT, type SandboxFailure, type ReadResult } from "../sandbox/client";
+import { EXEC_MAX_TIMEOUT_MS, OUT_ROOT, SCRATCH_ROOT, WORK_ROOT, sandboxFailure, sandboxPath, type SandboxFailure, type ReadResult } from "../sandbox/client";
 
 export type SandboxApi = Pick<SandboxDO, "exec" | "readFile" | "writeFile" | "editFile">;
 type WorkspaceReadInput = NonNullable<Parameters<SandboxApi["readFile"]>[1]> & { workspace: string; path: string };
@@ -27,7 +27,8 @@ export type CodingDeps = {
 const DEFAULT_TIMEOUT_S = 60;
 const FAILURES: Record<SandboxFailure, string> = {
   workspace_storage_unavailable: "持久资产存储未配置；不能继续写入。",
-  workspace_quota: "工作区快照被拒绝：单文件最多10MiB，总量最多50MiB，不能包含符号链接；本次文件变更没有提交，请缩小工作集。",
+  workspace_quota: "工作区快照被拒绝：持久 /work 单文件最多 10MiB、新增写入上限 10MiB（已有大工作区允许删减），且不能包含符号链接；临时文件、大下载、缓存或含软链目录请改放 /scratch 或 /tmp，大交付物放 /out 或 r2://；容器已重置，本次未提交变更已丢弃。",
+  workspace_sensitive_file: "禁止将凭据、私钥或状态数据库（如 .env、*.pem、*.sqlite3）明文写入持久 /work；临时文件放 /scratch 或 /tmp，长期登录态请使用加密 skill-state。",
   persistence_failed: "命令已执行，但持久化失败；文件变更未确认，不能当作成功，也不要盲目重跑有副作用的命令。",
   operation_unknown: "命令结果不确定，系统不会自动重新运行；请先检查外部副作用与已提交文件。",
   operation_expired: "该操作早已执行，详细结果已过期；不会重新运行。",
@@ -36,7 +37,7 @@ const FAILURES: Record<SandboxFailure, string> = {
   blob_corrupt: "持久文件校验失败，工作区未提交。",
   restore_incomplete: "工作区恢复尚未完成，不能执行命令。",
   sandbox_unavailable: "沙箱容器暂时起不来，请稍后再试；一直不行就告诉主人。",
-  path_denied: `路径只能在 ${WORK_ROOT} 下，也不能经符号链接指到外面。`,
+  path_denied: `路径只能在 ${SCRATCH_ROOT}、${WORK_ROOT} 或 ${OUT_ROOT} 下，也不能经符号链接指到外面。`,
   not_found: "文件或目录不存在。",
   is_directory: "这是目录；用 bash 的 ls 查看。",
   not_a_directory: "工作目录不存在或不是目录。",
@@ -103,7 +104,7 @@ function codingTool<P extends TSchema>(deps: CodingDeps, { kind, audit, run, ...
 const sandboxTarget = { sandboxId: Type.Optional(ResourceIdSchema) };
 const EditParams = Type.Object({
   ...sandboxTarget,
-  path: Type.String({ minLength: 1, description: "Path to the file to edit (relative to /work or absolute)" }),
+  path: Type.String({ minLength: 1, description: `Path to the file to edit (relative to ${SCRATCH_ROOT} or absolute)` }),
   edits: Type.Array(Type.Object({
     oldText: Type.String({ minLength: 1, description: "Exact text for one targeted replacement. It must be unique in the original file and must not overlap with any other edits[].oldText in the same call." }),
     newText: Type.String({ description: "Replacement text for this targeted edit." }),
@@ -128,10 +129,10 @@ export function createCodingExtension(deps: CodingDeps) {
   const tools = [
     codingTool(deps, {
       name: "read", kind: "coding_read", replay: "safe", structuredOutputSchema: SandboxReadOutput,
-      description: `Read a text file or image in the sandbox. Images return structured image content for image(result.image). Text output is truncated to 2000 lines or 50KB (whichever is hit first). Use offset/limit for large files. When you need the full file, continue with offset until complete. Relative paths resolve against ${WORK_ROOT}. Owner conversations may set workspace to group:<id> to read that group's committed files without starting its container; omit it to read the current workspace.`,
+      description: `Read a text file or image in the sandbox. Images return structured image content for image(result.image). Text output is truncated to 2000 lines or 50KB (whichever is hit first). Use offset/limit for large files. When you need the full file, continue with offset until complete. Relative paths resolve against ${SCRATCH_ROOT} (task scratchpad); use /work/... for explicit long-term files. Owner conversations may set workspace to group:<id> to read that group's committed /work files without starting its container; omit it to read the current sandbox.`,
       parameters: Type.Object({
         ...sandboxTarget,
-        path: Type.String({ minLength: 1, description: `Path to the file to read (relative to ${WORK_ROOT} or absolute)` }),
+        path: Type.String({ minLength: 1, description: `Path to the file to read (relative to ${SCRATCH_ROOT} or absolute)` }),
         workspace: Type.Optional(Type.String({ pattern: "^group:[1-9][0-9]{0,19}$", description: "Owner-only target group workspace; omitted means the current workspace" })),
         offset: Type.Optional(Type.Integer({ minimum: 1, description: "Line number to start reading from (1-indexed)" })),
         limit: Type.Optional(Type.Integer({ minimum: 1, description: "Maximum number of lines to read" })),
@@ -142,21 +143,22 @@ export function createCodingExtension(deps: CodingDeps) {
         const attachment = await deps.readFile?.({ path, workspace, sandboxId, offset, limit }, api, context);
         const file = attachment ?? (workspace !== undefined && deps.readWorkspace
           ? await deps.readWorkspace({ workspace, path, offset, limit }, api, context)
-          : await sandbox.readFile(path, { offset, limit }));
+          : await sandbox.readFile(sandboxPath(path, SCRATCH_ROOT), { offset, limit }));
         return { result: readToolResult(file) };
       },
     }),
     codingTool(deps, {
       name: "write", kind: "coding_write", replay: "safe",
-      description: "Write content to a file in the sandbox. Creates the file if it doesn't exist, overwrites if it does. Automatically creates parent directories.",
+      description: `Write content to a file in the sandbox. Relative paths resolve against ${SCRATCH_ROOT} (48h task scratchpad); write /work/... for long-term assets. Creates parent directories automatically.`,
       parameters: Type.Object({
         ...sandboxTarget,
-        path: Type.String({ minLength: 1, description: `Path to the file to write (relative to ${WORK_ROOT} or absolute)` }),
+        path: Type.String({ minLength: 1, description: `Path to the file to write (relative to ${SCRATCH_ROOT} or absolute)` }),
         content: Type.String({ description: "Content to write to the file" }),
       }, { additionalProperties: false }),
       run: async ({ path, content }, sandbox, api) => {
-        const { bytes } = await sandbox.writeFile(path, content, `task:${api.taskId}`);
-        return { result: text(`Successfully wrote ${bytes} bytes to ${path}`) };
+        const target = sandboxPath(path, SCRATCH_ROOT);
+        const { bytes } = await sandbox.writeFile(target, content, `task:${api.taskId}`);
+        return { result: text(`Successfully wrote ${bytes} bytes to ${target}`) };
       },
     }),
     codingTool(deps, {
@@ -165,30 +167,35 @@ export function createCodingExtension(deps: CodingDeps) {
       parameters: EditParams,
       prepareArguments: prepareEditArguments,
       run: async ({ path, edits }, sandbox, api) => {
-        const { replaced } = await sandbox.editFile(path, edits, `task:${api.taskId}`);
-        return { result: text(`Successfully replaced ${replaced} block(s) in ${path}.`) };
+        const target = sandboxPath(path, SCRATCH_ROOT);
+        const { replaced } = await sandbox.editFile(target, edits, `task:${api.taskId}`);
+        return { result: text(`Successfully replaced ${replaced} block(s) in ${target}.`) };
       },
     }),
     codingTool(deps, {
       name: "bash", kind: "coding_exec",
       // 命令有副作用，中断后不自动重放。
       replay: "unsafe",
-      description: `Execute a bash command in the sandbox, in ${WORK_ROOT}. Returns stdout, stderr and the exit code; each stream keeps only its last 64KB. Each command has a maximum duration of ${EXEC_MAX_TIMEOUT_MS / 1000} seconds; omitting timeout uses ${DEFAULT_TIMEOUT_S} seconds.`,
+      description: `Execute a bash command in the sandbox, defaulting to ${SCRATCH_ROOT} (pass cwd to use ${WORK_ROOT}). Files written to ${OUT_ROOT} are exported as 7-day r2:// outputs upon exit. Returns stdout, stderr and the exit code; each stream keeps only its last 64KB. Each command has a maximum duration of ${EXEC_MAX_TIMEOUT_MS / 1000} seconds; omitting timeout uses ${DEFAULT_TIMEOUT_S} seconds.`,
       parameters: Type.Object({
         ...sandboxTarget,
         command: Type.String({ minLength: 1, description: "Bash command to execute" }),
+        cwd: Type.Optional(Type.String({ minLength: 1, description: `Working directory (defaults to ${SCRATCH_ROOT}; may pass ${WORK_ROOT})` })),
         timeout: Type.Optional(Type.Number({ exclusiveMinimum: 0, maximum: EXEC_MAX_TIMEOUT_MS / 1000,
           description: `Timeout in seconds (optional, defaults to ${DEFAULT_TIMEOUT_S} seconds, maximum ${EXEC_MAX_TIMEOUT_MS / 1000} seconds).` })),
       }, { additionalProperties: false }),
       outputLimits: { retain: "tail" },
       audit: ({ command }) => ({ commandLength: command.length }),
-      run: async ({ command, timeout }, sandbox, api) => {
+      run: async ({ command, cwd, timeout }, sandbox, api) => {
         const seconds = timeout ?? DEFAULT_TIMEOUT_S;
-        const run = await sandbox.exec(command, { cwd: WORK_ROOT, timeoutMs: Math.ceil(seconds * 1000), operationId: `task:${api.taskId}` });
+        const run = await sandbox.exec(command, { cwd: sandboxPath(cwd ?? SCRATCH_ROOT, SCRATCH_ROOT), timeoutMs: Math.ceil(seconds * 1000), operationId: `task:${api.taskId}` });
         const status = run.timedOut
           ? `Command timed out after ${seconds} seconds (sandbox commands are capped at ${EXEC_MAX_TIMEOUT_MS / 1000}s; do not repeat the same slow command or install large toolchains—split into smaller steps or use lightweight checks)`
           : run.code === 0 ? "" : `Command exited with code ${run.code}`;
-        const body = [run.stdout, run.stderr ? `[stderr]\n${run.stderr}` : "", status].filter(Boolean).join("\n");
+        const exported = run.outputs?.length
+          ? `[exported outputs]\n${run.outputs.map(item => `- ${item.name} (${item.bytes} B) -> ${item.path}`).join("\n")}`
+          : "";
+        const body = [run.stdout, run.stderr ? `[stderr]\n${run.stderr}` : "", exported, status].filter(Boolean).join("\n");
         return { result: text(body || "(no output)", status !== ""), outcome: run.timedOut ? "timeout" : "ok", audit: { code: run.code } };
       },
     }),

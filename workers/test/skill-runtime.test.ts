@@ -458,4 +458,56 @@ describe("skill state sandbox & trusted group sharing", () => {
       expect(await env.ASSETS.get(`${legacyRoot}/manifests/${revision}`)).toBeNull();
     });
   });
+
+  it("SkillStateManager 复用 depsHash R2 目录缓存并在 /work/state 仍允许保存 sqlite3", async () => {
+    await runInDurableObject(env.SANDBOX.getByName("skill-state:deps-cache"), async (_instance, state) => {
+      const vault = new TokenVault("01".repeat(32));
+      const savedCaches = new Map<string, boolean>();
+      let npmInstalledCount = 0;
+      const createFx = (hitFirst: boolean) => {
+        const base = skillSandboxFixture(async ({ stateFiles }) => {
+          stateFiles.set("session.sqlite3", encoder.encode("SQLite-state"));
+          return { stdout: "ok", stderr: "", code: 0, timedOut: false, truncated: false, outputs: [] };
+        });
+        const client: SandboxClient = {
+          ...base.client,
+          restoreCachedDir: vi.fn(async (key: string) => Boolean(hitFirst && savedCaches.get(key))),
+          saveCachedDir: vi.fn(async (key: string) => { savedCaches.set(key, true); }),
+          materializeSkill: vi.fn(async input => {
+            if (input.installNpmDeps && !(hitFirst && savedCaches.get("node24-npm-" + input.depsHash))) {
+              npmInstalledCount++;
+            }
+          }),
+        };
+        return { ...base, client };
+      };
+
+      const fx1 = createFx(false);
+      const m1 = new SkillStateManager({
+        workspaceId: state.id.toString(), bucket: env.ASSETS, storage: state.storage,
+        vault, runtime: fx1.client, runtimeReady: fx1.ready, resetRuntime: fx1.reset,
+      });
+      const input = {
+        skill: "cached-skill", revision: "rev-1",
+        files: { "package.json": "{}", "package-lock.json": "{}" },
+        installNpmDeps: true, depsHash: "deadbeef", command: "run", timeoutMs: 5000,
+      };
+      const first = await m1.runBash(input);
+      expect(first.stdout).toBe("ok");
+      expect(npmInstalledCount).toBe(1);
+      expect(fx1.client.saveCachedDir).toHaveBeenCalledWith("node24-npm-deadbeef", "/opt/skill-deps");
+      expect((await m1.list("cached-skill")).files.map(f => f.path)).toEqual(["session.sqlite3"]);
+
+      // 模拟冷启重建：新实例命中 R2 depsHash 目录缓存，跳过 saveCachedDir 且不重装 npm
+      const fx2 = createFx(true);
+      const m2 = new SkillStateManager({
+        workspaceId: state.id.toString(), bucket: env.ASSETS, storage: state.storage,
+        vault, runtime: fx2.client, runtimeReady: fx2.ready, resetRuntime: fx2.reset,
+      });
+      await m2.runBash(input);
+      expect(fx2.client.restoreCachedDir).toHaveBeenCalledWith("node24-npm-deadbeef", "/opt/skill-deps");
+      expect(fx2.client.saveCachedDir).not.toHaveBeenCalled();
+      expect(npmInstalledCount).toBe(1);
+    });
+  });
 });

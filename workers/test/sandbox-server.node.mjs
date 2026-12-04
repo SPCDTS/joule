@@ -1,4 +1,5 @@
 import { test, before, after } from "node:test";
+import { createHash, randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, symlinkSync, realpathSync, existsSync, statSync, chmodSync, readdirSync, lstatSync, promises as fs } from "node:fs";
@@ -247,5 +248,66 @@ test("Skill 状态沙箱：只读物化 SKILL.md 与附件、状态写回、/wor
   } finally {
     makeWritable(skillBase);
     rmSync(skillBase, { recursive: true, force: true });
+  }
+});
+
+test("默认 /scratch 执行、/out 自动扫描清理与就地差量恢复", async () => {
+  const sandboxBase = realpathSync(mkdtempSync(path.join(tmpdir(), "sandbox-four-planes-")));
+  const workRoot = path.join(sandboxBase, "work");
+  const scratchRoot = path.join(sandboxBase, "scratch");
+  const exportOutRoot = path.join(sandboxBase, "out");
+  mkdirSync(workRoot, { recursive: true });
+  const rt = createSandboxRuntime({ root: workRoot, scratchRoot, exportOutRoot, shell });
+  try {
+    const first = await rt.exec({ command: "pwd && echo hello > task.txt && echo deliverable > ../out/report.txt", cwd: scratchRoot, timeoutMs: 10_000 });
+    assert.equal(first.code, 0, first.stderr);
+    assert.equal(first.stdout.trim(), scratchRoot);
+    assert.equal(first.scratch.empty, false);
+    assert.equal(first.outFiles.length, 1);
+    assert.equal(first.outFiles[0].path, "report.txt");
+    assert.equal(await rt.resolve(path.join(exportOutRoot, "report.txt"), true), path.join(exportOutRoot, "report.txt"));
+    await rt.clearOut();
+    assert.deepEqual(await rt.scanOut(), []);
+
+    // 同一 /scratch 未变更再执行，签名稳定；修改后签名变化
+    const second = await rt.exec({ command: "ls >/dev/null", cwd: scratchRoot, timeoutMs: 10_000 });
+    assert.equal(second.scratch.signature, first.scratch.signature);
+    const third = await rt.exec({ command: "echo modified >> task.txt", cwd: scratchRoot, timeoutMs: 10_000 });
+    assert.notEqual(third.scratch.signature, first.scratch.signature);
+
+    // 测试 restore 带 reuse 的就地差量恢复（在 /tmp 下创建受信任 stage 目录）
+    writeFileSync(path.join(workRoot, "keep.txt"), "keep");
+    writeFileSync(path.join(workRoot, "old.txt"), "old");
+    const keepHash = await rt.snapshot().then(s => s.files.find(f => f.path === "keep.txt").sha256);
+    const nextBytes = Buffer.from("delta-v2");
+    const deltaHash = createHash("sha256").update(nextBytes).digest("hex");
+    const stageId = `/tmp/sandbox-import-${randomUUID()}`;
+    mkdirSync(stageId, { recursive: true });
+    const stageReal = realpathSync(stageId);
+    try {
+      // 只在 POSIX 系统（stage 真实路径无重写）验证 runtime.restore 严格校验，或用 /tmp 前缀兼容 macOS /private/tmp
+      if (stageReal === stageId) {
+        writeFileSync(path.join(stageId, "delta.txt"), nextBytes);
+        await rt.restore({
+          stage: stageId,
+          reuse: ["keep.txt"],
+          snapshot: {
+            files: [
+              { path: "keep.txt", bytes: 4, sha256: keepHash, mime: "application/octet-stream", mode: 0o644 },
+              { path: "delta.txt", bytes: nextBytes.length, sha256: deltaHash, mime: "application/octet-stream", mode: 0o644 },
+            ],
+            directories: [],
+            totalBytes: 4 + nextBytes.length,
+          },
+        });
+        assert.equal(readFileSync(path.join(workRoot, "keep.txt"), "utf8"), "keep");
+        assert.equal(readFileSync(path.join(workRoot, "delta.txt"), "utf8"), "delta-v2");
+        assert.equal(existsSync(path.join(workRoot, "old.txt")), false);
+      }
+    } finally {
+      rmSync(stageId, { recursive: true, force: true });
+    }
+  } finally {
+    rmSync(sandboxBase, { recursive: true, force: true });
   }
 });

@@ -20,7 +20,7 @@ import type { SubagentCapabilities } from "../subagent/model";
 import { CLOUDFLARE_DELEGATED_INSTRUCTIONS } from "../sandbox/registration";
 
 export type SubagentCodingOperation =
-  | { kind: "exec"; operationId: string; command: string; timeoutMs: number }
+  | { kind: "exec"; operationId: string; command: string; cwd?: string; timeoutMs: number }
   | { kind: "read"; operationId: string; path: string; offset?: number; limit?: number }
   | { kind: "write"; operationId: string; path: string; content: string }
   | { kind: "edit"; operationId: string; path: string; edits: { oldText: string; newText: string }[] };
@@ -49,13 +49,13 @@ export function installDelegatedCapabilities(registry: Registry, host: SubagentC
       return CLOUDFLARE_DELEGATED_INSTRUCTIONS + (access.sandbox ? "分配给你的资源 ID：" + access.sandbox.id + "。同 ID 的 agent 共享文件；只有父 agent 分配的新资源才独立。" : "这是升级前已派出的独立工作区。");
     })],
     tools: [
-    defineTool({ name: "bash", callers: ["tools"], description: "在分配的 Cloudflare 资源执行命令，最长60秒；同 ID 的 agent 共享此工作区。",
-      parameters: Type.Object({ command: Type.String({ minLength: 1 }), timeout: Type.Optional(Type.Number({ minimum: 1, maximum: 60 })) }, { additionalProperties: false }),
-      replay: "unsafe", execute: (args, api) => host.subagentCoding(id, { kind: "exec", operationId: String(api.taskId), command: args.command, timeoutMs: (args.timeout ?? 60) * 1000 }) }),
-    defineTool({ name: "read", callers: ["tools"], structuredOutputSchema: SandboxReadOutput, description: "读取分配的沙箱工作区文本。",
+    defineTool({ name: "bash", callers: ["tools"], description: "在分配的 Cloudflare 资源执行命令（默认 cwd=/scratch，可传 cwd=/work），最长60秒；写入 /out 的产物退出后自动转存 r2://；同 ID 的 agent 共享此工作区。",
+      parameters: Type.Object({ command: Type.String({ minLength: 1 }), cwd: Type.Optional(Type.String({ minLength: 1 })), timeout: Type.Optional(Type.Number({ minimum: 1, maximum: 60 })) }, { additionalProperties: false }),
+      replay: "unsafe", execute: (args, api) => host.subagentCoding(id, { kind: "exec", operationId: String(api.taskId), command: args.command, ...(args.cwd ? { cwd: args.cwd } : {}), timeoutMs: (args.timeout ?? 60) * 1000 }) }),
+    defineTool({ name: "read", callers: ["tools"], structuredOutputSchema: SandboxReadOutput, description: "读取分配的沙箱工作区文本（相对路径默认基于 /scratch）。",
       parameters: Type.Object({ path: Type.String({ minLength: 1 }), offset: Type.Optional(Type.Integer({ minimum: 1 })), limit: Type.Optional(Type.Integer({ minimum: 1 })) }, { additionalProperties: false }),
       replay: "safe", execute: (args, api) => host.subagentCoding(id, { kind: "read", operationId: String(api.taskId), ...args }) }),
-    defineTool({ name: "write", callers: ["tools"], description: "写入分配的沙箱工作区文本。",
+    defineTool({ name: "write", callers: ["tools"], description: "写入分配的沙箱工作区文本（相对路径默认基于 /scratch，长期文件写 /work/...）。",
       parameters: Type.Object({ path: Type.String({ minLength: 1 }), content: Type.String() }, { additionalProperties: false }),
       replay: "unsafe", execute: (args, api) => host.subagentCoding(id, { kind: "write", operationId: String(api.taskId), ...args }) }),
     defineTool({ name: "edit", callers: ["tools"], description: "在分配的沙箱工作区执行精确文本替换。",

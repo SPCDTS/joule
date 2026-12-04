@@ -140,7 +140,12 @@ export class WorkspaceGc {
       const active = archive && `${activePrefix}/archives/${archive.record.id}.tar.zst`;
       candidates = page.objects.filter(object => object.key !== active && object.uploaded.getTime() <= state.startedAt - state.policy.grace).map(object => object.key);
     } else {
-      const recent = new Set((await storage.get<string[]>("workspace:recent") ?? []).map(key => `${activePrefix}/results/${key.slice("workspace:op:".length)}`));
+      const legacyRecent = (await storage.get<string[]>("workspace:recent") ?? []).map(key => `${activePrefix}/results/${key.slice("workspace:op:".length)}`);
+      const hasOpsTable = sql.exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type='table' AND name='workspace_ops'").toArray().length > 0;
+      const sqlRecent = hasOpsTable
+        ? sql.exec<{ op_key: string }>("SELECT op_key FROM workspace_ops WHERE state='committed' AND result_json IS NOT NULL").toArray().map(row => `${activePrefix}/results/${row.op_key.slice("workspace:op:".length)}`)
+        : [];
+      const recent = new Set([...legacyRecent, ...sqlRecent]);
       candidates = page.objects.filter(object => object.uploaded.getTime() <= state.startedAt - Math.max(state.policy.retention, 30 * 86400000) && !recent.has(object.key)).map(object => object.key);
     }
     if (!dryRun && candidates.length) await bucket.delete(candidates);

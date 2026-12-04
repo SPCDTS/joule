@@ -5,7 +5,34 @@ import { WorkspaceGc, type GcOptions } from "./workspace-gc";
 import { FILE_MAX_BYTES, WORKSPACE_MAX_BYTES, sha256 } from "../media/model";
 import { classifyError } from "../shared/diagnostics";
 import { legacyScopePrefix, scopePrefix } from "../media/repository";
-import { SandboxError, type ExecResult, type FileEdit, type ReadResult, type RuntimeSnapshot, type SandboxClient } from "./client";
+import {
+  OUT_ROOT,
+  SCRATCH_ROOT,
+  SandboxError,
+  type ExecResult,
+  type ExportedOutput,
+  type FileEdit,
+  type ReadResult,
+  type RuntimeSnapshot,
+  type SandboxClient,
+} from "./client";
+
+export const WORK_PERSISTENT_LIMIT = 10 * 1024 * 1024;
+export const SCRATCH_TTL_MS = 48 * 3600_000;
+const OUT_MAX_FILES = 10;
+const OUT_MAX_TOTAL_BYTES = 20 * 1024 * 1024;
+const ALLOWED_ENV_NAMES = new Set([".env.example", ".env.sample", ".env.template", ".env.dist", ".env.test"]);
+
+/** 仅用于明文 /work 的敏感落盘拦截；绝不复用进 skill-state 加密通道。 */
+export function findSensitiveWorkPaths(paths: readonly string[]): string[] {
+  return paths.filter(rel => {
+    const base = (rel.split("/").at(-1) ?? "").toLowerCase();
+    if (!base) return false;
+    if (base === ".env" || (base.startsWith(".env.") && !ALLOWED_ENV_NAMES.has(base))) return true;
+    if (base === ".netrc" || base === "cookies.json" || base === "id_rsa" || base === "id_ed25519") return true;
+    return /\.(?:pem|key|p12|pfx|sqlite|sqlite3|sqlite-wal|sqlite-shm)$/.test(base);
+  });
+}
 
 const FileSchema = Type.Object({ path: Type.String({ minLength: 1, maxLength: 1024 }), sha256: Type.String({ pattern: "^[a-f0-9]{64}$" }),
   bytes: Type.Integer({ minimum: 0, maximum: FILE_MAX_BYTES }), mime: Type.String({ maxLength: 200 }), mode: Type.Integer({ minimum: 0, maximum: 511 }) }, { additionalProperties: false });
@@ -26,18 +53,31 @@ export type WorkspaceRunResult = { status: "committed"; persistence: "committed"
   | { status: "failed"; persistence: "failed"; revision: string; error: string; issues?: unknown };
 export type WorkspaceCompareResult = { ok: true; manifest: WorkspaceManifest } | { ok: false; conflict: WorkspaceManifest };
 export type WorkspaceStorage = Pick<DurableObjectStorage, "get" | "put" | "delete" | "sql" | "transaction">;
+type OperationResultRef = { kind: "inline"; value: WorkspaceOperationResult } | { kind: "r2"; key: string };
 type OperationRecord = { fingerprint: string; state: "executing" | "unknown"; revision: string }
-  | { fingerprint: string; state: "committed"; revision: string; result: { kind: "inline"; value: WorkspaceOperationResult } | { kind: "r2"; key: string } }
+  | { fingerprint: string; state: "committed"; revision: string; result: OperationResultRef }
   | { fingerprint: string; state: "expired"; revision: string }
   | { fingerprint: string; state: "failed"; revision: string; error: string; issues?: unknown };
+type OpRow = { op_key: string; fingerprint: string; state: string; revision: string; result_json: string | null; error: string | null; issues_json: string | null; updated_at: number };
+type ScratchRow = { record_json: string; signature: string; updated_at: number; expires_at: number };
 export type WorkspaceArchive = { savedAt: number; revision: string; record: DirectoryBackupRecord };
 export const ARCHIVE = "workspace:archive";
 const ARCHIVE_INTERVAL_MS = 15 * 60_000;
+const OP_RESULT_RETENTION = 32;
+const OP_HISTORY_RETENTION_MS = 30 * 86400_000;
+const OP_HISTORY_MAX_ROWS = 500;
 const HEAD = "workspace:head", EPOCH = "workspace:epoch";
+
 export function relativeWorkPath(raw: string): string {
   const relative = raw.startsWith("/work/") ? raw.slice(6) : raw;
   if (!relative || relative.length > 1024 || relative.includes("\\") || relative.includes("\0") || relative.startsWith("/") || relative.split("/").some(part => !part || part === "." || part === "..")) throw new Error("path_denied");
   return relative;
+}
+function isScratchPath(path: string): boolean {
+  return path === SCRATCH_ROOT || path.startsWith(SCRATCH_ROOT + "/");
+}
+function isNonWorkPath(path: string): boolean {
+  return isScratchPath(path) || path === OUT_ROOT || path.startsWith(OUT_ROOT + "/");
 }
 export function parseManifest(value: unknown): WorkspaceManifest {
   if (!Check(ManifestSchema, value)) throw new Error("invalid_request");
@@ -67,9 +107,18 @@ export function parseManifest(value: unknown): WorkspaceManifest {
 export class WorkspaceManager {
   private queue: Promise<unknown> = Promise.resolve();
   private hydrated = false;
+  private tablesReady = false;
   private nextBackupAttempt = 0;
   private readonly collector: WorkspaceGc;
-  constructor(private readonly deps: { workspace: string; bucket: R2Bucket; storage: WorkspaceStorage; runtime: SandboxClient; resetRuntime(): Promise<unknown>; runtimeReady(): boolean }) {
+  constructor(private readonly deps: {
+    workspace: string;
+    bucket: R2Bucket;
+    storage: WorkspaceStorage;
+    runtime: SandboxClient;
+    resetRuntime(): Promise<unknown>;
+    runtimeReady(): boolean;
+    exportOutput?(relativePath: string, bytes: Uint8Array): Promise<ExportedOutput>;
+  }) {
     this.collector = new WorkspaceGc({ ...deps, prefix: () => this.prefix(), legacyPrefix: () => this.legacyPrefix(), parse: parseManifest });
   }
   serial<T>(work: () => Promise<T>): Promise<T> {
@@ -77,8 +126,97 @@ export class WorkspaceManager {
     this.queue = pending.catch(() => undefined);
     return pending;
   }
+  private ensureTables() {
+    if (this.tablesReady) return;
+    this.deps.storage.sql.exec(`
+      CREATE TABLE IF NOT EXISTS workspace_ops (
+        op_key TEXT PRIMARY KEY,
+        fingerprint TEXT NOT NULL,
+        state TEXT NOT NULL,
+        revision TEXT NOT NULL,
+        result_json TEXT,
+        error TEXT,
+        issues_json TEXT,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS workspace_ops_state_idx ON workspace_ops(state, updated_at);
+      CREATE TABLE IF NOT EXISTS workspace_scratch (
+        id INTEGER PRIMARY KEY CHECK(id = 1),
+        record_json TEXT NOT NULL,
+        signature TEXT NOT NULL,
+        updated_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL
+      );
+    `);
+    this.tablesReady = true;
+  }
+  private async loadOp(opKey: string): Promise<OperationRecord | undefined> {
+    this.ensureTables();
+    const row = this.deps.storage.sql.exec<OpRow>("SELECT * FROM workspace_ops WHERE op_key = ?", opKey).toArray()[0];
+    if (row) {
+      if (row.state === "committed" && row.result_json) {
+        return { fingerprint: row.fingerprint, state: "committed", revision: row.revision, result: JSON.parse(row.result_json) as OperationResultRef };
+      }
+      if (row.state === "failed") {
+        return { fingerprint: row.fingerprint, state: "failed", revision: row.revision, error: row.error ?? "sandbox_error", ...(row.issues_json ? { issues: JSON.parse(row.issues_json) as unknown } : {}) };
+      }
+      if (row.state === "expired") return { fingerprint: row.fingerprint, state: "expired", revision: row.revision };
+      return { fingerprint: row.fingerprint, state: row.state === "unknown" ? "unknown" : "executing", revision: row.revision };
+    }
+    return this.deps.storage.get<OperationRecord>(opKey);
+  }
+  private saveOp(opKey: string, record: OperationRecord, now = Date.now()) {
+    this.ensureTables();
+    const resultJson = record.state === "committed" ? JSON.stringify(record.result) : null;
+    const error = record.state === "failed" ? record.error : null;
+    const issuesJson = record.state === "failed" && record.issues !== undefined ? JSON.stringify(record.issues) : null;
+    this.deps.storage.sql.exec(
+      `INSERT INTO workspace_ops(op_key, fingerprint, state, revision, result_json, error, issues_json, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(op_key) DO UPDATE SET
+         fingerprint = excluded.fingerprint,
+         state = excluded.state,
+         revision = excluded.revision,
+         result_json = excluded.result_json,
+         error = excluded.error,
+         issues_json = excluded.issues_json,
+         updated_at = excluded.updated_at`,
+      opKey, record.fingerprint, record.state, record.revision, resultJson, error, issuesJson, now,
+    );
+  }
+  private async expireOldOps(now = Date.now()) {
+    this.ensureTables();
+    const staleCommitted = this.deps.storage.sql.exec<{ op_key: string; result_json: string }>(
+      `SELECT op_key, result_json FROM workspace_ops
+       WHERE state = 'committed' AND result_json IS NOT NULL
+       ORDER BY rowid DESC LIMIT -1 OFFSET ?`,
+      OP_RESULT_RETENTION,
+    ).toArray();
+    const r2Keys: string[] = [];
+    for (const row of staleCommitted) {
+      this.deps.storage.sql.exec("UPDATE workspace_ops SET state = 'expired', result_json = NULL WHERE op_key = ?", row.op_key);
+      try {
+        const parsed = JSON.parse(row.result_json) as OperationResultRef;
+        if (parsed.kind === "r2") r2Keys.push(parsed.key);
+      } catch { /* ignore malformed historical entry */ }
+    }
+    if (r2Keys.length) {
+      await this.deps.bucket.delete(r2Keys).catch(() => console.error({ event: "workspace_result_cleanup_failed" }));
+    }
+    this.deps.storage.sql.exec(
+      "DELETE FROM workspace_ops WHERE state IN ('expired', 'failed') AND updated_at < ?",
+      now - OP_HISTORY_RETENTION_MS,
+    );
+    this.deps.storage.sql.exec(
+      `DELETE FROM workspace_ops WHERE state IN ('expired', 'failed') AND op_key IN (
+         SELECT op_key FROM workspace_ops ORDER BY rowid DESC LIMIT -1 OFFSET ?
+       )`,
+      OP_HISTORY_MAX_ROWS,
+    );
+  }
   private async prefix(): Promise<string> { return `${await scopePrefix(this.deps.workspace)}/workspace`; }
   private async legacyPrefix(): Promise<string> { return `${await legacyScopePrefix(this.deps.workspace)}/workspace`; }
+  private async scratchPrefix(): Promise<string> { return `${await scopePrefix(this.deps.workspace)}/scratch`; }
   private empty(): WorkspaceManifest { return { schemaVersion: 1, workspace: this.deps.workspace, revision: "0", parentRevision: null, files: [], directories: [], totalBytes: 0 }; }
   private async manifest(revision?: string): Promise<WorkspaceManifest> {
     const requested = revision ?? await this.deps.storage.get<string>(HEAD) ?? "0";
@@ -122,6 +260,8 @@ export class WorkspaceManager {
   private async createFile(path: string, bytes: Uint8Array, operationId: string): Promise<WorkspaceRunResult> {
     const relative = relativeWorkPath(path);
     if (relative.split("/").some(part => [".git", ".wrangler", "node_modules"].includes(part))) throw new Error("path_denied");
+    const sensitive = findSensitiveWorkPaths([relative]);
+    if (sensitive.length) throw new SandboxError("workspace_sensitive_file", sensitive.map(item => ({ path: item, code: "sensitive_file" })));
     const hash = await sha256(bytes), fingerprint = await sha256(JSON.stringify([relative, hash]));
     const receiptKey = "workspace:attachment:" + await sha256(operationId);
     const receipt = await this.deps.storage.get<{ fingerprint: string; revision?: string }>(receiptKey);
@@ -137,6 +277,9 @@ export class WorkspaceManager {
     const file = { path: relative, sha256: hash, bytes: bytes.byteLength, mime: "application/octet-stream", mode: 420 };
     const manifest = existing ? current : parseManifest({ ...current, revision: crypto.randomUUID(), parentRevision: current.revision,
       files: [...current.files, file], directories, totalBytes: current.totalBytes + bytes.byteLength });
+    if (!existing && manifest.totalBytes > WORK_PERSISTENT_LIMIT && manifest.totalBytes > current.totalBytes) {
+      throw new SandboxError("workspace_quota", [{ path: ".", code: "work_persistent_limit", bytes: manifest.totalBytes, limit: WORK_PERSISTENT_LIMIT }]);
+    }
     if (!existing) {
       await this.deps.bucket.put(`${await this.prefix()}/blobs/${hash}`, bytes);
       await this.deps.bucket.put(`${await this.prefix()}/manifests/${manifest.revision}`, JSON.stringify(manifest));
@@ -158,6 +301,66 @@ export class WorkspaceManager {
     });
   }
 
+  private async deleteScratchObject(recordJson: string) {
+    try {
+      const parsed = JSON.parse(recordJson) as DirectoryBackupRecord;
+      if (parsed?.id) await this.deps.bucket.delete(`${await this.scratchPrefix()}/${parsed.id}.tar.zst`);
+    } catch { console.warn({ event: "workspace_scratch_cleanup_failed" }); }
+  }
+  private async restoreScratchOnBoot() {
+    this.ensureTables();
+    const row = this.deps.storage.sql.exec<ScratchRow>("SELECT record_json, signature, updated_at, expires_at FROM workspace_scratch WHERE id = 1").toArray()[0];
+    if (!row) return;
+    if (Date.now() >= row.expires_at) {
+      await this.deleteScratchObject(row.record_json);
+      this.deps.storage.sql.exec("DELETE FROM workspace_scratch WHERE id = 1");
+      return;
+    }
+    if (!this.deps.runtime.restoreScratch) return;
+    try {
+      const record = JSON.parse(row.record_json) as DirectoryBackupRecord;
+      await this.deps.runtime.restoreScratch(record);
+    } catch (error) {
+      console.warn({ event: "workspace_scratch_restore_failed", ...classifyError(error) });
+      this.deps.storage.sql.exec("DELETE FROM workspace_scratch WHERE id = 1");
+    }
+  }
+  private async syncScratch(inlineFingerprint?: { empty: boolean; signature: string }) {
+    if (!this.deps.runtime.backupScratch) return;
+    const fp = inlineFingerprint ?? (this.deps.runtime.scratchFingerprint ? await this.deps.runtime.scratchFingerprint() : undefined);
+    if (!fp) return;
+    this.ensureTables();
+    const existing = this.deps.storage.sql.exec<ScratchRow>("SELECT record_json, signature, updated_at, expires_at FROM workspace_scratch WHERE id = 1").toArray()[0];
+    if (fp.empty) {
+      if (existing) {
+        await this.deleteScratchObject(existing.record_json);
+        this.deps.storage.sql.exec("DELETE FROM workspace_scratch WHERE id = 1");
+      }
+      return;
+    }
+    const now = Date.now();
+    if (existing && existing.signature === fp.signature) {
+      this.deps.storage.sql.exec("UPDATE workspace_scratch SET expires_at = ? WHERE id = 1", now + SCRATCH_TTL_MS);
+      return;
+    }
+    const record = await this.deps.runtime.backupScratch();
+    const nextJson = JSON.stringify(record);
+    this.deps.storage.sql.exec(
+      `INSERT INTO workspace_scratch(id, record_json, signature, updated_at, expires_at) VALUES (1, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET record_json = excluded.record_json, signature = excluded.signature, updated_at = excluded.updated_at, expires_at = excluded.expires_at`,
+      nextJson, fp.signature, now, now + SCRATCH_TTL_MS,
+    );
+    if (existing) {
+      try {
+        const oldRecord = JSON.parse(existing.record_json) as DirectoryBackupRecord;
+        if (oldRecord.id !== record.id) await this.deleteScratchObject(existing.record_json);
+      } catch { /* ignore */ }
+    }
+  }
+  cleanupExpiredScratch(): Promise<{ cleared: boolean }> {
+    return this.serial(() => this.cleanupExpiredScratchImpl());
+  }
+
   private async ensureRuntime(manifest: WorkspaceManifest): Promise<void> {
     if (this.hydrated && this.deps.runtimeReady()) return;
     this.hydrated = false;
@@ -166,22 +369,26 @@ export class WorkspaceManager {
     const runtime = this.deps.runtime;
     const archive = await this.deps.storage.get<WorkspaceArchive>(ARCHIVE);
     let base: WorkspaceManifest | undefined;
+    let workHydrated = false;
     if (archive && runtime.restoreDirectory) {
       try {
         await runtime.restoreDirectory(archive.record);
-        if (archive.revision === manifest.revision) { this.hydrated = true; return; }
-        base = await this.manifest(archive.revision);
+        if (archive.revision === manifest.revision) workHydrated = true;
+        else base = await this.manifest(archive.revision);
       } catch (error) {
         console.warn({ event: "workspace_archive_restore_failed", ...classifyError(error) });
       }
     }
-    await runtime.restore(manifest, file => this.blob(file), base);
-    // 旧工作区和新导入的版本在首次物化后升级，后续冷启动直接恢复一个归档。
-    const next = await this.makeArchive(manifest, base ? archive : undefined);
-    if (next) {
-      await this.deps.storage.put(ARCHIVE, next);
-      await this.discardArchive(archive);
+    if (!workHydrated) {
+      await runtime.restore(manifest, file => this.blob(file), base);
+      // 旧工作区和新导入的版本在首次物化后升级，后续冷启动直接恢复一个归档。
+      const next = await this.makeArchive(manifest, base ? archive : undefined);
+      if (next) {
+        await this.deps.storage.put(ARCHIVE, next);
+        await this.discardArchive(archive);
+      }
     }
+    await this.restoreScratchOnBoot();
     this.hydrated = true;
   }
   private async makeArchive(manifest: WorkspaceManifest, previous?: WorkspaceArchive): Promise<WorkspaceArchive | undefined> {
@@ -204,6 +411,14 @@ export class WorkspaceManager {
   private async commit(snapshot: RuntimeSnapshot, previous: WorkspaceManifest, epoch: number): Promise<WorkspaceManifest> {
     const manifest = parseManifest({ ...snapshot, schemaVersion: 1, workspace: this.deps.workspace, revision: crypto.randomUUID(), parentRevision: previous.revision });
     if (JSON.stringify(snapshot.files) === JSON.stringify(previous.files) && JSON.stringify(snapshot.directories) === JSON.stringify(previous.directories)) return previous;
+    const prevByPath = new Map(previous.files.map(file => [file.path, file.sha256]));
+    const sensitive = findSensitiveWorkPaths(manifest.files.filter(file => prevByPath.get(file.path) !== file.sha256).map(file => file.path));
+    if (sensitive.length) {
+      throw new SandboxError("workspace_sensitive_file", sensitive.map(path => ({ path, code: "sensitive_file" })));
+    }
+    if (manifest.totalBytes > WORK_PERSISTENT_LIMIT && manifest.totalBytes > previous.totalBytes) {
+      throw new SandboxError("workspace_quota", [{ path: ".", code: "work_persistent_limit", bytes: manifest.totalBytes, limit: WORK_PERSISTENT_LIMIT }]);
+    }
     const previousHashes = new Set(previous.files.map(file => file.sha256));
     for (const file of manifest.files) {
       if (previousHashes.has(file.sha256)) continue;
@@ -216,6 +431,29 @@ export class WorkspaceManager {
     await this.deps.bucket.put(`${await this.prefix()}/manifests/${manifest.revision}`, JSON.stringify(manifest), { httpMetadata: { contentType: "application/json" } });
     if (await this.deps.storage.get<number>(EPOCH) !== epoch) throw new Error("workspace_conflict");
     return manifest;
+  }
+  private async collectExecOutputs(exec: ExecResult): Promise<ExecResult> {
+    if (exec.timedOut || exec.code === null) return exec;
+    if (exec.outError) throw new Error(exec.outError);
+    const items = exec.outFiles ?? [];
+    if (!items.length || !this.deps.runtime.readOutBlob || !this.deps.runtime.clearOut || !this.deps.exportOutput) {
+      const { outFiles: _f, outError: _e, scratch: _s, ...clean } = exec;
+      return clean;
+    }
+    if (items.length > OUT_MAX_FILES) throw new Error("output_limit");
+    let totalBytes = 0;
+    const outputs: ExportedOutput[] = [];
+    for (const item of items) {
+      const rel = relativeWorkPath(item.path);
+      totalBytes += item.bytes;
+      if (item.bytes > FILE_MAX_BYTES || totalBytes > OUT_MAX_TOTAL_BYTES) throw new Error("output_limit");
+      const bytes = await this.deps.runtime.readOutBlob(rel);
+      if (bytes.byteLength !== item.bytes || await sha256(bytes) !== item.sha256) throw new Error("blob_corrupt");
+      outputs.push(await this.deps.exportOutput(rel, bytes));
+    }
+    await this.deps.runtime.clearOut();
+    const { outFiles: _f, outError: _e, scratch: _s, ...clean } = exec;
+    return { ...clean, outputs };
   }
   private async execute(operation: WorkspaceOperation): Promise<WorkspaceOperationResult> {
     switch (operation.kind) {
@@ -241,13 +479,14 @@ export class WorkspaceManager {
       const digest = input.operation.kind === "writeBytes" ? await sha256(input.operation.data) : undefined;
       const fingerprint = await sha256(JSON.stringify(input.operation.kind === "writeBytes"
         ? { ...input.operation, data: digest } : input.operation)), key = `workspace:op:${await sha256(input.operationId)}`;
-      const previous = await this.deps.storage.get<OperationRecord>(key);
+      const previous = await this.loadOp(key);
       if (previous) {
         if (previous.fingerprint !== fingerprint) throw new Error("operation_conflict");
         switch (previous.state) {
           case "executing": case "unknown":
             this.hydrated = false;
-            await this.deps.storage.put({ [key]: { ...previous, state: "unknown" }, [EPOCH]: (await this.deps.storage.get<number>(EPOCH) ?? 0) + 1 });
+            this.saveOp(key, { ...previous, state: "unknown" });
+            await this.deps.storage.put(EPOCH, (await this.deps.storage.get<number>(EPOCH) ?? 0) + 1);
             await this.deps.resetRuntime();
             return { status: "unknown", persistence: "unknown", revision: previous.revision, operationId: input.operationId };
           case "expired": return { status: "failed", persistence: "failed", revision: previous.revision, error: "operation_expired" };
@@ -267,51 +506,60 @@ export class WorkspaceManager {
       await this.ensureRuntime(manifest);
       const epoch = (await this.deps.storage.get<number>(EPOCH) ?? 0) + 1;
       await this.deps.storage.put(EPOCH, epoch);
-      await this.deps.storage.put(key, { fingerprint, state: "executing", revision: manifest.revision } satisfies OperationRecord);
+      this.saveOp(key, { fingerprint, state: "executing", revision: manifest.revision });
+      const skipWorkSnapshot = input.operation.kind !== "exec" && isNonWorkPath(input.operation.path);
       let executed = false;
       try {
-        const result = await this.execute(input.operation);
+        const rawResult = await this.execute(input.operation);
         executed = true;
-        const retainedPaths = [...manifest.files.map(file => file.path), ...manifest.directories];
-        const snapshot = await this.deps.runtime.snapshot(retainedPaths);
-        const committed = await this.commit(snapshot, manifest, epoch);
-        const previousArchive = await this.deps.storage.get<WorkspaceArchive>(ARCHIVE);
-        // 每次提交都保存差量，整目录备份限频；旧归档到 head 的差量在恢复时补齐。
-        const archive = await this.makeArchive(committed, previousArchive);
+        const inlineScratch = input.operation.kind === "exec" && "stdout" in rawResult ? rawResult.scratch : undefined;
+        const result = input.operation.kind === "exec" && "stdout" in rawResult
+          ? await this.collectExecOutputs(rawResult)
+          : rawResult;
+        let committed = manifest;
+        let archive: WorkspaceArchive | undefined;
+        let previousArchive: WorkspaceArchive | undefined;
+        if (!skipWorkSnapshot) {
+          const retainedPaths = [...manifest.files.map(file => file.path), ...manifest.directories];
+          const snapshot = await this.deps.runtime.snapshot(retainedPaths);
+          committed = await this.commit(snapshot, manifest, epoch);
+          previousArchive = await this.deps.storage.get<WorkspaceArchive>(ARCHIVE);
+          // 每次提交都保存差量，整目录备份限频；旧归档到 head 的差量在恢复时补齐。
+          archive = await this.makeArchive(committed, previousArchive);
+        }
+        if ((input.operation.kind === "exec" && inlineScratch) || (input.operation.kind !== "exec" && isScratchPath(input.operation.path))) {
+          await this.syncScratch(inlineScratch);
+        }
         const resultKey = `${await this.prefix()}/results/${await sha256(input.operationId)}`;
         const encodedResult = JSON.stringify(result);
-        const storedResult: Extract<OperationRecord, { state: "committed" }>["result"] = new TextEncoder().encode(encodedResult).length <= 32768 ? { kind: "inline", value: result } : { kind: "r2", key: resultKey };
+        const storedResult: OperationResultRef = new TextEncoder().encode(encodedResult).length <= 32768 ? { kind: "inline", value: result } : { kind: "r2", key: resultKey };
         if (storedResult.kind === "r2") await this.deps.bucket.put(resultKey, encodedResult, { httpMetadata: { contentType: "application/json" } });
-        const recent = await this.deps.storage.get<string[]>("workspace:recent") ?? [];
-        recent.push(key);
-        const expiredKey = recent.length > 32 ? recent.shift() : undefined;
         await this.deps.storage.transaction(async tx => {
           if (await tx.get<number>(EPOCH) !== epoch) throw new Error("workspace_conflict");
-          await tx.put({ ...(archive ? { [ARCHIVE]: archive } : {}), [HEAD]: committed.revision, [key]: { fingerprint, state: "committed", revision: committed.revision, result: storedResult } satisfies OperationRecord, "workspace:recent": recent });
+          if (archive || committed.revision !== manifest.revision) {
+            await tx.put({ ...(archive ? { [ARCHIVE]: archive } : {}), [HEAD]: committed.revision });
+          }
         });
+        this.saveOp(key, { fingerprint, state: "committed", revision: committed.revision, result: storedResult });
+        await this.expireOldOps();
         if (archive) await this.discardArchive(previousArchive);
-        if (expiredKey) {
-          try {
-            const expired = await this.deps.storage.get<OperationRecord>(expiredKey);
-            if (expired?.state === "committed") {
-              await this.deps.storage.put(expiredKey, { fingerprint: expired.fingerprint, state: "expired", revision: expired.revision } satisfies OperationRecord);
-              if (expired.result.kind === "r2") await this.deps.bucket.delete(expired.result.key);
-            }
-          } catch { console.error({ event: "workspace_result_cleanup_failed" }); }
-        }
         return { status: "committed", persistence: "committed", revision: committed.revision, result };
       } catch (error) {
         this.hydrated = false;
         const code = error instanceof Error ? error.message : "sandbox_error";
         if (!executed && code === "sandbox_unavailable" && input.operation.kind === "exec") {
-          await this.deps.storage.put(key, { fingerprint, state: "unknown", revision: manifest.revision } satisfies OperationRecord);
+          this.saveOp(key, { fingerprint, state: "unknown", revision: manifest.revision });
           // 原生执行中断时助手可能还未收尾；先销毁容器，不能让后台写入进入后续快照。
           await this.deps.resetRuntime();
           return { status: "unknown", persistence: "unknown", revision: manifest.revision, operationId: input.operationId };
         }
-        const failure = { fingerprint, state: "failed", revision: manifest.revision, error: executed && !["workspace_quota", "blob_corrupt", "workspace_conflict"].includes(code) ? "persistence_failed" : code,
-          ...(error instanceof SandboxError && error.issues !== undefined ? { issues: error.issues } : {}) } satisfies OperationRecord;
-        await this.deps.storage.put(key, failure);
+        const passthrough = ["workspace_quota", "blob_corrupt", "workspace_conflict", "workspace_sensitive_file", "output_limit"];
+        const failure = {
+          fingerprint, state: "failed", revision: manifest.revision,
+          error: executed && !passthrough.includes(code) ? "persistence_failed" : code,
+          ...(error instanceof SandboxError && error.issues !== undefined ? { issues: error.issues } : {}),
+        } satisfies OperationRecord;
+        this.saveOp(key, failure);
         // 容器里未提交的文件不可冒充成功，也不能留给下一条命令继续使用。
         await this.deps.resetRuntime();
         return { status: "failed", persistence: "failed", revision: manifest.revision, error: failure.error, ...("issues" in failure ? { issues: failure.issues } : {}) };
@@ -324,7 +572,20 @@ export class WorkspaceManager {
   resetRuntime(): Promise<{ reset: boolean }> {
     return this.serial(async () => { this.hydrated = false; await this.deps.storage.put(EPOCH, (await this.deps.storage.get<number>(EPOCH) ?? 0) + 1); return { reset: Boolean(await this.deps.resetRuntime()) }; });
   }
-  gc(options: GcOptions = {}) { return this.serial(() => this.collector.run(options)); }
+  gc(options: GcOptions = {}) {
+    return this.serial(async () => {
+      if (options.dryRun === false) await this.cleanupExpiredScratchImpl();
+      return this.collector.run(options);
+    });
+  }
+  private async cleanupExpiredScratchImpl() {
+    this.ensureTables();
+    const row = this.deps.storage.sql.exec<ScratchRow>("SELECT record_json, expires_at FROM workspace_scratch WHERE id = 1").toArray()[0];
+    if (!row || Date.now() < row.expires_at) return { cleared: false };
+    await this.deleteScratchObject(row.record_json);
+    this.deps.storage.sql.exec("DELETE FROM workspace_scratch WHERE id = 1");
+    return { cleared: true };
+  }
   resumeGc() { return this.serial(() => this.collector.resume()); }
   importSnapshot(input: { manifest: WorkspaceManifest; expectedRevision: string; paths?: string[]; operationId?: string }): Promise<WorkspaceCompareResult> {
     return this.serial(async () => {
