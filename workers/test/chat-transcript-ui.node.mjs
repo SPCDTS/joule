@@ -739,8 +739,8 @@ test("管理台接入 Health Dock、诊断日志、告警 Ack/Resolve、用量�
         requests: { detailBytes: 1024, maxDetailBytes: 128 * 1024 * 1024, detailUtilization: 0.5, recentErrors1h: 2, recentWarns1h: 1, latencyMs: 5 },
         r2: { status: "ready" },
         mcp: [
-          { server: "github", enabled: true, login: "ok", tools: 29, health: { calls: 8, failed: 8, lastCallOk: false, consecutiveFailures: 8, lastError: "not_started:auth_failed" } },
-          { server: "cs2-workshop", enabled: true, login: "ok", tools: 9, health: { calls: 0, failed: 0, catalogStatus: "error", catalogCode: "transport_error" } },
+          { server: "github", enabled: true, login: "ok", tools: 29, issue: "not_started:auth_failed", health: { calls: 8, failed: 8, lastCallOk: false, consecutiveFailures: 8, lastError: "not_started:auth_failed" } },
+          { server: "cs2-workshop", enabled: true, login: "ok", tools: 9, issue: "transport_error", health: { calls: 0, failed: 0, catalogStatus: "error", catalogCode: "transport_error" } },
         ],
       });
     }

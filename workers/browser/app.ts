@@ -295,18 +295,9 @@ export function renderHealth(report: C.HealthReport) {
       note = `活跃告警 ${report.alerts.active}（未确认 ${report.alerts.unacked}）`;
     } else if (k === "mcp" && Array.isArray(report.mcp)) {
       const enabled = report.mcp.filter(item => item.enabled);
-      const issues: string[] = [];
-      for (const item of enabled) {
-        if (item.login === "error") {
-          issues.push(`${item.server}: 鉴权失败`);
-        } else if (item.login === "ok") {
-          if (item.health?.catalogStatus === "error" || item.health?.catalogStatus === "restore_rejected") {
-            issues.push(`${item.server}: ${item.health.catalogCode ?? item.health.catalogStatus}`);
-          } else if (item.health?.lastCallOk === false && ((item.health.consecutiveFailures ?? 0) >= 2 || /auth_(failed|required)/.test(item.health.lastError ?? ""))) {
-            issues.push(`${item.server}: ${item.health.lastError ?? "调用失败"}`);
-          }
-        }
-      }
+      const issues = enabled
+        .filter(item => item.issue)
+        .map(item => `${item.server}: ${item.issue === "auth_error" ? "鉴权失败" : item.issue}`);
       if (issues.length) {
         const shown = issues.slice(0, 2).join(" · ");
         note = issues.length > 2 ? `${shown} 等 ${issues.length} 项` : shown;

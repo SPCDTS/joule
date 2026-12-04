@@ -602,7 +602,8 @@ export class RequestsDO extends DurableObject<Env> {
     const hasRows = this.ctx.storage.sql.exec<{ present: number }>(`SELECT
       EXISTS(SELECT 1 FROM requests) OR EXISTS(SELECT 1 FROM tool_traces) OR EXISTS(SELECT 1 FROM agent_activity)
       OR EXISTS(SELECT 1 FROM ops_logs) OR EXISTS(SELECT 1 FROM turn_timings) OR EXISTS(SELECT 1 FROM codemode_catalogs) AS present`).one().present;
-    if (hasRows) await this.ctx.storage.setAlarm(more ? now + 1000 : Math.max(now + 1000, lastFullPruneAt + 3600_000));
+    const after = Date.now();
+    if (hasRows) await this.ctx.storage.setAlarm(more ? after + 1000 : Math.max(after + 1000, lastFullPruneAt + 3600_000));
   }
   private filter(q: RequestFilters) {
     const where = ["started >= ?", "started <= ?"], args: (string | number)[] = [q.since, q.until];

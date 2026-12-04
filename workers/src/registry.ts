@@ -754,7 +754,10 @@ export class RegistryDO extends DurableObject<Env> {
       if (rejectedToken === undefined && (row.expires_at === null || row.expires_at > Date.now() + 60_000)) return token;
       if (!row.refresh_token) {
         if (rejectedToken === undefined && row.expires_at !== null && row.expires_at > Date.now()) return token;
-        if (rejectedToken !== undefined) await this.ctx.storage.put(`oauth_error:${serverId}`, "access_rejected");
+        if (rejectedToken !== undefined) {
+          this.deleteToken(server);
+          await this.ctx.storage.put(`oauth_error:${serverId}`, "access_rejected");
+        }
         throw new OAuthFailure("auth_required");
       }
       try {

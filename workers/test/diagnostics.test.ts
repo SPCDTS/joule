@@ -620,7 +620,7 @@ describe("diagnostics core", () => {
       });
       expect((await healthReport(env)).components.sandbox).toBe("degraded");
 
-      // 5. 验证 concurrent healthReport() 单飞合并与 components.mcp 真实状态感知 + 恢复。
+      // 5. 验证并发 healthReport() 各请求独立执行（不跨请求共享活跃 I/O Promise）与 components.mcp 真实状态感知 + 恢复。
       const spyCallsBefore = sandboxSpy.mock.calls.length;
       sandboxSpy.mockResolvedValue({
         status: "stopped", bootCount: 2, lastBootMs: 100, lastBootAt: 3000,
@@ -629,14 +629,34 @@ describe("diagnostics core", () => {
         outExportFailures: 0, lastOutExportFailureAt: null,
       });
       const [c1, c2] = await Promise.all([healthReport(env), healthReport(env)]);
-      expect(c1).toBe(c2);
-      expect(sandboxSpy.mock.calls.length - spyCallsBefore).toBe(1);
-      await healthReport(env);
+      expect(c1).not.toBe(c2);
       expect(sandboxSpy.mock.calls.length - spyCallsBefore).toBe(2);
 
-      // mcpHealth 统计 lastCallOk / consecutiveFailures，并将异常 MCP 服务反映到 components.mcp 与自动恢复。
+      // 本地拦截/参数校验拒绝仅计入 failed，不触发 lastCallOk=false 或 components.mcp 降级。
       const tNow = Date.now();
       await env.THREAD.getByName("owner").syncAdminView("owner");
+      const statusSpy = vi.spyOn(RegistryDO.prototype, "status").mockResolvedValue([
+        { server: "notion", enabled: true, credential: "oauth", login: "ok" },
+        { server: "cs2-workshop", enabled: true, credential: "static", login: "ok" },
+      ]);
+      await runInDurableObject(env.THREAD.getByName("owner"), async (_inst, state) => {
+        state.storage.sql.exec("DELETE FROM events WHERE kind IN ('mcp_call','mcp_catalog')");
+        state.storage.sql.exec("INSERT INTO events(at, kind, detail) VALUES (?, 'mcp_call', ?)", tNow - 900, JSON.stringify({ server: "notion", tool: "search", ms: 40, result: "ok" }));
+        state.storage.sql.exec("INSERT INTO events(at, kind, detail) VALUES (?, 'mcp_call', ?)", tNow - 850, JSON.stringify({ server: "notion", tool: "fetch", ms: 5, result: "invalid_arguments" }));
+        state.storage.sql.exec("INSERT INTO events(at, kind, detail) VALUES (?, 'mcp_call', ?)", tNow - 800, JSON.stringify({ server: "notion", tool: "fetch", ms: 5, result: "denied" }));
+        state.storage.sql.exec("INSERT INTO events(at, kind, detail) VALUES (?, 'mcp_call', ?)", tNow - 750, JSON.stringify({ server: "notion", tool: "fetch", ms: 5, result: "tool_retired" }));
+        state.storage.sql.exec("INSERT INTO events(at, kind, detail) VALUES (?, 'mcp_call', ?)", tNow - 700, JSON.stringify({ server: "notion", tool: "fetch", ms: 5, result: "operation_conflict" }));
+      });
+      await env.THREAD.getByName("owner").syncAdminView("owner");
+      const hLocalOnly = await threadView(env, "owner").mcpHealth();
+      expect(hLocalOnly.notion).toMatchObject({ calls: 5, failed: 4, lastCallOk: true, consecutiveFailures: 0 });
+      expect(hLocalOnly.notion?.lastError).toBeUndefined();
+      const localReport = await healthReport(env);
+      expect(localReport.components.mcp).toBe("ready");
+      expect(localReport.mcp?.find(m => m.server === "notion")?.issue).toBeUndefined();
+      statusSpy.mockRestore();
+
+      // mcpHealth 统计服务端故障 lastCallOk / consecutiveFailures，并将异常 MCP 服务反映到 components.mcp、mcp[].issue 与自动恢复。
       await runInDurableObject(env.THREAD.getByName("owner"), async (_inst, state) => {
         state.storage.sql.exec("DELETE FROM events WHERE kind IN ('mcp_call','mcp_catalog')");
         state.storage.sql.exec("INSERT INTO events(at, kind, detail) VALUES (?, 'mcp_catalog', ?)", tNow - 600, JSON.stringify({ server: "cs2-workshop", status: "error", code: "transport_error" }));
@@ -655,7 +675,10 @@ describe("diagnostics core", () => {
         { server: "notion", enabled: true, credential: "oauth", login: "ok" },
         { server: "cs2-workshop", enabled: true, credential: "static", login: "ok" },
       ]);
-      expect((await healthReport(env)).components.mcp).toBe("degraded");
+      const degradedReport = await healthReport(env);
+      expect(degradedReport.components.mcp).toBe("degraded");
+      expect(degradedReport.mcp?.find(m => m.server === "notion")?.issue).toBe("not_started:timeout");
+      expect(degradedReport.mcp?.find(m => m.server === "cs2-workshop")?.issue).toBe("transport_error");
 
       await runInDurableObject(env.THREAD.getByName("owner"), async (_inst, state) => {
         state.storage.sql.exec("INSERT INTO events(at, kind, detail) VALUES (?, 'mcp_catalog', ?)", tNow - 100, JSON.stringify({ server: "cs2-workshop", status: "ok", tools: 9 }));
@@ -665,7 +688,10 @@ describe("diagnostics core", () => {
       const hRecover = await threadView(env, "owner").mcpHealth();
       expect(hRecover.notion).toMatchObject({ calls: 4, failed: 2, lastCallOk: true, consecutiveFailures: 0, lastError: "not_started:timeout" });
       expect(hRecover["cs2-workshop"]).toMatchObject({ catalogStatus: "ok" });
-      expect((await healthReport(env)).components.mcp).toBe("ready");
+      const recoveredReport = await healthReport(env);
+      expect(recoveredReport.components.mcp).toBe("ready");
+      expect(recoveredReport.mcp?.find(m => m.server === "notion")?.issue).toBeUndefined();
+      expect(recoveredReport.mcp?.find(m => m.server === "cs2-workshop")?.issue).toBeUndefined();
     });
   });
 });

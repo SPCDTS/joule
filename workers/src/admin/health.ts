@@ -7,11 +7,9 @@ const R2_PROBE_TTL_MS = 300_000;
 const SANDBOX_RECENT_FAILURE_MS = 15 * 60 * 1000;
 
 let cachedR2Probe: { checkedAt: number; state: HealthState } | undefined;
-let inFlightHealthReports = new WeakMap<Env, Promise<Awaited<ReturnType<typeof computeHealthReport>>>>();
 
 export function resetHealthProbeCacheForTest(): void {
   cachedR2Probe = undefined;
-  inFlightHealthReports = new WeakMap();
 }
 
 async function withTimeout<T>(work: Promise<T>, fallback: T, ms = HEALTH_TIMEOUT_MS): Promise<T> {
@@ -70,16 +68,7 @@ export function mcpServerIssue(
 
 /** 管理员详情查询；公开存活探针不进入这里，也不读取任何 DO。 */
 export async function healthReport(env: Env, options: { timeoutMs?: number } = {}) {
-  if (options.timeoutMs === undefined) {
-    const existing = inFlightHealthReports.get(env);
-    if (existing) return existing;
-    const pending = computeHealthReport(env, HEALTH_TIMEOUT_MS).finally(() => {
-      if (inFlightHealthReports.get(env) === pending) inFlightHealthReports.delete(env);
-    });
-    inFlightHealthReports.set(env, pending);
-    return pending;
-  }
-  return computeHealthReport(env, options.timeoutMs);
+  return computeHealthReport(env, options.timeoutMs ?? HEALTH_TIMEOUT_MS);
 }
 
 async function computeHealthReport(env: Env, timeoutMs: number) {
@@ -121,6 +110,16 @@ async function computeHealthReport(env: Env, timeoutMs: number) {
     ("lastScratchRestoreFailureAt" in sandbox && typeof sandbox.lastScratchRestoreFailureAt === "number" && now - sandbox.lastScratchRestoreFailureAt < SANDBOX_RECENT_FAILURE_MS)
     || ("lastOutExportFailureAt" in sandbox && typeof sandbox.lastOutExportFailureAt === "number" && now - sandbox.lastOutExportFailureAt < SANDBOX_RECENT_FAILURE_MS);
   const sandboxIssue = sandboxExitedUnrecovered || sandboxRecentStorageFailure;
+  const mcp = accounts?.map(account => {
+    const health = mcpHealth?.[account.server];
+    const issue = mcpServerIssue(account, health);
+    return {
+      ...account,
+      tools: counts === null ? null : counts[account.server] ?? 0,
+      ...(health ? { health } : {}),
+      ...(issue ? { issue } : {}),
+    };
+  }) ?? null;
   const components = {
     worker: "ready",
     bridge: bridge === undefined ? "unavailable" : bridge.connected ? ((bridge.sendRules?.length ?? 0) > 0 ? "degraded" : "ready") : "degraded",
@@ -130,7 +129,7 @@ async function computeHealthReport(env: Env, timeoutMs: number) {
     events: "error" in events ? "unavailable" : events.sources.some(s => s.degraded || s.paused) ? "degraded" : "ready",
     schedule: "error" in schedule ? "unavailable" : schedule.paused > 0 ? "degraded" : "ready",
     sandbox: sandbox.status === "unavailable" ? "degraded" : sandboxIssue ? "degraded" : "ready",
-    mcp: accounts === null ? "unavailable" : accounts.some(a => mcpServerIssue(a, mcpHealth?.[a.server]) !== undefined) ? "degraded" : "ready",
+    mcp: mcp === null ? "unavailable" : mcp.some(a => a.issue !== undefined) ? "degraded" : "ready",
   } satisfies Record<"worker" | "bridge" | "model" | "requests" | "r2" | "events" | "schedule" | "sandbox" | "mcp", HealthState>;
 
   const coreDead = components.bridge === "unavailable" && components.model === "unavailable" && components.requests === "unavailable";
@@ -151,11 +150,7 @@ async function computeHealthReport(env: Env, timeoutMs: number) {
     sendRules,
     requests,
     r2: { status: r2 },
-    mcp: accounts?.map(account => ({
-      ...account,
-      tools: counts === null ? null : counts[account.server] ?? 0,
-      ...(mcpHealth?.[account.server] ? { health: mcpHealth[account.server] } : {}),
-    })) ?? null,
+    mcp,
     schedule,
     events,
     sandbox,

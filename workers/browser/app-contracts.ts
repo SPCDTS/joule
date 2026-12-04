@@ -153,6 +153,7 @@ export const HealthReport = Type.Object({
     enabled: Type.Boolean(),
     login: Type.String(),
     tools: Type.Union([Type.Number(), Type.Null()]),
+    issue: Type.Optional(Type.String()),
     health: Type.Optional(Type.Object({
       calls: Type.Number(),
       failed: Type.Number(),

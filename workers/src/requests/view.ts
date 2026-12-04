@@ -14,6 +14,7 @@ import { safeChatText, transcriptChat, type ChatRow } from "./chat-transcript";
 import type { ProjectionStore, ViewInfo } from "./projection";
 export type EventQuery = { kind?: string; result?: string; excludeTurnId?: string; since?: number; before?: number; limit: number };
 export type AuditEvent = { id: number; at: number; kind: string; detail: unknown };
+const MCP_SERVER_FAILURE_RESULTS = new Set(["not_started", "outcome_unknown", "remote_error", "result_rejected"]);
 const EVENT_RESULT_PATH: Record<string, string> = {
   mcp_call: "$.result",
   mcp_catalog: "$.status",
@@ -173,13 +174,15 @@ export class AgentReadView {
       }
       const result = typeof detail.result === "string" ? detail.result : "unknown";
       const ok = result === "ok" || result === "receipt" || result === "approval_pending";
-      if (item.lastCallOk === undefined) item.lastCallOk = ok;
-      if (!ok) {
-        item.failed++;
+      const serverFailure = MCP_SERVER_FAILURE_RESULTS.has(result);
+      if (!ok) item.failed++;
+      if (ok) {
+        if (item.lastCallOk === undefined) item.lastCallOk = true;
+        item.streakOpen = false;
+      } else if (serverFailure) {
+        if (item.lastCallOk === undefined) item.lastCallOk = false;
         if (item.streakOpen) item.consecutiveFailures++;
         item.lastError ??= typeof detail.code === "string" ? `${result}:${detail.code}` : result;
-      } else {
-        item.streakOpen = false;
       }
     }
     return Object.fromEntries(Object.entries(stats).map(([server, s]) => [server, {
