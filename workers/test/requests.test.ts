@@ -1142,4 +1142,112 @@ describe("requests tool execution", () => {
       expect(left).toBe(0);
     });
   });
+
+  it("turnProgress 命中局部索引返回活跃态与最新 update_steps，且 alarm() 将 1 秒增量裁剪与每小时全量清理分离", async () => {
+    const store = env.REQUESTS.getByName("main"), now = Date.now();
+    // 1. 写入运行中请求、运行中工具、主线程 update_steps（含 error 与 subagent 干扰项）
+    const arg = { text: "{}", chars: 2, truncated: false };
+    await store.record({
+      request: {
+        id: "prog-req-running",
+        startedAt: now - 2000,
+        endedAt: null,
+        durationMs: null,
+        thread: "owner",
+        actor: "thread",
+        binding: { turnId: "turn:prog-active", inputId: "msg:prog-active", generation: 0 },
+        purpose: "conversation",
+        provider: "faux",
+        model: "test",
+        status: "running",
+        inputTokens: null,
+        outputTokens: null,
+        cacheRead: null,
+        cacheWrite: null,
+        reasoningTokens: null,
+        contextWindow: 1000,
+      },
+      context: snapshot({ messages: [] }),
+    });
+    await store.recordTool({
+      id: "prog-tool-steps-ok",
+      thread: "owner",
+      actor: "thread",
+      binding: { turnId: "turn:prog-done", inputId: "msg:prog-done", generation: 0 },
+      callId: "c-steps-1",
+      name: "update_steps",
+      startedAt: now - 3000,
+      endedAt: now - 2900,
+      status: "done",
+      arguments: arg,
+      steps: [{ title: "第一步", status: "done" }, { title: "第二步", status: "in_progress" }],
+    });
+    await store.recordTool({
+      id: "prog-tool-steps-err",
+      thread: "owner",
+      actor: "thread",
+      binding: { turnId: "turn:prog-done", inputId: "msg:prog-done", generation: 0 },
+      callId: "c-steps-2",
+      name: "update_steps",
+      startedAt: now - 2500,
+      endedAt: now - 2400,
+      status: "error",
+      arguments: arg,
+      steps: [{ title: "错误步骤", status: "failed" }],
+    });
+    await store.recordTool({
+      id: "prog-tool-steps-sub",
+      thread: "owner",
+      actor: "subagent:1",
+      binding: { turnId: "turn:prog-done", inputId: "msg:prog-done", generation: 0 },
+      callId: "c-steps-3",
+      name: "update_steps",
+      startedAt: now - 2000,
+      endedAt: now - 1900,
+      status: "done",
+      arguments: arg,
+      steps: [{ title: "子代理步骤", status: "done" }],
+    });
+    await store.recordTool({
+      id: "prog-tool-other",
+      thread: "owner",
+      actor: "thread",
+      binding: { turnId: "turn:prog-idle", inputId: "msg:prog-idle", generation: 0 },
+      callId: "c-other",
+      name: "read_file",
+      startedAt: now - 1500,
+      endedAt: now - 1400,
+      status: "done",
+      arguments: arg,
+    });
+
+    const progress = await store.turnProgress("owner", ["turn:prog-active", "turn:prog-done", "turn:prog-idle"]);
+    expect(progress).toEqual([
+      { turnId: "turn:prog-active", active: true, steps: [] },
+      { turnId: "turn:prog-done", active: false, steps: [{ title: "第一步", status: "done" }, { title: "第二步", status: "in_progress" }] },
+    ]);
+
+    await runInDurableObject(store, (_instance, state) => {
+      const sql = state.storage.sql;
+      const planReq = sql.exec<{ detail: string }>("EXPLAIN QUERY PLAN SELECT thread, turn_id FROM requests WHERE status='running'").toArray().map(r => r.detail).join(" ");
+      const planTool = sql.exec<{ detail: string }>("EXPLAIN QUERY PLAN SELECT thread, turn_id FROM tool_traces WHERE json_extract(record,'$.status')='running'").toArray().map(r => r.detail).join(" ");
+      const planSteps = sql.exec<{ detail: string }>(`EXPLAIN QUERY PLAN SELECT json_extract(k.record,'$.steps') FROM tool_traces k WHERE k.thread=? AND k.turn_id=? AND json_extract(k.record,'$.name')='update_steps' AND COALESCE(json_extract(k.record,'$.actor'),'thread')='thread' AND json_extract(k.record,'$.status')!='error' AND json_type(k.record,'$.steps')='array' ORDER BY k.started DESC LIMIT 1`, "owner", "turn:prog-done").toArray().map(r => r.detail).join(" ");
+      expect(planReq).toContain("requests_running_idx");
+      expect(planTool).toContain("tool_traces_running_idx");
+      expect(planSteps).toContain("tool_traces_update_steps");
+    });
+
+    // 2. 首次 alarm 执行全量 prune 并写入 requests:lastFullPruneAt；1 小时内再次触发 alarm 仅运行增量 retention.trim()
+    expect(await runDurableObjectAlarm(store)).toBe(true);
+    await runInDurableObject(store, async (_instance, state) => {
+      const stamp = await state.storage.get<number>("requests:lastFullPruneAt");
+      expect(typeof stamp).toBe("number");
+      state.storage.sql.exec("INSERT INTO codemode_catalogs(digest,updated,bytes,payload) VALUES('expired-test',?,2,'{}')", now - 8 * 86400_000);
+    });
+    expect(await runDurableObjectAlarm(store)).toBe(true);
+    await runInDurableObject(store, (_instance, state) => {
+      // 未到每小时全量 prune 间隔，增量 trim 不会扫删 codemode_catalogs
+      expect(state.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM codemode_catalogs WHERE digest='expired-test'").one().n).toBe(1);
+    });
+  });
 });

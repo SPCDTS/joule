@@ -139,20 +139,23 @@ export class AgentReadView {
 
   async mcpHealth(windowMs = 86_400_000): Promise<Record<string, {
     calls: number; failed: number; avgMs: number | null; maxMs: number | null; lastCallAt: number | null;
-    lastError?: string; catalogStatus?: string; catalogCode?: string;
+    lastCallOk?: boolean; consecutiveFailures?: number; lastError?: string; catalogStatus?: string; catalogCode?: string;
   }>> {
     await this.initialize();
     const rows = await this.database.all<{ at: number; kind: string; detail: string }>(
       "SELECT at, kind, detail FROM events WHERE kind IN ('mcp_call', 'mcp_catalog') AND at >= ? ORDER BY rowid DESC LIMIT 500",
       Date.now() - Math.max(60_000, windowMs),
     );
-    const stats: Record<string, { calls: number; measuredCalls: number; failed: number; totalMs: number; maxMs: number | null; lastCallAt: number | null; lastError?: string; catalogStatus?: string; catalogCode?: string }> = {};
+    const stats: Record<string, {
+      calls: number; measuredCalls: number; failed: number; totalMs: number; maxMs: number | null; lastCallAt: number | null;
+      lastCallOk?: boolean; consecutiveFailures: number; streakOpen: boolean; lastError?: string; catalogStatus?: string; catalogCode?: string;
+    }> = {};
     for (const row of rows) {
       let detail: Record<string, unknown>;
       try { detail = JSON.parse(row.detail) as Record<string, unknown>; } catch { continue; }
       const server = typeof detail.server === "string" ? detail.server : undefined;
       if (!server) continue;
-      const item = stats[server] ??= { calls: 0, measuredCalls: 0, failed: 0, totalMs: 0, maxMs: null, lastCallAt: null };
+      const item = stats[server] ??= { calls: 0, measuredCalls: 0, failed: 0, totalMs: 0, maxMs: null, lastCallAt: null, consecutiveFailures: 0, streakOpen: true };
       if (row.kind === "mcp_catalog") {
         if (item.catalogStatus === undefined && typeof detail.status === "string") {
           item.catalogStatus = detail.status;
@@ -169,13 +172,19 @@ export class AgentReadView {
         item.maxMs = item.maxMs === null ? ms : Math.max(item.maxMs, ms);
       }
       const result = typeof detail.result === "string" ? detail.result : "unknown";
-      if (result !== "ok" && result !== "receipt" && result !== "approval_pending") {
+      const ok = result === "ok" || result === "receipt" || result === "approval_pending";
+      if (item.lastCallOk === undefined) item.lastCallOk = ok;
+      if (!ok) {
         item.failed++;
+        if (item.streakOpen) item.consecutiveFailures++;
         item.lastError ??= typeof detail.code === "string" ? `${result}:${detail.code}` : result;
+      } else {
+        item.streakOpen = false;
       }
     }
     return Object.fromEntries(Object.entries(stats).map(([server, s]) => [server, {
       calls: s.calls, failed: s.failed, avgMs: s.measuredCalls > 0 ? Math.round(s.totalMs / s.measuredCalls) : null, maxMs: s.maxMs, lastCallAt: s.lastCallAt,
+      ...(s.lastCallOk !== undefined ? { lastCallOk: s.lastCallOk, consecutiveFailures: s.consecutiveFailures } : {}),
       ...(s.lastError ? { lastError: s.lastError } : {}), ...(s.catalogStatus ? { catalogStatus: s.catalogStatus } : {}), ...(s.catalogCode ? { catalogCode: s.catalogCode } : {}),
     }]));
   }

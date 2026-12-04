@@ -165,6 +165,7 @@ export class RequestsDO extends DurableObject<Env> {
     sql.exec("CREATE INDEX IF NOT EXISTS tool_traces_actor_call ON tool_traces(thread,COALESCE(json_extract(record,'$.actor'),'thread'),call_id,started)");
     sql.exec("CREATE INDEX IF NOT EXISTS requests_actor_started ON requests(thread,json_extract(record,'$.actor'),started,id)");
     sql.exec("CREATE INDEX IF NOT EXISTS requests_turn ON requests(thread,turn_id)");
+    sql.exec("CREATE INDEX IF NOT EXISTS tool_traces_update_steps ON tool_traces(thread,turn_id,started DESC) WHERE json_extract(record,'$.name') = 'update_steps' AND COALESCE(json_extract(record,'$.actor'),'thread') = 'thread' AND json_extract(record,'$.status') != 'error'");
     ensureSnapshotBlobSchema(sql);
     this.mainSchemaReady = true;
   }
@@ -588,11 +589,20 @@ export class RequestsDO extends DurableObject<Env> {
     // 主账本的保留策略由实例身份决定，即使同库意外出现 Pi 表也必须回收。
     if (!this.ctx.id.equals(this.env.REQUESTS.idFromName("main"))) return;
     this.ensureMainSchema();
-    const more = this.prune();
+    const now = Date.now();
+    let lastFullPruneAt = (await this.ctx.storage.get<number>("requests:lastFullPruneAt")) ?? 0;
+    let more = false;
+    if (now - lastFullPruneAt >= 3600_000) {
+      more = this.prune();
+      lastFullPruneAt = now;
+      await this.ctx.storage.put("requests:lastFullPruneAt", now);
+    } else {
+      more = this.retention().trim();
+    }
     const hasRows = this.ctx.storage.sql.exec<{ present: number }>(`SELECT
       EXISTS(SELECT 1 FROM requests) OR EXISTS(SELECT 1 FROM tool_traces) OR EXISTS(SELECT 1 FROM agent_activity)
       OR EXISTS(SELECT 1 FROM ops_logs) OR EXISTS(SELECT 1 FROM turn_timings) OR EXISTS(SELECT 1 FROM codemode_catalogs) AS present`).one().present;
-    if (hasRows) await this.ctx.storage.setAlarm(Date.now() + (more ? 1000 : 3600_000));
+    if (hasRows) await this.ctx.storage.setAlarm(more ? now + 1000 : Math.max(now + 1000, lastFullPruneAt + 3600_000));
   }
   private filter(q: RequestFilters) {
     const where = ["started >= ?", "started <= ?"], args: (string | number)[] = [q.since, q.until];
@@ -688,15 +698,27 @@ export class RequestsDO extends DurableObject<Env> {
   turnProgress(thread: string, turns: string[]): import("./tool-types").TurnProgress[] {
     this.ensureMainSchema();
     if (!turns.length) return [];
-    const rows = this.ctx.storage.sql.exec<{ turnId: string; active: number; steps: string | null }>(`
+    const sql = this.ctx.storage.sql;
+    const turnSet = new Set(turns);
+    const activeTurns = new Set<string>();
+    for (const row of sql.exec<{ thread: string; turn_id: string | null }>("SELECT thread, turn_id FROM requests WHERE status='running'")) {
+      if (row.thread === thread && row.turn_id && turnSet.has(row.turn_id)) activeTurns.add(row.turn_id);
+    }
+    for (const row of sql.exec<{ thread: string; turn_id: string }>("SELECT thread, turn_id FROM tool_traces WHERE json_extract(record,'$.status')='running'")) {
+      if (row.thread === thread && turnSet.has(row.turn_id)) activeTurns.add(row.turn_id);
+    }
+    const rows = sql.exec<{ turnId: string; steps: string | null }>(`
       SELECT t.value AS turnId,
-        (EXISTS (SELECT 1 FROM requests r WHERE r.thread=? AND r.turn_id=t.value AND r.status='running')
-         OR EXISTS (SELECT 1 FROM tool_traces k WHERE k.thread=? AND k.turn_id=t.value AND json_extract(k.record,'$.status')='running')) AS active,
-        (SELECT json_extract(k.record,'$.steps') FROM tool_traces k WHERE k.thread=? AND k.turn_id=t.value
-           AND json_extract(k.record,'$.name')='update_steps' AND COALESCE(json_extract(k.record,'$.actor'),'thread')='thread'
-           AND json_extract(k.record,'$.status')!='error' AND json_type(k.record,'$.steps')='array'
-         ORDER BY k.started DESC, k.rowid DESC LIMIT 1) AS steps
-      FROM json_each(?) t`, thread, thread, thread, JSON.stringify(turns));
-    return rows.toArray().filter(r => r.active || r.steps).map(r => ({ turnId: r.turnId, active: !!r.active, steps: r.steps ? JSON.parse(r.steps) : [] }));
+        (SELECT json_extract(k.record,'$.steps') FROM tool_traces k
+         WHERE k.thread=? AND k.turn_id=t.value
+           AND json_extract(k.record,'$.name')='update_steps'
+           AND COALESCE(json_extract(k.record,'$.actor'),'thread')='thread'
+           AND json_extract(k.record,'$.status')!='error'
+           AND json_type(k.record,'$.steps')='array'
+         ORDER BY k.started DESC LIMIT 1) AS steps
+      FROM json_each(?) t`, thread, JSON.stringify(turns));
+    return rows.toArray()
+      .filter(r => activeTurns.has(r.turnId) || r.steps)
+      .map(r => ({ turnId: r.turnId, active: activeTurns.has(r.turnId), steps: r.steps ? JSON.parse(r.steps) : [] }));
   }
 }

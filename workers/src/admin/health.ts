@@ -7,9 +7,11 @@ const R2_PROBE_TTL_MS = 300_000;
 const SANDBOX_RECENT_FAILURE_MS = 15 * 60 * 1000;
 
 let cachedR2Probe: { checkedAt: number; state: HealthState } | undefined;
+let inFlightHealthReports = new WeakMap<Env, Promise<Awaited<ReturnType<typeof computeHealthReport>>>>();
 
 export function resetHealthProbeCacheForTest(): void {
   cachedR2Probe = undefined;
+  inFlightHealthReports = new WeakMap();
 }
 
 async function withTimeout<T>(work: Promise<T>, fallback: T, ms = HEALTH_TIMEOUT_MS): Promise<T> {
@@ -40,9 +42,46 @@ async function probeR2(env: Env, timeoutMs: number): Promise<HealthState> {
   return state;
 }
 
+type McpHealthSummary = {
+  calls: number;
+  failed: number;
+  lastCallOk?: boolean;
+  consecutiveFailures?: number;
+  lastError?: string;
+  catalogStatus?: string;
+  catalogCode?: string;
+};
+
+export function mcpServerIssue(
+  account: { enabled: boolean; login: string },
+  health?: McpHealthSummary,
+): string | undefined {
+  if (!account.enabled) return undefined;
+  if (account.login === "error") return "auth_error";
+  if (health?.catalogStatus === "error" || health?.catalogStatus === "restore_rejected") {
+    return health.catalogCode ?? health.catalogStatus;
+  }
+  if (health && health.lastCallOk === false && ((health.consecutiveFailures ?? 0) >= 2 || /auth_(failed|required)/.test(health.lastError ?? ""))) {
+    return health.lastError ?? "call_failed";
+  }
+  return undefined;
+}
+
 /** 管理员详情查询；公开存活探针不进入这里，也不读取任何 DO。 */
 export async function healthReport(env: Env, options: { timeoutMs?: number } = {}) {
-  const timeoutMs = options.timeoutMs ?? HEALTH_TIMEOUT_MS;
+  if (options.timeoutMs === undefined) {
+    const existing = inFlightHealthReports.get(env);
+    if (existing) return existing;
+    const pending = computeHealthReport(env, HEALTH_TIMEOUT_MS).finally(() => {
+      if (inFlightHealthReports.get(env) === pending) inFlightHealthReports.delete(env);
+    });
+    inFlightHealthReports.set(env, pending);
+    return pending;
+  }
+  return computeHealthReport(env, options.timeoutMs);
+}
+
+async function computeHealthReport(env: Env, timeoutMs: number) {
   const owner = threadView(env, "owner"), registry = env.REGISTRY.getByName("main"), requestsStub = env.REQUESTS.getByName("main");
   const unavailable = () => ({ error: "unavailable" as const });
   const reqStarted = Date.now();
@@ -90,7 +129,7 @@ export async function healthReport(env: Env, options: { timeoutMs?: number } = {
     events: "error" in events ? "unavailable" : events.sources.some(s => s.degraded || s.paused) ? "degraded" : "ready",
     schedule: "error" in schedule ? "unavailable" : schedule.paused > 0 ? "degraded" : "ready",
     sandbox: sandbox.status === "unavailable" ? "degraded" : sandboxIssue ? "degraded" : "ready",
-    mcp: accounts === null ? "unavailable" : accounts.some(a => a.enabled && a.login === "error") ? "degraded" : "ready",
+    mcp: accounts === null ? "unavailable" : accounts.some(a => mcpServerIssue(a, mcpHealth?.[a.server]) !== undefined) ? "degraded" : "ready",
   } satisfies Record<"worker" | "bridge" | "model" | "requests" | "r2" | "events" | "schedule" | "sandbox" | "mcp", HealthState>;
 
   const coreDead = components.bridge === "unavailable" && components.model === "unavailable" && components.requests === "unavailable";

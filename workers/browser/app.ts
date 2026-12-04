@@ -293,6 +293,24 @@ export function renderHealth(report: C.HealthReport) {
       note = `详情 ${(report.requests.detailUtilization * 100).toFixed(1)}% · 1h 报错 ${report.requests.recentErrors1h} · ${report.requests.latencyMs}ms`;
     } else if (k === "worker" && report.alerts) {
       note = `活跃告警 ${report.alerts.active}（未确认 ${report.alerts.unacked}）`;
+    } else if (k === "mcp" && Array.isArray(report.mcp)) {
+      const enabled = report.mcp.filter(item => item.enabled);
+      const issues: string[] = [];
+      for (const item of enabled) {
+        if (item.login === "error") {
+          issues.push(`${item.server}: 鉴权失败`);
+        } else if (item.health?.catalogStatus === "error" || item.health?.catalogStatus === "restore_rejected") {
+          issues.push(`${item.server}: ${item.health.catalogCode ?? item.health.catalogStatus}`);
+        } else if (item.health?.lastCallOk === false && ((item.health.consecutiveFailures ?? 0) >= 2 || /auth_(failed|required)/.test(item.health.lastError ?? ""))) {
+          issues.push(`${item.server}: ${item.health.lastError ?? "调用失败"}`);
+        }
+      }
+      if (issues.length) {
+        const shown = issues.slice(0, 2).join(" · ");
+        note = issues.length > 2 ? `${shown} 等 ${issues.length} 项` : shown;
+      } else if (enabled.length) {
+        note = `已启用 ${enabled.length} 个服务`;
+      }
     }
     return el("div", { className: "cua-kpi" }, [
       el("span", { className: "muted small", text: COMPONENT_LABELS[k] }),
