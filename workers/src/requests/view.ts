@@ -6,6 +6,7 @@ import type { MemoryRow, Profile } from "../memory/types";
 import { reviewableScopeRow, type McpApproval, type McpGrant } from "../mcp/policy";
 import type { SubagentView, SubagentOrigin } from "../subagent/parent";
 import { clip, type ParentSubagentStatus, type SubagentIdentity, type SubagentMeta } from "../subagent/model";
+import { safeClip } from "../shared/redact";
 import { shortSummary } from "../subagent/activity";
 import { historyEntry, historyCursor, readHistoryCursor } from "../sessions";
 import { ADMIN_PAGE_SIZE } from "../admin/pagination";
@@ -201,7 +202,7 @@ export class AgentReadView {
     const items: (SubagentView & {lastActiveAt: number})[]=[];
     for (const {id,last_active_at} of ids) { const row=await this.child(id); if(!row)continue;
       const as=(JSON.parse(row.identity_json) as SubagentIdentity).as, origin=JSON.parse(row.origin_json) as SubagentOrigin, sandboxId=origin.capabilities?.sandboxId;
-      items.push({id,lastActiveAt:last_active_at,task:clip(row.task,200),summary:row.summary??shortSummary(row.task),status:row.status,createdAt:row.created_at,deadline:row.deadline||null,
+      items.push({id,lastActiveAt:last_active_at,task:safeClip(row.task,200).text,summary:row.summary??shortSummary(row.task),status:row.status,createdAt:row.created_at,deadline:row.deadline||null,
         ...(sandboxId?{sandboxId}:{}),...(origin.model?{model:origin.model}:{}),...(as?{spawner:(as.owner?"owner":"成员")+" "+as.userId}:{}),
         ...(row.ended_at===null?{}:{endedAt:row.ended_at}),...(row.last_report_at===null?{}:{lastReportAt:row.last_report_at})});
     }

@@ -7,6 +7,7 @@ import * as C from "../browser/contracts";
 type HistoryPage = Awaited<ReturnType<RequestsDO["subagentConversation"]>>;
 import { ThreadDO } from "../src/thread";
 import type { SubagentView } from "../src/subagent/parent";
+import { reportText } from "../src/subagent/model";
 import { responseDescription, shortSummary } from "../src/subagent/activity";
 import { action, connect, input, reply, syncedView } from "./helpers";
 import { admin, child, gate, idOf, onlySubagent, reports, rows, spawn, thread, twoModels, type Step } from "./subagent-fixture";
@@ -485,5 +486,24 @@ describe("subagents as child Durable Objects", () => {
     const [webRow] = await rows<{ mission_id: string | null }>("owner", "SELECT mission_id FROM inbound WHERE message_id = ?", "web:" + requestId);
     expect(agentRows).toHaveLength(1);
     expect(agentRows[0]).toEqual({ reply_channel: "web", agent_authority: null, mission_id: webRow?.mission_id ?? null });
+  });
+
+  it("redacts subagent task across the 80-char report boundary and in admin subagentList", async () => {
+    const pat = "ghp_1234567890abcdefghij1234567890";
+    const task = "x".repeat(72) + " " + pat + " tail";
+    const report = reportText("done", "sub-1", task, "ok");
+    expect(report).not.toContain("ghp_");
+    expect(report).toContain("[令牌已隐藏]");
+
+    twoModels([spawn(`核查 ${pat}`)], ["hang"]);
+    expect(await thread("owner").submit(input(1, "派个带令牌的", 10000001))).toEqual({ status: "done" });
+    await vi.waitFor(async () => {
+      const response = await admin("GET", "/admin/threads/owner/subagents");
+      expect(response.status).toBe(200);
+      const list = await response.json<SubagentView[]>();
+      expect(list).toHaveLength(1);
+      expect(list[0]!.task).not.toContain(pat);
+      expect(list[0]!.task).toContain("[令牌已隐藏]");
+    });
   });
 });

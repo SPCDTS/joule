@@ -29,6 +29,7 @@ import type { MutableModels } from "@earendil-works/pi-ai/models";
 import { ModelAlarm, hydrateCatalogs, modelChange, modelEgressDiagnostics, openModels, planSwitchCompaction, remoteCredentials, sameSelection, type ProviderCatalogs } from "./models";
 import { captureModels } from "./requests/capture";
 import { logDiag } from "./shared/diagnostics";
+import { safeClip } from "./shared/redact";
 import { MEMORY_SCHEMA, MemoryStore, MemoryStoreError } from "./memory/store";
 import { containsSecret } from "./memory/secrets";
 import { renderCommitmentsSection } from "./memory/render";
@@ -1547,7 +1548,7 @@ export class ThreadDO extends DurableObject<Env> {
       try {
         const { harness } = await this.open();
         const message = (await harness.commit(tx => tx.entry(answer), context))?.model?.find(item => item.role === "assistant");
-        if (message?.role === "assistant") note = message.content.flatMap(block => block.type === "text" ? [block.text] : []).join("").slice(0, 200);
+        if (message?.role === "assistant") note = safeClip(message.content.flatMap(block => block.type === "text" ? [block.text] : []).join(""), 200).text;
       } catch { /* 摘要只是记录，读不到不影响结果 */ }
     }
     try {
