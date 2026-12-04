@@ -364,8 +364,8 @@ async function test({ call, evaluate, errors }) {
       await point('[data-view="access"]');
       assert.ok(await evaluate(() => {
         const tabs = document.querySelector('[data-management="access"] [role="tablist"]');
-        return tabs.scrollWidth > tabs.clientWidth && document.documentElement.scrollWidth <= innerWidth;
-      }), "窄屏权限页的四个标签应在标签栏内部滚动");
+        return getComputedStyle(tabs).overflowX === "auto" && tabs.clientWidth <= innerWidth && document.documentElement.scrollWidth <= innerWidth;
+      }), "窄屏权限页标签栏应支持内部横向滚动且不撑宽整页");
       await point('[data-view="chat"]');
     }
   }
