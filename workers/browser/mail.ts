@@ -44,16 +44,18 @@ async function detail(id: string) {
   const version = ++detailVersion;
   try {
     const {message, text, attachments} = await readApi(MailDetail, "GET", "/admin/mail/messages/" + id, undefined, () => version === detailVersion);
-    const contents = [el("h3", { text: message.subject || "（无主题）" }), el("p", { text: message.sender + " → " + message.recipient }),
-      el("pre", { className: "profile-text", text }), el("button", { className: "btn", text: "下载邮件原件（.eml）", onclick: () => void download(id).catch(failure) })];
-    if (attachments.length) contents.push(el("p", { text: "原件包含附件 · " + attachments.join("、") }));
-    if (message.status === "received" && message.replyTo) contents.push(el("button", { className: "btn", text: "回复来信", onclick: () => {
+    const actions = [el("button", { type: "button", className: "btn", text: "下载邮件原件（.eml）", onclick: () => void download(id).catch(failure) })];
+    if (message.status === "received" && message.replyTo) actions.push(el("button", { type: "button", className: "btn", text: "回复来信", onclick: () => {
       reply = { id, to: message.replyTo };
       $("mail-to").value = message.replyTo;
       $("mail-subject").value = "Re: " + message.subject;
       $("mail-compose").open = true;
       $("mail-text").focus();
     } }));
+    const contents = [el("h3", { text: message.subject || "（无主题）" }), el("p", { text: message.sender + " → " + message.recipient }),
+      el("pre", { className: "profile-text", text })];
+    if (attachments.length) contents.push(el("p", { className: "muted small", text: "原件包含附件 · " + attachments.join("、") }));
+    contents.push(el("div", { className: "row" }, actions));
     $("mail-detail").replaceChildren(...contents);
   } catch (error) { if (version === detailVersion) failure(error); }
 }

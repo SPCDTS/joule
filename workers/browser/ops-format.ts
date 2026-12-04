@@ -25,6 +25,8 @@ export const SOURCE_PAUSE_LABEL: Record<string, string> = {
 export const GITHUB_STATE_LABEL: Record<string, readonly [string, string]> = {
   held: ["暂存待合并", "warn"],
   queued: ["排队执行", "warn"],
+  enqueued: ["已入队", "warn"],
+  started: ["执行中", "warn"],
   finished: ["已结束", "ok"],
   suppressed: ["已抑制", "neutral"],
   rejected: ["已拒收", "bad"],
