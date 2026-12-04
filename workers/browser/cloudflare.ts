@@ -1,7 +1,7 @@
 import { $, el, fail, notice, show, showLogin, readToken } from './app';
 import { api, readApi } from './api';
 import { CloudflareChangeList, CloudflareLink, CloudflareStatus } from '../src/cloudflare/contracts';
-import { cs } from './console';
+import { cs, consoleView } from './console';
 import { selectManagementSubtab } from './management';
 
 let loading = 0;
@@ -66,7 +66,8 @@ export function initCloudflare() {
   $('cloudflare-reload').addEventListener('click', () => { void loadCloudflare().catch(fail); });
   if (location.hash.startsWith(callbackPrefix)) {
     cs.view = 'models';
-    selectManagementSubtab('models', 'models-mcp');
+    if (cs.view !== 'models') consoleView('models', 'models-mcp');
+  else selectManagementSubtab('models', 'models-mcp');
   }
 }
 
@@ -75,7 +76,8 @@ export async function completeCloudflareLogin() {
   if (!location.hash.startsWith(callbackPrefix)) return;
   const query = new URLSearchParams(location.hash.slice(callbackPrefix.length));
   history.replaceState(null, '', location.pathname);
-  selectManagementSubtab('models', 'models-mcp');
+  if (cs.view !== 'models') consoleView('models', 'models-mcp');
+  else selectManagementSubtab('models', 'models-mcp');
   $('cloudflare-editor').open = true;
   let expected: string | null = null;
   try {

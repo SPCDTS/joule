@@ -882,7 +882,7 @@ export function renderSources(view: C.Sources) {
         void import("./github").then(m => {
           cachedRenderGitHub = m.renderGitHub;
           if (state.sources === view) renderSources(view);
-        });
+        }).catch(fail);
       }
     } else {
       box.append(renderSource(source, view));
@@ -935,7 +935,7 @@ export function renderSource(source: C.Sources["sources"][number], view: C.Sourc
               void import("./outlook").then(m => {
                 cachedOutlookPanel = m.outlookPanel;
                 if (holder.isConnected && state.sources) holder.replaceWith(cachedOutlookPanel(state.sources.outlook));
-              });
+              }).catch(fail);
               return holder;
             })())
       : null,

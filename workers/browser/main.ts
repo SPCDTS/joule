@@ -1,9 +1,10 @@
 import "./ui-sdk-core";
+import { readToken } from "./api";
 import { initApp } from "./app";
-import { initConsole } from "./console";
+import { consoleView, cs, initConsole } from "./console";
 import { ensureModels, ensureOperations } from "./lazy";
 import { initLive } from "./live";
-import { initManagement } from "./management";
+import { initManagement, selectManagementSubtab } from "./management";
 
 const hashQuery = new URLSearchParams(location.hash.slice(1));
 const hasOutlookCallback = hashQuery.has("state") && (hashQuery.has("code") || hashQuery.has("error"));
@@ -21,6 +22,10 @@ if (hasGithubCallback) void ensureOperations();
 initConsole();
 initLive();
 initManagement();
+if (hasCloudflareCallback || hasMcpHash) {
+  cs.view = "models";
+  selectManagementSubtab("models", "models-mcp");
+}
 
 void initApp().then(async () => {
   if (outlookPromise) {
@@ -33,7 +38,11 @@ void initApp().then(async () => {
   }
   if (modelsPromise) {
     await modelsPromise;
-    const { completeCloudflareLogin } = await import("./cloudflare");
-    await completeCloudflareLogin();
+    if (hasCloudflareCallback) {
+      const { completeCloudflareLogin } = await import("./cloudflare");
+      await completeCloudflareLogin();
+    } else if (hasMcpHash && readToken() && cs.view !== "models") {
+      consoleView("models", "models-mcp");
+    }
   }
 });

@@ -1,9 +1,12 @@
 import type { UiTabsElement } from "@ui-sdk/web";
 import { $, fail, loadEvents, loadHealth, loadModel, loadOverview, loadSchedules, loadSettings, loadSkills, loadSources } from "./app";
+import { cs } from "./console";
 import { ensureAccess, ensureMemory, ensureModels, ensureOperations, ensureWorkspace } from "./lazy";
 
 export const managementPages: Record<string, HTMLElement> = Object.create(null);
 const pendingSubtabs: Record<string, string> = Object.create(null);
+const loadingViews = new Set<string>();
+const suppressedSubtabs: Record<string, string> = Object.create(null);
 
 function activeSubtab(view: string, fallback: string): string {
   const pending = pendingSubtabs[view];
@@ -12,13 +15,25 @@ function activeSubtab(view: string, fallback: string): string {
   return control?.value || control?.getAttribute?.("default-value") || fallback;
 }
 
-function applyPendingSubtab(view: string): boolean {
-  const subtab = pendingSubtabs[view];
-  if (!subtab) return false;
+function applySubtabSilently(view: string, subtab: string): boolean {
   const control = managementPages[view] as Partial<UiTabsElement> | undefined;
   if (!control?.api) return false;
-  delete pendingSubtabs[view];
-  return control.value !== subtab && control.api.select(subtab);
+  if (control.value === subtab) return true;
+  // ui-tabs dispatches valuechange on a microtask via afterBind, so track the suppressed value across ticks.
+  suppressedSubtabs[view] = subtab;
+  const changed = control.api.select(subtab);
+  if (!changed && suppressedSubtabs[view] === subtab) delete suppressedSubtabs[view];
+  return changed;
+}
+
+function shouldLoadOnValueChange(view: string, nextValue: string | null): boolean {
+  const page = managementPages[view];
+  if (!page || page.hidden) return false;
+  if (nextValue && suppressedSubtabs[view] === nextValue) {
+    delete suppressedSubtabs[view];
+    return false;
+  }
+  return !loadingViews.has(view);
 }
 
 function ensureManagementView(view: string): Promise<void> {
@@ -77,10 +92,7 @@ function loadAccessSubtab(value: string | null): Promise<unknown> {
   if (value === "access-diag-tab") {
     return ensureAccess().then(() => Promise.all([loadHealth(), import("./access").then(m => m.loadDiagLogs(true))]));
   }
-  return ensureAccess().then(() => Promise.all([
-    import("./permissions").then(m => m.loadAccessGrants()),
-    import("./permissions").then(m => m.refreshPermissionView()),
-  ]));
+  return ensureAccess().then(() => import("./permissions").then(m => m.loadAccessGrants()));
 }
 
 export function selectManagementSubtab(view: string, subtab: string) {
@@ -89,10 +101,15 @@ export function selectManagementSubtab(view: string, subtab: string) {
   pendingSubtabs[view] = subtab;
   const control = tabs as Partial<UiTabsElement>;
   if (!control.api) {
-    void ensureManagementView(view).then(() => applyPendingSubtab(view));
+    if (!tabs.hidden) {
+      void ensureManagementView(view).then(() => {
+        if (pendingSubtabs[view] === subtab && !tabs.hidden) selectManagementSubtab(view, subtab);
+      });
+    }
     return false;
   }
   delete pendingSubtabs[view];
+  if (tabs.hidden || loadingViews.has(view)) return applySubtabSilently(view, subtab);
   return control.value !== subtab && control.api.select(subtab);
 }
 
@@ -100,18 +117,25 @@ export function showManagement(view: string, subtab?: string) {
   const current = managementPages[view];
   $("view-manage").hidden = !current;
   for (const page of Object.values(managementPages)) page.hidden = page !== current;
-  if (subtab && selectManagementSubtab(view, subtab)) return;
-  if (!current) return;
-  const ready = ensureManagementView(view).then(() => { applyPendingSubtab(view); });
-  if (view === "models") { void ready.then(() => loadModelsSubtab(activeSubtab(view, "models-core"))).catch(fail); }
-  else if (view === "memory") { void ready.then(() => loadMemorySubtab(activeSubtab(view, "memory-entries"))).catch(fail); }
-  else if (view === "operations") { void ready.then(() => loadOperationsSubtab(activeSubtab(view, "ops-schedules"))).catch(fail); }
-  else if (view === "access") { void ready.then(() => loadAccessSubtab(activeSubtab(view, "access-grants-tab"))).catch(fail); }
+  if (subtab && current?.querySelector(`ui-tabs-tab[value="${CSS.escape(subtab)}"]`)) {
+    pendingSubtabs[view] = subtab;
+    if (applySubtabSilently(view, subtab)) delete pendingSubtabs[view];
+  }
 }
 
 export async function loadManagement(view: string) {
-  await ensureManagementView(view);
-  applyPendingSubtab(view);
+  loadingViews.add(view);
+  try {
+    await ensureManagementView(view);
+    if (cs.view !== view) return;
+    const pending = pendingSubtabs[view];
+    if (pending) {
+      delete pendingSubtabs[view];
+      applySubtabSilently(view, pending);
+    }
+  } finally {
+    loadingViews.delete(view);
+  }
   if (view === "models") return loadModelsSubtab(activeSubtab(view, "models-core"));
   if (view === "memory") return loadMemorySubtab(activeSubtab(view, "memory-entries"));
   if (view === "operations") return loadOperationsSubtab(activeSubtab(view, "ops-schedules"));
@@ -125,18 +149,18 @@ export function initManagement() {
   }
   const models = managementPages.models as UiTabsElement;
   models.addEventListener("valuechange", event => {
-    if (!models.hidden) void loadModelsSubtab(event.detail.value).catch(fail);
+    if (shouldLoadOnValueChange("models", event.detail.value)) void loadModelsSubtab(event.detail.value).catch(fail);
   });
   const memory = managementPages.memory as UiTabsElement;
   memory.addEventListener("valuechange", event => {
-    if (!memory.hidden) void loadMemorySubtab(event.detail.value).catch(fail);
+    if (shouldLoadOnValueChange("memory", event.detail.value)) void loadMemorySubtab(event.detail.value).catch(fail);
   });
   const operations = managementPages.operations as UiTabsElement;
   operations.addEventListener("valuechange", event => {
-    if (!operations.hidden) void loadOperationsSubtab(event.detail.value).catch(fail);
+    if (shouldLoadOnValueChange("operations", event.detail.value)) void loadOperationsSubtab(event.detail.value).catch(fail);
   });
   const access = managementPages.access as UiTabsElement;
   access.addEventListener("valuechange", event => {
-    if (!access.hidden) void loadAccessSubtab(event.detail.value).catch(fail);
+    if (shouldLoadOnValueChange("access", event.detail.value)) void loadAccessSubtab(event.detail.value).catch(fail);
   });
 }

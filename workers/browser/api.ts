@@ -131,7 +131,7 @@ export async function logoutSession(): Promise<void> {
 
 const inFlightGet = new Map<string, Promise<unknown>>();
 
-async function executeApi(method: string, path: string, body?: unknown): Promise<unknown> {
+async function executeApi(method: string, path: string, body: unknown, token: string): Promise<unknown> {
   const headers: Record<string, string> = {};
   if (body !== undefined) headers["Content-Type"] = "application/json";
   const response = await adminFetch(path, {
@@ -139,7 +139,13 @@ async function executeApi(method: string, path: string, body?: unknown): Promise
     headers,
     body: body === undefined ? undefined : JSON.stringify(body),
   });
-  if (response.status === 401) { writeToken(null); showLogin("口令无效或已失效，请重新输入"); throw new ApiError(401, null); }
+  if (response.status === 401) {
+    if (readToken() === token) {
+      writeToken(null);
+      showLogin("口令无效或已失效，请重新输入");
+    }
+    throw new ApiError(401, null);
+  }
   const raw = await response.text();
   let data: unknown;
   try { data = raw ? JSON.parse(raw) : null; } catch { data = { error: raw.slice(0, 60) }; }
@@ -155,7 +161,7 @@ export async function api(method: string, path: string, body?: unknown, isCurren
   const dedupeKey = method === "GET" && body === undefined ? `${path}\0${token}` : "";
   let requestPromise = dedupeKey ? inFlightGet.get(dedupeKey) : undefined;
   if (!requestPromise) {
-    requestPromise = executeApi(method, path, body);
+    requestPromise = executeApi(method, path, body, token);
     if (dedupeKey) {
       inFlightGet.set(dedupeKey, requestPromise);
       const cleanup = () => {
