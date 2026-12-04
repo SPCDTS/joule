@@ -299,10 +299,12 @@ export function renderHealth(report: C.HealthReport) {
       for (const item of enabled) {
         if (item.login === "error") {
           issues.push(`${item.server}: 鉴权失败`);
-        } else if (item.health?.catalogStatus === "error" || item.health?.catalogStatus === "restore_rejected") {
-          issues.push(`${item.server}: ${item.health.catalogCode ?? item.health.catalogStatus}`);
-        } else if (item.health?.lastCallOk === false && ((item.health.consecutiveFailures ?? 0) >= 2 || /auth_(failed|required)/.test(item.health.lastError ?? ""))) {
-          issues.push(`${item.server}: ${item.health.lastError ?? "调用失败"}`);
+        } else if (item.login === "ok") {
+          if (item.health?.catalogStatus === "error" || item.health?.catalogStatus === "restore_rejected") {
+            issues.push(`${item.server}: ${item.health.catalogCode ?? item.health.catalogStatus}`);
+          } else if (item.health?.lastCallOk === false && ((item.health.consecutiveFailures ?? 0) >= 2 || /auth_(failed|required)/.test(item.health.lastError ?? ""))) {
+            issues.push(`${item.server}: ${item.health.lastError ?? "调用失败"}`);
+          }
         }
       }
       if (issues.length) {

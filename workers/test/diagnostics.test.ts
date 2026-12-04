@@ -9,6 +9,7 @@ import { classifyError, logDiag, resetDiagRateLimiterForTest, type DiagRecord } 
 import { healthReport, resetHealthProbeCacheForTest } from "../src/admin/health";
 import { WorkspaceManager } from "../src/sandbox/workspace";
 import { SandboxDO } from "../src/sandbox/do";
+import { RegistryDO } from "../src/registry";
 import { SkillStateManager } from "../src/skill-runtime/state";
 import { TokenVault } from "../src/mcp/crypto";
 import { safeError } from "../src/mcp/connection";
@@ -647,6 +648,13 @@ describe("diagnostics core", () => {
       const hFail = await threadView(env, "owner").mcpHealth();
       expect(hFail.notion).toMatchObject({ calls: 3, failed: 2, lastCallOk: false, consecutiveFailures: 2, lastError: "not_started:timeout" });
       expect(hFail["cs2-workshop"]).toMatchObject({ catalogStatus: "error", catalogCode: "transport_error" });
+      // 未登录/未配置的服务不触发运行时 components.mcp 降级（避免测试或未启用凭据环境误报）。
+      expect((await healthReport(env)).components.mcp).toBe("ready");
+
+      vi.spyOn(RegistryDO.prototype, "status").mockResolvedValue([
+        { server: "notion", enabled: true, credential: "oauth", login: "ok" },
+        { server: "cs2-workshop", enabled: true, credential: "static", login: "ok" },
+      ]);
       expect((await healthReport(env)).components.mcp).toBe("degraded");
 
       await runInDurableObject(env.THREAD.getByName("owner"), async (_inst, state) => {

@@ -58,6 +58,7 @@ export function mcpServerIssue(
 ): string | undefined {
   if (!account.enabled) return undefined;
   if (account.login === "error") return "auth_error";
+  if (account.login !== "ok") return undefined;
   if (health?.catalogStatus === "error" || health?.catalogStatus === "restore_rejected") {
     return health.catalogCode ?? health.catalogStatus;
   }
