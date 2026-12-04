@@ -1,20 +1,48 @@
-import type { WorkspaceReadApi } from "../tools/workspace-admin";
-import { relativeWorkPath,type WorkspaceCompareResult,type WorkspaceManifest } from "./workspace";
-import { workPath } from "./client";
-export type WorkspaceAdminSandbox=WorkspaceReadApi&{resetRuntime():Promise<{reset:boolean}>;mergeFrom(input:{sourceName:string;expectedRevision:string;paths:string[];sourceRevision?:string}):Promise<WorkspaceCompareResult>};
-export type WorkspaceMergeInput={childId:string;expectedRevision:string;sourceRevision:string;paths:string[]};
-export type WorkspaceAdminDeps={
-  authorize(operation:"read"|"merge"|"reset",childId?:string):Promise<void>;
-  current():WorkspaceAdminSandbox|Promise<WorkspaceAdminSandbox>;
-  /** 回调必须核验父Thread、origin和generation后才解析内部sourceName；浏览器不提供DO名称。 */
-  child(childId:string):Promise<{sourceName:string;sandbox:WorkspaceReadApi}>;
+import type { SandboxDO, SandboxStatus } from "../sandbox/do";
+import { persistentFileKey } from "./object-files";
+import type { ScratchStatus } from "./workspace";
+
+export type WorkspaceAdminSandbox = Pick<SandboxDO, "status" | "scratchStatus" | "listObjects" | "readObject" | "deleteObject" | "resetRuntime">;
+
+export type WorkspaceSummary = {
+  container: SandboxStatus;
+  scratch: ScratchStatus;
+  objects: { files: Array<{ key: string; bytes: number; uploadedAt: number }>; totalBytes: number; truncated: boolean };
 };
-function childId(value:string):string{if(!/^[A-Za-z0-9_-]{1,100}$/.test(value))throw new Error("invalid_child_id");return value;}
-export function createWorkspaceAdminApi(deps:WorkspaceAdminDeps){return {
-  async list():Promise<WorkspaceManifest>{await deps.authorize("read");return(await deps.current()).files();},
-  async download(input:{path:string;revision:string}):Promise<{bytes:Uint8Array;mime:string;name:string}>{await deps.authorize("read");if(!input.revision)throw new Error("revision_required");return(await deps.current()).readBlob(relativeWorkPath(workPath(input.path)),input.revision);},
-  async resetRuntime():Promise<{reset:boolean}>{await deps.authorize("reset");return(await deps.current()).resetRuntime();},
-  async inspectChild(input:{childId:string}):Promise<{childId:string;parent:WorkspaceManifest;source:WorkspaceManifest}>{const id=childId(input.childId);await deps.authorize("read",id);const child=await deps.child(id);return{childId:id,parent:await(await deps.current()).files(),source:await child.sandbox.files()};},
-  async mergeChild(input:WorkspaceMergeInput):Promise<WorkspaceCompareResult>{const id=childId(input.childId);await deps.authorize("merge",id);if(!input.expectedRevision||!input.sourceRevision)throw new Error("revision_required");if(!input.paths.length||input.paths.length>256)throw new Error("invalid_merge_paths");const paths=input.paths.map(path=>relativeWorkPath(workPath(path)));if(new Set(paths).size!==paths.length)throw new Error("invalid_merge_paths");const child=await deps.child(id),current=await deps.current();if((await child.sandbox.files()).workspace===(await current.files()).workspace)throw new Error("workspace_shared_resource");return current.mergeFrom({sourceName:child.sourceName,expectedRevision:input.expectedRevision,sourceRevision:input.sourceRevision,paths});},
-};}
-export type WorkspaceAdminApi=ReturnType<typeof createWorkspaceAdminApi>;
+
+export type WorkspaceAdminDeps = {
+  authorize(operation: "read" | "write" | "reset"): Promise<void>;
+  sandbox(): WorkspaceAdminSandbox | Promise<WorkspaceAdminSandbox>;
+};
+
+export function createWorkspaceAdminApi(deps: WorkspaceAdminDeps) {
+  return {
+    async summary(): Promise<WorkspaceSummary> {
+      await deps.authorize("read");
+      const sandbox = await deps.sandbox();
+      return {
+        container: await sandbox.status(),
+        scratch: await sandbox.scratchStatus(),
+        objects: await sandbox.listObjects("", 500),
+      };
+    },
+    async download(input: { key: string }): Promise<{ bytes: Uint8Array; mime: string; name: string }> {
+      await deps.authorize("read");
+      const key = persistentFileKey(input.key);
+      const bytes = await (await deps.sandbox()).readObject(key);
+      return { bytes, mime: "application/octet-stream", name: key.split("/").at(-1) ?? "file" };
+    },
+    async remove(input: { key: string }): Promise<{ deleted: true; key: string }> {
+      await deps.authorize("write");
+      const key = persistentFileKey(input.key);
+      await (await deps.sandbox()).deleteObject(key);
+      return { deleted: true, key };
+    },
+    async resetRuntime(): Promise<{ reset: boolean }> {
+      await deps.authorize("reset");
+      return (await deps.sandbox()).resetRuntime();
+    },
+  };
+}
+
+export type WorkspaceAdminApi = ReturnType<typeof createWorkspaceAdminApi>;

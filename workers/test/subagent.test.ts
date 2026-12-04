@@ -7,6 +7,7 @@ import * as C from "../browser/contracts";
 type HistoryPage = Awaited<ReturnType<RequestsDO["subagentConversation"]>>;
 import { ThreadDO } from "../src/thread";
 import type { SubagentView } from "../src/subagent/parent";
+import { reportText } from "../src/subagent/model";
 import { responseDescription, shortSummary } from "../src/subagent/activity";
 import { action, connect, input, reply, syncedView } from "./helpers";
 import { admin, child, gate, idOf, onlySubagent, reports, rows, spawn, thread, twoModels, type Step } from "./subagent-fixture";
@@ -417,15 +418,15 @@ describe("subagents as child Durable Objects", () => {
   });
 
   it("preserves MissionLease when own child sends files back so parent forwards to sibling without agent_child_identity_denied", async () => {
-    await env.SANDBOX.getByName("owner").writeFile("/work/contract.md", new TextEncoder().encode("CONTRACT_V1"), "seed-contract", true);
+    await env.SANDBOX.getByName("owner").writeObject("r2://contract.md", new TextEncoder().encode("CONTRACT_V1"));
     const childAGate = gate(), childBGate = gate();
     const { seen, outputs } = twoModels([
       spawn("生成契约并交回"),
       spawn("等待接收契约"),
       { text: "已派出两个并行子任务" },
       outs => {
-        const received = seen.parent.findLast(item => item.user.includes("已复制到本工作区"))?.user ?? "";
-        const filePath = /\/work\/agent-files\/[0-9a-f]{64}\/\d+-contract\.md/.exec(received)?.[0] ?? "/work/contract.md";
+        const received = seen.parent.findLast(item => item.user.includes("已保存到私有对象"))?.user ?? "";
+        const filePath = /r2:\/\/agent-files\/[0-9a-f]{64}\/\d+-contract\.md/.exec(received)?.[0] ?? "r2://contract.md";
         return { tool: "agent_send", args: { to: "sub:owner:" + idOf(outs[1]), text: "转发兄弟契约", files: [filePath] } };
       },
       { text: "已转发给兄弟子任务" },
@@ -433,7 +434,7 @@ describe("subagents as child Durable Objects", () => {
       { text: "子任务完成" },
       { text: "全部完成" },
     ], [
-      { tool: "agent_send", args: { to: "owner", text: "契约就绪", files: ["/work/contract.md"] } },
+      { tool: "agent_send", args: { to: "owner", text: "契约就绪", files: ["r2://contract.md"] } },
       { text: "子任务 B 首轮等待", after: childBGate.promise },
       { text: "子任务 A 完成", after: childAGate.promise },
       { text: "子任务 B 收到转发契约" },
@@ -485,5 +486,24 @@ describe("subagents as child Durable Objects", () => {
     const [webRow] = await rows<{ mission_id: string | null }>("owner", "SELECT mission_id FROM inbound WHERE message_id = ?", "web:" + requestId);
     expect(agentRows).toHaveLength(1);
     expect(agentRows[0]).toEqual({ reply_channel: "web", agent_authority: null, mission_id: webRow?.mission_id ?? null });
+  });
+
+  it("redacts subagent task across the 80-char report boundary and in admin subagentList", async () => {
+    const pat = "ghp_1234567890abcdefghij1234567890";
+    const task = "x".repeat(72) + " " + pat + " tail";
+    const report = reportText("done", "sub-1", task, "ok");
+    expect(report).not.toContain("ghp_");
+    expect(report).toContain("[令牌已隐藏]");
+
+    twoModels([spawn(`核查 ${pat}`)], ["hang"]);
+    expect(await thread("owner").submit(input(1, "派个带令牌的", 10000001))).toEqual({ status: "done" });
+    await vi.waitFor(async () => {
+      const response = await admin("GET", "/admin/threads/owner/subagents");
+      expect(response.status).toBe(200);
+      const list = await response.json<SubagentView[]>();
+      expect(list).toHaveLength(1);
+      expect(list[0]!.task).not.toContain(pat);
+      expect(list[0]!.task).toContain("[令牌已隐藏]");
+    });
   });
 });

@@ -1,14 +1,15 @@
 import { env, reset, runInDurableObject } from "cloudflare:test";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { DeliveryStore } from "../src/delivery";
 import { AlertStore } from "../src/alerts";
 import { defaultOpsSettings, threadOpsSettings } from "../src/settings";
 import { accessRoutes } from "../src/admin/access-routes";
+import { RegistryDO } from "../src/registry";
 import worker from "../src/index";
 import { action,connect,reply } from "./helpers";
 
 const sockets:WebSocket[]=[];
-afterEach(async()=>{for(const socket of sockets.splice(0))socket.close();await reset();});
+afterEach(async()=>{for(const socket of sockets.splice(0))socket.close();await reset();vi.restoreAllMocks();});
 const target={kind:"private",userId:"10000003"} satisfies {kind:"private";userId:string};
 const operationAt=Date.now();
 const intent=(id:string,text="测试消息")=>({id,operationAt,runId:"run",target,text});
@@ -199,5 +200,78 @@ describe("registry access and configuration",()=>{
     const route=routes.find(route=>route.path==="/admin/persona"&&route.method==="PUT");if(!route)throw new Error("missing route");
     const request=new Request("https://test/admin/persona",{method:"PUT",body:JSON.stringify({text:"新人格",expected:"0"})});
     expect(await (await route.handle({env,request,url:new URL(request.url),params:{}})).json()).toMatchObject({ok:true});
+  });
+  it("tracks alert occurrences, supports ack/resolve APIs, closes qq_disconnect via recovery notice, and propagates 500s",async()=>{
+    const token="test-admin";
+    const t0=Date.now();
+    await registry().recordAlert({kind:"qq_disconnect",scope:"bridge",origin:"qq",episode:"ep-1",message:"断连 1"});
+    const repeated=await registry().recordAlert({kind:"qq_disconnect",scope:"bridge",origin:"qq",episode:"ep-1",message:"断连复发"});
+    expect(repeated.occurrences).toBe(2);
+    expect(repeated.lastSeenAt).toBeGreaterThanOrEqual(t0);
+
+    const encodedId=encodeURIComponent(repeated.id);
+    const ackRes=await worker.fetch(new Request(`https://test/admin/alerts/${encodedId}/ack`,{method:"POST",headers:{Authorization:`Bearer ${token}`}}),{...env,ADMIN_TOKEN:token});
+    expect(ackRes.status).toBe(200);
+    const acked=(await ackRes.json<{alert:{status:string;ackedAt:number|null}}>()).alert;
+    expect(acked.status).toBe("acked");
+    expect(acked.ackedAt).toEqual(expect.any(Number));
+    expect(await registry().unackedAlertCount()).toBe(0);
+    expect(await registry().activeAlertCount()).toBe(1);
+
+    const resolveRes=await worker.fetch(new Request(`https://test/admin/alerts/${encodedId}/resolve`,{method:"POST",headers:{Authorization:`Bearer ${token}`}}),{...env,ADMIN_TOKEN:token});
+    expect(resolveRes.status).toBe(200);
+    expect((await resolveRes.json<{alert:{status:string;closedAt:number|null}}>()).alert).toMatchObject({status:"resolved",closedAt:expect.any(Number)});
+    expect(await registry().activeAlertCount()).toBe(0);
+
+    const {socket,frames}=await connect(sockets);
+    await registry().recordAlert({kind:"qq_disconnect",scope:"bridge",origin:"qq",episode:"ep-2",message:"断连 2"});
+    await registry().resolveAlert("qq_disconnect","bridge","qq",{notifyRecovery:true,episode:"recovered:ep-2",summary:"QQ 连接已恢复"});
+    expect(await registry().activeAlertCount()).toBe(0);
+    const noticeFrame=await action(frames,0,"send_private_msg");
+    expect(noticeFrame.params.message?.[0]?.data.text).toContain("[恢复通知] QQ 连接已恢复");
+    reply(socket,noticeFrame.echo);
+
+    vi.spyOn(RegistryDO.prototype,"persona").mockRejectedValue(new Error("boom_internal"));
+    const failRes=await worker.fetch(new Request("https://test/admin/persona",{headers:{Authorization:`Bearer ${token}`}}),{...env,ADMIN_TOKEN:token});
+    expect(failRes.status).toBe(500);
+    expect(await failRes.json()).toEqual({error:"internal"});
+    await expect.poll(async()=>(await env.REQUESTS.getByName("main").queryLogs({event:"admin_failed",limit:5})).logs.length).toBe(1);
+
+    const missingReconcile=await worker.fetch(new Request("https://test/admin/deliveries/missing-id/reconcile",{method:"POST",headers:{Authorization:`Bearer ${token}`}}),{...env,ADMIN_TOKEN:token});
+    expect(missingReconcile.status).toBe(404);
+    expect(await missingReconcile.json()).toEqual({error:"not_found"});
+
+    const oversizePersona=await worker.fetch(new Request("https://test/admin/persona",{
+      method:"PUT",headers:{Authorization:`Bearer ${token}`,"Content-Type":"application/json"},
+      body:JSON.stringify({text:"中".repeat(22000),expected:"0"}),
+    }),{...env,ADMIN_TOKEN:token});
+    expect(oversizePersona.status).toBe(400);
+    expect(await oversizePersona.json()).toEqual({error:"invalid_persona"});
+  });
+
+  it("auto-closes OAuth model_auth alerts on credential save and re-opens on new credential version",async()=>{
+    const cred1={type:"oauth" as const,access:"a1",refresh:"r1",expires:Date.now()+3600_000};
+    const l1=await registry().credentialAcquire("openai-codex");
+    await registry().credentialSettle("openai-codex",l1.lease,l1.updatedAt,cred1);
+    const l2=await registry().credentialAcquire("openai-codex");
+    const v1=l2.updatedAt;
+    await registry().credentialSettle("openai-codex",l2.lease,l2.updatedAt,undefined,{at:Date.now(),kind:"http",status:401,format:"json",oauthCode:"invalid_grant",challenge:false});
+    expect(await registry().activeAlerts(10)).toEqual([
+      expect.objectContaining({kind:"model_auth",scope:"openai-codex",episode:`${v1}:invalid_grant`}),
+    ]);
+
+    // 保存新凭据时自动关闭 model_auth 告警。
+    const l3=await registry().credentialAcquire("openai-codex");
+    await registry().credentialSettle("openai-codex",l3.lease,l3.updatedAt,{...cred1,access:"a2"});
+    expect(await registry().activeAlertCount()).toBe(0);
+
+    // 换用新凭据后即使出现同一 oauthCode，也因版本号变化而重新触发活跃告警。
+    const l4=await registry().credentialAcquire("openai-codex");
+    const v2=l4.updatedAt;
+    expect(v2).not.toBe(v1);
+    await registry().credentialSettle("openai-codex",l4.lease,l4.updatedAt,undefined,{at:Date.now(),kind:"http",status:401,format:"json",oauthCode:"invalid_grant",challenge:false});
+    expect(await registry().activeAlerts(10)).toEqual([
+      expect.objectContaining({kind:"model_auth",scope:"openai-codex",episode:`${v2}:invalid_grant`}),
+    ]);
   });
 });

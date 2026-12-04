@@ -5,8 +5,7 @@ import type { InboundMedia, Target } from "../policy";
 import { MediaTrace, mediaErrorDetail, type MediaLog } from "../media/diagnostics";
 import { MediaRepository, type AssetRef } from "../media/repository";
 import { ResourceIdSchema } from "../sandbox/resources";
-import { workPath } from "../sandbox/client";
-import { relativeWorkPath } from "../sandbox/workspace";
+import { SCRATCH_ROOT, relativeSandboxPath, sandboxPath } from "../sandbox/client";
 import { temporaryFileRef } from "../sandbox/object-files";
 import { sha256 } from "../media/model";
 import { readHostMedia, type MediaLookupBridge } from "./media-host";
@@ -34,9 +33,9 @@ function base64(bytes: Uint8Array): string {
 const recallFields = { message_id: Type.String({ minLength: 1, maxLength: 512 }), ordinal: Type.Optional(Type.Integer({ minimum: 1, maximum: 100 })) };
 const pathEncoder = new TextEncoder();
 function attachmentPath(path: string): string {
-  const relative = relativeWorkPath(workPath(path));
+  const relative = relativeSandboxPath(sandboxPath(path));
   if (path.endsWith("/") || relative.split("/").some(part => pathEncoder.encode(part).length > 255)) throw new Error("path_denied");
-  return "/work/" + relative;
+  return `${SCRATCH_ROOT}/${relative}`;
 }
 export function createMediaExtension(deps: MediaDeps) {
   async function audit(kind: "media_recall" | "media_send", trace: MediaTrace, detail: object) {
@@ -73,7 +72,7 @@ export function createMediaExtension(deps: MediaDeps) {
   }
   const recall = (imageOnly: boolean) => defineTool({
     name: imageOnly ? "qq_image" : "qq_attachment", replay: "safe",
-    description: imageOnly ? "Recall images by message_id in the current authorized chat. Returns image content directly; ordinal selects one attachment." : "Retrieve attachments from this chat. Writable sessions receive a private seven-day r2:// reference for r2_read or send_file. Set path to save under /work instead. Use ordinal to select a single attachment when specifying path. Read-only chats receive private asset references.",
+    description: imageOnly ? "Recall images by message_id in the current authorized chat. Returns image content directly; ordinal selects one attachment." : "Retrieve attachments from this chat. Writable sessions receive a private seven-day r2:// reference for r2_read or send_file. Set path to save under /scratch instead. Use ordinal to select a single attachment when specifying path. Read-only chats receive private asset references.",
     parameters: Type.Object({ ...recallFields, ...(imageOnly ? {} : { path: Type.Optional(Type.String({ minLength: 1, maxLength: 1024 })) }) }, { additionalProperties: false }),
     execute: (args, api, context) => boundary("media_recall", api, context, { messageId: args.message_id, ordinal: args.ordinal }, async trace => {
       const repository = await trace.run("repository", () => deps.repository(api, context));
@@ -104,7 +103,7 @@ export function createMediaExtension(deps: MediaDeps) {
     }),
   });
   return defineExtension({ name: "cs.media", tools: [recall(true), recall(false), defineTool({
-    name: "send_file", replay: "unsafe", description: "Send a private r2:// object or a committed /work file from this workspace through the current authorized reply route. The file must be at most 10MiB. Owner turns may specify sandboxId to send from an owned Cloudflare resource, including a subagent's assigned workspace. Omit it for the current workspace.",
+    name: "send_file", replay: "unsafe", description: "Send a private r2:// object or a file under /scratch or /out from this sandbox through the current authorized reply route. The file must be at most 10MiB. Owner turns may specify sandboxId to send from an owned Cloudflare resource, including a subagent's assigned sandbox. Omit it for the current sandbox.",
     parameters: Type.Object({
       path: Type.String({ minLength: 1, maxLength: 1024 }),
       name: Type.Optional(Type.String({ minLength: 1, maxLength: 255 })),

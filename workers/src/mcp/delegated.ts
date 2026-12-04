@@ -49,13 +49,13 @@ export function installDelegatedCapabilities(registry: Registry, host: SubagentC
       return CLOUDFLARE_DELEGATED_INSTRUCTIONS + (access.sandbox ? "分配给你的资源 ID：" + access.sandbox.id + "。同 ID 的 agent 共享文件；只有父 agent 分配的新资源才独立。" : "这是升级前已派出的独立工作区。");
     })],
     tools: [
-    defineTool({ name: "bash", callers: ["tools"], description: "在分配的 Cloudflare 资源执行命令（默认 cwd=/scratch，可传 cwd=/work），最长60秒；写入 /out 的产物退出后自动转存 r2://；同 ID 的 agent 共享此工作区。",
+    defineTool({ name: "bash", callers: ["tools"], description: "在分配的 Cloudflare 资源执行命令（默认 cwd=/scratch），最长60秒；写入 /out 的产物退出后自动转存 r2://；同 ID 的 agent 共享此工作区。",
       parameters: Type.Object({ command: Type.String({ minLength: 1 }), cwd: Type.Optional(Type.String({ minLength: 1 })), timeout: Type.Optional(Type.Number({ minimum: 1, maximum: 60 })) }, { additionalProperties: false }),
       replay: "unsafe", execute: (args, api) => host.subagentCoding(id, { kind: "exec", operationId: String(api.taskId), command: args.command, ...(args.cwd ? { cwd: args.cwd } : {}), timeoutMs: (args.timeout ?? 60) * 1000 }) }),
     defineTool({ name: "read", callers: ["tools"], structuredOutputSchema: SandboxReadOutput, description: "读取分配的沙箱工作区文本（相对路径默认基于 /scratch）。",
       parameters: Type.Object({ path: Type.String({ minLength: 1 }), offset: Type.Optional(Type.Integer({ minimum: 1 })), limit: Type.Optional(Type.Integer({ minimum: 1 })) }, { additionalProperties: false }),
       replay: "safe", execute: (args, api) => host.subagentCoding(id, { kind: "read", operationId: String(api.taskId), ...args }) }),
-    defineTool({ name: "write", callers: ["tools"], description: "写入分配的沙箱工作区文本（相对路径默认基于 /scratch，长期文件写 /work/...）。",
+    defineTool({ name: "write", callers: ["tools"], description: "写入分配的沙箱工作区文本（相对路径默认基于 /scratch；长期文件请用 r2_write）。",
       parameters: Type.Object({ path: Type.String({ minLength: 1 }), content: Type.String() }, { additionalProperties: false }),
       replay: "unsafe", execute: (args, api) => host.subagentCoding(id, { kind: "write", operationId: String(api.taskId), ...args }) }),
     defineTool({ name: "edit", callers: ["tools"], description: "在分配的沙箱工作区执行精确文本替换。",
@@ -118,14 +118,35 @@ export function installDelegatedCapabilities(registry: Registry, host: SubagentC
   });
 }
 
+function disposeRpc(value: unknown): void {
+  if ((typeof value === "object" && value !== null) || typeof value === "function") {
+    const dispose = (value as { [Symbol.dispose]?: unknown })[Symbol.dispose];
+    if (typeof dispose === "function") {
+      try { dispose.call(value); } catch { /* ignore disposal errors */ }
+    }
+  }
+}
+
 /** 固定方法名的 RPC 适配器；返回值在边界解析，不把原始 RPC stub 或凭据交给模型。 */
-export function createSubagentCapabilityHost(stub: object): SubagentCapabilityHost {
+export function createSubagentCapabilityHost(stub: object | (() => object)): SubagentCapabilityHost {
   const invoke = async (name: string, args: unknown[]) => {
-    const method: unknown = Reflect.get(stub, name);
-    if (typeof method !== "function") throw new Error("delegation_unavailable");
-    const value: unknown = await Reflect.apply(method, stub, args);
-    // DO RPC 返回值携带生命周期 symbol；只把其 JSON 数据交给严格边界检查。
-    return value === undefined ? undefined : boundedJson(JSON.parse(JSON.stringify(value)), MCP_CONFIG.limits.messageBytes, 32);
+    const target = typeof stub === "function" ? stub() : stub;
+    const method: unknown = Reflect.get(target, name);
+    if (typeof method !== "function") {
+      disposeRpc(method);
+      if (typeof stub === "function") disposeRpc(target);
+      throw new Error("delegation_unavailable");
+    }
+    let value: unknown;
+    try {
+      value = await Reflect.apply(method, target, args);
+      // DO RPC 返回值携带生命周期 symbol；只把其 JSON 数据交给严格边界检查。
+      return value === undefined ? undefined : boundedJson(JSON.parse(JSON.stringify(value)), MCP_CONFIG.limits.messageBytes, 32);
+    } finally {
+      disposeRpc(value);
+      disposeRpc(method);
+      if (typeof stub === "function") disposeRpc(target);
+    }
   };
   const output = Type.Object({ isError: Type.Optional(Type.Boolean()), structuredOutput: Type.Optional(Type.Unknown()), output: Type.Optional(Type.Array(Type.Union([
     Type.Object({ type: Type.Literal("text"), text: Type.String() }),

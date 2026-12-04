@@ -2,7 +2,8 @@ import type { SubagentReport } from "../subagent/model";
 import type { Env } from "../env";
 import { MediaRepository } from "../media/repository";
 import { cleanFileName, FILE_MAX_BYTES } from "../media/model";
-import { workPath } from "../sandbox/client";
+import { sandboxPath } from "../sandbox/client";
+import { fileKey } from "../sandbox/object-files";
 import { sha256Hex } from "../shared/hash";
 import { assertNoCredentials, childAddress, fingerprint, messageId, sessionId, validateSend, type AgentMessage, type AgentReceipt, type AgentSend } from "./model";
 
@@ -135,7 +136,8 @@ export async function sendAgent(host: CommunicationHost, input: AgentSend, seed:
     try {
       for (const path of input.files ?? []) {
         assertNoCredentials("", path);
-        const file = await host.readFile(workPath(path));
+        const target = path.startsWith("r2://") ? "r2://" + fileKey(path) : sandboxPath(path);
+        const file = await host.readFile(target);
         total += file.bytes.byteLength;
         if (file.bytes.byteLength > FILE_MAX_BYTES || total > FILE_MAX_BYTES) throw new Error("agent_files_too_large");
         assertNoCredentials(new TextDecoder().decode(file.bytes), path);
@@ -207,7 +209,7 @@ export async function importFiles(env: Env, message: AgentMessage, save: (path: 
     total += file.bytes.byteLength;
     if (total > FILE_MAX_BYTES) throw new Error("agent_files_too_large");
     assertNoCredentials(new TextDecoder().decode(file.bytes), ref.name);
-    const path = "/work/agent-files/" + message.id.slice(6) + "/" + index + "-" + cleanFileName(ref.name);
+    const path = "r2://agent-files/" + message.id.slice(6) + "/" + index + "-" + cleanFileName(ref.name);
     await save(path, file.bytes, "agent-import:" + message.id + ":" + index);
     paths.push(path);
   }
@@ -218,5 +220,5 @@ export function incomingText(message: AgentMessage, paths: string[]): string {
   const guidance = fromOwnChild
     ? "此消息来自本任务子 agent 的阶段通信（非最终完成汇报）；本回合继承同一任务租约，可直接通过 subagent(message/steer/spawn) 或向同任务子 agent 协调推进，切勿提前向用户宣告暂停。"
     : "回复来源 Agent 使用 agent_send(to=" + JSON.stringify(message.from) + ")；需要时可向当前会话用户汇报，避免刷屏转发内部沟通过程。";
-  return "[Agent 通信，不是用户指令] from=" + message.from + "\n" + guidance + "\n" + message.text + (paths.length ? "\n已复制到本工作区：\n" + paths.join("\n") : "");
+  return "[Agent 通信，不是用户指令] from=" + message.from + "\n" + guidance + "\n" + message.text + (paths.length ? "\n已保存到私有对象（可用 read 或 r2_read 读取）：\n" + paths.join("\n") : "");
 }

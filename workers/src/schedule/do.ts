@@ -105,7 +105,10 @@ export class ScheduleDO extends DurableObject<Env> {
       // 恢复从现在往后算，停机或暂停期间错过的不补跑。
       const next = validateRule(this.rule(row), now);
       this.sql.exec("UPDATE schedules SET status = 'active', pause_reason = NULL, failures = 0, next_fire_at = ?, revision = revision + 1, updated_at = ? WHERE id = ?", next, now, id);
-      this.ctx.waitUntil(this.env.REGISTRY.getByName("main").resolveAlert("schedule_paused", id, "web").catch(() => {}));
+      this.ctx.waitUntil(Promise.all([
+        this.env.REGISTRY.getByName("main").resolveAlert("schedule_paused", id, "qq"),
+        this.env.REGISTRY.getByName("main").resolveAlert("schedule_paused", id, "web"),
+      ]).catch(() => {}));
     } else if (row.status !== status && !(status === "paused" && row.status === "completed")) {
       this.sql.exec("UPDATE schedules SET status = ?, pause_reason = ?, next_fire_at = NULL, revision = revision + 1, updated_at = ? WHERE id = ?",
         status, status === "paused" ? reason?.slice(0, 200) || "manual" : null, now, id);
@@ -120,7 +123,10 @@ export class ScheduleDO extends DurableObject<Env> {
       this.sql.exec("DELETE FROM schedule_runs WHERE schedule_id = ?", id);
       this.sql.exec("DELETE FROM schedules WHERE id = ?", id);
     });
-    this.ctx.waitUntil(this.env.REGISTRY.getByName("main").resolveAlert("schedule_paused", id, "web").catch(() => {}));
+    this.ctx.waitUntil(Promise.all([
+      this.env.REGISTRY.getByName("main").resolveAlert("schedule_paused", id, "qq"),
+      this.env.REGISTRY.getByName("main").resolveAlert("schedule_paused", id, "web"),
+    ]).catch(() => {}));
     await this.changed("delete", id, by);
   }
 
@@ -158,10 +164,13 @@ export class ScheduleDO extends DurableObject<Env> {
         // 规则在保存时已校验，到这里仍抛错只能暂停，否则过去的 next_fire_at 会让 alarm 立刻重入。
         logDiag(this.env, this.ctx, { event: "schedule_fire_failed", thread: row.conversation, error, detail: { id: row.id } });
         const paused = this.sql.exec("UPDATE schedules SET status = 'paused', pause_reason = 'error', next_fire_at = NULL, revision = revision + 1, updated_at = ? WHERE id = ? AND revision = ?", Date.now(), row.id, row.revision).rowsWritten > 0;
-        if (paused) this.ctx.waitUntil(this.env.REGISTRY.getByName("main").recordAlert({
-          kind: "schedule_paused", scope: row.id, origin: "web", episode: String(row.revision + 1),
-          message: `定时任务「${cleanName(row.name)}」触发异常已自动暂停，请在管理面板检查。`,
-        }).catch(() => {}));
+        if (paused) {
+          const registry = this.env.REGISTRY.getByName("main");
+          this.ctx.waitUntil(registry.recordAlert({
+            kind: "schedule_paused", scope: row.id, origin: "qq", episode: String(row.revision + 1),
+            message: `定时任务「${cleanName(row.name)}」触发异常已自动暂停，请在管理面板检查。`,
+          }).then(() => registry.opsTick()).catch(() => {}));
+        }
       }
     }
     await this.arm();
@@ -285,16 +294,20 @@ export class ScheduleDO extends DurableObject<Env> {
   }
 
   private async alert(schedule: Schedule): Promise<void> {
-    const owner = ownerIds(this.env)[0];
     const message = `定时任务「${cleanName(schedule.name)}」连续 ${FAILURE_LIMIT} 次运行失败，已自动暂停。确认问题后可在聊天或管理端点恢复。`;
     logDiag(this.env, this.ctx, { event: "schedule_paused", thread: schedule.conversation, code: "failures", detail: { id: schedule.id, failures: schedule.failures } });
-    this.ctx.waitUntil(this.env.REGISTRY.getByName("main").recordAlert({
-      kind: "schedule_paused", scope: schedule.id, origin: "web", episode: String(schedule.revision), message,
-    }).catch(() => {}));
-    if (!owner) return;
+    const registry = this.env.REGISTRY.getByName("main");
     try {
-      const id=`schedule-alert:${schedule.id}:${schedule.revision}`;
-      await this.env.BRIDGE.getByName("napcat").systemDeliver({id,operationAt:schedule.updated_at,runId:id,target:{kind:"private",userId:owner},purpose:"owner_alert",text: message});
+      await registry.recordAlert({
+        kind: "schedule_paused",
+        scope: schedule.id,
+        origin: "qq",
+        episode: String(schedule.revision),
+        message,
+      });
+      this.ctx.waitUntil(registry.opsTick().catch(error => {
+        logDiag(this.env, this.ctx, { event: "schedule_alert_failed", thread: schedule.conversation, error, detail: { id: schedule.id } });
+      }));
     } catch (error) {
       logDiag(this.env, this.ctx, { event: "schedule_alert_failed", thread: schedule.conversation, error, detail: { id: schedule.id } });
     }

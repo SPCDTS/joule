@@ -32,9 +32,9 @@ Thread 使用既有 inbound，Subagent 使用既有 inbox，执行仍经 root.su
 
 ## 文件
 
-files 是发送方自己已授权工作区的路径列表，最多 5 个，单次总量不超过 10 MiB。宿主读取字节并冻结为来源 R2 资产；接收端验证来源证明和完整资产引用、哈希、大小，不另存接收方 R2 assets，而是以消息 ID + 附件序号生成稳定 operationId，经工作区 `writeFile` 的仅创建模式（字节 + manifest/head + 原子成功回执）持久化到 /work/agent-files/<消息哈希>/。只在持久提交成功后入箱，目标可用既有 read 读取；接收、读取和转发附件不依赖 coding_exec。子任务即使未授 coding，也只能读取其 inbox 登记的附件。不能用裸跨 scope asset ID 或发送方路径代替副本。
+files 是发送方自己已授权工作区或对象存储的路径列表（`/scratch/...`、`/out/...` 或 `r2://...`），最多 5 个，单次总量不超过 10 MiB。宿主读取字节并冻结为来源 R2 资产；接收端验证来源证明和完整资产引用、哈希、大小，不启动容器，而是写入接收端 `ObjectFiles` 的 `r2://agent-files/<消息哈希>/<序号>-<文件名>`，随后入箱。目标可用既有 `read` / `r2_read` 读取；接收、读取和转发附件不依赖 coding_exec。子任务即使未授 coding，也只能读取其 inbox 登记的附件。不能用裸跨 scope asset ID 或发送方路径代替副本。
 
-同路径同 SHA 的 createOnly 原本就能以不同操作 ID 成功；不能据此声称随机 ID 必然冲突。附件现在不调用容器命令，不生成 failed/unknown/expired 命令回执；R2 或事务提交前失败可重新提交，head 与成功证明原子更新，不受命令 32 条结果窗口影响。
+附件导入不调用容器命令，不生成 failed/unknown/expired 命令回执；R2 写入或事务提交前失败可重新入箱，已有入箱记录的重复请求返回 duplicate 且保留接收方后续修改。
 
 子会话验证来源与边授权后先查询既有 inbox：相同 ID/信封返回原 duplicate 回执，不重建或覆盖已编辑、已删除的附件；不同信封拒绝冲突。父状态同步失败仍可重试，但不重新导入文件。已回答报告遇到明确会话撤销/结束时沿用 cancelled 状态退休，不增加 reported 计数；投递未知或临时错误保留 answered 和心跳重试。
 
@@ -46,7 +46,7 @@ files 是发送方自己已授权工作区的路径列表，最多 5 个，单�
 
 ## 验证边界
 
-本地测试使用 workerd/SQLite/R2 测试环境、faux 模型；工作区持久化用真实 WorkspaceManager/manifest/CAS，容器客户端使用测试夹具。它们验证源码链路，不等于真实 Cloudflare 容器、真实账号或线上群部署验收。发布前还需独立审查，并在另行授权的环境验证双方实际 read 文件及仅投递到预期 QQ 会话。当前不得宣称线上可用。
+本地测试使用 workerd/SQLite/R2 测试环境、faux 模型与 `ObjectFiles` / `WorkspaceManager`，容器客户端使用测试夹具。它们验证源码链路，不等于真实 Cloudflare 容器、真实账号或线上群部署验收。发布前还需独立审查，并在另行授权的环境验证双方实际 read 文件及仅投递到预期 QQ 会话。当前不得宣称线上可用。
 
 ### 容量与重试生命周期
 

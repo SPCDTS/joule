@@ -11,6 +11,7 @@ import { ResourceIdSchema } from "../sandbox/resources";
 import { ownerIds, scopeOf, type InboundInput, type Target } from "../policy";
 import { ModelSelectionSchema, type ModelSelection } from "../settings";
 import { formatBeijingTime } from "../memory/time";
+import { logDiag } from "../shared/diagnostics";
 import { shortSummary } from "./activity";
 import {
   MIN_TIMEOUT_MS, SUBAGENT_ID, clip, confirmedIdentity, narrowIdentity, reportKey, reportText, stableId, subagentName,
@@ -42,6 +43,7 @@ type Dispatch = { actor: string; inputId: string };
 type Reply = { text: string; error?: true; dispatch?: Dispatch };
 type Host = {
   db: DurableObjectSqliteDatabase; env: Env;
+  ctx?: { waitUntil(promise: Promise<unknown>): void };
   /** 父线程键，也是子 DO 名字的一段。 */
   thread(): Promise<string>;
   communicate(to: string, text: string, seed: string, identity: SubagentIdentity, ticket?: AgentTicket, nextModel?: ModelSelection, childSteer?: boolean): Promise<import("../communication/model").AgentReceipt>;
@@ -116,7 +118,7 @@ export class ParentSubagents {
     try {
       await this.apply(id, await this.child(thread, id).start({ parent: thread, id, task: row.task, summary: row.summary ?? shortSummary(row.task), identity: JSON.parse(row.identity_json) as SubagentIdentity, model, capabilities: (JSON.parse(row.origin_json) as SubagentOrigin).capabilities }));
     } catch (error) {
-      console.error({ event: "subagent_start_failed", id, error: error instanceof Error ? error.message.slice(0, 160) : "unknown" });
+      logDiag(this.host.env, this.host.ctx, { event: "subagent_start_failed", thread, actor: id, error });
       await this.host.db.run("UPDATE subagents SET status = 'failed', ended_at = ? WHERE id = ? AND status = 'running'", Date.now(), id);
       return { text: "子 agent 启动失败，请稍后再试。", error: true };
     }
@@ -224,8 +226,9 @@ export class ParentSubagents {
   async cancel(id: string): Promise<ParentSubagentStatus | undefined> {
     const row = await this.row(id);
     if (!row || row.status !== "running") return row?.status;
-    try { await this.apply(id, await this.child(await this.host.thread(), id).cancel()); }
-    catch { console.error({ event: "subagent_cancel_failed", id }); }
+    const thread = await this.host.thread();
+    try { await this.apply(id, await this.child(thread, id).cancel()); }
+    catch (error) { logDiag(this.host.env, this.host.ctx, { event: "subagent_cancel_failed", thread, actor: id, error }); }
     await this.host.db.run("UPDATE subagents SET status = 'cancelled', ended_at = ? WHERE id = ? AND status = 'running'", Date.now(), id);
     return (await this.row(id))?.status;
   }
@@ -249,7 +252,7 @@ export class ParentSubagents {
         const state = await this.child(thread, row.id).cancel();
         // 到期前刚好答完：按完成处理，汇报照常送达。
         if (state.status === "done" || state.status === "failed") { await this.apply(row.id, state); continue; }
-      } catch { console.error({ event: "subagent_cancel_failed", id: row.id }); }
+      } catch (error) { logDiag(this.host.env, this.host.ctx, { event: "subagent_cancel_failed", thread, actor: row.id, error }); }
       await this.host.wake(this.input(row, JSON.parse(row.identity_json) as SubagentIdentity, reportKey(row.id, `timeout@${row.deadline}`),
         reportText("timeout", row.id, row.task, `超过限时 ${span(row.timeout_ms)} 仍未完成，已取消。`)));
       await this.host.db.run("UPDATE subagents SET status = 'timeout', ended_at = ? WHERE id = ? AND status = 'running'", now, row.id);

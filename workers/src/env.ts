@@ -45,6 +45,9 @@ export interface Env extends Omit<Cloudflare.Env, "MODEL_PROVIDER" | "MODEL_ID" 
   GITHUB_APP_CLIENT_SECRET?: string;
   GITHUB_APP_WEBHOOK_SECRET?: string;
   GITHUB_APP_STORE_KEY?: string;
+  OUTLOOK_TENANT_ID?: string;
+  OUTLOOK_CLIENT_ID?: string;
+  OUTLOOK_CLIENT_SECRET?: string;
   GMAIL_CLIENT_ID?: string;
   GMAIL_CLIENT_SECRET?: string;
   GMAIL_REFRESH_TOKEN?: string;

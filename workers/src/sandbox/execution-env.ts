@@ -3,7 +3,7 @@ import { ExecutionError, FileError, type ExecutionEnv, type FileErrorCode, type 
 import type { SandboxDO } from "./do";
 import { FILE_MAX_BYTES } from "../media/model";
 import { fileKey } from "./object-files";
-import { workPath } from "./client";
+import { SCRATCH_ROOT, sandboxPath } from "./client";
 
 export type WorkspaceFiles = Pick<SandboxDO, "readBlob" | "writeFile" | "readObject" | "writeObject" | "createOutputPrefix">;
 /** Code Mode 输出用的文件环境；每次实际操作重新取得授权，复用已提交的工作区文件。 */
@@ -26,12 +26,12 @@ export function workspaceExecutionEnv(options: {
       return { ok: false, error: new FileError(code, message, undefined, error instanceof Error ? error : undefined) };
     }
   };
-  const path = (value: string) => value.startsWith("r2://") ? "r2://" + fileKey(value) : workPath(value.startsWith("/") ? value : `${environment.cwd}/${value}`);
+  const path = (value: string) => value.startsWith("r2://") ? "r2://" + fileKey(value) : sandboxPath(value.startsWith("/") ? value : `${environment.cwd}/${value}`);
   const read = async (files: WorkspaceFiles, value: string) => value.startsWith("r2://")
     ? files.readObject(value) : (await files.readBlob(path(value))).bytes;
   const decoder = new TextDecoder("utf-8", { ignoreBOM: true, fatal: false });
   const environment: ExecutionEnv = {
-    id: options.id, cwd: workPath(options.cwd ?? "/work"),
+    id: options.id, cwd: sandboxPath(options.cwd ?? SCRATCH_ROOT),
     absolutePath: (value, context) => boundary(context, async () => path(value)),
     joinPath: (parts, context) => boundary(context, async () => path(parts.join("/"))),
     readBinaryFile: (value, context) => boundary(context, async files => read(files, value)),

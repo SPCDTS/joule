@@ -38,7 +38,7 @@ export { SandboxDO } from "./sandbox/do";
 export { CloudflareWorkspaceResourcesDO } from "./sandbox/resources";
 
 // 按 wrangler.jsonc 的 crons 字符串分派，各后台任务各占一行。
-const CRONS: Record<string, (env: Env, scheduledTime: number) => Promise<void>> = {
+const CRONS: Record<string, (env: Env, scheduledTime: number, ctx?: ExecutionContext) => Promise<void>> = {
   "*/5 * * * *": async (env, now) => {
     await Promise.all([
       env.EVENTS.getByName("main").tick(), env.BRIDGE.getByName("napcat").tick(), env.REGISTRY.getByName("main").opsTick(), finishCuaSetup(env),
@@ -140,7 +140,7 @@ export default {
   },
   async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     const job = CRONS[controller.cron];
-    if (job) ctx.waitUntil(job(env, controller.scheduledTime));
+    if (job) ctx.waitUntil(job(env, controller.scheduledTime, ctx));
   },
   async tail(events: TraceItem[], env: Env, ctx: ExecutionContext): Promise<void> {
     const batch: import("./shared/diagnostics").DiagRecord[] = [];

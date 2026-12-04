@@ -79,7 +79,7 @@ const beijing = (ms: number) => new Date(ms + 8 * HOUR).toISOString().slice(5, 1
 // 标签只能由宿主写出；正文里的 [ 一律换成 (，模型不会把外部资料认成宿主标记。
 const safe = (text: string) => text.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ").replace(/\[/g, "(");
 export function renderEventInput(source: string, events: readonly ExternalEvent[], extraCount: number, now: number): string {
-  const heading = source === "gmail" || source === "mailbox" ? "新邮件" : "事件";
+  const heading = source === "outlook" || source === "gmail" || source === "mailbox" ? "新邮件" : "事件";
   return `[外部事件] ${safe(source)} · ${heading} ${events.length} 件 · ${beijing(now)}（北京时间）\n` +
     events.map((event, index) => `${index + 1}. ref=${safe(event.ref ?? event.externalId)}${event.actor ? " · " + safe(event.actor) : ""} · 主题：${safe(event.title)} · ${beijing(event.occurredAt)}\n   ${safe(event.summary)}`).join("\n") +
     (extraCount > 0 ? `\n[另有 ${Math.min(999, extraCount)} 件未展开]` : "") +

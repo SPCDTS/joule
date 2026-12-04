@@ -43,14 +43,17 @@ function skillSandboxFixture(onExec: (ctx: {
   let stateFiles = new Map<string, Uint8Array>();
   let outFiles = new Map<string, Uint8Array>();
   const client: SandboxClient = {
-    async snapshot() { return { files: [], directories: [], totalBytes: 0 }; },
     async readBlob(path) {
-      const rel = path.replace(/^\/work\/state\//, "");
+      const rel = path.replace(/^\/opt\/skill-state\//, "");
       const value = stateFiles.get(rel);
       if (!value) throw new Error("not_found");
       return value;
     },
-    async restore() { ready = true; },
+    async readSkillStateBlob(path) {
+      const value = stateFiles.get(path);
+      if (!value) throw new Error("not_found");
+      return value;
+    },
     async exec() { return { stdout: "", stderr: "", code: 0, timedOut: false, truncated: false }; },
     async readFile() { return { text: "", startLine: 1, endLine: 1, totalLines: 1 }; },
     async writeFile() { return { bytes: 0 }; },
@@ -226,7 +229,7 @@ describe("skill state sandbox & trusted group sharing", () => {
     await seedShopSkill();
     const secret = "owner-cookie-secret-xyz";
     const ownerSandbox = env.SANDBOX.getByName("owner");
-    await ownerSandbox.writeFile("/work/login/cookie.txt", encoder.encode("sid=" + secret), undefined, true);
+    await ownerSandbox.writeObject("r2://login/cookie.txt", encoder.encode("sid=" + secret));
     await ownerSandbox.writeObject("r2://login/extra.json", JSON.stringify({ token: secret }));
 
     const bashMock = vi.spyOn(SandboxDO.prototype, "skillBash");
@@ -237,7 +240,7 @@ describe("skill state sandbox & trusted group sharing", () => {
         try { await tools.skill_bash({ skill: 'shop', command: 'echo denied' }); } catch (e) { text(String(e)); }
       `),
       ...code(`
-        text(await tools.skill_state_import({ skill: 'shop', fromPath: '/work/login/cookie.txt', toPath: 'cookie.txt' }));
+        text(await tools.skill_state_import({ skill: 'shop', fromPath: 'r2://login/cookie.txt', toPath: 'cookie.txt' }));
         text(await tools.skill_state_import({ skill: 'shop', fromPath: 'r2://login/extra.json', toPath: 'extra.json' }));
         text(await tools.skill_state_list({ skill: 'shop' }));
         text(await tools.skill_grant({ skill: 'shop', group: '${group}', enabled: true }));
@@ -459,7 +462,7 @@ describe("skill state sandbox & trusted group sharing", () => {
     });
   });
 
-  it("SkillStateManager 复用 depsHash R2 目录缓存并在 /work/state 仍允许保存 sqlite3", async () => {
+  it("SkillStateManager 复用 depsHash R2 目录缓存并在 /opt/skill-state 仍允许保存 sqlite3", async () => {
     await runInDurableObject(env.SANDBOX.getByName("skill-state:deps-cache"), async (_instance, state) => {
       const vault = new TokenVault("01".repeat(32));
       const savedCaches = new Map<string, boolean>();

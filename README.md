@@ -2,7 +2,7 @@
 
 基于 Cloudflare Workers 与 Durable Objects 构建的**全栈个人智能体（Personal Agent）**。
 
-`Joule` 面向单一主人（Single-Owner）打造，而非多租户 SaaS 平台。它以日常高频使用的 **QQ（私聊与群聊）** 和 **专属管理台网页** 为交互入口，由云端 Durable Objects 全天候托管你的个人长期记忆、日程提醒、外部事件（Gmail / GitHub）与异步子任务；同时可使用 Cloudflare 编码沙箱、Windows Sandbox 临时环境与经授权的远程 MCP 服务。
+`Joule` 面向单一主人（Single-Owner）打造，而非多租户 SaaS 平台。它以日常高频使用的 **QQ（私聊与群聊）** 和 **专属管理台网页** 为交互入口，由云端 Durable Objects 全天候托管你的个人长期记忆、日程提醒、外部事件（Gmail / Outlook / GitHub）与异步子任务；同时可使用 Cloudflare 编码沙箱、Windows Sandbox 临时环境与经授权的远程 MCP 服务。
 
 应用主代码位于 `workers/`，Windows Sandbox（WSB）由宿主机的 `runner/` 管理。个人设备和持久 VM 的迁移目标是一个自托管的 Cua Spaces MCP。
 
@@ -12,7 +12,7 @@
 
 - **单主人（Single-Owner）信任锚点**：整个实例围绕 `QQ_OWNER` 运转。主人在私聊与管理台拥有完整控制权；同时 Agent 也能走进主人的群聊和其他私聊参与互动，但所有跨会话操作（跨目标发消息、群内调用主人的外部 MCP 服务、执行写操作）均在宿主侧按触发身份与会话边界严格鉴权、收窄或逐次向主人发起审批，绝不因模型提示词注入而越权。
 - **云端运行**：对话、记忆和定时任务由 Cloudflare 托管。个人电脑休眠时，QQ 消息、邮件和 GitHub 事件的云端处理继续运行。远程设备能力取决于控制节点、设备和用户会话的可用状态。
-- **复用个人既有订阅与数字资产**：支持直接绑定个人 ChatGPT 订阅账号（通过 Codex 原生 OAuth 配对，共享推理与 `gpt-image-2` 订阅生图额度）与 DeepSeek API Key；直连个人的 Gmail 与多身份 GitHub 账号，将分散在各处的通知、代码仓库与日常对话沉淀到同一套个人记忆库中。
+- **复用个人既有订阅与数字资产**：支持直接绑定个人 ChatGPT 订阅账号（通过 Codex 原生 OAuth 配对，共享推理与 `gpt-image-2` 订阅生图额度）与 DeepSeek API Key；直连个人的 Gmail、Outlook 与多身份 GitHub 账号，将分散在各处的通知、代码仓库与日常对话沉淀到同一套个人记忆库中。
 
 ---
 
@@ -26,7 +26,7 @@
   - **个人设备与持久 VM**：通过自托管 Cua 将个人电脑与持久 VM 接入对话，开放受控目录（`list_spaces` / `list_tools`）、通用 Shell（`space_bash`）、Linux/macOS 后台任务（`space_job`）、设备内文件写入（`space_write`）及完整 Driver 桌面操作与截图（`call_tool`）。生产切换前须核实真机身份、`(device-execution)` 路由与会话隔离。[接入与切换](docs/DEVICE-MCP.md)
   - **Windows Sandbox**：由 Windows 宿主机 runner 创建与回收临时实例，支持在同一 session 中连续执行、查询收据以及到期清理。
 - **受控 Code Mode 与细粒度权限**：模型在 QuickJS 沙箱中编写脚本编排多步工具调用，内部工具的大体积中间输出不重复挤占模型上下文，MCP 返回的截图可自动落盘并发送。每次调用均由宿主强制校验真实触发身份、会话代次（generation）与作用域。
-- **个人长期记忆、技能演进与外部事件**：按 owner、群聊、私聊分别沉淀长期记忆，支持带原文证据片段的自动抽取、与显式记忆冲突时的待确认保护、遗忘抑制、画像关联失效与整理回滚。Agent 可在编码工作区中编写、检查并通过双版本 CAS 发布新技能。内置 `ScheduleDO` 定时任务与 `EventsDO` 事件引擎（支持 Gmail 推送及多身份独立 GitHub App Webhook 接入，事件统一投递至主人私聊）。
+- **个人长期记忆、技能演进与外部事件**：按 owner、群聊、私聊分别沉淀长期记忆，支持带原文证据片段的自动抽取、与显式记忆冲突时的待确认保护、遗忘抑制、画像关联失效与整理回滚。Agent 可在编码工作区中编写、检查并通过双版本 CAS 发布新技能。内置 `ScheduleDO` 定时任务与 `EventsDO` 事件引擎（支持 Gmail 推送、Outlook 收件箱增量同步及多身份独立 GitHub App Webhook 接入，事件统一投递至主人私聊）。
 - **全景管理台**：提供 Token 用量与缓存命中率趋势、24 小时 Agent 父子球体拓扑图、嵌套子会话只读流式查看、请求级上下文字符组成与相邻回合 diff、Code Mode 内部调用树追踪，以及带版本 CAS 保护的人设、记忆、技能、MCP 和运维配置管理。
 
 ---

@@ -12,12 +12,15 @@ import { subagentName, RETENTION_MS, type SubagentMeta } from "../subagent/model
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "../env";
 import type { RequestDetail, RequestFilters, RequestQuery, RequestRecord, ToolTrace, ToolSummary, TurnTiming } from "./types";
+import type { MessagePart } from "./snapshot";
+import { deleteRequestDetail, ensureSnapshotBlobSchema, hydrateDetailPayload, pruneUnreferencedBlobs, storeDetailPayload, type StoredRequestPayload } from "./snapshot-blobs";
 import { readAgentTopology, type AgentTopology } from "./topology";
 import type { SubagentActivity } from "../subagent/activity";
 import { RequestRetention, REQUEST_RETENTION } from "./retention";
 import type { DiagQuery, DiagRecord } from "../shared/diagnostics";
 const DAY = 86_400_000;
-const MAX_DIAG_LOGS = 1000;
+const MAX_ERROR_DIAG_LOGS = 1500;
+const MAX_WARN_DIAG_LOGS = 500;
 type Row = { seq: number; record: string; available: number };
 export class RequestsDO extends DurableObject<Env> {
   private executions?: ExecutionStore;
@@ -111,6 +114,7 @@ export class RequestsDO extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS ops_logs (seq INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, level TEXT NOT NULL,
         event TEXT NOT NULL, thread TEXT, turn_id TEXT, code TEXT, record TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS ops_logs_at ON ops_logs(at DESC, seq DESC);
+      CREATE INDEX IF NOT EXISTS ops_logs_level_seq ON ops_logs(level, seq DESC);
       CREATE TABLE IF NOT EXISTS turn_timings (thread TEXT NOT NULL, input_id TEXT NOT NULL, turn_id TEXT NOT NULL,
         ended INTEGER NOT NULL, revision INTEGER NOT NULL, record TEXT NOT NULL, PRIMARY KEY(thread, input_id));
       CREATE INDEX IF NOT EXISTS turn_timings_ended ON turn_timings(thread, ended DESC);
@@ -129,6 +133,7 @@ export class RequestsDO extends DurableObject<Env> {
     ctx.storage.sql.exec("CREATE INDEX IF NOT EXISTS tool_traces_actor_call ON tool_traces(thread,COALESCE(json_extract(record,'$.actor'),'thread'),call_id,started)");
     ctx.storage.sql.exec("CREATE INDEX IF NOT EXISTS requests_actor_started ON requests(thread,json_extract(record,'$.actor'),started,id)");
     ctx.storage.sql.exec("CREATE INDEX IF NOT EXISTS requests_turn ON requests(thread,turn_id)");
+    ensureSnapshotBlobSchema(ctx.storage.sql);
   }
   sessionHistory(...args: Parameters<AgentReadView["sessionHistory"]>) { return this.readView().sessionHistory(...args); }
   events(...args: Parameters<AgentReadView["events"]>) { return this.readView().events(...args); }
@@ -145,7 +150,6 @@ export class RequestsDO extends DurableObject<Env> {
     const activity = Object.fromEntries(topology.nodes.flatMap(node => node.kind === "subagent" && node.thread === scope.slice(7) && node.lastActiveAt !== null ? [[node.actor, node.lastActiveAt]] : []));
     return view.subagentList(activity);
   }
-  workspaceChild(...args: Parameters<AgentReadView["workspaceChild"]>) { return this.readView().workspaceChild(...args); }
   async chatView(...args: Parameters<AgentReadView["chatView"]>) { return {...await this.readView().chatView(...args), syncedAt: this.projection.status()!.synced_at}; }
   async stats() { return {...await this.readView().stats(), syncedAt: this.projection.status()!.synced_at}; }
   modelHistory(...args: Parameters<AgentReadView["modelHistory"]>) { return this.readView().modelHistory(...args); }
@@ -170,11 +174,16 @@ export class RequestsDO extends DurableObject<Env> {
   }
   private insertDiag(entry: DiagRecord): void {
     const sql = this.ctx.storage.sql;
-    const seq = sql.exec<{ seq: number }>(
-      "INSERT INTO ops_logs(at,level,event,thread,turn_id,code,record) VALUES(?,?,?,?,?,?,?) RETURNING seq",
+    sql.exec(
+      "INSERT INTO ops_logs(at,level,event,thread,turn_id,code,record) VALUES(?,?,?,?,?,?,?)",
       entry.at, entry.level, entry.event, entry.thread ?? null, entry.turnId ?? null, entry.code ?? null, JSON.stringify(entry),
-    ).one().seq;
-    if (seq > MAX_DIAG_LOGS) sql.exec("DELETE FROM ops_logs WHERE seq <= ?", seq - MAX_DIAG_LOGS);
+    );
+    const cap = entry.level === "warn" ? MAX_WARN_DIAG_LOGS : MAX_ERROR_DIAG_LOGS;
+    const cutoff = sql.exec<{ seq: number }>(
+      "SELECT seq FROM ops_logs WHERE level = ? ORDER BY seq DESC LIMIT 1 OFFSET ?",
+      entry.level, cap,
+    ).toArray()[0]?.seq;
+    if (cutoff !== undefined) sql.exec("DELETE FROM ops_logs WHERE level = ? AND seq <= ?", entry.level, cutoff);
   }
   async recordDiag(entry: DiagRecord): Promise<void> {
     this.insertDiag(entry);
@@ -192,7 +201,10 @@ export class RequestsDO extends DurableObject<Env> {
     if (q.since !== undefined) { where.push("at >= ?"); args.push(q.since); }
     if (q.until !== undefined) { where.push("at <= ?"); args.push(q.until); }
     if (q.level) { where.push("level = ?"); args.push(q.level); }
+    if (q.subsystem) { where.push("json_extract(record, '$.subsystem') = ?"); args.push(q.subsystem); }
     if (q.event) { where.push("event = ?"); args.push(q.event); }
+    if (q.code) { where.push("code = ?"); args.push(q.code); }
+    if (q.fingerprint) { where.push("json_extract(record, '$.fingerprint') = ?"); args.push(q.fingerprint); }
     if (q.thread) { where.push("thread = ?"); args.push(q.thread); }
     if (q.turnId) { where.push("turn_id = ?"); args.push(q.turnId); }
     if (q.before !== undefined) { where.push("seq < ?"); args.push(q.before); }
@@ -205,6 +217,33 @@ export class RequestsDO extends DurableObject<Env> {
     return {
       logs: page.map(row => ({ ...JSON.parse(row.record) as DiagRecord, seq: row.seq })),
       ...(rows.length > limit ? { next: page.at(-1)!.seq } : {}),
+    };
+  }
+  healthSummary(now = Date.now()): {
+    detailBytes: number;
+    maxDetailBytes: number;
+    detailUtilization: number;
+    recentErrors1h: number;
+    recentWarns1h: number;
+  } {
+    const sql = this.ctx.storage.sql;
+    const hasRetention = sql.exec("SELECT 1 FROM sqlite_master WHERE name='request_retention'").toArray().length > 0;
+    const detailBytes = hasRetention
+      ? (sql.exec<{ detail_bytes: number }>("SELECT detail_bytes FROM request_retention WHERE id=1").toArray()[0]?.detail_bytes ?? 0)
+      : 0;
+    const maxDetailBytes = REQUEST_RETENTION.maxDetailBytes;
+    const counts = sql.exec<{ level: string; n: number }>(
+      "SELECT level, COUNT(*) AS n FROM ops_logs WHERE at >= ? GROUP BY level",
+      now - 3600_000,
+    ).toArray();
+    const recentErrors1h = counts.find(row => row.level === "error")?.n ?? 0;
+    const recentWarns1h = counts.find(row => row.level === "warn")?.n ?? 0;
+    return {
+      detailBytes,
+      maxDetailBytes,
+      detailUtilization: maxDetailBytes > 0 ? detailBytes / maxDetailBytes : 0,
+      recentErrors1h,
+      recentWarns1h,
     };
   }
   async record(detail: RequestDetail, codemodeCatalog?: StoredCodemodeCatalog): Promise<void> {
@@ -229,16 +268,54 @@ export class RequestsDO extends DurableObject<Env> {
     // 重投与乱序开始事件不会覆盖终态。
     const previous = sql.exec<{ status: string }>("SELECT status FROM requests WHERE id = ?", r.id).toArray()[0];
     if (previous && previous.status !== "running" && (previous.status !== "interrupted" || r.status === "running")) return;
-    sql.exec(`INSERT INTO requests(id,started,thread,model,purpose,status,input_tokens,output_tokens,cache_read,duration,record,turn_id,ttft_ms,reasoning_tokens,cost_usd)
-      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET status=excluded.status, input_tokens=excluded.input_tokens,
-      output_tokens=excluded.output_tokens,cache_read=excluded.cache_read,duration=excluded.duration,record=excluded.record,turn_id=excluded.turn_id,
-      ttft_ms=excluded.ttft_ms,reasoning_tokens=excluded.reasoning_tokens,cost_usd=excluded.cost_usd`,
-      r.id, r.startedAt, r.thread, r.provider + "/" + r.model, r.purpose, r.status, r.inputTokens, r.outputTokens, r.cacheRead, r.durationMs, JSON.stringify(r), r.binding?.turnId ?? null, r.ttftMs ?? null, r.reasoningTokens ?? null, r.costUsd ?? null);
-    const payload = JSON.stringify({ context: detail.context, response: detail.response });
-    if (r.startedAt >= Date.now() - REQUEST_RETENTION.detailsMs) sql.exec(`INSERT INTO request_details(id,started,bytes,payload) VALUES(?,?,?,?)
-      ON CONFLICT(id) DO UPDATE SET started=excluded.started,bytes=excluded.bytes,payload=excluded.payload`,
-      r.id, r.startedAt, new TextEncoder().encode(payload).byteLength, payload);
-    else sql.exec("DELETE FROM request_details WHERE id=?", r.id);
+    this.ctx.storage.transactionSync(() => {
+      sql.exec(`INSERT INTO requests(id,started,thread,model,purpose,status,input_tokens,output_tokens,cache_read,duration,record,turn_id,ttft_ms,reasoning_tokens,cost_usd)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET status=excluded.status, input_tokens=excluded.input_tokens,
+        output_tokens=excluded.output_tokens,cache_read=excluded.cache_read,duration=excluded.duration,record=excluded.record,turn_id=excluded.turn_id,
+        ttft_ms=excluded.ttft_ms,reasoning_tokens=excluded.reasoning_tokens,cost_usd=excluded.cost_usd`,
+        r.id, r.startedAt, r.thread, r.provider + "/" + r.model, r.purpose, r.status, r.inputTokens, r.outputTokens, r.cacheRead, r.durationMs, JSON.stringify(r), r.binding?.turnId ?? null, r.ttftMs ?? null, r.reasoningTokens ?? null, r.costUsd ?? null);
+      if (r.startedAt >= Date.now() - REQUEST_RETENTION.detailsMs) {
+        const stored = storeDetailPayload(sql, r.id, { context: detail.context, response: detail.response }, r.startedAt);
+        sql.exec(`INSERT INTO request_details(id,started,bytes,payload) VALUES(?,?,?,?)
+          ON CONFLICT(id) DO UPDATE SET started=excluded.started,bytes=excluded.bytes,payload=excluded.payload`,
+          r.id, r.startedAt, stored.bytes, stored.payload);
+      } else {
+        deleteRequestDetail(sql, r.id);
+      }
+    });
+    this.topologyCache = undefined;
+    const actor = r.actor && r.actor !== "thread" ? r.actor : undefined;
+    this.live().broadcast({ topics: r.binding?.turnId ? ["chat", "topology", "usage"] : ["topology", "usage"], thread: r.thread, ...(actor ? { actor } : {}) });
+    const more = retention.trim({ kind: "request", id: r.id });
+    if (more || await this.ctx.storage.getAlarm() === null) await this.ctx.storage.setAlarm(Date.now() + (more ? 1000 : 3600_000));
+  }
+  /** 终态增量落盘：仅写请求元数据与 response 正文，避免二次跨 RPC 传输完整上下文。 */
+  async recordCompletion(r: RequestRecord, response?: MessagePart): Promise<void> {
+    const sql = this.ctx.storage.sql;
+    if (r.startedAt < Date.now() - REQUEST_RETENTION.metadataMs) return;
+    const retention = this.retention();
+    const previous = sql.exec<{ status: string }>("SELECT status FROM requests WHERE id = ?", r.id).toArray()[0];
+    if (previous && previous.status !== "running" && (previous.status !== "interrupted" || r.status === "running")) return;
+    this.ctx.storage.transactionSync(() => {
+      sql.exec(`INSERT INTO requests(id,started,thread,model,purpose,status,input_tokens,output_tokens,cache_read,duration,record,turn_id,ttft_ms,reasoning_tokens,cost_usd)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET status=excluded.status, input_tokens=excluded.input_tokens,
+        output_tokens=excluded.output_tokens,cache_read=excluded.cache_read,duration=excluded.duration,record=excluded.record,turn_id=excluded.turn_id,
+        ttft_ms=excluded.ttft_ms,reasoning_tokens=excluded.reasoning_tokens,cost_usd=excluded.cost_usd`,
+        r.id, r.startedAt, r.thread, r.provider + "/" + r.model, r.purpose, r.status, r.inputTokens, r.outputTokens, r.cacheRead, r.durationMs, JSON.stringify(r), r.binding?.turnId ?? null, r.ttftMs ?? null, r.reasoningTokens ?? null, r.costUsd ?? null);
+      if (r.startedAt >= Date.now() - REQUEST_RETENTION.detailsMs) {
+        if (response !== undefined) {
+          const existing = sql.exec<{ payload: string }>("SELECT payload FROM request_details WHERE id=?", r.id).toArray()[0];
+          if (existing) {
+            const parsed = JSON.parse(existing.payload) as StoredRequestPayload;
+            parsed.response = response;
+            const nextPayload = JSON.stringify(parsed);
+            sql.exec("UPDATE request_details SET payload=?,bytes=? WHERE id=?", nextPayload, new TextEncoder().encode(nextPayload).byteLength, r.id);
+          }
+        }
+      } else {
+        deleteRequestDetail(sql, r.id);
+      }
+    });
     this.topologyCache = undefined;
     const actor = r.actor && r.actor !== "thread" ? r.actor : undefined;
     this.live().broadcast({ topics: r.binding?.turnId ? ["chat", "topology", "usage"] : ["topology", "usage"], thread: r.thread, ...(actor ? { actor } : {}) });
@@ -297,6 +374,7 @@ export class RequestsDO extends DurableObject<Env> {
     sql.exec("DELETE FROM turn_timings WHERE rowid IN (SELECT rowid FROM turn_timings ORDER BY ended DESC LIMIT -1 OFFSET 20000)");
     sql.exec("DELETE FROM requests WHERE started < ?", now - 30 * DAY);
     sql.exec("DELETE FROM request_details WHERE started < ? OR id NOT IN (SELECT id FROM requests)", now - 7 * DAY);
+    pruneUnreferencedBlobs(sql);
     sql.exec("DELETE FROM codemode_catalogs WHERE updated < ?", now - 7 * DAY);
     sql.exec("DELETE FROM tool_traces WHERE started < ? OR (started < ? AND NOT EXISTS (SELECT 1 FROM requests r WHERE r.thread=tool_traces.thread AND r.turn_id=tool_traces.turn_id))", now - 30 * DAY, now - 3600_000);
     sql.exec("UPDATE tool_traces SET payload=NULL,bytes=0 WHERE payload IS NOT NULL AND started < ?", now - 7 * DAY);
@@ -365,14 +443,18 @@ export class RequestsDO extends DurableObject<Env> {
     const models = sql.exec("SELECT model, " + columns + " FROM requests WHERE " + where + " GROUP BY model ORDER BY inputTokens + outputTokens DESC", ...args).toArray();
     const first = sql.exec<{ at: number | null }>("SELECT MIN(started) AS at FROM requests").one().at;
     const choices = sql.exec<{ model: string }>("SELECT DISTINCT model FROM requests ORDER BY model").toArray().map(r => r.model);
-    return { summary, series, models, choices, bucket, retainedSince: first, retention: { metadataDays: 30, detailsDays: 7, maxRequests: 20000, maxDetailBytes: 33554432 } };
+    return { summary, series, models, choices, bucket, retainedSince: first, retention: { metadataDays: 30, detailsDays: 7, maxRequests: 20000, maxDetailBytes: REQUEST_RETENTION.maxDetailBytes } };
   }
   requestSnapshot(id: string, metadataOnly = false) {
     const r = this.ctx.storage.sql.exec<{ record: string }>("SELECT record FROM requests WHERE id=?", id).toArray()[0];
     if (!r) return;
     const d = this.ctx.storage.sql.exec<{ payload: string }>("SELECT payload FROM request_details WHERE id=?", id).toArray()[0];
     const request: RequestRecord = JSON.parse(r.record);
-    const payload: Pick<RequestDetail, "context" | "response"> | undefined = d ? JSON.parse(d.payload) : undefined;
+    const payload: Pick<RequestDetail, "context" | "response"> | undefined = d
+      ? metadataOnly
+        ? (JSON.parse(d.payload) as Pick<RequestDetail, "context" | "response">)
+        : hydrateDetailPayload(this.ctx.storage.sql, d.payload)
+      : undefined;
     return { request, context: payload ? metadataOnly ? contextMetadata(payload.context) : payload.context : undefined,
       response: payload?.response ? metadataOnly ? { ...payload.response, text: "" } : payload.response : undefined,
       responseAvailable: !!payload?.response, bodyDeferred: metadataOnly, detailAvailable: !!d };

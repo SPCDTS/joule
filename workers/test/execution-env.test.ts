@@ -5,7 +5,7 @@ import { FILE_MAX_BYTES } from "../src/media/model";
 
 const context = BACKGROUND_CONTEXT;
 function fixture() {
-  const bytes = new TextEncoder().encode("\uFEFF中文\r\n第二行\n"), contents = new Map([["/work/out/note.txt", bytes]]);
+  const bytes = new TextEncoder().encode("\uFEFF中文\r\n第二行\n"), contents = new Map([["/out/note.txt", bytes]]);
   const files: WorkspaceFiles = {
     readBlob: vi.fn(async path => { const bytes = contents.get(path); if (!bytes) throw Error("not_found"); return { bytes, name: "note.txt", mime: "text/plain" }; }),
     writeFile: vi.fn(async (path, data) => { const bytes = typeof data === "string" ? new TextEncoder().encode(data) : data; contents.set(path, bytes); return { bytes: bytes.length }; }),
@@ -14,7 +14,7 @@ function fixture() {
     createOutputPrefix: vi.fn(async () => "r2://.tmp/1790000000000/codemode/test"),
   };
   let allowed = true;
-  const environment = workspaceExecutionEnv({ id: "test", cwd: "/work/out", files: async () => { if (!allowed) throw Error("permission_denied"); return files; } });
+  const environment = workspaceExecutionEnv({ id: "test", cwd: "/out", files: async () => { if (!allowed) throw Error("permission_denied"); return files; } });
   return { files, contents, bytes, environment, revoke: () => { allowed = false; } };
 }
 describe("Code Mode 文件环境", () => {
@@ -30,7 +30,7 @@ describe("Code Mode 文件环境", () => {
     expect(await api.readTextFile("note.txt", context)).toEqual({ ok: true, value: "\uFEFF中文\r\n第二行\n" });
     expect(await api.readTextLines("note.txt", { maxLines: 1 }, context)).toEqual({ ok: true, value: ["\uFEFF中文"] });
     expect(await api.writeFile("raw.bin", new Uint8Array([0, 255]), context)).toEqual({ ok: true, value: undefined });
-    expect(f.contents.get("/work/out/raw.bin")).toEqual(new Uint8Array([0, 255]));
+    expect(f.contents.get("/out/raw.bin")).toEqual(new Uint8Array([0, 255]));
     expect(await api.createTempFile({ prefix: "test-", suffix: ".png" }, context)).toEqual({ ok: true, value: "r2://.tmp/1790000000000/codemode/test/output.png" });
     await api.cleanup(context);
     expect(f.contents.has("r2://.tmp/1790000000000/codemode/test/output.png")).toBe(true);

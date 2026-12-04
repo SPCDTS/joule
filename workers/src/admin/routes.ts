@@ -5,6 +5,7 @@ import { threadView, workspaceView } from "./read-views";
 import { ADMIN_PAGE_SIZE } from "./pagination";
 import { workspaceRoutes } from "./workspace-routes";
 import { PERMISSION_ROUTES } from "../auth/routes";
+import { LoginCallback } from "../outlook/model";
 import { MAIL_ROUTES } from "./mail-routes";
 import { CLOUDFLARE_ROUTES } from './cloudflare-routes';
 import { MCP_SERVER_ROUTES } from "./mcp-servers-routes";
@@ -34,7 +35,7 @@ import { SUBAGENT_ID } from "../subagent/model";
 import { ADMIN_APP_JS, ADMIN_PAGE_HTML } from "./app.generated";
 import { CHATGPT_HELPER } from "./chatgpt-helper";
 import type { RequestFilters } from "../requests/types";
-import { classifyError, logDiag, type DiagQuery } from "../shared/diagnostics";
+import { classifyError, createDiagRecord, logDiag, type DiagQuery, type DiagSubsystem } from "../shared/diagnostics";
 import { API_HEADERS, HttpError, adminJson as json, adminPlain as plain, readAdminBody } from "./http";
 
 export type AdminContext = { env: Env; ctx?: ExecutionContext; request: Request; url: URL; params: Record<string, string> };
@@ -50,12 +51,20 @@ const CSP = "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; c
 const THREAD_KEY = `owner|group:${QQ_ID}|private:${QQ_ID}`;
 const MEMORY_NS = new RegExp(`^(owner|(?:group|private):${QQ_ID})$`);
 const SERVER = "[A-Za-z][A-Za-z0-9_-]{0,63}";
+async function outlookLogin(work: () => Promise<unknown>) {
+  try { return json(await work()); }
+  catch (error) {
+    const code = error instanceof Error && /^outlook_[a-z_]+$/.test(error.message) ? error.message : "outlook_exchange";
+    throw new HttpError(400, code);
+  }
+}
+
 const SOURCE = "[A-Za-z][A-Za-z0-9_:-]{0,63}";
 const SKILL = "[^/]{1,128}";
 const strict = { additionalProperties: false } as const;
 
 // Plain result envelopes preserve classification across DO RPC serialization.
-async function githubConnectResponse<T>(operation: "start" | "complete",
+async function githubConnectResponse<T>(env: Env, ctx: ExecutionContext | undefined, operation: "start" | "complete",
   work: (requestId: string) => Promise<import("../github/connect-diagnostics").ConnectResult<T>>): Promise<Response> {
   const requestId = crypto.randomUUID();
   let response: Response;
@@ -65,10 +74,36 @@ async function githubConnectResponse<T>(operation: "start" | "complete",
   } catch {
     // Constructor/RPC failures happen before the DO boundary. Do not inspect their message.
     console.error({ event: "github_connect_failed", requestId, operation, stage: "rpc", code: "internal", status: 500 });
+    const { record, dropped } = createDiagRecord({
+      event: "github_connect_failed",
+      subsystem: "events",
+      requestId,
+      stage: "rpc",
+      code: "internal",
+      status: 500,
+      detail: { operation },
+    });
+    if (!dropped && env?.REQUESTS) {
+      const write = env.REQUESTS.getByName("main").recordDiag(record).catch(() => {});
+      ctx?.waitUntil(write);
+    }
     response = json({ error: "internal", requestId }, 500);
   }
   response.headers.set("X-Request-ID", requestId);
   return response;
+}
+
+const OVERVIEW_TIMEOUT_MS = 3_000;
+async function overviewCall<T, F = T>(work: Promise<T>, fallback: F, ms = OVERVIEW_TIMEOUT_MS): Promise<T | F> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      work.catch(() => fallback),
+      new Promise<F>(resolve => { timer = setTimeout(() => resolve(fallback), ms); }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
 }
 
 const PAIRING_BODY_MAX_BYTES = 64 * 1024;
@@ -135,13 +170,21 @@ function diagQuery(url: URL): DiagQuery {
     if (!/^\d{1,16}$/.test(raw) || !Number.isSafeInteger(Number(raw))) throw new HttpError(400, "invalid_query");
     return Number(raw);
   };
-  const level = p.get("level") || undefined, event = p.get("event") || undefined, thread = p.get("thread") || undefined, turnId = p.get("turn") || undefined;
+  const level = p.get("level") || undefined, subsystem = p.get("subsystem") || undefined, event = p.get("event") || undefined,
+    code = p.get("code") || undefined, fingerprint = p.get("fingerprint") || undefined, thread = p.get("thread") || undefined, turnId = p.get("turn") || undefined;
   const limit = int("limit") ?? ADMIN_PAGE_SIZE, since = int("since"), until = int("until"), before = int("before");
   if (limit < 1 || limit > 200 || level && level !== "warn" && level !== "error"
+    || subsystem && !/^[a-z]{1,24}$/.test(subsystem)
     || event && !/^[A-Za-z0-9_.:-]{1,80}$/.test(event)
+    || code && !/^[A-Za-z0-9_.:-]{1,80}$/.test(code)
+    || fingerprint && !/^[0-9a-f]{8}$/.test(fingerprint)
     || thread && !new RegExp("^(" + THREAD_KEY + ")$").test(thread)
     || turnId && !/^turn:[A-Za-z0-9:_-]{1,180}$/.test(turnId)) throw new HttpError(400, "invalid_query");
-  return { since, until, level: level as DiagQuery["level"], event, thread, turnId, before, limit };
+  return {
+    since, until, level: level as DiagQuery["level"],
+    ...(subsystem ? { subsystem: subsystem as DiagSubsystem } : {}),
+    event, code, fingerprint, thread, turnId, before, limit,
+  };
 }
 async function knownThread(env: Env, key: string) {
   if (key !== "owner" && !(await env.BRIDGE.getByName("napcat").threadList()).some(t => t.key === key)) throw new HttpError(404, "not_found");
@@ -162,11 +205,16 @@ export const ADMIN_ROUTES: AdminRoute[] = [
   ...SKILL_RUNTIME_ROUTES,
   ...CLOUDFLARE_ROUTES,
   ...MAIL_ROUTES,
+  { method: "POST", path: "/admin/outlook/start", handle: ({env}) => outlookLogin(() => env.EVENTS.getByName("main").startOutlook()) },
+  { method: "POST", path: "/admin/outlook/complete", handle: async ({env,request}) => {
+    const {state,code} = await body(request, LoginCallback, 12000);
+    return outlookLogin(() => env.EVENTS.getByName("main").completeOutlook(state, code));
+  } },
   ...accessRoutes(),
   ...workspaceRoutes({forThread:async(thread,ctx)=>{
     const stub=ctx.env.THREAD.getByName(thread), view=workspaceView(ctx.env,thread);
-    return {list:()=>view.list(),download:input=>view.download(input),
-      resetRuntime:()=>stub.workspaceResetRuntime(thread),inspectChild:input=>view.inspectChild(input),mergeChild:input=>stub.workspaceMergeChild(thread,input)};
+    return {summary:()=>view.summary(),download:input=>view.download(input),
+      remove:input=>stub.workspaceDeleteObject(thread,input.key),resetRuntime:()=>stub.workspaceResetRuntime(thread)};
   }}),
   ...PERMISSION_ROUTES,
   ...createMemoryAdminRoutes((ctx, ns) => ctx.env.THREAD.getByName(ns), (ctx, ns) => threadView(ctx.env, ns)),
@@ -324,21 +372,32 @@ export const ADMIN_ROUTES: AdminRoute[] = [
   { method: "GET", path: "/admin/overview", handle: async ({ env }) => {
     const bridge = env.BRIDGE.getByName("napcat"), owner = threadView(env, "owner"), registry = env.REGISTRY.getByName("main");
     const unavailable = () => ({ error: "unavailable" as const });
-    // 定时与事件只给总览卡片一行小字，任一个 DO 出错都不能拖垮整页。
+    const bridgeFallback = { connected: false, selfId: null as string | null, ignored: 0, threads: [] as string[], sendRules: [] as { scope: string; until: number }[] };
+    // 定时、事件与基础状态只给总览卡片使用，任一个 DO 超时或出错都不能拖垮整页。
     const [status, list, model, accounts, counts, schedule, events, workspaceScopes] = await Promise.all([
-      bridge.status(), bridge.threadList(), registry.modelStatus(), registry.status(), owner.mcpToolCounts().catch(() => null),
-      env.SCHEDULE.getByName("main").status().catch(unavailable), env.EVENTS.getByName("main").health().catch(unavailable), registry.privateWorkspaceScopes().catch(() => []),
+      overviewCall(bridge.status(), bridgeFallback),
+      overviewCall(bridge.threadList(), [] as { key: string; seenAt: number; name?: string }[]),
+      overviewCall(registry.modelStatus().catch(() => ({ unavailable: "status_unavailable" })), { unavailable: "status_unavailable" }),
+      overviewCall(registry.status().catch(() => []), []),
+      overviewCall(owner.mcpToolCounts(), null),
+      overviewCall(env.SCHEDULE.getByName("main").status(), unavailable()),
+      overviewCall(env.EVENTS.getByName("main").health(), unavailable()),
+      overviewCall(registry.privateWorkspaceScopes(), [] as string[]),
     ]);
     const privateWorkspaces = new Set(workspaceScopes);
     const { threads: _keys, sendRules, ...connection } = status;
     // owner 线程总是列出，Bridge 还没见过 owner 私聊时也能从面板查看它的事件与记忆。
     const keys = list.some(thread => thread.key === "owner") ? list : [{ key: "owner", seenAt: 0, name: undefined }, ...list];
-    // 单个 Thread 失败只标记该行，不能拖垮整页。
+    // 单个 Thread 失败或超时只标记该行，不能拖垮整页。
     const threads = await Promise.all(keys.map(async ({ key, name, seenAt }) => {
-      let stats;
-      try { stats = await threadView(env, key).stats(); } catch (error) { stats = { error: error instanceof Error && error.message.includes("view_pending") ? "view_pending" : "unavailable" }; }
+      const stats = await overviewCall(
+        threadView(env, key).stats().catch(error => ({ error: error instanceof Error && error.message.includes("view_pending") ? "view_pending" : "unavailable" })),
+        { error: "unavailable" },
+      );
       // 读取已获工作区权限的会话状态不会启动容器。
-      const sandbox = key === "owner" || key.startsWith("group:") || privateWorkspaces.has(key) ? await env.SANDBOX.getByName(key).status().catch(() => "unavailable" as const) : undefined;
+      const sandbox = key === "owner" || key.startsWith("group:") || privateWorkspaces.has(key)
+        ? await overviewCall(env.SANDBOX.getByName(key).status(), "unavailable" as const)
+        : undefined;
       return { key, ...(name ? { name } : {}), kind: threadKind(key), seenAt, stats, ...(sandbox ? { sandbox } : {}) };
     }));
     return json({ commit: env.JOULE_COMMIT, bridge: connection, model, sendRules, threads, schedule, events,
@@ -377,13 +436,13 @@ export const ADMIN_ROUTES: AdminRoute[] = [
   { method: "POST", path: "/admin/github/capabilities/refresh", handle: async ({env}) => json(await env.EVENTS.getByName("main").refreshGitHubCapabilities(true)) },
   { method: "GET", path: "/admin/github/capabilities", handle: async ({env}) => json(await env.EVENTS.getByName("main").refreshGitHubCapabilities()) },
   { method: "GET", path: "/admin/github/connections", handle: async ({env}) => json(await env.EVENTS.getByName("main").githubConnectionsView()) },
-  { method: "POST", path: "/admin/github/connect/start", handle: async ({env,request}) => {
+  { method: "POST", path: "/admin/github/connect/start", handle: async ({env,ctx,request}) => {
     const v=await body(request,Type.Object({browser:Type.String({pattern:"^[a-f0-9]{64}$"})},strict));
-    return githubConnectResponse("start",requestId => env.EVENTS.getByName("main").startGitHubConnect(env.ADMIN_TOKEN ?? "",v.browser,requestId));
+    return githubConnectResponse(env,ctx,"start",requestId => env.EVENTS.getByName("main").startGitHubConnect(env.ADMIN_TOKEN ?? "",v.browser,requestId));
   }},
-  { method: "POST", path: "/admin/github/connect/complete", handle: async ({env,request}) => {
+  { method: "POST", path: "/admin/github/connect/complete", handle: async ({env,ctx,request}) => {
     const v=await body(request,Type.Object({browser:Type.String({pattern:"^[a-f0-9]{64}$"}),state:Type.String({maxLength:100}),code:Type.String({maxLength:512})},strict));
-    return githubConnectResponse("complete",requestId => env.EVENTS.getByName("main").completeGitHubConnect(v.state,v.code,env.ADMIN_TOKEN ?? "",v.browser,requestId));
+    return githubConnectResponse(env,ctx,"complete",requestId => env.EVENTS.getByName("main").completeGitHubConnect(v.state,v.code,env.ADMIN_TOKEN ?? "",v.browser,requestId));
   }},
   { method: "POST", path: "/admin/github/connect/sync", handle: async ({env,request}) => {
     const v=await body(request,Type.Object({userId:Type.Optional(Type.Integer({minimum:1,maximum:Number.MAX_SAFE_INTEGER}))},strict));

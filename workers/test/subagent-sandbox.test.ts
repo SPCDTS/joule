@@ -4,7 +4,6 @@ import { RegistryDO } from "../src/registry";
 import { SandboxDO } from "../src/sandbox/do";
 import { ThreadDO } from "../src/thread";
 import { MCP_CONFIG } from "../src/mcp/config";
-import { workspaceView } from "../src/admin/read-views";
 import { fakeRemote, login } from "./mcp-helpers";
 import { action, connect, input, reply, syncedView } from "./helpers";
 import { child, gate, idOf, onlySubagent, reports, rows, seedPublishSkill, spawn, thread, twoModels, type Step } from "./subagent-fixture";
@@ -47,7 +46,7 @@ describe("subagent sandbox, MCP and delegation boundaries", () => {
     const { outputs } = twoModels([spawn("检查独立工作区"), { text: "已派出" },
       { tool: "codemode", args: { code: 'text((await tools.sandbox_list({})).assignedSandboxId);' } },
       { tool: "codemode", args: { code: 'text(await tools.bash({command:"pwd"}));' } },
-      { tool: "codemode", args: { code: 'const check=await tools.skill_inspect({path:"skills/example"});text(await tools.skill_publish({path:"skills/example",workspaceRevision:check.workspaceRevision,expectedRevision:check.expectedRevision}));text((await tools.read({workspace:"group:200000001",path:"skills/example/sources.md"})).text);' } },
+      { tool: "codemode", args: { code: 'const check=await tools.skill_inspect({path:"skills/example"});text(await tools.skill_publish({path:"skills/example",packageHash:check.packageHash,expectedRevision:check.expectedRevision}));text((await tools.read({workspace:"group:200000001",path:"r2://skills/example/sources.md"})).text);' } },
       { tool: "codemode", args: { code: 'text(await tools.edge_grant({from:"owner",to:"private:42"}));' } },
       { text: "已核实主工作区" },
     ], [{ text: "子工作区为空，请主会话核实", after: ready.promise }]);
@@ -73,7 +72,7 @@ describe("subagent sandbox, MCP and delegation boundaries", () => {
     const ready = gate(), resume = gate();
     vi.spyOn(RegistryDO.prototype, "mcpConfig").mockReturnValue({ ...MCP_CONFIG, enabled: false, servers: [] });
     const { outputs, seen } = twoModels([spawn("检查技能"), { text: "已派出" },
-      { tool: "codemode", after: resume.promise, args: { code: 'text(await tools.skill_publish({path:"skills/example",workspaceRevision:"x",expectedRevision:"absent"}));' } },
+      { tool: "codemode", after: resume.promise, args: { code: 'text(await tools.skill_publish({path:"skills/example",packageHash:"x",expectedRevision:"absent"}));' } },
       { text: "授权已撤销" }], [{ text: "请主会话发布", after: ready.promise }]);
     await thread("owner").submit(input(1, "检查并发布技能", 10000001));
     ready.open();
@@ -91,7 +90,7 @@ describe("subagent sandbox, MCP and delegation boundaries", () => {
     vi.spyOn(RegistryDO.prototype, "mcpConfig").mockReturnValue({ ...MCP_CONFIG, enabled: false, servers: [] });
     const { outputs, seen } = twoModels([spawn("检查工作区"), { text: "已派出" },
       { tool: "codemode", after: resume.promise, args: { code: 'text(await tools.sandbox_list({}));' } },
-      { tool: "send_file", args: { path: "/work/.codemode/image.png" } }, { text: "权限已失效" },
+      { tool: "send_file", args: { path: "/scratch/.codemode/image.png" } }, { text: "权限已失效" },
     ], [{ text: "请主会话继续检查", after: childReady.promise }]);
     await thread("owner").submit(input(1, "检查工作区", 10000001));
     const sub = await onlySubagent("owner");
@@ -161,7 +160,7 @@ describe("subagent sandbox, MCP and delegation boundaries", () => {
   it("子 agent 的 CodeMode 内部调用、捕获的失败和后续输入都归入独立执行组", async () => {
     vi.spyOn(SandboxDO.prototype, "run").mockImplementation(async function(this: SandboxDO, input) {
       if (input.operation.kind === "exec" && input.operation.command === "fail") throw Error("fixture_execution_failed");
-      return { status: "committed", persistence: "committed", revision: (await this.files()).revision,
+      return { status: "committed", persistence: "committed",
         result: { stdout: "少量输出", stderr: "", code: 0, timedOut: false, truncated: false } };
     });
     twoModels([spawn("执行两个命令"), { text: "已派出" }, { text: "收到结果" }], [
@@ -214,7 +213,7 @@ describe("subagent sandbox, MCP and delegation boundaries", () => {
       stateRevision:"v1",outputs:[{path:"preview.png",bytes:png.length,data:png}]});
     let path = "";
     const {outputs} = twoModels([spawn("生成预览"),{text:"已派出"},
-      {tool:"send_file",args:{path:"/work/private.txt"}},
+      {tool:"send_file",args:{path:"/scratch/private.txt"}},
       () => ({tool:"send_file",args:{path}}),{text:"已完成"}],[
       {tool:"codemode",args:{code:'const r=await tools.skill_bash({skill:"shop",command:"render"});text(r.outputs[0].path);'}},
       results => { path = /r2:\/\/[^\s"]+\.png/.exec(results.join(""))?.[0] ?? ""; return {text:path}; },
@@ -257,17 +256,16 @@ describe("subagent sandbox, MCP and delegation boundaries", () => {
   });
 
   it("子 agent 按资源 ID 路由；省略时继承默认资源，多个子任务可以共用新资源", async () => {
-    await seedPublishSkill();
     const resources = env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner");
     const { assignedSandboxId } = await resources.list("owner");
     const current = (await resources.get("owner", assignedSandboxId))!;
-    const created = await resources.create("owner", "new-cf", { sourceId: current.id });
+    const created = await resources.create("owner", "new-cf", {});
+    expect(await resources.create("owner", "new-cf", {})).toEqual(created);
     const targets: string[] = [];
     vi.spyOn(SandboxDO.prototype, "run").mockImplementation(async function(this: SandboxDO) {
-      const files = await this.files(); targets.push(files.workspace);
-      return { status: "committed", persistence: "committed", revision: files.revision, result: { bytes: 4 } };
+      targets.push((this as unknown as { ctx: DurableObjectState }).ctx.id.toString());
+      return { status: "committed", persistence: "committed", result: { bytes: 4 } };
     });
-    const clone = vi.spyOn(SandboxDO.prototype, "cloneFrom");
     twoModels([spawn("默认资源"), { text: "已分配" }, { text: "收到" }, spawn("新资源甲", { sandboxId: created.id }), { text: "已分配" }, { text: "收到" }, spawn("新资源乙", { sandboxId: created.id }), { text: "已分配" }],
       Array.from({ length: 3 }, (): Step[] => [{ tool: "codemode", args: { code: 'text(await tools.write({path:"marker",content:"same"}));' } }, { text: "已完成" }]).flat());
     await thread("owner").submit(input(1, "按资源分配三个子任务", 10000001));
@@ -279,11 +277,7 @@ describe("subagent sandbox, MCP and delegation boundaries", () => {
     const list = await (await syncedView("owner")).subagentList();
     const ids = await Promise.all(list.map(async sub => (await child("owner", sub.id).status())?.meta.capabilities?.sandboxId));
     expect(ids.sort()).toEqual([current.id, created.id, created.id].sort());
-    expect(clone).not.toHaveBeenCalled();
-    expect(targets).toEqual([current.name, created.name, created.name].map(name => "workspace:" + env.SANDBOX.idFromName(name)));
-    expect((await env.SANDBOX.getByName(created.name).files()).files).toEqual((await env.SANDBOX.getByName(current.name).files()).files);
-    const shared = list.find(sub => sub.task === "默认资源")!, manifest = await env.SANDBOX.getByName(current.name).files();
-    await expect((async () => await thread("owner").workspaceMergeChild("owner", { childId: shared.id, expectedRevision: manifest.revision, sourceRevision: manifest.revision, paths: ["skills/example/sources.md"] }))()).rejects.toThrow("workspace_shared_resource");
+    expect(targets).toEqual([current.name, created.name, created.name].map(name => env.SANDBOX.idFromName(name).toString()));
   });
 
   it.each(["remote", "missing"])("旧子任务绑定的 %s ID 禁止回落到 Cloudflare", async kind => {
@@ -308,28 +302,7 @@ describe("subagent sandbox, MCP and delegation boundaries", () => {
     });
     expect(result).toBe(true);
     expect(run).not.toHaveBeenCalled();
-    await thread("owner").syncAdminView("owner");
-    await expect(workspaceView(env, "owner").inspectChild({ childId: sub.id })).rejects.toThrow("workspace_denied");
     await thread("owner").cancelSubagent(sub.id);
-  });
-
-  it("Cloudflare 克隆已提交而资源登记中断时，重试使用原快照且不重复导入", async () => {
-    await seedPublishSkill();
-    const resources = env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner");
-    const { assignedSandboxId } = await resources.list("owner");
-    const original = SandboxDO.prototype.cloneFrom;
-    let committedRevision = "";
-    vi.spyOn(SandboxDO.prototype, "cloneFrom").mockImplementationOnce(async function(this: SandboxDO, input) {
-      const result = await original.call(this, input);
-      if (result.ok) committedRevision = result.manifest.revision;
-      throw new Error("interrupted_after_import");
-    });
-    const args = { sourceId: assignedSandboxId };
-    await expect((async () => await resources.create("owner", "recover", args))()).rejects.toThrow("interrupted_after_import");
-    await seedPublishSkill();
-    const recovered = await resources.create("owner", "recover", args);
-    expect((await env.SANDBOX.getByName(recovered.name).files()).revision).toBe(committedRevision);
-    expect(await resources.create("owner", "recover", args)).toEqual(recovered);
   });
 
   it.each(["subagent", "agent_send"])("%s rejects a different member while the owner child is actually executing", async mode => {
@@ -364,7 +337,7 @@ describe("subagent sandbox, MCP and delegation boundaries", () => {
     await login();
     vi.spyOn(SandboxDO.prototype, "run").mockImplementation(async function(this: SandboxDO) {
       return {
-        status: "committed", persistence: "committed", revision: (await this.files()).revision,
+        status: "committed", persistence: "committed",
         result: { stdout: "sandbox-ok", stderr: "", code: 0, timedOut: false, truncated: false },
       };
     });
@@ -426,9 +399,8 @@ describe("subagent sandbox, MCP and delegation boundaries", () => {
     const ownerSandbox = (await env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner").list("owner")).assignedSandboxId;
     const workspaces: string[] = [];
     vi.spyOn(SandboxDO.prototype, "run").mockImplementation(async function(this: SandboxDO) {
-      const files = await this.files();
-      workspaces.push(files.workspace);
-      return { status: "committed", persistence: "committed", revision: files.revision, result: { stdout: "group-sandbox-ok", stderr: "", code: 0, timedOut: false, truncated: false } };
+      workspaces.push((this as unknown as { ctx: DurableObjectState }).ctx.id.toString());
+      return { status: "committed", persistence: "committed", result: { stdout: "group-sandbox-ok", stderr: "", code: 0, timedOut: false, truncated: false } };
     });
 
     const childGate = gate();
@@ -460,8 +432,8 @@ describe("subagent sandbox, MCP and delegation boundaries", () => {
     expect(outputs.parent[2]).toContain("已记住");
     expect(outputs.parent[3]).toContain("已派出子 agent");
     expect(workspaces).toEqual([
-      "workspace:" + env.SANDBOX.idFromName(group),
-      "workspace:" + env.SANDBOX.idFromName(group),
+      env.SANDBOX.idFromName(group).toString(),
+      env.SANDBOX.idFromName(group).toString(),
     ]);
 
     // 另一位群成员 10000004 不能对成员 10000003 的子任务追问或劫持

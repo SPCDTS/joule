@@ -8,7 +8,7 @@ RUN apt-get update \
  && uv pip install --system --break-system-packages --no-cache httpx beautifulsoup4 lxml pypdf openpyxl pillow pyyaml \
  && usermod --login sandbox --home /home/sandbox --move-home --shell /bin/bash node \
  && groupmod --new-name sandbox node \
- && mkdir -p /work/out /scratch /out && chown -R sandbox:sandbox /work /scratch /out
+ && mkdir -p /scratch /out /opt/skill-state /opt/skill-out && chown -R sandbox:sandbox /scratch /out /opt/skill-state /opt/skill-out
 COPY --chmod=0644 runtime.mjs workspace.mjs /opt/sandbox/
 WORKDIR /scratch
 CMD ["sleep", "infinity"]

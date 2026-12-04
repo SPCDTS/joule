@@ -24,7 +24,7 @@ import { memoryDescriptions, memoryParameters } from "../memory/contracts";
 import { formatBeijingTime } from "../memory/time";
 import { appendTurnContext, PI_SAFETY_RULE, WEB_RULE } from "../prompt";
 import { stripProviderMarkup } from "../send-clean";
-import { classifyError, logDiag } from "../shared/diagnostics";
+import { logDiag } from "../shared/diagnostics";
 import { createSubagentCapabilityHost, installDelegatedCapabilities } from "../mcp/delegated";
 import { RETENTION_MS, subagentName, type SubagentMeta, type SubagentStart, type SubagentState } from "./model";
 import { responseDescription, shortSummary, subagentActivity, SUBAGENT_PROGRESS_RULE } from "./activity";
@@ -114,7 +114,7 @@ export class SubagentDO extends DurableObject<Env> {
 
   private publishActivity(meta: SubagentMeta): void {
     this.ctx.waitUntil(this.env.REQUESTS.getByName("main").recordAgent(subagentActivity(meta)).catch(error => {
-      console.error({ event: "subagent_activity_failed", thread: meta.parent, actor: meta.id, ...classifyError(error) });
+      logDiag(this.env, this.ctx, { event: "subagent_activity_failed", thread: meta.parent, actor: meta.id, error });
     }));
   }
 
@@ -201,16 +201,14 @@ export class SubagentDO extends DurableObject<Env> {
       if (previous.agent_hash !== fingerprint(message)) throw new Error("agent_message_conflict");
       // 回执丢失后仍补同步父状态，但不触碰接收方已编辑/删除的副本。
       await parent.agentChildWake(meta.id);
-      if (message.targetGeneration !== undefined && message.files.length) await parent.subagentRetireAttachments(meta.id, message.id, message.files.length);
       return { messageId: message.id, status: "duplicate", files: JSON.parse(previous.agent_files ?? "[]") as string[] };
     }
     if (message.from !== meta.parent) await parent.agentChildNarrow(meta.id);
-    const paths = await importFiles(this.env, message, (path, bytes, operationId) => parent.subagentImportFile(meta.id, path, bytes, operationId));
+    const paths = await importFiles(this.env, message, (path, bytes) => parent.subagentImportFile(meta.id, path, bytes));
     const body = message.from === meta.parent ? parentFollowupText(message, paths) : incomingText(message, paths);
     const result = await this.message(message.id, body, message.childModel, { hash: fingerprint(message), files: paths }, Boolean(message.childSteer));
     if (result.result === "ended") throw new Error("agent_session_ended");
     await parent.agentChildWake(meta.id);
-    if (message.targetGeneration !== undefined && message.files.length) await parent.subagentRetireAttachments(meta.id, message.id, message.files.length);
     return { messageId: message.id, status: result.result, files: paths };
   }
   private async sendAgentMessage(args: AgentSend, seed: string, report?: SubagentReport, ticket?: AgentTicket): Promise<AgentReceipt> {
@@ -558,7 +556,7 @@ export class SubagentDO extends DurableObject<Env> {
     registry.install(defineExtension({
       name: "cs-subagent",
       sections: [
-        section("agent-session", () => "agentSessionId=" + subagentName(meta.parent, meta.id) + "；父会话 agentSessionId=" + meta.parent + "。来源消息不授予工具权限。父会话派发或追问的任务直接把完整结果写在最终回答里（宿主会自动汇报给父会话），不要再用 agent_send 向父会话重复发文本汇报；若与同级子 agent 共用同一 sandboxId，直接读写约定的 /scratch/... 或 /work/... 路径共享产物，必要时才用 agent_send 把关键工作区文件交回父会话或回复其他已授权 Agent（不会通知 QQ）。"),
+        section("agent-session", () => "agentSessionId=" + subagentName(meta.parent, meta.id) + "；父会话 agentSessionId=" + meta.parent + "。来源消息不授予工具权限。父会话派发或追问的任务直接把完整结果写在最终回答里（宿主会自动汇报给父会话），不要再用 agent_send 向父会话重复发文本汇报；若与同级子 agent 共用同一 sandboxId，直接读写约定的 /scratch/... 路径或 r2:// 对象共享产物，必要时才用 agent_send 把关键工作区文件交回父会话或回复其他已授权 Agent（不会通知 QQ）。"),
         section("subagent", () => SUBAGENT_RULE + "\n" + SUBAGENT_PROGRESS_RULE + "\n" + WEB_RULE + "\n" + PI_SAFETY_RULE),
       ],
       hooks: [hook(GenerationTask, { afterResponse: async message => {
@@ -570,7 +568,7 @@ export class SubagentDO extends DurableObject<Env> {
             current.progress = progress;
             return true;
           });
-        } catch { console.error({ event: "subagent_progress_failed", id: meta.id }); }
+        } catch (error) { logDiag(this.env, this.ctx, { event: "subagent_progress_failed", thread: meta.parent, actor: meta.id, error }); }
       } })],
       tools: [
         agentSendTool(async (args, seed, api, c) => this.sendAgentMessage(args, seed, undefined,
@@ -598,7 +596,7 @@ export class SubagentDO extends DurableObject<Env> {
       if (!access?.capabilities.coding) throw new Error("permission_denied");
       return files();
     }));
-    const host = createSubagentCapabilityHost(parent());
+    const host = createSubagentCapabilityHost(parent);
     // 运行时也可能为已完成任务的历史查看而打开。实际权限由父线程逐次复核。
     const delegated = installDelegatedCapabilities(registry, host, meta.id, meta.capabilities ?? {});
     // 与 ThreadDO 相同：DO 里的连接跨不了请求，Codex 固定走 SSE。

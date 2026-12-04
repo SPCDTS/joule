@@ -3,9 +3,8 @@ import type { Context } from "@earendil-works/chord/context";
 import { defineExtension, defineTool, type ToolExecutionApi, type ToolExecutionResult } from "@earendil-works/pi-durable";
 import { Type } from "typebox";
 import type { Env } from "../env";
-import { workPath } from "../sandbox/client";
+import { relativeSandboxPath, sandboxPath } from "../sandbox/client";
 import { temporaryFileRef } from "../sandbox/object-files";
-import { relativeWorkPath } from "../sandbox/workspace";
 import {
   SKILL_STATE_FILE_MAX_BYTES,
   SkillGroupSchema,
@@ -63,7 +62,7 @@ export async function writeSkillOutputs(
   const runId = crypto.randomUUID();
   const saved: Array<{ path: string; originalPath: string; bytes: number }> = [];
   for (const item of outputs) {
-    const rel = relativeWorkPath(item.path);
+    const rel = relativeSandboxPath(item.path);
     const ref = temporaryFileRef(`skill-outputs/${skill}/${runId}/${rel}`);
     await targetSandbox.writeObject(ref, item.data);
     saved.push({ path: ref, originalPath: rel, bytes: item.bytes });
@@ -155,7 +154,7 @@ export function skillRuntimeExtension(host: SkillRuntimeHost) {
   const ownerTools = host.namespace === "owner" ? [
     defineTool({
       name: "skill_state_import",
-      description: "仅主人交互回合可用：从主人工作区（/work/...）或私有对象（r2://...）直接导入登录态文件到技能的加密状态目录，不经模型上下文传递内容。",
+      description: "仅主人交互回合可用：从主人沙箱（/scratch/...）或私有对象（r2://...）直接导入登录态文件到技能的加密状态目录，不经模型上下文传递内容。",
       replay: "unsafe",
       structuredOutputSchema: resultSchema,
       parameters: Type.Object({
@@ -168,12 +167,12 @@ export function skillRuntimeExtension(host: SkillRuntimeHost) {
         const ownerSandbox = host.sandbox("owner");
         const bytes = fromPath.startsWith("r2://")
           ? await ownerSandbox.readObject(fromPath)
-          : (await ownerSandbox.readBlob(workPath(fromPath), undefined, SKILL_STATE_FILE_MAX_BYTES)).bytes;
+          : (await ownerSandbox.readBlob(sandboxPath(fromPath), SKILL_STATE_FILE_MAX_BYTES)).bytes;
         if (bytes.byteLength > SKILL_STATE_FILE_MAX_BYTES) throw new Error("too_large");
         await requireCallerScope(api, context, caller.scope);
         const summary = await host.sandbox("skill-state:" + skill).skillStateImport({
           skill,
-          files: [{ path: relativeWorkPath(toPath), bytes }],
+          files: [{ path: relativeSandboxPath(toPath), bytes }],
         });
         await host.registry.skillRuntimeAuthResolved(skill);
         return { skill: summary.skill, revision: summary.revision, fileCount: summary.fileCount, totalBytes: summary.totalBytes };
@@ -234,7 +233,7 @@ export function skillRuntimeExtension(host: SkillRuntimeHost) {
       }),
       defineTool({
         name: "skill_bash",
-        description: "在技能专属加密状态沙箱中执行命令（群与普通私聊限用主人已授权的技能）。/opt/skill 为只读 SKILL.md 与技能附件；/work/state（SKILL_STATE_DIR、HOME、XDG_*）保存持久登录态并在正常退出后自动加密写回 R2；/work/out（SKILL_OUT_DIR）中的产物会自动写入 r2://.tmp/...，outputs[].path 可直接传给 send_file({ path })。",
+        description: "在技能专属加密状态沙箱中执行命令（群与普通私聊限用主人已授权的技能）。/opt/skill 为只读 SKILL.md 与技能附件；/opt/skill-state（SKILL_STATE_DIR、HOME、XDG_*）保存持久登录态并在正常退出后自动加密写回 R2；/opt/skill-out（SKILL_OUT_DIR）中的产物会自动写入 r2://.tmp/...，outputs[].path 可直接传给 send_file({ path })。",
         replay: "unsafe",
         structuredOutputSchema: resultSchema,
         parameters: Type.Object({

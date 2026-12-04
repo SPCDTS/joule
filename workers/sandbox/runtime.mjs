@@ -15,6 +15,10 @@ const SKILL_OUT_MAX_FILES = 5;
 const SKILL_OUT_MAX_BYTES = 8 * 1024 * 1024;
 const SANDBOX_OUT_MAX_FILES = 10;
 const SANDBOX_OUT_MAX_TOTAL_BYTES = 20 * 1024 * 1024;
+const SKILL_PKG_MAX_FILES = 128;
+const SKILL_PKG_MAX_MARKDOWN_BYTES = 256 * 1024;
+const SKILL_PKG_MAX_FILE_BYTES = 256 * 1024;
+const SKILL_PKG_MAX_FILES_BYTES = 512 * 1024;
 export const within = (root, file) => {
   const relative = path.relative(root, file);
   return relative === "" || (relative !== ".." && !relative.startsWith(".." + path.sep) && !path.isAbsolute(relative));
@@ -108,32 +112,27 @@ async function replaceTree(stage, destination) {
   await setTreeReadOnly(destination);
 }
 export function createSandboxRuntime({
-  root,
-  scratchRoot,
-  exportOutRoot,
+  scratchRoot = "/scratch",
+  exportOutRoot = "/out",
+  stateRoot = "/opt/skill-state",
+  skillOutRoot = "/opt/skill-out",
   scratchMaxBytes = SCRATCH_MAX_BYTES,
   scratchMaxFiles = SCRATCH_MAX_FILES,
-  statCachePath,
   shell = "/bin/bash",
   user,
   env = {},
   skillCodeRoot = "/opt/skill",
   skillDepsRoot = "/opt/skill-deps",
   cacheRoot = "/tmp/skill-cache",
-}) {
-  const defaultSibling = name => root === "/work" ? "/" + name : path.join(path.dirname(root), name);
-  const resolvedScratchRoot = scratchRoot ?? defaultSibling("scratch");
-  const resolvedExportOutRoot = exportOutRoot ?? defaultSibling("out");
-  const resolvedStatCache = statCachePath !== undefined
-    ? statCachePath
-    : (root === "/work" ? "/tmp/.cs-work-stat.json" : path.join(path.dirname(root), ".cs-work-stat.json"));
+} = {}) {
+  const resolvedScratchRoot = scratchRoot;
+  const resolvedExportOutRoot = exportOutRoot;
+  const resolvedStateRoot = stateRoot;
+  const resolvedSkillOutRoot = skillOutRoot;
   const commandEnv = { PATH: "/usr/local/bin:/usr/bin:/bin", LANG: "C.UTF-8", TERM: "dumb", HOME: "/home/sandbox", USER: "sandbox", UV_CACHE_DIR: "/tmp/uv-cache", ...env };
   const own = async file => { if (user) await fs.chown(file, user.uid, user.gid); };
-  const workspace = workspaceControl({ root, own, statCachePath: resolvedStatCache });
-  const stateRoot = path.join(root, "state");
-  const outRoot = path.join(root, "out");
-  const stateWorkspace = workspaceControl({ root: stateRoot, own });
-  const sandboxRoots = [root, resolvedScratchRoot, resolvedExportOutRoot];
+  const stateWorkspace = workspaceControl({ root: resolvedStateRoot, own });
+  const sandboxRoots = [resolvedScratchRoot, resolvedExportOutRoot];
 
   function runProcess({ command, args, cwd, processEnv, timeoutMs, stdinText, shellMode = false }) {
     return new Promise((resolve, reject) => {
@@ -171,7 +170,7 @@ export function createSandboxRuntime({
   }
 
   async function ensureSandboxDirs() {
-    for (const dir of [root, resolvedScratchRoot, resolvedExportOutRoot]) {
+    for (const dir of sandboxRoots) {
       await fs.mkdir(dir, { recursive: true });
       await own(dir);
     }
@@ -180,7 +179,7 @@ export function createSandboxRuntime({
   async function exec({ command, cwd, timeoutMs = 60000 }) {
     if (typeof command !== "string" || !command.trim() || !Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > MAX_TIMEOUT_MS) fail("invalid_request");
     await ensureSandboxDirs();
-    const directory = await resolveInsideAny(sandboxRoots, cwd ?? root, root);
+    const directory = await resolveInsideAny(sandboxRoots, cwd ?? resolvedScratchRoot, resolvedScratchRoot);
     if (!(await fs.stat(directory)).isDirectory()) fail("not_a_directory");
     const res = await runProcess({ command, cwd: directory, processEnv: commandEnv, timeoutMs, shellMode: true });
     if (res.timedOut || res.code === null) return res;
@@ -196,13 +195,13 @@ export function createSandboxRuntime({
   }
 
   async function prepareSkillDirs() {
-    for (const dir of [stateRoot, path.join(stateRoot, "home"), path.join(stateRoot, ".config"), path.join(stateRoot, ".local"), path.join(stateRoot, ".local", "share")]) {
+    for (const dir of [resolvedStateRoot, path.join(resolvedStateRoot, "home"), path.join(resolvedStateRoot, ".config"), path.join(resolvedStateRoot, ".local"), path.join(resolvedStateRoot, ".local", "share")]) {
       await fs.mkdir(dir, { recursive: true });
       await own(dir);
     }
-    await fs.rm(outRoot, { recursive: true, force: true });
-    await fs.mkdir(outRoot, { recursive: true });
-    await own(outRoot);
+    await fs.rm(resolvedSkillOutRoot, { recursive: true, force: true });
+    await fs.mkdir(resolvedSkillOutRoot, { recursive: true });
+    await own(resolvedSkillOutRoot);
     await fs.rm(cacheRoot, { recursive: true, force: true });
     await fs.mkdir(cacheRoot, { recursive: true });
     await own(cacheRoot);
@@ -213,12 +212,12 @@ export function createSandboxRuntime({
       LANG: "C.UTF-8",
       TERM: "dumb",
       USER: "sandbox",
-      HOME: path.join(stateRoot, "home"),
-      XDG_CONFIG_HOME: path.join(stateRoot, ".config"),
-      XDG_DATA_HOME: path.join(stateRoot, ".local", "share"),
+      HOME: path.join(resolvedStateRoot, "home"),
+      XDG_CONFIG_HOME: path.join(resolvedStateRoot, ".config"),
+      XDG_DATA_HOME: path.join(resolvedStateRoot, ".local", "share"),
       XDG_CACHE_HOME: cacheRoot,
-      SKILL_STATE_DIR: stateRoot,
-      SKILL_OUT_DIR: outRoot,
+      SKILL_STATE_DIR: resolvedStateRoot,
+      SKILL_OUT_DIR: resolvedSkillOutRoot,
       SKILL_DIR: skillCodeRoot,
       PYTHONNOUSERSITE: "1",
       ...(hasDeps ? { NODE_PATH: depsModules } : {}),
@@ -251,11 +250,8 @@ export function createSandboxRuntime({
     return outputs;
   }
 
-  const scanSkillOut = () => scanOutDir(outRoot, SKILL_OUT_MAX_FILES, SKILL_OUT_MAX_BYTES, SKILL_OUT_MAX_BYTES);
-  async function scanOut() {
-    const out = await scanOutDir(resolvedExportOutRoot, SANDBOX_OUT_MAX_FILES, FILE_LIMIT, SANDBOX_OUT_MAX_TOTAL_BYTES);
-    return out;
-  }
+  const scanSkillOut = () => scanOutDir(resolvedSkillOutRoot, SKILL_OUT_MAX_FILES, SKILL_OUT_MAX_BYTES, SKILL_OUT_MAX_BYTES);
+  const scanOut = () => scanOutDir(resolvedExportOutRoot, SANDBOX_OUT_MAX_FILES, FILE_LIMIT, SANDBOX_OUT_MAX_TOTAL_BYTES);
 
   async function scratchFingerprint() {
     await fs.mkdir(resolvedScratchRoot, { recursive: true });
@@ -383,16 +379,16 @@ export function createSandboxRuntime({
   }
 
   async function skillStateSnapshot() {
-    await fs.mkdir(stateRoot, { recursive: true });
-    await own(stateRoot);
-    return stateWorkspace.scan([]);
+    await fs.mkdir(resolvedStateRoot, { recursive: true });
+    await own(resolvedStateRoot);
+    return stateWorkspace.scan();
   }
 
   async function skillStateRestore({ stage, snapshot }) {
     if (typeof stage !== "string" || !/^\/tmp\/sandbox-import-[a-f0-9-]{36}$/.test(stage)) fail("path_denied");
     if ((await fs.realpath(stage)) !== stage) fail("path_denied");
-    await fs.mkdir(stateRoot, { recursive: true });
-    await own(stateRoot);
+    await fs.mkdir(resolvedStateRoot, { recursive: true });
+    await own(resolvedStateRoot);
     const { id } = await stateWorkspace.start(snapshot);
     for (const file of snapshot.files) {
       const source = await resolveInside(stage, file.path);
@@ -408,85 +404,94 @@ export function createSandboxRuntime({
     return { cleared: true };
   }
 
-  const clearSkillOut = () => resetOwnedDir(outRoot);
+  const clearSkillOut = () => resetOwnedDir(resolvedSkillOutRoot);
   const clearOut = () => resetOwnedDir(resolvedExportOutRoot);
 
-  async function restore({ stage, snapshot, reuse = [] }) {
-    // stage 由 Worker 随机生成；不允许把其它容器目录作为恢复输入或清理目标。
-    if (typeof stage !== "string" || !/^\/tmp\/sandbox-import-[a-f0-9-]{36}$/.test(stage)) fail("path_denied");
-    if ((await fs.realpath(stage)) !== stage) fail("path_denied");
-    const local = new Set(reuse);
-    if (local.size > 0 && await workspace.patchInPlace(snapshot, stage, local)) {
-      return { restored: true };
-    }
-    const { id } = await workspace.start(snapshot);
-    for (const file of snapshot.files) {
-      const source = await resolveInside(local.has(file.path) ? root : stage, file.path);
-      await workspace.put(id, file.path, await fs.readFile(source));
-    }
-    return workspace.commit(id);
-  }
-  // 从已校验的清单构建独立目录，容器缓存和后台进程的后续写入不会进入归档。
-  async function stageBackup(snapshot) {
-    const parent = await fs.mkdtemp(path.join(os.tmpdir(), "cs-backup-"));
-    const target = path.join(parent, "work");
-    try {
-      await fs.mkdir(target);
-      for (const dir of snapshot.directories) {
-        const item = path.join(target, relativePath(dir));
-        await fs.mkdir(item, { recursive: true });
+  async function readSkillDir({ path: dirPath }) {
+    if (typeof dirPath !== "string" || !dirPath.trim()) fail("invalid_request");
+    await fs.mkdir(resolvedScratchRoot, { recursive: true });
+    const dir = await resolveInside(resolvedScratchRoot, dirPath);
+    const dirStat = await fs.lstat(dir).catch(() => null);
+    if (!dirStat) fail("not_found");
+    if (!dirStat.isDirectory()) fail("not_a_directory");
+
+    const rawEntries = [];
+    async function walk(current, prefix = "") {
+      const items = await fs.readdir(current, { withFileTypes: true });
+      for (const item of items.sort((a, b) => a.name.localeCompare(b.name))) {
+        if (CACHE_DIR_NAMES.has(item.name)) continue;
+        const rel = prefix + item.name;
+        const full = path.join(current, item.name);
+        const st = await fs.lstat(full);
+        if (st.isSymbolicLink() || (!st.isDirectory() && !st.isFile())) fail("path_denied");
+        relativePath(rel);
+        if (st.isDirectory()) {
+          if (await isBareGitDir(full)) continue;
+          await walk(full, rel + "/");
+          continue;
+        }
+        if (rawEntries.length >= SKILL_PKG_MAX_FILES) fail("skill_too_many_files");
+        rawEntries.push({ path: rel, full, bytes: Number(st.size) });
       }
-      for (const file of snapshot.files) {
-        const bytes = await fs.readFile(await resolveInside(root, file.path));
-        if (createHash("sha256").update(bytes).digest("hex") !== file.sha256) fail("workspace_conflict");
-        const item = path.join(target, relativePath(file.path));
-        await fs.mkdir(path.dirname(item), { recursive: true });
-        await fs.writeFile(item, bytes, { flag: "wx", mode: file.mode });
-        await fs.chmod(item, file.mode);
-      }
-      await setTreeOwner(target, own);
-      return target;
-    } catch (error) { await fs.rm(parent, { recursive: true, force: true }); throw error; }
-  }
-  async function discardBackup(stage) {
-    if (typeof stage !== "string" || path.dirname(path.dirname(stage)) !== os.tmpdir() ||
-      !/^cs-backup-[a-zA-Z0-9]+$/.test(path.basename(path.dirname(stage))) || path.basename(stage) !== "work") fail("path_denied");
-    await fs.rm(path.dirname(stage), { recursive: true, force: true });
-    return { restored: true };
-  }
-  async function resolvePath(raw, allowSandbox = false) {
-    if (allowSandbox) {
-      await ensureSandboxDirs();
-      return resolveInsideAny(sandboxRoots, raw, root);
     }
-    return resolveInside(root, raw);
+    await walk(dir);
+    if (!rawEntries.some(entry => entry.path === "SKILL.md")) fail("skill_markdown_missing");
+
+    const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false });
+    let attachmentBytes = 0;
+    const files = [];
+    for (const entry of rawEntries) {
+      if (entry.path === "SKILL.md") {
+        if (entry.bytes > SKILL_PKG_MAX_MARKDOWN_BYTES) fail("skill_too_large");
+      } else {
+        if (entry.bytes > SKILL_PKG_MAX_FILE_BYTES) fail("file_too_large");
+        attachmentBytes += entry.bytes;
+        if (attachmentBytes > SKILL_PKG_MAX_FILES_BYTES) fail("files_too_large");
+      }
+      const data = await fs.readFile(entry.full);
+      let text;
+      try { text = decoder.decode(data); } catch { fail("skill_binary_file"); }
+      if (text.includes("\0")) fail("skill_binary_file");
+      const sha256 = createHash("sha256").update(data).digest("hex");
+      files.push({ path: entry.path, bytes: data.length, sha256, text });
+    }
+    const packageHash = createHash("sha256").update(JSON.stringify(files.map(f => [f.path, f.sha256]))).digest("hex");
+    return { files, packageHash };
+  }
+
+  async function resolvePath(raw, scope = "sandbox") {
+    if (scope === "skill-state") return resolveInside(resolvedStateRoot, raw);
+    if (scope === "skill-out") return resolveInside(resolvedSkillOutRoot, raw);
+    await ensureSandboxDirs();
+    return resolveInsideAny(sandboxRoots, raw, resolvedScratchRoot);
   }
 
   return {
-    stageBackup, discardBackup, resolve: resolvePath, exec,
-    snapshot: retainedPaths => workspace.scan(retainedPaths), restore,
-    scratchFingerprint, scanOut, clearOut,
+    resolve: resolvePath, exec,
+    scratchFingerprint, clearOut, readSkillDir,
     materializeSkill, execSkillBash, skillStateSnapshot, skillStateRestore, clearSkillOut,
   };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const runtime = createSandboxRuntime({ root: "/work", user: { uid: 1000, gid: 1000 } });
+  const runtime = createSandboxRuntime({
+    scratchRoot: "/scratch",
+    exportOutRoot: "/out",
+    stateRoot: "/opt/skill-state",
+    skillOutRoot: "/opt/skill-out",
+    user: { uid: 1000, gid: 1000 },
+  });
   try {
     const chunks = []; for await (const chunk of process.stdin) chunks.push(chunk);
     const input = JSON.parse(Buffer.concat(chunks).toString("utf8"));
     const action = process.argv[2];
     let result;
     switch (action) {
-      case "resolve": result = await runtime.resolve(input.path, Boolean(input.allowSandbox)); break;
+      case "resolve": result = await runtime.resolve(input.path, input.scope); break;
       case "exec": result = await runtime.exec(input); break;
-      case "snapshot": result = await runtime.snapshot(input.retainedPaths); break;
-      case "stageBackup": result = await runtime.stageBackup(input.snapshot); break;
-      case "discardBackup": result = await runtime.discardBackup(input.stage); break;
-      case "restore": result = await runtime.restore(input); break;
       case "scratchFingerprint": result = await runtime.scratchFingerprint(); break;
-      case "scanOut": result = await runtime.scanOut(); break;
       case "clearOut": result = await runtime.clearOut(); break;
+      case "readSkillDir": result = await runtime.readSkillDir(input); break;
       case "materializeSkill": result = await runtime.materializeSkill(input); break;
       case "execSkillBash": result = await runtime.execSkillBash(input); break;
       case "skillStateSnapshot": result = await runtime.skillStateSnapshot(); break;
