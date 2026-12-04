@@ -11,6 +11,7 @@ import { ResourceIdSchema } from "../sandbox/resources";
 import { ownerIds, scopeOf, type InboundInput, type Target } from "../policy";
 import { ModelSelectionSchema, type ModelSelection } from "../settings";
 import { formatBeijingTime } from "../memory/time";
+import { classifyError } from "../shared/diagnostics";
 import { shortSummary } from "./activity";
 import {
   MIN_TIMEOUT_MS, SUBAGENT_ID, clip, confirmedIdentity, narrowIdentity, reportKey, reportText, stableId, subagentName,
@@ -116,7 +117,7 @@ export class ParentSubagents {
     try {
       await this.apply(id, await this.child(thread, id).start({ parent: thread, id, task: row.task, summary: row.summary ?? shortSummary(row.task), identity: JSON.parse(row.identity_json) as SubagentIdentity, model, capabilities: (JSON.parse(row.origin_json) as SubagentOrigin).capabilities }));
     } catch (error) {
-      console.error({ event: "subagent_start_failed", id, error: error instanceof Error ? error.message.slice(0, 160) : "unknown" });
+      console.error({ event: "subagent_start_failed", id, ...classifyError(error) });
       await this.host.db.run("UPDATE subagents SET status = 'failed', ended_at = ? WHERE id = ? AND status = 'running'", Date.now(), id);
       return { text: "子 agent 启动失败，请稍后再试。", error: true };
     }

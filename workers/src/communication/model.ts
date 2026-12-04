@@ -1,5 +1,5 @@
 import type { ModelSelection } from "../settings";
-import { containsSecret, redactSecrets } from "../memory/secrets";
+import { containsSecret, redactInPlace } from "../shared/redact";
 import { sha256Hex } from "../shared/hash";
 import type { SubagentReport } from "../subagent/model";
 import type { AssetRef } from "../media/repository";
@@ -39,16 +39,12 @@ export function validateSend(input: AgentSend): void {
 }
 /** 纵深防护，不把任意二进制的语义扫描声称为凭据识别保证。 */
 export function assertNoCredentials(text: string, path = ""): void {
-  if (containsSecret(text) || containsSecret(path) || /(?:^|[/\\])(?:\.env(?:\..*)?|credentials?(?:\..*)?|cookies?(?:\..*)?|auth\.json|secrets?(?:\..*)?|login data|local state|private-key\.pem|id_rsa|id_ed25519|\.npmrc|\.netrc)$/i.test(path) ||
-      /-----BEGIN (?:[A-Z ]*PRIVATE KEY)-----|\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})|\b(?:authorization\s*[:=]\s*["']?(?:bearer|basic)\s+\S+|(?:access_token|refresh_token|client_secret|password)\s*["']?\s*[:=]\s*["']?[^\s"',}]{8,})/i.test(text)) {
+  if (containsSecret(text) || containsSecret(path) || /(?:^|[/\\])(?:\.env(?:\..*)?|credentials?(?:\..*)?|cookies?(?:\..*)?|auth\.json|secrets?(?:\..*)?|login data|local state|private-key\.pem|id_rsa|id_ed25519|\.npmrc|\.netrc)$/i.test(path)) {
     throw new Error("agent_credentials_forbidden");
   }
 }
 
 /** 自动报告保留非敏感正文；整段处理多行值，不能只删首行而泄露后续密钥。 */
 export function redactReport(text: string): string {
-  return redactSecrets(text
-    .replace(/-----BEGIN ([A-Z ]*PRIVATE KEY)-----[\s\S]*?(?:-----END \1-----|$)/gi, "[私钥已隐藏]")
-    .replace(/\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})/gi, "[令牌已隐藏]")
-    .replace(/\bauthorization\s*[:=]\s*["']?(?:bearer|basic)\s+[^\s"'<>]+/gi, "[认证已隐藏]"));
+  return redactInPlace(text).text;
 }

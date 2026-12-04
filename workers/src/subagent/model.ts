@@ -4,6 +4,7 @@ import type { ModelSelection } from "../settings";
 import type { TurnKind } from "../policy";
 import type { AgentDescription } from "./activity";
 import { sha256Hex } from "../shared/hash";
+import { redactInPlace } from "../shared/redact";
 
 /** 派出者：QQ 身份或可信网页管理员、显示昵称与会话权限快照。 */
 export type SubagentPerson = { userId: string; nickname: string; owner: boolean; admin?: true };
@@ -48,7 +49,8 @@ export function confirmedIdentity(identity: SubagentIdentity, owners: readonly s
 
 const LABEL = { done: "[子 agent 完成]", failed: "[子 agent 失败]", timeout: "[子 agent 超时]" } as const;
 export function reportText(kind: keyof typeof LABEL, id: string, task: string, text: string): string {
-  return `${LABEL[kind]} id=${id} 任务：${clip(task.replace(/\s+/g, " "), 80)}\n${text}`;
+  const safeTask = redactInPlace(task.replace(/\s+/g, " ")).text;
+  return `${LABEL[kind]} id=${id} 任务：${clip(safeTask, 80)}\n${text}`;
 }
 
 /** 由父线程键与派出工具调用的任务 id 求出子 agent id：工具重放得到同一个 id，不会重复派出。 */

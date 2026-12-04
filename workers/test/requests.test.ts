@@ -50,7 +50,7 @@ describe("requests core", () => {
       expect((await store.detail("updated"))?.detailAvailable).toBe(true);
       const consistent = () => runInDurableObject(store, (_instance, state) => {
         const expected = state.storage.sql.exec(`SELECT (SELECT COUNT(*) FROM requests) AS request_count,
-          (SELECT COALESCE(SUM(bytes),0) FROM request_details)+(SELECT COALESCE(SUM(bytes),0) FROM tool_traces) AS detail_bytes`).one();
+          (SELECT COALESCE(SUM(bytes),0) FROM request_details)+(SELECT COALESCE(SUM(bytes),0) FROM tool_traces)+(SELECT COALESCE(SUM(bytes),0) FROM snapshot_blobs) AS detail_bytes`).one();
         expect(state.storage.sql.exec("SELECT request_count,detail_bytes FROM request_retention WHERE id=1").one()).toEqual(expected);
       });
       await consistent();
@@ -67,29 +67,31 @@ describe("requests core", () => {
       expect((await store.toolDetail(tool.id))?.result?.text).toBe("完成");
     });
   
-    it("跨过20000条及32MiB时逐出最旧正文，保留最新请求与准确容量计数", async () => {
+    it("跨过20000条及128MiB时逐出最旧正文，保留最新请求与准确容量计数", async () => {
       const store = env.REQUESTS.getByName("main"), now = Date.now(), seed = detail("seed", now - 1000);
       await store.record(seed); // 初始化旧表的增量计数迁移。
       seed.context.messages[0]!.text = "";
       const overhead = new TextEncoder().encode(JSON.stringify({ context: seed.context })).byteLength;
-      seed.context.messages[0]!.text = "x".repeat(65_400 - overhead);
+      seed.context.messages[0]!.text = "x".repeat(262_000 - overhead);
       const payload = JSON.stringify({ context: seed.context }), bytes = new TextEncoder().encode(payload).byteLength;
       await runInDurableObject(store, (_instance, state) => {
         const sql = state.storage.sql;
         sql.exec("DELETE FROM requests");
+        sql.exec("DELETE FROM snapshot_blobs");
         sql.exec(`WITH RECURSIVE n(value) AS (SELECT 1 UNION ALL SELECT value+1 FROM n WHERE value<20000)
           INSERT INTO requests(id,started,thread,model,purpose,status,record)
           SELECT 'seed:'||value,?,'owner','faux/test','conversation','done',json_set(?,'$.id','seed:'||value) FROM n`, now - 1000, JSON.stringify(seed.request));
         sql.exec(`INSERT INTO request_details(id,started,bytes,payload) SELECT id,started,?,? FROM requests ORDER BY seq LIMIT 512`, bytes, payload);
-        expect(sql.exec<{ detail_bytes: number }>("SELECT detail_bytes FROM request_retention WHERE id=1").one().detail_bytes).toBeLessThan(33_554_432);
+        expect(sql.exec<{ detail_bytes: number }>("SELECT detail_bytes FROM request_retention WHERE id=1").one().detail_bytes).toBeLessThan(134_217_728);
       });
-      const newest = detail("newest", now); newest.context.messages[0]!.text = "y".repeat(256_000);
+      const newest = detail("newest", now); newest.context.messages[0]!.text = "y".repeat(600_000);
       await store.record(newest);
       await runInDurableObject(store, (_instance, state) => {
         const counters = state.storage.sql.exec<{ request_count: number; detail_bytes: number }>("SELECT request_count,detail_bytes FROM request_retention WHERE id=1").one();
         expect(counters.request_count).toBe(20000);
-        expect(counters.detail_bytes).toBeLessThanOrEqual(33_554_432);
-        expect(counters.detail_bytes).toBe(state.storage.sql.exec<{ bytes: number }>("SELECT SUM(bytes) AS bytes FROM request_details").one().bytes);
+        expect(counters.detail_bytes).toBeLessThanOrEqual(134_217_728);
+        const actual = state.storage.sql.exec<{ bytes: number }>("SELECT (SELECT COALESCE(SUM(bytes),0) FROM request_details)+(SELECT COALESCE(SUM(bytes),0) FROM snapshot_blobs) AS bytes").one().bytes;
+        expect(counters.detail_bytes).toBe(actual);
       });
       expect(await store.detail("seed:1")).toBeUndefined();
       expect((await store.detail("seed:10"))?.detailAvailable).toBe(false);
@@ -577,7 +579,7 @@ describe("requests context monitor", () => {
       await runInDurableObject(store, (_instance, state) => {
         expect(state.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM codemode_catalogs").one().n).toBe(1);
         const expected = state.storage.sql.exec(`SELECT (SELECT COUNT(*) FROM requests) AS request_count,
-          (SELECT COALESCE(SUM(bytes),0) FROM request_details)+(SELECT COALESCE(SUM(bytes),0) FROM tool_traces) AS detail_bytes`).one();
+          (SELECT COALESCE(SUM(bytes),0) FROM request_details)+(SELECT COALESCE(SUM(bytes),0) FROM tool_traces)+(SELECT COALESCE(SUM(bytes),0) FROM snapshot_blobs) AS detail_bytes`).one();
         expect(state.storage.sql.exec("SELECT request_count,detail_bytes FROM request_retention WHERE id=1").one()).toEqual(expected);
         state.storage.sql.exec("UPDATE codemode_catalogs SET updated=?", Date.now() - 8 * 86400_000);
       });
@@ -689,5 +691,130 @@ describe("requests tool execution", () => {
     expect(toolResultSnapshot({ structuredOutput: { token: "private-token" } }).structuredResult?.text).toContain("已隐藏");
     expect(toolResultSnapshot({ structuredOutput: { content: "长".repeat(20000) } }).structuredResult?.truncated).toBe(true);
     expect(argumentPreview({ command: "curl -H 'Authorization: Bearer private-token'" })).toBe("含凭据的参数已隐藏");
+  });
+
+  it("独立快照预算防止工具定义挤空消息，原地脱敏保留周边上下文，内容寻址去重并在过期后自动回收", async () => {
+    const heavyTools = Array.from({ length: 30 }, (_, i) => ({
+      name: `heavy_tool_${i}`,
+      description: `工具描述 ${i} ` + "d".repeat(3200),
+      parameters: { type: "object", properties: { token: { type: "number" } } },
+    })) as never;
+    const sharedSystem = "系统规则与全局约束 ".repeat(150);
+    const sharedMsg1 = "第一轮较长问题内容 ".repeat(60);
+    const secretLine = "前置保留 ghp_1234567890abcdefghij1234567890 后置保留";
+    const snapped = snapshot({
+      systemPrompt: sharedSystem,
+      tools: heavyTools,
+      messages: [
+        { role: "user", content: sharedMsg1, timestamp: 1000 },
+        { role: "assistant", content: [{ type: "text", text: "准备执行" }, { type: "toolCall", id: "call-1", name: "heavy_tool_0", arguments: { token: 500 } }], timestamp: 1001 } as never,
+        { role: "toolResult", toolCallId: "call-1", toolName: "heavy_tool_0", isError: false, content: [{ type: "text", text: secretLine }], timestamp: 1002 } as never,
+      ],
+    });
+    expect(snapped.messages).toHaveLength(3);
+    expect(snapped.messages[0]!.text).toBe(sharedMsg1);
+    expect(snapped.messages[2]!.text).toContain("前置保留 ");
+    expect(snapped.messages[2]!.text).toContain(" 后置保留");
+    expect(snapped.messages[2]!.text).not.toContain("ghp_1234567890");
+    expect(snapped.messages[1]!.blocks?.some(b => b.kind === "toolCall" && b.id === "call-1")).toBe(true);
+
+    const store = env.REQUESTS.getByName("main");
+    const now = Date.now();
+    const ids: string[] = [];
+    for (let round = 0; round < 5; round++) {
+      const id = crypto.randomUUID();
+      ids.push(id);
+      await store.record({
+        request: {
+          id, startedAt: now - 5000 + round * 100, endedAt: now - 4950 + round * 100, durationMs: 50,
+          thread: "owner", actor: "thread", purpose: "conversation", provider: "faux", model: "test",
+          status: "done", inputTokens: 100, outputTokens: 20, cacheRead: 0, cacheWrite: null, reasoningTokens: null,
+          contextWindow: 32000, contextMetrics: snapped.analysis?.metrics,
+        },
+        context: snapped,
+      });
+    }
+
+    await runInDurableObject(store, (_instance, state) => {
+      const blobs = state.storage.sql.exec<{ kind: string; n: number }>("SELECT kind, COUNT(*) AS n FROM snapshot_blobs GROUP BY kind ORDER BY kind").toArray();
+      expect(blobs).toEqual([
+        { kind: "message", n: 1 },
+        { kind: "system", n: 1 },
+        { kind: "tools", n: 1 },
+      ]);
+      const expected = state.storage.sql.exec(`SELECT
+        (SELECT COALESCE(SUM(bytes),0) FROM request_details)+(SELECT COALESCE(SUM(bytes),0) FROM tool_traces)+(SELECT COALESCE(SUM(bytes),0) FROM snapshot_blobs) AS detail_bytes`).one().detail_bytes;
+      expect(state.storage.sql.exec<{ detail_bytes: number }>("SELECT detail_bytes FROM request_retention WHERE id=1").one().detail_bytes).toBe(expected);
+    });
+
+    // 水合读取新内容寻址详情 + 按需读取单段正文
+    const hydrated = await store.detail(ids[0]!);
+    expect(hydrated?.context?.system.text).toBe(sharedSystem);
+    expect(hydrated?.context?.tools.length).toBeGreaterThan(0);
+    expect(hydrated?.context?.messages[0]?.text).toBe(sharedMsg1);
+    expect((await store.contextPart(ids[0]!, "message:1"))?.paired[0]?.part.text).toContain("前置保留 ");
+
+    // 兼容历史内联存储行（无 blob 字段）
+    const legacyId = crypto.randomUUID();
+    const legacyPayload = JSON.stringify({ context: snapshot({ systemPrompt: "旧系统", messages: [{ role: "user", content: "旧消息正文", timestamp: 2000 }] }) });
+    await runInDurableObject(store, (_instance, state) => {
+      const sql = state.storage.sql;
+      sql.exec("INSERT INTO requests(id,started,thread,model,purpose,status,record) VALUES(?,?,?,?,?,?,?)",
+        legacyId, now, "owner", "faux/test", "conversation", "done",
+        JSON.stringify({ id: legacyId, startedAt: now, endedAt: now, durationMs: 0, thread: "owner", actor: "thread", purpose: "conversation", provider: "faux", model: "test", status: "done", inputTokens: null, outputTokens: null, cacheRead: null, cacheWrite: null, reasoningTokens: null, contextWindow: 1000 }));
+      sql.exec("INSERT INTO request_details(id,started,bytes,payload) VALUES(?,?,?,?)",
+        legacyId, now, new TextEncoder().encode(legacyPayload).byteLength, legacyPayload);
+    });
+    expect((await store.detail(legacyId))?.context?.messages[0]?.text).toBe("旧消息正文");
+
+    // 过期清理后，未被引用的 snapshot_blobs 被回收且计数仍守恒
+    await runInDurableObject(store, (_instance, state) => {
+      state.storage.sql.exec("UPDATE requests SET started=? WHERE id != ?", now - 8 * 86400_000, legacyId);
+      state.storage.sql.exec("UPDATE request_details SET started=? WHERE id != ?", now - 8 * 86400_000, legacyId);
+      state.storage.sql.exec("UPDATE snapshot_blobs SET updated=?", now - 8 * 86400_000);
+    });
+    await runDurableObjectAlarm(store);
+    await runInDurableObject(store, (_instance, state) => {
+      expect(state.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM snapshot_blobs").one().n).toBe(0);
+      const expected = state.storage.sql.exec(`SELECT
+        (SELECT COALESCE(SUM(bytes),0) FROM request_details)+(SELECT COALESCE(SUM(bytes),0) FROM tool_traces)+(SELECT COALESCE(SUM(bytes),0) FROM snapshot_blobs) AS detail_bytes`).one().detail_bytes;
+      expect(state.storage.sql.exec<{ detail_bytes: number }>("SELECT detail_bytes FROM request_retention WHERE id=1").one().detail_bytes).toBe(expected);
+    });
+  });
+
+  it("captureModels 终态增量更新不擦除上下文，且流拒绝时收敛为 error 而非卡死 running", async () => {
+    const base = createModels(), faux = fauxProvider({ models: [{ id: "test" }], tokensPerSecond: Infinity });
+    const rejectedBase = new Proxy(base, {
+      get(target, key) {
+        if (key === "streamSimple") {
+          return () => ({
+            async *[Symbol.asyncIterator]() {},
+            result: async () => { throw new Error("upstream_stream_reset"); },
+          });
+        }
+        const value = Reflect.get(target, key, target);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    const pending: Promise<unknown>[] = [];
+    const captured = captureModels(rejectedBase, env, { waitUntil: p => { pending.push(p); } }, { thread: "owner", actor: "thread", purpose: "conversation" });
+    await expect(captured.streamSimple(faux.models[0], { messages: [{ role: "user", content: "测试流异常", timestamp: 1 }] }).result()).rejects.toThrow("upstream_stream_reset");
+    await Promise.all(pending);
+
+    const store = env.REQUESTS.getByName("main");
+    const list = (await store.list({ since: 0, until: Date.now() + 1000, thread: "owner", limit: 5 })).requests;
+    expect(list).toHaveLength(1);
+    expect(list[0]).toMatchObject({ status: "error", error: expect.stringContaining("upstream_stream_reset") });
+    const full = await store.detail(list[0]!.id);
+    expect(full?.context?.messages[0]?.text).toBe("测试流异常");
+
+    // 即使初始 record() 缺失，recordCompletion() 仍能补写终态元数据
+    const lateId = crypto.randomUUID(), at = Date.now();
+    await store.recordCompletion({
+      id: lateId, startedAt: at - 50, endedAt: at, durationMs: 50, thread: "owner", actor: "thread",
+      purpose: "conversation", provider: "faux", model: "test", status: "done", inputTokens: 10, outputTokens: 5,
+      cacheRead: 0, cacheWrite: null, reasoningTokens: null, contextWindow: 1000,
+    }, { text: "完成正文", chars: 4, truncated: false });
+    expect((await store.detail(lateId))?.request.status).toBe("done");
   });
 });

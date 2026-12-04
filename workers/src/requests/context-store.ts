@@ -2,6 +2,7 @@ import { ToolStore } from "./tool-store";
 import type { CodemodeCatalogView, ContextInspection, ContextItem, ContextRequestSummary, ContextTimeline } from "./context-types";
 import type { StoredCodemodeCatalog } from "./codemode-catalog";
 import type { ContextSnapshot, MessagePart } from "./snapshot";
+import { hydrateSinglePart } from "./snapshot-blobs";
 import type { RequestDetail, RequestRecord } from "./types";
 import { ADMIN_PAGE_SIZE, type AdminCursor } from "../admin/pagination";
 
@@ -52,12 +53,9 @@ export class ContextStore {
         compactionApplied: head?.kind === "compaction" && head.id !== previousHead?.id } : null };
   }
   part(id: string, part: string): { part: MessagePart; paired: { id: string; part: MessagePart }[] } | undefined {
-    const payload = this.payload(id); if (!payload) return;
-    const selected = part === "response" ? payload.response : contextPart(payload.context, part);
-    if (!selected) return;
-    const calls = new Set(selected.blocks?.flatMap(block => block.kind === "toolCall" && block.id ? [block.id] : []) ?? []);
-    return { part: selected, paired: payload.context.messages.flatMap(message => message.toolCallId && calls.has(message.toolCallId)
-      ? [{ id: message.toolCallId, part: message }] : []) };
+    const row = this.sql.exec<{ payload: string }>("SELECT payload FROM request_details WHERE id=?", id).toArray()[0];
+    if (!row) return;
+    return hydrateSinglePart(this.sql, row.payload, part);
   }
   codemode(id: string): CodemodeCatalogView | undefined {
     const row = this.row(id); if (!row) return;
