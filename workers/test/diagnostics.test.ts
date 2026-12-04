@@ -4,6 +4,7 @@ import { scriptedModel } from "./events-helpers";
 import type { Context } from "@earendil-works/chord/context";
 import type { ToolExecutionApi } from "@earendil-works/pi-durable";
 import worker from "../src/index";
+import tailConsumer from "../tail-consumer/src/index";
 import { classifyError, logDiag, resetDiagRateLimiterForTest, type DiagRecord } from "../src/shared/diagnostics";
 import { healthReport, resetHealthProbeCacheForTest } from "../src/admin/health";
 import { WorkspaceManager } from "../src/sandbox/workspace";
@@ -186,27 +187,30 @@ describe("diagnostics core", () => {
       expect(logDiag(undefined, undefined, { event: "sandbox_secret_site_check", error: secretTailErr }).site).toBe("src/safe.ts:7");
     });
   
-    it("Worker tail 仅捕获非 ok 平台终态、跳过 consumedEvents 自身事件并限制单批数量", async () => {
+    it("独立 Tail Worker 仅捕获异常平台终态与关键运行时日志、跳过正常断流与 consumedEvents 并限制单批数量", async () => {
       const pending: Promise<unknown>[] = [];
       const ctx = { waitUntil: (p: Promise<unknown>) => { pending.push(p); }, passThroughOnException: () => {}, props: {} } as unknown as ExecutionContext;
-      await worker.tail?.([
-        { outcome: "ok", exceptions: [], logs: [], eventTimestamp: 2000, scriptName: "joule", event: null } as unknown as TraceItem,
-        { outcome: "exception", exceptions: [], logs: [], eventTimestamp: 2000, scriptName: "joule", event: { consumedEvents: [] } } as unknown as TraceItem,
+      await tailConsumer.tail?.([
+        { outcome: "ok", exceptions: [], logs: [], eventTimestamp: 2000, scriptName: "cs-agent", event: null } as unknown as TraceItem,
+        { outcome: "responseStreamDisconnected", exceptions: [], logs: [], eventTimestamp: 2000, scriptName: "cs-agent", event: null } as unknown as TraceItem,
+        { outcome: "canceled", exceptions: [], logs: [], eventTimestamp: 2000, scriptName: "cs-agent", event: null } as unknown as TraceItem,
+        { outcome: "exception", exceptions: [], logs: [], eventTimestamp: 2000, scriptName: "cs-agent", event: { consumedEvents: [] } } as unknown as TraceItem,
         ...Array.from({ length: 25 }, (_, i) => ({
           outcome: "exceededCpu",
           exceptions: [{ name: "Error", message: "sensitive", timestamp: 2001 + i }],
           logs: [],
           eventTimestamp: 2001 + i,
-          scriptName: "joule",
+          scriptName: "cs-agent",
           scriptVersion: { id: "v-test" },
-          event: null,
+          event: { request: { url: `https://example.com/hook/${i}?token=secret` } },
         } as unknown as TraceItem)),
       ], env, ctx);
       await Promise.all(pending);
       const { logs } = await env.REQUESTS.getByName("main").queryLogs({ event: "platform_invocation_failed", limit: 50 });
       expect(logs).toHaveLength(20);
-      expect(logs[0]).toMatchObject({ code: "exceededCpu", errorName: "Error", detail: { scriptVersion: "v-test" } });
+      expect(logs[0]).toMatchObject({ code: "exceeded_cpu", errorName: "Error", subsystem: "worker" });
       expect(JSON.stringify(logs[0])).not.toContain("sensitive");
+      expect(JSON.stringify(logs[0])).not.toContain("token=secret");
     });
   
     it("细分 MCP 超时、委托 RPC 故障与出口探针超时，不再笼统归为协议错误或权限拒绝", async () => {
@@ -710,9 +714,9 @@ describe("ops observability tools", () => {
         return state.storage.sql.exec<{ detail: string }>("SELECT detail FROM events WHERE kind = 'runtime_ops' ORDER BY rowid").toArray();
       });
   
-      // 仅 ops_health 作为顶层模型工具暴露，其余 4 个工具收纳在 runtime-ops 命名空间。
+      // 仅 ops_health 作为顶层模型工具暴露，其余 tools 收纳在 runtime-ops 命名空间。
       expect(seen.requests.flatMap(request => request.tools)).toContain("ops_health");
-      for (const hidden of ["ops_usage", "ops_requests", "ops_inspect", "ops_logs"]) {
+      for (const hidden of ["ops_usage", "ops_requests", "ops_inspect", "ops_logs", "ops_traces", "ops_context"]) {
         expect(seen.requests.flatMap(request => request.tools)).not.toContain(hidden);
       }
       expect(seen.requests.map(request => request.sections.codemode).join("\n")).toContain("runtime-ops");
@@ -730,7 +734,7 @@ describe("ops observability tools", () => {
       const codemodeOut = JSON.parse(jsonLine.slice("RESULT_JSON:".length));
       expect(codemodeOut).toMatchObject({
         access: expect.arrayContaining(["auth_grant","auth_revoke","auth_list","auth_manage","qq_chats","edge_list","edge_revoke","edge_grant"]),
-        runtime: expect.arrayContaining(["ops_health","ops_usage","ops_requests","ops_inspect","ops_logs","sandbox_list","sandbox_create"]),
+        runtime: expect.arrayContaining(["ops_health","ops_usage","ops_requests","ops_inspect","ops_logs","ops_traces","ops_context","sandbox_list","sandbox_create"]),
         priorFound: true,
         hasSelfTurn: false,
         excludedTurnId: expect.stringMatching(/^turn:/),
@@ -742,11 +746,11 @@ describe("ops observability tools", () => {
       expect(await env.REGISTRY.getByName("main").edgeAllowed("owner","private:42")).toBe(true);
       expect(Number(codemodeOut.reasoningTokens)).toBeGreaterThanOrEqual(40);
       expect(auditRows.map(r => JSON.parse(r.detail))).toEqual([
-        { tool: "ops_health", result: "ok" },
-        { tool: "ops_usage", result: "ok" },
-        { tool: "ops_requests", result: "ok" },
-        { tool: "ops_inspect", result: "ok" },
-        { tool: "ops_logs", result: "ok" },
+        { tool: "ops_health", result: "ok", turnId: expect.stringMatching(/^turn:/) },
+        { tool: "ops_usage", result: "ok", turnId: expect.stringMatching(/^turn:/) },
+        { tool: "ops_requests", result: "ok", turnId: expect.stringMatching(/^turn:/) },
+        { tool: "ops_inspect", result: "ok", turnId: expect.stringMatching(/^turn:/) },
+        { tool: "ops_logs", result: "ok", turnId: expect.stringMatching(/^turn:/) },
       ]);
     });
   
@@ -866,6 +870,255 @@ describe("ops observability tools", () => {
       // 未知非 owner 会话不实例化空视图，直接返回 found: false。
       const unknownAudit = await call("ops_logs", { source: "audit", thread: "group:999999999" });
       expect(unknownAudit).toEqual({ source: "audit", thread: "group:999999999", found: false, events: [] });
+    });
+
+    it("ops_* 支持安全分页截断（不跳项）、严格跨会话脱敏、全工具自排除以及 ops_traces / ops_context", async () => {
+      const store = env.REQUESTS.getByName("main");
+      const now = Date.now();
+
+      // 1. 插入 18 条大载荷请求，触发 okResult 体积裁切并验证 next 游标与末项对齐。
+      const bulkIds: string[] = [];
+      const bigTools = Array.from({ length: 45 }, (_, j) => ({ id: `tc_${j}_${"x".repeat(32)}`, name: "read_file" }));
+      for (let i = 0; i < 18; i++) {
+        const id = `00000000-0000-4000-8000-${String(100 + i).padStart(12, "0")}`;
+        bulkIds.push(id);
+        await store.record({
+          request: {
+            id,
+            startedAt: now - (30 - i) * 1000,
+            endedAt: now - (30 - i) * 1000 + 100,
+            durationMs: 100,
+            thread: "owner",
+            actor: "thread",
+            binding: { turnId: `turn:bulk-${i}`, inputId: `msg:bulk-${i}`, generation: 0 },
+            purpose: "conversation",
+            provider: "faux",
+            model: "bulk-model",
+            status: "done",
+            inputTokens: 10,
+            outputTokens: 5,
+            cacheRead: 0,
+            cacheWrite: 0,
+            reasoningTokens: 0,
+            error: "E:".repeat(1500),
+            toolCalls: bigTools,
+            contextWindow: 32000,
+          },
+          context: snapshot({ messages: [{ role: "user", content: `bulk-${i}`, timestamp: now }] }),
+        });
+      }
+
+      // 2. 插入一条含敏感 error 与工具预览的非 owner（group:200000001）记录，以及一条当前回合 turn:self 记录。
+      const groupReqId = "00000000-0000-4000-9000-000000000001";
+      const groupToolId = "00000000-0000-4000-9000-000000000002";
+      await store.record({
+        request: {
+          id: groupReqId,
+          startedAt: now - 500,
+          endedAt: now - 400,
+          durationMs: 100,
+          thread: "group:200000001",
+          actor: "thread",
+          binding: { turnId: "turn:group-secret", inputId: "msg:g1", generation: 0 },
+          purpose: "conversation",
+          provider: "faux",
+          model: "secret-model",
+          status: "error",
+          inputTokens: 30,
+          outputTokens: 0,
+          cacheRead: 0,
+          cacheWrite: 0,
+          reasoningTokens: null,
+          error: "群内私密报错正文不可跨会话暴露",
+          contextWindow: 32000,
+        },
+        context: snapshot({ messages: [{ role: "user", content: "群内敏感提问内容", timestamp: now }] }),
+      });
+      await store.recordTool({
+        id: groupToolId,
+        thread: "group:200000001",
+        actor: "thread",
+        binding: { turnId: "turn:group-secret", inputId: "msg:g1", generation: 0 },
+        callId: "c-g1",
+        name: "read_file",
+        argumentPreview: "群内工具敏感参数预览",
+        startedAt: now - 480,
+        endedAt: now - 450,
+        status: "done",
+        arguments: { text: "{\"path\":\"群内机密\"}", chars: 15, truncated: false },
+        result: { text: "群内文件内容", chars: 6, truncated: false },
+      });
+
+      // 当前回合数据：应当在 ops_usage、ops_logs(diag+audit)、ops_traces 默认查询中排除。
+      await store.record({
+        request: {
+          id: "00000000-0000-4000-9000-000000000099",
+          startedAt: now - 200,
+          endedAt: now - 100,
+          durationMs: 100,
+          thread: "owner",
+          actor: "thread",
+          binding: { turnId: "turn:self", inputId: "msg:self", generation: 0 },
+          purpose: "conversation",
+          provider: "faux",
+          model: "self-model",
+          status: "done",
+          inputTokens: 9999,
+          outputTokens: 100,
+          cacheRead: 0,
+          cacheWrite: 0,
+          reasoningTokens: 0,
+          contextWindow: 32000,
+        },
+        context: snapshot({ messages: [{ role: "user", content: "self", timestamp: now }] }),
+      });
+      await store.recordDiag({ at: now - 150, level: "error", event: "self_turn_diag", thread: "owner", turnId: "turn:self", code: "err_self" });
+      await store.recordDiag({ at: now - 350, level: "error", event: "prior_turn_diag", thread: "owner", turnId: "turn:bulk-0", code: "err_prior" });
+
+      await runInDurableObject(env.BRIDGE.getByName("napcat"), async (_instance, state) => {
+        state.storage.sql.exec("INSERT OR REPLACE INTO threads (key, seen_at) VALUES (?, ?)", "group:200000001", now);
+      });
+      await runInDurableObject(env.THREAD.getByName("owner"), async (instance, state) => {
+        await instance.syncAdminView("owner");
+        await state.storage.sql.exec("INSERT INTO events(at, kind, detail) VALUES(?, 'runtime_ops', ?)", now - 120, JSON.stringify({ tool: "ops_logs", result: "ok", turnId: "turn:self" }));
+        await state.storage.sql.exec("INSERT INTO events(at, kind, detail) VALUES(?, 'runtime_ops', ?)", now - 320, JSON.stringify({ tool: "ops_health", result: "ok", turnId: "turn:bulk-0" }));
+        await instance.syncAdminView("owner");
+      });
+      await runInDurableObject(env.THREAD.getByName("group:200000001"), async (instance, state) => {
+        await instance.syncAdminView("group:200000001");
+        await state.storage.sql.exec("INSERT INTO events(at, kind, detail) VALUES(?, 'coding_exec', ?)", now - 300, JSON.stringify({ result: "error", reason: "群里私密报错细节", command: "cat secret.txt" }));
+        await instance.syncAdminView("group:200000001");
+      });
+
+      const ext = createOpsExtension({
+        env,
+        allowed: async () => true,
+        currentTurnId: async () => "turn:self",
+        audit: async () => {},
+      });
+      const call = async (name: string, args: Record<string, unknown>) => {
+        const res = await ext.tools!.find(t => t.name === name)!.execute(args as never, {} as ToolExecutionApi, {} as Context);
+        expect(res.isError).toBeFalsy();
+        return res.structuredOutput as Record<string, unknown>;
+      };
+
+      // 验证分页安全截断：limit=18 时因超 48KB 缩减，next 必须等于第 returnedCount 项 seq，翻页零漏项。
+      const p1 = await call("ops_requests", { thread: "owner", model: "faux/bulk-model", limit: 18 });
+      expect(p1.truncated).toBe(true);
+      const page1Reqs = p1.requests as Array<{ id: string; seq: number }>;
+      expect(p1.totalFetched).toBe(18);
+      expect(p1.returnedCount).toBe(page1Reqs.length);
+      expect(page1Reqs.length).toBeLessThan(18);
+      expect(p1.next).toBe(page1Reqs.at(-1)!.seq);
+      const p2 = await call("ops_requests", { thread: "owner", model: "faux/bulk-model", limit: 18, before: p1.next });
+      const page2Reqs = p2.requests as Array<{ id: string; seq: number }>;
+      const combined = [...page1Reqs, ...page2Reqs].map(r => r.id);
+      expect(combined).toHaveLength(18);
+      expect(new Set(combined)).toEqual(new Set(bulkIds));
+
+      // 验证跨会话严格脱敏（ops_requests / ops_inspect / ops_logs(audit) / ops_traces / ops_context）。
+      const groupReqs = await call("ops_requests", { thread: "group:200000001", limit: 5 });
+      expect(JSON.stringify(groupReqs)).not.toContain("群内私密报错正文");
+      const inspectedTool = await call("ops_inspect", { kind: "tool", id: groupToolId, summaryOnly: false });
+      expect(inspectedTool.crossThreadRedacted).toBe(true);
+      expect(JSON.stringify(inspectedTool)).not.toContain("群内工具敏感参数预览");
+      const groupAudit = await call("ops_logs", { source: "audit", thread: "group:200000001", limit: 5 });
+      expect(groupAudit.crossThreadRedacted).toBe(true);
+      expect(JSON.stringify(groupAudit)).not.toContain("群里私密报错细节");
+      expect(JSON.stringify(groupAudit)).not.toContain("cat secret.txt");
+
+      // 验证全工具自排除。
+      const usageExcl = await call("ops_usage", { hours: 1, thread: "owner" });
+      expect((usageExcl.summary as { inputTokens: number }).inputTokens).toBe(180);
+      const diagExcl = await call("ops_logs", { source: "diag", hours: 1, thread: "owner" });
+      expect((diagExcl.logs as Array<{ event: string }>).map(l => l.event)).toEqual(["prior_turn_diag"]);
+      const ownerAuditExcl = await call("ops_logs", { source: "audit", thread: "owner", limit: 10 });
+      expect((ownerAuditExcl.events as Array<{ detail: { turnId?: string } }>).some(e => e.detail.turnId === "turn:self")).toBe(false);
+
+      // 验证 ops_traces（列表自排除 + 详情分析 + 跨会话脱敏）与 ops_context（时间线 + 单次检查跨会话脱敏）。
+      const traceList = await call("ops_traces", { hours: 1 });
+      const roots = (traceList.traces as Array<{ root: string }>).map(t => t.root);
+      expect(roots).not.toContain("turn:self");
+      expect(roots).toContain("turn:group-secret");
+      const groupTraceDetail = await call("ops_traces", { thread: "group:200000001", root: "turn:group-secret" });
+      expect(groupTraceDetail.crossThreadRedacted).toBe(true);
+      expect(JSON.stringify(groupTraceDetail)).not.toContain("群内私密报错正文");
+
+      const ctxTimeline = await call("ops_context", { thread: "group:200000001", actor: "thread" });
+      expect((ctxTimeline.points as unknown[]).length).toBeGreaterThanOrEqual(1);
+      const ctxInspect = await call("ops_context", { requestId: groupReqId });
+      expect(ctxInspect.crossThreadRedacted).toBe(true);
+      expect(JSON.stringify(ctxInspect)).not.toContain("群内敏感提问内容");
+      expect((ctxInspect.analysis as { metrics: { messageCount: number }; items: unknown[] }).metrics.messageCount).toBe(1);
+      expect((ctxInspect.analysis as { items: unknown[] }).items).toEqual([]);
+
+      // 验证 ops_context timeline 截断时保留尾部最新项并把 next 指向保留窗口最旧首项，翻页不丢最新、不重复旧项。
+      const timelineIds: string[] = [];
+      const denseTags = Object.fromEntries(Array.from({ length: 20 }, (_, k) => [`p${k}`, "z".repeat(320)]));
+      for (let i = 0; i < 10; i++) {
+        const id = `00000000-0000-4000-a000-${String(200 + i).padStart(12, "0")}`;
+        timelineIds.push(id);
+        await store.record({
+          request: {
+            id,
+            startedAt: now - (20 - i) * 1000,
+            endedAt: now - (20 - i) * 1000 + 50,
+            durationMs: 50,
+            thread: "owner",
+            actor: "ctx-tail-test",
+            binding: { turnId: `turn:ctx-${i}`, inputId: `msg:ctx-${i}`, generation: 0 },
+            purpose: "conversation",
+            provider: "faux",
+            model: "ctx-model",
+            status: "done",
+            inputTokens: 10,
+            outputTokens: 5,
+            cacheRead: 0,
+            cacheWrite: 0,
+            reasoningTokens: 0,
+            contextMetrics: denseTags as never,
+            contextWindow: 32000,
+          },
+          context: snapshot({ messages: [{ role: "user", content: `ctx-${i}`, timestamp: now }] }),
+        });
+      }
+      const tp1 = await call("ops_context", { thread: "owner", actor: "ctx-tail-test" });
+      expect(tp1.truncated).toBe(true);
+      expect(tp1.totalFetched).toBe(10);
+      const tp1Points = tp1.points as Array<{ id: string; startedAt: number }>;
+      expect(tp1Points.length).toBeLessThan(10);
+      expect(tp1.returnedCount).toBe(tp1Points.length);
+      expect(tp1Points.at(-1)!.id).toBe(timelineIds.at(-1));
+      expect(JSON.parse(tp1.next as string)).toEqual({ at: tp1Points[0]!.startedAt, id: tp1Points[0]!.id });
+      const tp2 = await call("ops_context", { thread: "owner", actor: "ctx-tail-test", cursor: tp1.next as string });
+      const tp2Points = tp2.points as Array<{ id: string; startedAt: number }>;
+      expect([...tp2Points, ...tp1Points].map(p => p.id)).toEqual(timelineIds);
+
+      // 验证 ops_requests({ includeTopology: true }) 剥离跨会话子任务摘要与描述正文，保留 owner。
+      await store.recordAgent({
+        thread: "owner",
+        actor: "sub:owner:1",
+        summary: "主人子任务摘要",
+        description: { kind: "progress", text: "主人进度详情", updatedAt: now },
+        status: "running",
+        version: 1,
+        updatedAt: now,
+      });
+      await store.recordAgent({
+        thread: "group:200000001",
+        actor: "sub:group:1",
+        summary: "群内子任务敏感摘要",
+        description: { kind: "result", text: "群内敏感结果详情", updatedAt: now },
+        status: "done",
+        version: 1,
+        updatedAt: now,
+      });
+      const withTopo = await call("ops_requests", { limit: 1, includeTopology: true });
+      expect(JSON.stringify(withTopo)).not.toContain("群内子任务敏感摘要");
+      expect(JSON.stringify(withTopo)).not.toContain("群内敏感结果详情");
+      const nodes = (withTopo.topology as { nodes: Array<{ thread: string; kind: string; actor?: string; summary?: string | null; description?: unknown }> }).nodes;
+      expect(nodes.find(n => n.kind === "subagent" && n.thread === "owner" && n.actor === "sub:owner:1")).toMatchObject({ summary: "主人子任务摘要" });
+      expect(nodes.find(n => n.kind === "subagent" && n.thread === "group:200000001" && n.actor === "sub:group:1")).toMatchObject({ summary: null, description: null });
     });
   });
 });

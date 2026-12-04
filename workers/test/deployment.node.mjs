@@ -28,6 +28,7 @@ test('默认部署不连接维护者的资源，生产档案保留现有资源�
   const errors = [], base = parse(source, errors, { allowTrailingComma: true });
   assert.deepEqual(errors, []);
   assert.equal(base.routes, undefined);
+  assert.equal(base.tail_consumers, undefined);
   assert.equal(base.vars.GMAIL_PUBSUB_TOPIC, '');
   assert.deepEqual((await read('../mcp.json')).servers, []);
   const profile = await read('../deployments/production.json');
@@ -35,6 +36,7 @@ test('默认部署不连接维护者的资源，生产档案保留现有资源�
   assert.equal(config.name, 'cs-agent');
   assert.equal(config.r2_buckets[0].bucket_name, 'joule-bucket');
   assert.equal(config.vars.PUBLIC_ORIGIN, 'https://agent.spcdts.dev');
+  assert.deepEqual(config.tail_consumers, [{service: 'cs-agent-tail'}]);
   assert.equal(config.send_email, undefined);
   const mail = deploymentConfig(base, profile, {MAIL_DOMAIN: 'mail.example.test', MAIL_ZONE_ID: 'a'.repeat(32)});
   assert.deepEqual(mail.send_email, [{name: 'MAILER'}]);
@@ -44,5 +46,10 @@ test('默认部署不连接维护者的资源，生产档案保留现有资源�
   assert.deepEqual(config.migrations, base.migrations);
   assert.equal(config.migrations.at(-1).tag, 'v12');
   assert.throws(() => deploymentConfig(base, {...profile, migrations: []}));
+  assert.throws(() => deploymentConfig(base, {...profile, tail_consumers: [{service: 'BAD_SERVICE'}]}), /tail_consumers/);
   assert.throws(() => deploymentConfig(base, {...profile, vars: {PUBLIC_ORIGIN: 'https://agent.example.com'}}));
+
+  const tailConfig = parse(await readFile(new URL('../tail-consumer/wrangler.jsonc', import.meta.url), 'utf8'));
+  assert.equal(tailConfig.workers_dev, false);
+  assert.equal(tailConfig.preview_urls, false);
 });

@@ -8,6 +8,7 @@ const bearerDigest = (value: string) => createHash('sha256').update(value).diges
 interface LocalMcpHttpOptions<P> {
   authenticate(authorization: string): P | undefined;
   createSession(principal: P): Server;
+  healthz?: () => Record<string, unknown> | Promise<Record<string, unknown>>;
 }
 
 export function multiBearerAuth<P>(entries: readonly { principal: P; token: string }[]): (authorization: string) => P | undefined {
@@ -35,12 +36,30 @@ async function readJsonBody(req: IncomingMessage, maxBodyBytes: number): Promise
 
 export function createLocalMcpHttpServer<P>(options: LocalMcpHttpOptions<P>) {
   return createServer(async (req, res) => {
+    const localHost = /^(127\.0\.0\.1|localhost)(:\d+)?$/.test(req.headers.host ?? '') && req.headers.origin === undefined;
+    if (req.url === '/healthz' && options.healthz) {
+      if (!localHost) {
+        res.writeHead(403).end();
+        return;
+      }
+      if (req.method !== 'GET') {
+        res.writeHead(405, { Allow: 'GET' }).end();
+        return;
+      }
+      try {
+        const body = await options.healthz();
+        res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }).end(JSON.stringify(body));
+      } catch {
+        if (!res.headersSent) res.writeHead(500, { 'Cache-Control': 'no-store' }).end();
+      }
+      return;
+    }
     const principal = options.authenticate(req.headers.authorization ?? '');
     if (principal === undefined) {
       res.writeHead(401, { 'WWW-Authenticate': 'Bearer', 'Cache-Control': 'no-store' }).end();
       return;
     }
-    if (!/^(127\.0\.0\.1|localhost)(:\d+)?$/.test(req.headers.host ?? '') || req.headers.origin !== undefined) {
+    if (!localHost) {
       res.writeHead(403).end();
       return;
     }

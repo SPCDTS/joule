@@ -12,6 +12,11 @@
       "bucket_name": "joule-bucket"
     }
   ],
+  "tail_consumers": [
+    {
+      "service": "cs-agent-tail"
+    }
+  ],
   "vars": {
     "DEVICE_CLOUDFLARE_OAUTH_CLIENT_ID": "b7a94790463e7451da55b71022712f4e",
     "PUBLIC_ORIGIN": "https://agent.spcdts.dev",

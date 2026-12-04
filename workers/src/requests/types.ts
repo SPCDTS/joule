@@ -3,6 +3,7 @@ export type RequestStatus = "running" | "done" | "error" | "aborted" | "interrup
 export type RequestBinding = { turnId: string; runInputId?: string; inputId: string; generation: number };
 export type RequestScope = { thread: string; actor: string; purpose: "conversation" | "background" | "subagent" | "compaction" };
 export type RequestRecord = RequestScope & {
+  seq?: number;
   id: string; startedAt: number; endedAt: number | null; provider: string; model: string; status: RequestStatus;
   inputTokens: number | null; outputTokens: number | null; cacheRead: number | null; cacheWrite: number | null; reasoningTokens: number | null;
   costUsd?: number | null; ttftMs?: number | null; firstEventMs?: number | null; alarmWaitMs?: number | null;

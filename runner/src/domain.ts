@@ -21,12 +21,20 @@ export type ExecutionStatus =
  * 后端必须自己持久化原生执行证据；stop 只有确认停止才返回 cancelled。
  * WSB stop 销毁整个临时 session。
  */
+export interface SessionEvidence {
+  claim: 'helper' | 'abandoned' | null;
+  receipt: 'started' | 'not-started' | null;
+  closingSinceMs: number | null;
+}
+
 export interface Backend {
   probe?(target: Target): Promise<Readiness>;
   dispatch(execution: Execution): Promise<void>;
   inspect(execution: Execution): Promise<ExecutionStatus>;
   stop(execution: Execution): Promise<ExecutionStatus>;
   closeSession(sessionId: string): Promise<boolean>;
+  inspectSession?(sessionId: string): Promise<SessionEvidence>;
+  pruneExpired?(beforeMs: number): Promise<number>;
 }
 export interface ServerConfig {
   stateDir: string; host: '127.0.0.1'; port: number;

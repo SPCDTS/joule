@@ -12,7 +12,7 @@ import { historyEntry, historyCursor, readHistoryCursor } from "../sessions";
 import { ADMIN_PAGE_SIZE } from "../admin/pagination";
 import { safeChatText, transcriptChat, type ChatRow } from "./chat-transcript";
 import type { ProjectionStore, ViewInfo } from "./projection";
-export type EventQuery = { kind?: string; result?: string; since?: number; before?: number; limit: number };
+export type EventQuery = { kind?: string; result?: string; excludeTurnId?: string; since?: number; before?: number; limit: number };
 export type AuditEvent = { id: number; at: number; kind: string; detail: unknown };
 const EVENT_RESULT_PATH: Record<string, string> = {
   mcp_call: "$.result",
@@ -106,6 +106,10 @@ export class AgentReadView {
     if (q.result) {
       where.push(`CASE kind ${Object.keys(EVENT_RESULT_PATH).map(() => "WHEN ? THEN json_extract(detail, ?) = ?").join(" ")} ELSE 0 END`);
       for (const [kind, path] of Object.entries(EVENT_RESULT_PATH)) args.push(kind, path, q.result);
+    }
+    if (q.excludeTurnId) {
+      where.push("(json_extract(detail, '$.turnId') IS NULL OR json_extract(detail, '$.turnId') != ?)");
+      args.push(q.excludeTurnId);
     }
     if (q.before !== undefined) { where.push("rowid < ?"); args.push(q.before); }
     const limit = Math.min(200, Math.max(1, Math.trunc(q.limit)));

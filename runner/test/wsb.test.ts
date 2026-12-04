@@ -8,9 +8,9 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { Execution, ExecutionStatus, Target } from "../src/domain.ts";
 import { atomicJson, readJson } from "../src/files.ts";
 import {
-  evidence, executionFiles, GuestInput, Marker, parse, SessionIntent, sessionFiles, wsbSessionDir,
+  evidence, executionFiles, GuestInput, Marker, MAX_SHELL_OUTPUT_CHARS, MAX_WSB_RESULT_BYTES, parse, SessionIntent, sessionFiles, StartReceipt, wsbSessionDir,
 } from "../src/wsb-evidence.ts";
-import { runWsbExecution, runWsbGuardian } from "../src/wsb-execution.ts";
+import { runWsbExecution, runWsbGuardian, pruneExpiredWsbSessions } from "../src/wsb-execution.ts";
 import type { NativeWsb } from "../src/wsb-native.ts";
 import { WsbBackend } from "../src/wsb.ts";
 
@@ -33,6 +33,7 @@ class Sandbox implements NativeWsb {
   failList = false;
   failStop = false;
   mode: "normal" | "replace" | "oversize" | "wrong-id" = "normal";
+  customResult?: { stdout: string; stderr: string; truncated?: boolean };
 
   async start(id: string, xml: string) {
     this.starts.push({ id, xml });
@@ -71,7 +72,12 @@ class Sandbox implements NativeWsb {
     }
     await fs.writeFile(result, JSON.stringify({
       id: this.mode === "wrong-id" ? randomUUID() : job.id,
-      result: { exitCode: 7, stdout: job.script, stderr: "", truncated: false },
+      result: {
+        exitCode: 7,
+        stdout: this.customResult?.stdout ?? job.script,
+        stderr: this.customResult?.stderr ?? "",
+        truncated: this.customResult?.truncated ?? false,
+      },
     }), "utf8");
   }
 }
@@ -283,4 +289,83 @@ test("WSB 就绪查询只检查程序和 list，不创建、关闭或执行实�
   assert.deepEqual(await backend.probe(target), { state: "unavailable", error: "wsb_cli_unavailable" });
   assert.deepEqual(await new WsbBackend("unused-test-state", { native, helperVersion: async () => { throw new Error("missing"); } }).probe(target), { state: "unavailable", error: "wsb_helper_bundle_unavailable" });
   assert.deepEqual(native.starts, []); assert.deepEqual(native.stops, []); assert.deepEqual(native.executions, []);
+});
+
+test("native.start 非 WsbLaunchError 失败时按 list 状态落盘 startReceipt 并在退场前收口，不遗留 wsb_busy 死锁", async t => {
+  const f = await fixture(t);
+  // 场景 A：start 抛错但实例未出现在 list 中 -> 写 not-started，closeSession 返回 true。
+  const s1 = f.session();
+  const exec1 = task(s1);
+  f.native.start = async () => { throw new Error("wsb_cli_timeout"); };
+  assert.equal((await succeeded(f.backend, exec1)).state, "unknown");
+  assert.equal(await evidence(sessionFiles(f.dir(s1)).startReceipt, StartReceipt), "not-started");
+  assert.equal(await f.backend.closeSession(s1), true);
+  assert.deepEqual(f.native.stops, []);
+
+  // 场景 B：start 抛错但实例已在 list 中 -> 写 started 并触发 stop 清理。
+  const f2 = await fixture(t);
+  const s2 = f2.session();
+  const exec2 = task(s2);
+  f2.native.start = async (id: string) => {
+    f2.native.running.add(id);
+    throw new Error("wsb_start_unconfirmed");
+  };
+  assert.equal((await succeeded(f2.backend, exec2)).state, "unknown");
+  assert.equal(await evidence(sessionFiles(f2.dir(s2)).startReceipt, StartReceipt), "started");
+  assert.equal(f2.native.stops.length, 1);
+  assert.equal(await f2.backend.closeSession(s2), true);
+  assert.deepEqual([...f2.native.running], [unowned]);
+});
+
+test("receipt 写入前脱敏 stdout 凭据；pruneExpiredWsbSessions 仅清理超过保留期的已关闭会话", async t => {
+  const f = await fixture(t);
+  const s1 = f.session();
+  const token = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1L2";
+  const secretScript = `Write-Output "Bearer ${token}"`;
+  const res = await succeeded(f.backend, task(s1, secretScript));
+  assert.equal(res.state, "succeeded");
+  assert.ok(!res.result.stdout.includes(token));
+  assert.ok(res.result.stdout.includes("[令牌已隐藏]"));
+  assert.equal(await f.backend.closeSession(s1), true);
+
+  // 未到期保留、已到期清理、未关闭保留。
+  const sOpen = f.session();
+  await fs.mkdir(f.dir(sOpen), { recursive: true });
+  const now = Date.now();
+  assert.equal(await pruneExpiredWsbSessions(path.dirname(path.dirname(f.dir(s1))), now - 7 * 86400_000), 0);
+  const oldTime = new Date(now - 8 * 86400_000);
+  await fs.utimes(sessionFiles(f.dir(s1)).closed, oldTime, oldTime);
+  assert.equal(await pruneExpiredWsbSessions(path.dirname(path.dirname(f.dir(s1))), now - 7 * 86400_000), 1);
+  await assert.rejects(() => fs.access(f.dir(s1)));
+  await fs.access(f.dir(sOpen));
+});
+
+test("receipt 脱敏膨胀超过 65536 字符或 MAX_WSB_RESULT_BYTES 时自动截断，不触发 invalid_wsb_evidence", async t => {
+  const f = await fixture(t);
+  const packed = "token=abcd ".repeat(Math.floor(MAX_SHELL_OUTPUT_CHARS / 11)).padEnd(MAX_SHELL_OUTPUT_CHARS, "x");
+  assert.equal(packed.length, MAX_SHELL_OUTPUT_CHARS);
+
+  // 单流 65536 字符脱敏膨胀后超过 65536 字符：必须裁剪回 <= 65536 并置 truncated: true。
+  const s1 = f.session();
+  f.native.customResult = { stdout: packed, stderr: "", truncated: false };
+  const r1 = await succeeded(f.backend, task(s1));
+  assert.equal(r1.state, "succeeded");
+  assert.equal(r1.result.truncated, true);
+  assert.ok(r1.result.stdout.length <= MAX_SHELL_OUTPUT_CHARS);
+  assert.ok(!r1.result.stdout.includes("abcd"));
+  assert.ok(r1.result.stdout.includes("[已隐藏]"));
+  assert.equal(await f.backend.closeSession(s1), true);
+
+  // 双流各 65536 字符经 [已隐藏](11 UTF-8 bytes) 膨胀后双流 JSON > MAX_WSB_RESULT_BYTES：必须压缩回限额内。
+  const s2 = f.session();
+  f.native.customResult = { stdout: packed, stderr: packed, truncated: false };
+  const exec2 = task(s2);
+  const r2 = await succeeded(f.backend, exec2);
+  assert.equal(r2.state, "succeeded");
+  assert.equal(r2.result.truncated, true);
+  assert.ok(r2.result.stdout.length <= MAX_SHELL_OUTPUT_CHARS);
+  assert.ok(r2.result.stderr.length <= MAX_SHELL_OUTPUT_CHARS);
+  const stat = await fs.stat(executionFiles(f.dir(s2), exec2.id).receipt);
+  assert.ok(stat.size <= MAX_WSB_RESULT_BYTES);
+  assert.equal(await f.backend.closeSession(s2), true);
 });
