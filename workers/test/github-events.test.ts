@@ -319,7 +319,8 @@ describe("github webhook events and inbox", () => {
     await runDurableObjectAlarm(events());
     await runDurableObjectAlarm(env.THREAD.getByName("owner"));
     expect(model.requests).toHaveLength(2);
-    expect(model.requests[1]?.tools).not.toContain("mem_remember");
+    expect(model.requests[1]?.user).toContain("本回合是外部事件分诊回合");
+    expect(model.requests[1]?.tools).toEqual(model.requests[0]?.tools);
   });
   it("suppresses a revoked Thread backlog before any model call", async () => {
     const model = scriptedModel([]);

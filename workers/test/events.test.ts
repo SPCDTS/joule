@@ -441,12 +441,14 @@ describe("events owner turns and gmail tools", () => {
   const SANDBOX_TOOLS = ["read", "write", "edit", "bash"];
   
   describe("event turns in the owner thread", () => {
-    it("runs a read-only triage turn, records sent, and restores the full tool set for the next owner message", async () => {
+    it("runs a read-only triage turn, keeps tools and system sections static across event and chat turns", async () => {
       const { socket, frames } = await connect(sockets);
       const google = fakeGoogle();
       const seen = scriptedModel([
         { name: "gmail_read", args: { id: "a" } },
         { name: "gmail_send", args: { to: "bob@example.test", subject: "x", text: "y", idempotencyKey: "event-attempt-1" } },
+        { name: "mem_remember", args: { kind: "fact", text: "不该写入的记忆" } },
+        { name: "subagent", args: { action: "spawn", task: "不该派出的子任务", summary: "test" } },
         { name: "send_message", args: { text: "有一封预算确认邮件需要你周五前处理。" } },
         { name: "", args: {} },
         { name: "mem_search", args: {} },
@@ -457,21 +459,34 @@ describe("events owner turns and gmail tools", () => {
   
       const first = seen.requests[0]!;
       expect(first.user).toContain("[外部事件] gmail · 新邮件 1 件");
-      expect(first.tools).toEqual(expect.arrayContaining(EVENT_TOOLS));
-      for (const name of [...WRITE_TOOLS, ...SANDBOX_TOOLS, "generate_image"]) expect(first.tools).not.toContain(name);
+      expect(first.tools).toEqual(expect.arrayContaining([...EVENT_TOOLS, ...WRITE_TOOLS, "codemode", "generate_image"]));
+      for (const name of SANDBOX_TOOLS) expect(first.tools).not.toContain(name);
       expect(seen.outputs[0]).toContain("请在周五前确认预算。");
       expect(seen.outputs[0]).toContain("report.pdf | 2048 bytes");
       expect(google.state.sends).toBe(0);
+      expect(seen.outputs[1]).toContain("event_turn_readonly");
       expect(seen.outputs[1]).not.toContain("已发送");
+      expect(seen.outputs[2]).toContain("event_turn_readonly");
+      expect(seen.outputs[3]).toContain("event_turn_readonly");
   
       expect(await env.THREAD.getByName("owner").submit(input(2, "好的，记一下", 10000001))).toEqual({ status: "done" });
       const chat = seen.requests.find(request => request.user.includes("好的，记一下"));
-      expect(chat?.tools).toEqual(expect.arrayContaining([...EVENT_TOOLS, ...WRITE_TOOLS, "codemode"]));
-      for (const name of SANDBOX_TOOLS) expect(chat?.tools).not.toContain(name);
-      expect(chat?.tools).toContain("generate_image");
-      const messages = await runInDurableObject(env.THREAD.getByName("owner"), (_instance, state) =>
-        state.storage.sql.exec<{ text: string }>("SELECT text FROM messages").toArray().map(row => row.text).join("\n"));
+      expect(chat?.tools).toEqual(first.tools);
+      expect(chat?.sections).toEqual(first.sections);
+      expect(Object.keys(first.sections)).toEqual(expect.arrayContaining(["delegation", "sandbox"]));
+      const { messages, memories, systemEntries } = await runInDurableObject(env.THREAD.getByName("owner"), (_instance, state) => ({
+        messages: state.storage.sql.exec<{ text: string }>("SELECT text FROM messages").toArray().map(row => row.text).join("\n"),
+        memories: state.storage.sql.exec<{ text: string }>("SELECT text FROM memories").toArray().map(row => row.text),
+        systemEntries: state.storage.sql.exec<{ count: number }>("SELECT COUNT(*) AS count FROM pi_entries WHERE json_extract(record, '$.kind') = 'pi.system'").one().count,
+      }));
       expect(messages).not.toContain("Q4 预算确认");
+      expect(memories).not.toContain("不该写入的记忆");
+      expect(systemEntries).toBe(1);
+      const store = env.REQUESTS.getByName("main");
+      const page = await store.list({ since: 0, until: Date.now() + 1000, limit: 20 });
+      const eventReq = page.requests.find(row => row.actor === "thread" && row.binding?.inputId.startsWith("evt_"));
+      const detail = eventReq ? await store.detail(eventReq.id) : undefined;
+      expect(detail?.tools.some(tool => tool.status === "running")).toBe(false);
     });
   
     it("queues an event behind the running owner turn instead of steering into it", async () => {
@@ -489,7 +504,34 @@ describe("events owner turns and gmail tools", () => {
       await vi.waitFor(async () => expect(await status()).toBe("silent"), { timeout: 10_000 });
       expect(await inboundRow(run!.input_key)).toEqual({ status: "done", when_busy: "followUp" });
       const event = seen.requests.find(request => request.user.includes("[外部事件]"));
-      expect(event?.tools).not.toContain("mem_remember");
+      expect(event?.user).toContain("本回合是外部事件分诊回合");
+      expect(event?.tools).toEqual(seen.requests[0]?.tools);
+      expect(event?.sections).toEqual(seen.requests[0]?.sections);
+      const systemEntries = await runInDurableObject(env.THREAD.getByName("owner"), (_instance, state) =>
+        state.storage.sql.exec<{ count: number }>("SELECT COUNT(*) AS count FROM pi_entries WHERE json_extract(record, '$.kind') = 'pi.system'").one().count);
+      expect(systemEntries).toBe(1);
+    });
+
+    it("clears legacy persisted AgentDoc.modelTools on runtime open while blocking disallowed event tools", async () => {
+      const google = fakeGoogle();
+      const seen = scriptedModel([
+        { name: "", args: {} },
+        { name: "mem_remember", args: { kind: "fact", text: "legacy_should_block" } },
+        { name: "", args: {} },
+      ]);
+      expect(await env.THREAD.getByName("owner").submit(input(4, "先初始化会话", 10000001))).toEqual({ status: "done" });
+      await runInDurableObject(env.THREAD.getByName("owner"), async instance => {
+        const host = instance as unknown as { open(): Promise<{ root: { configure(p: unknown, c: unknown): Promise<void> }; registry: { snapshot(): { tools(): { tool: { name: string } }[] } }; harness: { close(c: unknown): Promise<void> } }> };
+        const rt = await host.open();
+        const sendOnly = rt.registry.snapshot().tools().map(entry => entry.tool).filter(tool => tool.name === "send_message");
+        await rt.root.configure({ modelTools: sendOnly }, BACKGROUND_CONTEXT);
+        await rt.harness.close(BACKGROUND_CONTEXT);
+      });
+      await deliverMail(google, "legacy-heal");
+      await vi.waitFor(async () => expect(await status()).toBe("silent"), { timeout: 10_000 });
+      const event = seen.requests.find(request => request.user.includes("[外部事件]"));
+      expect(event?.tools).toEqual(seen.requests[0]?.tools);
+      expect(seen.outputs[0]).toContain("event_turn_readonly");
     });
   });
   

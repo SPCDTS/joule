@@ -15,6 +15,8 @@ export type CodingAuditKind = "coding_exec" | "coding_read" | "coding_write" | "
 export type CodingDeps = {
   /** 由宿主验证本回合与工作区范围；每次嵌套调用都重新检查。 */
   allowed(api: Pick<ToolExecutionApi, "snapshot" | "conversationId">, context: Context, kind?: CodingAuditKind): Promise<boolean>;
+  /** 可选：判定当前会话是否应静态展示 <sandbox> 说明段（跨回合稳定，避免因单回合受限如 event/schedule 触发 system 重写）；缺省回退到 allowed。 */
+  sectionAllowed?: (api: Pick<ToolExecutionApi, "snapshot" | "conversationId">, context: Context) => boolean | Promise<boolean>;
   sandbox(id?: string): SandboxApi | Promise<SandboxApi>;
   resourceInstructions?: boolean;
   /** 可选的已接收附件只读入口；返回 undefined 才沿用普通沙箱读取。 */
@@ -211,7 +213,7 @@ export function createCodingExtension(deps: CodingDeps) {
   ];
   return defineExtension({
     name: "cs.coding",
-    sections: [section("sandbox", async (api, context) => api.agent.callable.some(tool => tool.name === "bash") && await deps.allowed({ ...api.read, conversationId: api.conversationId }, context) ? CLOUDFLARE_INSTRUCTIONS + (deps.resourceInstructions ? CLOUDFLARE_RESOURCE_INSTRUCTIONS : "") : undefined)],
+    sections: [section("sandbox", async (api, context) => api.agent.callable.some(tool => tool.name === "bash") && await (deps.sectionAllowed ?? deps.allowed)({ ...api.read, conversationId: api.conversationId }, context) ? CLOUDFLARE_INSTRUCTIONS + (deps.resourceInstructions ? CLOUDFLARE_RESOURCE_INSTRUCTIONS : "") : undefined)],
     tools: tools.map(tool => ({ ...tool, callers: ["tools"] as const })),
   });
 }
