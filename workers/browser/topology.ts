@@ -104,8 +104,5 @@ export async function loadTopology(force = false) {
 }
 
 export function initTopology() {
-  document.addEventListener("visibilitychange", () => {
-    if (document.hidden) stopTopology();
-    else if (cs.view === "chat") void loadTopology(true);
-  });
+  // visibilitychange 已收口至 live.ts 的统一调度入口。
 }

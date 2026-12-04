@@ -255,6 +255,9 @@ export class ParentSubagents {
       } catch (error) { logDiag(this.host.env, this.host.ctx, { event: "subagent_cancel_failed", thread, actor: row.id, error }); }
       await this.host.wake(this.input(row, JSON.parse(row.identity_json) as SubagentIdentity, reportKey(row.id, `timeout@${row.deadline}`),
         reportText("timeout", row.id, row.task, `超过限时 ${span(row.timeout_ms)} 仍未完成，已取消。`)));
+      this.host.ctx?.waitUntil(
+        this.host.env.REQUESTS.getByName("main").bindTimeoutReport(thread, row.id, reportKey(row.id, `timeout@${row.deadline}`), now).catch(() => {}),
+      );
       await this.host.db.run("UPDATE subagents SET status = 'timeout', ended_at = ? WHERE id = ? AND status = 'running'", now, row.id);
       await this.host.audit("subagent_report", { id: row.id, outcome: "timeout", ms: now - row.created_at, chars: 0 });
     }

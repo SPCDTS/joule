@@ -55,8 +55,12 @@ export async function adminFetch(path: string, init: RequestInit = {}): Promise<
     ...(bearer ? { Authorization: "Bearer " + bearer } : {}),
     ...(init.headers as Record<string, string> | undefined),
   };
+  const timeoutSignal = typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
+    ? AbortSignal.timeout(15_000)
+    : undefined;
   return fetch(path, {
     ...init,
+    signal: init.signal ?? timeoutSignal,
     headers,
     cache: "no-store",
     credentials: bearer ? "omit" : "same-origin",

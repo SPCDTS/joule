@@ -57,6 +57,20 @@ function fixtures(messages) {
       configured: {}, schedule: { active: 0, paused: 0 }, events: { held: 0 },
       threads: ["owner", "group:demo"].map((key, i) => ({ key, kind: i ? "group" : "owner", name: i ? "演示会话" : "主人会话", stats: { error: "view_pending" } })),
     });
+    if (path === "/admin/health") return Response.json({
+      overall: "ready",
+      sampledAt: Date.now(),
+      commit: "preview",
+      components: { worker: "ready", bridge: "ready", model: "ready", requests: "ready", r2: "ready", events: "ready", schedule: "ready", sandbox: "ready", mcp: "ready" },
+      alerts: { active: 0, unacked: 0 },
+      requests: { detailBytes: 1024, maxDetailBytes: 128 * 1024 * 1024, detailUtilization: 0.001, recentErrors1h: 0, recentWarns1h: 0, latencyMs: 2 },
+      r2: { status: "ready" },
+    });
+    if (path === "/admin/logs") return Response.json({ logs: [] });
+    if (path === "/admin/alerts") return Response.json({ alerts: [] });
+    if (path.startsWith("/admin/alerts/") && (path.endsWith("/ack") || path.endsWith("/resolve"))) {
+      return Response.json({ alert: { id: "demo", kind: "model_auth", scope: "owner", origin: "web", message: "ok", status: path.endsWith("/ack") ? "acked" : "resolved", updatedAt: Date.now(), closedAt: path.endsWith("/resolve") ? Date.now() : null, ackedAt: Date.now(), occurrences: 1, lastSeenAt: Date.now() } });
+    }
     if (path.endsWith("/chat")) return Response.json({ messages, revision: 1, delta: false, active: 0 });
     if (path.startsWith("/admin/agent-traces")) {
       const thread = "owner", root = "turn:demo", started = Date.UTC(2026, 11, 1, 2, 32);
@@ -187,7 +201,7 @@ async function test({ call, evaluate, errors }) {
 
   await navigate("/admin/?agent-test");
 
-  const views = { models: 3, memory: 4, operations: 4, access: 6 };
+  const views = { models: 3, memory: 4, operations: 4, access: 7 };
   for (const [view, expected] of Object.entries(views)) {
     await click('[data-view="' + view + '"]'); await settle();
     const labels = await evaluate(() => [...document.querySelectorAll('[role="tab"]')].filter(el => el.checkVisibility()).map(el => el.textContent.trim()));

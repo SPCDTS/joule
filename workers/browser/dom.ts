@@ -9,6 +9,8 @@ const tags = {
   "health": "span",
   "health-qq": "span",
   "health-model": "span",
+  "health-alerts": "button",
+  "health-components": "div",
   "refreshed": "div",
   "logout": "button",
   "status": "div",
@@ -36,9 +38,13 @@ const tags = {
   "metric-requests": "div",
   "metric-failures": "div",
   "metric-input": "div",
+  "metric-input-note": "div",
   "metric-output": "div",
+  "metric-output-note": "div",
   "metric-cache": "div",
   "metric-cache-note": "div",
+  "metric-cost": "div",
+  "metric-cost-note": "div",
   "metric-duration": "div",
   "metric-measured": "div",
   "token-chart": "svg",
@@ -350,6 +356,24 @@ const tags = {
   "ops-detail-id": "div",
   "ops-detail-close": "button",
   "ops-detail-body": "div",
+  "diag-health-card": "section",
+  "diag-health-meta": "span",
+  "diag-health-refresh": "button",
+  "diag-health-grid": "div",
+  "diag-logs-card": "section",
+  "diag-refresh": "button",
+  "diag-filters": "form",
+  "diag-level": "select",
+  "diag-subsystem": "select",
+  "diag-thread": "input",
+  "diag-code": "input",
+  "diag-event": "input",
+  "diag-fingerprint": "input",
+  "diag-query": "button",
+  "diag-logs": "tbody",
+  "diag-meta": "span",
+  "diag-prev": "button",
+  "diag-next": "button",
 } as const;
 type ElementByTag<T extends string> = T extends keyof HTMLElementTagNameMap ? HTMLElementTagNameMap[T] : T extends "svg" ? SVGSVGElement : HTMLElement;
 export function $<K extends keyof typeof tags>(id: K): ElementByTag<(typeof tags)[K]>;
@@ -357,8 +381,10 @@ export function $(id: string): HTMLElement | SVGSVGElement;
 export function $(id: string): HTMLElement | SVGSVGElement {
   const node = document.querySelector("#" + CSS.escape(id));
   const expected = (tags as Record<string, string>)[id];
-  if (!(node instanceof HTMLElement || node instanceof SVGSVGElement) || (expected && node.localName !== expected)) throw new Error("missing_admin_element: " + id);
-  return node;
+  const isSvg = (typeof SVGSVGElement !== "undefined" && node instanceof SVGSVGElement)
+    || (node !== null && typeof node === "object" && "localName" in node && (node as Element).localName === "svg");
+  if (!(node instanceof HTMLElement || isSvg) || (expected && node.localName !== expected)) throw new Error("missing_admin_element: " + id);
+  return node as HTMLElement | SVGSVGElement;
 }
 export function input(id: string): HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement {
  const node=$(id);

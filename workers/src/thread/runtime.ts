@@ -62,7 +62,7 @@ const REPLY_GUARD_PROMPT = "系统提示：你刚才直接输出的文字用户�
 const EVENT_MODEL_TOOLS = new Set(["send_message", "qq_context", "mem_search", "gmail_search", "gmail_read", "outlook_read", "mail_list", "mail_read", "web_page", "read_skill",
   "codemode"]);
 
-export type Runtime = { harness: Harness; root: Conversation; registry: Registry; selection: ModelSelection; profile: ToolProfile; syncSchedule(privileged: boolean): Promise<void>; mcp?: ThreadMcp; recovered: boolean; switchCompactKeepTokens?: number };
+export type Runtime = { harness: Harness; root: Conversation; registry: Registry; selection: ModelSelection; profile: ToolProfile; syncSchedule(privileged: boolean): Promise<void>; mcp?: ThreadMcp; recovered: boolean; switchCompactKeepTokens?: number; flushTelemetry(): Promise<void>; clearTraceBinding(): void };
 
 /** 装配模块只能使用显式宿主能力；执行状态、准入队列和 alarm 仍由 ThreadDO 拥有。 */
 export interface ThreadRuntimeHost {
@@ -82,6 +82,7 @@ export interface ThreadRuntimeHost {
   loadSettings(fresh?: boolean): Promise<Settings>;
   installProjection(): void;
   currentInput(harness: Harness, read: Pick<Harness, 'snapshot'>, conversationId: Conversation['id'], context: Context): Promise<InboundRow | undefined>;
+  currentRunInputId?(harness: Harness, read: Pick<Harness, 'snapshot'>, conversationId: Conversation['id'], context: Context): Promise<string | undefined>;
   prepareTurnContexts(harness: Harness, read: Pick<Harness, 'snapshot'>, conversationId: Conversation['id'], context: Context): Promise<void>;
   injectTurnContexts(conversationId: Conversation['id'], messages: readonly Message[]): Promise<{ messages: readonly Message[] } | undefined>;
   memoryBinding(input: InboundRow, namespace: string): Promise<MemoryBinding | undefined> | MemoryBinding | undefined;
@@ -112,7 +113,9 @@ export async function applyToolProfile(runtime: Runtime, profile: ToolProfile, s
 export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtime> {
   const trace = requestTrace(host.env, host.ctx, await host.namespace(), async (api, c) => {
     const input = await host.currentInput(harness, api, api.conversationId, c);
-    return input?.turn_id ? { turnId: input.turn_id, inputId: input.message_id, generation: input.session_generation } : undefined;
+    if (!input?.turn_id) return undefined;
+    const runInputId = (await host.currentRunInputId?.(harness, api, api.conversationId, c)) ?? input.message_id;
+    return { turnId: input.turn_id, runInputId, inputId: input.message_id, generation: input.session_generation };
   });
   const monitor = contextSource(host.ctx.storage, () => harness);
   const models = captureModels(host.models(), host.env, host.ctx, { thread: await host.namespace(), actor: "thread", purpose: "conversation" }, trace.binding, monitor.origin), selection = (await host.loadSettings(true)).model;
@@ -516,7 +519,7 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
   // 已有会话保留持久化 AgentDoc 中的原模型，交由 pump() -> syncModel() 先按原模型压缩后再切换。
   const persistedAgent = selectionFromAgent(await root.agent(context), selection);
   if (!persistedAgent.persisted) await root.configure(modelChange(selection), context);
-  const runtime: Runtime = { harness, root, registry, selection: persistedAgent.selection, profile: "chat", syncSchedule, mcp, recovered: false };
+  const runtime: Runtime = { harness, root, registry, selection: persistedAgent.selection, profile: "chat", syncSchedule, mcp, recovered: false, flushTelemetry: () => trace.sink.flush(), clearTraceBinding: () => trace.clearBinding() };
   runtimeRef = runtime;
   await applyToolProfile(runtime, savedProfile, host.ctx.storage);
   // 快照先装配，远端离线不阻塞 Harness 恢复；首次执行仍强制核对完整目录。

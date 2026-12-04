@@ -37,7 +37,7 @@ const SUBAGENT_RULE = "你是主 agent 派出的子 agent，负责独立把交�
 /** queued → running → answered（回答已落库）→ reported（父线程已收下）；cancelled 是取消或父关系永久撤销后退休的项。 */
 type InboxStatus = "queued" | "running" | "answered" | "reported" | "cancelled";
 type InboxRow = { request_id: string; text: string; received_at: number; status: InboxStatus; answer: string | null; outcome: "done" | "failed" | null; answered_at?: number; report_ticket?: string | null; when_busy?: "followUp" | "steer" | null };
-type Runtime = { harness: Harness; root: Conversation; models: MutableModels; selection: ModelSelection; switchCompactKeepTokens?: number };
+type Runtime = { harness: Harness; root: Conversation; models: MutableModels; selection: ModelSelection; switchCompactKeepTokens?: number; flushTelemetry(): Promise<void>; clearTraceBinding(): void };
 
 const state = (meta: SubagentMeta): SubagentState => ({ status: meta.status, version: meta.version });
 const parentFollowupText = (message: AgentMessage, paths: string[]) =>
@@ -252,6 +252,10 @@ export class SubagentDO extends DurableObject<Env> {
     if (changed) {
       // 中止 API 也会隐式恢复 Harness；由 alarm 处理，避免取消请求成为模型执行入口。
       await this.database.transaction(() => this.wakeBy(Date.now()));
+      if (this.runtime) await this.runtime.then(runtime => { runtime.clearTraceBinding(); return runtime.flushTelemetry(); }).catch(() => {});
+      this.ctx.waitUntil(
+        this.env.REQUESTS.getByName("main").settleRunningTools(meta.parent, meta.id, undefined, "aborted", Date.now()).catch(() => {}),
+      );
     }
     return state(meta);
   }
@@ -380,8 +384,9 @@ export class SubagentDO extends DurableObject<Env> {
 
   private async runSwitchCompact(runtime: Runtime, keepRecentTokens: number): Promise<"compacted" | "noop" | "failed"> {
     runtime.switchCompactKeepTokens = keepRecentTokens;
+    runtime.clearTraceBinding();
     try {
-      const task = await runtime.root.compact(undefined, context);
+      const task = await withTraceInput(`compact:${crypto.randomUUID()}`, () => runtime.root.compact(undefined, context));
       const done = await runtime.harness.waitForTask(task, context);
       if (done.state.status === "terminal" && done.state.outcome.status === "completed") {
         const subId = done.state.outcome.result.submissionId;
@@ -479,6 +484,12 @@ export class SubagentDO extends DurableObject<Env> {
       meta.endedAt = answeredAt;
       return true;
     });
+    if (currentMeta) {
+      if (this.runtime) await this.runtime.then(runtime => { runtime.clearTraceBinding(); return runtime.flushTelemetry(); }).catch(() => {});
+      this.ctx.waitUntil(
+        this.env.REQUESTS.getByName("main").settleRunningTools(currentMeta.parent, currentMeta.id, undefined, outcome === "done" ? "interrupted" : "aborted", answeredAt).catch(() => {}),
+      );
+    }
   }
 
   private async answerText(harness: Harness, answer: EntryId): Promise<string> {
@@ -542,8 +553,19 @@ export class SubagentDO extends DurableObject<Env> {
     const trace = requestTrace(this.env, this.ctx, meta.parent, async (api, callContext) => {
       const live = await api.snapshot(LiveDoc, api.conversationId, callContext), first = live?.run?.inputs[0], last = live?.run?.inputs.at(-1);
       if (!first || !last) return;
-      const submission = await (await harness.submission(last, callContext))?.status(callContext);
-      return submission?.requestId ? { turnId: "turn:sub:" + meta.id + ":" + first, inputId: submission.requestId, generation: 0 } : undefined;
+      const [firstSub, lastSub] = await Promise.all([
+        first === last ? Promise.resolve(undefined) : (await harness.submission(first, callContext))?.status(callContext),
+        (await harness.submission(last, callContext))?.status(callContext),
+      ]);
+      const resolvedFirst = first === last ? lastSub : firstSub;
+      return lastSub?.requestId
+        ? {
+            turnId: "turn:sub:" + meta.id + ":" + first,
+            runInputId: resolvedFirst?.requestId ?? lastSub.requestId,
+            inputId: lastSub.requestId,
+            generation: 0,
+          }
+        : undefined;
     }, meta.id);
     const monitor = contextSource(this.ctx.storage, () => harness);
     if (usesDynamicCatalog(meta.model.provider)) await this.refreshCatalogs();
@@ -624,7 +646,7 @@ export class SubagentDO extends DurableObject<Env> {
     if (!persistedAgent.persisted) await root.configure(modelChange(meta.model), context);
     // 读取子会话只打开存储；执行由 alarm → drain → answer 的 submit 启动。
     void harness.closed.then(() => { this.runtime = undefined; void delegated.close(); });
-    runtimeRef = { harness, root, models, selection: persistedAgent.selection };
+    runtimeRef = { harness, root, models, selection: persistedAgent.selection, flushTelemetry: () => trace.sink.flush(), clearTraceBinding: () => trace.clearBinding() };
     return runtimeRef;
   }
 }

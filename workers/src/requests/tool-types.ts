@@ -19,13 +19,13 @@ export type TurnProgress = Static<typeof TurnProgress>;
 
 export const ToolSummary = Type.Object({
   id: Type.String(), thread: Type.String(), actor: Type.Optional(Type.String()),
-  binding: Type.Object({ turnId: Type.String(), inputId: Type.String(), generation: Type.Number() }),
+  binding: Type.Object({ turnId: Type.String(), runInputId: Type.Optional(Type.String()), inputId: Type.String(), generation: Type.Number() }),
   callId: Type.String(), parentCallId: Type.Optional(Type.String()), name: Type.String(),
   dispatch: Type.Optional(Delegation),
   argumentPreview: Type.Optional(Type.String()),
   steps: Type.Optional(Type.Array(StepItem, { maxItems: 12 })),
   startedAt: Type.Number(), endedAt: Type.Union([Type.Number(), Type.Null()]),
-  status: Type.Union([Type.Literal("running"), Type.Literal("done"), Type.Literal("error"), Type.Literal("interrupted")]),
+  status: Type.Union([Type.Literal("running"), Type.Literal("done"), Type.Literal("error"), Type.Literal("aborted"), Type.Literal("interrupted")]),
   detailAvailable: Type.Optional(Type.Boolean()),
 });
 export type ToolSummary = Static<typeof ToolSummary>;

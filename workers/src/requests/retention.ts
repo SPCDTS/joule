@@ -1,7 +1,7 @@
 import { deleteRequestDetail, deleteUnreferencedDigests, ensureSnapshotBlobSchema } from "./snapshot-blobs";
 
 const DAY = 86_400_000;
-export const REQUEST_RETENTION = { metadataMs: 30 * DAY, detailsMs: 7 * DAY, maxRequests: 20_000, maxDetailBytes: 128 * 1024 * 1024 };
+export const REQUEST_RETENTION = { metadataMs: 30 * DAY, detailsMs: 7 * DAY, maxRequests: 20_000, maxToolTraces: 50_000, maxDetailBytes: 128 * 1024 * 1024 };
 type Body = { kind: "request" | "tool"; id: string };
 type OldBody = { id: string; started: number; bytes: number };
 const BATCH = 64;

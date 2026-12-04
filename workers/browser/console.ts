@@ -119,6 +119,7 @@ function usageParams(){
   for(const [key,id] of [["thread","req-thread"],["model","req-model"],["status","req-status"],["purpose","req-purpose"]])if(input(id).value)p.set(key,input(id).value);
   return p;
 }
+let modelsExpanded = false;
 export async function loadUsage(){
   const version=++cs.requestVersion,epoch=cs.epoch,p=usageParams();
   $("request-state").textContent="正在载入…";
@@ -128,19 +129,45 @@ export async function loadUsage(){
     const s=u.summary;cs.requestActive=s.running>0;
     $("metric-requests").textContent=nf(s.requests);$("metric-failures").textContent=s.failed+" 条异常 · "+s.running+" 条进行中";
     $("metric-input").textContent=s.measured?nf(s.inputTokens):"—";$("metric-output").textContent=s.measured?nf(s.outputTokens):"—";
+    const reasoning=s.reasoningTokens ?? 0;
+    $("metric-output-note").textContent=reasoning>0?("其中推理 "+nf(reasoning)+" token"):"包含模型推理用量";
     $("metric-cache").textContent=s.cacheInputTokens?percent(s.cacheRead/s.cacheInputTokens):"—";
     $("metric-cache-note").textContent=s.cacheMeasured+" / "+s.requests+" 条已上报缓存 · 按输入量加权";
+    const cost=s.costUsd ?? 0;
+    $("metric-cost").textContent=s.measured&&cost>0?"$"+cost.toLocaleString("en-US",{minimumFractionDigits:2,maximumFractionDigits:4}):(s.measured?"$0.00":"—");
+    $("metric-cost-note").textContent="已定价模型汇总";
     $("metric-duration").textContent=duration(s.avgDuration==null?null:Math.round(s.avgDuration));
-    $("metric-measured").textContent=s.measured+" / "+s.requests+" 条已返回用量";
+    const doneCount=s.doneCount ?? s.measured;
+    const p50=s.durationP50!=null?duration(Math.round(s.durationP50)):null;
+    const p95=s.durationP95!=null?duration(Math.round(s.durationP95)):null;
+    const firstEv=s.avgFirstEvent!=null?duration(Math.round(s.avgFirstEvent)):null;
+    const ttft=s.avgTtft!=null?duration(Math.round(s.avgTtft)):null;
+    const extras=[p50&&p95?`P50 ${p50} / P95 ${p95}`:"",firstEv?`首事件 ${firstEv}`:"",ttft&&ttft!==firstEv?`首字 ${ttft}`:""].filter(Boolean);
+    $("metric-measured").textContent=doneCount+" / "+s.requests+" 条已完成"+(extras.length?" · "+extras.join(" · "):"");
     $("request-state").textContent="更新于 "+time(Date.now());
     choices("req-model",u.choices,"全部模型");drawTokens(u,Number(p.get("since")),Number(p.get("until")));
     const total=s.inputTokens+s.outputTokens;
-    $("model-breakdown").replaceChildren(...u.models.slice(0,5).map(m=>el("div",{className:"model-item"},[
-      el("div",{className:"model-name",text:m.model}),el("div",{className:"model-numbers"},[el("strong",{text:compact(m.inputTokens+m.outputTokens)}),el("small",{className:"muted",text:m.requests+" 次调用"})]),
-      el("div",{className:"meter"},[el("span",{style:"width:"+(total?(m.inputTokens+m.outputTokens)/total*100:0)+"%"})])
-    ])));
-    if(!u.models.length)$("model-breakdown").append(el("p",{className:"muted small",text:"有请求后，这里会显示各模型的用量占比。"}));
-    $("request-retention").textContent="元数据最多 30 天 / 20,000 条，上下文详情最多 7 天 / 总计 32 MiB。达到上限会提前清理。"+
+    const renderModels=()=>{
+      const visible=modelsExpanded?u.models:u.models.slice(0,5);
+      const items: HTMLElement[]=visible.map(m=>el("div",{className:"model-item"},[
+        el("div",{className:"model-name",text:m.model}),el("div",{className:"model-numbers"},[el("strong",{text:compact(m.inputTokens+m.outputTokens)}),el("small",{className:"muted",text:m.requests+" 次调用"+(m.costUsd!=null&&m.costUsd>0?" · $"+m.costUsd.toFixed(3):"")})]),
+        el("div",{className:"meter"},[el("span",{style:"width:"+(total?(m.inputTokens+m.outputTokens)/total*100:0)+"%"})])
+      ]));
+      if(u.models.length>5){
+        items.push(el("button",{
+          type:"button",
+          className:"btn compact model-more-btn",
+          text:modelsExpanded?"收起模型列表":`+${u.models.length-5} 个模型（点击展开）`,
+          onclick:()=>{modelsExpanded=!modelsExpanded;renderModels();},
+        }));
+      }
+      if(!u.models.length)items.push(el("p",{className:"muted small",text:"有请求后，这里会显示各模型的用量占比。"}));
+      $("model-breakdown").replaceChildren(...items);
+    };
+    renderModels();
+    const maxBytes=u.retention?.maxDetailBytes ?? 128*1024*1024;
+    const maxMib=Math.round(maxBytes/(1024*1024));
+    $("request-retention").textContent=`元数据最多 ${u.retention?.metadataDays ?? 30} 天 / ${(u.retention?.maxRequests ?? 20000).toLocaleString("zh-CN")} 条，上下文详情最多 ${u.retention?.detailsDays ?? 7} 天 / 总计 ${maxMib} MiB。达到上限会提前清理。`+
       (u.retainedSince?"当前最早记录："+bjTime(u.retainedSince)+"。":"从新版本上线后开始采集。")+"未返回的用量不计入 token 合计。";
   }catch(error){if(version===cs.requestVersion){cs.requestActive=false;$("request-state").textContent="数据载入失败，请刷新重试";}throw error;}finally{if(version===cs.requestVersion)scheduleConsolePoll();}
 }

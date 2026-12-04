@@ -4,6 +4,8 @@ export const AdminLiveTopicSchema = Type.Union([
   Type.Literal("chat"),
   Type.Literal("topology"),
   Type.Literal("usage"),
+  Type.Literal("health"),
+  Type.Literal("alert"),
 ]);
 export type AdminLiveTopic = Static<typeof AdminLiveTopicSchema>;
 

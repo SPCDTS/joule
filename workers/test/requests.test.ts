@@ -9,6 +9,9 @@ import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/stora
 import { Type } from "typebox";
 import { installCodemode } from "../src/codemode";
 import { captureModels } from "../src/requests/capture";
+import { requestTrace } from "../src/requests/trace";
+import { TelemetrySink } from "../src/requests/telemetry-sink";
+import { PiStore } from "../src/requests/pi-store";
 import { snapshot, errorSummary } from "../src/requests/snapshot";
 import { compareContext } from "../src/requests/context-store";
 import { contextSource } from "../src/requests/context-source";
@@ -865,5 +868,278 @@ describe("requests tool execution", () => {
       cacheRead: 0, cacheWrite: null, reasoningTokens: null, contextWindow: 1000,
     }, { text: "完成正文", chars: 4, truncated: false });
     expect((await store.detail(lateId))?.request.status).toBe("done");
+  });
+
+  it("TelemetrySink 合并同 id、异步批量写入并支持 300ms 重试与 settleRunningTools", async () => {
+    const store = env.REQUESTS.getByName("main");
+    const pending: Promise<unknown>[] = [];
+    const sink = new TelemetrySink(env, { waitUntil: p => { pending.push(p); } }, "owner", "thread");
+    const now = Date.now();
+    const id1 = crypto.randomUUID();
+    const traceBase: ToolTrace = {
+      id: id1, thread: "owner", actor: "thread",
+      binding: { turnId: "turn:sink", runInputId: "in-1", inputId: "in-1", generation: 0 },
+      callId: "call-1", name: "read_file", startedAt: now, endedAt: null, status: "running",
+      arguments: { text: "{}", chars: 2, truncated: false },
+    };
+    sink.enqueueTool(traceBase);
+    sink.enqueueTool({ ...traceBase, endedAt: now + 20, status: "done", result: { text: "ok", chars: 2, truncated: false } });
+    // 同 call_id 二次复用不因旧表 UNIQUE 冲突而抛错
+    const id2 = crypto.randomUUID();
+    sink.enqueueTool({ ...traceBase, id: id2, startedAt: now + 30, status: "running", endedAt: null });
+    await Promise.all(pending);
+
+    expect((await store.toolDetail(id1))?.status).toBe("done");
+    expect((await store.toolDetail(id2))?.status).toBe("running");
+
+    // settleRunningTools 将遗留 running 工具收敛为 aborted
+    const settled = await store.settleRunningTools("owner", "thread", "turn:sink", "aborted", now + 50);
+    expect(settled).toBe(1);
+    expect((await store.toolDetail(id2))?.status).toBe("aborted");
+
+    // 首次 recordBatch 失败时自动退避 300ms 重试成功，仍失败才落 ops_logs
+    let calls = 0;
+    const fakeStore = {
+      recordBatch: vi.fn(async () => {
+        calls++;
+        if (calls === 1) throw new Error("network_lost");
+      }),
+    };
+    const origGet = env.REQUESTS.getByName.bind(env.REQUESTS);
+    const spy = vi.spyOn(env.REQUESTS, "getByName").mockImplementation(name => (name === "main" ? fakeStore as unknown as ReturnType<typeof origGet> : origGet(name)));
+    const p2: Promise<unknown>[] = [];
+    const retrySink = new TelemetrySink(env, { waitUntil: p => { p2.push(p); } }, "owner", "thread");
+    retrySink.enqueueTool({ ...traceBase, id: crypto.randomUUID(), startedAt: now + 60 });
+    await Promise.all(p2);
+    expect(calls).toBe(2);
+    spy.mockRestore();
+  });
+
+  it("trace_roots 物化索引支持旧表回填、跨时间窗全量汇总、subagent/timeout/agent_send 归并与 pruned 同步", async () => {
+    const store = env.REQUESTS.getByName("main");
+    const base = Date.now() - 10_000;
+    // 先直接向底层表写入未回填的旧数据，验证首次查询 trace_roots 自动回填
+    await store.record({
+      request: {
+        id: "pre-1", thread: "owner", actor: "thread", purpose: "conversation", provider: "faux", model: "test",
+        startedAt: base, endedAt: base + 100, durationMs: 100, status: "done",
+        inputTokens: 10, outputTokens: 5, cacheRead: null, cacheWrite: null, reasoningTokens: null, contextWindow: 1000,
+        binding: { turnId: "turn:legacy", inputId: "leg-1", generation: 0 },
+      },
+      context: snapshot({ messages: [{ role: "user", content: "legacy", timestamp: base }] }),
+    });
+    await runInDurableObject(store, (_instance, state) => {
+      state.storage.sql.exec("DELETE FROM trace_roots; DELETE FROM trace_roots_meta;");
+      const freshStore = new ExecutionStore(state.storage.sql);
+      const backfilled = freshStore.list({ since: base - 1000, until: base + 5000 });
+      expect(backfilled.traces.some(t => t.root === "turn:legacy")).toBe(true);
+    });
+    const listed = await store.agentTraces({ since: base - 1000, until: base + 5000 });
+    expect(listed.traces.some(t => t.root === "turn:legacy")).toBe(true);
+
+    // 验证窄时间窗查询仍保留整个根执行树的总计数，且 bindTimeoutReport 归并超时汇报
+    const childActor = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+    await store.record({
+      request: {
+        id: "r-root", thread: "owner", actor: "thread", purpose: "conversation", provider: "faux", model: "test",
+        startedAt: base + 1000, endedAt: base + 1100, durationMs: 100, status: "done",
+        inputTokens: 50, outputTokens: 10, cacheRead: 20, cacheWrite: 0, reasoningTokens: null, contextWindow: 1000,
+        binding: { turnId: "turn:parent", runInputId: "in-parent", inputId: "in-parent", generation: 0 },
+      },
+      context: snapshot({ messages: [{ role: "user", content: "parent", timestamp: base + 1000 }] }),
+    });
+    await store.recordTool({
+      id: "t-spawn", thread: "owner", actor: "thread",
+      binding: { turnId: "turn:parent", runInputId: "in-parent", inputId: "in-parent", generation: 0 },
+      callId: "c-spawn", name: "subagent", startedAt: base + 1120, endedAt: base + 1130, status: "done",
+      dispatch: { actor: childActor, inputId: "child-in" },
+      arguments: { text: "{}", chars: 2, truncated: false },
+    });
+    await store.record({
+      request: {
+        id: "r-child", thread: "owner", actor: childActor, purpose: "subagent", provider: "faux", model: "test",
+        startedAt: base + 3000, endedAt: base + 3100, durationMs: 100, status: "done",
+        inputTokens: 100, outputTokens: 20, cacheRead: 0, cacheWrite: 0, reasoningTokens: null, contextWindow: 1000,
+        binding: { turnId: "turn:sub:c:1", runInputId: "child-in", inputId: "child-in", generation: 0 },
+      },
+      context: snapshot({ messages: [{ role: "user", content: "child", timestamp: base + 3000 }] }),
+    });
+    const reportInputId = `subagent-report:${childActor}:timeout@999`;
+    await store.record({
+      request: {
+        id: "r-timeout", thread: "owner", actor: "thread", purpose: "conversation", provider: "faux", model: "test",
+        startedAt: base + 4000, endedAt: base + 4050, durationMs: 50, status: "done",
+        inputTokens: 20, outputTokens: 5, cacheRead: 0, cacheWrite: 0, reasoningTokens: null, contextWindow: 1000,
+        binding: { turnId: "turn:timeout-separate", runInputId: reportInputId, inputId: reportInputId, generation: 0 },
+      },
+      context: snapshot({ messages: [{ role: "user", content: "timeout", timestamp: base + 4000 }] }),
+    });
+    await store.bindTimeoutReport("owner", childActor, reportInputId, base + 4000);
+    const narrow = await store.agentTraces({ since: base + 500, until: base + 2000 });
+    const merged = narrow.traces.find(t => t.root === "turn:parent");
+    expect(merged).toMatchObject({ requests: 3, children: 1, input: 170, output: 35 });
+    expect(narrow.traces.some(t => t.root === "turn:timeout-separate")).toBe(false);
+  });
+
+  it("usage() 仅对 status=done 统计延迟并输出 P50/P95/firstEvent；PiStore 按 actor 分层配额保留主线程；RequestsDO 非主实例惰性建表", async () => {
+    const store = env.REQUESTS.getByName("main");
+    const now = Date.now();
+    await store.record({
+      request: {
+        id: "u1", thread: "owner", actor: "thread", purpose: "conversation", provider: "faux", model: "m1",
+        startedAt: now - 500, endedAt: now - 400, durationMs: 100, ttftMs: 40, firstEventMs: 25, status: "done",
+        inputTokens: 10, outputTokens: 5, cacheRead: 0, cacheWrite: 0, reasoningTokens: 3, costUsd: 0.01, contextWindow: 1000,
+      },
+      context: snapshot({ messages: [{ role: "user", content: "1", timestamp: now }] }),
+    });
+    await store.record({
+      request: {
+        id: "u2", thread: "owner", actor: "thread", purpose: "conversation", provider: "faux", model: "m1",
+        startedAt: now - 300, endedAt: now - 100, durationMs: 200, ttftMs: 80, firstEventMs: 35, status: "done",
+        inputTokens: 10, outputTokens: 5, cacheRead: 0, cacheWrite: 0, reasoningTokens: 2, costUsd: 0.02, contextWindow: 1000,
+      },
+      context: snapshot({ messages: [{ role: "user", content: "2", timestamp: now }] }),
+    });
+    await store.record({
+      request: {
+        id: "u-int", thread: "owner", actor: "thread", purpose: "conversation", provider: "faux", model: "m1",
+        startedAt: now - 50, endedAt: now - 50, durationMs: 0, ttftMs: 5000, firstEventMs: 5000, status: "interrupted",
+        inputTokens: null, outputTokens: null, cacheRead: null, cacheWrite: null, reasoningTokens: null, contextWindow: 1000,
+      },
+      context: snapshot({ messages: [{ role: "user", content: "3", timestamp: now }] }),
+    });
+    const u = await store.usage({ since: now - 3600_000, until: now + 1000 });
+    expect(u.summary).toMatchObject({
+      requests: 3, doneCount: 2, failed: 1, reasoningTokens: 5, avgDuration: 150, avgTtft: 60, avgFirstEvent: 30, durationP50: 100, durationP95: 200,
+    });
+    expect(u.summary.costUsd).toBeCloseTo(0.03, 6);
+
+    // topology 子工具归属到对应 child actor 且 1 小时以上运行态自动降为 recent
+    const childId = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
+    await store.recordTool({
+      id: "tool-sub", thread: "owner", actor: childId,
+      binding: { turnId: "turn:sub:1", inputId: "in-sub", generation: 0 },
+      callId: "c-sub", name: "read_file", startedAt: now - 100, endedAt: now - 90, status: "done",
+      arguments: { text: "{}", chars: 2, truncated: false },
+    });
+    const topo = await store.agentTopology();
+    expect(topo.nodes.find(n => n.kind === "subagent" && n.actor === childId)).toBeDefined();
+
+    // 非 main DO 不初始化主账本表
+    const piTraceDo = env.REQUESTS.getByName("pi-trace:owner");
+    await piTraceDo.recordPiSpans([{
+      id: "1".repeat(16), trace: "2".repeat(32), parent: "", actor: "thread", inputId: "i1",
+      name: "pi.durable.submit", started: now, ended: now + 10, status: "ok", attrs: {}, events: [], links: [], omitted: 0,
+    }]);
+    await runInDurableObject(piTraceDo, (_instance, state) => {
+      const hasRequests = state.storage.sql.exec("SELECT 1 FROM sqlite_master WHERE type='table' AND name='requests'").toArray().length > 0;
+      expect(hasRequests).toBe(false);
+    });
+
+    // PiStore 分层配额：重型子 agent 写入 > 300 条不挤占 thread 主线程 spans
+    await runInDurableObject(piTraceDo, (_instance, state) => {
+      const pi = new PiStore(state.storage.sql);
+      const makeSpan = (actor: string, n: number) => ({
+        id: `${actor.slice(0, 6)}-${n}`.padEnd(16, "0").slice(0, 16),
+        trace: "a".repeat(32), parent: "", actor, inputId: "in",
+        name: "pi.ai.request", started: now + n, ended: now + n + 1, status: "ok", attrs: {}, events: [], links: [], omitted: 0,
+      });
+      pi.write(Array.from({ length: 10 }, (_, i) => makeSpan("thread", i)));
+      pi.write(Array.from({ length: 300 }, (_, i) => makeSpan("child-heavy", i)));
+      const threadCount = state.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM pi_observations WHERE actor='thread'").one().n;
+      const childCount = state.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM pi_observations WHERE actor='child-heavy'").one().n;
+      expect(threadCount).toBe(11);
+      expect(childCount).toBe(256);
+    });
+  });
+
+  it("search+model/purpose 组合筛选、空 delta 不误记 ttft、clearBinding 隔离独立 compact、孤儿 trace_roots 与旧索引清理", async () => {
+    const store = env.REQUESTS.getByName("main");
+    const now = Date.now();
+    await store.record({
+      request: {
+        id: "combo-1", thread: "owner", actor: "thread", purpose: "conversation", provider: "faux", model: "m-alpha",
+        binding: { turnId: "turn:combo-1", runInputId: "in-c1", inputId: "in-c1", generation: 0 },
+        startedAt: now - 400, endedAt: now - 300, durationMs: 100, status: "done",
+        inputTokens: 10, outputTokens: 5, cacheRead: 0, cacheWrite: 0, reasoningTokens: null, contextWindow: 1000,
+      },
+      context: snapshot({ messages: [{ role: "user", content: "alpha", timestamp: now }] }),
+    });
+    await store.record({
+      request: {
+        id: "combo-2", thread: "owner", actor: "thread", purpose: "compaction", provider: "faux", model: "m-beta",
+        binding: { turnId: "turn:combo-2", runInputId: "in-c2", inputId: "in-c2", generation: 0 },
+        startedAt: now - 200, endedAt: now - 100, durationMs: 100, status: "done",
+        inputTokens: 20, outputTokens: 10, cacheRead: 0, cacheWrite: 0, reasoningTokens: null, contextWindow: 1000,
+      },
+      context: snapshot({ messages: [{ role: "user", content: "beta", timestamp: now }] }),
+    });
+
+    const byModel = await store.agentTraces({ since: now - 10_000, until: now + 10_000, search: "combo", model: "faux/m-alpha" });
+    expect(byModel.traces.map(t => t.root)).toEqual(["turn:combo-1"]);
+    const byPurpose = await store.agentTraces({ since: now - 10_000, until: now + 10_000, search: "combo", purpose: "compaction" });
+    expect(byPurpose.traces.map(t => t.root)).toEqual(["turn:combo-2"]);
+
+    // hasTokenDelta 跳过空 content 首包；Harness 回合后 clearBinding 阻止独立 compact 误挂旧根
+    const pending: Promise<unknown>[] = [];
+    const ctx = { waitUntil: (p: Promise<unknown>) => { pending.push(p); } };
+    const faux = fauxProvider({ models: [{ id: "m-delta" }], tokensPerSecond: Infinity });
+    const base = createModels();
+    const makeStream = (_m: unknown, _c: unknown, options?: StreamOptions) => {
+      const stream = createAssistantMessageEventStream();
+      void (async () => {
+        await options?.onProviderStreamEvent?.({ choices: [{ delta: { role: "assistant", content: "" } }] }, faux.models[0]);
+        await new Promise(resolve => setTimeout(resolve, 15));
+        await options?.onProviderStreamEvent?.({ choices: [{ delta: { content: "hi" } }] }, faux.models[0]);
+        stream.push({ type: "done", reason: "stop", message: { ...fauxAssistantMessage("hi"), model: "m-delta" } });
+      })();
+      return stream;
+    };
+    base.setProvider({ ...faux.provider, stream: makeStream, streamSimple: makeStream });
+
+    await runInDurableObject(env.THREAD.getByName("rc-clear-binding-test"), async (_instance, state) => {
+      const storage = await openDurableObjectSqliteStorage(state.storage, { prefix: "rc_" });
+      const trace = requestTrace(env, ctx, "owner", async () => ({
+        turnId: "turn:turn-prev", runInputId: "in-prev", inputId: "in-prev", generation: 0,
+      }));
+      const models = captureModels(base, env, ctx, { thread: "owner", actor: "thread", purpose: "conversation" }, trace.binding);
+      const registry = createRegistry();
+      registry.install(trace.extension);
+      const harness = await Harness.open(storage, { models, registry, settings: { compaction: { enabled: false } } }, BACKGROUND_CONTEXT);
+      try {
+        const root = await harness.root(BACKGROUND_CONTEXT, { agent: { model: { provider: faux.provider.id, modelId: "m-delta" } } });
+        await (await root.submit({ type: "input", content: "hello" }, BACKGROUND_CONTEXT)).wait(BACKGROUND_CONTEXT);
+        expect(trace.binding()?.turnId).toBe("turn:turn-prev");
+        trace.clearBinding();
+        expect(trace.binding()).toBeUndefined();
+        await models.completeSimple(faux.models[0], { messages: [{ role: "user", content: "compact", timestamp: now }] });
+      } finally {
+        await harness.close(BACKGROUND_CONTEXT);
+      }
+    });
+    await Promise.all(pending);
+
+    const recent = (await store.list({ since: now - 10_000, until: Date.now() + 1000, model: `${faux.provider.id}/m-delta`, limit: 10 })).requests;
+    const convReq = recent.find(r => r.purpose === "conversation");
+    const compactReq = recent.find(r => r.purpose === "compaction");
+    expect(convReq?.firstEventMs).not.toBeNull();
+    expect(convReq?.ttftMs).not.toBeNull();
+    expect(convReq!.ttftMs!).toBeGreaterThan(convReq!.firstEventMs!);
+    expect(compactReq?.binding).toBeUndefined();
+    const prevDetail = await store.agentTraceDetail("owner", "turn:turn-prev");
+    expect(prevDetail.observations.filter(o => o.kind === "model")).toHaveLength(1);
+
+    // 旧索引已删除；模拟按量逐出请求后 alarm()/prune() 清理孤儿 trace_roots
+    await runInDurableObject(store, (_instance, state) => {
+      const idx = state.storage.sql.exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type='index'").toArray().map(r => r.name);
+      expect(idx).not.toContain("requests_trace_input");
+      expect(idx).not.toContain("tool_traces_input");
+      state.storage.sql.exec("DELETE FROM requests WHERE id='combo-1'");
+    });
+    await runDurableObjectAlarm(store);
+    await runInDurableObject(store, (_instance, state) => {
+      const left = state.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM trace_roots WHERE thread='owner' AND root='turn:combo-1'").one().n;
+      expect(left).toBe(0);
+    });
   });
 });

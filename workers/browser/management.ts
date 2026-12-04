@@ -1,11 +1,11 @@
 import type { UiTabsElement } from "@ui-sdk/web";
-import { $, loadEvents, loadMemory, loadModel, loadSchedules, loadSettings, loadSkills, loadSources } from "./app";
+import { $, fail, loadEvents, loadHealth, loadMemory, loadModel, loadSchedules, loadSettings, loadSkills, loadSources } from "./app";
 import { refreshPermissionView } from "./permissions";
 import { initMail, loadMail } from "./mail";
 import { loadMcpServers } from "./mcp-servers";
 import { loadCuaGrants } from "./cua-grants";
 import { loadSkillRuntime } from "./skill-runtime";
-import { loadAccess, loadAccessPersona } from "./access";
+import { loadAccess, loadAccessAlerts, loadAccessDeliveries, loadAccessPersona, loadDiagLogs } from "./access";
 
 export const managementPages: Record<string, HTMLElement> = Object.create(null);
 
@@ -13,6 +13,14 @@ function loadAccessSubtab(value: string | null) {
   if (value === "access-grants-tab") void refreshPermissionView();
   if (value === "access-cua-tab") void loadCuaGrants();
   if (value === "access-skills-tab") void loadSkillRuntime();
+  if (value === "access-logs-tab") {
+    void loadAccessAlerts().catch(fail);
+    void loadAccessDeliveries().catch(fail);
+  }
+  if (value === "access-diag-tab") {
+    void loadHealth().catch(fail);
+    void loadDiagLogs(true).catch(fail);
+  }
 }
 
 export function selectManagementSubtab(view: string, subtab: string) {
