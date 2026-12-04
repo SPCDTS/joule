@@ -40,9 +40,38 @@ async function probeR2(env: Env, timeoutMs: number): Promise<HealthState> {
   return state;
 }
 
+type McpHealthSummary = {
+  calls: number;
+  failed: number;
+  lastCallOk?: boolean;
+  consecutiveFailures?: number;
+  lastError?: string;
+  catalogStatus?: string;
+  catalogCode?: string;
+};
+
+export function mcpServerIssue(
+  account: { enabled: boolean; login: string },
+  health?: McpHealthSummary,
+): string | undefined {
+  if (!account.enabled) return undefined;
+  if (account.login === "error") return "auth_error";
+  if (account.login !== "ok") return undefined;
+  if (health?.catalogStatus === "error" || health?.catalogStatus === "restore_rejected") {
+    return health.catalogCode ?? health.catalogStatus;
+  }
+  if (health && health.lastCallOk === false && ((health.consecutiveFailures ?? 0) >= 2 || /auth_(failed|required)/.test(health.lastError ?? ""))) {
+    return health.lastError ?? "call_failed";
+  }
+  return undefined;
+}
+
 /** 管理员详情查询；公开存活探针不进入这里，也不读取任何 DO。 */
 export async function healthReport(env: Env, options: { timeoutMs?: number } = {}) {
-  const timeoutMs = options.timeoutMs ?? HEALTH_TIMEOUT_MS;
+  return computeHealthReport(env, options.timeoutMs ?? HEALTH_TIMEOUT_MS);
+}
+
+async function computeHealthReport(env: Env, timeoutMs: number) {
   const owner = threadView(env, "owner"), registry = env.REGISTRY.getByName("main"), requestsStub = env.REQUESTS.getByName("main");
   const unavailable = () => ({ error: "unavailable" as const });
   const reqStarted = Date.now();
@@ -81,6 +110,16 @@ export async function healthReport(env: Env, options: { timeoutMs?: number } = {
     ("lastScratchRestoreFailureAt" in sandbox && typeof sandbox.lastScratchRestoreFailureAt === "number" && now - sandbox.lastScratchRestoreFailureAt < SANDBOX_RECENT_FAILURE_MS)
     || ("lastOutExportFailureAt" in sandbox && typeof sandbox.lastOutExportFailureAt === "number" && now - sandbox.lastOutExportFailureAt < SANDBOX_RECENT_FAILURE_MS);
   const sandboxIssue = sandboxExitedUnrecovered || sandboxRecentStorageFailure;
+  const mcp = accounts?.map(account => {
+    const health = mcpHealth?.[account.server];
+    const issue = mcpServerIssue(account, health);
+    return {
+      ...account,
+      tools: counts === null ? null : counts[account.server] ?? 0,
+      ...(health ? { health } : {}),
+      ...(issue ? { issue } : {}),
+    };
+  }) ?? null;
   const components = {
     worker: "ready",
     bridge: bridge === undefined ? "unavailable" : bridge.connected ? ((bridge.sendRules?.length ?? 0) > 0 ? "degraded" : "ready") : "degraded",
@@ -90,7 +129,7 @@ export async function healthReport(env: Env, options: { timeoutMs?: number } = {
     events: "error" in events ? "unavailable" : events.sources.some(s => s.degraded || s.paused) ? "degraded" : "ready",
     schedule: "error" in schedule ? "unavailable" : schedule.paused > 0 ? "degraded" : "ready",
     sandbox: sandbox.status === "unavailable" ? "degraded" : sandboxIssue ? "degraded" : "ready",
-    mcp: accounts === null ? "unavailable" : accounts.some(a => a.enabled && a.login === "error") ? "degraded" : "ready",
+    mcp: mcp === null ? "unavailable" : mcp.some(a => a.issue !== undefined) ? "degraded" : "ready",
   } satisfies Record<"worker" | "bridge" | "model" | "requests" | "r2" | "events" | "schedule" | "sandbox" | "mcp", HealthState>;
 
   const coreDead = components.bridge === "unavailable" && components.model === "unavailable" && components.requests === "unavailable";
@@ -111,11 +150,7 @@ export async function healthReport(env: Env, options: { timeoutMs?: number } = {
     sendRules,
     requests,
     r2: { status: r2 },
-    mcp: accounts?.map(account => ({
-      ...account,
-      tools: counts === null ? null : counts[account.server] ?? 0,
-      ...(mcpHealth?.[account.server] ? { health: mcpHealth[account.server] } : {}),
-    })) ?? null,
+    mcp,
     schedule,
     events,
     sandbox,

@@ -734,10 +734,14 @@ test("管理台接入 Health Dock、诊断日志、告警 Ack/Resolve、用量�
     if (path === "/admin/health") {
       return Response.json({
         overall: "degraded", sampledAt: Date.now(), commit: "abc1234",
-        components: { worker: "ready", bridge: "degraded", model: "ready", requests: "degraded", r2: "ready", events: "ready", schedule: "ready", sandbox: "ready", mcp: "ready" },
+        components: { worker: "ready", bridge: "degraded", model: "ready", requests: "degraded", r2: "ready", events: "ready", schedule: "ready", sandbox: "ready", mcp: "degraded" },
         alerts: { active: 1, unacked: 1 },
         requests: { detailBytes: 1024, maxDetailBytes: 128 * 1024 * 1024, detailUtilization: 0.5, recentErrors1h: 2, recentWarns1h: 1, latencyMs: 5 },
         r2: { status: "ready" },
+        mcp: [
+          { server: "github", enabled: true, login: "ok", tools: 29, issue: "not_started:auth_failed", health: { calls: 8, failed: 8, lastCallOk: false, consecutiveFailures: 8, lastError: "not_started:auth_failed" } },
+          { server: "cs2-workshop", enabled: true, login: "ok", tools: 9, issue: "transport_error", health: { calls: 0, failed: 0, catalogStatus: "error", catalogCode: "transport_error" } },
+        ],
       });
     }
     if (path === "/admin/usage") {
@@ -791,6 +795,8 @@ test("管理台接入 Health Dock、诊断日志、告警 Ack/Resolve、用量�
   assert.equal(document.getElementById("health-qq").className, "pill warn");
   assert.equal(document.getElementById("health-alerts").textContent, "1 条未确认告警");
   assert.ok(document.getElementById("health-components").textContent.includes("账本 DO 降级"));
+  assert.ok(document.getElementById("health-components").textContent.includes("MCP 降级"));
+  assert.match(document.getElementById("diag-health-grid").textContent, /github: not_started:auth_failed · cs2-workshop: transport_error/);
   globalThis.location = { host: "example.test", hostname: "example.test", origin: "https://example.test", protocol: "https:", pathname: "/admin/", search: "", href: "https://example.test/admin/" };
   try {
     await mod.loadOverview();

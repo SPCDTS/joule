@@ -662,6 +662,21 @@ describe("mcp oauth", () => {
       const rows = await runInDurableObject(registry(), (_instance, state) => state.storage.sql.exec("SELECT * FROM mcp_oauth_tokens").toArray());
       expect(rows).toHaveLength(0); expect((await registry().status())[0].login).toBe("error");
     });
+    it("deletes rejected access tokens without refresh_token, marks oauth_error, and recovers on re-login", async () => {
+      fakeRemote();
+      await login();
+      await runInDurableObject(registry(), (_instance, state) => {
+        state.storage.sql.exec("UPDATE mcp_oauth_tokens SET refresh_token = NULL");
+      });
+      await expect((async () => await registry().accessToken("notion", ACCESS))()).rejects.toThrow("auth_required");
+      const rows = await runInDurableObject(registry(), (_instance, state) => state.storage.sql.exec("SELECT * FROM mcp_oauth_tokens").toArray());
+      expect(rows).toHaveLength(0);
+      expect((await registry().status())[0].login).toBe("error");
+      await expect((async () => await registry().accessToken("notion"))()).rejects.toThrow("auth_required");
+      await login();
+      expect((await registry().status())[0].login).toBe("ok");
+      expect(await registry().accessToken("notion")).toBe(ACCESS);
+    });
     it("keeps tokens on temporary refresh failures, survives reconstruction and logs out locally", async () => {
       const remote = fakeRemote(); await login(); await expire(); remote.state.tokenStatus = 503;
       await expect((async () => await registry().accessToken("notion"))()).rejects.toThrow("oauth_network");

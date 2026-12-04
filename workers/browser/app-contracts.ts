@@ -148,5 +148,21 @@ export const HealthReport = Type.Object({
     latencyMs: Type.Number(),
   })]),
   r2: Type.Object({ status: HealthStateSchema }),
+  mcp: Type.Optional(Type.Union([Type.Null(), Type.Array(Type.Object({
+    server: Type.String(),
+    enabled: Type.Boolean(),
+    login: Type.String(),
+    tools: Type.Union([Type.Number(), Type.Null()]),
+    issue: Type.Optional(Type.String()),
+    health: Type.Optional(Type.Object({
+      calls: Type.Number(),
+      failed: Type.Number(),
+      lastCallOk: Type.Optional(Type.Boolean()),
+      consecutiveFailures: Type.Optional(Type.Number()),
+      lastError: Type.Optional(Type.String()),
+      catalogStatus: Type.Optional(Type.String()),
+      catalogCode: Type.Optional(Type.String()),
+    })),
+  }))])),
 });
 export type HealthReport = Static<typeof HealthReport>;

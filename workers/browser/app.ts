@@ -293,6 +293,17 @@ export function renderHealth(report: C.HealthReport) {
       note = `详情 ${(report.requests.detailUtilization * 100).toFixed(1)}% · 1h 报错 ${report.requests.recentErrors1h} · ${report.requests.latencyMs}ms`;
     } else if (k === "worker" && report.alerts) {
       note = `活跃告警 ${report.alerts.active}（未确认 ${report.alerts.unacked}）`;
+    } else if (k === "mcp" && Array.isArray(report.mcp)) {
+      const enabled = report.mcp.filter(item => item.enabled);
+      const issues = enabled
+        .filter(item => item.issue)
+        .map(item => `${item.server}: ${item.issue === "auth_error" ? "鉴权失败" : item.issue}`);
+      if (issues.length) {
+        const shown = issues.slice(0, 2).join(" · ");
+        note = issues.length > 2 ? `${shown} 等 ${issues.length} 项` : shown;
+      } else if (enabled.length) {
+        note = `已启用 ${enabled.length} 个服务`;
+      }
     }
     return el("div", { className: "cua-kpi" }, [
       el("span", { className: "muted small", text: COMPONENT_LABELS[k] }),
