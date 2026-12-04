@@ -14,9 +14,21 @@ export type TraceQuery = Omit<RequestFilters, "excludeTurnId"> & {
   cursor?: AdminCursor;
 };
 // JSON 表达式与派工表的 TEXT 键使用相同的类型，SQLite 才能用完整的复合索引连接。
-const actorKey = "CAST(COALESCE(json_extract(record,'$.actor'),'thread') AS TEXT)";
-const modelInput = "CAST(COALESCE(NULLIF(json_extract(record,'$.binding.runInputId'),''), json_extract(record,'$.binding.inputId'), '') AS TEXT)";
-const toolInput = "CAST(COALESCE(NULLIF(json_extract(record,'$.binding.runInputId'),''), json_extract(record,'$.binding.inputId')) AS TEXT)";
+const actorKeyOf = (alias = "") => {
+  const col = alias ? `${alias}.record` : "record";
+  return `CAST(COALESCE(json_extract(${col},'$.actor'),'thread') AS TEXT)`;
+};
+const modelInputOf = (alias = "") => {
+  const col = alias ? `${alias}.record` : "record";
+  return `CAST(COALESCE(NULLIF(json_extract(${col},'$.binding.runInputId'),''), json_extract(${col},'$.binding.inputId'), '') AS TEXT)`;
+};
+const toolInputOf = (alias = "") => {
+  const col = alias ? `${alias}.record` : "record";
+  return `CAST(COALESCE(NULLIF(json_extract(${col},'$.binding.runInputId'),''), json_extract(${col},'$.binding.inputId')) AS TEXT)`;
+};
+const actorKey = actorKeyOf();
+const modelInput = modelInputOf();
+const toolInput = toolInputOf();
 const modelFacts = `SELECT 'model' AS kind,id,thread,COALESCE(turn_id,'request:'||id) AS turn,
   ${actorKey} AS actor,${modelInput} AS input_id,
   started,COALESCE(json_extract(record,'$.endedAt'),started) AS last,status,model AS label,
@@ -254,8 +266,7 @@ export class ExecutionStore {
     for (const t of oldTurns) if (t.turn_id && t.turn_id !== existing.root_turn) this.refreshRoot(thread, t.turn_id);
     this.refreshRoot(thread, existing.root_turn);
   }
-  list(q: TraceQuery) {
-    this.ensureBackfilled();
+  buildListQuery(q: TraceQuery): { sql: string; args: (number | string)[] } {
     const where = ["t.started BETWEEN ? AND ?"],
       args: (number | string)[] = [q.since, q.until];
     if (q.thread) {
@@ -266,40 +277,131 @@ export class ExecutionStore {
       where.push("t.root!=?");
       args.push(q.excludeRoot);
     }
-    const match: string[] = [];
-    const matchArgs: (number | string)[] = [];
-    if (q.model || q.purpose || q.status) match.push("o.kind='model'");
-    if (q.purpose) {
-      match.push("EXISTS (SELECT 1 FROM requests m WHERE m.id=o.id AND m.purpose=?)");
-      matchArgs.push(q.purpose);
-    }
-    for (const [column, value] of [["o.label", q.model], ["o.status", q.status], ["o.actor", q.actor], ["o.turn", q.turnId]] as const) {
-      if (value) { match.push(column + "=?"); matchArgs.push(value); }
-    }
-    if (q.search) {
-      where.push("(instr(lower(t.thread||' '||t.root),lower(?))>0 OR EXISTS (SELECT 1 FROM agent_observations o WHERE o.thread=t.thread AND o.root=t.root AND instr(lower(o.thread||' '||o.root||' '||o.actor||' '||o.label||' '||o.id),lower(?))>0))");
-      args.push(q.search, q.search);
-    }
-    if (match.length) {
-      where.push("EXISTS (SELECT 1 FROM agent_observations o WHERE o.thread=t.thread AND o.root=t.root AND " + match.join(" AND ") + ")");
-      args.push(...matchArgs);
-    }
     if (q.outcome === "error") where.push("t.failures>0");
     if (q.outcome === "running") where.push("t.running>0");
     if (q.outcome === "done") where.push("t.failures=0 AND t.running=0");
-    if (q.cursor) {
-      where.push("(t.started<? OR (t.started=? AND t.thread||'/'||t.root>?))");
-      args.push(q.cursor.at, q.cursor.at, q.cursor.id);
+
+    const modelOnly = Boolean(q.model || q.purpose || q.status);
+    if (modelOnly || q.actor || q.turnId) {
+      if (q.actor && q.actor !== "thread") where.push("t.children>0");
+      if (modelOnly) where.push("t.requests>0");
+
+      const rActor = actorKeyOf("r");
+      const rInput = modelInputOf("r");
+      const rPreds: string[] = [];
+      const rArgs: (number | string)[] = [];
+      if (q.model) { rPreds.push("r.model=?"); rArgs.push(q.model); }
+      if (q.purpose) { rPreds.push("r.purpose=?"); rArgs.push(q.purpose); }
+      if (q.status) { rPreds.push("r.status=?"); rArgs.push(q.status); }
+
+      const directReqPreds = [...rPreds, ...(q.actor ? [`${rActor}=?`] : [])];
+      const directReqArgs = [...rArgs, ...(q.actor ? [q.actor] : [])];
+      const directReqPredSql = directReqPreds.length ? " AND " + directReqPreds.join(" AND ") : "";
+      const rootEqPrefix = q.turnId ? "t.root=? AND " : "";
+      const rootEqArgs: (number | string)[] = q.turnId ? [q.turnId] : [];
+
+      const reqBranches: string[] = [];
+      const reqBranchArgs: (number | string)[] = [];
+      reqBranches.push(
+        `(${rootEqPrefix}EXISTS (SELECT 1 FROM requests r WHERE r.thread=t.thread AND r.turn_id=t.root${directReqPredSql} AND NOT EXISTS (SELECT 1 FROM agent_dispatch d WHERE d.thread=r.thread AND d.actor=${rActor} AND d.input_id=${rInput})))`,
+      );
+      reqBranchArgs.push(...rootEqArgs, ...directReqArgs);
+      reqBranches.push(
+        `(t.root LIKE 'request:%' AND ${rootEqPrefix}EXISTS (SELECT 1 FROM requests r WHERE r.id=substr(t.root,9) AND r.thread=t.thread AND r.turn_id IS NULL${directReqPredSql} AND NOT EXISTS (SELECT 1 FROM agent_dispatch d WHERE d.thread=r.thread AND d.actor=${rActor} AND d.input_id=${rInput})))`,
+      );
+      reqBranchArgs.push(...rootEqArgs, ...directReqArgs);
+      const dispReqPredSql = rPreds.length ? " AND " + rPreds.join(" AND ") : "";
+      reqBranches.push(
+        `EXISTS (SELECT 1 FROM agent_dispatch d CROSS JOIN requests r WHERE d.thread=t.thread AND d.root_turn=t.root${q.actor ? " AND d.actor=?" : ""} AND r.thread=d.thread AND ${rActor}=d.actor AND ${rInput}=d.input_id${dispReqPredSql}${q.turnId ? " AND COALESCE(r.turn_id,'request:'||r.id)=?" : ""})`,
+      );
+      if (q.actor) reqBranchArgs.push(q.actor);
+      reqBranchArgs.push(...rArgs);
+      if (q.turnId) reqBranchArgs.push(q.turnId);
+
+      const branches: string[] = [];
+      const branchArgs: (number | string)[] = [];
+      if (modelOnly) {
+        branches.push(...reqBranches);
+        branchArgs.push(...reqBranchArgs);
+      } else {
+        branches.push(`(t.requests>0 AND (${reqBranches.join(" OR ")}))`);
+        branchArgs.push(...reqBranchArgs);
+
+        const ttActor = actorKeyOf("tt");
+        const ttInput = toolInputOf("tt");
+        const ttDirectSql = q.actor ? ` AND ${ttActor}=?` : "";
+        const ttDirectArgs: (number | string)[] = q.actor ? [q.actor] : [];
+        const ttBranches = [
+          `(${rootEqPrefix}EXISTS (SELECT 1 FROM tool_traces tt WHERE tt.thread=t.thread AND tt.turn_id=t.root${ttDirectSql} AND NOT EXISTS (SELECT 1 FROM agent_dispatch d WHERE d.thread=tt.thread AND d.actor=${ttActor} AND d.input_id=${ttInput})))`,
+          `EXISTS (SELECT 1 FROM agent_dispatch d CROSS JOIN tool_traces tt WHERE d.thread=t.thread AND d.root_turn=t.root${q.actor ? " AND d.actor=?" : ""} AND tt.thread=d.thread AND ${ttActor}=d.actor AND ${ttInput}=d.input_id${q.turnId ? " AND tt.turn_id=?" : ""})`,
+        ];
+        branches.push(`(t.tools>0 AND (${ttBranches.join(" OR ")}))`);
+        branchArgs.push(...rootEqArgs, ...ttDirectArgs);
+        if (q.actor) branchArgs.push(q.actor);
+        if (q.turnId) branchArgs.push(q.turnId);
+
+        if (!q.actor || q.actor === "thread") {
+          const tmBranches = [
+            `(${rootEqPrefix}EXISTS (SELECT 1 FROM turn_timings tm WHERE tm.thread=t.thread AND tm.turn_id=t.root AND NOT EXISTS (SELECT 1 FROM agent_dispatch d WHERE d.thread=tm.thread AND d.actor='thread' AND d.input_id=tm.input_id)))`,
+            `EXISTS (SELECT 1 FROM agent_dispatch d CROSS JOIN turn_timings tm WHERE d.thread=t.thread AND d.root_turn=t.root AND d.actor='thread' AND tm.thread=d.thread AND tm.input_id=d.input_id${q.turnId ? " AND tm.turn_id=?" : ""})`,
+          ];
+          branches.push(...tmBranches);
+          branchArgs.push(...rootEqArgs);
+          if (q.turnId) branchArgs.push(q.turnId);
+        }
+      }
+      where.push(`(${branches.join(" OR ")})`);
+      args.push(...branchArgs);
     }
-    const rows = this.sql
-      .exec<TraceSummary>(
-        `SELECT t.thread,t.root,t.started,t.last,t.running,t.failures,t.requests,t.tools,t.children,
+
+    if (q.search) {
+      const rActor = actorKeyOf("r");
+      const rInput = modelInputOf("r");
+      const ttActor = actorKeyOf("tt");
+      const ttInput = toolInputOf("tt");
+      const reqHit = `instr(lower(t.thread||' '||t.root||' '||${rActor}||' '||r.model||' '||r.id),lower(?))>0`;
+      const ttHit = `instr(lower(t.thread||' '||t.root||' '||${ttActor}||' '||json_extract(tt.record,'$.name')||' '||tt.id),lower(?))>0`;
+      const tmHit = `instr(lower(t.thread||' '||t.root||' thread '||json_extract(tm.record,'$.origin')||' '||tm.input_id),lower(?))>0`;
+      where.push(`(${[
+        "instr(lower(t.thread||' '||t.root),lower(?))>0",
+        `(t.requests>0 AND (${[
+          `EXISTS (SELECT 1 FROM requests r WHERE r.thread=t.thread AND r.turn_id=t.root AND ${reqHit} AND NOT EXISTS (SELECT 1 FROM agent_dispatch d WHERE d.thread=r.thread AND d.actor=${rActor} AND d.input_id=${rInput}))`,
+          `(t.root LIKE 'request:%' AND EXISTS (SELECT 1 FROM requests r WHERE r.id=substr(t.root,9) AND r.thread=t.thread AND r.turn_id IS NULL AND ${reqHit} AND NOT EXISTS (SELECT 1 FROM agent_dispatch d WHERE d.thread=r.thread AND d.actor=${rActor} AND d.input_id=${rInput})))`,
+          `EXISTS (SELECT 1 FROM agent_dispatch d CROSS JOIN requests r WHERE d.thread=t.thread AND d.root_turn=t.root AND r.thread=d.thread AND ${rActor}=d.actor AND ${rInput}=d.input_id AND ${reqHit})`,
+        ].join(" OR ")}))`,
+        `(t.tools>0 AND (${[
+          `EXISTS (SELECT 1 FROM tool_traces tt WHERE tt.thread=t.thread AND tt.turn_id=t.root AND ${ttHit} AND NOT EXISTS (SELECT 1 FROM agent_dispatch d WHERE d.thread=tt.thread AND d.actor=${ttActor} AND d.input_id=${ttInput}))`,
+          `EXISTS (SELECT 1 FROM agent_dispatch d CROSS JOIN tool_traces tt WHERE d.thread=t.thread AND d.root_turn=t.root AND tt.thread=d.thread AND ${ttActor}=d.actor AND ${ttInput}=d.input_id AND ${ttHit})`,
+        ].join(" OR ")}))`,
+        `EXISTS (SELECT 1 FROM turn_timings tm WHERE tm.thread=t.thread AND tm.turn_id=t.root AND ${tmHit} AND NOT EXISTS (SELECT 1 FROM agent_dispatch d WHERE d.thread=tm.thread AND d.actor='thread' AND d.input_id=tm.input_id))`,
+        `EXISTS (SELECT 1 FROM agent_dispatch d CROSS JOIN turn_timings tm WHERE d.thread=t.thread AND d.root_turn=t.root AND d.actor='thread' AND tm.thread=d.thread AND tm.input_id=d.input_id AND ${tmHit})`,
+      ].join(" OR ")})`);
+      for (let i = 0; i < 8; i++) args.push(q.search);
+    }
+
+    if (q.cursor) {
+      const sep = q.cursor.id.indexOf("/");
+      if (sep >= 0) {
+        const cursorThread = q.cursor.id.slice(0, sep), cursorRoot = q.cursor.id.slice(sep + 1);
+        where.push("(t.started<? OR (t.started=? AND (t.thread>? OR (t.thread=? AND t.root>?))))");
+        args.push(q.cursor.at, q.cursor.at, cursorThread, cursorThread, cursorRoot);
+      } else {
+        where.push("(t.started<? OR (t.started=? AND t.thread||'/'||t.root>?))");
+        args.push(q.cursor.at, q.cursor.at, q.cursor.id);
+      }
+    }
+
+    return {
+      sql: `SELECT t.thread,t.root,t.started,t.last,t.running,t.failures,t.requests,t.tools,t.children,
           t.input,t.output,t.cost,t.priced,t.cached,t.cache_input AS cacheInput,t.measured
-        FROM trace_roots t WHERE ${where.join(" AND ")} ORDER BY t.started DESC,t.thread||'/'||t.root LIMIT ?`,
-        ...args,
-        ADMIN_PAGE_SIZE + 1,
-      )
-      .toArray();
+        FROM trace_roots t WHERE ${where.join(" AND ")} ORDER BY t.started DESC,t.thread,t.root LIMIT ?`,
+      args: [...args, ADMIN_PAGE_SIZE + 1],
+    };
+  }
+  list(q: TraceQuery) {
+    this.ensureBackfilled();
+    const { sql, args } = this.buildListQuery(q);
+    const rows = this.sql.exec<TraceSummary>(sql, ...args).toArray();
     const traces = rows.slice(0, ADMIN_PAGE_SIZE),
       last = traces.at(-1);
     return {

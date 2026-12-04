@@ -13,9 +13,10 @@ import { DurableObject } from "cloudflare:workers";
 import type { Env } from "../env";
 import type { RequestDetail, RequestFilters, RequestQuery, RequestRecord, ToolTrace, ToolSummary, TurnTiming } from "./types";
 import type { MessagePart } from "./snapshot";
-import { deleteRequestDetail, ensureSnapshotBlobSchema, hydrateDetailPayload, pruneUnreferencedBlobs, storeDetailPayload, type StoredRequestPayload } from "./snapshot-blobs";
+import { deleteRequestDetail, ensureSnapshotBlobSchema, hydrateDetailPayload, storeDetailPayload, type StoredRequestPayload } from "./snapshot-blobs";
 import { readAgentTopology, type AgentTopology } from "./topology";
 import type { SubagentActivity } from "../subagent/activity";
+import { initialPruneCursor, pruneLedgerBatch, type PruneCursorState } from "./prune";
 import { RequestRetention, REQUEST_RETENTION } from "./retention";
 import type { DiagQuery, DiagRecord } from "../shared/diagnostics";
 
@@ -519,59 +520,6 @@ export class RequestsDO extends DurableObject<Env> {
     ).toArray();
     return rows.map(r => JSON.parse(r.record) as TurnTiming);
   }
-  private prune() {
-    this.ensureMainSchema();
-    const sql = this.ctx.storage.sql, now = Date.now();
-    const retention = this.retention();
-    const execStore = this.executionStore();
-    const affected = new Map<string, { thread: string; root: string }>();
-    const trackRoot = (thread: string, actor: string, turnId: string | null, requestId?: string, inputId?: string) => {
-      const root = execStore.resolveRoot(thread, actor, turnId ?? `request:${requestId ?? ""}`, inputId);
-      affected.set(`${thread}\0${root}`, { thread, root });
-    };
-    sql.exec("DELETE FROM agent_activity WHERE updated < ?", now - 30 * DAY);
-    sql.exec("DELETE FROM ops_logs WHERE at < ?", now - 30 * DAY);
-    sql.exec("DELETE FROM turn_timings WHERE ended < ?", now - 30 * DAY);
-    sql.exec("DELETE FROM turn_timings WHERE rowid IN (SELECT rowid FROM turn_timings ORDER BY ended DESC LIMIT -1 OFFSET 20000)");
-    sql.exec("DELETE FROM requests WHERE started < ?", now - 30 * DAY);
-    sql.exec("DELETE FROM request_details WHERE started < ? OR id NOT IN (SELECT id FROM requests)", now - 7 * DAY);
-    pruneUnreferencedBlobs(sql);
-    sql.exec("DELETE FROM codemode_catalogs WHERE updated < ?", now - 7 * DAY);
-    sql.exec("DELETE FROM tool_traces WHERE started < ? OR (started < ? AND NOT EXISTS (SELECT 1 FROM requests r WHERE r.thread=tool_traces.thread AND r.turn_id=tool_traces.turn_id))", now - 30 * DAY, now - 3600_000);
-    sql.exec("DELETE FROM tool_traces WHERE rowid IN (SELECT rowid FROM tool_traces ORDER BY started DESC LIMIT -1 OFFSET ?)", REQUEST_RETENTION.maxToolTraces);
-    sql.exec("UPDATE tool_traces SET payload=NULL,bytes=0 WHERE payload IS NOT NULL AND started < ?", now - 7 * DAY);
-    sql.exec("DELETE FROM agent_dispatch WHERE at<? OR NOT EXISTS (SELECT 1 FROM tool_traces WHERE id=agent_dispatch.tool)", now - 30 * DAY);
-    this.live().pruneExpired(now);
-    const stale = sql.exec<{ id: string; record: string }>("SELECT id,record FROM requests WHERE status='running' AND started < ?", now - 3600_000).toArray();
-    for (const row of stale) {
-      const r: RequestRecord = JSON.parse(row.record); r.status = "interrupted";
-      sql.exec("UPDATE requests SET status='interrupted',record=? WHERE id=?", JSON.stringify(r), row.id);
-      trackRoot(r.thread, r.actor ?? "thread", r.binding?.turnId ?? null, r.id, r.binding?.runInputId ?? r.binding?.inputId);
-    }
-    for (const row of sql.exec<{ id: string; record: string }>("SELECT id,record FROM tool_traces WHERE started < ? AND json_extract(record,'$.status')='running'", now - 3600_000).toArray()) {
-      const trace: ToolSummary = JSON.parse(row.record); trace.status = "interrupted";
-      sql.exec("UPDATE tool_traces SET record=? WHERE id=?", JSON.stringify(trace), row.id);
-      trackRoot(trace.thread, trace.actor ?? "thread", trace.binding.turnId, undefined, trace.binding.runInputId ?? trace.binding.inputId);
-    }
-    const more = retention.trim();
-    sql.exec(
-      `DELETE FROM trace_roots
-       WHERE last < ?
-         OR (
-           NOT EXISTS (SELECT 1 FROM requests r WHERE r.thread = trace_roots.thread AND r.turn_id = trace_roots.root)
-           AND NOT (
-             trace_roots.root LIKE 'request:%'
-             AND EXISTS (SELECT 1 FROM requests r WHERE r.id = substr(trace_roots.root, 9) AND r.thread = trace_roots.thread AND r.turn_id IS NULL)
-           )
-           AND NOT EXISTS (SELECT 1 FROM tool_traces tt WHERE tt.thread = trace_roots.thread AND tt.turn_id = trace_roots.root)
-           AND NOT EXISTS (SELECT 1 FROM turn_timings tm WHERE tm.thread = trace_roots.thread AND tm.turn_id = trace_roots.root)
-           AND NOT EXISTS (SELECT 1 FROM agent_dispatch d WHERE d.thread = trace_roots.thread AND d.root_turn = trace_roots.root)
-         )`,
-      now - 30 * DAY,
-    );
-    for (const { thread, root } of affected.values()) execStore.refreshRoot(thread, root);
-    return more;
-  }
   override async alarm() {
     const native = new PiStore(this.ctx.storage.sql);
     if (native.exists()) {
@@ -589,21 +537,30 @@ export class RequestsDO extends DurableObject<Env> {
     // 主账本的保留策略由实例身份决定，即使同库意外出现 Pi 表也必须回收。
     if (!this.ctx.id.equals(this.env.REQUESTS.idFromName("main"))) return;
     this.ensureMainSchema();
+    const retention = this.retention();
     const now = Date.now();
     let lastFullPruneAt = (await this.ctx.storage.get<number>("requests:lastFullPruneAt")) ?? 0;
     let more = false;
     if (now - lastFullPruneAt >= 3600_000) {
-      more = this.prune();
-      lastFullPruneAt = now;
-      await this.ctx.storage.put("requests:lastFullPruneAt", now);
+      const cursor = (await this.ctx.storage.get<PruneCursorState>("requests:pruneCursor")) ?? initialPruneCursor();
+      const result = pruneLedgerBatch(this.ctx.storage.sql, now, cursor, this.executionStore(), this.live());
+      const trimMore = retention.trim();
+      more = result.more || trimMore;
+      if (result.more) {
+        await this.ctx.storage.put("requests:pruneCursor", result.cursor);
+      } else {
+        await this.ctx.storage.delete("requests:pruneCursor");
+        lastFullPruneAt = now;
+        await this.ctx.storage.put("requests:lastFullPruneAt", now);
+      }
     } else {
-      more = this.retention().trim();
+      more = retention.trim();
     }
     const hasRows = this.ctx.storage.sql.exec<{ present: number }>(`SELECT
       EXISTS(SELECT 1 FROM requests) OR EXISTS(SELECT 1 FROM tool_traces) OR EXISTS(SELECT 1 FROM agent_activity)
       OR EXISTS(SELECT 1 FROM ops_logs) OR EXISTS(SELECT 1 FROM turn_timings) OR EXISTS(SELECT 1 FROM codemode_catalogs) AS present`).one().present;
     const after = Date.now();
-    if (hasRows) await this.ctx.storage.setAlarm(more ? after + 1000 : Math.max(after + 1000, lastFullPruneAt + 3600_000));
+    if (more || hasRows) await this.ctx.storage.setAlarm(more ? after + 1000 : Math.max(after + 1000, lastFullPruneAt + 3600_000));
   }
   private filter(q: RequestFilters) {
     const where = ["started >= ?", "started <= ?"], args: (string | number)[] = [q.since, q.until];
