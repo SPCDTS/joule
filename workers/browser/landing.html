@@ -917,10 +917,10 @@
 
     <div class="ctx-board">
       <div class="ctx-grid">
-        <!-- Card 1: Full-width /work Workspace Lifecycle -->
+        <!-- Card 1: Full-width Four-Directory Sandbox Lifecycle -->
         <article class="ctx-card ctx-card-span">
           <div class="ctx-card-head">
-            <span class="ctx-kicker">01 / WORKSPACE · /work 临时容器如何持久化到 R2</span>
+            <span class="ctx-kicker">01 / WORKSPACE · 四目录隔离（/scratch · /work · /out · /tmp）如何持久化到 R2</span>
             <div class="ctx-badges">
               <span class="ctx-badge is-exec"><i class="ctx-swatch"></i>正常提交</span>
               <span class="ctx-badge is-amber"><i class="ctx-swatch"></i>归档 / GC</span>
@@ -929,7 +929,7 @@
           </div>
 
           <div class="ctx-svg-scroll">
-            <svg id="per-workspace-svg" class="ctx-svg" viewBox="0 0 1120 246" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="/work 临时容器冷启还原、SHA-256 增量提交、异常销毁回滚与后台 GC 流程图">
+            <svg id="per-workspace-svg" class="ctx-svg" viewBox="0 0 1120 246" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="四目录沙箱冷启还原、/scratch 48h 归档、/work 10 MiB 增量提交、/out 导出、异常销毁回滚与后台 GC 流程图">
               <defs>
                 <marker id="per-arr-exec" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto">
                   <path d="M 0 1.2 L 9 5 L 0 8.8 z" class="loop-arr-exec"/>
@@ -952,19 +952,19 @@
               </defs>
 
               <!-- Step Labels -->
-              <text x="16" y="16" class="ctx-t-axis">① 冷启还原</text>
-              <text x="354" y="16" class="ctx-t-axis">② 扫描与 SHA-256 去重</text>
+              <text x="16" y="16" class="ctx-t-axis">① 冷启还原（/work + /scratch）</text>
+              <text x="354" y="16" class="ctx-t-axis">② 四目录分流与校验</text>
               <text x="642" y="16" class="ctx-t-axis">③ 原子提交</text>
-              <text x="804" y="16" class="ctx-t-axis">④ R2 不可变快照与克隆</text>
+              <text x="804" y="16" class="ctx-t-axis">④ R2 快照、归档与导出</text>
 
               <!-- Step 1: Restore into Ephemeral Container -->
               <rect x="16" y="26" width="122" height="32" rx="6" class="ctx-seg-dyn"/>
               <text x="77" y="40" text-anchor="middle" class="ctx-t-mono ctx-fill-amber">.tar.zst 归档</text>
-              <text x="77" y="53" text-anchor="middle" class="ctx-t-axis">15m 整包快照</text>
+              <text x="77" y="53" text-anchor="middle" class="ctx-t-axis">15m · 48h 双归档</text>
 
               <rect x="16" y="68" width="122" height="32" rx="6" class="per-panel"/>
               <text x="77" y="82" text-anchor="middle" class="ctx-t-mono">R2 差量 Blob</text>
-              <text x="77" y="95" text-anchor="middle" class="ctx-t-axis">按哈希补齐</text>
+              <text x="77" y="95" text-anchor="middle" class="ctx-t-axis">哈希增量 · 就地恢复</text>
 
               <path d="M 138 42 H 158 V 84 H 138" class="ctx-pipe-muted"/>
               <path d="M 158 63 H 176" class="ctx-pipe-muted" marker-end="url(#per-arr-amber)"/>
@@ -975,29 +975,29 @@
               <rect x="178" y="26" width="140" height="74" rx="10" class="per-ephemeral"/>
               <use href="#ico-container" x="190" y="38" width="15" height="15" style="color:var(--loop-exec)"/>
               <text x="211" y="50" class="ctx-t-title">Lite 容器</text>
-              <text x="248" y="70" text-anchor="middle" class="ctx-t-sub">/work 临时视图</text>
-              <text x="248" y="88" text-anchor="middle" class="ctx-t-axis ctx-fill-exec">空闲 3m 销毁</text>
+              <text x="248" y="70" text-anchor="middle" class="ctx-t-sub">/scratch · /work · /out</text>
+              <text x="248" y="88" text-anchor="middle" class="ctx-t-axis ctx-fill-exec">空闲 3m 销毁 · 丢 /tmp</text>
 
-              <!-- Step 2: Scan & SHA-256 Dedup -->
+              <!-- Step 2: Four-Plane Routing & Validation -->
               <path d="M 318 63 H 350" class="ctx-beam-exec" marker-end="url(#per-arr-exec)"/>
               <circle class="loop-dot" r="2.8" fill="var(--loop-exec)">
                 <animateMotion dur="1.8s" begin="-0.7s" repeatCount="indefinite" path="M 318 63 H 350"/>
               </circle>
 
               <rect x="354" y="26" width="252" height="74" rx="8" class="per-panel"/>
-              <rect x="362" y="32" width="236" height="18" rx="4" class="ctx-chip"/>
-              <text x="370" y="45" class="ctx-t-mono">app.ts</text>
-              <text x="590" y="45" text-anchor="end" class="ctx-t-axis">已存在 · 跳过</text>
+              <rect x="362" y="32" width="236" height="18" rx="4" class="ctx-seg-dyn"/>
+              <text x="370" y="45" class="ctx-t-mono">/scratch 默认</text>
+              <text x="590" y="45" text-anchor="end" class="ctx-t-axis">≤32MiB · 48h 归档</text>
 
               <rect x="362" y="54" width="236" height="18" rx="4" class="per-seg-exec"/>
-              <text x="370" y="67" class="ctx-t-mono">util.ts</text>
-              <text x="590" y="67" text-anchor="end" class="ctx-t-mono ctx-fill-exec">新增 · 上传</text>
+              <text x="370" y="67" class="ctx-t-mono">/work 精选</text>
+              <text x="590" y="67" text-anchor="end" class="ctx-t-mono ctx-fill-exec">≤10MiB · 禁凭据软链</text>
 
-              <rect x="362" y="76" width="236" height="18" rx="4" class="per-seg-exec"/>
-              <text x="370" y="89" class="ctx-t-mono">out.png</text>
-              <text x="590" y="89" text-anchor="end" class="ctx-t-mono ctx-fill-exec">新增 · 上传</text>
+              <rect x="362" y="76" width="236" height="18" rx="4" class="ctx-seg-win"/>
+              <text x="370" y="89" class="ctx-t-mono">/out 交付</text>
+              <text x="590" y="89" text-anchor="end" class="ctx-t-mono ctx-fill-in">退出导出 → r2://.tmp</text>
 
-              <text x="480" y="116" text-anchor="middle" class="ctx-t-axis">≤10 MiB 单文件 / ≤50 MiB 总量 · 禁软链</text>
+              <text x="480" y="116" text-anchor="middle" class="ctx-t-axis">stat 缓存免重哈希 · 跳缓存目录 · /tmp 放临时大文件</text>
 
               <!-- Step 3: Epoch Fence Commit -->
               <path d="M 606 63 H 638" class="per-beam-accent" marker-end="url(#per-arr-accent)"/>
@@ -1007,10 +1007,10 @@
 
               <rect x="642" y="26" width="128" height="74" rx="8" class="ctx-seg-prefix"/>
               <text x="706" y="48" text-anchor="middle" class="ctx-t-title ctx-fill-accent">写者 epoch 校验</text>
-              <text x="706" y="67" text-anchor="middle" class="ctx-t-sub">原子切 head</text>
+              <text x="706" y="67" text-anchor="middle" class="ctx-t-sub">先校验再提交</text>
               <text x="706" y="86" text-anchor="middle" class="ctx-t-mono ctx-fill-accent">v2 ──▶ v3</text>
 
-              <!-- Step 4: R2 Immutable Snapshots -->
+              <!-- Step 4: R2 Immutable Snapshots, Scratch Archive & Out Export -->
               <path d="M 770 48 H 800" class="ctx-beam-exec" marker-end="url(#per-arr-exec)"/>
               <circle class="loop-dot" r="2.8" fill="var(--loop-exec)">
                 <animateMotion dur="1.8s" begin="-0.5s" repeatCount="indefinite" path="M 770 48 H 800"/>
@@ -1018,7 +1018,7 @@
 
               <rect x="804" y="26" width="144" height="40" rx="6" class="per-seg-exec"/>
               <text x="876" y="43" text-anchor="middle" class="ctx-t-mono ctx-fill-exec">head → v3 清单</text>
-              <text x="876" y="57" text-anchor="middle" class="ctx-t-axis">app · util · out.png</text>
+              <text x="876" y="57" text-anchor="middle" class="ctx-t-axis">/work SHA-256 去重</text>
 
               <rect x="958" y="26" width="146" height="40" rx="6" class="ctx-seg-win"/>
               <text x="1031" y="43" text-anchor="middle" class="ctx-t-mono ctx-fill-in">v2 清单 · pin 1h</text>
@@ -1028,11 +1028,11 @@
               <path d="M 920 66 L 964 77" class="ctx-beam-exec"/>
               <path d="M 1058 66 L 1068 77" class="ctx-pipe-amber"/>
 
-              <rect x="804" y="78" width="96" height="22" rx="4" class="per-panel"/>
-              <text x="852" y="93" text-anchor="middle" class="ctx-t-mono">app.ts (共享)</text>
+              <rect x="804" y="78" width="96" height="22" rx="4" class="ctx-seg-dyn"/>
+              <text x="852" y="93" text-anchor="middle" class="ctx-t-mono ctx-fill-amber">/scratch 48h</text>
 
-              <rect x="906" y="78" width="118" height="22" rx="4" class="per-seg-exec"/>
-              <text x="965" y="93" text-anchor="middle" class="ctx-t-mono ctx-fill-exec">util · out.png</text>
+              <rect x="906" y="78" width="118" height="22" rx="4" class="ctx-seg-win"/>
+              <text x="965" y="93" text-anchor="middle" class="ctx-t-mono ctx-fill-in">/out → r2://.tmp</text>
 
               <rect x="1030" y="78" width="74" height="22" rx="4" class="per-tomb-pill"/>
               <text x="1067" y="93" text-anchor="middle" class="ctx-t-axis ctx-fill-amber">旧块 待GC</text>
@@ -1045,17 +1045,17 @@
               <circle class="loop-dot" r="2.8" fill="var(--joule)">
                 <animateMotion dur="2.4s" begin="-1.0s" repeatCount="indefinite" path="M 248 100 V 154"/>
               </circle>
-              <text x="238" y="124" text-anchor="end" class="ctx-t-mono ctx-fill-joule">超时 / 超限 / 失联</text>
+              <text x="238" y="124" text-anchor="end" class="ctx-t-mono ctx-fill-joule">超时 / 超限 / 敏感拦截</text>
 
               <rect x="16" y="158" width="518" height="68" rx="10" class="per-err-pill"/>
               <text x="32" y="184" class="ctx-t-title ctx-fill-joule">异常立即销毁容器 · 标 unknown 绝不重放</text>
-              <text x="32" y="206" class="ctx-t-sub">未提交脏文件随容器丢弃 · 下次冷启自动回滚至上一已提交快照</text>
+              <text x="32" y="206" class="ctx-t-sub">未提交脏文件与临时导出同步回滚 · 下次冷启恢复至上一已提交版本</text>
 
               <!-- Bottom Right: Progressive SQLite GC & Temp Cleanup -->
               <rect x="564" y="158" width="540" height="68" rx="10" class="per-panel"/>
               <text x="580" y="184" class="ctx-t-title ctx-fill-amber">后台渐进回收 · 留最新 3 版清单 + 24h 宽限期</text>
-              <text x="1088" y="184" text-anchor="end" class="ctx-t-mono">SQLite 7 阶段 · 30s/步</text>
-              <text x="580" y="206" class="ctx-t-sub">r2://.tmp/&lt;13位ms&gt;/ 按字典序前缀每小时清理超 7 天临时文件</text>
+              <text x="1088" y="184" text-anchor="end" class="ctx-t-mono">SQLite 8 阶段 · 30s/步</text>
+              <text x="580" y="206" class="ctx-t-sub">/scratch 48h 闹钟到期清理 · r2://.tmp/ 超 7 天清理 · dir-cache 30d 过期</text>
             </svg>
           </div>
         </article>
