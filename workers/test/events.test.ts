@@ -319,6 +319,7 @@ describe("events push cron and admin endpoints", () => {
       const post = (path: string, value?: unknown, bearer?: string) => admin("/admin/outlook/" + path, { method: "POST", body: JSON.stringify(value) }, bearer);
       let account = "owner-id", writes = 0, expired = false, refreshes = 0;
       let writeStatus = 202, rejectPostOnce = true;
+      const warn = vi.spyOn(console, "warn");
       const posted: {url: string; body: unknown}[] = [];
       vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
         const request = new Request(input, init), url = new URL(request.url);
@@ -339,11 +340,12 @@ describe("events push cron and admin endpoints", () => {
           return new Response(null, {status: writeStatus});
         }
         if (url.pathname.endsWith("/delta")) {
-          if (url.searchParams.has("next")) return Response.json({ value: [message], "@odata.deltaLink": delta + "?sync=1" });
+          if (url.searchParams.has("next")) return Response.json({ value: [{id:"system",receivedDateTime:"invalid"}, {id:"no-time"}, {id:"draft",isDraft:true}, {...message,from:{}}], "@odata.deltaLink": delta + "?sync=1" });
           if (url.searchParams.has("sync")) {
             if (expired) { expired = false; return Response.json({ error: { code: "syncStateNotFound" } }, {status:404}); }
             return Response.json({ value: [message, {id, "@removed": {reason: "deleted"}}], "@odata.deltaLink": delta + "?sync=2" });
           }
+          expect(request.headers.get("Prefer")).toContain("odata.maxpagesize=200");
           return Response.json({ value: [{ ...message, id: "old", receivedDateTime: "2020-01-01T00:00:00Z" }], "@odata.nextLink": delta + "?next=1" });
         }
         expect(url.pathname).toBe("/v1.0/me/messages/" + encodeURIComponent(id));
@@ -369,6 +371,7 @@ describe("events push cron and admin endpoints", () => {
       await e.poll("outlook", true);
       await e.poll("outlook", true);
       expect((await sql<{event_json:string}>("SELECT event_json FROM event_held")).map(row => JSON.parse(row.event_json))).toEqual([expect.objectContaining({source:"outlook", ref:id, title:"会议"})]);
+      expect(warn).toHaveBeenCalledWith(expect.objectContaining({ event: "outlook_delta_skipped", detail: { count: 2 } }));
       expect(JSON.stringify(await e.adminStatus())).not.toContain("?sync=");
       expect(await e.outlookRead(id)).toContain("原件正文");
 

@@ -89,7 +89,9 @@ export class EventsDO extends DurableObject<Env> {
     this.gmail = new GmailClient(this.auth);
     this.sources = new Map<string, EventSource>([["gmail", { id: "gmail", configured: () => this.auth.configured(), poll: (cursor, limit, signal) => this.gmail.events(cursor, limit, signal) }], ["github", { id: "github", configured: () => this.githubConnections.configured() }]]);
     this.outlookAuth = new OutlookAuth(this.sql, env, code => this.ctx.waitUntil(this.outlookAuthorizationLost(code)));
-    this.outlook = new OutlookMail(this.sql, this.outlookAuth);
+    this.outlook = new OutlookMail(this.sql, this.outlookAuth, count => logDiag(env, ctx, {
+      event: "outlook_delta_skipped", level: "warn", thread: "owner", detail: { count },
+    }));
     if (this.outlookAuth.available()) {
       this.sources.set("outlook", { id: "outlook", configured: () => {
         const status = this.outlookAuth.status();

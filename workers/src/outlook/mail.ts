@@ -11,10 +11,13 @@ const initial = folder + "?changeType=created&$select=id,from,subject,receivedDa
 const Link = Type.String({ minLength: 1, maxLength: 32768 });
 const Cursor = Type.Object({ link: Link, since: Type.Number(), round: Type.Number(), baseline: Type.Boolean() });
 const optionalText = Type.Optional(Type.Union([Type.String(), Type.Null()]));
+const emailAddress = Type.Object({ address: optionalText });
+const sender = Type.Object({ emailAddress: Type.Optional(Type.Union([Type.Null(), emailAddress])) });
+const tombstone = Type.Object({ "@removed": Type.Unknown() });
 const Message = Type.Object({
   id: MessageId, subject: optionalText, bodyPreview: optionalText,
-  receivedDateTime: Type.String(), isDraft: Type.Optional(Type.Boolean()),
-  from: Type.Optional(Type.Union([Type.Null(), Type.Object({ emailAddress: Type.Object({ address: optionalText }) })])),
+  receivedDateTime: optionalText, isDraft: Type.Optional(Type.Boolean()),
+  from: Type.Optional(Type.Union([Type.Null(), sender])),
   body: Type.Optional(Type.Object({ content: Type.String() })),
 });
 const Page = Type.Object({ value: Type.Array(Type.Unknown()), "@odata.nextLink": Type.Optional(Link), "@odata.deltaLink": Type.Optional(Link) });
@@ -28,7 +31,7 @@ const statusCode = (code: number) => code === 400 || code === 413 ? "outlook_inp
   : code === 404 ? "outlook_missing" : code === 429 ? "outlook_quota" : "outlook_upstream";
 
 export class OutlookMail {
-  constructor(private sql: SqlStorage, private auth: OutlookAuth) {
+  constructor(private sql: SqlStorage, private auth: OutlookAuth, private warnSkipped: (count: number) => void) {
     sql.exec("CREATE TABLE IF NOT EXISTS outlook_sends (key TEXT PRIMARY KEY, digest TEXT NOT NULL, accepted INTEGER NOT NULL)");
   }
   private async get(link: string, prefer: string, signal?: AbortSignal) {
@@ -43,7 +46,8 @@ export class OutlookMail {
   async poll(cursor: string | null, limit: number, signal: AbortSignal): Promise<PollResult> {
     const state: unknown = cursor ? JSON.parse(cursor) : { link: initial, since: this.auth.since, round: Date.now(), baseline: true };
     if (!Check(Cursor, state)) throw new Error("outlook_response");
-    const response = await this.get(state.link, 'IdType="ImmutableId", odata.maxpagesize=' + Math.min(50, limit), signal);
+    const pageSize = state.baseline ? 200 : Math.min(50, limit);
+    const response = await this.get(state.link, 'IdType="ImmutableId", odata.maxpagesize=' + pageSize, signal);
     if (!response.ok) {
       const problem = response.status >= 400 && response.status < 500
         ? await readBoundedJson(response, { maxBytes: 16384 }).catch(() => null) : null;
@@ -59,15 +63,18 @@ export class OutlookMail {
     const next = page["@odata.nextLink"], link = next ?? page["@odata.deltaLink"];
     if (!link) throw new Error("outlook_response");
     const events: ExternalEvent[] = [];
+    let skipped = 0;
     for (const item of page.value) {
-      if (Check(Type.Object({ "@removed": Type.Unknown() }), item)) continue;
-      if (!Check(Message, item)) throw new Error("outlook_response");
-      const occurredAt = Date.parse(item.receivedDateTime);
-      if (!Number.isFinite(occurredAt)) throw new Error("outlook_response");
-      if (item.isDraft || (state.baseline && occurredAt < state.since)) continue;
-      events.push({ source: "outlook", externalId: item.id, ref: item.id, occurredAt, actor: item.from?.emailAddress.address ?? "",
+      if (Check(tombstone, item)) continue;
+      if (!Check(Message, item)) { skipped++; continue; }
+      if (item.isDraft) continue;
+      const occurredAt = Date.parse(item.receivedDateTime ?? "");
+      if (!Number.isFinite(occurredAt)) { skipped++; continue; }
+      if (state.baseline && occurredAt < state.since) continue;
+      events.push({ source: "outlook", externalId: item.id, ref: item.id, occurredAt, actor: item.from?.emailAddress?.address ?? "",
         kind: "mail.received", title: item.subject || "（无主题）", summary: item.bodyPreview ?? "", labels: ["INBOX"] });
     }
+    if (skipped) this.warnSkipped(skipped);
     const checkpoint = { link: graphUrl(link), since: next ? state.since : state.round,
       round: next ? state.round : Date.now(), baseline: !!next && state.baseline };
     return { cursor: JSON.stringify(checkpoint), events, more: !!next, reset: false };
@@ -78,7 +85,7 @@ export class OutlookMail {
     if (!response.ok) { await response.body?.cancel(); throw new Error(statusCode(response.status)); }
     const mail = await readBoundedJson(response, { maxBytes: 4 * 1024 * 1024 });
     if (!Check(Message, mail) || !mail.body) throw new Error("outlook_response");
-    return JSON.stringify({ id, from: mail.from?.emailAddress.address, subject: mail.subject, at: mail.receivedDateTime, text: mail.body.content.slice(0, 8000) });
+    return JSON.stringify({ id, from: mail.from?.emailAddress?.address, subject: mail.subject, at: mail.receivedDateTime, text: mail.body.content.slice(0, 8000) });
   }
   async send(mail: Outgoing) {
     if (!Check(NewMail, mail) && !Check(Reply, mail)) throw new Error("outlook_input");
