@@ -119,7 +119,7 @@ export async function recall(database: DurableObjectSqliteDatabase, scope: strin
     // trigram 不为短于三个字符的词建立 token；转义 LIKE 通配符，避免搜索扩大成全库匹配。
     const pattern = `%${query.replace(/[\\%_]/g, "\\$&")}%`;
     rows = await database.all<MessageRow>(`SELECT * FROM messages WHERE scope = ? AND time < ?
-      AND (text LIKE ? ESCAPE '\\' OR detail LIKE ? ESCAPE '\\') ORDER BY time DESC, id DESC LIMIT ?`, scope, before, pattern, pattern, limit);
+      AND text LIKE ? ESCAPE '\\' ORDER BY time DESC, id DESC LIMIT ?`, scope, before, pattern, limit);
     summaries = await database.all<SummaryRow>(`SELECT * FROM summaries WHERE scope = ? AND period_start < ?
       AND text LIKE ? ESCAPE '\\' ORDER BY period_end DESC LIMIT ?`, scope, before, pattern, limit);
   } else {

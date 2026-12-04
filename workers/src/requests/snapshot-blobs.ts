@@ -36,7 +36,7 @@ export function ensureSnapshotBlobSchema(sql: SqlStorage): void {
       bytes INTEGER NOT NULL,
       body TEXT NOT NULL
     );
-    CREATE INDEX IF NOT EXISTS snapshot_blobs_updated ON snapshot_blobs(updated);
+    DROP INDEX IF EXISTS snapshot_blobs_updated;
     CREATE TABLE IF NOT EXISTS request_blob_refs (
       request_id TEXT NOT NULL,
       digest TEXT NOT NULL,

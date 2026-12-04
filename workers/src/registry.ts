@@ -249,10 +249,6 @@ export class RegistryDO extends DurableObject<Env> {
     });
   }
 
-  skillRuntimeAuthResolved(skill: string) {
-    for (const origin of ["qq", "web"] as const) this.resolveAlert("credential_login", "skill:" + skill, origin);
-  }
-
   mcpPermissionCatalog() {
     const config = this.mcpServers.config();
     return config.servers.filter(server => server.id !== "cua").map(server => ({
@@ -402,7 +398,6 @@ export class RegistryDO extends DurableObject<Env> {
     if (removed) {
       this.bumpSkillRevision(name);
       this.skillGrants.deleteSkill(name);
-      this.skillRuntimeAuthResolved(name);
       if (Check(SkillNameSchema, name)) {
         await this.env.SANDBOX.getByName("skill-state:" + name).skillStateClear(name);
       }

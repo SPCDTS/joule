@@ -85,9 +85,9 @@ export class ExecutionStore {
       DROP INDEX IF EXISTS requests_trace_input;
       DROP INDEX IF EXISTS tool_traces_input;
       CREATE INDEX IF NOT EXISTS tool_traces_started ON tool_traces(started);
-      CREATE INDEX IF NOT EXISTS tool_traces_thread_started ON tool_traces(thread,started);
-      CREATE INDEX IF NOT EXISTS turn_timings_received ON turn_timings(json_extract(record,'$.receivedAt'));
-      CREATE INDEX IF NOT EXISTS turn_timings_thread_received ON turn_timings(thread,json_extract(record,'$.receivedAt'));
+      DROP INDEX IF EXISTS tool_traces_thread_started;
+      DROP INDEX IF EXISTS turn_timings_received;
+      DROP INDEX IF EXISTS turn_timings_thread_received;
       CREATE TABLE IF NOT EXISTS trace_roots (
         thread TEXT NOT NULL,
         root TEXT NOT NULL,
@@ -114,7 +114,7 @@ export class ExecutionStore {
       CREATE VIEW IF NOT EXISTS agent_observations AS SELECT f.*,COALESCE(d.root_turn,f.turn) AS root,COALESCE(d.tool,'') AS dispatch
         FROM agent_facts f LEFT JOIN agent_dispatch d ON ${sameInput}`);
   }
-  ensureBackfilled() {
+  private ensureBackfilled() {
     if (this.backfilled) return;
     const meta = this.sql.exec<{ backfilled: number }>("SELECT backfilled FROM trace_roots_meta WHERE id=1").toArray()[0];
     if (!meta?.backfilled) {

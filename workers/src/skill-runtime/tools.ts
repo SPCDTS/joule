@@ -17,7 +17,6 @@ export type SkillRuntimeRegistry = Pick<
   ReturnType<Env["REGISTRY"]["getByName"]>,
   | "skillRuntimeList"
   | "skillRuntimeResolve"
-  | "skillRuntimeAuthResolved"
 >;
 export type SkillRuntimeSandbox = Pick<
   ReturnType<Env["SANDBOX"]["getByName"]>,
@@ -76,7 +75,7 @@ export async function executeResolvedSkillBash(deps: {
   command: string;
   timeoutSec?: number;
   snapshot?: SkillRuntimeSnapshot;
-  registry: Pick<SkillRuntimeRegistry, "skillRuntimeResolve" | "skillRuntimeAuthResolved">;
+  registry: Pick<SkillRuntimeRegistry, "skillRuntimeResolve">;
   stateSandbox: Pick<SkillRuntimeSandbox, "skillBash">;
   outputSandbox: Pick<SkillRuntimeSandbox, "writeObject">;
   recheckAccess(): Promise<void>;
@@ -95,9 +94,6 @@ export async function executeResolvedSkillBash(deps: {
   await deps.recheckAccess();
   await deps.registry.skillRuntimeResolve(deps.scope, deps.skill, deps.snapshot);
   const outputs = await writeSkillOutputs(deps.outputSandbox, deps.skill, outcome.outputs);
-  if (deps.scope === "owner" && !outcome.timedOut && outcome.code === 0) {
-    await deps.registry.skillRuntimeAuthResolved(deps.skill);
-  }
   return {
     ok: outcome.code === 0 && !outcome.timedOut,
     code: outcome.code,
@@ -174,7 +170,6 @@ export function skillRuntimeExtension(host: SkillRuntimeHost) {
           skill,
           files: [{ path: relativeSandboxPath(toPath), bytes }],
         });
-        await host.registry.skillRuntimeAuthResolved(skill);
         return { skill: summary.skill, revision: summary.revision, fileCount: summary.fileCount, totalBytes: summary.totalBytes };
       }),
     }),
@@ -197,7 +192,6 @@ export function skillRuntimeExtension(host: SkillRuntimeHost) {
       parameters: Type.Object({ skill: SkillNameSchema }, strict),
       execute: ({ skill }, api, context) => run(api, context, "state_clear", skill, async () => {
         const res = await host.sandbox("skill-state:" + skill).skillStateClear(skill);
-        await host.registry.skillRuntimeAuthResolved(skill);
         return { skill, ...res };
       }),
     }),

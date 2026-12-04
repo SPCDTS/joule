@@ -348,7 +348,7 @@ export class ThreadDO extends DurableObject<Env> {
     }
   }
 
-  async syncDeliveries(): Promise<void> {
+  private async syncDeliveries(): Promise<void> {
     await this.initialize();
     for (const row of await this.database.all<{ id: string }>("SELECT id FROM outgoing_intents WHERE state IN ('queued','sending','unknown') ORDER BY rowid LIMIT 10")) {
       const receipt = await this.env.BRIDGE.getByName("napcat").delivery(row.id);
@@ -494,7 +494,7 @@ export class ThreadDO extends DurableObject<Env> {
 
   private async admit({ harness, root, mcp, syncSchedule }: Runtime, row: InboundRow): Promise<Submission> {
     await syncSchedule(isWebAdmin(row) || row.kind === "schedule");
-    if (mcp) await mcp.syncConfig(await this.env.REGISTRY.getByName("main").mcpConfig(await this.namespace()));
+    await mcp.syncConfig(await this.env.REGISTRY.getByName("main").mcpConfig(await this.namespace()));
     if (row.persona_text === null) await this.database.run("UPDATE inbound SET persona_text=? WHERE message_id=? AND persona_text IS NULL", (await this.env.REGISTRY.getByName("main").persona()).text, row.message_id);
     let whenBusy = row.when_busy;
     if (!whenBusy) {
@@ -913,7 +913,7 @@ export class ThreadDO extends DurableObject<Env> {
   }
 
   /** 子 agent 的汇报：作为 kind=subagent 的输入入队，归 chat 档、排在当前回合之后、不进消息库、不参与记忆抽取。 */
-  async subagentReport(report: SubagentReport): Promise<"accepted" | "duplicate" | "ignored"> {
+  private async subagentReport(report: SubagentReport): Promise<"accepted" | "duplicate" | "ignored"> {
     await this.initialize();
     const source = await this.database.get<{ generation: number | null }>("SELECT json_extract(origin_json, '$.generation') AS generation FROM subagents WHERE id=?", report.subagentId);
     if (!source || (source.generation ?? 0) !== await this.sessionGeneration()) return "ignored";
@@ -1314,7 +1314,7 @@ export class ThreadDO extends DurableObject<Env> {
   }
   async subagentMcp(id: string, call: { name: string; args: unknown; operationId: string }): ReturnType<SubagentCapabilityHost["subagentMcp"]> {
     const access = await this.validateSubagentAccess(id), { mcp } = await this.open();
-    if (!access?.capabilities.mcp || !mcp) return { isError: true, output: [{ type: "text", text: "delegation_denied" }] };
+    if (!access?.capabilities.mcp) return { isError: true, output: [{ type: "text", text: "delegation_denied" }] };
     return mcp.invoke({ ...call, operationId: "sub:" + id + ":" + call.operationId, snapshot: access.capabilities.mcp },
       async () => (await this.validateSubagentAccess(id))?.authority);
   }

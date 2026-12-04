@@ -138,7 +138,7 @@ export class RequestsDO extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS tool_traces (id TEXT PRIMARY KEY, thread TEXT NOT NULL, turn_id TEXT NOT NULL, call_id TEXT NOT NULL,
         started INTEGER NOT NULL, revision INTEGER NOT NULL, record TEXT NOT NULL, payload TEXT, bytes INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS tool_traces_turn ON tool_traces(thread,turn_id);
-      CREATE INDEX IF NOT EXISTS tool_traces_turn_call ON tool_traces(thread,turn_id,call_id);
+      DROP INDEX IF EXISTS tool_traces_turn_call;
       CREATE INDEX IF NOT EXISTS tool_traces_running_idx ON tool_traces(started) WHERE json_extract(record,'$.status') = 'running';
       CREATE INDEX IF NOT EXISTS tool_traces_actor_turn_running ON tool_traces(thread, COALESCE(json_extract(record,'$.actor'),'thread'), turn_id) WHERE json_extract(record,'$.status') = 'running';
       CREATE TABLE IF NOT EXISTS agent_activity (thread TEXT NOT NULL, actor TEXT NOT NULL, updated INTEGER NOT NULL,

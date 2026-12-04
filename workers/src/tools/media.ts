@@ -25,11 +25,6 @@ export type MediaDeps = {
   log?: MediaLog;
 };
 const text = (value: string, isError = false): ToolExecutionResult => ({ ...(isError ? { isError } : {}), output: [{ type: "text", text: value }] });
-function base64(bytes: Uint8Array): string {
-  let binary = "";
-  for (let at = 0; at < bytes.length; at += 0x8000) binary += String.fromCharCode(...bytes.subarray(at, at + 0x8000));
-  return btoa(binary);
-}
 const recallFields = { message_id: Type.String({ minLength: 1, maxLength: 512 }), ordinal: Type.Optional(Type.Integer({ minimum: 1, maximum: 100 })) };
 const pathEncoder = new TextEncoder();
 function attachmentPath(path: string): string {
@@ -62,7 +57,7 @@ export function createMediaExtension(deps: MediaDeps) {
         : detail.code === "media_access_denied" ? "本回合无权访问媒体或发送附件。"
         : detail.code === "media_not_found" ? "本会话这条消息没有可访问的附件。"
         : detail.code === "attachment_path_ambiguous" ? "指定文件路径时请用 ordinal 选择一个附件。"
-        : detail.code === "workspace_conflict" ? "目标路径已有其他内容，请为附件选择其他路径。"
+        : detail.code === "workspace_conflict" ? "沙箱运行时已重置，请重试保存附件。"
         : "附件访问失败；请按错误码与诊断编号排查。";
       return text(`${detail.code}：${message}（traceId: ${trace.id}）`, true);
     }
@@ -97,7 +92,7 @@ export function createMediaExtension(deps: MediaDeps) {
           const asset = ref ?? await itemTrace.run("store", () => repository.put({ bytes, name, mime, kind }));
           output.push({ type: "text", text: JSON.stringify(asset) });
         }
-        if (kind === "image") output.push({ type: "image", data: base64(bytes), mimeType: mime });
+        if (kind === "image") output.push({ type: "image", data: Buffer.from(bytes).toString("base64"), mimeType: mime });
       }
       return { output };
     }),

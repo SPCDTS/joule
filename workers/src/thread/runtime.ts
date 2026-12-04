@@ -62,7 +62,7 @@ const REPLY_GUARD_PROMPT = "系统提示：你刚才直接输出的文字用户�
 const EVENT_MODEL_TOOLS = new Set(["send_message", "qq_context", "mem_search", "gmail_search", "gmail_read", "outlook_read", "mail_list", "mail_read", "web_page", "read_skill",
   "codemode"]);
 
-export type Runtime = { harness: Harness; root: Conversation; registry: Registry; selection: ModelSelection; profile: ToolProfile; syncSchedule(privileged: boolean): Promise<void>; mcp?: ThreadMcp; recovered: boolean; switchCompactKeepTokens?: number; flushTelemetry(): Promise<void>; clearTraceBinding(): void };
+export type Runtime = { harness: Harness; root: Conversation; registry: Registry; selection: ModelSelection; profile: ToolProfile; syncSchedule(privileged: boolean): Promise<void>; mcp: ThreadMcp; recovered: boolean; switchCompactKeepTokens?: number; flushTelemetry(): Promise<void>; clearTraceBinding(): void };
 
 /** 装配模块只能使用显式宿主能力；执行状态、准入队列和 alarm 仍由 ThreadDO 拥有。 */
 export interface ThreadRuntimeHost {
@@ -492,7 +492,7 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
     return host.mcpAuthority(input);
   }, await host.env.REGISTRY.getByName("main").mcpConfig(memory.ns), { scope: memory.ns, callerNamespace: host.ctx.id.toString(),
     current: (id, digest) => host.env.REGISTRY.getByName("main").mcpServerCurrent(id, digest) });
-  await mcp?.restore();
+  await mcp.restore();
   if (memory.ns === "owner") registry.install(createMcpManagementExtension(host.env, ownerMayManage,
     async refresh => { await mcp.syncConfig(await host.env.REGISTRY.getByName("main").mcpConfig(memory.ns)); if (refresh) await mcp.refreshAll(); },
     change => host.audit("mcp_management", { ...change, source: "agent" })));
@@ -532,12 +532,11 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
   if (!persistedAgent.persisted) await root.configure(modelChange(selection), context);
   const agentDoc = await harness.snapshot(AgentDoc, root.id, context);
   if (agentDoc?.modelTools !== undefined) await root.configure({ modelTools: null }, context);
-  const runtime: Runtime = { harness, root, registry, selection: persistedAgent.selection, profile: "chat", syncSchedule, mcp, recovered: false, flushTelemetry: () => trace.sink.flush(), clearTraceBinding: () => trace.clearBinding() };
+  const runtime: Runtime = { harness, root, registry, selection: persistedAgent.selection, profile: savedProfile, syncSchedule, mcp, recovered: false, flushTelemetry: () => trace.sink.flush(), clearTraceBinding: () => trace.clearBinding() };
   runtimeRef = runtime;
-  await applyToolProfile(runtime, savedProfile, host.ctx.storage);
   // 快照先装配，远端离线不阻塞 Harness 恢复；首次执行仍强制核对完整目录。
-  if (mcp) host.ctx.waitUntil(mcp.refreshAll().then(() => {}));
+  host.ctx.waitUntil(mcp.refreshAll().then(() => {}));
   // 只读打开保持暂停；提交、等待与恢复都由 alarm 进入，不能在查看历史时启动模型。
-  void harness.closed.then(async () => { host.closed(); await codemode.close(); await mcp?.close(); });
+  void harness.closed.then(async () => { host.closed(); await codemode.close(); await mcp.close(); });
   return runtime;
 }
