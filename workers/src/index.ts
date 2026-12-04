@@ -4,7 +4,7 @@ import { finishCuaSetup } from "./cua/setup";
 import { registerReverse } from "./mcp/reverse-route";
 import { handleMediaRequest } from "./media/routes";
 import { authenticated, authenticatedAdmin } from "./auth";
-import { ICON_SVG, JOULE_PNG_BASE64, LANDING_APP_JS, LANDING_PAGE_HTML } from "./admin/app.generated";
+import { JOULE_PNG_BASE64, LANDING_APP_JS, LANDING_PAGE_HTML } from "./admin/app.generated";
 import { API_HEADERS } from "./admin/http";
 import { handleAdmin } from "./admin/routes";
 
@@ -77,15 +77,6 @@ export default {
         headers: {
           "Content-Type": "image/png",
           "Cache-Control": "public, max-age=3600",
-          "X-Content-Type-Options": "nosniff",
-        },
-      });
-    }
-    if (request.method === "GET" && (path === "/icon.svg" || path === "/favicon.svg")) {
-      return new Response(ICON_SVG, {
-        headers: {
-          "Content-Type": "image/svg+xml; charset=utf-8",
-          "Cache-Control": "public, max-age=300",
           "X-Content-Type-Options": "nosniff",
         },
       });
