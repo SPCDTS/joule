@@ -41,7 +41,7 @@ export async function maintenanceStatus(db: SqliteDatabase, kv: Pick<DurableObje
 }
 
 /** 逐线程、逐 job 串行 RPC；owner 线程始终纳入维护，任何一次失败只记分类，不影响其他线程与后续 job。 */
-export async function runMaintenance(env: Env, now: number): Promise<void> {
+export async function runMaintenance(env: Env, now: number, ctx?: { waitUntil(promise: Promise<unknown>): void }): Promise<void> {
   const registered = await env.BRIDGE.getByName("napcat").threadKeys();
   const keys = registered.includes("owner") ? registered : [...registered, "owner"];
   for (const key of keys) {
@@ -50,7 +50,7 @@ export async function runMaintenance(env: Env, now: number): Promise<void> {
       try {
         console.log({ event: "maintenance", thread: key, ...await thread.maintain({ kind, now }) });
       } catch (error) {
-        logDiag(env, undefined, { event: "maintenance_failed", subsystem: "maintenance", thread: key, error, detail: { kind } });
+        logDiag(env, ctx, { event: "maintenance_failed", subsystem: "maintenance", thread: key, error, detail: { kind } });
       }
     }
   }

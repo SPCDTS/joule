@@ -84,7 +84,7 @@ export class ThreadDO extends DurableObject<Env> {
   private idleWait?: Promise<void>;
   private switchCompacting?: Promise<void>;
   private readonly skills = new SkillCatalog(() => this.env.REGISTRY.getByName("main"));
-  private readonly subagents = new ParentSubagents({ db: this.database, env: this.env, thread: () => this.namespace(),
+  private readonly subagents = new ParentSubagents({ db: this.database, env: this.env, ctx: this.ctx, thread: () => this.namespace(),
     communicate: (to, text, seed, identity, ticket, childModel, childSteer) =>
       this.sendAgentMessage({ to, text, ...(childModel ? { childModel } : {}), ...(childSteer ? { childSteer: true as const } : {}) }, seed, undefined, identity, ticket),
     reserveCommunication: (args, seed, at, generation) => this.reserveAgentMessage(args, seed, at, generation),

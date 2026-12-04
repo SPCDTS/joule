@@ -23,12 +23,16 @@ export type SandboxTelemetry = {
   execCount: number;
   timeoutCount: number;
   scratchRestoreFailures?: number;
+  lastScratchRestoreFailureAt?: number | null;
   outExportFailures?: number;
+  lastOutExportFailureAt?: number | null;
 };
 const TELEMETRY_KEY = "sandbox:telemetry";
 const EMPTY_TELEMETRY: SandboxTelemetry = {
   bootCount: 0, lastBootMs: null, lastBootAt: null, exitCount: 0, lastExitAt: null, lastExitCode: null,
-  execCount: 0, timeoutCount: 0, scratchRestoreFailures: 0, outExportFailures: 0,
+  execCount: 0, timeoutCount: 0,
+  scratchRestoreFailures: 0, lastScratchRestoreFailureAt: null,
+  outExportFailures: 0, lastOutExportFailureAt: null,
 };
 
 /** 一个 DO 拥有一个持久工作区；容器只提供临时执行环境，空闲销毁不删除 R2 manifest。 */
@@ -73,9 +77,10 @@ export class SandboxDO extends DurableObject<Env> {
     onScratchChanged: () => this.reconcileAlarm(),
     onDiag: input => { logDiag(this.env, this.ctx, { subsystem: "sandbox", actor: this.alertScope(), ...input }); },
     onTelemetryEvent: kind => {
+      const at = Date.now();
       this.ctx.waitUntil(this.updateTelemetry(t => kind === "scratch_restore_failed"
-        ? { ...t, scratchRestoreFailures: (t.scratchRestoreFailures ?? 0) + 1 }
-        : { ...t, outExportFailures: (t.outExportFailures ?? 0) + 1 }).catch(() => {}));
+        ? { ...t, scratchRestoreFailures: (t.scratchRestoreFailures ?? 0) + 1, lastScratchRestoreFailureAt: at }
+        : { ...t, outExportFailures: (t.outExportFailures ?? 0) + 1, lastOutExportFailureAt: at }).catch(() => {}));
     },
   });
   private readonly skillState = new SkillStateManager({
@@ -166,9 +171,11 @@ export class SandboxDO extends DurableObject<Env> {
     this.ready = true;
     if (booting) {
       const now = Date.now(), bootMs = Math.max(0, now - bootStarted);
+      const legacyScope = "sandbox:" + this.ctx.id.toString();
       this.ctx.waitUntil(Promise.all([
         this.updateTelemetry(t => ({ ...t, bootCount: t.bootCount + 1, lastBootMs: bootMs, lastBootAt: now })),
         this.env.REGISTRY.getByName("main").resolveAlert("sandbox_error", scope, "web"),
+        ...(legacyScope !== scope ? [this.env.REGISTRY.getByName("main").resolveAlert("sandbox_error", legacyScope, "web")] : []),
       ]).catch(() => {}));
     }
     return container;

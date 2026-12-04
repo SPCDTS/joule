@@ -15,7 +15,13 @@ export function accessRoutes():AdminRoute[]{return [
   {method:"GET",path:"/admin/persona",handle:async({env})=>json(await env.REGISTRY.getByName("main").persona())},
   {method:"PUT",path:"/admin/persona",handle:async({env,request})=>{
     const input=await read(request,Type.Object({text:Type.String({maxLength:65536}),expected:Type.String({minLength:1,maxLength:100})},strict));
-    const result=await env.REGISTRY.getByName("main").setPersona(input.text,input.expected);return json(result,result.ok?200:409);
+    let result;
+    try { result=await env.REGISTRY.getByName("main").setPersona(input.text,input.expected); }
+    catch (error) {
+      if (error instanceof Error && error.message.includes("invalid_persona")) throw new HttpError(400, "invalid_persona");
+      throw error;
+    }
+    return json(result,result.ok?200:409);
   }},
   {method:"GET",path:"/admin/ops-settings",handle:async({env})=>json(await env.REGISTRY.getByName("main").opsSettings())},
   {method:"PUT",path:"/admin/ops-settings",handle:async({env,request})=>{
@@ -43,7 +49,13 @@ export function accessRoutes():AdminRoute[]{return [
   {method:"GET",path:/^\/admin\/deliveries\/(?<id>.+)$/,handle:async({env,params})=>{
     const delivery=await env.BRIDGE.getByName("napcat").delivery(params.id!);return delivery?json(delivery):json({error:"not_found"},404);
   }},
-  {method:"POST",path:/^\/admin\/deliveries\/(?<id>.+)\/reconcile$/,handle:async({env,params})=>json(await env.BRIDGE.getByName("napcat").reconcile(params.id!))},
+  {method:"POST",path:/^\/admin\/deliveries\/(?<id>.+)\/reconcile$/,handle:async({env,params})=>{
+    try { return json(await env.BRIDGE.getByName("napcat").reconcile(params.id!)); }
+    catch (error) {
+      if (error instanceof Error && error.message.includes("delivery_not_found")) throw new HttpError(404, "not_found");
+      throw error;
+    }
+  }},
   {method:"POST",path:/^\/admin\/skills\/(?<name>[^/]{1,128})\/publish$/,handle:async({env,params,request})=>{
     const input=await read(request,Type.Object({markdown:Type.String(),files:Type.Optional(Type.Record(Type.String(),Type.String())),expected:Type.String({minLength:1,maxLength:100})},strict));
     let skill;

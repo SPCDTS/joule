@@ -236,5 +236,42 @@ describe("registry access and configuration",()=>{
     expect(failRes.status).toBe(500);
     expect(await failRes.json()).toEqual({error:"internal"});
     await expect.poll(async()=>(await env.REQUESTS.getByName("main").queryLogs({event:"admin_failed",limit:5})).logs.length).toBe(1);
+
+    const missingReconcile=await worker.fetch(new Request("https://test/admin/deliveries/missing-id/reconcile",{method:"POST",headers:{Authorization:`Bearer ${token}`}}),{...env,ADMIN_TOKEN:token});
+    expect(missingReconcile.status).toBe(404);
+    expect(await missingReconcile.json()).toEqual({error:"not_found"});
+
+    const oversizePersona=await worker.fetch(new Request("https://test/admin/persona",{
+      method:"PUT",headers:{Authorization:`Bearer ${token}`,"Content-Type":"application/json"},
+      body:JSON.stringify({text:"中".repeat(22000),expected:"0"}),
+    }),{...env,ADMIN_TOKEN:token});
+    expect(oversizePersona.status).toBe(400);
+    expect(await oversizePersona.json()).toEqual({error:"invalid_persona"});
+  });
+
+  it("auto-closes OAuth model_auth alerts on credential save and re-opens on new credential version",async()=>{
+    const cred1={type:"oauth" as const,access:"a1",refresh:"r1",expires:Date.now()+3600_000};
+    const l1=await registry().credentialAcquire("openai-codex");
+    await registry().credentialSettle("openai-codex",l1.lease,l1.updatedAt,cred1);
+    const l2=await registry().credentialAcquire("openai-codex");
+    const v1=l2.updatedAt;
+    await registry().credentialSettle("openai-codex",l2.lease,l2.updatedAt,undefined,{at:Date.now(),kind:"http",status:401,format:"json",oauthCode:"invalid_grant",challenge:false});
+    expect(await registry().activeAlerts(10)).toEqual([
+      expect.objectContaining({kind:"model_auth",scope:"openai-codex",episode:`${v1}:invalid_grant`}),
+    ]);
+
+    // 保存新凭据时自动关闭 model_auth 告警。
+    const l3=await registry().credentialAcquire("openai-codex");
+    await registry().credentialSettle("openai-codex",l3.lease,l3.updatedAt,{...cred1,access:"a2"});
+    expect(await registry().activeAlertCount()).toBe(0);
+
+    // 换用新凭据后即使出现同一 oauthCode，也因版本号变化而重新触发活跃告警。
+    const l4=await registry().credentialAcquire("openai-codex");
+    const v2=l4.updatedAt;
+    expect(v2).not.toBe(v1);
+    await registry().credentialSettle("openai-codex",l4.lease,l4.updatedAt,undefined,{at:Date.now(),kind:"http",status:401,format:"json",oauthCode:"invalid_grant",challenge:false});
+    expect(await registry().activeAlerts(10)).toEqual([
+      expect.objectContaining({kind:"model_auth",scope:"openai-codex",episode:`${v2}:invalid_grant`}),
+    ]);
   });
 });

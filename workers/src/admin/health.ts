@@ -4,6 +4,7 @@ import { threadView } from "./read-views";
 export type HealthState = "ready" | "degraded" | "unavailable";
 export const HEALTH_TIMEOUT_MS = 3_000;
 const R2_PROBE_TTL_MS = 300_000;
+const SANDBOX_RECENT_FAILURE_MS = 15 * 60 * 1000;
 
 let cachedR2Probe: { checkedAt: number; state: HealthState } | undefined;
 
@@ -72,8 +73,14 @@ export async function healthReport(env: Env, options: { timeoutMs?: number } = {
     probeR2(env, timeoutMs),
   ]);
 
-  const sandboxIssue = "exitCount" in sandbox
-    && (sandbox.exitCount > 0 || (sandbox.scratchRestoreFailures ?? 0) > 0 || (sandbox.outExportFailures ?? 0) > 0);
+  const now = Date.now();
+  const sandboxExitedUnrecovered = "lastExitAt" in sandbox
+    && sandbox.lastExitAt !== null
+    && (sandbox.lastBootAt === null || sandbox.lastExitAt > sandbox.lastBootAt);
+  const sandboxRecentStorageFailure =
+    ("lastScratchRestoreFailureAt" in sandbox && typeof sandbox.lastScratchRestoreFailureAt === "number" && now - sandbox.lastScratchRestoreFailureAt < SANDBOX_RECENT_FAILURE_MS)
+    || ("lastOutExportFailureAt" in sandbox && typeof sandbox.lastOutExportFailureAt === "number" && now - sandbox.lastOutExportFailureAt < SANDBOX_RECENT_FAILURE_MS);
+  const sandboxIssue = sandboxExitedUnrecovered || sandboxRecentStorageFailure;
   const components = {
     worker: "ready",
     bridge: bridge === undefined ? "unavailable" : bridge.connected ? ((bridge.sendRules?.length ?? 0) > 0 ? "degraded" : "ready") : "degraded",
@@ -94,7 +101,7 @@ export async function healthReport(env: Env, options: { timeoutMs?: number } = {
   const { threads, sendRules, ...connection } = bridge ?? { threads: null, sendRules: null, error: "unavailable" };
   return {
     overall,
-    sampledAt: Date.now(),
+    sampledAt: now,
     components,
     commit: env.JOULE_COMMIT,
     bridge: connection,

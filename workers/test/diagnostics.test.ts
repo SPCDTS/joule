@@ -7,6 +7,7 @@ import worker from "../src/index";
 import { classifyError, logDiag, resetDiagRateLimiterForTest, type DiagRecord } from "../src/shared/diagnostics";
 import { healthReport, resetHealthProbeCacheForTest } from "../src/admin/health";
 import { WorkspaceManager } from "../src/sandbox/workspace";
+import { SandboxDO } from "../src/sandbox/do";
 import { SkillStateManager } from "../src/skill-runtime/state";
 import { TokenVault } from "../src/mcp/crypto";
 import { safeError } from "../src/mcp/connection";
@@ -174,6 +175,15 @@ describe("diagnostics core", () => {
       });
       expect(warnSpy).toHaveBeenCalledTimes(6);
       expect(nextWindow.suppressedCount).toBe(3);
+
+      // 验证 extractSite() 跳过异常首行并先做凭据检测再截断。
+      const spoofedErr = new Error("bad input at src/spoofed.ts:99");
+      spoofedErr.stack = "Error: bad input at src/spoofed.ts:99\n    at realHandler (file:///repo/workers/src/real.ts:42:5)";
+      expect(logDiag(undefined, undefined, { event: "sandbox_site_check", error: spoofedErr }).site).toBe("src/real.ts:42");
+
+      const secretTailErr = new Error("opaque");
+      secretTailErr.stack = `Error: opaque\n    at hidden (file:///repo/workers/src/${"a".repeat(120)}/sk-proj-1234567890abcdefghijklmnop.ts:1:1)\n    at safe (file:///repo/workers/src/safe.ts:7:1)`;
+      expect(logDiag(undefined, undefined, { event: "sandbox_secret_site_check", error: secretTailErr }).site).toBe("src/safe.ts:7");
     });
   
     it("Worker tail 仅捕获非 ok 平台终态、跳过 consumedEvents 自身事件并限制单批数量", async () => {
@@ -518,6 +528,37 @@ describe("diagnostics core", () => {
         expect(telemetryKinds).toEqual(["scratch_restore_failed", "out_export_failed"]);
         expect(workspaceDiags).toEqual(["workspace_scratch_restore_failed", "workspace_out_export_failed"]);
 
+        // output_limit 属于调用方配额拒绝，只记 warn 诊断而不累加基础设施 outExportFailures 遥测。
+        const quotaDiags: string[] = [];
+        const quotaTelemetry: string[] = [];
+        const quotaManager = new WorkspaceManager({
+          workspace: "workspace:quota-test",
+          bucket: env.ASSETS,
+          storage: state.storage,
+          runtime: {
+            exec: async () => ({ stdout: "", stderr: "", code: 0, timedOut: false, truncated: false, outError: "output_limit" }),
+            readFile: async () => ({ text: "", startLine: 1, endLine: 0, totalLines: 0, returnedLines: 0, truncated: false }),
+            writeFile: async () => ({ bytes: 0 }),
+            editFile: async () => ({ replaced: 0 }),
+            mkdir: async () => {},
+            remove: async () => {},
+            list: async () => [],
+            readBlob: async () => new Uint8Array(),
+            snapshot: async () => ({ files: [], directories: [], totalBytes: 0 }),
+            restore: async () => {},
+          },
+          runtimeReady: () => true,
+          resetRuntime: async () => false,
+          onDiag: entry => { quotaDiags.push(entry.event); },
+          onTelemetryEvent: kind => { quotaTelemetry.push(kind); },
+        });
+        expect(await quotaManager.run({ operationId: "op-quota-out", operation: { kind: "exec", command: "echo big" } })).toMatchObject({
+          status: "failed",
+          error: "output_limit",
+        });
+        expect(quotaDiags).toEqual(["workspace_out_export_failed"]);
+        expect(quotaTelemetry).toEqual([]);
+
         const skillDiags: string[] = [];
         const skillManager = new SkillStateManager({
           workspaceId: "skill:test",
@@ -554,6 +595,31 @@ describe("diagnostics core", () => {
         expect(skillRes.stdout).toBe("ok");
         expect(skillDiags).toEqual(["skill_dir_cache_restore_failed", "skill_dir_cache_save_failed"]);
       });
+
+      // 4. 验证 sandbox 健康状态在重启或超出时间窗后可自愈，不被历史累计计数永久锁死在 degraded。
+      const sandboxSpy = vi.spyOn(SandboxDO.prototype, "telemetry");
+      sandboxSpy.mockResolvedValueOnce({
+        status: "stopped", bootCount: 1, lastBootMs: 100, lastBootAt: 1000,
+        exitCount: 1, lastExitAt: 2000, lastExitCode: "oom", execCount: 0, timeoutCount: 0,
+        scratchRestoreFailures: 0, lastScratchRestoreFailureAt: null, outExportFailures: 0, lastOutExportFailureAt: null,
+      });
+      expect((await healthReport(env)).components.sandbox).toBe("degraded");
+
+      sandboxSpy.mockResolvedValueOnce({
+        status: "stopped", bootCount: 2, lastBootMs: 100, lastBootAt: 3000,
+        exitCount: 1, lastExitAt: 2000, lastExitCode: "oom", execCount: 0, timeoutCount: 0,
+        scratchRestoreFailures: 1, lastScratchRestoreFailureAt: Date.now() - 20 * 60 * 1000,
+        outExportFailures: 2, lastOutExportFailureAt: Date.now() - 20 * 60 * 1000,
+      });
+      expect((await healthReport(env)).components.sandbox).toBe("ready");
+
+      sandboxSpy.mockResolvedValueOnce({
+        status: "stopped", bootCount: 2, lastBootMs: 100, lastBootAt: 3000,
+        exitCount: 1, lastExitAt: 2000, lastExitCode: "oom", execCount: 0, timeoutCount: 0,
+        scratchRestoreFailures: 0, lastScratchRestoreFailureAt: null,
+        outExportFailures: 1, lastOutExportFailureAt: Date.now() - 60_000,
+      });
+      expect((await healthReport(env)).components.sandbox).toBe("degraded");
     });
   });
 });

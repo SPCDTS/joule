@@ -11,6 +11,7 @@ export type CredentialLease = { lease: string; updatedAt: number | null; credent
 type Row = { provider_id: string; credential_enc: string; updated_at: number; meta_json: string };
 // pi-ai 的刷新有 15 秒超时；持锁的 Thread 中途被驱逐时，Registry 最迟在这之后放开锁。
 const LEASE_MS = 30_000;
+const normalizedProvider = (providerId: string) => providerId.startsWith("chatgpt:") ? "openai-codex" : providerId;
 
 function metaOf(credential: Credential): CredentialMeta {
   if (credential.type === "api_key") return { type: "api_key" };
@@ -30,7 +31,8 @@ export class SqlCredentialStore implements CredentialStore {
   constructor(
     private readonly sql: SqlStorage,
     private readonly vault: TokenVault,
-    private readonly onRefreshFailure?: (provider: string, failure: RefreshFailure) => void,
+    private readonly onRefreshFailure?: (provider: string, failure: RefreshFailure, expectedUpdatedAt: number | null) => void,
+    private readonly onCredentialSaved?: (provider: string) => void,
   ) {}
 
   private row(providerId: string): Row | undefined {
@@ -44,6 +46,7 @@ export class SqlCredentialStore implements CredentialStore {
     // updated_at 是租约的 CAS 版本号，同一毫秒内的两次写入也必须不同。
     this.sql.exec("INSERT OR REPLACE INTO model_credentials VALUES (?, ?, ?, ?)", providerId, encrypted,
       Math.max(Date.now(), (previous?.updated_at ?? 0) + 1), JSON.stringify(metaOf(credential)));
+    this.onCredentialSaved?.(normalizedProvider(providerId));
   }
   private async lock(providerId: string): Promise<() => void> {
     const previous = this.queues.get(providerId) ?? Promise.resolve();
@@ -107,9 +110,9 @@ export class SqlCredentialStore implements CredentialStore {
     const meta: CredentialMeta = JSON.parse(row.meta_json);
     this.sql.exec("UPDATE model_credentials SET meta_json = ? WHERE provider_id = ? AND updated_at = ?",
       JSON.stringify({ ...meta, refreshFailure: failure }), providerId, expectedUpdatedAt);
-    const provider = providerId.startsWith("chatgpt:") ? "openai-codex" : providerId;
+    const provider = normalizedProvider(providerId);
     console.error({ event: "model_oauth_refresh_failed", provider, ...failure });
-    this.onRefreshFailure?.(provider, failure);
+    this.onRefreshFailure?.(provider, failure, expectedUpdatedAt);
   }
   private end(lease: string): void {
     const release = this.leases.get(lease);

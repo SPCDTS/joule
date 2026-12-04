@@ -507,7 +507,7 @@ export class WorkspaceManager {
   private async collectExecOutputs(exec: ExecResult): Promise<ExecResult> {
     if (exec.timedOut || exec.code === null) return exec;
     if (exec.outError) {
-      this.deps.onTelemetryEvent?.("out_export_failed");
+      if (exec.outError !== "output_limit") this.deps.onTelemetryEvent?.("out_export_failed");
       this.diag({ level: "warn", event: "workspace_out_export_failed", code: exec.outError });
       throw new Error(exec.outError);
     }
@@ -517,7 +517,6 @@ export class WorkspaceManager {
       return clean;
     }
     if (items.length > OUT_MAX_FILES) {
-      this.deps.onTelemetryEvent?.("out_export_failed");
       this.diag({ level: "warn", event: "workspace_out_export_failed", code: "output_limit" });
       throw new Error("output_limit");
     }
@@ -526,7 +525,6 @@ export class WorkspaceManager {
       relativeWorkPath(item.path);
       totalBytes += item.bytes;
       if (item.bytes > FILE_MAX_BYTES || totalBytes > OUT_MAX_TOTAL_BYTES) {
-        this.deps.onTelemetryEvent?.("out_export_failed");
         this.diag({ level: "warn", event: "workspace_out_export_failed", code: "output_limit" });
         throw new Error("output_limit");
       }

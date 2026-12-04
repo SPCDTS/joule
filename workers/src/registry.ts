@@ -63,35 +63,43 @@ export class RegistryDO extends DurableObject<Env> {
   }));
   private readonly locks = new Map<string, Promise<unknown>>();
   private readonly access = new Map<string, Promise<string | undefined>>();
-  private readonly credentials = new SqlCredentialStore(this.ctx.storage.sql, this.vault, (provider, failure) => {
-    const status = "status" in failure ? failure.status : undefined;
-    const oauthCode = "oauthCode" in failure ? failure.oauthCode : undefined;
-    const requestId = "requestId" in failure ? failure.requestId : undefined;
-    const { record, dropped } = createDiagRecord({
-      event: "model_oauth_refresh_failed",
-      subsystem: "model",
-      code: oauthCode ?? failure.kind,
-      ...(status !== undefined ? { status } : {}),
-      detail: {
-        provider,
-        ...(oauthCode ? { oauthCode } : {}),
-        ...(requestId ? { requestId } : {}),
-      },
-    });
-    if (!dropped) {
-      this.ctx.waitUntil(this.env.REQUESTS.getByName("main").recordDiag(record).catch(() => {}));
-    }
-    if (refreshNeedsReauth(failure) || status === 401 || status === 403) {
-      this.alertStore.record({
-        kind: "model_auth",
-        scope: provider,
-        origin: "qq",
-        episode: oauthCode ?? failure.kind,
-        message: `${provider} 模型凭据刷新失败，请在管理面板检查模型登录与凭据。`,
+  private readonly credentials = new SqlCredentialStore(
+    this.ctx.storage.sql,
+    this.vault,
+    (provider, failure, expectedUpdatedAt) => {
+      const status = "status" in failure ? failure.status : undefined;
+      const oauthCode = "oauthCode" in failure ? failure.oauthCode : undefined;
+      const requestId = "requestId" in failure ? failure.requestId : undefined;
+      const { record, dropped } = createDiagRecord({
+        event: "model_oauth_refresh_failed",
+        subsystem: "model",
+        code: oauthCode ?? failure.kind,
+        ...(status !== undefined ? { status } : {}),
+        detail: {
+          provider,
+          ...(oauthCode ? { oauthCode } : {}),
+          ...(requestId ? { requestId } : {}),
+        },
       });
-      this.ctx.waitUntil(this.opsTick().catch(() => {}));
-    }
-  });
+      if (!dropped) {
+        this.ctx.waitUntil(this.env.REQUESTS.getByName("main").recordDiag(record).catch(() => {}));
+      }
+      if (refreshNeedsReauth(failure) || status === 401 || status === 403) {
+        this.alertStore.record({
+          kind: "model_auth",
+          scope: provider,
+          origin: "qq",
+          episode: `${expectedUpdatedAt ?? 0}:${oauthCode ?? failure.kind}`,
+          message: `${provider} 模型凭据刷新失败，请在管理面板检查模型登录与凭据。`,
+        });
+        this.ctx.waitUntil(this.opsTick().catch(() => {}));
+      }
+    },
+    provider => {
+      this.resolveAlert("model_auth", provider, "qq");
+      this.resolveAlert("model_auth", provider, "web");
+    },
+  );
   private readonly catalogCommands: (() => Promise<void>)[] = [];
   private readonly chatgpt = new ChatGPTAccounts(this.ctx.storage.sql, this.vault, this.credentials, credential => this.catalogOnAlarm(() => fetchCatalog(credential)));
   private readonly models = openModels(this.env, this.chatgpt.store);
@@ -651,9 +659,19 @@ export class RegistryDO extends DurableObject<Env> {
   }
   codexLoginStart(accountId?: string) { return this.chatgpt.start(accountId); }
   codexLoginBegin(ticket: string, port: number) { return this.chatgpt.begin(ticket, port); }
-  codexLoginComplete(ticket: string, callbackUrl: string, tokens: unknown) { return this.chatgpt.complete(ticket, callbackUrl, tokens); }
+  async codexLoginComplete(ticket: string, callbackUrl: string, tokens: unknown) {
+    const result = await this.chatgpt.complete(ticket, callbackUrl, tokens);
+    this.resolveAlert("model_auth", CODEX_PROVIDER, "qq");
+    this.resolveAlert("model_auth", CODEX_PROVIDER, "web");
+    return result;
+  }
   codexLogout() { return this.chatgpt.logout(); }
-  codexSelect(accountId: string) { return this.chatgpt.select(accountId); }
+  async codexSelect(accountId: string) {
+    const result = await this.chatgpt.select(accountId);
+    this.resolveAlert("model_auth", CODEX_PROVIDER, "qq");
+    this.resolveAlert("model_auth", CODEX_PROVIDER, "web");
+    return result;
+  }
   codexRefreshCatalog() { return this.chatgpt.refreshCatalog(); }
 
   private server(id: string): OAuthServer {

@@ -126,11 +126,12 @@ function extractSite(error: unknown): string | undefined {
   if (!error || typeof error !== "object") return undefined;
   const stack = (error as { stack?: unknown }).stack;
   if (typeof stack !== "string") return undefined;
-  for (const line of stack.split("\n")) {
+  for (const line of stack.split("\n").slice(1)) {
+    if (!/^\s*at\b/.test(line)) continue;
     const match = STACK_SITE.exec(line);
     if (!match?.[1]) continue;
-    const site = match[1].replace(/\\/g, "/").slice(0, 120);
-    if (!containsSecret(site)) return site;
+    const normalized = match[1].replace(/\\/g, "/");
+    if (!containsSecret(normalized)) return normalized.slice(0, 120);
   }
   return undefined;
 }
