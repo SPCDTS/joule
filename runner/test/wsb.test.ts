@@ -8,7 +8,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { Execution, ExecutionStatus, Target } from "../src/domain.ts";
 import { atomicJson, readJson } from "../src/files.ts";
 import {
-  evidence, executionFiles, GuestInput, Marker, parse, SessionIntent, sessionFiles, StartReceipt, wsbSessionDir,
+  evidence, executionFiles, GuestInput, Marker, MAX_SHELL_OUTPUT_CHARS, MAX_WSB_RESULT_BYTES, parse, SessionIntent, sessionFiles, StartReceipt, wsbSessionDir,
 } from "../src/wsb-evidence.ts";
 import { runWsbExecution, runWsbGuardian, pruneExpiredWsbSessions } from "../src/wsb-execution.ts";
 import type { NativeWsb } from "../src/wsb-native.ts";
@@ -33,6 +33,7 @@ class Sandbox implements NativeWsb {
   failList = false;
   failStop = false;
   mode: "normal" | "replace" | "oversize" | "wrong-id" = "normal";
+  customResult?: { stdout: string; stderr: string; truncated?: boolean };
 
   async start(id: string, xml: string) {
     this.starts.push({ id, xml });
@@ -71,7 +72,12 @@ class Sandbox implements NativeWsb {
     }
     await fs.writeFile(result, JSON.stringify({
       id: this.mode === "wrong-id" ? randomUUID() : job.id,
-      result: { exitCode: 7, stdout: job.script, stderr: "", truncated: false },
+      result: {
+        exitCode: 7,
+        stdout: this.customResult?.stdout ?? job.script,
+        stderr: this.customResult?.stderr ?? "",
+        truncated: this.customResult?.truncated ?? false,
+      },
     }), "utf8");
   }
 }
@@ -332,4 +338,34 @@ test("receipt 写入前脱敏 stdout 凭据；pruneExpiredWsbSessions 仅清理�
   assert.equal(await pruneExpiredWsbSessions(path.dirname(path.dirname(f.dir(s1))), now - 7 * 86400_000), 1);
   await assert.rejects(() => fs.access(f.dir(s1)));
   await fs.access(f.dir(sOpen));
+});
+
+test("receipt 脱敏膨胀超过 65536 字符或 MAX_WSB_RESULT_BYTES 时自动截断，不触发 invalid_wsb_evidence", async t => {
+  const f = await fixture(t);
+  const packed = "token=abcd ".repeat(Math.floor(MAX_SHELL_OUTPUT_CHARS / 11)).padEnd(MAX_SHELL_OUTPUT_CHARS, "x");
+  assert.equal(packed.length, MAX_SHELL_OUTPUT_CHARS);
+
+  // 单流 65536 字符脱敏膨胀后超过 65536 字符：必须裁剪回 <= 65536 并置 truncated: true。
+  const s1 = f.session();
+  f.native.customResult = { stdout: packed, stderr: "", truncated: false };
+  const r1 = await succeeded(f.backend, task(s1));
+  assert.equal(r1.state, "succeeded");
+  assert.equal(r1.result.truncated, true);
+  assert.ok(r1.result.stdout.length <= MAX_SHELL_OUTPUT_CHARS);
+  assert.ok(!r1.result.stdout.includes("abcd"));
+  assert.ok(r1.result.stdout.includes("[已隐藏]"));
+  assert.equal(await f.backend.closeSession(s1), true);
+
+  // 双流各 65536 字符经 [已隐藏](11 UTF-8 bytes) 膨胀后双流 JSON > MAX_WSB_RESULT_BYTES：必须压缩回限额内。
+  const s2 = f.session();
+  f.native.customResult = { stdout: packed, stderr: packed, truncated: false };
+  const exec2 = task(s2);
+  const r2 = await succeeded(f.backend, exec2);
+  assert.equal(r2.state, "succeeded");
+  assert.equal(r2.result.truncated, true);
+  assert.ok(r2.result.stdout.length <= MAX_SHELL_OUTPUT_CHARS);
+  assert.ok(r2.result.stderr.length <= MAX_SHELL_OUTPUT_CHARS);
+  const stat = await fs.stat(executionFiles(f.dir(s2), exec2.id).receipt);
+  assert.ok(stat.size <= MAX_WSB_RESULT_BYTES);
+  assert.equal(await f.backend.closeSession(s2), true);
 });

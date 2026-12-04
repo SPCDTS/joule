@@ -6,8 +6,8 @@ import { atomicJson } from "./files.ts";
 import { logRunner, redactRunnerText } from "./logger.ts";
 import { sandboxConfiguration, WsbLaunchError, type NativeWsb } from "./wsb-native.ts";
 import {
-  evidence, executionFiles, GuestResult, JobRequest, Marker, MAX_WSB_RESULT_BYTES, parse, record,
-  SessionIntent, sessionFiles, StartClaim, StartReceipt,
+  evidence, executionFiles, GuestResult, JobReceipt, JobRequest, Marker, MAX_SHELL_OUTPUT_CHARS, MAX_WSB_RESULT_BYTES, parse, record,
+  SessionIntent, sessionFiles, type ShellResult, StartClaim, StartReceipt,
 } from "./wsb-evidence.ts";
 
 export async function closeNativeSession(dir: string, native: NativeWsb): Promise<boolean> {
@@ -128,6 +128,46 @@ async function acquire(dir: string, native: NativeWsb): Promise<string | undefin
   return intent.nativeId;
 }
 
+function trimChars(text: string, limit: number): string {
+  if (text.length <= limit) return text;
+  let cut = Math.max(0, limit);
+  if (cut > 0) {
+    const prev = text.charCodeAt(cut - 1);
+    if (prev >= 0xd800 && prev <= 0xdbff) cut -= 1;
+  }
+  return text.slice(0, cut);
+}
+
+function sanitizeShellResult(result: ShellResult): { state: "succeeded"; result: ShellResult } {
+  let stdout = redactRunnerText(result.stdout);
+  let stderr = redactRunnerText(result.stderr);
+  let truncated = result.truncated;
+  if (stdout.length > MAX_SHELL_OUTPUT_CHARS) {
+    stdout = trimChars(stdout, MAX_SHELL_OUTPUT_CHARS);
+    truncated = true;
+  }
+  if (stderr.length > MAX_SHELL_OUTPUT_CHARS) {
+    stderr = trimChars(stderr, MAX_SHELL_OUTPUT_CHARS);
+    truncated = true;
+  }
+  const receipt: { state: "succeeded"; result: ShellResult } = {
+    state: "succeeded",
+    result: { ...result, stdout, stderr, truncated },
+  };
+  for (;;) {
+    const bytes = Buffer.byteLength(JSON.stringify(receipt), "utf8");
+    if (bytes <= MAX_WSB_RESULT_BYTES) break;
+    const excess = bytes - MAX_WSB_RESULT_BYTES;
+    const key = receipt.result.stdout.length >= receipt.result.stderr.length ? "stdout" : "stderr";
+    const target = receipt.result[key];
+    if (!target.length) break;
+    const drop = Math.max(1, Math.ceil((excess / bytes) * target.length));
+    receipt.result[key] = trimChars(target, Math.max(0, target.length - drop));
+    receipt.result.truncated = true;
+  }
+  return parse(JobReceipt, receipt) as { state: "succeeded"; result: ShellResult };
+}
+
 async function readResult(handle: FileHandle, id: string) {
   const { size } = await handle.stat();
   if (size < 1 || size > MAX_WSB_RESULT_BYTES) throw new Error("invalid_wsb_result");
@@ -182,10 +222,7 @@ export async function runWsbExecution(dir: string, id: string, native: NativeWsb
     await record(job.execIntent, true);
     await native.exec(nativeId, input + "\\job.json", output + "\\result.json");
     const result = await readResult(handle, id);
-    await record(job.receipt, {
-      state: "succeeded",
-      result: { ...result, stdout: redactRunnerText(result.stdout), stderr: redactRunnerText(result.stderr) },
-    });
+    await record(job.receipt, sanitizeShellResult(result));
   } catch (error) {
     if (await closing()) return;
     if (error instanceof WsbLaunchError || (error instanceof Error && error.message === "wsb_session_lost")) {

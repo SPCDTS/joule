@@ -1051,6 +1051,74 @@ describe("ops observability tools", () => {
       expect(JSON.stringify(ctxInspect)).not.toContain("群内敏感提问内容");
       expect((ctxInspect.analysis as { metrics: { messageCount: number }; items: unknown[] }).metrics.messageCount).toBe(1);
       expect((ctxInspect.analysis as { items: unknown[] }).items).toEqual([]);
+
+      // 验证 ops_context timeline 截断时保留尾部最新项并把 next 指向保留窗口最旧首项，翻页不丢最新、不重复旧项。
+      const timelineIds: string[] = [];
+      const denseTags = Object.fromEntries(Array.from({ length: 20 }, (_, k) => [`p${k}`, "z".repeat(320)]));
+      for (let i = 0; i < 10; i++) {
+        const id = `00000000-0000-4000-a000-${String(200 + i).padStart(12, "0")}`;
+        timelineIds.push(id);
+        await store.record({
+          request: {
+            id,
+            startedAt: now - (20 - i) * 1000,
+            endedAt: now - (20 - i) * 1000 + 50,
+            durationMs: 50,
+            thread: "owner",
+            actor: "ctx-tail-test",
+            binding: { turnId: `turn:ctx-${i}`, inputId: `msg:ctx-${i}`, generation: 0 },
+            purpose: "conversation",
+            provider: "faux",
+            model: "ctx-model",
+            status: "done",
+            inputTokens: 10,
+            outputTokens: 5,
+            cacheRead: 0,
+            cacheWrite: 0,
+            reasoningTokens: 0,
+            contextMetrics: denseTags as never,
+            contextWindow: 32000,
+          },
+          context: snapshot({ messages: [{ role: "user", content: `ctx-${i}`, timestamp: now }] }),
+        });
+      }
+      const tp1 = await call("ops_context", { thread: "owner", actor: "ctx-tail-test" });
+      expect(tp1.truncated).toBe(true);
+      expect(tp1.totalFetched).toBe(10);
+      const tp1Points = tp1.points as Array<{ id: string; startedAt: number }>;
+      expect(tp1Points.length).toBeLessThan(10);
+      expect(tp1.returnedCount).toBe(tp1Points.length);
+      expect(tp1Points.at(-1)!.id).toBe(timelineIds.at(-1));
+      expect(JSON.parse(tp1.next as string)).toEqual({ at: tp1Points[0]!.startedAt, id: tp1Points[0]!.id });
+      const tp2 = await call("ops_context", { thread: "owner", actor: "ctx-tail-test", cursor: tp1.next as string });
+      const tp2Points = tp2.points as Array<{ id: string; startedAt: number }>;
+      expect([...tp2Points, ...tp1Points].map(p => p.id)).toEqual(timelineIds);
+
+      // 验证 ops_requests({ includeTopology: true }) 剥离跨会话子任务摘要与描述正文，保留 owner。
+      await store.recordAgent({
+        thread: "owner",
+        actor: "sub:owner:1",
+        summary: "主人子任务摘要",
+        description: { kind: "progress", text: "主人进度详情", updatedAt: now },
+        status: "running",
+        version: 1,
+        updatedAt: now,
+      });
+      await store.recordAgent({
+        thread: "group:200000001",
+        actor: "sub:group:1",
+        summary: "群内子任务敏感摘要",
+        description: { kind: "result", text: "群内敏感结果详情", updatedAt: now },
+        status: "done",
+        version: 1,
+        updatedAt: now,
+      });
+      const withTopo = await call("ops_requests", { limit: 1, includeTopology: true });
+      expect(JSON.stringify(withTopo)).not.toContain("群内子任务敏感摘要");
+      expect(JSON.stringify(withTopo)).not.toContain("群内敏感结果详情");
+      const nodes = (withTopo.topology as { nodes: Array<{ thread: string; kind: string; actor?: string; summary?: string | null; description?: unknown }> }).nodes;
+      expect(nodes.find(n => n.kind === "subagent" && n.thread === "owner" && n.actor === "sub:owner:1")).toMatchObject({ summary: "主人子任务摘要" });
+      expect(nodes.find(n => n.kind === "subagent" && n.thread === "group:200000001" && n.actor === "sub:group:1")).toMatchObject({ summary: null, description: null });
     });
   });
 });

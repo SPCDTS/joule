@@ -8,6 +8,7 @@ import { Uuid } from "./wsb-native.ts";
 
 const Stamp = Type.Integer({ minimum: 0 });
 export const MAX_WSB_RESULT_BYTES = 196608;
+export const MAX_SHELL_OUTPUT_CHARS = 65536;
 export const SessionIntent = Type.Object({
   nativeId: Uuid, deadline: Stamp, memoryMb: Type.Integer({ minimum: 2048, maximum: 65536 }),
 });
@@ -18,10 +19,11 @@ export const JobRequest = Type.Object({ deadline: Stamp, preparedAt: Stamp });
 export const GuestInput = Type.Object({
   id: Uuid, script: Type.String(), cwd: Type.Optional(Type.String()), deadline: Stamp,
 });
-const ShellResult = Type.Object({
-  exitCode: Type.Integer(), stdout: Type.String({ maxLength: 65536 }),
-  stderr: Type.String({ maxLength: 65536 }), truncated: Type.Boolean(),
+export const ShellResult = Type.Object({
+  exitCode: Type.Integer(), stdout: Type.String({ maxLength: MAX_SHELL_OUTPUT_CHARS }),
+  stderr: Type.String({ maxLength: MAX_SHELL_OUTPUT_CHARS }), truncated: Type.Boolean(),
 }, { additionalProperties: false });
+export type ShellResult = Static<typeof ShellResult>;
 export const GuestResult = Type.Object({ id: Uuid, result: ShellResult }, { additionalProperties: false });
 export const Heartbeat = Stamp;
 export const JobReceipt = Type.Union([

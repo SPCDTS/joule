@@ -48,4 +48,8 @@ test('默认部署不连接维护者的资源，生产档案保留现有资源�
   assert.throws(() => deploymentConfig(base, {...profile, migrations: []}));
   assert.throws(() => deploymentConfig(base, {...profile, tail_consumers: [{service: 'BAD_SERVICE'}]}), /tail_consumers/);
   assert.throws(() => deploymentConfig(base, {...profile, vars: {PUBLIC_ORIGIN: 'https://agent.example.com'}}));
+
+  const tailConfig = parse(await readFile(new URL('../tail-consumer/wrangler.jsonc', import.meta.url), 'utf8'));
+  assert.equal(tailConfig.workers_dev, false);
+  assert.equal(tailConfig.preview_urls, false);
 });

@@ -3,6 +3,8 @@
   "name": "cs-agent-tail",
   "main": "src/index.ts",
   "compatibility_date": "2026-10-01",
+  "workers_dev": false,
+  "preview_urls": false,
   "limits": {
     "cpu_ms": 5000
   },

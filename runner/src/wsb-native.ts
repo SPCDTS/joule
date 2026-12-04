@@ -32,8 +32,11 @@ function call(args: string[], timeoutMs: number): Promise<string> {
     const chunks: Buffer[] = [];
     let stderrTail: Buffer<ArrayBufferLike> = Buffer.alloc(0);
     let size = 0;
+    let settled = false;
     const cmd = args[0] ?? "";
     const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
       child.kill();
       const tailText = stderrTail.toString("utf8").replace(/^\uFEFF/, "").trim();
       logRunner({ level: "error", event: "wsb_cli_timeout", code: "wsb_cli_timeout", detail: { cmd, ...(tailText ? { stderrTail: tailText } : {}) } });
@@ -47,12 +50,16 @@ function call(args: string[], timeoutMs: number): Promise<string> {
       stderrTail = appendStderrTail(stderrTail, chunk);
     });
     child.once("error", error => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
       logRunner({ level: "error", event: "wsb_cli_unavailable", code: error instanceof Error && "code" in error ? String(error.code) : "wsb_cli_unavailable", detail: { cmd } });
       reject(new WsbLaunchError("wsb_cli_unavailable"));
     });
     child.once("close", code => {
       clearTimeout(timer);
+      if (settled) return;
+      settled = true;
       if (code !== 0 || size > 262144) {
         const tailText = stderrTail.toString("utf8").replace(/^\uFEFF/, "").trim();
         logRunner({ level: "error", event: "wsb_cli_failed", code: "wsb_cli_failed", detail: { cmd, ...(code !== null ? { exitCode: code } : {}), ...(tailText ? { stderrTail: tailText } : {}) } });

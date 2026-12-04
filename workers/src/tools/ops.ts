@@ -8,6 +8,7 @@ import { parseAdminCursor } from "../admin/pagination";
 import { threadView } from "../admin/read-views";
 import type { ContextInspection } from "../requests/context-types";
 import type { Observation } from "../requests/execution-contracts";
+import type { AgentTopology } from "../requests/topology";
 import type { RequestRecord } from "../requests/types";
 import { classifyError, type DiagSubsystem } from "../shared/diagnostics";
 
@@ -63,6 +64,7 @@ const SUBSYSTEM_SCHEMA = Type.Union([
 
 type PageDescriptor = {
   key: string;
+  keep?: "head" | "tail";
   cursorOf: (item: unknown) => unknown;
 };
 
@@ -90,17 +92,23 @@ function okResult(value: Record<string, unknown>, page?: PageDescriptor): ToolEx
     [160, 2],
     [120, 1],
   ];
+  const pageOriginal = page && Array.isArray(value[page.key]) ? (value[page.key] as unknown[]) : undefined;
   for (const [maxChars, maxItems] of budgets) {
-    const candidate = clipDeep(value, maxChars, maxItems) as Record<string, unknown>;
-    if (page && Array.isArray(value[page.key]) && Array.isArray(candidate[page.key])) {
-      const original = value[page.key] as unknown[];
+    const input = page && page.keep === "tail" && pageOriginal && pageOriginal.length > maxItems
+      ? { ...value, [page.key]: pageOriginal.slice(-maxItems) }
+      : value;
+    const candidate = clipDeep(input, maxChars, maxItems) as Record<string, unknown>;
+    if (page && pageOriginal && Array.isArray(candidate[page.key])) {
       const clipped = candidate[page.key] as unknown[];
-      if (clipped.length < original.length) {
+      if (clipped.length < pageOriginal.length) {
         if (clipped.length === 0) continue;
-        const cursor = page.cursorOf(original[clipped.length - 1]);
+        const cursorItem = page.keep === "tail"
+          ? pageOriginal[pageOriginal.length - clipped.length]
+          : pageOriginal[clipped.length - 1];
+        const cursor = page.cursorOf(cursorItem);
         candidate.truncated = true;
         candidate.returnedCount = clipped.length;
-        candidate.totalFetched = original.length;
+        candidate.totalFetched = pageOriginal.length;
         if (cursor !== undefined) candidate.next = cursor;
         else delete candidate.next;
       }
@@ -178,6 +186,17 @@ function sanitizeCrossThreadContextInspection(inspection: ContextInspection): Re
           compactionApplied: inspection.comparison.compactionApplied,
         }
       : null,
+  };
+}
+
+function sanitizeCrossThreadTopology(topology: AgentTopology): AgentTopology {
+  return {
+    ...topology,
+    nodes: topology.nodes.map(node => (
+      node.kind === "subagent" && node.thread !== "owner"
+        ? { ...node, summary: null, description: null }
+        : node
+    )),
   };
 }
 
@@ -297,7 +316,7 @@ export function createOpsExtension(deps: OpsExtensionDeps) {
         const timings = args.includeTimings
           ? await store.recentTurns(args.thread, limit, selfTurnId)
           : undefined;
-        const topology = args.includeTopology ? await store.agentTopology() : undefined;
+        const topology = args.includeTopology ? sanitizeCrossThreadTopology(await store.agentTopology()) : undefined;
         const requests = page.requests.map(r => (r.thread === "owner" ? r : sanitizeCrossThreadRequest(r)));
         return {
           body: {
@@ -563,6 +582,7 @@ export function createOpsExtension(deps: OpsExtensionDeps) {
           },
           page: {
             key: "points",
+            keep: "tail",
             cursorOf: item => {
               const p = item as { id: string; startedAt: number };
               return JSON.stringify({ at: p.startedAt, id: p.id });
