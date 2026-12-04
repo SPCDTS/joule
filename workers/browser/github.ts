@@ -6,10 +6,11 @@ import type { GitHubView } from "./app-contracts";
 import { el, pill } from "./dom";
 import { state, bjTime, notice, fail, loadSources } from "./app";
 import { api, readToken } from "./api";
-import { GITHUB_OUTCOME_TONE, GITHUB_STATE_LABEL } from "./ops-format";
+import { GITHUB_OUTCOME_TONE, GITHUB_STATE_LABEL, SOURCE_PAUSE_LABEL } from "./ops-format";
 
 type GitHubSourceMeta = {
   paused: boolean;
+  pauseReason?: string | null;
   degraded?: boolean;
   held?: number;
   failures?: number;
@@ -52,6 +53,7 @@ export function renderGitHub(source: GitHubSourceMeta, github: GitHubView) {
   const budget = source.budget;
   const budgetPct = budget && budget.perHour > 0 ? Math.min(100, Math.round(budget.used / budget.perHour * 100)) : 0;
   const problems = [
+    source.paused ? (SOURCE_PAUSE_LABEL[source.pauseReason || ""] || source.pauseReason) : null,
     source.failures ? "连续失败 " + source.failures + " 次" : null,
     source.lastErrorCode ? "最近错误 " + source.lastErrorCode : null,
   ].filter(Boolean);
@@ -81,7 +83,11 @@ export function renderGitHub(source: GitHubSourceMeta, github: GitHubView) {
         text: source.paused ? "恢复" : "暂停",
         onclick: async () => {
           try {
-            await api("POST", "/admin/event-sources/github/" + (source.paused ? "resume" : "pause"));
+            await api("PUT", "/admin/github/config", {
+              expectedRevision: github.revision,
+              value: { ...github.value, paused: !source.paused },
+            });
+            state.editingSource = null;
             notice("github" + (source.paused ? " 已恢复" : " 已暂停"));
             await loadSources();
           } catch (error) { fail(error); }

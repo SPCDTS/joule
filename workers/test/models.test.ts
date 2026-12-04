@@ -1,6 +1,7 @@
 import type { Context, Message, Tool, TranscriptContext } from "@earendil-works/pi-ai";
 import { convertMessages } from "@earendil-works/pi-ai/api/google-shared";
 import { lazyStream } from "@earendil-works/pi-ai/api/lazy";
+import { isRetryableAssistantError } from "@earendil-works/pi-ai/utils/retry";
 import { collapseSystemMessages, getCurrentSystemPrompt, getCurrentTools, normalizeContext } from "@earendil-works/pi-ai/utils/transcript";
 import { zstdDecompressSync } from "node:zlib";
 import { env, reset, runInDurableObject } from "cloudflare:test";
@@ -11,7 +12,7 @@ import { fauxProvider, fauxAssistantMessage, fauxToolCall, type FauxResponseFact
 import worker from "../src/index";
 import * as models from "../src/models";
 import { agentSearchOption, hostedSearchSteps, ModelAlarm, remoteCredentials } from "../src/models";
-import { isChatGPTCredential, CODEX_CLIENT_ID, CODEX_MODELS_URL, CODEX_BASE_URL, OAuthRefreshError, TOKEN_URL } from "../src/models/providers/codex";
+import { isChatGPTCredential, CODEX_CLIENT_ID, CODEX_MODELS_URL, CODEX_BASE_URL, OAuthRefreshError, TOKEN_URL, codexFetch, isCloudflareEdgeBlock403 } from "../src/models/providers/codex";
 import { withGoogleSearch } from "../src/models/providers/google";
 import { RegistryDO, type ModelView } from "../src/registry";
 import { sha256 } from "../src/mcp/crypto";
@@ -587,6 +588,70 @@ it("主 agent 与子 agent 工具续轮均由原 DO alarm 发出模型请求，�
   expect(parentCalls).toBeGreaterThanOrEqual(2);
   expect(childCalls).toBe(2);
   expect(alarms.mock.calls.length).toBeGreaterThanOrEqual(parentCalls + childCalls);
+});
+
+it("codexFetch 仅将 Cloudflare 边缘瞬时 403 拦截页归一化为可重试错误，并由 ThreadDO 原生持久闹钟退避自动恢复", async () => {
+  const edgeBody = "<!doctype html><html><title>Unable to load site</title><body><p>Unable to load site</p><p>Please try again later. If you are using a VPN, try turning it off. Check the status page for information on outages.</p><p>[IP:2a06:98c0:3600::103 | Ray ID:a64340969a6348b1]</p></body></html>";
+  const edgeRes = new Response(edgeBody, { status: 403, headers: { "content-type": "text/html; charset=utf-8", "cf-ray": "a64340969a6348b1-LHR" } });
+  const challengeRes = new Response("<title>Just a moment...</title>", { status: 403, headers: { "content-type": "text/html", "cf-mitigated": "challenge" } });
+  const json403 = new Response(JSON.stringify({ error: { code: "unsupported_country_region_territory", message: "Country blocked" } }), { status: 403, headers: { "content-type": "application/json", "cf-ray": "deadbeef12345678-LHR" } });
+  const plain403 = new Response("Forbidden by origin policy", { status: 403, headers: { "content-type": "text/plain" } });
+
+  expect(isCloudflareEdgeBlock403(edgeRes, edgeBody)).toBe(true);
+  expect(isCloudflareEdgeBlock403(challengeRes, "<title>Just a moment...</title>")).toBe(true);
+  expect(isCloudflareEdgeBlock403(json403, '{"error":{"code":"unsupported_country_region_territory"}}')).toBe(false);
+  expect(isCloudflareEdgeBlock403(plain403, "Forbidden by origin policy")).toBe(false);
+
+  const normalizedEdge = await codexFetch(async () => edgeRes.clone())("https://chatgpt.com/backend-api/codex/responses", { method: "POST", body: "{}" });
+  const normalizedText = await normalizedEdge.text();
+  expect(normalizedEdge.status).toBe(403);
+  expect(normalizedEdge.headers.get("cf-ray")).toBe("a64340969a6348b1-LHR");
+  expect(normalizedText).toContain("Cloudflare edge service temporarily unavailable");
+  expect(normalizedText).toContain("Unable to load site");
+  expect(isRetryableAssistantError({
+    role: "assistant", api: "openai-codex-responses", provider: "openai-codex", model: "gpt-6-astra",
+    content: [], usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+    stopReason: "error", errorMessage: normalizedText, timestamp: Date.now(),
+  })).toBe(true);
+
+  const preservedJson = await codexFetch(async () => json403.clone())("https://chatgpt.com/backend-api/codex/responses", { method: "POST", body: "{}" });
+  expect(await preservedJson.json()).toEqual({ error: { code: "unsupported_country_region_territory", message: "Country blocked" } });
+  const preservedPlain = await codexFetch(async () => plain403.clone())("https://chatgpt.com/backend-api/codex/responses", { method: "POST", body: "{}" });
+  expect(await preservedPlain.text()).toBe("Forbidden by origin policy");
+  expect(isRetryableAssistantError({
+    role: "assistant", api: "openai-codex-responses", provider: "openai-codex", model: "gpt-6-astra",
+    content: [], usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+    stopReason: "error", errorMessage: "Country blocked", timestamp: Date.now(),
+  })).toBe(false);
+
+  // 端到端：首次 /responses 返回 Cloudflare 边缘 403，第二次返回正常 SSE，ThreadDO 自动重试完成。
+  network(); await login();
+  expect((await selectModel({ provider: "openai-codex", id: "gpt-6-astra" })).status).toBe(200);
+  const alarms = vi.spyOn(ModelAlarm.prototype, "dispatch");
+  let attempts = 0;
+  network({ [CODEX_BASE_URL + "/responses"]: async () => {
+    attempts++;
+    if (attempts === 1) {
+      return new Response(edgeBody, { status: 403, headers: { "content-type": "text/html; charset=utf-8", "cf-ray": "a64340969a6348b1-LHR" } });
+    }
+    return new Response([
+      { type: "response.output_item.added", output_index: 0, item: { type: "message", id: "msg_retry_ok", role: "assistant", status: "completed", content: [{ type: "output_text", text: "重试后成功" }] } },
+      { type: "response.output_item.done", output_index: 0, item: { type: "message", id: "msg_retry_ok", role: "assistant", status: "completed", content: [{ type: "output_text", text: "重试后成功" }] } },
+      { type: "response.completed", response: { status: "completed", usage: { input_tokens: 5, output_tokens: 3, total_tokens: 8 } } },
+    ].map(ev => "data: " + JSON.stringify(ev) + "\n\n").join(""), { headers: { "Content-Type": "text/event-stream" } });
+  } });
+
+  const owner = env.THREAD.getByName("owner");
+  expect(await owner.submit(input(77, "测试边缘 403 重试恢复", 10000001))).toEqual({ status: "done" });
+  expect(attempts).toBe(2);
+  expect(alarms.mock.calls.length).toBeGreaterThanOrEqual(2);
+  const page = await env.REQUESTS.getByName("main").list({ since: 0, until: Date.now() + 1000, limit: 10 });
+  const codexReqs = page.requests.filter(r => r.provider === "openai-codex").sort((a, b) => a.startedAt - b.startedAt);
+  expect(codexReqs).toHaveLength(2);
+  expect(codexReqs[0]).toMatchObject({ status: "error" });
+  expect(codexReqs[0]!.error).toContain("HTTP 403");
+  expect(codexReqs[0]!.error).toContain("Unable to load site");
+  expect(codexReqs[1]).toMatchObject({ status: "done" });
 });
 
 describe("Gemini provider 与原生搜索适配", () => {

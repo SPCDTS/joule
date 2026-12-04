@@ -341,7 +341,7 @@ export class EventsDO extends DurableObject<Env> {
     const recent = this.sql.exec<{ status: string }>("SELECT status FROM event_run WHERE source = ? AND status != 'queued' AND ended_at > ? ORDER BY ended_at DESC, rowid DESC LIMIT 3", run.source, since).toArray();
     if (recent.length < 3 || recent.some(item => item.status !== "failed")) return;
     if (this.sql.exec("UPDATE event_source SET paused = 1, pause_reason = 'turn_failures' WHERE id = ? AND paused = 0", run.source).rowsWritten) {
-      if (run.source === "github") { const current = this.github.snapshot(); this.github.put({ ...current.value, paused: true }, current.revision); }
+      if (run.source === "github") { const current = this.github.snapshot(); this.github.put({ ...current.value, paused: true }, current.revision, "turn_failures"); }
       await this.alert(`paused:${run.source}`, `外部事件来源 ${run.source} 连续 3 次事件回合失败，已暂停；修复后在管理端点恢复。`);
     }
   }

@@ -1,5 +1,6 @@
 import { Type, type Static } from "typebox";
 import type { Models, ThinkingLevel, Usage } from "@earendil-works/pi-ai";
+import { retryAssistantCall } from "@earendil-works/pi-ai/utils/retry";
 import { Check } from "typebox/value";
 import type { SqliteExecutor } from "@earendil-works/chord/sqlite";
 import { MemoryStore, MemoryStoreError } from "./store";
@@ -76,8 +77,12 @@ export async function completeWithin(complete: ExtractComplete, prompt: string, 
 export function directComplete(models: Models, provider: string, id: string, reasoningEffort?: ThinkingLevel): ExtractComplete {
   return async (prompt, signal) => {
     const model = models.getModel(provider, id); if (!model) throw new Error("memory_model_unavailable");
-    const res = await models.streamSimple(model, { messages: [{ role: "user", content: prompt, timestamp: Date.now() }] },
-      { signal, maxTokens: 4096, transport: "sse", ...(model.reasoning ? { reasoning: reasoningEffort ?? "low" } : {}) }).result();
+    const res = await retryAssistantCall(
+      () => models.streamSimple(model, { messages: [{ role: "user", content: prompt, timestamp: Date.now() }] },
+        { signal, maxTokens: 4096, transport: "sse", ...(model.reasoning ? { reasoning: reasoningEffort ?? "low" } : {}) }).result(),
+      { enabled: true, maxRetries: 2, baseDelayMs: 1000, maxAgentDelayMs: 4000 },
+      signal,
+    );
     if (["error", "aborted", "toolUse", "length"].includes(res.stopReason)) throw new Error("memory_model_failed");
     return { text: res.content.filter(b => b.type === "text").map(b => b.text).join(""), usage: res.usage };
   };
