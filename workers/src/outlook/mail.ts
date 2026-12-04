@@ -32,7 +32,12 @@ const statusCode = (code: number) => code === 400 || code === 413 ? "outlook_inp
 
 export class OutlookMail {
   constructor(private sql: SqlStorage, private auth: OutlookAuth, private warnSkipped: (count: number) => void) {
-    sql.exec("CREATE TABLE IF NOT EXISTS outlook_sends (key TEXT PRIMARY KEY, digest TEXT NOT NULL, accepted INTEGER NOT NULL)");
+    sql.exec("CREATE TABLE IF NOT EXISTS outlook_sends (key TEXT PRIMARY KEY, digest TEXT NOT NULL, accepted INTEGER NOT NULL, accepted_at INTEGER)");
+    if (!sql.exec<{name:string}>("PRAGMA table_info(outlook_sends)").toArray().some(col => col.name === "accepted_at")) {
+      sql.exec("ALTER TABLE outlook_sends ADD COLUMN accepted_at INTEGER");
+      sql.exec("UPDATE outlook_sends SET accepted_at=? WHERE accepted=1", Date.now());
+    }
+    sql.exec("CREATE INDEX IF NOT EXISTS outlook_sends_expiry ON outlook_sends(accepted_at) WHERE accepted=1");
   }
   private async get(link: string, prefer: string, signal?: AbortSignal) {
     const url = graphUrl(link), timeout = AbortSignal.timeout(15_000);
@@ -96,7 +101,7 @@ export class OutlookMail {
     const digest = sha256Hex(JSON.stringify([path, payload])), key = mail.idempotencyKey;
     const token = await this.auth.access();
     // 先落库占位。即使在 Graph 受理后断线或 DO 重启，重复调用也不会再次发信。
-    if (!this.sql.exec("INSERT OR IGNORE INTO outlook_sends VALUES(?,?,0)", key, digest).rowsWritten) {
+    if (!this.sql.exec("INSERT OR IGNORE INTO outlook_sends(key,digest,accepted) VALUES(?,?,0)", key, digest).rowsWritten) {
       const prior = this.sql.exec<{digest:string;accepted:number}>("SELECT digest,accepted FROM outlook_sends WHERE key=?", key).one();
       if (prior.digest !== digest) throw new Error("outlook_conflict");
       if (!prior.accepted) throw new Error("outlook_unknown");
@@ -121,7 +126,7 @@ export class OutlookMail {
       r = await post(fresh);
     }
     if (r.status === 202) {
-      this.sql.exec("UPDATE outlook_sends SET accepted=1 WHERE key=?", key);
+      this.sql.exec("UPDATE outlook_sends SET accepted=1,accepted_at=? WHERE key=?", Date.now(), key);
       return "Outlook 已受理发送，可在该邮箱的已发送邮件中查看。";
     }
     await r.body?.cancel();

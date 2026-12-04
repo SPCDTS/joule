@@ -387,6 +387,9 @@ describe("events push cron and admin endpoints", () => {
       expect(posted[1]).toEqual({url:origin + "/messages/" + encodeURIComponent(id) + "/reply",body:{comment:reply.text}});
       await expect(async () => await e.outlookSend(reply)).rejects.toThrow("outlook_unknown");
       expect(writes).toBe(2);
+      await sql("UPDATE outlook_sends SET accepted_at=1 WHERE accepted=1");
+      await e.poll("outlook", true);
+      expect(await sql("SELECT key FROM outlook_sends")).toEqual([{key: reply.idempotencyKey}]);
     });
 
     it("requires the admin token, pauses and resumes, and validates settings strictly", async () => {

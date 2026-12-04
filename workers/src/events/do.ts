@@ -328,6 +328,7 @@ export class EventsDO extends DurableObject<Env> {
     this.sql.exec("DELETE FROM event_seen WHERE delivered_at < ?", now - SEEN_RETENTION);
     this.sql.exec("DELETE FROM event_run WHERE delivered_at < ? AND status != 'queued'", now - SEEN_RETENTION);
     this.sql.exec("DELETE FROM gmail_send_receipts WHERE sent_at < ?", now - RECEIPT_RETENTION);
+    this.sql.exec("DELETE FROM outlook_sends WHERE accepted=1 AND accepted_at < ?", now - SEEN_RETENTION);
     for (const id of this.sources.keys()) await this.flushSource(id, now);
     await this.reconcile(now);
     await this.schedule();
