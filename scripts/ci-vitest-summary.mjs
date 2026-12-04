@@ -93,9 +93,11 @@ function fmtSec(ms) {
   return `${(ms / 1000).toFixed(2)}s`;
 }
 
-export function formatSummaryMarkdown(analysis) {
+export function formatSummaryMarkdown(analysis, options = {}) {
+  const label = typeof options?.label === "string" ? options.label.trim() : "";
+  const heading = label ? `## Vitest 耗时摘要（${label}）` : "## Vitest 耗时摘要";
   const lines = [
-    "## Vitest 耗时摘要",
+    heading,
     "",
     `- 测试文件：**${analysis.fileCount}**，用例：**${analysis.passedTests}/${analysis.testCount}** passed（failed: ${analysis.failedTests}）`,
     `- 墙钟耗时：**${fmtSec(analysis.wallMs)}**，用例累计执行：**${fmtSec(analysis.totalTestMs)}**`,
@@ -130,20 +132,40 @@ export function formatSummaryMarkdown(analysis) {
   return lines.join("\n");
 }
 
+function parseCliArgs(argv) {
+  let reportPath = "";
+  let label = "";
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === "--label") {
+      if (i + 1 >= argv.length) {
+        return { reportPath: "", label: "" };
+      }
+      label = argv[++i];
+    } else if (arg.startsWith("--label=")) {
+      label = arg.slice("--label=".length);
+    } else if (!arg.startsWith("-") && !reportPath) {
+      reportPath = arg;
+    }
+  }
+  return { reportPath, label: label.trim() };
+}
+
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const reportPath = process.argv[2];
+  const { reportPath, label } = parseCliArgs(process.argv.slice(2));
   if (!reportPath) {
-    console.error("用法: node scripts/ci-vitest-summary.mjs <vitest-report.json>");
+    console.error("用法: node scripts/ci-vitest-summary.mjs <vitest-report.json> [--label <name>]");
     process.exit(1);
   }
   const report = JSON.parse(readFileSync(reportPath, "utf8"));
   const analysis = analyzeVitestReport(report);
-  const markdown = formatSummaryMarkdown(analysis);
+  const markdown = formatSummaryMarkdown(analysis, { label });
   if (process.env.GITHUB_STEP_SUMMARY) {
     appendFileSync(process.env.GITHUB_STEP_SUMMARY, markdown + "\n", "utf8");
   }
+  const summaryLabel = label ? ` (${label})` : "";
   console.log(
-    `Vitest summary: ${analysis.fileCount} files, ${analysis.passedTests}/${analysis.testCount} tests, wall=${fmtSec(analysis.wallMs)}, totalTests=${fmtSec(analysis.totalTestMs)}, warnings=${analysis.warnings.length}, violations=${analysis.violations.length}`,
+    `Vitest summary${summaryLabel}: ${analysis.fileCount} files, ${analysis.passedTests}/${analysis.testCount} tests, wall=${fmtSec(analysis.wallMs)}, totalTests=${fmtSec(analysis.totalTestMs)}, warnings=${analysis.warnings.length}, violations=${analysis.violations.length}`,
   );
   for (const file of analysis.topFiles) {
     console.log(`  file: ${Math.round(file.testMs)}ms (${file.tests}t) ${file.file}`);
