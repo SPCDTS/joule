@@ -301,7 +301,7 @@ export const ADMIN_ROUTES: AdminRoute[] = [
   } },
   { method: "GET", path: "/admin/agent-traces/runtime", handle: async ({env,url}) => {
     const thread=threadParam(url), actor=url.searchParams.get("actor")??"", input=url.searchParams.get("input")??"", before=url.searchParams.get("before");
-    if (!/^(thread|[a-f0-9-]{36})$/.test(actor) || !input || input.length>256 || before!==null && !/^\d{1,15}$/.test(before)) throw new HttpError(400,"invalid_query");
+    if (!/^(thread|[a-f0-9-]{36})$/.test(actor) || !input || input.length>512 || before!==null && !/^\d{1,15}$/.test(before)) throw new HttpError(400,"invalid_query");
     const request=url.searchParams.get("request")||undefined;
     if(request && !/^[a-f0-9-]{36}$/.test(request)) throw new HttpError(400,"invalid_query");
     return json(await env.REQUESTS.getByName("pi-trace:"+thread).piSpans(actor,input,before===null?Number.MAX_SAFE_INTEGER:Number(before),request));

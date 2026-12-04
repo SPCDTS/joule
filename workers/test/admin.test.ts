@@ -1,6 +1,6 @@
 import { abortAllDurableObjects, env, reset, runInDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { Errors } from "typebox/value";
+import { Check, Errors } from "typebox/value";
 import * as C from "../browser/contracts";
 import worker from "../src/index";
 import { ADMIN_CSRF_HEADER, ADMIN_SESSION_MAX_AGE_S, issueAdminSession } from "../src/auth";
@@ -966,5 +966,39 @@ describe("admin schedules web crud", () => {
       state.storage.sql.exec("UPDATE schedules SET status = 'completed', next_fire_at = NULL WHERE id = ?", created.id);
     });
     expect((await call("PUT", "/admin/schedules/" + created.id, { name: "试图复活" })).status).toBe(400);
+  });
+
+  it("validates Phase 3 /admin/health, /admin/logs, /admin/alerts, and /admin/usage against browser contracts", async () => {
+    const registry = env.REGISTRY.getByName("main");
+    const recorded = await registry.recordAlert({
+      kind: "model_auth", scope: "owner", origin: "web", episode: "ep-phase3", message: "鉴权异常",
+    });
+    await env.REQUESTS.getByName("main").recordDiag({
+      at: Date.now(), level: "error", event: "test_failure", subsystem: "model", code: "rate_limited",
+      thread: "owner", turnId: "turn:1", fingerprint: "deadbeef", site: "capture.ts:10",
+    });
+
+    const now = Date.now();
+    const [healthRes, logsRes, alertsRes, usageRes] = await Promise.all([
+      call("GET", "/admin/health"),
+      call("GET", "/admin/logs?subsystem=model&code=rate_limited&fingerprint=deadbeef"),
+      call("GET", "/admin/alerts"),
+      call("GET", `/admin/usage?since=${now - 3600_000}&until=${now + 1000}`),
+    ]);
+    expect(healthRes.status).toBe(200);
+    expect(logsRes.status).toBe(200);
+    expect(alertsRes.status).toBe(200);
+    expect(usageRes.status).toBe(200);
+
+    expect(Check(C.HealthReport, await healthRes.json())).toBe(true);
+    const logs = await logsRes.json();
+    expect(Check(C.DiagLogsSchema, logs)).toBe(true);
+    expect((logs as { logs: unknown[] }).logs).toHaveLength(1);
+    expect(Check(C.AlertsSchema, await alertsRes.json())).toBe(true);
+    expect(Check(C.Usage, await usageRes.json())).toBe(true);
+
+    const ackRes = await call("POST", `/admin/alerts/${encodeURIComponent(recorded.id)}/ack`);
+    expect(ackRes.status).toBe(200);
+    expect(Check(C.AlertActionResultSchema, await ackRes.json())).toBe(true);
   });
 });

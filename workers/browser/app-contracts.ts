@@ -117,3 +117,36 @@ export const RefreshResult = Type.Object({ results: Type.Array(Type.Object({ ser
 
 export const StopResult = Type.Object({ stopped: Type.Boolean() });
 export const ResetResult = Type.Object({ reset: Type.Boolean() });
+
+const HealthStateSchema = Type.Union([
+  Type.Literal("ready"),
+  Type.Literal("degraded"),
+  Type.Literal("unavailable"),
+]);
+export const HealthReport = Type.Object({
+  overall: HealthStateSchema,
+  sampledAt: Type.Number(),
+  commit: Type.String(),
+  components: Type.Object({
+    worker: HealthStateSchema,
+    bridge: HealthStateSchema,
+    model: HealthStateSchema,
+    requests: HealthStateSchema,
+    r2: HealthStateSchema,
+    events: HealthStateSchema,
+    schedule: HealthStateSchema,
+    sandbox: HealthStateSchema,
+    mcp: HealthStateSchema,
+  }),
+  alerts: Type.Union([Type.Null(), Type.Object({ active: Type.Number(), unacked: Type.Number() })]),
+  requests: Type.Union([Type.Null(), Type.Object({
+    detailBytes: Type.Number(),
+    maxDetailBytes: Type.Number(),
+    detailUtilization: Type.Number(),
+    recentErrors1h: Type.Number(),
+    recentWarns1h: Type.Number(),
+    latencyMs: Type.Number(),
+  })]),
+  r2: Type.Object({ status: HealthStateSchema }),
+});
+export type HealthReport = Static<typeof HealthReport>;

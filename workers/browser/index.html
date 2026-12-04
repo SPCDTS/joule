@@ -115,7 +115,9 @@
       <span id="health" class="pill neutral">加载中</span>
       <span id="health-qq" class="pill neutral">QQ 待检测</span>
       <span id="health-model" class="pill neutral">模型待检测</span>
+      <button id="health-alerts" class="pill warn health-pill-btn" type="button" hidden>0 条告警</button>
     </div>
+    <div id="health-components" class="health-components" hidden></div>
     <div id="commit" class="mono muted small"></div>
     <div class="health-foot">
       <div id="refreshed" class="muted small"></div>
@@ -144,6 +146,7 @@
       <div><div class="metric-label">输入 token</div><div id="metric-input" class="metric-value">—</div><div id="metric-input-note" class="metric-note">包含缓存读取与写入</div></div>
       <div><div class="metric-label">输出 token</div><div id="metric-output" class="metric-value">—</div><div id="metric-output-note" class="metric-note">包含模型推理用量</div></div>
       <div><div class="metric-label">缓存命中率</div><div id="metric-cache" class="metric-value">—</div><div id="metric-cache-note" class="metric-note">缓存读取 / 总输入</div></div>
+      <div><div class="metric-label">预估费用</div><div id="metric-cost" class="metric-value">—</div><div id="metric-cost-note" class="metric-note">已定价模型汇总</div></div>
       <div><div class="metric-label">平均请求耗时</div><div id="metric-duration" class="metric-value">—</div><div id="metric-measured" class="metric-note">仅统计已完成采集</div></div>
     </div>
     <div class="analytics">
@@ -538,6 +541,7 @@
       <ui-tabs-tab value="access-skills-tab"><button class="subtab" type="button">Skill 会话授权与状态</button></ui-tabs-tab>
       <ui-tabs-tab value="access-ops-tab"><button class="subtab" type="button">额度与保留期</button></ui-tabs-tab>
       <ui-tabs-tab value="access-logs-tab"><button class="subtab" type="button">告警与发送账本</button></ui-tabs-tab>
+      <ui-tabs-tab value="access-diag-tab"><button class="subtab" type="button">诊断与健康</button></ui-tabs-tab>
     </ui-tabs-list>
   </div>
   <section id="access-panel" class="card access-toolbar-card">
@@ -716,13 +720,44 @@
   <div class="pair" id="logs-section">
     <section class="card">
       <div class="section-head"><h2 class="h2">运行告警</h2><div class="grow"></div><button id="access-alerts-refresh" class="btn compact" type="button">刷新告警</button></div>
-      <div class="scroll"><table class="wide"><thead><tr><th>时间 / 会话</th><th>来源</th><th>内容</th><th>状态</th></tr></thead><tbody id="access-alerts"><tr><td colspan="4" class="muted">尚未加载</td></tr></tbody></table></div>
+      <div class="scroll"><table class="wide"><thead><tr><th>时间 / 会话</th><th>来源</th><th>内容</th><th>状态</th><th>操作</th></tr></thead><tbody id="access-alerts"><tr><td colspan="5" class="muted">尚未加载</td></tr></tbody></table></div>
     </section>
     <section class="card">
       <div class="section-head"><h2 class="h2">发送记录</h2><span class="muted small">查证只读取 QQ 历史，不会重新发送</span><div class="grow"></div><button id="access-deliveries-refresh" class="btn compact" type="button">刷新发送记录</button></div>
       <div class="scroll"><table class="wide"><thead><tr><th>时间 / 操作 ID</th><th>状态</th><th>消息 ID / 说明</th><th></th></tr></thead><tbody id="access-deliveries"><tr><td colspan="4" class="muted">尚未加载</td></tr></tbody></table></div>
     </section>
   </div>
+  </ui-tabs-panel>
+
+  <ui-tabs-panel value="access-diag-tab" keep-mounted>
+  <section class="card" id="diag-health-card">
+    <div class="section-head">
+      <h2 class="h2">系统组件健康</h2>
+      <span id="diag-health-meta" class="muted small">按需刷新或实时更新</span>
+      <div class="grow"></div>
+      <button id="diag-health-refresh" class="btn compact" type="button">检测健康</button>
+    </div>
+    <div id="diag-health-grid" class="cua-kpi-grid diag-health-grid"></div>
+  </section>
+  <section class="card" id="diag-logs-card">
+    <div class="section-head">
+      <h2 class="h2">结构化诊断日志</h2>
+      <span class="muted small">保留最近 1,500 条 error + 500 条 warn（北京时间）</span>
+      <div class="grow"></div>
+      <button id="diag-refresh" class="btn compact" type="button">刷新日志</button>
+    </div>
+    <form id="diag-filters" class="ops-toolbar" aria-label="诊断日志筛选">
+      <label class="ops-filter-field">级别 <select id="diag-level"><option value="">全部</option><option value="error">错误 (error)</option><option value="warn">警告 (warn)</option></select></label>
+      <label class="ops-filter-field">子系统 <select id="diag-subsystem"><option value="">全部</option><option value="worker">worker</option><option value="bridge">bridge</option><option value="model">model</option><option value="thread">thread</option><option value="subagent">subagent</option><option value="requests">requests</option><option value="events">events</option><option value="schedule">schedule</option><option value="sandbox">sandbox</option><option value="mcp">mcp</option><option value="memory">memory</option><option value="mail">mail</option><option value="cua">cua</option><option value="admin">admin</option><option value="skill">skill</option></select></label>
+      <label class="ops-filter-field">线程 <input id="diag-thread" type="text" class="search-sm" placeholder="如 owner"></label>
+      <label class="ops-filter-field">错误码 <input id="diag-code" type="text" class="search-sm" placeholder="code"></label>
+      <label class="ops-filter-field">事件名 <input id="diag-event" type="text" class="search-sm" placeholder="event"></label>
+      <label class="ops-filter-field">指纹 <input id="diag-fingerprint" type="text" class="search-sm mono" placeholder="8 位指纹"></label>
+      <button id="diag-query" class="btn compact" type="submit">筛选</button>
+    </form>
+    <div class="scroll"><table class="wide"><thead><tr><th>时间</th><th>级别 / 模块</th><th>事件与调用点</th><th>上下文</th><th></th></tr></thead><tbody id="diag-logs"><tr><td colspan="5" class="muted">尚未加载</td></tr></tbody></table></div>
+    <div class="pager"><span id="diag-meta" class="muted small"></span><div class="row"><button id="diag-prev" class="btn" type="button">上一页</button><button id="diag-next" class="btn" type="button">下一页</button></div></div>
+  </section>
   </ui-tabs-panel>
   </ui-tabs>
 

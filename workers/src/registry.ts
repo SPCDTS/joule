@@ -467,13 +467,28 @@ export class RegistryDO extends DurableObject<Env> {
     this.ctx.storage.sql.exec("INSERT INTO settings(key,value,revision,updated_at) VALUES ('ops',?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,revision=excluded.revision,updated_at=excluded.updated_at",JSON.stringify(value),opsSettingsRevision(value),Date.now());
     return {ok:true,current:this.opsSettings()};
   }
+  private notifyAlertChange(): void {
+    this.ctx.waitUntil(this.env.REQUESTS.getByName("main").notifyAdmin({ topics: ["alert", "health"] }).catch(() => {}));
+  }
   alerts(limit=100,before?:Parameters<AlertStore["list"]>[1]) { return this.alertStore.list(limit,before); }
   activeAlerts(limit=50) { return this.alertStore.active(limit); }
   activeAlertCount() { return this.alertStore.activeCount(); }
   unackedAlertCount() { return this.alertStore.unackedCount(); }
-  ackAlert(id: string) { return this.alertStore.ack(id); }
-  resolveAlertById(id: string) { return this.alertStore.resolveById(id); }
-  recordAlert(input: AlertInput) { return this.alertStore.record(input); }
+  ackAlert(id: string) {
+    const res = this.alertStore.ack(id);
+    if (res) this.notifyAlertChange();
+    return res;
+  }
+  resolveAlertById(id: string) {
+    const res = this.alertStore.resolveById(id);
+    if (res) this.notifyAlertChange();
+    return res;
+  }
+  recordAlert(input: AlertInput) {
+    const res = this.alertStore.record(input);
+    this.notifyAlertChange();
+    return res;
+  }
   resolveAlert(
     kind: AlertInput["kind"],
     scope: string,
@@ -491,8 +506,12 @@ export class RegistryDO extends DurableObject<Env> {
       });
       this.ctx.waitUntil(this.opsTick().catch(() => {}));
     }
+    this.notifyAlertChange();
   }
-  recordTurn(input: TurnReport): void { this.alertStore.recordTurn(input); }
+  recordTurn(input: TurnReport): void {
+    this.alertStore.recordTurn(input);
+    if (input.outcome !== "ok") this.notifyAlertChange();
+  }
   opsTick(): Promise<void> {
     if(this.alertDrain)return this.alertDrain;
     const drain=this.drainAlerts();this.alertDrain=drain;

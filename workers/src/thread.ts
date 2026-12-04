@@ -203,6 +203,14 @@ export class ThreadDO extends DurableObject<Env> {
     return submission?.requestId ? this.database.get<InboundRow>("SELECT * FROM inbound WHERE message_id = ?", submission.requestId) : undefined;
   }
 
+  private async currentRunInputId(harness: Harness, read: Pick<Harness, "snapshot">, conversationId: Conversation["id"], callContext: Context): Promise<string | undefined> {
+    const live = await read.snapshot(LiveDoc, conversationId, callContext);
+    const firstId = live?.run?.inputs[0];
+    const handle = firstId ? await harness.submission(firstId, callContext) : undefined;
+    const submission = await handle?.status(callContext);
+    return submission?.requestId;
+  }
+
   // 回合与记忆抽取共用一个 Models；OAuth 凭据经 Registry 读写，刷新也在 Registry 的锁里串行。
   private models(): MutableModels {
     return this.modelsCache ??= openModels(this.env, remoteCredentials(() => this.env.REGISTRY.getByName("main")), this.modelAlarm.fetch, () => this.catalogs);
@@ -214,6 +222,7 @@ export class ThreadDO extends DurableObject<Env> {
       env: this.env, ctx: this.ctx, observedStorage: this.observedStorage, database: this.database, skills: this.skills, subagents: this.subagents,
       namespace: () => this.namespace(), models: () => this.models(), modelFetch: this.modelAlarm.fetch, loadSettings: fresh => this.loadSettings(fresh),
       installProjection: () => this.projection.install(), currentInput: (harness, read, id, context) => this.currentInput(harness, read, id, context),
+      currentRunInputId: (harness, read, id, context) => this.currentRunInputId(harness, read, id, context),
       prepareTurnContexts: (harness, read, id, context) => this.prepareTurnContexts(harness, read, id, context),
       injectTurnContexts: (id, messages) => this.injectTurnContexts(id, messages),
       memoryBinding: (input, ns) => this.memoryBinding(input, ns), sessionGeneration: () => this.sessionGeneration(),
@@ -515,7 +524,7 @@ export class ThreadDO extends DurableObject<Env> {
   private async runSwitchCompact(runtime: Runtime, keepRecentTokens: number): Promise<{ status: "compacted" | "noop" | "failed"; taskId: number }> {
     runtime.switchCompactKeepTokens = keepRecentTokens;
     try {
-      const task = await runtime.root.compact(undefined, context);
+      const task = await withTraceInput(`compact:${crypto.randomUUID()}`, () => runtime.root.compact(undefined, context));
       const done = await runtime.harness.waitForTask(task, context);
       if (done.state.status === "terminal" && done.state.outcome.status === "completed") {
         const subId = done.state.outcome.result.submissionId;
@@ -779,7 +788,7 @@ export class ThreadDO extends DurableObject<Env> {
           const settledAt = Date.now();
           const receivedAt = Math.round(row.received_at < 1e12 ? row.received_at * 1000 : row.received_at);
           const effectiveAdmittedAt = row.admitted_at ?? receivedAt;
-          const out = isWeb(row)
+          let out = isWeb(row)
             ? await this.database.get<{ first_sent: number | null; delivery_wait: number | null }>(
                 `SELECT MIN(sent_at) AS first_sent, COALESCE(MAX(wait_ms), 0) AS delivery_wait FROM (
                    SELECT at AS sent_at, 0 AS wait_ms FROM web_outputs WHERE input_id = ?
@@ -792,6 +801,21 @@ export class ThreadDO extends DurableObject<Env> {
                 "SELECT MIN(o.sent_at) AS first_sent, MAX(o.sent_at - COALESCE(i.created_at, o.sent_at)) AS delivery_wait FROM outbox o LEFT JOIN outgoing_intents i ON i.id = o.delivery_id WHERE o.input_id = ?",
                 messageId,
               );
+          if (out?.first_sent == null) {
+            out = isWeb(row)
+              ? await this.database.get<{ first_sent: number | null; delivery_wait: number | null }>(
+                  `SELECT MIN(sent_at) AS first_sent, COALESCE(MAX(wait_ms), 0) AS delivery_wait FROM (
+                     SELECT at AS sent_at, 0 AS wait_ms FROM web_outputs WHERE input_id IN (SELECT message_id FROM inbound WHERE turn_id = ?)
+                     UNION ALL
+                     SELECT o.sent_at, o.sent_at - COALESCE(i.created_at, o.sent_at) AS wait_ms FROM outbox o LEFT JOIN outgoing_intents i ON i.id = o.delivery_id WHERE o.input_id IN (SELECT message_id FROM inbound WHERE turn_id = ?)
+                   )`,
+                  row.turn_id, row.turn_id,
+                )
+              : await this.database.get<{ first_sent: number | null; delivery_wait: number | null }>(
+                  "SELECT MIN(o.sent_at) AS first_sent, MAX(o.sent_at - COALESCE(i.created_at, o.sent_at)) AS delivery_wait FROM outbox o LEFT JOIN outgoing_intents i ON i.id = o.delivery_id WHERE o.input_id IN (SELECT message_id FROM inbound WHERE turn_id = ?)",
+                  row.turn_id,
+                );
+          }
           this.ctx.waitUntil(this.env.REQUESTS.getByName("main").recordTurnTiming({
             thread: ns, turnId: row.turn_id, inputId: messageId, kind: row.kind, origin: isWeb(row) ? "web" : "qq", status,
             receivedAt, admittedAt: effectiveAdmittedAt,
@@ -803,6 +827,13 @@ export class ThreadDO extends DurableObject<Env> {
           }).catch(err => {
             logDiag(this.env, this.ctx, { event: "turn_timing_report_failed", thread: ns, turnId: row.turn_id ?? undefined, error: err });
           }));
+          if (this.runtime) await this.runtime.then(runtime => runtime.flushTelemetry()).catch(() => {});
+          const activeSibling = await this.database.get("SELECT 1 FROM inbound WHERE turn_id = ? AND status = 'queued' LIMIT 1", row.turn_id);
+          if (!activeSibling) {
+            this.ctx.waitUntil(
+              this.env.REQUESTS.getByName("main").settleRunningTools(ns, "thread", row.turn_id, status === "done" ? "interrupted" : "aborted", settledAt).catch(() => {}),
+            );
+          }
         }
       }
       if (row?.kind === "schedule") await this.reportScheduleRun(row, status, answer);
@@ -1855,7 +1886,7 @@ export class ThreadDO extends DurableObject<Env> {
         await root.configure(modelChange(desired), context);
         runtime.selection = desired;
       }
-      const task = await root.compact(instructions, context);
+      const task = await withTraceInput(`compact:${crypto.randomUUID()}`, () => root.compact(instructions, context));
       this.ctx.waitUntil(harness.waitForTask(task, context).then(async result => {
         if (!sameSelection(desired, runtime.selection) && await this.idle(runtime)) {
           await root.configure(modelChange(desired), context);
@@ -1883,6 +1914,11 @@ export class ThreadDO extends DurableObject<Env> {
       return { completion: (await this.open()).root.abort(context) };
     }));
     this.ctx.waitUntil(idle.completion);
+    const ns = await this.namespace();
+    if (ns) {
+      if (this.runtime) await this.runtime.then(runtime => runtime.flushTelemetry()).catch(() => {});
+      this.ctx.waitUntil(this.env.REQUESTS.getByName("main").settleRunningTools(ns, "thread", undefined, "aborted", Date.now()).catch(() => {}));
+    }
     // 中止在第一次提交时就已生效；等待 QQ 回执的发送工具要到自身超时才结束，不让管理请求一直挂着。
     await Promise.race([idle.completion, scheduler.wait(2000)]);
     return { stopped: true };

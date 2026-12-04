@@ -20,7 +20,7 @@ export function readAgentTopology(sql: SqlStorage, now: number): AgentTopology {
         status='running' AND started>=? AS active,status IN ('error','aborted','interrupted') AS failed
         FROM requests WHERE started>=?
       UNION ALL
-      SELECT thread,'thread' AS actor,MAX(started,COALESCE(json_extract(record,'$.endedAt'),started)) AS at,
+      SELECT thread,COALESCE(json_extract(record,'$.actor'),'thread') AS actor,MAX(started,COALESCE(json_extract(record,'$.endedAt'),started)) AS at,
         json_extract(record,'$.status')='running' AND started>=? AS active,
         json_extract(record,'$.status') IN ('error','interrupted') AS failed FROM tool_traces WHERE started>=?
     ), ranked AS (
@@ -41,13 +41,15 @@ export function readAgentTopology(sql: SqlStorage, now: number): AgentTopology {
       nodes.set(id, { id, thread: row.thread, kind: "subagent", parentId, actor: row.actor, activity, lastActiveAt: row.at, status: null, summary: null, description: null });
     }
   }
-  // 子任务的状态跨模型请求与工具执行；显式生命周期覆盖请求片段的推测状态。
+  // 子任务的状态跨模型请求与工具执行；显式生命周期覆盖请求片段的推测状态，同时防止僵死运行态超过 1 小时常亮。
   for (const row of sql.exec<{ record: string }>("SELECT record FROM agent_activity WHERE updated>=? ORDER BY thread,actor", since)) {
     const record: SubagentActivity = JSON.parse(row.record), parentId = "thread:" + record.thread, id = `sub:${record.thread}:${record.actor}`;
     if (!nodes.has(parentId)) nodes.set(parentId, { id: parentId, thread: record.thread, kind: "thread", parentId: null, activity: "context", lastActiveAt: null });
+    const lastActiveAt = Math.max(record.updatedAt, nodes.get(id)?.lastActiveAt ?? 0);
+    const activeFresh = lastActiveAt >= now - HOUR;
     nodes.set(id, { id, thread: record.thread, kind: "subagent", parentId, actor: record.actor,
-      activity: record.status === "running" ? "active" : record.status === "failed" ? "error" : "recent",
-      lastActiveAt: Math.max(record.updatedAt, nodes.get(id)?.lastActiveAt ?? 0), status: record.status, summary: record.summary, description: record.description });
+      activity: record.status === "running" && activeFresh ? "active" : record.status === "failed" ? "error" : "recent",
+      lastActiveAt, status: record.status, summary: record.summary, description: record.description });
   }
   return { nodes: [...nodes.values()], since, sampledAt: now };
 }

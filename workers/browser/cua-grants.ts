@@ -2,7 +2,7 @@ import { Type } from 'typebox';
 import { Check } from 'typebox/value';
 import { CuaBridgeToken, CuaDeviceId, CuaDirectory, CuaGrantList, CuaNameResult } from '../src/cua/contracts';
 import { api, ApiError, readApi } from './api';
-import { $, el, fail, pill, readToken, show } from './app';
+import { $, el, fail, pill, readToken, show, bjTime } from './app';
 import { consoleView, cs } from './console';
 
 type Device = CuaDirectory['devices'][number] & { missing?: boolean };
@@ -387,7 +387,7 @@ function renderPendingCardNode(card: PendingCard, scopes: ScopeChoice[]): HTMLEl
   const command = card.expired ? '' : buildJoinCommand(card.platform, card.origin, card.ticket);
   const expiresLabel = card.expired
     ? '一次性命令已过期，请点击「重新生成命令」。'
-    : `在目标设备的${card.platform === 'windows' ? ' PowerShell' : '终端'}运行，有效至 ${new Date(card.expires).toLocaleTimeString()}。请私下传递。`;
+    : `在目标设备的${card.platform === 'windows' ? ' PowerShell' : '终端'}运行，有效至北京时间 ${bjTime(card.expires)}。请私下传递。`;
 
   const platformSelect = el('select', {
     'aria-label': '新设备系统',

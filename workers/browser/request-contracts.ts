@@ -6,10 +6,11 @@ import { Type, type Static } from "typebox";
 
 const numberOrNull = Type.Union([Type.Number(), Type.Null()]);
 const textOrNull = Type.Union([Type.String(), Type.Null()]);
-export const Binding = Type.Object({ turnId: Type.String(), inputId: Type.String(), generation: Type.Number() });
+export const Binding = Type.Object({ turnId: Type.String(), runInputId: Type.Optional(Type.String()), inputId: Type.String(), generation: Type.Number() });
 export const RequestRecord = Type.Object({ id: Type.String(), thread: Type.String(), actor: Type.String(), purpose: Type.String(), startedAt: Type.Number(),
   endedAt: numberOrNull, provider: Type.String(), model: Type.String(), status: Type.String(), inputTokens: numberOrNull, outputTokens: numberOrNull,
   cacheRead: numberOrNull, cacheWrite: numberOrNull, durationMs: numberOrNull, contextWindow: Type.Number(),
+  reasoningTokens: Type.Optional(numberOrNull), costUsd: Type.Optional(numberOrNull), ttftMs: Type.Optional(numberOrNull), firstEventMs: Type.Optional(numberOrNull),
   contextMetrics: Type.Optional(ContextMetrics),
   stopReason: Type.Optional(Type.String()), error: Type.Optional(Type.String()), binding: Type.Optional(Binding),
   toolCalls: Type.Optional(Type.Array(Type.Object({ id: Type.String(), name: Type.String() }))),
@@ -40,9 +41,20 @@ export type RequestDetail = Static<typeof RequestDetail>;
 const Tokens = { inputTokens: Type.Number(), outputTokens: Type.Number() };
 export const Usage = Type.Object({
   summary: Type.Object({ ...Tokens, requests: Type.Number(), failed: Type.Number(), running: Type.Number(), measured: Type.Number(),
-    cacheRead: Type.Number(), cacheInputTokens: Type.Number(), cacheMeasured: Type.Number(), avgDuration: numberOrNull }),
-  series: Type.Array(Type.Object({ ...Tokens, at: Type.Number() })), models: Type.Array(Type.Object({ ...Tokens, model: Type.String(), requests: Type.Number() })),
+    cacheRead: Type.Number(), cacheInputTokens: Type.Number(), cacheMeasured: Type.Number(), avgDuration: numberOrNull,
+    reasoningTokens: Type.Optional(Type.Number()), costUsd: Type.Optional(numberOrNull), avgTtft: Type.Optional(numberOrNull),
+    avgFirstEvent: Type.Optional(numberOrNull), durationP50: Type.Optional(numberOrNull), durationP95: Type.Optional(numberOrNull),
+    doneCount: Type.Optional(Type.Number()) }),
+  series: Type.Array(Type.Object({ ...Tokens, at: Type.Number() })),
+  models: Type.Array(Type.Object({ ...Tokens, model: Type.String(), requests: Type.Number(),
+    costUsd: Type.Optional(numberOrNull), reasoningTokens: Type.Optional(Type.Number()) })),
   choices: Type.Array(Type.String()), bucket: Type.Number(), retainedSince: numberOrNull,
+  retention: Type.Optional(Type.Object({
+    metadataDays: Type.Number(),
+    detailsDays: Type.Number(),
+    maxRequests: Type.Number(),
+    maxDetailBytes: Type.Number(),
+  })),
 });
 export type Usage = Static<typeof Usage>;
 export const Asset = Type.Object({ scope: Type.String(), id: Type.String(), name: Type.String(), bytes: Type.Number() });

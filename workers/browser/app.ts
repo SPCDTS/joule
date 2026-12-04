@@ -105,27 +105,35 @@ export const MODEL_REASONS: Record<string, string> = { missing_key: "缺 DEEPSEE
   unknown_provider: "provider 未注册", unknown_model: "目录里没有这个模型", unavailable: "不可用" };
 export type SourceFields = Record<"intervalS" | "mergeWindowS" | "budgetPerHour" | "requireLabels" | "excludeLabels" | "excludeSenders" | "quietStart" | "quietEnd", HTMLInputElement>;
 export interface AppState {
-  overview: C.Overview | null; settings: C.Settings | null; model: C.ModelView | null;
+  overview: C.Overview | null; health: C.HealthReport | null; settings: C.Settings | null; model: C.ModelView | null;
   eventKind: string; eventResult: string; eventThread: string; before: number | undefined; history: (number | undefined)[]; next: number | undefined;
+  eventsVersion: number;
   expandedEvents: Set<string>;
   memoryNs: string; memoryQuery: string; memoryView: C.MemoryView | null; profile: C.Profile | null;
-  armedDelete: number | null; skills: C.Skills; armedSkill: string | null; timer: number | undefined; noticeTimer: number | undefined;
+  armedDelete: number | null; skills: C.Skills; armedSkill: string | null; timer: number | undefined; healthTimer: number | undefined; noticeTimer: number | undefined;
   subagents: Record<string, { list: C.Subagents | null }>; schedules: C.Schedule[]; armedSchedule: string | null;
   scheduleFilter: string; scheduleQuery: string; expandedSchedules: Set<string>; editingScheduleId: string | null;
   sources: C.Sources | null; editingSource: string | null; sourceForms: Record<string, HTMLDetailsElement>;
 }
-export const state: AppState = { overview: null, settings: null, model: null, eventKind: "", eventResult: "", eventThread: "owner", before: undefined, history: [], next: undefined,
+export const state: AppState = { overview: null, health: null, settings: null, model: null, eventKind: "", eventResult: "", eventThread: "owner", before: undefined, history: [], next: undefined,
+  eventsVersion: 0,
   expandedEvents: new Set(),
-  memoryNs: "owner", memoryQuery: "", memoryView: null, profile: null, armedDelete: null, skills: [], armedSkill: null, timer: undefined, noticeTimer: undefined,
+  memoryNs: "owner", memoryQuery: "", memoryView: null, profile: null, armedDelete: null, skills: [], armedSkill: null, timer: undefined, healthTimer: undefined, noticeTimer: undefined,
   subagents: {}, schedules: [], armedSchedule: null, scheduleFilter: "all", scheduleQuery: "", expandedSchedules: new Set(), editingScheduleId: null,
   sources: null, editingSource: null, sourceForms: {} };
 
 export const pad = (n: number) => String(n).padStart(2, "0");
+export const BEIJING_SEC = new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
+export function bjParts(ms: number) {
+  const p: Record<string, string> = {};
+  for (const part of BEIJING_SEC.formatToParts(ms)) p[part.type] = part.value;
+  return p;
+}
 export function time(ms: number | null | undefined) {
   if (!ms) return "-";
-  const d = new Date(ms), now = new Date();
-  const clock = pad(d.getHours()) + ":" + pad(d.getMinutes()) + ":" + pad(d.getSeconds());
-  return d.toDateString() === now.toDateString() ? clock : pad(d.getMonth() + 1) + "-" + pad(d.getDate()) + " " + clock.slice(0, 5);
+  const p = bjParts(ms), n = bjParts(Date.now());
+  const clock = p.hour + ":" + p.minute + ":" + p.second;
+  return p.year === n.year && p.month === n.month && p.day === n.day ? clock : p.month + "-" + p.day + " " + p.hour + ":" + p.minute;
 }
 export const bytes = (n: unknown) => typeof n !== "number" ? "-" : n < 1024 ? n + " B" : (n / 1024).toFixed(1) + " KB";
 export const BEIJING = new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
@@ -144,6 +152,12 @@ export function describe(error: unknown) {
     const diagnostic = refreshDiagnostic(error.body && error.body.diagnostic);
     return (ERRORS[code || ""] || ("请求失败（" + error.status + (code ? " " + code : "") + "）")) + (reason ? "：" + (MODEL_REASONS[reason] || reason) : "") + (diagnostic ? "：" + diagnostic : "");
   }
+  if ((error instanceof DOMException || error instanceof Error) && (error.name === "TimeoutError" || error.name === "AbortError")) {
+    return "请求超时，请稍后重试";
+  }
+  if (error instanceof Error && error.message.startsWith("invalid_admin_response")) {
+    return "返回数据格式校验失败，请刷新页面重试";
+  }
   return "网络错误，请稍后再试";
 }
 export function show(message: string, tone: "info" | "error") {
@@ -160,6 +174,8 @@ export function showLogin(message: string) {
   resetConsole();
   clearInterval(state.timer);
   state.timer = undefined;
+  clearInterval(state.healthTimer);
+  state.healthTimer = undefined;
   clearTimeout(state.noticeTimer);
   state.noticeTimer = undefined;
   $("schedule-dialog").close();
@@ -179,13 +195,111 @@ export function start() {
   $("status").hidden = true;
   startConsole();
   loadOverview().catch(fail);
+  void loadHealth().catch(() => {});
   clearInterval(state.timer);
   state.timer = undefined;
+  clearInterval(state.healthTimer);
+  const healthTimer = setInterval(() => {
+    if (!document.hidden && readToken()) void loadHealth().catch(() => {});
+  }, 60_000);
+  if (healthTimer && typeof (healthTimer as unknown as { unref?: () => void }).unref === "function") {
+    (healthTimer as unknown as { unref: () => void }).unref();
+  }
+  state.healthTimer = healthTimer as unknown as number;
 }
 export function refresh() {
-  return Promise.all([loadOverview(), loadManagement(cs.view)]).then(() => {
+  return Promise.all([loadOverview(), loadHealth().catch(() => {}), loadManagement(cs.view)]).then(() => {
     $("refreshed").textContent = "刷新于 " + time(Date.now());
   }).catch(fail);
+}
+const COMPONENT_LABELS: Record<keyof C.HealthReport["components"], string> = {
+  worker: "Worker",
+  bridge: "QQ Bridge",
+  model: "模型",
+  requests: "账本 DO",
+  r2: "R2 存储",
+  events: "事件源",
+  schedule: "定时任务",
+  sandbox: "沙箱",
+  mcp: "MCP",
+};
+const HEALTH_TEXT: Record<C.HealthReport["overall"], [string, string]> = {
+  ready: ["系统正常", "ok"],
+  degraded: ["部分降级", "warn"],
+  unavailable: ["服务不可用", "bad"],
+};
+const COMPONENT_STATE_TEXT: Record<C.HealthReport["overall"], [string, string]> = {
+  ready: ["正常", "ok"],
+  degraded: ["降级", "warn"],
+  unavailable: ["不可用", "bad"],
+};
+export async function loadHealth() {
+  const epoch = cs.epoch;
+  const report = await readApi(C.HealthReport, "GET", "/admin/health");
+  if (epoch !== cs.epoch) return;
+  state.health = report;
+  renderHealth(report);
+}
+export function renderHealth(report: C.HealthReport) {
+  const [overallText, overallTone] = HEALTH_TEXT[report.overall];
+  const health = $("health");
+  health.textContent = overallText;
+  health.className = "pill " + overallTone;
+
+  const [qqText, qqTone] = COMPONENT_STATE_TEXT[report.components.bridge];
+  $("health-qq").textContent = report.components.bridge === "ready" ? "QQ 已连接" : "QQ " + qqText;
+  $("health-qq").className = "pill " + (report.components.bridge === "ready" ? "ok" : qqTone);
+
+  const [modelText, modelTone] = COMPONENT_STATE_TEXT[report.components.model];
+  $("health-model").textContent = report.components.model === "ready" ? "模型可用" : "模型" + modelText;
+  $("health-model").className = "pill " + modelTone;
+
+  const alertsBtn = $("health-alerts");
+  if (report.alerts && report.alerts.active > 0) {
+    alertsBtn.textContent = report.alerts.unacked > 0
+      ? `${report.alerts.unacked} 条未确认告警`
+      : `${report.alerts.active} 条活跃告警`;
+    alertsBtn.className = "pill " + (report.alerts.unacked > 0 ? "bad" : "warn") + " health-pill-btn";
+    alertsBtn.hidden = false;
+  } else {
+    alertsBtn.hidden = true;
+  }
+
+  const compsWrap = $("health-components");
+  const badKeys = (["requests", "r2", "events", "schedule", "sandbox", "mcp"] as const).filter(k => report.components[k] !== "ready");
+  if (badKeys.length) {
+    compsWrap.replaceChildren(...badKeys.map(k => {
+      const [label, tone] = COMPONENT_STATE_TEXT[report.components[k]];
+      return el("button", {
+        type: "button",
+        className: "pill " + tone + " health-pill-btn",
+        text: `${COMPONENT_LABELS[k]} ${label}`,
+        onclick: () => consoleView("access", "access-diag-tab"),
+      });
+    }));
+    compsWrap.hidden = false;
+  } else {
+    compsWrap.replaceChildren();
+    compsWrap.hidden = true;
+  }
+
+  $("diag-health-meta").textContent = "检测于 " + time(report.sampledAt) + " · commit " + report.commit.slice(0, 7);
+  const grid = $("diag-health-grid");
+  const cards: HTMLElement[] = (Object.keys(COMPONENT_LABELS) as (keyof C.HealthReport["components"])[]).map(k => {
+    const [label, tone] = COMPONENT_STATE_TEXT[report.components[k]];
+    let note = "";
+    if (k === "requests" && report.requests) {
+      note = `详情 ${(report.requests.detailUtilization * 100).toFixed(1)}% · 1h 报错 ${report.requests.recentErrors1h} · ${report.requests.latencyMs}ms`;
+    } else if (k === "worker" && report.alerts) {
+      note = `活跃告警 ${report.alerts.active}（未确认 ${report.alerts.unacked}）`;
+    }
+    return el("div", { className: "cua-kpi" }, [
+      el("span", { className: "muted small", text: COMPONENT_LABELS[k] }),
+      el("div", { className: "row" }, [pill(label, tone)]),
+      ...(note ? [el("span", { className: "muted small mono", text: note })] : []),
+    ]);
+  });
+  grid.replaceChildren(...cards);
 }
 export async function loadOverview() {
   const overview = await readApi(C.Overview, "GET", "/admin/overview");
@@ -401,12 +515,15 @@ export function renderEvents(events: Static<typeof C.Events>["events"]) {
   });
 }
 export async function loadEvents() {
+  const version = ++state.eventsVersion, epoch = cs.epoch;
   let path = "/admin/events?limit=" + ADMIN_PAGE_SIZE + "&thread=" + encodeURIComponent(state.eventThread);
   if (state.eventKind) path += "&kind=" + encodeURIComponent(state.eventKind);
   if (state.eventResult) path += "&result=" + encodeURIComponent(state.eventResult);
   if (state.before !== undefined) path += "&before=" + state.before;
   state.expandedEvents.clear();
+  $("events").replaceChildren(el("tr", {}, [el("td", { colspan: 4, className: "muted", text: "正在载入…" })]));
   const page = await readApi(C.Events, "GET", path);
+  if (version !== state.eventsVersion || epoch !== cs.epoch) return;
   state.next = page.next;
   renderEvents(page.events);
   $("ev-prev").disabled = state.history.length === 0;
@@ -1155,6 +1272,8 @@ export function initApp(): Promise<void> {
     }
   });
   $("logout").addEventListener("click", () => { void logoutSession(); showLogin("已登出"); });
+  $("health-alerts").addEventListener("click", () => consoleView("access", "access-logs-tab"));
+  $("diag-health-refresh").addEventListener("click", () => { loadHealth().catch(fail); });
   $("ev-thread").addEventListener("change", () => selectThread($("ev-thread").value));
   $("ev-result").addEventListener("change", () => { state.eventResult = $("ev-result").value; resetEvents(); });
   $("ev-refresh").addEventListener("click", () => { loadEvents().catch(fail); });

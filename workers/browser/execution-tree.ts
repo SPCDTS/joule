@@ -7,6 +7,7 @@ export type TreeNode = {
   start: number;
   end: number | null;
   row?: Observation;
+  children?: Observation[];
 };
 export function executionNodes(rows: Observation[]) {
   const nodes = new Map<string, TreeNode>(),
@@ -28,6 +29,7 @@ export function executionNodes(rows: Observation[]) {
       exists.start = Math.min(exists.start, r.started);
       exists.end = exists.end === null || r.ended === null ? null : Math.max(exists.end, r.ended);
       if (parent) exists.parent = parent;
+      exists.children!.push(r);
     } else
       nodes.set(g, {
         id: g,
@@ -38,6 +40,7 @@ export function executionNodes(rows: Observation[]) {
         start: r.started,
         end: r.ended,
         row: r,
+        children: [r],
       });
     const p = r.kind === "tool" ? (calls.get(call(r, r.parentCall)) ?? calls.get("model/" + call(r, r.callId))) : undefined;
     const id = r.kind + "/" + r.id;
@@ -53,6 +56,9 @@ export function executionNodes(rows: Observation[]) {
   }
   return nodes;
 }
+
+const DOUBLE_ATTRS = new Set(["joule.cost_usd", "cost.total"]);
+const ABNORMAL_STATUSES = new Set(["error", "failed", "interrupted", "aborted"]);
 
 // OTLP/HTTP JSON uses hexadecimal identifiers, numeric enums and decimal strings for int64.
 async function identifier(parts: string[], length: number) {
@@ -71,7 +77,7 @@ function attributes(values: Record<string, string | number | boolean | null | un
                 ? { stringValue: v }
                 : typeof v === "boolean"
                   ? { boolValue: v }
-                  : Number.isInteger(v)
+                  : !DOUBLE_ATTRS.has(key) && Number.isInteger(v)
                     ? { intValue: String(v) }
                     : { doubleValue: v },
           },
@@ -85,12 +91,38 @@ export async function exportExecution(summary: TraceSummary, rows: Observation[]
   const ids = new Map<string, string>();
   for (const node of nodes.values()) ids.set(node.id, await identifier([traceId, node.id], 8));
   const ns = (ms: number) => String(BigInt(Math.trunc(ms)) * 1000000n);
-  const end = Math.max(summary.last, ...rows.map((r) => r.ended ?? r.started));
+  let minStart = summary.started;
+  let maxEnd = summary.last;
+  for (const r of rows) {
+    if (r.started < minStart) minStart = r.started;
+    const rowEnd = r.ended ?? r.started;
+    if (rowEnd > maxEnd) maxEnd = rowEnd;
+  }
   const spans = [...nodes.values()].map((n) => {
     const r = n.row!,
       model = n.kind === "model";
     const op = n.kind === "agent" ? "invoke_agent" : model ? "chat" : n.kind === "tool" ? "execute_tool" : undefined;
     const separator = r.label.indexOf("/");
+    let statusObj: { code: number; message?: string };
+    let errorType: string | undefined;
+    if (n.kind === "agent") {
+      const children = n.children ?? (r ? [r] : []);
+      const failedChild = children.find((c) => ABNORMAL_STATUSES.has(c.status));
+      const openChild = children.some((c) => c.ended === null);
+      statusObj = failedChild
+        ? { code: 2, ...(failedChild.error ? { message: failedChild.error } : { message: failedChild.errorCode ?? failedChild.status }) }
+        : openChild || n.end === null
+          ? { code: 0 }
+          : { code: 1 };
+    } else if (n.end === null) {
+      statusObj = { code: 0 };
+    } else if (ABNORMAL_STATUSES.has(r.status)) {
+      const msg = r.error || (r.status === "aborted" ? "aborted" : undefined);
+      statusObj = { code: 2, ...(msg ? { message: msg } : {}) };
+      errorType = r.errorCode ?? r.status;
+    } else {
+      statusObj = { code: 1 };
+    }
     return {
       traceId,
       spanId: ids.get(n.id),
@@ -98,18 +130,9 @@ export async function exportExecution(summary: TraceSummary, rows: Observation[]
       name: (op ?? "turn") + " " + n.title,
       kind: model ? 3 : 1,
       startTimeUnixNano: ns(n.start),
-      endTimeUnixNano: ns(n.end ?? end),
+      endTimeUnixNano: ns(n.end ?? maxEnd),
       flags: 1,
-      status: {
-        code:
-          n.end === null || n.kind === "agent"
-            ? 0
-            : ["error", "failed", "interrupted"].includes(r.status)
-              ? 2
-              : r.status === "aborted"
-                ? 0
-                : 1,
-      },
+      status: statusObj,
       attributes: attributes({
         "gen_ai.operation.name": op,
         "gen_ai.agent.name": n.kind === "agent" ? r.actor : undefined,
@@ -123,8 +146,11 @@ export async function exportExecution(summary: TraceSummary, rows: Observation[]
         "gen_ai.usage.cache_creation.input_tokens": model ? r.written : null,
         "joule.cost_usd": model ? r.cost : null,
         "joule.first_event_ms": model ? r.firstEvent : null,
+        "joule.first_token_ms": model ? r.firstToken : null,
         "joule.alarm_wait_ms": model ? r.alarmWait : null,
         "joule.reasoning_tokens": model ? r.reasoning : null,
+        "joule.stop_reason": model ? r.stopReason : undefined,
+        "error.type": errorType,
         "joule.turn": r.turn,
         "joule.actor": r.actor,
         "joule.record_id": n.kind !== "agent" ? r.id : undefined,
@@ -137,14 +163,18 @@ export async function exportExecution(summary: TraceSummary, rows: Observation[]
       }),
     };
   });
+  const rootHasError = summary.failures > 0 || spans.some((s) => s.status.code === 2);
   const root = {
     traceId,
     spanId: rootId,
     name: "agent execution",
     kind: 1,
     flags: 1,
-    startTimeUnixNano: ns(Math.min(summary.started, ...rows.map((r) => r.started))),
-    endTimeUnixNano: ns(end),
+    startTimeUnixNano: ns(minStart),
+    endTimeUnixNano: ns(maxEnd),
+    status: {
+      code: rootHasError ? 2 : summary.running > 0 ? 0 : 1,
+    },
     attributes: attributes({
       "gen_ai.conversation.id": summary.thread,
       "joule.root": summary.root,
@@ -153,7 +183,12 @@ export async function exportExecution(summary: TraceSummary, rows: Observation[]
   };
   const inputs = new Map<string, string>();
   for (const n of nodes.values()) {
-    if (n.kind === "agent" && n.row) inputs.set(JSON.stringify([n.row.actor, n.row.inputId]), ids.get(n.id)!);
+    if (n.kind === "agent" && n.children) {
+      const spanId = ids.get(n.id)!;
+      for (const child of n.children) inputs.set(JSON.stringify([child.actor, child.inputId]), spanId);
+    } else if (n.kind === "agent" && n.row) {
+      inputs.set(JSON.stringify([n.row.actor, n.row.inputId]), ids.get(n.id)!);
+    }
   }
   const pi = native.map((s) => {
     const model = typeof s.attrs["request.id"] === "string" && ids.get("model/" + s.attrs["request.id"]);

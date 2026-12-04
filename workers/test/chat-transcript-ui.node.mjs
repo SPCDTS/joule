@@ -657,3 +657,183 @@ test("审计事件支持结果筛选、中文类型展示与点击展开原始 J
   await click([...eventsBody.querySelectorAll("button")].find(b => b.textContent === "详情"));
   assert.ok(eventsBody.textContent.includes('"extra": "stderr detail"'));
 });
+
+test("OTLP v1.1 导出固定浮点费率、标记 aborted 为 ERROR、聚合 agent/root 状态并映射 Pi span 锚点", async () => {
+  const { exportExecution } = await bundleModule("browser/execution-tree.ts");
+  const now = 1_700_000_000_000;
+  const summary = {
+    thread: "owner", root: "turn:t1", started: now, last: now + 500, running: 0, failures: 1,
+    requests: 2, tools: 1, children: 0, input: 100, output: 20, cost: 0, priced: 1, cached: 0, cacheInput: 100, measured: 1,
+  };
+  const rows = [
+    {
+      id: "m1", kind: "model", actor: "thread", turn: "turn:t1", inputId: "in-1", label: "openai/gpt-5",
+      status: "done", started: now, ended: now + 200, input: 100, output: 20, cached: 0, written: 0,
+      cost: 0, firstEvent: 30, firstToken: 45, alarmWait: null, reasoning: 0, stopReason: "stop",
+      callId: "", calls: [], parentCall: "", dispatch: "",
+    },
+    {
+      id: "m2", kind: "model", actor: "thread", turn: "turn:t1", inputId: "in-steer", label: "openai/gpt-5",
+      status: "aborted", started: now + 250, ended: now + 500, input: null, output: null, cached: null, written: null,
+      cost: null, firstEvent: null, firstToken: null, alarmWait: null, reasoning: null,
+      error: "aborted by user", errorCode: "aborted", stopReason: "aborted",
+      callId: "", calls: [], parentCall: "", dispatch: "",
+    },
+  ];
+  const native = [{
+    trace: "1".repeat(32), id: "2".repeat(16), parent: "", actor: "thread", inputId: "in-steer",
+    name: "pi.ai.request", started: now + 260, ended: now + 490, status: "ok",
+    attrs: {}, events: [], links: [], omitted: 0,
+  }];
+  const packet = await exportExecution(summary, rows, native);
+  const execSpans = packet.resourceSpans[0].scopeSpans[0].spans;
+  const rootSpan = execSpans.find(s => s.name === "agent execution");
+  const agentSpan = execSpans.find(s => s.name.startsWith("invoke_agent"));
+  const m1Span = execSpans.find(s => s.attributes.some(a => a.key === "joule.record_id" && a.value.stringValue === "m1"));
+  const m2Span = execSpans.find(s => s.attributes.some(a => a.key === "joule.record_id" && a.value.stringValue === "m2"));
+
+  assert.equal(m1Span.attributes.find(a => a.key === "joule.cost_usd").value.doubleValue, 0);
+  assert.equal(m2Span.status.code, 2);
+  assert.equal(m2Span.status.message, "aborted by user");
+  assert.equal(m2Span.attributes.find(a => a.key === "error.type").value.stringValue, "aborted");
+  assert.equal(agentSpan.status.code, 2);
+  assert.equal(rootSpan.status.code, 2);
+  const piSpan = packet.resourceSpans[0].scopeSpans[1].spans[0];
+  assert.equal(piSpan.links.at(-1).spanId, agentSpan.spanId);
+});
+
+test("管理台接入 Health Dock、诊断日志、告警 Ack/Resolve、用量指标、503 重试与唯一 visibilitychange", async () => {
+  const { document, click, settle, window } = mountDom(ADMIN_PAGE_HTML, { token: "synthetic-admin-p3" });
+  const mod = await bundleModule({
+    contents: [
+      'export { initApp, describe, loadHealth, loadEvents } from "./browser/app.ts";',
+      'export { initAccess, loadAccessAlerts, loadDiagLogs } from "./browser/access.ts";',
+      'export { initConsole, loadUsage, cs } from "./browser/console.ts";',
+      'export { initManagement } from "./browser/management.ts";',
+      'export { initTrace, loadChat, resetChatTrace } from "./browser/trace.ts";',
+      'export { initLive } from "./browser/live.ts";',
+      'export { initTopology } from "./browser/topology.ts";',
+    ].join("\n"),
+  });
+
+  // describe 区分超时与契约失败
+  assert.equal(mod.describe(new Error("invalid_admin_response: /admin/health")), "返回数据格式校验失败，请刷新页面重试");
+  const abortErr = new Error("aborted"); abortErr.name = "TimeoutError";
+  assert.equal(mod.describe(abortErr), "请求超时，请稍后重试");
+
+  const calls = [];
+  let alertsData = [
+    { id: "a-open", kind: "model_auth", scope: "owner", origin: "web", message: "模型失效", status: "panel", updatedAt: 1_700_000_000_000, lastSeenAt: 1_700_000_060_000, closedAt: null, ackedAt: null, occurrences: 3 },
+    { id: "a-rec", kind: "qq_disconnect", scope: "bridge", origin: "qq", message: "[恢复通知] QQ 已重连", status: "resolved", updatedAt: 1_700_000_000_000, lastSeenAt: 1_700_000_000_000, closedAt: 1_700_000_000_000, ackedAt: null, occurrences: 1 },
+  ];
+  let failChat503 = false;
+
+  globalThis.fetch = async (url, init = {}) => {
+    const path = String(url).split("?")[0], method = init.method || "GET";
+    calls.push({ url: String(url), path, method });
+    if (path === "/admin/health") {
+      return Response.json({
+        overall: "degraded", sampledAt: Date.now(), commit: "abc1234",
+        components: { worker: "ready", bridge: "ready", model: "ready", requests: "degraded", r2: "ready", events: "ready", schedule: "ready", sandbox: "ready", mcp: "ready" },
+        alerts: { active: 1, unacked: 1 },
+        requests: { detailBytes: 1024, maxDetailBytes: 128 * 1024 * 1024, detailUtilization: 0.5, recentErrors1h: 2, recentWarns1h: 1, latencyMs: 5 },
+        r2: { status: "ready" },
+      });
+    }
+    if (path === "/admin/usage") {
+      return Response.json({
+        summary: {
+          requests: 10, failed: 1, running: 0, measured: 9, doneCount: 8,
+          inputTokens: 1000, outputTokens: 200, reasoningTokens: 45, cacheRead: 500, cacheInputTokens: 1000, cacheMeasured: 9,
+          costUsd: 1.25, avgDuration: 400, durationP50: 300, durationP95: 900, avgFirstEvent: 50, avgTtft: 80,
+        },
+        series: [],
+        models: Array.from({ length: 6 }, (_, i) => ({ model: `p/m${i}`, requests: 1, inputTokens: 100, outputTokens: 20, costUsd: 0.2 })),
+        choices: ["p/m0"], bucket: 3600_000, retainedSince: 1_700_000_000_000,
+        retention: { metadataDays: 30, detailsDays: 7, maxRequests: 20000, maxDetailBytes: 128 * 1024 * 1024 },
+      });
+    }
+    if (path === "/admin/logs") {
+      return Response.json({
+        logs: [{ seq: 9, at: 1_700_000_000_000, level: "error", event: "upstream_failed", subsystem: "model", code: "rate_limited", site: "capture.ts:40", fingerprint: "fp123456", thread: "owner", turnId: "turn:abc", detail: { status: 429 } }],
+      });
+    }
+    if (path === "/admin/alerts") return Response.json({ alerts: alertsData });
+    if (path === "/admin/alerts/a-open/ack" && method === "POST") {
+      alertsData = [{ ...alertsData[0], ackedAt: Date.now(), status: "acked" }, alertsData[1]];
+      return Response.json({ alert: alertsData[0] });
+    }
+    if (path === "/admin/alerts/a-open/resolve" && method === "POST") {
+      alertsData = [{ ...alertsData[0], closedAt: Date.now(), status: "resolved" }, alertsData[1]];
+      return Response.json({ alert: alertsData[0] });
+    }
+    if (path === "/admin/threads/owner/chat" && failChat503) {
+      return Response.json({ error: "view_pending" }, { status: 503 });
+    }
+    if (path === "/admin/agent-topology") return Response.json({ nodes: [], since: 0, sampledAt: Date.now() });
+    if (path === "/admin/events") return Response.json({ events: [] });
+    if (path === "/admin/threads/owner/chat") return Response.json({ messages: [], revision: 1, delta: false, active: 0 });
+    return Response.json({ commit: "abc", bridge: { connected: true, ignored: 0 }, model: { provider: "p", id: "m" }, threads: [], sendRules: [], schedule: { active: 0, paused: 0 }, events: { held: 0 }, mcp: [], configured: {} });
+  };
+
+  mod.initConsole();
+  mod.initManagement();
+  mod.initAccess();
+  mod.initTrace();
+  mod.initLive();
+  mod.initTopology();
+
+  // Health Dock + Usage metrics + >5 模型折叠
+  await mod.loadHealth();
+  assert.equal(document.getElementById("health").textContent, "部分降级");
+  assert.equal(document.getElementById("health-alerts").textContent, "1 条未确认告警");
+  assert.ok(document.getElementById("health-components").textContent.includes("账本 DO 降级"));
+
+  await mod.loadUsage();
+  assert.equal(document.getElementById("metric-cost").textContent, "$1.25");
+  assert.match(document.getElementById("metric-output-note").textContent, /其中推理 45/);
+  assert.match(document.getElementById("metric-measured").textContent, /8 \/ 10 条已完成.*P50 300 ms \/ P95 900 ms/);
+  assert.match(document.getElementById("request-retention").textContent, /128 MiB/);
+  const expandBtn = document.querySelector(".model-more-btn");
+  assert.equal(expandBtn.textContent, "+1 个模型（点击展开）");
+  await click(expandBtn);
+  assert.equal(document.querySelectorAll("#model-breakdown .model-item").length, 6);
+
+  // 告警 Ack / Resolve + 次数 + 恢复通知
+  await mod.loadAccessAlerts(true);
+  const alertsBody = document.getElementById("access-alerts");
+  assert.match(alertsBody.textContent, /×3/);
+  assert.match(alertsBody.textContent, /恢复通知/);
+  await click([...alertsBody.querySelectorAll("button")].find(b => b.textContent === "确认"));
+  assert.match(alertsBody.textContent, /已确认/);
+  await click([...alertsBody.querySelectorAll("button")].find(b => b.textContent === "关闭"));
+  assert.equal([...alertsBody.querySelectorAll("button")].some(b => b.textContent === "关闭"), false);
+
+  // 诊断日志筛选与指纹点击
+  await mod.loadDiagLogs(true);
+  const diagBody = document.getElementById("diag-logs");
+  assert.ok(diagBody.textContent.includes("upstream_failed"));
+  await click(diagBody.querySelector(".diag-fp-chip"));
+  assert.equal(document.getElementById("diag-fingerprint").value, "fp123456");
+  assert.ok(calls.some(c => c.url.includes("fingerprint=fp123456")));
+
+  // resetChatTrace 清理 locateTurn
+  mod.cs.locateTurn = "turn:stale";
+  mod.resetChatTrace();
+  assert.equal(mod.cs.locateTurn, null);
+
+  // visibilitychange 唯一入口不双倍发 /admin/agent-topology
+  mod.cs.view = "chat";
+  Object.defineProperty(document, "hidden", { value: false, configurable: true });
+  const beforeVis = calls.filter(c => c.path === "/admin/agent-topology").length;
+  document.dispatchEvent(new window.Event("visibilitychange"));
+  await settle();
+  const afterVis = calls.filter(c => c.path === "/admin/agent-topology").length;
+  assert.equal(afterVis - beforeVis, 1);
+
+  // 503 view_pending 自动退避文案而非抛红错
+  failChat503 = true;
+  await mod.loadChat();
+  assert.match(document.getElementById("chat-state").textContent, /视图数据正在同步，将在 .*s 后自动重试/);
+  clearTimeout(mod.cs.timer);
+});
