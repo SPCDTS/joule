@@ -23,13 +23,23 @@ export const DeliverySchema = Type.Object({ id: Type.String(), createdAt: Type.N
 export const DeliveriesSchema = Type.Object({ deliveries: Type.Array(DeliverySchema), next: Type.Optional(Type.String()) });
 export const ReconciledSchema = Type.Object({ state: Type.String() });
 
-const FileSchema = Type.Object({ path: Type.String(), sha256: Type.String(), bytes: Type.Number(), mode: Type.Number() });
-export const ManifestSchema = Type.Object({ revision: Type.String(), files: Type.Array(FileSchema), totalBytes: Type.Number() });
-export type WorkspaceFile = Static<typeof FileSchema>;
-export type WorkspaceManifest = Static<typeof ManifestSchema>;
-export const WorkspaceChildSchema = Type.Object({ childId: Type.String(), parent: ManifestSchema, source: ManifestSchema });
-export type WorkspaceChild = Static<typeof WorkspaceChildSchema> & { thread: string };
-export const WorkspaceMergedSchema = Type.Object({ manifest: ManifestSchema });
+const WorkspaceObjectSchema = Type.Object({ key: Type.String(), bytes: Type.Number(), uploadedAt: Type.Number() });
+export const WorkspaceSummarySchema = Type.Object({
+  container: Type.String(),
+  scratch: Type.Object({
+    hasBackup: Type.Boolean(),
+    sizeBytes: Type.Number(),
+    updatedAt: Type.Union([Type.Number(), Type.Null()]),
+    expiresAt: Type.Union([Type.Number(), Type.Null()]),
+  }),
+  objects: Type.Object({
+    files: Type.Array(WorkspaceObjectSchema),
+    totalBytes: Type.Number(),
+    truncated: Type.Boolean(),
+  }),
+});
+export type WorkspaceObject = Static<typeof WorkspaceObjectSchema>;
+export type WorkspaceSummary = Static<typeof WorkspaceSummarySchema>;
 
 export const McpServerRecordSchema = Type.Object({
   online: Type.Optional(Type.Boolean()),

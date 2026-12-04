@@ -2,9 +2,19 @@ import { type DirectoryBackup, type DirectoryBackupRecord, Files, SandboxFileErr
 import { Type, type Static, type TSchema } from "typebox";
 import { Check } from "typebox/value";
 import { FILE_MAX_BYTES } from "../media/model";
-import { classifyError } from "../shared/diagnostics";
 import { decodeFileRead } from "./read";
-import { EXEC_MAX_TIMEOUT_MS, OUT_ROOT, SCRATCH_ROOT, WORK_ROOT, SandboxError, sandboxFailure, sandboxPath, workPath, type RuntimeSnapshot, type SandboxClient } from "./client";
+import {
+  EXEC_MAX_TIMEOUT_MS,
+  OUT_ROOT,
+  SCRATCH_ROOT,
+  SKILL_OUT_ROOT,
+  SKILL_STATE_ROOT,
+  SandboxError,
+  relativeSandboxPath,
+  sandboxFailure,
+  sandboxPath,
+  type SandboxClient,
+} from "./client";
 
 export type NativeContainer = Pick<Container, "exec">;
 export type NativeFiles = Pick<Files, "readFile" | "writeFile" | "stat" | "readDirectory" | "mkdir" | "remove">;
@@ -14,14 +24,11 @@ export const SCRATCH_EXCLUDES = [
 ] as const;
 type Dependencies = {
   container(): Promise<NativeContainer>;
-  backup?(): Promise<Pick<DirectoryBackup, "backup" | "restore">>;
   scratchBackup?(): Promise<Pick<DirectoryBackup, "backup" | "restore">>;
   dirCache?(): Promise<{ bucket: R2Bucket; prefix: string; backup(): Promise<Pick<DirectoryBackup, "backup" | "restore">> }>;
   files?(container: NativeContainer): NativeFiles;
 };
 const user = "1000:1000", strict = { additionalProperties: false };
-const File = Type.Object({ path: Type.String(), sha256: Type.String({ pattern: "^[a-f0-9]{64}$" }), bytes: Type.Integer({ minimum: 0, maximum: FILE_MAX_BYTES }), mime: Type.String(), mode: Type.Integer({ minimum: 0, maximum: 511 }) }, strict);
-const Snapshot = Type.Object({ files: Type.Array(File), directories: Type.Array(Type.String()), totalBytes: Type.Integer({ minimum: 0 }) }, strict);
 const SkillOutput = Type.Object({ path: Type.String(), bytes: Type.Integer({ minimum: 0 }), sha256: Type.String({ pattern: "^[a-f0-9]{64}$" }) }, strict);
 const ScratchFingerprint = Type.Object({
   empty: Type.Boolean(),
@@ -35,6 +42,16 @@ const Exec = Type.Object({
   outFiles: Type.Optional(Type.Array(SkillOutput)), outError: Type.Optional(Type.String()), scratch: Type.Optional(ScratchFingerprint),
 }, strict);
 const SkillExec = Type.Object({ stdout: Type.String(), stderr: Type.String(), code: Type.Union([Type.Integer(), Type.Null()]), timedOut: Type.Boolean(), truncated: Type.Boolean(), outputs: Type.Array(SkillOutput) }, strict);
+const SkillDirFile = Type.Object({
+  path: Type.String({ minLength: 1 }),
+  bytes: Type.Integer({ minimum: 0 }),
+  sha256: Type.String({ pattern: "^[a-f0-9]{64}$" }),
+  text: Type.String(),
+}, strict);
+const SkillDirPackage = Type.Object({
+  files: Type.Array(SkillDirFile),
+  packageHash: Type.String({ pattern: "^[a-f0-9]{64}$" }),
+}, strict);
 const BackupRecordSchema = Type.Object({
   id: Type.String({ minLength: 1 }), dir: Type.String({ minLength: 1 }), size: Type.Integer({ minimum: 0 }),
   name: Type.Optional(Type.String()), sha256: Type.String({ pattern: "^[a-f0-9]{64}$" }), format: Type.Literal("tar+zstd/1"),
@@ -46,7 +63,7 @@ const Restored = Type.Object({ restored: Type.Literal(true) }, strict);
 const decoder = new TextDecoder("utf-8", { ignoreBOM: true, fatal: false });
 const encoder = new TextEncoder();
 
-/** 运行时只有 Files 和原生进程入口。缓存只驻留当前容器，旧 manifest 已追踪的缓存路径仍保留。 */
+/** 运行时只有 Files 和原生进程入口；沙箱路径严格收口在 /scratch 与 /out。 */
 export function nativeSandboxClient(deps: Dependencies): SandboxClient {
   function failure(error: unknown): never {
     if (error instanceof SandboxError) throw error;
@@ -69,7 +86,7 @@ export function nativeSandboxClient(deps: Dependencies): SandboxClient {
       const container = await deps.container();
       // 助手由 root 保护；exec 子命令会以 uid/gid 1000 派生 bash，模型不能杀掉封存结果的父进程。
       const process = await container.exec(["/usr/local/bin/node", "/opt/sandbox/runtime.mjs", action], {
-        user: "0:0", cwd: WORK_ROOT, env: { PATH: "/usr/local/bin:/usr/bin:/bin" }, signal: AbortSignal.timeout(timeoutMs + 3000),
+        user: "0:0", cwd: SCRATCH_ROOT, env: { PATH: "/usr/local/bin:/usr/bin:/bin" }, signal: AbortSignal.timeout(timeoutMs + 3000),
         stdin: new Blob([JSON.stringify(input)]).stream(), stdout: "pipe", stderr: "pipe",
       });
       const output = await process.output();
@@ -80,14 +97,10 @@ export function nativeSandboxClient(deps: Dependencies): SandboxClient {
       return value;
     });
   }
-  const resolve = (path: string) => {
-    const normalized = sandboxPath(path, WORK_ROOT);
-    const inWork = normalized === WORK_ROOT || normalized.startsWith(WORK_ROOT + "/");
-    return helper("resolve", inWork ? { path: normalized } : { path: normalized, allowSandbox: true },
-      Type.String({ pattern: inWork ? "^/work(?:/|$)" : "^/(?:work|scratch|out)(?:/|$)" }));
-  };
-  async function bytes(path: string): Promise<Uint8Array> {
-    const absolute = await resolve(path), fs = await files();
+  const resolve = (path: string) => helper("resolve", { path: sandboxPath(path) }, Type.String({ pattern: "^/(?:scratch|out)(?:/|$)" }));
+
+  async function bytesAt(absolute: string): Promise<Uint8Array> {
+    const fs = await files();
     const stat = await fs.stat(absolute, { user });
     if (stat.type === "directory") throw new SandboxError("is_directory");
     if (stat.type !== "file") throw new SandboxError("binary_file");
@@ -96,6 +109,9 @@ export function nativeSandboxClient(deps: Dependencies): SandboxClient {
     const result = new Uint8Array(await response.arrayBuffer());
     if (result.byteLength > FILE_MAX_BYTES) throw new SandboxError("too_large");
     return result;
+  }
+  async function bytes(path: string): Promise<Uint8Array> {
+    return bytesAt(await resolve(path));
   }
   async function write(path: string, content: string | Uint8Array): Promise<{ bytes: number }> {
     const size = typeof content === "string" ? encoder.encode(content).byteLength : content.byteLength;
@@ -106,28 +122,20 @@ export function nativeSandboxClient(deps: Dependencies): SandboxClient {
     return { bytes: size };
   }
   return {
-    snapshot: (retainedPaths = []) => helper("snapshot", { retainedPaths }, Snapshot),
     readBlob: path => boundary(() => bytes(path)),
-    ...(deps.backup ? {
-      backupDirectory: async (snapshot: RuntimeSnapshot) => {
-        const backup = await deps.backup!();
-        const stage = await helper("stageBackup", { snapshot }, Type.String({ pattern: "^/tmp/cs-backup-[A-Za-z0-9]+/work$" }));
-        try { return await backup.backup({ dir: stage }); }
-        finally {
-          try { await helper("discardBackup", { stage }, Restored); }
-          catch (error) { console.warn({ event: "workspace_archive_stage_cleanup_failed", ...classifyError(error) }); }
-        }
-      },
-      restoreDirectory: async (record: DirectoryBackupRecord) => (await deps.backup!()).restore(record, { dir: WORK_ROOT }),
-    } : {}),
+    readSkillDir: dirPath => helper("readSkillDir", { path: sandboxPath(dirPath) }, SkillDirPackage),
+    readSkillStateBlob: relPath => boundary(async () => {
+      const rel = relativeSandboxPath(relPath);
+      const absolute = await helper("resolve", { path: rel, scope: "skill-state" }, Type.String({ pattern: "^/opt/skill-state/.+" }));
+      return bytesAt(absolute);
+    }),
     ...(deps.scratchBackup ? {
       backupScratch: async () => (await deps.scratchBackup!()).backup({ dir: SCRATCH_ROOT, exclude: SCRATCH_EXCLUDES, gitignore: true }),
       restoreScratch: async (record: DirectoryBackupRecord) => (await deps.scratchBackup!()).restore(record, { dir: SCRATCH_ROOT }),
     } : {}),
     scratchFingerprint: () => helper("scratchFingerprint", {}, ScratchFingerprint),
-    scanOut: () => helper("scanOut", {}, Type.Array(SkillOutput)),
     readOutBlob: path => boundary(() => {
-      const normalized = sandboxPath(path.startsWith("/") ? path : `${OUT_ROOT}/${path}`, WORK_ROOT);
+      const normalized = sandboxPath(path.startsWith("/") ? path : `${OUT_ROOT}/${path}`);
       if (!normalized.startsWith(`${OUT_ROOT}/`)) throw new SandboxError("path_denied");
       return bytes(normalized);
     }),
@@ -154,34 +162,17 @@ export function nativeSandboxClient(deps: Dependencies): SandboxClient {
         await cache.bucket.put(`${cache.prefix}${cacheKey}.json`, JSON.stringify(record), { httpMetadata: { contentType: "application/json" } });
       },
     } : {}),
-    restore: (snapshot, readBlob, base) => boundary(async () => {
-      const stage = "/tmp/sandbox-import-" + crypto.randomUUID(), fs = await files();
-      await fs.mkdir(stage, { user });
-      try {
-        const previous = new Map(base?.files.map(file => [file.path, file.sha256]));
-        const reuse: string[] = [];
-        for (const file of snapshot.files) {
-          if (previous.get(file.path) === file.sha256) { reuse.push(file.path); continue; }
-          const relative = workPath(file.path).slice(WORK_ROOT.length + 1);
-          if (!relative) throw new SandboxError("path_denied");
-          const target = `${stage}/${relative}`;
-          await fs.mkdir(target.slice(0, target.lastIndexOf("/")), { recursive: true, user });
-          await fs.writeFile(target, await readBlob(file), { user });
-        }
-        await helper("restore", { stage, snapshot, reuse }, Restored);
-      } finally { await fs.remove(stage, { recursive: true, force: true, user }); }
-    }),
     exec: (command, options) => {
       if (!Number.isFinite(options.timeoutMs)) return Promise.reject(new SandboxError("invalid_request"));
       const timeoutMs = Math.min(EXEC_MAX_TIMEOUT_MS, Math.max(1, Math.trunc(options.timeoutMs)));
-      return helper("exec", { command, cwd: sandboxPath(options.cwd ?? WORK_ROOT, WORK_ROOT), timeoutMs }, Exec, timeoutMs);
+      return helper("exec", { command, cwd: sandboxPath(options.cwd ?? SCRATCH_ROOT), timeoutMs }, Exec, timeoutMs);
     },
     readFile: (path, options = {}) => boundary(async () => decodeFileRead(await bytes(path), options)),
     writeFile: (path, text) => boundary(() => write(path, text)),
     mkdir: path => boundary(async () => { await (await files()).mkdir(await resolve(path), { recursive: true, user }); }),
     remove: path => boundary(async () => {
       const absolute = await resolve(path);
-      if (absolute === WORK_ROOT || absolute === SCRATCH_ROOT || absolute === OUT_ROOT) throw new SandboxError("path_denied");
+      if (absolute === SCRATCH_ROOT || absolute === OUT_ROOT) throw new SandboxError("path_denied");
       await (await files()).remove(absolute, { recursive: true, force: true, user });
     }),
     editFile: (path, edits) => boundary(async () => {
@@ -218,14 +209,17 @@ export function nativeSandboxClient(deps: Dependencies): SandboxClient {
       const timeoutMs = Math.min(EXEC_MAX_TIMEOUT_MS, Math.max(1, Math.trunc(input.timeoutMs)));
       return helper("execSkillBash", { ...input, timeoutMs }, SkillExec, timeoutMs);
     },
-    skillStateSnapshot: () => helper("skillStateSnapshot", {}, Snapshot),
+    skillStateSnapshot: () => helper("skillStateSnapshot", {}, Type.Object({
+      files: Type.Array(Type.Object({ path: Type.String(), sha256: Type.String({ pattern: "^[a-f0-9]{64}$" }), bytes: Type.Integer({ minimum: 0, maximum: FILE_MAX_BYTES }), mime: Type.String(), mode: Type.Integer({ minimum: 0, maximum: 511 }) }, strict)),
+      directories: Type.Array(Type.String()),
+      totalBytes: Type.Integer({ minimum: 0 }),
+    }, strict)),
     skillStateRestore: (snapshot, readBlob) => boundary(async () => {
       const stage = "/tmp/sandbox-import-" + crypto.randomUUID(), fs = await files();
       await fs.mkdir(stage, { user });
       try {
         for (const file of snapshot.files) {
-          const relative = workPath(file.path).slice(WORK_ROOT.length + 1);
-          if (!relative) throw new SandboxError("path_denied");
+          const relative = relativeSandboxPath(file.path);
           const target = `${stage}/${relative}`;
           await fs.mkdir(target.slice(0, target.lastIndexOf("/")), { recursive: true, user });
           await fs.writeFile(target, await readBlob(file), { user });
@@ -233,10 +227,10 @@ export function nativeSandboxClient(deps: Dependencies): SandboxClient {
         await helper("skillStateRestore", { stage, snapshot }, Restored);
       } finally { await fs.remove(stage, { recursive: true, force: true, user }); }
     }),
-    readSkillOutBlob: path => boundary(() => {
-      const normalized = workPath(path.startsWith("/") ? path : `${WORK_ROOT}/out/${path}`);
-      if (!normalized.startsWith(`${WORK_ROOT}/out/`)) throw new SandboxError("path_denied");
-      return bytes(normalized);
+    readSkillOutBlob: path => boundary(async () => {
+      const rel = relativeSandboxPath(path.startsWith(`${SKILL_OUT_ROOT}/`) ? path.slice(SKILL_OUT_ROOT.length + 1) : path);
+      const absolute = await helper("resolve", { path: rel, scope: "skill-out" }, Type.String({ pattern: "^/opt/skill-out/.+" }));
+      return bytesAt(absolute);
     }),
     clearSkillOut: async () => {
       await helper("clearSkillOut", {}, Cleared);

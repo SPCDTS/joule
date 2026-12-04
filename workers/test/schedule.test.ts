@@ -340,14 +340,14 @@ describe("maintenance suite", () => {
     });
     const collected: string[] = [];
     vi.spyOn(SandboxDO.prototype, "gc").mockImplementation(async function(this: SandboxDO) {
-      collected.push((await this.files()).workspace);
-      return { phase: "done", startedAt: 0, scanned: 0, stepScanned: 0, candidates: 0, deleted: 0, dryRun: false };
+      collected.push((this as unknown as { ctx: DurableObjectState }).ctx.id.toString());
+      return { scanned: 0, candidates: 0, deleted: 0, dryRun: false };
     });
     await withThread(GROUP, {}, async thread => {
       await run(thread, "retention", Date.now());
       await run(thread, "retention", Date.now() + 86400_000);
     });
-    expect(collected).toEqual(expect.arrayContaining(names.map(name => "workspace:" + env.SANDBOX.idFromName(name).toString())));
+    expect(collected).toEqual(expect.arrayContaining(names.map(name => env.SANDBOX.idFromName(name).toString())));
     expect(collected).toHaveLength(8); // 每轮默认工作区一次，登记工作区按5+1推进。
   });
   

@@ -1,11 +1,10 @@
 import { env, reset, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../src/index";
-import { WorkspaceManager } from "../src/sandbox/workspace";
 import { runtime } from "./sandbox-runtime-fixture";
 import { SandboxDO } from "../src/sandbox/do";
 import { CLOUDFLARE_INSTRUCTIONS, CLOUDFLARE_RESOURCE_INSTRUCTIONS } from "../src/sandbox/registration";
-import { sandboxPath, workPath } from "../src/sandbox/client";
+import { sandboxPath } from "../src/sandbox/client";
 import { RegistryDO } from "../src/registry";
 import { BridgeDO } from "../src/bridge";
 import { threadWithBindings } from "./thread-fixture";
@@ -32,24 +31,13 @@ describe("coding tools suite", () => {
   const admin = (method: string, path: string) =>
     worker.fetch(new Request(`https://test${path}`, { method, headers: { Authorization: "Bearer test-admin-only" } }), { ...env, ADMIN_TOKEN: "test-admin-only" });
   
-  describe("workPath", () => {
-    it("resolves model paths under /work and rejects anything that leaves it", () => {
-      expect(workPath("a/b.txt")).toBe("/work/a/b.txt");
-      expect(workPath("./out/../x.py")).toBe("/work/x.py");
-      expect(workPath("/work")).toBe("/work");
-      expect(workPath("/work//out/")).toBe("/work/out");
-      for (const raw of ["../etc/passwd", "/etc/passwd", "/work/../etc", "/workspace/x", "a/../../..", "/"]) expect(() => workPath(raw), raw).toThrow("path_denied");
-      expect(() => workPath("a\0b")).toThrow("invalid_request");
-    });
-  });
-
   describe("sandboxPath", () => {
-    it("defaults relative paths to /scratch while allowing /work and /out explicitly", () => {
+    it("defaults relative paths to /scratch while allowing /scratch and /out explicitly", () => {
       expect(sandboxPath("a/b.py")).toBe("/scratch/a/b.py");
-      expect(sandboxPath("/work/keep.ts")).toBe("/work/keep.ts");
+      expect(sandboxPath("/scratch/keep.ts")).toBe("/scratch/keep.ts");
       expect(sandboxPath("/out/report.pdf")).toBe("/out/report.pdf");
-      expect(sandboxPath("/scratch/../work/a.py")).toBe("/work/a.py");
-      for (const raw of ["../etc/passwd", "/tmp/cache", "/etc/hosts", "/"]) expect(() => sandboxPath(raw), raw).toThrow("path_denied");
+      expect(sandboxPath("/scratch/../out/a.py")).toBe("/out/a.py");
+      for (const raw of ["../etc/passwd", "/work/a.py", "/tmp/cache", "/etc/hosts", "/"]) expect(() => sandboxPath(raw), raw).toThrow("path_denied");
       expect(() => sandboxPath("a\0b")).toThrow("invalid_request");
     });
   });
@@ -85,24 +73,21 @@ describe("coding tools suite", () => {
     it("R2 普通读写不启动 Linux，显式取入和上传才在两处复制文件", async () => {
       const sandbox = env.SANDBOX.getByName("owner");
       const host = runtime();
-      await runInDurableObject(sandbox, (instance, ctx) => {
-        Object.defineProperty(instance, "workspace", { value: new WorkspaceManager({
-          workspace: "workspace:" + ctx.id, storage: ctx.storage, bucket: env.ASSETS,
-          runtime: host.client, resetRuntime: host.reset, runtimeReady: host.ready,
-        }) });
+      await runInDurableObject(sandbox, instance => {
+        Object.assign((instance as any).workspace.deps, { runtime: host.client, resetRuntime: host.reset, runtimeReady: host.ready });
       });
       const resource = await env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner").create("owner", "r2-source", {});
       const source = env.SANDBOX.getByName(resource.name);
       await source.writeObject("reports/a.txt", "子资源对象");
-      const restore = vi.spyOn(host.client, "restore");
+      const writeFile = vi.spyOn(host.client, "writeFile");
       const seen = scriptedModel([{ name: "codemode", args: { code:
         'text(await tools.r2_write({key:"reports/a.txt",content:"独立对象"})); text((await tools.r2_read({key:"reports/a.txt"})).text);' } },
         { name: "", args: {} }, { name: "codemode", args: { code:
-        `text(await tools.r2_read({sandboxId:${JSON.stringify(resource.id)},key:"reports/a.txt",path:"/work/local.txt"})); text(await tools.r2_write({key:"second.txt",path:"local.txt"}));` } }]);
+        `text(await tools.r2_read({sandboxId:${JSON.stringify(resource.id)},key:"reports/a.txt",path:"/scratch/local.txt"})); text(await tools.r2_write({key:"second.txt",path:"local.txt"}));` } }]);
       await env.THREAD.getByName("owner").submit(nextInput("保存到 R2"));
       expect(seen.outputs.join("\n")).toContain("独立对象");
-      expect(restore).not.toHaveBeenCalled();
-      expect((await sandbox.files()).files).toEqual([]);
+      expect(writeFile).not.toHaveBeenCalled();
+      expect((await sandbox.scratchStatus()).hasBackup).toBe(false);
       await runInDurableObject(env.SANDBOX.getByName("group:200000001"), async other => {
         await expect(other.readObject("reports/a.txt")).rejects.toThrow("not_found");
       });
@@ -112,7 +97,7 @@ describe("coding tools suite", () => {
       expect(decode(await sandbox.readObject("r2://reports/a.txt"))).toBe("独立对象");
       expect(decode(await sandbox.readObject("second.txt"))).toBe("子资源对象");
       expect(decode((await sandbox.readBlob("local.txt")).bytes)).toBe("子资源对象");
-      expect((await source.files()).files).toEqual([]);
+      expect((await source.scratchStatus()).hasBackup).toBe(false);
     });
     it("超长文本通过同一文件环境保存全文，输出返回可继续读取的路径", async () => {
       vi.spyOn(SandboxDO.prototype, "createOutputPrefix").mockResolvedValue("r2://.tmp/1790000000000/codemode/full-text");
@@ -144,7 +129,7 @@ describe("coding tools suite", () => {
       const exported = vi.spyOn(SandboxDO.prototype, "exportAsset");
       const read = vi.spyOn(SandboxDO.prototype, "readObject");
       const seen = scriptedModel([{ name: "codemode", args: { code: `text(await tools.r2_read({sandboxId:${JSON.stringify(resource.id)},key:"x"}));` } },
-        { name: "send_file", args: { path: "/work/out/image.png", sandboxId: resource.id } }]);
+        { name: "send_file", args: { path: "/out/image.png", sandboxId: resource.id } }]);
       const group = kind === "group";
       await env.THREAD.getByName(group ? "group:200000001" : "owner").submit(nextInput("发送图片", group ? 10000004 : 10000001, group ? 200000001 : undefined, group));
       expect(read).not.toHaveBeenCalled();
@@ -281,23 +266,22 @@ describe("coding tools suite", () => {
       expect(seen.outputs[1]).toContain("Successfully replaced 1 block(s) in /scratch/main.py.");
     });
 
-    it("supports explicit cwd /work, appends exported /out refs, and explains workspace_sensitive_file", async () => {
+    it("supports explicit cwd /scratch, appends exported /out refs, and explains workspace_quota", async () => {
       const exec = vi.spyOn(SandboxDO.prototype, "exec").mockResolvedValue({
         stdout: "built\n", stderr: "", code: 0, timedOut: false, truncated: false,
         outputs: [{ path: "r2://.tmp/1700000000000/out/chart.png", name: "chart.png", bytes: 42 }],
       });
-      const write = vi.spyOn(SandboxDO.prototype, "writeFile").mockRejectedValue(new Error("workspace_sensitive_file"));
+      const write = vi.spyOn(SandboxDO.prototype, "writeFile").mockRejectedValue(new Error("workspace_quota"));
       const seen = scriptedModel([
-        { name: "codemode", args: { code: 'text(await tools.bash({command:"make",cwd:"/work"}));' } },
-        { name: "codemode", args: { code: 'text(await tools.write({path:"/work/.env",content:"SECRET=1"}));' } },
+        { name: "codemode", args: { code: 'text(await tools.bash({command:"make",cwd:"/scratch"}));' } },
+        { name: "codemode", args: { code: 'text(await tools.write({path:"/scratch/huge.bin",content:"x"}));' } },
         { name: "", args: {} },
       ]);
-      expect(await env.THREAD.getByName("owner").submit(nextInput("测试导出与敏感拦截", 10000001))).toEqual({ status: "done" });
-      expect(exec).toHaveBeenCalledWith("make", { cwd: "/work", timeoutMs: 60_000, operationId: expect.stringMatching(/^task:/) });
+      expect(await env.THREAD.getByName("owner").submit(nextInput("测试导出与配额拦截", 10000001))).toEqual({ status: "done" });
+      expect(exec).toHaveBeenCalledWith("make", { cwd: "/scratch", timeoutMs: 60_000, operationId: expect.stringMatching(/^task:/) });
       expect(seen.outputs[0]).toContain("[exported outputs]\n- chart.png (42 B) -> r2://.tmp/1700000000000/out/chart.png");
       expect(write).toHaveBeenCalled();
-      expect(seen.outputs[1]).toContain("workspace_sensitive_file");
-      expect(seen.outputs[1]).toContain("skill-state");
+      expect(seen.outputs[1]).toContain("workspace_quota");
     });
   });
   
@@ -320,15 +304,15 @@ describe("coding tools suite", () => {
   it("Code Mode 创建资源并把显式 sandboxId 路由至该 Cloudflare DO", async () => {
     const targets: string[] = [];
     vi.spyOn(SandboxDO.prototype, "exec").mockImplementation(async function(this: SandboxDO) {
-      targets.push((await this.files()).workspace);
+      targets.push((this as unknown as { ctx: DurableObjectState }).ctx.id.toString());
       return { stdout: "ok", stderr: "", code: 0, timedOut: false, truncated: false };
     });
-    const seen = scriptedModel([{ name: "codemode", args: { code: 'const list=await tools.sandbox_list({}); const created=await tools.sandbox_create({providerId:"cloudflare",sourceId:list.assignedSandboxId}); text(created); text(await tools.bash({sandboxId:created.id,command:"pwd"})); text(await tools.bash({command:"pwd"}));' } }]);
+    const seen = scriptedModel([{ name: "codemode", args: { code: 'const list=await tools.sandbox_list({}); text(list.assignedSandboxId); const created=await tools.sandbox_create({providerId:"cloudflare"}); text(created); text(await tools.bash({sandboxId:created.id,command:"pwd"})); text(await tools.bash({command:"pwd"}));' } }]);
     expect(await env.THREAD.getByName("owner").submit(nextInput("创建独立沙箱", 10000001))).toEqual({ status: "done" });
     expect(seen.outputs.join("\n")).toContain('"kind":"cloudflare"');
     expect(targets).toHaveLength(2);
     expect(targets[0]).not.toBe(targets[1]);
-    expect(targets[1]).toBe("workspace:" + env.SANDBOX.idFromName("owner"));
+    expect(targets[1]).toBe(env.SANDBOX.idFromName("owner").toString());
   });
 });
 

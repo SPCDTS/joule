@@ -15,7 +15,7 @@
 | 请求明细 | 7 天 / 32 MiB；请求元数据 30 天 / 最多 20,000 条 |
 | 后台任务 | 复用既有 5 分钟与每日 UTC 19:30 维护计划；管理面板按需加载，不增加后台轮询 |
 
-工作区只读操作和未改动文件的命令不重复写 R2；账本、告警、工作区 GC 均按有界批次执行，不扫描整个 R2 桶。价格与规格参考 [Cloudflare Containers](https://developers.cloudflare.com/containers/platform/limits/)、[R2](https://developers.cloudflare.com/r2/pricing/) 与 [Workers](https://developers.cloudflare.com/workers/platform/pricing/)。
+工作区只读 `r2://` 访问不唤醒容器；账本、告警、工作区 GC 均按有界批次执行，不扫描整个 R2 桶。价格与规格参考 [Cloudflare Containers](https://developers.cloudflare.com/containers/platform/limits/)、[R2](https://developers.cloudflare.com/r2/pricing/) 与 [Workers](https://developers.cloudflare.com/workers/platform/pricing/)。
 
 ## 2. 权限、发送账本与运维契约
 
@@ -49,45 +49,44 @@ BridgeDO 是 QQ 唯一发送事实源，RegistryDO 保存授权、人设、技�
 - `MediaRepository`（`workers/src/media/repository.ts`）固定作用域，单资产上限 10 MiB，`AssetRef = { id, scope, sha256, bytes, mime, name, kind }`（`image | file | audio | video`）。`issueUrl` 签发 5 分钟（最长 600 秒）单对象随机票据 `/media/object?token=...`，不含管理口令或原始 scope；`/admin` 媒体上传下载要求 Bearer 鉴权。
 - 图片、音频、视频可与文字同条发送；普通文件走独立 `upload_group_file / upload_private_file` intent（成功 ACK 允许无 `messageId`）。
 - 本机 NapCat 启用 `enableLocalFile2Url: true` 后，Bridge 从 `get_file` 和 `get_image` 接收并校验文件字节，普通文件优先使用消息中的 `file_id`。单附件上限为 10 MiB。下载 HTTP(S) 链接时逐跳检查公网地址。
-- `qq_attachment` 在可写会话中默认将附件保存为私有 R2 对象 `r2://.tmp/<时间戳>/attachments/<内容哈希>/<文件名>`。传 `/work` 路径或相对路径会显式导入工作区，同名且内容不同会返回 `workspace_conflict`。一条消息有多个附件时用 `ordinal` 选择文件。
+- `qq_attachment` 在可写会话中默认将附件保存为私有 R2 对象 `r2://.tmp/<时间戳>/attachments/<内容哈希>/<文件名>`。传 `/scratch/...` 或相对路径会保存进容器 `/scratch` 工作台。一条消息有多个附件时用 `ordinal` 选择文件。
 - `qq_image` 返回图片内容和会话私有资产引用。仅有媒体读取权限的回合仍可通过 `qq_attachment` 获取私有引用。历史消息中已有的私有资产按原会话读取。
 - `createMediaExtension` 注册 `qq_image`、`qq_attachment`、`send_file`，由宿主 `lookupHostMedia` 校验当前 scope 与目标，每次最多解析 5 个附件。
 
-### 3.2 持久工作区与群聊脚本执行
+### 3.2 沙箱工作台与群聊脚本执行
 
-- `SandboxDO` 的 Cloudflare 容器通过原生 `Files` 与 `Container.exec` 操作 `/work`，R2 保存不可变 `WorkspaceManifest` 与按 SHA-256 去重的 blob，DO 保存 `head`、`epoch` 与操作账本。
-- 冷容器用 `DirectoryBackup` 恢复已提交目录归档，再按最新清单应用归档后的变更。旧工作区第一次从原有清单恢复后生成归档。新变更逐次提交。工作区有变更且距上次归档满 15 分钟时才更新整包，空闲时不启动容器做备份。归档只收录清单已跟踪的文件。归档不可用时仍可从清单恢复。
-- 新产生的 `.git`、`node_modules`、`.wrangler` 留在容器内不计入 R2 源码快照配额（旧 manifest 已追踪的保留兼容）。
-- `run({ operationId, operation })` 串行执行 `exec / read / write / edit`，返回 `committed | failed | unknown`；同 ID 异参拒绝，已执行中断的 `bash` 返回 `unknown` 绝不重跑。成功变更必须完成 checkpoint；`epoch` 递增阻止旧容器提交快照。`resetRuntime()` 仅销毁容器，保留持久工作区。
-- **分页 GC**：`gc` 默认 dry-run，保留 `head`、1 小时传输租约及最近 2 份历史，每批扫描最多 500 对象，由 `SandboxDO` alarm 每 30 秒续跑一批（失败 5 分钟重试），不阻塞批间读写；维护涵盖默认会话工作区、旧子任务工作区与登记表中的显式 Cloudflare 资源。
-- **群聊脚本执行**：主人私聊与群聊的普通消息回合（含所属会话网页续聊）可通过 Code Mode 调用本会话绑定的 Linux 沙箱写脚本、执行、查看 `/work/out/` 产物并用 `send_file` 发出；按会话隔离且不注入 Worker 凭据。事件、定时、其他私聊与未授 coding 的子任务不获此权限。
-- **owner 跨群只读**：Code Mode 的 `read` 支持可选 `workspace: "group:群号"`，仅在 owner 原始任务授权有效时直读目标 `SandboxDO.readBlob`（不启动容器、不写快照）。
-- **工作区技能发布**：`skill_inspect` 与 `skill_publish` 仅作为 Code Mode 嵌套工具在 owner 私聊/网页开放（子 agent 不继承），先固定一次 `workspaceRevision` 与 Registry `expectedRevision` 再双版本 CAS 发布，不向模型暴露 `ADMIN_TOKEN`。
+- `SandboxDO` 的 Cloudflare 容器通过原生 `Files` 与 `Container.exec` 操作 `/scratch`（默认工作台 cwd，停机恢复、48 小时 TTL、非缓存内容上限 32 MiB / 5000 文件）、`/out`（命令正常退出自动导出 7 天 `r2://.tmp/...` 后清空）与 `/tmp`（纯临时缓存）。DO SQLite 保存操作账本与当前 `/scratch` 备份元数据；R2 通过 `DirectoryBackup` 仅保留最近 1 份有效 `/scratch` 压缩备份（无变更只延长 TTL，不重传）。
+- `.git`、`node_modules`、`.wrangler`、`__pycache__`、`.pytest_cache`、`.cache`、`.venv` 等缓存目录及裸 git 目录留在容器内，不计入 `/scratch` 备份配额。
+- `run({ operationId, operation })` 串行执行 `exec / read / write / edit`，返回 `committed | failed | unknown`；同 ID 异参拒绝，已执行中断的 `bash` 返回 `unknown` 绝不重跑。`epoch` 递增阻止旧容器覆盖提交，`resetRuntime()` 销毁容器但保留有效 `/scratch` 备份与 `r2://` 持久对象。
+- **有界 GC**：`/scratch` 到期（48 小时）由 `SandboxDO` alarm 触发清理；单轮 `gc`（默认 dry-run）按游标分页扫描并清理过期孤儿 `/scratch` 归档与超期操作结果对象，维护涵盖默认会话工作区与登记表中的显式 Cloudflare 资源。
+- **群聊脚本执行**：主人私聊与群聊的普通消息回合（含所属会话网页续聊）可通过 Code Mode 调用本会话绑定的 Linux 沙箱写脚本、执行、将产物写入 `/out/`（自动导出 `r2://.tmp/...`）或使用 `send_file` 发出；按会话隔离且不注入 Worker 凭据。事件、定时、其他私聊与未授 coding 的子任务不获此权限。
+- **owner 跨群只读**：Code Mode 的 `read` 支持可选 `workspace: "group:群号"` 与 `r2://...` 路径，仅在 owner 原始任务授权有效时直读目标群 `ObjectFiles`（不启动容器）。
+- **工作区技能发布**：`skill_inspect` 与 `skill_publish` 仅作为 Code Mode 嵌套工具在 owner 私聊/网页开放（子 agent 不继承），先经 `SandboxDO.readSkillDir` 读取 `/scratch` 技能目录计算 `packageHash` 与 Registry `expectedRevision` 再双版本 CAS 发布，不向模型暴露 `ADMIN_TOKEN`。
 
 ### 3.3 Code Mode 输出文件环境
 
-主会话及获准使用相应工作区的子 agent 可以通过 Code Mode 访问独立的 R2 文件存储。同一个 Cloudflare 工作区资源使用同一个私有 key 前缀。Linux `/work` 和 R2 对象单独保存。
+主会话及获准使用相应工作区的子 agent 可以通过 Code Mode 访问独立的 R2 文件存储。同一个 Cloudflare 工作区资源使用同一个私有 key 前缀。容器 `/scratch` 临时工作台和 `r2://` 持久对象单独保存。
 
-- `r2_write({key,content})` 保存文本；`r2_write({key,path})` 将已提交的 Linux 文件上传到该 key。
-- `r2_read({key})` 直接读取文本或图片；`r2_read({key,path:"/work/in/file.bin"})` 将原始字节复制进 Linux 工作区供 `bash` 打开。两处副本后续独立修改。
-- `image(block)` 和超长输出自动写入 `r2://.tmp/<时间戳>/codemode/...`，不唤醒 Linux 容器。系统每小时从 R2 清理一批已超过七天的自动输出和默认 QQ 附件，每批最多 1000 个，资源退出后仍可回收。`r2_write` 写入的自选 key 长期保存；`.tmp/` 为系统保留前缀。要保留自动产物，可用 `r2_read({key,path})` 取入工作区，再用 `r2_write({key:"reports/...",path})` 存为长期对象。
-- 主 agent 可以通过 `send_file({path:"r2://..."})` 转发原始文件。子 agent 汇报其资源 ID 和引用，owner 可用 `r2_read({sandboxId,key})` 核对内容再发送。指定 `path` 时，副本写入调用方自己的 `/work`。历史 `/work/.codemode/` 文件仍按原路径保存在工作区。`agent_send` 的 `files` 接受工作区路径，转发 R2 对象前先用 `r2_read({key,path})` 取入。
+- `r2_write({key,content})` 保存文本；`r2_write({key,path})` 将 `/scratch` 中的文件上传到该 key 持久保存。
+- `r2_read({key})` 直接读取文本或图片；`r2_read({key,path:"/scratch/in/file.bin"})` 将原始字节复制进 `/scratch` 供 `bash` 打开。两处副本后续独立修改。
+- `image(block)` 和超长输出自动写入 `r2://.tmp/<时间戳>/codemode/...`，不唤醒 Linux 容器。系统每小时从 R2 清理一批已超过七天的自动输出和默认 QQ 附件，每批最多 1000 个，资源退出后仍可回收。`r2_write` 写入的自选 key 长期保存；`.tmp/` 为系统保留前缀。要保留自动产物，可用 `r2_read({key,path})` 取入 `/scratch`，再用 `r2_write({key:"reports/...",path})` 存为长期对象，也可在管理台「工作区」页面查看或删除。
+- 主 agent 可以通过 `send_file({path:"r2://..."})` 转发原始文件。子 agent 汇报其资源 ID 和引用，owner 可用 `r2_read({sandboxId,key})` 核对内容再发送。指定 `path` 时，副本写入调用方自己的 `/scratch`。`agent_send` 的 `files` 直接接受 `r2://...` 引用或 `/scratch/...` / `/out/...` 路径。
 
 ### Skill 专属加密登录态沙箱与信任群共享
 
 每个 Skill（无需额外编写 `runner.json`）均拥有独立隔离的状态沙箱（`SandboxDO("skill-state:<skill>")`），使主人登录后，已明确授权的信任群会话与群子任务可直接复用与刷新该技能的登录态：
 
 - **只读 Skill 物化与可选依赖**：`/opt/skill` 以 `root:root` 只读物化 `SKILL.md` 及技能全部附件；若附件包含 `package.json` + `package-lock.json`，容器冷启动时离线运行 `npm ci --ignore-scripts` 将依赖安装到只读 `/opt/skill-deps`，并通过 `/opt/skill/node_modules` 符号链接与 `NODE_PATH` 同时暴露给 ESM 与 CJS 脚本（不计入状态快照）。
-- **状态隔离与产物出口**：`/work/state`（同时暴露为 `SKILL_STATE_DIR`、`HOME=/work/state/home`、`XDG_CONFIG_HOME=/work/state/.config`、`XDG_DATA_HOME=/work/state/.local/share`）保存 CLI/SDK/脚本落盘的登录态；`/work/out`（`SKILL_OUT_DIR`）作为单次运行产物出口，运行结束后校验无软链接并按最多 5 个文件、总计 8 MiB 写入调用方 `r2://.tmp/...` 后清空。
-- **自动加密写回与并发保护**：同一个 Skill 的所有 `skill_bash` 请求经串行队列（最多排队 4 个，超限返回 `skill_busy`）执行，避免多群并发刷新一次性 `refresh_token`。进程正常退出即对 `/work/state` 做快照，使用 `TokenVault`（`AES-GCM` + AAD 绑定）串行加密写入 R2（保留最近 3 个历史版本并自动清理被淘汰版本不再引用的孤儿密文 blob）；超时或容器异常直接回滚并销毁容器，不提交半截状态。删除 Skill 时同步清理加密登录态。
-- **信任边界与授权管理**：主人交互回合可在 Code Mode `skills` 命名空间使用 `skill_bash`（在技能专属状态沙箱完成登录或执行）、`skill_state_import`（从 `/work/...` 或 `r2://...` 直拷文件）、`skill_state_list`、`skill_state_clear` 与 `skill_grant({ skill, group, enabled })`；亦可在管理台「权限与运维 → Skill 群授权与状态」按 Skill 授权或撤销指定群。已授权群及群子任务（按授予 `revision` 与实时授权校验，撤权后重授不复活旧子任务）可执行 `skill_list` 与 `skill_bash`；`outputs[].path`（`r2://.tmp/...`）在未开启 `coding` 的会话中也可直接传给 `send_file({ path })` 发送。注意：被授权群在 `skill_bash` 中可直接访问该技能的 `/work/state`，因此**仅向完全信任的群授予共享状态权限**。
+- **状态隔离与产物出口**：`/opt/skill-state`（同时暴露为 `SKILL_STATE_DIR`、`HOME=/opt/skill-state/home`、`XDG_CONFIG_HOME=/opt/skill-state/.config`、`XDG_DATA_HOME=/opt/skill-state/.local/share`）保存 CLI/SDK/脚本落盘的登录态；`/opt/skill-out`（`SKILL_OUT_DIR`）作为单次运行产物出口，运行结束后校验无软链接并按最多 5 个文件、总计 8 MiB 写入调用方 `r2://.tmp/...` 后清空。
+- **自动加密写回与并发保护**：同一个 Skill 的所有 `skill_bash` 请求经串行队列（最多排队 4 个，超限返回 `skill_busy`）执行，避免多群并发刷新一次性 `refresh_token`。进程正常退出即对 `/opt/skill-state` 做快照，使用 `TokenVault`（`AES-GCM` + AAD 绑定）串行加密写入 R2（保留最近 3 个历史版本并自动清理被淘汰版本不再引用的孤儿密文 blob）；超时或容器异常直接回滚并销毁容器，不提交半截状态。删除 Skill 时同步清理加密登录态。
+- **信任边界与授权管理**：主人交互回合可在 Code Mode `skills` 命名空间使用 `skill_bash`（在技能专属状态沙箱完成登录或执行）、`skill_state_import`（从 `/scratch/...` 或 `r2://...` 直拷文件）、`skill_state_list`、`skill_state_clear` 与 `skill_grant({ skill, group, enabled })`；亦可在管理台「权限与运维 → Skill 群授权与状态」按 Skill 授权或撤销指定群。已授权群及群子任务（按授予 `revision` 与实时授权校验，撤权后重授不复活旧子任务）可执行 `skill_list` 与 `skill_bash`；`outputs[].path`（`r2://.tmp/...`）在未开启 `coding` 的会话中也可直接传给 `send_file({ path })` 发送。注意：被授权群在 `skill_bash` 中可直接访问该技能的 `/opt/skill-state`，因此**仅向完全信任的群授予共享状态权限**。
 
 ## 4. MCP、子 agent 能力委派与群审批契约
 
 ### 4.1 主/子 agent 委派与能力边界
 
 - 主线程复用 `ThreadMcp` 连接、目录缓存与队列；子 agent 只保存派出时的有界目录快照（`catalogJson`），所有 MCP 调用经父线程 `SubagentCapabilityHost`（`workers/src/mcp/delegated.ts`）代理并重核父 scope、当前 `generation`、取消状态与当前授权。目录快照只能缩小权限，不能扩大。
-- 派出参数支持可选 `mcpTools: [{ server, tools }]` 收窄原始工具名，可选 `sandboxId`（来自 `sandbox_list` / `sandbox_create`，省略继承父默认工作区；同一 ID 共享 `/work`）。子 agent 没有发送、鉴权、技能发布、记忆写入或继续派出子 agent 的工具。
+- 派出参数支持可选 `mcpTools: [{ server, tools }]` 收窄原始工具名，可选 `sandboxId`（来自 `sandbox_list` / `sandbox_create`，省略继承父默认工作区；同一 ID 共享 `/scratch` 与 `r2://`）。子 agent 没有发送、鉴权、技能发布、记忆写入或继续派出子 agent 的工具。
 - 宿主在 `tools/call` 的 `params._meta["joule/caller"]` 注入不可伪造的调用 scope（以及 Windows MCP 的授权环境范围 `environments`），模型工具参数不能覆盖。
 - 自托管 Cua 通过 `list_spaces` 和 `list_tools`（`service=driver`）展示获准设备及其 Driver 工具契约。主人通过管理台按会话分配设备，子任务只可查看派出时清单与当前分配的交集。已启用的 `space_bash`、`space_job`（仅限 Linux/macOS；Windows 不支持）、`space_write` 与完整 `call_tool(service=driver)` 按只读/写分类执行：目录与只读工具免批直通，`call_tool` 与 `space_job` 支持管理台可选收紧为只读模式；所有写操作经宿主持久防重放回执保护、无需人工审批弹窗。`call_tool` 返回的合法截图写入调用方私有 R2 并给出 `structuredContent.imageId` / `imageIds`，可用于 `send_message.images`。
 - Cloudflare 编码沙箱和独立 Windows Sandbox MCP 依据各自的执行权限运行任务。R2 快照属于会话的 Cloudflare 编码沙箱。停止子任务后仍需对已经提交的 WSB 命令显式取消并等待确认。

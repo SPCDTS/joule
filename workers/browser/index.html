@@ -728,23 +728,16 @@
 
   <section class="manage-page" data-management="workspace" hidden>
   <div class="console-head manage-head">
-    <div class="head-title"><h1>工作区</h1><p class="muted small">按需查看文件与子任务产物。</p></div>
+    <div class="head-title"><h1>工作区</h1><p class="muted small">查看容器、/scratch 工作台备份与 R2 持久对象。</p></div>
   </div>
   <section id="workspace-panel" class="card">
-    <div class="section-head"><h2 class="h2">工作区文件</h2><span class="muted small">查看已保存文件，或选择子任务的改动合并到当前工作区。文件总量最多 50MiB，单文件最多 10MiB。</span></div>
+    <div class="section-head"><h2 class="h2">工作区对象与容器</h2><span class="muted small">查看当前会话持久化在 R2 的对象（r2://）以及 /scratch 工作台备份状态。单对象最多 10MiB。</span></div>
     <div class="stack">
-      <div class="workspace-controls"><label>会话<input id="workspace-thread" type="text" value="owner" autocomplete="off"></label><button id="workspace-load" class="btn" type="button">加载文件</button><button id="workspace-stop" class="btn danger" type="button">停止容器，保留文件</button></div>
-      <div class="pair">
-        <div class="stack flat-stack">
-          <p id="workspace-current" class="workspace-version">尚未加载工作区。</p>
-          <div id="workspace-files" class="workspace-files"><div class="workspace-empty">点击“加载文件”查看。</div></div>
-        </div>
-        <div class="stack flat-stack">
-          <div class="workspace-controls"><label>子任务 ID<input id="workspace-child" type="text" autocomplete="off"></label><button id="workspace-inspect" class="btn" type="button">检查子任务文件</button><button id="workspace-merge" class="btn primary" type="button" disabled>合并选中文件</button></div>
-          <p id="workspace-versions" class="workspace-version"></p>
-          <div id="workspace-child-files" class="workspace-files" hidden></div>
-          <p id="workspace-state" class="small" role="status"></p>
-        </div>
+      <div class="workspace-controls"><label>会话<input id="workspace-thread" type="text" value="owner" autocomplete="off"></label><button id="workspace-load" class="btn" type="button">加载工作区</button><button id="workspace-stop" class="btn danger" type="button">停止容器</button></div>
+      <div class="stack flat-stack">
+        <p id="workspace-current" class="workspace-version">尚未加载工作区。</p>
+        <div id="workspace-files" class="workspace-files"><div class="workspace-empty">点击“加载工作区”查看。</div></div>
+        <p id="workspace-state" class="small" role="status"></p>
       </div>
     </div>
   </section>

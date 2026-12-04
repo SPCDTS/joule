@@ -61,7 +61,32 @@ export class ObjectFiles {
     return { bytes: data.byteLength };
   }
   async delete(key: string): Promise<void> {
-    await this.bucket.delete(this.objectKey(key));
+    await this.bucket.delete([this.objectKey(key), this.objectKey(key, LEGACY_ASSET_PREFIX)]);
+  }
+  async list(prefix = "", limit = 500): Promise<{ files: Array<{ key: string; bytes: number; uploadedAt: number }>; totalBytes: number; truncated: boolean }> {
+    const sub = prefix ? fileKey(prefix.endsWith("/") ? prefix.slice(0, -1) : prefix) : "";
+    if (sub.startsWith(TEMP)) throw new Error("invalid_request");
+    const capped = Math.min(1000, Math.max(1, Math.trunc(limit)));
+    const seen = new Map<string, { key: string; bytes: number; uploadedAt: number }>();
+    let truncated = false;
+    for (const assetPrefix of [ASSET_PREFIX, LEGACY_ASSET_PREFIX]) {
+      const root = `${assetPrefix}/object-files/${this.scope}/`;
+      const listPrefix = sub ? `${root}${sub}` : root;
+      const remaining = capped - seen.size;
+      if (remaining <= 0) {
+        const extra = await this.bucket.list({ prefix: listPrefix, limit: 1 });
+        if (extra.objects.some(obj => !seen.has(obj.key.slice(root.length)))) truncated = true;
+        break;
+      }
+      const page = await this.bucket.list({ prefix: listPrefix, limit: remaining });
+      for (const obj of page.objects) {
+        const rel = obj.key.slice(root.length);
+        if (!seen.has(rel)) seen.set(rel, { key: rel, bytes: obj.size, uploadedAt: obj.uploaded.getTime() });
+      }
+      if (page.truncated) truncated = true;
+    }
+    const files = [...seen.values()];
+    return { files, totalBytes: files.reduce((sum, item) => sum + item.bytes, 0), truncated };
   }
   outputPrefix(prefix: string, now = Date.now()): string {
     if (!/^[a-zA-Z0-9_-]{0,64}$/.test(prefix)) throw new Error("invalid_request");

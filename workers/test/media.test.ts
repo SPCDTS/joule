@@ -216,8 +216,8 @@ describe("media host lookup and attachments", () => {
     const write = vi.spyOn(SandboxDO.prototype, "writeFile").mockResolvedValue({ bytes: bytes.length });
     const model = scriptedModel([{ name: "qq_attachment", args: { message_id: "59", path: "incoming/pack.zip" } }]);
     await owner.submit(input(60, "取回之前发的包", 10000001));
-    expect(write).toHaveBeenCalledExactlyOnceWith("/work/incoming/pack.zip", bytes, undefined, true);
-    expect(model.outputs.join("\n")).toContain("/work/incoming/pack.zip");
+    expect(write).toHaveBeenCalledExactlyOnceWith("/scratch/incoming/pack.zip", bytes);
+    expect(model.outputs.join("\n")).toContain("/scratch/incoming/pack.zip");
   });
 });
 
@@ -390,7 +390,7 @@ describe("media observability and diagnostics", () => {
     if (output?.type !== "text") throw new Error("missing_ref");
     const saved = JSON.parse(output.text);
     expect(saved).toMatchObject({ name: "报告.bin", kind: "file", bytes: 3 });
-    expect(saved.path).toMatch(custom ? /^\/work\/inbox\/报告\.bin$/ : /^r2:\/\/\.tmp\/\d{13}\/attachments\/[a-f0-9]{64}\/报告\.bin$/);
+    expect(saved.path).toMatch(custom ? /^\/scratch\/inbox\/报告\.bin$/ : /^r2:\/\/\.tmp\/\d{13}\/attachments\/[a-f0-9]{64}\/报告\.bin$/);
     expect(write.mock.calls[0]?.slice(0, 2)).toEqual([saved.path, new Uint8Array([0, 255, 128])]);
     expect((await env.ASSETS.list()).objects).toHaveLength(0);
     expect(frames).toHaveLength(1);

@@ -5,7 +5,7 @@ import { SENT_LIMIT, sendAgent, type AgentTicket } from "../src/communication/se
 import { messageId, type AgentSend } from "../src/communication/model";
 import { ThreadDO } from "../src/thread";
 import { SubagentDO } from "../src/subagent/do";
-import { runtime } from "./sandbox-runtime-fixture";
+import { SandboxDO } from "../src/sandbox/do";
 
 const group = "group:200000001", cid = "11111111-1111-4111-8111-111111111111";
 // 容量测试停在真实持久入箱边界，不让无关模型/QQ 消费数千条夹具；存储、接收和沙箱均为真实实现。
@@ -168,8 +168,8 @@ it("protects reserved and unknown slots across GC and real eviction; definite pr
   const prepared = await reserve("owner", { to: group, text: "reserved" }, "reserved", baseAt);
   await expect(deliver("owner", { to: group, text: "legacy" }, "legacy")).rejects.toThrow("agent_message_expired");
   await seed(group);
-  const bad = { to: group, files: ["/work/secret.txt"] };
-  await env.SANDBOX.getByName("owner").writeFile("/work/secret.txt", new TextEncoder().encode("password=synthetic-secret-for-test"), "source", true);
+  const bad = { to: group, files: ["r2://secret.txt"] };
+  await env.SANDBOX.getByName("owner").writeObject("r2://secret.txt", new TextEncoder().encode("password=synthetic-secret-for-test"));
   const refused = await reserve("owner", bad, "refused", baseAt);
   await expect(deliver("owner", bad, "refused", refused)).rejects.toThrow("agent_credentials_forbidden");
   await tick();
@@ -192,7 +192,7 @@ it("all in-flight slots backpressure before file preparation, then one completio
   await seedProofs(env.THREAD.getByName("owner"), SENT_LIMIT - 2, { generation: 0, completed: false, startedAt: Date.now() - 10, prefix: "inflight" });
   const lastTicket = await reserve("owner", args, "pending511");
   const before = (await env.ASSETS.list()).objects.map(o => o.key);
-  await expect(reserve("owner", { to: group, files: ["/work/nonexistent.txt"] }, "full-file")).rejects.toThrow("agent_history_full");
+  await expect(reserve("owner", { to: group, files: ["r2://nonexistent.txt"] }, "full-file")).rejects.toThrow("agent_history_full");
   expect((await env.ASSETS.list()).objects.map(o => o.key)).toEqual(before);
   expect((await deliver("owner", args, "pending0", firstTicket)).status).toBe("accepted");
   const next = await reserve("owner", args, "after-full");
@@ -203,8 +203,8 @@ it("all in-flight slots backpressure before file preparation, then one completio
 
 it("a lost source receipt commit recovers after real eviction without reimporting an edited/deleted attachment", async () => {
   await seed("owner"); await seed(group);
-  await env.SANDBOX.getByName("owner").writeFile("/work/file.txt", new TextEncoder().encode("original"), "source", true);
-  const args = { to: group, files: ["/work/file.txt"] }, ticket = await reserve("owner", args, "lost");
+  await env.SANDBOX.getByName("owner").writeObject("r2://file.txt", new TextEncoder().encode("original"));
+  const args = { to: group, files: ["r2://file.txt"] }, ticket = await reserve("owner", args, "lost");
   let path = "";
   await runInDurableObject(env.THREAD.getByName("owner"), async (_i, s) => {
     const storage = new Proxy(s.storage, { get(target, prop) {
@@ -215,22 +215,16 @@ it("a lost source receipt commit recovers after real eviction without reimportin
       });
       const value = Reflect.get(target, prop); return typeof value === "function" ? value.bind(target) : value;
     } });
-    await expect(sendAgent({ env, storage, agentSessionId: "owner", generation: 0, readFile: p => env.SANDBOX.getByName("owner").readBlob(p) }, args, "lost", undefined, ticket)).rejects.toThrow("agent_delivery_unknown");
+    await expect(sendAgent({ env, storage, agentSessionId: "owner", generation: 0, readFile: async p => ({ bytes: await env.SANDBOX.getByName("owner").readObject(p), mime: "text/plain", name: "file.txt" }) }, args, "lost", undefined, ticket)).rejects.toThrow("agent_delivery_unknown");
     const proof = await s.storage.get<any>("agent-sent:" + messageId("owner", "0:lost"));
     expect(proof.receipt).toBeUndefined(); expect(proof.message.files).toHaveLength(1);
   });
   await runInDurableObject(env.THREAD.getByName(group), async (_i, s) => { path = JSON.parse(s.storage.sql.exec<any>("SELECT agent_files FROM inbound WHERE kind='agent'").one().agent_files)[0]; await s.storage.deleteAlarm(); });
   const sandbox = env.SANDBOX.getByName(group);
-  await runInDurableObject(sandbox, async (instance, s) => {
-    const i = instance as any, host = runtime();
-    Object.assign(i.workspace.deps, { runtime: host.client, resetRuntime: host.reset, runtimeReady: host.ready });
-    expect((await s.storage.list({ prefix: "workspace:attachment:" })).size).toBe(0);
-    await i.writeFile(path, "edited", "edit");
-    expect((await i.run({ operationId: "remove", operation: { kind: "remove", path } })).status).toBe("committed");
-  });
+  await sandbox.deleteObject(path);
   await evict(sandbox); await evict(env.THREAD.getByName("owner")); await evict(env.THREAD.getByName(group));
   expect((await deliver("owner", args, "lost", ticket)).status).toBe("duplicate");
-  await runInDurableObject(sandbox, async i => { await expect(i.readBlob(path)).rejects.toThrow("not_found"); });
+  await runInDurableObject(sandbox, async i => { await expect(i.readObject(path)).rejects.toThrow("not_found"); });
   await runInDurableObject(env.THREAD.getByName(group), (_i, s) => expect(s.storage.sql.exec<any>("SELECT count(*) AS n FROM inbound WHERE kind='agent'").one().n).toBe(1));
 });
 
@@ -320,30 +314,17 @@ it("legacy pending records remain recoverable after migration; collected legacy 
   expect(await reserve("owner", pending, "old-pending", 0)).toHaveProperty("nonce");
 });
 
-it.each(["group", "child"] as const)("%s partial attachment commits survive cleanup pressure, then retire only after durable inbox commit", async target => {
+it.each(["group", "child"] as const)("%s partial attachment commits recover on retry without leaving orphan proofs", async target => {
   const to = target === "child" ? (await child("owner")).address : group;
   if (target === "group") { await seed("owner"); await seed(group); }
   const source = env.SANDBOX.getByName("owner"), recipient = env.SANDBOX.getByName(to);
-  await source.writeFile("/work/one.txt", new TextEncoder().encode("one"), "source-one", true);
-  await source.writeFile("/work/two.txt", new TextEncoder().encode("two"), "source-two", true);
-  const args = { to, files: ["/work/one.txt", "/work/two.txt"] }, ticket = await reserve("owner", args, "partial", Date.now() - 20);
-  const hash = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode("two")))).map(n => n.toString(16).padStart(2, "0")).join("");
-  await runInDurableObject(recipient, instance => {
-    const i = instance as any, bucket = i.workspace.deps.bucket;
-    i.workspace.deps.bucket = new Proxy(bucket, { get(t, p) {
-      if (p === "put") return (...values: any[]) => { if (values[0].endsWith("/blobs/" + hash)) throw new Error("round4_blob_outage"); return t.put(...values); };
-      const v = Reflect.get(t, p); return typeof v === "function" ? v.bind(t) : v;
-    } });
-  });
+  await source.writeObject("r2://one.txt", new TextEncoder().encode("one"));
+  await source.writeObject("r2://two.txt", new TextEncoder().encode("two"));
+  const args = { to, files: ["r2://one.txt", "r2://two.txt"] }, ticket = await reserve("owner", args, "partial", Date.now() - 20);
+  const writeObj = vi.spyOn(SandboxDO.prototype, "writeObject");
+  writeObj.mockResolvedValueOnce({ bytes: 3 }).mockRejectedValueOnce(new Error("round4_blob_outage"));
   await expect(deliver("owner", args, "partial", ticket)).rejects.toThrow("agent_delivery_unknown");
-  const first = "/work/agent-files/" + messageId("owner", "0:partial").slice(6) + "/0-one.txt";
-  await runInDurableObject(recipient, async (instance, s) => {
-    const i = instance as any, host = runtime();
-    Object.assign(i.workspace.deps, { runtime: host.client, resetRuntime: host.reset, runtimeReady: host.ready });
-    expect((await s.storage.list({ prefix: "workspace:attachment:" })).size).toBe(1);
-    expect((await i.run({ operationId: "delete-first", operation: { kind: "remove", path: first } })).status).toBe("committed");
-  });
-  // 另一个可达目标的成功发送触发 GC，不能删除这条部分导入的证明。
+  writeObj.mockRestore();
   if (target === "child") await seed(group);
   await tick();
   await seedProofsTo(env.THREAD.getByName("owner"), SENT_LIMIT - 1, { generation: 0, completed: true, startedAt: Date.now() - 10, prefix: "partial-seed" });
@@ -352,10 +333,11 @@ it.each(["group", "child"] as const)("%s partial attachment commits survive clea
   if (target === "child") await evict(env.SUBAGENT.getByName(to)); else await evict(env.THREAD.getByName(to));
   const receipt = await deliver("owner", args, "partial", ticket);
   expect(receipt.status).toBe("accepted");
-  await runInDurableObject(recipient, async i => { await expect(i.readBlob(first)).rejects.toThrow("not_found"); });
-  expect(new TextDecoder().decode((await recipient.readBlob(receipt.files[1])).bytes)).toBe("two");
-  await runInDurableObject(recipient, async (_i, s) => expect((await s.storage.list({ prefix: "workspace:attachment:" })).size).toBe(0));
+  expect(new TextDecoder().decode(await recipient.readObject(receipt.files[0]!))).toBe("one");
+  expect(new TextDecoder().decode(await recipient.readObject(receipt.files[1]!))).toBe("two");
+  await recipient.deleteObject(receipt.files[0]!);
   expect((await deliver("owner", args, "partial", ticket)).status).toBe("duplicate");
+  await runInDurableObject(recipient, async i => { await expect(i.readObject(receipt.files[0]!)).rejects.toThrow("not_found"); });
 });
 
 it("an unknown automatic report retains its original ticket across GC, eviction and concurrent completion", async () => {
