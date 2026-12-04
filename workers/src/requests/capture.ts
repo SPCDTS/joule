@@ -6,7 +6,7 @@ import { agentSearchOption, clampCompactionContext, hostedSearchSteps, withAlarm
 import { argumentPreview } from "./tool-snapshot";
 import { snapshot, responseSnapshot, errorSummary, boundedText, type MessagePart } from "./snapshot";
 import type { RequestBinding, RequestDetail, RequestRecord, RequestScope } from "./types";
-import { classifyError, logDiag } from "../shared/diagnostics";
+import { logDiag } from "../shared/diagnostics";
 
 function hasCacheMetric(value: unknown, keys: string[]): boolean {
   if (!value || typeof value !== "object") return false;

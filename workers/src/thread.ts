@@ -47,11 +47,11 @@ import type { EventRunStatus } from "./events/model";
 import { SkillCatalog } from "./skills";
 import { executeResolvedSkillBash, jsonToolResult, skillRuntimeErrorCode } from "./skill-runtime/tools";
 import { formatTurnStepsContext, loadActiveThreadSteps } from "./tools/steps";
-import { ParentSubagents, SUBAGENT_SCHEMA, type SubagentCaller, type SubagentOrigin } from "./subagent/parent";
+import { ParentSubagents, SUBAGENT_SCHEMA, type SubagentCaller } from "./subagent/parent";
 import { subagentName, RETENTION_MS, type SubagentIdentity, type ParentSubagentStatus, type SubagentReport } from "./subagent/model";
 import { SandboxTasks, SANDBOX_TASK_SCHEMA, type SandboxTask, type SandboxSubject } from "./sandbox/task-access";
 import {
-  MISSION_SCHEMA, MissionStore, canUseSkillRuntime, canDeliverCrossScope, canMessageChild, canOrchestrateSubagents, canUseCoding, canUseSteps, type PolicyPrincipal,
+  MISSION_SCHEMA, MissionStore, canUseSkillRuntime, canDeliverCrossScope, canOrchestrateSubagents, canUseCoding, canUseSteps, type PolicyPrincipal,
 } from "./auth/policy";
 
 const context = BACKGROUND_CONTEXT;
@@ -348,7 +348,7 @@ export class ThreadDO extends DurableObject<Env> {
     }
   }
 
-  async syncDeliveries(): Promise<void> {
+  private async syncDeliveries(): Promise<void> {
     await this.initialize();
     for (const row of await this.database.all<{ id: string }>("SELECT id FROM outgoing_intents WHERE state IN ('queued','sending','unknown') ORDER BY rowid LIMIT 10")) {
       const receipt = await this.env.BRIDGE.getByName("napcat").delivery(row.id);
@@ -494,7 +494,7 @@ export class ThreadDO extends DurableObject<Env> {
 
   private async admit({ harness, root, mcp, syncSchedule }: Runtime, row: InboundRow): Promise<Submission> {
     await syncSchedule(isWebAdmin(row) || row.kind === "schedule");
-    if (mcp) await mcp.syncConfig(await this.env.REGISTRY.getByName("main").mcpConfig(await this.namespace()));
+    await mcp.syncConfig(await this.env.REGISTRY.getByName("main").mcpConfig(await this.namespace()));
     if (row.persona_text === null) await this.database.run("UPDATE inbound SET persona_text=? WHERE message_id=? AND persona_text IS NULL", (await this.env.REGISTRY.getByName("main").persona()).text, row.message_id);
     let whenBusy = row.when_busy;
     if (!whenBusy) {
@@ -913,7 +913,7 @@ export class ThreadDO extends DurableObject<Env> {
   }
 
   /** 子 agent 的汇报：作为 kind=subagent 的输入入队，归 chat 档、排在当前回合之后、不进消息库、不参与记忆抽取。 */
-  async subagentReport(report: SubagentReport): Promise<"accepted" | "duplicate" | "ignored"> {
+  private async subagentReport(report: SubagentReport): Promise<"accepted" | "duplicate" | "ignored"> {
     await this.initialize();
     const source = await this.database.get<{ generation: number | null }>("SELECT json_extract(origin_json, '$.generation') AS generation FROM subagents WHERE id=?", report.subagentId);
     if (!source || (source.generation ?? 0) !== await this.sessionGeneration()) return "ignored";
@@ -1029,7 +1029,7 @@ export class ThreadDO extends DurableObject<Env> {
         return { messageId: message.id, status: "duplicate" as const, files: JSON.parse(existing.agent_files ?? "[]") as string[] };
       }
       const generation = await this.sessionGeneration();
-      const ownChild = !message.report ? childAddress(message.from) : undefined;
+      const ownChild = childAddress(message.from);
       const ownAccess = ownChild?.parent === ns ? await this.subagentAccess(ownChild.id, true) : undefined;
       const authority = ownAccess ? undefined : await this.database.get<InboundRow>(
         "SELECT * FROM inbound WHERE kind='message' AND session_generation=? AND turn_id IS NOT NULL AND user_id<>self_id ORDER BY rowid DESC LIMIT 1",
@@ -1314,7 +1314,7 @@ export class ThreadDO extends DurableObject<Env> {
   }
   async subagentMcp(id: string, call: { name: string; args: unknown; operationId: string }): ReturnType<SubagentCapabilityHost["subagentMcp"]> {
     const access = await this.validateSubagentAccess(id), { mcp } = await this.open();
-    if (!access?.capabilities.mcp || !mcp) return { isError: true, output: [{ type: "text", text: "delegation_denied" }] };
+    if (!access?.capabilities.mcp) return { isError: true, output: [{ type: "text", text: "delegation_denied" }] };
     return mcp.invoke({ ...call, operationId: "sub:" + id + ":" + call.operationId, snapshot: access.capabilities.mcp },
       async () => (await this.validateSubagentAccess(id))?.authority);
   }
@@ -1883,8 +1883,6 @@ export class ThreadDO extends DurableObject<Env> {
       const runtime = await this.open();
       if (previous) { await this.recoverSessionReset(runtime.root); return { status: "reset", generation: previous.generation }; }
       if (!await this.idle(runtime) || await this.database.get("SELECT 1 FROM inbound WHERE status='queued' LIMIT 1")) return { error: "busy" };
-      const live = await runtime.harness.snapshot(LiveDoc, runtime.root.id, context);
-      if (live?.compactions?.length) return { error: "busy" };
       const generation = await this.sessionGeneration();
       await this.env.BRIDGE.getByName("napcat").cancelQueued({thread,generation});
       // 先取消子任务；并发的迟到汇报会由 generation 检查拒绝。

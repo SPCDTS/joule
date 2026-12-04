@@ -41,7 +41,7 @@ type Runtime = { harness: Harness; root: Conversation; models: MutableModels; se
 
 const state = (meta: SubagentMeta): SubagentState => ({ status: meta.status, version: meta.version });
 const parentFollowupText = (message: AgentMessage, paths: string[]) =>
-  [message.text, paths.length ? "已复制到本工作区：\n" + paths.join("\n") : ""].filter(Boolean).join("\n");
+  [message.text, paths.length ? "已保存到私有对象（可用 read 或 r2_read 读取）：\n" + paths.join("\n") : ""].filter(Boolean).join("\n");
 const subagentInputContent = (row: InboxRow) =>
   appendTurnContext(row.text, [{ key: "time", value: `现在是北京时间 ${formatBeijingTime(row.received_at)}。` }]);
 

@@ -38,12 +38,6 @@ export class TelemetrySink {
     this.schedule();
   }
 
-  enqueueSettle(turnId: string | undefined, status: "aborted" | "interrupted", endedAt = Date.now()): void {
-    if (this.queue.length >= MAX_QUEUE) this.queue.shift();
-    this.queue.push({ kind: "settle_tools", thread: this.thread, actor: this.actor, turnId, status, endedAt });
-    this.schedule();
-  }
-
   private schedule(): void {
     if (this.scheduled || this.drainPromise) return;
     this.scheduled = true;

@@ -7,8 +7,7 @@ import { sha256Hex } from "../shared/hash";
 export const MAX_BODY = 256 * 1024;
 // Covers the legal legacy maximum (1000 safe-integer ID pairs plus Unicode filters).
 export const MAX_CONFIG_BYTES = 256 * 1024;
-import { CHOICES, RuleSchema, CommentFiltersSchema, DEFAULT_COMMENT_FILTERS, reservedEvent } from "./rules";
-export { CHOICES };
+import { RuleSchema, CommentFiltersSchema, DEFAULT_COMMENT_FILTERS, reservedEvent } from "./rules";
 const Repo = Type.String({ pattern: "^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_.-]{1,100}$" });
 const ConfigSchema = Type.Object({
   repositoryIds: Type.Array(Type.Object({ installationId: Type.Integer({minimum:1,maximum:Number.MAX_SAFE_INTEGER}), repositoryId: Type.Integer({minimum:1,maximum:Number.MAX_SAFE_INTEGER}) }, {additionalProperties:false}), {maxItems:1000,uniqueItems:true}),

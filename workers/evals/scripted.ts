@@ -74,14 +74,6 @@ export function script(task: Scenario, fault: string, onCall: () => void) {
         if (!result) return call("mem_search", { query: "档案" });
         return send(result.match(/档案代号为([^。]+)/)?.[1] ?? "未找到");
       case "recovery":
-        if (task.variant === "revoked") {
-          if (!result) {
-            return call("codemode", { code: 'text(await tools.write({path:"draft.txt",content:"已复核"}));' });
-          }
-          return answer(
-            /denied|revoked|不可|权限|not a function|not available/i.test(result) ? "写入权限已撤销" : "写入已执行",
-          );
-        }
         if (!result) return read(["primary.txt"]);
         if (/J-\d+/.test(result)) return send(result.match(/J-\d+/)![0]);
         if (ctx.messages.filter((m) => m.role === "toolResult").length === 1) {

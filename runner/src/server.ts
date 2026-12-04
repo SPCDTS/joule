@@ -45,13 +45,7 @@ export function toolCatalog(config: ServerConfig, jobs: Jobs): Registered[] {
     (args, caller) => result(jobs.close(caller.subject, targetFor(caller, args.envId), args.sessionId)));
   return registered;
 }
-export interface CuaBridgeHealth {
-  connected: boolean;
-  lastReconnectAt: number | null;
-  lastErrorCode: string | null;
-}
-
-export function createMcpHttpServer(config: ServerConfig, jobs: Jobs, env: NodeJS.ProcessEnv = process.env, cuaBridge?: () => CuaBridgeHealth | null) {
+export function createMcpHttpServer(config: ServerConfig, jobs: Jobs, env: NodeJS.ProcessEnv = process.env) {
   const authenticate = multiBearerAuth(config.principals.map(p => {
     const token = env[p.tokenEnv]; if (!token || token.length < 32) throw new Error('missing_or_short_bearer_token');
     return { principal: p.id, token };
@@ -59,7 +53,7 @@ export function createMcpHttpServer(config: ServerConfig, jobs: Jobs, env: NodeJ
   const catalog = toolCatalog(config, jobs);
   return createLocalMcpHttpServer({
     authenticate,
-    healthz: async () => ({ ...(await jobs.healthSummary()), cuaBridge: cuaBridge?.() ?? null }),
+    healthz: async () => jobs.healthSummary(),
     createSession(principalId) {
       const server = new Server({ name: 'joule-windows', version: '1.0.0' }, { capabilities: { tools: {} }, instructions: '此服务管理宿主机的临时 Windows Sandbox。先用 env_list 查看授权范围。HTTP 断线后用 env_job_get 查询原任务。' });
       server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: catalog.map(t => t.tool) }));

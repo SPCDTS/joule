@@ -12,14 +12,13 @@ import {
 } from "./manifest";
 import type { SkillRuntimeSnapshot } from "./grants";
 
-export type SkillRuntimeCaller = { scope: string; origin: "qq" | "web"; manageGrants?: boolean };
-export type SkillRuntimeRegistry = Pick<
+type SkillRuntimeCaller = { scope: string; origin: "qq" | "web"; manageGrants?: boolean };
+type SkillRuntimeRegistry = Pick<
   ReturnType<Env["REGISTRY"]["getByName"]>,
   | "skillRuntimeList"
   | "skillRuntimeResolve"
-  | "skillRuntimeAuthResolved"
 >;
-export type SkillRuntimeSandbox = Pick<
+type SkillRuntimeSandbox = Pick<
   ReturnType<Env["SANDBOX"]["getByName"]>,
   | "skillBash"
   | "skillStateList"
@@ -30,7 +29,7 @@ export type SkillRuntimeSandbox = Pick<
   | "writeObject"
 >;
 
-export type SkillRuntimeHost = {
+type SkillRuntimeHost = {
   namespace: string;
   caller(api: ToolExecutionApi, context: Context): Promise<SkillRuntimeCaller | undefined>;
   registry: SkillRuntimeRegistry;
@@ -53,7 +52,7 @@ export function jsonToolResult(value: unknown): ToolExecutionResult {
   return { output: [{ type: "text", text: json }], structuredOutput: copyJson(JSON.parse(json)) };
 }
 
-export async function writeSkillOutputs(
+async function writeSkillOutputs(
   targetSandbox: Pick<SkillRuntimeSandbox, "writeObject">,
   skill: string,
   outputs: ReadonlyArray<{ path: string; bytes: number; data: Uint8Array }>,
@@ -76,7 +75,7 @@ export async function executeResolvedSkillBash(deps: {
   command: string;
   timeoutSec?: number;
   snapshot?: SkillRuntimeSnapshot;
-  registry: Pick<SkillRuntimeRegistry, "skillRuntimeResolve" | "skillRuntimeAuthResolved">;
+  registry: Pick<SkillRuntimeRegistry, "skillRuntimeResolve">;
   stateSandbox: Pick<SkillRuntimeSandbox, "skillBash">;
   outputSandbox: Pick<SkillRuntimeSandbox, "writeObject">;
   recheckAccess(): Promise<void>;
@@ -95,9 +94,6 @@ export async function executeResolvedSkillBash(deps: {
   await deps.recheckAccess();
   await deps.registry.skillRuntimeResolve(deps.scope, deps.skill, deps.snapshot);
   const outputs = await writeSkillOutputs(deps.outputSandbox, deps.skill, outcome.outputs);
-  if (deps.scope === "owner" && !outcome.timedOut && outcome.code === 0) {
-    await deps.registry.skillRuntimeAuthResolved(deps.skill);
-  }
   return {
     ok: outcome.code === 0 && !outcome.timedOut,
     code: outcome.code,
@@ -174,7 +170,6 @@ export function skillRuntimeExtension(host: SkillRuntimeHost) {
           skill,
           files: [{ path: relativeSandboxPath(toPath), bytes }],
         });
-        await host.registry.skillRuntimeAuthResolved(skill);
         return { skill: summary.skill, revision: summary.revision, fileCount: summary.fileCount, totalBytes: summary.totalBytes };
       }),
     }),
@@ -197,7 +192,6 @@ export function skillRuntimeExtension(host: SkillRuntimeHost) {
       parameters: Type.Object({ skill: SkillNameSchema }, strict),
       execute: ({ skill }, api, context) => run(api, context, "state_clear", skill, async () => {
         const res = await host.sandbox("skill-state:" + skill).skillStateClear(skill);
-        await host.registry.skillRuntimeAuthResolved(skill);
         return { skill, ...res };
       }),
     }),

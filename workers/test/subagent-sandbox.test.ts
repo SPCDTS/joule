@@ -160,7 +160,7 @@ describe("subagent sandbox, MCP and delegation boundaries", () => {
   it("子 agent 的 CodeMode 内部调用、捕获的失败和后续输入都归入独立执行组", async () => {
     vi.spyOn(SandboxDO.prototype, "run").mockImplementation(async function(this: SandboxDO, input) {
       if (input.operation.kind === "exec" && input.operation.command === "fail") throw Error("fixture_execution_failed");
-      return { status: "committed", persistence: "committed",
+      return { status: "committed",
         result: { stdout: "少量输出", stderr: "", code: 0, timedOut: false, truncated: false } };
     });
     twoModels([spawn("执行两个命令"), { text: "已派出" }, { text: "收到结果" }], [
@@ -264,7 +264,7 @@ describe("subagent sandbox, MCP and delegation boundaries", () => {
     const targets: string[] = [];
     vi.spyOn(SandboxDO.prototype, "run").mockImplementation(async function(this: SandboxDO) {
       targets.push((this as unknown as { ctx: DurableObjectState }).ctx.id.toString());
-      return { status: "committed", persistence: "committed", result: { bytes: 4 } };
+      return { status: "committed", result: { bytes: 4 } };
     });
     twoModels([spawn("默认资源"), { text: "已分配" }, { text: "收到" }, spawn("新资源甲", { sandboxId: created.id }), { text: "已分配" }, { text: "收到" }, spawn("新资源乙", { sandboxId: created.id }), { text: "已分配" }],
       Array.from({ length: 3 }, (): Step[] => [{ tool: "codemode", args: { code: 'text(await tools.write({path:"marker",content:"same"}));' } }, { text: "已完成" }]).flat());
@@ -337,7 +337,7 @@ describe("subagent sandbox, MCP and delegation boundaries", () => {
     await login();
     vi.spyOn(SandboxDO.prototype, "run").mockImplementation(async function(this: SandboxDO) {
       return {
-        status: "committed", persistence: "committed",
+        status: "committed",
         result: { stdout: "sandbox-ok", stderr: "", code: 0, timedOut: false, truncated: false },
       };
     });
@@ -400,7 +400,7 @@ describe("subagent sandbox, MCP and delegation boundaries", () => {
     const workspaces: string[] = [];
     vi.spyOn(SandboxDO.prototype, "run").mockImplementation(async function(this: SandboxDO) {
       workspaces.push((this as unknown as { ctx: DurableObjectState }).ctx.id.toString());
-      return { status: "committed", persistence: "committed", result: { stdout: "group-sandbox-ok", stderr: "", code: 0, timedOut: false, truncated: false } };
+      return { status: "committed", result: { stdout: "group-sandbox-ok", stderr: "", code: 0, timedOut: false, truncated: false } };
     });
 
     const childGate = gate();

@@ -139,7 +139,7 @@ describe("chat transcript projection", () => {
     };
     const {messages}=await read(),dump=JSON.stringify(messages);
     for(const text of ["收件合成正文","子报告合成正文","合成静默事件","发件合成正文","合成 QQ 消息","已放置的网页原文"])expect(dump).toContain(text);
-    for(const text of ["合成网页消息","隐藏推理","隐藏系统","隐藏路径","内部策略","宿主说明","仅入箱:","别的会话正文","synthetic-secret-value","agent_credentials_forbidden"])expect(dump).not.toContain(text);
+    for(const text of ["合成网页消息","隐藏推理","隐藏系统","隐藏路径","隐藏附件路径","内部策略","宿主说明","仅入箱:","别的会话正文","synthetic-secret-value","agent_credentials_forbidden"])expect(dump).not.toContain(text);
     expect(messages.filter(m=>m.id==="sent:agent:"+"a".repeat(64))).toHaveLength(1);
     expect(messages.filter(m=>m.source==="agent-out").map(m=>m.status)).toEqual(["accepted","failed"]);
     expect(messages.filter(m=>m.source==="model").map(m=>m.text)).toEqual(["合成模型回答"]);

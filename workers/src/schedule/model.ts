@@ -4,7 +4,7 @@ import { Check } from "typebox/value";
 import type { CreateSchedule, ScheduleConversation, ScheduleRule, UpdateSchedule } from "./types";
 
 export const SHANGHAI_OFFSET_MS = 8 * 60 * 60_000;
-export const DEFAULT_SCHEDULE_OPTIONS = { stale_after_ms: 10 * 60_000, timeout_ms: 300_000 };
+export const DEFAULT_SCHEDULE_OPTIONS = { stale_after_ms: 10 * 60_000 };
 /** 只有 owner 能建任务，沿用 Docker 版 owner 的最小间隔。 */
 const MIN_INTERVAL_MINUTES = 5;
 

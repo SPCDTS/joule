@@ -5,7 +5,7 @@ import { MemoryStore, type MemoryListQuery } from "../memory/store";
 import type { MemoryRow, Profile } from "../memory/types";
 import { reviewableScopeRow, type McpApproval, type McpGrant } from "../mcp/policy";
 import type { SubagentView, SubagentOrigin } from "../subagent/parent";
-import { clip, type ParentSubagentStatus, type SubagentIdentity, type SubagentMeta } from "../subagent/model";
+import { type ParentSubagentStatus, type SubagentIdentity, type SubagentMeta } from "../subagent/model";
 import { safeClip } from "../shared/redact";
 import { shortSummary } from "../subagent/activity";
 import { historyEntry, historyCursor, readHistoryCursor } from "../sessions";
@@ -22,8 +22,6 @@ const EVENT_RESULT_PATH: Record<string, string> = {
   cloudflare_management: "$.result",
   web_search: "$.result",
   generate_image: "$.result",
-  web_fetch: "$.result",
-  web_import_image: "$.result",
   runtime_ops: "$.result",
   model_change: "$.result",
   media_recall: "$.result",

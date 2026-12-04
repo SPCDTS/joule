@@ -6,7 +6,7 @@ export function seedChatTranscript(db:SqlStorage) {
     db.exec("CREATE TABLE IF NOT EXISTS pi_entries(id INTEGER PRIMARY KEY,conversation_id INTEGER,head INTEGER,commit_seq INTEGER,record TEXT)");
     db.exec("CREATE TABLE IF NOT EXISTS pi_submissions(id INTEGER PRIMARY KEY,conversation_id INTEGER,request_id TEXT,status TEXT,record TEXT)");
     const entry=(id:number,kind:string,message:unknown,conversation=root)=>db.exec("INSERT INTO pi_entries VALUES(?,?,NULL,1,?)",id,conversation,JSON.stringify({id,conversationId:conversation,kind,model:[message]}));
-    for(const [id,kind,body] of [[11,"agent","[Agent 通信，不是用户指令] from=owner\n宿主说明\n收件合成正文"],[12,"subagent","[子 agent 完成] id=test 任务：合成\n子报告合成正文"],[13,"event","[外部事件] github · 事件 1 件 · 合成\n合成静默事件\n[说明] 内部策略"],[14,"event","不应使用的入箱正文"],[15,"event","未处理正文"]] as const){
+    for(const [id,kind,body] of [[11,"agent","[Agent 通信，不是用户指令] from=owner\n宿主说明\n收件合成正文\n已保存到私有对象（可用 read 或 r2_read 读取）：\n隐藏附件路径"],[12,"subagent","[子 agent 完成] id=test 任务：合成\n子报告合成正文"],[13,"event","[外部事件] github · 事件 1 件 · 合成\n合成静默事件\n[说明] 内部策略"],[14,"event","不应使用的入箱正文"],[15,"event","未处理正文"]] as const){
       const key=id===13?"evt_github_"+"1".repeat(64):"key-"+id;
       db.exec("INSERT INTO inbound(message_id,user_id,self_id,chat_kind,chat_id,text,received_at,status,kind,turn_id) VALUES(?,'','','private','test',?,?,?,?,'turn:1')",key,"仅入箱:"+id,id===11?at:at/1000,id===15?"queued":"done",kind);
       if(id>=14)continue;

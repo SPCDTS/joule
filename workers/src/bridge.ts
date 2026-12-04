@@ -5,7 +5,7 @@ import { channelDown, parseFrame, type SendReceipt } from "./onebot";
 import { cleanName, id, inboundKey, isAllowed, isRecord, isTriggered, policyFrom, scopeOf, threadKey, type InboundInput, type Target, ownerIds } from "./policy";
 import { SendRules } from "./send-rules";
 import { effectiveSettings, type SettingsSnapshot } from "./settings";
-import { DeliveryStore, type AuthorizedQqIntent, type SystemQqIntent, type DeliveryState, type Delivery, type DeliverySource } from "./delivery";
+import { DeliveryStore, type AuthorizedQqIntent, type SystemQqIntent, type Delivery, type DeliverySource } from "./delivery";
 import { MediaRepository } from "./media/repository";
 import { FILE_MAX_BYTES, imageMime } from "./media/model";
 import { logDiag } from "./shared/diagnostics";
@@ -322,7 +322,6 @@ export class BridgeDO extends DurableObject<Env> {
     await this.ctx.storage.put("qq_chats",{expires:Date.now()+300000,items});return items;
   }
   getMessage(messageId:string):Promise<unknown>{if(!/^-?\d{1,20}$/.test(messageId))throw new Error("invalid_message_id");return this.call("get_msg",{message_id:messageId});}
-  getHistory(target:Target,count=20):Promise<unknown>{if(!Number.isInteger(count)||count<1||count>100)throw new Error("invalid_history_limit");return this.call(target.kind==="group"?"get_group_msg_history":"get_friend_msg_history",target.kind==="group"?{group_id:target.groupId,count}:{user_id:target.userId,count});}
   /** 普通文件由 NapCat 按消息中的文件引用读取。只有返回公网链接时才交给宿主下载。 */
   async getFileAttachment(file: string): Promise<{ bytes: Uint8Array; name: string } | string> {
     this.validMediaFile(file);
@@ -353,7 +352,6 @@ export class BridgeDO extends DurableObject<Env> {
     }
     throw new Error(missing);
   }
-  getForward(id:string):Promise<unknown>{if(!id||id.length>200)throw new Error("invalid_forward_id");return this.call("get_forward_msg",{id});}
 
   private async connected():Promise<void>{
     const at=await this.ctx.storage.get<number>("disconnectedAt");

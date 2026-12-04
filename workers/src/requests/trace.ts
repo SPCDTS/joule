@@ -44,11 +44,11 @@ export function requestTrace(
           const memo = await api.memo<{ binding: RequestBinding; id: string; at: number }>("cs.trace", context);
           if (!memo) return;
           const details = result.details;
-          const rawDispatch = (call.name === "subagent" || (call.name === "agent_send" && details && typeof details === "object" && !Array.isArray(details) && details.dispatchThread === thread))
-            && !result.isError && details && typeof details === "object" && !Array.isArray(details)
-            ? details.dispatch
+          const detailObj = details && typeof details === "object" && !Array.isArray(details) ? details : undefined;
+          const dispatch = !result.isError && detailObj
+            && (call.name === "subagent" || (call.name === "agent_send" && detailObj.dispatchThread === thread))
+            ? detailObj.dispatch
             : undefined;
-          const dispatch = rawDispatch;
           const steps = result.isError ? undefined : extractStepsSnapshot(call.name, call.arguments);
           sink.enqueueTool({
             id: memo.id, thread, actor, binding: memo.binding, callId: call.id, ...(call.parent ? { parentCallId: call.parent.callId } : {}),

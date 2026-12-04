@@ -58,7 +58,6 @@ export class GitHubAppClient {
     return this.tokens(token);
   }
   private tokens(token: Record<string, unknown>): UserTokens {
-    if (["server_error","temporarily_unavailable"].includes(String(token.error))) throw new GitHubAppError("unavailable");
     if (typeof token.access_token !== "string" || !token.access_token || token.access_token.length > 4096 || token.token_type !== "bearer" || token.error
       || token.expires_in !== undefined && (typeof token.expires_in !== "number" || !Number.isFinite(token.expires_in) || token.expires_in <= 60)) throw new GitHubAppError("unauthorized");
     return { access: token.access_token, refresh: typeof token.refresh_token === "string" ? token.refresh_token : "",

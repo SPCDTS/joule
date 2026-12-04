@@ -10,7 +10,7 @@ import { MediaRepository } from "../media/repository";
 import { ListToolsResultSchema, type Resource, type ResourceTemplate } from "@modelcontextprotocol/sdk/types.js";
 import { McpAuthoritySchema, mcpAuthority, mcpCallerScope, sameMcpOrigin, type McpAuthority, type McpAuthorization, type McpReviewOrigin, type McpCapabilitySnapshot, type McpToolSelection } from "./access";
 import { allowedResource, resourceInCatalog } from "./resources";
-export type { McpAuthority, McpAuthorization, McpCapabilitySnapshot } from "./access";
+export type { McpAuthority } from "./access";
 import { MCP_CONFIG, type McpConfig, type McpServerConfig } from "./config";
 import { makeCatalog, restoreCatalog, saveCatalog, type Catalog, type CatalogTool } from "./catalog";
 import { McpConnection, safeError } from "./connection";
@@ -342,22 +342,7 @@ export class ThreadMcp {
     caps?: Record<string, Record<string, string>>;
   }> {
     if (this.stopped || this.entries.get('cua') !== entry) return { current: false as const };
-    const reg = this.env.REGISTRY.getByName('main') as unknown as {
-      cuaAccessState?: (s: string, r: string, d: string, sp?: string, g?: string) => Promise<{
-        current: boolean; deviceRevision?: string; grants?: Record<string, string>; caps?: Record<string, Record<string, string>>;
-      }>;
-      cuaGrantVersions: (s: string, r: string) => Promise<Record<string, string>>;
-      cuaCapEpochs: (s: string, r: string, sp?: string, g?: string) => Promise<Record<string, Record<string, string>>>;
-    };
-    if (typeof reg.cuaAccessState === 'function') {
-      return reg.cuaAccessState(scope, revision, serverDigest(entry.server), space, grant);
-    }
-    const [ok, grants, caps] = await Promise.all([
-      this.current(entry),
-      scope === 'owner' ? Promise.resolve(undefined) : reg.cuaGrantVersions(scope, revision),
-      scope !== 'owner' && space !== undefined && grant ? reg.cuaCapEpochs(scope, revision, space, grant) : Promise.resolve(undefined),
-    ]);
-    return { current: ok, grants, caps };
+    return this.env.REGISTRY.getByName('main').cuaAccessState(scope, revision, serverDigest(entry.server), space, grant);
   }
   private async call(entry: Entry, tool: CatalogTool, name: string, args: unknown, input: ReturnType<typeof compileMcpSchema>,
     output: ReturnType<typeof compileMcpSchema> | undefined, authorize: () => Promise<McpAuthorization>, operationId: string, context: Context, environmentLimit?: EnvironmentAccess, snapshot?: McpCapabilitySnapshot): Promise<ToolExecutionResult> {
@@ -824,7 +809,7 @@ export class ThreadMcp {
         if (!spaces.length || spaces.length > 1024 || !await this.current(entry)) continue;
         const native = spaces.some(id => id.startsWith('android:'));
         const caps = native
-          ? (grants ? await this.env.REGISTRY.getByName('main').cuaCapEpochs(authority.scope, revision) : ownerCapsMap)
+          ? (grants ? await this.env.REGISTRY.getByName('main').cuaCapEpochs(authority.scope) : ownerCapsMap)
           : undefined;
         cua = { revision, spaces, ...(grants ? { grants } : {}), ...(native ? { native: 1 as const, ...(caps ? { caps } : {}) } : {}) };
       }

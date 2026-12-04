@@ -1,4 +1,4 @@
-import { env, SELF, reset, runInDurableObject, evictDurableObject } from "cloudflare:test";
+import { env, reset, runInDurableObject, evictDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Type } from "typebox";
 import { Check } from "typebox/value";
@@ -11,7 +11,6 @@ import { ThreadDO } from "../src/thread";
 import { MCP_CONFIG } from "../src/mcp/config";
 import { MediaRepository, readMediaToken } from "../src/media/repository";
 import { type SandboxClient } from "../src/sandbox/client";
-import { sha256 } from "../src/media/model";
 import { scriptedModel } from "./events-helpers";
 import { action, adminHealth, connect, event, input, reply, syncedView } from "./helpers";
 

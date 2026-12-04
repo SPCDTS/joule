@@ -69,13 +69,6 @@ export class ContextStore {
   }
 }
 
-export function contextPart(context: ContextSnapshot, id: string): MessagePart | undefined {
-  if (id === "system") return context.system;
-  const match = /^(message|tool):(\d+)$/.exec(id); if (!match) return;
-  const index = Number(match[2]);
-  return match[1] === "tool" ? context.tools[index] : context.messages[index - context.omittedMessages];
-}
-
 export function contextMetadata(context: StoredContextSnapshot | ContextSnapshot): ContextSnapshot {
   const { toolsBlob: _toolsBlob, ...rest } = context as StoredContextSnapshot;
   const { blob: _systemBlob, ...system } = rest.system;

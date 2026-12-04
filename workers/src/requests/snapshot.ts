@@ -81,8 +81,7 @@ export function snapshot(input: Context, origin?: ContextOrigin): ContextSnapsho
     return { rawText: rawBlocks.join("\n"), cleanText: cleanBlocks.join("\n"), cleanBlocks };
   });
 
-  const [systemPart, nextSystemLeft] = takeClean(system.length, cleanSystem, SYSTEM_BUDGET, systemLeft);
-  systemLeft = nextSystemLeft;
+  const [systemPart] = takeClean(system.length, cleanSystem, SYSTEM_BUDGET, systemLeft);
 
   const toolParts: (TextPart & { name: string })[] = [];
   for (let i = 0; i < Math.min(tools.length, 100); i++) {

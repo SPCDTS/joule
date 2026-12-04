@@ -1026,7 +1026,7 @@ function renderAll() {
   const showDevices = activeFilter !== 'pending';
 
   const visiblePending = showPending
-    ? pendingCards.filter(p => !q || '待接入新设备 macos windows x64'.includes(q))
+    ? pendingCards.filter(() => !q || '待接入新设备 macos windows x64'.includes(q))
     : [];
 
   const visibleDevices = showDevices && view

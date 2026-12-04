@@ -249,10 +249,6 @@ export class RegistryDO extends DurableObject<Env> {
     });
   }
 
-  skillRuntimeAuthResolved(skill: string) {
-    for (const origin of ["qq", "web"] as const) this.resolveAlert("credential_login", "skill:" + skill, origin);
-  }
-
   mcpPermissionCatalog() {
     const config = this.mcpServers.config();
     return config.servers.filter(server => server.id !== "cua").map(server => ({
@@ -286,7 +282,7 @@ export class RegistryDO extends DurableObject<Env> {
     return this.mcpServers.cuaDirectoryToolsJson(configDigest)
       ?? (this.androidDevices.listEnabledSync().devices.length > 0 ? JSON.stringify({ tools: CUA_ANDROID_BASE_TOOLS }) : undefined);
   }
-  cuaCapEpochs(scope:string,revision:string,space?:string,grant?:string) {return this.cuaGrants.capEpochs(scope,revision,space,grant);}
+  cuaCapEpochs(scope:string,space?:string,grant?:string) {return this.cuaGrants.capEpochs(scope,space,grant);}
   cuaAccessState(scope: string, serverRevision: string, configDigest: string, space?: string, grant?: string): {
     current: boolean;
     deviceRevision?: string;
@@ -300,7 +296,7 @@ export class RegistryDO extends DurableObject<Env> {
       if (scope === 'owner') return { current: true, deviceRevision };
       const grants = this.cuaGrants.grantVersions(scope, serverRevision);
       const grantId = grant ?? grants[space];
-      const caps = grantId ? this.cuaGrants.capEpochs(scope, serverRevision, space, grantId) : undefined;
+      const caps = grantId ? this.cuaGrants.capEpochs(scope, space, grantId) : undefined;
       return { current: true, deviceRevision, grants, ...(caps ? { caps } : {}) };
     }
     const desktopOk = this.mcpServers.current('cua', configDigest);
@@ -402,7 +398,6 @@ export class RegistryDO extends DurableObject<Env> {
     if (removed) {
       this.bumpSkillRevision(name);
       this.skillGrants.deleteSkill(name);
-      this.skillRuntimeAuthResolved(name);
       if (Check(SkillNameSchema, name)) {
         await this.env.SANDBOX.getByName("skill-state:" + name).skillStateClear(name);
       }

@@ -1,19 +1,19 @@
 import { SANDBOX_FAILURES } from "../sandbox/client";
 
 /** 附件诊断只接受固定字段；不记录 URL、文件名、正文、请求/响应或原始异常。 */
-export type MediaStage = "authorize" | "repository" | "recall" | "send" | "lookup" | "metadata" | "get_msg"
+type MediaStage = "authorize" | "repository" | "recall" | "send" | "lookup" | "metadata" | "get_msg"
   | "resolve_url" | "get_file" | "get_image" | "get_record"
   | "download" | "store" | "asset_get" | "workspace_write" | "export" | "deliver" | "audit";
 const codes = new Set([
-  ...SANDBOX_FAILURES, "sandbox_not_found",
+  ...SANDBOX_FAILURES,
   "agent_file_access_denied", "agent_credentials_forbidden", "media_access_denied", "media_not_found", "media_scope_denied", "media_message_mismatch", "media_reference_missing",
   "media_url_missing", "media_url_unavailable", "media_url_denied", "media_dns_failed", "media_redirect_denied",
   "media_download_failed", "message_recalled", "invalid_media", "invalid_scope", "invalid_asset", "invalid_message_id",
   "invalid_media_reference", "napcat_image_content_missing", "invalid_image_content", "napcat_file_content_missing", "invalid_file_content",
-  "asset_not_found", "asset_scope_denied", "asset_corrupt", "unsupported_image", "too_large",
-  "attachment_path_ambiguous", "permission_denied", "path_denied", "channel_down", "onebot_failed", "onebot_timeout", "onebot_disconnected",
+  "asset_not_found", "asset_scope_denied", "asset_corrupt", "unsupported_image",
+  "attachment_path_ambiguous", "channel_down", "onebot_failed", "onebot_timeout", "onebot_disconnected",
 ]);
-export type MediaErrorDetail = { code: string; errorType: string; status?: number; retcode?: number };
+type MediaErrorDetail = { code: string; errorType: string; status?: number; retcode?: number };
 export function mediaErrorDetail(error: unknown): MediaErrorDetail {
   // RPC可能只保留message；兼容旧OneBot错误前缀，但绝不透传后面的文本。
   try {

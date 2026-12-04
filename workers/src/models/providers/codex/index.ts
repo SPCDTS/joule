@@ -1,4 +1,4 @@
-import type { Api, Credential, Model, ProviderStreams } from "@earendil-works/pi-ai";
+import type { Credential, Model, ProviderStreams } from "@earendil-works/pi-ai";
 import { createProvider, type Provider } from "@earendil-works/pi-ai/models";
 import { openAICodexResponsesApi } from "@earendil-works/pi-ai/api/openai-codex-responses.lazy";
 import { OPENAI_CODEX_MODELS } from "@earendil-works/pi-ai/providers/openai-codex.models";
@@ -11,8 +11,6 @@ export * from "./login";
 export * from "./accounts";
 export * from "./errors";
 export * from "./fetch";
-
-export type CodexModels = readonly Model<Api>[];
 
 const builtins = new Map<string, Model<"openai-codex-responses">>(Object.values(OPENAI_CODEX_MODELS).map(model => [model.id, model]));
 

@@ -17,8 +17,8 @@ import {
 } from "./client";
 
 export const SCRATCH_TTL_MS = 48 * 3600_000;
-export const SCRATCH_MAX_BYTES = 32 * 1024 * 1024;
-export const SCRATCH_MAX_FILES = 5000;
+const SCRATCH_MAX_BYTES = 32 * 1024 * 1024;
+const SCRATCH_MAX_FILES = 5000;
 const OUT_MAX_FILES = 10;
 const OUT_MAX_TOTAL_BYTES = 20 * 1024 * 1024;
 const OP_RESULT_RETENTION = 32;
@@ -32,14 +32,14 @@ export type WorkspaceOperation = { kind: "exec"; command: string; cwd?: string; 
   | { kind: "writeBytes"; path: string; data: Uint8Array }
   | { kind: "mkdir" | "remove"; path: string }
   | { kind: "edit"; path: string; edits: FileEdit[] };
-export type WorkspaceOperationResult = ExecResult | ReadResult | { bytes: number } | { replaced: number } | { done: true };
-export type WorkspaceRunResult = { status: "committed"; persistence: "committed"; result: WorkspaceOperationResult }
-  | { status: "unknown"; persistence: "unknown"; operationId: string }
-  | { status: "failed"; persistence: "failed"; error: string; issues?: unknown };
-export type WorkspaceStorage = Pick<DurableObjectStorage, "get" | "put" | "delete" | "sql" | "transaction">;
+type WorkspaceOperationResult = ExecResult | ReadResult | { bytes: number } | { replaced: number } | { done: true };
+export type WorkspaceRunResult = { status: "committed"; result: WorkspaceOperationResult }
+  | { status: "unknown"; operationId: string }
+  | { status: "failed"; error: string; issues?: unknown };
+type WorkspaceStorage = Pick<DurableObjectStorage, "get" | "put" | "delete" | "sql" | "transaction">;
 export type ScratchStatus = { hasBackup: boolean; sizeBytes: number; updatedAt: number | null; expiresAt: number | null };
-export type ScratchGcOptions = { dryRun?: boolean; graceMs?: number; batchSize?: number };
-export type ScratchGcReport = { scanned: number; candidates: number; deleted: number; dryRun: boolean };
+type ScratchGcOptions = { dryRun?: boolean; graceMs?: number; batchSize?: number };
+type ScratchGcReport = { scanned: number; candidates: number; deleted: number; dryRun: boolean };
 
 type OperationResultRef = { kind: "inline"; value: WorkspaceOperationResult } | { kind: "r2"; key: string };
 type OperationRecord = { fingerprint: string; state: "executing" | "unknown" }
@@ -370,7 +370,7 @@ export class WorkspaceManager {
       if (!input.operationId || input.operationId.length > 240) throw new Error("invalid_request");
       if (input.operation.kind === "read") {
         await this.ensureRuntime();
-        return { status: "committed", persistence: "committed", result: await this.execute(input.operation) };
+        return { status: "committed", result: await this.execute(input.operation) };
       }
       if (input.operation.kind === "writeBytes" && (!(input.operation.data instanceof Uint8Array) || input.operation.data.byteLength > FILE_MAX_BYTES)) throw new Error("too_large");
       const digest = input.operation.kind === "writeBytes" ? await sha256(input.operation.data) : undefined;
@@ -385,15 +385,15 @@ export class WorkspaceManager {
             this.saveOp(key, { ...previous, state: "unknown" });
             await this.deps.storage.put(EPOCH, (await this.deps.storage.get<number>(EPOCH) ?? 0) + 1);
             await this.deps.resetRuntime();
-            return { status: "unknown", persistence: "unknown", operationId: input.operationId };
-          case "expired": return { status: "failed", persistence: "failed", error: "operation_expired" };
-          case "failed": return { status: "failed", persistence: "failed", error: previous.error, issues: previous.issues };
+            return { status: "unknown", operationId: input.operationId };
+          case "expired": return { status: "failed", error: "operation_expired" };
+          case "failed": return { status: "failed", error: previous.error, issues: previous.issues };
           case "committed": {
-            if (previous.result.kind === "inline") return { status: "committed", persistence: "committed", result: previous.result.value };
+            if (previous.result.kind === "inline") return { status: "committed", result: previous.result.value };
             const object = await this.deps.bucket.get(previous.result.key);
             if (!object) throw new Error("workspace_result_missing");
             const result = await object.json<WorkspaceOperationResult>();
-            return { status: "committed", persistence: "committed", result };
+            return { status: "committed", result };
           }
         }
       }
@@ -433,7 +433,7 @@ export class WorkspaceManager {
           await this.notifyScratchChanged();
         }
         await this.expireOldOps();
-        return { status: "committed", persistence: "committed", result };
+        return { status: "committed", result };
       } catch (error) {
         if (pendingScratch.kind === "replace") await this.deleteScratchObjectById(pendingScratch.record.id);
         if (exportedOutputs.length && this.deps.discardOutput) {
@@ -444,7 +444,7 @@ export class WorkspaceManager {
         if (!executed && code === "sandbox_unavailable" && input.operation.kind === "exec") {
           this.saveOp(key, { fingerprint, state: "unknown" });
           await this.deps.resetRuntime();
-          return { status: "unknown", persistence: "unknown", operationId: input.operationId };
+          return { status: "unknown", operationId: input.operationId };
         }
         const passthrough = ["workspace_quota", "blob_corrupt", "workspace_conflict", "output_limit", "path_denied"];
         const failure = {
@@ -454,7 +454,7 @@ export class WorkspaceManager {
         } satisfies OperationRecord;
         this.saveOp(key, failure);
         await this.deps.resetRuntime();
-        return { status: "failed", persistence: "failed", error: failure.error, ...("issues" in failure ? { issues: failure.issues } : {}) };
+        return { status: "failed", error: failure.error, ...("issues" in failure ? { issues: failure.issues } : {}) };
       }
     });
   }

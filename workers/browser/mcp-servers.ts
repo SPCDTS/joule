@@ -92,7 +92,7 @@ export async function mcpServerAction(action:ServerAction){
 }
 
 export function initMcpServers() {
-  $("mcp-secret-save").addEventListener("click",async event=>{
+  $("mcp-secret-save").addEventListener("click",async ()=>{
     const id=mcpServers.selected,key=$("mcp-secret-header").value.trim(),value=$("mcp-secret-value").value.trim();if(!id||!key||!value)return;
     const headers={[key]:key.toLowerCase()==="authorization"&&!/^[a-z]+\s/i.test(value)?"Bearer "+value:value};
     $("mcp-secret-value").value="";$("mcp-secret-save").disabled=true;

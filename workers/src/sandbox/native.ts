@@ -8,7 +8,6 @@ import {
   OUT_ROOT,
   SCRATCH_ROOT,
   SKILL_OUT_ROOT,
-  SKILL_STATE_ROOT,
   SandboxError,
   relativeSandboxPath,
   sandboxFailure,

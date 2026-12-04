@@ -1,4 +1,4 @@
-import { env, reset, runInDurableObject, runDurableObjectAlarm } from "cloudflare:test";
+import { env, reset, runInDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DurableObjectSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import { createModels } from "@earendil-works/pi-ai/models";
@@ -6,7 +6,7 @@ import type { JsonObject } from "@earendil-works/pi-durable";
 import { fauxProvider, fauxAssistantMessage, fauxToolCall, type FauxResponseFactory } from "@earendil-works/pi-ai/providers/faux";
 import { MemoryStore, memoryHash } from "../src/memory/store";
 import { createMemoryTools, type MemoryBinding } from "../src/memory/tools";
-import { applyExtraction, MemoryExtractor, directComplete, type ExtractComplete } from "../src/memory/extractor";
+import { MemoryExtractor, directComplete, type ExtractComplete } from "../src/memory/extractor";
 import { renderCommitmentsSection, renderMemorySection, renderLines } from "../src/memory/render";
 import { parseMemoryTime } from "../src/memory/time";
 import { runConsolidate, synthesizeProfile } from "../src/maintenance/consolidate";

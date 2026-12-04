@@ -299,8 +299,3 @@ export function logDiag(env: Pick<Env, "REQUESTS"> | undefined, ctx: WaitUntilLi
   }
   return record;
 }
-
-/** 强制显式传入 ctx（纯同步或测试路径可传 null）的结构化诊断入口。 */
-export function emitDiag(env: Pick<Env, "REQUESTS"> | undefined, ctx: WaitUntilLike | null, input: LogDiagInput): DiagRecord {
-  return logDiag(env, ctx ?? undefined, input);
-}

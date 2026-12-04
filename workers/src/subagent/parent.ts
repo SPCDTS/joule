@@ -29,7 +29,7 @@ CREATE INDEX IF NOT EXISTS subagents_deadline ON subagents(status, deadline);
 `;
 
 /** 汇报回合回到派出时的会话：目标、机器人号与群名。 */
-export type SubagentOrigin = { missionId?: string; capabilities?: SubagentCapabilities; model?: ModelSelection; workspaceRevision?: string; generation?: number; target: Target; selfId: string; scopeName: string; replyChannel?: "web" };
+export type SubagentOrigin = { missionId?: string; capabilities?: SubagentCapabilities; model?: ModelSelection; generation?: number; target: Target; selfId: string; scopeName: string; replyChannel?: "web" };
 export type SubagentCaller = { identity: SubagentIdentity; origin: SubagentOrigin };
 export type SubagentView = {
   id: string; task: string; summary: string; status: ParentSubagentStatus; createdAt: number; deadline: number | null;
@@ -267,10 +267,6 @@ export class ParentSubagents {
     return (await db.get<{ at: number | null }>("SELECT MIN(deadline) AS at FROM subagents WHERE status = 'running' AND deadline > 0"))?.at ?? undefined;
   }
 
-  async running(): Promise<number> {
-    return (await this.host.db.get<{ n: number }>("SELECT COUNT(*) AS n FROM subagents WHERE status = 'running'"))?.n ?? 0;
-  }
-
   async list(): Promise<SubagentView[]> {
     const rows = await this.host.db.all<Row>("SELECT * FROM subagents ORDER BY created_at DESC LIMIT 50");
     return rows.map(row => {
@@ -296,10 +292,6 @@ export class ParentSubagents {
   async refresh(id: string): Promise<void> {
     const current = await this.child(await this.host.thread(), id).status();
     if (current) await this.apply(id, { status: current.meta.status, version: current.meta.version });
-  }
-
-  async exists(id: string): Promise<boolean> {
-    return !!await this.row(id);
   }
 
   /** 只在用户发消息或已确证的子 agent 汇报回合可用；caller 由 ThreadDO 按当前输入求出，每次执行都重新求。 */

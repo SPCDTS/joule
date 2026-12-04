@@ -1,5 +1,4 @@
 import { sha256Hex } from "../shared/hash";
-import { contextPart } from "./context-store";
 import type { ContextSnapshot, MessagePart, TextPart } from "./snapshot";
 import type { RequestDetail } from "./types";
 
@@ -36,7 +35,7 @@ export function ensureSnapshotBlobSchema(sql: SqlStorage): void {
       bytes INTEGER NOT NULL,
       body TEXT NOT NULL
     );
-    CREATE INDEX IF NOT EXISTS snapshot_blobs_updated ON snapshot_blobs(updated);
+    DROP INDEX IF EXISTS snapshot_blobs_updated;
     CREATE TABLE IF NOT EXISTS request_blob_refs (
       request_id TEXT NOT NULL,
       digest TEXT NOT NULL,
@@ -246,7 +245,7 @@ export function hydrateSinglePart(
 
   const msgMatch = /^message:(\d+)$/.exec(partId);
   if (!msgMatch) return undefined;
-  const selected = contextPart(ctx as unknown as ContextSnapshot, partId) as StoredMessagePart | undefined;
+  const selected = ctx.messages[Number(msgMatch[1]) - ctx.omittedMessages];
   if (!selected) return undefined;
   const calls = new Set(selected.blocks?.flatMap(b => b.kind === "toolCall" && b.id ? [b.id] : []) ?? []);
   const pairedMsgs = calls.size ? ctx.messages.filter(m => m.toolCallId && calls.has(m.toolCallId)) : [];

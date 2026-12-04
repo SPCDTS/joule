@@ -18,7 +18,7 @@ function inputCard(kind:string, body:string|null, sender:string|null) {
   if(body===null)return {name,source,text:hidden};
   let text=body;
   // 只去宿主协议外壳，不按普通用户正文中的标签推断身份。
-  if(kind==="agent")text=body.split("\n").slice(2).join("\n").split("\n已复制到本工作区：\n")[0]??"";
+  if(kind==="agent")text=body.split("\n").slice(2).join("\n").split(/\n(?:已保存到私有对象（可用 read 或 r2_read 读取）：|已复制到本工作区：)\n/)[0]??"";
   if(kind==="event"){
     if(body.startsWith("[外部事件] github ·"))source="github";
     else if(body.startsWith("[外部事件] outlook ·"))source="outlook";

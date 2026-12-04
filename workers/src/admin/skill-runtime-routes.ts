@@ -33,9 +33,7 @@ export const SKILL_RUNTIME_ROUTES: AdminRoute[] = [
     path: /^\/admin\/skill-runtime\/(?<name>[^/]{1,128})\/state\/clear$/,
     handle: async ({ env, params }) => {
       if (!Check(SkillNameSchema, params.name)) throw new HttpError(400, "invalid_skill");
-      const registry = env.REGISTRY.getByName("main");
       await env.SANDBOX.getByName("skill-state:" + params.name).skillStateClear(params.name);
-      await registry.skillRuntimeAuthResolved(params.name);
       return json({ skill: params.name, cleared: true });
     },
   },
