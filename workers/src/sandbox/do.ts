@@ -3,7 +3,7 @@ import { DurableObject } from "cloudflare:workers";
 import type { Env } from "../env";
 import { scopePrefix, MediaRepository, type AssetRef } from "../media/repository";
 import { ASSET_PREFIX, cleanFileName, imageMime } from "../media/model";
-import type { DirEntry, ExecResult, ExportedOutput, FileEdit, ReadResult } from "./client";
+import type { ExecResult, ExportedOutput, FileEdit, ReadResult } from "./client";
 import { nativeSandboxClient } from "./native";
 import { ObjectFiles, temporaryFileRef } from "./object-files";
 import { TokenVault } from "../mcp/crypto";
@@ -197,7 +197,6 @@ export class SandboxDO extends DurableObject<Env> {
     if (!("replaced" in result)) throw new Error("sandbox_error");
     return result;
   }
-  list(path: string): Promise<DirEntry[]> { return this.workspace.list(path); }
   readBlob(path: string, maxBytes?: number): Promise<{ bytes: Uint8Array; mime: string; name: string }> { return this.workspace.readBlob(path, maxBytes); }
   readSkillDir(path: string) { return this.workspace.readSkillDir(path); }
   async scratchStatus() { return this.workspace.scratchStatus(); }

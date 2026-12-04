@@ -37,7 +37,7 @@ describe("workspace persistence and gc", () => {
       const sandbox = env.SANDBOX.getByName("owner");
       await sandbox.writeObject("docs/spec.txt", "规范正文");
       await env.ASSETS.put(`${LEGACY_ASSET_PREFIX}/object-files/${env.SANDBOX.idFromName("owner")}/legacy/old.txt`, "遗留对象");
-      const api = createWorkspaceAdminApi({ authorize: async () => {}, sandbox: () => sandbox });
+      const api = createWorkspaceAdminApi({ sandbox: () => sandbox });
       const summary = await api.summary();
       expect(summary.container).toBe("unavailable");
       expect(summary.scratch.hasBackup).toBe(false);
@@ -51,19 +51,16 @@ describe("workspace persistence and gc", () => {
       await expect(api.download({ key: ".tmp/1700000000000/secret" })).rejects.toThrow("invalid_request");
     });
 
-    it("二进制输出按 /scratch 读写并校验 operation_conflict，目录删除生效", async () => {
+    it("二进制输出按 /scratch 读写并校验 operation_conflict", async () => {
       await runInDurableObject(env.SANDBOX.getByName("binary-output"), async (_instance, state) => {
         const first = runtime(), deps = { workspace: "workspace:binary", bucket: env.ASSETS, storage: state.storage, runtime: first.client, resetRuntime: first.reset, runtimeReady: first.ready };
         const manager = new WorkspaceManager(deps), path = "/scratch/.codemode/output/image.png", data = new Uint8Array([17, 0, 255, 128, 23]).subarray(1, 4);
-        expect((await manager.run({ operationId: "dir", operation: { kind: "mkdir", path: "/scratch/.codemode/output" } })).status).toBe("committed");
         const write = { operationId: "image", operation: { kind: "writeBytes" as const, path, data } };
         const result = await manager.run(write);
         expect(result).toMatchObject({ status: "committed", result: { bytes: 3 } });
         expect(await manager.run(write)).toEqual(result);
         expect((await manager.readBlob(path)).bytes).toEqual(data);
         await expect(manager.run({ ...write, operation: { ...write.operation, data: new Uint8Array([0, 255, 129]) } })).rejects.toThrow("operation_conflict");
-        expect((await manager.run({ operationId: "remove", operation: { kind: "remove", path: "/scratch/.codemode/output" } })).status).toBe("committed");
-        await expect(manager.readBlob(path)).rejects.toThrow("not_found");
       });
     });
 

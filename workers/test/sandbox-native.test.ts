@@ -51,23 +51,17 @@ describe("sandbox native files and container", () => {
       }),
       mkdir: vi.fn<NativeFiles["mkdir"]>(async path => { directories.add(path); }),
       remove: vi.fn<NativeFiles["remove"]>(async () => {}),
-      readDirectory: vi.fn<NativeFiles["readDirectory"]>(async () => [{ name: "report.md", type: "file" }, { name: "link", type: "symlink" }]),
     };
     const client = nativeSandboxClient({ container: async () => container, files: () => nativeFiles });
     return { client, container, contents, directories, calls, nativeFiles, result(value: unknown) { helperResult = value; }, disconnect() { disconnected = true; } };
   }
   
   describe("官方 Files 与原生 Container 适配器", () => {
-    it("二进制写入保留子视图边界，目录操作受 /scratch /out 与 realpath 限制", async () => {
+    it("二进制写入保留子视图边界，目录自动创建受 /scratch /out 限制", async () => {
       const f = fixture(), bytes = new Uint8Array([10, 0, 255, 128, 20]).subarray(1, 4);
       expect(await f.client.writeFile(".codemode/out/image.png", bytes)).toEqual({ bytes: 3 });
+      expect(f.nativeFiles.mkdir).toHaveBeenCalledWith("/scratch/.codemode/out", { recursive: true, user: "1000:1000" });
       expect(await f.client.readBlob(".codemode/out/image.png")).toEqual(new Uint8Array([0, 255, 128]));
-      await f.client.mkdir(".codemode/empty");
-      expect(f.nativeFiles.mkdir).toHaveBeenCalledWith("/scratch/.codemode/empty", { recursive: true, user: "1000:1000" });
-      await f.client.remove(".codemode/empty");
-      expect(f.nativeFiles.remove).toHaveBeenCalledWith("/scratch/.codemode/empty", { recursive: true, force: true, user: "1000:1000" });
-      await expect(f.client.remove("/scratch")).rejects.toThrow("path_denied");
-      await expect(f.client.mkdir("escape/out")).rejects.toThrow("path_denied");
     });
     it("原生 stdin 传递参数，文件读写使用 uid/gid 1000，返回 UTF-8 字节数", async () => {
       const f = fixture();
@@ -90,13 +84,12 @@ describe("sandbox native files and container", () => {
       await expect(f.client.editFile("a.md", [{ oldText: "missing", newText: "" }])).rejects.toThrow("edit_not_found");
       expect(new TextDecoder("utf-8", { ignoreBOM: true, fatal: false }).decode(f.contents.get("/scratch/a.md"))).toBe(changed);
     });
-    it("图片按真实字节返回，普通二进制拒绝文本读取，目录保留链接类型", async () => {
+    it("图片按真实字节返回，普通二进制拒绝文本读取", async () => {
       const f = fixture(), png = new Uint8Array([137,80,78,71,13,10,26,10,0,255]);
       f.contents.set("/scratch/image.png", png); f.contents.set("/scratch/binary.bin", new Uint8Array([0,1])); f.contents.set("/scratch/report.md", encoder.encode("中文"));
       expect(await f.client.readFile("image.png")).toEqual({ kind: "image", data: "iVBORw0KGgoA/w==", mimeType: "image/png" });
       await expect(f.client.readFile("binary.bin")).rejects.toThrow("binary_file");
       expect(await f.client.readBlob("image.png")).toEqual(png);
-      expect(await f.client.list("/scratch")).toEqual([{ name: "report.md", type: "file", size: 6 }, { name: "link", type: "link", size: 0 }]);
     });
     it("词法路径与 realpath 两道边界拒绝逃逸，原生失联或非法回包不冒充结果", async () => {
       const f = fixture();

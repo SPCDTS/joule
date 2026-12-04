@@ -57,10 +57,7 @@ function skillSandboxFixture(onExec: (ctx: {
     async exec() { return { stdout: "", stderr: "", code: 0, timedOut: false, truncated: false }; },
     async readFile() { return { text: "", startLine: 1, endLine: 1, totalLines: 1 }; },
     async writeFile() { return { bytes: 0 }; },
-    async mkdir() {},
-    async remove() {},
     async editFile() { return { replaced: 0 }; },
-    async list() { return []; },
     async materializeSkill() {},
     async execSkillBash(call) {
       outFiles = new Map();

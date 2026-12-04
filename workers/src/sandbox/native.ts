@@ -16,7 +16,7 @@ import {
 } from "./client";
 
 export type NativeContainer = Pick<Container, "exec">;
-export type NativeFiles = Pick<Files, "readFile" | "writeFile" | "stat" | "readDirectory" | "mkdir" | "remove">;
+export type NativeFiles = Pick<Files, "readFile" | "writeFile" | "stat" | "mkdir" | "remove">;
 export const SCRATCH_EXCLUDES = [
   ".git/", "node_modules/", ".wrangler/", "__pycache__/", ".pytest_cache/",
   ".mypy_cache/", ".ruff_cache/", ".cache/", ".npm/", ".uv-cache/", ".venv/",
@@ -168,12 +168,6 @@ export function nativeSandboxClient(deps: Dependencies): SandboxClient {
     },
     readFile: (path, options = {}) => boundary(async () => decodeFileRead(await bytes(path), options)),
     writeFile: (path, text) => boundary(() => write(path, text)),
-    mkdir: path => boundary(async () => { await (await files()).mkdir(await resolve(path), { recursive: true, user }); }),
-    remove: path => boundary(async () => {
-      const absolute = await resolve(path);
-      if (absolute === SCRATCH_ROOT || absolute === OUT_ROOT) throw new SandboxError("path_denied");
-      await (await files()).remove(absolute, { recursive: true, force: true, user });
-    }),
     editFile: (path, edits) => boundary(async () => {
       if (!edits.length || edits.some(edit => !edit.oldText)) throw new SandboxError("invalid_request");
       const original = await bytes(path);
@@ -191,14 +185,6 @@ export function nativeSandboxClient(deps: Dependencies): SandboxClient {
       for (const span of spans) { result += content.slice(cursor, span.at) + span.newText; cursor = span.end; }
       await write(path, result + content.slice(cursor));
       return { replaced: spans.length };
-    }),
-    list: path => boundary(async () => {
-      const absolute = await resolve(path), fs = await files();
-      if ((await fs.stat(absolute, { user })).type !== "directory") throw new SandboxError("not_a_directory");
-      return Promise.all((await fs.readDirectory(absolute, { user })).slice(0, 1000).map(async entry => ({
-        name: entry.name, type: entry.type === "symlink" ? "link" : entry.type === "directory" ? "dir" : entry.type === "file" ? "file" : "other",
-        size: entry.type === "file" ? Number((await fs.stat(`${absolute}/${entry.name}`, { user })).size) : 0,
-      })));
     }),
     materializeSkill: async input => {
       await helper("materializeSkill", input, Ready, 95_000);
