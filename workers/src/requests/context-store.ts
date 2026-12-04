@@ -2,7 +2,7 @@ import { ToolStore } from "./tool-store";
 import type { CodemodeCatalogView, ContextInspection, ContextItem, ContextRequestSummary, ContextTimeline } from "./context-types";
 import type { StoredCodemodeCatalog } from "./codemode-catalog";
 import type { ContextSnapshot, MessagePart } from "./snapshot";
-import { hydrateSinglePart } from "./snapshot-blobs";
+import { hydrateSinglePart, type StoredContextSnapshot } from "./snapshot-blobs";
 import type { RequestDetail, RequestRecord } from "./types";
 import { ADMIN_PAGE_SIZE, type AdminCursor } from "../admin/pagination";
 
@@ -76,7 +76,9 @@ export function contextPart(context: ContextSnapshot, id: string): MessagePart |
   return match[1] === "tool" ? context.tools[index] : context.messages[index - context.omittedMessages];
 }
 
-export function contextMetadata(context: ContextSnapshot): ContextSnapshot {
-  return { ...context, analysis: undefined, system: { ...context.system, text: "" },
+export function contextMetadata(context: StoredContextSnapshot | ContextSnapshot): ContextSnapshot {
+  const { toolsBlob: _toolsBlob, ...rest } = context as StoredContextSnapshot;
+  const { blob: _systemBlob, ...system } = rest.system;
+  return { ...rest, analysis: undefined, system: { ...system, text: "" },
     messages: [], tools: [] };
 }

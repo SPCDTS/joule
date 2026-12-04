@@ -1,4 +1,4 @@
-import { collectPayloadDigests, ensureSnapshotBlobSchema, pruneUnreferencedBlobs } from "./snapshot-blobs";
+import { deleteRequestDetail, deleteUnreferencedDigests, ensureSnapshotBlobSchema } from "./snapshot-blobs";
 
 const DAY = 86_400_000;
 export const REQUEST_RETENTION = { metadataMs: 30 * DAY, detailsMs: 7 * DAY, maxRequests: 20_000, maxDetailBytes: 128 * 1024 * 1024 };
@@ -48,24 +48,30 @@ export class RequestRetention {
   private stats() {
     return this.sql.exec<{ request_count: number; detail_bytes: number }>("SELECT request_count,detail_bytes FROM request_retention WHERE id=1").one();
   }
-  private discard(body: Body): string[] {
+  private discard(body: Body): void {
     if (body.kind === "request") {
-      const row = this.sql.exec<{ payload: string }>("SELECT payload FROM request_details WHERE id=?", body.id).toArray()[0];
-      const digests = row ? collectPayloadDigests(row.payload) : [];
-      this.sql.exec("DELETE FROM request_details WHERE id=?", body.id);
-      return digests;
+      deleteRequestDetail(this.sql, body.id);
+    } else {
+      this.sql.exec("UPDATE tool_traces SET payload=NULL,bytes=0 WHERE id=?", body.id);
     }
-    this.sql.exec("UPDATE tool_traces SET payload=NULL,bytes=0 WHERE id=?", body.id);
-    return [];
   }
   /** 返回是否仍需后续维护；每轮最多逐出64条正文，不在工具续轮路径全量扫描。 */
   trim(incoming?: Body): boolean {
     const counts = this.stats();
-    if (counts.request_count > REQUEST_RETENTION.maxRequests) this.sql.exec(
-      "DELETE FROM requests WHERE seq IN (SELECT seq FROM requests ORDER BY seq LIMIT ?)", Math.min(BATCH, counts.request_count - REQUEST_RETENTION.maxRequests));
-    const cutoff = Date.now() - REQUEST_RETENTION.detailsMs;
+    if (counts.request_count > REQUEST_RETENTION.maxRequests) {
+      const n = Math.min(BATCH, counts.request_count - REQUEST_RETENTION.maxRequests);
+      const evictedIds = this.sql.exec<{ id: string }>("SELECT id FROM requests ORDER BY seq LIMIT ?", n).toArray().map(r => r.id);
+      if (evictedIds.length) {
+        const placeholders = evictedIds.map(() => "?").join(",");
+        const evictedDigests = this.sql.exec<{ digest: string }>(
+          `SELECT DISTINCT digest FROM request_blob_refs WHERE request_id IN (${placeholders})`,
+          ...evictedIds,
+        ).toArray().map(r => r.digest);
+        this.sql.exec(`DELETE FROM requests WHERE id IN (${placeholders})`, ...evictedIds);
+        if (evictedDigests.length) deleteUnreferencedDigests(this.sql, evictedDigests);
+      }
+    }
     let bytes = this.stats().detail_bytes;
-    let discardedRequestDetails = false;
     if (bytes > REQUEST_RETENTION.maxDetailBytes) {
       const requests = this.sql.exec<OldBody>("SELECT id,started,bytes FROM request_details ORDER BY started,id LIMIT ?", BATCH).toArray();
       const tools = this.sql.exec<OldBody>("SELECT id,started,bytes FROM tool_traces WHERE payload IS NOT NULL ORDER BY started,id LIMIT ?", BATCH).toArray();
@@ -73,19 +79,11 @@ export class RequestRetention {
         .sort((a, b) => a.started - b.started || a.id.localeCompare(b.id)).slice(0, BATCH);
       for (const body of oldest) {
         this.discard(body);
-        if (body.kind === "request") discardedRequestDetails = true;
-        bytes -= body.bytes;
+        bytes = this.stats().detail_bytes;
         if (bytes <= REQUEST_RETENTION.maxDetailBytes) break;
       }
-      if (discardedRequestDetails) {
-        pruneUnreferencedBlobs(this.sql, cutoff);
-        bytes = this.stats().detail_bytes;
-      }
       // 本次写入前处于预算内；极端小正文积压时放弃新正文即可守住上限，元数据仍然可查。
-      if (incoming && bytes > REQUEST_RETENTION.maxDetailBytes) {
-        const incomingDigests = this.discard(incoming);
-        if (incoming.kind === "request") pruneUnreferencedBlobs(this.sql, cutoff, incomingDigests);
-      }
+      if (incoming && bytes > REQUEST_RETENTION.maxDetailBytes) this.discard(incoming);
     }
     const remaining = this.stats();
     return remaining.detail_bytes > REQUEST_RETENTION.maxDetailBytes || remaining.request_count > REQUEST_RETENTION.maxRequests;

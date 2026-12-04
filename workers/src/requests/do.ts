@@ -13,7 +13,7 @@ import { DurableObject } from "cloudflare:workers";
 import type { Env } from "../env";
 import type { RequestDetail, RequestFilters, RequestQuery, RequestRecord, ToolTrace, ToolSummary, TurnTiming } from "./types";
 import type { MessagePart } from "./snapshot";
-import { ensureSnapshotBlobSchema, hydrateDetailPayload, pruneUnreferencedBlobs, storeDetailPayload, type StoredRequestPayload } from "./snapshot-blobs";
+import { deleteRequestDetail, ensureSnapshotBlobSchema, hydrateDetailPayload, pruneUnreferencedBlobs, storeDetailPayload, type StoredRequestPayload } from "./snapshot-blobs";
 import { readAgentTopology, type AgentTopology } from "./topology";
 import type { SubagentActivity } from "../subagent/activity";
 import { RequestRetention, REQUEST_RETENTION } from "./retention";
@@ -239,12 +239,12 @@ export class RequestsDO extends DurableObject<Env> {
         ttft_ms=excluded.ttft_ms,reasoning_tokens=excluded.reasoning_tokens,cost_usd=excluded.cost_usd`,
         r.id, r.startedAt, r.thread, r.provider + "/" + r.model, r.purpose, r.status, r.inputTokens, r.outputTokens, r.cacheRead, r.durationMs, JSON.stringify(r), r.binding?.turnId ?? null, r.ttftMs ?? null, r.reasoningTokens ?? null, r.costUsd ?? null);
       if (r.startedAt >= Date.now() - REQUEST_RETENTION.detailsMs) {
-        const stored = storeDetailPayload(sql, { context: detail.context, response: detail.response }, r.startedAt);
+        const stored = storeDetailPayload(sql, r.id, { context: detail.context, response: detail.response }, r.startedAt);
         sql.exec(`INSERT INTO request_details(id,started,bytes,payload) VALUES(?,?,?,?)
           ON CONFLICT(id) DO UPDATE SET started=excluded.started,bytes=excluded.bytes,payload=excluded.payload`,
           r.id, r.startedAt, stored.bytes, stored.payload);
       } else {
-        sql.exec("DELETE FROM request_details WHERE id=?", r.id);
+        deleteRequestDetail(sql, r.id);
       }
     });
     this.topologyCache = undefined;
@@ -277,7 +277,7 @@ export class RequestsDO extends DurableObject<Env> {
           }
         }
       } else {
-        sql.exec("DELETE FROM request_details WHERE id=?", r.id);
+        deleteRequestDetail(sql, r.id);
       }
     });
     this.topologyCache = undefined;
@@ -338,7 +338,7 @@ export class RequestsDO extends DurableObject<Env> {
     sql.exec("DELETE FROM turn_timings WHERE rowid IN (SELECT rowid FROM turn_timings ORDER BY ended DESC LIMIT -1 OFFSET 20000)");
     sql.exec("DELETE FROM requests WHERE started < ?", now - 30 * DAY);
     sql.exec("DELETE FROM request_details WHERE started < ? OR id NOT IN (SELECT id FROM requests)", now - 7 * DAY);
-    pruneUnreferencedBlobs(sql, now - 7 * DAY);
+    pruneUnreferencedBlobs(sql);
     sql.exec("DELETE FROM codemode_catalogs WHERE updated < ?", now - 7 * DAY);
     sql.exec("DELETE FROM tool_traces WHERE started < ? OR (started < ? AND NOT EXISTS (SELECT 1 FROM requests r WHERE r.thread=tool_traces.thread AND r.turn_id=tool_traces.turn_id))", now - 30 * DAY, now - 3600_000);
     sql.exec("UPDATE tool_traces SET payload=NULL,bytes=0 WHERE payload IS NOT NULL AND started < ?", now - 7 * DAY);

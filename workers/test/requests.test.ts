@@ -96,6 +96,30 @@ describe("requests core", () => {
       expect(await store.detail("seed:1")).toBeUndefined();
       expect((await store.detail("seed:10"))?.detailAvailable).toBe(false);
       expect((await store.detail("newest"))?.detailAvailable).toBe(true);
+
+      // 满载回退丢弃 incoming 时，立即经 request_blob_refs 清理 incoming 独占块并保留共享块
+      const sharedSys = "共享系统提示词 ".repeat(40);
+      const sharedHolder = detail("shared-holder", now + 1);
+      sharedHolder.context = snapshot({ systemPrompt: sharedSys, messages: [{ role: "user", content: "ok", timestamp: 1 }] });
+      await store.record(sharedHolder);
+      await runInDurableObject(store, (_instance, state) => {
+        state.storage.sql.exec(`WITH RECURSIVE n(v) AS (SELECT 1 UNION ALL SELECT v+1 FROM n WHERE v<=65)
+          INSERT INTO request_details(id,started,bytes,payload)
+          SELECT 'tiny:'||v, ?, 1000, '{"context":{"system":{"text":"","chars":0,"truncated":false},"messages":[],"tools":[],"messageCount":0,"toolCount":0,"omittedMessages":0,"chars":{"system":0,"messages":0,"tools":0},"truncated":false}}' FROM n`, now - 5000);
+      });
+      const overflowMsg = "z".repeat(1_200_000);
+      const overflow = detail("overflow", now + 2);
+      overflow.context = snapshot({ systemPrompt: sharedSys, messages: [{ role: "user", content: overflowMsg, timestamp: 2 }] });
+      overflow.context.messages[0]!.text = overflowMsg;
+      await store.record(overflow);
+      expect((await store.detail("overflow"))?.detailAvailable).toBe(false);
+      await runInDurableObject(store, (_instance, state) => {
+        const blobs = state.storage.sql.exec<{ kind: string; body: string }>("SELECT kind, body FROM snapshot_blobs").toArray();
+        expect(blobs.some(b => b.kind === "system" && b.body === sharedSys)).toBe(true);
+        expect(blobs.some(b => b.kind === "message" && b.body === overflowMsg)).toBe(false);
+        const actual = state.storage.sql.exec<{ bytes: number }>("SELECT (SELECT COALESCE(SUM(bytes),0) FROM request_details)+(SELECT COALESCE(SUM(bytes),0) FROM snapshot_blobs) AS bytes").one().bytes;
+        expect(state.storage.sql.exec<{ detail_bytes: number }>("SELECT detail_bytes FROM request_retention WHERE id=1").one().detail_bytes).toBe(actual);
+      });
     });
     it("uses child lifecycle metadata across tool waits and ignores late progress after completion", async () => {
       const store = env.REQUESTS.getByName("main"), now = Date.now(), actor = crypto.randomUUID();
@@ -747,12 +771,37 @@ describe("requests tool execution", () => {
       expect(state.storage.sql.exec<{ detail_bytes: number }>("SELECT detail_bytes FROM request_retention WHERE id=1").one().detail_bytes).toBe(expected);
     });
 
-    // 水合读取新内容寻址详情 + 按需读取单段正文
+    // 水合读取新内容寻址详情 + 按需读取单段正文 + summary=1 不透出内部 blob 键
+    const summaryOnly = await store.requestSnapshot(ids[0]!, true);
+    expect(summaryOnly?.context?.system).not.toHaveProperty("blob");
+    expect(summaryOnly?.context).not.toHaveProperty("toolsBlob");
     const hydrated = await store.detail(ids[0]!);
     expect(hydrated?.context?.system.text).toBe(sharedSystem);
     expect(hydrated?.context?.tools.length).toBeGreaterThan(0);
     expect(hydrated?.context?.messages[0]?.text).toBe(sharedMsg1);
     expect((await store.contextPart(ids[0]!, "message:1"))?.paired[0]?.part.text).toContain("前置保留 ");
+
+    // 同 id 覆盖写（running -> running）通过 request_blob_refs 即时回收旧独占块，同时保留仍被引用的共享块
+    const overwriteId = ids[0]!;
+    const uniqueMsgOld = "仅首版使用的独占长消息 ".repeat(30);
+    const uniqueMsgNew = "仅新版使用的独占长消息 ".repeat(30);
+    const snapOld = snapshot({ systemPrompt: sharedSystem, messages: [{ role: "user", content: uniqueMsgOld, timestamp: 1500 }] });
+    const snapNew = snapshot({ systemPrompt: sharedSystem, messages: [{ role: "user", content: uniqueMsgNew, timestamp: 1501 }] });
+    const reqMeta = {
+      id: overwriteId, startedAt: now - 4000, endedAt: null, durationMs: null,
+      thread: "owner", actor: "thread", purpose: "conversation" as const, provider: "faux", model: "test",
+      status: "running" as const, inputTokens: null, outputTokens: null, cacheRead: null, cacheWrite: null, reasoningTokens: null,
+      contextWindow: 32000,
+    };
+    const runningId = crypto.randomUUID();
+    await store.record({ request: { ...reqMeta, id: runningId }, context: snapOld });
+    await store.record({ request: { ...reqMeta, id: runningId }, context: snapNew });
+    await runInDurableObject(store, (_instance, state) => {
+      const bodies = state.storage.sql.exec<{ body: string }>("SELECT body FROM snapshot_blobs WHERE kind='message'").toArray().map(r => r.body);
+      expect(bodies).not.toContain(uniqueMsgOld);
+      expect(bodies).toContain(uniqueMsgNew);
+      expect(state.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM snapshot_blobs WHERE kind='system'").one().n).toBe(1);
+    });
 
     // 兼容历史内联存储行（无 blob 字段）
     const legacyId = crypto.randomUUID();

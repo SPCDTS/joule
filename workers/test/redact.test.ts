@@ -36,9 +36,32 @@ describe("shared redact engine", () => {
     expect(headerIndented.text).toBe("prefix\nAuthorization: [已隐藏]\nnext_line");
   });
 
-  it("avoids false positives on numeric counts, booleans, and JSON schemas", () => {
+  it("redacts numeric passwords, PINs, and quoted numeric secrets while keeping unquoted token counts", () => {
+    const mustRedact = [
+      "password=12345678",
+      'password="12345678"',
+      '{"passwd": "88888888"}',
+      '{"secret": "04928173"}',
+      '{"token": "1234567890"}',
+      "access_token=12345678",
+      "refresh_token=12345678",
+      "api_key=12345678",
+      "passwd: 88888888",
+    ];
+    for (const sample of mustRedact) {
+      expect(containsSecret(sample), sample).toBe(true);
+      const res = redactInPlace(sample);
+      expect(res.redacted, sample).toBe(true);
+      expect(res.text, sample).toContain("[已隐藏]");
+      expect(res.text, sample).not.toMatch(/12345678|88888888|04928173|1234567890/);
+      expect(redactInPlace(res.text).text, `${sample} idempotent`).toBe(res.text);
+    }
+  });
+
+  it("avoids false positives on numeric token counts, booleans, and JSON schemas", () => {
     const benignSamples = [
       '{"token": 500, "max_token": 4096}',
+      "input_token: 1200\noutput_token: 300",
       '{\n  "token": {\n    "type": "string",\n    "description": "pagination cursor"\n  }\n}',
       '{"secret": false, "password": null, "api_key": ""}',
       "input_tokens: 1200\noutput_tokens: 300",

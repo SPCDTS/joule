@@ -17,7 +17,8 @@ export type RedactResult = {
 
 const SECRET_KEY = String.raw`(?:api[_-]?key|apikey|token|secret|password|passwd|authorization|cookie|credentials?)`;
 const PLACEHOLDER_VALUE = /^\[(?:已隐藏|私钥已隐藏|令牌已隐藏|认证已隐藏)\]$/;
-const BENIGN_KV_VALUE = /^(?:true|false|null|undefined|none|string|number|integer|boolean|object|array|\{|\}|\[|\]|\d+(?:\.\d+)?|\[(?:已隐藏|私钥已隐藏|令牌已隐藏|认证已隐藏)\])$/i;
+const BENIGN_KV_VALUE = /^(?:true|false|null|undefined|none|string|number|integer|boolean|object|array|\{|\}|\[|\]|\[(?:已隐藏|私钥已隐藏|令牌已隐藏|认证已隐藏)\])$/i;
+const TOKEN_COUNT_KEY = /^(?:(?:max|min|input|output|prompt|completion|cached|cache|reasoning|total|context|budget|recent)[_-]?)?token$/i;
 const JSON_SCHEMA_INDENTED_KEY = /^["']?(?:type|properties|description|required|enum|items|default|additionalProperties|format|\$schema)["']?\s*:/i;
 
 function isBenignQuoted(quoted: string): boolean {
@@ -123,11 +124,15 @@ export function redactInPlace(text: string): RedactResult {
       kinds.add("openai_key");
       return "[已隐藏]";
     })
-    .replace(new RegExp(`(${SECRET_KEY}["']?\\s*[=:]\\s*["']?)([^\\s"'&,};]+)`, "gi"), (full, p: string, val: string) => {
-      if (BENIGN_KV_VALUE.test(val)) return full;
-      kinds.add("kv_secret");
-      return `${p}[已隐藏]`;
-    })
+    .replace(
+      new RegExp(`((?<![\\w.-])([\\w.-]*${SECRET_KEY})["']?\\s*[=:]\\s*)(["']?)([^\\s"'&,};]+)`, "gi"),
+      (full, head: string, fullKey: string, quote: string, val: string) => {
+        if (BENIGN_KV_VALUE.test(val)) return full;
+        if (!quote && TOKEN_COUNT_KEY.test(fullKey) && /^\d+(?:\.\d+)?$/.test(val)) return full;
+        kinds.add("kv_secret");
+        return `${head}${quote}[已隐藏]`;
+      },
+    )
     .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g, () => {
       kinds.add("jwt");
       return "[已隐藏]";

@@ -37,6 +37,15 @@ export function ensureSnapshotBlobSchema(sql: SqlStorage): void {
       body TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS snapshot_blobs_updated ON snapshot_blobs(updated);
+    CREATE TABLE IF NOT EXISTS request_blob_refs (
+      request_id TEXT NOT NULL,
+      digest TEXT NOT NULL,
+      PRIMARY KEY (request_id, digest)
+    );
+    CREATE INDEX IF NOT EXISTS request_blob_refs_digest ON request_blob_refs(digest);
+    CREATE TRIGGER IF NOT EXISTS detail_refs_delete AFTER DELETE ON request_details BEGIN
+      DELETE FROM request_blob_refs WHERE request_id = OLD.id;
+    END;
   `);
 }
 
@@ -44,12 +53,29 @@ function blobDigest(kind: "system" | "tools" | "message", body: string): string 
   return sha256Hex(kind + "\0" + body).slice(0, 32);
 }
 
+/** 仅删除不再被 request_blob_refs 引用的内容块；全走主键/二级索引，不做全表文本扫描。 */
+export function deleteUnreferencedDigests(sql: SqlStorage, digests: Iterable<string>): void {
+  const unique = [...new Set(digests)].filter(Boolean);
+  if (!unique.length) return;
+  for (let i = 0; i < unique.length; i += 400) {
+    const chunk = unique.slice(i, i + 400);
+    const placeholders = chunk.map(() => "?").join(",");
+    sql.exec(
+      `DELETE FROM snapshot_blobs
+       WHERE digest IN (${placeholders})
+         AND NOT EXISTS (SELECT 1 FROM request_blob_refs r WHERE r.digest = snapshot_blobs.digest)`,
+      ...chunk,
+    );
+  }
+}
+
 /**
  * 将高重复度的 system、tools 与长消息正文按内容寻址外置到 snapshot_blobs，
- * 仅在 request_details 中保留轻量骨架与 digest 引用。
+ * 同步维护 request_blob_refs 索引映射，并在同 id 覆盖写时即时回收失去引用的旧块。
  */
 export function storeDetailPayload(
   sql: SqlStorage,
+  requestId: string,
   detail: Pick<RequestDetail, "context" | "response">,
   startedAt: number,
 ): { payload: string; bytes: number } {
@@ -81,6 +107,11 @@ export function storeDetailPayload(
     return { ...rest, text: "", blob: digest };
   });
 
+  const previousDigests = sql.exec<{ digest: string }>(
+    "SELECT digest FROM request_blob_refs WHERE request_id = ?",
+    requestId,
+  ).toArray().map(row => row.digest);
+
   for (const [digest, item] of pending) {
     const bytes = encoder.encode(item.body).byteLength;
     sql.exec(
@@ -89,6 +120,13 @@ export function storeDetailPayload(
       digest, item.kind, startedAt, bytes, item.body,
     );
   }
+
+  sql.exec("DELETE FROM request_blob_refs WHERE request_id = ?", requestId);
+  for (const digest of pending.keys()) {
+    sql.exec("INSERT OR IGNORE INTO request_blob_refs(request_id, digest) VALUES(?, ?)", requestId, digest);
+  }
+  const dropped = previousDigests.filter(digest => !pending.has(digest));
+  if (dropped.length) deleteUnreferencedDigests(sql, dropped);
 
   const storedContext: StoredContextSnapshot = {
     ...ctx,
@@ -99,6 +137,15 @@ export function storeDetailPayload(
   };
   const payload = JSON.stringify({ context: storedContext, ...(detail.response ? { response: detail.response } : {}) });
   return { payload, bytes: encoder.encode(payload).byteLength };
+}
+
+export function deleteRequestDetail(sql: SqlStorage, requestId: string): void {
+  const digests = sql.exec<{ digest: string }>(
+    "SELECT digest FROM request_blob_refs WHERE request_id = ?",
+    requestId,
+  ).toArray().map(row => row.digest);
+  sql.exec("DELETE FROM request_details WHERE id = ?", requestId);
+  if (digests.length) deleteUnreferencedDigests(sql, digests);
 }
 
 function fetchBlobs(sql: SqlStorage, digests: Iterable<string>): Map<string, string> {
@@ -213,27 +260,10 @@ export function hydrateSinglePart(
   };
 }
 
-export function collectPayloadDigests(rawPayload: string): string[] {
-  const parsed = JSON.parse(rawPayload) as StoredRequestPayload;
-  const digests: string[] = [];
-  if (parsed.context?.system?.blob) digests.push(parsed.context.system.blob);
-  if (parsed.context?.toolsBlob) digests.push(parsed.context.toolsBlob);
-  for (const m of parsed.context?.messages ?? []) if (m.blob) digests.push(m.blob);
-  return [...new Set(digests)];
-}
-
-/** 清理不再被任何存量 request_details 引用的过期内容块。 */
-export function pruneUnreferencedBlobs(sql: SqlStorage, cutoffMs: number, candidateDigests?: readonly string[]): void {
-  const oldest = sql.exec<{ at: number | null }>("SELECT MIN(started) AS at FROM request_details").one().at;
-  if (oldest === null) {
-    sql.exec("DELETE FROM snapshot_blobs");
-    return;
-  }
-  sql.exec("DELETE FROM snapshot_blobs WHERE updated < ?", Math.max(cutoffMs, oldest));
-  if (candidateDigests?.length) {
-    for (const digest of new Set(candidateDigests)) {
-      const stillUsed = sql.exec("SELECT 1 FROM request_details WHERE payload LIKE ? LIMIT 1", `%${digest}%`).toArray().length > 0;
-      if (!stillUsed) sql.exec("DELETE FROM snapshot_blobs WHERE digest = ?", digest);
-    }
-  }
+/** 清理不再被任何 request_blob_refs 引用的内容块（由索引支撑）。 */
+export function pruneUnreferencedBlobs(sql: SqlStorage): void {
+  sql.exec(
+    `DELETE FROM snapshot_blobs
+     WHERE NOT EXISTS (SELECT 1 FROM request_blob_refs r WHERE r.digest = snapshot_blobs.digest)`,
+  );
 }
