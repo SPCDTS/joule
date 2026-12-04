@@ -57,8 +57,8 @@ function blobDigest(kind: "system" | "tools" | "message", body: string): string 
 export function deleteUnreferencedDigests(sql: SqlStorage, digests: Iterable<string>): void {
   const unique = [...new Set(digests)].filter(Boolean);
   if (!unique.length) return;
-  for (let i = 0; i < unique.length; i += 400) {
-    const chunk = unique.slice(i, i + 400);
+  for (let i = 0; i < unique.length; i += 80) {
+    const chunk = unique.slice(i, i + 80);
     const placeholders = chunk.map(() => "?").join(",");
     sql.exec(
       `DELETE FROM snapshot_blobs
@@ -152,8 +152,8 @@ function fetchBlobs(sql: SqlStorage, digests: Iterable<string>): Map<string, str
   const unique = [...new Set(digests)].filter(Boolean);
   const result = new Map<string, string>();
   if (!unique.length) return result;
-  for (let i = 0; i < unique.length; i += 400) {
-    const chunk = unique.slice(i, i + 400);
+  for (let i = 0; i < unique.length; i += 80) {
+    const chunk = unique.slice(i, i + 80);
     const placeholders = chunk.map(() => "?").join(",");
     for (const row of sql.exec<{ digest: string; body: string }>(
       `SELECT digest, body FROM snapshot_blobs WHERE digest IN (${placeholders})`,
@@ -258,12 +258,4 @@ export function hydrateSinglePart(
     part: hydrateTextPart(selected, blobs),
     paired: pairedMsgs.map(m => ({ id: m.toolCallId!, part: hydrateTextPart(m, blobs) })),
   };
-}
-
-/** 清理不再被任何 request_blob_refs 引用的内容块（由索引支撑）。 */
-export function pruneUnreferencedBlobs(sql: SqlStorage): void {
-  sql.exec(
-    `DELETE FROM snapshot_blobs
-     WHERE NOT EXISTS (SELECT 1 FROM request_blob_refs r WHERE r.digest = snapshot_blobs.digest)`,
-  );
 }

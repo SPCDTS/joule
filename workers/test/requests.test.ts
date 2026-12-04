@@ -15,7 +15,8 @@ import { PiStore } from "../src/requests/pi-store";
 import { snapshot, errorSummary } from "../src/requests/snapshot";
 import { compareContext } from "../src/requests/context-store";
 import { contextSource } from "../src/requests/context-source";
-import { ExecutionStore } from "../src/requests/executions";
+import { ExecutionStore, type TraceQuery } from "../src/requests/executions";
+import { initialPruneCursor, pruneLedgerBatch } from "../src/requests/prune";
 import { totalChars } from "../src/requests/context-types";
 import { argumentPreview, toolResultSnapshot } from "../src/requests/tool-snapshot";
 import type { RequestDetail, RequestQuery, ToolTrace } from "../src/requests/types";
@@ -1248,6 +1249,187 @@ describe("requests tool execution", () => {
     await runInDurableObject(store, (_instance, state) => {
       // 未到每小时全量 prune 间隔，增量 trim 不会扫删 codemode_catalogs
       expect(state.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM codemode_catalogs WHERE digest='expired-test'").one().n).toBe(1);
+    });
+  });
+
+  it("ExecutionStore.list() 将结构化与搜索筛选下推到底层索引，且分页零排序与零全表扫描", async () => {
+    const store = env.REQUESTS.getByName("main"), now = Date.now(), arg = { text: "{}", chars: 2, truncated: false };
+    const reqBase = { endedAt: now + 10, durationMs: 10, inputTokens: 1, outputTokens: 1, cacheRead: null, cacheWrite: null, reasoningTokens: null, contextWindow: 1000 };
+    await store.record({
+      request: { ...reqBase, id: "push-direct", startedAt: now - 5000, thread: "owner", actor: "thread", binding: { turnId: "turn:push-direct", inputId: "msg:direct", generation: 0 }, purpose: "conversation", provider: "faux", model: "direct-m", status: "done" },
+      context: snapshot({ messages: [] }),
+    });
+    await store.recordTool({
+      id: "push-tool-direct", thread: "owner", actor: "thread",
+      binding: { turnId: "turn:push-direct", inputId: "msg:direct", generation: 0 },
+      callId: "c-direct", name: "direct_needle_tool", startedAt: now - 4900, endedAt: now - 4850, status: "done", arguments: arg,
+    });
+    await store.recordTurnTiming({
+      thread: "owner", inputId: "msg:timing-only", turnId: "turn:timing-only", kind: "chat", origin: "qq",
+      receivedAt: now - 5100, admittedAt: now - 5050, firstDeliveredAt: now - 4950, endedAt: now - 4800,
+      queueWaitMs: 5, deliveryWaitMs: 5, totalMs: 300, status: "done",
+    });
+    await store.record({
+      request: { ...reqBase, id: "push-orphan", startedAt: now - 4000, thread: "owner", actor: "thread", purpose: "compaction", provider: "faux", model: "orphan-m", status: "error", error: "boom" },
+      context: snapshot({ messages: [] }),
+    });
+    await store.recordTool({
+      id: "push-dispatch-parent", thread: "owner", actor: "thread",
+      binding: { turnId: "turn:push-root", inputId: "msg:root", generation: 0 },
+      callId: "c-spawn", name: "subagent", startedAt: now - 3000, endedAt: now - 2950, status: "done", arguments: arg,
+      dispatch: { actor: "sub:alpha", inputId: "msg:child-1" },
+    });
+    await store.record({
+      request: { ...reqBase, id: "push-child-req", startedAt: now - 2900, thread: "owner", actor: "sub:alpha", binding: { turnId: "turn:child-1", inputId: "msg:child-1", generation: 0 }, purpose: "subagent", provider: "faux", model: "child-m", status: "done" },
+      context: snapshot({ messages: [] }),
+    });
+    await store.recordTool({
+      id: "push-child-tool", thread: "owner", actor: "sub:alpha",
+      binding: { turnId: "turn:child-1", inputId: "msg:child-1", generation: 0 },
+      callId: "c-child", name: "child_probe_tool", startedAt: now - 2850, endedAt: now - 2800, status: "done", arguments: arg,
+    });
+
+    const qBase = { since: now - 10_000, until: now + 10_000 };
+    expect((await store.agentTraces({ ...qBase, model: "faux/orphan-m", purpose: "compaction", status: "error" })).traces.map(t => t.root)).toEqual(["request:push-orphan"]);
+    expect((await store.agentTraces({ ...qBase, model: "faux/child-m", purpose: "subagent", status: "done" })).traces.map(t => t.root)).toEqual(["turn:push-root"]);
+    expect((await store.agentTraces({ ...qBase, actor: "sub:alpha" })).traces.map(t => t.root)).toEqual(["turn:push-root"]);
+    expect((await store.agentTraces({ ...qBase, turnId: "turn:push-direct" })).traces.map(t => t.root)).toEqual(["turn:push-direct"]);
+    expect((await store.agentTraces({ ...qBase, turnId: "turn:child-1" })).traces.map(t => t.root)).toEqual(["turn:push-root"]);
+    expect((await store.agentTraces({ ...qBase, search: "push-orphan" })).traces.map(t => t.root)).toEqual(["request:push-orphan"]);
+    expect((await store.agentTraces({ ...qBase, search: "direct_needle_tool" })).traces.map(t => t.root)).toEqual(["turn:push-direct"]);
+    expect((await store.agentTraces({ ...qBase, search: "msg:timing-only" })).traces.map(t => t.root)).toEqual(["turn:timing-only"]);
+    expect((await store.agentTraces({ ...qBase, search: "child_probe_tool" })).traces.map(t => t.root)).toEqual(["turn:push-root"]);
+    expect((await store.agentTraces({ ...qBase, search: "sub:alpha", model: "faux/child-m" })).traces.map(t => t.root)).toEqual(["turn:push-root"]);
+    expect((await store.agentTraces({ ...qBase, search: "sub:alpha", model: "faux/direct-m" })).traces).toEqual([]);
+
+    // 同毫秒跨线程/多根按索引顺序稳定分页，无重复或漏页
+    await runInDurableObject(store, (_inst, state) => {
+      state.storage.transactionSync(() => {
+        for (const [idx, thr] of ["group:a", "group:b", "group:c", "owner"].entries()) {
+          for (let k = 0; k < 3; k++) {
+            state.storage.sql.exec(
+              "INSERT INTO trace_roots(thread,root,started,last,requests) VALUES (?,?,?,?,1)",
+              thr, `turn:same-${idx}-${k}`, now - 100, now - 100,
+            );
+          }
+        }
+      });
+    });
+    const seenRoots: string[] = [];
+    let cursor: { at: number; id: string } | undefined;
+    for (let pageNo = 0; pageNo < 5; pageNo++) {
+      const page = await store.agentTraces({ since: now - 200, until: now + 10, ...(cursor ? { cursor } : {}) });
+      seenRoots.push(...page.traces.map(t => `${t.thread}/${t.root}`));
+      cursor = page.next ? JSON.parse(page.next) as { at: number; id: string } : undefined;
+      if (!cursor) break;
+    }
+    expect(seenRoots).toHaveLength(12);
+    expect(new Set(seenRoots).size).toBe(12);
+
+    await runInDurableObject(store, (_inst, state) => {
+      const execStore = new ExecutionStore(state.storage.sql);
+      const queries: TraceQuery[] = [
+        qBase,
+        { ...qBase, thread: "owner", model: "faux/child-m", purpose: "subagent", status: "done" },
+        { ...qBase, actor: "sub:alpha", turnId: "turn:child-1" },
+        { ...qBase, search: "needle", model: "faux/direct-m" },
+      ];
+      for (const q of queries) {
+        const built = execStore.buildListQuery(q);
+        const plan = state.storage.sql.exec<{ detail: string }>(`EXPLAIN QUERY PLAN ${built.sql}`, ...built.args)
+          .toArray().map(r => r.detail).join("\n");
+        expect(plan).not.toContain("USE TEMP B-TREE FOR ORDER BY");
+        expect(plan).not.toMatch(/\bSCAN (?:requests|tool_traces|turn_timings|trace_roots|agent_observations)\b/);
+        expect(plan).toMatch(/trace_roots_started|trace_roots_thread/);
+      }
+    });
+  });
+
+  it("pruneLedgerBatch 分批上限、游标分段孤儿扫描与 alarm() 多轮排空", async () => {
+    const store = env.REQUESTS.getByName("main"), now = Date.now();
+    await runInDurableObject(store, (_inst, state) => {
+      const sql = state.storage.sql;
+      const execStore = new ExecutionStore(sql);
+      state.storage.transactionSync(() => {
+        for (let i = 0; i < 5; i++) {
+          sql.exec("INSERT INTO ops_logs(at,level,event,record) VALUES (?,'error','e','{}')", now - 40 * 86_400_000 + i);
+        }
+        for (let i = 0; i < 4; i++) {
+          sql.exec("INSERT INTO requests(seq,id,started,thread,model,purpose,status,record,turn_id) VALUES (?,?,?,?,?,?,?,?,?)",
+            100 + i, `live-req-${i}`, now - 1000, "owner", "m", "conversation", "done", "{}", `turn:live-${i}`);
+          sql.exec("INSERT INTO tool_traces(id,thread,turn_id,call_id,started,revision,record,bytes) VALUES (?,?,?,?,?,?,?,0)",
+            `live-tool-${i}`, "owner", `turn:live-${i}`, `c-${i}`, now - 7200_000 + i, 1, JSON.stringify({ status: "done" }));
+          sql.exec("INSERT INTO tool_traces(id,thread,turn_id,call_id,started,revision,record,bytes) VALUES (?,?,?,?,?,?,?,0)",
+            `orphan-tool-${i}`, "owner", `turn:missing-${i}`, `c-o-${i}`, now - 7200_000 + i, 1, JSON.stringify({ status: "done" }));
+        }
+        for (let i = 0; i < 3; i++) {
+          sql.exec("INSERT INTO snapshot_blobs(digest,kind,updated,bytes,body) VALUES (?,'system',?,4,'dead')", `dead-blob-${i}`, now - 1000);
+          sql.exec("INSERT INTO trace_roots(thread,root,started,last) VALUES ('owner',?,?,?)", `turn:ghost-${i}`, now - 1000, now - 1000);
+        }
+      });
+
+      let cursor = initialPruneCursor();
+      let passes = 0;
+      const liveStub = { pruneExpired: () => {} };
+      while (true) {
+        passes++;
+        const opsBefore = sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM ops_logs").one().n;
+        const blobsBefore = sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM snapshot_blobs WHERE digest LIKE 'dead-blob-%'").one().n;
+        const toolsBefore = sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM tool_traces WHERE id LIKE 'orphan-tool-%'").one().n;
+        const rootsBefore = sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM trace_roots WHERE root LIKE 'turn:ghost-%'").one().n;
+        const prevCursor = { ...cursor };
+        const res = pruneLedgerBatch(sql, now, cursor, execStore, liveStub, { batchSize: 2, scanChunk: 3 });
+        cursor = res.cursor;
+        const deletedThisPass =
+          (opsBefore - sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM ops_logs").one().n) +
+          (blobsBefore - sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM snapshot_blobs WHERE digest LIKE 'dead-blob-%'").one().n) +
+          (toolsBefore - sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM tool_traces WHERE id LIKE 'orphan-tool-%'").one().n) +
+          (rootsBefore - sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM trace_roots WHERE root LIKE 'turn:ghost-%'").one().n);
+        expect(deletedThisPass).toBeLessThanOrEqual(2);
+        if (prevCursor.blobsRowid === -1) expect(cursor.blobsRowid).toBe(-1);
+        if (!res.more) break;
+        expect(passes).toBeLessThan(30);
+      }
+
+      expect(passes).toBeGreaterThan(5);
+      expect(sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM ops_logs").one().n).toBe(0);
+      expect(sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM snapshot_blobs WHERE digest LIKE 'dead-blob-%'").one().n).toBe(0);
+      expect(sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM tool_traces WHERE id LIKE 'orphan-tool-%'").one().n).toBe(0);
+      expect(sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM trace_roots WHERE root LIKE 'turn:ghost-%'").one().n).toBe(0);
+      expect(sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM tool_traces WHERE id LIKE 'live-tool-%'").one().n).toBe(4);
+      expect(sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM requests WHERE id LIKE 'live-req-%'").one().n).toBe(4);
+      expect(cursor).toEqual({
+        requestDetailsRowid: -1,
+        blobsRowid: -1,
+        toolOrphansRowid: -1,
+        dispatchOrphansRowid: -1,
+        traceRootsRowid: -1,
+      });
+    });
+
+    await reset();
+    const store2 = env.REQUESTS.getByName("main");
+    await runInDurableObject(store2, async (_inst, state) => {
+      await state.storage.delete("requests:lastFullPruneAt");
+      await state.storage.delete("requests:pruneCursor");
+      state.storage.transactionSync(() => {
+        for (let i = 0; i < 205; i++) {
+          state.storage.sql.exec("INSERT INTO codemode_catalogs(digest,updated,bytes,payload) VALUES (?,?,2,'{}')", `exp-${i}`, now - 8 * 86_400_000);
+        }
+      });
+      await state.storage.setAlarm(Date.now() + 1000);
+    });
+    expect(await runDurableObjectAlarm(store2)).toBe(true);
+    await runInDurableObject(store2, async (_inst, state) => {
+      expect(state.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM codemode_catalogs").one().n).toBe(5);
+      expect(await state.storage.get("requests:lastFullPruneAt")).toBeUndefined();
+      expect(await state.storage.get("requests:pruneCursor")).toBeDefined();
+    });
+    expect(await runDurableObjectAlarm(store2)).toBe(true);
+    await runInDurableObject(store2, async (_inst, state) => {
+      expect(state.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM codemode_catalogs").one().n).toBe(0);
+      expect(await state.storage.get("requests:pruneCursor")).toBeUndefined();
+      expect(typeof await state.storage.get<number>("requests:lastFullPruneAt")).toBe("number");
     });
   });
 });
