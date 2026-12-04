@@ -30,6 +30,15 @@ npm run check
 3. 创建仅限目标 Zone、具有 **Email Routing Rules Write** 权限的 API 令牌，在 Joule Worker 的 Secrets 中保存为 `MAIL_ROUTING_TOKEN`。此令牌用于管理员点击创建时登记精确地址规则。[路由 API](https://developers.cloudflare.com/api/resources/email_routing/subresources/rules/methods/create/)
 4. 完成部署后，进入「管理 → 任务与事件 → Joule 邮箱」，填写邮箱名称并点击「创建邮箱」。之后每个新地址均在此创建。Workers Free 可主动发给账号内已验证的目的地址，主动发给其他收件人需要 Workers Paid。[套餐说明](https://developers.cloudflare.com/email-service/platform/pricing/)
 
+## 连接主人的 Outlook 邮箱
+
+1. 在 Microsoft Entra 的「应用注册」中新建应用。若选择「任何组织目录中的账户和个人 Microsoft 账户」，使用默认登录入口即可。若选择仅个人 Microsoft 账户（Outlook.com 或 Hotmail），将 Worker 的 `OUTLOOK_TENANT_ID` 设为 `consumers`；组织单租户应用则填该组织的目录（租户）ID。在「身份验证」添加 **Web** 平台，重定向 URI 精确填写 `https://<PUBLIC_ORIGIN 的主机名>/admin/`，保留末尾斜杠。使用授权码流程与 PKCE。[注册应用](https://learn.microsoft.com/entra/identity-platform/quickstart-register-app)
+2. 在「API 权限」选择 Microsoft Graph **委托权限**。申请 `User.Read` 核验本人邮箱、`Mail.Read` 读取收件箱、`Mail.Send` 从本人地址发送；登录时还会请求 `offline_access` 以便后台续期。组织禁用了用户同意时，由租户管理员批准。此集成绑定一个主人邮箱。[Graph 权限](https://learn.microsoft.com/graph/permissions-reference)
+3. 在「证书和密码」创建客户端密码。对目标 Worker 分别执行 `npx wrangler secret put OUTLOOK_CLIENT_ID --config wrangler.deploy.json` 和 `npx wrangler secret put OUTLOOK_CLIENT_SECRET --config wrangler.deploy.json`，按提示粘贴应用程序（客户端）ID 和密码的**值**。需要指定登录入口时，同样用 `wrangler secret put OUTLOOK_TENANT_ID --config wrangler.deploy.json` 设置。沿用当前 `OAUTH_STORE_KEY`。应用凭据齐全后，「管理 → 任务与事件 → 事件来源」显示 Outlook。
+4. 点击「连接 Outlook」，用希望作为发件人的账号登录并同意授权。返回管理台核对显示的发件地址。令牌加密保存在 EventsDO，重新授权限于最初绑定的账号。
+
+首次同步按绑定时间忽略历史邮件；已有 Cron 每五分钟拉取收件箱增量。可以在主人私聊中让 Joule 使用 Outlook 地址发新邮件，或回复最近提醒中的原件。暂停事件来源只暂停收信分诊。发信结果为「已受理」表示 Microsoft 已接受提交；结果待核实时先查该账号的「已发送邮件」。[增量同步](https://learn.microsoft.com/graph/delta-query-messages) · [Graph 发信](https://learn.microsoft.com/graph/api/user-sendmail)
+
 ## 凭据与 NapCat
 
 私有配置不进入 Git。`.env.example` 只列上传脚本使用的配置名；真实 `.env`、`secrets/` 继续由 Git 忽略。

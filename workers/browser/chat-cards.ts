@@ -5,7 +5,7 @@ import { chatProse } from "./chat-prose";
 import type { Asset, ChatMessage } from "./request-contracts";
 
 const sources = {
-  gmail: "Gmail 邮件", github: "GitHub 事件", event: "外部事件", qq: "QQ", web: "网页",
+  outlook: "Outlook 邮件", gmail: "Gmail 邮件", github: "GitHub 事件", event: "外部事件", qq: "QQ", web: "网页",
   model: "模型回答（非投递回执）", "agent-in": "Agent 收件", "agent-out": "Agent 发件", subagent: "子任务报告",
 } as const;
 
@@ -69,7 +69,7 @@ function qqContent(text: string) {
 
 export function chatCard(m: ChatMessage, status: string, download: (asset: Asset) => void, batchOpen: boolean) {
   const source = Object.hasOwn(sources, m.source) ? m.source as keyof typeof sources : undefined;
-  const external = source === "gmail" || source === "github" || source === "event";
+  const external = source === "outlook" || source === "gmail" || source === "github" || source === "event";
   const system = external || source === "agent-in" || source === "agent-out" || source === "subagent";
   const label = source ? sources[source] : "未知来源";
   const author = m.role === "assistant" ? "助手" : m.name || "用户";
@@ -83,7 +83,7 @@ export function chatCard(m: ChatMessage, status: string, download: (asset: Asset
     ? "批次 " + batch.time + " · 记录 " + (batch.time.slice(0, 5) === recordedAt.slice(0, 5) ? recordedAt.slice(6) : recordedAt)
     : recordedAt;
   const meta = el("header", { className: "message-meta" }, [
-    el("span", { className: "message-source" }, [icon(mark), system ? label : name]),
+    el("span", { className: "message-source" }, [icon(mark === "outlook" ? "event" : mark), system ? label : name]),
     (system ? name : label) ? el("span", { className: "message-channel", text: system ? name : label }) : null,
     el("time", { title: "北京时间", text: times }),
     status ? el("span", { className: "message-status" + statusTone, text: status }) : null,

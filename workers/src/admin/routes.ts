@@ -5,6 +5,7 @@ import { threadView, workspaceView } from "./read-views";
 import { ADMIN_PAGE_SIZE } from "./pagination";
 import { workspaceRoutes } from "./workspace-routes";
 import { PERMISSION_ROUTES } from "../auth/routes";
+import { LoginCallback } from "../outlook/model";
 import { MAIL_ROUTES } from "./mail-routes";
 import { CLOUDFLARE_ROUTES } from './cloudflare-routes';
 import { MCP_SERVER_ROUTES } from "./mcp-servers-routes";
@@ -50,6 +51,14 @@ const CSP = "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; c
 const THREAD_KEY = `owner|group:${QQ_ID}|private:${QQ_ID}`;
 const MEMORY_NS = new RegExp(`^(owner|(?:group|private):${QQ_ID})$`);
 const SERVER = "[A-Za-z][A-Za-z0-9_-]{0,63}";
+async function outlookLogin(work: () => Promise<unknown>) {
+  try { return json(await work()); }
+  catch (error) {
+    const code = error instanceof Error && /^outlook_[a-z_]+$/.test(error.message) ? error.message : "outlook_exchange";
+    throw new HttpError(400, code);
+  }
+}
+
 const SOURCE = "[A-Za-z][A-Za-z0-9_:-]{0,63}";
 const SKILL = "[^/]{1,128}";
 const strict = { additionalProperties: false } as const;
@@ -162,6 +171,11 @@ export const ADMIN_ROUTES: AdminRoute[] = [
   ...SKILL_RUNTIME_ROUTES,
   ...CLOUDFLARE_ROUTES,
   ...MAIL_ROUTES,
+  { method: "POST", path: "/admin/outlook/start", handle: ({env}) => outlookLogin(() => env.EVENTS.getByName("main").startOutlook()) },
+  { method: "POST", path: "/admin/outlook/complete", handle: async ({env,request}) => {
+    const {state,code} = await body(request, LoginCallback, 12000);
+    return outlookLogin(() => env.EVENTS.getByName("main").completeOutlook(state, code));
+  } },
   ...accessRoutes(),
   ...workspaceRoutes({forThread:async(thread,ctx)=>{
     const stub=ctx.env.THREAD.getByName(thread), view=workspaceView(ctx.env,thread);

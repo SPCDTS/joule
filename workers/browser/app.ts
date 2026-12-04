@@ -1,3 +1,4 @@
+import { outlookPanel } from "./outlook";
 import { renderGitHub } from "./github";
 import * as C from "./app-contracts";
 import { Check } from "typebox/value";
@@ -43,6 +44,13 @@ export const ERRORS: Record<string, string> = {
   invalid_url: "ARC MCP 地址必须是公网可达的 https:// 地址（不能是 localhost、.local 或 IP）。",
   auth_required: "需要先完成 OAuth 授权或填写有效凭据。",
   auth_failed: "目标设备拒绝了当前凭据，请核对 Bearer Token 或重新进行 OAuth 授权。",
+  outlook_account: "请选择最初绑定的 Outlook 账号，避免用其他地址发送。",
+  outlook_permissions: "请在微软授权页同意读取个人资料、读取邮件、发送邮件和离线访问。",
+  outlook_exchange: "微软授权未完成，请核对应用密钥、重定向地址和组织授权策略后重新连接。",
+  outlook_profile: "未取得此账户的 Outlook 邮箱地址。",
+  outlook_tenant: "请核对 OUTLOOK_TENANT_ID 与微软应用支持的账号类型。",
+  outlook_state: "授权已过期，请在此标签页重新连接 Outlook。",
+  outlook_reauthorize: "Outlook 授权已失效，请重新连接。",
   device_oauth_state: "授权请求已过期，请从当前标签页重新授权。",
   device_oauth_zone: "没有找到匹配的活动域名。请核对授权账户、部署域名或 DEVICE_TUNNEL_DOMAIN。",
   device_oauth_refresh_missing: "Cloudflare 未授予离线续期权限，请重新授权。",
@@ -723,7 +731,7 @@ export function renderSource(source: C.Sources["sources"][number], view: C.Sourc
   const editing = state.editingSource === source.id && state.sourceForms[source.id];
   const form = editing || (state.sourceForms[source.id] = sourceForm(source));
   const runs = view.runs.filter(run => run.source === source.id);
-  const title = source.id === "gmail" ? "Gmail" : source.id === "mailbox" ? "Joule 邮箱" : source.id;
+  const title = source.id === "outlook" ? "Outlook" : source.id === "gmail" ? "Gmail" : source.id === "mailbox" ? "Joule 邮箱" : source.id;
   const card = el("div", { className: "source" }, [
     el("div", { className: "source-head" }, [
       el("strong", { text: title }),
@@ -751,6 +759,7 @@ export function renderSource(source: C.Sources["sources"][number], view: C.Sourc
         el("strong", { text: !view.watch.topic ? "未配置推送" : view.watch.expiration ? "到期 " + bjTime(view.watch.expiration) : "未建立" }),
       ])] : []),
     ]),
+    source.id === "outlook" ? outlookPanel(view.outlook) : null,
     problems.length ? el("div", { className: "source-alert", text: problems.join(" · ") }) : null,
     form,
     runs.length ? el("div", { className: "scroll" }, [el("table", {}, [

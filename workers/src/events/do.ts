@@ -1,3 +1,6 @@
+import { OutlookAuth } from "../outlook/auth";
+import { OutlookMail } from "../outlook/mail";
+import type { Outgoing } from "../outlook/model";
 import { MailStore } from "../mail/store";
 import type { Incoming } from "../mail/messages";
 import type { SendDraft } from "../mail/model";
@@ -58,6 +61,8 @@ export class EventsDO extends DurableObject<Env> {
   private readonly githubConnections: GitHubConnections;
   private readonly auth: GmailAuth;
   private readonly gmail: GmailClient;
+  private readonly outlookAuth: OutlookAuth;
+  private readonly outlook: OutlookMail;
   private readonly mail: MailStore;
   private readonly sources: Map<string, EventSource>;
   private readonly polls = new Map<string, Promise<void>>();
@@ -81,9 +86,22 @@ export class EventsDO extends DurableObject<Env> {
     this.auth = new GmailAuth(this.sql, env);
     this.gmail = new GmailClient(this.auth);
     this.sources = new Map<string, EventSource>([["gmail", { id: "gmail", configured: () => this.auth.configured(), poll: (cursor, limit, signal) => this.gmail.events(cursor, limit, signal) }], ["github", { id: "github", configured: () => this.githubConnections.configured() }]]);
+    this.outlookAuth = new OutlookAuth(this.sql, env);
+    this.outlook = new OutlookMail(this.sql, this.outlookAuth);
+    if (this.outlookAuth.available()) {
+      this.sources.set("outlook", { id: "outlook", configured: () => {
+        const status = this.outlookAuth.status();
+        return !!status.address && !status.reauth;
+      }, poll: (cursor, limit, signal) => this.outlook.poll(cursor, limit, signal) });
+    }
     if (this.mail.settings().addresses.length) this.registerMailSource();
     for (const id of this.sources.keys()) this.sql.exec("INSERT OR IGNORE INTO event_source (id, settings_json) VALUES (?, ?)", id, JSON.stringify(id === 'github' ? DEFAULT_GITHUB.settings : DEFAULT_SETTINGS));
   }
+
+  startOutlook() { return this.outlookAuth.start(); }
+  completeOutlook(state: string, code: string) { return this.outlookAuth.complete(state, code); }
+  outlookRead(id: string) { return this.outlook.read(id); }
+  outlookSend(mail: Outgoing) { return this.outlook.send(mail); }
 
   private registerMailSource() {
     this.sources.set("mailbox", { id: "mailbox", configured: () => true });
@@ -209,7 +227,8 @@ export class EventsDO extends DurableObject<Env> {
       if (row.degraded) this.ctx.waitUntil(this.env.REGISTRY.getByName("main").resolveAlert("event_source", id, "web").catch(() => {}));
       console.log({ event: "event_poll", source: id, status: "ok", fetched });
     } catch (error) {
-      const code = errorKind(error), failures = row.failures + 1;
+      const code = id === "outlook" && error instanceof Error && /^outlook_[a-z_]+$/.test(error.message) ? error.message : errorKind(error);
+      const failures = row.failures + 1;
       this.sql.exec("UPDATE event_source SET failures = ?, degraded = ?, last_poll_at = ?, last_error_code = ? WHERE id = ?",
         failures, failures >= 3 ? 1 : row.degraded, Date.now(), code, id);
       console.log({ event: "event_poll", source: id, status: "failed", code });
@@ -486,7 +505,7 @@ export class EventsDO extends DurableObject<Env> {
       const row = this.source(source.id);
       const settings = row ? this.settings(row) : DEFAULT_SETTINGS;
       return { id: source.id, configured: source.configured(), enabled: !!row?.enabled, paused: !!row?.paused, pauseReason: row?.pause_reason ?? null,
-        degraded: !!row?.degraded, failures: row?.failures ?? 0, cursor: row?.cursor ?? null, lastPollAt: row?.last_poll_at ?? null,
+        degraded: !!row?.degraded, failures: row?.failures ?? 0, cursor: source.id === "outlook" ? !!row?.cursor : row?.cursor ?? null, lastPollAt: row?.last_poll_at ?? null,
         lastErrorCode: row?.last_error_code ?? null, held: this.heldCount(source.id),
         budget: { used: this.budgetUsed(source.id), perHour: settings.budgetPerHour }, settings };
     });
@@ -494,7 +513,7 @@ export class EventsDO extends DurableObject<Env> {
       key: run.input_key, source: run.source, events: (JSON.parse(run.keys_json) as unknown[]).length,
       deliveredAt: run.delivered_at, status: run.status, endedAt: run.ended_at }));
     const watch = this.sql.exec<{ expiration: number }>("SELECT expiration FROM gmail_watch WHERE id = 'owner'").toArray()[0];
-    return { sources, runs, github: { ...this.github.status(), capabilities: this.githubCapabilities.snapshot(), connections: this.githubConnections.snapshot(), configured: this.githubConnections.configured() }, watch: { topic: !!this.watchTopic(), expiration: watch?.expiration ?? null } };
+    return { sources, runs, outlook: this.outlookAuth.status(), github: { ...this.github.status(), capabilities: this.githubCapabilities.snapshot(), connections: this.githubConnections.snapshot(), configured: this.githubConnections.configured() }, watch: { topic: !!this.watchTopic(), expiration: watch?.expiration ?? null } };
   }
 
   async setPaused(id: string, paused: boolean): Promise<boolean> {

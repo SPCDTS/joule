@@ -21,6 +21,7 @@ function inputCard(kind:string, body:string|null, sender:string|null) {
   if(kind==="agent")text=body.split("\n").slice(2).join("\n").split("\n已复制到本工作区：\n")[0]??"";
   if(kind==="event"){
     if(body.startsWith("[外部事件] github ·"))source="github";
+    else if(body.startsWith("[外部事件] outlook ·"))source="outlook";
     else if(body.startsWith("[外部事件] gmail ·"))source="gmail";
     const end=body.lastIndexOf("\n[说明]");
     text=end<0?"外部事件已进入模型":body.slice(0,end);

@@ -79,6 +79,7 @@ export type GitHubView = Static<typeof GitHubView>;
 export const Sources = Type.Object({ sources: Type.Array(Type.Object({ id: Type.String(), paused: Type.Boolean(), degraded: Type.Boolean(),
   cursor: Type.Unknown(), lastPollAt: optionalNumber, held: Type.Number(), budget: Type.Object({ used: Type.Number(), perHour: Type.Number() }),
   pauseReason: optionalText, failures: Type.Number(), lastErrorCode: optionalText, configured: Type.Boolean(), settings: SourceSettings })),
+  outlook: Type.Optional(Type.Object({ address: optionalText, reauth: Type.Boolean() })),
   github: GitHubView,
   watch: Type.Object({ topic: Type.Boolean(), expiration: optionalNumber }),
   runs: Type.Array(Type.Object({ source: Type.String(), status: Type.String(), deliveredAt: Type.Number(), events: Type.Number(), endedAt: optionalNumber })),
