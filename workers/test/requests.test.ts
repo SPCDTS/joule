@@ -177,6 +177,52 @@ describe("requests core", () => {
       expect(searchFlags).toEqual([false, false]);
       expect(JSON.stringify(rows)).not.toContain("never-store-cookie");
     });
+    it("records Gemini zero cacheRead as 0 instead of null when usageMetadata omits cachedContentTokenCount", async () => {
+      const faux = fauxProvider({ models: [{ id: "gemini-4-neon" }] }), base = createModels();
+      let cached = 0;
+      const make = (_m: unknown, _c: unknown, options?: StreamOptions) => {
+        const stream = createAssistantMessageEventStream();
+        const message: AssistantMessage = {
+          ...fauxAssistantMessage("ok"),
+          provider: "google",
+          model: "gemini-4-neon",
+          usage: {
+            input: 50_000 - cached,
+            output: 200,
+            cacheRead: cached,
+            cacheWrite: 0,
+            totalTokens: 50_200,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+          },
+        };
+        void (async () => {
+          await options?.onProviderStreamEvent?.({
+            usageMetadata: cached > 0
+              ? { promptTokenCount: 50_000, cachedContentTokenCount: cached, candidatesTokenCount: 200, totalTokenCount: 50_200 }
+              : { promptTokenCount: 50_000, candidatesTokenCount: 200, totalTokenCount: 50_200 },
+          }, faux.models[0]);
+          stream.push({ type: "done", reason: "stop", message });
+        })();
+        return stream;
+      };
+      base.setProvider({ ...faux.provider, stream: make, streamSimple: make });
+      const pending: Promise<unknown>[] = [];
+      const captured = captureModels(base, env, { waitUntil: p => { pending.push(p); } }, { thread: "owner", actor: "thread", purpose: "conversation" });
+      await captured.streamSimple(faux.models[0], { messages: [{ role: "user", content: "turn1", timestamp: 1 }] }).result();
+      cached = 45_000;
+      await captured.streamSimple(faux.models[0], { messages: [{ role: "user", content: "turn2", timestamp: 2 }] }).result();
+      await Promise.all(pending);
+      const store = env.REQUESTS.getByName("main");
+      const rows = (await store.list(query())).requests;
+      expect(rows.map(r => r.cacheRead)).toEqual([45_000, 0]);
+      expect((await store.usage(query())).summary).toMatchObject({
+        measured: 2,
+        cacheMeasured: 2,
+        inputTokens: 100_000,
+        cacheInputTokens: 100_000,
+        cacheRead: 45_000,
+      });
+    });
     it("keeps ordinary errors readable and redacts credentials before formatting", () => {
       expect(errorSummary("invalid model", 400)).toBe("HTTP 400 · invalid model");
       expect(errorSummary("Authorization: Bearer never-store-this", 401)).toBe("HTTP 401 · [含凭据的内容已隐藏]");

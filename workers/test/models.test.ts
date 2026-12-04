@@ -1,7 +1,8 @@
-import type { Context, Tool } from "@earendil-works/pi-ai";
+import type { Context, Message, Tool, TranscriptContext } from "@earendil-works/pi-ai";
+import { convertMessages } from "@earendil-works/pi-ai/api/google-shared";
 import { lazyStream } from "@earendil-works/pi-ai/api/lazy";
 import { isRetryableAssistantError } from "@earendil-works/pi-ai/utils/retry";
-import { normalizeContext } from "@earendil-works/pi-ai/utils/transcript";
+import { collapseSystemMessages, getCurrentSystemPrompt, getCurrentTools, normalizeContext } from "@earendil-works/pi-ai/utils/transcript";
 import { zstdDecompressSync } from "node:zlib";
 import { env, reset, runInDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -723,6 +724,138 @@ describe("Gemini provider 与原生搜索适配", () => {
     expect(replayedAssistant && "content" in replayedAssistant ? replayedAssistant.content.some(b => b.type === "thinking") : true).toBe(false);
     const replayedSystem = seenContext?.messages.find(m => m.role === "system");
     expect(replayedSystem && "toolsAdded" in replayedSystem ? replayedSystem.toolsAdded : []).toEqual([]);
+  });
+
+  it("preserveGooglePrefixCache 锁定首条 systemInstruction、增量合并进相邻 user/toolResult 且保证 Gemini role 严格交替", async () => {
+    const gemini = models.openModels({ ...env, GEMINI_API_KEY: "test-gemini-key" }, store()).getModel("google", "gemini-4-neon")!;
+    const seenContexts: TranscriptContext[] = [];
+    const seenPayloads: unknown[] = [];
+    const wrapped = withGoogleSearch({
+      stream: () => { throw new Error("unused"); },
+      streamSimple: (m, ctx, options) => lazyStream(m, async () => (async function* () {
+        seenContexts.push(ctx);
+        seenPayloads.push(await options?.onPayload?.({
+          contents: [
+            { role: "user", parts: [{ text: "p1" }] },
+            { role: "user", parts: [{ text: "p2" }] },
+            { role: "model", parts: [{ functionCall: { name: "ping", args: {} } }] },
+          ],
+        }, m));
+        yield {
+          type: "done" as const,
+          reason: "stop" as const,
+          message: { ...fauxAssistantMessage("ok"), provider: "google", api: "google-generative-ai" as const, model: m.id },
+        };
+      })()),
+    });
+
+    const baseTools: Tool[] = [{ name: "send_message", description: "send", parameters: {} as Tool["parameters"] }];
+    const extraTool: Tool = { name: "schedule", description: "sched", parameters: {} as Tool["parameters"] };
+    const turn1Assistant = {
+      ...fauxAssistantMessage("第一轮回复"),
+      provider: "google",
+      api: "google-generative-ai" as const,
+      model: gemini.id,
+    };
+    const turn2ToolCall = {
+      ...fauxAssistantMessage("", { stopReason: "toolUse" }),
+      provider: "google",
+      api: "google-generative-ai" as const,
+      model: gemini.id,
+      content: [{ type: "toolCall" as const, id: "gc_1", name: "send_message", arguments: { text: "hi" } }],
+    };
+    const turn2ToolResult = {
+      role: "toolResult" as const,
+      toolCallId: "gc_1",
+      toolName: "send_message",
+      content: [{ type: "text" as const, text: "sent" }],
+      isError: false,
+      timestamp: 5,
+    };
+    const turn2FinalAssistant = {
+      ...fauxAssistantMessage("已确认并记下"),
+      provider: "google",
+      api: "google-generative-ai" as const,
+      model: gemini.id,
+    };
+
+    const baselineSystem = {
+      role: "system" as const,
+      content: "",
+      sections: { rules: "静态规则", persona: "朱尔", skills: "v1" },
+      toolsAdded: baseTools,
+      timestamp: 1,
+    };
+
+    // 第 2 轮：skills 变更且 tool-only 增加 extraTool；随后在 toolCall 与 toolResult 之间、以及 toolResult 紧邻之后出现系统段变更。
+    const turn2Messages: Message[] = [
+      baselineSystem,
+      { role: "user" as const, content: "你好", timestamp: 2 },
+      turn1Assistant,
+      { role: "user" as const, content: "现在有什么技能", timestamp: 3 },
+      { role: "system" as const, content: "", sections: { skills: "v2" }, toolsAdded: [extraTool], timestamp: 3 },
+      turn2ToolCall,
+      { role: "system" as const, content: "", sections: { skills: "v3" }, timestamp: 4 },
+      turn2ToolResult,
+      { role: "system" as const, content: "", sections: { memory: "记忆1" }, timestamp: 5 },
+    ];
+    await wrapped.streamSimple(gemini, normalizeContext({ messages: turn2Messages }), { apiKey: "test" }).result();
+
+    // 第 3 轮：在 toolResult -> assistant 后先出现一条中段 system 更新，紧接着来一条 user，再发生 remove-all + re-add-all；
+    // 需合并进同一条 user 轮次而不产出连续 role: "user"。
+    const turn3Messages: Message[] = [
+      ...turn2Messages,
+      turn2FinalAssistant,
+      { role: "system" as const, content: "", sections: { memory: "记忆2" }, timestamp: 6 },
+      { role: "user" as const, content: "记一个承诺", timestamp: 6 },
+      { role: "system" as const, content: "", sections: { rules: null, persona: null, skills: null, memory: null }, timestamp: 6 },
+      { role: "system" as const, content: "", sections: { rules: "静态规则", persona: "朱尔", skills: "v3", memory: "记忆3" }, timestamp: 6 },
+    ];
+    await wrapped.streamSimple(gemini, normalizeContext({ messages: turn3Messages }), { apiKey: "test" }).result();
+
+    expect(seenContexts).toHaveLength(2);
+    const collapsedBaseline = getCurrentSystemPrompt([baselineSystem]);
+    expect(getCurrentSystemPrompt(collapseSystemMessages(seenContexts[0]!).messages)).toBe(collapsedBaseline);
+    expect(getCurrentSystemPrompt(collapseSystemMessages(seenContexts[1]!).messages)).toBe(collapsedBaseline);
+    expect(getCurrentTools(seenContexts[0]!.messages).map(t => t.name)).toEqual(["send_message", "schedule"]);
+
+    const ctx2 = seenContexts[0]!.messages;
+    const ctx3 = seenContexts[1]!.messages;
+    expect(ctx3.slice(0, ctx2.length)).toEqual(ctx2);
+
+    // 验证 tool-only + section 变更不会导致 user 拆分；deferred 与 post-toolResult 更新均合并进 toolResult 所在的 functionResponse 轮次。
+    const tcIndex = ctx2.findIndex(m => m.role === "assistant" && m.content.some(b => b.type === "toolCall"));
+    expect(ctx2[tcIndex + 1]?.role).toBe("toolResult");
+    const toolResultText = JSON.stringify(ctx2[tcIndex + 1]!.content);
+    expect(toolResultText).toContain("v3");
+    expect(toolResultText).toContain("记忆1");
+
+    // 经官方 convertMessages(gemini, ctx) 转换后的 wire contents 必须严格 ["user", "model", "user", ...] 交替。
+    for (const ctx of seenContexts) {
+      const contents = convertMessages(gemini as Parameters<typeof convertMessages>[0], ctx);
+      const roles = contents.map(c => c.role);
+      expect(roles[0]).toBe("user");
+      for (let i = 1; i < roles.length; i++) {
+        expect(roles[i]).not.toBe(roles[i - 1]);
+      }
+    }
+
+    // onPayload 兜底也能合并连续 role: "user" 并为无签名 functionCall 补齐跳过哨兵。
+    expect(seenPayloads[0]).toMatchObject({
+      contents: [
+        { role: "user", parts: [{ text: "p1" }, { text: "p2" }] },
+        { role: "model", parts: [{ functionCall: { name: "ping", args: {} }, thoughtSignature: "skip_thought_signature_validator" }] },
+      ],
+    });
+
+    // remove-all + re-add-all 只向最后一条 user 注入净变化的记忆与 user 原文，不重复注入静态规则。
+    const lastTurn3User = ctx3[ctx3.length - 1]!;
+    expect(lastTurn3User.role).toBe("user");
+    const lastText = JSON.stringify(lastTurn3User.content);
+    expect(lastText).toContain("记忆2");
+    expect(lastText).toContain("记忆3");
+    expect(lastText).toContain("记一个承诺");
+    expect(lastText).not.toContain("静态规则");
   });
 
   it("跨供应商无签名 functionCall 自动补齐跳过校验哨兵，保留原生签名并修正 -latest 推理配置", async () => {

@@ -56,12 +56,6 @@ describe("admin routes and data views", () => {
         expect(response.headers.get("cache-control")).toBe("no-store");
         expect(response.headers.get("x-content-type-options")).toBe("nosniff");
       }
-      for (const iconPath of ["/icon.svg", "/favicon.svg"]) {
-        const iconRes = await admin("GET", iconPath, undefined, null);
-        expect(iconRes.status).toBe(200);
-        expect(iconRes.headers.get("content-type")).toBe("image/svg+xml; charset=utf-8");
-        expect(await iconRes.text()).toContain("<svg");
-      }
       for (const pngPath of ["/joule.png", "/favicon.ico"]) {
         const pngRes = await admin("GET", pngPath, undefined, null);
         expect(pngRes.status).toBe(200);
@@ -70,8 +64,9 @@ describe("admin routes and data views", () => {
       }
       const landingHtml = await (await admin("GET", "/", undefined, null)).text();
       expect(landingHtml).toContain('id="overview"');
-      expect(landingHtml).toContain('id="arch"');
-      expect(landingHtml).toContain('id="sequence"');
+      expect(landingHtml).toContain('id="memory"');
+      expect(landingHtml).toContain('id="persistence"');
+      expect(landingHtml).toContain('id="context"');
       expect(landingHtml).toContain('src="/joule.png"');
       expect(landingHtml.match(/<script[^>]*>/g)).toEqual(['<script src="/landing.js" defer>']);
       const landingScript = await (await admin("GET", "/landing.js", undefined, null)).text();
