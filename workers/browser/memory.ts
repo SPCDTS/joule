@@ -34,7 +34,7 @@ function profileEdit(enabled: boolean) {
 }
 export function resetMemory() {
   sessionVersion++; profileEdit(false); mm.loadVersion++; mm.version++; mm.key = ""; drafts.clear();
-  $("profile-edit").value = ""; $("profile-text").textContent = ""; $("profile-preview").textContent = ""; $("profile-disclosure").open = false; $("memory-detail").close(); state.memoryView = null; state.profile = null;
+  $("profile-edit").value = ""; $("profile-text").textContent = ""; $("profile-preview").textContent = ""; $("profile-disclosure").open = false; $("memory-detail").close(); state.profile = null;
 }
 async function actRow(ns: string, method: string, path: string, data: unknown, done: string) {
   try { await api(method, path + query(ns), data); notice(done); if (ns === state.memoryNs) await loadMemory(); } catch (e) { fail(e); }
@@ -49,7 +49,7 @@ export async function loadMemory() {
   try {
     const list = await readApi(C.MemoryList, "GET", "/admin/memory/list?" + p);
     if (version !== mm.loadVersion || ns !== state.memoryNs) return;
-    mm.total = list.total; state.memoryView = { profile: list.profile, memories: list.items }; state.profile = list.profile;
+    mm.total = list.total; state.profile = list.profile;
     $("mem-meta").textContent = "共 " + list.total + " 条"; $("mem-page").textContent = "第 " + page + " 页 · 共 " + list.total + " 条";
     $("mem-prev").disabled = page <= 1; $("mem-next").disabled = page * ADMIN_PAGE_SIZE >= list.total; $("profile-toggle").disabled = false;
     $("profile-meta").textContent = list.profile.text ? "每轮使用 · " + new TextEncoder().encode(list.profile.text).byteLength + " / 4096 字节" : "未创建";

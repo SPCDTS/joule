@@ -4,8 +4,8 @@ import { API_HEADERS, adminJson as json, HttpError, readAdminJson } from './http
 import { CloudflareCallback } from '../cloudflare/contracts';
 
 const id = '(?<id>[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})';
-// 保留已发布的账户管理 API 以及 OAuth 客户端登记的回调地址。
-const accountPath = (suffix: string) => new RegExp('^/admin/(?:devices/)?cloudflare/' + suffix + '$');
+// 保留 OAuth 客户端登记的 /admin/devices/cloudflare/callback 回调地址。
+const accountPath = (suffix: string) => new RegExp('^/admin/cloudflare/' + suffix + '$');
 async function operation(work: () => Promise<unknown>) {
   try { return json(await work()); }
   catch (error) {

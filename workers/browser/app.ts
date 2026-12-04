@@ -109,7 +109,7 @@ export interface AppState {
   eventKind: string; eventResult: string; eventThread: string; before: number | undefined; history: (number | undefined)[]; next: number | undefined;
   eventsVersion: number;
   expandedEvents: Set<string>;
-  memoryNs: string; memoryQuery: string; memoryView: C.MemoryView | null; profile: C.Profile | null;
+  memoryNs: string; memoryQuery: string; profile: C.Profile | null;
   armedDelete: number | null; skills: C.Skills; armedSkill: string | null; timer: number | undefined; healthTimer: number | undefined; noticeTimer: number | undefined;
   subagents: Record<string, { list: C.Subagents | null }>; schedules: C.Schedule[]; armedSchedule: string | null;
   scheduleFilter: string; scheduleQuery: string; expandedSchedules: Set<string>; editingScheduleId: string | null;
@@ -118,7 +118,7 @@ export interface AppState {
 export const state: AppState = { overview: null, health: null, settings: null, model: null, eventKind: "", eventResult: "", eventThread: "owner", before: undefined, history: [], next: undefined,
   eventsVersion: 0,
   expandedEvents: new Set(),
-  memoryNs: "owner", memoryQuery: "", memoryView: null, profile: null, armedDelete: null, skills: [], armedSkill: null, timer: undefined, healthTimer: undefined, noticeTimer: undefined,
+  memoryNs: "owner", memoryQuery: "", profile: null, armedDelete: null, skills: [], armedSkill: null, timer: undefined, healthTimer: undefined, noticeTimer: undefined,
   subagents: {}, schedules: [], armedSchedule: null, scheduleFilter: "active", scheduleQuery: "", expandedSchedules: new Set(), editingScheduleId: null,
   sources: null, editingSource: null, sourceForms: {} };
 
@@ -1255,10 +1255,10 @@ export async function stop(key: string) {
   refresh();
 }
 export async function resetSandbox(key: string) {
-  if (!confirm("重置会销毁 " + key + " 的沙箱容器，/work 里的文件都会丢失。继续？")) return;
+  if (!confirm("停止当前会话 " + key + " 的沙箱容器？运行中的进程会终止，R2 持久对象与有效 /scratch 备份会保留。")) return;
   try {
-    const result = await readApi(C.ResetResult, "POST", "/admin/threads/" + encodeURIComponent(key) + "/sandbox/reset");
-    notice(result.reset ? "已重置 " + key + " 的沙箱" : key + " 的沙箱没有在运行");
+    const result = await readApi(C.ResetResult, "POST", "/admin/threads/" + encodeURIComponent(key) + "/workspace/reset-runtime", {});
+    notice(result.reset ? "已停止 " + key + " 的沙箱" : key + " 的沙箱没有在运行");
   } catch (error) { fail(error); }
   refresh();
 }

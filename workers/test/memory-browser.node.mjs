@@ -7,7 +7,7 @@ const { window, document, settle, click: dispatchClick } = mountDom(ADMIN_PAGE_H
 globalThis.confirm = () => true;
 window.confirm = () => true;
 let notices = [], errors = [], calls = [], handler;
-const state = globalThis.__memoryState = { memoryNs: "owner", memoryQuery: "", profile: null, memoryView: null, overview: { threads: [{ key: "owner", name: "主人" }, { key: "group:200", name: "测试群" }] } };
+const state = globalThis.__memoryState = { memoryNs: "owner", memoryQuery: "", profile: null, overview: { threads: [{ key: "owner", name: "主人" }, { key: "group:200", name: "测试群" }] } };
 globalThis.__memoryNotice = s => notices.push(s);
 globalThis.__memoryFail = e => errors.push(e);
 const ui = await bundleModule("browser/memory.ts", {

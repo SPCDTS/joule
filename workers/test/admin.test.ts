@@ -400,23 +400,23 @@ describe("admin routes and data views", () => {
       const third = await adminJson<{ id: number }>("POST", "/admin/memory/entries?ns=owner", { kind: "fact", text: "常用闪光弹" });
       const second = await adminJson<{ id: number }>("POST", "/admin/memory/entries?ns=owner", { kind: "preference", text: "群里只在被 @ 时回复" });
       await owner.writeProfile("owner", "初始画像", "none");
-      type View = { profile: { text: string; revision: string }; memories: { id: number; status: string }[] };
+      type View = { profile: { text: string; revision: string }; items: { id: number; status: string }[] };
       await owner.syncAdminView("owner");
-      const view = await adminJson<View>("GET", "/admin/memory?ns=owner");
-      expect(view.memories.map(row => row.id)).toEqual([second.id, third.id, first.id]);
+      const view = await adminJson<View>("GET", "/admin/memory/list?ns=owner");
+      expect(view.items.map(row => row.id)).toEqual([second.id, third.id, first.id]);
       expect(view.profile.text).toBe("初始画像");
-      expect((await adminJson<View>("GET", "/admin/memory?ns=owner&q=" + encodeURIComponent("烟雾弹"))).memories.map(row => row.id)).toEqual([first.id]);
-      expect((await adminJson<View>("GET", `/admin/memory?ns=owner&q=%23${third.id}`)).memories.map(row => row.id)).toEqual([third.id]);
+      expect((await adminJson<View>("GET", "/admin/memory/list?ns=owner&q=" + encodeURIComponent("烟雾弹"))).items.map(row => row.id)).toEqual([first.id]);
+      expect((await adminJson<View>("GET", `/admin/memory/list?ns=owner&q=%23${third.id}`)).items.map(row => row.id)).toEqual([third.id]);
   
       expect(await adminJson("DELETE", `/admin/memory/${second.id}?ns=owner`)).toEqual({ status: "forgotten" });
       await owner.syncAdminView("owner");
-      expect((await adminJson<View>("GET", "/admin/memory?ns=owner")).memories.map(row => row.id)).toEqual([third.id, first.id]);
+      expect((await adminJson<View>("GET", "/admin/memory/list?ns=owner&status=active")).items.map(row => row.id)).toEqual([third.id, first.id]);
       expect((await threadView(env, "owner").stats()).memory.active).toBe(2);
       expect((await admin("DELETE", "/admin/memory/999?ns=owner")).status).toBe(404);
       await env.THREAD.getByName("private:10000003").syncAdminView("private:10000003");
-      expect((await adminJson<View>("GET", "/admin/memory?ns=private:10000003")).memories).toEqual([]);
+      expect((await adminJson<View>("GET", "/admin/memory/list?ns=private:10000003")).items).toEqual([]);
   
-      const reviewed = await adminJson<View>("GET", "/admin/memory?ns=owner");
+      const reviewed = await adminJson<View>("GET", "/admin/memory/list?ns=owner");
       const saved = await adminJson<{ profile: { text: string; revision: string } }>("PUT", "/admin/memory/profile", { ns: "owner", text: "新画像", expected: reviewed.profile.revision });
       expect(saved.profile.text).toBe("新画像");
       const conflict = await admin("PUT", "/admin/memory/profile", { ns: "owner", text: "旧页面的画像", expected: view.profile.revision });
@@ -424,7 +424,7 @@ describe("admin routes and data views", () => {
       expect(await conflict.json()).toMatchObject({ error: "conflict", current: saved.profile });
       expect((await admin("PUT", "/admin/memory/profile", { ns: "owner", text: "token=synthetic-only", expected: saved.profile.revision })).status).toBe(400);
       await env.THREAD.getByName("owner").syncAdminView("owner");
-      expect((await adminJson<View>("GET", "/admin/memory?ns=owner")).profile).toEqual(saved.profile);
+      expect((await adminJson<View>("GET", "/admin/memory/list?ns=owner")).profile).toMatchObject(saved.profile);
     });
   
     it("logs an MCP account out so Registry reports login needed", async () => {
@@ -539,7 +539,7 @@ describe("browser contracts", () => {
     const checks = {
       "/admin/overview": C.Overview, "/admin/settings": C.Settings, "/admin/model": C.ModelView,
       "/admin/schedules": C.Schedules, "/admin/event-sources": C.Sources,
-      "/admin/memory?ns=owner": C.MemoryView, "/admin/memory/list?ns=owner": C.MemoryList,
+      "/admin/memory/list?ns=owner": C.MemoryList,
       "/admin/skills": C.Skills, "/admin/skills/browser-check": C.Skill,
       "/admin/persona": C.PersonaSchema, "/admin/grants": C.GrantsSchema, "/admin/ops-settings": C.OpsSchema,
       "/admin/alerts": C.AlertsSchema, "/admin/deliveries": C.DeliveriesSchema, "/admin/mcp/servers": C.McpServersSchema,

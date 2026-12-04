@@ -211,24 +211,23 @@ it('兼容已创建但未保存令牌的草稿，管理员停用后取消迟到�
 
 it('管理员从反向节点取得精简目录，私聊与群使用独立分配，离线可撤销，轮换凭据取消全部旧授权',async () => {
   expect((await admin('devices',undefined,false)).status).toBe(401);
-  expect((await admin('grants',undefined,false)).status).toBe(401);
   const {ws,registry,ready,accessRevision} = await directoryNode();
   const view = await (await admin('devices')).json<CuaDirectory>();
   expect(view).toMatchObject({configured:true,online:true,enabled:true,available:true,
     devices:[{id:device,name:'fixture-a',os:'macos',status:'stopped',scopes:[]},{id:second,os:'windows'}]});
   expect(JSON.stringify(view)).not.toContain('sensitive');
-  const update = (key:string,spaces:string[],revision:string) => admin('grants',{scope:key,spaces,expectedRevision:revision});
-  expect((await update(scope,['local:desktop'],view.revision)).status).toBe(400);
-  expect((await update(scope,['direct:missing.test:8080'],view.revision)).status).toBe(400);
-  const grant = await (await update(scope,[device],view.revision)).json<{revision:string}>();
+  const update = (space:string,scopes:string[],revision:string) => admin('device-grants',{space,scopes,expectedRevision:revision});
+  expect((await update('local:desktop',[scope],view.revision)).status).toBe(400);
+  expect((await update('direct:missing.test:8080',[scope],view.revision)).status).toBe(400);
+  const grant = await (await update(device,[scope],view.revision)).json<{revision:string}>();
   expect(await registry.cuaAssigned(scope,accessRevision)).toEqual([device]);
   expect((await registry.mcpConfig(scope)).cuaSpaces).toEqual([device]);
-  expect((await update('private:123456',[second],view.revision)).status).toBe(409);
-  const next = await (await update('private:123456',[second],grant.revision)).json<{revision:string}>();
+  expect((await update(second,['private:123456'],view.revision)).status).toBe(409);
+  const next = await (await update(second,['private:123456'],grant.revision)).json<{revision:string}>();
   expect((await registry.mcpConfig('private:123456')).cuaSpaces).toEqual([second]);
   expect((await (await admin('devices')).json<CuaDirectory>()).devices[0]?.scopes).toEqual([scope]);
   ws.close(1000);
-  expect((await update(scope,[],next.revision)).status).toBe(200);
+  expect((await update(device,[],next.revision)).status).toBe(200);
   expect(await registry.cuaAssigned(scope,accessRevision)).toEqual([]);
   await registry.mcpCredentialPut(id,ready.revision,{Authorization:'Bearer '+'r'.repeat(43)});
   expect(await registry.cuaAssigned('private:123456',accessRevision)).toEqual([]);
@@ -255,9 +254,9 @@ it('停用保留会话分配并允许撤销，重新启用同一节点后只恢�
   expect(paused).toMatchObject({enabled:false,devices:[],grants:[{scope,spaces:[device,second]}]});
   expect(await registry.cuaAssigned(scope,prior)).toEqual([]);
   expect((await registry.mcpConfig(scope)).cuaSpaces).toEqual([]);
-  expect((await admin('grants',{scope,spaces:[device],expectedRevision:paused.revision})).status).toBe(200);
+  expect((await admin('device-grants',{space:second,scopes:[],expectedRevision:paused.revision})).status).toBe(200);
   const reduced = await registry.cuaGrantsList();
-  expect((await admin('grants',{scope,spaces:[device,second],expectedRevision:reduced.revision})).status).toBe(503);
+  expect((await admin('device-grants',{space:second,scopes:[scope],expectedRevision:reduced.revision})).status).toBe(503);
   expect(await registry.cuaGrantsPut({scope,spaces:[device,second],expectedRevision:reduced.revision})).toMatchObject({status:'invalid'});
   const restored = await registry.mcpServerActivate(id,disabled.revision,{allow:['list_spaces']});
   if ('error' in restored) throw new Error('fixture_reactivation_failed');
@@ -291,7 +290,7 @@ it('设备改名保留 ID 和已有分配，过时的改名不能覆盖新名称
   const devices = async () => (await admin('devices')).json<CuaDirectory>();
   try {
     const first = await devices();
-    const grant = await (await admin('grants',{scope,spaces:[device],expectedRevision:first.revision})).json<{revision:string}>();
+    const grant = await (await admin('device-grants',{space:device,scopes:[scope],expectedRevision:first.revision})).json<{revision:string}>();
     const rename = (expectedName:string,name:string,authorized = true,space = device) => admin('name',{
       space,name,expectedName,expectedRevision:grant.revision,
     },authorized);
@@ -1673,7 +1672,7 @@ it('owner admin HTTP lists and approves the private QQ caller using only its ori
       { tool: 'codemode', args: { code: `const d=await tools.auth_devices({scope:"${chat}"});const g=await tools.auth_manage({change:{action:"set_devices",input:{scope:"${chat}",spaces:["${space}"],expectedRevision:d.revision}}});text(await tools.auth_manage({change:{action:"set_android_caps",input:{scope:"${chat}",space:"${space}",caps:["sensitive"],expectedRevision:g.revision}}}));` } },
       { text: '授权完成' }, { tool: 'codemode', args: { code: 'const n=ALL_TOOLS.find(x=>x.name.startsWith("mcp_cua_call_tool_")).name;text(await tools[n]({space:"android:private",service:"driver",tool:"android_get_clipboard",arguments:{}}));' } }, { text: 'done' }], []);
     await thread('owner').submit(input(5, '仅授权测试手机', 10000001));
-    expect((await (await admin('grants')).json<{grants:unknown[]}>()).grants, outputs.parent.join(" ")).toEqual(expect.arrayContaining([expect.objectContaining({scope:chat, spaces:[space]})]));
+    expect((await (await admin('devices')).json<CuaDirectory>()).grants, outputs.parent.join(" ")).toEqual(expect.arrayContaining([expect.objectContaining({scope:chat, spaces:[space]})]));
     const result = await worker.fetch(new Request(env.PUBLIC_ORIGIN + "/admin/permissions?user=qq:10000003",
       {headers:{Authorization:"Bearer synthetic-admin"}}), adminEnv());
     expect(await result.json()).toMatchObject({ scope:chat, devices:[{id:space,caps:["sensitive"]}] });

@@ -314,7 +314,7 @@ describe("retire paired devices", () => {
     for (const action of ['pair','ready','revoke'])
       expect((await request('POST','/admin/devices/' + id + '/' + action)).status).toBe(404);
     expect(await (await request('GET','/admin/cloudflare')).json()).toMatchObject({domain:null, reauth:false});
-    for (const prefix of ['/admin/cloudflare','/admin/devices/cloudflare'])
+    for (const prefix of ['/admin/cloudflare'])
       expect(await (await request('GET',prefix + '/changes')).json()).toEqual([]);
   });
 });

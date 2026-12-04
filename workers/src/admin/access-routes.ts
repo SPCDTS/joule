@@ -3,7 +3,6 @@ import { Type } from "typebox";
 import type { AdminRoute } from "./routes";
 import { HttpError, adminJson as json, readAdminBody } from "./http";
 import { OpsSettingsSchema } from "../settings";
-import { parseSkill, SkillError } from "../skills";
 
 const strict={additionalProperties:false};
 const read = <T extends Parameters<typeof readAdminBody>[1]>(request: Request, schema: T) => readAdminBody(request, schema, { maxBytes: 1048576 });
@@ -46,24 +45,11 @@ export function accessRoutes():AdminRoute[]{return [
     const rows=await env.BRIDGE.getByName("napcat").deliveryList({limit:ADMIN_PAGE_SIZE+1,before:cursorParam(url)});
     return json({deliveries:rows.slice(0,ADMIN_PAGE_SIZE),next:nextAdminCursor(rows,row=>({at:row.createdAt,id:row.id}))});
   }},
-  {method:"GET",path:/^\/admin\/deliveries\/(?<id>.+)$/,handle:async({env,params})=>{
-    const delivery=await env.BRIDGE.getByName("napcat").delivery(params.id!);return delivery?json(delivery):json({error:"not_found"},404);
-  }},
   {method:"POST",path:/^\/admin\/deliveries\/(?<id>.+)\/reconcile$/,handle:async({env,params})=>{
     try { return json(await env.BRIDGE.getByName("napcat").reconcile(params.id!)); }
     catch (error) {
       if (error instanceof Error && error.message.includes("delivery_not_found")) throw new HttpError(404, "not_found");
       throw error;
     }
-  }},
-  {method:"POST",path:/^\/admin\/skills\/(?<name>[^/]{1,128})\/publish$/,handle:async({env,params,request})=>{
-    const input=await read(request,Type.Object({markdown:Type.String(),files:Type.Optional(Type.Record(Type.String(),Type.String())),expected:Type.String({minLength:1,maxLength:100})},strict));
-    let skill;
-    try { skill = parseSkill(params.name!, input.markdown, input.files); }
-    catch (error) { throw error instanceof SkillError ? new HttpError(400, error.code) : error; }
-    const result=await env.REGISTRY.getByName("main").skillPublish(skill,input.expected);return json(result,result.ok?200:409);
-  }},
-  {method:"GET",path:/^\/admin\/skills\/(?<name>[^/]{1,128})\/revision$/,handle:async({env,params})=>{
-    const revision=await env.REGISTRY.getByName("main").skillRevision(params.name!);return revision?json({revision}):json({error:"not_found"},404);
   }},
 ];}

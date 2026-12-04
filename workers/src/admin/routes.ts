@@ -109,11 +109,6 @@ async function overviewCall<T, F = T>(work: Promise<T>, fallback: F, ms = OVERVI
 const PAIRING_BODY_MAX_BYTES = 64 * 1024;
 const body = <T extends Parameters<typeof readAdminBody>[1]>(request: Request, schema: T, maxBytes?: number) =>
   readAdminBody(request, schema, maxBytes === undefined ? undefined : { maxBytes });
-function memoryNs(url: URL): string {
-  const ns = url.searchParams.get("ns") ?? "";
-  if (!MEMORY_NS.test(ns)) throw new HttpError(400, "invalid_namespace");
-  return ns;
-}
 async function oauth<T>(work: () => Promise<T>): Promise<Response> {
   try { return json(await work()); } catch (error) { throw new HttpError(400, oauthErrorCode(error)); }
 }
@@ -434,8 +429,6 @@ export const ADMIN_ROUTES: AdminRoute[] = [
   } },
 
   { method: "POST", path: "/admin/github/capabilities/refresh", handle: async ({env}) => json(await env.EVENTS.getByName("main").refreshGitHubCapabilities(true)) },
-  { method: "GET", path: "/admin/github/capabilities", handle: async ({env}) => json(await env.EVENTS.getByName("main").refreshGitHubCapabilities()) },
-  { method: "GET", path: "/admin/github/connections", handle: async ({env}) => json(await env.EVENTS.getByName("main").githubConnectionsView()) },
   { method: "POST", path: "/admin/github/connect/start", handle: async ({env,ctx,request}) => {
     const v=await body(request,Type.Object({browser:Type.String({pattern:"^[a-f0-9]{64}$"})},strict));
     return githubConnectResponse(env,ctx,"start",requestId => env.EVENTS.getByName("main").startGitHubConnect(env.ADMIN_TOKEN ?? "",v.browser,requestId));
@@ -561,20 +554,6 @@ export const ADMIN_ROUTES: AdminRoute[] = [
       if (!result) throw new HttpError(404, "not_found");
       return json(result);
     } catch (error) { if (error instanceof Error && error.message.includes("invalid_cursor")) throw new HttpError(400, "invalid_cursor"); throw error; }
-  } },
-  { method: "POST", path: new RegExp(`^/admin/threads/(?<key>${THREAD_KEY})/sandbox/reset$`), handle: async ({ env, ctx, params }) => {
-    try { return json(await env.SANDBOX.getByName(params.key!).resetRuntime()); }
-    catch (error) {
-      const info = classifyError(error);
-      logDiag(env, ctx, { event: "sandbox_reset_failed", thread: params.key!, error });
-      throw new HttpError(503, "sandbox_unavailable", info.code && info.code !== "sandbox_unavailable" ? { reason: info.code } : undefined);
-    }
-  } },
-
-  { method: "GET", path: "/admin/memory", handle: async ({ env, url }) => {
-    const ns = memoryNs(url), q = url.searchParams.get("q") ?? "";
-    if (q.length > 200) throw new HttpError(400, "invalid_query");
-    return json(await threadView(env, ns).memoryView(ns, q));
   } },
   { method: "PUT", path: "/admin/memory/profile", handle: async ({ env, request }) => {
     const { ns, text, expected } = await body(request, Type.Object({ ns: Type.String({ pattern: MEMORY_NS.source }),
