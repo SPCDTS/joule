@@ -5,7 +5,7 @@ import { QqConversationScope } from "../shared/qq-scope";
 import { sha256Hex } from "../shared/hash";
 
 const strict = { additionalProperties: false };
-export const GrantCapSchema = Type.Union([Type.Literal("send"), Type.Literal("schedule"), Type.Literal("workspace")]);
+const GrantCapSchema = Type.Union([Type.Literal("send"), Type.Literal("schedule"), Type.Literal("workspace")]);
 export const UserSchema = Type.String({ pattern: "^qq:[1-9][0-9]{0,19}$" });
 const ScopeSchema = QqConversationScope;
 const TargetSchema = Type.String({ pattern: "^qq:(group|private):[1-9][0-9]{0,19}$" });
@@ -15,12 +15,11 @@ export const GrantInputSchema = Type.Object({ user: UserSchema, caps: Type.Array
   expires_in_hours: Type.Optional(Type.Number({ exclusiveMinimum: 0, maximum: 876000 })),
 }, strict);
 export const GrantRevokeSchema = Type.Object({ user: UserSchema, caps: Type.Optional(Type.Array(GrantCapSchema, { minItems: 1, maxItems: 3, uniqueItems: true })) }, strict);
-export const GrantSchema = Type.Object({ user: UserSchema, caps: Type.Array(GrantCapSchema, { minItems: 1, maxItems: 3, uniqueItems: true }),
+const GrantSchema = Type.Object({ user: UserSchema, caps: Type.Array(GrantCapSchema, { minItems: 1, maxItems: 3, uniqueItems: true }),
   targets: Type.Array(TargetSchema, { maxItems: 200, uniqueItems: true }), scopes: Type.Optional(Type.Array(ScopeSchema, { maxItems: 200, uniqueItems: true })),
   expires_at: Type.Optional(Type.Integer({ minimum: 0 })), workspace_epoch: Type.Optional(Type.String()), granted_by: UserSchema,
   created_at: Type.Integer({ minimum: 0 }), updated_at: Type.Integer({ minimum: 0 }),
 }, strict);
-export type GrantInput = Static<typeof GrantInputSchema>;
 export type Grant = Static<typeof GrantSchema>;
 export type GrantAccess = { user: string; cap: Static<typeof GrantCapSchema>; scope: string; target?: string };
 export const digest = (value: unknown) => sha256Hex(JSON.stringify(value));
@@ -33,8 +32,7 @@ function hasPrivateWorkspace(grant: Grant, now = Date.now()): boolean {
 /** 授权撤销保留用户修订墓碑；旧导入不能在撤权后再次创建同一授权。 */
 export class GrantStore {
   constructor(private readonly storage: DurableObjectStorage, private readonly env: { QQ_OWNER?: string }) {
-    storage.sql.exec(`CREATE TABLE IF NOT EXISTS grants (user TEXT PRIMARY KEY, value TEXT, revision INTEGER NOT NULL);
-      CREATE TABLE IF NOT EXISTS grant_imports (dataset TEXT NOT NULL, source_hash TEXT NOT NULL, receipt TEXT NOT NULL, PRIMARY KEY(dataset,source_hash));`);
+    storage.sql.exec("CREATE TABLE IF NOT EXISTS grants (user TEXT PRIMARY KEY, value TEXT, revision INTEGER NOT NULL);");
   }
   list(user?: string, now = Date.now()): (Grant & { expired: boolean; revision: number })[] {
     const sql = "SELECT value,revision FROM grants WHERE value IS NOT NULL";

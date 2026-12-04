@@ -5,14 +5,13 @@ import { digest } from "./auth/grants";
 import type { Target } from "./policy";
 
 const strict = { additionalProperties: false };
-export const DeliverySourceSchema = Type.Object({ thread: Type.String({ pattern: "^(owner|(group|private):[1-9][0-9]{0,19})$" }),
+const DeliverySourceSchema = Type.Object({ thread: Type.String({ pattern: "^(owner|(group|private):[1-9][0-9]{0,19})$" }),
   inputId: Type.String({ minLength: 1, maxLength: 200 }), generation: Type.Integer({ minimum: 0 }), scope: Type.String({ pattern: "^(group|private):[1-9][0-9]{0,19}$" }) }, strict);
 export type DeliverySource = Static<typeof DeliverySourceSchema>;
-export const DeliveryAssetSchema = Type.Object({ id: Type.String({ minLength: 1, maxLength: 200 }), scope: Type.String({ minLength: 1, maxLength: 100 }),
+const DeliveryAssetSchema = Type.Object({ id: Type.String({ minLength: 1, maxLength: 200 }), scope: Type.String({ minLength: 1, maxLength: 100 }),
   sha256: Type.String({ pattern: "^[a-f0-9]{64}$" }), bytes: Type.Integer({ minimum: 0 }), mime: Type.String({ minLength: 1, maxLength: 200 }),
   name: Type.String({ minLength: 1, maxLength: 200 }), kind: Type.Union([Type.Literal("image"),Type.Literal("file"),Type.Literal("audio"),Type.Literal("video")]) }, strict);
-export type DeliveryAsset = Static<typeof DeliveryAssetSchema>;
-export const SystemIntentSchema = Type.Object({ id: Type.String({ minLength: 1, maxLength: 500 }), operationAt:Type.Integer({minimum:0}), runId: Type.String({ minLength: 1, maxLength: 500 }),
+const SystemIntentSchema = Type.Object({ id: Type.String({ minLength: 1, maxLength: 500 }), operationAt:Type.Integer({minimum:0}), runId: Type.String({ minLength: 1, maxLength: 500 }),
   target: Type.Union([Type.Object({ kind: Type.Literal("private"), userId: Type.String({ pattern: "^[1-9][0-9]{0,19}$" }) },strict),
     Type.Object({ kind: Type.Literal("group"), groupId: Type.String({ pattern: "^[1-9][0-9]{0,19}$" }) },strict)]),
   text: Type.String({ maxLength: 4000 }), atUserId: Type.Optional(Type.String({ pattern: "^[1-9][0-9]{0,19}$" })),
@@ -23,7 +22,7 @@ export type AuthorizedQqIntent = SystemQqIntent & { source: DeliverySource };
 export type DeliveryState = "queued" | "sending" | "sent" | "unknown" | "failed" | "rejected";
 export type Delivery = { id: string; state: DeliveryState; payloadHash: string; createdAt: number; updatedAt: number; messageId?: string; error?: string; senderId?: string };
 type Row = { id: string; state: DeliveryState; payload_hash: string; payload_json: string; created_at: number; updated_at: number; message_id: string | null; error: string | null; echo: string | null; connection_id: string | null; mention: number; started_at:number|null; sender_id:string|null; operation_at:number };
-export type StoredDelivery = { receipt: Delivery; intent: SystemQqIntent|null; echo: string | null; connectionId: string | null; mention: boolean; attemptedAt:number|null; senderId:string|null };
+type StoredDelivery = { receipt: Delivery; intent: SystemQqIntent|null; echo: string | null; connectionId: string | null; mention: boolean; attemptedAt:number|null; senderId:string|null };
 
 /** 正文保留 30 天、总账最多 5000 项；回收墓碑时推进拒绝水位，禁止旧操作重新入队。 */
 export class DeliveryStore {

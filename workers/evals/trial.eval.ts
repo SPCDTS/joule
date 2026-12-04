@@ -119,7 +119,7 @@ it("执行并封存一个独立的 agent 试验", async () => {
       const result = operation.kind === "read"
         ? { text: files[path]!, startLine: 1, endLine: 1, totalLines: 1 }
         : { bytes: new TextEncoder().encode(files[path]).length };
-      return { status: "committed", persistence: "committed", result };
+      return { status: "committed", result };
     });
     if (task.family === "memory") {
       const ns = task.variant === "foreign" ? "group:200000001" : "owner";

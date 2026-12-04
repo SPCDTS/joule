@@ -7,15 +7,15 @@ import { DEEPSEEK_PROVIDER, DEEPSEEK_SPEC } from "./providers/deepseek";
 import { GOOGLE_PROVIDER, GOOGLE_SPEC } from "./providers/google";
 import { CODEX_PROVIDER, CODEX_SPEC, codexModel, type CodexCatalogEntry } from "./providers/codex";
 import { FAUX_PROVIDER } from "./providers/faux";
-import type { ProviderCatalogs, ProviderOptions, ProviderSpec } from "./types";
+import type { ProviderCatalogs, ProviderSpec } from "./types";
 
-export type { ProviderCatalogs, ProviderOptions, ProviderSpec } from "./types";
+export type { ProviderCatalogs, ProviderSpec } from "./types";
 export { ModelAlarm, withAlarmWaitObserver } from "./alarm";
-export { MODEL_CREDENTIALS_SCHEMA, SqlCredentialStore, remoteCredentials, type CredentialLease, type CredentialMeta } from "./credentials";
+export { MODEL_CREDENTIALS_SCHEMA, SqlCredentialStore, remoteCredentials, type CredentialLease } from "./credentials";
 export { modelEgressDiagnostics } from "./egress";
-export { agentSearchOption, hostedSearchSteps, withResponsesSearch, type SearchItem, type SearchOptions, type SearchStep } from "./hosted-search";
+export { agentSearchOption, hostedSearchSteps } from "./hosted-search";
 export {
-  SWITCH_KEEP_RECENT_TOKENS, clampCompactionContext, estimateMessageTokens, estimateTextTokens, planSwitchCompaction, selectionFromAgent, shouldCompactBeforeSwitch,
+  clampCompactionContext, estimateTextTokens, planSwitchCompaction, selectionFromAgent, shouldCompactBeforeSwitch,
 } from "./switch-compact";
 
 export const MODEL_PROVIDERS: Record<string, ProviderSpec> = {

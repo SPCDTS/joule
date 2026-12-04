@@ -47,7 +47,7 @@ export interface Schedule {
   status: ScheduleStatus;
   pause_reason?: string;
   mode: "thread";
-  options: { stale_after_ms: number; timeout_ms: number };
+  options: { stale_after_ms: number };
   /** 创建者 "qq:<号>" */
   created_by: string;
   created_at: number;

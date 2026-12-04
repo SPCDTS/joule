@@ -1,7 +1,7 @@
 import { ASSET_PREFIX, FILE_MAX_BYTES, LEGACY_ASSET_PREFIX, cleanFileName, imageMime, parseAssetRef, safeMime, sha256, validScope, type AssetKind, type AssetRef } from "./model";
 import { downloadMedia, type DownloadDeps } from "./download";
 import { mediaStage } from "./diagnostics";
-export type { AssetRef, AssetKind } from "./model";
+export type { AssetRef } from "./model";
 
 export async function scopePrefix(scope: string): Promise<string> { return `${ASSET_PREFIX}/scopes/${await sha256(validScope(scope))}`; }
 export async function legacyScopePrefix(scope: string): Promise<string> { return `${LEGACY_ASSET_PREFIX}/scopes/${await sha256(validScope(scope))}`; }

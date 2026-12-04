@@ -1,4 +1,4 @@
-import { env, SELF, reset, runInDurableObject, evictDurableObject } from "cloudflare:test";
+import { env, reset, runInDurableObject, evictDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it } from "vitest";
 import { SendRules } from "../src/send-rules";
 import { cleanOutgoing } from "../src/send-clean";

@@ -7,7 +7,7 @@ import type { JsonObject } from "@earendil-works/pi-durable";
 import worker from "../src/index";
 import * as models from "../src/models";
 import { RegistryDO } from "../src/registry";
-import { settingsRevision, type Settings, type SettingsSnapshot } from "../src/settings";
+import { settingsRevision, type Settings } from "../src/settings";
 import { subagentName } from "../src/subagent/model";
 import { input } from "./helpers";
 import { extractTurnContextSection } from "../src/prompt";
@@ -806,7 +806,7 @@ it("子任务汇报回合（kind=subagent）仍严禁通过 subagent 工具指�
     [
       { tool: "subagent", args: { action: "spawn", task: "基础子任务", summary: "模型隔离测试" } },
       { text: "已派出" },
-      out => ({ tool: "subagent", args: { action: "spawn", task: "越权指定模型", summary: "越权spawn", model: { provider: "faux", id: "pro" } } }),
+      () => ({ tool: "subagent", args: { action: "spawn", task: "越权指定模型", summary: "越权spawn", model: { provider: "faux", id: "pro" } } }),
       out => ({ tool: "subagent", args: { action: "message", id: /子 agent ([0-9a-f-]{36})/.exec(out[0]!)![1]!, text: "越权切换", model: { provider: "faux", id: "pro" } } }),
       out => ({ tool: "subagent", args: { action: "set_model", id: /子 agent ([0-9a-f-]{36})/.exec(out[0]!)![1]!, model: { provider: "faux", id: "pro" } } }),
       { text: "汇报回合结束" },

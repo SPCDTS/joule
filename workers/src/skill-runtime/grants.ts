@@ -13,7 +13,7 @@ CREATE TABLE IF NOT EXISTS skill_runtime_grants (
 );
 CREATE INDEX IF NOT EXISTS skill_runtime_grants_by_scope ON skill_runtime_grants(scope, skill);`;
 
-export const SkillRuntimeGrantEntrySchema = Type.Object({
+const SkillRuntimeGrantEntrySchema = Type.Object({
   skill: SkillNameSchema,
   revision: Type.String({ minLength: 1, maxLength: 64 }),
   // 兼容升级前尚未结束的子任务快照
@@ -25,9 +25,8 @@ export const SkillRuntimeSnapshotSchema = Type.Object({
   grants: Type.Array(SkillRuntimeGrantEntrySchema),
 }, { additionalProperties: false });
 
-export type SkillRuntimeGrantEntry = Static<typeof SkillRuntimeGrantEntrySchema>;
 export type SkillRuntimeSnapshot = Static<typeof SkillRuntimeSnapshotSchema>;
-export type SkillRuntimeGrantRecord = { skill: string; scope: string; revision: string; updatedAt: number };
+type SkillRuntimeGrantRecord = { skill: string; scope: string; revision: string; updatedAt: number };
 
 type Row = { skill: string; scope: string; revision: string; updated_at: number };
 

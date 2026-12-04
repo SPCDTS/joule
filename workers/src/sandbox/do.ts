@@ -10,9 +10,8 @@ import { TokenVault } from "../mcp/crypto";
 import { SkillStateManager, type SkillBashInput, type SkillRunOutcome, type SkillStateSummary } from "../skill-runtime/state";
 import { classifyError, logDiag } from "../shared/diagnostics";
 import { WorkspaceManager, type WorkspaceOperation, type WorkspaceRunResult } from "./workspace";
-export type { WorkspaceOperation, WorkspaceRunResult } from "./workspace";
 export type SandboxStatus = "running" | "stopped" | "unavailable";
-export type SandboxTelemetry = {
+type SandboxTelemetry = {
   bootCount: number;
   lastBootMs: number | null;
   lastBootAt: number | null;
@@ -101,7 +100,6 @@ export class SandboxDO extends DurableObject<Env> {
     if (await this.ctx.storage.getAlarm() !== nextAt) await this.ctx.storage.setAlarm(nextAt);
   }
   override async alarm(): Promise<void> {
-    await this.ctx.storage.delete("container:deadline");
     let scratchBackoff: number | null = null;
     try {
       await this.workspace.cleanupExpiredScratch();

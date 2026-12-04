@@ -12,13 +12,13 @@ import {
 } from "./manifest";
 import type { SkillRuntimeSnapshot } from "./grants";
 
-export type SkillRuntimeCaller = { scope: string; origin: "qq" | "web"; manageGrants?: boolean };
-export type SkillRuntimeRegistry = Pick<
+type SkillRuntimeCaller = { scope: string; origin: "qq" | "web"; manageGrants?: boolean };
+type SkillRuntimeRegistry = Pick<
   ReturnType<Env["REGISTRY"]["getByName"]>,
   | "skillRuntimeList"
   | "skillRuntimeResolve"
 >;
-export type SkillRuntimeSandbox = Pick<
+type SkillRuntimeSandbox = Pick<
   ReturnType<Env["SANDBOX"]["getByName"]>,
   | "skillBash"
   | "skillStateList"
@@ -29,7 +29,7 @@ export type SkillRuntimeSandbox = Pick<
   | "writeObject"
 >;
 
-export type SkillRuntimeHost = {
+type SkillRuntimeHost = {
   namespace: string;
   caller(api: ToolExecutionApi, context: Context): Promise<SkillRuntimeCaller | undefined>;
   registry: SkillRuntimeRegistry;
@@ -52,7 +52,7 @@ export function jsonToolResult(value: unknown): ToolExecutionResult {
   return { output: [{ type: "text", text: json }], structuredOutput: copyJson(JSON.parse(json)) };
 }
 
-export async function writeSkillOutputs(
+async function writeSkillOutputs(
   targetSandbox: Pick<SkillRuntimeSandbox, "writeObject">,
   skill: string,
   outputs: ReadonlyArray<{ path: string; bytes: number; data: Uint8Array }>,

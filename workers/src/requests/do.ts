@@ -4,7 +4,7 @@ import type { PiSpan } from "./execution-contracts";
 import { ToolStore } from "./tool-store";
 import { ContextStore, contextMetadata } from "./context-store";
 import { MAX_CODEMODE_CATALOG_BYTES, MAX_CODEMODE_CATALOGS, type StoredCodemodeCatalog } from "./codemode-catalog";
-import { ProjectionStore, CHAT_NOTIFY_TABLES, viewName, type ProjectionBatch } from "./projection";
+import { ProjectionStore, viewName, type ProjectionBatch } from "./projection";
 import { AdminLiveHub } from "./live-hub";
 import type { AdminLiveTopic } from "./live-types";
 import { AgentReadView } from "./view";
@@ -20,9 +20,7 @@ import { initialPruneCursor, pruneLedgerBatch, type PruneCursorState } from "./p
 import { RequestRetention, REQUEST_RETENTION } from "./retention";
 import type { DiagQuery, DiagRecord } from "../shared/diagnostics";
 
-export type TelemetryBatchItem =
-  | { kind: "tool"; trace: ToolTrace }
-  | { kind: "settle_tools"; thread: string; actor: string; turnId?: string; status: "aborted" | "interrupted"; endedAt: number };
+export type TelemetryBatchItem = { kind: "tool"; trace: ToolTrace };
 
 const DAY = 86_400_000;
 const MAX_ERROR_DIAG_LOGS = 1500;
@@ -88,7 +86,6 @@ export class RequestsDO extends DurableObject<Env> {
     return this.retentionStore ??= new RequestRetention(this.ctx.storage);
   }
   private readonly projection = new ProjectionStore(this.ctx, this.env);
-  projectionStatus() { const state = this.projection.status(); return { ready: !!state?.ready, syncedAt: state?.synced_at ?? null }; }
   private readView() { const state = this.projection.status(); if (!state?.ready) throw new Error("view_pending"); return new AgentReadView(this.projection, state.scope); }
   async applyProjection(batch: ProjectionBatch): Promise<void> {
     this.projection.apply(batch);
@@ -98,25 +95,15 @@ export class RequestsDO extends DurableObject<Env> {
       if (meta?.endedAt) await this.ctx.storage.setAlarm(meta.endedAt + RETENTION_MS);
       else await this.ctx.storage.deleteAlarm();
     }
-    if (batch.complete) {
-      const topics: AdminLiveTopic[] = batch.notifyTopics ? [...batch.notifyTopics] : (() => {
-        let chat = false, subagents = false;
-        for (const change of batch.changes) {
-          if (CHAT_NOTIFY_TABLES.has(change.table_name)) chat = true;
-          if (change.table_name === "subagents") subagents = true;
-        }
-        return chat ? (subagents ? ["chat", "topology"] : ["chat"]) : [];
-      })();
-      if (topics.length) {
-        let thread: string | undefined, actor: string | undefined;
-        if (batch.scope.startsWith("thread:")) thread = batch.scope.slice(7);
-        else if (batch.scope.startsWith("sub:")) {
-          const rest = batch.scope.slice(4), sep = rest.lastIndexOf(":");
-          if (sep > 0) { thread = rest.slice(0, sep); actor = rest.slice(sep + 1); }
-        }
-        if (thread) {
-          this.ctx.waitUntil(this.env.REQUESTS.getByName("main").notifyAdmin({ topics, thread, ...(actor ? { actor } : {}) }).catch(() => {}));
-        }
+    if (batch.complete && batch.notifyTopics?.length) {
+      let thread: string | undefined, actor: string | undefined;
+      if (batch.scope.startsWith("thread:")) thread = batch.scope.slice(7);
+      else if (batch.scope.startsWith("sub:")) {
+        const rest = batch.scope.slice(4), sep = rest.lastIndexOf(":");
+        if (sep > 0) { thread = rest.slice(0, sep); actor = rest.slice(sep + 1); }
+      }
+      if (thread) {
+        this.ctx.waitUntil(this.env.REQUESTS.getByName("main").notifyAdmin({ topics: [...batch.notifyTopics], thread, ...(actor ? { actor } : {}) }).catch(() => {}));
       }
     }
   }
@@ -192,7 +179,6 @@ export class RequestsDO extends DurableObject<Env> {
   }
   async chatView(...args: Parameters<AgentReadView["chatView"]>) { return {...await this.readView().chatView(...args), syncedAt: this.projection.status()!.synced_at}; }
   async stats() { return {...await this.readView().stats(), syncedAt: this.projection.status()!.synced_at}; }
-  modelHistory(...args: Parameters<AgentReadView["modelHistory"]>) { return this.readView().modelHistory(...args); }
   subagentConversation(...args: Parameters<AgentReadView["subagentConversation"]>) { return this.readView().subagentConversation(...args); }
   async subagentHistory(id: string, cursor?: string): Promise<Awaited<ReturnType<AgentReadView["subagentConversation"]>> | undefined> {
     return (await this.childView(id))?.subagentConversation(cursor);
@@ -446,20 +432,11 @@ export class RequestsDO extends DurableObject<Env> {
     let lastToolId: string | undefined;
     this.ctx.storage.transactionSync(() => {
       for (const item of items) {
-        if (item.kind === "tool") {
-          const res = this.upsertToolRow(item.trace, false);
-          if (res) {
-            lastToolId = item.trace.id;
-            affectedRoots.set(`${res.thread}\0${res.root}`, { thread: res.thread, root: res.root });
-            liveTargets.set(`${res.thread}\0${res.actor ?? ""}`, { thread: res.thread, ...(res.actor ? { actor: res.actor } : {}) });
-          }
-        } else {
-          const settled = this.settleRunningToolsInTx(item.thread, item.actor, item.turnId, item.status, item.endedAt);
-          if (settled.count > 0) {
-            const actor = item.actor !== "thread" ? item.actor : undefined;
-            liveTargets.set(`${item.thread}\0${actor ?? ""}`, { thread: item.thread, ...(actor ? { actor } : {}) });
-            for (const root of settled.roots) affectedRoots.set(`${item.thread}\0${root}`, { thread: item.thread, root });
-          }
+        const res = this.upsertToolRow(item.trace, false);
+        if (res) {
+          lastToolId = item.trace.id;
+          affectedRoots.set(`${res.thread}\0${res.root}`, { thread: res.thread, root: res.root });
+          liveTargets.set(`${res.thread}\0${res.actor ?? ""}`, { thread: res.thread, ...(res.actor ? { actor: res.actor } : {}) });
         }
       }
       for (const { thread, root } of affectedRoots.values()) execStore.refreshRoot(thread, root);
@@ -535,7 +512,7 @@ export class RequestsDO extends DurableObject<Env> {
       return;
     }
     // 主账本的保留策略由实例身份决定，即使同库意外出现 Pi 表也必须回收。
-    if (!this.ctx.id.equals(this.env.REQUESTS.idFromName("main"))) return;
+    if (!this.isMain()) return;
     this.ensureMainSchema();
     const retention = this.retention();
     const now = Date.now();

@@ -3,18 +3,19 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { createHash, randomUUID } from "node:crypto";
-export const FILE_LIMIT = 10 * 1024 * 1024, WORKSPACE_LIMIT = 50 * 1024 * 1024, FILE_COUNT_LIMIT = 20000;
+export const FILE_LIMIT = 10 * 1024 * 1024;
+const WORKSPACE_LIMIT = 50 * 1024 * 1024, FILE_COUNT_LIMIT = 20000;
 export const CACHE_DIR_NAMES = new Set([
   ".git", "node_modules", ".wrangler", "__pycache__", ".pytest_cache",
   ".mypy_cache", ".ruff_cache", ".cache", ".npm", ".uv-cache", ".venv",
 ]);
-export const digest = bytes => createHash("sha256").update(bytes).digest("hex");
-function fail(code, issues) { throw Object.assign(new Error(code), { workspaceFailure: true, status: 400, issues }); }
+const digest = bytes => createHash("sha256").update(bytes).digest("hex");
+function fail(code, issues) { throw Object.assign(new Error(code), { issues }); }
 export function relativePath(raw) {
   if (typeof raw !== "string" || !raw || raw.length > 1024 || raw.includes("\\") || raw.includes("\0") || raw.startsWith("/") || raw.split("/").some(part => !part || part === "." || part === "..")) fail("path_denied");
   return raw;
 }
-export function detectImage(bytes) {
+function detectImage(bytes) {
   if (bytes.length >= 8 && bytes.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10]))) return "image/png";
   if (bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255) return "image/jpeg";
   if (/^GIF8[79]a/.test(bytes.subarray(0,6).toString("latin1"))) return "image/gif";

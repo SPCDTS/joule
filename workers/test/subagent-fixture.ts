@@ -6,7 +6,6 @@ import { fauxProvider, fauxAssistantMessage, fauxToolCall, fauxText, type FauxRe
 import type { JsonObject } from "@earendil-works/pi-durable";
 import worker from "../src/index";
 import * as models from "../src/models";
-import { MediaRepository } from "../src/media/repository";
 import { sha256 } from "../src/media/model";
 import type { SubagentView } from "../src/subagent/parent";
 import { syncedView } from "./helpers";

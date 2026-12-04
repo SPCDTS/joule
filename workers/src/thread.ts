@@ -47,11 +47,11 @@ import type { EventRunStatus } from "./events/model";
 import { SkillCatalog } from "./skills";
 import { executeResolvedSkillBash, jsonToolResult, skillRuntimeErrorCode } from "./skill-runtime/tools";
 import { formatTurnStepsContext, loadActiveThreadSteps } from "./tools/steps";
-import { ParentSubagents, SUBAGENT_SCHEMA, type SubagentCaller, type SubagentOrigin } from "./subagent/parent";
+import { ParentSubagents, SUBAGENT_SCHEMA, type SubagentCaller } from "./subagent/parent";
 import { subagentName, RETENTION_MS, type SubagentIdentity, type ParentSubagentStatus, type SubagentReport } from "./subagent/model";
 import { SandboxTasks, SANDBOX_TASK_SCHEMA, type SandboxTask, type SandboxSubject } from "./sandbox/task-access";
 import {
-  MISSION_SCHEMA, MissionStore, canUseSkillRuntime, canDeliverCrossScope, canMessageChild, canOrchestrateSubagents, canUseCoding, canUseSteps, type PolicyPrincipal,
+  MISSION_SCHEMA, MissionStore, canUseSkillRuntime, canDeliverCrossScope, canOrchestrateSubagents, canUseCoding, canUseSteps, type PolicyPrincipal,
 } from "./auth/policy";
 
 const context = BACKGROUND_CONTEXT;
@@ -1029,7 +1029,7 @@ export class ThreadDO extends DurableObject<Env> {
         return { messageId: message.id, status: "duplicate" as const, files: JSON.parse(existing.agent_files ?? "[]") as string[] };
       }
       const generation = await this.sessionGeneration();
-      const ownChild = !message.report ? childAddress(message.from) : undefined;
+      const ownChild = childAddress(message.from);
       const ownAccess = ownChild?.parent === ns ? await this.subagentAccess(ownChild.id, true) : undefined;
       const authority = ownAccess ? undefined : await this.database.get<InboundRow>(
         "SELECT * FROM inbound WHERE kind='message' AND session_generation=? AND turn_id IS NOT NULL AND user_id<>self_id ORDER BY rowid DESC LIMIT 1",
@@ -1883,8 +1883,6 @@ export class ThreadDO extends DurableObject<Env> {
       const runtime = await this.open();
       if (previous) { await this.recoverSessionReset(runtime.root); return { status: "reset", generation: previous.generation }; }
       if (!await this.idle(runtime) || await this.database.get("SELECT 1 FROM inbound WHERE status='queued' LIMIT 1")) return { error: "busy" };
-      const live = await runtime.harness.snapshot(LiveDoc, runtime.root.id, context);
-      if (live?.compactions?.length) return { error: "busy" };
       const generation = await this.sessionGeneration();
       await this.env.BRIDGE.getByName("napcat").cancelQueued({thread,generation});
       // 先取消子任务；并发的迟到汇报会由 generation 检查拒绝。

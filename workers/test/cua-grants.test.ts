@@ -3,7 +3,6 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { JsonObject, ToolExecutionApi } from '@earendil-works/pi-durable';
 import { createRegistry } from '@earendil-works/pi-durable';
 import { DurableObjectSqliteDatabase } from '@earendil-works/pi-durable/storage/sqlite/cloudflare';
-import { mcpCallerScope } from '../src/mcp/access';
 import { ThreadMcp, type McpAuthority } from '../src/mcp';
 import { MCP_CATALOG_SCHEMA, restoreCatalog, saveCatalog } from '../src/mcp/catalog';
 import { digest, serverDigest, toolNames } from '../src/mcp/names';
