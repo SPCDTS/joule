@@ -55,12 +55,13 @@ describe("group messaging", () => {
       const rows = await runInDurableObject(group(), (_instance, state) => ({
         messages: state.storage.sql.exec("SELECT scope, message_id, is_self, reply_to_id FROM messages ORDER BY id").toArray(),
         entries: state.storage.sql.exec("SELECT * FROM pi_entries").toArray(),
+        inbound: state.storage.sql.exec("SELECT turn_context FROM inbound").toArray(),
       }));
       expect(rows.messages).toEqual([
         { scope: "group:200000001", message_id: "2", is_self: 0, reply_to_id: null },
         { scope: "group:200000001", message_id: "90000001", is_self: 1, reply_to_id: "2" },
       ]);
-      expect(JSON.stringify(rows.entries)).toContain("本回合的人：群成员 成员10000004(10000004)，会话：群 测试群(200000001)");
+      expect(JSON.stringify(rows.inbound)).toContain("本回合的人：群成员 成员10000004(10000004)，会话：群 测试群(200000001)");
       expect(JSON.stringify(rows.entries)).toContain("绝不透露凭据");
       await evictDurableObject(env.BRIDGE.getByName("napcat"));
       await evictDurableObject(group());
@@ -100,8 +101,8 @@ describe("group messaging", () => {
       expect(three.params.message?.[0]?.data.qq).toBe("10000006");
       reply(socket, three.echo, 90000012);
       expect(await Promise.all([first, second, third])).toEqual([{ status: "done" }, { status: "done" }, { status: "done" }]);
-      const entries = await runInDurableObject(thread, (_instance, state) => state.storage.sql.exec("SELECT * FROM pi_entries").toArray());
-      for (const id of [10000004, 10000005, 10000006]) expect(JSON.stringify(entries)).toContain(`群成员 成员${id}(${id})`);
+      const turnContexts = await runInDurableObject(thread, (_instance, state) => state.storage.sql.exec("SELECT turn_context FROM inbound").toArray());
+      for (const id of [10000004, 10000005, 10000006]) expect(JSON.stringify(turnContexts)).toContain(`群成员 成员${id}(${id})`);
     });
   
     it("submits same-sender followups with steer while the current tool is waiting", async () => {

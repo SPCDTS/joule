@@ -1,5 +1,6 @@
 import { ROOT_CONVERSATION_ID } from "@earendil-works/pi-durable";
 import { assertNoCredentials, SESSION_PATTERN } from "../communication/model";
+import { stripTurnContext } from "../prompt";
 import { sha256Hex } from "../shared/hash";
 import type { ProjectionStore } from "./projection";
 
@@ -59,7 +60,8 @@ export async function transcriptChat(db:ProjectionStore["db"],delta?:Delta):Prom
   for(const row of inputs){
     const id=row.kind==="web"?row.key:"internal:"+sha256Hex(row.key);
     if(delta && row.at<delta.after && !pending.has(id))continue;
-    const card=row.kind==="web"?{name:"网页管理员",source:"web",text:row.body===null?hidden:safeChatText(row.body,16000)}:inputCard(row.kind,row.body,row.sender);
+    const cleanBody = row.body === null ? null : stripTurnContext(row.body);
+    const card=row.kind==="web"?{name:"网页管理员",source:"web",text:cleanBody===null?hidden:safeChatText(cleanBody,16000)}:inputCard(row.kind,cleanBody,row.sender);
     output.push({...card,id,role:"user",at:row.at,status:row.placed?row.status:row.status==="failed"?"failed":"waiting",
       text:row.placed?card.text:"尚无入模记录",turnId:row.turnId,assets_json:"[]"});
   }

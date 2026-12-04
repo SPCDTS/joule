@@ -6,6 +6,7 @@ import {
 } from "@earendil-works/pi-ai/providers/faux";
 import { vi } from "vitest";
 import { MODEL_PROVIDERS } from "../src/models";
+import { stripTurnContext } from "../src/prompt";
 import type { Scenario } from "./cases";
 
 const call = (name: string, args: Record<string, string>) =>
@@ -25,7 +26,8 @@ export function script(task: Scenario, fault: string, onCall: () => void) {
     const child = ctx.messages.some((m) => m.role === "system" && m.sections?.subagent);
     const last = ctx.messages.findLast((m) => m.role !== "system");
     const users = ctx.messages.filter((m) => m.role === "user").map((m) =>
-      typeof m.content === "string" ? m.content : JSON.stringify(m.content)
+      stripTurnContext(typeof m.content === "string" ? m.content
+        : m.content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n")),
     );
     const user = users.at(-1) ?? "";
     const result = last?.role === "toolResult" ? JSON.stringify(last.content) : "";

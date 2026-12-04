@@ -5,6 +5,7 @@ export type InboundRow = {
   message_id: string; platform_message_id: string; user_id: string; self_id: string; text: string; received_at: number; admitted_at?: number | null;
   status: "queued" | "done" | "failed"; chat_kind: "private" | "group"; chat_id: string; nickname: string;
   persona_text: string | null; session_generation: number; reply_channel: "qq" | "web"; scope_name: string; turn_id: string | null; when_busy: "steer" | "followUp" | null; kind: TurnKind;
+  turn_context?: string | null;
 };
 
 // 档位绑定本轮来源，不能让事件或网页回合继承其他回合的工具权限。

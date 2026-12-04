@@ -29,10 +29,12 @@ export function captureModels(base: MutableModels, env: Env, ctx: Pick<DurableOb
     const stream = withModelTrace(requestId, () => withAlarmWaitObserver(onAlarmWait, () => start(event => {
       if (!event || typeof event !== "object") return;
       firstEventAt ??= Date.now();
-      const value = event as { usage?: unknown; response?: { usage?: unknown } };
-      const usage = value.usage ?? value.response?.usage;
+      const value = event as { usage?: unknown; response?: { usage?: unknown }; usageMetadata?: unknown };
+      const usage = value.usage ?? value.response?.usage ?? value.usageMetadata;
       if (usage && typeof usage === "object" && Object.values(usage).some(n => typeof n === "number")) reported = true;
-      cacheReported ||= hasCacheMetric(usage, ["cached_tokens", "cache_read_input_tokens", "prompt_cache_hit_tokens", "cacheReadInputTokens", "cacheRead"]);
+      cacheReported ||= hasCacheMetric(usage, ["cached_tokens", "cache_read_input_tokens", "prompt_cache_hit_tokens", "cacheReadInputTokens", "cacheRead", "cachedContentTokenCount"]);
+      // Gemini 的 usageMetadata 在缓存未命中时按 proto3 规则省略 cachedContentTokenCount；回报了 promptTokenCount 即代表已采集到 0 命中。
+      cacheReported ||= hasCacheMetric(value.usageMetadata, ["promptTokenCount"]);
       cacheWriteReported ||= hasCacheMetric(usage, ["cache_creation_input_tokens", "cacheWriteInputTokens", "cacheWrite"]);
     }, res => {
       httpStatus = res.status;

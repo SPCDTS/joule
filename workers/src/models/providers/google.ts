@@ -1,4 +1,5 @@
-import type { Api, Model, ProviderStreams, TranscriptContext } from "@earendil-works/pi-ai";
+import type { Api, Message, Model, ProviderStreams, SystemMessage, TranscriptContext, UserMessage } from "@earendil-works/pi-ai";
+type UserBlock = Exclude<UserMessage["content"], string>[number];
 import type { Provider } from "@earendil-works/pi-ai/models";
 import { lazyStream } from "@earendil-works/pi-ai/api/lazy";
 import { googleProvider } from "@earendil-works/pi-ai/providers/google";
@@ -32,16 +33,29 @@ function geminiModels(): readonly Model<"google-generative-ai">[] {
 function normalizeGoogleContents(contents: unknown): unknown {
   if (!Array.isArray(contents)) return contents;
   let mutated = false;
-  const next = contents.map((entry: unknown) => {
-    if (!isRecord(entry) || entry.role !== "model" || !Array.isArray(entry.parts)) return entry;
-    const hasSignature = entry.parts.some((p: unknown) => isRecord(p) && typeof p.thoughtSignature === "string" && p.thoughtSignature.length > 0);
-    if (hasSignature) return entry;
-    const idx = entry.parts.findIndex((p: unknown) => isRecord(p) && isRecord(p.functionCall));
-    if (idx < 0) return entry;
-    mutated = true;
-    const parts = entry.parts.map((p: unknown, i: number) => i === idx && isRecord(p) ? { ...p, thoughtSignature: SKIP_THOUGHT_SIGNATURE } : p);
-    return { ...entry, parts };
-  });
+  const next: unknown[] = [];
+  for (const entry of contents) {
+    let normalized = entry;
+    if (isRecord(entry) && entry.role === "model" && Array.isArray(entry.parts)) {
+      const hasSignature = entry.parts.some((p: unknown) => isRecord(p) && typeof p.thoughtSignature === "string" && p.thoughtSignature.length > 0);
+      if (!hasSignature) {
+        const idx = entry.parts.findIndex((p: unknown) => isRecord(p) && isRecord(p.functionCall));
+        if (idx >= 0) {
+          mutated = true;
+          const parts = entry.parts.map((p: unknown, i: number) => i === idx && isRecord(p) ? { ...p, thoughtSignature: SKIP_THOUGHT_SIGNATURE } : p);
+          normalized = { ...entry, parts };
+        }
+      }
+    }
+    const prev = next[next.length - 1];
+    if (isRecord(prev) && prev.role === "user" && Array.isArray(prev.parts)
+      && isRecord(normalized) && normalized.role === "user" && Array.isArray(normalized.parts)) {
+      mutated = true;
+      next[next.length - 1] = { ...prev, parts: [...prev.parts, ...normalized.parts] };
+      continue;
+    }
+    next.push(normalized);
+  }
   return mutated ? next : contents;
 }
 
@@ -66,10 +80,145 @@ function normalizeGooglePayload(payload: unknown, model: Model<Api>, enableSearc
   };
 }
 
+function systemContentText(message: SystemMessage): string {
+  if (typeof message.content === "string") return message.content;
+  return message.content.filter(block => block.type === "text").map(block => block.text).join("\n");
+}
+
+function lastNonSystemIndex(list: readonly Message[]): number {
+  for (let i = list.length - 1; i >= 0; i--) {
+    if (list[i]!.role !== "system") return i;
+  }
+  return -1;
+}
+
+function toUserBlocks(content: UserMessage["content"]): UserBlock[] {
+  if (typeof content === "string") return content.length > 0 ? [{ type: "text", text: content }] : [];
+  return [...content];
+}
+
+/**
+ * Gemini 适配器会在发请求前把全部 system 消息折叠回首条 systemInstruction。
+ * 当 skills / memory / persona / delegation / tools 等低频 system 段发生变化时，
+ * 保留首条系统消息字节不变，将后续连续 system 段的净文本差量按原位置并入相邻 user / toolResult 轮次（避开未闭合 toolCall 区间，且绝不产连续 role:"user"）；
+ * 仅携带 toolsAdded / toolsRemoved 的工具存根保留原位以维持 getCurrentTools() 语义。
+ */
+export function preserveGooglePrefixCache(context: TranscriptContext): TranscriptContext {
+  const firstSystemIndex = context.messages.findIndex(message => message.role === "system");
+  if (firstSystemIndex < 0 || !context.messages.some((message, index) => index > firstSystemIndex && message.role === "system")) {
+    return context;
+  }
+
+  const shown = new Map<string, string>();
+  const baseline = context.messages[firstSystemIndex] as SystemMessage;
+  for (const [key, value] of Object.entries(baseline.sections ?? {})) {
+    if (value !== null) shown.set(key, value);
+  }
+
+  const out: Message[] = context.messages.slice(0, firstSystemIndex + 1);
+  const pendingToolCalls = new Set<string>();
+  const deferredUpdates: { text: string; timestamp: number }[] = [];
+
+  const appendUserUpdate = (text: string, timestamp: number) => {
+    const idx = lastNonSystemIndex(out);
+    const prev = idx >= 0 ? out[idx] : undefined;
+    if (prev?.role === "user") {
+      out[idx] = { ...prev, content: [...toUserBlocks(prev.content), { type: "text" as const, text }] };
+      return;
+    }
+    if (prev?.role === "toolResult") {
+      out[idx] = { ...prev, content: [...prev.content, { type: "text" as const, text }] };
+      return;
+    }
+    out.push({ role: "user", content: text, timestamp });
+  };
+
+  const flushDeferred = () => {
+    while (deferredUpdates.length > 0) {
+      const next = deferredUpdates.shift()!;
+      appendUserUpdate(next.text, next.timestamp);
+    }
+  };
+
+  const messages = context.messages;
+  for (let i = firstSystemIndex + 1; i < messages.length; i++) {
+    const message = messages[i]!;
+    if (message.role === "system") {
+      const before = new Map(shown);
+      const textParts: string[] = [];
+      const toolStubs: SystemMessage[] = [];
+      let lastTimestamp = message.timestamp;
+      let j = i;
+      for (; j < messages.length && messages[j]!.role === "system"; j++) {
+        const sys = messages[j] as SystemMessage;
+        lastTimestamp = sys.timestamp;
+        const body = systemContentText(sys);
+        if (body.length > 0) textParts.push(body);
+        for (const [key, value] of Object.entries(sys.sections ?? {})) {
+          if (value === null) shown.delete(key);
+          else shown.set(key, value);
+        }
+        if (sys.toolsAdded?.length || sys.toolsRemoved?.length) {
+          toolStubs.push({
+            role: "system",
+            content: "",
+            ...(sys.toolsAdded?.length ? { toolsAdded: sys.toolsAdded } : {}),
+            ...(sys.toolsRemoved?.length ? { toolsRemoved: sys.toolsRemoved } : {}),
+            timestamp: sys.timestamp,
+          });
+        }
+      }
+      for (const key of before.keys()) {
+        if (!shown.has(key)) textParts.push(`Removed system prompt section "${key}".`);
+      }
+      for (const [key, value] of shown) {
+        if (before.get(key) !== value) textParts.push(`Updated system prompt section "${key}":\n\n${value}`);
+      }
+      const deltaText = textParts.join("\n\n");
+      if (deltaText.length > 0) {
+        if (pendingToolCalls.size > 0) deferredUpdates.push({ text: deltaText, timestamp: lastTimestamp });
+        else appendUserUpdate(deltaText, lastTimestamp);
+      }
+      for (const stub of toolStubs) out.push(stub);
+      i = j - 1;
+      continue;
+    }
+
+    if (message.role === "toolResult") {
+      out.push(message);
+      pendingToolCalls.delete(message.toolCallId);
+      if (pendingToolCalls.size === 0 && deferredUpdates.length > 0) flushDeferred();
+      continue;
+    }
+
+    if (pendingToolCalls.size > 0) {
+      pendingToolCalls.clear();
+      flushDeferred();
+    }
+    if (message.role === "user") {
+      const idx = lastNonSystemIndex(out);
+      const prev = idx >= 0 ? out[idx] : undefined;
+      if (prev?.role === "user") {
+        out[idx] = { ...prev, content: [...toUserBlocks(prev.content), ...toUserBlocks(message.content)] };
+        continue;
+      }
+    }
+    out.push(message);
+    if (message.role === "assistant") {
+      for (const block of message.content) {
+        if (block.type === "toolCall") pendingToolCalls.add(block.id);
+      }
+    }
+  }
+
+  if (deferredUpdates.length > 0) flushDeferred();
+  return { ...context, messages: out };
+}
+
 /** Gemini 原生搜索注入 googleSearch 并显式开启服务端工具调用回传；异源无签名工具调用自动补齐官方跳过哨兵。 */
 export function withGoogleSearch(regular: ProviderStreams): ProviderStreams {
   function send(method: "stream" | "streamSimple", model: Model<Api>, context: TranscriptContext, options?: SearchOptions) {
-    const cleanContext = stripLegacySearchContext(context);
+    const cleanContext = preserveGooglePrefixCache(stripLegacySearchContext(context));
     if (!options?.agentWebSearch) {
       return regular[method](model, cleanContext, {
         ...options,
