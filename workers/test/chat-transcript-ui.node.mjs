@@ -706,7 +706,7 @@ test("管理台接入 Health Dock、诊断日志、告警 Ack/Resolve、用量�
   const { document, click, settle, window } = mountDom(ADMIN_PAGE_HTML, { token: "synthetic-admin-p3" });
   const mod = await bundleModule({
     contents: [
-      'export { initApp, describe, loadHealth, loadEvents } from "./browser/app.ts";',
+      'export { initApp, describe, loadHealth, loadOverview, loadEvents } from "./browser/app.ts";',
       'export { initAccess, loadAccessAlerts, loadDiagLogs } from "./browser/access.ts";',
       'export { initConsole, loadUsage, cs } from "./browser/console.ts";',
       'export { initManagement } from "./browser/management.ts";',
@@ -734,7 +734,7 @@ test("管理台接入 Health Dock、诊断日志、告警 Ack/Resolve、用量�
     if (path === "/admin/health") {
       return Response.json({
         overall: "degraded", sampledAt: Date.now(), commit: "abc1234",
-        components: { worker: "ready", bridge: "ready", model: "ready", requests: "degraded", r2: "ready", events: "ready", schedule: "ready", sandbox: "ready", mcp: "ready" },
+        components: { worker: "ready", bridge: "degraded", model: "ready", requests: "degraded", r2: "ready", events: "ready", schedule: "ready", sandbox: "ready", mcp: "ready" },
         alerts: { active: 1, unacked: 1 },
         requests: { detailBytes: 1024, maxDetailBytes: 128 * 1024 * 1024, detailUtilization: 0.5, recentErrors1h: 2, recentWarns1h: 1, latencyMs: 5 },
         r2: { status: "ready" },
@@ -783,11 +783,24 @@ test("管理台接入 Health Dock、诊断日志、告警 Ack/Resolve、用量�
   mod.initLive();
   mod.initTopology();
 
-  // Health Dock + Usage metrics + >5 模型折叠
+  // Health Dock + renderOverview 不覆写 + Usage metrics + >5 模型折叠
   await mod.loadHealth();
   assert.equal(document.getElementById("health").textContent, "部分降级");
+  assert.equal(document.getElementById("health").className, "pill warn");
+  assert.equal(document.getElementById("health-qq").textContent, "QQ 降级");
+  assert.equal(document.getElementById("health-qq").className, "pill warn");
   assert.equal(document.getElementById("health-alerts").textContent, "1 条未确认告警");
   assert.ok(document.getElementById("health-components").textContent.includes("账本 DO 降级"));
+  globalThis.location = { host: "example.test", hostname: "example.test", origin: "https://example.test", protocol: "https:", pathname: "/admin/", search: "", href: "https://example.test/admin/" };
+  try {
+    await mod.loadOverview();
+  } finally {
+    delete globalThis.location;
+  }
+  assert.equal(document.getElementById("health").textContent, "部分降级");
+  assert.equal(document.getElementById("health").className, "pill warn");
+  assert.equal(document.getElementById("health-qq").textContent, "QQ 降级");
+  assert.equal(document.getElementById("health-qq").className, "pill warn");
 
   await mod.loadUsage();
   assert.equal(document.getElementById("metric-cost").textContent, "$1.25");

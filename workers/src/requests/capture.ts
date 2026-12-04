@@ -42,14 +42,22 @@ function hasTokenDelta(event: unknown): boolean {
     const delta = (e.choices[0] as Record<string, unknown>).delta;
     if (delta && typeof delta === "object") {
       const d = delta as Record<string, unknown>;
-      if (typeof d.content === "string" || typeof d.reasoning_content === "string" || Array.isArray(d.tool_calls)) return true;
+      if (
+        (typeof d.content === "string" && d.content.length > 0)
+        || (typeof d.reasoning_content === "string" && d.reasoning_content.length > 0)
+        || (Array.isArray(d.tool_calls) && d.tool_calls.length > 0)
+      ) return true;
     }
   }
   if (Array.isArray(e.candidates) && e.candidates[0] && typeof e.candidates[0] === "object") {
     const content = (e.candidates[0] as Record<string, unknown>).content;
     if (content && typeof content === "object" && Array.isArray((content as Record<string, unknown>).parts)) {
       const parts = (content as { parts: unknown[] }).parts;
-      if (parts.some(p => p && typeof p === "object" && (typeof (p as Record<string, unknown>).text === "string" || "functionCall" in (p as object)))) {
+      if (parts.some(p => {
+        if (!p || typeof p !== "object") return false;
+        const part = p as Record<string, unknown>;
+        return (typeof part.text === "string" && part.text.length > 0) || "functionCall" in part;
+      })) {
         return true;
       }
     }

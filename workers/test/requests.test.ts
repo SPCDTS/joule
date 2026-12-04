@@ -9,6 +9,7 @@ import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/stora
 import { Type } from "typebox";
 import { installCodemode } from "../src/codemode";
 import { captureModels } from "../src/requests/capture";
+import { requestTrace } from "../src/requests/trace";
 import { TelemetrySink } from "../src/requests/telemetry-sink";
 import { PiStore } from "../src/requests/pi-store";
 import { snapshot, errorSummary } from "../src/requests/snapshot";
@@ -1049,6 +1050,96 @@ describe("requests tool execution", () => {
       const childCount = state.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM pi_observations WHERE actor='child-heavy'").one().n;
       expect(threadCount).toBe(11);
       expect(childCount).toBe(256);
+    });
+  });
+
+  it("search+model/purpose 组合筛选、空 delta 不误记 ttft、clearBinding 隔离独立 compact、孤儿 trace_roots 与旧索引清理", async () => {
+    const store = env.REQUESTS.getByName("main");
+    const now = Date.now();
+    await store.record({
+      request: {
+        id: "combo-1", thread: "owner", actor: "thread", purpose: "conversation", provider: "faux", model: "m-alpha",
+        binding: { turnId: "turn:combo-1", runInputId: "in-c1", inputId: "in-c1", generation: 0 },
+        startedAt: now - 400, endedAt: now - 300, durationMs: 100, status: "done",
+        inputTokens: 10, outputTokens: 5, cacheRead: 0, cacheWrite: 0, reasoningTokens: null, contextWindow: 1000,
+      },
+      context: snapshot({ messages: [{ role: "user", content: "alpha", timestamp: now }] }),
+    });
+    await store.record({
+      request: {
+        id: "combo-2", thread: "owner", actor: "thread", purpose: "compaction", provider: "faux", model: "m-beta",
+        binding: { turnId: "turn:combo-2", runInputId: "in-c2", inputId: "in-c2", generation: 0 },
+        startedAt: now - 200, endedAt: now - 100, durationMs: 100, status: "done",
+        inputTokens: 20, outputTokens: 10, cacheRead: 0, cacheWrite: 0, reasoningTokens: null, contextWindow: 1000,
+      },
+      context: snapshot({ messages: [{ role: "user", content: "beta", timestamp: now }] }),
+    });
+
+    const byModel = await store.agentTraces({ since: now - 10_000, until: now + 10_000, search: "combo", model: "faux/m-alpha" });
+    expect(byModel.traces.map(t => t.root)).toEqual(["turn:combo-1"]);
+    const byPurpose = await store.agentTraces({ since: now - 10_000, until: now + 10_000, search: "combo", purpose: "compaction" });
+    expect(byPurpose.traces.map(t => t.root)).toEqual(["turn:combo-2"]);
+
+    // hasTokenDelta 跳过空 content 首包；Harness 回合后 clearBinding 阻止独立 compact 误挂旧根
+    const pending: Promise<unknown>[] = [];
+    const ctx = { waitUntil: (p: Promise<unknown>) => { pending.push(p); } };
+    const faux = fauxProvider({ models: [{ id: "m-delta" }], tokensPerSecond: Infinity });
+    const base = createModels();
+    const makeStream = (_m: unknown, _c: unknown, options?: StreamOptions) => {
+      const stream = createAssistantMessageEventStream();
+      void (async () => {
+        await options?.onProviderStreamEvent?.({ choices: [{ delta: { role: "assistant", content: "" } }] }, faux.models[0]);
+        await new Promise(resolve => setTimeout(resolve, 15));
+        await options?.onProviderStreamEvent?.({ choices: [{ delta: { content: "hi" } }] }, faux.models[0]);
+        stream.push({ type: "done", reason: "stop", message: { ...fauxAssistantMessage("hi"), model: "m-delta" } });
+      })();
+      return stream;
+    };
+    base.setProvider({ ...faux.provider, stream: makeStream, streamSimple: makeStream });
+
+    await runInDurableObject(env.THREAD.getByName("rc-clear-binding-test"), async (_instance, state) => {
+      const storage = await openDurableObjectSqliteStorage(state.storage, { prefix: "rc_" });
+      const trace = requestTrace(env, ctx, "owner", async () => ({
+        turnId: "turn:turn-prev", runInputId: "in-prev", inputId: "in-prev", generation: 0,
+      }));
+      const models = captureModels(base, env, ctx, { thread: "owner", actor: "thread", purpose: "conversation" }, trace.binding);
+      const registry = createRegistry();
+      registry.install(trace.extension);
+      const harness = await Harness.open(storage, { models, registry, settings: { compaction: { enabled: false } } }, BACKGROUND_CONTEXT);
+      try {
+        const root = await harness.root(BACKGROUND_CONTEXT, { agent: { model: { provider: faux.provider.id, modelId: "m-delta" } } });
+        await (await root.submit({ type: "input", content: "hello" }, BACKGROUND_CONTEXT)).wait(BACKGROUND_CONTEXT);
+        expect(trace.binding()?.turnId).toBe("turn:turn-prev");
+        trace.clearBinding();
+        expect(trace.binding()).toBeUndefined();
+        await models.completeSimple(faux.models[0], { messages: [{ role: "user", content: "compact", timestamp: now }] });
+      } finally {
+        await harness.close(BACKGROUND_CONTEXT);
+      }
+    });
+    await Promise.all(pending);
+
+    const recent = (await store.list({ since: now - 10_000, until: Date.now() + 1000, model: `${faux.provider.id}/m-delta`, limit: 10 })).requests;
+    const convReq = recent.find(r => r.purpose === "conversation");
+    const compactReq = recent.find(r => r.purpose === "compaction");
+    expect(convReq?.firstEventMs).not.toBeNull();
+    expect(convReq?.ttftMs).not.toBeNull();
+    expect(convReq!.ttftMs!).toBeGreaterThan(convReq!.firstEventMs!);
+    expect(compactReq?.binding).toBeUndefined();
+    const prevDetail = await store.agentTraceDetail("owner", "turn:turn-prev");
+    expect(prevDetail.observations.filter(o => o.kind === "model")).toHaveLength(1);
+
+    // 旧索引已删除；模拟按量逐出请求后 alarm()/prune() 清理孤儿 trace_roots
+    await runInDurableObject(store, (_instance, state) => {
+      const idx = state.storage.sql.exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type='index'").toArray().map(r => r.name);
+      expect(idx).not.toContain("requests_trace_input");
+      expect(idx).not.toContain("tool_traces_input");
+      state.storage.sql.exec("DELETE FROM requests WHERE id='combo-1'");
+    });
+    await runDurableObjectAlarm(store);
+    await runInDurableObject(store, (_instance, state) => {
+      const left = state.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM trace_roots WHERE thread='owner' AND root='turn:combo-1'").one().n;
+      expect(left).toBe(0);
     });
   });
 });

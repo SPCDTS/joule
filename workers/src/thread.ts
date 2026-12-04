@@ -523,6 +523,7 @@ export class ThreadDO extends DurableObject<Env> {
 
   private async runSwitchCompact(runtime: Runtime, keepRecentTokens: number): Promise<{ status: "compacted" | "noop" | "failed"; taskId: number }> {
     runtime.switchCompactKeepTokens = keepRecentTokens;
+    runtime.clearTraceBinding();
     try {
       const task = await withTraceInput(`compact:${crypto.randomUUID()}`, () => runtime.root.compact(undefined, context));
       const done = await runtime.harness.waitForTask(task, context);
@@ -830,11 +831,15 @@ export class ThreadDO extends DurableObject<Env> {
           if (this.runtime) await this.runtime.then(runtime => runtime.flushTelemetry()).catch(() => {});
           const activeSibling = await this.database.get("SELECT 1 FROM inbound WHERE turn_id = ? AND status = 'queued' LIMIT 1", row.turn_id);
           if (!activeSibling) {
+            if (this.runtime) await this.runtime.then(runtime => runtime.clearTraceBinding()).catch(() => {});
             this.ctx.waitUntil(
               this.env.REQUESTS.getByName("main").settleRunningTools(ns, "thread", row.turn_id, status === "done" ? "interrupted" : "aborted", settledAt).catch(() => {}),
             );
           }
         }
+      }
+      if (!row?.turn_id && this.runtime && !await this.database.get("SELECT 1 FROM inbound WHERE status = 'queued' AND turn_id IS NOT NULL LIMIT 1")) {
+        await this.runtime.then(runtime => runtime.clearTraceBinding()).catch(() => {});
       }
       if (row?.kind === "schedule") await this.reportScheduleRun(row, status, answer);
       if (row?.kind === "event") {
@@ -1886,6 +1891,7 @@ export class ThreadDO extends DurableObject<Env> {
         await root.configure(modelChange(desired), context);
         runtime.selection = desired;
       }
+      if (await this.idle(runtime)) runtime.clearTraceBinding();
       const task = await withTraceInput(`compact:${crypto.randomUUID()}`, () => root.compact(instructions, context));
       this.ctx.waitUntil(harness.waitForTask(task, context).then(async result => {
         if (!sameSelection(desired, runtime.selection) && await this.idle(runtime)) {
@@ -1916,7 +1922,7 @@ export class ThreadDO extends DurableObject<Env> {
     this.ctx.waitUntil(idle.completion);
     const ns = await this.namespace();
     if (ns) {
-      if (this.runtime) await this.runtime.then(runtime => runtime.flushTelemetry()).catch(() => {});
+      if (this.runtime) await this.runtime.then(runtime => { runtime.clearTraceBinding(); return runtime.flushTelemetry(); }).catch(() => {});
       this.ctx.waitUntil(this.env.REQUESTS.getByName("main").settleRunningTools(ns, "thread", undefined, "aborted", Date.now()).catch(() => {}));
     }
     // 中止在第一次提交时就已生效；等待 QQ 回执的发送工具要到自身超时才结束，不让管理请求一直挂着。

@@ -552,9 +552,24 @@ export class RequestsDO extends DurableObject<Env> {
       sql.exec("UPDATE tool_traces SET record=? WHERE id=?", JSON.stringify(trace), row.id);
       trackRoot(trace.thread, trace.actor ?? "thread", trace.binding.turnId, undefined, trace.binding.runInputId ?? trace.binding.inputId);
     }
-    sql.exec("DELETE FROM trace_roots WHERE last < ?", now - 30 * DAY);
+    const more = retention.trim();
+    sql.exec(
+      `DELETE FROM trace_roots
+       WHERE last < ?
+         OR (
+           NOT EXISTS (SELECT 1 FROM requests r WHERE r.thread = trace_roots.thread AND r.turn_id = trace_roots.root)
+           AND NOT (
+             trace_roots.root LIKE 'request:%'
+             AND EXISTS (SELECT 1 FROM requests r WHERE r.id = substr(trace_roots.root, 9) AND r.thread = trace_roots.thread AND r.turn_id IS NULL)
+           )
+           AND NOT EXISTS (SELECT 1 FROM tool_traces tt WHERE tt.thread = trace_roots.thread AND tt.turn_id = trace_roots.root)
+           AND NOT EXISTS (SELECT 1 FROM turn_timings tm WHERE tm.thread = trace_roots.thread AND tm.turn_id = trace_roots.root)
+           AND NOT EXISTS (SELECT 1 FROM agent_dispatch d WHERE d.thread = trace_roots.thread AND d.root_turn = trace_roots.root)
+         )`,
+      now - 30 * DAY,
+    );
     for (const { thread, root } of affected.values()) execStore.refreshRoot(thread, root);
-    return retention.trim();
+    return more;
   }
   override async alarm() {
     const native = new PiStore(this.ctx.storage.sql);

@@ -69,6 +69,8 @@ export class ExecutionStore {
       CREATE INDEX IF NOT EXISTS agent_dispatch_root ON agent_dispatch(thread,root_turn);
       CREATE INDEX IF NOT EXISTS requests_trace_run_input ON requests(thread,${actorKey},${modelInput});
       CREATE INDEX IF NOT EXISTS tool_traces_run_input ON tool_traces(thread,${actorKey},${toolInput});
+      DROP INDEX IF EXISTS requests_trace_input;
+      DROP INDEX IF EXISTS tool_traces_input;
       CREATE INDEX IF NOT EXISTS tool_traces_started ON tool_traces(started);
       CREATE INDEX IF NOT EXISTS tool_traces_thread_started ON tool_traces(thread,started);
       CREATE INDEX IF NOT EXISTS turn_timings_received ON turn_timings(json_extract(record,'$.receivedAt'));
@@ -260,13 +262,14 @@ export class ExecutionStore {
       args.push(q.thread);
     }
     const match: string[] = [];
+    const matchArgs: (number | string)[] = [];
     if (q.model || q.purpose || q.status) match.push("o.kind='model'");
     if (q.purpose) {
       match.push("EXISTS (SELECT 1 FROM requests m WHERE m.id=o.id AND m.purpose=?)");
-      args.push(q.purpose);
+      matchArgs.push(q.purpose);
     }
     for (const [column, value] of [["o.label", q.model], ["o.status", q.status], ["o.actor", q.actor], ["o.turn", q.turnId]] as const) {
-      if (value) { match.push(column + "=?"); args.push(value); }
+      if (value) { match.push(column + "=?"); matchArgs.push(value); }
     }
     if (q.search) {
       where.push("(instr(lower(t.thread||' '||t.root),lower(?))>0 OR EXISTS (SELECT 1 FROM agent_observations o WHERE o.thread=t.thread AND o.root=t.root AND instr(lower(o.thread||' '||o.root||' '||o.actor||' '||o.label||' '||o.id),lower(?))>0))");
@@ -274,6 +277,7 @@ export class ExecutionStore {
     }
     if (match.length) {
       where.push("EXISTS (SELECT 1 FROM agent_observations o WHERE o.thread=t.thread AND o.root=t.root AND " + match.join(" AND ") + ")");
+      args.push(...matchArgs);
     }
     if (q.outcome === "error") where.push("t.failures>0");
     if (q.outcome === "running") where.push("t.running>0");

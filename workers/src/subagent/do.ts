@@ -37,7 +37,7 @@ const SUBAGENT_RULE = "你是主 agent 派出的子 agent，负责独立把交�
 /** queued → running → answered（回答已落库）→ reported（父线程已收下）；cancelled 是取消或父关系永久撤销后退休的项。 */
 type InboxStatus = "queued" | "running" | "answered" | "reported" | "cancelled";
 type InboxRow = { request_id: string; text: string; received_at: number; status: InboxStatus; answer: string | null; outcome: "done" | "failed" | null; answered_at?: number; report_ticket?: string | null; when_busy?: "followUp" | "steer" | null };
-type Runtime = { harness: Harness; root: Conversation; models: MutableModels; selection: ModelSelection; switchCompactKeepTokens?: number; flushTelemetry(): Promise<void> };
+type Runtime = { harness: Harness; root: Conversation; models: MutableModels; selection: ModelSelection; switchCompactKeepTokens?: number; flushTelemetry(): Promise<void>; clearTraceBinding(): void };
 
 const state = (meta: SubagentMeta): SubagentState => ({ status: meta.status, version: meta.version });
 const parentFollowupText = (message: AgentMessage, paths: string[]) =>
@@ -254,7 +254,7 @@ export class SubagentDO extends DurableObject<Env> {
     if (changed) {
       // 中止 API 也会隐式恢复 Harness；由 alarm 处理，避免取消请求成为模型执行入口。
       await this.database.transaction(() => this.wakeBy(Date.now()));
-      if (this.runtime) await this.runtime.then(runtime => runtime.flushTelemetry()).catch(() => {});
+      if (this.runtime) await this.runtime.then(runtime => { runtime.clearTraceBinding(); return runtime.flushTelemetry(); }).catch(() => {});
       this.ctx.waitUntil(
         this.env.REQUESTS.getByName("main").settleRunningTools(meta.parent, meta.id, undefined, "aborted", Date.now()).catch(() => {}),
       );
@@ -386,6 +386,7 @@ export class SubagentDO extends DurableObject<Env> {
 
   private async runSwitchCompact(runtime: Runtime, keepRecentTokens: number): Promise<"compacted" | "noop" | "failed"> {
     runtime.switchCompactKeepTokens = keepRecentTokens;
+    runtime.clearTraceBinding();
     try {
       const task = await withTraceInput(`compact:${crypto.randomUUID()}`, () => runtime.root.compact(undefined, context));
       const done = await runtime.harness.waitForTask(task, context);
@@ -486,7 +487,7 @@ export class SubagentDO extends DurableObject<Env> {
       return true;
     });
     if (currentMeta) {
-      if (this.runtime) await this.runtime.then(runtime => runtime.flushTelemetry()).catch(() => {});
+      if (this.runtime) await this.runtime.then(runtime => { runtime.clearTraceBinding(); return runtime.flushTelemetry(); }).catch(() => {});
       this.ctx.waitUntil(
         this.env.REQUESTS.getByName("main").settleRunningTools(currentMeta.parent, currentMeta.id, undefined, outcome === "done" ? "interrupted" : "aborted", answeredAt).catch(() => {}),
       );
@@ -647,7 +648,7 @@ export class SubagentDO extends DurableObject<Env> {
     if (!persistedAgent.persisted) await root.configure(modelChange(meta.model), context);
     // 读取子会话只打开存储；执行由 alarm → drain → answer 的 submit 启动。
     void harness.closed.then(() => { this.runtime = undefined; void delegated.close(); });
-    runtimeRef = { harness, root, models, selection: persistedAgent.selection, flushTelemetry: () => trace.sink.flush() };
+    runtimeRef = { harness, root, models, selection: persistedAgent.selection, flushTelemetry: () => trace.sink.flush(), clearTraceBinding: () => trace.clearBinding() };
     return runtimeRef;
   }
 }

@@ -172,6 +172,7 @@ export const fail = (error: unknown) => { if (!(error instanceof ApiError && err
 export const notice = (message: string) => show(message, "info");
 export function showLogin(message: string) {
   resetConsole();
+  state.health = null;
   clearInterval(state.timer);
   state.timer = undefined;
   clearInterval(state.healthTimer);
@@ -311,13 +312,15 @@ export async function loadOverview() {
 export function renderOverview(o: C.Overview) {
   $("commit").textContent = location.host + " · " + o.commit;
   const model = o.model, healthy = !("unavailable" in model);
-  const health = $("health");
-  health.textContent = "Worker 在线";
-  health.className = "pill ok";
-  $("health-qq").textContent = o.bridge.connected ? "QQ 已连接" : "QQ 未连接";
-  $("health-qq").className = "pill " + (o.bridge.connected ? "ok" : "bad");
-  $("health-model").textContent = healthy ? "模型可用" : "模型不可用";
-  $("health-model").className = "pill " + (healthy ? "ok" : "bad");
+  if (!state.health) {
+    const health = $("health");
+    health.textContent = "Worker 在线";
+    health.className = "pill ok";
+    $("health-qq").textContent = o.bridge.connected ? "QQ 已连接" : "QQ 未连接";
+    $("health-qq").className = "pill " + (o.bridge.connected ? "ok" : "bad");
+    $("health-model").textContent = healthy ? "模型可用" : "模型不可用";
+    $("health-model").className = "pill " + (healthy ? "ok" : "bad");
+  }
 
   $("card-napcat").textContent = o.bridge.connected ? "已连接" : "未连接";
   $("card-napcat-sub").textContent = "反向 WebSocket" + (o.bridge.selfId ? " · 机器人 " + o.bridge.selfId : "") + " · 忽略 " + o.bridge.ignored;

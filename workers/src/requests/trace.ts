@@ -61,5 +61,5 @@ export function requestTrace(
       },
     }),
   ] });
-  return { extension, binding: () => binding, sink };
+  return { extension, binding: () => binding, clearBinding: () => { binding = undefined; }, sink };
 }
