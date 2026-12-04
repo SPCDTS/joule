@@ -10,8 +10,8 @@ const object = value => value !== null && typeof value === 'object' && !Array.is
 
 // 部署档案只携带环境身份；绑定、迁移、构建规则仍只有 wrangler.jsonc 一份来源。
 export function deploymentConfig(base, profile, env = {}) {
-  if (!object(base) || !object(profile) || Object.keys(profile).some(key => !['name', 'routes', 'r2_buckets', 'vars'].includes(key))) {
-    throw new Error('部署档案仅允许 name、routes、r2_buckets、vars');
+  if (!object(base) || !object(profile) || Object.keys(profile).some(key => !['name', 'routes', 'r2_buckets', 'vars', 'tail_consumers'].includes(key))) {
+    throw new Error('部署档案仅允许 name、routes、r2_buckets、vars、tail_consumers');
   }
   if (!/^[a-z0-9][a-z0-9-]*$/.test(profile.name ?? '') || !object(profile.vars)) throw new Error('请配置 Worker 名称及 vars');
   const origin = new URL(profile.vars.PUBLIC_ORIGIN);
@@ -20,6 +20,9 @@ export function deploymentConfig(base, profile, env = {}) {
   if (!Array.isArray(profile.r2_buckets) || profile.r2_buckets.length !== 1 || profile.r2_buckets[0]?.binding !== 'ASSETS'
     || !/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(profile.r2_buckets[0]?.bucket_name ?? '')) throw new Error('请配置 ASSETS 的 R2 桶');
   if (profile.routes !== undefined && (!Array.isArray(profile.routes) || profile.routes.some(route => !object(route) || typeof route.pattern !== 'string'))) throw new Error('routes 格式无效');
+  if (profile.tail_consumers !== undefined && (!Array.isArray(profile.tail_consumers) || profile.tail_consumers.some(item => !object(item) || !/^[a-z0-9][a-z0-9-]*$/.test(item.service ?? '')))) {
+    throw new Error('tail_consumers 格式无效');
+  }
   const vars = { ...base.vars, ...profile.vars };
   const domain = (vars.MAIL_DOMAIN || env.MAIL_DOMAIN || '').trim().toLowerCase();
   const zone = (vars.MAIL_ZONE_ID || env.MAIL_ZONE_ID || '').trim();

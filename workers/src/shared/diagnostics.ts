@@ -58,6 +58,7 @@ export type DiagQuery = {
   fingerprint?: string;
   thread?: string;
   turnId?: string;
+  excludeTurnId?: string;
   before?: number;
   limit?: number;
 };

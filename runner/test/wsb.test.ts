@@ -8,9 +8,9 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { Execution, ExecutionStatus, Target } from "../src/domain.ts";
 import { atomicJson, readJson } from "../src/files.ts";
 import {
-  evidence, executionFiles, GuestInput, Marker, parse, SessionIntent, sessionFiles, wsbSessionDir,
+  evidence, executionFiles, GuestInput, Marker, parse, SessionIntent, sessionFiles, StartReceipt, wsbSessionDir,
 } from "../src/wsb-evidence.ts";
-import { runWsbExecution, runWsbGuardian } from "../src/wsb-execution.ts";
+import { runWsbExecution, runWsbGuardian, pruneExpiredWsbSessions } from "../src/wsb-execution.ts";
 import type { NativeWsb } from "../src/wsb-native.ts";
 import { WsbBackend } from "../src/wsb.ts";
 
@@ -283,4 +283,53 @@ test("WSB 就绪查询只检查程序和 list，不创建、关闭或执行实�
   assert.deepEqual(await backend.probe(target), { state: "unavailable", error: "wsb_cli_unavailable" });
   assert.deepEqual(await new WsbBackend("unused-test-state", { native, helperVersion: async () => { throw new Error("missing"); } }).probe(target), { state: "unavailable", error: "wsb_helper_bundle_unavailable" });
   assert.deepEqual(native.starts, []); assert.deepEqual(native.stops, []); assert.deepEqual(native.executions, []);
+});
+
+test("native.start 非 WsbLaunchError 失败时按 list 状态落盘 startReceipt 并在退场前收口，不遗留 wsb_busy 死锁", async t => {
+  const f = await fixture(t);
+  // 场景 A：start 抛错但实例未出现在 list 中 -> 写 not-started，closeSession 返回 true。
+  const s1 = f.session();
+  const exec1 = task(s1);
+  f.native.start = async () => { throw new Error("wsb_cli_timeout"); };
+  assert.equal((await succeeded(f.backend, exec1)).state, "unknown");
+  assert.equal(await evidence(sessionFiles(f.dir(s1)).startReceipt, StartReceipt), "not-started");
+  assert.equal(await f.backend.closeSession(s1), true);
+  assert.deepEqual(f.native.stops, []);
+
+  // 场景 B：start 抛错但实例已在 list 中 -> 写 started 并触发 stop 清理。
+  const f2 = await fixture(t);
+  const s2 = f2.session();
+  const exec2 = task(s2);
+  f2.native.start = async (id: string) => {
+    f2.native.running.add(id);
+    throw new Error("wsb_start_unconfirmed");
+  };
+  assert.equal((await succeeded(f2.backend, exec2)).state, "unknown");
+  assert.equal(await evidence(sessionFiles(f2.dir(s2)).startReceipt, StartReceipt), "started");
+  assert.equal(f2.native.stops.length, 1);
+  assert.equal(await f2.backend.closeSession(s2), true);
+  assert.deepEqual([...f2.native.running], [unowned]);
+});
+
+test("receipt 写入前脱敏 stdout 凭据；pruneExpiredWsbSessions 仅清理超过保留期的已关闭会话", async t => {
+  const f = await fixture(t);
+  const s1 = f.session();
+  const token = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1L2";
+  const secretScript = `Write-Output "Bearer ${token}"`;
+  const res = await succeeded(f.backend, task(s1, secretScript));
+  assert.equal(res.state, "succeeded");
+  assert.ok(!res.result.stdout.includes(token));
+  assert.ok(res.result.stdout.includes("[令牌已隐藏]"));
+  assert.equal(await f.backend.closeSession(s1), true);
+
+  // 未到期保留、已到期清理、未关闭保留。
+  const sOpen = f.session();
+  await fs.mkdir(f.dir(sOpen), { recursive: true });
+  const now = Date.now();
+  assert.equal(await pruneExpiredWsbSessions(path.dirname(path.dirname(f.dir(s1))), now - 7 * 86400_000), 0);
+  const oldTime = new Date(now - 8 * 86400_000);
+  await fs.utimes(sessionFiles(f.dir(s1)).closed, oldTime, oldTime);
+  assert.equal(await pruneExpiredWsbSessions(path.dirname(path.dirname(f.dir(s1))), now - 7 * 86400_000), 1);
+  await assert.rejects(() => fs.access(f.dir(s1)));
+  await fs.access(f.dir(sOpen));
 });

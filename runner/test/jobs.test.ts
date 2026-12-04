@@ -181,10 +181,13 @@ test('旧账本升级保留终态正文，并在保留期后继续阻止重放',
   assert.equal(f.calls.length, 0);
 });
 
-test('执行桥阻塞时状态不排队，并按作用域隐藏任务与错误', { timeout: 3000 }, async t => {
+test('执行桥阻塞时状态不排队，暴露 session 收口证据与 archiveCompleted 触发 pruneExpired', { timeout: 3000 }, async t => {
   const x = await fixture(t), gate = Promise.withResolvers<void>();
+  const pruned: number[] = [];
   x.f.backend.dispatch = async e => { x.f.calls.push(e); await gate.promise; };
   x.f.backend.probe = async () => ({ state: 'ready', protocolVersion: 1, helperVersion: 'test-build' });
+  x.f.backend.inspectSession = async () => ({ claim: 'helper', receipt: 'started', closingSinceMs: null });
+  x.f.backend.pruneExpired = async cutoff => { pruned.push(cutoff); return 1; };
   const first = x.jobs.submit(subject, wsb, randomUUID(), command);
   const pending = x.jobs.tick();
   const second = x.jobs.submit(subject, wsb, randomUUID(), command, first.sessionId);
@@ -192,6 +195,7 @@ test('执行桥阻塞时状态不排队，并按作用域隐藏任务与错误',
     const status = await x.jobs.status(subject, wsb);
     assert.equal(status.readiness.state, 'ready');
     assert.equal(status.queue.busy, true);
+    assert.deepEqual(status.session, { state: 'open', closingSinceMs: null, claim: 'helper', receipt: 'started' });
     assert.equal(status.queue.current?.jobId, first.jobId);
     assert.equal(status.queue.queued, 1);
     assert.equal(status.queue.oldestQueuedAt, 1000);
@@ -212,4 +216,10 @@ test('执行桥阻塞时状态不排队，并按作用域隐藏任务与错误',
   assert.equal(offline.lastError?.jobId, first.jobId);
   assert.equal((await x.jobs.status({ principal: 'other', scope: subject.scope }, wsb)).lastError, null);
   assert.equal(x.f.calls.length, 1);
+  assert.equal(x.jobs.close(subject, wsb, first.sessionId!).state, 'closing');
+  await x.jobs.tick();
+  assert.equal((await x.jobs.status(subject, wsb)).session, null);
+  x.time(1000 + COMPLETED_DETAILS_RETENTION_MS + 1);
+  x.jobs.archiveCompleted();
+  assert.equal(pruned.at(-1), 1001);
 });

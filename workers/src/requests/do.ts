@@ -252,6 +252,7 @@ export class RequestsDO extends DurableObject<Env> {
     if (q.fingerprint) { where.push("json_extract(record, '$.fingerprint') = ?"); args.push(q.fingerprint); }
     if (q.thread) { where.push("thread = ?"); args.push(q.thread); }
     if (q.turnId) { where.push("turn_id = ?"); args.push(q.turnId); }
+    if (q.excludeTurnId) { where.push("(turn_id IS NULL OR turn_id != ?)"); args.push(q.excludeTurnId); }
     if (q.before !== undefined) { where.push("seq < ?"); args.push(q.before); }
     const limit = Math.min(200, Math.max(1, Math.trunc(q.limit ?? 50)));
     const rows = this.ctx.storage.sql.exec<{ seq: number; record: string }>(
@@ -613,7 +614,7 @@ export class RequestsDO extends DurableObject<Env> {
     const rows = this.ctx.storage.sql.exec<Row>("SELECT seq,record,EXISTS(SELECT 1 FROM request_details d WHERE d.id=requests.id) AS available FROM requests WHERE " +
       where + (q.before ? " AND seq < ?" : "") + " ORDER BY seq DESC LIMIT ?", ...args, ...(q.before ? [q.before] : []), q.limit + 1).toArray();
     const page = rows.slice(0, q.limit);
-    return { requests: page.map(row => ({ ...JSON.parse(row.record) as RequestRecord, detailAvailable: !!row.available })),
+    return { requests: page.map(row => ({ ...JSON.parse(row.record) as RequestRecord, seq: row.seq, detailAvailable: !!row.available })),
       ...(rows.length > q.limit ? { next: page.at(-1)!.seq } : {}) };
   }
   usage(q: RequestFilters) {

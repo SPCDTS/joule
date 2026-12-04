@@ -1,0 +1,24 @@
+{
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  "name": "cs-agent-tail",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-10-01",
+  "limits": {
+    "cpu_ms": 5000
+  },
+  "observability": {
+    "enabled": true,
+    "traces": {
+      "enabled": false
+    }
+  },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "REQUESTS",
+        "class_name": "RequestsDO",
+        "script_name": "cs-agent"
+      }
+    ]
+  }
+}

@@ -10,6 +10,7 @@ export type TraceQuery = Omit<RequestFilters, "excludeTurnId"> & {
   actor?: string;
   outcome?: string;
   search?: string;
+  excludeRoot?: string;
   cursor?: AdminCursor;
 };
 // JSON 表达式与派工表的 TEXT 键使用相同的类型，SQLite 才能用完整的复合索引连接。
@@ -260,6 +261,10 @@ export class ExecutionStore {
     if (q.thread) {
       where.push("t.thread=?");
       args.push(q.thread);
+    }
+    if (q.excludeRoot) {
+      where.push("t.root!=?");
+      args.push(q.excludeRoot);
     }
     const match: string[] = [];
     const matchArgs: (number | string)[] = [];

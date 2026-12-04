@@ -14,6 +14,12 @@ const job = {
 export const LastErrorSchema = object({ requestId: Type.String(), jobId: Type.String(), error: Type.String(), queuedAt: Type.Number() });
 export const LedgerCountsSchema = object({ jobs: Type.Integer({ minimum: 0 }), retainedPayloads: Type.Integer({ minimum: 0 }) });
 export const LedgerStorageSchema = object({ allocatedBytes: Type.Integer({ minimum: 0 }), reusableBytes: Type.Integer({ minimum: 0 }) });
+export const SessionStatusSchema = object({
+  state: Type.Union([Type.Literal('open'), Type.Literal('closing'), Type.Literal('closed')]),
+  closingSinceMs: Type.Union([Type.Number(), Type.Null()]),
+  claim: Type.Union([Type.Literal('helper'), Type.Literal('abandoned'), Type.Null()]),
+  receipt: Type.Union([Type.Literal('started'), Type.Literal('not-started'), Type.Null()]),
+});
 export const EnvironmentStatusSchema = object({
   targetId: Type.String(), kind: Type.Union([Type.Literal('hyperv'), Type.Literal('wsb')]), checkedAt: Type.Number(),
   readiness: ReadinessSchema,
@@ -22,6 +28,7 @@ export const EnvironmentStatusSchema = object({
     busy: Type.Boolean(), queued: Type.Integer(), oldestQueuedAt: Type.Union([Type.Number(), Type.Null()]),
     current: Type.Union([Type.Null(), object({ ...job, state: Type.Union([Type.Literal('running'), Type.Literal('cancelling'), Type.Literal('unknown')]), error: Type.Optional(Type.String()) })]),
   }),
+  session: Type.Optional(Type.Union([Type.Null(), SessionStatusSchema])),
   lastError: Type.Union([Type.Null(), LastErrorSchema]),
 });
 export type EnvironmentStatus = Static<typeof EnvironmentStatusSchema>;

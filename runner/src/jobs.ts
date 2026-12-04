@@ -7,6 +7,7 @@ import { JobDetails, COMPLETED_DETAILS_RETENTION_MS } from './job-details.ts';
 import path from 'node:path';
 import { sha256 } from './files.ts';
 import type { Backend, Command, Execution, ExecutionStatus, Subject, Target } from './domain.ts';
+import { logRunner } from './logger.ts';
 type Phase = 'queued' | 'dispatching' | 'active' | 'cancelling' | 'terminal';
 interface JobRow { id: string; principal: string; scope: string; target: string; request_id: string; fingerprint: string; execution: string; phase: Phase; status: string; created: number }
 interface SessionRow { id: string; principal: string; scope: string; target: string; state: 'open' | 'closing' | 'closed'; expires: number; idle_until: number; idle_ms: number }
@@ -33,9 +34,10 @@ export class Jobs {
   private pending?: Promise<void>;
   private stopped = false;
   private readonly backend: Backend;
+  private readonly startedAt: number;
   private now: () => number;
   constructor(stateDir: string, backend: Backend, now: () => number = Date.now) {
-    this.backend = backend; this.now = now;
+    this.backend = backend; this.now = now; this.startedAt = now();
     mkdirSync(stateDir, { recursive: true });
     this.databasePath = path.join(stateDir, 'jobs.sqlite');
     this.db = new DatabaseSync(this.databasePath);
@@ -131,16 +133,49 @@ export class Jobs {
     const current = own.find(row => row.phase !== 'queued');
     const receipt = current && this.receipt(current);
     const lastError = this.db.prepare("SELECT id AS jobId,request_id AS requestId,json_extract(status,'$.error') AS error,created AS queuedAt FROM jobs WHERE principal=? AND scope=? AND target=? AND json_extract(status,'$.state') IN ('unknown','failed') ORDER BY created DESC,rowid DESC LIMIT 1").get(subject.principal, subject.scope, target.id);
+    const activeSession = this.db.prepare("SELECT id, state FROM sessions WHERE target=? AND state!='closed' ORDER BY expires DESC LIMIT 1").get(target.id) as { id: string; state: 'open' | 'closing' | 'closed' } | undefined;
+    const sessionEv = activeSession ? await this.backend.inspectSession?.(activeSession.id).catch(() => undefined) : undefined;
     return {
       targetId: target.id, kind: target.kind, checkedAt: this.now(), readiness, ledger: this.ledger(subject, target),
       queue: {
-        busy: rows.some(row => row.phase !== 'queued') || Boolean(this.db.prepare("SELECT 1 FROM sessions WHERE target=? AND state!='closed'").get(target.id)),
+        busy: rows.some(row => row.phase !== 'queued') || Boolean(activeSession),
         queued: queued.length, oldestQueuedAt: queued[0]?.created ?? null,
         current: current && receipt ? { requestId: receipt.requestId, jobId: receipt.jobId, ...(receipt.sessionId ? { sessionId: receipt.sessionId } : {}),
           deadline: receipt.deadline, queuedAt: current.created, state: receipt.state === 'cancelling' ? 'cancelling' : receipt.state === 'unknown' ? 'unknown' : 'running',
           ...(receipt.error ? { error: receipt.error } : {}) } : null,
       },
+      session: activeSession ? {
+        state: activeSession.state,
+        closingSinceMs: sessionEv?.closingSinceMs ?? null,
+        claim: sessionEv?.claim ?? null,
+        receipt: sessionEv?.receipt ?? null,
+      } : null,
       lastError: Check(LastErrorSchema, lastError) ? lastError : null,
+    };
+  }
+  async healthSummary() {
+    const activeRows = this.rows();
+    const sessions = this.db.prepare("SELECT id, state FROM sessions WHERE state!='closed'").all() as unknown as Array<{ id: string; state: 'open' | 'closing' }>;
+    const currentSession = sessions.find(s => s.state === 'closing') ?? sessions[0];
+    const closingSinceMs = currentSession
+      ? (await this.backend.inspectSession?.(currentSession.id).catch(() => undefined))?.closingSinceMs ?? null
+      : null;
+    return {
+      ok: !this.stopped,
+      pid: process.pid,
+      uptimeMs: Math.max(0, this.now() - this.startedAt),
+      checkedAt: this.now(),
+      sessions: {
+        open: sessions.filter(s => s.state === 'open').length,
+        closing: sessions.filter(s => s.state === 'closing').length,
+        currentState: currentSession?.state ?? null,
+        closingSinceMs,
+      },
+      queue: {
+        queued: activeRows.filter(r => r.phase === 'queued').length,
+        active: activeRows.filter(r => r.phase === 'active' || r.phase === 'dispatching').length,
+        cancelling: activeRows.filter(r => r.phase === 'cancelling').length,
+      },
     };
   }
   cancel(subject: Subject, target: Target, requestId: string): Receipt {
@@ -189,7 +224,11 @@ export class Jobs {
     this.pending = this.advance().catch(() => { /* 下次轮询重查证据，绝不重新派发。 */ }).finally(() => { this.pending = undefined; });
     return this.pending;
   }
-  archiveCompleted(): number { return this.details.archive(this.now() - COMPLETED_DETAILS_RETENTION_MS); }
+  archiveCompleted(): number {
+    const cutoff = this.now() - COMPLETED_DETAILS_RETENTION_MS;
+    void this.backend.pruneExpired?.(cutoff).catch(() => undefined);
+    return this.details.archive(cutoff);
+  }
   private async advance() {
     if (this.now() >= this.nextArchive) { this.archiveCompleted(); this.nextArchive = this.now() + 3600_000; }
     // 排队期限包含等待时间；不能让同 lane 的活跃任务阻止后续项按时结算。
@@ -217,7 +256,9 @@ export class Jobs {
           }
           this.db.prepare("UPDATE sessions SET state='closed' WHERE id=?").run(session.id);
         }
-      } catch { /* 未确认销毁时继续占用 WSB 槽位。 */ }
+      } catch (error) {
+        logRunner({ level: 'warn', event: 'wsb_session_close_failed', sessionId: session.id, code: error instanceof Error ? error.message : 'wsb_close_failed' });
+      }
     }
   }
   private async advanceJob(row: JobRow, execution: Execution) {
@@ -229,16 +270,26 @@ export class Jobs {
     }
     if (row.phase === 'cancelling') {
       try { this.finish(row, await backend.stop(execution)); }
-      catch { this.finish(row, { state: 'unknown', error: 'stop_not_confirmed' }); }
+      catch (error) {
+        logRunner({ level: 'warn', event: 'job_stop_unconfirmed', jobId: row.id, sessionId: execution.sessionId, code: error instanceof Error ? error.message : 'stop_not_confirmed' });
+        this.finish(row, { state: 'unknown', error: 'stop_not_confirmed' });
+      }
       return;
     }
     if (row.phase === 'queued') {
       this.db.prepare("UPDATE jobs SET phase='dispatching' WHERE id=?").run(row.id);
       try { await backend.dispatch(execution); }
-      catch { this.finish(row, { state: 'unknown', error: 'dispatch_outcome_unknown' }); return; }
+      catch (error) {
+        logRunner({ level: 'error', event: 'job_dispatch_failed', jobId: row.id, sessionId: execution.sessionId, code: error instanceof Error ? error.message : 'dispatch_outcome_unknown' });
+        this.finish(row, { state: 'unknown', error: 'dispatch_outcome_unknown' });
+        return;
+      }
       this.db.prepare("UPDATE jobs SET phase='active' WHERE id=? AND phase='dispatching'").run(row.id);
     }
     try { this.finish(row, await backend.inspect(execution)); }
-    catch { this.finish(row, { state: 'unknown', error: 'inspect_unavailable' }); }
+    catch (error) {
+      logRunner({ level: 'warn', event: 'job_inspect_unavailable', jobId: row.id, sessionId: execution.sessionId, code: error instanceof Error ? error.message : 'inspect_unavailable' });
+      this.finish(row, { state: 'unknown', error: 'inspect_unavailable' });
+    }
   }
 }

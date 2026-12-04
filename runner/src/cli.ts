@@ -6,6 +6,7 @@ import { promisify } from 'node:util';
 import { loadConfig } from './config.ts';
 import { atomicJson, exists, readJson } from './files.ts';
 import { Jobs } from './jobs.ts';
+import { logRunner } from './logger.ts';
 import { acquireServiceLock } from './service-lock.ts';
 import { createMcpHttpServer } from './server.ts';
 import { createWsbBackend } from './wsb.ts';
@@ -55,9 +56,15 @@ async function main() {
       const server = createMcpHttpServer(config, jobs);
       server.requestTimeout = 30000; server.headersTimeout = 10000;
       await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(config.port, config.host, resolve); });
-      jobs.start(); console.log(`Windows MCP 正在监听 http://${config.host}:${config.port}/mcp`);
+      jobs.start();
+      logRunner({ level: 'info', event: 'windows_mcp_started', detail: { endpoint: `http://${config.host}:${config.port}/mcp`, targets: config.targets.length } });
+      console.log(`Windows MCP 正在监听 http://${config.host}:${config.port}/mcp`);
       await new Promise<void>(resolve => {
-        const stop = () => { server.close(() => resolve()); server.closeIdleConnections(); };
+        const stop = () => {
+          logRunner({ level: 'info', event: 'windows_mcp_stopping' });
+          server.close(() => resolve());
+          server.closeIdleConnections();
+        };
         process.once('SIGINT', stop); process.once('SIGTERM', stop);
       });
     } finally { await jobs.shutdown(); releaseLock(); }
