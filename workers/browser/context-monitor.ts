@@ -22,7 +22,7 @@ export async function refreshContextMonitor(force = false) {
   if (!expanded || cs.view !== "chat" || document.hidden || loading || !force && (cursor || Date.now() - updatedAt < 10_000)) return;
   const requestVersion = ++version, scope = target(), epoch = cs.epoch;
   loading = true;
-  $("context-monitor-note").textContent = "正在读取上下文用量…";
+  $("context-monitor-note").textContent = points.length ? "正在刷新上下文用量…" : "正在读取上下文用量…";
   const query = new URLSearchParams({ thread: cs.chat.thread, actor: cs.chat.kind === "thread" ? "thread" : cs.chat.id });
   if (cursor) query.set("cursor", cursor);
   try {
@@ -34,7 +34,7 @@ export async function refreshContextMonitor(force = false) {
     const changed = JSON.stringify(points);
     if (changed !== signature) { signature = changed; drawContextTrend(); }
   } catch {
-    if (requestVersion === version) $("context-monitor-note").textContent = "上下文用量读取失败，点击刷新重试。";
+    if (requestVersion === version && scope === target() && epoch === cs.epoch) $("context-monitor-note").textContent = "上下文用量读取失败，点击刷新重试。";
   } finally { if (requestVersion === version) loading = false; }
 }
 

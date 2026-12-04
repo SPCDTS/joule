@@ -101,6 +101,16 @@ function createNavigationTree() {
 }
 
 type Thread = Pick<Overview["threads"][number], "key" | "name">;
+function plainSummary(raw: string): string {
+  return raw
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/\*([^*]+)\*/g, "$1")
+    .replace(/^#{1,6}\s+/gm, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
 function threadView(thread: Thread) {
   const cached = children.get(thread.key);
   const running = cached?.kind === "ready" ? cached.items.filter(c => c.status === "running").length : 0;
@@ -109,8 +119,8 @@ function threadView(thread: Thread) {
   const preview = cached?.kind === "ready" ? chatChildren(cached.items, Date.now(), selected, all) : { items: [], hidden: 0 };
   const rows = preview.items.map(child => {
     const topo = topologySubagentNode(thread.key, child.id);
-    return { id: child.id, task: child.task, summary: child.summary, dot: subagentDotState(child.status, topo?.activity),
-      status: SUBAGENT_STATUS[child.status]?.[0] || child.status, description: topo?.description?.text || "" };
+    return { id: child.id, task: plainSummary(child.task), summary: plainSummary(child.summary), dot: subagentDotState(child.status, topo?.activity),
+      status: SUBAGENT_STATUS[child.status]?.[0] || child.status, description: plainSummary(topo?.description?.text || "") };
   });
   return { key: thread.key, name: thread.name || (thread.key === "owner" ? "主人会话" : thread.key),
     ...threadDotState(thread.key, running), rows, count: cached?.kind === "ready" ? "（" + cached.items.length + "）" : "",

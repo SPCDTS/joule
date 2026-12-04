@@ -257,12 +257,10 @@ export async function loadAccessDeliveries(reset=false){
 }
 export async function loadAccess(){
   await Promise.all([loadAccessGrants(),loadAccessOps(),loadAccessAlerts(true),loadAccessDeliveries(true)]);
-  $("access-loaded").textContent="已刷新 "+time(Date.now());
 }
 
 export function initAccess() {
-  if($("access-panel")){
-    $("access-refresh").addEventListener("click",()=>accessRun($("access-refresh"),loadAccess));
+  if($("grants-section")){
     $("access-alerts-refresh").addEventListener("click",()=>accessRun($("access-alerts-refresh"),()=>loadAccessAlerts(true)));
     $("access-deliveries-refresh").addEventListener("click",()=>accessRun($("access-deliveries-refresh"),()=>loadAccessDeliveries(true)));
     $("diag-refresh").addEventListener("click",()=>accessRun($("diag-refresh"),()=>loadDiagLogs(true)));

@@ -30,7 +30,11 @@ export function mcpUiTools(grant:McpGrant|null) {
 export function mcpUiGrant(grant:McpGrant|null) {
   mcpUi.revision = grant ? grant.revision : "none";
   mcpUiNode("mcp-access-editor").hidden = mcpUiSelection().scope === "owner" || !mcpUiSelection().server;
-  mcpUiNode("mcp-access-note").textContent = grant ? "已加载当前授权；保存使用 revision 防止覆盖别人的修改。" : "尚无会话授权。owner 私聊沿用默认策略。";
+  mcpUiNode("mcp-access-note").textContent = grant
+    ? "已加载当前授权；保存使用版本校验防止覆盖别人的修改。"
+    : mcpUiSelection().scope === "owner"
+      ? "owner 私聊默认可使用所有已启用 MCP 服务；如需为群聊或其他私聊配置授权，请在上方「线程」下拉框切换目标会话。"
+      : "当前会话尚未配置该服务授权。可在下方勾选允许的工具与成员并保存。";
   mcpUiNode("mcp-access-actors").value = grant ? grant.actors.join("\n") : mcpUiSelection().scope.startsWith("private:") ? mcpUiSelection().scope.slice(8) : "";
   mcpUiNode("mcp-access-resources").value = grant ? grant.resourceAllow.join("\n") : "";
   mcpUiNode("mcp-access-environments").value = grant?.environments?.join("\n") ?? "";

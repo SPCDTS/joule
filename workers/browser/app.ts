@@ -119,7 +119,7 @@ export const state: AppState = { overview: null, health: null, settings: null, m
   eventsVersion: 0,
   expandedEvents: new Set(),
   memoryNs: "owner", memoryQuery: "", memoryView: null, profile: null, armedDelete: null, skills: [], armedSkill: null, timer: undefined, healthTimer: undefined, noticeTimer: undefined,
-  subagents: {}, schedules: [], armedSchedule: null, scheduleFilter: "all", scheduleQuery: "", expandedSchedules: new Set(), editingScheduleId: null,
+  subagents: {}, schedules: [], armedSchedule: null, scheduleFilter: "active", scheduleQuery: "", expandedSchedules: new Set(), editingScheduleId: null,
   sources: null, editingSource: null, sourceForms: {} };
 
 export const pad = (n: number) => String(n).padStart(2, "0");
@@ -566,15 +566,24 @@ const SCHEDULE_FILTERS: ReadonlyArray<readonly [string, string]> = [
   ["failures", "有失败"],
   ["completed", "已结束"],
 ];
+let scheduleFilterAutoFallback = true;
 export function renderScheduleFilters() {
   const box = $("schedule-filters");
   clear(box);
+  const counts: Record<string, number> = {
+    all: state.schedules.length,
+    active: state.schedules.filter(s => s.status === "active").length,
+    paused: state.schedules.filter(s => s.status === "paused").length,
+    failures: state.schedules.filter(s => s.failures > 0).length,
+    completed: state.schedules.filter(s => s.status === "completed").length,
+  };
   for (const [key, label] of SCHEDULE_FILTERS) {
+    const n = counts[key] ?? 0;
     box.append(el("button", {
       type: "button",
       className: "chip" + (state.scheduleFilter === key ? " on" : ""),
-      text: label,
-      onclick: () => { state.scheduleFilter = key; renderScheduleFilters(); renderSchedules(state.schedules); },
+      text: state.schedules.length ? `${label} (${n})` : label,
+      onclick: () => { scheduleFilterAutoFallback = false; state.scheduleFilter = key; renderScheduleFilters(); renderSchedules(state.schedules); },
     }));
   }
 }
@@ -713,6 +722,10 @@ export async function submitScheduleForm(event: Event) {
 }
 export function renderSchedules(list: C.Schedule[]) {
   state.schedules = list;
+  if (scheduleFilterAutoFallback && state.scheduleFilter === "active" && list.length > 0 && !list.some(s => s.status === "active")) {
+    state.scheduleFilter = "all";
+  }
+  renderScheduleFilters();
   renderOpsSummary();
   const body = $("schedules");
   clear(body);
@@ -1143,6 +1156,7 @@ export async function codexCatalog() {
   try { renderModel(await readApi(C.ModelView, "POST", "/admin/model/oauth/codex/catalog")); notice("模型列表已刷新"); } catch (error) { fail(error); } finally { await loadModel().catch(fail); }
 }
 export async function codexLogout() {
+  if (!window.confirm("确认登出当前 ChatGPT / Codex 账号？登出后依赖 Codex 的模型会立即不可用。")) return;
   try {
     const result = await readApi(C.RevokedResult, "POST", "/admin/model/oauth/codex/logout");
     notice(result.revoked ? "ChatGPT 已登出" : "已在本应用登出，但未确认远端撤销，请到 ChatGPT 设置中断开授权");
@@ -1161,15 +1175,15 @@ export function renderSkills(skills: C.Skills) {
   for (const skill of skills) {
     const armed = state.armedSkill === skill.name;
     body.append(el("tr", {}, [
-      el("td", { className: "mono", text: skill.name }),
+      el("td", { className: "mono nowrap", text: skill.name }),
       el("td", { className: "cell-text", text: skill.description }),
-      el("td", { className: "mono", text: skill.files.length ? skill.files.length + " 个" : "-" }),
-      el("td", {}, [skill.enabled ? pill("启用", "ok") : pill("停用", "neutral")]),
-      el("td", {}, [
+      el("td", { className: "mono nowrap", text: skill.files.length ? skill.files.length + " 个" : "-" }),
+      el("td", { className: "nowrap" }, [skill.enabled ? pill("启用", "ok") : pill("停用", "neutral")]),
+      el("td", {}, [el("div", { className: "row-actions" }, [
         el("button", { className: "btn compact", type: "button", text: skill.enabled ? "停用" : "启用", onclick: () => toggleSkill(skill.name, !skill.enabled) }),
         el("button", { className: "btn compact", type: "button", text: "编辑", onclick: () => editSkill(skill.name) }),
         el("button", { className: "btn compact danger", type: "button", text: armed ? "确认删除" : "删除", onclick: () => armed ? deleteSkill(skill.name) : armSkill(skill.name) }),
-      ]),
+      ])]),
     ]));
   }
   paginateChildren(body);

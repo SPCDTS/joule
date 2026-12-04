@@ -6,7 +6,7 @@ import type { GitHubView } from "./app-contracts";
 import { el, pill } from "./dom";
 import { state, bjTime, notice, fail, loadSources } from "./app";
 import { api, readToken } from "./api";
-import { GITHUB_OUTCOME_TONE, GITHUB_STATE_LABEL, SOURCE_PAUSE_LABEL } from "./ops-format";
+import { GITHUB_OUTCOME_LABEL, GITHUB_OUTCOME_TONE, GITHUB_STATE_LABEL, SOURCE_PAUSE_LABEL } from "./ops-format";
 
 type GitHubSourceMeta = {
   paused: boolean;
@@ -121,11 +121,12 @@ export function renderGitHub(source: GitHubSourceMeta, github: GitHubView) {
       el("thead", {}, [el("tr", {}, ["时间", "Delivery", "仓库 / 事件", "收件状态与原因", "Agent 结果"].map(text => el("th", { text })))]),
       el("tbody", {}, github.receipts.map(r => {
         const st = GITHUB_STATE_LABEL[r.state] || [r.state, "neutral"];
-        const outcomeText = r.outcome ?? "尚未结算";
+        const outcomeText = r.outcome ? (GITHUB_OUTCOME_LABEL[r.outcome] || r.outcome) : "尚未结算";
         const outcomeTone = r.outcome ? (GITHUB_OUTCOME_TONE[r.outcome] || "neutral") : "neutral";
+        const shortId = r.delivery_id.length > 10 ? r.delivery_id.slice(0, 8) + "…" : r.delivery_id;
         return el("tr", {}, [
           el("td", { className: "mono", text: bjTime(r.received_at) }),
-          el("td", {}, [el("button", { type: "button", className: "link-btn mono", text: r.delivery_id, onclick: () => void openReceiptDetail(r.delivery_id) })]),
+          el("td", {}, [el("button", { type: "button", className: "link-btn mono", title: r.delivery_id, text: shortId, onclick: () => void openReceiptDetail(r.delivery_id) })]),
           el("td", { text: r.repository + " " + r.event + (r.action ? "." + r.action : "") }),
           el("td", {}, [pill(st[0], st[1]), r.reason ? el("span", { className: "muted small", text: " · " + r.reason }) : null]),
           el("td", {}, [pill(outcomeText, outcomeTone)]),
@@ -171,21 +172,23 @@ function githubForm(snapshot: GitHubView) {
     el("p",{className:"muted small",text:"预算是本来源过去滚动60分钟创建的处理批次数；queued、silent、failed均占用，不是评论或QQ消息条数。合并从最早待处理事件起算，不随新事件重置，每批最多10条；0不主动等待。预算、安静时段或暂停会延迟，GitHub积压保留。"}),
     el("div", { className: "row" }, [label("合并秒数", merge), label("每小时预算", budget),
       label("安静时段开始（北京时间）", quietStart), label("结束", quietEnd)]),
-    el("button", { type: "button", className: "btn primary", text: "保存仓库选择与设置", onclick: async () => {
-      const updatedSettings = { ...settings, mergeWindowS: Number(merge.value), budgetPerHour: Number(budget.value) };
-      delete updatedSettings.quietHours;
-      if (quietStart.value || quietEnd.value) updatedSettings.quietHours = { start: quietStart.value, end: quietEnd.value };
-      try {
-        await api("PUT", "/admin/github/config", { expectedRevision: snapshot.revision, value: {
-          repositoryIds:repoChoices.filter(r=>r.box.checked).map(({installationId,repositoryId})=>({installationId,repositoryId})),
-          selections: choices.filter(choice => choice.box.checked).map(choice => choice.name),
-          rules: editor.read(), commentFilters:{excludeConnectedUser:connected.checked,ignoreBots:bots.checked},
-          paused: paused.checked, settings: updatedSettings,
-        } });
-        state.editingSource = null; notice("已保存 App 仓库 ID 选择"); await loadSources();
-      } catch (error) { fail(error); }
-    } }),
-    el("button", { type: "button", className: "btn", text: "放弃编辑并重新加载（冲突后）", onclick: () => { state.editingSource = null; loadSources().catch(fail); } }),
+    el("div", { className: "row" }, [
+      el("button", { type: "button", className: "btn primary", text: "保存仓库选择与设置", onclick: async () => {
+        const updatedSettings = { ...settings, mergeWindowS: Number(merge.value), budgetPerHour: Number(budget.value) };
+        delete updatedSettings.quietHours;
+        if (quietStart.value || quietEnd.value) updatedSettings.quietHours = { start: quietStart.value, end: quietEnd.value };
+        try {
+          await api("PUT", "/admin/github/config", { expectedRevision: snapshot.revision, value: {
+            repositoryIds:repoChoices.filter(r=>r.box.checked).map(({installationId,repositoryId})=>({installationId,repositoryId})),
+            selections: choices.filter(choice => choice.box.checked).map(choice => choice.name),
+            rules: editor.read(), commentFilters:{excludeConnectedUser:connected.checked,ignoreBots:bots.checked},
+            paused: paused.checked, settings: updatedSettings,
+          } });
+          state.editingSource = null; notice("已保存 App 仓库 ID 选择"); await loadSources();
+        } catch (error) { fail(error); }
+      } }),
+      el("button", { type: "button", className: "btn", text: "放弃编辑并重新加载（冲突后）", onclick: () => { state.editingSource = null; loadSources().catch(fail); } }),
+    ]),
   ]);
   return form;
 }

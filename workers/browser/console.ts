@@ -40,6 +40,8 @@ export function choices(id: string, values: (string | {key: string; name?: strin
 export function renderConsoleThreads(){
   const threads=state.overview&&state.overview.threads||[{key:"owner",name:"主人会话"}];
   choices("req-thread",threads.map(t=>({key:t.key,name:t.name||(t.key==="owner"?"主人会话":t.key)})),"全部会话");
+  const list=$("known-threads-list");
+  list.replaceChildren(...threads.map(t=>el("option",{value:t.key,text:t.name?`${t.name} (${t.key})`:t.key})));
   renderChatNavigation(threads);
 }
 const chatDrafts=new Map<string,string>();
@@ -95,6 +97,7 @@ export function consoleView(view: string, subtab?: string){
   if(view==="executions") void loadExecutions();
   showManagement(view, subtab);$("requests-heading").textContent="用量总览";
   if(view==="chat"){
+    if(!$("chat-messages").childElementCount)$("chat-messages").replaceChildren(el("div",{className:"empty-state",text:"正在载入对话…"}));
     void loadTopology(true);
     loadChat().catch(fail);
     if($("chat-inspector-toggle").pressed)void refreshContextMonitor(true);
@@ -119,8 +122,18 @@ function usageParams(){
   for(const [key,id] of [["thread","req-thread"],["model","req-model"],["status","req-status"],["purpose","req-purpose"]])if(input(id).value)p.set(key,input(id).value);
   return p;
 }
+function formatUsd(cost: number) {
+  return "$" + cost.toLocaleString("en-US", cost >= 1
+    ? { minimumFractionDigits: 2, maximumFractionDigits: 2 }
+    : { minimumFractionDigits: 2, maximumFractionDigits: 4 });
+}
+function syncUsageResetVisibility() {
+  const hasFilters = Boolean(input("req-thread").value || input("req-model").value || input("req-purpose").value || input("req-status").value || $("req-range").value !== "24");
+  $("req-reset").hidden = !hasFilters;
+}
 let modelsExpanded = false;
 export async function loadUsage(){
+  syncUsageResetVisibility();
   const version=++cs.requestVersion,epoch=cs.epoch,p=usageParams();
   $("request-state").textContent="正在载入…";
   try{
@@ -134,7 +147,7 @@ export async function loadUsage(){
     $("metric-cache").textContent=s.cacheInputTokens?percent(s.cacheRead/s.cacheInputTokens):"—";
     $("metric-cache-note").textContent=s.cacheMeasured+" / "+s.requests+" 条已上报缓存 · 按输入量加权";
     const cost=s.costUsd ?? 0;
-    $("metric-cost").textContent=s.measured&&cost>0?"$"+cost.toLocaleString("en-US",{minimumFractionDigits:2,maximumFractionDigits:4}):(s.measured?"$0.00":"—");
+    $("metric-cost").textContent=s.measured&&cost>0?formatUsd(cost):(s.measured?"$0.00":"—");
     $("metric-cost-note").textContent="已定价模型汇总";
     $("metric-duration").textContent=duration(s.avgDuration==null?null:Math.round(s.avgDuration));
     const doneCount=s.doneCount ?? s.measured;
@@ -150,7 +163,7 @@ export async function loadUsage(){
     const renderModels=()=>{
       const visible=modelsExpanded?u.models:u.models.slice(0,5);
       const items: HTMLElement[]=visible.map(m=>el("div",{className:"model-item"},[
-        el("div",{className:"model-name",text:m.model}),el("div",{className:"model-numbers"},[el("strong",{text:compact(m.inputTokens+m.outputTokens)}),el("small",{className:"muted",text:m.requests+" 次调用"+(m.costUsd!=null&&m.costUsd>0?" · $"+m.costUsd.toFixed(3):"")})]),
+        el("div",{className:"model-name",text:m.model}),el("div",{className:"model-numbers"},[el("strong",{text:compact(m.inputTokens+m.outputTokens)}),el("small",{className:"muted",text:m.requests+" 次调用"+(m.costUsd!=null&&m.costUsd>0?" · "+formatUsd(m.costUsd):"")})]),
         el("div",{className:"meter"},[el("span",{style:"width:"+(total?(m.inputTokens+m.outputTokens)/total*100:0)+"%"})])
       ]));
       if(u.models.length>5){
@@ -186,8 +199,8 @@ export function drawTokens(u: C.Usage, since: number, until: number){
   for(let i=0;i<4;i++){const y=top+height-height*i/3;svg.append(sv("line",{x1:left,x2:left+width,y1:y,y2:y,stroke:"var(--border)"}),sv("text",{x:left-9,y:y+4,"text-anchor":"end"},compact(Math.round(max*i/3))));}
   const cell=width/bins.length,bw=Math.max(2,Math.min(23,cell*.65));
   bins.forEach((b,i)=>{
-    const x=left+i*cell+(cell-bw)/2,ih=b.inputTokens/max*height,oh=b.outputTokens/max*height,g=sv("g",{});
-    g.append(sv("title",{},bjTime(b.at)+" 输入 "+nf(b.inputTokens)+" / 输出 "+nf(b.outputTokens)),sv("rect",{x,y:top+height-ih,width:bw,height:ih,fill:"var(--chart-input)",rx:2}),sv("rect",{x,y:top+height-ih-oh,width:bw,height:oh,fill:"var(--chart-output)",rx:2}));svg.append(g);
+    const x=left+i*cell+(cell-bw)/2,ih=b.inputTokens/max*height,rawOh=b.outputTokens/max*height,oh=b.outputTokens>0?Math.max(3,rawOh):0,oy=Math.max(top,top+height-ih-oh),g=sv("g",{});
+    g.append(sv("title",{},bjTime(b.at)+" 输入 "+nf(b.inputTokens)+" / 输出 "+nf(b.outputTokens)),sv("rect",{x,y:top+height-ih,width:bw,height:ih,fill:"var(--chart-input)",rx:2}),sv("rect",{x,y:oy,width:bw,height:oh,fill:"var(--chart-output)",rx:2}));svg.append(g);
     if(i%Math.max(1,Math.ceil(bins.length/(width<400?3:6)))===0)svg.append(sv("text",{x:x+bw/2,y:199,"text-anchor":"middle"},step===3600000?bjTime(b.at).slice(-5):bjTime(b.at).slice(0,5)));
   });
   if(!u.summary.measured)svg.append(sv("text",{x:left+width/2,y:85,"text-anchor":"middle"},"暂无已返回的 token 用量"));
@@ -248,6 +261,11 @@ export function initConsole() {
     button.closest("ui-button")!.addEventListener("action", () => consoleView(button.dataset.view!));
   }
   ["req-range","req-thread","req-model","req-purpose","req-status"].forEach(id=>$(id).addEventListener("change",refreshUsage));
+  $("req-reset").addEventListener("click",()=>{
+    $("req-range").value="24";
+    for(const id of ["req-thread","req-model","req-purpose","req-status"])input(id).value="";
+    refreshUsage();
+  });
   $("req-refresh").addEventListener("click",refreshUsage);
   $("usage-executions").addEventListener("click",()=>openExecutions({
     thread:input("req-thread").value,model:input("req-model").value,purpose:input("req-purpose").value,

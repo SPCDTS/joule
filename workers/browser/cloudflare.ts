@@ -15,6 +15,14 @@ export async function loadCloudflare() {
   const scopeLabels: Record<string,string> = { 'cache.purge':'清缓存', 'workers-r2.write':'管理 R2 桶', 'workers-scripts.metadata_read':'查看 Workers' };
   const optional = grant.scopes.filter(scope => scopeLabels[scope]).map(scope => scopeLabels[scope]) ?? [];
   $('cloudflare-state').textContent = grant.reauth ? '授权已失效，请重新授权。' : grant.domain ? '已授权 ' + [grant.domain, ...optional].join(' · ') : '';
+  const summary = $('cloudflare-editor').querySelector('summary');
+  if (summary) {
+    summary.textContent = grant.reauth
+      ? 'Cloudflare 账户管理 · 授权已失效'
+      : grant.domain
+        ? `Cloudflare 账户管理 · 已授权 (${grant.domain})`
+        : 'Cloudflare 账户管理 · 未授权';
+  }
   const changes = $('cloudflare-changes'); changes.replaceChildren(); changes.hidden = true;
   if (!grant.domain) return;
   const rows = await readApi(CloudflareChangeList, 'GET', '/admin/cloudflare/changes');

@@ -201,7 +201,7 @@ async function test({ call, evaluate, errors }) {
 
   await navigate("/admin/?agent-test");
 
-  const views = { models: 3, memory: 4, operations: 4, access: 7 };
+  const views = { models: 4, memory: 4, operations: 4, access: 4 };
   for (const [view, expected] of Object.entries(views)) {
     await click('[data-view="' + view + '"]'); await settle();
     const labels = await evaluate(() => [...document.querySelectorAll('[role="tab"]')].filter(el => el.checkVisibility()).map(el => el.textContent.trim()));
@@ -211,11 +211,18 @@ async function test({ call, evaluate, errors }) {
     const before = await count("/admin/cua/devices");
     await key("ArrowRight");
     assert.equal(await selected(), labels[0], "方向键移动不能加载新的面板");
-    assert.equal(await evaluate(() => document.activeElement.textContent.trim()), labels[1]);
-    if (view === "access") assert.equal(await count("/admin/cua/devices"), before);
-    await key("Enter");
-    assert.equal(await selected(), labels[1], view);
-    if (view === "access") assert.equal(await count("/admin/cua/devices"), before + 1);
+    if (view === "models") {
+      await key("ArrowRight");
+      assert.equal(await evaluate(() => document.activeElement.textContent.trim()), labels[2]);
+      assert.equal(await count("/admin/cua/devices"), before);
+      await key("Enter");
+      assert.equal(await selected(), labels[2], view);
+      assert.equal(await count("/admin/cua/devices"), before + 1);
+    } else {
+      assert.equal(await evaluate(() => document.activeElement.textContent.trim()), labels[1]);
+      await key("Enter");
+      assert.equal(await selected(), labels[1], view);
+    }
     const linked = await evaluate(() => {
       const tab = [...document.querySelectorAll('[role="tab"][aria-selected="true"]')].find(el => el.checkVisibility());
       const panel = document.getElementById(tab.getAttribute("aria-controls"));
@@ -358,7 +365,7 @@ async function test({ call, evaluate, errors }) {
       assert.ok(await evaluate(() => {
         const tabs = document.querySelector('[data-management="access"] [role="tablist"]');
         return tabs.scrollWidth > tabs.clientWidth && document.documentElement.scrollWidth <= innerWidth;
-      }), "窄屏权限页的六个标签应在标签栏内部滚动");
+      }), "窄屏权限页的四个标签应在标签栏内部滚动");
       await point('[data-view="chat"]');
     }
   }
