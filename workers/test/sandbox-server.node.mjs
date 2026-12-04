@@ -311,3 +311,38 @@ test("默认 /scratch 执行、/out 自动扫描清理与就地差量恢复", as
     rmSync(sandboxBase, { recursive: true, force: true });
   }
 });
+
+test("scratchFingerprint 统计非缓存大小与文件数，超限返回 overLimit 且 empty=false", async () => {
+  const capBase = realpathSync(mkdtempSync(path.join(tmpdir(), "scratch-cap-")));
+  const workRoot = path.join(capBase, "work");
+  const scratchRoot = path.join(capBase, "scratch");
+  mkdirSync(workRoot, { recursive: true });
+  mkdirSync(path.join(scratchRoot, "node_modules"), { recursive: true });
+  writeFileSync(path.join(scratchRoot, "node_modules", "ignored.bin"), Buffer.alloc(1024));
+  writeFileSync(path.join(scratchRoot, "small.txt"), "hello");
+  const rt = createSandboxRuntime({ root: workRoot, scratchRoot, scratchMaxBytes: 100, scratchMaxFiles: 3, shell });
+  try {
+    const ok = await rt.scratchFingerprint();
+    assert.equal(ok.overLimit, false);
+    assert.equal(ok.empty, false);
+    assert.equal(ok.fileCount, 1);
+    assert.equal(ok.totalBytes, 5);
+
+    writeFileSync(path.join(scratchRoot, "f2.txt"), "a");
+    writeFileSync(path.join(scratchRoot, "f3.txt"), "b");
+    writeFileSync(path.join(scratchRoot, "f4.txt"), "c");
+    const byCount = await rt.scratchFingerprint();
+    assert.equal(byCount.overLimit, true);
+    assert.equal(byCount.empty, false);
+
+    rmSync(path.join(scratchRoot, "f2.txt"));
+    rmSync(path.join(scratchRoot, "f3.txt"));
+    rmSync(path.join(scratchRoot, "f4.txt"));
+    writeFileSync(path.join(scratchRoot, "small.txt"), Buffer.alloc(120));
+    const byBytes = await rt.scratchFingerprint();
+    assert.equal(byBytes.overLimit, true);
+    assert.equal(byBytes.empty, false);
+  } finally {
+    rmSync(capBase, { recursive: true, force: true });
+  }
+});

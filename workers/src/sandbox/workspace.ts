@@ -15,10 +15,13 @@ import {
   type ReadResult,
   type RuntimeSnapshot,
   type SandboxClient,
+  type ScratchStamp,
 } from "./client";
 
 export const WORK_PERSISTENT_LIMIT = 10 * 1024 * 1024;
 export const SCRATCH_TTL_MS = 48 * 3600_000;
+export const SCRATCH_MAX_BYTES = 32 * 1024 * 1024;
+export const SCRATCH_MAX_FILES = 5000;
 const OUT_MAX_FILES = 10;
 const OUT_MAX_TOTAL_BYTES = 20 * 1024 * 1024;
 const ALLOWED_ENV_NAMES = new Set([".env.example", ".env.sample", ".env.template", ".env.dist", ".env.test"]);
@@ -60,6 +63,11 @@ type OperationRecord = { fingerprint: string; state: "executing" | "unknown"; re
   | { fingerprint: string; state: "failed"; revision: string; error: string; issues?: unknown };
 type OpRow = { op_key: string; fingerprint: string; state: string; revision: string; result_json: string | null; error: string | null; issues_json: string | null; updated_at: number };
 type ScratchRow = { record_json: string; signature: string; updated_at: number; expires_at: number };
+type ScratchSyncPlan =
+  | { kind: "noop" }
+  | { kind: "delete"; oldRecordJson: string }
+  | { kind: "touch"; expiresAt: number }
+  | { kind: "replace"; record: DirectoryBackupRecord; signature: string; updatedAt: number; expiresAt: number; oldRecordJson?: string };
 export type WorkspaceArchive = { savedAt: number; revision: string; record: DirectoryBackupRecord };
 export const ARCHIVE = "workspace:archive";
 const ARCHIVE_INTERVAL_MS = 15 * 60_000;
@@ -118,8 +126,16 @@ export class WorkspaceManager {
     resetRuntime(): Promise<unknown>;
     runtimeReady(): boolean;
     exportOutput?(relativePath: string, bytes: Uint8Array): Promise<ExportedOutput>;
+    discardOutput?(ref: string): Promise<void>;
+    onScratchChanged?(): Promise<void>;
   }) {
-    this.collector = new WorkspaceGc({ ...deps, prefix: () => this.prefix(), legacyPrefix: () => this.legacyPrefix(), parse: parseManifest });
+    this.collector = new WorkspaceGc({
+      ...deps,
+      prefix: () => this.prefix(),
+      legacyPrefix: () => this.legacyPrefix(),
+      scratchPrefix: () => this.scratchPrefix(),
+      parse: parseManifest,
+    });
   }
   serial<T>(work: () => Promise<T>): Promise<T> {
     const pending = this.queue.then(work, work);
@@ -301,11 +317,34 @@ export class WorkspaceManager {
     });
   }
 
-  private async deleteScratchObject(recordJson: string) {
+  nextScratchExpiry(): number | null {
+    this.ensureTables();
+    const row = this.deps.storage.sql.exec<{ expires_at: number }>("SELECT expires_at FROM workspace_scratch WHERE id = 1").toArray()[0];
+    return row ? row.expires_at : null;
+  }
+  private parseScratchId(recordJson: string): string | undefined {
     try {
       const parsed = JSON.parse(recordJson) as DirectoryBackupRecord;
-      if (parsed?.id) await this.deps.bucket.delete(`${await this.scratchPrefix()}/${parsed.id}.tar.zst`);
-    } catch { console.warn({ event: "workspace_scratch_cleanup_failed" }); }
+      return parsed?.id;
+    } catch {
+      return undefined;
+    }
+  }
+  private async deleteScratchObjectById(id: string, strict = false) {
+    try {
+      await this.deps.bucket.delete(`${await this.scratchPrefix()}/${id}.tar.zst`);
+    } catch (error) {
+      if (strict) throw error;
+      console.warn({ event: "workspace_scratch_cleanup_failed", ...classifyError(error) });
+    }
+  }
+  private async deleteScratchObject(recordJson: string, strict = false) {
+    const id = this.parseScratchId(recordJson);
+    if (id) await this.deleteScratchObjectById(id, strict);
+  }
+  private async notifyScratchChanged() {
+    try { await this.deps.onScratchChanged?.(); }
+    catch (error) { console.warn({ event: "workspace_scratch_alarm_failed", ...classifyError(error) }); }
   }
   private async restoreScratchOnBoot() {
     this.ensureTables();
@@ -314,6 +353,7 @@ export class WorkspaceManager {
     if (Date.now() >= row.expires_at) {
       await this.deleteScratchObject(row.record_json);
       this.deps.storage.sql.exec("DELETE FROM workspace_scratch WHERE id = 1");
+      await this.notifyScratchChanged();
       return;
     }
     if (!this.deps.runtime.restoreScratch) return;
@@ -323,38 +363,53 @@ export class WorkspaceManager {
     } catch (error) {
       console.warn({ event: "workspace_scratch_restore_failed", ...classifyError(error) });
       this.deps.storage.sql.exec("DELETE FROM workspace_scratch WHERE id = 1");
+      await this.notifyScratchChanged();
     }
   }
-  private async syncScratch(inlineFingerprint?: { empty: boolean; signature: string }) {
-    if (!this.deps.runtime.backupScratch) return;
+  private async prepareScratchSync(inlineFingerprint?: ScratchStamp): Promise<ScratchSyncPlan> {
+    if (!this.deps.runtime.backupScratch) return { kind: "noop" };
     const fp = inlineFingerprint ?? (this.deps.runtime.scratchFingerprint ? await this.deps.runtime.scratchFingerprint() : undefined);
-    if (!fp) return;
+    if (!fp) return { kind: "noop" };
+    if (fp.overLimit || (fp.totalBytes ?? 0) > SCRATCH_MAX_BYTES || (fp.fileCount ?? 0) > SCRATCH_MAX_FILES) {
+      throw new SandboxError("workspace_quota", [{
+        path: SCRATCH_ROOT, code: "scratch_too_large",
+        bytes: fp.totalBytes ?? 0, limit: SCRATCH_MAX_BYTES,
+        files: fp.fileCount ?? 0, fileLimit: SCRATCH_MAX_FILES,
+      }]);
+    }
     this.ensureTables();
     const existing = this.deps.storage.sql.exec<ScratchRow>("SELECT record_json, signature, updated_at, expires_at FROM workspace_scratch WHERE id = 1").toArray()[0];
-    if (fp.empty) {
-      if (existing) {
-        await this.deleteScratchObject(existing.record_json);
-        this.deps.storage.sql.exec("DELETE FROM workspace_scratch WHERE id = 1");
-      }
-      return;
-    }
+    if (fp.empty) return existing ? { kind: "delete", oldRecordJson: existing.record_json } : { kind: "noop" };
     const now = Date.now();
-    if (existing && existing.signature === fp.signature) {
-      this.deps.storage.sql.exec("UPDATE workspace_scratch SET expires_at = ? WHERE id = 1", now + SCRATCH_TTL_MS);
+    if (existing && existing.signature === fp.signature) return { kind: "touch", expiresAt: now + SCRATCH_TTL_MS };
+    const record = await this.deps.runtime.backupScratch();
+    return {
+      kind: "replace", record, signature: fp.signature, updatedAt: now, expiresAt: now + SCRATCH_TTL_MS,
+      ...(existing ? { oldRecordJson: existing.record_json } : {}),
+    };
+  }
+  private applyScratchPlan(plan: ScratchSyncPlan) {
+    if (plan.kind === "noop") return;
+    this.ensureTables();
+    if (plan.kind === "delete") {
+      this.deps.storage.sql.exec("DELETE FROM workspace_scratch WHERE id = 1");
       return;
     }
-    const record = await this.deps.runtime.backupScratch();
-    const nextJson = JSON.stringify(record);
+    if (plan.kind === "touch") {
+      this.deps.storage.sql.exec("UPDATE workspace_scratch SET expires_at = ? WHERE id = 1", plan.expiresAt);
+      return;
+    }
     this.deps.storage.sql.exec(
       `INSERT INTO workspace_scratch(id, record_json, signature, updated_at, expires_at) VALUES (1, ?, ?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET record_json = excluded.record_json, signature = excluded.signature, updated_at = excluded.updated_at, expires_at = excluded.expires_at`,
-      nextJson, fp.signature, now, now + SCRATCH_TTL_MS,
+      JSON.stringify(plan.record), plan.signature, plan.updatedAt, plan.expiresAt,
     );
-    if (existing) {
-      try {
-        const oldRecord = JSON.parse(existing.record_json) as DirectoryBackupRecord;
-        if (oldRecord.id !== record.id) await this.deleteScratchObject(existing.record_json);
-      } catch { /* ignore */ }
+  }
+  private async cleanupCommittedScratch(plan: ScratchSyncPlan) {
+    if (plan.kind === "delete") {
+      await this.deleteScratchObject(plan.oldRecordJson);
+    } else if (plan.kind === "replace" && plan.oldRecordJson) {
+      if (this.parseScratchId(plan.oldRecordJson) !== plan.record.id) await this.deleteScratchObject(plan.oldRecordJson);
     }
   }
   cleanupExpiredScratch(): Promise<{ cleared: boolean }> {
@@ -442,16 +497,26 @@ export class WorkspaceManager {
     }
     if (items.length > OUT_MAX_FILES) throw new Error("output_limit");
     let totalBytes = 0;
-    const outputs: ExportedOutput[] = [];
     for (const item of items) {
-      const rel = relativeWorkPath(item.path);
+      relativeWorkPath(item.path);
       totalBytes += item.bytes;
       if (item.bytes > FILE_MAX_BYTES || totalBytes > OUT_MAX_TOTAL_BYTES) throw new Error("output_limit");
-      const bytes = await this.deps.runtime.readOutBlob(rel);
-      if (bytes.byteLength !== item.bytes || await sha256(bytes) !== item.sha256) throw new Error("blob_corrupt");
-      outputs.push(await this.deps.exportOutput(rel, bytes));
     }
-    await this.deps.runtime.clearOut();
+    const outputs: ExportedOutput[] = [];
+    try {
+      for (const item of items) {
+        const rel = relativeWorkPath(item.path);
+        const bytes = await this.deps.runtime.readOutBlob(rel);
+        if (bytes.byteLength !== item.bytes || await sha256(bytes) !== item.sha256) throw new Error("blob_corrupt");
+        outputs.push(await this.deps.exportOutput(rel, bytes));
+      }
+      await this.deps.runtime.clearOut();
+    } catch (error) {
+      if (outputs.length && this.deps.discardOutput) {
+        await Promise.all(outputs.map(out => this.deps.discardOutput!(out.path).catch(() => {})));
+      }
+      throw error;
+    }
     const { outFiles: _f, outError: _e, scratch: _s, ...clean } = exec;
     return { ...clean, outputs };
   }
@@ -509,15 +574,14 @@ export class WorkspaceManager {
       this.saveOp(key, { fingerprint, state: "executing", revision: manifest.revision });
       const skipWorkSnapshot = input.operation.kind !== "exec" && isNonWorkPath(input.operation.path);
       let executed = false;
+      let pendingArchive: WorkspaceArchive | undefined;
+      let pendingScratch: ScratchSyncPlan = { kind: "noop" };
+      let exportedOutputs: ExportedOutput[] = [];
       try {
         const rawResult = await this.execute(input.operation);
         executed = true;
         const inlineScratch = input.operation.kind === "exec" && "stdout" in rawResult ? rawResult.scratch : undefined;
-        const result = input.operation.kind === "exec" && "stdout" in rawResult
-          ? await this.collectExecOutputs(rawResult)
-          : rawResult;
         let committed = manifest;
-        let archive: WorkspaceArchive | undefined;
         let previousArchive: WorkspaceArchive | undefined;
         if (!skipWorkSnapshot) {
           const retainedPaths = [...manifest.files.map(file => file.path), ...manifest.directories];
@@ -525,26 +589,46 @@ export class WorkspaceManager {
           committed = await this.commit(snapshot, manifest, epoch);
           previousArchive = await this.deps.storage.get<WorkspaceArchive>(ARCHIVE);
           // 每次提交都保存差量，整目录备份限频；旧归档到 head 的差量在恢复时补齐。
-          archive = await this.makeArchive(committed, previousArchive);
+          pendingArchive = await this.makeArchive(committed, previousArchive);
         }
         if ((input.operation.kind === "exec" && inlineScratch) || (input.operation.kind !== "exec" && isScratchPath(input.operation.path))) {
-          await this.syncScratch(inlineScratch);
+          pendingScratch = await this.prepareScratchSync(inlineScratch);
         }
+        if (await this.deps.storage.get<number>(EPOCH) !== epoch) throw new Error("workspace_conflict");
+        const result = input.operation.kind === "exec" && "stdout" in rawResult
+          ? await this.collectExecOutputs(rawResult)
+          : rawResult;
+        if (input.operation.kind === "exec" && "outputs" in result && result.outputs?.length) exportedOutputs = result.outputs;
         const resultKey = `${await this.prefix()}/results/${await sha256(input.operationId)}`;
         const encodedResult = JSON.stringify(result);
         const storedResult: OperationResultRef = new TextEncoder().encode(encodedResult).length <= 32768 ? { kind: "inline", value: result } : { kind: "r2", key: resultKey };
         if (storedResult.kind === "r2") await this.deps.bucket.put(resultKey, encodedResult, { httpMetadata: { contentType: "application/json" } });
         await this.deps.storage.transaction(async tx => {
           if (await tx.get<number>(EPOCH) !== epoch) throw new Error("workspace_conflict");
-          if (archive || committed.revision !== manifest.revision) {
-            await tx.put({ ...(archive ? { [ARCHIVE]: archive } : {}), [HEAD]: committed.revision });
+          if (pendingArchive || committed.revision !== manifest.revision) {
+            await tx.put({ ...(pendingArchive ? { [ARCHIVE]: pendingArchive } : {}), [HEAD]: committed.revision });
           }
         });
+        this.applyScratchPlan(pendingScratch);
         this.saveOp(key, { fingerprint, state: "committed", revision: committed.revision, result: storedResult });
+        const committedArchive = pendingArchive;
+        pendingArchive = undefined;
+        const committedScratch = pendingScratch;
+        pendingScratch = { kind: "noop" };
+        exportedOutputs = [];
+        if (committedScratch.kind !== "noop") {
+          await this.cleanupCommittedScratch(committedScratch);
+          await this.notifyScratchChanged();
+        }
         await this.expireOldOps();
-        if (archive) await this.discardArchive(previousArchive);
+        if (committedArchive) await this.discardArchive(previousArchive);
         return { status: "committed", persistence: "committed", revision: committed.revision, result };
       } catch (error) {
+        if (pendingScratch.kind === "replace") await this.deleteScratchObjectById(pendingScratch.record.id);
+        if (pendingArchive) await this.discardArchive(pendingArchive);
+        if (exportedOutputs.length && this.deps.discardOutput) {
+          await Promise.all(exportedOutputs.map(item => this.deps.discardOutput!(item.path).catch(() => {})));
+        }
         this.hydrated = false;
         const code = error instanceof Error ? error.message : "sandbox_error";
         if (!executed && code === "sandbox_unavailable" && input.operation.kind === "exec") {
@@ -553,7 +637,7 @@ export class WorkspaceManager {
           await this.deps.resetRuntime();
           return { status: "unknown", persistence: "unknown", revision: manifest.revision, operationId: input.operationId };
         }
-        const passthrough = ["workspace_quota", "blob_corrupt", "workspace_conflict", "workspace_sensitive_file", "output_limit"];
+        const passthrough = ["workspace_quota", "blob_corrupt", "workspace_conflict", "workspace_sensitive_file", "output_limit", "path_denied"];
         const failure = {
           fingerprint, state: "failed", revision: manifest.revision,
           error: executed && !passthrough.includes(code) ? "persistence_failed" : code,
@@ -582,8 +666,9 @@ export class WorkspaceManager {
     this.ensureTables();
     const row = this.deps.storage.sql.exec<ScratchRow>("SELECT record_json, expires_at FROM workspace_scratch WHERE id = 1").toArray()[0];
     if (!row || Date.now() < row.expires_at) return { cleared: false };
-    await this.deleteScratchObject(row.record_json);
+    await this.deleteScratchObject(row.record_json, true);
     this.deps.storage.sql.exec("DELETE FROM workspace_scratch WHERE id = 1");
+    await this.notifyScratchChanged();
     return { cleared: true };
   }
   resumeGc() { return this.serial(() => this.collector.resume()); }

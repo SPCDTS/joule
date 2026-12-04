@@ -125,6 +125,41 @@ test("patchInPlace 就地差量恢复、复用校验失败回退，且 commit �
   await fs.writeFile(path.join(root, "keep.txt"), "corrupted-in-container");
   assert.equal(await workspace.patchInPlace(targetManifest, stage, new Set(["keep.txt"])), false);
 
+  // 父目录为指向工作区外或工作区内其他目录的符号链接时，安全回退而不抛出 ENOENT 或删链
+  await fs.writeFile(path.join(root, "keep.txt"), baseKeep);
+  const escapeTarget = await fs.mkdtemp(path.join(path.dirname(root), "patch-escape-"));
+  try {
+    await fs.writeFile(path.join(escapeTarget, "nested.txt"), "inside-escape");
+    const escapeHash = digest(Buffer.from("inside-escape"));
+    const internalDir = path.join(root, "real-sub");
+    await fs.mkdir(internalDir, { recursive: true });
+    await fs.writeFile(path.join(internalDir, "nested.txt"), "inside-escape");
+    await fs.symlink(escapeTarget, path.join(root, "ext-link"));
+    await fs.symlink("real-sub", path.join(root, "int-link"));
+
+    const symlinkManifestExternal = {
+      files: [{ path: "ext-link/nested.txt", bytes: 13, sha256: escapeHash, mime: "application/octet-stream", mode: 0o644 }],
+      directories: ["ext-link"],
+      totalBytes: 13,
+    };
+    assert.equal(await workspace.patchInPlace(symlinkManifestExternal, stage, new Set(["ext-link/nested.txt"])), false);
+    assert.equal((await fs.lstat(path.join(root, "ext-link"))).isSymbolicLink(), true);
+    assert.equal(await fs.readFile(path.join(escapeTarget, "nested.txt"), "utf8"), "inside-escape");
+
+    const symlinkManifestInternal = {
+      files: [{ path: "int-link/nested.txt", bytes: 13, sha256: escapeHash, mime: "application/octet-stream", mode: 0o644 }],
+      directories: ["int-link"],
+      totalBytes: 13,
+    };
+    assert.equal(await workspace.patchInPlace(symlinkManifestInternal, stage, new Set(["int-link/nested.txt"])), false);
+    assert.equal((await fs.lstat(path.join(root, "int-link"))).isSymbolicLink(), true);
+    await fs.rm(path.join(root, "ext-link"), { force: true });
+    await fs.rm(path.join(root, "int-link"), { force: true });
+    await fs.rm(internalDir, { recursive: true, force: true });
+  } finally {
+    await fs.rm(escapeTarget, { recursive: true, force: true });
+  }
+
   // 验证 commit() 在 rename 遇 EXDEV 时能跨设备复制回退
   const origRename = fs.rename.bind(fs);
   let exdevInjected = false;

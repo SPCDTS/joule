@@ -36,6 +36,10 @@ export async function isBareGitDir(dirPath) {
   const objects = await fs.lstat(path.join(dirPath, "objects")).catch(() => null);
   return Boolean(objects?.isDirectory());
 }
+function within(base, target) {
+  const relative = path.relative(base, target);
+  return relative === "" || (relative !== ".." && !relative.startsWith(".." + path.sep) && !path.isAbsolute(relative));
+}
 async function moveEntry(src, dst) {
   try {
     await fs.rename(src, dst);
@@ -179,14 +183,23 @@ export function workspaceControl({ root, own, statCachePath = null }) {
   /** 仅覆盖差量文件并清理多余项；任一复用文件校验证伪则退回全量恢复。 */
   async function patchInPlace(manifest, stage, reuseSet) {
     validateManifest(manifest);
+    const rootReal = await fs.realpath(root).catch(() => null);
+    if (!rootReal) return false;
     const fileMap = new Map(manifest.files.map(file => [file.path, file]));
     for (const rel of reuseSet) {
       const file = fileMap.get(rel);
       if (!file) return false;
-      const abs = path.join(root, rel);
-      const stat = await fs.lstat(abs).catch(() => null);
-      if (!stat?.isFile()) return false;
-      const bytes = await fs.readFile(abs).catch(() => null);
+      const parts = rel.split("/");
+      let cur = root;
+      for (let i = 0; i < parts.length; i++) {
+        cur = path.join(cur, parts[i]);
+        const st = await fs.lstat(cur).catch(() => null);
+        if (!st || st.isSymbolicLink()) return false;
+        if (i < parts.length - 1 ? !st.isDirectory() : !st.isFile()) return false;
+      }
+      const real = await fs.realpath(cur).catch(() => null);
+      if (!real || real !== path.join(rootReal, rel) || !within(rootReal, real)) return false;
+      const bytes = await fs.readFile(real).catch(() => null);
       if (!bytes || bytes.length !== file.bytes || digest(bytes) !== file.sha256) return false;
     }
     const deltaFiles = manifest.files.filter(file => !reuseSet.has(file.path));

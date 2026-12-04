@@ -8,6 +8,8 @@ import { pathToFileURL } from "node:url";
 import { CACHE_DIR_NAMES, FILE_LIMIT, isBareGitDir, relativePath, setTreeOwner, workspaceControl } from "./workspace.mjs";
 
 export const OUTPUT_CAP = 64 * 1024;
+export const SCRATCH_MAX_BYTES = 32 * 1024 * 1024;
+export const SCRATCH_MAX_FILES = 5000;
 const MAX_TIMEOUT_MS = 120000;
 const SKILL_OUT_MAX_FILES = 5;
 const SKILL_OUT_MAX_BYTES = 8 * 1024 * 1024;
@@ -109,6 +111,8 @@ export function createSandboxRuntime({
   root,
   scratchRoot,
   exportOutRoot,
+  scratchMaxBytes = SCRATCH_MAX_BYTES,
+  scratchMaxFiles = SCRATCH_MAX_FILES,
   statCachePath,
   shell = "/bin/bash",
   user,
@@ -257,27 +261,51 @@ export function createSandboxRuntime({
     await fs.mkdir(resolvedScratchRoot, { recursive: true });
     await own(resolvedScratchRoot);
     const entries = [];
+    let totalBytes = 0;
+    let fileCount = 0;
+    let overLimit = false;
     async function walk(dir, prefix = "") {
+      if (overLimit) return;
       const items = await fs.readdir(dir, { withFileTypes: true });
       for (const item of items.sort((a, b) => a.name.localeCompare(b.name))) {
+        if (overLimit) return;
         const rel = prefix + item.name, full = path.join(dir, item.name);
         if (CACHE_DIR_NAMES.has(item.name)) continue;
         const stat = await fs.lstat(full, { bigint: true });
         if (stat.isSymbolicLink()) {
+          fileCount += 1;
+          if (fileCount > scratchMaxFiles || entries.length >= scratchMaxFiles) { overLimit = true; return; }
           entries.push(`L:${rel}:${await fs.readlink(full).catch(() => "")}`);
           continue;
         }
         if (stat.isDirectory()) {
           if (await isBareGitDir(full)) continue;
+          if (entries.length >= scratchMaxFiles) { overLimit = true; return; }
           entries.push(`D:${rel}`);
           await walk(full, rel + "/");
+          if (overLimit) return;
           continue;
         }
-        if (stat.isFile()) entries.push(`F:${rel}:${stat.size}:${stat.mtimeNs}:${stat.mode & 0o777n}`);
+        if (stat.isFile()) {
+          const size = Number(stat.size);
+          fileCount += 1;
+          totalBytes += size;
+          if (totalBytes > scratchMaxBytes || fileCount > scratchMaxFiles || entries.length >= scratchMaxFiles) {
+            overLimit = true;
+            return;
+          }
+          entries.push(`F:${rel}:${stat.size}:${stat.mtimeNs}:${stat.mode & 0o777n}`);
+        }
       }
     }
     await walk(resolvedScratchRoot);
-    return { empty: entries.length === 0, signature: createHash("sha256").update(entries.join("\n")).digest("hex") };
+    return {
+      empty: entries.length === 0 && !overLimit,
+      signature: createHash("sha256").update(entries.join("\n")).digest("hex"),
+      totalBytes,
+      fileCount,
+      overLimit,
+    };
   }
 
   async function materializeSkill({ files, revision, installNpmDeps = false, depsHash = "" }) {

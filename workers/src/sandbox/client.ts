@@ -15,7 +15,7 @@ const known = (code: unknown): SandboxFailure => SANDBOX_FAILURES.find(item => i
 export const sandboxFailure = (error: unknown): SandboxFailure => known(error instanceof Error ? error.message.split(":")[0] : undefined);
 
 export type ExportedOutput = { path: string; name: string; bytes: number };
-export type ScratchStamp = { empty: boolean; signature: string };
+export type ScratchStamp = { empty: boolean; signature: string; totalBytes?: number; fileCount?: number; overLimit?: boolean };
 export type ExecResult = {
   stdout: string; stderr: string; code: number | null; timedOut: boolean; truncated: boolean;
   outputs?: ExportedOutput[];
@@ -66,7 +66,7 @@ export interface SandboxClient {
   restoreDirectory?(backup: DirectoryBackupRecord): Promise<void>;
   backupScratch?(): Promise<DirectoryBackupRecord>;
   restoreScratch?(backup: DirectoryBackupRecord): Promise<void>;
-  scratchFingerprint?(): Promise<{ empty: boolean; signature: string }>;
+  scratchFingerprint?(): Promise<ScratchStamp>;
   scanOut?(): Promise<SkillOutputMeta[]>;
   readOutBlob?(path: string): Promise<Uint8Array>;
   clearOut?(): Promise<void>;

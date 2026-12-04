@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { env, evictDurableObject, reset, runInDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SCRATCH_TTL_MS, WORK_PERSISTENT_LIMIT, WorkspaceManager, type WorkspaceManifest } from "../src/sandbox/workspace";
+import type { SandboxClient } from "../src/sandbox/client";
 import { cleanupTemporaryObjects, ObjectFiles, temporaryFileRef, persistentFileKey } from "../src/sandbox/object-files";
 import type { GcOptions } from "../src/sandbox/workspace-gc";
 import { SandboxDO } from "../src/sandbox/do";
@@ -489,6 +490,183 @@ describe("owner workspace read", () => {
       vi.spyOn(Date, "now").mockReturnValue(Date.now() + SCRATCH_TTL_MS + 1000);
       expect(await m2.cleanupExpiredScratch()).toEqual({ cleared: true });
       expect(await env.ASSETS.head(`${prefix}/${rec.id}.tar.zst`)).toBeNull();
+    });
+  });
+
+  it("SandboxDO 协调 scratch TTL 与 GC 闹钟，WorkspaceGc 回收孤儿 scratch，R2 删除失败保留退避", async () => {
+    const stub = env.SANDBOX.getByName("scratch-do-alarm");
+    await runInDurableObject(stub, async (instance, state) => {
+      if (!(instance instanceof SandboxDO)) throw new Error("expected SandboxDO");
+      const workspace = "workspace:" + state.id.toString();
+      const scratchPrefix = `${await scopePrefix(workspace)}/scratch`;
+      let containerRunning = false;
+      const proxied = new Proxy(state, {
+        get: (target, prop) => {
+          if (prop === "container") {
+            return {
+              get running() { return containerRunning; },
+              images: { sandbox: "registry.test/native:1" },
+              start: () => { containerRunning = true; },
+              monitor: () => new Promise<void>(() => {}),
+              setInactivityTimeout: async () => {},
+              destroy: async () => { containerRunning = false; },
+            };
+          }
+          const val: unknown = Reflect.get(target, prop);
+          return typeof val === "function" ? val.bind(target) : val;
+        },
+      });
+      Object.defineProperty(instance, "ctx", { value: proxied });
+
+      const base = runtime();
+      let scratchFiles = new Map<string, string>();
+      const fp = async () => ({
+        empty: scratchFiles.size === 0,
+        signature: await sha256([...scratchFiles.entries()].map(([k, v]) => `${k}:${v}`).join("|")),
+        totalBytes: 8,
+        fileCount: scratchFiles.size,
+        overLimit: false,
+      });
+      const internalClient = (instance as unknown as { client: SandboxClient }).client;
+      Object.assign(internalClient, {
+        snapshot: base.client.snapshot.bind(base.client),
+        readBlob: base.client.readBlob.bind(base.client),
+        restore: base.client.restore.bind(base.client),
+        scratchFingerprint: fp,
+        backupScratch: async () => {
+          const id = crypto.randomUUID(), raw = JSON.stringify([...scratchFiles]);
+          await env.ASSETS.put(`${scratchPrefix}/${id}.tar.zst`, raw);
+          return { id, dir: "/scratch", size: raw.length, sha256: await sha256(raw), format: "tar+zstd/1" as const };
+        },
+        restoreScratch: async () => {},
+        exec: async (cmd: string) => {
+          if (cmd === "write-scratch") scratchFiles.set("work.txt", "scratch");
+          return { stdout: "ok", stderr: "", code: 0, timedOut: false, truncated: false, scratch: await fp() };
+        },
+      });
+
+      const run = await instance.run({ operationId: "s-init", operation: { kind: "exec", command: "write-scratch", cwd: "/scratch" } });
+      expect(run.status).toBe("committed");
+      const row = state.storage.sql.exec<{ record_json: string; expires_at: number }>("SELECT record_json, expires_at FROM workspace_scratch WHERE id = 1").one();
+      const activeId = (JSON.parse(row.record_json) as { id: string }).id;
+      expect(await state.storage.getAlarm()).toBe(row.expires_at);
+
+      // 放置一个孤儿 scratch 归档；运行完整 GC 后孤儿应被清理，活跃归档与 scratch TTL 闹钟仍保留
+      const orphanKey = `${scratchPrefix}/${crypto.randomUUID()}.tar.zst`;
+      await env.ASSETS.put(orphanKey, "orphan-scratch");
+      const gcNow = row.expires_at - 60_000;
+      const nowSpy = vi.spyOn(Date, "now").mockReturnValue(gcNow);
+      const firstGc = await instance.gc({ dryRun: false, graceMs: 3600_000 });
+      expect(firstGc.phase).not.toBe("done");
+      expect(await state.storage.getAlarm()).toBe(gcNow + 30_000);
+      for (let i = 0; i < 10; i++) {
+        if ((await state.storage.get("workspace:gc:apply")) === undefined) break;
+        await instance.alarm();
+      }
+      expect(await env.ASSETS.head(orphanKey)).toBeNull();
+      expect(await env.ASSETS.head(`${scratchPrefix}/${activeId}.tar.zst`)).not.toBeNull();
+      expect(await state.storage.getAlarm()).toBe(row.expires_at);
+
+      // 过期后若 R2 删除失败，保留 workspace_scratch 行并设定 300s 退避闹钟；重试成功后彻底撤除闹钟
+      nowSpy.mockReturnValue(row.expires_at + 1000);
+      const delFail = vi.spyOn(env.ASSETS, "delete").mockRejectedValueOnce(new Error("r2_unavailable"));
+      await instance.alarm();
+      delFail.mockRestore();
+      expect(state.storage.sql.exec("SELECT COUNT(*) AS n FROM workspace_scratch").one().n).toBe(1);
+      expect(await state.storage.getAlarm()).toBeGreaterThanOrEqual(row.expires_at + 1000 + 300_000);
+
+      await instance.alarm();
+      expect(state.storage.sql.exec("SELECT COUNT(*) AS n FROM workspace_scratch").one().n).toBe(0);
+      expect(await env.ASSETS.head(`${scratchPrefix}/${activeId}.tar.zst`)).toBeNull();
+      expect(await state.storage.getAlarm()).toBeNull();
+    });
+  });
+
+  it("提交冲突、敏感文件拒收或 /scratch 超配额时回滚未提交 R2 产物且保留前一版本", async () => {
+    await runInDurableObject(env.SANDBOX.getByName("rollback-consistency"), async (_instance, state) => {
+      const workspace = "workspace:rollback-consistency";
+      const prefix = `${await scopePrefix(workspace)}/scratch`;
+      let scratchFiles = new Map<string, string>();
+      let forceOverLimit = false;
+      let emitOut = false;
+      const base = runtime();
+      const objects = new ObjectFiles(env.ASSETS, state.id.toString());
+      const fp = async () => ({
+        empty: scratchFiles.size === 0 && !forceOverLimit,
+        signature: await sha256((forceOverLimit ? "OVER:" : "") + [...scratchFiles.entries()].map(([k, v]) => `${k}:${v}`).join("|")),
+        totalBytes: forceOverLimit ? 40 * 1024 * 1024 : 16,
+        fileCount: scratchFiles.size,
+        overLimit: forceOverLimit,
+      });
+      const outPayload = new TextEncoder().encode("out-artifact");
+      const outHash = await sha256(outPayload);
+      let clearOutCalls = 0;
+      const exportOutput = vi.fn(async (rel: string, bytes: Uint8Array) => {
+        const ref = temporaryFileRef("out/" + crypto.randomUUID() + "-" + rel);
+        const written = await objects.write(ref, bytes);
+        return { path: ref, name: rel, bytes: written.bytes };
+      });
+      let bumpEpochDuringBackup = false;
+      const client = {
+        ...base.client,
+        scratchFingerprint: fp,
+        backupScratch: vi.fn(async () => {
+          const id = crypto.randomUUID(), raw = JSON.stringify([...scratchFiles]);
+          await env.ASSETS.put(`${prefix}/${id}.tar.zst`, raw);
+          if (bumpEpochDuringBackup) {
+            bumpEpochDuringBackup = false;
+            await state.storage.put("workspace:epoch", (await state.storage.get<number>("workspace:epoch") ?? 0) + 1);
+          }
+          return { id, dir: "/scratch", size: raw.length, sha256: await sha256(raw), format: "tar+zstd/1" as const };
+        }),
+        restoreScratch: vi.fn(async () => {}),
+        readOutBlob: vi.fn(async () => outPayload),
+        clearOut: vi.fn(async () => { clearOutCalls += 1; }),
+        async exec(cmd: string) {
+          if (cmd === "seed-s1") scratchFiles.set("v1.txt", "v1");
+          if (cmd === "seed-s2") scratchFiles.set("v1.txt", "v2");
+          if (cmd === "bad-work-and-out") {
+            await base.client.writeFile(".env", "SECRET=1");
+            emitOut = true;
+          }
+          const outFiles = emitOut ? [{ path: "deliverable.txt", bytes: outPayload.byteLength, sha256: outHash }] : undefined;
+          emitOut = false;
+          return { stdout: "ok", stderr: "", code: 0, timedOut: false, truncated: false, scratch: await fp(), ...(outFiles ? { outFiles } : {}) };
+        },
+      };
+      const manager = new WorkspaceManager({
+        workspace, bucket: env.ASSETS, storage: state.storage, runtime: client,
+        resetRuntime: base.reset, runtimeReady: base.ready, exportOutput,
+        discardOutput: ref => objects.delete(ref),
+      });
+
+      expect((await manager.run({ operationId: "s1", operation: { kind: "exec", command: "seed-s1", cwd: "/scratch" } })).status).toBe("committed");
+      const initialRow = state.storage.sql.exec<{ record_json: string }>("SELECT record_json FROM workspace_scratch WHERE id = 1").one();
+      const v1Id = (JSON.parse(initialRow.record_json) as { id: string }).id;
+
+      // 1) 在 backupScratch 后发生 EPOCH 冲突：必须保留 v1 元数据与归档，删除未提交的新归档
+      bumpEpochDuringBackup = true;
+      const conflictRes = await manager.run({ operationId: "s2-conflict", operation: { kind: "exec", command: "seed-s2", cwd: "/scratch" } });
+      expect(conflictRes).toMatchObject({ status: "failed", error: "workspace_conflict" });
+      expect(state.storage.sql.exec<{ record_json: string }>("SELECT record_json FROM workspace_scratch WHERE id = 1").one().record_json).toBe(initialRow.record_json);
+      expect(await env.ASSETS.head(`${prefix}/${v1Id}.tar.zst`)).not.toBeNull();
+      const allScratchObjs = await env.ASSETS.list({ prefix: `${prefix}/` });
+      expect(allScratchObjs.objects.map(o => o.key)).toEqual([`${prefix}/${v1Id}.tar.zst`]);
+
+      // 2) 单条命令同时写入 /out 与违规 /work/.env：commit 前拒绝，不得触发 /out 导出
+      const sensitiveRes = await manager.run({ operationId: "s3-sensitive", operation: { kind: "exec", command: "bad-work-and-out", cwd: "/scratch" } });
+      expect(sensitiveRes).toMatchObject({ status: "failed", error: "workspace_sensitive_file" });
+      expect(exportOutput).not.toHaveBeenCalled();
+      expect(clearOutCalls).toBe(0);
+
+      // 3) /scratch 超配额拒绝且不调用 backupScratch 或 exportOutput，原有 v1 不变
+      forceOverLimit = true;
+      client.backupScratch.mockClear();
+      const overRes = await manager.run({ operationId: "s4-over", operation: { kind: "exec", command: "big-scratch", cwd: "/scratch" } });
+      expect(overRes).toMatchObject({ status: "failed", error: "workspace_quota" });
+      expect(client.backupScratch).not.toHaveBeenCalled();
+      expect(exportOutput).not.toHaveBeenCalled();
+      expect(await env.ASSETS.head(`${prefix}/${v1Id}.tar.zst`)).not.toBeNull();
     });
   });
 

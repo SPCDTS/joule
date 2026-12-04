@@ -23,7 +23,13 @@ const user = "1000:1000", strict = { additionalProperties: false };
 const File = Type.Object({ path: Type.String(), sha256: Type.String({ pattern: "^[a-f0-9]{64}$" }), bytes: Type.Integer({ minimum: 0, maximum: FILE_MAX_BYTES }), mime: Type.String(), mode: Type.Integer({ minimum: 0, maximum: 511 }) }, strict);
 const Snapshot = Type.Object({ files: Type.Array(File), directories: Type.Array(Type.String()), totalBytes: Type.Integer({ minimum: 0 }) }, strict);
 const SkillOutput = Type.Object({ path: Type.String(), bytes: Type.Integer({ minimum: 0 }), sha256: Type.String({ pattern: "^[a-f0-9]{64}$" }) }, strict);
-const ScratchFingerprint = Type.Object({ empty: Type.Boolean(), signature: Type.String({ pattern: "^[a-f0-9]{64}$" }) }, strict);
+const ScratchFingerprint = Type.Object({
+  empty: Type.Boolean(),
+  signature: Type.String({ pattern: "^[a-f0-9]{64}$" }),
+  totalBytes: Type.Integer({ minimum: 0 }),
+  fileCount: Type.Integer({ minimum: 0 }),
+  overLimit: Type.Boolean(),
+}, strict);
 const Exec = Type.Object({
   stdout: Type.String(), stderr: Type.String(), code: Type.Union([Type.Integer(), Type.Null()]), timedOut: Type.Boolean(), truncated: Type.Boolean(),
   outFiles: Type.Optional(Type.Array(SkillOutput)), outError: Type.Optional(Type.String()), scratch: Type.Optional(ScratchFingerprint),

@@ -64,6 +64,8 @@ export class SandboxDO extends DurableObject<Env> {
       const written = await this.objects.write(ref, bytes);
       return { path: ref, name: relativePath, bytes: written.bytes };
     },
+    discardOutput: ref => this.objects.delete(ref),
+    onScratchChanged: () => this.reconcileAlarm(),
   });
   private readonly skillState = new SkillStateManager({
     workspaceId: this.ctx.id.toString(),
@@ -79,14 +81,40 @@ export class SandboxDO extends DurableObject<Env> {
     if (!container) throw new Error("sandbox_unavailable");
     return container;
   }
+  private async reconcileAlarm(explicitGcNextAt?: number | null, scratchFloorAt?: number | null): Promise<void> {
+    const rawScratchAt = this.workspace.nextScratchExpiry();
+    const scratchAt = rawScratchAt === null ? null : (scratchFloorAt != null ? Math.max(rawScratchAt, scratchFloorAt) : rawScratchAt);
+    let gcAt: number | null;
+    if (explicitGcNextAt !== undefined) {
+      gcAt = explicitGcNextAt;
+    } else {
+      const activeGc = await this.ctx.storage.get("workspace:gc:apply") !== undefined;
+      gcAt = activeGc ? (await this.ctx.storage.getAlarm()) ?? Date.now() + 30_000 : null;
+    }
+    const candidates = [gcAt, scratchAt].filter((t): t is number => t !== null);
+    if (!candidates.length) {
+      await this.ctx.storage.deleteAlarm();
+      return;
+    }
+    const nextAt = Math.min(...candidates);
+    if (await this.ctx.storage.getAlarm() !== nextAt) await this.ctx.storage.setAlarm(nextAt);
+  }
   override async alarm(): Promise<void> {
     // 清理旧版硬期限留下的闹钟数据，不再按累计运行时长停止容器。
     await this.ctx.storage.delete("container:deadline");
-    await this.workspace.cleanupExpiredScratch().catch(error => logDiag(this.env, this.ctx, { event: "workspace_scratch_cleanup_failed", error }));
-    try { await this.collectGc(() => this.workspace.resumeGc()); }
-    catch (error) {
+    let scratchBackoff: number | null = null;
+    try {
+      await this.workspace.cleanupExpiredScratch();
+    } catch (error) {
+      scratchBackoff = Date.now() + 300_000;
+      logDiag(this.env, this.ctx, { event: "workspace_scratch_cleanup_failed", error });
+    }
+    try {
+      const report = await this.collectGc(() => this.workspace.resumeGc(), scratchBackoff);
+      if (!report) await this.reconcileAlarm(null, scratchBackoff);
+    } catch (error) {
       // 接住本轮失败再安排下一次，避免平台因未捕获异常立即退避重试。
-      await this.ctx.storage.setAlarm(Date.now() + 300_000);
+      await this.reconcileAlarm(Date.now() + 300_000, scratchBackoff);
       logDiag(this.env, this.ctx, { event: "workspace_gc_failed", error });
     }
   }
@@ -229,15 +257,14 @@ export class SandboxDO extends DurableObject<Env> {
   async gc(options?: Parameters<WorkspaceManager["gc"]>[0]): ReturnType<WorkspaceManager["gc"]> {
     try { return await this.collectGc(() => this.workspace.gc(options)); }
     catch (error) {
-      if (options?.dryRun === false) await this.ctx.storage.setAlarm(Date.now() + 300_000);
+      if (options?.dryRun === false) await this.reconcileAlarm(Date.now() + 300_000);
       throw error;
     }
   }
-  private async collectGc<T extends GcReport | undefined>(work: () => Promise<T>): Promise<T> {
+  private async collectGc<T extends GcReport | undefined>(work: () => Promise<T>, scratchFloorAt?: number | null): Promise<T> {
     const report = await work();
     if (report && !report.dryRun) {
-      if (report.phase === "done") await this.ctx.storage.deleteAlarm();
-      else await this.ctx.storage.setAlarm(Date.now() + 30_000);
+      await this.reconcileAlarm(report.phase === "done" ? null : Date.now() + 30_000, scratchFloorAt);
       console.info({ event: "workspace_gc_progress", ...report });
     }
     return report;

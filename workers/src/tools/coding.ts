@@ -27,7 +27,7 @@ export type CodingDeps = {
 const DEFAULT_TIMEOUT_S = 60;
 const FAILURES: Record<SandboxFailure, string> = {
   workspace_storage_unavailable: "持久资产存储未配置；不能继续写入。",
-  workspace_quota: "工作区快照被拒绝：持久 /work 单文件最多 10MiB、新增写入上限 10MiB（已有大工作区允许删减），且不能包含符号链接；临时文件、大下载、缓存或含软链目录请改放 /scratch 或 /tmp，大交付物放 /out 或 r2://；容器已重置，本次未提交变更已丢弃。",
+  workspace_quota: "工作区快照或 /scratch 归档超出配额：持久 /work 单文件最多 10MiB、新增写入上限 10MiB（已有大工作区允许删减）且不能含符号链接；/scratch 非缓存内容最多 32MiB、5000 个文件；临时大文件或大下载请改放 /tmp，大交付物放 /out 或 r2://；容器已重置，本次未提交变更已丢弃。",
   workspace_sensitive_file: "禁止将凭据、私钥或状态数据库（如 .env、*.pem、*.sqlite3）明文写入持久 /work；临时文件放 /scratch 或 /tmp，长期登录态请使用加密 skill-state。",
   persistence_failed: "命令已执行，但持久化失败；文件变更未确认，不能当作成功，也不要盲目重跑有副作用的命令。",
   operation_unknown: "命令结果不确定，系统不会自动重新运行；请先检查外部副作用与已提交文件。",
