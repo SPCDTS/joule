@@ -27,6 +27,7 @@ import { ThreadMcp } from '../mcp';
 import type { McpAuthority, McpToolSelection } from '../mcp/access';
 import { createScheduleExtension, type ScheduleAccess } from '../schedule/tools';
 import type { ScheduleConversation } from '../schedule/types';
+import { createOutlookTools } from "../outlook/tools";
 import { createMailTools } from '../mail/tools';
 import { createGmailTools } from '../gmail/tools';
 import { cleanOutgoing } from '../send-clean';
@@ -58,7 +59,7 @@ import { isWeb, isWebAdmin, targetOf, type InboundRow, type ToolProfile } from '
 
 const context = BACKGROUND_CONTEXT;
 const REPLY_GUARD_PROMPT = "系统提示：你刚才直接输出的文字用户看不到，且本轮尚未调用 send_message 或 send_file 发送任何内容。若需要将上述内容回复给用户，请立即调用 send_message 发送纯文本回复；若本轮确实无需对外回复，请直接结束且不要输出正文。";
-const EVENT_MODEL_TOOLS = new Set(["send_message", "qq_context", "mem_search", "gmail_search", "gmail_read", "mail_list", "mail_read", "web_page", "read_skill",
+const EVENT_MODEL_TOOLS = new Set(["send_message", "qq_context", "mem_search", "gmail_search", "gmail_read", "outlook_read", "mail_list", "mail_read", "web_page", "read_skill",
   "codemode"]);
 
 export type Runtime = { harness: Harness; root: Conversation; registry: Registry; selection: ModelSelection; profile: ToolProfile; syncSchedule(privileged: boolean): Promise<void>; mcp?: ThreadMcp; recovered: boolean; switchCompactKeepTokens?: number };
@@ -214,6 +215,7 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
       if (!source) throw new Error("memory_source_denied");
       return host.env.THREAD.getByName(ns).rememberFromOwner(ns, input, options, { inputId: source.message_id, generation: source.session_generation });
     }, onForget: () => host.scheduleProfileSelfHeal?.(memory.ns) }), ...(memory.ns === "owner" ? [
+      ...(host.env.OUTLOOK_CLIENT_ID && host.env.OUTLOOK_CLIENT_SECRET ? createOutlookTools(ownerMailTurn, () => host.env.EVENTS.getByName("main")) : []),
       ...createGmailTools(ownerMailTurn, () => host.env.EVENTS.getByName("main")), ...createMailTools(ownerMailTurn, host.env),
     ] : []),
     agentSendTool(async (args, seed, api, c) => {

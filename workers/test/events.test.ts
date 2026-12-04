@@ -34,6 +34,52 @@ describe("events polling and delivery", () => {
       ? state.storage.sql.exec<{ message_id: string; text: string; kind: string; status: string }>("SELECT message_id, text, kind, status FROM inbound ORDER BY rowid").toArray() : []);
   const beijing = (offsetMinutes: number) => new Date(Date.now() + 8 * 3_600_000 + offsetMinutes * 60_000).toISOString().slice(11, 16);
   
+  it.each(["outlook_reauthorize", "outlook_permissions"])("alerts the owner on %s, keeps the incident on later polls and resolves it on consent", async code => {
+    const { socket, frames } = await connect(sockets);
+    const mailbox = events(), registry = env.REGISTRY.getByName("main");
+    let refreshes = 0, attempts = 0;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const req = new Request(input, init), url = new URL(req.url);
+      if (url.origin === "https://login.microsoftonline.com") {
+        const refresh = (await req.formData()).get("grant_type") === "refresh_token";
+        if (refresh) refreshes++;
+        if (refresh && code === "outlook_reauthorize") return Response.json({ error: "invalid_grant" }, { status: 400 });
+        const scope = refresh ? "User.Read Mail.Read https://other.example/Mail.Send" : "User.Read Mail.Read Mail.Send";
+        return Response.json({ access_token: "test-access", refresh_token: "test-refresh", token_type: "Bearer", expires_in: 3600, scope });
+      }
+      if (url.pathname === "/v1.0/me") return Response.json({ id: "test-owner", mail: "owner@example.test" });
+      attempts++;
+      return new Response(null, {status:401});
+    });
+    const authorize = async () => {
+      const link = await mailbox.startOutlook();
+      await mailbox.completeOutlook(new URL(link.url).searchParams.get("state")!, "test-code");
+    };
+    await mailbox.poll("outlook", true);
+    expect(await registry.activeAlerts(10)).toEqual([]);
+    await authorize();
+    if (code === "outlook_reauthorize") {
+      await mailbox.poll("outlook", true);
+    } else {
+      await mailbox.setPaused("outlook", true);
+      const mail = { to: "test@example.test", subject: "会议", text: "收到", idempotencyKey: "test-authorization" };
+      await expect(async () => await mailbox.outlookSend(mail)).rejects.toThrow(code);
+      expect(await sql("SELECT key FROM outlook_sends")).toEqual([]);
+    }
+    const notice = await action(frames, 0, "send_private_msg");
+    expect(notice.params.message?.[0]?.data.text).toContain("重新授权");
+    reply(socket, notice.echo);
+    await mailbox.poll("outlook", true);
+    expect({ refreshes, attempts }).toEqual({ refreshes: 1, attempts: 1 });
+    const sourceState = () => sql("SELECT degraded,failures,last_error_code FROM event_source WHERE id='outlook'");
+    expect(await sourceState()).toEqual([{ degraded: 1, failures: 1, last_error_code: code }]);
+    expect(await registry.activeAlerts(10)).toEqual([expect.objectContaining({ origin: "qq", scope: "outlook_auth" })]);
+    await authorize();
+    expect(await sourceState()).toEqual([{ degraded: 0, failures: 0, last_error_code: null }]);
+    expect(await registry.activeAlerts(10)).toEqual([]);
+    expect((await registry.alerts(10)).filter(a => a.scope === "outlook_auth")).toHaveLength(1);
+  });
+
   describe("EventsDO Gmail polling", () => {
     it("starts from the current historyId without replaying the mailbox, and renews the watch when a topic is set", async () => {
       const google = fakeGoogle();
@@ -266,16 +312,96 @@ describe("events push cron and admin endpoints", () => {
     const admin = (path: string, init: RequestInit = {}, bearer = "synthetic-admin") =>
       worker.fetch(new Request(`${env.PUBLIC_ORIGIN}${path}`, { ...init, headers: { Authorization: `Bearer ${bearer}`, "Content-Type": "application/json" } }), { ...env, ADMIN_TOKEN: "synthetic-admin" });
   
+    it("connects one owner mailbox, syncs only new mail and avoids replaying ambiguous sends and replies", async () => {
+      const origin = "https://graph.microsoft.com/v1.0/me", delta = origin + "/mailFolders/inbox/messages/delta";
+      const id = "Ab+/==", received = new Date(Date.now() + 1000).toISOString();
+      const message = { id, subject: "会议", from: { emailAddress: { address: "alice@example.test" } }, receivedDateTime: received };
+      const post = (path: string, value?: unknown, bearer?: string) => admin("/admin/outlook/" + path, { method: "POST", body: JSON.stringify(value) }, bearer);
+      let account = "owner-id", writes = 0, expired = false, refreshes = 0;
+      let writeStatus = 202, rejectPostOnce = true;
+      const warn = vi.spyOn(console, "warn");
+      const posted: {url: string; body: unknown}[] = [];
+      vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+        const request = new Request(input, init), url = new URL(request.url);
+        if (url.origin === "https://login.microsoftonline.com") {
+          const form = await request.formData();
+          if (form.get("grant_type") === "refresh_token") { refreshes++; expect(form.get("refresh_token")).toBe("synthetic-refresh"); }
+          else expect(form.get("code_verifier")).toHaveLength(43);
+          return Response.json({ access_token: "synthetic-access-" + refreshes, refresh_token: "synthetic-refresh", token_type: "Bearer",
+            scope: "User.Read https://graph.microsoft.com/Mail.Read HTTPS://GRAPH.MICROSOFT.COM/Mail.Send", expires_in: 3600 });
+        }
+        expect(url.origin).toBe("https://graph.microsoft.com");
+        expect(request.headers.get("Authorization")).toBe("Bearer synthetic-access-" + refreshes);
+        if (url.pathname === "/v1.0/me") return Response.json({ id: account, mail: "owner@example.test" });
+        expect(request.headers.get("Prefer")).toContain('IdType="ImmutableId"');
+        if (request.method === "POST") {
+          if (rejectPostOnce) { rejectPostOnce = false; return new Response(null, {status:401}); }
+          writes++; posted.push({ url: url.href, body: await request.json() });
+          return new Response(null, {status: writeStatus});
+        }
+        if (url.pathname.endsWith("/delta")) {
+          if (url.searchParams.has("next")) return Response.json({ value: [{id:"system",receivedDateTime:"invalid"}, {id:"no-time"}, {id:"draft",isDraft:true}, {...message,from:{}}], "@odata.deltaLink": delta + "?sync=1" });
+          if (url.searchParams.has("sync")) {
+            if (expired) { expired = false; return Response.json({ error: { code: "syncStateNotFound" } }, {status:404}); }
+            return Response.json({ value: [message, {id, "@removed": {reason: "deleted"}}], "@odata.deltaLink": delta + "?sync=2" });
+          }
+          expect(request.headers.get("Prefer")).toContain("odata.maxpagesize=200");
+          return Response.json({ value: [{ ...message, id: "old", receivedDateTime: "2020-01-01T00:00:00Z" }], "@odata.nextLink": delta + "?next=1" });
+        }
+        expect(url.pathname).toBe("/v1.0/me/messages/" + encodeURIComponent(id));
+        return Response.json({ ...message, body: { content: "原件正文" } });
+      });
+      const connectMailbox = async () => {
+        const link = await (await post("start")).json() as {url:string};
+        const url = new URL(link.url);
+        expect(url.searchParams.get("scope")).toContain("Mail.Send");
+        expect(url.searchParams.get("redirect_uri")).toBe(env.PUBLIC_ORIGIN + "/admin/");
+        return {state: url.searchParams.get("state"), code: "synthetic-code"};
+      };
+      expect((await post("start", undefined, "wrong")).status).toBe(401);
+      const callback = await connectMailbox();
+      expect(await (await post("complete", callback)).json()).toEqual({ address: "owner@example.test" });
+      expect((await post("complete", callback)).status).toBe(400);
+      account = "different-account";
+      expect(await (await post("complete", await connectMailbox())).json()).toEqual({error: "outlook_account"});
+      const e = env.EVENTS.getByName("main");
+      await e.putSettings("outlook", { ...DEFAULT_SETTINGS, mergeWindowS: 600 });
+      await e.poll("outlook", true);
+      expired = true;
+      await e.poll("outlook", true);
+      await e.poll("outlook", true);
+      expect((await sql<{event_json:string}>("SELECT event_json FROM event_held")).map(row => JSON.parse(row.event_json))).toEqual([expect.objectContaining({source:"outlook", ref:id, title:"会议"})]);
+      expect(warn).toHaveBeenCalledWith(expect.objectContaining({ event: "outlook_delta_skipped", detail: { count: 2 } }));
+      expect(JSON.stringify(await e.adminStatus())).not.toContain("?sync=");
+      expect(await e.outlookRead(id)).toContain("原件正文");
+
+      const mail = {to:"bob@example.test",subject:"会议",text:"收到",idempotencyKey:"outlook-send-1"};
+      await Promise.allSettled([e.outlookSend(mail), e.outlookSend(mail)]);
+      expect(writes).toBe(1); expect(refreshes).toBe(1);
+      expect(await e.outlookSend(mail)).toContain("此前已提交");
+      expect(posted[0]).toEqual({ url:origin + "/sendMail", body:{message:{subject:mail.subject,body:{contentType:"Text",content:"收到"},toRecipients:[{emailAddress:{address:mail.to}}]}} });
+      await expect(async () => await e.outlookSend({...mail, to:"other@example.test"})).rejects.toThrow("outlook_conflict");
+      const reply = {replyToId:id,text:"周五可以",idempotencyKey:"outlook-reply-1"};
+      writeStatus = 503;
+      await expect(async () => await e.outlookSend(reply)).rejects.toThrow("outlook_unknown");
+      expect(posted[1]).toEqual({url:origin + "/messages/" + encodeURIComponent(id) + "/reply",body:{comment:reply.text}});
+      await expect(async () => await e.outlookSend(reply)).rejects.toThrow("outlook_unknown");
+      expect(writes).toBe(2);
+      await sql("UPDATE outlook_sends SET accepted_at=1 WHERE accepted=1");
+      await e.poll("outlook", true);
+      expect(await sql("SELECT key FROM outlook_sends")).toEqual([{key: reply.idempotencyKey}]);
+    });
+
     it("requires the admin token, pauses and resumes, and validates settings strictly", async () => {
       expect((await admin("/admin/event-sources", {}, "wrong")).status).toBe(401);
       const status = await (await admin("/admin/event-sources")).json();
-      expect(status).toMatchObject({ sources: [{ id: "gmail", configured: true, paused: false, held: 0, budget: { used: 0, perHour: 10 }, settings: DEFAULT_SETTINGS }, { id: "github", configured: true, paused: false, settings: DEFAULT_GITHUB.settings }], runs: [] });
+      expect(status).toMatchObject({ sources: [{ id: "gmail", configured: true, paused: false, held: 0, budget: { used: 0, perHour: 10 }, settings: DEFAULT_SETTINGS }, { id: "github", configured: true, paused: false, settings: DEFAULT_GITHUB.settings }, { id: "outlook", configured: false }], runs: [] });
   
       // The shared fixture configures the App transport, not an owner identity or repository grant.
       expect(status).toMatchObject({github:{value:{repositoryIds:[]},connections:{identities:[],installations:[]}}});
   
       expect((await admin("/admin/event-sources/gmail/pause", { method: "POST" })).status).toBe(200);
-      expect(await env.EVENTS.getByName("main").health()).toMatchObject({ sources: [{ id: "gmail", paused: true }, { id: "github", paused: false, enabled: true }], held: 0 });
+      expect(await env.EVENTS.getByName("main").health()).toMatchObject({ sources: [{ id: "gmail", paused: true }, { id: "github", paused: false, enabled: true }, { id: "outlook", enabled: false }], held: 0 });
       expect((await admin("/admin/event-sources/gmail/resume", { method: "POST" })).status).toBe(200);
       expect((await admin("/admin/event-sources/calendar/pause", { method: "POST" })).status).toBe(404);
   
@@ -285,10 +411,10 @@ describe("events push cron and admin endpoints", () => {
       expect((await put(DEFAULT_SETTINGS, "calendar")).status).toBe(404);
       const quiet = { ...DEFAULT_SETTINGS, quietHours: { start: "23:00", end: "08:00" } };
       expect((await put(quiet)).status).toBe(200);
-      expect(await (await admin("/admin/event-sources")).json()).toMatchObject({ sources: [{ id: "gmail", paused: false, settings: quiet }, { id: "github", paused: false, settings: DEFAULT_GITHUB.settings }] });
+      expect(await (await admin("/admin/event-sources")).json()).toMatchObject({ sources: [{ id: "gmail", paused: false, settings: quiet }, { id: "github", paused: false, settings: DEFAULT_GITHUB.settings }, { id: "outlook", configured: false }] });
   
       const health = await (await adminHealth()).json();
-      expect(health).toMatchObject({ events: { sources: [{ id: "gmail", enabled: true, paused: false, degraded: false, cursor: false, lastPollAt: null }, { id: "github", enabled: true, paused: false, cursor: false }], held: 0 } });
+      expect(health).toMatchObject({ events: { sources: [{ id: "gmail", enabled: true, paused: false, degraded: false, cursor: false, lastPollAt: null }, { id: "github", enabled: true, paused: false, cursor: false }, { id: "outlook", enabled: false }], held: 0 } });
     });
   });
 });
@@ -310,8 +436,8 @@ describe("events owner turns and gmail tools", () => {
     google.addMail(id, { subject: "Q4 预算确认", body: "请在周五前确认预算。" });
     await events().notify("gmail");
   }
-  const EVENT_TOOLS = ["send_message", "qq_context", "mem_search", "gmail_search", "gmail_read", "mail_list", "mail_read", "web_page", "read_skill"];
-  const WRITE_TOOLS = ["mem_remember", "mem_update", "mem_forget", "gmail_send", "mail_send"];
+  const EVENT_TOOLS = ["send_message", "qq_context", "mem_search", "gmail_search", "gmail_read", "outlook_read", "mail_list", "mail_read", "web_page", "read_skill"];
+  const WRITE_TOOLS = ["mem_remember", "mem_update", "mem_forget", "gmail_send", "outlook_send", "outlook_reply", "mail_send"];
   const SANDBOX_TOOLS = ["read", "write", "edit", "bash"];
   
   describe("event turns in the owner thread", () => {
@@ -507,7 +633,7 @@ describe("events owner turns and gmail tools", () => {
       await runInDurableObject(env.THREAD.getByName(ns), async (_instance, state) => {
         expect(await threadWithBindings(_instance, state, { ...env, MEMORY_EXTRACT_NAMESPACES: "" }).submit(value)).toEqual({ status: "done" });
       });
-      expect(seen.requests[0]?.tools.some(name => name.startsWith("gmail_"))).toBe(false);
+      expect(seen.requests[0]?.tools.some(name => /^(gmail|outlook)_/.test(name))).toBe(false);
     });
   });
 });

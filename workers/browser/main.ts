@@ -17,6 +17,9 @@ import { initSkillRuntime } from "./skill-runtime";
 import { completeCloudflareLogin, initCloudflare } from './cloudflare';
 import { initMcpServers } from "./mcp-servers";
 
+import { takeOutlookCallback } from "./outlook";
+
+const completeOutlook = takeOutlookCallback();
 initConsole();
 initExecutions();
 initContextMonitor();
@@ -33,4 +36,4 @@ initCuaGrants();
 initSkillRuntime();
 initMcpServers();
 initCloudflare();
-void initApp().then(() => completeCloudflareLogin());
+void initApp().then(() => completeOutlook ? completeOutlook() : completeCloudflareLogin());
