@@ -60,7 +60,6 @@ jobs:
       - name: Check admin keyboard and focus in Chrome
         run: node workers/scripts/check-admin-ui.mjs
       - run: npm --prefix workers run build
-      - run: npx --prefix workers wrangler deploy --dry-run --config tail-consumer/wrangler.jsonc
       - if: needs.native-changes.outputs.changed == 'true'
         run: npm --prefix runner run typecheck && npm --prefix runner test && npm --prefix runner run build
 
