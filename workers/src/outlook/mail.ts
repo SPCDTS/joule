@@ -32,9 +32,13 @@ export class OutlookMail {
     sql.exec("CREATE TABLE IF NOT EXISTS outlook_sends (key TEXT PRIMARY KEY, digest TEXT NOT NULL, accepted INTEGER NOT NULL)");
   }
   private async get(link: string, prefer: string, signal?: AbortSignal) {
-    const url = graphUrl(link), token = await this.auth.access(), timeout = AbortSignal.timeout(15_000);
-    return fetch(url, { redirect: "manual", signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+    const url = graphUrl(link), timeout = AbortSignal.timeout(15_000);
+    const request = (token: string) => fetch(url, { redirect: "manual", signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       headers: { Authorization: "Bearer " + token, Prefer: prefer } });
+    const token = await this.auth.access(), response = await request(token);
+    if (response.status !== 401) return response;
+    await response.body?.cancel();
+    return request(await this.auth.access(token));
   }
   async poll(cursor: string | null, limit: number, signal: AbortSignal): Promise<PollResult> {
     const state: unknown = cursor ? JSON.parse(cursor) : { link: initial, since: this.auth.since, round: Date.now(), baseline: true };
@@ -91,11 +95,24 @@ export class OutlookMail {
       if (!prior.accepted) throw new Error("outlook_unknown");
       return "Outlook 已受理发送（此前已提交）。";
     }
-    let r: Response;
-    try {
-      r = await fetch(graph + "/v1.0/me/" + path, { method: "POST", redirect: "manual", signal: AbortSignal.timeout(15_000),
-        headers: { Authorization: "Bearer " + token, Prefer: 'IdType="ImmutableId"', "Content-Type": "application/json" }, body: payload });
-    } catch { throw new Error("outlook_unknown"); }
+    const post = async (access: string) => {
+      try {
+        return await fetch(graph + "/v1.0/me/" + path, { method: "POST", redirect: "manual", signal: AbortSignal.timeout(15_000),
+          headers: { Authorization: "Bearer " + access, Prefer: 'IdType="ImmutableId"', "Content-Type": "application/json" }, body: payload });
+      } catch { throw new Error("outlook_unknown"); }
+    };
+    let r = await post(token);
+    if (r.status === 401) {
+      await r.body?.cancel();
+      let fresh: string;
+      try { fresh = await this.auth.access(token); }
+      catch (error) {
+        // Graph 明确拒收了第一份请求，换发失败时没有待核实的邮件。
+        this.sql.exec("DELETE FROM outlook_sends WHERE key=?", key);
+        throw error;
+      }
+      r = await post(fresh);
+    }
     if (r.status === 202) {
       this.sql.exec("UPDATE outlook_sends SET accepted=1 WHERE key=?", key);
       return "Outlook 已受理发送，可在该邮箱的已发送邮件中查看。";

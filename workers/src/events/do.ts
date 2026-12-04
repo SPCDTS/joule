@@ -1,4 +1,4 @@
-import { OutlookAuth } from "../outlook/auth";
+import { OutlookAuth, type OutlookAuthFailure } from "../outlook/auth";
 import { OutlookMail } from "../outlook/mail";
 import type { Outgoing } from "../outlook/model";
 import { MailStore } from "../mail/store";
@@ -45,6 +45,7 @@ CREATE TABLE IF NOT EXISTS event_source (id TEXT PRIMARY KEY, enabled INTEGER NO
 CREATE TABLE IF NOT EXISTS event_run (input_key TEXT PRIMARY KEY, source TEXT NOT NULL, keys_json TEXT NOT NULL, delivered_at INTEGER NOT NULL,
   status TEXT NOT NULL CHECK (status IN ('queued', 'sent', 'silent', 'failed')), ended_at INTEGER);
 CREATE INDEX IF NOT EXISTS event_run_source ON event_run(source, delivered_at);
+CREATE TABLE IF NOT EXISTS outlook_auth_alert (episode TEXT PRIMARY KEY, recovered INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS gmail_auth (id TEXT PRIMARY KEY, access_token_enc TEXT NOT NULL, expires_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS gmail_watch (id TEXT PRIMARY KEY, history_id TEXT NOT NULL, expiration INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS gmail_send_receipts (key TEXT PRIMARY KEY, message_id TEXT NOT NULL, sent_at INTEGER NOT NULL);
@@ -63,6 +64,7 @@ export class EventsDO extends DurableObject<Env> {
   private readonly gmail: GmailClient;
   private readonly outlookAuth: OutlookAuth;
   private readonly outlook: OutlookMail;
+  private outlookAlertSync = Promise.resolve();
   private readonly mail: MailStore;
   private readonly sources: Map<string, EventSource>;
   private readonly polls = new Map<string, Promise<void>>();
@@ -86,7 +88,7 @@ export class EventsDO extends DurableObject<Env> {
     this.auth = new GmailAuth(this.sql, env);
     this.gmail = new GmailClient(this.auth);
     this.sources = new Map<string, EventSource>([["gmail", { id: "gmail", configured: () => this.auth.configured(), poll: (cursor, limit, signal) => this.gmail.events(cursor, limit, signal) }], ["github", { id: "github", configured: () => this.githubConnections.configured() }]]);
-    this.outlookAuth = new OutlookAuth(this.sql, env);
+    this.outlookAuth = new OutlookAuth(this.sql, env, code => this.ctx.waitUntil(this.outlookAuthorizationLost(code)));
     this.outlook = new OutlookMail(this.sql, this.outlookAuth);
     if (this.outlookAuth.available()) {
       this.sources.set("outlook", { id: "outlook", configured: () => {
@@ -99,7 +101,44 @@ export class EventsDO extends DurableObject<Env> {
   }
 
   startOutlook() { return this.outlookAuth.start(); }
-  completeOutlook(state: string, code: string) { return this.outlookAuth.complete(state, code); }
+  async completeOutlook(state: string, code: string) {
+    const result = await this.outlookAuth.complete(state, code);
+    await this.syncOutlookAlerts();
+    return result;
+  }
+
+  private outlookAuthorizationLost(code: OutlookAuthFailure) {
+    if (!this.sql.exec("SELECT 1 FROM outlook_auth_alert WHERE recovered=0 LIMIT 1").toArray().length) {
+      this.sql.exec("INSERT INTO outlook_auth_alert(episode) VALUES(?)", crypto.randomUUID());
+      this.sql.exec("UPDATE event_source SET degraded=1, failures=failures+1, last_error_code=?, last_poll_at=? WHERE id='outlook'", code, Date.now());
+    }
+    return this.syncOutlookAlerts();
+  }
+
+  private syncOutlookAlerts() {
+    // 先关闭上一轮告警，再登记新的 episode；跨 DO 写失败时保留本地记录，由 Cron 重试。
+    this.outlookAlertSync = this.outlookAlertSync.then(async () => {
+      const registry = this.env.REGISTRY.getByName("main");
+      if (!this.outlookAuth.status().reauth && this.sql.exec("UPDATE outlook_auth_alert SET recovered=1 WHERE recovered=0").rowsWritten) {
+        this.sql.exec("UPDATE event_source SET degraded=0, failures=0, last_error_code=NULL, last_poll_at=NULL WHERE id='outlook'");
+      }
+      const closed = this.sql.exec<{last: number | null}>("SELECT MAX(rowid) AS last FROM outlook_auth_alert WHERE recovered=1").one().last;
+      if (closed !== null) {
+        await Promise.all([
+          registry.resolveAlert("event_source", "outlook_auth", "qq"),
+          registry.resolveAlert("event_source", "outlook", "web"),
+        ]);
+        this.sql.exec("DELETE FROM outlook_auth_alert WHERE recovered=1 AND rowid<=?", closed);
+      }
+      const active = this.sql.exec<{episode:string}>("SELECT episode FROM outlook_auth_alert WHERE recovered=0 LIMIT 1").toArray()[0];
+      if (active) {
+        await registry.recordAlert({ kind: "event_source", scope: "outlook_auth", origin: "qq", episode: active.episode,
+          message: "Outlook 邮箱授权已失效，请在管理台的事件来源中重新授权。" });
+        this.ctx.waitUntil(registry.opsTick().catch(error => { logDiag(this.env, this.ctx, {event:"outlook_alert_delivery",error}); }));
+      }
+    }).catch(error => { logDiag(this.env, this.ctx, { event: "outlook_alert_sync", error }); });
+    return this.outlookAlertSync;
+  }
   outlookRead(id: string) { return this.outlook.read(id); }
   outlookSend(mail: Outgoing) { return this.outlook.send(mail); }
 
@@ -204,7 +243,12 @@ export class EventsDO extends DurableObject<Env> {
 
   private async pollOnce(id: string, force: boolean): Promise<void> {
     const source = this.sources.get(id), row = this.source(id);
-    if (!source?.poll || !row || !row.enabled || row.paused) return;
+    if (!source?.poll || !row) return;
+    if (id === "outlook") {
+      if (this.outlookAuth.status().reauth) { await this.outlookAuthorizationLost("outlook_reauthorize"); return; }
+      if (this.sql.exec("SELECT 1 FROM outlook_auth_alert LIMIT 1").toArray().length) await this.syncOutlookAlerts();
+    }
+    if (!row.enabled || row.paused) return;
     if (!source.configured()) {
       this.sql.exec("UPDATE event_source SET last_error_code = 'unconfigured' WHERE id = ?", id);
       return;
@@ -223,10 +267,12 @@ export class EventsDO extends DurableObject<Env> {
           if (!result.more) break;
         } finally { clearTimeout(timer); }
       }
+      if (id === "outlook" && this.outlookAuth.status().reauth) return;
       this.sql.exec("UPDATE event_source SET failures = 0, degraded = 0, last_poll_at = ?, last_error_code = NULL WHERE id = ?", Date.now(), id);
       if (row.degraded) this.ctx.waitUntil(this.env.REGISTRY.getByName("main").resolveAlert("event_source", id, "web").catch(() => {}));
       console.log({ event: "event_poll", source: id, status: "ok", fetched });
     } catch (error) {
+      if (id === "outlook" && this.outlookAuth.status().reauth) return;
       const code = id === "outlook" && error instanceof Error && /^outlook_[a-z_]+$/.test(error.message) ? error.message : errorKind(error);
       const failures = row.failures + 1;
       this.sql.exec("UPDATE event_source SET failures = ?, degraded = ?, last_poll_at = ?, last_error_code = ? WHERE id = ?",

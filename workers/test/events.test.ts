@@ -34,6 +34,52 @@ describe("events polling and delivery", () => {
       ? state.storage.sql.exec<{ message_id: string; text: string; kind: string; status: string }>("SELECT message_id, text, kind, status FROM inbound ORDER BY rowid").toArray() : []);
   const beijing = (offsetMinutes: number) => new Date(Date.now() + 8 * 3_600_000 + offsetMinutes * 60_000).toISOString().slice(11, 16);
   
+  it.each(["outlook_reauthorize", "outlook_permissions"])("alerts the owner on %s, keeps the incident on later polls and resolves it on consent", async code => {
+    const { socket, frames } = await connect(sockets);
+    const mailbox = events(), registry = env.REGISTRY.getByName("main");
+    let refreshes = 0, attempts = 0;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const req = new Request(input, init), url = new URL(req.url);
+      if (url.origin === "https://login.microsoftonline.com") {
+        const refresh = (await req.formData()).get("grant_type") === "refresh_token";
+        if (refresh) refreshes++;
+        if (refresh && code === "outlook_reauthorize") return Response.json({ error: "invalid_grant" }, { status: 400 });
+        const scope = refresh ? "User.Read Mail.Read https://other.example/Mail.Send" : "User.Read Mail.Read Mail.Send";
+        return Response.json({ access_token: "test-access", refresh_token: "test-refresh", token_type: "Bearer", expires_in: 3600, scope });
+      }
+      if (url.pathname === "/v1.0/me") return Response.json({ id: "test-owner", mail: "owner@example.test" });
+      attempts++;
+      return new Response(null, {status:401});
+    });
+    const authorize = async () => {
+      const link = await mailbox.startOutlook();
+      await mailbox.completeOutlook(new URL(link.url).searchParams.get("state")!, "test-code");
+    };
+    await mailbox.poll("outlook", true);
+    expect(await registry.activeAlerts(10)).toEqual([]);
+    await authorize();
+    if (code === "outlook_reauthorize") {
+      await mailbox.poll("outlook", true);
+    } else {
+      await mailbox.setPaused("outlook", true);
+      const mail = { to: "test@example.test", subject: "会议", text: "收到", idempotencyKey: "test-authorization" };
+      await expect(async () => await mailbox.outlookSend(mail)).rejects.toThrow(code);
+      expect(await sql("SELECT key FROM outlook_sends")).toEqual([]);
+    }
+    const notice = await action(frames, 0, "send_private_msg");
+    expect(notice.params.message?.[0]?.data.text).toContain("重新授权");
+    reply(socket, notice.echo);
+    await mailbox.poll("outlook", true);
+    expect({ refreshes, attempts }).toEqual({ refreshes: 1, attempts: 1 });
+    const sourceState = () => sql("SELECT degraded,failures,last_error_code FROM event_source WHERE id='outlook'");
+    expect(await sourceState()).toEqual([{ degraded: 1, failures: 1, last_error_code: code }]);
+    expect(await registry.activeAlerts(10)).toEqual([expect.objectContaining({ origin: "qq", scope: "outlook_auth" })]);
+    await authorize();
+    expect(await sourceState()).toEqual([{ degraded: 0, failures: 0, last_error_code: null }]);
+    expect(await registry.activeAlerts(10)).toEqual([]);
+    expect((await registry.alerts(10)).filter(a => a.scope === "outlook_auth")).toHaveLength(1);
+  });
+
   describe("EventsDO Gmail polling", () => {
     it("starts from the current historyId without replaying the mailbox, and renews the watch when a topic is set", async () => {
       const google = fakeGoogle();
@@ -272,7 +318,7 @@ describe("events push cron and admin endpoints", () => {
       const message = { id, subject: "会议", from: { emailAddress: { address: "alice@example.test" } }, receivedDateTime: received };
       const post = (path: string, value?: unknown, bearer?: string) => admin("/admin/outlook/" + path, { method: "POST", body: JSON.stringify(value) }, bearer);
       let account = "owner-id", writes = 0, expired = false, refreshes = 0;
-      let writeStatus = 202;
+      let writeStatus = 202, rejectPostOnce = true;
       const posted: {url: string; body: unknown}[] = [];
       vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
         const request = new Request(input, init), url = new URL(request.url);
@@ -280,13 +326,15 @@ describe("events push cron and admin endpoints", () => {
           const form = await request.formData();
           if (form.get("grant_type") === "refresh_token") { refreshes++; expect(form.get("refresh_token")).toBe("synthetic-refresh"); }
           else expect(form.get("code_verifier")).toHaveLength(43);
-          return Response.json({ access_token: "synthetic-access", refresh_token: "synthetic-refresh", token_type: "Bearer", scope: "User.Read Mail.Read Mail.Send", expires_in: 3600 });
+          return Response.json({ access_token: "synthetic-access-" + refreshes, refresh_token: "synthetic-refresh", token_type: "Bearer",
+            scope: "User.Read https://graph.microsoft.com/Mail.Read HTTPS://GRAPH.MICROSOFT.COM/Mail.Send", expires_in: 3600 });
         }
         expect(url.origin).toBe("https://graph.microsoft.com");
-        expect(request.headers.get("Authorization")).toBe("Bearer synthetic-access");
+        expect(request.headers.get("Authorization")).toBe("Bearer synthetic-access-" + refreshes);
         if (url.pathname === "/v1.0/me") return Response.json({ id: account, mail: "owner@example.test" });
         expect(request.headers.get("Prefer")).toContain('IdType="ImmutableId"');
         if (request.method === "POST") {
+          if (rejectPostOnce) { rejectPostOnce = false; return new Response(null, {status:401}); }
           writes++; posted.push({ url: url.href, body: await request.json() });
           return new Response(null, {status: writeStatus});
         }
@@ -323,7 +371,7 @@ describe("events push cron and admin endpoints", () => {
       expect((await sql<{event_json:string}>("SELECT event_json FROM event_held")).map(row => JSON.parse(row.event_json))).toEqual([expect.objectContaining({source:"outlook", ref:id, title:"会议"})]);
       expect(JSON.stringify(await e.adminStatus())).not.toContain("?sync=");
       expect(await e.outlookRead(id)).toContain("原件正文");
-      await runInDurableObject(e, (_, state) => { state.storage.sql.exec("UPDATE outlook_grant SET expires=0"); });
+
       const mail = {to:"bob@example.test",subject:"会议",text:"收到",idempotencyKey:"outlook-send-1"};
       await Promise.allSettled([e.outlookSend(mail), e.outlookSend(mail)]);
       expect(writes).toBe(1); expect(refreshes).toBe(1);

@@ -16,10 +16,12 @@ const scopes = ["User.Read", "Mail.Read", "Mail.Send"];
 const Profile = Type.Object({ id: Type.String({ minLength: 1, maxLength: 100 }), mail: Type.Optional(Type.Union([Type.String(), Type.Null()])), userPrincipalName: Type.Optional(Type.String()) });
 type Grant = { account: string; address: string; client: string; secret: string; expires: number; since: number; reauth: number };
 
+export type OutlookAuthFailure = "outlook_reauthorize" | "outlook_permissions";
+
 export class OutlookAuth {
   private vault: TokenVault;
-  private refreshing?: Promise<string>;
-  constructor(private sql: SqlStorage, private env: Env) {
+  private refreshing?: { secret: string; token: Promise<string> };
+  constructor(private sql: SqlStorage, private env: Env, private onReauth: (code: OutlookAuthFailure) => void) {
     this.vault = new TokenVault(env.OAUTH_STORE_KEY);
     sql.exec(`CREATE TABLE IF NOT EXISTS outlook_login (id INTEGER PRIMARY KEY CHECK(id=1), state TEXT NOT NULL, verifier TEXT NOT NULL, expires INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS outlook_grant (id INTEGER PRIMARY KEY CHECK(id=1), account TEXT NOT NULL, address TEXT NOT NULL,
@@ -61,7 +63,7 @@ export class OutlookAuth {
     if (!r.ok && Check(Type.Object({ error: Type.Literal("invalid_grant") }), value)) throw new Error("outlook_reauthorize");
     if (!r.ok || !Check(Tokens, value) || value.token_type.toLowerCase() !== "bearer" || !value.expires_in) throw new Error("outlook_exchange");
     const granted = (value.scope ?? "").toLowerCase().split(/\s+/);
-    if (!scopes.every(scope => granted.includes(scope.toLowerCase()))) throw new Error("outlook_permissions");
+    if (!scopes.every(scope => granted.includes(scope.toLowerCase()) || granted.includes(graph + "/" + scope.toLowerCase()))) throw new Error("outlook_permissions");
     return value;
   }
   private encrypt(tokens: OAuthTokens, refresh: string, account: string) {
@@ -85,20 +87,36 @@ export class OutlookAuth {
     if (!changes.rowsWritten) throw new Error("outlook_account");
     return { address };
   }
-  access() { return this.refreshing ??= this.token().finally(() => { this.refreshing = undefined; }); }
-  private async token() {
+  async access(rejected?: string): Promise<string> {
     const row = this.row();
     if (!row || row.reauth || row.client !== this.client) throw new Error("outlook_reauthorize");
     const saved: {access:string;refresh:string} = JSON.parse(await this.vault.decrypt(row.secret, this.field(row.account)));
-    if (row.expires > Date.now() + 60_000) return saved.access;
+    const current = this.row();
+    if (current?.secret !== row.secret) return this.access(rejected);
+    if (current.reauth) throw new Error("outlook_reauthorize");
+    if (this.refreshing?.secret === row.secret) return this.refreshing.token;
+    if (saved.access !== rejected && current.expires > Date.now() + 60_000) return saved.access;
+    // 迟到的 401 仅使对应缓存失效。刷新失败后下次请求也不能再用这个 access token。
+    if (saved.access === rejected) this.sql.exec("UPDATE outlook_grant SET expires=0 WHERE secret=?", row.secret);
+    const token = this.refresh(row, saved.refresh).finally(() => {
+      if (this.refreshing?.token === token) this.refreshing = undefined;
+    });
+    this.refreshing = { secret: row.secret, token };
+    return token;
+  }
+  private async refresh(row: Grant, refresh: string): Promise<string> {
     try {
-      const tokens = await this.exchange({ grant_type: "refresh_token", refresh_token: saved.refresh });
-      const secret = await this.encrypt(tokens, tokens.refresh_token ?? saved.refresh, row.account);
-      this.sql.exec("UPDATE outlook_grant SET secret=?,expires=? WHERE secret=?", secret, Date.now() + tokens.expires_in! * 1000, row.secret);
+      const tokens = await this.exchange({ grant_type: "refresh_token", refresh_token: refresh });
+      const secret = await this.encrypt(tokens, tokens.refresh_token ?? refresh, row.account);
+      const updated = this.sql.exec("UPDATE outlook_grant SET secret=?,expires=? WHERE secret=?", secret, Date.now() + tokens.expires_in! * 1000, row.secret);
+      if (!updated.rowsWritten) return this.access();
       return tokens.access_token;
     } catch (error) {
-      if (error instanceof Error && ["outlook_reauthorize", "outlook_permissions"].includes(error.message))
+      if (this.row()?.secret !== row.secret) return this.access();
+      if (error instanceof Error && (error.message === "outlook_reauthorize" || error.message === "outlook_permissions")) {
         this.sql.exec("UPDATE outlook_grant SET reauth=1 WHERE secret=?", row.secret);
+        this.onReauth(error.message);
+      }
       throw error;
     }
   }

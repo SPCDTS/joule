@@ -37,7 +37,7 @@ npm run check
 3. 在「证书和密码」创建客户端密码。对目标 Worker 分别执行 `npx wrangler secret put OUTLOOK_CLIENT_ID --config wrangler.deploy.json` 和 `npx wrangler secret put OUTLOOK_CLIENT_SECRET --config wrangler.deploy.json`，按提示粘贴应用程序（客户端）ID 和密码的**值**。需要指定登录入口时，同样用 `wrangler secret put OUTLOOK_TENANT_ID --config wrangler.deploy.json` 设置。沿用当前 `OAUTH_STORE_KEY`。应用凭据齐全后，「管理 → 任务与事件 → 事件来源」显示 Outlook。
 4. 点击「连接 Outlook」，用希望作为发件人的账号登录并同意授权。返回管理台核对显示的发件地址。令牌加密保存在 EventsDO，重新授权限于最初绑定的账号。
 
-首次同步按绑定时间忽略历史邮件；已有 Cron 每五分钟拉取收件箱增量。可以在主人私聊中让 Joule 使用 Outlook 地址发新邮件，或回复最近提醒中的原件。暂停事件来源只暂停收信分诊。发信结果为「已受理」表示 Microsoft 已接受提交；结果待核实时先查该账号的「已发送邮件」。[增量同步](https://learn.microsoft.com/graph/delta-query-messages) · [Graph 发信](https://learn.microsoft.com/graph/api/user-sendmail)
+首次同步按绑定时间忽略历史邮件；已有 Cron 每五分钟拉取收件箱增量。可以在主人私聊中让 Joule 使用 Outlook 地址发新邮件，或回复最近提醒中的原件。暂停事件来源只暂停收信分诊。发信结果为「已受理」表示 Microsoft 已接受提交；结果待核实时先查该账号的「已发送邮件」。授权失效时，管理台会标记降级，并按主人告警设置投递提醒；重新授权后自动关闭对应告警。[增量同步](https://learn.microsoft.com/graph/delta-query-messages) · [Graph 发信](https://learn.microsoft.com/graph/api/user-sendmail)
 
 ## 凭据与 NapCat
 
