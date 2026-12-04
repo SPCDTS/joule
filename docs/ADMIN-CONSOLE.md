@@ -39,7 +39,7 @@
 | MCP 与设备 | `/admin/mcp/servers*`、`POST /admin/mcp/manage`、`POST /admin/mcp/:server/{login-link,logout,refresh}`、`GET/PUT /admin/mcp/access`、`GET /admin/mcp/approvals`、`POST /admin/mcp/approvals/:id/{approve,reject}` | 动态 MCP 服务、节点在线状态、会话授权与逐次审批 |
 | Cua 设备目录与分配 | `GET /admin/cua/devices`、`GET/PUT /admin/cua/grants` | 查看桥接状态、设备卡片与已有分配。写入时携带 `expectedRevision` 并替换指定会话的设备列表；删除已有分配时可离线操作。 |
 | Cloudflare 账户管理 | `GET /admin/cloudflare`、`POST /admin/cloudflare/start`、`POST /admin/cloudflare/complete`、`GET /admin/cloudflare/changes`、`POST /admin/cloudflare/changes/:id/{approve,reject}` | 查看账户授权及审核模型提交的资源变更 |
-| 工作区与媒体 | `GET /admin/threads/:thread/workspace[/file\|/children/:childId]`、`POST /admin/threads/:thread/workspace/{reset-runtime,merge}`、`POST /admin/threads/:key/sandbox/reset`、`POST/GET /media/assets/:scope[/:id]` | 持久工作区只读/下载/合并、容器停止与私有媒体 |
+| 工作区与媒体 | `GET /admin/threads/:thread/workspace`、`GET/DELETE /admin/threads/:thread/workspace/file?key=...`、`POST /admin/threads/:thread/workspace/reset-runtime`、`POST /admin/threads/:key/sandbox/reset`、`POST/GET /media/assets/:scope[/:id]` | `/scratch` 备份摘要与 `r2://` 持久对象查看/下载/删除、容器停止与私有媒体 |
 | Outlook 邮箱 | `POST /admin/outlook/start`、`POST /admin/outlook/complete` | 发起微软授权并绑定主人的发件地址 |
 
 ## 3. 代码结构与构建

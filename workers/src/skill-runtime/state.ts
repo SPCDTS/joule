@@ -3,8 +3,7 @@ import { Check } from "typebox/value";
 import { sha256 } from "../media/model";
 import { TokenVault } from "../mcp/crypto";
 import { legacyScopePrefix, scopePrefix } from "../media/repository";
-import type { RuntimeSnapshot, SandboxClient } from "../sandbox/client";
-import { relativeWorkPath } from "../sandbox/workspace";
+import { SKILL_STATE_ROOT, relativeSandboxPath, type RuntimeSnapshot, type SandboxClient } from "../sandbox/client";
 import {
   SKILL_MAX_OUTPUT_BYTES,
   SKILL_MAX_OUTPUT_FILES,
@@ -87,13 +86,13 @@ function parseStateManifest(value: unknown, skill: string, revision: string): Sk
   const paths = new Set<string>();
   let total = 0;
   for (const file of value.files) {
-    relativeWorkPath(file.path);
+    relativeSandboxPath(file.path);
     if (paths.has(file.path)) throw new Error("skill_state_corrupt");
     paths.add(file.path);
     total += file.bytes;
   }
   for (const dir of value.directories) {
-    relativeWorkPath(dir);
+    relativeSandboxPath(dir);
     if (paths.has(dir)) throw new Error("skill_state_corrupt");
     paths.add(dir);
   }
@@ -233,7 +232,9 @@ export class SkillStateManager {
     for (const file of snapshot.files) {
       if (file.bytes > SKILL_STATE_FILE_MAX_BYTES) throw new Error("workspace_quota");
       if (previousHashes.has(file.sha256)) continue;
-      const bytes = await this.deps.runtime.readBlob(`/work/state/${file.path}`);
+      const bytes = this.deps.runtime.readSkillStateBlob
+        ? await this.deps.runtime.readSkillStateBlob(file.path)
+        : await this.deps.runtime.readBlob(`${SKILL_STATE_ROOT}/${file.path}`);
       if (bytes.byteLength !== file.bytes || await sha256(bytes) !== file.sha256) throw new Error("blob_corrupt");
       const encrypted = await this.deps.vault.encryptBytes(bytes, blobIdentity(skill, file.sha256));
       await this.deps.bucket.put(`${prefix}/blobs/${file.sha256}`, encrypted);
@@ -296,7 +297,7 @@ export class SkillStateManager {
       const outputs: SkillRunOutputFile[] = [];
       let totalOutputBytes = 0;
       for (const out of res.outputs) {
-        const rel = relativeWorkPath(out.path);
+        const rel = relativeSandboxPath(out.path);
         totalOutputBytes += out.bytes;
         if (out.bytes > SKILL_MAX_OUTPUT_BYTES || totalOutputBytes > SKILL_MAX_OUTPUT_BYTES) throw new Error("output_limit");
         const data = await this.deps.runtime.readSkillOutBlob(rel);
@@ -351,7 +352,7 @@ export class SkillStateManager {
       const prepared: Array<{ rel: string; bytes: Uint8Array }> = [];
       let candidateTotal = current.totalBytes;
       for (const entry of input.files) {
-        const rel = relativeWorkPath(entry.path);
+        const rel = relativeSandboxPath(entry.path);
         if (seen.has(rel)) throw new Error("invalid_request");
         if (dirSet.has(rel) || current.files.some(file => rel.startsWith(file.path + "/"))) throw new Error("workspace_conflict");
         seen.add(rel);

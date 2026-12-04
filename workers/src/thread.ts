@@ -3,12 +3,13 @@ import { importFiles, incomingText, proves, reserveAgent, sendAgent, verifyMessa
 import { McpAdmin } from "./mcp/admin";
 import { openThreadRuntime, applyToolProfile, type Runtime } from "./thread/runtime";
 import { isWeb, isWebAdmin, profileOf, targetOf, type InboundRow, type ToolProfile } from "./thread/model";
-import { sandboxFailure, sandboxPath, SCRATCH_ROOT, workPath } from "./sandbox/client";
+import { sandboxFailure, sandboxPath, SCRATCH_ROOT } from "./sandbox/client";
+import { fileKey } from "./sandbox/object-files";
 import type { WorkspaceOperation } from "./sandbox/workspace";
 import { decodeFileRead } from "./sandbox/read";
 import { ProjectionPublisher, observeWrites } from "./requests/projection";
 import { MCP_POLICY_SCHEMA } from "./mcp/policy";
-import { createWorkspaceAdminApi, type WorkspaceAdminApi, type WorkspaceMergeInput } from "./sandbox/admin";
+import { createWorkspaceAdminApi, type WorkspaceAdminApi } from "./sandbox/admin";
 import type { Delivery, DeliverySource } from "./delivery";
 import { MediaRepository, gcMediaTickets, type AssetRef } from "./media/repository";
 import { type McpAuthority, type McpToolSelection } from "./mcp/access";
@@ -948,7 +949,12 @@ export class ThreadDO extends DurableObject<Env> {
         const task = input && await this.sandboxTaskForInput(input);
         if (input?.kind === "agent" && !task?.permissions.coding) return this.readAgentBlob(input, path);
         if (!task?.permissions.coding) throw new Error("agent_file_access_denied");
-        return this.env.SANDBOX.getByName(await this.namespace()).readBlob(path);
+        const sandbox = this.env.SANDBOX.getByName(await this.namespace());
+        if (path.startsWith("r2://")) {
+          const normalized = "r2://" + fileKey(path);
+          return { bytes: await sandbox.readObject(normalized), mime: "application/octet-stream", name: normalized.split("/").at(-1) ?? "file" };
+        }
+        return sandbox.readBlob(sandboxPath(path));
       },
     }, args, seed, undefined, ticket);
     await this.audit("agent_send", { to: args.to, messageId: receipt.messageId, status: receipt.status, files: receipt.files.length });
@@ -956,10 +962,10 @@ export class ThreadDO extends DurableObject<Env> {
   }
   private async readAgentBlob(input: InboundRow, path: string) {
     if (input.kind !== "agent" || input.session_generation !== await this.sessionGeneration()) throw new Error("agent_file_access_denied");
-    const normalized = workPath(path);
+    const normalized = "r2://" + fileKey(path);
     const allowed = await this.database.get("SELECT 1 FROM inbound,json_each(inbound.agent_files) WHERE inbound.kind='agent' AND inbound.session_generation=? AND json_each.value=? LIMIT 1", input.session_generation, normalized);
     if (!allowed) throw new Error("agent_file_access_denied");
-    return this.env.SANDBOX.getByName(await this.namespace()).readBlob(normalized);
+    return { bytes: await this.env.SANDBOX.getByName(await this.namespace()).readObject(normalized), mime: "application/octet-stream", name: normalized.split("/").at(-1) ?? "file" };
   }
   async agentChildNarrow(id: string): Promise<void> {
     if (!await this.agentChildAllowed(id)) throw new Error("agent_session_revoked");
@@ -984,7 +990,6 @@ export class ThreadDO extends DurableObject<Env> {
       if (existing) {
         if (existing.session_generation !== await this.sessionGeneration()) throw new Error("agent_session_revoked");
         if (existing.agent_hash !== hash) throw new Error("agent_message_conflict");
-        if (message.targetGeneration !== undefined && message.files.length) await this.env.SANDBOX.getByName(ns).retireAgentAttachments(message.id, message.files.length);
         return { messageId: message.id, status: "duplicate" as const, files: JSON.parse(existing.agent_files ?? "[]") as string[] };
       }
       const generation = await this.sessionGeneration();
@@ -1008,8 +1013,8 @@ export class ThreadDO extends DurableObject<Env> {
         await this.missions.bind(message.id, missionId);
         if (ownAccess?.sandboxTask) await this.sandboxTasks.bind(message.id, ownAccess.sandboxTask.id);
       }
-      const paths = await importFiles(this.env, message, async (path, bytes, operationId) => {
-        await this.env.SANDBOX.getByName(ns).writeFile(path, bytes, operationId, true);
+      const paths = await importFiles(this.env, message, async (path, bytes) => {
+        await this.env.SANDBOX.getByName(ns).writeObject(path, bytes);
       });
       await this.database.transaction(async tx => {
         await tx.run("INSERT INTO inbound(message_id,platform_message_id,user_id,self_id,text,received_at,status,chat_kind,chat_id,nickname,scope_name,kind,reply_channel,session_generation,when_busy,agent_from,agent_hash,agent_files,agent_authority,mission_id) VALUES(?,?,'',?,?,?,'queued',?,?,?,?,'agent',?,?,NULL,?,?,?,?,?)",
@@ -1017,7 +1022,6 @@ export class ThreadDO extends DurableObject<Env> {
           replyChannel, generation, message.from, hash, JSON.stringify(paths), agentAuthority, missionId);
         await this.armPump();
       });
-      if (message.targetGeneration !== undefined && message.files.length) await this.env.SANDBOX.getByName(ns).retireAgentAttachments(message.id, message.files.length);
       return { messageId: message.id, status: "accepted" as const, files: paths };
     });
   }
@@ -1350,14 +1354,27 @@ export class ThreadDO extends DurableObject<Env> {
     }
     if (!access?.capabilities.coding) return { isError: true, output: [{ type: "text", text: "delegation_denied" }] };
     const name = access.sandbox?.name ?? subagentName(await this.namespace(), id), sandbox = this.env.SANDBOX.getByName(name);
+    if (operation.kind === "read" && operation.path.startsWith("r2://")) {
+      try {
+        const file = decodeFileRead(await sandbox.readObject("r2://" + fileKey(operation.path)), operation);
+        if ("kind" in file) {
+          const image = { type: "image" as const, data: file.data, mimeType: file.mimeType };
+          return { output: [image], structuredOutput: { kind: "image", image } };
+        }
+        const text = JSON.stringify({ status: "committed", result: file });
+        return { output: [{ type: "text", text }], structuredOutput: { kind: "text", text } };
+      } catch (error) {
+        return { isError: true, output: [{ type: "text", text: sandboxFailure(error) }] };
+      }
+    }
     // 旧子任务沿用原资源目录；创建 subagent 不触发初始化或克隆。
     let op: WorkspaceOperation;
     try {
       op = operation.kind === "write"
-        ? { kind: "write", path: sandboxPath(operation.path, SCRATCH_ROOT), text: operation.content }
+        ? { kind: "write", path: sandboxPath(operation.path), text: operation.content }
         : operation.kind === "exec"
-          ? { kind: "exec", command: operation.command, cwd: sandboxPath(operation.cwd ?? SCRATCH_ROOT, SCRATCH_ROOT), timeoutMs: operation.timeoutMs }
-          : { ...operation, path: sandboxPath(operation.path, SCRATCH_ROOT) };
+          ? { kind: "exec", command: operation.command, cwd: sandboxPath(operation.cwd ?? SCRATCH_ROOT), timeoutMs: operation.timeoutMs }
+          : { ...operation, path: sandboxPath(operation.path) };
     } catch (error) {
       return { isError: true, output: [{ type: "text", text: sandboxFailure(error) }] };
     }
@@ -1384,23 +1401,27 @@ export class ThreadDO extends DurableObject<Env> {
     if (resourceId && !resource) throw new Error("delegation_denied");
     return this.env.SANDBOX.getByName(resource?.name ?? subagentName(scope, id));
   }
-  async subagentImportFile(id: string, path: string, bytes: Uint8Array, operationId?: string): Promise<void> {
-    const normalized = workPath(path);
-    if (!/^\/work\/agent-files\/[0-9a-f]{64}\/[0-9]+-/.test(normalized)) throw new Error("agent_file_access_denied");
-    // 收件方只等持久提交完成；跨 DO 只传成功或错误，避免把沙箱 RPC 回执转交给子会话。
-    await (await this.subagentAttachmentWorkspace(id)).writeFile(normalized, bytes, operationId, true);
-  }
-  async subagentRetireAttachments(id: string, messageId: string, count: number): Promise<void> {
-    await (await this.subagentAttachmentWorkspace(id)).retireAgentAttachments(messageId, count);
+  async subagentImportFile(id: string, path: string, bytes: Uint8Array): Promise<void> {
+    const normalized = "r2://" + fileKey(path);
+    if (!/^r2:\/\/agent-files\/[0-9a-f]{64}\/[0-9]+-/.test(normalized)) throw new Error("agent_file_access_denied");
+    await (await this.subagentAttachmentWorkspace(id)).writeObject(normalized, bytes);
   }
   async subagentReadBlob(id: string, path: string) {
-    const normalized = workPath(path), access = await this.subagentAccess(id);
-    if (access?.capabilities.coding) return (await this.subagentWorkspaceFiles(id)).readBlob(normalized);
+    const access = await this.subagentAccess(id);
+    if (access?.capabilities.coding) {
+      const sandbox = await this.subagentWorkspaceFiles(id);
+      if (path.startsWith("r2://")) {
+        const normalized = "r2://" + fileKey(path);
+        return { bytes: await sandbox.readObject(normalized), mime: "application/octet-stream", name: normalized.split("/").at(-1) ?? "file" };
+      }
+      return sandbox.readBlob(sandboxPath(path));
+    }
+    const normalized = "r2://" + fileKey(path);
     if (!await this.env.SUBAGENT.getByName(subagentName(await this.namespace(), id)).agentFileAllowed(normalized)) throw new Error("delegation_denied");
-    return (await this.subagentAttachmentWorkspace(id)).readBlob(normalized);
+    return { bytes: await (await this.subagentAttachmentWorkspace(id)).readObject(normalized), mime: "application/octet-stream", name: normalized.split("/").at(-1) ?? "file" };
   }
   async subagentWriteFile(id: string, path: string, content: string | Uint8Array, operationId?: string) {
-    const { bytes } = await (await this.subagentWorkspaceFiles(id)).writeFile(workPath(path), content, operationId);
+    const { bytes } = await (await this.subagentWorkspaceFiles(id)).writeFile(sandboxPath(path), content, operationId);
     return { bytes };
   }
   async subagentCreateOutputPrefix(id: string, prefix?: string) { return (await this.subagentWorkspaceFiles(id)).createOutputPrefix(prefix); }
@@ -1890,26 +1911,15 @@ export class ThreadDO extends DurableObject<Env> {
 
 
 
-  private async workspaceAdmin(thread:string):Promise<WorkspaceAdminApi>{
-    await this.initialize();await this.bindNamespace(thread);
+  private async workspaceAdmin(thread: string): Promise<WorkspaceAdminApi> {
+    await this.initialize(); await this.bindNamespace(thread);
     return createWorkspaceAdminApi({
-      authorize:async()=>{},
-      current:()=>this.env.SANDBOX.getByName(thread),
-      child:async id=>{
-        const row=await this.database.get<{origin_json:string;identity_json:string}>("SELECT origin_json,identity_json FROM subagents WHERE id=?",id);
-        if(!row||thread!=="owner")throw new Error("workspace_denied");
-        const origin=JSON.parse(row.origin_json) as SubagentOrigin,identity=JSON.parse(row.identity_json) as SubagentIdentity;
-        if(origin.generation!==await this.sessionGeneration()||!origin.capabilities?.coding||!identity.as?.owner)throw new Error("workspace_denied");
-        const idOfResource=origin.capabilities.sandboxId;
-        const resource=idOfResource===undefined ? null : await this.env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner").get(thread,idOfResource);
-        if(idOfResource!==undefined&&!resource)throw new Error("workspace_denied");
-        const sourceName=resource?.name ?? subagentName(thread,id);
-        return {sourceName,sandbox:this.env.SANDBOX.getByName(sourceName)};
-      },
+      authorize: async () => {},
+      sandbox: () => this.env.SANDBOX.getByName(thread),
     });
   }
-  async workspaceResetRuntime(thread:string){return (await this.workspaceAdmin(thread)).resetRuntime();}
-  async workspaceMergeChild(thread:string,input:WorkspaceMergeInput){return (await this.workspaceAdmin(thread)).mergeChild(input);}
+  async workspaceResetRuntime(thread: string) { return (await this.workspaceAdmin(thread)).resetRuntime(); }
+  async workspaceDeleteObject(thread: string, key: string) { return (await this.workspaceAdmin(thread)).remove({ key }); }
 
   private async collectAssets():Promise<void>{
     const ns=await this.namespace();

@@ -1,14 +1,16 @@
 import type { DirectoryBackupRecord } from "@cloudflare/sandbox";
 
 /** CF 运行时契约；实现使用官方 Files 与原生 Container.exec，不对外开放控制端口。 */
-export const WORK_ROOT = "/work";
 export const SCRATCH_ROOT = "/scratch";
 export const OUT_ROOT = "/out";
+export const SKILL_STATE_ROOT = "/opt/skill-state";
+export const SKILL_OUT_ROOT = "/opt/skill-out";
 export const EXEC_MAX_TIMEOUT_MS = 120_000;
 
 // 失败一律以这些分类码作为 Error.message 抛出；RPC 会保留 message，工具按它给模型说明。
 export const SANDBOX_FAILURES = ["sandbox_unavailable", "path_denied", "not_found", "is_directory", "not_a_directory", "binary_file", "too_large",
-  "output_limit", "skill_deps_install_failed", "workspace_sensitive_file",
+  "output_limit", "skill_deps_install_failed", "skill_package_changed",
+  "skill_markdown_missing", "skill_too_many_files", "skill_too_large", "file_too_large", "files_too_large", "skill_binary_file",
   "workspace_storage_unavailable", "workspace_quota", "persistence_failed", "operation_unknown", "operation_expired", "operation_conflict", "workspace_conflict", "blob_corrupt", "restore_incomplete", "offset_out_of_range", "edit_not_found", "edit_ambiguous", "edit_overlap", "permission_denied", "invalid_request", "sandbox_error"] as const;
 export type SandboxFailure = typeof SANDBOX_FAILURES[number];
 const known = (code: unknown): SandboxFailure => SANDBOX_FAILURES.find(item => item === code) ?? "sandbox_error";
@@ -33,41 +35,36 @@ export type FileEdit = { oldText: string; newText: string };
 export type DirEntry = { name: string; type: "file" | "dir" | "link" | "other"; size: number };
 export type SkillOutputMeta = { path: string; bytes: number; sha256: string };
 export type SkillExecResult = Omit<ExecResult, "outputs"> & { outputs: SkillOutputMeta[] };
+export type SkillDirFile = { path: string; bytes: number; sha256: string; text: string };
+export type SkillDirPackage = { files: SkillDirFile[]; packageHash: string };
 
-function normalizeInside(raw: string, baseRoot: string, allowedRoots: readonly string[]): string {
+export function relativeSandboxPath(raw: string): string {
+  const relative = raw.startsWith(`${SCRATCH_ROOT}/`) ? raw.slice(SCRATCH_ROOT.length + 1) : raw;
+  if (!relative || relative.length > 1024 || relative.includes("\\") || relative.includes("\0") || relative.startsWith("/") || relative.split("/").some(part => !part || part === "." || part === "..")) throw new Error("path_denied");
+  return relative;
+}
+
+/** 沙箱路径解析：仅允许 /scratch 与 /out，相对路径基于 /scratch。 */
+export function sandboxPath(raw: string): string {
   if (raw.includes("\0")) throw new Error("invalid_request");
   const parts: string[] = [];
-  for (const part of (raw.startsWith("/") ? raw : `${baseRoot}/${raw}`).split("/")) {
+  for (const part of (raw.startsWith("/") ? raw : `${SCRATCH_ROOT}/${raw}`).split("/")) {
     if (part === "" || part === ".") continue;
     if (part === "..") { if (!parts.pop()) throw new Error("path_denied"); continue; }
     parts.push(part);
   }
-  const path = "/" + parts.join("/");
-  if (!allowedRoots.some(root => path === root || path.startsWith(root + "/"))) throw new Error("path_denied");
-  return path;
+  const normalized = "/" + parts.join("/");
+  if (![SCRATCH_ROOT, OUT_ROOT].some(root => normalized === root || normalized.startsWith(root + "/"))) throw new Error("path_denied");
+  return normalized;
 }
 
-/** 模型路径按 /work 解析；词法上出了 /work 就不发给容器，固定本地助手再核验 realpath。 */
-export function workPath(raw: string): string {
-  return normalizeInside(raw, WORK_ROOT, [WORK_ROOT]);
-}
-
-/** 沙箱路径解析：允许 /scratch、/work、/out，默认相对路径基于 defaultRoot（默认为 /scratch）。 */
-export function sandboxPath(raw: string, defaultRoot: typeof SCRATCH_ROOT | typeof WORK_ROOT = SCRATCH_ROOT): string {
-  return normalizeInside(raw, defaultRoot, [SCRATCH_ROOT, WORK_ROOT, OUT_ROOT]);
-}
-
-/** 新建 .git、node_modules、.wrangler 等缓存只留在当前容器；旧清单已追踪的缓存继续保存。 */
 export interface SandboxClient {
-  snapshot(retainedPaths?: readonly string[]): Promise<RuntimeSnapshot>;
   readBlob(path: string): Promise<Uint8Array>;
-  restore(snapshot: RuntimeSnapshot, readBlob: (file: RuntimeFile) => Promise<Uint8Array>, base?: RuntimeSnapshot): Promise<void>;
-  backupDirectory?(snapshot: RuntimeSnapshot): Promise<DirectoryBackupRecord>;
-  restoreDirectory?(backup: DirectoryBackupRecord): Promise<void>;
+  readSkillDir?(path: string): Promise<SkillDirPackage>;
+  readSkillStateBlob?(relPath: string): Promise<Uint8Array>;
   backupScratch?(): Promise<DirectoryBackupRecord>;
   restoreScratch?(backup: DirectoryBackupRecord): Promise<void>;
   scratchFingerprint?(): Promise<ScratchStamp>;
-  scanOut?(): Promise<SkillOutputMeta[]>;
   readOutBlob?(path: string): Promise<Uint8Array>;
   clearOut?(): Promise<void>;
   restoreCachedDir?(cacheKey: string, targetDir: string): Promise<boolean>;

@@ -6,7 +6,7 @@ import { fauxProvider, fauxAssistantMessage, fauxToolCall, fauxText, type FauxRe
 import type { JsonObject } from "@earendil-works/pi-durable";
 import worker from "../src/index";
 import * as models from "../src/models";
-import { MediaRepository, scopePrefix } from "../src/media/repository";
+import { MediaRepository } from "../src/media/repository";
 import { sha256 } from "../src/media/model";
 import type { SubagentView } from "../src/subagent/parent";
 import { syncedView } from "./helpers";
@@ -97,16 +97,21 @@ export function admin(method: string, path: string, token: string | null = TOKEN
 }
 
 export async function seedPublishSkill(workspace = "owner") {
-  const sandbox = env.SANDBOX.getByName(workspace), current = await sandbox.files();
-  const texts = { "skills/example/SKILL.md": "---\nname: example\ndescription: 测试技能发布\n---\n读取 sources.md。", "skills/example/sources.md": "中文来源说明" };
-  const files = await Promise.all(Object.entries(texts).map(async ([path, text]) => {
-    const bytes = new TextEncoder().encode(text), digest = await sha256(bytes);
-    await env.ASSETS.put((await scopePrefix(current.workspace)) + "/workspace/blobs/" + digest, bytes);
-    return { path, sha256: digest, bytes: bytes.length, mime: "text/plain", mode: 420 };
-  }));
-  const result = await sandbox.importSnapshot({
-    expectedRevision: current.revision,
-    manifest: { ...current, files, directories: ["skills", "skills/example"], totalBytes: files.reduce((sum, file) => sum + file.bytes, 0) },
+  const body = "---\nname: example\ndescription: 测试技能发布\n---\n读取 sources.md。";
+  const sources = "中文来源说明";
+  const bodyBytes = new TextEncoder().encode(body);
+  const sourcesBytes = new TextEncoder().encode(sources);
+  const files = [
+    { path: "SKILL.md", bytes: bodyBytes.byteLength, sha256: await sha256(bodyBytes), text: body },
+    { path: "sources.md", bytes: sourcesBytes.byteLength, sha256: await sha256(sourcesBytes), text: sources },
+  ];
+  const packageHash = await sha256(new TextEncoder().encode(files.map(f => `${f.path}:${f.sha256}`).join("\n")));
+  const sandbox = env.SANDBOX.getByName(workspace);
+  await sandbox.writeObject("r2://skills/example/sources.md", sourcesBytes);
+  await runInDurableObject(sandbox, instance => {
+    const deps = (instance as any).workspace.deps;
+    Object.assign(deps, { runtimeReady: () => true, resetRuntime: async () => false });
+    deps.runtime.readSkillDir = async () => ({ packageHash, files });
   });
-  expect(result.ok).toBe(true);
+  return { packageHash, files };
 }

@@ -230,12 +230,4 @@ export class AgentReadView {
     const entries=rows.slice(0,ADMIN_PAGE_SIZE).map(row=>historyEntry(JSON.parse(row.record) as EntryRecord,format));
     return {entries,next:rows.length>ADMIN_PAGE_SIZE?historyCursor({after:entries.at(-1)!.id,order:"descending"}):undefined};
   }
-
-  async workspaceChild(thread: string,id: string) {
-    const row=await this.child(id);if(!row||thread!=="owner")throw new Error("workspace_denied");
-    const origin=JSON.parse(row.origin_json) as SubagentOrigin,identity=JSON.parse(row.identity_json) as SubagentIdentity;
-    const generation=(await this.database.get<{generation:number}>("SELECT generation FROM session_state WHERE id=1"))?.generation??0;
-    if(origin.generation!==generation||!origin.capabilities?.coding||!identity.as?.owner)throw new Error("workspace_denied");
-    return {sandboxId:origin.capabilities.sandboxId};
-  }
 }

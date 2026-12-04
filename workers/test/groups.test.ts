@@ -10,8 +10,7 @@ import { RegistryDO } from "../src/registry";
 import { ThreadDO } from "../src/thread";
 import { MCP_CONFIG } from "../src/mcp/config";
 import { MediaRepository, readMediaToken } from "../src/media/repository";
-import { WorkspaceManager } from "../src/sandbox/workspace";
-import type { SandboxClient } from "../src/sandbox/client";
+import { type SandboxClient } from "../src/sandbox/client";
 import { sha256 } from "../src/media/model";
 import { scriptedModel } from "./events-helpers";
 import { action, adminHealth, connect, event, input, reply, syncedView } from "./helpers";
@@ -188,38 +187,30 @@ describe("group coding", () => {
   const png = Uint8Array.from(atob(data), c => c.charCodeAt(0));
   const group = "group:200000001";
   const source = 'import { mkdir, writeFile } from "node:fs/promises"; const r = await fetch("https://shop.example.com/jersey.png"); if (!r.ok) throw Error(String(r.status)); await mkdir("out", {recursive:true}); await writeFile("out/jersey.png", new Uint8Array(await r.arrayBuffer()));';
-  const script = `text(await tools.write({path:"/work/download.mjs",content:${JSON.stringify(source)}})); text(await tools.bash({command:"node download.mjs",cwd:"/work"})); const result=await tools.read({path:"/work/out/jersey.png"}); image(result.image);`;
+  const script = `text(await tools.write({path:"/scratch/download.mjs",content:${JSON.stringify(source)}})); text(await tools.bash({command:"node download.mjs",cwd:"/scratch"})); const result=await tools.read({path:"out/jersey.png"}); image(result.image);`;
   
   // 仅替代容器边界；Thread、Code Mode、持久化、资产导出和 QQ 发送均走真实实现。
   // 实际脚本联网下载另由 sandbox-server.node.mjs 验证。
   async function installRuntime(scope: string) {
-    await runInDurableObject(env.SANDBOX.getByName(scope), (instance, state) => {
-      let files = new Map<string, Uint8Array>(), directories = new Set(["out"]), ready = false;
-      const relative = (path: string) => path.replace(/^\/work\//, "");
+    await runInDurableObject(env.SANDBOX.getByName(scope), instance => {
+      let files = new Map<string, Uint8Array>(), ready = false;
       const client: SandboxClient = {
-        async restore(snapshot, read) { files = new Map(await Promise.all(snapshot.files.map(async f => [f.path, await read(f)] as const))); directories = new Set(snapshot.directories); ready = true; },
-        async writeFile(path, text) { const bytes = typeof text === "string" ? new TextEncoder().encode(text) : text; files.set(relative(path), bytes); return { bytes: bytes.length }; },
-        async mkdir(path) { directories.add(relative(path)); },
+        async writeFile(path, text) { ready = true; const bytes = typeof text === "string" ? new TextEncoder().encode(text) : text; files.set(path, bytes); return { bytes: bytes.length }; },
+        async mkdir() { ready = true; },
         async remove() { throw Error("unused"); },
         async exec(command) {
+          ready = true;
           expect(command).toBe("node download.mjs");
-          expect(new TextDecoder().decode(files.get("download.mjs"))).toBe(source);
-          files.set("out/jersey.png", png);
+          expect(new TextDecoder().decode(files.get("/scratch/download.mjs"))).toBe(source);
+          files.set("/scratch/out/jersey.png", png);
           return { stdout: "downloaded", stderr: "", code: 0, timedOut: false, truncated: false };
         },
-        async readFile(path) { if (!files.has(relative(path))) throw Error("not_found"); return { kind: "image", data, mimeType: "image/png" }; },
-        async readBlob(path) { const bytes = files.get(relative(path)); if (!bytes) throw Error("not_found"); return bytes; },
-        async snapshot() {
-          const entries = await Promise.all([...files].map(async ([path, bytes]) => ({ path, bytes: bytes.length, sha256: await sha256(bytes), mime: path.endsWith(".png") ? "image/png" : "text/javascript", mode: 420 })));
-          return { files: entries, directories: [...directories], totalBytes: entries.reduce((n, f) => n + f.bytes, 0) };
-        },
+        async readFile(path) { if (!files.has(path)) throw Error("not_found"); return { kind: "image", data, mimeType: "image/png" }; },
+        async readBlob(path) { const bytes = files.get(path); if (!bytes) throw Error("not_found"); return bytes; },
         async list() { return []; },
         async editFile() { throw Error("unused"); },
       };
-      Object.defineProperty(instance, "workspace", { value: new WorkspaceManager({
-        workspace: "workspace:" + state.id.toString(), storage: state.storage, bucket: env.ASSETS, runtime: client,
-        runtimeReady: () => ready, resetRuntime: async () => { ready = false; files.clear(); },
-      }) });
+      Object.assign((instance as any).workspace.deps, { runtime: client, runtimeReady: () => ready, resetRuntime: async () => { ready = false; files.clear(); } });
     });
   }
   function inspectThenSend() {
@@ -266,10 +257,9 @@ describe("group coding", () => {
       reply(socket, sent.echo);
       expect(await run).toEqual({ status: "done" });
       expect(seen.images).toContain(data);
-      expect((await env.SANDBOX.getByName(group).readBlob("out/jersey.png")).bytes).toEqual(png);
       expect(await env.SANDBOX.getByName(group).readObject(seen.saved[0]!)).toEqual(png);
       for (const scope of ["owner", "group:200000002"]) {
-        await runInDurableObject(env.SANDBOX.getByName(scope), async instance => { if (!(instance instanceof SandboxDO)) throw Error("expected SandboxDO"); await expect(instance.readBlob("out/jersey.png")).rejects.toThrow("not_found"); });
+        await runInDurableObject(env.SANDBOX.getByName(scope), async instance => { if (!(instance instanceof SandboxDO)) throw Error("expected SandboxDO"); await expect(instance.readObject(seen.saved[0]!)).rejects.toThrow("not_found"); });
         await expect(new MediaRepository({ bucket: env.ASSETS, scope }).get(asset.ref.id)).rejects.toThrow("asset_not_found");
       }
     });

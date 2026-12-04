@@ -2,13 +2,13 @@
 
 ## 技能发布
 
-技能修改先保存到 `/work` 持久工作区，再检查固定版本并发布：
+技能修改先保存到 `/scratch` 工作台目录，再检查目录摘要并发布：
 
 ```javascript
-const check = await tools.skill_inspect({ path: "/work/out/cs2-news-brief" });
+const check = await tools.skill_inspect({ path: "/scratch/cs2-news-brief" });
 text(await tools.skill_publish({
-  path: "/work/out/cs2-news-brief",
-  workspaceRevision: check.workspaceRevision,
+  path: "/scratch/cs2-news-brief",
+  packageHash: check.packageHash,
   expectedRevision: check.expectedRevision,
 }));
 ```
@@ -31,7 +31,7 @@ text(await tools.skill_publish({
 node collect_feed.mjs reddit \
   --start '2026-11-09T09:00:00+08:00' \
   --cutoff '2026-11-10T09:00:00+08:00' \
-  --out /work/out/news-runs/2026-11-10-reddit.json
+  --out /scratch/news-runs/2026-11-10-reddit.json
 ```
 
 同一个窗口重跑同一命令会读取已有进度；下一期使用新的输出文件。每成功取得一页即保存条目、时间范围和游标，按 ID 去重。一个任务内由父 agent 负责同一来源的采集，避免父子任务重复抓取；跨工作区的输出不能假定共享。

@@ -51,7 +51,7 @@ import type { ParentSubagents, SubagentCaller } from '../subagent/parent';
 import type { SandboxTask } from '../sandbox/task-access';
 import { createCodingExtension, sandboxResourceTools } from '../tools/coding';
 import { decodeFileRead } from '../sandbox/read';
-import { workPath } from '../sandbox/client';
+import { fileKey } from '../sandbox/object-files';
 import { objectFileTools } from '../tools/object-files';
 import { workspaceExecutionEnv } from '../sandbox/execution-env';
 import { canManageControlPlane, canOrchestrateSubagents, canUseMedia, canUseSkillRuntime, canUseSteps, type PolicyPrincipal } from "../auth/policy";
@@ -320,8 +320,8 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
     sandbox: workspaceFor,
     readWorkspace: async ({ workspace, path, ...options }, api, context) => {
       if (!await ownerTaskAllowed(api, context)) throw new Error("permission_denied");
-      const file = await host.env.SANDBOX.getByName(workspace).readBlob(workPath(path));
-      return decodeFileRead(file.bytes, options);
+      const bytes = await host.env.SANDBOX.getByName(workspace).readObject("r2://" + fileKey(path));
+      return decodeFileRead(bytes, options);
     },
     record: (kind, detail) => host.audit(kind, detail),
   }));
@@ -431,7 +431,7 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
       if (!await codingAllowed(api, c)) throw new Error("permission_denied");
       const store = host.env.SANDBOX.getByName(memory.ns);
       if (path.startsWith("r2://")) await store.writeObject(path, bytes);
-      else await store.writeFile(path, bytes, undefined, true);
+      else await store.writeFile(path, bytes);
     },
     allowed: async (api, c, kind) => {
       const principal = await host.policyPrincipal(await host.currentInput(harness, api, api.conversationId, c));

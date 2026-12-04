@@ -89,16 +89,16 @@ describe("agent communication core", () => {
     it("sends text and a received file only to the local QQ user route, sharing one two-send budget", async () => {
       await seed("owner", input(1, "owner", 10000001));
       await seed(group, input(2, "member", 10000003, 200000001));
-      await env.SANDBOX.getByName("owner").writeFile("/work/report.txt", new TextEncoder().encode("report"), undefined, true);
-      await env.SANDBOX.getByName(group).writeFile("/work/private.txt", new TextEncoder().encode("not received"), undefined, true);
+      await env.SANDBOX.getByName("owner").writeObject("r2://report.txt", new TextEncoder().encode("report"));
+      await env.SANDBOX.getByName(group).writeObject("r2://private.txt", new TextEncoder().encode("not received"));
       const deliverySeed = "local-qq-report";
-      const path = "/work/agent-files/" + messageId("owner", "0:" + deliverySeed).slice(6) + "/0-report.txt";
+      const path = "r2://agent-files/" + messageId("owner", "0:" + deliverySeed).slice(6) + "/0-report.txt";
       const privateImage = await new MediaRepository({ bucket: env.ASSETS, scope: group }).put({
         bytes: Uint8Array.of(137,80,78,71,13,10,26,10), name: "local.png", kind: "image",
       });
       const seen = scriptedModel([
         { name: "send_message", args: { text: "wrong group", target: "qq:group:200000002" } },
-        { name: "send_file", args: { path: "/work/private.txt" } },
+        { name: "send_file", args: { path: "r2://private.txt" } },
         { name: "send_message", args: { text: "refresh_token=synthetic-test-value" } },
         { name: "send_message", args: { text: "", images: [privateImage.id] } },
         { name: "send_message", args: { text: "result ready" } },
@@ -106,7 +106,7 @@ describe("agent communication core", () => {
         { name: "send_message", args: { text: "extra" } },
       ]);
       const { socket, frames } = await connect(sockets);
-      expect((await send("owner", {to:group, text:"report", files:["/work/report.txt"]}, deliverySeed)).files).toEqual([path]);
+      expect((await send("owner", {to:group, text:"report", files:["r2://report.txt"]}, deliverySeed)).files).toEqual([path]);
       const message = await action(frames);
       expect(message.params).toMatchObject({ group_id:"200000001", message:[{type:"text",data:{text:"result ready"}}] });
       reply(socket, message.echo);

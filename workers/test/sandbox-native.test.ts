@@ -18,7 +18,7 @@ describe("sandbox native files and container", () => {
   const encoder = new TextEncoder();
   afterEach(async () => { await reset(); vi.restoreAllMocks(); });
   function fixture() {
-    const contents = new Map<string, Uint8Array>(), directories = new Set(["/work"]);
+    const contents = new Map<string, Uint8Array>(), directories = new Set(["/scratch", "/out"]);
     const calls: { command: string[]; input: unknown; options: ContainerExecOptions | undefined }[] = [];
     let helperResult: unknown = undefined, disconnected = false;
     const container: NativeContainer = {
@@ -29,10 +29,9 @@ describe("sandbox native files and container", () => {
         calls.push({ command, input, options });
         let result: unknown = helperResult;
         if (result === undefined && input && typeof input === "object" && "path" in input && typeof input.path === "string") {
-          result = input.path.startsWith("/work/escape") ? { error: "path_denied" } : input.path;
+          result = input.path.startsWith("/scratch/escape") ? { error: "path_denied" } : input.path;
         }
-        if (result === undefined && command.at(-1) === "restore") result = { restored: true };
-        if (result === undefined && command.at(-1) === "snapshot") result = { files: [], directories: [], totalBytes: 0 };
+        if (result === undefined && command.at(-1) === "readSkillDir") result = { packageHash: "h1", files: [] };
         if (result === undefined && command.at(-1) === "exec") result = { stdout: "ok\n", stderr: "", code: 0, timedOut: false, truncated: false };
         return { stdin: null, stdout: null, stderr: null, pid: 1, isPty: false, exitCode: Promise.resolve(0), kill() {}, resize() {},
           async output() { return { stdout: await new Blob([JSON.stringify(result)]).arrayBuffer(), stderr: new ArrayBuffer(0), exitCode: 0 }; } };
@@ -59,55 +58,45 @@ describe("sandbox native files and container", () => {
   }
   
   describe("官方 Files 与原生 Container 适配器", () => {
-    it("二进制写入保留子视图边界，目录操作仍受 /work 与 realpath 限制", async () => {
+    it("二进制写入保留子视图边界，目录操作受 /scratch /out 与 realpath 限制", async () => {
       const f = fixture(), bytes = new Uint8Array([10, 0, 255, 128, 20]).subarray(1, 4);
       expect(await f.client.writeFile(".codemode/out/image.png", bytes)).toEqual({ bytes: 3 });
       expect(await f.client.readBlob(".codemode/out/image.png")).toEqual(new Uint8Array([0, 255, 128]));
       await f.client.mkdir(".codemode/empty");
-      expect(f.nativeFiles.mkdir).toHaveBeenCalledWith("/work/.codemode/empty", { recursive: true, user: "1000:1000" });
+      expect(f.nativeFiles.mkdir).toHaveBeenCalledWith("/scratch/.codemode/empty", { recursive: true, user: "1000:1000" });
       await f.client.remove(".codemode/empty");
-      expect(f.nativeFiles.remove).toHaveBeenCalledWith("/work/.codemode/empty", { recursive: true, force: true, user: "1000:1000" });
-      await expect(f.client.remove("/work")).rejects.toThrow("path_denied");
+      expect(f.nativeFiles.remove).toHaveBeenCalledWith("/scratch/.codemode/empty", { recursive: true, force: true, user: "1000:1000" });
+      await expect(f.client.remove("/scratch")).rejects.toThrow("path_denied");
       await expect(f.client.mkdir("escape/out")).rejects.toThrow("path_denied");
-    });
-    it("备份暂存清理失败时保留归档结果或原始错误", async () => {
-      const f = fixture(), record = { id: crypto.randomUUID(), size: 10, dir: "/work", sha256: "a".repeat(64), format: "tar+zstd/1" as const };
-      f.result("/tmp/cs-backup-test/work"); // discardBackup 返回无效回执，模拟容器退出。
-      const backup = vi.fn().mockResolvedValueOnce(record).mockRejectedValueOnce(new Error("provider_failed"));
-      const client = nativeSandboxClient({ container: async () => f.container, backup: async () => ({ backup, restore: vi.fn() }) });
-      const snapshot = { files: [], directories: [], totalBytes: 0 };
-      await expect(client.backupDirectory!(snapshot)).resolves.toEqual(record);
-      await expect(client.backupDirectory!(snapshot)).rejects.toThrow("provider_failed");
-      expect(f.calls.map(call => call.command.at(-1))).toEqual(["stageBackup", "discardBackup", "stageBackup", "discardBackup"]);
     });
     it("原生 stdin 传递参数，文件读写使用 uid/gid 1000，返回 UTF-8 字节数", async () => {
       const f = fixture();
       expect(await f.client.writeFile("out/report.md", "中文\r\n第二行")).toEqual({ bytes: 17 });
-      expect(f.nativeFiles.mkdir).toHaveBeenCalledWith("/work/out", { recursive: true, user: "1000:1000" });
-      expect(f.nativeFiles.writeFile).toHaveBeenCalledWith("/work/out/report.md", "中文\r\n第二行", { user: "1000:1000" });
+      expect(f.nativeFiles.mkdir).toHaveBeenCalledWith("/scratch/out", { recursive: true, user: "1000:1000" });
+      expect(f.nativeFiles.writeFile).toHaveBeenCalledWith("/scratch/out/report.md", "中文\r\n第二行", { user: "1000:1000" });
       expect(await f.client.readFile("out/report.md", { offset: 2, limit: 1 })).toEqual({ text: "第二行", startLine: 2, endLine: 2, totalLines: 2 });
-      expect(f.calls[0]).toMatchObject({ command: ["/usr/local/bin/node", "/opt/sandbox/runtime.mjs", "resolve"], input: { path: "/work/out/report.md" } });
+      expect(f.calls[0]).toMatchObject({ command: ["/usr/local/bin/node", "/opt/sandbox/runtime.mjs", "resolve"], input: { path: "/scratch/out/report.md" } });
       await expect(f.client.readFile("out/report.md", { offset: 3 })).rejects.toThrow("offset_out_of_range");
       await expect(f.client.readFile("missing.txt")).rejects.toThrow("not_found");
     });
     it("edit 保留中文、UTF-8 BOM 与 CRLF，拒绝歧义或重叠且不改原文", async () => {
       const f = fixture(), original = "\uFEFF中文 alpha beta gamma beta\r\n第二行\r\n";
-      f.contents.set("/work/a.md", encoder.encode(original));
+      f.contents.set("/scratch/a.md", encoder.encode(original));
       expect(await f.client.editFile("a.md", [{ oldText: "alpha", newText: "甲" }, { oldText: "gamma", newText: "丙" }])).toEqual({ replaced: 2 });
-      const changed = new TextDecoder("utf-8", { ignoreBOM: true, fatal: false }).decode(f.contents.get("/work/a.md"));
+      const changed = new TextDecoder("utf-8", { ignoreBOM: true, fatal: false }).decode(f.contents.get("/scratch/a.md"));
       expect(changed).toBe("\uFEFF中文 甲 beta 丙 beta\r\n第二行\r\n");
       await expect(f.client.editFile("a.md", [{ oldText: "beta", newText: "乙" }])).rejects.toThrow("edit_ambiguous");
       await expect(f.client.editFile("a.md", [{ oldText: "甲 beta", newText: "一" }, { oldText: "beta 丙", newText: "二" }])).rejects.toThrow("edit_overlap");
       await expect(f.client.editFile("a.md", [{ oldText: "missing", newText: "" }])).rejects.toThrow("edit_not_found");
-      expect(new TextDecoder("utf-8", { ignoreBOM: true, fatal: false }).decode(f.contents.get("/work/a.md"))).toBe(changed);
+      expect(new TextDecoder("utf-8", { ignoreBOM: true, fatal: false }).decode(f.contents.get("/scratch/a.md"))).toBe(changed);
     });
     it("图片按真实字节返回，普通二进制拒绝文本读取，目录保留链接类型", async () => {
       const f = fixture(), png = new Uint8Array([137,80,78,71,13,10,26,10,0,255]);
-      f.contents.set("/work/image.png", png); f.contents.set("/work/binary.bin", new Uint8Array([0,1])); f.contents.set("/work/report.md", encoder.encode("中文"));
+      f.contents.set("/scratch/image.png", png); f.contents.set("/scratch/binary.bin", new Uint8Array([0,1])); f.contents.set("/scratch/report.md", encoder.encode("中文"));
       expect(await f.client.readFile("image.png")).toEqual({ kind: "image", data: "iVBORw0KGgoA/w==", mimeType: "image/png" });
       await expect(f.client.readFile("binary.bin")).rejects.toThrow("binary_file");
       expect(await f.client.readBlob("image.png")).toEqual(png);
-      expect(await f.client.list("/work")).toEqual([{ name: "report.md", type: "file", size: 6 }, { name: "link", type: "link", size: 0 }]);
+      expect(await f.client.list("/scratch")).toEqual([{ name: "report.md", type: "file", size: 6 }, { name: "link", type: "link", size: 0 }]);
     });
     it("词法路径与 realpath 两道边界拒绝逃逸，原生失联或非法回包不冒充结果", async () => {
       const f = fixture();
@@ -122,25 +111,18 @@ describe("sandbox native files and container", () => {
       const f = fixture(), command = "printf '中文'; exit 7";
       f.result({ stdout: "中文", stderr: "", code: 7, timedOut: false, truncated: false });
       expect(await f.client.exec(command, { cwd: "out", timeoutMs: 200000 })).toMatchObject({ stdout: "中文", code: 7 });
-      expect(f.calls[0]).toMatchObject({ command: ["/usr/local/bin/node", "/opt/sandbox/runtime.mjs", "exec"], input: { command, cwd: "/work/out", timeoutMs: 120000 }, options: { user: "0:0", cwd: "/work" } });
+      expect(f.calls[0]).toMatchObject({ command: ["/usr/local/bin/node", "/opt/sandbox/runtime.mjs", "exec"], input: { command, cwd: "/scratch/out", timeoutMs: 120000 }, options: { user: "0:0", cwd: "/scratch" } });
       expect(f.calls[0].options?.signal).toBeInstanceOf(AbortSignal);
     });
-    it("恢复走 Files 二进制 staging，助手校验后提交，最后删除临时目录", async () => {
-      const f = fixture(), bytes = new Uint8Array([0,255,7]);
-      f.result({ restored: true });
-      const snapshot = { files: [{ path: "old/node_modules/data.bin", bytes: 3, sha256: await sha256(bytes), mime: "application/octet-stream", mode: 420 }], directories: ["empty"], totalBytes: 3 };
-      await f.client.restore(snapshot, async () => bytes);
-      const stage = f.calls[0].input;
-      expect(stage).toMatchObject({ snapshot });
-      expect(f.nativeFiles.writeFile).toHaveBeenCalledWith(expect.stringMatching(/^\/tmp\/sandbox-import-[a-f0-9-]+\/old\/node_modules\/data.bin$/), bytes, { user: "1000:1000" });
-      expect(f.nativeFiles.remove).toHaveBeenCalledWith(expect.stringMatching(/^\/tmp\/sandbox-import-[a-f0-9-]+$/), { recursive: true, force: true, user: "1000:1000" });
-      const fetchBlob = vi.fn(async () => bytes);
-      await f.client.restore(snapshot, fetchBlob, snapshot);
-      expect(fetchBlob).not.toHaveBeenCalled();
-      expect(f.calls.at(-1)?.input).toMatchObject({ reuse: ["old/node_modules/data.bin"] });
-      f.result({ files: [], directories: [], totalBytes: 0 });
-      await f.client.snapshot(["old/node_modules/data.bin"]);
-      expect(f.calls.at(-1)?.input).toEqual({ retainedPaths: ["old/node_modules/data.bin"] });
+    it("readSkillDir 返回有效技能包并透传全部 6 类 Skill 校验错误码", async () => {
+      const f = fixture();
+      const hash = await sha256("hello");
+      f.result({ packageHash: hash, files: [{ path: "SKILL.md", bytes: 5, sha256: hash, text: "hello" }] });
+      await expect(f.client.readSkillDir!("/scratch/skills/demo")).resolves.toMatchObject({ packageHash: hash });
+      for (const code of ["skill_markdown_missing", "skill_too_many_files", "skill_too_large", "file_too_large", "files_too_large", "skill_binary_file"]) {
+        f.result({ error: code });
+        await expect(f.client.readSkillDir!("/scratch/skills/demo")).rejects.toThrow(code);
+      }
     });
     it("SandboxDO 按需启动原生容器，复用回执，执行失联立即销毁且不重放", async () => {
       const f = fixture(), state = { running: false, starts: 0, destroyed: 0, idle: [] as number[] };

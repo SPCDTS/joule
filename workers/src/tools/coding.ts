@@ -6,9 +6,10 @@ import { Check } from "typebox/value";
 import type { SandboxDO } from "../sandbox/do";
 import { CreateResourceSchema, ResourceIdSchema, ResourceListSchema, SandboxResourceSchema } from "../sandbox/resources";
 import { CLOUDFLARE_INSTRUCTIONS, CLOUDFLARE_RESOURCE_INSTRUCTIONS } from "../sandbox/registration";
-import { EXEC_MAX_TIMEOUT_MS, OUT_ROOT, SCRATCH_ROOT, WORK_ROOT, sandboxFailure, sandboxPath, type SandboxFailure, type ReadResult } from "../sandbox/client";
+import { EXEC_MAX_TIMEOUT_MS, OUT_ROOT, SCRATCH_ROOT, sandboxFailure, sandboxPath, type SandboxFailure, type ReadResult } from "../sandbox/client";
+import { decodeFileRead } from "../sandbox/read";
 
-export type SandboxApi = Pick<SandboxDO, "exec" | "readFile" | "writeFile" | "editFile">;
+export type SandboxApi = Pick<SandboxDO, "exec" | "readFile" | "writeFile" | "editFile" | "readObject">;
 type WorkspaceReadInput = NonNullable<Parameters<SandboxApi["readFile"]>[1]> & { workspace: string; path: string };
 export type CodingAuditKind = "coding_exec" | "coding_read" | "coding_write" | "coding_edit";
 export type CodingDeps = {
@@ -27,24 +28,30 @@ export type CodingDeps = {
 const DEFAULT_TIMEOUT_S = 60;
 const FAILURES: Record<SandboxFailure, string> = {
   workspace_storage_unavailable: "持久资产存储未配置；不能继续写入。",
-  workspace_quota: "工作区快照或 /scratch 归档超出配额：持久 /work 单文件最多 10MiB、新增写入上限 10MiB（已有大工作区允许删减）且不能含符号链接；/scratch 非缓存内容最多 32MiB、5000 个文件；临时大文件或大下载请改放 /tmp，大交付物放 /out 或 r2://；容器已重置，本次未提交变更已丢弃。",
-  workspace_sensitive_file: "禁止将凭据、私钥或状态数据库（如 .env、*.pem、*.sqlite3）明文写入持久 /work；临时文件放 /scratch 或 /tmp，长期登录态请使用加密 skill-state。",
+  workspace_quota: "操作被拒绝：/scratch 归档单次非缓存内容最多 32MiB / 5000 个文件且禁符号链接（写入单文件上限 10MiB）；临时大文件、下载或含软链目录请放 /tmp，大交付物放 /out 或 r2://；容器已重置，未提交变更已丢弃。",
   persistence_failed: "命令已执行，但持久化失败；文件变更未确认，不能当作成功，也不要盲目重跑有副作用的命令。",
   operation_unknown: "命令结果不确定，系统不会自动重新运行；请先检查外部副作用与已提交文件。",
   operation_expired: "该操作早已执行，详细结果已过期；不会重新运行。",
   operation_conflict: "同一个操作ID不能执行不同参数。",
-  workspace_conflict: "工作区版本已改变，请重新查看版本后合并。",
-  blob_corrupt: "持久文件校验失败，工作区未提交。",
-  restore_incomplete: "工作区恢复尚未完成，不能执行命令。",
+  workspace_conflict: "工作区状态冲突，请重试。",
+  blob_corrupt: "文件校验失败，操作未提交。",
+  restore_incomplete: "沙箱恢复尚未完成，不能执行命令。",
   sandbox_unavailable: "沙箱容器暂时起不来，请稍后再试；一直不行就告诉主人。",
-  path_denied: `路径只能在 ${SCRATCH_ROOT}、${WORK_ROOT} 或 ${OUT_ROOT} 下，也不能经符号链接指到外面。`,
+  path_denied: `路径只能在 ${SCRATCH_ROOT} 或 ${OUT_ROOT} 下，也不能经符号链接指到外面。`,
   not_found: "文件或目录不存在。",
   is_directory: "这是目录；用 bash 的 ls 查看。",
   not_a_directory: "工作目录不存在或不是目录。",
   binary_file: "这是非图片二进制文件；可以用 bash（file、xxd 等）查看。",
   too_large: "文件超过 10 MiB；用 bash 的 head、tail、grep 分段查看。",
-  output_limit: "技能输出超出限制（最多 5 个文件、总计 8 MiB）。",
+  output_limit: "输出超出限制。",
   skill_deps_install_failed: "技能 npm 依赖安装失败。",
+  skill_package_changed: "技能目录内容自 inspect 后发生变化，请重新调用 skill_inspect 后再发布。",
+  skill_markdown_missing: "技能目录缺少 SKILL.md。",
+  skill_too_many_files: "技能目录文件数超过上限。",
+  skill_too_large: "SKILL.md 超过大小上限。",
+  file_too_large: "技能附件超过单文件大小上限。",
+  files_too_large: "技能附件总大小超过上限。",
+  skill_binary_file: "技能目录仅允许 UTF-8 文本文件，禁止二进制或 NUL 字节。",
   offset_out_of_range: "offset 超过了文件总行数。",
   edit_not_found: "有一处 oldText 在文件里找不到；先 read 确认原文（含空白与缩进）。",
   edit_ambiguous: "有一处 oldText 在文件里出现不止一次；带上更多上下文让它唯一。",
@@ -129,11 +136,11 @@ export function createCodingExtension(deps: CodingDeps) {
   const tools = [
     codingTool(deps, {
       name: "read", kind: "coding_read", replay: "safe", structuredOutputSchema: SandboxReadOutput,
-      description: `Read a text file or image in the sandbox. Images return structured image content for image(result.image). Text output is truncated to 2000 lines or 50KB (whichever is hit first). Use offset/limit for large files. When you need the full file, continue with offset until complete. Relative paths resolve against ${SCRATCH_ROOT} (task scratchpad); use /work/... for explicit long-term files. Owner conversations may set workspace to group:<id> to read that group's committed /work files without starting its container; omit it to read the current sandbox.`,
+      description: `Read a text file or image in the sandbox or private R2 storage. Images return structured image content for image(result.image). Text output is truncated to 2000 lines or 50KB (whichever is hit first). Use offset/limit for large files. Relative paths resolve against ${SCRATCH_ROOT}; pass r2://... to read durable private objects without booting a container. Owner conversations may set workspace to group:<id> to read that group's r2:// object without starting its container; omit it for the current sandbox.`,
       parameters: Type.Object({
         ...sandboxTarget,
-        path: Type.String({ minLength: 1, description: `Path to the file to read (relative to ${SCRATCH_ROOT} or absolute)` }),
-        workspace: Type.Optional(Type.String({ pattern: "^group:[1-9][0-9]{0,19}$", description: "Owner-only target group workspace; omitted means the current workspace" })),
+        path: Type.String({ minLength: 1, description: `Path to the file to read (relative to ${SCRATCH_ROOT}, absolute under ${SCRATCH_ROOT}/${OUT_ROOT}, or r2://...)` }),
+        workspace: Type.Optional(Type.String({ pattern: "^group:[1-9][0-9]{0,19}$", description: "Owner-only target group workspace (for r2:// objects); omitted means the current sandbox" })),
         offset: Type.Optional(Type.Integer({ minimum: 1, description: "Line number to start reading from (1-indexed)" })),
         limit: Type.Optional(Type.Integer({ minimum: 1, description: "Maximum number of lines to read" })),
       }, { additionalProperties: false }),
@@ -143,20 +150,22 @@ export function createCodingExtension(deps: CodingDeps) {
         const attachment = await deps.readFile?.({ path, workspace, sandboxId, offset, limit }, api, context);
         const file = attachment ?? (workspace !== undefined && deps.readWorkspace
           ? await deps.readWorkspace({ workspace, path, offset, limit }, api, context)
-          : await sandbox.readFile(sandboxPath(path, SCRATCH_ROOT), { offset, limit }));
+          : path.startsWith("r2://")
+            ? decodeFileRead(await sandbox.readObject(path), { offset, limit })
+            : await sandbox.readFile(sandboxPath(path), { offset, limit }));
         return { result: readToolResult(file) };
       },
     }),
     codingTool(deps, {
       name: "write", kind: "coding_write", replay: "safe",
-      description: `Write content to a file in the sandbox. Relative paths resolve against ${SCRATCH_ROOT} (48h task scratchpad); write /work/... for long-term assets. Creates parent directories automatically.`,
+      description: `Write content to a file in the sandbox (${SCRATCH_ROOT} or ${OUT_ROOT}). Relative paths resolve against ${SCRATCH_ROOT} (48h task scratchpad); use r2_write for permanent single files. Creates parent directories automatically.`,
       parameters: Type.Object({
         ...sandboxTarget,
-        path: Type.String({ minLength: 1, description: `Path to the file to write (relative to ${SCRATCH_ROOT} or absolute)` }),
+        path: Type.String({ minLength: 1, description: `Path to the file to write (relative to ${SCRATCH_ROOT} or under ${OUT_ROOT})` }),
         content: Type.String({ description: "Content to write to the file" }),
       }, { additionalProperties: false }),
       run: async ({ path, content }, sandbox, api) => {
-        const target = sandboxPath(path, SCRATCH_ROOT);
+        const target = sandboxPath(path);
         const { bytes } = await sandbox.writeFile(target, content, `task:${api.taskId}`);
         return { result: text(`Successfully wrote ${bytes} bytes to ${target}`) };
       },
@@ -167,7 +176,7 @@ export function createCodingExtension(deps: CodingDeps) {
       parameters: EditParams,
       prepareArguments: prepareEditArguments,
       run: async ({ path, edits }, sandbox, api) => {
-        const target = sandboxPath(path, SCRATCH_ROOT);
+        const target = sandboxPath(path);
         const { replaced } = await sandbox.editFile(target, edits, `task:${api.taskId}`);
         return { result: text(`Successfully replaced ${replaced} block(s) in ${target}.`) };
       },
@@ -176,11 +185,11 @@ export function createCodingExtension(deps: CodingDeps) {
       name: "bash", kind: "coding_exec",
       // 命令有副作用，中断后不自动重放。
       replay: "unsafe",
-      description: `Execute a bash command in the sandbox, defaulting to ${SCRATCH_ROOT} (pass cwd to use ${WORK_ROOT}). Files written to ${OUT_ROOT} are exported as 7-day r2:// outputs upon exit. Returns stdout, stderr and the exit code; each stream keeps only its last 64KB. Each command has a maximum duration of ${EXEC_MAX_TIMEOUT_MS / 1000} seconds; omitting timeout uses ${DEFAULT_TIMEOUT_S} seconds.`,
+      description: `Execute a bash command in the sandbox, defaulting to ${SCRATCH_ROOT}. Files written to ${OUT_ROOT} are exported as 7-day r2:// outputs upon exit. Returns stdout, stderr and the exit code; each stream keeps only its last 64KB. Each command has a maximum duration of ${EXEC_MAX_TIMEOUT_MS / 1000} seconds; omitting timeout uses ${DEFAULT_TIMEOUT_S} seconds.`,
       parameters: Type.Object({
         ...sandboxTarget,
         command: Type.String({ minLength: 1, description: "Bash command to execute" }),
-        cwd: Type.Optional(Type.String({ minLength: 1, description: `Working directory (defaults to ${SCRATCH_ROOT}; may pass ${WORK_ROOT})` })),
+        cwd: Type.Optional(Type.String({ minLength: 1, description: `Working directory (defaults to ${SCRATCH_ROOT})` })),
         timeout: Type.Optional(Type.Number({ exclusiveMinimum: 0, maximum: EXEC_MAX_TIMEOUT_MS / 1000,
           description: `Timeout in seconds (optional, defaults to ${DEFAULT_TIMEOUT_S} seconds, maximum ${EXEC_MAX_TIMEOUT_MS / 1000} seconds).` })),
       }, { additionalProperties: false }),
@@ -188,7 +197,7 @@ export function createCodingExtension(deps: CodingDeps) {
       audit: ({ command }) => ({ commandLength: command.length }),
       run: async ({ command, cwd, timeout }, sandbox, api) => {
         const seconds = timeout ?? DEFAULT_TIMEOUT_S;
-        const run = await sandbox.exec(command, { cwd: sandboxPath(cwd ?? SCRATCH_ROOT, SCRATCH_ROOT), timeoutMs: Math.ceil(seconds * 1000), operationId: `task:${api.taskId}` });
+        const run = await sandbox.exec(command, { cwd: sandboxPath(cwd ?? SCRATCH_ROOT), timeoutMs: Math.ceil(seconds * 1000), operationId: `task:${api.taskId}` });
         const status = run.timedOut
           ? `Command timed out after ${seconds} seconds (sandbox commands are capped at ${EXEC_MAX_TIMEOUT_MS / 1000}s; do not repeat the same slow command or install large toolchains—split into smaller steps or use lightweight checks)`
           : run.code === 0 ? "" : `Command exited with code ${run.code}`;
@@ -228,7 +237,7 @@ export function sandboxResourceTools(resources: {
         return resourceResult(ResourceListSchema, await resources.list());
       } }),
     defineTool({ name: "sandbox_create", replay: "safe", callers: ["tools"],
-      description: "创建独立的 Cloudflare 工作区。传 sourceId 复制来源已保存的源码；省略时创建空工作区。把返回的 id 传给 subagent.spawn.sandboxId 可分配给子任务。",
+      description: "创建独立的 Cloudflare 工作区（空 `/scratch`）。把返回的 id 传给 subagent.spawn.sandboxId 可分配给子任务。",
       parameters: CreateResourceSchema, structuredOutputSchema: SandboxResourceSchema,
       execute: async (args, api, context) => {
         if (!await resources.allowed(api, context)) return text(NOT_ALLOWED, true);

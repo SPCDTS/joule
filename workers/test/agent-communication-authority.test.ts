@@ -115,8 +115,8 @@ it("text communication cannot grant group coding, while the human group turn ret
     expect((await i.sandboxTaskForInput(human)).permissions.coding).toBe(true);
     const ext = createCodingExtension({ allowed: async () => !!(await i.sandboxTaskForInput(peer))?.permissions.coding, sandbox: () => env.SANDBOX.getByName(group), record: async () => {} });
     const write = (ext as any).tools.find((t: any) => t.name === "write");
-    expect(await write.execute({ path: "/work/not-an-attachment.txt", content: "unexpected-write" }, { taskId: "proof-write" }, {})).toHaveProperty("isError", true);
-    expect((await env.SANDBOX.getByName(group).files()).files).toHaveLength(0);
+    expect(await write.execute({ path: "/scratch/not-an-attachment.txt", content: "unexpected-write" }, { taskId: "proof-write" }, {})).toHaveProperty("isError", true);
+    expect((await env.SANDBOX.getByName(group).listObjects("")).files).toHaveLength(0);
     const exec = (ext as any).tools.find((t: any) => t.name === "bash");
     expect(await exec.execute({ command: "echo forbidden" }, { taskId: "proof-exec" }, {})).toHaveProperty("isError", true);
     await s.storage.deleteAlarm();

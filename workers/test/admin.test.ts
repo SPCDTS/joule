@@ -544,7 +544,7 @@ describe("browser contracts", () => {
       "/admin/persona": C.PersonaSchema, "/admin/grants": C.GrantsSchema, "/admin/ops-settings": C.OpsSchema,
       "/admin/alerts": C.AlertsSchema, "/admin/deliveries": C.DeliveriesSchema, "/admin/mcp/servers": C.McpServersSchema,
       "/admin/threads/owner/chat": C.ChatView, "/admin/threads/owner/history": C.SessionHistorySchema,
-      "/admin/threads/owner/subagents": C.Subagents, "/admin/threads/owner/workspace": C.ManifestSchema,
+      "/admin/threads/owner/subagents": C.Subagents, "/admin/threads/owner/workspace": C.WorkspaceSummarySchema,
       "/admin/threads/owner/progress?turn=turn:browser-check": C.ChatProgress,
       "/admin/usage": C.Usage, "/admin/agent-topology": C.AgentTopologySchema,
       ["/admin/requests/" + id + "?summary=1"]: C.RequestDetail,
@@ -561,6 +561,18 @@ describe("browser contracts", () => {
       expect(response.status, path).toBe(200);
       expect([...Errors(schema, await response.json())], path).toEqual([]);
     }
+    await env.SANDBOX.getByName("owner").writeObject("notes/plan.txt", "工作区对象正文");
+    const dl = await admin("/admin/threads/owner/workspace/file?key=" + encodeURIComponent("notes/plan.txt"));
+    expect(dl.status).toBe(200);
+    expect(await dl.text()).toBe("工作区对象正文");
+    const del = await admin("/admin/threads/owner/workspace/file?key=" + encodeURIComponent("notes/plan.txt"), "DELETE");
+    expect(del.status).toBe(200);
+    expect(await del.json()).toEqual({ deleted: true, key: "notes/plan.txt" });
+    expect((await admin("/admin/threads/owner/workspace/file?key=" + encodeURIComponent("notes/plan.txt"))).status).toBe(404);
+    vi.spyOn(env.ASSETS, "list").mockRejectedValueOnce(new Error("r2_internal_failure"));
+    const errRes = await admin("/admin/threads/owner/workspace");
+    expect(errRes.status).toBe(500);
+    expect(await errRes.json()).toEqual({ error: "workspace_error" });
   });
 
   it("GET /admin/overview 在 BridgeDO 或 RegistryDO 故障时优雅降级并满足前端契约", async () => {

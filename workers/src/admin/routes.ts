@@ -213,8 +213,8 @@ export const ADMIN_ROUTES: AdminRoute[] = [
   ...accessRoutes(),
   ...workspaceRoutes({forThread:async(thread,ctx)=>{
     const stub=ctx.env.THREAD.getByName(thread), view=workspaceView(ctx.env,thread);
-    return {list:()=>view.list(),download:input=>view.download(input),
-      resetRuntime:()=>stub.workspaceResetRuntime(thread),inspectChild:input=>view.inspectChild(input),mergeChild:input=>stub.workspaceMergeChild(thread,input)};
+    return {summary:()=>view.summary(),download:input=>view.download(input),
+      remove:input=>stub.workspaceDeleteObject(thread,input.key),resetRuntime:()=>stub.workspaceResetRuntime(thread)};
   }}),
   ...PERMISSION_ROUTES,
   ...createMemoryAdminRoutes((ctx, ns) => ctx.env.THREAD.getByName(ns), (ctx, ns) => threadView(ctx.env, ns)),

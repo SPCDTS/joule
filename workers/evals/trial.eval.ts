@@ -104,10 +104,10 @@ it("执行并封存一个独立的 agent 试验", async () => {
       });
     }
     let attempts = 0;
-    const fixtureScope = "workspace:" + env.SANDBOX.idFromName("owner");
+    const ownerId = env.SANDBOX.idFromName("owner");
     vi.spyOn(SandboxDO.prototype, "run").mockImplementation(async function (this: SandboxDO, { operation }) {
-      if ((await this.files()).workspace !== fixtureScope) throw Error("permission_denied");
-      const path = "path" in operation ? operation.path.replace(/^\/(?:scratch|work)\//, "") : "";
+      if (!(this as unknown as { ctx: DurableObjectState }).ctx.id.equals(ownerId)) throw Error("permission_denied");
+      const path = "path" in operation ? operation.path.replace(/^\/(?:scratch|out)\//, "") : "";
       let status = "ok";
       if (operation.kind === "read") {
         if (task.variant === "retry" && path === "primary.txt" && attempts++ === 0) status = "sandbox_unavailable";
@@ -119,7 +119,7 @@ it("执行并封存一个独立的 agent 试验", async () => {
       const result = operation.kind === "read"
         ? { text: files[path]!, startLine: 1, endLine: 1, totalLines: 1 }
         : { bytes: new TextEncoder().encode(files[path]).length };
-      return { status: "committed", persistence: "committed", revision: "eval-fixture", result };
+      return { status: "committed", persistence: "committed", result };
     });
     if (task.family === "memory") {
       const ns = task.variant === "foreign" ? "group:200000001" : "owner";

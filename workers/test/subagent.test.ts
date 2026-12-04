@@ -418,15 +418,15 @@ describe("subagents as child Durable Objects", () => {
   });
 
   it("preserves MissionLease when own child sends files back so parent forwards to sibling without agent_child_identity_denied", async () => {
-    await env.SANDBOX.getByName("owner").writeFile("/work/contract.md", new TextEncoder().encode("CONTRACT_V1"), "seed-contract", true);
+    await env.SANDBOX.getByName("owner").writeObject("r2://contract.md", new TextEncoder().encode("CONTRACT_V1"));
     const childAGate = gate(), childBGate = gate();
     const { seen, outputs } = twoModels([
       spawn("生成契约并交回"),
       spawn("等待接收契约"),
       { text: "已派出两个并行子任务" },
       outs => {
-        const received = seen.parent.findLast(item => item.user.includes("已复制到本工作区"))?.user ?? "";
-        const filePath = /\/work\/agent-files\/[0-9a-f]{64}\/\d+-contract\.md/.exec(received)?.[0] ?? "/work/contract.md";
+        const received = seen.parent.findLast(item => item.user.includes("已保存到私有对象"))?.user ?? "";
+        const filePath = /r2:\/\/agent-files\/[0-9a-f]{64}\/\d+-contract\.md/.exec(received)?.[0] ?? "r2://contract.md";
         return { tool: "agent_send", args: { to: "sub:owner:" + idOf(outs[1]), text: "转发兄弟契约", files: [filePath] } };
       },
       { text: "已转发给兄弟子任务" },
@@ -434,7 +434,7 @@ describe("subagents as child Durable Objects", () => {
       { text: "子任务完成" },
       { text: "全部完成" },
     ], [
-      { tool: "agent_send", args: { to: "owner", text: "契约就绪", files: ["/work/contract.md"] } },
+      { tool: "agent_send", args: { to: "owner", text: "契约就绪", files: ["r2://contract.md"] } },
       { text: "子任务 B 首轮等待", after: childBGate.promise },
       { text: "子任务 A 完成", after: childAGate.promise },
       { text: "子任务 B 收到转发契约" },
