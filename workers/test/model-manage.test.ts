@@ -219,7 +219,8 @@ describe("owner 非 subagent 自切主模型与子任务模型", () => {
         { text: "群内子任务汇报收到" },
         // 4. 非主人私聊 10000003 回合（工具栏不含 model_manage）
         { text: "外人私聊结束" },
-        // 5. 外部事件自动回合（kind=event，工具栏隐藏）
+        // 5. 外部事件自动回合（kind=event，静态保留工具列表但在执行时拦截）
+        { tool: "model_manage", args: { action: "set", target: "self", model: { provider: "faux", id: "pro" } } },
         { text: "事件回合结束" },
       ],
       [
@@ -251,7 +252,7 @@ describe("owner 非 subagent 自切主模型与子任务模型", () => {
     expect(await outsider.submit(input(4, "你好", 10000003))).toEqual({ status: "done" });
     expect(calls.parent.at(-1)!.tools).not.toContain("model_manage");
 
-    // 外部事件回合隐藏 model_manage
+    // 外部事件回合保持静态工具列表但在执行时拦截 model_manage
     expect(await owner.deliverEvent({
       messageId: "evt_model_guard_1",
       selfId: "10000000",
@@ -267,7 +268,9 @@ describe("owner 非 subagent 自切主模型与子任务模型", () => {
       kind: "event",
     })).toBe("accepted");
     await expect.poll(async () => await owner.eventOutcome("evt_model_guard_1"), POLL).not.toBe("queued");
-    expect(calls.parent.at(-1)!.tools).not.toContain("model_manage");
+    expect(calls.parent.at(-1)!.tools).toContain("model_manage");
+    expect(outputs.parent.at(-1)).toContain("event_turn_readonly");
+    expect((await env.REGISTRY.getByName("main").settings()).value.model.id).toBe("test");
   });
 
   it("解耦子任务动态目录故障、管理台支持清除子任务默认模型，且已取消/过期子任务不脏写父表或抛未捕获异常", async () => {

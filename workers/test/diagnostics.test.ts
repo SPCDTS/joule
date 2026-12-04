@@ -754,7 +754,7 @@ describe("ops observability tools", () => {
       ]);
     });
   
-    it("在群聊与外部事件自动回合中隐藏并拒绝自观测工具", async () => {
+    it("在群聊隐藏自观测工具，在外部事件自动回合保持静态工具集并运行时拒绝自观测工具", async () => {
       const groupSeen = scriptedModel([
         { name: "codemode", args: { code: "text(String(Boolean(tools.ops_usage)));" } },
       ]);
@@ -777,6 +777,7 @@ describe("ops observability tools", () => {
       expect(ownerSeen.requests.flatMap(request => request.tools)).toContain("ops_health");
 
       const eventSeen = scriptedModel([
+        { name: "ops_health", args: {} },
         { name: "codemode", args: { code: "text(await tools.ops_usage({}));" } },
       ]);
       await runInDurableObject(env.THREAD.getByName("owner"), async (_instance, state) => {
@@ -798,8 +799,9 @@ describe("ops observability tools", () => {
         expect(accepted).toBe("accepted");
         await expect.poll(() => thread.eventOutcome("evt_test_1")).toBe("silent");
       });
-      expect(eventSeen.requests.flatMap(request => request.tools)).not.toContain("ops_health");
-      expect(eventSeen.outputs[0]).toContain("denied");
+      expect(eventSeen.requests[0]!.tools).toEqual(ownerSeen.requests[0]!.tools);
+      expect(eventSeen.outputs[0]).toContain("event_turn_readonly");
+      expect(eventSeen.outputs[1]).toContain("denied");
     });
   
     it("验证内层 ops_denied、SQL 层 excludeTurnId 分页不跳页、跨会话 summaryOnly 隔离与未知会话保护", async () => {
