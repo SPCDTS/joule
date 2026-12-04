@@ -54,3 +54,131 @@ test("恢复缺少、损坏 blob 或越界时保留原工作集", () => fixture(
   await assert.rejects(workspace.start({ files: [{ ...files[0], path: "../escape" }], directories: [] }), /path_denied/);
   assert.equal(await fs.readFile(path.join(root, "keep.txt"), "utf8"), "keep");
 }));
+
+test("扩展缓存与裸 git 目录默认跳过，stat 缓存避免未变更文件重复读盘", () => fixture(async ({ root }) => {
+  const statCachePath = path.join(path.dirname(root), "stat-cache.json");
+  const ws = workspaceControl({ root, own: async () => {}, statCachePath });
+  for (const cache of ["__pycache__", ".pytest_cache", ".cache", ".venv"]) {
+    await fs.mkdir(path.join(root, cache));
+    await fs.writeFile(path.join(root, cache, "big.bin"), Buffer.alloc(1024));
+  }
+  // 非 .git 命名的裸 git 目录（含 HEAD / config / objects）也应自动跳过
+  await fs.mkdir(path.join(root, "bare-repo.cnkb", "objects"), { recursive: true });
+  await fs.writeFile(path.join(root, "bare-repo.cnkb", "HEAD"), "ref: refs/heads/main\n");
+  await fs.writeFile(path.join(root, "bare-repo.cnkb", "config"), "[core]\n\tbare = true\n");
+  await fs.writeFile(path.join(root, "app.py"), "print('v1')\n");
+  await fs.writeFile(path.join(root, "util.py"), "print('u1')\n");
+
+  const first = await ws.scan();
+  assert.deepEqual(first.files.map(f => f.path), ["app.py", "util.py"]);
+
+  const reads = [];
+  const origRead = fs.readFile.bind(fs);
+  fs.readFile = async (p, ...rest) => {
+    if (String(p).startsWith(root)) reads.push(path.relative(root, String(p)));
+    return origRead(p, ...rest);
+  };
+  try {
+    const second = await ws.scan();
+    assert.deepEqual(reads, []);
+    assert.equal(second.files[0].sha256, first.files[0].sha256);
+
+    await fs.writeFile(path.join(root, "app.py"), "print('v2-modified')\n");
+    const third = await ws.scan();
+    assert.deepEqual(reads, ["app.py"]);
+    assert.notEqual(third.files.find(f => f.path === "app.py").sha256, first.files[0].sha256);
+    assert.equal(third.files.find(f => f.path === "util.py").sha256, first.files[1].sha256);
+  } finally {
+    fs.readFile = origRead;
+  }
+
+  // 旧 manifest 已追踪的 __pycache__ 仍保留
+  const retained = await ws.scan(["__pycache__", "__pycache__/big.bin"]);
+  assert.ok(retained.files.some(f => f.path === "__pycache__/big.bin"));
+}));
+
+test("patchInPlace 就地差量恢复、复用校验失败回退，且 commit 兼容 EXDEV", () => fixture(async ({ root, workspace }) => {
+  const baseKeep = Buffer.from("unchanged-content");
+  const baseOld = Buffer.from("remove-me");
+  await fs.writeFile(path.join(root, "keep.txt"), baseKeep);
+  await fs.writeFile(path.join(root, "stale.txt"), baseOld);
+
+  const deltaBytes = Buffer.from("new-delta-file");
+  const targetManifest = {
+    files: [
+      { path: "keep.txt", bytes: baseKeep.length, sha256: digest(baseKeep), mime: "application/octet-stream", mode: 0o644 },
+      { path: "sub/added.txt", bytes: deltaBytes.length, sha256: digest(deltaBytes), mime: "application/octet-stream", mode: 0o644 },
+    ],
+    directories: ["sub"],
+    totalBytes: baseKeep.length + deltaBytes.length,
+  };
+  const stage = await fs.mkdtemp(path.join(path.dirname(root), "delta-stage-"));
+  await fs.mkdir(path.join(stage, "sub"), { recursive: true });
+  await fs.writeFile(path.join(stage, "sub/added.txt"), deltaBytes);
+
+  assert.equal(await workspace.patchInPlace(targetManifest, stage, new Set(["keep.txt"])), true);
+  assert.equal(await fs.readFile(path.join(root, "keep.txt"), "utf8"), "unchanged-content");
+  assert.equal(await fs.readFile(path.join(root, "sub/added.txt"), "utf8"), "new-delta-file");
+  assert.deepEqual((await fs.readdir(root)).sort(), ["keep.txt", "sub"]);
+
+  // 复用文件被篡改时返回 false 以触发回退
+  await fs.writeFile(path.join(root, "keep.txt"), "corrupted-in-container");
+  assert.equal(await workspace.patchInPlace(targetManifest, stage, new Set(["keep.txt"])), false);
+
+  // 父目录为指向工作区外或工作区内其他目录的符号链接时，安全回退而不抛出 ENOENT 或删链
+  await fs.writeFile(path.join(root, "keep.txt"), baseKeep);
+  const escapeTarget = await fs.mkdtemp(path.join(path.dirname(root), "patch-escape-"));
+  try {
+    await fs.writeFile(path.join(escapeTarget, "nested.txt"), "inside-escape");
+    const escapeHash = digest(Buffer.from("inside-escape"));
+    const internalDir = path.join(root, "real-sub");
+    await fs.mkdir(internalDir, { recursive: true });
+    await fs.writeFile(path.join(internalDir, "nested.txt"), "inside-escape");
+    await fs.symlink(escapeTarget, path.join(root, "ext-link"));
+    await fs.symlink("real-sub", path.join(root, "int-link"));
+
+    const symlinkManifestExternal = {
+      files: [{ path: "ext-link/nested.txt", bytes: 13, sha256: escapeHash, mime: "application/octet-stream", mode: 0o644 }],
+      directories: ["ext-link"],
+      totalBytes: 13,
+    };
+    assert.equal(await workspace.patchInPlace(symlinkManifestExternal, stage, new Set(["ext-link/nested.txt"])), false);
+    assert.equal((await fs.lstat(path.join(root, "ext-link"))).isSymbolicLink(), true);
+    assert.equal(await fs.readFile(path.join(escapeTarget, "nested.txt"), "utf8"), "inside-escape");
+
+    const symlinkManifestInternal = {
+      files: [{ path: "int-link/nested.txt", bytes: 13, sha256: escapeHash, mime: "application/octet-stream", mode: 0o644 }],
+      directories: ["int-link"],
+      totalBytes: 13,
+    };
+    assert.equal(await workspace.patchInPlace(symlinkManifestInternal, stage, new Set(["int-link/nested.txt"])), false);
+    assert.equal((await fs.lstat(path.join(root, "int-link"))).isSymbolicLink(), true);
+    await fs.rm(path.join(root, "ext-link"), { force: true });
+    await fs.rm(path.join(root, "int-link"), { force: true });
+    await fs.rm(internalDir, { recursive: true, force: true });
+  } finally {
+    await fs.rm(escapeTarget, { recursive: true, force: true });
+  }
+
+  // 验证 commit() 在 rename 遇 EXDEV 时能跨设备复制回退
+  const origRename = fs.rename.bind(fs);
+  let exdevInjected = false;
+  fs.rename = async (src, dst) => {
+    if (!exdevInjected && String(dst).startsWith(root)) {
+      exdevInjected = true;
+      throw Object.assign(new Error("cross-device link"), { code: "EXDEV" });
+    }
+    return origRename(src, dst);
+  };
+  try {
+    const onlyDelta = { files: [targetManifest.files[1]], directories: ["sub"], totalBytes: deltaBytes.length };
+    const { id } = await workspace.start(onlyDelta);
+    await workspace.put(id, "sub/added.txt", deltaBytes);
+    await workspace.commit(id);
+    assert.equal(exdevInjected, true);
+    assert.equal(await fs.readFile(path.join(root, "sub/added.txt"), "utf8"), "new-delta-file");
+  } finally {
+    fs.rename = origRename;
+    await fs.rm(stage, { recursive: true, force: true });
+  }
+}));

@@ -5,12 +5,16 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { pathToFileURL } from "node:url";
-import { relativePath, setTreeOwner, workspaceControl } from "./workspace.mjs";
+import { CACHE_DIR_NAMES, FILE_LIMIT, isBareGitDir, relativePath, setTreeOwner, workspaceControl } from "./workspace.mjs";
 
 export const OUTPUT_CAP = 64 * 1024;
+export const SCRATCH_MAX_BYTES = 32 * 1024 * 1024;
+export const SCRATCH_MAX_FILES = 5000;
 const MAX_TIMEOUT_MS = 120000;
 const SKILL_OUT_MAX_FILES = 5;
 const SKILL_OUT_MAX_BYTES = 8 * 1024 * 1024;
+const SANDBOX_OUT_MAX_FILES = 10;
+const SANDBOX_OUT_MAX_TOTAL_BYTES = 20 * 1024 * 1024;
 export const within = (root, file) => {
   const relative = path.relative(root, file);
   return relative === "" || (relative !== ".." && !relative.startsWith(".." + path.sep) && !path.isAbsolute(relative));
@@ -26,11 +30,15 @@ async function realpathLoose(file, depth = 0) {
   return path.join(await realpathLoose(parent, depth + 1), path.basename(file));
 }
 export async function resolveInside(root, raw) {
+  return resolveInsideAny([root], raw, root);
+}
+export async function resolveInsideAny(roots, raw, defaultRoot = roots[0]) {
   if (typeof raw !== "string" || !raw || raw.includes("\0")) fail("invalid_request");
-  const absolute = path.resolve(root, raw);
-  if (!within(root, absolute)) fail("path_denied");
+  const absolute = path.resolve(defaultRoot, raw);
+  const matched = roots.find(r => within(r, absolute));
+  if (!matched) fail("path_denied");
   const real = await realpathLoose(absolute);
-  if (!within(await fs.realpath(root), real)) fail("path_denied");
+  if (!within(await fs.realpath(matched), real)) fail("path_denied");
   return real;
 }
 export function tailCollector(cap = OUTPUT_CAP) {
@@ -101,6 +109,11 @@ async function replaceTree(stage, destination) {
 }
 export function createSandboxRuntime({
   root,
+  scratchRoot,
+  exportOutRoot,
+  scratchMaxBytes = SCRATCH_MAX_BYTES,
+  scratchMaxFiles = SCRATCH_MAX_FILES,
+  statCachePath,
   shell = "/bin/bash",
   user,
   env = {},
@@ -108,12 +121,19 @@ export function createSandboxRuntime({
   skillDepsRoot = "/opt/skill-deps",
   cacheRoot = "/tmp/skill-cache",
 }) {
-  const commandEnv = { PATH: "/usr/local/bin:/usr/bin:/bin", LANG: "C.UTF-8", TERM: "dumb", HOME: "/home/sandbox", USER: "sandbox", ...env };
+  const defaultSibling = name => root === "/work" ? "/" + name : path.join(path.dirname(root), name);
+  const resolvedScratchRoot = scratchRoot ?? defaultSibling("scratch");
+  const resolvedExportOutRoot = exportOutRoot ?? defaultSibling("out");
+  const resolvedStatCache = statCachePath !== undefined
+    ? statCachePath
+    : (root === "/work" ? "/tmp/.cs-work-stat.json" : path.join(path.dirname(root), ".cs-work-stat.json"));
+  const commandEnv = { PATH: "/usr/local/bin:/usr/bin:/bin", LANG: "C.UTF-8", TERM: "dumb", HOME: "/home/sandbox", USER: "sandbox", UV_CACHE_DIR: "/tmp/uv-cache", ...env };
   const own = async file => { if (user) await fs.chown(file, user.uid, user.gid); };
-  const workspace = workspaceControl({ root, own });
+  const workspace = workspaceControl({ root, own, statCachePath: resolvedStatCache });
   const stateRoot = path.join(root, "state");
   const outRoot = path.join(root, "out");
   const stateWorkspace = workspaceControl({ root: stateRoot, own });
+  const sandboxRoots = [root, resolvedScratchRoot, resolvedExportOutRoot];
 
   function runProcess({ command, args, cwd, processEnv, timeoutMs, stdinText, shellMode = false }) {
     return new Promise((resolve, reject) => {
@@ -150,11 +170,29 @@ export function createSandboxRuntime({
     });
   }
 
+  async function ensureSandboxDirs() {
+    for (const dir of [root, resolvedScratchRoot, resolvedExportOutRoot]) {
+      await fs.mkdir(dir, { recursive: true });
+      await own(dir);
+    }
+  }
+
   async function exec({ command, cwd, timeoutMs = 60000 }) {
     if (typeof command !== "string" || !command.trim() || !Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > MAX_TIMEOUT_MS) fail("invalid_request");
-    const directory = await resolveInside(root, cwd ?? root);
+    await ensureSandboxDirs();
+    const directory = await resolveInsideAny(sandboxRoots, cwd ?? root, root);
     if (!(await fs.stat(directory)).isDirectory()) fail("not_a_directory");
-    return runProcess({ command, cwd: directory, processEnv: commandEnv, timeoutMs, shellMode: true });
+    const res = await runProcess({ command, cwd: directory, processEnv: commandEnv, timeoutMs, shellMode: true });
+    if (res.timedOut || res.code === null) return res;
+    let outFiles, outError;
+    try {
+      const scanned = await scanOut();
+      if (scanned.length) outFiles = scanned;
+    } catch (error) {
+      outError = error?.message || "output_limit";
+    }
+    const scratch = await scratchFingerprint();
+    return { ...res, ...(outFiles ? { outFiles } : {}), ...(outError ? { outError } : {}), scratch };
   }
 
   async function prepareSkillDirs() {
@@ -188,27 +226,86 @@ export function createSandboxRuntime({
     };
   }
 
-  async function scanSkillOut() {
+  async function scanOutDir(dir, maxFiles, maxFileBytes, maxTotalBytes) {
+    const exists = await fs.stat(dir).then(s => s.isDirectory(), () => false);
+    if (!exists) return [];
     const outputs = [];
     let totalBytes = 0;
-    async function walk(dir, prefix = "") {
-      const entries = await fs.readdir(dir, { withFileTypes: true });
+    async function walk(current, prefix = "") {
+      const entries = await fs.readdir(current, { withFileTypes: true });
       for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
         const relative = prefix + entry.name;
-        const full = path.join(dir, entry.name);
+        const full = path.join(current, entry.name);
         const stat = await fs.lstat(full);
         if (stat.isSymbolicLink() || (!stat.isDirectory() && !stat.isFile())) fail("path_denied");
         relativePath(relative);
         if (stat.isDirectory()) { await walk(full, relative + "/"); continue; }
-        if (outputs.length >= SKILL_OUT_MAX_FILES) fail("output_limit");
+        if (outputs.length >= maxFiles) fail("output_limit");
         totalBytes += stat.size;
-        if (stat.size > SKILL_OUT_MAX_BYTES || totalBytes > SKILL_OUT_MAX_BYTES) fail("output_limit");
+        if (stat.size > maxFileBytes || totalBytes > maxTotalBytes) fail("output_limit");
         const bytes = await fs.readFile(full);
         outputs.push({ path: relative, bytes: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") });
       }
     }
-    await walk(outRoot);
+    await walk(dir);
     return outputs;
+  }
+
+  const scanSkillOut = () => scanOutDir(outRoot, SKILL_OUT_MAX_FILES, SKILL_OUT_MAX_BYTES, SKILL_OUT_MAX_BYTES);
+  async function scanOut() {
+    const out = await scanOutDir(resolvedExportOutRoot, SANDBOX_OUT_MAX_FILES, FILE_LIMIT, SANDBOX_OUT_MAX_TOTAL_BYTES);
+    return out;
+  }
+
+  async function scratchFingerprint() {
+    await fs.mkdir(resolvedScratchRoot, { recursive: true });
+    await own(resolvedScratchRoot);
+    const entries = [];
+    let totalBytes = 0;
+    let fileCount = 0;
+    let overLimit = false;
+    async function walk(dir, prefix = "") {
+      if (overLimit) return;
+      const items = await fs.readdir(dir, { withFileTypes: true });
+      for (const item of items.sort((a, b) => a.name.localeCompare(b.name))) {
+        if (overLimit) return;
+        const rel = prefix + item.name, full = path.join(dir, item.name);
+        if (CACHE_DIR_NAMES.has(item.name)) continue;
+        const stat = await fs.lstat(full, { bigint: true });
+        if (stat.isSymbolicLink()) {
+          fileCount += 1;
+          if (fileCount > scratchMaxFiles || entries.length >= scratchMaxFiles) { overLimit = true; return; }
+          entries.push(`L:${rel}:${await fs.readlink(full).catch(() => "")}`);
+          continue;
+        }
+        if (stat.isDirectory()) {
+          if (await isBareGitDir(full)) continue;
+          if (entries.length >= scratchMaxFiles) { overLimit = true; return; }
+          entries.push(`D:${rel}`);
+          await walk(full, rel + "/");
+          if (overLimit) return;
+          continue;
+        }
+        if (stat.isFile()) {
+          const size = Number(stat.size);
+          fileCount += 1;
+          totalBytes += size;
+          if (totalBytes > scratchMaxBytes || fileCount > scratchMaxFiles || entries.length >= scratchMaxFiles) {
+            overLimit = true;
+            return;
+          }
+          entries.push(`F:${rel}:${stat.size}:${stat.mtimeNs}:${stat.mode & 0o777n}`);
+        }
+      }
+    }
+    await walk(resolvedScratchRoot);
+    return {
+      empty: entries.length === 0 && !overLimit,
+      signature: createHash("sha256").update(entries.join("\n")).digest("hex"),
+      totalBytes,
+      fileCount,
+      overLimit,
+    };
   }
 
   async function materializeSkill({ files, revision, installNpmDeps = false, depsHash = "" }) {
@@ -231,7 +328,7 @@ export function createSandboxRuntime({
           const npmEnv = { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: npmCache, npm_config_cache: npmCache, ...env };
           const installed = await runProcess({
             command: "npm",
-            args: ["ci", "--no-audit", "--no-fund", "--ignore-scripts"],
+            args: ["ci", "--no-audit", "--no-fund", "--ignore-scripts", "--omit=dev", "--maxsockets=4"],
             cwd: stage,
             processEnv: npmEnv,
             timeoutMs: 90_000,
@@ -304,19 +401,25 @@ export function createSandboxRuntime({
     return stateWorkspace.commit(id);
   }
 
-  async function clearSkillOut() {
-    await fs.rm(outRoot, { recursive: true, force: true });
-    await fs.mkdir(outRoot, { recursive: true });
-    await own(outRoot);
+  async function resetOwnedDir(dir) {
+    await fs.rm(dir, { recursive: true, force: true });
+    await fs.mkdir(dir, { recursive: true });
+    await own(dir);
     return { cleared: true };
   }
+
+  const clearSkillOut = () => resetOwnedDir(outRoot);
+  const clearOut = () => resetOwnedDir(resolvedExportOutRoot);
 
   async function restore({ stage, snapshot, reuse = [] }) {
     // stage 由 Worker 随机生成；不允许把其它容器目录作为恢复输入或清理目标。
     if (typeof stage !== "string" || !/^\/tmp\/sandbox-import-[a-f0-9-]{36}$/.test(stage)) fail("path_denied");
     if ((await fs.realpath(stage)) !== stage) fail("path_denied");
-    const { id } = await workspace.start(snapshot);
     const local = new Set(reuse);
+    if (local.size > 0 && await workspace.patchInPlace(snapshot, stage, local)) {
+      return { restored: true };
+    }
+    const { id } = await workspace.start(snapshot);
     for (const file of snapshot.files) {
       const source = await resolveInside(local.has(file.path) ? root : stage, file.path);
       await workspace.put(id, file.path, await fs.readFile(source));
@@ -351,9 +454,18 @@ export function createSandboxRuntime({
     await fs.rm(path.dirname(stage), { recursive: true, force: true });
     return { restored: true };
   }
+  async function resolvePath(raw, allowSandbox = false) {
+    if (allowSandbox) {
+      await ensureSandboxDirs();
+      return resolveInsideAny(sandboxRoots, raw, root);
+    }
+    return resolveInside(root, raw);
+  }
+
   return {
-    stageBackup, discardBackup, resolve: raw => resolveInside(root, raw), exec,
+    stageBackup, discardBackup, resolve: resolvePath, exec,
     snapshot: retainedPaths => workspace.scan(retainedPaths), restore,
+    scratchFingerprint, scanOut, clearOut,
     materializeSkill, execSkillBash, skillStateSnapshot, skillStateRestore, clearSkillOut,
   };
 }
@@ -366,12 +478,15 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const action = process.argv[2];
     let result;
     switch (action) {
-      case "resolve": result = await runtime.resolve(input.path); break;
+      case "resolve": result = await runtime.resolve(input.path, Boolean(input.allowSandbox)); break;
       case "exec": result = await runtime.exec(input); break;
       case "snapshot": result = await runtime.snapshot(input.retainedPaths); break;
       case "stageBackup": result = await runtime.stageBackup(input.snapshot); break;
       case "discardBackup": result = await runtime.discardBackup(input.stage); break;
       case "restore": result = await runtime.restore(input); break;
+      case "scratchFingerprint": result = await runtime.scratchFingerprint(); break;
+      case "scanOut": result = await runtime.scanOut(); break;
+      case "clearOut": result = await runtime.clearOut(); break;
       case "materializeSkill": result = await runtime.materializeSkill(input); break;
       case "execSkillBash": result = await runtime.execSkillBash(input); break;
       case "skillStateSnapshot": result = await runtime.skillStateSnapshot(); break;

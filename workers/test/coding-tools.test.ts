@@ -5,7 +5,7 @@ import { WorkspaceManager } from "../src/sandbox/workspace";
 import { runtime } from "./sandbox-runtime-fixture";
 import { SandboxDO } from "../src/sandbox/do";
 import { CLOUDFLARE_INSTRUCTIONS, CLOUDFLARE_RESOURCE_INSTRUCTIONS } from "../src/sandbox/registration";
-import { workPath } from "../src/sandbox/client";
+import { sandboxPath, workPath } from "../src/sandbox/client";
 import { RegistryDO } from "../src/registry";
 import { BridgeDO } from "../src/bridge";
 import { threadWithBindings } from "./thread-fixture";
@@ -40,6 +40,17 @@ describe("coding tools suite", () => {
       expect(workPath("/work//out/")).toBe("/work/out");
       for (const raw of ["../etc/passwd", "/etc/passwd", "/work/../etc", "/workspace/x", "a/../../..", "/"]) expect(() => workPath(raw), raw).toThrow("path_denied");
       expect(() => workPath("a\0b")).toThrow("invalid_request");
+    });
+  });
+
+  describe("sandboxPath", () => {
+    it("defaults relative paths to /scratch while allowing /work and /out explicitly", () => {
+      expect(sandboxPath("a/b.py")).toBe("/scratch/a/b.py");
+      expect(sandboxPath("/work/keep.ts")).toBe("/work/keep.ts");
+      expect(sandboxPath("/out/report.pdf")).toBe("/out/report.pdf");
+      expect(sandboxPath("/scratch/../work/a.py")).toBe("/work/a.py");
+      for (const raw of ["../etc/passwd", "/tmp/cache", "/etc/hosts", "/"]) expect(() => sandboxPath(raw), raw).toThrow("path_denied");
+      expect(() => sandboxPath("a\0b")).toThrow("invalid_request");
     });
   });
   
@@ -242,7 +253,7 @@ describe("coding tools suite", () => {
       const exec = vi.spyOn(SandboxDO.prototype, "exec").mockResolvedValue({ stdout: "built\n", stderr: "warning: x\n", code: 2, timedOut: false, truncated: false });
       const seen = scriptedModel([{ name: "codemode", args: { code: 'text(await tools.bash({command:"make",timeout:90}));' } }, { name: "", args: {} }]);
       expect(await env.THREAD.getByName("owner").submit(nextInput("编译", 10000001))).toEqual({ status: "done" });
-      expect(exec).toHaveBeenCalledWith("make", { cwd: "/work", timeoutMs: 90_000, operationId: expect.stringMatching(/^task:/) });
+      expect(exec).toHaveBeenCalledWith("make", { cwd: "/scratch", timeoutMs: 90_000, operationId: expect.stringMatching(/^task:/) });
       expect(seen.outputs[0]).toContain("built\n\n[stderr]\nwarning: x\n\nCommand exited with code 2");
       expect(await auditRows("coding_exec")).toEqual([{ result: "ok", commandLength: 4, code: 2, ms: expect.any(Number) }]);
     });
@@ -266,8 +277,27 @@ describe("coding tools suite", () => {
       ]);
       expect(await env.THREAD.getByName("owner").submit(nextInput("改一下", 10000001))).toEqual({ status: "done" });
       expect(seen.outputs[0]).toContain("a\nb\n\n[Showing lines 1-2 of 5. Use offset=3 to continue.]");
-      expect(edit).toHaveBeenCalledWith("main.py", [{ oldText: "a", newText: "A" }], expect.stringMatching(/^task:/));
-      expect(seen.outputs[1]).toContain("Successfully replaced 1 block(s) in main.py.");
+      expect(edit).toHaveBeenCalledWith("/scratch/main.py", [{ oldText: "a", newText: "A" }], expect.stringMatching(/^task:/));
+      expect(seen.outputs[1]).toContain("Successfully replaced 1 block(s) in /scratch/main.py.");
+    });
+
+    it("supports explicit cwd /work, appends exported /out refs, and explains workspace_sensitive_file", async () => {
+      const exec = vi.spyOn(SandboxDO.prototype, "exec").mockResolvedValue({
+        stdout: "built\n", stderr: "", code: 0, timedOut: false, truncated: false,
+        outputs: [{ path: "r2://.tmp/1700000000000/out/chart.png", name: "chart.png", bytes: 42 }],
+      });
+      const write = vi.spyOn(SandboxDO.prototype, "writeFile").mockRejectedValue(new Error("workspace_sensitive_file"));
+      const seen = scriptedModel([
+        { name: "codemode", args: { code: 'text(await tools.bash({command:"make",cwd:"/work"}));' } },
+        { name: "codemode", args: { code: 'text(await tools.write({path:"/work/.env",content:"SECRET=1"}));' } },
+        { name: "", args: {} },
+      ]);
+      expect(await env.THREAD.getByName("owner").submit(nextInput("测试导出与敏感拦截", 10000001))).toEqual({ status: "done" });
+      expect(exec).toHaveBeenCalledWith("make", { cwd: "/work", timeoutMs: 60_000, operationId: expect.stringMatching(/^task:/) });
+      expect(seen.outputs[0]).toContain("[exported outputs]\n- chart.png (42 B) -> r2://.tmp/1700000000000/out/chart.png");
+      expect(write).toHaveBeenCalled();
+      expect(seen.outputs[1]).toContain("workspace_sensitive_file");
+      expect(seen.outputs[1]).toContain("skill-state");
     });
   });
   

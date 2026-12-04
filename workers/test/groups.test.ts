@@ -188,7 +188,7 @@ describe("group coding", () => {
   const png = Uint8Array.from(atob(data), c => c.charCodeAt(0));
   const group = "group:200000001";
   const source = 'import { mkdir, writeFile } from "node:fs/promises"; const r = await fetch("https://shop.example.com/jersey.png"); if (!r.ok) throw Error(String(r.status)); await mkdir("out", {recursive:true}); await writeFile("out/jersey.png", new Uint8Array(await r.arrayBuffer()));';
-  const script = `text(await tools.write({path:"download.mjs",content:${JSON.stringify(source)}})); text(await tools.bash({command:"node download.mjs"})); const result=await tools.read({path:"out/jersey.png"}); image(result.image);`;
+  const script = `text(await tools.write({path:"/work/download.mjs",content:${JSON.stringify(source)}})); text(await tools.bash({command:"node download.mjs",cwd:"/work"})); const result=await tools.read({path:"/work/out/jersey.png"}); image(result.image);`;
   
   // 仅替代容器边界；Thread、Code Mode、持久化、资产导出和 QQ 发送均走真实实现。
   // 实际脚本联网下载另由 sandbox-server.node.mjs 验证。

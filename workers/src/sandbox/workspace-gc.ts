@@ -1,7 +1,7 @@
 import type { WorkspaceArchive, WorkspaceManifest } from "./workspace";
 
 export type GcOptions = { keepManifests?: number; retentionMs?: number; graceMs?: number; batchSize?: number; dryRun?: boolean };
-type Phase = "inventory" | "manifests" | "blobs" | "results" | "archives" | "cleanup";
+type Phase = "inventory" | "manifests" | "blobs" | "results" | "archives" | "scratch" | "cleanup";
 type Policy = { keep: number; retention: number; grace: number; batch: number };
 type State = {
   phase: Phase; legacyChecked?: boolean; hasLegacy?: boolean; legacy?: boolean; cursor?: string; startedAt: number; policy: Policy;
@@ -18,7 +18,7 @@ type Storage = Pick<DurableObjectStorage, "get" | "put" | "delete" | "sql">;
 export class WorkspaceGc {
   constructor(private readonly deps: {
     workspace: string; storage: Storage; bucket: R2Bucket; prefix(): Promise<string>; legacyPrefix?(): Promise<string>;
-    parse(value: unknown): WorkspaceManifest;
+    scratchPrefix?(): Promise<string>; parse(value: unknown): WorkspaceManifest;
   }) {}
 
   private tables() {
@@ -106,6 +106,33 @@ export class WorkspaceGc {
       return save("mark");
     }
 
+    if (state.phase === "scratch") {
+      if (!this.deps.scratchPrefix) { state.phase = "cleanup"; return save(); }
+      const scratchRoot = await this.deps.scratchPrefix();
+      const page = await bucket.list({ prefix: `${scratchRoot}/`, cursor: state.cursor, limit: state.policy.batch });
+      state.scanned += page.objects.length;
+      state.cursor = page.truncated ? page.cursor : undefined;
+      const hasScratchTable = sql.exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type='table' AND name='workspace_scratch'").toArray().length > 0;
+      let activeScratch: string | undefined;
+      if (hasScratchTable) {
+        const row = sql.exec<{ record_json: string; expires_at: number }>("SELECT record_json, expires_at FROM workspace_scratch WHERE id = 1").toArray()[0];
+        if (row && row.expires_at > state.startedAt) {
+          try {
+            const parsed = JSON.parse(row.record_json) as { id?: string };
+            if (parsed?.id) activeScratch = `${scratchRoot}/${parsed.id}.tar.zst`;
+          } catch { /* ignore malformed row */ }
+        }
+      }
+      const candidates = page.objects
+        .filter(object => object.key !== activeScratch && object.uploaded.getTime() <= state.startedAt - state.policy.grace)
+        .map(object => object.key);
+      if (!dryRun && candidates.length) await bucket.delete(candidates);
+      state.candidates += candidates.length;
+      state.deleted += dryRun ? 0 : candidates.length;
+      if (!page.truncated) { state.legacy = false; state.phase = "cleanup"; }
+      return save();
+    }
+
     const segment = state.phase === "inventory" ? "manifests" : state.phase;
     const activePrefix = state.legacy && activeLegacy ? activeLegacy : prefix;
     const page = await bucket.list({ prefix: `${activePrefix}/${segment}/`, cursor: state.cursor, limit: state.policy.batch });
@@ -140,13 +167,18 @@ export class WorkspaceGc {
       const active = archive && `${activePrefix}/archives/${archive.record.id}.tar.zst`;
       candidates = page.objects.filter(object => object.key !== active && object.uploaded.getTime() <= state.startedAt - state.policy.grace).map(object => object.key);
     } else {
-      const recent = new Set((await storage.get<string[]>("workspace:recent") ?? []).map(key => `${activePrefix}/results/${key.slice("workspace:op:".length)}`));
+      const legacyRecent = (await storage.get<string[]>("workspace:recent") ?? []).map(key => `${activePrefix}/results/${key.slice("workspace:op:".length)}`);
+      const hasOpsTable = sql.exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type='table' AND name='workspace_ops'").toArray().length > 0;
+      const sqlRecent = hasOpsTable
+        ? sql.exec<{ op_key: string }>("SELECT op_key FROM workspace_ops WHERE state='committed' AND result_json IS NOT NULL").toArray().map(row => `${activePrefix}/results/${row.op_key.slice("workspace:op:".length)}`)
+        : [];
+      const recent = new Set([...legacyRecent, ...sqlRecent]);
       candidates = page.objects.filter(object => object.uploaded.getTime() <= state.startedAt - Math.max(state.policy.retention, 30 * 86400000) && !recent.has(object.key)).map(object => object.key);
     }
     if (!dryRun && candidates.length) await bucket.delete(candidates);
     state.candidates += candidates.length;
     state.deleted += dryRun ? 0 : candidates.length;
-    if (advancePrefix()) state.phase = state.phase === "manifests" ? "blobs" : state.phase === "blobs" ? "results" : state.phase === "results" ? "archives" : "cleanup";
+    if (advancePrefix()) state.phase = state.phase === "manifests" ? "blobs" : state.phase === "blobs" ? "results" : state.phase === "results" ? "archives" : state.phase === "archives" && this.deps.scratchPrefix ? "scratch" : "cleanup";
     return save();
   }
 }

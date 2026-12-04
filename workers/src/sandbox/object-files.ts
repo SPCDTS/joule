@@ -60,6 +60,9 @@ export class ObjectFiles {
     await this.bucket.put(this.objectKey(key), data);
     return { bytes: data.byteLength };
   }
+  async delete(key: string): Promise<void> {
+    await this.bucket.delete(this.objectKey(key));
+  }
   outputPrefix(prefix: string, now = Date.now()): string {
     if (!/^[a-zA-Z0-9_-]{0,64}$/.test(prefix)) throw new Error("invalid_request");
     return temporaryFileRef(`codemode/${crypto.randomUUID()}-${prefix}`, now);
