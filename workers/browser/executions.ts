@@ -1,6 +1,6 @@
 import { executionNodes, exportExecution, type TreeNode } from "./execution-tree";
 import { $, el, input } from "./dom";
-import { bjTime, duration, fail } from "./app";
+import { bjTime, duration, fail, pill, state } from "./app";
 import { consoleView, cs, nf, purposes, statuses } from "./console";
 import { readApi } from "./api";
 import { openRequest, toolPayload } from "./request-detail";
@@ -48,8 +48,11 @@ const timeRange = (started: number, ended: number | null) =>
 function metric(name: string, value: string) {
   return el("div", {}, [el("small", { text: name }), el("strong", { text: value })]);
 }
+function threadDisplayName(key: string) {
+  return state.overview?.threads.find(t => t.key === key)?.name || (key === "owner" ? "主人会话" : key);
+}
 function status(s: TraceSummary) {
-  return s.failures ? "含异常" : s.running ? "进行中" : "已记录操作完成";
+  return s.failures ? "含异常" : s.running ? "进行中" : "完成";
 }
 function pageButton(id: string, disabled: boolean) {
   ($(id) as HTMLButtonElement).disabled = disabled;
@@ -100,12 +103,15 @@ export async function loadExecutions(reset = true) {
       return;
     }
     for (const item of page.traces) {
+      const dur = timeRange(item.started, item.last);
+      const costText = item.cost != null && item.cost > 0 ? " · " + money(item.cost) : "";
+      const tone = item.failures ? "bad" : item.running ? "warn" : "ok";
       const node = el("button", { className: "execution-item", type: "button" }, [
         el("span", { className: "row" }, [
-          el("strong", { text: item.thread }),
-          el("small", { text: status(item), className: item.failures ? "error" : "" }),
+          el("strong", { text: threadDisplayName(item.thread) }),
+          pill(status(item), tone),
         ]),
-        el("code", { text: item.root }),
+        el("code", { text: `${item.root} · ${dur}${costText}` }),
         el("small", { text: bjTime(item.started) + " · " + item.requests + " 次模型 · " + item.tools + " 次工具" }),
       ]);
       node.onclick = () => {
@@ -152,9 +158,11 @@ async function selectExecution(summary: TraceSummary) {
   analysis.append(analysisBody);
   host.append(analysis);
   let analysisLoading = false;
+  let analysisLoaded = false;
   analysis.ontoggle = async () => {
-    if (!analysis.open || analysisLoading || analysisBody.childElementCount) return;
+    if (!analysis.open || analysisLoading || analysisLoaded) return;
     analysisLoading = true;
+    analysisBody.replaceChildren(hint("正在加载分析…"));
     try {
       const params = new URLSearchParams({ thread: summary.thread, root: summary.root });
       const result = await readApi(ExecutionAnalysis, "GET", "/admin/agent-traces/analysis?" + params);
@@ -192,10 +200,14 @@ async function selectExecution(summary: TraceSummary) {
           ),
         );
       }
-      analysisBody.append(table);
+      analysisBody.replaceChildren(table);
       if (result.more) analysisBody.append(hint("仅展示前 100 个分组"));
+      analysisLoaded = true;
     } catch (error) {
-      if (analysis.isConnected) fail(error);
+      if (analysis.isConnected) {
+        analysisBody.replaceChildren(hint("分析加载失败，收起后重试"));
+        fail(error);
+      }
     } finally {
       analysisLoading = false;
     }
@@ -264,7 +276,7 @@ async function selectExecution(summary: TraceSummary) {
       if (active()) more.disabled = false;
     }
   }
-  const download = button("导出执行链路 · OTLP JSON", async () => {
+  const download = el("button", { className: "btn compact", type: "button", text: "导出执行链路 · OTLP JSON", onclick: async () => {
     download.disabled = true;
     download.textContent = "正在导出…";
     const active = () => version === selection && cs.view === "executions" && host.isConnected;
@@ -312,7 +324,7 @@ async function selectExecution(summary: TraceSummary) {
       download.disabled = false;
       download.textContent = "导出执行链路 · OTLP JSON";
     }
-  });
+  } });
   host.append(download);
   more.onclick = () => void load();
   await load();

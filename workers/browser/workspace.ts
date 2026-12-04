@@ -32,6 +32,7 @@ export function renderSummary(t: string, summary: WorkspaceSummary) {
     ? `/scratch ${(summary.scratch.sizeBytes / 1048576).toFixed(2)}MiB · 过期 ${formatTime(summary.scratch.expiresAt)}`
     : "/scratch 无备份";
   const truncatedNote = summary.objects.truncated ? "（仅显示前 500 条）" : "";
+  get("workspace-stop").disabled = summary.container !== "running";
   get("workspace-current").textContent = `${t} · 容器${containerLabel} · ${scratchLabel} · 持久对象 ${summary.objects.files.length} 个 (${(summary.objects.totalBytes / 1048576).toFixed(2)}MiB)${truncatedNote}`;
   const box = get("workspace-files"); box.replaceChildren();
   if (!summary.objects.files.length) {
@@ -42,6 +43,7 @@ export function renderSummary(t: string, summary: WorkspaceSummary) {
     const row = make("tr"), name = make("td", "r2://" + file.key), size = make("td", (file.bytes / 1024).toFixed(1) + "KiB"), cell = make("td");
     const downloadButton = make("button", "下载"), deleteButton = make("button", "删除");
     name.className = "workspace-path";
+    cell.className = "row";
     downloadButton.className = "btn compact"; downloadButton.onclick = () => action(downloadButton, () => download(t, file));
     deleteButton.className = "btn compact danger"; deleteButton.onclick = () => action(deleteButton, async () => {
       if (!window.confirm("确认删除持久对象 r2://" + file.key + " ？删除后不可恢复。")) return;
@@ -55,16 +57,26 @@ export function renderSummary(t: string, summary: WorkspaceSummary) {
   box.append(table); paginateChildren(body, { key: "workspace-files:" + t });
 }
 
-export function initWorkspace() {
-  get("workspace-load").onclick = () => action(get("workspace-load"), async () => {
-    const t = thread(), summary = await readApi(WorkspaceSummarySchema, "GET", base(t));
-    renderSummary(t, summary); status("已加载工作区状态。");
-  });
-  get("workspace-stop").onclick = () => action(get("workspace-stop"), async () => {
-    const t = thread();
-    await api("POST", base(t) + "/reset-runtime", {});
+export async function loadWorkspace() {
+  const t = thread() || "owner";
+  if (!get("workspace-thread").value.trim()) get("workspace-thread").value = t;
+  await action(get("workspace-load"), async () => {
     const summary = await readApi(WorkspaceSummarySchema, "GET", base(t));
     renderSummary(t, summary);
-    status("容器已停止，R2 持久对象与有效 /scratch 备份仍保留。");
+    status("已加载工作区状态。");
   });
+}
+
+export function initWorkspace() {
+  get("workspace-load").onclick = () => { void loadWorkspace(); };
+  get("workspace-stop").onclick = () => {
+    const t = thread();
+    if (!window.confirm("确认停止当前会话 " + t + " 的沙箱容器？运行中的进程会终止，R2 持久对象与有效 /scratch 备份会保留。")) return;
+    void action(get("workspace-stop"), async () => {
+      await api("POST", base(t) + "/reset-runtime", {});
+      const summary = await readApi(WorkspaceSummarySchema, "GET", base(t));
+      renderSummary(t, summary);
+      status("容器已停止，R2 持久对象与有效 /scratch 备份仍保留。");
+    });
+  };
 }

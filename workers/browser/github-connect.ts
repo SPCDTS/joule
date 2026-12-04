@@ -9,7 +9,10 @@ const Result = Type.Object({state:Type.String({maxLength:100}),code:Type.String(
 const Start = Type.Object({url:Type.String(),installationUrl:Type.String()});
 export function connectionPanel(view: GitHubView) {
   const c=view.connections;
-  const action=(text:string,run:()=>Promise<unknown>)=>el("button",{type:"button",className:"btn",text,onclick:async()=>{try{await run();await loadSources();}catch(e){fail(e);}}});
+  const action=(text:string,run:()=>Promise<unknown>,danger=false,confirmMsg?:string)=>el("button",{type:"button",className:"btn"+(danger?" danger":""),text,onclick:async()=>{
+    if(confirmMsg&&!window.confirm(confirmMsg))return;
+    try{await run();await loadSources();}catch(e){fail(e);}
+  }});
   const nodes:HTMLElement[]=[el("p",{text:"独立 GitHub App：先安装并授权仓库，再明确连接当前 GitHub 身份。可以添加多个账号和组织安装；仅向本 owner 私聊投递。"}),
     el("p",{text:c.configured?"App 已配置；授权自动安全续期，权限交集定期复验。":"App 未完整配置：拒收。请运营方按 docs/GITHUB-EVENTS.md 配置。"}),
     el("a",{text:"安装 / 调整 App 仓库授权",href:"https://github.com/apps/"+encodeURIComponent(c.slug)+"/installations/new",rel:"noreferrer"}),
@@ -27,14 +30,14 @@ export function connectionPanel(view: GitHubView) {
     try{await api("POST","/admin/github/connect/complete",{...value,browser});}
     finally{sessionStorage.removeItem("github-oauth-result");sessionStorage.removeItem("github-browser");}
   }));
-  nodes.push(paginatedBlock("github-identities",c.identities.map(u=>el("div",{},[
+  nodes.push(paginatedBlock("github-identities",c.identities.map(u=>el("div",{className:"row"},[
     el("span",{text:u.login+" #"+u.id+" "}),
     action("同步 / 恢复此身份安装",()=>api("POST","/admin/github/connect/sync",{userId:u.id})),
-    action("撤销此身份",()=>api("POST","/admin/github/connect/disconnect",{kind:"user",id:u.id})),
+    action("撤销此身份",()=>api("POST","/admin/github/connect/disconnect",{kind:"user",id:u.id}),true,"确认撤销 GitHub 身份 "+u.login+"？"),
   ]))));
-  nodes.push(paginatedBlock("github-installations",c.installations.map(b=>el("div",{},[
+  nodes.push(paginatedBlock("github-installations",c.installations.map(b=>el("div",{className:"row"},[
     el("span",{text:"安装 #"+b.installationId+" · "+b.user.login+" · "+b.status+" · 可见仓库 "+b.repositories.length+" "}),
-    action("断开此安装",()=>api("POST","/admin/github/connect/disconnect",{kind:"installation",id:b.installationId})),
+    action("断开此安装",()=>api("POST","/admin/github/connect/disconnect",{kind:"installation",id:b.installationId}),true,"确认断开安装 #"+b.installationId+"？断开后不再接收该安装的事件。"),
   ]))));
   return el("div",{},nodes);
 }

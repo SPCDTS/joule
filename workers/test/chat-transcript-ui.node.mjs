@@ -574,13 +574,13 @@ test("定时任务支持中文规则、按状态筛选、展开指令与历史�
   const tbody = document.getElementById("schedules");
   assert.ok(tbody.textContent.includes("每天 08:00"));
   assert.ok(tbody.textContent.includes("FREQ=DAILY;BYHOUR=8;BYMINUTE=0,30"));
-  assert.ok(tbody.textContent.includes("失败 2/3"));
 
-  await click([...document.querySelectorAll("#schedule-filters button")].find(b => b.textContent === "有失败"));
+  await click([...document.querySelectorAll("#schedule-filters button")].find(b => b.textContent.startsWith("有失败")));
   assert.equal(tbody.querySelectorAll("tr").length, 1);
   assert.ok(tbody.textContent.includes("告警巡检"));
+  assert.ok(tbody.textContent.includes("失败 2/3"));
 
-  await click([...document.querySelectorAll("#schedule-filters button")].find(b => b.textContent === "全部"));
+  await click([...document.querySelectorAll("#schedule-filters button")].find(b => b.textContent.startsWith("全部")));
   const titleBtn = [...tbody.querySelectorAll("button.cell-title-btn")].find(b => b.textContent === "晨间简报");
   await click(titleBtn);
   assert.ok(tbody.textContent.includes("检查昨晚重要邮件"));

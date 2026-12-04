@@ -36,6 +36,12 @@ export const GITHUB_OUTCOME_TONE: Record<string, string> = {
   failed: "bad",
 };
 
+export const GITHUB_OUTCOME_LABEL: Record<string, string> = {
+  sent: "已送达",
+  silent: "静默处理",
+  failed: "处理失败",
+};
+
 const WEEKDAY_ORDER = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"] as const;
 export type WeekdayCode = typeof WEEKDAY_ORDER[number];
 const WEEKDAY_ZH: Record<string, string> = {
@@ -78,8 +84,9 @@ export function formatRruleZh(rrule: string): string {
   const interval = map.INTERVAL ? Number(map.INTERVAL) : 1;
   if (!Number.isInteger(interval) || interval < 1) return trimmed;
 
-  const knownKeys = new Set(["FREQ", "INTERVAL", "BYHOUR", "BYMINUTE", "BYDAY", "BYMONTHDAY", "COUNT", "UNTIL"]);
+  const knownKeys = new Set(["FREQ", "INTERVAL", "BYHOUR", "BYMINUTE", "BYSECOND", "BYDAY", "BYMONTHDAY", "COUNT", "UNTIL"]);
   if (Object.keys(map).some(k => !knownKeys.has(k))) return trimmed;
+  if (map.BYSECOND !== undefined && map.BYSECOND !== "0") return trimmed;
 
   const clock = formatClock(map.BYHOUR, map.BYMINUTE);
   let base = "";
@@ -196,8 +203,8 @@ export function parseRruleToPreset(rrule: string): Partial<SchedulePreset> {
   const clean = rrule.trim();
   const parts = clean.split(";").map(p => p.split("=") as [string, string]);
   const map = Object.fromEntries(parts);
-  const allowed = new Set(["FREQ", "INTERVAL", "BYHOUR", "BYMINUTE", "BYDAY", "BYMONTHDAY"]);
-  if (!map.FREQ || Object.keys(map).some(k => !allowed.has(k)) || (map.INTERVAL && map.INTERVAL !== "1" && map.FREQ !== "MINUTELY" && map.FREQ !== "HOURLY")) {
+  const allowed = new Set(["FREQ", "INTERVAL", "BYHOUR", "BYMINUTE", "BYSECOND", "BYDAY", "BYMONTHDAY"]);
+  if (!map.FREQ || Object.keys(map).some(k => !allowed.has(k)) || (map.BYSECOND !== undefined && map.BYSECOND !== "0") || (map.INTERVAL && map.INTERVAL !== "1" && map.FREQ !== "MINUTELY" && map.FREQ !== "HOURLY")) {
     return { mode: "custom", custom: clean };
   }
   let time: string | null = null;

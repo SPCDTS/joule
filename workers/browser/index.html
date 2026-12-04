@@ -139,6 +139,7 @@
     <label>模型<select id="req-model"><option value="">全部模型</option></select></label>
     <label>用途<select id="req-purpose"><option value="">全部用途</option><option value="conversation">主会话</option><option value="subagent">子任务</option><option value="background">记忆与维护</option><option value="compaction">上下文压缩</option></select></label>
     <label>状态<select id="req-status"><option value="">全部状态</option><option value="done">完成</option><option value="running">进行中</option><option value="error">错误</option><option value="aborted">已取消</option><option value="interrupted">采集未完成</option></select></label>
+    <button id="req-reset" class="btn compact" type="button" hidden>重置筛选</button>
   </div>
   <div id="usage-summary">
     <div class="metrics">
@@ -246,10 +247,11 @@
 
   <ui-tabs class="manage-page" data-management="models" activation="manual" default-value="models-core" hidden>
   <div class="console-head manage-head">
-    <div class="head-title"><h1>模型与接入</h1><p class="muted small">模型、账号、MCP 服务与 QQ 响应设置。</p></div>
+    <div class="head-title"><h1>模型与接入</h1><p class="muted small">模型、账号、MCP 服务、个人设备与 QQ 响应设置。</p></div>
     <ui-tabs-list class="subtabs" aria-label="模型与接入">
       <ui-tabs-tab value="models-core"><button class="subtab" type="button">模型与账号</button></ui-tabs-tab>
-      <ui-tabs-tab value="models-mcp"><button class="subtab" type="button">MCP 与设备</button></ui-tabs-tab>
+      <ui-tabs-tab value="models-mcp"><button class="subtab" type="button">MCP 服务</button></ui-tabs-tab>
+      <ui-tabs-tab value="models-cua"><button class="subtab" type="button">Cua 设备</button></ui-tabs-tab>
       <ui-tabs-tab value="models-qq"><button class="subtab" type="button">QQ 响应与状态</button></ui-tabs-tab>
     </ui-tabs-list>
   </div>
@@ -300,10 +302,9 @@
 
   <ui-tabs-panel value="models-mcp" keep-mounted>
   <section class="card" id="mcp-section">
-    <div class="section-head"><h2 class="h2">MCP 服务与个人设备</h2><span class="muted small">运行时接入，无需重新部署</span></div>
+    <div class="section-head"><h2 class="h2">MCP 服务与云端账户</h2><span class="muted small">运行时接入，无需重新部署</span></div>
     <div class="stack">
       <div id="mcp-list" class="stack flat-stack"></div>
-      <div><button id="open-cua-settings" type="button" class="btn">Cua 服务与设备分配</button></div>
       <details id="cloudflare-editor" class="source form-disclosure">
         <summary>Cloudflare 账户管理</summary>
         <div class="row"><button id="cloudflare-login" type="button" class="btn" hidden>授权 Cloudflare</button><span id="cloudflare-state" class="muted small" role="status"></span></div>
@@ -312,18 +313,18 @@
       </details>
       <details id="mcp-server-editor" class="source form-disclosure">
         <summary>+ 接入或管理远程 MCP 服务</summary>
-        <p class="muted small">保存连接 → 填写凭据或登录 → 检测工具 → 启用。修改即时保存，无需部署。</p>
+        <p class="muted small">1. 保存连接 → 2. 填写凭据或 OAuth 登录 → 3. 检测工具 → 4. 启用。</p>
         <div class="row"><select id="mcp-server-select" aria-label="选择 MCP 服务"><option value="">新增服务</option></select><button id="mcp-server-reload" type="button" class="btn">刷新服务</button></div>
         <div class="pair"><div class="field"><label for="mcp-server-id">服务名称</label><input id="mcp-server-id" type="text" placeholder="github" autocomplete="off"></div>
-          <div class="field"><label for="mcp-server-url">HTTPS MCP 地址</label><input id="mcp-server-url" type="url" placeholder="https://api.githubcopilot.com/mcp/" autocomplete="off"></div></div>
-        <div class="row"><label for="mcp-server-auth">认证</label><select id="mcp-server-auth"><option value="none">无认证</option><option value="token">Token / 认证头</option><option value="reverse-websocket">反向 WebSocket（地址自动生成）</option><option value="oauth">OAuth 登录</option></select>
-          <label for="mcp-server-scope">OAuth scope</label><input id="mcp-server-scope" type="text" placeholder="由服务提供方指定，可留空"></div>
-        <div class="row"><button id="mcp-server-save" type="button" class="btn">保存连接</button><button id="mcp-server-login" type="button" class="btn">获取登录链接</button></div>
-        <p class="muted small">重新保存已有连接会清除其旧凭据和工具选择。仅更新凭据时使用下方按钮。</p>
+          <div id="mcp-server-url-field" class="field"><label for="mcp-server-url">HTTPS MCP 地址</label><input id="mcp-server-url" type="url" placeholder="https://api.githubcopilot.com/mcp/" autocomplete="off"></div></div>
+        <div class="row"><div class="field"><label for="mcp-server-auth">认证方式</label><select id="mcp-server-auth"><option value="none">无认证</option><option value="token">Token / 认证头</option><option value="reverse-websocket">反向 WebSocket（地址自动生成）</option><option value="oauth">OAuth 登录</option></select></div>
+          <div id="mcp-server-scope-field" class="field"><label for="mcp-server-scope">OAuth scope（可选）</label><input id="mcp-server-scope" type="text" placeholder="由服务提供方指定，可留空"></div></div>
+        <div class="row"><button id="mcp-server-save" type="button" class="btn primary">保存连接</button><button id="mcp-server-login" type="button" class="btn">获取登录链接</button></div>
+        <p id="mcp-server-resave-hint" class="muted small" hidden>重新保存已有连接会清除其旧凭据和工具选择。仅更新凭据时使用下方按钮。</p>
         <div id="mcp-server-credential" hidden><div class="pair"><div class="field"><label for="mcp-secret-header">认证头名称</label><input id="mcp-secret-header" type="text" value="Authorization" autocomplete="off"></div>
           <div class="field"><label for="mcp-secret-value">Token 或认证头值</label><input id="mcp-secret-value" type="password" autocomplete="new-password" placeholder="Authorization 可直接填写 Token"></div></div>
           <button id="mcp-secret-save" type="button" class="btn">保存凭据并检测</button><p class="muted small">凭据加密保存，不回显、不进入 agent 上下文。</p></div>
-        <div class="row"><button id="mcp-server-probe" type="button" class="btn">检测连接与工具</button><button id="mcp-server-enable" type="button" class="btn primary">启用选中工具</button>
+        <div class="row"><button id="mcp-server-probe" type="button" class="btn">检测连接与工具</button><button id="mcp-server-enable" type="button" class="btn">启用选中工具</button>
           <button id="mcp-server-disable" type="button" class="btn">停用</button><button id="mcp-server-remove" type="button" class="btn danger">移除服务</button></div>
         <p id="mcp-server-state" class="muted small" role="status">进入本页后加载服务。</p>
         <div id="mcp-server-tools" class="stack flat-stack"></div>
@@ -331,6 +332,91 @@
       </details>
       <div id="mcp-link" class="link-box" hidden><input id="mcp-link-url" type="text" readonly aria-label="一次性登录链接"><button id="mcp-link-copy" class="btn" type="button">复制</button></div>
       <div class="note">登录链接 10 分钟内有效、只能打开一次，请私下交给 owner；页面只显示结果分类，不回显 token。</div>
+    </div>
+  </section>
+  <section class="card" id="mcp-access-section">
+    <div class="section-head"><h2 class="h2">MCP 会话授权与逐次审批</h2><span class="muted small">默认仅 owner 私聊可用；普通私聊与群需明确授权</span></div>
+    <div class="stack">
+      <div class="row">
+        <label for="mcp-access-thread">线程</label><select id="mcp-access-thread"><option value="owner">owner</option></select>
+        <label for="mcp-access-server">服务</label><select id="mcp-access-server"></select>
+        <button type="button" class="btn" id="mcp-access-threads">刷新线程</button>
+        <button type="button" class="btn" id="mcp-access-refresh">刷新授权与审批</button>
+      </div>
+      <div class="approval-panel">
+        <div class="row"><h3 class="sub-h3">调用审批</h3><label><input type="checkbox" id="mcp-approvals-pending" checked>只看待审批</label><span class="muted small">批准仅执行固定参数一次；结果显示在本面板</span></div>
+        <div id="mcp-approvals-list" class="stack flat-stack"><div class="muted">正在加载审批…</div></div>
+        <div id="mcp-approval-result" class="source" hidden></div>
+      </div>
+      <div id="mcp-access-note" class="muted small">owner 私聊默认可使用所有已启用 MCP 服务；如需为群聊或其他私聊配置授权，请在上方「线程」下拉框切换目标会话。</div>
+      <div id="mcp-access-editor" class="stack flat-stack" hidden>
+        <div class="field"><label>明确允许的工具（未勾选即禁止）</label><div id="mcp-access-tools" class="row"></div></div>
+        <div class="pair">
+          <div class="field grow"><label for="mcp-access-actors">允许成员，每行一个 QQ；* 表示全部成员</label><textarea id="mcp-access-actors" rows="3" class="mid-area" placeholder="10000003"></textarea></div>
+          <div class="field grow"><label for="mcp-access-resources">允许资源前缀，每行一个；留空即不开放资源</label><textarea id="mcp-access-resources" rows="3" class="mid-area" placeholder="notion://docs/"></textarea></div>
+        </div>
+        <div class="row">
+          <label for="mcp-access-tool-approval">成员执行非只读工具</label>
+          <select id="mcp-access-tool-approval"><option value="none">已授权工具免重复确认（默认）</option><option value="required">非只读工具每次审批</option></select>
+        </div>
+        <div id="mcp-access-environment-fields" hidden>
+          <div class="field"><label for="mcp-access-environments">允许的环境 ID，每行一个；留空禁止环境工具</label><textarea id="mcp-access-environments" rows="3" class="mid-area" placeholder="group852"></textarea></div>
+          <label for="mcp-access-environment-approval">成员执行环境操作</label><select id="mcp-access-environment-approval"><option value="none">授权范围内直接执行（默认）</option><option value="required">每次审批</option></select>
+          <p class="note">环境 ID 由 runner 配置；只开放上方勾选的操作。环境操作遵循本项独立审批设置。</p>
+        </div>
+        <div class="row">
+          <label for="mcp-access-expires">授权到期（留空长期有效）</label><input id="mcp-access-expires" type="datetime-local">
+          <span id="mcp-access-revision" class="mono muted small">revision=none</span>
+          <button type="button" id="mcp-access-save" class="btn primary">保存明确授权</button>
+          <button type="button" id="mcp-access-revoke" class="btn danger">撤销本服务授权</button>
+        </div>
+        <p class="note">已勾选的非只读工具与环境操作在有效授权范围内默认免重复确认，也可按需切换为每次审批；更改授权会使该服务未执行的旧审批失效。</p>
+      </div>
+    </div>
+  </section>
+  </ui-tabs-panel>
+
+  <ui-tabs-panel value="models-cua" keep-mounted>
+  <section class="card" id="cua-grants-section">
+    <div class="section-head">
+      <div class="stack flat-stack" style="gap:4px">
+        <h2 class="h2">Cua 设备与会话授权</h2>
+        <span class="muted small">主人默认可使用全部设备；在设备卡中分配会话；Android 通过 ARC（Cloudflare Tunnel / E2E Tunnel）直连，主人免审、非主人会话敏感操作逐次审批</span>
+      </div>
+      <div class="row">
+        <button type="button" class="btn" id="cua-grant-reload">刷新设备与分配</button>
+        <button type="button" class="btn primary" id="cua-pair-add" disabled>+ 添加桌面设备</button>
+        <button type="button" class="btn" id="cua-android-add">+ 添加 Android 设备</button>
+      </div>
+    </div>
+    <div class="stack">
+      <div id="cua-android-panel" class="cua-setup-card stack" hidden></div>
+      <form id="cua-setup-form" class="cua-setup-card stack" hidden>
+        <p class="muted small">首次启用后，Joule 将在 VPS 桥连接时检测并启用设备目录、Shell、后台任务、文件写入和桌面工具。</p>
+        <div class="row"><label for="cua-setup-token">VPS 桥令牌</label><input id="cua-setup-token" type="password" required minlength="32" maxlength="256" autocomplete="new-password" spellcheck="false">
+          <button id="cua-setup-enable" type="submit" class="btn primary">启用 Cua</button></div>
+      </form>
+      <div id="cua-relay-card" class="cua-relay-card">
+        <div class="row">
+          <span id="cua-relay-pill" class="pill neutral">正在检测 VPS Relay…</span>
+          <span id="cua-bridge-url" class="mono muted small" hidden></span>
+          <button type="button" class="btn compact" id="cua-bridge-copy" hidden>复制地址</button>
+        </div>
+        <div id="cua-relay-tools" class="row" hidden></div>
+        <div class="cua-kpi-grid">
+          <div class="cua-kpi"><span class="muted small">在线设备</span><strong id="cua-stat-online">0 / 0</strong></div>
+          <div class="cua-kpi"><span class="muted small">待接入</span><strong id="cua-stat-pending">0</strong></div>
+          <div class="cua-kpi"><span class="muted small">已生效授权</span><strong id="cua-stat-grants">0</strong></div>
+          <div class="cua-kpi"><span class="muted small">可分配会话</span><strong id="cua-stat-threads">0</strong></div>
+        </div>
+        <p class="muted small cua-status-note" id="cua-grant-status" role="status"></p>
+      </div>
+      <div id="cua-toolbar" class="cua-toolbar">
+        <div id="cua-filter-tabs" class="row"></div>
+        <div class="grow"></div>
+        <input id="cua-search" type="search" class="search-sm" placeholder="搜索设备名称、Space ID、系统或会话…">
+      </div>
+      <div id="cua-grant-devices" class="cua-device-grid"></div>
     </div>
   </section>
   </ui-tabs-panel>
@@ -392,11 +478,20 @@
       <button id="mem-refresh" class="btn" type="button">刷新</button>
       <button id="mem-add" class="btn primary" type="button">新增记忆</button>
     </div>
-    <div class="memory-profile">
-      <div class="row"><strong>会话画像</strong><span id="profile-meta" class="muted small"></span><div class="grow"></div><button id="profile-toggle" class="btn compact" type="button">编辑画像</button><button id="profile-save" class="btn primary compact" type="button" hidden>保存画像</button></div>
-      <div id="profile-text" class="profile-text muted"></div>
-      <textarea id="profile-edit" hidden aria-label="编辑画像"></textarea>
-    </div>
+    <details id="profile-disclosure" class="memory-profile">
+      <summary class="memory-profile-summary">
+        <strong>会话画像</strong>
+        <span id="profile-meta" class="muted small"></span>
+        <span id="profile-preview" class="profile-preview muted small"></span>
+        <div class="grow"></div>
+        <button id="profile-toggle" class="btn compact" type="button">编辑画像</button>
+        <button id="profile-save" class="btn primary compact" type="button" hidden>保存画像</button>
+      </summary>
+      <div class="memory-profile-body">
+        <div id="profile-text" class="profile-text muted"></div>
+        <textarea id="profile-edit" hidden aria-label="编辑画像"></textarea>
+      </div>
+    </details>
     <div class="memory-entries" aria-live="polite">
       <table><thead><tr><th>#</th><th>类型</th><th>内容</th><th>来源 / 状态</th><th></th></tr></thead><tbody id="memories"></tbody></table>
     </div>
@@ -421,10 +516,19 @@
         <div class="stack flat-stack">
           <div class="field"><label for="skill-md">SKILL.md（开头的 frontmatter 需要 name 与 description）</label><textarea id="skill-md" class="mono" spellcheck="false"></textarea></div>
           <div class="row"><button id="skill-save" class="btn primary" type="button">保存技能</button><button id="skill-new" class="btn" type="button">清空</button><span id="skill-meta" class="muted small"></span></div>
-          <div class="note">保存按 frontmatter 的 name 新建或覆盖；覆盖时保留启用状态与已有附件。附件经 PUT /admin/skills/:name 的 files 上传。</div>
+          <div class="note">保存按 frontmatter 的 name 新建或覆盖；覆盖时保留启用状态与已有附件。</div>
         </div>
       </details>
     </div>
+  </section>
+  <section class="card" id="skill-runtime-section">
+    <div class="section-head">
+      <h2 class="h2">Skill 登录态与会话授权</h2>
+      <span class="muted small">登录态保存在技能专属加密状态库中，仅主人可管理或清空；授权后，指定私聊或群会话及其子任务可直接复用该技能的加密登录态沙箱</span>
+      <div class="grow"></div>
+      <button type="button" id="skill-runtime-refresh" class="btn">刷新</button>
+    </div>
+    <div id="skill-runtime-list" class="stack"><div class="muted">正在加载技能运行态…</div></div>
   </section>
   </ui-tabs-panel>
 
@@ -433,7 +537,7 @@
     <div class="section-head"><h2 class="h2">全局人格设定</h2><span class="muted small">下一回合生效</span><div class="grow"></div><span id="access-persona-revision" class="muted small"></span></div>
     <form id="access-persona-form" class="stack">
       <label for="access-persona">全局人格与工作方式</label><textarea id="access-persona" maxlength="65536" placeholder="填写机器人的人格与工作方式"></textarea>
-      <div class="row"><button id="access-persona-save" class="btn primary" type="submit" disabled>保存人格</button><span class="muted small">独立于长期记忆画像；保存会检查 revision CAS。</span></div>
+      <div class="row"><button id="access-persona-save" class="btn primary" type="submit" disabled>保存人格</button><span class="muted small">独立于长期记忆画像；保存时自动检测版本冲突。</span></div>
     </form>
   </section>
   </ui-tabs-panel>
@@ -449,6 +553,7 @@
       <ui-tabs-tab value="ops-events"><button class="subtab" type="button">审计事件</button></ui-tabs-tab>
     </ui-tabs-list>
   </div>
+  <ui-tabs-panel value="ops-schedules" keep-mounted>
   <section class="card ops-summary-card" id="ops-summary">
     <div class="section-head">
       <h2 class="h2">运行概览</h2>
@@ -463,8 +568,6 @@
       <div class="cua-kpi"><span class="muted small">事件积压</span><strong id="ops-stat-held">-</strong></div>
     </div>
   </section>
-
-  <ui-tabs-panel value="ops-schedules" keep-mounted>
   <section class="card" id="schedules-section">
     <div class="section-head">
       <h2 class="h2">定时任务</h2>
@@ -483,25 +586,30 @@
 
   <ui-tabs-panel value="ops-mail" keep-mounted>
     <section class="card">
-      <div class="section-head"><h2 class="h2">Joule 邮箱</h2><button class="btn" type="button" id="mail-refresh">刷新邮箱</button></div>
-      <form id="mail-create" class="row">
-        <label for="mail-local">邮箱名称</label><input id="mail-local" value="joule" maxlength="64" required pattern="[a-z0-9]+([._+\-][a-z0-9]+)*" autocomplete="off">
-        <span id="mail-domain"></span><button id="mail-create-button" class="btn" type="submit" disabled>创建邮箱</button>
-      </form>
-      <p id="mail-state" class="muted small" role="status"></p>
-      <div id="mail-inbox" hidden>
-        <label for="mail-address">当前邮箱</label> <select id="mail-address"></select>
-        <div id="mail-list" class="stack"></div>
-        <button id="mail-more" type="button" class="btn" hidden>更早的邮件</button>
-        <div id="mail-detail" class="stack" aria-live="polite"></div>
-        <details id="mail-compose" class="source form-disclosure"><summary>写邮件</summary>
-          <form id="mail-send" class="stack">
-            <div class="field"><label for="mail-to">收件人</label><input id="mail-to" type="email" maxlength="254" required></div>
-            <div class="field"><label for="mail-subject">主题</label><input id="mail-subject" maxlength="500" required></div>
-            <div class="field"><label for="mail-text">正文</label><textarea id="mail-text" rows="6" maxlength="100000" required></textarea></div>
-            <button id="mail-send-button" class="btn" type="submit">发送邮件</button>
+      <div class="section-head"><h2 class="h2">Joule 邮箱</h2><div class="grow"></div><button class="btn" type="button" id="mail-refresh">刷新邮箱</button></div>
+      <div class="stack">
+        <details id="mail-create-disclosure" class="source form-disclosure" open>
+          <summary>+ 创建新邮箱</summary>
+          <form id="mail-create" class="row">
+            <label for="mail-local">邮箱名称</label><input id="mail-local" value="joule" maxlength="64" required pattern="[a-z0-9]+([._+\-][a-z0-9]+)*" autocomplete="off">
+            <span id="mail-domain"></span><button id="mail-create-button" class="btn primary" type="submit" disabled>创建邮箱</button>
           </form>
         </details>
+        <p id="mail-state" class="muted small" role="status"></p>
+        <div id="mail-inbox" class="stack flat-stack" hidden>
+          <div class="row"><label for="mail-address">当前邮箱</label><select id="mail-address"></select></div>
+          <div id="mail-list" class="stack flat-stack"></div>
+          <button id="mail-more" type="button" class="btn" hidden>更早的邮件</button>
+          <div id="mail-detail" class="stack flat-stack" aria-live="polite"></div>
+          <details id="mail-compose" class="source form-disclosure"><summary>写邮件</summary>
+            <form id="mail-send" class="stack flat-stack">
+              <div class="field"><label for="mail-to">收件人</label><input id="mail-to" type="email" maxlength="254" required></div>
+              <div class="field"><label for="mail-subject">主题</label><input id="mail-subject" maxlength="500" required></div>
+              <div class="field"><label for="mail-text">正文</label><textarea id="mail-text" rows="6" maxlength="100000" required></textarea></div>
+              <div><button id="mail-send-button" class="btn primary" type="submit">发送邮件</button></div>
+            </form>
+          </details>
+        </div>
       </div>
     </section>
   </ui-tabs-panel>
@@ -533,20 +641,14 @@
 
   <ui-tabs class="manage-page" data-management="access" activation="manual" default-value="access-grants-tab" hidden>
   <div class="console-head manage-head">
-    <div class="head-title"><h1>权限与运维</h1><p class="muted small">用户与会话授权、额度、保留期、告警与发送记录。</p></div>
+    <div class="head-title"><h1>权限与运维</h1><p class="muted small">用户与会话授权、额度、保留期、告警与健康诊断。</p></div>
     <ui-tabs-list class="subtabs" aria-label="权限与运维">
       <ui-tabs-tab value="access-grants-tab"><button class="subtab" type="button">授权总览</button></ui-tabs-tab>
-      <ui-tabs-tab value="access-cua-tab"><button class="subtab" type="button">Cua 设备分配</button></ui-tabs-tab>
-      <ui-tabs-tab value="access-mcp-tab"><button class="subtab" type="button">MCP 会话授权与审批</button></ui-tabs-tab>
-      <ui-tabs-tab value="access-skills-tab"><button class="subtab" type="button">Skill 会话授权与状态</button></ui-tabs-tab>
       <ui-tabs-tab value="access-ops-tab"><button class="subtab" type="button">额度与保留期</button></ui-tabs-tab>
       <ui-tabs-tab value="access-logs-tab"><button class="subtab" type="button">告警与发送账本</button></ui-tabs-tab>
       <ui-tabs-tab value="access-diag-tab"><button class="subtab" type="button">诊断与健康</button></ui-tabs-tab>
     </ui-tabs-list>
   </div>
-  <section id="access-panel" class="card access-toolbar-card">
-    <div class="section-head"><h2 class="h2">权限与运维</h2><span id="access-loaded" class="muted small">按需加载，不自动刷新</span><span class="muted small">· 沙箱空闲 3 分钟停，发送账本最多 5000 条</span><div class="grow"></div><button id="access-refresh" class="btn" type="button">加载 / 刷新</button></div>
-  </section>
 
   <ui-tabs-panel value="access-grants-tab" keep-mounted>
   <section class="card">
@@ -571,103 +673,6 @@
         </form>
       </details>
     </div>
-  </section>
-  </ui-tabs-panel>
-
-  <ui-tabs-panel value="access-cua-tab" keep-mounted>
-  <section class="card" id="cua-grants-section">
-    <div class="section-head">
-      <h2 class="h2">Cua 设备与会话授权</h2>
-      <span class="muted small">主人默认可使用全部设备；在设备卡中分配会话；Android 通过 ARC（Cloudflare Tunnel / E2E Tunnel）直连，主人免审、非主人会话敏感操作逐次审批</span>
-      <div class="grow"></div>
-      <button type="button" class="btn" id="cua-grant-reload">刷新设备与分配</button>
-      <button type="button" class="btn primary" id="cua-pair-add" disabled>+ 添加桌面设备</button>
-      <button type="button" class="btn" id="cua-android-add">+ 添加 Android 设备</button>
-    </div>
-    <div class="stack">
-      <div id="cua-android-panel" class="cua-setup-card stack" hidden></div>
-      <form id="cua-setup-form" class="cua-setup-card stack" hidden>
-        <p class="muted small">首次启用后，Joule 将在 VPS 桥连接时检测并启用设备目录、Shell、后台任务、文件写入和桌面工具。</p>
-        <div class="row"><label for="cua-setup-token">VPS 桥令牌</label><input id="cua-setup-token" type="password" required minlength="32" maxlength="256" autocomplete="new-password" spellcheck="false">
-          <button id="cua-setup-enable" type="submit" class="btn primary">启用 Cua</button></div>
-      </form>
-      <div id="cua-relay-card" class="cua-relay-card">
-        <div class="row">
-          <span id="cua-relay-pill" class="pill neutral">正在检测 VPS Relay…</span>
-          <span id="cua-bridge-url" class="mono muted small" hidden></span>
-          <button type="button" class="btn compact" id="cua-bridge-copy" hidden>复制地址</button>
-        </div>
-        <div id="cua-relay-tools" class="row" hidden></div>
-        <div class="cua-kpi-grid">
-          <div class="cua-kpi"><span class="muted small">在线设备</span><strong id="cua-stat-online">0 / 0</strong></div>
-          <div class="cua-kpi"><span class="muted small">待接入</span><strong id="cua-stat-pending">0</strong></div>
-          <div class="cua-kpi"><span class="muted small">已生效授权</span><strong id="cua-stat-grants">0</strong></div>
-          <div class="cua-kpi"><span class="muted small">可分配会话</span><strong id="cua-stat-threads">0</strong></div>
-        </div>
-        <p class="muted small cua-status-note" id="cua-grant-status" role="status"></p>
-      </div>
-      <div id="cua-toolbar" class="cua-toolbar">
-        <div id="cua-filter-tabs" class="row"></div>
-        <div class="grow"></div>
-        <input id="cua-search" type="search" class="search-sm" placeholder="搜索设备名称、Space ID、系统或会话…">
-      </div>
-      <div id="cua-grant-devices" class="cua-device-grid"></div>
-    </div>
-  </section>
-  </ui-tabs-panel>
-
-  <ui-tabs-panel value="access-mcp-tab" keep-mounted>
-  <section class="card" id="mcp-access-section">
-    <div class="section-head"><h2 class="h2">MCP 会话授权与逐次审批</h2><span class="muted small">默认仅 owner 私聊可用；普通私聊与群需明确授权</span></div>
-    <div class="stack">
-      <div class="row">
-        <label for="mcp-access-thread">线程</label><select id="mcp-access-thread"><option value="owner">owner</option></select>
-        <label for="mcp-access-server">服务</label><select id="mcp-access-server"></select>
-        <button type="button" class="btn" id="mcp-access-threads">加载线程</button>
-        <button type="button" class="btn" id="mcp-access-refresh">刷新授权与审批</button>
-      </div>
-      <div class="approval-panel">
-        <div class="row"><h3 class="sub-h3">调用审批</h3><label><input type="checkbox" id="mcp-approvals-pending" checked>只看待审批</label><span class="muted small">批准仅执行固定参数一次；结果显示在本面板</span></div>
-        <div id="mcp-approvals-list" class="stack flat-stack"><div class="muted">点击刷新加载审批。</div></div>
-        <div id="mcp-approval-result" class="source" hidden></div>
-      </div>
-      <div id="mcp-access-note" class="muted small">选择目标会话后加载授权。所有刷新均由按钮触发。</div>
-      <div id="mcp-access-editor" class="stack flat-stack" hidden>
-        <div class="field"><label>明确允许的工具（未勾选即禁止）</label><div id="mcp-access-tools" class="row"></div></div>
-        <div class="pair">
-          <div class="field grow"><label for="mcp-access-actors">允许成员，每行一个 QQ；* 表示全部成员</label><textarea id="mcp-access-actors" rows="3" class="mid-area" placeholder="10000003"></textarea></div>
-          <div class="field grow"><label for="mcp-access-resources">允许资源前缀，每行一个；留空即不开放资源</label><textarea id="mcp-access-resources" rows="3" class="mid-area" placeholder="notion://docs/"></textarea></div>
-        </div>
-        <div class="row">
-          <label for="mcp-access-tool-approval">成员执行非只读工具</label>
-          <select id="mcp-access-tool-approval"><option value="none">已授权工具免重复确认（默认）</option><option value="required">非只读工具每次审批</option></select>
-        </div>
-        <div id="mcp-access-environment-fields" hidden>
-          <div class="field"><label for="mcp-access-environments">允许的环境 ID，每行一个；留空禁止环境工具</label><textarea id="mcp-access-environments" rows="3" class="mid-area" placeholder="group852"></textarea></div>
-          <label for="mcp-access-environment-approval">成员执行环境操作</label><select id="mcp-access-environment-approval"><option value="none">授权范围内直接执行（默认）</option><option value="required">每次审批</option></select>
-          <p class="note">环境 ID 由 runner 配置；只开放上方勾选的操作。环境操作遵循本项独立审批设置。</p>
-        </div>
-        <div class="row">
-          <label for="mcp-access-expires">授权到期（留空长期有效）</label><input id="mcp-access-expires" type="datetime-local">
-          <span id="mcp-access-revision" class="mono muted small">revision=none</span>
-          <button type="button" id="mcp-access-save" class="btn primary">保存明确授权</button>
-          <button type="button" id="mcp-access-revoke" class="btn danger">撤销本服务授权</button>
-        </div>
-        <p class="note">已勾选的非只读工具与环境操作在有效授权范围内默认免重复确认，也可按需切换为每次审批；更改授权会使该服务未执行的旧审批失效。</p>
-      </div>
-    </div>
-  </section>
-  </ui-tabs-panel>
-
-  <ui-tabs-panel value="access-skills-tab" keep-mounted>
-  <section class="card" id="skill-runtime-section">
-    <div class="section-head">
-      <h2 class="h2">Skill 会话授权与状态</h2>
-      <span class="muted small">登录态保存在技能专属加密状态库中，仅主人可管理或清空；授权后，指定私聊或群会话及其子任务可直接复用该技能的加密登录态沙箱</span>
-      <div class="grow"></div>
-      <button type="button" id="skill-runtime-refresh" class="btn">刷新</button>
-    </div>
-    <div id="skill-runtime-list" class="stack"><div class="muted">点击刷新或切换此标签页加载技能列表。</div></div>
   </section>
   </ui-tabs-panel>
 
@@ -700,7 +705,7 @@
       </div>
       <div class="muted small">天数 0 表示不清理；发送安全账本使用单独的 30 天正文期限。</div>
       <details class="source"><summary>按会话覆盖保留期与整理开关</summary>
-        <div class="field"><label for="access-override-thread">会话</label><input id="access-override-thread" type="text" placeholder="owner、group:群号、private:QQ号"></div>
+        <div class="field"><label for="access-override-thread">会话</label><input id="access-override-thread" type="text" list="known-threads-list" placeholder="owner、group:群号、private:QQ号"></div>
         <div class="grid-fields">
           <div class="field"><label for="access-override-rawDays">聊天原文（天）</label><input id="access-override-rawDays" type="number" min="0" max="3650" step="1" placeholder="沿用默认"></div>
           <div class="field"><label for="access-override-rawHardMaxDays">原文最长保留（天）</label><input id="access-override-rawHardMaxDays" type="number" min="0" max="3650" step="1" placeholder="沿用默认"></div>
@@ -717,14 +722,14 @@
   </ui-tabs-panel>
 
   <ui-tabs-panel value="access-logs-tab" keep-mounted>
-  <div class="pair" id="logs-section">
+  <div class="stack flat-stack" id="logs-section">
     <section class="card">
       <div class="section-head"><h2 class="h2">运行告警</h2><div class="grow"></div><button id="access-alerts-refresh" class="btn compact" type="button">刷新告警</button></div>
-      <div class="scroll"><table class="wide"><thead><tr><th>时间 / 会话</th><th>来源</th><th>内容</th><th>状态</th><th>操作</th></tr></thead><tbody id="access-alerts"><tr><td colspan="5" class="muted">尚未加载</td></tr></tbody></table></div>
+      <div class="scroll"><table class="wide"><thead><tr><th>时间 / 会话</th><th>来源</th><th>内容</th><th>状态</th><th>操作</th></tr></thead><tbody id="access-alerts"><tr><td colspan="5" class="muted">正在加载…</td></tr></tbody></table></div>
     </section>
     <section class="card">
       <div class="section-head"><h2 class="h2">发送记录</h2><span class="muted small">查证只读取 QQ 历史，不会重新发送</span><div class="grow"></div><button id="access-deliveries-refresh" class="btn compact" type="button">刷新发送记录</button></div>
-      <div class="scroll"><table class="wide"><thead><tr><th>时间 / 操作 ID</th><th>状态</th><th>消息 ID / 说明</th><th></th></tr></thead><tbody id="access-deliveries"><tr><td colspan="4" class="muted">尚未加载</td></tr></tbody></table></div>
+      <div class="scroll"><table class="wide"><thead><tr><th>时间 / 操作 ID</th><th>状态</th><th>消息 ID / 说明</th><th></th></tr></thead><tbody id="access-deliveries"><tr><td colspan="4" class="muted">正在加载…</td></tr></tbody></table></div>
     </section>
   </div>
   </ui-tabs-panel>
@@ -749,7 +754,7 @@
     <form id="diag-filters" class="ops-toolbar" aria-label="诊断日志筛选">
       <label class="ops-filter-field">级别 <select id="diag-level"><option value="">全部</option><option value="error">错误 (error)</option><option value="warn">警告 (warn)</option></select></label>
       <label class="ops-filter-field">子系统 <select id="diag-subsystem"><option value="">全部</option><option value="worker">worker</option><option value="bridge">bridge</option><option value="model">model</option><option value="thread">thread</option><option value="subagent">subagent</option><option value="requests">requests</option><option value="events">events</option><option value="schedule">schedule</option><option value="sandbox">sandbox</option><option value="mcp">mcp</option><option value="memory">memory</option><option value="mail">mail</option><option value="cua">cua</option><option value="admin">admin</option><option value="skill">skill</option></select></label>
-      <label class="ops-filter-field">线程 <input id="diag-thread" type="text" class="search-sm" placeholder="如 owner"></label>
+      <label class="ops-filter-field">线程 <input id="diag-thread" type="text" list="known-threads-list" class="search-sm" placeholder="如 owner"></label>
       <label class="ops-filter-field">错误码 <input id="diag-code" type="text" class="search-sm" placeholder="code"></label>
       <label class="ops-filter-field">事件名 <input id="diag-event" type="text" class="search-sm" placeholder="event"></label>
       <label class="ops-filter-field">指纹 <input id="diag-fingerprint" type="text" class="search-sm mono" placeholder="8 位指纹"></label>
@@ -768,15 +773,16 @@
   <section id="workspace-panel" class="card">
     <div class="section-head"><h2 class="h2">工作区对象与容器</h2><span class="muted small">查看当前会话持久化在 R2 的对象（r2://）以及 /scratch 工作台备份状态。单对象最多 10MiB。</span></div>
     <div class="stack">
-      <div class="workspace-controls"><label>会话<input id="workspace-thread" type="text" value="owner" autocomplete="off"></label><button id="workspace-load" class="btn" type="button">加载工作区</button><button id="workspace-stop" class="btn danger" type="button">停止容器</button></div>
+      <div class="workspace-controls"><label>会话<input id="workspace-thread" type="text" list="known-threads-list" value="owner" autocomplete="off"></label><button id="workspace-load" class="btn" type="button">加载工作区</button><button id="workspace-stop" class="btn danger" type="button" disabled>停止容器</button></div>
       <div class="stack flat-stack">
-        <p id="workspace-current" class="workspace-version">尚未加载工作区。</p>
-        <div id="workspace-files" class="workspace-files"><div class="workspace-empty">点击“加载工作区”查看。</div></div>
+        <p id="workspace-current" class="workspace-version">正在加载工作区…</p>
+        <div id="workspace-files" class="workspace-files"><div class="workspace-empty">正在加载工作区对象…</div></div>
         <p id="workspace-state" class="small" role="status"></p>
       </div>
     </div>
   </section>
   </section>
+  <datalist id="known-threads-list"></datalist>
 </div>
 
 <dialog id="request-detail" class="detail-dialog" aria-labelledby="detail-title">

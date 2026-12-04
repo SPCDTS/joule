@@ -90,6 +90,7 @@ export async function loadMail(select?: string) {
     if (data.addresses.includes(select ?? old)) $("mail-address").value = select ?? old;
     if ($("mail-address").value !== old) resetDraft();
     $("mail-inbox").hidden = !data.addresses.length;
+    $("mail-create-disclosure").open = !data.addresses.length;
     await list();
   } catch (error) { if (version === settingsVersion) failure(error); }
 }

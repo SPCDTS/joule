@@ -150,8 +150,9 @@ function renderSkillCard(
     }
   });
 
-  return el("article", { className: "source stack" }, [
-    header,
+  const hasState = !("error" in item.state) && item.state.fileCount > 0;
+  const hasGrants = item.grants.length > 0;
+  const bodyNodes = [
     el("div", { className: "muted small", text: item.description }),
     stateBox,
     el("div", { className: "stack flat-stack" }, [
@@ -159,6 +160,19 @@ function renderSkillCard(
       ...grantRows,
       grantForm,
     ]),
+  ];
+  if (hasState || hasGrants) {
+    return el("article", { className: "source stack" }, [header, ...bodyNodes]);
+  }
+  const summaryNote = "error" in item.state ? "状态暂不可用 · 展开管理授权" : "无加密登录态 · 点击展开授权会话";
+  return el("details", { className: "source form-disclosure skill-runtime-compact" }, [
+    el("summary", { className: "row" }, [
+      el("strong", { text: item.skill }),
+      pill(item.enabled ? "已启用" : "已停用", item.enabled ? "ok" : "neutral"),
+      item.deps ? el("span", { className: "pill neutral", text: `deps=${item.deps}` }) : null,
+      el("span", { className: "muted small", text: summaryNote }),
+    ]),
+    el("div", { className: "stack flat-stack" }, bodyNodes),
   ]);
 }
 
@@ -171,10 +185,15 @@ export async function loadSkillRuntime(): Promise<void> {
     const container = $("skill-runtime-list");
     container.replaceChildren();
     if (!data.skills.length) {
-      container.append(el("div", { className: "muted", text: "暂无已创建的技能。请先在「会话与记忆 → 技能目录」添加技能后刷新。" }));
+      container.append(el("div", { className: "muted", text: "暂无已创建的技能。请先在上方「技能目录」添加技能。" }));
       return;
     }
-    for (const item of data.skills) {
+    const sorted = [...data.skills].sort((a, b) => {
+      const aActive = Number((!("error" in a.state) && a.state.fileCount > 0) || a.grants.length > 0);
+      const bActive = Number((!("error" in b.state) && b.state.fileCount > 0) || b.grants.length > 0);
+      return bActive - aActive || a.skill.localeCompare(b.skill);
+    });
+    for (const item of sorted) {
       container.append(renderSkillCard(item, data.groups));
     }
   } catch (error) {

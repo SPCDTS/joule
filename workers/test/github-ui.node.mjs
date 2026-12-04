@@ -72,7 +72,7 @@ for (const integratedConsole of [false, true]) {
     github.receipts = [{ ...github.receipts[0], state: "finished", outcome: "silent" }];
     card = render();
     assert.equal(body().children.length, 1);
-    assert.equal(body().firstElementChild.lastElementChild.textContent, "silent");
+    assert.equal(body().firstElementChild.lastElementChild.textContent, "静默处理");
     assert.equal(pager().hidden, true);
 
     const receiptCalls = [];

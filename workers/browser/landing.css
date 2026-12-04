@@ -219,6 +219,26 @@ header.nav.scrolled {
   border-color: var(--line-strong);
 }
 
+.nav-admin {
+  display: inline-flex;
+  align-items: center;
+  height: 32px;
+  padding: 0 13px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 12.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: border-color 0.15s, background 0.15s;
+}
+
+.nav-admin:hover {
+  border-color: var(--accent);
+  background: var(--surface-2);
+}
+
 /* Hero Section */
 .hero {
   display: grid;
