@@ -30,12 +30,12 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: node scripts/ci-scope.mjs
 
-  workers-tests:
-    name: workers tests
+  workers-checks:
+    name: workers checks
     needs: native-changes
     if: needs.native-changes.outputs.code == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -48,28 +48,49 @@ jobs:
       - run: npm --prefix workers ci
       - if: needs.native-changes.outputs.changed == 'true'
         run: npm --prefix runner ci
-      # 包含类型检查、测试卫生门禁、Vitest（附耗时摘要与红线）、独立 Node 测试及不发布的打包检查。
+      # 与 Vitest workers 池无共享状态的静态检查、node 池单测、Chrome UI 验收及打包检查并行运行。
       - run: npm --prefix workers run typecheck
       - run: python3 -B -m unittest discover -s deploy/cua/ci
       - run: npm run test:ci
+      - name: Run Vitest node suite
+        run: npm --prefix workers test -- --project node
       - name: Exercise agent evaluation and reporting
         run: npm run eval -- run --case web-invoice
-      - name: Run Vitest suite
-        shell: bash
-        run: npm --prefix workers test -- --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/vitest-report.json"
-      - name: Check Vitest duration budget & summary
-        if: "!cancelled()"
-        shell: bash
-        run: |
-          if [ -f "$RUNNER_TEMP/vitest-report.json" ]; then
-            node scripts/ci-vitest-summary.mjs "$RUNNER_TEMP/vitest-report.json"
-          fi
       - run: npm --prefix workers run test:node
       - name: Check admin keyboard and focus in Chrome
         run: node workers/scripts/check-admin-ui.mjs
       - run: npm --prefix workers run build
       - if: needs.native-changes.outputs.changed == 'true'
         run: npm --prefix runner run typecheck && npm --prefix runner test && npm --prefix runner run build
+
+  workers-tests:
+    name: workers tests (${{ matrix.shard }}/2)
+    needs: native-changes
+    if: needs.native-changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: workers/package-lock.json
+      - run: npm --prefix workers ci
+      - name: Run Vitest workers suite (shard ${{ matrix.shard }}/2)
+        shell: bash
+        run: npm --prefix workers test -- --project workers --shard=${{ matrix.shard }}/2 --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/vitest-report.json"
+      - name: Check Vitest duration budget & summary
+        if: "!cancelled()"
+        shell: bash
+        run: |
+          if [ -f "$RUNNER_TEMP/vitest-report.json" ]; then
+            node scripts/ci-vitest-summary.mjs "$RUNNER_TEMP/vitest-report.json" --label "workers shard ${{ matrix.shard }}/2"
+          fi
 
   runner-native:
     name: windows WSB runner
@@ -91,12 +112,13 @@ jobs:
 
   check:
     name: workers check
-    needs: [workers-tests, native-changes, runner-native]
+    needs: [workers-checks, workers-tests, native-changes, runner-native]
     if: always()
     runs-on: ubuntu-latest
     steps:
       - name: Require relevant checks
         env:
+          CHECKS_RESULT: ${{ needs.workers-checks.result }}
           WORKERS_RESULT: ${{ needs.workers-tests.result }}
           CODE_CHANGED: ${{ needs.native-changes.outputs.code }}
           CHANGES_RESULT: ${{ needs.native-changes.result }}
@@ -105,8 +127,10 @@ jobs:
         run: |
           test "$CHANGES_RESULT" = success
           if [ "$CODE_CHANGED" = true ]; then
+            test "$CHECKS_RESULT" = success
             test "$WORKERS_RESULT" = success
           else
+            test "$CHECKS_RESULT" = skipped
             test "$WORKERS_RESULT" = skipped
           fi
           if [ "$NATIVE_CHANGED" = true ]; then

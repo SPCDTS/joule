@@ -63,3 +63,27 @@ test("超出硬红线时生成 violations 并在 Markdown 中标出", () => {
   assert.ok(md.includes("超硬红线"));
   assert.ok(md.includes("违反硬耗时红线"));
 });
+
+test("支持为多 shard 摘要标题附加可选 label", () => {
+  const analysis = analyzeVitestReport({
+    startTime: 0,
+    numTotalTests: 1,
+    numPassedTests: 1,
+    numFailedTests: 0,
+    testResults: [
+      {
+        name: "/repo/workers/test/fast.test.ts",
+        startTime: 100,
+        endTime: 250,
+        assertionResults: [{ fullName: "fast case", status: "passed", duration: 100 }],
+      },
+    ],
+  });
+
+  assert.ok(formatSummaryMarkdown(analysis).startsWith("## Vitest 耗时摘要\n"));
+  assert.ok(
+    formatSummaryMarkdown(analysis, { label: "workers shard 1/2" }).startsWith(
+      "## Vitest 耗时摘要（workers shard 1/2）\n",
+    ),
+  );
+});
