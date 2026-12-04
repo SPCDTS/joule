@@ -19,7 +19,8 @@ import type { SubagentActivity } from "../subagent/activity";
 import { RequestRetention, REQUEST_RETENTION } from "./retention";
 import type { DiagQuery, DiagRecord } from "../shared/diagnostics";
 const DAY = 86_400_000;
-const MAX_DIAG_LOGS = 1000;
+const MAX_ERROR_DIAG_LOGS = 1500;
+const MAX_WARN_DIAG_LOGS = 500;
 type Row = { seq: number; record: string; available: number };
 export class RequestsDO extends DurableObject<Env> {
   private executions?: ExecutionStore;
@@ -113,6 +114,7 @@ export class RequestsDO extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS ops_logs (seq INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, level TEXT NOT NULL,
         event TEXT NOT NULL, thread TEXT, turn_id TEXT, code TEXT, record TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS ops_logs_at ON ops_logs(at DESC, seq DESC);
+      CREATE INDEX IF NOT EXISTS ops_logs_level_seq ON ops_logs(level, seq DESC);
       CREATE TABLE IF NOT EXISTS turn_timings (thread TEXT NOT NULL, input_id TEXT NOT NULL, turn_id TEXT NOT NULL,
         ended INTEGER NOT NULL, revision INTEGER NOT NULL, record TEXT NOT NULL, PRIMARY KEY(thread, input_id));
       CREATE INDEX IF NOT EXISTS turn_timings_ended ON turn_timings(thread, ended DESC);
@@ -173,11 +175,16 @@ export class RequestsDO extends DurableObject<Env> {
   }
   private insertDiag(entry: DiagRecord): void {
     const sql = this.ctx.storage.sql;
-    const seq = sql.exec<{ seq: number }>(
-      "INSERT INTO ops_logs(at,level,event,thread,turn_id,code,record) VALUES(?,?,?,?,?,?,?) RETURNING seq",
+    sql.exec(
+      "INSERT INTO ops_logs(at,level,event,thread,turn_id,code,record) VALUES(?,?,?,?,?,?,?)",
       entry.at, entry.level, entry.event, entry.thread ?? null, entry.turnId ?? null, entry.code ?? null, JSON.stringify(entry),
-    ).one().seq;
-    if (seq > MAX_DIAG_LOGS) sql.exec("DELETE FROM ops_logs WHERE seq <= ?", seq - MAX_DIAG_LOGS);
+    );
+    const cap = entry.level === "warn" ? MAX_WARN_DIAG_LOGS : MAX_ERROR_DIAG_LOGS;
+    const cutoff = sql.exec<{ seq: number }>(
+      "SELECT seq FROM ops_logs WHERE level = ? ORDER BY seq DESC LIMIT 1 OFFSET ?",
+      entry.level, cap,
+    ).toArray()[0]?.seq;
+    if (cutoff !== undefined) sql.exec("DELETE FROM ops_logs WHERE level = ? AND seq <= ?", entry.level, cutoff);
   }
   async recordDiag(entry: DiagRecord): Promise<void> {
     this.insertDiag(entry);
@@ -195,7 +202,10 @@ export class RequestsDO extends DurableObject<Env> {
     if (q.since !== undefined) { where.push("at >= ?"); args.push(q.since); }
     if (q.until !== undefined) { where.push("at <= ?"); args.push(q.until); }
     if (q.level) { where.push("level = ?"); args.push(q.level); }
+    if (q.subsystem) { where.push("json_extract(record, '$.subsystem') = ?"); args.push(q.subsystem); }
     if (q.event) { where.push("event = ?"); args.push(q.event); }
+    if (q.code) { where.push("code = ?"); args.push(q.code); }
+    if (q.fingerprint) { where.push("json_extract(record, '$.fingerprint') = ?"); args.push(q.fingerprint); }
     if (q.thread) { where.push("thread = ?"); args.push(q.thread); }
     if (q.turnId) { where.push("turn_id = ?"); args.push(q.turnId); }
     if (q.before !== undefined) { where.push("seq < ?"); args.push(q.before); }
@@ -208,6 +218,33 @@ export class RequestsDO extends DurableObject<Env> {
     return {
       logs: page.map(row => ({ ...JSON.parse(row.record) as DiagRecord, seq: row.seq })),
       ...(rows.length > limit ? { next: page.at(-1)!.seq } : {}),
+    };
+  }
+  healthSummary(now = Date.now()): {
+    detailBytes: number;
+    maxDetailBytes: number;
+    detailUtilization: number;
+    recentErrors1h: number;
+    recentWarns1h: number;
+  } {
+    const sql = this.ctx.storage.sql;
+    const hasRetention = sql.exec("SELECT 1 FROM sqlite_master WHERE name='request_retention'").toArray().length > 0;
+    const detailBytes = hasRetention
+      ? (sql.exec<{ detail_bytes: number }>("SELECT detail_bytes FROM request_retention WHERE id=1").toArray()[0]?.detail_bytes ?? 0)
+      : 0;
+    const maxDetailBytes = REQUEST_RETENTION.maxDetailBytes;
+    const counts = sql.exec<{ level: string; n: number }>(
+      "SELECT level, COUNT(*) AS n FROM ops_logs WHERE at >= ? GROUP BY level",
+      now - 3600_000,
+    ).toArray();
+    const recentErrors1h = counts.find(row => row.level === "error")?.n ?? 0;
+    const recentWarns1h = counts.find(row => row.level === "warn")?.n ?? 0;
+    return {
+      detailBytes,
+      maxDetailBytes,
+      detailUtilization: maxDetailBytes > 0 ? detailBytes / maxDetailBytes : 0,
+      recentErrors1h,
+      recentWarns1h,
     };
   }
   async record(detail: RequestDetail, codemodeCatalog?: StoredCodemodeCatalog): Promise<void> {

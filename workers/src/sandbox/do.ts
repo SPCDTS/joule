@@ -22,9 +22,14 @@ export type SandboxTelemetry = {
   lastExitCode: string | null;
   execCount: number;
   timeoutCount: number;
+  scratchRestoreFailures?: number;
+  outExportFailures?: number;
 };
 const TELEMETRY_KEY = "sandbox:telemetry";
-const EMPTY_TELEMETRY: SandboxTelemetry = { bootCount: 0, lastBootMs: null, lastBootAt: null, exitCount: 0, lastExitAt: null, lastExitCode: null, execCount: 0, timeoutCount: 0 };
+const EMPTY_TELEMETRY: SandboxTelemetry = {
+  bootCount: 0, lastBootMs: null, lastBootAt: null, exitCount: 0, lastExitAt: null, lastExitCode: null,
+  execCount: 0, timeoutCount: 0, scratchRestoreFailures: 0, outExportFailures: 0,
+};
 
 /** 一个 DO 拥有一个持久工作区；容器只提供临时执行环境，空闲销毁不删除 R2 manifest。 */
 export class SandboxDO extends DurableObject<Env> {
@@ -66,6 +71,12 @@ export class SandboxDO extends DurableObject<Env> {
     },
     discardOutput: ref => this.objects.delete(ref),
     onScratchChanged: () => this.reconcileAlarm(),
+    onDiag: input => { logDiag(this.env, this.ctx, { subsystem: "sandbox", actor: this.alertScope(), ...input }); },
+    onTelemetryEvent: kind => {
+      this.ctx.waitUntil(this.updateTelemetry(t => kind === "scratch_restore_failed"
+        ? { ...t, scratchRestoreFailures: (t.scratchRestoreFailures ?? 0) + 1 }
+        : { ...t, outExportFailures: (t.outExportFailures ?? 0) + 1 }).catch(() => {}));
+    },
   });
   private readonly skillState = new SkillStateManager({
     workspaceId: this.ctx.id.toString(),
@@ -75,6 +86,7 @@ export class SandboxDO extends DurableObject<Env> {
     runtime: this.client,
     runtimeReady: () => this.ready && Boolean(this.ctx.container?.running),
     resetRuntime: () => this.destroyRuntime(),
+    onDiag: input => { logDiag(this.env, this.ctx, { subsystem: "skill", actor: this.alertScope(), ...input }); },
   });
   private container(): Container {
     const container = this.ctx.container;
@@ -107,7 +119,7 @@ export class SandboxDO extends DurableObject<Env> {
       await this.workspace.cleanupExpiredScratch();
     } catch (error) {
       scratchBackoff = Date.now() + 300_000;
-      logDiag(this.env, this.ctx, { event: "workspace_scratch_cleanup_failed", error });
+      logDiag(this.env, this.ctx, { subsystem: "sandbox", actor: this.alertScope(), event: "workspace_scratch_cleanup_failed", error });
     }
     try {
       const report = await this.collectGc(() => this.workspace.resumeGc(), scratchBackoff);
@@ -115,11 +127,11 @@ export class SandboxDO extends DurableObject<Env> {
     } catch (error) {
       // 接住本轮失败再安排下一次，避免平台因未捕获异常立即退避重试。
       await this.reconcileAlarm(Date.now() + 300_000, scratchBackoff);
-      logDiag(this.env, this.ctx, { event: "workspace_gc_failed", error });
+      logDiag(this.env, this.ctx, { subsystem: "sandbox", actor: this.alertScope(), event: "workspace_gc_failed", error });
     }
   }
   private alertScope(): string {
-    return "sandbox:" + this.ctx.id.toString();
+    return "sandbox:" + this.ctx.id.toString().slice(0, 12);
   }
   private updateTelemetry(mutate: (current: SandboxTelemetry) => SandboxTelemetry): Promise<SandboxTelemetry> {
     return this.ctx.storage.transaction(async tx => {
@@ -142,7 +154,7 @@ export class SandboxDO extends DurableObject<Env> {
         if (this.runtimeGeneration !== generation) return;
         const info = classifyError(error);
         const exitCode = info.code ?? info.errorName ?? "exit";
-        logDiag(this.env, this.ctx, { event: "sandbox_container_exit", code: exitCode, error });
+        logDiag(this.env, this.ctx, { subsystem: "sandbox", actor: scope, event: "sandbox_container_exit", code: exitCode, error });
         await this.updateTelemetry(t => ({ ...t, exitCount: t.exitCount + 1, lastExitAt: Date.now(), lastExitCode: exitCode })).catch(() => {});
         await this.env.REGISTRY.getByName("main").recordAlert({
           kind: "sandbox_error", scope, origin: "web", episode: `${this.ctx.id.toString()}:${generation}`,

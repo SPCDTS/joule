@@ -1,5 +1,6 @@
 import type { SqliteDatabase } from "@earendil-works/chord/sqlite";
 import type { Env } from "../env";
+import { logDiag } from "../shared/diagnostics";
 import type { ExtractComplete } from "../memory/extractor";
 import type { MemoryStore } from "../memory/store";
 import { AGING_LAST_RUN_KEY, runAging } from "./aging";
@@ -49,7 +50,7 @@ export async function runMaintenance(env: Env, now: number): Promise<void> {
       try {
         console.log({ event: "maintenance", thread: key, ...await thread.maintain({ kind, now }) });
       } catch (error) {
-        console.error({ event: "maintenance_failed", thread: key, kind, error: error instanceof Error ? error.name : typeof error });
+        logDiag(env, undefined, { event: "maintenance_failed", subsystem: "maintenance", thread: key, error, detail: { kind } });
       }
     }
   }

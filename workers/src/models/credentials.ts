@@ -27,7 +27,11 @@ function metaOf(credential: Credential): CredentialMeta {
 export class SqlCredentialStore implements CredentialStore {
   private readonly queues = new Map<string, Promise<void>>();
   private readonly leases = new Map<string, () => void>();
-  constructor(private readonly sql: SqlStorage, private readonly vault: TokenVault) {}
+  constructor(
+    private readonly sql: SqlStorage,
+    private readonly vault: TokenVault,
+    private readonly onRefreshFailure?: (provider: string, failure: RefreshFailure) => void,
+  ) {}
 
   private row(providerId: string): Row | undefined {
     return this.sql.exec<Row>("SELECT * FROM model_credentials WHERE provider_id = ?", providerId).toArray()[0];
@@ -103,7 +107,9 @@ export class SqlCredentialStore implements CredentialStore {
     const meta: CredentialMeta = JSON.parse(row.meta_json);
     this.sql.exec("UPDATE model_credentials SET meta_json = ? WHERE provider_id = ? AND updated_at = ?",
       JSON.stringify({ ...meta, refreshFailure: failure }), providerId, expectedUpdatedAt);
-    console.error({ event: "model_oauth_refresh_failed", provider: providerId.startsWith("chatgpt:") ? "openai-codex" : providerId, ...failure });
+    const provider = providerId.startsWith("chatgpt:") ? "openai-codex" : providerId;
+    console.error({ event: "model_oauth_refresh_failed", provider, ...failure });
+    this.onRefreshFailure?.(provider, failure);
   }
   private end(lease: string): void {
     const release = this.leases.get(lease);
