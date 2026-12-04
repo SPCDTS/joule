@@ -137,7 +137,13 @@ export class EventsDO extends DurableObject<Env> {
   async putGitHubConfig(value: unknown, expectedRevision: string) {
     const wasPaused = !!this.source("github")?.paused;
     const result = this.github.put(value, expectedRevision);
-    if (result.ok && wasPaused && !result.current.value.paused) await this.ctx.storage.put("resumed:github", Date.now());
+    if (result.ok && wasPaused && !result.current.value.paused) {
+      await this.ctx.storage.put("resumed:github", Date.now());
+      this.ctx.waitUntil(Promise.all([
+        this.env.REGISTRY.getByName("main").resolveAlert("event_source", "github", "qq"),
+        this.env.REGISTRY.getByName("main").resolveAlert("event_source", "github", "web"),
+      ]).catch(() => {}));
+    }
     if (result.ok) {
       await this.ctx.storage.setAlarm(Date.now() + 1000);
       // An input paused after Thread enqueue has no held row. Wake its durable pump on edits/resume.
@@ -206,7 +212,10 @@ export class EventsDO extends DurableObject<Env> {
         } finally { clearTimeout(timer); }
       }
       this.sql.exec("UPDATE event_source SET failures = 0, degraded = 0, last_poll_at = ?, last_error_code = NULL WHERE id = ?", Date.now(), id);
-      if (row.degraded) this.ctx.waitUntil(this.env.REGISTRY.getByName("main").resolveAlert("event_source", id, "web").catch(() => {}));
+      if (row.degraded) this.ctx.waitUntil(Promise.all([
+        this.env.REGISTRY.getByName("main").resolveAlert("event_source", id, "qq"),
+        this.env.REGISTRY.getByName("main").resolveAlert("event_source", id, "web"),
+      ]).catch(() => {}));
       console.log({ event: "event_poll", source: id, status: "ok", fetched });
     } catch (error) {
       const code = errorKind(error), failures = row.failures + 1;
@@ -215,10 +224,7 @@ export class EventsDO extends DurableObject<Env> {
       console.log({ event: "event_poll", source: id, status: "failed", code });
       if (failures === 3) {
         const message = `外部事件来源 ${id} 连续 3 次拉取失败（${code}），已标记降级，仍会继续重试。`;
-        this.ctx.waitUntil(this.env.REGISTRY.getByName("main").recordAlert({
-          kind: "event_source", scope: id, origin: "web", episode: `${id}:${Date.now()}`, message,
-        }).catch(() => {}));
-        await this.alert(`poll:${id}`, message);
+        await this.alert(`poll:${id}`, id, message);
       }
     }
   }
@@ -246,7 +252,7 @@ export class EventsDO extends DurableObject<Env> {
       this.sql.exec("UPDATE event_source SET cursor = ? WHERE id = ?", cursor, id);
     });
     if (prepared.length || values.length) console.log({ event: "event_received", source: id, held, deduped, suppressed: filtered, rejected: values.length - prepared.length, dropped });
-    if (dropped) await this.alert(`held:${id}`, `外部事件来源 ${id} 积压超过 ${HELD_LIMIT} 件，已丢弃最旧的 ${dropped} 件。`);
+    if (dropped) await this.alert(`held:${id}`, id, `外部事件来源 ${id} 积压超过 ${HELD_LIMIT} 件，已丢弃最旧的 ${dropped} 件。`);
   }
 
   private flush(): Promise<void> {
@@ -342,7 +348,7 @@ export class EventsDO extends DurableObject<Env> {
     if (recent.length < 3 || recent.some(item => item.status !== "failed")) return;
     if (this.sql.exec("UPDATE event_source SET paused = 1, pause_reason = 'turn_failures' WHERE id = ? AND paused = 0", run.source).rowsWritten) {
       if (run.source === "github") { const current = this.github.snapshot(); this.github.put({ ...current.value, paused: true }, current.revision, "turn_failures"); }
-      await this.alert(`paused:${run.source}`, `外部事件来源 ${run.source} 连续 3 次事件回合失败，已暂停；修复后在管理端点恢复。`);
+      await this.alert(`paused:${run.source}`, run.source, `外部事件来源 ${run.source} 连续 3 次事件回合失败，已暂停；修复后在管理端点恢复。`);
     }
   }
 
@@ -415,27 +421,41 @@ export class EventsDO extends DurableObject<Env> {
     try {
       const result = await this.gmail.watch(topic);
       this.sql.exec("INSERT OR REPLACE INTO gmail_watch (id, history_id, expiration) VALUES ('owner', ?, ?)", result.historyId, Number(result.expiration));
-      this.ctx.waitUntil(this.env.REGISTRY.getByName("main").resolveAlert("event_source", "gmail_watch", "web").catch(() => {}));
+      this.ctx.waitUntil(Promise.all([
+        this.env.REGISTRY.getByName("main").resolveAlert("event_source", "gmail_watch", "qq"),
+        this.env.REGISTRY.getByName("main").resolveAlert("event_source", "gmail_watch", "web"),
+      ]).catch(() => {}));
     } catch (error) {
       const code = errorKind(error);
       logDiag(this.env, this.ctx, { event: "gmail_watch_failed", thread: "owner", code, error });
-      this.ctx.waitUntil(this.env.REGISTRY.getByName("main").recordAlert({
-        kind: "event_source", scope: "gmail_watch", origin: "web", episode: `gmail_watch:${row?.expiration ?? 0}`,
+      const registry = this.env.REGISTRY.getByName("main");
+      this.ctx.waitUntil(registry.recordAlert({
+        kind: "event_source", scope: "gmail_watch", origin: "qq", episode: `gmail_watch:${row?.expiration ?? 0}`,
         message: `Gmail Pub/Sub watch 续期失败（${code}），请检查 Gmail 授权与 Pub/Sub 配置。`,
-      }).catch(() => {}));
+      }).then(() => registry.opsTick()).catch(() => {}));
     }
   }
 
-  private async alert(reason: string, text: string): Promise<void> {
-    const owner = ownerIds(this.env)[0];
-    if (!owner) return;
+  private async alert(reason: string, scope: string, text: string): Promise<void> {
+    const now = Date.now();
     const key = `alert:${reason}`, last = await this.ctx.storage.get<number>(key);
-    if (last !== undefined && Date.now() - last < HOUR) return;
-    await this.ctx.storage.put(key, Date.now());
-    // 发送可能等 OneBot 回执十几秒，告警不能阻塞拉取与投递。
-    this.ctx.waitUntil(this.env.BRIDGE.getByName("napcat").sendPrivate(owner, text).then(() => {}, error => {
+    if (last !== undefined && now - last < HOUR) return;
+    await this.ctx.storage.put(key, now);
+    const registry = this.env.REGISTRY.getByName("main");
+    try {
+      await registry.recordAlert({
+        kind: "event_source",
+        scope,
+        origin: "qq",
+        episode: `${reason}:${Math.floor(now / HOUR)}`,
+        message: text,
+      });
+      this.ctx.waitUntil(registry.opsTick().catch(error => {
+        logDiag(this.env, this.ctx, { event: "event_alert_failed", thread: "owner", error, detail: { reason } });
+      }));
+    } catch (error) {
       logDiag(this.env, this.ctx, { event: "event_alert_failed", thread: "owner", error, detail: { reason } });
-    }));
+    }
   }
 
   private async gmailCall(work: () => Promise<string>): Promise<GmailResult> {
@@ -502,6 +522,10 @@ export class EventsDO extends DurableObject<Env> {
     this.sql.exec("UPDATE event_source SET paused = ?, pause_reason = ? WHERE id = ?", paused ? 1 : 0, paused ? "manual" : null, id);
     if (!paused) {
       await this.ctx.storage.put(`resumed:${id}`, Date.now());
+      this.ctx.waitUntil(Promise.all([
+        this.env.REGISTRY.getByName("main").resolveAlert("event_source", id, "qq"),
+        this.env.REGISTRY.getByName("main").resolveAlert("event_source", id, "web"),
+      ]).catch(() => {}));
       await this.flush();
     }
     return true;

@@ -128,6 +128,8 @@ export class WorkspaceManager {
     exportOutput?(relativePath: string, bytes: Uint8Array): Promise<ExportedOutput>;
     discardOutput?(ref: string): Promise<void>;
     onScratchChanged?(): Promise<void>;
+    onDiag?(input: { level?: "warn" | "error"; event: string; error?: unknown; code?: string; detail?: Record<string, string | number | boolean | null> }): void;
+    onTelemetryEvent?(kind: "scratch_restore_failed" | "out_export_failed"): void;
   }) {
     this.collector = new WorkspaceGc({
       ...deps,
@@ -136,6 +138,20 @@ export class WorkspaceManager {
       scratchPrefix: () => this.scratchPrefix(),
       parse: parseManifest,
     });
+  }
+  private diag(input: { level?: "warn" | "error"; event: string; error?: unknown; code?: string; detail?: Record<string, string | number | boolean | null> }) {
+    if (this.deps.onDiag) {
+      this.deps.onDiag(input);
+      return;
+    }
+    const payload = {
+      event: input.event,
+      ...(input.code ? { code: input.code } : {}),
+      ...(input.error !== undefined ? classifyError(input.error) : {}),
+      ...(input.detail ?? {}),
+    };
+    if (input.level === "error") console.error(payload);
+    else console.warn(payload);
   }
   serial<T>(work: () => Promise<T>): Promise<T> {
     const pending = this.queue.then(work, work);
@@ -217,7 +233,7 @@ export class WorkspaceManager {
       } catch { /* ignore malformed historical entry */ }
     }
     if (r2Keys.length) {
-      await this.deps.bucket.delete(r2Keys).catch(() => console.error({ event: "workspace_result_cleanup_failed" }));
+      await this.deps.bucket.delete(r2Keys).catch(error => this.diag({ level: "error", event: "workspace_result_cleanup_failed", error, detail: { count: r2Keys.length } }));
     }
     this.deps.storage.sql.exec(
       "DELETE FROM workspace_ops WHERE state IN ('expired', 'failed') AND updated_at < ?",
@@ -335,7 +351,7 @@ export class WorkspaceManager {
       await this.deps.bucket.delete(`${await this.scratchPrefix()}/${id}.tar.zst`);
     } catch (error) {
       if (strict) throw error;
-      console.warn({ event: "workspace_scratch_cleanup_failed", ...classifyError(error) });
+      this.diag({ level: "warn", event: "workspace_scratch_cleanup_failed", error });
     }
   }
   private async deleteScratchObject(recordJson: string, strict = false) {
@@ -344,7 +360,7 @@ export class WorkspaceManager {
   }
   private async notifyScratchChanged() {
     try { await this.deps.onScratchChanged?.(); }
-    catch (error) { console.warn({ event: "workspace_scratch_alarm_failed", ...classifyError(error) }); }
+    catch (error) { this.diag({ level: "warn", event: "workspace_scratch_alarm_failed", error }); }
   }
   private async restoreScratchOnBoot() {
     this.ensureTables();
@@ -361,7 +377,8 @@ export class WorkspaceManager {
       const record = JSON.parse(row.record_json) as DirectoryBackupRecord;
       await this.deps.runtime.restoreScratch(record);
     } catch (error) {
-      console.warn({ event: "workspace_scratch_restore_failed", ...classifyError(error) });
+      this.diag({ level: "warn", event: "workspace_scratch_restore_failed", error });
+      this.deps.onTelemetryEvent?.("scratch_restore_failed");
       this.deps.storage.sql.exec("DELETE FROM workspace_scratch WHERE id = 1");
       await this.notifyScratchChanged();
     }
@@ -431,7 +448,7 @@ export class WorkspaceManager {
         if (archive.revision === manifest.revision) workHydrated = true;
         else base = await this.manifest(archive.revision);
       } catch (error) {
-        console.warn({ event: "workspace_archive_restore_failed", ...classifyError(error) });
+        this.diag({ level: "warn", event: "workspace_archive_restore_failed", error });
       }
     }
     if (!workHydrated) {
@@ -452,7 +469,7 @@ export class WorkspaceManager {
       || now < Math.max(this.nextBackupAttempt, previous ? previous.savedAt + ARCHIVE_INTERVAL_MS : 0)) return;
     this.nextBackupAttempt = now + ARCHIVE_INTERVAL_MS;
     try { return { savedAt: now, revision: manifest.revision, record: await this.deps.runtime.backupDirectory(manifest) }; }
-    catch (error) { console.warn({ event: "workspace_archive_create_failed", ...classifyError(error) }); }
+    catch (error) { this.diag({ level: "warn", event: "workspace_archive_create_failed", error }); }
   }
   private async discardArchive(old?: WorkspaceArchive): Promise<void> {
     if (!old) return;
@@ -461,7 +478,7 @@ export class WorkspaceManager {
         `${await this.prefix()}/archives/${old.record.id}.tar.zst`,
         `${await this.legacyPrefix()}/archives/${old.record.id}.tar.zst`,
       ]);
-    } catch { console.warn({ event: "workspace_archive_cleanup_failed" }); }
+    } catch (error) { this.diag({ level: "warn", event: "workspace_archive_cleanup_failed", error }); }
   }
   private async commit(snapshot: RuntimeSnapshot, previous: WorkspaceManifest, epoch: number): Promise<WorkspaceManifest> {
     const manifest = parseManifest({ ...snapshot, schemaVersion: 1, workspace: this.deps.workspace, revision: crypto.randomUUID(), parentRevision: previous.revision });
@@ -489,18 +506,28 @@ export class WorkspaceManager {
   }
   private async collectExecOutputs(exec: ExecResult): Promise<ExecResult> {
     if (exec.timedOut || exec.code === null) return exec;
-    if (exec.outError) throw new Error(exec.outError);
+    if (exec.outError) {
+      if (exec.outError !== "output_limit") this.deps.onTelemetryEvent?.("out_export_failed");
+      this.diag({ level: "warn", event: "workspace_out_export_failed", code: exec.outError });
+      throw new Error(exec.outError);
+    }
     const items = exec.outFiles ?? [];
     if (!items.length || !this.deps.runtime.readOutBlob || !this.deps.runtime.clearOut || !this.deps.exportOutput) {
       const { outFiles: _f, outError: _e, scratch: _s, ...clean } = exec;
       return clean;
     }
-    if (items.length > OUT_MAX_FILES) throw new Error("output_limit");
+    if (items.length > OUT_MAX_FILES) {
+      this.diag({ level: "warn", event: "workspace_out_export_failed", code: "output_limit" });
+      throw new Error("output_limit");
+    }
     let totalBytes = 0;
     for (const item of items) {
       relativeWorkPath(item.path);
       totalBytes += item.bytes;
-      if (item.bytes > FILE_MAX_BYTES || totalBytes > OUT_MAX_TOTAL_BYTES) throw new Error("output_limit");
+      if (item.bytes > FILE_MAX_BYTES || totalBytes > OUT_MAX_TOTAL_BYTES) {
+        this.diag({ level: "warn", event: "workspace_out_export_failed", code: "output_limit" });
+        throw new Error("output_limit");
+      }
     }
     const outputs: ExportedOutput[] = [];
     try {
@@ -512,6 +539,8 @@ export class WorkspaceManager {
       }
       await this.deps.runtime.clearOut();
     } catch (error) {
+      this.deps.onTelemetryEvent?.("out_export_failed");
+      this.diag({ level: "warn", event: "workspace_out_export_failed", error });
       if (outputs.length && this.deps.discardOutput) {
         await Promise.all(outputs.map(out => this.deps.discardOutput!(out.path).catch(() => {})));
       }

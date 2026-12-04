@@ -118,14 +118,35 @@ export function installDelegatedCapabilities(registry: Registry, host: SubagentC
   });
 }
 
+function disposeRpc(value: unknown): void {
+  if ((typeof value === "object" && value !== null) || typeof value === "function") {
+    const dispose = (value as { [Symbol.dispose]?: unknown })[Symbol.dispose];
+    if (typeof dispose === "function") {
+      try { dispose.call(value); } catch { /* ignore disposal errors */ }
+    }
+  }
+}
+
 /** 固定方法名的 RPC 适配器；返回值在边界解析，不把原始 RPC stub 或凭据交给模型。 */
-export function createSubagentCapabilityHost(stub: object): SubagentCapabilityHost {
+export function createSubagentCapabilityHost(stub: object | (() => object)): SubagentCapabilityHost {
   const invoke = async (name: string, args: unknown[]) => {
-    const method: unknown = Reflect.get(stub, name);
-    if (typeof method !== "function") throw new Error("delegation_unavailable");
-    const value: unknown = await Reflect.apply(method, stub, args);
-    // DO RPC 返回值携带生命周期 symbol；只把其 JSON 数据交给严格边界检查。
-    return value === undefined ? undefined : boundedJson(JSON.parse(JSON.stringify(value)), MCP_CONFIG.limits.messageBytes, 32);
+    const target = typeof stub === "function" ? stub() : stub;
+    const method: unknown = Reflect.get(target, name);
+    if (typeof method !== "function") {
+      disposeRpc(method);
+      if (typeof stub === "function") disposeRpc(target);
+      throw new Error("delegation_unavailable");
+    }
+    let value: unknown;
+    try {
+      value = await Reflect.apply(method, target, args);
+      // DO RPC 返回值携带生命周期 symbol；只把其 JSON 数据交给严格边界检查。
+      return value === undefined ? undefined : boundedJson(JSON.parse(JSON.stringify(value)), MCP_CONFIG.limits.messageBytes, 32);
+    } finally {
+      disposeRpc(value);
+      disposeRpc(method);
+      if (typeof stub === "function") disposeRpc(target);
+    }
   };
   const output = Type.Object({ isError: Type.Optional(Type.Boolean()), structuredOutput: Type.Optional(Type.Unknown()), output: Type.Optional(Type.Array(Type.Union([
     Type.Object({ type: Type.Literal("text"), text: Type.String() }),

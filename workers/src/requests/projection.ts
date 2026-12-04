@@ -39,6 +39,8 @@ export function observeWrites(storage: DurableObjectStorage, changed: () => void
   } });
 }
 
+const PROJECTION_BACKOFF_MS = [5_000, 15_000, 60_000, 300_000] as const;
+
 /** 变更与原数据在同一 SQLite 事务内记账；同一行的多次变化合并，确认同步后才移除。 */
 export class ProjectionPublisher {
   private installed = false;
@@ -47,6 +49,7 @@ export class ProjectionPublisher {
   private flushing?: Promise<void>;
   private rerun = false;
   private lastInfo?: string;
+  private consecutiveFailures = 0;
   retryAt?: number;
   constructor(private readonly ctx: DurableObjectState, private readonly env: Env,
     private readonly scope: () => Promise<string>, private readonly wake: (at: number) => Promise<void>) {}
@@ -86,7 +89,7 @@ export class ProjectionPublisher {
     this.changed();
   }
 
-  reset(): void { this.installed = false; this.scoped = false; this.rerun = false; this.lastInfo = undefined; this.retryAt = undefined; }
+  reset(): void { this.installed = false; this.scoped = false; this.rerun = false; this.lastInfo = undefined; this.consecutiveFailures = 0; this.retryAt = undefined; }
 
   changed(): void {
     if (!this.installed || this.timer !== undefined) return;
@@ -116,8 +119,15 @@ export class ProjectionPublisher {
     return this.flushing ??= this.drain().catch(async error => {
       if (!this.installed) return;
       const scope = await this.scope().catch(() => undefined);
-      logDiag(this.env, this.ctx, { event: "admin_projection_failed", thread: scope, error });
-      this.retryAt = Date.now() + 5000;
+      this.consecutiveFailures++;
+      const delay = PROJECTION_BACKOFF_MS[Math.min(this.consecutiveFailures - 1, PROJECTION_BACKOFF_MS.length - 1)]!;
+      logDiag(this.env, this.ctx, {
+        event: "admin_projection_failed",
+        thread: scope,
+        error,
+        detail: { consecutiveFailures: this.consecutiveFailures, retryMs: delay },
+      });
+      this.retryAt = Date.now() + delay;
       await this.wake(this.retryAt);
     }).finally(() => {
       this.flushing = undefined;
@@ -166,6 +176,7 @@ export class ProjectionPublisher {
       });
       this.lastInfo = JSON.stringify(info);
     }
+    this.consecutiveFailures = 0;
     this.retryAt = undefined;
   }
 }

@@ -74,6 +74,7 @@ type Deps = {
   runtime: SandboxClient;
   runtimeReady(): boolean;
   resetRuntime(): Promise<unknown>;
+  onDiag?(input: { level?: "warn" | "error"; event: string; error?: unknown; code?: string; detail?: Record<string, string | number | boolean | null> }): void;
 };
 
 const manifestIdentity = (skill: string, revision: string) => JSON.stringify(["skill-state-manifest", skill, revision]);
@@ -266,12 +267,17 @@ export class SkillStateManager {
       if (code.installNpmDeps && code.depsHash && this.materializedDepsHash !== code.depsHash) {
         const cacheKey = "node24-npm-" + code.depsHash;
         const restored = this.deps.runtime.restoreCachedDir
-          ? await this.deps.runtime.restoreCachedDir(cacheKey, "/opt/skill-deps").catch(() => false)
+          ? await this.deps.runtime.restoreCachedDir(cacheKey, "/opt/skill-deps").catch(error => {
+              this.deps.onDiag?.({ level: "warn", event: "skill_dir_cache_restore_failed", error, detail: { skill, cacheKey } });
+              return false;
+            })
           : false;
         await this.deps.runtime.materializeSkill(code);
         this.materializedDepsHash = code.depsHash;
         if (!restored && this.deps.runtime.saveCachedDir) {
-          await this.deps.runtime.saveCachedDir(cacheKey, "/opt/skill-deps").catch(() => {});
+          await this.deps.runtime.saveCachedDir(cacheKey, "/opt/skill-deps").catch(error => {
+            this.deps.onDiag?.({ level: "warn", event: "skill_dir_cache_save_failed", error, detail: { skill, cacheKey } });
+          });
         }
       } else {
         await this.deps.runtime.materializeSkill(code);

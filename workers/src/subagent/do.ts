@@ -24,7 +24,7 @@ import { memoryDescriptions, memoryParameters } from "../memory/contracts";
 import { formatBeijingTime } from "../memory/time";
 import { appendTurnContext, PI_SAFETY_RULE, WEB_RULE } from "../prompt";
 import { stripProviderMarkup } from "../send-clean";
-import { classifyError, logDiag } from "../shared/diagnostics";
+import { logDiag } from "../shared/diagnostics";
 import { createSubagentCapabilityHost, installDelegatedCapabilities } from "../mcp/delegated";
 import { RETENTION_MS, subagentName, type SubagentMeta, type SubagentStart, type SubagentState } from "./model";
 import { responseDescription, shortSummary, subagentActivity, SUBAGENT_PROGRESS_RULE } from "./activity";
@@ -114,7 +114,7 @@ export class SubagentDO extends DurableObject<Env> {
 
   private publishActivity(meta: SubagentMeta): void {
     this.ctx.waitUntil(this.env.REQUESTS.getByName("main").recordAgent(subagentActivity(meta)).catch(error => {
-      console.error({ event: "subagent_activity_failed", thread: meta.parent, actor: meta.id, ...classifyError(error) });
+      logDiag(this.env, this.ctx, { event: "subagent_activity_failed", thread: meta.parent, actor: meta.id, error });
     }));
   }
 
@@ -570,7 +570,7 @@ export class SubagentDO extends DurableObject<Env> {
             current.progress = progress;
             return true;
           });
-        } catch { console.error({ event: "subagent_progress_failed", id: meta.id }); }
+        } catch (error) { logDiag(this.env, this.ctx, { event: "subagent_progress_failed", thread: meta.parent, actor: meta.id, error }); }
       } })],
       tools: [
         agentSendTool(async (args, seed, api, c) => this.sendAgentMessage(args, seed, undefined,
@@ -598,7 +598,7 @@ export class SubagentDO extends DurableObject<Env> {
       if (!access?.capabilities.coding) throw new Error("permission_denied");
       return files();
     }));
-    const host = createSubagentCapabilityHost(parent());
+    const host = createSubagentCapabilityHost(parent);
     // 运行时也可能为已完成任务的历史查看而打开。实际权限由父线程逐次复核。
     const delegated = installDelegatedCapabilities(registry, host, meta.id, meta.capabilities ?? {});
     // 与 ThreadDO 相同：DO 里的连接跨不了请求，Codex 固定走 SSE。

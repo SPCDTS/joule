@@ -4,7 +4,12 @@ import { scriptedModel } from "./events-helpers";
 import type { Context } from "@earendil-works/chord/context";
 import type { ToolExecutionApi } from "@earendil-works/pi-durable";
 import worker from "../src/index";
-import { classifyError, logDiag, type DiagRecord } from "../src/shared/diagnostics";
+import { classifyError, logDiag, resetDiagRateLimiterForTest, type DiagRecord } from "../src/shared/diagnostics";
+import { healthReport, resetHealthProbeCacheForTest } from "../src/admin/health";
+import { WorkspaceManager } from "../src/sandbox/workspace";
+import { SandboxDO } from "../src/sandbox/do";
+import { SkillStateManager } from "../src/skill-runtime/state";
+import { TokenVault } from "../src/mcp/crypto";
 import { safeError } from "../src/mcp/connection";
 import { createSubagentCapabilityHost } from "../src/mcp/delegated";
 import { hydrateCatalogs, ModelAlarm, modelEgressDiagnostics, openModels } from "../src/models";
@@ -17,7 +22,12 @@ import { input } from "./helpers";
 
 describe("diagnostics core", () => {
   const TOKEN = "test-admin-only";
-  afterEach(async () => { await reset(); vi.restoreAllMocks(); });
+  afterEach(async () => {
+    await reset();
+    resetDiagRateLimiterForTest();
+    resetHealthProbeCacheForTest();
+    vi.restoreAllMocks();
+  });
   
   describe("诊断分类与环形日志缓冲", () => {
     it("提取安全错误分类并排除自由文本与潜在凭据", () => {
@@ -43,31 +53,59 @@ describe("diagnostics core", () => {
       expect(entry.detail).toEqual({ token: "[redacted]", upstream: 503 });
     });
   
-    it("双写至 RequestsDO 环形表、支持按条件查询并维持 1000 条容量上限", async () => {
+    it("双写至 RequestsDO 分级表、支持按条件查询并维持 1500 error / 500 warn 独立上限", async () => {
       const store = env.REQUESTS.getByName("main");
-      await store.recordDiag({ at: 1001, level: "error", event: "synthetic_tick", thread: "group:200000001", code: "ok" });
+      await store.recordDiag({ at: 1001, level: "error", event: "synthetic_tick", subsystem: "events", thread: "group:200000001", code: "seed_err", fingerprint: "aaaaaaaa" });
       await runInDurableObject(store, (_instance, state) => {
-        state.storage.sql.exec(`WITH RECURSIVE n(i) AS (SELECT 2 UNION ALL SELECT i+1 FROM n WHERE i<995)
+        // 写入 1505 条 error 与 595 条 warn：error 与 warn 各自独立裁剪，大量 warn 不得挤掉 error。
+        state.storage.sql.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<=1504)
           INSERT INTO ops_logs(at,level,event,thread,turn_id,code,record)
-          SELECT 1000+i, CASE WHEN i%2=0 THEN 'warn' ELSE 'error' END, 'synthetic_tick', 'group:200000001', NULL, 'ok',
-            json_object('at',1000+i,'level',CASE WHEN i%2=0 THEN 'warn' ELSE 'error' END,'event','synthetic_tick','thread','group:200000001','code','ok')
+          SELECT 2000+i, 'error', 'bulk_error', 'group:200000001', NULL, 'bulk_err',
+            json_object('at',2000+i,'level','error','event','bulk_error','subsystem','worker','thread','group:200000001','code','bulk_err','fingerprint','11111111')
           FROM n`);
+        state.storage.sql.exec(`WITH RECURSIVE w(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM w WHERE i<=595)
+          INSERT INTO ops_logs(at,level,event,thread,turn_id,code,record)
+          SELECT 4000+i, 'warn', 'bulk_warn', 'group:200000001', NULL, 'bulk_warn',
+            json_object('at',4000+i,'level','warn','event','bulk_warn','subsystem','sandbox','thread','group:200000001','code','bulk_warn','fingerprint','22222222')
+          FROM w`);
       });
-      for (let i = 996; i <= 1005; i++) {
+      for (let i = 1; i <= 5; i++) {
         await store.recordDiag({
-          at: 1000 + i,
-          level: i % 2 === 0 ? "warn" : "error",
-          event: i === 1005 ? "mcp_refresh_failed" : "synthetic_tick",
-          thread: i === 1005 ? "owner" : "group:200000001",
-          turnId: i === 1005 ? "turn:msg:1005" : undefined,
-          code: i === 1005 ? "timeout" : "ok",
+          at: 5000 + i,
+          level: "warn",
+          event: "recent_warn",
+          subsystem: "sandbox",
+          thread: "group:200000001",
+          code: "warn_code",
+          fingerprint: "33333333",
         });
       }
-      const all = await store.queryLogs({ limit: 200 });
-      expect(all.logs[0]).toMatchObject({ seq: 1005, event: "mcp_refresh_failed", thread: "owner", code: "timeout" });
-      const oldest = await store.queryLogs({ before: 20, limit: 20 });
-      expect(oldest.logs.every(row => (row.seq ?? 0) >= 6)).toBe(true);
-  
+      await store.recordDiag({
+        at: 6000,
+        level: "error",
+        event: "mcp_refresh_failed",
+        subsystem: "mcp",
+        thread: "owner",
+        turnId: "turn:msg:1005",
+        code: "timeout",
+        fingerprint: "44444444",
+      });
+      const counts = await runInDurableObject(store, (_instance, state) =>
+        state.storage.sql.exec<{ level: string; n: number }>("SELECT level, COUNT(*) AS n FROM ops_logs GROUP BY level ORDER BY level").toArray());
+      expect(counts).toEqual([
+        { level: "error", n: 1500 },
+        { level: "warn", n: 500 },
+      ]);
+      const all = await store.queryLogs({ limit: 5 });
+      expect(all.logs[0]).toMatchObject({ event: "mcp_refresh_failed", thread: "owner", code: "timeout", subsystem: "mcp", fingerprint: "44444444" });
+
+      // 再灌入 600 条 warn，不得挤出上面刚写入的 error。
+      await store.recordDiagBatch(Array.from({ length: 50 }, (_, i) => ({
+        at: 7000 + i, level: "warn" as const, event: "warn_flood", subsystem: "bridge" as const, code: "flood", fingerprint: "55555555",
+      })));
+      expect((await store.queryLogs({ level: "error", event: "mcp_refresh_failed", limit: 5 })).logs).toHaveLength(1);
+      expect((await store.queryLogs({ level: "warn", limit: 1 })).logs[0]).toMatchObject({ event: "warn_flood" });
+
       logDiag(env, undefined, {
         event: "admin_projection_failed",
         thread: "owner",
@@ -75,20 +113,77 @@ describe("diagnostics core", () => {
         detail: { secret: "Bearer sk-secret-token-value-1234567890", retries: 2 },
       });
       await expect.poll(async () => (await store.queryLogs({ event: "admin_projection_failed", limit: 5 })).logs.length).toBe(1);
-      const res = await worker.fetch(new Request("https://test/admin/logs?thread=owner&level=error&limit=5", {
+      const res = await worker.fetch(new Request("https://test/admin/logs?thread=owner&level=error&subsystem=requests&code=timeout&limit=5", {
         headers: { Authorization: "Bearer " + TOKEN },
       }), { ...env, ADMIN_TOKEN: TOKEN });
       expect(res.status).toBe(200);
       const body = await res.json<{ logs: DiagRecord[] }>();
-      expect(body.logs.map(l => l.event)).toEqual(["admin_projection_failed", "mcp_refresh_failed"]);
+      expect(body.logs.map(l => l.event)).toEqual(["admin_projection_failed"]);
+      expect(body.logs[0]).toMatchObject({ subsystem: "requests", code: "timeout", fingerprint: expect.stringMatching(/^[0-9a-f]{8}$/) });
       expect(JSON.stringify(body)).not.toContain("sk-secret-token");
-  
+
+      const fp = body.logs[0]!.fingerprint!;
+      const byFp = await worker.fetch(new Request(`https://test/admin/logs?fingerprint=${fp}&limit=5`, {
+        headers: { Authorization: "Bearer " + TOKEN },
+      }), { ...env, ADMIN_TOKEN: TOKEN });
+      expect(byFp.status).toBe(200);
+      expect((await byFp.json<{ logs: DiagRecord[] }>()).logs).toHaveLength(1);
+
       expect((await worker.fetch(new Request("https://test/admin/logs"), { ...env, ADMIN_TOKEN: TOKEN })).status).toBe(401);
-      for (const bad of ["level=debug", "limit=999", "thread=bad..key"]) {
+      for (const bad of ["level=debug", "limit=999", "thread=bad..key", "subsystem=INVALID", "fingerprint=xyz"]) {
         expect((await worker.fetch(new Request("https://test/admin/logs?" + bad, {
           headers: { Authorization: "Bearer " + TOKEN },
         }), { ...env, ADMIN_TOKEN: TOKEN })).status).toBe(400);
       }
+    });
+
+    it("保证平台异常分类、代码位点、错误指纹与 60 秒同类抑制聚合生效", () => {
+      expect(classifyError(new Error("Durable Object reset because its code was updated"))).toMatchObject({ code: "do_reset" });
+      expect(classifyError(new Error("Network connection lost."))).toMatchObject({ code: "network_lost" });
+      expect(classifyError(new Error("SQLITE_BUSY: database is locked"))).toMatchObject({ code: "sqlite_busy" });
+
+      const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const base = 1_700_000_000_000;
+      const errWithStack = new Error("something opaque");
+      errWithStack.stack = "Error: opaque\n    at SandboxDO.alarm (file:///repo/workers/src/sandbox/do.ts:110:7)";
+      const records: DiagRecord[] = [];
+      for (let i = 0; i < 8; i++) {
+        records.push(logDiag(undefined, undefined, {
+          level: "warn",
+          event: "sandbox_noisy_event",
+          thread: "owner",
+          at: base + i * 1000,
+          error: errWithStack,
+        }));
+      }
+      expect(records[0]).toMatchObject({
+        subsystem: "sandbox",
+        code: "error",
+        site: "src/sandbox/do.ts:110",
+        fingerprint: expect.stringMatching(/^[0-9a-f]{8}$/),
+      });
+      // 前 5 次放行，第 6-8 次被抑制（suppressed = 3）。
+      expect(warnSpy).toHaveBeenCalledTimes(5);
+
+      // 超过 60 秒后进入新窗口并携带上一个窗口被抑制的次数。
+      const nextWindow = logDiag(undefined, undefined, {
+        level: "warn",
+        event: "sandbox_noisy_event",
+        thread: "owner",
+        at: base + 61_000,
+        error: errWithStack,
+      });
+      expect(warnSpy).toHaveBeenCalledTimes(6);
+      expect(nextWindow.suppressedCount).toBe(3);
+
+      // 验证 extractSite() 跳过异常首行并先做凭据检测再截断。
+      const spoofedErr = new Error("bad input at src/spoofed.ts:99");
+      spoofedErr.stack = "Error: bad input at src/spoofed.ts:99\n    at realHandler (file:///repo/workers/src/real.ts:42:5)";
+      expect(logDiag(undefined, undefined, { event: "sandbox_site_check", error: spoofedErr }).site).toBe("src/real.ts:42");
+
+      const secretTailErr = new Error("opaque");
+      secretTailErr.stack = `Error: opaque\n    at hidden (file:///repo/workers/src/${"a".repeat(120)}/sk-proj-1234567890abcdefghijklmnop.ts:1:1)\n    at safe (file:///repo/workers/src/safe.ts:7:1)`;
+      expect(logDiag(undefined, undefined, { event: "sandbox_secret_site_check", error: secretTailErr }).site).toBe("src/safe.ts:7");
     });
   
     it("Worker tail 仅捕获非 ok 平台终态、跳过 consumedEvents 自身事件并限制单批数量", async () => {
@@ -212,9 +307,17 @@ describe("diagnostics core", () => {
         headers: { Authorization: "Bearer " + TOKEN },
       }), { ...env, ADMIN_TOKEN: TOKEN });
       expect(healthRes.status).toBe(200);
-      const health = await healthRes.json<{ sandbox: { status: string; bootCount: number }; alerts: { active: number }; mcp: { server: string; health?: { calls: number } }[] }>();
-      expect(health.sandbox).toMatchObject({ status: "unavailable", bootCount: 0 });
-      expect(health.alerts).toEqual({ active: 2 });
+      const health = await healthRes.json<{
+        sandbox: { status: string; bootCount: number; scratchRestoreFailures?: number; outExportFailures?: number };
+        alerts: { active: number; unacked: number };
+        requests: { detailBytes: number; maxDetailBytes: number; recentErrors1h: number };
+        r2: { status: string };
+        mcp: { server: string; health?: { calls: number } }[];
+      }>();
+      expect(health.sandbox).toMatchObject({ status: "unavailable", bootCount: 0, scratchRestoreFailures: 0, outExportFailures: 0 });
+      expect(health.alerts).toEqual({ active: 2, unacked: 2 });
+      expect(health.requests).toMatchObject({ detailBytes: expect.any(Number), maxDetailBytes: 128 * 1024 * 1024, recentErrors1h: expect.any(Number) });
+      expect(health.r2).toEqual({ status: "ready" });
       expect(health.mcp.find(s => s.server === "notion")?.health).toMatchObject({ calls: 2, failed: 1 });
   
       // 大量已关闭告警不会挤掉较早的未关闭告警。
@@ -339,6 +442,184 @@ describe("diagnostics core", () => {
       });
       // owner 沙箱启动与主动重置不得误关 group 沙箱的未恢复告警，也不新增自身告警。
       expect(await env.REGISTRY.getByName("main").activeAlertCount()).toBe(1);
+    });
+
+    it("healthReport 在慢 DO 超时时按降级兜底、正确清理 RPC 句柄并记录沙箱/缓存失败诊断", async () => {
+      // 1. 验证 healthReport 超时降级与多组件状态聚合。
+      let releaseSlow!: () => void;
+      const slowStub = { status: () => new Promise<never>(resolve => { releaseSlow = () => resolve(undefined as never); }) };
+      const mockedEnv = {
+        ...env,
+        SCHEDULE: { getByName: () => slowStub },
+      } as unknown as typeof env;
+      const started = Date.now();
+      const report = await healthReport(mockedEnv, { timeoutMs: 40 });
+      releaseSlow();
+      expect(Date.now() - started).toBeLessThan(1000);
+      expect(report.components).toMatchObject({ worker: "ready", schedule: "unavailable", r2: "ready", requests: "ready" });
+      expect(report.overall).toBe("degraded");
+
+      // 2. 验证 createSubagentCapabilityHost 在成功与失败路径均调用 [Symbol.dispose] 并支持动态 stub 工厂。
+      const disposeValue = vi.fn();
+      const disposeMethod = vi.fn();
+      const disposableMethod = Object.assign(
+        async () => ({
+          output: [{ type: "text", text: "ok" }],
+          [Symbol.dispose]: disposeValue,
+        }),
+        { [Symbol.dispose]: disposeMethod },
+      );
+      const stub = {
+        validateSubagentAccess: async () => ({
+          authority: { scope: "owner", actor: "sub-1", generation: 1, capabilities: [] },
+          capabilities: {},
+        }),
+        subagentSkill: disposableMethod,
+      };
+      const host = createSubagentCapabilityHost(() => stub);
+      const okRes = await host.subagentSkill("sub-1", { name: "skill-a" });
+      expect(okRes.output?.[0]).toMatchObject({ type: "text", text: "ok" });
+      expect(disposeValue).toHaveBeenCalledTimes(1);
+      expect(disposeMethod).toHaveBeenCalledTimes(1);
+
+      const badMethod = Object.assign(
+        async () => Object.assign({ isError: "not_a_boolean" }, { [Symbol.dispose]: disposeValue }),
+        { [Symbol.dispose]: disposeMethod },
+      );
+      const badHost = createSubagentCapabilityHost(() => ({ subagentSkill: badMethod }));
+      const badRes = await badHost.subagentSkill("sub-1", { name: "skill-a" });
+      expect(badRes).toMatchObject({ isError: true });
+      expect(disposeValue).toHaveBeenCalledTimes(2);
+      expect(disposeMethod).toHaveBeenCalledTimes(2);
+
+      // 3. 验证 WorkspaceManager 与 SkillStateManager 不再静默吞掉 scratch/out/dir-cache 异常。
+      const workspaceDiags: string[] = [];
+      const telemetryKinds: string[] = [];
+      await runInDurableObject(env.SANDBOX.getByName("owner"), async (_instance, state) => {
+        state.storage.sql.exec(
+          `CREATE TABLE IF NOT EXISTS workspace_scratch (id INTEGER PRIMARY KEY CHECK(id = 1), record_json TEXT NOT NULL, signature TEXT NOT NULL, updated_at INTEGER NOT NULL, expires_at INTEGER NOT NULL);
+           INSERT OR REPLACE INTO workspace_scratch VALUES (1, '{"id":"s1"}', 'sig', ?, ?)`,
+          Date.now(), Date.now() + 60_000,
+        );
+        const manager = new WorkspaceManager({
+          workspace: "workspace:test",
+          bucket: env.ASSETS,
+          storage: state.storage,
+          runtime: {
+            exec: async () => ({ stdout: "", stderr: "", code: 0, timedOut: false, truncated: false, outError: "export_disk_full" }),
+            readFile: async () => ({ text: "", startLine: 1, endLine: 0, totalLines: 0, returnedLines: 0, truncated: false }),
+            writeFile: async () => ({ bytes: 0 }),
+            editFile: async () => ({ replaced: 0 }),
+            mkdir: async () => {},
+            remove: async () => {},
+            list: async () => [],
+            readBlob: async () => new Uint8Array(),
+            snapshot: async () => ({ files: [], directories: [], totalBytes: 0 }),
+            restore: async () => {},
+            restoreScratch: async () => { throw new Error("r2_get failed"); },
+          },
+          runtimeReady: () => true,
+          resetRuntime: async () => false,
+          onDiag: entry => { workspaceDiags.push(entry.event); },
+          onTelemetryEvent: kind => { telemetryKinds.push(kind); },
+        });
+        const runRes = await manager.run({ operationId: "op-fail-out", operation: { kind: "exec", command: "echo hi" } });
+        expect(runRes).toMatchObject({ status: "failed" });
+        expect(telemetryKinds).toEqual(["scratch_restore_failed", "out_export_failed"]);
+        expect(workspaceDiags).toEqual(["workspace_scratch_restore_failed", "workspace_out_export_failed"]);
+
+        // output_limit 属于调用方配额拒绝，只记 warn 诊断而不累加基础设施 outExportFailures 遥测。
+        const quotaDiags: string[] = [];
+        const quotaTelemetry: string[] = [];
+        const quotaManager = new WorkspaceManager({
+          workspace: "workspace:quota-test",
+          bucket: env.ASSETS,
+          storage: state.storage,
+          runtime: {
+            exec: async () => ({ stdout: "", stderr: "", code: 0, timedOut: false, truncated: false, outError: "output_limit" }),
+            readFile: async () => ({ text: "", startLine: 1, endLine: 0, totalLines: 0, returnedLines: 0, truncated: false }),
+            writeFile: async () => ({ bytes: 0 }),
+            editFile: async () => ({ replaced: 0 }),
+            mkdir: async () => {},
+            remove: async () => {},
+            list: async () => [],
+            readBlob: async () => new Uint8Array(),
+            snapshot: async () => ({ files: [], directories: [], totalBytes: 0 }),
+            restore: async () => {},
+          },
+          runtimeReady: () => true,
+          resetRuntime: async () => false,
+          onDiag: entry => { quotaDiags.push(entry.event); },
+          onTelemetryEvent: kind => { quotaTelemetry.push(kind); },
+        });
+        expect(await quotaManager.run({ operationId: "op-quota-out", operation: { kind: "exec", command: "echo big" } })).toMatchObject({
+          status: "failed",
+          error: "output_limit",
+        });
+        expect(quotaDiags).toEqual(["workspace_out_export_failed"]);
+        expect(quotaTelemetry).toEqual([]);
+
+        const skillDiags: string[] = [];
+        const skillManager = new SkillStateManager({
+          workspaceId: "skill:test",
+          bucket: env.ASSETS,
+          storage: state.storage,
+          vault: new TokenVault("a".repeat(64)),
+          runtime: {
+            exec: async () => ({ stdout: "", stderr: "", code: 0, timedOut: false, truncated: false }),
+            readFile: async () => ({ text: "", startLine: 1, endLine: 0, totalLines: 0, returnedLines: 0, truncated: false }),
+            writeFile: async () => ({ bytes: 0 }),
+            editFile: async () => ({ replaced: 0 }),
+            mkdir: async () => {},
+            remove: async () => {},
+            list: async () => [],
+            readBlob: async () => new Uint8Array(),
+            snapshot: async () => ({ files: [], directories: [], totalBytes: 0 }),
+            restore: async () => {},
+            materializeSkill: async () => {},
+            restoreCachedDir: async () => { throw new Error("cache_get_failed"); },
+            saveCachedDir: async () => { throw new Error("cache_put_failed"); },
+            execSkillBash: async () => ({ stdout: "ok", stderr: "", code: 0, timedOut: false, truncated: false, outputs: [] }),
+            readSkillOutBlob: async () => new Uint8Array(),
+            clearSkillOut: async () => {},
+            skillStateSnapshot: async () => ({ files: [], directories: [], totalBytes: 0 }),
+            skillStateRestore: async () => {},
+          },
+          runtimeReady: () => true,
+          resetRuntime: async () => false,
+          onDiag: entry => { skillDiags.push(entry.event); },
+        });
+        const skillRes = await skillManager.runBash({
+          skill: "demo-skill", revision: "1", files: {}, installNpmDeps: true, depsHash: "deadbeef", command: "echo ok", timeoutMs: 5000,
+        });
+        expect(skillRes.stdout).toBe("ok");
+        expect(skillDiags).toEqual(["skill_dir_cache_restore_failed", "skill_dir_cache_save_failed"]);
+      });
+
+      // 4. 验证 sandbox 健康状态在重启或超出时间窗后可自愈，不被历史累计计数永久锁死在 degraded。
+      const sandboxSpy = vi.spyOn(SandboxDO.prototype, "telemetry");
+      sandboxSpy.mockResolvedValueOnce({
+        status: "stopped", bootCount: 1, lastBootMs: 100, lastBootAt: 1000,
+        exitCount: 1, lastExitAt: 2000, lastExitCode: "oom", execCount: 0, timeoutCount: 0,
+        scratchRestoreFailures: 0, lastScratchRestoreFailureAt: null, outExportFailures: 0, lastOutExportFailureAt: null,
+      });
+      expect((await healthReport(env)).components.sandbox).toBe("degraded");
+
+      sandboxSpy.mockResolvedValueOnce({
+        status: "stopped", bootCount: 2, lastBootMs: 100, lastBootAt: 3000,
+        exitCount: 1, lastExitAt: 2000, lastExitCode: "oom", execCount: 0, timeoutCount: 0,
+        scratchRestoreFailures: 1, lastScratchRestoreFailureAt: Date.now() - 20 * 60 * 1000,
+        outExportFailures: 2, lastOutExportFailureAt: Date.now() - 20 * 60 * 1000,
+      });
+      expect((await healthReport(env)).components.sandbox).toBe("ready");
+
+      sandboxSpy.mockResolvedValueOnce({
+        status: "stopped", bootCount: 2, lastBootMs: 100, lastBootAt: 3000,
+        exitCount: 1, lastExitAt: 2000, lastExitCode: "oom", execCount: 0, timeoutCount: 0,
+        scratchRestoreFailures: 0, lastScratchRestoreFailureAt: null,
+        outExportFailures: 1, lastOutExportFailureAt: Date.now() - 60_000,
+      });
+      expect((await healthReport(env)).components.sandbox).toBe("degraded");
     });
   });
 });

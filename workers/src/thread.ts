@@ -28,7 +28,7 @@ import type { Message, UserMessage } from "@earendil-works/pi-ai";
 import type { MutableModels } from "@earendil-works/pi-ai/models";
 import { ModelAlarm, hydrateCatalogs, modelChange, modelEgressDiagnostics, openModels, planSwitchCompaction, remoteCredentials, sameSelection, type ProviderCatalogs } from "./models";
 import { captureModels } from "./requests/capture";
-import { logDiag } from "./shared/diagnostics";
+import { classifyError, logDiag } from "./shared/diagnostics";
 import { safeClip } from "./shared/redact";
 import { MEMORY_SCHEMA, MemoryStore, MemoryStoreError } from "./memory/store";
 import { containsSecret } from "./memory/secrets";
@@ -84,7 +84,7 @@ export class ThreadDO extends DurableObject<Env> {
   private idleWait?: Promise<void>;
   private switchCompacting?: Promise<void>;
   private readonly skills = new SkillCatalog(() => this.env.REGISTRY.getByName("main"));
-  private readonly subagents = new ParentSubagents({ db: this.database, env: this.env, thread: () => this.namespace(),
+  private readonly subagents = new ParentSubagents({ db: this.database, env: this.env, ctx: this.ctx, thread: () => this.namespace(),
     communicate: (to, text, seed, identity, ticket, childModel, childSteer) =>
       this.sendAgentMessage({ to, text, ...(childModel ? { childModel } : {}), ...(childSteer ? { childSteer: true as const } : {}) }, seed, undefined, identity, ticket),
     reserveCommunication: (args, seed, at, generation) => this.reserveAgentMessage(args, seed, at, generation),
@@ -729,13 +729,26 @@ export class ThreadDO extends DurableObject<Env> {
 
   private async settle(messageId: string, submission: Submission): Promise<{ status: "done" | "failed" }> {
     let status: "done" | "failed" = "failed";
+    let authFailed = false;
     let fallbackTurn: string | undefined;
     let answer: SettledSubmissionRecord["answer"];
+    const AUTH_ERROR_RE = /\b(?:401|403)\b|unauthoriz|forbidden|invalid[_ -]?api[_ -]?key|auth[_ -]?fail|oauth|credential|token[_ -]?expired|refresh[_ -]?failed/i;
     try {
       const result = await submission.wait(context);
       status = result.status === "done" ? "done" : "failed";
+      if (status !== "done") {
+        const text = [result.reason ?? "", "detail" in result && typeof result.detail === "string" ? result.detail : ""].join(" ");
+        if (AUTH_ERROR_RE.test(text)) authFailed = true;
+      }
       answer = result.answer;
       fallbackTurn = result.answer === undefined ? undefined : `answer:${result.answer}`;
+    } catch (error) {
+      const info = classifyError(error);
+      const message = error instanceof Error ? error.message : String(error ?? "");
+      if (info.status === 401 || info.status === 403 || AUTH_ERROR_RE.test(message) || (info.code ? AUTH_ERROR_RE.test(info.code) : false)) {
+        authFailed = true;
+      }
+      throw error;
     } finally {
       const currentNs = await this.namespace();
       const extractor = await this.extractor(new MemoryStore(this.database, currentNs));
@@ -755,7 +768,11 @@ export class ThreadDO extends DurableObject<Env> {
       });
       const ns = currentNs;
       if (row) {
-        await this.env.REGISTRY.getByName("main").recordTurn({scope:ns,origin:isWeb(row)?"web":"qq",outcome:status==="done"?"ok":"failed"}).catch(err => {
+        await this.env.REGISTRY.getByName("main").recordTurn({
+          scope: ns,
+          origin: isWeb(row) ? "web" : "qq",
+          outcome: status === "done" ? "ok" : authFailed ? "auth_failed" : "failed",
+        }).catch(err => {
           logDiag(this.env, this.ctx, { event: "turn_outcome_report_failed", thread: ns, turnId: row.turn_id ?? undefined, error: err });
         });
         if (row.turn_id) {

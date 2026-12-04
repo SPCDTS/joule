@@ -79,8 +79,10 @@ export class BridgeDO extends DurableObject<Env> {
         const messageId = isRecord(frame.data) ? id(frame.data.message_id) : "";
         const uploaded = stored.intent?.attachments?.[0]?.kind === "file";
         if (frame.ok && (messageId || uploaded)) this.ledger.settle(stored.receipt.id,"sent",messageId || undefined);
-        else if (frame.ok) this.ledger.settle(stored.receipt.id,"unknown",undefined,"onebot_failed: 回执缺少消息 ID，请先核实，不要重试");
-        else this.ledger.settle(stored.receipt.id,"failed",undefined,"onebot_failed: API 未成功，请先核实，不要重试");
+        else if (frame.ok) {
+          this.ledger.settle(stored.receipt.id,"unknown",undefined,"onebot_failed: 回执缺少消息 ID，请先核实，不要重试");
+          logDiag(this.env, this.ctx, { level: "warn", event: "qq_delivery_unknown", code: "missing_message_id", detail: { deliveryId: stored.receipt.id } });
+        } else this.ledger.settle(stored.receipt.id,"failed",undefined,"onebot_failed: API 未成功，请先核实，不要重试");
       }
       const pending = this.pending.get(frame.echo);
       if (pending?.socket === socket) {
@@ -252,7 +254,10 @@ export class BridgeDO extends DurableObject<Env> {
       const socket=this.activeSocket();if(!socket)return stored.receipt;
       const attachment:Attachment|null=socket.deserializeAttachment();if(!attachment)return stored.receipt;
       const rejected=this.rules.accept(scopeOf(input.target),input.text || `[附件:${input.attachments?.map(asset=>asset.sha256).join(",")}]`,Date.now(),limits);
-      if(rejected)return this.ledger.settle(deliveryId,"rejected",undefined,`send_rule: ${rejected}`);
+      if(rejected) {
+        logDiag(this.env, this.ctx, { level: "warn", event: "qq_send_rule_rejected", code: "send_rule", detail: { scope: scopeOf(input.target) } });
+        return this.ledger.settle(deliveryId,"rejected",undefined,`send_rule: ${rejected}`);
+      }
       const echo=crypto.randomUUID();stored=this.ledger.begin(deliveryId,echo,attachment.id,input.target,selfId);
       if(stored.receipt.state!=="sending")return stored.receipt;
       const message=[...(stored.mention&&input.atUserId?[{type:"at",data:{qq:input.atUserId}}]:[]),...(input.text?[{type:"text",data:{text:input.text}}]:[]),...media];
@@ -265,9 +270,12 @@ export class BridgeDO extends DurableObject<Env> {
         const receipt=this.ledger.required(deliveryId).receipt;
         if(receipt.state!=="sending")return receipt;
         const messageId=isRecord(result)?id(result.message_id):"";
-        return messageId||file?this.ledger.settle(deliveryId,"sent",messageId||undefined):this.ledger.settle(deliveryId,"unknown",undefined,"onebot_failed: 回执缺少消息 ID，请先核实，不要重试");
+        if (messageId || file) return this.ledger.settle(deliveryId,"sent",messageId||undefined);
+        logDiag(this.env, this.ctx, { level: "warn", event: "qq_delivery_unknown", code: "missing_message_id", detail: { deliveryId, action } });
+        return this.ledger.settle(deliveryId,"unknown",undefined,"onebot_failed: 回执缺少消息 ID，请先核实，不要重试");
       }catch(error){
         const receipt=this.ledger.required(deliveryId).receipt;if(receipt.state!=="sending")return receipt;
+        logDiag(this.env, this.ctx, { level: "warn", event: "qq_delivery_unknown", error, detail: { deliveryId, action } });
         return this.ledger.settle(deliveryId,"unknown",undefined,error instanceof Error?error.message:"onebot_unknown");
       }
     }catch(error){
@@ -350,8 +358,15 @@ export class BridgeDO extends DurableObject<Env> {
   private async connected():Promise<void>{
     const at=await this.ctx.storage.get<number>("disconnectedAt");
     await this.ctx.storage.delete("disconnectedAt");
-    await this.env.REGISTRY.getByName("main").resolveAlert("qq_disconnect","bridge","qq");
-    if(at!==undefined&&Date.now()-at>=300000)await this.env.REGISTRY.getByName("main").recordAlert({kind:"qq_disconnect",scope:"bridge",episode:`recovered:${at}`,origin:"qq",message:`QQ 连接已恢复；此前中断约 ${Math.ceil((Date.now()-at)/60000)} 分钟。`});
+    const durationMin = at !== undefined && Date.now() - at >= 300000 ? Math.ceil((Date.now() - at) / 60000) : undefined;
+    await this.env.REGISTRY.getByName("main").resolveAlert(
+      "qq_disconnect",
+      "bridge",
+      "qq",
+      durationMin !== undefined
+        ? { notifyRecovery: true, episode: `recovered:${at}`, summary: `QQ 连接已恢复；此前中断约 ${durationMin} 分钟。` }
+        : undefined,
+    );
     await this.tick();
   }
   async tick():Promise<void>{
