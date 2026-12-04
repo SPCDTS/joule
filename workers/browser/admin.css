@@ -90,7 +90,7 @@ button:focus-visible,a:focus-visible,select:focus-visible,input:focus-visible,te
 .nav-btn[aria-current="page"] svg{color:var(--teal);opacity:1}
 
 .health-dock{margin-top:10px;background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:10px;display:flex;flex-direction:column;gap:8px}
-.health-pills{display:flex;flex-wrap:wrap;gap:5px}
+.health-pills{display:flex;flex-wrap:wrap;gap:5px;min-height:46px;align-content:flex-start}
 .health-dock #commit{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px}
 .health-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;padding-top:7px;border-top:1px solid var(--border)}
 .health-foot #refreshed{font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -194,7 +194,7 @@ tr:last-child td{border-bottom:0}
 #execution-filters label:first-child{flex:1 1 260px;min-width:220px}
 #execution-search{width:100%}
 .metrics{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));background:var(--surface);border:1px solid var(--border);border-radius:12px;box-shadow:var(--shadow-sm);overflow:hidden}
-.metrics>div{padding:15px 16px;border-right:1px solid var(--border);transition:background .15s}
+.metrics>div{padding:15px 16px;border-right:1px solid var(--border);transition:background .15s;min-height:114px}
 .metrics>div:hover{background:var(--surface-2)}
 .metrics>div:last-child{border-right:0}
 .metric-label{font-size:12px;color:var(--muted)}
@@ -207,8 +207,9 @@ tr:last-child td{border-bottom:0}
 .legend{font-size:12px;color:var(--muted);display:flex;gap:12px}
 .legend span:before{content:"";display:inline-block;width:8px;height:8px;border-radius:2px;background:var(--chart-input);margin-right:5px}
 .legend span:last-child:before{background:var(--chart-output)}
-#token-chart{width:100%;display:block;min-height:160px}
+#token-chart{width:100%;display:block;height:210px}
 #token-chart text{fill:var(--muted);font:11px var(--sans)}
+#model-breakdown{min-height:180px}
 .model-item{padding:8px 0;border-bottom:1px solid var(--border)}
 .model-item:last-child{border:0;padding-bottom:0}
 .model-name{font-size:12.5px;font-family:var(--mono);font-weight:600;overflow-wrap:anywhere}
@@ -666,6 +667,7 @@ body:not(.dark) .trace-step.is-in_progress .trace-step-title{background-image:li
   .sidebar nav::-webkit-scrollbar{display:none}
   .manage-nav-label,.health-dock #commit,.health-foot #refreshed{display:none}
   .health-dock{margin-top:6px;padding:5px 8px;flex-direction:row;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px}
+  .health-pills{min-height:0}
   .health-foot{padding-top:0;border-top:0}
   .nav-btn{white-space:nowrap;width:auto;padding:5px 9px;font-size:12.5px}
   .nav-btn[aria-current="page"]::before{display:none}
@@ -745,3 +747,4 @@ body:not(.dark) .trace-step.is-in_progress .trace-step-title{background-image:li
 .diag-fp-chip:hover{border-color:var(--teal);color:var(--teal)}
 .model-more-btn{margin-top:10px}
 @media(max-width:900px){.execution-layout{grid-template-columns:minmax(0,1fr)}.execution-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.card,.chat-turn,.source,.cua-card{contain:layout style}

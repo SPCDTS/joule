@@ -81,6 +81,11 @@ type PixelCell = {
   r: number;
   g: number;
   b: number;
+  darkR: number;
+  darkG: number;
+  darkB: number;
+  lightFill: string;
+  darkFill: string;
   isCore: boolean;
   isCyan: boolean;
 };
@@ -94,19 +99,41 @@ const LOGICAL_H = PIXEL_ROWS * CELL_STEP;
 let redrawCanvasSingleFrame: (() => void) | undefined;
 
 function buildPixelGrid(): PixelCell[] {
-  return JOULE_PIXELS.map(([gx, gy, r, g, b]) => ({
-    gx,
-    gy,
-    x: gx * CELL_STEP,
-    y: gy * CELL_STEP,
-    vx: 0,
-    vy: 0,
-    r,
-    g,
-    b,
-    isCore: r > 175 && g > 165 && b < 115,
-    isCyan: b > r + 24 && g > r + 16,
-  }));
+  return JOULE_PIXELS.map(([gx, gy, r, g, b]) => {
+    const isCore = r > 175 && g > 165 && b < 115;
+    const isCyan = b > r + 24 && g > r + 16;
+    let darkR = r;
+    let darkG = g;
+    let darkB = b;
+    if (!isCyan) {
+      const maxC = Math.max(r, g, b);
+      if (maxC <= 32) {
+        darkR = 34; darkG = 42; darkB = 54;
+      } else if (maxC < 150) {
+        darkR = Math.min(255, Math.round(Math.pow(r / 255, 0.74) * 235 + 18));
+        darkG = Math.min(255, Math.round(Math.pow(g / 255, 0.74) * 235 + 18));
+        darkB = Math.min(255, Math.round(Math.pow(b / 255, 0.74) * 235 + 18));
+      }
+    }
+    return {
+      gx,
+      gy,
+      x: gx * CELL_STEP,
+      y: gy * CELL_STEP,
+      vx: 0,
+      vy: 0,
+      r,
+      g,
+      b,
+      darkR,
+      darkG,
+      darkB,
+      lightFill: `rgb(${r},${g},${b})`,
+      darkFill: `rgb(${darkR},${darkG},${darkB})`,
+      isCore,
+      isCyan,
+    };
+  });
 }
 
 function startPixelEngine(cells: PixelCell[]) {
@@ -139,6 +166,15 @@ function startPixelEngine(cells: PixelCell[]) {
     const sweep = ((t * 0.048) % (PIXEL_COLS + PIXEL_ROWS + 40)) - 20;
     const pulseElapsed = now - pulseTime;
     const pulseRadius = !reducedMotion && pulseElapsed >= 0 && pulseElapsed < 800 ? pulseElapsed * 0.68 : -1;
+    const pulseDecay = pulseRadius > 0 ? 1 - pulseElapsed / 800 : 0;
+    const pulseMin = Math.max(0, pulseRadius - 38);
+    const pulseMax = pulseRadius + 38;
+    const pulseMinSq = pulseMin * pulseMin;
+    const pulseMaxSq = pulseMax * pulseMax;
+    const hoverRadSq = 88 * 88;
+    const halfBlock = block * 0.5;
+    const coreGlow = reducedMotion ? 0 : Math.round((Math.sin(t * 0.005) * 0.5 + 0.5) * 34);
+    let lastFill = "";
 
     ctx.clearRect(0, 0, LOGICAL_W, LOGICAL_H);
 
@@ -151,13 +187,14 @@ function startPixelEngine(cells: PixelCell[]) {
       let fx = 0;
       let fy = 0;
       let hoverFactor = 0;
+      const cx = c.x + halfBlock;
+      const cy = c.y + halfBlock;
       if (pointerActive && !reducedMotion) {
-        const cx = c.x + block * 0.5;
-        const cy = c.y + block * 0.5;
         const dx = cx - pointerX;
         const dy = cy - pointerY;
-        const dist = Math.hypot(dx, dy);
-        if (dist < 88 && dist > 0.01) {
+        const distSq = dx * dx + dy * dy;
+        if (distSq < hoverRadSq && distSq > 0.0001) {
+          const dist = Math.sqrt(distSq);
           const force = (1 - dist / 88) * 4.8;
           fx += (dx / dist) * force - (dy / dist) * force * 0.35;
           fy += (dy / dist) * force + (dx / dist) * force * 0.35;
@@ -167,17 +204,18 @@ function startPixelEngine(cells: PixelCell[]) {
 
       let shockFactor = 0;
       if (pulseRadius > 0) {
-        const cx = c.x + block * 0.5;
-        const cy = c.y + block * 0.5;
         const sdx = cx - pulseX;
         const sdy = cy - pulseY;
-        const sdist = Math.hypot(sdx, sdy);
-        const band = Math.abs(sdist - pulseRadius);
-        if (band < 38 && sdist > 0.01) {
-          const wave = (1 - band / 38) * (1 - pulseElapsed / 800);
-          fx += (sdx / sdist) * wave * 8.8;
-          fy += (sdy / sdist) * wave * 8.8;
-          shockFactor = wave;
+        const sdistSq = sdx * sdx + sdy * sdy;
+        if (sdistSq >= pulseMinSq && sdistSq <= pulseMaxSq && sdistSq > 0.0001) {
+          const sdist = Math.sqrt(sdistSq);
+          const band = Math.abs(sdist - pulseRadius);
+          if (band < 38) {
+            const wave = (1 - band / 38) * pulseDecay;
+            fx += (sdx / sdist) * wave * 8.8;
+            fy += (sdy / sdist) * wave * 8.8;
+            shockFactor = wave;
+          }
         }
       }
 
@@ -191,42 +229,39 @@ function startPixelEngine(cells: PixelCell[]) {
         c.y += c.vy;
       }
 
-      let rr = c.r;
-      let gg = c.g;
-      let bb = c.b;
-
-      if (isDark && !c.isCyan) {
-        const maxC = Math.max(rr, gg, bb);
-        if (maxC <= 32) {
-          rr = 34; gg = 42; bb = 54;
-        } else if (maxC < 150) {
-          rr = Math.min(255, Math.round(Math.pow(rr / 255, 0.74) * 235 + 18));
-          gg = Math.min(255, Math.round(Math.pow(gg / 255, 0.74) * 235 + 18));
-          bb = Math.min(255, Math.round(Math.pow(bb / 255, 0.74) * 235 + 18));
-        }
-      }
-
-      if (c.isCore && !reducedMotion) {
-        const glow = Math.round((Math.sin(t * 0.005) * 0.5 + 0.5) * 34);
-        rr = Math.min(255, rr + glow);
-        gg = Math.min(255, gg + glow);
-      } else if (c.isCyan && !reducedMotion) {
-        const glint = Math.max(0, 1 - Math.abs(c.gx + c.gy - sweep) / 8);
-        if (glint > 0.1) {
-          const lift = Math.round(glint * 46);
-          gg = Math.min(255, gg + lift);
-          bb = Math.min(255, bb + lift);
-        }
-      }
-
       const boost = Math.max(hoverFactor * 75, shockFactor * 110);
-      if (boost > 1) {
-        rr = Math.min(255, Math.round(rr + boost));
-        gg = Math.min(255, Math.round(gg + boost));
-        bb = Math.min(255, Math.round(bb + boost));
+      let cyanLift = 0;
+      if (c.isCyan && !reducedMotion) {
+        const glint = Math.max(0, 1 - Math.abs(c.gx + c.gy - sweep) / 8);
+        if (glint > 0.1) cyanLift = Math.round(glint * 46);
       }
 
-      ctx.fillStyle = `rgb(${rr},${gg},${bb})`;
+      let fill: string;
+      if (boost <= 1 && cyanLift === 0 && (!c.isCore || coreGlow === 0)) {
+        fill = isDark ? c.darkFill : c.lightFill;
+      } else {
+        let rr = isDark ? c.darkR : c.r;
+        let gg = isDark ? c.darkG : c.g;
+        let bb = isDark ? c.darkB : c.b;
+        if (c.isCore && coreGlow > 0) {
+          rr = Math.min(255, rr + coreGlow);
+          gg = Math.min(255, gg + coreGlow);
+        } else if (cyanLift > 0) {
+          gg = Math.min(255, gg + cyanLift);
+          bb = Math.min(255, bb + cyanLift);
+        }
+        if (boost > 1) {
+          rr = Math.min(255, Math.round(rr + boost));
+          gg = Math.min(255, Math.round(gg + boost));
+          bb = Math.min(255, Math.round(bb + boost));
+        }
+        fill = `rgb(${rr},${gg},${bb})`;
+      }
+
+      if (fill !== lastFill) {
+        ctx.fillStyle = fill;
+        lastFill = fill;
+      }
       ctx.fillRect(c.x, c.y, drawBlock, drawBlock);
     }
 

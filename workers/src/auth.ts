@@ -46,14 +46,13 @@ export function formatAdminSessionCookie(url: URL, ticket: string | null, maxAge
   ].join("; ");
 }
 
-export function verifyAdminSessionCookie(
+function verifyAdminSessionTicket(
   request: Request,
   secret: string | undefined,
-  nowMs = Date.now(),
+  nowMs: number,
+  url: URL,
 ): { sessionId: string; issuedAt: number; expiresAt: number; shouldRenew: boolean } | null {
   if (!secret) return null;
-  const url = new URL(request.url);
-  if (!sameOriginAdminRequest(request, url)) return null;
   const expectedName = url.protocol === "https:" ? SECURE_COOKIE : LOCAL_COOKIE;
   const cookieHeader = request.headers.get("Cookie");
   if (!cookieHeader || cookieHeader.length > 8192) return null;
@@ -77,6 +76,30 @@ export function verifyAdminSessionCookie(
   const providedSig = Buffer.from(sigHex!, "hex");
   if (providedSig.byteLength !== expectedSig.byteLength || !timingSafeEqual(providedSig, expectedSig)) return null;
   return { sessionId: sessionId!, issuedAt, expiresAt, shouldRenew: expiresAt - nowSec < ADMIN_SESSION_RENEW_BELOW_S };
+}
+
+export function verifyAdminSessionCookie(
+  request: Request,
+  secret: string | undefined,
+  nowMs = Date.now(),
+): { sessionId: string; issuedAt: number; expiresAt: number; shouldRenew: boolean } | null {
+  if (!secret) return null;
+  const url = new URL(request.url);
+  if (!sameOriginAdminRequest(request, url)) return null;
+  return verifyAdminSessionTicket(request, secret, nowMs, url);
+}
+
+/** 文档导航请求无法附带自定义头，仅用于安全 SSR 决定默认展示工作台壳或登录框；所有 API 仍强制 verifyAdminSessionCookie。 */
+export function verifyAdminSessionPageHint(
+  request: Request,
+  secret: string | undefined,
+  nowMs = Date.now(),
+): boolean {
+  if (!secret) return false;
+  const url = new URL(request.url);
+  const fetchSite = request.headers.get("Sec-Fetch-Site");
+  if (fetchSite !== null && fetchSite !== "same-origin" && fetchSite !== "none") return false;
+  return verifyAdminSessionTicket(request, secret, nowMs, url) !== null;
 }
 
 export async function authenticated(request: Request, secret: string | undefined, queryToken = false): Promise<boolean> {

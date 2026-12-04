@@ -1,3 +1,4 @@
+import { runtimeHooks } from "./console-hooks";
 import { openExecutions } from "./executions";
 import { chatCard } from "./chat-cards";
 import { refreshContextMonitor } from "./context-monitor";
@@ -169,3 +170,4 @@ export async function loadChat(){
 export function initTrace() {
   // visibilitychange 已收口至 live.ts 的统一调度入口。
 }
+Object.assign(runtimeHooks, { loadChat, requestChatReload, scheduleConsolePoll, syncChatStateBanner, resetChatTrace });

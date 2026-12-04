@@ -1,3 +1,4 @@
+import { runtimeHooks } from "./console-hooks";
 import { refreshContextMonitor } from "./context-monitor";
 import { $, el, fail, bjTime, pill, time } from "./app";
 import { cs, renderChatHeader } from "./console";
@@ -75,3 +76,4 @@ function renderSubagentMessages(older:boolean){
   if(older)host.scrollTop=top+host.scrollHeight-height;
   else if(atBottom||!height)host.scrollTop=host.scrollHeight;
 }
+Object.assign(runtimeHooks, { resetSubagentChat, loadSubagentChat });

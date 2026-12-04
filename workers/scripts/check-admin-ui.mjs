@@ -5,7 +5,7 @@ import { createServer } from "node:http";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
-import { ADMIN_APP_JS, ADMIN_PAGE_HTML, JOULE_PNG_BASE64 } from "../src/admin/app.generated.ts";
+import { ADMIN_ASSETS, ADMIN_ENTRY_PATH, ADMIN_PAGE_HTML, JOULE_PNG_BASE64, JOULE_PNG_PATH } from "../src/admin/app.generated.ts";
 import { bundleModule } from "../test/browser-harness.mjs";
 import { openChrome } from "./test-support/chrome.mjs";
 
@@ -18,11 +18,17 @@ const [agentScript, { renderEventInput }] = await Promise.all([
 ]);
 const files = {
   "/admin/": ["text/html; charset=utf-8", ADMIN_PAGE_HTML],
-  "/admin/app.js": ["text/javascript", ADMIN_APP_JS],
-  "/admin/?agent-test": ["text/html; charset=utf-8", ADMIN_PAGE_HTML.replace('src="/admin/app.js"', 'src="/admin/test-agent.js"')],
-  "/admin/test-agent.js": ["text/javascript", agentScript],
+  "/admin/app.js": ["text/javascript; charset=utf-8", ADMIN_ASSETS[ADMIN_ENTRY_PATH]],
+  "/admin/?agent-test": ["text/html; charset=utf-8", ADMIN_PAGE_HTML
+    .replaceAll(/<link rel="modulepreload" href="[^"]+">\n?/g, "")
+    .replace(`type="module" src="${ADMIN_ENTRY_PATH}"`, 'src="/admin/test-agent.js"')],
+  "/admin/test-agent.js": ["text/javascript; charset=utf-8", agentScript],
   "/joule.png": ["image/png", Buffer.from(JOULE_PNG_BASE64, "base64")],
+  [JOULE_PNG_PATH]: ["image/png", Buffer.from(JOULE_PNG_BASE64, "base64")],
 };
+for (const [assetPath, assetCode] of Object.entries(ADMIN_ASSETS)) {
+  files[assetPath] = ["text/javascript; charset=utf-8", assetCode];
+}
 const server = createServer((req, res) => {
   const file = files[req.url];
   if (!file) { res.writeHead(404).end(); return; }
@@ -190,11 +196,14 @@ async function test({ call, evaluate, errors }) {
   await navigate("/admin/");
   assert.equal(await evaluate(() => typeof window.qaAgent), "undefined");
   await point('[data-view="models"]');
+  await waitVisibility('[data-management="models"] [role="tab"][aria-selected="true"]', true);
   await focus('[data-management="models"] [role="tab"][aria-selected="true"]');
   const first = await selected();
   await key("ArrowRight"); assert.equal(await selected(), first);
   await key("Enter"); assert.notEqual(await selected(), first);
-  await point('[data-view="chat"]'); await focus(more); await key("ArrowDown");
+  await point('[data-view="chat"]');
+  await waitVisibility(more, true);
+  await focus(more); await key("ArrowDown");
   assert.equal(await active(), "executions"); await key("Escape");
   assert.ok(await evaluate(s => document.activeElement.matches(s), more));
   await assertClosed(more, '[role="menu"]');
