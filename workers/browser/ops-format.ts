@@ -17,6 +17,11 @@ export const EVENT_KIND_LABEL: Record<string, string> = {
   cua_pairing: "设备配对",
 };
 
+export const SOURCE_PAUSE_LABEL: Record<string, string> = {
+  manual: "手动暂停",
+  turn_failures: "连续 3 次事件回合失败",
+};
+
 export const GITHUB_STATE_LABEL: Record<string, readonly [string, string]> = {
   held: ["暂存待合并", "warn"],
   queued: ["排队执行", "warn"],

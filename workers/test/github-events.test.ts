@@ -218,6 +218,27 @@ describe("github webhook events and inbox", () => {
       expect(model.requests[0]?.tools).not.toContain("remember");
       expect(await sql("SELECT 1 FROM event_held WHERE source='github'")).toEqual([]);
     });
+    it("preserves turn_failures pause_reason across auto-pause and config updates until explicit resume", async () => {
+      await sql("INSERT INTO event_run (input_key, source, keys_json, delivered_at, status) VALUES ('evt_github_f1','github','[]',1,'queued'),('evt_github_f2','github','[]',2,'queued'),('evt_github_f3','github','[]',3,'queued')");
+      await events().finishRun("evt_github_f1", "failed");
+      await events().finishRun("evt_github_f2", "failed");
+      await events().finishRun("evt_github_f3", "failed");
+
+      const pausedStatus = await events().adminStatus();
+      expect(pausedStatus.github.value.paused).toBe(true);
+      expect(pausedStatus.sources.find(s => s.id === "github")).toMatchObject({ paused: true, pauseReason: "turn_failures" });
+
+      // 保持 paused: true 修改其他 GitHub 配置时，不得把自动熔断原因覆盖成 manual
+      await configure({ selections: ["issues.closed"] });
+      const stillPaused = await events().adminStatus();
+      expect(stillPaused.sources.find(s => s.id === "github")).toMatchObject({ paused: true, pauseReason: "turn_failures" });
+
+      // 显式恢复后清空 pauseReason
+      await configure({ paused: false });
+      const resumed = await events().adminStatus();
+      expect(resumed.github.value.paused).toBe(false);
+      expect(resumed.sources.find(s => s.id === "github")).toMatchObject({ paused: false, pauseReason: null });
+    });
   });
   it("serves the new admin entry and built GitHub UI with App-only connection/empty-list guidance", async () => {
     const entry = await worker.fetch(new Request("https://test/admin"), env);

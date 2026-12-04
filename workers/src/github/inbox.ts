@@ -64,7 +64,7 @@ export class GitHubInbox {
     const row = this.sql.exec<{ value: string; revision: number }>("SELECT value,revision FROM github_config WHERE id=1").one();
     return { value: parseGitHubConfig(JSON.parse(row.value))!, revision: String(row.revision) };
   }
-  put(value: unknown, expectedRevision: string) {
+  put(value: unknown, expectedRevision: string, pauseReason?: "manual" | "turn_failures") {
     return this.storage.transactionSync(() => {
       const current = this.snapshot();
       if (current.revision !== expectedRevision) return { ok: false as const, error: "conflict" as const, current };
@@ -72,9 +72,11 @@ export class GitHubInbox {
       // Older clients cannot erase policy fields they do not know; explicit [] clears rules.
       const parsed = parseGitHubConfig({ rules: current.value.rules, commentFilters: current.value.commentFilters, ...value });
       if (!parsed || parsed.repositoryIds.some(r=>!this.app.authorized(r.installationId,r.repositoryId))) return { ok: false as const, error: "invalid" as const };
+      const prevReason = this.sql.exec<{ pause_reason: string | null }>("SELECT pause_reason FROM event_source WHERE id='github'").toArray()[0]?.pause_reason ?? null;
+      const nextReason = !parsed.paused ? null : (pauseReason ?? (current.value.paused && prevReason ? prevReason : "manual"));
       this.sql.exec("UPDATE github_config SET value=?,revision=revision+1 WHERE id=1", JSON.stringify(parsed));
       this.sql.exec("UPDATE event_source SET settings_json=?,paused=?,pause_reason=? WHERE id='github'",
-        JSON.stringify(parsed.settings), parsed.paused ? 1 : 0, parsed.paused ? "manual" : null);
+        JSON.stringify(parsed.settings), parsed.paused ? 1 : 0, nextReason);
       this.reauthorize();
       return { ok: true as const, current: this.snapshot() };
     });

@@ -15,6 +15,7 @@ export { loadMemory } from "./memory";
 import { ADMIN_PAGE_SIZE } from "../src/admin/pagination";
 import {
   EVENT_KIND_LABEL,
+  SOURCE_PAUSE_LABEL,
   buildRruleFromPreset,
   formatRelativeTime,
   formatRruleZh,
@@ -699,7 +700,7 @@ export async function scheduleAction(id: string, action: string) {
   loadSchedules().catch(fail);
   loadOverview().catch(() => {});
 }
-export const SOURCE_PAUSE: Record<string, string> = { manual: "手动暂停", turn_failures: "连续 3 次事件回合失败" };
+export const SOURCE_PAUSE = SOURCE_PAUSE_LABEL;
 export const SOURCE_RUN: Record<string, [string, string]> = { queued: ["处理中", "warn"], sent: ["已发送", "ok"], silent: ["未打扰", "neutral"], failed: ["失败", "bad"] };
 export async function loadSources() {
   renderSources(await readApi(C.Sources, "GET", "/admin/event-sources"));

@@ -90,3 +90,18 @@ test("custom rules roundtrip, discovered candidates never auto-enable, all OR ru
   await click(button(card, "删除此规则"));
   await click(button(card, "保存仓库选择与设置")); assert.equal(calls.at(-1).body.value.rules.length, 2);
 });
+
+test("GitHub 卡片展示 turn_failures 熔断原因，点击顶部恢复按钮提交 PUT /admin/github/config", async () => {
+  reset();
+  const v = view();
+  v.value.paused = true;
+  const card = renderGitHub({ paused: true, pauseReason: "turn_failures", failures: 0 }, v);
+  document.body.append(card);
+  assert.ok(card.textContent.includes("连续 3 次事件回合失败"));
+  await click(button(card, "恢复"));
+  assert.equal(calls.at(-1).path, "/admin/github/config");
+  assert.equal(calls.at(-1).body.expectedRevision, v.revision);
+  assert.equal(calls.at(-1).body.value.paused, false);
+  assert.equal(loads, 1);
+  assert.equal(errors.length, 0);
+});
