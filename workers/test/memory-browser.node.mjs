@@ -11,7 +11,7 @@ const state = globalThis.__memoryState = { memoryNs: "owner", memoryQuery: "", p
 globalThis.__memoryNotice = s => notices.push(s);
 globalThis.__memoryFail = e => errors.push(e);
 const ui = await bundleModule("browser/memory.ts", {
-  "./app": 'export { $, el } from "./browser/dom.ts"; export const state = globalThis.__memoryState, notice = s => globalThis.__memoryNotice(s), fail = e => globalThis.__memoryFail(e), time = x => String(x), showLogin = () => {};',
+  "./app": 'export { $, el } from "./browser/dom.ts"; export const state = globalThis.__memoryState, notice = s => globalThis.__memoryNotice(s), fail = e => globalThis.__memoryFail(e), time = x => String(x), showLogin = () => {}, threadLabel = k => state.overview?.threads.find(t => t.key === k)?.name || (k === "owner" ? "主人会话" : k);',
 });
 const $ = id => document.querySelector("#" + id);
 $("mem-ns").innerHTML = '<option value="owner">主人</option><option value="group:200">测试群</option>';

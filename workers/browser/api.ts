@@ -24,15 +24,7 @@ let cookieSession: string | null = null;
 
 const readBearerToken = () => {
   try {
-    const current = sessionStorage.getItem(TOKEN_KEY);
-    if (current) return current;
-    const legacy = sessionStorage.getItem("cs-agent-admin-token");
-    if (legacy) {
-      sessionStorage.setItem(TOKEN_KEY, legacy);
-      sessionStorage.removeItem("cs-agent-admin-token");
-      return legacy;
-    }
-    return null;
+    return sessionStorage.getItem(TOKEN_KEY);
   } catch { return null; }
 };
 
@@ -41,10 +33,7 @@ export const writeToken = (value: string | null) => {
   if (!value) cookieSession = null;
   try {
     if (value) sessionStorage.setItem(TOKEN_KEY, value);
-    else {
-      sessionStorage.removeItem(TOKEN_KEY);
-      sessionStorage.removeItem("cs-agent-admin-token");
-    }
+    else sessionStorage.removeItem(TOKEN_KEY);
   } catch {}
 };
 
@@ -140,6 +129,25 @@ export async function api(method: string, path: string, body?: unknown, isCurren
   if (!response.ok) throw new ApiError(response.status, data);
   return data;
 }
+export async function adminDownload(path: string, filename: string, isCurrent: () => boolean = () => true): Promise<void> {
+  if (!isCurrent()) return;
+  if (!readToken()) { showLogin(""); throw new ApiError(401, null); }
+  const response = await adminFetch(path);
+  if (response.status === 401) { writeToken(null); showLogin("口令无效或已失效，请重新输入"); throw new ApiError(401, null); }
+  if (!response.ok) throw new ApiError(response.status, {});
+  const url = URL.createObjectURL(await response.blob());
+  try {
+    if (isCurrent()) {
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = filename;
+      link.click();
+    }
+  } finally {
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+}
+
 export async function readApi<T extends TSchema>(schema: T, method: string, path: string, body?: unknown, isCurrent: () => boolean = () => true): Promise<Static<T>> {
   const value = await api(method, path, body, isCurrent);
   if (!isCurrent()) throw new Error("stale_admin_request");

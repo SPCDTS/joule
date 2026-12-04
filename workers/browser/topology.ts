@@ -32,8 +32,7 @@ export const topology: {
   version: number;
   pending: boolean;
   rerun: boolean;
-  inViewport: boolean;
-} = { data: null, timer: undefined, version: 0, pending: false, rerun: false, inViewport: true };
+} = { data: null, timer: undefined, version: 0, pending: false, rerun: false };
 
 export function topologyThreadNode(thread: string): ThreadTopologyNode | undefined {
   return topology.data?.nodes.find((n): n is ThreadTopologyNode => n.kind === "thread" && n.thread === thread);
@@ -43,10 +42,9 @@ export function topologySubagentNode(thread: string, actor: string): SubagentTop
   return topology.data?.nodes.find((n): n is SubagentTopologyNode => n.kind === "subagent" && n.thread === thread && n.actor === actor);
 }
 
-export function topologySummary(): { recent: number; active: number } {
+export function topologySummary(): { active: number } {
   const nodes = topology.data?.nodes ?? [];
   return {
-    recent: nodes.filter(n => n.activity !== "context").length,
     active: nodes.filter(n => n.activity === "active").length,
   };
 }
@@ -101,8 +99,4 @@ export async function loadTopology(force = false) {
       else scheduleTopology();
     }
   }
-}
-
-export function initTopology() {
-  // visibilitychange 已收口至 live.ts 的统一调度入口。
 }

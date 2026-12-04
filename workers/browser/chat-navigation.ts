@@ -1,4 +1,4 @@
-import { $, el, state, SUBAGENT_STATUS } from "./app";
+import { $, el, state, SUBAGENT_STATUS, threadLabel } from "./app";
 import { cs, chooseChat, chooseSubagent } from "./console";
 import { readApi } from "./api";
 import { Subagents, type Overview } from "./app-contracts";
@@ -122,7 +122,7 @@ function threadView(thread: Thread) {
     return { id: child.id, task: plainSummary(child.task), summary: plainSummary(child.summary), dot: subagentDotState(child.status, topo?.activity),
       status: SUBAGENT_STATUS[child.status]?.[0] || child.status, description: plainSummary(topo?.description?.text || "") };
   });
-  return { key: thread.key, name: thread.name || (thread.key === "owner" ? "主人会话" : thread.key),
+  return { key: thread.key, name: thread.name || threadLabel(thread.key),
     ...threadDotState(thread.key, running), rows, count: cached?.kind === "ready" ? "（" + cached.items.length + "）" : "",
     more: preview.hidden ? (all ? "收起" : "展开显示（" + preview.hidden + "）") : "",
     loading: cached?.kind === "loading", failed: cached?.kind === "error",

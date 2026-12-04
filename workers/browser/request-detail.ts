@@ -56,7 +56,7 @@ export function messageContent(part:C.MessagePart,paired?:ReadonlyMap<string,C.M
   }));
 }
 export function renderRequest(d:C.RequestDetail){
-  const r=d.request,body=$("detail-body");cs.detailId=r.id;$("detail-id").textContent=r.model+" · "+r.id+" · "+bjTime(r.startedAt);
+  const r=d.request,body=$("detail-body");$("detail-id").textContent=r.model+" · "+r.id+" · "+bjTime(r.startedAt);
   body.replaceChildren();
   body.append(el("div",{className:"row"},[requestPill(r.status),el("span",{className:"muted small",text:r.thread+" / "+(purposes[r.purpose]||r.purpose)}),el("button",{className:"request-link",type:"button",text:"定位到对话",onclick:()=>{$("request-detail").close();if(r.actor==="thread"){chooseChat(r.thread);consoleView("chat");cs.locateTurn=r.binding?.turnId;}else chooseSubagent(r.thread,r.actor,"");}})]),
     el("div",{className:"detail-stats"},[["输入 token",nf(r.inputTokens)],["输出 token",nf(r.outputTokens)],["缓存命中率",percent(cacheRate(r))],["模型耗时",duration(r.durationMs)]].map(([name,value])=>el("div",{className:"metric-label"},[name,el("strong",{text:value})]))));
@@ -67,7 +67,7 @@ export function renderRequest(d:C.RequestDetail){
   body.append(contextInspector(d));
 }
 export async function openRequest(id:string){
-  const version=++cs.detailVersion,epoch=cs.epoch;cs.detailId=id;
+  const version=++cs.detailVersion,epoch=cs.epoch;
   $("detail-id").textContent=id;$("detail-body").replaceChildren(el("p",{className:"muted",text:"正在读取请求详情…"}));
   if(!$("request-detail").open)$("request-detail").showModal();
   try{

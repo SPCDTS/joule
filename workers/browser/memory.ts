@@ -1,4 +1,4 @@
-import { $, el, fail, notice, state, time } from "./app";
+import { $, el, fail, notice, state, threadLabel, time } from "./app";
 import { input, pill } from "./dom";
 import { api, ApiError, readApi } from "./api";
 import { Type, type Static } from "typebox";
@@ -16,7 +16,7 @@ const ConsolidateResult = Type.Object({ status: Type.String(), profile: Type.Opt
 export const mm = { page: 1, key: "", total: 0, version: 0, loadVersion: 0 };
 const drafts = new Map<string, { text: string; revision: string }>();
 let sessionVersion = 0, editing: { ns: string; revision: string } | null = null;
-const query = (ns: string) => "?ns=" + encodeURIComponent(ns), humanScope = (ns: string) => state.overview?.threads.find(t => t.key === ns)?.name || (ns === "owner" ? "主人会话" : ns), dateText = (v: number | null | undefined) => v == null ? "未设置" : time(v * 1000);
+const query = (ns: string) => "?ns=" + encodeURIComponent(ns), humanScope = threadLabel, dateText = (v: number | null | undefined) => v == null ? "未设置" : time(v * 1000);
 function validity(row: Row) {
   if (row.status !== "active") return statuses[row.status] || row.status;
   if (row.kind === "commitment" && row.done_at != null) return "已完成";

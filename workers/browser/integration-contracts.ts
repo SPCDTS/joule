@@ -49,7 +49,6 @@ export const DiagLogSchema = Type.Object({
   status: Type.Optional(Type.Number()),
   detail: Type.Optional(Type.Unknown()),
 });
-export type DiagLog = Static<typeof DiagLogSchema>;
 export const DiagLogsSchema = Type.Object({ logs: Type.Array(DiagLogSchema), next: Type.Optional(Type.Number()) });
 export const DeliverySchema = Type.Object({ id: Type.String(), createdAt: Type.Number(), state: Type.String(), messageId: Type.Optional(Type.String()), error: Type.Optional(Type.String()) });
 export const DeliveriesSchema = Type.Object({ deliveries: Type.Array(DeliverySchema), next: Type.Optional(Type.String()) });

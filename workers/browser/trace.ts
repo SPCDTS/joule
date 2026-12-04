@@ -2,7 +2,7 @@ import { openExecutions } from "./executions";
 import { chatCard } from "./chat-cards";
 import { refreshContextMonitor } from "./context-monitor";
 import { cs, downloadAsset, loadUsage, statuses } from "./console";
-import { $, el, fail, readToken, state, time } from "./app";
+import { $, el, fail, readToken, threadLabel, time } from "./app";
 import * as C from "./request-contracts";
 import { ApiError, readApi } from "./api";
 import { loadTopology, refreshTopologyAfterTurn } from "./topology";
@@ -141,7 +141,7 @@ export async function loadChat(){
     cs.chatActive=!!cs.awaitingInput||!!d.active||[...cs.progress.values()].some(r=>r.active);
     lastProgressOk=progress!==null;
     lastSyncedAt=d.syncedAt;
-    $("chat-title").textContent=(state.overview&&state.overview.threads.find(t=>t.key===thread)?.name)||thread;
+    $("chat-title").textContent = threadLabel(thread);
     syncChatStateBanner();
     const fingerprint=JSON.stringify([messages,progress]);
     if(fingerprint!==cs.fingerprint){if(cs.fingerprint)refreshTopologyAfterTurn();cs.fingerprint=fingerprint;renderChatMessages(messages);}
@@ -164,8 +164,4 @@ export async function loadChat(){
       else if(!cs.timer) scheduleConsolePoll();
     }
   }
-}
-
-export function initTrace() {
-  // visibilitychange 已收口至 live.ts 的统一调度入口。
 }

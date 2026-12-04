@@ -260,27 +260,25 @@ export async function loadAccess(){
 }
 
 export function initAccess() {
-  if($("grants-section")){
-    $("access-alerts-refresh").addEventListener("click",()=>accessRun($("access-alerts-refresh"),()=>loadAccessAlerts(true)));
-    $("access-deliveries-refresh").addEventListener("click",()=>accessRun($("access-deliveries-refresh"),()=>loadAccessDeliveries(true)));
-    $("diag-refresh").addEventListener("click",()=>accessRun($("diag-refresh"),()=>loadDiagLogs(true)));
-    $("diag-filters").addEventListener("submit",event=>{event.preventDefault();accessRun($("diag-query"),()=>loadDiagLogs(true));});
-    $("access-persona-form").addEventListener("submit",event=>{event.preventDefault();const persona=accessState.persona;if(!persona)return;accessRun($("access-persona-save"),async()=>{
-      const result=await readApi(PersonaSavedSchema,"PUT","/admin/persona",{text:$("access-persona").value,expected:persona.revision});
-      accessState.persona=result.value;$("access-persona-revision").textContent="修订 "+result.value.revision.slice(0,8);show("人格已保存，下一回合生效","info");
-    });});
-    initPermissions();
-    $("access-override-add").addEventListener("click",()=>{
-      const thread=$("access-override-thread").value.trim();if(!/^(owner|(group|private):[1-9][0-9]{4,15})$/.test(thread)){show("会话必须是 owner、group:群号或 private:QQ号","error");return;}
-      const value: MaintenanceOverride={};for(const name of accessRetentionNames){const field=input("access-override-"+name);if(field.value.trim()){if(!field.checkValidity()){field.reportValidity();return;}value[name]=Number(field.value);}}
-      const consolidate=$("access-override-consolidate").value;if(consolidate)value.consolidate=consolidate==="true";
-      accessState.overrides[thread]=value;renderAccessOverrides();
-    });
-    $("access-ops-form").addEventListener("submit",event=>{event.preventDefault();const ops=accessState.ops;if(!ops)return;accessRun($("access-ops-save"),async()=>{
-      const value=structuredClone(ops.value);for(const name of accessLimitNames)value.sendLimits[name]=Number(input("access-limit-"+name).value);
-      for(const name of accessRetentionNames)value.defaults[name]=Number(input("access-default-"+name).value);
-      value.defaults.consolidate=$("access-default-consolidate").checked;value.alertOwner=$("access-alert-owner").checked;value.alertThrottleMinutes=Number($("access-alert-throttle").value);value.ownerAlertThrottleMinutes=Number($("access-owner-throttle").value);value.threads=structuredClone(accessState.overrides);
-      const result=await readApi(OpsSavedSchema,"PUT","/admin/ops-settings",{value,expected:ops.revision});accessState.ops=result.current;$("access-ops-revision").textContent="修订 "+result.current.revision.slice(0,8);show("运维设置已保存","info");
-    });});
-  }
+  $("access-alerts-refresh").addEventListener("click",()=>accessRun($("access-alerts-refresh"),()=>loadAccessAlerts(true)));
+  $("access-deliveries-refresh").addEventListener("click",()=>accessRun($("access-deliveries-refresh"),()=>loadAccessDeliveries(true)));
+  $("diag-refresh").addEventListener("click",()=>accessRun($("diag-refresh"),()=>loadDiagLogs(true)));
+  $("diag-filters").addEventListener("submit",event=>{event.preventDefault();accessRun($("diag-query"),()=>loadDiagLogs(true));});
+  $("access-persona-form").addEventListener("submit",event=>{event.preventDefault();const persona=accessState.persona;if(!persona)return;accessRun($("access-persona-save"),async()=>{
+    const result=await readApi(PersonaSavedSchema,"PUT","/admin/persona",{text:$("access-persona").value,expected:persona.revision});
+    accessState.persona=result.value;$("access-persona-revision").textContent="修订 "+result.value.revision.slice(0,8);show("人格已保存，下一回合生效","info");
+  });});
+  initPermissions();
+  $("access-override-add").addEventListener("click",()=>{
+    const thread=$("access-override-thread").value.trim();if(!/^(owner|(group|private):[1-9][0-9]{4,15})$/.test(thread)){show("会话必须是 owner、group:群号或 private:QQ号","error");return;}
+    const value: MaintenanceOverride={};for(const name of accessRetentionNames){const field=input("access-override-"+name);if(field.value.trim()){if(!field.checkValidity()){field.reportValidity();return;}value[name]=Number(field.value);}}
+    const consolidate=$("access-override-consolidate").value;if(consolidate)value.consolidate=consolidate==="true";
+    accessState.overrides[thread]=value;renderAccessOverrides();
+  });
+  $("access-ops-form").addEventListener("submit",event=>{event.preventDefault();const ops=accessState.ops;if(!ops)return;accessRun($("access-ops-save"),async()=>{
+    const value=structuredClone(ops.value);for(const name of accessLimitNames)value.sendLimits[name]=Number(input("access-limit-"+name).value);
+    for(const name of accessRetentionNames)value.defaults[name]=Number(input("access-default-"+name).value);
+    value.defaults.consolidate=$("access-default-consolidate").checked;value.alertOwner=$("access-alert-owner").checked;value.alertThrottleMinutes=Number($("access-alert-throttle").value);value.ownerAlertThrottleMinutes=Number($("access-owner-throttle").value);value.threads=structuredClone(accessState.overrides);
+    const result=await readApi(OpsSavedSchema,"PUT","/admin/ops-settings",{value,expected:ops.revision});accessState.ops=result.current;$("access-ops-revision").textContent="修订 "+result.current.revision.slice(0,8);show("运维设置已保存","info");
+  });});
 }

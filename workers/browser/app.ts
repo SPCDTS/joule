@@ -76,7 +76,6 @@ export const ERRORS: Record<string, string> = {
   internal: "服务内部错误",
   invalid_model: "该模型当前不可用",
   invalid_state: "登录已过期或与本次授权不匹配，请重新开始登录",
-  missing_code: "回调地址里没有 code，请粘贴浏览器地址栏里的完整地址",
   authorization_denied: "ChatGPT 授权被拒绝",
   invalid_callback: "回调地址格式不正确",
   token_exchange: "刷新或换取凭据失败，请查看诊断信息",
@@ -110,7 +109,7 @@ export interface AppState {
   eventsVersion: number;
   expandedEvents: Set<string>;
   memoryNs: string; memoryQuery: string; profile: C.Profile | null;
-  armedDelete: number | null; skills: C.Skills; armedSkill: string | null; timer: number | undefined; healthTimer: number | undefined; noticeTimer: number | undefined;
+  skills: C.Skills; armedSkill: string | null; healthTimer: number | undefined; noticeTimer: number | undefined;
   subagents: Record<string, { list: C.Subagents | null }>; schedules: C.Schedule[]; armedSchedule: string | null;
   scheduleFilter: string; scheduleQuery: string; expandedSchedules: Set<string>; editingScheduleId: string | null;
   sources: C.Sources | null; editingSource: string | null; sourceForms: Record<string, HTMLDetailsElement>;
@@ -118,11 +117,11 @@ export interface AppState {
 export const state: AppState = { overview: null, health: null, settings: null, model: null, eventKind: "", eventResult: "", eventThread: "owner", before: undefined, history: [], next: undefined,
   eventsVersion: 0,
   expandedEvents: new Set(),
-  memoryNs: "owner", memoryQuery: "", profile: null, armedDelete: null, skills: [], armedSkill: null, timer: undefined, healthTimer: undefined, noticeTimer: undefined,
+  memoryNs: "owner", memoryQuery: "", profile: null, skills: [], armedSkill: null, healthTimer: undefined, noticeTimer: undefined,
   subagents: {}, schedules: [], armedSchedule: null, scheduleFilter: "active", scheduleQuery: "", expandedSchedules: new Set(), editingScheduleId: null,
   sources: null, editingSource: null, sourceForms: {} };
 
-export const pad = (n: number) => String(n).padStart(2, "0");
+export const threadLabel = (key: string) => state.overview?.threads.find(t => t.key === key)?.name || (key === "owner" ? "主人会话" : key);
 export const BEIJING_SEC = new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
 export function bjParts(ms: number) {
   const p: Record<string, string> = {};
@@ -135,7 +134,7 @@ export function time(ms: number | null | undefined) {
   const clock = p.hour + ":" + p.minute + ":" + p.second;
   return p.year === n.year && p.month === n.month && p.day === n.day ? clock : p.month + "-" + p.day + " " + p.hour + ":" + p.minute;
 }
-export const bytes = (n: unknown) => typeof n !== "number" ? "-" : n < 1024 ? n + " B" : (n / 1024).toFixed(1) + " KB";
+export const bytes = (n: unknown) => typeof n !== "number" ? "-" : n < 1024 ? n + " B" : n < 1048576 ? (n / 1024).toFixed(1) + " KiB" : (n / 1048576).toFixed(2) + " MiB";
 export const BEIJING = new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 export function bjTime(ms: number | null | undefined) {
   if (!ms) return "-";
@@ -173,8 +172,6 @@ export const notice = (message: string) => show(message, "info");
 export function showLogin(message: string) {
   resetConsole();
   state.health = null;
-  clearInterval(state.timer);
-  state.timer = undefined;
   clearInterval(state.healthTimer);
   state.healthTimer = undefined;
   clearTimeout(state.noticeTimer);
@@ -197,8 +194,6 @@ export function start() {
   startConsole();
   loadOverview().catch(fail);
   void loadHealth().catch(() => {});
-  clearInterval(state.timer);
-  state.timer = undefined;
   clearInterval(state.healthTimer);
   const healthTimer = setInterval(() => {
     if (!document.hidden && readToken()) void loadHealth().catch(() => {});
@@ -852,7 +847,6 @@ export async function scheduleAction(id: string, action: string) {
   loadSchedules().catch(fail);
   loadOverview().catch(() => {});
 }
-export const SOURCE_PAUSE = SOURCE_PAUSE_LABEL;
 export const SOURCE_RUN: Record<string, [string, string]> = { queued: ["处理中", "warn"], sent: ["已发送", "ok"], silent: ["未打扰", "neutral"], failed: ["失败", "bad"] };
 export async function loadSources() {
   renderSources(await readApi(C.Sources, "GET", "/admin/event-sources"));
@@ -869,7 +863,7 @@ export function renderSources(view: C.Sources) {
 export function renderSource(source: C.Sources["sources"][number], view: C.Sources) {
   const status = source.paused ? ["已暂停", "warn"] : source.degraded ? ["降级", "bad"] : ["正常", "ok"];
   const budgetPct = source.budget.perHour > 0 ? Math.min(100, Math.round(source.budget.used / source.budget.perHour * 100)) : 0;
-  const problems = [source.paused ? SOURCE_PAUSE[source.pauseReason || ""] || source.pauseReason : null, source.failures ? "连续拉取失败 " + source.failures + " 次" : null,
+  const problems = [source.paused ? SOURCE_PAUSE_LABEL[source.pauseReason || ""] || source.pauseReason : null, source.failures ? "连续拉取失败 " + source.failures + " 次" : null,
     source.lastErrorCode ? "最近错误 " + source.lastErrorCode : null].filter(Boolean);
   // 刷新只重画状态；正在编辑的设置表单原样搬回，不覆盖没保存的输入。
   const editing = state.editingSource === source.id && state.sourceForms[source.id];
@@ -997,7 +991,7 @@ export async function loadSettings() {
   renderSettings(snapshot);
 }
 export const listText = (values: string[]) => values.join(", ");
-export const parseList = (value: string) => value.split(/[\s,，]+/).filter(Boolean);
+export const parseList = (value: string) => value.split(/[\s,，]+/).map(item => item.trim()).filter(Boolean);
 export function renderSettings(snapshot: C.Settings) {
   state.settings = snapshot;
   const value = snapshot.value;

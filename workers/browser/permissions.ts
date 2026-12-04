@@ -1,7 +1,7 @@
-import { $, api, el, fail, show, time } from "./app";
+import { $, api, el, fail, parseList, show, time } from "./app";
 import { readApi, readToken } from "./api";
 import { GrantsSchema, PermissionViewSchema, type PermissionView } from "./integration-contracts";
-import { accessCell, accessEmpty, accessRun, accessWords } from "./access-common";
+import { accessCell, accessEmpty, accessRun } from "./access-common";
 import { paginateChildren } from "./pagination";
 import { cs } from "./console";
 
@@ -80,8 +80,8 @@ export function initPermissions() {
       const user=$("access-grant-user").value.trim(),caps=[];if($("access-grant-send").checked)caps.push("send");if($("access-grant-schedule").checked)caps.push("schedule");
       if($("access-grant-workspace").checked)caps.push("workspace");
       if(!caps.length){show("至少选择一项授权能力","error");return;}
-      const input: {user:string;caps:string[];targets:string[];scopes?:string[];expires_in_hours?:number}={user:user.startsWith("qq:")?user:"qq:"+user,caps,targets:accessWords($("access-grant-targets").value)};
-      if($("access-grant-restrict").checked)input.scopes=accessWords($("access-grant-scopes").value);
+      const input: {user:string;caps:string[];targets:string[];scopes?:string[];expires_in_hours?:number}={user:user.startsWith("qq:")?user:"qq:"+user,caps,targets:parseList($("access-grant-targets").value)};
+      if($("access-grant-restrict").checked)input.scopes=parseList($("access-grant-scopes").value);
       if($("access-grant-hours").value.trim())input.expires_in_hours=Number($("access-grant-hours").value);
       await api("POST","/admin/grants",input);await loadAccessGrants();show("授权已保存","info");
     });});

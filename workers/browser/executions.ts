@@ -1,6 +1,6 @@
 import { executionNodes, exportExecution, type TreeNode } from "./execution-tree";
 import { $, el, input } from "./dom";
-import { bjTime, duration, fail, pill, state } from "./app";
+import { bjTime, duration, fail, pill, threadLabel } from "./app";
 import { consoleView, cs, nf, purposes, statuses } from "./console";
 import { readApi } from "./api";
 import { openRequest, toolPayload } from "./request-detail";
@@ -49,7 +49,7 @@ function metric(name: string, value: string) {
   return el("div", {}, [el("small", { text: name }), el("strong", { text: value })]);
 }
 function threadDisplayName(key: string) {
-  return state.overview?.threads.find(t => t.key === key)?.name || (key === "owner" ? "主人会话" : key);
+  return threadLabel(key);
 }
 function status(s: TraceSummary) {
   return s.failures ? "含异常" : s.running ? "进行中" : "完成";
