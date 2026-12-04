@@ -107,7 +107,7 @@ it("执行并封存一个独立的 agent 试验", async () => {
     const fixtureScope = "workspace:" + env.SANDBOX.idFromName("owner");
     vi.spyOn(SandboxDO.prototype, "run").mockImplementation(async function (this: SandboxDO, { operation }) {
       if ((await this.files()).workspace !== fixtureScope) throw Error("permission_denied");
-      const path = "path" in operation ? operation.path.replace(/^\/work\//, "") : "";
+      const path = "path" in operation ? operation.path.replace(/^\/(?:scratch|work)\//, "") : "";
       let status = "ok";
       if (operation.kind === "read") {
         if (task.variant === "retry" && path === "primary.txt" && attempts++ === 0) status = "sandbox_unavailable";
