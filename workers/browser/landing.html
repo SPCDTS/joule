@@ -1281,11 +1281,11 @@
         <!-- Card 1: Full-width Payload Anatomy & KV Prefix Cache -->
         <article class="ctx-card ctx-card-span">
           <div class="ctx-card-head">
-            <span class="ctx-kicker">01 / PAYLOAD ANATOMY · KV PREFIX CACHE</span>
+            <span class="ctx-kicker">01 / PAYLOAD ANATOMY · 前缀缓存与请求结构</span>
             <div class="ctx-badges">
-              <span class="ctx-badge is-accent"><i class="ctx-swatch"></i>KV 稳定前缀（静态 System / Tools + 历史）</span>
-              <span class="ctx-badge is-amber"><i class="ctx-swatch"></i>&lt;turn-context&gt;（随 user 注入）</span>
-              <span class="ctx-badge is-in"><i class="ctx-swatch"></i>ContextView</span>
+              <span class="ctx-badge is-accent"><i class="ctx-swatch"></i>稳定前缀 · System / Tools / 历史</span>
+              <span class="ctx-badge is-amber"><i class="ctx-swatch"></i>每轮动态注入 · &lt;turn-context&gt;</span>
+              <span class="ctx-badge is-in"><i class="ctx-swatch"></i>单轮请求视图</span>
             </div>
           </div>
 
@@ -1302,92 +1302,92 @@
               <circle class="loop-dot" r="2.8" fill="var(--accent)">
                 <animateMotion dur="4.2s" begin="-1.2s" repeatCount="indefinite" path="M 24 38 H 768"/>
               </circle>
-              <text x="396" y="30" text-anchor="middle" class="ctx-t-mono ctx-fill-accent">KV CACHE HIT · 静态 System / Tools + 全部历史整段命中（全模型通用）</text>
+              <text x="396" y="30" text-anchor="middle" class="ctx-t-mono ctx-fill-accent">PREFIX CACHE HIT · System、Tools 与历史字节不变，自动命中供应商前缀缓存</text>
               <text x="1096" y="30" text-anchor="end" class="ctx-t-axis">Codex / Gemini / Claude / DeepSeek</text>
 
               <!-- Static System + Tools Prefix (x=24..524) -->
               <g class="ctx-seg">
                 <rect x="24" y="56" width="80" height="54" rx="6" class="ctx-seg-prefix"/>
                 <text x="64" y="79" text-anchor="middle" class="ctx-t-title">rules</text>
-                <text x="64" y="97" text-anchor="middle" class="ctx-t-sub">规则·委派</text>
+                <text x="64" y="97" text-anchor="middle" class="ctx-t-sub">规则与委派</text>
               </g>
               <g class="ctx-seg">
                 <rect x="106" y="56" width="68" height="54" rx="6" class="ctx-seg-prefix"/>
                 <text x="140" y="79" text-anchor="middle" class="ctx-t-title">persona</text>
-                <text x="140" y="97" text-anchor="middle" class="ctx-t-sub">人格</text>
+                <text x="140" y="97" text-anchor="middle" class="ctx-t-sub">角色设定</text>
               </g>
               <g class="ctx-seg">
                 <rect x="176" y="56" width="84" height="54" rx="6" class="ctx-seg-prefix"/>
                 <text x="218" y="79" text-anchor="middle" class="ctx-t-title">skills</text>
-                <text x="218" y="97" text-anchor="middle" class="ctx-t-sub">60s · digest</text>
+                <text x="218" y="97" text-anchor="middle" class="ctx-t-sub">摘要缓存 60s</text>
               </g>
               <g class="ctx-seg">
                 <rect x="262" y="56" width="94" height="54" rx="6" class="ctx-seg-prefix"/>
                 <text x="309" y="79" text-anchor="middle" class="ctx-t-title">&lt;memory&gt;</text>
-                <text x="309" y="97" text-anchor="middle" class="ctx-t-sub">4KiB+Δ1024</text>
+                <text x="309" y="97" text-anchor="middle" class="ctx-t-sub">画像4K+增量1K</text>
               </g>
               <g class="ctx-seg">
                 <rect x="358" y="56" width="80" height="54" rx="6" class="ctx-seg-prefix"/>
                 <text x="398" y="79" text-anchor="middle" class="ctx-t-title">codemode</text>
-                <text x="398" y="97" text-anchor="middle" class="ctx-t-sub">沙箱 · 3k</text>
+                <text x="398" y="97" text-anchor="middle" class="ctx-t-sub">脚本目录 3k</text>
               </g>
               <g class="ctx-seg">
                 <rect x="440" y="56" width="84" height="54" rx="6" class="ctx-seg-prefix"/>
                 <text x="482" y="79" text-anchor="middle" class="ctx-t-title">tools[]</text>
-                <text x="482" y="97" text-anchor="middle" class="ctx-t-sub">静态不装卸</text>
+                <text x="482" y="97" text-anchor="middle" class="ctx-t-sub">全量静态声明</text>
               </g>
 
               <!-- Frozen Cached History (x=528..768) -->
               <g class="ctx-seg">
-                <rect x="528" y="56" width="62" height="54" rx="6" class="ctx-seg-win-head"/>
-                <text x="559" y="79" text-anchor="middle" class="ctx-t-title">Head</text>
-                <text x="559" y="97" text-anchor="middle" class="ctx-t-sub">摘要</text>
+                <rect x="528" y="56" width="66" height="54" rx="6" class="ctx-seg-win-head"/>
+                <text x="561" y="79" text-anchor="middle" class="ctx-t-title">Summary</text>
+                <text x="561" y="97" text-anchor="middle" class="ctx-t-sub">压缩摘要</text>
               </g>
               <g class="ctx-seg">
-                <rect x="592" y="56" width="176" height="54" rx="6" class="ctx-seg-win"/>
-                <text x="680" y="79" text-anchor="middle" class="ctx-t-title">Kept Turns</text>
-                <text x="680" y="97" text-anchor="middle" class="ctx-t-sub">含历史 &lt;turn-context&gt;</text>
+                <rect x="596" y="56" width="172" height="54" rx="6" class="ctx-seg-win"/>
+                <text x="682" y="79" text-anchor="middle" class="ctx-t-title">History</text>
+                <text x="682" y="97" text-anchor="middle" class="ctx-t-sub">最近对话与旧上下文</text>
               </g>
 
               <!-- Cache Cut (x=774) -->
               <line x1="774" y1="36" x2="774" y2="128" class="ctx-cut-line"/>
-              <rect x="736" y="116" width="76" height="17" rx="8.5" class="ctx-cut-pill"/>
-              <text x="774" y="127.5" text-anchor="middle" class="ctx-t-pill ctx-fill-joule">CACHE CUT</text>
+              <rect x="732" y="116" width="84" height="17" rx="8.5" class="ctx-cut-pill"/>
+              <text x="774" y="127.5" text-anchor="middle" class="ctx-t-pill ctx-fill-joule">PREFIX END</text>
 
               <!-- Current Turn + Dynamic Turn Context + Free Headroom -->
               <g class="ctx-seg">
                 <rect x="780" y="56" width="70" height="54" rx="6" class="ctx-seg-win"/>
-                <text x="815" y="79" text-anchor="middle" class="ctx-t-title">Current</text>
-                <text x="815" y="97" text-anchor="middle" class="ctx-t-sub">本轮 user</text>
+                <text x="815" y="79" text-anchor="middle" class="ctx-t-title">User</text>
+                <text x="815" y="97" text-anchor="middle" class="ctx-t-sub">本轮输入</text>
               </g>
               <g class="ctx-seg">
                 <rect x="852" y="56" width="160" height="54" rx="6" class="ctx-seg-dyn"/>
                 <text x="932" y="79" text-anchor="middle" class="ctx-t-title">&lt;turn-context&gt;</text>
-                <text x="932" y="97" text-anchor="middle" class="ctx-t-sub">turn-id·time·commit·steps</text>
+                <text x="932" y="97" text-anchor="middle" class="ctx-t-sub">身份·时间·待办·步骤</text>
               </g>
               <rect x="1014" y="56" width="82" height="54" rx="6" fill="url(#ctx-hatch)" class="ctx-seg-free"/>
-              <text x="1055" y="87" text-anchor="middle" class="ctx-t-axis">FREE</text>
+              <text x="1055" y="87" text-anchor="middle" class="ctx-t-axis">空闲余量</text>
 
               <!-- Annotations -->
               <text x="24" y="150" text-anchor="start" class="ctx-t-axis">beforeTool工具权限校验，避免动态装卸</text>
-              <text x="1096" y="150" text-anchor="end" class="ctx-t-axis">首次 beforeRequest 写入 inbound.turn_context，pi.user 保留原文</text>
+              <text x="1096" y="150" text-anchor="end" class="ctx-t-axis">每轮上下文首轮持久化后只读复用，不改写历史原文</text>
 
               <!-- Bottom Precision Ruler -->
               <line x1="24" y1="172" x2="1096" y2="172" class="ctx-ruler-line"/>
               <line x1="24" y1="166" x2="24" y2="178" class="ctx-ruler-tick"/>
               <line x1="526" y1="166" x2="526" y2="178" class="ctx-ruler-tick"/>
               <line x1="774" y1="166" x2="774" y2="178" class="ctx-ruler-tick-joule"/>
-              <line x1="916" y1="166" x2="916" y2="178" class="ctx-ruler-tick"/>
-              <line x1="1014" y1="166" x2="1014" y2="178" class="ctx-ruler-tick"/>
+              <line x1="908" y1="166" x2="908" y2="178" class="ctx-ruler-tick"/>
+              <line x1="1004" y1="166" x2="1004" y2="178" class="ctx-ruler-tick"/>
               <line x1="1096" y1="166" x2="1096" y2="178" class="ctx-ruler-tick"/>
 
-              <text x="24" y="194" text-anchor="start" class="ctx-t-axis">0 B</text>
-              <text x="275" y="194" text-anchor="middle" class="ctx-t-axis">静态 System &amp; Tools（零每轮改写）</text>
-              <text x="526" y="194" text-anchor="middle" class="ctx-t-axis">历史边界</text>
-              <text x="774" y="194" text-anchor="middle" class="ctx-t-axis ctx-fill-joule">前缀命中终点</text>
-              <text x="916" y="194" text-anchor="middle" class="ctx-t-axis ctx-fill-accent">bg -49k</text>
-              <text x="1014" y="194" text-anchor="middle" class="ctx-t-axis ctx-fill-amber">block -16k</text>
-              <text x="1096" y="194" text-anchor="end" class="ctx-t-axis">100%</text>
+              <text x="24" y="194" text-anchor="start" class="ctx-t-axis">0</text>
+              <text x="275" y="194" text-anchor="middle" class="ctx-t-axis">静态 System 与 Tools，跨回合不变</text>
+              <text x="526" y="194" text-anchor="middle" class="ctx-t-axis">历史起点</text>
+              <text x="774" y="194" text-anchor="middle" class="ctx-t-axis ctx-fill-joule">前缀命中边界</text>
+              <text x="908" y="194" text-anchor="middle" class="ctx-t-axis ctx-fill-accent">异步压缩 -49k</text>
+              <text x="1004" y="194" text-anchor="middle" class="ctx-t-axis ctx-fill-amber">阻塞压缩 -16k</text>
+              <text x="1096" y="194" text-anchor="end" class="ctx-t-axis">窗口上限</text>
             </svg>
           </div>
         </article>
@@ -1395,8 +1395,8 @@
         <!-- Card 2: Compaction Waveform & Non-Destructive Tape -->
         <article class="ctx-card">
           <div class="ctx-card-head">
-            <span class="ctx-kicker">02 / WINDOW GUARD · 4 TRIGGERS</span>
-            <span class="ctx-badge is-accent"><i class="ctx-swatch"></i>head → firstKept</span>
+            <span class="ctx-kicker">02 / COMPACTION · 四路上下文压缩</span>
+            <span class="ctx-badge is-accent"><i class="ctx-swatch"></i>只移读指针，不删原文</span>
           </div>
 
           <svg id="ctx-compact-svg" class="ctx-svg" viewBox="0 0 540 288" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="四路压缩锯齿水位曲线与非破坏 head 前移示意图">
@@ -1415,22 +1415,22 @@
             <line x1="42" y1="176" x2="508" y2="176" class="ctx-axis-line"/>
             <text x="36" y="38" text-anchor="end" class="ctx-t-axis">100%</text>
             <text x="36" y="179" text-anchor="end" class="ctx-t-axis">0</text>
-            <text x="508" y="190" text-anchor="end" class="ctx-t-axis">Turns →</text>
+            <text x="508" y="190" text-anchor="end" class="ctx-t-axis">对话轮次</text>
 
             <!-- Threshold Guides -->
             <line x1="42" y1="36" x2="508" y2="36" class="ctx-thresh-joule"/>
-            <text x="506" y="31" text-anchor="end" class="ctx-t-mono ctx-fill-joule">overflow 兜底</text>
+            <text x="506" y="31" text-anchor="end" class="ctx-t-mono ctx-fill-joule">超窗应急压缩</text>
 
             <line x1="42" y1="68" x2="508" y2="68" class="ctx-thresh-amber"/>
-            <text x="506" y="63" text-anchor="end" class="ctx-t-mono ctx-fill-amber">-16k blocking</text>
+            <text x="506" y="63" text-anchor="end" class="ctx-t-mono ctx-fill-amber">阻塞压缩 -16k</text>
 
             <line x1="42" y1="102" x2="508" y2="102" class="ctx-thresh-accent"/>
-            <text x="506" y="97" text-anchor="end" class="ctx-t-mono ctx-fill-accent">-49k bg</text>
+            <text x="506" y="97" text-anchor="end" class="ctx-t-mono ctx-fill-accent">异步压缩 -49k</text>
 
             <!-- Model Switch Vertical Cut -->
             <line x1="354" y1="28" x2="354" y2="176" class="ctx-thresh-exec"/>
             <rect x="296" y="8" width="116" height="17" rx="8.5" class="ctx-pill-exec"/>
-            <text x="354" y="20" text-anchor="middle" class="ctx-t-pill ctx-fill-exec">model_switch · 2k</text>
+            <text x="354" y="20" text-anchor="middle" class="ctx-t-pill ctx-fill-exec">切模预压 · 2k</text>
 
             <!-- Sawtooth Area & Curve -->
             <path d="M 46 164 L 154 102 L 166 146 L 266 68 L 278 146 L 354 110 L 366 156 L 408 134 L 408 176 L 46 176 Z" fill="url(#ctx-wave-grad)"/>
@@ -1441,42 +1441,42 @@
 
             <!-- Trigger Dots & Labels -->
             <circle cx="154" cy="102" r="4" class="ctx-dot-accent"/>
-            <text x="148" y="92" text-anchor="end" class="ctx-t-mono ctx-fill-accent">bg 异步</text>
+            <text x="148" y="92" text-anchor="end" class="ctx-t-mono ctx-fill-accent">异步压缩</text>
 
             <circle cx="266" cy="68" r="4" class="ctx-dot-amber"/>
-            <text x="260" y="58" text-anchor="end" class="ctx-t-mono ctx-fill-amber">blocking</text>
+            <text x="260" y="58" text-anchor="end" class="ctx-t-mono ctx-fill-amber">阻塞压缩</text>
 
             <circle cx="354" cy="110" r="4" class="ctx-dot-exec"/>
-            <text x="362" y="124" text-anchor="start" class="ctx-t-axis ctx-fill-exec">CJK 0.28/0.85</text>
+            <text x="362" y="124" text-anchor="start" class="ctx-t-axis ctx-fill-exec">中英分权估算</text>
 
             <!-- Non-Destructive Append-Only Tape -->
-            <text x="22" y="210" class="ctx-t-axis">SQLITE APPEND-ONLY TAPE</text>
+            <text x="22" y="210" class="ctx-t-axis">SQLITE 只追加日志</text>
 
             <rect x="22" y="218" width="212" height="34" rx="6" fill="url(#ctx-tape-hatch)" class="ctx-seg-free"/>
-            <text x="128" y="239" text-anchor="middle" class="ctx-t-sub">历史原文保留 · 可分叉</text>
+            <text x="128" y="239" text-anchor="middle" class="ctx-t-sub">旧消息归档保留，支持分支回溯</text>
 
             <rect x="238" y="218" width="76" height="34" rx="6" class="ctx-seg-prefix"/>
-            <text x="276" y="239" text-anchor="middle" class="ctx-t-mono">摘要</text>
+            <text x="276" y="239" text-anchor="middle" class="ctx-t-mono">压缩摘要</text>
 
             <rect x="318" y="218" width="136" height="34" rx="6" class="ctx-seg-win"/>
-            <text x="386" y="239" text-anchor="middle" class="ctx-t-sub">Kept 20k · 不拆工具对</text>
+            <text x="386" y="239" text-anchor="middle" class="ctx-t-sub">保留 20k，不拆工具对</text>
 
             <rect x="458" y="218" width="60" height="34" rx="6" class="ctx-seg-win"/>
-            <text x="488" y="239" text-anchor="middle" class="ctx-t-sub">当前</text>
+            <text x="488" y="239" text-anchor="middle" class="ctx-t-sub">本轮</text>
 
             <!-- Head Pointer -->
             <path d="M 238 268 V 255" class="ctx-pointer-accent"/>
             <path d="M 234 259 L 238 253 L 242 259" class="ctx-pointer-accent"/>
-            <text x="238" y="282" text-anchor="middle" class="ctx-t-mono ctx-fill-accent">head = firstKept</text>
-            <text x="518" y="282" text-anchor="end" class="ctx-t-axis">0 删除 · 保护 toolCall/Result</text>
+            <text x="238" y="282" text-anchor="middle" class="ctx-t-mono ctx-fill-accent">新读指针</text>
+            <text x="518" y="282" text-anchor="end" class="ctx-t-axis">只追加不删除，保持工具调用与结果成对</text>
           </svg>
         </article>
 
         <!-- Card 3: Offload Funnel, Pull Caps & Subagent Isolation -->
         <article class="ctx-card">
           <div class="ctx-card-head">
-            <span class="ctx-kicker">03 / WORKING SET · OFFLOAD &amp; ISOLATION</span>
-            <span class="ctx-badge is-in"><i class="ctx-swatch"></i>按需入窗</span>
+            <span class="ctx-kicker">03 / WORKING SET · 工具卸载与上下文隔离</span>
+            <span class="ctx-badge is-in"><i class="ctx-swatch"></i>按需加载</span>
           </div>
 
           <svg id="ctx-offload-svg" class="ctx-svg" viewBox="0 0 540 288" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="CodeMode 折叠漏斗、按需拉取限额闸门与 SubagentDO 上下文隔离图">
@@ -1484,7 +1484,7 @@
             <rect x="444" y="16" width="76" height="256" rx="10" class="ctx-bus-box"/>
             <text x="482" y="134" text-anchor="middle" class="ctx-t-mono ctx-fill-in">CONTEXT</text>
             <text x="482" y="150" text-anchor="middle" class="ctx-t-mono ctx-fill-in">WINDOW</text>
-            <text x="482" y="168" text-anchor="middle" class="ctx-t-axis">有界入窗</text>
+            <text x="482" y="168" text-anchor="middle" class="ctx-t-axis">受控上下文</text>
 
             <!-- Lane 1: QuickJS CodeMode Funnel -->
             <rect x="16" y="18" width="100" height="20" rx="5" class="ctx-chip"/>
@@ -1497,15 +1497,15 @@
             <path d="M 116 28 H 148 M 116 52 H 148 M 116 76 H 148" class="ctx-pipe-muted"/>
 
             <polygon points="148,18 302,38 302,66 148,86" class="ctx-funnel-amber"/>
-            <text x="218" y="48" text-anchor="middle" class="ctx-t-title">QuickJS codemode</text>
-            <text x="218" y="64" text-anchor="middle" class="ctx-t-axis">callers:["tools"]</text>
+            <text x="218" y="48" text-anchor="middle" class="ctx-t-title">QuickJS 沙箱脚本</text>
+            <text x="218" y="64" text-anchor="middle" class="ctx-t-axis">收口多工具调用</text>
 
             <path d="M 302 52 H 442" class="ctx-beam-amber"/>
             <circle cx="442" cy="52" r="3" class="ctx-dot-amber"/>
             <circle class="loop-dot" r="2.8" fill="var(--amber)">
               <animateMotion dur="2.2s" begin="-0.4s" repeatCount="indefinite" path="M 302 52 H 442"/>
             </circle>
-            <text x="372" y="44" text-anchor="middle" class="ctx-t-mono ctx-fill-amber">1 入口 · 3k</text>
+            <text x="372" y="44" text-anchor="middle" class="ctx-t-mono ctx-fill-amber">单入口 · 3k</text>
 
             <!-- Spill to R2 -->
             <path d="M 272 68 V 82 H 316" class="ctx-pipe-amber"/>
@@ -1513,45 +1513,45 @@
               <animateMotion dur="2.0s" begin="-1.1s" repeatCount="indefinite" path="M 272 68 V 82 H 316"/>
             </circle>
             <rect x="318" y="70" width="110" height="22" rx="5" class="ctx-spill-box"/>
-            <text x="373" y="85" text-anchor="middle" class="ctx-t-mono">&gt;10k → r2://</text>
+            <text x="373" y="85" text-anchor="middle" class="ctx-t-mono">超 10k 存 R2</text>
 
             <!-- Lane 2: Pull-Only Metered Valve -->
             <rect x="16" y="110" width="100" height="17" rx="4" class="ctx-chip"/>
-            <text x="66" y="122" text-anchor="middle" class="ctx-t-sub">QQ FTS5</text>
+            <text x="66" y="122" text-anchor="middle" class="ctx-t-sub">聊天全文检索</text>
             <rect x="16" y="131" width="100" height="17" rx="4" class="ctx-chip"/>
-            <text x="66" y="143" text-anchor="middle" class="ctx-t-sub">记忆库</text>
+            <text x="66" y="143" text-anchor="middle" class="ctx-t-sub">长期记忆</text>
             <rect x="16" y="152" width="100" height="17" rx="4" class="ctx-chip"/>
-            <text x="66" y="164" text-anchor="middle" class="ctx-t-sub">Skills</text>
+            <text x="66" y="164" text-anchor="middle" class="ctx-t-sub">技能文档</text>
             <rect x="16" y="173" width="100" height="17" rx="4" class="ctx-chip"/>
-            <text x="66" y="185" text-anchor="middle" class="ctx-t-sub">媒体附件</text>
+            <text x="66" y="185" text-anchor="middle" class="ctx-t-sub">图片与附件</text>
 
             <path d="M 116 118.5 H 190 M 116 139.5 H 190 M 116 160.5 H 190 M 116 181.5 H 190" class="ctx-pipe-muted"/>
 
             <rect x="190" y="106" width="152" height="88" rx="8" class="ctx-gate-box"/>
             <text x="200" y="122" class="ctx-t-mono">qq_context</text>
-            <text x="332" y="122" text-anchor="end" class="ctx-t-mono ctx-fill-in">2,480字</text>
+            <text x="332" y="122" text-anchor="end" class="ctx-t-mono ctx-fill-in">2,480 字</text>
             <text x="200" y="143" class="ctx-t-mono">mem_search</text>
-            <text x="332" y="143" text-anchor="end" class="ctx-t-mono ctx-fill-in">2,500字</text>
+            <text x="332" y="143" text-anchor="end" class="ctx-t-mono ctx-fill-in">2,500 字</text>
             <text x="200" y="164" class="ctx-t-mono">read_skill</text>
-            <text x="332" y="164" text-anchor="end" class="ctx-t-mono ctx-fill-in">20k字</text>
+            <text x="332" y="164" text-anchor="end" class="ctx-t-mono ctx-fill-in">20k 字</text>
             <text x="200" y="185" class="ctx-t-mono">qq_image</text>
-            <text x="332" y="185" text-anchor="end" class="ctx-t-mono ctx-fill-in">按需</text>
+            <text x="332" y="185" text-anchor="end" class="ctx-t-mono ctx-fill-in">按需读图</text>
 
             <path d="M 342 150 H 442" class="ctx-beam-in"/>
             <circle cx="442" cy="150" r="3" class="ctx-dot-in"/>
             <circle class="loop-dot" r="2.8" fill="var(--loop-in)">
               <animateMotion dur="2.1s" begin="-0.9s" repeatCount="indefinite" path="M 342 150 H 442"/>
             </circle>
-            <text x="392" y="142" text-anchor="middle" class="ctx-t-mono ctx-fill-in">按需拉取</text>
+            <text x="392" y="142" text-anchor="middle" class="ctx-t-mono ctx-fill-in">单次限额</text>
 
             <!-- Lane 3: Subagent Isolation Capsule -->
             <rect x="16" y="208" width="312" height="64" rx="12" class="ctx-capsule-exec"/>
             <text x="30" y="232" class="ctx-t-title">SubagentDO</text>
             <rect x="138" y="216" width="74" height="18" rx="9" class="ctx-pill-exec"/>
-            <text x="175" y="229" text-anchor="middle" class="ctx-t-pill ctx-fill-exec">0 父历史</text>
+            <text x="175" y="229" text-anchor="middle" class="ctx-t-pill ctx-fill-exec">隔离父历史</text>
             <rect x="218" y="216" width="96" height="18" rx="9" class="ctx-pill-exec"/>
-            <text x="266" y="229" text-anchor="middle" class="ctx-t-pill ctx-fill-exec">独立 SQLite</text>
-            <text x="30" y="256" class="ctx-t-axis">共享 /scratch (sandboxId) · 零上下文污染</text>
+            <text x="266" y="229" text-anchor="middle" class="ctx-t-pill ctx-fill-exec">独立存储</text>
+            <text x="30" y="256" class="ctx-t-axis">共享沙箱工作区，过程不回灌主上下文</text>
 
             <!-- Isolation Wall -->
             <line x1="342" y1="204" x2="342" y2="274" class="ctx-wall-line"/>
@@ -1560,7 +1560,7 @@
             <circle class="loop-dot" r="2.8" fill="var(--loop-exec)">
               <animateMotion dur="2.4s" begin="-1.5s" repeatCount="indefinite" path="M 328 240 H 442"/>
             </circle>
-            <text x="392" y="232" text-anchor="middle" class="ctx-t-mono ctx-fill-exec">脱敏终报</text>
+            <text x="392" y="232" text-anchor="middle" class="ctx-t-mono ctx-fill-exec">仅回传结果</text>
           </svg>
         </article>
       </div>
@@ -1568,8 +1568,8 @@
       <!-- Strip 04: Zero-Wakeup Observability -->
       <div class="ctx-telemetry" aria-label="RequestsDO 零唤醒上下文遥测">
         <div class="ctx-tel-head">
-          <span class="ctx-kicker">04 / OBSERVABILITY · RequestsDO</span>
-          <span class="ctx-tel-specs mono">指纹消费 contextSource · 轮间 Diff · 96k 快照 / 32 MiB · 零唤醒</span>
+          <span class="ctx-kicker">04 / OBSERVABILITY · RequestsDO 上下文观测</span>
+          <span class="ctx-tel-specs mono">按内容哈希增量记录 · 轮间变更对比 · 快照上限 96k / 32 MiB · 查询不唤醒会话 DO</span>
         </div>
         <div class="ctx-stack-bar" role="presentation">
           <span class="ctx-stack-seg is-sys" style="width: 24%"></span>
