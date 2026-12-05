@@ -1,4 +1,4 @@
-﻿# 每个任务一个 worktree；新任务使用语义前缀分支（如 feat/xxx）和独立 Workers 依赖。
+# 每个任务一个 worktree；新任务使用语义前缀分支（如 feat/xxx）和独立 Workers 依赖。
 param(
   [Parameter(Mandatory, Position = 0)][ValidateSet("new", "rm", "list")][string]$Action,
   [Parameter(Position = 1)][ValidatePattern('^((feat|fix|docs|refactor|test|chore|ci|codex)/)?[a-z0-9][a-z0-9-]*$')][string]$Name
