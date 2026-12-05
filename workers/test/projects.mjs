@@ -19,6 +19,7 @@ export const NODE_TESTS = [
   "test/redact.test.ts",
   "test/skill-runtime-manifest.test.ts",
   "test/tail-consumer.test.ts",
+  "test/typebox-lite.test.ts",
   "test/web-page.test.ts",
   "test/web-search.test.ts",
 ];

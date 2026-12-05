@@ -3,10 +3,11 @@ import { runtimeHooks } from "./console-hooks";
 import * as C from "./request-contracts";
 import { adminDownload, readApi } from "./api";
 import { input, svgEl } from "./dom";
-import { $, ApiError, api, bjTime, duration, el, fail, pill, readToken, state, threadLabel, time } from "./app";
+import { $, ApiError, api, bjTime, duration, el, fail, pill, readToken, refresh, state, threadLabel, time } from "./app";
 import { listPages } from "./pagination";
 import { isLiveConnected, startLive, stopLive } from "./live";
-import { loadManagement, managementPages, showManagement } from "./management";
+import { currentManagementSubtab, loadManagement, managementPages, showManagement } from "./management";
+import { isSpecialHash, parseNavHash, syncNavHash } from "./nav-state";
 import type { Static } from "typebox";
 export interface ConsoleState {
   view: string; until: number; requestVersion: number; detailVersion: number;
@@ -83,8 +84,11 @@ function renderInspector(open: boolean) {
   if (open) void ensureChat().then(() => runtimeHooks.setContextMonitorExpanded?.(true));
   else runtimeHooks.setContextMonitorExpanded?.(false);
 }
-export function consoleView(view: string, subtab?: string){
-  if(cs.view!==view){
+export function consoleView(view: string, subtab?: string, options?: { fromHistory?: boolean }){
+  const changedView = cs.view !== view;
+  const resolvedSubtab = subtab ?? currentManagementSubtab(view);
+  if (!options?.fromHistory && readToken()) syncNavHash(view, resolvedSubtab, changedView);
+  if(changedView){
     clearTimeout(cs.timer);runtimeHooks.stopTopology?.();runtimeHooks.clearRequestDetail?.();cs.requestVersion++;
     if(cs.view==="chat"){
       ($("chat-actions") as { api?: { close(): void } }).api?.close();
@@ -122,7 +126,7 @@ export function resetConsole(){
   runtimeHooks.resetContextMonitor?.(true);listPages.clear();runtimeHooks.resetTopology?.();runtimeHooks.resetChatNavigation?.();chatDrafts.clear();
   clearTimeout(cs.timer);cs.timer=undefined;runtimeHooks.clearRequestDetail?.();runtimeHooks.resetChatTrace?.();cs.epoch++;cs.requestVersion++;cs.chatVersion++;cs.detailVersion++;
   runtimeHooks.closeSessionHistory?.();
-  $("request-detail").close();$("detail-body").replaceChildren();$("chat-messages").replaceChildren();
+  $("request-detail").close();$("shortcuts-dialog").close();$("detail-body").replaceChildren();$("chat-messages").replaceChildren();
 }
 export function startConsole(){if(cs.chat.kind==="thread")restorePending();renderChatHeader();renderConsoleThreads();consoleView(cs.view);startLive();}
 function usageParams(){
@@ -144,6 +148,8 @@ export async function loadUsage(){
   syncUsageResetVisibility();
   const version=++cs.requestVersion,epoch=cs.epoch,p=usageParams();
   $("request-state").textContent="正在载入…";
+  const reqSection = $("view-requests");
+  if ($("metric-requests").textContent === "—") reqSection.dataset.loading = "1";
   try{
     const u=await readApi(C.Usage,"GET","/admin/usage?"+p);
     if(version!==cs.requestVersion||epoch!==cs.epoch)return;
@@ -151,9 +157,11 @@ export async function loadUsage(){
     $("metric-requests").textContent=nf(s.requests);$("metric-failures").textContent=s.failed+" 条异常 · "+s.running+" 条进行中";
     $("metric-input").textContent=s.measured?nf(s.inputTokens):"—";$("metric-output").textContent=s.measured?nf(s.outputTokens):"—";
     const reasoning=s.reasoningTokens ?? 0;
-    $("metric-output-note").textContent=reasoning>0?("其中推理 "+nf(reasoning)+" token"):"包含模型推理用量";
+    const outputNoteText=reasoning>0?("其中推理 "+nf(reasoning)+" token"):"包含模型推理用量";
+    $("metric-output-note").textContent=outputNoteText;$("metric-output-note").title=outputNoteText;
     $("metric-cache").textContent=s.cacheInputTokens?percent(s.cacheRead/s.cacheInputTokens):"—";
-    $("metric-cache-note").textContent=s.cacheMeasured+" / "+s.requests+" 条已上报缓存 · 按输入量加权";
+    const cacheNoteText=s.cacheMeasured+" / "+s.requests+" 条已上报缓存 · 按输入量加权";
+    $("metric-cache-note").textContent=cacheNoteText;$("metric-cache-note").title=cacheNoteText;
     const cost=s.costUsd ?? 0;
     $("metric-cost").textContent=s.measured&&cost>0?formatUsd(cost):(s.measured?"$0.00":"—");
     $("metric-cost-note").textContent="已定价模型汇总";
@@ -164,7 +172,8 @@ export async function loadUsage(){
     const firstEv=s.avgFirstEvent!=null?duration(Math.round(s.avgFirstEvent)):null;
     const ttft=s.avgTtft!=null?duration(Math.round(s.avgTtft)):null;
     const extras=[p50&&p95?`P50 ${p50} / P95 ${p95}`:"",firstEv?`首事件 ${firstEv}`:"",ttft&&ttft!==firstEv?`首字 ${ttft}`:""].filter(Boolean);
-    $("metric-measured").textContent=doneCount+" / "+s.requests+" 条已完成"+(extras.length?" · "+extras.join(" · "):"");
+    const measuredText=doneCount+" / "+s.requests+" 条已完成"+(extras.length?" · "+extras.join(" · "):"");
+    $("metric-measured").textContent=measuredText;$("metric-measured").title=measuredText;
     $("request-state").textContent="更新于 "+time(Date.now());
     choices("req-model",u.choices,"全部模型");drawTokens(u,Number(p.get("since")),Number(p.get("until")));
     const total=s.inputTokens+s.outputTokens;
@@ -191,7 +200,7 @@ export async function loadUsage(){
     $("request-retention").textContent=`元数据最多 ${u.retention?.metadataDays ?? 30} 天 / ${(u.retention?.maxRequests ?? 20000).toLocaleString("zh-CN")} 条，上下文详情最多 ${u.retention?.detailsDays ?? 7} 天 / 总计 ${maxMib} MiB。达到上限会提前清理。`+
       (u.retainedSince?"当前最早记录："+bjTime(u.retainedSince)+"。":"从新版本上线后开始采集。")+"未返回的用量不计入 token 合计。";
     scheduleIdlePrefetch();
-  }catch(error){if(version===cs.requestVersion){cs.requestActive=false;$("request-state").textContent="数据载入失败，请刷新重试";}throw error;}finally{if(version===cs.requestVersion)scheduleUsagePoll();}
+  }catch(error){if(version===cs.requestVersion){cs.requestActive=false;$("request-state").textContent="数据载入失败，请刷新重试";}throw error;}finally{if(version===cs.requestVersion){delete reqSection.dataset.loading;scheduleUsagePoll();}}
 }
 export function refreshUsage(){cs.until=Date.now();loadUsage().catch(fail);}
 export function drawTokens(u: C.Usage, since: number, until: number){
@@ -267,9 +276,55 @@ export function initConsole() {
   for (const button of document.querySelectorAll<HTMLButtonElement>(".nav-btn[data-view]")) {
     const view = button.dataset.view!;
     button.closest("ui-button")!.addEventListener("action", () => consoleView(view));
+    button.addEventListener("click", () => {
+      if (typeof customElements === "undefined" || !customElements.get("ui-button")) consoleView(view);
+    });
     button.addEventListener("pointerenter", () => prefetchView(view), { passive: true });
     button.addEventListener("focusin", () => prefetchView(view), { passive: true });
   }
+  const VIEW_KEYS = ["usage", "executions", "chat", "models", "memory", "operations", "access", "workspace"] as const;
+  const shortcutsDialog = $("shortcuts-dialog") as HTMLDialogElement;
+  const toggleShortcuts = () => {
+    if (shortcutsDialog.open) shortcutsDialog.close();
+    else shortcutsDialog.showModal();
+  };
+  $("shortcuts-btn").addEventListener("click", toggleShortcuts);
+  $("shortcuts-close").addEventListener("click", () => shortcutsDialog.close());
+  const restoreFromHash = () => {
+    if (!readToken() || $("app").hidden || isSpecialHash(location.hash)) return;
+    const nav = parseNavHash(location.hash);
+    if (nav) consoleView(nav.view, nav.subtab, { fromHistory: true });
+    else if (!location.hash && cs.view !== "usage") consoleView("usage", undefined, { fromHistory: true });
+  };
+  window.addEventListener("popstate", restoreFromHash);
+  window.addEventListener("hashchange", restoreFromHash);
+  const reloadChatView = () => {
+    cs.chatAfter = null;
+    void ensureChat().then(() => {
+      if (cs.view !== "chat") return;
+      void runtimeHooks.loadTopology?.(true);
+      void runtimeHooks.refreshContextMonitor?.(true);
+      return runtimeHooks.loadChat?.();
+    }).catch(fail);
+  };
+  const refreshCurrentView = () => {
+    void refresh();
+    if (cs.view === "usage") refreshUsage();
+    else if (cs.view === "executions") {
+      void ensureExecutions().then(() => cs.view === "executions" ? runtimeHooks.loadExecutions?.() : undefined).catch(fail);
+    } else if (cs.view === "chat") reloadChatView();
+  };
+  document.addEventListener("keydown", e => {
+    if (!readToken() || $("app").hidden || e.metaKey || e.ctrlKey || e.altKey || e.isComposing) return;
+    const target = e.target as HTMLElement | null;
+    if (target && (target.isContentEditable || target.localName === "input" || target.localName === "textarea" || target.localName === "select")) return;
+    const openModal = document.querySelector("dialog[open]");
+    if (openModal && openModal !== shortcutsDialog) return;
+    if (e.key === "?") { e.preventDefault(); toggleShortcuts(); return; }
+    if (shortcutsDialog.open) return;
+    if (e.key >= "1" && e.key <= "8") { e.preventDefault(); consoleView(VIEW_KEYS[Number(e.key) - 1]!); return; }
+    if (e.key === "r") { e.preventDefault(); refreshCurrentView(); }
+  });
   ["req-range","req-thread","req-model","req-purpose","req-status"].forEach(id=>$(id).addEventListener("change",refreshUsage));
   $("req-reset").addEventListener("click",()=>{
     $("req-range").value="24";
@@ -323,7 +378,7 @@ export function initConsole() {
   const syncComposerHeight=()=>{chatInput.style.height="auto";chatInput.style.height=Math.min(160,Math.max(48,chatInput.scrollHeight))+"px";};
   chatInput.addEventListener("input",syncComposerHeight);
   chatInput.addEventListener("keydown",e=>{if(e.key==="Enter"&&(e.ctrlKey||e.metaKey)){e.preventDefault();$("chat-form").requestSubmit();}});
-  $("chat-reload").addEventListener("click",()=>{cs.chatAfter=null;void ensureChat().then(()=>{void runtimeHooks.loadTopology?.(true);void runtimeHooks.refreshContextMonitor?.(true);return runtimeHooks.loadChat?.();}).catch(fail);});
+  $("chat-reload").addEventListener("click", reloadChatView);
   $("chat-inspector-toggle").addEventListener("pressedchange", event => renderInspector(event.detail.value));
   $("chat-inspector-close").addEventListener("click", () => {
     $("chat-inspector-toggle").api.setPressed(false);

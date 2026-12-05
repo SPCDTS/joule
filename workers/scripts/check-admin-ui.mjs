@@ -13,7 +13,7 @@ const workers = fileURLToPath(new URL("../", import.meta.url));
 const bundleScript = contents => build({ stdin: { contents, resolveDir: workers }, platform: "browser", target: "es2022", bundle: true, write: false })
   .then(result => result.outputFiles[0].text);
 const [agentScript, { renderEventInput }] = await Promise.all([
-  bundleScript('import "./browser/main"; import {createAgent} from "@ui-sdk/web/agent"; window.qaAgent = createAgent();'),
+  bundleScript('import "./browser/ui-sdk-core"; import "./browser/main"; import {createAgent} from "@ui-sdk/web/agent"; window.qaAgent = createAgent();'),
   bundleModule("src/events/model.ts"),
 ]);
 const files = {

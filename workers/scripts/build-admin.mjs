@@ -9,6 +9,14 @@ const rootDir = fileURLToPath(root);
 const virtualOutDir = resolve(rootDir, ".virtual-admin");
 const shortHash = data => createHash("sha256").update(data).digest("hex").slice(0, 10);
 
+const typeboxLitePath = resolve(rootDir, "browser/typebox-lite.ts");
+const typeboxLitePlugin = {
+  name: "typebox-browser-lite",
+  setup(buildApi) {
+    buildApi.onResolve({ filter: /^typebox(?:\/value)?$/ }, () => ({ path: typeboxLitePath }));
+  },
+};
+
 const [result, css, htmlTemplate, landingJs, landingCss, landingTemplate, joulePng, pagination, macJoin, windowsJoin] = await Promise.all([
   build({
     absWorkingDir: rootDir,
@@ -27,6 +35,7 @@ const [result, css, htmlTemplate, landingJs, landingCss, landingTemplate, jouleP
     legalComments: "none",
     charset: "utf8",
     logLevel: "warning",
+    plugins: [typeboxLitePlugin],
   }),
   build({
     absWorkingDir: rootDir,

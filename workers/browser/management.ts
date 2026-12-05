@@ -2,11 +2,19 @@ import type { UiTabsElement } from "@ui-sdk/web";
 import { $, fail, loadEvents, loadHealth, loadModel, loadOverview, loadSchedules, loadSettings, loadSkills, loadSources } from "./app";
 import { cs } from "./console";
 import { ensureAccess, ensureMemory, ensureModels, ensureOperations, ensureWorkspace } from "./lazy";
+import { syncNavHash } from "./nav-state";
 
 export const managementPages: Record<string, HTMLElement> = Object.create(null);
 const pendingSubtabs: Record<string, string> = Object.create(null);
 const loadingViews = new Set<string>();
 const suppressedSubtabs: Record<string, string> = Object.create(null);
+
+export function currentManagementSubtab(view: string): string | undefined {
+  const pending = pendingSubtabs[view];
+  if (pending) return pending;
+  const control = managementPages[view] as Partial<UiTabsElement> | undefined;
+  return control?.value || undefined;
+}
 
 function activeSubtab(view: string, fallback: string): string {
   const pending = pendingSubtabs[view];
@@ -26,14 +34,19 @@ function applySubtabSilently(view: string, subtab: string): boolean {
   return changed;
 }
 
-function shouldLoadOnValueChange(view: string, nextValue: string | null): boolean {
-  const page = managementPages[view];
-  if (!page || page.hidden) return false;
-  if (nextValue && suppressedSubtabs[view] === nextValue) {
-    delete suppressedSubtabs[view];
-    return false;
-  }
-  return !loadingViews.has(view);
+function bindManagementTabs(view: string, loader: (value: string | null) => Promise<unknown>) {
+  const tabs = managementPages[view] as UiTabsElement;
+  tabs.addEventListener("valuechange", event => {
+    const page = managementPages[view];
+    const nextValue = event.detail.value;
+    if (!page || page.hidden) return;
+    if (nextValue && suppressedSubtabs[view] === nextValue) {
+      delete suppressedSubtabs[view];
+      return;
+    }
+    if (cs.view === view && nextValue) syncNavHash(view, nextValue, false);
+    if (!loadingViews.has(view)) void loader(nextValue).catch(fail);
+  });
 }
 
 function ensureManagementView(view: string): Promise<void> {
@@ -147,20 +160,8 @@ export function initManagement() {
   for (const page of $("view-manage").querySelectorAll<HTMLElement>("[data-management]")) {
     managementPages[page.dataset.management!] = page;
   }
-  const models = managementPages.models as UiTabsElement;
-  models.addEventListener("valuechange", event => {
-    if (shouldLoadOnValueChange("models", event.detail.value)) void loadModelsSubtab(event.detail.value).catch(fail);
-  });
-  const memory = managementPages.memory as UiTabsElement;
-  memory.addEventListener("valuechange", event => {
-    if (shouldLoadOnValueChange("memory", event.detail.value)) void loadMemorySubtab(event.detail.value).catch(fail);
-  });
-  const operations = managementPages.operations as UiTabsElement;
-  operations.addEventListener("valuechange", event => {
-    if (shouldLoadOnValueChange("operations", event.detail.value)) void loadOperationsSubtab(event.detail.value).catch(fail);
-  });
-  const access = managementPages.access as UiTabsElement;
-  access.addEventListener("valuechange", event => {
-    if (shouldLoadOnValueChange("access", event.detail.value)) void loadAccessSubtab(event.detail.value).catch(fail);
-  });
+  bindManagementTabs("models", loadModelsSubtab);
+  bindManagementTabs("memory", loadMemorySubtab);
+  bindManagementTabs("operations", loadOperationsSubtab);
+  bindManagementTabs("access", loadAccessSubtab);
 }

@@ -130,6 +130,8 @@ describe("admin routes and data views", () => {
       expect(html).toContain('<div id="login" class="login">');
       expect(html.match(/<script[^>]*>/g)).toEqual([`<script type="module" src="${ADMIN_ENTRY_PATH}">`]);
       for (const preload of ADMIN_PRELOAD_PATHS) expect(html).toContain(`<link rel="modulepreload" href="${preload}">`);
+      const preloadBytes = ADMIN_PRELOAD_PATHS.reduce((sum, path) => sum + (ADMIN_ASSETS[path]?.length ?? 0), 0);
+      expect(preloadBytes).toBeLessThan(180 * 1024);
       expect(ADMIN_ASSETS[ADMIN_ENTRY_PATH]!.length).toBeLessThan(260 * 1024);
       for (const chunk of Object.values(ADMIN_ASSETS)) {
         for (const sink of ["innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "localStorage", "document.cookie"]) {

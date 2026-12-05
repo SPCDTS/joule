@@ -82,6 +82,7 @@
   <div class="brand-row">
     <div class="wordmark"><img class="mark" src="__JOULE_PNG__" alt="Joule" width="25" height="25" decoding="async">Joule</div>
     <div class="brand-actions">
+      <button id="shortcuts-btn" class="env-badge theme-btn" type="button" aria-label="快捷键说明" title="快捷键 (?)">?</button>
       <button id="admin-theme-toggle" class="env-badge theme-btn" type="button" aria-label="切换明暗主题">LIGHT</button>
       <span class="env-badge">ADMIN</span>
     </div>
@@ -848,6 +849,17 @@
 <dialog id="ops-detail" class="detail-dialog" aria-labelledby="ops-detail-title">
   <header class="detail-head"><div><h2 id="ops-detail-title">详情</h2><div id="ops-detail-id" class="detail-id"></div></div><button id="ops-detail-close" class="btn" type="button">关闭</button></header>
   <div id="ops-detail-body" class="detail-body"></div>
+</dialog>
+<dialog id="shortcuts-dialog" class="detail-dialog shortcuts-dialog" aria-labelledby="shortcuts-title">
+  <header class="detail-head"><div><h2 id="shortcuts-title">管理台快捷键</h2></div><button id="shortcuts-close" class="btn" type="button">关闭</button></header>
+  <div class="detail-body shortcuts-list">
+    <div class="shortcut-row"><span>切换主视图（1 用量 · 2 链路 · 3 会话 · 4 模型 · 5 记忆 · 6 任务 · 7 权限 · 8 工作区）</span><span><kbd>1</kbd> – <kbd>8</kbd></span></div>
+    <div class="shortcut-row"><span>刷新当前视图数据</span><kbd>r</kbd></div>
+    <div class="shortcut-row"><span>打开或关闭快捷键说明</span><kbd>?</kbd></div>
+    <div class="shortcut-row"><span>管理页切换二级子标签</span><span><kbd>←</kbd> / <kbd>→</kbd> + <kbd>Enter</kbd></span></div>
+    <div class="shortcut-row"><span>在会话输入框发送消息</span><span><kbd>Ctrl</kbd> / <kbd>⌘</kbd> + <kbd>Enter</kbd></span></div>
+    <div class="shortcut-row"><span>关闭弹窗或菜单</span><kbd>Esc</kbd></div>
+  </div>
 </dialog>
 </main>
 </div>
