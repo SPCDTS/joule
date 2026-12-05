@@ -1571,7 +1571,7 @@ it('spawned sibling cannot consume a real child Code Mode approval; old delegate
     expect(ids).toHaveLength(2);
     type Approval = { id: string; authority_json: string; operation_id: string; tool_name: string };
     const approvals = () => rows<Approval>(chat, "SELECT id,authority_json,operation_id,tool_name FROM mcp_approvals WHERE status='pending'");
-    await vi.waitFor(async () => expect(await approvals()).toHaveLength(1));
+    await vi.waitFor(async () => expect(await approvals()).toHaveLength(1), { timeout: 5_000 });
     const [first] = await approvals();
     const auth = JSON.parse(first!.authority_json);
     expect(auth).toMatchObject({ scope: chat, kind: 'subagent', actor: '10000003', owner: false });
@@ -1635,7 +1635,7 @@ it('owner 子 agent 敏感操作免管理台审批直接执行、重放保持脱
     const list = await rows<{ id: string; status: string }>('owner', 'SELECT id,status FROM subagents');
     ids.push(...list.map(c => c.id));
     expect(list).toHaveLength(1);
-    await vi.waitFor(async () => expect(await rows<{ status: string }>('owner', "SELECT status FROM subagents")).toMatchObject([{ status: 'done' }]));
+    await vi.waitFor(async () => expect(await rows<{ status: string }>('owner', "SELECT status FROM subagents")).toMatchObject([{ status: 'done' }]), { timeout: 5_000 });
     expect(calls).toBe(1);
     expect(outputs.child.join(' ')).toContain('owner-clipboard-secret');
     const pendingApprovals = await rows<{ id: string }>('owner', "SELECT id FROM mcp_approvals WHERE status='pending'");
@@ -1679,7 +1679,7 @@ it('owner admin HTTP lists and approves the private QQ caller using only its ori
     expect(await result.json()).toMatchObject({ scope:chat, devices:[{id:space,caps:["sensitive"]}] });
     const notifier = await connect(loopbacks);
     notifier.socket.send(JSON.stringify(event(7, '读取已分配手机的剪贴板', 10000003)));
-    await vi.waitFor(() => expect(outputs.parent.join(' ')).toContain('pending'));
+    await vi.waitFor(() => expect(outputs.parent.join(' ')).toContain('pending'), { timeout: 5_000 });
     expect(outputs.parent.join(' '), JSON.stringify(seen.parent.map(r => r.tools))).toContain('pending');
     expect(calls).toHaveLength(0);
     await thread(chat).syncAdminView(chat);

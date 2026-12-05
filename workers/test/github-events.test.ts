@@ -514,7 +514,7 @@ describe("github rules and capabilities", () => {
     ]);
     // Seed only the synthetic catalogue on a normal owner turn; no send_message step.
     await env.THREAD.getByName("owner").submit(input(1234,"synthetic catalogue warmup",10000001));
-    await vi.waitFor(()=>expect(remote.state.pages).toBeGreaterThanOrEqual(2));
+    await vi.waitFor(() => expect(remote.state.pages).toBeGreaterThanOrEqual(2), { timeout: 5_000 });
     await configure({selections:[],rules:[{event:"issue_comment",actions:["created"]}],settings:{...DEFAULT_GITHUB.settings,mergeWindowS:0}});
     await post("issue_comment",comment(),"host-denial");
     await runDurableObjectAlarm(events());

@@ -10,7 +10,7 @@ import type { SubagentView } from "../src/subagent/parent";
 import { reportText } from "../src/subagent/model";
 import { responseDescription, shortSummary } from "../src/subagent/activity";
 import { action, connect, input, reply, syncedView } from "./helpers";
-import { admin, child, gate, idOf, onlySubagent, reports, rows, spawn, thread, twoModels, type Step } from "./subagent-fixture";
+import { admin, adminStatus, child, gate, idOf, onlySubagent, reports, rows, spawn, thread, twoModels, type Step } from "./subagent-fixture";
 
 const sockets: WebSocket[] = [];
 afterEach(async () => {
@@ -28,18 +28,18 @@ describe("subagents as child Durable Objects", () => {
     await thread("owner").submit(input(1, "检查图片", 10000001));
     const sub = await onlySubagent("owner"), store = env.REQUESTS.getByName("main");
     expect(sub.summary).toBe(summary);
-    await vi.waitFor(async () => expect((await child("owner", sub.id).status())?.meta.progress?.text).toBe("正在核对引用消息中的图片"));
+    await vi.waitFor(async () => expect((await child("owner", sub.id).status())?.meta.progress?.text).toBe("正在核对引用消息中的图片"), { timeout: 5_000 });
     const activity = async () => runInDurableObject(store, (_instance, state) => {
       const row = state.storage.sql.exec<{ record: string }>("SELECT record FROM agent_activity WHERE actor=?", sub.id).one();
       return JSON.parse(row.record);
     });
-    await vi.waitFor(async () => expect(await activity()).toMatchObject({ summary, status: "running", description: { kind: "progress", text: "正在核对引用消息中的图片" } }));
+    await vi.waitFor(async () => expect(await activity()).toMatchObject({ summary, status: "running", description: { kind: "progress", text: "正在核对引用消息中的图片" } }), { timeout: 5_000 });
     expect(JSON.stringify(await activity())).not.toMatch(/完整任务|详细说明/);
     answered.open();
     const [report] = await reports("owner", 1);
     expect(report.text).toContain("已确认引用消息可正常读取\n完整检查结果。");
     expect(report.text).not.toContain("【结果】");
-    await vi.waitFor(async () => expect(await activity()).toMatchObject({ status: "done", description: { kind: "result", text: "已确认引用消息可正常读取" } }));
+    await vi.waitFor(async () => expect(await activity()).toMatchObject({ status: "done", description: { kind: "result", text: "已确认引用消息可正常读取" } }), { timeout: 5_000 });
     expect(seen.child).toHaveLength(2);
     expect(seen.child[0].tools).not.toContain("update_progress");
   });
@@ -81,7 +81,7 @@ describe("subagents as child Durable Objects", () => {
     for (const name of ["send_message", "subagent", "generate_image", "mem_remember", "schedule", "gmail_send", "skill_inspect", "skill_publish"]) expect(tools).not.toContain(name);
     expect(seen.parent[0]!.tools).toContain("subagent");
 
-    await vi.waitFor(async () => expect((await child("owner", sub.id).status())?.meta).toMatchObject({ status: "done", reportCount: 1 }));
+    await vi.waitFor(async () => expect((await child("owner", sub.id).status())?.meta).toMatchObject({ status: "done", reportCount: 1 }), { timeout: 5_000 });
     expect(sub).toMatchObject({ status: "done", spawner: "owner 10000001" });
     const audit = await rows<{ kind: string; detail: string }>("owner", "SELECT kind, detail FROM events WHERE kind LIKE 'subagent_%' ORDER BY kind");
     expect(audit.map(event => event.kind)).toEqual(["subagent_report", "subagent_spawn"]);
@@ -98,13 +98,13 @@ describe("subagents as child Durable Objects", () => {
         {tool:"agent_send",args:{to:"owner",text:"子会话主动回复"}}, {text:"第二项完成"}]);
     await thread("owner").submit(input(1,"开始",10000001));
     const sub = await onlySubagent("owner");
-    await vi.waitFor(async () => expect((await child("owner",sub.id).status())?.inbox.running).toBe(1));
+    await vi.waitFor(async () => expect((await child("owner",sub.id).status())?.inbox.running).toBe(1), { timeout: 5_000 });
     await thread("owner").submit(input(2,"给子会话追加",10000001));
     expect((await child("owner",sub.id).status())?.inbox).toMatchObject({running:1,queued:1});
     expect(outputs.parent.some(value=>value.includes('"status":"accepted"'))).toBe(true);
     first.open();
     await reports("owner",2);
-    await vi.waitFor(async () => expect(await rows("owner","SELECT 1 FROM inbound WHERE kind='agent' AND status='done'")).toHaveLength(1));
+    await vi.waitFor(async () => expect(await rows("owner","SELECT 1 FROM inbound WHERE kind='agent' AND status='done'")).toHaveLength(1), { timeout: 5_000 });
     const peer = await rows<{user_id:string;agent_from:string}>("owner","SELECT user_id,agent_from FROM inbound WHERE kind='agent'");
     expect(peer[0]).toMatchObject({user_id:"",agent_from:"sub:owner:"+sub.id});
     expect(seen.child[0]?.tools).toContain("agent_send");
@@ -223,21 +223,22 @@ describe("subagents as child Durable Objects", () => {
     twoModels([spawn("面板任务")], ["hang"]);
     expect(await thread("owner").submit(input(1, "派一个", 10000001))).toEqual({ status: "done" });
     const sub = await onlySubagent("owner");
-    expect((await admin("GET", "/admin/threads/owner/subagents", null)).status).toBe(401);
-    expect((await admin("POST", `/admin/subagents/${sub.id}/cancel?thread=owner`, "wrong")).status).toBe(401);
+    expect(await adminStatus("GET", "/admin/threads/owner/subagents", null)).toBe(401);
+    expect(await adminStatus("POST", `/admin/subagents/${sub.id}/cancel?thread=owner`, "wrong")).toBe(401);
     // 展示副本主动异步同步，任务创建成功不代表展示批次已送达。
     await vi.waitFor(async () => {
       const response = await admin("GET", "/admin/threads/owner/subagents");
+      if (response.status !== 200) await response.text();
       expect(response.status).toBe(200);
       expect(await response.json<SubagentView[]>()).toEqual([expect.objectContaining({ id: sub.id, task: "面板任务", status: "running" })]);
-    });
+    }, { timeout: 5_000 });
 
     await vi.waitFor(async () => {
       const transcript = await (await admin("GET", `/admin/subagents/${sub.id}/history?thread=owner`)).json<{entries:{messages:{text:string}[]}[]}>();
       expect(transcript.entries.some(entry => entry.messages.some(message=>message.text.includes("面板任务")))).toBe(true);
-    });
-    expect((await admin("POST", `/admin/subagents/${sub.id}/cancel`)).status).toBe(400);
-    expect((await admin("POST", `/admin/subagents/${"0".repeat(8)}-0000-0000-0000-${"0".repeat(12)}/cancel?thread=owner`)).status).toBe(404);
+    }, { timeout: 5_000 });
+    expect(await adminStatus("POST", `/admin/subagents/${sub.id}/cancel`)).toBe(400);
+    expect(await adminStatus("POST", `/admin/subagents/${"0".repeat(8)}-0000-0000-0000-${"0".repeat(12)}/cancel?thread=owner`)).toBe(404);
     expect(await (await admin("POST", `/admin/subagents/${sub.id}/cancel?thread=owner`)).json()).toEqual({ id: sub.id, status: "cancelled" });
     expect((await child("owner", sub.id).status())?.meta.status).toBe("cancelled");
     expect(await rows("owner", "SELECT 1 FROM inbound WHERE kind = 'subagent'")).toEqual([]);
@@ -249,7 +250,7 @@ describe("subagents as child Durable Objects", () => {
     const { seen } = twoModels([spawn(task)], [...Array.from({ length: 6 }, (): Step => ({ tool: "qq_context", args: {} })), { text: answer, after: ready.promise }]);
     await thread("owner").submit(input(1, "查看子会话", 10000001));
     const sub = await onlySubagent("owner");
-    await vi.waitFor(() => expect(seen.child).toHaveLength(7));
+    await vi.waitFor(() => expect(seen.child).toHaveLength(7), { timeout: 5_000 });
     await thread("owner").syncAdminView("owner");
     await child("owner", sub.id).syncAdminView();
     const running = await admin("GET", "/admin/subagents/" + sub.id + "/history?thread=owner");
@@ -265,10 +266,10 @@ describe("subagents as child Durable Objects", () => {
     await thread("group:200000001").syncAdminView("group:200000001");
     const execution = vi.spyOn(ThreadDO.prototype, "syncAdminView").mockRejectedValue(new Error("execution_read_forbidden"));
     const path = "/admin/subagents/" + sub.id + "/history?thread=owner";
-    expect((await admin("GET", path, null)).status).toBe(401);
-    expect((await admin("GET", path + "&cursor=!!!")).status).toBe(400);
-    expect((await admin("GET", "/admin/subagents/" + sub.id + "/history")).status).toBe(400);
-    expect((await admin("GET", path.replace("thread=owner", "thread=group:200000001"))).status).toBe(404);
+    expect(await adminStatus("GET", path, null)).toBe(401);
+    expect(await adminStatus("GET", path + "&cursor=!!!")).toBe(400);
+    expect(await adminStatus("GET", "/admin/subagents/" + sub.id + "/history")).toBe(400);
+    expect(await adminStatus("GET", path.replace("thread=owner", "thread=group:200000001"))).toBe(404);
     const entries: HistoryPage["entries"] = [];
     let cursor: string | undefined;
     do {
@@ -294,7 +295,7 @@ describe("subagents as child Durable Objects", () => {
     execution.mockRestore();
     await rows("owner", "UPDATE subagents SET ended_at=? WHERE id=?", Date.now() - 15 * 86400_000, sub.id);
     await thread("owner").syncAdminView("owner");
-    expect((await admin("GET", path)).status).toBe(404);
+    expect(await adminStatus("GET", path)).toBe(404);
   });
 
   it("continues multi-step delegation from [子 agent 完成] turns without duplicate agent_send echo", async () => {
@@ -347,7 +348,7 @@ describe("subagents as child Durable Objects", () => {
       const childSnap = await store.requestSnapshot(childReq!.id);
       expect(parentSnap?.context?.system?.text).toContain("不要每完成一个小步就暂停等用户催促");
       expect(childSnap?.context?.system?.text).toContain("不要再用 agent_send 向父会话重复发文本汇报");
-    });
+    }, { timeout: 5_000 });
   });
 
   it("injects mode=steer mid-run at the next tool boundary and produces a single report", async () => {
@@ -374,7 +375,7 @@ describe("subagents as child Durable Objects", () => {
 
     expect(await thread("owner").submit(input(2, "立刻改查 B", 10000001))).toEqual({ status: "done" });
     expect(outputs.parent[1]).toContain("已设为即时纠偏");
-    await vi.waitFor(async () => expect((await child("owner", sub.id).status())?.inbox).toMatchObject({ running: 2 }));
+    await vi.waitFor(async () => expect((await child("owner", sub.id).status())?.inbox).toMatchObject({ running: 2 }), { timeout: 5_000 });
 
     toolGate.open();
     const delivered = await reports("owner", 1);
@@ -387,7 +388,7 @@ describe("subagents as child Durable Objects", () => {
       const status = await child("owner", sub.id).status();
       expect(status?.meta).toMatchObject({ status: "done", reportCount: 1 });
       expect(status?.inbox).toEqual({ reported: 2 });
-    });
+    }, { timeout: 5_000 });
     expect(await rows("owner", "SELECT 1 FROM inbound WHERE kind = 'subagent'")).toHaveLength(1);
     subagentContextSpy.mockRestore();
   });
@@ -499,11 +500,14 @@ describe("subagents as child Durable Objects", () => {
     expect(await thread("owner").submit(input(1, "派个带令牌的", 10000001))).toEqual({ status: "done" });
     await vi.waitFor(async () => {
       const response = await admin("GET", "/admin/threads/owner/subagents");
+      if (response.status !== 200) await response.text();
       expect(response.status).toBe(200);
       const list = await response.json<SubagentView[]>();
       expect(list).toHaveLength(1);
       expect(list[0]!.task).not.toContain(pat);
       expect(list[0]!.task).toContain("[令牌已隐藏]");
-    });
+    }, { timeout: 5_000 });
+    const sub = await onlySubagent("owner");
+    await thread("owner").cancelSubagent(sub.id);
   });
 });

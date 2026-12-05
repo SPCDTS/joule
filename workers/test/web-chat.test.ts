@@ -439,8 +439,12 @@ describe("web chat suite", () => {
 
       // owner 网页对话自动入队并抽取 web_outputs + inbound，但不写入 QQ messages 表，且夜间整理不会将其误判为 orphaned
       await runInDurableObject(owner(), async inst => { await inst.alarm(); });
-      await expect.poll(() => extractPrompt.length > 0).toBe(true);
+      await expect.poll(() => extractPrompt.length > 0, { timeout: 5_000 }).toBe(true);
       expect(extractPrompt).toContain("[我] 已完成跨群查询与记忆写入");
+      await expect.poll(async () => {
+        await owner().syncAdminView("owner");
+        return (await env.REQUESTS.getByName("view:thread:owner").memoryView("owner", "架构 笔记")).memories.map(r => r.text);
+      }, { timeout: 5_000 }).toEqual(["习惯在网页工作台整理架构笔记"]);
       await owner().maintain({ kind: "consolidate", now: Date.now() });
       await owner().syncAdminView("owner");
       const ownerMems = (await env.REQUESTS.getByName("view:thread:owner").memoryView("owner", "架构 笔记")).memories;

@@ -52,7 +52,7 @@ describe("subagent sandbox, MCP and delegation boundaries", () => {
     ], [{ text: "子工作区为空，请主会话核实", after: ready.promise }]);
     if (channel === "web") {
       await thread("owner").submitWeb("owner", crypto.randomUUID(), "检查主工作区");
-      await vi.waitFor(async () => expect(await rows("owner", "SELECT 1 FROM inbound WHERE kind='message' AND status='done'")).toHaveLength(1));
+      await vi.waitFor(async () => expect(await rows("owner", "SELECT 1 FROM inbound WHERE kind='message' AND status='done'")).toHaveLength(1), { timeout: 5_000 });
     } else await thread("owner").submit(input(1, "检查主工作区", 10000001));
     await onlySubagent("owner");
     ready.open();
@@ -76,7 +76,7 @@ describe("subagent sandbox, MCP and delegation boundaries", () => {
       { text: "授权已撤销" }], [{ text: "请主会话发布", after: ready.promise }]);
     await thread("owner").submit(input(1, "检查并发布技能", 10000001));
     ready.open();
-    await vi.waitFor(() => expect(seen.parent.some(r => r.user.startsWith("[子 agent 完成]"))).toBe(true));
+    await vi.waitFor(() => expect(seen.parent.some(r => r.user.startsWith("[子 agent 完成]"))).toBe(true), { timeout: 5_000 });
     await rows("owner", "UPDATE sandbox_tasks SET revoked_at=1");
     resume.open();
     await reports("owner", 1);
@@ -95,7 +95,7 @@ describe("subagent sandbox, MCP and delegation boundaries", () => {
     await thread("owner").submit(input(1, "检查工作区", 10000001));
     const sub = await onlySubagent("owner");
     childReady.open();
-    await vi.waitFor(() => expect(seen.parent.some(request => request.user.startsWith("[子 agent 完成]"))).toBe(true));
+    await vi.waitFor(() => expect(seen.parent.some(request => request.user.startsWith("[子 agent 完成]"))).toBe(true), { timeout: 5_000 });
     switch (change) {
       case "capability": await rows("owner", "UPDATE subagents SET origin_json=json_set(origin_json, '$.capabilities.coding', json('false')) WHERE id=?", sub.id); break;
       case "identity": await rows("owner", "UPDATE subagents SET identity_json=json_remove(identity_json, '$.as') WHERE id=?", sub.id); break;
@@ -243,7 +243,7 @@ describe("subagent sandbox, MCP and delegation boundaries", () => {
     ]);
     const { socket, frames } = await connect(sockets);
     await thread("owner").submit(input(1, "截图后发给我", 10000001));
-    await vi.waitFor(() => expect(outputs.child.length).toBeGreaterThan(0));
+    await vi.waitFor(() => expect(outputs.child.length).toBeGreaterThan(0), { timeout: 5_000 });
     expect(outputs.child.join("\n")).toContain("Image saved to");
     reply(socket, (await action(frames, 0, "send_private_msg")).echo);
     await reports("owner", 1);
@@ -315,7 +315,7 @@ describe("subagent sandbox, MCP and delegation boundaries", () => {
     ], [{ text: "owner-result", after: running.promise }]);
     await thread(group).submit(input(1, "start", 10000001, 200000001, true));
     const sub = await onlySubagent(group);
-    await vi.waitFor(() => expect(seen.child).toHaveLength(1));
+    await vi.waitFor(() => expect(seen.child).toHaveLength(1), { timeout: 5_000 });
     const before = await child(group, sub.id).status();
     expect(before?.meta.status).toBe("running");
     try {

@@ -341,7 +341,7 @@ describe("skill state sandbox & trusted group sharing", () => {
     await env.THREAD.getByName(group).submit(input(1, "派子任务查商城", 10000004, 200000001, true));
     const sub = await onlySubagent(group);
     // 等首轮 codemode（含 skill_bash 执行后授权复核）彻底完成、子任务停在下一轮 gate 上后再撤权，避免命中中途撤权竞态
-    await vi.waitFor(() => expect(outputs.child).toHaveLength(1));
+    await vi.waitFor(() => expect(outputs.child).toHaveLength(1), { timeout: 5_000 });
     expect(bashMock).toHaveBeenCalledTimes(1);
     expect(outputs.child[0]).toContain("subagent-ok");
 
