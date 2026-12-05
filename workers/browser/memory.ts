@@ -11,7 +11,7 @@ import { ADMIN_PAGE_SIZE } from "../src/admin/pagination";
 
 type Row = Static<typeof C.MemoryRow>;
 const kinds: Record<string, string> = { fact: "事实", preference: "偏好", rule: "要求", commitment: "承诺 / 待办", episode: "经历" };
-const statuses: Record<string, string> = { active: "活跃", superseded: "已替代", retired: "已归档", orphaned: "来源已撤回", forgotten: "已遗忘" };
+const statuses: Record<string, string> = { active: "活跃", superseded: "已替代", retired: "已归档", forgotten: "已遗忘" };
 const outcomes: Record<string, string> = { synthesized: "已自动合并更新画像", below_threshold: "有效条目不足，未更新画像", unchanged: "依据未变化，无需更新画像", timeout: "模型超时，请稍后重试", model_error: "模型调用失败，请稍后重试", invalid_json: "模型返回格式无效，未应用修改", oversize: "画像超过长度限制，未应用修改", secret: "内容未通过凭据检查，未应用修改", changed: "生成期间画像发生变化，请重试", skipped: "没有需要整理的记忆", ok: "整理已完成" };
 const ConsolidateResult = Type.Object({ status: Type.String(), profile: Type.Optional(Type.String()) });
 export const mm = { page: 1, key: "", total: 0, version: 0, loadVersion: 0 };

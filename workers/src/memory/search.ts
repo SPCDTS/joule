@@ -6,7 +6,7 @@ const ZH_SPLIT = /(?:不喜欢|喜欢|不要|不用|不能|不会|不吃|不喝|
 const EN_STOP = new Set(["the", "and", "for", "you", "are", "with", "this", "that", "not", "but", "can", "have", "was", "will", "what", "how", "who", "when", "where", "why", "from", "into", "about", "is", "it", "to", "of", "in", "on", "be", "do", "a", "an", "or", "my", "me"]);
 const CHAR_STOP = new Set([..."的了是在我你他她它们吗呢吧啊呀哦嗯哈和就也都不没这那有个一么着给把被让要会能说好很还再又才得地之与及或而吃喝用做去来上下里外"]);
 
-export type SearchToken = { term: string; weight: number };
+type SearchToken = { term: string; weight: number };
 const norm = (text: string) => text.normalize("NFKC").trim().toLowerCase();
 
 export function segmentQueryTokens(query: string, maxTokens = 10): SearchToken[] {

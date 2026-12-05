@@ -6,8 +6,8 @@ import { MODEL_PROVIDERS } from "../src/models";
 import worker from "../src/index";
 import { threadView } from "../src/admin/read-views";
 import type { AgentReadView } from "../src/requests/view";
-import { input, connect, action, reply, syncedView } from "./helpers";
-import { appendTurnContext, extractTurnContextSection, stripTurnContext } from "../src/prompt";
+import { input, connect, action, reply, syncedView, extractTurnContextSection } from "./helpers";
+import { appendTurnContext, stripTurnContext } from "../src/prompt";
 
 describe("web chat suite", () => {
   const sockets: WebSocket[] = [];

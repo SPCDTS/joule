@@ -3,7 +3,7 @@ import { sha256Hex } from "../shared/hash";
 import type { McpServerConfig } from "./config";
 import type { CatalogTool } from "./catalog";
 export type CatalogIdentity = { serverId: string; configDigest: string; scopeDigest: string; digest: string };
-export type McpToolIdentity = { serverId: string; remoteName: string; nativeName: string; catalogDigest: string };
+type McpToolIdentity = { serverId: string; remoteName: string; nativeName: string; catalogDigest: string };
 /** 仅对经边界验证的 JSON 使用，避免对象属性顺序或目录顺序造成假版本。 */
 function canonical(value: JsonValue): string {
   if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
@@ -40,7 +40,7 @@ function contractSchema(value: JsonValue): JsonValue {
   }));
 }
 
-export function toolContract(revision: CatalogIdentity, tool: CatalogTool): string {
+function toolContract(revision: CatalogIdentity, tool: CatalogTool): string {
   return digest(["mcp-tool-v3", revision.serverId, revision.configDigest, revision.scopeDigest, tool.name,
     contractSchema(tool.inputSchema), tool.outputSchema ? contractSchema(tool.outputSchema) : null]);
 }

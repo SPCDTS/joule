@@ -1,6 +1,6 @@
 import { Type, type Static } from "typebox";
 
-export const AdminLiveTopicSchema = Type.Union([
+const AdminLiveTopicSchema = Type.Union([
   Type.Literal("chat"),
   Type.Literal("topology"),
   Type.Literal("usage"),

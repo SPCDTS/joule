@@ -2,7 +2,7 @@ import { Type, type Static } from "typebox";
 
 export const MEMORY_KINDS = ["fact", "preference", "rule", "commitment", "episode"] as const;
 export type MemoryKind = typeof MEMORY_KINDS[number];
-export const MEMORY_STATUSES = ["active", "superseded", "retired", "orphaned", "forgotten"] as const;
+export const MEMORY_STATUSES = ["active", "superseded", "retired", "forgotten"] as const;
 export type MemoryStatus = typeof MEMORY_STATUSES[number];
 export const MEMORY_TEXT_MAX = 500, MEMORY_SUBJECT_MAX = 40, PROFILE_MAX_BYTES = 4 * 1024;
 const NS_RE = /^(?:owner|(?:group|private):[1-9][0-9]{0,19})$/;

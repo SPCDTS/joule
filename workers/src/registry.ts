@@ -24,7 +24,6 @@ import { McpServerStore, type ServerSetupInput, type ServerSelectionInput } from
 import { CloudflareManagement } from './cloudflare/cloudflare-management';
 import type { Change, CloudflareInventory } from './cloudflare/contracts';
 import { CloudflareGrant } from './cloudflare/cloudflare';
-import { retirePairedDevices } from './mcp/retire-paired-devices';
 import { CuaGrants } from './cua/grants';
 import { AndroidDeviceStore } from './cua/android-devices';
 import { CUA_ANDROID_BASE_TOOLS, arcServerConfig, arcServerId, arcSpaceFromServerId, normalizeAndroidSpace, virtualCuaServer, type AndroidDevicePutInput } from './cua/android';
@@ -34,12 +33,12 @@ import { connectionDigest } from "./mcp/names";
 
 type TokenRow = { server_id: string; account_id: string; revision: string; issuer: string; access_token: string; refresh_token: string | null; scope: string | null; expires_at: number | null; updated_at: number };
 type LoginRow = { state: string; server_id: string; verifier: string; nonce_hash: string; created_at: number; expires_at: number };
-export type McpStatus = { server: string; enabled: boolean; credential: "none" | "static" | "oauth"; login: "ok" | "needed" | "error" | "unconfigured" };
+type McpStatus = { server: string; enabled: boolean; credential: "none" | "static" | "oauth"; login: "ok" | "needed" | "error" | "unconfigured" };
 const Pending = Type.Object({ verifier: Type.String(), config: Type.String(), discovery: DiscoverySchema }, { additionalProperties: false });
 const identity = (server: OAuthServer, field: string) => JSON.stringify([server.id, server.credential.accountId, server.credential.revision, field]);
 export type ModelView = { current: ModelSelection; subagent?: ModelSelection; background?: ModelSelection; revision: string; providers: ProviderStatus[]; codex: ChatGPTView };
-export type ModelStatus = (ModelSelection & { subagentModel?: ModelSelection; backgroundModel?: ModelSelection; codexLoggedIn: boolean }) | { unavailable: string };
-export type PutSettingsResult = { ok: true; current: SettingsSnapshot } | { ok: false; error: "conflict"; current: SettingsSnapshot } | { ok: false; error: "invalid_model"; reason: string };
+type ModelStatus = (ModelSelection & { subagentModel?: ModelSelection; backgroundModel?: ModelSelection; codexLoggedIn: boolean }) | { unavailable: string };
+type PutSettingsResult = { ok: true; current: SettingsSnapshot } | { ok: false; error: "conflict"; current: SettingsSnapshot } | { ok: false; error: "invalid_model"; reason: string };
 
 export class RegistryDO extends DurableObject<Env> {
   private readonly edges = new EdgeStore(this.ctx.storage, this.env.AGENT_COMMUNICATION_EDGES);
@@ -117,13 +116,12 @@ export class RegistryDO extends DurableObject<Env> {
         state TEXT PRIMARY KEY, server_id TEXT NOT NULL, verifier TEXT NOT NULL, nonce_hash TEXT NOT NULL,
         created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS mcp_oauth_nonce ON mcp_oauth_logins(nonce_hash);
-      CREATE TABLE IF NOT EXISTS mcp_oauth_client (server_id TEXT PRIMARY KEY, registration_json TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, revision TEXT NOT NULL, updated_at INTEGER NOT NULL);
       ${MODEL_CREDENTIALS_SCHEMA};
       ${CHATGPT_SCHEMA}
       ${SKILLS_SCHEMA};
     `);
-    ctx.storage.transactionSync(() => { this.mcpServers.initialize(); this.androidDevices.initialize(); this.cuaGrants.initialize(); retirePairedDevices(ctx.storage.sql); this.cloudflare.initialize(); this.cloudManager.initialize(); });
+    ctx.storage.transactionSync(() => { this.mcpServers.initialize(); this.androidDevices.initialize(); this.cuaGrants.initialize(); this.cloudflare.initialize(); this.cloudManager.initialize(); });
   }
 
   cloudflareStart() { return this.cloudflare.start(); }
@@ -359,7 +357,6 @@ export class RegistryDO extends DurableObject<Env> {
     const result = this.mcpServers.remove(id, expected);
     this.ctx.storage.sql.exec("DELETE FROM mcp_oauth_tokens WHERE server_id=?", id);
     this.ctx.storage.sql.exec("DELETE FROM mcp_oauth_logins WHERE server_id=?", id);
-    this.ctx.storage.sql.exec("DELETE FROM mcp_oauth_client WHERE server_id=?", id);
     return result;
   }
   mcpCredentialPut(id: string, expected: string, headers: unknown) { return this.mcpServers.credentialPut(id, expected, headers); }
@@ -799,8 +796,6 @@ export class RegistryDO extends DurableObject<Env> {
         const saved = await this.vault.encrypt(JSON.stringify({ verifier, config: JSON.stringify(server), discovery }), `login:${row.state}`);
         const updated = this.ctx.storage.sql.exec("UPDATE mcp_oauth_logins SET verifier=? WHERE state=? AND expires_at>? RETURNING state", saved, row.state, Date.now()).toArray();
         if (!updated.length) throw new OAuthFailure("invalid_state");
-        this.ctx.storage.sql.exec("INSERT OR REPLACE INTO mcp_oauth_client VALUES (?,?)", server.id,
-          JSON.stringify({ client_id: server.credential.clientMetadataUrl, issuer: discovery.issuer, token_endpoint_auth_method: "none" }));
         const url = new URL(discovery.authorization);
         for (const [key, value] of Object.entries({ response_type: "code", client_id: server.credential.clientMetadataUrl,
           redirect_uri: `${publicOrigin(this.env.PUBLIC_ORIGIN)}/mcp/oauth/callback`, state: row.state,

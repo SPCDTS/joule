@@ -4,7 +4,7 @@ import { showLogin } from "./app";
 import { Diagnostic, type RefreshDiagnostic } from "./app-contracts";
 export { Diagnostic, type RefreshDiagnostic };
 
-export const TOKEN_KEY = "joule-admin-token";
+const TOKEN_KEY = "joule-admin-token";
 export const ADMIN_CSRF_HEADER = "X-Joule-Admin";
 const SessionResult = Type.Object({ ok: Type.Literal(true), session: Type.String({ minLength: 1, maxLength: 128 }) });
 const ErrorBody = Type.Object({

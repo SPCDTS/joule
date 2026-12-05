@@ -202,7 +202,6 @@ export class GitHubInbox {
       generic:{count:this.sql.exec<{n:number}>("SELECT COUNT(*) n FROM github_receipt WHERE generic=1").one().n,capacity:200,pendingCapacity:20},
       control:{count:this.auxCount("control"),capacity:CONTROL_LIMIT,ttlMs:CONTROL_RETENTION_MS},
       noise:{count:this.auxCount("noise"),capacity:NOISE_LIMIT,ttlMs:NOISE_RETENTION_MS},
-      legacyCount:this.sql.exec<{n:number}>("SELECT COUNT(*) n FROM github_receipt WHERE quota=0 AND generic=0").one().n,
     },count: this.count(), capacity: RECEIPT_LIMIT, pendingCapacity: PENDING_LIMIT,
       counts: this.sql.exec<{ state: string; count: number }>("SELECT state,COUNT(*) AS count FROM github_receipt GROUP BY state").toArray(),
       receipts: this.sql.exec<Receipt>("SELECT * FROM github_receipt ORDER BY received_at DESC,rowid DESC LIMIT 50").toArray() };

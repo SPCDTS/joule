@@ -1,8 +1,8 @@
 import type { Env } from "../env";
 import { threadView } from "./read-views";
 
-export type HealthState = "ready" | "degraded" | "unavailable";
-export const HEALTH_TIMEOUT_MS = 3_000;
+type HealthState = "ready" | "degraded" | "unavailable";
+const HEALTH_TIMEOUT_MS = 3_000;
 const R2_PROBE_TTL_MS = 300_000;
 const SANDBOX_RECENT_FAILURE_MS = 15 * 60 * 1000;
 
@@ -50,7 +50,7 @@ type McpHealthSummary = {
   catalogCode?: string;
 };
 
-export function mcpServerIssue(
+function mcpServerIssue(
   account: { enabled: boolean; login: string },
   health?: McpHealthSummary,
 ): string | undefined {

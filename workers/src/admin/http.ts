@@ -28,7 +28,7 @@ export const adminJson = (body: unknown, status = 200) => Response.json(body, { 
 export const adminPlain = (body: string, status: number) =>
   new Response(body, { status, headers: { ...API_HEADERS, "Content-Type": "text/plain; charset=utf-8" } });
 
-export interface AdminBodyOptions {
+interface AdminBodyOptions {
   maxBytes?: number;
   fatal?: boolean;
   tooLargeCode?: string;

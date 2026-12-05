@@ -12,7 +12,7 @@ import { ADMIN_PAGE_SIZE } from "../admin/pagination";
 import { safeChatText, transcriptChat, type ChatRow } from "./chat-transcript";
 import type { ProjectionStore, ViewInfo } from "./projection";
 export type EventQuery = { kind?: string; result?: string; excludeTurnId?: string; since?: number; before?: number; limit: number };
-export type AuditEvent = { id: number; at: number; kind: string; detail: unknown };
+type AuditEvent = { id: number; at: number; kind: string; detail: unknown };
 const MCP_SERVER_FAILURE_RESULTS = new Set(["not_started", "outcome_unknown", "remote_error", "result_rejected"]);
 const EVENT_RESULT_PATH: Record<string, string> = {
   mcp_call: "$.result",

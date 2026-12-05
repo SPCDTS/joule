@@ -57,3 +57,10 @@ export async function syncedView(thread: string) {
   await env.THREAD.getByName(thread).syncAdminView(thread);
   return threadView(env, thread);
 }
+export function extractTurnContextSection(text: string, key: string): string {
+  const sep = text.lastIndexOf("\n\n<turn-context>\n");
+  const block = sep >= 0 ? text.slice(sep + 2) : text.startsWith("<turn-context>\n") ? text : "";
+  if (!block) return "";
+  const match = new RegExp(`<${key}>\\n([\\s\\S]*?)\\n</${key}>`).exec(block);
+  return match?.[1] ?? "";
+}

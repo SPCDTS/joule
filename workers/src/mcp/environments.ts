@@ -4,7 +4,7 @@ import { Check } from 'typebox/value';
 export const ENV_TOOLS = ['env_list', 'env_status', 'env_submit', 'env_job_get', 'env_job_cancel', 'env_close'] as const;
 export const EnvIdSchema = Type.String({ pattern: '^[a-z][a-z0-9_]{0,23}$' });
 export const EnvIdsSchema = Type.Array(EnvIdSchema, { uniqueItems: true, maxItems: 16 });
-export const EnvironmentAccessSchema = Type.Union([
+const EnvironmentAccessSchema = Type.Union([
   Type.Object({ kind: Type.Literal('all') }, { additionalProperties: false }),
   Type.Object({ kind: Type.Literal('selected'), envIds: EnvIdsSchema }, { additionalProperties: false }),
 ]);

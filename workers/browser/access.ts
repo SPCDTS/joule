@@ -1,6 +1,6 @@
 import { $, bjTime, input, el, fail, loadHealth, pill, show, time } from "./app";
 import { accessCell, accessEmpty, accessRun } from "./access-common";
-import { initPermissions, loadAccessGrants } from "./permissions";
+import { initPermissions } from "./permissions";
 import { readApi } from "./api";
 import {
   PersonaSchema, PersonaSavedSchema, OpsSchema, OpsSavedSchema,
@@ -254,9 +254,6 @@ export async function loadAccessDeliveries(reset=false){
   }
   if(!data.deliveries.length)accessEmpty("access-deliveries",4);
   },reset);
-}
-export async function loadAccess(){
-  await Promise.all([loadAccessGrants(),loadAccessOps(),loadAccessAlerts(true),loadAccessDeliveries(true)]);
 }
 
 let boundDoc: Document | undefined;

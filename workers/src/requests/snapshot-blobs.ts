@@ -8,8 +8,8 @@ const MESSAGE_BLOB_MIN_CHARS = 256;
 const EXPIRED_BLOB_TEXT = "[快照正文已过期]";
 const encoder = new TextEncoder();
 
-export type StoredTextPart = TextPart & { blob?: string };
-export type StoredMessagePart = MessagePart & {
+type StoredTextPart = TextPart & { blob?: string };
+type StoredMessagePart = MessagePart & {
   role: string;
   toolName?: string;
   toolCallId?: string;

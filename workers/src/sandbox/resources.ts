@@ -28,16 +28,6 @@ function isCloudflareRecord(record: { resource: unknown }): record is ResourceRe
 
 /** 保留旧 owner 实例和键，仅登记独立的 Cloudflare 沙箱资源（不再支持父子克隆）。 */
 export class CloudflareWorkspaceResourcesDO extends DurableObject<Env> {
-  constructor(ctx: DurableObjectState, env: Env) {
-    super(ctx, env);
-    void ctx.blockConcurrencyWhile(async () => {
-      await ctx.storage.deleteAlarm();
-      for (const socket of ctx.getWebSockets()) socket.close(1001, "Transport retired");
-    });
-  }
-
-  override async alarm(): Promise<void> {}
-
   async list(owner: string): Promise<Static<typeof ResourceListSchema>> {
     if (!Check(NameSchema, owner)) throw new Error("invalid_request");
     const id = "sbx:" + hash(owner + ":cloudflare");

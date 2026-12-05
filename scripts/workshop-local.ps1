@@ -5,9 +5,6 @@
 $ErrorActionPreference = "Stop"
 $Root = (Resolve-Path -LiteralPath $Root).Path
 $TaskName = "joule-workshop"
-if (-not (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) -and (Get-ScheduledTask -TaskName "cs-agent-workshop" -ErrorAction SilentlyContinue)) {
-  $TaskName = "cs-agent-workshop"
-}
 $Runner = Join-Path $PSScriptRoot "workshop-local.mjs"
 $Runtime = Join-Path $Root "data\workshop-bridge"
 $Launcher = Join-Path $Runtime "launcher"

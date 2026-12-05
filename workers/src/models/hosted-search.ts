@@ -1,11 +1,11 @@
-import type { Api, AssistantMessage, Model, ProviderStreams, SimpleStreamOptions, SystemMessage, TranscriptContext } from "@earendil-works/pi-ai";
+import type { Api, AssistantMessage, Model, ProviderStreams, SimpleStreamOptions, TranscriptContext } from "@earendil-works/pi-ai";
 import { lazyStream } from "@earendil-works/pi-ai/api/lazy";
 import { normalizeContext } from "@earendil-works/pi-ai/utils/transcript";
 import { isRecord } from "../shared/guards";
 
 export type SearchItem = { type: "web_search_call"; id: string; status?: string; action?: Record<string, unknown>;
   sources?: unknown; results?: unknown; page?: unknown; error?: unknown };
-export type SearchStep = { position: number; item: SearchItem; startedAt: number; endedAt: number };
+type SearchStep = { position: number; item: SearchItem; startedAt: number; endedAt: number };
 export type SearchMessage = AssistantMessage & { hostedSearch?: SearchStep[] };
 export const hostedSearchSteps = (message: AssistantMessage) => (message as SearchMessage).hostedSearch ?? [];
 
@@ -13,22 +13,8 @@ export const hostedSearchSteps = (message: AssistantMessage) => (message as Sear
 export const agentSearchOption = { agentWebSearch: true } as const;
 export type SearchOptions = SimpleStreamOptions & { agentWebSearch?: boolean };
 
-// 当所有可恢复的会话都不再含旧版 web_search 函数声明时，可删除这层兼容。
-export function withoutLegacySearch(message: SystemMessage): SystemMessage {
-  return { ...message,
-    ...(message.toolsAdded && { toolsAdded: message.toolsAdded.filter(tool => tool.name !== "web_search") }),
-    ...(message.toolsRemoved && { toolsRemoved: message.toolsRemoved.filter(tool => tool.name !== "web_search") }),
-  };
-}
-
-export function stripLegacySearchContext(context: TranscriptContext): TranscriptContext {
-  return normalizeContext({ messages: context.messages.map(message =>
-    message.role === "system" ? withoutLegacySearch(message) : message) });
-}
-
 function replayResponsesSearch(context: TranscriptContext, model: Model<Api>): TranscriptContext {
   return normalizeContext({ messages: context.messages.map(message => {
-    if (message.role === "system") return withoutLegacySearch(message);
     if (message.role !== "assistant" || message.provider !== model.provider || message.api !== model.api || message.model !== model.id) return message;
     const steps = hostedSearchSteps(message).filter(step => step.item.status === "completed");
     if (!steps.length) return message;
@@ -42,7 +28,7 @@ function replayResponsesSearch(context: TranscriptContext, model: Model<Api>): T
   }) });
 }
 
-export type ResponsesSearchAdapter = {
+type ResponsesSearchAdapter = {
   wireModel?(model: Model<Api>): Model<Api>;
   patchPayload(payload: Record<string, unknown>, model: Model<Api>): Record<string, unknown>;
 };

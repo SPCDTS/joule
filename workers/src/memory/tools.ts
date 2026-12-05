@@ -12,12 +12,12 @@ export type MemoryBinding = {
   ns: string; owner: boolean; userId: string; turnId: string; scope: string; messageId: string;
   origin: "message" | "web" | "schedule" | "event" | "subagent" | "agent";
 };
-export type MemoryToolOptions = {
+type MemoryToolOptions = {
   rememberInNamespace?: (ns: string, input: Omit<MemoryInput, "ns">, options: { supersedes?: number }, binding: MemoryBinding) => ReturnType<MemoryStore["remember"]>;
   onForget?: () => void | Promise<void>;
 };
 
-export function memoryToolNames(ns: string): MemoryTool[] {
+function memoryToolNames(ns: string): MemoryTool[] {
   return isMemoryNs(ns) ? ["mem_search", "mem_remember", "mem_update", "mem_forget"] : ["mem_search"];
 }
 

@@ -636,7 +636,7 @@ describe("mcp oauth", () => {
       expect(verifier).toHaveLength(43);
       expect(sha256Bytes(verifier ?? "").toString("base64url")).toBe(auth.searchParams.get("code_challenge"));
       const stored = await runInDurableObject(registry(), (_instance, state) => ({ tokens: state.storage.sql.exec("SELECT * FROM mcp_oauth_tokens").toArray(),
-        logins: state.storage.sql.exec("SELECT * FROM mcp_oauth_logins").toArray(), clients: state.storage.sql.exec("SELECT * FROM mcp_oauth_client").toArray() }));
+        logins: state.storage.sql.exec("SELECT * FROM mcp_oauth_logins").toArray() }));
       expect(stored.tokens[0]).toMatchObject({ access_token: expect.stringMatching(/^v1\./), refresh_token: expect.stringMatching(/^v1\./) });
       for (const secret of [ACCESS, REFRESH, "synthetic-code", verifier ?? "unreachable"]) expect(JSON.stringify(stored)).not.toContain(secret);
       expect(stored.logins).toHaveLength(0);

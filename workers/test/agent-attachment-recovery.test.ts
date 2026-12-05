@@ -32,10 +32,27 @@ async function child(parent = "owner", options: { cid?: string; coding?: boolean
     scopeName: "",
     capabilities: { coding: options.coding ?? parent === "owner" },
   };
-  await runInDurableObject(env.THREAD.getByName(parent), async (_i, s) => {
+  await runInDurableObject(env.THREAD.getByName(parent), async (i, s) => {
+    const lease = await (i as any).missions.issue({
+      sourceInputId: "fixture-mission:" + cid,
+      scope: parent,
+      actor: identity.as.userId,
+      owner: identity.as.owner,
+      generation: 0,
+      replyChannel: "qq",
+    });
+    const task = origin.capabilities.coding
+      ? await (i as any).sandboxTasks.issue({
+          sourceInputId: "fixture-task:" + cid,
+          subject: { scope: parent, actor: identity.as.userId, owner: identity.as.owner, generation: 0, replyChannel: "qq" },
+          workspace: env.SANDBOX.idFromName(parent).toString(),
+          permissions: { coding: true },
+        })
+      : undefined;
+    const fullOrigin = { ...origin, missionId: lease.id, capabilities: { ...origin.capabilities, ...(task ? { sandboxTask: task.id } : {}) } };
     s.storage.sql.exec(
-      "INSERT INTO subagents(id,task,created_at,status,identity_json,origin_json,timeout_ms,deadline) VALUES(?,'test',?,'done',?,?,0,0)",
-      cid, Date.now(), JSON.stringify(identity), JSON.stringify(origin),
+      "INSERT INTO subagents(id,task,created_at,status,identity_json,origin_json,timeout_ms,deadline,mission_id) VALUES(?,'test',?,'done',?,?,0,0,?)",
+      cid, Date.now(), JSON.stringify(identity), JSON.stringify(fullOrigin), lease.id,
     );
   });
   const address = "sub:" + parent + ":" + cid;

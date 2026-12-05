@@ -20,9 +20,9 @@ export function androidCapability(name: string): AndroidCapability | undefined {
   return CAPABILITY_METHODS.get(name);
 }
 
-export const AndroidSpaceId = Type.String({ pattern: "^android:[a-z0-9][a-z0-9-]{0,47}$" });
-export const AndroidSlug = Type.String({ minLength: 1, maxLength: 56, pattern: "^(?:android:)?[a-z0-9][a-z0-9-]{0,47}$" });
-export const AndroidDisplayName = Type.String({
+const AndroidSpaceId = Type.String({ pattern: "^android:[a-z0-9][a-z0-9-]{0,47}$" });
+const AndroidSlug = Type.String({ minLength: 1, maxLength: 56, pattern: "^(?:android:)?[a-z0-9][a-z0-9-]{0,47}$" });
+const AndroidDisplayName = Type.String({
   maxLength: 64,
   pattern: "^[^\\u0000-\\u001f\\u007f-\\u009f\\u2028-\\u202e\\u2066-\\u2069]*$",
 });

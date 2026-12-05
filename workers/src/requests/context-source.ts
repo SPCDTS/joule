@@ -97,7 +97,7 @@ export function contextSource(storage: DurableObjectStorage, harness: () => Harn
   return { extension, origin: (input: Context) => consume(input.messages) };
 }
 
-export function contextOrigin(view: ContextView, messages: readonly Message[], plan?: CompactionPlan): ContextOrigin {
+function contextOrigin(view: ContextView, messages: readonly Message[], plan?: CompactionPlan): ContextOrigin {
   const head = view.head, actual = new Set(messages.map(messageKey)), tags = new Map<string, { summary: boolean; phase?: "retained" | "added" }>();
   const enrichedUsers = new Map<string, string>();
   for (const msg of messages) {

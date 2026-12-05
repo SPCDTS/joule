@@ -211,7 +211,6 @@ export class AndroidDeviceStore {
       if (rotate) {
         this.sql.exec("DELETE FROM mcp_oauth_tokens WHERE server_id=?", serverId);
         this.sql.exec("DELETE FROM mcp_oauth_logins WHERE server_id=?", serverId);
-        this.sql.exec("DELETE FROM mcp_oauth_client WHERE server_id=?", serverId);
         this.sql.exec("DELETE FROM cua_device_grants WHERE space_id=?", space);
         this.bumpGrantsRevision();
       } else if (latest && (latest.enabled === 1) !== enabled) {
@@ -239,7 +238,6 @@ export class AndroidDeviceStore {
       this.sql.exec("DELETE FROM cua_device_names WHERE space_id=?", normalized);
       this.sql.exec("DELETE FROM mcp_oauth_tokens WHERE server_id=?", serverId);
       this.sql.exec("DELETE FROM mcp_oauth_logins WHERE server_id=?", serverId);
-      this.sql.exec("DELETE FROM mcp_oauth_client WHERE server_id=?", serverId);
       this.bumpGrantsRevision();
       return { status: "ok" as const };
     });

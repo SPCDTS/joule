@@ -7,14 +7,14 @@ import { htmlToText } from "../tools/web-page";
 import { emptyTotals, type ContextAnalysis, type ContextItem } from "./context-types";
 import type { ContextOrigin } from "./context-source";
 
-export const SYSTEM_BUDGET = 24_000;
-export const TOOLS_TOTAL_BUDGET = 32_000;
-export const TOOL_ITEM_MAX = 4_000;
-export const MESSAGES_TOTAL_BUDGET = 64_000;
-export const MESSAGE_ITEM_MAX = 12_000;
+const SYSTEM_BUDGET = 24_000;
+const TOOLS_TOTAL_BUDGET = 32_000;
+const TOOL_ITEM_MAX = 4_000;
+const MESSAGES_TOTAL_BUDGET = 64_000;
+const MESSAGE_ITEM_MAX = 12_000;
 
 export type TextPart = { text: string; chars: number; truncated: boolean };
-export type ContentBlock = { kind: "text" | "toolCall" | "image" | "thinking"; start: number; end: number; id?: string; name?: string };
+type ContentBlock = { kind: "text" | "toolCall" | "image" | "thinking"; start: number; end: number; id?: string; name?: string };
 export type MessagePart = TextPart & { blocks?: ContentBlock[] };
 export type ContextSnapshot = {
   analysis?: ContextAnalysis;

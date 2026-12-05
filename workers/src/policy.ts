@@ -6,7 +6,7 @@ import { isRecord } from "./shared/guards";
 export { isRecord };
 
 export type Target = { kind: "private"; userId: string } | { kind: "group"; groupId: string };
-export const InboundMediaSchema = Type.Object({
+const InboundMediaSchema = Type.Object({
   kind: Type.Union([Type.Literal("image"), Type.Literal("file"), Type.Literal("audio"), Type.Literal("video")]),
   ordinal: Type.Integer({ minimum: 1, maximum: 100 }),
   url: Type.Optional(Type.String({ maxLength: 8192 })), file: Type.Optional(Type.String({ maxLength: 8192 })),
@@ -34,7 +34,7 @@ export type InboundInput = {
 };
 export type TurnKind = NonNullable<InboundInput["kind"]>;
 
-export type PolicyConfig = { owners: string[]; allowUsers: string[]; allowGroups: string[]; groupTrigger: GroupTrigger };
+type PolicyConfig = { owners: string[]; allowUsers: string[]; allowGroups: string[]; groupTrigger: GroupTrigger };
 
 export function id(value: unknown): string {
   return typeof value === "string" || (typeof value === "number" && Number.isSafeInteger(value)) ? String(value) : "";

@@ -5,7 +5,7 @@ import type { McpGrantInput } from './policy';
 import type { McpAdminRpc } from './contracts';
 import type { McpChange } from './manage';
 
-export interface McpAdminHost {
+interface McpAdminHost {
   env: Pick<Env, 'REGISTRY'>;
   initialize(): Promise<void>;
   prepare(scope: string): Promise<void>;

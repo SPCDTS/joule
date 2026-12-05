@@ -19,7 +19,7 @@ const SystemIntentSchema = Type.Object({ id: Type.String({ minLength: 1, maxLeng
 }, strict);
 export type SystemQqIntent = Static<typeof SystemIntentSchema>;
 export type AuthorizedQqIntent = SystemQqIntent & { source: DeliverySource };
-export type DeliveryState = "queued" | "sending" | "sent" | "unknown" | "failed" | "rejected";
+type DeliveryState = "queued" | "sending" | "sent" | "unknown" | "failed" | "rejected";
 export type Delivery = { id: string; state: DeliveryState; payloadHash: string; createdAt: number; updatedAt: number; messageId?: string; error?: string; senderId?: string };
 type Row = { id: string; state: DeliveryState; payload_hash: string; payload_json: string; created_at: number; updated_at: number; message_id: string | null; error: string | null; echo: string | null; connection_id: string | null; mention: number; started_at:number|null; sender_id:string|null; operation_at:number };
 type StoredDelivery = { receipt: Delivery; intent: SystemQqIntent|null; echo: string | null; connectionId: string | null; mention: boolean; attemptedAt:number|null; senderId:string|null };

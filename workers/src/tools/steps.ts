@@ -4,16 +4,16 @@ import { defineExtension, defineTool, type ToolExecutionApi } from "@earendil-wo
 import { safeText } from "../requests/snapshot";
 import { StepItem, type StepStatus } from "../requests/tool-types";
 
-export const STEPS_STORAGE_KEY = "thread_steps";
-export const STEPS_TTL_MS = 12 * 3600_000;
+const STEPS_STORAGE_KEY = "thread_steps";
+const STEPS_TTL_MS = 12 * 3600_000;
 
-export type SavedThreadSteps = {
+type SavedThreadSteps = {
   generation: number;
   updatedAt: number;
   steps: StepItem[];
 };
 
-export function isOpenStep(status: StepStatus): boolean {
+function isOpenStep(status: StepStatus): boolean {
   return status === "pending" || status === "in_progress";
 }
 
@@ -38,7 +38,7 @@ export async function loadActiveThreadSteps(
   return saved.steps;
 }
 
-export type StepsExtensionDeps = {
+type StepsExtensionDeps = {
   storage: Pick<DurableObjectStorage, "get" | "put" | "delete">;
   currentTurn(api: ToolExecutionApi, context: Context): Promise<{ generation: number; allowed: boolean } | undefined>;
 };

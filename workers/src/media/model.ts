@@ -3,9 +3,8 @@ import { Check } from "typebox/value";
 
 export const FILE_MAX_BYTES = 10 * 1024 * 1024;
 export const ASSET_PREFIX = "joule/v1";
-export const LEGACY_ASSET_PREFIX = "cs-agent/v1";
-export const AssetKindSchema = Type.Union([Type.Literal("image"), Type.Literal("file"), Type.Literal("audio"), Type.Literal("video")]);
-export const AssetRefSchema = Type.Object({
+const AssetKindSchema = Type.Union([Type.Literal("image"), Type.Literal("file"), Type.Literal("audio"), Type.Literal("video")]);
+const AssetRefSchema = Type.Object({
   id: Type.String({ pattern: "^[a-f0-9]{64}$" }), scope: Type.String({ minLength: 1, maxLength: 240 }),
   sha256: Type.String({ pattern: "^[a-f0-9]{64}$" }), bytes: Type.Integer({ minimum: 0, maximum: FILE_MAX_BYTES }),
   mime: Type.String({ minLength: 1, maxLength: 200 }), name: Type.String({ minLength: 1, maxLength: 255 }), kind: AssetKindSchema,

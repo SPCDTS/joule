@@ -524,7 +524,6 @@ it("PR1 upgrade preserves the old bounded ledger and global hashes without charg
   const recovered=new EventsDO(ctx,e);
   const routed={...e,EVENTS:{getByName:()=>recovered} as unknown as Env["EVENTS"]};
   await enable(recovered);
-  expect((await recovered.adminStatus()).github.diagnostics.legacyCount).toBe(5000);
   expect((await webhook(routed,oldBody,"old-body-new-header","ping")).status).toBe(200);
   expect((await webhook(routed,payload(),"new-owner-room")).status).toBe(202);
   expect(recovered.githubReceipt("legacy-signed")?.state).toBe("finished");

@@ -27,7 +27,7 @@ function mcpErrorCode(error: unknown): string {
   if (error instanceof Error && KNOWN_MCP_CODES.has(error.message)) return error.message;
   return safeError(error).code;
 }
-export type AuthorizeMcp = (api: ToolExecutionApi, context: Context) => Promise<McpAuthorization>;
+type AuthorizeMcp = (api: ToolExecutionApi, context: Context) => Promise<McpAuthorization>;
 type Lane = { tail: Promise<void>; pending: number };
 type ArcConnection = { revision: string; connection: McpConnection; lastUsed: number };
 type Entry = { lanes?: Map<string,Lane>; arcConnections?: Map<string, ArcConnection>; server: McpServerConfig; connection?: McpConnection; catalog?: Catalog; loadingCatalog?: Promise<void>; listedAt: number; lastUsed: number; changed: number; discovered: number; tail: Promise<void>; pending: number; visible?: Set<string>; resources?: { rows: Resource[]; templates: ResourceTemplate[]; at: number } };

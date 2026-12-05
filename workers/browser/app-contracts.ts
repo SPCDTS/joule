@@ -12,7 +12,7 @@ const nullable = <T extends TSchema>(schema: T) => Type.Union([schema, Type.Null
 const optionalText = Type.Optional(nullable(Type.String()));
 const optionalNumber = Type.Optional(nullable(Type.Number()));
 export const ModelSelection = ModelSelectionSchema;
-export const ThreadStats = Type.Union([
+const ThreadStats = Type.Union([
   Type.Object({ error: Type.String() }),
   Type.Object({ inbound: Type.Object({ queued: Type.Number(), done: Type.Number(), failed: Type.Number() }), outbox: Type.Number(),
     memory: Type.Object({ active: Type.Number(), profileBytes: Type.Number() }),
@@ -67,7 +67,7 @@ export const GitHubView = Type.Object({
  diagnostics:Type.Optional(Type.Object({
   generic:Type.Optional(Type.Object({count:Type.Number(),capacity:Type.Number(),pendingCapacity:Type.Number()})),
   control:Type.Object({count:Type.Number(),capacity:Type.Number(),ttlMs:Type.Number()}),
-  noise:Type.Object({count:Type.Number(),capacity:Type.Number(),ttlMs:Type.Number()}),legacyCount:Type.Number(),
+  noise:Type.Object({count:Type.Number(),capacity:Type.Number(),ttlMs:Type.Number()}),
  })),
  configured: Type.Boolean(), revision: Type.String(), count: Type.Number(), capacity: Type.Number(), pendingCapacity: Type.Number(),
  value: Type.Object({ repositoryIds:Type.Array(Type.Object({installationId:Type.Number(),repositoryId:Type.Number()})), selections: Type.Array(Type.String()), rules: Type.Optional(Type.Array(RuleSchema)), commentFilters:Type.Optional(CommentFiltersSchema), paused: Type.Boolean(), settings: SourceSettings }),

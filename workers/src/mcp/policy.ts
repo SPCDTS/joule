@@ -29,7 +29,7 @@ export type McpApproval = {
  expires_at: number; status: "pending" | "approved" | "executing" | "succeeded" | "rejected" | "expired" | "unknown";
  created_at: number; decided_by: string | null; decided_at: number | null; result_json: string | null;
 };
-export type McpCallClaim = { authority: McpAuthority; server: string; name: string; contract: string; args: unknown; operationId: string };
+type McpCallClaim = { authority: McpAuthority; server: string; name: string; contract: string; args: unknown; operationId: string };
 // 旧私聊只有 Android 审批合法。普通 MCP 仅展示经新授权链路创建的审批。
 export function reviewableScopeRow(row:Pick<McpApproval,'scope'|'server_id'|'args_json'|'tool_name'|'authority_json'>) {
  if(row.server_id==='android')return false; // never resume a retired service approval

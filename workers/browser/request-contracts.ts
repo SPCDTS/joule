@@ -23,7 +23,7 @@ export const MessagePart = Type.Object({ ...TextPart.properties,
 export type MessagePart = Static<typeof MessagePart>;
 export const ContextBody = Type.Object({ part: MessagePart, paired: Type.Array(Type.Object({ id: Type.String(), part: MessagePart })) });
 const ContextMessage = Type.Object({ ...MessagePart.properties, role: Type.String(), toolName: Type.Optional(Type.String()), toolCallId: Type.Optional(Type.String()) });
-export type ContextMessage = Static<typeof ContextMessage>;
+type ContextMessage = Static<typeof ContextMessage>;
 export const Context = Type.Object({ system: TextPart, messages: Type.Array(ContextMessage), tools: Type.Array(Type.Object({ ...TextPart.properties, name: Type.String() })),
   messageCount: Type.Number(), toolCount: Type.Number(), omittedMessages: Type.Number(), truncated: Type.Boolean(),
   chars: Type.Object({ system: Type.Number(), messages: Type.Number(), tools: Type.Number() }),

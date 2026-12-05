@@ -10,13 +10,13 @@ const OAuthCode = Type.Union([
   Type.Literal("unsupported_country_region_territory"), Type.Literal("unrecognized"),
 ]);
 const identifier = Type.String({ pattern: "^[A-Za-z0-9_-]{1,100}$" });
-export const responseFields = {
+const responseFields = {
   status: Type.Integer({ minimum: 100, maximum: 599 }),
   format: Type.Union([Type.Literal("json"), Type.Literal("html"), Type.Literal("other")]),
   oauthCode: Type.Optional(OAuthCode), requestId: Type.Optional(identifier), cfRay: Type.Optional(identifier),
   challenge: Type.Boolean(),
 };
-export const RefreshFailureSchema = Type.Union([
+const RefreshFailureSchema = Type.Union([
   Type.Object({ at: Type.Number(), kind: Type.Union([Type.Literal("network"), Type.Literal("timeout"), Type.Literal("aborted")]) }, { additionalProperties: false }),
   Type.Object({ at: Type.Number(), kind: Type.Union([Type.Literal("http"), Type.Literal("invalid_json"), Type.Literal("invalid_token_response"),
     Type.Literal("invalid_identity")]), ...responseFields }, { additionalProperties: false }),

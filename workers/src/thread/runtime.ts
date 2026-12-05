@@ -65,7 +65,7 @@ const EVENT_MODEL_TOOLS = new Set(["send_message", "qq_context", "mem_search", "
 export type Runtime = { harness: Harness; root: Conversation; registry: Registry; selection: ModelSelection; profile: ToolProfile; syncSchedule(privileged: boolean): Promise<void>; mcp: ThreadMcp; recovered: boolean; switchCompactKeepTokens?: number; flushTelemetry(): Promise<void>; clearTraceBinding(): void };
 
 /** 装配模块只能使用显式宿主能力；执行状态、准入队列和 alarm 仍由 ThreadDO 拥有。 */
-export interface ThreadRuntimeHost {
+interface ThreadRuntimeHost {
   env: Env;
   ctx: DurableObjectState;
   observedStorage: DurableObjectStorage;

@@ -7,7 +7,6 @@ import { cleanupTemporaryObjects, ObjectFiles, temporaryFileRef, persistentFileK
 import { createWorkspaceAdminApi } from "../src/sandbox/admin";
 import { SandboxDO } from "../src/sandbox/do";
 import { runtime } from "./sandbox-runtime-fixture";
-import { LEGACY_ASSET_PREFIX } from "../src/media/model";
 import { sha256Hex } from "../src/shared/hash";
 import { scopePrefix } from "../src/media/repository";
 import { inspectWorkspaceSkill, publishWorkspaceSkill, type SkillSandboxApi } from "../src/tools/workspace-admin";
@@ -37,17 +36,14 @@ describe("workspace persistence and gc", () => {
 
       const sandbox = env.SANDBOX.getByName("owner");
       await sandbox.writeObject("docs/spec.txt", "规范正文");
-      await env.ASSETS.put(`${LEGACY_ASSET_PREFIX}/object-files/${env.SANDBOX.idFromName("owner")}/legacy/old.txt`, "遗留对象");
       const api = createWorkspaceAdminApi({ sandbox: () => sandbox });
       const summary = await api.summary();
       expect(summary.container).toBe("unavailable");
       expect(summary.scratch.hasBackup).toBe(false);
-      expect(summary.objects.files.map(f => f.key).sort()).toEqual(["docs/spec.txt", "legacy/old.txt"]);
+      expect(summary.objects.files.map(f => f.key)).toEqual(["docs/spec.txt"]);
       const downloaded = await api.download({ key: "docs/spec.txt" });
       expect(new TextDecoder().decode(downloaded.bytes)).toBe("规范正文");
-      expect(new TextDecoder().decode((await api.download({ key: "legacy/old.txt" })).bytes)).toBe("遗留对象");
       expect(await api.remove({ key: "docs/spec.txt" })).toEqual({ deleted: true, key: "docs/spec.txt" });
-      expect(await api.remove({ key: "legacy/old.txt" })).toEqual({ deleted: true, key: "legacy/old.txt" });
       expect((await api.summary()).objects.files).toEqual([]);
       await expect(api.download({ key: ".tmp/1700000000000/secret" })).rejects.toThrow("invalid_request");
     });
@@ -176,11 +172,9 @@ describe("cloudflare workspace resources", () => {
         await state.storage.put("resource:" + resource.id, { kind: "ready", resource });
       }
       await state.storage.put("resource:" + existing.id, { kind: "ready", resource: existing, fingerprint: '{"providerId":"cloudflare"}' });
-      await state.storage.setAlarm(Date.now() + 60_000);
     });
     await evictDurableObject(resources());
     const list = await resources().list("owner");
-    expect(await runInDurableObject(resources(), (_instance, state) => state.storage.getAlarm())).toBeNull();
     expect(list.assignedSandboxId).toBe(resourceId("owner:cloudflare"));
     expect(list.resources).toEqual(expect.arrayContaining([existing, expect.objectContaining({ id: list.assignedSandboxId, name: "owner" })]));
     expect(list.resources).toHaveLength(2);

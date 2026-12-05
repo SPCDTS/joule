@@ -1224,20 +1224,8 @@ export class ThreadDO extends DurableObject<Env> {
     const replyChannel: "qq" | "web" = access.origin.replyChannel === "web" ? "web" : "qq";
     const liveOwner = as.admin ? scope === "owner" : ownerIds(this.env).includes(as.userId);
     if (as.owner !== liveOwner) return;
-    let missionId = access.origin.missionId;
-    if (!missionId) {
-      try {
-        const legacyLease = await this.missions.issue({
-          sourceInputId: "legacy-mission:" + id, scope, actor: as.userId, owner: as.owner,
-          ...(as.admin ? { admin: true } : {}), generation, replyChannel,
-        });
-        missionId = legacyLease.id;
-        await this.database.run("UPDATE subagents SET mission_id = ?, origin_json = json_set(origin_json, '$.missionId', ?) WHERE id = ?", missionId, missionId, id);
-      } catch (error) {
-        if (error instanceof Error && (error.message === "mission_revoked" || error.message === "mission_binding_conflict")) return;
-        throw error;
-      }
-    }
+    const missionId = access.origin.missionId;
+    if (!missionId) return;
     const lease = await this.missions.resolve(missionId, { scope, generation, actor: as.userId, replyChannel, liveOwner });
     if (!lease) return;
     const { sandboxId, sandboxTask, coding, mcp, skillRuntime } = access.origin.capabilities ?? {};
@@ -1249,13 +1237,6 @@ export class ThreadDO extends DurableObject<Env> {
       coding: !!coding,
     };
     const subject = { scope, actor: as.userId, owner: as.owner, generation: access.origin.generation, replyChannel } satisfies SandboxSubject;
-    // 兼容旧子任务：只从宿主保存且当前仍有效的身份和能力迁移一次授权。
-    if (!capabilities.sandboxTask && capabilities.coding && !scope.startsWith("private:")) {
-      const task = await this.sandboxTasks.issue({ sourceInputId: "legacy-child:" + id, subject, workspace: this.env.SANDBOX.idFromName(scope).toString(),
-        permissions: { coding: true } });
-      capabilities.sandboxTask = task.id;
-      await this.database.run("UPDATE subagents SET origin_json=json_set(origin_json,'$.capabilities.sandboxTask',?) WHERE id=?", task.id, id);
-    }
     const task = capabilities.sandboxTask ? await this.sandboxTasks.resolve(capabilities.sandboxTask, subject) : undefined;
     const sandbox = sandboxId === undefined ? null : await this.env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner").get(scope, sandboxId);
     const accessGrant = coding && await this.codingAccess({ ...subject, domain: "mission_subagent" });
