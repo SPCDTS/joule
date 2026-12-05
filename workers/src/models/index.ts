@@ -15,7 +15,8 @@ export { MODEL_CREDENTIALS_SCHEMA, SqlCredentialStore, remoteCredentials, type C
 export { modelEgressDiagnostics } from "./egress";
 export { agentSearchOption, hostedSearchSteps } from "./hosted-search";
 export {
-  clampCompactionContext, estimateTextTokens, planSwitchCompaction, selectionFromAgent,
+  clampCompactionContext, compactAndSwitchModel, estimateTextTokens, isModelCallable, modelChange, planSwitchCompaction, selectionFromAgent,
+  type SwitchCompactHooks, type SwitchCompactRuntime,
 } from "./switch-compact";
 
 export const MODEL_PROVIDERS: Record<string, ProviderSpec> = {
@@ -71,8 +72,3 @@ export function selectionProblem(providers: readonly ProviderStatus[], selection
 }
 
 export const sameSelection = (a: ModelSelection, b: ModelSelection) => a.provider === b.provider && a.id === b.id && a.reasoningEffort === b.reasoningEffort;
-
-/** pi-durable 的会话配置：推理强度对应 thinkingLevel，没设时清掉，回到模型默认。 */
-export const modelChange = (selection: ModelSelection) => ({
-  model: { provider: selection.provider, modelId: selection.id }, thinkingLevel: selection.reasoningEffort ?? null,
-});
