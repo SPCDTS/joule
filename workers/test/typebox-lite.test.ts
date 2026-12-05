@@ -5,13 +5,14 @@ import { fileURLToPath } from "node:url";
 import { Type as RealType, type TSchema as RealTSchema } from "typebox";
 import { Check as RealCheck } from "typebox/value";
 import * as Lite from "../browser/typebox-lite";
+import { MEMORY_KINDS } from "../src/memory/types";
 
 const workersDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
-async function loadBrowserContractsWithLite() {
+async function loadBundledWithLite(entryPoint: string) {
   const result = await build({
     absWorkingDir: workersDir,
-    entryPoints: ["browser/contracts.ts"],
+    entryPoints: [entryPoint],
     bundle: true,
     format: "esm",
     platform: "neutral",
@@ -45,6 +46,10 @@ describe("browser typebox-lite parity", () => {
       strict: T.Object({ x: T.Integer() }, { additionalProperties: false }),
       partial: T.Partial(T.Object({ a: T.String(), b: T.Integer() }, { additionalProperties: false })),
       bounded: T.Record(T.String(), T.Number(), { minProperties: 1, maxProperties: 2 }),
+      enumArr: T.Enum(MEMORY_KINDS),
+      enumObj: T.Enum({ First: "one", Second: "two" }),
+      uniqStr: T.Array(T.String(), { uniqueItems: true }),
+      uniqObj: T.Array(T.Object({ k: T.String() }), { uniqueItems: true }),
       any: T.Unknown(),
     });
 
@@ -66,12 +71,20 @@ describe("browser typebox-lite parity", () => {
       strict: { x: 1 },
       partial: { a: "only-a" },
       bounded: { one: 1 },
+      enumArr: "preference",
+      enumObj: "one",
+      uniqStr: ["a", "b"],
+      uniqObj: [{ k: "x" }, { k: "y" }],
       any: { nested: [1, "z"] },
     };
 
     const cases: unknown[] = [
       base,
       { ...base, opt: "present" },
+      { ...base, enumArr: "unknown" },
+      { ...base, enumObj: "First" },
+      { ...base, uniqStr: ["a", "a"] },
+      { ...base, uniqObj: [{ k: "x" }, { k: "x" }] },
       { ...base, partial: {} },
       { ...base, partial: { b: 1.5 } },
       { ...base, partial: { extra: 1 } },
@@ -104,7 +117,7 @@ describe("browser typebox-lite parity", () => {
 
   it("validates bundled browser/contracts schemas identically on Overview, Usage, HealthReport, ModelView, and Sources", async () => {
     const [liteContracts, realContracts] = await Promise.all([
-      loadBrowserContractsWithLite(),
+      loadBundledWithLite("browser/contracts.ts"),
       import("../browser/contracts"),
     ]);
 
@@ -171,5 +184,39 @@ describe("browser typebox-lite parity", () => {
       );
       void invalid;
     }
+  });
+
+  it("matches TypeBox on bundled MemoryEditorSchema (array Type.Enum) and RuleSchema (uniqueItems)", async () => {
+    const [liteMemory, realMemory, liteRules, realRules] = await Promise.all([
+      loadBundledWithLite("src/memory/types.ts"),
+      import("../src/memory/types"),
+      loadBundledWithLite("src/github/rules.ts"),
+      import("../src/github/rules"),
+    ]);
+
+    const memoryCases = [
+      { text: "偏好深色模式", kind: "preference" },
+      { text: "定时提醒", kind: "commitment", due_at: 1700000000 },
+      { text: "bad", kind: "unknown" },
+      { text: "", kind: "fact" },
+    ];
+    for (const sample of memoryCases) {
+      expect(Lite.Check(liteMemory.MemoryEditorSchema, sample)).toBe(
+        RealCheck(realMemory.MemoryEditorSchema, sample),
+      );
+    }
+
+    const ruleCases = [
+      { event: "issues", actions: ["opened", "closed"] },
+      { event: "issues", actions: ["opened", "opened"] },
+      { event: "push", actions: "*" },
+    ];
+    for (const sample of ruleCases) {
+      expect(Lite.Check(liteRules.RuleSchema, sample)).toBe(
+        RealCheck(realRules.RuleSchema, sample),
+      );
+    }
+    expect(Lite.Check(liteMemory.MemoryEditorSchema, memoryCases[0])).toBe(true);
+    expect(Lite.Check(liteRules.RuleSchema, ruleCases[1])).toBe(false);
   });
 });

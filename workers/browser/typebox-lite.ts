@@ -64,13 +64,35 @@ export const Type = {
   },
   Ref: (ref: string, opts: TSchema = {}): TSchema => ({ $ref: ref, ...opts }),
   Cyclic: (defs: Props, root: string, opts: TSchema = {}): TSchema => ({ $defs: defs, $ref: root, ...opts }),
-  Enum: (enumObj: Record<string, string | number>, opts: TSchema = {}): TSchema => {
-    const values = Object.keys(enumObj)
-      .filter(k => Number.isNaN(Number(k)))
-      .map(k => enumObj[k]);
+  Enum: (enumObj: readonly (string | number)[] | Record<string, string | number>, opts: TSchema = {}): TSchema => {
+    const values = Array.isArray(enumObj)
+      ? [...enumObj]
+      : Object.keys(enumObj)
+        .filter(k => Number.isNaN(Number(k)))
+        .map(k => (enumObj as Record<string, string | number>)[k]);
     return { enum: values, ...opts };
   },
 };
+
+function sameJsonValue(a: unknown, b: unknown): boolean {
+  if (a === b || (Number.isNaN(a) && Number.isNaN(b))) return true;
+  if (a === null || b === null || typeof a !== "object" || typeof b !== "object") return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+      if (!sameJsonValue(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  const ra = a as Record<string, unknown>;
+  const rb = b as Record<string, unknown>;
+  const keys = Object.keys(ra);
+  if (keys.length !== Object.keys(rb).length) return false;
+  for (const k of keys) {
+    if (!Object.hasOwn(rb, k) || !sameJsonValue(ra[k], rb[k])) return false;
+  }
+  return true;
+}
 
 export function Check(schema: TSchema, value: unknown, defs?: Props): boolean {
   const activeDefs = (schema.$defs as Props | undefined) ?? defs;
@@ -121,6 +143,13 @@ export function Check(schema: TSchema, value: unknown, defs?: Props): boolean {
     if (itemSchema) {
       for (let i = 0; i < value.length; i++) {
         if (!Check(itemSchema, value[i], activeDefs)) return false;
+      }
+    }
+    if (schema.uniqueItems === true) {
+      for (let i = 0; i < value.length; i++) {
+        for (let j = i + 1; j < value.length; j++) {
+          if (sameJsonValue(value[i], value[j])) return false;
+        }
       }
     }
     return true;

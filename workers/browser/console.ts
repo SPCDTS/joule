@@ -126,7 +126,7 @@ export function resetConsole(){
   runtimeHooks.resetContextMonitor?.(true);listPages.clear();runtimeHooks.resetTopology?.();runtimeHooks.resetChatNavigation?.();chatDrafts.clear();
   clearTimeout(cs.timer);cs.timer=undefined;runtimeHooks.clearRequestDetail?.();runtimeHooks.resetChatTrace?.();cs.epoch++;cs.requestVersion++;cs.chatVersion++;cs.detailVersion++;
   runtimeHooks.closeSessionHistory?.();
-  $("request-detail").close();$("detail-body").replaceChildren();$("chat-messages").replaceChildren();
+  $("request-detail").close();$("shortcuts-dialog").close();$("detail-body").replaceChildren();$("chat-messages").replaceChildren();
 }
 export function startConsole(){if(cs.chat.kind==="thread")restorePending();renderChatHeader();renderConsoleThreads();consoleView(cs.view);startLive();}
 function usageParams(){
@@ -298,6 +298,22 @@ export function initConsole() {
   };
   window.addEventListener("popstate", restoreFromHash);
   window.addEventListener("hashchange", restoreFromHash);
+  const reloadChatView = () => {
+    cs.chatAfter = null;
+    void ensureChat().then(() => {
+      if (cs.view !== "chat") return;
+      void runtimeHooks.loadTopology?.(true);
+      void runtimeHooks.refreshContextMonitor?.(true);
+      return runtimeHooks.loadChat?.();
+    }).catch(fail);
+  };
+  const refreshCurrentView = () => {
+    void refresh();
+    if (cs.view === "usage") refreshUsage();
+    else if (cs.view === "executions") {
+      void ensureExecutions().then(() => cs.view === "executions" ? runtimeHooks.loadExecutions?.() : undefined).catch(fail);
+    } else if (cs.view === "chat") reloadChatView();
+  };
   document.addEventListener("keydown", e => {
     if (!readToken() || $("app").hidden || e.metaKey || e.ctrlKey || e.altKey || e.isComposing) return;
     const target = e.target as HTMLElement | null;
@@ -307,7 +323,7 @@ export function initConsole() {
     if (e.key === "?") { e.preventDefault(); toggleShortcuts(); return; }
     if (shortcutsDialog.open) return;
     if (e.key >= "1" && e.key <= "8") { e.preventDefault(); consoleView(VIEW_KEYS[Number(e.key) - 1]!); return; }
-    if (e.key === "r") { e.preventDefault(); void refresh(); }
+    if (e.key === "r") { e.preventDefault(); refreshCurrentView(); }
   });
   ["req-range","req-thread","req-model","req-purpose","req-status"].forEach(id=>$(id).addEventListener("change",refreshUsage));
   $("req-reset").addEventListener("click",()=>{
@@ -362,7 +378,7 @@ export function initConsole() {
   const syncComposerHeight=()=>{chatInput.style.height="auto";chatInput.style.height=Math.min(160,Math.max(48,chatInput.scrollHeight))+"px";};
   chatInput.addEventListener("input",syncComposerHeight);
   chatInput.addEventListener("keydown",e=>{if(e.key==="Enter"&&(e.ctrlKey||e.metaKey)){e.preventDefault();$("chat-form").requestSubmit();}});
-  $("chat-reload").addEventListener("click",()=>{cs.chatAfter=null;void ensureChat().then(()=>{void runtimeHooks.loadTopology?.(true);void runtimeHooks.refreshContextMonitor?.(true);return runtimeHooks.loadChat?.();}).catch(fail);});
+  $("chat-reload").addEventListener("click", reloadChatView);
   $("chat-inspector-toggle").addEventListener("pressedchange", event => renderInspector(event.detail.value));
   $("chat-inspector-close").addEventListener("click", () => {
     $("chat-inspector-toggle").api.setPressed(false);

@@ -285,10 +285,19 @@ test('URL hash 状态持久化 (#v=...)、未升级 ui-button 原生点击兜底
     },
   };
 
+  const fetchPaths = [];
   t.mock.method(globalThis, 'fetch', async path => {
+    fetchPaths.push(path);
     if (path === '/admin/mcp/servers') return Response.json({ revision: 'rev-1', servers: [] });
     if (path === '/admin/mcp') return Response.json({ threads: [] });
     if (path === '/admin/mcp/approvals') return Response.json({ approvals: [] });
+    if (path === '/admin/usage' || path.startsWith('/admin/usage?')) {
+      return Response.json({
+        summary: { inputTokens: 0, outputTokens: 0, requests: 0, failed: 0, running: 0, measured: 0, cacheRead: 0, cacheInputTokens: 0, cacheMeasured: 0, avgDuration: null },
+        series: [], models: [], choices: [], bucket: 3600000, retainedSince: null,
+      });
+    }
+    if (path === '/admin/agent-traces' || path.startsWith('/admin/agent-traces?')) return Response.json({ traces: [] });
     if (path === '/admin/overview') return Response.json({ commit: 'test', bridge: { connected: true, ignored: 0 }, model: { unavailable: 'test' }, threads: [], sendRules: [], mcp: [], configured: {}, schedule: { active: 0, paused: 0 }, events: { held: 0 } });
     if (path === '/admin/health') return Response.json({ overall: 'ready', sampledAt: 1, commit: 'test', components: { worker: 'ready', bridge: 'ready', model: 'ready', requests: 'ready', r2: 'ready', events: 'ready', schedule: 'ready', sandbox: 'ready', mcp: 'ready' }, alerts: null, requests: null, r2: null });
     return new Promise(() => {});
@@ -297,7 +306,7 @@ test('URL hash 状态持久化 (#v=...)、未升级 ui-button 原生点击兜底
   const mods = await bundleModule({
     contents: `
       import './browser/main.ts';
-      export { cs, consoleView } from './browser/console.ts';
+      export { cs, consoleView, resetConsole } from './browser/console.ts';
       export { isSpecialHash, syncNavHash } from './browser/nav-state.ts';
     `,
   });
@@ -354,4 +363,22 @@ test('URL hash 状态持久化 (#v=...)、未升级 ui-button 原生点击兜底
   }
   assert.equal(mods.cs.view, 'executions');
   assert.equal(locationState.hash, '#v=executions');
+
+  // 5) 按下 r 同时刷新当前视图数据（usage -> /admin/usage，executions -> /admin/agent-traces）；resetConsole 关闭快捷键弹窗。
+  const beforeTraces = fetchPaths.filter(p => p === '/admin/agent-traces' || p.startsWith('/admin/agent-traces?')).length;
+  dispatchKey(page.document.body, 'r');
+  await page.settle(15);
+  assert.equal(fetchPaths.filter(p => p === '/admin/agent-traces' || p.startsWith('/admin/agent-traces?')).length, beforeTraces + 1);
+
+  mods.consoleView('usage');
+  await page.settle(15);
+  const beforeUsage = fetchPaths.filter(p => p === '/admin/usage' || p.startsWith('/admin/usage?')).length;
+  dispatchKey(page.document.body, 'r');
+  await page.settle(15);
+  assert.equal(fetchPaths.filter(p => p === '/admin/usage' || p.startsWith('/admin/usage?')).length, beforeUsage + 1);
+
+  dispatchKey(page.document.body, '?');
+  assert.equal(el('shortcuts-dialog').open, true);
+  mods.resetConsole();
+  assert.equal(el('shortcuts-dialog').open, false);
 });
