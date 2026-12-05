@@ -20,7 +20,7 @@ export const McpManageInput = Type.Union([
   Type.Object({ action: Type.Literal("remove"), ...expected }, strict),
   Type.Object({ action: Type.Literal("login"), ...id }, strict),
 ]);
-export type McpManageRequest = Static<typeof McpManageInput>;
+type McpManageRequest = Static<typeof McpManageInput>;
 export type McpChange = { action: "put" | "activate" | "disable" | "remove" | "credentials"; server: string };
 export function mcpChange(input: McpManageRequest): McpChange | undefined {
   if (input.action === "put") return { action: input.action, server: input.server.id };

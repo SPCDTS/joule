@@ -1,4 +1,4 @@
-export type BodyLimitKind = "too_large" | "missing_body" | "timeout" | "invalid_encoding" | "invalid_json";
+type BodyLimitKind = "too_large" | "missing_body" | "timeout" | "invalid_encoding" | "invalid_json";
 
 export class BodyLimitError extends Error {
   constructor(readonly kind: BodyLimitKind) {
@@ -6,7 +6,7 @@ export class BodyLimitError extends Error {
   }
 }
 
-export interface ReadBodyOptions {
+interface ReadBodyOptions {
   maxBytes: number;
   /** Default true: check Content-Length header when valid numeric. Pass "strict" to also reject malformed Content-Length. */
   checkContentLength?: boolean | "strict";

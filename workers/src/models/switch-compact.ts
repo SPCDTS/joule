@@ -8,7 +8,7 @@ import { withTraceInput } from "../requests/pi-telemetry";
 import type { ModelSelection } from "../settings";
 
 /** 切换模型前触发预压缩的最小非系统对话 token 阈值，同时作为切换压缩保留尾部上下文的目标大小。 */
-export const SWITCH_KEEP_RECENT_TOKENS = 2_000;
+const SWITCH_KEEP_RECENT_TOKENS = 2_000;
 
 const ASCII_TOKEN_WEIGHT = 0.28;
 const NON_ASCII_TOKEN_WEIGHT = 0.85;
@@ -33,7 +33,7 @@ export function estimateTextTokens(text: string): number {
   return Math.ceil(tokens);
 }
 
-export function estimateMessageTokens(message: Message): number {
+function estimateMessageTokens(message: Message): number {
   if (message.role === "system") {
     return estimateTextTokens(getSystemMessageText(message))
       + (message.toolsAdded?.length ? estimateTextTokens(safeJson(message.toolsAdded)) : 0)

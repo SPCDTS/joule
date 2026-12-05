@@ -12,7 +12,7 @@ const nullable = <T extends TSchema>(schema: T) => Type.Union([schema, Type.Null
 const optionalText = Type.Optional(nullable(Type.String()));
 const optionalNumber = Type.Optional(nullable(Type.Number()));
 export const ModelSelection = ModelSelectionSchema;
-export const ThreadStats = Type.Union([
+const ThreadStats = Type.Union([
   Type.Object({ error: Type.String() }),
   Type.Object({ inbound: Type.Object({ queued: Type.Number(), done: Type.Number(), failed: Type.Number() }), outbox: Type.Number(),
     memory: Type.Object({ active: Type.Number(), profileBytes: Type.Number() }),

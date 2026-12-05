@@ -4,7 +4,7 @@ import { sha256Hex } from "./shared/hash";
 
 export * from "./settings-schema";
 export type SettingsSnapshot = { value: Settings; revision: string; defaults: Settings; overrides: Settings | null; updatedAt: number | null };
-export type SettingsEnv = { QQ_ALLOW_USERS?: string; QQ_ALLOW_GROUPS?: string; QQ_GROUP_MENTIONS?: string | boolean; MEMORY_EXTRACT_NAMESPACES?: string;
+type SettingsEnv = { QQ_ALLOW_USERS?: string; QQ_ALLOW_GROUPS?: string; QQ_GROUP_MENTIONS?: string | boolean; MEMORY_EXTRACT_NAMESPACES?: string;
   MODEL_PROVIDER?: string; MODEL_ID?: string };
 
 export function defaultSettings(env: SettingsEnv): Settings {

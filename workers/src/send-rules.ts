@@ -1,5 +1,5 @@
 import { DEFAULT_SEND_LIMITS, type SendLimits } from "./settings";
-export type SendBreaker = { scope: string; until: number; tripped_at: number; reason: string };
+type SendBreaker = { scope: string; until: number; tripped_at: number; reason: string };
 const MINUTE = 60_000, HOUR = 60 * MINUTE;
 
 export class SendRules {

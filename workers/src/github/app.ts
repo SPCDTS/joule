@@ -8,7 +8,7 @@ export type GitHubAppSecrets = { GITHUB_APP_ID?: string; GITHUB_APP_SLUG?: strin
 export type AuthorizedRepository = { id: number; name: string };
 export type GitHubUser = { id: number; login: string };
 export type UserTokens = { access: string; refresh: string; expiresAt: number; refreshUntil: number };
-export type UserAuthorization = { user: GitHubUser; repositories: AuthorizedRepository[]; expiresAt: number };
+type UserAuthorization = { user: GitHubUser; repositories: AuthorizedRepository[]; expiresAt: number };
 export const UPSTREAM_REASONS = ["request_init", "network", "timeout", "http_error", "empty_body", "invalid_encoding", "invalid_json",
   "server_error", "temporarily_unavailable", "body_too_large"] as const;
 export type UpstreamReason = typeof UPSTREAM_REASONS[number];

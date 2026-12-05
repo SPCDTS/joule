@@ -1,4 +1,4 @@
-export type SecretKind =
+type SecretKind =
   | "pem"
   | "github_pat"
   | "google_key"
@@ -9,7 +9,7 @@ export type SecretKind =
   | "url_userinfo"
   | "kv_secret";
 
-export type RedactResult = {
+type RedactResult = {
   text: string;
   redacted: boolean;
   kinds: SecretKind[];

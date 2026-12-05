@@ -1,5 +1,5 @@
 import type { ContextSnapshot, TextPart, MessagePart } from "./snapshot";
-export type RequestStatus = "running" | "done" | "error" | "aborted" | "interrupted";
+type RequestStatus = "running" | "done" | "error" | "aborted" | "interrupted";
 export type RequestBinding = { turnId: string; runInputId?: string; inputId: string; generation: number };
 export type RequestScope = { thread: string; actor: string; purpose: "conversation" | "background" | "subagent" | "compaction" };
 export type RequestRecord = RequestScope & {

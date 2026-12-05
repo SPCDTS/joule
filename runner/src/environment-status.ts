@@ -1,7 +1,7 @@
 import { Type, type Static } from 'typebox';
 
 const object = <T extends Parameters<typeof Type.Object>[0]>(properties: T) => Type.Object(properties, { additionalProperties: false });
-export const ReadinessSchema = Type.Union([
+const ReadinessSchema = Type.Union([
   object({ state: Type.Literal('ready'), protocolVersion: Type.Integer(), helperVersion: Type.String() }),
   object({ state: Type.Literal('unavailable'), error: Type.String() }),
   object({ state: Type.Literal('unknown'), error: Type.String() }),
@@ -14,7 +14,7 @@ const job = {
 export const LastErrorSchema = object({ requestId: Type.String(), jobId: Type.String(), error: Type.String(), queuedAt: Type.Number() });
 export const LedgerCountsSchema = object({ jobs: Type.Integer({ minimum: 0 }), retainedPayloads: Type.Integer({ minimum: 0 }) });
 export const LedgerStorageSchema = object({ allocatedBytes: Type.Integer({ minimum: 0 }), reusableBytes: Type.Integer({ minimum: 0 }) });
-export const SessionStatusSchema = object({
+const SessionStatusSchema = object({
   state: Type.Union([Type.Literal('open'), Type.Literal('closing'), Type.Literal('closed')]),
   closingSinceMs: Type.Union([Type.Number(), Type.Null()]),
   claim: Type.Union([Type.Literal('helper'), Type.Literal('abandoned'), Type.Null()]),

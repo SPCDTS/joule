@@ -30,8 +30,8 @@ import {
   type WeekdayCode,
 } from "./ops-format";
 
-export const EVENT_KINDS = ["", "mcp_call", "mcp_catalog", "mcp_management", "memory_extract", "memory_write"];
-export const MORE_KINDS = ["cloudflare_management", "cua_pairing", "web_search", "generate_image", "reply_guard", "coding_exec", "coding_read", "coding_write", "coding_edit"];
+const EVENT_KINDS = ["", "mcp_call", "mcp_catalog", "mcp_management", "memory_extract", "memory_write"];
+const MORE_KINDS = ["cloudflare_management", "cua_pairing", "web_search", "generate_image", "reply_guard", "coding_exec", "coding_read", "coding_write", "coding_edit"];
 export const LOGIN: Record<string, [string, string]> = { ok: ["已登录", "ok"], needed: ["需要登录", "warn"], error: ["凭据错误", "bad"], unconfigured: ["未配置", "neutral"] };
 export const CREDENTIAL: Record<string, string> = { oauth: "OAuth（CIMD）", static: "静态凭据", none: "无凭据" };
 export const ERRORS: Record<string, string> = {
@@ -97,7 +97,7 @@ export const ERRORS: Record<string, string> = {
   invalid_settings: "设置不合法：轮询间隔 30～3600 秒、合并窗口 0～600 秒、预算每小时 1～100 次，均为整数；标签不能重复；安静时段写 HH:MM，起止都填或都留空",
 };
 export const CODEX_STATUS: Record<string, string> = { catalog_pending: "已授权，目录待恢复", logged_out: "未登录", ready: "凭据有效", refresh_due: "到期待刷新", refresh_failed: "刷新失败", reauth_required: "需要重新授权" };
-export function refreshDiagnostic(failure: RefreshDiagnostic | null | undefined) {
+function refreshDiagnostic(failure: RefreshDiagnostic | null | undefined) {
   if (!failure) return "";
   return [failure.kind, failure.status ? "HTTP " + failure.status : "", failure.oauthCode,
     failure.challenge ? "Cloudflare challenge" : "", failure.format, failure.requestId ? "request " + failure.requestId : "",
@@ -106,7 +106,7 @@ export function refreshDiagnostic(failure: RefreshDiagnostic | null | undefined)
 export const MODEL_REASONS: Record<string, string> = { missing_key: "缺 DEEPSEEK_API_KEY", missing_gemini_key: "缺 GEMINI_API_KEY", login_required: "未登录 ChatGPT", unconfigured: "未配置 OAUTH_STORE_KEY",
   unknown_provider: "provider 未注册", unknown_model: "目录里没有这个模型", unavailable: "不可用" };
 export type SourceFields = Record<"intervalS" | "mergeWindowS" | "budgetPerHour" | "requireLabels" | "excludeLabels" | "excludeSenders" | "quietStart" | "quietEnd", HTMLInputElement>;
-export interface AppState {
+interface AppState {
   overview: C.Overview | null; health: C.HealthReport | null; settings: C.Settings | null; model: C.ModelView | null;
   eventKind: string; eventResult: string; eventThread: string; before: number | undefined; history: (number | undefined)[]; next: number | undefined;
   eventsVersion: number;
@@ -125,8 +125,8 @@ export const state: AppState = { overview: null, health: null, settings: null, m
   sources: null, editingSource: null, sourceForms: {} };
 
 export const threadLabel = (key: string) => state.overview?.threads.find(t => t.key === key)?.name || (key === "owner" ? "主人会话" : key);
-export const BEIJING_SEC = new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
-export function bjParts(ms: number) {
+const BEIJING_SEC = new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
+function bjParts(ms: number) {
   const p: Record<string, string> = {};
   for (const part of BEIJING_SEC.formatToParts(ms)) p[part.type] = part.value;
   return p;
@@ -138,7 +138,7 @@ export function time(ms: number | null | undefined) {
   return p.year === n.year && p.month === n.month && p.day === n.day ? clock : p.month + "-" + p.day + " " + p.hour + ":" + p.minute;
 }
 export const bytes = (n: unknown) => typeof n !== "number" ? "-" : n < 1024 ? n + " B" : n < 1048576 ? (n / 1024).toFixed(1) + " KiB" : (n / 1048576).toFixed(2) + " MiB";
-export const BEIJING = new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+const BEIJING = new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 export function bjTime(ms: number | null | undefined) {
   if (!ms) return "-";
   const p: Record<string, string> = {};
@@ -239,7 +239,7 @@ export async function loadHealth() {
   state.health = report;
   renderHealth(report);
 }
-export function renderHealth(report: C.HealthReport) {
+function renderHealth(report: C.HealthReport) {
   const [overallText, overallTone] = HEALTH_TEXT[report.overall];
   const health = $("health");
   health.textContent = overallText;
@@ -348,13 +348,13 @@ export function renderOverview(o: C.Overview) {
   fillSelect($("ev-thread"), o.threads.map(t => t.key), state.eventThread);
   fillSelect($("mem-ns"), o.threads.map(t => t.key), state.memoryNs);
 }
-export function fillSelect(select: HTMLSelectElement, keys: string[], current: string) {
+function fillSelect(select: HTMLSelectElement, keys: string[], current: string) {
   const options = Array.from(new Set(["owner", current].concat(keys)));
   clear(select);
   for (const key of options) select.append(el("option", { value: key, text: key }));
   select.value = current;
 }
-export function renderRules(rules: C.Overview["sendRules"]) {
+function renderRules(rules: C.Overview["sendRules"]) {
   $("card-rules").textContent = rules.length ? rules.length + " 个熔断" : "无熔断";
   const list = $("card-rules-list");
   clear(list);
@@ -368,7 +368,7 @@ export function renderRules(rules: C.Overview["sendRules"]) {
   paginateChildren(list);
 }
 export const SANDBOX_TEXT: Record<string, string> = { running: "运行中", stopped: "已停", unavailable: "不可用" };
-export function renderThreads(threads: C.Overview["threads"]) {
+function renderThreads(threads: C.Overview["threads"]) {
   const body = $("threads");
   clear(body);
   if (!threads.length) { body.append(el("tr", {}, [el("td", { colspan: 8, className: "muted", text: "还没有会话" })])); paginateChildren(body,{attachedRows:true}); return; }
@@ -426,12 +426,12 @@ export function renderSubagents(key: string, list: C.Subagents | null) {
   ]);
   const box=el("div",{},[table]);paginateChildren(tbody,{key:"subagents:"+key});return box;
 }
-export async function loadSubagents(key: string) {
+async function loadSubagents(key: string) {
   const list = await readApi(C.Subagents, "GET", "/admin/threads/" + encodeURIComponent(key) + "/subagents");
   if (state.subagents[key]) state.subagents[key].list = list;
   if (state.overview) renderThreads(state.overview.threads);
 }
-export function toggleSubagents(key: string) {
+function toggleSubagents(key: string) {
   if (state.subagents[key]) delete state.subagents[key];
   else { state.subagents[key] = { list: null }; loadSubagents(key).catch(fail); }
   if (state.overview) renderThreads(state.overview.threads);
@@ -460,7 +460,7 @@ export const EVENT_FORMAT: Record<string, (detail: C.EventDetail) => { parts: un
   memory_extract: d => ({ parts: ["候选 " + d.candidates, "写入 " + d.written, d.reason, d.usage && d.usage.totalTokens ? "用量 " + d.usage.totalTokens + " tok" : null, duration(d.ms)], result: d.status }),
 };
 export const RESULT_TONE: Record<string, string> = { ok: "ok", skipped: "neutral" };
-export function renderOpsSummary() {
+function renderOpsSummary() {
   const list = state.schedules;
   const active = list.filter(s => s.status === "active").length;
   const paused = list.filter(s => s.status === "paused").length;
@@ -542,9 +542,9 @@ export async function loadEvents() {
   $("ev-next").disabled = page.next === undefined;
   $("events-meta").textContent = "第 " + (state.history.length + 1) + " 页 · 每页 " + ADMIN_PAGE_SIZE + " 条";
 }
-export function resetEvents() { state.before = undefined; state.history = []; return loadEvents().catch(fail); }
-export function selectThread(key: string) { state.eventThread = key; $("ev-thread").value = key; resetEvents(); }
-export function renderKinds() {
+function resetEvents() { state.before = undefined; state.history = []; return loadEvents().catch(fail); }
+function selectThread(key: string) { state.eventThread = key; $("ev-thread").value = key; resetEvents(); }
+function renderKinds() {
   const box = $("event-kinds");
   clear(box);
   for (const kind of EVENT_KINDS) {
@@ -576,7 +576,7 @@ const SCHEDULE_FILTERS: ReadonlyArray<readonly [string, string]> = [
   ["completed", "已结束"],
 ];
 let scheduleFilterAutoFallback = true;
-export function renderScheduleFilters() {
+function renderScheduleFilters() {
   const box = $("schedule-filters");
   clear(box);
   const counts: Record<string, number> = {
@@ -596,7 +596,7 @@ export function renderScheduleFilters() {
     }));
   }
 }
-export function syncScheduleDialogRule() {
+function syncScheduleDialogRule() {
   const mode = input("sched-kind").value as SchedulePresetMode;
   $("sched-time-wrap").hidden = mode !== "daily" && mode !== "weekly" && mode !== "monthly";
   $("sched-weekdays-wrap").hidden = mode !== "weekly";
@@ -627,7 +627,7 @@ function scheduleError(message = "") {
   box.textContent = message;
   box.hidden = !message;
 }
-export function openScheduleDialog(schedule?: C.Schedule, asClone = false) {
+function openScheduleDialog(schedule?: C.Schedule, asClone = false) {
   const isEdit = Boolean(schedule && !asClone);
   state.editingScheduleId = isEdit ? schedule!.id : null;
   scheduleError("");
@@ -674,7 +674,7 @@ export function openScheduleDialog(schedule?: C.Schedule, asClone = false) {
   $("schedule-dialog").showModal();
   $("sched-name").focus();
 }
-export async function submitScheduleForm(event: Event) {
+async function submitScheduleForm(event: Event) {
   event.preventDefault();
   scheduleError("");
   const name = $("sched-name").value.trim();
@@ -835,12 +835,12 @@ export function renderSchedules(list: C.Schedule[]) {
   }
   paginateChildren(body, { attachedRows: true });
 }
-export function armSchedule(id: string) {
+function armSchedule(id: string) {
   state.armedSchedule = id;
   renderSchedules(state.schedules);
   setTimeout(() => { if (state.armedSchedule === id) { state.armedSchedule = null; renderSchedules(state.schedules); } }, 5000);
 }
-export async function scheduleAction(id: string, action: string) {
+async function scheduleAction(id: string, action: string) {
   state.armedSchedule = null;
   try {
     const result = await readApi(C.ScheduleResult, "POST", "/admin/schedules/" + encodeURIComponent(id) + "/" + action);
@@ -884,7 +884,7 @@ export function renderSources(view: C.Sources) {
   }
   paginateChildren(box);
 }
-export function renderSource(source: C.Sources["sources"][number], view: C.Sources) {
+function renderSource(source: C.Sources["sources"][number], view: C.Sources) {
   const status = source.paused ? ["已暂停", "warn"] : source.degraded ? ["降级", "bad"] : ["正常", "ok"];
   const budgetPct = source.budget.perHour > 0 ? Math.min(100, Math.round(source.budget.used / source.budget.perHour * 100)) : 0;
   const problems = [source.paused ? SOURCE_PAUSE_LABEL[source.pauseReason || ""] || source.pauseReason : null, source.failures ? "连续拉取失败 " + source.failures + " 次" : null,
@@ -946,7 +946,7 @@ export function renderSource(source: C.Sources["sources"][number], view: C.Sourc
   ]);
   const body = card.querySelector("tbody"); if (body) paginateChildren(body, { key: "source-runs:" + source.id }); return card;
 }
-export function sourceForm(source: C.Sources["sources"][number]) {
+function sourceForm(source: C.Sources["sources"][number]) {
   const s = source.settings, quiet = s.quietHours || { start: "", end: "" };
   const input = (type: string, value: string | number) => el("input", { type, value, inputmode: type === "number" ? "numeric" : undefined });
   const fields = {
@@ -969,8 +969,8 @@ export function sourceForm(source: C.Sources["sources"][number]) {
   ]);
   return details;
 }
-export const commaList = (value: string) => Array.from(new Set(value.split(/[,，]/).map(item => item.trim()).filter(Boolean)));
-export async function saveSource(id: string, fields: SourceFields) {
+const commaList = (value: string) => Array.from(new Set(value.split(/[,，]/).map(item => item.trim()).filter(Boolean)));
+async function saveSource(id: string, fields: SourceFields) {
   const settings: Static<typeof C.SourceSettings> = { intervalS: Number(fields.intervalS.value), mergeWindowS: Number(fields.mergeWindowS.value), budgetPerHour: Number(fields.budgetPerHour.value),
     filters: { requireLabels: commaList(fields.requireLabels.value), excludeLabels: commaList(fields.excludeLabels.value), excludeSenders: commaList(fields.excludeSenders.value) } };
   const start = fields.quietStart.value.trim(), end = fields.quietEnd.value.trim();
@@ -982,14 +982,14 @@ export async function saveSource(id: string, fields: SourceFields) {
   } catch (error) { fail(error); return; }
   loadSources().catch(fail);
 }
-export async function setSourcePaused(id: string, paused: boolean) {
+async function setSourcePaused(id: string, paused: boolean) {
   try {
     await api("POST", "/admin/event-sources/" + encodeURIComponent(id) + "/" + (paused ? "pause" : "resume"));
     notice(id + (paused ? " 已暂停" : " 已恢复"));
   } catch (error) { fail(error); }
   refresh();
 }
-export function renderMcp(servers: C.Overview["mcp"]) {
+function renderMcp(servers: C.Overview["mcp"]) {
   const list = $("mcp-list");
   clear(list);
   for (const server of servers) {
@@ -1013,7 +1013,7 @@ export function renderMcp(servers: C.Overview["mcp"]) {
   if (!servers.length) list.append(el("div", { className: "muted", text: "尚未接入 MCP 服务" }));
   paginateChildren(list);
 }
-export function renderSecrets(configured: C.Overview["configured"]) {
+function renderSecrets(configured: C.Overview["configured"]) {
   const box = $("s-secrets");
   clear(box);
   box.append(el("div", { text: "owner 只来自 secret QQ_OWNER，面板不能修改。secrets（只显示是否已配置）：" }));
@@ -1025,7 +1025,7 @@ export async function loadSettings() {
   const snapshot = await readApi(C.Settings, "GET", "/admin/settings");
   renderSettings(snapshot);
 }
-export const listText = (values: string[]) => values.join(", ");
+const listText = (values: string[]) => values.join(", ");
 export const parseList = (value: string) => value.split(/[\s,，]+/).map(item => item.trim()).filter(Boolean);
 export function renderSettings(snapshot: C.Settings) {
   state.settings = snapshot;
@@ -1170,7 +1170,7 @@ export async function resetBackgroundModel() {
     fail(error);
   }
 }
-export async function codexStart() {
+async function codexStart() {
   try {
     const accountId = $("codex-accounts").value;
     const result = await readApi(C.TicketResult, "POST", "/admin/model/oauth/codex/start", accountId ? { accountId } : {});
@@ -1180,7 +1180,7 @@ export async function codexStart() {
     notice("配对码已生成，请运行本机授权助手");
   } catch (error) { fail(error); }
 }
-export async function codexRefresh() {
+async function codexRefresh() {
   try {
     await loadModel();
     if (state.model?.codex.loggedIn) { $("codex-pending").hidden = true; $("codex-ticket").value = ""; }
@@ -1207,7 +1207,7 @@ export async function codexLogout() {
 export async function loadSkills() {
   renderSkills((await readApi(C.Skills, "GET", "/admin/skills")).skills);
 }
-export function renderSkills(skills: C.Skills) {
+function renderSkills(skills: C.Skills) {
   state.skills = skills;
   const body = $("skills");
   clear(body);
@@ -1233,7 +1233,7 @@ export function skillName(markdown: string) {
   const name = front && front.index === 0 ? /^name:\s*["']?([^"'\r\n]*?)["']?\s*$/m.exec(front[1]) : null;
   return name ? name[1] : "";
 }
-export async function saveSkill() {
+async function saveSkill() {
   const markdown = $("skill-md").value, name = skillName(markdown);
   if (!name) { show("SKILL.md 开头的 frontmatter 里需要 name", "error"); return; }
   try {
@@ -1243,7 +1243,7 @@ export async function saveSkill() {
   } catch (error) { fail(error); }
   loadSkills().catch(fail);
 }
-export async function editSkill(name: string) {
+async function editSkill(name: string) {
   try {
     const skill = await readApi(C.Skill, "GET", "/admin/skills/" + encodeURIComponent(name));
     $("skill-md").value = skill.body;
@@ -1252,14 +1252,14 @@ export async function editSkill(name: string) {
     $("skill-md").focus();
   } catch (error) { fail(error); }
 }
-export async function toggleSkill(name: string, enabled: boolean) {
+async function toggleSkill(name: string, enabled: boolean) {
   try {
     await api("POST", "/admin/skills/" + encodeURIComponent(name) + "/" + (enabled ? "enable" : "disable"));
     notice("技能 " + name + (enabled ? " 已启用" : " 已停用"));
   } catch (error) { fail(error); }
   loadSkills().catch(fail);
 }
-export function armSkill(name: string) {
+function armSkill(name: string) {
   state.armedSkill = name;
   renderSkills(state.skills);
   setTimeout(() => { if (state.armedSkill === name) { state.armedSkill = null; renderSkills(state.skills); } }, 5000);
@@ -1283,7 +1283,7 @@ export async function stop(key: string) {
   } catch (error) { fail(error); }
   refresh();
 }
-export async function resetSandbox(key: string) {
+async function resetSandbox(key: string) {
   if (!confirm("停止当前会话 " + key + " 的沙箱容器？运行中的进程会终止，R2 持久对象与有效 /scratch 备份会保留。")) return;
   try {
     const result = await readApi(C.ResetResult, "POST", "/admin/threads/" + encodeURIComponent(key) + "/workspace/reset-runtime", {});
@@ -1291,7 +1291,7 @@ export async function resetSandbox(key: string) {
   } catch (error) { fail(error); }
   refresh();
 }
-export async function mcpLink(server: string) {
+async function mcpLink(server: string) {
   try {
     const result = await readApi(C.UrlResult, "POST", "/admin/mcp/" + encodeURIComponent(server) + "/login-link");
     $("mcp-link-url").value = result.url;
@@ -1299,11 +1299,11 @@ export async function mcpLink(server: string) {
     notice("已生成 " + server + " 的一次性登录链接，旧链接已失效");
   } catch (error) { fail(error); }
 }
-export async function mcpLogout(server: string) {
+async function mcpLogout(server: string) {
   try { await api("POST", "/admin/mcp/" + encodeURIComponent(server) + "/logout"); notice(server + " 已登出"); } catch (error) { fail(error); }
   refresh();
 }
-export async function mcpRefresh(server: string) {
+async function mcpRefresh(server: string) {
   try {
     const result = await readApi(C.RefreshResult, "POST", "/admin/mcp/" + encodeURIComponent(server) + "/refresh");
     notice(result.results.map(r => r.server + "：" + r.status + "，" + r.tools + " 个工具").join("；") || "没有可刷新的服务");

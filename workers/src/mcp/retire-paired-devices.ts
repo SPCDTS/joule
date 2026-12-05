@@ -23,7 +23,7 @@ function reserveCuaId(sql: SqlStorage, hasDevices: boolean) {
 }
 
 /** 在 Registry 的初始化事务中清退旧设备。旧版回滚后会重新创建 devices，需要再次执行。 */
-export function retirePairedDevices(sql: SqlStorage) {
+function retirePairedDevices(sql: SqlStorage) {
   const hasDevices = sql.exec("SELECT 1 FROM sqlite_master WHERE type='table' AND name='devices'").toArray().length > 0;
   reserveCuaId(sql,hasDevices);
   const marker = 'retired-device-pairing-v1';

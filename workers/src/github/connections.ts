@@ -6,7 +6,7 @@ import { TokenVault, randomSecret } from "../mcp/crypto";
 import { sha256Bytes, sha256Hex } from "../shared/hash";
 
 type Identity = { id: number; login: string; generation: number; cipher: string };
-export type InstallationView = { installationId: number; user: GitHubUser; repositories: AuthorizedRepository[]; status: "active" | "revoked"; until: number };
+type InstallationView = { installationId: number; user: GitHubUser; repositories: AuthorizedRepository[]; status: "active" | "revoked"; until: number };
 type Binding = InstallationView & { generation: number; retryAt?: number; failures?: number; confirmedRevoked?: boolean };
 const aad = (id: number, generation: number) => JSON.stringify(["github-app-owner", id, generation]);
 /** Owner identities and installations are independently authorized; old snapshots confer no authority. */

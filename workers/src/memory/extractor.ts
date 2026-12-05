@@ -88,7 +88,7 @@ export function directComplete(models: Models, provider: string, id: string, rea
     return { text: res.content.filter(b => b.type === "text").map(b => b.text).join(""), usage: res.usage };
   };
 }
-export async function applyExtraction(store: MemoryStore, turnId: string, items: readonly ExtractItem[], sources: readonly ExtractInput[], known: readonly { id: number; updated_at: number }[]) {
+async function applyExtraction(store: MemoryStore, turnId: string, items: readonly ExtractItem[], sources: readonly ExtractInput[], known: readonly { id: number; updated_at: number }[]) {
   const dropped: Record<string, number> = {}, drop = (r: string) => { dropped[r] = (dropped[r] ?? 0) + 1; };
   let written = 0, superseded = 0;
   for (const item of items.slice(0, 20)) {

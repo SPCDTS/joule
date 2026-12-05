@@ -35,14 +35,14 @@ DROP TRIGGER IF EXISTS memory_history_append_insert; DROP VIEW IF EXISTS memory_
 `;
 
 export const nowSec = () => Math.floor(Date.now() / 1000);
-export const normalizeMemoryText = (text: string) => text.normalize("NFKC").replace(/\s+/g, " ").trim()
+const normalizeMemoryText = (text: string) => text.normalize("NFKC").replace(/\s+/g, " ").trim()
   .replace(/[A-Z]/g, c => c.toLowerCase()).replace(/[。．.!！?？;；,，\s]+$/u, "");
 export const memoryHash = (ns: string, kind: MemoryKind, text: string) => sha256Hex(`${ns}\n${kind}\n${normalizeMemoryText(text)}`);
-export const effectiveMemory = (alias = "") => { const p = alias ? alias + "." : ""; return `(${p}since IS NULL OR ${p}since <= ?) AND (${p}kind = 'episode' OR ${p}until IS NULL OR ${p}until > ?)`; };
+const effectiveMemory = (alias = "") => { const p = alias ? alias + "." : ""; return `(${p}since IS NULL OR ${p}since <= ?) AND (${p}kind = 'episode' OR ${p}until IS NULL OR ${p}until > ?)`; };
 export const memoryIdentity = (row: Pick<MemoryRow, "hash" | "subject" | "kind" | "since" | "until" | "due_at">) =>
   JSON.stringify([row.hash, row.subject?.trim() || "", row.kind === "episode" ? [row.since, row.until] : null, row.kind === "commitment" ? row.due_at : null]);
 
-export type MemoryQuery = { query?: string; kind?: MemoryKind; subject?: string; status?: MemoryStatus; history?: boolean; limit?: number };
+type MemoryQuery = { query?: string; kind?: MemoryKind; subject?: string; status?: MemoryStatus; history?: boolean; limit?: number };
 export type MemoryListQuery = { status?: MemoryStatus | "all"; kind?: MemoryKind; query?: string; page?: number; limit?: number };
 export class MemoryStoreError extends Error {}
 

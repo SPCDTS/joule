@@ -35,7 +35,7 @@ const StateManifestSchema = Type.Object({
   totalBytes: Type.Integer({ minimum: 0, maximum: SKILL_STATE_MAX_BYTES }),
 }, { additionalProperties: false });
 
-export type SkillStateManifest = Static<typeof StateManifestSchema>;
+type SkillStateManifest = Static<typeof StateManifestSchema>;
 export type SkillStateSummary = {
   skill: string;
   revision: string;
@@ -44,7 +44,7 @@ export type SkillStateSummary = {
   fileCount: number;
   files: Array<{ path: string; bytes: number; mode: number }>;
 };
-export type SkillRunOutputFile = { path: string; bytes: number; data: Uint8Array };
+type SkillRunOutputFile = { path: string; bytes: number; data: Uint8Array };
 export type SkillRunOutcome = {
   stdout: string;
   stderr: string;

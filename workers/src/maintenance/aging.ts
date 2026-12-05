@@ -6,7 +6,7 @@ import { classifyError } from "../shared/diagnostics";
 import { cleanName } from "../policy";
 import type { MaintenanceContext } from "./index";
 
-export const AGING_LAST_RUN_KEY = "maint:aging_last_run";
+const AGING_LAST_RUN_KEY = "maint:aging_last_run";
 const DAY = 86400;
 const SUMMARY_MAX = 400;
 const MIN_MESSAGES = 5;

@@ -5,9 +5,9 @@ import type { RequestRecord, ToolSummary } from "./types";
 import { runInChunks } from "../shared/sql";
 
 const DAY = 86_400_000;
-export const PRUNE_BATCH_SIZE = 200;
-export const PRUNE_SCAN_CHUNK = 2000;
-export const MAX_TURN_TIMINGS = 20_000;
+const PRUNE_BATCH_SIZE = 200;
+const PRUNE_SCAN_CHUNK = 2000;
+const MAX_TURN_TIMINGS = 20_000;
 
 export type PruneCursorState = {
   requestDetailsRowid: number;

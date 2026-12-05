@@ -9,13 +9,13 @@ import { CatalogError, catalogFailure, OAuthRefreshError, refreshFailure, respon
 
 export const CODEX_PROVIDER = "openai-codex";
 export const CODEX_CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann";
-export const CODEX_REDIRECT_URI = "http://localhost:1455/auth/callback";
+const CODEX_REDIRECT_URI = "http://localhost:1455/auth/callback";
 export const TOKEN_URL = "https://auth.openai.com/oauth/token";
 export const CODEX_BASE_URL = "https://chatgpt.com/backend-api/codex";
 // Codex 兼容协议版本；不是本机 CLI 的安装版本。
 const CODEX_VERSION = protocol.devDependencies["@openai/codex"];
 export const CODEX_MODELS_URL = CODEX_BASE_URL + "/models?client_version=" + CODEX_VERSION;
-export const CODEX_HEADERS = { originator: "codex_cli_rs", version: CODEX_VERSION,
+const CODEX_HEADERS = { originator: "codex_cli_rs", version: CODEX_VERSION,
   "User-Agent": "codex_cli_rs/" + CODEX_VERSION + " (joule; Cloudflare Workers)" };
 export const LOGIN_TTL_MS = 10 * 60_000;
 const ISSUER = "https://auth.openai.com";
@@ -23,7 +23,7 @@ const SCOPE = "openid profile email offline_access";
 const JWKS = createRemoteJWKSet(new URL(ISSUER + "/.well-known/jwks.json"));
 const LOGIN_CODES = ["invalid_callback", "authorization_denied", "invalid_state", "token_exchange", "invalid_identity",
   "login_required", "catalog_failed", "unconfigured"] as const;
-export type ModelLoginCode = typeof LOGIN_CODES[number];
+type ModelLoginCode = typeof LOGIN_CODES[number];
 export class ModelLoginError extends Error {
   constructor(readonly code: ModelLoginCode) { super(code); }
 }
@@ -37,8 +37,8 @@ export const TokenResponseSchema = Type.Object({
   expires_in: Type.Number({ exclusiveMinimum: 0 }), scope: Type.Optional(Type.String({ minLength: 1, maxLength: 4096 })),
 });
 export type TokenResponse = Static<typeof TokenResponseSchema>;
-export const CatalogSchema = Type.Array(Type.Object({ slug: Text, display_name: Text, visibility: Text }));
-export type ChatGPTModel = Static<typeof CatalogSchema>[number];
+const CatalogSchema = Type.Array(Type.Object({ slug: Text, display_name: Text, visibility: Text }));
+type ChatGPTModel = Static<typeof CatalogSchema>[number];
 // 只持久化执行所用的目录字段。旧凭据和上游的可选字段可以缺省。
 function compactCodexEntry(entry: ChatGPTModel) {
   const raw: Record<string, unknown> = entry;
@@ -54,7 +54,7 @@ const CredentialSchema = Type.Object({
   type: Type.Literal("oauth"), flow: Type.Literal("codex-native"), accountId: Text, access: Text, refresh: Text, expires: Type.Number(),
   clientId: Text, subject: Text, idToken: Text, scope: Text, email: Type.Optional(Text), hostId: Text, catalog: CatalogSchema,
 });
-export type ChatGPTCredential = Static<typeof CredentialSchema>;
+type ChatGPTCredential = Static<typeof CredentialSchema>;
 export const isChatGPTCredential = (value: unknown): value is ChatGPTCredential => Check(CredentialSchema, value);
 function visibleCodexEntries(entries: ChatGPTModel[]) {
   return entries.filter(entry => entry.visibility === "list").map(compactCodexEntry);
@@ -67,7 +67,7 @@ export const PendingSchema = Type.Object({
   state: Text, nonce: Text, verifier: Text, redirectUri: Text, hostId: Text,
   accountId: Type.Optional(Text), clientId: Type.Optional(Text), subject: Type.Optional(Text),
 });
-export type PendingLogin = Static<typeof PendingSchema>;
+type PendingLogin = Static<typeof PendingSchema>;
 
 export async function startChatGPTLogin(hostId: string, port: number, account?: {
   id: string; clientId: string; subject: string; email?: string; idToken?: string; workspaceId?: string;

@@ -163,7 +163,7 @@ export function formatUtcToBeijingInput(ms: number): string {
 }
 
 export type SchedulePresetMode = "daily" | "weekly" | "monthly" | "interval" | "at" | "custom";
-export type SchedulePreset = {
+type SchedulePreset = {
   mode: SchedulePresetMode;
   time: string;
   days: WeekdayCode[];

@@ -6,7 +6,7 @@ import { buildPairingPayload, type IssuedPairing } from "../cua/pairing";
 import type { MediaRepository } from "../media/repository";
 import { renderQrPng } from "../shared/qrcode-png";
 
-export interface CuaPairingDeps {
+interface CuaPairingDeps {
   allowed(api: ToolExecutionApi, context: Context): Promise<boolean>;
   issue(): Promise<IssuedPairing>;
   repository: Pick<MediaRepository, "put">;

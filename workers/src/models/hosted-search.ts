@@ -5,7 +5,7 @@ import { isRecord } from "../shared/guards";
 
 export type SearchItem = { type: "web_search_call"; id: string; status?: string; action?: Record<string, unknown>;
   sources?: unknown; results?: unknown; page?: unknown; error?: unknown };
-export type SearchStep = { position: number; item: SearchItem; startedAt: number; endedAt: number };
+type SearchStep = { position: number; item: SearchItem; startedAt: number; endedAt: number };
 export type SearchMessage = AssistantMessage & { hostedSearch?: SearchStep[] };
 export const hostedSearchSteps = (message: AssistantMessage) => (message as SearchMessage).hostedSearch ?? [];
 
@@ -28,7 +28,7 @@ function replayResponsesSearch(context: TranscriptContext, model: Model<Api>): T
   }) });
 }
 
-export type ResponsesSearchAdapter = {
+type ResponsesSearchAdapter = {
   wireModel?(model: Model<Api>): Model<Api>;
   patchPayload(payload: Record<string, unknown>, model: Model<Api>): Record<string, unknown>;
 };

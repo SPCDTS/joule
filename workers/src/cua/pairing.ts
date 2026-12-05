@@ -78,9 +78,9 @@ async function control(env: Env, digest: string, params: Record<string,string>) 
   return result;
 }
 
-export type CuaPairPlatform = 'mac' | 'windows';
+type CuaPairPlatform = 'mac' | 'windows';
 export type IssuedPairing = { ticket: string; expires: number; origin: string };
-export type PairingPayload = {
+type PairingPayload = {
   platform: CuaPairPlatform; qrFormat: 'command'; claimUrl: string; qrText: string; command: string;
 };
 

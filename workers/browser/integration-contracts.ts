@@ -16,7 +16,7 @@ export const GrantsSchema = Type.Object({ grants: Type.Array(Type.Object({
 export const OpsSchema = Type.Object({ value: OpsSettingsSchema, revision: Type.String() });
 export type OpsSnapshot = Static<typeof OpsSchema>;
 export const OpsSavedSchema = Type.Object({ current: OpsSchema });
-export const AlertItemSchema = Type.Object({
+const AlertItemSchema = Type.Object({
   id: Type.Optional(Type.String()),
   kind: Type.Optional(Type.String()),
   updatedAt: Type.Number(),
@@ -31,7 +31,7 @@ export const AlertItemSchema = Type.Object({
 });
 export const AlertsSchema = Type.Object({ alerts: Type.Array(AlertItemSchema), next: Type.Optional(Type.String()) });
 export const AlertActionResultSchema = Type.Object({ alert: AlertItemSchema });
-export const DiagLogSchema = Type.Object({
+const DiagLogSchema = Type.Object({
   seq: Type.Optional(Type.Number()),
   at: Type.Number(),
   level: Type.Union([Type.Literal("warn"), Type.Literal("error")]),
@@ -50,7 +50,7 @@ export const DiagLogSchema = Type.Object({
   detail: Type.Optional(Type.Unknown()),
 });
 export const DiagLogsSchema = Type.Object({ logs: Type.Array(DiagLogSchema), next: Type.Optional(Type.Number()) });
-export const DeliverySchema = Type.Object({ id: Type.String(), createdAt: Type.Number(), state: Type.String(), messageId: Type.Optional(Type.String()), error: Type.Optional(Type.String()) });
+const DeliverySchema = Type.Object({ id: Type.String(), createdAt: Type.Number(), state: Type.String(), messageId: Type.Optional(Type.String()), error: Type.Optional(Type.String()) });
 export const DeliveriesSchema = Type.Object({ deliveries: Type.Array(DeliverySchema), next: Type.Optional(Type.String()) });
 export const ReconciledSchema = Type.Object({ state: Type.String() });
 
@@ -72,7 +72,7 @@ export const WorkspaceSummarySchema = Type.Object({
 export type WorkspaceObject = Static<typeof WorkspaceObjectSchema>;
 export type WorkspaceSummary = Static<typeof WorkspaceSummarySchema>;
 
-export const McpServerRecordSchema = Type.Object({
+const McpServerRecordSchema = Type.Object({
   online: Type.Optional(Type.Boolean()),
   server: Type.Object({ id: Type.String(), enabled: Type.Boolean(),
     transport: Type.Object({ kind: Type.Optional(Type.String()), url: Type.String(), headers: Type.Record(Type.String(), Type.String()) }),
@@ -92,7 +92,7 @@ export const McpServerRecordSchema = Type.Object({
 });
 export const McpServersSchema = Type.Object({ servers: Type.Array(McpServerRecordSchema) });
 export type McpServerRecord = Static<typeof McpServerRecordSchema>;
-export const McpGrantSchema = Type.Object({ environments: Type.Optional(strings()), environmentApproval: Type.Optional(Type.Union([Type.Literal("required"), Type.Literal("none")])), toolApproval: Type.Optional(Type.Union([Type.Literal("required"), Type.Literal("none")])), revision: Type.String(), tools: strings(), actors: strings(), resourceAllow: strings(), expiresAt: nullableNumber(), serverRevision: Type.Optional(Type.String()) });
+const McpGrantSchema = Type.Object({ environments: Type.Optional(strings()), environmentApproval: Type.Optional(Type.Union([Type.Literal("required"), Type.Literal("none")])), toolApproval: Type.Optional(Type.Union([Type.Literal("required"), Type.Literal("none")])), revision: Type.String(), tools: strings(), actors: strings(), resourceAllow: strings(), expiresAt: nullableNumber(), serverRevision: Type.Optional(Type.String()) });
 export type McpGrant = Static<typeof McpGrantSchema>;
 export const PermissionViewSchema = Type.Object({
   user: Type.String(), scope: Type.String(), isOwner: Type.Boolean(), caps: strings(), targets: strings(), expiresAt: nullableNumber(),
@@ -108,7 +108,7 @@ const McpApprovalSchema = Type.Object({ id: Type.String(), scope: Type.String(),
 });
 export type McpApproval = Static<typeof McpApprovalSchema>;
 export const McpApprovalsSchema = Type.Object({ approvals: Type.Array(McpApprovalSchema) });
-export const McpToolResultSchema = Type.Object({ output: Type.Optional(Type.Array(Type.Union([
+const McpToolResultSchema = Type.Object({ output: Type.Optional(Type.Array(Type.Union([
   Type.Object({ type: Type.Literal("text"), text: Type.String() }),
   Type.Object({ type: Type.Literal("image"), mimeType: Type.String() }),
 ]))) });
@@ -135,7 +135,7 @@ const SkillRuntimeGrantItemSchema = Type.Object({
   revision: Type.String(),
   updatedAt: Type.Number(),
 });
-export const SkillRuntimeItemSchema = Type.Object({
+const SkillRuntimeItemSchema = Type.Object({
   skill: Type.String(),
   description: Type.String(),
   enabled: Type.Boolean(),

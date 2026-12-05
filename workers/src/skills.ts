@@ -9,8 +9,8 @@ export type SkillInput = { name: string; description: string; body: string; file
 export type Skill = Required<SkillInput> & { enabled: boolean; updatedAt: number };
 export type SkillSummary = { name: string; description: string; enabled: boolean; updatedAt: number; files: string[] };
 
-export const SKILL_LIMITS = { markdownBytes: 256 * 1024, fileBytes: 64 * 1024, filesBytes: 512 * 1024, description: 500, readChars: 20_000 };
-export type SkillErrorCode = "invalid_name" | "missing_frontmatter" | "name_mismatch" | "missing_description" | "description_too_long"
+const SKILL_LIMITS = { markdownBytes: 256 * 1024, fileBytes: 64 * 1024, filesBytes: 512 * 1024, description: 500, readChars: 20_000 };
+type SkillErrorCode = "invalid_name" | "missing_frontmatter" | "name_mismatch" | "missing_description" | "description_too_long"
   | "skill_too_large" | "invalid_path" | "invalid_file" | "file_too_large" | "files_too_large";
 export class SkillError extends Error {
   constructor(readonly code: SkillErrorCode) { super(code); }
@@ -61,7 +61,7 @@ export function parseSkill(name: string, markdown: string, files?: Record<string
 }
 
 const escape = (value: string) => value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;");
-export function renderAvailableSkills(skills: readonly Pick<SkillSummary, "name" | "description">[]): string | undefined {
+function renderAvailableSkills(skills: readonly Pick<SkillSummary, "name" | "description">[]): string | undefined {
   if (!skills.length) return undefined;
   return "<available_skills>\n"
     + "任务匹配下列技能时，先用 read_skill 读取 SKILL.md（附件传相对 path）；工作区编写的技能可用 skill_inspect 检查、skill_publish 发布。\n"

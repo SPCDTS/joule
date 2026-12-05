@@ -377,7 +377,7 @@ export function input(id: string): HTMLInputElement | HTMLSelectElement | HTMLTe
  throw new Error("invalid_admin_input: " + id);
 }
 export type Child = Node | string | number | null | undefined;
-export type Props = { text?: unknown; className?: string; onclick?: (event: MouseEvent) => unknown; onchange?: (event: Event) => unknown; ontoggle?: (event: Event) => unknown; [attribute: string]: unknown };
+type Props = { text?: unknown; className?: string; onclick?: (event: MouseEvent) => unknown; onchange?: (event: Event) => unknown; ontoggle?: (event: Event) => unknown; [attribute: string]: unknown };
 export function el<K extends keyof HTMLElementTagNameMap>(tag: K, props: Props = {}, children: readonly Child[] = []): HTMLElementTagNameMap[K] {
  const node=document.createElement(tag);
  const {onclick,onchange,ontoggle,...attributes}=props;

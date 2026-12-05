@@ -2,10 +2,10 @@ const SECRET_KEY = String.raw`(?:api[_-]?key|apikey|token|secret|password|passwd
 const BENIGN_KV_VALUE = /^(?:true|false|null|undefined|none|string|number|integer|boolean|object|array|\{|\}|\[|\]|\[(?:已隐藏|私钥已隐藏|令牌已隐藏|认证已隐藏)\])$/i;
 const MAX_STRING_CHARS = 4096;
 
-export type RunnerLogLevel = 'info' | 'warn' | 'error';
-export type RunnerLogDetailValue = string | number | boolean | null;
+type RunnerLogLevel = 'info' | 'warn' | 'error';
+type RunnerLogDetailValue = string | number | boolean | null;
 
-export interface RunnerLogEntry {
+interface RunnerLogEntry {
   level: RunnerLogLevel;
   event: string;
   jobId?: string;

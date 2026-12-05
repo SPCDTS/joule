@@ -2,7 +2,7 @@ import { FILE_MAX_BYTES, type AssetKind } from "./model";
 import { MediaRepository, readMediaToken } from "./repository";
 import { readBoundedBytes } from "../shared/http-body";
 
-export type MediaRouteDeps = { bucket: R2Bucket; authenticateAdmin(request: Request): boolean | Promise<boolean> };
+type MediaRouteDeps = { bucket: R2Bucket; authenticateAdmin(request: Request): boolean | Promise<boolean> };
 const headers = { "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'none'; sandbox" };
 /** 返回 undefined 时由主路由继续匹配；对象票据之外的读写均要求管理员认证。 */
 export async function handleMediaRequest(request: Request, deps: MediaRouteDeps): Promise<Response | undefined> {

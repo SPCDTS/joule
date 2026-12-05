@@ -1,7 +1,7 @@
 import type * as C from "./request-contracts";
 import type { Static } from "typebox";
 
-export type SubagentProgress = {
+type SubagentProgress = {
   loadChat?: () => Promise<void>;
   requestChatReload?: () => void;
   scheduleConsolePoll?: () => void;

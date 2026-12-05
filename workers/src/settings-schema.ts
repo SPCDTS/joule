@@ -31,7 +31,7 @@ export const SendLimitsSchema = Type.Object({
 }, { additionalProperties: false });
 export type SendLimits = Static<typeof SendLimitsSchema>;
 export const DEFAULT_SEND_LIMITS: SendLimits = { perChatMinute: 6, perChatHour: 60, chatBreakerMinutes: 60, globalMinute: 30, globalBreakerMinutes: 10 };
-export const MaintenanceSettingsSchema = Type.Object({ rawDays: Type.Integer({ minimum: 0, maximum: 3650 }), rawHardMaxDays: Type.Integer({ minimum: 0, maximum: 3650 }),
+const MaintenanceSettingsSchema = Type.Object({ rawDays: Type.Integer({ minimum: 0, maximum: 3650 }), rawHardMaxDays: Type.Integer({ minimum: 0, maximum: 3650 }),
   summaryDays: Type.Integer({ minimum: 0, maximum: 3650 }), eventsDays: Type.Integer({ minimum: 0, maximum: 3650 }), consolidate: Type.Boolean() }, { additionalProperties: false });
 export const MaintenanceOverrideSchema = Type.Partial(MaintenanceSettingsSchema);
 export type MaintenanceOverride = Static<typeof MaintenanceOverrideSchema>;

@@ -8,7 +8,7 @@ import { listPages } from "./pagination";
 import { isLiveConnected, startLive, stopLive } from "./live";
 import { loadManagement, managementPages, showManagement } from "./management";
 import type { Static } from "typebox";
-export interface ConsoleState {
+interface ConsoleState {
   view: string; until: number; requestVersion: number; detailVersion: number;
   chat: C.ChatTarget; chatVersion: number; fingerprint: string; timer: number | undefined; resizeTimer?: number; sending: boolean; epoch: number;
   pending: Static<typeof C.PendingChat> | null; chatActive: boolean; requestActive: boolean; chatLoading: boolean; chatPendingReload: boolean;
@@ -194,7 +194,7 @@ export async function loadUsage(){
   }catch(error){if(version===cs.requestVersion){cs.requestActive=false;$("request-state").textContent="数据载入失败，请刷新重试";}throw error;}finally{if(version===cs.requestVersion)scheduleUsagePoll();}
 }
 export function refreshUsage(){cs.until=Date.now();loadUsage().catch(fail);}
-export function drawTokens(u: C.Usage, since: number, until: number){
+function drawTokens(u: C.Usage, since: number, until: number){
   const svg=$("token-chart");svg.replaceChildren();cs.chart={u,since,until};
   const map=new Map(u.series.map(x=>[x.at,x])),bins=[],step=u.bucket;
   for(let at=Math.floor((since+28800000)/step)*step-28800000;at<=until;at+=step)bins.push(map.get(at)||{at,inputTokens:0,outputTokens:0});
@@ -210,8 +210,8 @@ export function drawTokens(u: C.Usage, since: number, until: number){
   if(!u.summary.measured)svg.append(svgEl("text",{x:left+width/2,y:85,"text-anchor":"middle"},"暂无已返回的 token 用量"));
   $("chart-note").textContent="北京时间 · "+(step===3600000?"每小时":"每天")+"汇总 · "+(u.summary.requests-u.summary.measured)+" 条请求未返回用量";
 }
-export const pendingKey=()=>"joule:web-pending:"+cs.chat.thread;
-export function restorePending(){
+const pendingKey=()=>"joule:web-pending:"+cs.chat.thread;
+function restorePending(){
   try{const value=JSON.parse(sessionStorage.getItem(pendingKey())||"null");cs.pending=value&&typeof value.requestId==="string"&&typeof value.text==="string"?value:null;}catch{cs.pending=null;}
   if(cs.pending&&typeof cs.pending.text==="string")$("chat-input").value=cs.pending.text;else cs.pending=null;
   $("chat-input").readOnly=!!cs.pending;$("chat-send").textContent=cs.pending?"重试发送":"发送消息";
@@ -221,7 +221,7 @@ export async function downloadAsset(ref: C.Asset){
     await adminDownload("/media/assets/"+encodeURIComponent(ref.scope)+"/"+encodeURIComponent(ref.id),ref.name);
   }catch(error){fail(error);}
 }
-export async function sendChat(event: Event){
+async function sendChat(event: Event){
   event.preventDefault();if(cs.sending||cs.chat.kind!=="thread")return;
   const thread=cs.chat.thread,text=$("chat-input").value.trim();if(!text)return;
   const current=()=>cs.chat.kind==="thread"&&cs.chat.thread===thread;

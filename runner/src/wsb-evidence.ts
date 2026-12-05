@@ -73,7 +73,7 @@ export async function evidence<T extends TSchema>(file: string, schema: T): Prom
   }
 }
 
-export function hasCode(error: unknown, code: string): boolean {
+function hasCode(error: unknown, code: string): boolean {
   return error instanceof Error && "code" in error && error.code === code;
 }
 
