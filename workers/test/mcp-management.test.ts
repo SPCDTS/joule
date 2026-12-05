@@ -21,7 +21,8 @@ import { serverDigest, toolNames } from "../src/mcp/names";
 import { createSubagentCapabilityHost } from "../src/mcp/delegated";
 import { ENV_TOOLS } from "../src/mcp/environments";
 import { createOAuthFetch } from "../src/mcp/oauth-fetch";
-import { TokenVault, sha256 } from "../src/mcp/crypto";
+import { TokenVault } from "../src/mcp/crypto";
+import { sha256Bytes } from "../src/shared/hash";
 import * as models from "../src/models";
 import { ACCESS, REFRESH, TEST_STORE_KEY, issuer, callback, fakeRemote, adminEnv, adminRequest, beginLogin, login } from "./mcp-helpers";
 import { adminHealth, input } from "./helpers";
@@ -633,7 +634,7 @@ describe("mcp oauth", () => {
       const tokenRequest = remote.requests.find(r => r.url.endsWith("/token"));
       const verifier = new URLSearchParams(tokenRequest?.body).get("code_verifier");
       expect(verifier).toHaveLength(43);
-      expect((await sha256(verifier ?? "")).toString("base64url")).toBe(auth.searchParams.get("code_challenge"));
+      expect(sha256Bytes(verifier ?? "").toString("base64url")).toBe(auth.searchParams.get("code_challenge"));
       const stored = await runInDurableObject(registry(), (_instance, state) => ({ tokens: state.storage.sql.exec("SELECT * FROM mcp_oauth_tokens").toArray(),
         logins: state.storage.sql.exec("SELECT * FROM mcp_oauth_logins").toArray(), clients: state.storage.sql.exec("SELECT * FROM mcp_oauth_client").toArray() }));
       expect(stored.tokens[0]).toMatchObject({ access_token: expect.stringMatching(/^v1\./), refresh_token: expect.stringMatching(/^v1\./) });

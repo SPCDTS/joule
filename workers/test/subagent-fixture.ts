@@ -6,7 +6,7 @@ import { fauxProvider, fauxAssistantMessage, fauxToolCall, fauxText, type FauxRe
 import type { JsonObject } from "@earendil-works/pi-durable";
 import worker from "../src/index";
 import * as models from "../src/models";
-import { sha256 } from "../src/media/model";
+import { sha256Hex } from "../src/shared/hash";
 import type { SubagentView } from "../src/subagent/parent";
 import { syncedView } from "./helpers";
 import { extractTurnContextSection } from "../src/prompt";
@@ -107,10 +107,10 @@ export async function seedPublishSkill(workspace = "owner") {
   const bodyBytes = new TextEncoder().encode(body);
   const sourcesBytes = new TextEncoder().encode(sources);
   const files = [
-    { path: "SKILL.md", bytes: bodyBytes.byteLength, sha256: await sha256(bodyBytes), text: body },
-    { path: "sources.md", bytes: sourcesBytes.byteLength, sha256: await sha256(sourcesBytes), text: sources },
+    { path: "SKILL.md", bytes: bodyBytes.byteLength, sha256: sha256Hex(bodyBytes), text: body },
+    { path: "sources.md", bytes: sourcesBytes.byteLength, sha256: sha256Hex(sourcesBytes), text: sources },
   ];
-  const packageHash = await sha256(new TextEncoder().encode(files.map(f => `${f.path}:${f.sha256}`).join("\n")));
+  const packageHash = sha256Hex(new TextEncoder().encode(files.map(f => `${f.path}:${f.sha256}`).join("\n")));
   const sandbox = env.SANDBOX.getByName(workspace);
   await sandbox.writeObject("r2://skills/example/sources.md", sourcesBytes);
   await runInDurableObject(sandbox, instance => {

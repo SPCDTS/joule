@@ -1,6 +1,5 @@
 import { Type, type Static } from "typebox";
 import { Check } from "typebox/value";
-import { sha256Hex } from "../shared/hash";
 
 export const FILE_MAX_BYTES = 10 * 1024 * 1024;
 export const ASSET_PREFIX = "joule/v1";
@@ -20,9 +19,6 @@ export const parseAssetRef = (value: unknown): AssetRef => {
 export function validScope(scope: string): string {
   if (!/^[A-Za-z0-9:_-]{1,240}$/.test(scope)) throw new Error("invalid_scope");
   return scope;
-}
-export async function sha256(bytes: Uint8Array | string): Promise<string> {
-  return sha256Hex(bytes);
 }
 export function cleanFileName(name: string): string {
   return name.replace(/[\\/\p{Cc}]/gu, "_").slice(0, 255) || "attachment";

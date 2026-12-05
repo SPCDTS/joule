@@ -2,13 +2,12 @@ import type { ExecutionStore } from "./executions";
 import { REQUEST_RETENTION } from "./retention";
 import { deleteUnreferencedDigests } from "./snapshot-blobs";
 import type { RequestRecord, ToolSummary } from "./types";
+import { runInChunks } from "../shared/sql";
 
 const DAY = 86_400_000;
 export const PRUNE_BATCH_SIZE = 200;
 export const PRUNE_SCAN_CHUNK = 2000;
 export const MAX_TURN_TIMINGS = 20_000;
-// Cloudflare DO SQLite 单条语句绑定参数上限约为 100，IN 子句统一按 80 分片。
-const SQL_VAR_CHUNK = 80;
 
 export type PruneCursorState = {
   requestDetailsRowid: number;
@@ -25,20 +24,6 @@ export const initialPruneCursor = (): PruneCursorState => ({
   dispatchOrphansRowid: 0,
   traceRootsRowid: 0,
 });
-
-function placeholdersFor(count: number): string {
-  return Array.from({ length: count }, () => "?").join(",");
-}
-
-function runInChunks<T extends string | number>(
-  items: readonly T[],
-  fn: (chunk: readonly T[], placeholders: string) => void,
-): void {
-  for (let i = 0; i < items.length; i += SQL_VAR_CHUNK) {
-    const chunk = items.slice(i, i + SQL_VAR_CHUNK);
-    fn(chunk, placeholdersFor(chunk.length));
-  }
-}
 
 function execInChunks<T extends string | number>(
   sql: SqlStorage,

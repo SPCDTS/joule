@@ -15,7 +15,7 @@ import { agentSearchOption, hostedSearchSteps, ModelAlarm, remoteCredentials } f
 import { isChatGPTCredential, CODEX_CLIENT_ID, CODEX_MODELS_URL, CODEX_BASE_URL, OAuthRefreshError, TOKEN_URL, codexFetch, isCloudflareEdgeBlock403 } from "../src/models/providers/codex";
 import { withGoogleSearch } from "../src/models/providers/google";
 import { RegistryDO, type ModelView } from "../src/registry";
-import { sha256 } from "../src/mcp/crypto";
+import { sha256Bytes } from "../src/shared/hash";
 import { MediaRepository } from "../src/media/repository";
 import { input, syncedView } from "./helpers";
 import { subagentName } from "../src/subagent/model";
@@ -95,7 +95,7 @@ describe("Codex native authorization", () => {
     expect(Object.fromEntries(url.searchParams)).toMatchObject({ client_id: CODEX_CLIENT_ID,
       redirect_uri: "http://localhost:1455/auth/callback", scope: scopes, codex_cli_simplified_flow: "true" });
     expect(url.searchParams.has("resource")).toBe(false);
-    expect((await sha256(attempt.pending.verifier)).toString("base64url")).toBe(url.searchParams.get("code_challenge"));
+    expect(sha256Bytes(attempt.pending.verifier).toString("base64url")).toBe(url.searchParams.get("code_challenge"));
     const view = await adminJson<ModelView>("GET", "/admin/model");
     expect(view.codex).toMatchObject({ loggedIn: true, email: "owner@example.test", accounts: [expect.objectContaining({ loggedIn: true })] });
     expect(view.providers.find(p => p.id === "openai-codex")?.models).toEqual([{ id: "gpt-6-astra", name: "GPT Astra" }]);

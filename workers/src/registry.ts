@@ -1,6 +1,6 @@
 import { SKILL_RUNTIME_GRANT_SCHEMA, SkillGrantStore, type SkillRuntimeSnapshot } from "./skill-runtime/grants";
 import { hasNpmLockFiles, SkillNameSchema } from "./skill-runtime/manifest";
-import { sha256Hex } from "./shared/hash";
+import { sha256Bytes, sha256Hex } from "./shared/hash";
 import { EDGE_SCHEMA, EdgeStore } from "./communication/edges";
 import { DurableObject } from "cloudflare:workers";
 import { Type } from "typebox";
@@ -8,7 +8,7 @@ import { Check } from "typebox/value";
 import type { Credential } from "@earendil-works/pi-ai";
 import type { Env } from "./env";
 import { MCP_CONFIG, isOAuthServer, publicOrigin, referencedSecret, type McpConfig, type OAuthServer } from "./mcp/config";
-import { TokenVault, randomSecret, sha256 } from "./mcp/crypto";
+import { TokenVault, randomSecret } from "./mcp/crypto";
 import { DiscoverySchema, discover, exchange, TokenRejected, type OAuthTokens } from "./mcp/oauth";
 import { OAuthFailure, oauthErrorCode } from "./mcp/oauth-fetch";
 import { defaultSettings, effectiveSettings, settingsRevision, ModelSelectionSchema, type ModelSelection, type Settings, type SettingsSnapshot, defaultOpsSettings, opsSettingsRevision, OpsSettingsSchema, type OpsSettings, type OpsSettingsSnapshot } from "./settings";
@@ -414,7 +414,7 @@ export class RegistryDO extends DurableObject<Env> {
   /** 只由启用技能的名称与描述决定，Thread 据此判断目录是否需要重新渲染。 */
   async skillsDigest(): Promise<string> {
     const rows = this.ctx.storage.sql.exec<{ name: string; description: string }>("SELECT name, description FROM skills WHERE enabled = 1 ORDER BY name").toArray();
-    return (await sha256(JSON.stringify(rows.map(row => [row.name, row.description])))).toString("hex").slice(0, 16);
+    return sha256Hex(JSON.stringify(rows.map(row => [row.name, row.description]))).slice(0, 16);
   }
 
   persona(): { text: string; revision: string } {
@@ -778,7 +778,7 @@ export class RegistryDO extends DurableObject<Env> {
     const origin = publicOrigin(this.env.PUBLIC_ORIGIN);
     return this.lock(server.id, async () => {
       const nonce = randomSecret(), state = randomSecret(), now = Date.now();
-      const hash = (await sha256(nonce)).toString("hex");
+      const hash = sha256Hex(nonce);
       this.ctx.storage.transactionSync(() => {
         this.ctx.storage.sql.exec("DELETE FROM mcp_oauth_logins WHERE expires_at<=? OR server_id=?", now, server.id);
         this.ctx.storage.sql.exec("INSERT INTO mcp_oauth_logins VALUES (?,?,?,?,?,?)", state, server.id, "", hash, now, now + 600_000);
@@ -789,7 +789,7 @@ export class RegistryDO extends DurableObject<Env> {
 
   async startLogin(nonce: string): Promise<string> {
     if (!/^[A-Za-z0-9_-]{43}$/.test(nonce)) throw new OAuthFailure("invalid_state");
-    const hash = (await sha256(nonce)).toString("hex");
+    const hash = sha256Hex(nonce);
     // 先消费 nonce 再联网，授权失败也不能重复使用同一管理链接。
     const row = this.ctx.storage.sql.exec<LoginRow>("UPDATE mcp_oauth_logins SET nonce_hash='' WHERE nonce_hash=? AND expires_at>? RETURNING *", hash, Date.now()).toArray()[0];
     if (!row) throw new OAuthFailure("invalid_state");
@@ -804,7 +804,7 @@ export class RegistryDO extends DurableObject<Env> {
         const url = new URL(discovery.authorization);
         for (const [key, value] of Object.entries({ response_type: "code", client_id: server.credential.clientMetadataUrl,
           redirect_uri: `${publicOrigin(this.env.PUBLIC_ORIGIN)}/mcp/oauth/callback`, state: row.state,
-          code_challenge: (await sha256(verifier)).toString("base64url"), code_challenge_method: "S256", resource: discovery.resource,
+          code_challenge: sha256Bytes(verifier).toString("base64url"), code_challenge_method: "S256", resource: discovery.resource,
           ...(server.credential.scope ? { scope: server.credential.scope } : {}) })) url.searchParams.set(key, value);
         return url.href;
       } catch (error) {

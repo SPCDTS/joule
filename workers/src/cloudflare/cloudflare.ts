@@ -1,7 +1,8 @@
 import { Type } from 'typebox';
 import { Check } from 'typebox/value';
 import type { Env } from '../env';
-import { TokenVault, randomSecret, sha256 } from '../mcp/crypto';
+import { TokenVault, randomSecret } from '../mcp/crypto';
+import { sha256Bytes } from '../shared/hash';
 import { publicOrigin } from '../mcp/config';
 import { createOAuthFetch } from '../mcp/oauth-fetch';
 import { Tokens, type OAuthTokens } from '../mcp/oauth';
@@ -39,7 +40,7 @@ export class CloudflareGrant {
     const clientId = this.clientId, state = randomSecret(), verifier = randomSecret();
     const url = new URL('/oauth2/auth', dash);
     url.search = new URLSearchParams({ client_id: clientId, response_type: 'code', redirect_uri: this.redirect, state,
-      scope: requestedScopes, code_challenge_method: 'S256', code_challenge: (await sha256(verifier)).toString('base64url') }).toString();
+      scope: requestedScopes, code_challenge_method: 'S256', code_challenge: sha256Bytes(verifier).toString('base64url') }).toString();
     const encrypted = await this.vault.encrypt(verifier, JSON.stringify([clientId, this.redirect, state]));
     this.sql.exec('DELETE FROM cf_login WHERE expires<=?', Date.now());
     this.sql.exec('INSERT INTO cf_login VALUES(?,?,?)', state, encrypted, Date.now() + 10 * 60_000);

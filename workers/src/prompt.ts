@@ -1,7 +1,6 @@
 import { cleanName, type Target } from "./policy";
-import { formatBeijingTime } from "./memory/time";
+import { beijingWeekday, formatBeijingTime } from "./memory/time";
 
-const WEEKDAYS = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"] as const;
 const TURN_CONTEXT_START = "<turn-context>\n";
 const TURN_CONTEXT_END = "\n</turn-context>";
 const RESERVED_TURN_CONTEXT_TAGS = ["turn-context", "turn-identity", "time", "commitments", "turn-steps"] as const;
@@ -31,7 +30,7 @@ export const EVENT_TURN_IDENTITY = "本回合是外部事件分诊回合，不�
 
 export function formatTurnTime(receivedAt: number): string {
   const ms = receivedAt < 1e12 ? receivedAt * 1000 : receivedAt;
-  return `现在是北京时间 ${formatBeijingTime(ms)}（${WEEKDAYS[new Date(ms + 8 * 3600_000).getUTCDay()]}）；今天、明天、下周等相对时间按北京时间理解。`;
+  return `现在是北京时间 ${formatBeijingTime(ms)}（周${beijingWeekday(ms)}）；今天、明天、下周等相对时间按北京时间理解。`;
 }
 
 /** 转义用户正文或动态字段内嵌的保留标签，避免与模型末尾追加的权威 <turn-context> 混淆。 */

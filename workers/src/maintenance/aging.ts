@@ -1,15 +1,13 @@
 import type { SqliteDatabase } from "@earendil-works/chord/sqlite";
 import { summaryLabel, type SummaryRow } from "../context";
 import { completeWithin, type ExtractComplete } from "../memory/extractor";
-import { formatBeijingTime } from "../memory/time";
+import { BEIJING_OFFSET_S as TZ, formatBeijingTime } from "../memory/time";
 import { classifyError } from "../shared/diagnostics";
 import { cleanName } from "../policy";
 import type { MaintenanceContext } from "./index";
 
 export const AGING_LAST_RUN_KEY = "maint:aging_last_run";
 const DAY = 86400;
-/** 日界与周界都按北京时间；SQL 与 JS 两侧共用这一个偏移。 */
-const TZ = 8 * 3600;
 const SUMMARY_MAX = 400;
 const MIN_MESSAGES = 5;
 const INPUT_MAX_CHARS = 12_000;

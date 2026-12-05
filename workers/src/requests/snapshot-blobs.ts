@@ -1,4 +1,5 @@
 import { sha256Hex } from "../shared/hash";
+import { runInChunks } from "../shared/sql";
 import type { ContextSnapshot, MessagePart, TextPart } from "./snapshot";
 import type { RequestDetail } from "./types";
 
@@ -56,16 +57,14 @@ function blobDigest(kind: "system" | "tools" | "message", body: string): string 
 export function deleteUnreferencedDigests(sql: SqlStorage, digests: Iterable<string>): void {
   const unique = [...new Set(digests)].filter(Boolean);
   if (!unique.length) return;
-  for (let i = 0; i < unique.length; i += 80) {
-    const chunk = unique.slice(i, i + 80);
-    const placeholders = chunk.map(() => "?").join(",");
+  runInChunks(unique, (chunk, placeholders) => {
     sql.exec(
       `DELETE FROM snapshot_blobs
        WHERE digest IN (${placeholders})
          AND NOT EXISTS (SELECT 1 FROM request_blob_refs r WHERE r.digest = snapshot_blobs.digest)`,
       ...chunk,
     );
-  }
+  });
 }
 
 /**

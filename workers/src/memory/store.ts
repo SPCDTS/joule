@@ -35,10 +35,9 @@ DROP TRIGGER IF EXISTS memory_history_append_insert; DROP VIEW IF EXISTS memory_
 `;
 
 export const nowSec = () => Math.floor(Date.now() / 1000);
-export const sha256 = (text: string) => sha256Hex(text);
 export const normalizeMemoryText = (text: string) => text.normalize("NFKC").replace(/\s+/g, " ").trim()
   .replace(/[A-Z]/g, c => c.toLowerCase()).replace(/[。．.!！?？;；,，\s]+$/u, "");
-export const memoryHash = (ns: string, kind: MemoryKind, text: string) => sha256(`${ns}\n${kind}\n${normalizeMemoryText(text)}`);
+export const memoryHash = (ns: string, kind: MemoryKind, text: string) => sha256Hex(`${ns}\n${kind}\n${normalizeMemoryText(text)}`);
 export const effectiveMemory = (alias = "") => { const p = alias ? alias + "." : ""; return `(${p}since IS NULL OR ${p}since <= ?) AND (${p}kind = 'episode' OR ${p}until IS NULL OR ${p}until > ?)`; };
 export const memoryIdentity = (row: Pick<MemoryRow, "hash" | "subject" | "kind" | "since" | "until" | "due_at">) =>
   JSON.stringify([row.hash, row.subject?.trim() || "", row.kind === "episode" ? [row.since, row.until] : null, row.kind === "commitment" ? row.due_at : null]);
@@ -185,7 +184,7 @@ export class MemoryStore {
     return this.db.transaction(async tx => {
       const current = await this.profile(tx);
       if (current.revision !== expected) return { ok: false, current: { text: current.text, revision: current.revision } };
-      const clean = text.trim() ? text : "", revision = clean ? sha256(clean).slice(0, 16) : "none";
+      const clean = text.trim() ? text : "", revision = clean ? sha256Hex(clean).slice(0, 16) : "none";
       if (!clean) await tx.run("DELETE FROM profile WHERE ns = ?", this.ns);
       else await tx.run("INSERT INTO profile(ns,text,revision,updated_at) VALUES (?,?,?,?) ON CONFLICT(ns) DO UPDATE SET text=excluded.text,revision=excluded.revision,updated_at=excluded.updated_at",
         this.ns, clean, revision, updatedAt ?? this.now());

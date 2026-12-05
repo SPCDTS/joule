@@ -1,6 +1,7 @@
 import type { Api, AssistantMessage, Model, ProviderStreams, SimpleStreamOptions, SystemMessage, TranscriptContext } from "@earendil-works/pi-ai";
 import { lazyStream } from "@earendil-works/pi-ai/api/lazy";
 import { normalizeContext } from "@earendil-works/pi-ai/utils/transcript";
+import { isRecord } from "../shared/guards";
 
 export type SearchItem = { type: "web_search_call"; id: string; status?: string; action?: Record<string, unknown>;
   sources?: unknown; results?: unknown; page?: unknown; error?: unknown };
@@ -11,10 +12,6 @@ export const hostedSearchSteps = (message: AssistantMessage) => (message as Sear
 // 只在主、子 agent 的生成请求中设置；不让压缩、后台提取或生图继承搜索。
 export const agentSearchOption = { agentWebSearch: true } as const;
 export type SearchOptions = SimpleStreamOptions & { agentWebSearch?: boolean };
-
-export function isRecord(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === "object" && !Array.isArray(value);
-}
 
 // 当所有可恢复的会话都不再含旧版 web_search 函数声明时，可删除这层兼容。
 export function withoutLegacySearch(message: SystemMessage): SystemMessage {

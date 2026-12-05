@@ -13,7 +13,8 @@ import type { RequestDetail } from "../src/requests/types";
 import type { Settings, SettingsSnapshot } from "../src/settings";
 import { CloudflareGrant } from "../src/cloudflare/cloudflare";
 import { CloudflareManagement } from "../src/cloudflare/cloudflare-management";
-import { TokenVault, sha256 } from "../src/mcp/crypto";
+import { TokenVault } from "../src/mcp/crypto";
+import { sha256Bytes } from "../src/shared/hash";
 import { modelEgressDiagnostics } from "../src/models";
 import { action, connect, event, input, reply, sendPrivate } from "./helpers";
 import { fakeRemote, login, TEST_STORE_KEY, adminEnv } from "./mcp-helpers";
@@ -723,7 +724,7 @@ describe("cloudflare management", () => {
           const body = new URLSearchParams(await req.text());
           if (body.get('grant_type') === 'authorization_code') {
             expect(body.get('redirect_uri')).toBe(begin.searchParams.get('redirect_uri'));
-            expect((await sha256(body.get('code_verifier')!)).toString('base64url')).toBe(begin.searchParams.get('code_challenge'));
+            expect(sha256Bytes(body.get('code_verifier')!).toString('base64url')).toBe(begin.searchParams.get('code_challenge'));
             return Response.json({token_type:'Bearer', access_token:target.token, refresh_token:'synthetic-refresh', expires_in:3600, scope:scopes});
           }
           expect(body.get('refresh_token')).toBe(refresh ? 'synthetic-rotated' : 'synthetic-refresh');

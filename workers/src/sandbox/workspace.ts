@@ -1,5 +1,6 @@
 import type { DirectoryBackupRecord } from "@cloudflare/sandbox";
-import { FILE_MAX_BYTES, sha256 } from "../media/model";
+import { FILE_MAX_BYTES } from "../media/model";
+import { sha256Hex } from "../shared/hash";
 import { classifyError } from "../shared/diagnostics";
 import { scopePrefix } from "../media/repository";
 import {
@@ -335,7 +336,7 @@ export class WorkspaceManager {
       for (const item of items) {
         const rel = relativeSandboxPath(item.path);
         const bytes = await this.deps.runtime.readOutBlob(rel);
-        if (bytes.byteLength !== item.bytes || await sha256(bytes) !== item.sha256) throw new Error("blob_corrupt");
+        if (bytes.byteLength !== item.bytes || sha256Hex(bytes) !== item.sha256) throw new Error("blob_corrupt");
         outputs.push(await this.deps.exportOutput(rel, bytes));
       }
       await this.deps.runtime.clearOut();
@@ -370,9 +371,9 @@ export class WorkspaceManager {
         return { status: "committed", result: await this.execute(input.operation) };
       }
       if (input.operation.kind === "writeBytes" && (!(input.operation.data instanceof Uint8Array) || input.operation.data.byteLength > FILE_MAX_BYTES)) throw new Error("too_large");
-      const digest = input.operation.kind === "writeBytes" ? await sha256(input.operation.data) : undefined;
-      const fingerprint = await sha256(JSON.stringify(input.operation.kind === "writeBytes"
-        ? { ...input.operation, data: digest } : input.operation)), key = `workspace:op:${await sha256(input.operationId)}`;
+      const digest = input.operation.kind === "writeBytes" ? sha256Hex(input.operation.data) : undefined;
+      const fingerprint = sha256Hex(JSON.stringify(input.operation.kind === "writeBytes"
+        ? { ...input.operation, data: digest } : input.operation)), key = `workspace:op:${sha256Hex(input.operationId)}`;
       const previous = this.loadOp(key);
       if (previous) {
         if (previous.fingerprint !== fingerprint) throw new Error("operation_conflict");
@@ -413,7 +414,7 @@ export class WorkspaceManager {
           ? await this.collectExecOutputs(rawResult)
           : rawResult;
         if (input.operation.kind === "exec" && "outputs" in result && result.outputs?.length) exportedOutputs = result.outputs;
-        const resultKey = `${await this.resultsPrefix()}/${await sha256(input.operationId)}`;
+        const resultKey = `${await this.resultsPrefix()}/${sha256Hex(input.operationId)}`;
         const encodedResult = JSON.stringify(result);
         const storedResult: OperationResultRef = new TextEncoder().encode(encodedResult).length <= 32768 ? { kind: "inline", value: result } : { kind: "r2", key: resultKey };
         if (storedResult.kind === "r2") await this.deps.bucket.put(resultKey, encodedResult, { httpMetadata: { contentType: "application/json" } });
