@@ -1004,13 +1004,15 @@
               <rect x="642" y="26" width="128" height="74" rx="8" class="ctx-seg-prefix"/>
               <text x="706" y="48" text-anchor="middle" class="ctx-t-title ctx-fill-accent">写者 epoch 校验</text>
               <text x="706" y="67" text-anchor="middle" class="ctx-t-sub">先校验再提交</text>
-              <text x="706" y="86" text-anchor="middle" class="ctx-t-mono ctx-fill-accent">opId 幂等回执</text>
+              <text x="706" y="86" text-anchor="middle" class="ctx-t-mono ctx-fill-accent">opId 幂等去重</text>
 
               <!-- Step 4: R2 Scratch Archive, Out Export & ObjectFiles -->
-              <path d="M 770 48 H 800" class="ctx-beam-exec" marker-end="url(#per-arr-exec)"/>
+              <path d="M 770 63 H 786" class="ctx-beam-exec"/>
+              <path d="M 786 63 V 46 H 800" class="ctx-beam-exec" marker-end="url(#per-arr-exec)"/>
               <circle class="loop-dot" r="2.8" fill="var(--loop-exec)">
-                <animateMotion dur="1.8s" begin="-0.5s" repeatCount="indefinite" path="M 770 48 H 800"/>
+                <animateMotion dur="1.8s" begin="-0.5s" repeatCount="indefinite" path="M 770 63 H 786 V 46 H 800"/>
               </circle>
+              <path d="M 786 63 V 89 H 800" class="ctx-pipe-muted" marker-end="url(#per-arr-in)"/>
 
               <rect x="804" y="26" width="144" height="40" rx="6" class="ctx-seg-dyn"/>
               <text x="876" y="43" text-anchor="middle" class="ctx-t-mono ctx-fill-amber">/scratch 归档</text>
@@ -1020,17 +1022,13 @@
               <text x="1031" y="43" text-anchor="middle" class="ctx-t-mono ctx-fill-exec">r2:// 永久对象</text>
               <text x="1031" y="57" text-anchor="middle" class="ctx-t-axis">ObjectFiles · 工作区隔离</text>
 
-              <path d="M 852 66 V 77 M 920 66 L 970 77" class="ctx-pipe-muted"/>
-              <path d="M 896 66 L 1054 77" class="ctx-pipe-amber"/>
+              <path d="M 910 66 L 1020 77" class="ctx-pipe-amber"/>
 
-              <rect x="804" y="78" width="122" height="22" rx="4" class="ctx-seg-win"/>
-              <text x="865" y="93" text-anchor="middle" class="ctx-t-mono ctx-fill-in">/out → r2://.tmp</text>
+              <rect x="804" y="78" width="170" height="22" rx="4" class="ctx-seg-win"/>
+              <text x="889" y="93" text-anchor="middle" class="ctx-t-mono ctx-fill-in">/out → r2://.tmp (7d)</text>
 
-              <rect x="932" y="78" width="84" height="22" rx="4" class="per-panel"/>
-              <text x="974" y="93" text-anchor="middle" class="ctx-t-mono">大回执 溢R2</text>
-
-              <rect x="1022" y="78" width="82" height="22" rx="4" class="per-tomb-pill"/>
-              <text x="1063" y="93" text-anchor="middle" class="ctx-t-axis ctx-fill-amber">旧归档 待GC</text>
+              <rect x="982" y="78" width="122" height="22" rx="4" class="per-tomb-pill"/>
+              <text x="1043" y="93" text-anchor="middle" class="ctx-t-axis ctx-fill-amber">旧归档 待GC</text>
 
               <!-- Bottom Divider -->
               <line x1="16" y1="134" x2="1104" y2="134" class="per-divider"/>
@@ -1050,7 +1048,7 @@
               <rect x="564" y="158" width="540" height="68" rx="10" class="per-panel"/>
               <text x="580" y="184" class="ctx-t-title ctx-fill-amber">自动到期清理与按需 GC · 24h 孤儿宽限</text>
               <text x="1088" y="184" text-anchor="end" class="ctx-t-mono">单次分页扫描 · 无状态</text>
-              <text x="580" y="206" class="ctx-t-sub">/scratch 48h DO 闹钟清理 · r2://.tmp/ 超 7 天按前缀回收 · 回执保留 30d</text>
+              <text x="580" y="206" class="ctx-t-sub">/scratch 48h DO 闹钟清理 · r2://.tmp/ 超 7 天按前缀回收</text>
             </svg>
           </div>
         </article>
