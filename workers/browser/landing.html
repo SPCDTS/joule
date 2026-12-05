@@ -1151,18 +1151,17 @@
           </svg>
         </article>
 
-        <!-- Card 3: Thread, Simplified Memory & Outbox -->
+        <!-- Card 3: Thread Storage CQRS Separation -->
         <article class="ctx-card">
           <div class="ctx-card-head">
-            <span class="ctx-kicker">03 / MEMORY &amp; THREAD · 会话隔离、零唤醒投影与防重放</span>
+            <span class="ctx-kicker">03 / THREAD · 会话存储 CQRS 读写分离</span>
             <div class="ctx-badges">
-              <span class="ctx-badge is-in"><i class="ctx-swatch"></i>异步投影</span>
-              <span class="ctx-badge is-accent"><i class="ctx-swatch"></i>写 / 送达</span>
-              <span class="ctx-badge is-joule"><i class="ctx-swatch"></i>异常禁重放</span>
+              <span class="ctx-badge is-in"><i class="ctx-swatch"></i>只读投影（Q）</span>
+              <span class="ctx-badge is-accent"><i class="ctx-swatch"></i>权威写入（C）</span>
             </div>
           </div>
 
-          <svg id="per-memory-svg" class="ctx-svg" viewBox="0 0 540 284" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="ThreadDO 会话隔离存储、RequestsDO 19 表零唤醒投影、管理台 CAS 直写与 Outbox 防重放图">
+          <svg id="per-memory-svg" class="ctx-svg" viewBox="0 0 540 284" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="ThreadDO 会话隔离权威存储与 RequestsDO 零唤醒只读投影的 CQRS 读写分离架构图">
             <defs>
               <marker id="mem-arr-in" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto">
                 <path d="M 0 1.2 L 9 5 L 0 8.8 z" class="loop-arr-in"/>
@@ -1170,92 +1169,55 @@
               <marker id="mem-arr-accent" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto">
                 <path d="M 0 1.2 L 9 5 L 0 8.8 z" class="loop-arr-wake"/>
               </marker>
-              <marker id="mem-arr-joule" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto">
-                <path d="M 0 1.2 L 9 5 L 0 8.8 z" class="ctx-fill-joule"/>
-              </marker>
-              <marker id="mem-arr-muted" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto">
-                <path d="M 0 1.2 L 9 5 L 0 8.8 z" class="dep-arr-fill"/>
-              </marker>
             </defs>
 
-            <!-- Top Left: ThreadDO SQLite Source -->
-            <rect x="16" y="14" width="206" height="148" rx="8" class="per-panel"/>
-            <text x="119" y="34" text-anchor="middle" class="ctx-t-title">ThreadDO · 按会话隔离</text>
+            <text x="16" y="20" class="ctx-t-axis">写端权威源（每会话独立 SQLite）</text>
+            <text x="316" y="20" class="ctx-t-axis">读端投影与管理台回写</text>
 
-            <rect x="24" y="44" width="190" height="32" rx="5" class="per-node"/>
-            <text x="34" y="64" class="ctx-t-mono">pi_* 对话</text>
-            <text x="206" y="64" text-anchor="end" class="ctx-t-sub">单事务续跑</text>
+            <!-- Left: ThreadDO Authoritative Write Store -->
+            <rect x="16" y="34" width="210" height="200" rx="8" class="per-panel"/>
+            <text x="121" y="58" text-anchor="middle" class="ctx-t-title">ThreadDO · 按会话隔离</text>
+            <text x="121" y="75" text-anchor="middle" class="ctx-t-axis">唯一权威数据源</text>
 
-            <rect x="24" y="82" width="190" height="32" rx="5" class="per-node"/>
-            <text x="34" y="102" class="ctx-t-mono">memories</text>
-            <text x="206" y="102" text-anchor="end" class="ctx-t-sub">hash 去重 · 墓碑</text>
+            <rect x="26" y="88" width="190" height="40" rx="6" class="per-node"/>
+            <text x="36" y="112" class="ctx-t-mono">对话历史</text>
+            <text x="206" y="112" text-anchor="end" class="ctx-t-sub">按轮事务续跑</text>
 
-            <rect x="24" y="120" width="190" height="32" rx="5" class="per-node"/>
-            <text x="34" y="140" class="ctx-t-mono">profile</text>
-            <text x="206" y="140" text-anchor="end" class="ctx-t-sub">≤4K · rev CAS</text>
+            <rect x="26" y="136" width="190" height="40" rx="6" class="per-node"/>
+            <text x="36" y="160" class="ctx-t-mono">长期记忆</text>
+            <text x="206" y="160" text-anchor="end" class="ctx-t-sub">去重 · 删留墓碑</text>
 
-            <!-- Top Right: CQRS Mirror & Direct CAS Write -->
-            <path d="M 222 60 C 266 60, 276 48, 320 48" class="ctx-beam-in" stroke-dasharray="4 3" marker-end="url(#mem-arr-in)"/>
+            <rect x="26" y="184" width="190" height="40" rx="6" class="per-node"/>
+            <text x="36" y="208" class="ctx-t-mono">用户画像</text>
+            <text x="206" y="208" text-anchor="end" class="ctx-t-sub">版本校验更新</text>
+
+            <!-- Top Right: Async Read Projection (Q) -->
+            <path d="M 226 82 H 312" class="ctx-beam-in" stroke-dasharray="4 3" marker-end="url(#mem-arr-in)"/>
             <circle class="loop-dot" r="2.8" fill="var(--loop-in)">
-              <animateMotion dur="2.4s" begin="-0.3s" repeatCount="indefinite" path="M 222 60 C 266 60, 276 48, 320 48"/>
+              <animateMotion dur="2.2s" begin="-0.3s" repeatCount="indefinite" path="M 226 82 H 312"/>
             </circle>
-            <path d="M 222 98 C 266 98, 276 76, 320 76" class="ctx-beam-in" stroke-dasharray="4 3" marker-end="url(#mem-arr-in)"/>
-            <circle class="loop-dot" r="2.8" fill="var(--loop-in)">
-              <animateMotion dur="2.6s" begin="-1.3s" repeatCount="indefinite" path="M 222 98 C 266 98, 276 76, 320 76"/>
-            </circle>
-            <text x="272" y="37" text-anchor="middle" class="ctx-t-mono ctx-fill-in">150ms 触发器</text>
-            <text x="282" y="105" text-anchor="middle" class="ctx-t-axis">19 表批推</text>
+            <text x="269" y="72" text-anchor="middle" class="ctx-t-mono ctx-fill-in">异步投影</text>
+            <text x="269" y="99" text-anchor="middle" class="ctx-t-axis">变更批推</text>
 
-            <rect x="324" y="14" width="200" height="90" rx="8" class="per-mirror"/>
-            <use href="#ico-moon" x="336" y="26" width="14" height="14" style="color:var(--loop-in)"/>
-            <text x="356" y="37" class="ctx-t-title ctx-fill-in">RequestsDO 副本</text>
-            <text x="424" y="61" text-anchor="middle" class="ctx-t-mono">view:thread / sub · 零唤醒</text>
-            <text x="424" y="83" text-anchor="middle" class="ctx-t-axis">30d/20k 元数据 · 7d/32 MiB 正文</text>
+            <rect x="316" y="34" width="208" height="94" rx="8" class="per-mirror"/>
+            <use href="#ico-moon" x="330" y="49" width="14" height="14" style="color:var(--loop-in)"/>
+            <text x="350" y="61" class="ctx-t-title ctx-fill-in">RequestsDO 只读副本</text>
+            <text x="420" y="86" text-anchor="middle" class="ctx-t-mono">管理台查询 · 零唤醒</text>
+            <text x="420" y="108" text-anchor="middle" class="ctx-t-sub">不唤醒休眠会话 DO</text>
 
-            <path d="M 324 138 H 226" class="per-beam-accent" marker-end="url(#mem-arr-accent)"/>
+            <!-- Bottom Right: Direct Command Write (C) -->
+            <path d="M 316 193 H 230" class="per-beam-accent" marker-end="url(#mem-arr-accent)"/>
             <circle class="loop-dot" r="2.8" fill="var(--accent)">
-              <animateMotion dur="2.2s" begin="-0.8s" repeatCount="indefinite" path="M 324 138 H 226"/>
+              <animateMotion dur="2.2s" begin="-1.1s" repeatCount="indefinite" path="M 316 193 H 230"/>
             </circle>
-            <text x="275" y="130" text-anchor="middle" class="ctx-t-mono ctx-fill-accent">写 / CAS</text>
+            <text x="273" y="183" text-anchor="middle" class="ctx-t-mono ctx-fill-accent">直写权威源</text>
 
-            <rect x="324" y="114" width="200" height="48" rx="8" class="ctx-seg-prefix"/>
-            <text x="424" y="135" text-anchor="middle" class="ctx-t-title ctx-fill-accent">管理台写 · 凭据硬拦截</text>
-            <text x="424" y="152" text-anchor="middle" class="ctx-t-axis">写入直达 ThreadDO 再刷副本</text>
+            <rect x="316" y="152" width="208" height="82" rx="8" class="ctx-seg-prefix"/>
+            <text x="420" y="178" text-anchor="middle" class="ctx-t-title ctx-fill-accent">管理台直写（C）</text>
+            <text x="420" y="199" text-anchor="middle" class="ctx-t-mono">凭据拦截 · CAS 校验</text>
+            <text x="420" y="219" text-anchor="middle" class="ctx-t-axis">写完触发异步刷新副本</text>
 
-            <!-- Divider -->
-            <line x1="16" y1="178" x2="524" y2="178" class="per-divider"/>
-
-            <!-- Bottom: Outbox No-Replay Ledger -->
-            <rect x="16" y="196" width="114" height="38" rx="6" class="per-node"/>
-            <text x="73" y="219" text-anchor="middle" class="ctx-t-sub">先写 Outbox</text>
-
-            <path d="M 130 215 H 160" class="ctx-pipe-muted" marker-end="url(#mem-arr-muted)"/>
-            <circle class="loop-dot" r="2.8" fill="var(--muted)">
-              <animateMotion dur="1.7s" begin="-0.4s" repeatCount="indefinite" path="M 130 215 H 160"/>
-            </circle>
-
-            <rect x="164" y="196" width="118" height="38" rx="6" class="per-node"/>
-            <text x="223" y="219" text-anchor="middle" class="ctx-t-sub">发 QQ / 邮件</text>
-
-            <path d="M 282 210 C 314 198, 326 198, 348 198" class="per-beam-accent" marker-end="url(#mem-arr-accent)"/>
-            <circle class="loop-dot" r="2.8" fill="var(--accent)">
-              <animateMotion dur="2.1s" begin="-1.0s" repeatCount="indefinite" path="M 282 210 C 314 198, 326 198, 348 198"/>
-            </circle>
-            <path d="M 282 220 C 314 234, 326 234, 348 234" class="per-err-line" marker-end="url(#mem-arr-joule)"/>
-            <circle class="loop-dot" r="2.8" fill="var(--joule)">
-              <animateMotion dur="2.5s" begin="-1.6s" repeatCount="indefinite" path="M 282 220 C 314 234, 326 234, 348 234"/>
-            </circle>
-
-            <rect x="352" y="186" width="110" height="24" rx="5" class="ctx-seg-prefix"/>
-            <text x="407" y="202" text-anchor="middle" class="ctx-t-mono ctx-fill-accent">送达 sent ✓</text>
-
-            <rect x="352" y="222" width="110" height="24" rx="5" class="per-err-pill"/>
-            <text x="407" y="238" text-anchor="middle" class="ctx-t-mono ctx-fill-joule">断连 unknown</text>
-
-            <line x1="470" y1="220" x2="470" y2="248" class="per-wall"/>
-            <text x="478" y="238" class="ctx-t-mono ctx-fill-joule">禁重放</text>
-
-            <text x="270" y="268" text-anchor="middle" class="ctx-t-axis">遗忘触发画像重算 · SubagentDO 结束 14 天自动 deleteAll()</text>
+            <text x="270" y="266" text-anchor="middle" class="ctx-t-axis">查询走只读投影不唤醒会话 · 写入直达 ThreadDO 保证强一致</text>
           </svg>
         </article>
       </div>
