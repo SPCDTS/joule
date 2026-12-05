@@ -1057,17 +1057,17 @@
           </div>
         </article>
 
-        <!-- Card 2: Skill Publish CAS & Encrypted State -->
+        <!-- Card 2: Skill Code (RegistryDO) & Encrypted Runtime State (R2) -->
         <article class="ctx-card">
           <div class="ctx-card-head">
-            <span class="ctx-kicker">02 / SKILL · 双版本 CAS 发布与静态加密运行态</span>
+            <span class="ctx-kicker">02 / SKILL · 技能代码与加密登录态分离持久化</span>
             <div class="ctx-badges">
-              <span class="ctx-badge is-accent"><i class="ctx-swatch"></i>CAS / 加密态</span>
-              <span class="ctx-badge is-amber"><i class="ctx-swatch"></i>临时出口</span>
+              <span class="ctx-badge is-accent"><i class="ctx-swatch"></i>代码发布 / 加密态</span>
+              <span class="ctx-badge is-amber"><i class="ctx-swatch"></i>临时导出</span>
             </div>
           </div>
 
-          <svg id="per-skill-svg" class="ctx-svg" viewBox="0 0 540 284" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Skill 双版本 CAS 发布、群授权隔离与静态加密运行时闭环图">
+          <svg id="per-skill-svg" class="ctx-svg" viewBox="0 0 540 284" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Skill 技能代码存入 RegistryDO 按会话授权、登录态 AES-GCM 加密存 R2 并在隔离容器按需解密回写流程图">
             <defs>
               <marker id="sk-arr-accent" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto">
                 <path d="M 0 1.2 L 9 5 L 0 8.8 z" class="loop-arr-wake"/>
@@ -1077,84 +1077,77 @@
               </marker>
             </defs>
 
-            <!-- Top Half: Publish CAS & Group Grants -->
-            <rect x="16" y="20" width="118" height="58" rx="8" class="per-node"/>
-            <text x="75" y="44" text-anchor="middle" class="ctx-t-title">/scratch 编写</text>
-            <text x="75" y="63" text-anchor="middle" class="ctx-t-sub">锁 hash + rev</text>
+            <!-- Top Half: Skill Code in RegistryDO -->
+            <text x="16" y="18" class="ctx-t-axis">① 技能代码 · 存 RegistryDO</text>
 
-            <path d="M 134 49 H 180" class="per-beam-accent" marker-end="url(#sk-arr-accent)"/>
+            <rect x="16" y="30" width="112" height="58" rx="8" class="per-node"/>
+            <text x="72" y="54" text-anchor="middle" class="ctx-t-title">/scratch 草稿</text>
+            <text x="72" y="73" text-anchor="middle" class="ctx-t-sub">编写与自检</text>
+
+            <path d="M 128 59 H 180" class="per-beam-accent" marker-end="url(#sk-arr-accent)"/>
             <circle class="loop-dot" r="2.8" fill="var(--accent)">
-              <animateMotion dur="2.0s" begin="-0.4s" repeatCount="indefinite" path="M 134 49 H 180"/>
+              <animateMotion dur="2.0s" begin="-0.4s" repeatCount="indefinite" path="M 128 59 H 180"/>
             </circle>
-            <text x="157" y="41" text-anchor="middle" class="ctx-t-mono ctx-fill-accent">CAS</text>
+            <text x="155" y="50" text-anchor="middle" class="ctx-t-mono ctx-fill-accent">CAS 发布</text>
 
-            <rect x="184" y="14" width="164" height="70" rx="8" class="ctx-seg-prefix"/>
-            <text x="266" y="35" text-anchor="middle" class="ctx-t-title ctx-fill-accent">RegistryDO</text>
-            <text x="266" y="53" text-anchor="middle" class="ctx-t-mono">skills ≤256K+512K</text>
-            <text x="266" y="70" text-anchor="middle" class="ctx-t-sub">UUID 修订 · 删留墓碑</text>
+            <rect x="184" y="26" width="158" height="66" rx="8" class="ctx-seg-prefix"/>
+            <text x="263" y="47" text-anchor="middle" class="ctx-t-title ctx-fill-accent">RegistryDO</text>
+            <text x="263" y="64" text-anchor="middle" class="ctx-t-mono">技能代码与版本</text>
+            <text x="263" y="80" text-anchor="middle" class="ctx-t-sub">原子更新 · 删留墓碑</text>
 
-            <path d="M 348 49 H 392" class="per-beam-accent" marker-end="url(#sk-arr-accent)"/>
+            <path d="M 342 59 H 394" class="per-beam-accent" marker-end="url(#sk-arr-accent)"/>
             <circle class="loop-dot" r="2.8" fill="var(--accent)">
-              <animateMotion dur="2.0s" begin="-1.1s" repeatCount="indefinite" path="M 348 49 H 392"/>
+              <animateMotion dur="2.0s" begin="-1.1s" repeatCount="indefinite" path="M 342 59 H 394"/>
             </circle>
-            <text x="370" y="41" text-anchor="middle" class="ctx-t-mono ctx-fill-accent">授权</text>
+            <text x="368" y="50" text-anchor="middle" class="ctx-t-mono ctx-fill-accent">会话授权</text>
 
-            <rect x="396" y="20" width="128" height="58" rx="8" class="ctx-seg-prefix"/>
-            <text x="460" y="44" text-anchor="middle" class="ctx-t-title">≤64 信任群</text>
-            <text x="460" y="63" text-anchor="middle" class="ctx-t-sub">子任务验 UUID</text>
+            <rect x="398" y="30" width="126" height="58" rx="8" class="ctx-seg-prefix"/>
+            <text x="461" y="54" text-anchor="middle" class="ctx-t-title">已授权会话</text>
+            <text x="461" y="73" text-anchor="middle" class="ctx-t-sub">撤权立即失效</text>
 
-            <text x="270" y="102" text-anchor="middle" class="ctx-t-axis">目录 60s TTL · read_skill 直读 · 撤权后旧子任务永不复活</text>
+            <text x="270" y="109" text-anchor="middle" class="ctx-t-axis">主/子任务按会话核验授权 · 撤权后旧子任务不再执行</text>
 
             <!-- Divider -->
-            <line x1="16" y1="118" x2="524" y2="118" class="per-divider"/>
-            <text x="270" y="135" text-anchor="middle" class="ctx-t-axis">高敏登录态（Cookie / Token）与代码隔离</text>
+            <line x1="16" y1="124" x2="524" y2="124" class="per-divider"/>
+            <text x="16" y="142" class="ctx-t-axis">② 登录态（Cookie / Token）· AES-GCM 加密存 R2</text>
 
-            <!-- Bottom Half: Encrypted Runtime State -->
-            <rect x="16" y="148" width="198" height="88" rx="8" class="per-panel"/>
-            <text x="115" y="167" text-anchor="middle" class="ctx-t-title">R2 静态密文帧</text>
-
-            <rect x="24" y="176" width="46" height="24" rx="4" class="per-node"/>
-            <text x="47" y="192" text-anchor="middle" class="ctx-t-mono">CSENC1</text>
-            <rect x="72" y="176" width="24" height="24" rx="4" class="per-node"/>
-            <text x="84" y="192" text-anchor="middle" class="ctx-t-mono">IV</text>
-            <rect x="98" y="176" width="70" height="24" rx="4" class="ctx-seg-prefix"/>
-            <text x="133" y="192" text-anchor="middle" class="ctx-t-mono ctx-fill-accent">AES-GCM</text>
-            <rect x="170" y="176" width="36" height="24" rx="4" class="per-node"/>
-            <text x="188" y="192" text-anchor="middle" class="ctx-t-mono">Tag</text>
-
-            <text x="115" y="220" text-anchor="middle" class="ctx-t-axis">AAD 绑定 skill+hash · 0o600 直传</text>
+            <!-- Bottom Half: Encrypted Runtime State in R2 -->
+            <rect x="16" y="154" width="166" height="92" rx="8" class="ctx-seg-prefix"/>
+            <text x="99" y="181" text-anchor="middle" class="ctx-t-title ctx-fill-accent">R2 加密存储</text>
+            <text x="99" y="202" text-anchor="middle" class="ctx-t-mono">AES-GCM 密文</text>
+            <text x="99" y="223" text-anchor="middle" class="ctx-t-sub">与技能代码完全隔离</text>
 
             <!-- Bidirectional Sync -->
-            <path d="M 216 168 H 280" class="per-beam-accent" marker-end="url(#sk-arr-accent)"/>
+            <path d="M 184 178 H 264" class="per-beam-accent" marker-end="url(#sk-arr-accent)"/>
             <circle class="loop-dot" r="2.8" fill="var(--accent)">
-              <animateMotion dur="2.2s" begin="-0.6s" repeatCount="indefinite" path="M 216 168 H 280"/>
+              <animateMotion dur="2.2s" begin="-0.6s" repeatCount="indefinite" path="M 184 178 H 264"/>
             </circle>
-            <text x="248" y="160" text-anchor="middle" class="ctx-t-sub ctx-fill-accent">冷启解密</text>
-            <text x="248" y="194" text-anchor="middle" class="ctx-t-axis">串行 ≤4</text>
-            <path d="M 282 214 H 218" class="per-beam-accent" marker-end="url(#sk-arr-accent)"/>
+            <text x="224" y="170" text-anchor="middle" class="ctx-t-sub ctx-fill-accent">冷启解密</text>
+
+            <path d="M 264 224 H 184" class="per-beam-accent" marker-end="url(#sk-arr-accent)"/>
             <circle class="loop-dot" r="2.8" fill="var(--accent)">
-              <animateMotion dur="2.2s" begin="-1.4s" repeatCount="indefinite" path="M 282 214 H 218"/>
+              <animateMotion dur="2.2s" begin="-1.4s" repeatCount="indefinite" path="M 264 224 H 184"/>
             </circle>
-            <text x="248" y="230" text-anchor="middle" class="ctx-t-sub ctx-fill-accent">加密提交</text>
+            <text x="224" y="240" text-anchor="middle" class="ctx-t-sub ctx-fill-accent">结束加密回写</text>
 
             <!-- skill-state Container -->
-            <rect x="284" y="148" width="154" height="88" rx="8" class="per-ephemeral"/>
-            <rect x="292" y="156" width="138" height="21" rx="4" class="per-node"/>
-            <text x="361" y="170" text-anchor="middle" class="ctx-t-mono">/opt/skill 只读</text>
-            <rect x="292" y="181" width="138" height="21" rx="4" class="ctx-seg-prefix"/>
-            <text x="361" y="195" text-anchor="middle" class="ctx-t-mono ctx-fill-accent">/opt/skill-state</text>
-            <rect x="292" y="206" width="138" height="21" rx="4" class="ctx-seg-dyn"/>
-            <text x="361" y="220" text-anchor="middle" class="ctx-t-mono ctx-fill-amber">/opt/skill-out</text>
+            <rect x="268" y="154" width="170" height="92" rx="8" class="per-ephemeral"/>
+            <rect x="276" y="162" width="154" height="22" rx="4" class="per-node"/>
+            <text x="353" y="177" text-anchor="middle" class="ctx-t-mono">/opt/skill 只读代码</text>
+            <rect x="276" y="189" width="154" height="22" rx="4" class="ctx-seg-prefix"/>
+            <text x="353" y="204" text-anchor="middle" class="ctx-t-mono ctx-fill-accent">/opt/skill-state 状态</text>
+            <rect x="276" y="216" width="154" height="22" rx="4" class="ctx-seg-dyn"/>
+            <text x="353" y="231" text-anchor="middle" class="ctx-t-mono ctx-fill-amber">/opt/skill-out 导出</text>
 
-            <path d="M 438 216 H 460" class="ctx-beam-amber" marker-end="url(#sk-arr-amber)"/>
+            <path d="M 438 227 H 460" class="ctx-beam-amber" marker-end="url(#sk-arr-amber)"/>
             <circle class="loop-dot" r="2.8" fill="var(--amber)">
-              <animateMotion dur="1.6s" begin="-0.8s" repeatCount="indefinite" path="M 438 216 H 460"/>
+              <animateMotion dur="1.6s" begin="-0.8s" repeatCount="indefinite" path="M 438 227 H 460"/>
             </circle>
-            <rect x="464" y="196" width="60" height="40" rx="6" class="ctx-spill-box"/>
-            <text x="494" y="213" text-anchor="middle" class="ctx-t-mono">r2://</text>
-            <text x="494" y="227" text-anchor="middle" class="ctx-t-mono">.tmp</text>
+            <rect x="464" y="207" width="60" height="40" rx="6" class="ctx-spill-box"/>
+            <text x="494" y="224" text-anchor="middle" class="ctx-t-mono">r2://</text>
+            <text x="494" y="238" text-anchor="middle" class="ctx-t-mono">.tmp</text>
 
-            <text x="270" y="266" text-anchor="middle" class="ctx-t-axis">仅留 3 版清单 · 淘汰即删孤儿密文 · 异常销毁不提交</text>
+            <text x="270" y="270" text-anchor="middle" class="ctx-t-axis">保留最近 3 版密文 · 异常销毁不回写 · 导出 7 天清理</text>
           </svg>
         </article>
 
