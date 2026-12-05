@@ -1,10 +1,10 @@
-import "./ui-sdk-core";
 import { readToken } from "./api";
 import { initApp } from "./app";
 import { consoleView, cs, initConsole } from "./console";
 import { ensureModels, ensureOperations } from "./lazy";
 import { initLive } from "./live";
 import { initManagement, selectManagementSubtab } from "./management";
+import { parseNavHash } from "./nav-state";
 
 const hashQuery = new URLSearchParams(location.hash.slice(1));
 const hasOutlookCallback = hashQuery.has("state") && (hashQuery.has("code") || hashQuery.has("error"));
@@ -25,6 +25,12 @@ initManagement();
 if (hasCloudflareCallback || hasMcpHash) {
   cs.view = "models";
   selectManagementSubtab("models", "models-mcp");
+} else if (!hasOutlookCallback) {
+  const initialNav = parseNavHash(location.hash);
+  if (initialNav) {
+    cs.view = initialNav.view;
+    if (initialNav.subtab) selectManagementSubtab(initialNav.view, initialNav.subtab);
+  }
 }
 
 void initApp().then(async () => {

@@ -22,8 +22,11 @@ function createLazy<T>(load: () => Promise<T>, init?: (mod: T) => void): () => P
   };
 }
 
+export const ensureUiCore = createLazy(() => import("./ui-sdk-core"));
+
 export const ensureChat = createLazy(
   () => Promise.all([
+    import("./ui-sdk-core"),
     import("./ui-sdk-chat"),
     import("./chat-navigation"),
     import("./trace"),
@@ -32,7 +35,7 @@ export const ensureChat = createLazy(
     import("./sessions"),
     import("./subagent-chat"),
   ]),
-  ([, , , ctx, , sessions]) => {
+  ([, , , , ctx, , sessions]) => {
     ctx.initContextMonitor?.();
     sessions.initSessions?.();
   },
@@ -47,13 +50,14 @@ export const ensureExecutions = createLazy(
 
 export const ensureModels = createLazy(
   () => Promise.all([
+    import("./ui-sdk-core"),
     import("./ui-sdk-tabs"),
     import("./mcp"),
     import("./cua-grants"),
     import("./mcp-servers"),
     import("./cloudflare"),
   ]),
-  ([, mcp, cua, mcpServers, cf]) => {
+  ([, , mcp, cua, mcpServers, cf]) => {
     mcp.initMcp?.();
     cua.initCuaGrants?.();
     mcpServers.initMcpServers?.();
@@ -63,12 +67,13 @@ export const ensureModels = createLazy(
 
 export const ensureMemory = createLazy(
   () => Promise.all([
+    import("./ui-sdk-core"),
     import("./ui-sdk-tabs"),
     import("./memory"),
     import("./skill-runtime"),
     import("./access"),
   ]),
-  ([, mem, sr, access]) => {
+  ([, , mem, sr, access]) => {
     mem.initMemory?.();
     sr.initSkillRuntime?.();
     access.initAccess?.();
@@ -77,19 +82,20 @@ export const ensureMemory = createLazy(
 
 export const ensureOperations = createLazy(
   () => Promise.all([
+    import("./ui-sdk-core"),
     import("./ui-sdk-tabs"),
     import("./github"),
     import("./mail"),
     import("./outlook"),
   ]),
-  ([, , mail]) => {
+  ([, , , mail]) => {
     mail.initMail?.();
   },
 );
 
 export const ensureAccess = createLazy(
-  () => Promise.all([import("./ui-sdk-tabs"), import("./access")]),
-  ([, access]) => {
+  () => Promise.all([import("./ui-sdk-core"), import("./ui-sdk-tabs"), import("./access")]),
+  ([, , access]) => {
     access.initAccess?.();
   },
 );
@@ -127,6 +133,7 @@ export function scheduleIdlePrefetch(): void {
   const conn = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection;
   if (conn?.saveData) return;
   const warm = () => {
+    void ensureUiCore().catch(() => {});
     void ensureChat().catch(() => {});
     void ensureExecutions().catch(() => {});
   };

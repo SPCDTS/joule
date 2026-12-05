@@ -259,3 +259,99 @@ test('深链 #mcp-server 与 #cloudflare 正确切换至 models 视图且不重�
   assert.equal(mods.readToken(), 'new-token');
   assert.equal(el('login').hidden, true);
 });
+
+test('URL hash 状态持久化 (#v=...)、未升级 ui-button 原生点击兜底与全局快捷键生效且不劫持输入框', async t => {
+  globalThis.ResizeObserver = globalThis.IntersectionObserver = class { observe() {} disconnect() {} };
+  t.after(() => {
+    delete globalThis.ResizeObserver; delete globalThis.IntersectionObserver;
+    delete globalThis.history; delete globalThis.location;
+  });
+
+  const page = mountDom(ADMIN_PAGE_HTML, { token: 'synthetic-admin-nav' });
+  const el = id => page.document.getElementById(id);
+  const locationState = { pathname: '/admin/', search: '', hash: '#v=models/models-mcp', host: 'example.test' };
+  globalThis.location = locationState;
+  const historyCalls = [];
+  globalThis.history = {
+    pushState(_s, _t, url) {
+      historyCalls.push({ kind: 'push', url });
+      const idx = url.indexOf('#');
+      locationState.hash = idx >= 0 ? url.slice(idx) : '';
+    },
+    replaceState(_s, _t, url) {
+      historyCalls.push({ kind: 'replace', url });
+      const idx = url.indexOf('#');
+      locationState.hash = idx >= 0 ? url.slice(idx) : '';
+    },
+  };
+
+  t.mock.method(globalThis, 'fetch', async path => {
+    if (path === '/admin/mcp/servers') return Response.json({ revision: 'rev-1', servers: [] });
+    if (path === '/admin/mcp') return Response.json({ threads: [] });
+    if (path === '/admin/mcp/approvals') return Response.json({ approvals: [] });
+    if (path === '/admin/overview') return Response.json({ commit: 'test', bridge: { connected: true, ignored: 0 }, model: { unavailable: 'test' }, threads: [], sendRules: [], mcp: [], configured: {}, schedule: { active: 0, paused: 0 }, events: { held: 0 } });
+    if (path === '/admin/health') return Response.json({ overall: 'ready', sampledAt: 1, commit: 'test', components: { worker: 'ready', bridge: 'ready', model: 'ready', requests: 'ready', r2: 'ready', events: 'ready', schedule: 'ready', sandbox: 'ready', mcp: 'ready' }, alerts: null, requests: null, r2: null });
+    return new Promise(() => {});
+  });
+
+  const mods = await bundleModule({
+    contents: `
+      import './browser/main.ts';
+      export { cs, consoleView } from './browser/console.ts';
+      export { isSpecialHash, syncNavHash } from './browser/nav-state.ts';
+    `,
+  });
+  await page.settle(20);
+
+  // 1) 启动恢复 #v=models/models-mcp，且 startConsole() 不覆盖子标签 hash。
+  assert.equal(mods.cs.view, 'models');
+  assert.equal(locationState.hash, '#v=models/models-mcp');
+  assert.equal(el('mcp-section').closest('ui-tabs-panel').hidden, false);
+
+  // 2) popstate / hashchange 与 consoleView 正常同步 hash，特殊深链 hash 不被 syncNavHash 覆盖。
+  locationState.hash = '#v=operations/ops-events';
+  page.window.dispatchEvent(new page.window.Event('hashchange'));
+  await page.settle(15);
+  assert.equal(mods.cs.view, 'operations');
+
+  mods.consoleView('usage');
+  await page.settle(10);
+  assert.equal(locationState.hash, '');
+
+  locationState.hash = '#mcp-server=demo';
+  assert.equal(mods.isSpecialHash(locationState.hash), true);
+  mods.syncNavHash('executions');
+  assert.equal(locationState.hash, '#mcp-server=demo');
+  locationState.hash = '';
+
+  // 3) 全局快捷键：? 开关帮助框，1-8 切视图；焦点在输入框时不劫持按键。
+  const dispatchKey = (target, key) => {
+    const ev = new page.window.Event('keydown', { bubbles: true, cancelable: true });
+    ev.key = key;
+    target.dispatchEvent(ev);
+  };
+  dispatchKey(page.document.body, '?');
+  assert.equal(el('shortcuts-dialog').open, true);
+  dispatchKey(page.document.body, '?');
+  assert.equal(el('shortcuts-dialog').open, false);
+
+  dispatchKey(page.document.body, '4');
+  await page.settle(10);
+  assert.equal(mods.cs.view, 'models');
+  assert.match(locationState.hash, /^#v=models/);
+
+  dispatchKey(el('req-thread'), '1');
+  await page.settle(5);
+  assert.equal(mods.cs.view, 'models');
+
+  // 4) ui-button 尚未升级时，原生 <button class="nav-btn"> click 兜底可切视图。
+  const origGet = globalThis.customElements.get.bind(globalThis.customElements);
+  globalThis.customElements.get = name => (name === 'ui-button' ? undefined : origGet(name));
+  try {
+    await page.click(page.document.querySelector('.nav-btn[data-view="executions"]'));
+  } finally {
+    globalThis.customElements.get = origGet;
+  }
+  assert.equal(mods.cs.view, 'executions');
+  assert.equal(locationState.hash, '#v=executions');
+});
