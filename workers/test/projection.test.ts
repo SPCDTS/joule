@@ -67,11 +67,11 @@ describe("admin projection sync", () => {
     expect(error).toContain("view_sync_failed");
     expect(await runInDurableObject(owner,(_instance,state)=>state.storage.sql.exec("SELECT 1 FROM admin_projection_changes").toArray().length)).toBeGreaterThan(0);
     fail.mockRestore();await evictDurableObject(owner);await runDurableObjectAlarm(owner);
-    await expect.poll(async()=>{try{return(await view.memoryView("owner","需要同步")).memories.length;}catch{return 0;}}).toBe(1);
+    await expect.poll(async()=>{try{return(await view.memoryList("owner",{query:"需要同步",status:"active"})).items.length;}catch{return 0;}}).toBe(1);
     await runInDurableObject(owner,(_instance,state)=>state.storage.sql.exec("UPDATE memories SET text='已经更新的记忆' WHERE id=1").toArray());
     await owner.syncAdminView("owner");
-    expect((await view.memoryView("owner","需要同步")).memories).toEqual([]);
-    expect((await view.memoryView("owner","已经更新")).memories).toHaveLength(1);
+    expect((await view.memoryList("owner",{query:"需要同步",status:"active"})).items).toEqual([]);
+    expect((await view.memoryList("owner",{query:"已经更新",status:"active"})).items).toHaveLength(1);
     await runInDurableObject(owner,(_instance,state)=>state.storage.sql.exec("DELETE FROM memories WHERE id=1").toArray());
     await owner.syncAdminView("owner");expect((await view.memoryList("owner",{})).items).toEqual([]);
   });

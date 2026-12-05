@@ -7,7 +7,7 @@ import { RegistryDO } from "../src/registry";
 import { nativeSandboxClient, type NativeContainer, type NativeFiles } from "../src/sandbox/native";
 import { SandboxDO } from "../src/sandbox/do";
 import { SandboxTasks, SANDBOX_TASK_SCHEMA, type SandboxSubject } from "../src/sandbox/task-access";
-import { sha256 } from "../src/media/model";
+import { sha256Hex } from "../src/shared/hash";
 import { MCP_CATALOG_SCHEMA, makeCatalog, restoreCatalog, saveCatalog } from "../src/mcp/catalog";
 import { MCP_CONFIG } from "../src/mcp/config";
 import { serverDigest } from "../src/mcp/names";
@@ -109,7 +109,7 @@ describe("sandbox native files and container", () => {
     });
     it("readSkillDir 返回有效技能包并透传全部 6 类 Skill 校验错误码", async () => {
       const f = fixture();
-      const hash = await sha256("hello");
+      const hash = sha256Hex("hello");
       f.result({ packageHash: hash, files: [{ path: "SKILL.md", bytes: 5, sha256: hash, text: "hello" }] });
       await expect(f.client.readSkillDir!("/scratch/skills/demo")).resolves.toMatchObject({ packageHash: hash });
       for (const code of ["skill_markdown_missing", "skill_too_many_files", "skill_too_large", "file_too_large", "files_too_large", "skill_binary_file"]) {

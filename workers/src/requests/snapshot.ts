@@ -1,5 +1,6 @@
 import type { Context, Message, AssistantMessage } from "@earendil-works/pi-ai";
 import { normalizeContext, getCurrentSystemPrompt, getCurrentTools } from "@earendil-works/pi-ai/utils/transcript";
+import { fnv1a32 } from "../shared/hash";
 import { containsSecret, redactInPlace } from "../shared/redact";
 import { htmlToText } from "../tools/web-page";
 
@@ -107,9 +108,10 @@ export function snapshot(input: Context, origin?: ContextOrigin): ContextSnapsho
   const totals = emptyTotals();
   totals.system = system.length;
   const fingerprintClean = (clean: string) => {
-    let a = 2166136261, b = 5381;
-    for (let i = 0; i < clean.length; i++) { a = Math.imul(a ^ clean.charCodeAt(i), 16777619); b = Math.imul(b, 33) ^ clean.charCodeAt(i); }
-    return (a >>> 0).toString(16) + (b >>> 0).toString(16) + ":" + clean.length;
+    const a = fnv1a32(clean);
+    let b = 5381;
+    for (let i = 0; i < clean.length; i++) b = Math.imul(b, 33) ^ clean.charCodeAt(i);
+    return a.toString(16) + (b >>> 0).toString(16) + ":" + clean.length;
   };
   const items: ContextItem[] = [{ id: "system", key: "system:" + fingerprintClean(cleanSystem), category: "system", chars: system.length,
     label: "系统提示", images: 0, bodyAvailable: true, truncated: systemPart.truncated }];

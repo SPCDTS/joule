@@ -13,7 +13,7 @@ import { createRegistry, defineExtension, defineTool, GenerationTask, Harness, h
 import { DurableObjectSqliteDatabase, openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import type { MutableModels } from "@earendil-works/pi-ai/models";
 import type { Env } from "../env";
-import { ModelAlarm, loadProviderCatalogs, modelChange, openModels, planSwitchCompaction, remoteCredentials, sameSelection, selectionFromAgent, usesDynamicCatalog, type ProviderCatalogs } from "../models";
+import { ModelAlarm, compactAndSwitchModel, loadProviderCatalogs, modelChange, openModels, planSwitchCompaction, remoteCredentials, sameSelection, selectionFromAgent, usesDynamicCatalog, type ProviderCatalogs } from "../models";
 import type { ModelSelection } from "../settings";
 import { captureModels } from "../requests/capture";
 import { requestTrace } from "../requests/trace";
@@ -25,6 +25,7 @@ import { formatBeijingTime } from "../memory/time";
 import { appendTurnContext, PI_SAFETY_RULE, WEB_RULE } from "../prompt";
 import { stripProviderMarkup } from "../send-clean";
 import { logDiag } from "../shared/diagnostics";
+import { wakeBy as wakeAlarmBy } from "../shared/alarm";
 import { createSubagentCapabilityHost, installDelegatedCapabilities } from "../mcp/delegated";
 import { RETENTION_MS, subagentName, type SubagentMeta, type SubagentStart, type SubagentState } from "./model";
 import { responseDescription, shortSummary, subagentActivity, SUBAGENT_PROGRESS_RULE } from "./activity";
@@ -306,9 +307,8 @@ export class SubagentDO extends DurableObject<Env> {
     this.initialized = undefined;
   }
 
-  private async wakeBy(at: number): Promise<void> {
-    const current = await this.ctx.storage.getAlarm();
-    if (current === null || current > at) await this.ctx.storage.setAlarm(at);
+  private wakeBy(at: number): Promise<void> {
+    return wakeAlarmBy(this.ctx.storage, at);
   }
 
   private kick(): void {
@@ -382,26 +382,6 @@ export class SubagentDO extends DurableObject<Env> {
     return true;
   }
 
-  private async runSwitchCompact(runtime: Runtime, keepRecentTokens: number): Promise<"compacted" | "noop" | "failed"> {
-    runtime.switchCompactKeepTokens = keepRecentTokens;
-    runtime.clearTraceBinding();
-    try {
-      const task = await withTraceInput(`compact:${crypto.randomUUID()}`, () => runtime.root.compact(undefined, context));
-      const done = await runtime.harness.waitForTask(task, context);
-      if (done.state.status === "terminal" && done.state.outcome.status === "completed") {
-        const subId = done.state.outcome.result.submissionId;
-        if (subId !== undefined) {
-          await (await runtime.harness.submission(subId, context))?.wait(context);
-          return "compacted";
-        }
-        return "noop";
-      }
-      return "failed";
-    } finally {
-      runtime.switchCompactKeepTokens = undefined;
-    }
-  }
-
   private async switchModel(runtime: Runtime, next: ModelSelection, meta: SubagentMeta): Promise<void> {
     if (usesDynamicCatalog(next.provider)) await this.refreshCatalogs();
     else if (usesDynamicCatalog(runtime.selection.provider)) await this.refreshCatalogs().catch(() => {});
@@ -414,19 +394,14 @@ export class SubagentDO extends DurableObject<Env> {
       runtime.selection = next;
       return;
     }
-    const callable = async (s: ModelSelection) =>
-      Boolean(runtime.models.getModel(s.provider, s.id)) && Boolean(await runtime.models.checkAuth(s.provider).catch(() => false));
-    let settled = false;
-    if (await callable(runtime.selection)) {
-      try { settled = (await this.runSwitchCompact(runtime, plan.keepRecentTokens)) !== "failed"; }
-      catch (error) { logDiag(this.env, this.ctx, { level: "warn", event: "subagent_switch_compact_failed", thread: meta.parent, actor: meta.id, error }); }
-    }
-    await runtime.root.configure(modelChange(next), context);
-    runtime.selection = next;
-    if (!settled && await callable(next)) {
-      try { await this.runSwitchCompact(runtime, plan.keepRecentTokens); }
-      catch (error) { logDiag(this.env, this.ctx, { level: "warn", event: "subagent_switch_fallback_compact_failed", thread: meta.parent, actor: meta.id, error }); }
-    }
+    await compactAndSwitchModel(runtime, () => runtime.models, next, plan.keepRecentTokens, {
+      onPrimaryFailed: (_from, _to, error) => {
+        if (error !== undefined) logDiag(this.env, this.ctx, { level: "warn", event: "subagent_switch_compact_failed", thread: meta.parent, actor: meta.id, error });
+      },
+      onFallbackFailed: error => {
+        logDiag(this.env, this.ctx, { level: "warn", event: "subagent_switch_fallback_compact_failed", thread: meta.parent, actor: meta.id, error });
+      },
+    });
   }
 
   private async answer(row: InboxRow): Promise<void> {

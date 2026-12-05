@@ -1,4 +1,5 @@
 import type { Env } from "../env";
+import { fnv1a32 } from "./hash";
 import { containsSecret } from "./redact";
 
 export type DiagLevel = "warn" | "error";
@@ -145,13 +146,7 @@ export function inferSubsystem(event: string): DiagSubsystem {
 }
 
 function errorFingerprint(event: string, code: string, errorName?: string, site?: string): string {
-  const input = `${event}|${code}|${errorName ?? ""}|${site ?? ""}`;
-  let hash = 0x811c9dc5;
-  for (let i = 0; i < input.length; i++) {
-    hash ^= input.charCodeAt(i);
-    hash = Math.imul(hash, 0x01000193);
-  }
-  return (hash >>> 0).toString(16).padStart(8, "0");
+  return fnv1a32(`${event}|${code}|${errorName ?? ""}|${site ?? ""}`).toString(16).padStart(8, "0");
 }
 
 function checkRateLimit(key: string, at: number): { drop: boolean; priorSuppressed?: number } {

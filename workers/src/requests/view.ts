@@ -2,7 +2,6 @@ import type { SqliteValue } from "@earendil-works/chord/sqlite";
 import { ROOT_CONVERSATION_ID, type EntryRecord } from "@earendil-works/pi-durable";
 import type { AssetRef } from "../media/repository";
 import { MemoryStore, type MemoryListQuery } from "../memory/store";
-import type { MemoryRow, Profile } from "../memory/types";
 import { reviewableScopeRow, type McpApproval, type McpGrant } from "../mcp/policy";
 import type { SubagentView, SubagentOrigin } from "../subagent/parent";
 import { type ParentSubagentStatus, type SubagentIdentity, type SubagentMeta } from "../subagent/model";
@@ -120,14 +119,6 @@ export class AgentReadView {
 
   async memoryList(ns: string, query: MemoryListQuery): ReturnType<MemoryStore["list"]> {
     return (await this.adminStore(ns)).list(query);
-  }
-
-  async memoryView(ns: string, query: string): Promise<{ profile: Profile; memories: MemoryRow[] }> {
-    const store = await this.adminStore(ns), q = query.trim(), id = /^#(\d{1,15})$/.exec(q);
-    const memories = id ? [await store.get(Number(id[1]))].filter(row => row !== undefined)
-      : (await store.search({ query: q || undefined, limit: q ? 20 : 50 })).rows;
-    const p = await store.profile();
-    return { profile: { text: p.text, revision: p.revision }, memories };
   }
 
   async mcpToolCounts(): Promise<Record<string, number>> {

@@ -165,7 +165,6 @@ export class RequestsDO extends DurableObject<Env> {
   sessionHistory(...args: Parameters<AgentReadView["sessionHistory"]>) { return this.readView().sessionHistory(...args); }
   events(...args: Parameters<AgentReadView["events"]>) { return this.readView().events(...args); }
   memoryList(...args: Parameters<AgentReadView["memoryList"]>) { return this.readView().memoryList(...args); }
-  memoryView(...args: Parameters<AgentReadView["memoryView"]>) { return this.readView().memoryView(...args); }
   mcpAccess(...args: Parameters<AgentReadView["mcpAccess"]>) { return this.readView().mcpAccess(...args); }
   mcpApprovals(...args: Parameters<AgentReadView["mcpApprovals"]>) { return this.readView().mcpApprovals(...args); }
   mcpToolCounts(...args: Parameters<AgentReadView["mcpToolCounts"]>) { return this.readView().mcpToolCounts(...args); }
@@ -281,11 +280,39 @@ export class RequestsDO extends DurableObject<Env> {
       recentWarns1h,
     };
   }
+  private async upsertRequest(r: RequestRecord, writeDetail: (sql: SqlStorage) => void): Promise<void> {
+    this.ensureMainSchema();
+    const sql = this.ctx.storage.sql;
+    if (r.startedAt < Date.now() - REQUEST_RETENTION.metadataMs) return;
+    const retention = this.retention();
+    // 重投与乱序开始事件不会覆盖终态。
+    const previous = sql.exec<{ status: string }>("SELECT status FROM requests WHERE id = ?", r.id).toArray()[0];
+    if (previous && previous.status !== "running" && (previous.status !== "interrupted" || r.status === "running")) return;
+    const execStore = this.executionStore();
+    this.ctx.storage.transactionSync(() => {
+      sql.exec(`INSERT INTO requests(id,started,thread,model,purpose,status,input_tokens,output_tokens,cache_read,duration,record,turn_id,ttft_ms,reasoning_tokens,cost_usd)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET status=excluded.status, input_tokens=excluded.input_tokens,
+        output_tokens=excluded.output_tokens,cache_read=excluded.cache_read,duration=excluded.duration,record=excluded.record,turn_id=excluded.turn_id,
+        ttft_ms=excluded.ttft_ms,reasoning_tokens=excluded.reasoning_tokens,cost_usd=excluded.cost_usd`,
+        r.id, r.startedAt, r.thread, r.provider + "/" + r.model, r.purpose, r.status, r.inputTokens, r.outputTokens, r.cacheRead, r.durationMs, JSON.stringify(r), r.binding?.turnId ?? null, r.ttftMs ?? null, r.reasoningTokens ?? null, r.costUsd ?? null);
+      if (r.startedAt >= Date.now() - REQUEST_RETENTION.detailsMs) {
+        writeDetail(sql);
+      } else {
+        deleteRequestDetail(sql, r.id);
+      }
+      const root = execStore.resolveRoot(r.thread, r.actor ?? "thread", r.binding?.turnId ?? `request:${r.id}`, r.binding?.runInputId ?? r.binding?.inputId);
+      execStore.refreshRoot(r.thread, root);
+    });
+    this.topologyCache = undefined;
+    const actor = r.actor && r.actor !== "thread" ? r.actor : undefined;
+    this.live().broadcast({ topics: r.binding?.turnId ? ["chat", "topology", "usage"] : ["topology", "usage"], thread: r.thread, ...(actor ? { actor } : {}) });
+    const more = retention.trim({ kind: "request", id: r.id });
+    if (more || await this.ctx.storage.getAlarm() === null) await this.ctx.storage.setAlarm(Date.now() + (more ? 1000 : 3600_000));
+  }
   async record(detail: RequestDetail, codemodeCatalog?: StoredCodemodeCatalog): Promise<void> {
     this.ensureMainSchema();
     const r = detail.request, sql = this.ctx.storage.sql;
     if (r.startedAt < Date.now() - REQUEST_RETENTION.metadataMs) return;
-    const retention = this.retention();
     const expectedDigest = r.contextMetrics?.codemode?.digest ?? detail.context.analysis?.metrics.codemode?.digest;
     if (r.startedAt >= Date.now() - REQUEST_RETENTION.detailsMs && expectedDigest) {
       if (codemodeCatalog && codemodeCatalog.summary.digest === expectedDigest) {
@@ -301,71 +328,26 @@ export class RequestsDO extends DurableObject<Env> {
         sql.exec("UPDATE codemode_catalogs SET updated=MAX(updated,?) WHERE digest=?", r.startedAt, expectedDigest);
       }
     }
-    // 重投与乱序开始事件不会覆盖终态。
-    const previous = sql.exec<{ status: string }>("SELECT status FROM requests WHERE id = ?", r.id).toArray()[0];
-    if (previous && previous.status !== "running" && (previous.status !== "interrupted" || r.status === "running")) return;
-    const execStore = this.executionStore();
-    this.ctx.storage.transactionSync(() => {
-      sql.exec(`INSERT INTO requests(id,started,thread,model,purpose,status,input_tokens,output_tokens,cache_read,duration,record,turn_id,ttft_ms,reasoning_tokens,cost_usd)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET status=excluded.status, input_tokens=excluded.input_tokens,
-        output_tokens=excluded.output_tokens,cache_read=excluded.cache_read,duration=excluded.duration,record=excluded.record,turn_id=excluded.turn_id,
-        ttft_ms=excluded.ttft_ms,reasoning_tokens=excluded.reasoning_tokens,cost_usd=excluded.cost_usd`,
-        r.id, r.startedAt, r.thread, r.provider + "/" + r.model, r.purpose, r.status, r.inputTokens, r.outputTokens, r.cacheRead, r.durationMs, JSON.stringify(r), r.binding?.turnId ?? null, r.ttftMs ?? null, r.reasoningTokens ?? null, r.costUsd ?? null);
-      if (r.startedAt >= Date.now() - REQUEST_RETENTION.detailsMs) {
-        const stored = storeDetailPayload(sql, r.id, { context: detail.context, response: detail.response }, r.startedAt);
-        sql.exec(`INSERT INTO request_details(id,started,bytes,payload) VALUES(?,?,?,?)
-          ON CONFLICT(id) DO UPDATE SET started=excluded.started,bytes=excluded.bytes,payload=excluded.payload`,
-          r.id, r.startedAt, stored.bytes, stored.payload);
-      } else {
-        deleteRequestDetail(sql, r.id);
-      }
-      const root = execStore.resolveRoot(r.thread, r.actor ?? "thread", r.binding?.turnId ?? `request:${r.id}`, r.binding?.runInputId ?? r.binding?.inputId);
-      execStore.refreshRoot(r.thread, root);
+    await this.upsertRequest(r, tx => {
+      const stored = storeDetailPayload(tx, r.id, { context: detail.context, response: detail.response }, r.startedAt);
+      tx.exec(`INSERT INTO request_details(id,started,bytes,payload) VALUES(?,?,?,?)
+        ON CONFLICT(id) DO UPDATE SET started=excluded.started,bytes=excluded.bytes,payload=excluded.payload`,
+        r.id, r.startedAt, stored.bytes, stored.payload);
     });
-    this.topologyCache = undefined;
-    const actor = r.actor && r.actor !== "thread" ? r.actor : undefined;
-    this.live().broadcast({ topics: r.binding?.turnId ? ["chat", "topology", "usage"] : ["topology", "usage"], thread: r.thread, ...(actor ? { actor } : {}) });
-    const more = retention.trim({ kind: "request", id: r.id });
-    if (more || await this.ctx.storage.getAlarm() === null) await this.ctx.storage.setAlarm(Date.now() + (more ? 1000 : 3600_000));
   }
   /** 终态增量落盘：仅写请求元数据与 response 正文，避免二次跨 RPC 传输完整上下文。 */
   async recordCompletion(r: RequestRecord, response?: MessagePart): Promise<void> {
-    this.ensureMainSchema();
-    const sql = this.ctx.storage.sql;
-    if (r.startedAt < Date.now() - REQUEST_RETENTION.metadataMs) return;
-    const retention = this.retention();
-    const previous = sql.exec<{ status: string }>("SELECT status FROM requests WHERE id = ?", r.id).toArray()[0];
-    if (previous && previous.status !== "running" && (previous.status !== "interrupted" || r.status === "running")) return;
-    const execStore = this.executionStore();
-    this.ctx.storage.transactionSync(() => {
-      sql.exec(`INSERT INTO requests(id,started,thread,model,purpose,status,input_tokens,output_tokens,cache_read,duration,record,turn_id,ttft_ms,reasoning_tokens,cost_usd)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET status=excluded.status, input_tokens=excluded.input_tokens,
-        output_tokens=excluded.output_tokens,cache_read=excluded.cache_read,duration=excluded.duration,record=excluded.record,turn_id=excluded.turn_id,
-        ttft_ms=excluded.ttft_ms,reasoning_tokens=excluded.reasoning_tokens,cost_usd=excluded.cost_usd`,
-        r.id, r.startedAt, r.thread, r.provider + "/" + r.model, r.purpose, r.status, r.inputTokens, r.outputTokens, r.cacheRead, r.durationMs, JSON.stringify(r), r.binding?.turnId ?? null, r.ttftMs ?? null, r.reasoningTokens ?? null, r.costUsd ?? null);
-      if (r.startedAt >= Date.now() - REQUEST_RETENTION.detailsMs) {
-        if (response !== undefined) {
-          const existing = sql.exec<{ payload: string }>("SELECT payload FROM request_details WHERE id=?", r.id).toArray()[0];
-          if (existing) {
-            const parsed = JSON.parse(existing.payload) as StoredRequestPayload;
-            parsed.response = response;
-            const nextPayload = JSON.stringify(parsed);
-            sql.exec("UPDATE request_details SET payload=?,bytes=? WHERE id=?", nextPayload, new TextEncoder().encode(nextPayload).byteLength, r.id);
-          }
-        }
-      } else {
-        deleteRequestDetail(sql, r.id);
-      }
-      const root = execStore.resolveRoot(r.thread, r.actor ?? "thread", r.binding?.turnId ?? `request:${r.id}`, r.binding?.runInputId ?? r.binding?.inputId);
-      execStore.refreshRoot(r.thread, root);
+    await this.upsertRequest(r, sql => {
+      if (response === undefined) return;
+      const existing = sql.exec<{ payload: string }>("SELECT payload FROM request_details WHERE id=?", r.id).toArray()[0];
+      if (!existing) return;
+      const parsed = JSON.parse(existing.payload) as StoredRequestPayload;
+      parsed.response = response;
+      const nextPayload = JSON.stringify(parsed);
+      sql.exec("UPDATE request_details SET payload=?,bytes=? WHERE id=?", nextPayload, new TextEncoder().encode(nextPayload).byteLength, r.id);
     });
-    this.topologyCache = undefined;
-    const actor = r.actor && r.actor !== "thread" ? r.actor : undefined;
-    this.live().broadcast({ topics: r.binding?.turnId ? ["chat", "topology", "usage"] : ["topology", "usage"], thread: r.thread, ...(actor ? { actor } : {}) });
-    const more = retention.trim({ kind: "request", id: r.id });
-    if (more || await this.ctx.storage.getAlarm() === null) await this.ctx.storage.setAlarm(Date.now() + (more ? 1000 : 3600_000));
   }
-  private upsertToolRow(trace: ToolTrace, refreshTraceRoot = true): { thread: string; actor?: string; root: string } | null {
+  private upsertToolRow(trace: ToolTrace): { thread: string; actor?: string; root: string } | null {
     const { arguments: args, result, structuredResult, ...summary } = trace, sql = this.ctx.storage.sql;
     if (trace.startedAt < Date.now() - REQUEST_RETENTION.metadataMs) return null;
     const previous = sql.exec<{ record: string }>("SELECT record FROM tool_traces WHERE id=?", trace.id).toArray()[0];
@@ -386,7 +368,6 @@ export class RequestsDO extends DurableObject<Env> {
     const execStore = this.executionStore();
     if (summary.dispatch) execStore.bind(summary);
     const root = execStore.resolveRoot(trace.thread, summary.actor ?? "thread", trace.binding.turnId, trace.binding.runInputId ?? trace.binding.inputId);
-    if (refreshTraceRoot) execStore.refreshRoot(trace.thread, root);
     const actor = summary.actor && summary.actor !== "thread" ? summary.actor : undefined;
     return { thread: trace.thread, actor, root };
   }
@@ -408,20 +389,6 @@ export class RequestsDO extends DurableObject<Env> {
     }
     return { count: rows.length, roots };
   }
-  async recordTool(trace: ToolTrace) {
-    this.ensureMainSchema();
-    const retention = this.retention();
-    let updated: { thread: string; actor?: string; root: string } | null = null;
-    this.ctx.storage.transactionSync(() => {
-      updated = this.upsertToolRow(trace, true);
-    });
-    if (!updated) return;
-    const hit: { thread: string; actor?: string; root: string } = updated;
-    this.topologyCache = undefined;
-    this.live().broadcast({ topics: ["chat", "topology"], thread: hit.thread, ...(hit.actor ? { actor: hit.actor } : {}) });
-    const more = retention.trim({ kind: "tool", id: trace.id });
-    if (more || await this.ctx.storage.getAlarm() === null) await this.ctx.storage.setAlarm(Date.now() + (more ? 1000 : 3600_000));
-  }
   async recordBatch(items: TelemetryBatchItem[]): Promise<void> {
     if (!items.length) return;
     this.ensureMainSchema();
@@ -432,7 +399,7 @@ export class RequestsDO extends DurableObject<Env> {
     let lastToolId: string | undefined;
     this.ctx.storage.transactionSync(() => {
       for (const item of items) {
-        const res = this.upsertToolRow(item.trace, false);
+        const res = this.upsertToolRow(item.trace);
         if (res) {
           lastToolId = item.trace.id;
           affectedRoots.set(`${res.thread}\0${res.root}`, { thread: res.thread, root: res.root });

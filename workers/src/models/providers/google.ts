@@ -4,7 +4,8 @@ import type { Provider } from "@earendil-works/pi-ai/models";
 import { lazyStream } from "@earendil-works/pi-ai/api/lazy";
 import { googleProvider } from "@earendil-works/pi-ai/providers/google";
 import { GOOGLE_MODELS } from "@earendil-works/pi-ai/providers/google.models";
-import { isRecord, stripLegacySearchContext, type SearchItem, type SearchMessage, type SearchOptions } from "../hosted-search";
+import { isRecord } from "../../shared/guards";
+import { stripLegacySearchContext, type SearchItem, type SearchMessage, type SearchOptions } from "../hosted-search";
 import type { ProviderSpec } from "../types";
 
 export const GOOGLE_PROVIDER = "google";

@@ -1,5 +1,4 @@
 import { id, isRecord, normalizeMessage, normalizeNotice, type InboundInput, type InboundNotice } from "./policy";
-export type SendReceipt = { message_id: string };
 type Frame =
   | { kind: "meta"; selfId: string }
   | { kind: "message"; input: InboundInput }

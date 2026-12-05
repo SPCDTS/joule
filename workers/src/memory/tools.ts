@@ -4,7 +4,7 @@ import { defineTool, type ToolExecutionApi } from "@earendil-works/pi-durable";
 import { memoryParameters, memoryDescriptions, type MemoryTool } from "./contracts";
 import { MemoryStore } from "./store";
 import { bounded, formatMemoryLine, renderLines } from "./render";
-import { containsSecret } from "./secrets";
+import { containsSecret } from "../shared/redact";
 import { parseMemoryTime, parseClearableTime } from "./time";
 import { isMemoryNs, type MemoryInput } from "./types";
 

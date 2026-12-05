@@ -1,6 +1,9 @@
 import { Type, type Static } from "typebox";
 import { Check } from "typebox/value";
 import type { GroupTrigger, Settings } from "./settings";
+import { isRecord } from "./shared/guards";
+
+export { isRecord };
 
 export type Target = { kind: "private"; userId: string } | { kind: "group"; groupId: string };
 export const InboundMediaSchema = Type.Object({
@@ -30,11 +33,9 @@ export type InboundInput = {
   meta?: { fireKey: string };
 };
 export type TurnKind = NonNullable<InboundInput["kind"]>;
+
 export type PolicyConfig = { owners: string[]; allowUsers: string[]; allowGroups: string[]; groupTrigger: GroupTrigger };
 
-export function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
 export function id(value: unknown): string {
   return typeof value === "string" || (typeof value === "number" && Number.isSafeInteger(value)) ? String(value) : "";
 }

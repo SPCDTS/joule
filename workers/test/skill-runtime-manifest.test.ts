@@ -3,7 +3,6 @@ import { describe, expect, it } from "vitest";
 import { TokenVault } from "../src/mcp/crypto";
 import { parseSkill } from "../src/skills";
 import { hasNpmLockFiles, SkillGroupSchema, SkillNameSchema } from "../src/skill-runtime/manifest";
-import { narrowSkillRuntimeSnapshot } from "../src/skill-runtime/grants";
 
 describe("skill-runtime helpers & crypto", () => {
   it("校验 Skill / 群名模式并检测 npm 锁文件", () => {
@@ -41,31 +40,5 @@ describe("skill-runtime helpers & crypto", () => {
     tampered[tampered.length - 1] ^= 0xff;
     await expect(vault.decryptBytes(tampered, aad)).rejects.toThrow("oauth_token");
     await expect(vault.decryptBytes(cipher.subarray(0, 10), aad)).rejects.toThrow("oauth_token");
-  });
-
-  it("narrowSkillRuntimeSnapshot 仅保留同 scope 下 skill 与 revision 均匹配的授权", () => {
-    const parent = {
-      scope: "group:200000001",
-      grants: [
-        { skill: "alpha", revision: "rev-1" },
-        { skill: "beta", revision: "rev-2" },
-      ],
-    };
-    const fresh = {
-      scope: "group:200000001",
-      grants: [
-        { skill: "alpha", revision: "rev-1" },
-        { skill: "beta", revision: "rev-3" },
-        { skill: "gamma", revision: "rev-1" },
-      ],
-    };
-    expect(narrowSkillRuntimeSnapshot(fresh, parent)).toEqual({
-      scope: "group:200000001",
-      grants: [{ skill: "alpha", revision: "rev-1" }],
-    });
-    expect(narrowSkillRuntimeSnapshot({ ...fresh, scope: "owner" }, parent)).toEqual({
-      scope: "owner",
-      grants: [],
-    });
   });
 });

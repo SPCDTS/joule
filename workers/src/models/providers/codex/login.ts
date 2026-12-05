@@ -3,7 +3,8 @@ import type { OAuthAuth } from "@earendil-works/pi-ai";
 import { createRemoteJWKSet, decodeJwt, jwtVerify } from "jose";
 import { Type, type Static } from "typebox";
 import { Check } from "typebox/value";
-import { randomSecret, sha256 } from "../../../mcp/crypto";
+import { randomSecret } from "../../../mcp/crypto";
+import { sha256Bytes } from "../../../shared/hash";
 import { CatalogError, catalogFailure, OAuthRefreshError, refreshFailure, responseDiagnostic, responseOAuthCode } from "./errors";
 
 export const CODEX_PROVIDER = "openai-codex";
@@ -79,7 +80,7 @@ export async function startChatGPTLogin(hostId: string, port: number, account?: 
   const url = new URL(ISSUER + "/oauth/authorize");
   const params = { response_type: "code", client_id: CODEX_CLIENT_ID, redirect_uri: pending.redirectUri, scope: SCOPE,
     state: pending.state, nonce: pending.nonce, code_challenge_method: "S256",
-    code_challenge: (await sha256(pending.verifier)).toString("base64url"),
+    code_challenge: sha256Bytes(pending.verifier).toString("base64url"),
     id_token_add_organizations: "true", codex_cli_simplified_flow: "true", originator: "codex_cli_rs",
     ...(returning?.idToken ? { id_token_hint: returning.idToken } : {}), ...(account?.email ? { login_hint: account.email } : {}) };
   for (const [key, value] of Object.entries(params)) url.searchParams.set(key, value);

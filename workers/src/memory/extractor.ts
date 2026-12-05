@@ -5,9 +5,9 @@ import { Check } from "typebox/value";
 import type { SqliteExecutor } from "@earendil-works/chord/sqlite";
 import { MemoryStore, MemoryStoreError } from "./store";
 import { MEMORY_KINDS, MEMORY_SUBJECT_MAX, MEMORY_TEXT_MAX, type MemoryInput, type MemoryRow } from "./types";
-import { containsSecret } from "./secrets";
+import { containsSecret } from "../shared/redact";
 import { memoryTiming } from "./render";
-import { formatBeijingTime, parseMemoryTime } from "./time";
+import { beijingWeekday, formatBeijingTime, parseMemoryTime } from "./time";
 
 const EXTRACT_MAX_CHARS = 12_000;
 export const EXTRACT_TIMEOUT_MS = 20_000, EXTRACT_ALARM_DELAY_MS = 5000;
@@ -35,7 +35,7 @@ function materialKeywords(text: string, max = 8): string[] {
 const knownLine = (r: MemoryRow) => `#${r.id} [${r.kind}]${r.subject ? ` {${oneLine(r.subject, MEMORY_SUBJECT_MAX)}}` : ""}${memoryTiming(r) ? ` (${memoryTiming(r)})` : ""} ${neutral(oneLine(r.text, MEMORY_TEXT_MAX))}`;
 function buildExtractPrompt(o: { ns: string; at: number; known: readonly MemoryRow[]; forgottenInTurn?: readonly MemoryRow[]; material: string }): string {
   const where = o.ns === "owner" ? "owner 私聊（说话人就是 owner 本人，subject 写 self）" : o.ns.startsWith("group:") ? "QQ 群聊（subject 写 qq:<号>）" : "QQ 私聊（subject 写 qq:<号>）";
-  const parts = [MEMORY_EXTRACT_PROMPT, "", `对话时间：${formatBeijingTime(o.at)}（北京时间，星期${"日一二三四五六"[new Date(o.at + 8 * 3600_000).getUTCDay()]}）`, `会话：${where}`,
+  const parts = [MEMORY_EXTRACT_PROMPT, "", `对话时间：${formatBeijingTime(o.at)}（北京时间，星期${beijingWeekday(o.at)}）`, `会话：${where}`,
     "", "<已知信息>", o.known.length ? o.known.map(knownLine).join("\n") : "（无）", "</已知信息>"];
   if (o.forgottenInTurn?.length) parts.push("", "<本轮已显式遗忘（禁止重新提取）>", o.forgottenInTurn.map(knownLine).join("\n"), "</本轮已显式遗忘（禁止重新提取）>");
   return [...parts, "", "<对话>", o.material, "</对话>"].join("\n");

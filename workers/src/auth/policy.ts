@@ -207,21 +207,6 @@ export function canUseSkillRuntime(p: PolicyPrincipal): boolean {
   return canUseCoding(p, true);
 }
 
-/** Tier 1：写本会话任务记忆（mem_remember / mem_update / mem_forget）。 */
-export function canWriteTaskMemory(p: PolicyPrincipal): boolean {
-  return (p.domain === "direct_human" || p.domain === "mission_continuation" || p.domain === "schedule_run") && Boolean(p.actor);
-}
-
-/** Tier 2：修改主人画像与常驻规则，仅限直接人类 owner 对话。 */
-export function canWriteProfileOrRules(p: PolicyPrincipal): boolean {
-  return p.domain === "direct_human" && p.owner;
-}
-
-/** Tier 2：从 owner 线程跨会话写其他会话记忆，仅限直接人类 owner 对话。 */
-export function canCrossSessionMemoryWrite(p: PolicyPrincipal): boolean {
-  return p.domain === "direct_human" && p.owner && p.scope === "owner";
-}
-
 /** Tier 3：控制面与信任根（模型、权限、MCP、运维、Cloudflare 账号配置），仅限直接人类 owner 对话。 */
 export function canManageControlPlane(p: PolicyPrincipal): boolean {
   return p.domain === "direct_human" && p.owner && p.scope === "owner";

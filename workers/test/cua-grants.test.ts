@@ -635,7 +635,7 @@ it('设备变更免审防重放、区分 remote_error 与异常响应，收紧�
         expect(writes).toBe(writesBeforeReopen);
         expect((await delegated(await mcp.captureCapabilities(who))).structuredOutput).toEqual(result.structuredOutput);
         expect(writes).toBe(writesBeforeReopen + 1);
-        expect(await mcp.policy.list(scope)).toEqual([]);
+        expect(await db.all("SELECT id FROM mcp_approvals WHERE scope=? ORDER BY created_at DESC LIMIT 100", scope)).toEqual([]);
       } finally { await mcp.close(); }
     });
   } finally { ws.close(1000); }

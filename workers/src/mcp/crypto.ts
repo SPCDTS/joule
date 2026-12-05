@@ -1,8 +1,6 @@
 import { OAuthFailure } from "./oauth-fetch";
-import { sha256Bytes } from "../shared/hash";
 
 export const randomSecret = () => Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64url");
-export const sha256 = async (value: string) => sha256Bytes(value);
 const BYTES_MAGIC = new TextEncoder().encode("CSENC1");
 const encoder = new TextEncoder();
 

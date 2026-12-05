@@ -1,7 +1,7 @@
 import { ReverseRelay } from "./mcp/reverse-relay";
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "./env";
-import { channelDown, parseFrame, type SendReceipt } from "./onebot";
+import { channelDown, parseFrame } from "./onebot";
 import { cleanName, id, inboundKey, isAllowed, isRecord, isTriggered, policyFrom, scopeOf, threadKey, type InboundInput, type Target, ownerIds } from "./policy";
 import { SendRules } from "./send-rules";
 import { effectiveSettings, type SettingsSnapshot } from "./settings";
@@ -191,17 +191,6 @@ export class BridgeDO extends DurableObject<Env> {
     this.groupQueries.set(groupId, query);
     return query.finally(() => { this.groupQueries.delete(groupId); });
   }
-
-  async send(target: Target, text: string, atUserId?: string): Promise<SendReceipt> {
-    if (!this.activeSocket()) throw channelDown();
-    if(text.length<1||text.length>4000)throw new Error("send_rule: 单条文字必须为 1～4000 字符");
-    const id = `legacy:${crypto.randomUUID()}`;
-    const receipt=await this.systemDeliver({ id,operationAt:Date.now(),runId:id,target,text,...(atUserId?{atUserId}:{}) });
-    if (receipt.state!=="sent" || !receipt.messageId) throw new Error(receipt.error ?? (receipt.state==="queued"?"channel_down":`onebot_${receipt.state}: API 结果不确定，请先核实，不要重试`));
-    return { message_id:receipt.messageId };
-  }
-
-  async sendPrivate(userId: string, text: string): Promise<SendReceipt> { return this.send({ kind:"private",userId },text); }
 
   async deliver(input: AuthorizedQqIntent): Promise<Delivery> {
     if (!input.source) throw new Error("delivery_source_required");

@@ -40,7 +40,14 @@ export async function action(frames: unknown[], index = 0, name = "send_group_ms
   return frame;
 }
 export async function sendPrivate(text: string, userId = "10000003") {
-  return await env.BRIDGE.getByName("napcat").send({ kind: "private", userId }, text);
+  const id = `legacy:${crypto.randomUUID()}`;
+  const receipt = await env.BRIDGE.getByName("napcat").systemDeliver({
+    id, operationAt: Date.now(), runId: id, target: { kind: "private", userId }, text,
+  });
+  if (receipt.state !== "sent" || !receipt.messageId) {
+    throw new Error(receipt.error ?? (receipt.state === "queued" ? "channel_down" : `onebot_${receipt.state}: API 结果不确定，请先核实，不要重试`));
+  }
+  return { message_id: receipt.messageId };
 }
 
 export function adminHealth() {

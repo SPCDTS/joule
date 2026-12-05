@@ -5,6 +5,7 @@ import { Type } from "typebox";
 import { Check } from "typebox/value";
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 import { CUA_DEVICE_ID_PATTERN } from "../cua/contracts";
+import { isRecord } from "../shared/guards";
 import type { McpLimits, McpServerConfig } from "./config";
 import { compileMcpSchema, McpSchemaError } from "./schema";
 import { digest, jsonBytes, serverDigest, toolNames, type CatalogIdentity } from "./names";
@@ -28,9 +29,6 @@ export function validateTool(value: unknown, limits: McpLimits): CatalogTool {
   if (jsonBytes([value.inputSchema, value.outputSchema ?? null]) > limits.schemaBytes) throw new McpSchemaError("schema_limit");
   return { name: value.name, description: value.description, inputSchema: ownedSchema(value.inputSchema, limits),
     ...(value.outputSchema ? { outputSchema: ownedSchema(value.outputSchema, limits) } : {}) };
-}
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 /** 桌面桥接声明的 space 正则仅覆盖桌面设备；聚合层在 list_tools / call_tool 入口放开完整 CuaDeviceId（含 android:*）。 */

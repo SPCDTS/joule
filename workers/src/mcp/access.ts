@@ -1,9 +1,9 @@
-import { intersectEnvironments, noEnvironments, type EnvironmentAccess } from "./environments";
+import type { EnvironmentAccess } from "./environments";
 import type { TurnKind } from "../policy";
 import type { Catalog } from "./catalog";
 import { validateTool } from "./catalog";
 import { MCP_CONFIG } from "./config";
-import { digest, toolNames } from "./names";
+import { digest } from "./names";
 import { Type, type Static } from "typebox";
 import { Check } from "typebox/value";
 export const McpAuthoritySchema = Type.Object({
@@ -54,70 +54,4 @@ export function snapshotCatalogs(snapshot: McpCapabilitySnapshot): Catalog[] {
     // 父端提供的目录快照负责展示；实际权限仍由父端逐次校验，子端不再依赖构建时的服务清单。
     return { ...catalog, tools: catalog.tools.map(tool => validateTool(tool, MCP_CONFIG.limits)) };
   });
-}
-
-/** 保留的纯能力快照交集收敛工具（用于显式权限收窄或未来多层委托复用）：将新采集的 MCP 快照限制在原快照内，防止权限膨胀。 */
-export function narrowMcpSnapshot(fresh: McpCapabilitySnapshot, parent: McpCapabilitySnapshot): McpCapabilitySnapshot {
-  const empty: McpCapabilitySnapshot = {
-    scope: fresh.scope, actor: fresh.actor, generation: fresh.generation, replyChannel: fresh.replyChannel,
-    catalogJson: "[]", tools: [], resourceAllow: [], environments: [],
-  };
-  if (fresh.scope !== parent.scope || fresh.actor !== parent.actor
-    || fresh.generation !== parent.generation || fresh.replyChannel !== parent.replyChannel) {
-    return empty;
-  }
-  const allowedTools = new Set(parent.tools);
-  const cua = (() => {
-    if (!fresh.cua || !parent.cua || fresh.cua.revision !== parent.cua.revision) return undefined;
-    const parentSpaces = new Set(parent.cua.spaces);
-    const hasGrants = fresh.cua.grants !== undefined || parent.cua.grants !== undefined;
-    const spaces = fresh.cua.spaces.filter(space => {
-      if (!parentSpaces.has(space)) return false;
-      if (!hasGrants) return true;
-      const freshGrant = fresh.cua!.grants?.[space];
-      return freshGrant !== undefined && freshGrant === parent.cua!.grants?.[space];
-    });
-    if (!spaces.length) return undefined;
-    return {
-      ...(fresh.cua.native===1 && parent.cua.native===1 ? {native:1 as const} : {}),
-      ...(fresh.cua.caps && parent.cua.caps ? {caps:Object.fromEntries(spaces.map(id=>[id,
-        Object.fromEntries(Object.entries(fresh.cua!.caps![id]??{}).filter(([k,v])=>parent.cua!.caps![id]?.[k]===v))]))} : {}),
-      revision: fresh.cua.revision,
-      spaces,
-      ...(hasGrants
-        ? { grants: Object.fromEntries(spaces.map(space => [space, fresh.cua!.grants![space]!])) }
-        : {}),
-    };
-  })();
-  const grantRevisions = Object.fromEntries(Object.entries(fresh.grantRevisions ?? {}).filter(([server, revision]) =>
-    parent.grantRevisions?.[server] === revision));
-  const validGrant = (server: string) => !fresh.scope.startsWith("private:") || server === "cua" || Object.hasOwn(grantRevisions, server);
-  const resourceAllow = (fresh.resourceAllow ?? [])
-    .map(({ server, prefixes }) => {
-      const parentPrefixes = parent.resourceAllow?.find(entry => entry.server === server)?.prefixes ?? [];
-      return { server, prefixes: prefixes.filter(prefix => parentPrefixes.some(allowed => prefix === allowed || prefix.startsWith(allowed))) };
-    })
-    .filter(entry => entry.prefixes.length > 0 && validGrant(entry.server));
-  const environments = (fresh.environments ?? []).filter(entry => validGrant(entry.server)).map(({ server, access }) => ({
-    server,
-    access: intersectEnvironments(access, parent.environments?.find(entry => entry.server === server)?.access ?? noEnvironments()),
-  }));
-  const catalogs = snapshotCatalogs(fresh).flatMap(catalog => {
-    if (!validGrant(catalog.serverId) || catalog.serverId === "cua" && !cua) return [];
-    const tools = catalog.tools.filter(tool => allowedTools.has(toolNames(catalog, tool).nativeName));
-    if (!tools.length && !resourceAllow.some(entry => entry.server === catalog.serverId)) return [];
-    return [{ ...catalog, tools }];
-  });
-  return {
-    scope: fresh.scope,
-    actor: fresh.actor,
-    generation: fresh.generation,
-    replyChannel: fresh.replyChannel,
-    catalogJson: JSON.stringify(catalogs),
-    tools: catalogs.flatMap(catalog => catalog.tools.map(tool => toolNames(catalog, tool).nativeName)),
-    resourceAllow,
-    ...(fresh.grantRevisions ? {grantRevisions} : {}),
-    environments,
-    ...(cua ? { cua } : {}),
-  };
 }

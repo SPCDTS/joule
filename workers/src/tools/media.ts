@@ -7,7 +7,7 @@ import { MediaRepository, type AssetRef } from "../media/repository";
 import { ResourceIdSchema } from "../sandbox/resources";
 import { SCRATCH_ROOT, relativeSandboxPath, sandboxPath } from "../sandbox/client";
 import { temporaryFileRef } from "../sandbox/object-files";
-import { sha256 } from "../media/model";
+import { sha256Hex } from "../shared/hash";
 import { readHostMedia, type MediaLookupBridge } from "./media-host";
 
 export type MediaSelection = { ordinal?: number; kind?: InboundMedia["kind"] };
@@ -85,7 +85,7 @@ export function createMediaExtension(deps: MediaDeps) {
         const kind = ref?.kind ?? item.kind;
         if (writable) {
           const filename = [".", "..", ".git", ".wrangler", "node_modules"].includes(name) || pathEncoder.encode(name).length > 255 ? "attachment" : name;
-          const path = destination ?? temporaryFileRef(`attachments/${await sha256(bytes)}/${filename}`);
+          const path = destination ?? temporaryFileRef(`attachments/${sha256Hex(bytes)}/${filename}`);
           await itemTrace.run("workspace_write", () => deps.storeFile(path, bytes, api, context));
           output.push({ type: "text", text: JSON.stringify({ path, name, kind, bytes: bytes.byteLength, mime }) });
         } else {

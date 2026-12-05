@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import worker from "../src/index";
 import { TokenVault } from "../src/mcp/crypto";
 import { MCP_CONFIG } from "../src/mcp/config";
-import { sha256 } from "../src/media/model";
+import { sha256Hex } from "../src/shared/hash";
 import { RegistryDO } from "../src/registry";
 import type { SandboxClient, SkillExecResult } from "../src/sandbox/client";
 import { SandboxDO } from "../src/sandbox/do";
@@ -67,7 +67,7 @@ function skillSandboxFixture(onExec: (ctx: {
       const entries = await Promise.all([...stateFiles.entries()].map(async ([path, bytes]) => ({
         path,
         bytes: bytes.byteLength,
-        sha256: await sha256(bytes),
+        sha256: sha256Hex(bytes),
         mime: "application/octet-stream",
         mode: 0o600,
       })));
@@ -99,7 +99,7 @@ describe("skill state sandbox & trusted group sharing", () => {
           stateFiles.set("session.json", encoder.encode(JSON.stringify({ token: secretToken, n: 1 })));
           const outBytes = encoder.encode('{"ok":true}');
           outFiles.set("out.json", outBytes);
-          return { stdout: "step1", stderr: "", code: 0, timedOut: false, truncated: false, outputs: [{ path: "out.json", bytes: outBytes.byteLength, sha256: await sha256(outBytes) }] };
+          return { stdout: "step1", stderr: "", code: 0, timedOut: false, truncated: false, outputs: [{ path: "out.json", bytes: outBytes.byteLength, sha256: sha256Hex(outBytes) }] };
         }
         if (step === 2) {
           stateFiles.set("dirty.txt", encoder.encode("corrupt"));
@@ -175,11 +175,11 @@ describe("skill state sandbox & trusted group sharing", () => {
       expect(manifestObjs).toHaveLength(3);
       expect(blobKeys.size).toBe(4);
       for (const evictedIdx of [1, 2]) {
-        const evictedHash = await sha256(encoder.encode("rolling-secret-version-" + evictedIdx));
+        const evictedHash = sha256Hex(encoder.encode("rolling-secret-version-" + evictedIdx));
         expect(blobKeys.has(`${prefix}blobs/${evictedHash}`)).toBe(false);
       }
       for (const liveIdx of [3, 4, 5]) {
-        const liveHash = await sha256(encoder.encode("rolling-secret-version-" + liveIdx));
+        const liveHash = sha256Hex(encoder.encode("rolling-secret-version-" + liveIdx));
         expect(blobKeys.has(`${prefix}blobs/${liveHash}`)).toBe(true);
       }
 
@@ -425,7 +425,7 @@ describe("skill state sandbox & trusted group sharing", () => {
       });
       const legacyRoot = `${await legacyScopePrefix("skill-state:" + state.id.toString())}/skill-state`;
       const plain = encoder.encode("legacy-sid");
-      const hash = await sha256(plain);
+      const hash = sha256Hex(plain);
       const revision = "00000000-0000-4000-8000-000000000001";
       const manifest = {
         schemaVersion: 1,

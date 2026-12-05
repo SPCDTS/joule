@@ -24,6 +24,9 @@ import { readAgentTopology, type AgentTopology } from "../src/requests/topology"
 import type { SubagentActivity } from "../src/subagent/activity";
 import worker from "../src/index";
 
+const recordTool = (store: { recordBatch(items: Array<{ kind: "tool"; trace: ToolTrace }>): Promise<void> }, trace: ToolTrace) =>
+  store.recordBatch([{ kind: "tool", trace }]);
+
 describe("requests core", () => {
   afterEach(() => reset());
   const query = (): RequestQuery => ({ since: Date.now() - 86400_000, until: Date.now() + 1000, limit: 40 });
@@ -40,8 +43,8 @@ describe("requests core", () => {
       await store.record(item);
       const tool: ToolTrace = { id: "tool-updated", thread: "owner", binding: { turnId: "turn:updated", inputId: "web:updated", generation: 0 },
         callId: "call", name: "read", startedAt: now, endedAt: null, status: "running", arguments: { text: "{}", chars: 2, truncated: false } };
-      await store.recordTool(tool);
-      await store.recordTool({ ...tool, status: "done", result: { text: "完成", chars: 2, truncated: false } });
+      await recordTool(store, tool);
+      await recordTool(store, { ...tool, status: "done", result: { text: "完成", chars: 2, truncated: false } });
       await store.record(detail("expired"));
       const stale = detail("stale", now - 2 * 3600_000);
       await store.record({ ...stale, request: { ...stale.request, status: "running", endedAt: null } });
@@ -296,15 +299,15 @@ describe("requests core", () => {
       const first:ToolTrace={id:crypto.randomUUID(),thread:"owner",actor:"thread",binding,name:"update_steps",
         callId:"first",steps:[{title:"第一版",status:"pending"}],status:"done",startedAt:now,endedAt:now,
         arguments:{text:"should never appear",chars:19,truncated:false}};
-      await store.recordTool(first);
+      await recordTool(store, first);
       const steps=[{title:"已完成",status:"done" as const}];
-      await store.recordTool({...first,id:crypto.randomUUID(),callId:"second",startedAt:now+1,steps});
-      await store.recordTool({...first,id:crypto.randomUUID(),callId:"failed",startedAt:now+2,status:"error"});
-      await store.recordTool({...first,id:crypto.randomUUID(),callId:"child",startedAt:now+3,actor:"child"});
+      await recordTool(store, {...first,id:crypto.randomUUID(),callId:"second",startedAt:now+1,steps});
+      await recordTool(store, {...first,id:crypto.randomUUID(),callId:"failed",startedAt:now+2,status:"error"});
+      await recordTool(store, {...first,id:crypto.randomUUID(),callId:"child",startedAt:now+3,actor:"child"});
       const active={...first,id:crypto.randomUUID(),callId:"read",name:"read",steps:undefined,status:"running" as const,endedAt:null};
-      await store.recordTool(active);
+      await recordTool(store, active);
       expect(await store.turnProgress("owner",[binding.turnId])).toEqual([{turnId:binding.turnId,active:true,steps}]);
-      await store.recordTool({...active,status:"done",endedAt:now+4});
+      await recordTool(store, {...active,status:"done",endedAt:now+4});
       expect(await store.turnProgress("owner",[binding.turnId])).toEqual([{turnId:binding.turnId,active:false,steps}]);
       expect(await store.turnProgress("group:123",[binding.turnId])).toEqual([]);
       expect((await store.agentTraces({...query(),model:"faux/test",purpose:"compaction",status:"error"})).traces).toEqual([]);
@@ -323,7 +326,7 @@ describe("requests core", () => {
             CASE WHEN n<=80 THEN 'done' WHEN n=81 THEN 'aborted' WHEN n=82 THEN 'interrupted' ELSE 'error' END,
             json_object('endedAt',?1+n+1) FROM seq`, at, root);
       });
-      await store.recordTool({id:"tool-error", thread:"owner", binding:{turnId:root,inputId:"web:test",generation:0},
+      await recordTool(store, {id:"tool-error", thread:"owner", binding:{turnId:root,inputId:"web:test",generation:0},
         name:"read_file", callId:"tool-call", status:"error", startedAt:at+162, endedAt:at+163, arguments:{text:"private payload",chars:15,truncated:false}});
       await store.recordTurnTiming({thread:"owner", turnId:root, inputId:"web:test", kind:"message", origin:"web", status:"failed",
         receivedAt:at+163, admittedAt:at+163, queueWaitMs:0, firstDeliveredAt:null, deliveryWaitMs:null, endedAt:at+164, totalMs:1});
@@ -350,7 +353,7 @@ describe("requests core", () => {
       await store.record(legacy);
       await store.record({ ...legacy, request: { ...legacy.request, id: "child-model", actor: child.actor,
         binding: { ...root, inputId: child.inputId, turnId: "turn:child" } } });
-      await store.recordTool({ id: "dispatch", name: "subagent", actor: "thread", thread: "owner", callId: "call",
+      await recordTool(store, { id: "dispatch", name: "subagent", actor: "thread", thread: "owner", callId: "call",
         binding: root, dispatch: child, status: "done", startedAt: now, endedAt: now, arguments: {text:"{}", chars:2, truncated:false} });
 
       await runInDurableObject(store, (_instance, state) => {
@@ -395,11 +398,11 @@ describe("requests core", () => {
       request.request.toolCalls=[{id:"call1",name:"qq_image"}];
       await store.record(request);
       const tool:ToolTrace={id:crypto.randomUUID(),thread:"owner",binding:request.request.binding,callId:"call1",name:"qq_image",startedAt:Date.now(),endedAt:null,status:"running",arguments:{text:'{"message_id":"123"}',chars:20,truncated:false}};
-      await store.recordTool(tool);
+      await recordTool(store, tool);
       const running=await store.agentTraceDetail("owner","turn:test");
       expect(running.observations.find(row=>row.id===tool.id)?.status).toBe("running");
       expect(JSON.stringify(running)).not.toContain("message_id");
-      await store.recordTool({...tool,status:"error",endedAt:Date.now(),result:{text:"image unavailable",chars:17,truncated:false}});
+      await recordTool(store, {...tool,status:"error",endedAt:Date.now(),result:{text:"image unavailable",chars:17,truncated:false}});
       const ended=await store.agentTraceDetail("owner","turn:test");
       expect(ended.observations.find(row=>row.id===tool.id)?.status).toBe("error");
       const captured=await store.detail(request.request.id);
@@ -414,8 +417,8 @@ describe("requests core", () => {
         const tool:ToolTrace={id:crypto.randomUUID(),thread:"owner",binding:{turnId,inputId:"web:"+turnId,generation:0},
           callId:"steps",name:"update_steps",startedAt:Date.now(),endedAt:Date.now(),status:"done",
           steps:[{title:turnId,status:"done"}],arguments:{text:"{}",chars:2,truncated:false}};
-        await store.recordTool(tool);
-        await store.recordTool({...tool,id:crypto.randomUUID(),thread:"group:12345",steps:[{title:"另一会话",status:"done"}]});
+        await recordTool(store, tool);
+        await recordTool(store, {...tool,id:crypto.randomUUID(),thread:"group:12345",steps:[{title:"另一会话",status:"done"}]});
       }
       const params=new URLSearchParams();turns.forEach(turn=>params.append("turn",turn));
       const response=await worker.fetch(new Request("https://test/admin/threads/owner/progress?"+params,
@@ -439,7 +442,7 @@ describe("requests core", () => {
         Object.assign(d.request,{thread,actor,purpose,status,endedAt:status==="running"?null:at+10});
         await store.record(d);
       }
-      await store.recordTool({id:crypto.randomUUID(),thread:"owner",binding:{turnId:"turn:topology",inputId:"web:topology",generation:0},callId:"tool",name:"qq_image",startedAt:now,endedAt:null,status:"running",arguments:{text:"private arguments",chars:17,truncated:false}});
+      await recordTool(store, {id:crypto.randomUUID(),thread:"owner",binding:{turnId:"turn:topology",inputId:"web:topology",generation:0},callId:"tool",name:"qq_image",startedAt:now,endedAt:null,status:"running",arguments:{text:"private arguments",chars:17,truncated:false}});
       const response=await worker.fetch(new Request("https://test/admin/agent-topology",{headers:{Authorization:"Bearer test"}}),{...env,ADMIN_TOKEN:"test"});
       expect(response.status).toBe(200);
       const data=await response.json<AgentTopology>();
@@ -693,9 +696,9 @@ describe("requests tool execution", () => {
     const root: ToolTrace = { id: crypto.randomUUID(), thread: "owner", actor: "thread", binding, callId: "same-call", name: "codemode", startedAt: now - 80, endedAt: now - 20, status: "done", arguments: { text: "{}", chars: 2, truncated: false }, result: { text: "五字的输出", chars: 5, truncated: false } };
     const child: ToolTrace = { ...root, id: crypto.randomUUID(), callId: "child", parentCallId: root.callId, name: "read", result: { text: "原始长结果".repeat(100), chars: 500, truncated: false } };
     const grandchild: ToolTrace = { ...child, id: crypto.randomUUID(), callId: "grandchild", parentCallId: child.callId, name: "mcp_lookup", status: "error" };
-    await store.recordTool(root); await store.recordTool(child); await store.recordTool(grandchild);
+    await recordTool(store, root); await recordTool(store, child); await recordTool(store, grandchild);
     const foreign: ToolTrace = { ...root, id: crypto.randomUUID(), actor: crypto.randomUUID(), binding: { ...binding, turnId: "turn:other-agent" }, startedAt: now - 10, name: "foreign" };
-    await store.recordTool(foreign);
+    await recordTool(store, foreign);
     const context = snapshot({ messages: [{ role: "toolResult", toolName: "codemode", toolCallId: root.callId, content: [{ type: "text", text: "五字的输出" }], isError: false, timestamp: now - 15 }] });
     const current: RequestDetail = { request: { ...source.request, id: crypto.randomUUID(), startedAt: now, endedAt: now + 10, toolCalls: [], contextMetrics: context.analysis?.metrics }, context };
     await store.record(current);
@@ -949,7 +952,7 @@ describe("requests tool execution", () => {
       },
       context: snapshot({ messages: [{ role: "user", content: "parent", timestamp: base + 1000 }] }),
     });
-    await store.recordTool({
+    await recordTool(store, {
       id: "t-spawn", thread: "owner", actor: "thread",
       binding: { turnId: "turn:parent", runInputId: "in-parent", inputId: "in-parent", generation: 0 },
       callId: "c-spawn", name: "subagent", startedAt: base + 1120, endedAt: base + 1130, status: "done",
@@ -1017,7 +1020,7 @@ describe("requests tool execution", () => {
 
     // topology 子工具归属到对应 child actor 且 1 小时以上运行态自动降为 recent
     const childId = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
-    await store.recordTool({
+    await recordTool(store, {
       id: "tool-sub", thread: "owner", actor: childId,
       binding: { turnId: "turn:sub:1", inputId: "in-sub", generation: 0 },
       callId: "c-sub", name: "read_file", startedAt: now - 100, endedAt: now - 90, status: "done",
@@ -1170,7 +1173,7 @@ describe("requests tool execution", () => {
       },
       context: snapshot({ messages: [] }),
     });
-    await store.recordTool({
+    await recordTool(store, {
       id: "prog-tool-steps-ok",
       thread: "owner",
       actor: "thread",
@@ -1183,7 +1186,7 @@ describe("requests tool execution", () => {
       arguments: arg,
       steps: [{ title: "第一步", status: "done" }, { title: "第二步", status: "in_progress" }],
     });
-    await store.recordTool({
+    await recordTool(store, {
       id: "prog-tool-steps-err",
       thread: "owner",
       actor: "thread",
@@ -1196,7 +1199,7 @@ describe("requests tool execution", () => {
       arguments: arg,
       steps: [{ title: "错误步骤", status: "failed" }],
     });
-    await store.recordTool({
+    await recordTool(store, {
       id: "prog-tool-steps-sub",
       thread: "owner",
       actor: "subagent:1",
@@ -1209,7 +1212,7 @@ describe("requests tool execution", () => {
       arguments: arg,
       steps: [{ title: "子代理步骤", status: "done" }],
     });
-    await store.recordTool({
+    await recordTool(store, {
       id: "prog-tool-other",
       thread: "owner",
       actor: "thread",
@@ -1259,7 +1262,7 @@ describe("requests tool execution", () => {
       request: { ...reqBase, id: "push-direct", startedAt: now - 5000, thread: "owner", actor: "thread", binding: { turnId: "turn:push-direct", inputId: "msg:direct", generation: 0 }, purpose: "conversation", provider: "faux", model: "direct-m", status: "done" },
       context: snapshot({ messages: [] }),
     });
-    await store.recordTool({
+    await recordTool(store, {
       id: "push-tool-direct", thread: "owner", actor: "thread",
       binding: { turnId: "turn:push-direct", inputId: "msg:direct", generation: 0 },
       callId: "c-direct", name: "direct_needle_tool", startedAt: now - 4900, endedAt: now - 4850, status: "done", arguments: arg,
@@ -1273,7 +1276,7 @@ describe("requests tool execution", () => {
       request: { ...reqBase, id: "push-orphan", startedAt: now - 4000, thread: "owner", actor: "thread", purpose: "compaction", provider: "faux", model: "orphan-m", status: "error", error: "boom" },
       context: snapshot({ messages: [] }),
     });
-    await store.recordTool({
+    await recordTool(store, {
       id: "push-dispatch-parent", thread: "owner", actor: "thread",
       binding: { turnId: "turn:push-root", inputId: "msg:root", generation: 0 },
       callId: "c-spawn", name: "subagent", startedAt: now - 3000, endedAt: now - 2950, status: "done", arguments: arg,
@@ -1283,7 +1286,7 @@ describe("requests tool execution", () => {
       request: { ...reqBase, id: "push-child-req", startedAt: now - 2900, thread: "owner", actor: "sub:alpha", binding: { turnId: "turn:child-1", inputId: "msg:child-1", generation: 0 }, purpose: "subagent", provider: "faux", model: "child-m", status: "done" },
       context: snapshot({ messages: [] }),
     });
-    await store.recordTool({
+    await recordTool(store, {
       id: "push-child-tool", thread: "owner", actor: "sub:alpha",
       binding: { turnId: "turn:child-1", inputId: "msg:child-1", generation: 0 },
       callId: "c-child", name: "child_probe_tool", startedAt: now - 2850, endedAt: now - 2800, status: "done", arguments: arg,

@@ -1001,7 +1001,7 @@ describe("ops observability tools", () => {
         },
         context: snapshot({ messages: [{ role: "user", content: "群内敏感提问内容", timestamp: now }] }),
       });
-      await store.recordTool({
+      await store.recordBatch([{ kind: "tool", trace: {
         id: groupToolId,
         thread: "group:200000001",
         actor: "thread",
@@ -1014,7 +1014,7 @@ describe("ops observability tools", () => {
         status: "done",
         arguments: { text: "{\"path\":\"群内机密\"}", chars: 15, truncated: false },
         result: { text: "群内文件内容", chars: 6, truncated: false },
-      });
+      } }]);
 
       // 当前回合数据：应当在 ops_usage、ops_logs(diag+audit)、ops_traces 默认查询中排除。
       await store.record({

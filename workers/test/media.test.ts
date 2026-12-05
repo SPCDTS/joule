@@ -3,7 +3,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { DurableObjectSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import type { Context } from "@earendil-works/chord/context";
 import type { ToolExecutionApi, ToolRegistration } from "@earendil-works/pi-durable";
-import { FILE_MAX_BYTES, sha256 } from "../src/media/model";
+import { FILE_MAX_BYTES } from "../src/media/model";
+import { sha256Hex } from "../src/shared/hash";
 import { MediaRepository, readMediaToken } from "../src/media/repository";
 import { MediaDownloadError, downloadMedia, publicAddress } from "../src/media/download";
 import { handleMediaRequest } from "../src/media/routes";
@@ -28,7 +29,7 @@ describe("media core and downloads", () => {
     it("二进制按scope隔离且内容校验，票据只授权单个对象并按期失效", async () => {
       const owner = new MediaRepository({ bucket: env.ASSETS, scope: "owner" });
       const asset = await owner.put({ bytes: png, name: "图片.png", kind: "image" });
-      expect(asset).toMatchObject({ scope: "owner", mime: "image/png", bytes: png.length, sha256: await sha256(png) });
+      expect(asset).toMatchObject({ scope: "owner", mime: "image/png", bytes: png.length, sha256: sha256Hex(png) });
       expect((await owner.get(asset.id)).bytes).toEqual(png);
       await expect(new MediaRepository({ bucket: env.ASSETS, scope: "group:200000001" }).get(asset.id)).rejects.toThrow("asset_not_found");
       const issued = Date.now();

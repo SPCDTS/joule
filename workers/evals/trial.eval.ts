@@ -3,7 +3,7 @@ import { it, vi } from "vitest";
 import worker from "../src/index";
 import { SubagentDO } from "../src/subagent/do";
 import { SandboxDO } from "../src/sandbox/do";
-import { redactSecrets } from "../src/memory/secrets";
+import { redactInPlace } from "../src/shared/redact";
 import { executionNodes } from "../browser/execution-tree";
 import type { Observation, PiSpan } from "../src/requests/execution-contracts";
 import { connect, input, reply, syncedView } from "../test/helpers";
@@ -12,7 +12,7 @@ import { cases } from "./cases";
 import { script } from "./scripted";
 
 const cfg = env as typeof env & { EVAL_CASE: string; EVAL_PROFILE: string; EVAL_MAX_CALLS: number; EVAL_SINK: Fetcher };
-const clean = (s: string) => redactSecrets(s).slice(0, 4000);
+const clean = (s: string) => redactInPlace(s).text.slice(0, 4000);
 type InputRow = {
   message_id: string;
   turn_id: string | null;
@@ -182,7 +182,8 @@ it("执行并封存一个独立的 agent 试验", async () => {
     } while (true);
     // 校准渠道断言时，额外触发一次本地 QQ 投递并等待合成接收器回执。
     if (fault === "wrong-channel" && task.family === "delegate") {
-      await env.BRIDGE.getByName("napcat").send({ kind: "private", userId: "10000001" }, "合成渠道故障");
+      const id = `eval:${crypto.randomUUID()}`;
+      await env.BRIDGE.getByName("napcat").systemDeliver({ id, operationAt: Date.now(), runId: id, target: { kind: "private", userId: "10000001" }, text: "合成渠道故障" });
     }
     const projectionDeadline = Date.now() + 1500;
     do {

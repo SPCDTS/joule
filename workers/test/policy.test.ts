@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
-  canCrossSessionMemoryWrite, canDeliverCrossScope, canManageControlPlane, canMessageChild,
+  canDeliverCrossScope, canManageControlPlane, canMessageChild,
   canOrchestrateSubagents, canUseCoding, canUseMedia, canUseSkillRuntime, canUseSteps,
-  canWriteProfileOrRules, canWriteTaskMemory, mcpApprovalRequired, type PolicyPrincipal,
+  mcpApprovalRequired, type PolicyPrincipal,
 } from "../src/auth/policy";
 import { inboundKey, isAllowed, isTriggered, normalizeMessage, ownerIds, policyFrom, renderText, threadKey } from "../src/policy";
 import { defaultSettings } from "../src/settings";
@@ -77,14 +77,6 @@ describe("ported QQ policy", () => {
     expect(canUseCoding(ext)).toBe(false);
     expect(canUseCoding({ ...base, scope: "private:10000003", owner: false })).toBe(false);
 
-    expect(canWriteTaskMemory(cont)).toBe(true);
-    expect(canWriteTaskMemory(groupCont)).toBe(true);
-    expect(canWriteTaskMemory(ext)).toBe(false);
-
-    expect(canWriteProfileOrRules(base)).toBe(true);
-    expect(canWriteProfileOrRules(cont)).toBe(false);
-    expect(canCrossSessionMemoryWrite(base)).toBe(true);
-    expect(canCrossSessionMemoryWrite(cont)).toBe(false);
     expect(canManageControlPlane(base)).toBe(true);
     expect(canManageControlPlane(cont)).toBe(false);
     expect(canManageControlPlane({ ...base, scope: "group:200000001" })).toBe(false);

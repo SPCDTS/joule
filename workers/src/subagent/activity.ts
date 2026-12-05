@@ -1,5 +1,5 @@
 import type { AssistantMessage } from "@earendil-works/pi-ai";
-import { containsSecret } from "../memory/secrets";
+import { containsSecret } from "../shared/redact";
 import { stripProviderMarkup } from "../send-clean";
 import type { SubagentMeta, SubagentStatus } from "./model";
 
