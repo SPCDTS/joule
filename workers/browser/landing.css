@@ -1030,8 +1030,8 @@ body.dark #memory-svg {
 
 /* Chapter 04: Persistence Blueprint Additions */
 .per-ephemeral {
-  fill: color-mix(in srgb, var(--loop-exec) 10%, var(--panel-bg));
-  stroke: var(--loop-exec);
+  fill: var(--surface);
+  stroke: var(--line-strong);
   stroke-width: 1.3;
   stroke-dasharray: 4 3;
 }
