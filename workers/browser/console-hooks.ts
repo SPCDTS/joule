@@ -33,6 +33,3 @@ export type SubagentProgress = {
 };
 
 export const runtimeHooks: SubagentProgress = {};
-
-// 仅保留类型导入以免把 schema 运行时打包进首屏 chunk。
-export type _EnsureReqContracts = Static<typeof C.PendingChat>;

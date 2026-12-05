@@ -8,8 +8,7 @@ import worker from "../src/index";
 import * as models from "../src/models";
 import { sha256Hex } from "../src/shared/hash";
 import type { SubagentView } from "../src/subagent/parent";
-import { syncedView } from "./helpers";
-import { extractTurnContextSection } from "../src/prompt";
+import { extractTurnContextSection, syncedView } from "./helpers";
 
 export const TOKEN = "test-admin-only";
 
