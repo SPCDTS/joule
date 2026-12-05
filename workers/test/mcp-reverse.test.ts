@@ -176,7 +176,7 @@ it("requires the normal approval and preserves unknown outcome when an approved 
       const snapshot = await mcp.captureCapabilities(actor), call = { name: snapshot.tools[0]!, args: {}, operationId: "one-write", snapshot };
       expect(JSON.stringify(await mcp.invoke(call, async () => actor))).toContain("pending");
       expect(calls).toBe(0);
-      const approval = (await mcp.policy.list(scope))[0]!;
+      const approval = (await db.all<{ id: string }>("SELECT id FROM mcp_approvals WHERE scope=? ORDER BY created_at DESC LIMIT 100", scope))[0]!;
       expect(JSON.stringify(await mcp.reviewApproval(scope, approval.id, "approve", owner, async () => actor))).toContain("outcome_unknown");
       const replacement = await node("replacement", () => { calls++; });
       expect(JSON.stringify(await mcp.invoke(call, async () => actor))).toContain("outcome_unknown");

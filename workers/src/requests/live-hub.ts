@@ -43,7 +43,7 @@ export class AdminLiveHub {
     return { ticket, expiresAt };
   }
 
-  consumeTicket(ticket: string, now = Date.now()): boolean {
+  private consumeTicket(ticket: string, now = Date.now()): boolean {
     if (!TICKET_PATTERN.test(ticket)) return false;
     this.ensureSchema();
     const hash = sha256Hex(ticket);

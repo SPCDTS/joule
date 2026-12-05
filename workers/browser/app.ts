@@ -1,18 +1,21 @@
-import { outlookPanel } from "./outlook";
-import { renderGitHub } from "./github";
 import * as C from "./app-contracts";
 import { Check } from "typebox/value";
 import type { Static } from "typebox";
 import type { RefreshDiagnostic } from "./api";
 import { $, input, el, clear, pill } from "./dom";
 export { $, input, el, clear, pill } from "./dom";
-import { api, readApi, ApiError, loginSession, logoutSession, readToken, restoreSession } from "./api";
+import { api, readApi, ApiError, loginSession, logoutSession, readToken, restoreSession, seedCookieSessionHint } from "./api";
 export { adminFetch, api, ApiError, readToken, writeToken } from "./api";
 import { chooseSubagent, consoleView, cs, renderConsoleThreads, resetConsole, startConsole } from "./console";
 import { loadManagement } from "./management";
-import { openHistory, resetThread } from "./sessions";
 import { paginateChildren } from "./pagination";
-export { loadMemory } from "./memory";
+
+export async function loadMemory(): Promise<void> {
+  return (await import("./memory")).loadMemory();
+}
+
+let cachedRenderGitHub: ((source: C.Sources["sources"][number], github: C.Sources["github"]) => HTMLElement) | undefined;
+let cachedOutlookPanel: ((status: C.Sources["outlook"]) => HTMLElement) | undefined;
 import { ADMIN_PAGE_SIZE } from "../src/admin/pagination";
 import {
   EVENT_KIND_LABEL,
@@ -76,7 +79,6 @@ export const ERRORS: Record<string, string> = {
   internal: "服务内部错误",
   invalid_model: "该模型当前不可用",
   invalid_state: "登录已过期或与本次授权不匹配，请重新开始登录",
-  missing_code: "回调地址里没有 code，请粘贴浏览器地址栏里的完整地址",
   authorization_denied: "ChatGPT 授权被拒绝",
   invalid_callback: "回调地址格式不正确",
   token_exchange: "刷新或换取凭据失败，请查看诊断信息",
@@ -105,29 +107,37 @@ export const MODEL_REASONS: Record<string, string> = { missing_key: "缺 DEEPSEE
   unknown_provider: "provider 未注册", unknown_model: "目录里没有这个模型", unavailable: "不可用" };
 export type SourceFields = Record<"intervalS" | "mergeWindowS" | "budgetPerHour" | "requireLabels" | "excludeLabels" | "excludeSenders" | "quietStart" | "quietEnd", HTMLInputElement>;
 export interface AppState {
-  overview: C.Overview | null; settings: C.Settings | null; model: C.ModelView | null;
+  overview: C.Overview | null; health: C.HealthReport | null; settings: C.Settings | null; model: C.ModelView | null;
   eventKind: string; eventResult: string; eventThread: string; before: number | undefined; history: (number | undefined)[]; next: number | undefined;
+  eventsVersion: number;
   expandedEvents: Set<string>;
-  memoryNs: string; memoryQuery: string; memoryView: C.MemoryView | null; profile: C.Profile | null;
-  armedDelete: number | null; skills: C.Skills; armedSkill: string | null; timer: number | undefined; noticeTimer: number | undefined;
+  memoryNs: string; memoryQuery: string; profile: C.Profile | null;
+  skills: C.Skills; armedSkill: string | null; healthTimer: number | undefined; noticeTimer: number | undefined;
   subagents: Record<string, { list: C.Subagents | null }>; schedules: C.Schedule[]; armedSchedule: string | null;
   scheduleFilter: string; scheduleQuery: string; expandedSchedules: Set<string>; editingScheduleId: string | null;
   sources: C.Sources | null; editingSource: string | null; sourceForms: Record<string, HTMLDetailsElement>;
 }
-export const state: AppState = { overview: null, settings: null, model: null, eventKind: "", eventResult: "", eventThread: "owner", before: undefined, history: [], next: undefined,
+export const state: AppState = { overview: null, health: null, settings: null, model: null, eventKind: "", eventResult: "", eventThread: "owner", before: undefined, history: [], next: undefined,
+  eventsVersion: 0,
   expandedEvents: new Set(),
-  memoryNs: "owner", memoryQuery: "", memoryView: null, profile: null, armedDelete: null, skills: [], armedSkill: null, timer: undefined, noticeTimer: undefined,
-  subagents: {}, schedules: [], armedSchedule: null, scheduleFilter: "all", scheduleQuery: "", expandedSchedules: new Set(), editingScheduleId: null,
+  memoryNs: "owner", memoryQuery: "", profile: null, skills: [], armedSkill: null, healthTimer: undefined, noticeTimer: undefined,
+  subagents: {}, schedules: [], armedSchedule: null, scheduleFilter: "active", scheduleQuery: "", expandedSchedules: new Set(), editingScheduleId: null,
   sources: null, editingSource: null, sourceForms: {} };
 
-export const pad = (n: number) => String(n).padStart(2, "0");
+export const threadLabel = (key: string) => state.overview?.threads.find(t => t.key === key)?.name || (key === "owner" ? "主人会话" : key);
+export const BEIJING_SEC = new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
+export function bjParts(ms: number) {
+  const p: Record<string, string> = {};
+  for (const part of BEIJING_SEC.formatToParts(ms)) p[part.type] = part.value;
+  return p;
+}
 export function time(ms: number | null | undefined) {
   if (!ms) return "-";
-  const d = new Date(ms), now = new Date();
-  const clock = pad(d.getHours()) + ":" + pad(d.getMinutes()) + ":" + pad(d.getSeconds());
-  return d.toDateString() === now.toDateString() ? clock : pad(d.getMonth() + 1) + "-" + pad(d.getDate()) + " " + clock.slice(0, 5);
+  const p = bjParts(ms), n = bjParts(Date.now());
+  const clock = p.hour + ":" + p.minute + ":" + p.second;
+  return p.year === n.year && p.month === n.month && p.day === n.day ? clock : p.month + "-" + p.day + " " + p.hour + ":" + p.minute;
 }
-export const bytes = (n: unknown) => typeof n !== "number" ? "-" : n < 1024 ? n + " B" : (n / 1024).toFixed(1) + " KB";
+export const bytes = (n: unknown) => typeof n !== "number" ? "-" : n < 1024 ? n + " B" : n < 1048576 ? (n / 1024).toFixed(1) + " KiB" : (n / 1048576).toFixed(2) + " MiB";
 export const BEIJING = new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 export function bjTime(ms: number | null | undefined) {
   if (!ms) return "-";
@@ -144,6 +154,12 @@ export function describe(error: unknown) {
     const diagnostic = refreshDiagnostic(error.body && error.body.diagnostic);
     return (ERRORS[code || ""] || ("请求失败（" + error.status + (code ? " " + code : "") + "）")) + (reason ? "：" + (MODEL_REASONS[reason] || reason) : "") + (diagnostic ? "：" + diagnostic : "");
   }
+  if ((error instanceof DOMException || error instanceof Error) && (error.name === "TimeoutError" || error.name === "AbortError")) {
+    return "请求超时，请稍后重试";
+  }
+  if (error instanceof Error && error.message.startsWith("invalid_admin_response")) {
+    return "返回数据格式校验失败，请刷新页面重试";
+  }
   return "网络错误，请稍后再试";
 }
 export function show(message: string, tone: "info" | "error") {
@@ -158,8 +174,9 @@ export const fail = (error: unknown) => { if (!(error instanceof ApiError && err
 export const notice = (message: string) => show(message, "info");
 export function showLogin(message: string) {
   resetConsole();
-  clearInterval(state.timer);
-  state.timer = undefined;
+  state.health = null;
+  clearInterval(state.healthTimer);
+  state.healthTimer = undefined;
   clearTimeout(state.noticeTimer);
   state.noticeTimer = undefined;
   $("schedule-dialog").close();
@@ -179,13 +196,120 @@ export function start() {
   $("status").hidden = true;
   startConsole();
   loadOverview().catch(fail);
-  clearInterval(state.timer);
-  state.timer = undefined;
+  void loadHealth().catch(() => {});
+  clearInterval(state.healthTimer);
+  const healthTimer = setInterval(() => {
+    if (!document.hidden && readToken()) void loadHealth().catch(() => {});
+  }, 60_000);
+  if (healthTimer && typeof (healthTimer as unknown as { unref?: () => void }).unref === "function") {
+    (healthTimer as unknown as { unref: () => void }).unref();
+  }
+  state.healthTimer = healthTimer as unknown as number;
 }
 export function refresh() {
-  return Promise.all([loadOverview(), loadManagement(cs.view)]).then(() => {
+  return Promise.all([loadOverview(), loadHealth().catch(() => {}), loadManagement(cs.view)]).then(() => {
     $("refreshed").textContent = "刷新于 " + time(Date.now());
   }).catch(fail);
+}
+const COMPONENT_LABELS: Record<keyof C.HealthReport["components"], string> = {
+  worker: "Worker",
+  bridge: "QQ Bridge",
+  model: "模型",
+  requests: "账本 DO",
+  r2: "R2 存储",
+  events: "事件源",
+  schedule: "定时任务",
+  sandbox: "沙箱",
+  mcp: "MCP",
+};
+const HEALTH_TEXT: Record<C.HealthReport["overall"], [string, string]> = {
+  ready: ["系统正常", "ok"],
+  degraded: ["部分降级", "warn"],
+  unavailable: ["服务不可用", "bad"],
+};
+const COMPONENT_STATE_TEXT: Record<C.HealthReport["overall"], [string, string]> = {
+  ready: ["正常", "ok"],
+  degraded: ["降级", "warn"],
+  unavailable: ["不可用", "bad"],
+};
+export async function loadHealth() {
+  const epoch = cs.epoch;
+  const report = await readApi(C.HealthReport, "GET", "/admin/health");
+  if (epoch !== cs.epoch) return;
+  state.health = report;
+  renderHealth(report);
+}
+export function renderHealth(report: C.HealthReport) {
+  const [overallText, overallTone] = HEALTH_TEXT[report.overall];
+  const health = $("health");
+  health.textContent = overallText;
+  health.className = "pill " + overallTone;
+
+  const [qqText, qqTone] = COMPONENT_STATE_TEXT[report.components.bridge];
+  $("health-qq").textContent = report.components.bridge === "ready" ? "QQ 已连接" : "QQ " + qqText;
+  $("health-qq").className = "pill " + (report.components.bridge === "ready" ? "ok" : qqTone);
+
+  const [modelText, modelTone] = COMPONENT_STATE_TEXT[report.components.model];
+  $("health-model").textContent = report.components.model === "ready" ? "模型可用" : "模型" + modelText;
+  $("health-model").className = "pill " + modelTone;
+
+  const alertsBtn = $("health-alerts");
+  if (report.alerts && report.alerts.active > 0) {
+    alertsBtn.textContent = report.alerts.unacked > 0
+      ? `${report.alerts.unacked} 条未确认告警`
+      : `${report.alerts.active} 条活跃告警`;
+    alertsBtn.className = "pill " + (report.alerts.unacked > 0 ? "bad" : "warn") + " health-pill-btn";
+    alertsBtn.hidden = false;
+  } else {
+    alertsBtn.hidden = true;
+  }
+
+  const compsWrap = $("health-components");
+  const badKeys = (["requests", "r2", "events", "schedule", "sandbox", "mcp"] as const).filter(k => report.components[k] !== "ready");
+  if (badKeys.length) {
+    compsWrap.replaceChildren(...badKeys.map(k => {
+      const [label, tone] = COMPONENT_STATE_TEXT[report.components[k]];
+      return el("button", {
+        type: "button",
+        className: "pill " + tone + " health-pill-btn",
+        text: `${COMPONENT_LABELS[k]} ${label}`,
+        onclick: () => consoleView("access", "access-diag-tab"),
+      });
+    }));
+    compsWrap.hidden = false;
+  } else {
+    compsWrap.replaceChildren();
+    compsWrap.hidden = true;
+  }
+
+  $("diag-health-meta").textContent = "检测于 " + time(report.sampledAt) + " · commit " + report.commit.slice(0, 7);
+  const grid = $("diag-health-grid");
+  const cards: HTMLElement[] = (Object.keys(COMPONENT_LABELS) as (keyof C.HealthReport["components"])[]).map(k => {
+    const [label, tone] = COMPONENT_STATE_TEXT[report.components[k]];
+    let note = "";
+    if (k === "requests" && report.requests) {
+      note = `详情 ${(report.requests.detailUtilization * 100).toFixed(1)}% · 1h 报错 ${report.requests.recentErrors1h} · ${report.requests.latencyMs}ms`;
+    } else if (k === "worker" && report.alerts) {
+      note = `活跃告警 ${report.alerts.active}（未确认 ${report.alerts.unacked}）`;
+    } else if (k === "mcp" && Array.isArray(report.mcp)) {
+      const enabled = report.mcp.filter(item => item.enabled);
+      const issues = enabled
+        .filter(item => item.issue)
+        .map(item => `${item.server}: ${item.issue === "auth_error" ? "鉴权失败" : item.issue}`);
+      if (issues.length) {
+        const shown = issues.slice(0, 2).join(" · ");
+        note = issues.length > 2 ? `${shown} 等 ${issues.length} 项` : shown;
+      } else if (enabled.length) {
+        note = `已启用 ${enabled.length} 个服务`;
+      }
+    }
+    return el("div", { className: "cua-kpi" }, [
+      el("span", { className: "muted small", text: COMPONENT_LABELS[k] }),
+      el("div", { className: "row" }, [pill(label, tone)]),
+      ...(note ? [el("span", { className: "muted small mono", text: note })] : []),
+    ]);
+  });
+  grid.replaceChildren(...cards);
 }
 export async function loadOverview() {
   const overview = await readApi(C.Overview, "GET", "/admin/overview");
@@ -197,13 +321,15 @@ export async function loadOverview() {
 export function renderOverview(o: C.Overview) {
   $("commit").textContent = location.host + " · " + o.commit;
   const model = o.model, healthy = !("unavailable" in model);
-  const health = $("health");
-  health.textContent = "Worker 在线";
-  health.className = "pill ok";
-  $("health-qq").textContent = o.bridge.connected ? "QQ 已连接" : "QQ 未连接";
-  $("health-qq").className = "pill " + (o.bridge.connected ? "ok" : "bad");
-  $("health-model").textContent = healthy ? "模型可用" : "模型不可用";
-  $("health-model").className = "pill " + (healthy ? "ok" : "bad");
+  if (!state.health) {
+    const health = $("health");
+    health.textContent = "Worker 在线";
+    health.className = "pill ok";
+    $("health-qq").textContent = o.bridge.connected ? "QQ 已连接" : "QQ 未连接";
+    $("health-qq").className = "pill " + (o.bridge.connected ? "ok" : "bad");
+    $("health-model").textContent = healthy ? "模型可用" : "模型不可用";
+    $("health-model").className = "pill " + (healthy ? "ok" : "bad");
+  }
 
   $("card-napcat").textContent = o.bridge.connected ? "已连接" : "未连接";
   $("card-napcat-sub").textContent = "反向 WebSocket" + (o.bridge.selfId ? " · 机器人 " + o.bridge.selfId : "") + " · 忽略 " + o.bridge.ignored;
@@ -263,8 +389,8 @@ export function renderThreads(threads: C.Overview["threads"]) {
       el("td", { className: "mono", text: broken ? "-" : time(s.lastSentAt) }),
       el("td", {}, [el("div", { className: "row" }, [
         el("button", { className: "btn compact", type: "button", text: "事件", onclick: () => { state.eventThread=thread.key;$("ev-thread").value=thread.key;state.before=undefined;state.history=[];consoleView("operations","ops-events");$("events-section").scrollIntoView(); } }),
-        el("button", { className: "btn compact", type: "button", text: "归档历史", onclick: () => openHistory(thread.key) }),
-        el("button", { className: "btn compact danger", type: "button", text: "归档重置", onclick: e => { const btn = e.currentTarget instanceof HTMLButtonElement ? e.currentTarget : undefined; void resetThread(thread.key, btn); } }),
+        el("button", { className: "btn compact", type: "button", text: "归档历史", onclick: () => { void import("./sessions").then(m => { m.initSessions(); m.openHistory(thread.key); }).catch(fail); } }),
+        el("button", { className: "btn compact danger", type: "button", text: "归档重置", onclick: e => { const btn = e.currentTarget instanceof HTMLButtonElement ? e.currentTarget : undefined; void import("./sessions").then(m => { m.initSessions(); return m.resetThread(thread.key, btn); }).catch(fail); } }),
         busy ? el("button", { className: "btn compact danger", type: "button", text: "停止", onclick: () => stop(thread.key) }) : null,
         thread.sandbox === "running" ? el("button", { className: "btn compact danger", type: "button", text: "重置沙箱", onclick: () => resetSandbox(thread.key) }) : null,
       ])]),
@@ -401,12 +527,15 @@ export function renderEvents(events: Static<typeof C.Events>["events"]) {
   });
 }
 export async function loadEvents() {
+  const version = ++state.eventsVersion, epoch = cs.epoch;
   let path = "/admin/events?limit=" + ADMIN_PAGE_SIZE + "&thread=" + encodeURIComponent(state.eventThread);
   if (state.eventKind) path += "&kind=" + encodeURIComponent(state.eventKind);
   if (state.eventResult) path += "&result=" + encodeURIComponent(state.eventResult);
   if (state.before !== undefined) path += "&before=" + state.before;
   state.expandedEvents.clear();
+  $("events").replaceChildren(el("tr", {}, [el("td", { colspan: 4, className: "muted", text: "正在载入…" })]));
   const page = await readApi(C.Events, "GET", path);
+  if (version !== state.eventsVersion || epoch !== cs.epoch) return;
   state.next = page.next;
   renderEvents(page.events);
   $("ev-prev").disabled = state.history.length === 0;
@@ -446,15 +575,24 @@ const SCHEDULE_FILTERS: ReadonlyArray<readonly [string, string]> = [
   ["failures", "有失败"],
   ["completed", "已结束"],
 ];
+let scheduleFilterAutoFallback = true;
 export function renderScheduleFilters() {
   const box = $("schedule-filters");
   clear(box);
+  const counts: Record<string, number> = {
+    all: state.schedules.length,
+    active: state.schedules.filter(s => s.status === "active").length,
+    paused: state.schedules.filter(s => s.status === "paused").length,
+    failures: state.schedules.filter(s => s.failures > 0).length,
+    completed: state.schedules.filter(s => s.status === "completed").length,
+  };
   for (const [key, label] of SCHEDULE_FILTERS) {
+    const n = counts[key] ?? 0;
     box.append(el("button", {
       type: "button",
       className: "chip" + (state.scheduleFilter === key ? " on" : ""),
-      text: label,
-      onclick: () => { state.scheduleFilter = key; renderScheduleFilters(); renderSchedules(state.schedules); },
+      text: state.schedules.length ? `${label} (${n})` : label,
+      onclick: () => { scheduleFilterAutoFallback = false; state.scheduleFilter = key; renderScheduleFilters(); renderSchedules(state.schedules); },
     }));
   }
 }
@@ -593,6 +731,10 @@ export async function submitScheduleForm(event: Event) {
 }
 export function renderSchedules(list: C.Schedule[]) {
   state.schedules = list;
+  if (scheduleFilterAutoFallback && state.scheduleFilter === "active" && list.length > 0 && !list.some(s => s.status === "active")) {
+    state.scheduleFilter = "all";
+  }
+  renderScheduleFilters();
   renderOpsSummary();
   const body = $("schedules");
   clear(body);
@@ -708,10 +850,16 @@ export async function scheduleAction(id: string, action: string) {
   loadSchedules().catch(fail);
   loadOverview().catch(() => {});
 }
-export const SOURCE_PAUSE = SOURCE_PAUSE_LABEL;
 export const SOURCE_RUN: Record<string, [string, string]> = { queued: ["处理中", "warn"], sent: ["已发送", "ok"], silent: ["未打扰", "neutral"], failed: ["失败", "bad"] };
 export async function loadSources() {
-  renderSources(await readApi(C.Sources, "GET", "/admin/event-sources"));
+  const [view, githubMod, outlookMod] = await Promise.all([
+    readApi(C.Sources, "GET", "/admin/event-sources"),
+    import("./github"),
+    import("./outlook"),
+  ]);
+  cachedRenderGitHub = githubMod.renderGitHub;
+  cachedOutlookPanel = outlookMod.outlookPanel;
+  renderSources(view);
 }
 export function renderSources(view: C.Sources) {
   state.sources = view;
@@ -719,13 +867,27 @@ export function renderSources(view: C.Sources) {
   const box = $("sources");
   clear(box);
   if (!view.sources.length) { box.append(el("div", { className: "muted", text: "没有事件来源" })); paginateChildren(box); return; }
-  for (const source of view.sources) box.append(source.id === "github" ? renderGitHub(source, view.github) : renderSource(source, view));
+  for (const source of view.sources) {
+    if (source.id === "github") {
+      if (cachedRenderGitHub) {
+        box.append(cachedRenderGitHub(source, view.github));
+      } else {
+        box.append(el("div", { className: "card muted small", text: "正在加载 GitHub 模块..." }));
+        void import("./github").then(m => {
+          cachedRenderGitHub = m.renderGitHub;
+          if (state.sources === view) renderSources(view);
+        }).catch(fail);
+      }
+    } else {
+      box.append(renderSource(source, view));
+    }
+  }
   paginateChildren(box);
 }
 export function renderSource(source: C.Sources["sources"][number], view: C.Sources) {
   const status = source.paused ? ["已暂停", "warn"] : source.degraded ? ["降级", "bad"] : ["正常", "ok"];
   const budgetPct = source.budget.perHour > 0 ? Math.min(100, Math.round(source.budget.used / source.budget.perHour * 100)) : 0;
-  const problems = [source.paused ? SOURCE_PAUSE[source.pauseReason || ""] || source.pauseReason : null, source.failures ? "连续拉取失败 " + source.failures + " 次" : null,
+  const problems = [source.paused ? SOURCE_PAUSE_LABEL[source.pauseReason || ""] || source.pauseReason : null, source.failures ? "连续拉取失败 " + source.failures + " 次" : null,
     source.lastErrorCode ? "最近错误 " + source.lastErrorCode : null].filter(Boolean);
   // 刷新只重画状态；正在编辑的设置表单原样搬回，不覆盖没保存的输入。
   const editing = state.editingSource === source.id && state.sourceForms[source.id];
@@ -759,7 +921,18 @@ export function renderSource(source: C.Sources["sources"][number], view: C.Sourc
         el("strong", { text: !view.watch.topic ? "未配置推送" : view.watch.expiration ? "到期 " + bjTime(view.watch.expiration) : "未建立" }),
       ])] : []),
     ]),
-    source.id === "outlook" ? outlookPanel(view.outlook) : null,
+    source.id === "outlook"
+      ? (cachedOutlookPanel
+          ? cachedOutlookPanel(view.outlook)
+          : (() => {
+              const holder = el("div", { className: "muted small", text: "正在加载 Outlook 模块..." });
+              void import("./outlook").then(m => {
+                cachedOutlookPanel = m.outlookPanel;
+                if (holder.isConnected && state.sources) holder.replaceWith(cachedOutlookPanel(state.sources.outlook));
+              }).catch(fail);
+              return holder;
+            })())
+      : null,
     problems.length ? el("div", { className: "source-alert", text: problems.join(" · ") }) : null,
     form,
     runs.length ? el("div", { className: "scroll" }, [el("table", {}, [
@@ -853,7 +1026,7 @@ export async function loadSettings() {
   renderSettings(snapshot);
 }
 export const listText = (values: string[]) => values.join(", ");
-export const parseList = (value: string) => value.split(/[\s,，]+/).filter(Boolean);
+export const parseList = (value: string) => value.split(/[\s,，]+/).map(item => item.trim()).filter(Boolean);
 export function renderSettings(snapshot: C.Settings) {
   state.settings = snapshot;
   const value = snapshot.value;
@@ -1023,6 +1196,7 @@ export async function codexCatalog() {
   try { renderModel(await readApi(C.ModelView, "POST", "/admin/model/oauth/codex/catalog")); notice("模型列表已刷新"); } catch (error) { fail(error); } finally { await loadModel().catch(fail); }
 }
 export async function codexLogout() {
+  if (!window.confirm("确认登出当前 ChatGPT / Codex 账号？登出后依赖 Codex 的模型会立即不可用。")) return;
   try {
     const result = await readApi(C.RevokedResult, "POST", "/admin/model/oauth/codex/logout");
     notice(result.revoked ? "ChatGPT 已登出" : "已在本应用登出，但未确认远端撤销，请到 ChatGPT 设置中断开授权");
@@ -1041,15 +1215,15 @@ export function renderSkills(skills: C.Skills) {
   for (const skill of skills) {
     const armed = state.armedSkill === skill.name;
     body.append(el("tr", {}, [
-      el("td", { className: "mono", text: skill.name }),
+      el("td", { className: "mono nowrap", text: skill.name }),
       el("td", { className: "cell-text", text: skill.description }),
-      el("td", { className: "mono", text: skill.files.length ? skill.files.length + " 个" : "-" }),
-      el("td", {}, [skill.enabled ? pill("启用", "ok") : pill("停用", "neutral")]),
-      el("td", {}, [
+      el("td", { className: "mono nowrap", text: skill.files.length ? skill.files.length + " 个" : "-" }),
+      el("td", { className: "nowrap" }, [skill.enabled ? pill("启用", "ok") : pill("停用", "neutral")]),
+      el("td", {}, [el("div", { className: "row-actions" }, [
         el("button", { className: "btn compact", type: "button", text: skill.enabled ? "停用" : "启用", onclick: () => toggleSkill(skill.name, !skill.enabled) }),
         el("button", { className: "btn compact", type: "button", text: "编辑", onclick: () => editSkill(skill.name) }),
         el("button", { className: "btn compact danger", type: "button", text: armed ? "确认删除" : "删除", onclick: () => armed ? deleteSkill(skill.name) : armSkill(skill.name) }),
-      ]),
+      ])]),
     ]));
   }
   paginateChildren(body);
@@ -1110,10 +1284,10 @@ export async function stop(key: string) {
   refresh();
 }
 export async function resetSandbox(key: string) {
-  if (!confirm("重置会销毁 " + key + " 的沙箱容器，/work 里的文件都会丢失。继续？")) return;
+  if (!confirm("停止当前会话 " + key + " 的沙箱容器？运行中的进程会终止，R2 持久对象与有效 /scratch 备份会保留。")) return;
   try {
-    const result = await readApi(C.ResetResult, "POST", "/admin/threads/" + encodeURIComponent(key) + "/sandbox/reset");
-    notice(result.reset ? "已重置 " + key + " 的沙箱" : key + " 的沙箱没有在运行");
+    const result = await readApi(C.ResetResult, "POST", "/admin/threads/" + encodeURIComponent(key) + "/workspace/reset-runtime", {});
+    notice(result.reset ? "已停止 " + key + " 的沙箱" : key + " 的沙箱没有在运行");
   } catch (error) { fail(error); }
   refresh();
 }
@@ -1155,6 +1329,8 @@ export function initApp(): Promise<void> {
     }
   });
   $("logout").addEventListener("click", () => { void logoutSession(); showLogin("已登出"); });
+  $("health-alerts").addEventListener("click", () => consoleView("access", "access-logs-tab"));
+  $("diag-health-refresh").addEventListener("click", () => { loadHealth().catch(fail); });
   $("ev-thread").addEventListener("change", () => selectThread($("ev-thread").value));
   $("ev-result").addEventListener("change", () => { state.eventResult = $("ev-result").value; resetEvents(); });
   $("ev-refresh").addEventListener("click", () => { loadEvents().catch(fail); });
@@ -1200,5 +1376,13 @@ export function initApp(): Promise<void> {
   renderScheduleFilters();
   renderKinds();
   if (readToken()) { start(); return Promise.resolve(); }
+  if (document.body.dataset.sessionHint === "1") {
+    seedCookieSessionHint();
+    start();
+    void restoreSession(true).then(ok => {
+      if (!ok && !readToken()) showLogin("会话已过期，请重新登录");
+    });
+    return Promise.resolve();
+  }
   return restoreSession().then(ok => { if (ok) start(); else showLogin(""); });
 }

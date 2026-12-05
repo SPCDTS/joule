@@ -15,7 +15,7 @@ import { agentSearchOption, hostedSearchSteps, ModelAlarm, remoteCredentials } f
 import { isChatGPTCredential, CODEX_CLIENT_ID, CODEX_MODELS_URL, CODEX_BASE_URL, OAuthRefreshError, TOKEN_URL, codexFetch, isCloudflareEdgeBlock403 } from "../src/models/providers/codex";
 import { withGoogleSearch } from "../src/models/providers/google";
 import { RegistryDO, type ModelView } from "../src/registry";
-import { sha256 } from "../src/mcp/crypto";
+import { sha256Bytes } from "../src/shared/hash";
 import { MediaRepository } from "../src/media/repository";
 import { input, syncedView } from "./helpers";
 import { subagentName } from "../src/subagent/model";
@@ -95,7 +95,7 @@ describe("Codex native authorization", () => {
     expect(Object.fromEntries(url.searchParams)).toMatchObject({ client_id: CODEX_CLIENT_ID,
       redirect_uri: "http://localhost:1455/auth/callback", scope: scopes, codex_cli_simplified_flow: "true" });
     expect(url.searchParams.has("resource")).toBe(false);
-    expect((await sha256(attempt.pending.verifier)).toString("base64url")).toBe(url.searchParams.get("code_challenge"));
+    expect(sha256Bytes(attempt.pending.verifier).toString("base64url")).toBe(url.searchParams.get("code_challenge"));
     const view = await adminJson<ModelView>("GET", "/admin/model");
     expect(view.codex).toMatchObject({ loggedIn: true, email: "owner@example.test", accounts: [expect.objectContaining({ loggedIn: true })] });
     expect(view.providers.find(p => p.id === "openai-codex")?.models).toEqual([{ id: "gpt-6-astra", name: "GPT Astra" }]);
@@ -1001,9 +1001,7 @@ describe("Gemini provider 与原生搜索适配", () => {
     expect(enOutText).toContain("[Assistant]: Latest reply");
   });
 
-  it("shouldCompactBeforeSwitch 使用 CJK-aware 估算，中文不再被 3.5x 系数高估门槛", () => {
-    const current = { provider: "openai-codex", id: "gpt-6-luna" };
-    const next = { provider: "deepseek", id: "deepseek-v4-pro" };
+  it("planSwitchCompaction 使用 CJK-aware 估算，中文不再被 3.5x 系数高估门槛", () => {
     const makeView = (text: string) => ({
       head: undefined,
       entries: [],
@@ -1023,8 +1021,32 @@ describe("Gemini provider 与原生搜索适配", () => {
     expect(plan).toBeDefined();
     expect(plan!.cut).toBe(1);
     expect(plan!.keepRecentTokens).toBeLessThan(2_000);
-    expect(models.shouldCompactBeforeSwitch(zhView, current, next)).toBe(true);
     // 3_000 英文字符约 840 tokens（<= 2_000），不触发无意义切模压缩
-    expect(models.shouldCompactBeforeSwitch(makeView("a".repeat(3_000)), current, next)).toBe(false);
+    expect(models.planSwitchCompaction(makeView("a".repeat(3_000)))).toBeUndefined();
+  });
+
+  it("compactAndSwitchModel 会等待异步失败钩子完成后再切模或返回", async () => {
+    const events: string[] = [];
+    const runtime: models.SwitchCompactRuntime = {
+      harness: {} as models.SwitchCompactRuntime["harness"],
+      root: {
+        compact: async () => { throw new Error("compact_failed"); },
+        configure: async () => { events.push("configure"); },
+      } as unknown as models.SwitchCompactRuntime["root"],
+      selection: { provider: "deepseek", id: "deepseek-chat" },
+      clearTraceBinding: () => {},
+    };
+    const modelRegistry = { getModel: () => ({ id: "stub" }) as never, checkAuth: async () => ({ ok: true }) as never };
+    await models.compactAndSwitchModel(runtime, () => modelRegistry, { provider: "google", id: "gemini-4-hydrogen" }, 2_000, {
+      onPrimaryFailed: async () => {
+        await Promise.resolve();
+        events.push("primary_failed_done");
+      },
+      onFallbackFailed: async () => {
+        await Promise.resolve();
+        events.push("fallback_failed_done");
+      },
+    });
+    expect(events).toEqual(["primary_failed_done", "configure", "fallback_failed_done"]);
   });
 });

@@ -1,5 +1,6 @@
 import { Type } from "typebox";
 import type { DurableObjectSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
+import { beijingIso } from "./memory/time";
 import { cleanName, scopeOf, parseInboundMedia, type InboundInput, type InboundMedia } from "./policy";
 
 export const MESSAGE_SCHEMA = `
@@ -76,7 +77,7 @@ export const QQ_CONTEXT_PARAMETERS = Type.Object({ message_id: Type.Optional(Typ
   limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 50 })), before: Type.Optional(Type.Number()) }, { additionalProperties: false });
 type MessageRow = { message_id: string; image_count: number | null; time: number; user_id: string; nickname: string; is_self: number; text: string; reply_to_id: string | null };
 export type SummaryRow = { id: number; scope: string; kind: "day" | "week"; period_start: number; period_end: number; text: string; msg_count: number };
-const beijingDate = (sec: number) => new Date((sec + 8 * 3600) * 1000).toISOString().slice(5, 10);
+const beijingDate = (sec: number) => beijingIso(sec * 1000).slice(5, 10);
 export const summaryLabel = (row: Pick<SummaryRow, "kind" | "period_start" | "period_end">) =>
   row.kind === "day" ? `[日摘要 ${beijingDate(row.period_start)}]` : `[周摘要 ${beijingDate(row.period_start)}~${beijingDate(row.period_end - 86400)}]`;
 
@@ -119,7 +120,7 @@ export async function recall(database: DurableObjectSqliteDatabase, scope: strin
     // trigram 不为短于三个字符的词建立 token；转义 LIKE 通配符，避免搜索扩大成全库匹配。
     const pattern = `%${query.replace(/[\\%_]/g, "\\$&")}%`;
     rows = await database.all<MessageRow>(`SELECT * FROM messages WHERE scope = ? AND time < ?
-      AND (text LIKE ? ESCAPE '\\' OR detail LIKE ? ESCAPE '\\') ORDER BY time DESC, id DESC LIMIT ?`, scope, before, pattern, pattern, limit);
+      AND text LIKE ? ESCAPE '\\' ORDER BY time DESC, id DESC LIMIT ?`, scope, before, pattern, limit);
     summaries = await database.all<SummaryRow>(`SELECT * FROM summaries WHERE scope = ? AND period_start < ?
       AND text LIKE ? ESCAPE '\\' ORDER BY period_end DESC LIMIT ?`, scope, before, pattern, limit);
   } else {
@@ -134,10 +135,10 @@ export async function recall(database: DurableObjectSqliteDatabase, scope: strin
   const mediaRows = rows.length ? await database.all<{ message_id: string; media_json: string; recalled: number }>(
     `SELECT message_id,media_json,recalled FROM message_media WHERE scope=? AND message_id IN (${rows.map(() => "?").join(",")})`, scope, ...rows.map(row => row.message_id)) : [];
   const attachments = new Map(mediaRows.map(row => [row.message_id, row]));
-  const now = new Date(Date.now() + 8 * 3600_000).toISOString();
+  const now = beijingIso(Date.now());
   const entries = rows.map(row => {
     // Workers 的默认时区是 UTC，显式使用北京时间保持 QQ 历史的阅读习惯。
-    const time = new Date(row.time * 1000 + 8 * 3600_000).toISOString();
+    const time = beijingIso(row.time * 1000);
     const stamp = (time.slice(0, 10) === now.slice(0, 10) ? "" : time.slice(5, 10) + " ") + time.slice(11, 16);
     const attachment = attachments.get(row.message_id);
     const label = attachment || row.image_count || row.reply_to_id ? ` [message_id:${row.message_id}${attachment?.recalled ? " 已撤回" : ""}]` : "";

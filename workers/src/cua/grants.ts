@@ -112,7 +112,7 @@ export class CuaGrants {
     return Object.fromEntries(Array.from(rows, row => [row.space_id, row.grant_id]));
   }
 
-  capEpochs(scope: string, _revision?: string, space?: string, grant?: string): Record<string, Record<string, string>> {
+  capEpochs(scope: string, space?: string, grant?: string): Record<string, Record<string, string>> {
     if (!Check(CuaScope, scope)) return {};
     const activeAndroid = `space_id LIKE 'android:%' AND EXISTS (
       SELECT 1 FROM cua_android_devices d WHERE d.space_id=cua_device_grants.space_id AND d.revision=cua_device_grants.server_revision AND d.enabled=1

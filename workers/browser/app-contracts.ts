@@ -102,8 +102,6 @@ export const Profile = Type.Object({ text: Type.String(), revision: Type.String(
 export type Profile = Static<typeof Profile>;
 export const MemoryRow = Type.Object({ id: Type.Number(), text: Type.String(), kind: Type.String(), status: Type.String(), subject: optionalText,
   since: optionalNumber, until: optionalNumber, due_at: optionalNumber, done_at: optionalNumber, source_scope: optionalText, source_message_id: optionalText, confidence: Type.Optional(Type.Number()), recall_count: Type.Optional(Type.Number()), author: Type.String(), updated_at: Type.Number() });
-export const MemoryView = Type.Object({ profile: Profile, memories: Type.Array(MemoryRow) });
-export type MemoryView = Static<typeof MemoryView>;
 export const MemoryList = Type.Object({ items: Type.Array(MemoryRow), total: Type.Number(), profile: Profile });
 export const Skills = Type.Object({ skills: Type.Array(Type.Object({ name: Type.String(), description: Type.String(), files: Type.Array(Type.Unknown()), enabled: Type.Boolean() })) });
 export type Skills = Static<typeof Skills>["skills"];
@@ -117,3 +115,52 @@ export const RefreshResult = Type.Object({ results: Type.Array(Type.Object({ ser
 
 export const StopResult = Type.Object({ stopped: Type.Boolean() });
 export const ResetResult = Type.Object({ reset: Type.Boolean() });
+
+const HealthStateSchema = Type.Union([
+  Type.Literal("ready"),
+  Type.Literal("degraded"),
+  Type.Literal("unavailable"),
+]);
+export const HealthReport = Type.Object({
+  overall: HealthStateSchema,
+  sampledAt: Type.Number(),
+  commit: Type.String(),
+  components: Type.Object({
+    worker: HealthStateSchema,
+    bridge: HealthStateSchema,
+    model: HealthStateSchema,
+    requests: HealthStateSchema,
+    r2: HealthStateSchema,
+    events: HealthStateSchema,
+    schedule: HealthStateSchema,
+    sandbox: HealthStateSchema,
+    mcp: HealthStateSchema,
+  }),
+  alerts: Type.Union([Type.Null(), Type.Object({ active: Type.Number(), unacked: Type.Number() })]),
+  requests: Type.Union([Type.Null(), Type.Object({
+    detailBytes: Type.Number(),
+    maxDetailBytes: Type.Number(),
+    detailUtilization: Type.Number(),
+    recentErrors1h: Type.Number(),
+    recentWarns1h: Type.Number(),
+    latencyMs: Type.Number(),
+  })]),
+  r2: Type.Object({ status: HealthStateSchema }),
+  mcp: Type.Optional(Type.Union([Type.Null(), Type.Array(Type.Object({
+    server: Type.String(),
+    enabled: Type.Boolean(),
+    login: Type.String(),
+    tools: Type.Union([Type.Number(), Type.Null()]),
+    issue: Type.Optional(Type.String()),
+    health: Type.Optional(Type.Object({
+      calls: Type.Number(),
+      failed: Type.Number(),
+      lastCallOk: Type.Optional(Type.Boolean()),
+      consecutiveFailures: Type.Optional(Type.Number()),
+      lastError: Type.Optional(Type.String()),
+      catalogStatus: Type.Optional(Type.String()),
+      catalogCode: Type.Optional(Type.String()),
+    })),
+  }))])),
+});
+export type HealthReport = Static<typeof HealthReport>;

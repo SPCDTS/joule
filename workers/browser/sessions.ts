@@ -1,3 +1,4 @@
+import { runtimeHooks } from "./console-hooks";
 import { cs } from "./console";
 import { $, api, el, fail, notice, time } from "./app";
 import { readApi } from "./api";
@@ -46,9 +47,18 @@ export async function resetThread(thread: string, trigger?: HTMLButtonElement) {
   try{await api("POST","/admin/threads/"+encodeURIComponent(thread)+"/reset",{requestId:crypto.randomUUID(),label:"手动归档 "+new Date().toLocaleString("zh-CN")});notice("已归档，下一条消息使用新的模型上下文");}
   catch(error){fail(error);}finally{if(trigger)trigger.disabled=false;}
 }
+let boundDoc: Document | undefined;
 export function initSessions() {
+  if (boundDoc === document) return;
+  boundDoc = document;
   $("session-history-close").addEventListener("click",()=>{$("session-history").close();});
   $("session-history").addEventListener("close",()=>{sh.version++;});
   $("session-history-refresh").addEventListener("click",()=>sessionHistory(false));
   $("session-history-older").addEventListener("click",()=>sessionHistory(true));
 }
+Object.assign(runtimeHooks, {
+  openHistory,
+  compactChat,
+  resetThread,
+  closeSessionHistory: () => { $("session-history").close(); sh.version++; },
+});

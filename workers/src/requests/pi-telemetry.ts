@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { SpanAttributes, TelemetryCarrier, TelemetryContext, TelemetrySpan } from "@earendil-works/pi-telemetry";
 import type { Env } from "../env";
-import { containsSecret } from "../memory/secrets";
+import { containsSecret } from "../shared/redact";
 import type { PiSpan } from "./execution-contracts";
 
 // Only admission reads the host input. Pi persists the carrier for later task phases and alarm resumes.
@@ -99,7 +99,7 @@ export function agentTelemetry(
     },
     extract(carrier?: TelemetryCarrier): TelemetryContext {
       if (!carrier || !/^[a-f0-9]{32}$/.test(carrier.trace ?? "") || !/^[a-f0-9]{16}$/.test(carrier.id ?? "")) return root;
-      return contextFor({ trace: carrier.trace, id: carrier.id, input: (carrier.input ?? "").slice(0, 256) });
+      return contextFor({ trace: carrier.trace, id: carrier.id, input: (carrier.input ?? "").slice(0, 512) });
     },
   };
   function contextFor(parent?: Identity): TelemetryContext {

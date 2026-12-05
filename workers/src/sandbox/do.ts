@@ -3,16 +3,15 @@ import { DurableObject } from "cloudflare:workers";
 import type { Env } from "../env";
 import { scopePrefix, MediaRepository, type AssetRef } from "../media/repository";
 import { ASSET_PREFIX, cleanFileName, imageMime } from "../media/model";
-import type { DirEntry, ExecResult, ExportedOutput, FileEdit, ReadResult } from "./client";
+import type { ExecResult, ExportedOutput, FileEdit, ReadResult } from "./client";
 import { nativeSandboxClient } from "./native";
 import { ObjectFiles, temporaryFileRef } from "./object-files";
 import { TokenVault } from "../mcp/crypto";
 import { SkillStateManager, type SkillBashInput, type SkillRunOutcome, type SkillStateSummary } from "../skill-runtime/state";
 import { classifyError, logDiag } from "../shared/diagnostics";
 import { WorkspaceManager, type WorkspaceOperation, type WorkspaceRunResult } from "./workspace";
-export type { WorkspaceOperation, WorkspaceRunResult } from "./workspace";
 export type SandboxStatus = "running" | "stopped" | "unavailable";
-export type SandboxTelemetry = {
+type SandboxTelemetry = {
   bootCount: number;
   lastBootMs: number | null;
   lastBootAt: number | null;
@@ -101,7 +100,6 @@ export class SandboxDO extends DurableObject<Env> {
     if (await this.ctx.storage.getAlarm() !== nextAt) await this.ctx.storage.setAlarm(nextAt);
   }
   override async alarm(): Promise<void> {
-    await this.ctx.storage.delete("container:deadline");
     let scratchBackoff: number | null = null;
     try {
       await this.workspace.cleanupExpiredScratch();
@@ -199,7 +197,6 @@ export class SandboxDO extends DurableObject<Env> {
     if (!("replaced" in result)) throw new Error("sandbox_error");
     return result;
   }
-  list(path: string): Promise<DirEntry[]> { return this.workspace.list(path); }
   readBlob(path: string, maxBytes?: number): Promise<{ bytes: Uint8Array; mime: string; name: string }> { return this.workspace.readBlob(path, maxBytes); }
   readSkillDir(path: string) { return this.workspace.readSkillDir(path); }
   async scratchStatus() { return this.workspace.scratchStatus(); }

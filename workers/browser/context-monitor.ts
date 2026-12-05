@@ -1,4 +1,6 @@
+import { runtimeHooks } from "./console-hooks";
 import { $, bjTime, el } from "./app";
+import { svgEl } from "./dom";
 import { readApi } from "./api";
 import { cs, compact, nf } from "./console";
 import { openRequest, percent } from "./request-detail";
@@ -22,7 +24,7 @@ export async function refreshContextMonitor(force = false) {
   if (!expanded || cs.view !== "chat" || document.hidden || loading || !force && (cursor || Date.now() - updatedAt < 10_000)) return;
   const requestVersion = ++version, scope = target(), epoch = cs.epoch;
   loading = true;
-  $("context-monitor-note").textContent = "正在读取上下文用量…";
+  $("context-monitor-note").textContent = points.length ? "正在刷新上下文用量…" : "正在读取上下文用量…";
   const query = new URLSearchParams({ thread: cs.chat.thread, actor: cs.chat.kind === "thread" ? "thread" : cs.chat.id });
   if (cursor) query.set("cursor", cursor);
   try {
@@ -34,16 +36,10 @@ export async function refreshContextMonitor(force = false) {
     const changed = JSON.stringify(points);
     if (changed !== signature) { signature = changed; drawContextTrend(); }
   } catch {
-    if (requestVersion === version) $("context-monitor-note").textContent = "上下文用量读取失败，点击刷新重试。";
+    if (requestVersion === version && scope === target() && epoch === cs.epoch) $("context-monitor-note").textContent = "上下文用量读取失败，点击刷新重试。";
   } finally { if (requestVersion === version) loading = false; }
 }
 
-const svgElement = (tag: string, attributes: Record<string, string>, text?: string) => {
-  const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
-  for (const [key, value] of Object.entries(attributes)) node.setAttribute(key, value);
-  if (text !== undefined) node.textContent = text;
-  return node;
-};
 function selection(point: ContextRequestSummary) {
   $("context-monitor-selection").replaceChildren(el("div", {}, [
     el("strong", { text: nf(point.inputTokens) + " 输入 token" }),
@@ -58,10 +54,10 @@ export function drawContextTrend() {
   const maximum = Math.max(1, ...points.map(point => Math.max(point.inputTokens ?? 0, point.contextWindow)));
   const x = (point: ContextRequestSummary) => points.length === 1 ? (left + right) / 2 : left + points.indexOf(point) / (points.length - 1) * (right - left);
   const y = (value: number) => bottom - value / maximum * (bottom - top);
-  const svg = svgElement("svg", { viewBox: `0 0 ${width} ${height}`, width: String(width), height: String(height), role: "img", "aria-label": "当前 agent 逐次请求的输入 token；虚线为上下文窗口，金色标记为已应用的压缩" });
+  const svg = svgEl("svg", { viewBox: `0 0 ${width} ${height}`, width: String(width), height: String(height), role: "img", "aria-label": "当前 agent 逐次请求的输入 token；虚线为上下文窗口，金色标记为已应用的压缩" });
   for (const value of [0, maximum / 2, maximum]) {
-    svg.append(svgElement("line", { x1: String(left), x2: String(right), y1: String(y(value)), y2: String(y(value)), class: "context-grid" }),
-      svgElement("text", { x: String(left - 7), y: String(y(value) + 4), "text-anchor": "end", class: "context-axis" }, compact(value)));
+    svg.append(svgEl("line", { x1: String(left), x2: String(right), y1: String(y(value)), y2: String(y(value)), class: "context-grid" }),
+      svgEl("text", { x: String(left - 7), y: String(y(value) + 4), "text-anchor": "end", class: "context-axis" }, compact(value)));
   }
   let path = "", connected = false;
   points.forEach((point, index) => {
@@ -69,12 +65,12 @@ export function drawContextTrend() {
     path += (connected ? "L" : "M") + x(point) + " " + y(point.inputTokens) + " "; connected = true;
     const previous = points[index - 1], head = point.metrics?.head;
     if (previous?.metrics && head?.kind === "compaction" && head.id !== previous.metrics.head?.id) svg.append(
-      svgElement("line", { x1: String(x(point)), x2: String(x(point)), y1: String(top), y2: String(bottom), class: "context-compaction-line" }),
-      svgElement("text", { x: String(Math.min(right - 55, x(point) + 5)), y: String(top + 12), class: "context-axis" }, "应用压缩"));
+      svgEl("line", { x1: String(x(point)), x2: String(x(point)), y1: String(top), y2: String(bottom), class: "context-compaction-line" }),
+      svgEl("text", { x: String(Math.min(right - 55, x(point) + 5)), y: String(top + 12), class: "context-axis" }, "应用压缩"));
   });
   const windowPath = points.map((point, index) => (index ? "L" : "M") + x(point) + " " + y(point.contextWindow)).join(" ");
-  svg.append(svgElement("path", { d: windowPath, class: "context-window", fill: "none" }), svgElement("path", { d: path, class: "context-line", fill: "none" }));
-  for (const [point, anchor] of [[first, "start"], [last, "end"]] as const) svg.append(svgElement("text", { x: String(x(point)), y: String(height - 7), "text-anchor": anchor, class: "context-axis" }, width < 420 ? bjTime(point.startedAt).slice(-5) : bjTime(point.startedAt)));
+  svg.append(svgEl("path", { d: windowPath, class: "context-window", fill: "none" }), svgEl("path", { d: path, class: "context-line", fill: "none" }));
+  for (const [point, anchor] of [[first, "start"], [last, "end"]] as const) svg.append(svgEl("text", { x: String(x(point)), y: String(height - 7), "text-anchor": anchor, class: "context-axis" }, width < 420 ? bjTime(point.startedAt).slice(-5) : bjTime(point.startedAt)));
   host.append(svg);
   points.forEach(point => {
     const label = bjTime(point.startedAt) + " · 输入 " + nf(point.inputTokens) + (point.inputTokens === null ? "（未返回用量）" : " token");
@@ -96,5 +92,8 @@ export function initContextMonitor() {
   $("context-monitor-refresh").addEventListener("click", () => { cursor = next = undefined; pages = []; void refreshContextMonitor(true); });
   $("context-monitor-older").addEventListener("click", () => { if (next && !loading) { pages.push(cursor); cursor = next; void refreshContextMonitor(true); } });
   $("context-monitor-newer").addEventListener("click", () => { if (pages.length && !loading) { cursor = pages.pop(); void refreshContextMonitor(true); } });
-  new ResizeObserver(() => { if (expanded && cs.view === "chat") drawContextTrend(); }).observe($("context-monitor-chart"));
+  if (typeof ResizeObserver !== "undefined") {
+    new ResizeObserver(() => { if (expanded && cs.view === "chat") drawContextTrend(); }).observe($("context-monitor-chart"));
+  }
 }
+Object.assign(runtimeHooks, { refreshContextMonitor, resetContextMonitor, setContextMonitorExpanded });

@@ -15,7 +15,7 @@ type RunRow = {
   fire_key: string; schedule_id: string; fire_at: number; status: ScheduleRunStatus; reason: NonNullable<ScheduleRun["reason"]> | null;
   skipped_count: number | null; started_at: number | null; ended_at: number | null; sent: number | null; note: string | null; input_key: string | null;
 };
-export type ScheduleSummary = {
+type ScheduleSummary = {
   active: number; paused: number; nextFireAt: number | null;
   lastFailure?: { id: string; name: string; fire_at: number; ended_at?: number };
 };
@@ -40,7 +40,6 @@ export class ScheduleDO extends DurableObject<Env> {
         created_by TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, next_fire_at INTEGER,
         failures INTEGER NOT NULL DEFAULT 0, fire_count INTEGER NOT NULL DEFAULT 0
       );
-      CREATE TABLE IF NOT EXISTS schedule_imports (id TEXT PRIMARY KEY, hash TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS schedules_due ON schedules(status, next_fire_at);
       CREATE TABLE IF NOT EXISTS schedule_runs (
         fire_key TEXT PRIMARY KEY, schedule_id TEXT NOT NULL, fire_at INTEGER NOT NULL, status TEXT NOT NULL, reason TEXT,

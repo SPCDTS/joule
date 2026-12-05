@@ -2,8 +2,8 @@ import { Type } from 'typebox';
 import { Check } from 'typebox/value';
 import { CuaBridgeToken, CuaDeviceId, CuaDirectory, CuaGrantList, CuaNameResult } from '../src/cua/contracts';
 import { api, ApiError, readApi } from './api';
-import { $, el, fail, pill, readToken, show } from './app';
-import { consoleView, cs } from './console';
+import { $, el, fail, pill, readToken, show, bjTime } from './app';
+import { cs } from './console';
 
 type Device = CuaDirectory['devices'][number] & { missing?: boolean };
 type ScopeChoice = { key: string; name?: string; type: 'group' | 'private' };
@@ -306,19 +306,20 @@ function createSessionChecklist(options: {
   const canSelectAll = !busy && (isPending || allowNew) && visibleKeys.length > 0;
   const canClear = !busy && visibleKeys.some(k => selected.has(k));
 
+  const showFilterChips = scopes.length > 3;
   const head = el('div', { className: 'cua-sessions-head' }, [
     el('div', { className: 'row' }, [
       el('strong', { text: isPending ? '预选授权会话' : '已授权会话' }),
       el('span', { className: 'muted small mono', text: `${selected.size} / ${scopes.length}` }),
     ]),
     el('div', { className: 'row' }, [
-      ...(['all', 'group', 'private'] as const).map(f => el('button', {
+      ...(showFilterChips ? (['all', 'group', 'private'] as const).map(f => el('button', {
         type: 'button',
         className: 'btn compact',
         'aria-pressed': filter === f ? 'true' : 'false',
         text: f === 'all' ? '全部' : f === 'group' ? '群聊' : '私聊',
         onclick: () => onFilterChange(f),
-      })),
+      })) : []),
       el('button', { type: 'button', className: 'btn compact', text: '全选', disabled: !canSelectAll, onclick: () => onSelectAll(visibleKeys) }),
       el('button', { type: 'button', className: 'btn compact', text: '清空', disabled: !canClear, onclick: () => onClearVisible(visibleKeys) }),
     ]),
@@ -387,7 +388,7 @@ function renderPendingCardNode(card: PendingCard, scopes: ScopeChoice[]): HTMLEl
   const command = card.expired ? '' : buildJoinCommand(card.platform, card.origin, card.ticket);
   const expiresLabel = card.expired
     ? '一次性命令已过期，请点击「重新生成命令」。'
-    : `在目标设备的${card.platform === 'windows' ? ' PowerShell' : '终端'}运行，有效至 ${new Date(card.expires).toLocaleTimeString()}。请私下传递。`;
+    : `在目标设备的${card.platform === 'windows' ? ' PowerShell' : '终端'}运行，有效至北京时间 ${bjTime(card.expires)}。请私下传递。`;
 
   const platformSelect = el('select', {
     'aria-label': '新设备系统',
@@ -1025,7 +1026,7 @@ function renderAll() {
   const showDevices = activeFilter !== 'pending';
 
   const visiblePending = showPending
-    ? pendingCards.filter(p => !q || '待接入新设备 macos windows x64'.includes(q))
+    ? pendingCards.filter(() => !q || '待接入新设备 macos windows x64'.includes(q))
     : [];
 
   const visibleDevices = showDevices && view
@@ -1432,7 +1433,6 @@ export function initCuaGrants() {
     searchQuery = (event.target as HTMLInputElement).value;
     renderAll();
   });
-  $('open-cua-settings').addEventListener('click', () => consoleView('access', 'access-cua-tab'));
   $('cua-setup-form').addEventListener('submit', enableCua);
   $('cua-grant-reload').addEventListener('click', () => void loadCuaGrants());
   document.addEventListener('joule-logout', clearAllCuaState);

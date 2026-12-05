@@ -3,12 +3,12 @@ import type { Env } from "../env";
 import { logDiag } from "../shared/diagnostics";
 
 // 只投影管理展示需要的表；不复制凭据、运行任务、工具恢复状态和完整请求快照。
-export const VIEW_TABLES = ["messages", "inbound", "outbox", "web_outputs", "session_state", "session_resets", "events", "subagents",
+export const VIEW_TABLES = ["messages", "inbound", "outbox", "web_outputs", "events", "subagents",
   "memories", "profile", "extract_queue", "summaries",
-  "mcp_access", "mcp_approvals", "mcp_catalog", "pi_entries", "pi_submissions", "pi_conversations", "meta"] as const;
+  "mcp_access", "mcp_approvals", "mcp_catalog", "pi_entries", "pi_submissions", "meta"] as const;
 export type ViewTable = typeof VIEW_TABLES[number];
 export const CHAT_NOTIFY_TABLES: ReadonlySet<ViewTable> = new Set([
-  "messages", "inbound", "outbox", "web_outputs", "session_resets", "subagents", "pi_entries", "pi_submissions", "meta",
+  "messages", "inbound", "outbox", "web_outputs", "subagents", "pi_entries", "pi_submissions", "meta",
 ]);
 export type ViewInfo = { agingLastRun: number | null; consolidateLastRun: number | null; compacting: boolean };
 type Value = string | number | null;

@@ -15,7 +15,7 @@
     "test:admin-ui": "npm run build:admin && node scripts/check-admin-ui.mjs",
     "build:admin": "node scripts/build-admin.mjs",
     "types": "wrangler types",
-    "build": "wrangler deploy --dry-run --containers-rollout=none",
+    "build": "wrangler deploy --dry-run --containers-rollout=none && wrangler deploy --dry-run --config tail-consumer/wrangler.jsonc",
     "test:node": "node --test test/*.node.mjs",
     "pretest:node": "npm run build:admin"
   },
@@ -37,7 +37,6 @@
   },
   "devDependencies": {
     "@cloudflare/vitest-plugin": "^1.7.0",
-    "@cloudflare/workers-types": "^5.20261028.1",
     "esbuild": "^0.28.2",
     "jsonc-parser": "^3.3.1",
     "linkedom": "^0.18.15",

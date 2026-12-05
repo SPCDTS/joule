@@ -7,11 +7,11 @@ const { window, document, settle, click: dispatchClick } = mountDom(ADMIN_PAGE_H
 globalThis.confirm = () => true;
 window.confirm = () => true;
 let notices = [], errors = [], calls = [], handler;
-const state = globalThis.__memoryState = { memoryNs: "owner", memoryQuery: "", profile: null, memoryView: null, overview: { threads: [{ key: "owner", name: "主人" }, { key: "group:200", name: "测试群" }] } };
+const state = globalThis.__memoryState = { memoryNs: "owner", memoryQuery: "", profile: null, overview: { threads: [{ key: "owner", name: "主人" }, { key: "group:200", name: "测试群" }] } };
 globalThis.__memoryNotice = s => notices.push(s);
 globalThis.__memoryFail = e => errors.push(e);
 const ui = await bundleModule("browser/memory.ts", {
-  "./app": 'export { $, el } from "./browser/dom.ts"; export const state = globalThis.__memoryState, notice = s => globalThis.__memoryNotice(s), fail = e => globalThis.__memoryFail(e), time = x => String(x), showLogin = () => {};',
+  "./app": 'export { $, el } from "./browser/dom.ts"; export const state = globalThis.__memoryState, notice = s => globalThis.__memoryNotice(s), fail = e => globalThis.__memoryFail(e), time = x => String(x), showLogin = () => {}, threadLabel = k => state.overview?.threads.find(t => t.key === k)?.name || (k === "owner" ? "主人会话" : k);',
 });
 const $ = id => document.querySelector("#" + id);
 $("mem-ns").innerHTML = '<option value="owner">主人</option><option value="group:200">测试群</option>';

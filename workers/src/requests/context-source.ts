@@ -6,6 +6,7 @@ import { captureCodemodeCatalog, type StoredCodemodeCatalog } from "./codemode-c
 import { messageKey, textOf } from "./snapshot";
 import { escapeTurnContextTags, stripTurnContext } from "../prompt";
 import { classifyError } from "../shared/diagnostics";
+import { FNV1A_32_OFFSET, fnv1a32Step, fnv1a32Update } from "../shared/hash";
 
 export type ContextOrigin = {
   head?: ContextHead;
@@ -18,16 +19,14 @@ const PLAN_KEY = "context-monitor:compaction";
 const MAX_PENDING = 16;
 
 function messagesFingerprint(messages: readonly Message[]): string {
-  let a = 0x811c9dc5;
+  let a = FNV1A_32_OFFSET;
   let b = 5381;
   for (const message of messages) {
     const key = messageKey(message);
+    a = fnv1a32Step(fnv1a32Update(a, key), 0xff);
     for (let i = 0; i < key.length; i++) {
-      const code = key.charCodeAt(i);
-      a = Math.imul(a ^ code, 0x01000193) >>> 0;
-      b = ((b << 5) + b + code) >>> 0;
+      b = ((b << 5) + b + key.charCodeAt(i)) >>> 0;
     }
-    a = Math.imul(a ^ 0xff, 0x01000193) >>> 0;
     b = ((b << 5) + b + 0xff) >>> 0;
   }
   return `${messages.length}:${a.toString(36)}:${b.toString(36)}`;

@@ -175,7 +175,7 @@ it("session MCP authority survives speaker changes, requires an explicit session
 
 it.each(["subagent.message", "agent_send"])("%s rejects another member before insertion without contaminating persistent identity or the old report", async mode => {
   const { cid, address, identity, origin } = await child(group);
-  await env.THREAD.getByName(group).subagentReport({ subagentId: cid, requestId: "old", text: "done", identity, outcome: "done", state: { status: "done", version: 1 } } as any);
+  await runInDurableObject(env.THREAD.getByName(group), i => (i as any).subagentReport({ subagentId: cid, requestId: "old", text: "done", identity, outcome: "done", state: { status: "done", version: 1 } }));
   await seed(group, 10000003, 2);
   await runInDurableObject(env.THREAD.getByName(group), async (i, s) => {
     const report = s.storage.sql.exec<any>("SELECT * FROM inbound WHERE kind='subagent'").one();
@@ -225,7 +225,7 @@ it("rejected Agent followup cannot contaminate original owner retry or concurren
   });
   await Promise.all([
     send("owner", address, "owner-after-narrow"),
-    env.THREAD.getByName("owner").subagentReport({ subagentId: cid, requestId: "stale", text: "old", identity, outcome: "done", state: { status: "done", version: 2 } } as any),
+    runInDurableObject(env.THREAD.getByName("owner"), i => (i as any).subagentReport({ subagentId: cid, requestId: "stale", text: "old", identity, outcome: "done", state: { status: "done", version: 2 } })),
   ]);
   await runInDurableObject(env.THREAD.getByName("owner"), async (instance, s) => {
     const i = instance as any;
@@ -481,9 +481,9 @@ it("member subagent report turn cannot followup or agent_send to an owner subage
   await env.SUBAGENT.getByName(`sub:${group}:${memberCid}`).start({
     parent: group, id: memberCid, task: "member-task", identity: memberIdentity, model: { provider: "faux", id: "test" },
   } as any);
-  await env.THREAD.getByName(group).subagentReport({
+  await runInDurableObject(env.THREAD.getByName(group), i => (i as any).subagentReport({
     subagentId: memberCid, requestId: "member-done", text: "done", identity: memberIdentity, outcome: "done", state: { status: "done", version: 1 },
-  } as any);
+  }));
 
   await runInDurableObject(env.THREAD.getByName(group), async (i, s) => {
     s.storage.sql.exec("UPDATE inbound SET turn_id='member-report-turn' WHERE kind='subagent'");

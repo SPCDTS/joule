@@ -9,6 +9,13 @@ import { selectManagementSubtab } from "./management";
 import { mcpUiLines } from "./mcp";
 type ServerAction="put"|"login"|"probe"|"activate"|"disable"|"remove";
 export const mcpServers: {rows:McpServerRecord[];selected:string;revision:string;loading:number}={rows:[],selected:"",revision:"absent",loading:0};
+function syncMcpAuthFields(){
+  const auth = $("mcp-server-auth").value;
+  $("mcp-server-url-field").hidden = auth === "reverse-websocket";
+  $("mcp-server-scope-field").hidden = auth !== "oauth";
+  const loginBtn = $("mcp-server-login");
+  if (loginBtn instanceof HTMLButtonElement) loginBtn.hidden = auth !== "oauth";
+}
 export function mcpServerRender(id:string){
   const record=mcpServers.rows.find(row=>row.server.id===id),server=record?.server;
   mcpServers.selected=id;mcpServers.revision=record?.revision||"absent";
@@ -17,8 +24,12 @@ export function mcpServerRender(id:string){
   $("mcp-server-scope").value=server?.credential.scope||"";$("mcp-secret-value").value="";
   $("mcp-server-resources").value=(server?.resourceAllow||[]).join("\n");
   $("mcp-server-credential").hidden=server?.credential.kind!=="managed";
+  $("mcp-server-resave-hint").hidden=!record;
   for(const action of ["login","probe","disable","remove"]){const button=$("mcp-server-"+action);if(button instanceof HTMLButtonElement)button.disabled=!record;}
+  $("mcp-server-save").classList.toggle("primary", !record);
   $("mcp-server-enable").disabled=!record?.discovered;
+  $("mcp-server-enable").classList.toggle("primary", Boolean(record?.discovered));
+  syncMcpAuthFields();
   $("mcp-server-state").textContent=server?(server.enabled?"已启用":"尚未启用")+(server.credential.kind==="managed"?(record?.credentialSet?" · 已保存凭据":" · 等待凭据"):""):"填写新服务的地址与认证方式。";
   if(server?.transport.kind==="reverse-websocket" && record?.credentialSet)
     $("mcp-server-state").textContent += record.online===undefined?" · 节点状态未知":record.online?" · 节点在线":" · 节点离线";
@@ -55,6 +66,7 @@ export async function loadMcpServers(selected=mcpServers.selected){
 }
 export async function mcpServerAction(action:ServerAction){
   const id=$("mcp-server-id").value.trim(),expectedRevision=mcpServers.revision;
+  if(action==="remove" && !window.confirm("确认移除远程 MCP 服务 " + id + "？移除后所有会话均无法继续调用。")) return;
   const allow=listInputs($("mcp-server-tools"),"input[data-tool]:checked").map(node=>node.dataset.tool).filter(name=>name!==undefined);
   const input=action==="put"?{action,expectedRevision,server:$("mcp-server-auth").value==="reverse-websocket"?{id,transport:"reverse-websocket"}:{id,url:$("mcp-server-url").value.trim(),auth:$("mcp-server-auth").value,headers:mcpServers.rows.find(row=>row.server.id===id)?.server.transport.headers||{},...($("mcp-server-scope").value.trim()?{scope:$("mcp-server-scope").value.trim()}:{})}}
     :action==="login"?{action,id}
@@ -80,15 +92,17 @@ export async function mcpServerAction(action:ServerAction){
 }
 
 export function initMcpServers() {
-  $("mcp-secret-save").addEventListener("click",async event=>{
+  $("mcp-secret-save").addEventListener("click",async ()=>{
     const id=mcpServers.selected,key=$("mcp-secret-header").value.trim(),value=$("mcp-secret-value").value.trim();if(!id||!key||!value)return;
     const headers={[key]:key.toLowerCase()==="authorization"&&!/^[a-z]+\s/i.test(value)?"Bearer "+value:value};
     $("mcp-secret-value").value="";$("mcp-secret-save").disabled=true;
     try{await api("PUT","/admin/mcp/servers/"+encodeURIComponent(id)+"/credentials",{expectedRevision:mcpServers.revision,headers});await loadMcpServers(id);await mcpServerAction("probe");}
     catch(error){fail(error);}finally{$("mcp-secret-save").disabled=false;}
   });
+  $("mcp-server-auth").addEventListener("change",syncMcpAuthFields);
   $("mcp-server-select").addEventListener("change",()=>mcpServerRender($("mcp-server-select").value));
   $("mcp-server-reload").addEventListener("click",()=>loadMcpServers().catch(fail));
   for(const [button,action]of [["save","put"],["login","login"],["probe","probe"],["enable","activate"],["disable","disable"],["remove","remove"]] satisfies Array<[string,ServerAction]>)$("mcp-server-"+button).addEventListener("click",()=>mcpServerAction(action));
+  syncMcpAuthFields();
   if(/^#mcp-server=[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(location.hash)){mcpServers.selected=location.hash.slice(12);cs.view="models";selectManagementSubtab("models","models-mcp");$("mcp-server-editor").open=true;}
 }

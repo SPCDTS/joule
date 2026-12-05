@@ -3,12 +3,12 @@ import { randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import type { Backend, Execution, ExecutionStatus, Target } from "./domain.ts";
+import type { Backend, Execution, ExecutionStatus, SessionEvidence, Target } from "./domain.ts";
 import type { Readiness } from "./environment-status.ts";
 import { sha256 } from "./files.ts";
-import { closeNativeSession, retireWsbScratch } from "./wsb-execution.ts";
+import { closeNativeSession, pruneExpiredWsbSessions, retireWsbScratch } from "./wsb-execution.ts";
 import {
-  evidence, executionFiles, Heartbeat, JobReceipt, JobRequest, Marker, record, SessionIntent, sessionFiles, wsbSessionDir,
+  evidence, executionFiles, Heartbeat, JobReceipt, JobRequest, Marker, record, SessionIntent, sessionFiles, StartClaim, StartReceipt, wsbSessionDir,
 } from "./wsb-evidence.ts";
 import { nativeWsb, type NativeWsb } from "./wsb-native.ts";
 
@@ -128,6 +128,24 @@ export class WsbBackend implements Backend {
     }).catch(() => false).finally(() => this.#stops.delete(sessionId));
     this.#stops.set(sessionId, result);
     return result;
+  }
+
+  async inspectSession(sessionId: string): Promise<SessionEvidence> {
+    const files = sessionFiles(wsbSessionDir(this.#state, sessionId));
+    const [claim, receipt, closingStat] = await Promise.all([
+      evidence(files.startClaim, StartClaim).catch(() => undefined),
+      evidence(files.startReceipt, StartReceipt).catch(() => undefined),
+      fs.lstat(files.closing).catch(() => undefined),
+    ]);
+    return {
+      claim: claim ?? null,
+      receipt: receipt ?? null,
+      closingSinceMs: closingStat && closingStat.isFile() ? Math.round(closingStat.mtimeMs) : null,
+    };
+  }
+
+  pruneExpired(beforeMs: number): Promise<number> {
+    return pruneExpiredWsbSessions(this.#state, beforeMs);
   }
 
   async #confirmStopped(job: ReturnType<typeof executionFiles>): Promise<JobReceipt> {

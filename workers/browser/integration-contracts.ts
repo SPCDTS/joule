@@ -16,9 +16,40 @@ export const GrantsSchema = Type.Object({ grants: Type.Array(Type.Object({
 export const OpsSchema = Type.Object({ value: OpsSettingsSchema, revision: Type.String() });
 export type OpsSnapshot = Static<typeof OpsSchema>;
 export const OpsSavedSchema = Type.Object({ current: OpsSchema });
-export const AlertsSchema = Type.Object({ alerts: Type.Array(Type.Object({
-  updatedAt: Type.Number(), scope: Type.String(), origin: Type.String(), message: Type.String(), status: Type.String(), closedAt: nullableNumber(),
-})), next: Type.Optional(Type.String()) });
+export const AlertItemSchema = Type.Object({
+  id: Type.Optional(Type.String()),
+  kind: Type.Optional(Type.String()),
+  updatedAt: Type.Number(),
+  scope: Type.String(),
+  origin: Type.String(),
+  message: Type.String(),
+  status: Type.String(),
+  closedAt: nullableNumber(),
+  ackedAt: Type.Optional(nullableNumber()),
+  occurrences: Type.Optional(Type.Number()),
+  lastSeenAt: Type.Optional(Type.Number()),
+});
+export const AlertsSchema = Type.Object({ alerts: Type.Array(AlertItemSchema), next: Type.Optional(Type.String()) });
+export const AlertActionResultSchema = Type.Object({ alert: AlertItemSchema });
+export const DiagLogSchema = Type.Object({
+  seq: Type.Optional(Type.Number()),
+  at: Type.Number(),
+  level: Type.Union([Type.Literal("warn"), Type.Literal("error")]),
+  event: Type.String(),
+  subsystem: Type.Optional(Type.String()),
+  code: Type.Optional(Type.String()),
+  site: Type.Optional(Type.String()),
+  fingerprint: Type.Optional(Type.String()),
+  thread: Type.Optional(Type.String()),
+  turnId: Type.Optional(Type.String()),
+  actor: Type.Optional(Type.String()),
+  requestId: Type.Optional(Type.String()),
+  traceId: Type.Optional(Type.String()),
+  errorName: Type.Optional(Type.String()),
+  status: Type.Optional(Type.Number()),
+  detail: Type.Optional(Type.Unknown()),
+});
+export const DiagLogsSchema = Type.Object({ logs: Type.Array(DiagLogSchema), next: Type.Optional(Type.Number()) });
 export const DeliverySchema = Type.Object({ id: Type.String(), createdAt: Type.Number(), state: Type.String(), messageId: Type.Optional(Type.String()), error: Type.Optional(Type.String()) });
 export const DeliveriesSchema = Type.Object({ deliveries: Type.Array(DeliverySchema), next: Type.Optional(Type.String()) });
 export const ReconciledSchema = Type.Object({ state: Type.String() });

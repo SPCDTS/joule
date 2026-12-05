@@ -13,15 +13,17 @@ export function rulesEditor(value:GitHubView["value"], initial:GitHubView["capab
   const rows:{node:HTMLElement;event:HTMLInputElement;actions:HTMLInputElement;subject:HTMLSelectElement}[]=[];
   const add=(rule?:GitHubRule)=>{
     if(rows.length>=100)throw new Error("最多100条自定义规则");
-    const event=el("input",{type:"text",list:"github-event-candidates",value:rule?.event??"",placeholder:"事件名称（精确）",maxLength:40});
-    const actions=el("input",{type:"text",value:rule?(rule.actions==="*"?"*":rule.actions.map(a=>a||"<none>").join(",")):"",placeholder:"必填：* 或 created,edited；<none> 无action"});
-    const subject=el("select",{},["any","issue","pull_request"].map(v=>el("option",{value:v,text:v,selected:v===(rule?.subject??"any")})));
+    const event=el("input",{type:"text",list:"github-event-candidates",value:rule?.event??"",placeholder:"事件名称（精确）","aria-label":"event",maxLength:40});
+    const actions=el("input",{type:"text",value:rule?(rule.actions==="*"?"*":rule.actions.map(a=>a||"<none>").join(",")):"",placeholder:"* 或 created,edited；<none> 无 action","aria-label":"actions"});
+    const subject=el("select",{"aria-label":"issue_comment 范围"},["any","issue","pull_request"].map(v=>el("option",{value:v,text:v,selected:v===(rule?.subject??"any")})));
 
-    const node=el("div",{className:"row"},[el("label",{className:"field"},[el("span",{text:"event"}),event]),
-      el("label",{className:"field"},[el("span",{text:"actions（显式必填）"}),actions]),
-      el("label",{className:"field"},[el("span",{text:"issue_comment 类型（其他事件仅any）"}),subject])]);
+    const node=el("div",{className:"row github-rule-row"},[
+      el("div",{className:"field"},[event]),
+      el("div",{className:"field"},[actions]),
+      el("div",{className:"field"},[subject]),
+    ]);
     const row={node,event,actions,subject};rows.push(row);
-    node.append(el("button",{type:"button",className:"btn",text:"删除此规则",onclick:()=>{rows.splice(rows.indexOf(row),1);node.remove();}}));list.append(node);
+    node.append(el("button",{type:"button",className:"btn compact danger",text:"删除此规则",onclick:()=>{rows.splice(rows.indexOf(row),1);node.remove();}}));list.append(node);
   };
   for(const rule of value.rules??[])add(rule);
   const renderCapabilities=()=>{
@@ -44,22 +46,39 @@ export function rulesEditor(value:GitHubView["value"], initial:GitHubView["capab
     }
   };
   renderCapabilities();
-  const refresh=el("button",{type:"button",className:"btn",text:"读取 / 刷新上游订阅",onclick:async()=>{
+  const refresh=el("button",{type:"button",className:"btn compact",text:"读取 / 刷新上游订阅",onclick:async()=>{
     try { const result=await api("POST","/admin/github/capabilities/refresh",{});
       if(!Check(CapabilitiesSchema,result))throw new Error("invalid_capabilities");
       capabilities=result;renderCapabilities();
     } catch(e){fail(e);}
   }});
-  const panel=el("div",{},[
-    el("p",{text:"上游订阅发现仅提供候选与诊断，不自动启用。本地选择不授予权限；GitHub App 管理员仍需配置事件与权限并完成安装批准。events 不是所有可开启类别或 action 全集，也不保证投递成功。"}),
-    refresh,status,candidates,
-    el("p",{text:"全部自定义规则（与上面的精确预设 OR 合并）。取消上方预设不会删除这里的规则；若仍有匹配规则，事件仍会通知。清空全部监听必须同时取消预设并删除下面全部规则。旧客户端保存会保留它不认识的这些规则。"}),
+  const upstreamDiag=el("details",{className:"source-notes"},[
+    el("summary",{text:"高级：上游订阅与权限诊断"}),
+    el("div",{className:"stack flat-stack",style:"padding-top:8px"},[
+      el("p",{className:"muted small",text:"上游订阅发现仅提供候选与诊断，不自动启用。本地选择不授予权限；GitHub App 管理员仍需配置事件与权限并完成安装批准。"}),
+      el("div",{className:"row"},[refresh]),
+      status,
+    ]),
+  ]);
+  const rulesHeader=el("div",{className:"row github-rules-head muted small"},[
+    el("span",{text:"事件 (event)"}),
+    el("span",{text:"动作 (actions，必填)"}),
+    el("span",{text:"issue_comment 范围"}),
+    el("span",{text:""}),
+  ]);
+  const panel=el("div",{className:"stack flat-stack"},[
+    candidates,
+    upstreamDiag,
+    el("p",{className:"muted small",text:"自定义事件规则（与上方预设勾选并集生效；取消上方预设不会删除这里的规则）。"}),
+    rulesHeader,
     list,
-    el("button",{type:"button",className:"btn",text:"新增自定义规则",onclick:()=>add()}),
-    ...([{event:"issue_comment",actions:["created"],subject:"pull_request"},{event:"issue_comment",actions:["created"],subject:"issue"},
-      {event:"pull_request_review",actions:["submitted"]},{event:"pull_request_review_comment",actions:["created"]}] as GitHubRule[])
-      .map((r,i)=>el("button",{type:"button",className:"btn",text:["添加PR普通评论","添加Issue评论","添加PR审核","添加PR行评论"][i],onclick:()=>add(r)})),
-    el("p",{className:"muted small",text:"event 精确名称；actions 必填，* 是该事件的全部 action，逗号分隔只匹配列出的 action，<none> 仅匹配没有 action 的事件。没有模板或表达式。"} ),
+    el("div",{className:"row"},[
+      el("button",{type:"button",className:"btn",text:"新增自定义规则",onclick:()=>add()}),
+      ...([{event:"issue_comment",actions:["created"],subject:"pull_request"},{event:"issue_comment",actions:["created"],subject:"issue"},
+        {event:"pull_request_review",actions:["submitted"]},{event:"pull_request_review_comment",actions:["created"]}] as GitHubRule[])
+        .map((r,i)=>el("button",{type:"button",className:"btn compact",text:["添加PR普通评论","添加Issue评论","添加PR审核","添加PR行评论"][i],onclick:()=>add(r)})),
+    ]),
+    el("p",{className:"muted small",text:"actions 填 * 匹配全部 action，逗号分隔匹配指定 action，<none> 仅匹配无 action 的事件。"} ),
   ]);
   return {panel,read:():GitHubRule[]=>rows.map(r=>{
     const event=r.event.value.trim(),text=r.actions.value.trim();

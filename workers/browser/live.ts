@@ -1,10 +1,9 @@
 import { Check } from "typebox/value";
 import { AdminLiveNoticeSchema, AdminLiveTicketSchema } from "../src/requests/live-types";
 import { ApiError, readApi, readToken } from "./api";
-import { fail, loadOverview, state } from "./app";
-import { cs, refreshUsage } from "./console";
-import { loadTopology, scheduleTopology } from "./topology";
-import { requestChatReload, scheduleConsolePoll, syncChatStateBanner } from "./trace";
+import { fail, loadHealth, loadOverview, state } from "./app";
+import { cs, refreshUsage, scheduleUsagePoll } from "./console";
+import { runtimeHooks } from "./console-hooks";
 
 export const liveTimings = {
   debounceMs: 250,
@@ -24,7 +23,7 @@ let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
 let heartbeatTimer: ReturnType<typeof setInterval> | undefined;
 let pongTimer: ReturnType<typeof setTimeout> | undefined;
 let flushTimer: ReturnType<typeof setTimeout> | undefined;
-const dirty = { chat: false, topology: false, usage: false, overview: false };
+const dirty = { chat: false, topology: false, usage: false, overview: false, health: false, alert: false };
 
 export function isLiveConnected(): boolean {
   return connected;
@@ -42,27 +41,31 @@ function resetDirty() {
   dirty.topology = false;
   dirty.usage = false;
   dirty.overview = false;
+  dirty.health = false;
+  dirty.alert = false;
 }
 
 function catchUpActiveView() {
   if (!readToken() || document.hidden) return;
   if (cs.view === "chat") {
-    requestChatReload();
-    void loadTopology(true);
+    void runtimeHooks.loadTopology?.(true);
+    runtimeHooks.requestChatReload?.();
   } else if (cs.view === "usage") {
     refreshUsage();
   }
+  void loadHealth().catch(() => {});
 }
 
 function flushDirty() {
   flushTimer = undefined;
-  const { chat, topology, usage, overview } = dirty;
+  const { chat, topology, usage, overview, health, alert } = dirty;
   resetDirty();
   if (!readToken() || document.hidden) return;
-  if (chat && cs.view === "chat") requestChatReload();
-  if (topology && cs.view === "chat") void loadTopology(true);
+  if (chat && cs.view === "chat") runtimeHooks.requestChatReload?.();
+  if (topology && cs.view === "chat") void runtimeHooks.loadTopology?.(true);
   if (usage && cs.view === "usage") refreshUsage();
   if (overview) void loadOverview().catch(fail);
+  if (health || alert) void loadHealth().catch(() => {});
 }
 
 function scheduleFlush() {
@@ -118,9 +121,10 @@ async function openSocket(myEpoch: number) {
           }, liveTimings.pongTimeoutMs);
         } catch { /* close will trigger reconnect */ }
       }, liveTimings.heartbeatMs);
-      scheduleConsolePoll();
-      scheduleTopology();
-      syncChatStateBanner();
+      scheduleUsagePoll();
+      runtimeHooks.scheduleConsolePoll?.();
+      runtimeHooks.scheduleTopology?.();
+      runtimeHooks.syncChatStateBanner?.();
       if (reconnected) catchUpActiveView();
     });
 
@@ -146,6 +150,8 @@ async function openSocket(myEpoch: number) {
       }
       if (parsed.topics.includes("topology") && cs.view === "chat") { dirty.topology = true; queued = true; }
       if (parsed.topics.includes("usage") && cs.view === "usage") { dirty.usage = true; queued = true; }
+      if (parsed.topics.includes("health")) { dirty.health = true; queued = true; }
+      if (parsed.topics.includes("alert")) { dirty.alert = true; queued = true; }
       if (queued) scheduleFlush();
     });
 
@@ -162,9 +168,10 @@ async function openSocket(myEpoch: number) {
       connected = false;
       clearInterval(heartbeatTimer); heartbeatTimer = undefined;
       clearTimeout(pongTimer); pongTimer = undefined;
-      scheduleConsolePoll();
-      scheduleTopology();
-      syncChatStateBanner();
+      scheduleUsagePoll();
+      runtimeHooks.scheduleConsolePoll?.();
+      runtimeHooks.scheduleTopology?.();
+      runtimeHooks.syncChatStateBanner?.();
       scheduleReconnect(myEpoch);
     });
   } catch (error) {
@@ -200,11 +207,15 @@ export function stopLive(resetHistory = true): void {
 
 export function initLive(): void {
   document.addEventListener("visibilitychange", () => {
+    clearTimeout(cs.timer);
+    cs.timer = undefined;
     if (document.hidden) {
+      runtimeHooks.stopTopology?.();
       stopLive(false);
     } else if (readToken()) {
       startLive();
       catchUpActiveView();
+      if (cs.view === "chat" && !cs.chatActive) runtimeHooks.scheduleConsolePoll?.();
     }
   });
 }

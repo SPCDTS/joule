@@ -6,8 +6,7 @@ import { fauxProvider, fauxAssistantMessage, fauxToolCall, fauxText, type FauxRe
 import type { JsonObject } from "@earendil-works/pi-durable";
 import worker from "../src/index";
 import * as models from "../src/models";
-import { MediaRepository } from "../src/media/repository";
-import { sha256 } from "../src/media/model";
+import { sha256Hex } from "../src/shared/hash";
 import type { SubagentView } from "../src/subagent/parent";
 import { syncedView } from "./helpers";
 import { extractTurnContextSection } from "../src/prompt";
@@ -96,16 +95,22 @@ export function admin(method: string, path: string, token: string | null = TOKEN
   return worker.fetch(new Request(`https://test${path}`, { method, headers: token === null ? {} : { Authorization: `Bearer ${token}` } }), { ...env, ADMIN_TOKEN: TOKEN });
 }
 
+export async function adminStatus(method: string, path: string, token: string | null = TOKEN): Promise<number> {
+  const response = await admin(method, path, token);
+  await response.text();
+  return response.status;
+}
+
 export async function seedPublishSkill(workspace = "owner") {
   const body = "---\nname: example\ndescription: 测试技能发布\n---\n读取 sources.md。";
   const sources = "中文来源说明";
   const bodyBytes = new TextEncoder().encode(body);
   const sourcesBytes = new TextEncoder().encode(sources);
   const files = [
-    { path: "SKILL.md", bytes: bodyBytes.byteLength, sha256: await sha256(bodyBytes), text: body },
-    { path: "sources.md", bytes: sourcesBytes.byteLength, sha256: await sha256(sourcesBytes), text: sources },
+    { path: "SKILL.md", bytes: bodyBytes.byteLength, sha256: sha256Hex(bodyBytes), text: body },
+    { path: "sources.md", bytes: sourcesBytes.byteLength, sha256: sha256Hex(sourcesBytes), text: sources },
   ];
-  const packageHash = await sha256(new TextEncoder().encode(files.map(f => `${f.path}:${f.sha256}`).join("\n")));
+  const packageHash = sha256Hex(new TextEncoder().encode(files.map(f => `${f.path}:${f.sha256}`).join("\n")));
   const sandbox = env.SANDBOX.getByName(workspace);
   await sandbox.writeObject("r2://skills/example/sources.md", sourcesBytes);
   await runInDurableObject(sandbox, instance => {

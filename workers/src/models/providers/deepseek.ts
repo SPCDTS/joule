@@ -1,7 +1,8 @@
 import type { ProviderStreams } from "@earendil-works/pi-ai";
 import { deepseekProvider } from "@earendil-works/pi-ai/providers/deepseek";
 import { openAIResponsesApi } from "@earendil-works/pi-ai/api/openai-responses.lazy";
-import { isRecord, withResponsesSearch } from "../hosted-search";
+import { isRecord } from "../../shared/guards";
+import { withResponsesSearch } from "../hosted-search";
 import type { ProviderSpec } from "../types";
 
 export const DEEPSEEK_PROVIDER = "deepseek";

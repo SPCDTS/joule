@@ -6,8 +6,8 @@ import { parseSkill, type SkillInput } from "../skills";
 import { sandboxPath, type SkillDirPackage } from "../sandbox/client";
 
 export type SkillSandboxApi = { readSkillDir(path: string): Promise<SkillDirPackage> };
-export type SkillPublishRegistry = { skillRevision(name: string): Promise<string | undefined>; skillPublish(input: SkillInput, expected: string): Promise<unknown> };
-export type WorkspaceSkillOptions = { path: string; name?: string; packageHash?: string };
+type SkillPublishRegistry = { skillRevision(name: string): Promise<string | undefined>; skillPublish(input: SkillInput, expected: string): Promise<unknown> };
+type WorkspaceSkillOptions = { path: string; name?: string };
 type SkillStage = "sandbox_dir" | "validate_package" | "registry_revision" | "registry_publish";
 
 class WorkspaceSkillFailure extends Error {
@@ -56,7 +56,7 @@ export async function publishWorkspaceSkill(
   return step("registry_publish", () => registry.skillPublish(input, options.expectedRevision));
 }
 
-export type WorkspaceAdminToolDeps = {
+type WorkspaceAdminToolDeps = {
   /** 宿主核验 owner 原始任务授权及父会话续轮；子 agent 本身没有发布工具。 */
   allowed(api: ToolExecutionApi, context: Context): Promise<boolean>;
   sandbox(api: ToolExecutionApi, context: Context): SkillSandboxApi | Promise<SkillSandboxApi>;

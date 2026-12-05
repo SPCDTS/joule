@@ -13,7 +13,7 @@ CREATE TABLE IF NOT EXISTS skill_runtime_grants (
 );
 CREATE INDEX IF NOT EXISTS skill_runtime_grants_by_scope ON skill_runtime_grants(scope, skill);`;
 
-export const SkillRuntimeGrantEntrySchema = Type.Object({
+const SkillRuntimeGrantEntrySchema = Type.Object({
   skill: SkillNameSchema,
   revision: Type.String({ minLength: 1, maxLength: 64 }),
   // 兼容升级前尚未结束的子任务快照
@@ -25,9 +25,8 @@ export const SkillRuntimeSnapshotSchema = Type.Object({
   grants: Type.Array(SkillRuntimeGrantEntrySchema),
 }, { additionalProperties: false });
 
-export type SkillRuntimeGrantEntry = Static<typeof SkillRuntimeGrantEntrySchema>;
 export type SkillRuntimeSnapshot = Static<typeof SkillRuntimeSnapshotSchema>;
-export type SkillRuntimeGrantRecord = { skill: string; scope: string; revision: string; updatedAt: number };
+type SkillRuntimeGrantRecord = { skill: string; scope: string; revision: string; updatedAt: number };
 
 type Row = { skill: string; scope: string; revision: string; updated_at: number };
 
@@ -83,13 +82,4 @@ export class SkillGrantStore {
   deleteSkill(skill: string): void {
     this.sql.exec("DELETE FROM skill_runtime_grants WHERE skill=?", skill);
   }
-}
-
-/** 保留的纯能力快照交集收敛工具（用于显式权限收窄或未来多层委托复用）：将 Skill 状态授权收敛到原快照内（按 skill + revision 精确匹配）。 */
-export function narrowSkillRuntimeSnapshot(fresh: SkillRuntimeSnapshot, parent: SkillRuntimeSnapshot): SkillRuntimeSnapshot {
-  if (fresh.scope !== parent.scope) return { scope: fresh.scope, grants: [] };
-  return {
-    scope: fresh.scope,
-    grants: fresh.grants.filter(grant => parent.grants.some(allowed => allowed.skill === grant.skill && allowed.revision === grant.revision)),
-  };
 }

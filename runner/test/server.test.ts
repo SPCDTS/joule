@@ -13,6 +13,7 @@ import { Check } from 'typebox/value';
 import { EnvironmentStatusSchema } from '../src/environment-status.ts';
 import { Jobs } from '../src/jobs.ts';
 import { createMcpHttpServer } from '../src/server.ts';
+import { formatRunnerLog, redactRunnerText } from '../src/logger.ts';
 import { parseConfig } from '../src/config.ts';
 import { CALLER_META_KEY, type Backend, type Execution, type ServerConfig } from '../src/domain.ts';
 test('真实官方 SDK HTTP：工具发现、结构化回执、断线续查、身份隔离、参数与认证拒绝', async t => {
@@ -95,6 +96,28 @@ test('真实官方 SDK HTTP：工具发现、结构化回执、断线续查、�
   assert.equal(badHost, 403);
   assert.equal((await fetch(url, { headers })).status, 405);
   assert.equal((await fetch(url, { method: 'POST', headers, body: '{' })).status, 400);
+  const healthzUrl = new URL(`http://127.0.0.1:${address.port}/healthz`);
+  const hz = await fetch(healthzUrl);
+  assert.equal(hz.status, 200);
+  assert.match(hz.headers.get('cache-control') ?? '', /no-store/);
+  const hzBody = await hz.json() as { ok: boolean; pid: number; sessions: { open: number }; queue: { queued: number } };
+  assert.equal(hzBody.ok, true);
+  assert.equal(typeof hzBody.pid, 'number');
+  assert.equal((await fetch(healthzUrl, { method: 'POST' })).status, 405);
+  assert.equal((await fetch(healthzUrl, { headers: { Origin: 'https://attacker.example' } })).status, 403);
+  const badHealthHost = await new Promise<number>(resolve => { const req = request(healthzUrl, { method: 'GET', headers: { Host: 'attacker.example' } }, res => { res.resume(); resolve(res.statusCode!); }); req.end(); });
+  assert.equal(badHealthHost, 403);
+});
+test('Runner 结构化日志输出单行 JSONL 并脱敏高危凭据', () => {
+  const token = 'sk-proj-' + 'Z'.repeat(24);
+  const redacted = redactRunnerText(`Authorization: Bearer ${token} password=mysecret`);
+  assert.ok(!redacted.includes(token));
+  assert.ok(!redacted.includes('mysecret'));
+  const line = formatRunnerLog({ level: 'error', event: 'wsb_cli_failed', sessionId: 's-1', code: 'wsb_cli_failed', detail: { stderrTail: `api_key="${token}"` } }, 12345);
+  const parsed = JSON.parse(line) as { ts: number; level: string; event: string; detail: { stderrTail: string } };
+  assert.equal(parsed.ts, 12345);
+  assert.equal(parsed.level, 'error');
+  assert.ok(!parsed.detail.stderrTail.includes(token));
 });
 test('配置只启用临时 WSB，兼容含已退役 VM 的旧配置', () => {
   const valid = { stateDir: path.resolve('state'), host: '127.0.0.1', port: 7791, principals: [{ id: 'owner', tokenEnv: 'TOKEN' }], targets: [{ kind: 'wsb', id: 'temp', memoryMb: 2048, idleTimeoutMs: 60000, maxLifetimeMs: 60000 }] };

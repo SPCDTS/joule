@@ -11,6 +11,8 @@ import {
 describe("ops-format helpers", () => {
   it("translates common RRULE strings to readable Chinese and falls back gracefully", () => {
     expect(formatRruleZh("FREQ=DAILY;BYHOUR=8;BYMINUTE=0")).toBe("每天 08:00");
+    expect(formatRruleZh("FREQ=DAILY;BYHOUR=10;BYMINUTE=0;BYSECOND=0")).toBe("每天 10:00");
+    expect(formatRruleZh("FREQ=DAILY;BYHOUR=10;BYMINUTE=0;BYSECOND=30")).toBe("FREQ=DAILY;BYHOUR=10;BYMINUTE=0;BYSECOND=30");
     expect(formatRruleZh("FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;BYHOUR=9;BYMINUTE=30")).toBe("每个工作日 09:30");
     expect(formatRruleZh("FREQ=WEEKLY;BYDAY=SA,SU;BYHOUR=10;BYMINUTE=0")).toBe("每周末 10:00");
     expect(formatRruleZh("FREQ=WEEKLY;BYDAY=MO,WE,FR;BYHOUR=18;BYMINUTE=5")).toBe("每周一、三、五 18:05");
@@ -47,6 +49,7 @@ describe("ops-format helpers", () => {
     const daily = buildRruleFromPreset({ mode: "daily", time: "08:15", days: ["MO"], monthDay: 1, intervalMinutes: 30, custom: "" });
     expect(daily).toBe("FREQ=DAILY;BYHOUR=8;BYMINUTE=15");
     expect(parseRruleToPreset(daily!)).toEqual({ mode: "daily", time: "08:15" });
+    expect(parseRruleToPreset("FREQ=DAILY;BYHOUR=10;BYMINUTE=0;BYSECOND=0")).toEqual({ mode: "daily", time: "10:00" });
 
     const weekly = buildRruleFromPreset({ mode: "weekly", time: "09:30", days: ["FR", "MO"], monthDay: 1, intervalMinutes: 30, custom: "" });
     expect(weekly).toBe("FREQ=WEEKLY;BYDAY=MO,FR;BYHOUR=9;BYMINUTE=30");

@@ -1,5 +1,5 @@
 import { sha256Hex } from "../shared/hash";
-import { contextPart } from "./context-store";
+import { runInChunks } from "../shared/sql";
 import type { ContextSnapshot, MessagePart, TextPart } from "./snapshot";
 import type { RequestDetail } from "./types";
 
@@ -36,7 +36,7 @@ export function ensureSnapshotBlobSchema(sql: SqlStorage): void {
       bytes INTEGER NOT NULL,
       body TEXT NOT NULL
     );
-    CREATE INDEX IF NOT EXISTS snapshot_blobs_updated ON snapshot_blobs(updated);
+    DROP INDEX IF EXISTS snapshot_blobs_updated;
     CREATE TABLE IF NOT EXISTS request_blob_refs (
       request_id TEXT NOT NULL,
       digest TEXT NOT NULL,
@@ -57,16 +57,14 @@ function blobDigest(kind: "system" | "tools" | "message", body: string): string 
 export function deleteUnreferencedDigests(sql: SqlStorage, digests: Iterable<string>): void {
   const unique = [...new Set(digests)].filter(Boolean);
   if (!unique.length) return;
-  for (let i = 0; i < unique.length; i += 400) {
-    const chunk = unique.slice(i, i + 400);
-    const placeholders = chunk.map(() => "?").join(",");
+  runInChunks(unique, (chunk, placeholders) => {
     sql.exec(
       `DELETE FROM snapshot_blobs
        WHERE digest IN (${placeholders})
          AND NOT EXISTS (SELECT 1 FROM request_blob_refs r WHERE r.digest = snapshot_blobs.digest)`,
       ...chunk,
     );
-  }
+  });
 }
 
 /**
@@ -152,8 +150,8 @@ function fetchBlobs(sql: SqlStorage, digests: Iterable<string>): Map<string, str
   const unique = [...new Set(digests)].filter(Boolean);
   const result = new Map<string, string>();
   if (!unique.length) return result;
-  for (let i = 0; i < unique.length; i += 400) {
-    const chunk = unique.slice(i, i + 400);
+  for (let i = 0; i < unique.length; i += 80) {
+    const chunk = unique.slice(i, i + 80);
     const placeholders = chunk.map(() => "?").join(",");
     for (const row of sql.exec<{ digest: string; body: string }>(
       `SELECT digest, body FROM snapshot_blobs WHERE digest IN (${placeholders})`,
@@ -246,7 +244,7 @@ export function hydrateSinglePart(
 
   const msgMatch = /^message:(\d+)$/.exec(partId);
   if (!msgMatch) return undefined;
-  const selected = contextPart(ctx as unknown as ContextSnapshot, partId) as StoredMessagePart | undefined;
+  const selected = ctx.messages[Number(msgMatch[1]) - ctx.omittedMessages];
   if (!selected) return undefined;
   const calls = new Set(selected.blocks?.flatMap(b => b.kind === "toolCall" && b.id ? [b.id] : []) ?? []);
   const pairedMsgs = calls.size ? ctx.messages.filter(m => m.toolCallId && calls.has(m.toolCallId)) : [];
@@ -258,12 +256,4 @@ export function hydrateSinglePart(
     part: hydrateTextPart(selected, blobs),
     paired: pairedMsgs.map(m => ({ id: m.toolCallId!, part: hydrateTextPart(m, blobs) })),
   };
-}
-
-/** 清理不再被任何 request_blob_refs 引用的内容块（由索引支撑）。 */
-export function pruneUnreferencedBlobs(sql: SqlStorage): void {
-  sql.exec(
-    `DELETE FROM snapshot_blobs
-     WHERE NOT EXISTS (SELECT 1 FROM request_blob_refs r WHERE r.digest = snapshot_blobs.digest)`,
-  );
 }

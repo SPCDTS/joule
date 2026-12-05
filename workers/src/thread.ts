@@ -4,12 +4,11 @@ import { McpAdmin } from "./mcp/admin";
 import { openThreadRuntime, applyToolProfile, type Runtime } from "./thread/runtime";
 import { isWeb, isWebAdmin, profileOf, targetOf, type InboundRow, type ToolProfile } from "./thread/model";
 import { sandboxFailure, sandboxPath, SCRATCH_ROOT } from "./sandbox/client";
-import { fileKey } from "./sandbox/object-files";
+import { fileKey, persistentFileKey } from "./sandbox/object-files";
 import type { WorkspaceOperation } from "./sandbox/workspace";
 import { decodeFileRead } from "./sandbox/read";
 import { ProjectionPublisher, observeWrites } from "./requests/projection";
 import { MCP_POLICY_SCHEMA } from "./mcp/policy";
-import { createWorkspaceAdminApi, type WorkspaceAdminApi } from "./sandbox/admin";
 import type { Delivery, DeliverySource } from "./delivery";
 import { MediaRepository, gcMediaTickets, type AssetRef } from "./media/repository";
 import { type McpAuthority, type McpToolSelection } from "./mcp/access";
@@ -27,12 +26,13 @@ import { attachTurnContext, escapeTurnContextTags, EVENT_TURN_IDENTITY, formatTu
 import { MESSAGE_SCHEMA, markMessageRecalled, recordMessage, recall, withReplyContext, type RecallOptions } from "./context";
 import type { Message, UserMessage } from "@earendil-works/pi-ai";
 import type { MutableModels } from "@earendil-works/pi-ai/models";
-import { ModelAlarm, hydrateCatalogs, modelChange, modelEgressDiagnostics, openModels, planSwitchCompaction, remoteCredentials, sameSelection, type ProviderCatalogs } from "./models";
+import { ModelAlarm, compactAndSwitchModel, hydrateCatalogs, isModelCallable, modelChange, modelEgressDiagnostics, openModels, planSwitchCompaction, remoteCredentials, sameSelection, type ProviderCatalogs } from "./models";
 import { captureModels } from "./requests/capture";
 import { classifyError, logDiag } from "./shared/diagnostics";
+import { wakeBy as wakeAlarmBy } from "./shared/alarm";
 import { safeClip } from "./shared/redact";
 import { MEMORY_SCHEMA, MemoryStore, MemoryStoreError } from "./memory/store";
-import { containsSecret } from "./memory/secrets";
+import { containsSecret } from "./shared/redact";
 import { renderCommitmentsSection } from "./memory/render";
 import type { MemoryEditor, MemoryInput, Profile } from "./memory/types";
 import { searchMemory, type MemoryBinding } from "./memory/tools";
@@ -47,11 +47,11 @@ import type { EventRunStatus } from "./events/model";
 import { SkillCatalog } from "./skills";
 import { executeResolvedSkillBash, jsonToolResult, skillRuntimeErrorCode } from "./skill-runtime/tools";
 import { formatTurnStepsContext, loadActiveThreadSteps } from "./tools/steps";
-import { ParentSubagents, SUBAGENT_SCHEMA, type SubagentCaller, type SubagentOrigin } from "./subagent/parent";
+import { ParentSubagents, SUBAGENT_SCHEMA, type SubagentCaller } from "./subagent/parent";
 import { subagentName, RETENTION_MS, type SubagentIdentity, type ParentSubagentStatus, type SubagentReport } from "./subagent/model";
 import { SandboxTasks, SANDBOX_TASK_SCHEMA, type SandboxTask, type SandboxSubject } from "./sandbox/task-access";
 import {
-  MISSION_SCHEMA, MissionStore, canUseSkillRuntime, canDeliverCrossScope, canMessageChild, canOrchestrateSubagents, canUseCoding, canUseSteps, type PolicyPrincipal,
+  MISSION_SCHEMA, MissionStore, canUseSkillRuntime, canDeliverCrossScope, canOrchestrateSubagents, canUseCoding, canUseSteps, type PolicyPrincipal,
 } from "./auth/policy";
 
 const context = BACKGROUND_CONTEXT;
@@ -204,6 +204,14 @@ export class ThreadDO extends DurableObject<Env> {
     return submission?.requestId ? this.database.get<InboundRow>("SELECT * FROM inbound WHERE message_id = ?", submission.requestId) : undefined;
   }
 
+  private async currentRunInputId(harness: Harness, read: Pick<Harness, "snapshot">, conversationId: Conversation["id"], callContext: Context): Promise<string | undefined> {
+    const live = await read.snapshot(LiveDoc, conversationId, callContext);
+    const firstId = live?.run?.inputs[0];
+    const handle = firstId ? await harness.submission(firstId, callContext) : undefined;
+    const submission = await handle?.status(callContext);
+    return submission?.requestId;
+  }
+
   // 回合与记忆抽取共用一个 Models；OAuth 凭据经 Registry 读写，刷新也在 Registry 的锁里串行。
   private models(): MutableModels {
     return this.modelsCache ??= openModels(this.env, remoteCredentials(() => this.env.REGISTRY.getByName("main")), this.modelAlarm.fetch, () => this.catalogs);
@@ -215,6 +223,7 @@ export class ThreadDO extends DurableObject<Env> {
       env: this.env, ctx: this.ctx, observedStorage: this.observedStorage, database: this.database, skills: this.skills, subagents: this.subagents,
       namespace: () => this.namespace(), models: () => this.models(), modelFetch: this.modelAlarm.fetch, loadSettings: fresh => this.loadSettings(fresh),
       installProjection: () => this.projection.install(), currentInput: (harness, read, id, context) => this.currentInput(harness, read, id, context),
+      currentRunInputId: (harness, read, id, context) => this.currentRunInputId(harness, read, id, context),
       prepareTurnContexts: (harness, read, id, context) => this.prepareTurnContexts(harness, read, id, context),
       injectTurnContexts: (id, messages) => this.injectTurnContexts(id, messages),
       memoryBinding: (input, ns) => this.memoryBinding(input, ns), sessionGeneration: () => this.sessionGeneration(),
@@ -339,7 +348,7 @@ export class ThreadDO extends DurableObject<Env> {
     }
   }
 
-  async syncDeliveries(): Promise<void> {
+  private async syncDeliveries(): Promise<void> {
     await this.initialize();
     for (const row of await this.database.all<{ id: string }>("SELECT id FROM outgoing_intents WHERE state IN ('queued','sending','unknown') ORDER BY rowid LIMIT 10")) {
       const receipt = await this.env.BRIDGE.getByName("napcat").delivery(row.id);
@@ -485,7 +494,7 @@ export class ThreadDO extends DurableObject<Env> {
 
   private async admit({ harness, root, mcp, syncSchedule }: Runtime, row: InboundRow): Promise<Submission> {
     await syncSchedule(isWebAdmin(row) || row.kind === "schedule");
-    if (mcp) await mcp.syncConfig(await this.env.REGISTRY.getByName("main").mcpConfig(await this.namespace()));
+    await mcp.syncConfig(await this.env.REGISTRY.getByName("main").mcpConfig(await this.namespace()));
     if (row.persona_text === null) await this.database.run("UPDATE inbound SET persona_text=? WHERE message_id=? AND persona_text IS NULL", (await this.env.REGISTRY.getByName("main").persona()).text, row.message_id);
     let whenBusy = row.when_busy;
     if (!whenBusy) {
@@ -507,59 +516,21 @@ export class ThreadDO extends DurableObject<Env> {
     return applyToolProfile(runtime, profile, this.ctx.storage);
   }
 
-  private async modelCallable(selection: ModelSelection): Promise<boolean> {
-    const models = this.models();
-    return Boolean(models.getModel(selection.provider, selection.id))
-      && Boolean(await models.checkAuth(selection.provider).catch(() => false));
-  }
-
-  private async runSwitchCompact(runtime: Runtime, keepRecentTokens: number): Promise<{ status: "compacted" | "noop" | "failed"; taskId: number }> {
-    runtime.switchCompactKeepTokens = keepRecentTokens;
-    try {
-      const task = await runtime.root.compact(undefined, context);
-      const done = await runtime.harness.waitForTask(task, context);
-      if (done.state.status === "terminal" && done.state.outcome.status === "completed") {
-        const subId = done.state.outcome.result.submissionId;
-        if (subId !== undefined) {
-          await (await runtime.harness.submission(subId, context))?.wait(context);
-          return { status: "compacted", taskId: Number(task) };
-        }
-        return { status: "noop", taskId: Number(task) };
-      }
-      return { status: "failed", taskId: Number(task) };
-    } finally {
-      runtime.switchCompactKeepTokens = undefined;
-    }
-  }
-
   private async compactAndSwitchModel(runtime: Runtime, selection: ModelSelection, keepRecentTokens: number): Promise<void> {
-    const from = runtime.selection;
-    let settled = false;
-    if (await this.modelCallable(from)) {
-      try {
-        const res = await this.runSwitchCompact(runtime, keepRecentTokens);
-        settled = res.status !== "failed";
-        if (res.status === "compacted") {
-          await this.audit("session_compact", { taskId: res.taskId, status: "terminal", reason: "model_switch", model: `${from.provider}/${from.id}` });
-        } else if (res.status === "failed") {
-          logDiag(this.env, this.ctx, { level: "warn", event: "model_switch_compact_failed", thread: await this.namespace(), detail: { from: `${from.provider}/${from.id}`, to: `${selection.provider}/${selection.id}` } });
-        }
-      } catch (error) {
-        logDiag(this.env, this.ctx, { level: "warn", event: "model_switch_compact_failed", thread: await this.namespace(), error, detail: { from: `${from.provider}/${from.id}`, to: `${selection.provider}/${selection.id}` } });
-      }
-    }
-    await runtime.root.configure(modelChange(selection), context);
-    runtime.selection = selection;
-    if (!settled && await this.modelCallable(selection)) {
-      try {
-        const res = await this.runSwitchCompact(runtime, keepRecentTokens);
-        if (res.status === "compacted") {
-          await this.audit("session_compact", { taskId: res.taskId, status: "terminal", reason: "model_switch_fallback", model: `${selection.provider}/${selection.id}` });
-        }
-      } catch (error) {
-        logDiag(this.env, this.ctx, { level: "warn", event: "model_switch_fallback_compact_failed", thread: await this.namespace(), error });
-      }
-    }
+    await compactAndSwitchModel(runtime, () => this.models(), selection, keepRecentTokens, {
+      onPrimaryCompacted: async (taskId, from) => {
+        await this.audit("session_compact", { taskId, status: "terminal", reason: "model_switch", model: `${from.provider}/${from.id}` });
+      },
+      onPrimaryFailed: async (from, to, error) => {
+        logDiag(this.env, this.ctx, { level: "warn", event: "model_switch_compact_failed", thread: await this.namespace().catch(() => undefined), ...(error !== undefined ? { error } : {}), detail: { from: `${from.provider}/${from.id}`, to: `${to.provider}/${to.id}` } });
+      },
+      onFallbackCompacted: async (taskId, to) => {
+        await this.audit("session_compact", { taskId, status: "terminal", reason: "model_switch_fallback", model: `${to.provider}/${to.id}` });
+      },
+      onFallbackFailed: async error => {
+        logDiag(this.env, this.ctx, { level: "warn", event: "model_switch_fallback_compact_failed", thread: await this.namespace().catch(() => undefined), error });
+      },
+    });
   }
 
   // 改了模型后等当前运行空闲，先用原模型压缩历史再切换，节省新模型冷启动开销并避免小窗口溢出。
@@ -780,7 +751,7 @@ export class ThreadDO extends DurableObject<Env> {
           const settledAt = Date.now();
           const receivedAt = Math.round(row.received_at < 1e12 ? row.received_at * 1000 : row.received_at);
           const effectiveAdmittedAt = row.admitted_at ?? receivedAt;
-          const out = isWeb(row)
+          let out = isWeb(row)
             ? await this.database.get<{ first_sent: number | null; delivery_wait: number | null }>(
                 `SELECT MIN(sent_at) AS first_sent, COALESCE(MAX(wait_ms), 0) AS delivery_wait FROM (
                    SELECT at AS sent_at, 0 AS wait_ms FROM web_outputs WHERE input_id = ?
@@ -793,6 +764,21 @@ export class ThreadDO extends DurableObject<Env> {
                 "SELECT MIN(o.sent_at) AS first_sent, MAX(o.sent_at - COALESCE(i.created_at, o.sent_at)) AS delivery_wait FROM outbox o LEFT JOIN outgoing_intents i ON i.id = o.delivery_id WHERE o.input_id = ?",
                 messageId,
               );
+          if (out?.first_sent == null) {
+            out = isWeb(row)
+              ? await this.database.get<{ first_sent: number | null; delivery_wait: number | null }>(
+                  `SELECT MIN(sent_at) AS first_sent, COALESCE(MAX(wait_ms), 0) AS delivery_wait FROM (
+                     SELECT at AS sent_at, 0 AS wait_ms FROM web_outputs WHERE input_id IN (SELECT message_id FROM inbound WHERE turn_id = ?)
+                     UNION ALL
+                     SELECT o.sent_at, o.sent_at - COALESCE(i.created_at, o.sent_at) AS wait_ms FROM outbox o LEFT JOIN outgoing_intents i ON i.id = o.delivery_id WHERE o.input_id IN (SELECT message_id FROM inbound WHERE turn_id = ?)
+                   )`,
+                  row.turn_id, row.turn_id,
+                )
+              : await this.database.get<{ first_sent: number | null; delivery_wait: number | null }>(
+                  "SELECT MIN(o.sent_at) AS first_sent, MAX(o.sent_at - COALESCE(i.created_at, o.sent_at)) AS delivery_wait FROM outbox o LEFT JOIN outgoing_intents i ON i.id = o.delivery_id WHERE o.input_id IN (SELECT message_id FROM inbound WHERE turn_id = ?)",
+                  row.turn_id,
+                );
+          }
           this.ctx.waitUntil(this.env.REQUESTS.getByName("main").recordTurnTiming({
             thread: ns, turnId: row.turn_id, inputId: messageId, kind: row.kind, origin: isWeb(row) ? "web" : "qq", status,
             receivedAt, admittedAt: effectiveAdmittedAt,
@@ -804,7 +790,18 @@ export class ThreadDO extends DurableObject<Env> {
           }).catch(err => {
             logDiag(this.env, this.ctx, { event: "turn_timing_report_failed", thread: ns, turnId: row.turn_id ?? undefined, error: err });
           }));
+          if (this.runtime) await this.runtime.then(runtime => runtime.flushTelemetry()).catch(() => {});
+          const activeSibling = await this.database.get("SELECT 1 FROM inbound WHERE turn_id = ? AND status = 'queued' LIMIT 1", row.turn_id);
+          if (!activeSibling) {
+            if (this.runtime) await this.runtime.then(runtime => runtime.clearTraceBinding()).catch(() => {});
+            this.ctx.waitUntil(
+              this.env.REQUESTS.getByName("main").settleRunningTools(ns, "thread", row.turn_id, status === "done" ? "interrupted" : "aborted", settledAt).catch(() => {}),
+            );
+          }
         }
+      }
+      if (!row?.turn_id && this.runtime && !await this.database.get("SELECT 1 FROM inbound WHERE status = 'queued' AND turn_id IS NOT NULL LIMIT 1")) {
+        await this.runtime.then(runtime => runtime.clearTraceBinding()).catch(() => {});
       }
       if (row?.kind === "schedule") await this.reportScheduleRun(row, status, answer);
       if (row?.kind === "event") {
@@ -877,7 +874,7 @@ export class ThreadDO extends DurableObject<Env> {
   }
 
   /** 子 agent 的汇报：作为 kind=subagent 的输入入队，归 chat 档、排在当前回合之后、不进消息库、不参与记忆抽取。 */
-  async subagentReport(report: SubagentReport): Promise<"accepted" | "duplicate" | "ignored"> {
+  private async subagentReport(report: SubagentReport): Promise<"accepted" | "duplicate" | "ignored"> {
     await this.initialize();
     const source = await this.database.get<{ generation: number | null }>("SELECT json_extract(origin_json, '$.generation') AS generation FROM subagents WHERE id=?", report.subagentId);
     if (!source || (source.generation ?? 0) !== await this.sessionGeneration()) return "ignored";
@@ -993,7 +990,7 @@ export class ThreadDO extends DurableObject<Env> {
         return { messageId: message.id, status: "duplicate" as const, files: JSON.parse(existing.agent_files ?? "[]") as string[] };
       }
       const generation = await this.sessionGeneration();
-      const ownChild = !message.report ? childAddress(message.from) : undefined;
+      const ownChild = childAddress(message.from);
       const ownAccess = ownChild?.parent === ns ? await this.subagentAccess(ownChild.id, true) : undefined;
       const authority = ownAccess ? undefined : await this.database.get<InboundRow>(
         "SELECT * FROM inbound WHERE kind='message' AND session_generation=? AND turn_id IS NOT NULL AND user_id<>self_id ORDER BY rowid DESC LIMIT 1",
@@ -1278,7 +1275,7 @@ export class ThreadDO extends DurableObject<Env> {
   }
   async subagentMcp(id: string, call: { name: string; args: unknown; operationId: string }): ReturnType<SubagentCapabilityHost["subagentMcp"]> {
     const access = await this.validateSubagentAccess(id), { mcp } = await this.open();
-    if (!access?.capabilities.mcp || !mcp) return { isError: true, output: [{ type: "text", text: "delegation_denied" }] };
+    if (!access?.capabilities.mcp) return { isError: true, output: [{ type: "text", text: "delegation_denied" }] };
     return mcp.invoke({ ...call, operationId: "sub:" + id + ":" + call.operationId, snapshot: access.capabilities.mcp },
       async () => (await this.validateSubagentAccess(id))?.authority);
   }
@@ -1501,9 +1498,8 @@ export class ThreadDO extends DurableObject<Env> {
   }
 
   /** 调用方在数据库事务内合并时间，避免入站、模型恢复和维护任务覆盖彼此。 */
-  private async wakeBy(at: number): Promise<void> {
-    const current = await this.ctx.storage.getAlarm();
-    if (current === null || current > at) await this.ctx.storage.setAlarm(at);
+  private wakeBy(at: number): Promise<void> {
+    return wakeAlarmBy(this.ctx.storage, at);
   }
 
   private async armPump(afterIdle = false): Promise<void> {
@@ -1847,8 +1843,6 @@ export class ThreadDO extends DurableObject<Env> {
       const runtime = await this.open();
       if (previous) { await this.recoverSessionReset(runtime.root); return { status: "reset", generation: previous.generation }; }
       if (!await this.idle(runtime) || await this.database.get("SELECT 1 FROM inbound WHERE status='queued' LIMIT 1")) return { error: "busy" };
-      const live = await runtime.harness.snapshot(LiveDoc, runtime.root.id, context);
-      if (live?.compactions?.length) return { error: "busy" };
       const generation = await this.sessionGeneration();
       await this.env.BRIDGE.getByName("napcat").cancelQueued({thread,generation});
       // 先取消子任务；并发的迟到汇报会由 generation 检查拒绝。
@@ -1872,11 +1866,12 @@ export class ThreadDO extends DurableObject<Env> {
       const live = await harness.snapshot(LiveDoc, root.id, context);
       if (live?.compactions?.length || this.switchCompacting) return { error: "busy" as const };
       const desired = await this.loadSettings(true).then(s => s.model, () => runtime.selection);
-      if (!sameSelection(desired, runtime.selection) && await this.idle(runtime) && !await this.modelCallable(runtime.selection)) {
+      if (!sameSelection(desired, runtime.selection) && await this.idle(runtime) && !await isModelCallable(this.models(), runtime.selection)) {
         await root.configure(modelChange(desired), context);
         runtime.selection = desired;
       }
-      const task = await root.compact(instructions, context);
+      if (await this.idle(runtime)) runtime.clearTraceBinding();
+      const task = await withTraceInput(`compact:${crypto.randomUUID()}`, () => root.compact(instructions, context));
       this.ctx.waitUntil(harness.waitForTask(task, context).then(async result => {
         if (!sameSelection(desired, runtime.selection) && await this.idle(runtime)) {
           await root.configure(modelChange(desired), context);
@@ -1904,6 +1899,11 @@ export class ThreadDO extends DurableObject<Env> {
       return { completion: (await this.open()).root.abort(context) };
     }));
     this.ctx.waitUntil(idle.completion);
+    const ns = await this.namespace();
+    if (ns) {
+      if (this.runtime) await this.runtime.then(runtime => { runtime.clearTraceBinding(); return runtime.flushTelemetry(); }).catch(() => {});
+      this.ctx.waitUntil(this.env.REQUESTS.getByName("main").settleRunningTools(ns, "thread", undefined, "aborted", Date.now()).catch(() => {}));
+    }
     // 中止在第一次提交时就已生效；等待 QQ 回执的发送工具要到自身超时才结束，不让管理请求一直挂着。
     await Promise.race([idle.completion, scheduler.wait(2000)]);
     return { stopped: true };
@@ -1911,15 +1911,16 @@ export class ThreadDO extends DurableObject<Env> {
 
 
 
-  private async workspaceAdmin(thread: string): Promise<WorkspaceAdminApi> {
+  async workspaceResetRuntime(thread: string): Promise<{ reset: boolean }> {
     await this.initialize(); await this.bindNamespace(thread);
-    return createWorkspaceAdminApi({
-      authorize: async () => {},
-      sandbox: () => this.env.SANDBOX.getByName(thread),
-    });
+    return this.env.SANDBOX.getByName(thread).resetRuntime();
   }
-  async workspaceResetRuntime(thread: string) { return (await this.workspaceAdmin(thread)).resetRuntime(); }
-  async workspaceDeleteObject(thread: string, key: string) { return (await this.workspaceAdmin(thread)).remove({ key }); }
+  async workspaceDeleteObject(thread: string, key: string): Promise<{ deleted: true; key: string }> {
+    await this.initialize(); await this.bindNamespace(thread);
+    const normalized = persistentFileKey(key);
+    await this.env.SANDBOX.getByName(thread).deleteObject(normalized);
+    return { deleted: true, key: normalized };
+  }
 
   private async collectAssets():Promise<void>{
     const ns=await this.namespace();

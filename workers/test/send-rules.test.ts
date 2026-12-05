@@ -1,4 +1,4 @@
-import { env, SELF, reset, runInDurableObject, evictDurableObject } from "cloudflare:test";
+import { env, reset, runInDurableObject, evictDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it } from "vitest";
 import { SendRules } from "../src/send-rules";
 import { cleanOutgoing } from "../src/send-clean";
@@ -23,7 +23,8 @@ describe("send rules suite", () => {
   
     it("rejects 4001 characters before sending and permits exactly 4000", async () => {
       const { socket, frames } = await connect(sockets);
-      await expect(sendPrivate("字".repeat(4001))).rejects.toThrow("4000");
+      await expect(sendPrivate("字".repeat(4001))).rejects.toThrow("invalid_delivery");
+      expect(await runInDurableObject(env.BRIDGE.getByName("napcat"), (_instance, state) => new SendRules(state.storage).accept("private:10000003", "字".repeat(4001)))).toContain("4000");
       expect(frames).toEqual([]);
       const sending = sendPrivate("字".repeat(4000));
       reply(socket, (await action(frames, 0, "send_private_msg")).echo);

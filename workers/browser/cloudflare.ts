@@ -1,7 +1,7 @@
 import { $, el, fail, notice, show, showLogin, readToken } from './app';
 import { api, readApi } from './api';
 import { CloudflareChangeList, CloudflareLink, CloudflareStatus } from '../src/cloudflare/contracts';
-import { cs } from './console';
+import { cs, consoleView } from './console';
 import { selectManagementSubtab } from './management';
 
 let loading = 0;
@@ -15,6 +15,14 @@ export async function loadCloudflare() {
   const scopeLabels: Record<string,string> = { 'cache.purge':'清缓存', 'workers-r2.write':'管理 R2 桶', 'workers-scripts.metadata_read':'查看 Workers' };
   const optional = grant.scopes.filter(scope => scopeLabels[scope]).map(scope => scopeLabels[scope]) ?? [];
   $('cloudflare-state').textContent = grant.reauth ? '授权已失效，请重新授权。' : grant.domain ? '已授权 ' + [grant.domain, ...optional].join(' · ') : '';
+  const summary = $('cloudflare-editor').querySelector('summary');
+  if (summary) {
+    summary.textContent = grant.reauth
+      ? 'Cloudflare 账户管理 · 授权已失效'
+      : grant.domain
+        ? `Cloudflare 账户管理 · 已授权 (${grant.domain})`
+        : 'Cloudflare 账户管理 · 未授权';
+  }
   const changes = $('cloudflare-changes'); changes.replaceChildren(); changes.hidden = true;
   if (!grant.domain) return;
   const rows = await readApi(CloudflareChangeList, 'GET', '/admin/cloudflare/changes');
@@ -58,7 +66,8 @@ export function initCloudflare() {
   $('cloudflare-reload').addEventListener('click', () => { void loadCloudflare().catch(fail); });
   if (location.hash.startsWith(callbackPrefix)) {
     cs.view = 'models';
-    selectManagementSubtab('models', 'models-mcp');
+    if (cs.view !== 'models') consoleView('models', 'models-mcp');
+  else selectManagementSubtab('models', 'models-mcp');
   }
 }
 
@@ -67,7 +76,8 @@ export async function completeCloudflareLogin() {
   if (!location.hash.startsWith(callbackPrefix)) return;
   const query = new URLSearchParams(location.hash.slice(callbackPrefix.length));
   history.replaceState(null, '', location.pathname);
-  selectManagementSubtab('models', 'models-mcp');
+  if (cs.view !== 'models') consoleView('models', 'models-mcp');
+  else selectManagementSubtab('models', 'models-mcp');
   $('cloudflare-editor').open = true;
   let expected: string | null = null;
   try {

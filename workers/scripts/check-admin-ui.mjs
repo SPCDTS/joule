@@ -5,7 +5,7 @@ import { createServer } from "node:http";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
-import { ADMIN_APP_JS, ADMIN_PAGE_HTML, JOULE_PNG_BASE64 } from "../src/admin/app.generated.ts";
+import { ADMIN_ASSETS, ADMIN_ENTRY_PATH, ADMIN_PAGE_HTML, JOULE_PNG_BASE64, JOULE_PNG_PATH } from "../src/admin/app.generated.ts";
 import { bundleModule } from "../test/browser-harness.mjs";
 import { openChrome } from "./test-support/chrome.mjs";
 
@@ -13,16 +13,22 @@ const workers = fileURLToPath(new URL("../", import.meta.url));
 const bundleScript = contents => build({ stdin: { contents, resolveDir: workers }, platform: "browser", target: "es2022", bundle: true, write: false })
   .then(result => result.outputFiles[0].text);
 const [agentScript, { renderEventInput }] = await Promise.all([
-  bundleScript('import "./browser/main"; import {createAgent} from "@ui-sdk/web/agent"; window.qaAgent = createAgent();'),
+  bundleScript('import "./browser/ui-sdk-core"; import "./browser/main"; import {createAgent} from "@ui-sdk/web/agent"; window.qaAgent = createAgent();'),
   bundleModule("src/events/model.ts"),
 ]);
 const files = {
   "/admin/": ["text/html; charset=utf-8", ADMIN_PAGE_HTML],
-  "/admin/app.js": ["text/javascript", ADMIN_APP_JS],
-  "/admin/?agent-test": ["text/html; charset=utf-8", ADMIN_PAGE_HTML.replace('src="/admin/app.js"', 'src="/admin/test-agent.js"')],
-  "/admin/test-agent.js": ["text/javascript", agentScript],
+  "/admin/app.js": ["text/javascript; charset=utf-8", ADMIN_ASSETS[ADMIN_ENTRY_PATH]],
+  "/admin/?agent-test": ["text/html; charset=utf-8", ADMIN_PAGE_HTML
+    .replaceAll(/<link rel="modulepreload" href="[^"]+">\n?/g, "")
+    .replace(`type="module" src="${ADMIN_ENTRY_PATH}"`, 'src="/admin/test-agent.js"')],
+  "/admin/test-agent.js": ["text/javascript; charset=utf-8", agentScript],
   "/joule.png": ["image/png", Buffer.from(JOULE_PNG_BASE64, "base64")],
+  [JOULE_PNG_PATH]: ["image/png", Buffer.from(JOULE_PNG_BASE64, "base64")],
 };
+for (const [assetPath, assetCode] of Object.entries(ADMIN_ASSETS)) {
+  files[assetPath] = ["text/javascript; charset=utf-8", assetCode];
+}
 const server = createServer((req, res) => {
   const file = files[req.url];
   if (!file) { res.writeHead(404).end(); return; }
@@ -57,6 +63,20 @@ function fixtures(messages) {
       configured: {}, schedule: { active: 0, paused: 0 }, events: { held: 0 },
       threads: ["owner", "group:demo"].map((key, i) => ({ key, kind: i ? "group" : "owner", name: i ? "演示会话" : "主人会话", stats: { error: "view_pending" } })),
     });
+    if (path === "/admin/health") return Response.json({
+      overall: "ready",
+      sampledAt: Date.now(),
+      commit: "preview",
+      components: { worker: "ready", bridge: "ready", model: "ready", requests: "ready", r2: "ready", events: "ready", schedule: "ready", sandbox: "ready", mcp: "ready" },
+      alerts: { active: 0, unacked: 0 },
+      requests: { detailBytes: 1024, maxDetailBytes: 128 * 1024 * 1024, detailUtilization: 0.001, recentErrors1h: 0, recentWarns1h: 0, latencyMs: 2 },
+      r2: { status: "ready" },
+    });
+    if (path === "/admin/logs") return Response.json({ logs: [] });
+    if (path === "/admin/alerts") return Response.json({ alerts: [] });
+    if (path.startsWith("/admin/alerts/") && (path.endsWith("/ack") || path.endsWith("/resolve"))) {
+      return Response.json({ alert: { id: "demo", kind: "model_auth", scope: "owner", origin: "web", message: "ok", status: path.endsWith("/ack") ? "acked" : "resolved", updatedAt: Date.now(), closedAt: path.endsWith("/resolve") ? Date.now() : null, ackedAt: Date.now(), occurrences: 1, lastSeenAt: Date.now() } });
+    }
     if (path.endsWith("/chat")) return Response.json({ messages, revision: 1, delta: false, active: 0 });
     if (path.startsWith("/admin/agent-traces")) {
       const thread = "owner", root = "turn:demo", started = Date.UTC(2026, 11, 1, 2, 32);
@@ -176,18 +196,21 @@ async function test({ call, evaluate, errors }) {
   await navigate("/admin/");
   assert.equal(await evaluate(() => typeof window.qaAgent), "undefined");
   await point('[data-view="models"]');
+  await waitVisibility('[data-management="models"] [role="tab"][aria-selected="true"]', true);
   await focus('[data-management="models"] [role="tab"][aria-selected="true"]');
   const first = await selected();
   await key("ArrowRight"); assert.equal(await selected(), first);
   await key("Enter"); assert.notEqual(await selected(), first);
-  await point('[data-view="chat"]'); await focus(more); await key("ArrowDown");
+  await point('[data-view="chat"]');
+  await waitVisibility(more, true);
+  await focus(more); await key("ArrowDown");
   assert.equal(await active(), "executions"); await key("Escape");
   assert.ok(await evaluate(s => document.activeElement.matches(s), more));
   await assertClosed(more, '[role="menu"]');
 
   await navigate("/admin/?agent-test");
 
-  const views = { models: 3, memory: 4, operations: 4, access: 6 };
+  const views = { models: 4, memory: 4, operations: 4, access: 4 };
   for (const [view, expected] of Object.entries(views)) {
     await click('[data-view="' + view + '"]'); await settle();
     const labels = await evaluate(() => [...document.querySelectorAll('[role="tab"]')].filter(el => el.checkVisibility()).map(el => el.textContent.trim()));
@@ -197,11 +220,18 @@ async function test({ call, evaluate, errors }) {
     const before = await count("/admin/cua/devices");
     await key("ArrowRight");
     assert.equal(await selected(), labels[0], "方向键移动不能加载新的面板");
-    assert.equal(await evaluate(() => document.activeElement.textContent.trim()), labels[1]);
-    if (view === "access") assert.equal(await count("/admin/cua/devices"), before);
-    await key("Enter");
-    assert.equal(await selected(), labels[1], view);
-    if (view === "access") assert.equal(await count("/admin/cua/devices"), before + 1);
+    if (view === "models") {
+      await key("ArrowRight");
+      assert.equal(await evaluate(() => document.activeElement.textContent.trim()), labels[2]);
+      assert.equal(await count("/admin/cua/devices"), before);
+      await key("Enter");
+      assert.equal(await selected(), labels[2], view);
+      assert.equal(await count("/admin/cua/devices"), before + 1);
+    } else {
+      assert.equal(await evaluate(() => document.activeElement.textContent.trim()), labels[1]);
+      await key("Enter");
+      assert.equal(await selected(), labels[1], view);
+    }
     const linked = await evaluate(() => {
       const tab = [...document.querySelectorAll('[role="tab"][aria-selected="true"]')].find(el => el.checkVisibility());
       const panel = document.getElementById(tab.getAttribute("aria-controls"));
@@ -343,8 +373,8 @@ async function test({ call, evaluate, errors }) {
       await point('[data-view="access"]');
       assert.ok(await evaluate(() => {
         const tabs = document.querySelector('[data-management="access"] [role="tablist"]');
-        return tabs.scrollWidth > tabs.clientWidth && document.documentElement.scrollWidth <= innerWidth;
-      }), "窄屏权限页的六个标签应在标签栏内部滚动");
+        return getComputedStyle(tabs).overflowX === "auto" && tabs.clientWidth <= innerWidth && document.documentElement.scrollWidth <= innerWidth;
+      }), "窄屏权限页标签栏应支持内部横向滚动且不撑宽整页");
       await point('[data-view="chat"]');
     }
   }

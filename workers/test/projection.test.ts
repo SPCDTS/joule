@@ -67,11 +67,11 @@ describe("admin projection sync", () => {
     expect(error).toContain("view_sync_failed");
     expect(await runInDurableObject(owner,(_instance,state)=>state.storage.sql.exec("SELECT 1 FROM admin_projection_changes").toArray().length)).toBeGreaterThan(0);
     fail.mockRestore();await evictDurableObject(owner);await runDurableObjectAlarm(owner);
-    await expect.poll(async()=>{try{return(await view.memoryView("owner","需要同步")).memories.length;}catch{return 0;}}).toBe(1);
+    await expect.poll(async()=>{try{return(await view.memoryList("owner",{query:"需要同步",status:"active"})).items.length;}catch{return 0;}}).toBe(1);
     await runInDurableObject(owner,(_instance,state)=>state.storage.sql.exec("UPDATE memories SET text='已经更新的记忆' WHERE id=1").toArray());
     await owner.syncAdminView("owner");
-    expect((await view.memoryView("owner","需要同步")).memories).toEqual([]);
-    expect((await view.memoryView("owner","已经更新")).memories).toHaveLength(1);
+    expect((await view.memoryList("owner",{query:"需要同步",status:"active"})).items).toEqual([]);
+    expect((await view.memoryList("owner",{query:"已经更新",status:"active"})).items).toHaveLength(1);
     await runInDurableObject(owner,(_instance,state)=>state.storage.sql.exec("DELETE FROM memories WHERE id=1").toArray());
     await owner.syncAdminView("owner");expect((await view.memoryList("owner",{})).items).toEqual([]);
   });
@@ -139,7 +139,7 @@ describe("chat transcript projection", () => {
     };
     const {messages}=await read(),dump=JSON.stringify(messages);
     for(const text of ["收件合成正文","子报告合成正文","合成静默事件","发件合成正文","合成 QQ 消息","已放置的网页原文"])expect(dump).toContain(text);
-    for(const text of ["合成网页消息","隐藏推理","隐藏系统","隐藏路径","内部策略","宿主说明","仅入箱:","别的会话正文","synthetic-secret-value","agent_credentials_forbidden"])expect(dump).not.toContain(text);
+    for(const text of ["合成网页消息","隐藏推理","隐藏系统","隐藏路径","隐藏附件路径","内部策略","宿主说明","仅入箱:","别的会话正文","synthetic-secret-value","agent_credentials_forbidden"])expect(dump).not.toContain(text);
     expect(messages.filter(m=>m.id==="sent:agent:"+"a".repeat(64))).toHaveLength(1);
     expect(messages.filter(m=>m.source==="agent-out").map(m=>m.status)).toEqual(["accepted","failed"]);
     expect(messages.filter(m=>m.source==="model").map(m=>m.text)).toEqual(["合成模型回答"]);

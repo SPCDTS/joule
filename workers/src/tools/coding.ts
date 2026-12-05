@@ -9,12 +9,14 @@ import { CLOUDFLARE_INSTRUCTIONS, CLOUDFLARE_RESOURCE_INSTRUCTIONS } from "../sa
 import { EXEC_MAX_TIMEOUT_MS, OUT_ROOT, SCRATCH_ROOT, sandboxFailure, sandboxPath, type SandboxFailure, type ReadResult } from "../sandbox/client";
 import { decodeFileRead } from "../sandbox/read";
 
-export type SandboxApi = Pick<SandboxDO, "exec" | "readFile" | "writeFile" | "editFile" | "readObject">;
+type SandboxApi = Pick<SandboxDO, "exec" | "readFile" | "writeFile" | "editFile" | "readObject">;
 type WorkspaceReadInput = NonNullable<Parameters<SandboxApi["readFile"]>[1]> & { workspace: string; path: string };
-export type CodingAuditKind = "coding_exec" | "coding_read" | "coding_write" | "coding_edit";
-export type CodingDeps = {
+type CodingAuditKind = "coding_exec" | "coding_read" | "coding_write" | "coding_edit";
+type CodingDeps = {
   /** 由宿主验证本回合与工作区范围；每次嵌套调用都重新检查。 */
   allowed(api: Pick<ToolExecutionApi, "snapshot" | "conversationId">, context: Context, kind?: CodingAuditKind): Promise<boolean>;
+  /** 可选：判定当前会话是否应静态展示 <sandbox> 说明段（跨回合稳定，避免因单回合受限如 event/schedule 触发 system 重写）；缺省回退到 allowed。 */
+  sectionAllowed?: (api: Pick<ToolExecutionApi, "snapshot" | "conversationId">, context: Context) => boolean | Promise<boolean>;
   sandbox(id?: string): SandboxApi | Promise<SandboxApi>;
   resourceInstructions?: boolean;
   /** 可选的已接收附件只读入口；返回 undefined 才沿用普通沙箱读取。 */
@@ -27,7 +29,6 @@ export type CodingDeps = {
 
 const DEFAULT_TIMEOUT_S = 60;
 const FAILURES: Record<SandboxFailure, string> = {
-  workspace_storage_unavailable: "持久资产存储未配置；不能继续写入。",
   workspace_quota: "操作被拒绝：/scratch 归档单次非缓存内容最多 32MiB / 5000 个文件且禁符号链接（写入单文件上限 10MiB）；临时大文件、下载或含软链目录请放 /tmp，大交付物放 /out 或 r2://；容器已重置，未提交变更已丢弃。",
   persistence_failed: "命令已执行，但持久化失败；文件变更未确认，不能当作成功，也不要盲目重跑有副作用的命令。",
   operation_unknown: "命令结果不确定，系统不会自动重新运行；请先检查外部副作用与已提交文件。",
@@ -45,7 +46,6 @@ const FAILURES: Record<SandboxFailure, string> = {
   too_large: "文件超过 10 MiB；用 bash 的 head、tail、grep 分段查看。",
   output_limit: "输出超出限制。",
   skill_deps_install_failed: "技能 npm 依赖安装失败。",
-  skill_package_changed: "技能目录内容自 inspect 后发生变化，请重新调用 skill_inspect 后再发布。",
   skill_markdown_missing: "技能目录缺少 SKILL.md。",
   skill_too_many_files: "技能目录文件数超过上限。",
   skill_too_large: "SKILL.md 超过大小上限。",
@@ -211,7 +211,7 @@ export function createCodingExtension(deps: CodingDeps) {
   ];
   return defineExtension({
     name: "cs.coding",
-    sections: [section("sandbox", async (api, context) => api.agent.callable.some(tool => tool.name === "bash") && await deps.allowed({ ...api.read, conversationId: api.conversationId }, context) ? CLOUDFLARE_INSTRUCTIONS + (deps.resourceInstructions ? CLOUDFLARE_RESOURCE_INSTRUCTIONS : "") : undefined)],
+    sections: [section("sandbox", async (api, context) => api.agent.callable.some(tool => tool.name === "bash") && await (deps.sectionAllowed ?? deps.allowed)({ ...api.read, conversationId: api.conversationId }, context) ? CLOUDFLARE_INSTRUCTIONS + (deps.resourceInstructions ? CLOUDFLARE_RESOURCE_INSTRUCTIONS : "") : undefined)],
     tools: tools.map(tool => ({ ...tool, callers: ["tools"] as const })),
   });
 }

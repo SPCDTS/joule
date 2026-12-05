@@ -7,7 +7,7 @@ import { Check } from "typebox/value";
 import { threadView } from "../admin/read-views";
 import { ownerIds } from "../policy";
 import { GrantInputSchema, GrantRevokeSchema } from "./grants";
-import { CuaCapsInput, CuaGrantInput, CuaDeviceGrantInput } from "../cua/contracts";
+import { CuaCapsInput, CuaDeviceGrantInput } from "../cua/contracts";
 import { SkillGroupSchema, SkillNameSchema } from "../skill-runtime/manifest";
 import { McpServerId, PermissionManagement } from "./management";
 
@@ -69,9 +69,6 @@ export const PERMISSION_ROUTES: AdminRoute[] = [
       throw error;
     }
   } },
-  { method: 'GET', path: '/admin/cua/grants', handle: async ({ env }) => json(await env.REGISTRY.getByName('main').cuaGrantsList()) },
-  { method: "PUT", path: "/admin/cua/grants", handle: async ({env, request}) =>
-    json(await new PermissionManagement(env).apply({ action: "set_devices", input: await readAdminBody(request, CuaGrantInput, { maxBytes: 32768 }) })) },
   { method: "PUT", path: "/admin/cua/capabilities", handle: async ({env, request}) =>
     json(await new PermissionManagement(env).apply({ action: "set_android_caps", input: await readAdminBody(request, CuaCapsInput, { maxBytes: 4096 }) })) },
   { method: "PUT", path: "/admin/cua/device-grants", handle: async ({env, request}) =>

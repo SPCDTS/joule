@@ -1,4 +1,5 @@
-import { $, el, fail, notice, state, time } from "./app";
+import { runtimeHooks } from "./console-hooks";
+import { $, el, fail, notice, state, threadLabel, time } from "./app";
 import { input, pill } from "./dom";
 import { api, ApiError, readApi } from "./api";
 import { Type, type Static } from "typebox";
@@ -16,7 +17,7 @@ const ConsolidateResult = Type.Object({ status: Type.String(), profile: Type.Opt
 export const mm = { page: 1, key: "", total: 0, version: 0, loadVersion: 0 };
 const drafts = new Map<string, { text: string; revision: string }>();
 let sessionVersion = 0, editing: { ns: string; revision: string } | null = null;
-const query = (ns: string) => "?ns=" + encodeURIComponent(ns), humanScope = (ns: string) => state.overview?.threads.find(t => t.key === ns)?.name || (ns === "owner" ? "主人会话" : ns), dateText = (v: number | null | undefined) => v == null ? "未设置" : time(v * 1000);
+const query = (ns: string) => "?ns=" + encodeURIComponent(ns), humanScope = threadLabel, dateText = (v: number | null | undefined) => v == null ? "未设置" : time(v * 1000);
 function validity(row: Row) {
   if (row.status !== "active") return statuses[row.status] || row.status;
   if (row.kind === "commitment" && row.done_at != null) return "已完成";
@@ -27,13 +28,14 @@ function keepDraft() { if (editing) drafts.set(editing.ns, { text: $("profile-ed
 function profileEdit(enabled: boolean) {
   if (!enabled) keepDraft();
   editing = enabled && state.profile ? { ns: state.memoryNs, revision: drafts.get(state.memoryNs)?.revision ?? state.profile.revision } : null;
+  if (editing) $("profile-disclosure").open = true;
   $("profile-edit").hidden = !editing; $("profile-save").hidden = !editing; $("profile-text").hidden = !!editing;
   $("profile-toggle").textContent = editing ? "收起草稿" : "编辑画像";
   if (editing) $("profile-edit").value = drafts.get(editing.ns)?.text ?? state.profile?.text ?? "";
 }
 export function resetMemory() {
   sessionVersion++; profileEdit(false); mm.loadVersion++; mm.version++; mm.key = ""; drafts.clear();
-  $("profile-edit").value = ""; $("profile-text").textContent = ""; $("memory-detail").close(); state.memoryView = null; state.profile = null;
+  $("profile-edit").value = ""; $("profile-text").textContent = ""; $("profile-preview").textContent = ""; $("profile-disclosure").open = false; $("memory-detail").close(); state.profile = null;
 }
 async function actRow(ns: string, method: string, path: string, data: unknown, done: string) {
   try { await api(method, path + query(ns), data); notice(done); if (ns === state.memoryNs) await loadMemory(); } catch (e) { fail(e); }
@@ -48,21 +50,22 @@ export async function loadMemory() {
   try {
     const list = await readApi(C.MemoryList, "GET", "/admin/memory/list?" + p);
     if (version !== mm.loadVersion || ns !== state.memoryNs) return;
-    mm.total = list.total; state.memoryView = { profile: list.profile, memories: list.items }; state.profile = list.profile;
+    mm.total = list.total; state.profile = list.profile;
     $("mem-meta").textContent = "共 " + list.total + " 条"; $("mem-page").textContent = "第 " + page + " 页 · 共 " + list.total + " 条";
     $("mem-prev").disabled = page <= 1; $("mem-next").disabled = page * ADMIN_PAGE_SIZE >= list.total; $("profile-toggle").disabled = false;
     $("profile-meta").textContent = list.profile.text ? "每轮使用 · " + new TextEncoder().encode(list.profile.text).byteLength + " / 4096 字节" : "未创建";
+    $("profile-preview").textContent = list.profile.text ? list.profile.text.replace(/\s+/g, " ").trim().slice(0, 80) : "暂无画像，点击展开或编辑";
     $("profile-text").textContent = list.profile.text || "保存长期偏好与要求，或点击「整理与合成画像」自动生成。";
     if (!list.items.length) { $("memories").append(el("tr", {}, [el("td", { colspan: 5, text: "没有匹配的记忆。可调整筛选，或新增一条记忆。", className: "muted" })])); return; }
     $("memories").replaceChildren(...list.items.map(row => el("tr", {}, [
       el("td", { text: "#" + row.id }), el("td", {}, [pill(kinds[row.kind] || row.kind, "neutral")]),
       el("td", { className: "cell-text" }, [el("div", { text: row.text }), el("div", { className: "muted small", text: row.subject ? "对象：" + row.subject : "未指定对象" })]),
       el("td", {}, [el("div", { text: row.author === "extractor" ? "自动抽取" : "显式记录" }), el("div", { className: "small muted", text: validity(row) }), el("div", { className: "small muted", text: dateText(row.updated_at) })]),
-      el("td", { className: "row" }, row.status === "active" ? [
+      el("td", {}, [el("div", { className: "row-actions" }, row.status === "active" ? [
         el("button", { className: "btn compact", text: "编辑", onclick: () => memoryEditor(ns, row) }),
         ...(row.kind === "commitment" && row.done_at == null ? [el("button", { className: "btn compact", text: "完成", onclick: () => void actRow(ns, "PUT", "/admin/memory/" + row.id, { text: row.text, kind: row.kind, done_at: Math.floor(Date.now() / 1000) }, "承诺已完成") })] : []),
         el("button", { className: "btn compact danger", text: "遗忘", onclick: () => { if (confirm("遗忘这条记忆？")) void actRow(ns, "DELETE", "/admin/memory/" + row.id, undefined, "已遗忘记忆 #" + row.id); } }),
-      ] : row.status === "forgotten" ? [el("button", { className: "btn compact", text: "恢复", onclick: () => void actRow(ns, "POST", "/admin/memory/" + row.id + "/restore", {}, "记忆已恢复") })] : []),
+      ] : row.status === "forgotten" ? [el("button", { className: "btn compact", text: "恢复", onclick: () => void actRow(ns, "POST", "/admin/memory/" + row.id + "/restore", {}, "记忆已恢复") })] : [])]),
     ])));
   } catch (error) { if (version === mm.loadVersion) { $("mem-meta").textContent = "载入失败，请刷新重试"; fail(error); } }
 }
@@ -104,7 +107,7 @@ async function saveProfile() {
     if (error instanceof ApiError && error.status === 409 && Check(C.Profile, error.body?.current)) {
       const cur = error.body.current; drafts.set(draft.ns, { text: draft.text, revision: cur.revision });
       if (draft.ns !== state.memoryNs) return;
-      state.profile = cur; $("profile-text").hidden = false; $("profile-text").textContent = "当前已保存版本：\n" + cur.text;
+      state.profile = cur; $("profile-disclosure").open = true; $("profile-text").hidden = false; $("profile-text").textContent = "当前已保存版本：\n" + cur.text;
       if (editing?.ns === draft.ns) editing.revision = cur.revision; notice("画像已被修改。草稿已保留，请比较当前版本，合并后再保存。");
     } else fail(error);
   } finally { $("profile-save").disabled = false; }
@@ -120,8 +123,11 @@ export function initMemory() {
   });
   $("mem-refresh").addEventListener("click", () => void loadMemory()); $("mem-add").addEventListener("click", () => memoryEditor(state.memoryNs));
   for (const ev of ["click", "cancel", "close"] as const) (ev === "click" ? $("memory-detail-close") : $("memory-detail")).addEventListener(ev, () => { if (ev === "click") $("memory-detail").close(); mm.version++; });
-  $("mem-ns").addEventListener("change", () => { profileEdit(false); mm.version++; $("memory-detail").close(); state.memoryNs = $("mem-ns").value; state.profile = null; $("profile-text").textContent = ""; void loadMemory(); });
+  $("mem-ns").addEventListener("change", () => { profileEdit(false); mm.version++; $("memory-detail").close(); state.memoryNs = $("mem-ns").value; state.profile = null; $("profile-text").textContent = ""; $("profile-preview").textContent = ""; void loadMemory(); });
   const search = () => { state.memoryQuery = $("mem-q").value.trim(); void loadMemory(); };
   $("mem-q").addEventListener("keydown", e => { if (e.key === "Enter") search(); }); $("mem-q").addEventListener("search", search);
-  $("profile-toggle").addEventListener("click", () => profileEdit(!editing)); $("profile-save").addEventListener("click", () => void saveProfile()); $("profile-edit").addEventListener("input", keepDraft);
+  $("profile-toggle").addEventListener("click", event => { event.preventDefault(); event.stopPropagation(); profileEdit(!editing); });
+  $("profile-save").addEventListener("click", event => { event.preventDefault(); event.stopPropagation(); void saveProfile(); });
+  $("profile-edit").addEventListener("input", keepDraft);
 }
+Object.assign(runtimeHooks, { loadMemory, resetMemory });

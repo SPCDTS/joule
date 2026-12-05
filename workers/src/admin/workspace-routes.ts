@@ -3,7 +3,7 @@ import { API_HEADERS as headers, adminJson as json } from "./http";
 import type { WorkspaceAdminApi } from "../sandbox/admin";
 import { logDiag } from "../shared/diagnostics";
 
-const CLIENT_ERROR_CODES = new Set(["invalid_request", "path_denied", "too_large"]);
+const CLIENT_ERROR_CODES = new Set(["invalid_request", "too_large"]);
 
 /** 在现有 handleAdmin 鉴权后挂载；写操作须经 ThreadDO 绑定命名空间。 */
 export function workspaceRoutes(deps: { forThread(thread: string, context: AdminContext): Promise<WorkspaceAdminApi> }): AdminRoute[] {
@@ -23,7 +23,6 @@ export function workspaceRoutes(deps: { forThread(thread: string, context: Admin
     try { return await route.handle(c); }
     catch (error) {
       const code = error instanceof Error && /^[a-z_]{1,80}$/.test(error.message) ? error.message : "workspace_error";
-      if (/denied|owner|forbidden/.test(code)) return json({ error: code }, 403);
       if (code === "not_found") return json({ error: code }, 404);
       if (code === "sandbox_unavailable") return json({ error: code }, 503);
       if (CLIENT_ERROR_CODES.has(code)) return json({ error: code }, 400);

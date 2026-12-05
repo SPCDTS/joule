@@ -2,12 +2,12 @@ import type { GitHubDelivery } from "./model";
 import type { ConnectMark } from "./connect-diagnostics";
 import { GitHubAppClient, GitHubAppError, type GitHubAppSecrets, type GitHubUser, type UserTokens, type AuthorizedRepository } from "./app";
 import { githubAppConfigured } from "./app";
-import { TokenVault, randomSecret, sha256 } from "../mcp/crypto";
+import { TokenVault, randomSecret } from "../mcp/crypto";
+import { sha256Bytes, sha256Hex } from "../shared/hash";
 
 type Identity = { id: number; login: string; generation: number; cipher: string };
 export type InstallationView = { installationId: number; user: GitHubUser; repositories: AuthorizedRepository[]; status: "active" | "revoked"; until: number };
 type Binding = InstallationView & { generation: number; retryAt?: number; failures?: number; confirmedRevoked?: boolean };
-const digest = async (s: string) => (await sha256(s)).toString("hex");
 const aad = (id: number, generation: number) => JSON.stringify(["github-app-owner", id, generation]);
 /** Owner identities and installations are independently authorized; old snapshots confer no authority. */
 export class GitHubConnections {
@@ -54,9 +54,9 @@ export class GitHubConnections {
     mark("browser");
     if (!/^[a-f0-9]{64}$/.test(browser)) throw new GitHubAppError("unauthorized");
     mark("state_prepare");
-    const state = randomSecret(), verifier = randomSecret(), binding = await digest(admin + ":" + browser);
-    const url = this.client.authorizationUrl(state, (await sha256(verifier)).toString("base64url"));
-    const hash = await digest(state);
+    const state = randomSecret(), verifier = randomSecret(), binding = sha256Hex(admin + ":" + browser);
+    const url = this.client.authorizationUrl(state, sha256Bytes(verifier).toString("base64url"));
+    const hash = sha256Hex(state);
     mark("persist");
     this.storage.transactionSync(() => {
       this.storage.sql.exec("DELETE FROM github_connect_state WHERE expires<=?", Date.now());
@@ -69,7 +69,7 @@ export class GitHubConnections {
     mark("browser");
     if (state.length > 100 || !/^[a-f0-9]{64}$/.test(browser)) throw new GitHubAppError("unauthorized");
     mark("state_lookup");
-    const hash = await digest(state), binding = await digest(admin + ":" + browser);
+    const hash = sha256Hex(state), binding = sha256Hex(admin + ":" + browser);
     const row = this.storage.transactionSync(() => {
       const row = this.storage.sql.exec<{binding:string;verifier:string;expires:number;epoch:number}>("SELECT * FROM github_connect_state WHERE hash=?",hash).toArray()[0];
       if (!row) { mark("state_missing"); throw new GitHubAppError("unauthorized"); }

@@ -1,9 +1,10 @@
 import { abortAllDurableObjects, env, reset, runInDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { Errors } from "typebox/value";
+import { Check, Errors } from "typebox/value";
 import * as C from "../browser/contracts";
 import worker from "../src/index";
 import { ADMIN_CSRF_HEADER, ADMIN_SESSION_MAX_AGE_S, issueAdminSession } from "../src/auth";
+import { ADMIN_ASSETS, ADMIN_ENTRY_PATH, ADMIN_PRELOAD_PATHS, JOULE_PNG_PATH, LANDING_APP_JS, LANDING_JS_PATH } from "../src/admin/app.generated";
 import { RegistryDO } from "../src/registry";
 import { BridgeDO } from "../src/bridge";
 import { threadView } from "../src/admin/read-views";
@@ -12,7 +13,8 @@ import type { RequestDetail } from "../src/requests/types";
 import type { Settings, SettingsSnapshot } from "../src/settings";
 import { CloudflareGrant } from "../src/cloudflare/cloudflare";
 import { CloudflareManagement } from "../src/cloudflare/cloudflare-management";
-import { TokenVault, sha256 } from "../src/mcp/crypto";
+import { TokenVault } from "../src/mcp/crypto";
+import { sha256Bytes } from "../src/shared/hash";
 import { modelEgressDiagnostics } from "../src/models";
 import { action, connect, event, input, reply, sendPrivate } from "./helpers";
 import { fakeRemote, login, TEST_STORE_KEY, adminEnv } from "./mcp-helpers";
@@ -49,41 +51,93 @@ describe("admin routes and data views", () => {
       expect((await admin("GET", "/admin/events?access_token=" + TOKEN, undefined, null)).status).toBe(401);
       expect((await admin("GET", "/admin/unknown")).status).toBe(404);
   
-      for (const path of ["/", "/landing.js", "/admin/", "/admin/app.js"]) {
-        const response = await admin("GET", path, undefined, null);
+      const csp = "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+      const checkHeaders = (response: Response, cacheControl: string) => {
         expect(response.status).toBe(200);
-        expect(response.headers.get("content-security-policy")).toBe("default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
+        expect(response.headers.get("content-security-policy")).toBe(csp);
         expect(response.headers.get("referrer-policy")).toBe("no-referrer");
-        expect(response.headers.get("cache-control")).toBe("no-store");
+        expect(response.headers.get("cache-control")).toBe(cacheControl);
         expect(response.headers.get("x-content-type-options")).toBe("nosniff");
+      };
+      const landingRes = await admin("GET", "/", undefined, null);
+      checkHeaders(landingRes, "public, max-age=60, stale-while-revalidate=3600");
+      expect(landingRes.headers.get("link")).toContain(`<${LANDING_JS_PATH}>; rel=preload; as=script`);
+      const landingEtag = landingRes.headers.get("etag");
+      expect(landingEtag).toBeTruthy();
+      expect((await worker.fetch(new Request("https://test/", { headers: { "If-None-Match": landingEtag! } }), { ...env, ADMIN_TOKEN: TOKEN })).status).toBe(304);
+
+      const adminRes = await admin("GET", "/admin/", undefined, null);
+      checkHeaders(adminRes, "private, no-cache");
+      expect(adminRes.headers.get("vary")).toBe("Cookie");
+      expect(adminRes.headers.get("link")).toContain(`<${ADMIN_ENTRY_PATH}>; rel=modulepreload; as=script`);
+      const adminEtag = adminRes.headers.get("etag");
+      expect(adminEtag).toBeTruthy();
+      expect((await worker.fetch(new Request("https://test/admin/", { headers: { "If-None-Match": adminEtag! } }), { ...env, ADMIN_TOKEN: TOKEN })).status).toBe(304);
+
+      for (const compatPath of ["/landing.js", "/admin/app.js"]) {
+        const res = await admin("GET", compatPath, undefined, null);
+        checkHeaders(res, "public, max-age=60");
+        const etag = res.headers.get("etag")!;
+        expect((await worker.fetch(new Request(`https://test${compatPath}`, { headers: { "If-None-Match": etag } }), { ...env, ADMIN_TOKEN: TOKEN })).status).toBe(304);
       }
-      for (const pngPath of ["/joule.png", "/favicon.ico"]) {
+
+      for (const immutableJsPath of [LANDING_JS_PATH, ...Object.keys(ADMIN_ASSETS)]) {
+        checkHeaders(await admin("GET", immutableJsPath, undefined, null), "public, max-age=31536000, immutable");
+      }
+
+      for (const pngPath of [JOULE_PNG_PATH, "/joule.png", "/favicon.ico"]) {
         const pngRes = await admin("GET", pngPath, undefined, null);
         expect(pngRes.status).toBe(200);
         expect(pngRes.headers.get("content-type")).toBe("image/png");
+        expect(pngRes.headers.get("cache-control")).toBe(pngPath === JOULE_PNG_PATH ? "public, max-age=31536000, immutable" : "public, max-age=3600");
         expect((await pngRes.arrayBuffer()).byteLength).toBeGreaterThan(1000);
       }
-      const landingHtml = await (await admin("GET", "/", undefined, null)).text();
+
+      // Edge SSR: 持有效会话 cookie 时直出工作台壳，跨站或无 cookie 返回登录壳。
+      const sessionTicket = issueAdminSession(TOKEN).ticket;
+      const ssrAuthedHtml = await (await worker.fetch(new Request("https://test/admin/", {
+        headers: { Cookie: `__Host-joule_admin=${sessionTicket}`, "Sec-Fetch-Site": "same-origin" },
+      }), { ...env, ADMIN_TOKEN: TOKEN })).text();
+      expect(ssrAuthedHtml).toContain('<body class="dark" data-session-hint="1">');
+      expect(ssrAuthedHtml).toContain('<div id="app">');
+
+      const ssrCrossSiteHtml = await (await worker.fetch(new Request("https://test/admin/", {
+        headers: { Cookie: `__Host-joule_admin=${sessionTicket}`, "Sec-Fetch-Site": "cross-site" },
+      }), { ...env, ADMIN_TOKEN: TOKEN })).text();
+      expect(ssrCrossSiteHtml).not.toContain('data-session-hint');
+      expect(ssrCrossSiteHtml).toContain('<div id="login" class="login">');
+
+      const landingHtml = await landingRes.text();
       expect(landingHtml).toContain('id="overview"');
       expect(landingHtml).toContain('id="memory"');
       expect(landingHtml).toContain('id="persistence"');
       expect(landingHtml).toContain('id="context"');
-      expect(landingHtml).toContain('src="/joule.png"');
-      expect(landingHtml.match(/<script[^>]*>/g)).toEqual(['<script src="/landing.js" defer>']);
-      const landingScript = await (await admin("GET", "/landing.js", undefined, null)).text();
+      expect(landingHtml).toContain(`src="${JOULE_PNG_PATH}"`);
+      expect(landingHtml.match(/<script[^>]*>/g)).toEqual([`<script src="${LANDING_JS_PATH}" defer>`]);
+      const landingScript = await (await admin("GET", LANDING_JS_PATH, undefined, null)).text();
+      expect(landingScript).toBe(LANDING_APP_JS);
       expect(() => new Function(landingScript)).not.toThrow();
       for (const sink of ["innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "localStorage", "document.cookie"]) expect(landingScript).not.toContain(sink);
       const landingDefined = new Set([...landingHtml.matchAll(/\sid="([^"]+)"/g)].map(match => match[1]));
       const landingUsed = [...landingScript.matchAll(/\$\("([^"]+)"\)/g)].map(match => match[1]!);
       expect(landingUsed.filter(id => !landingDefined.has(id))).toEqual([]);
 
-      const html = await (await admin("GET", "/admin/", undefined, null)).text();
+      const html = await adminRes.text();
       expect(html).toContain('data-view="workspace"');
       expect(html).toContain('id="workspace-panel"');
       expect(html).not.toContain('data-view="sandbox"');
-      expect(html.match(/<script[^>]*>/g)).toEqual(['<script src="/admin/app.js" defer>']);
-      const script = await (await admin("GET", "/admin/app.js", undefined, null)).text();
-      for (const sink of ["innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "localStorage", "document.cookie"]) expect(script).not.toContain(sink);
+      expect(html).not.toContain('data-session-hint');
+      expect(html).toContain('<div id="login" class="login">');
+      expect(html.match(/<script[^>]*>/g)).toEqual([`<script type="module" src="${ADMIN_ENTRY_PATH}">`]);
+      for (const preload of ADMIN_PRELOAD_PATHS) expect(html).toContain(`<link rel="modulepreload" href="${preload}">`);
+      const preloadBytes = ADMIN_PRELOAD_PATHS.reduce((sum, path) => sum + (ADMIN_ASSETS[path]?.length ?? 0), 0);
+      expect(preloadBytes).toBeLessThan(180 * 1024);
+      expect(ADMIN_ASSETS[ADMIN_ENTRY_PATH]!.length).toBeLessThan(260 * 1024);
+      for (const chunk of Object.values(ADMIN_ASSETS)) {
+        for (const sink of ["innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "localStorage", "document.cookie"]) {
+          expect(chunk).not.toContain(sink);
+        }
+      }
     });
 
     it("issues derived HttpOnly session cookies, enforces CSRF/origin boundaries, supports renewal & media assets, and keeps /onebot Bearer-only", async () => {
@@ -214,13 +268,14 @@ describe("admin routes and data views", () => {
       expect(logoutRes.headers.get("Set-Cookie")).toContain("Max-Age=0");
     });
   
-    it("serves a script that parses and only looks up element ids the page defines", async () => {
+    it("serves ESM modules and only looks up element ids the page defines", async () => {
       const html = await (await admin("GET", "/admin/", undefined, null)).text();
-      const script = await (await admin("GET", "/admin/app.js", undefined, null)).text();
-      expect(() => new Function(script)).not.toThrow();
+      const entry = await (await admin("GET", ADMIN_ENTRY_PATH, undefined, null)).text();
+      expect(entry).toBe(ADMIN_ASSETS[ADMIN_ENTRY_PATH]);
+      const bundleText = Object.values(ADMIN_ASSETS).join("\n");
       for (const id of ["schedules", "sources", "card-threads-extra", "event-kinds"]) {
         expect(html).toContain(`id="${id}"`);
-        expect(script).toContain(JSON.stringify(id));
+        expect(bundleText).toContain(JSON.stringify(id));
       }
     });
   
@@ -324,11 +379,11 @@ describe("admin routes and data views", () => {
   
     it("keeps dispatches made during a report in the original execution even when tool records arrive in reverse", async () => {
       const store = env.REQUESTS.getByName("main"), at = Date.now();
-      const dispatch = (turnId: string, inputId: string, child: string) => store.recordTool({
+      const dispatch = (turnId: string, inputId: string, child: string) => store.recordBatch([{ kind: "tool", trace: {
         id: crypto.randomUUID(), thread: "owner", actor: "thread", binding: { turnId, inputId, generation: 0 },
         callId: "send-" + child, name: "subagent", startedAt: at, endedAt: at, status: "done",
         dispatch: { actor: child, inputId: "task" }, arguments: { text: "{}", chars: 2, truncated: false },
-      });
+      } }]);
       await dispatch("turn:report-b", "subagent-report:b:task", "c");
       await dispatch("turn:report-a", "subagent-report:a:task", "b");
       await dispatch("turn:root", "web:original", "a");
@@ -400,23 +455,23 @@ describe("admin routes and data views", () => {
       const third = await adminJson<{ id: number }>("POST", "/admin/memory/entries?ns=owner", { kind: "fact", text: "常用闪光弹" });
       const second = await adminJson<{ id: number }>("POST", "/admin/memory/entries?ns=owner", { kind: "preference", text: "群里只在被 @ 时回复" });
       await owner.writeProfile("owner", "初始画像", "none");
-      type View = { profile: { text: string; revision: string }; memories: { id: number; status: string }[] };
+      type View = { profile: { text: string; revision: string }; items: { id: number; status: string }[] };
       await owner.syncAdminView("owner");
-      const view = await adminJson<View>("GET", "/admin/memory?ns=owner");
-      expect(view.memories.map(row => row.id)).toEqual([second.id, third.id, first.id]);
+      const view = await adminJson<View>("GET", "/admin/memory/list?ns=owner");
+      expect(view.items.map(row => row.id)).toEqual([second.id, third.id, first.id]);
       expect(view.profile.text).toBe("初始画像");
-      expect((await adminJson<View>("GET", "/admin/memory?ns=owner&q=" + encodeURIComponent("烟雾弹"))).memories.map(row => row.id)).toEqual([first.id]);
-      expect((await adminJson<View>("GET", `/admin/memory?ns=owner&q=%23${third.id}`)).memories.map(row => row.id)).toEqual([third.id]);
+      expect((await adminJson<View>("GET", "/admin/memory/list?ns=owner&q=" + encodeURIComponent("烟雾弹"))).items.map(row => row.id)).toEqual([first.id]);
+      expect((await adminJson<View>("GET", `/admin/memory/list?ns=owner&q=%23${third.id}`)).items.map(row => row.id)).toEqual([third.id]);
   
       expect(await adminJson("DELETE", `/admin/memory/${second.id}?ns=owner`)).toEqual({ status: "forgotten" });
       await owner.syncAdminView("owner");
-      expect((await adminJson<View>("GET", "/admin/memory?ns=owner")).memories.map(row => row.id)).toEqual([third.id, first.id]);
+      expect((await adminJson<View>("GET", "/admin/memory/list?ns=owner&status=active")).items.map(row => row.id)).toEqual([third.id, first.id]);
       expect((await threadView(env, "owner").stats()).memory.active).toBe(2);
       expect((await admin("DELETE", "/admin/memory/999?ns=owner")).status).toBe(404);
       await env.THREAD.getByName("private:10000003").syncAdminView("private:10000003");
-      expect((await adminJson<View>("GET", "/admin/memory?ns=private:10000003")).memories).toEqual([]);
+      expect((await adminJson<View>("GET", "/admin/memory/list?ns=private:10000003")).items).toEqual([]);
   
-      const reviewed = await adminJson<View>("GET", "/admin/memory?ns=owner");
+      const reviewed = await adminJson<View>("GET", "/admin/memory/list?ns=owner");
       const saved = await adminJson<{ profile: { text: string; revision: string } }>("PUT", "/admin/memory/profile", { ns: "owner", text: "新画像", expected: reviewed.profile.revision });
       expect(saved.profile.text).toBe("新画像");
       const conflict = await admin("PUT", "/admin/memory/profile", { ns: "owner", text: "旧页面的画像", expected: view.profile.revision });
@@ -424,7 +479,7 @@ describe("admin routes and data views", () => {
       expect(await conflict.json()).toMatchObject({ error: "conflict", current: saved.profile });
       expect((await admin("PUT", "/admin/memory/profile", { ns: "owner", text: "token=synthetic-only", expected: saved.profile.revision })).status).toBe(400);
       await env.THREAD.getByName("owner").syncAdminView("owner");
-      expect((await adminJson<View>("GET", "/admin/memory?ns=owner")).profile).toEqual(saved.profile);
+      expect((await adminJson<View>("GET", "/admin/memory/list?ns=owner")).profile).toMatchObject(saved.profile);
     });
   
     it("logs an MCP account out so Registry reports login needed", async () => {
@@ -534,12 +589,12 @@ describe("browser contracts", () => {
       status: "done", inputTokens: 14, outputTokens: 3, cacheRead: 5, cacheWrite: 2, reasoningTokens: 2, durationMs: 10, contextWindow: 1000, binding, toolCalls: [{ id: "call", name: "read" }] },
       context: snapshot({ messages: [{ role: "user", content: "读取文件", timestamp: now }] }) };
     await requests.record(detail);
-    await requests.recordTool({ id: toolId, thread: "owner", binding, callId: "call", name: "read", startedAt: now, endedAt: now + 2, status: "done",
-      arguments: { text: "{}", chars: 2, truncated: false }, result: { text: "完成", chars: 2, truncated: false } });
+    await requests.recordBatch([{ kind: "tool", trace: { id: toolId, thread: "owner", binding, callId: "call", name: "read", startedAt: now, endedAt: now + 2, status: "done",
+      arguments: { text: "{}", chars: 2, truncated: false }, result: { text: "完成", chars: 2, truncated: false } } }]);
     const checks = {
       "/admin/overview": C.Overview, "/admin/settings": C.Settings, "/admin/model": C.ModelView,
       "/admin/schedules": C.Schedules, "/admin/event-sources": C.Sources,
-      "/admin/memory?ns=owner": C.MemoryView, "/admin/memory/list?ns=owner": C.MemoryList,
+      "/admin/memory/list?ns=owner": C.MemoryList,
       "/admin/skills": C.Skills, "/admin/skills/browser-check": C.Skill,
       "/admin/persona": C.PersonaSchema, "/admin/grants": C.GrantsSchema, "/admin/ops-settings": C.OpsSchema,
       "/admin/alerts": C.AlertsSchema, "/admin/deliveries": C.DeliveriesSchema, "/admin/mcp/servers": C.McpServersSchema,
@@ -671,7 +726,7 @@ describe("cloudflare management", () => {
           const body = new URLSearchParams(await req.text());
           if (body.get('grant_type') === 'authorization_code') {
             expect(body.get('redirect_uri')).toBe(begin.searchParams.get('redirect_uri'));
-            expect((await sha256(body.get('code_verifier')!)).toString('base64url')).toBe(begin.searchParams.get('code_challenge'));
+            expect(sha256Bytes(body.get('code_verifier')!).toString('base64url')).toBe(begin.searchParams.get('code_challenge'));
             return Response.json({token_type:'Bearer', access_token:target.token, refresh_token:'synthetic-refresh', expires_in:3600, scope:scopes});
           }
           expect(body.get('refresh_token')).toBe(refresh ? 'synthetic-rotated' : 'synthetic-refresh');
@@ -895,11 +950,11 @@ describe("admin live websocket", () => {
     const reqNotice = JSON.parse(await nextMessage());
     expect(reqNotice).toMatchObject({ type: "invalidate", topics: ["chat", "topology", "usage"], thread: "owner" });
 
-    await store.recordTool({
+    await store.recordBatch([{ kind: "tool", trace: {
       id: crypto.randomUUID(), thread: "owner", binding: { turnId: "turn:live-1", inputId: "qq:1", generation: 0 },
       callId: "call-1", name: "read_file", startedAt: now, endedAt: now + 5, status: "done",
       arguments: { text: "{}", chars: 2, truncated: false },
-    });
+    } }]);
     const toolNotice = JSON.parse(await nextMessage());
     expect(toolNotice).toMatchObject({ type: "invalidate", topics: ["chat", "topology"], thread: "owner" });
 
@@ -978,5 +1033,39 @@ describe("admin schedules web crud", () => {
       state.storage.sql.exec("UPDATE schedules SET status = 'completed', next_fire_at = NULL WHERE id = ?", created.id);
     });
     expect((await call("PUT", "/admin/schedules/" + created.id, { name: "试图复活" })).status).toBe(400);
+  });
+
+  it("validates Phase 3 /admin/health, /admin/logs, /admin/alerts, and /admin/usage against browser contracts", async () => {
+    const registry = env.REGISTRY.getByName("main");
+    const recorded = await registry.recordAlert({
+      kind: "model_auth", scope: "owner", origin: "web", episode: "ep-phase3", message: "鉴权异常",
+    });
+    await env.REQUESTS.getByName("main").recordDiag({
+      at: Date.now(), level: "error", event: "test_failure", subsystem: "model", code: "rate_limited",
+      thread: "owner", turnId: "turn:1", fingerprint: "deadbeef", site: "capture.ts:10",
+    });
+
+    const now = Date.now();
+    const [healthRes, logsRes, alertsRes, usageRes] = await Promise.all([
+      call("GET", "/admin/health"),
+      call("GET", "/admin/logs?subsystem=model&code=rate_limited&fingerprint=deadbeef"),
+      call("GET", "/admin/alerts"),
+      call("GET", `/admin/usage?since=${now - 3600_000}&until=${now + 1000}`),
+    ]);
+    expect(healthRes.status).toBe(200);
+    expect(logsRes.status).toBe(200);
+    expect(alertsRes.status).toBe(200);
+    expect(usageRes.status).toBe(200);
+
+    expect(Check(C.HealthReport, await healthRes.json())).toBe(true);
+    const logs = await logsRes.json();
+    expect(Check(C.DiagLogsSchema, logs)).toBe(true);
+    expect((logs as { logs: unknown[] }).logs).toHaveLength(1);
+    expect(Check(C.AlertsSchema, await alertsRes.json())).toBe(true);
+    expect(Check(C.Usage, await usageRes.json())).toBe(true);
+
+    const ackRes = await call("POST", `/admin/alerts/${encodeURIComponent(recorded.id)}/ack`);
+    expect(ackRes.status).toBe(200);
+    expect(Check(C.AlertActionResultSchema, await ackRes.json())).toBe(true);
   });
 });

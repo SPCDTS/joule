@@ -1,6 +1,6 @@
 import { SKILL_RUNTIME_GRANT_SCHEMA, SkillGrantStore, type SkillRuntimeSnapshot } from "./skill-runtime/grants";
 import { hasNpmLockFiles, SkillNameSchema } from "./skill-runtime/manifest";
-import { sha256Hex } from "./shared/hash";
+import { sha256Bytes, sha256Hex } from "./shared/hash";
 import { EDGE_SCHEMA, EdgeStore } from "./communication/edges";
 import { DurableObject } from "cloudflare:workers";
 import { Type } from "typebox";
@@ -8,7 +8,7 @@ import { Check } from "typebox/value";
 import type { Credential } from "@earendil-works/pi-ai";
 import type { Env } from "./env";
 import { MCP_CONFIG, isOAuthServer, publicOrigin, referencedSecret, type McpConfig, type OAuthServer } from "./mcp/config";
-import { TokenVault, randomSecret, sha256 } from "./mcp/crypto";
+import { TokenVault, randomSecret } from "./mcp/crypto";
 import { DiscoverySchema, discover, exchange, TokenRejected, type OAuthTokens } from "./mcp/oauth";
 import { OAuthFailure, oauthErrorCode } from "./mcp/oauth-fetch";
 import { defaultSettings, effectiveSettings, settingsRevision, ModelSelectionSchema, type ModelSelection, type Settings, type SettingsSnapshot, defaultOpsSettings, opsSettingsRevision, OpsSettingsSchema, type OpsSettings, type OpsSettingsSnapshot } from "./settings";
@@ -249,10 +249,6 @@ export class RegistryDO extends DurableObject<Env> {
     });
   }
 
-  skillRuntimeAuthResolved(skill: string) {
-    for (const origin of ["qq", "web"] as const) this.resolveAlert("credential_login", "skill:" + skill, origin);
-  }
-
   mcpPermissionCatalog() {
     const config = this.mcpServers.config();
     return config.servers.filter(server => server.id !== "cua").map(server => ({
@@ -286,7 +282,7 @@ export class RegistryDO extends DurableObject<Env> {
     return this.mcpServers.cuaDirectoryToolsJson(configDigest)
       ?? (this.androidDevices.listEnabledSync().devices.length > 0 ? JSON.stringify({ tools: CUA_ANDROID_BASE_TOOLS }) : undefined);
   }
-  cuaCapEpochs(scope:string,revision:string,space?:string,grant?:string) {return this.cuaGrants.capEpochs(scope,revision,space,grant);}
+  cuaCapEpochs(scope:string,space?:string,grant?:string) {return this.cuaGrants.capEpochs(scope,space,grant);}
   cuaAccessState(scope: string, serverRevision: string, configDigest: string, space?: string, grant?: string): {
     current: boolean;
     deviceRevision?: string;
@@ -300,7 +296,7 @@ export class RegistryDO extends DurableObject<Env> {
       if (scope === 'owner') return { current: true, deviceRevision };
       const grants = this.cuaGrants.grantVersions(scope, serverRevision);
       const grantId = grant ?? grants[space];
-      const caps = grantId ? this.cuaGrants.capEpochs(scope, serverRevision, space, grantId) : undefined;
+      const caps = grantId ? this.cuaGrants.capEpochs(scope, space, grantId) : undefined;
       return { current: true, deviceRevision, grants, ...(caps ? { caps } : {}) };
     }
     const desktopOk = this.mcpServers.current('cua', configDigest);
@@ -402,7 +398,6 @@ export class RegistryDO extends DurableObject<Env> {
     if (removed) {
       this.bumpSkillRevision(name);
       this.skillGrants.deleteSkill(name);
-      this.skillRuntimeAuthResolved(name);
       if (Check(SkillNameSchema, name)) {
         await this.env.SANDBOX.getByName("skill-state:" + name).skillStateClear(name);
       }
@@ -419,7 +414,7 @@ export class RegistryDO extends DurableObject<Env> {
   /** 只由启用技能的名称与描述决定，Thread 据此判断目录是否需要重新渲染。 */
   async skillsDigest(): Promise<string> {
     const rows = this.ctx.storage.sql.exec<{ name: string; description: string }>("SELECT name, description FROM skills WHERE enabled = 1 ORDER BY name").toArray();
-    return (await sha256(JSON.stringify(rows.map(row => [row.name, row.description])))).toString("hex").slice(0, 16);
+    return sha256Hex(JSON.stringify(rows.map(row => [row.name, row.description]))).slice(0, 16);
   }
 
   persona(): { text: string; revision: string } {
@@ -467,13 +462,28 @@ export class RegistryDO extends DurableObject<Env> {
     this.ctx.storage.sql.exec("INSERT INTO settings(key,value,revision,updated_at) VALUES ('ops',?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,revision=excluded.revision,updated_at=excluded.updated_at",JSON.stringify(value),opsSettingsRevision(value),Date.now());
     return {ok:true,current:this.opsSettings()};
   }
+  private notifyAlertChange(): void {
+    this.ctx.waitUntil(this.env.REQUESTS.getByName("main").notifyAdmin({ topics: ["alert", "health"] }).catch(() => {}));
+  }
   alerts(limit=100,before?:Parameters<AlertStore["list"]>[1]) { return this.alertStore.list(limit,before); }
   activeAlerts(limit=50) { return this.alertStore.active(limit); }
   activeAlertCount() { return this.alertStore.activeCount(); }
   unackedAlertCount() { return this.alertStore.unackedCount(); }
-  ackAlert(id: string) { return this.alertStore.ack(id); }
-  resolveAlertById(id: string) { return this.alertStore.resolveById(id); }
-  recordAlert(input: AlertInput) { return this.alertStore.record(input); }
+  ackAlert(id: string) {
+    const res = this.alertStore.ack(id);
+    if (res) this.notifyAlertChange();
+    return res;
+  }
+  resolveAlertById(id: string) {
+    const res = this.alertStore.resolveById(id);
+    if (res) this.notifyAlertChange();
+    return res;
+  }
+  recordAlert(input: AlertInput) {
+    const res = this.alertStore.record(input);
+    this.notifyAlertChange();
+    return res;
+  }
   resolveAlert(
     kind: AlertInput["kind"],
     scope: string,
@@ -491,8 +501,12 @@ export class RegistryDO extends DurableObject<Env> {
       });
       this.ctx.waitUntil(this.opsTick().catch(() => {}));
     }
+    this.notifyAlertChange();
   }
-  recordTurn(input: TurnReport): void { this.alertStore.recordTurn(input); }
+  recordTurn(input: TurnReport): void {
+    this.alertStore.recordTurn(input);
+    if (input.outcome !== "ok") this.notifyAlertChange();
+  }
   opsTick(): Promise<void> {
     if(this.alertDrain)return this.alertDrain;
     const drain=this.drainAlerts();this.alertDrain=drain;
@@ -735,6 +749,10 @@ export class RegistryDO extends DurableObject<Env> {
       if (rejectedToken === undefined && (row.expires_at === null || row.expires_at > Date.now() + 60_000)) return token;
       if (!row.refresh_token) {
         if (rejectedToken === undefined && row.expires_at !== null && row.expires_at > Date.now()) return token;
+        if (rejectedToken !== undefined) {
+          this.deleteToken(server);
+          await this.ctx.storage.put(`oauth_error:${serverId}`, "access_rejected");
+        }
         throw new OAuthFailure("auth_required");
       }
       try {
@@ -760,7 +778,7 @@ export class RegistryDO extends DurableObject<Env> {
     const origin = publicOrigin(this.env.PUBLIC_ORIGIN);
     return this.lock(server.id, async () => {
       const nonce = randomSecret(), state = randomSecret(), now = Date.now();
-      const hash = (await sha256(nonce)).toString("hex");
+      const hash = sha256Hex(nonce);
       this.ctx.storage.transactionSync(() => {
         this.ctx.storage.sql.exec("DELETE FROM mcp_oauth_logins WHERE expires_at<=? OR server_id=?", now, server.id);
         this.ctx.storage.sql.exec("INSERT INTO mcp_oauth_logins VALUES (?,?,?,?,?,?)", state, server.id, "", hash, now, now + 600_000);
@@ -771,7 +789,7 @@ export class RegistryDO extends DurableObject<Env> {
 
   async startLogin(nonce: string): Promise<string> {
     if (!/^[A-Za-z0-9_-]{43}$/.test(nonce)) throw new OAuthFailure("invalid_state");
-    const hash = (await sha256(nonce)).toString("hex");
+    const hash = sha256Hex(nonce);
     // 先消费 nonce 再联网，授权失败也不能重复使用同一管理链接。
     const row = this.ctx.storage.sql.exec<LoginRow>("UPDATE mcp_oauth_logins SET nonce_hash='' WHERE nonce_hash=? AND expires_at>? RETURNING *", hash, Date.now()).toArray()[0];
     if (!row) throw new OAuthFailure("invalid_state");
@@ -786,7 +804,7 @@ export class RegistryDO extends DurableObject<Env> {
         const url = new URL(discovery.authorization);
         for (const [key, value] of Object.entries({ response_type: "code", client_id: server.credential.clientMetadataUrl,
           redirect_uri: `${publicOrigin(this.env.PUBLIC_ORIGIN)}/mcp/oauth/callback`, state: row.state,
-          code_challenge: (await sha256(verifier)).toString("base64url"), code_challenge_method: "S256", resource: discovery.resource,
+          code_challenge: sha256Bytes(verifier).toString("base64url"), code_challenge_method: "S256", resource: discovery.resource,
           ...(server.credential.scope ? { scope: server.credential.scope } : {}) })) url.searchParams.set(key, value);
         return url.href;
       } catch (error) {

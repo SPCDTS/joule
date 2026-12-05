@@ -1,14 +1,16 @@
+import { runtimeHooks } from "./console-hooks";
 import { openExecutions } from "./executions";
 import { chatCard } from "./chat-cards";
 import { refreshContextMonitor } from "./context-monitor";
 import { cs, downloadAsset, loadUsage, statuses } from "./console";
-import { $, el, fail, readToken, state, time } from "./app";
+import { $, el, fail, readToken, threadLabel, time } from "./app";
 import * as C from "./request-contracts";
-import { readApi } from "./api";
+import { ApiError, readApi } from "./api";
 import { loadTopology, refreshTopologyAfterTurn } from "./topology";
 import { loadSubagentChat, resetSubagentChat } from "./subagent-chat";
 import { isLiveConnected } from "./live";
-export function resetChatTrace(){resetSubagentChat();cs.fingerprint="";cs.messages.clear();cs.progress.clear();cs.chatAfter=null;cs.chatRevision=undefined;cs.chatActive=false;cs.chatLoading=false;cs.chatPendingReload=false;cs.awaitingInput=null;}
+let viewPendingAttempt = 0;
+export function resetChatTrace(){resetSubagentChat();cs.fingerprint="";cs.messages.clear();cs.progress.clear();cs.chatAfter=null;cs.chatRevision=undefined;cs.chatActive=false;cs.chatLoading=false;cs.chatPendingReload=false;cs.awaitingInput=null;cs.locateTurn=null;viewPendingAttempt=0;}
 export function requestChatReload(){
   if(cs.chatLoading){cs.chatPendingReload=true;return;}
   loadChat().catch(fail);
@@ -105,7 +107,7 @@ export function renderChatMessages(messages:C.ChatMessage[]){
   list.replaceChildren(...content);
   if (focused) list.querySelector<HTMLElement>("details[data-entry=" + CSS.escape(focused) + "] > summary")?.focus({ preventScroll: true });
   if(!messages.length)list.append(el("div",{className:"empty-state"},[el("strong",{text:"从这里继续对话"}),"网页发言会进入当前会话，QQ 里的上下文仍然保留。"]));
-  if(cs.locateTurn){const target=[...list.querySelectorAll<HTMLElement>("section[data-turn]")].find(n=>n.dataset.turn===cs.locateTurn);if(target){target.scrollIntoView({block:"nearest"});cs.locateTurn=null;}}
+  if(cs.locateTurn){const target=[...list.querySelectorAll<HTMLElement>("section[data-turn]")].find(n=>n.dataset.turn===cs.locateTurn);if(target)target.scrollIntoView({block:"nearest"});else if(nearBottom||first)list.scrollTop=list.scrollHeight;cs.locateTurn=null;}
   else if(nearBottom||first)list.scrollTop=list.scrollHeight;
 }
 let lastSyncedAt: number | undefined;
@@ -127,6 +129,7 @@ export async function loadChat(){
   if(cs.chatAfter!==null){p.set("after",String(cs.chatAfter));if(cs.chatRevision!==undefined)p.set("revision",String(cs.chatRevision));for(const m of cs.messages.values())if(m.status==="queued"||m.status==="waiting")p.append("pending",m.id);}
   try{
     const d=await readApi(C.ChatView,"GET","/admin/threads/"+encodeURIComponent(thread)+"/chat"+(p.size?"?"+p:""));
+    viewPendingAttempt=0;
     if((cs.chat.kind!=="thread"||thread!==cs.chat.thread)||version!==cs.chatVersion||epoch!==cs.epoch)return;
     cs.chatRevision=d.revision;
     if(!d.delta)cs.messages.clear();d.messages.forEach(m=>cs.messages.set(m.id,m));
@@ -139,20 +142,28 @@ export async function loadChat(){
     cs.chatActive=!!cs.awaitingInput||!!d.active||[...cs.progress.values()].some(r=>r.active);
     lastProgressOk=progress!==null;
     lastSyncedAt=d.syncedAt;
-    $("chat-title").textContent=(state.overview&&state.overview.threads.find(t=>t.key===thread)?.name)||thread;
+    $("chat-title").textContent = threadLabel(thread);
     syncChatStateBanner();
     const fingerprint=JSON.stringify([messages,progress]);
     if(fingerprint!==cs.fingerprint){if(cs.fingerprint)refreshTopologyAfterTurn();cs.fingerprint=fingerprint;renderChatMessages(messages);}
     void refreshContextMonitor();
+  }catch(error){
+    if((cs.chat.kind!=="thread"||thread!==cs.chat.thread)||version!==cs.chatVersion||epoch!==cs.epoch)return;
+    if(error instanceof ApiError && error.status===503 && error.body?.error==="view_pending" && viewPendingAttempt < 4){
+      const delayMs = 1500 * (2 ** viewPendingAttempt);
+      viewPendingAttempt++;
+      $("chat-state").textContent = "视图数据正在同步，将在 " + (delayMs / 1000).toFixed(1) + "s 后自动重试…";
+      clearTimeout(cs.timer);
+      cs.timer = setTimeout(() => { if (cs.view === "chat" && cs.chat.kind === "thread" && cs.chat.thread === thread) loadChat().catch(fail); }, delayMs) as unknown as number;
+      return;
+    }
+    throw error;
   }finally{
     if(version===cs.chatVersion){
       cs.chatLoading=false;
       if(cs.chatPendingReload){cs.chatPendingReload=false;void loadChat().catch(fail);}
-      else scheduleConsolePoll();
+      else if(!cs.timer) scheduleConsolePoll();
     }
   }
 }
-
-export function initTrace() {
-  document.addEventListener("visibilitychange",()=>{clearTimeout(cs.timer);if(!document.hidden){if(cs.view==="chat"&&cs.chatActive)loadChat().catch(fail);else scheduleConsolePoll();}});
-}
+Object.assign(runtimeHooks, { loadChat, requestChatReload, scheduleConsolePoll, syncChatStateBanner, resetChatTrace });

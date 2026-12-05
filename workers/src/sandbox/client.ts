@@ -9,9 +9,9 @@ export const EXEC_MAX_TIMEOUT_MS = 120_000;
 
 // 失败一律以这些分类码作为 Error.message 抛出；RPC 会保留 message，工具按它给模型说明。
 export const SANDBOX_FAILURES = ["sandbox_unavailable", "path_denied", "not_found", "is_directory", "not_a_directory", "binary_file", "too_large",
-  "output_limit", "skill_deps_install_failed", "skill_package_changed",
+  "output_limit", "skill_deps_install_failed",
   "skill_markdown_missing", "skill_too_many_files", "skill_too_large", "file_too_large", "files_too_large", "skill_binary_file",
-  "workspace_storage_unavailable", "workspace_quota", "persistence_failed", "operation_unknown", "operation_expired", "operation_conflict", "workspace_conflict", "blob_corrupt", "restore_incomplete", "offset_out_of_range", "edit_not_found", "edit_ambiguous", "edit_overlap", "permission_denied", "invalid_request", "sandbox_error"] as const;
+  "workspace_quota", "persistence_failed", "operation_unknown", "operation_expired", "operation_conflict", "workspace_conflict", "blob_corrupt", "restore_incomplete", "offset_out_of_range", "edit_not_found", "edit_ambiguous", "edit_overlap", "permission_denied", "invalid_request", "sandbox_error"] as const;
 export type SandboxFailure = typeof SANDBOX_FAILURES[number];
 const known = (code: unknown): SandboxFailure => SANDBOX_FAILURES.find(item => item === code) ?? "sandbox_error";
 export const sandboxFailure = (error: unknown): SandboxFailure => known(error instanceof Error ? error.message.split(":")[0] : undefined);
@@ -25,15 +25,14 @@ export type ExecResult = {
   outError?: string;
   scratch?: ScratchStamp;
 };
-export type TextReadResult = { text: string; startLine: number; endLine: number; totalLines: number };
-export type ImageReadResult = { kind: "image"; data: string; mimeType: string };
+type TextReadResult = { text: string; startLine: number; endLine: number; totalLines: number };
+type ImageReadResult = { kind: "image"; data: string; mimeType: string };
 export type ReadResult = TextReadResult | ImageReadResult;
-export type RuntimeFile = { path: string; sha256: string; bytes: number; mime: string; mode: number };
+type RuntimeFile = { path: string; sha256: string; bytes: number; mime: string; mode: number };
 export type RuntimeSnapshot = { files: RuntimeFile[]; directories: string[]; totalBytes: number };
 export class SandboxError extends Error { constructor(code: string, readonly issues?: unknown) { super(code); } }
 export type FileEdit = { oldText: string; newText: string };
-export type DirEntry = { name: string; type: "file" | "dir" | "link" | "other"; size: number };
-export type SkillOutputMeta = { path: string; bytes: number; sha256: string };
+type SkillOutputMeta = { path: string; bytes: number; sha256: string };
 export type SkillExecResult = Omit<ExecResult, "outputs"> & { outputs: SkillOutputMeta[] };
 export type SkillDirFile = { path: string; bytes: number; sha256: string; text: string };
 export type SkillDirPackage = { files: SkillDirFile[]; packageHash: string };
@@ -72,10 +71,7 @@ export interface SandboxClient {
   exec(cmd: string, options: { cwd?: string; timeoutMs: number }): Promise<ExecResult>;
   readFile(path: string, options?: { offset?: number; limit?: number }): Promise<ReadResult>;
   writeFile(path: string, content: string | Uint8Array): Promise<{ bytes: number }>;
-  mkdir(path: string): Promise<void>;
-  remove(path: string): Promise<void>;
   editFile(path: string, edits: FileEdit[]): Promise<{ replaced: number }>;
-  list(path: string): Promise<DirEntry[]>;
   materializeSkill?(input: { files: Record<string, string>; revision: string; installNpmDeps?: boolean; depsHash?: string }): Promise<void>;
   execSkillBash?(input: { command: string; timeoutMs: number }): Promise<SkillExecResult>;
   skillStateSnapshot?(): Promise<RuntimeSnapshot>;

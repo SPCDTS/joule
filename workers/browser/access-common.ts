@@ -1,6 +1,5 @@
 import { $, ApiError, el, fail, show } from "./app";
 
-export const accessWords=(text: string)=>text.split(/[\s,，]+/).map(value=>value.trim()).filter(Boolean);
 export const accessCell=(text: string)=>el("td",{text,className:"cell-text"});
 export function accessEmpty(id: string,count: number,text="暂无记录"){$(id).replaceChildren(el("tr",{},[el("td",{colspan:count,text:text||"暂无记录",className:"muted"})]));}
 export async function accessRun(button: HTMLButtonElement | null,action: ()=>Promise<unknown>){

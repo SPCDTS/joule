@@ -1,4 +1,4 @@
-import { env, SELF, reset, runInDurableObject, evictDurableObject } from "cloudflare:test";
+import { env, reset, runInDurableObject, evictDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Type } from "typebox";
 import { Check } from "typebox/value";
@@ -11,7 +11,6 @@ import { ThreadDO } from "../src/thread";
 import { MCP_CONFIG } from "../src/mcp/config";
 import { MediaRepository, readMediaToken } from "../src/media/repository";
 import { type SandboxClient } from "../src/sandbox/client";
-import { sha256 } from "../src/media/model";
 import { scriptedModel } from "./events-helpers";
 import { action, adminHealth, connect, event, input, reply, syncedView } from "./helpers";
 
@@ -196,8 +195,6 @@ describe("group coding", () => {
       let files = new Map<string, Uint8Array>(), ready = false;
       const client: SandboxClient = {
         async writeFile(path, text) { ready = true; const bytes = typeof text === "string" ? new TextEncoder().encode(text) : text; files.set(path, bytes); return { bytes: bytes.length }; },
-        async mkdir() { ready = true; },
-        async remove() { throw Error("unused"); },
         async exec(command) {
           ready = true;
           expect(command).toBe("node download.mjs");
@@ -207,7 +204,6 @@ describe("group coding", () => {
         },
         async readFile(path) { if (!files.has(path)) throw Error("not_found"); return { kind: "image", data, mimeType: "image/png" }; },
         async readBlob(path) { const bytes = files.get(path); if (!bytes) throw Error("not_found"); return bytes; },
-        async list() { return []; },
         async editFile() { throw Error("unused"); },
       };
       Object.assign((instance as any).workspace.deps, { runtime: client, runtimeReady: () => ready, resetRuntime: async () => { ready = false; files.clear(); } });

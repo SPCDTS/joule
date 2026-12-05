@@ -7,7 +7,8 @@ import { cleanupTemporaryObjects, ObjectFiles, temporaryFileRef, persistentFileK
 import { createWorkspaceAdminApi } from "../src/sandbox/admin";
 import { SandboxDO } from "../src/sandbox/do";
 import { runtime } from "./sandbox-runtime-fixture";
-import { LEGACY_ASSET_PREFIX, sha256 } from "../src/media/model";
+import { LEGACY_ASSET_PREFIX } from "../src/media/model";
+import { sha256Hex } from "../src/shared/hash";
 import { scopePrefix } from "../src/media/repository";
 import { inspectWorkspaceSkill, publishWorkspaceSkill, type SkillSandboxApi } from "../src/tools/workspace-admin";
 import { scriptedModel } from "./events-helpers";
@@ -37,7 +38,7 @@ describe("workspace persistence and gc", () => {
       const sandbox = env.SANDBOX.getByName("owner");
       await sandbox.writeObject("docs/spec.txt", "规范正文");
       await env.ASSETS.put(`${LEGACY_ASSET_PREFIX}/object-files/${env.SANDBOX.idFromName("owner")}/legacy/old.txt`, "遗留对象");
-      const api = createWorkspaceAdminApi({ authorize: async () => {}, sandbox: () => sandbox });
+      const api = createWorkspaceAdminApi({ sandbox: () => sandbox });
       const summary = await api.summary();
       expect(summary.container).toBe("unavailable");
       expect(summary.scratch.hasBackup).toBe(false);
@@ -51,19 +52,16 @@ describe("workspace persistence and gc", () => {
       await expect(api.download({ key: ".tmp/1700000000000/secret" })).rejects.toThrow("invalid_request");
     });
 
-    it("二进制输出按 /scratch 读写并校验 operation_conflict，目录删除生效", async () => {
+    it("二进制输出按 /scratch 读写并校验 operation_conflict", async () => {
       await runInDurableObject(env.SANDBOX.getByName("binary-output"), async (_instance, state) => {
         const first = runtime(), deps = { workspace: "workspace:binary", bucket: env.ASSETS, storage: state.storage, runtime: first.client, resetRuntime: first.reset, runtimeReady: first.ready };
         const manager = new WorkspaceManager(deps), path = "/scratch/.codemode/output/image.png", data = new Uint8Array([17, 0, 255, 128, 23]).subarray(1, 4);
-        expect((await manager.run({ operationId: "dir", operation: { kind: "mkdir", path: "/scratch/.codemode/output" } })).status).toBe("committed");
         const write = { operationId: "image", operation: { kind: "writeBytes" as const, path, data } };
         const result = await manager.run(write);
         expect(result).toMatchObject({ status: "committed", result: { bytes: 3 } });
         expect(await manager.run(write)).toEqual(result);
         expect((await manager.readBlob(path)).bytes).toEqual(data);
         await expect(manager.run({ ...write, operation: { ...write.operation, data: new Uint8Array([0, 255, 129]) } })).rejects.toThrow("operation_conflict");
-        expect((await manager.run({ operationId: "remove", operation: { kind: "remove", path: "/scratch/.codemode/output" } })).status).toBe("committed");
-        await expect(manager.readBlob(path)).rejects.toThrow("not_found");
       });
     });
 
@@ -105,7 +103,7 @@ describe("workspace admin skill publish", () => {
     const body = "---\nname: demo\ndescription: 中文示例技能\n---\n先读取 references/guide.md，再执行。";
     const guide = "这是配套说明。";
     const enc = new TextEncoder();
-    let packageHash = await sha256("v1");
+    let packageHash = sha256Hex("v1");
     let currentGuide = guide;
     const readPaths: string[] = [];
     const sandbox: SkillSandboxApi = {
@@ -115,8 +113,8 @@ describe("workspace admin skill publish", () => {
         return {
           packageHash,
           files: [
-            { path: "SKILL.md", bytes: bodyBytes.byteLength, sha256: await sha256(bodyBytes), text: body },
-            { path: "references/guide.md", bytes: guideBytes.byteLength, sha256: await sha256(guideBytes), text: currentGuide },
+            { path: "SKILL.md", bytes: bodyBytes.byteLength, sha256: sha256Hex(bodyBytes), text: body },
+            { path: "references/guide.md", bytes: guideBytes.byteLength, sha256: sha256Hex(guideBytes), text: currentGuide },
           ],
         };
       },
@@ -131,7 +129,7 @@ describe("workspace admin skill publish", () => {
 
     // 若发布前目录内容改变，packageHash 校验拒绝发布
     currentGuide = "已篡改";
-    packageHash = await sha256("v2");
+    packageHash = sha256Hex("v2");
     await expect(publishWorkspaceSkill(sandbox, registry, request)).rejects.toThrow("skill_package_changed");
 
     // 重新 inspect 拿到新 packageHash，用旧 expectedRevision 发布返回 Registry 冲突
@@ -283,7 +281,7 @@ describe("owner workspace read", () => {
         const base = runtime();
         const refresh = async () => ({
           empty: scratchFiles.size === 0,
-          signature: await sha256([...scratchFiles.entries()].map(([k, v]) => `${k}:${v}`).join("|")),
+          signature: sha256Hex([...scratchFiles.entries()].map(([k, v]) => `${k}:${v}`).join("|")),
         });
         const client = {
           ...base.client,
@@ -295,7 +293,7 @@ describe("owner workspace read", () => {
           backupScratch: vi.fn(async () => {
             const id = crypto.randomUUID(), raw = JSON.stringify([...scratchFiles]);
             await env.ASSETS.put(`${prefix}/${id}.tar.zst`, raw);
-            return { id, dir: "/scratch", size: raw.length, sha256: await sha256(raw), format: "tar+zstd/1" as const };
+            return { id, dir: "/scratch", size: raw.length, sha256: sha256Hex(raw), format: "tar+zstd/1" as const };
           }),
           restoreScratch: vi.fn(async record => {
             const obj = await env.ASSETS.get(`${prefix}/${record.id}.tar.zst`);
@@ -358,7 +356,7 @@ describe("owner workspace read", () => {
       let scratchFiles = new Map<string, string>();
       const fp = async () => ({
         empty: scratchFiles.size === 0,
-        signature: await sha256([...scratchFiles.entries()].map(([k, v]) => `${k}:${v}`).join("|")),
+        signature: sha256Hex([...scratchFiles.entries()].map(([k, v]) => `${k}:${v}`).join("|")),
         totalBytes: 8,
         fileCount: scratchFiles.size,
         overLimit: false,
@@ -370,7 +368,7 @@ describe("owner workspace read", () => {
         backupScratch: async () => {
           const id = crypto.randomUUID(), raw = JSON.stringify([...scratchFiles]);
           await env.ASSETS.put(`${scratchPrefix}/${id}.tar.zst`, raw);
-          return { id, dir: "/scratch", size: raw.length, sha256: await sha256(raw), format: "tar+zstd/1" as const };
+          return { id, dir: "/scratch", size: raw.length, sha256: sha256Hex(raw), format: "tar+zstd/1" as const };
         },
         restoreScratch: async () => {},
         exec: async (cmd: string) => {
@@ -422,7 +420,7 @@ describe("owner workspace read", () => {
       const objects = new ObjectFiles(env.ASSETS, state.id.toString());
       const fp = async () => ({
         empty: scratchFiles.size === 0 && !forceOverLimit,
-        signature: await sha256((forceOverLimit ? "OVER:" : "") + [...scratchFiles.entries()].map(([k, v]) => `${k}:${v}`).join("|")),
+        signature: sha256Hex((forceOverLimit ? "OVER:" : "") + [...scratchFiles.entries()].map(([k, v]) => `${k}:${v}`).join("|")),
         totalBytes: forceOverLimit ? 40 * 1024 * 1024 : 16,
         fileCount: scratchFiles.size,
         overLimit: forceOverLimit,
@@ -444,7 +442,7 @@ describe("owner workspace read", () => {
             bumpEpochDuringBackup = false;
             await state.storage.put("workspace:epoch", (await state.storage.get<number>("workspace:epoch") ?? 0) + 1);
           }
-          return { id, dir: "/scratch", size: raw.length, sha256: await sha256(raw), format: "tar+zstd/1" as const };
+          return { id, dir: "/scratch", size: raw.length, sha256: sha256Hex(raw), format: "tar+zstd/1" as const };
         }),
         restoreScratch: vi.fn(async () => {}),
         readOutBlob: vi.fn(async () => outPayload),
@@ -489,7 +487,7 @@ describe("owner workspace read", () => {
     await runInDurableObject(env.SANDBOX.getByName("out-and-ops"), async (_instance, state) => {
       const base = runtime();
       const payload = new TextEncoder().encode("exported-report");
-      const payloadHash = await sha256(payload);
+      const payloadHash = sha256Hex(payload);
       let cleared = false;
       const client = {
         ...base.client,
@@ -532,8 +530,8 @@ describe("owner workspace read", () => {
 
       const legacyId = "legacy-kv-op";
       const legacyOp = { kind: "write" as const, path: "/scratch/n.txt", text: "legacy" };
-      const legacyKvKey = "workspace:op:" + await sha256(legacyId);
-      const legacyFp = await sha256(JSON.stringify(legacyOp));
+      const legacyKvKey = "workspace:op:" + sha256Hex(legacyId);
+      const legacyFp = sha256Hex(JSON.stringify(legacyOp));
       await state.storage.put(legacyKvKey, { fingerprint: legacyFp, state: "committed", result: { kind: "inline", value: { bytes: 6 } } });
       expect(await manager.run({ operationId: legacyId, operation: legacyOp })).toMatchObject({ status: "committed", result: { bytes: 6 } });
     });

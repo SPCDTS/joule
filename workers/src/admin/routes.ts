@@ -15,13 +15,14 @@ import { accessRoutes } from "./access-routes";
 import { createMemoryAdminRoutes } from "./memory-routes";
 import { Type } from "typebox";
 import {
-  authenticated,
-  authenticatedAdmin,
   formatAdminSessionCookie,
   issueAdminSession,
   sameOriginAdminRequest,
   secretsEqual,
+  authenticated,
+  authenticatedAdmin,
   verifyAdminSessionCookie,
+  verifyAdminSessionPageHint,
 } from "../auth";
 import type { Env } from "../env";
 import { oauthErrorCode } from "../mcp/oauth-fetch";
@@ -32,11 +33,11 @@ import type { EventQuery } from "../requests/view";
 import { CreateSchema as ScheduleCreateSchema, UpdateSchema as ScheduleUpdateSchema } from "../schedule/model";
 import { SkillError, parseSkill } from "../skills";
 import { SUBAGENT_ID } from "../subagent/model";
-import { ADMIN_APP_JS, ADMIN_PAGE_HTML } from "./app.generated";
+import { ADMIN_APP_JS, ADMIN_ASSETS, ADMIN_HTML_ETAG, ADMIN_PAGE_HTML, ADMIN_PRELOAD_PATHS, JOULE_PNG_PATH } from "./app.generated";
 import { CHATGPT_HELPER } from "./chatgpt-helper";
 import type { RequestFilters } from "../requests/types";
 import { classifyError, createDiagRecord, logDiag, type DiagQuery, type DiagSubsystem } from "../shared/diagnostics";
-import { API_HEADERS, HttpError, adminJson as json, adminPlain as plain, readAdminBody } from "./http";
+import { API_HEADERS, HttpError, adminJson as json, adminPlain as plain, etagMatches, readAdminBody } from "./http";
 
 export type AdminContext = { env: Env; ctx?: ExecutionContext; request: Request; url: URL; params: Record<string, string> };
 export type AdminRoute = {
@@ -109,11 +110,6 @@ async function overviewCall<T, F = T>(work: Promise<T>, fallback: F, ms = OVERVI
 const PAIRING_BODY_MAX_BYTES = 64 * 1024;
 const body = <T extends Parameters<typeof readAdminBody>[1]>(request: Request, schema: T, maxBytes?: number) =>
   readAdminBody(request, schema, maxBytes === undefined ? undefined : { maxBytes });
-function memoryNs(url: URL): string {
-  const ns = url.searchParams.get("ns") ?? "";
-  if (!MEMORY_NS.test(ns)) throw new HttpError(400, "invalid_namespace");
-  return ns;
-}
 async function oauth<T>(work: () => Promise<T>): Promise<Response> {
   try { return json(await work()); } catch (error) { throw new HttpError(400, oauthErrorCode(error)); }
 }
@@ -236,9 +232,54 @@ export const ADMIN_ROUTES: AdminRoute[] = [
 
   { method: "GET", path: "/admin", public: true, handle: async () => new Response(null, { status: 308, headers: { ...API_HEADERS, Location: "/admin/" } }) },
   { method: "GET", path: "/admin/", public: true,
-    handle: async () => new Response(ADMIN_PAGE_HTML, { headers: { ...API_HEADERS, "Content-Security-Policy": CSP, "Content-Type": "text/html; charset=utf-8" } }) },
+    handle: async ({ env, request }) => {
+      const authed = verifyAdminSessionPageHint(request, env.ADMIN_TOKEN);
+      const etag = `W/"${ADMIN_HTML_ETAG}-${authed ? "a" : "u"}"`;
+      const baseHeaders = {
+        "Cache-Control": "private, no-cache",
+        "Vary": "Cookie",
+        "ETag": etag,
+        "Referrer-Policy": "no-referrer",
+        "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": CSP,
+        "Link": [...ADMIN_PRELOAD_PATHS.map(p => `<${p}>; rel=modulepreload; as=script`), `<${JOULE_PNG_PATH}>; rel=preload; as=image`].join(", "),
+      };
+      if (etagMatches(request.headers.get("If-None-Match"), etag)) {
+        return new Response(null, { status: 304, headers: baseHeaders });
+      }
+      const html = authed
+        ? ADMIN_PAGE_HTML.replace('<body class="dark">', '<body class="dark" data-session-hint="1">').replace('<div id="app" hidden>', '<div id="app">')
+        : ADMIN_PAGE_HTML.replace('<div id="login" class="login" hidden>', '<div id="login" class="login">');
+      return new Response(html, { headers: { ...baseHeaders, "Content-Type": "text/html; charset=utf-8" } });
+    } },
   { method: "GET", path: "/admin/app.js", public: true,
-    handle: async () => new Response(ADMIN_APP_JS, { headers: { ...API_HEADERS, "Content-Security-Policy": CSP, "Content-Type": "text/javascript; charset=utf-8" } }) },
+    handle: async ({ request }) => {
+      const etag = `W/"${ADMIN_HTML_ETAG}-js"`;
+      const headers = {
+        "Cache-Control": "public, max-age=60",
+        "ETag": etag,
+        "Referrer-Policy": "no-referrer",
+        "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": CSP,
+        "Content-Type": "text/javascript; charset=utf-8",
+      };
+      if (etagMatches(request.headers.get("If-None-Match"), etag)) return new Response(null, { status: 304, headers });
+      return new Response(ADMIN_APP_JS, { headers });
+    } },
+  { method: "GET", path: /^\/admin\/(?:app\.[A-Za-z0-9_-]+\.js|chunks\/[A-Za-z0-9_.-]+\.js)$/, public: true,
+    handle: async ({ url }) => {
+      const asset = ADMIN_ASSETS[url.pathname];
+      if (!asset) return plain("not found", 404);
+      return new Response(asset, {
+        headers: {
+          "Cache-Control": "public, max-age=31536000, immutable",
+          "Referrer-Policy": "no-referrer",
+          "X-Content-Type-Options": "nosniff",
+          "Content-Security-Policy": CSP,
+          "Content-Type": "text/javascript; charset=utf-8",
+        },
+      });
+    } },
   { method: "GET", path: "/admin/session", public: true, handle: async ({ env, request, url }) => {
     if (!env.ADMIN_TOKEN) return plain("unauthorized", 401);
     if (request.headers.get("Authorization") !== null) {
@@ -301,7 +342,7 @@ export const ADMIN_ROUTES: AdminRoute[] = [
   } },
   { method: "GET", path: "/admin/agent-traces/runtime", handle: async ({env,url}) => {
     const thread=threadParam(url), actor=url.searchParams.get("actor")??"", input=url.searchParams.get("input")??"", before=url.searchParams.get("before");
-    if (!/^(thread|[a-f0-9-]{36})$/.test(actor) || !input || input.length>256 || before!==null && !/^\d{1,15}$/.test(before)) throw new HttpError(400,"invalid_query");
+    if (!/^(thread|[a-f0-9-]{36})$/.test(actor) || !input || input.length>512 || before!==null && !/^\d{1,15}$/.test(before)) throw new HttpError(400,"invalid_query");
     const request=url.searchParams.get("request")||undefined;
     if(request && !/^[a-f0-9-]{36}$/.test(request)) throw new HttpError(400,"invalid_query");
     return json(await env.REQUESTS.getByName("pi-trace:"+thread).piSpans(actor,input,before===null?Number.MAX_SAFE_INTEGER:Number(before),request));
@@ -434,8 +475,6 @@ export const ADMIN_ROUTES: AdminRoute[] = [
   } },
 
   { method: "POST", path: "/admin/github/capabilities/refresh", handle: async ({env}) => json(await env.EVENTS.getByName("main").refreshGitHubCapabilities(true)) },
-  { method: "GET", path: "/admin/github/capabilities", handle: async ({env}) => json(await env.EVENTS.getByName("main").refreshGitHubCapabilities()) },
-  { method: "GET", path: "/admin/github/connections", handle: async ({env}) => json(await env.EVENTS.getByName("main").githubConnectionsView()) },
   { method: "POST", path: "/admin/github/connect/start", handle: async ({env,ctx,request}) => {
     const v=await body(request,Type.Object({browser:Type.String({pattern:"^[a-f0-9]{64}$"})},strict));
     return githubConnectResponse(env,ctx,"start",requestId => env.EVENTS.getByName("main").startGitHubConnect(env.ADMIN_TOKEN ?? "",v.browser,requestId));
@@ -561,20 +600,6 @@ export const ADMIN_ROUTES: AdminRoute[] = [
       if (!result) throw new HttpError(404, "not_found");
       return json(result);
     } catch (error) { if (error instanceof Error && error.message.includes("invalid_cursor")) throw new HttpError(400, "invalid_cursor"); throw error; }
-  } },
-  { method: "POST", path: new RegExp(`^/admin/threads/(?<key>${THREAD_KEY})/sandbox/reset$`), handle: async ({ env, ctx, params }) => {
-    try { return json(await env.SANDBOX.getByName(params.key!).resetRuntime()); }
-    catch (error) {
-      const info = classifyError(error);
-      logDiag(env, ctx, { event: "sandbox_reset_failed", thread: params.key!, error });
-      throw new HttpError(503, "sandbox_unavailable", info.code && info.code !== "sandbox_unavailable" ? { reason: info.code } : undefined);
-    }
-  } },
-
-  { method: "GET", path: "/admin/memory", handle: async ({ env, url }) => {
-    const ns = memoryNs(url), q = url.searchParams.get("q") ?? "";
-    if (q.length > 200) throw new HttpError(400, "invalid_query");
-    return json(await threadView(env, ns).memoryView(ns, q));
   } },
   { method: "PUT", path: "/admin/memory/profile", handle: async ({ env, request }) => {
     const { ns, text, expected } = await body(request, Type.Object({ ns: Type.String({ pattern: MEMORY_NS.source }),

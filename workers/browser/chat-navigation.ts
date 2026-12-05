@@ -1,4 +1,5 @@
-import { $, el, state, SUBAGENT_STATUS } from "./app";
+import { runtimeHooks } from "./console-hooks";
+import { $, el, state, SUBAGENT_STATUS, threadLabel } from "./app";
 import { cs, chooseChat, chooseSubagent } from "./console";
 import { readApi } from "./api";
 import { Subagents, type Overview } from "./app-contracts";
@@ -101,6 +102,16 @@ function createNavigationTree() {
 }
 
 type Thread = Pick<Overview["threads"][number], "key" | "name">;
+function plainSummary(raw: string): string {
+  return raw
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/\*([^*]+)\*/g, "$1")
+    .replace(/^#{1,6}\s+/gm, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
 function threadView(thread: Thread) {
   const cached = children.get(thread.key);
   const running = cached?.kind === "ready" ? cached.items.filter(c => c.status === "running").length : 0;
@@ -109,10 +120,10 @@ function threadView(thread: Thread) {
   const preview = cached?.kind === "ready" ? chatChildren(cached.items, Date.now(), selected, all) : { items: [], hidden: 0 };
   const rows = preview.items.map(child => {
     const topo = topologySubagentNode(thread.key, child.id);
-    return { id: child.id, task: child.task, summary: child.summary, dot: subagentDotState(child.status, topo?.activity),
-      status: SUBAGENT_STATUS[child.status]?.[0] || child.status, description: topo?.description?.text || "" };
+    return { id: child.id, task: plainSummary(child.task), summary: plainSummary(child.summary), dot: subagentDotState(child.status, topo?.activity),
+      status: SUBAGENT_STATUS[child.status]?.[0] || child.status, description: plainSummary(topo?.description?.text || "") };
   });
-  return { key: thread.key, name: thread.name || (thread.key === "owner" ? "主人会话" : thread.key),
+  return { key: thread.key, name: thread.name || threadLabel(thread.key),
     ...threadDotState(thread.key, running), rows, count: cached?.kind === "ready" ? "（" + cached.items.length + "）" : "",
     more: preview.hidden ? (all ? "收起" : "展开显示（" + preview.hidden + "）") : "",
     loading: cached?.kind === "loading", failed: cached?.kind === "error",
@@ -208,3 +219,4 @@ export function renderChatNavigation(threads: Thread[] = state.overview?.threads
   });
   for (const thread of threads) if (expanded.has(thread.key) && !children.has(thread.key)) void loadChatChildren(thread.key);
 }
+Object.assign(runtimeHooks, { renderChatNavigation, expandChatThread, resetChatNavigation });

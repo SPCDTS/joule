@@ -295,9 +295,9 @@ describe("coding tools suite", () => {
       await env.REGISTRY.getByName("main").grantPut({user:"qq:10000003",caps:["workspace"]},"qq:10000001");
       const granted = await (await admin("GET", "/admin/overview")).json<{threads:{key:string;sandbox?:string}[]}>();
       expect(granted.threads.find(t => t.key === "private:10000003")?.sandbox).toBe("unavailable");
-      const response = await admin("POST", "/admin/threads/owner/sandbox/reset");
+      const response = await admin("POST", "/admin/threads/owner/workspace/reset-runtime");
       expect([response.status, await response.json()]).toEqual([503, { error: "sandbox_unavailable" }]);
-      expect((await admin("POST", "/admin/threads/nobody/sandbox/reset")).status).toBe(404);
+      expect((await admin("POST", "/admin/threads/nobody/workspace/reset-runtime")).status).toBe(404);
     });
   });
   

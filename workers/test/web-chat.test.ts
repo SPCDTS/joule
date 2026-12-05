@@ -435,15 +435,19 @@ describe("web chat suite", () => {
       expect(toolOutputs[1]).toContain("已记住");
 
       await group.syncAdminView("group:200000001");
-      expect((await env.REQUESTS.getByName("view:thread:group:200000001").memoryView("group:200000001", "比赛")).memories.map(r => r.text)).toEqual(["网页写入的群比赛安排"]);
+      expect((await env.REQUESTS.getByName("view:thread:group:200000001").memoryList("group:200000001", { query: "比赛", status: "active" })).items.map(r => r.text)).toEqual(["网页写入的群比赛安排"]);
 
       // owner 网页对话自动入队并抽取 web_outputs + inbound，但不写入 QQ messages 表，且夜间整理不会将其误判为 orphaned
       await runInDurableObject(owner(), async inst => { await inst.alarm(); });
-      await expect.poll(() => extractPrompt.length > 0).toBe(true);
+      await expect.poll(() => extractPrompt.length > 0, { timeout: 5_000 }).toBe(true);
       expect(extractPrompt).toContain("[我] 已完成跨群查询与记忆写入");
+      await expect.poll(async () => {
+        await owner().syncAdminView("owner");
+        return (await env.REQUESTS.getByName("view:thread:owner").memoryList("owner", { query: "架构 笔记", status: "active" })).items.map(r => r.text);
+      }, { timeout: 5_000 }).toEqual(["习惯在网页工作台整理架构笔记"]);
       await owner().maintain({ kind: "consolidate", now: Date.now() });
       await owner().syncAdminView("owner");
-      const ownerMems = (await env.REQUESTS.getByName("view:thread:owner").memoryView("owner", "架构 笔记")).memories;
+      const ownerMems = (await env.REQUESTS.getByName("view:thread:owner").memoryList("owner", { query: "架构 笔记", status: "active" })).items;
       expect(ownerMems.map(r => r.text)).toEqual(["习惯在网页工作台整理架构笔记"]);
       await runInDurableObject(owner(), (_inst, state) => {
         expect(state.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM messages").one().n).toBe(0);
@@ -453,7 +457,7 @@ describe("web chat suite", () => {
       await group.submitWeb("group:200000001", crypto.randomUUID(), "更新群记忆：测试网页管理员在群会话保存记忆".repeat(2));
       await expect.poll(async () => (await (await syncedView("group:200000001")).chatView("group:200000001")).messages.some(m => m.source === "web" && m.text === "群记忆已保存")).toBe(true);
       await group.syncAdminView("group:200000001");
-      expect((await env.REQUESTS.getByName("view:thread:group:200000001").memoryView("group:200000001", "管理员维护")).memories.map(r => r.text)).toContain("网页管理员维护的群记忆");
+      expect((await env.REQUESTS.getByName("view:thread:group:200000001").memoryList("group:200000001", { query: "管理员维护", status: "active" })).items.map(r => r.text)).toContain("网页管理员维护的群记忆");
       await runInDurableObject(group, (_inst, state) => {
         expect(state.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM extract_queue").one().n).toBe(0);
         expect(state.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM messages").one().n).toBe(1);
@@ -514,7 +518,7 @@ describe("sessions suite", () => {
       const contexts: string[] = [];
       fake(ctx => { contexts.push(JSON.stringify(ctx.messages)); return fauxAssistantMessage("已收到"); });
       await owner().submit(input(1, "重置前的海风代号", 10000001));
-      const profile = (await (await syncedView("owner")).memoryView("owner", "")).profile;
+      const profile = (await (await syncedView("owner")).memoryList("owner", { status: "active" })).profile;
       await owner().writeProfile("owner", "长期画像仍保留", profile.revision);
       const id = crypto.randomUUID();
       const first = await owner().resetSession("owner", id, "第一段对话");
@@ -526,7 +530,7 @@ describe("sessions suite", () => {
       const history = await (await syncedView("owner")).sessionHistory("owner");
       expect(history.entries.filter(e => e.reset)).toHaveLength(1);
       expect(JSON.stringify(history.entries)).toContain("重置前的海风代号");
-      expect((await (await syncedView("owner")).memoryView("owner", "")).profile.text).toBe("长期画像仍保留");
+      expect((await (await syncedView("owner")).memoryList("owner", { status: "active" })).profile.text).toBe("长期画像仍保留");
       await runInDurableObject(owner(), (_instance, state) => {
         expect(state.storage.sql.exec<{ n: number }>("SELECT count(*) n FROM messages").one().n).toBe(2);
       });

@@ -9,7 +9,7 @@ import { ThreadDO } from "../src/thread";
 import { threadView } from "../src/admin/read-views";
 import { MemoryExtractor, MEMORY_EXTRACT_PROMPT } from "../src/memory/extractor";
 import { normalizeMessage } from "../src/policy";
-import { adminHealth, input as helperInput } from "./helpers";
+import { adminHealth, input as helperInput, sendPrivate as sendPrivateHelper } from "./helpers";
 
 describe("worker bridge", () => {
   const sockets: WebSocket[] = [];
@@ -21,7 +21,7 @@ describe("worker bridge", () => {
   
   // Vitest 的 rejects 会继续调用 then；先 await RPC thenable，避免运行时把链上的拒绝报成未处理。
   async function sendPrivate(text: string) {
-    return await env.BRIDGE.getByName("napcat").sendPrivate("10000001", text);
+    return await sendPrivateHelper(text, "10000001");
   }
   
   async function connect(query = false) {
@@ -168,7 +168,7 @@ describe("worker bridge", () => {
       await action(old.frames);
       const current = await connect();
       await rejected;
-      const next = env.BRIDGE.getByName("napcat").sendPrivate("10000001", "new");
+      const next = sendPrivateHelper("new", "10000001");
       const frame = await action(current.frames);
       reply(current.socket, frame.echo);
       expect(await next).toEqual({ message_id: "99" });
@@ -191,8 +191,11 @@ describe("worker bridge", () => {
       await runInDurableObject(env.BRIDGE.getByName("napcat"), async instance => {
         vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
         try {
+          const id = `legacy:${crypto.randomUUID()}`;
           let settled = false;
-          const call = instance.sendPrivate("10000001", "timeout").finally(() => { settled = true; });
+          const call = instance.systemDeliver({ id, operationAt: Date.now(), runId: id, target: { kind: "private", userId: "10000001" }, text: "timeout" })
+            .then(receipt => { if (receipt.state !== "sent" || !receipt.messageId) throw new Error(receipt.error ?? (receipt.state === "queued" ? "channel_down" : `onebot_${receipt.state}`)); return { message_id: receipt.messageId }; })
+            .finally(() => { settled = true; });
           const rejected = expect(call).rejects.toThrow("onebot_timeout");
           await sent;
           await vi.advanceTimersByTimeAsync(14_999);

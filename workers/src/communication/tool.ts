@@ -13,7 +13,17 @@ export function agentSendTool(send: (input: AgentSend, seed: string, api: ToolEx
     }, { additionalProperties: false }),
     replay: "safe",
     execute: async (input, api, context) => {
-      try { return { output: [{ type: "text", text: JSON.stringify(await send(input, String(api.conversationId) + ":" + String(api.taskId), api, context)) }] }; }
+      try {
+        const receipt = await send(input, String(api.conversationId) + ":" + String(api.taskId), api, context);
+        const targetMatch = /^sub:(.+):([a-f0-9-]{36})$/.exec(input.to);
+        const dispatch = receipt.status === "accepted" && targetMatch
+          ? { actor: targetMatch[2]!, inputId: receipt.messageId }
+          : undefined;
+        return {
+          ...(dispatch && targetMatch ? { details: { dispatch, dispatchThread: targetMatch[1]! } } : {}),
+          output: [{ type: "text", text: JSON.stringify(receipt) }],
+        };
+      }
       catch (error) {
         const code = error instanceof Error && /^(?:agent_|workspace_|asset_|delegation_)[a-z_]+$/.test(error.message) ? error.message : "agent_delivery_unknown";
         return { isError: true, output: [{ type: "text", text: code }] };

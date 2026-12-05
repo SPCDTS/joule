@@ -18,7 +18,8 @@ export const NODE_TESTS = [
   "test/qrcode-png.test.ts",
   "test/redact.test.ts",
   "test/skill-runtime-manifest.test.ts",
-  "test/topology-layout.test.ts",
+  "test/tail-consumer.test.ts",
+  "test/typebox-lite.test.ts",
   "test/web-page.test.ts",
   "test/web-search.test.ts",
 ];

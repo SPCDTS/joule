@@ -1,4 +1,4 @@
-import { $, el, fail, pill, readToken, show, time } from "./app";
+import { $, bytes, el, fail, pill, readToken, show, time } from "./app";
 import { readApi } from "./api";
 import {
   SkillRuntimeClearedSchema,
@@ -8,12 +8,6 @@ import {
 } from "./integration-contracts";
 
 let loadingVersion = 0;
-
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MiB`;
-}
 
 function renderSkillCard(
   item: SkillRuntimeOverview["skills"][number],
@@ -53,7 +47,7 @@ function renderSkillCard(
       ? el("details", {}, [
           el("summary", { text: `查看已加密状态文件（${item.state.fileCount} 个）` }),
           el("ul", { className: "stack flat-stack" }, item.state.files.map(file =>
-            el("li", { className: "mono small", text: `${file.path} (${formatBytes(file.bytes)})` }),
+            el("li", { className: "mono small", text: `${file.path} (${bytes(file.bytes)})` }),
           )),
         ])
       : el("div", { className: "muted small", text: "尚无已保存的登录态文件。" });
@@ -61,7 +55,7 @@ function renderSkillCard(
       el("div", { className: "row" }, [
         el("span", {
           className: "small",
-          text: `加密登录态：${item.state.fileCount} 个文件 · ${formatBytes(item.state.totalBytes)}${item.state.updatedAt ? " · 更新于 " + time(item.state.updatedAt) : ""}`,
+          text: `加密登录态：${item.state.fileCount} 个文件 · ${bytes(item.state.totalBytes)}${item.state.updatedAt ? " · 更新于 " + time(item.state.updatedAt) : ""}`,
         }),
         el("div", { className: "grow" }),
         clearBtn,
@@ -150,8 +144,9 @@ function renderSkillCard(
     }
   });
 
-  return el("article", { className: "source stack" }, [
-    header,
+  const hasState = !("error" in item.state) && item.state.fileCount > 0;
+  const hasGrants = item.grants.length > 0;
+  const bodyNodes = [
     el("div", { className: "muted small", text: item.description }),
     stateBox,
     el("div", { className: "stack flat-stack" }, [
@@ -159,11 +154,24 @@ function renderSkillCard(
       ...grantRows,
       grantForm,
     ]),
+  ];
+  if (hasState || hasGrants) {
+    return el("article", { className: "source stack" }, [header, ...bodyNodes]);
+  }
+  const summaryNote = "error" in item.state ? "状态暂不可用 · 展开管理授权" : "无加密登录态 · 点击展开授权会话";
+  return el("details", { className: "source form-disclosure skill-runtime-compact" }, [
+    el("summary", { className: "row" }, [
+      el("strong", { text: item.skill }),
+      pill(item.enabled ? "已启用" : "已停用", item.enabled ? "ok" : "neutral"),
+      item.deps ? el("span", { className: "pill neutral", text: `deps=${item.deps}` }) : null,
+      el("span", { className: "muted small", text: summaryNote }),
+    ]),
+    el("div", { className: "stack flat-stack" }, bodyNodes),
   ]);
 }
 
 export async function loadSkillRuntime(): Promise<void> {
-  if (!readToken() || !$("skill-runtime-list")) return;
+  if (!readToken()) return;
   const version = ++loadingVersion;
   try {
     const data = await readApi(SkillRuntimeOverviewSchema, "GET", "/admin/skill-runtime");
@@ -171,10 +179,15 @@ export async function loadSkillRuntime(): Promise<void> {
     const container = $("skill-runtime-list");
     container.replaceChildren();
     if (!data.skills.length) {
-      container.append(el("div", { className: "muted", text: "暂无已创建的技能。请先在「会话与记忆 → 技能目录」添加技能后刷新。" }));
+      container.append(el("div", { className: "muted", text: "暂无已创建的技能。请先在上方「技能目录」添加技能。" }));
       return;
     }
-    for (const item of data.skills) {
+    const sorted = [...data.skills].sort((a, b) => {
+      const aActive = Number((!("error" in a.state) && a.state.fileCount > 0) || a.grants.length > 0);
+      const bActive = Number((!("error" in b.state) && b.state.fileCount > 0) || b.grants.length > 0);
+      return bActive - aActive || a.skill.localeCompare(b.skill);
+    });
+    for (const item of sorted) {
       container.append(renderSkillCard(item, data.groups));
     }
   } catch (error) {

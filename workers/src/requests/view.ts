@@ -2,18 +2,18 @@ import type { SqliteValue } from "@earendil-works/chord/sqlite";
 import { ROOT_CONVERSATION_ID, type EntryRecord } from "@earendil-works/pi-durable";
 import type { AssetRef } from "../media/repository";
 import { MemoryStore, type MemoryListQuery } from "../memory/store";
-import type { MemoryRow, Profile } from "../memory/types";
 import { reviewableScopeRow, type McpApproval, type McpGrant } from "../mcp/policy";
 import type { SubagentView, SubagentOrigin } from "../subagent/parent";
-import { clip, type ParentSubagentStatus, type SubagentIdentity, type SubagentMeta } from "../subagent/model";
+import { type ParentSubagentStatus, type SubagentIdentity, type SubagentMeta } from "../subagent/model";
 import { safeClip } from "../shared/redact";
 import { shortSummary } from "../subagent/activity";
 import { historyEntry, historyCursor, readHistoryCursor } from "../sessions";
 import { ADMIN_PAGE_SIZE } from "../admin/pagination";
 import { safeChatText, transcriptChat, type ChatRow } from "./chat-transcript";
 import type { ProjectionStore, ViewInfo } from "./projection";
-export type EventQuery = { kind?: string; result?: string; since?: number; before?: number; limit: number };
+export type EventQuery = { kind?: string; result?: string; excludeTurnId?: string; since?: number; before?: number; limit: number };
 export type AuditEvent = { id: number; at: number; kind: string; detail: unknown };
+const MCP_SERVER_FAILURE_RESULTS = new Set(["not_started", "outcome_unknown", "remote_error", "result_rejected"]);
 const EVENT_RESULT_PATH: Record<string, string> = {
   mcp_call: "$.result",
   mcp_catalog: "$.status",
@@ -21,8 +21,6 @@ const EVENT_RESULT_PATH: Record<string, string> = {
   cloudflare_management: "$.result",
   web_search: "$.result",
   generate_image: "$.result",
-  web_fetch: "$.result",
-  web_import_image: "$.result",
   runtime_ops: "$.result",
   model_change: "$.result",
   media_recall: "$.result",
@@ -107,6 +105,10 @@ export class AgentReadView {
       where.push(`CASE kind ${Object.keys(EVENT_RESULT_PATH).map(() => "WHEN ? THEN json_extract(detail, ?) = ?").join(" ")} ELSE 0 END`);
       for (const [kind, path] of Object.entries(EVENT_RESULT_PATH)) args.push(kind, path, q.result);
     }
+    if (q.excludeTurnId) {
+      where.push("(json_extract(detail, '$.turnId') IS NULL OR json_extract(detail, '$.turnId') != ?)");
+      args.push(q.excludeTurnId);
+    }
     if (q.before !== undefined) { where.push("rowid < ?"); args.push(q.before); }
     const limit = Math.min(200, Math.max(1, Math.trunc(q.limit)));
     const rows = await this.database.all<{ id: number; at: number; kind: string; detail: string }>(
@@ -119,14 +121,6 @@ export class AgentReadView {
     return (await this.adminStore(ns)).list(query);
   }
 
-  async memoryView(ns: string, query: string): Promise<{ profile: Profile; memories: MemoryRow[] }> {
-    const store = await this.adminStore(ns), q = query.trim(), id = /^#(\d{1,15})$/.exec(q);
-    const memories = id ? [await store.get(Number(id[1]))].filter(row => row !== undefined)
-      : (await store.search({ query: q || undefined, limit: q ? 20 : 50 })).rows;
-    const p = await store.profile();
-    return { profile: { text: p.text, revision: p.revision }, memories };
-  }
-
   async mcpToolCounts(): Promise<Record<string, number>> {
     await this.initialize();
     const rows = await this.database.all<{ server_id: string; n: number }>("SELECT server_id, COUNT(*) AS n FROM mcp_catalog GROUP BY server_id");
@@ -135,20 +129,23 @@ export class AgentReadView {
 
   async mcpHealth(windowMs = 86_400_000): Promise<Record<string, {
     calls: number; failed: number; avgMs: number | null; maxMs: number | null; lastCallAt: number | null;
-    lastError?: string; catalogStatus?: string; catalogCode?: string;
+    lastCallOk?: boolean; consecutiveFailures?: number; lastError?: string; catalogStatus?: string; catalogCode?: string;
   }>> {
     await this.initialize();
     const rows = await this.database.all<{ at: number; kind: string; detail: string }>(
       "SELECT at, kind, detail FROM events WHERE kind IN ('mcp_call', 'mcp_catalog') AND at >= ? ORDER BY rowid DESC LIMIT 500",
       Date.now() - Math.max(60_000, windowMs),
     );
-    const stats: Record<string, { calls: number; measuredCalls: number; failed: number; totalMs: number; maxMs: number | null; lastCallAt: number | null; lastError?: string; catalogStatus?: string; catalogCode?: string }> = {};
+    const stats: Record<string, {
+      calls: number; measuredCalls: number; failed: number; totalMs: number; maxMs: number | null; lastCallAt: number | null;
+      lastCallOk?: boolean; consecutiveFailures: number; streakOpen: boolean; lastError?: string; catalogStatus?: string; catalogCode?: string;
+    }> = {};
     for (const row of rows) {
       let detail: Record<string, unknown>;
       try { detail = JSON.parse(row.detail) as Record<string, unknown>; } catch { continue; }
       const server = typeof detail.server === "string" ? detail.server : undefined;
       if (!server) continue;
-      const item = stats[server] ??= { calls: 0, measuredCalls: 0, failed: 0, totalMs: 0, maxMs: null, lastCallAt: null };
+      const item = stats[server] ??= { calls: 0, measuredCalls: 0, failed: 0, totalMs: 0, maxMs: null, lastCallAt: null, consecutiveFailures: 0, streakOpen: true };
       if (row.kind === "mcp_catalog") {
         if (item.catalogStatus === undefined && typeof detail.status === "string") {
           item.catalogStatus = detail.status;
@@ -165,13 +162,21 @@ export class AgentReadView {
         item.maxMs = item.maxMs === null ? ms : Math.max(item.maxMs, ms);
       }
       const result = typeof detail.result === "string" ? detail.result : "unknown";
-      if (result !== "ok" && result !== "receipt" && result !== "approval_pending") {
-        item.failed++;
+      const ok = result === "ok" || result === "receipt" || result === "approval_pending";
+      const serverFailure = MCP_SERVER_FAILURE_RESULTS.has(result);
+      if (!ok) item.failed++;
+      if (ok) {
+        if (item.lastCallOk === undefined) item.lastCallOk = true;
+        item.streakOpen = false;
+      } else if (serverFailure) {
+        if (item.lastCallOk === undefined) item.lastCallOk = false;
+        if (item.streakOpen) item.consecutiveFailures++;
         item.lastError ??= typeof detail.code === "string" ? `${result}:${detail.code}` : result;
       }
     }
     return Object.fromEntries(Object.entries(stats).map(([server, s]) => [server, {
       calls: s.calls, failed: s.failed, avgMs: s.measuredCalls > 0 ? Math.round(s.totalMs / s.measuredCalls) : null, maxMs: s.maxMs, lastCallAt: s.lastCallAt,
+      ...(s.lastCallOk !== undefined ? { lastCallOk: s.lastCallOk, consecutiveFailures: s.consecutiveFailures } : {}),
       ...(s.lastError ? { lastError: s.lastError } : {}), ...(s.catalogStatus ? { catalogStatus: s.catalogStatus } : {}), ...(s.catalogCode ? { catalogCode: s.catalogCode } : {}),
     }]));
   }

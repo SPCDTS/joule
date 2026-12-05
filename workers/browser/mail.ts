@@ -1,7 +1,7 @@
 import { Type } from "typebox";
 import { $, el } from "./dom";
-import { adminFetch, ApiError, readApi, readToken, writeToken } from "./api";
-import { bjTime, showLogin } from "./app";
+import { adminDownload, ApiError, readApi, readToken } from "./api";
+import { bjTime } from "./app";
 import { MailDetail, MailPage, MailSettings, MailSummary } from "../src/mail/model";
 
 const states: Record<string, string> = { received: "收件", sent: "已提交发送", preparing: "正在归档", unknown: "发送结果待核实", rejected: "发送被拒绝" };
@@ -31,29 +31,25 @@ function resetDraft() {
   $("mail-compose").open = false;
 }
 async function download(id: string) {
-  const token = readToken(), epoch = session;
-  if (!token) return;
-  const response = await adminFetch("/admin/mail/messages/" + id + "/raw");
-  if (response.status === 401) { writeToken(null); showLogin("口令无效或已失效，请重新输入"); return; }
-  if (!response.ok) throw new Error("download_failed");
-  const url = URL.createObjectURL(await response.blob());
-  if (epoch === session) el("a", { href: url, download: id + ".eml" }).click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  const epoch = session;
+  await adminDownload("/admin/mail/messages/" + id + "/raw", id + ".eml", () => epoch === session);
 }
 async function detail(id: string) {
   const version = ++detailVersion;
   try {
     const {message, text, attachments} = await readApi(MailDetail, "GET", "/admin/mail/messages/" + id, undefined, () => version === detailVersion);
-    const contents = [el("h3", { text: message.subject || "（无主题）" }), el("p", { text: message.sender + " → " + message.recipient }),
-      el("pre", { className: "profile-text", text }), el("button", { className: "btn", text: "下载邮件原件（.eml）", onclick: () => void download(id).catch(failure) })];
-    if (attachments.length) contents.push(el("p", { text: "原件包含附件 · " + attachments.join("、") }));
-    if (message.status === "received" && message.replyTo) contents.push(el("button", { className: "btn", text: "回复来信", onclick: () => {
+    const actions = [el("button", { type: "button", className: "btn", text: "下载邮件原件（.eml）", onclick: () => void download(id).catch(failure) })];
+    if (message.status === "received" && message.replyTo) actions.push(el("button", { type: "button", className: "btn", text: "回复来信", onclick: () => {
       reply = { id, to: message.replyTo };
       $("mail-to").value = message.replyTo;
       $("mail-subject").value = "Re: " + message.subject;
       $("mail-compose").open = true;
       $("mail-text").focus();
     } }));
+    const contents = [el("h3", { text: message.subject || "（无主题）" }), el("p", { text: message.sender + " → " + message.recipient }),
+      el("pre", { className: "profile-text", text })];
+    if (attachments.length) contents.push(el("p", { className: "muted small", text: "原件包含附件 · " + attachments.join("、") }));
+    contents.push(el("div", { className: "row" }, actions));
     $("mail-detail").replaceChildren(...contents);
   } catch (error) { if (version === detailVersion) failure(error); }
 }
@@ -90,6 +86,7 @@ export async function loadMail(select?: string) {
     if (data.addresses.includes(select ?? old)) $("mail-address").value = select ?? old;
     if ($("mail-address").value !== old) resetDraft();
     $("mail-inbox").hidden = !data.addresses.length;
+    $("mail-create-disclosure").open = !data.addresses.length;
     await list();
   } catch (error) { if (version === settingsVersion) failure(error); }
 }

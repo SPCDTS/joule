@@ -1,7 +1,10 @@
 import type { Api, Context, Message, Model, SimpleStreamOptions } from "@earendil-works/pi-ai";
+import type { Models } from "@earendil-works/pi-ai/models";
 import { estimateMessageTokens as piEstimateMessageTokens } from "@earendil-works/pi-ai/utils/estimate";
 import { getSystemMessageText } from "@earendil-works/pi-ai/utils/text";
-import type { ContextView } from "@earendil-works/pi-durable";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import type { ContextView, Conversation, Harness } from "@earendil-works/pi-durable";
+import { withTraceInput } from "../requests/pi-telemetry";
 import type { ModelSelection } from "../settings";
 
 /** 切换模型前触发预压缩的最小非系统对话 token 阈值，同时作为切换压缩保留尾部上下文的目标大小。 */
@@ -193,12 +196,6 @@ export function planSwitchCompaction(
   return undefined;
 }
 
-/** 仅在跨模型（provider 或 model id 变化）且存在有效 CJK-aware 预压缩切点时执行切模前压缩。 */
-export function shouldCompactBeforeSwitch(view: ContextView, current: ModelSelection, next: ModelSelection): boolean {
-  if (current.provider === next.provider && current.id === next.id) return false;
-  return planSwitchCompaction(view) !== undefined;
-}
-
 const CONVERSATION_OPEN = "<conversation>\n";
 const CONVERSATION_CLOSE = "\n</conversation>";
 const PRIOR_SUMMARY_RE = /^\[User\]: The conversation history before this point was compacted into the following summary:\n\n<summary>\n[\s\S]*?\n<\/summary>/;
@@ -263,4 +260,89 @@ export function clampCompactionContext(model: Model<Api>, context: Context, opti
   });
 
   return changed ? { ...context, messages } : context;
+}
+
+/** pi-durable 的会话配置：推理强度对应 thinkingLevel，没设时清掉，回到模型默认。 */
+export const modelChange = (selection: ModelSelection) => ({
+  model: { provider: selection.provider, modelId: selection.id },
+  thinkingLevel: selection.reasoningEffort ?? null,
+});
+
+export type SwitchCompactRuntime = {
+  harness: Harness;
+  root: Conversation;
+  selection: ModelSelection;
+  switchCompactKeepTokens?: number;
+  clearTraceBinding(): void;
+};
+
+export type SwitchCompactHooks = {
+  onPrimaryCompacted?: (taskId: number, from: ModelSelection, to: ModelSelection) => Promise<void>;
+  onPrimaryFailed?: (from: ModelSelection, to: ModelSelection, error?: unknown) => void | Promise<void>;
+  onFallbackCompacted?: (taskId: number, to: ModelSelection) => Promise<void>;
+  onFallbackFailed?: (error: unknown) => void | Promise<void>;
+};
+
+export async function isModelCallable(
+  models: Pick<Models, "getModel" | "checkAuth">,
+  selection: ModelSelection,
+): Promise<boolean> {
+  return Boolean(models.getModel(selection.provider, selection.id))
+    && Boolean(await models.checkAuth(selection.provider).catch(() => false));
+}
+
+async function runSwitchCompact(
+  runtime: SwitchCompactRuntime,
+  keepRecentTokens: number,
+): Promise<{ status: "compacted" | "noop" | "failed"; taskId: number }> {
+  runtime.switchCompactKeepTokens = keepRecentTokens;
+  runtime.clearTraceBinding();
+  try {
+    const task = await withTraceInput(`compact:${crypto.randomUUID()}`, () => runtime.root.compact(undefined, BACKGROUND_CONTEXT));
+    const done = await runtime.harness.waitForTask(task, BACKGROUND_CONTEXT);
+    if (done.state.status === "terminal" && done.state.outcome.status === "completed") {
+      const subId = done.state.outcome.result.submissionId;
+      if (subId !== undefined) {
+        await (await runtime.harness.submission(subId, BACKGROUND_CONTEXT))?.wait(BACKGROUND_CONTEXT);
+        return { status: "compacted", taskId: Number(task) };
+      }
+      return { status: "noop", taskId: Number(task) };
+    }
+    return { status: "failed", taskId: Number(task) };
+  } finally {
+    runtime.switchCompactKeepTokens = undefined;
+  }
+}
+
+export async function compactAndSwitchModel(
+  runtime: SwitchCompactRuntime,
+  models: () => Pick<Models, "getModel" | "checkAuth">,
+  selection: ModelSelection,
+  keepRecentTokens: number,
+  hooks: SwitchCompactHooks = {},
+): Promise<void> {
+  const from = runtime.selection;
+  let settled = false;
+  if (await isModelCallable(models(), from)) {
+    let failed: { error?: unknown } | undefined;
+    try {
+      const res = await runSwitchCompact(runtime, keepRecentTokens);
+      settled = res.status !== "failed";
+      if (res.status === "compacted") await hooks.onPrimaryCompacted?.(res.taskId, from, selection);
+      else if (res.status === "failed") failed = {};
+    } catch (error) {
+      failed = { error };
+    }
+    if (failed) await hooks.onPrimaryFailed?.(from, selection, failed.error);
+  }
+  await runtime.root.configure(modelChange(selection), BACKGROUND_CONTEXT);
+  runtime.selection = selection;
+  if (!settled && await isModelCallable(models(), selection)) {
+    try {
+      const res = await runSwitchCompact(runtime, keepRecentTokens);
+      if (res.status === "compacted") await hooks.onFallbackCompacted?.(res.taskId, selection);
+    } catch (error) {
+      await hooks.onFallbackFailed?.(error);
+    }
+  }
 }

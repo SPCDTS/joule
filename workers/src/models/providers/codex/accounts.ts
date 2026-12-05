@@ -1,7 +1,8 @@
 import type { Credential, CredentialStore } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { Check } from "typebox/value";
-import { TokenVault, randomSecret, sha256 } from "../../../mcp/crypto";
+import { TokenVault, randomSecret } from "../../../mcp/crypto";
+import { sha256Bytes } from "../../../shared/hash";
 import { SqlCredentialStore, type CredentialMeta, type CredentialLease } from "../../credentials";
 import { CatalogFailureSchema, catalogFailure, refreshNeedsReauth, type CatalogFailure, type RefreshFailure } from "./errors";
 import { CODEX_PROVIDER, LOGIN_TTL_MS, ModelLoginError, PendingSchema, acceptTokens, callbackClient,
@@ -88,14 +89,14 @@ export class ChatGPTAccounts {
   async start(accountId?: string) {
     if (!this.vault.configured) throw new ModelLoginError("unconfigured");
     if (accountId) this.account(accountId);
-    const ticket = randomSecret(), hash = (await sha256(ticket)).toString("hex"), expiresAt = Date.now() + LOGIN_TTL_MS;
+    const ticket = randomSecret(), hash = sha256Bytes(ticket).toString("hex"), expiresAt = Date.now() + LOGIN_TTL_MS;
     const encrypted = await this.vault.encrypt(JSON.stringify({ accountId }), hash);
     this.sql.exec("DELETE FROM chatgpt_logins");
     this.sql.exec("INSERT INTO chatgpt_logins VALUES (?, ?, ?)", hash, encrypted, expiresAt);
     return { ticket, expiresAt };
   }
   private async consume(ticket: string) {
-    const hash = (await sha256(ticket)).toString("hex");
+    const hash = sha256Bytes(ticket).toString("hex");
     const row = this.sql.exec<{ pending_enc: string; expires_at: number }>(
       "DELETE FROM chatgpt_logins WHERE ticket_hash = ? RETURNING pending_enc, expires_at", hash).toArray()[0];
     if (!row || row.expires_at <= Date.now()) throw new ModelLoginError("invalid_state");

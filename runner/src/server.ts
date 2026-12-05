@@ -53,6 +53,7 @@ export function createMcpHttpServer(config: ServerConfig, jobs: Jobs, env: NodeJ
   const catalog = toolCatalog(config, jobs);
   return createLocalMcpHttpServer({
     authenticate,
+    healthz: async () => jobs.healthSummary(),
     createSession(principalId) {
       const server = new Server({ name: 'joule-windows', version: '1.0.0' }, { capabilities: { tools: {} }, instructions: '此服务管理宿主机的临时 Windows Sandbox。先用 env_list 查看授权范围。HTTP 断线后用 env_job_get 查询原任务。' });
       server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: catalog.map(t => t.tool) }));

@@ -1,6 +1,6 @@
 import { Type, type Static } from "typebox";
 import { Check } from "typebox/value";
-import { sha256 } from "../media/model";
+import { sha256Hex } from "../shared/hash";
 import { TokenVault } from "../mcp/crypto";
 import { legacyScopePrefix, scopePrefix } from "../media/repository";
 import { SKILL_STATE_ROOT, relativeSandboxPath, type RuntimeSnapshot, type SandboxClient } from "../sandbox/client";
@@ -153,7 +153,7 @@ export class SkillStateManager {
       ?? await this.deps.bucket.get(`${await this.legacyPrefix()}/blobs/${file.sha256}`);
     if (!object) throw new Error("skill_state_corrupt");
     const plain = await this.deps.vault.decryptBytes(new Uint8Array(await object.arrayBuffer()), blobIdentity(skill, file.sha256));
-    if (plain.byteLength !== file.bytes || await sha256(plain) !== file.sha256) throw new Error("skill_state_corrupt");
+    if (plain.byteLength !== file.bytes || sha256Hex(plain) !== file.sha256) throw new Error("skill_state_corrupt");
     return plain;
   }
 
@@ -235,7 +235,7 @@ export class SkillStateManager {
       const bytes = this.deps.runtime.readSkillStateBlob
         ? await this.deps.runtime.readSkillStateBlob(file.path)
         : await this.deps.runtime.readBlob(`${SKILL_STATE_ROOT}/${file.path}`);
-      if (bytes.byteLength !== file.bytes || await sha256(bytes) !== file.sha256) throw new Error("blob_corrupt");
+      if (bytes.byteLength !== file.bytes || sha256Hex(bytes) !== file.sha256) throw new Error("blob_corrupt");
       const encrypted = await this.deps.vault.encryptBytes(bytes, blobIdentity(skill, file.sha256));
       await this.deps.bucket.put(`${prefix}/blobs/${file.sha256}`, encrypted);
       previousHashes.add(file.sha256);
@@ -301,7 +301,7 @@ export class SkillStateManager {
         totalOutputBytes += out.bytes;
         if (out.bytes > SKILL_MAX_OUTPUT_BYTES || totalOutputBytes > SKILL_MAX_OUTPUT_BYTES) throw new Error("output_limit");
         const data = await this.deps.runtime.readSkillOutBlob(rel);
-        if (data.byteLength !== out.bytes || await sha256(data) !== out.sha256) throw new Error("blob_corrupt");
+        if (data.byteLength !== out.bytes || sha256Hex(data) !== out.sha256) throw new Error("blob_corrupt");
         outputs.push({ path: rel, bytes: data.byteLength, data });
       }
       await this.deps.runtime.clearSkillOut();
@@ -372,7 +372,7 @@ export class SkillStateManager {
       }
       if (candidateTotal > SKILL_STATE_MAX_BYTES) throw new Error("workspace_quota");
       for (const { rel, bytes } of prepared) {
-        const hash = await sha256(bytes);
+        const hash = sha256Hex(bytes);
         const encrypted = await this.deps.vault.encryptBytes(bytes, blobIdentity(input.skill, hash));
         await this.deps.bucket.put(`${prefix}/blobs/${hash}`, encrypted);
         fileMap.set(rel, { path: rel, sha256: hash, bytes: bytes.byteLength, mime: "application/octet-stream", mode: 0o600 });

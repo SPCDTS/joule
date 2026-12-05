@@ -1,4 +1,11 @@
-export const formatBeijingTime = (ms: number) => new Date(ms + 8 * 3600_000).toISOString().slice(0, 16).replace("T", " ");
+export const BEIJING_OFFSET_S = 8 * 3600;
+export const BEIJING_OFFSET_MS = BEIJING_OFFSET_S * 1000;
+const BEIJING_WEEKDAYS = "日一二三四五六";
+
+export const beijingIso = (ms: number): string => new Date(ms + BEIJING_OFFSET_MS).toISOString();
+export const beijingShortTime = (ms: number): string => beijingIso(ms).slice(5, 16).replace("T", " ");
+export const beijingWeekday = (ms: number): string => BEIJING_WEEKDAYS[new Date(ms + BEIJING_OFFSET_MS).getUTCDay()]!;
+export const formatBeijingTime = (ms: number): string => beijingIso(ms).slice(0, 16).replace("T", " ");
 
 export function parseMemoryTime(value: string, field = "时间"): number {
   const full = value.length === 10 ? value + " 00:00" : value;
