@@ -14,7 +14,7 @@ import { GitHubCapabilities } from "../src/github/capabilities";
 import { capabilityData } from "../src/github/capability-model";
 import { SandboxDO } from "../src/sandbox/do";
 import { ThreadDO } from "../src/thread";
-import { ADMIN_APP_JS } from "../src/admin/app.generated";
+import { ADMIN_APP_JS, ADMIN_ASSETS, ADMIN_ENTRY_PATH } from "../src/admin/app.generated";
 import { appInbox, installAppFixture, chosenRepository } from "./github-fixture";
 import { fakeRemote, login } from "./mcp-helpers";
 import { sql, scriptedModel } from "./events-helpers";
@@ -246,14 +246,14 @@ describe("github webhook events and inbox", () => {
     expect(entry.headers.get("location")).toBe("/admin/");
     const page = await worker.fetch(new Request("https://test/admin/"), env);
     expect(page.status).toBe(200);
-    expect(await page.text()).toContain('<script src="/admin/app.js" defer></script>');
-    const script = await worker.fetch(new Request("https://test/admin/app.js"), env);
+    expect(await page.text()).toContain(`<script type="module" src="${ADMIN_ENTRY_PATH}"></script>`);
+    const script = await worker.fetch(new Request(`https://test${ADMIN_ENTRY_PATH}`), env);
     expect(script.status).toBe(200);
     expect(await script.text()).toBe(ADMIN_APP_JS);
-    expect(() => new Function(ADMIN_APP_JS)).not.toThrow();
-    expect(ADMIN_APP_JS).toContain("旧手工配置已移除");
-    expect(ADMIN_APP_JS).not.toContain("GITHUB_WEBHOOK_SECRET");
-    expect(ADMIN_APP_JS).toContain("空列表不会恢复默认值");
+    const allAssets = Object.values(ADMIN_ASSETS).join("\n");
+    expect(allAssets).toContain("旧手工配置已移除");
+    expect(allAssets).not.toContain("GITHUB_WEBHOOK_SECRET");
+    expect(allAssets).toContain("空列表不会恢复默认值");
   });
   
   it("rolls back the receipt if atomic held insertion fails, so ingress cannot falsely ACK", async () => {

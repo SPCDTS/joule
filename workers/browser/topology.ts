@@ -1,3 +1,4 @@
+import { runtimeHooks } from "./console-hooks";
 import { ApiError, readToken } from "./app";
 import { cs } from "./console";
 import { readApi } from "./api";
@@ -106,3 +107,4 @@ export async function loadTopology(force = false) {
 export function initTopology() {
   // visibilitychange 已收口至 live.ts 的统一调度入口。
 }
+Object.assign(runtimeHooks, { loadTopology, scheduleTopology, stopTopology, resetTopology });

@@ -259,7 +259,10 @@ export async function loadAccess(){
   await Promise.all([loadAccessGrants(),loadAccessOps(),loadAccessAlerts(true),loadAccessDeliveries(true)]);
 }
 
+let boundDoc: Document | undefined;
 export function initAccess() {
+  if (boundDoc === document) return;
+  boundDoc = document;
   if($("grants-section")){
     $("access-alerts-refresh").addEventListener("click",()=>accessRun($("access-alerts-refresh"),()=>loadAccessAlerts(true)));
     $("access-deliveries-refresh").addEventListener("click",()=>accessRun($("access-deliveries-refresh"),()=>loadAccessDeliveries(true)));

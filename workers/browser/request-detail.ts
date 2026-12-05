@@ -1,3 +1,4 @@
+import { runtimeHooks } from "./console-hooks";
 import { openExecutions } from "./executions";
 import { contextInspector } from "./context-detail";
 import { $, bjTime, duration, el, fail } from "./app";
@@ -77,3 +78,4 @@ export async function openRequest(id:string){
     renderRequest(d);
   }catch(error){if(version===cs.detailVersion)$("detail-body").replaceChildren(el("p",{text:"详情读取失败，请关闭后重试。"}));fail(error);}
 }
+Object.assign(runtimeHooks, { openRequest, clearRequestDetail: () => { detailCache.clear(); } });

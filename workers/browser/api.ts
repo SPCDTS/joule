@@ -37,6 +37,11 @@ const readBearerToken = () => {
 };
 
 export const readToken = () => cookieSession ?? readBearerToken();
+export const seedCookieSessionHint = () => {
+  if (!cookieSession && !readBearerToken() && typeof document !== "undefined" && document.body?.dataset?.sessionHint === "1") {
+    cookieSession = "session:hint";
+  }
+};
 export const writeToken = (value: string | null) => {
   if (!value) cookieSession = null;
   try {
@@ -87,8 +92,8 @@ export async function loginSession(token: string): Promise<boolean> {
   return true;
 }
 
-export async function restoreSession(): Promise<boolean> {
-  if (readToken()) return true;
+export async function restoreSession(forceCookieCheck = false): Promise<boolean> {
+  if (!forceCookieCheck && readToken()) return true;
   try {
     const response = await fetch("/admin/session", {
       method: "GET",
@@ -97,6 +102,10 @@ export async function restoreSession(): Promise<boolean> {
       credentials: "same-origin",
       referrerPolicy: "no-referrer",
     });
+    if (response.status === 401) {
+      cookieSession = null;
+      return false;
+    }
     if (!response.ok) return false;
     const data: unknown = await response.json();
     if (!Check(SessionResult, data)) return false;
@@ -120,10 +129,9 @@ export async function logoutSession(): Promise<void> {
   } catch {}
 }
 
-/** 返回值在调用方按所需视图 schema 校验，写操作可以直接忽略正文。 */
-export async function api(method: string, path: string, body?: unknown, isCurrent: () => boolean = () => true): Promise<unknown> {
-  if (!isCurrent()) throw new Error("stale_admin_request");
-  if (!readToken()) { showLogin(""); throw new ApiError(401, null); }
+const inFlightGet = new Map<string, Promise<unknown>>();
+
+async function executeApi(method: string, path: string, body: unknown, token: string): Promise<unknown> {
   const headers: Record<string, string> = {};
   if (body !== undefined) headers["Content-Type"] = "application/json";
   const response = await adminFetch(path, {
@@ -131,13 +139,39 @@ export async function api(method: string, path: string, body?: unknown, isCurren
     headers,
     body: body === undefined ? undefined : JSON.stringify(body),
   });
-  if (!isCurrent()) throw new Error("stale_admin_request");
-  if (response.status === 401) { writeToken(null); showLogin("口令无效或已失效，请重新输入"); throw new ApiError(401, null); }
+  if (response.status === 401) {
+    if (readToken() === token) {
+      writeToken(null);
+      showLogin("口令无效或已失效，请重新输入");
+    }
+    throw new ApiError(401, null);
+  }
   const raw = await response.text();
-  if (!isCurrent()) throw new Error("stale_admin_request");
   let data: unknown;
   try { data = raw ? JSON.parse(raw) : null; } catch { data = { error: raw.slice(0, 60) }; }
   if (!response.ok) throw new ApiError(response.status, data);
+  return data;
+}
+
+/** 返回值在调用方按所需视图 schema 校验，写操作可以直接忽略正文。 */
+export async function api(method: string, path: string, body?: unknown, isCurrent: () => boolean = () => true): Promise<unknown> {
+  if (!isCurrent()) throw new Error("stale_admin_request");
+  const token = readToken();
+  if (!token) { showLogin(""); throw new ApiError(401, null); }
+  const dedupeKey = method === "GET" && body === undefined ? `${path}\0${token}` : "";
+  let requestPromise = dedupeKey ? inFlightGet.get(dedupeKey) : undefined;
+  if (!requestPromise) {
+    requestPromise = executeApi(method, path, body, token);
+    if (dedupeKey) {
+      inFlightGet.set(dedupeKey, requestPromise);
+      const cleanup = () => {
+        if (inFlightGet.get(dedupeKey) === requestPromise) inFlightGet.delete(dedupeKey);
+      };
+      void requestPromise.then(cleanup, cleanup);
+    }
+  }
+  const data = await requestPromise;
+  if (!isCurrent()) throw new Error("stale_admin_request");
   return data;
 }
 export async function readApi<T extends TSchema>(schema: T, method: string, path: string, body?: unknown, isCurrent: () => boolean = () => true): Promise<Static<T>> {
