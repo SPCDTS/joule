@@ -1049,7 +1049,7 @@
               <text x="32" y="206" class="ctx-t-sub">未提交 /scratch 备份与临时导出同步回滚 · 下次冷启恢复至上一份有效归档</text>
 
               <!-- Bottom Right: Expiry Cleanup & On-Demand GC -->
-              <rect x="564" y="158" width="540" height="68" rx="10" class="per-panel"/>
+              <rect x="564" y="158" width="540" height="68" rx="10" class="ctx-seg-dyn"/>
               <text x="580" y="184" class="ctx-t-title ctx-fill-amber">自动到期清理与按需 GC · 24h 孤儿宽限</text>
               <text x="1088" y="184" text-anchor="end" class="ctx-t-mono">单次分页扫描 · 无状态</text>
               <text x="580" y="206" class="ctx-t-sub">/scratch 48h DO 闹钟清理 · r2://.tmp/ 超 7 天按前缀回收</text>
@@ -1078,7 +1078,7 @@
             </defs>
 
             <!-- Top Half: Publish CAS & Group Grants -->
-            <rect x="16" y="20" width="118" height="58" rx="8" class="per-panel"/>
+            <rect x="16" y="20" width="118" height="58" rx="8" class="per-node"/>
             <text x="75" y="44" text-anchor="middle" class="ctx-t-title">/scratch 编写</text>
             <text x="75" y="63" text-anchor="middle" class="ctx-t-sub">锁 hash + rev</text>
 
@@ -1113,13 +1113,13 @@
             <rect x="16" y="148" width="198" height="88" rx="8" class="per-panel"/>
             <text x="115" y="167" text-anchor="middle" class="ctx-t-title">R2 静态密文帧</text>
 
-            <rect x="24" y="176" width="46" height="24" rx="4" class="per-panel"/>
+            <rect x="24" y="176" width="46" height="24" rx="4" class="per-node"/>
             <text x="47" y="192" text-anchor="middle" class="ctx-t-mono">CSENC1</text>
-            <rect x="72" y="176" width="24" height="24" rx="4" class="per-panel"/>
+            <rect x="72" y="176" width="24" height="24" rx="4" class="per-node"/>
             <text x="84" y="192" text-anchor="middle" class="ctx-t-mono">IV</text>
             <rect x="98" y="176" width="70" height="24" rx="4" class="ctx-seg-prefix"/>
             <text x="133" y="192" text-anchor="middle" class="ctx-t-mono ctx-fill-accent">AES-GCM</text>
-            <rect x="170" y="176" width="36" height="24" rx="4" class="per-panel"/>
+            <rect x="170" y="176" width="36" height="24" rx="4" class="per-node"/>
             <text x="188" y="192" text-anchor="middle" class="ctx-t-mono">Tag</text>
 
             <text x="115" y="220" text-anchor="middle" class="ctx-t-axis">AAD 绑定 skill+hash · 0o600 直传</text>
@@ -1139,7 +1139,7 @@
 
             <!-- skill-state Container -->
             <rect x="284" y="148" width="154" height="88" rx="8" class="per-ephemeral"/>
-            <rect x="292" y="156" width="138" height="21" rx="4" class="per-panel"/>
+            <rect x="292" y="156" width="138" height="21" rx="4" class="per-node"/>
             <text x="361" y="170" text-anchor="middle" class="ctx-t-mono">/opt/skill 只读</text>
             <rect x="292" y="181" width="138" height="21" rx="4" class="ctx-seg-prefix"/>
             <text x="361" y="195" text-anchor="middle" class="ctx-t-mono ctx-fill-accent">/opt/skill-state</text>
@@ -1189,15 +1189,15 @@
             <rect x="16" y="14" width="206" height="148" rx="8" class="per-panel"/>
             <text x="119" y="34" text-anchor="middle" class="ctx-t-title">ThreadDO · 按会话隔离</text>
 
-            <rect x="24" y="44" width="190" height="32" rx="5" class="per-panel"/>
+            <rect x="24" y="44" width="190" height="32" rx="5" class="per-node"/>
             <text x="34" y="64" class="ctx-t-mono">pi_* 对话</text>
             <text x="206" y="64" text-anchor="end" class="ctx-t-sub">单事务续跑</text>
 
-            <rect x="24" y="82" width="190" height="32" rx="5" class="per-panel"/>
+            <rect x="24" y="82" width="190" height="32" rx="5" class="per-node"/>
             <text x="34" y="102" class="ctx-t-mono">memories</text>
             <text x="206" y="102" text-anchor="end" class="ctx-t-sub">hash 去重 · 墓碑</text>
 
-            <rect x="24" y="120" width="190" height="32" rx="5" class="per-panel"/>
+            <rect x="24" y="120" width="190" height="32" rx="5" class="per-node"/>
             <text x="34" y="140" class="ctx-t-mono">profile</text>
             <text x="206" y="140" text-anchor="end" class="ctx-t-sub">≤4K · rev CAS</text>
 
@@ -1233,7 +1233,7 @@
             <line x1="16" y1="178" x2="524" y2="178" class="per-divider"/>
 
             <!-- Bottom: Outbox No-Replay Ledger -->
-            <rect x="16" y="196" width="114" height="38" rx="6" class="per-panel"/>
+            <rect x="16" y="196" width="114" height="38" rx="6" class="per-node"/>
             <text x="73" y="219" text-anchor="middle" class="ctx-t-sub">先写 Outbox</text>
 
             <path d="M 130 215 H 160" class="ctx-pipe-muted" marker-end="url(#mem-arr-muted)"/>
@@ -1241,7 +1241,7 @@
               <animateMotion dur="1.7s" begin="-0.4s" repeatCount="indefinite" path="M 130 215 H 160"/>
             </circle>
 
-            <rect x="164" y="196" width="118" height="38" rx="6" class="per-panel"/>
+            <rect x="164" y="196" width="118" height="38" rx="6" class="per-node"/>
             <text x="223" y="219" text-anchor="middle" class="ctx-t-sub">发 QQ / 邮件</text>
 
             <path d="M 282 210 C 314 198, 326 198, 348 198" class="per-beam-accent" marker-end="url(#mem-arr-accent)"/>

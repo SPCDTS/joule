@@ -16,6 +16,7 @@
   --loop-in: #0284c7;
   --loop-exec: #7c3aed;
   --loop-tool: #db2777;
+  --per-neutral: #64748b;
   --on-ink: #f3f2ec;
   --panel-bg: #faf9f5;
 
@@ -42,6 +43,7 @@ body.dark {
   --loop-in: #38bdf8;
   --loop-exec: #a78bfa;
   --loop-tool: #fb7185;
+  --per-neutral: #94a3b8;
   --on-ink: #09090b;
   --panel-bg: #111114;
 }
@@ -1030,10 +1032,16 @@ body.dark #memory-svg {
 
 /* Chapter 04: Persistence Blueprint Additions */
 .per-ephemeral {
-  fill: var(--surface);
-  stroke: var(--line-strong);
+  fill: color-mix(in srgb, var(--per-neutral) 10%, var(--panel-bg));
+  stroke: color-mix(in srgb, var(--per-neutral) 56%, transparent);
   stroke-width: 1.3;
   stroke-dasharray: 4 3;
+}
+
+.per-node {
+  fill: color-mix(in srgb, var(--per-neutral) 15%, var(--panel-bg));
+  stroke: color-mix(in srgb, var(--per-neutral) 46%, transparent);
+  stroke-width: 1;
 }
 
 .per-panel {
