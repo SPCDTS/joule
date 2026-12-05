@@ -9,7 +9,7 @@ CREATE TABLE IF NOT EXISTS memories (
   id INTEGER PRIMARY KEY AUTOINCREMENT, ns TEXT NOT NULL,
   kind TEXT NOT NULL CHECK (kind IN ('fact','preference','rule','commitment','episode')),
   subject TEXT, text TEXT NOT NULL, since INTEGER, until INTEGER, due_at INTEGER, done_at INTEGER,
-  status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','superseded','retired','orphaned','forgotten')),
+  status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','superseded','retired','forgotten')),
   author TEXT NOT NULL, source_scope TEXT, source_message_id TEXT, source_turn_id TEXT,
   confidence REAL NOT NULL DEFAULT 1, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
   last_recalled_at INTEGER, recall_count INTEGER NOT NULL DEFAULT 0, hash TEXT NOT NULL

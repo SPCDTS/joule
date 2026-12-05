@@ -70,10 +70,7 @@ async function controlOnce(env: Env, digest: string, method: string, params: Rec
 }
 
 async function control(env: Env, digest: string, params: Record<string,string>) {
-  let outcome = await controlOnce(env, digest, 'joule/cua/pair', params);
-  if (outcome.kind === 'rpc_error') {
-    outcome = await controlOnce(env, digest, 'cs-agent/cua/pair', params);
-  }
+  const outcome = await controlOnce(env, digest, 'joule/cua/pair', params);
   if (outcome.kind !== 'ok') throw new HttpError(503,'pairing_unavailable');
   const { result } = outcome;
   if (result.status === 'full') throw new HttpError(409,'pairing_full');

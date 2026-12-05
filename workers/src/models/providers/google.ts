@@ -5,7 +5,7 @@ import { lazyStream } from "@earendil-works/pi-ai/api/lazy";
 import { googleProvider } from "@earendil-works/pi-ai/providers/google";
 import { GOOGLE_MODELS } from "@earendil-works/pi-ai/providers/google.models";
 import { isRecord } from "../../shared/guards";
-import { stripLegacySearchContext, type SearchItem, type SearchMessage, type SearchOptions } from "../hosted-search";
+import { type SearchItem, type SearchMessage, type SearchOptions } from "../hosted-search";
 import type { ProviderSpec } from "../types";
 
 export const GOOGLE_PROVIDER = "google";
@@ -219,7 +219,7 @@ export function preserveGooglePrefixCache(context: TranscriptContext): Transcrip
 /** Gemini 原生搜索注入 googleSearch 并显式开启服务端工具调用回传；异源无签名工具调用自动补齐官方跳过哨兵。 */
 export function withGoogleSearch(regular: ProviderStreams): ProviderStreams {
   function send(method: "stream" | "streamSimple", model: Model<Api>, context: TranscriptContext, options?: SearchOptions) {
-    const cleanContext = preserveGooglePrefixCache(stripLegacySearchContext(context));
+    const cleanContext = preserveGooglePrefixCache(context);
     if (!options?.agentWebSearch) {
       return regular[method](model, cleanContext, {
         ...options,

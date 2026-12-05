@@ -59,20 +59,8 @@ function rootFacts(root: string, sources: string[]) {
   }).join(" UNION ALL ");
 }
 
-const TRACE_ROOT_SELECT = `SELECT thread,root,MIN(started) started,MAX(last) last,
-  SUM(status='running') running,SUM(${abnormalStatus}) failures,
-  SUM(kind='model') requests,SUM(kind='tool') tools,COUNT(DISTINCT CASE WHEN actor!='thread' THEN actor END) children,
-  SUM(input) input,SUM(output) output,SUM(cost) cost,COUNT(cost) priced,SUM(cached) cached,
-  SUM(CASE WHEN cached IS NOT NULL THEN input END) cacheInput,COUNT(cached) measured`;
-
-// Views are projections over the existing ledger. Only confirmed dispatch edges add stored rows.
 export class ExecutionStore {
-  private backfilled = false;
   constructor(private readonly sql: SqlStorage) {
-    const existingView = sql.exec<{ sql: string }>("SELECT sql FROM sqlite_master WHERE type='view' AND name='agent_facts'").toArray()[0]?.sql;
-    if (existingView && !existingView.includes("runInputId")) {
-      sql.exec("DROP VIEW IF EXISTS agent_observations; DROP VIEW IF EXISTS agent_facts;");
-    }
     sql.exec(`CREATE TABLE IF NOT EXISTS agent_dispatch (
       thread TEXT NOT NULL, actor TEXT NOT NULL, input_id TEXT NOT NULL, parent_input TEXT NOT NULL,
       root_turn TEXT NOT NULL, tool TEXT NOT NULL, at INTEGER NOT NULL,
@@ -82,12 +70,7 @@ export class ExecutionStore {
       CREATE INDEX IF NOT EXISTS agent_dispatch_root ON agent_dispatch(thread,root_turn);
       CREATE INDEX IF NOT EXISTS requests_trace_run_input ON requests(thread,${actorKey},${modelInput});
       CREATE INDEX IF NOT EXISTS tool_traces_run_input ON tool_traces(thread,${actorKey},${toolInput});
-      DROP INDEX IF EXISTS requests_trace_input;
-      DROP INDEX IF EXISTS tool_traces_input;
       CREATE INDEX IF NOT EXISTS tool_traces_started ON tool_traces(started);
-      DROP INDEX IF EXISTS tool_traces_thread_started;
-      DROP INDEX IF EXISTS turn_timings_received;
-      DROP INDEX IF EXISTS turn_timings_thread_received;
       CREATE TABLE IF NOT EXISTS trace_roots (
         thread TEXT NOT NULL,
         root TEXT NOT NULL,
@@ -108,21 +91,7 @@ export class ExecutionStore {
         PRIMARY KEY(thread, root)
       );
       CREATE INDEX IF NOT EXISTS trace_roots_started ON trace_roots(started DESC, thread, root);
-      CREATE INDEX IF NOT EXISTS trace_roots_thread ON trace_roots(thread, started DESC, root);
-      CREATE TABLE IF NOT EXISTS trace_roots_meta (id INTEGER PRIMARY KEY, backfilled INTEGER NOT NULL);
-      CREATE VIEW IF NOT EXISTS agent_facts AS ${allFacts.join(" UNION ALL ")};
-      CREATE VIEW IF NOT EXISTS agent_observations AS SELECT f.*,COALESCE(d.root_turn,f.turn) AS root,COALESCE(d.tool,'') AS dispatch
-        FROM agent_facts f LEFT JOIN agent_dispatch d ON ${sameInput}`);
-  }
-  private ensureBackfilled() {
-    if (this.backfilled) return;
-    const meta = this.sql.exec<{ backfilled: number }>("SELECT backfilled FROM trace_roots_meta WHERE id=1").toArray()[0];
-    if (!meta?.backfilled) {
-      this.sql.exec(`INSERT OR REPLACE INTO trace_roots(thread,root,started,last,running,failures,requests,tools,children,input,output,cost,priced,cached,cache_input,measured)
-        ${TRACE_ROOT_SELECT} FROM agent_observations GROUP BY thread,root`);
-      this.sql.exec("INSERT OR REPLACE INTO trace_roots_meta(id,backfilled) VALUES(1,1)");
-    }
-    this.backfilled = true;
+      CREATE INDEX IF NOT EXISTS trace_roots_thread ON trace_roots(thread, started DESC, root);`);
   }
   resolveRoot(thread: string, actor: string, fallbackRoot: string, inputId?: string): string {
     if (inputId) {
@@ -135,7 +104,6 @@ export class ExecutionStore {
     return fallbackRoot;
   }
   refreshRoot(thread: string, root: string) {
-    this.ensureBackfilled();
     const row = this.sql.exec<TraceSummary & { n: number }>(
       `SELECT ?1 AS thread,?2 AS root,MIN(started) started,MAX(last) last,
         SUM(status='running') running,SUM(${abnormalStatus}) failures,
@@ -238,7 +206,6 @@ export class ExecutionStore {
         root,
       );
     }
-    this.ensureBackfilled();
     for (const r of oldRoots) this.refreshRoot(tool.thread, r);
   }
   bindTimeoutReport(thread: string, childActor: string, reportInputId: string, at: number) {
@@ -261,7 +228,6 @@ export class ExecutionStore {
       "INSERT OR IGNORE INTO agent_dispatch(thread,actor,input_id,parent_input,root_turn,tool,at) VALUES(?,'thread',?,?,?,?,?)",
       thread, reportInputId, existing.parent_input, existing.root_turn, existing.tool, at,
     );
-    this.ensureBackfilled();
     if (prevReport && prevReport.root_turn !== existing.root_turn) this.refreshRoot(thread, prevReport.root_turn);
     for (const t of oldTurns) if (t.turn_id && t.turn_id !== existing.root_turn) this.refreshRoot(thread, t.turn_id);
     this.refreshRoot(thread, existing.root_turn);
@@ -399,7 +365,6 @@ export class ExecutionStore {
     };
   }
   list(q: TraceQuery) {
-    this.ensureBackfilled();
     const { sql, args } = this.buildListQuery(q);
     const rows = this.sql.exec<TraceSummary>(sql, ...args).toArray();
     const traces = rows.slice(0, ADMIN_PAGE_SIZE),

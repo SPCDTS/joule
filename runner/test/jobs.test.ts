@@ -155,11 +155,6 @@ test('旧账本升级保留终态正文，并在保留期后继续阻止重放',
   const oldTarget = { kind: 'hyperv', id: 'retired', vmId: randomUUID() };
   db.exec('CREATE TABLE targets (id TEXT PRIMARY KEY, identity TEXT NOT NULL)');
   db.prepare('INSERT INTO targets VALUES(?,?)').run(oldTarget.id, JSON.stringify({ kind: oldTarget.kind, vmId: oldTarget.vmId }));
-  for (const phase of ['queued', 'dispatching', 'active', 'cancelling']) {
-    const job = randomUUID();
-    db.prepare('INSERT INTO jobs VALUES(?,?,?,?,?,?,?,?,?,?)').run(job,subject.principal,subject.scope,oldTarget.id,job,'old',
-      JSON.stringify({ ...execution, id: job, requestId: job, target: oldTarget }),phase,'{"state":"running"}',0);
-  }
   db.close();
   let now = 1000; const f = fake(), jobs = new Jobs(dir, f.backend, () => now);
   t.after(async () => { await jobs.shutdown(); await rm(dir, { recursive: true, force: true }); });
@@ -169,13 +164,6 @@ test('旧账本升级保留终态正文，并在保留期后继续阻止重放',
   assert.deepEqual(jobs.get(subject, wsb, requestId).resultSummary, { exitCode: 0, truncated: false });
   assert.throws(() => jobs.submit(subject, wsb, requestId, command), /request_id_conflict/);
   assert.throws(() => jobs.bindTargets([{ ...wsb, id: oldTarget.id }]), /target_id_reused/);
-  const stored = new DatabaseSync(path.join(dir, 'jobs.sqlite'), {readOnly: true});
-  try {
-    const old = stored.prepare("SELECT phase, json_extract(status,'$.state') AS state FROM jobs WHERE target=? ORDER BY rowid").all(oldTarget.id);
-    assert.deepEqual(old.map(row => [row.phase, row.state]), [
-      ['terminal','cancelled'], ['terminal','unknown'], ['terminal','unknown'], ['terminal','unknown'],
-    ]);
-  } finally { stored.close(); }
   jobs.bindTargets([wsb]);
   await jobs.tick();
   assert.equal(f.calls.length, 0);

@@ -145,11 +145,9 @@ export class SandboxDO extends DurableObject<Env> {
     this.ready = true;
     if (booting) {
       const now = Date.now(), bootMs = Math.max(0, now - bootStarted);
-      const legacyScope = "sandbox:" + this.ctx.id.toString();
       this.ctx.waitUntil(Promise.all([
         this.updateTelemetry(t => ({ ...t, bootCount: t.bootCount + 1, lastBootMs: bootMs, lastBootAt: now })),
         this.env.REGISTRY.getByName("main").resolveAlert("sandbox_error", scope, "web"),
-        ...(legacyScope !== scope ? [this.env.REGISTRY.getByName("main").resolveAlert("sandbox_error", legacyScope, "web")] : []),
       ]).catch(() => {}));
     }
     return container;
