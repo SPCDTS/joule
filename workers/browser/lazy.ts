@@ -32,10 +32,8 @@ export const ensureChat = createLazy(
     import("./sessions"),
     import("./subagent-chat"),
   ]),
-  ([, , trace, ctx, topo, sessions]) => {
+  ([, , , ctx, , sessions]) => {
     ctx.initContextMonitor?.();
-    trace.initTrace?.();
-    topo.initTopology?.();
     sessions.initSessions?.();
   },
 );

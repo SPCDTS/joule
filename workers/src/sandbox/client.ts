@@ -32,7 +32,6 @@ type RuntimeFile = { path: string; sha256: string; bytes: number; mime: string; 
 export type RuntimeSnapshot = { files: RuntimeFile[]; directories: string[]; totalBytes: number };
 export class SandboxError extends Error { constructor(code: string, readonly issues?: unknown) { super(code); } }
 export type FileEdit = { oldText: string; newText: string };
-export type DirEntry = { name: string; type: "file" | "dir" | "link" | "other"; size: number };
 type SkillOutputMeta = { path: string; bytes: number; sha256: string };
 export type SkillExecResult = Omit<ExecResult, "outputs"> & { outputs: SkillOutputMeta[] };
 export type SkillDirFile = { path: string; bytes: number; sha256: string; text: string };
@@ -72,10 +71,7 @@ export interface SandboxClient {
   exec(cmd: string, options: { cwd?: string; timeoutMs: number }): Promise<ExecResult>;
   readFile(path: string, options?: { offset?: number; limit?: number }): Promise<ReadResult>;
   writeFile(path: string, content: string | Uint8Array): Promise<{ bytes: number }>;
-  mkdir(path: string): Promise<void>;
-  remove(path: string): Promise<void>;
   editFile(path: string, edits: FileEdit[]): Promise<{ replaced: number }>;
-  list(path: string): Promise<DirEntry[]>;
   materializeSkill?(input: { files: Record<string, string>; revision: string; installNpmDeps?: boolean; depsHash?: string }): Promise<void>;
   execSkillBash?(input: { command: string; timeoutMs: number }): Promise<SkillExecResult>;
   skillStateSnapshot?(): Promise<RuntimeSnapshot>;

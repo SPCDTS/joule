@@ -6,9 +6,8 @@ import { listInputs, paginateChildren } from "./pagination";
 type UiServer = {id:string;label:string;tools:string[];readOnly:string[];resourceAllow:string[];revision?:string};
 export let mcpUiServers: UiServer[] = [];
 export const mcpUi: {revision:string;approvals:McpApproval[];version:number;loaded:boolean} = { revision: "none", approvals: [], version: 0, loaded: false };
-export const mcpUiNode = $;
 export const mcpUiLines = (value:string) => [...new Set(value.split(/\r?\n/).map(line => line.trim()).filter(Boolean))];
-export const mcpUiSelection = () => ({ scope: mcpUiNode("mcp-access-thread").value, server: mcpUiNode("mcp-access-server").value });
+export const mcpUiSelection = () => ({ scope: $("mcp-access-thread").value, server: $("mcp-access-server").value });
 export const mcpUiQuery = (selection:{scope:string;server:string}) => "?scope=" + encodeURIComponent(selection.scope) + "&server=" + encodeURIComponent(selection.server);
 export const mcpUiPretty = (raw:string) => { try { return JSON.stringify(JSON.parse(raw), null, 2); } catch { return raw || ""; } };
 export function mcpUiResult(result:McpToolResult|undefined) {
@@ -18,8 +17,8 @@ export function mcpUiResult(result:McpToolResult|undefined) {
 }
 export function mcpUiTools(grant:McpGrant|null) {
   const selection = mcpUiSelection(), server = mcpUiServers.find(item => item.id === selection.server);
-  const list = mcpUiNode("mcp-access-tools"); list.replaceChildren();
-  mcpUiNode("mcp-access-environment-fields").hidden = !server?.tools.some(isEnvironmentTool);
+  const list = $("mcp-access-tools"); list.replaceChildren();
+  $("mcp-access-environment-fields").hidden = !server?.tools.some(isEnvironmentTool);
   for (const name of server ? server.tools : []) {
     const checkbox = el("input", { type: "checkbox", value: name }); checkbox.checked = !!grant && grant.tools.includes(name);
     list.append(el("label", { className: "row", style: "gap:5px" }, [checkbox, el("span", { className: "mono", text: name }),
@@ -29,26 +28,26 @@ export function mcpUiTools(grant:McpGrant|null) {
 }
 export function mcpUiGrant(grant:McpGrant|null) {
   mcpUi.revision = grant ? grant.revision : "none";
-  mcpUiNode("mcp-access-editor").hidden = mcpUiSelection().scope === "owner" || !mcpUiSelection().server;
-  mcpUiNode("mcp-access-note").textContent = grant
+  $("mcp-access-editor").hidden = mcpUiSelection().scope === "owner" || !mcpUiSelection().server;
+  $("mcp-access-note").textContent = grant
     ? "已加载当前授权；保存使用版本校验防止覆盖别人的修改。"
     : mcpUiSelection().scope === "owner"
       ? "owner 私聊默认可使用所有已启用 MCP 服务；如需为群聊或其他私聊配置授权，请在上方「线程」下拉框切换目标会话。"
       : "当前会话尚未配置该服务授权。可在下方勾选允许的工具与成员并保存。";
-  mcpUiNode("mcp-access-actors").value = grant ? grant.actors.join("\n") : mcpUiSelection().scope.startsWith("private:") ? mcpUiSelection().scope.slice(8) : "";
-  mcpUiNode("mcp-access-resources").value = grant ? grant.resourceAllow.join("\n") : "";
-  mcpUiNode("mcp-access-environments").value = grant?.environments?.join("\n") ?? "";
-  mcpUiNode("mcp-access-tool-approval").value = grant?.toolApproval ?? "none";
-  mcpUiNode("mcp-access-environment-approval").value = grant?.environmentApproval ?? "none";
-  mcpUiNode("mcp-access-revision").textContent = "revision=" + mcpUi.revision;
-  mcpUiNode("mcp-access-revoke").disabled = !grant;
+  $("mcp-access-actors").value = grant ? grant.actors.join("\n") : mcpUiSelection().scope.startsWith("private:") ? mcpUiSelection().scope.slice(8) : "";
+  $("mcp-access-resources").value = grant ? grant.resourceAllow.join("\n") : "";
+  $("mcp-access-environments").value = grant?.environments?.join("\n") ?? "";
+  $("mcp-access-tool-approval").value = grant?.toolApproval ?? "none";
+  $("mcp-access-environment-approval").value = grant?.environmentApproval ?? "none";
+  $("mcp-access-revision").textContent = "revision=" + mcpUi.revision;
+  $("mcp-access-revoke").disabled = !grant;
   const expiry = grant && grant.expiresAt ? new Date(grant.expiresAt) : null;
-  mcpUiNode("mcp-access-expires").value = expiry ? new Date(expiry.getTime() - expiry.getTimezoneOffset() * 60000).toISOString().slice(0, 16) : "";
+  $("mcp-access-expires").value = expiry ? new Date(expiry.getTime() - expiry.getTimezoneOffset() * 60000).toISOString().slice(0, 16) : "";
   mcpUiTools(grant);
 }
 export function mcpUiApprovals() {
-  const list = mcpUiNode("mcp-approvals-list"); list.replaceChildren();
-  const rows = mcpUi.approvals.filter(row => !mcpUiNode("mcp-approvals-pending").checked || row.status === "pending");
+  const list = $("mcp-approvals-list"); list.replaceChildren();
+  const rows = mcpUi.approvals.filter(row => !$("mcp-approvals-pending").checked || row.status === "pending");
   for (const row of rows) {
     const exact = el("details", {}, [el("summary", { text: "查看固定参数与调用摘要" }),
       el("div", { className: "mono small", text: "operation=" + row.operation_id + " · contract=" + row.contract }),
@@ -65,19 +64,19 @@ export function mcpUiApprovals() {
       row.result_json ? el("details", {}, [el("summary", { text: "查看执行回执" }), el("pre", { className: "profile-text mono", text: mcpUiPretty(row.result_json) })]) : null,
     ]));
   }
-  if (!rows.length) list.append(el("div", { className: "muted", text: mcpUiNode("mcp-approvals-pending").checked ? "当前没有待审批调用。" : "当前没有调用审批记录。" }));
-  paginateChildren(list,{key:"mcp-approvals:"+mcpUiNode("mcp-approvals-pending").checked});
+  if (!rows.length) list.append(el("div", { className: "muted", text: $("mcp-approvals-pending").checked ? "当前没有待审批调用。" : "当前没有调用审批记录。" }));
+  paginateChildren(list,{key:"mcp-approvals:"+$("mcp-approvals-pending").checked});
 }
 let loadedScope="";
 export async function mcpUiLoad() {
   if (!readToken()) return;
   const version = ++mcpUi.version; mcpUi.loaded = false; mcpUi.approvals=[]; mcpUiApprovals();
   const scope=mcpUiSelection().scope;
-  if(scope!==loadedScope){loadedScope=scope;mcpUiNode("mcp-approval-result").replaceChildren();mcpUiNode("mcp-approval-result").hidden=true;}
+  if(scope!==loadedScope){loadedScope=scope;$("mcp-approval-result").replaceChildren();$("mcp-approval-result").hidden=true;}
   try {
     const data = await readApi(McpServersSchema,"GET", "/admin/mcp/servers");
     if (version !== mcpUi.version) return;
-    const select = mcpUiNode("mcp-access-server"), selected = select.value;
+    const select = $("mcp-access-server"), selected = select.value;
     mcpUiServers = data.servers.filter(row => row.server.enabled && row.server.id !== 'cua').map(({server}) => ({id:server.id, label:server.id, tools:server.tools.allow, readOnly:server.tools.readOnly??[], resourceAllow:server.resourceAllow, revision:server.access.revision}));
     select.replaceChildren(...mcpUiServers.map(server => el("option", {value:server.id,text:server.label,title:server.id})));
     if(mcpUiServers.some(server=>server.id===selected))select.value=selected;
@@ -89,14 +88,14 @@ export async function mcpUiLoad() {
     ]);
     if(version!==mcpUi.version)return;
     mcpUiGrant(access?.grant??null);mcpUi.loaded=editGrant;mcpUi.approvals=review.approvals;mcpUiApprovals();
-    if(!editGrant)mcpUiNode("mcp-access-note").textContent="此处仅查看审批；Cua 设备授权请在设备页管理。";
-    else if(access?.grant && access.grant.serverRevision!==mcpUiServers.find(s=>s.id===selection.server)?.revision)mcpUiNode("mcp-access-note").textContent="连接或凭据已更换，旧会话授权已失效；请核实并重新保存授权。";
+    if(!editGrant)$("mcp-access-note").textContent="此处仅查看审批；Cua 设备授权请在设备页管理。";
+    else if(access?.grant && access.grant.serverRevision!==mcpUiServers.find(s=>s.id===selection.server)?.revision)$("mcp-access-note").textContent="连接或凭据已更换，旧会话授权已失效；请核实并重新保存授权。";
   } catch (error) { fail(error); }
 }
 export async function mcpUiThreads() {
   if (!readToken()) return;
   try {
-    const overview = await readApi(McpThreadsSchema,"GET", "/admin/overview"), select = mcpUiNode("mcp-access-thread"), selected = select.value;
+    const overview = await readApi(McpThreadsSchema,"GET", "/admin/overview"), select = $("mcp-access-thread"), selected = select.value;
     select.replaceChildren(el("option", { value: "owner", text: "owner（默认私聊策略）" }));
     for (const thread of overview.threads || []) if (/^(?:group|private):[1-9][0-9]{0,19}$/.test(thread.key)) select.append(el("option", { value: thread.key, text: (thread.name ? thread.name + " · " : "") + thread.key }));
     if ([...select.options].some(option => option.value === selected)) select.value = selected;
@@ -106,20 +105,20 @@ export async function mcpUiThreads() {
 export async function mcpUiSave(revoke:boolean, button:HTMLButtonElement) {
   const selection = mcpUiSelection(); if (selection.scope === "owner") return;
   if (!mcpUi.loaded) { show("请先刷新当前线程的授权。", "error"); return; }
-  const actors = mcpUiLines(mcpUiNode("mcp-access-actors").value);
+  const actors = mcpUiLines($("mcp-access-actors").value);
   if (!revoke && !actors.length) { show("请明确填写允许成员；* 表示全部成员。", "error"); return; }
-  const rawExpiry = mcpUiNode("mcp-access-expires").value;
+  const rawExpiry = $("mcp-access-expires").value;
   const expiresAt = rawExpiry ? new Date(rawExpiry).getTime() : null;
   if (!revoke && expiresAt !== null && (!Number.isFinite(expiresAt) || expiresAt <= Date.now())) { show("请选择未来的授权到期时间。", "error"); return; }
-  const toolApproval = mcpUiNode("mcp-access-tool-approval").value;
+  const toolApproval = $("mcp-access-tool-approval").value;
   if (toolApproval !== "required" && toolApproval !== "none") throw new Error("无效的工具审批设置");
-  const environmentApproval = mcpUiNode("mcp-access-environment-approval").value;
+  const environmentApproval = $("mcp-access-environment-approval").value;
   if (environmentApproval !== "required" && environmentApproval !== "none") throw new Error("无效的环境审批设置");
-  const environmentFields = mcpUiNode("mcp-access-environment-fields").hidden ? {} : {
-    environments: revoke ? [] : mcpUiLines(mcpUiNode("mcp-access-environments").value), environmentApproval,
+  const environmentFields = $("mcp-access-environment-fields").hidden ? {} : {
+    environments: revoke ? [] : mcpUiLines($("mcp-access-environments").value), environmentApproval,
   };
-  const input = { ...environmentFields, ...(revoke ? {} : { toolApproval }), tools: revoke ? [] : listInputs(mcpUiNode("mcp-access-tools"),"input:checked").map(node => node.value),
-    resourceAllow: revoke ? [] : mcpUiLines(mcpUiNode("mcp-access-resources").value), actors: actors.length ? actors : ["*"], expiresAt: revoke ? null : expiresAt };
+  const input = { ...environmentFields, ...(revoke ? {} : { toolApproval }), tools: revoke ? [] : listInputs($("mcp-access-tools"),"input:checked").map(node => node.value),
+    resourceAllow: revoke ? [] : mcpUiLines($("mcp-access-resources").value), actors: actors.length ? actors : ["*"], expiresAt: revoke ? null : expiresAt };
   button.disabled = true;
   try {
     await api("PUT", "/admin/mcp/access" + mcpUiQuery(selection), { server: selection.server, expected: mcpUi.revision, input });
@@ -134,7 +133,7 @@ export async function mcpUiDecide(row:McpApproval, decision:"approve"|"reject", 
   try {
     const result = await readApi(McpDecisionSchema,"POST", "/admin/mcp/approvals/" + encodeURIComponent(row.id) + "/" + decision + "?scope=" + encodeURIComponent(row.scope));
     if(version!==mcpUi.version || row.scope!==mcpUiSelection().scope)return;
-    const target = mcpUiNode("mcp-approval-result"); target.hidden = false;
+    const target = $("mcp-approval-result"); target.hidden = false;
     target.replaceChildren(el("strong", { text: decision === "approve" ? "审批执行结果" : "已拒绝调用" }),
       el("pre", { className: "profile-text mono", text: result.result ? mcpUiResult(result.result) : JSON.stringify(result, null, 2) }));
     show(decision === "approve" ? "审批已处理；结果显示在本面板，不另发 QQ 通知。" : "已拒绝，原调用不会执行。", "info");
@@ -143,17 +142,17 @@ export async function mcpUiDecide(row:McpApproval, decision:"approve"|"reject", 
 }
 
 export function initMcp() {
-  mcpUiNode("mcp-access-threads").addEventListener("click", mcpUiThreads);
-  mcpUiNode("mcp-access-refresh").addEventListener("click", mcpUiLoad);
-  mcpUiNode("mcp-access-thread").addEventListener("change", mcpUiLoad);
-  mcpUiNode("mcp-access-server").addEventListener("change", mcpUiLoad);
-  mcpUiNode("mcp-approvals-pending").addEventListener("change", mcpUiApprovals);
-  mcpUiNode("mcp-access-save").addEventListener("click", () => mcpUiSave(false, mcpUiNode("mcp-access-save")));
-  mcpUiNode("mcp-access-revoke").addEventListener("click", () => mcpUiSave(true, mcpUiNode("mcp-access-revoke")));
+  $("mcp-access-threads").addEventListener("click", mcpUiThreads);
+  $("mcp-access-refresh").addEventListener("click", mcpUiLoad);
+  $("mcp-access-thread").addEventListener("change", mcpUiLoad);
+  $("mcp-access-server").addEventListener("change", mcpUiLoad);
+  $("mcp-approvals-pending").addEventListener("change", mcpUiApprovals);
+  $("mcp-access-save").addEventListener("click", () => mcpUiSave(false, $("mcp-access-save")));
+  $("mcp-access-revoke").addEventListener("click", () => mcpUiSave(true, $("mcp-access-revoke")));
   document.addEventListener("joule-logout", () => {
     loadedScope = "";
-    mcpUiNode("mcp-approval-result").replaceChildren();
-    mcpUiNode("mcp-approval-result").hidden = true;
+    $("mcp-approval-result").replaceChildren();
+    $("mcp-approval-result").hidden = true;
   });
   mcpUiGrant(null);
 }

@@ -1,7 +1,7 @@
 import { Type } from "typebox";
 import { $, el } from "./dom";
-import { adminFetch, ApiError, readApi, readToken, writeToken } from "./api";
-import { bjTime, showLogin } from "./app";
+import { adminDownload, ApiError, readApi, readToken } from "./api";
+import { bjTime } from "./app";
 import { MailDetail, MailPage, MailSettings, MailSummary } from "../src/mail/model";
 
 const states: Record<string, string> = { received: "收件", sent: "已提交发送", preparing: "正在归档", unknown: "发送结果待核实", rejected: "发送被拒绝" };
@@ -31,14 +31,8 @@ function resetDraft() {
   $("mail-compose").open = false;
 }
 async function download(id: string) {
-  const token = readToken(), epoch = session;
-  if (!token) return;
-  const response = await adminFetch("/admin/mail/messages/" + id + "/raw");
-  if (response.status === 401) { writeToken(null); showLogin("口令无效或已失效，请重新输入"); return; }
-  if (!response.ok) throw new Error("download_failed");
-  const url = URL.createObjectURL(await response.blob());
-  if (epoch === session) el("a", { href: url, download: id + ".eml" }).click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  const epoch = session;
+  await adminDownload("/admin/mail/messages/" + id + "/raw", id + ".eml", () => epoch === session);
 }
 async function detail(id: string) {
   const version = ++detailVersion;

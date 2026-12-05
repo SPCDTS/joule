@@ -79,7 +79,7 @@ async function enable(instance:EventsDO,ids=[456,789]){
 describe("production GitHub App HTTP and EventsDO integration",()=>{
  it("requires admin, binds PKCE to browser, expires and consumes state, and keeps callback URL inert",async()=>{
   mockGitHub();await harness(async(e,_i,ctx)=>{
-   expect((await worker.fetch(new Request("https://test/admin/github/connections"),e)).status).toBe(401);
+   expect((await worker.fetch(new Request("https://test/admin/event-sources"),e)).status).toBe(401);
    const start=await (await admin(e,"connect/start",{browser})).json() as {url:string};
    const state=new URL(start.url).searchParams.get("state");
    expect((await admin(e,"connect/complete",{browser:"b".repeat(64),state,code:"code7"})).status).toBe(400);

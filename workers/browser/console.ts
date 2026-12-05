@@ -1,9 +1,9 @@
 import { ensureChat, ensureExecutions, ensureSessions, prefetchView, scheduleIdlePrefetch } from "./lazy";
 import { runtimeHooks } from "./console-hooks";
 import * as C from "./request-contracts";
-import { adminFetch, readApi } from "./api";
-import { input } from "./dom";
-import { $, ApiError, api, bjTime, duration, el, fail, pill, readToken, showLogin, state, time, writeToken } from "./app";
+import { adminDownload, readApi } from "./api";
+import { input, svgEl } from "./dom";
+import { $, ApiError, api, bjTime, duration, el, fail, pill, readToken, state, threadLabel, time } from "./app";
 import { listPages } from "./pagination";
 import { isLiveConnected, startLive, stopLive } from "./live";
 import { loadManagement, managementPages, showManagement } from "./management";
@@ -13,12 +13,12 @@ export interface ConsoleState {
   chat: C.ChatTarget; chatVersion: number; fingerprint: string; timer: number | undefined; resizeTimer?: number; sending: boolean; epoch: number;
   pending: Static<typeof C.PendingChat> | null; chatActive: boolean; requestActive: boolean; chatLoading: boolean; chatPendingReload: boolean;
   messages: Map<string, C.ChatMessage>; progress: Map<string, C.TurnProgress>;
-  chatAfter: number | null; chatRevision?:number; detailId: string | null;
+  chatAfter: number | null; chatRevision?:number;
   chart?: { u: C.Usage; since: number; until: number }; awaitingInput?: string | null; locateTurn?: string | null;
 }
 export const cs: ConsoleState = { view:"usage", until:Date.now(), requestVersion:0, detailVersion:0,
   chat:{kind:"thread",thread:"owner"}, chatVersion:0, fingerprint:"", timer:undefined, sending:false, epoch:0, pending:null,
-  chatActive:false,requestActive:false,chatLoading:false,chatPendingReload:false,messages:new Map(),progress:new Map(),chatAfter:null,detailId:null };
+  chatActive:false,requestActive:false,chatLoading:false,chatPendingReload:false,messages:new Map(),progress:new Map(),chatAfter:null };
 export const nf = (n: unknown) => typeof n === "number" ? n.toLocaleString("zh-CN") : "—";
 export const compact = (n: number) => n>=1e6?(n/1e6).toFixed(1)+"M":n>=1000?(n/1000).toFixed(1)+"k":nf(n);
 export const statuses: Record<string, string>={running:"进行中",done:"完成",error:"错误",aborted:"已取消",interrupted:"采集未完成",queued:"排队 / 执行中",failed:"失败"};
@@ -39,14 +39,14 @@ export function scheduleUsagePoll() {
 
 export function renderConsoleThreads(){
   const threads=state.overview&&state.overview.threads||[{key:"owner",name:"主人会话"}];
-  choices("req-thread",threads.map(t=>({key:t.key,name:t.name||(t.key==="owner"?"主人会话":t.key)})),"全部会话");
+  choices("req-thread",threads.map(t=>({key:t.key,name:t.name||threadLabel(t.key)})),"全部会话");
   const list=$("known-threads-list");
   list.replaceChildren(...threads.map(t=>el("option",{value:t.key,text:t.name?`${t.name} (${t.key})`:t.key})));
   if (cs.view === "chat") runtimeHooks.renderChatNavigation?.(threads);
 }
 const chatDrafts=new Map<string,string>();
 export function renderChatHeader(){
-  const target=cs.chat,child=target.kind==="subagent",name=state.overview?.threads.find(t=>t.key===target.thread)?.name||(target.thread==="owner"?"主人会话":target.thread);
+  const target=cs.chat,child=target.kind==="subagent",name=threadLabel(target.thread);
   $("chat-title").textContent=child?(target.summary||"子 agent "+target.id.slice(0,6)):name;
   $("chat-subtitle").textContent=child?name+" / 子 agent "+target.id.slice(0,6)+" · 只读会话":"共享上下文 · 网页发言只回复网页";
   $("chat-form").hidden = child;
@@ -97,7 +97,7 @@ export function consoleView(view: string, subtab?: string){
   $("view-requests").hidden=view!=="usage";$("usage-summary").hidden=view!=="usage";$("view-chat").hidden=view!=="chat";
   $("view-executions").hidden=view!=="executions";
   if(view==="executions") void ensureExecutions().then(() => cs.view === "executions" ? runtimeHooks.loadExecutions?.() : undefined).catch(fail);
-  showManagement(view, subtab);$("requests-heading").textContent="用量总览";
+  showManagement(view, subtab);
   if(view==="chat"){
     if(!$("chat-messages").childElementCount)$("chat-messages").replaceChildren(el("div",{className:"empty-state",text:"正在载入对话…"}));
     void ensureChat().then(() => {
@@ -193,26 +193,21 @@ export async function loadUsage(){
     scheduleIdlePrefetch();
   }catch(error){if(version===cs.requestVersion){cs.requestActive=false;$("request-state").textContent="数据载入失败，请刷新重试";}throw error;}finally{if(version===cs.requestVersion)scheduleUsagePoll();}
 }
-export function refreshConsole(){if(cs.view==="usage"&&cs.requestActive&&!document.hidden){cs.until=Date.now();loadUsage().catch(fail);}}
 export function refreshUsage(){cs.until=Date.now();loadUsage().catch(fail);}
-export function sv<K extends keyof SVGElementTagNameMap>(name: K, attrs: Record<string, string | number | null | undefined> = {}, text?: string){
-  const node=document.createElementNS("http://www.w3.org/2000/svg",name);
-  for(const [k,v] of Object.entries(attrs||{}))node.setAttribute(k,String(v));if(text!==undefined)node.textContent=text;return node;
-}
 export function drawTokens(u: C.Usage, since: number, until: number){
   const svg=$("token-chart");svg.replaceChildren();cs.chart={u,since,until};
   const map=new Map(u.series.map(x=>[x.at,x])),bins=[],step=u.bucket;
   for(let at=Math.floor((since+28800000)/step)*step-28800000;at<=until;at+=step)bins.push(map.get(at)||{at,inputTokens:0,outputTokens:0});
   const max=Math.max(3,...bins.map(x=>x.inputTokens+x.outputTokens)),left=48,top=12,width=Math.max(230,svg.clientWidth-64),height=160;
   svg.setAttribute("viewBox","0 0 "+(width+64)+" 210");
-  for(let i=0;i<4;i++){const y=top+height-height*i/3;svg.append(sv("line",{x1:left,x2:left+width,y1:y,y2:y,stroke:"var(--border)"}),sv("text",{x:left-9,y:y+4,"text-anchor":"end"},compact(Math.round(max*i/3))));}
+  for(let i=0;i<4;i++){const y=top+height-height*i/3;svg.append(svgEl("line",{x1:left,x2:left+width,y1:y,y2:y,stroke:"var(--border)"}),svgEl("text",{x:left-9,y:y+4,"text-anchor":"end"},compact(Math.round(max*i/3))));}
   const cell=width/bins.length,bw=Math.max(2,Math.min(23,cell*.65));
   bins.forEach((b,i)=>{
-    const x=left+i*cell+(cell-bw)/2,ih=b.inputTokens/max*height,rawOh=b.outputTokens/max*height,oh=b.outputTokens>0?Math.max(3,rawOh):0,oy=Math.max(top,top+height-ih-oh),g=sv("g",{});
-    g.append(sv("title",{},bjTime(b.at)+" 输入 "+nf(b.inputTokens)+" / 输出 "+nf(b.outputTokens)),sv("rect",{x,y:top+height-ih,width:bw,height:ih,fill:"var(--chart-input)",rx:2}),sv("rect",{x,y:oy,width:bw,height:oh,fill:"var(--chart-output)",rx:2}));svg.append(g);
-    if(i%Math.max(1,Math.ceil(bins.length/(width<400?3:6)))===0)svg.append(sv("text",{x:x+bw/2,y:199,"text-anchor":"middle"},step===3600000?bjTime(b.at).slice(-5):bjTime(b.at).slice(0,5)));
+    const x=left+i*cell+(cell-bw)/2,ih=b.inputTokens/max*height,rawOh=b.outputTokens/max*height,oh=b.outputTokens>0?Math.max(3,rawOh):0,oy=Math.max(top,top+height-ih-oh),g=svgEl("g",{});
+    g.append(svgEl("title",{},bjTime(b.at)+" 输入 "+nf(b.inputTokens)+" / 输出 "+nf(b.outputTokens)),svgEl("rect",{x,y:top+height-ih,width:bw,height:ih,fill:"var(--chart-input)",rx:2}),svgEl("rect",{x,y:oy,width:bw,height:oh,fill:"var(--chart-output)",rx:2}));svg.append(g);
+    if(i%Math.max(1,Math.ceil(bins.length/(width<400?3:6)))===0)svg.append(svgEl("text",{x:x+bw/2,y:199,"text-anchor":"middle"},step===3600000?bjTime(b.at).slice(-5):bjTime(b.at).slice(0,5)));
   });
-  if(!u.summary.measured)svg.append(sv("text",{x:left+width/2,y:85,"text-anchor":"middle"},"暂无已返回的 token 用量"));
+  if(!u.summary.measured)svg.append(svgEl("text",{x:left+width/2,y:85,"text-anchor":"middle"},"暂无已返回的 token 用量"));
   $("chart-note").textContent="北京时间 · "+(step===3600000?"每小时":"每天")+"汇总 · "+(u.summary.requests-u.summary.measured)+" 条请求未返回用量";
 }
 export const pendingKey=()=>"joule:web-pending:"+cs.chat.thread;
@@ -223,11 +218,7 @@ export function restorePending(){
 }
 export async function downloadAsset(ref: C.Asset){
   try{
-    if(!readToken()){showLogin("");throw new ApiError(401,null);}
-    const response=await adminFetch("/media/assets/"+encodeURIComponent(ref.scope)+"/"+encodeURIComponent(ref.id));
-    if(response.status===401){writeToken(null);showLogin("口令无效或已失效，请重新输入");throw new ApiError(401,null);}
-    if(!response.ok)throw new ApiError(response.status,{});const url=URL.createObjectURL(await response.blob()),a=document.createElement("a");
-    a.href=url;a.download=ref.name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+    await adminDownload("/media/assets/"+encodeURIComponent(ref.scope)+"/"+encodeURIComponent(ref.id),ref.name);
   }catch(error){fail(error);}
 }
 export async function sendChat(event: Event){

@@ -29,7 +29,7 @@ Worker Secrets（通过 `wrangler secret put` 写入，不入库不落日志）�
 3. 服务端按**用户可访问仓库 ∩ App 安装仓库的稳定数字 ID** 取交集（仓库名仅显示与构造链接，不授权）。
 4. 勾选 `installationId + repositoryId` 与事件规则，取消暂停并保存（列表每页 10 条，保留打开草稿与 CAS 冲突）。默认不监听任何仓库。
 
-管理 API（均要求 Bearer `ADMIN_TOKEN`）：`GET /admin/github/connections`、`POST /admin/github/connect/{start,complete,sync,disconnect}`、`PUT /admin/github/config`、`GET /admin/github/capabilities`、`POST /admin/github/capabilities/refresh`、`GET /admin/github/receipts/:id`。
+管理 API（均要求 Bearer `ADMIN_TOKEN`）：`POST /admin/github/connect/{start,complete,sync,disconnect}`、`PUT /admin/github/config`、`POST /admin/github/capabilities/refresh`、`GET /admin/github/receipts/:id`。
 
 ## 2. 四层安全边界与长期授权
 

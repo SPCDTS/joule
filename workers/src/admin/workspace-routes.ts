@@ -23,7 +23,6 @@ export function workspaceRoutes(deps: { forThread(thread: string, context: Admin
     try { return await route.handle(c); }
     catch (error) {
       const code = error instanceof Error && /^[a-z_]{1,80}$/.test(error.message) ? error.message : "workspace_error";
-      if (/denied|owner|forbidden/.test(code)) return json({ error: code }, 403);
       if (code === "not_found") return json({ error: code }, 404);
       if (code === "sandbox_unavailable") return json({ error: code }, 503);
       if (CLIENT_ERROR_CODES.has(code)) return json({ error: code }, 400);

@@ -1,5 +1,5 @@
 import { runtimeHooks } from "./console-hooks";
-import { $, el, fail, notice, state, time } from "./app";
+import { $, el, fail, notice, state, threadLabel, time } from "./app";
 import { input, pill } from "./dom";
 import { api, ApiError, readApi } from "./api";
 import { Type, type Static } from "typebox";
@@ -17,7 +17,7 @@ const ConsolidateResult = Type.Object({ status: Type.String(), profile: Type.Opt
 export const mm = { page: 1, key: "", total: 0, version: 0, loadVersion: 0 };
 const drafts = new Map<string, { text: string; revision: string }>();
 let sessionVersion = 0, editing: { ns: string; revision: string } | null = null;
-const query = (ns: string) => "?ns=" + encodeURIComponent(ns), humanScope = (ns: string) => state.overview?.threads.find(t => t.key === ns)?.name || (ns === "owner" ? "主人会话" : ns), dateText = (v: number | null | undefined) => v == null ? "未设置" : time(v * 1000);
+const query = (ns: string) => "?ns=" + encodeURIComponent(ns), humanScope = threadLabel, dateText = (v: number | null | undefined) => v == null ? "未设置" : time(v * 1000);
 function validity(row: Row) {
   if (row.status !== "active") return statuses[row.status] || row.status;
   if (row.kind === "commitment" && row.done_at != null) return "已完成";
@@ -35,7 +35,7 @@ function profileEdit(enabled: boolean) {
 }
 export function resetMemory() {
   sessionVersion++; profileEdit(false); mm.loadVersion++; mm.version++; mm.key = ""; drafts.clear();
-  $("profile-edit").value = ""; $("profile-text").textContent = ""; $("profile-preview").textContent = ""; $("profile-disclosure").open = false; $("memory-detail").close(); state.memoryView = null; state.profile = null;
+  $("profile-edit").value = ""; $("profile-text").textContent = ""; $("profile-preview").textContent = ""; $("profile-disclosure").open = false; $("memory-detail").close(); state.profile = null;
 }
 async function actRow(ns: string, method: string, path: string, data: unknown, done: string) {
   try { await api(method, path + query(ns), data); notice(done); if (ns === state.memoryNs) await loadMemory(); } catch (e) { fail(e); }
@@ -50,7 +50,7 @@ export async function loadMemory() {
   try {
     const list = await readApi(C.MemoryList, "GET", "/admin/memory/list?" + p);
     if (version !== mm.loadVersion || ns !== state.memoryNs) return;
-    mm.total = list.total; state.memoryView = { profile: list.profile, memories: list.items }; state.profile = list.profile;
+    mm.total = list.total; state.profile = list.profile;
     $("mem-meta").textContent = "共 " + list.total + " 条"; $("mem-page").textContent = "第 " + page + " 页 · 共 " + list.total + " 条";
     $("mem-prev").disabled = page <= 1; $("mem-next").disabled = page * ADMIN_PAGE_SIZE >= list.total; $("profile-toggle").disabled = false;
     $("profile-meta").textContent = list.profile.text ? "每轮使用 · " + new TextEncoder().encode(list.profile.text).byteLength + " / 4096 字节" : "未创建";

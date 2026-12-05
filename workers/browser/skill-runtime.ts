@@ -1,4 +1,4 @@
-import { $, el, fail, pill, readToken, show, time } from "./app";
+import { $, bytes, el, fail, pill, readToken, show, time } from "./app";
 import { readApi } from "./api";
 import {
   SkillRuntimeClearedSchema,
@@ -8,12 +8,6 @@ import {
 } from "./integration-contracts";
 
 let loadingVersion = 0;
-
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MiB`;
-}
 
 function renderSkillCard(
   item: SkillRuntimeOverview["skills"][number],
@@ -53,7 +47,7 @@ function renderSkillCard(
       ? el("details", {}, [
           el("summary", { text: `查看已加密状态文件（${item.state.fileCount} 个）` }),
           el("ul", { className: "stack flat-stack" }, item.state.files.map(file =>
-            el("li", { className: "mono small", text: `${file.path} (${formatBytes(file.bytes)})` }),
+            el("li", { className: "mono small", text: `${file.path} (${bytes(file.bytes)})` }),
           )),
         ])
       : el("div", { className: "muted small", text: "尚无已保存的登录态文件。" });
@@ -61,7 +55,7 @@ function renderSkillCard(
       el("div", { className: "row" }, [
         el("span", {
           className: "small",
-          text: `加密登录态：${item.state.fileCount} 个文件 · ${formatBytes(item.state.totalBytes)}${item.state.updatedAt ? " · 更新于 " + time(item.state.updatedAt) : ""}`,
+          text: `加密登录态：${item.state.fileCount} 个文件 · ${bytes(item.state.totalBytes)}${item.state.updatedAt ? " · 更新于 " + time(item.state.updatedAt) : ""}`,
         }),
         el("div", { className: "grow" }),
         clearBtn,
@@ -177,7 +171,7 @@ function renderSkillCard(
 }
 
 export async function loadSkillRuntime(): Promise<void> {
-  if (!readToken() || !$("skill-runtime-list")) return;
+  if (!readToken()) return;
   const version = ++loadingVersion;
   try {
     const data = await readApi(SkillRuntimeOverviewSchema, "GET", "/admin/skill-runtime");

@@ -30,9 +30,8 @@ export type WorkspaceOperation = { kind: "exec"; command: string; cwd?: string; 
   | { kind: "read"; path: string; offset?: number; limit?: number }
   | { kind: "write"; path: string; text: string }
   | { kind: "writeBytes"; path: string; data: Uint8Array }
-  | { kind: "mkdir" | "remove"; path: string }
   | { kind: "edit"; path: string; edits: FileEdit[] };
-type WorkspaceOperationResult = ExecResult | ReadResult | { bytes: number } | { replaced: number } | { done: true };
+type WorkspaceOperationResult = ExecResult | ReadResult | { bytes: number } | { replaced: number };
 export type WorkspaceRunResult = { status: "committed"; result: WorkspaceOperationResult }
   | { status: "unknown"; operationId: string }
   | { status: "failed"; error: string; issues?: unknown };
@@ -358,8 +357,6 @@ export class WorkspaceManager {
       case "read": return this.deps.runtime.readFile(operation.path, { offset: operation.offset, limit: operation.limit });
       case "write": return this.deps.runtime.writeFile(operation.path, operation.text);
       case "writeBytes": return this.deps.runtime.writeFile(operation.path, operation.data);
-      case "mkdir": await this.deps.runtime.mkdir(operation.path); return { done: true };
-      case "remove": await this.deps.runtime.remove(operation.path); return { done: true };
       case "edit": return this.deps.runtime.editFile(operation.path, operation.edits);
       default: { const exhaustive: never = operation; throw new Error(`invalid_operation:${exhaustive}`); }
     }
@@ -475,10 +472,6 @@ export class WorkspaceManager {
       if (!this.deps.runtime.readSkillDir) throw new Error("sandbox_unavailable");
       return this.deps.runtime.readSkillDir(sandboxPath(path));
     });
-  }
-
-  list(path: string): ReturnType<SandboxClient["list"]> {
-    return this.serial(async () => { await this.ensureRuntime(); return this.deps.runtime.list(path); });
   }
 
   resetRuntime(): Promise<{ reset: boolean }> {

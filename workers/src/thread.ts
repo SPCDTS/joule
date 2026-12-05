@@ -4,12 +4,11 @@ import { McpAdmin } from "./mcp/admin";
 import { openThreadRuntime, applyToolProfile, type Runtime } from "./thread/runtime";
 import { isWeb, isWebAdmin, profileOf, targetOf, type InboundRow, type ToolProfile } from "./thread/model";
 import { sandboxFailure, sandboxPath, SCRATCH_ROOT } from "./sandbox/client";
-import { fileKey } from "./sandbox/object-files";
+import { fileKey, persistentFileKey } from "./sandbox/object-files";
 import type { WorkspaceOperation } from "./sandbox/workspace";
 import { decodeFileRead } from "./sandbox/read";
 import { ProjectionPublisher, observeWrites } from "./requests/projection";
 import { MCP_POLICY_SCHEMA } from "./mcp/policy";
-import { createWorkspaceAdminApi, type WorkspaceAdminApi } from "./sandbox/admin";
 import type { Delivery, DeliverySource } from "./delivery";
 import { MediaRepository, gcMediaTickets, type AssetRef } from "./media/repository";
 import { type McpAuthority, type McpToolSelection } from "./mcp/access";
@@ -1951,15 +1950,16 @@ export class ThreadDO extends DurableObject<Env> {
 
 
 
-  private async workspaceAdmin(thread: string): Promise<WorkspaceAdminApi> {
+  async workspaceResetRuntime(thread: string): Promise<{ reset: boolean }> {
     await this.initialize(); await this.bindNamespace(thread);
-    return createWorkspaceAdminApi({
-      authorize: async () => {},
-      sandbox: () => this.env.SANDBOX.getByName(thread),
-    });
+    return this.env.SANDBOX.getByName(thread).resetRuntime();
   }
-  async workspaceResetRuntime(thread: string) { return (await this.workspaceAdmin(thread)).resetRuntime(); }
-  async workspaceDeleteObject(thread: string, key: string) { return (await this.workspaceAdmin(thread)).remove({ key }); }
+  async workspaceDeleteObject(thread: string, key: string): Promise<{ deleted: true; key: string }> {
+    await this.initialize(); await this.bindNamespace(thread);
+    const normalized = persistentFileKey(key);
+    await this.env.SANDBOX.getByName(thread).deleteObject(normalized);
+    return { deleted: true, key: normalized };
+  }
 
   private async collectAssets():Promise<void>{
     const ns=await this.namespace();

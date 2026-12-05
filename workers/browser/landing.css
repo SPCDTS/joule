@@ -8,7 +8,6 @@
   --faint: #7d7c73;
   --line: rgba(21, 21, 20, 0.14);
   --line-strong: rgba(21, 21, 20, 0.24);
-  --soft: rgba(21, 21, 20, 0.045);
   --accent: #0d7148;
   --accent-soft: rgba(13, 113, 72, 0.1);
   --joule: #d9381e;
@@ -16,7 +15,6 @@
   --loop-in: #0284c7;
   --loop-exec: #7c3aed;
   --loop-tool: #db2777;
-  --on-ink: #f3f2ec;
   --panel-bg: #faf9f5;
 
   --sans: -apple-system, BlinkMacSystemFont, "Geist", "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", "Microsoft YaHei", sans-serif;
@@ -34,7 +32,6 @@ body.dark {
   --faint: #686872;
   --line: rgba(255, 255, 255, 0.09);
   --line-strong: rgba(255, 255, 255, 0.16);
-  --soft: rgba(255, 255, 255, 0.045);
   --accent: #6fe0a0;
   --accent-soft: rgba(111, 224, 160, 0.12);
   --joule: #ff5a36;
@@ -42,7 +39,6 @@ body.dark {
   --loop-in: #38bdf8;
   --loop-exec: #a78bfa;
   --loop-tool: #fb7185;
-  --on-ink: #09090b;
   --panel-bg: #111114;
 }
 
@@ -352,10 +348,6 @@ pre.banner {
   color: var(--ink);
 }
 
-.chap-title .dim {
-  color: var(--muted);
-}
-
 .chap-note {
   margin: 12px 0 0;
   font-size: 14.5px;
@@ -410,12 +402,6 @@ pre.banner {
   opacity: 0.85;
 }
 
-.dep-divider {
-  stroke: var(--line-strong);
-  stroke-width: 1;
-  stroke-dasharray: 4 4;
-}
-
 .dep-kicker {
   fill: var(--faint);
   font-size: 10.5px;
@@ -438,13 +424,6 @@ pre.banner {
   stroke: var(--bg);
   stroke-width: 5px;
   stroke-linejoin: round;
-}
-
-.dep-provider {
-  fill: var(--muted);
-  font-size: 12.5px;
-  font-weight: 500;
-  font-family: var(--sans);
 }
 
 .dep-internal-edge {
@@ -664,10 +643,6 @@ pre.banner {
   color: var(--muted);
 }
 
-.usage-strip-foot {
-  color: var(--faint);
-}
-
 .usage-strip-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -699,12 +674,6 @@ pre.banner {
   letter-spacing: -0.02em;
 }
 
-.usage-cap {
-  font-size: 12px;
-  font-weight: 400;
-  color: var(--muted);
-}
-
 .usage-meta {
   margin-top: 4px;
   font-family: var(--mono);
@@ -719,7 +688,6 @@ pre.banner {
   --amber-soft: rgba(180, 83, 9, 0.11);
   --danger: #dc2626;
   --danger-soft: rgba(220, 38, 38, 0.08);
-  --shadow: rgba(21, 21, 20, 0.12);
 }
 
 body.dark #memory-svg {
@@ -727,7 +695,6 @@ body.dark #memory-svg {
   --amber-soft: rgba(251, 191, 36, 0.13);
   --danger: #f87171;
   --danger-soft: rgba(248, 113, 113, 0.13);
-  --shadow: rgba(0, 0, 0, 0.55);
 }
 
 #memory-svg .t-sans { font-family: var(--sans); font-size: 12.5px; }
@@ -740,15 +707,6 @@ body.dark #memory-svg {
   stroke: var(--bg);
   stroke-width: 5px;
   stroke-linejoin: round;
-}
-
-@keyframes pulseFlow {
-  to { stroke-dashoffset: -20; }
-}
-
-.dep-wire-flow {
-  stroke-dasharray: 5 5;
-  animation: pulseFlow 1.8s linear infinite;
 }
 
 /* Chapter 05: Context Engineering Telemetry Blueprint */
@@ -1099,17 +1057,6 @@ body.dark #memory-svg {
   stroke: color-mix(in srgb, var(--loop-exec) 48%, transparent);
   stroke-width: 1;
 }
-.per-seg-joule {
-  fill: color-mix(in srgb, var(--joule) 12%, var(--panel-bg));
-  stroke: color-mix(in srgb, var(--joule) 46%, transparent);
-  stroke-width: 1;
-}
-.per-tomb-pill {
-  fill: var(--panel-bg);
-  stroke: color-mix(in srgb, var(--amber) 62%, transparent);
-  stroke-width: 1.1;
-  stroke-dasharray: 3 2;
-}
 
 /* Strip 04: Zero-Wakeup Telemetry */
 .ctx-telemetry {
@@ -1207,9 +1154,6 @@ footer.foot {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .dep-wire-flow {
-    animation: none !important;
-  }
   .deploy-svg .loop-dot,
   .ctx-svg .loop-dot {
     display: none;

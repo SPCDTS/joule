@@ -1,6 +1,5 @@
 import { ToolSummary, TurnProgress } from "../src/requests/tool-types";
 export { StepItem, ToolSummary, TurnProgress } from "../src/requests/tool-types";
-export type { StepStatus } from "../src/requests/tool-types";
 import { ContextMetrics } from "../src/requests/context-types";
 import { Type, type Static } from "typebox";
 

@@ -710,9 +710,8 @@ test("管理台接入 Health Dock、诊断日志、告警 Ack/Resolve、用量�
       'export { initAccess, loadAccessAlerts, loadDiagLogs } from "./browser/access.ts";',
       'export { initConsole, loadUsage, cs } from "./browser/console.ts";',
       'export { initManagement } from "./browser/management.ts";',
-      'export { initTrace, loadChat, resetChatTrace } from "./browser/trace.ts";',
+      'export { loadChat, resetChatTrace } from "./browser/trace.ts";',
       'export { initLive } from "./browser/live.ts";',
-      'export { initTopology } from "./browser/topology.ts";',
     ].join("\n"),
   });
 
@@ -783,9 +782,7 @@ test("管理台接入 Health Dock、诊断日志、告警 Ack/Resolve、用量�
   mod.initConsole();
   mod.initManagement();
   mod.initAccess();
-  mod.initTrace();
   mod.initLive();
-  mod.initTopology();
 
   // Health Dock + renderOverview 不覆写 + Usage metrics + >5 模型折叠
   await mod.loadHealth();
