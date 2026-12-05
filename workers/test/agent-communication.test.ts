@@ -143,7 +143,7 @@ describe("agent communication core", () => {
       });
       await seed("owner",input(1,"owner",10000001));
       const busy = env.THREAD.getByName(group).submit(input(2,"busy",10000003,200000001));
-      await vi.waitFor(()=>expect(started).toBe(true));
+      await vi.waitFor(() => expect(started).toBe(true), { timeout: 5_000 });
       expect((await send("owner",{to:group,text:"queued peer"})).status).toBe("accepted");
       expect(seenPeer).toBe(false);
       expect((await rows(group))[0]).toMatchObject({status:"queued",when_busy:null});

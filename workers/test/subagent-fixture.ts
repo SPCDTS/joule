@@ -95,6 +95,12 @@ export function admin(method: string, path: string, token: string | null = TOKEN
   return worker.fetch(new Request(`https://test${path}`, { method, headers: token === null ? {} : { Authorization: `Bearer ${token}` } }), { ...env, ADMIN_TOKEN: TOKEN });
 }
 
+export async function adminStatus(method: string, path: string, token: string | null = TOKEN): Promise<number> {
+  const response = await admin(method, path, token);
+  await response.text();
+  return response.status;
+}
+
 export async function seedPublishSkill(workspace = "owner") {
   const body = "---\nname: example\ndescription: 测试技能发布\n---\n读取 sources.md。";
   const sources = "中文来源说明";

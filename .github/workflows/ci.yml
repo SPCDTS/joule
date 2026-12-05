@@ -191,6 +191,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 12
     environment: vps
+    concurrency:
+      group: deploy-vps
+      cancel-in-progress: false
     permissions:
       contents: read
       actions: read
