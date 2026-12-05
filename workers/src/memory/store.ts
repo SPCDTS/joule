@@ -1,7 +1,7 @@
 import type { SqliteDatabase, SqliteExecutor, SqliteValue } from "@earendil-works/chord/sqlite";
 import { PROFILE_MAX_BYTES, type MemoryInput, type MemoryKind, type MemoryPatch, type MemoryRow, type MemoryStatus, type Profile } from "./types";
 import { rankMemoryCandidates, segmentQueryTokens } from "./search";
-import { containsSecret } from "./secrets";
+import { containsSecret } from "../shared/redact";
 import { sha256Hex } from "../shared/hash";
 
 export const MEMORY_SCHEMA = `

@@ -4,7 +4,7 @@ import { Check, Errors } from "typebox/value";
 import * as C from "../browser/contracts";
 import worker from "../src/index";
 import { ADMIN_CSRF_HEADER, ADMIN_SESSION_MAX_AGE_S, issueAdminSession } from "../src/auth";
-import { ADMIN_ASSETS, ADMIN_ENTRY_PATH, ADMIN_PAGE_HTML, ADMIN_PRELOAD_PATHS, JOULE_PNG_PATH, LANDING_APP_JS, LANDING_JS_PATH } from "../src/admin/app.generated";
+import { ADMIN_ASSETS, ADMIN_ENTRY_PATH, ADMIN_PRELOAD_PATHS, JOULE_PNG_PATH, LANDING_APP_JS, LANDING_JS_PATH } from "../src/admin/app.generated";
 import { RegistryDO } from "../src/registry";
 import { BridgeDO } from "../src/bridge";
 import { threadView } from "../src/admin/read-views";
@@ -376,11 +376,11 @@ describe("admin routes and data views", () => {
   
     it("keeps dispatches made during a report in the original execution even when tool records arrive in reverse", async () => {
       const store = env.REQUESTS.getByName("main"), at = Date.now();
-      const dispatch = (turnId: string, inputId: string, child: string) => store.recordTool({
+      const dispatch = (turnId: string, inputId: string, child: string) => store.recordBatch([{ kind: "tool", trace: {
         id: crypto.randomUUID(), thread: "owner", actor: "thread", binding: { turnId, inputId, generation: 0 },
         callId: "send-" + child, name: "subagent", startedAt: at, endedAt: at, status: "done",
         dispatch: { actor: child, inputId: "task" }, arguments: { text: "{}", chars: 2, truncated: false },
-      });
+      } }]);
       await dispatch("turn:report-b", "subagent-report:b:task", "c");
       await dispatch("turn:report-a", "subagent-report:a:task", "b");
       await dispatch("turn:root", "web:original", "a");
@@ -586,8 +586,8 @@ describe("browser contracts", () => {
       status: "done", inputTokens: 14, outputTokens: 3, cacheRead: 5, cacheWrite: 2, reasoningTokens: 2, durationMs: 10, contextWindow: 1000, binding, toolCalls: [{ id: "call", name: "read" }] },
       context: snapshot({ messages: [{ role: "user", content: "读取文件", timestamp: now }] }) };
     await requests.record(detail);
-    await requests.recordTool({ id: toolId, thread: "owner", binding, callId: "call", name: "read", startedAt: now, endedAt: now + 2, status: "done",
-      arguments: { text: "{}", chars: 2, truncated: false }, result: { text: "完成", chars: 2, truncated: false } });
+    await requests.recordBatch([{ kind: "tool", trace: { id: toolId, thread: "owner", binding, callId: "call", name: "read", startedAt: now, endedAt: now + 2, status: "done",
+      arguments: { text: "{}", chars: 2, truncated: false }, result: { text: "完成", chars: 2, truncated: false } } }]);
     const checks = {
       "/admin/overview": C.Overview, "/admin/settings": C.Settings, "/admin/model": C.ModelView,
       "/admin/schedules": C.Schedules, "/admin/event-sources": C.Sources,
@@ -947,11 +947,11 @@ describe("admin live websocket", () => {
     const reqNotice = JSON.parse(await nextMessage());
     expect(reqNotice).toMatchObject({ type: "invalidate", topics: ["chat", "topology", "usage"], thread: "owner" });
 
-    await store.recordTool({
+    await store.recordBatch([{ kind: "tool", trace: {
       id: crypto.randomUUID(), thread: "owner", binding: { turnId: "turn:live-1", inputId: "qq:1", generation: 0 },
       callId: "call-1", name: "read_file", startedAt: now, endedAt: now + 5, status: "done",
       arguments: { text: "{}", chars: 2, truncated: false },
-    });
+    } }]);
     const toolNotice = JSON.parse(await nextMessage());
     expect(toolNotice).toMatchObject({ type: "invalidate", topics: ["chat", "topology"], thread: "owner" });
 

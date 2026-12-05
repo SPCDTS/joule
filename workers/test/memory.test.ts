@@ -140,7 +140,7 @@ describe("memory tools in the real Harness", () => {
     expect(res.row).toMatchObject({ status: "active", author: "qq:10000001", recall_count: 1 });
     expect(JSON.stringify(res.events)).not.toContain("烟雾弹");
     await env.THREAD.getByName("group:200000001").syncAdminView("group:200000001");
-    expect((await env.REQUESTS.getByName("view:thread:group:200000001").memoryView("group:200000001", "训练")).memories.map(r => r.text)).toEqual(["共享训练安排"]);
+    expect((await env.REQUESTS.getByName("view:thread:group:200000001").memoryList("group:200000001", { query: "训练", status: "active" })).items.map(r => r.text)).toEqual(["共享训练安排"]);
   });
 
   it("triggers background profile self-heal without leaking forgotten facts, handles concurrent forgets, and heals non-extract namespaces", async () => {
@@ -185,7 +185,7 @@ describe("memory tools in the real Harness", () => {
 
     await expect.poll(async () => {
       await ownerStub.syncAdminView("owner");
-      return (await env.REQUESTS.getByName("view:thread:owner").memoryView("owner", "")).profile.text;
+      return (await env.REQUESTS.getByName("view:thread:owner").memoryList("owner", { status: "active" })).profile.text;
     }).toBe("");
     expect(prompts).toHaveLength(2);
     expect(prompts[0]).not.toContain("<当前画像>");
@@ -214,7 +214,7 @@ describe("memory tools in the real Harness", () => {
     await groupStub.forgetMemory("group:200000001", 1);
     await expect.poll(async () => {
       await groupStub.syncAdminView("group:200000001");
-      return (await env.REQUESTS.getByName("view:thread:group:200000001").memoryView("group:200000001", "")).profile.text;
+      return (await env.REQUESTS.getByName("view:thread:group:200000001").memoryList("group:200000001", { status: "active" })).profile.text;
     }).toBe("群组清理后画像");
     expect(groupPrompts).toHaveLength(1);
     expect(groupPrompts[0]).not.toContain("群旧偏好");
@@ -389,7 +389,7 @@ describe("memory extractor & consolidation", () => {
       expect(triggers).not.toContain("memory_view_delete");
       expect(state.storage.sql.exec("SELECT 1 FROM sqlite_master WHERE name='memories_fts'").toArray()).toHaveLength(0);
     });
-    expect((await view.memoryView("owner", "旧规则")).memories.map(m => m.text)).toEqual(["旧规则已可编辑"]);
+    expect((await view.memoryList("owner", { query: "旧规则", status: "active" })).items.map(m => m.text)).toEqual(["旧规则已可编辑"]);
     const routes = createMemoryAdminRoutes(() => { throw new Error("memory_admin:not_found"); }, () => { throw new Error("memory_admin:invalid"); });
     const ctx = (p: string): AdminContext => { const r = new Request("https://test" + p); return { env, request: r, url: new URL(r.url), params: {} }; };
     expect((await routes.find(r => r.path === "/admin/memory/list")!.handle(ctx("/admin/memory/list?ns=owner"))).status).toBe(400);

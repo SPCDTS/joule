@@ -2,30 +2,12 @@ import { runtimeHooks } from "./console-hooks";
 import { ApiError, readToken } from "./app";
 import { cs } from "./console";
 import { readApi } from "./api";
-import { AgentTopologySchema, type AgentFamily, type AgentNode, type AgentTopology } from "./topology-contracts";
+import { AgentTopologySchema, type AgentNode, type AgentTopology } from "./topology-contracts";
 import { refreshChatChildren, renderChatNavigation } from "./chat-navigation";
 import { isLiveConnected } from "./live";
 
 type SubagentTopologyNode = Extract<AgentNode, { kind: "subagent" }>;
 type ThreadTopologyNode = Extract<AgentNode, { kind: "thread" }>;
-
-const latest = (family: AgentFamily) => Math.max(family.parent.lastActiveAt ?? 0, ...family.children.map(node => node.lastActiveAt ?? 0));
-
-/** 全局只展示最近活动的 5 个子 agent，保留对应父会话与独立活跃的主 agent。 */
-export function topologyFamilies(nodes: readonly AgentNode[]): AgentFamily[] {
-  const children = nodes
-    .filter(node => node.kind === "subagent")
-    .sort((a, b) => (b.lastActiveAt ?? 0) - (a.lastActiveAt ?? 0) || a.id.localeCompare(b.id))
-    .slice(0, 5);
-  return nodes
-    .filter(node => node.kind === "thread")
-    .map(parent => ({
-      parent,
-      children: children.filter(node => node.parentId === parent.id),
-    }))
-    .filter(family => family.parent.activity !== "context" || family.children.length > 0)
-    .sort((a, b) => latest(b) - latest(a) || a.parent.id.localeCompare(b.parent.id));
-}
 
 export const topology: {
   data: AgentTopology | null;

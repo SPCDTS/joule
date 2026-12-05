@@ -156,11 +156,6 @@ export class McpPolicyStore {
   return grant && this.matches(server, grant) && (grant.expiresAt === null || grant.expiresAt > this.now()) && actorAllowed(grant, authority)
     ? grant.resourceAllow.filter(prefix => server.resourceAllow.some(global => prefix.startsWith(global))) : [];
  }
- async list(scope: string) {
-  await this.initialize();
-  await this.db.run("UPDATE mcp_approvals SET status='expired' WHERE scope=? AND status IN ('pending','approved') AND expires_at<=?", scope, this.now());
-  return this.db.all<McpApproval>("SELECT * FROM mcp_approvals WHERE scope=? ORDER BY created_at DESC LIMIT 100", scope);
- }
  async approval(id: string, scope: string) {
   await this.initialize();
   const row = await this.db.get<McpApproval>("SELECT * FROM mcp_approvals WHERE id=? AND scope=?", id, scope);

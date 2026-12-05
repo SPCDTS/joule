@@ -165,7 +165,6 @@ export class RequestsDO extends DurableObject<Env> {
   sessionHistory(...args: Parameters<AgentReadView["sessionHistory"]>) { return this.readView().sessionHistory(...args); }
   events(...args: Parameters<AgentReadView["events"]>) { return this.readView().events(...args); }
   memoryList(...args: Parameters<AgentReadView["memoryList"]>) { return this.readView().memoryList(...args); }
-  memoryView(...args: Parameters<AgentReadView["memoryView"]>) { return this.readView().memoryView(...args); }
   mcpAccess(...args: Parameters<AgentReadView["mcpAccess"]>) { return this.readView().mcpAccess(...args); }
   mcpApprovals(...args: Parameters<AgentReadView["mcpApprovals"]>) { return this.readView().mcpApprovals(...args); }
   mcpToolCounts(...args: Parameters<AgentReadView["mcpToolCounts"]>) { return this.readView().mcpToolCounts(...args); }
@@ -365,7 +364,7 @@ export class RequestsDO extends DurableObject<Env> {
     const more = retention.trim({ kind: "request", id: r.id });
     if (more || await this.ctx.storage.getAlarm() === null) await this.ctx.storage.setAlarm(Date.now() + (more ? 1000 : 3600_000));
   }
-  private upsertToolRow(trace: ToolTrace, refreshTraceRoot = true): { thread: string; actor?: string; root: string } | null {
+  private upsertToolRow(trace: ToolTrace): { thread: string; actor?: string; root: string } | null {
     const { arguments: args, result, structuredResult, ...summary } = trace, sql = this.ctx.storage.sql;
     if (trace.startedAt < Date.now() - REQUEST_RETENTION.metadataMs) return null;
     const previous = sql.exec<{ record: string }>("SELECT record FROM tool_traces WHERE id=?", trace.id).toArray()[0];
@@ -386,7 +385,6 @@ export class RequestsDO extends DurableObject<Env> {
     const execStore = this.executionStore();
     if (summary.dispatch) execStore.bind(summary);
     const root = execStore.resolveRoot(trace.thread, summary.actor ?? "thread", trace.binding.turnId, trace.binding.runInputId ?? trace.binding.inputId);
-    if (refreshTraceRoot) execStore.refreshRoot(trace.thread, root);
     const actor = summary.actor && summary.actor !== "thread" ? summary.actor : undefined;
     return { thread: trace.thread, actor, root };
   }
@@ -408,20 +406,6 @@ export class RequestsDO extends DurableObject<Env> {
     }
     return { count: rows.length, roots };
   }
-  async recordTool(trace: ToolTrace) {
-    this.ensureMainSchema();
-    const retention = this.retention();
-    let updated: { thread: string; actor?: string; root: string } | null = null;
-    this.ctx.storage.transactionSync(() => {
-      updated = this.upsertToolRow(trace, true);
-    });
-    if (!updated) return;
-    const hit: { thread: string; actor?: string; root: string } = updated;
-    this.topologyCache = undefined;
-    this.live().broadcast({ topics: ["chat", "topology"], thread: hit.thread, ...(hit.actor ? { actor: hit.actor } : {}) });
-    const more = retention.trim({ kind: "tool", id: trace.id });
-    if (more || await this.ctx.storage.getAlarm() === null) await this.ctx.storage.setAlarm(Date.now() + (more ? 1000 : 3600_000));
-  }
   async recordBatch(items: TelemetryBatchItem[]): Promise<void> {
     if (!items.length) return;
     this.ensureMainSchema();
@@ -432,7 +416,7 @@ export class RequestsDO extends DurableObject<Env> {
     let lastToolId: string | undefined;
     this.ctx.storage.transactionSync(() => {
       for (const item of items) {
-        const res = this.upsertToolRow(item.trace, false);
+        const res = this.upsertToolRow(item.trace);
         if (res) {
           lastToolId = item.trace.id;
           affectedRoots.set(`${res.thread}\0${res.root}`, { thread: res.thread, root: res.root });

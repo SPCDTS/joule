@@ -19,7 +19,6 @@ export const NODE_TESTS = [
   "test/redact.test.ts",
   "test/skill-runtime-manifest.test.ts",
   "test/tail-consumer.test.ts",
-  "test/topology-layout.test.ts",
   "test/web-page.test.ts",
   "test/web-search.test.ts",
 ];

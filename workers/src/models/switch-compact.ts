@@ -193,12 +193,6 @@ export function planSwitchCompaction(
   return undefined;
 }
 
-/** 仅在跨模型（provider 或 model id 变化）且存在有效 CJK-aware 预压缩切点时执行切模前压缩。 */
-export function shouldCompactBeforeSwitch(view: ContextView, current: ModelSelection, next: ModelSelection): boolean {
-  if (current.provider === next.provider && current.id === next.id) return false;
-  return planSwitchCompaction(view) !== undefined;
-}
-
 const CONVERSATION_OPEN = "<conversation>\n";
 const CONVERSATION_CLOSE = "\n</conversation>";
 const PRIOR_SUMMARY_RE = /^\[User\]: The conversation history before this point was compacted into the following summary:\n\n<summary>\n[\s\S]*?\n<\/summary>/;

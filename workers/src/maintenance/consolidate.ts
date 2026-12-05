@@ -1,7 +1,7 @@
 import { Type } from "typebox";
 import { Check } from "typebox/value";
 import { ExtractTimeout, completeWithin, type ExtractComplete } from "../memory/extractor";
-import { containsSecret } from "../memory/secrets";
+import { containsSecret } from "../shared/redact";
 import { memoryIdentity, type MemoryStore } from "../memory/store";
 import { PROFILE_MAX_BYTES, type MemoryRow } from "../memory/types";
 import type { MaintenanceContext } from "./index";

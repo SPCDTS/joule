@@ -31,7 +31,7 @@ import { captureModels } from "./requests/capture";
 import { classifyError, logDiag } from "./shared/diagnostics";
 import { safeClip } from "./shared/redact";
 import { MEMORY_SCHEMA, MemoryStore, MemoryStoreError } from "./memory/store";
-import { containsSecret } from "./memory/secrets";
+import { containsSecret } from "./shared/redact";
 import { renderCommitmentsSection } from "./memory/render";
 import type { MemoryEditor, MemoryInput, Profile } from "./memory/types";
 import { searchMemory, type MemoryBinding } from "./memory/tools";

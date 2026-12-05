@@ -15,7 +15,7 @@ export { MODEL_CREDENTIALS_SCHEMA, SqlCredentialStore, remoteCredentials, type C
 export { modelEgressDiagnostics } from "./egress";
 export { agentSearchOption, hostedSearchSteps } from "./hosted-search";
 export {
-  clampCompactionContext, estimateTextTokens, planSwitchCompaction, selectionFromAgent, shouldCompactBeforeSwitch,
+  clampCompactionContext, estimateTextTokens, planSwitchCompaction, selectionFromAgent,
 } from "./switch-compact";
 
 export const MODEL_PROVIDERS: Record<string, ProviderSpec> = {

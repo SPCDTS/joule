@@ -1001,9 +1001,7 @@ describe("Gemini provider 与原生搜索适配", () => {
     expect(enOutText).toContain("[Assistant]: Latest reply");
   });
 
-  it("shouldCompactBeforeSwitch 使用 CJK-aware 估算，中文不再被 3.5x 系数高估门槛", () => {
-    const current = { provider: "openai-codex", id: "gpt-6-luna" };
-    const next = { provider: "deepseek", id: "deepseek-v4-pro" };
+  it("planSwitchCompaction 使用 CJK-aware 估算，中文不再被 3.5x 系数高估门槛", () => {
     const makeView = (text: string) => ({
       head: undefined,
       entries: [],
@@ -1023,8 +1021,7 @@ describe("Gemini provider 与原生搜索适配", () => {
     expect(plan).toBeDefined();
     expect(plan!.cut).toBe(1);
     expect(plan!.keepRecentTokens).toBeLessThan(2_000);
-    expect(models.shouldCompactBeforeSwitch(zhView, current, next)).toBe(true);
     // 3_000 英文字符约 840 tokens（<= 2_000），不触发无意义切模压缩
-    expect(models.shouldCompactBeforeSwitch(makeView("a".repeat(3_000)), current, next)).toBe(false);
+    expect(models.planSwitchCompaction(makeView("a".repeat(3_000)))).toBeUndefined();
   });
 });

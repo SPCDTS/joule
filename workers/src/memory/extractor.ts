@@ -5,7 +5,7 @@ import { Check } from "typebox/value";
 import type { SqliteExecutor } from "@earendil-works/chord/sqlite";
 import { MemoryStore, MemoryStoreError } from "./store";
 import { MEMORY_KINDS, MEMORY_SUBJECT_MAX, MEMORY_TEXT_MAX, type MemoryInput, type MemoryRow } from "./types";
-import { containsSecret } from "./secrets";
+import { containsSecret } from "../shared/redact";
 import { memoryTiming } from "./render";
 import { formatBeijingTime, parseMemoryTime } from "./time";
 

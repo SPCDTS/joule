@@ -12,7 +12,7 @@ import { RegistryDO } from "../src/registry";
 import { threadWithBindings } from "./thread-fixture";
 import { MCP_CONFIG } from "../src/mcp/config";
 import { scriptedModel as scriptTurns } from "./events-helpers";
-import { McpPolicyStore } from "../src/mcp/policy";
+import { McpPolicyStore, type McpApproval } from "../src/mcp/policy";
 import { ThreadMcp, type McpAuthority } from "../src/mcp";
 import { MCP_CATALOG_SCHEMA, makeCatalog } from "../src/mcp/catalog";
 import { snapshotCatalogs } from "../src/mcp/access";
@@ -25,6 +25,9 @@ import { TokenVault, sha256 } from "../src/mcp/crypto";
 import * as models from "../src/models";
 import { ACCESS, REFRESH, TEST_STORE_KEY, issuer, callback, fakeRemote, adminEnv, adminRequest, beginLogin, login } from "./mcp-helpers";
 import { adminHealth, input } from "./helpers";
+
+const listApprovals = (db: DurableObjectSqliteDatabase, scope: string) =>
+  db.all<McpApproval>("SELECT * FROM mcp_approvals WHERE scope=? ORDER BY created_at DESC LIMIT 100", scope);
 
 describe("mcp management onboarding", () => {
   afterEach(async () => { await reset(); vi.restoreAllMocks(); });
@@ -249,11 +252,11 @@ describe("mcp approvals", () => {
         }
         expect((await mcp.invoke({ ...call, operationId: "write-auto" }, async () => caller)).isError).not.toBe(true);
         expect(remote.state.calls).toBe(1);
-        expect(await mcp.policy.list(scope)).toEqual([]);
+        expect(await listApprovals(db, scope)).toEqual([]);
         grant = await mcp.setAccess(scope, "notion", { tools: ["notion-create-pages"], environments: ["group852"], environmentApproval: "none", toolApproval: "required", resourceAllow: [], actors: [caller.actor], expiresAt: null }, grant.revision, reviewer);
         expect(JSON.stringify((await mcp.invoke(call, async () => caller)).output)).toContain("pending");
         expect(remote.state.calls).toBe(1);
-        const pending = (await mcp.policy.list(scope))[0]!;
+        const pending = (await listApprovals(db, scope))[0]!;
         expect(pending).toMatchObject({ actor: caller.actor, generation: 2, reply_channel: caller.replyChannel, status: "pending" });
         expect(JSON.parse(pending.args_json)).toEqual(call.args);
         expect(await mcp.reviewApproval(scope, pending.id, "approve", reviewer, async () => caller)).toMatchObject({ status: "reviewed" });
@@ -262,12 +265,12 @@ describe("mcp approvals", () => {
         expect(remote.state.calls).toBe(2);
         const second = { ...call, operationId: "write-two", args: { title: "拒绝标题" } };
         await mcp.invoke(second, async () => caller);
-        const rejected = (await mcp.policy.list(scope)).find(p => p.operation_id === "write-two")!;
+        const rejected = (await listApprovals(db, scope)).find(p => p.operation_id === "write-two")!;
         expect(await mcp.reviewApproval(scope, rejected.id, "reject", reviewer, async () => caller)).toEqual({ status: "rejected" });
         expect((await mcp.invoke(second, async () => caller)).isError).toBe(true);
         expect(remote.state.calls).toBe(2);
         const third = { ...call, operationId: "write-three" }; await mcp.invoke(third, async () => caller);
-        const frozen = (await mcp.policy.list(scope)).find(p => p.operation_id === "write-three")!;
+        const frozen = (await listApprovals(db, scope)).find(p => p.operation_id === "write-three")!;
         const changed = await mcp.reviewApproval(scope, frozen.id, "approve", reviewer, async () => ({ ...caller, replyChannel: caller.replyChannel === "qq" ? "web" : "qq" }));
         expect(changed).toMatchObject({ result: { isError: true } });
         expect(remote.state.calls).toBe(2);
@@ -350,7 +353,7 @@ describe("mcp agent approvals", () => {
         const grant = await mcp.setAccess(group, "notion", input, "none", reviewer);
         await mcp.refreshAll();
         expect(JSON.stringify(await mcp.invoke(call, async () => actor))).toContain('pending');
-        const pending = (await mcp.policy.list(group))[0]!;
+        const pending = (await listApprovals(db, group))[0]!;
         expect(pending).toMatchObject({ actor: actor.actor, generation: actor.generation, reply_channel: "qq", status: "pending" });
         expect(remote.state.calls).toBe(0);
         await run(mcp, db, remote, call, pending.id, () => mcp.setAccess(group, "notion", { ...input, tools: [] }, grant.revision, reviewer));
@@ -548,7 +551,7 @@ describe("mcp environments", () => {
         for (const tool of ENV_TOOLS.filter(tool => tool !== 'env_list')) expect((await call(tool, { envId: 'dev' })).isError).toBe(true);
         expect((await call('env_status', { envId: 'group852' }, { ...actor, actor: '10000004' })).isError).toBe(true);
         expect(remote.state.calls).toBe(0);
-        expect(await mcp.policy.list(group)).toEqual([]);
+        expect(await listApprovals(db, group)).toEqual([]);
         expect((await call('env_list', {})).isError).not.toBe(true);
         expect((await call('env_status', { envId: 'group852' })).isError).not.toBe(true);
         const requests = remote.requests.filter(row => row.body.includes('"tools/call"')).map(row => JSON.parse(row.body));
@@ -557,7 +560,7 @@ describe("mcp environments", () => {
         const prior = remote.state.calls;
         expect(JSON.stringify(await call('env_submit', { envId: 'group852' }))).toContain('pending');
         expect(remote.state.calls).toBe(prior);
-        const pending = (await mcp.policy.list(group))[0]!;
+        const pending = (await listApprovals(db, group))[0]!;
         await mcp.reviewApproval(group, pending.id, 'approve', owner, async () => actor);
         expect(remote.state.calls).toBe(prior + 1);
         grant = await mcp.setAccess(group, server.id, { ...settings, environmentApproval: 'none' }, grant.revision, owner);
