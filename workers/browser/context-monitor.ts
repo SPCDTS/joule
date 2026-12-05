@@ -1,3 +1,4 @@
+import { runtimeHooks } from "./console-hooks";
 import { $, bjTime, el } from "./app";
 import { svgEl } from "./dom";
 import { readApi } from "./api";
@@ -91,5 +92,8 @@ export function initContextMonitor() {
   $("context-monitor-refresh").addEventListener("click", () => { cursor = next = undefined; pages = []; void refreshContextMonitor(true); });
   $("context-monitor-older").addEventListener("click", () => { if (next && !loading) { pages.push(cursor); cursor = next; void refreshContextMonitor(true); } });
   $("context-monitor-newer").addEventListener("click", () => { if (pages.length && !loading) { cursor = pages.pop(); void refreshContextMonitor(true); } });
-  new ResizeObserver(() => { if (expanded && cs.view === "chat") drawContextTrend(); }).observe($("context-monitor-chart"));
+  if (typeof ResizeObserver !== "undefined") {
+    new ResizeObserver(() => { if (expanded && cs.view === "chat") drawContextTrend(); }).observe($("context-monitor-chart"));
+  }
 }
+Object.assign(runtimeHooks, { refreshContextMonitor, resetContextMonitor, setContextMonitorExpanded });

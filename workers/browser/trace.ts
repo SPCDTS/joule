@@ -1,3 +1,4 @@
+import { runtimeHooks } from "./console-hooks";
 import { openExecutions } from "./executions";
 import { chatCard } from "./chat-cards";
 import { refreshContextMonitor } from "./context-monitor";
@@ -165,3 +166,4 @@ export async function loadChat(){
     }
   }
 }
+Object.assign(runtimeHooks, { loadChat, requestChatReload, scheduleConsolePoll, syncChatStateBanner, resetChatTrace });

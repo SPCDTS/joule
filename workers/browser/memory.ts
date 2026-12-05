@@ -1,3 +1,4 @@
+import { runtimeHooks } from "./console-hooks";
 import { $, el, fail, notice, state, threadLabel, time } from "./app";
 import { input, pill } from "./dom";
 import { api, ApiError, readApi } from "./api";
@@ -129,3 +130,4 @@ export function initMemory() {
   $("profile-save").addEventListener("click", event => { event.preventDefault(); event.stopPropagation(); void saveProfile(); });
   $("profile-edit").addEventListener("input", keepDraft);
 }
+Object.assign(runtimeHooks, { loadMemory, resetMemory });

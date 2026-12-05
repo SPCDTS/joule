@@ -2,9 +2,8 @@ import { Check } from "typebox/value";
 import { AdminLiveNoticeSchema, AdminLiveTicketSchema } from "../src/requests/live-types";
 import { ApiError, readApi, readToken } from "./api";
 import { fail, loadHealth, loadOverview, state } from "./app";
-import { cs, refreshUsage } from "./console";
-import { loadTopology, scheduleTopology, stopTopology } from "./topology";
-import { requestChatReload, scheduleConsolePoll, syncChatStateBanner } from "./trace";
+import { cs, refreshUsage, scheduleUsagePoll } from "./console";
+import { runtimeHooks } from "./console-hooks";
 
 export const liveTimings = {
   debounceMs: 250,
@@ -49,8 +48,8 @@ function resetDirty() {
 function catchUpActiveView() {
   if (!readToken() || document.hidden) return;
   if (cs.view === "chat") {
-    void loadTopology(true);
-    requestChatReload();
+    void runtimeHooks.loadTopology?.(true);
+    runtimeHooks.requestChatReload?.();
   } else if (cs.view === "usage") {
     refreshUsage();
   }
@@ -62,8 +61,8 @@ function flushDirty() {
   const { chat, topology, usage, overview, health, alert } = dirty;
   resetDirty();
   if (!readToken() || document.hidden) return;
-  if (chat && cs.view === "chat") requestChatReload();
-  if (topology && cs.view === "chat") void loadTopology(true);
+  if (chat && cs.view === "chat") runtimeHooks.requestChatReload?.();
+  if (topology && cs.view === "chat") void runtimeHooks.loadTopology?.(true);
   if (usage && cs.view === "usage") refreshUsage();
   if (overview) void loadOverview().catch(fail);
   if (health || alert) void loadHealth().catch(() => {});
@@ -122,9 +121,10 @@ async function openSocket(myEpoch: number) {
           }, liveTimings.pongTimeoutMs);
         } catch { /* close will trigger reconnect */ }
       }, liveTimings.heartbeatMs);
-      scheduleConsolePoll();
-      scheduleTopology();
-      syncChatStateBanner();
+      scheduleUsagePoll();
+      runtimeHooks.scheduleConsolePoll?.();
+      runtimeHooks.scheduleTopology?.();
+      runtimeHooks.syncChatStateBanner?.();
       if (reconnected) catchUpActiveView();
     });
 
@@ -168,9 +168,10 @@ async function openSocket(myEpoch: number) {
       connected = false;
       clearInterval(heartbeatTimer); heartbeatTimer = undefined;
       clearTimeout(pongTimer); pongTimer = undefined;
-      scheduleConsolePoll();
-      scheduleTopology();
-      syncChatStateBanner();
+      scheduleUsagePoll();
+      runtimeHooks.scheduleConsolePoll?.();
+      runtimeHooks.scheduleTopology?.();
+      runtimeHooks.syncChatStateBanner?.();
       scheduleReconnect(myEpoch);
     });
   } catch (error) {
@@ -209,12 +210,12 @@ export function initLive(): void {
     clearTimeout(cs.timer);
     cs.timer = undefined;
     if (document.hidden) {
-      stopTopology();
+      runtimeHooks.stopTopology?.();
       stopLive(false);
     } else if (readToken()) {
       startLive();
       catchUpActiveView();
-      if (cs.view === "chat" && !cs.chatActive) scheduleConsolePoll();
+      if (cs.view === "chat" && !cs.chatActive) runtimeHooks.scheduleConsolePoll?.();
     }
   });
 }

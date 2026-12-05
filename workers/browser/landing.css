@@ -1232,3 +1232,13 @@ footer.foot {
     min-width: 760px;
   }
 }
+
+#loop, #memory, #persistence, #context {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 640px;
+}
+
+.foot {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 96px;
+}

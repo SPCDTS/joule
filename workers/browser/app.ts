@@ -1,18 +1,21 @@
-import { outlookPanel } from "./outlook";
-import { renderGitHub } from "./github";
 import * as C from "./app-contracts";
 import { Check } from "typebox/value";
 import type { Static } from "typebox";
 import type { RefreshDiagnostic } from "./api";
 import { $, input, el, clear, pill } from "./dom";
 export { $, input, el, clear, pill } from "./dom";
-import { api, readApi, ApiError, loginSession, logoutSession, readToken, restoreSession } from "./api";
+import { api, readApi, ApiError, loginSession, logoutSession, readToken, restoreSession, seedCookieSessionHint } from "./api";
 export { adminFetch, api, ApiError, readToken, writeToken } from "./api";
 import { chooseSubagent, consoleView, cs, renderConsoleThreads, resetConsole, startConsole } from "./console";
 import { loadManagement } from "./management";
-import { openHistory, resetThread } from "./sessions";
 import { paginateChildren } from "./pagination";
-export { loadMemory } from "./memory";
+
+export async function loadMemory(): Promise<void> {
+  return (await import("./memory")).loadMemory();
+}
+
+let cachedRenderGitHub: ((source: C.Sources["sources"][number], github: C.Sources["github"]) => HTMLElement) | undefined;
+let cachedOutlookPanel: ((status: C.Sources["outlook"]) => HTMLElement) | undefined;
 import { ADMIN_PAGE_SIZE } from "../src/admin/pagination";
 import {
   EVENT_KIND_LABEL,
@@ -386,8 +389,8 @@ export function renderThreads(threads: C.Overview["threads"]) {
       el("td", { className: "mono", text: broken ? "-" : time(s.lastSentAt) }),
       el("td", {}, [el("div", { className: "row" }, [
         el("button", { className: "btn compact", type: "button", text: "事件", onclick: () => { state.eventThread=thread.key;$("ev-thread").value=thread.key;state.before=undefined;state.history=[];consoleView("operations","ops-events");$("events-section").scrollIntoView(); } }),
-        el("button", { className: "btn compact", type: "button", text: "归档历史", onclick: () => openHistory(thread.key) }),
-        el("button", { className: "btn compact danger", type: "button", text: "归档重置", onclick: e => { const btn = e.currentTarget instanceof HTMLButtonElement ? e.currentTarget : undefined; void resetThread(thread.key, btn); } }),
+        el("button", { className: "btn compact", type: "button", text: "归档历史", onclick: () => { void import("./sessions").then(m => { m.initSessions(); m.openHistory(thread.key); }).catch(fail); } }),
+        el("button", { className: "btn compact danger", type: "button", text: "归档重置", onclick: e => { const btn = e.currentTarget instanceof HTMLButtonElement ? e.currentTarget : undefined; void import("./sessions").then(m => { m.initSessions(); return m.resetThread(thread.key, btn); }).catch(fail); } }),
         busy ? el("button", { className: "btn compact danger", type: "button", text: "停止", onclick: () => stop(thread.key) }) : null,
         thread.sandbox === "running" ? el("button", { className: "btn compact danger", type: "button", text: "重置沙箱", onclick: () => resetSandbox(thread.key) }) : null,
       ])]),
@@ -849,7 +852,14 @@ export async function scheduleAction(id: string, action: string) {
 }
 export const SOURCE_RUN: Record<string, [string, string]> = { queued: ["处理中", "warn"], sent: ["已发送", "ok"], silent: ["未打扰", "neutral"], failed: ["失败", "bad"] };
 export async function loadSources() {
-  renderSources(await readApi(C.Sources, "GET", "/admin/event-sources"));
+  const [view, githubMod, outlookMod] = await Promise.all([
+    readApi(C.Sources, "GET", "/admin/event-sources"),
+    import("./github"),
+    import("./outlook"),
+  ]);
+  cachedRenderGitHub = githubMod.renderGitHub;
+  cachedOutlookPanel = outlookMod.outlookPanel;
+  renderSources(view);
 }
 export function renderSources(view: C.Sources) {
   state.sources = view;
@@ -857,7 +867,21 @@ export function renderSources(view: C.Sources) {
   const box = $("sources");
   clear(box);
   if (!view.sources.length) { box.append(el("div", { className: "muted", text: "没有事件来源" })); paginateChildren(box); return; }
-  for (const source of view.sources) box.append(source.id === "github" ? renderGitHub(source, view.github) : renderSource(source, view));
+  for (const source of view.sources) {
+    if (source.id === "github") {
+      if (cachedRenderGitHub) {
+        box.append(cachedRenderGitHub(source, view.github));
+      } else {
+        box.append(el("div", { className: "card muted small", text: "正在加载 GitHub 模块..." }));
+        void import("./github").then(m => {
+          cachedRenderGitHub = m.renderGitHub;
+          if (state.sources === view) renderSources(view);
+        }).catch(fail);
+      }
+    } else {
+      box.append(renderSource(source, view));
+    }
+  }
   paginateChildren(box);
 }
 export function renderSource(source: C.Sources["sources"][number], view: C.Sources) {
@@ -897,7 +921,18 @@ export function renderSource(source: C.Sources["sources"][number], view: C.Sourc
         el("strong", { text: !view.watch.topic ? "未配置推送" : view.watch.expiration ? "到期 " + bjTime(view.watch.expiration) : "未建立" }),
       ])] : []),
     ]),
-    source.id === "outlook" ? outlookPanel(view.outlook) : null,
+    source.id === "outlook"
+      ? (cachedOutlookPanel
+          ? cachedOutlookPanel(view.outlook)
+          : (() => {
+              const holder = el("div", { className: "muted small", text: "正在加载 Outlook 模块..." });
+              void import("./outlook").then(m => {
+                cachedOutlookPanel = m.outlookPanel;
+                if (holder.isConnected && state.sources) holder.replaceWith(cachedOutlookPanel(state.sources.outlook));
+              }).catch(fail);
+              return holder;
+            })())
+      : null,
     problems.length ? el("div", { className: "source-alert", text: problems.join(" · ") }) : null,
     form,
     runs.length ? el("div", { className: "scroll" }, [el("table", {}, [
@@ -1341,5 +1376,13 @@ export function initApp(): Promise<void> {
   renderScheduleFilters();
   renderKinds();
   if (readToken()) { start(); return Promise.resolve(); }
+  if (document.body.dataset.sessionHint === "1") {
+    seedCookieSessionHint();
+    start();
+    void restoreSession(true).then(ok => {
+      if (!ok && !readToken()) showLogin("会话已过期，请重新登录");
+    });
+    return Promise.resolve();
+  }
   return restoreSession().then(ok => { if (ok) start(); else showLogin(""); });
 }

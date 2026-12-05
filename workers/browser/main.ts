@@ -1,35 +1,48 @@
-import "./ui-sdk";
-import { initExecutions } from "./executions";
-import { initContextMonitor } from "./context-monitor";
+import "./ui-sdk-core";
+import { readToken } from "./api";
 import { initApp } from "./app";
-import { initConsole } from "./console";
+import { consoleView, cs, initConsole } from "./console";
+import { ensureModels, ensureOperations } from "./lazy";
 import { initLive } from "./live";
-import { initManagement } from "./management";
-import { initSessions } from "./sessions";
-import { initMemory } from "./memory";
-import { initAccess } from "./access";
-import { initWorkspace } from "./workspace";
-import { initMcp } from "./mcp";
-import { initCuaGrants } from './cua-grants';
-import { initSkillRuntime } from "./skill-runtime";
-import { completeCloudflareLogin, initCloudflare } from './cloudflare';
-import { initMcpServers } from "./mcp-servers";
+import { initManagement, selectManagementSubtab } from "./management";
 
-import { takeOutlookCallback } from "./outlook";
+const hashQuery = new URLSearchParams(location.hash.slice(1));
+const hasOutlookCallback = hashQuery.has("state") && (hashQuery.has("code") || hashQuery.has("error"));
+const hasCloudflareCallback = location.hash.startsWith("#cloudflare?");
+const hasMcpHash = /^#mcp-server=[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(location.hash);
+let hasGithubCallback = false;
+try {
+  hasGithubCallback = !!sessionStorage.getItem("github-oauth-result");
+} catch {}
 
-const completeOutlook = takeOutlookCallback();
+const outlookPromise = hasOutlookCallback ? import("./outlook").then(m => m.takeOutlookCallback()) : undefined;
+const modelsPromise = hasCloudflareCallback || hasMcpHash ? ensureModels() : undefined;
+if (hasGithubCallback) void ensureOperations();
+
 initConsole();
-initExecutions();
-initContextMonitor();
 initLive();
 initManagement();
-initSessions();
-initMemory();
-initAccess();
-initWorkspace();
-initMcp();
-initCuaGrants();
-initSkillRuntime();
-initMcpServers();
-initCloudflare();
-void initApp().then(() => completeOutlook ? completeOutlook() : completeCloudflareLogin());
+if (hasCloudflareCallback || hasMcpHash) {
+  cs.view = "models";
+  selectManagementSubtab("models", "models-mcp");
+}
+
+void initApp().then(async () => {
+  if (outlookPromise) {
+    await ensureOperations();
+    const completeOutlook = await outlookPromise;
+    if (completeOutlook) {
+      await completeOutlook();
+      return;
+    }
+  }
+  if (modelsPromise) {
+    await modelsPromise;
+    if (hasCloudflareCallback) {
+      const { completeCloudflareLogin } = await import("./cloudflare");
+      await completeCloudflareLogin();
+    } else if (hasMcpHash && readToken() && cs.view !== "models") {
+      consoleView("models", "models-mcp");
+    }
+  }
+});

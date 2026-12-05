@@ -1,3 +1,4 @@
+import { runtimeHooks } from "./console-hooks";
 import { executionNodes, exportExecution, type TreeNode } from "./execution-tree";
 import { $, el, input } from "./dom";
 import { bjTime, duration, fail, pill, threadLabel } from "./app";
@@ -505,3 +506,4 @@ export function initExecutions() {
     }
   });
 }
+Object.assign(runtimeHooks, { loadExecutions, openExecutions, resetExecutions });

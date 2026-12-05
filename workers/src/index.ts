@@ -4,8 +4,8 @@ import { finishCuaSetup } from "./cua/setup";
 import { registerReverse } from "./mcp/reverse-route";
 import { handleMediaRequest } from "./media/routes";
 import { authenticated, authenticatedAdmin } from "./auth";
-import { JOULE_PNG_BASE64, LANDING_APP_JS, LANDING_PAGE_HTML } from "./admin/app.generated";
-import { API_HEADERS } from "./admin/http";
+import { JOULE_PNG_BASE64, JOULE_PNG_PATH, LANDING_APP_JS, LANDING_HTML_ETAG, LANDING_JS_PATH, LANDING_PAGE_HTML } from "./admin/app.generated";
+import { API_HEADERS, etagMatches } from "./admin/http";
 import { handleAdmin } from "./admin/routes";
 
 let joulePngBytes: Uint8Array | undefined;
@@ -60,26 +60,56 @@ export default {
         "Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store","Referrer-Policy":"no-referrer",
         "Content-Security-Policy":"default-src 'none'; script-src 'nonce-"+nonce+"'; base-uri 'none'; frame-ancestors 'none'"}});
     }
-    if (request.method === "GET" && (path === "/" || path === "/landing.js")) {
+    if (request.method === "GET" && (path === "/" || path === "/landing.js" || path === LANDING_JS_PATH)) {
       const csp = "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
       const commit = (env.JOULE_COMMIT || "dev").replace(/[^A-Za-z0-9._-]/g, "").slice(0, 7) || "dev";
-      const body = path === "/" ? LANDING_PAGE_HTML.replaceAll("__JOULE_COMMIT__", commit) : LANDING_APP_JS;
-      return new Response(body, {
-        headers: {
-          ...API_HEADERS,
-          "Content-Security-Policy": csp,
-          "Content-Type": path === "/" ? "text/html; charset=utf-8" : "text/javascript; charset=utf-8",
-        },
-      });
-    }
-    if (request.method === "GET" && (path === "/joule.png" || path === "/favicon.ico")) {
-      return new Response(getJoulePng(), {
-        headers: {
-          "Content-Type": "image/png",
-          "Cache-Control": "public, max-age=3600",
+      if (path === LANDING_JS_PATH) {
+        return new Response(LANDING_APP_JS, {
+          headers: {
+            "Cache-Control": "public, max-age=31536000, immutable",
+            "Referrer-Policy": "no-referrer",
+            "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": csp,
+            "Content-Type": "text/javascript; charset=utf-8",
+          },
+        });
+      }
+      if (path === "/landing.js") {
+        const etag = `W/"${LANDING_HTML_ETAG}-js"`;
+        const headers = {
+          "Cache-Control": "public, max-age=60",
+          "ETag": etag,
+          "Referrer-Policy": "no-referrer",
           "X-Content-Type-Options": "nosniff",
-        },
-      });
+          "Content-Security-Policy": csp,
+          "Content-Type": "text/javascript; charset=utf-8",
+        };
+        if (etagMatches(request.headers.get("If-None-Match"), etag)) return new Response(null, { status: 304, headers });
+        return new Response(LANDING_APP_JS, { headers });
+      }
+      const etag = `W/"${LANDING_HTML_ETAG}-${commit}"`;
+      const headers = {
+        "Cache-Control": "public, max-age=60, stale-while-revalidate=3600",
+        "ETag": etag,
+        "Referrer-Policy": "no-referrer",
+        "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": csp,
+        "Link": `<${LANDING_JS_PATH}>; rel=preload; as=script, <${JOULE_PNG_PATH}>; rel=preload; as=image`,
+        "Content-Type": "text/html; charset=utf-8",
+      };
+      if (etagMatches(request.headers.get("If-None-Match"), etag)) return new Response(null, { status: 304, headers });
+      return new Response(LANDING_PAGE_HTML.replaceAll("__JOULE_COMMIT__", commit), { headers });
+    }
+    if (request.method === "GET" && (path === JOULE_PNG_PATH || path === "/joule.png" || path === "/favicon.ico")) {
+      const immutable = path === JOULE_PNG_PATH;
+      const headers: Record<string, string> = {
+        "Content-Type": "image/png",
+        "Cache-Control": immutable ? "public, max-age=31536000, immutable" : "public, max-age=3600",
+        "X-Content-Type-Options": "nosniff",
+        ...(immutable ? {} : { "ETag": `W/"${JOULE_PNG_PATH.slice(7, 17)}"` }),
+      };
+      if (!immutable && etagMatches(request.headers.get("If-None-Match"), headers.ETag)) return new Response(null, { status: 304, headers });
+      return new Response(getJoulePng(), { headers });
     }
     if (request.method === "GET" && path === "/healthz") return Response.json({ ok: true }, { headers: { "Cache-Control": "no-store" } });
     if (path.startsWith("/cua/join/")) return devicePairing(request,env);

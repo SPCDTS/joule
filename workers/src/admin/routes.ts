@@ -15,13 +15,14 @@ import { accessRoutes } from "./access-routes";
 import { createMemoryAdminRoutes } from "./memory-routes";
 import { Type } from "typebox";
 import {
-  authenticated,
-  authenticatedAdmin,
   formatAdminSessionCookie,
   issueAdminSession,
   sameOriginAdminRequest,
   secretsEqual,
+  authenticated,
+  authenticatedAdmin,
   verifyAdminSessionCookie,
+  verifyAdminSessionPageHint,
 } from "../auth";
 import type { Env } from "../env";
 import { oauthErrorCode } from "../mcp/oauth-fetch";
@@ -32,11 +33,11 @@ import type { EventQuery } from "../requests/view";
 import { CreateSchema as ScheduleCreateSchema, UpdateSchema as ScheduleUpdateSchema } from "../schedule/model";
 import { SkillError, parseSkill } from "../skills";
 import { SUBAGENT_ID } from "../subagent/model";
-import { ADMIN_APP_JS, ADMIN_PAGE_HTML } from "./app.generated";
+import { ADMIN_APP_JS, ADMIN_ASSETS, ADMIN_HTML_ETAG, ADMIN_PAGE_HTML, ADMIN_PRELOAD_PATHS, JOULE_PNG_PATH } from "./app.generated";
 import { CHATGPT_HELPER } from "./chatgpt-helper";
 import type { RequestFilters } from "../requests/types";
 import { classifyError, createDiagRecord, logDiag, type DiagQuery, type DiagSubsystem } from "../shared/diagnostics";
-import { API_HEADERS, HttpError, adminJson as json, adminPlain as plain, readAdminBody } from "./http";
+import { API_HEADERS, HttpError, adminJson as json, adminPlain as plain, etagMatches, readAdminBody } from "./http";
 
 export type AdminContext = { env: Env; ctx?: ExecutionContext; request: Request; url: URL; params: Record<string, string> };
 export type AdminRoute = {
@@ -231,9 +232,54 @@ export const ADMIN_ROUTES: AdminRoute[] = [
 
   { method: "GET", path: "/admin", public: true, handle: async () => new Response(null, { status: 308, headers: { ...API_HEADERS, Location: "/admin/" } }) },
   { method: "GET", path: "/admin/", public: true,
-    handle: async () => new Response(ADMIN_PAGE_HTML, { headers: { ...API_HEADERS, "Content-Security-Policy": CSP, "Content-Type": "text/html; charset=utf-8" } }) },
+    handle: async ({ env, request }) => {
+      const authed = verifyAdminSessionPageHint(request, env.ADMIN_TOKEN);
+      const etag = `W/"${ADMIN_HTML_ETAG}-${authed ? "a" : "u"}"`;
+      const baseHeaders = {
+        "Cache-Control": "private, no-cache",
+        "Vary": "Cookie",
+        "ETag": etag,
+        "Referrer-Policy": "no-referrer",
+        "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": CSP,
+        "Link": [...ADMIN_PRELOAD_PATHS.map(p => `<${p}>; rel=modulepreload; as=script`), `<${JOULE_PNG_PATH}>; rel=preload; as=image`].join(", "),
+      };
+      if (etagMatches(request.headers.get("If-None-Match"), etag)) {
+        return new Response(null, { status: 304, headers: baseHeaders });
+      }
+      const html = authed
+        ? ADMIN_PAGE_HTML.replace('<body class="dark">', '<body class="dark" data-session-hint="1">').replace('<div id="app" hidden>', '<div id="app">')
+        : ADMIN_PAGE_HTML.replace('<div id="login" class="login" hidden>', '<div id="login" class="login">');
+      return new Response(html, { headers: { ...baseHeaders, "Content-Type": "text/html; charset=utf-8" } });
+    } },
   { method: "GET", path: "/admin/app.js", public: true,
-    handle: async () => new Response(ADMIN_APP_JS, { headers: { ...API_HEADERS, "Content-Security-Policy": CSP, "Content-Type": "text/javascript; charset=utf-8" } }) },
+    handle: async ({ request }) => {
+      const etag = `W/"${ADMIN_HTML_ETAG}-js"`;
+      const headers = {
+        "Cache-Control": "public, max-age=60",
+        "ETag": etag,
+        "Referrer-Policy": "no-referrer",
+        "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": CSP,
+        "Content-Type": "text/javascript; charset=utf-8",
+      };
+      if (etagMatches(request.headers.get("If-None-Match"), etag)) return new Response(null, { status: 304, headers });
+      return new Response(ADMIN_APP_JS, { headers });
+    } },
+  { method: "GET", path: /^\/admin\/(?:app\.[A-Za-z0-9_-]+\.js|chunks\/[A-Za-z0-9_.-]+\.js)$/, public: true,
+    handle: async ({ url }) => {
+      const asset = ADMIN_ASSETS[url.pathname];
+      if (!asset) return plain("not found", 404);
+      return new Response(asset, {
+        headers: {
+          "Cache-Control": "public, max-age=31536000, immutable",
+          "Referrer-Policy": "no-referrer",
+          "X-Content-Type-Options": "nosniff",
+          "Content-Security-Policy": CSP,
+          "Content-Type": "text/javascript; charset=utf-8",
+        },
+      });
+    } },
   { method: "GET", path: "/admin/session", public: true, handle: async ({ env, request, url }) => {
     if (!env.ADMIN_TOKEN) return plain("unauthorized", 401);
     if (request.headers.get("Authorization") !== null) {

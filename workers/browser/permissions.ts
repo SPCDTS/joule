@@ -47,7 +47,10 @@ function renderPermissions(view: PermissionView) {
   }
 }
 
+let boundDoc: Document | undefined;
 export function initPermissions() {
+  if (boundDoc === document) return;
+  boundDoc = document;
   const form = $("permission-query"), result = $("permission-result");
   let version = 0;
   const clear = () => { version++; refreshSelection = undefined; result.replaceChildren(); };

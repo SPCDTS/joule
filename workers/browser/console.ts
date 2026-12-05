@@ -1,20 +1,12 @@
-import { loadExecutions, openExecutions, resetExecutions } from "./executions";
-import { refreshContextMonitor, resetContextMonitor, setContextMonitorExpanded } from "./context-monitor";
-import { resetMemory } from "./memory";
+import { ensureChat, ensureExecutions, ensureSessions, prefetchView, scheduleIdlePrefetch } from "./lazy";
+import { runtimeHooks } from "./console-hooks";
 import * as C from "./request-contracts";
-import { Check } from "typebox/value";
 import { adminDownload, readApi } from "./api";
 import { input, svgEl } from "./dom";
-import { $, ApiError, api, bjTime, duration, el, fail, pill, state, threadLabel, time } from "./app";
-import { loadTopology, resetTopology, stopTopology } from "./topology";
+import { $, ApiError, api, bjTime, duration, el, fail, pill, readToken, state, threadLabel, time } from "./app";
 import { listPages } from "./pagination";
-import { loadChat, resetChatTrace, scheduleConsolePoll } from "./trace";
-import { startLive, stopLive } from "./live";
-import { detailCache, percent } from "./request-detail";
+import { isLiveConnected, startLive, stopLive } from "./live";
 import { loadManagement, managementPages, showManagement } from "./management";
-import { compactChat, openHistory, resetThread, sh } from "./sessions";
-import { expandChatThread, renderChatNavigation, resetChatNavigation } from "./chat-navigation";
-import { loadSubagentChat } from "./subagent-chat";
 import type { Static } from "typebox";
 export interface ConsoleState {
   view: string; until: number; requestVersion: number; detailVersion: number;
@@ -37,12 +29,20 @@ export function choices(id: string, values: (string | {key: string; name?: strin
   node.replaceChildren(el("option",{value:"",text:first}),...values.map(v=>el("option",{value:typeof v === "string" ? v : v.key,text:typeof v === "string" ? v : v.name || v.key})));
   node.value=values.some(v=>(typeof v === "string" ? v : v.key)===selected)?selected:"";
 }
+const percent = (n: number | null | undefined) => typeof n === "number" ? (n * 100).toFixed(1) + "%" : "—";
+
+export function scheduleUsagePoll() {
+  clearTimeout(cs.timer); cs.timer = undefined;
+  if (document.hidden || !readToken()) return;
+  if (cs.view === "usage" && cs.requestActive) cs.timer = setTimeout(() => { cs.until = Date.now(); loadUsage().catch(fail); }, isLiveConnected() ? 15000 : 5000);
+}
+
 export function renderConsoleThreads(){
   const threads=state.overview&&state.overview.threads||[{key:"owner",name:"主人会话"}];
   choices("req-thread",threads.map(t=>({key:t.key,name:t.name||threadLabel(t.key)})),"全部会话");
   const list=$("known-threads-list");
   list.replaceChildren(...threads.map(t=>el("option",{value:t.key,text:t.name?`${t.name} (${t.key})`:t.key})));
-  renderChatNavigation(threads);
+  if (cs.view === "chat") runtimeHooks.renderChatNavigation?.(threads);
 }
 const chatDrafts=new Map<string,string>();
 export function renderChatHeader(){
@@ -56,20 +56,21 @@ export function renderChatHeader(){
   else if (!threadActions) menu.append($("chat-thread-actions").content.cloneNode(true));
   $("chat-older").hidden=!child;$("chat-parent").hidden=!child;
 }
+let chatDisclosures: Array<() => void> = [];
 function selectChat(target:C.ChatTarget){
-  $("chat-actions").api.close();
+  ($("chat-actions") as { api?: { close(): void } }).api?.close();
   if (window.matchMedia("(max-width: 820px)").matches) {
-    const navigation = $("chat-navigation-disclosure");
+    const navigation = $("chat-navigation-disclosure") as HTMLElement & { api?: { close(): void; focus(): void } };
     const restoreFocus = navigation.contains(document.activeElement);
-    navigation.api.close();
-    if (restoreFocus) navigation.api.focus();
+    navigation.api?.close();
+    if (restoreFocus) navigation.api?.focus();
   }
   if(cs.chat.kind==="thread"&&!cs.pending)chatDrafts.set(cs.chat.thread,$("chat-input").value);
-  clearTimeout(cs.timer);cs.chat=target;cs.chatVersion++;resetChatTrace();resetContextMonitor();expandChatThread(target.thread);
+  clearTimeout(cs.timer);cs.chat=target;cs.chatVersion++;runtimeHooks.resetChatTrace?.();runtimeHooks.resetContextMonitor?.();runtimeHooks.expandChatThread?.(target.thread);
   $("chat-messages").replaceChildren(el("div",{className:"empty-state",text:"正在载入对话…"}));$("chat-state").textContent="正在载入…";
   $("chat-input").value="";cs.pending=null;
   if(target.kind==="thread"){restorePending();if(!cs.pending)$("chat-input").value=chatDrafts.get(target.thread)||"";}
-  renderChatHeader();renderConsoleThreads();if(cs.view==="chat")loadChat().catch(fail);
+  renderChatHeader();renderConsoleThreads();if(cs.view==="chat")void ensureChat().then(()=>runtimeHooks.loadChat?.()).catch(fail);
 }
 export function chooseChat(key:string){selectChat({kind:"thread",thread:key});}
 export function chooseSubagent(thread:string,id:string,summary:string){
@@ -79,13 +80,14 @@ export function chooseSubagent(thread:string,id:string,summary:string){
 }
 function renderInspector(open: boolean) {
   $("chat-inspector").hidden = !open;
-  setContextMonitorExpanded(open);
+  if (open) void ensureChat().then(() => runtimeHooks.setContextMonitorExpanded?.(true));
+  else runtimeHooks.setContextMonitorExpanded?.(false);
 }
 export function consoleView(view: string, subtab?: string){
   if(cs.view!==view){
-    clearTimeout(cs.timer);stopTopology();detailCache.clear();cs.requestVersion++;
+    clearTimeout(cs.timer);runtimeHooks.stopTopology?.();runtimeHooks.clearRequestDetail?.();cs.requestVersion++;
     if(cs.view==="chat"){
-      $("chat-actions").api.close();
+      ($("chat-actions") as { api?: { close(): void } }).api?.close();
       cs.chatVersion++;cs.chatLoading=false;
     }
   }
@@ -94,29 +96,35 @@ export function consoleView(view: string, subtab?: string){
   document.querySelectorAll<HTMLElement>("[data-view]").forEach(b=>{if(b.dataset.view===view)b.setAttribute("aria-current","page");else b.removeAttribute("aria-current");});
   $("view-requests").hidden=view!=="usage";$("usage-summary").hidden=view!=="usage";$("view-chat").hidden=view!=="chat";
   $("view-executions").hidden=view!=="executions";
-  if(view==="executions") void loadExecutions();
+  if(view==="executions") void ensureExecutions().then(() => cs.view === "executions" ? runtimeHooks.loadExecutions?.() : undefined).catch(fail);
   showManagement(view, subtab);
   if(view==="chat"){
     if(!$("chat-messages").childElementCount)$("chat-messages").replaceChildren(el("div",{className:"empty-state",text:"正在载入对话…"}));
-    void loadTopology(true);
-    loadChat().catch(fail);
-    if($("chat-inspector-toggle").pressed)void refreshContextMonitor(true);
+    void ensureChat().then(() => {
+      if (cs.view !== "chat") return;
+      for (const sync of chatDisclosures) sync();
+      if (cs.chat.kind === "thread") runtimeHooks.expandChatThread?.(cs.chat.thread);
+      runtimeHooks.renderChatNavigation?.();
+      void runtimeHooks.loadTopology?.(true);
+      runtimeHooks.loadChat?.().catch(fail);
+      if ($("chat-inspector-toggle").pressed) void runtimeHooks.refreshContextMonitor?.(true);
+    }).catch(fail);
   }
   if(view==="usage")loadUsage().catch(fail);
   if(managementPages[view])loadManagement(view).catch(fail);
 }
 export function resetConsole(){
   stopLive(true);
-  resetExecutions();
-  resetMemory();
-  $("chat-actions").api.close();
-  $("chat-inspector-toggle").api.setPressed(false);
-  resetContextMonitor(true);listPages.clear();resetTopology();resetChatNavigation();chatDrafts.clear();
-  clearTimeout(cs.timer);cs.timer=undefined;detailCache.clear();resetChatTrace();cs.epoch++;cs.requestVersion++;cs.chatVersion++;cs.detailVersion++;
-  $("session-history").close();sh.version++;
+  runtimeHooks.resetExecutions?.();
+  runtimeHooks.resetMemory?.();
+  ($("chat-actions") as { api?: { close(): void } }).api?.close();
+  ($("chat-inspector-toggle") as { api?: { setPressed(v: boolean): void } }).api?.setPressed(false);
+  runtimeHooks.resetContextMonitor?.(true);listPages.clear();runtimeHooks.resetTopology?.();runtimeHooks.resetChatNavigation?.();chatDrafts.clear();
+  clearTimeout(cs.timer);cs.timer=undefined;runtimeHooks.clearRequestDetail?.();runtimeHooks.resetChatTrace?.();cs.epoch++;cs.requestVersion++;cs.chatVersion++;cs.detailVersion++;
+  runtimeHooks.closeSessionHistory?.();
   $("request-detail").close();$("detail-body").replaceChildren();$("chat-messages").replaceChildren();
 }
-export function startConsole(){if(cs.chat.kind==="thread")restorePending();expandChatThread(cs.chat.thread);renderChatHeader();renderConsoleThreads();consoleView(cs.view);startLive();}
+export function startConsole(){if(cs.chat.kind==="thread")restorePending();renderChatHeader();renderConsoleThreads();consoleView(cs.view);startLive();}
 function usageParams(){
   const p=new URLSearchParams({since:String(cs.until-Number($("req-range").value)*3600000),until:String(cs.until)});
   for(const [key,id] of [["thread","req-thread"],["model","req-model"],["status","req-status"],["purpose","req-purpose"]])if(input(id).value)p.set(key,input(id).value);
@@ -182,7 +190,8 @@ export async function loadUsage(){
     const maxMib=Math.round(maxBytes/(1024*1024));
     $("request-retention").textContent=`元数据最多 ${u.retention?.metadataDays ?? 30} 天 / ${(u.retention?.maxRequests ?? 20000).toLocaleString("zh-CN")} 条，上下文详情最多 ${u.retention?.detailsDays ?? 7} 天 / 总计 ${maxMib} MiB。达到上限会提前清理。`+
       (u.retainedSince?"当前最早记录："+bjTime(u.retainedSince)+"。":"从新版本上线后开始采集。")+"未返回的用量不计入 token 合计。";
-  }catch(error){if(version===cs.requestVersion){cs.requestActive=false;$("request-state").textContent="数据载入失败，请刷新重试";}throw error;}finally{if(version===cs.requestVersion)scheduleConsolePoll();}
+    scheduleIdlePrefetch();
+  }catch(error){if(version===cs.requestVersion){cs.requestActive=false;$("request-state").textContent="数据载入失败，请刷新重试";}throw error;}finally{if(version===cs.requestVersion)scheduleUsagePoll();}
 }
 export function refreshUsage(){cs.until=Date.now();loadUsage().catch(fail);}
 export function drawTokens(u: C.Usage, since: number, until: number){
@@ -203,7 +212,7 @@ export function drawTokens(u: C.Usage, since: number, until: number){
 }
 export const pendingKey=()=>"joule:web-pending:"+cs.chat.thread;
 export function restorePending(){
-  try{const value: unknown=JSON.parse(sessionStorage.getItem(pendingKey())||"null");cs.pending=Check(C.PendingChat,value)?value:null;}catch{cs.pending=null;}
+  try{const value=JSON.parse(sessionStorage.getItem(pendingKey())||"null");cs.pending=value&&typeof value.requestId==="string"&&typeof value.text==="string"?value:null;}catch{cs.pending=null;}
   if(cs.pending&&typeof cs.pending.text==="string")$("chat-input").value=cs.pending.text;else cs.pending=null;
   $("chat-input").readOnly=!!cs.pending;$("chat-send").textContent=cs.pending?"重试发送":"发送消息";
 }
@@ -224,7 +233,7 @@ export async function sendChat(event: Event){
     if(current()){cs.awaitingInput="web:"+pending.requestId;cs.chatActive=true;}
     chatDrafts.delete(thread);
     try{sessionStorage.removeItem("joule:web-pending:"+thread);}catch{}
-    if(current()){cs.pending=null;const inp=$("chat-input");inp.value="";inp.readOnly=false;inp.style.height="";$("chat-send").textContent="发送消息";await loadChat();if(current())inp.focus();}
+    if(current()){cs.pending=null;const inp=$("chat-input");inp.value="";inp.readOnly=false;inp.style.height="";$("chat-send").textContent="发送消息";await ensureChat().then(()=>runtimeHooks.loadChat?.());if(current())inp.focus();}
   }catch(error){
     if(current()){
       const rejected=error instanceof ApiError && error.status>=400 && error.status<500 && error.status!==429;
@@ -232,24 +241,34 @@ export async function sendChat(event: Event){
       $("chat-state").textContent=rejected?"消息未提交，请检查后重试。":"发送结果未确认。重试会使用相同编号，避免重复提交。";$("chat-send").textContent=rejected?"发送消息":"重试发送";
     }
     fail(error);
-  }finally{cs.sending=false;$("chat-send").disabled=false;scheduleConsolePoll();}
+  }finally{cs.sending=false;$("chat-send").disabled=false;runtimeHooks.scheduleConsolePoll?.();}
 }
 
 export function initConsole() {
   const narrow = window.matchMedia("(max-width: 820px)");
+  chatDisclosures = [];
   for (const id of ["chat-navigation-disclosure", "chat-tools-disclosure"] as const) {
     const disclosure = $(id);
     let mobileOpen = false;
     disclosure.addEventListener("openchange", event => {
       if (narrow.matches) mobileOpen = event.detail.value;
     });
-    const syncSize = () => disclosure.api.setOpen(!narrow.matches || mobileOpen);
+    const syncSize = () => {
+      const open = !narrow.matches || mobileOpen;
+      const api = (disclosure as { api?: { setOpen(v: boolean): void } }).api;
+      if (api) api.setOpen(open);
+      else disclosure.toggleAttribute("open", open);
+    };
+    chatDisclosures.push(syncSize);
     narrow.addEventListener("change", syncSize);
     syncSize();
   }
   window.addEventListener("resize",()=>{clearTimeout(cs.resizeTimer);cs.resizeTimer=setTimeout(()=>{if(cs.chart&&cs.view==="usage")drawTokens(cs.chart.u,cs.chart.since,cs.chart.until);},100);});
   for (const button of document.querySelectorAll<HTMLButtonElement>(".nav-btn[data-view]")) {
-    button.closest("ui-button")!.addEventListener("action", () => consoleView(button.dataset.view!));
+    const view = button.dataset.view!;
+    button.closest("ui-button")!.addEventListener("action", () => consoleView(view));
+    button.addEventListener("pointerenter", () => prefetchView(view), { passive: true });
+    button.addEventListener("focusin", () => prefetchView(view), { passive: true });
   }
   ["req-range","req-thread","req-model","req-purpose","req-status"].forEach(id=>$(id).addEventListener("change",refreshUsage));
   $("req-reset").addEventListener("click",()=>{
@@ -258,10 +277,13 @@ export function initConsole() {
     refreshUsage();
   });
   $("req-refresh").addEventListener("click",refreshUsage);
-  $("usage-executions").addEventListener("click",()=>openExecutions({
-    thread:input("req-thread").value,model:input("req-model").value,purpose:input("req-purpose").value,
-    status:input("req-status").value,range:input("req-range").value,
-  }));
+  $("usage-executions").addEventListener("click",()=>{
+    const criteria = {
+      thread:input("req-thread").value,model:input("req-model").value,purpose:input("req-purpose").value,
+      status:input("req-status").value,range:input("req-range").value,
+    };
+    void ensureExecutions().then(()=>runtimeHooks.openExecutions?.(criteria)).catch(fail);
+  });
   // 切换父子会话时菜单项会重新挂载，同一会话的在途操作仍需去重。
   const pendingActions = new Map<string, Promise<void>>();
   const chatMenu = $("chat-actions");
@@ -269,7 +291,8 @@ export function initConsole() {
     const target = cs.chat;
     const action = event.detail.value;
     if (action === "executions") {
-      openExecutions({thread: target.thread, ...(target.kind === "subagent" ? {actor: target.id} : {})});
+      const criteria = {thread: target.thread, ...(target.kind === "subagent" ? {actor: target.id} : {})};
+      void ensureExecutions().then(()=>runtimeHooks.openExecutions?.(criteria)).catch(fail);
       return;
     }
     if (target.kind !== "thread") return;
@@ -277,14 +300,16 @@ export function initConsole() {
       // 原生对话框关闭时会把焦点交还给 showModal 前聚焦的元素。
       chatMenu.api.close();
       chatMenu.api.focus();
-      openHistory(target.thread);
+      void ensureSessions().then(() => runtimeHooks.openHistory?.(target.thread)).catch(fail);
       return;
     }
     if (action !== "compact" && action !== "reset") return;
     const key = action + "/" + target.thread;
     let pending = pendingActions.get(key);
     if (!pending) {
-      pending = (action === "compact" ? compactChat(target.thread) : resetThread(target.thread))
+      const runAction = () => action === "compact" ? runtimeHooks.compactChat?.(target.thread) : runtimeHooks.resetThread?.(target.thread);
+      const ready = action === "compact" ? runtimeHooks.compactChat : runtimeHooks.resetThread;
+      pending = (ready ? Promise.resolve(runAction()) : ensureSessions().then(runAction))
         .finally(() => pendingActions.delete(key));
       pendingActions.set(key, pending);
     }
@@ -292,13 +317,13 @@ export function initConsole() {
   });
   $("detail-close").addEventListener("click",()=>{$("request-detail").close();cs.detailVersion++;});
   $("chat-parent").addEventListener("click",()=>chooseChat(cs.chat.thread));
-  $("chat-older").addEventListener("click",()=>loadSubagentChat(true));
+  $("chat-older").addEventListener("click",()=>void ensureChat().then(()=>runtimeHooks.loadSubagentChat?.(true)).catch(fail));
   $("chat-form").addEventListener("submit",sendChat);
   const chatInput=$("chat-input");
   const syncComposerHeight=()=>{chatInput.style.height="auto";chatInput.style.height=Math.min(160,Math.max(48,chatInput.scrollHeight))+"px";};
   chatInput.addEventListener("input",syncComposerHeight);
   chatInput.addEventListener("keydown",e=>{if(e.key==="Enter"&&(e.ctrlKey||e.metaKey)){e.preventDefault();$("chat-form").requestSubmit();}});
-  $("chat-reload").addEventListener("click",()=>{cs.chatAfter=null;void loadTopology(true);void refreshContextMonitor(true);loadChat().catch(fail);});
+  $("chat-reload").addEventListener("click",()=>{cs.chatAfter=null;void ensureChat().then(()=>{void runtimeHooks.loadTopology?.(true);void runtimeHooks.refreshContextMonitor?.(true);return runtimeHooks.loadChat?.();}).catch(fail);});
   $("chat-inspector-toggle").addEventListener("pressedchange", event => renderInspector(event.detail.value));
   $("chat-inspector-close").addEventListener("click", () => {
     $("chat-inspector-toggle").api.setPressed(false);

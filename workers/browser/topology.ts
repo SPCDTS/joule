@@ -1,3 +1,4 @@
+import { runtimeHooks } from "./console-hooks";
 import { ApiError, readToken } from "./app";
 import { cs } from "./console";
 import { readApi } from "./api";
@@ -100,3 +101,4 @@ export async function loadTopology(force = false) {
     }
   }
 }
+Object.assign(runtimeHooks, { loadTopology, scheduleTopology, stopTopology, resetTopology });

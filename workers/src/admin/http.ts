@@ -8,6 +8,15 @@ export const API_HEADERS = {
   "X-Content-Type-Options": "nosniff",
 } as const;
 
+export function etagMatches(ifNoneMatch: string | null, etag: string): boolean {
+  if (!ifNoneMatch) return false;
+  for (const part of ifNoneMatch.split(",")) {
+    const token = part.trim();
+    if (token === "*" || token === etag) return true;
+  }
+  return false;
+}
+
 export class HttpError extends Error {
   constructor(readonly status: number, readonly code: string, readonly extra: object = {}) {
     super(code);
