@@ -47,14 +47,33 @@ async function child(parent = "owner", options: { cid?: string; coding?: boolean
     scopeName: "",
     capabilities: { coding: options.coding ?? parent === "owner" },
   };
-  await runInDurableObject(env.THREAD.getByName(parent), async (_i, s) => {
+  const fullOrigin = await runInDurableObject(env.THREAD.getByName(parent), async (i, s) => {
+    const lease = await (i as any).missions.issue({
+      sourceInputId: "fixture-mission:" + cid,
+      scope: parent,
+      actor: identity.as.userId,
+      owner: identity.as.owner,
+      generation: 0,
+      replyChannel: "qq",
+    });
+    const task = origin.capabilities.coding
+      ? await (i as any).sandboxTasks.issue({
+          sourceInputId: "fixture-task:" + cid,
+          subject: { scope: parent, actor: identity.as.userId, owner: identity.as.owner, generation: 0, replyChannel: "qq" },
+          workspace: env.SANDBOX.idFromName(parent).toString(),
+          permissions: { coding: true },
+        })
+      : undefined;
+    const nextOrigin = { ...origin, missionId: lease.id, capabilities: { ...origin.capabilities, ...(task ? { sandboxTask: task.id } : {}) } };
     s.storage.sql.exec(
-      "INSERT INTO subagents(id,task,created_at,status,identity_json,origin_json,timeout_ms,deadline) VALUES(?,'test',?,'done',?,?,0,0)",
+      "INSERT INTO subagents(id,task,created_at,status,identity_json,origin_json,timeout_ms,deadline,mission_id) VALUES(?,'test',?,'done',?,?,0,0,?)",
       cid,
       Date.now(),
       JSON.stringify(identity),
-      JSON.stringify(origin),
+      JSON.stringify(nextOrigin),
+      lease.id,
     );
+    return nextOrigin;
   });
   const address = "sub:" + parent + ":" + cid;
   await env.SUBAGENT.getByName(address).start({ parent, id: cid, task: "test", identity, model: { provider: "faux", id: "test" } } as any);
@@ -65,7 +84,7 @@ async function child(parent = "owner", options: { cid?: string; coding?: boolean
     s.storage.sql.exec("DELETE FROM inbox");
     await s.storage.deleteAlarm();
   });
-  return { cid, address, identity, origin };
+  return { cid, address, identity, origin: fullOrigin };
 }
 
 it("group to owner keeps a session principal, cannot borrow owner sandbox, and MCP is bounded by eventAllow", async () => {
@@ -469,13 +488,23 @@ it("member subagent report turn cannot followup or agent_send to an owner subage
     capabilities: { coding: false },
   };
   await seed(group, 10000003, 2);
-  await runInDurableObject(env.THREAD.getByName(group), async (_i, s) => {
+  await runInDurableObject(env.THREAD.getByName(group), async (i, s) => {
+    const lease = await (i as any).missions.issue({
+      sourceInputId: "fixture-mission:" + memberCid,
+      scope: group,
+      actor: memberIdentity.as.userId,
+      owner: memberIdentity.as.owner,
+      generation: 0,
+      replyChannel: "qq",
+    });
+    const fullMemberOrigin = { ...memberOrigin, missionId: lease.id };
     s.storage.sql.exec(
-      "INSERT INTO subagents(id,task,created_at,status,identity_json,origin_json,timeout_ms,deadline) VALUES(?,'member-task',?,'done',?,?,0,0)",
+      "INSERT INTO subagents(id,task,created_at,status,identity_json,origin_json,timeout_ms,deadline,mission_id) VALUES(?,'member-task',?,'done',?,?,0,0,?)",
       memberCid,
       Date.now(),
       JSON.stringify(memberIdentity),
-      JSON.stringify(memberOrigin),
+      JSON.stringify(fullMemberOrigin),
+      lease.id,
     );
   });
   await env.SUBAGENT.getByName(`sub:${group}:${memberCid}`).start({
