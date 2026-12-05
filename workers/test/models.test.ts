@@ -1024,4 +1024,29 @@ describe("Gemini provider 与原生搜索适配", () => {
     // 3_000 英文字符约 840 tokens（<= 2_000），不触发无意义切模压缩
     expect(models.planSwitchCompaction(makeView("a".repeat(3_000)))).toBeUndefined();
   });
+
+  it("compactAndSwitchModel 会等待异步失败钩子完成后再切模或返回", async () => {
+    const events: string[] = [];
+    const runtime: models.SwitchCompactRuntime = {
+      harness: {} as models.SwitchCompactRuntime["harness"],
+      root: {
+        compact: async () => { throw new Error("compact_failed"); },
+        configure: async () => { events.push("configure"); },
+      } as unknown as models.SwitchCompactRuntime["root"],
+      selection: { provider: "deepseek", id: "deepseek-chat" },
+      clearTraceBinding: () => {},
+    };
+    const modelRegistry = { getModel: () => ({ id: "stub" }) as never, checkAuth: async () => ({ ok: true }) as never };
+    await models.compactAndSwitchModel(runtime, () => modelRegistry, { provider: "google", id: "gemini-4-hydrogen" }, 2_000, {
+      onPrimaryFailed: async () => {
+        await Promise.resolve();
+        events.push("primary_failed_done");
+      },
+      onFallbackFailed: async () => {
+        await Promise.resolve();
+        events.push("fallback_failed_done");
+      },
+    });
+    expect(events).toEqual(["primary_failed_done", "configure", "fallback_failed_done"]);
+  });
 });

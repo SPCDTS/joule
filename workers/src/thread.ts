@@ -522,13 +522,13 @@ export class ThreadDO extends DurableObject<Env> {
         await this.audit("session_compact", { taskId, status: "terminal", reason: "model_switch", model: `${from.provider}/${from.id}` });
       },
       onPrimaryFailed: async (from, to, error) => {
-        logDiag(this.env, this.ctx, { level: "warn", event: "model_switch_compact_failed", thread: await this.namespace(), ...(error !== undefined ? { error } : {}), detail: { from: `${from.provider}/${from.id}`, to: `${to.provider}/${to.id}` } });
+        logDiag(this.env, this.ctx, { level: "warn", event: "model_switch_compact_failed", thread: await this.namespace().catch(() => undefined), ...(error !== undefined ? { error } : {}), detail: { from: `${from.provider}/${from.id}`, to: `${to.provider}/${to.id}` } });
       },
       onFallbackCompacted: async (taskId, to) => {
         await this.audit("session_compact", { taskId, status: "terminal", reason: "model_switch_fallback", model: `${to.provider}/${to.id}` });
       },
       onFallbackFailed: async error => {
-        logDiag(this.env, this.ctx, { level: "warn", event: "model_switch_fallback_compact_failed", thread: await this.namespace(), error });
+        logDiag(this.env, this.ctx, { level: "warn", event: "model_switch_fallback_compact_failed", thread: await this.namespace().catch(() => undefined), error });
       },
     });
   }

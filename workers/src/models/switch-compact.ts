@@ -278,9 +278,9 @@ export type SwitchCompactRuntime = {
 
 export type SwitchCompactHooks = {
   onPrimaryCompacted?: (taskId: number, from: ModelSelection, to: ModelSelection) => Promise<void>;
-  onPrimaryFailed?: (from: ModelSelection, to: ModelSelection, error?: unknown) => void;
+  onPrimaryFailed?: (from: ModelSelection, to: ModelSelection, error?: unknown) => void | Promise<void>;
   onFallbackCompacted?: (taskId: number, to: ModelSelection) => Promise<void>;
-  onFallbackFailed?: (error: unknown) => void;
+  onFallbackFailed?: (error: unknown) => void | Promise<void>;
 };
 
 export async function isModelCallable(
@@ -324,14 +324,16 @@ export async function compactAndSwitchModel(
   const from = runtime.selection;
   let settled = false;
   if (await isModelCallable(models(), from)) {
+    let failed: { error?: unknown } | undefined;
     try {
       const res = await runSwitchCompact(runtime, keepRecentTokens);
       settled = res.status !== "failed";
       if (res.status === "compacted") await hooks.onPrimaryCompacted?.(res.taskId, from, selection);
-      else if (res.status === "failed") hooks.onPrimaryFailed?.(from, selection);
+      else if (res.status === "failed") failed = {};
     } catch (error) {
-      hooks.onPrimaryFailed?.(from, selection, error);
+      failed = { error };
     }
+    if (failed) await hooks.onPrimaryFailed?.(from, selection, failed.error);
   }
   await runtime.root.configure(modelChange(selection), BACKGROUND_CONTEXT);
   runtime.selection = selection;
@@ -340,7 +342,7 @@ export async function compactAndSwitchModel(
       const res = await runSwitchCompact(runtime, keepRecentTokens);
       if (res.status === "compacted") await hooks.onFallbackCompacted?.(res.taskId, selection);
     } catch (error) {
-      hooks.onFallbackFailed?.(error);
+      await hooks.onFallbackFailed?.(error);
     }
   }
 }
