@@ -2,7 +2,7 @@ import type { Env } from "../env";
 import { fnv1a32 } from "./hash";
 import { containsSecret } from "./redact";
 
-export type DiagLevel = "warn" | "error";
+type DiagLevel = "warn" | "error";
 export type DiagDetailValue = string | number | boolean | null;
 export type DiagSubsystem =
   | "worker"
@@ -22,7 +22,7 @@ export type DiagSubsystem =
   | "maintenance"
   | "skill";
 
-export type DiagErrorInfo = {
+type DiagErrorInfo = {
   errorName?: string;
   code?: string;
   status?: number;
@@ -138,7 +138,7 @@ function extractSite(error: unknown): string | undefined {
   return undefined;
 }
 
-export function inferSubsystem(event: string): DiagSubsystem {
+function inferSubsystem(event: string): DiagSubsystem {
   for (const [prefixes, subsystem] of SUBSYSTEM_PREFIXES) {
     if (prefixes.some(prefix => event.startsWith(prefix))) return subsystem;
   }
@@ -217,7 +217,7 @@ function cleanDetail(detail?: Record<string, unknown>): Record<string, DiagDetai
   return entries.length ? Object.fromEntries(entries) : undefined;
 }
 
-export type LogDiagInput = {
+type LogDiagInput = {
   event: string;
   level?: DiagLevel;
   subsystem?: DiagSubsystem;

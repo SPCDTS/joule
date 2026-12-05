@@ -190,11 +190,6 @@ export function canOrchestrateSubagents(p: PolicyPrincipal): boolean {
   return (p.domain === "direct_human" || p.domain === "mission_continuation") && Boolean(p.missionId);
 }
 
-/** Tier 1：向已有子 agent 发送追加说明/即时纠偏（同任务发起主体匹配）。 */
-export function canMessageChild(p: PolicyPrincipal, child: { actor: string; owner: boolean }): boolean {
-  return canOrchestrateSubagents(p) && p.actor === child.actor && p.owner === child.owner;
-}
-
 /** 私聊授权只适用于同一 QQ 主体的直接任务及其租约。 */
 export function canUseCoding(p: Pick<PolicyPrincipal, "domain" | "scope" | "actor" | "owner" | "replyChannel">, privateWorkspace = false): boolean {
   return (p.domain === "direct_human" || p.domain === "mission_continuation" || p.domain === "mission_subagent")

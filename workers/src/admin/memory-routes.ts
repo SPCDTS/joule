@@ -7,13 +7,13 @@ import type { MemoryListQuery, MemoryStore } from "../memory/store";
 import { MEMORY_KINDS, MEMORY_STATUSES, MemoryEditorSchema, isMemoryNs, type MemoryEditor } from "../memory/types";
 import type { runConsolidate } from "../maintenance/consolidate";
 
-export interface MemoryAdminRpc {
+interface MemoryAdminRpc {
   saveMemory(ns: string, id: number | null, input: MemoryEditor): ReturnType<MemoryStore["update"]>;
   forgetMemory(ns: string, id: number): Promise<{ status: "forgotten" | "not_found" }>;
   restoreMemory(ns: string, id: number): ReturnType<MemoryStore["update"]>;
   consolidateMemory(ns: string): ReturnType<typeof runConsolidate>;
 }
-export interface MemoryReadRpc {
+interface MemoryReadRpc {
   memoryList(ns: string, query: MemoryListQuery): ReturnType<MemoryStore["list"]>;
 }
 

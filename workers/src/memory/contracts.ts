@@ -8,7 +8,7 @@ const DATE = "\\d{4}-\\d{2}-\\d{2}(?: \\d{2}:\\d{2})?";
 const date = (desc: string) => Type.String({ pattern: `^${DATE}$`, description: desc + "（北京时间 YYYY-MM-DD 或 YYYY-MM-DD HH:mm）" });
 const clearable = (desc: string) => Type.String({ pattern: `^(?:${DATE})?$`, description: desc + "（北京时间 YYYY-MM-DD 或 YYYY-MM-DD HH:mm；空串清除）" });
 const kind = Type.Enum(MEMORY_KINDS, { description: "fact 事实；preference 偏好；rule 对你的要求；commitment 承诺/待办；episode 带日期经历" });
-const status = Type.Enum(MEMORY_STATUSES, { description: "默认 active；另有 superseded、retired、orphaned、forgotten" });
+const status = Type.Enum(MEMORY_STATUSES, { description: "默认 active；另有 superseded、retired、forgotten" });
 const subject = Type.String({ minLength: 1, maxLength: MEMORY_SUBJECT_MAX, description: "对象：self（主人）、qq:<号码> 或简短名称" });
 const id = Type.Integer({ minimum: 1, description: "记忆 ID（# 后的数字）" });
 

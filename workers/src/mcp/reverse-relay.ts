@@ -1,6 +1,6 @@
 // 每个凭据版本独占一个 DO；一个设备连接承载多个隔离的 SDK 会话。
 const MESSAGE_BYTES = 12 * 1024 * 1024;
-export const REVERSE_BYTES = MESSAGE_BYTES + 4096;
+const REVERSE_BYTES = MESSAGE_BYTES + 4096;
 const sessionId = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const messageHeader = /^\{"session":"([a-f0-9-]{36})","message":/;
 type Peer = { generation: string; session: string; active: boolean };

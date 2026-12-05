@@ -12,7 +12,7 @@ import type { AgentTopology } from "../requests/topology";
 import type { RequestRecord } from "../requests/types";
 import { classifyError, type DiagSubsystem } from "../shared/diagnostics";
 
-export type OpsExtensionDeps = {
+type OpsExtensionDeps = {
   env: Env;
   allowed(api: ToolExecutionApi, context: Context): Promise<boolean>;
   currentTurnId(api: ToolExecutionApi, context: Context): Promise<string | undefined>;

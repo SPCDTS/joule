@@ -66,7 +66,7 @@ export function renderGitHub(source: GitHubSourceMeta, github: GitHubView) {
         "独立辅助记录：控制 " + github.diagnostics.control.count + "/" + github.diagnostics.control.capacity +
         " · 噪声 " + github.diagnostics.noise.count + "/" + github.diagnostics.noise.capacity +
         (github.diagnostics.generic ? " · 通用事件 " + github.diagnostics.generic.count + "/" + github.diagnostics.generic.capacity + "（待执行最多" + github.diagnostics.generic.pendingCapacity + "）" : "") +
-        " · 升级前记录 " + github.diagnostics.legacyCount + "。辅助去重窗口以到期或同类容量淘汰先到为准；不挤占业务配额。" })] : []),
+        "。辅助去重窗口以到期或同类容量淘汰先到为准；不挤占业务配额。" })] : []),
       el("div", { className: "muted small", text: "清空或删除会永久抑制未取得执行许可的积压；已实际执行的操作无法撤回，后续执行许可仍须有效安装授权。暂停保留积压，满载返回 503，需人工 Redeliver。下表状态为收件 / 执行状态，不是 QQ 送达证明。" }),
     ]),
   ]);

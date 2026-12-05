@@ -7,7 +7,7 @@ import { fileKey } from "../sandbox/object-files";
 import { sha256Hex } from "../shared/hash";
 import { assertNoCredentials, childAddress, fingerprint, messageId, sessionId, validateSend, type AgentMessage, type AgentReceipt, type AgentSend } from "./model";
 
-export type CommunicationHost = {
+type CommunicationHost = {
   env: Env; storage: DurableObjectStorage; agentSessionId: string; generation: number;
   readFile(path: string): Promise<{ bytes: Uint8Array; name: string; mime: string }>;
 };

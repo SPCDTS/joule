@@ -1,7 +1,7 @@
 import { GitHubAppClient, GitHubAppError, type GitHubAppSecrets } from "./app";
 import type { CapabilityData } from "./capability-model";
 
-export const CAPABILITY_TTL = 300_000;
+const CAPABILITY_TTL = 300_000;
 type Target = {id:number;stamp:string};
 type Cache = {data:CapabilityData|null; fetchedAt:number; lastAttemptAt:number; expiresAt:number; retryAt:number; error:string|null; failures:number; stamp:string};
 /** Diagnostic cache only. This class cannot call authorization, invalidate or save a binding. */

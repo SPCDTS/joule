@@ -70,10 +70,7 @@ async function controlOnce(env: Env, digest: string, method: string, params: Rec
 }
 
 async function control(env: Env, digest: string, params: Record<string,string>) {
-  let outcome = await controlOnce(env, digest, 'joule/cua/pair', params);
-  if (outcome.kind === 'rpc_error') {
-    outcome = await controlOnce(env, digest, 'cs-agent/cua/pair', params);
-  }
+  const outcome = await controlOnce(env, digest, 'joule/cua/pair', params);
   if (outcome.kind !== 'ok') throw new HttpError(503,'pairing_unavailable');
   const { result } = outcome;
   if (result.status === 'full') throw new HttpError(409,'pairing_full');
@@ -81,9 +78,9 @@ async function control(env: Env, digest: string, params: Record<string,string>) 
   return result;
 }
 
-export type CuaPairPlatform = 'mac' | 'windows';
+type CuaPairPlatform = 'mac' | 'windows';
 export type IssuedPairing = { ticket: string; expires: number; origin: string };
-export type PairingPayload = {
+type PairingPayload = {
   platform: CuaPairPlatform; qrFormat: 'command'; claimUrl: string; qrText: string; command: string;
 };
 

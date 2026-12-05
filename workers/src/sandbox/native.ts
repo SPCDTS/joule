@@ -17,7 +17,7 @@ import {
 
 export type NativeContainer = Pick<Container, "exec">;
 export type NativeFiles = Pick<Files, "readFile" | "writeFile" | "stat" | "mkdir" | "remove">;
-export const SCRATCH_EXCLUDES = [
+const SCRATCH_EXCLUDES = [
   ".git/", "node_modules/", ".wrangler/", "__pycache__/", ".pytest_cache/",
   ".mypy_cache/", ".ruff_cache/", ".cache/", ".npm/", ".uv-cache/", ".venv/",
 ] as const;

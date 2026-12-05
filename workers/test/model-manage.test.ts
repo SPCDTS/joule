@@ -9,8 +9,7 @@ import * as models from "../src/models";
 import { RegistryDO } from "../src/registry";
 import { settingsRevision, type Settings } from "../src/settings";
 import { subagentName } from "../src/subagent/model";
-import { input } from "./helpers";
-import { extractTurnContextSection } from "../src/prompt";
+import { extractTurnContextSection, input } from "./helpers";
 
 const TOKEN = "test-admin-only";
 afterEach(async () => {

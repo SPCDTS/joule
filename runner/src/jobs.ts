@@ -47,10 +47,6 @@ export class Jobs {
       CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, principal TEXT NOT NULL, scope TEXT NOT NULL, target TEXT NOT NULL, state TEXT NOT NULL, expires INTEGER NOT NULL, idle_until INTEGER NOT NULL, idle_ms INTEGER NOT NULL);`);
     this.details = new JobDetails(this.db, this.now());
     this.db.exec("CREATE INDEX IF NOT EXISTS jobs_errors_created ON jobs(principal,scope,target,created DESC) WHERE json_extract(status,'$.state') IN ('unknown','failed')");
-    // 升级前遗留的 VM 工作永远不会发送给 WSB。已下发的任务保留结果未知的收据。
-    this.db.prepare(`UPDATE jobs SET phase='terminal', finished=?,
-      status=CASE WHEN phase='queued' THEN '{"state":"cancelled"}' ELSE '{"state":"unknown","error":"retired_backend_outcome_unknown"}' END
-      WHERE phase!='terminal' AND json_extract(execution,'$.target.kind')='hyperv'`).run(this.now());
     // dispatching 表示进程可能已接到命令；恢复时只能 inspect。
     this.db.exec("UPDATE jobs SET phase='active' WHERE phase='dispatching'");
   }

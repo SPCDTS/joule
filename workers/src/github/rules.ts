@@ -2,10 +2,10 @@ import { Type, type Static } from "typebox";
 
 export const CHOICES = ["issues.opened", "issues.reopened", "issues.closed", "pull_request.opened", "pull_request.reopened",
   "pull_request.closed", "pull_request.ready_for_review", "release.published", "workflow_run.completed", "push"] as const;
-export const EVENT_NAME = "^[a-z_]{1,40}$";
+const EVENT_NAME = "^[a-z_]{1,40}$";
 // Reserved because these describe account/installation authority or non-repository control,
 // not ordinary repository notifications. No blanket prefix ban for future event names.
-export const CONTROL_EVENTS = ["ping", "installation", "installation_repositories", "repository", "github_app_authorization"] as const;
+const CONTROL_EVENTS = ["ping", "installation", "installation_repositories", "repository", "github_app_authorization"] as const;
 const RESERVED = new Set<string>([...CONTROL_EVENTS, "meta", "membership", "organization", "org_block", "team", "team_add", "personal_access_token_request", "deployment_protection_rule"]);
 export const reservedEvent = (event: string) => RESERVED.has(event);
 export const RuleSchema = Type.Object({

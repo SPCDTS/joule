@@ -29,7 +29,7 @@ function makeChunk(type: string, data: Uint8Array): Uint8Array {
   return chunk;
 }
 
-export interface QrPngOptions {
+interface QrPngOptions {
   targetPx?: number;
   border?: number;
   ecc?: QrCodeGenerateOptions["ecc"];

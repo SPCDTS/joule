@@ -2,12 +2,12 @@ import { Type } from "typebox";
 import { defineTool } from "@earendil-works/pi-durable";
 import { BodyLimitError, readBoundedBytes } from "../shared/http-body";
 
-export const PAGE_TIMEOUT_MS = 20_000;
-export const PAGE_MAX_BYTES = 4 * 1024 * 1024;
+const PAGE_TIMEOUT_MS = 20_000;
+const PAGE_MAX_BYTES = 4 * 1024 * 1024;
 const MAX_REDIRECTS = 3;
 const TEXT_TYPES = new Set(["text/html", "text/plain", "application/json", "application/rss+xml", "application/atom+xml", "application/xml", "text/xml"]);
-export type PageFailure = "invalid_url" | "blocked_host" | "too_many_redirects" | "timeout" | "too_large" | "unsupported_type" | "http_error" | "network";
-export class PageError extends Error {
+type PageFailure = "invalid_url" | "blocked_host" | "too_many_redirects" | "timeout" | "too_large" | "unsupported_type" | "http_error" | "network";
+class PageError extends Error {
   constructor(readonly code: PageFailure) { super(code); }
 }
 export class HttpPageError extends PageError {
@@ -30,7 +30,7 @@ const FAILURES: Record<PageFailure, string> = {
 };
 
 /** Worker 拿不到 DNS 解析结果，只能按主机名字面判断：IP 字面量、单标签名与内网后缀一律拒绝。每一跳重定向都要重新过这里。 */
-export function checkUrl(raw: string, base?: URL): URL {
+function checkUrl(raw: string, base?: URL): URL {
   let url: URL;
   try { url = new URL(raw, base); } catch { throw new PageError("invalid_url"); }
   if ((url.protocol !== "http:" && url.protocol !== "https:") || url.username || url.password) throw new PageError("invalid_url");

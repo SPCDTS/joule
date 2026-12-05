@@ -31,11 +31,6 @@ switch ($Action) {
     if ($entry.LinkType -or $entry.FullName -ne $path) { throw "worktree 路径不是预期的普通目录：$path" }
     if ((Invoke-Git -C $path rev-parse --show-toplevel).Replace('/', '\') -ne $path.Replace('/', '\')) { throw "worktree 根目录不匹配" }
     if (Invoke-Git -C $path status --porcelain) { throw "worktree 有未提交或未跟踪的文件：$path" }
-    # 兼容旧 worktree；只移除目录链接本身，不递归删除其共享目标。
-    foreach ($relative in @('node_modules', 'workers/node_modules')) {
-      $modules = Get-Item -LiteralPath (Join-Path $path $relative) -Force -ErrorAction SilentlyContinue
-      if ($modules -and $modules.LinkType -in @('Junction', 'SymbolicLink')) { [System.IO.Directory]::Delete($modules.FullName, $false) }
-    }
     Invoke-Git -C $main worktree remove $path
     & git -C $main branch -d $branch 2>$null
     if ($LASTEXITCODE) { "分支 $branch 尚未合并进 main，已保留" }

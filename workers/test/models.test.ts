@@ -345,37 +345,6 @@ describe("model selection and Codex Responses", () => {
     expect(requests[1].input.slice(0, -1)).toEqual(requests[0].input.slice(0, -1));
   });
 
-  it("旧会话只声明原生搜索，保留历史函数调用、结果和其他工具的撤销提示", async () => {
-    network(); await login();
-    const base = models.openModels(env, store()), [model] = await base.getAvailable("openai-codex");
-    const tool = (name: string): Tool => ({ name, description: name, parameters: { type: "object", properties: {} } });
-    const context: Context = { messages: [
-      { role: "system", content: "开始", timestamp: 0, toolsAdded: ["web_search", "old_tool", "send_message"].map(tool) },
-      { role: "user", content: "查文档", timestamp: 1 },
-      { ...fauxAssistantMessage(fauxToolCall("web_search", { query: "文档" }, { id: "call_old|fc_old" }), { stopReason: "toolUse" }),
-        provider: model.provider, api: "openai-codex-responses", model: model.id },
-      { role: "toolResult", toolCallId: "call_old|fc_old", toolName: "web_search", content: [{ type: "text", text: "旧搜索结果" }], isError: false, timestamp: 2 },
-      { role: "system", content: "", timestamp: 3, toolsRemoved: [{ name: "web_search" }, { name: "old_tool" }] },
-      { role: "user", content: "继续", timestamp: 4 },
-    ] };
-    let payload: { tools: { type: string }[]; input: { type?: string; name?: string; content?: unknown; output?: unknown; tools?: { name?: string }[] }[] } | undefined;
-    network({ [CODEX_BASE_URL + "/responses"]: async request => {
-      payload = await request.json();
-      return new Response('data: {"type":"response.completed","response":{"status":"completed","output":[]}}\n\n', { headers: { "Content-Type": "text/event-stream" } });
-    } });
-    const original = structuredClone(context);
-    expect((await base.streamSimple(model, context, { ...agentSearchOption, transport: "sse" }).result()).stopReason).toBe("stop");
-    expect(context).toEqual(original);
-    expect(payload!.tools).toEqual([{ type: "web_search", external_web_access: true }]);
-    expect(payload!.input.filter(i => i.type === "additional_tools").flatMap(i => i.tools?.map(t => t.name) ?? [])).toEqual(["old_tool", "send_message"]);
-    const instructions = payload!.input.flatMap(i => typeof i.content === "string" ? [i.content] : []).join("\n");
-    expect(instructions).toContain("- old_tool");
-    expect(instructions).not.toContain("web_search");
-    const call = payload!.input.findIndex(i => i.type === "function_call" && i.name === "web_search");
-    expect(call).toBeGreaterThanOrEqual(0);
-    expect(payload!.input[call + 1]).toMatchObject({ type: "function_call_output", output: "旧搜索结果" });
-  });
-
   it("uses the native Codex endpoint over SSE with store false and the selected effort", async () => {
     network(); await login();
     expect((await selectModel({ provider: "openai-codex", id: "gpt-6-astra", reasoningEffort: "high" })).status).toBe(200);
@@ -711,10 +680,10 @@ describe("Gemini provider 与原生搜索适配", () => {
       },
     }]);
 
-    // 续轮回放时剥离旧版 web_search 声明，且不向 Gemini 消息塞入 Responses 专用签名块。
+    // 续轮回放时不向 Gemini 消息塞入 Responses 专用签名块。
     await wrapped.streamSimple(gemini, normalizeContext({
       messages: [
-        { role: "system", content: "规则", toolsAdded: [{ name: "web_search", description: "legacy", parameters: {} as Tool["parameters"] }], timestamp: 1 },
+        { role: "system", content: "规则", timestamp: 1 },
         { role: "user", content: [{ type: "text", text: "查一下" }], timestamp: 2 },
         first,
         { role: "user", content: [{ type: "text", text: "继续" }], timestamp: 3 },
@@ -722,8 +691,6 @@ describe("Gemini provider 与原生搜索适配", () => {
     }), { ...agentSearchOption, apiKey: "test" }).result();
     const replayedAssistant = seenContext?.messages.find(m => m.role === "assistant");
     expect(replayedAssistant && "content" in replayedAssistant ? replayedAssistant.content.some(b => b.type === "thinking") : true).toBe(false);
-    const replayedSystem = seenContext?.messages.find(m => m.role === "system");
-    expect(replayedSystem && "toolsAdded" in replayedSystem ? replayedSystem.toolsAdded : []).toEqual([]);
   });
 
   it("preserveGooglePrefixCache 锁定首条 systemInstruction、增量合并进相邻 user/toolResult 且保证 Gemini role 严格交替", async () => {

@@ -6,7 +6,7 @@ import { ModelSelectionSchema, replyGuardEnabled, type ModelSelection } from "..
 import { SUBAGENT_ID } from "../subagent/model";
 import { classifyError } from "../shared/diagnostics";
 
-export type ModelManagementDeps = {
+type ModelManagementDeps = {
   env: Env;
   /** 仅限主人会话（owner）内确证 owner 的非 subagent 用户消息回合（排除 SubagentDO、kind=subagent 汇报回合、event、schedule 与群聊）。 */
   allowed(api: ToolExecutionApi, context: Context): Promise<boolean>;

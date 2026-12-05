@@ -70,10 +70,3 @@ function splitTurnContext(text: string): { body: string; block: string } {
 export function stripTurnContext(text: string): string {
   return splitTurnContext(text).body;
 }
-
-export function extractTurnContextSection(text: string, key: string): string {
-  const { block } = splitTurnContext(text);
-  if (!block) return "";
-  const match = new RegExp(`<${key}>\\n([\\s\\S]*?)\\n</${key}>`).exec(block);
-  return match?.[1] ?? "";
-}

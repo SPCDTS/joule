@@ -11,7 +11,7 @@ import { SkillNameSchema } from "../skill-runtime/manifest";
 
 const strict = { additionalProperties: false };
 export const McpServerId = Type.String({ pattern: "^[A-Za-z][A-Za-z0-9_-]{0,63}$" });
-export const McpGrantUpdate = Type.Object({ scope: QqConversationScope, server: McpServerId,
+const McpGrantUpdate = Type.Object({ scope: QqConversationScope, server: McpServerId,
   expected: Type.String({ minLength: 1, maxLength: 64 }), input: McpGrantInput }, strict);
 export const PermissionChange = Type.Union([
   Type.Object({ action: Type.Literal("set_user"), input: GrantInputSchema }, strict),

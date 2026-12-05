@@ -33,7 +33,7 @@ export const ExecutionReference = Type.Object({ id: Type.String(), label: Type.S
 export type ExecutionReference = Static<typeof ExecutionReference>;
 
 /** 工具调用 ID 只在同一 actor / 回合内配对；相同名字的多次调用保留为独立节点。 */
-export function toolChildren(tools: readonly ToolSummary[], parent: ToolSummary): ToolSummary[] {
+function toolChildren(tools: readonly ToolSummary[], parent: ToolSummary): ToolSummary[] {
   return tools.filter(tool => tool.parentCallId === parent.callId && tool.binding.turnId === parent.binding.turnId
     && (tool.actor ?? "thread") === (parent.actor ?? "thread"));
 }

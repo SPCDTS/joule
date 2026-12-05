@@ -6,8 +6,8 @@ import { memoryIdentity, type MemoryStore } from "../memory/store";
 import { PROFILE_MAX_BYTES, type MemoryRow } from "../memory/types";
 import type { MaintenanceContext } from "./index";
 
-export const CONSOLIDATE_LAST_RUN_KEY = "maint:consolidate_last_run";
-export const PROFILE_SYNTHESIS_MIN = 5;
+const CONSOLIDATE_LAST_RUN_KEY = "maint:consolidate_last_run";
+const PROFILE_SYNTHESIS_MIN = 5;
 const STALE_COMMITMENT_SEC = 14 * 86400;
 const ProfileReply = Type.Object({ profile: Type.String() }, { additionalProperties: false });
 const safe = (text: string) => text.replace(/</g, "‹");

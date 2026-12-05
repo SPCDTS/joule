@@ -30,7 +30,7 @@ export function stripProviderMarkup(text: string): string {
 }
 
 /** 去掉 utm_* 查询参数；按字符串拆分而不是经 URL 重新序列化，其他参数的编码保持原样。 */
-export function stripTracking(url: string): string {
+function stripTracking(url: string): string {
   const hash = url.indexOf("#"), fragment = hash < 0 ? "" : url.slice(hash);
   const base = hash < 0 ? url : url.slice(0, hash), mark = base.indexOf("?");
   if (mark < 0) return url;

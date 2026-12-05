@@ -23,7 +23,7 @@ function executionLink(record: string) {
   }, "request-link");
 }
 
-export function deferredContextPart(requestId: string, item: Pick<ContextItem, "id" | "label" | "chars" | "truncated" | "bodyAvailable" | "execution">) {
+function deferredContextPart(requestId: string, item: Pick<ContextItem, "id" | "label" | "chars" | "truncated" | "bodyAvailable" | "execution">) {
   const content = el("div", { className: "message-block-content" });
   const box = el("details", { className: "message-block context-part", "data-context-part": item.id }, [
     el("summary", {}, [el("span", { text: item.label + (item.execution?.label ? " · " + item.execution.label : "") }), el("small", { text: nf(item.chars) + " 字符" + (item.truncated ? " · 正文截断" : "") })]), content,
@@ -65,7 +65,7 @@ function itemList(items: ContextItem[], requestId: string, preview = false) {
 }
 
 type Rect = { id: ContextCategory; value: number; x: number; y: number; w: number; h: number };
-export function contextRects(totals: ContextTotals): Rect[] {
+function contextRects(totals: ContextTotals): Rect[] {
   const values = categories.map(category => ({ id: category.id, value: totals[category.id] })).filter(item => item.value > 0).sort((a, b) => b.value - a.value);
   const divide = (items: typeof values, x: number, y: number, w: number, h: number): Rect[] => {
     if (!items.length) return [];

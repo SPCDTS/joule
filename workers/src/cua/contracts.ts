@@ -22,7 +22,7 @@ export const CuaNameInput = Type.Object({
 }, {additionalProperties:false});
 export type CuaNameInput = Static<typeof CuaNameInput>;
 export const CuaNameResult = Type.Object({name:displayName});
-export const AndroidCap=Type.Union([Type.Literal('screen'),Type.Literal('interaction'),Type.Literal('sensitive')]);
+const AndroidCap=Type.Union([Type.Literal('screen'),Type.Literal('interaction'),Type.Literal('sensitive')]);
 export const Caps=Type.Array(AndroidCap,{uniqueItems:true,maxItems:3});
 export const CuaCapsInput=Type.Object({scope:CuaScope,space:Type.String({pattern:'^android:[a-z0-9][a-z0-9-]{0,47}$'}),caps:Caps,expectedRevision:Type.String({minLength:1,maxLength:64})},{additionalProperties:false});
 export type CuaCapsInput=Static<typeof CuaCapsInput>;
@@ -34,7 +34,7 @@ export type CuaCard = Static<typeof Card>;
 export function deviceAlias(names: Record<string,string>, id: string): string | undefined {
   if (Object.hasOwn(names,id)) return names[id];
 }
-export const ArcDeviceSummary = Type.Object({
+const ArcDeviceSummary = Type.Object({
   url:Type.String(),
   auth:Type.Union([Type.Literal('token'),Type.Literal('oauth')]),
   scope:Type.Optional(Type.String()),

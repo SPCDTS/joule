@@ -1,15 +1,15 @@
 import { GitHubAppError, UPSTREAM_REASONS } from "./app";
 
 // Static allowlist only: never log exception messages or OAuth inputs.
-export const CONNECT_STAGES = [
+const CONNECT_STAGES = [
   "configuration", "browser", "state_prepare", "state_lookup", "state_missing", "state_expired",
   "state_binding", "state_epoch", "capacity", "token_exchange", "user", "discover", "inspect",
   "app_jwt", "install_repo", "vault", "persist", "snapshot", "revoked", "rpc", "internal",
 ] as const;
 export type ConnectStage = typeof CONNECT_STAGES[number];
 export type ConnectMark = (stage: ConnectStage) => void;
-export type ConnectOperation = "start" | "complete";
-export type ConnectFailure = { ok: false; status: number; code: string; requestId: string };
+type ConnectOperation = "start" | "complete";
+type ConnectFailure = { ok: false; status: number; code: string; requestId: string };
 export type ConnectResult<T> = { ok: true; value: T } | ConnectFailure;
 
 function classify(error: unknown, stage: ConnectStage): { status: number; code: string } {

@@ -919,10 +919,9 @@ describe("requests tool execution", () => {
     spy.mockRestore();
   });
 
-  it("trace_roots 物化索引支持旧表回填、跨时间窗全量汇总、subagent/timeout/agent_send 归并与 pruned 同步", async () => {
+  it("trace_roots 物化索引支持跨时间窗全量汇总、subagent/timeout/agent_send 归并与 pruned 同步", async () => {
     const store = env.REQUESTS.getByName("main");
     const base = Date.now() - 10_000;
-    // 先直接向底层表写入未回填的旧数据，验证首次查询 trace_roots 自动回填
     await store.record({
       request: {
         id: "pre-1", thread: "owner", actor: "thread", purpose: "conversation", provider: "faux", model: "test",
@@ -931,12 +930,6 @@ describe("requests tool execution", () => {
         binding: { turnId: "turn:legacy", inputId: "leg-1", generation: 0 },
       },
       context: snapshot({ messages: [{ role: "user", content: "legacy", timestamp: base }] }),
-    });
-    await runInDurableObject(store, (_instance, state) => {
-      state.storage.sql.exec("DELETE FROM trace_roots; DELETE FROM trace_roots_meta;");
-      const freshStore = new ExecutionStore(state.storage.sql);
-      const backfilled = freshStore.list({ since: base - 1000, until: base + 5000 });
-      expect(backfilled.traces.some(t => t.root === "turn:legacy")).toBe(true);
     });
     const listed = await store.agentTraces({ since: base - 1000, until: base + 5000 });
     expect(listed.traces.some(t => t.root === "turn:legacy")).toBe(true);
@@ -1342,7 +1335,7 @@ describe("requests tool execution", () => {
         const plan = state.storage.sql.exec<{ detail: string }>(`EXPLAIN QUERY PLAN ${built.sql}`, ...built.args)
           .toArray().map(r => r.detail).join("\n");
         expect(plan).not.toContain("USE TEMP B-TREE FOR ORDER BY");
-        expect(plan).not.toMatch(/\bSCAN (?:requests|tool_traces|turn_timings|trace_roots|agent_observations)\b/);
+        expect(plan).not.toMatch(/\bSCAN (?:requests|tool_traces|turn_timings|trace_roots)\b/);
         expect(plan).toMatch(/trace_roots_started|trace_roots_thread/);
       }
     });

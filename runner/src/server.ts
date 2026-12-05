@@ -14,7 +14,7 @@ const object = <T extends Record<string, TSchema>>(properties: T) => Type.Object
 const receiptSchema = object({ requestId: uuid, jobId: uuid, sessionId: Type.Optional(uuid), deadline: Type.Number(), state: Type.Union(['queued', 'running', 'cancelling', 'succeeded', 'failed', 'cancelled', 'unknown'].map(x => Type.Literal(x))), result: Type.Optional(object({ exitCode: Type.Integer(), stdout: Type.String(), stderr: Type.String(), truncated: Type.Boolean() })), error: Type.Optional(Type.String()), details: Type.Union([Type.Literal('retained'), Type.Literal('archived')]), resultSummary: Type.Optional(object({ exitCode: Type.Integer(), truncated: Type.Boolean() })) });
 interface Registered { tool: Tool; call(args: unknown, caller: EnvironmentCaller): Promise<CallToolResult> }
 const result = (value: object): CallToolResult => ({ content: [{ type: 'text', text: JSON.stringify(value) }], structuredContent: { ...value } });
-export function toolCatalog(config: ServerConfig, jobs: Jobs): Registered[] {
+function toolCatalog(config: ServerConfig, jobs: Jobs): Registered[] {
   const registered: Registered[] = [];
   function add<T extends TSchema>(name: string, description: string, schema: T, outputSchema: TSchema, readOnly: boolean, fn: (args: Static<T>, caller: EnvironmentCaller) => CallToolResult | Promise<CallToolResult>) {
     registered.push({ tool: { name, description, inputSchema: schema as Tool['inputSchema'], outputSchema: outputSchema as Tool['outputSchema'], annotations: { readOnlyHint: readOnly, destructiveHint: !readOnly, idempotentHint: true, openWorldHint: true } },

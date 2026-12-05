@@ -9,7 +9,7 @@ import { FILE_MAX_BYTES } from "../media/model";
 import type { MediaRepository } from "../media/repository";
 import { BodyLimitError, readBoundedJson } from "../shared/http-body";
 
-export const ImageParameters = Type.Object({
+const ImageParameters = Type.Object({
   prompt: Type.String({ minLength: 1, description: "完整的绘图或修改要求。不要包含登录凭据。" }),
   images: Type.Optional(Type.Array(Type.String({ pattern: "^[a-f0-9]{64}$" }), { description: "编辑时填写本会话已有图片资产 ID，可来自 qq_image 或上次生成结果；不接受 URL。" })),
   size: Type.Optional(Type.Union([Type.Literal("auto"), Type.Literal("1024x1024"), Type.Literal("1536x1024"), Type.Literal("1024x1536")])),
@@ -36,7 +36,7 @@ const ERRORS = {
   storage: "图片已生成但保存失败；请勿自动重新生成。",
 };
 type ImageErrorCode = keyof typeof ERRORS;
-export class ImageGenerationError extends Error {
+class ImageGenerationError extends Error {
   constructor(readonly code: ImageErrorCode, readonly diagnostic?: ReturnType<typeof responseDiagnostic>) { super(ERRORS[code]); }
 }
 // 在读取 JSON 时计量，限制的是既有单资产上限加 Base64/JSON 开销，避免耗尽 Worker 内存。

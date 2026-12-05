@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  canDeliverCrossScope, canManageControlPlane, canMessageChild,
+  canDeliverCrossScope, canManageControlPlane,
   canOrchestrateSubagents, canUseCoding, canUseMedia, canUseSkillRuntime, canUseSteps,
   mcpApprovalRequired, type PolicyPrincipal,
 } from "../src/auth/policy";
@@ -69,8 +69,6 @@ describe("ported QQ policy", () => {
     expect(canOrchestrateSubagents(groupCont)).toBe(true);
     expect(canOrchestrateSubagents(sub)).toBe(false);
     expect(canOrchestrateSubagents(ext)).toBe(false);
-    expect(canMessageChild(groupCont, { actor: "10000003", owner: false })).toBe(true);
-    expect(canMessageChild(groupCont, { actor: "10000004", owner: false })).toBe(false);
 
     expect(canUseCoding(sub)).toBe(true);
     expect(canUseSkillRuntime(groupCont)).toBe(true);

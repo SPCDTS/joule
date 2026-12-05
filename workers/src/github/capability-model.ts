@@ -1,6 +1,6 @@
 import { Type, type Static } from "typebox";
 import { Check } from "typebox/value";
-export const CapabilityDataSchema = Type.Object({
+const CapabilityDataSchema = Type.Object({
   events: Type.Array(Type.String({pattern:"^[a-z_]{1,40}$"}), {maxItems:256,uniqueItems:true}),
   permissions: Type.Record(Type.String({pattern:"^[a-z_]{1,64}$"}), Type.Union([Type.Literal("read"),Type.Literal("write"),Type.Literal("admin")]), {additionalProperties:false}),
   repositorySelection: Type.Optional(Type.Union([Type.Literal("all"),Type.Literal("selected")])),
@@ -12,7 +12,7 @@ export function capabilityData(value: unknown): CapabilityData {
     || typeof value.suspendedAt === "string" && !Number.isFinite(Date.parse(value.suspendedAt))) throw new Error("invalid_capabilities");
   return value;
 }
-export const CapabilityReadSchema = Type.Object({
+const CapabilityReadSchema = Type.Object({
   status: Type.Union([Type.Literal("fresh"),Type.Literal("stale"),Type.Literal("error"),Type.Literal("never")]),
   fetchedAt: Type.Number(), lastAttemptAt: Type.Number(), expiresAt: Type.Number(), retryAt: Type.Number(),
   error: Type.Union([Type.String(),Type.Null()]), data: Type.Union([CapabilityDataSchema,Type.Null()]),

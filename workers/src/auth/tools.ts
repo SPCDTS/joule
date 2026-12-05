@@ -8,7 +8,7 @@ import { McpServerId, PermissionChange, type PermissionManagement } from "./mana
 import { QqConversationScope } from "../shared/qq-scope";
 import { scopeOf } from "../policy";
 
-export type AccessDeps={
+type AccessDeps={
   permissions: PermissionManagement;
   /** 宿主重新核验 owner 私聊交互回合或鉴权 owner 网页，返回 secret 对应的真实 qq:<id> actor。 */
   allowManage(api:ToolExecutionApi,context:Context):Promise<string|undefined>;
