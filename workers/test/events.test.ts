@@ -680,39 +680,35 @@ describe("events owner turns and gmail tools", () => {
   });
 });
 
-describe("events mcp allow", () => {
+describe("MCP event turn isolation", () => {
   afterEach(async () => { await reset(); vi.restoreAllMocks(); });
   const text = (result: { output?: readonly unknown[] }) => JSON.stringify(result.output);
-  
-  describe("MCP eventAllow", () => {
-    it("must be a subset of allow and defaults to empty; Notion opens search and fetch to event turns", () => {
-      const server = config.servers[0]!;
-      expect(() => parseMcpConfig({ ...config, servers: [{ ...server, tools: { allow: ["notion-search"], eventAllow: ["notion-create-pages"] } }] })).toThrow("mcp_config_invalid");
-      expect(parseMcpConfig({ ...config, servers: [{ ...server, tools: { allow: ["notion-search"] } }] }).servers[0]?.tools.eventAllow).toEqual([]);
-      expect(MCP_CONFIG.servers[0]?.tools.eventAllow).toEqual(["notion-search", "notion-fetch"]);
+
+  it("rejects removed eventAllow config and blocks event turns from MCP tools and refresh", async () => {
+    const server = config.servers[0]!;
+    expect(() => parseMcpConfig({ ...config, servers: [{ ...server, tools: { allow: ["notion-search"], eventAllow: ["notion-search"] } }] })).toThrow("mcp_config_invalid");
+    expect(parseMcpConfig({ ...config, servers: [{ ...server, tools: { allow: ["notion-search"] } }] }).servers[0]?.tools.readOnly).toEqual([]);
+
+    const remote = fakeRemote(); await login();
+    let kind: "message" | "event" = "event";
+    await runInDurableObject(env.THREAD.getByName("owner"), async (_instance, state) => {
+      const db = new DurableObjectSqliteDatabase(state.storage);
+      await db.exec(MCP_CATALOG_SCHEMA + "CREATE TABLE IF NOT EXISTS events(at INTEGER,kind TEXT,detail TEXT)");
+      const serverConfig = { ...MCP_CONFIG.servers[0]!, tools: { allow: ["notion-search", "notion-fetch"], readOnly: ["notion-search"] } };
+      const registry = createRegistry(), mcp = new ThreadMcp(db, env, registry, async () => ({
+        kind, scope: "owner", actor: "owner", owner: true, generation: 0, replyChannel: "qq",
+      }), { ...MCP_CONFIG, servers: [serverConfig] });
+      expect(await mcp.canUseCodemode({} as ToolExecutionApi, BACKGROUND_CONTEXT)).toBe(false);
+      await mcp.refreshAll();
+      const tool = (prefix: string) => registry.snapshot().tools().map(entry => entry.tool).find(candidate => candidate.name.startsWith(prefix))!;
+      const api = {} as ToolExecutionApi;
+      expect(text(await tool("mcp_notion_notion_search").execute({ query: "q" }, api, BACKGROUND_CONTEXT))).toContain("denied");
+      expect(text(await tool("mcp_refresh_tools").execute({}, api, BACKGROUND_CONTEXT))).toContain("denied");
+      kind = "message";
+      expect(await mcp.canUseCodemode({} as ToolExecutionApi, BACKGROUND_CONTEXT)).toBe(true);
+      expect(text(await tool("mcp_notion_notion_fetch").execute({}, api, BACKGROUND_CONTEXT))).toContain("service-result");
+      await mcp.close();
     });
-  
-    it("lets event turns call only eventAllow tools and never refresh the catalog", async () => {
-      const remote = fakeRemote(); await login();
-      let kind: "message" | "event" = "event";
-      await runInDurableObject(env.THREAD.getByName("owner"), async (_instance, state) => {
-        const db = new DurableObjectSqliteDatabase(state.storage);
-        await db.exec(MCP_CATALOG_SCHEMA + "CREATE TABLE IF NOT EXISTS events(at INTEGER,kind TEXT,detail TEXT)");
-        const server = { ...MCP_CONFIG.servers[0]!, tools: { allow: ["notion-search", "notion-fetch"], eventAllow: ["notion-search"] } };
-        const registry = createRegistry(), mcp = new ThreadMcp(db, env, registry, async () => ({
-          kind, scope: "owner", actor: "owner", owner: true, generation: 0, replyChannel: "qq",
-        }), { ...MCP_CONFIG, servers: [server] });
-        await mcp.refreshAll();
-        const tool = (prefix: string) => registry.snapshot().tools().map(entry => entry.tool).find(candidate => candidate.name.startsWith(prefix))!;
-        const api = {} as ToolExecutionApi;
-        expect(text(await tool("mcp_notion_notion_search").execute({ query: "q" }, api, BACKGROUND_CONTEXT))).toContain("service-result");
-        expect(text(await tool("mcp_notion_notion_fetch").execute({}, api, BACKGROUND_CONTEXT))).toContain("denied");
-        expect(text(await tool("mcp_refresh_tools").execute({}, api, BACKGROUND_CONTEXT))).toContain("denied");
-        kind = "message";
-        expect(text(await tool("mcp_notion_notion_fetch").execute({}, api, BACKGROUND_CONTEXT))).toContain("service-result");
-        await mcp.close();
-      });
-      expect(remote.state.calls).toBe(2);
-    });
+    expect(remote.state.calls).toBe(1);
   });
 });

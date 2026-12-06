@@ -863,7 +863,7 @@ describe("ops observability tools", () => {
       });
       expect(eventSeen.requests[0]!.tools).toEqual(ownerSeen.requests[0]!.tools);
       expect(eventSeen.outputs[0]).toContain("event_turn_readonly");
-      expect(eventSeen.outputs[1]).toContain("denied");
+      expect(eventSeen.outputs[1]).toContain("event_turn_readonly");
     });
   
     it("验证内层 ops_denied、SQL 层 excludeTurnId 分页不跳页、跨会话 summaryOnly 隔离与未知会话保护", async () => {

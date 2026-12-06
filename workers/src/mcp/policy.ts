@@ -118,9 +118,7 @@ export class McpPolicyStore {
   });
  }
  async allows(authority: McpAuthority, server: McpServerConfig, tool?: string, uri?: string) {
-  if (authority.scope === "owner") return authority.kind === "agent"
-    ? tool !== undefined && server.tools.eventAllow.includes(tool)
-    : authority.owner && (authority.kind !== "event" || tool !== undefined && server.tools.eventAllow.includes(tool));
+  if (authority.scope === "owner") return authority.owner && authority.kind !== "agent" && authority.kind !== "event";
   if (authority.kind === "event" || !isQqConversationScope(authority.scope)) return false;
   const grant = await this.grant(authority.scope, server.id);
   return !!grant && this.matches(server, grant) && (grant.expiresAt === null || grant.expiresAt > this.now()) && actorAllowed(grant, authority)

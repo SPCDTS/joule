@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
-import { ADMIN_ASSETS, ADMIN_ENTRY_PATH, ADMIN_PAGE_HTML, JOULE_PNG_BASE64, JOULE_PNG_PATH } from "../src/admin/app.generated.ts";
+import { ADMIN_ASSET_PATHS, ADMIN_ENTRY_PATH, ADMIN_PAGE_HTML, JOULE_PNG_PATH } from "../src/admin/app.generated.ts";
 import { bundleModule } from "../test/browser-harness.mjs";
 import { openChrome } from "./test-support/chrome.mjs";
 
@@ -22,10 +22,10 @@ const files = {
     .replaceAll(/<link rel="modulepreload" href="[^"]+">\n?/g, "")
     .replace(`type="module" src="${ADMIN_ENTRY_PATH}"`, 'src="/admin/test-agent.js"')],
   "/admin/test-agent.js": ["text/javascript; charset=utf-8", agentScript],
-  [JOULE_PNG_PATH]: ["image/png", Buffer.from(JOULE_PNG_BASE64, "base64")],
+  [JOULE_PNG_PATH]: ["image/png", await readFile(join(workers, "public", JOULE_PNG_PATH.slice(1)))],
 };
-for (const [assetPath, assetCode] of Object.entries(ADMIN_ASSETS)) {
-  files[assetPath] = ["text/javascript; charset=utf-8", assetCode];
+for (const assetPath of ADMIN_ASSET_PATHS) {
+  files[assetPath] = ["text/javascript; charset=utf-8", await readFile(join(workers, "public", assetPath.slice(1)), "utf8")];
 }
 const server = createServer((req, res) => {
   const file = files[req.url];

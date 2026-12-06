@@ -1,11 +1,12 @@
 // 配置可被部署覆盖，不能沿用生成文件中的字面量类型；绑定仍由 Wrangler 生成。
-export interface Env extends Omit<Cloudflare.Env, "MODEL_PROVIDER" | "MODEL_ID" | "QQ_GROUP_MENTIONS" | "MEMORY_EXTRACT_MODEL" | "MEMORY_EXTRACT_NAMESPACES" | "PUBLIC_ORIGIN" | "GMAIL_PUBSUB_SERVICE_ACCOUNT" | "GMAIL_PUBSUB_TOPIC"> {
+export interface Env extends Omit<Cloudflare.Env, "MODEL_PROVIDER" | "MODEL_ID" | "QQ_GROUP_MENTIONS" | "MEMORY_EXTRACT_MODEL" | "MEMORY_EXTRACT_NAMESPACES" | "PUBLIC_ORIGIN" | "GMAIL_PUBSUB_SERVICE_ACCOUNT" | "GMAIL_PUBSUB_TOPIC" | "STATIC_ASSETS"> {
   PUBLIC_ORIGIN: string;
   MAIL_DOMAIN?: string;
   MAIL_ZONE_ID?: string;
   MAIL_WORKER?: string;
   MAIL_ROUTING_TOKEN?: string;
   MAILER?: SendEmail;
+  STATIC_ASSETS?: Fetcher;
   /** JSON 有向会话对，默认关闭；独立于 QQ 发送授权。 */
   AGENT_COMMUNICATION_EDGES?: string;
   DEVICE_CLOUDFLARE_OAUTH_CLIENT_ID?: string;
@@ -30,7 +31,6 @@ export interface Env extends Omit<Cloudflare.Env, "MODEL_PROVIDER" | "MODEL_ID" 
   MEMORY_EXTRACT_NAMESPACES?: string;
   DEEPSEEK_API_KEY?: string;
   GEMINI_API_KEY?: string;
-  CS2_WORKSHOP_AUTHORIZATION?: string;
   // 维护任务的保留天数（0 = 不清理）；缺省见 maintenance/index.ts
   HISTORY_RAW_DAYS?: string;
   HISTORY_RAW_HARD_MAX_DAYS?: string;

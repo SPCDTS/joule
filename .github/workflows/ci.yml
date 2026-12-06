@@ -175,6 +175,8 @@ jobs:
           command: deploy --config tail-consumer/wrangler.jsonc
       # coding 沙箱仍由 Wrangler 构建并推送到 Cloudflare；不再部署旧的常驻 Node 容器。
       - uses: cloudflare/wrangler-action@v3
+        env:
+          JOULE_COMMIT: ${{ github.sha }}
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

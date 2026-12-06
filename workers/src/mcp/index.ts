@@ -81,9 +81,7 @@ export class ThreadMcp {
   }
   async canUseCodemode(api: ToolExecutionApi, context: Context): Promise<boolean> {
     const authority = await this.authorize(api, context);
-    return !!authority && (authority.kind === "event"
-      ? [...this.entries.values()].some(entry => entry.server.id !== 'cua' && entry.server.tools.eventAllow.length > 0)
-      : await this.hasAccess(authority));
+    return !!authority && authority.kind !== "event" && await this.hasAccess(authority);
   }
   async syncConfig(config: McpConfig): Promise<void> {
     // DO RPC 在返回对象上附带生命周期符号，只比较配置本身的 JSON 字段。
@@ -605,7 +603,7 @@ export class ThreadMcp {
           classification = "denied";
           return mcpFailure(classification);
         }
-        const mutation = !(entry.server.tools.readOnly ?? entry.server.tools.eventAllow).includes(tool.name);
+        const mutation = !(entry.server.tools.readOnly ?? []).includes(tool.name);
         if (privateCall) {
           publication.allowed = async () => {
             const live = await authorized();

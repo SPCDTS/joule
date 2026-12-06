@@ -102,7 +102,7 @@ describe("cua android pure helpers", () => {
     expect(virtual).toMatchObject({
       id: "cua",
       enabled: true,
-      tools: { allow: ["list_spaces", "list_tools", "call_tool"], readOnly: ["list_spaces", "list_tools"], eventAllow: [] },
+      tools: { allow: ["list_spaces", "list_tools", "call_tool"], readOnly: ["list_spaces", "list_tools"] },
     });
   });
 });

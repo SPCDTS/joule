@@ -34,10 +34,6 @@
           "notion-update-page",
           "notion-create-comment"
         ],
-        "eventAllow": [
-          "notion-search",
-          "notion-fetch"
-        ],
         "readOnly": [
           "notion-search",
           "notion-fetch",
@@ -58,13 +54,10 @@
       "enabled": true,
       "transport": {
         "kind": "streamable-http",
-        "url": "https://workshop.spcdts.dev/mcp",
-        "secretHeaders": {
-          "Authorization": "CS2_WORKSHOP_AUTHORIZATION"
-        }
+        "url": "https://workshop.spcdts.dev/mcp"
       },
       "credential": {
-        "kind": "external-account",
+        "kind": "managed",
         "accountId": "owner-workshop",
         "revision": "1"
       },
@@ -87,8 +80,7 @@
           "workshop_browse",
           "workshop_context",
           "workshop_status"
-        ],
-        "eventAllow": []
+        ]
       },
       "replay": "unsafe",
       "resourceAllow": [

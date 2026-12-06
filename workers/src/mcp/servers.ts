@@ -2,7 +2,7 @@ import { Type, type Static } from "typebox";
 import { Check } from "typebox/value";
 import { renderToolSignature } from "@earendil-works/pi-codemode/declarations";
 import { ListToolsResultSchema, type Tool } from "@modelcontextprotocol/sdk/types.js";
-import { MCP_CONFIG, parseMcpConfig, publicOrigin, setupUrl as checkSetupUrl, type McpServerConfig } from "./config";
+import { MCP_CONFIG, parseMcpConfig, publicOrigin, setupUrl as checkSetupUrl, validateManagedHeaderNames, type McpServerConfig } from "./config";
 import { cuaTools, isCuaReadOnlyTool, isCuaTool } from "../cua/discovery";
 import { CuaBridgeToken } from "../cua/contracts";
 import { secretsEqual } from "../auth";
@@ -31,7 +31,7 @@ export function setupUrl(raw: string): string {
   catch { throw new McpSetupError("invalid"); }
 }
 
-/** 配置和凭据共用 Registry；mcp.json 只在首次初始化时导入，之后部署不覆盖运行时修改。 */
+/** 配置和凭据共用 Registry；默认种子配置只在首次初始化时导入，之后部署不覆盖运行时修改。 */
 export class McpServerStore {
   constructor(private readonly storage: DurableObjectStorage, private readonly vault: TokenVault, private readonly origin: string) {}
   private get sql() { return this.storage.sql; }
@@ -49,6 +49,98 @@ export class McpServerStore {
       purgedLegacyAndroid = true;
     }
     return { purgedLegacyAndroid };
+  }
+  /** 一次性迁移旧 external-account 服务行并清理废弃的 secretHeaders / eventAllow 字段，完整保留现有服务配置与启用工具。 */
+  async migrateLegacyExternalAccounts(envSecrets: unknown): Promise<void> {
+    if (this.sql.exec("SELECT 1 FROM mcp_server_meta WHERE key='legacy_mcp_schema_cleaned'").toArray().length) return;
+    const rows = this.sql.exec<Row>("SELECT id,config,revision,discovered,secret FROM mcp_servers").toArray();
+    const updates: Array<{ id: string; config: string; revision: string; secret?: string | null }> = [];
+    for (const row of rows) {
+      let parsed: Record<string, unknown>;
+      try {
+        const value: unknown = JSON.parse(row.config);
+        if (!value || typeof value !== "object" || Array.isArray(value)) continue;
+        parsed = value as Record<string, unknown>;
+      } catch {
+        continue;
+      }
+      const transport = parsed.transport && typeof parsed.transport === "object" && !Array.isArray(parsed.transport)
+        ? { ...(parsed.transport as Record<string, unknown>) }
+        : undefined;
+      const tools = parsed.tools && typeof parsed.tools === "object" && !Array.isArray(parsed.tools)
+        ? { ...(parsed.tools as Record<string, unknown>) }
+        : undefined;
+      const credential = parsed.credential && typeof parsed.credential === "object" && !Array.isArray(parsed.credential)
+        ? (parsed.credential as Record<string, unknown>)
+        : undefined;
+      const secretHeaders = transport?.secretHeaders && typeof transport.secretHeaders === "object" && !Array.isArray(transport.secretHeaders)
+        ? (transport.secretHeaders as Record<string, unknown>)
+        : undefined;
+      const hadSecretHeaders = transport?.secretHeaders !== undefined;
+      const hadEventAllow = tools?.eventAllow !== undefined;
+      const isExternalAccount = credential?.kind === "external-account";
+      if (!hadSecretHeaders && !hadEventAllow && !isExternalAccount) continue;
+      if (transport) delete transport.secretHeaders;
+      if (tools) delete tools.eventAllow;
+      const next: Record<string, unknown> = {
+        ...parsed,
+        ...(transport ? { transport } : {}),
+        ...(tools ? { tools } : {}),
+      };
+      let nextSecret: string | null | undefined;
+      if (isExternalAccount) {
+        const accountId = typeof credential.accountId === "string" && credential.accountId.trim() ? credential.accountId : "default";
+        const credRevision = crypto.randomUUID();
+        const entries = Object.entries(secretHeaders ?? {}).filter((entry): entry is [string, string] =>
+          typeof entry[0] === "string" && typeof entry[1] === "string",
+        );
+        const existingHeaders = transport?.headers && typeof transport.headers === "object" && !Array.isArray(transport.headers)
+          ? Object.keys(transport.headers as Record<string, unknown>)
+          : [];
+        const resolved: Record<string, string> = {};
+        let resolvedAll = entries.length > 0 && this.vault.configured;
+        if (resolvedAll) {
+          for (const [headerName, varName] of entries) {
+            const val = envSecrets && typeof envSecrets === "object" ? Reflect.get(envSecrets, varName) : undefined;
+            if (typeof val !== "string" || !val.length || val.length > 8192 || /[\u0000-\u001f\u007f]/.test(val)) {
+              resolvedAll = false;
+              break;
+            }
+            resolved[headerName] = val;
+          }
+        }
+        if (resolvedAll) {
+          try {
+            validateManagedHeaderNames([...existingHeaders, ...Object.keys(resolved)]);
+            nextSecret = await this.vault.encrypt(JSON.stringify(resolved), JSON.stringify([row.id, credRevision]));
+          } catch {
+            resolvedAll = false;
+          }
+        }
+        next.credential = { kind: "managed", accountId, revision: credRevision };
+        if (!resolvedAll) {
+          next.enabled = false;
+          nextSecret = null;
+        }
+      }
+      updates.push({
+        id: row.id,
+        config: JSON.stringify(next),
+        revision: isExternalAccount ? crypto.randomUUID() : row.revision,
+        secret: nextSecret,
+      });
+    }
+    this.storage.transactionSync(() => {
+      if (this.sql.exec("SELECT 1 FROM mcp_server_meta WHERE key='legacy_mcp_schema_cleaned'").toArray().length) return;
+      for (const update of updates) {
+        if (update.secret !== undefined) {
+          this.sql.exec("UPDATE mcp_servers SET config=?,revision=?,secret=? WHERE id=?", update.config, update.revision, update.secret, update.id);
+        } else {
+          this.sql.exec("UPDATE mcp_servers SET config=?,revision=? WHERE id=?", update.config, update.revision, update.id);
+        }
+      }
+      this.sql.exec("INSERT INTO mcp_server_meta VALUES('legacy_mcp_schema_cleaned','1')");
+    });
   }
   private row(id: string, expected?: string): Row {
     const row = this.sql.exec<Row>("SELECT * FROM mcp_servers WHERE id=?", id).toArray()[0];
@@ -190,7 +282,7 @@ export class McpServerStore {
       transport: { kind: reverse ? "reverse-websocket" : "streamable-http", url, headers: reverse ? {} : input.headers ?? {} },
       credential: !reverse && input.auth === "none" ? { kind: "none" } : reverse || input.auth === "token" ? { kind: "managed", accountId: "owner-" + input.id, revision } :
         { kind: "oauth", accountId: "owner-" + input.id, revision, registration: "cimd", clientMetadataUrl: publicOrigin(this.origin) + "/oauth/client-metadata.json", ...(input.scope ? { scope: input.scope } : {}) },
-      access: { kind: "owner-private", revision }, tools: { allow: [], readOnly: [], eventAllow: [] }, replay: "unsafe" }] }).servers[0]!;
+      access: { kind: "owner-private", revision }, tools: { allow: [], readOnly: [] }, replay: "unsafe" }] }).servers[0]!;
     this.sql.exec("INSERT INTO mcp_servers(id,config,revision,secret) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET config=excluded.config,revision=excluded.revision,secret=excluded.secret,discovered=NULL", input.id, JSON.stringify(server), revision, secret);
     return this.get(input.id);
   }
@@ -222,7 +314,7 @@ export class McpServerStore {
     const tools: Tool[] = ListToolsResultSchema.parse(JSON.parse(row.discovered)).tools;
     if (input.allow.some(name => !tools.some(tool => tool.name === name))) throw new McpSetupError("invalid");
     const next = parseMcpConfig({ version: 1, enabled: true, servers: [{ ...server, enabled: true,
-      tools: { allow: input.allow, readOnly: input.readOnly ?? [], eventAllow: [] }, resourceAllow: input.resourceAllow ?? [] }] }).servers[0]!;
+      tools: { allow: input.allow, readOnly: input.readOnly ?? [] }, resourceAllow: input.resourceAllow ?? [] }] }).servers[0]!;
     const accepted = makeCatalog(next, tools, MCP_CONFIG.limits);
     if (accepted.rejected) return { error: "tools_rejected" as const, rejected: accepted.rejected, rejectedTools: accepted.rejectedTools,
       message: "部分所选工具的定义不受支持，未修改服务状态或工具选择。请根据 rejectedTools 调整选择后重试，无需重新填写凭据。" };
@@ -242,8 +334,9 @@ export class McpServerStore {
     const row = this.row(id, expected), server = this.parse(row);
     if (server.credential.kind !== "managed" || !Check(Type.Record(Type.String(), Type.String({ minLength: 1, maxLength: 8192, pattern: "^[^\\r\\n]*$" })), headers) || !Object.keys(headers).length) throw new McpSetupError("invalid");
     if (server.transport.kind === "reverse-websocket" && (Object.keys(headers).length !== 1 || !/^Bearer [A-Za-z0-9._~-]{32,256}$/.test(headers.Authorization ?? ""))) throw new McpSetupError("invalid");
-    // 复用配置头名校验；模型与公开配置只接触引用，不接触值。
-    parseMcpConfig({ version: 1, enabled: true, servers: [{ ...server, transport: { ...server.transport, secretHeaders: Object.fromEntries(Object.keys(headers).map(name => [name, "MANAGED_HEADER"])) } }] });
+    // 校验头名格式与禁用传输头，同时禁止静态 headers 与加密托管头同名。
+    try { validateManagedHeaderNames([...Object.keys(server.transport.headers), ...Object.keys(headers)]); }
+    catch { throw new McpSetupError("invalid"); }
     const revision = crypto.randomUUID(), credential = { ...server.credential, revision };
     const secret = await this.vault.encrypt(JSON.stringify(headers), JSON.stringify([id, revision]));
     this.row(id, expected);

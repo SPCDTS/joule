@@ -337,14 +337,11 @@ it("migrates old config without granting IDs, keeps receipts readable and refuse
   const current=(await i.adminStatus()).github;
   const old={...current.value,repositories:["owner/repo456"]};
   ctx.storage.sql.exec("UPDATE github_config SET value=?,revision=7",JSON.stringify(old));
-  ctx.storage.sql.exec("CREATE TABLE github_repo_pin(name TEXT PRIMARY KEY,repository_id INTEGER NOT NULL)");
-  ctx.storage.sql.exec("INSERT INTO github_repo_pin VALUES('owner/repo456',457)");
   ctx.storage.sql.exec("UPDATE github_receipt SET installation_id=0,state='enqueued',input_key='legacy-pending-run' WHERE delivery_id='legacy-pending'");
   ctx.storage.sql.exec("UPDATE github_receipt SET installation_id=99999,state='started',input_key='legacy-issued-run' WHERE delivery_id='legacy-issued'");
   const recovered=new EventsDO(ctx,e),view=(await recovered.adminStatus()).github;
   expect(view.value.repositoryIds).toEqual([]);expect(view.revision).toBe("8");
   expect(view).not.toHaveProperty("mode");expect(view).not.toHaveProperty("pins");expect(view.value).not.toHaveProperty("repositories");
-  expect(ctx.storage.sql.exec("SELECT name FROM sqlite_master WHERE name='github_repo_pin'").toArray()).toEqual([]);
   expect(recovered.githubReceipt("legacy-pending")?.state).toBe("suppressed");
   expect(recovered.githubReceipt("legacy-issued")?.state).toBe("started");
   expect(recovered.claimGitHubRun("legacy-pending-run")).toBe("suppressed");
@@ -516,11 +513,10 @@ it("PR1 upgrade preserves the old bounded ledger and global hashes without charg
   const oldBody={...payload(456,91),hook_id:91};
   const hash=Buffer.from(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(JSON.stringify(oldBody)))).toString("hex");
   ctx.storage.sql.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<4999)
-    INSERT INTO github_receipt(delivery_id,body_hash,repository,repository_id,event,action,received_at,updated_at,state,event_key)
-    SELECT 'legacy-'||i,'legacy-hash-'||i,'owner/repo',457,'issues','opened',1,?,'finished','legacy-key-'||i FROM n`,Date.now());
-  ctx.storage.sql.exec(`INSERT INTO github_receipt(delivery_id,body_hash,repository,repository_id,event,action,received_at,updated_at,state,event_key)
-    VALUES('legacy-signed',?,'owner/repo',457,'issues','opened',1,?,'finished','legacy-signed-key')`,hash,Date.now());
-  ctx.storage.sql.exec("ALTER TABLE github_receipt DROP COLUMN quota");
+    INSERT INTO github_receipt(delivery_id,body_hash,repository,repository_id,event,action,received_at,updated_at,state,event_key,quota)
+    SELECT 'legacy-'||i,'legacy-hash-'||i,'owner/repo',457,'issues','opened',1,?,'finished','legacy-key-'||i,0 FROM n`,Date.now());
+  ctx.storage.sql.exec(`INSERT INTO github_receipt(delivery_id,body_hash,repository,repository_id,event,action,received_at,updated_at,state,event_key,quota)
+    VALUES('legacy-signed',?,'owner/repo',457,'issues','opened',1,?,'finished','legacy-signed-key',0)`,hash,Date.now());
   const recovered=new EventsDO(ctx,e);
   const routed={...e,EVENTS:{getByName:()=>recovered} as unknown as Env["EVENTS"]};
   await enable(recovered);
