@@ -50,7 +50,7 @@
 
 Joule 面向单人自托管部署。主人通过 QQ（私聊与群聊）和 `/admin/` 管理台交互。QQ 消息、Gmail、Outlook、Joule 邮箱、GitHub Webhook、定时任务与子任务汇报统一进入同一个 `inbound` 收件队列；空闲时 Durable Objects 自动休眠不计费，事件到达再按需唤醒处理。
 
-主应用位于 `workers/`，Windows Sandbox（WSB）宿主机服务与 Cua 反向桥位于 `runner/`，VPS 部署模板位于 `deploy/cua/`。内置交互式 Landing Page 源码位于 `workers/browser/landing.html`，本地执行 `npm run dev` 或上线后访问 `/` 即可查看包含物理部署、事件循环、记忆系统、持久化与上下文工程的完整交互图解。
+主应用位于 `workers/`，Windows Sandbox（WSB）宿主机服务与 Cua 反向桥位于 `runner/`，VPS 部署模板位于 `deploy/cua/`。内置交互式 Landing Page 源码位于 `site/index.html`，本地执行 `npm run dev` 或上线后访问 `/` 即可查看包含物理部署、事件循环、记忆系统、持久化与上下文工程的完整交互图解。
 
 ---
 
