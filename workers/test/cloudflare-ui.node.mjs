@@ -190,7 +190,8 @@ test('深链 #mcp-server 与 #cloudflare 正确切换至 models 视图且不重�
   const mods = await bundleModule({
     contents: `
       import './browser/main.ts';
-      export { cs, consoleView } from './browser/console.ts';
+      export { cs } from './browser/state.ts';
+      export { consoleView } from './browser/console.ts';
       export { ensureMemory, ensureAccess } from './browser/lazy.ts';
       export { api, writeToken, readToken } from './browser/api.ts';
       export { accessState } from './browser/access.ts';
@@ -306,7 +307,8 @@ test('URL hash 状态持久化 (#v=...)、未升级 ui-button 原生点击兜底
   const mods = await bundleModule({
     contents: `
       import './browser/main.ts';
-      export { cs, consoleView, resetConsole } from './browser/console.ts';
+      export { cs } from './browser/state.ts';
+      export { consoleView, resetConsole } from './browser/console.ts';
       export { isSpecialHash, syncNavHash } from './browser/nav-state.ts';
     `,
   });

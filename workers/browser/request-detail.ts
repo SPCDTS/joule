@@ -1,10 +1,10 @@
 import { runtimeHooks } from "./console-hooks";
-import { ensureExecutions } from "./lazy";
 import { contextInspector } from "./context-detail";
-import { $, bjTime, duration, el, fail } from "./app";
+import { $, el } from "./dom";
 import * as C from "./request-contracts";
 import { readApi } from "./api";
-import { chooseChat, chooseSubagent, consoleView, cs, nf, purposes, requestPill } from "./console";
+import { cs } from "./state";
+import { bjTime, duration, fail, nf, purposes, requestPill } from "./ui-utils";
 import { cacheRate, percent } from "./request-format";
 export { lazyBlock, messageContent, percent, structuredPart, toolPayload } from "./request-format";
 
@@ -12,11 +12,11 @@ const detailCache = new Map<string, C.RequestDetail>();
 function renderRequest(d: C.RequestDetail) {
   const r = d.request, body = $("detail-body"); $("detail-id").textContent = r.model + " · " + r.id + " · " + bjTime(r.startedAt);
   body.replaceChildren();
-  body.append(el("div", { className: "row" }, [requestPill(r.status), el("span", { className: "muted small", text: r.thread + " / " + (purposes[r.purpose] || r.purpose) }), el("button", { className: "request-link", type: "button", text: "定位到对话", onclick: () => { $("request-detail").close(); if (r.actor === "thread") { chooseChat(r.thread); consoleView("chat"); cs.locateTurn = r.binding?.turnId; } else chooseSubagent(r.thread, r.actor, ""); } })]),
+  body.append(el("div", { className: "row" }, [requestPill(r.status), el("span", { className: "muted small", text: r.thread + " / " + (purposes[r.purpose] || r.purpose) }), el("button", { className: "request-link", type: "button", text: "定位到对话", onclick: () => { $("request-detail").close(); if (r.actor === "thread") { runtimeHooks.chooseChat?.(r.thread); runtimeHooks.consoleView?.("chat"); cs.locateTurn = r.binding?.turnId; } else runtimeHooks.chooseSubagent?.(r.thread, r.actor, ""); } })]),
     el("div", { className: "detail-stats" }, [["输入 token", nf(r.inputTokens)], ["输出 token", nf(r.outputTokens)], ["缓存命中率", percent(cacheRate(r))], ["模型耗时", duration(r.durationMs)]].map(([name, value]) => el("div", { className: "metric-label" }, [name, el("strong", { text: value })]))));
   body.append(el("button", { className: "request-link", type: "button", text: "在链路中定位本次调用", onclick: () => {
     $("request-detail").close();
-    void ensureExecutions().then(() => runtimeHooks.openExecutions?.({ thread: r.thread, record: r.id })).catch(fail);
+    void (runtimeHooks.ensureExecutions?.() ?? Promise.resolve()).then(() => runtimeHooks.openExecutions?.({ thread: r.thread, record: r.id })).catch(fail);
   } }));
   if (r.error) body.append(el("pre", { className: "context-note", text: r.error }));
   body.append(contextInspector(d));

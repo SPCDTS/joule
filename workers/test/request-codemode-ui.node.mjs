@@ -5,7 +5,7 @@ import { bundleModule, mountDom } from "./browser-harness.mjs";
 
 test("请求详情页展示未内联的 searchTools 脚本工具定义，支持筛选、搜索与展开 Schema", async t => {
   const page = mountDom(ADMIN_PAGE_HTML, { token: "synthetic-admin" });
-  const requestUi = await bundleModule("browser/request-detail.ts");
+  const requestUi = await bundleModule({ contents: 'import "./browser/console.ts"; import "./browser/lazy.ts"; export { openRequest } from "./browser/request-detail.ts";' });
   const reqId = "11111111-2222-3333-4444-555555555555";
   const summary = { digest: "a".repeat(64), total: 3, inlined: 1, hidden: 2 };
 
@@ -227,7 +227,7 @@ test("MCP 服务管理面板支持展开已探测工具的签名与参数 Schema
 
 test("未提前打开执行链路页时，从请求与上下文详情跳转会按需懒加载 executions 模块并查询轨迹", async t => {
   const page = mountDom(ADMIN_PAGE_HTML, { token: "synthetic-admin" });
-  const requestUi = await bundleModule("browser/request-detail.ts");
+  const requestUi = await bundleModule({ contents: 'import "./browser/console.ts"; import "./browser/lazy.ts"; export { openRequest } from "./browser/request-detail.ts";' });
   const reqId = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
   const traceCalls = [];
 
@@ -343,4 +343,73 @@ test("未提前打开执行链路页时，从请求与上下文详情跳转会�
   await page.click(toolTraceBtn);
   assert.equal(traceCalls.length, 2);
   assert.match(traceCalls[1], /q=tool-exec-1/);
+});
+
+test("未提前加载 executions 时，从上下文监控点击数据点或按钮会先按需加载再打开请求详情", async t => {
+  const page = mountDom(ADMIN_PAGE_HTML, { token: "synthetic-admin" });
+  const ui = await bundleModule({ contents: 'import "./browser/console.ts"; import "./browser/lazy.ts"; export { setContextMonitorExpanded } from "./browser/context-monitor.ts"; export { runtimeHooks } from "./browser/console-hooks.ts"; export { cs } from "./browser/state.ts";' });
+  ui.cs.view = "chat";
+  assert.equal(ui.runtimeHooks.openRequest, undefined);
+  const reqId = "bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+
+  t.mock.method(globalThis, "fetch", async (url, init = {}) => {
+    const method = init.method ?? "GET";
+    if (String(url).startsWith("/admin/context-timeline?") && method === "GET") {
+      return Response.json({
+        points: [{
+          id: reqId, startedAt: 1790000000000, provider: "faux", model: "test-model",
+          inputTokens: 1234, cacheRead: 200, contextWindow: 128000, status: "done",
+        }],
+      });
+    }
+    if (url === `/admin/requests/${reqId}?summary=1` && method === "GET") {
+      return Response.json({
+        detailAvailable: true, bodyDeferred: true, responseAvailable: false,
+        request: {
+          id: reqId, thread: "owner", actor: "thread", purpose: "conversation",
+          startedAt: 1790000000000, endedAt: 1790000001000, provider: "faux", model: "test-model",
+          status: "done", inputTokens: 1234, outputTokens: 20, cacheRead: 200, cacheWrite: 0,
+          durationMs: 1000, contextWindow: 128000,
+        },
+        context: {
+          system: { text: "", chars: 0, truncated: false }, messages: [], tools: [],
+          messageCount: 0, toolCount: 0, omittedMessages: 0, truncated: false,
+          chars: { system: 0, messages: 0, tools: 0 },
+        },
+      });
+    }
+    if (url === `/admin/requests/${reqId}/context` && method === "GET") {
+      return Response.json({
+        current: {
+          id: reqId, startedAt: 1790000000000, provider: "faux", model: "test-model",
+          inputTokens: 1234, cacheRead: 200, contextWindow: 128000, status: "done",
+          metrics: { version: 1, chars: { system: 0, tools: 0, summary: 0, user: 0, assistant: 0, result: 0 }, messageCount: 0, toolCount: 0, imageCount: 0 },
+        },
+        previous: null,
+        analysis: { metrics: { version: 1, chars: { system: 0, tools: 0, summary: 0, user: 0, assistant: 0, result: 0 }, messageCount: 0, toolCount: 0, imageCount: 0 }, items: [] },
+        comparison: null,
+      });
+    }
+    throw new Error(`unexpected fetch: ${method} ${url}`);
+  });
+
+  ui.setContextMonitorExpanded(true);
+  await page.settle();
+  const chartPoint = page.document.querySelector("#context-monitor-chart .context-point");
+  assert.ok(chartPoint);
+  await page.click(chartPoint);
+  await page.settle();
+  const dialog = page.document.getElementById("request-detail");
+  assert.equal(dialog.open, true);
+  assert.equal(typeof ui.runtimeHooks.openRequest, "function");
+  assert.match(page.document.getElementById("detail-body").textContent, /1,234/);
+  assert.match(page.document.getElementById("context-monitor-selection").textContent, /16\.2%/);
+
+  dialog.close();
+  assert.equal(dialog.open, false);
+  const detailBtn = [...page.document.getElementById("context-monitor-selection").querySelectorAll("button")].find(b => b.textContent === "查看请求详情");
+  assert.ok(detailBtn);
+  await page.click(detailBtn);
+  await page.settle();
+  assert.equal(dialog.open, true);
 });

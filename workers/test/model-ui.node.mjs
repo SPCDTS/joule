@@ -50,7 +50,7 @@ test("管理台模型卡片支持选择与一键清除子任务默认模型，�
   };
 
   const { renderModel, saveModel, resetSubagentModel, resetBackgroundModel, renderSubagents, renderSettings, saveSettings } = await bundleModule({
-    contents: 'export { renderModel, saveModel, resetSubagentModel, resetBackgroundModel, renderSubagents, renderSettings, saveSettings } from "./browser/app.ts";',
+    contents: 'export { renderModel, saveModel, resetSubagentModel, resetBackgroundModel, renderSettings, saveSettings } from "./browser/settings-model.ts"; export { renderSubagents } from "./browser/overview.ts";',
   }, {
     "./api": 'export class ApiError extends Error {} export const readApi = (...args) => globalThis.__modelReadApi(...args), api = (...args) => globalThis.__modelReadApi(null, ...args), readToken = () => "t", writeToken = () => {}, seedCookieSessionHint = () => {}, loginSession = async () => true, restoreSession = async () => true, logoutSession = async () => {}, adminFetch = (...args) => fetch(...args);',
     "./console": consoleMock,

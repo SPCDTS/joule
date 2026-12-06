@@ -1,6 +1,7 @@
 import { runtimeHooks } from "./console-hooks";
-import { $, el, state, SUBAGENT_STATUS, threadLabel } from "./app";
-import { cs, chooseChat, chooseSubagent } from "./console";
+import { $, el } from "./dom";
+import { cs, state } from "./state";
+import { SUBAGENT_STATUS, threadLabel } from "./ui-utils";
 import { readApi } from "./api";
 import { Subagents, type Overview } from "./app-contracts";
 import { topologySubagentNode, topologySummary, topologyThreadNode } from "./topology";
@@ -144,7 +145,7 @@ function renderFamily(view: ReturnType<typeof threadView>) {
   const group = el("ui-tree-group", { className: "chat-children", "aria-busy": view.loading ? "true" : undefined });
   for (const child of view.rows) {
     const title = child.summary || child.task;
-    const row = treeItem(childValue(key, child.id), title, () => chooseSubagent(key, child.id, child.summary),
+    const row = treeItem(childValue(key, child.id), title, () => runtimeHooks.chooseSubagent?.(key, child.id, child.summary),
       el("ui-tree-item-label", { className: "chat-thread chat-child", title: child.task + (child.description ? "\n" + child.description : "") }, [
         el("div", { className: "chat-thread-row" }, [
           el("span", { className: "nav-dot", "data-state": child.dot, "aria-hidden": "true" }),
@@ -167,7 +168,7 @@ function renderFamily(view: ReturnType<typeof threadView>) {
     if (showAll.has(key)) showAll.delete(key); else showAll.add(key);
     renderChatNavigation();
   }, el("ui-tree-item-label", { className: "chat-show-more", text: view.more })));
-  const parent = treeItem(key, name, () => chooseChat(key), label, group);
+  const parent = treeItem(key, name, () => runtimeHooks.chooseChat?.(key), label, group);
   parent.className = "chat-family";
   parent.setAttribute("aria-description", [key, view.badge].filter(Boolean).join(" · "));
   return parent;

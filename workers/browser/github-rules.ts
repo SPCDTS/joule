@@ -4,7 +4,7 @@ import { RuleSchema, reservedEvent, type GitHubRule } from "../src/github/rules"
 import type { GitHubView } from "./app-contracts";
 import { el } from "./dom";
 import { api } from "./api";
-import { fail, bjTime } from "./app";
+import { bjTime, fail } from "./ui-utils";
 
 export const checkLabel = (text:string,box:HTMLInputElement) => el("label",{className:"github-check"},[box,el("span",{text})]);
 export function rulesEditor(value:GitHubView["value"], initial:GitHubView["capabilities"]) {

@@ -1,3 +1,5 @@
+import { runtimeHooks } from "./console-hooks";
+
 const oncePerDocument = () => {
   let bound: Document | undefined;
   return (init: () => void) => {
@@ -141,3 +143,4 @@ export function scheduleIdlePrefetch(): void {
   if (typeof win.requestIdleCallback === "function") win.requestIdleCallback(warm, { timeout: 2500 });
   else setTimeout(warm, 1500);
 }
+Object.assign(runtimeHooks, { ensureExecutions });

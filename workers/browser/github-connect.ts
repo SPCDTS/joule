@@ -3,7 +3,8 @@ import { Check } from "typebox/value";
 import type { GitHubView } from "./app-contracts";
 import { el } from "./dom";
 import { api, readApi } from "./api";
-import { fail, loadSources } from "./app";
+import { runtimeHooks } from "./console-hooks";
+import { fail } from "./ui-utils";
 import { paginatedBlock } from "./pagination";
 const Result = Type.Object({state:Type.String({maxLength:100}),code:Type.String({maxLength:512})});
 const Start = Type.Object({url:Type.String(),installationUrl:Type.String()});
@@ -11,7 +12,7 @@ export function connectionPanel(view: GitHubView) {
   const c=view.connections;
   const action=(text:string,run:()=>Promise<unknown>,danger=false,confirmMsg?:string)=>el("button",{type:"button",className:"btn"+(danger?" danger":""),text,onclick:async()=>{
     if(confirmMsg&&!window.confirm(confirmMsg))return;
-    try{await run();await loadSources();}catch(e){fail(e);}
+    try{await run();await runtimeHooks.loadSources?.();}catch(e){fail(e);}
   }});
   const nodes:HTMLElement[]=[el("p",{text:"独立 GitHub App：先安装并授权仓库，再明确连接当前 GitHub 身份。可以添加多个账号和组织安装；仅向本 owner 私聊投递。"}),
     el("p",{text:c.configured?"App 已配置；授权自动安全续期，权限交集定期复验。":"App 未完整配置：拒收。请运营方按 docs/GITHUB-EVENTS.md 配置。"}),

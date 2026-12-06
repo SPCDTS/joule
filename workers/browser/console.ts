@@ -5,8 +5,6 @@ import { ApiError, adminDownload, api, readApi, readToken } from "./api";
 import { $, el, input, svgEl } from "./dom";
 import { cs, state } from "./state";
 import { bjTime, compact, duration, fail, nf, threadLabel, time } from "./ui-utils";
-export { cs } from "./state";
-export { compact, nf, purposes, requestPill, statuses } from "./ui-utils";
 import { listPages } from "./pagination";
 import { isLiveConnected, startLive, stopLive } from "./live";
 import { currentManagementSubtab, loadManagement, managementPages, showManagement } from "./management";
@@ -377,4 +375,4 @@ export function initConsole() {
     }
   });
 }
-Object.assign(runtimeHooks, { refreshUsage, scheduleUsagePoll });
+Object.assign(runtimeHooks, { refreshUsage, scheduleUsagePoll, renderConsoleThreads, renderChatHeader, chooseChat, chooseSubagent, consoleView, loadUsage, downloadAsset });

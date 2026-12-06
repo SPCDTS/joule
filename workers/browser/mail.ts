@@ -1,7 +1,7 @@
 import { Type } from "typebox";
 import { $, el } from "./dom";
 import { adminDownload, ApiError, readApi, readToken } from "./api";
-import { bjTime } from "./app";
+import { bjTime } from "./ui-utils";
 import { MailDetail, MailPage, MailSettings, MailSummary } from "../src/mail/model";
 
 const states: Record<string, string> = { received: "收件", sent: "已提交发送", preparing: "正在归档", unknown: "发送结果待核实", rejected: "发送被拒绝" };

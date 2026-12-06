@@ -170,3 +170,4 @@ export function initManagement() {
   bindManagementTabs("operations", loadOperationsSubtab);
   bindManagementTabs("access", loadAccessSubtab);
 }
+Object.assign(runtimeHooks, { selectManagementSubtab });

@@ -1,6 +1,7 @@
 import { isEnvironmentTool } from "../src/mcp/environments";
-import { $, api, el, fail, readToken, show, time } from "./app";
-import { readApi } from "./api";
+import { $, el } from "./dom";
+import { api, readApi, readToken } from "./api";
+import { fail, show, time } from "./ui-utils";
 import { McpServersSchema, McpAccessSchema, McpApprovalsSchema, McpThreadsSchema, McpDecisionSchema, type McpGrant, type McpApproval, type McpToolResult } from "./integration-contracts";
 import { listInputs, paginateChildren } from "./pagination";
 type UiServer = {id:string;label:string;tools:string[];readOnly:string[];resourceAllow:string[];revision?:string};

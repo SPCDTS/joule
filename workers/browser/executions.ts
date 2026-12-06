@@ -1,8 +1,8 @@
 import { runtimeHooks } from "./console-hooks";
 import { executionNodes, exportExecution, type TreeNode } from "./execution-tree";
-import { $, el, input } from "./dom";
-import { bjTime, duration, fail, pill, threadLabel } from "./app";
-import { consoleView, cs, nf, purposes, statuses } from "./console";
+import { $, el, input, pill } from "./dom";
+import { cs } from "./state";
+import { bjTime, duration, fail, nf, purposes, statuses, threadLabel } from "./ui-utils";
 import { readApi } from "./api";
 import { toolPayload } from "./request-format";
 import { ToolDetail } from "./request-contracts";
@@ -36,7 +36,7 @@ export function openExecutions({record, range = "720", ...criteria}: ExecutionSc
   input("execution-search").value = record ?? "";
   input("execution-range").value = range;
   input("execution-outcome").value = "";
-  consoleView("executions");
+  runtimeHooks.consoleView?.("executions");
 }
 const hint = (text: string) => el("p", { className: "execution-hint", text });
 const button = (text: string, action: () => void) =>

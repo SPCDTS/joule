@@ -1,4 +1,4 @@
-import { bjTime, bytes } from "./app";
+import { bjTime, bytes } from "./ui-utils";
 import { el } from "./dom";
 import { eventContent, readBatch } from "./chat-events";
 import { chatProse } from "./chat-prose";

@@ -6,7 +6,7 @@ import {bundleModule,mountDom} from "./browser-harness.mjs";
 test("会话对话和刷新使用相同来源标签、待入模项原位更新而非追加",async()=>{
   const {document,click}=mountDom(ADMIN_PAGE_HTML,{token:"synthetic-admin-test"});
   const {initConsole,loadChat,cs}=await bundleModule({contents:
-    'export {initConsole,cs} from "./browser/console";export {loadChat} from "./browser/trace";'});
+    'export {initConsole} from "./browser/console";export {cs} from "./browser/state";export {loadChat} from "./browser/trace";'});
   const card=(id,source,text,status=null)=>({id,source,text,status,role:source==="agent-out"?"assistant":"user",name:"合成",assets:[],at:123,turnId:null});
   let requests=0,paths=[];
   globalThis.fetch=async path=>{
@@ -38,7 +38,7 @@ test("会话对话和刷新使用相同来源标签、待入模项原位更新�
 
 test("会话操作菜单随父子会话切换，归档重置只在确认后提交", async () => {
   const {document, window, settle} = mountDom(ADMIN_PAGE_HTML, {token:"synthetic-admin-test"});
-  const {cs, initConsole, renderChatHeader} = await bundleModule("browser/console.ts");
+  const {cs, initConsole, renderChatHeader} = await bundleModule({contents: 'export {cs} from "./browser/state"; export {initConsole, renderChatHeader} from "./browser/console";'});
   const requests = [];
   const confirmations = [];
   let approve = false;
@@ -170,7 +170,7 @@ test("会话卡片直接呈现消息内容，合批展开状态随刷新保留",
 
 test("子会话的格式化回复只展示一次，工具参数仍可展开", async () => {
   const { document } = mountDom(ADMIN_PAGE_HTML, { token: "synthetic-admin" });
-  const { cs, loadChat } = await bundleModule({ contents: 'export { cs } from "./browser/console"; export { loadChat } from "./browser/trace";' });
+  const { cs, loadChat } = await bundleModule({ contents: 'import "./browser/subagent-chat"; export { cs } from "./browser/state"; export { loadChat } from "./browser/trace";' });
   cs.chat = { kind: "subagent", id: "child", thread: "owner", summary: "检查排版" };
   globalThis.fetch = async () => Response.json({ summary: "检查排版", status: "done", syncedAt: 123,
     entries: [{ id: 1, kind: "pi.assistant", reset: false, messages: [{ role: "assistant", text: "**缺失字段已补齐**",
@@ -185,7 +185,7 @@ test("子会话的格式化回复只展示一次，工具参数仍可展开", as
 test("回合执行区将多次 update_steps 收敛为单张实时步骤卡片，区分执行中、挂起等待与完成态",async()=>{
   const {document,click}=mountDom(ADMIN_PAGE_HTML,{token:"synthetic-admin-test"});
   const {initConsole,loadChat,cs}=await bundleModule({contents:
-    'export {initConsole,cs} from "./browser/console";export {loadChat} from "./browser/trace";'});
+    'export {initConsole} from "./browser/console";export {cs} from "./browser/state";export {loadChat} from "./browser/trace";'});
   let phase=1;
   const turnId="turn:step-demo";
   const paths=[];
@@ -305,7 +305,7 @@ test("执行链路从根回合展开子任务，可筛选 Pi 调用并导出相�
 
 test("异常回合直接显示具体调用，切换筛选后迟到的完整页不会覆盖异常结果", async () => {
   const {document, click, settle} = mountDom(ADMIN_PAGE_HTML, {token:"synthetic-admin-test"});
-  const {openExecutions} = await bundleModule("browser/executions.ts");
+  const {openExecutions} = await bundleModule({ contents: 'import "./browser/console.ts"; export { openExecutions } from "./browser/executions.ts";' });
   const summary = {thread:"owner",root:"turn:example",started:100,last:190,running:0,failures:4,requests:3,tools:1,
     children:0,input:null,output:null,cost:null,priced:0,cached:null,cacheInput:null,measured:0};
   const model = {kind:"model",id:"m1",label:"demo/model",actor:"thread",turn:summary.root,inputId:"input",status:"done",
@@ -388,7 +388,7 @@ function installMockWs(protocol = "https:", host = "example.test") {
 test("实时推送在空闲态通过防抖合并刷新对话并支持未知会话刷新", async () => {
   const wsEnv = installMockWs();
   const { document, click, settle } = mountDom(ADMIN_PAGE_HTML, { token: "synthetic-admin-live" });
-  const mod = await bundleModule({ contents: 'export {initConsole,cs} from "./browser/console"; export {loadChat} from "./browser/trace"; export {startLive,stopLive,isLiveConnected,liveTimings} from "./browser/live"; export {state} from "./browser/app";' });
+  const mod = await bundleModule({ contents: 'import "./browser/overview"; export {initConsole} from "./browser/console"; export {loadChat} from "./browser/trace"; export {startLive,stopLive,isLiveConnected,liveTimings} from "./browser/live"; export {state,cs} from "./browser/state";' });
   mod.liveTimings.debounceMs = 5;
   mod.liveTimings.heartbeatMs = 5000;
   mod.liveTimings.pongTimeoutMs = 1000;
@@ -455,7 +455,7 @@ test("实时推送在空闲态通过防抖合并刷新对话并支持未知会�
 test("在飞刷新期间收到的推送信号会在完成后补拉，不会丢失通知", async () => {
   const wsEnv = installMockWs();
   const { document, click, settle } = mountDom(ADMIN_PAGE_HTML, { token: "synthetic-admin-live" });
-  const mod = await bundleModule({ contents: 'export {initConsole,cs} from "./browser/console"; export {loadChat} from "./browser/trace"; export {startLive,stopLive,liveTimings} from "./browser/live";' });
+  const mod = await bundleModule({ contents: 'export {initConsole} from "./browser/console"; export {cs} from "./browser/state"; export {loadChat} from "./browser/trace"; export {startLive,stopLive,liveTimings} from "./browser/live";' });
   mod.liveTimings.debounceMs = 5;
   mod.liveTimings.heartbeatMs = 5000;
   let chatCalls = 0, releaseSecond;
@@ -501,7 +501,7 @@ test("在飞刷新期间收到的推送信号会在完成后补拉，不会丢�
 test("定时任务支持中文规则、按状态筛选、展开指令与历史及表单新建", async () => {
   const { document, click, settle } = mountDom(ADMIN_PAGE_HTML, { token: "synthetic-admin-ops" });
   const mod = await bundleModule({
-    contents: 'export { initApp, renderSchedules, state } from "./browser/app.ts";',
+    contents: 'export { initApp } from "./browser/app.ts"; export { renderSchedules } from "./browser/events-schedules.ts"; export { state } from "./browser/state.ts";',
   }, {
     "./console": 'export const cs = { view: "operations", chat: { kind: "thread", thread: "owner" } }, consoleView = () => {}, renderConsoleThreads = () => {}, resetConsole = () => {}, startConsole = () => {}, chooseSubagent = () => {};',
     "./management": 'export const loadManagement = () => Promise.resolve(), managementPages = {}, showManagement = () => {};',
@@ -628,7 +628,7 @@ test("定时任务支持中文规则、按状态筛选、展开指令与历史�
 test("审计事件支持结果筛选、中文类型展示与点击展开原始 JSON", async () => {
   const { document, click, settle } = mountDom(ADMIN_PAGE_HTML, { token: "synthetic-admin-ops" });
   const mod = await bundleModule({
-    contents: 'export { initApp, loadEvents } from "./browser/app.ts";',
+    contents: 'export { initApp } from "./browser/app.ts"; export { loadEvents } from "./browser/events-schedules.ts";',
   }, {
     "./console": 'export const cs = { view: "operations", chat: { kind: "thread", thread: "owner" } }, consoleView = () => {}, renderConsoleThreads = () => {}, resetConsole = () => {}, startConsole = () => {}, chooseSubagent = () => {};',
     "./management": 'export const loadManagement = () => Promise.resolve(), managementPages = {}, showManagement = () => {};',
@@ -704,9 +704,14 @@ test("管理台接入 Health Dock、诊断日志、告警 Ack/Resolve、用量�
   const { document, click, settle, window } = mountDom(ADMIN_PAGE_HTML, { token: "synthetic-admin-p3" });
   const mod = await bundleModule({
     contents: [
-      'export { initApp, describe, loadHealth, loadOverview, loadEvents } from "./browser/app.ts";',
+      'import "./browser/topology.ts";',
+      'export { initApp } from "./browser/app.ts";',
+      'export { describe } from "./browser/ui-utils.ts";',
+      'export { loadHealth, loadOverview } from "./browser/overview.ts";',
+      'export { loadEvents } from "./browser/events-schedules.ts";',
       'export { initAccess, loadAccessAlerts, loadDiagLogs } from "./browser/access.ts";',
-      'export { initConsole, loadUsage, cs } from "./browser/console.ts";',
+      'export { initConsole, loadUsage } from "./browser/console.ts";',
+      'export { cs } from "./browser/state.ts";',
       'export { initManagement } from "./browser/management.ts";',
       'export { loadChat, resetChatTrace } from "./browser/trace.ts";',
       'export { initLive } from "./browser/live.ts";',

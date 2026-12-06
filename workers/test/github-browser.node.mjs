@@ -9,7 +9,9 @@ globalThis.__githubState = { editingSource: null, sourceForms: {} };
 globalThis.__githubFail = e => errors.push(e);
 globalThis.__githubLoad = () => { loads++; };
 const { renderGitHub } = await bundleModule("browser/github.ts", {
-  "./app": 'export { el } from "./browser/dom.ts"; export const state = globalThis.__githubState, bjTime = String, notice = () => {}, fail = e => globalThis.__githubFail(e), loadSources = async () => globalThis.__githubLoad(), showLogin = () => {};',
+  "./state": 'export const state = globalThis.__githubState;',
+  "./ui-utils": 'export const bjTime = String, notice = () => {}, fail = e => globalThis.__githubFail(e);',
+  "./console-hooks": 'export const runtimeHooks = { loadSources: async () => globalThis.__githubLoad(), showLogin: () => {} };',
 });
 const settings = { intervalS: 300, mergeWindowS: 0, budgetPerHour: 10, filters: { requireLabels: [], excludeLabels: [], excludeSenders: [] } };
 const view = () => ({

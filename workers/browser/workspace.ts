@@ -1,5 +1,6 @@
-import { $, api, bytes, describe, el } from "./app";
-import { adminDownload, readApi } from "./api";
+import { $, el } from "./dom";
+import { adminDownload, api, readApi } from "./api";
+import { bytes, describe } from "./ui-utils";
 import { WorkspaceSummarySchema, type WorkspaceObject, type WorkspaceSummary } from "./integration-contracts";
 import { paginateChildren } from "./pagination";
 

@@ -1,9 +1,10 @@
-import { $, api, el, fail, parseList, show, time } from "./app";
-import { readApi, readToken } from "./api";
+import { $, el } from "./dom";
+import { api, readApi, readToken } from "./api";
 import { GrantsSchema, PermissionViewSchema, type PermissionView } from "./integration-contracts";
 import { accessCell, accessEmpty, accessRun } from "./access-common";
 import { paginateChildren } from "./pagination";
-import { cs } from "./console";
+import { cs } from "./state";
+import { fail, parseList, show, time } from "./ui-utils";
 
 const accessCapLabels: Record<string, string> = { send: "主动发送", schedule: "定时任务", workspace: "本人私聊工作区" };
 let refreshSelection: (() => Promise<void>) | undefined;

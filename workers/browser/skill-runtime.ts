@@ -1,5 +1,6 @@
-import { $, bytes, el, fail, pill, readToken, show, time } from "./app";
-import { readApi } from "./api";
+import { $, el, pill } from "./dom";
+import { readApi, readToken } from "./api";
+import { bytes, fail, show, time } from "./ui-utils";
 import {
   SkillRuntimeClearedSchema,
   SkillRuntimeGrantSavedSchema,
