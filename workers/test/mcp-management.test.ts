@@ -21,7 +21,7 @@ import { serverDigest, toolNames } from "../src/mcp/names";
 import { createSubagentCapabilityHost } from "../src/mcp/delegated";
 import { ENV_TOOLS } from "../src/mcp/environments";
 import { createOAuthFetch } from "../src/mcp/oauth-fetch";
-import { TokenVault } from "../src/mcp/crypto";
+import { TokenVault } from "../src/shared/crypto";
 import { sha256Bytes } from "../src/shared/hash";
 import * as models from "../src/models";
 import { ACCESS, REFRESH, TEST_STORE_KEY, issuer, callback, fakeRemote, adminEnv, adminRequest, beginLogin, login } from "./mcp-helpers";

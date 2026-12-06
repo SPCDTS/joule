@@ -2,10 +2,9 @@ import type { Context, Message, AssistantMessage } from "@earendil-works/pi-ai";
 import { normalizeContext, getCurrentSystemPrompt, getCurrentTools } from "@earendil-works/pi-ai/utils/transcript";
 import { fnv1a32 } from "../shared/hash";
 import { containsSecret, redactInPlace } from "../shared/redact";
-import { htmlToText } from "../tools/web-page";
+import { htmlToText } from "../shared/html";
 
-import { emptyTotals, type ContextAnalysis, type ContextItem } from "./context-types";
-import type { ContextOrigin } from "./context-source";
+import { emptyTotals, type ContextAnalysis, type ContextItem, type ContextOrigin } from "./context-types";
 
 const SYSTEM_BUDGET = 24_000;
 const TOOLS_TOTAL_BUDGET = 32_000;

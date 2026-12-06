@@ -1,7 +1,14 @@
 import { importPKCS8, SignJWT } from "jose";
-import type { ConnectMark } from "./connect-diagnostics";
 import { capabilityData, type CapabilityData } from "./capability-model";
 import { BodyLimitError, readBoundedBytes } from "../shared/http-body";
+
+export const CONNECT_STAGES = [
+  "configuration", "browser", "state_prepare", "state_lookup", "state_missing", "state_expired",
+  "state_binding", "state_epoch", "capacity", "token_exchange", "user", "discover", "inspect",
+  "app_jwt", "install_repo", "vault", "persist", "snapshot", "revoked", "rpc", "internal",
+] as const;
+export type ConnectStage = typeof CONNECT_STAGES[number];
+export type ConnectMark = (stage: ConnectStage) => void;
 
 /** Separate operator-owned App; never reuse the development bot credentials. */
 export type GitHubAppSecrets = { GITHUB_APP_ID?: string; GITHUB_APP_SLUG?: string; GITHUB_APP_PRIVATE_KEY?: string; GITHUB_APP_WEBHOOK_SECRET?: string; GITHUB_APP_CLIENT_ID?: string; GITHUB_APP_CLIENT_SECRET?: string; GITHUB_APP_CALLBACK_URL?: string };

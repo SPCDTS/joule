@@ -1,6 +1,6 @@
 import { Type } from "typebox";
-import type { AdminRoute } from "./routes";
-import { adminJson, API_HEADERS, HttpError, readAdminBody } from "./http";
+import type { AdminRoute } from "./route-context";
+import { adminJson, API_HEADERS, HttpError, readAdminBody } from "../shared/http";
 import { LocalPart, SendDraft } from "../mail/model";
 import { readRawMail, readMail } from "../mail/messages";
 

@@ -1,6 +1,6 @@
 import { Check } from "typebox/value";
 import { publicOrigin, setupUrl, type OAuthServer } from "../mcp/config";
-import { TokenVault } from "../mcp/crypto";
+import { TokenVault } from "../shared/crypto";
 import { connectionDigest } from "../mcp/names";
 import { sha256Hex } from "../shared/hash";
 import {

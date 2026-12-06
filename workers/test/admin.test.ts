@@ -13,7 +13,7 @@ import type { RequestDetail } from "../src/requests/types";
 import type { Settings, SettingsSnapshot } from "../src/settings";
 import { CloudflareGrant } from "../src/cloudflare/cloudflare";
 import { CloudflareManagement } from "../src/cloudflare/cloudflare-management";
-import { TokenVault } from "../src/mcp/crypto";
+import { TokenVault } from "../src/shared/crypto";
 import { sha256Bytes } from "../src/shared/hash";
 import { action, connect, event, input, reply, sendPrivate } from "./helpers";
 import { fakeRemote, login, TEST_STORE_KEY, adminEnv } from "./mcp-helpers";

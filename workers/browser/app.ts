@@ -16,7 +16,7 @@ export async function loadMemory(): Promise<void> {
 
 let cachedRenderGitHub: ((source: C.Sources["sources"][number], github: C.Sources["github"]) => HTMLElement) | undefined;
 let cachedOutlookPanel: ((status: C.Sources["outlook"]) => HTMLElement) | undefined;
-import { ADMIN_PAGE_SIZE } from "../src/admin/pagination";
+import { ADMIN_PAGE_SIZE } from "../src/shared/pagination";
 import {
   EVENT_KIND_LABEL,
   SOURCE_PAUSE_LABEL,

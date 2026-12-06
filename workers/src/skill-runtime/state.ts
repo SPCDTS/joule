@@ -1,7 +1,7 @@
 import { Type, type Static } from "typebox";
 import { Check } from "typebox/value";
 import { sha256Hex } from "../shared/hash";
-import { TokenVault } from "../mcp/crypto";
+import { TokenVault } from "../shared/crypto";
 import { scopePrefix } from "../media/repository";
 import { SKILL_STATE_ROOT, relativeSandboxPath, type RuntimeSnapshot, type SandboxClient } from "../sandbox/client";
 import {

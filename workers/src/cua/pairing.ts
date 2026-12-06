@@ -1,7 +1,7 @@
 import { createHmac, randomUUID } from 'node:crypto';
 import { Check } from 'typebox/value';
 import { Type } from 'typebox';
-import { adminJson, API_HEADERS, HttpError } from '../admin/http';
+import { adminJson, API_HEADERS, HttpError } from '../shared/http';
 import { CUA_MAC_JOIN, CUA_WINDOWS_JOIN } from '../admin/app.generated';
 import { secretsEqual } from '../auth';
 import type { Env } from '../env';

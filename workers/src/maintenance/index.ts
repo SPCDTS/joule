@@ -1,24 +1,17 @@
-import type { SqliteDatabase } from "@earendil-works/chord/sqlite";
 import type { Env } from "../env";
 import { logDiag } from "../shared/diagnostics";
-import type { ExtractComplete } from "../memory/extractor";
-import type { MemoryStore } from "../memory/store";
 import { runAging } from "./aging";
 import { runConsolidate } from "./consolidate";
 import { runRetention } from "./retention";
+import type { MaintenanceContext } from "./types";
+
+export type { MaintenanceConfig, MaintenanceContext } from "./types";
 
 /** UTC 19:30，即北京时间 03:30，与 Docker 版的凌晨维护同一时段。 */
 export const MAINTENANCE_CRON = "30 19 * * *";
 const MAINTENANCE_KINDS = ["aging", "consolidate", "retention"] as const;
 /** now 为毫秒；各 job 的“今天”“过期”都按它算，不读运行时时钟。 */
 export type MaintenanceJob = { kind: typeof MAINTENANCE_KINDS[number]; now: number };
-
-/** 天数；0 表示不清理。 */
-type MaintenanceConfig = { rawDays: number; rawHardMaxDays: number; summaryDays: number; eventsDays: number };
-export type MaintenanceContext = {
-  db: SqliteDatabase; kv: Pick<DurableObjectStorage, "get" | "put">; store: MemoryStore;
-  complete: ExtractComplete; config: MaintenanceConfig; now: number;
-};
 
 const JOBS = { aging: runAging, consolidate: runConsolidate, retention: runRetention } satisfies Record<MaintenanceJob["kind"], (context: MaintenanceContext) => Promise<object>>;
 export type MaintenanceReport = Awaited<ReturnType<typeof JOBS[MaintenanceJob["kind"]]>>;

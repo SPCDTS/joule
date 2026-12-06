@@ -4,7 +4,7 @@ import { Type } from "typebox";
 import { defineExtension, defineTool, type ToolRegistration, type ToolExecutionApi, type ToolExecutionResult } from "@earendil-works/pi-durable";
 import type { Env } from "../env";
 import { healthReport } from "../admin/health";
-import { parseAdminCursor } from "../admin/pagination";
+import { parseAdminCursor } from "../shared/pagination";
 import { threadView } from "../admin/read-views";
 import type { ContextInspection } from "../requests/context-types";
 import type { Observation } from "../requests/execution-contracts";

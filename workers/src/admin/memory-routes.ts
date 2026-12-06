@@ -1,8 +1,8 @@
 import { Type } from "typebox";
 import { Check } from "typebox/value";
-import { ADMIN_PAGE_SIZE } from "./pagination";
-import type { AdminContext, AdminRoute } from "./routes";
-import { adminJson as json, HttpError, readAdminBody } from "./http";
+import { ADMIN_PAGE_SIZE } from "../shared/pagination";
+import type { AdminContext, AdminRoute } from "./route-context";
+import { adminJson as json, HttpError, readAdminBody } from "../shared/http";
 import type { MemoryListQuery, MemoryStore } from "../memory/store";
 import { MEMORY_KINDS, MEMORY_STATUSES, MemoryEditorSchema, isMemoryNs, type MemoryEditor } from "../memory/types";
 import type { runConsolidate } from "../maintenance/consolidate";

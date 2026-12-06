@@ -1,8 +1,9 @@
 import { readBounded, WebhookError, MAX_CONFIG_BYTES } from "../github/model";
-import { readAdminCursor } from "./pagination";
+import { readAdminCursor, ADMIN_PAGE_SIZE } from "../shared/pagination";
 import { healthReport, withTimeout as overviewCall } from "./health";
 import { threadView, workspaceView } from "./read-views";
-import { ADMIN_PAGE_SIZE } from "./pagination";
+import type { AdminRoute } from "./route-context";
+export type { AdminContext, AdminRoute } from "./route-context";
 import { workspaceRoutes } from "./workspace-routes";
 import { PERMISSION_ROUTES } from "../auth/routes";
 import { LoginCallback } from "../outlook/model";
@@ -37,16 +38,8 @@ import { ADMIN_ASSETS, ADMIN_HTML_ETAG, ADMIN_PAGE_HTML, ADMIN_PRELOAD_PATHS, JO
 import { CHATGPT_HELPER } from "./chatgpt-helper";
 import type { RequestFilters } from "../requests/types";
 import { classifyError, createDiagRecord, logDiag, type DiagQuery, type DiagSubsystem } from "../shared/diagnostics";
-import { API_HEADERS, HttpError, adminJson as json, adminPlain as plain, etagMatches, readAdminBody } from "./http";
+import { API_HEADERS, HttpError, adminJson as json, adminPlain as plain, etagMatches, readAdminBody } from "../shared/http";
 
-export type AdminContext = { env: Env; ctx?: ExecutionContext; request: Request; url: URL; params: Record<string, string> };
-export type AdminRoute = {
-  method: "GET" | "POST" | "PUT" | "DELETE";
-  path: string | RegExp;
-  // 静态资源无需口令；bridge 路由在处理函数中校验短期配对票据。
-  public?: true;
-  handle(ctx: AdminContext): Promise<Response>;
-};
 
 const CSP = "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 const THREAD_KEY = `owner|group:${QQ_ID}|private:${QQ_ID}`;

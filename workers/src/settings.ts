@@ -1,4 +1,4 @@
-import { idList } from "./policy";
+import { idList } from "./shared/qq-scope";
 import { DEFAULT_SEND_LIMITS, type OpsSettings, type Settings } from "./settings-schema";
 import { sha256Hex } from "./shared/hash";
 

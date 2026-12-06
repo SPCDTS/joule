@@ -1,9 +1,9 @@
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { containsSecret } from "../shared/redact";
 import { stripProviderMarkup } from "../send-clean";
-import type { SubagentMeta, SubagentStatus } from "./model";
+import type { AgentDescription, SubagentMeta, SubagentStatus } from "./model";
 
-export type AgentDescription = { kind: "task" | "progress" | "result"; text: string; updatedAt: number };
+export type { AgentDescription };
 export type SubagentActivity = {
   thread: string; actor: string; summary: string; description: AgentDescription;
   status: SubagentStatus; version: number; updatedAt: number;

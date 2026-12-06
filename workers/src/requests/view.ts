@@ -8,7 +8,7 @@ import { type ParentSubagentStatus, type SubagentIdentity, type SubagentMeta } f
 import { safeClip } from "../shared/redact";
 import { shortSummary } from "../subagent/activity";
 import { historyEntry, historyCursor, readHistoryCursor } from "../sessions";
-import { ADMIN_PAGE_SIZE } from "../admin/pagination";
+import { ADMIN_PAGE_SIZE } from "../shared/pagination";
 import { safeChatText, transcriptChat, type ChatRow } from "./chat-transcript";
 import type { ProjectionStore, ViewInfo } from "./projection";
 export type EventQuery = { kind?: string; result?: string; excludeTurnId?: string; since?: number; before?: number; limit: number };

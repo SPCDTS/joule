@@ -2,7 +2,7 @@ import { Type } from "typebox";
 import { Check } from "typebox/value";
 import type { Env } from "../env";
 import { publicOrigin } from "../mcp/config";
-import { randomSecret, TokenVault } from "../mcp/crypto";
+import { randomSecret, TokenVault } from "../shared/crypto";
 import { Tokens, type OAuthTokens } from "../mcp/oauth";
 import { createOAuthFetch } from "../mcp/oauth-fetch";
 import { sha256Bytes } from "../shared/hash";

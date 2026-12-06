@@ -8,7 +8,7 @@ import { Check } from "typebox/value";
 import type { Credential } from "@earendil-works/pi-ai";
 import type { Env } from "./env";
 import { MCP_CONFIG, isOAuthServer, publicOrigin, referencedSecret, type McpConfig, type OAuthServer } from "./mcp/config";
-import { TokenVault, randomSecret } from "./mcp/crypto";
+import { TokenVault, randomSecret } from "./shared/crypto";
 import { DiscoverySchema, discover, exchange, TokenRejected, type OAuthTokens } from "./mcp/oauth";
 import { OAuthFailure, oauthErrorCode } from "./mcp/oauth-fetch";
 import { defaultSettings, effectiveSettings, settingsRevision, ModelSelectionSchema, type ModelSelection, type Settings, type SettingsSnapshot, defaultOpsSettings, opsSettingsRevision, OpsSettingsSchema, type OpsSettings, type OpsSettingsSnapshot } from "./settings";

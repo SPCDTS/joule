@@ -1,8 +1,8 @@
 import { isQqConversationScope } from "../shared/qq-scope";
 import { GrantInput } from "../mcp/policy";
 import { Type } from "typebox";
-import type { AdminContext, AdminRoute } from "../admin/routes";
-import { adminJson as json, HttpError, readAdminBody } from "../admin/http";
+import type { AdminContext, AdminRoute } from "../admin/route-context";
+import { adminJson as json, HttpError, readAdminBody } from "../shared/http";
 import { Check } from "typebox/value";
 import { threadView } from "../admin/read-views";
 import { ownerIds } from "../policy";

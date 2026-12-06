@@ -7,7 +7,7 @@ import { cuaTools, isCuaReadOnlyTool, isCuaTool } from "../cua/discovery";
 import { CuaBridgeToken } from "../cua/contracts";
 import { secretsEqual } from "../auth";
 import { safeText } from "../requests/snapshot";
-import { TokenVault } from "./crypto";
+import { TokenVault } from "../shared/crypto";
 import { makeCatalog } from "./catalog";
 import { serverDigest, connectionDigest, jsonBytes } from "./names";
 

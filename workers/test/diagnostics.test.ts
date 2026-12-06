@@ -11,7 +11,7 @@ import { WorkspaceManager } from "../src/sandbox/workspace";
 import { SandboxDO } from "../src/sandbox/do";
 import { RegistryDO } from "../src/registry";
 import { SkillStateManager } from "../src/skill-runtime/state";
-import { TokenVault } from "../src/mcp/crypto";
+import { TokenVault } from "../src/shared/crypto";
 import { safeError } from "../src/mcp/connection";
 import { createSubagentCapabilityHost } from "../src/mcp/delegated";
 import { hydrateCatalogs, ModelAlarm, openModels } from "../src/models";

@@ -4,7 +4,7 @@ import { ExtractTimeout, completeWithin, type ExtractComplete } from "../memory/
 import { containsSecret } from "../shared/redact";
 import { memoryIdentity, type MemoryStore } from "../memory/store";
 import { PROFILE_MAX_BYTES, type MemoryRow } from "../memory/types";
-import type { MaintenanceContext } from "./index";
+import type { MaintenanceContext } from "./types";
 
 const CONSOLIDATE_LAST_RUN_KEY = "maint:consolidate_last_run";
 const PROFILE_SYNTHESIS_MIN = 5;

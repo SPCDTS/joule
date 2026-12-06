@@ -1,13 +1,6 @@
-import { GitHubAppError, UPSTREAM_REASONS } from "./app";
+import { CONNECT_STAGES, GitHubAppError, UPSTREAM_REASONS, type ConnectMark, type ConnectStage } from "./app";
 
-// Static allowlist only: never log exception messages or OAuth inputs.
-const CONNECT_STAGES = [
-  "configuration", "browser", "state_prepare", "state_lookup", "state_missing", "state_expired",
-  "state_binding", "state_epoch", "capacity", "token_exchange", "user", "discover", "inspect",
-  "app_jwt", "install_repo", "vault", "persist", "snapshot", "revoked", "rpc", "internal",
-] as const;
-export type ConnectStage = typeof CONNECT_STAGES[number];
-export type ConnectMark = (stage: ConnectStage) => void;
+export type { ConnectStage, ConnectMark };
 type ConnectOperation = "start" | "complete";
 type ConnectFailure = { ok: false; status: number; code: string; requestId: string };
 export type ConnectResult<T> = { ok: true; value: T } | ConnectFailure;

@@ -6,7 +6,7 @@ import { ASSET_PREFIX, cleanFileName, imageMime } from "../media/model";
 import type { ExecResult, ExportedOutput, FileEdit, ReadResult } from "./client";
 import { nativeSandboxClient } from "./native";
 import { ObjectFiles, temporaryFileRef } from "./object-files";
-import { TokenVault } from "../mcp/crypto";
+import { TokenVault } from "../shared/crypto";
 import { SkillStateManager, type SkillBashInput, type SkillRunOutcome, type SkillStateSummary } from "../skill-runtime/state";
 import { classifyError, logDiag } from "../shared/diagnostics";
 import { WorkspaceManager, type WorkspaceOperation, type WorkspaceRunResult } from "./workspace";

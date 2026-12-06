@@ -7,7 +7,7 @@ import { Check } from "typebox/value";
 import * as C from "./app-contracts";
 import { MemoryEditorSchema } from "../src/memory/types";
 import { parseMemoryTime, formatBeijingTime } from "../src/memory/time";
-import { ADMIN_PAGE_SIZE } from "../src/admin/pagination";
+import { ADMIN_PAGE_SIZE } from "../src/shared/pagination";
 
 type Row = Static<typeof C.MemoryRow>;
 const kinds: Record<string, string> = { fact: "事实", preference: "偏好", rule: "要求", commitment: "承诺 / 待办", episode: "经历" };

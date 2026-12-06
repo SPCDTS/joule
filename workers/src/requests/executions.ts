@@ -1,7 +1,7 @@
 import type { Static } from "typebox";
 import type { ModelBreakdown } from "./execution-contracts";
-import type { AdminCursor } from "../admin/pagination";
-import { ADMIN_PAGE_SIZE } from "../admin/pagination";
+import type { AdminCursor } from "../shared/pagination";
+import { ADMIN_PAGE_SIZE } from "../shared/pagination";
 import { reportKey } from "../subagent/model";
 import type { Observation, TraceSummary } from "./execution-contracts";
 import type { RequestFilters, RequestRecord, ToolSummary, TurnTiming } from "./types";

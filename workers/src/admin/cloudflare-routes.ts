@@ -1,6 +1,6 @@
 import { Check } from 'typebox/value';
-import type { AdminRoute } from './routes';
-import { API_HEADERS, adminJson as json, HttpError, readAdminJson } from './http';
+import type { AdminRoute } from './route-context';
+import { API_HEADERS, adminJson as json, HttpError, readAdminJson } from '../shared/http';
 import { CloudflareCallback } from '../cloudflare/contracts';
 
 const id = '(?<id>[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})';

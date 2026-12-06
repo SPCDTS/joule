@@ -1,6 +1,6 @@
 import { Check } from "typebox/value";
 import type { Env } from "../env";
-import { HttpError } from "../admin/http";
+import { HttpError } from "../shared/http";
 import { MCP_CONFIG } from "../mcp/config";
 import { McpConnection } from "../mcp/connection";
 import { connectionDigest, serverDigest } from "../mcp/names";

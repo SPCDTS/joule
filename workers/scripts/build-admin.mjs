@@ -75,13 +75,13 @@ const [result, css, htmlTemplate, landingJs, landingCss, landingTemplate, jouleP
   }),
   readFile(new URL("browser/landing.html", root), "utf8"),
   readFile(new URL("browser/joule.png", root)),
-  readFile(new URL("src/admin/pagination.ts", root), "utf8"),
+  readFile(new URL("src/shared/pagination.ts", root), "utf8"),
   readFile(new URL("device/join.sh", root), "utf8"),
   readFile(new URL("device/join.ps1", root), "utf8"),
 ]);
 
 const pageSize = /export const ADMIN_PAGE_SIZE = (\d+);/.exec(pagination)?.[1];
-if (!pageSize) throw new Error("ADMIN_PAGE_SIZE not found in src/admin/pagination.ts");
+if (!pageSize) throw new Error("ADMIN_PAGE_SIZE not found in src/shared/pagination.ts");
 
 const adminAssets = {};
 let adminEntryPath = "";

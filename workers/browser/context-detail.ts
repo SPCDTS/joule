@@ -6,7 +6,7 @@ import * as C from "./request-contracts";
 import { lazyBlock, messageContent, openRequest, percent, structuredPart } from "./request-detail";
 import { openExecutions } from "./executions";
 import { $ } from "./dom";
-import { ADMIN_PAGE_SIZE } from "../src/admin/pagination";
+import { ADMIN_PAGE_SIZE } from "../src/shared/pagination";
 
 const categories: { id: ContextCategory; label: string }[] = [
   { id: "result", label: "工具结果" }, { id: "assistant", label: "助手消息" }, { id: "summary", label: "历史摘要" },

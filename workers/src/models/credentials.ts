@@ -1,7 +1,14 @@
 import type { Credential, CredentialInfo, CredentialStore } from "@earendil-works/pi-ai";
-import { randomSecret, type TokenVault } from "../mcp/crypto";
-import type { RegistryDO } from "../registry";
+import { randomSecret, type TokenVault } from "../shared/crypto";
 import { refreshFailure, type RefreshFailure } from "./providers/codex/errors";
+
+type CredentialRegistryRpc = {
+  credentialRead(providerId: string): Promise<unknown>;
+  credentialList(): Promise<readonly CredentialInfo[]>;
+  credentialDelete(providerId: string): Promise<unknown>;
+  credentialAcquire(providerId: string): Promise<CredentialLease>;
+  credentialSettle(providerId: string, lease: string, updatedAt: number | null, credential?: Credential, failure?: RefreshFailure): Promise<unknown>;
+};
 
 export const MODEL_CREDENTIALS_SCHEMA = `CREATE TABLE IF NOT EXISTS model_credentials (
   provider_id TEXT PRIMARY KEY, credential_enc TEXT NOT NULL, updated_at INTEGER NOT NULL, meta_json TEXT NOT NULL)`;
@@ -122,11 +129,11 @@ export class SqlCredentialStore implements CredentialStore {
 }
 
 /** Thread 一侧的 CredentialStore：读写都经 Registry RPC，modify 的回调在本地执行、锁由 Registry 持有。 */
-export function remoteCredentials(registry: () => DurableObjectStub<RegistryDO>): CredentialStore {
+export function remoteCredentials(registry: () => CredentialRegistryRpc): CredentialStore {
   return {
     read: async providerId => await registry().credentialRead(providerId) as Credential | undefined,
-    list: async () => await registry().credentialList(),
-    delete: providerId => registry().credentialDelete(providerId),
+    list: async () => [...await registry().credentialList()],
+    delete: async providerId => { await registry().credentialDelete(providerId); },
     async modify(providerId, fn) {
       const { lease, updatedAt, credential } = await registry().credentialAcquire(providerId) as CredentialLease;
       let next: Credential | undefined;

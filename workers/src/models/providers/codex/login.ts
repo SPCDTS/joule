@@ -3,7 +3,7 @@ import type { OAuthAuth } from "@earendil-works/pi-ai";
 import { createRemoteJWKSet, decodeJwt, jwtVerify } from "jose";
 import { Type, type Static } from "typebox";
 import { Check } from "typebox/value";
-import { randomSecret } from "../../../mcp/crypto";
+import { randomSecret } from "../../../shared/crypto";
 import { sha256Bytes } from "../../../shared/hash";
 import { CatalogError, catalogFailure, OAuthRefreshError, refreshFailure, responseDiagnostic, responseOAuthCode } from "./errors";
 

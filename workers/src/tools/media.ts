@@ -8,9 +8,9 @@ import { ResourceIdSchema } from "../sandbox/resources";
 import { SCRATCH_ROOT, relativeSandboxPath, sandboxPath } from "../sandbox/client";
 import { temporaryFileRef } from "../sandbox/object-files";
 import { sha256Hex } from "../shared/hash";
-import { readHostMedia, type MediaLookupBridge } from "./media-host";
+import { readHostMedia, type MediaLookupBridge, type MediaSelection } from "./media-host";
 
-export type MediaSelection = { ordinal?: number; kind?: InboundMedia["kind"] };
+export type { MediaSelection };
 export type MediaDeps = {
   bridge: MediaLookupBridge;
   canWriteWorkspace(api: ToolExecutionApi, context: Context): Promise<boolean>;

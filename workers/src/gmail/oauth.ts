@@ -1,6 +1,6 @@
 import { Type } from "typebox";
 import { Check } from "typebox/value";
-import { TokenVault } from "../mcp/crypto";
+import { TokenVault } from "../shared/crypto";
 import { GmailError, requestJson, statusError } from "./http";
 
 type GmailSecrets = { GMAIL_CLIENT_ID?: string; GMAIL_CLIENT_SECRET?: string; GMAIL_REFRESH_TOKEN?: string; OAUTH_STORE_KEY?: string };

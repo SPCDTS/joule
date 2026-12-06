@@ -5,7 +5,7 @@ import { registerReverse } from "./mcp/reverse-route";
 import { handleMediaRequest } from "./media/routes";
 import { authenticated, authenticatedAdmin } from "./auth";
 import { JOULE_PNG_BASE64, JOULE_PNG_PATH, LANDING_APP_JS, LANDING_HTML_ETAG, LANDING_JS_PATH, LANDING_PAGE_HTML } from "./admin/app.generated";
-import { etagMatches } from "./admin/http";
+import { etagMatches } from "./shared/http";
 import { handleAdmin } from "./admin/routes";
 
 let joulePngBytes: Uint8Array | undefined;

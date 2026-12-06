@@ -4,7 +4,7 @@ import { completeWithin, type ExtractComplete } from "../memory/extractor";
 import { BEIJING_OFFSET_S as TZ, formatBeijingTime } from "../memory/time";
 import { classifyError } from "../shared/diagnostics";
 import { cleanName } from "../policy";
-import type { MaintenanceContext } from "./index";
+import type { MaintenanceContext } from "./types";
 
 const AGING_LAST_RUN_KEY = "maint:aging_last_run";
 const DAY = 86400;

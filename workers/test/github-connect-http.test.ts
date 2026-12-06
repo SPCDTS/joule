@@ -6,7 +6,7 @@ import { exportPKCS8, generateKeyPair } from "jose";
 import worker from "../src/index";
 import { EventsDO } from "../src/events/do";
 import type { Env } from "../src/env";
-import { TokenVault } from "../src/mcp/crypto";
+import { TokenVault } from "../src/shared/crypto";
 
 let pem:string;
 beforeAll(async()=>{pem=await exportPKCS8((await generateKeyPair("RS256",{extractable:true})).privateKey);});

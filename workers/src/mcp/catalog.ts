@@ -8,13 +8,13 @@ import { CUA_DEVICE_ID_PATTERN } from "../cua/contracts";
 import { isRecord } from "../shared/guards";
 import type { McpLimits, McpServerConfig } from "./config";
 import { compileMcpSchema, McpSchemaError } from "./schema";
-import { digest, jsonBytes, serverDigest, toolNames, type CatalogIdentity } from "./names";
+import { digest, jsonBytes, serverDigest, toolNames, type CatalogIdentity, type CatalogTool } from "./names";
 
 export const MCP_CATALOG_SCHEMA = `CREATE TABLE IF NOT EXISTS mcp_catalog (
   server_id TEXT NOT NULL, tool_name TEXT NOT NULL, remote_name TEXT NOT NULL,
   schema_json TEXT NOT NULL, digest TEXT NOT NULL, updated_at INTEGER NOT NULL,
   PRIMARY KEY(server_id, tool_name));`;
-export type CatalogTool = { name: string; description: string; inputSchema: JsonObject; outputSchema?: JsonObject };
+export type { CatalogTool };
 export type Catalog = CatalogIdentity & { tools: CatalogTool[] };
 const Stored = Type.Object({ name: Type.String({ minLength: 1, maxLength: 256 }), description: Type.String(),
   inputSchema: Type.Record(Type.String(), Type.Unknown()), outputSchema: Type.Optional(Type.Record(Type.String(), Type.Unknown())) }, { additionalProperties: false });

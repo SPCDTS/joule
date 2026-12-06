@@ -1,4 +1,4 @@
-import type { AdminCursor } from "./admin/pagination";
+import type { AdminCursor } from "./shared/pagination";
 import { Type, type Static } from "typebox";
 import { Check } from "typebox/value";
 import type { OpsSettings } from "./settings";

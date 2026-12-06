@@ -1,7 +1,6 @@
 import { createModels, type Models, type MutableModels } from "@earendil-works/pi-ai/models";
 import type { CredentialStore } from "@earendil-works/pi-ai";
 import type { Env } from "../env";
-import type { RegistryDO } from "../registry";
 import type { ModelSelection } from "../settings";
 import { DEEPSEEK_PROVIDER, DEEPSEEK_SPEC } from "./providers/deepseek";
 import { GOOGLE_PROVIDER, GOOGLE_SPEC } from "./providers/google";
@@ -34,7 +33,7 @@ export function hydrateCatalogs(snapshot: { catalog: readonly CodexCatalogEntry[
   return { [CODEX_PROVIDER]: snapshot.catalog.map(codexModel) };
 }
 
-export async function loadProviderCatalogs(registry: DurableObjectStub<RegistryDO>): Promise<ProviderCatalogs> {
+export async function loadProviderCatalogs(registry: { codexCatalog(): Promise<readonly CodexCatalogEntry[]> }): Promise<ProviderCatalogs> {
   return hydrateCatalogs({ catalog: await registry.codexCatalog() });
 }
 

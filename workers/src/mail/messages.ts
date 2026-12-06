@@ -4,7 +4,8 @@ import PostalMime, { addressParser, decodeWords } from "postal-mime";
 import type { Env } from "../env";
 import { readBoundedBytes } from "../shared/http-body";
 import { sha256Hex } from "../shared/hash";
-import { htmlText, singleLine } from "../gmail/mime";
+import { htmlText } from "../shared/html";
+import { singleLine } from "../shared/mime";
 import { ASSET_PREFIX } from "../media/model";
 import { createHash } from "node:crypto";
 

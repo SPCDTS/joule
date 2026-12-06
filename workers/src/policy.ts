@@ -2,8 +2,9 @@ import { Type, type Static } from "typebox";
 import { Check } from "typebox/value";
 import type { GroupTrigger, Settings } from "./settings";
 import { isRecord } from "./shared/guards";
+import { idList, validQqId as validId } from "./shared/qq-scope";
 
-export { isRecord };
+export { isRecord, idList };
 
 export type Target = { kind: "private"; userId: string } | { kind: "group"; groupId: string };
 const InboundMediaSchema = Type.Object({
@@ -39,7 +40,6 @@ type PolicyConfig = { owners: string[]; allowUsers: string[]; allowGroups: strin
 export function id(value: unknown): string {
   return typeof value === "string" || (typeof value === "number" && Number.isSafeInteger(value)) ? String(value) : "";
 }
-const validId = (value: string) => /^[1-9]\d{0,15}$/.test(value) && Number.isSafeInteger(Number(value));
 export const cleanName = (value: string) => value.replace(/[\p{Cc}\p{Zl}\p{Zp}\[\]<>]/gu, " ").replace(/\s+/g, " ").trim().slice(0, 200);
 const data = (segment: Record<string, unknown>) => isRecord(segment.data) ? segment.data : {};
 const segmentText = (segment: Record<string, unknown>) => typeof data(segment).text === "string" ? String(data(segment).text) : "";
@@ -132,7 +132,6 @@ export function isTriggered(policy: PolicyConfig, message: InboundInput, replied
   if (message.userId === message.selfId || !isAllowed(policy, message)) return false;
   return message.target.kind === "private" || GROUP_TRIGGER[policy.groupTrigger](message, repliedToSelf);
 }
-export const idList = (value = "") => value.split(",").map(value => value.trim()).filter(validId);
 // owner 只来自 secret，面板设置不能把任何人升为 owner。
 export const ownerIds = (env: { QQ_OWNER?: string }) => idList(env.QQ_OWNER);
 export const policyFrom = (env: { QQ_OWNER?: string }, settings: Settings): PolicyConfig =>

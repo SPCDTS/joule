@@ -4,17 +4,11 @@ import { getCurrentSystemPrompt, getCurrentTools, normalizeContext } from "@eare
 import type { Agent, Extension, ToolNamespace, ToolRegistration } from "@earendil-works/pi-durable";
 import { CODEMODE_TOOL_NAME } from "@earendil-works/pi-durable/codemode";
 import { sha256Hex } from "../shared/hash";
-import type { CodemodeCatalogSummary, CodemodeNamespaceItem, CodemodeToolItem } from "./context-types";
+import type { CodemodeCatalogSummary, CodemodeNamespaceItem, CodemodeToolItem, StoredCodemodeCatalog } from "./context-types";
 import { safeText } from "./snapshot";
 
+export type { StoredCodemodeCatalog };
 type CodemodeJsonSchema = NonNullable<Parameters<typeof renderToolSignature>[0]["inputSchema"]>;
-
-export type StoredCodemodeCatalog = {
-  summary: CodemodeCatalogSummary;
-  truncated: boolean;
-  namespaces: CodemodeNamespaceItem[];
-  tools: CodemodeToolItem[];
-};
 
 export const MAX_CODEMODE_CATALOG_BYTES = 512 * 1024;
 export const MAX_CODEMODE_CATALOGS = 64;
