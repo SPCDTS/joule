@@ -4,7 +4,7 @@ import { Check, Errors } from "typebox/value";
 import * as C from "../browser/contracts";
 import worker from "../src/index";
 import { ADMIN_CSRF_HEADER, ADMIN_SESSION_MAX_AGE_S, issueAdminSession } from "../src/auth";
-import { ADMIN_ASSETS, ADMIN_ENTRY_PATH, ADMIN_PRELOAD_PATHS, JOULE_PNG_PATH, LANDING_APP_JS, LANDING_JS_PATH } from "../src/admin/app.generated";
+import { ADMIN_ASSET_PATHS, ADMIN_ENTRY_PATH, ADMIN_PRELOAD_PATHS, JOULE_PNG_PATH, LANDING_JS_PATH } from "../src/admin/app.generated";
 import { RegistryDO } from "../src/registry";
 import { BridgeDO } from "../src/bridge";
 import { threadView } from "../src/admin/read-views";
@@ -58,12 +58,13 @@ describe("admin routes and data views", () => {
         expect(response.headers.get("cache-control")).toBe(cacheControl);
         expect(response.headers.get("x-content-type-options")).toBe("nosniff");
       };
-      const landingRes = await admin("GET", "/", undefined, null);
+      const staticFetch = (path: string, headers?: HeadersInit) => env.STATIC_ASSETS!.fetch(new Request(`https://test${path}`, headers ? { headers } : undefined));
+      const landingRes = await staticFetch("/");
       checkHeaders(landingRes, "public, max-age=60, stale-while-revalidate=3600");
       expect(landingRes.headers.get("link")).toContain(`<${LANDING_JS_PATH}>; rel=preload; as=script`);
       const landingEtag = landingRes.headers.get("etag");
       expect(landingEtag).toBeTruthy();
-      expect((await worker.fetch(new Request("https://test/", { headers: { "If-None-Match": landingEtag! } }), { ...env, ADMIN_TOKEN: TOKEN })).status).toBe(304);
+      expect((await staticFetch("/", { "If-None-Match": landingEtag! })).status).toBe(304);
 
       const adminRes = await admin("GET", "/admin/", undefined, null);
       checkHeaders(adminRes, "private, no-cache");
@@ -73,18 +74,22 @@ describe("admin routes and data views", () => {
       expect(adminEtag).toBeTruthy();
       expect((await worker.fetch(new Request("https://test/admin/", { headers: { "If-None-Match": adminEtag! } }), { ...env, ADMIN_TOKEN: TOKEN })).status).toBe(304);
 
-      for (const immutableJsPath of [LANDING_JS_PATH, ...Object.keys(ADMIN_ASSETS)]) {
-        checkHeaders(await admin("GET", immutableJsPath, undefined, null), "public, max-age=31536000, immutable");
+      const assetContents: Record<string, string> = {};
+      for (const immutableJsPath of [LANDING_JS_PATH, ...ADMIN_ASSET_PATHS]) {
+        const res = await staticFetch(immutableJsPath);
+        checkHeaders(res, "public, max-age=31536000, immutable");
+        assetContents[immutableJsPath] = await res.text();
       }
 
       for (const pngPath of [JOULE_PNG_PATH, "/favicon.ico"]) {
-        const pngRes = await admin("GET", pngPath, undefined, null);
+        const pngRes = await staticFetch(pngPath);
         expect(pngRes.status).toBe(200);
         expect(pngRes.headers.get("content-type")).toBe("image/png");
         expect(pngRes.headers.get("cache-control")).toBe(pngPath === JOULE_PNG_PATH ? "public, max-age=31536000, immutable" : "public, max-age=3600");
         expect((await pngRes.arrayBuffer()).byteLength).toBeGreaterThan(1000);
       }
       for (const removedCompat of ["/landing.js", "/admin/app.js", "/joule.png"]) {
+        expect((await staticFetch(removedCompat)).status).toBe(404);
         expect((await admin("GET", removedCompat, undefined, null)).status).toBe(404);
       }
 
@@ -109,8 +114,7 @@ describe("admin routes and data views", () => {
       expect(landingHtml).toContain('id="context"');
       expect(landingHtml).toContain(`src="${JOULE_PNG_PATH}"`);
       expect(landingHtml.match(/<script[^>]*>/g)).toEqual([`<script src="${LANDING_JS_PATH}" defer>`]);
-      const landingScript = await (await admin("GET", LANDING_JS_PATH, undefined, null)).text();
-      expect(landingScript).toBe(LANDING_APP_JS);
+      const landingScript = assetContents[LANDING_JS_PATH]!;
       expect(() => new Function(landingScript)).not.toThrow();
       for (const sink of ["innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "localStorage", "document.cookie"]) expect(landingScript).not.toContain(sink);
       const landingDefined = new Set([...landingHtml.matchAll(/\sid="([^"]+)"/g)].map(match => match[1]));
@@ -125,10 +129,11 @@ describe("admin routes and data views", () => {
       expect(html).toContain('<div id="login" class="login">');
       expect(html.match(/<script[^>]*>/g)).toEqual([`<script type="module" src="${ADMIN_ENTRY_PATH}">`]);
       for (const preload of ADMIN_PRELOAD_PATHS) expect(html).toContain(`<link rel="modulepreload" href="${preload}">`);
-      const preloadBytes = ADMIN_PRELOAD_PATHS.reduce((sum, path) => sum + (ADMIN_ASSETS[path]?.length ?? 0), 0);
+      const preloadBytes = ADMIN_PRELOAD_PATHS.reduce((sum, path) => sum + (assetContents[path]?.length ?? 0), 0);
       expect(preloadBytes).toBeLessThan(180 * 1024);
-      expect(ADMIN_ASSETS[ADMIN_ENTRY_PATH]!.length).toBeLessThan(260 * 1024);
-      for (const chunk of Object.values(ADMIN_ASSETS)) {
+      expect(assetContents[ADMIN_ENTRY_PATH]!.length).toBeLessThan(260 * 1024);
+      for (const path of ADMIN_ASSET_PATHS) {
+        const chunk = assetContents[path]!;
         for (const sink of ["innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "localStorage", "document.cookie"]) {
           expect(chunk).not.toContain(sink);
         }
@@ -265,9 +270,10 @@ describe("admin routes and data views", () => {
   
     it("serves ESM modules and only looks up element ids the page defines", async () => {
       const html = await (await admin("GET", "/admin/", undefined, null)).text();
-      const entry = await (await admin("GET", ADMIN_ENTRY_PATH, undefined, null)).text();
-      expect(entry).toBe(ADMIN_ASSETS[ADMIN_ENTRY_PATH]);
-      const bundleText = Object.values(ADMIN_ASSETS).join("\n");
+      const entry = await (await env.STATIC_ASSETS!.fetch(`https://test${ADMIN_ENTRY_PATH}`)).text();
+      expect(entry.length).toBeGreaterThan(200);
+      expect(entry).toContain("import");
+      const bundleText = (await Promise.all(ADMIN_ASSET_PATHS.map(p => env.STATIC_ASSETS!.fetch(`https://test${p}`).then(r => r.text())))).join("\n");
       for (const id of ["schedules", "sources", "card-threads-extra", "event-kinds"]) {
         expect(html).toContain(`id="${id}"`);
         expect(bundleText).toContain(JSON.stringify(id));

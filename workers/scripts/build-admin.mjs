@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { build } from "esbuild";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { join, relative, resolve } from "node:path";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = new URL("../", import.meta.url);
@@ -51,7 +51,7 @@ const [result, css, htmlTemplate, landingJs, landingCss, landingTemplate, jouleP
   readFile(new URL("browser/index.html", root), "utf8"),
   build({
     absWorkingDir: rootDir,
-    entryPoints: ["browser/landing.ts"],
+    entryPoints: ["../site/landing.ts"],
     bundle: true,
     format: "iife",
     platform: "browser",
@@ -64,7 +64,7 @@ const [result, css, htmlTemplate, landingJs, landingCss, landingTemplate, jouleP
   }),
   build({
     absWorkingDir: rootDir,
-    entryPoints: ["browser/landing.css"],
+    entryPoints: ["../site/landing.css"],
     bundle: true,
     loader: { ".css": "css" },
     minify: true,
@@ -73,8 +73,8 @@ const [result, css, htmlTemplate, landingJs, landingCss, landingTemplate, jouleP
     charset: "utf8",
     logLevel: "warning",
   }),
-  readFile(new URL("browser/landing.html", root), "utf8"),
-  readFile(new URL("browser/joule.png", root)),
+  readFile(new URL("../site/index.html", root), "utf8"),
+  readFile(new URL("../site/joule.png", root)),
   readFile(new URL("src/shared/pagination.ts", root), "utf8"),
   readFile(new URL("device/join.sh", root), "utf8"),
   readFile(new URL("device/join.ps1", root), "utf8"),
@@ -115,8 +115,8 @@ for (const imp of result.metafile.outputs[adminEntryOutKey]?.imports ?? []) {
 
 const landingJsText = landingJs.outputFiles[0].text;
 const landingJsPath = `/landing.${shortHash(landingJsText)}.js`;
-const joulePngBase64 = joulePng.toString("base64");
 const joulePngPath = `/joule.${shortHash(joulePng)}.png`;
+const commit = (process.env.JOULE_COMMIT || "dev").replace(/[^A-Za-z0-9._-]/g, "").slice(0, 7) || "dev";
 
 const preloadLinks = adminPreloadPaths.map(path => `<link rel="modulepreload" href="${path}">`).join("\n");
 const pageHtml = htmlTemplate
@@ -138,25 +138,75 @@ await Promise.all(Object.keys(result.metafile.inputs).filter(path => path.starts
 const landingHtml = landingTemplate
   .replace("/*__LANDING_CSS__*/", () => landingCss.outputFiles[0].text.trim())
   .replaceAll("__LANDING_JS__", landingJsPath)
-  .replaceAll("__JOULE_PNG__", joulePngPath);
+  .replaceAll("__JOULE_PNG__", joulePngPath)
+  .replaceAll("__JOULE_COMMIT__", commit);
 
 const adminHtmlEtag = shortHash(pageHtml);
-const landingHtmlEtag = shortHash(landingHtml);
+const adminAssetPaths = Object.keys(adminAssets);
+const publicDir = join(rootDir, "public");
+const CSP = "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+const headersFile = [
+  "/",
+  "  Cache-Control: public, max-age=60, stale-while-revalidate=3600",
+  `  Content-Security-Policy: ${CSP}`,
+  "  Referrer-Policy: no-referrer",
+  "  X-Content-Type-Options: nosniff",
+  `  Link: <${landingJsPath}>; rel=preload; as=script, <${joulePngPath}>; rel=preload; as=image`,
+  "",
+  landingJsPath,
+  "  Cache-Control: public, max-age=31536000, immutable",
+  `  Content-Security-Policy: ${CSP}`,
+  "  Referrer-Policy: no-referrer",
+  "  X-Content-Type-Options: nosniff",
+  "",
+  "/admin/app.*.js",
+  "  Cache-Control: public, max-age=31536000, immutable",
+  `  Content-Security-Policy: ${CSP}`,
+  "  Referrer-Policy: no-referrer",
+  "  X-Content-Type-Options: nosniff",
+  "",
+  "/admin/chunks/*.js",
+  "  Cache-Control: public, max-age=31536000, immutable",
+  `  Content-Security-Policy: ${CSP}`,
+  "  Referrer-Policy: no-referrer",
+  "  X-Content-Type-Options: nosniff",
+  "",
+  joulePngPath,
+  "  Cache-Control: public, max-age=31536000, immutable",
+  "  X-Content-Type-Options: nosniff",
+  "",
+  "/favicon.ico",
+  "  Cache-Control: public, max-age=3600",
+  "  X-Content-Type-Options: nosniff",
+  "  Content-Type: image/png",
+  "",
+].join("\n");
+
+await rm(publicDir, { recursive: true, force: true });
+await mkdir(publicDir, { recursive: true });
+await Promise.all([
+  writeFile(join(publicDir, "index.html"), landingHtml, "utf8"),
+  writeFile(join(publicDir, landingJsPath.slice(1)), landingJsText, "utf8"),
+  writeFile(join(publicDir, joulePngPath.slice(1)), joulePng),
+  writeFile(join(publicDir, "favicon.ico"), joulePng),
+  writeFile(join(publicDir, "_headers"), headersFile, "utf8"),
+  ...Object.entries(adminAssets).map(async ([publicPath, assetCode]) => {
+    const outPath = join(publicDir, publicPath.slice(1));
+    await mkdir(dirname(outPath), { recursive: true });
+    await writeFile(outPath, assetCode, "utf8");
+  }),
+]);
 
 await mkdir(join(rootDir, "src/admin"), { recursive: true });
 await writeFile(
   new URL("src/admin/app.generated.ts", root),
-  "// 此文件由 scripts/build-admin.mjs 生成，请修改 browser/ 中的源文件。\n"
-  + "export const JOULE_PNG_BASE64 = " + JSON.stringify(joulePngBase64) + ";\n"
+  "// 此文件由 scripts/build-admin.mjs 生成，请修改 browser/ 与 ../site/ 中的源文件。\n"
   + "export const JOULE_PNG_PATH = " + JSON.stringify(joulePngPath) + ";\n"
-  + "export const LANDING_PAGE_HTML = " + JSON.stringify(landingHtml) + ";\n"
-  + "export const LANDING_APP_JS = " + JSON.stringify(landingJsText) + ";\n"
   + "export const LANDING_JS_PATH = " + JSON.stringify(landingJsPath) + ";\n"
-  + "export const LANDING_HTML_ETAG = " + JSON.stringify(landingHtmlEtag) + ";\n"
   + "export const ADMIN_PAGE_HTML = " + JSON.stringify(pageHtml) + ";\n"
   + "export const ADMIN_ENTRY_PATH = " + JSON.stringify(adminEntryPath) + ";\n"
   + "export const ADMIN_PRELOAD_PATHS: string[] = " + JSON.stringify(adminPreloadPaths) + ";\n"
-  + "export const ADMIN_ASSETS: Record<string, string> = " + JSON.stringify(adminAssets) + ";\n"
+  + "export const ADMIN_ASSET_PATHS: string[] = " + JSON.stringify(adminAssetPaths) + ";\n"
   + "export const ADMIN_HTML_ETAG = " + JSON.stringify(adminHtmlEtag) + ";\n"
   + "export const CUA_MAC_JOIN = " + JSON.stringify(macJoin) + ";\n"
   + "export const CUA_WINDOWS_JOIN = " + JSON.stringify(windowsJoin) + ";\n",

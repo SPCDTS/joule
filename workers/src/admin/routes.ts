@@ -34,7 +34,7 @@ import type { EventQuery } from "../requests/view";
 import { CreateSchema as ScheduleCreateSchema, UpdateSchema as ScheduleUpdateSchema } from "../schedule/model";
 import { SkillError, parseSkill } from "../skills";
 import { SUBAGENT_ID } from "../subagent/model";
-import { ADMIN_ASSETS, ADMIN_HTML_ETAG, ADMIN_PAGE_HTML, ADMIN_PRELOAD_PATHS, JOULE_PNG_PATH } from "./app.generated";
+import { ADMIN_HTML_ETAG, ADMIN_PAGE_HTML, ADMIN_PRELOAD_PATHS, JOULE_PNG_PATH } from "./app.generated";
 import { CHATGPT_HELPER } from "./chatgpt-helper";
 import type { RequestFilters } from "../requests/types";
 import { classifyError, createDiagRecord, logDiag, type DiagQuery, type DiagSubsystem } from "../shared/diagnostics";
@@ -227,20 +227,6 @@ const ADMIN_ROUTES: AdminRoute[] = [
         ? ADMIN_PAGE_HTML.replace('<body class="dark">', '<body class="dark" data-session-hint="1">').replace('<div id="app" hidden>', '<div id="app">')
         : ADMIN_PAGE_HTML.replace('<div id="login" class="login" hidden>', '<div id="login" class="login">');
       return new Response(html, { headers: { ...baseHeaders, "Content-Type": "text/html; charset=utf-8" } });
-    } },
-  { method: "GET", path: /^\/admin\/(?:app\.[A-Za-z0-9_-]+\.js|chunks\/[A-Za-z0-9_.-]+\.js)$/, public: true,
-    handle: async ({ url }) => {
-      const asset = ADMIN_ASSETS[url.pathname];
-      if (!asset) return plain("not found", 404);
-      return new Response(asset, {
-        headers: {
-          "Cache-Control": "public, max-age=31536000, immutable",
-          "Referrer-Policy": "no-referrer",
-          "X-Content-Type-Options": "nosniff",
-          "Content-Security-Policy": CSP,
-          "Content-Type": "text/javascript; charset=utf-8",
-        },
-      });
     } },
   { method: "GET", path: "/admin/session", public: true, handle: async ({ env, request, url }) => {
     if (!env.ADMIN_TOKEN) return plain("unauthorized", 401);
