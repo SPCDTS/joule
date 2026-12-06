@@ -9,7 +9,7 @@ import { secretsEqual } from "../auth";
 import { safeText } from "../requests/snapshot";
 import { TokenVault } from "../shared/crypto";
 import { makeCatalog } from "./catalog";
-import { serverDigest, connectionDigest, jsonBytes } from "./names";
+import { serverDigest, connectionDigest, digest, jsonBytes } from "./names";
 
 const strict = { additionalProperties: false };
 export const ServerId = Type.String({ pattern: "^[A-Za-z][A-Za-z0-9_-]{0,63}$" });
@@ -51,10 +51,11 @@ export class McpServerStore {
     return { purgedLegacyAndroid };
   }
   /** 一次性迁移旧 external-account 服务行并清理废弃的 secretHeaders / eventAllow 字段，完整保留现有服务配置与启用工具。 */
-  async migrateLegacyExternalAccounts(envSecrets: unknown): Promise<void> {
-    if (this.sql.exec("SELECT 1 FROM mcp_server_meta WHERE key='legacy_mcp_schema_cleaned'").toArray().length) return;
+  async migrateLegacyExternalAccounts(envSecrets: unknown): Promise<string[]> {
+    if (this.sql.exec("SELECT 1 FROM mcp_server_meta WHERE key='legacy_mcp_schema_cleaned'").toArray().length) return [];
     const rows = this.sql.exec<Row>("SELECT id,config,revision,discovered,secret FROM mcp_servers").toArray();
     const updates: Array<{ id: string; config: string; revision: string; secret?: string | null }> = [];
+    const staleReverseDigests: string[] = [];
     for (const row of rows) {
       let parsed: Record<string, unknown>;
       try {
@@ -64,9 +65,10 @@ export class McpServerStore {
       } catch {
         continue;
       }
-      const transport = parsed.transport && typeof parsed.transport === "object" && !Array.isArray(parsed.transport)
-        ? { ...(parsed.transport as Record<string, unknown>) }
+      const rawTransport = parsed.transport && typeof parsed.transport === "object" && !Array.isArray(parsed.transport)
+        ? (parsed.transport as Record<string, unknown>)
         : undefined;
+      const transport = rawTransport ? { ...rawTransport } : undefined;
       const tools = parsed.tools && typeof parsed.tools === "object" && !Array.isArray(parsed.tools)
         ? { ...(parsed.tools as Record<string, unknown>) }
         : undefined;
@@ -80,6 +82,9 @@ export class McpServerStore {
       const hadEventAllow = tools?.eventAllow !== undefined;
       const isExternalAccount = credential?.kind === "external-account";
       if (!hadSecretHeaders && !hadEventAllow && !isExternalAccount) continue;
+      const prevReverseDigest = rawTransport?.kind === "reverse-websocket" && credential?.kind === "managed"
+        ? digest([row.id, rawTransport, credential])
+        : undefined;
       if (transport) delete transport.secretHeaders;
       if (tools) delete tools.eventAllow;
       const next: Record<string, unknown> = {
@@ -123,6 +128,13 @@ export class McpServerStore {
           nextSecret = null;
         }
       }
+      if (prevReverseDigest) {
+        const nextTransport = next.transport as Record<string, unknown> | undefined;
+        const nextReverseDigest = nextTransport?.kind === "reverse-websocket"
+          ? digest([row.id, nextTransport, next.credential])
+          : undefined;
+        if (nextReverseDigest !== prevReverseDigest) staleReverseDigests.push(prevReverseDigest);
+      }
       updates.push({
         id: row.id,
         config: JSON.stringify(next),
@@ -130,6 +142,7 @@ export class McpServerStore {
         secret: nextSecret,
       });
     }
+    let migrated = false;
     this.storage.transactionSync(() => {
       if (this.sql.exec("SELECT 1 FROM mcp_server_meta WHERE key='legacy_mcp_schema_cleaned'").toArray().length) return;
       for (const update of updates) {
@@ -140,7 +153,9 @@ export class McpServerStore {
         }
       }
       this.sql.exec("INSERT INTO mcp_server_meta VALUES('legacy_mcp_schema_cleaned','1')");
+      migrated = true;
     });
+    return migrated ? staleReverseDigests : [];
   }
   private row(id: string, expected?: string): Row {
     const row = this.sql.exec<Row>("SELECT * FROM mcp_servers WHERE id=?", id).toArray()[0];

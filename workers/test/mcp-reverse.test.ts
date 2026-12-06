@@ -1,12 +1,12 @@
 import { env, reset, runInDurableObject } from "cloudflare:test";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { CallToolRequestSchema, ListToolsRequestSchema, type JSONRPCMessage } from "@modelcontextprotocol/sdk/types.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { createRegistry } from "@earendil-works/pi-durable";
 import { DurableObjectSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import { ThreadMcp, type McpAuthority } from "../src/mcp";
-import { connectionDigest } from "../src/mcp/names";
+import { connectionDigest, digest } from "../src/mcp/names";
 import { MCP_CATALOG_SCHEMA } from "../src/mcp/catalog";
 import worker from "../src/index";
 import { RegistryDO } from "../src/registry";
@@ -279,4 +279,69 @@ it("enforces cua_identity on reverse-websocket handshake and idempotently purges
     expect((restarted as any).mcpServers.initialize()).toEqual({ purgedLegacyAndroid: false });
     await (restarted as any).mcpServers.migrateLegacyExternalAccounts({ ...env, CS2_WORKSHOP_AUTHORIZATION: "Bearer live-workshop-secret" });
   });
+});
+
+it("evicts orphaned BridgeDO connections when reverse-websocket digest changes on rotation, removal, or legacy migration", async () => {
+  const waitClose = (socket: WebSocket) => new Promise<void>(resolve => {
+    if (socket.readyState === WebSocket.CLOSED || socket.readyState === WebSocket.CLOSING) { resolve(); return; }
+    socket.addEventListener("close", () => resolve(), { once: true });
+  });
+  const registry = env.REGISTRY.getByName("main");
+  const draft = await registry.mcpServerPut({ id: "cua", transport: "reverse-websocket" }, "absent");
+  const first = await registry.mcpCredentialPut("cua", draft.revision, { Authorization: bearer });
+  const firstDigest = connectionDigest(first.server);
+  const firstSocket = (await upgrade(bearer, "", "cua")).webSocket!;
+  firstSocket.accept();
+  const secondBearer = "Bearer " + "z".repeat(43);
+  let secondSocket: WebSocket | undefined;
+  let legacySocket: WebSocket | undefined;
+  try {
+    expect(await env.BRIDGE.getByName("mcp-reverse:" + firstDigest).reverseOnline()).toBe(true);
+
+    // 1. 凭据轮换改变 connectionDigest：旧 BridgeDO 主动关闭旧设备连接，不再继续维持 ping/pong 假在线。
+    const firstClosed = waitClose(firstSocket);
+    const rotated = await registry.mcpCredentialPut("cua", first.revision, { Authorization: secondBearer });
+    const secondDigest = connectionDigest(rotated.server);
+    expect(secondDigest).not.toBe(firstDigest);
+    await firstClosed;
+    await vi.waitFor(async () => expect(await env.BRIDGE.getByName("mcp-reverse:" + firstDigest).reverseOnline()).toBe(false));
+
+    // 2. 删除服务：当前 BridgeDO 主动关闭连接。
+    secondSocket = (await upgrade(secondBearer, "", "cua")).webSocket!;
+    secondSocket.accept();
+    expect(await env.BRIDGE.getByName("mcp-reverse:" + secondDigest).reverseOnline()).toBe(true);
+    const secondClosed = waitClose(secondSocket);
+    await registry.mcpServerRemove("cua", rotated.revision);
+    await secondClosed;
+    await vi.waitFor(async () => expect(await env.BRIDGE.getByName("mcp-reverse:" + secondDigest).reverseOnline()).toBe(false));
+
+    // 3. 存量旧字段迁移移除 secretHeaders 导致 connectionDigest 变更：主动逐出迁出前的旧 BridgeDO。
+    const recreated = await registry.mcpServerPut({ id: "cua", transport: "reverse-websocket" }, "absent");
+    const recreatedCred = await registry.mcpCredentialPut("cua", recreated.revision, { Authorization: bearer });
+    const legacyTransport = { ...recreatedCred.server.transport, secretHeaders: {} };
+    const legacyDigest = digest(["cua", legacyTransport, recreatedCred.server.credential]);
+    expect(legacyDigest).not.toBe(connectionDigest(recreatedCred.server));
+
+    const legacyBridge = env.BRIDGE.getByName("mcp-reverse:" + legacyDigest);
+    const regResp = await legacyBridge.fetch("https://relay/register", { headers: { Upgrade: "websocket" } });
+    expect(regResp.status).toBe(101);
+    legacySocket = regResp.webSocket!;
+    legacySocket.accept();
+    expect(await legacyBridge.reverseOnline()).toBe(true);
+    const legacyClosed = waitClose(legacySocket);
+
+    await runInDurableObject(registry, async (_instance, state) => {
+      const sql = state.storage.sql;
+      sql.exec("DELETE FROM mcp_server_meta WHERE key='legacy_mcp_schema_cleaned'");
+      sql.exec("UPDATE mcp_servers SET config=json_set(config,'$.transport.secretHeaders',json('{}')) WHERE id='cua'");
+      const restarted = new RegistryDO(state, env);
+      await (restarted as unknown as { mcpMigration: Promise<void> }).mcpMigration;
+    });
+    await legacyClosed;
+    await vi.waitFor(async () => expect(await legacyBridge.reverseOnline()).toBe(false));
+  } finally {
+    firstSocket.close(1000);
+    secondSocket?.close(1000);
+    legacySocket?.close(1000);
+  }
 });
