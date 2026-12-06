@@ -113,7 +113,6 @@ for (const imp of result.metafile.outputs[adminEntryOutKey]?.imports ?? []) {
   }
 }
 
-const adminEntryJs = adminAssets[adminEntryPath];
 const landingJsText = landingJs.outputFiles[0].text;
 const landingJsPath = `/landing.${shortHash(landingJsText)}.js`;
 const joulePngBase64 = joulePng.toString("base64");
@@ -155,7 +154,6 @@ await writeFile(
   + "export const LANDING_JS_PATH = " + JSON.stringify(landingJsPath) + ";\n"
   + "export const LANDING_HTML_ETAG = " + JSON.stringify(landingHtmlEtag) + ";\n"
   + "export const ADMIN_PAGE_HTML = " + JSON.stringify(pageHtml) + ";\n"
-  + "export const ADMIN_APP_JS = " + JSON.stringify(adminEntryJs) + ";\n"
   + "export const ADMIN_ENTRY_PATH = " + JSON.stringify(adminEntryPath) + ";\n"
   + "export const ADMIN_PRELOAD_PATHS: string[] = " + JSON.stringify(adminPreloadPaths) + ";\n"
   + "export const ADMIN_ASSETS: Record<string, string> = " + JSON.stringify(adminAssets) + ";\n"

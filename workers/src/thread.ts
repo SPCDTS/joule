@@ -26,7 +26,7 @@ import { attachTurnContext, escapeTurnContextTags, EVENT_TURN_IDENTITY, formatTu
 import { MESSAGE_SCHEMA, markMessageRecalled, recordMessage, recall, withReplyContext, type RecallOptions } from "./context";
 import type { Message, UserMessage } from "@earendil-works/pi-ai";
 import type { MutableModels } from "@earendil-works/pi-ai/models";
-import { ModelAlarm, compactAndSwitchModel, hydrateCatalogs, isModelCallable, modelChange, modelEgressDiagnostics, openModels, planSwitchCompaction, remoteCredentials, sameSelection, type ProviderCatalogs } from "./models";
+import { ModelAlarm, compactAndSwitchModel, hydrateCatalogs, isModelCallable, modelChange, openModels, planSwitchCompaction, remoteCredentials, sameSelection, type ProviderCatalogs } from "./models";
 import { captureModels } from "./requests/capture";
 import { classifyError, logDiag } from "./shared/diagnostics";
 import { wakeBy as wakeAlarmBy } from "./shared/alarm";
@@ -1605,8 +1605,6 @@ export class ThreadDO extends DurableObject<Env> {
     });
     return result;
   }
-
-  modelEgressDiagnostics() { return modelEgressDiagnostics(); }
 
   private async bindNamespace(ns: string): Promise<void> {
     // RPC 的 ns 不能把不同会话的数据塞进同一个 DO；名称经绑定的 idFromName 复核。

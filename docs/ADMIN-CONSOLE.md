@@ -24,11 +24,11 @@
 
 ## 2. 管理 HTTP 接口
 
-所有数据与写接口均要求 `Authorization: Bearer <ADMIN_TOKEN>` 或经 `POST /admin/session` 签发的 `__Host-joule_admin` `HttpOnly` 会话票据 + `X-Joule-Admin: 1` 同源头（静态壳 `/admin/`、`/admin/app.js`、`/admin/app.<hash>.js`、`/admin/chunks/*`、下载助手与公开回调页除外；会话查询与退出走 `GET/DELETE /admin/session`）：
+所有数据与写接口均要求 `Authorization: Bearer <ADMIN_TOKEN>` 或经 `POST /admin/session` 签发的 `__Host-joule_admin` `HttpOnly` 会话票据 + `X-Joule-Admin: 1` 同源头（静态壳 `/admin/`、`/admin/app.<hash>.js`、`/admin/chunks/*`、下载助手与公开回调页除外；会话查询与退出走 `GET/DELETE /admin/session`）：
 
 | 分组 | 接口 | 用途 |
 | --- | --- | --- |
-| 总览与健康 | `GET /admin/health`、`GET /admin/overview`、`GET /admin/logs`、`POST /admin/diagnostics/model-egress`、`POST /admin/live/ticket`、`GET /admin/live` | 组件健康（3 秒超时降级，含 `requests`、`r2`、MCP、沙箱遥测与未确认/未关闭告警计数）、全局总览、分级诊断日志（支持按 `subsystem`/`code`/`fingerprint` 筛选）、手动出口诊断及实时推送 WebSocket |
+| 总览与健康 | `GET /admin/health`、`GET /admin/overview`、`GET /admin/logs`、`POST /admin/live/ticket`、`GET /admin/live` | 组件健康（3 秒超时降级，含 `requests`、`r2`、MCP、沙箱遥测与未确认/未关闭告警计数）、全局总览、分级诊断日志（支持按 `subsystem`/`code`/`fingerprint` 筛选）及实时推送 WebSocket |
 | 用量与上下文 | `GET /admin/usage`、`GET /admin/requests/:id`、`GET /admin/requests/:id/context[/:part]`、`GET /admin/requests/:id/codemode`、`GET /admin/context-timeline`、`GET /admin/tools/:id`、`GET /admin/agent-topology` | 用量趋势、单次请求与工具详情、Code Mode 目录快照、上下文分析与拓扑 |
 | 执行链路 | `GET /admin/agent-traces`、`GET /admin/agent-traces/{detail,analysis,runtime}` | 按会话、子 agent、回合或请求筛选，查看调用树、分组分析与 Pi 原生阶段 |
 | 会话与续聊 | `GET/POST /admin/threads/:key/chat`、`GET /admin/threads/:key/history`、`GET /admin/threads/:key/progress`、`POST /admin/threads/:key/{stop,compact,reset}`、`GET /admin/threads/:key/subagents`、`GET /admin/subagents/:id/history`、`POST /admin/subagents/:id/cancel` | 网页续聊（202 入队）、历史分页、聊天步骤进度与子任务控制 |
@@ -47,7 +47,7 @@
 | 模块 | 职责 |
 | --- | --- |
 | `workers/browser/index.html`、`admin.css` | 静态页面壳与样式（构建时由 esbuild 压缩 CSS 并内联生成 `ADMIN_PAGE_HTML`） |
-| `workers/browser/*.ts` | 浏览器交互、状态管理与 TypeBox 响应契约校验（经 `tsconfig.browser.json` 严格检查，由 `workers/scripts/build-admin.mjs` 代码分割打包为 `ADMIN_ASSETS` 与 `ADMIN_APP_JS`） |
+| `workers/browser/*.ts` | 浏览器交互、状态管理与 TypeBox 响应契约校验（经 `tsconfig.browser.json` 严格检查，由 `workers/scripts/build-admin.mjs` 代码分割打包为 `ADMIN_ASSETS`） |
 | `workers/src/admin/routes.ts` 及子路由 | 统一 Bearer / `HttpOnly` 会话票据鉴权、参数校验与 DO RPC 转发 |
 | `workers/src/requests/` | `capture.ts`（模型请求采集）、`snapshot.ts`（白名单投影与脱敏）、`trace.ts`（Pi 运行时回合与工具钩子）、`do.ts`（SQLite 索引、聚合、保留清理与展示副本） |
 

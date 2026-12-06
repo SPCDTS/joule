@@ -20,7 +20,6 @@ import { rows, spawn, thread, twoModels } from './subagent-fixture';
 import { adminEnv } from './mcp-helpers';
 import { manageMcp } from '../src/mcp/manage';
 import { cuaCards, type CuaDirectory } from '../src/cua/contracts';
-import { CuaGrants } from '../src/cua/grants';
 import { cuaResult } from '../src/cua/discovery';
 import { issuePairingTicket } from '../src/cua/pairing';
 import { MCP_CONFIG } from '../src/mcp/config';
@@ -238,14 +237,6 @@ it('停用保留会话分配并允许撤销，重新启用同一节点后只恢�
   const {ws,registry,ready,accessRevision:prior} = await directoryNode();
   const latest = await registry.cuaGrantsList();
   expect(await registry.cuaGrantsPut({scope,spaces:[device,second],expectedRevision:latest.revision},prior)).toMatchObject({status:'ok'});
-  await runInDurableObject(registry,(_instance,state) => {
-    // 用旧版清退触发器模拟数据库升级，后续第一次停用也应保留这两条记录。
-    state.storage.sql.exec('ALTER TABLE cua_device_grants DROP COLUMN grant_id');
-    state.storage.sql.exec(`CREATE TRIGGER cua_grants_on_update AFTER UPDATE OF config ON mcp_servers
-      WHEN NEW.id='cua' AND json_extract(OLD.config,'$.enabled') IS NOT json_extract(NEW.config,'$.enabled')
-      BEGIN DELETE FROM cua_device_grants; END`);
-    state.storage.transactionSync(() => new CuaGrants(state.storage).initialize());
-  });
   const upgraded = await registry.cuaGrantVersions(scope,prior);
   expect(Object.keys(upgraded).sort()).toEqual([device,second]);
   expect(new Set(Object.values(upgraded)).size).toBe(2);
@@ -672,40 +663,8 @@ it('旧只读授权或含静态 enum 探测在重新检测前不能开放写操�
       } finally { await mcp.close(); }
     });
 
-    // 探测结果中 call_tool.tool 仍含 enum 时禁止开放写入，仅可保持 call_tool 只读。
-    const callEnumProbe = await registry.mcpServerProbe(id,ready.revision,{tools:fixtureTools.map(name => ({
-      name,
-      inputSchema: name === 'call_tool'
-        ? {type:'object',properties:{tool:{type:'string',enum:['list_windows','get_window_state']}}}
-        : fixtureSchemas[name] ?? {type:'object'},
-    }))});
-    const expectStaleProbeRejected = async (expectedRevision:string) => {
-      const blocked = await worker.fetch(new Request(env.PUBLIC_ORIGIN+'/admin/mcp/manage',{method:'POST',
-        headers:{Authorization:'Bearer synthetic-admin','Content-Type':'application/json'},
-        body:JSON.stringify({action:'activate',id,expectedRevision,selection:{allow:fixtureTools}})}),adminEnv());
-      expect(blocked.status).toBe(400);
-      expect(await blocked.json()).toEqual({error:'probe_required'});
-    };
-    await expectStaleProbeRejected(callEnumProbe.revision);
-    const readOnlyOld = await registry.mcpServerActivate(id,callEnumProbe.revision,{allow:fixtureTools,readOnly:['call_tool']});
-    if ('error' in readOnlyOld) throw new Error('fixture_activation_failed');
-    expect(readOnlyOld.server.tools.readOnly).toEqual(['list_spaces','list_tools','call_tool']);
-
-    // 探测结果中 space_bash.command 仍含 enum 时，即使限制 call_tool 只读也不得激活 space_bash。
-    const bashEnumProbe = await registry.mcpServerProbe(id,readOnlyOld.revision,{tools:fixtureTools.map(name => ({
-      name,
-      inputSchema: name === 'space_bash'
-        ? {type:'object',properties:{command:{type:'string',enum:['hostname']}}}
-        : fixtureSchemas[name] ?? {type:'object'},
-    }))});
-    const blockedBash = await worker.fetch(new Request(env.PUBLIC_ORIGIN+'/admin/mcp/manage',{method:'POST',
-      headers:{Authorization:'Bearer synthetic-admin','Content-Type':'application/json'},
-      body:JSON.stringify({action:'activate',id,expectedRevision:bashEnumProbe.revision,selection:{allow:fixtureTools,readOnly:['call_tool']}})}),adminEnv());
-    expect(blockedBash.status).toBe(400);
-    expect(await blockedBash.json()).toEqual({error:'probe_required'});
-
     // 重新探测最新桥契约后即可完整激活。
-    expect(await manageMcp(env,{action:'probe',id,expectedRevision:bashEnumProbe.revision})).toMatchObject({status:'ready'});
+    expect(await manageMcp(env,{action:'probe',id,expectedRevision:ready.revision})).toMatchObject({status:'ready'});
     const readOnlyNew = await registry.mcpServerActivate(id,(await registry.mcpServerGet(id)).revision,{allow:fixtureTools,readOnly:['call_tool']});
     if ('error' in readOnlyNew) throw new Error('fixture_activation_failed');
     expect(readOnlyNew.server.tools.readOnly).toEqual(['list_spaces','list_tools','call_tool']);

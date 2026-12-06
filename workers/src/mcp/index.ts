@@ -8,7 +8,7 @@ import { defineExtension, defineTool, section, type Registry, type ToolExecution
 import type { Env } from "../env";
 import { MediaRepository } from "../media/repository";
 import { ListToolsResultSchema, type Resource, type ResourceTemplate } from "@modelcontextprotocol/sdk/types.js";
-import { McpAuthoritySchema, mcpAuthority, mcpCallerScope, sameMcpOrigin, type McpAuthority, type McpAuthorization, type McpReviewOrigin, type McpCapabilitySnapshot, type McpToolSelection } from "./access";
+import { McpAuthoritySchema, mcpCallerScope, sameMcpOrigin, type McpAuthority, type McpReviewOrigin, type McpCapabilitySnapshot, type McpToolSelection } from "./access";
 import { allowedResource, resourceInCatalog } from "./resources";
 export type { McpAuthority } from "./access";
 import { MCP_CONFIG, type McpConfig, type McpServerConfig } from "./config";
@@ -27,7 +27,7 @@ function mcpErrorCode(error: unknown): string {
   if (error instanceof Error && KNOWN_MCP_CODES.has(error.message)) return error.message;
   return safeError(error).code;
 }
-type AuthorizeMcp = (api: ToolExecutionApi, context: Context) => Promise<McpAuthorization>;
+type AuthorizeMcp = (api: ToolExecutionApi, context: Context) => Promise<McpAuthority | undefined>;
 type Lane = { tail: Promise<void>; pending: number };
 type ArcConnection = { revision: string; connection: McpConnection; lastUsed: number };
 type Entry = { lanes?: Map<string,Lane>; arcConnections?: Map<string, ArcConnection>; server: McpServerConfig; connection?: McpConnection; catalog?: Catalog; loadingCatalog?: Promise<void>; listedAt: number; lastUsed: number; changed: number; discovered: number; tail: Promise<void>; pending: number; visible?: Set<string>; resources?: { rows: Resource[]; templates: ResourceTemplate[]; at: number } };
@@ -73,14 +73,14 @@ export class ThreadMcp {
       defineTool({ name: "mcp_refresh_tools", description: "在 codemode 中刷新 MCP 目录，不执行远端业务操作。",
         parameters: Type.Object({}, { additionalProperties: false }), replay: "unsafe", callers: ["tools"],
         execute: async (_args, api, context) => {
-          const owner = async () => { const authority = mcpAuthority(await this.authorize(api, context)); return !!authority && await this.hasAccess(authority); };
+          const owner = async () => { const authority = await this.authorize(api, context); return !!authority && await this.hasAccess(authority); };
           if (!await owner()) return mcpFailure("denied");
           const results = await this.refreshAll(owner, context.abortSignal);
           return { output: [{ type: "text", text: JSON.stringify(results) }] };
         } }), ...this.resourceTools()] }));
   }
   async canUseCodemode(api: ToolExecutionApi, context: Context): Promise<boolean> {
-    const authority = mcpAuthority(await this.authorize(api, context));
+    const authority = await this.authorize(api, context);
     return !!authority && (authority.kind === "event"
       ? [...this.entries.values()].some(entry => entry.server.id !== 'cua' && entry.server.tools.eventAllow.length > 0)
       : await this.hasAccess(authority));
@@ -345,14 +345,14 @@ export class ThreadMcp {
     return this.env.REGISTRY.getByName('main').cuaAccessState(scope, revision, serverDigest(entry.server), space, grant);
   }
   private async call(entry: Entry, tool: CatalogTool, name: string, args: unknown, input: ReturnType<typeof compileMcpSchema>,
-    output: ReturnType<typeof compileMcpSchema> | undefined, authorize: () => Promise<McpAuthorization>, operationId: string, context: Context, environmentLimit?: EnvironmentAccess, snapshot?: McpCapabilitySnapshot): Promise<ToolExecutionResult> {
+    output: ReturnType<typeof compileMcpSchema> | undefined, authorize: () => Promise<McpAuthority | undefined>, operationId: string, context: Context, environmentLimit?: EnvironmentAccess, snapshot?: McpCapabilitySnapshot): Promise<ToolExecutionResult> {
     const publication: { allowed?: () => Promise<boolean> } = {};
     let result: ToolExecutionResult;
     let cuaAndroid = false, protectedDirectory = false, laneKey: string | undefined, targetSpace: string | undefined;
     let activeArcConn: McpConnection | undefined;
     const started = Date.now(); let dispatched = false, claimId: string | undefined, classification = "not_started", errorCode: string | undefined, inputBytes = 0, outputBytes = 0;
     const authorized = async () => {
-      const authority = mcpAuthority(await authorize());
+      const authority = await authorize();
       if (!authority) return;
       if (!await this.allowed(entry, authority, tool.name)) return;
       if (isEnvironmentTool(tool.name) && !environmentCallAllowed(intersectEnvironments(await this.policy.environments(authority, entry.server), environmentLimit), tool.name, args)) return;
@@ -853,10 +853,10 @@ export class ThreadMcp {
     }));
   }
   private async resourceCall(serverId: string, action: "list" | "templates" | "read", uri: string | undefined,
-    authorize: () => Promise<McpAuthorization>, context: Context, snapshot?: McpCapabilitySnapshot): Promise<ToolExecutionResult> {
+    authorize: () => Promise<McpAuthority | undefined>, context: Context, snapshot?: McpCapabilitySnapshot): Promise<ToolExecutionResult> {
     const entry = this.entries.get(serverId);
     if (!entry || entry.server.id === 'cua' || !entry.server.resourceAllow.length) return mcpFailure("denied");
-    const origin = mcpAuthority(await authorize());
+    const origin = await authorize();
     if (!origin || !await this.allowed(entry, origin)) return mcpFailure("denied");
     const scoped = origin.scope !== "owner";
     const revision = scoped ? (await this.policy.grant(origin.scope, serverId))?.revision : undefined;
@@ -864,7 +864,7 @@ export class ThreadMcp {
     if (origin.scope.startsWith("private:") && snapshot && snapshot.grantRevisions?.[serverId] !== revision) return mcpFailure("denied");
     const snapshotPrefixes = snapshot?.resourceAllow?.find(r => r.server === serverId)?.prefixes;
     const allowed = async () => {
-      const live = mcpAuthority(await authorize());
+      const live = await authorize();
       return !!live && live.kind === origin.kind && live.owner === origin.owner && sameMcpOrigin(live, origin)
         && live.subagentId === origin.subagentId && live.continuationInputId === origin.continuationInputId
         && this.entries.get(serverId) === entry && await this.current(entry)

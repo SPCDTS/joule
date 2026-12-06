@@ -14,7 +14,7 @@ import { SkillStateManager } from "../src/skill-runtime/state";
 import { TokenVault } from "../src/mcp/crypto";
 import { safeError } from "../src/mcp/connection";
 import { createSubagentCapabilityHost } from "../src/mcp/delegated";
-import { hydrateCatalogs, ModelAlarm, modelEgressDiagnostics, openModels } from "../src/models";
+import { hydrateCatalogs, ModelAlarm, openModels } from "../src/models";
 import { captureModels } from "../src/requests/capture";
 import { threadView } from "../src/admin/read-views";
 import { snapshot } from "../src/requests/snapshot";
@@ -226,9 +226,6 @@ describe("diagnostics core", () => {
       expect(timedOut.output?.[0]).toMatchObject({ type: "text", text: expect.stringContaining("timeout：MCP 调用未成功") });
       const denied = await delegated.subagentSkill("sub-1", { name: "s" });
       expect(denied.output?.[0]).toMatchObject({ type: "text", text: expect.stringContaining("denied：MCP 调用未成功") });
-  
-      const egress = await modelEgressDiagnostics(async () => { throw new DOMException("probe timed out", "TimeoutError"); });
-      expect(egress.probes.every(p => p.error === "timeout")).toBe(true);
     });
   
     it("聚合模型 TTFT/推理 Token/费用、回合端到端耗时、MCP 健康度与统一面板告警", async () => {

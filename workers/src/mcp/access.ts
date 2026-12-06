@@ -1,5 +1,4 @@
 import type { EnvironmentAccess } from "./environments";
-import type { TurnKind } from "../policy";
 import type { Catalog } from "./catalog";
 import { validateTool } from "./catalog";
 import { MCP_CONFIG } from "./config";
@@ -31,11 +30,6 @@ export function mcpCallerScope(authority: McpAuthority, thread: string): string 
   return digest(["cs-agent/caller:v1", thread, authority.scope, authority.actor, authority.generation, authority.replyChannel, authority.subagentId ?? null]);
 }
 
-export type McpAuthorization = TurnKind | McpAuthority | undefined;
-/** 旧 owner-private 回调继续有效；群授权与审批必须由宿主传完整身份。 */
-export function mcpAuthority(value: McpAuthorization): McpAuthority | undefined {
-  return typeof value === "string" ? { kind: value, scope: "owner", actor: "owner", owner: true, generation: 0, replyChannel: "qq" } : value;
-}
 export function sameMcpOrigin(authority: McpAuthority, snapshot: Pick<McpCapabilitySnapshot, "scope" | "actor" | "generation" | "replyChannel">): boolean {
   return authority.scope === snapshot.scope && authority.actor === snapshot.actor && authority.generation === snapshot.generation
     && authority.replyChannel === snapshot.replyChannel;

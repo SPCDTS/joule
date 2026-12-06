@@ -21,7 +21,7 @@ const SessionStatusSchema = object({
   receipt: Type.Union([Type.Literal('started'), Type.Literal('not-started'), Type.Null()]),
 });
 export const EnvironmentStatusSchema = object({
-  targetId: Type.String(), kind: Type.Union([Type.Literal('hyperv'), Type.Literal('wsb')]), checkedAt: Type.Number(),
+  targetId: Type.String(), kind: Type.Literal('wsb'), checkedAt: Type.Number(),
   readiness: ReadinessSchema,
   ledger: object({ ...LedgerCountsSchema.properties, ...LedgerStorageSchema.properties, databaseBytes: Type.Integer({ minimum: 0 }), walBytes: Type.Integer({ minimum: 0 }) }),
   queue: object({

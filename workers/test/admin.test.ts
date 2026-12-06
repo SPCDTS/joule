@@ -15,7 +15,6 @@ import { CloudflareGrant } from "../src/cloudflare/cloudflare";
 import { CloudflareManagement } from "../src/cloudflare/cloudflare-management";
 import { TokenVault } from "../src/mcp/crypto";
 import { sha256Bytes } from "../src/shared/hash";
-import { modelEgressDiagnostics } from "../src/models";
 import { action, connect, event, input, reply, sendPrivate } from "./helpers";
 import { fakeRemote, login, TEST_STORE_KEY, adminEnv } from "./mcp-helpers";
 
@@ -74,23 +73,19 @@ describe("admin routes and data views", () => {
       expect(adminEtag).toBeTruthy();
       expect((await worker.fetch(new Request("https://test/admin/", { headers: { "If-None-Match": adminEtag! } }), { ...env, ADMIN_TOKEN: TOKEN })).status).toBe(304);
 
-      for (const compatPath of ["/landing.js", "/admin/app.js"]) {
-        const res = await admin("GET", compatPath, undefined, null);
-        checkHeaders(res, "public, max-age=60");
-        const etag = res.headers.get("etag")!;
-        expect((await worker.fetch(new Request(`https://test${compatPath}`, { headers: { "If-None-Match": etag } }), { ...env, ADMIN_TOKEN: TOKEN })).status).toBe(304);
-      }
-
       for (const immutableJsPath of [LANDING_JS_PATH, ...Object.keys(ADMIN_ASSETS)]) {
         checkHeaders(await admin("GET", immutableJsPath, undefined, null), "public, max-age=31536000, immutable");
       }
 
-      for (const pngPath of [JOULE_PNG_PATH, "/joule.png", "/favicon.ico"]) {
+      for (const pngPath of [JOULE_PNG_PATH, "/favicon.ico"]) {
         const pngRes = await admin("GET", pngPath, undefined, null);
         expect(pngRes.status).toBe(200);
         expect(pngRes.headers.get("content-type")).toBe("image/png");
         expect(pngRes.headers.get("cache-control")).toBe(pngPath === JOULE_PNG_PATH ? "public, max-age=31536000, immutable" : "public, max-age=3600");
         expect((await pngRes.arrayBuffer()).byteLength).toBeGreaterThan(1000);
+      }
+      for (const removedCompat of ["/landing.js", "/admin/app.js", "/joule.png"]) {
+        expect((await admin("GET", removedCompat, undefined, null)).status).toBe(404);
       }
 
       // Edge SSR: 持有效会话 cookie 时直出工作台壳，跨站或无 cookie 返回登录壳。
@@ -812,45 +807,6 @@ describe("cloudflare management", () => {
     const response = await worker.fetch(new Request(env.PUBLIC_ORIGIN + '/admin/devices/cloudflare/callback?state=' + 's'.repeat(43) + '&code=sample'),adminEnv());
     expect(response.status).toBe(303); expect(response.headers.get('location')).toMatch(/^\/admin\/#cloudflare\?/);
     expect(response.headers.get('referrer-policy')).toBe('no-referrer');
-  });
-});
-
-describe("model egress", () => {
-  afterEach(async () => { await reset(); await abortAllDurableObjects(); vi.restoreAllMocks(); });
-  
-  it("requires admin authentication and probes fixed public targets from the owner DO without credentials", async () => {
-    const fetcher = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
-      const url = String(input), headers = new Headers(init?.headers);
-      expect(init?.method).toBe("GET"); expect(init?.redirect).toBe("manual");
-      expect(headers.has("Authorization")).toBe(false); expect(headers.has("Cookie")).toBe(false);
-      if (url.includes("ipify")) return Response.json({ ip: "192.0.2.8", secret: "must-not-return" });
-      if (url.includes("auth.openai")) return new Response("sensitive upstream error", { status: 403 });
-      return new Response("ip=2a06:98c0:3600::103\nloc=GB\ncolo=LHR\nsecret=must-not-return\n", { headers: { "cf-ray": "example-LHR" } });
-    });
-    const call = (token: string) => worker.fetch(new Request("https://test/admin/diagnostics/model-egress", {
-      method: "POST", headers: { Authorization: "Bearer " + token },
-    }), { ...env, ADMIN_TOKEN: "synthetic-admin" });
-    expect((await call("wrong")).status).toBe(401); expect(fetcher).not.toHaveBeenCalled();
-    const response = await call("synthetic-admin"), result = await response.json<Awaited<ReturnType<typeof modelEgressDiagnostics>>>();
-    expect(response.status).toBe(200); expect(response.headers.get("cache-control")).toBe("no-store");
-    expect(result.executionContext).toBe("ThreadDO/owner"); expect(result.authenticatedOpenAIRequest).toBe(false);
-    expect(fetcher.mock.calls.map(([url]) => String(url)).sort()).toEqual([
-      "https://api.openai.com/cdn-cgi/trace", "https://auth.openai.com/cdn-cgi/trace",
-      "https://www.cloudflare.com/cdn-cgi/trace", "https://api.ipify.org?format=json",
-    ].sort());
-    expect(result.probes).toEqual(expect.arrayContaining([
-      expect.objectContaining({ target: "openai-api", sharedWorkerAddress: true, country: "GB", colo: "LHR" }),
-      expect.objectContaining({ target: "openai-auth", status: 403 }),
-      expect.objectContaining({ target: "ipify", ip: "192.0.2.8" }),
-    ]));
-    expect(JSON.stringify(result)).not.toMatch(/must-not-return|sensitive upstream error/);
-  });
-  
-  it("bounds diagnostic response bodies", async () => {
-    vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("x".repeat(9000)));
-    const result = await modelEgressDiagnostics();
-    expect(result.probes).toHaveLength(4);
-    expect(result.probes.every(probe => "error" in probe && probe.error === "body_limit")).toBe(true);
   });
 });
 

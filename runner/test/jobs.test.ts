@@ -145,30 +145,6 @@ test('终态正文在线归档后保留去重和退出摘要，超过旧总量�
   assert.equal(x.f.calls.length, 2);
 });
 
-test('旧账本升级保留终态正文，并在保留期后继续阻止重放', async t => {
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'windows-mcp-migration-'));
-  const db = new DatabaseSync(path.join(dir, 'jobs.sqlite'));
-  const id = randomUUID(), requestId = randomUUID();
-  const execution: Execution = { id, requestId, subject, target: wsb, command, deadline: 120000 };
-  db.exec('CREATE TABLE jobs (id TEXT PRIMARY KEY, principal TEXT NOT NULL, scope TEXT NOT NULL, target TEXT NOT NULL, request_id TEXT NOT NULL, fingerprint TEXT NOT NULL, execution TEXT NOT NULL, phase TEXT NOT NULL, status TEXT NOT NULL, created INTEGER NOT NULL, UNIQUE(principal,scope,target,request_id))');
-  db.prepare('INSERT INTO jobs VALUES(?,?,?,?,?,?,?,?,?,?)').run(id,subject.principal,subject.scope,wsb.id,requestId,'legacy',JSON.stringify(execution),'terminal',JSON.stringify(success),0);
-  const oldTarget = { kind: 'hyperv', id: 'retired', vmId: randomUUID() };
-  db.exec('CREATE TABLE targets (id TEXT PRIMARY KEY, identity TEXT NOT NULL)');
-  db.prepare('INSERT INTO targets VALUES(?,?)').run(oldTarget.id, JSON.stringify({ kind: oldTarget.kind, vmId: oldTarget.vmId }));
-  db.close();
-  let now = 1000; const f = fake(), jobs = new Jobs(dir, f.backend, () => now);
-  t.after(async () => { await jobs.shutdown(); await rm(dir, { recursive: true, force: true }); });
-  assert.equal(jobs.get(subject, wsb, requestId).result?.stdout, 'ok');
-  now += COMPLETED_DETAILS_RETENTION_MS + 1; jobs.archiveCompleted();
-  assert.equal(jobs.get(subject, wsb, requestId).details, 'archived');
-  assert.deepEqual(jobs.get(subject, wsb, requestId).resultSummary, { exitCode: 0, truncated: false });
-  assert.throws(() => jobs.submit(subject, wsb, requestId, command), /request_id_conflict/);
-  assert.throws(() => jobs.bindTargets([{ ...wsb, id: oldTarget.id }]), /target_id_reused/);
-  jobs.bindTargets([wsb]);
-  await jobs.tick();
-  assert.equal(f.calls.length, 0);
-});
-
 test('执行桥阻塞时状态不排队，暴露 session 收口证据与 archiveCompleted 触发 pruneExpired', { timeout: 3000 }, async t => {
   const x = await fixture(t), gate = Promise.withResolvers<void>();
   const pruned: number[] = [];

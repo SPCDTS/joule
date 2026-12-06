@@ -77,8 +77,7 @@ export function parseMcpConfig(value: unknown): McpConfig {
   // 配置错误只给固定分类，避免原始校验错误把误填的凭据带进日志。
   try {
     if (!Check(Config, value) || new Set(value.servers.map(s => s.id)).size !== value.servers.length) throw new Error();
-    // Retired independent registration: never expose it or translate its grants to cua.
-    const servers = value.servers.filter(server=>server.id !== 'android').map(server => {
+    const servers = value.servers.map(server => {
       httpsUrl(server.transport.url);
       const headers = server.transport.headers ?? {}, secretHeaders = server.transport.secretHeaders ?? {};
       if (server.transport.kind === "reverse-websocket" && server.credential.kind !== "managed") throw new Error();

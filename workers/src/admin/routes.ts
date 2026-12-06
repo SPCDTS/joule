@@ -33,7 +33,7 @@ import type { EventQuery } from "../requests/view";
 import { CreateSchema as ScheduleCreateSchema, UpdateSchema as ScheduleUpdateSchema } from "../schedule/model";
 import { SkillError, parseSkill } from "../skills";
 import { SUBAGENT_ID } from "../subagent/model";
-import { ADMIN_APP_JS, ADMIN_ASSETS, ADMIN_HTML_ETAG, ADMIN_PAGE_HTML, ADMIN_PRELOAD_PATHS, JOULE_PNG_PATH } from "./app.generated";
+import { ADMIN_ASSETS, ADMIN_HTML_ETAG, ADMIN_PAGE_HTML, ADMIN_PRELOAD_PATHS, JOULE_PNG_PATH } from "./app.generated";
 import { CHATGPT_HELPER } from "./chatgpt-helper";
 import type { RequestFilters } from "../requests/types";
 import { classifyError, createDiagRecord, logDiag, type DiagQuery, type DiagSubsystem } from "../shared/diagnostics";
@@ -252,20 +252,6 @@ const ADMIN_ROUTES: AdminRoute[] = [
         : ADMIN_PAGE_HTML.replace('<div id="login" class="login" hidden>', '<div id="login" class="login">');
       return new Response(html, { headers: { ...baseHeaders, "Content-Type": "text/html; charset=utf-8" } });
     } },
-  { method: "GET", path: "/admin/app.js", public: true,
-    handle: async ({ request }) => {
-      const etag = `W/"${ADMIN_HTML_ETAG}-js"`;
-      const headers = {
-        "Cache-Control": "public, max-age=60",
-        "ETag": etag,
-        "Referrer-Policy": "no-referrer",
-        "X-Content-Type-Options": "nosniff",
-        "Content-Security-Policy": CSP,
-        "Content-Type": "text/javascript; charset=utf-8",
-      };
-      if (etagMatches(request.headers.get("If-None-Match"), etag)) return new Response(null, { status: 304, headers });
-      return new Response(ADMIN_APP_JS, { headers });
-    } },
   { method: "GET", path: /^\/admin\/(?:app\.[A-Za-z0-9_-]+\.js|chunks\/[A-Za-z0-9_.-]+\.js)$/, public: true,
     handle: async ({ url }) => {
       const asset = ADMIN_ASSETS[url.pathname];
@@ -320,7 +306,6 @@ const ADMIN_ROUTES: AdminRoute[] = [
     });
   } },
 
-  { method: "POST", path: "/admin/diagnostics/model-egress", handle: async ({ env }) => json(await env.THREAD.getByName("owner").modelEgressDiagnostics()) },
   { method: "GET", path: "/admin/logs", handle: async ({ env, url }) => json(await env.REQUESTS.getByName("main").queryLogs(diagQuery(url))) },
   { method: "GET", path: "/admin/agent-traces", handle: async ({env,url}) => {
     const q=requestFilters(url), search=url.searchParams.get("q") || undefined, outcome=url.searchParams.get("outcome") || undefined;

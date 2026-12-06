@@ -7,13 +7,13 @@ export class CuaGrants {
 
   initialize() {
     this.storage.sql.exec(`CREATE TABLE IF NOT EXISTS cua_device_grants (
-      scope TEXT NOT NULL, space_id TEXT NOT NULL, server_revision TEXT NOT NULL, updated_at INTEGER NOT NULL, grant_id TEXT NOT NULL,
+      scope TEXT NOT NULL, space_id TEXT NOT NULL, server_revision TEXT NOT NULL, updated_at INTEGER NOT NULL,
+      grant_id TEXT NOT NULL DEFAULT '', cap_epochs TEXT NOT NULL DEFAULT '{}', capabilities TEXT NOT NULL DEFAULT '[]',
       PRIMARY KEY(scope,space_id));
       CREATE INDEX IF NOT EXISTS cua_device_grants_space ON cua_device_grants(space_id);
       CREATE TABLE IF NOT EXISTS cua_device_names (space_id TEXT PRIMARY KEY, name TEXT NOT NULL);
       DROP TRIGGER IF EXISTS cua_names_on_replacement;
       DROP TRIGGER IF EXISTS cua_names_on_delete;
-      DROP TRIGGER IF EXISTS cua_grants_on_update;
       DROP TRIGGER IF EXISTS cua_grants_on_replacement;
       DROP TRIGGER IF EXISTS cua_grants_on_toggle;
       DROP TRIGGER IF EXISTS cua_grants_on_delete;
@@ -37,16 +37,6 @@ export class CuaGrants {
       CREATE TRIGGER cua_grants_on_delete AFTER DELETE ON mcp_servers WHEN OLD.id='cua'
       BEGIN DELETE FROM cua_device_grants WHERE space_id NOT LIKE 'android:%';
         UPDATE mcp_server_meta SET value=lower(hex(randomblob(16))) WHERE key='cua_grants_revision'; END;`);
-    const sql = this.storage.sql;
-    const cols = sql.exec<{ name: string }>('PRAGMA table_info(cua_device_grants)').toArray();
-    if (!cols.some(row => row.name === 'cap_epochs'))
-      sql.exec("ALTER TABLE cua_device_grants ADD COLUMN cap_epochs TEXT NOT NULL DEFAULT '{}'");
-    if (!cols.some(row => row.name === 'capabilities'))
-      sql.exec("ALTER TABLE cua_device_grants ADD COLUMN capabilities TEXT NOT NULL DEFAULT '[]'");
-    if (!cols.some(row => row.name === 'grant_id')) {
-      sql.exec("ALTER TABLE cua_device_grants ADD COLUMN grant_id TEXT NOT NULL DEFAULT ''");
-      sql.exec('UPDATE cua_device_grants SET grant_id=lower(hex(randomblob(16)))');
-    }
   }
 
   private revision() {

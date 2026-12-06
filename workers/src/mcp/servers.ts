@@ -43,16 +43,14 @@ export class McpServerStore {
       this.sql.exec("INSERT INTO mcp_server_meta VALUES('initialized','1')");
     }
   }
-  // Historical standalone rows stay quarantined: never open their credential or copy a grant to Cua.
   private row(id: string, expected?: string): Row {
-    if(id==="android")throw new McpSetupError("not_found");
     const row = this.sql.exec<Row>("SELECT * FROM mcp_servers WHERE id=?", id).toArray()[0];
     if (!row) throw new McpSetupError("not_found");
     if (expected !== undefined && row.revision !== expected) throw new McpSetupError("conflict");
     return row;
   }
   private parse(row: Pick<Row, "config">): McpServerConfig { return parseMcpConfig({ version: 1, enabled: true, servers: [JSON.parse(row.config)] }).servers[0]!; }
-  config() { return { ...MCP_CONFIG, servers: this.sql.exec<Pick<Row, "config">>("SELECT config FROM mcp_servers WHERE id!='android' ORDER BY rowid").toArray().map(row => this.parse(row)) }; }
+  config() { return { ...MCP_CONFIG, servers: this.sql.exec<Pick<Row, "config">>("SELECT config FROM mcp_servers ORDER BY rowid").toArray().map(row => this.parse(row)) }; }
   private discoveredTools(raw: string, schemaBudget: { remaining: number }) {
     const tools = ListToolsResultSchema.parse(JSON.parse(raw)).tools;
     return tools.map(tool => {
@@ -110,7 +108,6 @@ export class McpServerStore {
     return this.config().servers.map(server => this.get(server.id, schemaBudget));
   }
   current(id: string, digest: string) {
-    if(id==="android")return false;
     const row = this.sql.exec<Pick<Row, "config">>("SELECT config FROM mcp_servers WHERE id=?", id).toArray()[0];
     if (!row || !MCP_CONFIG.enabled) return false;
     const server = this.parse(row);
@@ -175,7 +172,7 @@ export class McpServerStore {
     return this.writeSetup(input, expected, crypto.randomUUID(), null);
   }
   private writeSetup(input: ServerSetupInput, expected: string, revision: string, secret: string | null) {
-    if (!Check(ServerSetup, input) || input.id==="android") throw new McpSetupError("invalid");
+    if (!Check(ServerSetup, input)) throw new McpSetupError("invalid");
     if (input.id === 'cua' && !('transport' in input)) throw new McpSetupError('invalid');
     const previous = this.sql.exec<Row>("SELECT * FROM mcp_servers WHERE id=?", input.id).toArray()[0];
     if ((previous?.revision ?? "absent") !== expected) throw new McpSetupError("conflict");
@@ -216,19 +213,6 @@ export class McpServerStore {
     }
     if (!row.discovered) throw new McpSetupError("probe_required");
     const tools: Tool[] = ListToolsResultSchema.parse(JSON.parse(row.discovered)).tools;
-    if (id === 'cua') {
-      if (input.allow.includes('space_bash')) {
-        const command = tools.find(tool => tool.name === 'space_bash')?.inputSchema.properties?.command;
-        const enums = command && typeof command === 'object' && 'enum' in command ? command.enum : undefined;
-        if (Array.isArray(enums)) throw new McpSetupError('probe_required');
-      }
-      if (input.allow.includes('call_tool') && !input.readOnly?.includes('call_tool')) {
-        // 开放完整桌面操作须经最新桥契约探测（不再带硬编码窗口 enum 白名单）。
-        const selector = tools.find(tool => tool.name === 'call_tool')?.inputSchema.properties?.tool;
-        const modes = selector && typeof selector === 'object' && 'enum' in selector ? selector.enum : undefined;
-        if (Array.isArray(modes)) throw new McpSetupError('probe_required');
-      }
-    }
     if (input.allow.some(name => !tools.some(tool => tool.name === name))) throw new McpSetupError("invalid");
     const next = parseMcpConfig({ version: 1, enabled: true, servers: [{ ...server, enabled: true,
       tools: { allow: input.allow, readOnly: input.readOnly ?? [], eventAllow: [] }, resourceAllow: input.resourceAllow ?? [] }] }).servers[0]!;
@@ -260,7 +244,6 @@ export class McpServerStore {
     return this.get(id);
   }
   async reverseRegistration(id: string, bearer: string) {
-    if(id==="android")return null;
     // 公开注册请求不读取发现目录，也不把凭据从 Registry 传给边缘入口。
     const row = this.sql.exec<Pick<Row, "config" | "secret">>("SELECT config,secret FROM mcp_servers WHERE id=?", id).toArray()[0];
     if (!row?.secret || !MCP_CONFIG.enabled) return null;

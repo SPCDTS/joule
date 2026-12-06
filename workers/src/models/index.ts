@@ -12,7 +12,6 @@ import type { ProviderCatalogs, ProviderSpec } from "./types";
 export type { ProviderCatalogs, ProviderSpec } from "./types";
 export { ModelAlarm, withAlarmWaitObserver } from "./alarm";
 export { MODEL_CREDENTIALS_SCHEMA, SqlCredentialStore, remoteCredentials, type CredentialLease } from "./credentials";
-export { modelEgressDiagnostics } from "./egress";
 export { agentSearchOption, hostedSearchSteps } from "./hosted-search";
 export {
   clampCompactionContext, compactAndSwitchModel, estimateTextTokens, isModelCallable, modelChange, planSwitchCompaction, selectionFromAgent,

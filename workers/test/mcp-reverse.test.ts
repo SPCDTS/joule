@@ -185,22 +185,3 @@ it("requires the normal approval and preserves unknown outcome when an approved 
     } finally { await mcp.close(); }
   });
 });
-
-it("rejects retired Android registrations and aliases without reviving historical records",async()=>{
-  const registry=env.REGISTRY.getByName("main");
-  await runInDurableObject(registry,instance=>{
-    for(const input of [{id:"android",transport:"reverse-websocket" as const},{id:"android",url:"https://fixture.example/tools",auth:"none" as const}])
-      expect(()=>instance.mcpServerPut(input,"absent")).toThrow("invalid");
-  });
-  const draft=await registry.mcpServerPut({id,transport:"reverse-websocket"},"absent");
-  const record=await registry.mcpCredentialPut(id,draft.revision,{Authorization:bearer});
-  await runInDurableObject(registry,(_instance,state)=>{
-    state.storage.sql.exec("INSERT INTO mcp_servers(id,config,revision,secret) SELECT 'android',json_set(config,'$.id','android','$.enabled',json('true')),'old',secret FROM mcp_servers WHERE id=?",id);
-  });
-  expect((await registry.mcpConfig()).servers.some(r=>r.id==="android")).toBe(false);
-  expect(await registry.mcpServerCurrent("android","old")).toBe(false);
-  expect((await upgrade(bearer,"","android")).webSocket).toBeNull();
-  const socket=await node("android");
-  try {await expect(McpConnection.open(record.server,env,limits,AbortSignal.timeout(3000),()=>{})).rejects.toMatchObject({code:"cua_identity"});}
-  finally{socket.close();}
-});

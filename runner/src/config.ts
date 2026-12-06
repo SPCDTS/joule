@@ -16,15 +16,11 @@ const ConfigSchema = Type.Object({
   }, { additionalProperties: false }), { minItems: 1, maxItems: 16 }),
 }, { additionalProperties: false });
 export function parseConfig(value: unknown): ServerConfig {
-  // 已部署的配置可以混有退役 VM。保留 WSB 的 ID、端口和调用方凭据。
-  const config = Check(Type.Object({ targets: Type.Array(Type.Unknown()) }), value)
-    ? { ...value, targets: value.targets.filter(target => !Check(Type.Object({ kind: Type.Literal('hyperv') }), target)) }
-    : value;
-  if (!Check(ConfigSchema, config)) throw new Error('invalid_windows_mcp_config');
-  if (!path.isAbsolute(config.stateDir) || path.resolve(config.stateDir) === path.parse(config.stateDir).root) throw new Error('dedicated_absolute_state_directory_required');
-  if (new Set(config.targets.map(t => t.id)).size !== config.targets.length || new Set(config.principals.map(p => p.id)).size !== config.principals.length) throw new Error('duplicate_id');
-  if (config.targets.length > 1) throw new Error('only_one_wsb_provider_supported');
-  if (config.targets[0]!.idleTimeoutMs > config.targets[0]!.maxLifetimeMs) throw new Error('invalid_session_timeout');
-  return config;
+  if (!Check(ConfigSchema, value)) throw new Error('invalid_windows_mcp_config');
+  if (!path.isAbsolute(value.stateDir) || path.resolve(value.stateDir) === path.parse(value.stateDir).root) throw new Error('dedicated_absolute_state_directory_required');
+  if (new Set(value.targets.map(t => t.id)).size !== value.targets.length || new Set(value.principals.map(p => p.id)).size !== value.principals.length) throw new Error('duplicate_id');
+  if (value.targets.length > 1) throw new Error('only_one_wsb_provider_supported');
+  if (value.targets[0]!.idleTimeoutMs > value.targets[0]!.maxLifetimeMs) throw new Error('invalid_session_timeout');
+  return value;
 }
 export async function loadConfig(file: string): Promise<ServerConfig> { return parseConfig(await readJson(file, 65536)); }

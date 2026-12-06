@@ -60,7 +60,7 @@ export default {
         "Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store","Referrer-Policy":"no-referrer",
         "Content-Security-Policy":"default-src 'none'; script-src 'nonce-"+nonce+"'; base-uri 'none'; frame-ancestors 'none'"}});
     }
-    if (request.method === "GET" && (path === "/" || path === "/landing.js" || path === LANDING_JS_PATH)) {
+    if (request.method === "GET" && (path === "/" || path === LANDING_JS_PATH)) {
       const csp = "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
       const commit = (env.JOULE_COMMIT || "dev").replace(/[^A-Za-z0-9._-]/g, "").slice(0, 7) || "dev";
       if (path === LANDING_JS_PATH) {
@@ -73,19 +73,6 @@ export default {
             "Content-Type": "text/javascript; charset=utf-8",
           },
         });
-      }
-      if (path === "/landing.js") {
-        const etag = `W/"${LANDING_HTML_ETAG}-js"`;
-        const headers = {
-          "Cache-Control": "public, max-age=60",
-          "ETag": etag,
-          "Referrer-Policy": "no-referrer",
-          "X-Content-Type-Options": "nosniff",
-          "Content-Security-Policy": csp,
-          "Content-Type": "text/javascript; charset=utf-8",
-        };
-        if (etagMatches(request.headers.get("If-None-Match"), etag)) return new Response(null, { status: 304, headers });
-        return new Response(LANDING_APP_JS, { headers });
       }
       const etag = `W/"${LANDING_HTML_ETAG}-${commit}"`;
       const headers = {
@@ -100,7 +87,7 @@ export default {
       if (etagMatches(request.headers.get("If-None-Match"), etag)) return new Response(null, { status: 304, headers });
       return new Response(LANDING_PAGE_HTML.replaceAll("__JOULE_COMMIT__", commit), { headers });
     }
-    if (request.method === "GET" && (path === JOULE_PNG_PATH || path === "/joule.png" || path === "/favicon.ico")) {
+    if (request.method === "GET" && (path === JOULE_PNG_PATH || path === "/favicon.ico")) {
       const immutable = path === JOULE_PNG_PATH;
       const headers: Record<string, string> = {
         "Content-Type": "image/png",

@@ -68,5 +68,3 @@ Windows runner 的固定 `env_*` 工具使用环境级授权：在管理台「�
 - 注册节点可发送文本帧 `ping`，平台自动回复 `pong`。管理台显示的在线状态仅代表注册连接。
 
 可参考 `workers/test/mcp-reverse.test.ts` 中用标准 SDK Server 处理会话的可运行例子。
-
-**独立节点试用**：仓库自带仅返回固定问候的 Node 示例，无 shell 或文件权限。安装仓库依赖后，在节点环境安全注入 `REVERSE_MCP_URL`（完整 wss 注册地址）和 `REVERSE_MCP_TOKEN`（不含 Bearer 前缀，不要写进版本库或命令历史），运行 `node runner/scripts/reverse-mcp-example.ts`。保持进程开启，在管理台检测并启用 `hello`。断线后可重新启动示例；示例不自动重试。
