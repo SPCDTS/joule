@@ -77,14 +77,18 @@ test('Runner 结构化日志脱敏、原子 journal、配置校验与服务锁',
   assert.equal(parseConfig(valid).targets[0]?.kind, 'wsb');
   for (const bad of [{ ...valid, dataDir: 'D:\\sandbox-data' }, { ...valid, host: '0.0.0.0' }, { ...valid, targets: [{ kind: 'hyperv', id: 'dev', vmId: randomUUID(), credentialPath: path.resolve('secret.xml'), guestWorkdir: 'C:\\AgentWork' }] }, { ...valid, targets: [{ ...valid.targets[0], drainOnly: true }] }]) assert.throws(() => parseConfig(bad), /invalid_windows_mcp_config/);
   assert.throws(() => parseConfig({ ...valid, targets: [...valid.targets, ...valid.targets] }), /duplicate_id/);
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'windows-mcp-util-')); t.after(() => rm(dir, { recursive: true, force: true }));
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'windows-mcp-util-'));
+  let child: ReturnType<typeof spawn> | undefined, closed: Promise<unknown[]> | undefined;
+  t.after(async () => { if (child && child.exitCode === null) { child.kill(); await closed; } await rm(dir, { recursive: true, force: true }); });
   const file = path.join(dir, 'journal.json');
   await atomicJson(file, { text: '中文', state: 'started' }); await atomicJson(file, { text: '中文结果', state: 'finished' });
   assert.deepEqual(await readJson(file), { text: '中文结果', state: 'finished' }); assert.deepEqual(await readdir(dir), ['journal.json']);
   const moduleUrl = new URL('../src/jobs.ts', import.meta.url).href;
-  const child = spawn(process.execPath, ['--input-type=module', '-e', `import { acquireServiceLock } from ${JSON.stringify(moduleUrl)}; acquireServiceLock(process.argv[1]); console.log('ready'); setInterval(() => {}, 1000);`, dir], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
-  const closed = once(child, 'close'); t.after(() => { if (child.exitCode === null) child.kill(); });
-  assert.match(String((await once(child.stdout, 'data'))[0]), /ready/); assert.throws(() => acquireServiceLock(dir), /service_lock_unavailable/);
+  child = spawn(process.execPath, ['--input-type=module', '-e', `import { acquireServiceLock } from ${JSON.stringify(moduleUrl)}; const hold = acquireServiceLock(process.argv[1]); console.log('ready'); setInterval(() => void hold, 1000);`, dir], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  closed = once(child, 'close');
+  assert.match(String((await once(child.stdout!, 'data'))[0]), /ready/); assert.throws(() => { const r = acquireServiceLock(dir); r(); }, /service_lock_unavailable/);
   child.kill(); await closed;
-  const release = acquireServiceLock(dir); assert.throws(() => acquireServiceLock(dir), /service_lock_unavailable/); release(); release(); acquireServiceLock(dir)();
+  const release = acquireServiceLock(dir);
+  try { assert.throws(() => { const r = acquireServiceLock(dir); r(); }, /service_lock_unavailable/); } finally { release(); release(); }
+  acquireServiceLock(dir)();
 });

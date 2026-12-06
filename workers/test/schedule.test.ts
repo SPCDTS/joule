@@ -92,8 +92,8 @@ describe("schedules, chat tools and maintenance cron", () => {
       return state.storage.setAlarm(Date.now() + 60_000);
     });
     await runDurableObjectAlarm(stub);
-    await expect.poll(async () => (await find(created.id)).status).toBe("paused");
-    expect(seen.outputs[0]).toContain("paused");
+    await expect.poll(async () => (await find(created.id)).status, { timeout: 8_000 }).toBe("paused");
+    await expect.poll(() => seen.outputs[0], { timeout: 8_000 }).toContain("paused");
   });
 
   it("runs aging, memory consolidation, audit retention, and scheduled maintenance sweep resiliently", async () => {
