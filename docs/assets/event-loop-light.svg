@@ -1,39 +1,39 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1184 416" width="1184" height="416" fill="none" role="img" aria-label="ThreadDO 与 pi-durable 事件驱动 Agent Loop (light)">
   <style>
-    .dep-plate { fill: #eceae2; stroke: rgba(21,21,20,0.14); stroke-width: 1; stroke-dasharray: 4 4; opacity: 0.9; }
-    .dep-kicker { fill: #7d7c73; font-size: 10.5px; font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace; letter-spacing: 0.8px; }
-    .dep-title { fill: #151514; font-size: 12.5px; font-weight: 600; font-family: -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans SC', 'Microsoft YaHei', sans-serif; }
-    .dep-edge-lbl { fill: #7d7c73; font-size: 10px; font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace; paint-order: stroke; stroke: #f3f2ec; stroke-width: 5px; stroke-linejoin: round; }
-    .dep-internal-edge { stroke: rgba(21,21,20,0.24); stroke-width: 1.3; }
-    .dep-wire { stroke: rgba(21,21,20,0.24); stroke-width: 1.35; fill: none; }
+    .dep-plate { fill: #eef2f6; stroke: #cbd5e1; stroke-width: 1; stroke-dasharray: 4 4; opacity: 1; }
+    .dep-kicker { fill: #57606a; font-size: 10.5px; font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace; letter-spacing: 0.8px; }
+    .dep-title { fill: #1f2328; font-size: 12.5px; font-weight: 600; font-family: -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans SC', 'Microsoft YaHei', sans-serif; }
+    .dep-edge-lbl { fill: #57606a; font-size: 10px; font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace; paint-order: stroke; stroke: #f6f8fa; stroke-width: 5px; stroke-linejoin: round; }
+    .dep-internal-edge { stroke: #8c959f; stroke-width: 1.4; }
+    .dep-wire { stroke: #8c959f; stroke-width: 1.4; fill: none; }
     .dep-wire-dash { stroke-dasharray: 4 4; }
-    .dep-arr-fill { fill: #7d7c73; }
-    .dep-node rect.box { fill: #faf9f5; stroke: rgba(21,21,20,0.14); stroke-width: 1; }
-    .dep-node.is-sleep rect.box { fill: #eceae2; stroke-dasharray: 4 4; }
-    .dep-tunnel-tag rect.box { fill: #f3f2ec; stroke: rgba(21,21,20,0.24); }
-    .loop-kernel-plate { stroke: #0d7148; stroke-opacity: 0.34; fill: rgba(13,113,72,0.10); opacity: 0.55; }
+    .dep-arr-fill { fill: #6e7781; }
+    .dep-node rect.box { fill: #ffffff; stroke: #d0d7de; stroke-width: 1; }
+    .dep-node.is-sleep rect.box { fill: #f6f8fa; stroke: #afb8c1; stroke-dasharray: 4 4; }
+    .dep-tunnel-tag rect.box { fill: #ffffff; stroke: #d0d7de; }
+    .loop-kernel-plate { stroke: rgba(13,113,72,0.38); fill: rgba(13,113,72,0.06); opacity: 1; }
     .loop-kernel-kicker { fill: #0d7148; }
     .loop-in { stroke: #0284c7; stroke-width: 1.5; }
     .loop-wake { stroke: #0d7148; stroke-width: 1.5; }
     .loop-exec { stroke: #7c3aed; stroke-width: 1.5; }
     .loop-tool { stroke: #db2777; stroke-width: 1.5; }
-    .loop-buf { stroke: #56564f; stroke-width: 1.5; }
+    .loop-buf { stroke: #57606a; stroke-width: 1.5; }
     .loop-async { stroke: #b45309; stroke-width: 1.55; }
     .loop-lbl-in { fill: #0284c7; }
     .loop-lbl-wake { fill: #0d7148; }
     .loop-lbl-exec { fill: #7c3aed; }
     .loop-lbl-tool { fill: #db2777; }
-    .loop-lbl-buf { fill: #56564f; }
+    .loop-lbl-buf { fill: #57606a; }
     .loop-lbl-async { fill: #b45309; }
     .loop-arr-in { fill: #0284c7; }
     .loop-arr-wake { fill: #0d7148; }
     .loop-arr-exec { fill: #7c3aed; }
     .loop-arr-tool { fill: #db2777; }
-    .loop-arr-buf { fill: #56564f; }
+    .loop-arr-buf { fill: #57606a; }
     .loop-arr-async { fill: #b45309; }
-    .loop-sub { fill: #7d7c73; font-size: 10px; font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace; }
+    .loop-sub { fill: #57606a; font-size: 10px; font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace; }
   </style>
-  <rect x="0.5" y="0.5" width="1183" height="415" rx="16" fill="#f3f2ec" stroke="rgba(21,21,20,0.14)" />
+  <rect x="0.5" y="0.5" width="1183" height="415" rx="12" fill="#f6f8fa" stroke="#d0d7de" />
   <g transform="translate(12, 12)">
 
           <defs>
@@ -189,7 +189,7 @@
 
           <g class="dep-node">
             <rect class="box" x="21" y="118" width="140" height="42" rx="10"/>
-            <use href="#chat-logo-github" x="29" y="131" width="16" height="16" style="fill:#151514"/>
+            <use href="#chat-logo-github" x="29" y="131" width="16" height="16" style="fill:#1f2328"/>
             <text x="51" y="144" class="dep-title">GitHub / Mail</text>
           </g>
 
@@ -222,7 +222,7 @@
 
           <g class="dep-node is-sleep">
             <rect class="box" x="720" y="52" width="106" height="54" rx="10"/>
-            <use href="#ico-moon" x="733" y="62" width="14" height="14" style="color:#7d7c73"/>
+            <use href="#ico-moon" x="733" y="62" width="14" height="14" style="color:#57606a"/>
             <text x="752" y="74" class="dep-title">Hibernate</text>
             <text x="773" y="93" text-anchor="middle" class="loop-sub">无闹钟 · 零计费</text>
           </g>
@@ -230,7 +230,7 @@
           <!-- pi-durable Inner Kernel Nodes -->
           <g class="dep-node">
             <rect class="box" x="264" y="224" width="180" height="68" rx="10"/>
-            <use href="#ico-inbox" x="315" y="239" width="15" height="15" style="color:#56564f"/>
+            <use href="#ico-inbox" x="315" y="239" width="15" height="15" style="color:#57606a"/>
             <text x="335" y="251" class="dep-title">InboxDoc</text>
             <text x="354" y="271" text-anchor="middle" class="loop-sub">steer 插话 / followUp 排队</text>
           </g>
@@ -248,7 +248,7 @@
             <rect class="box" x="954" y="184" width="194" height="68" rx="10"/>
             <use href="#ico-deepseek" x="998" y="196" width="14" height="14" style="color:#4D6BFE"/>
             <use href="#ico-gemini" x="1018" y="196" width="14" height="14" style="color:#60a5fa"/>
-            <use href="#ico-openai" x="1038" y="196" width="14" height="14" style="color:#151514"/>
+            <use href="#ico-openai" x="1038" y="196" width="14" height="14" style="color:#1f2328"/>
             <text x="1060" y="208" class="dep-title">LLM</text>
             <text x="1051" y="233" text-anchor="middle" class="loop-sub">DeepSeek · Gemini · Codex</text>
           </g>
