@@ -48,12 +48,99 @@ export class McpServerStore {
       this.sql.exec("INSERT INTO mcp_server_meta VALUES('legacy_android_purged','1')");
       purgedLegacyAndroid = true;
     }
-    if (!this.sql.exec("SELECT 1 FROM mcp_server_meta WHERE key='legacy_mcp_schema_cleaned'").toArray().length) {
-      this.sql.exec("UPDATE mcp_servers SET config = json_remove(config, '$.transport.secretHeaders', '$.tools.eventAllow')");
-      this.sql.exec("DELETE FROM mcp_servers WHERE json_extract(config, '$.credential.kind') = 'external-account'");
-      this.sql.exec("INSERT INTO mcp_server_meta VALUES('legacy_mcp_schema_cleaned','1')");
-    }
     return { purgedLegacyAndroid };
+  }
+  /** 一次性迁移旧 external-account 服务行并清理废弃的 secretHeaders / eventAllow 字段，完整保留现有服务配置与启用工具。 */
+  async migrateLegacyExternalAccounts(envSecrets: unknown): Promise<void> {
+    if (this.sql.exec("SELECT 1 FROM mcp_server_meta WHERE key='legacy_mcp_schema_cleaned'").toArray().length) return;
+    const rows = this.sql.exec<Row>("SELECT id,config,revision,discovered,secret FROM mcp_servers").toArray();
+    const updates: Array<{ id: string; config: string; revision: string; secret?: string | null }> = [];
+    for (const row of rows) {
+      let parsed: Record<string, unknown>;
+      try {
+        const value: unknown = JSON.parse(row.config);
+        if (!value || typeof value !== "object" || Array.isArray(value)) continue;
+        parsed = value as Record<string, unknown>;
+      } catch {
+        continue;
+      }
+      const transport = parsed.transport && typeof parsed.transport === "object" && !Array.isArray(parsed.transport)
+        ? { ...(parsed.transport as Record<string, unknown>) }
+        : undefined;
+      const tools = parsed.tools && typeof parsed.tools === "object" && !Array.isArray(parsed.tools)
+        ? { ...(parsed.tools as Record<string, unknown>) }
+        : undefined;
+      const credential = parsed.credential && typeof parsed.credential === "object" && !Array.isArray(parsed.credential)
+        ? (parsed.credential as Record<string, unknown>)
+        : undefined;
+      const secretHeaders = transport?.secretHeaders && typeof transport.secretHeaders === "object" && !Array.isArray(transport.secretHeaders)
+        ? (transport.secretHeaders as Record<string, unknown>)
+        : undefined;
+      const hadSecretHeaders = transport?.secretHeaders !== undefined;
+      const hadEventAllow = tools?.eventAllow !== undefined;
+      const isExternalAccount = credential?.kind === "external-account";
+      if (!hadSecretHeaders && !hadEventAllow && !isExternalAccount) continue;
+      if (transport) delete transport.secretHeaders;
+      if (tools) delete tools.eventAllow;
+      const next: Record<string, unknown> = {
+        ...parsed,
+        ...(transport ? { transport } : {}),
+        ...(tools ? { tools } : {}),
+      };
+      let nextSecret: string | null | undefined;
+      if (isExternalAccount) {
+        const accountId = typeof credential.accountId === "string" && credential.accountId.trim() ? credential.accountId : "default";
+        const credRevision = crypto.randomUUID();
+        const entries = Object.entries(secretHeaders ?? {}).filter((entry): entry is [string, string] =>
+          typeof entry[0] === "string" && typeof entry[1] === "string",
+        );
+        const existingHeaders = transport?.headers && typeof transport.headers === "object" && !Array.isArray(transport.headers)
+          ? Object.keys(transport.headers as Record<string, unknown>)
+          : [];
+        const resolved: Record<string, string> = {};
+        let resolvedAll = entries.length > 0 && this.vault.configured;
+        if (resolvedAll) {
+          for (const [headerName, varName] of entries) {
+            const val = envSecrets && typeof envSecrets === "object" ? Reflect.get(envSecrets, varName) : undefined;
+            if (typeof val !== "string" || !val.length || val.length > 8192 || /[\u0000-\u001f\u007f]/.test(val)) {
+              resolvedAll = false;
+              break;
+            }
+            resolved[headerName] = val;
+          }
+        }
+        if (resolvedAll) {
+          try {
+            validateManagedHeaderNames([...existingHeaders, ...Object.keys(resolved)]);
+            nextSecret = await this.vault.encrypt(JSON.stringify(resolved), JSON.stringify([row.id, credRevision]));
+          } catch {
+            resolvedAll = false;
+          }
+        }
+        next.credential = { kind: "managed", accountId, revision: credRevision };
+        if (!resolvedAll) {
+          next.enabled = false;
+          nextSecret = null;
+        }
+      }
+      updates.push({
+        id: row.id,
+        config: JSON.stringify(next),
+        revision: isExternalAccount ? crypto.randomUUID() : row.revision,
+        secret: nextSecret,
+      });
+    }
+    this.storage.transactionSync(() => {
+      if (this.sql.exec("SELECT 1 FROM mcp_server_meta WHERE key='legacy_mcp_schema_cleaned'").toArray().length) return;
+      for (const update of updates) {
+        if (update.secret !== undefined) {
+          this.sql.exec("UPDATE mcp_servers SET config=?,revision=?,secret=? WHERE id=?", update.config, update.revision, update.secret, update.id);
+        } else {
+          this.sql.exec("UPDATE mcp_servers SET config=?,revision=? WHERE id=?", update.config, update.revision, update.id);
+        }
+      }
+      this.sql.exec("INSERT INTO mcp_server_meta VALUES('legacy_mcp_schema_cleaned','1')");
+    });
   }
   private row(id: string, expected?: string): Row {
     const row = this.sql.exec<Row>("SELECT * FROM mcp_servers WHERE id=?", id).toArray()[0];

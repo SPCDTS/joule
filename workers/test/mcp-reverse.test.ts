@@ -207,30 +207,76 @@ it("enforces cua_identity on reverse-websocket handshake and idempotently purges
     wrongCua.close(1000);
   }
 
-  // 模拟存量 RegistryDO 中遗留的旧 id='android' 行、旧 schema 字段（secretHeaders/eventAllow）与 external-account 服务端行，初始化事务应幂等清除且不误伤 ARC 设备表。
-  await runInDurableObject(registry, (_instance, state) => {
+  // 模拟存量 RegistryDO 中遗留的旧 id='android' 行、旧 schema 字段（secretHeaders/eventAllow）与 external-account 服务端行：
+  // 已配置环境变量的 external-account 原地加密升级为 managed 并保留启用状态与工具/资源/已探测目录；缺失环境变量的保留配置并转为未配置凭据 + disabled。
+  await runInDurableObject(registry, async (_instance, state) => {
     const sql = state.storage.sql;
     sql.exec("DELETE FROM mcp_server_meta WHERE key IN ('legacy_android_purged','legacy_mcp_schema_cleaned')");
     sql.exec("INSERT INTO mcp_servers(id,config,revision,secret) SELECT 'android',json_set(config,'$.id','android','$.enabled',json('true')),'old',secret FROM mcp_servers WHERE id=?", id);
-    sql.exec("INSERT INTO mcp_servers(id,config,revision,secret) VALUES('legacy-ext',?,'old-ext',NULL)", JSON.stringify({
-      id: "legacy-ext", enabled: true, transport: { kind: "streamable-http", url: "https://ext.example/mcp", secretHeaders: { Authorization: "LEGACY" } },
-      credential: { kind: "external-account", accountId: "owner-ext", revision: "1" }, access: { kind: "owner-private" },
-      tools: { allow: ["a"], eventAllow: ["a"] }, replay: "unsafe",
-    }));
+    sql.exec("INSERT INTO mcp_servers(id,config,revision,discovered,secret) VALUES('legacy-ext',?,'old-ext',?,NULL)", JSON.stringify({
+      id: "legacy-ext", enabled: true, transport: { kind: "streamable-http", url: "https://ext.example/mcp", headers: {}, secretHeaders: { Authorization: "CS2_WORKSHOP_AUTHORIZATION" } },
+      resourceAllow: ["workshop://"],
+      credential: { kind: "external-account", accountId: "owner-ext", revision: "1" }, access: { kind: "owner-private", revision: "acc-1" },
+      tools: { allow: ["a", "b"], readOnly: ["a"], eventAllow: ["a"] }, replay: "unsafe",
+    }), JSON.stringify({ tools: [{ name: "a", inputSchema: { type: "object" } }, { name: "b", inputSchema: { type: "object" } }] }));
+    sql.exec("INSERT INTO mcp_servers(id,config,revision,discovered,secret) VALUES('legacy-missing',?,'old-missing',?,NULL)", JSON.stringify({
+      id: "legacy-missing", enabled: true, transport: { kind: "streamable-http", url: "https://missing.example/mcp", secretHeaders: { Authorization: "MISSING_LEGACY_SECRET" } },
+      resourceAllow: ["missing://"],
+      credential: { kind: "external-account", accountId: "owner-missing", revision: "1" }, access: { kind: "owner-private" },
+      tools: { allow: ["m1"], eventAllow: ["m1"] }, replay: "unsafe",
+    }), JSON.stringify({ tools: [{ name: "m1", inputSchema: { type: "object" } }] }));
     sql.exec("UPDATE mcp_servers SET config=json_set(config,'$.transport.secretHeaders',json('{\"X-Old\":\"V\"}'),'$.tools.eventAllow',json('[\"a\"]')) WHERE id=?", id);
     sql.exec("INSERT INTO mcp_oauth_tokens(server_id,account_id,revision,issuer,access_token,updated_at) VALUES('android','acct','old','https://issuer.test','enc',1)");
     sql.exec("INSERT INTO mcp_oauth_logins(state,server_id,verifier,nonce_hash,created_at,expires_at) VALUES('st-android','android','v','nh',1,2)");
     sql.exec("INSERT INTO cua_android_devices(space_id,name,url,auth,enabled,revision,secret,updated_at) VALUES('android:pixel','Pixel','https://arc.example.com/mcp','token',1,'r1','sec',1)");
-    const restarted = new RegistryDO(state, env);
-    expect(restarted.mcpConfig().servers.some(server => server.id === "android" || server.id === "legacy-ext")).toBe(false);
+    const restarted = new RegistryDO(state, { ...env, CS2_WORKSHOP_AUTHORIZATION: "Bearer live-workshop-secret" } as typeof env);
+    await (restarted as unknown as { mcpMigration: Promise<void> }).mcpMigration;
+    const servers = restarted.mcpConfig().servers;
+    expect(servers.some(server => server.id === "android")).toBe(false);
+    const migrated = servers.find(server => server.id === "legacy-ext")!;
+    expect(migrated).toMatchObject({
+      id: "legacy-ext",
+      enabled: true,
+      credential: { kind: "managed", accountId: "owner-ext" },
+      tools: { allow: ["a", "b"], readOnly: ["a"] },
+      resourceAllow: ["workshop://"],
+    });
+    expect("secretHeaders" in migrated.transport).toBe(false);
+    expect("eventAllow" in migrated.tools).toBe(false);
+    expect(restarted.mcpServerGet("legacy-ext")).toMatchObject({
+      credentialSet: true,
+      discovered: [{ name: "a" }, { name: "b" }],
+    });
+    expect(await restarted.mcpCredentialHeaders("legacy-ext", connectionDigest(migrated))).toEqual({
+      Authorization: "Bearer live-workshop-secret",
+    });
+    const statuses = await restarted.status();
+    expect(statuses.find(s => s.server === "legacy-ext")).toMatchObject({ enabled: true, credential: "static", login: "ok" });
+
+    const missing = servers.find(server => server.id === "legacy-missing")!;
+    expect(missing).toMatchObject({
+      id: "legacy-missing",
+      enabled: false,
+      credential: { kind: "managed", accountId: "owner-missing" },
+      tools: { allow: ["m1"] },
+      resourceAllow: ["missing://"],
+    });
+    expect("secretHeaders" in missing.transport).toBe(false);
+    expect("eventAllow" in missing.tools).toBe(false);
+    expect(restarted.mcpServerGet("legacy-missing")).toMatchObject({
+      credentialSet: false,
+      discovered: [{ name: "m1" }],
+    });
+    expect(statuses.find(s => s.server === "legacy-missing")).toMatchObject({ enabled: false, credential: "static", login: "needed" });
+
     const cleaned = JSON.parse(sql.exec<{ config: string }>("SELECT config FROM mcp_servers WHERE id=?", id).one().config);
     expect(cleaned.transport.secretHeaders).toBeUndefined();
     expect(cleaned.tools.eventAllow).toBeUndefined();
     expect(sql.exec("SELECT 1 FROM mcp_servers WHERE id='android'").toArray()).toHaveLength(0);
-    expect(sql.exec("SELECT 1 FROM mcp_servers WHERE id='legacy-ext'").toArray()).toHaveLength(0);
     expect(sql.exec("SELECT 1 FROM mcp_oauth_tokens WHERE server_id='android'").toArray()).toHaveLength(0);
     expect(sql.exec("SELECT 1 FROM mcp_oauth_logins WHERE server_id='android'").toArray()).toHaveLength(0);
     expect(sql.exec("SELECT 1 FROM cua_android_devices WHERE space_id='android:pixel'").toArray()).toHaveLength(1);
     expect((restarted as any).mcpServers.initialize()).toEqual({ purgedLegacyAndroid: false });
+    await (restarted as any).mcpServers.migrateLegacyExternalAccounts({ ...env, CS2_WORKSHOP_AUTHORIZATION: "Bearer live-workshop-secret" });
   });
 });

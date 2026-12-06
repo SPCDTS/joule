@@ -62,6 +62,7 @@ export class RegistryDO extends DurableObject<Env> {
   }));
   private readonly locks = new Map<string, Promise<unknown>>();
   private readonly access = new Map<string, Promise<string | undefined>>();
+  private readonly mcpMigration: Promise<void>;
   private readonly credentials = new SqlCredentialStore(
     this.ctx.storage.sql,
     this.vault,
@@ -132,6 +133,7 @@ export class RegistryDO extends DurableObject<Env> {
       this.cloudflare.initialize();
       this.cloudManager.initialize();
     });
+    this.mcpMigration = ctx.blockConcurrencyWhile(() => this.mcpServers.migrateLegacyExternalAccounts(this.env));
   }
 
   cloudflareStart() { return this.cloudflare.start(); }
