@@ -1,0 +1,166 @@
+import { Buffer } from "node:buffer";
+import { Type } from "typebox";
+import { Check } from "typebox/value";
+import type { SqliteDatabase, SqliteValue } from "@earendil-works/chord/sqlite";
+import { ROOT_CONVERSATION_ID, type Cursor, type EntryRecord } from "@earendil-works/pi-durable";
+import { assertNoCredentials, SESSION_PATTERN } from "../communication/service";
+import type { AssetRef } from "../media/repository";
+import { reviewableScopeRow, type McpApproval } from "../mcp/policy";
+import { stripTurnContext } from "../prompt";
+import type { EventQuery } from "../requests/types";
+import { sha256Hex } from "../shared/hash";
+import { ADMIN_PAGE_SIZE } from "../shared/pagination";
+import { shortSummary, type SubagentMeta } from "../subagent/model";
+
+const CursorSchema = Type.Record(Type.String(), Type.Union([Type.String(), Type.Number(), Type.Boolean(), Type.Null()]));
+export function readHistoryCursor(value?: string): Cursor | undefined {
+  if (!value) return;
+  if (value.length > 2048 || !/^[A-Za-z0-9_-]+$/.test(value)) throw new Error("invalid_cursor");
+  let parsed: unknown; try { parsed = JSON.parse(Buffer.from(value, "base64url").toString("utf8")); } catch { throw new Error("invalid_cursor"); }
+  if (!Check(CursorSchema, parsed)) throw new Error("invalid_cursor");
+  return parsed;
+}
+export const historyCursor = (value: Cursor | undefined) => value && Buffer.from(JSON.stringify(value)).toString("base64url");
+export function historyEntry(entry: EntryRecord, format: "history" | "chat" = "history") {
+  return {
+    id: Number(entry.id), kind: entry.kind, reset: entry.kind === "pi.reset",
+    messages: (entry.model ?? []).map(m => {
+      const raw = typeof m.content === "string" ? m.content : m.content.flatMap(b => b.type === "text" ? b.text : b.type === "thinking" ? b.thinking : b.type === "toolCall" ? (format === "chat" ? [] : [b.name + " " + JSON.stringify(b.arguments)]) : "[图片]").join("\n");
+      return { role: m.role, ...("timestamp" in m ? { at: m.timestamp } : {}), text: (format === "chat" && m.role === "user" ? stripTurnContext(raw) : raw).slice(0, 16000), ...(format === "chat" && typeof m.content !== "string" ? { toolCalls: m.content.flatMap(b => b.type === "toolCall" ? [{ id: b.id, name: b.name, arguments: JSON.stringify(b.arguments).slice(0, 16000) }] : []) } : {}), ...(m.role === "toolResult" ? { toolName: m.toolName, isError: m.isError } : {}) };
+    }),
+    ...(entry.kind === "pi.reset" && Check(Type.Object({ label: Type.String(), at: Type.Number() }), entry.data) ? { archive: { label: entry.data.label, at: entry.data.at } } : {}),
+  };
+}
+type ChatRow = { id: string; role: "user" | "assistant"; source: string; name: string; text: string; at: number; status: string | null; turnId: string | null; assets_json: string };
+type Delta = { after: number; pending: string[] };
+const root = Number(ROOT_CONVERSATION_ID), address = new RegExp(SESSION_PATTERN), hidden = "[内容已隐藏]", bounded = (expr: string) => `CASE WHEN typeof(${expr})='text' AND length(${expr})<=24000 THEN ${expr} END`;
+const EVENT_RESULT_PATH: Record<string, string> = { mcp_call: "$.result", mcp_catalog: "$.status", memory_extract: "$.status", cloudflare_management: "$.result", web_search: "$.result", generate_image: "$.result", runtime_ops: "$.result", model_change: "$.result", media_recall: "$.result", media_send: "$.result", coding_exec: "$.result", coding_read: "$.result", coding_write: "$.result", coding_edit: "$.result", cua_pairing: "$.result", skill_runtime: "$.result", agent_send: "$.status", session_compact: "$.status" };
+const MCP_SERVER_FAILURE_RESULTS = new Set(["not_started", "outcome_unknown", "remote_error", "result_rejected"]);
+export function safeChatText(text: string, limit = 4000): string { try { assertNoCredentials(text); } catch { return hidden; } return text.slice(0, limit); }
+function inputCard(kind: string, body: string | null, sender: string | null) {
+  const name = kind === "agent" && sender && address.test(sender) ? sender : kind === "agent" ? "Agent" : kind === "subagent" ? "子 agent" : "事件来源";
+  let source = kind === "agent" ? "agent-in" : kind, text = body ?? hidden;
+  if (body === null) return { name, source, text };
+  if (kind === "agent") text = body.split("\n").slice(2).join("\n").split(/\n(?:已保存到私有对象（可用 read 或 r2_read 读取）：|已复制到本工作区：)\n/)[0] ?? "";
+  if (kind === "event") {
+    if (body.startsWith("[外部事件] github ·")) source = "github"; else if (body.startsWith("[外部事件] outlook ·")) source = "outlook"; else if (body.startsWith("[外部事件] gmail ·")) source = "gmail";
+    const end = body.lastIndexOf("\n[说明]"); text = end < 0 ? "外部事件已进入模型" : body.slice(0, end);
+  }
+  return { name, source, text: safeChatText(text) || "（无文本）" };
+}
+export async function transcriptChat(db: SqliteDatabase, delta?: Delta): Promise<ChatRow[]> {
+  const ready = (await db.get<{ n: number }>("SELECT count(*) n FROM sqlite_master WHERE name IN ('pi_entries','pi_submissions')"))?.n === 2, output: ChatRow[] = [], sent = new Map<string, ChatRow>();
+  for (const a of await db.all<{ mid: string; at: number; recipient: string; status: string }>(`SELECT json_extract(detail,'$.messageId') mid,at,json_extract(detail,'$.to') recipient,json_extract(detail,'$.status') status FROM events WHERE kind='agent_send' ${delta ? "AND at>=?" : ""} ORDER BY at DESC,rowid DESC LIMIT 100`, ...(delta ? [delta.after] : []))) {
+    if (!/^agent:[a-f0-9]{64}$/.test(a.mid) || !address.test(a.recipient) || !["accepted", "duplicate"].includes(a.status)) continue;
+    const id = "sent:" + a.mid; if (!sent.has(id)) sent.set(id, { id, role: "assistant", source: "agent-out", name: "→ " + a.recipient, text: "投递回执（无对话正文）", at: a.at, status: a.status, turnId: null, assets_json: "[]" });
+  }
+  const legacy = `CASE WHEN json_extract(s.record,'$.requestId') GLOB 'agent:*' THEN 'agent' WHEN json_extract(s.record,'$.requestId') GLOB 'subagent-report:*' THEN 'subagent' WHEN json_extract(s.record,'$.requestId') GLOB 'evt_*' THEN 'event' WHEN json_extract(s.record,'$.requestId') GLOB 'web:*' THEN 'web' END`;
+  const kind = `CASE WHEN i.kind='message' AND i.reply_channel='web' THEN 'web' ELSE COALESCE(i.kind,${legacy}) END`, pending = new Set(delta?.pending);
+  if (ready) {
+    for (const r of await db.all<{ key: string; kind: string; sender: string | null; body: string | null; placed: number; at: number; status: string | null; turnId: string | null }>(`
+      SELECT * FROM (
+        SELECT json_extract(s.record,'$.requestId') key,${kind} kind,i.agent_from sender,i.turn_id turnId,1 placed,i.status,${bounded("json_extract(e.record,'$.model[0].content')")} body,json_extract(e.record,'$.model[0].timestamp') at
+        FROM pi_entries e JOIN pi_submissions s ON s.conversation_id=e.conversation_id AND json_extract(s.record,'$.type')='input' AND json_extract(s.record,'$.entry')=e.id LEFT JOIN inbound i ON i.message_id=json_extract(s.record,'$.requestId')
+        WHERE e.conversation_id=? AND json_extract(e.record,'$.kind')='pi.user' AND json_extract(e.record,'$.model[0].role')='user' AND ${kind} IN ('agent','subagent','event','web')
+        UNION ALL SELECT i.message_id,i.kind,i.agent_from,i.turn_id,0,i.status,NULL,CASE WHEN i.received_at<1e12 THEN i.received_at*1000 ELSE i.received_at END FROM inbound i WHERE i.kind IN ('agent','subagent','event') AND i.status IN ('queued','failed')
+          AND NOT EXISTS(SELECT 1 FROM pi_submissions s JOIN pi_entries e ON s.conversation_id=e.conversation_id AND json_extract(s.record,'$.type')='input' AND json_extract(s.record,'$.entry')=e.id WHERE json_extract(s.record,'$.requestId')=i.message_id AND e.conversation_id=? AND json_extract(e.record,'$.kind')='pi.user')
+      ) ORDER BY at DESC,key DESC LIMIT 100`, root, root)) {
+      const id = r.kind === "web" ? r.key : "internal:" + sha256Hex(r.key);
+      if (delta && r.at < delta.after && !pending.has(id)) continue;
+      const cleanBody = r.body === null ? null : stripTurnContext(r.body);
+      const card = r.kind === "web" ? { name: "网页管理员", source: "web", text: cleanBody === null ? hidden : safeChatText(cleanBody, 16000) } : inputCard(r.kind, cleanBody, r.sender);
+      output.push({ ...card, id, role: "user", at: r.at, status: r.placed ? r.status : r.status === "failed" ? "failed" : "waiting", text: r.placed ? card.text : "尚无入模记录", turnId: r.turnId, assets_json: "[]" });
+    }
+    const sends = await db.all<{ id: string; at: number; turnId: string | null; recipient: string | null; body: string | null; error: number; unknown: number; receiptId: string | null; receipt: string | null }>(`
+      WITH hits AS MATERIALIZED (SELECT e.id entry_id,'agent-out:'||CAST(e.id AS INTEGER) id,json_extract(e.record,'$.model[0].timestamp') at,json_extract(e.record,'$.model[0].toolCallId') call_id,json_extract(e.record,'$.model[0].isError') error,json_extract(e.record,'$.model[0].content[0].text') result
+        FROM pi_entries e WHERE e.conversation_id=? AND json_extract(e.record,'$.model[0].toolName')='agent_send' AND json_extract(e.record,'$.kind')='pi.tool-result' AND json_extract(e.record,'$.model[0].role')='toolResult' ${delta ? "AND json_extract(e.record,'$.model[0].timestamp')>=?" : ""} ORDER BY json_extract(e.record,'$.model[0].timestamp') DESC,e.id DESC LIMIT 100)
+      SELECT h.id,h.at,h.error,h.result='agent_delivery_unknown' AS unknown,CASE WHEN json_valid(h.result) THEN json_extract(h.result,'$.messageId') END receiptId,CASE WHEN json_valid(h.result) THEN json_extract(h.result,'$.status') END receipt,
+        json_extract(b.value,'$.arguments.to') recipient,${bounded("json_extract(b.value,'$.arguments.text')")} body,(SELECT i.turn_id FROM pi_submissions s JOIN inbound i ON i.message_id=json_extract(s.record,'$.requestId') WHERE s.conversation_id=? AND json_extract(s.record,'$.type')='input' AND json_extract(s.record,'$.entry')<h.entry_id ORDER BY json_extract(s.record,'$.entry') DESC LIMIT 1) turnId
+      FROM hits h LEFT JOIN pi_entries a ON a.id=(SELECT p.id FROM pi_entries p WHERE p.conversation_id=? AND json_extract(p.record,'$.kind')='pi.assistant' AND p.id<h.entry_id ORDER BY p.id DESC LIMIT 1)
+      LEFT JOIN json_each(a.record,'$.model[0].content') b ON json_extract(b.value,'$.type')='toolCall' AND json_extract(b.value,'$.name')='agent_send' AND json_extract(b.value,'$.id')=h.call_id`, root, ...(delta ? [delta.after] : []), root, root);
+    const seen = new Set<string>();
+    for (const r of sends.sort((a, b) => b.at - a.at || (a.id < b.id ? 1 : -1))) {
+      const confirmed = !r.error && /^agent:[a-f0-9]{64}$/.test(r.receiptId ?? "") && (r.receipt === "accepted" || r.receipt === "duplicate"), id = confirmed ? "sent:" + r.receiptId : r.id;
+      if (seen.has(id)) continue; seen.add(id);
+      sent.set(id, { id, role: "assistant", source: "agent-out", name: r.recipient && address.test(r.recipient) ? "→ " + r.recipient : "Agent", text: r.unknown ? "投递结果未确认" : r.error ? "调用失败" : r.body === null ? "（无可展示正文）" : safeChatText(r.body), at: r.at, status: r.unknown ? "unconfirmed" : r.error ? "failed" : confirmed ? r.receipt : "unconfirmed", turnId: r.turnId, assets_json: "[]" });
+    }
+    for (const r of await db.all<{ id: string; at: number; body: string | null; turnId: string | null }>(`
+      SELECT 'answer:'||CAST(e.id AS INTEGER) id,json_extract(e.record,'$.model[0].timestamp') at,(SELECT ${bounded("group_concat(json_extract(b.value,'$.text'),char(10))")} FROM json_each(e.record,'$.model[0].content') b WHERE json_extract(b.value,'$.type')='text') body,
+        (SELECT i.turn_id FROM pi_submissions s JOIN inbound i ON i.message_id=json_extract(s.record,'$.requestId') WHERE s.conversation_id=e.conversation_id AND json_extract(s.record,'$.type')='input' AND json_extract(s.record,'$.answer')=e.id AND i.kind IN ('message','agent','subagent','event') ORDER BY json_extract(s.record,'$.entry') DESC LIMIT 1) turnId
+      FROM pi_entries e WHERE e.conversation_id=? AND json_extract(e.record,'$.kind')='pi.assistant' AND json_extract(e.record,'$.model[0].role')='assistant' AND body IS NOT NULL
+        AND EXISTS(SELECT 1 FROM pi_submissions s LEFT JOIN inbound i ON i.message_id=json_extract(s.record,'$.requestId') WHERE s.conversation_id=e.conversation_id AND json_extract(s.record,'$.type')='input' AND json_extract(s.record,'$.answer')=e.id
+          AND (i.kind IN ('message','agent','subagent','event') OR (i.message_id IS NULL AND (${legacy} IS NOT NULL OR json_extract(s.record,'$.requestId') GLOB 'web:*' OR json_extract(s.record,'$.requestId') GLOB '*:private:*' OR json_extract(s.record,'$.requestId') GLOB '*:group:*'))))
+        ${delta ? "AND at>=?" : ""} ORDER BY at DESC,e.id DESC LIMIT 100`, root, ...(delta ? [delta.after] : []))) {
+      if (r.body?.trim()) output.push({ id: r.id, at: r.at, text: safeChatText(r.body), role: "assistant", name: "助手", source: "model", status: null, assets_json: "[]", turnId: r.turnId });
+    }
+  } else {
+    for (const r of await db.all<{ key: string; kind: string; sender: string | null; at: number; status: string; turnId: string | null }>("SELECT message_id key,kind,agent_from sender,CASE WHEN received_at<1e12 THEN received_at*1000 ELSE received_at END at,status,turn_id turnId FROM inbound WHERE kind IN ('agent','subagent','event') AND status IN ('queued','failed') ORDER BY at DESC,key DESC LIMIT 100")) {
+      const id = "internal:" + sha256Hex(r.key);
+      if (!delta || r.at >= delta.after || pending.has(id)) output.push({ ...inputCard(r.kind, null, r.sender), id, role: "user", at: r.at, status: r.status === "failed" ? "failed" : "waiting", text: "尚无入模记录", turnId: r.turnId, assets_json: "[]" });
+    }
+  }
+  output.push(...sent.values()); return output;
+}
+export async function queryChatView(db: SqliteDatabase, revision: number, delta?: { after: number; pending: string[]; revision?: number }) {
+  if (delta?.revision !== undefined && delta.revision !== revision) delta = undefined;
+  const rows = await db.all<ChatRow>(`SELECT * FROM (
+    SELECT 'qq:' || m.rowid AS id, CASE WHEN m.is_self=1 THEN 'assistant' ELSE 'user' END AS role, 'qq' AS source, m.nickname AS name, m.text, m.time * 1000 AS at, i.status, '[]' AS assets_json,
+      COALESCE(i.turn_id, (SELECT turn_id FROM outbox WHERE message_id=m.message_id ORDER BY id DESC LIMIT 1)) AS turnId FROM messages m LEFT JOIN inbound i ON i.message_id=(SELECT message_id FROM inbound WHERE platform_message_id=m.message_id AND user_id=m.user_id AND chat_kind || ':' || chat_id=m.scope ORDER BY rowid DESC LIMIT 1)
+    UNION ALL SELECT message_id AS id, 'user' AS role, 'web' AS source, nickname AS name, text, received_at * 1000 AS at, status, '[]' AS assets_json, turn_id AS turnId FROM inbound WHERE reply_channel='web' AND kind='message'
+    UNION ALL SELECT 'web-out:' || w.id AS id, 'assistant' AS role, 'web' AS source, '助手' AS name, w.text, w.at, NULL AS status, w.assets_json, i.turn_id AS turnId FROM web_outputs w LEFT JOIN inbound i ON i.message_id=w.input_id
+  ) ${delta ? `WHERE at>=?${delta.pending.length ? ` OR id IN (${delta.pending.map(() => "?").join(",")})` : ""}` : ""} ORDER BY at DESC,id DESC LIMIT 100`, ...(delta ? [delta.after, ...delta.pending] : []));
+  const queued = (await db.get<{ n: number }>("SELECT COUNT(*) AS n FROM inbound WHERE status='queued' AND reply_channel='web'"))?.n ?? 0;
+  const active = (await db.get<{ n: number }>("SELECT COUNT(*) AS n FROM inbound WHERE status='queued'"))?.n ?? 0;
+  const byId = new Map(rows.map(r => [r.id, r])); for (const row of await transcriptChat(db, delta)) byId.set(row.id, row);
+  const merged = [...byId.values()].sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  return { messages: merged.slice(-100).map(({ assets_json, ...r }) => ({ ...r, text: r.source === "qq" || r.source === "web" ? safeChatText(r.text, r.text.length) : r.text, assets: JSON.parse(assets_json) as AssetRef[] })), queued, active, limit: 100, revision, delta: !!delta, syncedAt: Date.now() };
+}
+export async function queryEvents(db: SqliteDatabase, q: EventQuery) {
+  const where: string[] = [], args: SqliteValue[] = [];
+  if (q.since !== undefined) { where.push("at >= ?"); args.push(q.since); } if (q.kind) { where.push("kind = ?"); args.push(q.kind); }
+  if (q.result) { where.push(`CASE kind ${Object.keys(EVENT_RESULT_PATH).map(() => "WHEN ? THEN json_extract(detail, ?) = ?").join(" ")} ELSE 0 END`); for (const [k, p] of Object.entries(EVENT_RESULT_PATH)) args.push(k, p, q.result); }
+  if (q.excludeTurnId) { where.push("(json_extract(detail, '$.turnId') IS NULL OR json_extract(detail, '$.turnId') != ?)"); args.push(q.excludeTurnId); }
+  if (q.before !== undefined) { where.push("rowid < ?"); args.push(q.before); }
+  const limit = Math.min(200, Math.max(1, Math.trunc(q.limit))), rows = await db.all<{ id: number; at: number; kind: string; detail: string }>(`SELECT rowid AS id, at, kind, detail FROM events ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY rowid DESC LIMIT ?`, ...args, limit + 1);
+  const events = rows.slice(0, limit).map(r => ({ id: r.id, at: r.at, kind: r.kind, detail: JSON.parse(r.detail) as unknown }));
+  return rows.length > limit ? { events, next: events.at(-1)!.id } : { events };
+}
+export async function queryMcpHealth(db: SqliteDatabase, windowMs = 86_400_000) {
+  const rows = await db.all<{ at: number; kind: string; detail: string }>("SELECT at, kind, detail FROM events WHERE kind IN ('mcp_call', 'mcp_catalog') AND at >= ? ORDER BY rowid DESC LIMIT 500", Date.now() - Math.max(60_000, windowMs));
+  const stats: Record<string, { calls: number; measuredCalls: number; failed: number; totalMs: number; maxMs: number | null; lastCallAt: number | null; lastCallOk?: boolean; consecutiveFailures: number; streakOpen: boolean; lastError?: string; catalogStatus?: string; catalogCode?: string }> = {};
+  for (const row of rows) {
+    let d: Record<string, unknown>; try { d = JSON.parse(row.detail) as Record<string, unknown>; } catch { continue; }
+    const server = typeof d.server === "string" ? d.server : undefined; if (!server) continue;
+    const item = stats[server] ??= { calls: 0, measuredCalls: 0, failed: 0, totalMs: 0, maxMs: null, lastCallAt: null, consecutiveFailures: 0, streakOpen: true };
+    if (row.kind === "mcp_catalog") { if (item.catalogStatus === undefined && typeof d.status === "string") { item.catalogStatus = d.status; if (typeof d.code === "string") item.catalogCode = d.code; } continue; }
+    item.calls++; if (item.lastCallAt === null || row.at > item.lastCallAt) item.lastCallAt = row.at;
+    const ms = typeof d.ms === "number" && Number.isFinite(d.ms) ? d.ms : undefined;
+    if (ms !== undefined) { item.measuredCalls++; item.totalMs += ms; item.maxMs = item.maxMs === null ? ms : Math.max(item.maxMs, ms); }
+    const result = typeof d.result === "string" ? d.result : "unknown", ok = result === "ok" || result === "receipt" || result === "approval_pending";
+    if (!ok) item.failed++;
+    if (ok) { item.lastCallOk ??= true; item.streakOpen = false; }
+    else if (MCP_SERVER_FAILURE_RESULTS.has(result)) { item.lastCallOk ??= false; if (item.streakOpen) item.consecutiveFailures++; item.lastError ??= typeof d.code === "string" ? `${result}:${d.code}` : result; }
+  }
+  return Object.fromEntries(Object.entries(stats).map(([server, s]) => [server, {
+    calls: s.calls, failed: s.failed, avgMs: s.measuredCalls > 0 ? Math.round(s.totalMs / s.measuredCalls) : null, maxMs: s.maxMs, lastCallAt: s.lastCallAt,
+    ...(s.lastCallOk !== undefined ? { lastCallOk: s.lastCallOk, consecutiveFailures: s.consecutiveFailures } : {}), ...(s.lastError ? { lastError: s.lastError } : {}), ...(s.catalogStatus ? { catalogStatus: s.catalogStatus } : {}), ...(s.catalogCode ? { catalogCode: s.catalogCode } : {}),
+  }]));
+}
+export async function queryMcpApprovals(db: SqliteDatabase, scope: string): Promise<McpApproval[]> {
+  return (await db.all<McpApproval>("SELECT * FROM mcp_approvals WHERE scope=? ORDER BY created_at DESC LIMIT 100", scope)).filter(reviewableScopeRow).map(r => r.expires_at <= Date.now() && ["pending", "approved"].includes(r.status) ? { ...r, status: "expired" } : r);
+}
+export async function modelHistory(db: SqliteDatabase, cursor?: string, format: "history" | "chat" = "history") {
+  const c = readHistoryCursor(cursor), after = c?.after;
+  if (after !== undefined && (typeof after !== "number" || !Number.isSafeInteger(after))) throw new Error("invalid_cursor");
+  if (c && (after === undefined || (c.order !== undefined && c.order !== "descending"))) throw new Error("invalid_cursor");
+  const has = await db.get("SELECT 1 FROM sqlite_master WHERE name='pi_entries'");
+  const rows = has ? await db.all<{ record: string }>("SELECT record FROM pi_entries WHERE conversation_id=? AND id<? ORDER BY id DESC LIMIT ?", ROOT_CONVERSATION_ID, after ?? Number.MAX_SAFE_INTEGER, ADMIN_PAGE_SIZE + 1) : [];
+  const entries = rows.slice(0, ADMIN_PAGE_SIZE).map(r => historyEntry(JSON.parse(r.record) as EntryRecord, format));
+  return { entries, next: rows.length > ADMIN_PAGE_SIZE ? historyCursor({ after: entries.at(-1)!.id, order: "descending" }) : undefined };
+}
+export async function querySubagentConversation(db: SqliteDatabase, cursor?: string) {
+  const row = await db.get<{ value: string }>("SELECT value FROM meta WHERE key='subagent'");
+  if (!row) return undefined;
+  const meta = JSON.parse(row.value) as SubagentMeta;
+  return { ...await modelHistory(db, cursor, "chat"), status: meta.status, summary: meta.summary ?? shortSummary(meta.task), syncedAt: Date.now() };
+}

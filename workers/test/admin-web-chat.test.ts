@@ -1,0 +1,288 @@
+import { abortAllDurableObjects, env, reset, runInDurableObject } from "cloudflare:test";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { fauxAssistantMessage, fauxProvider, fauxToolCall, type FauxResponseFactory } from "@earendil-works/pi-ai/providers/faux";
+import { AlertStore } from "../src/alerts";
+import { ADMIN_CSRF_HEADER, ADMIN_SESSION_MAX_AGE_S, issueAdminSession } from "../src/auth";
+import { PERMISSION_ROUTES } from "../src/auth/routes";
+import { ADMIN_ASSET_PATHS, ADMIN_ENTRY_PATH, ADMIN_PRELOAD_PATHS, JOULE_PNG_PATH, LANDING_JS_PATH } from "../src/admin/app.generated";
+import { threadView } from "../src/admin/read-views";
+import { BridgeDO } from "../src/bridge";
+import { CloudflareGrant } from "../src/cloudflare/cloudflare";
+import { CloudflareManagement } from "../src/cloudflare/cloudflare-management";
+import { DeliveryStore } from "../src/delivery";
+import { MODEL_PROVIDERS } from "../src/models";
+import { RegistryDO } from "../src/registry";
+import type { Settings, SettingsSnapshot } from "../src/settings";
+import { TokenVault } from "../src/shared/crypto";
+import { sha256Bytes } from "../src/shared/hash";
+import worker from "../src/index";
+import { TEST_STORE_KEY, TOKEN, action, adminEnv, connect, input, login, fakeRemote, reply } from "./helpers";
+
+function admin(method: string, path: string, body?: unknown, token: string | null = TOKEN) {
+  const headers: Record<string, string> = {};
+  if (token !== null) headers.Authorization = `Bearer ${token}`;
+  if (body !== undefined) headers["Content-Type"] = "application/json";
+  return worker.fetch(new Request(`https://test${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) }), { ...env, ADMIN_TOKEN: TOKEN });
+}
+
+const sockets: WebSocket[] = [];
+afterEach(async () => {
+  for (const s of sockets.splice(0)) try { s.close(); } catch {}
+  await reset();
+  await abortAllDurableObjects();
+  vi.restoreAllMocks();
+});
+
+async function adminJson<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const res = await admin(method, path, body);
+  if (!res.ok) throw new Error(`admin ${method} ${path} -> ${res.status}: ${await res.text()}`);
+  return res.json<T>();
+}
+
+function mockFaux(handler: FauxResponseFactory) {
+  const faux = fauxProvider({ models: [{ id: "test" }], tokensPerSecond: Infinity });
+  const respond: FauxResponseFactory = async (...args) => { faux.setResponses([respond]); return handler(...args); };
+  faux.setResponses([respond]);
+  vi.spyOn(MODEL_PROVIDERS.faux, "create").mockReturnValue(faux.provider);
+}
+
+describe("admin routes, session, settings, alerts and web chat", () => {
+  it("guards admin data routes, serves strict-CSP landing/admin bundles with SSR cookie hint, and enforces CSRF/cookie session", async () => {
+    for (const tok of [null, "", "wrong", "t"]) expect((await admin("GET", "/admin/overview", undefined, tok)).status).toBe(401);
+    expect((await worker.fetch(new Request("https://test/admin/settings", { headers: { Authorization: `Bearer ${TOKEN}` } }), { ...env, ADMIN_TOKEN: undefined })).status).toBe(401);
+    expect((await admin("GET", "/admin/unknown")).status).toBe(404);
+
+    const staticFetch = (p: string, headers?: HeadersInit) => env.STATIC_ASSETS!.fetch(new Request(`https://test${p}`, headers ? { headers } : undefined));
+    const landingRes = await staticFetch("/");
+    expect(landingRes.status).toBe(200);
+    expect(landingRes.headers.get("content-security-policy")).toContain("script-src 'self'");
+    expect((await staticFetch("/", { "If-None-Match": landingRes.headers.get("etag")! })).status).toBe(304);
+
+    const adminRes = await admin("GET", "/admin/", undefined, null);
+    expect(adminRes.status).toBe(200);
+    expect(adminRes.headers.get("link")).toContain(`<${ADMIN_ENTRY_PATH}>; rel=modulepreload; as=script`);
+    for (const preload of ADMIN_PRELOAD_PATHS) expect(await adminRes.clone().text()).toContain(preload);
+    for (const removed of ["/landing.js", "/admin/app.js", "/joule.png"]) expect((await staticFetch(removed)).status).toBe(404);
+
+    const pngRes = await staticFetch(JOULE_PNG_PATH);
+    expect(pngRes.status).toBe(200);
+    expect(pngRes.headers.get("content-type")).toBe("image/png");
+    const entryJs = await (await staticFetch(ADMIN_ENTRY_PATH)).text();
+    expect(entryJs.length).toBeGreaterThan(200);
+    for (const p of [LANDING_JS_PATH, ...ADMIN_ASSET_PATHS]) {
+      const code = await (await staticFetch(p)).text();
+      for (const sink of ["innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "localStorage", "document.cookie"]) expect(code).not.toContain(sink);
+    }
+
+    const ticket = issueAdminSession(TOKEN).ticket;
+    expect(await (await worker.fetch(new Request("https://test/admin/", { headers: { Cookie: `__Host-joule_admin=${ticket}`, "Sec-Fetch-Site": "same-origin" } }), { ...env, ADMIN_TOKEN: TOKEN })).text()).toContain('data-session-hint="1"');
+    expect(await (await worker.fetch(new Request("https://test/admin/", { headers: { Cookie: `__Host-joule_admin=${ticket}`, "Sec-Fetch-Site": "cross-site" } }), { ...env, ADMIN_TOKEN: TOKEN })).text()).not.toContain("data-session-hint");
+
+    // Session cookie & CSRF checks
+    const aEnv = { ...env, ADMIN_TOKEN: TOKEN, NAPCAT_TOKEN: TOKEN };
+    expect((await worker.fetch(new Request("https://test/admin/session", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token: TOKEN }) }), aEnv)).status).toBe(403);
+    expect((await worker.fetch(new Request("https://test/admin/session", { method: "POST", headers: { "Content-Type": "application/json", [ADMIN_CSRF_HEADER]: "1", Origin: "https://evil.example" }, body: JSON.stringify({ token: TOKEN }) }), aEnv)).status).toBe(403);
+    const bad = await worker.fetch(new Request("https://test/admin/session", { method: "POST", headers: { "Content-Type": "application/json", [ADMIN_CSRF_HEADER]: "1" }, body: JSON.stringify({ token: "wrong" }) }), aEnv);
+    expect(bad.status).toBe(401);
+    expect(bad.headers.get("Set-Cookie")).toContain("Max-Age=0");
+
+    const loginRes = await worker.fetch(new Request("https://test/admin/session", {
+      method: "POST", headers: { "Content-Type": "application/json", [ADMIN_CSRF_HEADER]: "1", Origin: "https://test", "Sec-Fetch-Site": "same-origin" },
+      body: JSON.stringify({ token: TOKEN }),
+    }), aEnv);
+    expect(loginRes.status).toBe(200);
+    const cookie = (loginRes.headers.get("Set-Cookie") ?? "").split(";")[0]!;
+    expect(loginRes.headers.get("Set-Cookie")).toContain(`Max-Age=${ADMIN_SESSION_MAX_AGE_S}`);
+    expect((await worker.fetch(new Request("https://test/admin/overview", { headers: { Cookie: cookie, [ADMIN_CSRF_HEADER]: "1" } }), aEnv)).status).toBe(200);
+    expect((await worker.fetch(new Request("https://test/admin/session", { method: "DELETE", headers: { Cookie: cookie, [ADMIN_CSRF_HEADER]: "1" } }), aEnv)).headers.get("Set-Cookie")).toContain("Max-Age=0");
+  });
+
+  it("manages settings CAS, pushes group triggers to live Bridge, checks persona/alerts/deliveries pagination, and handles 500 redaction", async () => {
+    const initial = await adminJson<SettingsSnapshot>("GET", "/admin/settings");
+    const updated: Settings = { ...initial.value, groupTrigger: "mention_or_reply", extractNamespaces: ["group:200000001"] };
+    const saved = await adminJson<SettingsSnapshot & { applied: boolean }>("PUT", "/admin/settings", { value: updated, expectedRevision: initial.revision });
+    expect(saved.applied).toBe(true);
+    expect((await admin("PUT", "/admin/settings", { value: initial.value, expectedRevision: initial.revision })).status).toBe(409);
+    expect((await admin("PUT", "/admin/settings", { value: { ...updated, allowGroups: ["1234"] }, expectedRevision: saved.revision })).status).toBe(400);
+
+    // Live Bridge uses saved extractNamespaces & groupTrigger
+    const group = env.THREAD.getByName("group:200000001");
+    expect(await group.submit(input(1, "本群偏好".repeat(25), 10000004, 200000001, true))).toEqual({ status: "done" });
+    expect((await threadView(env, "group:200000001").stats()).memory.extractQueue).toBe(1);
+
+    // Persona, OpsSettings, Alerts & Deliveries pagination + ack/resolve + recovery notice
+    expect(PERMISSION_ROUTES.every(r => !r.public)).toBe(true);
+    const p0 = await adminJson<{ text: string; revision: string }>("GET", "/admin/persona");
+    expect(await adminJson("PUT", "/admin/persona", { text: "中文人格", expected: p0.revision })).toMatchObject({ ok: true });
+    expect((await admin("PUT", "/admin/persona", { text: "中".repeat(22000), expected: p0.revision })).status).toBe(400);
+
+    const reg = env.REGISTRY.getByName("main");
+    const at = Date.now();
+    await runInDurableObject(env.BRIDGE.getByName("napcat"), (_i, s) => {
+      const store = new DeliveryStore(s.storage);
+      for (let i = 0; i < 11; i++) {
+        const id = "d-" + String(i).padStart(2, "0");
+        store.create({ id, operationAt: at, runId: "r", target: { kind: "private", userId: "10000003" }, text: "x" }, at);
+        store.settle(id, "sent", "msg-" + i);
+      }
+    });
+    const d1 = await adminJson<{ deliveries: { id: string }[]; next?: string }>("GET", "/admin/deliveries");
+    expect(d1.deliveries).toHaveLength(10);
+    const d2 = await adminJson<{ deliveries: { id: string }[] }>("GET", "/admin/deliveries?cursor=" + encodeURIComponent(d1.next!));
+    expect(d2.deliveries.length).toBeGreaterThanOrEqual(1);
+    expect((await admin("POST", "/admin/deliveries/missing/reconcile")).status).toBe(404);
+
+    await reg.recordAlert({ kind: "qq_disconnect", scope: "bridge", origin: "qq", episode: "ep-1", message: "断连" });
+    const repeated = await reg.recordAlert({ kind: "qq_disconnect", scope: "bridge", origin: "qq", episode: "ep-1", message: "复发" });
+    expect(repeated.occurrences).toBe(2);
+    expect((await adminJson<{ alert: { status: string } }>("POST", `/admin/alerts/${encodeURIComponent(repeated.id)}/ack`)).alert.status).toBe("acked");
+    expect((await adminJson<{ alert: { status: string } }>("POST", `/admin/alerts/${encodeURIComponent(repeated.id)}/resolve`)).alert.status).toBe("resolved");
+
+    const { socket, frames } = await connect(sockets);
+    await reg.recordAlert({ kind: "qq_disconnect", scope: "bridge", origin: "qq", episode: "ep-2", message: "断连2" });
+    await reg.resolveAlert("qq_disconnect", "bridge", "qq", { notifyRecovery: true, episode: "recovered:ep-2", summary: "QQ 连接已恢复" });
+    const nf = await action(frames, 0, "send_private_msg");
+    expect(nf.params.message?.[0]?.data.text).toContain("[恢复通知]");
+    reply(socket, nf.echo);
+
+    // OAuth model_auth auto-close & re-open + 500 redaction
+    const l1 = await reg.credentialAcquire("openai-codex");
+    await reg.credentialSettle("openai-codex", l1.lease, l1.updatedAt, { type: "oauth", access: "a1", refresh: "r1", expires: at + 3600_000 });
+    const l2 = await reg.credentialAcquire("openai-codex");
+    await reg.credentialSettle("openai-codex", l2.lease, l2.updatedAt, undefined, { at, kind: "http", status: 401, format: "json", oauthCode: "invalid_grant", challenge: false });
+    expect(await reg.activeAlertCount()).toBe(1);
+    const l3 = await reg.credentialAcquire("openai-codex");
+    await reg.credentialSettle("openai-codex", l3.lease, l3.updatedAt, { type: "oauth", access: "a2", refresh: "r2", expires: at + 3600_000 });
+    expect(await reg.activeAlertCount()).toBe(0);
+
+    vi.spyOn(RegistryDO.prototype, "persona").mockRejectedValue(new Error("boom_secret"));
+    const fail = await admin("GET", "/admin/persona");
+    expect(fail.status).toBe(500);
+    expect(await fail.json()).toEqual({ error: "internal" });
+  });
+
+  it("handles web chat, update_steps progress, memory/events/overview/health/MCP routes, and graceful degradation", async () => {
+    const owner = env.THREAD.getByName("owner");
+    mockFaux(ctx => {
+      if (ctx.messages.at(-1)?.role === "toolResult") return fauxAssistantMessage("done");
+      const last = ctx.messages.findLast(m => m.role === "user");
+      const text = typeof last?.content === "string" ? last.content : JSON.stringify(last?.content);
+      if (text.includes("步骤")) return fauxAssistantMessage([
+        fauxToolCall("update_steps", { steps: [{ title: "收集数据", status: "in_progress" }] }),
+        fauxToolCall("send_message", { text: "步进完成", final: true }),
+      ], { stopReason: "toolUse" });
+      if (text.includes("网页")) return fauxAssistantMessage(fauxToolCall("send_message", { text: "记得海风", final: true }), { stopReason: "toolUse" });
+      return fauxAssistantMessage("收到");
+    });
+
+    await owner.submit(input(1, "QQ 里的代号是海风", 10000001));
+    const reqId = crypto.randomUUID();
+    expect((await admin("POST", "/admin/threads/owner/chat", { requestId: reqId, text: "网页里继续" })).status).toBe(202);
+    expect((await admin("POST", "/admin/threads/owner/chat", { requestId: reqId, text: "网页里继续" })).status).toBe(202);
+    expect((await admin("POST", "/admin/threads/owner/chat", { requestId: reqId, text: "冲突" })).status).toBe(409);
+    expect((await admin("POST", "/admin/threads/owner/chat", { requestId: crypto.randomUUID(), text: "  " })).status).toBe(400);
+
+    await expect.poll(async () => (await adminJson<{ messages: { role: string; text: string }[] }>("GET", "/admin/threads/owner/chat")).messages
+      .some(m => m.role === "assistant" && m.text === "记得海风")).toBe(true);
+
+    // update_steps progress endpoint + history + events + memory CAS
+    await owner.submitWeb("owner", crypto.randomUUID(), "执行步骤任务");
+    await expect.poll(async () => (await adminJson<{ messages: { text: string }[] }>("GET", "/admin/threads/owner/chat")).messages.some(m => m.text === "步进完成")).toBe(true);
+    expect((await adminJson<{ entries: unknown[] }>("GET", "/admin/threads/owner/history")).entries.length).toBeGreaterThan(0);
+
+    await runInDurableObject(owner, (_i, s) => {
+      s.storage.sql.exec("INSERT INTO events(at, kind, detail) VALUES (?, 'mcp_call', ?)", Date.now(), JSON.stringify({ server: "notion", tool: "a", result: "ok" }));
+    });
+    expect((await adminJson<{ events: { kind: string }[] }>("GET", "/admin/events?thread=owner&kind=mcp_call")).events).toHaveLength(1);
+    expect((await admin("GET", "/admin/events?thread=../owner")).status).toBe(400);
+
+    const m1 = await adminJson<{ id: number }>("POST", "/admin/memory/entries?ns=owner", { kind: "fact", text: "喜欢烟雾弹" });
+    const memList = await adminJson<{ profile: { revision: string }; items: { id: number }[] }>("GET", "/admin/memory/list?ns=owner");
+    expect(memList.items.map(i => i.id)).toEqual([m1.id]);
+    expect((await admin("PUT", "/admin/memory/profile", { ns: "owner", text: "token=synthetic-only", expected: memList.profile.revision })).status).toBe(400);
+    expect(await adminJson("DELETE", `/admin/memory/${m1.id}?ns=owner`)).toEqual({ status: "forgotten" });
+
+    // Stop in-flight turn via admin + graceful overview/health degradation + MCP logout
+    vi.restoreAllMocks();
+    const { socket, frames } = await connect(sockets);
+    const grp = env.THREAD.getByName("group:200000001");
+    const turn = (async () => grp.submit(input(1, "一", 10000004, 200000001, true)))();
+    const pending = await action(frames);
+    expect(await adminJson("POST", "/admin/threads/group%3A200000001/stop")).toEqual({ stopped: true });
+    reply(socket, pending.echo);
+    expect(await turn).toEqual({ status: "failed" });
+
+    fakeRemote(); await login();
+    expect(await adminJson("POST", "/admin/mcp/notion/logout")).toEqual({ ok: true });
+    expect((await admin("POST", "/admin/mcp/missing/logout")).status).toBe(400);
+
+    vi.spyOn(BridgeDO.prototype, "status").mockRejectedValue(new Error("bridge_down"));
+    vi.spyOn(RegistryDO.prototype, "modelStatus").mockRejectedValue(new Error("model_down"));
+    expect(await adminJson("GET", "/admin/overview")).toMatchObject({ bridge: { connected: false }, model: { unavailable: "status_unavailable" } });
+    expect(await adminJson("GET", "/admin/health")).toMatchObject({ components: { bridge: "unavailable", model: "unavailable" } });
+
+    // Core Admin routes: /admin/requests, /admin/schedules*, /admin/skills*, /oauth/client-metadata.json
+    expect((await adminJson<{ requests: unknown[] }>("GET", "/admin/requests?limit=10")).requests).toBeInstanceOf(Array);
+    const sched = await adminJson<{ id: string }>("POST", "/admin/schedules", {
+      name: "巡检", prompt: "检查状态", conversation: "owner", rule: { kind: "at", at: Date.now() + 3600_000 },
+    });
+    expect((await adminJson<{ id: string }[]>("GET", "/admin/schedules")).some(s => s.id === sched.id)).toBe(true);
+    expect((await admin("PUT", `/admin/schedules/${sched.id}`, { name: "巡检2" })).status).toBe(200);
+    expect((await admin("POST", `/admin/schedules/${sched.id}/pause`)).status).toBe(200);
+    expect((await admin("POST", `/admin/schedules/${sched.id}/resume`)).status).toBe(200);
+    expect((await admin("POST", `/admin/schedules/${sched.id}/delete`)).status).toBe(200);
+
+    expect((await admin("PUT", "/admin/skills/helper", { markdown: "---\nname: helper\ndescription: 工具\n---\n步骤" })).status).toBe(200);
+    expect((await adminJson<{ skills: { name: string }[] }>("GET", "/admin/skills")).skills.some(s => s.name === "helper")).toBe(true);
+    expect((await admin("POST", "/admin/skills/helper/disable")).status).toBe(200);
+    expect((await admin("POST", "/admin/skills/helper/enable")).status).toBe(200);
+    expect((await admin("DELETE", "/admin/skills/helper")).status).toBe(200);
+
+    const cimd = await worker.fetch(new Request(`${env.PUBLIC_ORIGIN}/oauth/client-metadata.json`), env);
+    expect(cimd.status).toBe(200);
+    expect(await cimd.json()).toMatchObject({ client_id: `${env.PUBLIC_ORIGIN}/oauth/client-metadata.json`, token_endpoint_auth_method: "none" });
+  });
+
+  it("handles Cloudflare OAuth grant, single-shot management proposals, and admin guard", async () => {
+    const base = env.PUBLIC_ORIGIN + "/admin/cloudflare";
+    for (const p of ["/start", "/complete", "/changes/" + crypto.randomUUID() + "/approve"]) {
+      expect((await worker.fetch(new Request(base + p, { method: "POST" }), adminEnv())).status).toBe(401);
+    }
+    const cb = await worker.fetch(new Request(`${env.PUBLIC_ORIGIN}/admin/devices/cloudflare/callback?state=${"s".repeat(43)}&code=sample`), adminEnv());
+    expect(cb.status).toBe(303);
+    expect(cb.headers.get("location")).toMatch(/^\/admin\/#cloudflare\?/);
+
+    const inst = { ...env, PUBLIC_ORIGIN: "https://agent.example.test", DEVICE_CLOUDFLARE_OAUTH_CLIENT_ID: "synthetic-client" };
+    const target = { account: "a".repeat(32), zone: "e".repeat(32), domain: "example.test", token: "synthetic-access" };
+    await runInDurableObject(env.REGISTRY.getByName("main"), async (_i, state) => {
+      const grant = new CloudflareGrant(state.storage.sql, new TokenVault(TEST_STORE_KEY), inst);
+      grant.initialize();
+      const begin = new URL((await grant.start()).url), nonce = begin.searchParams.get("state")!;
+      vi.spyOn(globalThis, "fetch").mockImplementation(async (inp, init) => {
+        const req = new Request(inp, init), u = new URL(req.url);
+        if (u.pathname === "/oauth2/token") {
+          const b = new URLSearchParams(await req.text());
+          expect(sha256Bytes(b.get("code_verifier")!).toString("base64url")).toBe(begin.searchParams.get("code_challenge"));
+          return Response.json({ token_type: "Bearer", access_token: target.token, refresh_token: "synthetic-refresh", expires_in: 3600, scope: "zone.read dns.write argotunnel.write" });
+        }
+        return Response.json({ success: true, result: [{ id: target.zone, name: target.domain, status: "active", account: { id: target.account } }] });
+      });
+      await expect(grant.complete("wrong", "code")).rejects.toThrow("state");
+      expect((await grant.complete(nonce, "code")).domain).toBe(target.domain);
+
+      const mgmt = new CloudflareManagement(state.storage.sql, async () => target);
+      mgmt.initialize();
+      const writes: unknown[] = [];
+      vi.spyOn(globalThis, "fetch").mockImplementation(async (inp, init) => {
+        const req = new Request(inp, init);
+        if (req.method === "POST") { writes.push(await req.json()); return Response.json({ success: true, result: { id: "ok" } }); }
+        return Response.json({ success: true, result: [{ id: "dns-id", name: "a.example.test", type: "A", proxied: true, content: "private-value" }] });
+      });
+      expect(JSON.stringify(await mgmt.inventory("dns"))).not.toContain("private-value");
+      const proposal = await mgmt.propose({ action: "bucket_create", name: "example-bucket" });
+      const settled = await Promise.allSettled([mgmt.review(proposal.id, true), mgmt.review(proposal.id, true)]);
+      expect(settled.map(r => r.status).sort()).toEqual(["fulfilled", "rejected"]);
+      expect(writes).toEqual([{ name: "example-bucket" }]);
+    });
+  });
+});

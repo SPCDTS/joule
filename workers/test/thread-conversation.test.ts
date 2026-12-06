@@ -1,0 +1,202 @@
+import { env, evictDurableObject, reset, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { DurableObjectSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
+import {
+  TEST_GROUP,
+  TOKEN,
+  admin,
+  connect,
+  action,
+  event,
+  input,
+  reply,
+  rows,
+  scriptedModel,
+  thread,
+  threadView,
+  twoModels,
+} from "./helpers";
+import { MESSAGE_SCHEMA, recall, recordMessage, withReplyContext } from "../src/context";
+import { BridgeDO } from "../src/bridge";
+import { ModelAlarm } from "../src/models";
+import { ThreadDO } from "../src/thread";
+import worker from "../src/index";
+
+const sockets: WebSocket[] = [];
+afterEach(async () => {
+  for (const s of sockets.splice(0)) s.close();
+  await reset();
+  vi.restoreAllMocks();
+});
+
+describe("context & FTS recall", () => {
+  it("isolates messages per scope, formats reply context, and sanitizes FTS queries", async () => {
+    await runInDurableObject(thread("owner"), async (_i, s) => {
+      const db = new DurableObjectSqliteDatabase(s.storage);
+      await db.exec(MESSAGE_SCHEMA);
+      await recordMessage(db, input(1, "部署 Cloudflare Workers 注意绑定", 10000001));
+      await recordMessage(db, { ...input(2, "已收到绑定清单", 10000001), replyToId: "1" }, true);
+      await recordMessage(db, input(3, "群聊秘密讨论", 10000003, 200000001));
+
+      const ctx = await withReplyContext(db, "private:10000001", "2", "继续看看");
+      expect(ctx).toContain("引用消息");
+      expect(ctx).toContain("message_id");
+      expect(ctx).toContain("继续看看");
+
+      const hit = await recall(db, "private:10000001", { query: "Cloudflare" });
+      expect(hit).toContain("部署 Cloudflare Workers");
+      expect(hit).not.toContain("群聊秘密讨论");
+      expect(await recall(db, "private:10000001", { query: "NEAR/2 OR *" })).toContain("未找到");
+      expect(await recall(db, TEST_GROUP, { query: "Cloudflare" })).toContain("未找到");
+    });
+  });
+});
+
+describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () => {
+  it("handles QQ + web turns, reads SQLite views without opening Harness, and keeps stop non-destructive", async () => {
+    const { socket, frames } = await connect(sockets);
+    const seen = scriptedModel([
+      { name: "send_message", args: { text: "QQ 回复完成", final: true } },
+      { name: "send_message", args: { text: "网页回复完成", final: true } },
+    ]);
+
+    const t = thread("owner");
+    const qqRun = t.submit(input(1, "QQ 第一问", 10000001));
+    const frame = await action(frames, 0, "send_private_msg");
+    reply(socket, frame.echo);
+    expect(await qqRun).toEqual({ status: "done" });
+
+    const webId = crypto.randomUUID();
+    await t.submitWeb("owner", webId, "网页第二问");
+    await expect.poll(async () => (await threadView("owner").chatView("owner")).active, { timeout: 8_000 }).toBe(0);
+
+    // Read-only views must NOT open Pi Harness or models
+    const openSpy = vi.spyOn(ThreadDO.prototype as unknown as { open(): unknown }, "open");
+    const chat = await threadView("owner").chatView("owner");
+    expect(chat.messages.some(m => m.source === "web" && m.text === "网页回复完成")).toBe(true);
+    expect(chat.messages.some(m => m.source === "qq" && m.text.includes("QQ 第一问"))).toBe(true);
+    const stats = await threadView("owner").stats();
+    expect(stats.inbound.done).toBeGreaterThanOrEqual(2);
+    expect(await runInDurableObject(threadView("owner"), async i => (await i.events({ limit: 10 })).events)).toBeInstanceOf(Array);
+    const history = await threadView("owner").sessionHistory("owner");
+    expect(history.entries.length).toBeGreaterThan(0);
+    expect((await threadView("owner").memoryList("owner", {})).items).toBeInstanceOf(Array);
+    expect(await threadView("owner").mcpAccess("owner", "notion")).toBeUndefined();
+    expect(await threadView("owner").mcpApprovals("owner")).toEqual([]);
+    expect(await threadView("owner").mcpToolCounts()).toEqual({});
+    expect(await threadView("owner").mcpHealth()).toEqual({});
+    expect(await threadView("owner").subagentList()).toEqual([]);
+    expect(await threadView("owner").subagentHistory("11111111-1111-4111-8111-111111111111")).toBeUndefined();
+    expect((await admin("GET", "/admin/mcp/access?scope=owner&server=notion")).status).toBe(200);
+    expect((await admin("GET", "/admin/mcp/approvals?scope=owner")).status).toBe(200);
+    expect(openSpy).not.toHaveBeenCalled();
+
+    // ThreadDO.stop() marks active/queued inbound revoked=1 WITHOUT wiping history or bumping generation
+    await runInDurableObject(t, async (_i, s) => {
+      s.storage.sql.exec("INSERT INTO inbound(message_id,platform_message_id,user_id,self_id,text,received_at,status,chat_kind,chat_id,nickname,scope_name,kind,reply_channel,session_generation) VALUES('queued-pending','qp','10000001','10000000','待中止',?,'queued','private','10000001','主','','message','qq',0)", Date.now());
+    });
+    await t.stop();
+    const afterStop = await runInDurableObject(t, (_i, s) => ({
+      revokedDone: s.storage.sql.exec<{ n: number }>("SELECT count(*) n FROM inbound WHERE revoked=1 AND message_id IN ('web:'||?, 'queued-pending')", webId).one().n,
+      gen: s.storage.sql.exec<{ generation: number }>("SELECT generation FROM session_state WHERE id=1").one().generation,
+      entries: s.storage.sql.exec<{ n: number }>("SELECT count(*) n FROM pi_entries").one().n,
+    }));
+    expect(afterStop.revokedDone).toBe(2);
+    expect(afterStop.gen).toBe(0);
+    expect(afterStop.entries).toBeGreaterThan(0);
+    expect(seen.requests.length).toBe(2);
+  });
+
+  it("resets session cleanly, increments generation, cancels queued deliveries, and rejects conflicts", async () => {
+    twoModels([{ text: "首轮完成" }, { text: "新代次对话" }], []);
+    const t = thread("owner");
+    expect(await t.submit(input(1, "归档前内容", 10000001))).toEqual({ status: "done" });
+
+    const cancelSpy = vi.spyOn(BridgeDO.prototype, "cancelQueued").mockResolvedValue({ cancelled: 0 });
+    const resetRes = await t.resetSession("owner", "req-1", "阶段归档");
+    expect(resetRes).toEqual({ status: "reset", generation: 1 });
+    expect(cancelSpy).toHaveBeenCalledWith({ thread: "owner", generation: 0 });
+
+    // Idempotent same requestId, conflict on different label
+    expect(await t.resetSession("owner", "req-1", "阶段归档")).toEqual({ status: "reset", generation: 1 });
+    expect(await t.resetSession("owner", "req-1", "改名冲突")).toEqual({ error: "request_conflict" });
+
+    const history = await t.sessionHistory("owner");
+    expect(history.entries.some(e => e.reset && e.archive?.label === "阶段归档")).toBe(true);
+
+    // Compact & reset via Admin HTTP + replyGuard continuation when send_message is omitted
+    const compactRes = await worker.fetch(new Request("https://test/admin/threads/owner/compact", {
+      method: "POST", headers: { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" }, body: JSON.stringify({ instructions: "保留结论" }),
+    }), { ...env, ADMIN_TOKEN: TOKEN });
+    expect(compactRes.status).toBe(202);
+    await expect.poll(async () => (await t.sessionHistory("owner")).compacting, { timeout: 6_000 }).toBe(false);
+
+    const resetHttp = await worker.fetch(new Request("https://test/admin/threads/owner/reset", {
+      method: "POST", headers: { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" }, body: JSON.stringify({ requestId: crypto.randomUUID(), label: "管理台归档" }),
+    }), { ...env, ADMIN_TOKEN: TOKEN });
+    expect(resetHttp.status).toBe(200);
+    expect(await resetHttp.json()).toMatchObject({ status: "reset", generation: 2 });
+
+    expect(await t.submit(input(2, "新会话消息", 10000001))).toEqual({ status: "done" });
+    const genRows = await rows<{ session_generation: number }>("owner", "SELECT session_generation FROM inbound ORDER BY rowid");
+    expect(genRows.map(r => r.session_generation)).toEqual([0, 2]);
+
+    // replyGuard injects continuation prompt when model outputs bare text without send_message
+    const sSnap = await (await admin("GET", "/admin/settings")).json<{ value: Record<string, unknown>; revision: string }>();
+    await worker.fetch(new Request("https://test/admin/settings", {
+      method: "PUT", headers: { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ expectedRevision: sSnap.revision, value: { ...sSnap.value, replyGuard: true } }),
+    }), { ...env, ADMIN_TOKEN: TOKEN });
+    await evictDurableObject(t);
+    const guardSeen = twoModels([{ text: "裸输出未发送" }, { tool: "send_message", args: { text: "补充正式发送", final: true } }], []);
+    await t.submit(input(3, "触发回复保护", 10000001));
+    expect(guardSeen.seen.parent.some(r => r.user.includes("系统提示：你刚才直接输出的文字用户看不到"))).toBe(true);
+    expect((await rows<{ kind: string }>("owner", "SELECT kind FROM events WHERE kind='reply_guard'"))).toHaveLength(1);
+  });
+
+  it("dispatches ModelAlarm on first line of alarm() and drops legacy admin_projection triggers/tables", async () => {
+    const t = thread("owner");
+    // Pre-seed legacy admin_projection_* metadata & triggers before ThreadDO initialize() runs
+    await runInDurableObject(t, async (_i, s) => {
+      s.storage.sql.exec(`
+        CREATE TABLE inbound (message_id TEXT PRIMARY KEY, user_id TEXT NOT NULL, text TEXT NOT NULL, received_at INTEGER NOT NULL, status TEXT NOT NULL);
+        CREATE TABLE admin_projection_tables (name TEXT PRIMARY KEY);
+        CREATE TABLE admin_projection_changes (id INTEGER PRIMARY KEY);
+        INSERT INTO admin_projection_tables VALUES ('inbound'), ('custom_legacy');
+        CREATE TRIGGER admin_projection_inbound_insert AFTER INSERT ON inbound BEGIN INSERT INTO admin_projection_changes VALUES (NULL); END;
+        CREATE TRIGGER admin_projection_custom_legacy_delete AFTER DELETE ON inbound BEGIN INSERT INTO admin_projection_changes VALUES (NULL); END;
+      `);
+      await s.storage.setAlarm(Date.now() + 60_000);
+    });
+
+    const order: string[] = [];
+    const dispatchSpy = vi.spyOn(ModelAlarm.prototype, "dispatch").mockImplementation(() => { order.push("dispatch"); return false; });
+    const origInit = (ThreadDO.prototype as unknown as { initialize: () => Promise<void> }).initialize;
+    vi.spyOn(ThreadDO.prototype as unknown as { initialize(): Promise<void> }, "initialize").mockImplementation(async function (this: ThreadDO) {
+      order.push("initialize");
+      return origInit.call(this);
+    });
+
+    expect(await runDurableObjectAlarm(t)).toBe(true);
+    expect(dispatchSpy).toHaveBeenCalledTimes(1);
+    expect(order[0]).toBe("dispatch");
+    expect(order[1]).toBe("initialize");
+
+    const leftovers = await runInDurableObject(t, (_i, s) =>
+      s.storage.sql.exec<{ name: string; type: string }>(
+        "SELECT name, type FROM sqlite_master WHERE name LIKE 'admin_projection_%'",
+      ).toArray(),
+    );
+    expect(leftovers).toEqual([]);
+  });
+
+  it("exposes group events over WebSocket ingestion cleanly", async () => {
+    const { socket, frames } = await connect(sockets);
+    scriptedModel([{ name: "send_message", args: { text: "收到群消息", final: true } }]);
+    socket.send(JSON.stringify(event(10, "大家好", 10000004, 200000001, true)));
+    const frame = await action(frames, 0, "send_group_msg");
+    expect(frame.params.group_id).toBe("200000001");
+    reply(socket, frame.echo);
+    await expect.poll(async () => (await threadView(TEST_GROUP).stats()).inbound.done, { timeout: 8_000 }).toBe(1);
+  });
+});

@@ -2,127 +2,75 @@ import type { Context } from "@earendil-works/chord/context";
 import { Type, type Static } from "typebox";
 import { defineExtension, defineTool, section, type ToolExecutionApi } from "@earendil-works/pi-durable";
 import type { Env } from "../env";
-import { formatBeijingTime } from "../memory/time";
-import { parseBeijingTime } from "./model";
-import type { Schedule, ScheduleConversation, ScheduleRule } from "./types";
+import { formatBeijingTime } from "../memory/types";
+import { parseBeijingTime, type Schedule, type ScheduleConversation, type ScheduleRule } from "./model";
 
-/** 本回合对定时工具的权限，由 ThreadDO 按当前输入求出；工具每次执行都重新求，不信任可见性。 */
-export type ScheduleAccess =
-  | { kind: "manage"; actor: string }
-  | { kind: "control"; scheduleId: string; fireKey: string }
-  | { kind: "none" };
-
+export type ScheduleAccess = { kind: "manage"; actor: string } | { kind: "control"; scheduleId: string; fireKey: string } | { kind: "none" };
 type Action = "create" | "list" | "update" | "pause" | "resume" | "delete" | "run_now";
 type Field = "id" | "name" | "prompt" | "rule";
-/** 每个 action 的必填与可选字段；其余字段一律拒绝，避免模型以为改了实际没改。 */
 const ACTION_FIELDS: Record<Action, { required: Field[]; optional: Field[] }> = {
-  create: { required: ["name", "prompt", "rule"], optional: [] },
-  list: { required: [], optional: [] },
+  create: { required: ["name", "prompt", "rule"], optional: [] }, list: { required: [], optional: [] },
   update: { required: ["id"], optional: ["name", "prompt", "rule"] },
-  pause: { required: ["id"], optional: [] },
-  resume: { required: ["id"], optional: [] },
-  delete: { required: ["id"], optional: [] },
-  run_now: { required: ["id"], optional: [] },
+  pause: { required: ["id"], optional: [] }, resume: { required: ["id"], optional: [] }, delete: { required: ["id"], optional: [] }, run_now: { required: ["id"], optional: [] },
 };
-
 const time = Type.String({ pattern: "^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}$", description: "北京时间 YYYY-MM-DD HH:mm" });
-const ruleInput = Type.Union([
-  Type.Object({ rrule: Type.String({ minLength: 1, maxLength: 2000 }), start: Type.Optional(time) }, { additionalProperties: false }),
-  Type.Object({ at: time }, { additionalProperties: false }),
-]);
+const ruleInput = Type.Union([Type.Object({ rrule: Type.String({ minLength: 1, maxLength: 2000 }), start: Type.Optional(time) }, { additionalProperties: false }), Type.Object({ at: time }, { additionalProperties: false })]);
 const scheduleParameters = Type.Object({
   action: Type.Union([Type.Literal("create"), Type.Literal("list"), Type.Literal("update"), Type.Literal("pause"), Type.Literal("resume"), Type.Literal("delete"), Type.Literal("run_now")]),
   id: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })), name: Type.Optional(Type.String({ minLength: 1, maxLength: 64 })),
   prompt: Type.Optional(Type.String({ minLength: 1, maxLength: 8000 })), rule: Type.Optional(ruleInput),
 }, { additionalProperties: false });
-const controlParameters = Type.Object({
-  action: Type.Union([Type.Literal("pause"), Type.Literal("complete")]),
-  reason: Type.String({ minLength: 1, maxLength: 500 }),
-}, { additionalProperties: false });
-
+const controlParameters = Type.Object({ action: Type.Union([Type.Literal("pause"), Type.Literal("complete")]), reason: Type.String({ minLength: 1, maxLength: 500 }) }, { additionalProperties: false });
 const DESCRIPTIONS = {
   schedule: "管理当前会话的定时任务（主人或有定时授权者可用，被授权者仅能管理自己创建的任务）。create 需 name/prompt/rule；list 不带其他字段；update 需 id 及待改字段；pause/resume/delete/run_now 需 id。rule 传单次未来时间 at 或循环 rrule（不含 DTSTART，可选 start 默认当前）。触发时 prompt 在本会话执行，须写明要做什么及何时调 send_message（无新内容需静默时写明）。resume 跳过已错过的触发，run_now 不影响下次触发。",
   schedule_control: "仅限定时触发回合内使用：暂停（pause）或完成（complete，不再后续触发但保留本轮）当前定时任务并说明原因。",
 };
 const STATUS_TEXT = { active: "启用", paused: "暂停", completed: "已完成" } as const;
-const summary = (schedule: Schedule) =>
-  `${schedule.id} · ${schedule.name} · 状态：${STATUS_TEXT[schedule.status]}（${schedule.status}）· 下次：${schedule.next_fire_at === null ? "无" : formatBeijingTime(schedule.next_fire_at) + "（北京时间）"}`;
-
-function toolRule(input: Static<typeof ruleInput>, now: number): ScheduleRule {
-  return "at" in input ? { kind: "at", at: parseBeijingTime(input.at) }
-    : { kind: "rrule", rrule: input.rrule, dtstart: input.start === undefined ? now : parseBeijingTime(input.start) };
-}
-
+const summary = (s: Schedule) => `${s.id} · ${s.name} · 状态：${STATUS_TEXT[s.status]}（${s.status}）· 下次：${s.next_fire_at === null ? "无" : formatBeijingTime(s.next_fire_at) + "（北京时间）"}`;
+const toolRule = (i: Static<typeof ruleInput>, now: number): ScheduleRule => "at" in i ? { kind: "at", at: parseBeijingTime(i.at) } : { kind: "rrule", rrule: i.rrule, dtstart: i.start === undefined ? now : parseBeijingTime(i.start) };
 function checkFields(args: Static<typeof scheduleParameters>): void {
   const { required, optional } = ACTION_FIELDS[args.action];
-  const missing = required.filter(field => args[field] === undefined);
-  if (missing.length) throw new Error(`${args.action} 需要字段：${missing.join("、")}`);
-  const extra = (["id", "name", "prompt", "rule"] as const).filter(field => args[field] !== undefined && !required.includes(field) && !optional.includes(field));
+  const missing = required.filter(f => args[f] === undefined); if (missing.length) throw new Error(`${args.action} 需要字段：${missing.join("、")}`);
+  const extra = (["id", "name", "prompt", "rule"] as const).filter(f => args[f] !== undefined && !required.includes(f) && !optional.includes(f));
   if (extra.length) throw new Error(`${args.action} 不接受字段：${extra.join("、")}`);
 }
-
 const text = (value: string, isError = false) => ({ ...(isError ? { isError } : {}), output: [{ type: "text" as const, text: value }] });
 
 export function createScheduleExtension(env: Env, conversation: ScheduleConversation, access: (api: ToolExecutionApi, context: Context) => Promise<ScheduleAccess>) {
   const directory = () => env.SCHEDULE.getByName("main");
-  /** 只能操作本线程的任务；conversation 创建后不可改，所以先查后改没有竞态。 */
-  async function owned(id: string,actor:string): Promise<Schedule> {
-    const found = (await directory().listFor(conversation,actor)).find(schedule => schedule.id === id);
-    if (!found) throw new Error("本会话没有这个定时任务");
-    return found;
+  async function owned(id: string, actor: string): Promise<Schedule> {
+    const found = (await directory().listFor(conversation, actor)).find(s => s.id === id);
+    if (!found) throw new Error("本会话没有这个定时任务"); return found;
   }
   async function manage(args: Static<typeof scheduleParameters>, actor: string): Promise<string> {
-    checkFields(args);
-    const schedules = directory();
+    checkFields(args); const schedules = directory();
     switch (args.action) {
-      case "create":
-        return summary(await schedules.create({ name: args.name, prompt: args.prompt, rule: toolRule(args.rule!, Date.now()), conversation }, actor));
-      case "list":
-        return (await schedules.listFor(conversation,actor)).map(summary).join("\n") || "没有可见的定时任务。";
-      case "update": {
-        const id = (await owned(args.id!,actor)).id;
-        return summary(await schedules.update(id, { name: args.name, prompt: args.prompt, ...(args.rule ? { rule: toolRule(args.rule, Date.now()) } : {}) }, actor));
-      }
-      case "pause": case "resume":
-        return summary(await schedules.setStatus((await owned(args.id!,actor)).id, args.action === "pause" ? "paused" : "active", undefined, actor));
-      case "delete": {
-        const id = (await owned(args.id!,actor)).id;
-        await schedules.remove(id, actor);
-        return `${id} · 状态：已删除 · 下次：无`;
-      }
+      case "create": return summary(await schedules.create({ name: args.name, prompt: args.prompt, rule: toolRule(args.rule!, Date.now()), conversation }, actor));
+      case "list": return (await schedules.listFor(conversation, actor)).map(summary).join("\n") || "没有可见的定时任务。";
+      case "update": return summary(await schedules.update((await owned(args.id!, actor)).id, { name: args.name, prompt: args.prompt, ...(args.rule ? { rule: toolRule(args.rule, Date.now()) } : {}) }, actor));
+      case "pause": case "resume": return summary(await schedules.setStatus((await owned(args.id!, actor)).id, args.action === "pause" ? "paused" : "active", undefined, actor));
+      case "delete": { const id = (await owned(args.id!, actor)).id; await schedules.remove(id, actor); return `${id} · 状态：已删除 · 下次：无`; }
       case "run_now": {
-        const id = (await owned(args.id!,actor)).id, run = await schedules.runNow(id, actor);
-        const after = (await schedules.listFor(conversation,actor)).find(schedule => schedule.id === id);
+        const id = (await owned(args.id!, actor)).id, run = await schedules.runNow(id, actor), after = (await schedules.listFor(conversation, actor)).find(s => s.id === id);
         return `${after ? summary(after) : `${id} · 状态：已删除 · 下次：无`}；本次运行：${run.status}`;
       }
     }
   }
   return defineExtension({
     name: "cs.schedule",
-    sections: conversation==="owner"?[section("schedule", async () => {
-      const active = (await directory().list(conversation)).filter(schedule => schedule.status === "active" && schedule.next_fire_at !== null);
-      if (!active.length) return undefined;
-      return "本会话的定时任务（用 schedule 工具管理）：\n" + active.map(schedule => `- ${schedule.name}：下次 ${formatBeijingTime(schedule.next_fire_at!)}（北京时间）`).join("\n");
-    })]:[],
-    tools: [defineTool({
-      name: "schedule", description: DESCRIPTIONS.schedule, parameters: scheduleParameters, replay: "unsafe",
-      execute: async (args, api, context) => {
-        try {
-          const turn = await access(api, context);
-          if (turn.kind !== "manage") throw new Error("本轮没有有效的定时管理授权；本轮请勿重试。");
-          return text(await manage(args, turn.actor));
-        } catch (error) { return text(error instanceof Error ? error.message : "定时任务操作失败", true); }
-      },
-    }), defineTool({
-      name: "schedule_control", description: DESCRIPTIONS.schedule_control, parameters: controlParameters, replay: "unsafe",
-      execute: async (args, api, context) => {
-        try {
-          const turn = await access(api, context);
-          if (turn.kind !== "control") throw new Error("schedule_control 仅限定时运行控制自己的任务；本轮请勿重试。");
-          const schedule = await directory().setStatus(turn.scheduleId, args.action === "pause" ? "paused" : "completed", args.reason, `run:${turn.fireKey}`);
-          return text(summary(schedule));
-        } catch (error) { return text(error instanceof Error ? error.message : "定时任务操作失败", true); }
-      },
-    })].map(tool => ({ ...tool, callers: ["model"] as const })),
+    sections: conversation === "owner" ? [section("schedule", async () => {
+      const active = (await directory().list(conversation)).filter(s => s.status === "active" && s.next_fire_at !== null);
+      return active.length ? "本会话的定时任务（用 schedule 工具管理）：\n" + active.map(s => `- ${s.name}：下次 ${formatBeijingTime(s.next_fire_at!)}（北京时间）`).join("\n") : undefined;
+    })] : [],
+    tools: [
+      defineTool({ name: "schedule", description: DESCRIPTIONS.schedule, parameters: scheduleParameters, replay: "unsafe", execute: async (args, api, ctx) => {
+        try { const turn = await access(api, ctx); if (turn.kind !== "manage") throw new Error("本轮没有有效的定时管理授权；本轮请勿重试。"); return text(await manage(args, turn.actor)); }
+        catch (e) { return text(e instanceof Error ? e.message : "定时任务操作失败", true); }
+      } }),
+      defineTool({ name: "schedule_control", description: DESCRIPTIONS.schedule_control, parameters: controlParameters, replay: "unsafe", execute: async (args, api, ctx) => {
+        try { const turn = await access(api, ctx); if (turn.kind !== "control") throw new Error("schedule_control 仅限定时运行控制自己的任务；本轮请勿重试。"); return text(summary(await directory().setStatus(turn.scheduleId, args.action === "pause" ? "paused" : "completed", args.reason, `run:${turn.fireKey}`))); }
+        catch (e) { return text(e instanceof Error ? e.message : "定时任务操作失败", true); }
+      } }),
+    ].map(tool => ({ ...tool, callers: ["model"] as const })),
   });
 }

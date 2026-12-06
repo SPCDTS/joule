@@ -1,0 +1,114 @@
+import type { Tool } from "@modelcontextprotocol/sdk/types.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { incomingText } from "../src/communication/service";
+import { ANDROID_CAPABILITIES, androidCapability, arcServerConfig, arcServerId, arcSpaceFromServerId, CUA_ANDROID_BASE_TOOLS, normalizeAndroidSpace, virtualCuaServer } from "../src/cua/android";
+import { DEFAULT_MCP_LIMITS, MCP_CONFIG, parseMcpConfig, toolNames } from "../src/mcp/config";
+import { compileMcpSchema, convertMcpResult, makeCatalog } from "../src/mcp/schema";
+import { boundedFetch } from "../src/mcp/transport";
+import seedFixture from "./fixtures/mcp.json";
+
+const FIXTURE_CONFIG = parseMcpConfig(seedFixture);
+
+const sampleTools: Tool[] = [
+  { name: "notion-search", description: "搜索资料", inputSchema: { type: "object", properties: { query: { type: "string" } }, required: ["query"], additionalProperties: false } },
+  { name: "notion-fetch", inputSchema: { type: "object", properties: {} } },
+  { name: "notion-create-pages", inputSchema: { type: "object", properties: { bad: { type: "string", secretKeyword: true } } } },
+  { name: "not-allowed", inputSchema: { type: "object" } },
+];
+
+afterEach(() => vi.restoreAllMocks());
+
+describe("MCP config, schema, catalog & result conversion", () => {
+  it("validates fixture config and rejects unsafe or duplicate config patches", () => {
+    expect(MCP_CONFIG.servers).toEqual([]);
+    expect(FIXTURE_CONFIG.servers[0]!.credential).toMatchObject({ kind: "oauth", registration: "cimd" });
+    expect(FIXTURE_CONFIG.limits.idleMs).toBe(600_000);
+    for (const patch of [
+      { access: { kind: "public" } },
+      { replay: "safe" },
+      { transport: { kind: "streamable-http", url: "http://localhost/mcp" } },
+      { tools: { allow: ["a", "a"] } },
+      { transport: { ...FIXTURE_CONFIG.servers[0]!.transport, headers: { Cookie: "synthetic" } } },
+    ]) {
+      expect(() => parseMcpConfig({ ...FIXTURE_CONFIG, servers: [{ ...FIXTURE_CONFIG.servers[0], ...patch }] })).toThrow("mcp_config_invalid");
+    }
+    for (const credential of [{ kind: "none" }, { kind: "managed", accountId: "test", revision: "1" }]) {
+      expect(parseMcpConfig({ ...FIXTURE_CONFIG, servers: [{ ...FIXTURE_CONFIG.servers[0], credential }] }).servers).toHaveLength(1);
+    }
+  });
+
+  it("compiles strict schemas, handles $defs/$ref & x-mcp-header, and hashes contracts", () => {
+    const compiled = compileMcpSchema({
+      type: "object", $schema: "dialect", $defs: { n: { type: "number", exclusiveMinimum: 1, exclusiveMaximum: 4 } },
+      properties: { count: { $ref: "#/$defs/n" }, owner: { type: "string", minLength: 1, "x-mcp-header": "owner" }, title: { const: { $schema: "business-data" } } },
+      required: ["count", "owner"], additionalProperties: false,
+    }, DEFAULT_MCP_LIMITS);
+    expect(compiled.schema).not.toHaveProperty("$schema");
+    expect(compiled.check({ count: 2, owner: "gh", title: { $schema: "business-data" } })).toBe(true);
+    expect(compiled.check({ count: 1, owner: "gh" })).toBe(false);
+
+    for (const bad of [{ $id: "id" }, { properties: { x: { $ref: "https://outside.test/s" } } }, { properties: { x: { $ref: "#" } } }, { properties: { x: { pattern: "[" } } }]) {
+      expect(() => compileMcpSchema({ type: "object", ...bad }, DEFAULT_MCP_LIMITS)).toThrow();
+    }
+
+    const server = FIXTURE_CONFIG.servers[0]!, first = makeCatalog(server, sampleTools, DEFAULT_MCP_LIMITS);
+    expect(first.revision.tools.map(t => t.name)).toEqual(["notion-fetch", "notion-search"]);
+    expect(first.rejectedTools).toEqual([{ name: "notion-create-pages", reason: "unknown_keyword" }]);
+    const native = toolNames(first.revision, first.revision.tools[1]!).nativeName;
+    expect(native).toMatch(/^mcp_notion_notion_search_[a-f0-9]{12}$/);
+    const descChanged = makeCatalog(server, [{ ...sampleTools[0]!, description: "changed" }], DEFAULT_MCP_LIMITS);
+    expect(toolNames(descChanged.revision, descChanged.revision.tools[0]!).nativeName).toBe(native);
+
+    const converted = convertMcpResult({ content: [{ type: "text", text: "中".repeat(9000) }], isError: true }, undefined, DEFAULT_MCP_LIMITS);
+    expect(converted.isError).toBe(true);
+    expect(converted.output?.[0]?.type === "text" && converted.output[0].text.length).toBeLessThanOrEqual(8000);
+    const outSchema = compileMcpSchema({ type: "object", properties: { ok: { type: "boolean" } }, required: ["ok"] }, DEFAULT_MCP_LIMITS);
+    expect(convertMcpResult({ content: [], structuredContent: { ok: true } }, outSchema, DEFAULT_MCP_LIMITS).structuredOutput).toEqual({ ok: true });
+    expect(convertMcpResult({ content: [], structuredContent: { ok: 1 } }, outSchema, DEFAULT_MCP_LIMITS).isError).toBe(true);
+
+    const childText = incomingText({ id: "agent:" + "a".repeat(64), from: "sub:owner:11111111-1111-4111-8111-111111111111", to: "owner", text: "进展", files: [] }, []);
+    expect(childText).toContain("继承同一任务租约");
+  });
+});
+
+describe("MCP HTTP boundaries", () => {
+  const endpoint = new URL("https://mcp.example.test/mcp");
+  it("retries 401 once with fresh bearer, rejects redirects/cross-origin, and bounds SSE/JSON bytes", async () => {
+    const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async (_u, init) => {
+      return new Headers(init?.headers).get("authorization") === "Bearer old" ? new Response(null, { status: 401 }) : Response.json({ ok: true });
+    });
+    const rejected = vi.fn(async () => "new"), authRequired = vi.fn(async (): Promise<never> => { throw new Error("auth_required"); });
+    const send = boundedFetch(endpoint, 1000, () => {}, { accessToken: async () => "old", rejected, authRequired });
+    expect((await send(endpoint.href, { method: "POST", body: "b" })).status).toBe(200);
+    expect(rejected).toHaveBeenCalledTimes(1);
+    spy.mockResolvedValue(new Response(null, { status: 401 }));
+    await expect(send(endpoint.href, { method: "GET" })).rejects.toThrow("auth_required");
+
+    const fail = vi.fn();
+    const bounded = boundedFetch(endpoint, 32, fail);
+    await expect(bounded("https://other.example.test/mcp")).rejects.toThrow("来源变化");
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response(null, { status: 302, headers: { Location: endpoint.href } }));
+    await expect(bounded(endpoint.href, { headers: { Cookie: "c" } })).rejects.toThrow("重定向");
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response("x".repeat(33), { headers: { "content-type": "application/json" } }));
+    await expect((await bounded(endpoint.href)).text()).rejects.toThrow("超出限额");
+  });
+});
+
+describe("Cua Android pure helpers", () => {
+  it("classifies ARC tools, validates space IDs & URLs, and builds token/OAuth configs", () => {
+    expect(ANDROID_CAPABILITIES).toEqual(["screen", "interaction", "sensitive"]);
+    expect(androidCapability("android_get_screen_state")).toBe("screen");
+    expect(androidCapability("android_tap")).toBe("interaction");
+    expect(androidCapability("android_open_app")).toBe("sensitive");
+    expect(androidCapability("android_download_from_url")).toBeUndefined();
+    expect(normalizeAndroidSpace("Phone-1")).toBe("android:phone-1");
+    expect(normalizeAndroidSpace("-bad")).toBeUndefined();
+    expect(arcSpaceFromServerId(arcServerId("android:phone-1"))).toBe("android:phone-1");
+
+    expect(() => arcServerConfig({ space: "android:phone-1", url: "https://127.0.0.1/mcp", auth: "token", enabled: true, revision: "r1" }, "https://agent.example.test")).toThrow("mcp_setup:invalid");
+    const oauthCfg = arcServerConfig({ space: "android:phone-2", url: "https://phone2.example.test/mcp", auth: "oauth", scope: "mcp:tools", enabled: true, revision: "r2" }, "https://agent.example.test");
+    expect(oauthCfg.credential).toMatchObject({ kind: "oauth", registration: "cimd", clientMetadataUrl: "https://agent.example.test/oauth/client-metadata.json" });
+    expect(CUA_ANDROID_BASE_TOOLS.map(t => t.name)).toEqual(["list_spaces", "list_tools", "call_tool"]);
+    expect(virtualCuaServer("android", "https://agent.example.test").tools.readOnly).toEqual(["list_spaces", "list_tools"]);
+  });
+});

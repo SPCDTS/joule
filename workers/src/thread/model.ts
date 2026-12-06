@@ -1,17 +1,29 @@
-import type { Target, TurnKind } from '../policy';
+import type { SqliteDatabase } from "@earendil-works/chord/sqlite";
+import type { Target, TurnKind } from "../policy";
 
 export type InboundRow = {
-  agent_from?: string | null; agent_hash?: string | null; agent_files?: string | null; agent_authority?: string | null; mission_id?: string | null;
+  agent_from?: string | null; agent_hash?: string | null; agent_files?: string | null; agent_authority?: string | null;
+  mission_id?: string | null; workspace_epoch?: string | null; revoked?: number | null;
   message_id: string; platform_message_id: string; user_id: string; self_id: string; text: string; received_at: number; admitted_at?: number | null;
   status: "queued" | "done" | "failed"; chat_kind: "private" | "group"; chat_id: string; nickname: string;
-  persona_text: string | null; session_generation: number; reply_channel: "qq" | "web"; scope_name: string; turn_id: string | null; when_busy: "steer" | "followUp" | null; kind: TurnKind;
-  turn_context?: string | null;
+  persona_text: string | null; session_generation: number; reply_channel: "qq" | "web"; scope_name: string; turn_id: string | null;
+  when_busy: "steer" | "followUp" | null; kind: TurnKind; turn_context?: string | null;
 };
+export type TurnResult = { status: "done" | "failed" };
+export type ToolProfile = "chat" | "event" | "web" | "agent" | "private_schedule";
+export const AGENT_WAKE = "agent_wake", RUNTIME_WAKE = "runtime_wake", RECOVERY_MS = 65_000;
+export const isWeb = (row: InboundRow) => row.reply_channel === "web", isWebAdmin = (row: InboundRow) => isWeb(row) && row.user_id === "admin:web";
+export const profileOf = (row: InboundRow): ToolProfile => row.kind === "agent" ? "agent" : isWeb(row) ? "web" : row.kind === "event" ? "event" : row.kind === "schedule" && row.chat_kind === "private" ? "private_schedule" : "chat";
+export const targetOf = (row: InboundRow): Target => row.chat_kind === "group" ? { kind: "group", groupId: row.chat_id } : { kind: "private", userId: row.chat_id };
+const LEGACY_PROJECTION_TABLES = ["messages", "inbound", "outbox", "web_outputs", "events", "subagents", "memories", "profile", "extract_queue", "summaries", "mcp_access", "mcp_approvals", "mcp_catalog", "pi_entries", "pi_submissions", "meta"];
 
-// 档位绑定本轮来源，不能让事件或网页回合继承其他回合的工具权限。
-export type ToolProfile = 'chat' | 'event' | 'web' | 'agent' | 'private_schedule';
-export const isWeb = (row: InboundRow) => row.reply_channel === 'web';
-export const isWebAdmin = (row: InboundRow) => isWeb(row) && row.user_id === 'admin:web';
-export const profileOf = (row: InboundRow): ToolProfile => row.kind === 'agent' ? 'agent' : isWeb(row) ? 'web' : row.kind === 'event' ? 'event' :
-  row.kind === 'schedule' && row.chat_kind === 'private' ? 'private_schedule' : 'chat';
-export const targetOf = (row: InboundRow): Target => row.chat_kind === 'group' ? { kind: 'group', groupId: row.chat_id } : { kind: 'private', userId: row.chat_id };
+/** 幂等清理旧版 CDC 投影触发器与元数据表；必须先删触发器再删表。 */
+export async function dropLegacyProjections(db: Pick<SqliteDatabase, "all" | "get" | "exec">): Promise<void> {
+  const tables = new Set<string>(LEGACY_PROJECTION_TABLES);
+  if (await db.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='admin_projection_tables'")) {
+    for (const row of await db.all<{ name: string }>("SELECT name FROM admin_projection_tables")) if (/^[a-z_]+$/.test(row.name)) tables.add(row.name);
+  }
+  const stmts = [...tables].flatMap(n => ["insert", "update", "delete"].map(a => `DROP TRIGGER IF EXISTS admin_projection_${n}_${a};`));
+  stmts.push("DROP TABLE IF EXISTS admin_projection_tables;", "DROP TABLE IF EXISTS admin_projection_changes;");
+  await db.exec(stmts.join("\n"));
+}

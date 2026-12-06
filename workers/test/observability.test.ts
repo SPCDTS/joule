@@ -1,0 +1,277 @@
+import { abortAllDurableObjects, env, reset, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { createAssistantMessageEventStream, type AssistantMessage, type StreamOptions } from "@earendil-works/pi-ai";
+import { createModels } from "@earendil-works/pi-ai/models";
+import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai/providers/faux";
+import tailConsumer from "../tail-consumer/src/index";
+import { classifyError, logDiag, resetDiagRateLimiterForTest, type DiagRecord } from "../src/shared/diagnostics";
+import { RequestsDO } from "../src/requests/do";
+import { captureModels, snapshot, withTraceInput } from "../src/requests/capture";
+import type { RequestDetail, RequestQuery, ToolTrace } from "../src/requests/types";
+import worker from "../src/index";
+import { TOKEN } from "./helpers";
+
+const adminReq = (method: string, path: string, token: string | null = TOKEN) =>
+  worker.fetch(new Request(`https://test${path}`, { method, headers: token === null ? {} : { Authorization: `Bearer ${token}` } }), { ...env, ADMIN_TOKEN: TOKEN });
+
+afterEach(async () => {
+  await reset();
+  await abortAllDurableObjects();
+  resetDiagRateLimiterForTest();
+  vi.restoreAllMocks();
+});
+
+const query = (): RequestQuery => ({ since: Date.now() - 86_400_000, until: Date.now() + 60_000, limit: 40 });
+const makeDetail = (id: string, at = Date.now(), text = "你好"): RequestDetail => ({
+  request: {
+    id, startedAt: at, endedAt: at + 10, thread: "owner", actor: "thread", purpose: "conversation",
+    provider: "faux", model: "test", status: "done", inputTokens: 14, outputTokens: 3, cacheRead: 5,
+    cacheWrite: 2, reasoningTokens: 2, durationMs: 10, contextWindow: 1000,
+    binding: { turnId: `turn:${id}`, inputId: `web:${id}`, generation: 0 },
+  },
+  context: snapshot({ messages: [{ role: "user", content: text, timestamp: at }] }),
+});
+const makeTool = (id: string, turnId: string, overrides: Partial<ToolTrace> = {}): ToolTrace => ({
+  id, thread: "owner", actor: "thread", binding: { turnId, inputId: "web:1", generation: 0 },
+  callId: `call-${id}`, name: "read", startedAt: Date.now(), endedAt: null, status: "running",
+  arguments: { text: "{}", chars: 2, truncated: false }, ...overrides,
+});
+
+describe("observability, requests ledger, diagnostics and tail worker", () => {
+  it("drops all 12 legacy retention triggers/tables, degrades snapshot_blobs hash refs gracefully, and handles alarm retention", async () => {
+    const store = env.REQUESTS.getByName("main");
+    const legacyTriggers = [
+      "request_count_insert", "request_count_delete", "detail_bytes_insert", "detail_bytes_update",
+      "detail_bytes_delete", "tool_bytes_insert", "tool_bytes_update", "tool_bytes_delete",
+      "blob_bytes_insert", "blob_bytes_update", "blob_bytes_delete", "detail_refs_delete",
+    ];
+    const now = Date.now();
+    await runInDurableObject(store, async (_i, state) => {
+      const sql = state.storage.sql;
+      sql.exec(`DROP TABLE IF EXISTS requests; DROP TABLE IF EXISTS request_details;
+        CREATE TABLE requests (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL, started INTEGER NOT NULL, thread TEXT NOT NULL, model TEXT NOT NULL, purpose TEXT NOT NULL, status TEXT NOT NULL, input_tokens INTEGER, output_tokens INTEGER, cache_read INTEGER, duration INTEGER, record TEXT NOT NULL);
+        CREATE TABLE request_details (id TEXT PRIMARY KEY, started INTEGER NOT NULL, bytes INTEGER NOT NULL, payload TEXT NOT NULL);
+        CREATE TABLE request_retention (id INTEGER PRIMARY KEY);
+        CREATE TABLE snapshot_blobs (hash TEXT PRIMARY KEY, bytes INTEGER, body TEXT);
+        CREATE TABLE request_blob_refs (request_id TEXT, hash TEXT);`);
+      for (const trig of legacyTriggers) sql.exec(`CREATE TRIGGER ${trig} AFTER INSERT ON requests BEGIN SELECT 1; END`);
+      const rec = JSON.stringify({ ...makeDetail("blob-row", now).request, id: "blob-row" });
+      sql.exec("INSERT INTO requests(id,started,thread,model,purpose,status,record) VALUES('blob-row',?,'owner','faux/test','conversation','done',?)", now, rec);
+      sql.exec("INSERT INTO request_details(id,started,bytes,payload) VALUES('blob-row',?,64,?)", now, JSON.stringify({
+        context: { system: { blob: "b".repeat(64), chars: 10, truncated: false }, messages: [], tools: [], messageCount: 0, toolCount: 0, omittedMessages: 0, chars: { system: 10, messages: 0, tools: 0 }, truncated: false },
+      }));
+      new RequestsDO(state, env);
+    });
+    expect(await store.requestSnapshot("blob-row")).toMatchObject({ detailAvailable: false, context: undefined });
+    expect(await store.detail("blob-row")).toMatchObject({ detailAvailable: false, context: undefined });
+
+    await store.record({ ...makeDetail("updated", now), request: { ...makeDetail("updated", now).request, status: "running" } });
+    await store.record(makeDetail("updated", now, "更新后正文"));
+    await store.recordBatch([
+      makeTool("t-upd", "turn:updated"),
+      makeTool("t-upd", "turn:updated", { status: "done", endedAt: now + 5, result: { text: "完成", chars: 2, truncated: false } }),
+    ]);
+    await store.record(makeDetail("expired", now));
+    await store.record({ ...makeDetail("stale", now - 2 * 3600_000), request: { ...makeDetail("stale", now - 2 * 3600_000).request, status: "running", endedAt: null } });
+    await runInDurableObject(store, async (_i, state) => {
+      const triggers = state.storage.sql.exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type='trigger'").toArray().map(r => r.name);
+      for (const trig of legacyTriggers) expect(triggers).not.toContain(trig);
+      const cols = state.storage.sql.exec<{ name: string }>("PRAGMA table_info(requests)").toArray().map(r => r.name);
+      expect(cols).toEqual(expect.arrayContaining(["turn_id", "ttft_ms", "reasoning_tokens", "cost_usd"]));
+      state.storage.sql.exec("UPDATE requests SET started=? WHERE id='expired'", now - 31 * 86_400_000);
+      state.storage.sql.exec("UPDATE request_details SET started=? WHERE id='updated'", now - 8 * 86_400_000);
+      await state.storage.setAlarm(now + 60_000);
+    });
+    expect(await runDurableObjectAlarm(store)).toBe(true);
+    expect(await store.detail("expired")).toBeUndefined();
+    expect((await store.detail("stale"))?.request.status).toBe("interrupted");
+    expect((await store.detail("updated"))?.detailAvailable).toBe(false);
+    const upd = await store.toolDetail("t-upd");
+    expect(upd && "result" in upd ? (upd.result as { text?: string })?.text : undefined).toBe("完成");
+
+    // Orphaned non-main RequestsDO (`view:*` / `pi-trace:*`) wipes storage on alarm
+    const orphan = env.REQUESTS.getByName("view:thread:owner");
+    await runInDurableObject(orphan, async (_i, state) => {
+      await state.storage.put("legacy", "stale");
+      await state.storage.setAlarm(Date.now() + 60_000);
+    });
+    expect(await runDurableObjectAlarm(orphan)).toBe(true);
+    await runInDurableObject(orphan, async (_i, state) => {
+      expect(await state.storage.get("legacy")).toBeUndefined();
+      expect(await state.storage.getAlarm()).toBeNull();
+    });
+  });
+
+  it("evicts oldest payloads over 20000 requests and 64MiB detail budget, and settles running tools", async () => {
+    const store = env.REQUESTS.getByName("main"), now = Date.now(), seed = makeDetail("seed", now - 1000);
+    await store.record(seed);
+    const bigText = "x".repeat(260_000);
+    const bigPayload = JSON.stringify({
+      context: {
+        system: { text: bigText, chars: bigText.length, truncated: false },
+        messages: [], tools: [], messageCount: 0, toolCount: 0, omittedMessages: 0,
+        chars: { system: bigText.length, messages: 0, tools: 0 }, truncated: false,
+      },
+    });
+    const bigBytes = new TextEncoder().encode(bigPayload).byteLength;
+    await runInDurableObject(store, (_i, state) => {
+      const sql = state.storage.sql;
+      sql.exec("DELETE FROM requests"); sql.exec("DELETE FROM request_details");
+      sql.exec(`WITH RECURSIVE n(v) AS (SELECT 1 UNION ALL SELECT v+1 FROM n WHERE v<20000)
+        INSERT INTO requests(id,started,thread,model,purpose,status,record)
+        SELECT 'seed:'||v,?,'owner','faux/test','conversation','done',json_set(?,'$.id','seed:'||v) FROM n`, now - 1000, JSON.stringify(seed.request));
+      sql.exec("INSERT INTO request_details(id,started,bytes,payload) SELECT id,started,?,? FROM requests ORDER BY seq LIMIT 280", bigBytes, bigPayload);
+    });
+    const newest = makeDetail("newest", now, "y".repeat(600_000));
+    await store.record(newest);
+    await runInDurableObject(store, async (_i, state) => {
+      await state.storage.setAlarm(Date.now() + 60_000);
+    });
+    expect(await runDurableObjectAlarm(store)).toBe(true);
+    expect(await store.detail("seed:1")).toBeUndefined();
+    expect((await store.detail("seed:10"))?.detailAvailable).toBe(false);
+    expect((await store.detail("newest"))?.detailAvailable).toBe(true);
+    expect((await store.healthSummary()).detailBytes).toBeLessThanOrEqual(64 * 1024 * 1024);
+
+    // settleRunningTools transitions only matching actor/turn running tools
+    await store.recordBatch([
+      makeTool("t-a", "turn:x"),
+      makeTool("t-b", "turn:x", { actor: "subagent:1" }),
+    ]);
+    expect(await store.settleRunningTools("owner", "thread", "turn:x", "interrupted")).toBe(1);
+    expect((await store.toolDetail("t-a"))?.status).toBe("interrupted");
+    expect((await store.toolDetail("t-b"))?.status).toBe("running");
+  });
+
+  it("captures stream/complete usage once, records update_steps progress, distinguishes 0 vs null on failure, and redacts secrets", async () => {
+    const faux = fauxProvider({ models: [{ id: "test" }] }), base = createModels();
+    const message = {
+      ...fauxAssistantMessage("ok"),
+      usage: { input: 7, output: 3, cacheRead: 5, cacheWrite: 2, reasoning: 2, totalTokens: 17, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+    };
+    const searchFlags: boolean[] = [];
+    const make = (_m: unknown, _c: unknown, options?: StreamOptions & { agentWebSearch?: boolean }) => {
+      searchFlags.push(!!options?.agentWebSearch);
+      const stream = createAssistantMessageEventStream();
+      stream.push({ type: "start", partial: message }); stream.push({ type: "done", reason: "stop", message });
+      return stream;
+    };
+    base.setProvider({ ...faux.provider, stream: make, streamSimple: make });
+    const pending: Promise<unknown>[] = [];
+    const models = withTraceInput("web:req-1", () =>
+      captureModels(base, env, { waitUntil: p => { pending.push(p); } }, { thread: "owner", actor: "thread", purpose: "conversation" }, () => ({ turnId: "turn:1", inputId: "web:req-1", generation: 0 })),
+    );
+    const inputCtx = { messages: [{ role: "user" as const, content: "Authorization: Bearer never-store-this", timestamp: Date.now() }] };
+    const s = models.streamSimple(faux.models[0], inputCtx);
+    for await (const _e of s) {}
+    await s.result();
+    await models.complete(faux.models[0], inputCtx);
+    await models.completeSimple(faux.models[0], inputCtx);
+    await Promise.all(pending);
+
+    const store = env.REQUESTS.getByName("main");
+    const page = await store.list(query());
+    expect(searchFlags).toEqual([true, true, false]);
+    expect(page.requests).toHaveLength(3);
+    expect(page.requests.filter(r => r.purpose === "compaction")).toHaveLength(1);
+    const reqDetail = await store.detail(page.requests[0]!.id);
+    expect(JSON.stringify(reqDetail)).not.toContain("never-store-this");
+
+    // Admin requests & tools routes + update_steps turnProgress
+    await store.recordBatch([
+      makeTool("t-steps", "turn:1", { name: "update_steps", status: "done", steps: [{ title: "查日志", status: "done" }, { title: "修复", status: "in_progress" }] }),
+    ]);
+    await store.recordTurnTiming({
+      thread: "owner", turnId: "turn:1", inputId: "web:1", kind: "message", origin: "web", status: "done",
+      receivedAt: Date.now() - 1000, admittedAt: Date.now() - 950, queueWaitMs: 50, firstDeliveredAt: Date.now() - 200, deliveryWaitMs: 0, endedAt: Date.now() - 100, totalMs: 900,
+    });
+    expect(await store.turnProgress("owner", ["turn:1"])).toEqual([
+      { turnId: "turn:1", active: false, steps: [{ title: "查日志", status: "done" }, { title: "修复", status: "in_progress" }] },
+    ]);
+    expect((await store.recentTurns("owner", 5))[0]?.turnId).toBe("turn:1");
+
+    expect((await adminReq("GET", `/admin/requests/${page.requests[0]!.id}`)).status).toBe(200);
+    expect((await adminReq("GET", "/admin/tools/t-steps")).status).toBe(404); // route matches UUID tool ids only
+    const uuidToolId = crypto.randomUUID();
+    await store.recordBatch([makeTool(uuidToolId, "turn:1", { status: "done", result: { text: "ok", chars: 2, truncated: false } })]);
+    expect((await adminReq("GET", `/admin/tools/${uuidToolId}`)).status).toBe(200);
+    const usageRes = await adminReq("GET", "/admin/usage");
+    expect(usageRes.status).toBe(200);
+    expect((await usageRes.json<{ summary: { requests: number } }>()).summary.requests).toBe(3);
+
+    // Failure with provider-reported zero vs missing usage + HTML error sanitization + Set-Cookie stripped
+    let reported = false;
+    const errProvider = fauxProvider({ models: [{ id: "err" }] });
+    const makeErr = (_m: unknown, _c: unknown, opts?: StreamOptions) => {
+      const stream = createAssistantMessageEventStream();
+      const errMsg: AssistantMessage = fauxAssistantMessage("", { stopReason: "error", errorMessage: "<html><body><h1>Request blocked</h1><p>Contact support.</p></body></html>" });
+      void (async () => {
+        await opts?.onResponse?.({ status: 403, headers: { "content-type": "text/html", "set-cookie": "never-cookie" } }, errProvider.models[0]);
+        if (reported) await opts?.onProviderStreamEvent?.({ usage: { prompt_tokens: 0, completion_tokens: 0, prompt_tokens_details: { cached_tokens: 0 } } }, errProvider.models[0]);
+        stream.push({ type: "error", reason: "error", error: errMsg });
+      })();
+      return stream;
+    };
+    base.setProvider({ ...errProvider.provider, stream: makeErr, streamSimple: makeErr });
+    await models.complete(errProvider.models[0], { messages: [] });
+    reported = true;
+    await models.completeSimple(errProvider.models[0], { messages: [] });
+    await Promise.all(pending);
+    const errRows = (await store.list({ ...query(), status: "error" })).requests;
+    expect(errRows.map(r => r.inputTokens)).toEqual([0, null]);
+    expect(errRows[0]!.error).toBe("HTTP 403 · Request blocked\nContact support.");
+    expect(JSON.stringify(errRows)).not.toContain("never-cookie");
+  });
+
+  it("enforces diagnostics redaction, rate limits, error/warn ring caps, /admin/logs filtering, and tail consumer limits", async () => {
+    expect(classifyError(new DOMException("timed out", "TimeoutError"))).toEqual({ errorName: "TimeoutError", code: "timeout" });
+    expect(JSON.stringify(classifyError(new Error("Bearer sk-proj-1234567890abcdefghij")))).not.toContain("sk-proj");
+    const longJwt = "eyJhbGciOiJIUzI1NiJ9." + "a".repeat(150) + ".c2lnbmF0dXJlX3BhcnRfdGhhdF9pc19iZXlvbmRfMTYw";
+    expect(logDiag(undefined, undefined, { event: "jwt_check", detail: { token: longJwt, status: 503 } }).detail).toEqual({ token: "[redacted]", status: 503 });
+
+    const store = env.REQUESTS.getByName("main");
+    await runInDurableObject(store, (_i, state) => {
+      state.storage.sql.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<=1504)
+        INSERT INTO ops_logs(at,level,event,thread,turn_id,code,record)
+        SELECT 2000+i,'error','bulk_error','group:200000001',NULL,'bulk_err',json_object('at',2000+i,'level','error','event','bulk_error','subsystem','worker','code','bulk_err','fingerprint','11111111') FROM n`);
+      state.storage.sql.exec(`WITH RECURSIVE w(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM w WHERE i<=595)
+        INSERT INTO ops_logs(at,level,event,thread,turn_id,code,record)
+        SELECT 4000+i,'warn','bulk_warn','group:200000001',NULL,'bulk_warn',json_object('at',4000+i,'level','warn','event','bulk_warn','subsystem','sandbox','code','bulk_warn','fingerprint','22222222') FROM w`);
+    });
+    await store.recordDiag({ at: 6000, level: "error", event: "mcp_refresh_failed", subsystem: "mcp", thread: "owner", code: "timeout", fingerprint: "44444444" });
+    await store.recordDiagBatch([{ at: 7000, level: "warn", event: "warn_flood", subsystem: "bridge", code: "flood", fingerprint: "55555555" }]);
+    const counts = await runInDurableObject(store, (_i, state) =>
+      state.storage.sql.exec<{ level: string; n: number }>("SELECT level, COUNT(*) AS n FROM ops_logs GROUP BY level ORDER BY level").toArray());
+    expect(counts).toEqual([{ level: "error", n: 1500 }, { level: "warn", n: 500 }]);
+
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const err = new Error("opaque"); err.stack = "Error: opaque\n    at SandboxDO.alarm (file:///repo/workers/src/sandbox/do.ts:110:7)";
+    for (let i = 0; i < 8; i++) logDiag(undefined, undefined, { level: "warn", event: "noisy", thread: "owner", at: 1_700_000_000_000 + i * 1000, error: err });
+    expect(warnSpy).toHaveBeenCalledTimes(5);
+    expect(logDiag(undefined, undefined, { level: "warn", event: "noisy", thread: "owner", at: 1_700_000_061_000, error: err }).suppressedCount).toBe(3);
+
+    const logRes = await adminReq("GET", "/admin/logs?thread=owner&level=error&subsystem=mcp&code=timeout&limit=5");
+    expect(logRes.status).toBe(200);
+    expect((await logRes.json<{ logs: DiagRecord[] }>()).logs).toHaveLength(1);
+    expect((await adminReq("GET", "/admin/logs?level=debug")).status).toBe(400);
+    expect((await worker.fetch(new Request("https://test/admin/logs"), { ...env, ADMIN_TOKEN: TOKEN })).status).toBe(401);
+
+    // Tail consumer skips normal disconnects/consumedEvents and caps at 20 per batch
+    const tailPending: Promise<unknown>[] = [];
+    const ctx = { waitUntil: (p: Promise<unknown>) => { tailPending.push(p); }, passThroughOnException: () => {}, props: {} } as unknown as ExecutionContext;
+    await tailConsumer.tail?.([
+      { outcome: "ok", exceptions: [], logs: [], eventTimestamp: 2000, scriptName: "cs-agent", event: null } as unknown as TraceItem,
+      { outcome: "responseStreamDisconnected", exceptions: [], logs: [], eventTimestamp: 2000, scriptName: "cs-agent", event: null } as unknown as TraceItem,
+      { outcome: "exception", exceptions: [], logs: [], eventTimestamp: 2000, scriptName: "cs-agent", event: { consumedEvents: [] } } as unknown as TraceItem,
+      ...Array.from({ length: 25 }, (_, i) => ({
+        outcome: "exceededCpu", exceptions: [{ name: "Error", message: "sensitive", timestamp: 2001 + i }],
+        logs: [], eventTimestamp: 2001 + i, scriptName: "cs-agent", scriptVersion: { id: "v-test" },
+        event: { request: { url: `https://example.com/hook/${i}?token=secret` } },
+      } as unknown as TraceItem)),
+    ], env, ctx);
+    await Promise.all(tailPending);
+    const tailLogs = (await store.queryLogs({ event: "platform_invocation_failed", limit: 50 })).logs;
+    expect(tailLogs).toHaveLength(20);
+    expect(JSON.stringify(tailLogs[0])).not.toContain("token=secret");
+  });
+});

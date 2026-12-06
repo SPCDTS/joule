@@ -1,0 +1,114 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { ADMIN_PAGE_HTML } from "../src/admin/app.generated.ts";
+import { bundleModule, mountDom } from "./browser-harness.mjs";
+
+test("usage 视图加载统计、图表、请求列表并打开请求与工具详情弹窗", async () => {
+  const { document, click, settle } = mountDom(ADMIN_PAGE_HTML, { token: "synthetic-admin-test" });
+  const calls = [];
+  globalThis.fetch = async (path, opts) => {
+    calls.push([opts?.method ?? "GET", String(path)]);
+    if (String(path).startsWith("/admin/usage")) {
+      return Response.json({
+        summary: { requests: 2, failed: 0, running: 0, measured: 2, inputTokens: 1000, outputTokens: 250, reasoningTokens: 40, cacheRead: 200, cacheInputTokens: 1000, cacheMeasured: 2, costUsd: 0.012, doneCount: 2, avgDuration: 500, avgTtft: 120, avgFirstEvent: 120, durationP50: 450, durationP95: 550 },
+        series: [{ at: Date.now() - 3600_000, requests: 2, inputTokens: 1000, outputTokens: 250 }],
+        models: [{ model: "faux/test", requests: 2, inputTokens: 1000, outputTokens: 250, costUsd: 0.012 }],
+        choices: ["faux/test"], bucket: 3600_000, retainedSince: Date.now() - 3600_000,
+        retention: { metadataDays: 30, detailsDays: 7, maxRequests: 20000, maxDetailBytes: 64 * 1024 * 1024 },
+      });
+    }
+    if (String(path).startsWith("/admin/requests?")) {
+      return Response.json({ requests: [{ id: "req-1", thread: "owner", actor: "thread", purpose: "conversation", startedAt: Date.now(), endedAt: Date.now(), provider: "faux", model: "test", status: "done", inputTokens: 1000, outputTokens: 250, cacheRead: 200, cacheWrite: 0, reasoningTokens: 40, durationMs: 500, contextWindow: 8192, detailAvailable: true }] });
+    }
+    if (String(path) === "/admin/requests/req-1") {
+      return Response.json({
+        request: { id: "req-1", thread: "owner", actor: "thread", purpose: "conversation", startedAt: Date.now(), endedAt: Date.now(), provider: "faux", model: "test", status: "done", inputTokens: 1000, outputTokens: 250, cacheRead: 200, cacheWrite: 0, reasoningTokens: 40, durationMs: 500, contextWindow: 8192, toolCalls: [{ id: "tc-1", name: "codemode" }] },
+        context: { system: { text: "sys", chars: 3, truncated: false }, messages: [{ role: "user", text: "hi", chars: 2, truncated: false }], tools: [{ name: "codemode", text: "{}", chars: 2, truncated: false }], messageCount: 1, toolCount: 1, omittedMessages: 0, chars: { system: 3, messages: 2, tools: 2 }, truncated: false },
+        response: { text: "完成", chars: 2, truncated: false }, detailAvailable: true,
+      });
+    }
+    if (String(path) === "/admin/tools/tool-1") {
+      return Response.json({
+        id: "tool-1", thread: "owner", binding: { turnId: "turn:1", inputId: "web:1", generation: 0 }, callId: "tc-1", name: "codemode",
+        startedAt: Date.now(), endedAt: Date.now(), status: "done", detailAvailable: true,
+        arguments: { text: JSON.stringify({ code: "return 42;" }), chars: 20, truncated: false },
+        result: { text: JSON.stringify({ ok: true }), chars: 11, truncated: false },
+      });
+    }
+    throw new Error("unexpected " + path);
+  };
+
+  const usage = await bundleModule("browser/usage.ts");
+  usage.initUsage();
+  await usage.loadUsage();
+  await settle();
+  assert.equal(document.getElementById("metric-requests").textContent, "2");
+  assert.match(document.getElementById("requests-list").textContent, /faux\/test/);
+  assert.ok(document.getElementById("token-chart").querySelectorAll("rect").length > 0);
+
+  await usage.openRequest("req-1");
+  assert.equal(document.getElementById("request-detail").open, true);
+  assert.match(document.getElementById("detail-body").textContent, /系统提示/);
+
+  await usage.openTool("tool-1");
+  assert.match(document.getElementById("detail-body").textContent, /return 42;/);
+  assert.ok(calls.some(([, p]) => p.startsWith("/admin/requests?")));
+});
+
+test("chat 与 chat-navigation 渲染对话、步骤进度、子会话历史及导航树", async () => {
+  const { document, click, settle } = mountDom(ADMIN_PAGE_HTML, { token: "synthetic-admin-test" });
+  const requests = [];
+  globalThis.fetch = async (path, opts) => {
+    requests.push([opts?.method ?? "GET", String(path)]);
+    if (String(path).startsWith("/admin/threads/owner/chat")) {
+      return Response.json({
+        messages: [
+          { id: "qq:1", role: "user", source: "qq", name: "成员", text: "[image] 你好", at: 1700000000000, status: "done", turnId: "turn:1", assets: [] },
+          { id: "web-out:1", role: "assistant", source: "web", name: "助手", text: "收到 **结果**\n\n- 第一条", at: 1700000001000, status: null, turnId: "turn:1", assets: [] },
+          { id: "internal:a", role: "user", source: "github", name: "GitHub", text: "[外部事件] github · 事件 1 件 · 10-27 16:20（北京时间）\n1. ref=https://github.com/SPCDTS/cs_agent/pull/1 · 主题：SPCDTS/cs_agent: PR · 10-27 16:20\n   merged", at: 1700000002000, status: "done", turnId: null, assets: [] },
+        ],
+        queued: 0, active: 0, limit: 100, revision: 0, delta: false, syncedAt: Date.now(),
+      });
+    }
+    if (String(path).startsWith("/admin/threads/owner/progress")) {
+      return Response.json([{ turnId: "turn:1", active: false, steps: [{ title: "检查状态", status: "done" }] }]);
+    }
+    if (String(path) === "/admin/threads/group%3Atest/subagents") {
+      return Response.json([{ id: "11111111-1111-4111-8111-111111111111", task: "子任务", summary: "排查日志", status: "done", createdAt: Date.now() - 1000, lastActiveAt: Date.now() }]);
+    }
+    if (String(path).startsWith("/admin/subagents/")) {
+      return Response.json({ entries: [{ id: 1, kind: "pi.user", reset: false, messages: [{ role: "user", text: "核查上下文" }, { role: "assistant", text: "已确认正常" }] }], status: "done", summary: "排查日志", syncedAt: Date.now() });
+    }
+    throw new Error("unexpected " + path);
+  };
+
+  const { state, cs, chat, nav } = await bundleModule({
+    contents: 'export { state, cs } from "./browser/state"; export * as chat from "./browser/chat"; export * as nav from "./browser/chat-navigation";',
+  });
+  state.overview = { threads: [{ key: "owner", name: "主人会话", kind: "owner", stats: {} }, { key: "group:test", name: "测试群", kind: "group", stats: {} }], commit: "abc", bridge: { connected: true, selfId: "1", ignored: 0 }, model: { provider: "faux", id: "test" }, sendRules: [], schedule: { active: 0, paused: 0 }, events: { held: 0 }, mcp: [], configured: {} };
+  cs.view = "chat";
+  chat.initChat();
+  nav.renderChatNavigation();
+  await settle();
+  await chat.loadChat();
+  await settle();
+
+  const msgs = document.getElementById("chat-messages");
+  assert.match(msgs.textContent, /1\/1 steps/);
+  assert.match(msgs.textContent, /第一条/);
+  assert.match(msgs.innerHTML, /chat-media-label/);
+  assert.match(msgs.textContent, /PR #1/);
+
+  await click(document.querySelector('ui-tree-item[value="group:test"] ui-tree-item-indicator'));
+  assert.match(document.getElementById("chat-thread-list").textContent, /排查日志/);
+
+  chat.chooseSubagent("group:test", "11111111-1111-4111-8111-111111111111", "排查日志");
+  await settle();
+  assert.match(document.getElementById("chat-messages").textContent, /已确认正常/);
+  assert.ok(requests.some(([, p]) => p.includes("/admin/subagents/")));
+
+  // chatProse renders 4-backtick outer fence containing nested 3-backtick fence as one block
+  const prose = chat.chatProse("````markdown\n```ts\nconst x = 1;\n```\n````");
+  assert.equal(prose.querySelectorAll("pre").length, 1);
+  assert.match(prose.querySelector("pre code").textContent, /```ts\nconst x = 1;\n```/);
+});

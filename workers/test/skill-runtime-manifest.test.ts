@@ -2,7 +2,7 @@ import { Check } from "typebox/value";
 import { describe, expect, it } from "vitest";
 import { TokenVault } from "../src/shared/crypto";
 import { parseSkill } from "../src/skills";
-import { hasNpmLockFiles, SkillGroupSchema, SkillNameSchema } from "../src/skill-runtime/manifest";
+import { hasNpmLockFiles, SkillGroupSchema, SkillNameSchema } from "../src/skill-runtime/grants";
 
 describe("skill-runtime helpers & crypto", () => {
   it("校验 Skill / 群名模式并检测 npm 锁文件", () => {

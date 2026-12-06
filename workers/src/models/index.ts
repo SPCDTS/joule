@@ -23,29 +23,20 @@ export const MODEL_PROVIDERS: Record<string, ProviderSpec> = {
   [CODEX_PROVIDER]: CODEX_SPEC,
   ...(FAUX_PROVIDER ? { faux: FAUX_PROVIDER } : {}),
 };
-
-/** 汇总所有声明了 Env secret 凭据的供应商环境变量名，供管理台配置概览复用。 */
 export const PROVIDER_SECRET_NAMES = Object.values(MODEL_PROVIDERS).flatMap(spec => spec.secretName ? [spec.secretName] : []);
-
 export const usesDynamicCatalog = (provider: string): boolean => !!MODEL_PROVIDERS[provider]?.dynamicCatalog;
+export const hydrateCatalogs = (snapshot: { catalog: readonly CodexCatalogEntry[] }): ProviderCatalogs => ({ [CODEX_PROVIDER]: snapshot.catalog.map(codexModel) });
+export const loadProviderCatalogs = async (registry: { codexCatalog(): Promise<readonly CodexCatalogEntry[]> }): Promise<ProviderCatalogs> =>
+  hydrateCatalogs({ catalog: await registry.codexCatalog() });
 
-export function hydrateCatalogs(snapshot: { catalog: readonly CodexCatalogEntry[] }): ProviderCatalogs {
-  return { [CODEX_PROVIDER]: snapshot.catalog.map(codexModel) };
-}
-
-export async function loadProviderCatalogs(registry: { codexCatalog(): Promise<readonly CodexCatalogEntry[]> }): Promise<ProviderCatalogs> {
-  return hydrateCatalogs({ catalog: await registry.codexCatalog() });
-}
-
-/**
- * 每个 DO 建一份 Models：API key 从 env 读（不写 process.env），OAuth 凭据经 credentials 读写。
- * 当前用哪个模型不在这里决定，由调用方按运行时设置传给 pi-durable 或 directComplete。
- */
 export function openModels(env: Env, credentials: CredentialStore, fetch?: typeof globalThis.fetch, catalogs?: () => ProviderCatalogs): MutableModels {
-  const models = createModels({ credentials, authContext: {
-    env: async name => { const value: unknown = (env as unknown as Record<string, unknown>)[name]; return typeof value === "string" && value.trim() ? value : undefined; },
-    fileExists: async () => false,
-  } });
+  const models = createModels({
+    credentials,
+    authContext: {
+      env: async name => { const v: unknown = (env as unknown as Record<string, unknown>)[name]; return typeof v === "string" && v.trim() ? v : undefined; },
+      fileExists: async () => false,
+    },
+  });
   for (const spec of Object.values(MODEL_PROVIDERS)) if (spec.listed(env)) models.setProvider(spec.create({ fetch, catalogs }));
   return models;
 }
@@ -53,20 +44,18 @@ export function openModels(env: Env, credentials: CredentialStore, fetch?: typeo
 export type ProviderStatus = { id: string; name: string; available: boolean; reason?: string; models: { id: string; name: string }[] };
 export async function providerStatuses(models: Models): Promise<ProviderStatus[]> {
   return Promise.all(models.getProviders().map(async provider => {
-    const spec = MODEL_PROVIDERS[provider.id];
-    // 凭据解不开（例如换了 OAUTH_STORE_KEY）也按不可用处理，不让面板与健康检查整体失败。
-    const available = !!await models.checkAuth(provider.id).catch(() => undefined);
+    const spec = MODEL_PROVIDERS[provider.id], available = !!await models.checkAuth(provider.id).catch(() => undefined);
     const list = spec?.credentialScopedModels ? (available ? await models.getAvailable(provider.id) : []) : models.getModels(provider.id);
     return { id: provider.id, name: spec?.name ?? provider.name, available, ...(available ? {} : { reason: spec?.unavailable ?? "unavailable" }),
-      models: list.map(model => ({ id: model.id, name: model.name })) };
+      models: list.map(m => ({ id: m.id, name: m.name })) };
   }));
 }
 
 export function selectionProblem(providers: readonly ProviderStatus[], selection: ModelSelection): string | undefined {
-  const provider = providers.find(provider => provider.id === selection.provider);
+  const provider = providers.find(p => p.id === selection.provider);
   if (!provider) return "unknown_provider";
   if (!provider.available) return provider.reason;
-  return provider.models.some(model => model.id === selection.id) ? undefined : "unknown_model";
+  return provider.models.some(m => m.id === selection.id) ? undefined : "unknown_model";
 }
 
 export const sameSelection = (a: ModelSelection, b: ModelSelection) => a.provider === b.provider && a.id === b.id && a.reasoningEffort === b.reasoningEffort;
