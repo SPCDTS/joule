@@ -3,7 +3,6 @@ import type { Api, Context, Model, AssistantMessageEventStream, StreamOptions } 
 import type { MutableModels } from "@earendil-works/pi-ai/models";
 import type { Env } from "../env";
 import { agentSearchOption, clampCompactionContext, hostedSearchSteps, withAlarmWaitObserver } from "../models";
-import { argumentPreview } from "./tool-snapshot";
 import { snapshot, responseSnapshot, errorSummary, boundedText, type MessagePart } from "./snapshot";
 import type { RequestBinding, RequestDetail, RequestRecord, RequestScope } from "./types";
 import { logDiag } from "../shared/diagnostics";
@@ -167,21 +166,17 @@ export function captureModels(base: MutableModels, env: Env, ctx: Pick<DurableOb
           const { sources, ...action } = item.action ?? {};
           const searchResult = { status: item.status, sources: sources ?? item.sources ?? item.results, page: item.page, error: item.error };
           return {
-            kind: "tool" as const,
-            trace: {
-              id: crypto.randomUUID(),
-              thread: scope.thread,
-              actor: scope.actor,
-              binding: requestBinding,
-              callId,
-              name: "web_search",
-              startedAt,
-              endedAt,
-              argumentPreview: argumentPreview(action),
-              status: (item.status === "completed" ? "done" : item.status === "failed" ? "error" : "interrupted") as "done" | "error" | "interrupted",
-              arguments: boundedText(JSON.stringify(action, null, 2)),
-              result: boundedText(JSON.stringify(searchResult, null, 2)),
-            },
+            id: crypto.randomUUID(),
+            thread: scope.thread,
+            actor: scope.actor,
+            binding: requestBinding,
+            callId,
+            name: "web_search",
+            startedAt,
+            endedAt,
+            status: (item.status === "completed" ? "done" : item.status === "failed" ? "error" : "interrupted") as "done" | "error" | "interrupted",
+            arguments: boundedText(JSON.stringify(action, null, 2)),
+            result: boundedText(JSON.stringify(searchResult, null, 2)),
           };
         });
         await retryOnce(() => store.recordBatch(searchItems))

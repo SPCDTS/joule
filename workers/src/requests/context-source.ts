@@ -1,18 +1,14 @@
 import { CompactionTask, GenerationTask, CompactionEntry, ResetEntry, defineExtension, hook, type Harness, type ContextView } from "@earendil-works/pi-durable";
 import type { Context, Message } from "@earendil-works/pi-ai";
 import { Check } from "typebox/value";
-import { CompactionPlan, type ContextHead } from "./context-types";
-import { captureCodemodeCatalog, type StoredCodemodeCatalog } from "./codemode-catalog";
+import { CompactionPlan, type ContextHead, type ContextOrigin, type StoredCodemodeCatalog } from "./context-types";
+import { captureCodemodeCatalog } from "./codemode-catalog";
 import { messageKey, textOf } from "./snapshot";
 import { escapeTurnContextTags, stripTurnContext } from "../prompt";
 import { classifyError } from "../shared/diagnostics";
 import { FNV1A_32_OFFSET, fnv1a32Step, fnv1a32Update } from "../shared/hash";
 
-export type ContextOrigin = {
-  head?: ContextHead;
-  tags: ReadonlyMap<string, { summary: boolean; phase?: "retained" | "added" }>;
-  codemode?: StoredCodemodeCatalog;
-};
+export type { ContextOrigin };
 const size = (messages: readonly Message[]) => messages.reduce((n, message) => n + (message.role === "system" ? 0 : textOf(message).length), 0);
 const count = (messages: readonly Message[]) => messages.filter(message => message.role !== "system").length;
 const PLAN_KEY = "context-monitor:compaction";

@@ -14,7 +14,7 @@ import { GitHubCapabilities } from "../src/github/capabilities";
 import { capabilityData } from "../src/github/capability-model";
 import { SandboxDO } from "../src/sandbox/do";
 import { ThreadDO } from "../src/thread";
-import { ADMIN_APP_JS, ADMIN_ASSETS, ADMIN_ENTRY_PATH } from "../src/admin/app.generated";
+import { ADMIN_ASSETS, ADMIN_ENTRY_PATH } from "../src/admin/app.generated";
 import { appInbox, installAppFixture, chosenRepository } from "./github-fixture";
 import { fakeRemote, login } from "./mcp-helpers";
 import { sql, scriptedModel } from "./events-helpers";
@@ -249,7 +249,7 @@ describe("github webhook events and inbox", () => {
     expect(await page.text()).toContain(`<script type="module" src="${ADMIN_ENTRY_PATH}"></script>`);
     const script = await worker.fetch(new Request(`https://test${ADMIN_ENTRY_PATH}`), env);
     expect(script.status).toBe(200);
-    expect(await script.text()).toBe(ADMIN_APP_JS);
+    expect(await script.text()).toBe(ADMIN_ASSETS[ADMIN_ENTRY_PATH]);
     const allAssets = Object.values(ADMIN_ASSETS).join("\n");
     expect(allAssets).toContain("旧手工配置已移除");
     expect(allAssets).not.toContain("GITHUB_WEBHOOK_SECRET");
@@ -488,7 +488,7 @@ describe("github rules and capabilities", () => {
       filters:{requireLabels:["not-present"],excludeLabels:[],excludeSenders:["editor"]}}});
     await sql("INSERT INTO event_run(input_key,source,keys_json,delivered_at,status) VALUES('synthetic-budget','github','[]',?,'queued')",Date.now());
     await post("installation",envelope({action:"deleted"}),"revoke");
-    expect((await events().githubConnectionsView()).installations[0]?.status).toBe("revoked");
+    expect((await events().adminStatus()).github.connections.installations[0]?.status).toBe("revoked");
   });
   it("bounds generic backlog independently of normal receipt quota",async()=>{
     await configure({selections:[],rules:[{event:"future_notice",actions:"*"}],paused:true});
@@ -539,7 +539,7 @@ describe("github rules and capabilities", () => {
     spy.mockImplementation(async()=>new Response(null,{status:503}));
     await events().syncGitHubConnect();
     expect(await events().claimGitHubRun(key)).toBe("wait");
-    expect((await events().githubConnectionsView()).installations[0]?.repositories).toEqual([]);
+    expect((await events().adminStatus()).github.connections.installations[0]?.repositories).toEqual([]);
     spy.mockImplementation(async()=>new Response(null,{status:401}));
     await sql("UPDATE github_installations SET value=json_set(value,'$.retryAt',0)");
     await events().syncGitHubConnect();

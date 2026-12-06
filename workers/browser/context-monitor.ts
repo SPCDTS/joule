@@ -46,7 +46,7 @@ function selection(point: ContextRequestSummary) {
     el("span", { className: "muted small", text: " / " + compact(point.contextWindow) + " 窗口 · 缓存 " + percent(point.inputTokens && point.cacheRead !== null ? point.cacheRead / point.inputTokens : null) + " · " + point.model }),
   ]), el("button", { className: "btn compact", type: "button", text: "查看请求详情", onclick: () => openRequest(point.id) }));
 }
-export function drawContextTrend() {
+function drawContextTrend() {
   const host = $("context-monitor-chart"); host.replaceChildren();
   if (!points.length) return;
   const width = Math.max(240, host.clientWidth), height = 188, left = 51, right = width - 20, top = 14, bottom = 151;

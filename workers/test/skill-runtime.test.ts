@@ -1,7 +1,7 @@
 import { env, reset, runInDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import worker from "../src/index";
-import { TokenVault } from "../src/mcp/crypto";
+import { TokenVault } from "../src/shared/crypto";
 import { MCP_CONFIG } from "../src/mcp/config";
 import { sha256Hex } from "../src/shared/hash";
 import { RegistryDO } from "../src/registry";

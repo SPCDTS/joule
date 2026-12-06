@@ -3,7 +3,6 @@ import { ApiError, readToken } from "./app";
 import { cs } from "./console";
 import { readApi } from "./api";
 import { AgentTopologySchema, type AgentNode, type AgentTopology } from "./topology-contracts";
-import { refreshChatChildren, renderChatNavigation } from "./chat-navigation";
 import { isLiveConnected } from "./live";
 
 type SubagentTopologyNode = Extract<AgentNode, { kind: "subagent" }>;
@@ -69,8 +68,8 @@ export async function loadTopology(force = false) {
     const data = await readApi(AgentTopologySchema, "GET", "/admin/agent-topology");
     if (version !== topology.version || epoch !== cs.epoch || cs.view !== "chat" || document.hidden) return;
     topology.data = data;
-    renderChatNavigation();
-    refreshChatChildren();
+    runtimeHooks.renderChatNavigation?.();
+    runtimeHooks.refreshChatChildren?.();
   } catch (error) {
     if (error instanceof ApiError && error.status === 401) {
       /* api() 已经处理 401 登录跳转 */

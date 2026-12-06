@@ -16,7 +16,7 @@ const ui = await bundleModule("browser/memory.ts", {
 const $ = id => document.querySelector("#" + id);
 $("mem-ns").innerHTML = '<option value="owner">主人</option><option value="group:200">测试群</option>';
 ui.initMemory();
-const row = (text = "主人偏好", id = 1) => ({ id, text, kind: "preference", status: "active", subject: "self", since: null, until: null, due_at: null, done_at: null, source_scope: "private:100", source_message_id: "123", author: "dashboard", updated_at: 100, recall_count: 0 });
+const row = (text = "主人偏好", id = 1) => ({ id, text, kind: "preference", status: "active", subject: "self", since: null, until: null, due_at: null, done_at: null, source_scope: "private:100", source_message_id: "123", author: "dashboard", updated_at: 100 });
 const profile = { text: "画像旧内容", revision: "rev1" };
 function defaults(url, init) {
   if (url.pathname === "/admin/memory/list") return Response.json({ items: [row(url.searchParams.get("ns") === "owner" ? "主人偏好" : "群聊偏好")], total: 1, profile });

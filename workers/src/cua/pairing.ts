@@ -1,7 +1,7 @@
 import { createHmac, randomUUID } from 'node:crypto';
 import { Check } from 'typebox/value';
 import { Type } from 'typebox';
-import { adminJson, API_HEADERS, HttpError } from '../admin/http';
+import { adminJson, API_HEADERS, HttpError } from '../shared/http';
 import { CUA_MAC_JOIN, CUA_WINDOWS_JOIN } from '../admin/app.generated';
 import { secretsEqual } from '../auth';
 import type { Env } from '../env';
@@ -37,16 +37,15 @@ async function current(env: Env) {
   return server;
 }
 /** 管理子协议独占短连接，无 MCP 会话，也不经过工具发现、对话或工具结果存储。 */
-async function controlOnce(env: Env, digest: string, method: string, params: Record<string,string>): Promise<{ kind: 'ok'; result: Record<string,unknown> } | { kind: 'rpc_error'; error: unknown }> {
+async function control(env: Env, digest: string, params: Record<string,string>) {
   const signal = AbortSignal.timeout(5000);
   const transport = new ReverseTransport(env,digest,4096,signal);
   const id = randomUUID();
-  const reply = Promise.withResolvers<{ kind: 'ok'; result: Record<string,unknown> } | { kind: 'rpc_error'; error: unknown }>();
+  const reply = Promise.withResolvers<Record<string,unknown>>();
   const unavailable = () => reply.reject(new HttpError(503,'pairing_unavailable'));
   transport.onmessage = msg => {
     if (!('id' in msg) || msg.id !== id) return unavailable();
-    if ('result' in msg) return reply.resolve({ kind: 'ok', result: msg.result });
-    if ('error' in msg) return reply.resolve({ kind: 'rpc_error', error: msg.error });
+    if ('result' in msg) return reply.resolve(msg.result);
     unavailable();
   };
   transport.onerror = unavailable;
@@ -56,10 +55,12 @@ async function controlOnce(env: Env, digest: string, method: string, params: Rec
     const send = async () => {
       await transport.start();
       if (signal.aborted) { await transport.close(); signal.throwIfAborted(); }
-      await transport.send({jsonrpc:'2.0',id,method,params});
+      await transport.send({jsonrpc:'2.0',id,method:'joule/cua/pair',params});
     };
-    const [,outcome] = await Promise.all([send(),reply.promise]);
-    return outcome;
+    const [,result] = await Promise.all([send(),reply.promise]);
+    if (result.status === 'full') throw new HttpError(409,'pairing_full');
+    if (result.status === 'used') throw new HttpError(409,'pairing_used');
+    return result;
   } catch (error) {
     if (error instanceof HttpError) throw error;
     throw new HttpError(503,'pairing_unavailable');
@@ -67,15 +68,6 @@ async function controlOnce(env: Env, digest: string, method: string, params: Rec
     signal.removeEventListener('abort',unavailable);
     await transport.close();
   }
-}
-
-async function control(env: Env, digest: string, params: Record<string,string>) {
-  const outcome = await controlOnce(env, digest, 'joule/cua/pair', params);
-  if (outcome.kind !== 'ok') throw new HttpError(503,'pairing_unavailable');
-  const { result } = outcome;
-  if (result.status === 'full') throw new HttpError(409,'pairing_full');
-  if (result.status === 'used') throw new HttpError(409,'pairing_used');
-  return result;
 }
 
 type CuaPairPlatform = 'mac' | 'windows';

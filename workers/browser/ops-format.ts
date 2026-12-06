@@ -1,4 +1,4 @@
-export const SHANGHAI_OFFSET_MS = 8 * 3600_000;
+const SHANGHAI_OFFSET_MS = 8 * 3600_000;
 
 export const EVENT_KIND_LABEL: Record<string, string> = {
   mcp_call: "MCP 调用",

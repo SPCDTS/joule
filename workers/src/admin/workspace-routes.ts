@@ -1,5 +1,5 @@
-import type { AdminRoute, AdminContext } from "./routes";
-import { API_HEADERS as headers, adminJson as json } from "./http";
+import type { AdminRoute, AdminContext } from "./route-context";
+import { API_HEADERS as headers, adminJson as json } from "../shared/http";
 import type { WorkspaceAdminApi } from "../sandbox/admin";
 import { logDiag } from "../shared/diagnostics";
 

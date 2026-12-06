@@ -46,7 +46,7 @@ type Host = {
   ctx?: { waitUntil(promise: Promise<unknown>): void };
   /** 父线程键，也是子 DO 名字的一段。 */
   thread(): Promise<string>;
-  communicate(to: string, text: string, seed: string, identity: SubagentIdentity, ticket?: AgentTicket, nextModel?: ModelSelection, childSteer?: boolean): Promise<import("../communication/model").AgentReceipt>;
+  communicate(to: string, text: string, seed: string, identity: SubagentIdentity, ticket: AgentTicket, nextModel?: ModelSelection, childSteer?: boolean): Promise<import("../communication/model").AgentReceipt>;
   reserveCommunication(args: import("../communication/model").AgentSend, seed: string, at: number, generation?: number): Promise<AgentTicket>;
   /** 把汇报作为 kind=subagent 的输入入队，入站键幂等。 */
   wake(input: InboundInput): Promise<"accepted" | "duplicate">;
@@ -139,7 +139,7 @@ export class ParentSubagents {
     });
   }
 
-  async message(caller: SubagentCaller, id: string, text: string, seed: string, ticket?: AgentTicket | (() => Promise<AgentTicket>), nextModel?: ModelSelection, steer = false): Promise<Reply> {
+  async message(caller: SubagentCaller, id: string, text: string, seed: string, ticket: AgentTicket | (() => Promise<AgentTicket>), nextModel?: ModelSelection, steer = false): Promise<Reply> {
     if (nextModel && steer) return { text: "mode='steer' 不能与 model 切换同用；需要切换模型请省略 mode。", error: true };
     if (nextModel && (caller.identity.turn !== "message" || !caller.identity.as?.owner)) return { text: "只有 owner 权限的非子任务交互回合可以切换子 agent 的模型。", error: true };
     const row = await this.row(id);

@@ -160,7 +160,9 @@ describe("coding tools suite", () => {
       const request = page.requests.find(row => row.actor === "thread" && row.toolCalls?.some(call => call.name === "codemode"));
       expect(request).toBeDefined();
       const detail = await store.detail(request!.id), root = detail!.tools.find(tool => tool.name === "codemode")!;
-      expect(detail!.tools.filter(tool => tool.parentCallId === root.callId).map(tool => tool.argumentPreview).sort()).toEqual(["command: one", "command: two"]);
+      const children = detail!.tools.filter(tool => tool.parentCallId === root.callId);
+      const cmds = await Promise.all(children.map(async tool => JSON.parse((await store.toolDetail(tool.id))!.arguments!.text).command));
+      expect(cmds.sort()).toEqual(["one", "two"]);
       const observations=(await store.agentTraceDetail("owner",root.binding.turnId)).observations;
       expect(observations.find(row=>row.id===request!.id)?.calls).toContain(root.callId);
       const followup = page.requests.find(row => row.actor === "thread" && !row.toolCalls?.length && row.purpose === "conversation");

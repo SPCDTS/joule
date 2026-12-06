@@ -1,30 +1,16 @@
 import { ensureChat, ensureExecutions, ensureSessions, prefetchView, scheduleIdlePrefetch } from "./lazy";
 import { runtimeHooks } from "./console-hooks";
 import * as C from "./request-contracts";
-import { adminDownload, readApi } from "./api";
-import { input, svgEl } from "./dom";
-import { $, ApiError, api, bjTime, duration, el, fail, pill, readToken, refresh, state, threadLabel, time } from "./app";
+import { ApiError, adminDownload, api, readApi, readToken } from "./api";
+import { $, el, input, svgEl } from "./dom";
+import { cs, state } from "./state";
+import { bjTime, compact, duration, fail, nf, threadLabel, time } from "./ui-utils";
+export { cs } from "./state";
+export { compact, nf, purposes, requestPill, statuses } from "./ui-utils";
 import { listPages } from "./pagination";
 import { isLiveConnected, startLive, stopLive } from "./live";
 import { currentManagementSubtab, loadManagement, managementPages, showManagement } from "./management";
 import { isSpecialHash, parseNavHash, syncNavHash } from "./nav-state";
-import type { Static } from "typebox";
-interface ConsoleState {
-  view: string; until: number; requestVersion: number; detailVersion: number;
-  chat: C.ChatTarget; chatVersion: number; fingerprint: string; timer: number | undefined; resizeTimer?: number; sending: boolean; epoch: number;
-  pending: Static<typeof C.PendingChat> | null; chatActive: boolean; requestActive: boolean; chatLoading: boolean; chatPendingReload: boolean;
-  messages: Map<string, C.ChatMessage>; progress: Map<string, C.TurnProgress>;
-  chatAfter: number | null; chatRevision?:number;
-  chart?: { u: C.Usage; since: number; until: number }; awaitingInput?: string | null; locateTurn?: string | null;
-}
-export const cs: ConsoleState = { view:"usage", until:Date.now(), requestVersion:0, detailVersion:0,
-  chat:{kind:"thread",thread:"owner"}, chatVersion:0, fingerprint:"", timer:undefined, sending:false, epoch:0, pending:null,
-  chatActive:false,requestActive:false,chatLoading:false,chatPendingReload:false,messages:new Map(),progress:new Map(),chatAfter:null };
-export const nf = (n: unknown) => typeof n === "number" ? n.toLocaleString("zh-CN") : "—";
-export const compact = (n: number) => n>=1e6?(n/1e6).toFixed(1)+"M":n>=1000?(n/1000).toFixed(1)+"k":nf(n);
-export const statuses: Record<string, string>={running:"进行中",done:"完成",error:"错误",aborted:"已取消",interrupted:"采集未完成",queued:"排队 / 执行中",failed:"失败"};
-export const purposes: Record<string, string>={conversation:"主会话",background:"记忆与维护",subagent:"子任务",compaction:"上下文压缩"};
-export const requestPill=(s: string)=>pill(statuses[s]||s,s==="done"?"ok":s==="running"||s==="queued"?"warn":"bad");
 export function choices(id: string, values: (string | {key: string; name?: string})[], first: string){
   const node=input(id),selected=node.value;
   node.replaceChildren(el("option",{value:"",text:first}),...values.map(v=>el("option",{value:typeof v === "string" ? v : v.key,text:typeof v === "string" ? v : v.name || v.key})));
@@ -308,7 +294,7 @@ export function initConsole() {
     }).catch(fail);
   };
   const refreshCurrentView = () => {
-    void refresh();
+    void runtimeHooks.refresh?.();
     if (cs.view === "usage") refreshUsage();
     else if (cs.view === "executions") {
       void ensureExecutions().then(() => cs.view === "executions" ? runtimeHooks.loadExecutions?.() : undefined).catch(fail);
@@ -391,3 +377,4 @@ export function initConsole() {
     }
   });
 }
+Object.assign(runtimeHooks, { refreshUsage, scheduleUsagePoll });

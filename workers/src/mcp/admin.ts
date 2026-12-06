@@ -1,9 +1,15 @@
 import type { Env } from '../env';
 import type { ThreadMcp } from './index';
 import type { McpAuthority, McpReviewOrigin } from './access';
-import type { McpGrantInput } from './policy';
-import type { McpAdminRpc } from './contracts';
+import type { McpGrant, McpGrantInput } from './policy';
 import type { McpChange } from './manage';
+
+/** MCP 管理域的 RPC 契约；写操作走执行对象，只读走 AgentReadView。 */
+type McpReviewResult = { status: string; result?: { isError?: boolean; output: ({ type: "text"; text: string } | { type: "image"; data: string; mimeType: string })[] } };
+export interface McpAdminRpc {
+  mcpSetAccess(scope: string, server: string, input: McpGrantInput, expected: string): Promise<McpGrant>;
+  mcpReviewApproval(scope: string, id: string, decision: "approve" | "reject"): Promise<McpReviewResult>;
+}
 
 interface McpAdminHost {
   env: Pick<Env, 'REGISTRY'>;

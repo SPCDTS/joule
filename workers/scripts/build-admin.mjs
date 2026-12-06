@@ -75,13 +75,13 @@ const [result, css, htmlTemplate, landingJs, landingCss, landingTemplate, jouleP
   }),
   readFile(new URL("browser/landing.html", root), "utf8"),
   readFile(new URL("browser/joule.png", root)),
-  readFile(new URL("src/admin/pagination.ts", root), "utf8"),
+  readFile(new URL("src/shared/pagination.ts", root), "utf8"),
   readFile(new URL("device/join.sh", root), "utf8"),
   readFile(new URL("device/join.ps1", root), "utf8"),
 ]);
 
 const pageSize = /export const ADMIN_PAGE_SIZE = (\d+);/.exec(pagination)?.[1];
-if (!pageSize) throw new Error("ADMIN_PAGE_SIZE not found in src/admin/pagination.ts");
+if (!pageSize) throw new Error("ADMIN_PAGE_SIZE not found in src/shared/pagination.ts");
 
 const adminAssets = {};
 let adminEntryPath = "";
@@ -113,7 +113,6 @@ for (const imp of result.metafile.outputs[adminEntryOutKey]?.imports ?? []) {
   }
 }
 
-const adminEntryJs = adminAssets[adminEntryPath];
 const landingJsText = landingJs.outputFiles[0].text;
 const landingJsPath = `/landing.${shortHash(landingJsText)}.js`;
 const joulePngBase64 = joulePng.toString("base64");
@@ -155,7 +154,6 @@ await writeFile(
   + "export const LANDING_JS_PATH = " + JSON.stringify(landingJsPath) + ";\n"
   + "export const LANDING_HTML_ETAG = " + JSON.stringify(landingHtmlEtag) + ";\n"
   + "export const ADMIN_PAGE_HTML = " + JSON.stringify(pageHtml) + ";\n"
-  + "export const ADMIN_APP_JS = " + JSON.stringify(adminEntryJs) + ";\n"
   + "export const ADMIN_ENTRY_PATH = " + JSON.stringify(adminEntryPath) + ";\n"
   + "export const ADMIN_PRELOAD_PATHS: string[] = " + JSON.stringify(adminPreloadPaths) + ";\n"
   + "export const ADMIN_ASSETS: Record<string, string> = " + JSON.stringify(adminAssets) + ";\n"

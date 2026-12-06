@@ -38,7 +38,7 @@ QQ、网页、定时任务和事件输入先持久化入队，在同一事务里
 
 主 agent 与子 agent 共用 `ModelAlarm`：在每次 OpenAI/Codex HTTP 请求由 SDK 准备完成后，安排原执行 DO 的新 alarm；**`ThreadDO.alarm()` 与 `SubagentDO.alarm()` 第一行必须同步调用 `this.modelAlarm.dispatch()`，前面绝不能插入存储读取、配置读取或 RPC 的 `await`**，以隔离入站请求上下文对出站请求的影响。Codex 的 SSE 请求在进入 `ModelAlarm` 前还原 pi-ai 生成的 Zstd 请求体为原始 JSON，并移除压缩标记与旧 `Content-Length`，保留完整上下文、图片、认证、响应流与取消信号，不额外重试模型或工具。
 
-`ThreadDO` 将新输入、模型出站、Pi 恢复时间、记忆抽取、投影同步重试和子 agent 截止时间合并到单个 alarm，选择最早到期项；无待办时删除闹钟。主动出口诊断 `POST /admin/diagnostics/model-egress` 为管理员鉴权的执行操作，不用于管理台轮询。
+`ThreadDO` 将新输入、模型出站、Pi 恢复时间、记忆抽取、投影同步重试和子 agent 截止时间合并到单个 alarm，选择最早到期项；无待办时删除闹钟。
 
 ### 4.2 读写分离与增量投影
 
@@ -73,7 +73,7 @@ QQ、网页、定时任务和事件输入先持久化入队，在同一事务里
 ## 6. 外部服务与构建边界
 
 - **外部连接**：模型和 Gmail 由 Worker 直接请求；MCP 支持远程 HTTPS 与节点主动注册的反向 WebSocket；CS2 Workshop 与 NapCat 独立运行。原生 coding 工具使用 Cloudflare 容器（`workers/sandbox/Dockerfile`），其他远程环境通过标准 MCP 接入。个人电脑、持久 VM 与 Android 设备见 [Cua 设备接入](DEVICE-MCP.md) 与 [Android ARC 配置](android-arc-setup.md)，临时 WSB 使用 [宿主机 MCP](WINDOWS-MCP.md)。
-- **管理台构建**：浏览器逻辑位于 `workers/browser/`（通过 `tsconfig.browser.json` 严格检查，接口响应经 TypeBox schema 校验），静态页面模板与样式位于 `workers/browser/index.html`、`admin.css` 及 Landing 页 `landing.html` / `landing.css`。`node workers/scripts/build-admin.mjs` 使用 esbuild 代码分割生成 `workers/src/admin/app.generated.ts`（导出 `ADMIN_PAGE_HTML`、`ADMIN_APP_JS`、`ADMIN_ASSETS`、Landing 资源及 Cua `device/join.{sh,ps1}`），生成文件不提交 Git。
+- **管理台构建**：浏览器逻辑位于 `workers/browser/`（通过 `tsconfig.browser.json` 严格检查，接口响应经 TypeBox schema 校验），静态页面模板与样式位于 `workers/browser/index.html`、`admin.css` 及 Landing 页 `landing.html` / `landing.css`。`node workers/scripts/build-admin.mjs` 使用 esbuild 代码分割生成 `workers/src/admin/app.generated.ts`（导出 `ADMIN_PAGE_HTML`、`ADMIN_ASSETS`、Landing 资源及 Cua `device/join.{sh,ps1}`），生成文件不提交 Git。
 - **迁移历史**：`workers/wrangler.jsonc` 的 DO migrations 属于线上 schema 历史，即使旧类已删除也必须完整保留。
 
 相关文档：[云端功能与契约](CLOUD-PARITY.md)、[管理台](ADMIN-CONSOLE.md)、[记忆系统](MEMORY-SYSTEM.md)、[GitHub 事件](GITHUB-EVENTS.md)、[部署与验证](DEPLOY.md)。

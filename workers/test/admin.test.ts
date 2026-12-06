@@ -13,9 +13,8 @@ import type { RequestDetail } from "../src/requests/types";
 import type { Settings, SettingsSnapshot } from "../src/settings";
 import { CloudflareGrant } from "../src/cloudflare/cloudflare";
 import { CloudflareManagement } from "../src/cloudflare/cloudflare-management";
-import { TokenVault } from "../src/mcp/crypto";
+import { TokenVault } from "../src/shared/crypto";
 import { sha256Bytes } from "../src/shared/hash";
-import { modelEgressDiagnostics } from "../src/models";
 import { action, connect, event, input, reply, sendPrivate } from "./helpers";
 import { fakeRemote, login, TEST_STORE_KEY, adminEnv } from "./mcp-helpers";
 
@@ -74,23 +73,19 @@ describe("admin routes and data views", () => {
       expect(adminEtag).toBeTruthy();
       expect((await worker.fetch(new Request("https://test/admin/", { headers: { "If-None-Match": adminEtag! } }), { ...env, ADMIN_TOKEN: TOKEN })).status).toBe(304);
 
-      for (const compatPath of ["/landing.js", "/admin/app.js"]) {
-        const res = await admin("GET", compatPath, undefined, null);
-        checkHeaders(res, "public, max-age=60");
-        const etag = res.headers.get("etag")!;
-        expect((await worker.fetch(new Request(`https://test${compatPath}`, { headers: { "If-None-Match": etag } }), { ...env, ADMIN_TOKEN: TOKEN })).status).toBe(304);
-      }
-
       for (const immutableJsPath of [LANDING_JS_PATH, ...Object.keys(ADMIN_ASSETS)]) {
         checkHeaders(await admin("GET", immutableJsPath, undefined, null), "public, max-age=31536000, immutable");
       }
 
-      for (const pngPath of [JOULE_PNG_PATH, "/joule.png", "/favicon.ico"]) {
+      for (const pngPath of [JOULE_PNG_PATH, "/favicon.ico"]) {
         const pngRes = await admin("GET", pngPath, undefined, null);
         expect(pngRes.status).toBe(200);
         expect(pngRes.headers.get("content-type")).toBe("image/png");
         expect(pngRes.headers.get("cache-control")).toBe(pngPath === JOULE_PNG_PATH ? "public, max-age=31536000, immutable" : "public, max-age=3600");
         expect((await pngRes.arrayBuffer()).byteLength).toBeGreaterThan(1000);
+      }
+      for (const removedCompat of ["/landing.js", "/admin/app.js", "/joule.png"]) {
+        expect((await admin("GET", removedCompat, undefined, null)).status).toBe(404);
       }
 
       // Edge SSR: 持有效会话 cookie 时直出工作台壳，跨站或无 cookie 返回登录壳。
@@ -379,11 +374,11 @@ describe("admin routes and data views", () => {
   
     it("keeps dispatches made during a report in the original execution even when tool records arrive in reverse", async () => {
       const store = env.REQUESTS.getByName("main"), at = Date.now();
-      const dispatch = (turnId: string, inputId: string, child: string) => store.recordBatch([{ kind: "tool", trace: {
+      const dispatch = (turnId: string, inputId: string, child: string) => store.recordBatch([{
         id: crypto.randomUUID(), thread: "owner", actor: "thread", binding: { turnId, inputId, generation: 0 },
         callId: "send-" + child, name: "subagent", startedAt: at, endedAt: at, status: "done",
         dispatch: { actor: child, inputId: "task" }, arguments: { text: "{}", chars: 2, truncated: false },
-      } }]);
+      }]);
       await dispatch("turn:report-b", "subagent-report:b:task", "c");
       await dispatch("turn:report-a", "subagent-report:a:task", "b");
       await dispatch("turn:root", "web:original", "a");
@@ -589,8 +584,8 @@ describe("browser contracts", () => {
       status: "done", inputTokens: 14, outputTokens: 3, cacheRead: 5, cacheWrite: 2, reasoningTokens: 2, durationMs: 10, contextWindow: 1000, binding, toolCalls: [{ id: "call", name: "read" }] },
       context: snapshot({ messages: [{ role: "user", content: "读取文件", timestamp: now }] }) };
     await requests.record(detail);
-    await requests.recordBatch([{ kind: "tool", trace: { id: toolId, thread: "owner", binding, callId: "call", name: "read", startedAt: now, endedAt: now + 2, status: "done",
-      arguments: { text: "{}", chars: 2, truncated: false }, result: { text: "完成", chars: 2, truncated: false } } }]);
+    await requests.recordBatch([{ id: toolId, thread: "owner", binding, callId: "call", name: "read", startedAt: now, endedAt: now + 2, status: "done",
+      arguments: { text: "{}", chars: 2, truncated: false }, result: { text: "完成", chars: 2, truncated: false } }]);
     const checks = {
       "/admin/overview": C.Overview, "/admin/settings": C.Settings, "/admin/model": C.ModelView,
       "/admin/schedules": C.Schedules, "/admin/event-sources": C.Sources,
@@ -815,45 +810,6 @@ describe("cloudflare management", () => {
   });
 });
 
-describe("model egress", () => {
-  afterEach(async () => { await reset(); await abortAllDurableObjects(); vi.restoreAllMocks(); });
-  
-  it("requires admin authentication and probes fixed public targets from the owner DO without credentials", async () => {
-    const fetcher = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
-      const url = String(input), headers = new Headers(init?.headers);
-      expect(init?.method).toBe("GET"); expect(init?.redirect).toBe("manual");
-      expect(headers.has("Authorization")).toBe(false); expect(headers.has("Cookie")).toBe(false);
-      if (url.includes("ipify")) return Response.json({ ip: "192.0.2.8", secret: "must-not-return" });
-      if (url.includes("auth.openai")) return new Response("sensitive upstream error", { status: 403 });
-      return new Response("ip=2a06:98c0:3600::103\nloc=GB\ncolo=LHR\nsecret=must-not-return\n", { headers: { "cf-ray": "example-LHR" } });
-    });
-    const call = (token: string) => worker.fetch(new Request("https://test/admin/diagnostics/model-egress", {
-      method: "POST", headers: { Authorization: "Bearer " + token },
-    }), { ...env, ADMIN_TOKEN: "synthetic-admin" });
-    expect((await call("wrong")).status).toBe(401); expect(fetcher).not.toHaveBeenCalled();
-    const response = await call("synthetic-admin"), result = await response.json<Awaited<ReturnType<typeof modelEgressDiagnostics>>>();
-    expect(response.status).toBe(200); expect(response.headers.get("cache-control")).toBe("no-store");
-    expect(result.executionContext).toBe("ThreadDO/owner"); expect(result.authenticatedOpenAIRequest).toBe(false);
-    expect(fetcher.mock.calls.map(([url]) => String(url)).sort()).toEqual([
-      "https://api.openai.com/cdn-cgi/trace", "https://auth.openai.com/cdn-cgi/trace",
-      "https://www.cloudflare.com/cdn-cgi/trace", "https://api.ipify.org?format=json",
-    ].sort());
-    expect(result.probes).toEqual(expect.arrayContaining([
-      expect.objectContaining({ target: "openai-api", sharedWorkerAddress: true, country: "GB", colo: "LHR" }),
-      expect.objectContaining({ target: "openai-auth", status: 403 }),
-      expect.objectContaining({ target: "ipify", ip: "192.0.2.8" }),
-    ]));
-    expect(JSON.stringify(result)).not.toMatch(/must-not-return|sensitive upstream error/);
-  });
-  
-  it("bounds diagnostic response bodies", async () => {
-    vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("x".repeat(9000)));
-    const result = await modelEgressDiagnostics();
-    expect(result.probes).toHaveLength(4);
-    expect(result.probes.every(probe => "error" in probe && probe.error === "body_limit")).toBe(true);
-  });
-});
-
 describe("admin live websocket", () => {
   const TOKEN = "test-admin-live";
   const sockets: WebSocket[] = [];
@@ -950,11 +906,11 @@ describe("admin live websocket", () => {
     const reqNotice = JSON.parse(await nextMessage());
     expect(reqNotice).toMatchObject({ type: "invalidate", topics: ["chat", "topology", "usage"], thread: "owner" });
 
-    await store.recordBatch([{ kind: "tool", trace: {
+    await store.recordBatch([{
       id: crypto.randomUUID(), thread: "owner", binding: { turnId: "turn:live-1", inputId: "qq:1", generation: 0 },
       callId: "call-1", name: "read_file", startedAt: now, endedAt: now + 5, status: "done",
       arguments: { text: "{}", chars: 2, truncated: false },
-    } }]);
+    }]);
     const toolNotice = JSON.parse(await nextMessage());
     expect(toolNotice).toMatchObject({ type: "invalidate", topics: ["chat", "topology"], thread: "owner" });
 

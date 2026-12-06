@@ -1,8 +1,13 @@
 import type { UiTabsElement } from "@ui-sdk/web";
-import { $, fail, loadEvents, loadHealth, loadModel, loadOverview, loadSchedules, loadSettings, loadSkills, loadSources } from "./app";
-import { cs } from "./console";
+import { runtimeHooks } from "./console-hooks";
+import { $ } from "./dom";
 import { ensureAccess, ensureMemory, ensureModels, ensureOperations, ensureWorkspace } from "./lazy";
 import { syncNavHash } from "./nav-state";
+import { cs } from "./state";
+import { fail } from "./ui-utils";
+
+const callHook = (key: "loadEvents" | "loadHealth" | "loadModel" | "loadOverview" | "loadSchedules" | "loadSettings" | "loadSkills" | "loadSources") =>
+  runtimeHooks[key]?.() ?? Promise.resolve();
 
 export const managementPages: Record<string, HTMLElement> = Object.create(null);
 const pendingSubtabs: Record<string, string> = Object.create(null);
@@ -69,16 +74,16 @@ function loadModelsSubtab(value: string | null): Promise<unknown> {
     return ensureModels().then(() => import("./cua-grants").then(m => m.loadCuaGrants()));
   }
   if (value === "models-qq") {
-    return loadSettings();
+    return callHook("loadSettings");
   }
-  return loadModel();
+  return callHook("loadModel");
 }
 
 function loadMemorySubtab(value: string | null): Promise<unknown> {
-  if (value === "memory-threads") return loadOverview();
+  if (value === "memory-threads") return callHook("loadOverview");
   if (value === "memory-skills") {
     return ensureMemory().then(() => Promise.all([
-      loadSkills(),
+      callHook("loadSkills"),
       import("./skill-runtime").then(m => m.loadSkillRuntime()),
     ]));
   }
@@ -89,10 +94,10 @@ function loadMemorySubtab(value: string | null): Promise<unknown> {
 }
 
 function loadOperationsSubtab(value: string | null): Promise<unknown> {
-  if (value === "ops-sources") return ensureOperations().then(() => loadSources());
+  if (value === "ops-sources") return ensureOperations().then(() => callHook("loadSources"));
   if (value === "ops-mail") return ensureOperations().then(() => import("./mail").then(m => m.loadMail()));
-  if (value === "ops-events") return loadEvents();
-  return loadSchedules();
+  if (value === "ops-events") return callHook("loadEvents");
+  return callHook("loadSchedules");
 }
 
 function loadAccessSubtab(value: string | null): Promise<unknown> {
@@ -103,7 +108,7 @@ function loadAccessSubtab(value: string | null): Promise<unknown> {
     return ensureAccess().then(() => import("./access").then(m => Promise.all([m.loadAccessAlerts(true), m.loadAccessDeliveries(true)])));
   }
   if (value === "access-diag-tab") {
-    return ensureAccess().then(() => Promise.all([loadHealth(), import("./access").then(m => m.loadDiagLogs(true))]));
+    return ensureAccess().then(() => Promise.all([callHook("loadHealth"), import("./access").then(m => m.loadDiagLogs(true))]));
   }
   return ensureAccess().then(() => import("./permissions").then(m => m.loadAccessGrants()));
 }

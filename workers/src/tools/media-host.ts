@@ -4,8 +4,9 @@ import { id, isRecord, normalizeMedia, scopeOf, type InboundMedia, type Target }
 import { FILE_MAX_BYTES, cleanFileName, imageMime, validScope } from "../media/model";
 import { downloadMedia } from "../media/download";
 import type { MediaRepository } from "../media/repository";
-import type { MediaSelection } from "./media";
 import { mediaStage, type MediaTrace } from "../media/diagnostics";
+
+export type MediaSelection = { ordinal?: number; kind?: InboundMedia["kind"] };
 
 /** 只由宿主从已经核验的回合身份构造；scope是物理QQ会话，namespace是Thread/资产命名空间。 */
 export type VerifiedMediaSource = { scope: string; namespace: string; target: Target };

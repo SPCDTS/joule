@@ -1,5 +1,5 @@
 import { zstdDecompressSync } from "node:zlib";
-import { htmlToText } from "../../../tools/web-page";
+import { htmlToText } from "../../../shared/html";
 
 const EDGE_BLOCK_MAX_BYTES = 65_536;
 const EDGE_BLOCK_BODY = /(?:Unable to load site[\s\S]{0,400}Please try again later|Just a moment\.\.\.|Attention Required!\s*\|\s*Cloudflare|_cf_chl_opt|cf-browser-verification)/i;

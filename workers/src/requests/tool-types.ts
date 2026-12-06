@@ -22,7 +22,6 @@ export const ToolSummary = Type.Object({
   binding: Type.Object({ turnId: Type.String(), runInputId: Type.Optional(Type.String()), inputId: Type.String(), generation: Type.Number() }),
   callId: Type.String(), parentCallId: Type.Optional(Type.String()), name: Type.String(),
   dispatch: Type.Optional(Delegation),
-  argumentPreview: Type.Optional(Type.String()),
   steps: Type.Optional(Type.Array(StepItem, { maxItems: 12 })),
   startedAt: Type.Number(), endedAt: Type.Union([Type.Number(), Type.Null()]),
   status: Type.Union([Type.Literal("running"), Type.Literal("done"), Type.Literal("error"), Type.Literal("aborted"), Type.Literal("interrupted")]),

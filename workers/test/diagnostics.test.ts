@@ -11,10 +11,10 @@ import { WorkspaceManager } from "../src/sandbox/workspace";
 import { SandboxDO } from "../src/sandbox/do";
 import { RegistryDO } from "../src/registry";
 import { SkillStateManager } from "../src/skill-runtime/state";
-import { TokenVault } from "../src/mcp/crypto";
+import { TokenVault } from "../src/shared/crypto";
 import { safeError } from "../src/mcp/connection";
 import { createSubagentCapabilityHost } from "../src/mcp/delegated";
-import { hydrateCatalogs, ModelAlarm, modelEgressDiagnostics, openModels } from "../src/models";
+import { hydrateCatalogs, ModelAlarm, openModels } from "../src/models";
 import { captureModels } from "../src/requests/capture";
 import { threadView } from "../src/admin/read-views";
 import { snapshot } from "../src/requests/snapshot";
@@ -226,9 +226,6 @@ describe("diagnostics core", () => {
       expect(timedOut.output?.[0]).toMatchObject({ type: "text", text: expect.stringContaining("timeout：MCP 调用未成功") });
       const denied = await delegated.subagentSkill("sub-1", { name: "s" });
       expect(denied.output?.[0]).toMatchObject({ type: "text", text: expect.stringContaining("denied：MCP 调用未成功") });
-  
-      const egress = await modelEgressDiagnostics(async () => { throw new DOMException("probe timed out", "TimeoutError"); });
-      expect(egress.probes.every(p => p.error === "timeout")).toBe(true);
     });
   
     it("聚合模型 TTFT/推理 Token/费用、回合端到端耗时、MCP 健康度与统一面板告警", async () => {
@@ -1001,20 +998,23 @@ describe("ops observability tools", () => {
         },
         context: snapshot({ messages: [{ role: "user", content: "群内敏感提问内容", timestamp: now }] }),
       });
-      await store.recordBatch([{ kind: "tool", trace: {
+      await store.recordBatch([{
         id: groupToolId,
         thread: "group:200000001",
         actor: "thread",
         binding: { turnId: "turn:group-secret", inputId: "msg:g1", generation: 0 },
         callId: "c-g1",
         name: "read_file",
-        argumentPreview: "群内工具敏感参数预览",
         startedAt: now - 480,
         endedAt: now - 450,
         status: "done",
         arguments: { text: "{\"path\":\"群内机密\"}", chars: 15, truncated: false },
         result: { text: "群内文件内容", chars: 6, truncated: false },
-      } }]);
+      }]);
+      // 模拟历史 7 天保留窗口内遗留的 argumentPreview 字段，确保跨会话白名单脱敏会剥离它。
+      await runInDurableObject(env.REQUESTS.getByName("main"), (_instance, state) => {
+        state.storage.sql.exec("UPDATE tool_traces SET record = json_set(record, '$.argumentPreview', '群内工具敏感参数预览') WHERE id = ?", groupToolId);
+      });
 
       // 当前回合数据：应当在 ops_usage、ops_logs(diag+audit)、ops_traces 默认查询中排除。
       await store.record({
@@ -1110,6 +1110,7 @@ describe("ops observability tools", () => {
       const groupTraceDetail = await call("ops_traces", { thread: "group:200000001", root: "turn:group-secret" });
       expect(groupTraceDetail.crossThreadRedacted).toBe(true);
       expect(JSON.stringify(groupTraceDetail)).not.toContain("群内私密报错正文");
+      expect(JSON.stringify(groupTraceDetail)).not.toContain("群内工具敏感参数预览");
 
       const ctxTimeline = await call("ops_context", { thread: "group:200000001", actor: "thread" });
       expect((ctxTimeline.points as unknown[]).length).toBeGreaterThanOrEqual(1);

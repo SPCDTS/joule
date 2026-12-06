@@ -77,7 +77,7 @@ describe("subagent sandbox, MCP and delegation boundaries", () => {
     await thread("owner").submit(input(1, "检查并发布技能", 10000001));
     ready.open();
     await vi.waitFor(() => expect(seen.parent.some(r => r.user.startsWith("[子 agent 完成]"))).toBe(true), { timeout: 5_000 });
-    await rows("owner", "UPDATE sandbox_tasks SET revoked_at=1");
+    await rows("owner", "UPDATE missions SET status='revoked', revoked_at=1");
     resume.open();
     await reports("owner", 1);
     expect(outputs.parent[1]).toContain("denied");
@@ -102,7 +102,7 @@ describe("subagent sandbox, MCP and delegation boundaries", () => {
       case "generation": await rows("owner", "UPDATE subagents SET origin_json=json_set(origin_json, '$.generation', 1) WHERE id=?", sub.id); break;
       case "cancelled": await rows("owner", "UPDATE subagents SET status='cancelled' WHERE id=?", sub.id); break;
       case "channel": await rows("owner", "UPDATE subagents SET origin_json=json_set(origin_json, '$.replyChannel', 'web') WHERE id=?", sub.id); break;
-      case "task": await rows("owner", "UPDATE sandbox_tasks SET revoked_at=1"); break;
+      case "task": await rows("owner", "UPDATE missions SET status='revoked', revoked_at=1"); break;
     }
     resume.open();
     await reports("owner", 1);
@@ -368,8 +368,7 @@ describe("subagent sandbox, MCP and delegation boundaries", () => {
     expect(outputs.child[1]).toContain("mcp_notion_");
     expect(outputs.child[1]).toContain("sandbox-ok");
 
-    // 撤销原 sandboxTask 与 MissionLease 后，续派出的子任务 2 后续 bash 立即被拒
-    await rows("owner", "UPDATE sandbox_tasks SET revoked_at=1");
+    // 撤销 MissionLease 后，续派出的子任务 2 后续 bash 立即被拒
     await rows("owner", "UPDATE missions SET status='revoked', revoked_at=1");
     revokeGate.open();
     await reports("owner", 2);

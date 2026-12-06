@@ -1,7 +1,7 @@
 import { Check } from "typebox/value";
 import { EmailMessage } from "cloudflare:email";
 import type { Env } from "../env";
-import { buildMime } from "../gmail/mime";
+import { buildMime } from "../shared/mime";
 import { sha256Hex } from "../shared/hash";
 import { SendDraft, type MailSummary } from "./model";
 import { ensureRoute, routingConfigured } from "./routing";

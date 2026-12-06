@@ -1,4 +1,4 @@
-import type { MaintenanceContext } from "./index";
+import type { MaintenanceContext } from "./types";
 import { RETENTION_MS } from "../subagent/model";
 
 const DAY_MS = 86400_000;

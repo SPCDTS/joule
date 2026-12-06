@@ -21,8 +21,6 @@ function makeRow(id: number, text: string, extra: Partial<MemoryRow> = {}): Memo
     confidence: 1,
     created_at: 1700000000 + id,
     updated_at: 1700000000 + id,
-    last_recalled_at: null,
-    recall_count: 0,
     hash: "0".repeat(64),
     ...extra,
   };

@@ -1,13 +1,6 @@
-import { GitHubAppError, UPSTREAM_REASONS } from "./app";
+import { CONNECT_STAGES, GitHubAppError, UPSTREAM_REASONS, type ConnectMark, type ConnectStage } from "./app";
 
-// Static allowlist only: never log exception messages or OAuth inputs.
-const CONNECT_STAGES = [
-  "configuration", "browser", "state_prepare", "state_lookup", "state_missing", "state_expired",
-  "state_binding", "state_epoch", "capacity", "token_exchange", "user", "discover", "inspect",
-  "app_jwt", "install_repo", "vault", "persist", "snapshot", "revoked", "rpc", "internal",
-] as const;
-export type ConnectStage = typeof CONNECT_STAGES[number];
-export type ConnectMark = (stage: ConnectStage) => void;
+export type { ConnectStage, ConnectMark };
 type ConnectOperation = "start" | "complete";
 type ConnectFailure = { ok: false; status: number; code: string; requestId: string };
 export type ConnectResult<T> = { ok: true; value: T } | ConnectFailure;
@@ -21,7 +14,6 @@ function classify(error: unknown, stage: ConnectStage): { status: number; code: 
       case "rate_limited": return { status: 429, code: "github_app_rate_limited" };
       case "unavailable": return { status: 502, code: "github_app_unavailable" };
       case "reauthorization_required": return { status: 400, code: "github_app_reauthorization_required" };
-      case "identity_changed": return { status: 400, code: "github_app_identity_changed" };
       case "unauthorized":
         switch (stage) {
           case "state_missing": return { status: 400, code: "github_connect_state_missing" };

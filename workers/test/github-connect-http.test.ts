@@ -6,7 +6,7 @@ import { exportPKCS8, generateKeyPair } from "jose";
 import worker from "../src/index";
 import { EventsDO } from "../src/events/do";
 import type { Env } from "../src/env";
-import { TokenVault } from "../src/mcp/crypto";
+import { TokenVault } from "../src/shared/crypto";
 
 let pem:string;
 beforeAll(async()=>{pem=await exportPKCS8((await generateKeyPair("RS256",{extractable:true})).privateKey);});
@@ -96,7 +96,7 @@ describe("production GitHub App HTTP and EventsDO integration",()=>{
  it("connects two identities without replacing installations, intersects repository IDs and encrypts every retained token",async()=>{
   mockGitHub();await harness(async(e,i,ctx)=>{
    await connect(e);await connect(e,"code8");
-   const view=i.githubConnectionsView();expect(view.identities.map(u=>u.id)).toEqual([7,8]);expect(view.installations.map(b=>b.installationId)).toEqual([456,789,999]);
+   const view=i.adminStatus().github.connections;expect(view.identities.map(u=>u.id)).toEqual([7,8]);expect(view.installations.map(b=>b.installationId)).toEqual([456,789,999]);
    expect(view.installations.every(b=>b.repositories.length===1)).toBe(true);
    const rows=JSON.stringify(ctx.storage.sql.exec("SELECT * FROM github_identities").toArray());
    for(const token of ["access7","refresh7","access8","refresh8"])expect(rows+JSON.stringify(view)).not.toContain(token);
@@ -105,11 +105,11 @@ describe("production GitHub App HTTP and EventsDO integration",()=>{
    expect((await webhook(e,payload(999),"other-owner")).status).toBe(202);
    expect(i.githubReceipt("other-owner")?.state).toBe("held");
    await admin(e,"connect/disconnect",{kind:"installation",id:456});
-   expect(i.githubConnectionsView().installations.map(b=>b.installationId)).toEqual([789,999]);
+   expect(i.adminStatus().github.connections.installations.map(b=>b.installationId)).toEqual([789,999]);
    expect((await admin(e,"connect/disconnect",{kind:"user",id:8})).status).toBe(200);
-   expect(i.githubConnectionsView().identities.map(u=>u.id)).toEqual([7]);
-   expect(i.githubConnectionsView().installations.filter(b=>b.status==="active").map(b=>b.installationId)).toEqual([789]);
-   expect(i.githubConnectionsView().installations.find(b=>b.installationId===999)).toMatchObject({status:"revoked",repositories:[]});
+   expect(i.adminStatus().github.connections.identities.map(u=>u.id)).toEqual([7]);
+   expect(i.adminStatus().github.connections.installations.filter(b=>b.status==="active").map(b=>b.installationId)).toEqual([789]);
+   expect(i.adminStatus().github.connections.installations.find(b=>b.installationId===999)).toMatchObject({status:"revoked",repositories:[]});
   });
  });
  it("fails closed for unbound IDs and legacy config; shares lifecycle and business receipt dedupe and never revives backlog",async()=>{
@@ -122,12 +122,12 @@ describe("production GitHub App HTTP and EventsDO integration",()=>{
    const lifecycle={action:"suspend",installation:{id:456},sender:{id:7}};
    await webhook(e,lifecycle,"lifecycle","installation");
    expect(i.githubReceipt("accepted")?.state).toBe("suppressed");
-   expect(i.githubConnectionsView().installations.find(b=>b.installationId===789)?.status).toBe("active");
+   expect(i.adminStatus().github.connections.installations.find(b=>b.installationId===789)?.status).toBe("active");
    expect(await (await webhook(e,lifecycle,"changed-header","installation_repositories")).json()).toEqual({status:"body_duplicate"});
-   await admin(e,"connect/sync",{userId:7});expect(i.githubConnectionsView().installations.find(b=>b.installationId===456)?.status).toBe("active");
+   await admin(e,"connect/sync",{userId:7});expect(i.adminStatus().github.connections.installations.find(b=>b.installationId===456)?.status).toBe("active");
    expect(i.githubReceipt("accepted")?.state).toBe("suppressed");
    await webhook(e,{action:"unsuspend",installation:{id:456}},"old-unsuspend","installation");
-   expect(i.githubConnectionsView().installations.find(b=>b.installationId===456)?.status).toBe("revoked");
+   expect(i.adminStatus().github.connections.installations.find(b=>b.installationId===456)?.status).toBe("revoked");
    expect((await webhook(e,payload(456,3),"lifecycle")).status).toBe(409);
   });
  });
@@ -136,11 +136,11 @@ describe("production GitHub App HTTP and EventsDO integration",()=>{
    await connect(e);await connect(e,"code8");await enable(i,[456,789,999]);
    const start=await (await admin(e,"connect/start",{browser})).json() as {url:string};
    await webhook(e,{action:"revoked",sender:{id:7}},"revoke","github_app_authorization");
-   expect(i.githubConnectionsView().identities.map(u=>u.id)).toEqual([8]);
-   expect(i.githubConnectionsView().installations.filter(b=>b.user.id===7).every(b=>b.status==="revoked")).toBe(true);
+   expect(i.adminStatus().github.connections.identities.map(u=>u.id)).toEqual([8]);
+   expect(i.adminStatus().github.connections.installations.filter(b=>b.user.id===7).every(b=>b.status==="revoked")).toBe(true);
    expect((await admin(e,"connect/complete",{browser,code:"code7",state:new URL(start.url).searchParams.get("state")})).status).toBe(400);
    gh.revoked.add(8);await admin(e,"connect/sync",{userId:8});
-   expect(i.githubConnectionsView().identities).toEqual([]);
+   expect(i.adminStatus().github.connections.identities).toEqual([]);
   });
  });
  it("single-flights rotating refresh, persists ciphertext, restores after reconstruction and preserves empty CAS config",async()=>{
@@ -156,8 +156,8 @@ describe("production GitHub App HTTP and EventsDO integration",()=>{
    const results=await Promise.all([i.putGitHubConfig({...current.value,repositoryIds:[]},current.revision),i.putGitHubConfig({...current.value,repositoryIds:[]},current.revision)]);
    expect(results.filter(r=>r.ok)).toHaveLength(1);
    const recovered=new EventsDO(ctx,appEnv());expect((await recovered.adminStatus()).github.value.repositoryIds).toEqual([]);
-   expect(recovered.githubConnectionsView().installations).toHaveLength(2);
-   expect(JSON.stringify(recovered.githubConnectionsView())).not.toContain("access7");
+   expect(recovered.adminStatus().github.connections.installations).toHaveLength(2);
+   expect(JSON.stringify(recovered.adminStatus().github.connections)).not.toContain("access7");
   });
  });
 });
@@ -165,11 +165,11 @@ describe("production GitHub App HTTP and EventsDO integration",()=>{
 it("accepts the App configuration ping without granting any installation and suppresses repository lifecycle independently",async()=>{
  mockGitHub();await harness(async(e,i)=>{
   expect((await webhook(e,{hook_id:1,zen:"test"},"app-ping","ping")).status).toBe(202);
-  expect(i.githubConnectionsView().installations).toEqual([]);
+  expect(i.adminStatus().github.connections.installations).toEqual([]);
   await connect(e);await enable(i);await webhook(e,payload(),"before-delete");
   await webhook(e,{action:"deleted",installation:{id:456},repository:{id:457}},"repo-delete","repository");
   expect(i.githubReceipt("before-delete")?.state).toBe("suppressed");
-  expect(i.githubConnectionsView().installations.find(b=>b.installationId===789)?.status).toBe("active");
+  expect(i.adminStatus().github.connections.installations.find(b=>b.installationId===789)?.status).toBe("active");
   const current=(await i.adminStatus()).github;
   expect((await i.putGitHubConfig({...current.value,repositoryIds:[{installationId:789,repositoryId:99999}]},current.revision)).ok).toBe(false);
  });
@@ -183,7 +183,7 @@ it("never lets an in-flight OAuth or refresh result resurrect a lifecycle-revoke
   });
   const start=await (await admin(e,"connect/start",{browser})).json() as {url:string};
   expect((await admin(e,"connect/complete",{browser,code:"code7",state:new URL(start.url).searchParams.get("state")})).status).toBe(400);
-  expect(i.githubConnectionsView().identities).toEqual([]);
+  expect(i.adminStatus().github.connections.identities).toEqual([]);
   await connect(e);
   revoke=true;
   gh.fetcher.mockImplementation(async(input,init)=>{
@@ -191,8 +191,8 @@ it("never lets an in-flight OAuth or refresh result resurrect a lifecycle-revoke
    return original(input,init);
   });
   await admin(e,"connect/sync",{userId:7});
-  expect(i.githubConnectionsView().identities).toEqual([]);
-  expect(i.githubConnectionsView().installations.every(b=>b.status==="revoked")).toBe(true);
+  expect(i.adminStatus().github.connections.identities).toEqual([]);
+  expect(i.adminStatus().github.connections.installations.every(b=>b.status==="revoked")).toBe(true);
  });
 });
 it("fails closed on ciphertext identity substitution and never falls back to the installation scope",async()=>{
@@ -202,8 +202,8 @@ it("fails closed on ciphertext identity substitution and never falls back to the
   const b=JSON.parse(ctx.storage.sql.exec<{value:string}>("SELECT value FROM github_identities WHERE id=8").one().value) as {cipher:string};
   b.cipher=a.cipher;ctx.storage.sql.exec("UPDATE github_identities SET value=? WHERE id=8",JSON.stringify(b));
   await admin(e,"connect/sync",{userId:8});
-  expect(i.githubConnectionsView().identities.map(u=>u.id)).toEqual([7]);
-  expect(i.githubConnectionsView().installations.find(b=>b.installationId===999)?.status).toBe("revoked");
+  expect(i.adminStatus().github.connections.identities.map(u=>u.id)).toEqual([7]);
+  expect(i.adminStatus().github.connections.installations.find(b=>b.installationId===999)?.status).toBe("revoked");
  });
 });
 
@@ -239,9 +239,9 @@ it.each(["installation","identity"] as const)("keeps another identity's rotated 
   } finally {release();}
   await pending;
   expect((await storedTokens(ctx,8)).tokens.access).toBe("access8-rotated");
-  expect(i.githubConnectionsView().installations.find(b=>b.installationId===999)?.status).toBe("active");
-  expect(i.githubConnectionsView().installations.find(b=>b.installationId===456)?.status).toBe("revoked");
-  expect(i.githubConnectionsView().installations.find(b=>b.installationId===789)?.status).toBe(kind==="identity"?"revoked":"active");
+  expect(i.adminStatus().github.connections.installations.find(b=>b.installationId===999)?.status).toBe("active");
+  expect(i.adminStatus().github.connections.installations.find(b=>b.installationId===456)?.status).toBe("revoked");
+  expect(i.adminStatus().github.connections.installations.find(b=>b.installationId===789)?.status).toBe(kind==="identity"?"revoked":"active");
  });
 });
 it("retains a rotated user credential across same-identity installation invalidation without resurrecting that installation",async()=>{
@@ -257,8 +257,8 @@ it("retains a rotated user credential across same-identity installation invalida
   });
   await admin(e,"connect/sync",{userId:7});
   expect((await storedTokens(ctx,7)).tokens.access).toBe("access7-rotated");
-  expect(i.githubConnectionsView().installations.find(b=>b.installationId===456)?.status).toBe("revoked");
-  expect(i.githubConnectionsView().installations.find(b=>b.installationId===789)?.status).toBe("active");
+  expect(i.adminStatus().github.connections.installations.find(b=>b.installationId===456)?.status).toBe("revoked");
+  expect(i.adminStatus().github.connections.installations.find(b=>b.installationId===789)?.status).toBe("active");
  });
 });
 it("prevents identity generation ABA when an old sync fails after disconnect and reconnect",async()=>{
@@ -275,8 +275,8 @@ it("prevents identity generation ABA when an old sync fails after disconnect and
   finally {release();}
   await pending;
   expect((await storedTokens(ctx,7)).u.generation).toBeGreaterThan(before);
-  expect(i.githubConnectionsView().identities.map(u=>u.id)).toEqual([7]);
-  expect(i.githubConnectionsView().installations.every(b=>b.status==="active")).toBe(true);
+  expect(i.adminStatus().github.connections.identities.map(u=>u.id)).toEqual([7]);
+  expect(i.adminStatus().github.connections.installations.every(b=>b.status==="active")).toBe(true);
  });
 });
 it("reconnect preserves pending work still in the intersection, suppressing only removed repositories",async()=>{
@@ -385,7 +385,7 @@ describe("PR1 isolated ingress quotas and object IDs",()=>{
    const epoch=ctx.storage.sql.exec<{epoch:number}>("SELECT epoch FROM github_connect_epoch").one().epoch;
    expect((await webhook(e,{installation:{id:987654},action:"deleted",sender:{id:90000}},"unknown-life","installation")).status).toBe(202);
    expect(ctx.storage.sql.exec<{epoch:number}>("SELECT epoch FROM github_connect_epoch").one().epoch).toBe(epoch);
-   expect(i.githubConnectionsView().installations.every(b=>b.status==="active")).toBe(true);
+   expect(i.adminStatus().github.connections.installations.every(b=>b.status==="active")).toBe(true);
    expect((await admin(e,"connect/complete",{browser,state:new URL(start.url).searchParams.get("state"),code:"code7"})).status).toBe(200);
   });
  });
@@ -398,7 +398,7 @@ describe("PR1 isolated ingress quotas and object IDs",()=>{
    const body=event==="installation"?{installation:{id:456},action:"deleted"}:{action:"revoked",sender:{id:7}};
    expect((await webhook(e,body,"full-revoke",event)).status).toBe(202);
    const recovered=new EventsDO(ctx,e);
-   expect(recovered.githubConnectionsView().installations.find(b=>b.installationId===456)?.status).toBe("revoked");
+   expect(recovered.adminStatus().github.connections.installations.find(b=>b.installationId===456)?.status).toBe("revoked");
    expect((await webhook(e,body,"full-revoke",event)).status).toBe(200);
    expect(ctx.storage.sql.exec<{n:number}>("SELECT COUNT(*) n FROM github_receipt").one().n).toBe(5000);
   });
@@ -410,7 +410,7 @@ describe("PR1 isolated ingress quotas and object IDs",()=>{
    expect((await webhook(e,business,"business-first")).status).toBe(202);
    expect(await (await webhook(e,business,"life-replay","installation")).json()).toEqual({status:"body_duplicate"});
    expect(await (await webhook(e,business,"ping-replay","ping")).json()).toEqual({status:"body_duplicate"});
-   expect(i.githubConnectionsView().installations.find(b=>b.installationId===456)?.status).toBe("active");
+   expect(i.adminStatus().github.connections.installations.find(b=>b.installationId===456)?.status).toBe("active");
    const control={...payload(456,2),hook_id:2};
    expect((await webhook(e,control,"control-first","ping")).status).toBe(202);
    expect(await (await webhook(e,control,"business-replay")).json()).toEqual({status:"body_duplicate"});
@@ -440,7 +440,7 @@ it("PR1 diagnostic insertion failure rolls back revocation and ACK, then retry c
   const body={installation:{id:456},action:"deleted"};
   expect((await webhook(e,body,"control-atomic","installation")).status).toBe(503);
   expect(i.githubReceipt("control-atomic")).toBeNull();
-  expect(i.githubConnectionsView().installations.find(b=>b.installationId===456)?.status).toBe("active");
+  expect(i.adminStatus().github.connections.installations.find(b=>b.installationId===456)?.status).toBe("active");
   expect(i.githubReceipt("before-control-failure")?.state).toBe("held");
   ctx.storage.sql.exec("DROP TRIGGER fail_control");
   expect((await webhook(e,body,"control-atomic","installation")).status).toBe(202);
@@ -451,11 +451,11 @@ it("PR1 diagnostic insertion failure rolls back revocation and ACK, then retry c
   expect((await webhook(e,body,"control-atomic","installation")).status).toBe(200);
   expect(ctx.storage.sql.exec<{epoch:number}>("SELECT epoch FROM github_connect_epoch").one().epoch).toBe(epoch);
   expect((await webhook(e,{installation:{id:456},action:"unsuspend"},"out-of-order","installation")).status).toBe(202);
-  expect(recovered.githubConnectionsView().installations.find(b=>b.installationId===456)?.status).toBe("revoked");
+  expect(recovered.adminStatus().github.connections.installations.find(b=>b.installationId===456)?.status).toBe("revoked");
   await recovered.syncGitHubConnect(7);
-  expect(recovered.githubConnectionsView().installations.find(b=>b.installationId===456)?.status).toBe("active");
+  expect(recovered.adminStatus().github.connections.installations.find(b=>b.installationId===456)?.status).toBe("active");
   expect((await webhook(e,body,"old-control-new-header","repository")).status).toBe(200);
-  expect(recovered.githubConnectionsView().installations.find(b=>b.installationId===456)?.status).toBe("active");
+  expect(recovered.adminStatus().github.connections.installations.find(b=>b.installationId===456)?.status).toBe("active");
  });
 });
 it.each(["installation","github_app_authorization"])("PR1 %s can cancel only a matching discovered in-flight connection",async event=>{
@@ -475,8 +475,8 @@ it.each(["installation","github_app_authorization"])("PR1 %s can cancel only a m
   });
   const start=await (await admin(e,"connect/start",{browser})).json() as {url:string};
   expect((await admin(e,"connect/complete",{browser,state:new URL(start.url).searchParams.get("state"),code:"code7"})).status).toBe(400);
-  expect(intercepted).toBe(true);expect(i.githubConnectionsView().identities).toEqual([]);
-  expect(i.githubConnectionsView().installations).toEqual([]);
+  expect(intercepted).toBe(true);expect(i.adminStatus().github.connections.identities).toEqual([]);
+  expect(i.adminStatus().github.connections.installations).toEqual([]);
   expect(ctx.storage.sql.exec<{kind:string}>("SELECT kind FROM github_aux_receipt WHERE delivery_id='matching-in-flight'").one().kind).toBe("control");
  });
 });
@@ -492,7 +492,7 @@ it("PR1 control capacity and TTL define a bounded replay window without evicting
   ctx.storage.sql.exec("CREATE TRIGGER fail_rollover BEFORE INSERT ON github_aux_receipt BEGIN SELECT RAISE(ABORT,'synthetic_rollover_failure'); END");
   expect((await webhook(e,{installation:{id:456},action:"deleted"},"rollover-failure","installation")).status).toBe(503);
   expect(i.githubReceipt(oldest)).not.toBeNull();
-  expect(i.githubConnectionsView().installations.find(b=>b.installationId===456)?.status).toBe("active");
+  expect(i.adminStatus().github.connections.installations.find(b=>b.installationId===456)?.status).toBe("active");
   ctx.storage.sql.exec("DROP TRIGGER fail_rollover");
 
   // After FIFO eviction, the same signed body may be reprocessed, but still needs current owner scope.
@@ -507,7 +507,7 @@ it("PR1 control capacity and TTL define a bounded replay window without evicting
   expect(ctx.storage.sql.exec<{n:number}>("SELECT COUNT(*) n FROM github_aux_receipt WHERE kind='control'").one().n).toBe(CONTROL_LIMIT);
   // Even a full protected ring must persist and perform a new revocation.
   expect((await webhook(e,{installation:{id:456},action:"deleted"},"ring-full-revoke","installation")).status).toBe(202);
-  expect(i.githubConnectionsView().installations.find(b=>b.installationId===456)?.status).toBe("revoked");
+  expect(i.adminStatus().github.connections.installations.find(b=>b.installationId===456)?.status).toBe("revoked");
  });
 });
 it("PR1 upgrade preserves the old bounded ledger and global hashes without charging new business quota",async()=>{
@@ -547,7 +547,7 @@ it("PR1 unknown users and installations do not invalidate a discovered owner's O
    return original(input,init);
   });
   await connect(e);
-  expect(i.githubConnectionsView().identities.map(u=>u.id)).toEqual([7]);
+  expect(i.adminStatus().github.connections.identities.map(u=>u.id)).toEqual([7]);
  });
 });
 it("PR1 opaque OAuth revocation tracking is bounded and rejects overflow without deleting other states",async()=>{
@@ -567,7 +567,7 @@ it("PR1 opaque OAuth revocation tracking is bounded and rejects overflow without
   const start=await (await admin(e,"connect/start",{browser})).json() as {url:string};
   const independent=await (await admin(e,"connect/start",{browser})).json() as {url:string};
   expect((await admin(e,"connect/complete",{browser,state:new URL(start.url).searchParams.get("state"),code:"code7"})).status).toBe(400);
-  expect(i.githubConnectionsView().identities).toEqual([]);
+  expect(i.adminStatus().github.connections.identities).toEqual([]);
   expect((await admin(e,"connect/complete",{browser,state:new URL(independent.url).searchParams.get("state"),code:"code7"})).status).toBe(200);
  });
 });
@@ -579,10 +579,10 @@ it.each(["installation","repository"])("PR1 follow-up real %s header lifecycle i
   // Headers are unsigned: conservative parsing really treats this issues.opened body as lifecycle.
   expect((await webhook(e,control,"first-real-control",event)).status).toBe(202);
   expect(i.githubReceipt("first-real-control")?.reason).toBe("lifecycle");
-  expect(i.githubConnectionsView().installations.find(b=>b.installationId===456)?.status).toBe("revoked");
+  expect(i.adminStatus().github.connections.installations.find(b=>b.installationId===456)?.status).toBe("revoked");
   const recovered=new EventsDO(ctx,e),routed={...e,EVENTS:{getByName:()=>recovered} as unknown as Env["EVENTS"]};
   await recovered.syncGitHubConnect(7);
-  expect(recovered.githubConnectionsView().installations.find(b=>b.installationId===456)?.status).toBe("active");
+  expect(recovered.adminStatus().github.connections.installations.find(b=>b.installationId===456)?.status).toBe("active");
   expect(await (await webhook(routed,control,"control-then-business")).json()).toEqual({status:"body_duplicate"});
   expect(await (await webhook(routed,control,"first-real-control")).json()).toEqual({status:"duplicate"});
   expect(ctx.storage.sql.exec("SELECT 1 FROM event_held").toArray()).toEqual([]);
@@ -591,7 +591,7 @@ it.each(["installation","repository"])("PR1 follow-up real %s header lifecycle i
   const epoch=ctx.storage.sql.exec<{epoch:number}>("SELECT epoch FROM github_connect_epoch").one().epoch;
   expect(await (await webhook(routed,business,"business-then-control",event)).json()).toEqual({status:"body_duplicate"});
   expect(recovered.githubReceipt("first-real-business")?.state).toBe("held");
-  expect(recovered.githubConnectionsView().installations.find(b=>b.installationId===456)?.status).toBe("active");
+  expect(recovered.adminStatus().github.connections.installations.find(b=>b.installationId===456)?.status).toBe("active");
   expect(ctx.storage.sql.exec<{epoch:number}>("SELECT epoch FROM github_connect_epoch").one().epoch).toBe(epoch);
   expect((await webhook(routed,business,"first-real-control")).status).toBe(409);
   expect((await webhook(routed,control,"first-real-business",event)).status).toBe(409);
@@ -623,7 +623,7 @@ it.each(["issues","repository","ping"].flatMap(event=>["ttl","fifo"].map(boundar
   expect(await (await webhook(routed,body,"expired-with-current-authority")).json()).toEqual({status:"received"});
   expect(recovered.githubReceipt("expired-with-current-authority")?.state).toBe("held");
   expect(await (await webhook(routed,body,"expired-body-control-replay","repository")).json()).toEqual({status:"body_duplicate"});
-  expect(recovered.githubConnectionsView().installations.find(b=>b.installationId===456)?.status).toBe("active");
+  expect(recovered.adminStatus().github.connections.installations.find(b=>b.installationId===456)?.status).toBe("active");
  });
 });
 it("PR1 follow-up auxiliary receipts, duplicate headers and conflicts never schedule a business alarm",async()=>{
@@ -634,7 +634,7 @@ it("PR1 follow-up auxiliary receipts, duplicate headers and conflicts never sche
   await webhook(e,{hook_id:1,installation:{id:456}},"ping-no-wake","ping");
   await webhook(e,{...payload(),action:"closed"},"filtered-no-wake");
   await webhook(e,payload(456,401),"control-no-wake","repository");
-  expect(i.githubConnectionsView().installations.find(b=>b.installationId===456)?.status).toBe("revoked");
+  expect(i.adminStatus().github.connections.installations.find(b=>b.installationId===456)?.status).toBe("revoked");
   expect(wake).not.toHaveBeenCalled();expect(await ctx.storage.getAlarm()).toBeNull();
   await i.syncGitHubConnect(7);
   const body=payload(456,402);
@@ -695,7 +695,7 @@ it("PR1 blocking successful refresh after proof expiry retains authorized held w
   await connect(e);await enable(i);await webhook(e,payload(),"proof-refresh");
   expireInstallationProofs(ctx);
   await i.syncGitHubConnect(7);
-  expect(i.githubConnectionsView().installations.find(b=>b.installationId===456)?.status).toBe("active");
+  expect(i.adminStatus().github.connections.installations.find(b=>b.installationId===456)?.status).toBe("active");
   expect(i.githubReceipt("proof-refresh")?.state).toBe("held");
  });
 });
@@ -736,9 +736,9 @@ it.each(["network","timeout","user-5xx","user-installation-5xx","app-installatio
    return native(input,init);
   });
   await i.syncGitHubConnect(7);
-  expect(i.githubConnectionsView().identities.map(u=>u.id)).toEqual([7]);
+  expect(i.adminStatus().github.connections.identities.map(u=>u.id)).toEqual([7]);
   expect(ctx.storage.sql.exec<{value:string}>("SELECT value FROM github_identities WHERE id=7").one().value).toBe(credential);
-  expect(i.githubConnectionsView().installations.find(b=>b.installationId===456)?.status).not.toBe("revoked");
+  expect(i.adminStatus().github.connections.installations.find(b=>b.installationId===456)?.status).not.toBe("revoked");
   expect(i.githubReceipt("transient-pending")?.state).toBe("enqueued");
   expect(i.claimGitHubRun("transient-run")).toBe("wait");
  });
@@ -747,7 +747,7 @@ it("PR1 blocking confirmed user rejection still revokes rather than treating rej
  const gh=mockGitHub();await harness(async(e,i)=>{
   await connect(e);await enable(i);await webhook(e,payload(),"confirmed-revoked");
   gh.revoked.add(7);await i.syncGitHubConnect(7);
-  expect(i.githubConnectionsView().identities).toEqual([]);
+  expect(i.adminStatus().github.connections.identities).toEqual([]);
   expect(i.githubReceipt("confirmed-revoked")?.state).toBe("suppressed");
  });
 });
@@ -844,19 +844,19 @@ it("expires proof into wait on benign repository rename or repo addition without
   await connect(e);await enable(i);
   await webhook(e,payload(456,1),"before-rename");
   expect((await webhook(e,{action:"renamed",installation:{id:456},repository:{id:457,full_name:"owner/joule"},changes:{repository:{name:{from:"repo456"}}}},"repo-renamed","repository")).status).toBe(202);
-  expect(i.githubConnectionsView().installations.find(b=>b.installationId===456)).toMatchObject({status:"active",until:0,repositories:[]});
+  expect(i.adminStatus().github.connections.installations.find(b=>b.installationId===456)).toMatchObject({status:"active",until:0,repositories:[]});
   expect(i.githubReceipt("before-rename")?.state).toBe("held");
   expect((await webhook(e,{...payload(456,2),repository:{id:457,full_name:"owner/joule"}},"during-rename-wait")).status).toBe(202);
   expect(i.githubReceipt("during-rename-wait")?.state).toBe("held");
   ctx.storage.sql.exec("UPDATE github_receipt SET state='enqueued',input_key='rename-wait-run' WHERE delivery_id='during-rename-wait'");
   expect(i.claimGitHubRun("rename-wait-run")).toBe("wait");
   await i.alarm();
-  expect(i.githubConnectionsView().installations.find(b=>b.installationId===456)?.repositories).toHaveLength(1);
+  expect(i.adminStatus().github.connections.installations.find(b=>b.installationId===456)?.repositories).toHaveLength(1);
   expect(i.claimGitHubRun("rename-wait-run")).toBe("start");
   expect((await webhook(e,{action:"added",installation:{id:456},repositories_added:[{id:888,full_name:"owner/extra"}],repositories_removed:[]},"repos-added","installation_repositories")).status).toBe(202);
-  expect(i.githubConnectionsView().installations.find(b=>b.installationId===456)?.status).toBe("active");
+  expect(i.adminStatus().github.connections.installations.find(b=>b.installationId===456)?.status).toBe("active");
   expect((await webhook(e,{action:"created",installation:{id:789},repository:{id:790},comment:{id:1}},"comment-as-repo","repository")).status).toBe(202);
-  expect(i.githubConnectionsView().installations.find(b=>b.installationId===789)?.status).toBe("revoked");
+  expect(i.adminStatus().github.connections.installations.find(b=>b.installationId===789)?.status).toBe("revoked");
  });
 });
 it("revalidates legacy and unconfirmed webhook revocations on tick once, sealing confirmed suspensions until unsuspend",async()=>{
@@ -873,9 +873,9 @@ it("revalidates legacy and unconfirmed webhook revocations on tick once, sealing
   await webhook(e,{action:"suspend",installation:{id:789}},"real-suspend","installation");
   vi.spyOn(i,"poll").mockResolvedValue();
   await i.tick();
-  expect(i.githubConnectionsView().installations.find(b=>b.installationId===456)?.status).toBe("active");
+  expect(i.adminStatus().github.connections.installations.find(b=>b.installationId===456)?.status).toBe("active");
   expect(i.githubReceipt("pre-revoke")?.state).toBe("suppressed");
-  expect(i.githubConnectionsView().installations.find(b=>b.installationId===789)?.status).toBe("revoked");
+  expect(i.adminStatus().github.connections.installations.find(b=>b.installationId===789)?.status).toBe("revoked");
   expect((await webhook(e,payload(456,2),"recovered-event")).status).toBe(202);
   expect(i.githubReceipt("recovered-event")?.state).toBe("held");
   gh.fetcher.mockClear();
@@ -885,9 +885,9 @@ it("revalidates legacy and unconfirmed webhook revocations on tick once, sealing
   expect(paths).not.toContain("/app/installations/789");
   gh.suspended.delete(789);
   await webhook(e,{action:"unsuspend",installation:{id:789}},"real-unsuspend","installation");
-  expect(i.githubConnectionsView().installations.find(b=>b.installationId===789)?.status).toBe("revoked");
+  expect(i.adminStatus().github.connections.installations.find(b=>b.installationId===789)?.status).toBe("revoked");
   await i.tick();
-  expect(i.githubConnectionsView().installations.find(b=>b.installationId===789)?.status).toBe("active");
+  expect(i.adminStatus().github.connections.installations.find(b=>b.installationId===789)?.status).toBe("active");
  });
 });
 

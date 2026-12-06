@@ -92,36 +92,16 @@ export async function proves(storage: DurableObjectStorage, id: string, hash: st
   const sent = await storage.get<Sent>(key(id));
   return !!sent && sent.generation === generation && (sent.hash ?? (sent.message ? fingerprint(sent.message) : undefined)) === hash;
 }
-/** 旧无票据调用只恢复旧记录；启用新生命周期后，缺失的旧证明明确过期。 */
-export async function sendAgent(host: CommunicationHost, input: AgentSend, seed: string, report?: SubagentReport, ticket?: AgentTicket): Promise<AgentReceipt> {
+/** 发送跨线程/子任务消息，强制要求预先签发 durable AgentTicket。 */
+export async function sendAgent(host: CommunicationHost, input: AgentSend, seed: string, ticket: AgentTicket, report?: SubagentReport): Promise<AgentReceipt> {
   validateSend(input);
   const from = sessionId(host.agentSessionId);
   if (!await allowed(host.env, from, input.to)) throw new Error("agent_session_denied");
-  if (ticket && ticket.generation !== host.generation) throw new Error("agent_session_revoked");
+  if (!ticket || ticket.generation !== host.generation) throw new Error(ticket ? "agent_session_revoked" : "agent_message_expired");
   const id = messageId(from, host.generation + ":" + seed), inputHash = inputDigest(input, report);
   let sent = await host.storage.get<Sent>(key(id));
   if (sent && sent.inputHash !== inputHash) throw new Error("agent_message_conflict");
-  if (ticket && (!sent || sent.nonce !== ticket.nonce)) throw new Error("agent_message_expired");
-  if (!sent) {
-    // 兼容尚未进入新协议的旧持久调用；先占位，再准备源资产。
-    sent = await host.storage.transaction(async tx => {
-      const existing = await tx.get<Sent>(key(id));
-      if (existing) {
-        if (existing.inputHash !== inputHash) throw new Error("agent_message_conflict");
-        return existing;
-      }
-      const state = await tx.get<ProofState>(STATE);
-      if (state?.generation === host.generation) throw new Error("agent_message_expired");
-      const history = await tx.list<Sent>({ prefix: "agent-sent:", limit: SENT_LIMIT + 1 });
-      const obsolete = [...history].filter(([, value]) => value.generation !== host.generation).map(([name]) => name);
-      if (obsolete.length) await tx.delete(obsolete);
-      if (history.size > SENT_LIMIT || history.size - obsolete.length >= SENT_LIMIT) return undefined;
-      const value: Sent = { inputHash, generation: host.generation, ...(report ? { report: reportMeta(report) } : {}) };
-      await tx.put(key(id), value);
-      return value;
-    });
-  }
-  if (!sent) throw new Error("agent_history_full");
+  if (!sent || sent.nonce !== ticket.nonce) throw new Error("agent_message_expired");
   if (sent.rejection) throw new Error(sent.rejection);
   if (sent.targetGeneration !== undefined && sent.targetGeneration !== await endpoint(host.env, input.to).agentGeneration()) throw new Error("agent_session_revoked");
   if (sent.receipt) return { ...sent.receipt, status: "duplicate" };
@@ -179,7 +159,7 @@ export async function sendAgent(host: CommunicationHost, input: AgentSend, seed:
       if (!current) return;
       if (current.inputHash !== inputHash || current.generation !== host.generation) throw new Error("agent_message_conflict");
       await tx.put(key(id), { inputHash, generation: host.generation, hash: fingerprint(message), receipt,
-        ...(current.nonce ? { nonce: current.nonce, startedAt: current.startedAt } : {}),
+        nonce: current.nonce, startedAt: current.startedAt,
         ...(current.targetGeneration !== undefined ? { targetGeneration: current.targetGeneration } : {}) } satisfies Sent);
     });
     return receipt;

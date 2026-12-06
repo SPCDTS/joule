@@ -1,9 +1,9 @@
 import { Check } from "typebox/value";
 import { AdminLiveNoticeSchema, AdminLiveTicketSchema } from "../src/requests/live-types";
 import { ApiError, readApi, readToken } from "./api";
-import { fail, loadHealth, loadOverview, state } from "./app";
-import { cs, refreshUsage, scheduleUsagePoll } from "./console";
 import { runtimeHooks } from "./console-hooks";
+import { cs, state } from "./state";
+import { fail } from "./ui-utils";
 
 export const liveTimings = {
   debounceMs: 250,
@@ -51,9 +51,9 @@ function catchUpActiveView() {
     void runtimeHooks.loadTopology?.(true);
     runtimeHooks.requestChatReload?.();
   } else if (cs.view === "usage") {
-    refreshUsage();
+    runtimeHooks.refreshUsage?.();
   }
-  void loadHealth().catch(() => {});
+  void (runtimeHooks.loadHealth?.().catch(() => {}));
 }
 
 function flushDirty() {
@@ -63,9 +63,9 @@ function flushDirty() {
   if (!readToken() || document.hidden) return;
   if (chat && cs.view === "chat") runtimeHooks.requestChatReload?.();
   if (topology && cs.view === "chat") void runtimeHooks.loadTopology?.(true);
-  if (usage && cs.view === "usage") refreshUsage();
-  if (overview) void loadOverview().catch(fail);
-  if (health || alert) void loadHealth().catch(() => {});
+  if (usage && cs.view === "usage") runtimeHooks.refreshUsage?.();
+  if (overview) void (runtimeHooks.loadOverview?.().catch(fail));
+  if (health || alert) void (runtimeHooks.loadHealth?.().catch(() => {}));
 }
 
 function scheduleFlush() {
@@ -121,7 +121,7 @@ async function openSocket(myEpoch: number) {
           }, liveTimings.pongTimeoutMs);
         } catch { /* close will trigger reconnect */ }
       }, liveTimings.heartbeatMs);
-      scheduleUsagePoll();
+      runtimeHooks.scheduleUsagePoll?.();
       runtimeHooks.scheduleConsolePoll?.();
       runtimeHooks.scheduleTopology?.();
       runtimeHooks.syncChatStateBanner?.();
@@ -168,7 +168,7 @@ async function openSocket(myEpoch: number) {
       connected = false;
       clearInterval(heartbeatTimer); heartbeatTimer = undefined;
       clearTimeout(pongTimer); pongTimer = undefined;
-      scheduleUsagePoll();
+      runtimeHooks.scheduleUsagePoll?.();
       runtimeHooks.scheduleConsolePoll?.();
       runtimeHooks.scheduleTopology?.();
       runtimeHooks.syncChatStateBanner?.();

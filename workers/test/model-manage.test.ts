@@ -22,11 +22,23 @@ type Step =
   | { text: string }
   | ((outputs: string[]) => Step);
 
+function createFauxResponder(
+  models: NonNullable<Parameters<typeof fauxProvider>[0]>["models"],
+  onTurn: FauxResponseFactory,
+) {
+  const faux = fauxProvider({ models, tokensPerSecond: Infinity });
+  const respond: FauxResponseFactory = async (transcript, options, state, model) => {
+    faux.setResponses([respond]);
+    if (transcript.messages.some(m => m.role === "user" && typeof m.content === "string" && m.content.startsWith(MEMORY_EXTRACT_PROMPT))) {
+      return fauxAssistantMessage("[]");
+    }
+    return onTurn(transcript, options, state, model);
+  };
+  faux.setResponses([respond]);
+  return faux;
+}
+
 function setupModels(parentSteps: Step[], childSteps: Step[]) {
-  const faux = fauxProvider({
-    models: [{ id: "test" }, { id: "fast" }, { id: "worker" }, { id: "pro", reasoning: true }],
-    tokensPerSecond: Infinity,
-  });
   const calls = {
     parent: [] as { model: string; tools: string[]; identity: string }[],
     child: [] as { model: string; tools: string[] }[],
@@ -35,11 +47,9 @@ function setupModels(parentSteps: Step[], childSteps: Step[]) {
   const captured = new Set<string>();
   let activeModelId = "unknown";
 
-  const respond: FauxResponseFactory = async transcript => {
-    faux.setResponses([respond]);
-    if (transcript.messages.some(m => m.role === "user" && typeof m.content === "string" && m.content.startsWith(MEMORY_EXTRACT_PROMPT))) {
-      return fauxAssistantMessage("[]");
-    }
+  const faux = createFauxResponder(
+    [{ id: "test" }, { id: "fast" }, { id: "worker" }, { id: "pro", reasoning: true }],
+    async transcript => {
     let role: "parent" | "child" = "parent";
     let identity = "";
     const tools = new Set<string>();
@@ -69,8 +79,7 @@ function setupModels(parentSteps: Step[], childSteps: Step[]) {
     if (!next) return fauxAssistantMessage("完");
     if ("tool" in next) return fauxAssistantMessage([fauxToolCall(next.tool, next.args)], { stopReason: "toolUse" });
     return fauxAssistantMessage(next.text);
-  };
-  faux.setResponses([respond]);
+  });
 
   const wrappedProvider = {
     ...faux.provider,
@@ -359,14 +368,6 @@ describe("owner 非 subagent 自切主模型与子任务模型", () => {
     const longChunkA = "A".repeat(9_000);
     const longChunkB = "B".repeat(9_000);
 
-    const faux = fauxProvider({
-      models: [
-        { id: "test", contextWindow: 1_000_000 },
-        { id: "small-256k", contextWindow: 256_000 },
-        { id: "fallback-128k", contextWindow: 128_000 },
-      ],
-      tokensPerSecond: Infinity,
-    });
     let activeModel = "unknown";
     let stepIndex = 0;
     const chatSteps: Step[] = [
@@ -379,11 +380,11 @@ describe("owner 非 subagent 自切主模型与子任务模型", () => {
       { text: "第五轮回退压缩后运行成功" },
     ];
 
-    const respond: FauxResponseFactory = async transcript => {
-      faux.setResponses([respond]);
-      if (transcript.messages.some(m => m.role === "user" && typeof m.content === "string" && m.content.startsWith(MEMORY_EXTRACT_PROMPT))) {
-        return fauxAssistantMessage("[]");
-      }
+    const faux = createFauxResponder([
+      { id: "test", contextWindow: 1_000_000 },
+      { id: "small-256k", contextWindow: 256_000 },
+      { id: "fallback-128k", contextWindow: 128_000 },
+    ], async transcript => {
       const isCompact = transcript.messages.some(
         m => m.role === "system" && typeof m.content === "string" && m.content.includes("context summarization assistant"),
       );
@@ -401,8 +402,7 @@ describe("owner 非 subagent 自切主模型与子任务模型", () => {
       if (!next || typeof next === "function") return fauxAssistantMessage("完");
       if ("tool" in next) return fauxAssistantMessage([fauxToolCall(next.tool, next.args)], { stopReason: "toolUse" });
       return fauxAssistantMessage(next.text);
-    };
-    faux.setResponses([respond]);
+    });
 
     const wrapped = {
       ...faux.provider,
@@ -439,13 +439,6 @@ describe("owner 非 subagent 自切主模型与子任务模型", () => {
 
   it("约 2,600 汉字对话切模时真实生成 CompactionEntry 并记录单条 session_compact 审计", async () => {
     const events: { kind: "chat" | "compact"; model: string; hasSummary: boolean }[] = [];
-    const faux = fauxProvider({
-      models: [
-        { id: "test", contextWindow: 1_000_000 },
-        { id: "small-256k", contextWindow: 256_000 },
-      ],
-      tokensPerSecond: Infinity,
-    });
     let activeModel = "unknown";
     let stepIndex = 0;
     const chatSteps: Step[] = [
@@ -454,11 +447,10 @@ describe("owner 非 subagent 自切主模型与子任务模型", () => {
       { text: "第二轮收尾" },
       { text: "第三轮已在 256K 模型读取摘要后继续" },
     ];
-    const respond: FauxResponseFactory = async transcript => {
-      faux.setResponses([respond]);
-      if (transcript.messages.some(m => m.role === "user" && typeof m.content === "string" && m.content.startsWith(MEMORY_EXTRACT_PROMPT))) {
-        return fauxAssistantMessage("[]");
-      }
+    const faux = createFauxResponder([
+      { id: "test", contextWindow: 1_000_000 },
+      { id: "small-256k", contextWindow: 256_000 },
+    ], async transcript => {
       const isCompact = transcript.messages.some(
         m => m.role === "system" && typeof m.content === "string" && m.content.includes("context summarization assistant"),
       );
@@ -472,8 +464,7 @@ describe("owner 非 subagent 自切主模型与子任务模型", () => {
       if (!next || typeof next === "function") return fauxAssistantMessage("完");
       if ("tool" in next) return fauxAssistantMessage([fauxToolCall(next.tool, next.args)], { stopReason: "toolUse" });
       return fauxAssistantMessage(next.text);
-    };
-    faux.setResponses([respond]);
+    });
     const wrapped = {
       ...faux.provider,
       stream: ((m, c, o) => { activeModel = m.id; return faux.provider.stream(m, c, o); }) as typeof faux.provider.stream,
@@ -508,16 +499,8 @@ describe("owner 非 subagent 自切主模型与子任务模型", () => {
     let releaseFirst = false;
     let failMode = true;
 
-    const faux = fauxProvider({
-      models: [{ id: "test" }, { id: "fast" }],
-      tokensPerSecond: Infinity,
-    });
     let activeModel = "unknown";
-    const respond: FauxResponseFactory = async transcript => {
-      faux.setResponses([respond]);
-      if (transcript.messages.some(m => m.role === "user" && typeof m.content === "string" && m.content.startsWith(MEMORY_EXTRACT_PROMPT))) {
-        return fauxAssistantMessage("[]");
-      }
+    const faux = createFauxResponder([{ id: "test" }, { id: "fast" }], async transcript => {
       if (failMode) {
         firstStarted = true;
         while (!releaseFirst) await new Promise(r => setTimeout(r, 10));
@@ -531,8 +514,7 @@ describe("owner 非 subagent 自切主模型与子任务模型", () => {
         .map(m => typeof m.content === "string" ? m.content : m.content.filter(b => b.type === "text").map(b => b.text).join(""));
       seen.push({ model: activeModel, texts: userTexts });
       return fauxAssistantMessage("恢复成功");
-    };
-    faux.setResponses([respond]);
+    });
     const wrapped = {
       ...faux.provider,
       stream: ((m, c, o) => { activeModel = m.id; return faux.provider.stream(m, c, o); }) as typeof faux.provider.stream,
@@ -731,10 +713,6 @@ it("message(model) 通过持久通信入箱后立即使用新模型，且保留�
 
 it("model_manage 支持独立配置与恢复 backgroundModel，且记忆抽取按 backgroundModel -> subagentModel -> model 优先级选择", async () => {
   const bgCalls: { model: string; reasoning?: string; maxTokens?: number }[] = [];
-  const faux = fauxProvider({
-    models: [{ id: "test" }, { id: "worker" }, { id: "bg-pro", reasoning: true }],
-    tokensPerSecond: Infinity,
-  });
   const parentSteps: ({ tool: string; args: JsonObject } | { text: string })[] = [
     { tool: "model_manage", args: { action: "set", target: "subagent", model: { provider: "faux", id: "worker" } } },
     { tool: "model_manage", args: { action: "set", target: "background", model: { provider: "faux", id: "bg-pro" } } },
@@ -744,11 +722,7 @@ it("model_manage 支持独立配置与恢复 backgroundModel，且记忆抽取�
   ];
   const outputs: string[] = [];
   const seen = new Set<string>();
-  const respond: FauxResponseFactory = transcript => {
-    faux.setResponses([respond]);
-    if (transcript.messages.some(m => m.role === "user" && typeof m.content === "string" && m.content.startsWith(MEMORY_EXTRACT_PROMPT))) {
-      return fauxAssistantMessage("[]");
-    }
+  const faux = createFauxResponder([{ id: "test" }, { id: "worker" }, { id: "bg-pro", reasoning: true }], transcript => {
     for (const msg of transcript.messages) {
       if (msg.role === "toolResult" && !seen.has(msg.toolCallId)) {
         seen.add(msg.toolCallId);
@@ -759,8 +733,7 @@ it("model_manage 支持独立配置与恢复 backgroundModel，且记忆抽取�
     if (!next) return fauxAssistantMessage("完");
     if ("tool" in next) return fauxAssistantMessage([fauxToolCall(next.tool, next.args)], { stopReason: "toolUse" });
     return fauxAssistantMessage(next.text);
-  };
-  faux.setResponses([respond]);
+  });
   vi.spyOn(models, "openModels").mockImplementation(() => {
     const m = createModels();
     m.setProvider({

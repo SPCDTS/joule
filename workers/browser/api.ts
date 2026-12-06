@@ -1,7 +1,7 @@
 import { Type, type Static, type TSchema } from "typebox";
 import { Check } from "typebox/value";
-import { showLogin } from "./app";
 import { Diagnostic, type RefreshDiagnostic } from "./app-contracts";
+import { runtimeHooks } from "./console-hooks";
 export { Diagnostic, type RefreshDiagnostic };
 
 const TOKEN_KEY = "joule-admin-token";
@@ -131,7 +131,7 @@ async function executeApi(method: string, path: string, body: unknown, token: st
   if (response.status === 401) {
     if (readToken() === token) {
       writeToken(null);
-      showLogin("口令无效或已失效，请重新输入");
+      runtimeHooks.showLogin?.("口令无效或已失效，请重新输入");
     }
     throw new ApiError(401, null);
   }
@@ -144,12 +144,12 @@ async function executeApi(method: string, path: string, body: unknown, token: st
 export async function adminDownload(path: string, filename: string, isCurrent: () => boolean = () => true): Promise<void> {
   if (!isCurrent()) return;
   const token = readToken();
-  if (!token) { showLogin(""); throw new ApiError(401, null); }
+  if (!token) { runtimeHooks.showLogin?.(""); throw new ApiError(401, null); }
   const response = await adminFetch(path);
   if (response.status === 401) {
     if (readToken() === token) {
       writeToken(null);
-      showLogin("口令无效或已失效，请重新输入");
+      runtimeHooks.showLogin?.("口令无效或已失效，请重新输入");
     }
     throw new ApiError(401, null);
   }
@@ -171,7 +171,7 @@ export async function adminDownload(path: string, filename: string, isCurrent: (
 export async function api(method: string, path: string, body?: unknown, isCurrent: () => boolean = () => true): Promise<unknown> {
   if (!isCurrent()) throw new Error("stale_admin_request");
   const token = readToken();
-  if (!token) { showLogin(""); throw new ApiError(401, null); }
+  if (!token) { runtimeHooks.showLogin?.(""); throw new ApiError(401, null); }
   const dedupeKey = method === "GET" && body === undefined ? `${path}\0${token}` : "";
   let requestPromise = dedupeKey ? inFlightGet.get(dedupeKey) : undefined;
   if (!requestPromise) {

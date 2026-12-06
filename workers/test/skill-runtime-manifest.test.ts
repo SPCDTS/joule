@@ -1,6 +1,6 @@
 import { Check } from "typebox/value";
 import { describe, expect, it } from "vitest";
-import { TokenVault } from "../src/mcp/crypto";
+import { TokenVault } from "../src/shared/crypto";
 import { parseSkill } from "../src/skills";
 import { hasNpmLockFiles, SkillGroupSchema, SkillNameSchema } from "../src/skill-runtime/manifest";
 

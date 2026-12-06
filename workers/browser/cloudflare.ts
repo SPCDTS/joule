@@ -1,11 +1,11 @@
 import { $, el, fail, notice, show, showLogin, readToken } from './app';
 import { api, readApi } from './api';
 import { CloudflareChangeList, CloudflareLink, CloudflareStatus } from '../src/cloudflare/contracts';
-import { cs, consoleView } from './console';
+import { consoleView, cs } from './console';
 import { selectManagementSubtab } from './management';
 
 let loading = 0;
-export async function loadCloudflare() {
+async function loadCloudflare() {
   if (!readToken()) return;
   const epoch = cs.epoch, version = ++loading;
   const grant = await readApi(CloudflareStatus, 'GET', '/admin/cloudflare');
@@ -66,8 +66,7 @@ export function initCloudflare() {
   $('cloudflare-reload').addEventListener('click', () => { void loadCloudflare().catch(fail); });
   if (location.hash.startsWith(callbackPrefix)) {
     cs.view = 'models';
-    if (cs.view !== 'models') consoleView('models', 'models-mcp');
-  else selectManagementSubtab('models', 'models-mcp');
+    selectManagementSubtab('models', 'models-mcp');
   }
 }
 

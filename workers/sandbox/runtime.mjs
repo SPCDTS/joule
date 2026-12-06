@@ -381,12 +381,7 @@ export function createSandboxRuntime({
     if ((await fs.realpath(stage)) !== stage) fail("path_denied");
     await fs.mkdir(stateRoot, { recursive: true });
     await own(stateRoot);
-    const { id } = await stateWorkspace.start(snapshot);
-    for (const file of snapshot.files) {
-      const source = await resolveInside(stage, file.path);
-      await stateWorkspace.put(id, file.path, await fs.readFile(source));
-    }
-    return stateWorkspace.commit(id);
+    return stateWorkspace.restoreFromDir(stage, snapshot);
   }
 
   async function resetOwnedDir(dir) {

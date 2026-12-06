@@ -15,8 +15,8 @@ import { issuePairing } from '../cua/pairing';
 import { MCP_CONFIG, publicOrigin } from '../mcp/config';
 import { McpConnection, safeError } from '../mcp/connection';
 import { setupFailure } from '../mcp/manage';
-import { adminJson, HttpError, readAdminBody } from './http';
-import type { AdminRoute } from './routes';
+import { adminJson, HttpError, readAdminBody } from '../shared/http';
+import type { AdminRoute } from './route-context';
 
 const ANDROID_DEVICE_PATH = /^\/admin\/cua\/android\/devices\/(?<space>android:[a-z0-9][a-z0-9-]{0,47})$/;
 const ANDROID_TEST_PATH = /^\/admin\/cua\/android\/devices\/(?<space>android:[a-z0-9][a-z0-9-]{0,47})\/test$/;

@@ -1,7 +1,7 @@
-import { ADMIN_PAGE_SIZE, readAdminCursor, nextAdminCursor } from "./pagination";
+import { ADMIN_PAGE_SIZE, readAdminCursor, nextAdminCursor } from "../shared/pagination";
 import { Type } from "typebox";
-import type { AdminRoute } from "./routes";
-import { HttpError, adminJson as json, readAdminBody } from "./http";
+import type { AdminRoute } from "./route-context";
+import { HttpError, adminJson as json, readAdminBody } from "../shared/http";
 import { OpsSettingsSchema } from "../settings";
 
 const strict={additionalProperties:false};

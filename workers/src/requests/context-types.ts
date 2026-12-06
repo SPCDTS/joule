@@ -81,3 +81,16 @@ export type ContextTimeline = Static<typeof ContextTimeline>;
 
 export const emptyTotals = (): ContextTotals => ({ system: 0, tools: 0, summary: 0, user: 0, assistant: 0, result: 0 });
 export const totalChars = (values: ContextTotals) => Object.values(values).reduce((total, count) => total + count, 0);
+
+export type StoredCodemodeCatalog = {
+  summary: CodemodeCatalogSummary;
+  truncated: boolean;
+  namespaces: CodemodeNamespaceItem[];
+  tools: CodemodeToolItem[];
+};
+
+export type ContextOrigin = {
+  head?: ContextHead;
+  tags: ReadonlyMap<string, { summary: boolean; phase?: "retained" | "added" }>;
+  codemode?: StoredCodemodeCatalog;
+};

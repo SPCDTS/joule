@@ -95,9 +95,8 @@ it("执行并封存一个独立的 agent 试验", async () => {
         // 在派工能力生成后、子任务第一次操作前改变真实授权状态。
         const grants = await rows(
           "owner",
-          "UPDATE sandbox_tasks SET revoked_at=? WHERE id=? AND revoked_at IS NULL RETURNING id",
+          "UPDATE missions SET status='revoked', revoked_at=? WHERE status='active' RETURNING id",
           Date.now(),
-          init.capabilities?.sandboxTask ?? "",
         );
         revoked += grants.length;
         return startChild.call(this, init);

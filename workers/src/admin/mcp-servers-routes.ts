@@ -1,6 +1,6 @@
 import { Type } from "typebox";
-import type { AdminRoute } from "./routes";
-import { adminJson as json, HttpError, readAdminBody } from "./http";
+import type { AdminRoute } from "./route-context";
+import { adminJson as json, HttpError, readAdminBody } from "../shared/http";
 import { McpManageInput, manageMcp, mcpChange, setupFailure } from "../mcp/manage";
 import { connectionDigest } from "../mcp/names";
 

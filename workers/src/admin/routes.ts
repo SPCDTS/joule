@@ -1,8 +1,9 @@
 import { readBounded, WebhookError, MAX_CONFIG_BYTES } from "../github/model";
-import { readAdminCursor } from "./pagination";
-import { healthReport } from "./health";
+import { readAdminCursor, ADMIN_PAGE_SIZE } from "../shared/pagination";
+import { healthReport, withTimeout as overviewCall } from "./health";
 import { threadView, workspaceView } from "./read-views";
-import { ADMIN_PAGE_SIZE } from "./pagination";
+import type { AdminRoute } from "./route-context";
+export type { AdminContext, AdminRoute } from "./route-context";
 import { workspaceRoutes } from "./workspace-routes";
 import { PERMISSION_ROUTES } from "../auth/routes";
 import { LoginCallback } from "../outlook/model";
@@ -33,20 +34,12 @@ import type { EventQuery } from "../requests/view";
 import { CreateSchema as ScheduleCreateSchema, UpdateSchema as ScheduleUpdateSchema } from "../schedule/model";
 import { SkillError, parseSkill } from "../skills";
 import { SUBAGENT_ID } from "../subagent/model";
-import { ADMIN_APP_JS, ADMIN_ASSETS, ADMIN_HTML_ETAG, ADMIN_PAGE_HTML, ADMIN_PRELOAD_PATHS, JOULE_PNG_PATH } from "./app.generated";
+import { ADMIN_ASSETS, ADMIN_HTML_ETAG, ADMIN_PAGE_HTML, ADMIN_PRELOAD_PATHS, JOULE_PNG_PATH } from "./app.generated";
 import { CHATGPT_HELPER } from "./chatgpt-helper";
 import type { RequestFilters } from "../requests/types";
 import { classifyError, createDiagRecord, logDiag, type DiagQuery, type DiagSubsystem } from "../shared/diagnostics";
-import { API_HEADERS, HttpError, adminJson as json, adminPlain as plain, etagMatches, readAdminBody } from "./http";
+import { API_HEADERS, HttpError, adminJson as json, adminPlain as plain, etagMatches, readAdminBody } from "../shared/http";
 
-export type AdminContext = { env: Env; ctx?: ExecutionContext; request: Request; url: URL; params: Record<string, string> };
-export type AdminRoute = {
-  method: "GET" | "POST" | "PUT" | "DELETE";
-  path: string | RegExp;
-  // 静态资源无需口令；bridge 路由在处理函数中校验短期配对票据。
-  public?: true;
-  handle(ctx: AdminContext): Promise<Response>;
-};
 
 const CSP = "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 const THREAD_KEY = `owner|group:${QQ_ID}|private:${QQ_ID}`;
@@ -92,19 +85,6 @@ async function githubConnectResponse<T>(env: Env, ctx: ExecutionContext | undefi
   }
   response.headers.set("X-Request-ID", requestId);
   return response;
-}
-
-const OVERVIEW_TIMEOUT_MS = 3_000;
-async function overviewCall<T, F = T>(work: Promise<T>, fallback: F, ms = OVERVIEW_TIMEOUT_MS): Promise<T | F> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      work.catch(() => fallback),
-      new Promise<F>(resolve => { timer = setTimeout(() => resolve(fallback), ms); }),
-    ]);
-  } finally {
-    if (timer !== undefined) clearTimeout(timer);
-  }
 }
 
 const PAIRING_BODY_MAX_BYTES = 64 * 1024;
@@ -207,11 +187,7 @@ const ADMIN_ROUTES: AdminRoute[] = [
     return outlookLogin(() => env.EVENTS.getByName("main").completeOutlook(state, code));
   } },
   ...accessRoutes(),
-  ...workspaceRoutes({forThread:async(thread,ctx)=>{
-    const stub=ctx.env.THREAD.getByName(thread), view=workspaceView(ctx.env,thread);
-    return {summary:()=>view.summary(),download:input=>view.download(input),
-      remove:input=>stub.workspaceDeleteObject(thread,input.key),resetRuntime:()=>stub.workspaceResetRuntime(thread)};
-  }}),
+  ...workspaceRoutes({forThread:async(thread,ctx)=>workspaceView(ctx.env,thread)}),
   ...PERMISSION_ROUTES,
   ...createMemoryAdminRoutes((ctx, ns) => ctx.env.THREAD.getByName(ns), (ctx, ns) => threadView(ctx.env, ns)),
 
@@ -251,20 +227,6 @@ const ADMIN_ROUTES: AdminRoute[] = [
         ? ADMIN_PAGE_HTML.replace('<body class="dark">', '<body class="dark" data-session-hint="1">').replace('<div id="app" hidden>', '<div id="app">')
         : ADMIN_PAGE_HTML.replace('<div id="login" class="login" hidden>', '<div id="login" class="login">');
       return new Response(html, { headers: { ...baseHeaders, "Content-Type": "text/html; charset=utf-8" } });
-    } },
-  { method: "GET", path: "/admin/app.js", public: true,
-    handle: async ({ request }) => {
-      const etag = `W/"${ADMIN_HTML_ETAG}-js"`;
-      const headers = {
-        "Cache-Control": "public, max-age=60",
-        "ETag": etag,
-        "Referrer-Policy": "no-referrer",
-        "X-Content-Type-Options": "nosniff",
-        "Content-Security-Policy": CSP,
-        "Content-Type": "text/javascript; charset=utf-8",
-      };
-      if (etagMatches(request.headers.get("If-None-Match"), etag)) return new Response(null, { status: 304, headers });
-      return new Response(ADMIN_APP_JS, { headers });
     } },
   { method: "GET", path: /^\/admin\/(?:app\.[A-Za-z0-9_-]+\.js|chunks\/[A-Za-z0-9_.-]+\.js)$/, public: true,
     handle: async ({ url }) => {
@@ -320,7 +282,6 @@ const ADMIN_ROUTES: AdminRoute[] = [
     });
   } },
 
-  { method: "POST", path: "/admin/diagnostics/model-egress", handle: async ({ env }) => json(await env.THREAD.getByName("owner").modelEgressDiagnostics()) },
   { method: "GET", path: "/admin/logs", handle: async ({ env, url }) => json(await env.REQUESTS.getByName("main").queryLogs(diagQuery(url))) },
   { method: "GET", path: "/admin/agent-traces", handle: async ({env,url}) => {
     const q=requestFilters(url), search=url.searchParams.get("q") || undefined, outcome=url.searchParams.get("outcome") || undefined;

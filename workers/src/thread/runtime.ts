@@ -48,7 +48,6 @@ import { lookupHostMedia } from '../tools/media-host';
 import { MediaRepository, type AssetRef } from '../media/repository';
 import type { SkillCatalog } from '../skills';
 import type { ParentSubagents, SubagentCaller } from '../subagent/parent';
-import type { SandboxTask } from '../sandbox/task-access';
 import { createCodingExtension, sandboxResourceTools } from '../tools/coding';
 import { decodeFileRead } from '../sandbox/read';
 import { fileKey } from '../sandbox/object-files';
@@ -89,7 +88,7 @@ interface ThreadRuntimeHost {
   policyPrincipal(input: InboundRow | undefined): Promise<PolicyPrincipal | undefined>;
   sessionGeneration(): Promise<number>;
   ownerTurnKind(input: InboundRow): TurnKind | undefined;
-  sandboxTaskForInput(input: InboundRow | undefined): Promise<SandboxTask | undefined>;
+  codingPrincipal(input: InboundRow | undefined): Promise<PolicyPrincipal | undefined>;
   subagentCaller(input: InboundRow | undefined, selection: { spawn?: boolean; sandboxId?: string; mcpTools?: McpToolSelection }): Promise<SubagentCaller | undefined>;
   scheduleAccess(input: InboundRow | undefined): Promise<ScheduleAccess>;
   mcpAuthority(input: InboundRow | undefined): Promise<McpAuthority | undefined>;
@@ -295,20 +294,16 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
   const ownerTaskAllowed = async (api: Pick<ToolExecutionApi, "snapshot" | "conversationId">, callContext: Context) => {
     const input = await host.currentInput(harness, api, api.conversationId, callContext);
     if (memory.ns !== "owner" || !input) return false;
-    const principal = await host.policyPrincipal(input);
-    if (!principal || !principal.owner || (principal.domain !== "direct_human" && principal.domain !== "mission_continuation")) return false;
-    const task = await host.sandboxTaskForInput(input);
-    if (!task?.subject.owner || !task.permissions.coding) return false;
+    const principal = await host.codingPrincipal(input);
+    if (!principal?.owner || !principal.sourceInputId || (principal.domain !== "direct_human" && principal.domain !== "mission_continuation")) return false;
     // 续轮必须追溯真实主人输入；复用任务撤销、身份、回复入口和会话代次检查。
-    const source = await host.database.get<InboundRow>("SELECT * FROM inbound WHERE message_id=?", task.sourceInputId);
+    const source = await host.database.get<InboundRow>("SELECT * FROM inbound WHERE message_id=?", principal.sourceInputId);
     return !!source && host.ownerTurnKind(source) === "message" && source.user_id !== source.self_id
-      && source.user_id === task.subject.actor && source.reply_channel === task.subject.replyChannel
-      && source.session_generation === task.subject.generation;
+      && source.user_id === principal.actor && source.reply_channel === principal.replyChannel
+      && source.session_generation === principal.generation;
   };
-  const taskAccess = async (api: Pick<ToolExecutionApi, "snapshot" | "conversationId">, callContext: Context) =>
-    host.sandboxTaskForInput(await host.currentInput(harness, api, api.conversationId, callContext));
   const codingAllowed = async (api: Pick<ToolExecutionApi, "snapshot" | "conversationId">, callContext: Context) =>
-    !!(await taskAccess(api, callContext))?.permissions.coding;
+    !!await host.codingPrincipal(await host.currentInput(harness, api, api.conversationId, callContext));
   const agentFileAllowed = async (api: Pick<ToolExecutionApi, "snapshot" | "conversationId">, callContext: Context) => {
     const input = await host.currentInput(harness, api, api.conversationId, callContext);
     return input?.kind === "agent" && input.session_generation === await host.sessionGeneration();

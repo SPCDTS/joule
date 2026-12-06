@@ -1,8 +1,10 @@
 import { copyJson, type JsonValue } from "@earendil-works/chord/json";
+import type { JsonObject } from "@earendil-works/pi-durable";
 import { sha256Hex } from "../shared/hash";
 import type { McpServerConfig } from "./config";
-import type { CatalogTool } from "./catalog";
+
 export type CatalogIdentity = { serverId: string; configDigest: string; scopeDigest: string; digest: string };
+export type CatalogTool = { name: string; description: string; inputSchema: JsonObject; outputSchema?: JsonObject };
 type McpToolIdentity = { serverId: string; remoteName: string; nativeName: string; catalogDigest: string };
 /** 仅对经边界验证的 JSON 使用，避免对象属性顺序或目录顺序造成假版本。 */
 function canonical(value: JsonValue): string {

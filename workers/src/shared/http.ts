@@ -1,6 +1,6 @@
 import type { Static, TSchema } from "typebox";
 import { Check } from "typebox/value";
-import { BodyLimitError, readBoundedJson } from "../shared/http-body";
+import { BodyLimitError, readBoundedJson } from "./http-body";
 
 export const API_HEADERS = {
   "Cache-Control": "no-store",

@@ -1,7 +1,7 @@
 import type { Context } from "@earendil-works/chord/context";
 import { Type } from "typebox";
 import { defineExtension, defineTool, type ToolExecutionApi, type ToolExecutionResult } from "@earendil-works/pi-durable";
-import { HttpError } from "../admin/http";
+import { HttpError } from "../shared/http";
 import { buildPairingPayload, type IssuedPairing } from "../cua/pairing";
 import type { MediaRepository } from "../media/repository";
 import { renderQrPng } from "../shared/qrcode-png";

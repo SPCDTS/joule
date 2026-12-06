@@ -1,4 +1,12 @@
-import { OAuthFailure } from "./oauth-fetch";
+const OAUTH_CODES = ["invalid_state", "unconfigured", "auth_required", "oauth_metadata", "oauth_network", "oauth_token", "server_unavailable"] as const;
+export type OAuthCode = typeof OAUTH_CODES[number];
+export class OAuthFailure extends Error {
+  constructor(readonly code: OAuthCode) { super(code); }
+}
+const isOAuthCode = (value: string): value is OAuthCode => (OAUTH_CODES as readonly string[]).includes(value);
+// RPC/SDK 原始错误可能含远端正文；HTTP 响应只按消息白名单输出分类。
+export const oauthErrorCode = (error: unknown): OAuthCode | "invalid_request" =>
+  error instanceof Error && isOAuthCode(error.message) ? error.message : "invalid_request";
 
 export const randomSecret = () => Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64url");
 const BYTES_MAGIC = new TextEncoder().encode("CSENC1");

@@ -26,7 +26,7 @@ async function fetchProgress(thread: string, messages: C.ChatMessage[]) {
   for (const turn of new Set(messages.map(m => m.turnId))) if (turn) params.append("turn", turn);
   return params.size ? readApi(C.ChatProgress, "GET", "/admin/threads/" + encodeURIComponent(thread) + "/progress?" + params) : [];
 }
-export function renderTurnSteps(steps: readonly C.StepItem[], active: boolean): HTMLElement | null {
+function renderTurnSteps(steps: readonly C.StepItem[], active: boolean): HTMLElement | null {
   if (!steps.length) return null;
   const completed = steps.filter(s => s.status === "done" || s.status === "skipped").length;
   const hasFailed = steps.some(s => s.status === "failed");

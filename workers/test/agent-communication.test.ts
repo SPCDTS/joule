@@ -5,12 +5,12 @@ import * as models from "../src/models";
 import { MEMORY_EXTRACT_PROMPT } from "../src/memory/extractor";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { configuredEdge, assertNoCredentials, fingerprint, messageId, type AgentMessage, type AgentReceipt, type AgentSend } from "../src/communication/model";
-import { allowed, importFiles, reserveAgent, sendAgent, verifyMessage } from "../src/communication/service";
+import { allowed, importFiles, reserveAgent, sendAgent, verifyMessage, type AgentTicket } from "../src/communication/service";
 import { EdgeStore } from "../src/communication/edges";
 import { MediaRepository } from "../src/media/repository";
 import type { InboundInput } from "../src/policy";
 import type { InboundRow } from "../src/thread/model";
-import type { SandboxTask } from "../src/sandbox/task-access";
+import type { PolicyPrincipal } from "../src/auth/policy";
 import { action, connect, input, reply } from "./helpers";
 import { scriptedModel } from "./events-helpers";
 
@@ -20,8 +20,9 @@ describe("agent communication core", () => {
   const group = "group:200000001";
   type Internal = {
     queueInput(input: InboundInput): Promise<string>;
-    sendAgentMessage(args: AgentSend, seed: string, input: InboundRow): Promise<AgentReceipt>;
-    sandboxTaskForInput(input: InboundRow): Promise<SandboxTask | undefined>;
+    reserveAgentMessage(args: AgentSend, seed: string, at: number, generation?: number): Promise<AgentTicket>;
+    sendAgentMessage(args: AgentSend, seed: string, ticket: AgentTicket, input: InboundRow): Promise<AgentReceipt>;
+    codingPrincipalForInput(input: InboundRow): Promise<PolicyPrincipal | undefined>;
   };
   async function seed(scope: string, value: InboundInput) {
     await runInDurableObject(env.THREAD.getByName(scope), async (instance, state) => {
@@ -33,8 +34,10 @@ describe("agent communication core", () => {
   }
   async function send(from: string, args: AgentSend, id = "send-1") {
     return runInDurableObject(env.THREAD.getByName(from), async (instance, state) => {
+      const api = instance as unknown as Internal;
       const source = state.storage.sql.exec("SELECT * FROM inbound WHERE kind='message' ORDER BY rowid DESC LIMIT 1").one() as unknown as InboundRow;
-      return (instance as unknown as Internal).sendAgentMessage(args, id, source);
+      const ticket = await api.reserveAgentMessage(args, id, Date.now());
+      return api.sendAgentMessage(args, id, ticket, source);
     });
   }
   async function rows(scope: string) {
@@ -68,16 +71,14 @@ describe("agent communication core", () => {
       await runInDurableObject(env.THREAD.getByName(group), async (instance, state) => {
         const api = instance as unknown as Internal, row = received[0]!;
         const source = state.storage.sql.exec("SELECT * FROM inbound WHERE message_id=?", row.agent_authority!).one() as unknown as InboundRow;
-        const previous = await api.sandboxTaskForInput(source), current = await api.sandboxTaskForInput(row);
-        expect(previous?.permissions.coding).toBe(true);
+        const previous = await api.codingPrincipalForInput(source), current = await api.codingPrincipalForInput(row);
+        expect(previous).toBeTruthy();
         expect(current).toBeUndefined();
         expect(state.storage.sql.exec("SELECT * FROM outgoing_intents").toArray()).toHaveLength(0);
-        // 升级前已入箱的 Agent 行只有哨兵；缺失原授权记录时不能猜测机器人身份。
         const deliverySource = { thread: group, inputId: row.message_id, generation: row.session_generation, scope: group };
         const target = { kind: "group" as const, groupId: "200000001" };
-        state.storage.sql.exec("UPDATE inbound SET self_id='agent' WHERE message_id=?", row.message_id);
         expect(await instance.validateDeliverySource(deliverySource, target)).toBe(true);
-        state.storage.sql.exec("UPDATE inbound SET agent_authority=NULL WHERE message_id=?", row.message_id);
+        state.storage.sql.exec("UPDATE inbound SET self_id='' WHERE message_id=?", row.message_id);
         expect(await instance.validateDeliverySource(deliverySource, target)).toBe(false);
       });
       // A different group member still speaks through the same session edge.
@@ -216,7 +217,7 @@ describe("agent edge policy", () => {
       await evictDurableObject(registry);
       expect(await registry.edgeList()).toContainEqual(expect.objectContaining({from,to,baseline:true,override:'deny',effective:false,actor}));
       await expect(reserveAgent(host, input, 'new', Date.now())).rejects.toThrow('agent_session_denied');
-      await expect(sendAgent(host, input, 'ticket', undefined, ticket)).rejects.toThrow('agent_session_denied');
+      await expect(sendAgent(host, input, 'ticket', ticket)).rejects.toThrow('agent_session_denied');
       await expect(verifyMessage(env, to, {...input, from, files:[], id:'agent:'+'a'.repeat(64)})).rejects.toThrow('agent_session_denied');
       expect(await allowed(env,to,from)).toBe(true);
     });

@@ -22,7 +22,7 @@ function createLazy<T>(load: () => Promise<T>, init?: (mod: T) => void): () => P
   };
 }
 
-export const ensureUiCore = createLazy(() => import("./ui-sdk-core"));
+const ensureUiCore = createLazy(() => import("./ui-sdk-core"));
 
 export const ensureChat = createLazy(
   () => Promise.all([

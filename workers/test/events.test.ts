@@ -699,7 +699,9 @@ describe("events mcp allow", () => {
         const db = new DurableObjectSqliteDatabase(state.storage);
         await db.exec(MCP_CATALOG_SCHEMA + "CREATE TABLE IF NOT EXISTS events(at INTEGER,kind TEXT,detail TEXT)");
         const server = { ...MCP_CONFIG.servers[0]!, tools: { allow: ["notion-search", "notion-fetch"], eventAllow: ["notion-search"] } };
-        const registry = createRegistry(), mcp = new ThreadMcp(db, env, registry, async () => kind, { ...MCP_CONFIG, servers: [server] });
+        const registry = createRegistry(), mcp = new ThreadMcp(db, env, registry, async () => ({
+          kind, scope: "owner", actor: "owner", owner: true, generation: 0, replyChannel: "qq",
+        }), { ...MCP_CONFIG, servers: [server] });
         await mcp.refreshAll();
         const tool = (prefix: string) => registry.snapshot().tools().map(entry => entry.tool).find(candidate => candidate.name.startsWith(prefix))!;
         const api = {} as ToolExecutionApi;

@@ -2,7 +2,7 @@ import type { GitHubDelivery } from "./model";
 import type { ConnectMark } from "./connect-diagnostics";
 import { GitHubAppClient, GitHubAppError, type GitHubAppSecrets, type GitHubUser, type UserTokens, type AuthorizedRepository } from "./app";
 import { githubAppConfigured } from "./app";
-import { TokenVault, randomSecret } from "../mcp/crypto";
+import { TokenVault, randomSecret } from "../shared/crypto";
 import { sha256Bytes, sha256Hex } from "../shared/hash";
 
 type Identity = { id: number; login: string; generation: number; cipher: string };

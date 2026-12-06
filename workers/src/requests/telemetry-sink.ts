@@ -1,6 +1,5 @@
 import type { Env } from "../env";
 import { logDiag } from "../shared/diagnostics";
-import type { TelemetryBatchItem } from "./do";
 import type { ToolTrace } from "./types";
 
 const BATCH_LIMIT = 16;
@@ -13,7 +12,7 @@ const wait = (ms: number): Promise<void> =>
     : new Promise(resolve => setTimeout(resolve, ms));
 
 export class TelemetrySink {
-  private readonly queue: TelemetryBatchItem[] = [];
+  private readonly queue: ToolTrace[] = [];
   private scheduled = false;
   private drainPromise: Promise<void> | null = null;
 
@@ -25,15 +24,15 @@ export class TelemetrySink {
   ) {}
 
   enqueueTool(trace: ToolTrace): void {
-    const existingIdx = this.queue.findIndex(item => item.kind === "tool" && item.trace.id === trace.id);
+    const existingIdx = this.queue.findIndex(item => item.id === trace.id);
     if (existingIdx !== -1) {
-      this.queue[existingIdx] = { kind: "tool", trace };
+      this.queue[existingIdx] = trace;
     } else {
       if (this.queue.length >= MAX_QUEUE) {
-        const runningIdx = this.queue.findIndex(item => item.kind === "tool" && item.trace.status === "running");
+        const runningIdx = this.queue.findIndex(item => item.status === "running");
         this.queue.splice(runningIdx !== -1 ? runningIdx : 0, 1);
       }
-      this.queue.push({ kind: "tool", trace });
+      this.queue.push(trace);
     }
     this.schedule();
   }
@@ -79,7 +78,7 @@ export class TelemetrySink {
     }
   }
 
-  private async sendChunkWithRetry(chunk: TelemetryBatchItem[]): Promise<void> {
+  private async sendChunkWithRetry(chunk: ToolTrace[]): Promise<void> {
     const store = this.env.REQUESTS.getByName("main");
     try {
       await store.recordBatch(chunk);

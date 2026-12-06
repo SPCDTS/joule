@@ -3,7 +3,7 @@ import { env, reset, runInDurableObject } from "cloudflare:test";
 import { afterEach, expect, it, vi } from "vitest";
 import { createRegistry } from "@earendil-works/pi-durable";
 import { Check } from "typebox/value";
-import { input } from "./helpers";
+import { createSubagentFixture, FIXED_CHILD_ID, seedThreadInput, TEST_GROUP } from "./agent-fixture";
 import { runtime } from "./sandbox-runtime-fixture";
 import { assertNoCredentials, fingerprint, messageId, redactReport } from "../src/communication/model";
 import { SENT_LIMIT } from "../src/communication/service";
@@ -13,78 +13,23 @@ import { ThreadMcp } from "../src/mcp";
 import { MCP_CONFIG } from "../src/mcp/config";
 import { createCodingExtension } from "../src/tools/coding";
 
-const group = "group:200000001";
-const FIXED_CID = "11111111-1111-4111-8111-111111111111";
+const group = TEST_GROUP;
+const FIXED_CID = FIXED_CHILD_ID;
 
 afterEach(async () => {
   await reset();
   vi.restoreAllMocks();
 });
 
-async function seed(scope: string, user = 10000001, n = 1) {
-  await runInDurableObject(env.THREAD.getByName(scope), async (i, s) => {
-    await (i as any).queueInput(input(n, "local", user, scope === group ? 200000001 : undefined));
-    s.storage.sql.exec("UPDATE inbound SET turn_id='test-turn',status='done'");
-    await s.storage.deleteAlarm();
-  });
-}
+const seed = (scope: string, user = 10000001, n = 1) => seedThreadInput(scope, user, n, "test-turn");
+const child = (parent = "owner", options: { cid?: string; coding?: boolean; endedAt?: number } = {}) => createSubagentFixture(parent, options);
 
 async function send(from: string, to: string, seedId = "message", text = "hello", kind?: string) {
   return runInDurableObject(env.THREAD.getByName(from), async (i, s) => {
     const row = s.storage.sql.exec<any>("SELECT * FROM inbound WHERE kind='message' ORDER BY rowid DESC LIMIT 1").one();
-    return (i as any).sendAgentMessage({ to, text }, seedId, { ...row, ...(kind ? { kind } : {}) });
+    const ticket = await (i as any).reserveAgentMessage({ to, text }, seedId, Date.now());
+    return (i as any).sendAgentMessage({ to, text }, seedId, ticket, { ...row, ...(kind ? { kind } : {}) });
   });
-}
-
-async function child(parent = "owner", options: { cid?: string; coding?: boolean; endedAt?: number } = {}) {
-  const cid = options.cid ?? crypto.randomUUID();
-  await seed(parent);
-  const identity = { turn: "message", as: { userId: "10000001", nickname: "", owner: true } };
-  const origin = {
-    generation: 0,
-    target: parent === group ? { kind: "group", groupId: "200000001" } : { kind: "private", userId: "10000001" },
-    selfId: "99999999",
-    scopeName: "",
-    capabilities: { coding: options.coding ?? parent === "owner" },
-  };
-  const fullOrigin = await runInDurableObject(env.THREAD.getByName(parent), async (i, s) => {
-    const lease = await (i as any).missions.issue({
-      sourceInputId: "fixture-mission:" + cid,
-      scope: parent,
-      actor: identity.as.userId,
-      owner: identity.as.owner,
-      generation: 0,
-      replyChannel: "qq",
-    });
-    const task = origin.capabilities.coding
-      ? await (i as any).sandboxTasks.issue({
-          sourceInputId: "fixture-task:" + cid,
-          subject: { scope: parent, actor: identity.as.userId, owner: identity.as.owner, generation: 0, replyChannel: "qq" },
-          workspace: env.SANDBOX.idFromName(parent).toString(),
-          permissions: { coding: true },
-        })
-      : undefined;
-    const nextOrigin = { ...origin, missionId: lease.id, capabilities: { ...origin.capabilities, ...(task ? { sandboxTask: task.id } : {}) } };
-    s.storage.sql.exec(
-      "INSERT INTO subagents(id,task,created_at,status,identity_json,origin_json,timeout_ms,deadline,mission_id) VALUES(?,'test',?,'done',?,?,0,0,?)",
-      cid,
-      Date.now(),
-      JSON.stringify(identity),
-      JSON.stringify(nextOrigin),
-      lease.id,
-    );
-    return nextOrigin;
-  });
-  const address = "sub:" + parent + ":" + cid;
-  await env.SUBAGENT.getByName(address).start({ parent, id: cid, task: "test", identity, model: { provider: "faux", id: "test" } } as any);
-  await runInDurableObject(env.SUBAGENT.getByName(address), async (_i, s) => {
-    const meta = JSON.parse(s.storage.sql.exec<any>("SELECT value FROM meta WHERE key='subagent'").one().value);
-    const nextMeta = { ...meta, status: "done", ...(options.endedAt !== undefined ? { endedAt: options.endedAt } : {}) };
-    s.storage.sql.exec("UPDATE meta SET value=? WHERE key='subagent'", JSON.stringify(nextMeta));
-    s.storage.sql.exec("DELETE FROM inbox");
-    await s.storage.deleteAlarm();
-  });
-  return { cid, address, identity, origin: fullOrigin };
 }
 
 it("group to owner keeps a session principal, cannot borrow owner sandbox, and MCP is bounded by eventAllow", async () => {
@@ -93,8 +38,8 @@ it("group to owner keeps a session principal, cannot borrow owner sandbox, and M
   await runInDurableObject(env.THREAD.getByName("owner"), async (i, s) => {
     const owner = s.storage.sql.exec<any>("SELECT * FROM inbound WHERE kind='message'").one();
     const peer = s.storage.sql.exec<any>("SELECT * FROM inbound WHERE kind='agent'").one();
-    expect((await (i as any).sandboxTaskForInput(owner)).permissions.coding).toBe(true);
-    expect(await (i as any).sandboxTaskForInput(peer)).toBeUndefined();
+    expect(await (i as any).codingPrincipalForInput(owner)).toBeTruthy();
+    expect(await (i as any).codingPrincipalForInput(peer)).toBeUndefined();
     const authority = await (i as any).mcpAuthority(peer);
     expect(authority).toMatchObject({ kind: "agent", actor: "agent:owner", owner: false });
     const policy = new McpPolicyStore((i as any).database);
@@ -129,10 +74,10 @@ it("text communication cannot grant group coding, while the human group turn ret
     const i = instance as any;
     const peer = s.storage.sql.exec<any>("SELECT * FROM inbound WHERE kind='agent'").one();
     expect(s.storage.sql.exec("SELECT * FROM mcp_access").toArray()).toEqual([]);
-    expect(await i.sandboxTaskForInput(peer)).toBeUndefined();
+    expect(await i.codingPrincipalForInput(peer)).toBeUndefined();
     const human = s.storage.sql.exec<any>("SELECT * FROM inbound WHERE kind='message'").one();
-    expect((await i.sandboxTaskForInput(human)).permissions.coding).toBe(true);
-    const ext = createCodingExtension({ allowed: async () => !!(await i.sandboxTaskForInput(peer))?.permissions.coding, sandbox: () => env.SANDBOX.getByName(group), record: async () => {} });
+    expect(await i.codingPrincipalForInput(human)).toBeTruthy();
+    const ext = createCodingExtension({ allowed: async () => !!(await i.codingPrincipalForInput(peer)), sandbox: () => env.SANDBOX.getByName(group), record: async () => {} });
     const write = (ext as any).tools.find((t: any) => t.name === "write");
     expect(await write.execute({ path: "/scratch/not-an-attachment.txt", content: "unexpected-write" }, { taskId: "proof-write" }, {})).toHaveProperty("isError", true);
     expect((await env.SANDBOX.getByName(group).listObjects("")).files).toHaveLength(0);
@@ -148,7 +93,8 @@ it("session MCP authority survives speaker changes, requires an explicit session
     await seed(group, user, n);
     await runInDurableObject(env.THREAD.getByName("owner"), async (i, s) => {
       const row = s.storage.sql.exec("SELECT * FROM inbound LIMIT 1").one();
-      await (i as any).sendAgentMessage({ to: group, text: "same peer request" }, "review-" + n, row);
+      const ticket = await (i as any).reserveAgentMessage({ to: group, text: "same peer request" }, "review-" + n, Date.now());
+      await (i as any).sendAgentMessage({ to: group, text: "same peer request" }, "review-" + n, ticket, row);
     });
     return runInDurableObject(env.THREAD.getByName(group), async (i, s) => {
       const row = s.storage.sql.exec("SELECT * FROM inbound WHERE kind='agent' ORDER BY rowid DESC LIMIT 1").one();
@@ -200,10 +146,10 @@ it.each(["subagent.message", "agent_send"])("%s rejects another member before in
     const report = s.storage.sql.exec<any>("SELECT * FROM inbound WHERE kind='subagent'").one();
     expect((await (i as any).mcpAuthority(report)).owner).toBe(true);
     if (mode === "subagent.message") {
-      expect(await (i as any).subagents.message({ identity: { turn: "message", as: { userId: "10000003", nickname: "", owner: false } }, origin }, cid, "member followup", "followup")).toMatchObject({ error: true, text: "agent_child_identity_denied" });
+      expect(await (i as any).subagents.message({ identity: { turn: "message", as: { userId: "10000003", nickname: "", owner: false } }, origin }, cid, "member followup", "followup", { generation: 0, nonce: "followup" })).toMatchObject({ error: true, text: "agent_child_identity_denied" });
     } else {
       const member = s.storage.sql.exec<any>("SELECT * FROM inbound WHERE kind='message' ORDER BY rowid DESC LIMIT 1").one();
-      await expect((i as any).sendAgentMessage({ to: address, text: "member followup" }, "followup", member)).rejects.toThrow("agent_child_identity_denied");
+      await expect((i as any).sendAgentMessage({ to: address, text: "member followup" }, "followup", { generation: 0, nonce: "followup" }, member)).rejects.toThrow("agent_child_identity_denied");
     }
     expect(JSON.parse(s.storage.sql.exec<any>("SELECT identity_json FROM subagents WHERE id=?", cid).one().identity_json)).toEqual(identity);
     expect((await (i as any).mcpAuthority(report)).owner).toBe(true);
@@ -333,6 +279,11 @@ it("successful sends compact payloads, retain verifiable replay proofs and fail 
     for (let n = 0; n < SENT_LIMIT - 1; n++) await s.storage.put("agent-sent:fixture-" + n, { generation: 0, inputHash: "fixture", hash: "fixture" });
   });
   expect((await send("owner", group)).status).toBe("duplicate");
+  await runInDurableObject(env.THREAD.getByName("owner"), async (_i, s) => {
+    const saved = await s.storage.get<any>("agent-sent:" + receipt.messageId);
+    delete saved.receipt;
+    await s.storage.put("agent-sent:" + receipt.messageId, saved);
+  });
   await expect(send("owner", group, "over-limit")).rejects.toThrow("agent_history_full");
   await runInDurableObject(env.THREAD.getByName("owner"), async (_i, s) => {
     // 模拟旧版本已超过新上限的历史；清理不能随拒绝新发送一起回滚。
@@ -344,25 +295,6 @@ it("successful sends compact payloads, retain verifiable replay proofs and fail 
   expect((await send("owner", group, "new-generation")).status).toBe("accepted");
   await runInDurableObject(env.THREAD.getByName("owner"), async (_i, s) => {
     expect((await s.storage.list({ prefix: "agent-sent:" })).size).toBe(1);
-  });
-});
-
-it("legacy unticketed backlog stays protected until lifecycle migration; existing pending proof survives", async () => {
-  await seed("owner");
-  await expect(send("owner", group, "pending-limit")).rejects.toThrow("agent_recipient_not_ready");
-  await runInDurableObject(env.THREAD.getByName("owner"), async (_i, s) => {
-    for (let n = 0; n < SENT_LIMIT - 1; n++) await s.storage.put("agent-sent:review-" + n, { generation: 0, inputHash: "fixture", hash: "fixture" });
-  });
-  await seed(group, 10000003);
-  expect((await send("owner", group, "pending-limit")).status).toBe("accepted");
-  for (let n = 0; n < 2; n++) await expect(send("owner", group, "new-" + n)).rejects.toThrow("agent_history_full");
-  expect((await send("owner", group, "pending-limit")).status).toBe("duplicate");
-  await runInDurableObject(env.THREAD.getByName("owner"), async (instance, s) => {
-    const i = instance as any;
-    const rows = await s.storage.list<any>({ prefix: "agent-sent:" });
-    expect(rows.size).toBe(SENT_LIMIT);
-    const [key, p] = [...rows].find(([, v]) => v.receipt)!;
-    expect(await i.agentProof(key.slice(11), p.hash)).toBe(true);
   });
 });
 
@@ -458,8 +390,8 @@ it("replays an actual inbox delivery whose receipt was lost after insertion", as
     await s.storage.put("agent-sent:" + message.id, { inputHash: "fixture", message, generation: 0 });
   });
   await runInDurableObject(env.SUBAGENT.getByName(address), async i => {
-    const original = i.message.bind(i);
-    const receive = vi.spyOn(i, "message").mockImplementationOnce(async (...args) => {
+    const original = (i as any).message.bind(i);
+    const receive = vi.spyOn(i as any, "message").mockImplementationOnce(async (...args: unknown[]) => {
       await original(...args);
       throw new Error("synthetic_receipt_lost");
     });
@@ -519,11 +451,11 @@ it("member subagent report turn cannot followup or agent_send to an owner subage
     const memberReport = s.storage.sql.exec<any>("SELECT * FROM inbound WHERE kind='subagent'").one();
     const caller = await (i as any).subagentCaller(memberReport, { spawn: false });
     expect(caller).toMatchObject({ identity: { turn: "subagent", as: { userId: "10000003", owner: false } } });
-    expect(await (i as any).subagents.message(caller, ownerChild.cid, "cross-member-followup", "m1")).toMatchObject({
+    expect(await (i as any).subagents.message(caller, ownerChild.cid, "cross-member-followup", "m1", { generation: 0, nonce: "m1" })).toMatchObject({
       error: true,
       text: "agent_child_identity_denied",
     });
-    await expect((i as any).sendAgentMessage({ to: ownerChild.address, text: "cross-member-send" }, "m2", memberReport))
+    await expect((i as any).sendAgentMessage({ to: ownerChild.address, text: "cross-member-send" }, "m2", { generation: 0, nonce: "m2" }, memberReport))
       .rejects.toThrow("agent_child_identity_denied");
     await s.storage.deleteAlarm();
   });
@@ -537,11 +469,12 @@ it("rejects spoofed childSteer from agent_send, non-parent sessions, childModel 
 
   await runInDurableObject(env.THREAD.getByName("owner"), async (i, s) => {
     const row = s.storage.sql.exec<any>("SELECT * FROM inbound WHERE kind='message' ORDER BY rowid DESC LIMIT 1").one();
-    await expect((i as any).sendAgentMessage({ to: ownerChild.address, text: "spoof-steer", childSteer: true }, "s1", row))
+    await expect((i as any).sendAgentMessage({ to: ownerChild.address, text: "spoof-steer", childSteer: true }, "s1", { generation: 0, nonce: "s1" }, row))
       .rejects.toThrow("agent_invalid_message");
     await expect((i as any).sendAgentMessage(
       { to: ownerChild.address, text: "combo", childModel: { provider: "faux", id: "test" }, childSteer: true },
       "s2",
+      { generation: 0, nonce: "s2" },
       undefined,
       ownerChild.identity,
     )).rejects.toThrow("agent_invalid_message");
@@ -552,6 +485,7 @@ it("rejects spoofed childSteer from agent_send, non-parent sessions, childModel 
     await expect((i as any).sendAgentMessage(
       { to: ownerChild.address, text: "cross-parent-steer", childSteer: true },
       "s3",
+      { generation: 0, nonce: "s3" },
       undefined,
       ownerChild.identity,
     )).rejects.toThrow("agent_invalid_message");
@@ -559,8 +493,123 @@ it("rejects spoofed childSteer from agent_send, non-parent sessions, childModel 
   });
 
   await runInDurableObject(env.SUBAGENT.getByName(ownerChild.address), async (i, s) => {
-    await expect((i as any).sendAgentMessage({ to: "owner", text: "child-steer", childSteer: true }, "s4"))
+    await expect((i as any).sendAgentMessage({ to: "owner", text: "child-steer", childSteer: true }, "s4", undefined, { generation: 0, nonce: "s4" }))
       .rejects.toThrow("agent_invalid_message");
+    await s.storage.deleteAlarm();
+  });
+});
+
+it("preserves sourceInputId and pinned workspaceEpoch for self-spawned subagent agent_send continuations", async () => {
+  await seed("owner", 10000001, 1);
+  const ownerCid = crypto.randomUUID();
+  await runInDurableObject(env.THREAD.getByName("owner"), async (i, s) => {
+    const human = s.storage.sql.exec<any>("SELECT * FROM inbound WHERE kind='message' ORDER BY rowid DESC LIMIT 1").one();
+    const principal = await (i as any).codingPrincipalForInput(human);
+    expect(principal).toMatchObject({ domain: "direct_human", sourceInputId: human.message_id, owner: true });
+    s.storage.sql.exec(
+      "INSERT INTO subagents(id,task,created_at,status,identity_json,origin_json,timeout_ms,deadline,mission_id) VALUES(?,'owner-task',?,'running',?,?,0,0,?)",
+      ownerCid,
+      Date.now(),
+      JSON.stringify({ turn: "message", as: { userId: "10000001", nickname: "", owner: true } }),
+      JSON.stringify({
+        generation: 0,
+        target: { kind: "private", userId: "10000001" },
+        selfId: "99999999",
+        scopeName: "",
+        replyChannel: "qq",
+        capabilities: { coding: true },
+        missionId: principal.missionId,
+      }),
+      principal.missionId,
+    );
+    s.storage.sql.exec(
+      "INSERT INTO inbound(message_id,platform_message_id,user_id,self_id,text,received_at,status,chat_kind,chat_id,nickname,scope_name,kind,reply_channel,session_generation,turn_id,agent_from,agent_hash,agent_files,mission_id) VALUES(?,?,'',?, 'follow-up', ?, 'done', 'private', '10000001', '', '', 'agent', 'qq', 0, 'turn:agent-owner', ?, 'h-owner', '[]', ?)",
+      "agent-owner-msg",
+      "agent-owner-msg",
+      "99999999",
+      Date.now(),
+      "sub:owner:" + ownerCid,
+      principal.missionId,
+    );
+    const agentRow = s.storage.sql.exec<any>("SELECT * FROM inbound WHERE message_id='agent-owner-msg'").one();
+    expect(await (i as any).resolvePolicyPrincipal(agentRow)).toMatchObject({
+      domain: "mission_continuation",
+      owner: true,
+      missionId: principal.missionId,
+      sourceInputId: human.message_id,
+      sourceChildId: ownerCid,
+    });
+    expect(await (i as any).codingPrincipalForInput(agentRow)).toMatchObject({
+      domain: "mission_continuation",
+      owner: true,
+      missionId: principal.missionId,
+      sourceInputId: human.message_id,
+    });
+    await s.storage.deleteAlarm();
+  });
+
+  const privScope = "private:10000003";
+  const registry = env.REGISTRY.getByName("main");
+  await registry.grantPut({ user: "qq:10000003", caps: ["workspace"] }, "qq:10000001");
+  const expectedEpoch = await registry.privateWorkspaceEpoch("qq:10000003", privScope);
+  expect(expectedEpoch).toBeTruthy();
+
+  await seed(privScope, 10000003, 2);
+  const privCid = crypto.randomUUID();
+  await runInDurableObject(env.THREAD.getByName(privScope), async (i, s) => {
+    const human = s.storage.sql.exec<any>("SELECT * FROM inbound WHERE kind='message' ORDER BY rowid DESC LIMIT 1").one();
+    const principal = await (i as any).codingPrincipalForInput(human);
+    expect(principal).toMatchObject({
+      domain: "direct_human",
+      sourceInputId: human.message_id,
+      workspaceEpoch: expectedEpoch,
+    });
+    s.storage.sql.exec(
+      "INSERT INTO subagents(id,task,created_at,status,identity_json,origin_json,timeout_ms,deadline,mission_id) VALUES(?,'priv-task',?,'running',?,?,0,0,?)",
+      privCid,
+      Date.now(),
+      JSON.stringify({ turn: "message", as: { userId: "10000003", nickname: "", owner: false } }),
+      JSON.stringify({
+        generation: 0,
+        target: { kind: "private", userId: "10000003" },
+        selfId: "99999999",
+        scopeName: "",
+        replyChannel: "qq",
+        capabilities: { coding: true },
+        missionId: principal.missionId,
+      }),
+      principal.missionId,
+    );
+    s.storage.sql.exec(
+      "INSERT INTO inbound(message_id,platform_message_id,user_id,self_id,text,received_at,status,chat_kind,chat_id,nickname,scope_name,kind,reply_channel,session_generation,turn_id,agent_from,agent_hash,agent_files,mission_id) VALUES(?,?,'',?, 'follow-up', ?, 'done', 'private', '10000003', '', '', 'agent', 'qq', 0, 'turn:agent-priv', ?, 'h-priv', '[]', ?)",
+      "agent-priv-msg",
+      "agent-priv-msg",
+      "99999999",
+      Date.now(),
+      "sub:" + privScope + ":" + privCid,
+      principal.missionId,
+    );
+    const agentRow = s.storage.sql.exec<any>("SELECT * FROM inbound WHERE message_id='agent-priv-msg'").one();
+    expect(await (i as any).resolvePolicyPrincipal(agentRow)).toMatchObject({
+      domain: "mission_continuation",
+      owner: false,
+      missionId: principal.missionId,
+      sourceInputId: human.message_id,
+      workspaceEpoch: expectedEpoch,
+      sourceChildId: privCid,
+    });
+    expect(await (i as any).codingPrincipalForInput(agentRow)).toMatchObject({
+      domain: "mission_continuation",
+      missionId: principal.missionId,
+      sourceInputId: human.message_id,
+      workspaceEpoch: expectedEpoch,
+    });
+    await s.storage.deleteAlarm();
+  });
+  await registry.grantRevoke({ user: "qq:10000003", caps: ["workspace"] }, "qq:10000001");
+  await runInDurableObject(env.THREAD.getByName(privScope), async (i, s) => {
+    const agentRow = s.storage.sql.exec<any>("SELECT * FROM inbound WHERE message_id='agent-priv-msg'").one();
+    expect(await (i as any).codingPrincipalForInput(agentRow)).toBeUndefined();
     await s.storage.deleteAlarm();
   });
 });

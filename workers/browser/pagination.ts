@@ -1,5 +1,5 @@
-import { el } from "./app";
-import { ADMIN_PAGE_SIZE } from "../src/admin/pagination";
+import { el } from "./dom";
+import { ADMIN_PAGE_SIZE } from "../src/shared/pagination";
 export const listPages=new Map<string,number>(),listContents=new WeakMap<HTMLElement,Element[]>();
 export function listPager(target:HTMLElement):HTMLElement{
   const table=target.tagName==="TBODY"?target.parentElement:null;

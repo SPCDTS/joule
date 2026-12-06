@@ -8,7 +8,7 @@ import { Check } from "typebox/value";
 import type { Credential } from "@earendil-works/pi-ai";
 import type { Env } from "./env";
 import { MCP_CONFIG, isOAuthServer, publicOrigin, referencedSecret, type McpConfig, type OAuthServer } from "./mcp/config";
-import { TokenVault, randomSecret } from "./mcp/crypto";
+import { TokenVault, randomSecret } from "./shared/crypto";
 import { DiscoverySchema, discover, exchange, TokenRejected, type OAuthTokens } from "./mcp/oauth";
 import { OAuthFailure, oauthErrorCode } from "./mcp/oauth-fetch";
 import { defaultSettings, effectiveSettings, settingsRevision, ModelSelectionSchema, type ModelSelection, type Settings, type SettingsSnapshot, defaultOpsSettings, opsSettingsRevision, OpsSettingsSchema, type OpsSettings, type OpsSettingsSnapshot } from "./settings";
@@ -121,7 +121,17 @@ export class RegistryDO extends DurableObject<Env> {
       ${CHATGPT_SCHEMA}
       ${SKILLS_SCHEMA};
     `);
-    ctx.storage.transactionSync(() => { this.mcpServers.initialize(); this.androidDevices.initialize(); this.cuaGrants.initialize(); this.cloudflare.initialize(); this.cloudManager.initialize(); });
+    ctx.storage.transactionSync(() => {
+      const { purgedLegacyAndroid } = this.mcpServers.initialize();
+      if (purgedLegacyAndroid) {
+        this.ctx.storage.sql.exec("DELETE FROM mcp_oauth_tokens WHERE server_id='android'");
+        this.ctx.storage.sql.exec("DELETE FROM mcp_oauth_logins WHERE server_id='android'");
+      }
+      this.androidDevices.initialize();
+      this.cuaGrants.initialize();
+      this.cloudflare.initialize();
+      this.cloudManager.initialize();
+    });
   }
 
   cloudflareStart() { return this.cloudflare.start(); }
@@ -273,7 +283,7 @@ export class RegistryDO extends DurableObject<Env> {
     }
     return config;
   }
-  cuaAssigned(scope:string, serverRevision?:string) { return MCP_CONFIG.enabled ? this.cuaGrants.assigned(scope,serverRevision) : []; }
+  private cuaAssigned(scope:string, serverRevision?:string) { return MCP_CONFIG.enabled ? this.cuaGrants.assigned(scope,serverRevision) : []; }
   cuaGrantVersions(scope:string, serverRevision?:string): Record<string,string> { return MCP_CONFIG.enabled ? this.cuaGrants.grantVersions(scope,serverRevision) : {}; }
   cuaDirectoryToolsJson(scope:string, serverRevision:string, configDigest:string) {
     if (scope !== 'owner' && !this.cuaAssigned(scope,serverRevision).length) return;

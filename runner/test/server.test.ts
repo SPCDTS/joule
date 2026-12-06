@@ -119,14 +119,14 @@ test('Runner 结构化日志输出单行 JSONL 并脱敏高危凭据', () => {
   assert.equal(parsed.level, 'error');
   assert.ok(!parsed.detail.stderrTail.includes(token));
 });
-test('配置只启用临时 WSB，兼容含已退役 VM 的旧配置', () => {
+test('配置只启用临时 WSB，拒绝退役目标或未声明字段', () => {
   const valid = { stateDir: path.resolve('state'), host: '127.0.0.1', port: 7791, principals: [{ id: 'owner', tokenEnv: 'TOKEN' }], targets: [{ kind: 'wsb', id: 'temp', memoryMb: 2048, idleTimeoutMs: 60000, maxLifetimeMs: 60000 }] };
   assert.equal(parseConfig(valid).targets[0]?.kind, 'wsb');
   assert.throws(() => parseConfig({ ...valid, dataDir: 'D:\\sandbox-data' }), /invalid_windows_mcp_config/);
   assert.throws(() => parseConfig({ ...valid, host: '0.0.0.0' }), /invalid_windows_mcp_config/);
   assert.throws(() => parseConfig({ ...valid, targets: [...valid.targets, ...valid.targets] }), /duplicate_id/);
   const vm = { kind: 'hyperv', id: 'dev', vmId: randomUUID(), credentialPath: path.resolve('secret.xml'), guestWorkdir: 'C:\\AgentWork' };
-  assert.deepEqual(parseConfig({ ...valid, targets: [vm, ...valid.targets] }).targets, valid.targets);
+  assert.throws(() => parseConfig({ ...valid, targets: [vm, ...valid.targets] }), /invalid_windows_mcp_config/);
   assert.throws(() => parseConfig({ ...valid, targets: [vm] }), /invalid_windows_mcp_config/);
   assert.throws(() => parseConfig({ ...valid, targets: [{ ...valid.targets[0], drainOnly: true }] }), /invalid_windows_mcp_config/);
 });

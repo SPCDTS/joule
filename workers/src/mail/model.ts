@@ -1,8 +1,9 @@
 import { Type, type Static } from "typebox";
+import { ADDRESS_PATTERN } from "../shared/email";
 
 const strict = { additionalProperties: false };
+export { ADDRESS_PATTERN };
 export const LocalPart = Type.String({ minLength: 1, maxLength: 64, pattern: "^[a-z0-9]+(?:[._+-][a-z0-9]+)*$" });
-export const ADDRESS_PATTERN = /^[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+)*@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+$/u;
 export const MailAddress = Type.String({ maxLength: 254, pattern: ADDRESS_PATTERN.source });
 export const MailId = Type.String({ pattern: "^[a-f0-9]{64}$" });
 export const SendDraft = Type.Object({

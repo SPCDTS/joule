@@ -16,8 +16,6 @@ CREATE INDEX IF NOT EXISTS skill_runtime_grants_by_scope ON skill_runtime_grants
 const SkillRuntimeGrantEntrySchema = Type.Object({
   skill: SkillNameSchema,
   revision: Type.String({ minLength: 1, maxLength: 64 }),
-  // 兼容升级前尚未结束的子任务快照
-  actions: Type.Optional(Type.Array(Type.String())),
 }, { additionalProperties: false });
 
 export const SkillRuntimeSnapshotSchema = Type.Object({

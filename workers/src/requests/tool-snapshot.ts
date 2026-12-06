@@ -21,23 +21,6 @@ export function extractStepsSnapshot(name: string, args: unknown): StepItem[] | 
   return out;
 }
 
-export function argumentPreview(args: Record<string, unknown>): string | undefined {
-  const raw = JSON.stringify(args);
-  if (safeText(raw) !== raw) return "含凭据的参数已隐藏";
-  if (Array.isArray(args.steps)) {
-    const items = extractStepsSnapshot("update_steps", args);
-    if (items) {
-      if (!items.length) return "清空步骤清单";
-      const done = items.filter(s => s.status === "done" || s.status === "skipped").length;
-      const current = items.find(s => s.status === "in_progress") ?? items.find(s => s.status === "pending") ?? items.at(-1);
-      return `${done}/${items.length} 步` + (current ? ` · ${current.title}` : "").slice(0, 140);
-    }
-  }
-  const values = ["path", "command", "query", "url", "envId", "repository", "owner", "repo"]
-    .flatMap(key => typeof args[key] === "string" ? [key + ": " + args[key]] : []).slice(0, 2);
-  return values.length ? values.join(" · ").replace(/\s+/g, " ").slice(0, 160) : undefined;
-}
-
 /** 结构化输出仅用于执行详情；图片、音频及资源二进制不进入日志，也不回填模型上下文。 */
 export function toolResultSnapshot(result: ToolExecutionResult) {
   const output = result.output?.map(part => part.type === "text" ? part.text : "[图片内容省略]").join("\n");

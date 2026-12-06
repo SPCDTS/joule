@@ -18,12 +18,10 @@ const [agentScript, { renderEventInput }] = await Promise.all([
 ]);
 const files = {
   "/admin/": ["text/html; charset=utf-8", ADMIN_PAGE_HTML],
-  "/admin/app.js": ["text/javascript; charset=utf-8", ADMIN_ASSETS[ADMIN_ENTRY_PATH]],
   "/admin/?agent-test": ["text/html; charset=utf-8", ADMIN_PAGE_HTML
     .replaceAll(/<link rel="modulepreload" href="[^"]+">\n?/g, "")
     .replace(`type="module" src="${ADMIN_ENTRY_PATH}"`, 'src="/admin/test-agent.js"')],
   "/admin/test-agent.js": ["text/javascript; charset=utf-8", agentScript],
-  "/joule.png": ["image/png", Buffer.from(JOULE_PNG_BASE64, "base64")],
   [JOULE_PNG_PATH]: ["image/png", Buffer.from(JOULE_PNG_BASE64, "base64")],
 };
 for (const [assetPath, assetCode] of Object.entries(ADMIN_ASSETS)) {

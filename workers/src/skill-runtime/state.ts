@@ -1,7 +1,7 @@
 import { Type, type Static } from "typebox";
 import { Check } from "typebox/value";
 import { sha256Hex } from "../shared/hash";
-import { TokenVault } from "../mcp/crypto";
+import { TokenVault } from "../shared/crypto";
 import { scopePrefix } from "../media/repository";
 import { SKILL_STATE_ROOT, relativeSandboxPath, type RuntimeSnapshot, type SandboxClient } from "../sandbox/client";
 import {
@@ -21,7 +21,7 @@ const StateFileSchema = Type.Object({
   path: Type.String({ minLength: 1, maxLength: 1024 }),
   sha256: Type.String({ pattern: "^[a-f0-9]{64}$" }),
   bytes: Type.Integer({ minimum: 0, maximum: SKILL_STATE_FILE_MAX_BYTES }),
-  mime: Type.String({ maxLength: 200 }),
+  mime: Type.Optional(Type.String({ maxLength: 200 })),
   mode: Type.Integer({ minimum: 0, maximum: 511 }),
 }, { additionalProperties: false });
 
@@ -367,7 +367,7 @@ export class SkillStateManager {
         const hash = sha256Hex(bytes);
         const encrypted = await this.deps.vault.encryptBytes(bytes, blobIdentity(input.skill, hash));
         await this.deps.bucket.put(`${prefix}/blobs/${hash}`, encrypted);
-        fileMap.set(rel, { path: rel, sha256: hash, bytes: bytes.byteLength, mime: "application/octet-stream", mode: 0o600 });
+        fileMap.set(rel, { path: rel, sha256: hash, bytes: bytes.byteLength, mode: 0o600 });
       }
       const files = [...fileMap.values()].sort((a, b) => a.path.localeCompare(b.path));
       const directories = [...dirSet].sort();

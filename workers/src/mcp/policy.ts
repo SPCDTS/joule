@@ -30,15 +30,10 @@ export type McpApproval = {
  created_at: number; decided_by: string | null; decided_at: number | null; result_json: string | null;
 };
 type McpCallClaim = { authority: McpAuthority; server: string; name: string; contract: string; args: unknown; operationId: string };
-// 旧私聊只有 Android 审批合法。普通 MCP 仅展示经新授权链路创建的审批。
-export function reviewableScopeRow(row:Pick<McpApproval,'scope'|'server_id'|'args_json'|'tool_name'|'authority_json'>) {
- if(row.server_id==='android')return false; // never resume a retired service approval
- if(!row.scope.startsWith('private:'))return true;
- if(row.server_id!=='cua') {
-   try { return JSON.parse(row.authority_json).privateToolGrant === true; } catch { return false; }
- }
- if(!/^mcp_cua_call_tool_[0-9a-f]{12}$/.test(row.tool_name))return false;
- try {const a=JSON.parse(row.args_json);return typeof a?.space==='string' && /^android:[a-z0-9-]{1,48}$/.test(a.space) && a.service==='driver';}catch{return false;}
+export function reviewableScopeRow(row: Pick<McpApproval, 'scope' | 'server_id' | 'args_json' | 'tool_name'>) {
+ if (!row.scope.startsWith('private:') || row.server_id !== 'cua') return true;
+ if (!/^mcp_cua_call_tool_[0-9a-f]{12}$/.test(row.tool_name)) return false;
+ try { const a = JSON.parse(row.args_json); return typeof a?.space === 'string' && /^android:[a-z0-9-]{1,48}$/.test(a.space) && a.service === 'driver'; } catch { return false; }
 }
 type Claim = { kind: "execute"; id: string } | { kind: "result"; result: ToolExecutionResult } | { kind: "pending"; approval: McpApproval };
 export class McpPolicyError extends Error {
@@ -182,7 +177,7 @@ export class McpPolicyStore {
    if (approvalRequired && !approval) {
     approval = await tx.get<McpApproval>(`INSERT INTO mcp_approvals(id,scope,actor,generation,reply_channel,server_id,tool_name,contract,args_json,authority_json,
       operation_id,payload_digest,expires_at,status,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,'pending',?) RETURNING *`,
-      id, a.scope, a.actor, a.generation, a.replyChannel, call.server, call.name, call.contract, JSON.stringify(call.args), JSON.stringify(a.scope.startsWith("private:") && call.server !== "cua" ? { ...a, privateToolGrant: true } : a), call.operationId, payload, now + 10 * 60_000, now);
+      id, a.scope, a.actor, a.generation, a.replyChannel, call.server, call.name, call.contract, JSON.stringify(call.args), JSON.stringify(a), call.operationId, payload, now + 10 * 60_000, now);
     if (!approval) throw new McpPolicyError("invalid");
    }
    if (approval) {

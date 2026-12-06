@@ -4,7 +4,7 @@ import { defineExtension, GenerationTask, hook, ToolTask, type HookApi } from "@
 import type { Context } from "@earendil-works/chord/context";
 import type { Env } from "../env";
 import { boundedText } from "./snapshot";
-import { argumentPreview, extractStepsSnapshot, toolResultSnapshot } from "./tool-snapshot";
+import { extractStepsSnapshot, toolResultSnapshot } from "./tool-snapshot";
 import type { RequestBinding } from "./types";
 import { logDiag } from "../shared/diagnostics";
 import { TelemetrySink } from "./telemetry-sink";
@@ -34,7 +34,7 @@ export function requestTrace(
           const steps = extractStepsSnapshot(call.name, call.arguments);
           sink.enqueueTool({
             id: memo.id, thread, actor, binding: memo.binding, callId: call.id, ...(call.parent ? { parentCallId: call.parent.callId } : {}),
-            name: call.name, ...(call.name !== "codemode" ? { argumentPreview: argumentPreview(call.arguments) } : {}), ...(steps !== undefined ? { steps } : {}),
+            name: call.name, ...(steps !== undefined ? { steps } : {}),
             startedAt: memo.at, endedAt: null, status: "running", arguments: boundedText(JSON.stringify(call.arguments, null, 2)),
           });
         } catch (error) { logDiag(env, ctx, { event: "tool_trace_start_failed", thread, actor, turnId: binding?.turnId, error, detail: { tool: call.name } }); }
@@ -52,7 +52,7 @@ export function requestTrace(
           const steps = result.isError ? undefined : extractStepsSnapshot(call.name, call.arguments);
           sink.enqueueTool({
             id: memo.id, thread, actor, binding: memo.binding, callId: call.id, ...(call.parent ? { parentCallId: call.parent.callId } : {}),
-            name: call.name, ...(call.name !== "codemode" ? { argumentPreview: argumentPreview(call.arguments) } : {}), ...(steps !== undefined ? { steps } : {}),
+            name: call.name, ...(steps !== undefined ? { steps } : {}),
             ...(Check(Delegation, dispatch) ? { dispatch } : {}),
             startedAt: memo.at, endedAt: Date.now(), status: result.isError ? "error" : "done",
             arguments: boundedText(JSON.stringify(call.arguments, null, 2)), ...toolResultSnapshot(result),

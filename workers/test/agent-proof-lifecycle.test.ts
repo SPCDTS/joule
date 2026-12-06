@@ -1,42 +1,24 @@
-import { env, reset, runInDurableObject, evictDurableObject, abortAllDurableObjects } from "cloudflare:test";
+import { env, reset, runInDurableObject, evictDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { input } from "./helpers";
+import { createSubagentFixture, FIXED_CHILD_ID, seedThreadInput, TEST_GROUP } from "./agent-fixture";
 import { SENT_LIMIT, sendAgent, type AgentTicket } from "../src/communication/service";
 import { messageId, type AgentSend } from "../src/communication/model";
 import { ThreadDO } from "../src/thread";
 import { SubagentDO } from "../src/subagent/do";
 import { SandboxDO } from "../src/sandbox/do";
 
-const group = "group:200000001", cid = "11111111-1111-4111-8111-111111111111";
-// 容量测试停在真实持久入箱边界，不让无关模型/QQ 消费数千条夹具；存储、接收和沙箱均为真实实现。
-async function clearFixtures() {
-  // 长测中的空闲对象可能已自然驱逐；显式清理固定夹具地址并丢弃内存缓存，避免跨用例状态泄漏。
-  await abortAllDurableObjects();
-  const children = ["sub:owner:" + cid, "sub:" + group + ":" + cid];
-  const stubs: DurableObjectStub[] = [env.THREAD.getByName("owner"), env.THREAD.getByName(group),
-    ...children.map(name => env.SUBAGENT.getByName(name)),
-    ...["owner", group, ...children].map(name => env.SANDBOX.getByName(name))];
-  for (const stub of stubs) await runInDurableObject<DurableObject, void>(stub, async (_i, s) => { await s.storage.deleteAlarm(); await s.storage.deleteAll(); });
-  await reset(); await abortAllDurableObjects();
-}
-beforeEach(async () => {
-  await clearFixtures();
+const group = TEST_GROUP, cid = FIXED_CHILD_ID;
+beforeEach(() => {
   vi.spyOn(ThreadDO.prototype, "alarm").mockResolvedValue(undefined);
   vi.spyOn(SubagentDO.prototype, "alarm").mockResolvedValue(undefined);
 });
-afterEach(async () => { await clearFixtures(); vi.restoreAllMocks(); });
+afterEach(async () => { await reset(); vi.restoreAllMocks(); });
 // 慢 CI 会自然驱逐空闲对象；先真实唤醒，再显式驱逐，不能把“已不在内存”当成恢复失败。
 async function evict(stub: DurableObjectStub) {
   await runInDurableObject<DurableObject, void>(stub, () => {});
   await evictDurableObject(stub);
 }
-async function seed(scope: string) {
-  await runInDurableObject(env.THREAD.getByName(scope), async (instance, s) => {
-    await (instance as any).queueInput(input(1, "local", 10000001, scope === group ? 200000001 : undefined));
-    s.storage.sql.exec("UPDATE inbound SET status='done',turn_id='local'");
-    await s.storage.deleteAlarm();
-  });
-}
+const seed = (scope: string) => seedThreadInput(scope, 10000001, 1, "local");
 const tick = () => new Promise<void>(resolve => setTimeout(resolve, 5));
 async function seedStorageProofs(
   storage: DurableObjectStorage,
@@ -91,10 +73,10 @@ async function seedProofsTo(
 async function reserve(scope: string, args: AgentSend, id: string, at = Date.now()): Promise<AgentTicket> {
   return runInDurableObject(env.THREAD.getByName(scope), async instance => (instance as any).reserveAgentMessage(args, id, at));
 }
-async function deliver(scope: string, args: AgentSend, id: string, ticket?: AgentTicket) {
+async function deliver(scope: string, args: AgentSend, id: string, ticket: AgentTicket) {
   return runInDurableObject(env.THREAD.getByName(scope), async (instance, s) => {
     const i = instance as any, row = s.storage.sql.exec("SELECT * FROM inbound WHERE kind='message' ORDER BY rowid DESC LIMIT 1").one();
-    return i.sendAgentMessage(args, id, row, undefined, ticket);
+    return i.sendAgentMessage(args, id, ticket, row);
   });
 }
 async function burst(scope: string, to: string, count: number, prefix = "burst", files?: string[]) {
@@ -103,29 +85,14 @@ async function burst(scope: string, to: string, count: number, prefix = "burst",
     for (let n = 0; n < count; n++) {
       const args = { to, text: prefix + n, ...(files ? { files } : {}) }, id = prefix + n;
       const ticket = await i.reserveAgentMessage(args, id, Date.now());
-      expect((await i.sendAgentMessage(args, id, row, undefined, ticket)).status).toBe("accepted");
+      expect((await i.sendAgentMessage(args, id, ticket, row)).status).toBe("accepted");
       if (n % 128 === 0) expect((await s.storage.list({ prefix: "agent-sent:" })).size).toBeLessThanOrEqual(SENT_LIMIT);
     }
     expect((await s.storage.list({ prefix: "agent-sent:" })).size).toBeLessThanOrEqual(SENT_LIMIT);
     expect(s.storage.sql.exec<any>("SELECT generation FROM session_state").one().generation).toBe(0);
   });
 }
-async function child(parent: string) {
-  await seed(parent);
-  const identity = { turn: "message", as: { userId: "10000001", nickname: "", owner: true } };
-  const origin = { generation: 0, target: parent === group ? { kind: "group", groupId: "200000001" } : { kind: "private", userId: "10000001" }, selfId: "99999999", scopeName: "", capabilities: { coding: false } };
-  await runInDurableObject(env.THREAD.getByName(parent), (_i, s) => {
-    s.storage.sql.exec("INSERT INTO subagents(id,task,created_at,status,identity_json,origin_json,timeout_ms,deadline) VALUES(?,'test',?,'done',?,?,0,0)", cid, Date.now(), JSON.stringify(identity), JSON.stringify(origin));
-  });
-  const address = "sub:" + parent + ":" + cid;
-  await env.SUBAGENT.getByName(address).start({ parent, id: cid, task: "test", identity, model: { provider: "faux", id: "test" } } as any);
-  await runInDurableObject(env.SUBAGENT.getByName(address), async (_i, s) => {
-    const meta = JSON.parse(s.storage.sql.exec<any>("SELECT value FROM meta WHERE key='subagent'").one().value);
-    s.storage.sql.exec("UPDATE meta SET value=? WHERE key='subagent'", JSON.stringify({ ...meta, status: "done" }));
-    s.storage.sql.exec("DELETE FROM inbox"); await s.storage.deleteAlarm();
-  });
-  return { address, identity, origin };
-}
+const child = (parent: string) => createSubagentFixture(parent, { cid, coding: false, withMission: false });
 
 it.each(["owner", group])("%s crosses two full proof cycles without resetting and rejects retired, altered and stale-generation calls", async from => {
   const to = from === "owner" ? group : "owner", fromStub = env.THREAD.getByName(from);
@@ -166,7 +133,7 @@ it("protects reserved and unknown slots across GC and real eviction; definite pr
   const args = { to: group, text: "pending" }, pending = await reserve("owner", args, "pending", baseAt);
   await expect(deliver("owner", args, "pending", pending)).rejects.toThrow("agent_recipient_not_ready");
   const prepared = await reserve("owner", { to: group, text: "reserved" }, "reserved", baseAt);
-  await expect(deliver("owner", { to: group, text: "legacy" }, "legacy")).rejects.toThrow("agent_message_expired");
+  await expect(deliver("owner", { to: group, text: "legacy" }, "legacy", { generation: 0, nonce: "missing" })).rejects.toThrow("agent_message_expired");
   await seed(group);
   const bad = { to: group, files: ["r2://secret.txt"] };
   await env.SANDBOX.getByName("owner").writeObject("r2://secret.txt", new TextEncoder().encode("password=synthetic-secret-for-test"));
@@ -215,7 +182,7 @@ it("a lost source receipt commit recovers after real eviction without reimportin
       });
       const value = Reflect.get(target, prop); return typeof value === "function" ? value.bind(target) : value;
     } });
-    await expect(sendAgent({ env, storage, agentSessionId: "owner", generation: 0, readFile: async p => ({ bytes: await env.SANDBOX.getByName("owner").readObject(p), mime: "text/plain", name: "file.txt" }) }, args, "lost", undefined, ticket)).rejects.toThrow("agent_delivery_unknown");
+    await expect(sendAgent({ env, storage, agentSessionId: "owner", generation: 0, readFile: async p => ({ bytes: await env.SANDBOX.getByName("owner").readObject(p), mime: "text/plain", name: "file.txt" }) }, args, "lost", ticket)).rejects.toThrow("agent_delivery_unknown");
     const proof = await s.storage.get<any>("agent-sent:" + messageId("owner", "0:lost"));
     expect(proof.receipt).toBeUndefined(); expect(proof.message.files).toHaveLength(1);
   });
@@ -236,17 +203,17 @@ it("a late concurrent completion cannot resurrect a proof already collected afte
     const gate = new Promise<void>(resolve => { release = resolve; }), reached = new Promise<void>(resolve => { entered = resolve; });
     const real = env.THREAD.getByName(group);
     const delayed = { ...env, THREAD: { getByName: () => ({ agentGeneration: () => real.agentGeneration(), agentReceive: async (message: any) => { const receipt = await real.agentReceive(message); entered(); await gate; return receipt; } }) } } as any;
-    const slow = sendAgent({ env: delayed, storage: s.storage, agentSessionId: "owner", generation: 0, readFile: async () => { throw new Error("unused"); } }, args, "concurrent", undefined, ticket);
+    const slow = sendAgent({ env: delayed, storage: s.storage, agentSessionId: "owner", generation: 0, readFile: async () => { throw new Error("unused"); } }, args, "concurrent", ticket);
     await reached;
     try {
       const row = s.storage.sql.exec("SELECT * FROM inbound WHERE kind='message'").one();
-      expect((await i.sendAgentMessage(args, "concurrent", row, undefined, ticket)).status).toBe("duplicate");
+      expect((await i.sendAgentMessage(args, "concurrent", ticket, row)).status).toBe("duplicate");
       await tick();
       await seedStorageProofs(s.storage, SENT_LIMIT - 2, { generation: 0, completed: true, startedAt: Date.now() - 10, prefix: "later-seed" });
       for (let n = 0; n < 4; n++) {
         const value = { to: group, text: "later" + n }, id = "later" + n;
         const next = await i.reserveAgentMessage(value, id, Date.now());
-        await i.sendAgentMessage(value, id, row, undefined, next);
+        await i.sendAgentMessage(value, id, next, row);
       }
       expect(await s.storage.get("agent-sent:" + messageId("owner", "0:concurrent"))).toBeUndefined();
     } finally { release(); }
@@ -296,22 +263,6 @@ it.each(["owner", group])("%s child follow-ups, replies and automatic reports co
     expect(s.storage.sql.exec<any>("SELECT count(*) AS n FROM inbound WHERE kind='agent'").one().n).toBe(2);
     await s.storage.deleteAlarm();
   });
-});
-
-it("legacy pending records remain recoverable after migration; collected legacy successes cannot be reissued", async () => {
-  await seed("owner");
-  const pending = { to: group, text: "old pending" }, completed = { to: group, text: "old complete" }, at = Date.now() - 20;
-  await expect(deliver("owner", pending, "old-pending")).rejects.toThrow("agent_recipient_not_ready");
-  await seed(group);
-  await deliver("owner", completed, "old-complete");
-  await tick();
-  await seedProofsTo(env.THREAD.getByName("owner"), SENT_LIMIT - 1, { generation: 0, completed: true, startedAt: Date.now() - 10, prefix: "upgrade-seed" });
-  await burst("owner", group, 4, "upgrade");
-  expect((await deliver("owner", pending, "old-pending")).status).toBe("accepted");
-  await expect(deliver("owner", completed, "old-complete")).rejects.toThrow("agent_message_expired");
-  await expect(reserve("owner", completed, "old-complete", at)).rejects.toThrow("agent_message_expired");
-  await expect(reserve("owner", completed, "old-complete", 0)).rejects.toThrow("agent_message_expired");
-  expect(await reserve("owner", pending, "old-pending", 0)).toHaveProperty("nonce");
 });
 
 it.each(["group", "child"] as const)("%s partial attachment commits recover on retry without leaving orphan proofs", async target => {
@@ -427,12 +378,12 @@ it("model-bearing parent follow-ups bind the model to the proof and cannot reapp
   expect((await env.SUBAGENT.getByName(f.address).status())?.meta.model).toEqual(later);
   await runInDurableObject(env.THREAD.getByName("owner"), async (instance, s) => {
     expect(JSON.parse(s.storage.sql.exec<any>("SELECT origin_json FROM subagents WHERE id=?", cid).one().origin_json).model).toEqual(later);
-    await expect((instance as any).sendAgentMessage(args, "forged-model")).rejects.toThrow("agent_model_denied");
+    await expect((instance as any).sendAgentMessage(args, "forged-model", { generation: 0, nonce: "forged" })).rejects.toThrow("agent_model_denied");
     const denied = await (instance as any).subagents.message({ identity: { turn: "message", as: { userId: "10000003", owner: false } }, origin: f.origin }, cid, args.text, "unauthorized-model", () => { throw new Error("must_not_reserve"); }, model);
     expect(denied.error).toBe(true);
   });
   await runInDurableObject(env.SUBAGENT.getByName(f.address), async instance => {
-    await expect((instance as any).sendAgentMessage({ ...args, to: "owner" }, "forged-model")).rejects.toThrow("agent_model_denied");
+    await expect((instance as any).sendAgentMessage({ ...args, to: "owner" }, "forged-model", undefined, { generation: 0, nonce: "forged" })).rejects.toThrow("agent_model_denied");
     await expect((instance as any).agentReceive({ id: messageId(group, "forged-model"), from: group, to: f.address, text: "not parent", files: [], childModel: model })).rejects.toThrow("agent_invalid_message");
   });
   await expect(reserve("owner", { ...args, childModel: later }, "model-followup")).rejects.toThrow("agent_message_conflict");

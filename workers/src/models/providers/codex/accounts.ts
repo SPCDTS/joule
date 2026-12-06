@@ -1,7 +1,7 @@
 import type { Credential, CredentialStore } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { Check } from "typebox/value";
-import { TokenVault, randomSecret } from "../../../mcp/crypto";
+import { TokenVault, randomSecret } from "../../../shared/crypto";
 import { sha256Bytes } from "../../../shared/hash";
 import { SqlCredentialStore, type CredentialMeta, type CredentialLease } from "../../credentials";
 import { CatalogFailureSchema, catalogFailure, refreshNeedsReauth, type CatalogFailure, type RefreshFailure } from "./errors";

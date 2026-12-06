@@ -9,7 +9,7 @@ export interface Target {
 export type Command = { kind: 'powershell'; script: string; cwd?: string; timeoutMs: number };
 export interface Execution {
   id: string; requestId: string; subject: Subject; target: Target;
-  command: Command; sessionId?: string; deadline: number;
+  command: Command; sessionId: string; deadline: number;
 }
 export type ExecutionStatus =
   | { state: 'running' }

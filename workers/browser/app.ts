@@ -1,22 +1,22 @@
 import * as C from "./app-contracts";
 import { Check } from "typebox/value";
 import type { Static } from "typebox";
-import type { RefreshDiagnostic } from "./api";
 import { $, input, el, clear, pill } from "./dom";
 export { $, input, el, clear, pill } from "./dom";
 import { api, readApi, ApiError, loginSession, logoutSession, readToken, restoreSession, seedCookieSessionHint } from "./api";
 export { adminFetch, api, ApiError, readToken, writeToken } from "./api";
-import { chooseSubagent, consoleView, cs, renderConsoleThreads, resetConsole, startConsole } from "./console";
+import { runtimeHooks } from "./console-hooks";
+import { chooseSubagent, consoleView, renderConsoleThreads, resetConsole, startConsole } from "./console";
 import { loadManagement } from "./management";
 import { paginateChildren } from "./pagination";
-
-export async function loadMemory(): Promise<void> {
-  return (await import("./memory")).loadMemory();
-}
+import { cs, state, type SourceFields } from "./state";
+export { state } from "./state";
+import { MODEL_REASONS, SUBAGENT_STATUS, bjTime, bytes, describe, duration, fail, notice, refreshDiagnostic, show, time } from "./ui-utils";
+export { SUBAGENT_STATUS, bjTime, bytes, describe, duration, fail, notice, show, threadLabel, time } from "./ui-utils";
 
 let cachedRenderGitHub: ((source: C.Sources["sources"][number], github: C.Sources["github"]) => HTMLElement) | undefined;
 let cachedOutlookPanel: ((status: C.Sources["outlook"]) => HTMLElement) | undefined;
-import { ADMIN_PAGE_SIZE } from "../src/admin/pagination";
+import { ADMIN_PAGE_SIZE } from "../src/shared/pagination";
 import {
   EVENT_KIND_LABEL,
   SOURCE_PAUSE_LABEL,
@@ -32,146 +32,9 @@ import {
 
 const EVENT_KINDS = ["", "mcp_call", "mcp_catalog", "mcp_management", "memory_extract", "memory_write"];
 const MORE_KINDS = ["cloudflare_management", "cua_pairing", "web_search", "generate_image", "reply_guard", "coding_exec", "coding_read", "coding_write", "coding_edit"];
-export const LOGIN: Record<string, [string, string]> = { ok: ["已登录", "ok"], needed: ["需要登录", "warn"], error: ["凭据错误", "bad"], unconfigured: ["未配置", "neutral"] };
-export const CREDENTIAL: Record<string, string> = { oauth: "OAuth（CIMD）", static: "静态凭据", none: "无凭据" };
-export const ERRORS: Record<string, string> = {
-  cua_directory_unavailable: "暂时无法读取 Cua 设备目录，请检查节点连接后刷新。",
-  unknown_space: "设备已不在当前目录中，请刷新设备列表。",
-  pairing_full: "VPS 的设备配对名额已用完。",
-  pairing_unavailable: "VPS 配对服务暂不可用，请核对桥连接和设备接入配置。",
-  device_unavailable: "目标设备当前未就绪或已离线，请确认设备在线后重试。",
-  unassigned_space: "请先为该会话分配目标设备，再保存设备能力。",
-  token_required: "Token 认证必须填写 Bearer Token（修改 URL 或新建设备时不可留空）。",
-  oauth_not_supported: "目标 ARC 地址未提供受支持的 OAuth（CIMD）元数据，可检查地址或改用 Bearer Token。",
-  device_limit: "Android 设备数量已达上限（32 台），请删除不再使用的设备后重试。",
-  invalid_url: "ARC MCP 地址必须是公网可达的 https:// 地址（不能是 localhost、.local 或 IP）。",
-  auth_required: "需要先完成 OAuth 授权或填写有效凭据。",
-  auth_failed: "目标设备拒绝了当前凭据，请核对 Bearer Token 或重新进行 OAuth 授权。",
-  outlook_account: "请选择最初绑定的 Outlook 账号，避免用其他地址发送。",
-  outlook_permissions: "请在微软授权页同意读取个人资料、读取邮件、发送邮件和离线访问。",
-  outlook_exchange: "微软授权未完成，请核对应用密钥、重定向地址和组织授权策略后重新连接。",
-  outlook_profile: "未取得此账户的 Outlook 邮箱地址。",
-  outlook_tenant: "请核对 OUTLOOK_TENANT_ID 与微软应用支持的账号类型。",
-  outlook_state: "授权已过期，请在此标签页重新连接 Outlook。",
-  outlook_reauthorize: "Outlook 授权已失效，请重新连接。",
-  device_oauth_state: "授权请求已过期，请从当前标签页重新授权。",
-  device_oauth_zone: "没有找到匹配的活动域名。请核对授权账户、部署域名或 DEVICE_TUNNEL_DOMAIN。",
-  device_oauth_refresh_missing: "Cloudflare 未授予离线续期权限，请重新授权。",
-  device_oauth_scope: "Cloudflare 所需权限不完整，请重新授权。",
-  device_oauth_exchange: "Cloudflare 换取令牌失败，请重新授权。",
-  device_oauth_reauthorize: "Cloudflare 授权已失效，请重新授权。",
-  device_cloudflare_denied: "Cloudflare 未授权此操作，请核对本次同意的可选权限。",
-  device_cloudflare_rejected: "Cloudflare 拒绝了这组参数，请核对资源和当前状态。",
-  device_cloudflare_review_expired: "申请已处理或已过期，请刷新。",
-  device_cloudflare_unknown: "操作结果暂时无法确认，请先查询 Cloudflare 的实际状态。",
-  view_pending: "展示数据尚未同步，请稍后刷新。升级后的历史数据将在维护任务中补齐。",
-  busy: "会话正在运行或压缩，请先停止或等待完成后重试",
-  invalid_cursor: "历史分页标记已失效，请重新打开历史",
-  conflict: "数据已被别处修改，请确认最新值后再保存",
-  invalid_request: "请求格式不正确",
-  invalid_json: "请求格式不正确",
-  invalid_namespace: "命名空间只能是 owner 或 group:群号",
-  invalid_query: "查询参数不正确",
-  not_found: "目标不存在",
-  unavailable: "服务暂不可用",
-  unconfigured: "未配置 OAUTH_STORE_KEY，不能登录",
-  server_unavailable: "该服务未启用或不支持此操作",
-  internal: "服务内部错误",
-  invalid_model: "该模型当前不可用",
-  invalid_state: "登录已过期或与本次授权不匹配，请重新开始登录",
-  authorization_denied: "ChatGPT 授权被拒绝",
-  invalid_callback: "回调地址格式不正确",
-  token_exchange: "刷新或换取凭据失败，请查看诊断信息",
-  invalid_identity: "账号身份校验失败，请重新授权所选账号",
-  catalog_failed: "读取账号模型列表失败，授权已保留，请查看诊断后重试",
-  invalid_name: "技能名只能用小写字母、数字和连字符，以字母或数字开头，最长 64 位",
-  missing_frontmatter: "SKILL.md 开头缺少以 --- 包围的 frontmatter",
-  name_mismatch: "frontmatter 的 name 与技能名不一致",
-  missing_description: "frontmatter 缺少 description",
-  description_too_long: "description 超过 500 字",
-  skill_too_large: "SKILL.md 超过 256 KiB",
-  invalid_path: "附件路径不合法",
-  invalid_file: "附件只能是文本",
-  file_too_large: "单个附件超过 64 KiB",
-  files_too_large: "附件合计超过 512 KiB",
-  invalid_settings: "设置不合法：轮询间隔 30～3600 秒、合并窗口 0～600 秒、预算每小时 1～100 次，均为整数；标签不能重复；安静时段写 HH:MM，起止都填或都留空",
-};
-export const CODEX_STATUS: Record<string, string> = { catalog_pending: "已授权，目录待恢复", logged_out: "未登录", ready: "凭据有效", refresh_due: "到期待刷新", refresh_failed: "刷新失败", reauth_required: "需要重新授权" };
-function refreshDiagnostic(failure: RefreshDiagnostic | null | undefined) {
-  if (!failure) return "";
-  return [failure.kind, failure.status ? "HTTP " + failure.status : "", failure.oauthCode,
-    failure.challenge ? "Cloudflare challenge" : "", failure.format, failure.requestId ? "request " + failure.requestId : "",
-    failure.cfRay ? "ray " + failure.cfRay : ""].filter(Boolean).join(" · ");
-}
-export const MODEL_REASONS: Record<string, string> = { missing_key: "缺 DEEPSEEK_API_KEY", missing_gemini_key: "缺 GEMINI_API_KEY", login_required: "未登录 ChatGPT", unconfigured: "未配置 OAUTH_STORE_KEY",
-  unknown_provider: "provider 未注册", unknown_model: "目录里没有这个模型", unavailable: "不可用" };
-export type SourceFields = Record<"intervalS" | "mergeWindowS" | "budgetPerHour" | "requireLabels" | "excludeLabels" | "excludeSenders" | "quietStart" | "quietEnd", HTMLInputElement>;
-interface AppState {
-  overview: C.Overview | null; health: C.HealthReport | null; settings: C.Settings | null; model: C.ModelView | null;
-  eventKind: string; eventResult: string; eventThread: string; before: number | undefined; history: (number | undefined)[]; next: number | undefined;
-  eventsVersion: number;
-  expandedEvents: Set<string>;
-  memoryNs: string; memoryQuery: string; profile: C.Profile | null;
-  skills: C.Skills; armedSkill: string | null; healthTimer: number | undefined; noticeTimer: number | undefined;
-  subagents: Record<string, { list: C.Subagents | null }>; schedules: C.Schedule[]; armedSchedule: string | null;
-  scheduleFilter: string; scheduleQuery: string; expandedSchedules: Set<string>; editingScheduleId: string | null;
-  sources: C.Sources | null; editingSource: string | null; sourceForms: Record<string, HTMLDetailsElement>;
-}
-export const state: AppState = { overview: null, health: null, settings: null, model: null, eventKind: "", eventResult: "", eventThread: "owner", before: undefined, history: [], next: undefined,
-  eventsVersion: 0,
-  expandedEvents: new Set(),
-  memoryNs: "owner", memoryQuery: "", profile: null, skills: [], armedSkill: null, healthTimer: undefined, noticeTimer: undefined,
-  subagents: {}, schedules: [], armedSchedule: null, scheduleFilter: "active", scheduleQuery: "", expandedSchedules: new Set(), editingScheduleId: null,
-  sources: null, editingSource: null, sourceForms: {} };
-
-export const threadLabel = (key: string) => state.overview?.threads.find(t => t.key === key)?.name || (key === "owner" ? "主人会话" : key);
-const BEIJING_SEC = new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
-function bjParts(ms: number) {
-  const p: Record<string, string> = {};
-  for (const part of BEIJING_SEC.formatToParts(ms)) p[part.type] = part.value;
-  return p;
-}
-export function time(ms: number | null | undefined) {
-  if (!ms) return "-";
-  const p = bjParts(ms), n = bjParts(Date.now());
-  const clock = p.hour + ":" + p.minute + ":" + p.second;
-  return p.year === n.year && p.month === n.month && p.day === n.day ? clock : p.month + "-" + p.day + " " + p.hour + ":" + p.minute;
-}
-export const bytes = (n: unknown) => typeof n !== "number" ? "-" : n < 1024 ? n + " B" : n < 1048576 ? (n / 1024).toFixed(1) + " KiB" : (n / 1048576).toFixed(2) + " MiB";
-const BEIJING = new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
-export function bjTime(ms: number | null | undefined) {
-  if (!ms) return "-";
-  const p: Record<string, string> = {};
-  for (const part of BEIJING.formatToParts(ms)) p[part.type] = part.value;
-  return p.month + "-" + p.day + " " + p.hour + ":" + p.minute;
-}
-export const duration = (ms: unknown) => typeof ms !== "number" ? "-" : ms < 1000 ? ms + " ms" : (ms / 1000).toFixed(1) + " s";
-
-export function describe(error: unknown) {
-  if (error instanceof ApiError) {
-    const code = error.body && error.body.error;
-    const reason = error.body && error.body.reason;
-    const diagnostic = refreshDiagnostic(error.body && error.body.diagnostic);
-    return (ERRORS[code || ""] || ("请求失败（" + error.status + (code ? " " + code : "") + "）")) + (reason ? "：" + (MODEL_REASONS[reason] || reason) : "") + (diagnostic ? "：" + diagnostic : "");
-  }
-  if ((error instanceof DOMException || error instanceof Error) && (error.name === "TimeoutError" || error.name === "AbortError")) {
-    return "请求超时，请稍后重试";
-  }
-  if (error instanceof Error && error.message.startsWith("invalid_admin_response")) {
-    return "返回数据格式校验失败，请刷新页面重试";
-  }
-  return "网络错误，请稍后再试";
-}
-export function show(message: string, tone: "info" | "error") {
-  const line = $("status");
-  line.textContent = message;
-  line.className = "status-line " + tone;
-  line.hidden = false;
-  clearTimeout(state.noticeTimer);
-  if (tone === "info") state.noticeTimer = setTimeout(() => { line.hidden = true; }, 6000);
-}
-export const fail = (error: unknown) => { if (!(error instanceof ApiError && error.status === 401)) show(describe(error), "error"); };
-export const notice = (message: string) => show(message, "info");
+const LOGIN: Record<string, [string, string]> = { ok: ["已登录", "ok"], needed: ["需要登录", "warn"], error: ["凭据错误", "bad"], unconfigured: ["未配置", "neutral"] };
+const CREDENTIAL: Record<string, string> = { oauth: "OAuth（CIMD）", static: "静态凭据", none: "无凭据" };
+const CODEX_STATUS: Record<string, string> = { catalog_pending: "已授权，目录待恢复", logged_out: "未登录", ready: "凭据有效", refresh_due: "到期待刷新", refresh_failed: "刷新失败", reauth_required: "需要重新授权" };
 export function showLogin(message: string) {
   resetConsole();
   state.health = null;
@@ -367,7 +230,7 @@ function renderRules(rules: C.Overview["sendRules"]) {
   }
   paginateChildren(list);
 }
-export const SANDBOX_TEXT: Record<string, string> = { running: "运行中", stopped: "已停", unavailable: "不可用" };
+const SANDBOX_TEXT: Record<string, string> = { running: "运行中", stopped: "已停", unavailable: "不可用" };
 function renderThreads(threads: C.Overview["threads"]) {
   const body = $("threads");
   clear(body);
@@ -400,7 +263,6 @@ function renderThreads(threads: C.Overview["threads"]) {
   }
   paginateChildren(body,{attachedRows:true});
 }
-export const SUBAGENT_STATUS: Record<string, [string, string]> = { running: ["运行中", "warn"], done: ["已完成", "ok"], failed: ["失败", "bad"], cancelled: ["已取消", "neutral"], timeout: ["已超时", "bad"] };
 export function renderSubagents(key: string, list: C.Subagents | null) {
   if (!list) return el("span", { className: "muted", text: "加载中…" });
   if (!list.length) return el("span", { className: "muted", text: "这个会话没有派出过子 agent" });
@@ -443,7 +305,7 @@ export async function cancelSubagent(key: string, id: string) {
   } catch (error) { fail(error); }
   refresh();
 }
-export const EVENT_FORMAT: Record<string, (detail: C.EventDetail) => { parts: unknown[]; result: unknown }> = {
+const EVENT_FORMAT: Record<string, (detail: C.EventDetail) => { parts: unknown[]; result: unknown }> = {
   cloudflare_management: d => ({ parts: [d.tool, d.action], result: d.result }),
   cua_pairing: d => ({ parts: [d.platform], result: d.result }),
   mcp_management: d => ({ parts: [d.server, d.action, d.source], result: "ok" }),
@@ -459,7 +321,7 @@ export const EVENT_FORMAT: Record<string, (detail: C.EventDetail) => { parts: un
   coding_edit: d => ({ parts: [duration(d.ms)], result: d.result }),
   memory_extract: d => ({ parts: ["候选 " + d.candidates, "写入 " + d.written, d.reason, d.usage && d.usage.totalTokens ? "用量 " + d.usage.totalTokens + " tok" : null, duration(d.ms)], result: d.status }),
 };
-export const RESULT_TONE: Record<string, string> = { ok: "ok", skipped: "neutral" };
+const RESULT_TONE: Record<string, string> = { ok: "ok", skipped: "neutral" };
 function renderOpsSummary() {
   const list = state.schedules;
   const active = list.filter(s => s.status === "active").length;
@@ -561,10 +423,10 @@ function renderKinds() {
   more.value = MORE_KINDS.includes(state.eventKind) ? state.eventKind : "";
   box.append(more);
 }
-export const SCHEDULE_STATUS: Record<string, [string, string]> = { active: ["启用", "ok"], paused: ["已暂停", "warn"], completed: ["已结束", "neutral"] };
-export const PAUSE_REASON: Record<string, string> = { manual: "手动暂停", failures: "连续失败自动暂停", error: "规则出错", authorization_revoked: "授权已失效" };
-export const RUN_STATUS: Record<string, [string, string]> = { queued: ["排队", "warn"], running: ["执行中", "warn"], sent: ["已发送", "ok"], silent: ["没发消息", "neutral"], failed: ["失败", "bad"], skipped: ["跳过", "neutral"] };
-export const RUN_REASON: Record<string, string> = { stale: "错过触发", overlap: "上一轮未完", interrupted: "输入丢失", backend_failed: "投递失败", timeout: "超时", paused: "任务已暂停" };
+const SCHEDULE_STATUS: Record<string, [string, string]> = { active: ["启用", "ok"], paused: ["已暂停", "warn"], completed: ["已结束", "neutral"] };
+const PAUSE_REASON: Record<string, string> = { manual: "手动暂停", failures: "连续失败自动暂停", error: "规则出错", authorization_revoked: "授权已失效" };
+const RUN_STATUS: Record<string, [string, string]> = { queued: ["排队", "warn"], running: ["执行中", "warn"], sent: ["已发送", "ok"], silent: ["没发消息", "neutral"], failed: ["失败", "bad"], skipped: ["跳过", "neutral"] };
+const RUN_REASON: Record<string, string> = { stale: "错过触发", overlap: "上一轮未完", interrupted: "输入丢失", backend_failed: "投递失败", timeout: "超时", paused: "任务已暂停" };
 export async function loadSchedules() {
   renderSchedules(await readApi(C.Schedules, "GET", "/admin/schedules"));
 }
@@ -850,7 +712,7 @@ async function scheduleAction(id: string, action: string) {
   loadSchedules().catch(fail);
   loadOverview().catch(() => {});
 }
-export const SOURCE_RUN: Record<string, [string, string]> = { queued: ["处理中", "warn"], sent: ["已发送", "ok"], silent: ["未打扰", "neutral"], failed: ["失败", "bad"] };
+const SOURCE_RUN: Record<string, [string, string]> = { queued: ["处理中", "warn"], sent: ["已发送", "ok"], silent: ["未打扰", "neutral"], failed: ["失败", "bad"] };
 export async function loadSources() {
   const [view, githubMod, outlookMod] = await Promise.all([
     readApi(C.Sources, "GET", "/admin/event-sources"),
@@ -1195,7 +1057,7 @@ export async function codexSelect() {
 export async function codexCatalog() {
   try { renderModel(await readApi(C.ModelView, "POST", "/admin/model/oauth/codex/catalog")); notice("模型列表已刷新"); } catch (error) { fail(error); } finally { await loadModel().catch(fail); }
 }
-export async function codexLogout() {
+async function codexLogout() {
   if (!window.confirm("确认登出当前 ChatGPT / Codex 账号？登出后依赖 Codex 的模型会立即不可用。")) return;
   try {
     const result = await readApi(C.RevokedResult, "POST", "/admin/model/oauth/codex/logout");
@@ -1228,7 +1090,7 @@ function renderSkills(skills: C.Skills) {
   }
   paginateChildren(body);
 }
-export function skillName(markdown: string) {
+function skillName(markdown: string) {
   const front = /^---\r?\n([\s\S]*?)^---/m.exec(markdown);
   const name = front && front.index === 0 ? /^name:\s*["']?([^"'\r\n]*?)["']?\s*$/m.exec(front[1]) : null;
   return name ? name[1] : "";
@@ -1264,7 +1126,7 @@ function armSkill(name: string) {
   renderSkills(state.skills);
   setTimeout(() => { if (state.armedSkill === name) { state.armedSkill = null; renderSkills(state.skills); } }, 5000);
 }
-export async function deleteSkill(name: string) {
+async function deleteSkill(name: string) {
   state.armedSkill = null;
   try {
     await api("DELETE", "/admin/skills/" + encodeURIComponent(name));
@@ -1386,3 +1248,4 @@ export function initApp(): Promise<void> {
   }
   return restoreSession().then(ok => { if (ok) start(); else showLogin(""); });
 }
+Object.assign(runtimeHooks, { showLogin, refresh, loadHealth, loadOverview, loadEvents, loadModel, loadSchedules, loadSettings, loadSkills, loadSources });

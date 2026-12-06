@@ -256,7 +256,7 @@ describe("owner workspace read", () => {
     const original = SandboxDO.prototype.readObject;
     const read = vi.spyOn(SandboxDO.prototype, "readObject").mockImplementationOnce(async function (this: SandboxDO, key) {
       const value = await original.call(this, key);
-      await runInDurableObject(env.THREAD.getByName("owner"), (_instance, state) => { state.storage.sql.exec("UPDATE sandbox_tasks SET revoked_at=1"); });
+      await runInDurableObject(env.THREAD.getByName("owner"), (_instance, state) => { state.storage.sql.exec("UPDATE missions SET status='revoked', revoked_at=1"); });
       return value;
     });
     const seen = scriptedModel([{ name: "codemode", args: { code: 'text((await tools.read({workspace:"group:200000001",path:"r2://out/report.md"})).text);text(await tools.read({workspace:"group:200000001",path:"r2://out/report.md"}));' } }]);

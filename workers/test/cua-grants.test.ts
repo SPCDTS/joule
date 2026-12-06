@@ -20,7 +20,6 @@ import { rows, spawn, thread, twoModels } from './subagent-fixture';
 import { adminEnv } from './mcp-helpers';
 import { manageMcp } from '../src/mcp/manage';
 import { cuaCards, type CuaDirectory } from '../src/cua/contracts';
-import { CuaGrants } from '../src/cua/grants';
 import { cuaResult } from '../src/cua/discovery';
 import { issuePairingTicket } from '../src/cua/pairing';
 import { MCP_CONFIG } from '../src/mcp/config';
@@ -220,7 +219,7 @@ it('管理员从反向节点取得精简目录，私聊与群使用独立分配�
   expect((await update('local:desktop',[scope],view.revision)).status).toBe(400);
   expect((await update('direct:missing.test:8080',[scope],view.revision)).status).toBe(400);
   const grant = await (await update(device,[scope],view.revision)).json<{revision:string}>();
-  expect(await registry.cuaAssigned(scope,accessRevision)).toEqual([device]);
+  expect(Object.keys(await registry.cuaGrantVersions(scope,accessRevision))).toEqual([device]);
   expect((await registry.mcpConfig(scope)).cuaSpaces).toEqual([device]);
   expect((await update(second,['private:123456'],view.revision)).status).toBe(409);
   const next = await (await update(second,['private:123456'],grant.revision)).json<{revision:string}>();
@@ -228,9 +227,9 @@ it('管理员从反向节点取得精简目录，私聊与群使用独立分配�
   expect((await (await admin('devices')).json<CuaDirectory>()).devices[0]?.scopes).toEqual([scope]);
   ws.close(1000);
   expect((await update(device,[],next.revision)).status).toBe(200);
-  expect(await registry.cuaAssigned(scope,accessRevision)).toEqual([]);
+  expect(Object.keys(await registry.cuaGrantVersions(scope,accessRevision))).toEqual([]);
   await registry.mcpCredentialPut(id,ready.revision,{Authorization:'Bearer '+'r'.repeat(43)});
-  expect(await registry.cuaAssigned('private:123456',accessRevision)).toEqual([]);
+  expect(Object.keys(await registry.cuaGrantVersions('private:123456',accessRevision))).toEqual([]);
   expect((await registry.cuaGrantsList()).grants).toEqual([]);
 });
 
@@ -238,21 +237,13 @@ it('停用保留会话分配并允许撤销，重新启用同一节点后只恢�
   const {ws,registry,ready,accessRevision:prior} = await directoryNode();
   const latest = await registry.cuaGrantsList();
   expect(await registry.cuaGrantsPut({scope,spaces:[device,second],expectedRevision:latest.revision},prior)).toMatchObject({status:'ok'});
-  await runInDurableObject(registry,(_instance,state) => {
-    // 用旧版清退触发器模拟数据库升级，后续第一次停用也应保留这两条记录。
-    state.storage.sql.exec('ALTER TABLE cua_device_grants DROP COLUMN grant_id');
-    state.storage.sql.exec(`CREATE TRIGGER cua_grants_on_update AFTER UPDATE OF config ON mcp_servers
-      WHEN NEW.id='cua' AND json_extract(OLD.config,'$.enabled') IS NOT json_extract(NEW.config,'$.enabled')
-      BEGIN DELETE FROM cua_device_grants; END`);
-    state.storage.transactionSync(() => new CuaGrants(state.storage).initialize());
-  });
   const upgraded = await registry.cuaGrantVersions(scope,prior);
   expect(Object.keys(upgraded).sort()).toEqual([device,second]);
   expect(new Set(Object.values(upgraded)).size).toBe(2);
   const disabled = await registry.mcpServerDisable(id,ready.revision);
   const paused = await (await admin('devices')).json<CuaDirectory>();
   expect(paused).toMatchObject({enabled:false,devices:[],grants:[{scope,spaces:[device,second]}]});
-  expect(await registry.cuaAssigned(scope,prior)).toEqual([]);
+  expect(Object.keys(await registry.cuaGrantVersions(scope,prior))).toEqual([]);
   expect((await registry.mcpConfig(scope)).cuaSpaces).toEqual([]);
   expect((await admin('device-grants',{space:second,scopes:[],expectedRevision:paused.revision})).status).toBe(200);
   const reduced = await registry.cuaGrantsList();
@@ -261,7 +252,7 @@ it('停用保留会话分配并允许撤销，重新启用同一节点后只恢�
   const restored = await registry.mcpServerActivate(id,disabled.revision,{allow:['list_spaces']});
   if ('error' in restored) throw new Error('fixture_reactivation_failed');
   expect(restored.server.access.revision).not.toBe(prior);
-  expect(await registry.cuaAssigned(scope,prior)).toEqual([]);
+  expect(Object.keys(await registry.cuaGrantVersions(scope,prior))).toEqual([]);
   expect((await registry.mcpConfig(scope)).cuaSpaces).toEqual([device]);
   await registry.mcpServerPut({id,transport:'reverse-websocket'},restored.revision);
   expect((await registry.cuaGrantsList()).grants).toEqual([]);
@@ -301,7 +292,7 @@ it('设备改名保留 ID 和已有分配，过时的改名不能覆盖新名称
     const renamed = await devices();
     expect(renamed.devices[0]).toMatchObject({id:device,defaultName:'fixture-a',name:'测试 Mac',alias:'测试 Mac',scopes:[scope]});
     expect(renamed.revision).toBe(grant.revision);
-    expect(await registry.cuaAssigned(scope,accessRevision)).toEqual([device]);
+    expect(Object.keys(await registry.cuaGrantVersions(scope,accessRevision))).toEqual([device]);
     expect((await rename('','旧标签')).status).toBe(409);
     expect((await rename('测试 Mac','')).status).toBe(200);
     expect((await devices()).devices[0]?.name).toBe('fixture-a');
@@ -607,7 +598,7 @@ it('设备变更免审防重放、区分 remote_error 与异常响应，收紧�
         const limited = await registry.mcpServerActivate(id,current.revision,{allow:fixtureTools,readOnly:['call_tool','space_job']});
         if ('error' in limited) throw new Error('fixture_activation_failed');
         expect(limited.server.access.revision).not.toBe(accessRevision);
-        expect(await registry.cuaAssigned(scope,limited.server.access.revision!)).toEqual([device]);
+        expect(Object.keys(await registry.cuaGrantVersions(scope,limited.server.access.revision!))).toEqual([device]);
         const sync = async () => {
           const config = await registry.mcpConfig(scope);
           await mcp.syncConfig({...config,servers:config.servers.filter(server => server.id === id)});
@@ -641,7 +632,7 @@ it('设备变更免审防重放、区分 remote_error 与异常响应，收紧�
   } finally { ws.close(1000); }
 });
 
-it('旧只读授权或含静态 enum 探测在重新检测前不能开放写操作，旧 call_tool 只读保持安全',async () => {
+it('旧只读授权在重新激活前不能开放写操作，旧 call_tool 只读保持安全',async () => {
   let writes = 0;
   const {ws,registry,ready} = await directoryNode((name,args) => {
     if (name === 'space_bash' || args?.tool === 'bring_to_front') writes++;
@@ -672,40 +663,8 @@ it('旧只读授权或含静态 enum 探测在重新检测前不能开放写操�
       } finally { await mcp.close(); }
     });
 
-    // 探测结果中 call_tool.tool 仍含 enum 时禁止开放写入，仅可保持 call_tool 只读。
-    const callEnumProbe = await registry.mcpServerProbe(id,ready.revision,{tools:fixtureTools.map(name => ({
-      name,
-      inputSchema: name === 'call_tool'
-        ? {type:'object',properties:{tool:{type:'string',enum:['list_windows','get_window_state']}}}
-        : fixtureSchemas[name] ?? {type:'object'},
-    }))});
-    const expectStaleProbeRejected = async (expectedRevision:string) => {
-      const blocked = await worker.fetch(new Request(env.PUBLIC_ORIGIN+'/admin/mcp/manage',{method:'POST',
-        headers:{Authorization:'Bearer synthetic-admin','Content-Type':'application/json'},
-        body:JSON.stringify({action:'activate',id,expectedRevision,selection:{allow:fixtureTools}})}),adminEnv());
-      expect(blocked.status).toBe(400);
-      expect(await blocked.json()).toEqual({error:'probe_required'});
-    };
-    await expectStaleProbeRejected(callEnumProbe.revision);
-    const readOnlyOld = await registry.mcpServerActivate(id,callEnumProbe.revision,{allow:fixtureTools,readOnly:['call_tool']});
-    if ('error' in readOnlyOld) throw new Error('fixture_activation_failed');
-    expect(readOnlyOld.server.tools.readOnly).toEqual(['list_spaces','list_tools','call_tool']);
-
-    // 探测结果中 space_bash.command 仍含 enum 时，即使限制 call_tool 只读也不得激活 space_bash。
-    const bashEnumProbe = await registry.mcpServerProbe(id,readOnlyOld.revision,{tools:fixtureTools.map(name => ({
-      name,
-      inputSchema: name === 'space_bash'
-        ? {type:'object',properties:{command:{type:'string',enum:['hostname']}}}
-        : fixtureSchemas[name] ?? {type:'object'},
-    }))});
-    const blockedBash = await worker.fetch(new Request(env.PUBLIC_ORIGIN+'/admin/mcp/manage',{method:'POST',
-      headers:{Authorization:'Bearer synthetic-admin','Content-Type':'application/json'},
-      body:JSON.stringify({action:'activate',id,expectedRevision:bashEnumProbe.revision,selection:{allow:fixtureTools,readOnly:['call_tool']}})}),adminEnv());
-    expect(blockedBash.status).toBe(400);
-    expect(await blockedBash.json()).toEqual({error:'probe_required'});
-
     // 重新探测最新桥契约后即可完整激活。
-    expect(await manageMcp(env,{action:'probe',id,expectedRevision:bashEnumProbe.revision})).toMatchObject({status:'ready'});
+    expect(await manageMcp(env,{action:'probe',id,expectedRevision:ready.revision})).toMatchObject({status:'ready'});
     const readOnlyNew = await registry.mcpServerActivate(id,(await registry.mcpServerGet(id)).revision,{allow:fixtureTools,readOnly:['call_tool']});
     if ('error' in readOnlyNew) throw new Error('fixture_activation_failed');
     expect(readOnlyNew.server.tools.readOnly).toEqual(['list_spaces','list_tools','call_tool']);

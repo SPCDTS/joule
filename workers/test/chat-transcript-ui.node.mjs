@@ -505,7 +505,6 @@ test("定时任务支持中文规则、按状态筛选、展开指令与历史�
   }, {
     "./console": 'export const cs = { view: "operations", chat: { kind: "thread", thread: "owner" } }, consoleView = () => {}, renderConsoleThreads = () => {}, resetConsole = () => {}, startConsole = () => {}, chooseSubagent = () => {};',
     "./management": 'export const loadManagement = () => Promise.resolve(), managementPages = {}, showManagement = () => {};',
-    "./memory": 'export const loadMemory = () => Promise.resolve(), memoryDetail = () => {}, mm = {};',
   });
   const requests = [];
   globalThis.fetch = async (path, init = {}) => {
@@ -633,7 +632,6 @@ test("审计事件支持结果筛选、中文类型展示与点击展开原始 J
   }, {
     "./console": 'export const cs = { view: "operations", chat: { kind: "thread", thread: "owner" } }, consoleView = () => {}, renderConsoleThreads = () => {}, resetConsole = () => {}, startConsole = () => {}, chooseSubagent = () => {};',
     "./management": 'export const loadManagement = () => Promise.resolve(), managementPages = {}, showManagement = () => {};',
-    "./memory": 'export const loadMemory = () => Promise.resolve(), memoryDetail = () => {}, mm = {};',
   });
   const paths = [];
   globalThis.fetch = async path => {

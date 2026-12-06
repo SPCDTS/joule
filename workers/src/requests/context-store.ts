@@ -4,7 +4,7 @@ import type { StoredCodemodeCatalog } from "./codemode-catalog";
 import type { ContextSnapshot, MessagePart } from "./snapshot";
 import { hydrateSinglePart, type StoredContextSnapshot } from "./snapshot-blobs";
 import type { RequestDetail, RequestRecord } from "./types";
-import { ADMIN_PAGE_SIZE, type AdminCursor } from "../admin/pagination";
+import { ADMIN_PAGE_SIZE, type AdminCursor } from "../shared/pagination";
 
 type Row = { id: string; started: number; record: string };
 const summary = (record: RequestRecord): ContextRequestSummary => ({ id: record.id, startedAt: record.startedAt, provider: record.provider, model: record.model,

@@ -12,7 +12,7 @@ type Phase = 'queued' | 'dispatching' | 'active' | 'cancelling' | 'terminal';
 interface JobRow { id: string; principal: string; scope: string; target: string; request_id: string; fingerprint: string; execution: string; phase: Phase; status: string; created: number }
 interface SessionRow { id: string; principal: string; scope: string; target: string; state: 'open' | 'closing' | 'closed'; expires: number; idle_until: number; idle_ms: number }
 export interface Receipt {
-  requestId: string; jobId: string; sessionId?: string; deadline: number;
+  requestId: string; jobId: string; sessionId: string; deadline: number;
   state: 'queued' | 'running' | 'cancelling' | ExecutionStatus['state'];
   details: 'retained' | 'archived';
   result?: { exitCode: number; stdout: string; stderr: string; truncated: boolean };
@@ -43,9 +43,9 @@ export class Jobs {
     this.db = new DatabaseSync(this.databasePath);
     this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
       CREATE TABLE IF NOT EXISTS targets (id TEXT PRIMARY KEY, identity TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, principal TEXT NOT NULL, scope TEXT NOT NULL, target TEXT NOT NULL, request_id TEXT NOT NULL, fingerprint TEXT NOT NULL, execution TEXT NOT NULL, phase TEXT NOT NULL, status TEXT NOT NULL, created INTEGER NOT NULL, UNIQUE(principal,scope,target,request_id));
+      CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, principal TEXT NOT NULL, scope TEXT NOT NULL, target TEXT NOT NULL, request_id TEXT NOT NULL, fingerprint TEXT NOT NULL, execution TEXT NOT NULL, phase TEXT NOT NULL, status TEXT NOT NULL, created INTEGER NOT NULL, finished INTEGER, UNIQUE(principal,scope,target,request_id));
       CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, principal TEXT NOT NULL, scope TEXT NOT NULL, target TEXT NOT NULL, state TEXT NOT NULL, expires INTEGER NOT NULL, idle_until INTEGER NOT NULL, idle_ms INTEGER NOT NULL);`);
-    this.details = new JobDetails(this.db, this.now());
+    this.details = new JobDetails(this.db);
     this.db.exec("CREATE INDEX IF NOT EXISTS jobs_errors_created ON jobs(principal,scope,target,created DESC) WHERE json_extract(status,'$.state') IN ('unknown','failed')");
     // dispatching 表示进程可能已接到命令；恢复时只能 inspect。
     this.db.exec("UPDATE jobs SET phase='active' WHERE phase='dispatching'");
@@ -177,11 +177,7 @@ export class Jobs {
   cancel(subject: Subject, target: Target, requestId: string): Receipt {
     const row = this.find(subject, target, requestId); if (!row) throw new Error('job_not_found');
     if (row.phase === 'queued') this.finish(row, { state: 'cancelled' });
-    else if (active(row.phase)) {
-      const execution = this.execution(row);
-      if (execution.sessionId) this.beginClose(execution.sessionId);
-      else this.db.prepare("UPDATE jobs SET phase='cancelling' WHERE id=?").run(row.id);
-    }
+    else if (active(row.phase)) this.beginClose(this.execution(row).sessionId);
     return this.get(subject, target, requestId);
   }
   close(subject: Subject, target: Target, sessionId: string): { sessionId: string; state: 'closing' | 'closed' } {
@@ -212,7 +208,7 @@ export class Jobs {
       this.db.prepare("UPDATE jobs SET phase=CASE WHEN phase='cancelling' AND ?='active' THEN 'cancelling' ELSE ? END,status=?,finished=CASE WHEN ?='terminal' THEN ? ELSE NULL END WHERE id=?").run(phase, phase, JSON.stringify(summary), phase, this.now(), row.id);
     });
     const execution = this.execution(row);
-    if (execution.sessionId && phase === 'terminal') this.db.prepare('UPDATE sessions SET idle_until=MIN(expires,?) WHERE id=?').run(this.now() + execution.target.idleTimeoutMs, execution.sessionId);
+    if (phase === 'terminal') this.db.prepare('UPDATE sessions SET idle_until=MIN(expires,?) WHERE id=?').run(this.now() + execution.target.idleTimeoutMs, execution.sessionId);
   }
   tick(): Promise<void> {
     if (this.stopped) return Promise.resolve();
@@ -237,7 +233,7 @@ export class Jobs {
     const lanes = new Set<string>();
     const steps: Promise<void>[] = [];
     for (const row of this.rows()) {
-      const execution = this.execution(row), lane = execution.sessionId ?? execution.target.id;
+      const execution = this.execution(row), lane = execution.sessionId;
       if (lanes.has(lane)) continue;
       lanes.add(lane); steps.push(this.advanceJob(row, execution));
     }
@@ -261,7 +257,7 @@ export class Jobs {
     const backend = this.backend;
     if (execution.deadline <= this.now()) {
       if (row.phase === 'queued') { this.finish(row, { state: 'cancelled' }); return; }
-      if (execution.sessionId) this.beginClose(execution.sessionId);
+      this.beginClose(execution.sessionId);
       this.db.prepare("UPDATE jobs SET phase='cancelling' WHERE id=?").run(row.id); row.phase = 'cancelling';
     }
     if (row.phase === 'cancelling') {
