@@ -167,6 +167,19 @@ function tokenize(source) {
       expectRegex = false;
       continue;
     }
+    if ((ch === "+" && source[i + 1] === "+") || (ch === "-" && source[i + 1] === "-")) {
+      const two = ch + source[i + 1];
+      tokens.push({ type: "punct", value: two });
+      expectRegex = expectRegex; // prefix stays true, postfix (after expr) stays false
+      i += 2;
+      continue;
+    }
+    if (ch === "!" && source[i + 1] !== "=") {
+      tokens.push({ type: "punct", value: ch });
+      // Prefix logical NOT (`!/re/`) preserves true; TS postfix non-null (`a! / b`) preserves false.
+      i++;
+      continue;
+    }
     tokens.push({ type: "punct", value: ch });
     expectRegex = ch !== ")" && ch !== "]";
     i++;

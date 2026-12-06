@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { findImportCycles } from "./check-import-cycles.mjs";
+import { extractImportSpecifiers, findImportCycles } from "./check-import-cycles.mjs";
 
 function withTempTree(files, fn) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "import-cycles-"));
@@ -63,19 +63,38 @@ test("fails dynamic import() cycle", () => {
 });
 
 test("ignores import text inside comments, string literals, template literals, and regexes", () => {
+  const bSource = [
+    "// import { a } from './a';",
+    "/* export { a } from './a'; import('./a'); */",
+    "export const s1 = \"import { a } from './a'\";",
+    "export const s2 = 'export * from \"./a\"';",
+    "export const s3 = `import('./a'); import a from './a'`;",
+    "export const re = /import\\s+from\\s+'\\.\\/a'/;",
+    "export const b = 42;",
+  ].join("\n");
+  assert.deepEqual(extractImportSpecifiers(bSource), []);
   withTempTree({
-    "src/a.ts": [
-      "// import { b } from './b';",
-      "/* export { b } from './b'; import('./b'); */",
-      "export const s1 = \"import { b } from './b'\";",
-      "export const s2 = 'export * from \"./b\"';",
-      "export const s3 = `import('./b'); import b from './b'`;",
-      "export const re = /import\\s+from\\s+'\\.\\/b'/;",
-      "import { b } from './b';",
-      "export const a = b;",
-    ].join("\n"),
-    "src/b.ts": "export const b = 42;\n",
+    "src/a.ts": "import { b } from './b'; export const a = b;\n",
+    "src/b.ts": bSource,
   }, dir => {
     assert.deepEqual(findImportCycles(["src"], dir), []);
+  });
+});
+
+test("handles division after postfix !, ++, -- inside templates without swallowing real imports", () => {
+  const source = [
+    "export const check = !/foo/.test('bar');",
+    "export const msg = `${a! / b} ${x++ / 2} ${y-- / 2}`;",
+    "export async function load() { return import('./a'); }",
+  ].join("\n");
+  assert.deepEqual(extractImportSpecifiers(source), ["./a"]);
+
+  withTempTree({
+    "src/a.ts": "import { load } from './b'; export const a = load;\n",
+    "src/b.ts": source,
+  }, dir => {
+    const cycles = findImportCycles(["src"], dir);
+    assert.equal(cycles.length, 1);
+    assert.deepEqual(cycles[0], ["src/a.ts", "src/b.ts", "src/a.ts"]);
   });
 });

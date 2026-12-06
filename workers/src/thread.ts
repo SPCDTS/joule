@@ -1,5 +1,4 @@
-import type { AgentMessage, AgentSend } from "./communication/model";
-import type { AgentTicket } from "./communication/service";
+import { assertNoCredentials, type AgentMessage } from "./communication/model";
 import { McpAdmin } from "./mcp/admin";
 import { openThreadRuntime, applyToolProfile, type Runtime } from "./thread/runtime";
 import { isWeb, isWebAdmin, profileOf, targetOf, type InboundRow, type ToolProfile } from "./thread/model";
@@ -261,7 +260,6 @@ export class ThreadDO extends DurableObject<Env> {
       },
       exportAgentFile: async (input, path, scope, name) => {
         const file = await this.agentComm.readAgentBlob(input, path);
-        const { assertNoCredentials } = await import("./communication/model");
         assertNoCredentials(new TextDecoder().decode(file.bytes), path);
         assertNoCredentials("", name);
         return new MediaRepository({ bucket: this.env.ASSETS, scope }).put({ ...file, name: name ?? file.name });

@@ -1,6 +1,6 @@
 import type { DurableObjectSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import { canOrchestrateSubagents, type MissionStore, type PolicyPrincipal } from "../auth/policy";
-import { assertNoCredentials, childAddress, fingerprint, type AgentMessage, type AgentReceipt, type AgentSend } from "../communication/model";
+import { childAddress, fingerprint, type AgentMessage, type AgentReceipt, type AgentSend } from "../communication/model";
 import { importFiles, incomingText, proves, reserveAgent, sendAgent, verifyMessage, type AgentTicket } from "../communication/service";
 import type { Env } from "../env";
 import type { Target } from "../policy";
