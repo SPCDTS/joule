@@ -368,8 +368,7 @@ describe("subagent sandbox, MCP and delegation boundaries", () => {
     expect(outputs.child[1]).toContain("mcp_notion_");
     expect(outputs.child[1]).toContain("sandbox-ok");
 
-    // 撤销原 sandboxTask 与 MissionLease 后，续派出的子任务 2 后续 bash 立即被拒
-    await rows("owner", "UPDATE missions SET status='revoked', revoked_at=1");
+    // 撤销 MissionLease 后，续派出的子任务 2 后续 bash 立即被拒
     await rows("owner", "UPDATE missions SET status='revoked', revoked_at=1");
     revokeGate.open();
     await reports("owner", 2);

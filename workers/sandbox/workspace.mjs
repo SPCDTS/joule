@@ -1,5 +1,5 @@
 // 容器内隔离目录（/opt/skill-state）的轻量快照与单步原子恢复；持久化由 SandboxDO 负责。
-import { promises as fs } from "node:fs";
+import { constants as fsConstants, promises as fs } from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { createHash } from "node:crypto";
@@ -53,6 +53,33 @@ function validateManifest(manifest) {
   if (size > WORKSPACE_LIMIT) fail("workspace_quota", [{ path: ".", code: "workspace_too_large", bytes: size }]);
 }
 
+function within(root, target) {
+  const rel = path.relative(root, target);
+  return rel === "" || (rel !== ".." && !rel.startsWith(".." + path.sep) && !path.isAbsolute(rel));
+}
+async function readStagedFile(stageReal, relative) {
+  const parts = relative.split("/");
+  let current = stageReal;
+  for (let i = 0; i < parts.length - 1; i++) {
+    current = path.join(current, parts[i]);
+    const dirStat = await fs.lstat(current).catch(err => (err.code === "ENOENT" ? fail("not_found") : Promise.reject(err)));
+    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) fail("path_denied");
+  }
+  const source = path.join(stageReal, relative);
+  const handle = await fs.open(source, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0)).catch(err => {
+    if (err.code === "ELOOP") fail("path_denied");
+    if (err.code === "ENOENT") fail("not_found");
+    throw err;
+  });
+  try {
+    const fileStat = await handle.stat();
+    if (!fileStat.isFile()) fail("path_denied");
+    if (!within(stageReal, await fs.realpath(source))) fail("path_denied");
+    return await handle.readFile();
+  } finally {
+    await handle.close();
+  }
+}
 export function workspaceControl({ root, own }) {
   async function scan() {
     const files = [], directories = [], issues = [];
@@ -85,12 +112,15 @@ export function workspaceControl({ root, own }) {
   }
   async function restoreFromDir(stageDir, manifest) {
     validateManifest(manifest);
+    const stageStat = await fs.lstat(stageDir).catch(err => (err.code === "ENOENT" ? fail("not_found") : Promise.reject(err)));
+    if (stageStat.isSymbolicLink() || !stageStat.isDirectory()) fail("path_denied");
+    const stageReal = await fs.realpath(stageDir);
     const tmpStage = await fs.mkdtemp(path.join(os.tmpdir(), "sandbox-restore-"));
     try {
       for (const dir of manifest.directories) await fs.mkdir(path.join(tmpStage, dir), { recursive: true });
       for (const file of manifest.files) {
         const relative = relativePath(file.path);
-        const bytes = await fs.readFile(path.join(stageDir, relative)).catch(() => fail("not_found"));
+        const bytes = await readStagedFile(stageReal, relative);
         if (bytes.length !== file.bytes || digest(bytes) !== file.sha256) fail("blob_corrupt");
         const absolute = path.join(tmpStage, relative);
         await fs.mkdir(path.dirname(absolute), { recursive: true });

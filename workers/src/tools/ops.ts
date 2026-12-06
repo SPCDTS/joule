@@ -137,15 +137,28 @@ function sanitizeCrossThreadRequest<T extends RequestRecord & { detailAvailable?
   return rest as T;
 }
 
+const CROSS_THREAD_TOOL_KEYS = [
+  "id",
+  "thread",
+  "actor",
+  "binding",
+  "callId",
+  "parentCallId",
+  "name",
+  "dispatch",
+  "startedAt",
+  "endedAt",
+  "status",
+  "detailAvailable",
+] as const;
+
 function sanitizeCrossThreadTool<T extends object>(tool: T): Record<string, unknown> {
-  const {
-    steps: _steps,
-    arguments: _args,
-    result: _result,
-    structuredResult: _sr,
-    ...rest
-  } = { ...(tool as Record<string, unknown>) };
-  return rest;
+  const source = tool as Record<string, unknown>;
+  const safe: Record<string, unknown> = {};
+  for (const key of CROSS_THREAD_TOOL_KEYS) {
+    if (source[key] !== undefined) safe[key] = source[key];
+  }
+  return safe;
 }
 
 function sanitizeCrossThreadObservation(obs: Observation): Observation {

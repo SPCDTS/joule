@@ -498,3 +498,118 @@ it("rejects spoofed childSteer from agent_send, non-parent sessions, childModel 
     await s.storage.deleteAlarm();
   });
 });
+
+it("preserves sourceInputId and pinned workspaceEpoch for self-spawned subagent agent_send continuations", async () => {
+  await seed("owner", 10000001, 1);
+  const ownerCid = crypto.randomUUID();
+  await runInDurableObject(env.THREAD.getByName("owner"), async (i, s) => {
+    const human = s.storage.sql.exec<any>("SELECT * FROM inbound WHERE kind='message' ORDER BY rowid DESC LIMIT 1").one();
+    const principal = await (i as any).codingPrincipalForInput(human);
+    expect(principal).toMatchObject({ domain: "direct_human", sourceInputId: human.message_id, owner: true });
+    s.storage.sql.exec(
+      "INSERT INTO subagents(id,task,created_at,status,identity_json,origin_json,timeout_ms,deadline,mission_id) VALUES(?,'owner-task',?,'running',?,?,0,0,?)",
+      ownerCid,
+      Date.now(),
+      JSON.stringify({ turn: "message", as: { userId: "10000001", nickname: "", owner: true } }),
+      JSON.stringify({
+        generation: 0,
+        target: { kind: "private", userId: "10000001" },
+        selfId: "99999999",
+        scopeName: "",
+        replyChannel: "qq",
+        capabilities: { coding: true },
+        missionId: principal.missionId,
+      }),
+      principal.missionId,
+    );
+    s.storage.sql.exec(
+      "INSERT INTO inbound(message_id,platform_message_id,user_id,self_id,text,received_at,status,chat_kind,chat_id,nickname,scope_name,kind,reply_channel,session_generation,turn_id,agent_from,agent_hash,agent_files,mission_id) VALUES(?,?,'',?, 'follow-up', ?, 'done', 'private', '10000001', '', '', 'agent', 'qq', 0, 'turn:agent-owner', ?, 'h-owner', '[]', ?)",
+      "agent-owner-msg",
+      "agent-owner-msg",
+      "99999999",
+      Date.now(),
+      "sub:owner:" + ownerCid,
+      principal.missionId,
+    );
+    const agentRow = s.storage.sql.exec<any>("SELECT * FROM inbound WHERE message_id='agent-owner-msg'").one();
+    expect(await (i as any).resolvePolicyPrincipal(agentRow)).toMatchObject({
+      domain: "mission_continuation",
+      owner: true,
+      missionId: principal.missionId,
+      sourceInputId: human.message_id,
+      sourceChildId: ownerCid,
+    });
+    expect(await (i as any).codingPrincipalForInput(agentRow)).toMatchObject({
+      domain: "mission_continuation",
+      owner: true,
+      missionId: principal.missionId,
+      sourceInputId: human.message_id,
+    });
+    await s.storage.deleteAlarm();
+  });
+
+  const privScope = "private:10000003";
+  const registry = env.REGISTRY.getByName("main");
+  await registry.grantPut({ user: "qq:10000003", caps: ["workspace"] }, "qq:10000001");
+  const expectedEpoch = await registry.privateWorkspaceEpoch("qq:10000003", privScope);
+  expect(expectedEpoch).toBeTruthy();
+
+  await seed(privScope, 10000003, 2);
+  const privCid = crypto.randomUUID();
+  await runInDurableObject(env.THREAD.getByName(privScope), async (i, s) => {
+    const human = s.storage.sql.exec<any>("SELECT * FROM inbound WHERE kind='message' ORDER BY rowid DESC LIMIT 1").one();
+    const principal = await (i as any).codingPrincipalForInput(human);
+    expect(principal).toMatchObject({
+      domain: "direct_human",
+      sourceInputId: human.message_id,
+      workspaceEpoch: expectedEpoch,
+    });
+    s.storage.sql.exec(
+      "INSERT INTO subagents(id,task,created_at,status,identity_json,origin_json,timeout_ms,deadline,mission_id) VALUES(?,'priv-task',?,'running',?,?,0,0,?)",
+      privCid,
+      Date.now(),
+      JSON.stringify({ turn: "message", as: { userId: "10000003", nickname: "", owner: false } }),
+      JSON.stringify({
+        generation: 0,
+        target: { kind: "private", userId: "10000003" },
+        selfId: "99999999",
+        scopeName: "",
+        replyChannel: "qq",
+        capabilities: { coding: true },
+        missionId: principal.missionId,
+      }),
+      principal.missionId,
+    );
+    s.storage.sql.exec(
+      "INSERT INTO inbound(message_id,platform_message_id,user_id,self_id,text,received_at,status,chat_kind,chat_id,nickname,scope_name,kind,reply_channel,session_generation,turn_id,agent_from,agent_hash,agent_files,mission_id) VALUES(?,?,'',?, 'follow-up', ?, 'done', 'private', '10000003', '', '', 'agent', 'qq', 0, 'turn:agent-priv', ?, 'h-priv', '[]', ?)",
+      "agent-priv-msg",
+      "agent-priv-msg",
+      "99999999",
+      Date.now(),
+      "sub:" + privScope + ":" + privCid,
+      principal.missionId,
+    );
+    const agentRow = s.storage.sql.exec<any>("SELECT * FROM inbound WHERE message_id='agent-priv-msg'").one();
+    expect(await (i as any).resolvePolicyPrincipal(agentRow)).toMatchObject({
+      domain: "mission_continuation",
+      owner: false,
+      missionId: principal.missionId,
+      sourceInputId: human.message_id,
+      workspaceEpoch: expectedEpoch,
+      sourceChildId: privCid,
+    });
+    expect(await (i as any).codingPrincipalForInput(agentRow)).toMatchObject({
+      domain: "mission_continuation",
+      missionId: principal.missionId,
+      sourceInputId: human.message_id,
+      workspaceEpoch: expectedEpoch,
+    });
+    await s.storage.deleteAlarm();
+  });
+  await registry.grantRevoke({ user: "qq:10000003", caps: ["workspace"] }, "qq:10000001");
+  await runInDurableObject(env.THREAD.getByName(privScope), async (i, s) => {
+    const agentRow = s.storage.sql.exec<any>("SELECT * FROM inbound WHERE message_id='agent-priv-msg'").one();
+    expect(await (i as any).codingPrincipalForInput(agentRow)).toBeUndefined();
+    await s.storage.deleteAlarm();
+  });
+});

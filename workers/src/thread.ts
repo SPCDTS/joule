@@ -1057,7 +1057,8 @@ export class ThreadDO extends DurableObject<Env> {
         return {
           domain: "mission_continuation", scope: lease.scope, actor: lease.actor, owner: lease.owner,
           ...(lease.admin ? { admin: true as const } : {}), generation: lease.generation, replyChannel: lease.replyChannel,
-          missionId: lease.id, sourceChildId: child.id, turnId: input.turn_id, inputId: input.message_id,
+          missionId: lease.id, sourceInputId: lease.sourceInputId, ...(lease.workspaceEpoch ? { workspaceEpoch: lease.workspaceEpoch } : {}),
+          sourceChildId: child.id, turnId: input.turn_id, inputId: input.message_id,
         };
       }
       if (!await this.agentAuthority(input)) return;

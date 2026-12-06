@@ -1,7 +1,7 @@
 import { $, el, fail, notice, show, showLogin, readToken } from './app';
 import { api, readApi } from './api';
 import { CloudflareChangeList, CloudflareLink, CloudflareStatus } from '../src/cloudflare/contracts';
-import { cs } from './console';
+import { consoleView, cs } from './console';
 import { selectManagementSubtab } from './management';
 
 let loading = 0;
@@ -75,7 +75,7 @@ export async function completeCloudflareLogin() {
   if (!location.hash.startsWith(callbackPrefix)) return;
   const query = new URLSearchParams(location.hash.slice(callbackPrefix.length));
   history.replaceState(null, '', location.pathname);
-  if (cs.view !== 'models') (await import('./console')).consoleView('models', 'models-mcp');
+  if (cs.view !== 'models') consoleView('models', 'models-mcp');
   else selectManagementSubtab('models', 'models-mcp');
   $('cloudflare-editor').open = true;
   let expected: string | null = null;

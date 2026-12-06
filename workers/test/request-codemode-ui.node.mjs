@@ -224,3 +224,123 @@ test("MCP 服务管理面板支持展开已探测工具的签名与参数 Schema
   const toolCheck = toolsList.querySelector('input[data-tool="issue_get"]');
   assert.equal(toolCheck.checked, true);
 });
+
+test("未提前打开执行链路页时，从请求与上下文详情跳转会按需懒加载 executions 模块并查询轨迹", async t => {
+  const page = mountDom(ADMIN_PAGE_HTML, { token: "synthetic-admin" });
+  const requestUi = await bundleModule("browser/request-detail.ts");
+  const reqId = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+  const traceCalls = [];
+
+  t.mock.method(globalThis, "fetch", async (url, init = {}) => {
+    const method = init.method ?? "GET";
+    if (url === `/admin/requests/${reqId}?summary=1` && method === "GET") {
+      return Response.json({
+        detailAvailable: true,
+        bodyDeferred: true,
+        responseAvailable: false,
+        request: {
+          id: reqId,
+          thread: "owner",
+          actor: "thread",
+          purpose: "conversation",
+          startedAt: 1790000000000,
+          endedAt: 1790000001000,
+          provider: "faux",
+          model: "test-model",
+          status: "done",
+          inputTokens: 100,
+          outputTokens: 20,
+          cacheRead: 0,
+          cacheWrite: 0,
+          durationMs: 1000,
+          contextWindow: 128000,
+        },
+        context: {
+          system: { text: "", chars: 0, truncated: false },
+          messages: [],
+          tools: [],
+          messageCount: 0,
+          toolCount: 0,
+          omittedMessages: 0,
+          truncated: false,
+          chars: { system: 0, messages: 0, tools: 0 },
+        },
+      });
+    }
+    if (url === `/admin/requests/${reqId}/context` && method === "GET") {
+      return Response.json({
+        current: {
+          id: reqId,
+          startedAt: 1790000000000,
+          provider: "faux",
+          model: "test-model",
+          inputTokens: 100,
+          cacheRead: 0,
+          contextWindow: 128000,
+          status: "done",
+          metrics: {
+            version: 1,
+            chars: { system: 0, tools: 0, summary: 0, user: 0, assistant: 0, result: 42 },
+            messageCount: 1,
+            toolCount: 0,
+            imageCount: 0,
+          },
+        },
+        previous: null,
+        analysis: {
+          metrics: {
+            version: 1,
+            chars: { system: 0, tools: 0, summary: 0, user: 0, assistant: 0, result: 42 },
+            messageCount: 1,
+            toolCount: 0,
+            imageCount: 0,
+          },
+          items: [
+            {
+              id: "result:0",
+              key: "result:0",
+              category: "result",
+              chars: 42,
+              label: "工具结果",
+              images: 0,
+              bodyAvailable: false,
+              truncated: false,
+              execution: { id: "tool-exec-1", label: "read", calls: 1, failures: 0 },
+            },
+          ],
+        },
+        comparison: null,
+      });
+    }
+    if (String(url).startsWith("/admin/agent-traces?") && method === "GET") {
+      traceCalls.push(String(url));
+      return Response.json({ traces: [] });
+    }
+    throw new Error(`unexpected fetch: ${method} ${url}`);
+  });
+
+  await requestUi.openRequest(reqId);
+  await page.settle();
+
+  const body = page.document.getElementById("detail-body");
+  const requestTraceBtn = [...body.querySelectorAll("button.request-link")].find(b => b.textContent === "在链路中定位本次调用");
+  assert.ok(requestTraceBtn);
+  await page.click(requestTraceBtn);
+  assert.equal(page.document.getElementById("view-executions").hidden, false);
+  assert.equal(traceCalls.length, 1);
+  assert.match(traceCalls[0], /thread=owner/);
+  assert.match(traceCalls[0], new RegExp(`q=${reqId}`));
+
+  await requestUi.openRequest(reqId);
+  await page.settle();
+  const part = body.querySelector('details[data-context-part="result:0"]');
+  assert.ok(part);
+  part.open = true;
+  part.dispatchEvent(new page.window.Event("toggle"));
+  await page.settle();
+  const toolTraceBtn = [...part.querySelectorAll("button.request-link")].find(b => b.textContent === "在链路中定位原工具调用");
+  assert.ok(toolTraceBtn);
+  await page.click(toolTraceBtn);
+  assert.equal(traceCalls.length, 2);
+  assert.match(traceCalls[1], /q=tool-exec-1/);
+});

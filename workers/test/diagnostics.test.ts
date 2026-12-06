@@ -1011,6 +1011,10 @@ describe("ops observability tools", () => {
         arguments: { text: "{\"path\":\"群内机密\"}", chars: 15, truncated: false },
         result: { text: "群内文件内容", chars: 6, truncated: false },
       }]);
+      // 模拟历史 7 天保留窗口内遗留的 argumentPreview 字段，确保跨会话白名单脱敏会剥离它。
+      await runInDurableObject(env.REQUESTS.getByName("main"), (_instance, state) => {
+        state.storage.sql.exec("UPDATE tool_traces SET record = json_set(record, '$.argumentPreview', '群内工具敏感参数预览') WHERE id = ?", groupToolId);
+      });
 
       // 当前回合数据：应当在 ops_usage、ops_logs(diag+audit)、ops_traces 默认查询中排除。
       await store.record({
@@ -1106,6 +1110,7 @@ describe("ops observability tools", () => {
       const groupTraceDetail = await call("ops_traces", { thread: "group:200000001", root: "turn:group-secret" });
       expect(groupTraceDetail.crossThreadRedacted).toBe(true);
       expect(JSON.stringify(groupTraceDetail)).not.toContain("群内私密报错正文");
+      expect(JSON.stringify(groupTraceDetail)).not.toContain("群内工具敏感参数预览");
 
       const ctxTimeline = await call("ops_context", { thread: "group:200000001", actor: "thread" });
       expect((ctxTimeline.points as unknown[]).length).toBeGreaterThanOrEqual(1);

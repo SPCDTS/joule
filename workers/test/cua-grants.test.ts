@@ -632,7 +632,7 @@ it('设备变更免审防重放、区分 remote_error 与异常响应，收紧�
   } finally { ws.close(1000); }
 });
 
-it('旧只读授权或含静态 enum 探测在重新检测前不能开放写操作，旧 call_tool 只读保持安全',async () => {
+it('旧只读授权在重新激活前不能开放写操作，旧 call_tool 只读保持安全',async () => {
   let writes = 0;
   const {ws,registry,ready} = await directoryNode((name,args) => {
     if (name === 'space_bash' || args?.tool === 'bring_to_front') writes++;

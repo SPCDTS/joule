@@ -35,13 +35,20 @@ export function setupUrl(raw: string): string {
 export class McpServerStore {
   constructor(private readonly storage: DurableObjectStorage, private readonly vault: TokenVault, private readonly origin: string) {}
   private get sql() { return this.storage.sql; }
-  initialize() {
+  initialize(): { purgedLegacyAndroid: boolean } {
     this.sql.exec("CREATE TABLE IF NOT EXISTS mcp_servers(id TEXT PRIMARY KEY,config TEXT NOT NULL,revision TEXT NOT NULL,discovered TEXT,secret TEXT)");
     this.sql.exec("CREATE TABLE IF NOT EXISTS mcp_server_meta(key TEXT PRIMARY KEY,value TEXT NOT NULL)");
     if (!this.sql.exec("SELECT 1 FROM mcp_server_meta WHERE key='initialized'").toArray().length) {
       for (const server of MCP_CONFIG.servers) this.sql.exec("INSERT OR IGNORE INTO mcp_servers(id,config,revision) VALUES(?,?,?)", server.id, JSON.stringify(server), crypto.randomUUID());
       this.sql.exec("INSERT INTO mcp_server_meta VALUES('initialized','1')");
     }
+    let purgedLegacyAndroid = false;
+    if (!this.sql.exec("SELECT 1 FROM mcp_server_meta WHERE key='legacy_android_purged'").toArray().length) {
+      this.sql.exec("DELETE FROM mcp_servers WHERE id='android'");
+      this.sql.exec("INSERT INTO mcp_server_meta VALUES('legacy_android_purged','1')");
+      purgedLegacyAndroid = true;
+    }
+    return { purgedLegacyAndroid };
   }
   private row(id: string, expected?: string): Row {
     const row = this.sql.exec<Row>("SELECT * FROM mcp_servers WHERE id=?", id).toArray()[0];

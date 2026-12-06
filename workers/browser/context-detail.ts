@@ -1,10 +1,11 @@
 import { readApi } from "./api";
 import { runtimeHooks } from "./console-hooks";
+import { ensureExecutions } from "./lazy";
 import { $, el } from "./dom";
 import { lazyBlock, messageContent, percent, structuredPart } from "./request-format";
 import * as C from "./request-contracts";
 import { compact, cs, nf } from "./console";
-import { bjTime, duration } from "./ui-utils";
+import { bjTime, duration, fail } from "./ui-utils";
 import { CodemodeCatalogView, ContextInspection, totalChars, type CodemodeCatalogSummary, type CodemodeToolItem, type ContextCategory, type ContextItem, type ContextTotals } from "../src/requests/context-types";
 import { ADMIN_PAGE_SIZE } from "../src/shared/pagination";
 
@@ -19,7 +20,7 @@ const button = (text: string, onclick: () => void, className = "btn compact") =>
 function executionLink(record: string) {
   return button("在链路中定位原工具调用", () => {
     $("request-detail").close();
-    runtimeHooks.openExecutions?.({record});
+    void ensureExecutions().then(() => runtimeHooks.openExecutions?.({ record })).catch(fail);
   }, "request-link");
 }
 

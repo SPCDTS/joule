@@ -111,6 +111,11 @@ describe("sandbox native files and container", () => {
         f.result({ error: code });
         await expect(f.client.readSkillDir!("/scratch/skills/demo")).rejects.toThrow(code);
       }
+      f.result({ files: [{ path: "state.txt", sha256: "a".repeat(64), bytes: 4, mode: 0o644 }], directories: [], totalBytes: 4 });
+      await expect(f.client.skillStateSnapshot!()).resolves.toMatchObject({ totalBytes: 4 });
+      // 滚动发布期间旧版热容器仍可能附带 mime 字段，严格 Schema 须兼容可选 mime。
+      f.result({ files: [{ path: "state.txt", sha256: "a".repeat(64), bytes: 4, mode: 0o644, mime: "text/plain" }], directories: [], totalBytes: 4 });
+      await expect(f.client.skillStateSnapshot!()).resolves.toMatchObject({ files: [{ path: "state.txt", mime: "text/plain" }] });
     });
     it("SandboxDO 按需启动原生容器，复用回执，执行失联立即销毁且不重放", async () => {
       const f = fixture(), state = { running: false, starts: 0, destroyed: 0, idle: [] as number[] };
@@ -160,7 +165,15 @@ describe("mission store workspace epoch binding", () => {
       expect(await store.issue(input)).toEqual(lease);
       expect(await store.pinWorkspaceEpoch(lease.id, "epoch-1")).toBe("epoch-1");
       expect(await store.pinWorkspaceEpoch(lease.id, "epoch-2")).toBe("epoch-1");
-      expect((await store.resolve(lease.id, { scope: input.scope, generation: 2, actor: "10000002", replyChannel: "qq", liveOwner: false }))?.workspaceEpoch).toBe("epoch-1");
+      await store.bind("background:result", lease.id);
+      const resumed = new MissionStore(db);
+      expect(await resumed.inputMission("background:result")).toBe(lease.id);
+      expect((await resumed.resolve(lease.id, { scope: input.scope, generation: 2, actor: "10000002", replyChannel: "qq", liveOwner: false }))?.workspaceEpoch).toBe("epoch-1");
+      for (const changed of [{ actor: "other" }, { generation: 3 }, { liveOwner: true }, { scope: "group:1" }, { replyChannel: "web" as const }]) {
+        expect(await resumed.resolve(lease.id, { scope: input.scope, generation: 2, actor: "10000002", replyChannel: "qq", liveOwner: false, ...changed })).toBeUndefined();
+      }
+      const other = await store.issue({ ...input, sourceInputId: "message:2" });
+      await expect(store.bind("background:result", other.id)).rejects.toThrow("mission_binding_conflict");
       await store.revokeAll(["message:not-started"]);
       expect(await store.inputMission("message:not-started")).toBeNull();
       expect(await store.pinWorkspaceEpoch(lease.id, "epoch-3")).toBeUndefined();

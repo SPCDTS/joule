@@ -121,7 +121,17 @@ export class RegistryDO extends DurableObject<Env> {
       ${CHATGPT_SCHEMA}
       ${SKILLS_SCHEMA};
     `);
-    ctx.storage.transactionSync(() => { this.mcpServers.initialize(); this.androidDevices.initialize(); this.cuaGrants.initialize(); this.cloudflare.initialize(); this.cloudManager.initialize(); });
+    ctx.storage.transactionSync(() => {
+      const { purgedLegacyAndroid } = this.mcpServers.initialize();
+      if (purgedLegacyAndroid) {
+        this.ctx.storage.sql.exec("DELETE FROM mcp_oauth_tokens WHERE server_id='android'");
+        this.ctx.storage.sql.exec("DELETE FROM mcp_oauth_logins WHERE server_id='android'");
+      }
+      this.androidDevices.initialize();
+      this.cuaGrants.initialize();
+      this.cloudflare.initialize();
+      this.cloudManager.initialize();
+    });
   }
 
   cloudflareStart() { return this.cloudflare.start(); }

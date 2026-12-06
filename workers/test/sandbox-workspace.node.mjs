@@ -107,3 +107,36 @@ test("restoreFromDir 兼容 EXDEV 跨设备移动回退", () => fixture(async ({
     await fs.rm(stage, { recursive: true, force: true });
   }
 }));
+
+test("restoreFromDir 拒绝暂存目录、父级或源文件为符号链接且保持原工作集不变", () => fixture(async ({ root, workspace }) => {
+  await fs.writeFile(path.join(root, "keep.txt"), "keep");
+  const outsideDir = await fs.mkdtemp(path.join(os.tmpdir(), "sandbox-outside-"));
+  const secretBytes = Buffer.from("secret-outside-content");
+  await fs.writeFile(path.join(outsideDir, "secret.txt"), secretBytes);
+  const manifestFor = rel => ({
+    files: [{ path: rel, bytes: secretBytes.length, sha256: digest(secretBytes), mode: 0o644 }],
+    directories: [],
+    totalBytes: secretBytes.length,
+  });
+
+  const stageFileLink = await fs.mkdtemp(path.join(os.tmpdir(), "sandbox-stage-filelink-"));
+  const stageDirLink = await fs.mkdtemp(path.join(os.tmpdir(), "sandbox-stage-dirlink-"));
+  const stageRootLink = path.join(outsideDir, "stage-symlink");
+  try {
+    await fs.symlink(path.join(outsideDir, "secret.txt"), path.join(stageFileLink, "leak.txt"));
+    await assert.rejects(workspace.restoreFromDir(stageFileLink, manifestFor("leak.txt")), /path_denied/);
+
+    await fs.symlink(outsideDir, path.join(stageDirLink, "escape"));
+    await assert.rejects(workspace.restoreFromDir(stageDirLink, manifestFor("escape/secret.txt")), /path_denied/);
+
+    await fs.symlink(stageFileLink, stageRootLink);
+    await assert.rejects(workspace.restoreFromDir(stageRootLink, manifestFor("leak.txt")), /path_denied/);
+
+    assert.equal(await fs.readFile(path.join(root, "keep.txt"), "utf8"), "keep");
+    assert.deepEqual(await fs.readdir(root), ["keep.txt"]);
+  } finally {
+    await fs.rm(stageFileLink, { recursive: true, force: true });
+    await fs.rm(stageDirLink, { recursive: true, force: true });
+    await fs.rm(outsideDir, { recursive: true, force: true });
+  }
+}));

@@ -195,7 +195,7 @@ export function nativeSandboxClient(deps: Dependencies): SandboxClient {
       return helper("execSkillBash", { ...input, timeoutMs }, SkillExec, timeoutMs);
     },
     skillStateSnapshot: () => helper("skillStateSnapshot", {}, Type.Object({
-      files: Type.Array(Type.Object({ path: Type.String(), sha256: Type.String({ pattern: "^[a-f0-9]{64}$" }), bytes: Type.Integer({ minimum: 0, maximum: FILE_MAX_BYTES }), mode: Type.Integer({ minimum: 0, maximum: 511 }) }, strict)),
+      files: Type.Array(Type.Object({ path: Type.String(), sha256: Type.String({ pattern: "^[a-f0-9]{64}$" }), bytes: Type.Integer({ minimum: 0, maximum: FILE_MAX_BYTES }), mode: Type.Integer({ minimum: 0, maximum: 511 }), mime: Type.Optional(Type.String()) }, strict)),
       directories: Type.Array(Type.String()),
       totalBytes: Type.Integer({ minimum: 0 }),
     }, strict)),
