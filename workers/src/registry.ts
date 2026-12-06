@@ -133,7 +133,27 @@ export class RegistryDO extends DurableObject<Env> {
       this.cloudflare.initialize();
       this.cloudManager.initialize();
     });
-    this.mcpMigration = ctx.blockConcurrencyWhile(() => this.mcpServers.migrateLegacyExternalAccounts(this.env));
+    this.mcpMigration = ctx.blockConcurrencyWhile(async () => {
+      const stale = await this.mcpServers.migrateLegacyExternalAccounts(this.env);
+      this.evictReverseBridges(stale);
+    });
+  }
+
+  private evictReverseBridges(digests: readonly string[]): void {
+    const unique = [...new Set(digests.filter(Boolean))];
+    if (!unique.length) return;
+    this.ctx.waitUntil(Promise.allSettled(unique.map(d =>
+      this.env.BRIDGE.getByName("mcp-reverse:" + d).reverseDisconnect(),
+    )));
+  }
+
+  private reverseDigest(id: string): string | undefined {
+    try {
+      const server = this.mcpServers.get(id).server;
+      return server.transport.kind === "reverse-websocket" ? connectionDigest(server) : undefined;
+    } catch {
+      return undefined;
+    }
   }
 
   cloudflareStart() { return this.cloudflare.start(); }
@@ -354,24 +374,43 @@ export class RegistryDO extends DurableObject<Env> {
     return this.cuaGrants.replace(input,verifiedDesktopRevision,verifiedAndroidRevisions);
   }
   cuaDeviceGrantsPut(input:CuaDeviceGrantInput, verifiedRevision?:string) { return this.cuaGrants.replaceForDevice(input,verifiedRevision); }
-  cuaSetup(token: string) { return this.lock('cua:setup', () => this.mcpServers.setupCua(token)); }
+  cuaSetup(token: string) {
+    return this.lock('cua:setup', async () => {
+      const prev = this.reverseDigest('cua');
+      const result = await this.mcpServers.setupCua(token);
+      if (prev && this.reverseDigest('cua') !== prev) this.evictReverseBridges([prev]);
+      return result;
+    });
+  }
   cuaSetupState() { return this.mcpServers.cuaSetupState(); }
   cuaPendingSetup() { return this.mcpServers.cuaSetupState() === 'pending' ? this.mcpServers.get('cua') : null; }
   cuaFinishSetup(...args: Parameters<McpServerStore['finishCuaSetup']>) { return this.mcpServers.finishCuaSetup(...args); }
   mcpServersList() { return this.mcpServers.list(); }
   mcpServerGet(id: string) { return this.mcpServers.get(id); }
   mcpServerCurrent(id: string, digest: string) { return this.mcpServers.current(id, digest); }
-  mcpServerPut(input: ServerSetupInput, expected: string) { return this.mcpServers.put(input, expected); }
+  mcpServerPut(input: ServerSetupInput, expected: string) {
+    const prev = expected === "absent" ? undefined : this.reverseDigest(input.id);
+    const result = this.mcpServers.put(input, expected);
+    if (prev && this.reverseDigest(input.id) !== prev) this.evictReverseBridges([prev]);
+    return result;
+  }
   mcpServerProbe(id: string, expected: string, tools: unknown) { return this.mcpServers.recordProbe(id, expected, tools); }
   mcpServerActivate(id: string, expected: string, input: ServerSelectionInput) { return this.mcpServers.activate(id, expected, input); }
   mcpServerDisable(id: string, expected: string) { return this.mcpServers.disable(id, expected); }
   mcpServerRemove(id: string, expected: string) {
+    const prev = this.reverseDigest(id);
     const result = this.mcpServers.remove(id, expected);
     this.ctx.storage.sql.exec("DELETE FROM mcp_oauth_tokens WHERE server_id=?", id);
     this.ctx.storage.sql.exec("DELETE FROM mcp_oauth_logins WHERE server_id=?", id);
+    if (prev) this.evictReverseBridges([prev]);
     return result;
   }
-  mcpCredentialPut(id: string, expected: string, headers: unknown) { return this.mcpServers.credentialPut(id, expected, headers); }
+  async mcpCredentialPut(id: string, expected: string, headers: unknown) {
+    const prev = this.reverseDigest(id);
+    const result = await this.mcpServers.credentialPut(id, expected, headers);
+    if (prev && this.reverseDigest(id) !== prev) this.evictReverseBridges([prev]);
+    return result;
+  }
   mcpReverseRegistration(id: string, bearer: string) { return this.mcpServers.reverseRegistration(id, bearer); }
   mcpCredentialHeaders(id: string, digest: string) {
     const androidSpace = arcSpaceFromServerId(id);

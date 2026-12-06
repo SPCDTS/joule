@@ -72,6 +72,10 @@ export class ReverseRelay {
       }
     } catch { this.disconnect(socket); }
   }
+  closeAll() {
+    for (const socket of this.ctx.getWebSockets("device")) this.disconnect(socket);
+    for (const socket of this.ctx.getWebSockets("sessions")) this.disconnect(socket, false);
+  }
   disconnect(socket: WebSocket, notifyDevice = true) {
     const peer = socket.deserializeAttachment() as Peer;
     if (!peer.active) return;
