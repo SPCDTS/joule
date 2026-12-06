@@ -11,13 +11,13 @@ npm run install:workers
 npm run check
 ```
 
-根目录没有运行依赖；不需要安装根目录旧 lockfile 中的包。`npm run install:workers` 会分别安装 Workers 与 runner 的固定依赖。`npm run build` 先构建 guest 执行器，再执行 Wrangler dry-run，并设置 `--containers-rollout=none`，只验证 Worker 打包，不发布也不构建镜像。
+根目录没有运行依赖；不需要安装根目录旧 lockfile 中的包。`npm run install:workers` 会分别安装 Workers 与 runner 的固定依赖。`npm run build` 先构建 `runner` 的 guest 执行器、WSB 启动助手与 Cua 反向桥，再执行主 Worker（`--containers-rollout=none`）与 `tail-consumer` 的 Wrangler dry-run，只验证 Worker 打包，不发布也不构建镜像。
 
 公共基础配置位于 `workers/wrangler.jsonc`，默认仅供本地开发与 dry-run，不指向维护者的域名、R2 桶或 Gmail 项目。DO 绑定与全部迁移、定时触发和沙箱镜像只在这一份配置维护。`workers/wrangler.test.jsonc` 用于隔离测试。不要删除已上线的 DO migration 历史，包括已经删除的类。
 
-部署必须显式选择档案。复制 `workers/deployments/example.json` 为被 Git 忽略的 `my.local.json`，填写自己的 Worker 名称、PUBLIC_ORIGIN、routes 和 R2 桶；可在 vars 中补 Gmail 推送配置。`production.json` 只描述本仓库既有生产实例，CI 显式选择它，既有 Worker、R2 和 DO 数据身份保持不变。新部署不能直接沿用该档案。
+部署必须显式选择档案。复制 `workers/deployments/example.json` 为被 Git 忽略的 `my.local.json`，填写自己的 Worker 名称、PUBLIC_ORIGIN、routes 和 R2 桶；可在 vars 中补 Gmail 推送配置，生产也可配置可选 `tail_consumers`。`production.json` 只描述本仓库既有生产实例，CI 显式选择它，既有 Worker、R2 和 DO 数据身份保持不变。新部署不能直接沿用该档案。
 
-正式部署会为档案中的 PUBLIC_ORIGIN 登记或复用 Cloudflare 私有 OAuth 客户端。首次登记需提供部署账户的 `CLOUDFLARE_ACCOUNT_ID` 和含 OAuth Clients Write 权限的 `CLOUDFLARE_API_TOKEN`。已登记的实例可以把公开的 `DEVICE_CLOUDFLARE_OAUTH_CLIENT_ID` 固定在档案 vars 中，后续发布可使用日常部署权限。生成的 `workers/wrangler.deploy.json` 含本次使用的 client ID。实例主人上线后在「模型与接入 → MCP 与设备 → Cloudflare 账户管理」授权账户。保留原 OAuth 回调 `/admin/devices/cloudflare/callback` 供既有客户端使用。主人会话可查询授权范围内的 DNS、Tunnel、Workers 与 R2 摘要。创建 DNS 记录、R2 桶或清缓存由主人在管理台逐项批准。
+正式部署会为档案中的 PUBLIC_ORIGIN 登记或复用 Cloudflare 私有 OAuth 客户端。首次登记需提供部署账户的 `CLOUDFLARE_ACCOUNT_ID` 和含 OAuth Clients Write 权限的 `CLOUDFLARE_API_TOKEN`。已登记的实例可以把公开的 `DEVICE_CLOUDFLARE_OAUTH_CLIENT_ID` 固定在档案 vars 中，后续发布可使用日常部署权限。生成的 `workers/wrangler.deploy.json` 含本次使用的 client ID。实例主人上线后在「模型与接入 → MCP 服务 → Cloudflare 账户管理」授权账户。保留原 OAuth 回调 `/admin/devices/cloudflare/callback` 供既有客户端使用。主人会话可查询授权范围内的 DNS、Tunnel、Workers 与 R2 摘要。创建 DNS 记录、R2 桶或清缓存由主人在管理台逐项批准。
 
 `npm run deploy -- deployments/my.local.json` 会合并基础配置生成被 Git 忽略的 `workers/wrangler.deploy.json`，然后调用 Wrangler。漏填档案或保留示例域名会在联网前失败。不要手改生成文件或删迁移。
 
@@ -48,24 +48,24 @@ npm run check
 - Gmail：按需提供 `GMAIL_CLIENT_ID`、`GMAIL_CLIENT_SECRET`、`GMAIL_REFRESH_TOKEN`，推送来源配置在 Wrangler vars。
 - MCP：`workers/mcp.json` 是首次初始化模板，默认空目录。已有 Registry 中保存的服务和 secret 引用不会被新部署覆盖；新实例通过 agent 或管理页接入，Token 加密保存在 Registry，无需逐个上传 Cloudflare Secret。见 [动态 MCP 接入](MCP-SETUP.md)；Workshop 本机连接见 [本机说明](WORKSHOP-LOCAL.md)。
 
-在具备 Bash、Python 和 Wrangler 登录的环境中，可从仓库根运行 `bash workers/scripts/put-secrets.sh deployments/my.local.json`。先准备私有 `secrets/` 目录；脚本读取 `.env`，仅在缺失时生成管理员口令和 OAuth 加密密钥，并通过 stdin 上传。不要覆盖既有 `OAUTH_STORE_KEY`，否则已有凭据无法解密。也可先生成部署配置，再逐项使用 `npx wrangler secret put <名称> --config wrangler.deploy.json`；所有凭据操作必须显式指向同一档案。
+在具备 Bash、Node.js 和 Wrangler 登录的环境中，可从仓库根运行 `bash workers/scripts/put-secrets.sh deployments/my.local.json`。先准备私有 `secrets/` 目录；脚本读取 `.env`，仅在缺失时生成管理员口令和 OAuth 加密密钥，并通过 stdin 上传。不要覆盖既有 `OAUTH_STORE_KEY`，否则已有凭据无法解密。也可先生成部署配置，再逐项使用 `npx wrangler secret put <名称> --config wrangler.deploy.json`；所有凭据操作必须显式指向同一档案。
 
-NapCat 独立运行，在其反向 WebSocket 客户端中配置 `wss://<Worker 域名>/onebot` 和相同的 `NAPCAT_TOKEN`。图片回传设置见 [云端功能与契约](CLOUD-PARITY.md#31-私有媒体与-napcat-图片回传)。仓库不再负责启动或重建 NapCat 容器。
+NapCat 独立运行，在其反向 WebSocket 客户端中配置 `wss://<Worker 域名>/onebot` 和相同的 `NAPCAT_TOKEN`。图片回传设置见 [云端功能与契约](CLOUD-PARITY.md#31-私有媒体与-napcat-附件回传)。仓库不再负责启动或重建 NapCat 容器。
 
 ## 发布
 
 仅在用户明确授权发布时执行。GitHub 仓库配置 `CLOUDFLARE_API_TOKEN`、`CLOUDFLARE_ACCOUNT_ID`，部署 job 使用 `workers` environment。
 
-- PR 和 main 的 CI 均运行 `npm run check`；runner 或 CI 改动还会在 Windows 上运行 WSB runner 测试。合并必需的 `workers check` 汇总相关检查结果。
-- 发布到 `main` 后，CI 等待 Worker 部署成功，再将 Cua 反向桥发布到 VPS。可在 Actions 查看 `deploy Cua VPS` 的独立结果。首次配置和故障处理见 [VPS 自动发布](../deploy/cua/README.md#通过-github-actions-发布反向桥)。
-- main 上检查成功后，CI 自动发布 Worker 和 coding 沙箱，并把提交号写入 `JOULE_COMMIT`。因此通过 GitHub 合并 PR 属于发布操作；禁止直接推送 main。
+- 代码变更时，PR 和 main 的 CI 拆分为并行 `workers checks`（含 `typecheck`、`deploy/cua/ci` Python 单测、`test:ci`、Vitest `node` 池、`eval` 冒烟、`test:node`、Chrome 管理台 UI 校验及 `build`）与 2-shard `workers tests`（含耗时预算汇总）；runner 或 CI 改动还会在 Windows 上运行 WSB runner 测试；纯文档改动（`docs/` 与根目录 5 个说明文件）跳过 `workers` 检查。合并必需的 `workers check` 汇总相关检查结果。
+- 推送或手动触发 `main` 后，CI 等待 `workers check` 通过，先等待 Worker 部署成功或跳过（纯文档改动会跳过 `deploy-workers`），再将 Cua 反向桥发布到 VPS。可在 Actions 查看 `deploy Cua VPS` 的独立结果。首次配置和故障处理见 [VPS 自动发布](../deploy/cua/README.md#通过-github-actions-发布反向桥)。
+- `main` 上代码检查成功后，CI 先部署独立 Tail Consumer Worker（`workers/tail-consumer/wrangler.jsonc`），再自动发布主 Worker 和 coding 沙箱，并把提交号写入 `JOULE_COMMIT`。因此通过 GitHub 合并 PR 属于发布操作；禁止直接推送 main。
 - 手动发布在 `workers/` 运行 `npm run deploy -- deployments/my.local.json --var JOULE_COMMIT:<已批准的提交号>`；检查待发布差异和目标账号，不上传私有本机目录。
 
 ## 上线核对
 
 管理只读视图从 `RequestsDO` 展示副本读取，首次同步前显示“待同步”；详见 [架构与运行设计](ARCHITECTURE.md#42-读写分离与增量投影)。
 
-公开 `/healthz` 只返回 `{ "ok": true }`，不读取 DO，也不代表 QQ 或模型可用。携带 `Authorization: Bearer <ADMIN_TOKEN>` 读取 `/admin/health`，核对提交号、`overall` 和 `components` 中独立的 Worker / Bridge / 模型状态；详情查询成功返回 HTTP 200，依赖异常由各组件状态表达。登录 `/admin/` 检查请求统计、会话、MCP 与工作区，顶栏分别显示 Worker、QQ 和模型状态。部署成功不能代替模型实际可用性验证。真实 QQ 发送、邮件发送与 Workshop 制作动作需要相应授权；常规自动测试使用模拟服务。
+公开 `/healthz` 只返回 `{ "ok": true }`，不读取 DO，也不代表 QQ 或模型可用。携带 `Authorization: Bearer <ADMIN_TOKEN>` 读取 `/admin/health`，核对提交号、`overall` 和 `components` 中独立的 Worker / Bridge / 模型状态；详情查询成功返回 HTTP 200，依赖异常由各组件状态表达。登录 `/admin/` 检查请求统计、会话、MCP 与工作区，左侧栏底部状态区分别显示 Worker、QQ 和模型状态。部署成功不能代替模型实际可用性验证。真实 QQ 发送、邮件发送与 Workshop 制作动作需要相应授权；常规自动测试使用模拟服务。
 
 ## ChatGPT 刷新故障排查
 
@@ -74,7 +74,7 @@ NapCat 独立运行，在其反向 WebSocket 客户端中配置 `wss://<Worker �
 - “凭据有效”：access token 距到期超过 5 分钟，且没有未恢复的刷新故障。
 - “到期待刷新”：已进入 pi-ai 的 5 分钟刷新窗口，下次模型请求会尝试刷新；这不等同于授权失效。
 - “刷新失败”：最近一次刷新失败，但尚无需要重新授权的明确证据。
-- “需要重新授权”：上游返回 invalid_grant、refresh_token_expired 等明确拒绝凭据的错误，或缺少订阅权限。
+- “需要重新授权”：上游返回 `invalid_grant`、`invalid_client`、`unauthorized_client`、`refresh_token_reused`、`refresh_token_expired` 或 `refresh_token_invalidated` 等明确拒绝凭据的 OAuth 错误码（其余如缺少订阅权限归为“刷新失败”）。
 
 点击“刷新模型列表”可以验证现有凭据及刷新路径，不会发起模型生成或 QQ 发送。失败后页面更新账号状态，并显示 HTTP 状态、已知 OAuth 错误码、响应类型、请求 ID 和 Cloudflare Ray；凭据保留，以便临时故障后重试。重新授权或刷新成功会清除旧故障。只读取“刷新状态”不会尝试续期。
 

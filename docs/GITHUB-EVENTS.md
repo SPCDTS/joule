@@ -9,9 +9,9 @@
 在 GitHub Settings → Developer settings → GitHub Apps 新建独立事件 App：
 
 - **Homepage**：管理台公开 HTTPS origin。
-- **User authorization callback URL**：`https://<PUBLIC_ORIGIN>/admin/github/oauth/callback`
-- **Setup URL**：`https://<PUBLIC_ORIGIN>/admin/github/callback`（不是 OAuth callback）
-- **Webhook URL**：`POST https://<PUBLIC_ORIGIN>/github/webhook`（独立随机 secret）
+- **User authorization callback URL**：`https://<PUBLIC_ORIGIN 的主机名>/admin/github/oauth/callback`
+- **Setup URL**：`https://<PUBLIC_ORIGIN 的主机名>/admin/github/callback`（不是 OAuth callback）
+- **Webhook URL**：`POST https://<PUBLIC_ORIGIN 的主机名>/github/webhook`（独立随机 secret）
 - 启用 user-to-server token expiration（授权 URL 主动请求 `offline_access`）；允许目标账号/组织安装（未显式连接的安装默认抑制）。
 - **最小 Repository 权限**：Metadata read、Issues read、Pull requests read、Contents read、Actions read；不授予写权限或额外组织权限。
 - 订阅 `issues`、`pull_request`、`release`、`push`、`workflow_run` 及 `repository`（按需加 `issue_comment`、`pull_request_review`、`pull_request_review_comment` 等）。
@@ -24,12 +24,12 @@ Worker Secrets（通过 `wrangler secret put` 写入，不入库不落日志）�
 
 ### 1.2 管理台连接与勾选
 
-1. 在管理台「任务与事件 → GitHub」安装/调整 App 仓库授权。
+1. 在管理台「任务与事件 → 事件来源 → GitHub App」安装/调整 App 仓库授权。
 2. 点击「连接 / 添加 GitHub 身份」完成 OAuth，返回管理台后显式点击「确认连接刚授权的 GitHub 身份」（公开回调页使用 nonce CSP、`no-store`、`no-referrer`，清理 URL 并仅在同浏览器 `sessionStorage` 暂存有限长 `code`/`state`，真正消费在已鉴权的 `POST /admin/github/connect/complete`）。
 3. 服务端按**用户可访问仓库 ∩ App 安装仓库的稳定数字 ID** 取交集（仓库名仅显示与构造链接，不授权）。
-4. 勾选 `installationId + repositoryId` 与事件规则，取消暂停并保存（列表每页 10 条，保留打开草稿与 CAS 冲突）。默认不监听任何仓库。
+4. 勾选 `installationId + repositoryId` 与事件规则并保存（默认未暂停，默认不监听任何仓库；列表每页 10 条，保留打开草稿与 CAS 冲突）。
 
-管理 API（均要求 Bearer `ADMIN_TOKEN`）：`POST /admin/github/connect/{start,complete,sync,disconnect}`、`PUT /admin/github/config`、`POST /admin/github/capabilities/refresh`、`GET /admin/github/receipts/:id`。
+管理 API（均要求 Bearer `ADMIN_TOKEN` 或 `HttpOnly` 会话票据 + `X-Joule-Admin: 1`）：`POST /admin/github/connect/{start,complete,sync,disconnect}`、`PUT /admin/github/config`、`POST /admin/github/capabilities/refresh`、`GET /admin/github/receipts/:id`。
 
 ## 2. 四层安全边界与长期授权
 
@@ -59,7 +59,7 @@ Worker Secrets（通过 `wrangler secret put` 写入，不入库不落日志）�
 配置 JSON 上限 256 KiB（HTTP 封装 257 KiB），未知字段拒绝，不支持模板/JSONPath/eval：
 
 - `selections`（最多 100 项）：`event` 或 `event.action` 精确匹配（裸 `event` 仅匹配无 action）。
-- `rules`（最多 100 项）：`{ event, actions, subject? }`，`event` 匹配 `^[a-z_]{1,40}$`；`actions` 必填 `"*"` 或 1～32 项非空字符串数组（`[""]` 仅匹配缺失 action 的事件）；`subject` 仅 `issue_comment` 支持 `any | issue | pull_request`。
+- `rules`（最多 100 项）：`{ event, actions, subject? }`，`event` 匹配 `^[a-z_]{1,40}$`；`actions` 必填 `"*"` 或 1～32 项去重字符串数组（元素可为空串 `""` 以匹配缺失 action 的事件，或匹配 `^[a-z_]{1,40}$`）；`subject` 仅 `issue_comment` 支持 `any | issue | pull_request`。
 - `selections` 与 `rules` 为 **OR**；`commentFilters`（`{ excludeConnectedUser, ignoreBots }`，默认均 `false`）与 `settings.filters` 对所有匹配规则共享生效（不可被另一条 OR 绕过）。
 - **专用与通用事件**：`issues`、`pull_request`、`release`、`push`（`push.after` 须为精确 40/64 位十六进制）、`workflow_run` 及三类评论（`issue_comment`、`pull_request_review`、`pull_request_review_comment`，不保存 diff_hunk/代码）走专用校验；其他仓库级普通事件在权限交集与显式规则满足时走受限通用摘要（不遍历原始 payload）。`meta`、`membership`、`organization`、`org_block`、`team`、`team_add`、`personal_access_token_request`、`deployment_protection_rule` 不开放普通订阅。
 - `pull_request.closed` 根据布尔值 `merged` 区分已合并、未合并和状态未知，订阅动作仍是 `closed`。`workflow_run` 摘要按可用字段补充 head SHA、关联 PR 编号（最多三个）和分支，不推断缺失关联。删除 ref 的 push 指向仓库而非不存在的零 SHA 提交。
@@ -67,15 +67,17 @@ Worker Secrets（通过 `wrangler secret put` 写入，不入库不落日志）�
 
 ## 4. 连接失败诊断
 
-`connect/start` 与 `connect/complete` 失败仅返回固定 `error` 与 `requestId`（同时写入响应头 `X-Request-ID`）。服务端仅记录 `event=github_connect_failed`、`requestId`、`operation`、白名单 `stage`、固定 `code`、对外 HTTP `status`，上游失败另记白名单 `reason`（`request_init`、`network`、`timeout`、`http_error`、`empty_body`、`invalid_encoding`、`invalid_json`、`server_error`、`temporarily_unavailable`、`body_too_large`）与 `upstreamStatus`；绝不记录原异常正文、token、code、state、browser、verifier 或 URL query。
+`connect/start` 与 `connect/complete` 的业务与上游失败仅返回固定 `error` 与 `requestId`（同时写入响应头 `X-Request-ID`；前置请求体格式校验失败在进入诊断封装前直接返回 400）。服务端仅记录 `event=github_connect_failed`、`requestId`、`operation`、白名单 `stage`、固定 `code`、对外 HTTP `status`，上游失败另记白名单 `reason`（`request_init`、`network`、`timeout`、`http_error`、`empty_body`、`invalid_encoding`、`invalid_json`、`server_error`、`temporarily_unavailable`、`body_too_large`）与 `upstreamStatus`；绝不记录原异常正文、token、code、state、browser、verifier 或 URL query。
 
 | `stage` | 含义 |
 | --- | --- |
+| `browser` / `state_prepare` / `state_lookup` | 浏览器绑定校验、state 准备或查询阶段 |
 | `state_missing` / `state_expired` / `state_binding` / `state_epoch` | state 缺失、超时、管理员/浏览器绑定不匹配或 epoch 变化 |
 | `configuration` | 必需 App 配置或主密钥缺失（503） |
+| `capacity` | 超过在途 state（20）、并发连接（20）或已连接身份（20）上限（429） |
 | `token_exchange` | code/PKCE 换 token 失败 |
 | `user` / `discover` / `inspect` / `app_jwt` / `install_repo` | GitHub 用户身份、安装发现、用户/安装仓库查询或 App JWT 签名失败 |
 | `vault` / `persist` / `snapshot` / `revoked` | 加密、落库、快照或连接期间被撤权 |
-| `rpc` | DO 构造/传输层失败（500），不可归因于用户授权 |
+| `rpc` / `internal` | DO 构造/传输层失败（`rpc`）或兜底未分类内部失败（`internal`，均返回 500） |
 
 排障时保存首次失败的 `error` 与 `requestId` 关联日志，切勿反复点击旧确认按钮或上传完整 HAR / OAuth 回调 URL。

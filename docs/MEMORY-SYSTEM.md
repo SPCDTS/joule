@@ -11,7 +11,7 @@
 
 ## 2. 上下文注入、工具与后台流程
 
-- **系统提示注入**：`<memory>` 段包含 4 KiB 上限的核心画像正文与近期新增/更新（`deltas`，最多 10 条 / 1024 字）；未完成承诺独立渲染在 `commitments` 段（最多 10 条），保护前置提示缓存。
-- **模型工具**：暴露 `mem_search`、`mem_remember`、`mem_update`、`mem_forget`（单回合写上限 20 次；`owner` 私聊支持通过 `subject=group:/private:` 跨会话写入，目标 DO 反向核验 `owner` 当前代次消息后落库；子 agent 仅通过父线程 RPC 只读 `mem_search`）。
-- **后台自动抽取**：回合 `settle()` 后对已启用命名空间（默认 `owner`）入队 `extract_queue`（上限 50，每日每会话预算 200 次），`alarm()` 异步执行，校验消息 ID、quote 原文存在性及 `confidence >= 0.6`，遇到显式记忆直接跳过不覆盖。
-- **夜间整理（UTC 19:30 / 北京 03:30）**：执行精确去重、自动将超 14 天无截止时间的自动抽取待办归档为 `retired`，并在有增量变更时自动合成更新 4 KiB 核心画像（支持超长二次压缩）。
+- **上下文注入**：系统提示注入 `<memory>` 段，包含 4 KiB 上限的核心画像正文与近期新增/更新（`deltas`，最多 10 条 / 1024 字）；未完成承诺独立注入每轮用户上下文（`turnContext` 的 `commitments` 段，最多 10 条），以保护系统提示前置缓存。
+- **模型工具**：暴露 `mem_search`、`mem_remember`、`mem_update`、`mem_forget`（单回合写上限 20 次；`owner` 私聊及 `owner` 网页管理会话支持通过 `subject=group:/private:` 跨会话写入，目标 DO 反向核验 `owner` 当前代次消息后落库；子 agent 仅通过父线程 RPC 只读 `mem_search`）。
+- **后台自动抽取**：回合 `settle()` 后对已启用命名空间（默认 `owner`）入队 `extract_queue`（上限 50，每日每会话预算 200 次），`alarm()` 异步执行，已禁用自动抽取 `commitment`（仅由显式工具管理）；抽取时校验消息来源（单条消息可回退关联）与可选 `quote` 原文存在性及 `confidence >= 0.6`，遇到显式记忆直接跳过不覆盖。
+- **夜间整理（UTC 19:30 / 北京 03:30）**：执行精确去重、将超 14 天无截止时间的历史自动抽取待办归档为 `retired`，并在有效条目达到至少 5 条（`PROFILE_SYNTHESIS_MIN = 5`）且有增量变更时自动合成更新 4 KiB 核心画像（支持超长二次压缩）；显式遗忘记忆会异步触发画像自愈重建。

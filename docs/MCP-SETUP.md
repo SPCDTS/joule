@@ -20,13 +20,13 @@
 
 ## 管理页
 
-“模型与接入 → MCP 服务 → 接入或管理 MCP 服务”可手动完成相同流程。页面只在进入该页时加载服务，不新增后台轮询。
+“模型与接入 → MCP 服务 → + 接入或管理远程 MCP 服务”可手动完成相同流程。页面只在进入该页时加载服务，不新增后台轮询。
 
 - 保存名称、HTTPS 地址及认证方式。
 - Token 选项可填写认证头名称和值；`Authorization` 可直接填 Token，页面补上 `Bearer`。服务要求其他认证头时填写对应名称和完整值。API 支持多个认证头。
 - 凭据保存后自动检测；检测成功后勾选需要的工具，核实只读分类，按需填写允许读取的资源 URI 前缀，再启用。
 - 重新保存已有连接会清除旧凭据、工具选择和检测结果。只换 Token 时使用“保存凭据并检测”。
-- 停用保留配置及凭据；移除删除配置和该服务的 OAuth 登录数据。更换连接或凭据后，已有群授权失效，需在“权限与运维”重新确认。
+- 停用保留配置及凭据；移除删除配置和该服务的 OAuth 登录数据。更换连接或凭据后，已有会话（群聊与普通私聊）授权失效，需在“模型与接入 → MCP 服务”重新确认。
 
 Token 不通过聊天或模型工具参数接收，不回显。凭据使用现有 `OAUTH_STORE_KEY` 加密保存在 Registry；不要更换这把密钥。变更审计复用 owner 会话的 `mcp_management` 事件，只包含服务 ID、操作和来源，不含凭据。
 
@@ -52,7 +52,7 @@ Token 不通过聊天或模型工具参数接收，不回显。凭据使用现�
 
 Cloudflare 容器提供会话私有的编码工作区。临时 Windows Sandbox 单独登记为提供 `env_*` 的宿主机服务。[WSB 配置](WINDOWS-MCP.md)
 
-Windows runner 的固定 env_* 工具使用环境级授权：管理页群授权中的 environments 是 envId 清单，留空即不开放；environmentApproval 默认为 required，可明确设为 none 允许授权范围内的环境操作直接执行。两字段沿用现有 PUT /admin/mcp/access 和 mcp_access JSON 存储，不新增服务。固定工具名及宿主元数据协议见 [Windows MCP](WINDOWS-MCP.md)。这些名称由平台按环境协议识别；其他普通 MCP 工具继续按原工具权限与逐次审批策略执行。
+Windows runner 的固定 env_* 工具使用环境级授权：管理页「模型与接入 → MCP 服务」会话授权中的 environments 是 envId 清单（同时适用于群聊与普通私聊），留空即不开放；environmentApproval（与普通工具的 toolApproval 一样）默认为 none（授权范围内直接执行，免重复确认），可明确设为 required 要求每次审批。两字段沿用现有 PUT /admin/mcp/access 和 mcp_access JSON 存储，不新增服务。固定工具名及宿主元数据协议见 [Windows MCP](WINDOWS-MCP.md)。这些名称由平台按环境协议识别；其他普通 MCP 工具在授权范围内同样默认免重复确认，可按需切换为 required（外部 agent / event 回合仍强制审批）。
 
 ## 不开放入站端口的节点：反向 WebSocket
 

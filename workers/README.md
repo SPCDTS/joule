@@ -4,15 +4,15 @@
 
 ## 管理面板
 
-打开 `/admin/` 并输入 `ADMIN_TOKEN`。口令只保存在当前标签页 sessionStorage，每次请求通过 Authorization Bearer 发送；401 时清除口令并回到登录界面。页面和 `/admin/app.js` 不包含私有数据，数据接口在 `src/admin/routes.ts` 等路由模块中鉴权。
+打开 `/admin/` 并输入 `ADMIN_TOKEN`，经 `POST /admin/session` 校验后签发 30 天有效期的 `__Host-joule_admin`（本地 HTTP 为 `joule_admin`）`HttpOnly; SameSite=Strict` 会话票据，前端不留存明文口令，请求携带 `X-Joule-Admin: 1` 同源头校验；401 时清除登录态并回到登录界面（同时保留 `Authorization: Bearer` 兼容脚本调用）。浏览器源码通过 esbuild 代码分割构建为带哈希的 `/admin/app.<hash>.js` 与 `/admin/chunks/*.js`（保留 `/admin/app.js` 兼容入口），页面与静态脚本不包含私有数据，数据接口在 `src/admin/routes.ts` 等路由模块中鉴权。
 
-主要入口包含请求统计、会话对话、记忆、人设与技能、授权与发送、MCP、持久工作区和运维设置。请求详情可查看模型消息、工具、token 与错误；网页续聊共享所选 QQ 会话上下文，网页回复默认留在网页（管理员显式指定 `target` 时可发往授权 QQ 会话）。
+主要入口包含用量总览、执行链路、会话对话、模型与接入、会话与记忆、任务与事件、权限与运维和工作区。请求详情可查看模型消息、工具、token 与错误；网页续聊共享所选 QQ 会话上下文，网页回复默认留在网页（管理员显式指定 `target` 时可发往授权 QQ 会话）。
 
 设置使用 revision CAS；保存时发生冲突会返回 409，不能覆盖别人刚写入的版本。owner 来自 `QQ_OWNER`，管理页不能把普通用户提升为 owner。
 
 ## 最终答复与进度消息
 
-本轮工作完成时，单独调用 `send_message({text, final: true})`。只有网页写入成功或 QQ 回执为 `sent` 才请求结束本轮；仅入队、结果未知或失败时继续处理。进度消息省略 `final`（默认 `false`）。混合工具批次沿用 Pi 的规则：只有所有调用都请求终止才结束。下一条用户消息仍会开启新回合。
+本轮工作完成时，单独调用 `send_message({text, final: true})`。只有网页写入成功或普通 QQ 回合投递回执为 `sent` 时才请求结束本轮（网页回合显式指定 `target` 发往 QQ 时，即使 QQ 回执为 `sent` 也不终止本轮，以便模型继续向网页回复）；仅入队、结果未知或失败时继续处理。进度消息省略 `final`（默认 `false`）。混合工具批次沿用 Pi 的规则：只有所有调用都请求终止才结束。下一条用户消息仍会开启新回合。
 
 ## 模型与 ChatGPT 登录
 
@@ -33,7 +33,7 @@
 
 ## 订阅生图
 
-DeepSeek 和 GPT 的普通聊天、网页聊天都能调用同一个 `generate_image`；工具独立解析当前 Codex 账号凭据，刷新仍经 Registry 串行租约。未完成原生登录时返回明确的登录提示，不会改用 API key 付费或自动切换对话模型。
+DeepSeek、Gemini 和 GPT 的普通聊天、网页聊天都能调用同一个 `generate_image`；工具独立解析当前 Codex 账号凭据，刷新仍经 Registry 串行租约。未完成原生登录时返回明确的登录提示，不会改用 API key 付费或自动切换对话模型。
 
 工具参照 [Magpie 图片实现](https://github.com/yetone/magpie/blob/main/internal/gateway/draw.go) 直连 Codex 的 `/images/generations`，填写本会话图片资产 ID 时使用 `/images/edits`。协议模型为 `gpt-image-2`；实际可用性和额度由订阅后端决定。支持画幅、质量、透明背景与 PNG / JPEG / WebP。生成图片大小与同次编辑参考图总大小分别沿用媒体的 10MiB 上限；不额外启动容器、轮询任务或中转代理。
 
@@ -43,41 +43,42 @@ DeepSeek 和 GPT 的普通聊天、网页聊天都能调用同一个 `generate_i
 
 ## 联网与外部工具
 
-主 agent 和子 agent 使用当前模型的服务端联网搜索。GPT 使用已选 ChatGPT 账号的 `web_search`；DeepSeek Pro 使用 Responses API 的 `web_search`；Flash 使用 `deepseek_web_search`，与普通工具混用时至少开启低强度思考。是否搜索由模型判断；管理台请求详情显示实际发生的调用。后台提取与上下文压缩不启用搜索。`web_page` 仍可读取指定 URL。管理员在管理台的「模型与接入」配置 MCP 服务、凭据与工具白名单。`mcp.json` 只用于首次初始化 Registry，默认服务目录为空；升级不会覆盖已经保存的服务。远程执行环境由各自的 MCP 服务提供，个人设备的迁移见 [Cua 设备接入](../docs/DEVICE-MCP.md)，临时 WSB 的宿主配置见 [Windows Sandbox](../docs/WINDOWS-MCP.md)。OAuth 登录、目录刷新、资源读取、群授权和逐次审批见 [云端功能与契约](../docs/CLOUD-PARITY.md#4-mcp子-agent-能力委派与群审批契约)。
+主 agent 和子 agent 使用当前模型的服务端联网搜索。GPT 使用已选 ChatGPT 账号的 `web_search`；Gemini 使用原生 `googleSearch`；DeepSeek Pro 使用 Responses API 的 `web_search`；Flash 使用 `deepseek_web_search`，未指定推理强度或设为 `none` 时自动开启低强度思考（`low`）。是否搜索由模型判断；管理台请求详情显示实际发生的调用。后台提取与上下文压缩不启用搜索。`web_page` 仍可读取指定 URL。管理员在管理台的「模型与接入」配置 MCP 服务、凭据与工具白名单。`mcp.json` 只用于首次初始化 Registry，默认服务目录为空；升级不会覆盖已经保存的服务。远程执行环境由各自的 MCP 服务提供，个人设备的迁移见 [Cua 设备接入](../docs/DEVICE-MCP.md)，临时 WSB 的宿主配置见 [Windows Sandbox](../docs/WINDOWS-MCP.md)。OAuth 登录、目录刷新、资源读取、群授权和逐次审批见 [云端功能与契约](../docs/CLOUD-PARITY.md#4-mcp子-agent-能力委派与群审批契约)。
 
 CS2 Workshop 是外部项目。此仓库的 `scripts/workshop-local.*` 只维护连接它的本机 MCP 与 Cloudflare Tunnel；录制、合成、投稿和资源状态由 Workshop 自己管理，见 [本机接入](../docs/WORKSHOP-LOCAL.md)。
 
 ## 聊天、记忆与技能
 
-每个 Thread 保存自己的聊天记录、摘要与记忆；查询按线程作用域限制。后台维护负责摘要、保留期和记忆整理。管理页支持核心画像编辑、记忆条目增删改与恢复、手动整理；具体接口在 `src/admin/memory-routes.ts`。
+每个 Thread 保存自己的聊天记录、摘要与记忆；查询按线程作用域限制。后台维护负责摘要、保留期和记忆整理。管理页支持核心画像编辑、记忆条目增删改与恢复、手动整理；条目与整理接口在 `src/admin/memory-routes.ts`，核心画像编辑接口 `PUT /admin/memory/profile` 在 `src/admin/routes.ts`。
 
 技能在 Registry 存储，目录只向模型提供名称与描述，正文通过 `read_skill` 按需读取。管理页负责编辑、启停、删除；也可用 `scripts/import-skills.mjs` 从本地技能目录生成请求体。工作区中的技能经过 `skill_inspect` 与 `skill_publish` 检查和双版本 CAS 后发布，见 [云端功能与契约](../docs/CLOUD-PARITY.md#3-私有媒体持久工作区与-code-mode-文件环境)。
 
 ## 定时、事件与子任务
 
-ScheduleDO 管理定时规则、下次触发和运行状态；EventsDO 管理外部事件的来源、游标、预算与投递。Gmail 由 Worker 直接调用 OAuth / Gmail / Pub/Sub API，不运行本机 Gmail 侧车。
+ScheduleDO 管理定时规则、下次触发和运行状态；EventsDO 管理外部事件（Gmail、Outlook、GitHub App 与 Joule 邮箱）的来源、游标、预算与投递。Gmail 由 Worker 直接调用 OAuth / Gmail / Pub/Sub API，不运行本机 Gmail 侧车。
 
 每 5 分钟的触发用于外部事件兜底；每日 UTC 19:30（北京时间 03:30）执行聊天摘要、记忆整理与保留清理。维护任务由 `src/maintenance/` 分段处理。
 
-子任务使用独立 SubagentDO，并保存派出者身份与父线程状态；MCP、技能和工作区权限在使用时重新检查。Cloudflare 子任务默认继承父线程工作区。派出时传 `sandboxId` 可以分配已存在的工作区，同一 ID 共享文件。不同工作区之间按显式路径和版本检查合并文件。传 `mcpTools` 可以把子任务的 MCP 工具收窄到指定服务和原始工具名。当前配额与身份规则以 [云端功能与契约](../docs/CLOUD-PARITY.md) 为准。
+子任务使用独立 SubagentDO，并保存派出者身份与父线程状态；MCP、技能和工作区权限在使用时重新检查。Cloudflare 子任务默认继承父线程工作区。派出时传 `sandboxId` 可以分配已存在的工作区，同一 ID 共享文件（不同工作区各自独立，不支持父子克隆或按路径合并）。传 `mcpTools` 可以把子任务的 MCP 工具收窄到指定服务和原始工具名。当前配额与身份规则以 [云端功能与契约](../docs/CLOUD-PARITY.md) 为准。
 
 ## 编码沙箱与持久文件
 
-`sandbox/Dockerfile` 属于当前 Cloudflare 部署。SandboxDO 按需启动容器并访问内部控制服务；执行命令的用户为 sandbox（uid 1000）。`bash` 默认 60 秒、最长 120 秒，stdout / stderr 各保留末尾 64 KiB。镜像含 Python、Node、Git 和 curl，具体版本及软件以 Dockerfile 为准。
+`sandbox/Dockerfile` 属于当前 Cloudflare 部署。SandboxDO 按需启动容器，通过原生 `container.exec` 调用 `/opt/sandbox/runtime.mjs`，并经 `@cloudflare/sandbox` 的 `Files`（`sandbox-shim`）操作文件；执行命令的用户为 sandbox（uid 1000）。`bash` 默认 60 秒、最长 120 秒（子任务委派最长 60 秒），stdout / stderr 各保留末尾 64 KiB。镜像含 Python、Node、Git 和 curl，具体版本及软件以 Dockerfile 为准。
 
-主人可以在 Code Mode 中调用 `sandbox_list({})` 查看默认工作区 ID 和已分配资源，再用 `sandbox_create({sourceId})` 复制来源已保存的源码。省略 `sourceId` 会创建空工作区。
+主人可以在 Code Mode 中调用 `sandbox_list({})` 查看默认工作区 ID 和已分配资源，再用 `sandbox_create({})` 创建新的独立空工作区（`/scratch`）。
 
-容器的 `/work` 是临时执行视图，持久状态保存在 R2。写入与命令完成后提交版本快照；停止容器保留已经提交的工作区，重启时恢复。单文件 10 MiB、每工作区 50 MiB，不支持符号链接；完整协议见 [云端功能与契约](../docs/CLOUD-PARITY.md#32-持久工作区与群聊脚本执行)。
+容器的 `/scratch` 是 48 小时 TTL 的工作台，停止容器时通过 `DirectoryBackup` 将非缓存内容（上限 32 MiB / 5,000 文件，不含符号链接）压缩备份至 R2，重启时恢复；`/out` 中的交付物在命令正常退出后自动导出至 7 天 `r2://.tmp/...`；长期持久文件保存在 `r2://` 对象存储（单文件上限 10 MiB）。完整协议见 [云端功能与契约](../docs/CLOUD-PARITY.md#32-沙箱工作台与群聊脚本执行)。
 
-本地测试配置不启动 Cloudflare 容器。`test/sandbox-*.node.mjs` 在普通 Node 环境测试控制服务与文件操作；workerd 测试使用沙箱接口替身。Worker dry-run 不验证远端容器构建。
+本地测试配置不启动 Cloudflare 容器。`test/sandbox-*.node.mjs` 在普通 Node 环境测试运行时脚本与文件操作；workerd 测试使用沙箱接口替身。Worker dry-run 不验证远端容器构建。
 
 ## 验证
 
-从仓库根运行 `npm run check`，会执行：
+从仓库根运行 `npm run check`，会依次执行：
 
-1. Workers TypeScript 类型检查。
-2. `vitest run --maxWorkers=1`，覆盖 Worker / DO 业务与权限。
-3. `node --test test/*.node.mjs`，覆盖沙箱服务、登录助手与技能导入。
-4. Wrangler dry-run，验证生产配置下的 Worker 打包，不发布容器。
+1. `workers`（服务端与浏览器端）与 `runner` 的 TypeScript 类型检查。
+2. `npm run test:ci`（仓库脚本单测与测试卫生门禁）。
+3. `vitest run`，覆盖 `node` 池纯逻辑与 `workers` 池 Worker / DO 业务与权限（本机默认 2 并发，CI 3 并发）。
+4. `npm run test:node`，运行 `workers/test/*.node.mjs`（管理台 UI、部署配置、采集器、沙箱脚本、登录助手与技能导入等）与 `runner` 测试。
+5. `runner` 构建（guest 执行器、WSB 启动助手与 Cua 反向桥）及 Wrangler 默认开发配置（`wrangler.jsonc`）与 `tail-consumer` 的 dry-run 打包检查，不发布容器。
 
-`vitest.config.ts` 复用已安装 Wrangler 的 workerd，以匹配部署兼容日期。锁文件中的运行时版本保持原样；更换测试工具版本需要单独验证。CI 使用 Ubuntu 与 Node.js 24。
+`vitest.config.ts` 通过 `@cloudflare/vitest-plugin`（`wrangler.test.jsonc`）运行 `workers` 池以匹配部署兼容日期。锁文件中的运行时版本保持原样；更换测试工具版本需要单独验证。CI 使用 Ubuntu 与 Node.js 24。
