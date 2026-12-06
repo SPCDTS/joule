@@ -123,7 +123,15 @@ export async function openRequest(id: string) {
       el("div", { className: "detail-stats" }, [["输入 token", nf(r.inputTokens)], ["输出 token", nf(r.outputTokens)], ["缓存命中率", percent(cacheRate(r))], ["模型耗时", duration(r.durationMs)]].map(([n, v]) => el("div", { className: "metric-label" }, [n, el("strong", { text: v })]))),
     ];
     if (r.error) nodes.push(el("pre", { className: "context-note", text: r.error }));
-    if (r.toolCalls?.length) nodes.push(el("div", { className: "row", style: "margin:8px 0" }, [el("span", { className: "muted small", text: "工具调用：" }), ...r.toolCalls.map(tc => el("button", { type: "button", className: "pill neutral mono", style: "border:1px solid var(--border-strong);cursor:pointer", text: tc.name, onclick: () => void openTool(tc.id) }))]));
+    const tools = d.tools ?? [], toolByCallId = new Map(tools.map(t => [t.callId, t])), callIds = new Set(r.toolCalls?.map(tc => tc.id));
+    const renderToolBadge = (name: string, toolId?: string) => toolId
+      ? el("button", { type: "button", className: "pill neutral mono", style: "border:1px solid var(--border-strong);cursor:pointer", text: name, onclick: () => void openTool(toolId) })
+      : el("span", { className: "pill neutral mono", text: name });
+    const toolBadges = [
+      ...(r.toolCalls?.map(tc => renderToolBadge(tc.name, toolByCallId.get(tc.id)?.id)) ?? []),
+      ...tools.filter(t => !callIds.has(t.callId)).map(t => renderToolBadge(t.name, t.id)),
+    ];
+    if (toolBadges.length) nodes.push(el("div", { className: "row", style: "margin:8px 0" }, [el("span", { className: "muted small", text: "工具调用：" }), ...toolBadges]));
     nodes.push(d.response ? lazyBlock("模型输出正文（" + nf(d.response.chars ?? d.response.text.length) + " 字符）", () => messageContent(d.response!), true) : el("p", { className: "context-note", text: r.status === "running" ? "模型仍在生成中。" : "本次模型输出未保留。" }));
     if (d.detailAvailable && d.context) {
       const paired = new Map(d.context.messages.filter(m => m.toolCallId).map(m => [m.toolCallId!, m]));

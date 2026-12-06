@@ -23,21 +23,22 @@ test("usage 视图加载统计、图表、请求列表并打开请求与工具�
     if (String(path) === "/admin/requests/req-1") {
       const callText = JSON.stringify({ arguments: { x: 1 } });
       return Response.json({
-        request: { id: "req-1", thread: "owner", actor: "thread", purpose: "conversation", startedAt: Date.now(), endedAt: Date.now(), provider: "faux", model: "test", status: "done", inputTokens: 1000, outputTokens: 250, cacheRead: 200, cacheWrite: 0, reasoningTokens: 40, durationMs: 500, contextWindow: 8192, toolCalls: [{ id: "tc-1", name: "codemode" }] },
+        request: { id: "req-1", thread: "owner", actor: "thread", purpose: "conversation", startedAt: Date.now(), endedAt: Date.now(), provider: "faux", model: "test", status: "done", inputTokens: 1000, outputTokens: 250, cacheRead: 200, cacheWrite: 0, reasoningTokens: 40, durationMs: 500, contextWindow: 8192, toolCalls: [{ id: "call_mock_1", name: "codemode" }, { id: "call_legacy_missing", name: "legacy_tool" }] },
+        tools: [{ id: "11111111-2222-4333-8444-555555555555", callId: "call_mock_1", name: "codemode", status: "done", detailAvailable: true }],
         context: {
           system: { text: "sys", chars: 3, truncated: false },
           messages: [
-            { role: "assistant", text: callText, blocks: [{ kind: "toolCall", id: "tc-1", name: "codemode", start: 0, end: callText.length }], chars: callText.length, truncated: false },
-            { role: "toolResult", toolCallId: "tc-1", toolName: "codemode", text: "paired-result-42", chars: 16, truncated: false },
+            { role: "assistant", text: callText, blocks: [{ kind: "toolCall", id: "call_mock_1", name: "codemode", start: 0, end: callText.length }], chars: callText.length, truncated: false },
+            { role: "toolResult", toolCallId: "call_mock_1", toolName: "codemode", text: "paired-result-42", chars: 16, truncated: false },
           ],
           tools: [{ name: "codemode", text: "{}", chars: 2, truncated: false }], messageCount: 2, toolCount: 1, omittedMessages: 0, chars: { system: 3, messages: callText.length + 16, tools: 2 }, truncated: false,
         },
         response: { text: "完成", chars: 2, truncated: false }, detailAvailable: true,
       });
     }
-    if (String(path) === "/admin/tools/tool-1" || String(path) === "/admin/tools/tc-1") {
+    if (String(path) === "/admin/tools/11111111-2222-4333-8444-555555555555") {
       return Response.json({
-        id: "tool-1", thread: "owner", binding: { turnId: "turn:1", inputId: "web:1", generation: 0 }, callId: "tc-1", name: "codemode",
+        id: "11111111-2222-4333-8444-555555555555", thread: "owner", binding: { turnId: "turn:1", inputId: "web:1", generation: 0 }, callId: "call_mock_1", name: "codemode",
         startedAt: Date.now(), endedAt: Date.now(), status: "done", detailAvailable: true,
         arguments: { text: JSON.stringify({ code: "return 42;" }), chars: 20, truncated: false },
         result: { text: JSON.stringify({ ok: true }), chars: 11, truncated: false },
@@ -58,7 +59,7 @@ test("usage 视图加载统计、图表、请求列表并打开请求与工具�
   assert.equal(document.getElementById("request-detail").open, true);
   assert.match(document.getElementById("detail-body").textContent, /系统提示/);
 
-  // Paired toolCall result inside lazy context message block + clickable tool pill -> openTool(tc.id)
+  // Paired toolCall result inside lazy context message block + clickable tool pill -> openTool(tools[].id UUID); unrecorded calls degrade to plain span
   const msgSummary = [...document.querySelectorAll("#detail-body summary")].find(s => s.textContent.includes("上下文消息"));
   msgSummary.parentElement.open = true;
   msgSummary.parentElement.dispatchEvent(new window.Event("toggle"));
@@ -67,12 +68,16 @@ test("usage 视图加载统计、图表、请求列表并打开请求与工具�
   firstMsg.dispatchEvent(new window.Event("toggle"));
   assert.match(firstMsg.textContent, /paired-result-42/);
 
+  const unrecordedSpan = [...document.querySelectorAll("#detail-body span.pill")].find(s => s.textContent === "legacy_tool");
+  assert.ok(unrecordedSpan);
   const toolPill = [...document.querySelectorAll("#detail-body button.pill")].find(b => b.textContent === "codemode");
+  assert.ok(toolPill);
   await click(toolPill);
   assert.match(document.getElementById("detail-body").textContent, /return 42;/);
-  assert.ok(calls.some(([, p]) => p === "/admin/tools/tc-1"));
+  assert.ok(calls.some(([, p]) => p === "/admin/tools/11111111-2222-4333-8444-555555555555"));
+  assert.ok(!calls.some(([, p]) => p === "/admin/tools/call_mock_1"));
 
-  await usage.openTool("tool-1");
+  await usage.openTool("11111111-2222-4333-8444-555555555555");
   assert.match(document.getElementById("detail-body").textContent, /return 42;/);
   assert.ok(calls.some(([, p]) => p.startsWith("/admin/requests?")));
 });

@@ -198,12 +198,22 @@ describe("observability, requests ledger, diagnostics and tail worker", () => {
 
     expect((await adminReq("GET", `/admin/requests/${page.requests[0]!.id}`)).status).toBe(200);
     expect((await adminReq("GET", "/admin/tools/t-steps")).status).toBe(404); // route matches UUID tool ids only
-    const uuidToolId = crypto.randomUUID();
-    await store.recordBatch([makeTool(uuidToolId, "turn:1", { status: "done", result: { text: "ok", chars: 2, truncated: false } })]);
-    expect((await adminReq("GET", `/admin/tools/${uuidToolId}`)).status).toBe(200);
     const usageRes = await adminReq("GET", "/admin/usage");
     expect(usageRes.status).toBe(200);
     expect((await usageRes.json<{ summary: { requests: number } }>()).summary.requests).toBe(3);
+
+    const uuidToolId = crypto.randomUUID(), linkedReqId = crypto.randomUUID(), callMockId = "call_mock_1";
+    await store.record({
+      ...makeDetail(linkedReqId, Date.now()),
+      request: { ...makeDetail(linkedReqId, Date.now()).request, binding: { turnId: "turn:1", inputId: "web:1", generation: 0 }, toolCalls: [{ id: callMockId, name: "read" }] },
+    });
+    await store.recordBatch([makeTool(uuidToolId, "turn:1", { callId: callMockId, status: "done", result: { text: "ok", chars: 2, truncated: false } })]);
+    const linkedDetailRes = await adminReq("GET", `/admin/requests/${linkedReqId}`);
+    expect(linkedDetailRes.status).toBe(200);
+    const linkedDetail = await linkedDetailRes.json<{ tools: { id: string; callId: string }[] }>();
+    expect(linkedDetail.tools.map(t => ({ id: t.id, callId: t.callId }))).toEqual([{ id: uuidToolId, callId: callMockId }]);
+    expect((await adminReq("GET", `/admin/tools/${callMockId}`)).status).toBe(404);
+    expect((await adminReq("GET", `/admin/tools/${linkedDetail.tools[0]!.id}`)).status).toBe(200);
 
     // Failure with provider-reported zero vs missing usage + HTML error sanitization + Set-Cookie stripped
     let reported = false;

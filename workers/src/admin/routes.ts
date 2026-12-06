@@ -273,7 +273,7 @@ const ADMIN_ROUTES: AdminRoute[] = [
     if ((before !== undefined && before < 1) || limit < 1 || limit > 200) throw new HttpError(400, "invalid_query");
     return json(await env.REQUESTS.getByName("main").list({ ...requestFilters(url), before, limit }));
   } },
-  { method: "GET", path: /^\/admin\/requests\/(?<id>[0-9a-f-]{36})$/, handle: async ({ env, params, url }) => { const d = await env.REQUESTS.getByName("main").requestSnapshot(params.id!, url.searchParams.get("summary") === "1"); if (!d) throw new HttpError(404, "not_found"); return json(d); } },
+  { method: "GET", path: /^\/admin\/requests\/(?<id>[0-9a-f-]{36})$/, handle: async ({ env, params, url }) => { const d = await env.REQUESTS.getByName("main").detail(params.id!, url.searchParams.get("summary") === "1"); if (!d) throw new HttpError(404, "not_found"); return json(d); } },
   { method: "GET", path: /^\/admin\/tools\/(?<id>[0-9a-f-]{36})$/, handle: async ({ env, params }) => { const d = await env.REQUESTS.getByName("main").toolDetail(params.id!); if (!d) throw new HttpError(404, "not_found"); return json(d); } },
   { method: "GET", path: new RegExp(`^/admin/threads/(?<key>${THREAD_KEY})/history$`), handle: async ({ env, params, url }) => {
     try { return json(await (await knownThread(env, params.key!)).sessionHistory(params.key!, url.searchParams.get("cursor") ?? undefined)); }

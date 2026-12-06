@@ -44,7 +44,8 @@ export interface RequestRecord {
 }
 export interface RequestsPage { requests: RequestRecord[]; next?: number }
 export interface ContextSnapshot { system: TextPart; messages: (MessagePart & { role: string; toolName?: string; toolCallId?: string; isError?: boolean })[]; tools: (TextPart & { name: string })[]; messageCount: number; toolCount: number; omittedMessages: number; truncated: boolean; chars: { system: number; messages: number; tools: number } }
-export interface RequestDetail { request: RequestRecord; detailAvailable: boolean; bodyDeferred?: boolean; responseAvailable?: boolean; context?: ContextSnapshot; response?: MessagePart }
+export interface RequestToolSummary { id: string; callId: string; parentCallId?: string; name: string; status: string; detailAvailable?: boolean }
+export interface RequestDetail { request: RequestRecord; detailAvailable: boolean; bodyDeferred?: boolean; responseAvailable?: boolean; context?: ContextSnapshot; response?: MessagePart; tools?: RequestToolSummary[] }
 export interface ToolDetail { id: string; name: string; status: string; startedAt: number; endedAt?: number | null; arguments?: TextPart; result?: TextPart; structuredResult?: TextPart; detailAvailable?: boolean }
 export interface Usage {
   summary: { inputTokens: number; outputTokens: number; requests: number; failed: number; running: number; measured: number; cacheRead: number; cacheInputTokens: number; cacheMeasured: number; avgDuration: number | null; reasoningTokens?: number; costUsd?: number | null; avgTtft?: number | null; avgFirstEvent?: number | null; durationP50?: number | null; durationP95?: number | null; doneCount?: number };
@@ -124,7 +125,7 @@ export const G = {
   health: asRec<HealthReport>(r => isStr(r.overall) && isNum(r.sampledAt) && isRec(r.components)),
   usage: asRec<Usage>(r => isRec(r.summary) && isNum(r.summary.requests) && isArr(r.series) && isArr(r.models) && isArr(r.choices) && isNum(r.bucket)),
   requestsPage: asRec<RequestsPage>(r => isArr(r.requests)),
-  requestDetail: asRec<RequestDetail>(r => isRec(r.request) && isStr(r.request.id) && isBool(r.detailAvailable)),
+  requestDetail: asRec<RequestDetail>(r => isRec(r.request) && isStr(r.request.id) && isBool(r.detailAvailable) && (r.tools === undefined || isArr(r.tools))),
   toolDetail: asRec<ToolDetail>(r => isStr(r.id) && isStr(r.name) && isStr(r.status)),
   chatView: asRec<ChatView>(r => isArr(r.messages) && isBool(r.delta) && isNum(r.active)),
   progress: (v: unknown): v is TurnProgress[] => isArr(v) && v.every(x => isRec(x) && isStr(x.turnId) && isArr(x.steps)),
