@@ -1,39 +1,32 @@
 import { DirectoryBackup } from "@cloudflare/sandbox";
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "../env";
-import { scopePrefix, MediaRepository, type AssetRef } from "../media/repository";
 import { ASSET_PREFIX, cleanFileName, imageMime } from "../media/model";
+import { MediaRepository, scopePrefix, type AssetRef } from "../media/repository";
+import { TokenVault } from "../shared/crypto";
+import { classifyError, logDiag } from "../shared/diagnostics";
+import { SkillStateManager, type SkillBashInput, type SkillRunOutcome, type SkillStateSummary } from "../skill-runtime/state";
 import type { ExecResult, ExportedOutput, FileEdit, ReadResult } from "./client";
 import { nativeSandboxClient } from "./native";
-import { ObjectFiles, temporaryFileRef } from "./object-files";
-import { TokenVault } from "../shared/crypto";
-import { SkillStateManager, type SkillBashInput, type SkillRunOutcome, type SkillStateSummary } from "../skill-runtime/state";
-import { classifyError, logDiag } from "../shared/diagnostics";
-import { WorkspaceManager, type WorkspaceOperation, type WorkspaceRunResult } from "./workspace";
-export type SandboxStatus = "running" | "stopped" | "unavailable";
-type SandboxTelemetry = {
-  bootCount: number;
-  lastBootMs: number | null;
-  lastBootAt: number | null;
-  exitCount: number;
-  lastExitAt: number | null;
-  lastExitCode: string | null;
-  execCount: number;
-  timeoutCount: number;
-  scratchRestoreFailures?: number;
-  lastScratchRestoreFailureAt?: number | null;
-  outExportFailures?: number;
-  lastOutExportFailureAt?: number | null;
-};
-const TELEMETRY_KEY = "sandbox:telemetry";
-const EMPTY_TELEMETRY: SandboxTelemetry = {
-  bootCount: 0, lastBootMs: null, lastBootAt: null, exitCount: 0, lastExitAt: null, lastExitCode: null,
-  execCount: 0, timeoutCount: 0,
-  scratchRestoreFailures: 0, lastScratchRestoreFailureAt: null,
-  outExportFailures: 0, lastOutExportFailureAt: null,
-};
+import { ObjectFiles, persistentFileKey, temporaryFileRef } from "./object-files";
+import { WorkspaceManager, type ScratchStatus, type WorkspaceOperation, type WorkspaceRunResult } from "./workspace";
 
-/** 一个 DO 拥有一个沙箱实例与私域 ObjectFiles；容器只提供 /scratch 与 /out 执行环境，空闲销毁不丢失长期 r2:// 对象。 */
+export type SandboxStatus = "running" | "stopped" | "unavailable";
+type SandboxTelemetry = { bootCount: number; lastBootMs: number | null; lastBootAt: number | null; exitCount: number; lastExitAt: number | null; lastExitCode: string | null; execCount: number; timeoutCount: number; scratchRestoreFailures?: number; lastScratchRestoreFailureAt?: number | null; outExportFailures?: number; lastOutExportFailureAt?: number | null };
+const TELEMETRY_KEY = "sandbox:telemetry";
+const EMPTY_TELEMETRY: SandboxTelemetry = { bootCount: 0, lastBootMs: null, lastBootAt: null, exitCount: 0, lastExitAt: null, lastExitCode: null, execCount: 0, timeoutCount: 0, scratchRestoreFailures: 0, lastScratchRestoreFailureAt: null, outExportFailures: 0, lastOutExportFailureAt: null };
+
+export type WorkspaceSummary = { container: SandboxStatus; scratch: ScratchStatus; objects: { files: Array<{ key: string; bytes: number; uploadedAt: number }>; totalBytes: number; truncated: boolean } };
+export function createWorkspaceAdminApi(deps: { sandbox(): Pick<SandboxDO, "status" | "scratchStatus" | "listObjects" | "readObject" | "deleteObject" | "resetRuntime"> | Promise<Pick<SandboxDO, "status" | "scratchStatus" | "listObjects" | "readObject" | "deleteObject" | "resetRuntime">> }) {
+  return {
+    async summary(): Promise<WorkspaceSummary> { const sb = await deps.sandbox(); return { container: await sb.status(), scratch: await sb.scratchStatus(), objects: await sb.listObjects("", 500) }; },
+    async download(input: { key: string }): Promise<{ bytes: Uint8Array; name: string }> { const key = persistentFileKey(input.key); return { bytes: await (await deps.sandbox()).readObject(key), name: key.split("/").at(-1) ?? "file" }; },
+    async remove(input: { key: string }): Promise<{ deleted: true; key: string }> { const key = persistentFileKey(input.key); await (await deps.sandbox()).deleteObject(key); return { deleted: true, key }; },
+    async resetRuntime(): Promise<{ reset: boolean }> { return (await deps.sandbox()).resetRuntime(); },
+  };
+}
+export type WorkspaceAdminApi = ReturnType<typeof createWorkspaceAdminApi>;
+
 export class SandboxDO extends DurableObject<Env> {
   static readonly IDLE_MS = 3 * 60 * 1000;
   private ready = false;
@@ -41,114 +34,66 @@ export class SandboxDO extends DurableObject<Env> {
   private readonly objects = new ObjectFiles(this.env.ASSETS, this.ctx.id.toString());
   private readonly client = nativeSandboxClient({
     container: () => this.startRuntime(),
-    scratchBackup: async () => {
-      const container = await this.startRuntime();
-      return new DirectoryBackup(container, this.ctx.exports.DirectoryBackupGateway, {
-        binding: "ASSETS", prefix: `${await scopePrefix("workspace:" + this.ctx.id)}/scratch/`,
-      });
-    },
-    dirCache: async () => {
-      const prefix = `${ASSET_PREFIX}/dir-cache/`;
-      return {
-        bucket: this.env.ASSETS,
-        prefix,
-        backup: async () => new DirectoryBackup(await this.startRuntime(), this.ctx.exports.DirectoryBackupGateway, { binding: "ASSETS", prefix }),
-      };
-    },
+    scratchBackup: async () => new DirectoryBackup(await this.startRuntime(), this.ctx.exports.DirectoryBackupGateway, { binding: "ASSETS", prefix: `${await scopePrefix("workspace:" + this.ctx.id)}/scratch/` }),
+    dirCache: async () => { const prefix = `${ASSET_PREFIX}/dir-cache/`; return { bucket: this.env.ASSETS, prefix, backup: async () => new DirectoryBackup(await this.startRuntime(), this.ctx.exports.DirectoryBackupGateway, { binding: "ASSETS", prefix }) }; },
   });
   private readonly workspace = new WorkspaceManager({
-    workspace: `workspace:${this.ctx.id.toString()}`, bucket: this.env.ASSETS, storage: this.ctx.storage,
-    runtime: this.client, runtimeReady: () => this.ready && Boolean(this.ctx.container?.running), resetRuntime: () => this.destroyRuntime(),
-    exportOutput: async (relativePath, bytes): Promise<ExportedOutput> => {
-      const filename = cleanFileName(relativePath.split("/").at(-1) ?? relativePath);
-      const ref = temporaryFileRef(`out/${crypto.randomUUID()}-${filename}`);
-      const written = await this.objects.write(ref, bytes);
-      return { path: ref, name: relativePath, bytes: written.bytes };
+    workspace: `workspace:${this.ctx.id.toString()}`, bucket: this.env.ASSETS, storage: this.ctx.storage, runtime: this.client,
+    runtimeReady: () => this.ready && Boolean(this.ctx.container?.running), resetRuntime: () => this.destroyRuntime(),
+    exportOutput: async (rel, bytes): Promise<ExportedOutput> => {
+      const ref = temporaryFileRef(`out/${crypto.randomUUID()}-${cleanFileName(rel.split("/").at(-1) ?? rel)}`);
+      return { path: ref, name: rel, bytes: (await this.objects.write(ref, bytes)).bytes };
     },
-    discardOutput: ref => this.objects.delete(ref),
-    onScratchChanged: () => this.reconcileAlarm(),
+    discardOutput: ref => this.objects.delete(ref), onScratchChanged: () => this.reconcileAlarm(),
     onDiag: input => { logDiag(this.env, this.ctx, { subsystem: "sandbox", actor: this.alertScope(), ...input }); },
     onTelemetryEvent: kind => {
       const at = Date.now();
-      this.ctx.waitUntil(this.updateTelemetry(t => kind === "scratch_restore_failed"
-        ? { ...t, scratchRestoreFailures: (t.scratchRestoreFailures ?? 0) + 1, lastScratchRestoreFailureAt: at }
-        : { ...t, outExportFailures: (t.outExportFailures ?? 0) + 1, lastOutExportFailureAt: at }).catch(() => {}));
+      this.ctx.waitUntil(this.updateTelemetry(t => kind === "scratch_restore_failed" ? { ...t, scratchRestoreFailures: (t.scratchRestoreFailures ?? 0) + 1, lastScratchRestoreFailureAt: at } : { ...t, outExportFailures: (t.outExportFailures ?? 0) + 1, lastOutExportFailureAt: at }).catch(() => {}));
     },
   });
   private readonly skillState = new SkillStateManager({
-    workspaceId: this.ctx.id.toString(),
-    bucket: this.env.ASSETS,
-    storage: this.ctx.storage,
-    vault: new TokenVault(this.env.OAUTH_STORE_KEY),
-    runtime: this.client,
-    runtimeReady: () => this.ready && Boolean(this.ctx.container?.running),
-    resetRuntime: () => this.destroyRuntime(),
+    workspaceId: this.ctx.id.toString(), bucket: this.env.ASSETS, storage: this.ctx.storage, vault: new TokenVault(this.env.OAUTH_STORE_KEY),
+    runtime: this.client, runtimeReady: () => this.ready && Boolean(this.ctx.container?.running), resetRuntime: () => this.destroyRuntime(),
     onDiag: input => { logDiag(this.env, this.ctx, { subsystem: "skill", actor: this.alertScope(), ...input }); },
   });
-  private container(): Container {
-    const container = this.ctx.container;
-    if (!container) throw new Error("sandbox_unavailable");
-    return container;
-  }
-  private async reconcileAlarm(scratchFloorAt?: number | null): Promise<void> {
-    const rawScratchAt = this.workspace.nextScratchExpiry();
-    const nextAt = rawScratchAt === null ? null : (scratchFloorAt != null ? Math.max(rawScratchAt, scratchFloorAt) : rawScratchAt);
-    if (nextAt === null) {
-      await this.ctx.storage.deleteAlarm();
-      return;
-    }
-    if (await this.ctx.storage.getAlarm() !== nextAt) await this.ctx.storage.setAlarm(nextAt);
+  private container(): Container { const c = this.ctx.container; if (!c) throw new Error("sandbox_unavailable"); return c; }
+  private async reconcileAlarm(floor?: number | null): Promise<void> {
+    const raw = this.workspace.nextScratchExpiry(), next = raw === null ? null : (floor != null ? Math.max(raw, floor) : raw);
+    if (next === null) { await this.ctx.storage.deleteAlarm(); return; }
+    if (await this.ctx.storage.getAlarm() !== next) await this.ctx.storage.setAlarm(next);
   }
   override async alarm(): Promise<void> {
-    let scratchBackoff: number | null = null;
-    try {
-      await this.workspace.cleanupExpiredScratch();
-    } catch (error) {
-      scratchBackoff = Date.now() + 300_000;
-      logDiag(this.env, this.ctx, { subsystem: "sandbox", actor: this.alertScope(), event: "workspace_scratch_cleanup_failed", error });
-    }
-    await this.reconcileAlarm(scratchBackoff);
+    let backoff: number | null = null;
+    try { await this.workspace.cleanupExpiredScratch(); }
+    catch (error) { backoff = Date.now() + 300_000; logDiag(this.env, this.ctx, { subsystem: "sandbox", actor: this.alertScope(), event: "workspace_scratch_cleanup_failed", error }); }
+    await this.reconcileAlarm(backoff);
   }
-  private alertScope(): string {
-    return "sandbox:" + this.ctx.id.toString().slice(0, 12);
-  }
+  private alertScope() { return "sandbox:" + this.ctx.id.toString().slice(0, 12); }
   private updateTelemetry(mutate: (current: SandboxTelemetry) => SandboxTelemetry): Promise<SandboxTelemetry> {
     return this.ctx.storage.transaction(async tx => {
-      const current = (await tx.get<SandboxTelemetry>(TELEMETRY_KEY)) ?? EMPTY_TELEMETRY;
-      const next = mutate({ ...EMPTY_TELEMETRY, ...current });
+      const next = mutate({ ...EMPTY_TELEMETRY, ...((await tx.get<SandboxTelemetry>(TELEMETRY_KEY)) ?? EMPTY_TELEMETRY) });
       await tx.put(TELEMETRY_KEY, next);
       return next;
     });
   }
   private async startRuntime(): Promise<Container> {
-    const container = this.container();
-    const booting = !container.running;
-    const bootStarted = booting ? Date.now() : 0;
-    const scope = this.alertScope();
+    const container = this.container(), booting = !container.running, bootStarted = booting ? Date.now() : 0, scope = this.alertScope();
     if (booting) {
-      this.ready = false;
-      const generation = ++this.runtimeGeneration;
+      this.ready = false; const generation = ++this.runtimeGeneration;
       container.start({ image: container.images.sandbox, enableInternet: true, instance: "lite" });
       this.ctx.waitUntil(container.monitor().catch(async error => {
         if (this.runtimeGeneration !== generation) return;
-        const info = classifyError(error);
-        const exitCode = info.code ?? info.errorName ?? "exit";
+        const info = classifyError(error), exitCode = info.code ?? info.errorName ?? "exit";
         logDiag(this.env, this.ctx, { subsystem: "sandbox", actor: scope, event: "sandbox_container_exit", code: exitCode, error });
         await this.updateTelemetry(t => ({ ...t, exitCount: t.exitCount + 1, lastExitAt: Date.now(), lastExitCode: exitCode })).catch(() => {});
-        await this.env.REGISTRY.getByName("main").recordAlert({
-          kind: "sandbox_error", scope, origin: "web", episode: `${this.ctx.id.toString()}:${generation}`,
-          message: `沙箱容器异常退出（${exitCode}），后续调用将自动重建。`,
-        }).catch(() => {});
+        await this.env.REGISTRY.getByName("main").recordAlert({ kind: "sandbox_error", scope, origin: "web", episode: `${this.ctx.id.toString()}:${generation}`, message: `沙箱容器异常退出（${exitCode}），后续调用将自动重建。` }).catch(() => {});
       }).finally(() => { if (this.runtimeGeneration === generation) this.ready = false; }));
     }
     await container.setInactivityTimeout(SandboxDO.IDLE_MS);
     this.ready = true;
     if (booting) {
-      const now = Date.now(), bootMs = Math.max(0, now - bootStarted);
-      this.ctx.waitUntil(Promise.all([
-        this.updateTelemetry(t => ({ ...t, bootCount: t.bootCount + 1, lastBootMs: bootMs, lastBootAt: now })),
-        this.env.REGISTRY.getByName("main").resolveAlert("sandbox_error", scope, "web"),
-      ]).catch(() => {}));
+      const now = Date.now();
+      this.ctx.waitUntil(Promise.all([this.updateTelemetry(t => ({ ...t, bootCount: t.bootCount + 1, lastBootMs: Math.max(0, now - bootStarted), lastBootAt: now })), this.env.REGISTRY.getByName("main").resolveAlert("sandbox_error", scope, "web")]).catch(() => {}));
     }
     return container;
   }
@@ -165,60 +110,31 @@ export class SandboxDO extends DurableObject<Env> {
     if (run.status !== "committed") throw new Error(run.status === "unknown" ? "operation_unknown" : run.error + (run.issues ? `:${JSON.stringify(run.issues)}` : ""));
     return run.result;
   }
-  async exec(cmd: string, options: { cwd?: string; timeoutMs: number; operationId?: string }): Promise<ExecResult> {
-    const result = await this.result({ kind: "exec", command: cmd, cwd: options.cwd, timeoutMs: options.timeoutMs }, options.operationId);
-    if (!("stdout" in result)) throw new Error("sandbox_error");
-    return result;
-  }
-  async readFile(path: string, options: { offset?: number; limit?: number } = {}): Promise<ReadResult> {
-    const result = await this.result({ kind: "read", path, ...options });
-    if (!("text" in result) && !("kind" in result)) throw new Error("sandbox_error");
-    return result;
-  }
-  async writeFile(path: string, content: string | Uint8Array, operationId?: string): Promise<{ bytes: number }> {
-    const operation: WorkspaceOperation = typeof content === "string"
-      ? { kind: "write", path, text: content }
-      : { kind: "writeBytes", path, data: content };
-    const result = await this.result(operation, operationId);
-    if (!("bytes" in result)) throw new Error("sandbox_error");
-    return result;
-  }
-  async readObject(key: string) { return this.objects.read(key); }
-  async writeObject(key: string, content: string | Uint8Array) { return this.objects.write(key, content); }
-  async deleteObject(key: string) { return this.objects.delete(key); }
-  async listObjects(prefix?: string, limit?: number) { return this.objects.list(prefix, limit); }
-  async createOutputPrefix(prefix = "output-"): Promise<string> {
-    return this.objects.outputPrefix(prefix);
-  }
-  async editFile(path: string, edits: FileEdit[], operationId?: string): Promise<{ replaced: number }> {
-    const result = await this.result({ kind: "edit", path, edits }, operationId);
-    if (!("replaced" in result)) throw new Error("sandbox_error");
-    return result;
-  }
-  readBlob(path: string, maxBytes?: number): Promise<{ bytes: Uint8Array; mime: string; name: string }> { return this.workspace.readBlob(path, maxBytes); }
+  async exec(cmd: string, options: { cwd?: string; timeoutMs: number; operationId?: string }): Promise<ExecResult> { const r = await this.result({ kind: "exec", command: cmd, cwd: options.cwd, timeoutMs: options.timeoutMs }, options.operationId); if (!("stdout" in r)) throw new Error("sandbox_error"); return r; }
+  async readFile(path: string, options: { offset?: number; limit?: number } = {}): Promise<ReadResult> { const r = await this.result({ kind: "read", path, ...options }); if (!("text" in r) && !("kind" in r)) throw new Error("sandbox_error"); return r; }
+  async writeFile(path: string, content: string | Uint8Array, operationId?: string): Promise<{ bytes: number }> { const r = await this.result(typeof content === "string" ? { kind: "write", path, text: content } : { kind: "writeBytes", path, data: content }, operationId); if (!("bytes" in r)) throw new Error("sandbox_error"); return r; }
+  readObject(key: string) { return this.objects.read(key); }
+  writeObject(key: string, content: string | Uint8Array) { return this.objects.write(key, content); }
+  deleteObject(key: string) { return this.objects.delete(key); }
+  listObjects(prefix?: string, limit?: number) { return this.objects.list(prefix, limit); }
+  createOutputPrefix(prefix = "output-") { return Promise.resolve(this.objects.outputPrefix(prefix)); }
+  async editFile(path: string, edits: FileEdit[], operationId?: string): Promise<{ replaced: number }> { const r = await this.result({ kind: "edit", path, edits }, operationId); if (!("replaced" in r)) throw new Error("sandbox_error"); return r; }
+  readBlob(path: string, maxBytes?: number) { return this.workspace.readBlob(path, maxBytes); }
   readSkillDir(path: string) { return this.workspace.readSkillDir(path); }
   async scratchStatus() { return this.workspace.scratchStatus(); }
   async exportAsset(path: string, scope: string, name?: string): Promise<AssetRef> {
     const file = path.startsWith("r2://") ? { bytes: await this.readObject(path), name: path.split("/").at(-1)! } : await this.readBlob(path);
     return new MediaRepository({ bucket: this.env.ASSETS, scope }).put({ ...file, name: name ?? file.name, kind: imageMime(file.bytes) ? "image" : "file" });
   }
-  async status(): Promise<SandboxStatus> { const container = this.ctx.container; return !container ? "unavailable" : container.running ? "running" : "stopped"; }
-  async telemetry(): Promise<{ status: SandboxStatus } & SandboxTelemetry> {
-    const saved = (await this.ctx.storage.get<SandboxTelemetry>(TELEMETRY_KEY)) ?? EMPTY_TELEMETRY;
-    return { status: await this.status(), ...EMPTY_TELEMETRY, ...saved };
-  }
+  async status(): Promise<SandboxStatus> { const c = this.ctx.container; return !c ? "unavailable" : c.running ? "running" : "stopped"; }
+  async telemetry(): Promise<{ status: SandboxStatus } & SandboxTelemetry> { return { status: await this.status(), ...EMPTY_TELEMETRY, ...((await this.ctx.storage.get<SandboxTelemetry>(TELEMETRY_KEY)) ?? EMPTY_TELEMETRY) }; }
   private async destroyRuntime(): Promise<boolean> {
-    const container = this.container();
-    this.ready = false;
-    ++this.runtimeGeneration;
-    if (!container.running) return false;
-    await container.destroy("reset sandbox container");
-    return true;
+    const c = this.container(); this.ready = false; ++this.runtimeGeneration;
+    if (!c.running) return false;
+    await c.destroy("reset sandbox container"); return true;
   }
-  gc(options?: Parameters<WorkspaceManager["gc"]>[0]): ReturnType<WorkspaceManager["gc"]> {
-    return this.workspace.gc(options);
-  }
-  resetRuntime(): Promise<{ reset: boolean }> { return this.workspace.resetRuntime(); }
+  gc(options?: Parameters<WorkspaceManager["gc"]>[0]) { return this.workspace.gc(options); }
+  resetRuntime() { return this.workspace.resetRuntime(); }
   skillBash(input: SkillBashInput): Promise<SkillRunOutcome> { return this.skillState.runBash(input); }
   skillStateList(skill: string): Promise<SkillStateSummary> { return this.skillState.list(skill); }
   skillStateImport(input: { skill: string; files: Array<{ path: string; bytes: Uint8Array }> }): Promise<SkillStateSummary> { return this.skillState.importFiles(input); }

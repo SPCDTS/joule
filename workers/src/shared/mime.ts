@@ -1,12 +1,8 @@
 import { Buffer } from "node:buffer";
 import { ADDRESS_PATTERN } from "./email";
 
-export class MimeInputError extends Error {
-  constructor() { super("invalid_mime_input"); }
-}
-
+export class MimeInputError extends Error { constructor() { super("invalid_mime_input"); } }
 export const singleLine = (value: string) => value.replace(/[\u0000-\u001f\u007f-\u009f]/gu, " ");
-
 function headerValue(value: string): string {
   if (/[\u0000-\u001f\u007f]/u.test(value)) throw new MimeInputError();
   return value;
@@ -18,10 +14,7 @@ function encodedWords(value: string): string {
   const words: string[] = [];
   let chunk = "";
   for (const char of value) {
-    if (Buffer.byteLength(chunk + char) > 42) {
-      words.push(`=?UTF-8?B?${Buffer.from(chunk).toString("base64")}?=`);
-      chunk = "";
-    }
+    if (Buffer.byteLength(chunk + char) > 42) { words.push(`=?UTF-8?B?${Buffer.from(chunk).toString("base64")}?=`); chunk = ""; }
     chunk += char;
   }
   if (chunk) words.push(`=?UTF-8?B?${Buffer.from(chunk).toString("base64")}?=`);
@@ -33,11 +26,8 @@ function addresses(value: string): string {
   return value.split(",").map(item => {
     const trimmed = item.trim();
     const named = /^([^<>]+)\s*<([^<>]+)>$/u.exec(trimmed);
-    const address = named?.[2] ?? trimmed;
-    const name = named?.[1]?.trim();
-    // 保守接受常见邮箱；不支持 quoted local-part、注释、地址组或含逗号的显示名。
-    if (address.length > 254 || !ADDRESS_PATTERN.test(address) ||
-        (name && (name.length > 200 || /["\\:;()]/u.test(name)))) throw new MimeInputError();
+    const address = named?.[2] ?? trimmed, name = named?.[1]?.trim();
+    if (address.length > 254 || !ADDRESS_PATTERN.test(address) || (name && (name.length > 200 || /["\\:;()]/u.test(name)))) throw new MimeInputError();
     if (!name) return address;
     return `${/^[\x20-\x7e]*$/u.test(name) ? `"${name}"` : encodedWords(name)} <${address}>`;
   }).join(",\r\n ");

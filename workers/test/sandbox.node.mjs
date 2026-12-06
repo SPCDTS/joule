@@ -1,0 +1,144 @@
+import { test, before, after } from "node:test";
+import { createServer } from "node:http";
+import assert from "node:assert/strict";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, symlinkSync, realpathSync, existsSync, chmodSync, readdirSync, lstatSync, promises as fs } from "node:fs";
+import path from "node:path";
+import { tmpdir } from "node:os";
+import { createHash } from "node:crypto";
+import { createSandboxRuntime, resolveInside, tailCollector, OUTPUT_CAP } from "../sandbox/runtime.mjs";
+import { workspaceControl } from "../sandbox/workspace.mjs";
+
+const base = realpathSync(mkdtempSync(path.join(tmpdir(), "sandbox-node-")));
+const scratchRoot = path.join(base, "scratch"), exportOutRoot = path.join(base, "out");
+const stateRoot = path.join(base, "skill-state"), skillOutRoot = path.join(base, "skill-out"), outside = path.join(base, "outside");
+const shell = process.platform === "win32" ? path.join(process.env.ProgramFiles ?? "C:\\Program Files", "Git", "usr", "bin", "bash.exe") : "/bin/bash";
+const digest = bytes => createHash("sha256").update(bytes).digest("hex");
+let runtime;
+
+before(() => {
+  for (const d of [scratchRoot, exportOutRoot, stateRoot, skillOutRoot, outside]) mkdirSync(d);
+  writeFileSync(path.join(outside, "secret.txt"), "outside");
+  symlinkSync(outside, path.join(scratchRoot, "escape"), "junction");
+  runtime = createSandboxRuntime({ scratchRoot, exportOutRoot, stateRoot, skillOutRoot, shell, env: process.platform === "win32" ? { PATH: "/usr/bin:/bin" } : {} });
+});
+after(() => { rmSync(base, { recursive: true, force: true }); });
+
+test("native CLI 执行、超时终止后台进程、截断尾部并拦截路径逃逸", async () => {
+  mkdirSync(path.join(scratchRoot, "sub"));
+  const r = await runtime.exec({ command: "echo hi; echo oops >&2; pwd; exit 3", cwd: path.join(scratchRoot, "sub"), timeoutMs: 10000 });
+  assert.equal(r.code, 3); assert.equal(r.stderr, "oops\n"); assert.match(r.stdout, /sub\n$/);
+
+  const timed = await runtime.exec({ command: "echo begin; sleep 20", timeoutMs: 300 });
+  assert.equal(timed.timedOut, true); assert.equal(timed.code, null); assert.equal(timed.stdout, "begin\n");
+
+  const bg = await runtime.exec({ command: "sleep 20 & echo started", timeoutMs: 30000 });
+  assert.equal(bg.stdout, "started\n"); assert.equal(bg.code, 0);
+
+  const big = await runtime.exec({ command: "head -c 70000 /dev/zero | tr '\\0' a; echo END", timeoutMs: 10000 });
+  assert.equal(big.truncated, true); assert.ok(big.stdout.endsWith("aEND\n"));
+  assert.ok(Buffer.byteLength(big.stdout.slice(big.stdout.indexOf("\n") + 1)) <= OUTPUT_CAP);
+
+  const cut = tailCollector(4); cut.push(Buffer.from("ab中文"));
+  assert.equal(cut.result().text, "[前 5 字节已省略]\n文");
+
+  for (const p of [path.join(scratchRoot, "../outside/secret.txt"), path.join(outside, "secret.txt"), path.join(scratchRoot, "escape/secret.txt")]) {
+    await assert.rejects(resolveInside(scratchRoot, p), /path_denied/);
+  }
+  await assert.rejects(runtime.exec({ command: "pwd", cwd: path.join(scratchRoot, "escape") }), /path_denied/);
+});
+
+test("native CLI 支持写 /out、读取 Skill 包指纹与超限检测", async () => {
+  const bytes = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aH1sAAAAASUVORK5CYII=", "base64");
+  const server = createServer((req, res) => { res.setHeader("Content-Type", "image/png"); res.end(bytes); });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const port = server.address().port;
+    const src = `import { writeFile } from "node:fs/promises"; const r = await fetch("http://127.0.0.1:${port}/img"); await writeFile(${JSON.stringify(path.join(exportOutRoot, "img.png"))}, new Uint8Array(await r.arrayBuffer()));`;
+    writeFileSync(path.join(scratchRoot, "dl.mjs"), src, "utf8");
+    const quote = t => "'" + t.replaceAll("'", "'\\''") + "'";
+    const res = await runtime.exec({ command: `${quote(process.execPath.replaceAll("\\", "/"))} dl.mjs`, timeoutMs: 10000 });
+    assert.equal(res.code, 0, res.stderr);
+    assert.equal(res.outFiles[0]?.path, "img.png");
+    await runtime.clearOut();
+  } finally {
+    server.closeAllConnections();
+    await new Promise((resolve, reject) => server.close(e => e ? reject(e) : resolve()));
+  }
+
+  const draft = path.join(scratchRoot, "skills", "demo");
+  mkdirSync(path.join(draft, "scripts"), { recursive: true });
+  writeFileSync(path.join(draft, "SKILL.md"), "---\nname: demo\ndescription: 演示技能\n---\n步骤\n", "utf8");
+  writeFileSync(path.join(draft, "scripts", "run.py"), "print('v1')\n", "utf8");
+  const pkg1 = await runtime.readSkillDir({ path: draft });
+  assert.deepEqual(pkg1.files.map(f => f.path).sort(), ["SKILL.md", "scripts/run.py"]);
+  writeFileSync(path.join(draft, "scripts", "run.py"), "print('v2')\n", "utf8");
+  assert.notEqual((await runtime.readSkillDir({ path: draft })).packageHash, pkg1.packageHash);
+});
+
+test("Skill 状态沙箱隔离 /opt/skill-state 与 /opt/skill-out，支持 ESM npm 依赖", async () => {
+  const sBase = path.join(base, "skill-env"), sScratch = path.join(sBase, "scratch"), sOut = path.join(sBase, "out");
+  const sState = path.join(sBase, "opt-state"), sSkillOut = path.join(sBase, "opt-out"), sCode = path.join(sBase, "opt-code"), sDeps = path.join(sBase, "opt-deps"), sCache = path.join(sBase, "cache");
+  mkdirSync(sScratch, { recursive: true }); mkdirSync(sOut, { recursive: true });
+  const envPath = process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin";
+  const sr = createSandboxRuntime({ scratchRoot: sScratch, exportOutRoot: sOut, stateRoot: sState, skillOutRoot: sSkillOut, shell, env: { PATH: envPath }, skillCodeRoot: sCode, skillDepsRoot: sDeps, cacheRoot: sCache });
+  const makeWritable = target => {
+    if (!existsSync(target)) return;
+    const st = lstatSync(target);
+    if (st.isSymbolicLink()) return;
+    if (st.isDirectory()) { chmodSync(target, 0o755); for (const n of readdirSync(target)) makeWritable(path.join(target, n)); }
+    else chmodSync(target, 0o644);
+  };
+  try {
+    await sr.materializeSkill({
+      revision: "rev-1",
+      files: {
+        "SKILL.md": "demo-skill-doc",
+        "scripts/run.js": "const fs=require('node:fs'),p=require('node:path');const f=p.join(process.env.SKILL_STATE_DIR,'s.json');fs.writeFileSync(f,JSON.stringify({doc:fs.readFileSync(p.join(process.env.SKILL_DIR,'SKILL.md'),'utf8')}));fs.writeFileSync(p.join(process.env.SKILL_OUT_DIR,'r.json'),'{}');console.log('OK');",
+      },
+    });
+    const first = await sr.execSkillBash({ command: "node scripts/run.js", timeoutMs: 10_000 });
+    assert.equal(first.code, 0, first.stderr);
+    assert.equal(first.outputs[0].path, "r.json");
+    assert.ok((await sr.skillStateSnapshot()).files.some(f => f.path === "s.json"));
+    await assert.rejects(sr.execSkillBash({ command: 'ln -s "$SKILL_STATE_DIR/s.json" "$SKILL_OUT_DIR/leak.txt"', timeoutMs: 10_000 }), /path_denied/);
+    await sr.clearSkillOut();
+  } finally { makeWritable(sBase); rmSync(sBase, { recursive: true, force: true }); }
+});
+
+test("workspaceControl 快照、EXDEV 回退、配额校验与符号链接拒收", async () => {
+  const wsBase = await fs.mkdtemp(path.join(tmpdir(), "sandbox-ws-")), root = path.join(wsBase, "scratch");
+  await fs.mkdir(root);
+  const ws = workspaceControl({ root, own: async () => {} });
+  try {
+    const bytes = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 255, 14]);
+    await fs.mkdir(path.join(root, "empty"));
+    await fs.mkdir(path.join(root, "node_modules"));
+    await fs.writeFile(path.join(root, "node_modules", "ignored.bin"), Buffer.alloc(1024));
+    await fs.writeFile(path.join(root, "image.png"), bytes);
+    await fs.writeFile(path.join(root, "text.txt"), "中文\r\nline");
+    const snap = await ws.scan();
+    assert.equal(snap.files.length, 2);
+    assert.deepEqual(snap.directories, ["empty"]);
+
+    const stage = await fs.mkdtemp(path.join(tmpdir(), "sandbox-stage-"));
+    try {
+      for (const f of snap.files) await fs.copyFile(path.join(root, f.path), path.join(stage, f.path));
+      await fs.writeFile(path.join(root, "later.txt"), "disappear");
+      assert.deepEqual(await ws.restoreFromDir(stage, snap), { restored: true });
+      assert.deepEqual(await fs.readFile(path.join(root, "image.png")), bytes);
+      assert.equal(await fs.readFile(path.join(root, "text.txt"), "utf8"), "中文\r\nline");
+
+      await fs.writeFile(path.join(stage, "image.png"), Buffer.from([9, 9]));
+      await assert.rejects(ws.restoreFromDir(stage, snap), /blob_corrupt/);
+      await assert.rejects(ws.restoreFromDir(stage, { files: [{ path: "../escape", bytes: 1, sha256: digest(Buffer.from([1])), mode: 420 }], directories: [] }), /path_denied/);
+    } finally { await fs.rm(stage, { recursive: true, force: true }); }
+
+    const outsideDir = await fs.mkdtemp(path.join(tmpdir(), "sandbox-outside-")), linkStage = await fs.mkdtemp(path.join(tmpdir(), "sandbox-link-"));
+    try {
+      const sec = Buffer.from("secret");
+      await fs.writeFile(path.join(outsideDir, "secret.txt"), sec);
+      await fs.symlink(path.join(outsideDir, "secret.txt"), path.join(linkStage, "leak.txt"));
+      await assert.rejects(ws.restoreFromDir(linkStage, { files: [{ path: "leak.txt", bytes: sec.length, sha256: digest(sec), mode: 0o644 }], directories: [], totalBytes: sec.length }), /path_denied/);
+    } finally { await fs.rm(outsideDir, { recursive: true, force: true }); await fs.rm(linkStage, { recursive: true, force: true }); }
+  } finally { await fs.rm(wsBase, { recursive: true, force: true }); }
+});

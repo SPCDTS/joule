@@ -1,404 +1,61 @@
-// 页面元素表与静态 HTML 对应；已知 ID 的标签变化会在查找时被检测。
-const tags = {
-  "login": "div",
-  "login-form": "form",
-  "login-token": "input",
-  "login-message": "div",
-  "shortcuts-btn": "button",
-  "shortcuts-dialog": "dialog",
-  "shortcuts-close": "button",
-  "app": "div",
-  "commit": "div",
-  "health": "span",
-  "health-qq": "span",
-  "health-model": "span",
-  "health-alerts": "button",
-  "health-components": "div",
-  "refreshed": "div",
-  "logout": "button",
-  "status": "div",
-  "view-requests": "section",
-  "view-executions": "section",
-  "requests-heading": "h1",
-  "execution-scope": "div",
-  "execution-scope-label": "span",
-  "execution-scope-clear": "button",
-  "usage-executions": "button",
-  "chat-actions": "ui-menu",
-  "chat-actions-content": "ui-menu-content",
-  "chat-thread-actions": "template",
-  "chat-navigation-disclosure": "ui-collapsible",
-  "chat-tools-disclosure": "ui-collapsible",
-  "chat-inspector-toggle": "ui-toggle",
-  "req-range": "select",
-  "req-refresh": "button",
-  "req-thread": "select",
-  "req-model": "select",
-  "req-purpose": "select",
-  "req-status": "select",
-  "req-reset": "button",
-  "usage-summary": "div",
-  "metric-requests": "div",
-  "metric-failures": "div",
-  "metric-input": "div",
-  "metric-output": "div",
-  "metric-output-note": "div",
-  "metric-cache": "div",
-  "metric-cache-note": "div",
-  "metric-cost": "div",
-  "metric-cost-note": "div",
-  "metric-duration": "div",
-  "metric-measured": "div",
-  "token-chart": "svg",
-  "chart-note": "div",
-  "model-breakdown": "div",
-  "request-state": "span",
-  "request-retention": "p",
-  "view-chat": "section",
-  "context-monitor-chart": "div",
-  "context-monitor-note": "span",
-  "context-monitor-selection": "div",
-  "context-monitor-refresh": "button",
-  "context-monitor-older": "button",
-  "context-monitor-newer": "button",
-  "chat-thread-list": "div",
-  "chat-title": "strong",
-  "chat-subtitle": "small",
-  "chat-older": "button",
-  "chat-parent": "button",
-  "chat-reload": "button",
-  "chat-messages": "div",
-  "chat-form": "form",
-  "chat-state": "div",
-  "chat-input": "textarea",
-  "chat-send": "button",
-  "request-detail": "dialog",
-  "detail-id": "div",
-  "detail-close": "button",
-  "detail-body": "div",
-  "view-manage": "div",
-  "card-napcat": "div",
-  "card-napcat-sub": "div",
-  "card-model": "div",
-  "card-model-sub": "div",
-  "card-threads": "div",
-  "card-threads-sub": "div",
-  "card-threads-extra": "div",
-  "card-rules": "div",
-  "card-rules-list": "div",
-  "threads": "tbody",
-  "events-section": "section",
-  "event-kinds": "div",
-  "ev-thread": "select",
-  "events": "tbody",
-  "events-meta": "span",
-  "ev-prev": "button",
-  "ev-next": "button",
-  "m-current": "span",
-  "m-model": "select",
-  "m-effort": "select",
-  "m-sub-model": "select",
-  "m-sub-effort": "select",
-  "m-bg-model": "select",
-  "m-bg-effort": "select",
-  "m-save": "button",
-  "m-sub-reset": "button",
-  "m-bg-reset": "button",
-  "codex-status": "span",
-  "codex-account": "div",
-  "codex-accounts": "select",
-  "codex-select": "button",
-  "codex-start": "button",
-  "codex-logout": "button",
-  "codex-refresh": "button",
-  "codex-catalog": "button",
-  "codex-pending": "div",
-  "codex-command": "input",
-  "codex-ticket": "input",
-  "codex-copy": "button",
-  "mcp-list": "div",
-  "cloudflare-editor": "details", "cloudflare-login": "button", "cloudflare-state": "span",
-  "cloudflare-changes": "div", "cloudflare-reload": "button",
-  "mcp-server-editor": "details",
-  "mcp-server-select": "select",
-  "mcp-server-reload": "button",
-  "mcp-server-id": "input",
-  "mcp-server-url": "input",
-  "mcp-server-url-field": "div",
-  "mcp-server-auth": "select",
-  "mcp-server-scope": "input",
-  "mcp-server-scope-field": "div",
-  "mcp-server-resave-hint": "p",
-  "mcp-server-save": "button",
-  "mcp-server-login": "button",
-  "mcp-server-credential": "div",
-  "mcp-secret-header": "input",
-  "mcp-secret-value": "input",
-  "mcp-secret-save": "button",
-  "mcp-server-probe": "button",
-  "mcp-server-enable": "button",
-  "mcp-server-disable": "button",
-  "mcp-server-remove": "button",
-  "mcp-server-state": "p",
-  "mcp-server-tools": "div",
-  "mcp-server-resources": "textarea",
-  "mcp-link": "div",
-  "mcp-link-url": "input",
-  "mcp-link-copy": "button",
-  "s-trigger": "select",
-  "s-reply-guard": "select",
-  "s-groups": "input",
-  "s-users": "input",
-  "s-extract": "input",
-  "s-defaults": "div",
-  "s-save": "button",
-  "s-meta": "span",
-  "s-secrets": "div",
-  "schedules": "tbody",
-  "sources": "div",
-  "mem-title": "h2",
-  "mem-meta": "span",
-  "mem-ns": "select",
-  "mem-q": "input",
-  "profile-disclosure": "details",
-  "profile-meta": "span",
-  "profile-preview": "span",
-  "profile-text": "div",
-  "profile-edit": "textarea",
-  "profile-toggle": "button",
-  "profile-save": "button",
-  "memories": "tbody",
-  "mem-status": "select",
-  "mem-kind": "select",
-  "mem-add": "button",
-  "mem-refresh": "button",
-  "mem-prev": "button",
-  "mem-page": "span",
-  "mem-next": "button",
-  "mem-consolidate": "button",
-  "memory-detail": "dialog",
-  "memory-detail-title": "h2",
-  "memory-detail-close": "button",
-  "memory-detail-body": "div",
-  "skills": "tbody",
-  "skill-md": "textarea",
-  "skill-save": "button",
-  "skill-new": "button",
-  "skill-meta": "span",
-  "access-persona-revision": "span",
-  "access-persona-form": "form",
-  "access-persona": "textarea",
-  "access-persona-save": "button",
-  "access-grants": "tbody",
-  "access-grant-form": "form",
-  "permission-query": "form",
-  "permission-user": "input",
-  "permission-group": "input",
-  "permission-result": "div",
-  "access-grant-user": "input",
-  "access-grant-send": "input",
-  "access-grant-schedule": "input",
-  "access-grant-workspace": "input",
-  "access-grant-hours": "input",
-  "access-grant-targets": "textarea",
-  "access-grant-restrict": "input",
-  "access-grant-scopes": "textarea",
-  "access-ops-revision": "span",
-  "access-ops-form": "form",
-  "access-limit-perChatMinute": "input",
-  "access-limit-perChatHour": "input",
-  "access-limit-chatBreakerMinutes": "input",
-  "access-limit-globalMinute": "input",
-  "access-limit-globalBreakerMinutes": "input",
-  "access-alert-owner": "input",
-  "access-alert-throttle": "input",
-  "access-owner-throttle": "input",
-  "access-default-rawDays": "input",
-  "access-default-rawHardMaxDays": "input",
-  "access-default-summaryDays": "input",
-  "access-default-eventsDays": "input",
-  "access-default-consolidate": "input",
-  "access-override-thread": "input",
-  "access-override-rawDays": "input",
-  "access-override-rawHardMaxDays": "input",
-  "access-override-summaryDays": "input",
-  "access-override-eventsDays": "input",
-  "access-override-consolidate": "select",
-  "access-override-add": "button",
-  "access-overrides": "tbody",
-  "access-ops-save": "button",
-  "access-alerts-refresh": "button",
-  "access-alerts": "tbody",
-  "access-deliveries-refresh": "button",
-  "access-deliveries": "tbody",
-  "workspace-thread": "input",
-  "workspace-load": "button",
-  "workspace-stop": "button",
-  "workspace-current": "p",
-  "workspace-files": "div",
-  "workspace-state": "p",
-  "mcp-access-tool-approval": "select",
-  "mcp-access-environment-fields": "div",
-  "mcp-access-environments": "textarea",
-  "mcp-access-environment-approval": "select",
-  "cua-grants-section": "section",
-  "cua-android-add": "button",
-  "cua-android-panel": "div",
-  "cua-pair-add": "button",
-  "cua-setup-form": "form",
-  "cua-setup-token": "input",
-  "cua-setup-enable": "button",
-  "cua-relay-pill": "span",
-  "cua-bridge-url": "span",
-  "cua-bridge-copy": "button",
-  "cua-relay-tools": "div",
-  "cua-stat-online": "strong",
-  "cua-stat-pending": "strong",
-  "cua-stat-grants": "strong",
-  "cua-stat-threads": "strong",
-  "cua-filter-tabs": "div",
-  "cua-search": "input",
-  "cua-grant-devices": "div",
-  "cua-grant-status": "p",
-  "cua-grant-reload": "button",
-  "mcp-access-thread": "select",
-  "mcp-access-server": "select",
-  "mcp-access-threads": "button",
-  "mcp-access-refresh": "button",
-  "mcp-access-note": "div",
-  "mcp-access-editor": "div",
-  "mcp-access-tools": "div",
-  "mcp-access-actors": "textarea",
-  "mcp-access-resources": "textarea",
-  "mcp-access-expires": "input",
-  "mcp-access-revision": "span",
-  "mcp-access-save": "button",
-  "mcp-access-revoke": "button",
-  "mcp-approvals-pending": "input",
-  "mcp-approvals-list": "div",
-  "mcp-approval-result": "div",
-  "session-history": "dialog",
-  "session-history-title": "h2",
-  "session-history-scope": "small",
-  "session-history-refresh": "button",
-  "session-history-close": "button",
-  "session-history-body": "div",
-  "session-history-older": "button",
-  "chat-inspector": "aside",
-  "chat-inspector-close": "button",
-  "chat-inspector-ctx": "button",
-  "skill-editor": "details",
-  "ops-stat-schedules": "strong",
-  "ops-stat-next": "strong",
-  "ops-stat-sources": "strong",
-  "ops-stat-held": "strong",
-  "ops-refresh": "button",
-  "schedule-new": "button",
-  "schedule-filters": "div",
-  "schedule-search": "input",
-  "ev-refresh": "button",
-  "ev-result": "select",
-  "schedule-dialog": "dialog",
-  "schedule-dialog-title": "h2",
-  "schedule-dialog-close": "button",
-  "schedule-form": "form",
-  "sched-name": "input",
-  "sched-conv": "select",
-  "sched-kind": "select",
-  "sched-time-wrap": "div",
-  "sched-time": "input",
-  "sched-weekdays-wrap": "div",
-  "sched-weekdays": "div",
-  "sched-monthday-wrap": "div",
-  "sched-monthday": "input",
-  "sched-interval-wrap": "div",
-  "sched-interval": "input",
-  "sched-at-wrap": "div",
-  "sched-at": "input",
-  "sched-rrule-wrap": "div",
-  "sched-rrule": "input",
-  "sched-preview": "div",
-  "sched-prompt": "textarea",
-  "sched-error": "div",
-  "sched-submit": "button",
-  "sched-cancel": "button",
-  "mail-local": "input",
-  "mail-create": "form",
-  "mail-create-disclosure": "details",
-  "mail-create-button": "button",
-  "mail-address": "select",
-  "mail-state": "p",
-  "mail-domain": "span",
-  "mail-inbox": "div",
-  "mail-list": "div",
-  "mail-detail": "div",
-  "mail-more": "button",
-  "mail-compose": "details",
-  "mail-send": "form",
-  "mail-send-button": "button",
-  "mail-to": "input",
-  "mail-subject": "input",
-  "mail-text": "textarea",
-  "mail-refresh": "button",
-  "ops-detail": "dialog",
-  "ops-detail-title": "h2",
-  "ops-detail-id": "div",
-  "ops-detail-close": "button",
-  "ops-detail-body": "div",
-  "diag-health-meta": "span",
-  "diag-health-refresh": "button",
-  "diag-health-grid": "div",
-  "diag-refresh": "button",
-  "diag-filters": "form",
-  "diag-level": "select",
-  "diag-subsystem": "select",
-  "diag-thread": "input",
-  "diag-code": "input",
-  "diag-event": "input",
-  "diag-fingerprint": "input",
-  "diag-query": "button",
-  "diag-logs": "tbody",
-  "diag-meta": "span",
-  "diag-prev": "button",
-  "diag-next": "button",
-  "known-threads-list": "datalist",
-} as const;
-type ElementByTag<T extends string> = T extends keyof HTMLElementTagNameMap ? HTMLElementTagNameMap[T] : T extends "svg" ? SVGSVGElement : HTMLElement;
-export function $<K extends keyof typeof tags>(id: K): ElementByTag<(typeof tags)[K]>;
-export function $(id: string): HTMLElement | SVGSVGElement;
-export function $(id: string): HTMLElement | SVGSVGElement {
+export type Child = Node | string | number | null | undefined;
+
+export function $(id: string): HTMLElement {
   const node = document.querySelector("#" + CSS.escape(id));
-  const expected = (tags as Record<string, string>)[id];
   const isSvg = (typeof SVGSVGElement !== "undefined" && node instanceof SVGSVGElement)
     || (node !== null && typeof node === "object" && "localName" in node && (node as Element).localName === "svg");
-  if (!(node instanceof HTMLElement || isSvg) || (expected && node.localName !== expected)) throw new Error("missing_admin_element: " + id);
-  return node as HTMLElement | SVGSVGElement;
+  if (!(node instanceof HTMLElement || isSvg)) throw new Error("missing_admin_element: " + id);
+  return node as HTMLElement;
 }
+
+export const inp = (id: string) => $(id) as HTMLInputElement;
+export const sel = (id: string) => $(id) as HTMLSelectElement;
+export const area = (id: string) => $(id) as HTMLTextAreaElement;
+export const btn = (id: string) => $(id) as HTMLButtonElement;
+export const dlg = (id: string) => $(id) as HTMLDialogElement;
+export const frm = (id: string) => $(id) as HTMLFormElement;
+export const det = (id: string) => $(id) as HTMLDetailsElement;
+
 export function input(id: string): HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement {
- const node=$(id);
- if(node instanceof HTMLInputElement || node instanceof HTMLSelectElement || node instanceof HTMLTextAreaElement) return node;
- throw new Error("invalid_admin_input: " + id);
+  const node = $(id);
+  if (node instanceof HTMLInputElement || node instanceof HTMLSelectElement || node instanceof HTMLTextAreaElement) return node;
+  throw new Error("invalid_admin_input: " + id);
 }
-export type Child = Node | string | number | null | undefined;
-type Props = { text?: unknown; className?: string; onclick?: (event: MouseEvent) => unknown; onchange?: (event: Event) => unknown; ontoggle?: (event: Event) => unknown; [attribute: string]: unknown };
+
+type Props = {
+  text?: unknown;
+  className?: string;
+  onclick?: (event: MouseEvent) => unknown;
+  onchange?: (event: Event) => unknown;
+  oninput?: (event: Event) => unknown;
+  ontoggle?: (event: Event) => unknown;
+  [attribute: string]: unknown;
+};
+
 export function el<K extends keyof HTMLElementTagNameMap>(tag: K, props: Props = {}, children: readonly Child[] = []): HTMLElementTagNameMap[K] {
- const node=document.createElement(tag);
- const {onclick,onchange,ontoggle,...attributes}=props;
- if(onclick)node.addEventListener("click",event => { if (event instanceof MouseEvent) onclick(event); });
- if(onchange)node.addEventListener("change",onchange);
- if(ontoggle)node.addEventListener("toggle",ontoggle);
- for(const [key,value]of Object.entries(attributes)){
-  if(value===undefined||value===null||value===false)continue;
-  if(key==="text")node.textContent=String(value);else if(key==="className")node.className=String(value);else node.setAttribute(key,String(value));
- }
- for(const child of children)if(child!==null&&child!==undefined)node.append(typeof child==="number"?String(child):child);
- return node;
+  const node = document.createElement(tag);
+  const { onclick, onchange, oninput, ontoggle, ...attrs } = props;
+  if (onclick) node.addEventListener("click", event => { if (event instanceof MouseEvent) onclick(event); });
+  if (onchange) node.addEventListener("change", onchange);
+  if (oninput) node.addEventListener("input", oninput);
+  if (ontoggle) node.addEventListener("toggle", ontoggle);
+  for (const [key, value] of Object.entries(attrs)) {
+    if (value === undefined || value === null || value === false) continue;
+    if (key === "text") node.textContent = String(value);
+    else if (key === "className") node.className = String(value);
+    else node.setAttribute(key, String(value));
+  }
+  for (const child of children) if (child !== null && child !== undefined) node.append(typeof child === "number" ? String(child) : child);
+  return node;
 }
+
 export const clear = (node: Element) => node.replaceChildren();
 export const pill = (text: unknown, tone: string) => el("span", { className: "pill " + tone, text });
-export function svgEl<K extends keyof SVGElementTagNameMap>(name: K, attrs: Record<string, string | number | null | undefined> = {}, text?: string) {
- const node = document.createElementNS("http://www.w3.org/2000/svg", name);
- for (const [key, value] of Object.entries(attrs)) if (value !== undefined && value !== null) node.setAttribute(key, String(value));
- if (text !== undefined) node.textContent = text;
- return node;
+
+export function svgEl<K extends keyof SVGElementTagNameMap>(name: K, attrs: Record<string, string | number | null | undefined> = {}, content?: string | readonly (Node | string | null | undefined)[]) {
+  const node = document.createElementNS("http://www.w3.org/2000/svg", name);
+  for (const [key, value] of Object.entries(attrs)) if (value !== undefined && value !== null) node.setAttribute(key, String(value));
+  if (typeof content === "string") node.textContent = content;
+  else if (Array.isArray(content)) for (const child of content) if (child != null) node.append(child);
+  return node;
 }

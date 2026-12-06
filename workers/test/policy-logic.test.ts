@@ -1,0 +1,129 @@
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { describe, expect, it, vi } from "vitest";
+import {
+  canDeliverCrossScope, canManageControlPlane, canOrchestrateSubagents,
+  canUseCoding, canUseMedia, canUseSkillRuntime, canUseSteps, mcpApprovalRequired, type PolicyPrincipal,
+} from "../src/auth/policy";
+import { FILE_MAX_BYTES } from "../src/media/model";
+import { canWriteMemory, canWriteRuleMemory, type MemoryBinding } from "../src/memory/tools";
+import { inboundKey, isAllowed, isTriggered, normalizeMessage, ownerIds, policyFrom, renderText, threadKey, type InboundInput } from "../src/policy";
+import { workspaceExecutionEnv, type WorkspaceFiles } from "../src/sandbox/execution-env";
+import { defaultSettings } from "../src/settings";
+
+function qqEvent(messageId: number, text = "你好", userId = 10000003, groupId?: number, mention = false) {
+  const message = [{ type: "text", data: { text } }];
+  return {
+    post_type: "message", message_type: groupId ? "group" : "private", self_id: 10000000, user_id: userId,
+    message_id: messageId, time: 1700000000 + messageId, sender: { nickname: `成员${userId}` }, group_id: groupId,
+    message: mention ? [{ type: "at", data: { qq: "10000000" } }, ...message] : message,
+  };
+}
+function qqInput(messageId: number, text = "你好", userId = 10000003, groupId?: number, mention = false): InboundInput {
+  const v = normalizeMessage(qqEvent(messageId, text, userId, groupId, mention));
+  if (!v) throw new Error("invalid fixture");
+  return v;
+}
+
+const secrets = { QQ_OWNER: "10000001,10000002", QQ_ALLOW_USERS: " 10000003 ", QQ_ALLOW_GROUPS: "200000001" };
+const policy = policyFrom(secrets, defaultSettings(secrets));
+
+describe("QQ routing & PolicyPrincipal", () => {
+  it("renders segments, enforces trigger rules, routes scopes, and ignores malformed events", () => {
+    const msg = normalizeMessage({ ...qqEvent(1), sender: { card: "名\n[来源]", nickname: "ignored" }, message: [
+      { type: "reply", data: { id: 12 } }, { type: "at", data: { qq: "10000000" } },
+      { type: "text", data: { text: " 查历史" } }, { type: "image", data: { file: "untrusted" } },
+    ] });
+    expect(msg).toMatchObject({ nickname: "名 来源", text: "[reply][@你] 查历史[image]", routeText: " 查历史", replyToId: "12", mentionedSelf: true, imageCount: 1 });
+    expect(renderText([{ type: "at", data: { qq: "all" } }, { type: "at", data: { qq: "10000004", name: "四\n号" } }])).toBe("[@全体成员][@四 号 qq:10000004]");
+
+    for (const text of ["@机器人", "[CQ:at,qq=10000000]"]) expect(isTriggered(policy, qqInput(1, text, 10000004, 200000001))).toBe(false);
+    expect(isTriggered(policy, qqInput(1, "你好", 10000004, 200000001, true))).toBe(true);
+    expect(isTriggered({ ...policy, groupTrigger: "off" }, qqInput(1, "你好", 10000004, 200000001, true))).toBe(false);
+    expect(isTriggered({ ...policy, groupTrigger: "mention_or_reply" }, qqInput(1, "回复", 10000004, 200000001), true)).toBe(true);
+    expect(isAllowed(policy, qqInput(1, "陌生人", 10000004))).toBe(false);
+    expect(threadKey(policy, qqInput(1, "owner", 10000001))).toBe("owner");
+    expect(threadKey(policy, qqInput(1))).toBe("private:10000003");
+    expect(threadKey(policy, qqInput(1, "群", 10000001, 200000001))).toBe("group:200000001");
+    expect(inboundKey(qqInput(1, "群", 10000004, 200000001))).toBe("10000000:group:200000001:10000004:1");
+
+    for (const bad of [null, { ...qqEvent(1), post_type: "notice" }, { ...qqEvent(1), user_id: "0" }, { ...qqEvent(1), self_id: "bad" }]) expect(normalizeMessage(bad)).toBeUndefined();
+    expect(ownerIds({ QQ_OWNER: "bad,0" })).toEqual([]);
+    expect(defaultSettings({ QQ_ALLOW_USERS: "*" }).allowUsers).toEqual([]);
+    expect(normalizeMessage(qqEvent(1, "文".repeat(17000)))?.text).toHaveLength(16000);
+  });
+
+  it("enforces ExecutionDomain capability checks and MCP approval rules", () => {
+    const base: PolicyPrincipal = { domain: "direct_human", scope: "owner", actor: "10000001", owner: true, generation: 1, replyChannel: "qq", sourceInputId: "in-1" };
+    const cont: PolicyPrincipal = { ...base, domain: "mission_continuation" };
+    const groupCont: PolicyPrincipal = { ...cont, scope: "group:200000001", actor: "10000003", owner: false };
+    const sub: PolicyPrincipal = { ...groupCont, domain: "mission_subagent", subagentId: "sub-1" };
+    const ext: PolicyPrincipal = { ...base, domain: "external_untrusted", owner: false, sourceInputId: undefined };
+
+    expect(canOrchestrateSubagents(cont)).toBe(true);
+    expect(canOrchestrateSubagents(sub)).toBe(false);
+    expect(canOrchestrateSubagents(ext)).toBe(false);
+    expect(canUseCoding(sub)).toBe(true);
+    expect(canUseSkillRuntime(groupCont)).toBe(true);
+    expect(canUseCoding(ext)).toBe(false);
+    expect(canUseCoding({ ...base, scope: "private:10000003", owner: false })).toBe(false);
+    expect(canUseCoding({ ...base, scope: "private:10000003", actor: "10000003", owner: false }, true)).toBe(true);
+    expect(canManageControlPlane(base)).toBe(true);
+    expect(canManageControlPlane(cont)).toBe(false);
+    expect(canDeliverCrossScope(base)).toBe(true);
+    expect(canDeliverCrossScope(cont)).toBe(false);
+    expect(canUseSteps(cont)).toBe(true);
+    expect(canUseSteps(ext)).toBe(false);
+    expect(canUseMedia(cont, "media_recall")).toBe(true);
+    expect(canUseMedia(ext, "media_recall")).toBe(false);
+    expect(canUseMedia(ext, "media_send")).toBe(true);
+    expect(mcpApprovalRequired(groupCont, { toolApproval: "required" }, false)).toBe(true);
+    expect(mcpApprovalRequired(groupCont, { environmentApproval: "required" }, true)).toBe(true);
+    expect(mcpApprovalRequired(ext, { toolApproval: "none", environmentApproval: "none" }, false)).toBe(true);
+  });
+});
+
+describe("memory write authorization", () => {
+  const member: MemoryBinding = { ns: "group:200000001", owner: false, userId: "10000003", turnId: "turn:synthetic", scope: "group:200000001", messageId: "1", origin: "message" };
+  it("isolates memory & rule writes across scopes and origins", () => {
+    expect(canWriteMemory(member)).toBe(true);
+    expect(canWriteMemory({ ...member, ns: "private:10000003", scope: "private:10000003" })).toBe(true);
+    expect(canWriteMemory({ ...member, ns: "private:10000004", scope: "private:10000004" })).toBe(false);
+    expect(canWriteMemory({ ...member, ns: "owner" })).toBe(false);
+    expect(canWriteMemory({ ...member, ns: "owner", owner: true, scope: "private:10000003" })).toBe(true);
+    expect(canWriteMemory({ ...member, owner: true, origin: "subagent" })).toBe(true);
+    expect(canWriteMemory({ ...member, owner: true, origin: "event" })).toBe(false);
+    expect(canWriteMemory({ ...member, owner: true, origin: "agent" })).toBe(false);
+    expect(canWriteMemory({ ...member, origin: "web", userId: "admin:web" })).toBe(true);
+
+    expect(canWriteRuleMemory({ ...member, owner: true })).toBe(true);
+    expect(canWriteRuleMemory({ ...member, owner: true, origin: "web", userId: "admin:web" })).toBe(true);
+    expect(canWriteRuleMemory(member)).toBe(false);
+    expect(canWriteRuleMemory({ ...member, owner: true, origin: "subagent" })).toBe(false);
+    expect(canWriteRuleMemory({ ...member, owner: true, origin: "event" })).toBe(false);
+  });
+});
+
+describe("Code Mode execution env", () => {
+  it("reads/writes bounded workspace files, preserves BOM/newlines, and rejects escapes or revoked permissions", async () => {
+    const context = BACKGROUND_CONTEXT, bytes = new TextEncoder().encode("\uFEFF中文\r\n第二行\n"), contents = new Map([["/out/note.txt", bytes]]);
+    const files: WorkspaceFiles = {
+      readBlob: vi.fn(async p => { const b = contents.get(p); if (!b) throw Error("not_found"); return { bytes: b, name: "note.txt", mime: "text/plain" }; }),
+      writeFile: vi.fn(async (p, d) => { const b = typeof d === "string" ? new TextEncoder().encode(d) : d; contents.set(p, b); return { bytes: b.length }; }),
+      readObject: vi.fn(async k => { const d = contents.get(k); if (!d) throw Error("not_found"); return d; }),
+      writeObject: vi.fn(async (k, c) => { const b = typeof c === "string" ? new TextEncoder().encode(c) : c; contents.set(k, b); return { bytes: b.length }; }),
+      createOutputPrefix: vi.fn(async () => "r2://.tmp/1790000000000/codemode/test"),
+    };
+    let allowed = true;
+    const api = workspaceExecutionEnv({ id: "test", cwd: "/out", files: async () => { if (!allowed) throw Error("permission_denied"); return files; } });
+    expect(await api.writeFile("large.bin", new Uint8Array(FILE_MAX_BYTES + 1), context)).toMatchObject({ ok: false, error: { message: "too_large" } });
+    expect(await api.readTextFile("note.txt", context)).toEqual({ ok: true, value: "\uFEFF中文\r\n第二行\n" });
+    expect(await api.readTextLines("note.txt", { maxLines: 1 }, context)).toEqual({ ok: true, value: ["\uFEFF中文"] });
+    expect(await api.createTempFile({ prefix: "t-", suffix: ".png" }, context)).toEqual({ ok: true, value: "r2://.tmp/1790000000000/codemode/test/output.png" });
+    await api.cleanup(context);
+    expect(contents.has("r2://.tmp/1790000000000/codemode/test/output.png")).toBe(true);
+    expect(await api.exec("pwd", {}, context)).toMatchObject({ ok: false, error: { code: "shell_unavailable" } });
+    expect(await api.writeFile("../../outside", "x", context)).toMatchObject({ ok: false, error: { code: "permission_denied" } });
+    allowed = false;
+    expect(await api.readBinaryFile("note.txt", context)).toMatchObject({ ok: false, error: { code: "permission_denied" } });
+  });
+});

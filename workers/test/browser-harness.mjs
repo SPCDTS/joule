@@ -21,6 +21,7 @@ export function mountDom(html = "<!doctype html><html><body></body></html>", { t
   globalThis.window = window;
   globalThis.MouseEvent = window.Event;
   globalThis.CSS = { escape: value => value };
+  globalThis.location ??= { hash: "", pathname: "/admin", search: "", origin: "https://test", host: "test", href: "https://test/admin", assign() {} };
 
   Object.defineProperty(window.HTMLInputElement.prototype, "checked", {
     configurable: true,
@@ -37,6 +38,7 @@ export function mountDom(html = "<!doctype html><html><body></body></html>", { t
       }
     },
   });
+  window.Element.prototype.scrollIntoView ??= () => {};
   for (const dialog of window.document.querySelectorAll("dialog")) {
     dialog.showModal = function () { this.open = true; };
     dialog.close = function () { this.open = false; };

@@ -1,64 +1,51 @@
 import { copyJson, type JsonValue } from "@earendil-works/chord/json";
-import { Type, type TSchema } from "typebox";
+import type { SqliteDatabase } from "@earendil-works/chord/sqlite";
+import type { JsonObject, ToolExecutionResult } from "@earendil-works/pi-durable";
+import { CallToolResultSchema, type Resource, type ResourceTemplate, type Tool } from "@modelcontextprotocol/sdk/types.js";
+import { Type, type Static, type TSchema } from "typebox";
 import { Check } from "typebox/value";
-import type { McpLimits } from "./config";
+import { CUA_DEVICE_ID_PATTERN } from "../cua/contracts";
+import { isRecord } from "../shared/guards";
+import { digest, jsonBytes, serverDigest, toolNames, type CatalogIdentity, type CatalogTool, type McpLimits, type McpServerConfig } from "./config";
 
 const jsonType = Type.Union(["object", "array", "string", "number", "integer", "boolean", "null"].map(t => Type.Literal(t)));
-const natural = Type.Integer({ minimum: 0 });
-const listOfSchemas = Type.Array(Type.Unknown(), { minItems: 1 });
-const mapOfSchemas = Type.Record(Type.String(), Type.Unknown());
-const optional = Type.Optional;
+const nat = Type.Integer({ minimum: 0 }), listOf = Type.Array(Type.Unknown(), { minItems: 1 }), mapOf = Type.Record(Type.String(), Type.Unknown()), opt = Type.Optional;
 const nodeSchema = Type.Object({
-  $schema: optional(Type.String({ maxLength: 256 })), $ref: optional(Type.String()), $comment: optional(Type.String()),
-  title: optional(Type.String()), description: optional(Type.String()), default: optional(Type.Unknown()), examples: optional(Type.Array(Type.Unknown())),
-  readOnly: optional(Type.Boolean()), writeOnly: optional(Type.Boolean()),
-  "x-mcp-header": optional(Type.String({ minLength: 1, maxLength: 256 })),
-  type: optional(Type.Union([jsonType, Type.Array(jsonType, { minItems: 1, uniqueItems: true })])),
-  enum: optional(Type.Array(Type.Unknown(), { minItems: 1 })), const: optional(Type.Unknown()),
-  definitions: optional(mapOfSchemas), $defs: optional(mapOfSchemas), properties: optional(mapOfSchemas), patternProperties: optional(mapOfSchemas),
-  required: optional(Type.Array(Type.String(), { uniqueItems: true })), additionalProperties: optional(Type.Unknown()), propertyNames: optional(Type.Unknown()),
-  minProperties: optional(natural), maxProperties: optional(natural), dependencies: optional(mapOfSchemas),
-  items: optional(Type.Unknown()), additionalItems: optional(Type.Unknown()), contains: optional(Type.Unknown()),
-  minItems: optional(natural), maxItems: optional(natural), uniqueItems: optional(Type.Boolean()),
-  minLength: optional(natural), maxLength: optional(natural), pattern: optional(Type.String()),
-  format: optional(Type.Union(["date-time", "date", "time", "email", "hostname", "ipv4", "ipv6", "uri", "uri-reference", "uri-template", "json-pointer", "relative-json-pointer", "regex"].map(t => Type.Literal(t)))),
-  minimum: optional(Type.Number()), maximum: optional(Type.Number()), exclusiveMinimum: optional(Type.Number()), exclusiveMaximum: optional(Type.Number()),
-  multipleOf: optional(Type.Number({ exclusiveMinimum: 0 })),
-  allOf: optional(listOfSchemas), anyOf: optional(listOfSchemas), oneOf: optional(listOfSchemas),
-  not: optional(Type.Unknown()), if: optional(Type.Unknown()), then: optional(Type.Unknown()), else: optional(Type.Unknown()),
+  $schema: opt(Type.String({ maxLength: 256 })), $ref: opt(Type.String()), $comment: opt(Type.String()), title: opt(Type.String()), description: opt(Type.String()),
+  default: opt(Type.Unknown()), examples: opt(Type.Array(Type.Unknown())), readOnly: opt(Type.Boolean()), writeOnly: opt(Type.Boolean()), "x-mcp-header": opt(Type.String({ minLength: 1, maxLength: 256 })),
+  type: opt(Type.Union([jsonType, Type.Array(jsonType, { minItems: 1, uniqueItems: true })])), enum: opt(Type.Array(Type.Unknown(), { minItems: 1 })), const: opt(Type.Unknown()),
+  definitions: opt(mapOf), $defs: opt(mapOf), properties: opt(mapOf), patternProperties: opt(mapOf), required: opt(Type.Array(Type.String(), { uniqueItems: true })),
+  additionalProperties: opt(Type.Unknown()), propertyNames: opt(Type.Unknown()), minProperties: opt(nat), maxProperties: opt(nat), dependencies: opt(mapOf),
+  items: opt(Type.Unknown()), additionalItems: opt(Type.Unknown()), contains: opt(Type.Unknown()), minItems: opt(nat), maxItems: opt(nat), uniqueItems: opt(Type.Boolean()),
+  minLength: opt(nat), maxLength: opt(nat), pattern: opt(Type.String()),
+  format: opt(Type.Union(["date-time", "date", "time", "email", "hostname", "ipv4", "ipv6", "uri", "uri-reference", "uri-template", "json-pointer", "relative-json-pointer", "regex"].map(t => Type.Literal(t)))),
+  minimum: opt(Type.Number()), maximum: opt(Type.Number()), exclusiveMinimum: opt(Type.Number()), exclusiveMaximum: opt(Type.Number()), multipleOf: opt(Type.Number({ exclusiveMinimum: 0 })),
+  allOf: opt(listOf), anyOf: opt(listOf), oneOf: opt(listOf), not: opt(Type.Unknown()), if: opt(Type.Unknown()), then: opt(Type.Unknown()), else: opt(Type.Unknown()),
 }, { additionalProperties: false });
 
 type SchemaRejectionReason = "unknown_keyword" | "ref_external" | "ref_unresolved" | "cycle" | "schema_limit" | "schema_invalid";
-export class McpSchemaError extends Error {
-  constructor(readonly reason: SchemaRejectionReason) { super("MCP schema 不受支持、无效或超过限额"); }
-}
-function reject(reason: SchemaRejectionReason = "schema_invalid"): never { throw new McpSchemaError(reason); }
+export class McpSchemaError extends Error { constructor(readonly reason: SchemaRejectionReason) { super("MCP schema 不受支持、无效或超过限额"); } }
+class JsonBoundaryError extends Error { constructor(readonly reason: "schema_invalid" | "schema_limit" | "cycle") { super("MCP JSON 无效或超过限额"); } }
+function reject(r: SchemaRejectionReason = "schema_invalid"): never { throw new McpSchemaError(r); }
+function fail(r: JsonBoundaryError["reason"] = "schema_invalid"): never { throw new JsonBoundaryError(r); }
+const isObj = (v: JsonValue): v is { [key: string]: JsonValue } => v !== null && typeof v === "object" && !Array.isArray(v);
 
-class JsonBoundaryError extends Error {
-  constructor(readonly reason: "schema_invalid" | "schema_limit" | "cycle") { super("MCP JSON 无效或超过限额"); }
-}
-function fail(reason: JsonBoundaryError["reason"] = "schema_invalid"): never { throw new JsonBoundaryError(reason); }
-
-/** 先限制深度和占用，再复制严格 JSON；不执行 toJSON 或访问器。超限或非 JSON 时抛错。 */
 export function boundedJson(input: unknown, maxBytes: number, maxDepth: number): JsonValue {
-  let bytes = 0;
-  const active = new Set<object>();
+  let bytes = 0; const active = new Set<object>();
   function visit(value: unknown, depth: number): void {
     if (depth > maxDepth) fail("schema_limit");
     if (typeof value === "string") bytes += Buffer.byteLength(value, "utf8") + 2;
     else if (value === null || typeof value === "boolean" || typeof value === "number") bytes += 8;
     else if (typeof value === "object") {
       if (active.has(value)) fail("cycle");
-      active.add(value);
-      bytes += 2;
+      active.add(value); bytes += 2;
       for (const key of Reflect.ownKeys(value)) {
         if (Array.isArray(value) && key === "length") continue;
         if (typeof key !== "string") fail();
-        bytes += Buffer.byteLength(key, "utf8") + 4;
-        if (bytes > maxBytes * 2) fail("schema_limit");
-        const descriptor = Object.getOwnPropertyDescriptor(value, key);
-        if (!descriptor || !("value" in descriptor)) fail();
-        visit(descriptor.value, depth + 1);
+        if ((bytes += Buffer.byteLength(key, "utf8") + 4) > maxBytes * 2) fail("schema_limit");
+        const desc = Object.getOwnPropertyDescriptor(value, key);
+        if (!desc || !("value" in desc)) fail();
+        visit((desc as PropertyDescriptor).value, depth + 1);
       }
       active.delete(value);
     } else fail();
@@ -69,20 +56,12 @@ export function boundedJson(input: unknown, maxBytes: number, maxDepth: number):
   if (Buffer.byteLength(JSON.stringify(result), "utf8") > maxBytes) fail("schema_limit");
   return result;
 }
-
-function isObject(value: JsonValue): value is { [key: string]: JsonValue } {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
-/** 首版采用严格 draft-07 子集；未知关键字不会被编译器静默忽略。 */
 export function compileMcpSchema(input: unknown, limits: McpLimits): { schema: TSchema; check(value: unknown): boolean } {
   try {
-    // 数据树层数包含 properties/数组容器；schema 深度另外计算引用与子 schema。
     const schema = boundedJson(input, limits.schemaBytes, limits.schemaDepth * 3 + 3);
-    if (!isObject(schema) || schema.type !== "object") reject();
-    const active = new Set<object>();
-    let visits = 0;
-    function resolve(ref: string): JsonValue {
+    if (!isObj(schema) || schema.type !== "object") reject();
+    const active = new Set<object>(); let visits = 0;
+    const resolve = (ref: string): JsonValue => {
       if (!ref.startsWith("#")) reject("ref_external");
       let pointer: string;
       try { pointer = decodeURIComponent(ref.slice(1)); } catch { return reject("ref_unresolved"); }
@@ -92,67 +71,126 @@ export function compileMcpSchema(input: unknown, limits: McpLimits): { schema: T
       for (const token of pointer.slice(1).split("/")) {
         if (/~(?:[^01]|$)/u.test(token)) reject("ref_unresolved");
         const key = token.replace(/~1/gu, "/").replace(/~0/gu, "~");
-        if (Array.isArray(target)) {
-          if (!/^(?:0|[1-9][0-9]*)$/u.test(key) || !Object.hasOwn(target, key)) reject("ref_unresolved");
-          target = target[Number(key)];
-        } else {
-          if (!isObject(target) || !Object.hasOwn(target, key)) reject("ref_unresolved");
-          target = target[key];
-        }
+        if (Array.isArray(target)) { if (!/^(?:0|[1-9][0-9]*)$/u.test(key) || !Object.hasOwn(target, key)) reject("ref_unresolved"); target = target[Number(key)]; }
+        else { if (!isObj(target) || !Object.hasOwn(target, key)) reject("ref_unresolved"); target = target[key]; }
       }
       return target;
-    }
-    function visit(value: unknown, depth: number): void {
+    };
+    const visit = (value: unknown, depth: number): void => {
       if (depth > limits.schemaDepth || ++visits > limits.schemaBytes) reject("schema_limit");
       if (typeof value === "boolean") return;
-      if (value === null || typeof value !== "object" || Array.isArray(value)) reject();
+      if (!isRecord(value)) reject();
       if (active.has(value)) reject("cycle");
-      if (!Check(nodeSchema, value)) reject(Object.keys(value).some(key => !Object.hasOwn(nodeSchema.properties, key)) ? "unknown_keyword" : "schema_invalid");
-      const node = value;
-      // 当前 SDK 协议不使用参数头注解；仅从模型 schema 删除元数据，保留业务数据中的同名字段。
-      Reflect.deleteProperty(value, "$schema");
-      Reflect.deleteProperty(value, "x-mcp-header");
-      active.add(value);
-      if (node.$ref !== undefined) {
-        if (Object.keys(node).some(key => !["$ref", "$schema", "$comment", "title", "description"].includes(key))) reject();
-        visit(resolve(node.$ref), depth + 1);
-      }
+      if (!Check(nodeSchema, value)) reject(Object.keys(value).some(k => !Object.hasOwn(nodeSchema.properties, k)) ? "unknown_keyword" : "schema_invalid");
+      const node = value as Static<typeof nodeSchema>;
+      Reflect.deleteProperty(value, "$schema"); Reflect.deleteProperty(value, "x-mcp-header"); active.add(value);
+      if (node.$ref !== undefined) { if (Object.keys(value).some(k => !["$ref", "$schema", "$comment", "title", "description"].includes(k))) reject(); visit(resolve(node.$ref), depth + 1); }
       if (node.pattern !== undefined) new RegExp(node.pattern, "u");
-      if (node.patternProperties) for (const pattern of Object.keys(node.patternProperties)) new RegExp(pattern, "u");
+      if (node.patternProperties) for (const p of Object.keys(node.patternProperties)) new RegExp(p, "u");
       if (node.enum && new Set(node.enum.map(item => JSON.stringify(item))).size !== node.enum.length) reject();
-      for (const map of [node.definitions, node.$defs, node.properties, node.patternProperties]) {
-        if (map) for (const child of Object.values(map)) visit(child, depth + 1);
-      }
-      for (const children of [node.allOf, node.anyOf, node.oneOf]) {
-        if (children) for (const child of children) visit(child, depth + 1);
-      }
-      for (const child of [node.additionalProperties, node.propertyNames, node.additionalItems, node.contains, node.not, node.if, node.then, node.else]) {
-        if (child !== undefined) visit(child, depth + 1);
-      }
-      if (Array.isArray(node.items)) {
-        if (node.items.length === 0) reject();
-        for (const child of node.items) visit(child, depth + 1);
-      } else if (node.items !== undefined) visit(node.items, depth + 1);
-      if (node.dependencies) for (const child of Object.values(node.dependencies)) {
-        if (Array.isArray(child)) {
-          if (!child.every(item => typeof item === "string") || new Set(child).size !== child.length) reject();
-        } else visit(child, depth + 1);
-      }
+      for (const map of [node.definitions, node.$defs, node.properties, node.patternProperties]) if (map) for (const c of Object.values(map)) visit(c, depth + 1);
+      for (const arr of [node.allOf, node.anyOf, node.oneOf]) if (arr) for (const c of arr) visit(c, depth + 1);
+      for (const c of [node.additionalProperties, node.propertyNames, node.additionalItems, node.contains, node.not, node.if, node.then, node.else]) if (c !== undefined) visit(c, depth + 1);
+      if (Array.isArray(node.items)) { if (!node.items.length) reject(); for (const c of node.items) visit(c, depth + 1); } else if (node.items !== undefined) visit(node.items, depth + 1);
+      if (node.dependencies) for (const c of Object.values(node.dependencies)) if (Array.isArray(c)) { if (!c.every(i => typeof i === "string") || new Set(c).size !== c.length) reject(); } else visit(c, depth + 1);
       active.delete(value);
-    }
-    visit(schema, 1);
-    // Workers 禁止运行期 new Function；解释式 Check 保留相同 JSON Schema 语义。
-    return {
-      schema,
-      check(value: unknown): boolean {
-        try {
-          const owned = boundedJson(value, Math.max(limits.argumentBytes, limits.structuredBytes), limits.schemaDepth * 3 + 3);
-          return Check(schema, owned);
-        } catch { return false; }
-      },
     };
-  } catch (error) {
-    if (error instanceof McpSchemaError) throw error;
-    return reject(error instanceof JsonBoundaryError ? error.reason : "schema_invalid");
-  }
+    visit(schema, 1);
+    const compiled = schema as unknown as TSchema;
+    return { schema: compiled, check: (v: unknown) => { try { return Check(compiled, boundedJson(v, Math.max(limits.argumentBytes, limits.structuredBytes), limits.schemaDepth * 3 + 3)); } catch { return false; } } };
+  } catch (e) { if (e instanceof McpSchemaError) throw e; return reject(e instanceof JsonBoundaryError ? e.reason : "schema_invalid"); }
 }
+
+export const MCP_CATALOG_SCHEMA = `CREATE TABLE IF NOT EXISTS mcp_catalog (server_id TEXT NOT NULL, tool_name TEXT NOT NULL, remote_name TEXT NOT NULL, schema_json TEXT NOT NULL, digest TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY(server_id, tool_name));`;
+export type { CatalogTool };
+export type Catalog = CatalogIdentity & { tools: CatalogTool[] };
+const Stored = Type.Object({ name: Type.String({ minLength: 1, maxLength: 256 }), description: Type.String(), inputSchema: Type.Record(Type.String(), Type.Unknown()), outputSchema: Type.Optional(Type.Record(Type.String(), Type.Unknown())) }, { additionalProperties: false });
+const ownerScope = digest(["owner-private", "owner"]);
+const ownedSchema = (v: unknown, l: McpLimits): JsonObject => { const s = copyJson(compileMcpSchema(v, l).schema); if (!s || typeof s !== "object" || Array.isArray(s)) throw new McpSchemaError("schema_invalid"); return s; };
+export function validateTool(value: unknown, limits: McpLimits): CatalogTool {
+  if (!Check(Stored, value)) throw new McpSchemaError("schema_invalid");
+  if (jsonBytes([value.inputSchema, value.outputSchema ?? null]) > limits.schemaBytes) throw new McpSchemaError("schema_limit");
+  return { name: value.name, description: value.description, inputSchema: ownedSchema(value.inputSchema, limits), ...(value.outputSchema ? { outputSchema: ownedSchema(value.outputSchema, limits) } : {}) };
+}
+function normalizeCuaToolInputSchema(serverId: string, toolName: string, inputSchema: unknown): unknown {
+  if (serverId !== "cua" || (toolName !== "list_tools" && toolName !== "call_tool") || !isRecord(inputSchema) || !isRecord(inputSchema.properties)) return inputSchema;
+  const space = inputSchema.properties.space;
+  return isRecord(space) && typeof space.pattern === "string" && space.pattern !== CUA_DEVICE_ID_PATTERN ? { ...inputSchema, properties: { ...inputSchema.properties, space: { ...space, pattern: CUA_DEVICE_ID_PATTERN } } } : inputSchema;
+}
+const buildCatalog = (server: McpServerConfig, tools: CatalogTool[]): Catalog => { const payload = { serverId: server.id, configDigest: serverDigest(server), scopeDigest: ownerScope, tools }; return { ...payload, digest: digest(payload) }; };
+export function makeCatalog(server: McpServerConfig, tools: readonly Tool[], limits: McpLimits) {
+  const accepted: CatalogTool[] = [], rejectedTools: { name: string; reason: McpSchemaError["reason"] }[] = []; let rejected = 0;
+  for (const t of tools) if (server.tools.allow.includes(t.name)) {
+    try { accepted.push(validateTool({ name: t.name, description: t.description ?? t.name, inputSchema: normalizeCuaToolInputSchema(server.id, t.name, t.inputSchema), ...(t.outputSchema ? { outputSchema: t.outputSchema } : {}) }, limits)); }
+    catch (e) { rejected++; if (rejectedTools.length < 20) rejectedTools.push({ name: t.name.slice(0, 128), reason: e instanceof McpSchemaError ? e.reason : "schema_invalid" }); }
+  }
+  accepted.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+  const revision = buildCatalog(server, accepted), names = accepted.map(t => toolNames(revision, t).nativeName);
+  if (jsonBytes(revision) > limits.catalogBytes || accepted.length > limits.visibleTools || jsonBytes(accepted.map(t => [t.inputSchema, t.outputSchema ?? null])) > limits.visibleSchemaBytes) throw new Error("catalog_limit");
+  if (new Set(names).size !== names.length) throw new Error("catalog_collision"); return { revision, rejected, rejectedTools };
+}
+export async function saveCatalog(db: SqliteDatabase, revision: Catalog): Promise<void> {
+  await db.transaction(async tx => { await tx.run("DELETE FROM mcp_catalog WHERE server_id=?", revision.serverId); for (const t of revision.tools) await tx.run("INSERT INTO mcp_catalog VALUES (?,?,?,?,?,?)", revision.serverId, toolNames(revision, t).nativeName, t.name, JSON.stringify({ tool: t, configDigest: revision.configDigest }), revision.digest, Date.now()); });
+}
+export async function restoreCatalog(db: SqliteDatabase, server: McpServerConfig, limits: McpLimits): Promise<Catalog | undefined> {
+  const rows = await db.all<{ tool_name: string; remote_name: string; schema_json: string; digest: string }>("SELECT * FROM mcp_catalog WHERE server_id=? ORDER BY remote_name", server.id);
+  if (!rows.length) return;
+  if (rows.length > limits.visibleTools || jsonBytes(rows) > limits.catalogBytes) throw new Error("catalog_limit");
+  const tools = rows.map(row => {
+    const stored: unknown = JSON.parse(row.schema_json);
+    if (!Check(Type.Object({ tool: Type.Unknown(), configDigest: Type.Literal(serverDigest(server)) }, { additionalProperties: false }), stored)) throw new Error("catalog_invalid");
+    const tool = validateTool(stored.tool, limits);
+    if (tool.name !== row.remote_name || !server.tools.allow.includes(tool.name) || normalizeCuaToolInputSchema(server.id, tool.name, tool.inputSchema) !== tool.inputSchema) throw new Error("catalog_invalid");
+    return tool;
+  });
+  const revision = buildCatalog(server, tools);
+  if (rows.some((row, i) => row.digest !== revision.digest || row.tool_name !== toolNames(revision, tools[i]!).nativeName)) throw new Error("catalog_invalid");
+  return revision;
+}
+export function mcpFailure(code: string, reason?: string): ToolExecutionResult {
+  const label = reason && reason !== code ? `${code}（${reason}）` : code;
+  return { isError: true, output: [{ type: "text", text: `${label}：MCP 调用未成功。${["outcome_unknown", "result_rejected", "remote_error"].includes(code) ? "远端可能已执行，请先查询实际状态，不要自动重复。" : "请检查权限、登录或目录后再操作。"}` }] };
+}
+export const boundedMcpText = (value: string): string => value.length <= 8000 ? value : value.slice(0, 7970).replace(/[\uD800-\uDBFF]$/, "") + "\n[MCP 文本已截断至 8000 字以内]";
+export function convertMcpResult(input: unknown, outputSchema: ReturnType<typeof compileMcpSchema> | undefined, limits: McpLimits): ToolExecutionResult {
+  try {
+    const parsed = CallToolResultSchema.safeParse(boundedJson(input, limits.messageBytes, limits.schemaDepth * 3 + 3));
+    if (!parsed.success) return mcpFailure("result_rejected");
+    const result = parsed.data, texts: string[] = [], images: Extract<NonNullable<ToolExecutionResult["output"]>[number], { type: "image" }>[] = [];
+    for (const c of result.content) {
+      if (c.type === "text") texts.push(c.text);
+      else if (c.type === "image") { if (/^image\/(png|jpeg|webp|gif)$/.test(c.mimeType) && /^[A-Za-z0-9+/]*={0,2}$/.test(c.data) && Buffer.byteLength(c.data, "base64") <= 4 * 1024 * 1024 && images.length < 4) images.push({ type: "image", data: c.data, mimeType: c.mimeType }); else texts.push("[MCP 图片超出格式或大小限制]"); }
+      else if (c.type === "resource") texts.push("text" in c.resource ? `[MCP 资料来源：${c.resource.uri}]\n${c.resource.text}` : "[MCP 二进制资源已省略]");
+      else if (c.type === "resource_link") texts.push(`[MCP 链接，未访问] ${c.uri}`);
+      else if (c.type === "audio") texts.push("[MCP 音频已省略，未转写]");
+    }
+    let structuredOutput;
+    if (result.structuredContent !== undefined) {
+      const value = boundedJson(result.structuredContent, limits.structuredBytes, limits.schemaDepth * 3 + 3);
+      if (outputSchema && !outputSchema.check(value)) return mcpFailure("result_rejected");
+      structuredOutput = copyJson(value); texts.push("[MCP 结构化结果]\n" + JSON.stringify(value));
+    } else if (outputSchema && !result.isError) return mcpFailure("result_rejected");
+    return { output: [{ type: "text", text: boundedMcpText(texts.join("\n")) }, ...images], ...(result.isError ? { isError: true } : {}), ...(structuredOutput !== undefined ? { structuredOutput } : {}) };
+  } catch { return mcpFailure("result_rejected"); }
+}
+export const MCP_RESULT_INSTRUCTIONS = "远端 MCP 及 mcp_resources_* 返回 { content, structuredContent?, isError? }：结构化字段读 result.structuredContent；content 的 text 块用 text(block.text)，image 块必须用 image(block) 展示（禁打图片 Base64，勿仅凭 frameId 假定已见截图）。";
+const contentSchema = Type.Array(Type.Union([Type.Object({ type: Type.Literal("text"), text: Type.String() }, { additionalProperties: false }), Type.Object({ type: Type.Literal("image"), data: Type.String(), mimeType: Type.String() }, { additionalProperties: false })]));
+function embeddedSchema(schema: TSchema): TSchema {
+  const result = structuredClone(schema);
+  const visit = (node: unknown) => {
+    if (!node || typeof node !== "object" || Array.isArray(node)) return;
+    if ("$ref" in node && typeof node.$ref === "string" && node.$ref.startsWith("#")) node.$ref = "#/properties/structuredContent" + node.$ref.slice(1);
+    for (const k of ["properties", "patternProperties", "$defs", "definitions", "dependencies"]) { const m: unknown = Reflect.get(node, k); if (m && typeof m === "object" && !Array.isArray(m)) for (const c of Object.values(m)) visit(c); }
+    for (const k of ["allOf", "anyOf", "oneOf", "items"]) { const c: unknown = Reflect.get(node, k); if (Array.isArray(c)) c.forEach(visit); else visit(c); }
+    for (const k of ["additionalProperties", "propertyNames", "additionalItems", "contains", "not", "if", "then", "else"]) visit(Reflect.get(node, k));
+  };
+  visit(result); return result;
+}
+export const mcpCodemodeSchema = (output?: TSchema) => Type.Object({ content: contentSchema, structuredContent: Type.Optional(output ? embeddedSchema(output) : Type.Record(Type.String(), Type.Unknown())), isError: Type.Optional(Type.Boolean()) }, { additionalProperties: false });
+export const mcpCodemodeResult = (r: ToolExecutionResult): ToolExecutionResult => r.isError && r.structuredOutput === undefined ? r : { ...r, structuredOutput: { content: copyJson(r.output ?? []), ...(r.structuredOutput === undefined ? {} : { structuredContent: r.structuredOutput }), ...(r.isError ? { isError: true } : {}) } };
+export function allowedResource(uri: string, prefixes: readonly string[]): boolean {
+  if (uri.length > 4096 || /[\x00-\x20\x7f]/.test(uri) || !prefixes.some(p => uri.startsWith(p))) return false;
+  try { const p = new URL(uri); return !p.username && !p.password && !p.hash && !decodeURIComponent(uri).split(/[/?#]/).some(x => x === ".." || x === "."); } catch { return false; }
+}
+export const resourceInCatalog = (uri: string, resources: readonly Resource[], templates: readonly ResourceTemplate[]): boolean =>
+  resources.some(r => r.uri === uri) || templates.some(t => new RegExp("^" + t.uriTemplate.split(/(\{[^}]+\})/g).map(p => /^\{\+/.test(p) ? "[^?#]+" : /^\{[^}]+\}$/.test(p) ? "[^/?#]+" : p.replace(/[.*+?^$()|[\]\\]/g, "\\$&")).join("") + "$").test(uri));

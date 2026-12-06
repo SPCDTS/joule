@@ -1,139 +1,54 @@
 <!doctype html>
 <html lang="zh-CN">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="referrer" content="no-referrer">
-<link rel="icon" type="image/png" href="__JOULE_PNG__">
-<title>Joule 管理台</title>
-<link rel="modulepreload" href="__ADMIN_ENTRY__">
-<style>/*__ADMIN_CSS__*/</style>
-</head>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="referrer" content="no-referrer"><link rel="icon" type="image/png" href="__JOULE_PNG__"><title>Joule 管理台</title><link rel="modulepreload" href="__ADMIN_ENTRY__"><style>/*__ADMIN_CSS__*/</style></head>
 <body class="dark">
-<!-- 邮件标识取自 Google Workspace。GitHub 与 QQ 标识分别取自 Primer Octicons、腾讯 TDesign Icons。
-     Gmail https://www.gstatic.com/images/branding/productlogos/gmail_2026/v2/web/192px.svg
-     GitHub https://github.com/primer/octicons/blob/main/icons/mark-github-16.svg
-     QQ https://github.com/Tencent/tdesign-icons/blob/main/svg/logo-qq-filled.svg
-     MIT License (Octicons and TDesign Icons)
-     Copyright (c) 2026 GitHub Inc.
-     Copyright (c) 2021-present TDesign
-     Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files
-     (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge,
-     publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so,
-     subject to the following conditions: The above copyright notice and this permission notice shall be included in all copies or
-     substantial portions of the Software. THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING
-     BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-     AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE,
-     ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE. -->
+<!-- 邮件/GitHub/QQ 标识来源：Google Workspace、Primer Octicons (MIT)、TDesign Icons (MIT) -->
 <svg class="chat-source-logos" width="0" height="0" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
   <symbol id="chat-logo-gmail" viewBox="0 0 192 192">
-    <path fill="url(#chat-logo-gmail-a)" d="M146 44h38v110c0 6.627-5.373 12-12 12h-20a6 6 0 0 1-6-6z" />
-    <path fill="#fc413d" d="M46 44H8v110c0 6.627 5.373 12 12 12h20a6 6 0 0 0 6-6z" />
-    <path fill="url(#chat-logo-gmail-b)" d="M39.226 30.456c-8.033-6.752-20.018-5.714-26.77 2.319-6.752 8.032-5.714 20.017 2.319 26.77l76.078 63.949a8 8 0 0 0 10.295 0l76.078-63.95c8.032-6.752 9.07-18.737 2.318-26.77-6.752-8.032-18.737-9.07-26.769-2.318L96 78.18z" />
-    <defs>
-      <linearGradient id="chat-logo-gmail-a" x1="165" x2="165" y1="44" y2="166" gradientUnits="userSpaceOnUse">
-        <stop stop-color="#60d673" />
-        <stop offset=".17" stop-color="#42c868" />
-        <stop offset=".39" stop-color="#0ebc5f" />
-        <stop offset=".62" stop-color="#00a9bb" />
-        <stop offset=".86" stop-color="#3c90ff" />
-        <stop offset="1" stop-color="#3186ff" />
-      </linearGradient>
-      <linearGradient id="chat-logo-gmail-b" x1="8" x2="184" y1="46.13" y2="46.13" gradientUnits="userSpaceOnUse">
-        <stop offset=".08" stop-color="#ff63a0" />
-        <stop offset=".3" stop-color="#fc413d" />
-        <stop offset=".5" stop-color="#fc413d" />
-        <stop offset=".65" stop-color="#fc413d" />
-        <stop offset=".72" stop-color="#fc5c30" />
-        <stop offset=".86" stop-color="#feb10c" />
-        <stop offset=".91" stop-color="#fec700" />
-        <stop offset=".96" stop-color="#ffdb0f" />
-      </linearGradient>
-    </defs>
+    <path fill="#34a853" d="M146 44h38v110c0 6.6-5.4 12-12 12h-20a6 6 0 0 1-6-6z" />
+    <path fill="#fc413d" d="M46 44H8v110c0 6.6 5.4 12 12 12h20a6 6 0 0 0 6-6z" />
+    <path fill="#fbbc04" d="M39.2 30.5c-8-6.8-20-5.7-26.8 2.3-6.8 8-5.7 20 2.3 26.8l76.1 63.9a8 8 0 0 0 10.3 0l76.1-63.9c8-6.8 9.1-18.7 2.3-26.8-6.8-8-18.7-9.1-26.8-2.3L96 78.2z" />
   </symbol>
-  <symbol id="chat-logo-github" viewBox="0 0 16 16">
-    <path d="M6.766 11.328c-2.063-.25-3.516-1.734-3.516-3.656 0-.781.281-1.625.75-2.188-.203-.515-.172-1.609.063-2.062.625-.078 1.468.25 1.968.703.594-.187 1.219-.281 1.985-.281.765 0 1.39.094 1.953.265.484-.437 1.344-.765 1.969-.687.218.422.25 1.515.046 2.047.5.593.766 1.39.766 2.203 0 1.922-1.453 3.375-3.547 3.64.531.344.89 1.094.89 1.954v1.625c0 .468.391.734.86.547C13.781 14.359 16 11.53 16 8.03 16 3.61 12.406 0 7.984 0 3.563 0 0 3.61 0 8.031a7.88 7.88 0 0 0 5.172 7.422c.422.156.828-.125.828-.547v-1.25c-.219.094-.5.156-.75.156-1.031 0-1.64-.562-2.078-1.609-.172-.422-.36-.672-.719-.719-.187-.015-.25-.093-.25-.187 0-.188.313-.328.625-.328.453 0 .844.281 1.25.86.313.452.64.655 1.031.655s.641-.14 1-.5c.266-.265.47-.5.657-.656" />
-  </symbol>
-  <symbol id="chat-logo-qq" viewBox="0 0 24 25">
-    <path d="M6.79544 3.03531C8.05204 1.23874 10.0126 0.042174 12.7493 0.0424805C15.486 0.042787 17.4464 1.23932 18.7029 3.03575C19.9429 4.80872 20.478 7.13344 20.478 9.40764C20.478 9.54481 20.4745 9.74203 20.4711 9.90466L20.4666 10.1056L21.4578 12.5837C21.7412 13.3235 22.0251 14.1027 22.2345 14.7765C22.7325 16.3766 22.9107 17.5377 22.9255 18.3241C22.9328 18.7145 22.9003 19.0333 22.8345 19.2751C22.8021 19.3938 22.755 19.5194 22.6821 19.6296C22.6205 19.7226 22.4702 19.9091 22.2032 19.9414C21.9344 19.9739 21.713 19.8452 21.6002 19.7698C21.4647 19.6792 21.3338 19.5593 21.2156 19.4377C20.9767 19.1921 20.7243 18.871 20.5007 18.5654C20.4885 18.5488 20.4764 18.5322 20.4644 18.5156C20.1949 19.4871 19.6651 20.4984 18.8593 21.3764C19.2446 21.535 19.6304 21.7284 19.9335 21.9535C20.2212 22.1677 20.4027 22.4274 20.466 22.7125C20.5274 22.9887 20.4666 23.2386 20.3639 23.4124C20.2655 23.5785 20.1164 23.6694 20.023 23.7166C19.9188 23.7693 19.8041 23.8071 19.6949 23.8358C19.4753 23.8936 19.2031 23.9339 18.9091 23.9631C18.3165 24.022 17.5559 24.0434 16.7725 24.0422C15.2449 24.0398 13.5672 23.951 12.7528 23.8643C11.9383 23.9513 10.2605 24.0401 8.73288 24.0424C7.94939 24.0436 7.18876 24.0222 6.59608 23.9632C6.30207 23.9339 6.02982 23.8936 5.81012 23.8358C5.70089 23.8071 5.58628 23.7693 5.48207 23.7167C5.38879 23.6696 5.24052 23.5795 5.14207 23.4142C5.03786 23.2397 4.97592 22.9888 5.03753 22.7117C5.10123 22.4252 5.28375 22.1659 5.57249 21.9527C5.8763 21.7289 6.26103 21.5357 6.64501 21.3773C5.8388 20.499 5.30885 19.4873 5.0393 18.5154C5.02719 18.532 5.01503 18.5487 5.00282 18.5654C4.77918 18.8711 4.52676 19.1921 4.2879 19.4377C4.16971 19.5593 4.03884 19.6791 3.90345 19.7697C3.79082 19.8451 3.56935 19.9739 3.30055 19.9414L3.29911 19.9412C3.03518 19.9085 2.88493 19.7259 2.82169 19.6312C2.74791 19.5207 2.7002 19.3947 2.66748 19.2756C2.60087 19.0332 2.5681 18.714 2.57516 18.3237C2.58938 17.5372 2.76718 16.3763 3.26333 14.777C3.47269 14.1032 3.75615 13.3238 4.04036 12.5834L4.0431 12.5763L5.03119 10.1062C5.02991 10.0515 5.02831 9.98107 5.02672 9.9042C5.02336 9.74129 5.01996 9.5443 5.01996 9.40764C5.01996 7.13342 5.55527 4.80842 6.79544 3.03531Z" fill="black" />
-  </symbol>
+  <symbol id="chat-logo-github" viewBox="0 0 16 16"><path d="M6.766 11.328c-2.063-.25-3.516-1.734-3.516-3.656 0-.781.281-1.625.75-2.188-.203-.515-.172-1.609.063-2.062.625-.078 1.468.25 1.968.703.594-.187 1.219-.281 1.985-.281.765 0 1.39.094 1.953.265.484-.437 1.344-.765 1.969-.687.218.422.25 1.515.046 2.047.5.593.766 1.39.766 2.203 0 1.922-1.453 3.375-3.547 3.64.531.344.89 1.094.89 1.954v1.625c0 .468.391.734.86.547C13.781 14.359 16 11.53 16 8.03 16 3.61 12.406 0 7.984 0 3.563 0 0 3.61 0 8.031a7.88 7.88 0 0 0 5.172 7.422c.422.156.828-.125.828-.547v-1.25c-.219.094-.5.156-.75.156-1.031 0-1.64-.562-2.078-1.609-.172-.422-.36-.672-.719-.719-.187-.015-.25-.093-.25-.187 0-.188.313-.328.625-.328.453 0 .844.281 1.25.86.313.452.64.655 1.031.655s.641-.14 1-.5c.266-.265.47-.5.657-.656" /></symbol>
+  <symbol id="chat-logo-qq" viewBox="0 0 24 25"><path d="M6.8 3C8.1 1.2 10 0 12.7 0s4.7 1.2 6 3c1.2 1.8 1.8 4.1 1.8 6.4v.7l1 2.5c.3.7.6 1.5.8 2.2.5 1.6.7 2.8.7 3.5 0 .4 0 .7-.1 1-.1.2-.2.4-.4.5-.2.1-.4.1-.7 0-.2-.1-.4-.3-.6-.5-.3-.3-.6-.6-.8-.9-.3.9-.8 2-1.6 2.8.4.2.8.4 1.1.6.3.2.5.5.5.8.1.3 0 .5-.1.7-.1.2-.3.3-.4.3l-.3.1c-.2.1-.5.1-.8.1h-4.1c-.8.1-2.5.2-4 .2H6.6c-.3 0-.6 0-.8-.1l-.3-.1c-.1-.1-.3-.1-.4-.3-.1-.2-.2-.4-.1-.7.1-.3.2-.6.5-.8.3-.2.7-.4 1.1-.6-.8-.9-1.3-1.9-1.6-2.8l-.8.9-.4.3c-.1.1-.3.2-.6.2-.3 0-.4-.2-.5-.3-.1-.1-.1-.2-.2-.4-.1-.2-.1-.6-.1-1 0-.8.2-1.9.7-3.5.2-.7.5-1.5.8-2.2l1-2.5V9.4c0-2.3.5-4.6 1.8-6.4Z" fill="black" /></symbol>
 </svg>
 <div id="login" class="login" hidden>
   <form id="login-form" class="card login-card">
-    <div class="login-brand">
-      <div class="wordmark"><img class="mark" src="__JOULE_PNG__" alt="Joule" width="25" height="25" decoding="async">Joule</div>
-      <span class="env-badge">ADMIN</span>
-    </div>
-    <div class="login-title">
-      <h1>进入管理台</h1>
-      <p class="muted small">验证后下发 HttpOnly 安全会话票据（30 天有效），前端不留存明文口令。</p>
-    </div>
-    <div class="field">
-      <label for="login-token">管理口令（ADMIN_TOKEN）</label>
-      <input id="login-token" type="password" autocomplete="current-password" required>
-    </div>
+    <div class="login-brand"><div class="wordmark"><img class="mark" src="__JOULE_PNG__" alt="Joule" width="25" height="25" decoding="async">Joule</div><span class="env-badge">ADMIN</span></div>
+    <div class="login-title"><h1>进入管理台</h1><p class="muted small">验证后下发 HttpOnly 安全会话票据（30 天有效），前端不留存明文口令。</p></div>
+    <div class="field"><label for="login-token">管理口令（ADMIN_TOKEN）</label><input id="login-token" type="password" autocomplete="current-password" required></div>
     <button class="btn primary" type="submit">进入工作台</button>
     <div id="login-message" class="muted small"></div>
   </form>
 </div>
-
 <div id="app" hidden>
 <aside class="sidebar">
   <div class="brand-row">
     <div class="wordmark"><img class="mark" src="__JOULE_PNG__" alt="Joule" width="25" height="25" decoding="async">Joule</div>
-    <div class="brand-actions">
-      <button id="shortcuts-btn" class="env-badge theme-btn" type="button" aria-label="快捷键说明" title="快捷键 (?)">?</button>
-      <button id="admin-theme-toggle" class="env-badge theme-btn" type="button" aria-label="切换明暗主题">LIGHT</button>
-      <span class="env-badge">ADMIN</span>
-    </div>
+    <div class="brand-actions"><button id="shortcuts-btn" class="env-badge theme-btn" type="button" aria-label="快捷键说明" title="快捷键 (?)">?</button><button id="admin-theme-toggle" class="env-badge theme-btn" type="button" aria-label="切换明暗主题">LIGHT</button><span class="env-badge">ADMIN</span></div>
   </div>
   <nav aria-label="管理台导航">
-    <ui-button><button type="button" class="nav-btn" data-view="usage" aria-current="page">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3v18h18"/><path d="M7 14l4-4 4 3 5-6"/></svg>用量总览
-    </button></ui-button>
-    <ui-button><button type="button" class="nav-btn" data-view="executions"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5v14m0-10h9M5 17h13"/><circle cx="16" cy="9" r="2"/><circle cx="20" cy="17" r="2"/></svg>执行链路</button></ui-button>
-    <ui-button><button type="button" class="nav-btn" data-view="chat">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8Z"/></svg>会话对话
-    </button></ui-button>
+    <ui-button><button type="button" class="nav-btn" data-view="usage" aria-current="page"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3v18h18"/><path d="M7 14l4-4 4 3 5-6"/></svg>用量与请求</button></ui-button>
+    <ui-button><button type="button" class="nav-btn" data-view="chat"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8Z"/></svg>会话对话</button></ui-button>
     <div class="manage-nav-label">管理</div>
-    <ui-button><button type="button" class="nav-btn" data-view="models">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4"/><circle cx="12" cy="12" r="3"/></svg>模型与接入
-    </button></ui-button>
-    <ui-button><button type="button" class="nav-btn" data-view="memory">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v6c0 1.66 3.58 3 8 3s8-1.34 8-3V5"/><path d="M4 11v6c0 1.66 3.58 3 8 3s8-1.34 8-3v-6"/></svg>会话与记忆
-    </button></ui-button>
-    <ui-button><button type="button" class="nav-btn" data-view="operations">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>任务与事件
-    </button></ui-button>
-    <ui-button><button type="button" class="nav-btn" data-view="access">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/></svg>权限与运维
-    </button></ui-button>
-    <ui-button><button type="button" class="nav-btn" data-view="workspace">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>工作区
-    </button></ui-button>
+    <ui-button><button type="button" class="nav-btn" data-view="models"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4"/><circle cx="12" cy="12" r="3"/></svg>模型与接入</button></ui-button>
+    <ui-button><button type="button" class="nav-btn" data-view="memory"><svg viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v6c0 1.66 3.58 3 8 3s8-1.34 8-3V5"/><path d="M4 11v6c0 1.66 3.58 3 8 3s8-1.34 8-3v-6"/></svg>会话与记忆</button></ui-button>
+    <ui-button><button type="button" class="nav-btn" data-view="operations"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>任务与事件</button></ui-button>
+    <ui-button><button type="button" class="nav-btn" data-view="access"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/></svg>权限与运维</button></ui-button>
+    <ui-button><button type="button" class="nav-btn" data-view="workspace"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>工作区</button></ui-button>
   </nav>
   <div class="health-dock">
-    <div class="health-pills">
-      <span id="health" class="pill neutral">加载中</span>
-      <span id="health-qq" class="pill neutral">QQ 待检测</span>
-      <span id="health-model" class="pill neutral">模型待检测</span>
-      <button id="health-alerts" class="pill warn health-pill-btn" type="button" hidden>0 条告警</button>
-    </div>
+    <div class="health-pills"><span id="health" class="pill neutral">加载中</span><span id="health-qq" class="pill neutral">QQ 待检测</span><span id="health-model" class="pill neutral">模型待检测</span><button id="health-alerts" class="pill warn health-pill-btn" type="button" hidden>0 条告警</button></div>
     <div id="health-components" class="health-components" hidden></div>
     <div id="commit" class="mono muted small"></div>
-    <div class="health-foot">
-      <div id="refreshed" class="muted small"></div>
-      <button id="logout" class="btn compact" type="button">登出</button>
-    </div>
+    <div class="health-foot"><div id="refreshed" class="muted small"></div><button id="logout" class="btn compact" type="button">登出</button></div>
   </div>
 </aside>
-
 <main>
 <div id="status" class="status-line" role="status" hidden></div>
-
 <section id="view-requests">
   <div class="console-head">
-    <div class="head-title"><h1 id="requests-heading">用量总览</h1><p id="requests-subtitle" class="muted small">按时间、会话和模型汇总用量与缓存效率</p></div>
+    <div class="head-title"><h1 id="requests-heading">用量与请求</h1><p id="requests-subtitle" class="muted small">按时间、会话和模型汇总用量与请求明细</p></div>
     <div class="row"><label class="field"><select id="req-range" aria-label="时间范围"><option value="24">最近 24 小时</option><option value="168">最近 7 天</option><option value="720">最近 30 天</option></select></label><button id="req-refresh" class="btn" type="button">刷新数据</button></div>
   </div>
   <div class="filters">
@@ -146,7 +61,7 @@
   <div id="usage-summary">
     <div class="metrics">
       <div><div class="metric-label">模型请求</div><div id="metric-requests" class="metric-value">—</div><div id="metric-failures" class="metric-note">等待数据</div></div>
-      <div><div class="metric-label">输入 token</div><div id="metric-input" class="metric-value">—</div><div id="metric-input-note" class="metric-note">包含缓存读取与写入</div></div>
+      <div><div class="metric-label">输入 token</div><div id="metric-input" class="metric-value">—</div><div class="metric-note">包含缓存读取与写入</div></div>
       <div><div class="metric-label">输出 token</div><div id="metric-output" class="metric-value">—</div><div id="metric-output-note" class="metric-note">包含模型推理用量</div></div>
       <div><div class="metric-label">缓存命中率</div><div id="metric-cache" class="metric-value">—</div><div id="metric-cache-note" class="metric-note">缓存读取 / 总输入</div></div>
       <div><div class="metric-label">预估费用</div><div id="metric-cost" class="metric-value">—</div><div id="metric-cost-note" class="metric-note">已定价模型汇总</div></div>
@@ -157,22 +72,12 @@
       <div class="model-panel"><div class="panel-title"><h2>模型用量分布</h2><span class="small muted">输入 + 输出</span></div><div id="model-breakdown"></div></div>
     </div>
   </div>
-  <div class="row"><button id="usage-executions" class="btn" type="button">查看匹配的执行链路</button><span id="request-state" class="small muted" role="status"></span></div>
+  <section class="card">
+    <div class="section-head"><h2 class="h2">最近请求记录</h2><ui-toggle id="req-errors-only"><button type="button" class="btn compact">仅看异常</button></ui-toggle><div class="grow"></div><span id="request-state" class="small muted" role="status"></span></div>
+    <div class="scroll"><table class="wide console-table"><thead><tr><th>时间</th><th>会话 / 用途</th><th>模型</th><th>状态</th><th>输入 / 输出</th><th>耗时</th><th></th></tr></thead><tbody id="requests-list"></tbody></table></div>
+    <div class="pager"><span id="req-page-meta" class="muted small"></span><div class="row"><button id="req-prev" type="button" class="btn compact" disabled>上一页</button><button id="req-next" type="button" class="btn compact" disabled>下一页</button></div></div>
+  </section>
   <p id="request-retention" class="retention-note">请求元数据最多保留 30 天，上下文详情最多 7 天；达到容量上限会提前清理。</p>
-</section>
-
-<section id="view-executions" hidden>
-  <div class="console-head"><div class="head-title"><h1>执行链路</h1><p class="muted small">主子 agent、模型与工具的调用明细。历史记录按已采集的回合展示。</p></div></div>
-  <form id="execution-filters" class="filters">
-    <label>搜索<input id="execution-search" type="search" maxlength="150" placeholder="会话、模型、工具或请求 ID"></label>
-    <label>时间<select id="execution-range"><option value="24">近 24 小时</option><option value="168">近 7 天</option><option value="720">近 30 天</option></select></label>
-    <label>结果<select id="execution-outcome"><option value="">全部结果</option><option value="error">含异常</option><option value="running">有调用进行中</option><option value="done">已记录操作均完成</option></select></label>
-    <button type="submit" class="btn">查询</button>
-  </form>
-  <div id="execution-scope" class="execution-scope" hidden><span id="execution-scope-label"></span><button id="execution-scope-clear" type="button" class="btn compact">清除限定条件</button></div>
-  <div class="execution-layout"><section class="card"><div class="section-head"><h2 class="h2">执行记录</h2></div>
-    <div id="execution-list" aria-live="polite"></div><div class="pager"><button id="execution-prev" type="button" class="btn compact" disabled>上一页</button><button id="execution-next" type="button" class="btn compact" disabled>下一页</button></div>
-  </section><section class="card execution-inspector" aria-label="选中执行"><div id="execution-detail" aria-live="polite"></div></section></div>
 </section>
 <section id="view-chat" hidden>
   <div class="chat-layout">
@@ -190,677 +95,231 @@
           <ui-collapsible-trigger><button id="chat-tools-toggle" class="btn compact chat-mobile-toggle" type="button">会话工具</button></ui-collapsible-trigger>
           <ui-collapsible-panel keep-mounted hidden>
             <div id="chat-tools" class="chat-tools">
-              <ui-toggle id="chat-inspector-toggle"><button id="chat-inspector-ctx" class="btn compact ghost" type="button" aria-controls="chat-inspector">上下文</button></ui-toggle>
               <button id="chat-parent" class="btn compact ghost" type="button" hidden>返回父会话</button>
               <button id="chat-older" class="btn compact ghost" type="button" hidden>更早记录</button>
-              <button id="chat-reload" class="chat-icon-btn" type="button" title="刷新会话" aria-label="刷新会话">
-                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
-              </button>
+              <button id="chat-stop" class="btn compact danger" type="button" hidden>停止回合</button>
+              <button id="chat-reload" class="chat-icon-btn" type="button" title="刷新会话" aria-label="刷新会话"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button>
               <ui-menu class="chat-more" id="chat-actions" container="#view-chat" modal="false" pending-announcement="正在处理会话操作">
-                <ui-menu-trigger><button class="chat-icon-btn" type="button" title="更多操作" aria-label="更多操作">
-                  <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.5" fill="currentColor" stroke="none"/></svg>
-                </button></ui-menu-trigger>
-                <ui-menu-content id="chat-actions-content" class="chat-more-panel" side="bottom" align="end" side-offset="6" keep-mounted hidden>
-                  <ui-menu-item value="executions">查看执行链路</ui-menu-item>
-                </ui-menu-content>
+                <ui-menu-trigger><button class="chat-icon-btn" type="button" title="更多操作" aria-label="更多操作"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.5" fill="currentColor" stroke="none"/></svg></button></ui-menu-trigger>
+                <ui-menu-content id="chat-actions-content" class="chat-more-panel" side="bottom" align="end" side-offset="6" keep-mounted hidden></ui-menu-content>
               </ui-menu>
             </div>
           </ui-collapsible-panel>
         </ui-collapsible>
-        <template id="chat-thread-actions">
-          <ui-menu-group>
-            <ui-menu-item value="history">归档历史</ui-menu-item>
-            <ui-menu-separator></ui-menu-separator>
-            <ui-menu-item value="compact">压缩上下文</ui-menu-item>
-            <ui-menu-item value="reset" destructive data-agent-confirm>归档重置</ui-menu-item>
-          </ui-menu-group>
-        </template>
+        <template id="chat-thread-actions"><ui-menu-group><ui-menu-item value="history">归档历史</ui-menu-item><ui-menu-separator></ui-menu-separator><ui-menu-item value="compact">压缩上下文</ui-menu-item><ui-menu-item value="reset" destructive data-agent-confirm>归档重置</ui-menu-item></ui-menu-group></template>
       </header>
       <div id="chat-messages" class="chat-messages" role="log" aria-live="polite" aria-relevant="additions"></div>
       <div id="chat-state" role="status"></div>
-      <form id="chat-form" class="chat-composer">
-        <div class="composer-box">
-          <label for="chat-input" class="sr-only">发给当前会话</label>
-          <textarea id="chat-input" maxlength="16000" placeholder="输入消息，继续这段对话…" required></textarea>
-          <div class="composer-footer"><small>Ctrl / ⌘ + Enter 发送 · 最近 100 条消息</small><button id="chat-send" class="btn primary" type="submit">发送消息</button></div>
-        </div>
-      </form>
+      <form id="chat-form" class="chat-composer"><div class="composer-box"><label for="chat-input" class="sr-only">发给当前会话</label><textarea id="chat-input" maxlength="16000" placeholder="输入消息，继续这段对话…" required></textarea><div class="composer-footer"><small>Ctrl / ⌘ + Enter 发送 · 最近 100 条消息</small><button id="chat-send" class="btn primary" type="submit">发送消息</button></div></div></form>
     </section>
-    <aside id="chat-inspector" class="chat-inspector" hidden aria-labelledby="chat-inspector-title">
-      <div class="inspector-head">
-        <strong id="chat-inspector-title">上下文趋势</strong>
-        <button id="chat-inspector-close" class="btn compact" type="button">收起</button>
-      </div>
-      <div class="inspector-body">
-        <section id="context-monitor" class="context-monitor" aria-label="当前 agent 上下文">
-          <div class="context-monitor-header"><span id="context-monitor-note" class="small muted">查看当前 agent 的逐次请求变化</span></div>
-          <div id="context-monitor-body">
-            <div id="context-monitor-chart" class="context-monitor-chart"></div>
-            <div id="context-monitor-selection" class="context-monitor-selection" aria-live="polite"></div>
-            <div class="context-monitor-footer"><span class="small muted">按请求顺序 · 虚线为窗口</span><div class="row"><button id="context-monitor-newer" class="btn compact" type="button" disabled>较新</button><button id="context-monitor-older" class="btn compact" type="button" disabled>更早</button><button id="context-monitor-refresh" class="btn compact" type="button">刷新</button></div></div>
-          </div>
-        </section>
-      </div>
-    </aside>
   </div>
 </section>
-
 <div id="view-manage" hidden>
-
   <ui-tabs class="manage-page" data-management="models" activation="manual" default-value="models-core" hidden>
-  <div class="console-head manage-head">
-    <div class="head-title"><h1>模型与接入</h1><p class="muted small">模型、账号、MCP 服务、个人设备与 QQ 响应设置。</p></div>
-    <ui-tabs-list class="subtabs" aria-label="模型与接入">
-      <ui-tabs-tab value="models-core"><button class="subtab" type="button">模型与账号</button></ui-tabs-tab>
-      <ui-tabs-tab value="models-mcp"><button class="subtab" type="button">MCP 服务</button></ui-tabs-tab>
-      <ui-tabs-tab value="models-cua"><button class="subtab" type="button">Cua 设备</button></ui-tabs-tab>
-      <ui-tabs-tab value="models-qq"><button class="subtab" type="button">QQ 响应与状态</button></ui-tabs-tab>
-    </ui-tabs-list>
-  </div>
-  <ui-tabs-panel value="models-core" keep-mounted>
-  <section class="card" id="model-section">
-    <div class="section-head"><h2 class="h2">模型与账号</h2><span class="muted small">存在 Registry 设置里，切换后各会话下一回合生效，不用重新部署</span></div>
-    <div class="pair split-pair">
-      <div class="stack">
-        <div class="row kv-inline"><span class="muted small">当前生效</span><span id="m-current" class="mono">-</span></div>
-        <div class="field"><label for="m-model">模型</label><select id="m-model"></select></div>
-        <div class="field"><label for="m-effort">推理强度</label>
-          <select id="m-effort"><option value="">模型默认</option><option value="low">low</option><option value="medium">medium</option><option value="high">high</option><option value="xhigh">xhigh</option></select>
+    <div class="console-head manage-head"><div class="head-title"><h1>模型与接入</h1><p class="muted small">模型、账号、MCP 服务、设备与 QQ 响应设置。</p></div>
+      <ui-tabs-list class="subtabs" aria-label="模型与接入"><ui-tabs-tab value="models-core"><button class="subtab" type="button">模型与账号</button></ui-tabs-tab><ui-tabs-tab value="models-mcp"><button class="subtab" type="button">MCP 服务</button></ui-tabs-tab><ui-tabs-tab value="models-cua"><button class="subtab" type="button">Cua 设备</button></ui-tabs-tab><ui-tabs-tab value="models-qq"><button class="subtab" type="button">QQ 响应与状态</button></ui-tabs-tab></ui-tabs-list>
+    </div>
+    <ui-tabs-panel value="models-core" keep-mounted>
+      <section class="card" id="model-section"><div class="section-head"><h2 class="h2">模型与账号</h2><span class="muted small">存在 Registry，切换后下一回合生效</span></div>
+        <div class="pair split-pair">
+          <div class="stack">
+            <div class="row kv-inline"><span class="muted small">当前生效</span><span id="m-current" class="mono">-</span></div>
+            <div class="field"><label for="m-model">模型</label><select id="m-model"></select></div>
+            <div class="field"><label for="m-effort">推理强度</label><select id="m-effort"><option value="">模型默认</option><option value="low">low</option><option value="medium">medium</option><option value="high">high</option><option value="xhigh">xhigh</option></select></div>
+            <div class="field"><label for="m-sub-model">子任务默认模型</label><select id="m-sub-model"></select></div>
+            <div class="field"><label for="m-sub-effort">子任务推理强度</label><select id="m-sub-effort"><option value="">模型默认</option><option value="low">low</option><option value="medium">medium</option><option value="high">high</option><option value="xhigh">xhigh</option></select></div>
+            <div class="field"><label for="m-bg-model">后台模型</label><select id="m-bg-model"></select></div>
+            <div class="field"><label for="m-bg-effort">后台推理强度</label><select id="m-bg-effort"><option value="">默认 low</option><option value="low">low</option><option value="medium">medium</option><option value="high">high</option><option value="xhigh">xhigh</option></select></div>
+            <div class="row"><button id="m-save" class="btn primary" type="button">切换</button><button id="m-sub-reset" class="btn" type="button" hidden>恢复跟随主模型</button><button id="m-bg-reset" class="btn" type="button" hidden>恢复后台默认</button></div>
+          </div>
+          <div class="stack">
+            <div class="row"><strong>Codex 原生登录</strong><span id="codex-status" class="pill neutral">-</span></div>
+            <div id="codex-account" class="muted small"></div><select id="codex-accounts" aria-label="ChatGPT 账号"></select>
+            <div class="row"><button id="codex-select" class="btn" type="button">使用所选账号</button><button id="codex-start" class="btn primary" type="button">授权所选账号</button><button id="codex-logout" class="btn danger" type="button" hidden>登出</button><button id="codex-refresh" class="btn" type="button">刷新状态</button><button id="codex-catalog" class="btn" type="button">刷新模型列表</button></div>
+            <div id="codex-pending" class="stack pending-box" hidden><a class="btn" href="/admin/model/oauth/codex/helper.mjs" download="chatgpt-login.mjs">下载授权助手</a><input id="codex-command" type="text" readonly aria-label="运行命令"><div class="link-box"><input id="codex-ticket" type="text" readonly aria-label="配对码"><button id="codex-copy" class="btn" type="button">复制配对码</button></div></div>
+          </div>
         </div>
-        <div class="field"><label for="m-sub-model">子任务默认模型</label><select id="m-sub-model"></select></div>
-        <div class="field"><label for="m-sub-effort">子任务推理强度</label>
-          <select id="m-sub-effort"><option value="">模型默认</option><option value="low">low</option><option value="medium">medium</option><option value="high">high</option><option value="xhigh">xhigh</option></select>
-        </div>
-        <div class="field"><label for="m-bg-model">记忆与整理后台模型</label><select id="m-bg-model"></select></div>
-        <div class="field"><label for="m-bg-effort">后台推理强度</label>
-          <select id="m-bg-effort"><option value="">默认 low</option><option value="low">low</option><option value="medium">medium</option><option value="high">high</option><option value="xhigh">xhigh</option></select>
-        </div>
-        <div class="row"><button id="m-save" class="btn primary" type="button">切换</button><button id="m-sub-reset" class="btn" type="button" hidden>恢复跟随主模型</button><button id="m-bg-reset" class="btn" type="button" hidden>恢复后台默认跟随</button></div>
-      </div>
-      <div class="stack">
-        <div class="row"><strong>Codex 原生登录</strong><span id="codex-status" class="pill neutral">-</span></div>
-        <div id="codex-account" class="muted small"></div>
-        <select id="codex-accounts" aria-label="ChatGPT 账号"></select>
-        <div class="row">
-          <button id="codex-select" class="btn" type="button">使用所选账号</button>
-          <button id="codex-start" class="btn primary" type="button">授权所选账号</button>
-          <button id="codex-logout" class="btn danger" type="button" hidden>登出当前账号</button>
-          <button id="codex-refresh" class="btn" type="button">刷新状态</button>
-          <button id="codex-catalog" class="btn" type="button">刷新模型列表</button>
-        </div>
-        <div id="codex-pending" class="stack pending-box" hidden>
-          <div class="muted small">1. 下载授权助手，在下载目录打开终端并运行下方命令（需要 Node.js 24+，端口 1455 空闲）。</div>
-          <a class="btn" href="/admin/model/oauth/codex/helper.mjs" download="chatgpt-login.mjs">下载授权助手</a>
-          <input id="codex-command" type="text" readonly aria-label="运行命令">
-          <div class="muted small">2. 向助手粘贴配对码，在自动打开的 ChatGPT 页面授权（10 分钟内有效）。</div>
-          <div class="link-box"><input id="codex-ticket" type="text" readonly aria-label="配对码"><button id="codex-copy" class="btn" type="button">复制配对码</button></div>
-          <div class="muted small">3. 助手完成后自动退出，点击“刷新状态”。</div>
-        </div>
-        <div class="note">凭据加密保存在云端，到期自动续期；DeepSeek 和 GPT 共用此账号的生图能力。<a href="https://chatgpt.com/settings/usage" target="_blank" rel="noopener noreferrer">查看 ChatGPT 用量与授权额度</a></div>
-      </div>
-    </div>
-  </section>
-  </ui-tabs-panel>
-
-  <ui-tabs-panel value="models-mcp" keep-mounted>
-  <section class="card" id="mcp-section">
-    <div class="section-head"><h2 class="h2">MCP 服务与云端账户</h2><span class="muted small">运行时接入，无需重新部署</span></div>
-    <div class="stack">
-      <div id="mcp-list" class="stack flat-stack"></div>
-      <details id="cloudflare-editor" class="source form-disclosure">
-        <summary>Cloudflare 账户管理</summary>
-        <div class="row"><button id="cloudflare-login" type="button" class="btn" hidden>授权 Cloudflare</button><span id="cloudflare-state" class="muted small" role="status"></span></div>
-        <div id="cloudflare-changes" class="stack flat-stack" hidden></div>
-        <button id="cloudflare-reload" class="btn" type="button">刷新授权与操作申请</button>
-      </details>
-      <details id="mcp-server-editor" class="source form-disclosure">
-        <summary>+ 接入或管理远程 MCP 服务</summary>
-        <p class="muted small">1. 保存连接 → 2. 填写凭据或 OAuth 登录 → 3. 检测工具 → 4. 启用。</p>
-        <div class="row"><select id="mcp-server-select" aria-label="选择 MCP 服务"><option value="">新增服务</option></select><button id="mcp-server-reload" type="button" class="btn">刷新服务</button></div>
-        <div class="pair"><div class="field"><label for="mcp-server-id">服务名称</label><input id="mcp-server-id" type="text" placeholder="github" autocomplete="off"></div>
-          <div id="mcp-server-url-field" class="field"><label for="mcp-server-url">HTTPS MCP 地址</label><input id="mcp-server-url" type="url" placeholder="https://api.githubcopilot.com/mcp/" autocomplete="off"></div></div>
-        <div class="row"><div class="field"><label for="mcp-server-auth">认证方式</label><select id="mcp-server-auth"><option value="none">无认证</option><option value="token">Token / 认证头</option><option value="reverse-websocket">反向 WebSocket（地址自动生成）</option><option value="oauth">OAuth 登录</option></select></div>
-          <div id="mcp-server-scope-field" class="field"><label for="mcp-server-scope">OAuth scope（可选）</label><input id="mcp-server-scope" type="text" placeholder="由服务提供方指定，可留空"></div></div>
-        <div class="row"><button id="mcp-server-save" type="button" class="btn primary">保存连接</button><button id="mcp-server-login" type="button" class="btn">获取登录链接</button></div>
-        <p id="mcp-server-resave-hint" class="muted small" hidden>重新保存已有连接会清除其旧凭据和工具选择。仅更新凭据时使用下方按钮。</p>
-        <div id="mcp-server-credential" hidden><div class="pair"><div class="field"><label for="mcp-secret-header">认证头名称</label><input id="mcp-secret-header" type="text" value="Authorization" autocomplete="off"></div>
-          <div class="field"><label for="mcp-secret-value">Token 或认证头值</label><input id="mcp-secret-value" type="password" autocomplete="new-password" placeholder="Authorization 可直接填写 Token"></div></div>
-          <button id="mcp-secret-save" type="button" class="btn">保存凭据并检测</button><p class="muted small">凭据加密保存，不回显、不进入 agent 上下文。</p></div>
-        <div class="row"><button id="mcp-server-probe" type="button" class="btn">检测连接与工具</button><button id="mcp-server-enable" type="button" class="btn">启用选中工具</button>
-          <button id="mcp-server-disable" type="button" class="btn">停用</button><button id="mcp-server-remove" type="button" class="btn danger">移除服务</button></div>
-        <p id="mcp-server-state" class="muted small" role="status">进入本页后加载服务。</p>
-        <div id="mcp-server-tools" class="stack flat-stack"></div>
-        <div class="field"><label for="mcp-server-resources">允许读取的资源 URI 前缀，每行一个；留空不开放资源</label><textarea id="mcp-server-resources" rows="2" class="short-area"></textarea></div>
-      </details>
-      <div id="mcp-link" class="link-box" hidden><input id="mcp-link-url" type="text" readonly aria-label="一次性登录链接"><button id="mcp-link-copy" class="btn" type="button">复制</button></div>
-      <div class="note">登录链接 10 分钟内有效、只能打开一次，请私下交给 owner；页面只显示结果分类，不回显 token。</div>
-    </div>
-  </section>
-  <section class="card" id="mcp-access-section">
-    <div class="section-head"><h2 class="h2">MCP 会话授权与逐次审批</h2><span class="muted small">默认仅 owner 私聊可用；普通私聊与群需明确授权</span></div>
-    <div class="stack">
-      <div class="row">
-        <label for="mcp-access-thread">线程</label><select id="mcp-access-thread"><option value="owner">owner</option></select>
-        <label for="mcp-access-server">服务</label><select id="mcp-access-server"></select>
-        <button type="button" class="btn" id="mcp-access-threads">刷新线程</button>
-        <button type="button" class="btn" id="mcp-access-refresh">刷新授权与审批</button>
-      </div>
-      <div class="approval-panel">
-        <div class="row"><h3 class="sub-h3">调用审批</h3><label><input type="checkbox" id="mcp-approvals-pending" checked>只看待审批</label><span class="muted small">批准仅执行固定参数一次；结果显示在本面板</span></div>
-        <div id="mcp-approvals-list" class="stack flat-stack"><div class="muted">正在加载审批…</div></div>
-        <div id="mcp-approval-result" class="source" hidden></div>
-      </div>
-      <div id="mcp-access-note" class="muted small">owner 私聊默认可使用所有已启用 MCP 服务；如需为群聊或其他私聊配置授权，请在上方「线程」下拉框切换目标会话。</div>
-      <div id="mcp-access-editor" class="stack flat-stack" hidden>
-        <div class="field"><label>明确允许的工具（未勾选即禁止）</label><div id="mcp-access-tools" class="row"></div></div>
-        <div class="pair">
-          <div class="field grow"><label for="mcp-access-actors">允许成员，每行一个 QQ；* 表示全部成员</label><textarea id="mcp-access-actors" rows="3" class="mid-area" placeholder="10000003"></textarea></div>
-          <div class="field grow"><label for="mcp-access-resources">允许资源前缀，每行一个；留空即不开放资源</label><textarea id="mcp-access-resources" rows="3" class="mid-area" placeholder="notion://docs/"></textarea></div>
-        </div>
-        <div class="row">
-          <label for="mcp-access-tool-approval">成员执行非只读工具</label>
-          <select id="mcp-access-tool-approval"><option value="none">已授权工具免重复确认（默认）</option><option value="required">非只读工具每次审批</option></select>
-        </div>
-        <div id="mcp-access-environment-fields" hidden>
-          <div class="field"><label for="mcp-access-environments">允许的环境 ID，每行一个；留空禁止环境工具</label><textarea id="mcp-access-environments" rows="3" class="mid-area" placeholder="group852"></textarea></div>
-          <label for="mcp-access-environment-approval">成员执行环境操作</label><select id="mcp-access-environment-approval"><option value="none">授权范围内直接执行（默认）</option><option value="required">每次审批</option></select>
-          <p class="note">环境 ID 由 runner 配置；只开放上方勾选的操作。环境操作遵循本项独立审批设置。</p>
-        </div>
-        <div class="row">
-          <label for="mcp-access-expires">授权到期（留空长期有效）</label><input id="mcp-access-expires" type="datetime-local">
-          <span id="mcp-access-revision" class="mono muted small">revision=none</span>
-          <button type="button" id="mcp-access-save" class="btn primary">保存明确授权</button>
-          <button type="button" id="mcp-access-revoke" class="btn danger">撤销本服务授权</button>
-        </div>
-        <p class="note">已勾选的非只读工具与环境操作在有效授权范围内默认免重复确认，也可按需切换为每次审批；更改授权会使该服务未执行的旧审批失效。</p>
-      </div>
-    </div>
-  </section>
-  </ui-tabs-panel>
-
-  <ui-tabs-panel value="models-cua" keep-mounted>
-  <section class="card" id="cua-grants-section">
-    <div class="section-head">
-      <div class="stack flat-stack" style="gap:4px">
-        <h2 class="h2">Cua 设备与会话授权</h2>
-        <span class="muted small">主人默认可使用全部设备；在设备卡中分配会话；Android 通过 ARC（Cloudflare Tunnel / E2E Tunnel）直连，主人免审、非主人会话敏感操作逐次审批</span>
-      </div>
-      <div class="row">
-        <button type="button" class="btn" id="cua-grant-reload">刷新设备与分配</button>
-        <button type="button" class="btn primary" id="cua-pair-add" disabled>+ 添加桌面设备</button>
-        <button type="button" class="btn" id="cua-android-add">+ 添加 Android 设备</button>
-      </div>
-    </div>
-    <div class="stack">
-      <div id="cua-android-panel" class="cua-setup-card stack" hidden></div>
-      <form id="cua-setup-form" class="cua-setup-card stack" hidden>
-        <p class="muted small">首次启用后，Joule 将在 VPS 桥连接时检测并启用设备目录、Shell、后台任务、文件写入和桌面工具。</p>
-        <div class="row"><label for="cua-setup-token">VPS 桥令牌</label><input id="cua-setup-token" type="password" required minlength="32" maxlength="256" autocomplete="new-password" spellcheck="false">
-          <button id="cua-setup-enable" type="submit" class="btn primary">启用 Cua</button></div>
-      </form>
-      <div id="cua-relay-card" class="cua-relay-card">
-        <div class="row">
-          <span id="cua-relay-pill" class="pill neutral">正在检测 VPS Relay…</span>
-          <span id="cua-bridge-url" class="mono muted small" hidden></span>
-          <button type="button" class="btn compact" id="cua-bridge-copy" hidden>复制地址</button>
-        </div>
-        <div id="cua-relay-tools" class="row" hidden></div>
-        <div class="cua-kpi-grid">
-          <div class="cua-kpi"><span class="muted small">在线设备</span><strong id="cua-stat-online">0 / 0</strong></div>
-          <div class="cua-kpi"><span class="muted small">待接入</span><strong id="cua-stat-pending">0</strong></div>
-          <div class="cua-kpi"><span class="muted small">已生效授权</span><strong id="cua-stat-grants">0</strong></div>
-          <div class="cua-kpi"><span class="muted small">可分配会话</span><strong id="cua-stat-threads">0</strong></div>
-        </div>
-        <p class="muted small cua-status-note" id="cua-grant-status" role="status"></p>
-      </div>
-      <div id="cua-toolbar" class="cua-toolbar">
-        <div id="cua-filter-tabs" class="row"></div>
-        <div class="grow"></div>
-        <input id="cua-search" type="search" class="search-sm" placeholder="搜索设备名称、Space ID、系统或会话…">
-      </div>
-      <div id="cua-grant-devices" class="cua-device-grid"></div>
-    </div>
-  </section>
-  </ui-tabs-panel>
-
-  <ui-tabs-panel value="models-qq" keep-mounted>
-  <section class="card" id="settings-section">
-    <div class="section-head"><h2 class="h2">QQ 响应与抽取设置</h2><span class="muted small">存在 Registry DO，保存后立即推送到 Bridge</span></div>
-    <div class="stack">
-      <div class="grid-fields">
-        <div class="field"><label for="s-trigger">群里触发方式</label>
-          <select id="s-trigger"><option value="mention_or_reply">@机器人 或 回复它</option><option value="mention_only">只 @机器人</option><option value="off">群里不响应</option></select>
-        </div>
-        <div class="field"><label for="s-reply-guard">防漏发回复兜底</label>
-          <select id="s-reply-guard"><option value="on">开启（漏调 send_message 时追问一次）</option><option value="off">关闭</option></select>
-        </div>
-        <div class="field"><label for="s-groups">允许的群（逗号分隔）</label><input id="s-groups" type="text" inputmode="numeric"></div>
-        <div class="field"><label for="s-users">允许私聊的用户（逗号分隔）</label><input id="s-users" type="text" inputmode="numeric"></div>
-        <div class="field"><label for="s-extract">开启回合后记忆抽取的命名空间</label><input id="s-extract" type="text"></div>
-      </div>
-      <div id="s-defaults" class="muted small"></div>
-      <div class="row"><button id="s-save" class="btn primary" type="button">保存</button><span id="s-meta" class="muted small"></span></div>
-      <div id="s-secrets" class="note"></div>
-    </div>
-  </section>
-
-  <section class="cards" id="overview-cards">
-    <div class="card"><div class="muted small">NapCat</div><div id="card-napcat" class="big">-</div><div id="card-napcat-sub" class="muted small"></div></div>
-    <div class="card"><div class="muted small">模型</div><div id="card-model" class="big">-</div><div id="card-model-sub" class="muted small"></div></div>
-    <div class="card"><div class="muted small">会话与日程</div><div id="card-threads" class="big">-</div><div id="card-threads-sub" class="muted small"></div><div id="card-threads-extra" class="muted small"></div></div>
-    <div class="card"><div class="muted small">发送规则</div><div id="card-rules" class="big">-</div><div id="card-rules-list" class="small"></div></div>
-  </section>
-  </ui-tabs-panel>
-  </ui-tabs>
-
-  <ui-tabs class="manage-page" data-management="memory" activation="manual" default-value="memory-entries" hidden>
-  <div class="console-head manage-head">
-    <div class="head-title"><h1>会话与记忆</h1><p class="muted small">会话状态、人格、长期记忆与技能。</p></div>
-    <ui-tabs-list class="subtabs" aria-label="会话与记忆">
-      <ui-tabs-tab value="memory-entries"><button class="subtab" type="button">长期记忆</button></ui-tabs-tab>
-      <ui-tabs-tab value="memory-threads"><button class="subtab" type="button">活跃会话</button></ui-tabs-tab>
-      <ui-tabs-tab value="memory-skills"><button class="subtab" type="button">技能目录</button></ui-tabs-tab>
-      <ui-tabs-tab value="memory-persona"><button class="subtab" type="button">全局人格</button></ui-tabs-tab>
-    </ui-tabs-list>
-  </div>
-  <ui-tabs-panel value="memory-entries" keep-mounted>
-  <section class="card" id="memory-section">
-    <div class="section-head">
-      <h2 id="mem-title" class="h2">长期记忆</h2>
-      <span id="mem-meta" class="muted small"></span>
-      <div class="grow"></div>
-      <label for="mem-ns">会话范围</label><select id="mem-ns"></select>
-      <label for="mem-q">搜索</label><input id="mem-q" type="search" placeholder="关键词或 #id" class="search-sm">
-    </div>
-    <div class="memory-toolbar" aria-label="记忆筛选">
-      <label>状态 <select id="mem-status"><option value="active">活跃</option><option value="all">全部状态</option><option value="superseded">已替代</option><option value="retired">已归档</option><option value="forgotten">已遗忘</option></select></label>
-      <label>类型 <select id="mem-kind"><option value="">全部类型</option><option value="fact">事实</option><option value="preference">偏好</option><option value="rule">要求</option><option value="commitment">承诺 / 待办</option><option value="episode">经历</option></select></label>
-      <div class="grow"></div>
-      <button id="mem-consolidate" class="btn" type="button">整理与合成画像</button>
-      <button id="mem-refresh" class="btn" type="button">刷新</button>
-      <button id="mem-add" class="btn primary" type="button">新增记忆</button>
-    </div>
-    <details id="profile-disclosure" class="memory-profile">
-      <summary class="memory-profile-summary">
-        <strong>会话画像</strong>
-        <span id="profile-meta" class="muted small"></span>
-        <span id="profile-preview" class="profile-preview muted small"></span>
-        <div class="grow"></div>
-        <button id="profile-toggle" class="btn compact" type="button">编辑画像</button>
-        <button id="profile-save" class="btn primary compact" type="button" hidden>保存画像</button>
-      </summary>
-      <div class="memory-profile-body">
-        <div id="profile-text" class="profile-text muted"></div>
-        <textarea id="profile-edit" hidden aria-label="编辑画像"></textarea>
-      </div>
-    </details>
-    <div class="memory-entries" aria-live="polite">
-      <table><thead><tr><th>#</th><th>类型</th><th>内容</th><th>来源 / 状态</th><th></th></tr></thead><tbody id="memories"></tbody></table>
-    </div>
-    <div class="memory-pagination pager"><span id="mem-page" class="muted small" aria-live="polite"></span><div class="row"><button id="mem-prev" class="btn" type="button">上一页</button><button id="mem-next" class="btn" type="button">下一页</button></div></div>
-  </section>
-  </ui-tabs-panel>
-
-  <ui-tabs-panel value="memory-threads" keep-mounted>
-  <section class="card" id="threads-section">
-    <div class="section-head"><h2 class="h2">活跃会话</h2><span class="muted small">每个会话键一个 Thread DO</span></div>
-    <div class="scroll"><table class="wide"><thead><tr><th>线程</th><th>状态</th><th>入站 排队 / 完成 / 失败</th><th>出站</th><th>记忆</th><th>子 agent</th><th>最近发送</th><th></th></tr></thead><tbody id="threads"></tbody></table></div>
-  </section>
-  </ui-tabs-panel>
-
-  <ui-tabs-panel value="memory-skills" keep-mounted>
-  <section class="card" id="skills-section">
-    <div class="section-head"><h2 class="h2">技能目录</h2><span class="muted small">启用的技能只以名称与描述进入各会话提示，正文按 read_skill 加载</span></div>
-    <div class="scroll"><table class="wide"><thead><tr><th>名称</th><th>描述</th><th>附件</th><th>状态</th><th></th></tr></thead><tbody id="skills"></tbody></table></div>
-    <div class="stack">
-      <details id="skill-editor" class="source form-disclosure">
-        <summary>+ 新建 / 编辑 SKILL.md</summary>
-        <div class="stack flat-stack">
-          <div class="field"><label for="skill-md">SKILL.md（开头的 frontmatter 需要 name 与 description）</label><textarea id="skill-md" class="mono" spellcheck="false"></textarea></div>
-          <div class="row"><button id="skill-save" class="btn primary" type="button">保存技能</button><button id="skill-new" class="btn" type="button">清空</button><span id="skill-meta" class="muted small"></span></div>
-          <div class="note">保存按 frontmatter 的 name 新建或覆盖；覆盖时保留启用状态与已有附件。</div>
-        </div>
-      </details>
-    </div>
-  </section>
-  <section class="card" id="skill-runtime-section">
-    <div class="section-head">
-      <h2 class="h2">Skill 登录态与会话授权</h2>
-      <span class="muted small">登录态保存在技能专属加密状态库中，仅主人可管理或清空；授权后，指定私聊或群会话及其子任务可直接复用该技能的加密登录态沙箱</span>
-      <div class="grow"></div>
-      <button type="button" id="skill-runtime-refresh" class="btn">刷新</button>
-    </div>
-    <div id="skill-runtime-list" class="stack"><div class="muted">正在加载技能运行态…</div></div>
-  </section>
-  </ui-tabs-panel>
-
-  <ui-tabs-panel value="memory-persona" keep-mounted>
-  <section class="card" id="persona-section">
-    <div class="section-head"><h2 class="h2">全局人格设定</h2><span class="muted small">下一回合生效</span><div class="grow"></div><span id="access-persona-revision" class="muted small"></span></div>
-    <form id="access-persona-form" class="stack">
-      <label for="access-persona">全局人格与工作方式</label><textarea id="access-persona" maxlength="65536" placeholder="填写机器人的人格与工作方式"></textarea>
-      <div class="row"><button id="access-persona-save" class="btn primary" type="submit" disabled>保存人格</button><span class="muted small">独立于长期记忆画像；保存时自动检测版本冲突。</span></div>
-    </form>
-  </section>
-  </ui-tabs-panel>
-  </ui-tabs>
-
-  <ui-tabs class="manage-page" data-management="operations" activation="manual" default-value="ops-schedules" hidden>
-  <div class="console-head manage-head">
-    <div class="head-title"><h1>任务与事件</h1><p class="muted small">定时任务、事件来源与审计记录。</p></div>
-    <ui-tabs-list class="subtabs" aria-label="任务与事件">
-      <ui-tabs-tab value="ops-schedules"><button class="subtab" type="button">定时任务</button></ui-tabs-tab>
-      <ui-tabs-tab value="ops-sources"><button class="subtab" type="button">事件来源</button></ui-tabs-tab>
-      <ui-tabs-tab value="ops-mail"><button class="subtab" type="button">Joule 邮箱</button></ui-tabs-tab>
-      <ui-tabs-tab value="ops-events"><button class="subtab" type="button">审计事件</button></ui-tabs-tab>
-    </ui-tabs-list>
-  </div>
-  <ui-tabs-panel value="ops-schedules" keep-mounted>
-  <section class="card ops-summary-card" id="ops-summary">
-    <div class="section-head">
-      <h2 class="h2">运行概览</h2>
-      <span class="muted small">点击任务行或收件 / 事件可展开完整指令与详情</span>
-      <div class="grow"></div>
-      <button id="ops-refresh" class="btn compact" type="button">刷新本页</button>
-    </div>
-    <div class="cua-kpi-grid ops-kpi-grid">
-      <div class="cua-kpi"><span class="muted small">定时任务</span><strong id="ops-stat-schedules">-</strong></div>
-      <div class="cua-kpi"><span class="muted small">最近触发</span><strong id="ops-stat-next">-</strong></div>
-      <div class="cua-kpi"><span class="muted small">事件来源</span><strong id="ops-stat-sources">-</strong></div>
-      <div class="cua-kpi"><span class="muted small">事件积压</span><strong id="ops-stat-held">-</strong></div>
-    </div>
-  </section>
-  <section class="card" id="schedules-section">
-    <div class="section-head">
-      <h2 class="h2">定时任务</h2>
-      <span class="muted small">存在 ScheduleDO，时间均为北京时间；连续失败 3 次自动暂停</span>
-      <div class="grow"></div>
-      <button id="schedule-new" class="btn primary" type="button">+ 新建定时任务</button>
-    </div>
-    <div class="ops-toolbar" aria-label="定时任务筛选">
-      <div id="schedule-filters" class="row"></div>
-      <div class="grow"></div>
-      <input id="schedule-search" type="search" class="search-sm" placeholder="搜索任务名、会话或指令…">
-    </div>
-    <div class="scroll"><table class="wide"><thead><tr><th>任务</th><th>规则</th><th>状态</th><th>下次触发</th><th>最近运行</th><th></th></tr></thead><tbody id="schedules"></tbody></table></div>
-  </section>
-  </ui-tabs-panel>
-
-  <ui-tabs-panel value="ops-mail" keep-mounted>
-    <section class="card">
-      <div class="section-head"><h2 class="h2">Joule 邮箱</h2><div class="grow"></div><button class="btn" type="button" id="mail-refresh">刷新邮箱</button></div>
-      <div class="stack">
-        <details id="mail-create-disclosure" class="source form-disclosure" open>
-          <summary>+ 创建新邮箱</summary>
-          <form id="mail-create" class="row">
-            <label for="mail-local">邮箱名称</label><input id="mail-local" value="joule" maxlength="64" required pattern="[a-z0-9]+([._+\-][a-z0-9]+)*" autocomplete="off">
-            <span id="mail-domain"></span><button id="mail-create-button" class="btn primary" type="submit" disabled>创建邮箱</button>
-          </form>
-        </details>
-        <p id="mail-state" class="muted small" role="status"></p>
-        <div id="mail-inbox" class="stack flat-stack" hidden>
-          <div class="row"><label for="mail-address">当前邮箱</label><select id="mail-address"></select></div>
-          <div id="mail-list" class="stack flat-stack"></div>
-          <button id="mail-more" type="button" class="btn" hidden>更早的邮件</button>
-          <div id="mail-detail" class="stack flat-stack" aria-live="polite"></div>
-          <details id="mail-compose" class="source form-disclosure"><summary>写邮件</summary>
-            <form id="mail-send" class="stack flat-stack">
-              <div class="field"><label for="mail-to">收件人</label><input id="mail-to" type="email" maxlength="254" required></div>
-              <div class="field"><label for="mail-subject">主题</label><input id="mail-subject" maxlength="500" required></div>
-              <div class="field"><label for="mail-text">正文</label><textarea id="mail-text" rows="6" maxlength="100000" required></textarea></div>
-              <div><button id="mail-send-button" class="btn primary" type="submit">发送邮件</button></div>
-            </form>
+      </section>
+    </ui-tabs-panel>
+    <ui-tabs-panel value="models-mcp" keep-mounted>
+      <section class="card" id="mcp-section"><div class="section-head"><h2 class="h2">MCP 服务与云端账户</h2></div>
+        <div class="stack"><div id="mcp-list" class="stack flat-stack"></div>
+          <details id="cloudflare-editor" class="source form-disclosure"><summary>Cloudflare 账户管理</summary><div class="row"><button id="cloudflare-login" type="button" class="btn" hidden>授权 Cloudflare</button><span id="cloudflare-state" class="muted small" role="status"></span></div><div id="cloudflare-changes" class="stack flat-stack" hidden></div><button id="cloudflare-reload" class="btn" type="button">刷新授权与操作申请</button></details>
+          <details id="mcp-server-editor" class="source form-disclosure"><summary>+ 接入或管理远程 MCP 服务</summary>
+            <div class="row"><select id="mcp-server-select" aria-label="选择 MCP 服务"><option value="">新增服务</option></select><button id="mcp-server-reload" type="button" class="btn">刷新服务</button></div>
+            <div class="pair"><div class="field"><label for="mcp-server-id">服务名称</label><input id="mcp-server-id" type="text" placeholder="github" autocomplete="off"></div><div id="mcp-server-url-field" class="field"><label for="mcp-server-url">HTTPS MCP 地址</label><input id="mcp-server-url" type="url" autocomplete="off"></div></div>
+            <div class="row"><div class="field"><label for="mcp-server-auth">认证方式</label><select id="mcp-server-auth"><option value="none">无认证</option><option value="token">Token / 认证头</option><option value="reverse-websocket">反向 WebSocket</option><option value="oauth">OAuth 登录</option></select></div><div id="mcp-server-scope-field" class="field"><label for="mcp-server-scope">OAuth scope</label><input id="mcp-server-scope" type="text"></div></div>
+            <div class="row"><button id="mcp-server-save" type="button" class="btn primary">保存连接</button><button id="mcp-server-login" type="button" class="btn">获取登录链接</button></div>
+            <p id="mcp-server-resave-hint" class="muted small" hidden>重新保存已有连接会清除其旧凭据和工具选择。</p>
+            <div id="mcp-server-credential" hidden><div class="pair"><div class="field"><label for="mcp-secret-header">认证头名称</label><input id="mcp-secret-header" type="text" value="Authorization"></div><div class="field"><label for="mcp-secret-value">Token 或认证头值</label><input id="mcp-secret-value" type="password" autocomplete="new-password"></div></div><button id="mcp-secret-save" type="button" class="btn">保存凭据并检测</button></div>
+            <div class="row"><button id="mcp-server-probe" type="button" class="btn">检测工具</button><button id="mcp-server-enable" type="button" class="btn">启用选中工具</button><button id="mcp-server-disable" type="button" class="btn">停用</button><button id="mcp-server-remove" type="button" class="btn danger">移除服务</button></div>
+            <p id="mcp-server-state" class="muted small" role="status"></p><div id="mcp-server-tools" class="stack flat-stack"></div>
+            <div class="field"><label for="mcp-server-resources">允许资源 URI 前缀</label><textarea id="mcp-server-resources" rows="2" class="short-area"></textarea></div>
           </details>
+          <div id="mcp-link" class="link-box" hidden><input id="mcp-link-url" type="text" readonly aria-label="一次性登录链接"><button id="mcp-link-copy" class="btn" type="button">复制</button></div>
         </div>
-      </div>
-    </section>
-  </ui-tabs-panel>
-  <ui-tabs-panel value="ops-sources" keep-mounted>
-  <section class="card" id="sources-section">
-    <div class="section-head"><h2 class="h2">事件来源</h2><span class="muted small">新事件经过滤、合并窗口、安静时段与每小时预算后投给 owner 线程；时间均为北京时间</span></div>
-    <div id="sources" class="stack"></div>
-  </section>
-  </ui-tabs-panel>
-
-  <ui-tabs-panel value="ops-events" keep-mounted>
-  <section class="card" id="events-section">
-    <div class="section-head">
-      <h2 class="h2">审计事件</h2>
-      <span class="muted small">只记元数据，不含正文</span>
-      <div class="grow"></div>
-      <button id="ev-refresh" class="btn compact" type="button">刷新</button>
-    </div>
-    <div class="ops-toolbar" aria-label="审计事件筛选">
-      <label class="ops-filter-field">线程 <select id="ev-thread"></select></label>
-      <label class="ops-filter-field">结果 <select id="ev-result"><option value="">全部结果</option><option value="ok">成功 (ok)</option><option value="error">异常 (error)</option><option value="timeout">超时 (timeout)</option><option value="skipped">已跳过 (skipped)</option></select></label>
-      <div id="event-kinds" class="row"></div>
-    </div>
-    <div class="scroll"><table class="wide"><thead><tr><th>时间</th><th>类型</th><th>详情</th><th>结果</th></tr></thead><tbody id="events"></tbody></table></div>
-    <div class="pager"><span id="events-meta" class="muted small"></span><div class="row"><button id="ev-prev" class="btn" type="button">上一页</button><button id="ev-next" class="btn" type="button">下一页</button></div></div>
-  </section>
-  </ui-tabs-panel>
+      </section>
+      <section class="card" id="mcp-access-section"><div class="section-head"><h2 class="h2">MCP 会话授权与审批</h2></div>
+        <div class="stack">
+          <div class="row"><label for="mcp-access-thread">线程</label><select id="mcp-access-thread"><option value="owner">owner</option></select><label for="mcp-access-server">服务</label><select id="mcp-access-server"></select><button type="button" class="btn" id="mcp-access-threads">刷新线程</button><button type="button" class="btn" id="mcp-access-refresh">刷新</button></div>
+          <div class="approval-panel"><div class="row"><h3 class="sub-h3">调用审批</h3><label><input type="checkbox" id="mcp-approvals-pending" checked>只看待审批</label></div><div id="mcp-approvals-list" class="stack flat-stack"></div><div id="mcp-approval-result" class="source" hidden></div></div>
+          <div id="mcp-access-note" class="muted small"></div>
+          <div id="mcp-access-editor" class="stack flat-stack" hidden>
+            <div class="field"><label>允许的工具</label><div id="mcp-access-tools" class="row"></div></div>
+            <div class="pair"><div class="field grow"><label for="mcp-access-actors">允许成员 QQ</label><textarea id="mcp-access-actors" rows="2" class="mid-area"></textarea></div><div class="field grow"><label for="mcp-access-resources">允许资源前缀</label><textarea id="mcp-access-resources" rows="2" class="mid-area"></textarea></div></div>
+            <div class="row"><label for="mcp-access-tool-approval">非只读工具审批</label><select id="mcp-access-tool-approval"><option value="none">免重复确认</option><option value="required">每次审批</option></select></div>
+            <div id="mcp-access-environment-fields" hidden><div class="field"><label for="mcp-access-environments">允许的环境 ID</label><textarea id="mcp-access-environments" rows="2" class="mid-area"></textarea></div><label for="mcp-access-environment-approval">环境审批</label><select id="mcp-access-environment-approval"><option value="none">授权范围内直接执行</option><option value="required">每次审批</option></select></div>
+            <div class="row"><label for="mcp-access-expires">到期时间</label><input id="mcp-access-expires" type="datetime-local"><span id="mcp-access-revision" class="mono muted small">revision=none</span><button type="button" id="mcp-access-save" class="btn primary">保存授权</button><button type="button" id="mcp-access-revoke" class="btn danger">撤销授权</button></div>
+          </div>
+        </div>
+      </section>
+    </ui-tabs-panel>
+    <ui-tabs-panel value="models-cua" keep-mounted>
+      <section class="card" id="cua-grants-section">
+        <div class="section-head"><h2 class="h2">Cua 设备与会话授权</h2><div class="grow"></div><div class="row"><button type="button" class="btn" id="cua-grant-reload">刷新设备与分配</button><button type="button" class="btn primary" id="cua-pair-add" disabled>+ 添加桌面设备</button><button type="button" class="btn" id="cua-android-add">+ 添加 Android 设备</button></div></div>
+        <div class="stack">
+          <div id="cua-android-panel" class="cua-setup-card stack" hidden></div>
+          <form id="cua-setup-form" class="cua-setup-card stack" hidden><div class="row"><label for="cua-setup-token">VPS 桥令牌</label><input id="cua-setup-token" type="password" required minlength="32" maxlength="256" autocomplete="new-password"><button id="cua-setup-enable" type="submit" class="btn primary">启用 Cua</button></div></form>
+          <div id="cua-relay-card" class="cua-relay-card">
+            <div class="row"><span id="cua-relay-pill" class="pill neutral">正在检测 VPS Relay…</span><span id="cua-bridge-url" class="mono muted small" hidden></span><button type="button" class="btn compact" id="cua-bridge-copy" hidden>复制地址</button></div>
+            <div id="cua-relay-tools" class="row" hidden></div>
+            <div class="cua-kpi-grid"><div class="cua-kpi"><span class="muted small">在线设备</span><strong id="cua-stat-online">0 / 0</strong></div><div class="cua-kpi"><span class="muted small">待接入</span><strong id="cua-stat-pending">0</strong></div><div class="cua-kpi"><span class="muted small">已生效授权</span><strong id="cua-stat-grants">0</strong></div><div class="cua-kpi"><span class="muted small">可分配会话</span><strong id="cua-stat-threads">0</strong></div></div>
+            <p class="muted small cua-status-note" id="cua-grant-status" role="status"></p>
+          </div>
+          <div id="cua-toolbar" class="cua-toolbar"><div id="cua-filter-tabs" class="row"></div><div class="grow"></div><input id="cua-search" type="search" class="search-sm" placeholder="搜索设备名称、Space ID 或会话…"></div>
+          <div id="cua-grant-devices" class="cua-device-grid"></div>
+        </div>
+      </section>
+    </ui-tabs-panel>
+    <ui-tabs-panel value="models-qq" keep-mounted>
+      <section class="card" id="settings-section"><div class="section-head"><h2 class="h2">QQ 响应与抽取设置</h2></div>
+        <div class="stack">
+          <div class="grid-fields">
+            <div class="field"><label for="s-trigger">群里触发方式</label><select id="s-trigger"><option value="mention_or_reply">@机器人 或 回复它</option><option value="mention_only">只 @机器人</option><option value="off">群里不响应</option></select></div>
+            <div class="field"><label for="s-reply-guard">防漏发回复兜底</label><select id="s-reply-guard"><option value="on">开启</option><option value="off">关闭</option></select></div>
+            <div class="field"><label for="s-groups">允许的群</label><input id="s-groups" type="text" inputmode="numeric"></div>
+            <div class="field"><label for="s-users">允许私聊的用户</label><input id="s-users" type="text" inputmode="numeric"></div>
+            <div class="field"><label for="s-extract">记忆抽取命名空间</label><input id="s-extract" type="text"></div>
+          </div>
+          <div id="s-defaults" class="muted small"></div><div class="row"><button id="s-save" class="btn primary" type="button">保存</button><span id="s-meta" class="muted small"></span></div><div id="s-secrets" class="note"></div>
+        </div>
+      </section>
+      <section class="cards" id="overview-cards">
+        <div class="card"><div class="muted small">NapCat</div><div id="card-napcat" class="big">-</div><div id="card-napcat-sub" class="muted small"></div></div>
+        <div class="card"><div class="muted small">模型</div><div id="card-model" class="big">-</div><div id="card-model-sub" class="muted small"></div></div>
+        <div class="card"><div class="muted small">会话与日程</div><div id="card-threads" class="big">-</div><div id="card-threads-sub" class="muted small"></div><div id="card-threads-extra" class="muted small"></div></div>
+        <div class="card"><div class="muted small">发送规则</div><div id="card-rules" class="big">-</div><div id="card-rules-list" class="small"></div></div>
+      </section>
+    </ui-tabs-panel>
   </ui-tabs>
-
+  <ui-tabs class="manage-page" data-management="memory" activation="manual" default-value="memory-entries" hidden>
+    <div class="console-head manage-head"><div class="head-title"><h1>会话与记忆</h1><p class="muted small">会话状态、人格、长期记忆与技能。</p></div>
+      <ui-tabs-list class="subtabs" aria-label="会话与记忆"><ui-tabs-tab value="memory-entries"><button class="subtab" type="button">长期记忆</button></ui-tabs-tab><ui-tabs-tab value="memory-threads"><button class="subtab" type="button">活跃会话</button></ui-tabs-tab><ui-tabs-tab value="memory-skills"><button class="subtab" type="button">技能目录</button></ui-tabs-tab><ui-tabs-tab value="memory-persona"><button class="subtab" type="button">全局人格</button></ui-tabs-tab></ui-tabs-list>
+    </div>
+    <ui-tabs-panel value="memory-entries" keep-mounted>
+      <section class="card" id="memory-section">
+        <div class="section-head"><h2 id="mem-title" class="h2">长期记忆</h2><span id="mem-meta" class="muted small"></span><div class="grow"></div><label for="mem-ns">会话范围</label><select id="mem-ns"></select><label for="mem-q">搜索</label><input id="mem-q" type="search" placeholder="关键词或 #id" class="search-sm"></div>
+        <div class="memory-toolbar"><label>状态 <select id="mem-status"><option value="active">活跃</option><option value="all">全部</option><option value="superseded">已替代</option><option value="retired">已归档</option><option value="forgotten">已遗忘</option></select></label><label>类型 <select id="mem-kind"><option value="">全部</option><option value="fact">事实</option><option value="preference">偏好</option><option value="rule">要求</option><option value="commitment">承诺</option><option value="episode">经历</option></select></label><div class="grow"></div><button id="mem-consolidate" class="btn" type="button">整理与合成画像</button><button id="mem-refresh" class="btn" type="button">刷新</button><button id="mem-add" class="btn primary" type="button">新增记忆</button></div>
+        <details id="profile-disclosure" class="memory-profile"><summary class="memory-profile-summary"><strong>会话画像</strong><span id="profile-meta" class="muted small"></span><span id="profile-preview" class="profile-preview muted small"></span><div class="grow"></div><button id="profile-toggle" class="btn compact" type="button">编辑画像</button><button id="profile-save" class="btn primary compact" type="button" hidden>保存画像</button></summary><div class="memory-profile-body"><div id="profile-text" class="profile-text muted"></div><textarea id="profile-edit" hidden aria-label="编辑画像"></textarea></div></details>
+        <div class="memory-entries"><table><thead><tr><th>#</th><th>类型</th><th>内容</th><th>来源 / 状态</th><th></th></tr></thead><tbody id="memories"></tbody></table></div>
+        <div class="memory-pagination pager"><span id="mem-page" class="muted small"></span><div class="row"><button id="mem-prev" class="btn" type="button">上一页</button><button id="mem-next" class="btn" type="button">下一页</button></div></div>
+      </section>
+    </ui-tabs-panel>
+    <ui-tabs-panel value="memory-threads" keep-mounted>
+      <section class="card" id="threads-section"><div class="section-head"><h2 class="h2">活跃会话</h2></div><div class="scroll"><table class="wide"><thead><tr><th>线程</th><th>状态</th><th>入站 排队 / 完成 / 失败</th><th>出站</th><th>记忆</th><th>子 agent</th><th>最近发送</th><th></th></tr></thead><tbody id="threads"></tbody></table></div></section>
+    </ui-tabs-panel>
+    <ui-tabs-panel value="memory-skills" keep-mounted>
+      <section class="card" id="skills-section"><div class="section-head"><h2 class="h2">技能目录</h2></div><div class="scroll"><table class="wide"><thead><tr><th>名称</th><th>描述</th><th>附件</th><th>状态</th><th></th></tr></thead><tbody id="skills"></tbody></table></div>
+        <div class="stack"><details id="skill-editor" class="source form-disclosure"><summary>+ 新建 / 编辑 SKILL.md</summary><div class="stack flat-stack"><div class="field"><label for="skill-md">SKILL.md</label><textarea id="skill-md" class="mono" spellcheck="false"></textarea></div><div class="row"><button id="skill-save" class="btn primary" type="button">保存技能</button><button id="skill-new" class="btn" type="button">清空</button><span id="skill-meta" class="muted small"></span></div></div></details></div>
+      </section>
+      <section class="card" id="skill-runtime-section"><div class="section-head"><h2 class="h2">Skill 登录态与会话授权</h2><div class="grow"></div><button type="button" id="skill-runtime-refresh" class="btn">刷新</button></div><div id="skill-runtime-list" class="stack"></div></section>
+    </ui-tabs-panel>
+    <ui-tabs-panel value="memory-persona" keep-mounted>
+      <section class="card" id="persona-section"><div class="section-head"><h2 class="h2">全局人格设定</h2><div class="grow"></div><span id="access-persona-revision" class="muted small"></span></div>
+        <form id="access-persona-form" class="stack"><label for="access-persona">全局人格与工作方式</label><textarea id="access-persona" maxlength="65536"></textarea><div class="row"><button id="access-persona-save" class="btn primary" type="submit" disabled>保存人格</button></div></form>
+      </section>
+    </ui-tabs-panel>
+  </ui-tabs>
+  <ui-tabs class="manage-page" data-management="operations" activation="manual" default-value="ops-schedules" hidden>
+    <div class="console-head manage-head"><div class="head-title"><h1>任务与事件</h1><p class="muted small">定时任务、事件来源、邮箱与审计记录。</p></div>
+      <ui-tabs-list class="subtabs" aria-label="任务与事件"><ui-tabs-tab value="ops-schedules"><button class="subtab" type="button">定时任务</button></ui-tabs-tab><ui-tabs-tab value="ops-sources"><button class="subtab" type="button">事件来源</button></ui-tabs-tab><ui-tabs-tab value="ops-mail"><button class="subtab" type="button">Joule 邮箱</button></ui-tabs-tab><ui-tabs-tab value="ops-events"><button class="subtab" type="button">审计事件</button></ui-tabs-tab></ui-tabs-list>
+    </div>
+    <ui-tabs-panel value="ops-schedules" keep-mounted>
+      <section class="card ops-summary-card" id="ops-summary"><div class="section-head"><h2 class="h2">运行概览</h2><div class="grow"></div><button id="ops-refresh" class="btn compact" type="button">刷新本页</button></div>
+        <div class="cua-kpi-grid ops-kpi-grid"><div class="cua-kpi"><span class="muted small">定时任务</span><strong id="ops-stat-schedules">-</strong></div><div class="cua-kpi"><span class="muted small">最近触发</span><strong id="ops-stat-next">-</strong></div><div class="cua-kpi"><span class="muted small">事件来源</span><strong id="ops-stat-sources">-</strong></div><div class="cua-kpi"><span class="muted small">事件积压</span><strong id="ops-stat-held">-</strong></div></div>
+      </section>
+      <section class="card" id="schedules-section"><div class="section-head"><h2 class="h2">定时任务</h2><div class="grow"></div><button id="schedule-new" class="btn primary" type="button">+ 新建定时任务</button></div>
+        <div class="ops-toolbar"><div id="schedule-filters" class="row"></div><div class="grow"></div><input id="schedule-search" type="search" class="search-sm" placeholder="搜索任务名、会话或指令…"></div>
+        <div class="scroll"><table class="wide"><thead><tr><th>任务</th><th>规则</th><th>状态</th><th>下次触发</th><th>最近运行</th><th></th></tr></thead><tbody id="schedules"></tbody></table></div>
+      </section>
+    </ui-tabs-panel>
+    <ui-tabs-panel value="ops-sources" keep-mounted><section class="card" id="sources-section"><div class="section-head"><h2 class="h2">事件来源</h2></div><div id="sources" class="stack"></div></section></ui-tabs-panel>
+    <ui-tabs-panel value="ops-mail" keep-mounted>
+      <section class="card"><div class="section-head"><h2 class="h2">Joule 邮箱</h2><div class="grow"></div><button class="btn" type="button" id="mail-refresh">刷新邮箱</button></div>
+        <div class="stack">
+          <details id="mail-create-disclosure" class="source form-disclosure" open><summary>+ 创建新邮箱</summary><form id="mail-create" class="row"><label for="mail-local">邮箱名称</label><input id="mail-local" value="joule" maxlength="64" required><span id="mail-domain"></span><button id="mail-create-button" class="btn primary" type="submit" disabled>创建邮箱</button></form></details>
+          <p id="mail-state" class="muted small" role="status"></p>
+          <div id="mail-inbox" class="stack flat-stack" hidden>
+            <div class="row"><label for="mail-address">当前邮箱</label><select id="mail-address"></select></div>
+            <div id="mail-list" class="stack flat-stack"></div><button id="mail-more" type="button" class="btn" hidden>更早的邮件</button><div id="mail-detail" class="stack flat-stack" aria-live="polite"></div>
+            <details id="mail-compose" class="source form-disclosure"><summary>写邮件</summary><form id="mail-send" class="stack flat-stack"><div class="field"><label for="mail-to">收件人</label><input id="mail-to" type="email" maxlength="254" required></div><div class="field"><label for="mail-subject">主题</label><input id="mail-subject" maxlength="500" required></div><div class="field"><label for="mail-text">正文</label><textarea id="mail-text" rows="5" maxlength="100000" required></textarea></div><div><button id="mail-send-button" class="btn primary" type="submit">发送邮件</button></div></form></details>
+          </div>
+        </div>
+      </section>
+    </ui-tabs-panel>
+    <ui-tabs-panel value="ops-events" keep-mounted>
+      <section class="card" id="events-section"><div class="section-head"><h2 class="h2">审计事件</h2><div class="grow"></div><button id="ev-refresh" class="btn compact" type="button">刷新</button></div>
+        <div class="ops-toolbar"><label class="ops-filter-field">线程 <select id="ev-thread"></select></label><label class="ops-filter-field">结果 <select id="ev-result"><option value="">全部</option><option value="ok">成功</option><option value="error">异常</option><option value="timeout">超时</option><option value="skipped">跳过</option></select></label><div id="event-kinds" class="row"></div></div>
+        <div class="scroll"><table class="wide"><thead><tr><th>时间</th><th>类型</th><th>详情</th><th>结果</th></tr></thead><tbody id="events"></tbody></table></div>
+        <div class="pager"><span id="events-meta" class="muted small"></span><div class="row"><button id="ev-prev" class="btn" type="button">上一页</button><button id="ev-next" class="btn" type="button">下一页</button></div></div>
+      </section>
+    </ui-tabs-panel>
+  </ui-tabs>
   <ui-tabs class="manage-page" data-management="access" activation="manual" default-value="access-grants-tab" hidden>
-  <div class="console-head manage-head">
-    <div class="head-title"><h1>权限与运维</h1><p class="muted small">用户与会话授权、额度、保留期、告警与健康诊断。</p></div>
-    <ui-tabs-list class="subtabs" aria-label="权限与运维">
-      <ui-tabs-tab value="access-grants-tab"><button class="subtab" type="button">授权总览</button></ui-tabs-tab>
-      <ui-tabs-tab value="access-ops-tab"><button class="subtab" type="button">额度与保留期</button></ui-tabs-tab>
-      <ui-tabs-tab value="access-logs-tab"><button class="subtab" type="button">告警与发送账本</button></ui-tabs-tab>
-      <ui-tabs-tab value="access-diag-tab"><button class="subtab" type="button">诊断与健康</button></ui-tabs-tab>
-    </ui-tabs-list>
-  </div>
-
-  <ui-tabs-panel value="access-grants-tab" keep-mounted>
-  <section class="card">
-    <div class="section-head"><h2 class="h2">按账号查看显式授权</h2></div>
-    <form id="permission-query" class="row">
-      <div class="field"><label for="permission-user">查询 QQ 号</label><input id="permission-user" type="text" inputmode="numeric" pattern="[1-9][0-9]{0,19}" required></div>
-      <div class="field"><label for="permission-group">所在群号（留空查本人私聊）</label><input id="permission-group" type="text" inputmode="numeric" pattern="[1-9][0-9]{0,19}"></div>
-      <button class="btn" type="submit">查看会话授权</button>
-    </form>
-    <div id="permission-result" class="stack" aria-live="polite"></div>
-  </section>
-  <section class="card" id="grants-section">
-    <div class="section-head"><h2 class="h2">用户能力与适用会话</h2><span class="muted small">owner 来自服务端配置；此处不能升级 owner。</span></div>
-    <div class="scroll"><table class="wide"><thead><tr><th>用户</th><th>能力</th><th>目标 / 来源</th><th>期限</th><th></th></tr></thead><tbody id="access-grants"><tr><td colspan="5" class="muted">尚未加载</td></tr></tbody></table></div>
-    <div class="stack">
-      <details id="grant-editor" class="source form-disclosure">
-        <summary>+ 新增 / 修改用户授权</summary>
-        <form id="access-grant-form" class="stack flat-stack">
-          <div class="row"><div class="field"><label for="access-grant-user">用户 QQ 号</label><input id="access-grant-user" type="text" placeholder="QQ 号或 qq:QQ号" required></div><label><input id="access-grant-send" type="checkbox" checked> 主动发送</label><label><input id="access-grant-schedule" type="checkbox"> 定时任务</label><label><input id="access-grant-workspace" type="checkbox"> 本人私聊工作区（文件和命令）</label><div class="field"><label for="access-grant-hours">有效小时数（留空为长期）</label><input id="access-grant-hours" type="number" min="0.01" max="876000" step="any"></div></div>
-          <div class="pair"><div class="field grow"><label for="access-grant-targets">可主动发送的目标（每行一个，空表示不允许跨会话发送）</label><textarea id="access-grant-targets" class="mid-area" placeholder="qq:group:群号&#10;qq:private:QQ号"></textarea></div><div class="field grow"><label><input id="access-grant-restrict" type="checkbox"> 限制授权来源会话</label><textarea id="access-grant-scopes" class="mid-area" placeholder="group:群号&#10;private:QQ号" disabled></textarea><span class="muted small">不勾选时允许任意来源；勾选但留空时不允许任何来源。</span></div></div>
-          <div class="row"><button class="btn primary" type="submit">保存该用户授权</button><span class="muted small">保存会替换该用户现有授权；撤销立即生效。</span></div>
+    <div class="console-head manage-head"><div class="head-title"><h1>权限与运维</h1><p class="muted small">用户授权、额度、保留期、告警与健康诊断。</p></div>
+      <ui-tabs-list class="subtabs" aria-label="权限与运维"><ui-tabs-tab value="access-grants-tab"><button class="subtab" type="button">授权总览</button></ui-tabs-tab><ui-tabs-tab value="access-ops-tab"><button class="subtab" type="button">额度与保留期</button></ui-tabs-tab><ui-tabs-tab value="access-logs-tab"><button class="subtab" type="button">告警与发送账本</button></ui-tabs-tab><ui-tabs-tab value="access-diag-tab"><button class="subtab" type="button">诊断与健康</button></ui-tabs-tab></ui-tabs-list>
+    </div>
+    <ui-tabs-panel value="access-grants-tab" keep-mounted>
+      <section class="card"><div class="section-head"><h2 class="h2">按账号查看显式授权</h2></div><form id="permission-query" class="row"><div class="field"><label for="permission-user">查询 QQ 号</label><input id="permission-user" type="text" inputmode="numeric" pattern="[1-9][0-9]{0,19}" required></div><div class="field"><label for="permission-group">所在群号</label><input id="permission-group" type="text" inputmode="numeric" pattern="[1-9][0-9]{0,19}"></div><button class="btn" type="submit">查看会话授权</button></form><div id="permission-result" class="stack" aria-live="polite"></div></section>
+      <section class="card" id="grants-section"><div class="section-head"><h2 class="h2">用户能力与适用会话</h2></div><div class="scroll"><table class="wide"><thead><tr><th>用户</th><th>能力</th><th>目标 / 来源</th><th>期限</th><th></th></tr></thead><tbody id="access-grants"></tbody></table></div>
+        <div class="stack"><details id="grant-editor" class="source form-disclosure"><summary>+ 新增 / 修改用户授权</summary><form id="access-grant-form" class="stack flat-stack"><div class="row"><div class="field"><label for="access-grant-user">用户 QQ 号</label><input id="access-grant-user" type="text" required></div><label><input id="access-grant-send" type="checkbox" checked> 主动发送</label><label><input id="access-grant-schedule" type="checkbox"> 定时任务</label><label><input id="access-grant-workspace" type="checkbox"> 私聊工作区</label><div class="field"><label for="access-grant-hours">有效小时数</label><input id="access-grant-hours" type="number" min="0.01" step="any"></div></div><div class="pair"><div class="field grow"><label for="access-grant-targets">发送目标</label><textarea id="access-grant-targets" class="mid-area"></textarea></div><div class="field grow"><label><input id="access-grant-restrict" type="checkbox"> 限制来源会话</label><textarea id="access-grant-scopes" class="mid-area" disabled></textarea></div></div><button class="btn primary" type="submit">保存该用户授权</button></form></details></div>
+      </section>
+    </ui-tabs-panel>
+    <ui-tabs-panel value="access-ops-tab" keep-mounted>
+      <section class="card" id="ops-section"><div class="section-head"><h2 class="h2">发送额度、告警与保留期</h2><span id="access-ops-revision" class="muted small"></span></div>
+        <form id="access-ops-form" class="stack">
+          <div class="grid-fields"><div class="field"><label for="access-limit-perChatMinute">每会话/分</label><input id="access-limit-perChatMinute" type="number" required></div><div class="field"><label for="access-limit-perChatHour">每会话/时</label><input id="access-limit-perChatHour" type="number" required></div><div class="field"><label for="access-limit-chatBreakerMinutes">会话熔断(分)</label><input id="access-limit-chatBreakerMinutes" type="number" required></div><div class="field"><label for="access-limit-globalMinute">全局/分</label><input id="access-limit-globalMinute" type="number" required></div><div class="field"><label for="access-limit-globalBreakerMinutes">全局熔断(分)</label><input id="access-limit-globalBreakerMinutes" type="number" required></div></div>
+          <div class="row"><label><input id="access-alert-owner" type="checkbox"> 向 owner 通知</label><div class="field"><label for="access-alert-throttle">会话间隔(分)</label><input id="access-alert-throttle" type="number" required></div><div class="field"><label for="access-owner-throttle">owner 间隔(分)</label><input id="access-owner-throttle" type="number" required></div></div>
+          <div class="grid-fields"><div class="field"><label for="access-default-rawDays">原文(天)</label><input id="access-default-rawDays" type="number" required></div><div class="field"><label for="access-default-rawHardMaxDays">原文上限(天)</label><input id="access-default-rawHardMaxDays" type="number" required></div><div class="field"><label for="access-default-summaryDays">摘要(天)</label><input id="access-default-summaryDays" type="number" required></div><div class="field"><label for="access-default-eventsDays">审计(天)</label><input id="access-default-eventsDays" type="number" required></div><label class="row"><input id="access-default-consolidate" type="checkbox"> 定期整理记忆</label></div>
+          <details class="source"><summary>按会话覆盖保留期</summary><div class="field"><label for="access-override-thread">会话</label><input id="access-override-thread" type="text" list="known-threads-list"></div><div class="grid-fields"><div class="field"><label for="access-override-rawDays">原文</label><input id="access-override-rawDays" type="number"></div><div class="field"><label for="access-override-rawHardMaxDays">上限</label><input id="access-override-rawHardMaxDays" type="number"></div><div class="field"><label for="access-override-summaryDays">摘要</label><input id="access-override-summaryDays" type="number"></div><div class="field"><label for="access-override-eventsDays">审计</label><input id="access-override-eventsDays" type="number"></div><div class="field"><label for="access-override-consolidate">整理</label><select id="access-override-consolidate"><option value="">沿用默认</option><option value="true">开启</option><option value="false">关闭</option></select></div></div><button id="access-override-add" class="btn" type="button">加入覆盖列表</button><div class="scroll"><table><thead><tr><th>会话</th><th>覆盖内容</th><th></th></tr></thead><tbody id="access-overrides"></tbody></table></div></details>
+          <div><button id="access-ops-save" class="btn primary" type="submit" disabled>保存运维设置</button></div>
         </form>
-      </details>
-    </div>
-  </section>
-  </ui-tabs-panel>
-
-  <ui-tabs-panel value="access-ops-tab" keep-mounted>
-  <section class="card" id="ops-section">
-    <div class="section-head"><h2 class="h2">发送额度、告警与保留期</h2><span id="access-ops-revision" class="muted small"></span></div>
-    <form id="access-ops-form" class="stack">
-      <strong>发送额度</strong>
-      <div class="grid-fields">
-        <div class="field"><label for="access-limit-perChatMinute">每会话每分钟</label><input id="access-limit-perChatMinute" type="number" min="1" max="600" step="1" required></div>
-        <div class="field"><label for="access-limit-perChatHour">每会话每小时</label><input id="access-limit-perChatHour" type="number" min="1" max="36000" step="1" required></div>
-        <div class="field"><label for="access-limit-chatBreakerMinutes">会话熔断（分钟）</label><input id="access-limit-chatBreakerMinutes" type="number" min="1" max="1440" step="1" required></div>
-        <div class="field"><label for="access-limit-globalMinute">全局每分钟</label><input id="access-limit-globalMinute" type="number" min="1" max="6000" step="1" required></div>
-        <div class="field"><label for="access-limit-globalBreakerMinutes">全局熔断（分钟）</label><input id="access-limit-globalBreakerMinutes" type="number" min="1" max="1440" step="1" required></div>
+      </section>
+    </ui-tabs-panel>
+    <ui-tabs-panel value="access-logs-tab" keep-mounted>
+      <div class="stack flat-stack" id="logs-section">
+        <section class="card"><div class="section-head"><h2 class="h2">运行告警</h2><div class="grow"></div><button id="access-alerts-refresh" class="btn compact" type="button">刷新告警</button></div><div class="scroll"><table class="wide"><thead><tr><th>时间 / 会话</th><th>来源</th><th>内容</th><th>状态</th><th>操作</th></tr></thead><tbody id="access-alerts"></tbody></table></div></section>
+        <section class="card"><div class="section-head"><h2 class="h2">发送记录</h2><div class="grow"></div><button id="access-deliveries-refresh" class="btn compact" type="button">刷新发送记录</button></div><div class="scroll"><table class="wide"><thead><tr><th>时间 / 操作 ID</th><th>状态</th><th>消息 ID / 说明</th><th></th></tr></thead><tbody id="access-deliveries"></tbody></table></div></section>
       </div>
-      <strong>owner 告警</strong>
-      <div class="row">
-        <label><input id="access-alert-owner" type="checkbox"> 向 owner 私聊通知</label>
-        <div class="field"><label for="access-alert-throttle">同类会话间隔（分钟）</label><input id="access-alert-throttle" type="number" min="10" max="1440" required></div>
-        <div class="field"><label for="access-owner-throttle">owner 通知间隔（分钟）</label><input id="access-owner-throttle" type="number" min="30" max="1440" required></div>
-      </div>
-      <div class="muted small">鉴权失败、连续三次失败、QQ 断线超过五分钟产生告警。网页回合的告警只显示在面板。</div>
-      <strong>全局默认保留期</strong>
-      <div class="grid-fields">
-        <div class="field"><label for="access-default-rawDays">聊天原文（天）</label><input id="access-default-rawDays" type="number" min="0" max="3650" step="1" required></div>
-        <div class="field"><label for="access-default-rawHardMaxDays">原文最长保留（天）</label><input id="access-default-rawHardMaxDays" type="number" min="0" max="3650" step="1" required></div>
-        <div class="field"><label for="access-default-summaryDays">摘要（天）</label><input id="access-default-summaryDays" type="number" min="0" max="3650" step="1" required></div>
-        <div class="field"><label for="access-default-eventsDays">审计事件（天）</label><input id="access-default-eventsDays" type="number" min="0" max="3650" step="1" required></div>
-        <label class="row"><input id="access-default-consolidate" type="checkbox"> 定期整理长期记忆</label>
-      </div>
-      <div class="muted small">天数 0 表示不清理；发送安全账本使用单独的 30 天正文期限。</div>
-      <details class="source"><summary>按会话覆盖保留期与整理开关</summary>
-        <div class="field"><label for="access-override-thread">会话</label><input id="access-override-thread" type="text" list="known-threads-list" placeholder="owner、group:群号、private:QQ号"></div>
-        <div class="grid-fields">
-          <div class="field"><label for="access-override-rawDays">聊天原文（天）</label><input id="access-override-rawDays" type="number" min="0" max="3650" step="1" placeholder="沿用默认"></div>
-          <div class="field"><label for="access-override-rawHardMaxDays">原文最长保留（天）</label><input id="access-override-rawHardMaxDays" type="number" min="0" max="3650" step="1" placeholder="沿用默认"></div>
-          <div class="field"><label for="access-override-summaryDays">摘要（天）</label><input id="access-override-summaryDays" type="number" min="0" max="3650" step="1" placeholder="沿用默认"></div>
-          <div class="field"><label for="access-override-eventsDays">审计事件（天）</label><input id="access-override-eventsDays" type="number" min="0" max="3650" step="1" placeholder="沿用默认"></div>
-          <div class="field"><label for="access-override-consolidate">长期记忆整理</label><select id="access-override-consolidate"><option value="">沿用默认</option><option value="true">开启</option><option value="false">关闭</option></select></div>
-        </div>
-        <div class="row"><button id="access-override-add" class="btn" type="button">加入覆盖列表</button><span class="muted small">空白项沿用默认；加入后点击下方保存。</span></div>
-        <div class="scroll"><table><thead><tr><th>会话</th><th>覆盖内容</th><th></th></tr></thead><tbody id="access-overrides"></tbody></table></div>
-      </details>
-      <div class="row"><button id="access-ops-save" class="btn primary" type="submit" disabled>保存运维设置</button></div>
-    </form>
-  </section>
-  </ui-tabs-panel>
-
-  <ui-tabs-panel value="access-logs-tab" keep-mounted>
-  <div class="stack flat-stack" id="logs-section">
-    <section class="card">
-      <div class="section-head"><h2 class="h2">运行告警</h2><div class="grow"></div><button id="access-alerts-refresh" class="btn compact" type="button">刷新告警</button></div>
-      <div class="scroll"><table class="wide"><thead><tr><th>时间 / 会话</th><th>来源</th><th>内容</th><th>状态</th><th>操作</th></tr></thead><tbody id="access-alerts"><tr><td colspan="5" class="muted">正在加载…</td></tr></tbody></table></div>
-    </section>
-    <section class="card">
-      <div class="section-head"><h2 class="h2">发送记录</h2><span class="muted small">查证只读取 QQ 历史，不会重新发送</span><div class="grow"></div><button id="access-deliveries-refresh" class="btn compact" type="button">刷新发送记录</button></div>
-      <div class="scroll"><table class="wide"><thead><tr><th>时间 / 操作 ID</th><th>状态</th><th>消息 ID / 说明</th><th></th></tr></thead><tbody id="access-deliveries"><tr><td colspan="4" class="muted">正在加载…</td></tr></tbody></table></div>
-    </section>
-  </div>
-  </ui-tabs-panel>
-
-  <ui-tabs-panel value="access-diag-tab" keep-mounted>
-  <section class="card" id="diag-health-card">
-    <div class="section-head">
-      <h2 class="h2">系统组件健康</h2>
-      <span id="diag-health-meta" class="muted small">按需刷新或实时更新</span>
-      <div class="grow"></div>
-      <button id="diag-health-refresh" class="btn compact" type="button">检测健康</button>
-    </div>
-    <div id="diag-health-grid" class="cua-kpi-grid diag-health-grid"></div>
-  </section>
-  <section class="card" id="diag-logs-card">
-    <div class="section-head">
-      <h2 class="h2">结构化诊断日志</h2>
-      <span class="muted small">保留最近 1,500 条 error + 500 条 warn（北京时间）</span>
-      <div class="grow"></div>
-      <button id="diag-refresh" class="btn compact" type="button">刷新日志</button>
-    </div>
-    <form id="diag-filters" class="ops-toolbar" aria-label="诊断日志筛选">
-      <label class="ops-filter-field">级别 <select id="diag-level"><option value="">全部</option><option value="error">错误 (error)</option><option value="warn">警告 (warn)</option></select></label>
-      <label class="ops-filter-field">子系统 <select id="diag-subsystem"><option value="">全部</option><option value="worker">worker</option><option value="bridge">bridge</option><option value="model">model</option><option value="thread">thread</option><option value="subagent">subagent</option><option value="requests">requests</option><option value="events">events</option><option value="schedule">schedule</option><option value="sandbox">sandbox</option><option value="mcp">mcp</option><option value="memory">memory</option><option value="mail">mail</option><option value="cua">cua</option><option value="admin">admin</option><option value="skill">skill</option></select></label>
-      <label class="ops-filter-field">线程 <input id="diag-thread" type="text" list="known-threads-list" class="search-sm" placeholder="如 owner"></label>
-      <label class="ops-filter-field">错误码 <input id="diag-code" type="text" class="search-sm" placeholder="code"></label>
-      <label class="ops-filter-field">事件名 <input id="diag-event" type="text" class="search-sm" placeholder="event"></label>
-      <label class="ops-filter-field">指纹 <input id="diag-fingerprint" type="text" class="search-sm mono" placeholder="8 位指纹"></label>
-      <button id="diag-query" class="btn compact" type="submit">筛选</button>
-    </form>
-    <div class="scroll"><table class="wide"><thead><tr><th>时间</th><th>级别 / 模块</th><th>事件与调用点</th><th>上下文</th><th></th></tr></thead><tbody id="diag-logs"><tr><td colspan="5" class="muted">尚未加载</td></tr></tbody></table></div>
-    <div class="pager"><span id="diag-meta" class="muted small"></span><div class="row"><button id="diag-prev" class="btn" type="button">上一页</button><button id="diag-next" class="btn" type="button">下一页</button></div></div>
-  </section>
-  </ui-tabs-panel>
+    </ui-tabs-panel>
+    <ui-tabs-panel value="access-diag-tab" keep-mounted>
+      <section class="card" id="diag-health-card"><div class="section-head"><h2 class="h2">系统组件健康</h2><span id="diag-health-meta" class="muted small"></span><div class="grow"></div><button id="diag-health-refresh" class="btn compact" type="button">检测健康</button></div><div id="diag-health-grid" class="cua-kpi-grid diag-health-grid"></div></section>
+      <section class="card" id="diag-logs-card"><div class="section-head"><h2 class="h2">结构化诊断日志</h2><div class="grow"></div><button id="diag-refresh" class="btn compact" type="button">刷新日志</button></div>
+        <form id="diag-filters" class="ops-toolbar"><label class="ops-filter-field">级别 <select id="diag-level"><option value="">全部</option><option value="error">error</option><option value="warn">warn</option></select></label><label class="ops-filter-field">子系统 <select id="diag-subsystem"><option value="">全部</option><option value="worker">worker</option><option value="bridge">bridge</option><option value="model">model</option><option value="thread">thread</option><option value="subagent">subagent</option><option value="requests">requests</option><option value="events">events</option><option value="schedule">schedule</option><option value="sandbox">sandbox</option><option value="mcp">mcp</option><option value="memory">memory</option><option value="mail">mail</option><option value="cua">cua</option><option value="admin">admin</option><option value="skill">skill</option></select></label><label class="ops-filter-field">线程 <input id="diag-thread" type="text" list="known-threads-list" class="search-sm"></label><label class="ops-filter-field">错误码 <input id="diag-code" type="text" class="search-sm"></label><label class="ops-filter-field">事件名 <input id="diag-event" type="text" class="search-sm"></label><label class="ops-filter-field">指纹 <input id="diag-fingerprint" type="text" class="search-sm mono"></label><button id="diag-query" class="btn compact" type="submit">筛选</button></form>
+        <div class="scroll"><table class="wide"><thead><tr><th>时间</th><th>级别 / 模块</th><th>事件与调用点</th><th>上下文</th><th></th></tr></thead><tbody id="diag-logs"></tbody></table></div>
+        <div class="pager"><span id="diag-meta" class="muted small"></span><div class="row"><button id="diag-prev" class="btn" type="button">上一页</button><button id="diag-next" class="btn" type="button">下一页</button></div></div>
+      </section>
+    </ui-tabs-panel>
   </ui-tabs>
-
-  <section class="manage-page" data-management="workspace" hidden>
-  <div class="console-head manage-head">
-    <div class="head-title"><h1>工作区</h1><p class="muted small">查看容器、/scratch 工作台备份与 R2 持久对象。</p></div>
-  </div>
-  <section id="workspace-panel" class="card">
-    <div class="section-head"><h2 class="h2">工作区对象与容器</h2><span class="muted small">查看当前会话持久化在 R2 的对象（r2://）以及 /scratch 工作台备份状态。单对象最多 10MiB。</span></div>
-    <div class="stack">
-      <div class="workspace-controls"><label>会话<input id="workspace-thread" type="text" list="known-threads-list" value="owner" autocomplete="off"></label><button id="workspace-load" class="btn" type="button">加载工作区</button><button id="workspace-stop" class="btn danger" type="button" disabled>停止容器</button></div>
-      <div class="stack flat-stack">
-        <p id="workspace-current" class="workspace-version">正在加载工作区…</p>
-        <div id="workspace-files" class="workspace-files"><div class="workspace-empty">正在加载工作区对象…</div></div>
-        <p id="workspace-state" class="small" role="status"></p>
-      </div>
-    </div>
-  </section>
-  </section>
+  <section class="manage-page" data-management="workspace" hidden><div class="console-head manage-head"><div class="head-title"><h1>工作区</h1><p class="muted small">查看容器、/scratch 工作台备份与 R2 持久对象。</p></div></div><section id="workspace-panel" class="card"><div class="section-head"><h2 class="h2">工作区对象与容器</h2></div><div class="stack"><div class="workspace-controls"><label>会话<input id="workspace-thread" type="text" list="known-threads-list" value="owner"></label><button id="workspace-load" class="btn" type="button">加载工作区</button><button id="workspace-stop" class="btn danger" type="button" disabled>停止容器</button></div><div class="stack flat-stack"><p id="workspace-current" class="workspace-version"></p><div id="workspace-files" class="workspace-files"></div><p id="workspace-state" class="small" role="status"></p></div></div></section></section>
   <datalist id="known-threads-list"></datalist>
 </div>
-
-<dialog id="request-detail" class="detail-dialog" aria-labelledby="detail-title">
-  <header class="detail-head"><div><h2 id="detail-title">请求详情</h2><div id="detail-id" class="detail-id"></div></div><button id="detail-close" class="btn" type="button">关闭</button></header><div id="detail-body" class="detail-body"></div>
-</dialog>
-<dialog id="memory-detail" class="detail-dialog memory-dialog" aria-labelledby="memory-detail-title">
-  <header class="detail-head"><h2 id="memory-detail-title">记忆详情</h2><button id="memory-detail-close" class="btn" type="button">关闭</button></header><div id="memory-detail-body" class="detail-body"></div>
-</dialog>
-<dialog id="session-history" class="detail-dialog" aria-labelledby="session-history-title">
-  <header class="detail-head"><div><h2 id="session-history-title">会话历史与归档</h2><small id="session-history-scope"></small></div><button id="session-history-refresh" class="btn" type="button">刷新</button><button id="session-history-close" class="btn" type="button">关闭</button></header>
-  <div id="session-history-body" class="detail-body"></div>
-  <div class="pager"><span class="muted small">每次加载 __ADMIN_PAGE_SIZE__ 条，重置前的消息、工具记录仍可查看</span><button id="session-history-older" class="btn" type="button">更早记录</button></div>
-</dialog>
-<dialog id="schedule-dialog" class="detail-dialog" aria-labelledby="schedule-dialog-title">
-  <header class="detail-head"><div><h2 id="schedule-dialog-title">新建定时任务</h2></div><button id="schedule-dialog-close" class="btn" type="button">关闭</button></header>
-  <form id="schedule-form" class="detail-body stack">
-    <div class="grid-fields">
-      <div class="field"><label for="sched-name">任务名称</label><input id="sched-name" type="text" maxlength="64" required placeholder="例如：每日晨报提醒"></div>
-      <div class="field"><label for="sched-conv">目标会话</label><select id="sched-conv"><option value="owner">owner</option></select></div>
-      <div class="field"><label for="sched-kind">触发频率</label>
-        <select id="sched-kind">
-          <option value="daily">每天</option>
-          <option value="weekly">每周指定星期</option>
-          <option value="monthly">每月指定日期</option>
-          <option value="interval">固定间隔（分钟 / 小时）</option>
-          <option value="at">一次性（指定北京时间）</option>
-          <option value="custom">自定义 RRULE</option>
-        </select>
-      </div>
-    </div>
-    <div class="grid-fields">
-      <div class="field" id="sched-time-wrap"><label for="sched-time">执行时间（北京时间）</label><input id="sched-time" type="time" value="08:00"></div>
-      <div class="field" id="sched-monthday-wrap" hidden><label for="sched-monthday">每月日期（1~31，-1 表示月末）</label><input id="sched-monthday" type="number" min="-31" max="31" step="1" value="1"></div>
-      <div class="field" id="sched-interval-wrap" hidden><label for="sched-interval">间隔分钟数（最少 5 分钟）</label><input id="sched-interval" type="number" min="5" max="43200" step="1" value="30"></div>
-      <div class="field" id="sched-at-wrap" hidden><label for="sched-at">触发时间（北京时间）</label><input id="sched-at" type="datetime-local"></div>
-      <div class="field" id="sched-rrule-wrap" hidden><label for="sched-rrule">RRULE 规则串</label><input id="sched-rrule" type="text" class="mono" placeholder="FREQ=DAILY;BYHOUR=8;BYMINUTE=0"></div>
-    </div>
-    <div class="field" id="sched-weekdays-wrap" hidden>
-      <label>执行星期（北京时间）</label>
-      <div id="sched-weekdays" class="schedule-weekdays">
-        <label class="github-check"><input type="checkbox" value="MO" checked><span>周一</span></label>
-        <label class="github-check"><input type="checkbox" value="TU" checked><span>周二</span></label>
-        <label class="github-check"><input type="checkbox" value="WE" checked><span>周三</span></label>
-        <label class="github-check"><input type="checkbox" value="TH" checked><span>周四</span></label>
-        <label class="github-check"><input type="checkbox" value="FR" checked><span>周五</span></label>
-        <label class="github-check"><input type="checkbox" value="SA"><span>周六</span></label>
-        <label class="github-check"><input type="checkbox" value="SU"><span>周日</span></label>
-      </div>
-    </div>
-    <div id="sched-preview" class="schedule-preview muted small"></div>
-    <div class="field">
-      <label for="sched-prompt">任务指令（到点后以定时输入投递给目标会话）</label>
-      <textarea id="sched-prompt" rows="5" maxlength="8000" required placeholder="例如：检查昨晚的 GitHub 与 Gmail 重要事件，有异常再通过 QQ 汇报给我"></textarea>
-    </div>
-    <div id="sched-error" class="source-alert" role="alert" hidden></div>
-    <div class="row">
-      <button id="sched-submit" class="btn primary" type="submit">创建定时任务</button>
-      <button id="sched-cancel" class="btn" type="button">取消</button>
-    </div>
-  </form>
-</dialog>
-<dialog id="ops-detail" class="detail-dialog" aria-labelledby="ops-detail-title">
-  <header class="detail-head"><div><h2 id="ops-detail-title">详情</h2><div id="ops-detail-id" class="detail-id"></div></div><button id="ops-detail-close" class="btn" type="button">关闭</button></header>
-  <div id="ops-detail-body" class="detail-body"></div>
-</dialog>
-<dialog id="shortcuts-dialog" class="detail-dialog shortcuts-dialog" aria-labelledby="shortcuts-title">
-  <header class="detail-head"><div><h2 id="shortcuts-title">管理台快捷键</h2></div><button id="shortcuts-close" class="btn" type="button">关闭</button></header>
-  <div class="detail-body shortcuts-list">
-    <div class="shortcut-row"><span>切换主视图（1 用量 · 2 链路 · 3 会话 · 4 模型 · 5 记忆 · 6 任务 · 7 权限 · 8 工作区）</span><span><kbd>1</kbd> – <kbd>8</kbd></span></div>
-    <div class="shortcut-row"><span>刷新当前视图数据</span><kbd>r</kbd></div>
-    <div class="shortcut-row"><span>打开或关闭快捷键说明</span><kbd>?</kbd></div>
-    <div class="shortcut-row"><span>管理页切换二级子标签</span><span><kbd>←</kbd> / <kbd>→</kbd> + <kbd>Enter</kbd></span></div>
-    <div class="shortcut-row"><span>在会话输入框发送消息</span><span><kbd>Ctrl</kbd> / <kbd>⌘</kbd> + <kbd>Enter</kbd></span></div>
-    <div class="shortcut-row"><span>关闭弹窗或菜单</span><kbd>Esc</kbd></div>
-  </div>
-</dialog>
+<dialog id="request-detail" class="detail-dialog" aria-labelledby="detail-title"><header class="detail-head"><div><h2 id="detail-title">请求详情</h2><div id="detail-id" class="detail-id"></div></div><button id="detail-close" class="btn" type="button">关闭</button></header><div id="detail-body" class="detail-body"></div></dialog>
+<dialog id="memory-detail" class="detail-dialog memory-dialog" aria-labelledby="memory-detail-title"><header class="detail-head"><h2 id="memory-detail-title">记忆详情</h2><button id="memory-detail-close" class="btn" type="button">关闭</button></header><div id="memory-detail-body" class="detail-body"></div></dialog>
+<dialog id="session-history" class="detail-dialog" aria-labelledby="session-history-title"><header class="detail-head"><div><h2 id="session-history-title">会话历史与归档</h2><small id="session-history-scope"></small></div><button id="session-history-refresh" class="btn" type="button">刷新</button><button id="session-history-close" class="btn" type="button">关闭</button></header><div id="session-history-body" class="detail-body"></div><div class="pager"><span class="muted small">每次加载 __ADMIN_PAGE_SIZE__ 条</span><button id="session-history-older" class="btn" type="button">更早记录</button></div></dialog>
+<dialog id="schedule-dialog" class="detail-dialog" aria-labelledby="schedule-dialog-title"><header class="detail-head"><div><h2 id="schedule-dialog-title">新建定时任务</h2></div><button id="schedule-dialog-close" class="btn" type="button">关闭</button></header><form id="schedule-form" class="detail-body stack"><div class="grid-fields"><div class="field"><label for="sched-name">任务名称</label><input id="sched-name" type="text" maxlength="64" required></div><div class="field"><label for="sched-conv">目标会话</label><select id="sched-conv"><option value="owner">owner</option></select></div><div class="field"><label for="sched-kind">触发频率</label><select id="sched-kind"><option value="daily">每天</option><option value="weekly">每周</option><option value="monthly">每月</option><option value="interval">固定间隔</option><option value="at">一次性</option><option value="custom">自定义 RRULE</option></select></div></div><div class="grid-fields"><div class="field" id="sched-time-wrap"><label for="sched-time">执行时间</label><input id="sched-time" type="time" value="08:00"></div><div class="field" id="sched-monthday-wrap" hidden><label for="sched-monthday">每月日期</label><input id="sched-monthday" type="number" min="-31" max="31" value="1"></div><div class="field" id="sched-interval-wrap" hidden><label for="sched-interval">间隔分钟</label><input id="sched-interval" type="number" min="5" max="43200" value="30"></div><div class="field" id="sched-at-wrap" hidden><label for="sched-at">触发时间</label><input id="sched-at" type="datetime-local"></div><div class="field" id="sched-rrule-wrap" hidden><label for="sched-rrule">RRULE</label><input id="sched-rrule" type="text" class="mono"></div></div><div class="field" id="sched-weekdays-wrap" hidden><label>执行星期</label><div id="sched-weekdays" class="schedule-weekdays"><label class="github-check"><input type="checkbox" value="MO" checked><span>一</span></label><label class="github-check"><input type="checkbox" value="TU" checked><span>二</span></label><label class="github-check"><input type="checkbox" value="WE" checked><span>三</span></label><label class="github-check"><input type="checkbox" value="TH" checked><span>四</span></label><label class="github-check"><input type="checkbox" value="FR" checked><span>五</span></label><label class="github-check"><input type="checkbox" value="SA"><span>六</span></label><label class="github-check"><input type="checkbox" value="SU"><span>日</span></label></div></div><div id="sched-preview" class="schedule-preview muted small"></div><div class="field"><label for="sched-prompt">任务指令</label><textarea id="sched-prompt" rows="4" maxlength="8000" required></textarea></div><div id="sched-error" class="source-alert" role="alert" hidden></div><div class="row"><button id="sched-submit" class="btn primary" type="submit">创建定时任务</button><button id="sched-cancel" class="btn" type="button">取消</button></div></form></dialog>
+<dialog id="ops-detail" class="detail-dialog" aria-labelledby="ops-detail-title"><header class="detail-head"><div><h2 id="ops-detail-title">详情</h2><div id="ops-detail-id" class="detail-id"></div></div><button id="ops-detail-close" class="btn" type="button">关闭</button></header><div id="ops-detail-body" class="detail-body"></div></dialog>
+<dialog id="shortcuts-dialog" class="detail-dialog shortcuts-dialog" aria-labelledby="shortcuts-title"><header class="detail-head"><div><h2 id="shortcuts-title">管理台快捷键</h2></div><button id="shortcuts-close" class="btn" type="button">关闭</button></header><div class="detail-body shortcuts-list"><div class="shortcut-row"><span>切换主视图（1 用量 · 2 对话 · 3 模型 · 4 记忆 · 5 任务 · 6 权限 · 7 工作区）</span><span><kbd>1</kbd>–<kbd>7</kbd></span></div><div class="shortcut-row"><span>刷新当前视图</span><kbd>r</kbd></div><div class="shortcut-row"><span>快捷键说明</span><kbd>?</kbd></div><div class="shortcut-row"><span>管理页切换二级子标签</span><span><kbd>←</kbd>/<kbd>→</kbd>+<kbd>Enter</kbd></span></div><div class="shortcut-row"><span>会话发送消息</span><span><kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>Enter</kbd></span></div></div></dialog>
 </main>
 </div>
 <script type="module" src="__ADMIN_ENTRY__"></script>

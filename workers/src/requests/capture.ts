@@ -1,82 +1,97 @@
-import { withModelTrace } from "./pi-telemetry";
-import type { Api, Context, Model, AssistantMessageEventStream, StreamOptions } from "@earendil-works/pi-ai";
+import { AsyncLocalStorage } from "node:async_hooks";
+import type { Api, AssistantMessage, AssistantMessageEventStream, Context, Message, Model, StreamOptions } from "@earendil-works/pi-ai";
 import type { MutableModels } from "@earendil-works/pi-ai/models";
+import { getCurrentSystemPrompt, getCurrentTools, normalizeContext } from "@earendil-works/pi-ai/utils/transcript";
+import type { Context as ChordContext } from "@earendil-works/chord/context";
+import { defineExtension, GenerationTask, hook, ToolTask, type HookApi, type ToolExecutionResult } from "@earendil-works/pi-durable";
 import type { Env } from "../env";
-import { agentSearchOption, clampCompactionContext, hostedSearchSteps, withAlarmWaitObserver } from "../models";
-import { snapshot, responseSnapshot, errorSummary, boundedText, type MessagePart } from "./snapshot";
-import type { RequestBinding, RequestDetail, RequestRecord, RequestScope } from "./types";
+import { withAlarmWaitObserver } from "../models/alarm";
+import { agentSearchOption, hostedSearchSteps } from "../models/hosted-search";
+import { clampCompactionContext } from "../models/switch-compact";
 import { logDiag } from "../shared/diagnostics";
+import { boundedText, errorSummary, redactInPlace, safeText } from "../shared/redact";
+import type { ContentBlock, ContextSnapshot, MessagePart, RequestBinding, RequestDetail, RequestRecord, RequestScope, StepItem, StepStatus, TextPart, ToolTrace } from "./types";
+
+const admission = new AsyncLocalStorage<string>();
+export const withTraceInput = <T>(id: string, run: () => T): T => admission.run(id, run);
+
+const STEP_STATUSES = new Set<StepStatus>(["pending", "in_progress", "done", "skipped", "failed"]);
+const wait = (ms: number) => typeof scheduler !== "undefined" && typeof scheduler.wait === "function" ? scheduler.wait(ms) : new Promise<void>(r => setTimeout(r, ms));
+async function retryOnce<T>(work: () => Promise<T>): Promise<T> {
+  try { return await work(); } catch { await wait(300); return work(); }
+}
+
+const blockText = (b: Exclude<Message["content"], string>[number]) =>
+  b.type === "text" ? b.text : b.type === "thinking" ? "[推理内容省略]" : b.type === "toolCall"
+    ? JSON.stringify({ toolCallId: b.id, name: b.name, arguments: b.arguments }, null, 2) : "[图片内容省略]";
+const textOf = (m: Message) => typeof m.content === "string" ? m.content : m.content.map(blockText).join("\n");
+
+function withBlocks(message: Message, part: TextPart, cleanBlocks?: readonly string[]): MessagePart {
+  if (typeof message.content === "string") return part;
+  let offset = 0;
+  const blocks: ContentBlock[] = [];
+  for (let i = 0; i < message.content.length && offset < part.text.length; i++) {
+    const b = message.content[i]!, t = cleanBlocks ? cleanBlocks[i]! : redactInPlace(blockText(b)).text;
+    blocks.push({ kind: b.type, start: offset, end: Math.min(part.text.length, offset + t.length),
+      ...(b.type === "toolCall" ? { id: b.id, name: safeText(b.name).slice(0, 120) } : {}) });
+    offset += t.length + 1;
+  }
+  return { ...part, blocks };
+}
+
+export function snapshot(input: Context): ContextSnapshot {
+  const messages = normalizeContext(input).messages, system = getCurrentSystemPrompt(messages), tools = getCurrentTools(messages);
+  const nonSystem = messages.filter(m => m.role !== "system");
+  const take = (rawLen: number, clean: string, max: number, left: number): [TextPart, number] => {
+    const n = Math.min(left, max);
+    return [{ text: clean.slice(0, n), chars: rawLen, truncated: clean.length > n }, left - Math.min(clean.length, n)];
+  };
+  const [systemPart] = take(system.length, redactInPlace(system).text, 24_000, 24_000);
+  let toolsLeft = 32_000, toolsChars = 0, messagesLeft = 64_000, messagesChars = 0;
+  const toolParts: (TextPart & { name: string })[] = [];
+  for (let i = 0; i < tools.length; i++) {
+    const raw = JSON.stringify(tools[i], null, 2); toolsChars += raw.length;
+    if (i < 100) { const [p, n] = take(raw.length, redactInPlace(raw).text, 4_000, toolsLeft); toolsLeft = n; toolParts.push({ name: safeText(tools[i]!.name).slice(0, 120), ...p }); }
+  }
+  const capturedStart = Math.max(0, nonSystem.length - 100), reversed: ContextSnapshot["messages"] = [];
+  for (let i = nonSystem.length - 1; i >= 0; i--) {
+    const m = nonSystem[i]!, rawText = textOf(m); messagesChars += rawText.length;
+    if (i < capturedStart) continue;
+    const cleanBlocks = typeof m.content === "string" ? undefined : m.content.map(b => redactInPlace(blockText(b)).text);
+    const [p, n] = take(rawText.length, cleanBlocks ? cleanBlocks.join("\n") : redactInPlace(rawText).text, 12_000, messagesLeft);
+    messagesLeft = n;
+    reversed.push({ role: m.role, ...(m.role === "toolResult" ? { toolName: safeText(m.toolName).slice(0, 120), toolCallId: m.toolCallId, isError: m.isError } : {}), ...withBlocks(m, p, cleanBlocks) });
+  }
+  const messageParts = reversed.reverse();
+  return {
+    system: systemPart, messages: messageParts, tools: toolParts, messageCount: nonSystem.length, toolCount: tools.length,
+    omittedMessages: nonSystem.length - messageParts.length, chars: { system: system.length, messages: messagesChars, tools: toolsChars },
+    truncated: nonSystem.length > 100 || tools.length > 100 || [systemPart, ...toolParts, ...messageParts].some(p => p.truncated),
+  };
+}
+export const responseSnapshot = (message: AssistantMessage): MessagePart => withBlocks(message, boundedText(textOf(message), 24_000));
 
 function hasCacheMetric(value: unknown, keys: string[]): boolean {
-  if (!value || typeof value !== "object") return false;
-  return Object.entries(value).some(([key, item]) => keys.includes(key) && typeof item === "number"
-    || typeof item === "object" && item !== null && hasCacheMetric(item, keys));
+  return !!value && typeof value === "object" && Object.entries(value).some(([k, v]) => (keys.includes(k) && typeof v === "number") || (typeof v === "object" && v !== null && hasCacheMetric(v, keys)));
 }
-
-async function retryOnce<T>(work: () => Promise<T>): Promise<T> {
-  try {
-    return await work();
-  } catch {
-    await new Promise(resolve => setTimeout(resolve, 300));
-    return await work();
-  }
-}
-
 function hasTokenDelta(event: unknown): boolean {
   if (!event || typeof event !== "object") return false;
-  const e = event as Record<string, unknown>;
-  const type = typeof e.type === "string" ? e.type : "";
-  if (
-    type === "text_delta"
-    || type === "thinking_delta"
-    || type === "toolcall_delta"
-    || type === "response.output_text.delta"
-    || type === "response.reasoning_summary_text.delta"
-    || type === "response.function_call_arguments.delta"
-    || type === "content_block_delta"
-  ) {
-    return true;
-  }
-  if (Array.isArray(e.choices) && e.choices[0] && typeof e.choices[0] === "object") {
-    const delta = (e.choices[0] as Record<string, unknown>).delta;
-    if (delta && typeof delta === "object") {
-      const d = delta as Record<string, unknown>;
-      if (
-        (typeof d.content === "string" && d.content.length > 0)
-        || (typeof d.reasoning_content === "string" && d.reasoning_content.length > 0)
-        || (Array.isArray(d.tool_calls) && d.tool_calls.length > 0)
-      ) return true;
-    }
-  }
-  if (Array.isArray(e.candidates) && e.candidates[0] && typeof e.candidates[0] === "object") {
-    const content = (e.candidates[0] as Record<string, unknown>).content;
-    if (content && typeof content === "object" && Array.isArray((content as Record<string, unknown>).parts)) {
-      const parts = (content as { parts: unknown[] }).parts;
-      if (parts.some(p => {
-        if (!p || typeof p !== "object") return false;
-        const part = p as Record<string, unknown>;
-        return (typeof part.text === "string" && part.text.length > 0) || "functionCall" in part;
-      })) {
-        return true;
-      }
-    }
-  }
-  return false;
+  const e = event as Record<string, unknown>, type = typeof e.type === "string" ? e.type : "";
+  if (["text_delta", "thinking_delta", "toolcall_delta", "response.output_text.delta", "response.reasoning_summary_text.delta", "response.function_call_arguments.delta", "content_block_delta"].includes(type)) return true;
+  const delta = (Array.isArray(e.choices) && e.choices[0] && typeof e.choices[0] === "object" ? (e.choices[0] as Record<string, unknown>).delta : undefined) as Record<string, unknown> | undefined;
+  if (delta && ((typeof delta.content === "string" && delta.content.length > 0) || (typeof delta.reasoning_content === "string" && delta.reasoning_content.length > 0) || (Array.isArray(delta.tool_calls) && delta.tool_calls.length > 0))) return true;
+  const content = (Array.isArray(e.candidates) && e.candidates[0] && typeof e.candidates[0] === "object" ? (e.candidates[0] as Record<string, unknown>).content : undefined) as Record<string, unknown> | undefined;
+  return !!content && Array.isArray(content.parts) && content.parts.some(p => !!p && typeof p === "object" && ((typeof (p as Record<string, unknown>).text === "string" && ((p as Record<string, unknown>).text as string).length > 0) || "functionCall" in p));
 }
 
-/** 不消费流；终态 Promise 与 Harness 的事件迭代互不争抢。认证选项不进入采集数据。 */
-export function captureModels(base: MutableModels, env: Env, ctx: Pick<DurableObjectState, "waitUntil">, scope: RequestScope, binding?: () => RequestBinding | undefined, origin?: (context: Context) => import("./context-source").ContextOrigin | undefined): MutableModels {
-  const recordedCatalogs = new Map<string, number>();
-  const observe = (model: Model<Api>, context: Context, start: (notice: (event: unknown) => void, response: (res: Parameters<NonNullable<StreamOptions["onResponse"]>>[0]) => void) => AssistantMessageEventStream, purpose = scope.purpose) => {
-    const startedAt = Date.now();
-    let reported = false;
-    let cacheReported = false, cacheWriteReported = false;
-    let firstEventAt: number | undefined, firstTokenAt: number | undefined, alarmWaitMs: number | undefined;
+export function captureModels(base: MutableModels, env: Env, ctx: Pick<DurableObjectState, "waitUntil">, scope: RequestScope, binding?: () => RequestBinding | undefined): MutableModels {
+  const observe = (model: Model<Api>, context: Context, start: (notice: (e: unknown) => void, res: (r: Parameters<NonNullable<StreamOptions["onResponse"]>>[0]) => void) => AssistantMessageEventStream, purpose = scope.purpose) => {
+    const startedAt = Date.now(), requestId = crypto.randomUUID();
+    let reported = false, cacheReported = false, cacheWriteReported = false;
+    let firstEventAt: number | undefined, firstTokenAt: number | undefined, alarmWaitMs: number | undefined, httpStatus: number | undefined;
     const requestBinding = purpose === "conversation" || purpose === "subagent" || purpose === "compaction" ? binding?.() : undefined;
-    let httpStatus: number | undefined;
     const onAlarmWait = (ms: number) => { alarmWaitMs = ms; };
-    const requestId = crypto.randomUUID();
-    const stream = withModelTrace(requestId, () => withAlarmWaitObserver(onAlarmWait, () => start(event => {
+    const stream = withAlarmWaitObserver(onAlarmWait, () => start(event => {
       if (!event || typeof event !== "object") return;
       const now = Date.now();
       firstEventAt ??= now;
@@ -84,141 +99,177 @@ export function captureModels(base: MutableModels, env: Env, ctx: Pick<DurableOb
       const value = event as { usage?: unknown; response?: { usage?: unknown }; usageMetadata?: unknown };
       const usage = value.usage ?? value.response?.usage ?? value.usageMetadata;
       if (usage && typeof usage === "object" && Object.values(usage).some(n => typeof n === "number")) reported = true;
-      cacheReported ||= hasCacheMetric(usage, ["cached_tokens", "cache_read_input_tokens", "prompt_cache_hit_tokens", "cacheReadInputTokens", "cacheRead", "cachedContentTokenCount"]);
-      // Gemini 的 usageMetadata 在缓存未命中时按 proto3 规则省略 cachedContentTokenCount；回报了 promptTokenCount 即代表已采集到 0 命中。
-      cacheReported ||= hasCacheMetric(value.usageMetadata, ["promptTokenCount"]);
+      cacheReported ||= hasCacheMetric(usage, ["cached_tokens", "cache_read_input_tokens", "prompt_cache_hit_tokens", "cacheReadInputTokens", "cacheRead", "cachedContentTokenCount"])
+        || hasCacheMetric(value.usageMetadata, ["promptTokenCount"]);
       cacheWriteReported ||= hasCacheMetric(usage, ["cache_creation_input_tokens", "cacheWriteInputTokens", "cacheWrite"]);
-    }, res => {
-      httpStatus = res.status;
-    })));
+    }, res => { httpStatus = res.status; }));
     const terminal = withAlarmWaitObserver(onAlarmWait, () => stream.result()).then(
       result => ({ ok: true as const, result, endedAt: Date.now() }),
       error => ({ ok: false as const, error, endedAt: Date.now() }),
     );
-    let initialDetail: RequestDetail | undefined;
-    let catalogToSend: import("./codemode-catalog").StoredCodemodeCatalog | undefined;
-    let baseRequest: RequestRecord;
+    let initialDetail: RequestDetail | undefined, baseRequest: RequestRecord;
     try {
-      const currentOrigin = purpose === "conversation" || purpose === "subagent" ? origin?.(context) : undefined;
-      const captured = snapshot(context, currentOrigin);
-      const catalog = captured.analysis?.metrics.codemode ? currentOrigin?.codemode : undefined;
-      if (catalog) {
-        const prev = recordedCatalogs.get(catalog.summary.digest);
-        if (prev === undefined || startedAt - prev >= 3600_000) catalogToSend = catalog;
-      }
+      const captured = snapshot(context);
       baseRequest = { ...scope, purpose, ...(requestBinding ? { binding: requestBinding } : {}), id: requestId, startedAt, endedAt: null, provider: model.provider, model: model.id,
-        status: "running", contextWindow: model.contextWindow, inputTokens: null, outputTokens: null, cacheRead: null, cacheWrite: null,
-        reasoningTokens: null, durationMs: null, contextMetrics: captured.analysis?.metrics };
+        status: "running", contextWindow: model.contextWindow, inputTokens: null, outputTokens: null, cacheRead: null, cacheWrite: null, reasoningTokens: null, durationMs: null };
       initialDetail = { request: baseRequest, context: captured };
     } catch (error) {
       logDiag(env, ctx, { event: "request_capture_failed", thread: scope.thread, actor: scope.actor, turnId: requestBinding?.turnId, error });
       return stream;
     }
     const store = env.REQUESTS.getByName("main");
-    const saveStart = (value: RequestDetail, codemodeCatalog?: import("./codemode-catalog").StoredCodemodeCatalog) =>
-      retryOnce(() => store.record(value, codemodeCatalog)).then(() => {
-        if (codemodeCatalog) {
-          recordedCatalogs.delete(codemodeCatalog.summary.digest);
-          recordedCatalogs.set(codemodeCatalog.summary.digest, startedAt);
-          if (recordedCatalogs.size > 32) recordedCatalogs.delete(recordedCatalogs.keys().next().value!);
-        }
-      }).catch(error => {
-        logDiag(env, ctx, { event: "request_record_failed", subsystem: "requests", thread: scope.thread, actor: scope.actor, turnId: requestBinding?.turnId, requestId: value.request.id, error });
-      });
     const saveCompletion = (record: RequestRecord, response?: MessagePart) =>
-      retryOnce(() => store.recordCompletion(record, response)).catch(error => {
-        logDiag(env, ctx, { event: "request_record_failed", subsystem: "requests", thread: scope.thread, actor: scope.actor, turnId: requestBinding?.turnId, requestId: record.id, error });
-      });
+      retryOnce(() => store.recordCompletion(record, response)).catch(error =>
+        logDiag(env, ctx, { event: "request_record_failed", subsystem: "requests", thread: scope.thread, actor: scope.actor, turnId: requestBinding?.turnId, requestId: record.id, error }));
     ctx.waitUntil((async () => {
-      const startDetail = initialDetail;
-      const startCatalog = catalogToSend;
-      // 开始事件发出后立即释放完整快照与脚本目录，不在流式等待期间钉住 DO 内存。
+      const detail = initialDetail;
       initialDetail = undefined;
-      catalogToSend = undefined;
-      if (startDetail) await saveStart(startDetail, startCatalog);
-
+      if (detail) await retryOnce(() => store.record(detail)).catch(error =>
+        logDiag(env, ctx, { event: "request_record_failed", subsystem: "requests", thread: scope.thread, actor: scope.actor, turnId: requestBinding?.turnId, requestId: detail.request.id, error }));
       const outcome = await terminal;
       const firstEventMs = firstEventAt !== undefined ? Math.max(0, firstEventAt - startedAt) : null;
       const ttftMs = firstTokenAt !== undefined ? Math.max(0, firstTokenAt - startedAt) : firstEventMs;
       if (!outcome.ok) {
-        const { error, endedAt } = outcome;
-        const aborted = error instanceof Error && error.name === "AbortError";
-        const message = error instanceof Error ? error.message : String(error);
-        await saveCompletion({
-          ...baseRequest,
-          endedAt,
-          durationMs: endedAt - startedAt,
-          firstEventMs,
-          ttftMs,
-          ...(alarmWaitMs !== undefined ? { alarmWaitMs } : {}),
-          status: aborted ? "aborted" : "error",
-          error: errorSummary(message, httpStatus),
-        });
+        const aborted = outcome.error instanceof Error && outcome.error.name === "AbortError";
+        const message = outcome.error instanceof Error ? outcome.error.message : String(outcome.error);
+        await saveCompletion({ ...baseRequest, endedAt: outcome.endedAt, durationMs: outcome.endedAt - startedAt, firstEventMs, ttftMs,
+          ...(alarmWaitMs !== undefined ? { alarmWaitMs } : {}), status: aborted ? "aborted" : "error", error: errorSummary(message, httpStatus) });
         return;
       }
-
       const { result, endedAt } = outcome, u = result.usage;
       const measured = reported || [u.input, u.output, u.cacheRead, u.cacheWrite].some(n => Number.isFinite(n) && n > 0);
-      // 上游调用 ID 只用于协议回放；管理页在一次模型请求内关联搜索。
       const searches = hostedSearchSteps(result).map(step => ({ ...step, callId: `${baseRequest.id}:${step.item.id}` }));
       if (requestBinding && searches.length) {
-        const searchItems = searches.map(({ item, callId, startedAt, endedAt }) => {
+        await retryOnce(() => store.recordBatch(searches.map(({ item, callId, startedAt: sAt, endedAt: eAt }) => {
           const { sources, ...action } = item.action ?? {};
-          const searchResult = { status: item.status, sources: sources ?? item.sources ?? item.results, page: item.page, error: item.error };
-          return {
-            id: crypto.randomUUID(),
-            thread: scope.thread,
-            actor: scope.actor,
-            binding: requestBinding,
-            callId,
-            name: "web_search",
-            startedAt,
-            endedAt,
-            status: (item.status === "completed" ? "done" : item.status === "failed" ? "error" : "interrupted") as "done" | "error" | "interrupted",
+          return { id: crypto.randomUUID(), thread: scope.thread, actor: scope.actor, binding: requestBinding, callId, name: "web_search",
+            startedAt: sAt, endedAt: eAt, status: (item.status === "completed" ? "done" : item.status === "failed" ? "error" : "interrupted") as "done" | "error" | "interrupted",
             arguments: boundedText(JSON.stringify(action, null, 2)),
-            result: boundedText(JSON.stringify(searchResult, null, 2)),
-          };
-        });
-        await retryOnce(() => store.recordBatch(searchItems))
-          .catch(error => logDiag(env, ctx, { event: "tool_trace_failed", subsystem: "requests", thread: scope.thread, actor: scope.actor, turnId: requestBinding.turnId, requestId: baseRequest.id, error }));
+            result: boundedText(JSON.stringify({ status: item.status, sources: sources ?? item.sources ?? item.results, page: item.page, error: item.error }, null, 2)) };
+        }))).catch(error => logDiag(env, ctx, { event: "tool_trace_failed", subsystem: "requests", thread: scope.thread, actor: scope.actor, turnId: requestBinding.turnId, requestId: baseRequest.id, error }));
       }
       const hasPricing = Boolean(model.cost && (model.cost.input > 0 || model.cost.output > 0 || model.cost.cacheRead > 0 || model.cost.cacheWrite > 0));
-      const costTotal = u.cost?.total;
-      const costUsd = hasPricing && typeof costTotal === "number" && Number.isFinite(costTotal) && costTotal >= 0 ? costTotal : null;
+      const costUsd = hasPricing && typeof u.cost?.total === "number" && Number.isFinite(u.cost.total) && u.cost.total >= 0 ? u.cost.total : null;
       await saveCompletion({
-        ...baseRequest,
-        endedAt,
-        durationMs: endedAt - startedAt,
-        firstEventMs,
-        ttftMs,
-        ...(alarmWaitMs !== undefined ? { alarmWaitMs } : {}),
-        status: result.stopReason === "error" ? "error" : result.stopReason === "aborted" ? "aborted" : "done",
-        stopReason: result.stopReason,
-        toolCalls: [...searches.map(({ callId }) => ({ id: callId, name: "web_search" })),
-          ...result.content.flatMap(block => block.type === "toolCall" ? [{ id: block.id, name: block.name }] : [])],
+        ...baseRequest, endedAt, durationMs: endedAt - startedAt, firstEventMs, ttftMs, ...(alarmWaitMs !== undefined ? { alarmWaitMs } : {}),
+        status: result.stopReason === "error" ? "error" : result.stopReason === "aborted" ? "aborted" : "done", stopReason: result.stopReason,
+        toolCalls: [...searches.map(({ callId }) => ({ id: callId, name: "web_search" })), ...result.content.flatMap(b => b.type === "toolCall" ? [{ id: b.id, name: b.name }] : [])],
         ...(result.errorMessage ? { error: errorSummary(result.errorMessage, httpStatus) } : {}),
         ...(measured ? { inputTokens: u.input + u.cacheRead + u.cacheWrite, outputTokens: u.output,
           cacheRead: cacheReported || u.cacheRead > 0 ? u.cacheRead : null, cacheWrite: cacheWriteReported || u.cacheWrite > 0 ? u.cacheWrite : null,
           reasoningTokens: u.reasoning ?? null, costUsd } : {}),
       }, responseSnapshot(result));
-    })().catch(error => { logDiag(env, ctx, { event: "request_capture_failed", subsystem: "requests", thread: scope.thread, actor: scope.actor, turnId: requestBinding?.turnId, requestId: baseRequest.id, error }); }));
+    })().catch(error => logDiag(env, ctx, { event: "request_capture_failed", subsystem: "requests", thread: scope.thread, actor: scope.actor, turnId: requestBinding?.turnId, requestId: baseRequest.id, error })));
     return stream;
   };
-  const events = (notice: (event: unknown) => void, response: (res: Parameters<NonNullable<StreamOptions["onResponse"]>>[0]) => void, options?: StreamOptions) => ({
-    onResponse: async (value: Parameters<NonNullable<StreamOptions["onResponse"]>>[0], model: Model<Api>) => { response(value); await options?.onResponse?.(value, model); },
-    onProviderStreamEvent: async (event: unknown, model: Model<Api>) => { notice(event); await options?.onProviderStreamEvent?.(event, model); } });
+  const events = (notice: (e: unknown) => void, response: (r: Parameters<NonNullable<StreamOptions["onResponse"]>>[0]) => void, options?: StreamOptions) => ({
+    onResponse: async (v: Parameters<NonNullable<StreamOptions["onResponse"]>>[0], m: Model<Api>) => { response(v); await options?.onResponse?.(v, m); },
+    onProviderStreamEvent: async (e: unknown, m: Model<Api>) => { notice(e); await options?.onProviderStreamEvent?.(e, m); },
+  });
   const search = scope.purpose === "conversation" || scope.purpose === "subagent" ? agentSearchOption : {};
-  const stream: MutableModels["stream"] = (m, c, o) => observe(m, c, (notice, response) => base.stream<Api>(m, c, { ...o, ...search, ...events(notice, response, o) }));
-  const streamSimple: MutableModels["streamSimple"] = (m, c, o) => observe(m, c, (notice, response) => base.streamSimple(m, c, { ...o, ...search, ...events(notice, response, o) }));
+  const stream: MutableModels["stream"] = (m, c, o) => observe(m, c, (n, r) => base.stream<Api>(m, c, { ...o, ...search, ...events(n, r, o) }));
+  const streamSimple: MutableModels["streamSimple"] = (m, c, o) => observe(m, c, (n, r) => base.streamSimple(m, c, { ...o, ...search, ...events(n, r, o) }));
   const complete: MutableModels["complete"] = (m, c, o) => stream(m, c, o).result();
-  const completeSimple: MutableModels["completeSimple"] = (m, c, o) => {
-    const clamped = clampCompactionContext(m, c, o);
-    return observe(m, clamped, (notice, response) => base.streamSimple(m, clamped, { ...o, ...events(notice, response, o) }), "compaction").result();
-  };
+  const completeSimple: MutableModels["completeSimple"] = (m, c, o) => { const clamped = clampCompactionContext(m, c, o); return observe(m, clamped, (n, r) => base.streamSimple(m, clamped, { ...o, ...events(n, r, o) }), "compaction").result(); };
   const overrides = { stream, streamSimple, complete, completeSimple };
-  return new Proxy(base, { get(target, key) {
-    if (Object.hasOwn(overrides, key)) return Reflect.get(overrides, key);
-    const value = Reflect.get(target, key, target);
-    return typeof value === "function" ? value.bind(target) : value;
-  } });
+  return new Proxy(base, { get(target, key) { if (Object.hasOwn(overrides, key)) return Reflect.get(overrides, key); const v = Reflect.get(target, key, target); return typeof v === "function" ? v.bind(target) : v; } });
+}
+
+function extractStepsSnapshot(name: string, args: unknown): StepItem[] | undefined {
+  if (name !== "update_steps" || !args || typeof args !== "object" || Array.isArray(args)) return undefined;
+  const rawSteps = (args as { steps?: unknown }).steps;
+  if (!Array.isArray(rawSteps) || rawSteps.length > 12) return undefined;
+  const out: StepItem[] = [];
+  for (const entry of rawSteps) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) return undefined;
+    const { title, status } = entry as { title?: unknown; status?: unknown };
+    if (typeof title !== "string" || typeof status !== "string" || !STEP_STATUSES.has(status as StepStatus)) return undefined;
+    const clean = safeText(title).replace(/\s+/g, " ").trim();
+    if (!clean) return undefined;
+    out.push({ title: clean.slice(0, 120), status: status as StepStatus });
+  }
+  return out;
+}
+function toolResultSnapshot(result: ToolExecutionResult) {
+  const output = result.output?.map(p => p.type === "text" ? p.text : "[图片内容省略]").join("\n");
+  const diagnostics = result.diagnostics?.map(d => d.message).join("\n");
+  const structured = result.structuredOutput === undefined ? undefined : JSON.stringify(result.structuredOutput, (key, value: unknown) => {
+    if (typeof value === "string" && (/^(blob|base64|image_base64|audio_base64)$/i.test(key) || /^data:[^,]*;base64,/i.test(value))) return "[二进制内容省略]";
+    if (value && typeof value === "object" && !Array.isArray(value) && ("type" in value && ["image", "audio"].includes(String(value.type)) || "mimeType" in value && ("data" in value || "blob" in value))) return "[二进制或资源内容省略]";
+    return value;
+  }, 2);
+  return { result: boundedText(output || diagnostics || (structured === undefined ? "[工具未提供结果正文]" : "")), ...(structured === undefined ? {} : { structuredResult: boundedText(structured) }) };
+}
+
+class ToolSink {
+  private readonly queue: ToolTrace[] = [];
+  private scheduled = false;
+  private draining: Promise<void> | null = null;
+  constructor(private readonly env: Env, private readonly ctx: Pick<DurableObjectState, "waitUntil"> | undefined, private readonly thread: string, private readonly actor: string) {}
+  enqueue(trace: ToolTrace): void {
+    const idx = this.queue.findIndex(item => item.id === trace.id);
+    if (idx !== -1) this.queue[idx] = trace;
+    else {
+      if (this.queue.length >= 128) { const r = this.queue.findIndex(item => item.status === "running"); this.queue.splice(r !== -1 ? r : 0, 1); }
+      this.queue.push(trace);
+    }
+    this.schedule();
+  }
+  private schedule(): void {
+    if (this.scheduled || this.draining) return;
+    this.scheduled = true;
+    const work = (async () => { try { if (this.queue.length < 16) await Promise.resolve(); } finally { this.scheduled = false; } await this.drain(); })();
+    if (this.ctx) this.ctx.waitUntil(work); else void work;
+  }
+  private drain(): Promise<void> {
+    return this.draining ??= (async () => {
+      try {
+        while (this.queue.length > 0) {
+          const chunk = this.queue.splice(0, 16);
+          await retryOnce(() => this.env.REQUESTS.getByName("main").recordBatch(chunk))
+            .catch(error => logDiag(this.env, this.ctx, { event: "telemetry_flush_failed", subsystem: "requests", thread: this.thread, actor: this.actor, error, detail: { count: chunk.length } }));
+        }
+      } finally { this.draining = null; if (this.queue.length > 0 && !this.scheduled) this.schedule(); }
+    })();
+  }
+  async flush(): Promise<void> { if (this.scheduled) await Promise.resolve(); while (this.draining || this.queue.length > 0) await (this.draining ?? this.drain()); }
+}
+
+export function requestTrace(
+  env: Env, ctx: Pick<DurableObjectState, "waitUntil"> | undefined, thread: string,
+  resolve: (api: HookApi, context: ChordContext) => Promise<RequestBinding | undefined>, actor = "thread",
+) {
+  let binding: RequestBinding | undefined;
+  const sink = new ToolSink(env, ctx, thread, actor);
+  const extension = defineExtension({ name: "cs.request-trace", hooks: [
+    hook(GenerationTask, { beforeRequest: async (_req, api, context) => {
+      binding = undefined;
+      try { binding = await resolve(api, context); } catch (error) { logDiag(env, ctx, { event: "request_binding_failed", thread, actor, error }); }
+    } }),
+    hook(ToolTask, {
+      beforeTool: async (call, api, context) => {
+        try {
+          const current = await resolve(api, context); if (!current) return;
+          const memo = await api.memo("cs.trace", { binding: current, id: crypto.randomUUID(), at: Date.now() }, context);
+          const steps = extractStepsSnapshot(call.name, call.arguments);
+          sink.enqueue({ id: memo.id, thread, actor, binding: memo.binding, callId: call.id, ...(call.parent ? { parentCallId: call.parent.callId } : {}),
+            name: call.name, ...(steps !== undefined ? { steps } : {}), startedAt: memo.at, endedAt: null, status: "running", arguments: boundedText(JSON.stringify(call.arguments, null, 2)) });
+        } catch (error) { logDiag(env, ctx, { event: "tool_trace_start_failed", thread, actor, turnId: binding?.turnId, error, detail: { tool: call.name } }); }
+      },
+      afterTool: async (call, result, api, context) => {
+        try {
+          const memo = await api.memo<{ binding: RequestBinding; id: string; at: number }>("cs.trace", context); if (!memo) return;
+          const details = !result.isError && result.details && typeof result.details === "object" && !Array.isArray(result.details) ? result.details as Record<string, unknown> : undefined;
+          const rawDispatch = details && (call.name === "subagent" || (call.name === "agent_send" && details.dispatchThread === thread)) ? details.dispatch : undefined;
+          const d = rawDispatch && typeof rawDispatch === "object" && !Array.isArray(rawDispatch) ? rawDispatch as Record<string, unknown> : undefined;
+          const dispatch = d && typeof d.actor === "string" && d.actor && typeof d.inputId === "string" && d.inputId ? { actor: d.actor, inputId: d.inputId } : undefined;
+          const steps = result.isError ? undefined : extractStepsSnapshot(call.name, call.arguments);
+          sink.enqueue({ id: memo.id, thread, actor, binding: memo.binding, callId: call.id, ...(call.parent ? { parentCallId: call.parent.callId } : {}),
+            name: call.name, ...(steps !== undefined ? { steps } : {}), ...(dispatch ? { dispatch } : {}), startedAt: memo.at, endedAt: Date.now(), status: result.isError ? "error" : "done",
+            arguments: boundedText(JSON.stringify(call.arguments, null, 2)), ...toolResultSnapshot(result) });
+        } catch (error) { logDiag(env, ctx, { event: "tool_trace_end_failed", thread, actor, turnId: binding?.turnId, error, detail: { tool: call.name } }); }
+      },
+    }),
+  ] });
+  return { extension, binding: () => binding, clearBinding: () => { binding = undefined; }, sink };
 }

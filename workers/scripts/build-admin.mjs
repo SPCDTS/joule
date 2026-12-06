@@ -9,70 +9,17 @@ const rootDir = fileURLToPath(root);
 const virtualOutDir = resolve(rootDir, ".virtual-admin");
 const shortHash = data => createHash("sha256").update(data).digest("hex").slice(0, 10);
 
-const typeboxLitePath = resolve(rootDir, "browser/typebox-lite.ts");
-const typeboxLitePlugin = {
-  name: "typebox-browser-lite",
-  setup(buildApi) {
-    buildApi.onResolve({ filter: /^typebox(?:\/value)?$/ }, () => ({ path: typeboxLitePath }));
-  },
-};
-
+const common = { absWorkingDir: rootDir, bundle: true, minify: true, write: false, legalComments: "none", charset: "utf8", logLevel: "warning" };
 const [result, css, htmlTemplate, landingJs, landingCss, landingTemplate, joulePng, pagination, macJoin, windowsJoin] = await Promise.all([
   build({
-    absWorkingDir: rootDir,
-    entryPoints: ["browser/main.ts"],
-    bundle: true,
-    minify: true,
-    splitting: true,
-    metafile: true,
-    format: "esm",
-    platform: "browser",
-    target: "es2022",
-    outdir: virtualOutDir,
-    entryNames: "app.[hash]",
-    chunkNames: "chunks/[name]-[hash]",
-    write: false,
-    legalComments: "none",
-    charset: "utf8",
-    logLevel: "warning",
-    plugins: [typeboxLitePlugin],
+    ...common, entryPoints: ["browser/main.ts"], splitting: true, metafile: true,
+    format: "esm", platform: "browser", target: "es2022", outdir: virtualOutDir,
+    entryNames: "app.[hash]", chunkNames: "chunks/[name]-[hash]",
   }),
-  build({
-    absWorkingDir: rootDir,
-    entryPoints: ["browser/admin.css"],
-    bundle: true,
-    loader: { ".css": "css" },
-    minify: true,
-    write: false,
-    legalComments: "none",
-    charset: "utf8",
-    logLevel: "warning",
-  }),
+  build({ ...common, entryPoints: ["browser/admin.css"], loader: { ".css": "css" } }),
   readFile(new URL("browser/index.html", root), "utf8"),
-  build({
-    absWorkingDir: rootDir,
-    entryPoints: ["../site/landing.ts"],
-    bundle: true,
-    format: "iife",
-    platform: "browser",
-    target: "es2022",
-    minify: true,
-    write: false,
-    legalComments: "none",
-    charset: "utf8",
-    logLevel: "warning",
-  }),
-  build({
-    absWorkingDir: rootDir,
-    entryPoints: ["../site/landing.css"],
-    bundle: true,
-    loader: { ".css": "css" },
-    minify: true,
-    write: false,
-    legalComments: "none",
-    charset: "utf8",
-    logLevel: "warning",
-  }),
+  build({ ...common, entryPoints: ["../site/landing.ts"], format: "iife", platform: "browser", target: "es2022" }),
+  build({ ...common, entryPoints: ["../site/landing.css"], loader: { ".css": "css" } }),
   readFile(new URL("../site/index.html", root), "utf8"),
   readFile(new URL("../site/joule.png", root)),
   readFile(new URL("src/shared/pagination.ts", root), "utf8"),
@@ -130,7 +77,7 @@ const pageHtml = htmlTemplate
 const pageIds = new Set([...htmlTemplate.matchAll(/\sid="([^"]+)"/g)].map(match => match[1]));
 await Promise.all(Object.keys(result.metafile.inputs).filter(path => path.startsWith("browser/")).map(async path => {
   const source = await readFile(new URL(path, root), "utf8");
-  for (const [, , id] of source.matchAll(/\$\(\s*(["'])([^"']+)\1\s*\)/g)) {
+  for (const [, , id] of source.matchAll(/(?:^|[^A-Za-z0-9_.])(?:\$|input|btn|dlg|frm|det|inp|sel|area)\(\s*(["'])([^"']+)\1\s*\)/g)) {
     if (!pageIds.has(id)) throw new Error(path + " 引用了页面中不存在的元素 #" + id);
   }
 }));

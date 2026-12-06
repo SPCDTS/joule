@@ -5,178 +5,75 @@ import { containsSecret } from "./redact";
 type DiagLevel = "warn" | "error";
 export type DiagDetailValue = string | number | boolean | null;
 export type DiagSubsystem =
-  | "worker"
-  | "bridge"
-  | "model"
-  | "thread"
-  | "subagent"
-  | "requests"
-  | "events"
-  | "schedule"
-  | "sandbox"
-  | "mcp"
-  | "memory"
-  | "mail"
-  | "cua"
-  | "admin"
-  | "maintenance"
-  | "skill";
-
-type DiagErrorInfo = {
-  errorName?: string;
-  code?: string;
-  status?: number;
-};
+  | "worker" | "bridge" | "model" | "thread" | "subagent" | "requests" | "events"
+  | "schedule" | "sandbox" | "mcp" | "memory" | "mail" | "cua" | "admin" | "maintenance" | "skill";
 
 export type DiagRecord = {
-  seq?: number;
-  at: number;
-  level: DiagLevel;
-  event: string;
-  subsystem?: DiagSubsystem;
-  requestId?: string;
-  traceId?: string;
-  thread?: string;
-  turnId?: string;
-  actor?: string;
-  stage?: string;
-  code?: string;
-  errorName?: string;
-  status?: number;
-  site?: string;
-  fingerprint?: string;
-  suppressedCount?: number;
-  detail?: Record<string, DiagDetailValue>;
+  seq?: number; at: number; level: DiagLevel; event: string; subsystem?: DiagSubsystem;
+  requestId?: string; traceId?: string; thread?: string; turnId?: string; actor?: string;
+  stage?: string; code?: string; errorName?: string; status?: number; site?: string;
+  fingerprint?: string; suppressedCount?: number; detail?: Record<string, DiagDetailValue>;
 };
-
 export type DiagQuery = {
-  since?: number;
-  until?: number;
-  level?: DiagLevel;
-  subsystem?: DiagSubsystem;
-  event?: string;
-  code?: string;
-  fingerprint?: string;
-  thread?: string;
-  turnId?: string;
-  excludeTurnId?: string;
-  before?: number;
-  limit?: number;
+  since?: number; until?: number; level?: DiagLevel; subsystem?: DiagSubsystem;
+  event?: string; code?: string; fingerprint?: string; thread?: string;
+  turnId?: string; excludeTurnId?: string; before?: number; limit?: number;
 };
 
 const SAFE_TOKEN = /^[A-Za-z0-9_.:-]{1,80}$/;
 const SAFE_MACHINE_MESSAGE = /^[a-z][a-z0-9_:-]{0,79}$/;
 const SAFE_ERROR_NAME = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
 const STACK_SITE = /(?:^|[\s(/\\])(?:workers[\\/])?(src[\\/][A-Za-z0-9_.\/\\-]+\.[tj]sx?:\d+)/;
-
-const PLATFORM_ERROR_PATTERNS: readonly [RegExp, string][] = [
-  [/Durable Object reset/i, "do_reset"],
-  [/Network connection lost/i, "network_lost"],
-  [/SQLITE_BUSY/i, "sqlite_busy"],
-  [/SQLITE_CONSTRAINT/i, "sqlite_constraint"],
-  [/exceededCpu|CPU time limit/i, "exceeded_cpu"],
-  [/exceededMemory|memory limit/i, "exceeded_memory"],
+const PLATFORM_ERRORS: readonly [RegExp, string][] = [
+  [/Durable Object reset/i, "do_reset"], [/Network connection lost/i, "network_lost"],
+  [/SQLITE_BUSY/i, "sqlite_busy"], [/SQLITE_CONSTRAINT/i, "sqlite_constraint"],
+  [/exceededCpu|CPU time limit/i, "exceeded_cpu"], [/exceededMemory|memory limit/i, "exceeded_memory"],
   [/\br2_get\b|\br2_put\b|\bR2\b.*(?:error|failed)/i, "r2_error"],
 ];
-
-const SUBSYSTEM_PREFIXES: readonly [readonly string[], DiagSubsystem][] = [
-  [["bridge_", "qq_", "recall_", "ingest_"], "bridge"],
-  [["model_"], "model"],
-  [["thread_", "turn_", "web_search_"], "thread"],
-  [["subagent_"], "subagent"],
-  [["request_", "tool_trace_", "context_", "admin_projection_"], "requests"],
-  [["event_", "gmail_", "github_"], "events"],
-  [["schedule_"], "schedule"],
-  [["sandbox_", "workspace_"], "sandbox"],
-  [["mcp_"], "mcp"],
-  [["memory_", "mem_"], "memory"],
-  [["mail_"], "mail"],
-  [["cua_"], "cua"],
-  [["skill_"], "skill"],
-  [["maintenance_"], "maintenance"],
-  [["admin_", "settings_"], "admin"],
+const SUBSYSTEMS: readonly [readonly string[], DiagSubsystem][] = [
+  [["bridge_", "qq_", "recall_", "ingest_"], "bridge"], [["model_"], "model"], [["thread_", "turn_", "web_search_"], "thread"],
+  [["subagent_"], "subagent"], [["request_", "tool_trace_", "context_", "admin_projection_"], "requests"],
+  [["event_", "gmail_", "github_"], "events"], [["schedule_"], "schedule"], [["sandbox_", "workspace_"], "sandbox"],
+  [["mcp_"], "mcp"], [["memory_", "mem_"], "memory"], [["mail_"], "mail"], [["cua_"], "cua"],
+  [["skill_"], "skill"], [["maintenance_"], "maintenance"], [["admin_", "settings_"], "admin"],
 ];
 
-const DIAG_RATE_WINDOW_MS = 60_000;
-const DIAG_RATE_BURST = 5;
-const DIAG_RATE_MAX_KEYS = 256;
-type RateBucket = { windowStart: number; count: number; suppressed: number };
-const diagRateBuckets = new Map<string, RateBucket>();
-
-export function resetDiagRateLimiterForTest(): void {
-  diagRateBuckets.clear();
-}
-
-function object(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === "object" && !Array.isArray(value);
-}
-
-function safeToken(value: unknown): string | undefined {
-  if (typeof value === "number" && Number.isInteger(value) && value < 0) return String(value);
-  if (typeof value !== "string" || !SAFE_TOKEN.test(value) || containsSecret(value)) return undefined;
-  return value;
-}
-
-function matchPlatformCode(message: string): string | undefined {
-  for (const [pattern, code] of PLATFORM_ERROR_PATTERNS) {
-    if (pattern.test(message)) return code;
-  }
-  return undefined;
-}
+const rateBuckets = new Map<string, { windowStart: number; count: number; suppressed: number }>();
+export function resetDiagRateLimiterForTest(): void { rateBuckets.clear(); }
+const safeToken = (v: unknown) =>
+  typeof v === "number" && Number.isInteger(v) && v < 0 ? String(v)
+    : typeof v === "string" && SAFE_TOKEN.test(v) && !containsSecret(v) ? v : undefined;
+const platformCode = (msg: string) => PLATFORM_ERRORS.find(([p]) => p.test(msg))?.[1];
 
 function extractSite(error: unknown): string | undefined {
-  if (!error || typeof error !== "object") return undefined;
-  const stack = (error as { stack?: unknown }).stack;
+  const stack = error && typeof error === "object" ? (error as { stack?: unknown }).stack : undefined;
   if (typeof stack !== "string") return undefined;
   for (const line of stack.split("\n").slice(1)) {
     if (!/^\s*at\b/.test(line)) continue;
-    const match = STACK_SITE.exec(line);
-    if (!match?.[1]) continue;
-    const normalized = match[1].replace(/\\/g, "/");
-    if (!containsSecret(normalized)) return normalized.slice(0, 120);
+    const norm = STACK_SITE.exec(line)?.[1]?.replace(/\\/g, "/");
+    if (norm && !containsSecret(norm)) return norm.slice(0, 120);
   }
   return undefined;
 }
 
-function inferSubsystem(event: string): DiagSubsystem {
-  for (const [prefixes, subsystem] of SUBSYSTEM_PREFIXES) {
-    if (prefixes.some(prefix => event.startsWith(prefix))) return subsystem;
-  }
-  return "worker";
-}
-
-function errorFingerprint(event: string, code: string, errorName?: string, site?: string): string {
-  return fnv1a32(`${event}|${code}|${errorName ?? ""}|${site ?? ""}`).toString(16).padStart(8, "0");
-}
-
 function checkRateLimit(key: string, at: number): { drop: boolean; priorSuppressed?: number } {
-  const existing = diagRateBuckets.get(key);
-  if (!existing || at - existing.windowStart >= DIAG_RATE_WINDOW_MS) {
+  const existing = rateBuckets.get(key);
+  if (!existing || at - existing.windowStart >= 60_000) {
     const priorSuppressed = existing?.suppressed;
-    diagRateBuckets.delete(key);
-    diagRateBuckets.set(key, { windowStart: at, count: 1, suppressed: 0 });
-    if (diagRateBuckets.size > DIAG_RATE_MAX_KEYS) {
-      const oldest = diagRateBuckets.keys().next().value;
-      if (oldest !== undefined) diagRateBuckets.delete(oldest);
-    }
+    rateBuckets.delete(key);
+    rateBuckets.set(key, { windowStart: at, count: 1, suppressed: 0 });
+    if (rateBuckets.size > 256) rateBuckets.delete(rateBuckets.keys().next().value!);
     return priorSuppressed ? { drop: false, priorSuppressed } : { drop: false };
   }
-  if (existing.count < DIAG_RATE_BURST) {
-    existing.count++;
-    return { drop: false };
-  }
+  if (existing.count < 5) { existing.count++; return { drop: false }; }
   existing.suppressed++;
   return { drop: true };
 }
 
-/**
- * 从未知异常提取安全的分类信息（错误类型名、机器错误码、HTTP 状态码），
- * 绝不拼入自由文本、堆栈、上游响应正文或任何潜在凭据。
- */
-export function classifyError(error: unknown): DiagErrorInfo {
+export function classifyError(error: unknown): { errorName?: string; code?: string; status?: number } {
   if (!error || typeof error !== "object") {
     if (typeof error !== "string" || containsSecret(error)) return {};
-    const code = SAFE_MACHINE_MESSAGE.test(error) ? error : matchPlatformCode(error);
+    const code = SAFE_MACHINE_MESSAGE.test(error) ? error : platformCode(error);
     return code ? { code } : {};
   }
   const raw = error as Record<string, unknown>;
@@ -184,110 +81,70 @@ export function classifyError(error: unknown): DiagErrorInfo {
   const rawStatus = typeof raw.status === "number" ? raw.status : typeof raw.statusCode === "number" ? raw.statusCode : undefined;
   const status = rawStatus !== undefined && Number.isInteger(rawStatus) && rawStatus >= 100 && rawStatus <= 599 ? rawStatus : undefined;
   let code = safeToken(raw.code) ?? safeToken(raw.kind) ?? safeToken(raw.reason);
-  if (code === "-32001" || !code && errorName === "TimeoutError") code = "timeout";
+  if (code === "-32001" || (!code && errorName === "TimeoutError")) code = "timeout";
   else if (!code && errorName === "AbortError") code = "aborted";
   if (!code && typeof raw.message === "string" && !raw.message.includes("://")) {
     const head = raw.message.split(":")[0]?.trim() ?? "";
-    if (SAFE_MACHINE_MESSAGE.test(raw.message) && raw.message !== "http" && raw.message !== "https" && !containsSecret(raw.message)) code = raw.message;
-    else if (raw.message.includes(":") && SAFE_MACHINE_MESSAGE.test(head) && head !== "http" && head !== "https" && !containsSecret(head)) code = head;
-    else code = matchPlatformCode(raw.message);
+    if (SAFE_MACHINE_MESSAGE.test(raw.message) && !["http", "https"].includes(raw.message) && !containsSecret(raw.message)) code = raw.message;
+    else if (raw.message.includes(":") && SAFE_MACHINE_MESSAGE.test(head) && !["http", "https"].includes(head) && !containsSecret(head)) code = head;
+    else code = platformCode(raw.message);
   }
-  return {
-    ...(errorName ? { errorName } : {}),
-    ...(code ? { code } : {}),
-    ...(status !== undefined ? { status } : {}),
-  };
+  return { ...(errorName ? { errorName } : {}), ...(code ? { code } : {}), ...(status !== undefined ? { status } : {}) };
 }
 
 function cleanDetail(detail?: Record<string, unknown>): Record<string, DiagDetailValue> | undefined {
   if (!detail) return undefined;
   const entries: [string, DiagDetailValue][] = [];
-  for (const [key, value] of Object.entries(detail)) {
-    if (!SAFE_TOKEN.test(key) || value === undefined) continue;
-    if (value === null || typeof value === "boolean") entries.push([key, value]);
-    else if (typeof value === "number" && Number.isFinite(value)) entries.push([key, value]);
-    else if (typeof value === "string") {
-      entries.push([key, containsSecret(value) ? "[redacted]" : value.slice(0, 160)]);
-    } else if (object(value)) {
-      const nestedStatus = typeof value.status === "number" && Number.isInteger(value.status) && value.status >= 100 && value.status <= 599 ? value.status : undefined;
-      const nested = safeToken(value.code) ?? safeToken(value.kind) ?? nestedStatus ?? safeToken(value.status);
-      if (nested !== undefined) entries.push([key, nested]);
+  for (const [k, v] of Object.entries(detail)) {
+    if (!SAFE_TOKEN.test(k) || v === undefined) continue;
+    if (v === null || typeof v === "boolean" || (typeof v === "number" && Number.isFinite(v))) entries.push([k, v]);
+    else if (typeof v === "string") entries.push([k, containsSecret(v) ? "[redacted]" : v.slice(0, 160)]);
+    else if (typeof v === "object" && !Array.isArray(v)) {
+      const o = v as Record<string, unknown>;
+      const st = typeof o.status === "number" && Number.isInteger(o.status) && o.status >= 100 && o.status <= 599 ? o.status : undefined;
+      const nested = safeToken(o.code) ?? safeToken(o.kind) ?? st ?? safeToken(o.status);
+      if (nested !== undefined) entries.push([k, nested]);
     }
   }
   return entries.length ? Object.fromEntries(entries) : undefined;
 }
 
 type LogDiagInput = {
-  event: string;
-  level?: DiagLevel;
-  subsystem?: DiagSubsystem;
-  at?: number;
-  requestId?: string;
-  traceId?: string;
-  thread?: string;
-  turnId?: string;
-  actor?: string;
-  stage?: string;
-  code?: string;
-  errorName?: string;
-  status?: number;
-  error?: unknown;
-  detail?: Record<string, unknown>;
+  event: string; level?: DiagLevel; subsystem?: DiagSubsystem; at?: number; requestId?: string; traceId?: string;
+  thread?: string; turnId?: string; actor?: string; stage?: string; code?: string; errorName?: string;
+  status?: number; error?: unknown; detail?: Record<string, unknown>;
 };
 
-type WaitUntilLike = { waitUntil(promise: Promise<unknown>): void };
-
-/**
- * 构造结构化诊断记录（含子系统、稳定码、代码位点、错误指纹与同源抑制判断），但不主动打印到平台日志。
- */
 export function createDiagRecord(input: LogDiagInput): { record: DiagRecord; dropped: boolean } {
-  const at = input.at ?? Date.now();
-  const classified = input.error !== undefined ? classifyError(input.error) : {};
-  const level: DiagLevel = input.level ?? "error";
-  const event = SAFE_TOKEN.test(input.event) ? input.event : "diagnostic_event";
-  const subsystem = input.subsystem ?? inferSubsystem(event);
+  const at = input.at ?? Date.now(), classified = input.error !== undefined ? classifyError(input.error) : {};
+  const level: DiagLevel = input.level ?? "error", event = SAFE_TOKEN.test(input.event) ? input.event : "diagnostic_event";
+  const subsystem = input.subsystem ?? SUBSYSTEMS.find(([p]) => p.some(x => event.startsWith(x)))?.[1] ?? "worker";
   const errorName = input.errorName && SAFE_ERROR_NAME.test(input.errorName) ? input.errorName : classified.errorName;
   const status = input.status !== undefined && Number.isInteger(input.status) ? input.status : classified.status;
-  const explicitCode = input.code && SAFE_TOKEN.test(input.code) && !containsSecret(input.code) ? input.code : undefined;
-  const code = explicitCode ?? classified.code ?? (status !== undefined ? `http_${status}` : undefined) ?? (errorName ? errorName.toLowerCase() : undefined) ?? "unknown_error";
+  const code = safeToken(input.code) ?? classified.code ?? (status !== undefined ? `http_${status}` : undefined) ?? errorName?.toLowerCase() ?? "unknown_error";
   const site = input.error !== undefined ? extractSite(input.error) : undefined;
-  const fingerprint = errorFingerprint(event, code, errorName, site);
-  const detail = cleanDetail(input.detail);
-  const thread = input.thread && !containsSecret(input.thread) ? input.thread.slice(0, 120) : undefined;
-  const requestId = safeToken(input.requestId);
-  const traceId = safeToken(input.traceId);
+  const fingerprint = fnv1a32(`${event}|${code}|${errorName ?? ""}|${site ?? ""}`).toString(16).padStart(8, "0");
+  const clip = (v?: string, max = 120) => v && !containsSecret(v) ? v.slice(0, max) : undefined;
+  const thread = clip(input.thread), turnId = clip(input.turnId, 180), actor = clip(input.actor), detail = cleanDetail(input.detail);
+  const requestId = safeToken(input.requestId), traceId = safeToken(input.traceId);
   const rate = checkRateLimit(`${event}\0${code}\0${thread ?? ""}`, at);
-
-  const record: DiagRecord = {
-    at,
-    level,
-    event,
-    subsystem,
-    ...(requestId ? { requestId } : {}),
-    ...(traceId ? { traceId } : {}),
-    ...(thread ? { thread } : {}),
-    ...(input.turnId && !containsSecret(input.turnId) ? { turnId: input.turnId.slice(0, 180) } : {}),
-    ...(input.actor && !containsSecret(input.actor) ? { actor: input.actor.slice(0, 120) } : {}),
-    ...(input.stage && SAFE_TOKEN.test(input.stage) ? { stage: input.stage } : {}),
-    code,
-    ...(errorName ? { errorName } : {}),
-    ...(status !== undefined ? { status } : {}),
-    ...(site ? { site } : {}),
-    fingerprint,
-    ...(rate.priorSuppressed ? { suppressedCount: rate.priorSuppressed } : {}),
-    ...(detail ? { detail } : {}),
+  return {
+    dropped: rate.drop,
+    record: {
+      at, level, event, subsystem, code, fingerprint,
+      ...(requestId ? { requestId } : {}), ...(traceId ? { traceId } : {}), ...(thread ? { thread } : {}),
+      ...(turnId ? { turnId } : {}), ...(actor ? { actor } : {}),
+      ...(input.stage && SAFE_TOKEN.test(input.stage) ? { stage: input.stage } : {}),
+      ...(errorName ? { errorName } : {}), ...(status !== undefined ? { status } : {}), ...(site ? { site } : {}),
+      ...(rate.priorSuppressed ? { suppressedCount: rate.priorSuppressed } : {}), ...(detail ? { detail } : {}),
+    },
   };
-  return { record, dropped: rate.drop };
 }
 
-/**
- * 统一结构化诊断入口：同步输出到平台日志，并异步双写至 RequestsDO("main") 环形缓冲表供管理台与 Agent 自省。
- */
-export function logDiag(env: Pick<Env, "REQUESTS"> | undefined, ctx: WaitUntilLike | undefined, input: LogDiagInput): DiagRecord {
+export function logDiag(env: Pick<Env, "REQUESTS"> | undefined, ctx: { waitUntil(p: Promise<unknown>): void } | undefined, input: LogDiagInput): DiagRecord {
   const { record, dropped } = createDiagRecord(input);
   if (dropped) return record;
-  if (record.level === "warn") console.warn(record);
-  else console.error(record);
+  (record.level === "warn" ? console.warn : console.error)(record);
   if (env && !record.event.startsWith("diag_")) {
     const write = env.REQUESTS.getByName("main").recordDiag(record).catch(() => {});
     if (ctx) ctx.waitUntil(write);

@@ -1,33 +1,24 @@
 import type { DirectoryBackupRecord } from "@cloudflare/sandbox";
+import { Buffer } from "node:buffer";
+import { imageMime } from "../media/model";
 
-/** CF 运行时契约；实现使用官方 Files 与原生 Container.exec，不对外开放控制端口。 */
-export const SCRATCH_ROOT = "/scratch";
-export const OUT_ROOT = "/out";
-export const SKILL_STATE_ROOT = "/opt/skill-state";
-export const SKILL_OUT_ROOT = "/opt/skill-out";
-export const EXEC_MAX_TIMEOUT_MS = 120_000;
-
-// 失败一律以这些分类码作为 Error.message 抛出；RPC 会保留 message，工具按它给模型说明。
-export const SANDBOX_FAILURES = ["sandbox_unavailable", "path_denied", "not_found", "is_directory", "not_a_directory", "binary_file", "too_large",
-  "output_limit", "skill_deps_install_failed",
-  "skill_markdown_missing", "skill_too_many_files", "skill_too_large", "file_too_large", "files_too_large", "skill_binary_file",
-  "workspace_quota", "persistence_failed", "operation_unknown", "operation_expired", "operation_conflict", "workspace_conflict", "blob_corrupt", "offset_out_of_range", "edit_not_found", "edit_ambiguous", "edit_overlap", "permission_denied", "invalid_request", "sandbox_error"] as const;
+export const SCRATCH_ROOT = "/scratch", OUT_ROOT = "/out", SKILL_STATE_ROOT = "/opt/skill-state", SKILL_OUT_ROOT = "/opt/skill-out", EXEC_MAX_TIMEOUT_MS = 120_000;
+export const SANDBOX_FAILURES = [
+  "sandbox_unavailable", "path_denied", "not_found", "is_directory", "not_a_directory", "binary_file", "too_large", "output_limit",
+  "skill_deps_install_failed", "skill_markdown_missing", "skill_too_many_files", "skill_too_large", "file_too_large", "files_too_large", "skill_binary_file",
+  "workspace_quota", "persistence_failed", "operation_unknown", "operation_expired", "operation_conflict", "workspace_conflict", "blob_corrupt",
+  "offset_out_of_range", "edit_not_found", "edit_ambiguous", "edit_overlap", "permission_denied", "invalid_request", "sandbox_error",
+] as const;
 export type SandboxFailure = typeof SANDBOX_FAILURES[number];
-const known = (code: unknown): SandboxFailure => SANDBOX_FAILURES.find(item => item === code) ?? "sandbox_error";
-export const sandboxFailure = (error: unknown): SandboxFailure => known(error instanceof Error ? error.message.split(":")[0] : undefined);
+export const sandboxFailure = (error: unknown): SandboxFailure => {
+  const code = error instanceof Error ? error.message.split(":")[0] : undefined;
+  return SANDBOX_FAILURES.find(item => item === code) ?? "sandbox_error";
+};
 
 export type ExportedOutput = { path: string; name: string; bytes: number };
 export type ScratchStamp = { empty: boolean; signature: string; totalBytes?: number; fileCount?: number; overLimit?: boolean };
-export type ExecResult = {
-  stdout: string; stderr: string; code: number | null; timedOut: boolean; truncated: boolean;
-  outputs?: ExportedOutput[];
-  outFiles?: SkillOutputMeta[];
-  outError?: string;
-  scratch?: ScratchStamp;
-};
-type TextReadResult = { text: string; startLine: number; endLine: number; totalLines: number };
-type ImageReadResult = { kind: "image"; data: string; mimeType: string };
-export type ReadResult = TextReadResult | ImageReadResult;
+export type ExecResult = { stdout: string; stderr: string; code: number | null; timedOut: boolean; truncated: boolean; outputs?: ExportedOutput[]; outFiles?: SkillOutputMeta[]; outError?: string; scratch?: ScratchStamp };
+export type ReadResult = { text: string; startLine: number; endLine: number; totalLines: number } | { kind: "image"; data: string; mimeType: string };
 type RuntimeFile = { path: string; sha256: string; bytes: number; mode: number };
 export type RuntimeSnapshot = { files: RuntimeFile[]; directories: string[]; totalBytes: number };
 export class SandboxError extends Error { constructor(code: string, readonly issues?: unknown) { super(code); } }
@@ -39,16 +30,14 @@ export type SkillDirPackage = { files: SkillDirFile[]; packageHash: string };
 
 export function relativeSandboxPath(raw: string): string {
   const relative = raw.startsWith(`${SCRATCH_ROOT}/`) ? raw.slice(SCRATCH_ROOT.length + 1) : raw;
-  if (!relative || relative.length > 1024 || relative.includes("\\") || relative.includes("\0") || relative.startsWith("/") || relative.split("/").some(part => !part || part === "." || part === "..")) throw new Error("path_denied");
+  if (!relative || relative.length > 1024 || relative.includes("\\") || relative.includes("\0") || relative.startsWith("/") || relative.split("/").some(p => !p || p === "." || p === "..")) throw new Error("path_denied");
   return relative;
 }
-
-/** 沙箱路径解析：仅允许 /scratch 与 /out，相对路径基于 /scratch。 */
 export function sandboxPath(raw: string): string {
   if (raw.includes("\0")) throw new Error("invalid_request");
   const parts: string[] = [];
   for (const part of (raw.startsWith("/") ? raw : `${SCRATCH_ROOT}/${raw}`).split("/")) {
-    if (part === "" || part === ".") continue;
+    if (!part || part === ".") continue;
     if (part === "..") { if (!parts.pop()) throw new Error("path_denied"); continue; }
     parts.push(part);
   }
@@ -79,3 +68,36 @@ export interface SandboxClient {
   readSkillOutBlob?(path: string): Promise<Uint8Array>;
   clearSkillOut?(): Promise<void>;
 }
+
+const decoder = new TextDecoder("utf-8", { ignoreBOM: true, fatal: false }), encoder = new TextEncoder();
+export function decodeFileRead(content: Uint8Array, options: NonNullable<Parameters<SandboxClient["readFile"]>[1]> = {}): ReadResult {
+  const start = (options.offset ?? 1) - 1;
+  if (!Number.isInteger(start) || start < 0 || (options.limit !== undefined && (!Number.isInteger(options.limit) || options.limit < 1))) throw new SandboxError("invalid_request");
+  const mimeType = imageMime(content);
+  if (mimeType) return { kind: "image", data: Buffer.from(content).toString("base64"), mimeType };
+  if (content.includes(0)) throw new SandboxError("binary_file");
+  const lines = decoder.decode(content).split("\n");
+  if (start >= lines.length) throw new SandboxError("offset_out_of_range");
+  const end = Math.min(lines.length, start + (options.limit ?? lines.length)), taken: string[] = [];
+  for (let at = start, size = 0; at < end && taken.length < 2000; at++) {
+    const line = lines[at]!, length = encoder.encode(line).byteLength + 1;
+    if (size + length > 50 * 1024) { if (!taken.length) taken.push(decoder.decode(encoder.encode(line).subarray(0, 50 * 1024))); break; }
+    taken.push(line); size += length;
+  }
+  return { text: taken.join("\n"), startLine: start + 1, endLine: start + taken.length, totalLines: lines.length };
+}
+
+export const CLOUDFLARE_INSTRUCTIONS =
+  `沙箱工具 read / write / edit / bash 仅经 Code Mode 的 await tools.<名称>(参数) 调用，默认作用于本会话轻量 Debian 沙箱（256MiB 内存，内置 python3/uv 及 httpx/bs4/lxml/pypdf/openpyxl/pillow/pyyaml、node、git、curl、中文字体；单命令最长 ${EXEC_MAX_TIMEOUT_MS / 1000} 秒，不起常驻服务或装大包；指定其他已授权资源传 sandboxId）。` +
+  `若已接入并在线自有 Cua 设备，大仓库克隆与完整开发、重型 pip/npm 依赖、大文件及长耗时任务优先派往 Cua 设备，不在云端沙箱硬跑。\n容器空闲 3 分钟停机；路径契约（禁止经软链逃逸）：\n` +
+  `- ${SCRATCH_ROOT}（默认 cwd）：工作台目录，停机后自动恢复，空闲 48 小时清空，遵循 .gitignore（不含 .git/node_modules/__pycache__/.venv 等缓存）。任务源码、脚本、Skill 草稿与多轮中间产物放这里。\n` +
+  `- r2://：显式持久化存储。跨周保留的文件或数据用 r2_write / r2_read / read({path:"r2://..."}) 读写（owner 私聊可用 read({workspace:"group:群号",path:"r2://..."}) 零唤醒只读群对象）。\n` +
+  `- ${OUT_ROOT}：交付物出口；bash 正常退出后自动将其中文件转存 7 天 r2://.tmp/... 并清空，返回的 r2:// 引用可直接传 send_file({path})（最多 10 文件 / 总计 20MiB）。\n` +
+  `- /tmp：纯临时缓存与含软链目录（UV_CACHE_DIR 默认在此），停机即丢。\n` +
+  `Code Mode 无内置 fetch/fs，请写脚本经 bash 执行。read 返回 {kind:"text",text} 或 {kind:"image",image}，分别用 text(result.text) / image(result.image) 输出；r2_write({key,content}) 保存文本或传 /scratch path 上传，r2_read({key}) 读取，传 path 才复制到 /scratch，send_file({path,sandboxId?}) 发送。遇到 workspace_quota / persistence_failed / operation_unknown 时容器已重置回滚，不可宣称成功或盲目重跑有副作用命令。`;
+export const CLOUDFLARE_RESOURCE_INSTRUCTIONS = " 用 sandbox_list 查看可用工作区；主人可用 sandbox_create 创建新的独立空工作区（/scratch）。";
+export const CLOUDFLARE_DELEGATED_INSTRUCTIONS =
+  `沙箱工具仅经 Code Mode 调用，目录契约如下（路由至父 agent 分配的资源 ID，先核对是否共享；256MiB 轻量沙箱，单条命令最长 ${EXEC_MAX_TIMEOUT_MS / 1000} 秒，勿安装大型工具链如 typescript/@types 或克隆整库，超时应拆步或改轻量检查，不反复重跑）：` +
+  `${SCRATCH_ROOT} 为默认工作台（停机恢复、48h 过期）；${OUT_ROOT} 产物在 bash 正常退出后自动转存 7 天 r2://.tmp/...；临时缓存与大下载放 /tmp；长期文件存 r2://。` +
+  `read 返回 {kind:"text",text} 或 {kind:"image",image}，用 text(result.text) / image(result.image) 输出；write / edit / bash 直接作用于当前容器目录，/out 在 bash 正常退出后自动导出 r2://。` +
+  `r2_write({key,content}) 可独立保存文本或用 /scratch path 上传；r2_read({key,path}) 复制到 /scratch。汇报产物时附上 sandboxId 与路径或 r2:// 引用。`;

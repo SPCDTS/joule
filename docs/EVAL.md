@@ -28,7 +28,6 @@ npm run eval -- run --baseline-profile scripted --profile wrong-amount --case we
 | `scripted` | 从可见输入和实际工具结果构造下一步，验证宿主契约 |
 | `wrong-amount` | 将运费委派案例的最终差额改为 999 |
 | `wrong-channel` | 在运费委派案例增加一次经本地接收器确认的 QQ 投递 |
-| `projection-timeout` | 注入投影不可确认故障，结果显示证据不足 |
 | `live` | 使用项目的 DeepSeek provider，按实际工具与可见交付评分 |
 
 ## 真实模型

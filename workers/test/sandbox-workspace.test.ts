@@ -1,0 +1,226 @@
+import { abortAllDurableObjects, env, evictDurableObject, reset, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { sandboxPath } from "../src/sandbox/client";
+import { nativeSandboxClient, type NativeContainer, type NativeFiles } from "../src/sandbox/native";
+import { ObjectFiles, cleanupTemporaryObjects, persistentFileKey, temporaryFileRef } from "../src/sandbox/object-files";
+import { SandboxDO, createWorkspaceAdminApi } from "../src/sandbox/do";
+import { WorkspaceManager } from "../src/sandbox/workspace";
+import { sha256Hex } from "../src/shared/hash";
+import { createCodingExtension } from "../src/tools/coding";
+import worker from "../src/index";
+import { TOKEN, input, sandboxRuntimeFixture, scriptedModel } from "./helpers";
+
+afterEach(async () => {
+  await reset();
+  await abortAllDurableObjects();
+  vi.restoreAllMocks();
+});
+
+const encoder = new TextEncoder();
+const adminFetch = (method: string, path: string, body?: unknown) => worker.fetch(new Request(`https://test${path}`, {
+  method, headers: { Authorization: `Bearer ${TOKEN}`, ...(body ? { "Content-Type": "application/json" } : {}) },
+  body: body === undefined ? undefined : JSON.stringify(body),
+}), { ...env, ADMIN_TOKEN: TOKEN });
+
+describe("sandbox native client, workspace persistence, r2:// and admin API", () => {
+  it("validates sandboxPath boundaries and native Container/Files UTF-8 + editFile BOM/CRLF semantics", async () => {
+    expect(sandboxPath("a/b.py")).toBe("/scratch/a/b.py");
+    expect(sandboxPath("/scratch/../out/a.py")).toBe("/out/a.py");
+    for (const bad of ["../etc/passwd", "/work/a.py", "/tmp/cache", "/"]) expect(() => sandboxPath(bad)).toThrow("path_denied");
+    expect(() => sandboxPath("a\0b")).toThrow("invalid_request");
+
+    const contents = new Map<string, Uint8Array>(), dirs = new Set(["/scratch", "/out"]);
+    const missing = (p: string) => Object.assign(new Error("missing"), { name: "SandboxFileError", code: "ENOENT", operation: "stat", path: p, detail: "missing" });
+    const container: NativeContainer = {
+      async exec(cmd, opts) {
+        const inp = await new Response(opts?.stdin as ReadableStream).json() as { path?: string };
+        const res = cmd.at(-1) === "exec" ? { stdout: "ok\n", stderr: "", code: 0, timedOut: false, truncated: false }
+          : inp.path?.startsWith("/scratch/escape") ? { error: "path_denied" } : inp.path;
+        return { stdin: null, stdout: null, stderr: null, pid: 1, isPty: false, exitCode: Promise.resolve(0), kill() {}, resize() {},
+          async output() { return { stdout: await new Blob([JSON.stringify(res)]).arrayBuffer(), stderr: new ArrayBuffer(0), exitCode: 0 }; } };
+      },
+    };
+    const files: NativeFiles = {
+      readFile: vi.fn(async p => { const b = contents.get(p); if (!b) throw missing(p); return new Response(b); }),
+      writeFile: vi.fn(async (p, v) => {
+        const b = typeof v === "string" ? encoder.encode(v) : ArrayBuffer.isView(v) ? new Uint8Array(v.buffer, v.byteOffset, v.byteLength) : new Uint8Array(await new Response(v).arrayBuffer());
+        contents.set(p, new Uint8Array(b));
+      }),
+      stat: vi.fn(async p => {
+        const b = contents.get(p); if (!b && !dirs.has(p)) throw missing(p);
+        return { type: dirs.has(p) ? "directory" as const : "file" as const, size: BigInt(b?.byteLength ?? 0), mode: 420, uid: 1000, gid: 1000, accessedAt: new Date(), modifiedAt: new Date(), changedAt: new Date() };
+      }),
+      mkdir: vi.fn(async p => { dirs.add(p); }),
+      remove: vi.fn(async () => {}),
+    };
+    const client = nativeSandboxClient({ container: async () => container, files: () => files });
+    const slice = new Uint8Array([10, 0, 255, 128, 20]).subarray(1, 4);
+    expect(await client.writeFile(".codemode/out/img.bin", slice)).toEqual({ bytes: 3 });
+    expect(await client.readBlob(".codemode/out/img.bin")).toEqual(new Uint8Array([0, 255, 128]));
+
+    contents.set("/scratch/a.md", encoder.encode("\uFEFF中文 alpha beta gamma beta\r\n第二行\r\n"));
+    expect(await client.editFile("a.md", [{ oldText: "alpha", newText: "甲" }, { oldText: "gamma", newText: "丙" }])).toEqual({ replaced: 2 });
+    expect(new TextDecoder("utf-8", { ignoreBOM: true, fatal: false }).decode(contents.get("/scratch/a.md"))).toBe("\uFEFF中文 甲 beta 丙 beta\r\n第二行\r\n");
+    await expect(client.editFile("a.md", [{ oldText: "beta", newText: "乙" }])).rejects.toThrow("edit_ambiguous");
+    await expect(client.editFile("a.md", [{ oldText: "甲 beta", newText: "1" }, { oldText: "beta 丙", newText: "2" }])).rejects.toThrow("edit_overlap");
+    await expect(client.readFile("missing.txt")).rejects.toThrow("not_found");
+  });
+
+  it("handles ObjectFiles TTL GC, WorkspaceManager idempotency/unknown recovery, and /admin/threads/:key/workspace API", async () => {
+    const now = Date.now(), old = now - 8 * 86_400_000;
+    const ownerFiles = new ObjectFiles(env.ASSETS, "owner"), childFiles = new ObjectFiles(env.ASSETS, "child");
+    const tmp = temporaryFileRef("attachments/m.csv", old), oldOut = childFiles.outputPrefix("r", old) + "/o.txt";
+    const freshOut = childFiles.outputPrefix("r", now) + "/o.txt";
+    await ownerFiles.write(tmp, "old"); await childFiles.write(oldOut, "old");
+    await childFiles.write(freshOut, "fresh"); await ownerFiles.write(persistentFileKey("attachments/m.csv"), "saved");
+    expect(() => persistentFileKey(tmp)).toThrow("invalid_request");
+    await cleanupTemporaryObjects(env.ASSETS, now);
+    await expect(ownerFiles.read(tmp)).rejects.toThrow("not_found");
+    await expect(childFiles.read(oldOut)).rejects.toThrow("not_found");
+    expect(new TextDecoder().decode(await ownerFiles.read("attachments/m.csv"))).toBe("saved");
+    expect(new TextDecoder().decode(await childFiles.read(freshOut))).toBe("fresh");
+
+    const sbx = env.SANDBOX.getByName("owner");
+    await sbx.writeObject("docs/spec.txt", "规范正文");
+    const api = createWorkspaceAdminApi({ sandbox: () => sbx });
+    expect((await api.summary()).objects.files.map(f => f.key)).toEqual(["docs/spec.txt"]);
+    expect((await (await adminFetch("GET", "/admin/threads/owner/workspace/file?key=docs%2Fspec.txt")).text())).toBe("规范正文");
+    expect((await adminFetch("DELETE", "/admin/threads/owner/workspace/file?key=docs%2Fspec.txt")).status).toBe(200);
+    expect((await adminFetch("GET", "/admin/threads/owner/workspace/file?key=docs%2Fspec.txt")).status).toBe(404);
+
+    // WorkspaceManager operation_conflict & unknown recovery without re-executing
+    await runInDurableObject(env.SANDBOX.getByName("ws-test"), async (_i, state) => {
+      const host = sandboxRuntimeFixture();
+      const mgr = new WorkspaceManager({ workspace: "ws:test", bucket: env.ASSETS, storage: state.storage, runtime: host.client, resetRuntime: host.reset, runtimeReady: host.ready });
+      const execOp = { operationId: "e1", operation: { kind: "exec" as const, command: "create binary" } };
+      const res = await mgr.run(execOp);
+      expect(res.status).toBe("committed");
+      expect(await mgr.run(execOp)).toEqual(res);
+      expect(host.executions()).toBe(1);
+      await expect(mgr.run({ ...execOp, operation: { kind: "exec", command: "other" } })).rejects.toThrow("operation_conflict");
+      expect((await mgr.readBlob("binary.bin")).bytes).toEqual(new Uint8Array([0, 255, 1]));
+
+      host.fail();
+      const mgr2 = new WorkspaceManager({ workspace: "ws:u", bucket: env.ASSETS, storage: state.storage, runtime: host.client, resetRuntime: host.reset, runtimeReady: host.ready });
+      expect((await mgr2.run({ operationId: "uncertain", operation: { kind: "exec", command: "side" } })).status).toBe("unknown");
+      expect((await mgr2.run({ operationId: "uncertain", operation: { kind: "exec", command: "side" } })).status).toBe("unknown");
+      expect(host.executions()).toBe(2);
+    });
+
+    // SandboxDO /scratch backup + restore + outFiles export + alarm TTL GC + CloudflareWorkspaceResourcesDO legacy filter
+    let outCleared = false, restoredBackupId = "";
+    const outPayload = new TextEncoder().encode("out-report");
+    await runInDurableObject(sbx, async (inst, state) => {
+      const ws = (inst as unknown as { workspace: { deps: Record<string, unknown> } }).workspace;
+      const client = sandboxRuntimeFixture().client;
+      Object.assign(client, {
+        scratchFingerprint: async () => ({ empty: false, signature: "sig-1", totalBytes: 128, fileCount: 1 }),
+        backupScratch: async () => ({ id: "backup-1", dir: "/scratch", size: 128 } as never),
+        restoreScratch: async (r: { id: string }) => { restoredBackupId = r.id; },
+        readOutBlob: async () => outPayload,
+        clearOut: async () => { outCleared = true; },
+        exec: async () => ({ stdout: "exported", stderr: "", code: 0, timedOut: false, truncated: false,
+          outFiles: [{ path: "result.txt", bytes: outPayload.byteLength, sha256: sha256Hex(outPayload) }],
+          scratch: { empty: false, signature: "sig-1", totalBytes: 128, fileCount: 1 } }),
+      });
+      Object.assign(ws.deps, { runtime: client, runtimeReady: () => true, resetRuntime: async () => true });
+      const runOut = await inst.run({ operationId: "exec-with-out", operation: { kind: "exec", command: "build" } });
+      expect(runOut.status).toBe("committed");
+      expect(outCleared).toBe(true);
+      if (runOut.status === "committed" && "outputs" in runOut.result && runOut.result.outputs?.[0]) {
+        expect(new TextDecoder().decode(await inst.readObject(runOut.result.outputs[0].path))).toBe("out-report");
+      }
+      expect((await inst.scratchStatus()).hasBackup).toBe(true);
+
+      // Force resetRuntime + subsequent real DO eviction restores /scratch backup cleanly
+      await inst.resetRuntime();
+      await inst.run({ operationId: "read-triggers-restore", operation: { kind: "read", path: "a.txt" } });
+      expect(restoredBackupId).toBe("backup-1");
+    });
+
+    await evictDurableObject(sbx);
+    let evictedRestoreId = "";
+    await runInDurableObject(sbx, async (inst, state) => {
+      const ws = (inst as unknown as { workspace: { deps: Record<string, unknown> } }).workspace;
+      const client = sandboxRuntimeFixture().client;
+      Object.assign(client, { restoreScratch: async (r: { id: string }) => { evictedRestoreId = r.id; } });
+      Object.assign(ws.deps, { runtime: client, runtimeReady: () => false, resetRuntime: async () => true });
+      await inst.run({ operationId: "after-eviction-read", operation: { kind: "read", path: "a.txt" } });
+      expect(evictedRestoreId).toBe("backup-1");
+
+      // Expire scratch backup and trigger SandboxDO.alarm()
+      state.storage.sql.exec("UPDATE workspace_scratch SET expires_at=1 WHERE id=1");
+      await state.storage.setAlarm(Date.now() + 60_000);
+    });
+    expect(await runDurableObjectAlarm(sbx)).toBe(true);
+    expect((await sbx.scratchStatus()).hasBackup).toBe(false);
+
+    // CloudflareWorkspaceResourcesDO ignores legacy/corrupted records
+    const resDo = env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner");
+    await runInDurableObject(resDo, async (_i, state) => {
+      await state.storage.put("resource:legacy-bad", { kind: "ready", resource: { id: "bad-id" } });
+      await state.storage.put("resource:preparing-skip", { kind: "preparing", resource: { id: "sbx:" + "b".repeat(64), owner: "owner", createdAt: 1, kind: "cloudflare", providerId: "cloudflare", name: "n" } });
+    });
+    const listRes = await resDo.list("owner");
+    expect(listRes.resources.every(r => r.id.startsWith("sbx:"))).toBe(true);
+    expect(listRes.resources.some(r => r.id === "sbx:" + "b".repeat(64))).toBe(false);
+  });
+
+  it("isolates private workspace grants/revocation, keeps r2:// off Linux runtime, and bridges child r2 resources", async () => {
+    const user = "qq:10000003", scope = "private:10000003";
+    const sbx = env.SANDBOX.getByName("owner");
+    const host = sandboxRuntimeFixture();
+    await runInDurableObject(sbx, inst => {
+      Object.assign((inst as unknown as { workspace: { deps: Record<string, unknown> } }).workspace.deps, { runtime: host.client, resetRuntime: host.reset, runtimeReady: host.ready });
+    });
+    const res = await env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner").create("owner", "r2-src", {});
+    await env.SANDBOX.getByName(res.name).writeObject("reports/a.txt", "子资源对象");
+    const writeSpy = vi.spyOn(host.client, "writeFile");
+
+    const seen = scriptedModel([
+      { name: "auth_grant", args: { user, caps: ["workspace"], scopes: [scope] } }, { name: "", args: {} },
+      { name: "codemode", args: { code: `text(await tools.r2_write({key:"reports/a.txt",content:"独立对象"})); text(await tools.r2_read({sandboxId:${JSON.stringify(res.id)},key:"reports/a.txt",path:"/scratch/local.txt"}));` } }, { name: "", args: {} },
+      { name: "codemode", args: { code: 'text(JSON.stringify(await tools.read({workspace:"group:200000001",path:"r2://shared.txt"})))' } }, { name: "", args: {} },
+      { name: "codemode", args: { code: 'text(await tools.r2_write({key:"trial.txt",content:"私聊文件"}))' } }, { name: "", args: {} },
+      { name: "codemode", args: { code: 'text(await tools.r2_read({key:"trial.txt"}))' } },
+      { name: "send_file", args: { path: "r2://trial.txt" } },
+    ]);
+
+    const owner = env.THREAD.getByName("owner");
+    await env.SANDBOX.getByName("group:200000001").writeObject("shared.txt", "跨群只读正文");
+    await owner.submit(input(1, "授权私聊并读写R2", 10000001));
+    await owner.submit(input(2, "桥接子资源到scratch", 10000001));
+    await owner.submit(input(20, "跨会话读取群对象", 10000001));
+    expect(seen.outputs.join("\n")).toContain("跨群只读正文");
+    expect(new TextDecoder().decode(await sbx.readObject("r2://reports/a.txt"))).toBe("独立对象");
+    expect(new TextDecoder().decode((await sbx.readBlob("local.txt")).bytes)).toBe("子资源对象");
+    expect(writeSpy).toHaveBeenCalledTimes(1); // Only the explicit copy to /scratch/local.txt touched Linux runtime
+
+    const priv = env.THREAD.getByName(scope);
+    await priv.submit(input(3, "保存私聊R2", 10000003));
+    expect(new TextDecoder().decode(await env.SANDBOX.getByName(scope).readObject("trial.txt"))).toBe("私聊文件");
+
+    expect((await adminFetch("POST", "/admin/grants/revoke", { user, caps: ["workspace"] })).status).toBe(200);
+    const exported = vi.spyOn(SandboxDO.prototype, "exportAsset");
+    await priv.submit(input(4, "撤权后尝试导出", 10000003));
+    expect(seen.outputs.slice(-2).join("\n")).toContain("denied");
+    expect(exported).not.toHaveBeenCalled();
+
+    // Non-coding_exec `read` tool serves authorized attachment blobs via readFile without waking Linux runtime
+    const recorded: string[] = [];
+    const runSpy = vi.spyOn(SandboxDO.prototype, "run");
+    const codingExt = createCodingExtension({
+      allowed: async (_a, _c, kind) => kind === "coding_read",
+      sandbox: () => env.SANDBOX.getByName("owner"),
+      readFile: async ({ path }) => path === "r2://attachments/note.txt" ? { text: "attachment-body", startLine: 1, endLine: 1, totalLines: 1 } : undefined,
+      record: async kind => { recorded.push(kind); },
+    });
+    const readTool = codingExt.tools!.find(t => t.name === "read")!;
+    const readRes = await readTool.execute({ path: "r2://attachments/note.txt" } as never, { taskId: "r-1", conversationId: "owner" } as never, BACKGROUND_CONTEXT);
+    expect(readRes.isError).not.toBe(true);
+    expect(JSON.stringify(readRes)).toContain("attachment-body");
+    expect(runSpy).not.toHaveBeenCalled();
+    expect(recorded).toEqual(["coding_read"]);
+  });
+});
