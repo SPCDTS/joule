@@ -26,7 +26,7 @@ npm run check
 2. 任何测试文件自定义 `afterEach` 必须严格按「关闭客户端 WebSocket/句柄 -> `await reset()` ->（如确需显式中止活跃 DO 则再调用 `await abortAllDurableObjects()`）-> `vi.restoreAllMocks()`（如使用）」顺序执行，禁止在 `reset()` 前调用 `abortAllDurableObjects()` 或先还原 mock；
 3. 业务代码中 DO 内延迟异步工作（如遥测聚合、日志/回执同步）必须挂载 `ctx.waitUntil()` 并控制队列/重试有界，避免无界定时 loop 在运行期与测试清理期长期悬停 DO。
 
-`npm run test:ci` 自动执行测试卫生门禁（禁止过程命名文件、禁止 >12s 超时、纯逻辑必须分流至 `NODE_TESTS`、`workers` 池文件数上限 36，以及 `afterEach` 清理顺序校验），CI 还会输出 Vitest 耗时摘要并校验耗时预算红线；仅修改 `docs/` 或根目录说明文档时快速完成必需的 `workers check`，并跳过部署。合并 main 后的代码发布仍须通过该提交的完整检查。
+`npm run test:ci` 自动执行测试卫生门禁（禁止过程命名文件、禁止 >12s 超时、纯逻辑必须分流至 `NODE_TESTS`、`workers` 池文件数上限 36，以及 `afterEach` 清理顺序校验），CI 还会输出 Vitest 耗时摘要并校验耗时预算红线；仅修改 `docs/` 或根目录 5 个说明文档（`README.md`、`AGENTS.md`、`CLAUDE.md`、`CONTRIBUTING.md`、`SECURITY.md`）时跳过 `workers` 检查与 Worker 部署（`deploy-workers`），但合并 `main` 后仍会运行 `deploy-vps` 核对 Cua 反向桥（修改 `workers/README.md` 会触发完整检查）。合并 main 后的代码发布仍须通过该提交的完整检查。
 
 ## 测试取舍
 

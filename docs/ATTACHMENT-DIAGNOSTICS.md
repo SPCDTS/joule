@@ -1,14 +1,14 @@
 # QQ 附件诊断
 
-附件工具会产生结构化 `media_stage` 日志。每次调用生成新的随机 `traceId`；失败结果返回同一诊断编号。
+附件工具的 `start` / `success` 阶段会在控制台输出结构化 `media_stage` 日志，而生产环境的 `failure` 阶段经 `logDiag` 重定向为 `event="media_stage_failed"`（进入 `ops_logs`）。每次调用生成新的随机 `traceId`；失败结果返回同一诊断编号。
 用该编号关联日志与 Thread 的 `media_recall` / `media_send` 审计，不能把统一提示当作上传失败或超限证明。
 
 ## 阶段与关联
 
-- `authorize/repository/recall/lookup/metadata`：回合授权、资产仓库、调用、媒体元数据查找。
+- `authorize/repository/recall/send/lookup/metadata`：回合授权、资产仓库、拉取/发送外层包装、媒体元数据查找。
 - `get_msg`：仅在本会话已持有消息且本地媒体记录为空时回退查 OneBot。
-- `resolve_url` 在选定附件后解析引用。私聊和群聊的普通文件都用 `get_file`，图片用 `get_image`，语音用 `get_record`。
-- `get_file` 和 `get_image` 记录 NapCat 取件；`download` 记录公网下载，`asset_get` 记录读取既有私有资产。可写工作区的 `qq_attachment` 用 `workspace_write` 记录文件提交，返回的 `path` 可直接交给 Code Mode。写入私有资产记为 `store`。
+- `resolve_url` 在选定附件后解析引用。私聊和群聊的普通文件与视频都用 `get_file`，图片用 `get_image`，语音用 `get_record`。
+- `get_file`、`get_image` 和 `get_record` 记录 NapCat 取件；`download` 记录公网下载，`asset_get` 记录读取既有私有资产。可写工作区的 `qq_attachment` 用 `workspace_write` 记录文件提交，返回的 `path` 可直接交给 Code Mode。写入私有资产记为 `store`。
 - `audit`：最终审计写入。成功结果不会因审计失败变成附件失败；失败审计也不会覆盖原业务错误，且不自动重试。
 - 发送复用安全边界并记录 `export/deliver`，不改变发送幂等或授权政策。
 
@@ -31,7 +31,7 @@ HTTP下载失败只记录100–599状态码；原生异常仅分类为超时、�
 
 ## 排障与局限
 
-优先按失败结果中的traceId筛选 `event=media_stage`，先找最内层failure，再查对应审计result。
+优先按失败结果中的 `traceId` 在管理台「诊断与健康」或日志中筛选 `event=media_stage_failed`（生产失败事件，含 `code`、`status`、`thread` 及 `detail.{traceId, stage, ms, retcode?}`，不含 `ordinal`/`message_id`/`errorType` 且受 60 秒 5 次限流），并可结合控制台 `event=media_stage` 轨迹与对应审计 `result` 定位根因。
 同一编号出现store success、audit failure表示资产已成功取得，不要仅因审计失败重试导入。
 `events`审计本身不可用时仅依赖结构化控制台日志；日志采样、保留期或平台采集故障仍可能造成缺失。
 日志写入是best effort，不保证所有阶段一定可见，也不会将历史故障补记成当前证据。

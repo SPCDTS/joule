@@ -23,7 +23,7 @@
 | `data/workshop-bridge/tunnel.json` | Tunnel 配置模板，`/mcp` 的本机地址仅作为占位 |
 | `data/workshop-bridge/tunnel.active.json` | 本轮实际使用的配置，记录 CLI 报告的端口和对应 Host 头 |
 | `data/workshop-bridge/launcher/` | 登录计划任务使用的启动脚本副本，执行 `Install` 时更新 |
-| `data/workshop-bridge/*.log` | 连接进程日志，重启时保留上一份 |
+| `data/workshop-bridge/*.log` | 连接进程日志（`mcp.log` 与 `tunnel.log` 重启时轮转保留上一份 `*.log.previous`；`supervisor.*.log` 重启时覆盖） |
 
 `local.json` 示例：
 

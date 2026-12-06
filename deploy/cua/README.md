@@ -21,7 +21,7 @@ Linux amd64 可从 [Relay 构建工作流](../../.github/workflows/build-cua-rel
 2. 将本目录的四个 `.service` 文件安装到 `/etc/systemd/system/` 并运行 `systemctl daemon-reload`。在 `/etc/cs-agent/cua/` 建立 `relays/` 和 `spaces/`，目录仅准 root 访问。以下凭据文件均由 root 持有，权限为 `0600`。
 3. 每台设备准备两个独立、随机的秘密。*注册令牌*只给该设备和它的 Relay，放入 `relays/18181.token` 或 `relays/18182.token`，每个文件恰好一行。*设备令牌*供设备验证目录请求，稍后写入对应的 `spaces/<目录端口>.env`。可使用密码管理器分发。令牌应直接写入受保护的文件，避免终端输出和命令行参数。
 4. 按表填写 [Caddyfile](Caddyfile)。域名应直接解析到控制机，公网只开放 443/TCP。若与其他站点共用 Caddy，按下节核对完整配置与监听端口。运行 `systemctl enable --now cua-relay@18181 cua-relay@18182 cua-directory`。
-5. 在 cs-agent「权限与运维 → Cua 设备分配」输入 VPS 桥令牌，点「启用 Cua」。「模型与接入 → MCP 与设备」也有「Cua 服务与设备分配」入口。首次可用密码管理器生成 64 个随机十六进制字符。管理台会登记 `cua`、保存加密凭据并显示该桥的 WSS 地址。此时可关闭页面，启用请求已经保存。
+5. 在 cs-agent「模型与接入 → Cua 设备」输入 VPS 桥令牌，点「启用 Cua」。首次可用密码管理器生成 64 个随机十六进制字符。管理台会登记 `cua`、保存加密凭据并显示该桥的 WSS 地址。此时可关闭页面，启用请求已经保存。
 6. 在 VPS 把页面上的 WSS 地址和同一枚令牌写入 `/etc/cs-agent/cua/bridge.env`，格式如下，再运行 `systemctl enable --now cua-directory-bridge`。桥连接后 cs-agent 自动检测并启用下表的执行工具以及 `list_spaces`、`list_tools`。首次握手失败会在重连时或五分钟内重试。需要自选工具或只读限制的管理员可使用原有的「接入或管理远程 MCP 服务」手工配置。
 
 ```ini
@@ -91,9 +91,9 @@ tls {
 
 ## 管理台添加设备
 
-VPS 首次启用管理台配对后，管理员只需在「权限与运维 → Cua 设备分配」选择 macOS 或 Windows x64，点「添加设备」，把命令私下交给设备用户。用户在 Mac 终端或 Windows PowerShell 运行命令，保持窗口打开，管理员刷新设备列表即可按主机名分配会话。命令仅下载固定版本的原生客户端并核对 SHA-256，使用当前用户身份运行。Windows 使用组织允许的 PowerShell 脚本执行策略。
+VPS 首次启用管理台配对后，管理员只需在「模型与接入 → Cua 设备」点「+ 添加桌面设备」，在待接入卡片选择 macOS 或 Windows x64 并把生成的命令私下交给设备用户（也可在主人私聊或管理台主人会话调用 `cua_pair_device` 工具生成一次性命令与二维码）。用户在 Mac 终端或 Windows PowerShell 运行命令，保持窗口打开，管理员刷新设备列表即可按主机名分配会话。命令仅下载固定版本的原生客户端并核对 SHA-256，使用当前用户身份运行。Windows 使用组织允许的 PowerShell 脚本执行策略。
 
-配对码由 cs-agent 签发，十分钟内可在一台设备上兑换。VPS 在兑换时创建该设备专属的两枚随机凭据。设备通过 HTTPS 领取凭据，之后始终使用原生 `cua-spacesd join` 连接 Relay。重复执行同一命令可以恢复传输失败的领取。连接成功后可用终端给出的本机命令重连，配对码到期也不影响重连。Mac 的本地文件位于 `~/Library/Application Support/cs-agent/cua/`，Windows 文件位于 `%LOCALAPPDATA%\cs-agent\cua\`。
+配对码由 cs-agent 签发，十分钟内可在一台设备上兑换。VPS 在兑换时创建该设备专属的两枚随机凭据。设备通过 HTTPS 领取凭据，之后始终使用原生 `cua-spacesd join` 连接 Relay。重复执行同一命令可以恢复传输失败的领取。连接成功后可用终端给出的本机命令重连，配对码到期也不影响重连。Mac 的本地文件位于 `~/Library/Application Support/joule/cua/`，Windows 文件位于 `%LOCALAPPDATA%\joule\cua\`（旧版 `cs-agent/cua/` 目录会在运行时自动迁移）。
 
 ### 首次配置 VPS 配对入口
 
@@ -131,7 +131,7 @@ MACHINE_ID=computer-alpha
 CUA_ENV_TOKEN=<设备专属令牌>
 ```
 
-运行 `systemctl start cua-directory-register@18281`，仅在设备已加入且能力握手成功后登记该条目。Cua 默认采用 `GetCapabilities.hostname` 作为设备卡名称。旧版曾显式指定名称时，安装新版 register unit、运行 `systemctl daemon-reload`，然后对仍在线的设备重新执行同一个 register 服务即可刷新名称。Space ID 和配对凭据保持有效。第二台设备使用另一份文件和端口。到 cs-agent「权限与运维」→「Cua 设备分配」，点「刷新设备与分配」，选择群聊或私聊，核对设备名与完整 Space ID，勾选该设备并点击「保存分配」。会话可列出已分配设备并查看其 Driver 工具清单。列表中的状态反映 Cua 最近的握手结果。管理台可另设显示名（支持中文），清除显示名后恢复设备默认名称。模型按完整 Space ID 调用设备。
+运行 `systemctl start cua-directory-register@18281`，仅在设备已加入且能力握手成功后登记该条目。Cua 默认采用 `GetCapabilities.hostname` 作为设备卡名称。旧版曾显式指定名称时，安装新版 register unit、运行 `systemctl daemon-reload`，然后对仍在线的设备重新执行同一个 register 服务即可刷新名称。Space ID 和配对凭据保持有效。第二台设备使用另一份文件和端口。到 cs-agent「模型与接入 → Cua 设备」，点「刷新设备与分配」，核对设备名与完整 Space ID，在目标设备卡片内勾选授权的群聊或私聊并点击「保存授权」。会话可列出已分配设备并查看其 Driver 工具清单。列表中的状态反映 Cua 最近的握手结果。管理台可另设显示名（支持中文），清除显示名后恢复设备默认名称。模型按完整 Space ID 调用设备。
 
 ## 为设备启用执行能力（Shell、后台任务、写文件与完整桌面）
 

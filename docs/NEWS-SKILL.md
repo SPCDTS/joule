@@ -13,7 +13,7 @@ text(await tools.skill_publish({
 }));
 ```
 
-`skill_inspect` 返回结构化结果，可在同一 Code Mode 脚本内直接使用版本字段。发布按工作区版本及 Registry 版本比较，冲突时重新检查，不覆盖未知修改。附件转换为可跨 Durable Object RPC 传输的普通对象，同时保留特殊文件名为自有属性。
+`skill_inspect` 返回结构化结果，可在同一 Code Mode 脚本内直接使用版本字段。发布按技能目录内容哈希（`packageHash`）及 Registry 版本比较，冲突时重新检查，不覆盖未知修改。附件转换为可跨 Durable Object RPC 传输的普通对象，同时保留特殊文件名为自有属性。
 
 主人私聊或管理页发起的任务，在子任务汇报触发的父会话续轮中仍可检查、发布技能。每次操作重新核对原始用户输入、任务授权、身份、回复入口及会话代次；取消任务或重置会话后失效。子 agent 本身没有全局技能发布工具。
 
@@ -21,7 +21,7 @@ text(await tools.skill_publish({
 
 ## 网页与订阅源
 
-`web_page` 支持 HTML、纯文本、JSON、RSS、Atom 和 XML。XML 保留原始链接与时间字段；返回 `truncated=true` 时不得认定已读完整。HTTP 失败保留状态码，以及服务器给出的 `retryAfterSeconds`；工具不立即循环重试。
+`web_page` 支持解析 HTML、纯文本、JSON、RSS、Atom 和 XML（当前出站请求 `Accept` 头发送 `text/html, text/plain, application/json;q=0.9`）。XML 保留原始链接与时间字段；返回 `truncated=true` 时不得认定已读完整。HTTP 失败保留状态码，以及服务器给出的 `retryAfterSeconds`；工具不立即循环重试。
 
 ## 采集脚本
 
