@@ -1,42 +1,24 @@
-import { env, reset, runInDurableObject, evictDurableObject, abortAllDurableObjects } from "cloudflare:test";
+import { env, reset, runInDurableObject, evictDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { input } from "./helpers";
+import { createSubagentFixture, FIXED_CHILD_ID, seedThreadInput, TEST_GROUP } from "./agent-fixture";
 import { SENT_LIMIT, sendAgent, type AgentTicket } from "../src/communication/service";
 import { messageId, type AgentSend } from "../src/communication/model";
 import { ThreadDO } from "../src/thread";
 import { SubagentDO } from "../src/subagent/do";
 import { SandboxDO } from "../src/sandbox/do";
 
-const group = "group:200000001", cid = "11111111-1111-4111-8111-111111111111";
-// 容量测试停在真实持久入箱边界，不让无关模型/QQ 消费数千条夹具；存储、接收和沙箱均为真实实现。
-async function clearFixtures() {
-  // 长测中的空闲对象可能已自然驱逐；显式清理固定夹具地址并丢弃内存缓存，避免跨用例状态泄漏。
-  await abortAllDurableObjects();
-  const children = ["sub:owner:" + cid, "sub:" + group + ":" + cid];
-  const stubs: DurableObjectStub[] = [env.THREAD.getByName("owner"), env.THREAD.getByName(group),
-    ...children.map(name => env.SUBAGENT.getByName(name)),
-    ...["owner", group, ...children].map(name => env.SANDBOX.getByName(name))];
-  for (const stub of stubs) await runInDurableObject<DurableObject, void>(stub, async (_i, s) => { await s.storage.deleteAlarm(); await s.storage.deleteAll(); });
-  await reset(); await abortAllDurableObjects();
-}
-beforeEach(async () => {
-  await clearFixtures();
+const group = TEST_GROUP, cid = FIXED_CHILD_ID;
+beforeEach(() => {
   vi.spyOn(ThreadDO.prototype, "alarm").mockResolvedValue(undefined);
   vi.spyOn(SubagentDO.prototype, "alarm").mockResolvedValue(undefined);
 });
-afterEach(async () => { await clearFixtures(); vi.restoreAllMocks(); });
+afterEach(async () => { await reset(); vi.restoreAllMocks(); });
 // 慢 CI 会自然驱逐空闲对象；先真实唤醒，再显式驱逐，不能把“已不在内存”当成恢复失败。
 async function evict(stub: DurableObjectStub) {
   await runInDurableObject<DurableObject, void>(stub, () => {});
   await evictDurableObject(stub);
 }
-async function seed(scope: string) {
-  await runInDurableObject(env.THREAD.getByName(scope), async (instance, s) => {
-    await (instance as any).queueInput(input(1, "local", 10000001, scope === group ? 200000001 : undefined));
-    s.storage.sql.exec("UPDATE inbound SET status='done',turn_id='local'");
-    await s.storage.deleteAlarm();
-  });
-}
+const seed = (scope: string) => seedThreadInput(scope, 10000001, 1, "local");
 const tick = () => new Promise<void>(resolve => setTimeout(resolve, 5));
 async function seedStorageProofs(
   storage: DurableObjectStorage,
@@ -110,22 +92,7 @@ async function burst(scope: string, to: string, count: number, prefix = "burst",
     expect(s.storage.sql.exec<any>("SELECT generation FROM session_state").one().generation).toBe(0);
   });
 }
-async function child(parent: string) {
-  await seed(parent);
-  const identity = { turn: "message", as: { userId: "10000001", nickname: "", owner: true } };
-  const origin = { generation: 0, target: parent === group ? { kind: "group", groupId: "200000001" } : { kind: "private", userId: "10000001" }, selfId: "99999999", scopeName: "", capabilities: { coding: false } };
-  await runInDurableObject(env.THREAD.getByName(parent), (_i, s) => {
-    s.storage.sql.exec("INSERT INTO subagents(id,task,created_at,status,identity_json,origin_json,timeout_ms,deadline) VALUES(?,'test',?,'done',?,?,0,0)", cid, Date.now(), JSON.stringify(identity), JSON.stringify(origin));
-  });
-  const address = "sub:" + parent + ":" + cid;
-  await env.SUBAGENT.getByName(address).start({ parent, id: cid, task: "test", identity, model: { provider: "faux", id: "test" } } as any);
-  await runInDurableObject(env.SUBAGENT.getByName(address), async (_i, s) => {
-    const meta = JSON.parse(s.storage.sql.exec<any>("SELECT value FROM meta WHERE key='subagent'").one().value);
-    s.storage.sql.exec("UPDATE meta SET value=? WHERE key='subagent'", JSON.stringify({ ...meta, status: "done" }));
-    s.storage.sql.exec("DELETE FROM inbox"); await s.storage.deleteAlarm();
-  });
-  return { address, identity, origin };
-}
+const child = (parent: string) => createSubagentFixture(parent, { cid, coding: false, withMission: false });
 
 it.each(["owner", group])("%s crosses two full proof cycles without resetting and rejects retired, altered and stale-generation calls", async from => {
   const to = from === "owner" ? group : "owner", fromStub = env.THREAD.getByName(from);

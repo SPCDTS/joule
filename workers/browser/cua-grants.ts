@@ -151,14 +151,13 @@ function scopeChoices(view: CuaDirectory | undefined): ScopeChoice[] {
   return [...choices.values()];
 }
 
-function mergedDevices(view: CuaDirectory | undefined): { valid: Device[]; all: Device[]; hasUnsupported: boolean } {
-  if (!view) return { valid: [], all: [], hasUnsupported: false };
+function mergedDevices(view: CuaDirectory | undefined): { valid: Device[]; all: Device[] } {
+  if (!view) return { valid: [], all: [] };
   const valid: Device[] = [];
   for (const row of view.devices) {
     if (!Check(CuaDeviceId, row.id)) continue;
     valid.push({ ...row, defaultName: row.defaultName ?? row.name, missing: false });
   }
-  const hasUnsupported = view.devices.length > 0 && valid.length === 0;
   const known = new Set(valid.map(row => row.id));
   const missingScopes = new Map<string, string[]>();
   for (const grant of view.grants) {
@@ -178,7 +177,7 @@ function mergedDevices(view: CuaDirectory | undefined): { valid: Device[]; all: 
     scopes,
     missing: true,
   }));
-  return { valid, all: [...valid, ...missing], hasUnsupported };
+  return { valid, all: [...valid, ...missing] };
 }
 
 function canGrantNew(view: CuaDirectory | undefined, card: Device): boolean {

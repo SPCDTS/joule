@@ -55,7 +55,6 @@ test("管理台模型卡片支持选择与一键清除子任务默认模型，�
     "./api": 'export class ApiError extends Error {} export const readApi = (...args) => globalThis.__modelReadApi(...args), api = (...args) => globalThis.__modelReadApi(null, ...args), readToken = () => "t", writeToken = () => {}, seedCookieSessionHint = () => {}, loginSession = async () => true, restoreSession = async () => true, logoutSession = async () => {}, adminFetch = (...args) => fetch(...args);',
     "./console": consoleMock,
     "./management": "export const loadManagement = () => {};",
-    "./memory": "export const loadMemory = () => {}, memoryDetail = () => {}, mm = {};",
   });
 
   // 初始状态：主模型为 deepseek-chat，子任务默认为不可用的 openai-codex/gpt-6-astra

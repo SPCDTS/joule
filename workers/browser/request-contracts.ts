@@ -5,7 +5,7 @@ import { Type, type Static } from "typebox";
 
 const numberOrNull = Type.Union([Type.Number(), Type.Null()]);
 const textOrNull = Type.Union([Type.String(), Type.Null()]);
-export const Binding = Type.Object({ turnId: Type.String(), runInputId: Type.Optional(Type.String()), inputId: Type.String(), generation: Type.Number() });
+const Binding = Type.Object({ turnId: Type.String(), runInputId: Type.Optional(Type.String()), inputId: Type.String(), generation: Type.Number() });
 export const RequestRecord = Type.Object({ seq: Type.Optional(Type.Number()), id: Type.String(), thread: Type.String(), actor: Type.String(), purpose: Type.String(), startedAt: Type.Number(),
   endedAt: numberOrNull, provider: Type.String(), model: Type.String(), status: Type.String(), inputTokens: numberOrNull, outputTokens: numberOrNull,
   cacheRead: numberOrNull, cacheWrite: numberOrNull, durationMs: numberOrNull, contextWindow: Type.Number(),

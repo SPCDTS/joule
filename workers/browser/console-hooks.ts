@@ -2,6 +2,18 @@ import type * as C from "./request-contracts";
 import type { Static } from "typebox";
 
 type SubagentProgress = {
+  showLogin?: (message: string) => void;
+  refresh?: () => Promise<void> | void;
+  loadHealth?: () => Promise<void>;
+  loadOverview?: () => Promise<void>;
+  loadEvents?: () => Promise<void>;
+  loadModel?: () => Promise<void>;
+  loadSchedules?: () => Promise<void>;
+  loadSettings?: () => Promise<void>;
+  loadSkills?: () => Promise<void>;
+  loadSources?: () => Promise<void>;
+  refreshUsage?: () => void;
+  scheduleUsagePoll?: () => void;
   loadChat?: () => Promise<void>;
   requestChatReload?: () => void;
   scheduleConsolePoll?: () => void;
@@ -12,6 +24,7 @@ type SubagentProgress = {
   stopTopology?: () => void;
   resetTopology?: () => void;
   renderChatNavigation?: (threads?: Static<typeof C.ChatView>[] | unknown[]) => void;
+  refreshChatChildren?: () => void;
   expandChatThread?: (thread: string) => void;
   resetChatNavigation?: () => void;
   refreshContextMonitor?: (force?: boolean) => Promise<void>;
@@ -28,7 +41,6 @@ type SubagentProgress = {
   openExecutions?: (criteria: Record<string, string | undefined>) => void;
   loadExecutions?: (reset?: boolean) => Promise<void>;
   resetExecutions?: () => void;
-  loadMemory?: () => Promise<void>;
   resetMemory?: () => void;
 };
 

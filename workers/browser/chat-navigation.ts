@@ -219,4 +219,4 @@ export function renderChatNavigation(threads: Thread[] = state.overview?.threads
   });
   for (const thread of threads) if (expanded.has(thread.key) && !children.has(thread.key)) void loadChatChildren(thread.key);
 }
-Object.assign(runtimeHooks, { renderChatNavigation, expandChatThread, resetChatNavigation });
+Object.assign(runtimeHooks, { renderChatNavigation, refreshChatChildren, expandChatThread, resetChatNavigation });

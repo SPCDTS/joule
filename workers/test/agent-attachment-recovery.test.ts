@@ -9,55 +9,14 @@ import { runtime } from "./sandbox-runtime-fixture";
 import { scriptedModel } from "./events-helpers";
 import { input } from "./helpers";
 
+import { createSubagentFixture, FIXED_CHILD_ID, seedThreadInput, TEST_GROUP } from "./agent-fixture";
+
 afterEach(async () => { await reset(); vi.restoreAllMocks(); });
-const group = "group:200000001";
-const FIXED_CID = "11111111-1111-4111-8111-111111111111";
+const group = TEST_GROUP;
+const FIXED_CID = FIXED_CHILD_ID;
 
-async function seed(scope: string, user = 10000001, n = user) {
-  await runInDurableObject(env.THREAD.getByName(scope), async (i, s) => {
-    await (i as any).queueInput(input(n, "local", user, scope === group ? 200000001 : undefined));
-    s.storage.sql.exec("UPDATE inbound SET status='done',turn_id='local-turn'");
-    await s.storage.deleteAlarm();
-  });
-}
-
-async function child(parent = "owner", options: { cid?: string; coding?: boolean; endedAt?: number } = {}) {
-  const cid = options.cid ?? crypto.randomUUID();
-  await seed(parent, 10000001, 1);
-  const identity = { turn: "message", as: { userId: "10000001", nickname: "", owner: true } };
-  const origin = {
-    generation: 0,
-    target: parent === group ? { kind: "group", groupId: "200000001" } : { kind: "private", userId: "10000001" },
-    selfId: "99999999",
-    scopeName: "",
-    capabilities: { coding: options.coding ?? parent === "owner" },
-  };
-  await runInDurableObject(env.THREAD.getByName(parent), async (i, s) => {
-    const lease = await (i as any).missions.issue({
-      sourceInputId: "fixture-mission:" + cid,
-      scope: parent,
-      actor: identity.as.userId,
-      owner: identity.as.owner,
-      generation: 0,
-      replyChannel: "qq",
-    });
-    const fullOrigin = { ...origin, missionId: lease.id };
-    s.storage.sql.exec(
-      "INSERT INTO subagents(id,task,created_at,status,identity_json,origin_json,timeout_ms,deadline,mission_id) VALUES(?,'test',?,'done',?,?,0,0,?)",
-      cid, Date.now(), JSON.stringify(identity), JSON.stringify(fullOrigin), lease.id,
-    );
-  });
-  const address = "sub:" + parent + ":" + cid;
-  await env.SUBAGENT.getByName(address).start({ parent, id: cid, task: "test", identity, model: { provider: "faux", id: "test" } } as any);
-  await runInDurableObject(env.SUBAGENT.getByName(address), async (_i, s) => {
-    const meta = JSON.parse(s.storage.sql.exec<any>("SELECT value FROM meta WHERE key='subagent'").one().value);
-    const nextMeta = { ...meta, status: "done", ...(options.endedAt !== undefined ? { endedAt: options.endedAt } : {}) };
-    s.storage.sql.exec("UPDATE meta SET value=? WHERE key='subagent'", JSON.stringify(nextMeta));
-    s.storage.sql.exec("DELETE FROM inbox");
-    await s.storage.deleteAlarm();
-  });
-  return { cid, address };
-}
+const seed = (scope: string, user = 10000001, n = user) => seedThreadInput(scope, user, n, "local-turn");
+const child = (parent = "owner", options: { cid?: string; coding?: boolean; endedAt?: number } = {}) => createSubagentFixture(parent, options);
 
 async function fileFixture(target: "group" | "child") {
   const to = target === "child" ? (await child("owner", { cid: FIXED_CID })).address : group;

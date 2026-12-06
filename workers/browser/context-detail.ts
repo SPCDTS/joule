@@ -1,11 +1,11 @@
-import { bjTime, duration, el } from "./app";
 import { readApi } from "./api";
-import { compact, cs, nf } from "./console";
-import { CodemodeCatalogView, ContextInspection, totalChars, type CodemodeCatalogSummary, type CodemodeToolItem, type ContextCategory, type ContextItem, type ContextTotals } from "../src/requests/context-types";
+import { runtimeHooks } from "./console-hooks";
+import { $, el } from "./dom";
+import { lazyBlock, messageContent, percent, structuredPart } from "./request-format";
 import * as C from "./request-contracts";
-import { lazyBlock, messageContent, openRequest, percent, structuredPart } from "./request-detail";
-import { openExecutions } from "./executions";
-import { $ } from "./dom";
+import { compact, cs, nf } from "./console";
+import { bjTime, duration } from "./ui-utils";
+import { CodemodeCatalogView, ContextInspection, totalChars, type CodemodeCatalogSummary, type CodemodeToolItem, type ContextCategory, type ContextItem, type ContextTotals } from "../src/requests/context-types";
 import { ADMIN_PAGE_SIZE } from "../src/shared/pagination";
 
 const categories: { id: ContextCategory; label: string }[] = [
@@ -19,7 +19,7 @@ const button = (text: string, onclick: () => void, className = "btn compact") =>
 function executionLink(record: string) {
   return button("在链路中定位原工具调用", () => {
     $("request-detail").close();
-    openExecutions({record});
+    runtimeHooks.openExecutions?.({record});
   }, "request-link");
 }
 
@@ -96,7 +96,7 @@ function renderInspector(host: HTMLElement, detail: C.RequestDetail, data: Conte
   const overview = el("div", { className: "context-request-meta" }, [
     el("span", { text: "窗口占用 " + percent(r.inputTokens !== null && r.contextWindow > 0 ? r.inputTokens / r.contextWindow : null) + " / " + compact(r.contextWindow) }),
     el("span", { text: "较前次 " + (delta === null ? "—" : (delta > 0 ? "+" : "") + percent(delta)) }),
-    previous ? button("前一次请求", () => { void openRequest(previous.id); }, "request-link") : null,
+    previous ? button("前一次请求", () => { void runtimeHooks.openRequest?.(previous.id); }, "request-link") : null,
   ]);
   const tabs = el("nav", { className: "context-tabs", "aria-label": "请求分析" }), content = el("div", { className: "context-tab-body" });
   type Tab = "composition" | "codemode" | "diff" | "compaction" | "output" | "raw";

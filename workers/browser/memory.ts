@@ -69,7 +69,7 @@ export async function loadMemory() {
     ])));
   } catch (error) { if (version === mm.loadVersion) { $("mem-meta").textContent = "载入失败，请刷新重试"; fail(error); } }
 }
-export function memoryEditor(ns: string, row?: Row) {
+function memoryEditor(ns: string, row?: Row) {
   const version = ++mm.version, form = el("form", { className: "memory-edit-grid" }), fields = new Map<string, HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>();
   const field = (n: string, l: string, node: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement, full = false) => { fields.set(n, node); node.setAttribute("aria-label", l); form.append(el("label", { className: "field" + (full ? " full" : "") }, [el("span", { text: l }), node])); };
   const text = el("textarea", { maxlength: 500, required: true }); text.value = row?.text ?? ""; field("text", "记忆内容", text, true);
@@ -130,4 +130,4 @@ export function initMemory() {
   $("profile-save").addEventListener("click", event => { event.preventDefault(); event.stopPropagation(); void saveProfile(); });
   $("profile-edit").addEventListener("input", keepDraft);
 }
-Object.assign(runtimeHooks, { loadMemory, resetMemory });
+Object.assign(runtimeHooks, { resetMemory });

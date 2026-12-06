@@ -64,7 +64,7 @@ export async function loadMcpServers(selected=mcpServers.selected){
   select.replaceChildren(el("option",{value:"",text:"新增服务"}),...data.servers.map(row=>el("option",{value:row.server.id,text:row.server.id,title:row.server.id})));
   mcpServerRender(selected);
 }
-export async function mcpServerAction(action:ServerAction){
+async function mcpServerAction(action:ServerAction){
   const id=$("mcp-server-id").value.trim(),expectedRevision=mcpServers.revision;
   if(action==="remove" && !window.confirm("确认移除远程 MCP 服务 " + id + "？移除后所有会话均无法继续调用。")) return;
   const allow=listInputs($("mcp-server-tools"),"input[data-tool]:checked").map(node=>node.dataset.tool).filter(name=>name!==undefined);

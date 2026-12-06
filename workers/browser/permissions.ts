@@ -7,7 +7,7 @@ import { cs } from "./console";
 
 const accessCapLabels: Record<string, string> = { send: "主动发送", schedule: "定时任务", workspace: "本人私聊工作区" };
 let refreshSelection: (() => Promise<void>) | undefined;
-export function refreshPermissionView() { return refreshSelection?.(); }
+function refreshPermissionView() { return refreshSelection?.(); }
 
 export async function loadAccessGrants(){
   const data=await readApi(GrantsSchema,"GET","/admin/grants"),body=$("access-grants");body.replaceChildren();

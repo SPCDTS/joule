@@ -787,7 +787,6 @@ body.dark #memory-svg {
 .ctx-badge.is-accent .ctx-swatch { background: var(--accent); }
 .ctx-badge.is-amber .ctx-swatch { background: var(--amber); }
 .ctx-badge.is-in .ctx-swatch { background: var(--loop-in); }
-.ctx-badge.is-exec .ctx-swatch { background: var(--loop-exec); }
 .ctx-badge.is-joule .ctx-swatch { background: var(--joule); }
 
 .ctx-svg-scroll {
@@ -1053,18 +1052,7 @@ body.dark #memory-svg {
   stroke-dasharray: 4 3;
 }
 
-.per-wall {
-  stroke: var(--joule);
-  stroke-width: 2.2;
-  stroke-linecap: round;
-}
-
 .per-beam-accent { stroke: var(--accent); stroke-width: 1.75; }
-.per-seg-exec {
-  fill: color-mix(in srgb, var(--loop-exec) 13%, var(--panel-bg));
-  stroke: color-mix(in srgb, var(--loop-exec) 48%, transparent);
-  stroke-width: 1;
-}
 .per-tomb-pill {
   fill: var(--panel-bg);
   stroke: color-mix(in srgb, var(--amber) 62%, transparent);

@@ -19,7 +19,7 @@ export function download(t: string, file: WorkspaceObject) {
 
 const formatTime = (ms: number | null) => ms ? new Date(ms).toLocaleString("zh-CN", { hour12: false }) : "—";
 
-export function renderSummary(t: string, summary: WorkspaceSummary) {
+function renderSummary(t: string, summary: WorkspaceSummary) {
   const containerLabel = summary.container === "running" ? "运行中" : summary.container === "stopped" ? "已停止" : "不可用";
   const scratchLabel = summary.scratch.hasBackup
     ? `/scratch ${bytes(summary.scratch.sizeBytes)} · 过期 ${formatTime(summary.scratch.expiresAt)}`

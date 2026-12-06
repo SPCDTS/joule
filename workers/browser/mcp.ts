@@ -7,15 +7,15 @@ type UiServer = {id:string;label:string;tools:string[];readOnly:string[];resourc
 export let mcpUiServers: UiServer[] = [];
 export const mcpUi: {revision:string;approvals:McpApproval[];version:number;loaded:boolean} = { revision: "none", approvals: [], version: 0, loaded: false };
 export const mcpUiLines = (value:string) => [...new Set(value.split(/\r?\n/).map(line => line.trim()).filter(Boolean))];
-export const mcpUiSelection = () => ({ scope: $("mcp-access-thread").value, server: $("mcp-access-server").value });
-export const mcpUiQuery = (selection:{scope:string;server:string}) => "?scope=" + encodeURIComponent(selection.scope) + "&server=" + encodeURIComponent(selection.server);
-export const mcpUiPretty = (raw:string) => { try { return JSON.stringify(JSON.parse(raw), null, 2); } catch { return raw || ""; } };
-export function mcpUiResult(result:McpToolResult|undefined) {
+const mcpUiSelection = () => ({ scope: $("mcp-access-thread").value, server: $("mcp-access-server").value });
+const mcpUiQuery = (selection:{scope:string;server:string}) => "?scope=" + encodeURIComponent(selection.scope) + "&server=" + encodeURIComponent(selection.server);
+const mcpUiPretty = (raw:string) => { try { return JSON.stringify(JSON.parse(raw), null, 2); } catch { return raw || ""; } };
+function mcpUiResult(result:McpToolResult|undefined) {
   if (!result) return "";
   if (result.output) return result.output.map(content => content.type === "text" ? content.text : "[图片：" + content.mimeType + "，保留在原工具结果中]").join("\n");
   return JSON.stringify(result, null, 2);
 }
-export function mcpUiTools(grant:McpGrant|null) {
+function mcpUiTools(grant:McpGrant|null) {
   const selection = mcpUiSelection(), server = mcpUiServers.find(item => item.id === selection.server);
   const list = $("mcp-access-tools"); list.replaceChildren();
   $("mcp-access-environment-fields").hidden = !server?.tools.some(isEnvironmentTool);
@@ -26,7 +26,7 @@ export function mcpUiTools(grant:McpGrant|null) {
   }
   paginateChildren(list,{key:"mcp-access-tools:"+selection.scope+":"+selection.server});
 }
-export function mcpUiGrant(grant:McpGrant|null) {
+function mcpUiGrant(grant:McpGrant|null) {
   mcpUi.revision = grant ? grant.revision : "none";
   $("mcp-access-editor").hidden = mcpUiSelection().scope === "owner" || !mcpUiSelection().server;
   $("mcp-access-note").textContent = grant
@@ -45,7 +45,7 @@ export function mcpUiGrant(grant:McpGrant|null) {
   $("mcp-access-expires").value = expiry ? new Date(expiry.getTime() - expiry.getTimezoneOffset() * 60000).toISOString().slice(0, 16) : "";
   mcpUiTools(grant);
 }
-export function mcpUiApprovals() {
+function mcpUiApprovals() {
   const list = $("mcp-approvals-list"); list.replaceChildren();
   const rows = mcpUi.approvals.filter(row => !$("mcp-approvals-pending").checked || row.status === "pending");
   for (const row of rows) {
@@ -126,7 +126,7 @@ export async function mcpUiSave(revoke:boolean, button:HTMLButtonElement) {
     await mcpUiLoad();
   } catch (error) { fail(error); } finally { button.disabled = false; }
 }
-export async function mcpUiDecide(row:McpApproval, decision:"approve"|"reject", button:HTMLButtonElement) {
+async function mcpUiDecide(row:McpApproval, decision:"approve"|"reject", button:HTMLButtonElement) {
   const version=mcpUi.version;
   if(row.scope!==mcpUiSelection().scope)return;
   button.disabled = true;

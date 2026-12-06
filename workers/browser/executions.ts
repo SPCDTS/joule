@@ -4,7 +4,7 @@ import { $, el, input } from "./dom";
 import { bjTime, duration, fail, pill, threadLabel } from "./app";
 import { consoleView, cs, nf, purposes, statuses } from "./console";
 import { readApi } from "./api";
-import { openRequest, toolPayload } from "./request-detail";
+import { toolPayload } from "./request-format";
 import { ToolDetail } from "./request-contracts";
 import {
   ExecutionAnalysis,
@@ -412,7 +412,7 @@ function showEvidence(host: HTMLElement, r: Observation, kind: string, thread: s
         metric("首事件 / 调度等待", duration(r.firstEvent) + " / " + duration(r.alarmWait)),
         metric("推理 token", nf(r.reasoning)),
       ]),
-      button("查看上下文、输入与输出", () => void openRequest(r.id)),
+      button("查看上下文、输入与输出", () => void runtimeHooks.openRequest?.(r.id)),
     );
     if (r.inputId) inner.append(button("查看本次模型调用的原生 span", () => void runtime(body, thread, r, true)));
   }

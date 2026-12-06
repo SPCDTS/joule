@@ -28,16 +28,16 @@ export const accessState: {
   deliveries: { cursor: undefined, history: [], version: 0 },
   diag: { before: undefined, history: [], version: 0, expanded: new Set() },
 };
-export const accessLimitNames: Array<keyof OpsSnapshot["value"]["sendLimits"]>=["perChatMinute","perChatHour","chatBreakerMinutes","globalMinute","globalBreakerMinutes"];
-export const accessRetentionNames: Array<Exclude<keyof MaintenanceOverride,"consolidate">>=["rawDays","rawHardMaxDays","summaryDays","eventsDays"];
-export const accessRetentionLabels={rawDays:"原文",rawHardMaxDays:"原文上限",summaryDays:"摘要",eventsDays:"事件"};
-export const accessStates: Record<string,string>={queued:"等待发送",sending:"等待回执",sent:"已确认",unknown:"结果不明",failed:"失败",rejected:"已拒绝",panel:"仅面板",pending:"待通知",acked:"已确认",resolved:"已恢复",notice_pending:"恢复通知",notice_queued:"恢复通知",notice_sending:"恢复通知"};
-export const accessErrors: Record<string,string>={delivery_evidence_expired:"查证资料已到期",delivery_source_revoked:"原始输入或权限已失效",session_generation_revoked:"会话已切换",owner_alert_disabled:"owner 告警已关闭",delivery_operation_expired:"操作已过期"};
+const accessLimitNames: Array<keyof OpsSnapshot["value"]["sendLimits"]>=["perChatMinute","perChatHour","chatBreakerMinutes","globalMinute","globalBreakerMinutes"];
+const accessRetentionNames: Array<Exclude<keyof MaintenanceOverride,"consolidate">>=["rawDays","rawHardMaxDays","summaryDays","eventsDays"];
+const accessRetentionLabels={rawDays:"原文",rawHardMaxDays:"原文上限",summaryDays:"摘要",eventsDays:"事件"};
+const accessStates: Record<string,string>={queued:"等待发送",sending:"等待回执",sent:"已确认",unknown:"结果不明",failed:"失败",rejected:"已拒绝",panel:"仅面板",pending:"待通知",acked:"已确认",resolved:"已恢复",notice_pending:"恢复通知",notice_queued:"恢复通知",notice_sending:"恢复通知"};
+const accessErrors: Record<string,string>={delivery_evidence_expired:"查证资料已到期",delivery_source_revoked:"原始输入或权限已失效",session_generation_revoked:"会话已切换",owner_alert_disabled:"owner 告警已关闭",delivery_operation_expired:"操作已过期"};
 export async function loadAccessPersona(){
   const value=await readApi(PersonaSchema,"GET","/admin/persona");accessState.persona=value;
   $("access-persona").value=value.text;$("access-persona-revision").textContent="修订 "+value.revision.slice(0,8);$("access-persona-save").disabled=false;
 }
-export function renderAccessOverrides(){
+function renderAccessOverrides(){
   const body=$("access-overrides");body.replaceChildren();
   for(const [thread,value] of Object.entries(accessState.overrides)){
     const parts=accessRetentionNames.filter(name=>value[name]!==undefined).map(name=>accessRetentionLabels[name]+" "+value[name]+" 天");
@@ -56,7 +56,7 @@ export async function loadAccessOps(){
   $("access-alert-throttle").value=String(value.alertThrottleMinutes);$("access-owner-throttle").value=String(value.ownerAlertThrottleMinutes);
   $("access-ops-revision").textContent="修订 "+snapshot.revision.slice(0,8);$("access-ops-save").disabled=false;renderAccessOverrides();
 }
-export async function accessPage<T extends {next?:string}>(kind: "alerts"|"deliveries",load: (path:string)=>Promise<T>,render: (data:T)=>void,reset=false){
+async function accessPage<T extends {next?:string}>(kind: "alerts"|"deliveries",load: (path:string)=>Promise<T>,render: (data:T)=>void,reset=false){
   const state=accessState[kind],version=++state.version,epoch=cs.epoch;
   for(const button of listPager($(`access-${kind}`)).querySelectorAll("button"))button.disabled=true;
   if(reset){state.cursor=undefined;state.history=[];}

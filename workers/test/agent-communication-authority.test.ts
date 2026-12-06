@@ -3,7 +3,7 @@ import { env, reset, runInDurableObject } from "cloudflare:test";
 import { afterEach, expect, it, vi } from "vitest";
 import { createRegistry } from "@earendil-works/pi-durable";
 import { Check } from "typebox/value";
-import { input } from "./helpers";
+import { createSubagentFixture, FIXED_CHILD_ID, seedThreadInput, TEST_GROUP } from "./agent-fixture";
 import { runtime } from "./sandbox-runtime-fixture";
 import { assertNoCredentials, fingerprint, messageId, redactReport } from "../src/communication/model";
 import { SENT_LIMIT } from "../src/communication/service";
@@ -13,21 +13,16 @@ import { ThreadMcp } from "../src/mcp";
 import { MCP_CONFIG } from "../src/mcp/config";
 import { createCodingExtension } from "../src/tools/coding";
 
-const group = "group:200000001";
-const FIXED_CID = "11111111-1111-4111-8111-111111111111";
+const group = TEST_GROUP;
+const FIXED_CID = FIXED_CHILD_ID;
 
 afterEach(async () => {
   await reset();
   vi.restoreAllMocks();
 });
 
-async function seed(scope: string, user = 10000001, n = 1) {
-  await runInDurableObject(env.THREAD.getByName(scope), async (i, s) => {
-    await (i as any).queueInput(input(n, "local", user, scope === group ? 200000001 : undefined));
-    s.storage.sql.exec("UPDATE inbound SET turn_id='test-turn',status='done'");
-    await s.storage.deleteAlarm();
-  });
-}
+const seed = (scope: string, user = 10000001, n = 1) => seedThreadInput(scope, user, n, "test-turn");
+const child = (parent = "owner", options: { cid?: string; coding?: boolean; endedAt?: number } = {}) => createSubagentFixture(parent, options);
 
 async function send(from: string, to: string, seedId = "message", text = "hello", kind?: string) {
   return runInDurableObject(env.THREAD.getByName(from), async (i, s) => {
@@ -35,49 +30,6 @@ async function send(from: string, to: string, seedId = "message", text = "hello"
     const ticket = await (i as any).reserveAgentMessage({ to, text }, seedId, Date.now());
     return (i as any).sendAgentMessage({ to, text }, seedId, ticket, { ...row, ...(kind ? { kind } : {}) });
   });
-}
-
-async function child(parent = "owner", options: { cid?: string; coding?: boolean; endedAt?: number } = {}) {
-  const cid = options.cid ?? crypto.randomUUID();
-  await seed(parent);
-  const identity = { turn: "message", as: { userId: "10000001", nickname: "", owner: true } };
-  const origin = {
-    generation: 0,
-    target: parent === group ? { kind: "group", groupId: "200000001" } : { kind: "private", userId: "10000001" },
-    selfId: "99999999",
-    scopeName: "",
-    capabilities: { coding: options.coding ?? parent === "owner" },
-  };
-  const fullOrigin = await runInDurableObject(env.THREAD.getByName(parent), async (i, s) => {
-    const lease = await (i as any).missions.issue({
-      sourceInputId: "fixture-mission:" + cid,
-      scope: parent,
-      actor: identity.as.userId,
-      owner: identity.as.owner,
-      generation: 0,
-      replyChannel: "qq",
-    });
-    const nextOrigin = { ...origin, missionId: lease.id };
-    s.storage.sql.exec(
-      "INSERT INTO subagents(id,task,created_at,status,identity_json,origin_json,timeout_ms,deadline,mission_id) VALUES(?,'test',?,'done',?,?,0,0,?)",
-      cid,
-      Date.now(),
-      JSON.stringify(identity),
-      JSON.stringify(nextOrigin),
-      lease.id,
-    );
-    return nextOrigin;
-  });
-  const address = "sub:" + parent + ":" + cid;
-  await env.SUBAGENT.getByName(address).start({ parent, id: cid, task: "test", identity, model: { provider: "faux", id: "test" } } as any);
-  await runInDurableObject(env.SUBAGENT.getByName(address), async (_i, s) => {
-    const meta = JSON.parse(s.storage.sql.exec<any>("SELECT value FROM meta WHERE key='subagent'").one().value);
-    const nextMeta = { ...meta, status: "done", ...(options.endedAt !== undefined ? { endedAt: options.endedAt } : {}) };
-    s.storage.sql.exec("UPDATE meta SET value=? WHERE key='subagent'", JSON.stringify(nextMeta));
-    s.storage.sql.exec("DELETE FROM inbox");
-    await s.storage.deleteAlarm();
-  });
-  return { cid, address, identity, origin: fullOrigin };
 }
 
 it("group to owner keeps a session principal, cannot borrow owner sandbox, and MCP is bounded by eventAllow", async () => {

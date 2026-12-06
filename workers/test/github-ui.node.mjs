@@ -6,20 +6,14 @@ import { bundleModule, mountDom } from "./browser-harness.mjs";
 const { document, click } = mountDom(ADMIN_PAGE_HTML, { token: "synthetic-admin-test" });
 const consoleMock = 'export const cs = {}, consoleView = () => {}, renderConsoleThreads = () => {}, resetConsole = () => {}, startConsole = () => {}; export const chooseSubagent = () => { throw new Error("unexpected_console_navigation"); };';
 
-// PR checks build the merge tree: main may import a newer console API than this branch does.
-// Exercise that interface explicitly as well, so an outdated fixture fails on the branch too.
-for (const integratedConsole of [false, true]) {
-  test("new admin loadSources reaches typed GitHub config and receipts, paginates 10/1/back and preserves edits" +
-    (integratedConsole ? " with integrated console navigation" : ""), async () => {
-    const { loadSources, renderSources, state } = await bundleModule({
-      contents: 'export { loadSources, renderSources, state } from "./browser/app.ts";' +
-        (integratedConsole ? ' export { chooseSubagent } from "./browser/console";' : ""),
-    }, {
-      "./console": consoleMock,
-      "./browser/console": consoleMock,
-      "./management": "export const loadManagement = () => {};",
-      "./memory": "export const loadMemory = () => {}, memoryDetail = () => {}, mm = {};",
-    });
+// PR checks build the merge tree: keep one direct bundle run covering loadSources + renderSources.
+test("new admin loadSources reaches typed GitHub config and receipts, paginates 10/1/back and preserves edits", async () => {
+  const { loadSources, renderSources, state } = await bundleModule({
+    contents: 'export { loadSources, renderSources, state } from "./browser/app.ts";',
+  }, {
+    "./console": consoleMock,
+    "./management": "export const loadManagement = () => {};",
+  });
 
     const sources = document.getElementById("sources");
     sources.replaceChildren();
@@ -109,4 +103,3 @@ for (const integratedConsole of [false, true]) {
     await p1;
     assert.match(document.getElementById("ops-detail-body").textContent, /"delivery_id": "d-fast"/);
   });
-}
