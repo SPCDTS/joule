@@ -1,6 +1,10 @@
 <div align="center">
 
-<img src="workers/browser/joule.png" alt="Joule" width="104" />
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/joule-avatar-dark.png" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/joule-avatar-light.png" />
+  <img src="docs/assets/joule-avatar-light.png" alt="Joule" width="96" />
+</picture>
 
 <h1>Joule</h1>
 
@@ -10,10 +14,26 @@
 </p>
 
 <p>
-  <img src="https://img.shields.io/badge/Runtime-Cloudflare_Workers-f38020?style=flat-square&amp;labelColor=141417" alt="Cloudflare Workers" />
-  <img src="https://img.shields.io/badge/Actors-Durable_Objects_%2B_SQLite-0d7148?style=flat-square&amp;labelColor=141417" alt="Durable Objects" />
-  <img src="https://img.shields.io/badge/Node.js-24%2B-0284c7?style=flat-square&amp;labelColor=141417" alt="Node.js 24+" />
-  <img src="https://img.shields.io/badge/Tools-QuickJS_%C2%B7_MCP_%C2%B7_Cua-56564f?style=flat-square&amp;labelColor=141417" alt="QuickJS, MCP, and Cua" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://img.shields.io/badge/Runtime-Cloudflare_Workers-f38020?style=flat-square&amp;labelColor=21262d" />
+    <source media="(prefers-color-scheme: light)" srcset="https://img.shields.io/badge/Runtime-Cloudflare_Workers-f38020?style=flat-square&amp;labelColor=f6f8fa" />
+    <img src="https://img.shields.io/badge/Runtime-Cloudflare_Workers-f38020?style=flat-square&amp;labelColor=f6f8fa" alt="Cloudflare Workers" />
+  </picture>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://img.shields.io/badge/Actors-Durable_Objects_%2B_SQLite-238636?style=flat-square&amp;labelColor=21262d" />
+    <source media="(prefers-color-scheme: light)" srcset="https://img.shields.io/badge/Actors-Durable_Objects_%2B_SQLite-0d7148?style=flat-square&amp;labelColor=f6f8fa" />
+    <img src="https://img.shields.io/badge/Actors-Durable_Objects_%2B_SQLite-0d7148?style=flat-square&amp;labelColor=f6f8fa" alt="Durable Objects" />
+  </picture>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://img.shields.io/badge/Node.js-24%2B-1f6feb?style=flat-square&amp;labelColor=21262d" />
+    <source media="(prefers-color-scheme: light)" srcset="https://img.shields.io/badge/Node.js-24%2B-0969da?style=flat-square&amp;labelColor=f6f8fa" />
+    <img src="https://img.shields.io/badge/Node.js-24%2B-0969da?style=flat-square&amp;labelColor=f6f8fa" alt="Node.js 24+" />
+  </picture>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://img.shields.io/badge/Tools-QuickJS_%C2%B7_MCP_%C2%B7_Cua-30363d?style=flat-square&amp;labelColor=21262d" />
+    <source media="(prefers-color-scheme: light)" srcset="https://img.shields.io/badge/Tools-QuickJS_%C2%B7_MCP_%C2%B7_Cua-57606a?style=flat-square&amp;labelColor=f6f8fa" />
+    <img src="https://img.shields.io/badge/Tools-QuickJS_%C2%B7_MCP_%C2%B7_Cua-57606a?style=flat-square&amp;labelColor=f6f8fa" alt="QuickJS, MCP, and Cua" />
+  </picture>
 </p>
 
 <p>
@@ -47,13 +67,13 @@ Joule 面向单人自托管部署。主人通过 QQ（私聊与群聊）和 `/ad
 
 所有入站消息、外部事件与管理台指令由 Cloudflare Workers 接入，路由至对应 `ThreadDO` 与 `SubagentDO`，状态持久化在各 DO 内嵌 SQLite 与私有 Cloudflare R2 中。需要沙箱执行时由 `SandboxDO` 按需拉起容器，或通过反向连接调用个人桌面与手机节点。
 
-<div align="center">
+<p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/deployment-dark.svg" />
     <source media="(prefers-color-scheme: light)" srcset="docs/assets/deployment-light.svg" />
-    <img src="docs/assets/deployment-dark.svg" alt="Joule 物理部署架构图" width="100%" />
+    <img src="docs/assets/deployment-light.svg" alt="Joule 物理部署架构图" width="100%" />
   </picture>
-</div>
+</p>
 
 > 以下为个人生产实例最近一个 Cloudflare 计费周期的实测消耗参考，用于评估按需休眠模型的实际开销，并非平台硬限额；各子系统的契约上限与配额见 [云端功能与契约](docs/CLOUD-PARITY.md#1-资源预算与默认限制)。
 
@@ -68,13 +88,13 @@ Joule 面向单人自托管部署。主人通过 QQ（私聊与群聊）和 `/ad
 
 ## 02 事件驱动的 Agent Loop
 
-<div align="center">
+<p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/event-loop-dark.svg" />
     <source media="(prefers-color-scheme: light)" srcset="docs/assets/event-loop-light.svg" />
-    <img src="docs/assets/event-loop-dark.svg" alt="ThreadDO 与 pi-durable 事件驱动 Agent Loop" width="100%" />
+    <img src="docs/assets/event-loop-light.svg" alt="ThreadDO 与 pi-durable 事件驱动 Agent Loop" width="100%" />
   </picture>
-</div>
+</p>
 
 1. **事务性入队**：QQ、管理台、定时任务、外部事件与子任务汇报统一转为 `InboundInput` 写入 `inbound` SQLite 表，在同一事务中调用 `armPump()` 拨动单闹钟。
 2. **首行出站隔离**：`ThreadDO.alarm()` 与 `SubagentDO.alarm()` 第一行同步调用 `modelAlarm.dispatch()`，在全新的 `alarm()` 中派发 OpenAI 或 Codex 请求，隔离入站 RPC 对请求上下文的影响。
