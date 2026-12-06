@@ -156,3 +156,4 @@ export function show(message: string, tone: "info" | "error") {
 }
 export const fail = (error: unknown) => { if (!(error instanceof ApiError && error.status === 401)) show(describe(error), "error"); };
 export const notice = (message: string) => show(message, "info");
+export const parseList = (value: string) => value.split(/[\s,，]+/).map(item => item.trim()).filter(Boolean);

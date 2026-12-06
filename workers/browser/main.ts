@@ -1,6 +1,7 @@
 import { readToken } from "./api";
 import { initApp } from "./app";
-import { consoleView, cs, initConsole } from "./console";
+import { consoleView, initConsole } from "./console";
+import { cs } from "./state";
 import { ensureModels, ensureOperations } from "./lazy";
 import { initLive } from "./live";
 import { initManagement, selectManagementSubtab } from "./management";

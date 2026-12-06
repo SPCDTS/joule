@@ -1,7 +1,6 @@
 import { runtimeHooks } from "./console-hooks";
-import { ApiError, readToken } from "./app";
-import { cs } from "./console";
-import { readApi } from "./api";
+import { ApiError, readApi, readToken } from "./api";
+import { cs } from "./state";
 import { AgentTopologySchema, type AgentNode, type AgentTopology } from "./topology-contracts";
 import { isLiveConnected } from "./live";
 
@@ -82,4 +81,4 @@ export async function loadTopology(force = false) {
     }
   }
 }
-Object.assign(runtimeHooks, { loadTopology, scheduleTopology, stopTopology, resetTopology });
+Object.assign(runtimeHooks, { loadTopology, refreshTopologyAfterTurn, scheduleTopology, stopTopology, resetTopology });

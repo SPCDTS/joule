@@ -1,16 +1,13 @@
 import { runtimeHooks } from "./console-hooks";
-import { openExecutions } from "./executions";
 import { chatCard } from "./chat-cards";
-import { refreshContextMonitor } from "./context-monitor";
-import { cs, downloadAsset, loadUsage, statuses } from "./console";
-import { $, el, fail, readToken, threadLabel, time } from "./app";
+import { cs } from "./state";
+import { $, el } from "./dom";
+import { fail, statuses, threadLabel, time } from "./ui-utils";
 import * as C from "./request-contracts";
-import { ApiError, readApi } from "./api";
-import { loadTopology, refreshTopologyAfterTurn } from "./topology";
-import { loadSubagentChat, resetSubagentChat } from "./subagent-chat";
+import { ApiError, readApi, readToken } from "./api";
 import { isLiveConnected } from "./live";
 let viewPendingAttempt = 0;
-export function resetChatTrace(){resetSubagentChat();cs.fingerprint="";cs.messages.clear();cs.progress.clear();cs.chatAfter=null;cs.chatRevision=undefined;cs.chatActive=false;cs.chatLoading=false;cs.chatPendingReload=false;cs.awaitingInput=null;cs.locateTurn=null;viewPendingAttempt=0;}
+export function resetChatTrace(){runtimeHooks.resetSubagentChat?.();cs.fingerprint="";cs.messages.clear();cs.progress.clear();cs.chatAfter=null;cs.chatRevision=undefined;cs.chatActive=false;cs.chatLoading=false;cs.chatPendingReload=false;cs.awaitingInput=null;cs.locateTurn=null;viewPendingAttempt=0;}
 export function requestChatReload(){
   if(cs.chatLoading){cs.chatPendingReload=true;return;}
   loadChat().catch(fail);
@@ -19,7 +16,7 @@ export function scheduleConsolePoll(){
   clearTimeout(cs.timer);cs.timer=undefined;
   if(document.hidden||!readToken())return;
   if(cs.view==="chat"&&cs.chatActive)cs.timer=setTimeout(()=>loadChat().catch(fail),isLiveConnected()?15000:2500);
-  if(cs.view==="usage"&&cs.requestActive)cs.timer=setTimeout(()=>{cs.until=Date.now();loadUsage().catch(fail);},isLiveConnected()?15000:5000);
+  if(cs.view==="usage"&&cs.requestActive)cs.timer=setTimeout(()=>{cs.until=Date.now();void runtimeHooks.loadUsage?.().catch(fail);},isLiveConnected()?15000:5000);
 }
 async function fetchProgress(thread: string, messages: C.ChatMessage[]) {
   const params = new URLSearchParams();
@@ -65,7 +62,7 @@ function renderTurnGroup(turnId: string, items: C.ChatMessage[], expanded: Set<s
       body.append(stepsEl);
       stepsInserted = true;
     }
-    body.append(chatCard(m, m.status ? chatStatus[m.status] || m.status : "", downloadAsset, expanded.has(m.id)));
+    body.append(chatCard(m, m.status ? chatStatus[m.status] || m.status : "", asset => void runtimeHooks.downloadAsset?.(asset), expanded.has(m.id)));
   }
   if (stepsEl && !stepsInserted) body.append(stepsEl);
 
@@ -79,7 +76,7 @@ function renderTurnGroup(turnId: string, items: C.ChatMessage[], expanded: Set<s
         className: "request-link chat-turn-link",
         type: "button",
         text: "查看本轮执行链路 →",
-        onclick: () => openExecutions({ thread: cs.chat.thread, turn: turnId }),
+        onclick: () => { void (runtimeHooks.ensureExecutions?.() ?? Promise.resolve()).then(() => runtimeHooks.openExecutions?.({ thread: cs.chat.thread, turn: turnId })).catch(fail); },
       }),
     ]),
     body,
@@ -102,7 +99,7 @@ export function renderChatMessages(messages:C.ChatMessage[]){
   const content: HTMLElement[] = blocks.map(block =>
     block.kind === "turn"
       ? renderTurnGroup(block.turnId, turns.get(block.turnId)!, expanded)
-      : chatCard(block.msg, block.msg.status ? chatStatus[block.msg.status] || block.msg.status : "", downloadAsset, expanded.has(block.msg.id)),
+      : chatCard(block.msg, block.msg.status ? chatStatus[block.msg.status] || block.msg.status : "", asset => void runtimeHooks.downloadAsset?.(asset), expanded.has(block.msg.id)),
   );
   list.replaceChildren(...content);
   if (focused) list.querySelector<HTMLElement>("details[data-entry=" + CSS.escape(focused) + "] > summary")?.focus({ preventScroll: true });
@@ -122,9 +119,9 @@ export function syncChatStateBanner() {
   $("chat-state").textContent = text + (lastProgressOk ? "" : " · 步骤进度暂不可用") + (lastSyncedAt ? " · 数据同步于 " + time(lastSyncedAt) : "");
 }
 export async function loadChat(){
-  if(cs.chat.kind==="subagent")return loadSubagentChat();
+  if(cs.chat.kind==="subagent")return runtimeHooks.loadSubagentChat?.();
   if(cs.chatLoading)return;cs.chatLoading=true;
-  loadTopology();
+  void runtimeHooks.loadTopology?.();
   const thread=cs.chat.thread,version=++cs.chatVersion,epoch=cs.epoch,p=new URLSearchParams();
   if(cs.chatAfter!==null){p.set("after",String(cs.chatAfter));if(cs.chatRevision!==undefined)p.set("revision",String(cs.chatRevision));for(const m of cs.messages.values())if(m.status==="queued"||m.status==="waiting")p.append("pending",m.id);}
   try{
@@ -145,8 +142,8 @@ export async function loadChat(){
     $("chat-title").textContent = threadLabel(thread);
     syncChatStateBanner();
     const fingerprint=JSON.stringify([messages,progress]);
-    if(fingerprint!==cs.fingerprint){if(cs.fingerprint)refreshTopologyAfterTurn();cs.fingerprint=fingerprint;renderChatMessages(messages);}
-    void refreshContextMonitor();
+    if(fingerprint!==cs.fingerprint){if(cs.fingerprint)runtimeHooks.refreshTopologyAfterTurn?.();cs.fingerprint=fingerprint;renderChatMessages(messages);}
+    void runtimeHooks.refreshContextMonitor?.();
   }catch(error){
     if((cs.chat.kind!=="thread"||thread!==cs.chat.thread)||version!==cs.chatVersion||epoch!==cs.epoch)return;
     if(error instanceof ApiError && error.status===503 && error.body?.error==="view_pending" && viewPendingAttempt < 4){

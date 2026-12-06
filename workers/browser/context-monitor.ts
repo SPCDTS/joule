@@ -1,9 +1,9 @@
 import { runtimeHooks } from "./console-hooks";
-import { $, bjTime, el } from "./app";
-import { svgEl } from "./dom";
+import { $, el, svgEl } from "./dom";
 import { readApi } from "./api";
-import { cs, compact, nf } from "./console";
-import { openRequest, percent } from "./request-detail";
+import { cs } from "./state";
+import { bjTime, compact, nf } from "./ui-utils";
+import { percent } from "./request-format";
 import { ContextTimeline, type ContextRequestSummary } from "../src/requests/context-types";
 
 let expanded = false, version = 0, loading = false, updatedAt = 0, signature = "";
@@ -44,7 +44,7 @@ function selection(point: ContextRequestSummary) {
   $("context-monitor-selection").replaceChildren(el("div", {}, [
     el("strong", { text: nf(point.inputTokens) + " 输入 token" }),
     el("span", { className: "muted small", text: " / " + compact(point.contextWindow) + " 窗口 · 缓存 " + percent(point.inputTokens && point.cacheRead !== null ? point.cacheRead / point.inputTokens : null) + " · " + point.model }),
-  ]), el("button", { className: "btn compact", type: "button", text: "查看请求详情", onclick: () => openRequest(point.id) }));
+  ]), el("button", { className: "btn compact", type: "button", text: "查看请求详情", onclick: () => runtimeHooks.openRequest?.(point.id) }));
 }
 function drawContextTrend() {
   const host = $("context-monitor-chart"); host.replaceChildren();
@@ -76,7 +76,7 @@ function drawContextTrend() {
     const label = bjTime(point.startedAt) + " · 输入 " + nf(point.inputTokens) + (point.inputTokens === null ? "（未返回用量）" : " token");
     const button = el("button", { className: "context-point" + (point.inputTokens === null ? " unmeasured" : ""), type: "button",
       style: `left:${x(point) / width * 100}%;top:${point.inputTokens === null ? bottom : y(point.inputTokens)}px`, "aria-label": label, title: label,
-      onclick: () => { selection(point); void openRequest(point.id); } });
+      onclick: () => { selection(point); void runtimeHooks.openRequest?.(point.id); } });
     button.addEventListener("focus", () => selection(point)); host.append(button);
   });
   selection(last);

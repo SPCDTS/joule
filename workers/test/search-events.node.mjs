@@ -8,7 +8,7 @@ test("管理页搜索事件展示提供方与调用次数，并保留旧事件�
   globalThis.document = window.document;
   globalThis.HTMLElement = window.HTMLElement;
   globalThis.CSS = { escape: key => key };
-  const app = await build({ entryPoints: ["browser/app.ts"], bundle: true, write: false, format: "esm", platform: "browser" });
+  const app = await build({ entryPoints: ["browser/events-schedules.ts"], bundle: true, write: false, format: "esm", platform: "browser" });
   const { renderEvents } = await import("data:text/javascript;base64," + Buffer.from(app.outputFiles[0].text).toString("base64"));
   renderEvents([
     { kind: "web_search", at: 10, detail: { provider: "openai-codex", calls: 2, ms: 900, result: "ok" } },

@@ -9,7 +9,7 @@ const consoleMock = 'export const cs = {}, consoleView = () => {}, renderConsole
 // PR checks build the merge tree: keep one direct bundle run covering loadSources + renderSources.
 test("new admin loadSources reaches typed GitHub config and receipts, paginates 10/1/back and preserves edits", async () => {
   const { loadSources, renderSources, state } = await bundleModule({
-    contents: 'export { loadSources, renderSources, state } from "./browser/app.ts";',
+    contents: 'export { loadSources, renderSources } from "./browser/events-schedules.ts"; export { state } from "./browser/state.ts";',
   }, {
     "./console": consoleMock,
     "./management": "export const loadManagement = () => {};",

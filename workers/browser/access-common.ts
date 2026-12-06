@@ -1,4 +1,6 @@
-import { $, ApiError, el, fail, show } from "./app";
+import { ApiError } from "./api";
+import { $, el } from "./dom";
+import { fail, show } from "./ui-utils";
 
 export const accessCell=(text: string)=>el("td",{text,className:"cell-text"});
 export function accessEmpty(id: string,count: number,text="暂无记录"){$(id).replaceChildren(el("tr",{},[el("td",{colspan:count,text:text||"暂无记录",className:"muted"})]));}

@@ -14,8 +14,8 @@ test("owner connects Outlook from the source card and only redeems a callback fr
   globalThis.location = { hash:"", pathname:"/admin/", assign: value => { destination = value; } };
   globalThis.history = { replaceState: () => { cleared = true; } };
   const { outlookPanel, takeOutlookCallback } = await bundleModule("browser/outlook.ts", {
-    "./app": "export const showLogin=()=>{},fail=e=>{throw e},notice=()=>{},show=()=>{},loadSources=async()=>{};",
-    "./console": "export const consoleView=()=>{};",
+    "./ui-utils": "export const fail=e=>{throw e},notice=()=>{},show=()=>{};",
+    "./console-hooks": "export const runtimeHooks={showLogin:()=>{},loadSources:async()=>{},consoleView:()=>{}};",
   });
   const button = outlookPanel({address:null,reauth:false}).querySelector("button");
   document.body.append(button);

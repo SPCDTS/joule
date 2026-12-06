@@ -1,10 +1,9 @@
 import { runtimeHooks } from "./console-hooks";
-import { refreshContextMonitor } from "./context-monitor";
-import { $, el, fail, bjTime, pill, time } from "./app";
-import { cs, renderChatHeader } from "./console";
+import { $, el, pill } from "./dom";
+import { cs } from "./state";
+import { bjTime, fail, time } from "./ui-utils";
 import { readApi } from "./api";
 import { SubagentConversationSchema, type SubagentConversation } from "./history-contracts";
-import { refreshChatChildren } from "./chat-navigation";
 import { chatProse } from "./chat-prose";
 
 type Entry=SubagentConversation["entries"][number];
@@ -32,12 +31,12 @@ export async function loadSubagentChat(older=false){
     }
     if(older||!newest)next=first.next;
     for(const entry of loaded)entries.set(entry.id,entry);
-    target.summary=first.summary;cs.chatActive=first.status==="running";renderChatHeader();refreshChatChildren();
+    target.summary=first.summary;cs.chatActive=first.status==="running";runtimeHooks.renderChatHeader?.();runtimeHooks.refreshChatChildren?.();
     $("chat-state").textContent=lifecycle[first.status]+(cs.chatActive?"，正在自动更新…":"")+" · 数据同步于 "+time(first.syncedAt);
     $("chat-older").disabled=!next;
     const fingerprint=JSON.stringify([...entries.values()].sort((a,b)=>a.id-b.id));
     if(fingerprint!==cs.fingerprint){cs.fingerprint=fingerprint;renderSubagentMessages(older);}
-    void refreshContextMonitor();
+    void runtimeHooks.refreshContextMonitor?.();
   }catch(error){
     if(!valid())return;
     cs.chatActive=false;$("chat-state").textContent="子会话读取失败，请点击刷新重试。";$("chat-older").disabled=!next;fail(error);

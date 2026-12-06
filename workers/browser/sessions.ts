@@ -1,7 +1,8 @@
 import { runtimeHooks } from "./console-hooks";
-import { cs } from "./console";
-import { $, api, el, fail, notice, time } from "./app";
-import { readApi } from "./api";
+import { cs } from "./state";
+import { $, el } from "./dom";
+import { api, readApi } from "./api";
+import { fail, notice, time } from "./ui-utils";
 import { SessionHistorySchema } from "./history-contracts";
 export const sh: {thread:string;next:string|undefined;version:number} = { thread:"owner", next:undefined, version:0 };
 export function openHistory(thread:string) {

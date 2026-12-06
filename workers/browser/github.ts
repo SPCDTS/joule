@@ -4,7 +4,9 @@ import { paginatedBlock, paginateChildren } from "./pagination";
 import { CHOICES } from "../src/github/rules";
 import type { GitHubView } from "./app-contracts";
 import { el, pill } from "./dom";
-import { state, bjTime, notice, fail, loadSources } from "./app";
+import { runtimeHooks } from "./console-hooks";
+import { state } from "./state";
+import { bjTime, fail, notice } from "./ui-utils";
 import { api, readToken } from "./api";
 import { GITHUB_OUTCOME_LABEL, GITHUB_OUTCOME_TONE, GITHUB_STATE_LABEL, SOURCE_PAUSE_LABEL } from "./ops-format";
 
@@ -89,7 +91,7 @@ export function renderGitHub(source: GitHubSourceMeta, github: GitHubView) {
             });
             state.editingSource = null;
             notice("github" + (source.paused ? " 已恢复" : " 已暂停"));
-            await loadSources();
+            await runtimeHooks.loadSources?.();
           } catch (error) { fail(error); }
         },
       }),
@@ -184,10 +186,10 @@ function githubForm(snapshot: GitHubView) {
             rules: editor.read(), commentFilters:{excludeConnectedUser:connected.checked,ignoreBots:bots.checked},
             paused: paused.checked, settings: updatedSettings,
           } });
-          state.editingSource = null; notice("已保存 App 仓库 ID 选择"); await loadSources();
+          state.editingSource = null; notice("已保存 App 仓库 ID 选择"); await runtimeHooks.loadSources?.();
         } catch (error) { fail(error); }
       } }),
-      el("button", { type: "button", className: "btn", text: "放弃编辑并重新加载（冲突后）", onclick: () => { state.editingSource = null; loadSources().catch(fail); } }),
+      el("button", { type: "button", className: "btn", text: "放弃编辑并重新加载（冲突后）", onclick: () => { state.editingSource = null; void runtimeHooks.loadSources?.().catch(fail); } }),
     ]),
   ]);
   return form;

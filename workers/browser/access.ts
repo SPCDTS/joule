@@ -1,15 +1,16 @@
-import { $, bjTime, input, el, fail, loadHealth, pill, show, time } from "./app";
+import { $, el, input, pill } from "./dom";
+import { readApi } from "./api";
 import { accessCell, accessEmpty, accessRun } from "./access-common";
 import { initPermissions } from "./permissions";
-import { readApi } from "./api";
+import { runtimeHooks } from "./console-hooks";
+import { cs } from "./state";
+import { bjTime, fail, show, time } from "./ui-utils";
 import {
   PersonaSchema, PersonaSavedSchema, OpsSchema, OpsSavedSchema,
   AlertsSchema, AlertActionResultSchema, DiagLogsSchema, DeliveriesSchema, ReconciledSchema,
   type Persona, type OpsSnapshot, type MaintenanceOverride,
 } from "./integration-contracts";
 import { listPager, paginateChildren, renderListPager } from "./pagination";
-import { cs } from "./console";
-import { openExecutions } from "./executions";
 
 type PageState = { cursor: string | undefined; history: Array<string | undefined>; version: number };
 type DiagPageState = { before: number | undefined; history: Array<number | undefined>; version: number; expanded: Set<string> };
@@ -95,7 +96,7 @@ export async function loadAccessAlerts(reset=false){
         ackBtn.addEventListener("click", () => accessRun(ackBtn, async () => {
           await readApi(AlertActionResultSchema, "POST", `/admin/alerts/${encodeURIComponent(alertId)}/ack`);
           await loadAccessAlerts();
-          void loadHealth().catch(() => {});
+          void runtimeHooks.loadHealth?.().catch(() => {});
           show("告警已确认", "info");
         }));
         row.append(ackBtn);
@@ -104,7 +105,7 @@ export async function loadAccessAlerts(reset=false){
       resolveBtn.addEventListener("click", () => accessRun(resolveBtn, async () => {
         await readApi(AlertActionResultSchema, "POST", `/admin/alerts/${encodeURIComponent(alertId)}/resolve`);
         await loadAccessAlerts();
-        void loadHealth().catch(() => {});
+        void runtimeHooks.loadHealth?.().catch(() => {});
         show("告警已关闭", "info");
       }));
       row.append(resolveBtn);
@@ -178,7 +179,7 @@ export async function loadDiagLogs(reset = false) {
             type: "button",
             className: "request-link small",
             text: "查看链路 →",
-            onclick: () => openExecutions({ thread: log.thread, turn: log.turnId }),
+            onclick: () => { void (runtimeHooks.ensureExecutions?.() ?? Promise.resolve()).then(() => runtimeHooks.openExecutions?.({ thread: log.thread, turn: log.turnId })).catch(fail); },
           })
         : null;
       const detailToggle = el("button", {

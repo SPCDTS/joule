@@ -1,8 +1,9 @@
-import { $, el, fail, notice, show, showLogin, readToken } from './app';
-import { api, readApi } from './api';
+import { $, el } from './dom';
+import { api, readApi, readToken } from './api';
+import { runtimeHooks } from './console-hooks';
+import { cs } from './state';
+import { fail, notice, show } from './ui-utils';
 import { CloudflareChangeList, CloudflareLink, CloudflareStatus } from '../src/cloudflare/contracts';
-import { consoleView, cs } from './console';
-import { selectManagementSubtab } from './management';
 
 let loading = 0;
 async function loadCloudflare() {
@@ -66,7 +67,7 @@ export function initCloudflare() {
   $('cloudflare-reload').addEventListener('click', () => { void loadCloudflare().catch(fail); });
   if (location.hash.startsWith(callbackPrefix)) {
     cs.view = 'models';
-    selectManagementSubtab('models', 'models-mcp');
+    runtimeHooks.selectManagementSubtab?.('models', 'models-mcp');
   }
 }
 
@@ -75,15 +76,15 @@ export async function completeCloudflareLogin() {
   if (!location.hash.startsWith(callbackPrefix)) return;
   const query = new URLSearchParams(location.hash.slice(callbackPrefix.length));
   history.replaceState(null, '', location.pathname);
-  if (cs.view !== 'models') consoleView('models', 'models-mcp');
-  else selectManagementSubtab('models', 'models-mcp');
+  if (cs.view !== 'models') runtimeHooks.consoleView?.('models', 'models-mcp');
+  else runtimeHooks.selectManagementSubtab?.('models', 'models-mcp');
   $('cloudflare-editor').open = true;
   let expected: string | null = null;
   try {
     expected = sessionStorage.getItem(loginKey);
     sessionStorage.removeItem(loginKey);
   } catch { expected = null; }
-  if (!readToken()) { showLogin('授权未完成，请登录后从 Cloudflare 面板重新授权。'); return; }
+  if (!readToken()) { runtimeHooks.showLogin?.('授权未完成，请登录后从 Cloudflare 面板重新授权。'); return; }
   const state = query.get('state'), code = query.get('code');
   if (!code || !expected || state !== expected) { show('授权未完成，请从本页重新发起。', 'error'); return; }
   try {

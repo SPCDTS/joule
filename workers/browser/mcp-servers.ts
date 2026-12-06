@@ -1,11 +1,12 @@
-import { $, ApiError, api, el, fail, loadOverview, readToken, show } from "./app";
+import { $, el } from "./dom";
 import { Check } from "typebox/value";
-import { readApi } from "./api";
+import { ApiError, api, readApi, readToken } from "./api";
+import { runtimeHooks } from "./console-hooks";
 import { McpServersSchema, McpManageResultSchema, McpRejectedToolsSchema, type McpServerRecord } from "./integration-contracts";
-import { lazyBlock, structuredPart } from "./request-detail";
+import { lazyBlock, structuredPart } from "./request-format";
 import { listInputs, paginateChildren } from "./pagination";
-import { cs } from "./console";
-import { selectManagementSubtab } from "./management";
+import { cs } from "./state";
+import { fail, show } from "./ui-utils";
 import { mcpUiLines } from "./mcp";
 type ServerAction="put"|"login"|"probe"|"activate"|"disable"|"remove";
 export const mcpServers: {rows:McpServerRecord[];selected:string;revision:string;loading:number}={rows:[],selected:"",revision:"absent",loading:0};
@@ -80,7 +81,7 @@ async function mcpServerAction(action:ServerAction){
     if(result.status==="unavailable"||result.status==="oauth_not_supported")$("mcp-server-state").textContent=result.message||result.code||"";
     else if(action==="probe")$("mcp-server-state").textContent="连接正常，请选择要开放的工具；只读分类需要自行核实。";
     else if(action==="activate")$("mcp-server-state").textContent="已启用，可继续在 owner 会话使用。";
-    await loadOverview();
+    await runtimeHooks.loadOverview?.();
   }catch(error){
     if(error instanceof ApiError&&Check(McpRejectedToolsSchema,error.body)){
       const reasons: Record<string,string>={unknown_keyword:"包含不支持的 schema 字段",ref_external:"引用了外部 schema",ref_unresolved:"schema 引用不存在",cycle:"schema 存在循环引用",schema_limit:"工具定义超过大小或深度限制",schema_invalid:"工具定义无效"};
@@ -104,5 +105,5 @@ export function initMcpServers() {
   $("mcp-server-reload").addEventListener("click",()=>loadMcpServers().catch(fail));
   for(const [button,action]of [["save","put"],["login","login"],["probe","probe"],["enable","activate"],["disable","disable"],["remove","remove"]] satisfies Array<[string,ServerAction]>)$("mcp-server-"+button).addEventListener("click",()=>mcpServerAction(action));
   syncMcpAuthFields();
-  if(/^#mcp-server=[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(location.hash)){mcpServers.selected=location.hash.slice(12);cs.view="models";selectManagementSubtab("models","models-mcp");$("mcp-server-editor").open=true;}
+  if(/^#mcp-server=[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(location.hash)){mcpServers.selected=location.hash.slice(12);cs.view="models";runtimeHooks.selectManagementSubtab?.("models","models-mcp");$("mcp-server-editor").open=true;}
 }

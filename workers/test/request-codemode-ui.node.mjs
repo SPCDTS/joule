@@ -5,7 +5,7 @@ import { bundleModule, mountDom } from "./browser-harness.mjs";
 
 test("请求详情页展示未内联的 searchTools 脚本工具定义，支持筛选、搜索与展开 Schema", async t => {
   const page = mountDom(ADMIN_PAGE_HTML, { token: "synthetic-admin" });
-  const requestUi = await bundleModule("browser/request-detail.ts");
+  const requestUi = await bundleModule({ contents: 'import "./browser/console.ts"; import "./browser/lazy.ts"; export { openRequest } from "./browser/request-detail.ts";' });
   const reqId = "11111111-2222-3333-4444-555555555555";
   const summary = { digest: "a".repeat(64), total: 3, inlined: 1, hidden: 2 };
 
@@ -227,7 +227,7 @@ test("MCP 服务管理面板支持展开已探测工具的签名与参数 Schema
 
 test("未提前打开执行链路页时，从请求与上下文详情跳转会按需懒加载 executions 模块并查询轨迹", async t => {
   const page = mountDom(ADMIN_PAGE_HTML, { token: "synthetic-admin" });
-  const requestUi = await bundleModule("browser/request-detail.ts");
+  const requestUi = await bundleModule({ contents: 'import "./browser/console.ts"; import "./browser/lazy.ts"; export { openRequest } from "./browser/request-detail.ts";' });
   const reqId = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
   const traceCalls = [];
 

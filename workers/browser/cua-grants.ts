@@ -1,9 +1,10 @@
 import { Type } from 'typebox';
 import { Check } from 'typebox/value';
 import { CuaBridgeToken, CuaDeviceId, CuaDirectory, CuaGrantList, CuaNameResult } from '../src/cua/contracts';
-import { api, ApiError, readApi } from './api';
-import { $, el, fail, pill, readToken, show, bjTime } from './app';
-import { cs } from './console';
+import { api, ApiError, readApi, readToken } from './api';
+import { $, el, pill } from './dom';
+import { cs } from './state';
+import { bjTime, fail, show } from './ui-utils';
 
 type Device = CuaDirectory['devices'][number] & { missing?: boolean };
 type ScopeChoice = { key: string; name?: string; type: 'group' | 'private' };

@@ -1,7 +1,8 @@
 import { runtimeHooks } from "./console-hooks";
-import { $, el, fail, notice, state, threadLabel, time } from "./app";
-import { input, pill } from "./dom";
+import { $, el, input, pill } from "./dom";
 import { api, ApiError, readApi } from "./api";
+import { state } from "./state";
+import { fail, notice, threadLabel, time } from "./ui-utils";
 import { Type, type Static } from "typebox";
 import { Check } from "typebox/value";
 import * as C from "./app-contracts";

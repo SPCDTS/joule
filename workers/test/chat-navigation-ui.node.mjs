@@ -6,8 +6,7 @@ import { bundleModule, mountDom } from "./browser-harness.mjs";
 test("展开、重试和查看旧子任务只读取子列表，轮询复用未变化的会话行", async () => {
   const { document, click, settle } = mountDom(ADMIN_PAGE_HTML, { token: "synthetic-admin-test" });
   const { state, cs, renderChatNavigation, refreshChatChildren } = await bundleModule({ contents: `
-    export {state} from "./browser/app";
-    export {cs} from "./browser/console";
+    export {state, cs} from "./browser/state";
     export {renderChatNavigation,refreshChatChildren} from "./browser/chat-navigation";
   ` });
   state.overview = { threads: [{ key: "owner", name: "主人会话" }, { key: "group:test", name: "测试群" }] };

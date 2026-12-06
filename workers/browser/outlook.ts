@@ -1,7 +1,7 @@
 import { Type } from "typebox";
 import { readApi, readToken } from "./api";
-import { fail, loadSources, notice, show } from "./app";
-import { consoleView } from "./console";
+import { runtimeHooks } from "./console-hooks";
+import { fail, notice, show } from "./ui-utils";
 
 import { el } from "./dom";
 import type { Sources } from "./app-contracts";
@@ -37,8 +37,8 @@ export function takeOutlookCallback() {
     }
     try {
       const { address } = await readApi(Type.Object({ address: Type.String() }), "POST", "/admin/outlook/complete", { state: expected, code: query.get("code") });
-      consoleView("operations", "ops-sources");
-      await loadSources();
+      runtimeHooks.consoleView?.("operations", "ops-sources");
+      await runtimeHooks.loadSources?.();
       notice("Outlook 已连接，发件地址为 " + address);
     } catch (error) { fail(error); }
   };
