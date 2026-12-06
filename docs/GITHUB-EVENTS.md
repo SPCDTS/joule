@@ -44,7 +44,7 @@ Worker Secrets（通过 `wrangler secret put` 写入，不入库不落日志）�
 - **令牌加密与刷新**：每个身份的 user access/refresh token 独立 AES-256-GCM 加密（AAD 绑定用途、用户 ID、单调 generation）；access 到期前 2 分钟按身份 single-flight 刷新。installation token 仅内存缓存最多 4 分钟，永不落库或传前端。
 - **固定上游边界**：仅允许 GitHub 固定 HTTPS origin，`redirect: "manual"`，单次 10 秒 / 1 MiB / 最多 10 页（1,000 项），单身份最多 20 个安装、最多 20 个身份。
 - **授权新鲜度与退避**：10 分钟快照到期视为 `wait`（允许受配额约束的 held 收件，禁止入队执行）；5 分钟 Cron 与 alarm 后台复验，网络/限流失败持久化每安装指数退避（1～15 分钟），明确撤销或权限拒绝立即 `deny`。
-- **生命周期保守失效与权威重验**：`github_app_authorization.revoked` 仅撤销匹配用户 ID（含未完成首次 OAuth 的最多 256 个撤销用户 ID 内存竞争检查）；签名体确认为非缩权的仓库元数据变更（`repository` 的 `renamed`/`edited`/`created`/`publicized`/`archived`/`unarchived`）或纯新增安装仓库（`installation_repositories.added` 且 `repositories_removed` 为空）仅将当前安装快照置为过期（转入 `wait`，保留既有授权仓库待决收件并阻止未复验执行）；其余 `installation` / `installation_repositories` / `repository` 动作立即将该安装标为未确证 `revoked` 并吊销待决积压。**绝不凭 webhook 直接恢复授权**——后台 Cron / alarm 对未确证 `revoked` 安装经权威 GitHub API 复验一次（仍有效则按最新交集恢复 `active`，确证已卸载/挂起则封存为已确证 `revoked` 停止轮询），已抑制积压永不复活。
+- **生命周期保守失效与权威重验**：`github_app_authorization.revoked` 仅撤销匹配用户 ID，包含对未完成首次 OAuth 的最多 256 个撤销用户 ID 的内存竞争检查。若签名体确认为非缩权的仓库元数据变更（`repository` 的 `renamed`/`edited`/`created`/`publicized`/`archived`/`unarchived`）或纯新增安装仓库（`installation_repositories.added` 且 `repositories_removed` 为空），仅将当前安装快照置为过期并转入 `wait`，保留既有授权仓库待决收件并阻止未复验执行。其余 `installation`、`installation_repositories` 或 `repository` 动作立即将该安装标为未确证 `revoked` 并吊销待决积压。系统绝不凭 webhook 直接恢复授权：后台 Cron 与 alarm 会通过权威 GitHub API 对未确证 `revoked` 安装复验一次，仍有效则按最新交集恢复 `active`，确证已卸载或挂起则封存为已确证 `revoked` 并停止轮询，已抑制积压永不复活。
 
 ## 3. 去重域、配额隔离与事件规则
 
@@ -67,7 +67,7 @@ Worker Secrets（通过 `wrangler secret put` 写入，不入库不落日志）�
 
 ## 4. 连接失败诊断
 
-`connect/start` 与 `connect/complete` 的业务与上游失败仅返回固定 `error` 与 `requestId`（同时写入响应头 `X-Request-ID`；前置请求体格式校验失败在进入诊断封装前直接返回 400）。服务端仅记录 `event=github_connect_failed`、`requestId`、`operation`、白名单 `stage`、固定 `code`、对外 HTTP `status`，上游失败另记白名单 `reason`（`request_init`、`network`、`timeout`、`http_error`、`empty_body`、`invalid_encoding`、`invalid_json`、`server_error`、`temporarily_unavailable`、`body_too_large`）与 `upstreamStatus`；绝不记录原异常正文、token、code、state、browser、verifier 或 URL query。
+`connect/start` 与 `connect/complete` 的业务与上游失败仅返回固定 `error` 与 `requestId`，并同时写入响应头 `X-Request-ID`；前置请求体格式校验失败则在进入诊断封装前直接返回 400。服务端仅记录 `event=github_connect_failed`、`requestId`、`operation`、白名单 `stage`、固定 `code` 与对外 HTTP `status`；上游失败另记白名单 `reason`（`request_init`、`network`、`timeout`、`http_error`、`empty_body`、`invalid_encoding`、`invalid_json`、`server_error`、`temporarily_unavailable`、`body_too_large`）与 `upstreamStatus`。日志绝不记录原异常正文、token、code、state、browser、verifier 或 URL query。
 
 | `stage` | 含义 |
 | --- | --- |

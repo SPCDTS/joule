@@ -1,4 +1,4 @@
-# 管理台：请求统计、网页续聊与运维面板
+# 管理台：请求统计、网页续聊与运维视图
 
 ## 1. 入口与日常视图
 
@@ -11,7 +11,7 @@
   - 主会话按回合显示最新的步骤进度，点击「查看本轮执行链路」可打开该回合所属的执行。
   - Gmail、Outlook 与 Joule 邮箱卡片显示发件人、主题和摘要，GitHub 卡片显示仓库、关联条目和动作。同批事件默认展开前两条，其余可按需展开。窄屏上使用「切换会话」打开列表，使用「会话工具」进入历史等操作。
   - 左侧会话树内联展示最近 24 小时 Agent 活跃拓扑（状态点、徽章、子任务摘要及活跃节点提示；全量返回 24 小时活跃会话，折叠默认显示前 5 个已结束子任务）；右侧可折叠观测抽屉由顶部「上下文」按钮按需展开，查看按当前 agent 隔离的上下文监控趋势（详见 [架构与运行设计](ARCHITECTURE.md#5-上下文监控与-codemode-执行组)）。
-  - 选择已有 QQ 会话继续同一 Harness root，显示最近 100 条 QQ / 网页消息，以及当前会话已入模的 Agent 收件、子任务报告、外部事件、Agent 发件回执和模型回答。未入模的内部收件只显示状态；模型回答不等于 QQ 投递，Agent 入箱不等于已读。仅展示白名单正文，不展开宿主说明、推理和工具原始参数；网页发言使用稳定 UUID（断网重试不重复入队），回复留在网页。点击子 agent 在中间同一对话区只读查看，保留父会话草稿。
+  - 选择已有 QQ 会话继续同一会话线程，显示最近 100 条 QQ / 网页消息，以及当前会话已入模的 Agent 收件、子任务报告、外部事件、Agent 发件回执和模型回答。未入模的内部收件只显示状态；模型回答不等于 QQ 投递，Agent 入箱不等于已读。仅展示白名单正文，不展开宿主说明、推理和工具原始参数；网页发言使用稳定 UUID（断网重试不重复入队），回复留在网页。点击子 agent 在中间同一对话区只读查看，保留父会话草稿。
 - 键盘切换管理分区时，Tab 进入标签栏，左右方向键移动焦点，Enter 或空格打开所选页面（并支持全局快捷键 `1–8` 切视图、`r` 刷新、`?` 看快捷键说明）。在会话列表中，上下键浏览会话，左右键展开或收起子 agent，Enter 打开当前行。会话中的「更多操作」支持方向键选择，按 Esc 收起并返回触发按钮。
 - **管理分区**（进入对应视图才按需加载，不增加后台轮询；各分区通过顶部二级 Sub-tabs 切换，低频大表单默认折叠收起）：
   - **模型与接入**：分「模型与账号」「MCP 服务」「Cua 设备」「QQ 响应与状态」子标签，涵盖模型切换（CAS）、Codex 原生多账号授权/目录刷新/登出、动态 MCP 服务、反向节点连接状态、Cloudflare 账户授权、MCP 会话授权与逐次审批、桌面/Android Cua 设备接入与会话分配及 QQ 响应设置。
@@ -49,13 +49,15 @@
 | `workers/browser/index.html`、`admin.css` | 静态页面壳与样式（构建时由 esbuild 压缩 CSS 并内联生成 `ADMIN_PAGE_HTML`） |
 | `workers/browser/*.ts` | 浏览器交互、状态管理与 TypeBox 响应契约校验（经 `tsconfig.browser.json` 严格检查，由 `workers/scripts/build-admin.mjs` 代码分割打包为 `ADMIN_ASSETS` 与 `ADMIN_APP_JS`） |
 | `workers/src/admin/routes.ts` 及子路由 | 统一 Bearer / `HttpOnly` 会话票据鉴权、参数校验与 DO RPC 转发 |
-| `workers/src/requests/` | `capture.ts`（模型请求采集）、`snapshot.ts`（白名单投影与脱敏）、`trace.ts`（Harness 回合与工具钩子）、`do.ts`（SQLite 索引、聚合、保留清理与展示副本） |
+| `workers/src/requests/` | `capture.ts`（模型请求采集）、`snapshot.ts`（白名单投影与脱敏）、`trace.ts`（Pi 运行时回合与工具钩子）、`do.ts`（SQLite 索引、聚合、保留清理与展示副本） |
 
 ## 4. 统计口径、保留与轮询边界
 
 - **Token 与性能口径**：输入 token = `input + cacheRead + cacheWrite`；输出已含 reasoning 不重复叠加（同时单独汇总 `reasoningTokens` 与估算 `costUsd`）。请求采集记录首字延迟 `ttftMs` 与 DO alarm 调度等待 `alarmWaitMs`，回合落定记录端到端耗时 `TurnTiming`（排队等待、投递延迟与总耗时）。缓存命中率仅对已上报 `cacheRead` 的请求按输入加权；未上报显示 `—`。字符数仅反映归一化快照文本，不伪造逐段 token。
-- **保留与脱敏**：请求元数据与回合耗时保留 30 天 / 最多 20,000 条；分级诊断日志 `ops_logs` 分别保留最近 1,500 条 `error` 与 500 条 `warn`（最长 30 天），保证必含错误分类码、子系统与安全代码位置/指纹并对同类错误 60 秒 5 次后聚合抑制，不保存自由异常正文（独立 Tail Consumer Worker `workers/tail-consumer/` `cs-agent-tail` 通过 `tail_consumers` 绑定将平台级调用终态写入 `ops_logs`）；请求快照（含内容寻址去重块 `snapshot_blobs`）与工具正文共用 7 天 / 128 MiB 预算（单次输入采用独立配额：`system ≤ 24,000` 字、`tools ≤ 32,000` 字、`messages ≤ 64,000` 字；输出 ≤ 24,000 字，工具参数/结果各 ≤ 12,000 字）。正文中命中凭据模式按原地局部脱敏保留上下文，短元字段整值遮蔽，图片二进制、隐藏推理与认证选项不进入快照。已结束子任务保留 14 天。
-- **Agent 自观测与模型自管理（仅主人权限）**：仅在 `owner` 命名空间注册顶层只读工具 `ops_health`、Code Mode `runtime-ops` 命名空间（`tools.ops_usage`、`tools.ops_requests`、`tools.ops_inspect`、`tools.ops_logs`、`tools.ops_traces`、`tools.ops_context` 及沙箱资源工具，SQL 层默认过滤当前回合自身请求以避免递归干扰，单次输出限 48 KB，跨会话记录强制仅返回摘要）以及模型管理工具 `model_manage`。在主人会话确证 `owner` 的非 `subagent` 交互消息回合中，主 agent 可通过 `model_manage` 查询可用模型目录（含推理能力标记）、切换自身模型（`target='self'`）、子任务默认模型（`target='subagent'` / `'both'` / `inheritSelf=true` / `subagentId`）或后台轻量模型（`target='background'`）及开关 `replyGuard`，也可在 `subagent` 的 `spawn` / `message` / `set_model` 中按实例指定或切换子任务模型（子 agent 自身、子任务汇报回合、群聊对 `model_manage` 的调用、非主人成员与自动事件/定时回合一律隔离或拒绝），变更记入 `model_change` 审计事件。
+- **保留期与诊断日志**：请求元数据与回合耗时保留 30 天或最多 20,000 条，已结束子任务保留 14 天。分级诊断日志 `ops_logs` 分别保留最近 1,500 条 `error` 与 500 条 `warn`（最长 30 天），保证必含错误分类码、子系统与安全代码位置/指纹，并对同类错误 60 秒 5 次后聚合抑制，不保存自由异常正文。独立 Tail Consumer Worker `workers/tail-consumer/`（`cs-agent-tail`）通过 `tail_consumers` 绑定将平台级调用终态写入 `ops_logs`。
+- **请求快照配额与脱敏**：请求快照（含内容寻址去重块 `snapshot_blobs`）与工具正文共用 7 天或 128 MiB 预算。单次输入采用独立配额：`system ≤ 24,000` 字、`tools ≤ 32,000` 字、`messages ≤ 64,000` 字；输出上限 24,000 字，工具参数与结果各上限 12,000 字。正文中命中凭据模式按原地局部脱敏保留上下文，短元字段整值遮蔽；图片二进制、隐藏推理与认证选项不进入快照。
+- **Agent 自观测（仅主人权限）**：仅在 `owner` 命名空间注册顶层只读工具 `ops_health` 与 Code Mode `runtime-ops` 命名空间（`tools.ops_usage`、`tools.ops_requests`、`tools.ops_inspect`、`tools.ops_logs`、`tools.ops_traces`、`tools.ops_context` 及沙箱资源工具）。SQL 层默认过滤当前回合自身请求以避免递归干扰；单次输出限 48 KB，跨会话记录强制仅返回摘要。
+- **模型自管理（仅主人权限）**：在主人会话确证 `owner` 的非 `subagent` 交互消息回合中，主 agent 可通过 `model_manage` 查询可用模型目录（含推理能力标记）、切换自身模型（`target='self'`）、子任务默认模型（`target='subagent'` / `'both'` / `inheritSelf=true` / `subagentId`）、后台轻量模型（`target='background'`）或开关 `replyGuard`。主线程也可在 `subagent` 的 `spawn` / `message` / `set_model` 中按实例指定或切换子任务模型；子 agent 自身、子任务汇报回合、群聊、非主人成员与自动事件/定时回合一律禁止或隔离，变更记入 `model_change` 审计事件。
 - **拓扑简介**：父 agent 在 `spawn` 填写 `summary`（建议 15–30 字）；子 agent 在工具调用前写首行 `【进度】...`，最终回答以 `【结果】...` 开头（向父线程汇报时自动剥离前缀），展示限 60 字并脱敏。
 - **实时推送与按需轮询**：页面可见时通过 `/admin/live` WebSocket 接收实时推送（250ms 防抖）；WS 已连接时兜底轮询降至：活跃对话/用量每 15 秒、拓扑每 30 秒，WS 断线时回退至 2.5 秒 / 5 秒 / 10 秒；上下文趋势展开后最多每 10 秒随活跃会话刷新；另在页面可见且已登录时每 60 秒轮询一次 `/admin/health`（隐藏或登出后全部停止）。
 - **网页通道隔离**：网页输入写入 `inbound`（`reply_channel = "web"`、`user_id = "admin:web"`），不进入 QQ `messages`、`outbox`；`owner` 会话的网页对话可进入自动记忆抽取，群聊与非主人私聊的网页管理会话保持记忆抽取隔离；同一子任务不允许跨回复入口追加指令。
@@ -82,7 +84,7 @@
 
 展开「按 agent、模型与首轮 / 续轮分析」可比较调用数、输入输出、耗时、成本和缓存命中率。命中率分母只计有缓存读数的输入，计价与缓存均显示覆盖数。列表摘要按所选窗口汇总，点入执行后可查看整次执行中仍在保留期内的记录。节点支持查看现有的上下文差异、模型输出、工具参数 / 结果与回合耗时。
 
-主、子 Harness 通过 Pi telemetry 记录提交、阶段、恢复、重试、模型调用和事件。节点按需加载运行时数据，已结束的原生 span 主线程最多保留 2,048 条、每个子 agent 最多 256 条、单根会话总上限 8,192 条（最长 7 天）。批量写入失败或超出采集额度时，部分明细可能缺失。原生记录只收白名单元数据。模型计量仍取请求账本，原生 span 不重复计费。
+主线程与子任务运行时通过 Pi telemetry 记录提交、阶段、恢复、重试、模型调用和事件。节点按需加载运行时数据，已结束的原生 span 主线程最多保留 2,048 条、每个子 agent 最多 256 条、单根会话总上限 8,192 条（最长 7 天）。批量写入失败或超出采集额度时，部分明细可能缺失。原生记录只收白名单元数据。模型计量仍取请求账本，原生 span 不重复计费。
 
 「导出执行链路 · OTLP JSON」会读取整次执行仍在保留期内的所有分页，包含调用树和对应的 Pi 原生阶段。原生 span 保留自己的 trace ID、父子关系、事件与跨 span 链接，通过 span link 关联到执行树中的模型调用或 agent。进行中的节点标记为快照。导出复用 GenAI 的操作、模型、工具与 token 字段，本地回合、首流事件和调度等待等扩展放在 `joule.*` 属性中。消息与工具正文仅在管理台按需读取。[OTLP 规范](https://opentelemetry.io/docs/specs/otlp/)
 
@@ -96,4 +98,4 @@
 
 在「当前邮箱」选择地址即可查看收发历史、写信或回复来信。点击一封邮件可读正文、查看附件名称、下载含附件的完整 `.eml`。单封来信支持到 25 MiB，4 MiB 以内提供正文预览。列表中的「已提交发送」表示 Cloudflare 已接受投递；「发送结果待核实」可通过 Cloudflare 的发信活动日志核对。
 
-原件保存在现有私有 R2 桶的 `joule/v1/mail/owner/` 下，邮箱列表和邮件索引由 EventsDO 的 SQLite 保存。主人可以在私聊或主人管理页会话中让 Joule 查看邮箱、发信或回信。新邮件作为外部事件进入已有的过滤、合并和通知流程，通知可在「事件来源」中暂停，邮件仍会归档。
+原件保存在现有私有 R2 桶的 `joule/v1/mail/owner/` 下，邮箱列表和邮件索引由 EventsDO 的 SQLite 保存。主人可以在私聊或主人管理台会话中让 Joule 查看邮箱、发信或回信。新邮件作为外部事件进入已有的过滤、合并和通知流程，通知可在「事件来源」中暂停，邮件仍会归档。

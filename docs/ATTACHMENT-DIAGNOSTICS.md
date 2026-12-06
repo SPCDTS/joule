@@ -31,7 +31,7 @@ HTTP下载失败只记录100–599状态码；原生异常仅分类为超时、�
 
 ## 排障与局限
 
-优先按失败结果中的 `traceId` 在管理台「诊断与健康」或日志中筛选 `event=media_stage_failed`（生产失败事件，含 `code`、`status`、`thread` 及 `detail.{traceId, stage, ms, retcode?}`，不含 `ordinal`/`message_id`/`errorType` 且受 60 秒 5 次限流），并可结合控制台 `event=media_stage` 轨迹与对应审计 `result` 定位根因。
+优先按失败结果中的 `traceId` 在管理台「诊断与健康」或日志中筛选 `event=media_stage_failed`，再结合控制台 `event=media_stage` 轨迹与对应审计 `result` 定位根因。生产失败事件包含 `code`、`status`、`thread` 及 `detail.{traceId, stage, ms, retcode?}`，不含 `ordinal`、`message_id` 或 `errorType`，且受 60 秒 5 次限流。
 同一编号出现store success、audit failure表示资产已成功取得，不要仅因审计失败重试导入。
 `events`审计本身不可用时仅依赖结构化控制台日志；日志采样、保留期或平台采集故障仍可能造成缺失。
 日志写入是best effort，不保证所有阶段一定可见，也不会将历史故障补记成当前证据。

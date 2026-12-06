@@ -48,9 +48,9 @@ npm --prefix runner start -- inspect --config D:\windows-mcp-state\config.json
 npm --prefix runner start -- run --config D:\windows-mcp-state\config.json
 ```
 
-### Cloudflare Tunnel 与管理页接入
+### Cloudflare Tunnel 与管理台接入
 
-配置 Tunnel 将专用 HTTPS 域名转发到 `http://127.0.0.1:7791`（`httpHostHeader: localhost:7791`），其余路径返回 404。在管理页「模型与接入 → MCP 服务」登记 `https://<域名>/mcp`、选择 Token 认证填写 `WINDOWS_MCP_TOKEN`，检测后勾选全部 6 个 `env_*` 工具并启用（仅 `env_list`、`env_status`、`env_job_get` 标记为只读）。
+配置 Tunnel 将专用 HTTPS 域名转发到 `http://127.0.0.1:7791`（`httpHostHeader: localhost:7791`），其余路径返回 404。在管理台「模型与接入 → MCP 服务」登记 `https://<域名>/mcp`、选择 Token 认证填写 `WINDOWS_MCP_TOKEN`，检测后勾选全部 6 个 `env_*` 工具并启用（仅 `env_list`、`env_status`、`env_job_get` 标记为只读）。
 
 ## Agent 调用流程、群环境授权与账本
 

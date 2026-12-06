@@ -26,7 +26,12 @@
 
 Thread 使用既有 inbound，Subagent 使用既有 inbox，执行仍经 root.submit；跨会话 agent_send 忙时仍固定 followUp，父任务显式 subagent(action="message", mode="steer") 可选 whenBusy: "steer" 在运行中子任务下一工具边界即时注入；不创建第二套收件箱。旧 subagent.message 与自动结果汇报使用相同通信服务，spawn/cancel/list/set_model 生命周期入口保留。
 
-通信入站区分「同任务自有子 agent 阶段通信」与「跨会话零信任入站」：同一线程派出的有效自有子任务在持有有效任务租约（`MissionLease`）时发来的阶段消息或文件，经宿主验证来源与租约后在 `inbound.mission_id` 继承同一任务租约（保留原发起者的编排、兄弟协调/文件转发、沙箱与本会话任务记忆权，仍禁止修改画像、常驻规则、跨会话或控制面）；跨会话 `agent_send`（例如 `group` ↔ `owner`）始终保持 `mission_id = NULL` 与独立零信任边界（`kind=agent`、空 `user_id`、`owner=false`）。跨会话通信边不包含任意 coding 委托：无论群或 owner 的外部 Agent 回合都不签发或借用人类任务，不能据通信任意写文件或执行命令；已接收附件可凭当前代次入箱记录经 read 只读和转发，不能读其他主人文件；外部 MCP 使用接收会话主体 `agent:<会话地址>` 和 `kind=agent`，不使用最近群发言人的身份。群 Agent 必须在既有 MCP grant 的 actors 中显式加入 `agent:group:<群号>`，工具、资源与环境仍取该 grant，审批策略不受 grant 放宽而始终强制按次审批；旧数字用户或 * 不自动授予 Agent。owner 外部 Agent 同样 owner=false，仅可使用显式 eventAllow 工具白名单；不获得环境或资源访问，写调用仍需审批。代次重置、`/stop` 撤销租约与 grant 撤销即时生效；不继承发送方权限、不写入新 grant。父子通信地址仍绑定会话；跨会话外部通信或不能保持原派出身份的跨成员追问，在写入子 inbox 之前明确拒绝（`agent_child_identity_denied`），不能先给运行中的子任务注入文本再降权。两入口使用同一校验；原任务与原报告不被拒绝的输入污染。
+通信入站区分「同任务自有子 agent 阶段通信」与「跨会话零信任入站」：
+
+- **同任务自有子任务**：同一线程派出的有效自有子任务在持有有效任务租约（`MissionLease`）时发来的阶段消息或文件，经宿主验证来源与租约后在 `inbound.mission_id` 继承同一任务租约。该回合保留原发起者的编排、兄弟协调/文件转发、沙箱与本会话任务记忆权，但仍禁止修改画像、常驻规则、跨会话或控制面。
+- **跨会话零信任入站**：跨会话 `agent_send`（例如 `group` 与 `owner` 之间）始终保持 `mission_id = NULL` 与独立零信任边界（`kind=agent`、空 `user_id`、`owner=false`）。跨会话通信边不包含任意 coding 委托：无论群或 owner 的外部 Agent 回合都不签发或借用人类任务，不能据通信任意写文件或执行命令；已接收附件可凭当前代次入箱记录经 `read` 只读和转发，不能读取其他主人文件。
+- **外部 Agent 的 MCP 边界**：外部 MCP 使用接收会话主体 `agent:<会话地址>` 和 `kind=agent`，不使用最近群发言人的身份。群 Agent 必须在既有 MCP grant 的 actors 中显式加入 `agent:group:<群号>`，工具、资源与环境仍取该 grant，审批策略不受 grant 放宽而始终强制按次审批；旧数字用户或 `*` 不自动授予 Agent。owner 外部 Agent 同样 `owner=false`，仅可使用显式 `eventAllow` 工具白名单，不获得环境或资源访问，写调用仍需审批。
+- **撤权与父子身份拒绝**：代次重置、`/stop` 撤销租约与 grant 撤销即时生效，不继承发送方权限，也不写入新 grant。父子通信地址仍绑定会话；跨会话外部通信或不能保持原派出身份的跨成员追问，在写入子 inbox 之前明确拒绝（`agent_child_identity_denied`），绝不先向运行中的子任务注入文本再降权。两入口共用同一校验，原任务与原报告不被拒绝的输入污染。
 
 需要用户本人输入的控制面管理、修改主人画像与常驻规则等操作仍受原直接人类/owner 入口限制；跨会话外部 Agent 回合只能只读本会话记忆，同任务租约续推与汇报回合可写入本会话任务记忆。主会话收到 Agent 消息后，需要时可用 send_message/send_file 主动通知当前 QQ 会话用户或汇报任务结果，避免刷屏转发内部沟通过程。外部 Agent 回合文字与附件合计最多两次投递，不可跨会话指定目标；文件限本代次已接收的附件。QQ 频控、熔断和网页输出行为不变。自动子任务结果仍通过原报告格式交回父任务，不会直接通知 QQ。
 
