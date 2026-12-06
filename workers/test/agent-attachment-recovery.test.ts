@@ -41,15 +41,7 @@ async function child(parent = "owner", options: { cid?: string; coding?: boolean
       generation: 0,
       replyChannel: "qq",
     });
-    const task = origin.capabilities.coding
-      ? await (i as any).sandboxTasks.issue({
-          sourceInputId: "fixture-task:" + cid,
-          subject: { scope: parent, actor: identity.as.userId, owner: identity.as.owner, generation: 0, replyChannel: "qq" },
-          workspace: env.SANDBOX.idFromName(parent).toString(),
-          permissions: { coding: true },
-        })
-      : undefined;
-    const fullOrigin = { ...origin, missionId: lease.id, capabilities: { ...origin.capabilities, ...(task ? { sandboxTask: task.id } : {}) } };
+    const fullOrigin = { ...origin, missionId: lease.id };
     s.storage.sql.exec(
       "INSERT INTO subagents(id,task,created_at,status,identity_json,origin_json,timeout_ms,deadline,mission_id) VALUES(?,'test',?,'done',?,?,0,0,?)",
       cid, Date.now(), JSON.stringify(identity), JSON.stringify(fullOrigin), lease.id,
@@ -102,15 +94,17 @@ it("owner Agent reads and forwards received files through real tools without cod
   ].join("\n") } }]);
   const run = vi.spyOn(SandboxDO.prototype, "run"), readObject = vi.spyOn(SandboxDO.prototype, "readObject");
   await runInDurableObject(env.THREAD.getByName(group), async (i, s) => {
-    const row = s.storage.sql.exec("SELECT * FROM inbound WHERE kind='message'").one();
-    expect((await (i as any).sendAgentMessage({ to: "owner", text: "file", files: ["r2://out/note.txt"] }, "owner-file", row)).status).toBe("accepted");
+    const row = s.storage.sql.exec<{ received_at: number }>("SELECT * FROM inbound WHERE kind='message'").one();
+    const args = { to: "owner", text: "file", files: ["r2://out/note.txt"] };
+    const ticket = await (i as any).reserveAgentMessage(args, "owner-file", Math.min(row.received_at, Date.now()));
+    expect((await (i as any).sendAgentMessage(args, "owner-file", ticket, row)).status).toBe("accepted");
   });
   await vi.waitFor(() => expect(seen.outputs.join("\n")).toContain("peer-visible"), { timeout: 10000 });
   await vi.waitFor(async () => {
     await runInDurableObject(env.THREAD.getByName("owner"), async (i, s) => {
       const row = s.storage.sql.exec<any>("SELECT * FROM inbound WHERE kind='agent'").one();
       expect(row.status).toBe("done");
-      expect(await (i as any).sandboxTaskForInput(row)).toBeUndefined();
+      expect(await (i as any).codingPrincipalForInput(row)).toBeUndefined();
     });
   }, { timeout: 10000 });
   expect(seen.outputs.join("\n")).not.toContain("OWNER-PRIVATE-SENTINEL");
@@ -121,14 +115,22 @@ it("owner Agent reads and forwards received files through real tools without cod
   expect(readObject).not.toHaveBeenCalledWith("private.txt");
   await runInDurableObject(env.THREAD.getByName("owner"), async (i, s) => {
     const row = s.storage.sql.exec("SELECT * FROM inbound WHERE kind='agent'").one();
-    expect((await (i as any).sendAgentMessage({ to: group, text: "return copy", files: [path] }, "forward-file", row)).status).toBe("accepted");
-    await expect((i as any).sendAgentMessage({ to: group, text: "denied", files: ["r2://private.txt"] }, "private-file", row)).rejects.toThrow("agent_file_access_denied");
+    const forwardArgs = { to: group, text: "return copy", files: [path] };
+    const forwardTicket = await (i as any).reserveAgentMessage(forwardArgs, "forward-file", Date.now());
+    expect((await (i as any).sendAgentMessage(forwardArgs, "forward-file", forwardTicket, row)).status).toBe("accepted");
+    const privateArgs = { to: group, text: "denied", files: ["r2://private.txt"] };
+    const privateTicket = await (i as any).reserveAgentMessage(privateArgs, "private-file", Date.now());
+    await expect((i as any).sendAgentMessage(privateArgs, "private-file", privateTicket, row)).rejects.toThrow("agent_file_access_denied");
   });
   await runInDurableObject(env.THREAD.getByName(group), async (i, s) => {
     const row = s.storage.sql.exec("SELECT * FROM inbound WHERE kind='agent' ORDER BY rowid DESC LIMIT 1").one();
-    await expect((i as any).sendAgentMessage({ to: "owner", text: "not received", files: ["r2://out/note.txt"] }, "group-agent-file", row)).rejects.toThrow("agent_file_access_denied");
+    const groupArgs = { to: "owner", text: "not received", files: ["r2://out/note.txt"] };
+    const groupTicket = await (i as any).reserveAgentMessage(groupArgs, "group-agent-file", Date.now());
+    await expect((i as any).sendAgentMessage(groupArgs, "group-agent-file", groupTicket, row)).rejects.toThrow("agent_file_access_denied");
     const received = JSON.parse((row as any).agent_files);
-    expect((await (i as any).sendAgentMessage({ to: "owner", text: "received file", files: received }, "group-received-file", row)).status).toBe("accepted");
+    const recvArgs = { to: "owner", text: "received file", files: received };
+    const recvTicket = await (i as any).reserveAgentMessage(recvArgs, "group-received-file", Date.now());
+    expect((await (i as any).sendAgentMessage(recvArgs, "group-received-file", recvTicket, row)).status).toBe("accepted");
   });
   expect(new TextDecoder().decode(await env.SANDBOX.getByName("owner").readObject("r2://private.txt"))).toBe("OWNER-PRIVATE-SENTINEL");
 });
@@ -142,7 +144,7 @@ it("owner receives a valid group attachment and reads only that attachment witho
   await runInDurableObject(env.THREAD.getByName("owner"), async (instance, s) => {
     const i = instance as any;
     const row = s.storage.sql.exec<any>("SELECT * FROM inbound WHERE message_id=?", message.id).one();
-    expect(await i.sandboxTaskForInput(row)).toBeUndefined();
+    expect(await i.codingPrincipalForInput(row)).toBeUndefined();
     expect(new TextDecoder().decode((await i.readAgentBlob(row, JSON.parse(row.agent_files)[0])).bytes)).toBe("public attachment");
     await expect(i.readAgentBlob(row, "r2://private.txt")).rejects.toThrow("agent_file_access_denied");
     await s.storage.deleteAlarm();
@@ -156,7 +158,7 @@ it("a child without coding_exec can receive, read and return only its registered
     const row = s.storage.sql.exec<{ received_at: number }>("SELECT * FROM inbound WHERE kind='message'").one();
     const args = { to: address, text: "file", files: ["r2://source.txt"] };
     const ticket = await (i as any).reserveAgentMessage(args, "child-file", row.received_at);
-    return (i as any).sendAgentMessage(args, "child-file", row, undefined, ticket);
+    return (i as any).sendAgentMessage(args, "child-file", ticket, row);
   });
   const parent = env.THREAD.getByName(group);
   expect((await parent.validateSubagentAccess(cid))?.capabilities.coding).toBe(false);

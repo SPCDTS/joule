@@ -203,7 +203,6 @@ export class GitHubInbox {
       control:{count:this.auxCount("control"),capacity:CONTROL_LIMIT,ttlMs:CONTROL_RETENTION_MS},
       noise:{count:this.auxCount("noise"),capacity:NOISE_LIMIT,ttlMs:NOISE_RETENTION_MS},
     },count: this.count(), capacity: RECEIPT_LIMIT, pendingCapacity: PENDING_LIMIT,
-      counts: this.sql.exec<{ state: string; count: number }>("SELECT state,COUNT(*) AS count FROM github_receipt GROUP BY state").toArray(),
       receipts: this.sql.exec<Receipt>("SELECT * FROM github_receipt ORDER BY received_at DESC,rowid DESC LIMIT 50").toArray() };
   }
 }

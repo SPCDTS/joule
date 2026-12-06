@@ -1,6 +1,6 @@
 import { readBounded, WebhookError, MAX_CONFIG_BYTES } from "../github/model";
 import { readAdminCursor } from "./pagination";
-import { healthReport } from "./health";
+import { healthReport, withTimeout as overviewCall } from "./health";
 import { threadView, workspaceView } from "./read-views";
 import { ADMIN_PAGE_SIZE } from "./pagination";
 import { workspaceRoutes } from "./workspace-routes";
@@ -92,19 +92,6 @@ async function githubConnectResponse<T>(env: Env, ctx: ExecutionContext | undefi
   }
   response.headers.set("X-Request-ID", requestId);
   return response;
-}
-
-const OVERVIEW_TIMEOUT_MS = 3_000;
-async function overviewCall<T, F = T>(work: Promise<T>, fallback: F, ms = OVERVIEW_TIMEOUT_MS): Promise<T | F> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      work.catch(() => fallback),
-      new Promise<F>(resolve => { timer = setTimeout(() => resolve(fallback), ms); }),
-    ]);
-  } finally {
-    if (timer !== undefined) clearTimeout(timer);
-  }
 }
 
 const PAIRING_BODY_MAX_BYTES = 64 * 1024;
@@ -207,11 +194,7 @@ const ADMIN_ROUTES: AdminRoute[] = [
     return outlookLogin(() => env.EVENTS.getByName("main").completeOutlook(state, code));
   } },
   ...accessRoutes(),
-  ...workspaceRoutes({forThread:async(thread,ctx)=>{
-    const stub=ctx.env.THREAD.getByName(thread), view=workspaceView(ctx.env,thread);
-    return {summary:()=>view.summary(),download:input=>view.download(input),
-      remove:input=>stub.workspaceDeleteObject(thread,input.key),resetRuntime:()=>stub.workspaceResetRuntime(thread)};
-  }}),
+  ...workspaceRoutes({forThread:async(thread,ctx)=>workspaceView(ctx.env,thread)}),
   ...PERMISSION_ROUTES,
   ...createMemoryAdminRoutes((ctx, ns) => ctx.env.THREAD.getByName(ns), (ctx, ns) => threadView(ctx.env, ns)),
 

@@ -20,8 +20,6 @@ import { initialPruneCursor, pruneLedgerBatch, type PruneCursorState } from "./p
 import { RequestRetention, REQUEST_RETENTION } from "./retention";
 import type { DiagQuery, DiagRecord } from "../shared/diagnostics";
 
-export type TelemetryBatchItem = { kind: "tool"; trace: ToolTrace };
-
 const DAY = 86_400_000;
 const MAX_ERROR_DIAG_LOGS = 1500;
 const MAX_WARN_DIAG_LOGS = 500;
@@ -389,8 +387,8 @@ export class RequestsDO extends DurableObject<Env> {
     }
     return { count: rows.length, roots };
   }
-  async recordBatch(items: TelemetryBatchItem[]): Promise<void> {
-    if (!items.length) return;
+  async recordBatch(traces: ToolTrace[]): Promise<void> {
+    if (!traces.length) return;
     this.ensureMainSchema();
     const retention = this.retention();
     const execStore = this.executionStore();
@@ -398,10 +396,10 @@ export class RequestsDO extends DurableObject<Env> {
     const liveTargets = new Map<string, { thread: string; actor?: string }>();
     let lastToolId: string | undefined;
     this.ctx.storage.transactionSync(() => {
-      for (const item of items) {
-        const res = this.upsertToolRow(item.trace);
+      for (const trace of traces) {
+        const res = this.upsertToolRow(trace);
         if (res) {
-          lastToolId = item.trace.id;
+          lastToolId = trace.id;
           affectedRoots.set(`${res.thread}\0${res.root}`, { thread: res.thread, root: res.root });
           liveTargets.set(`${res.thread}\0${res.actor ?? ""}`, { thread: res.thread, ...(res.actor ? { actor: res.actor } : {}) });
         }

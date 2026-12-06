@@ -5,7 +5,7 @@ import { DurableObjectSqliteDatabase } from "@earendil-works/pi-durable/storage/
 import worker from "../src/index";
 import { nativeSandboxClient, type NativeContainer, type NativeFiles } from "../src/sandbox/native";
 import { SandboxDO } from "../src/sandbox/do";
-import { SandboxTasks, SANDBOX_TASK_SCHEMA, type SandboxSubject } from "../src/sandbox/task-access";
+import { MissionStore, MISSION_SCHEMA } from "../src/auth/policy";
 import { sha256Hex } from "../src/shared/hash";
 import { adminEnv } from "./mcp-helpers";
 
@@ -148,35 +148,25 @@ describe("sandbox native files and container", () => {
   });
 });
 
-describe("sandbox task access", () => {
+describe("mission store workspace epoch binding", () => {
   afterEach(reset);
-  const subject: SandboxSubject = { scope: "owner", actor: "10000001", owner: true, generation: 2, replyChannel: "qq" };
-  it("持久任务授权绑定不同输入，权限缩小、归档、撤销和绑定冲突不会产生新授权", async () => {
+  it("binds the private workspace epoch on first pin and rejects late bindings after revocation", async () => {
     await runInDurableObject(env.THREAD.getByName("owner"), async (_instance, state) => {
-      const db = new DurableObjectSqliteDatabase(state.storage), tasks = new SandboxTasks(db);
-      await db.exec(SANDBOX_TASK_SCHEMA);
-      const input = { sourceInputId: "message:1", subject, workspace: "owner-workspace",
-        permissions: { coding: true } };
-      const task = await tasks.issue(input);
-      expect(await tasks.issue(input)).toEqual(task);
-      await db.run("UPDATE sandbox_tasks SET value=? WHERE id=?", JSON.stringify({
-        ...task, permissions: { ...task.permissions, remote: { view: true, execute: false, control: true } },
-      }), task.id);
-      await tasks.bind("background:result", task.id);
-      const resumed = new SandboxTasks(db);
-      expect(await resumed.inputTask("background:result")).toBe(task.id);
-      expect((await resumed.resolve(task.id, subject))?.permissions).toEqual({ coding: true });
-      for (const changed of [{ actor: "other" }, { generation: 3 }, { owner: false }, { scope: "group:1" }, { replyChannel: "web" as const }]) {
-        expect(await resumed.resolve(task.id, { ...subject, ...changed })).toBeUndefined();
-      }
-      const other = await tasks.issue({ ...input, sourceInputId: "message:2" });
-      await expect(tasks.bind("background:result", other.id)).rejects.toThrow("binding_conflict");
-      await tasks.revokeAll(["message:not-started"]);
-      expect(await resumed.inputTask("message:not-started")).toBeNull();
-      expect(await tasks.resolve(task.id, subject)).toBeUndefined();
-      await expect(tasks.issue(input)).rejects.toThrow("revoked");
-      await expect(tasks.issue({ ...input, sourceInputId: "message:not-started" })).rejects.toThrow("revoked");
-      await expect(tasks.bind("late-result", task.id)).rejects.toThrow("revoked");
+      const db = new DurableObjectSqliteDatabase(state.storage), store = new MissionStore(db);
+      await db.exec(MISSION_SCHEMA);
+      await db.transaction(tx => store.ensureWorkspaceEpochColumn(tx));
+      const input = { sourceInputId: "message:1", scope: "private:10000002", actor: "10000002", owner: false, generation: 2, replyChannel: "qq" as const };
+      const lease = await store.issue(input);
+      expect(await store.issue(input)).toEqual(lease);
+      expect(await store.pinWorkspaceEpoch(lease.id, "epoch-1")).toBe("epoch-1");
+      expect(await store.pinWorkspaceEpoch(lease.id, "epoch-2")).toBe("epoch-1");
+      expect((await store.resolve(lease.id, { scope: input.scope, generation: 2, actor: "10000002", replyChannel: "qq", liveOwner: false }))?.workspaceEpoch).toBe("epoch-1");
+      await store.revokeAll(["message:not-started"]);
+      expect(await store.inputMission("message:not-started")).toBeNull();
+      expect(await store.pinWorkspaceEpoch(lease.id, "epoch-3")).toBeUndefined();
+      await expect(store.issue(input)).rejects.toThrow("mission_revoked");
+      await expect(store.issue({ ...input, sourceInputId: "message:not-started" })).rejects.toThrow("mission_revoked");
+      await expect(store.bind("late-result", lease.id)).rejects.toThrow("mission_revoked");
     });
   });
 });

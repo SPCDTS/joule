@@ -16,7 +16,7 @@ async function fixture(work) {
   finally { assert.equal(path.dirname(root), base); await fs.rm(base, { recursive: true, force: true }); }
 }
 
-test("本地快照与两阶段恢复保留二进制、中文 CRLF 和空目录", () => fixture(async ({ root, workspace }) => {
+test("本地快照与单步恢复保留二进制、中文 CRLF 和空目录", () => fixture(async ({ root, workspace }) => {
   const bytes = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 255, 14]);
   await fs.mkdir(path.join(root, "empty"));
   await fs.writeFile(path.join(root, "image.png"), bytes);
@@ -25,11 +25,18 @@ test("本地快照与两阶段恢复保留二进制、中文 CRLF 和空目录",
   assert.equal(snapshot.files.length, 2);
   assert.deepEqual(snapshot.directories, ["empty"]);
   assert.equal(snapshot.files.find(file => file.path === "image.png").sha256, digest(bytes));
-  const stored = new Map(await Promise.all(snapshot.files.map(async file => [file.path, await fs.readFile(path.join(root, file.path))])));
-  const { id } = await workspace.start(snapshot);
-  await fs.writeFile(path.join(root, "later.txt"), "should disappear");
-  for (const file of snapshot.files) await workspace.put(id, file.path, stored.get(file.path));
-  assert.deepEqual(await workspace.commit(id), { restored: true });
+  const stage = await fs.mkdtemp(path.join(os.tmpdir(), "sandbox-stage-"));
+  try {
+    for (const file of snapshot.files) {
+      const target = path.join(stage, file.path);
+      await fs.mkdir(path.dirname(target), { recursive: true });
+      await fs.copyFile(path.join(root, file.path), target);
+    }
+    await fs.writeFile(path.join(root, "later.txt"), "should disappear");
+    assert.deepEqual(await workspace.restoreFromDir(stage, snapshot), { restored: true });
+  } finally {
+    await fs.rm(stage, { recursive: true, force: true });
+  }
   assert.deepEqual(await fs.readFile(path.join(root, "image.png")), bytes);
   assert.equal(await fs.readFile(path.join(root, "text.txt"), "utf8"), "中文\r\nline");
   assert.deepEqual(await fs.readdir(root), ["empty", "image.png", "text.txt"]);
@@ -59,15 +66,20 @@ test("快照拒绝链接、单文件和总量超限", () => fixture(async ({ roo
 
 test("恢复缺少、损坏 blob 或越界时保留原工作集", () => fixture(async ({ root, workspace }) => {
   await fs.writeFile(path.join(root, "keep.txt"), "keep");
-  const files = [{ path: "new.bin", bytes: 2, sha256: digest(Buffer.from([1, 2])), mime: "application/octet-stream", mode: 420 }];
-  const { id } = await workspace.start({ files, directories: [], totalBytes: 2 });
-  await assert.rejects(workspace.commit(id), /restore_incomplete/);
-  await assert.rejects(workspace.put(id, "new.bin", Buffer.from([9, 9])), /blob_corrupt/);
-  await assert.rejects(workspace.start({ files: [{ ...files[0], path: "../escape" }], directories: [] }), /path_denied/);
-  assert.equal(await fs.readFile(path.join(root, "keep.txt"), "utf8"), "keep");
+  const files = [{ path: "new.bin", bytes: 2, sha256: digest(Buffer.from([1, 2])), mode: 420 }];
+  const stage = await fs.mkdtemp(path.join(os.tmpdir(), "sandbox-stage-"));
+  try {
+    await assert.rejects(workspace.restoreFromDir(stage, { files, directories: [], totalBytes: 2 }), /not_found/);
+    await fs.writeFile(path.join(stage, "new.bin"), Buffer.from([9, 9]));
+    await assert.rejects(workspace.restoreFromDir(stage, { files, directories: [], totalBytes: 2 }), /blob_corrupt/);
+    await assert.rejects(workspace.restoreFromDir(stage, { files: [{ ...files[0], path: "../escape" }], directories: [] }), /path_denied/);
+    assert.equal(await fs.readFile(path.join(root, "keep.txt"), "utf8"), "keep");
+  } finally {
+    await fs.rm(stage, { recursive: true, force: true });
+  }
 }));
 
-test("commit 兼容 EXDEV 跨设备移动回退", () => fixture(async ({ root, workspace }) => {
+test("restoreFromDir 兼容 EXDEV 跨设备移动回退", () => fixture(async ({ root, workspace }) => {
   const deltaBytes = Buffer.from("new-delta-file");
   const origRename = fs.rename.bind(fs);
   let exdevInjected = false;
@@ -78,18 +90,20 @@ test("commit 兼容 EXDEV 跨设备移动回退", () => fixture(async ({ root, w
     }
     return origRename(src, dst);
   };
+  const stage = await fs.mkdtemp(path.join(os.tmpdir(), "sandbox-stage-"));
   try {
+    await fs.mkdir(path.join(stage, "sub"), { recursive: true });
+    await fs.writeFile(path.join(stage, "sub/added.txt"), deltaBytes);
     const manifest = {
-      files: [{ path: "sub/added.txt", bytes: deltaBytes.length, sha256: digest(deltaBytes), mime: "application/octet-stream", mode: 0o644 }],
+      files: [{ path: "sub/added.txt", bytes: deltaBytes.length, sha256: digest(deltaBytes), mode: 0o644 }],
       directories: ["sub"],
       totalBytes: deltaBytes.length,
     };
-    const { id } = await workspace.start(manifest);
-    await workspace.put(id, "sub/added.txt", deltaBytes);
-    await workspace.commit(id);
+    await workspace.restoreFromDir(stage, manifest);
     assert.equal(exdevInjected, true);
     assert.equal(await fs.readFile(path.join(root, "sub/added.txt"), "utf8"), "new-delta-file");
   } finally {
     fs.rename = origRename;
+    await fs.rm(stage, { recursive: true, force: true });
   }
 }));

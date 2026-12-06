@@ -139,7 +139,6 @@ function sanitizeCrossThreadRequest<T extends RequestRecord & { detailAvailable?
 
 function sanitizeCrossThreadTool<T extends object>(tool: T): Record<string, unknown> {
   const {
-    argumentPreview: _ap,
     steps: _steps,
     arguments: _args,
     result: _result,

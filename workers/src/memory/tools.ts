@@ -39,7 +39,6 @@ export async function searchMemory(store: MemoryStore, args: Static<typeof memor
   if (args.query !== undefined && !args.query.trim()) throw new Error("query 不能为空");
   const { rows, fallback } = await store.search(args);
   const { text, shown } = renderLines(rows);
-  if (args.query) await store.touchRecall(shown.map(r => r.id));
   await memoryEvent(store, "memory_recall", { tool: "mem_search", returned_count: shown.length, dropped_count: rows.length - shown.length, ids: shown.map(r => r.id), fallback, chars: text.length });
   return bounded((fallback ? "未找到完整短语，以下仅为关键词相关记忆，请核对是否适用：\n" : "") + text);
 }

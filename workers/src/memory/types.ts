@@ -13,8 +13,7 @@ export interface MemoryRow {
   id: number; ns: string; kind: MemoryKind; subject: string | null; text: string;
   since: number | null; until: number | null; due_at: number | null; done_at: number | null;
   status: MemoryStatus; author: string; source_scope: string | null; source_message_id: string | null;
-  source_turn_id: string | null; confidence: number; created_at: number; updated_at: number;
-  last_recalled_at: number | null; recall_count: number; hash: string;
+  source_turn_id: string | null; confidence: number; created_at: number; updated_at: number; hash: string;
 }
 export interface MemoryInput {
   ns: string; kind: MemoryKind; text: string; subject?: string | null;

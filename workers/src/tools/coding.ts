@@ -36,7 +36,6 @@ const FAILURES: Record<SandboxFailure, string> = {
   operation_conflict: "同一个操作ID不能执行不同参数。",
   workspace_conflict: "工作区状态冲突，请重试。",
   blob_corrupt: "文件校验失败，操作未提交。",
-  restore_incomplete: "沙箱恢复尚未完成，不能执行命令。",
   sandbox_unavailable: "沙箱容器暂时起不来，请稍后再试；一直不行就告诉主人。",
   path_denied: `路径只能在 ${SCRATCH_ROOT} 或 ${OUT_ROOT} 下，也不能经符号链接指到外面。`,
   not_found: "文件或目录不存在。",

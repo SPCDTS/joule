@@ -167,7 +167,6 @@ export class EventsDO extends DurableObject<Env> {
   }
 
   refreshGitHubCapabilities(force=false) { return this.githubCapabilities.refresh(force); }
-  githubConnectionsView() { return this.githubConnections.snapshot(); }
   startGitHubConnect(admin:string,browser:string,requestId:string) {
     return diagnoseConnect(requestId,"start",mark => this.githubConnections.start(admin,browser,mark));
   }

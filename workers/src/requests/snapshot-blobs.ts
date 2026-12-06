@@ -113,8 +113,7 @@ export function storeDetailPayload(
   for (const [digest, item] of pending) {
     const bytes = encoder.encode(item.body).byteLength;
     sql.exec(
-      `INSERT INTO snapshot_blobs(digest, kind, updated, bytes, body) VALUES(?,?,?,?,?)
-       ON CONFLICT(digest) DO UPDATE SET updated = MAX(snapshot_blobs.updated, excluded.updated)`,
+      "INSERT OR IGNORE INTO snapshot_blobs(digest, kind, updated, bytes, body) VALUES(?,?,?,?,?)",
       digest, item.kind, startedAt, bytes, item.body,
     );
   }

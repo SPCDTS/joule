@@ -15,7 +15,6 @@ import { McpAuthoritySchema, snapshotCatalogs, type McpAuthority } from "./acces
 import { SkillRuntimeSnapshotSchema } from "../skill-runtime/grants";
 import { SkillNameSchema } from "../skill-runtime/manifest";
 import { SandboxResourceSchema, type SandboxResource } from "../sandbox/resources";
-import type { SandboxTask } from "../sandbox/task-access";
 import type { SubagentCapabilities } from "../subagent/model";
 import { CLOUDFLARE_DELEGATED_INSTRUCTIONS } from "../sandbox/registration";
 
@@ -26,7 +25,7 @@ export type SubagentCodingOperation =
   | { kind: "edit"; operationId: string; path: string; edits: { oldText: string; newText: string }[] };
 export interface SubagentCapabilityHost {
   /** 每个实际操作的父端入口必须重核 scope/generation/当前授权；下面的检查供状态与读网页使用。 */
-  validateSubagentAccess(id: string): Promise<{ authority: McpAuthority; capabilities: SubagentCapabilities; sandboxTask?: SandboxTask; sandbox?: SandboxResource } | undefined>;
+  validateSubagentAccess(id: string): Promise<{ authority: McpAuthority; capabilities: SubagentCapabilities; sandbox?: SandboxResource } | undefined>;
   subagentMcp(id: string, call: { name: string; args: unknown; operationId: string }): Promise<ToolExecutionResult>;
   subagentSkill(id: string, input: { name: string; path?: string }): Promise<ToolExecutionResult>;
   subagentSkillList(id: string): Promise<ToolExecutionResult>;

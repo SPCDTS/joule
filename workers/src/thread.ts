@@ -3,8 +3,8 @@ import { importFiles, incomingText, proves, reserveAgent, sendAgent, verifyMessa
 import { McpAdmin } from "./mcp/admin";
 import { openThreadRuntime, applyToolProfile, type Runtime } from "./thread/runtime";
 import { isWeb, isWebAdmin, profileOf, targetOf, type InboundRow, type ToolProfile } from "./thread/model";
-import { sandboxFailure, sandboxPath, SCRATCH_ROOT } from "./sandbox/client";
-import { fileKey, persistentFileKey } from "./sandbox/object-files";
+import { sandboxFailure, sandboxPath, SCRATCH_ROOT, type ReadResult } from "./sandbox/client";
+import { fileKey } from "./sandbox/object-files";
 import type { WorkspaceOperation } from "./sandbox/workspace";
 import { decodeFileRead } from "./sandbox/read";
 import { ProjectionPublisher, observeWrites } from "./requests/projection";
@@ -49,7 +49,6 @@ import { executeResolvedSkillBash, jsonToolResult, skillRuntimeErrorCode } from 
 import { formatTurnStepsContext, loadActiveThreadSteps } from "./tools/steps";
 import { ParentSubagents, SUBAGENT_SCHEMA, type SubagentCaller } from "./subagent/parent";
 import { subagentName, RETENTION_MS, type SubagentIdentity, type ParentSubagentStatus, type SubagentReport } from "./subagent/model";
-import { SandboxTasks, SANDBOX_TASK_SCHEMA, type SandboxTask, type SandboxSubject } from "./sandbox/task-access";
 import {
   MISSION_SCHEMA, MissionStore, canUseSkillRuntime, canDeliverCrossScope, canOrchestrateSubagents, canUseCoding, canUseSteps, type PolicyPrincipal,
 } from "./auth/policy";
@@ -67,7 +66,6 @@ export class ThreadDO extends DurableObject<Env> {
   private readonly projection = new ProjectionPublisher(this.ctx, this.env, async () => { const ns = await this.namespace(); return ns ? "thread:" + ns : ""; }, at => this.wakeBy(at));
   private readonly observedStorage = observeWrites(this.ctx.storage, () => this.projection.changed());
   private readonly database = new DurableObjectSqliteDatabase(this.observedStorage);
-  private readonly sandboxTasks = new SandboxTasks(this.database);
   private readonly missions = new MissionStore(this.database);
   private initialized?: Promise<void>;
   private catalogs: ProviderCatalogs = {};
@@ -87,7 +85,7 @@ export class ThreadDO extends DurableObject<Env> {
   private readonly skills = new SkillCatalog(() => this.env.REGISTRY.getByName("main"));
   private readonly subagents = new ParentSubagents({ db: this.database, env: this.env, ctx: this.ctx, thread: () => this.namespace(),
     communicate: (to, text, seed, identity, ticket, childModel, childSteer) =>
-      this.sendAgentMessage({ to, text, ...(childModel ? { childModel } : {}), ...(childSteer ? { childSteer: true as const } : {}) }, seed, undefined, identity, ticket),
+      this.sendAgentMessage({ to, text, ...(childModel ? { childModel } : {}), ...(childSteer ? { childSteer: true as const } : {}) }, seed, ticket, undefined, identity),
     reserveCommunication: (args, seed, at, generation) => this.reserveAgentMessage(args, seed, at, generation),
     wake: input => this.queueInput(input), wakeBy: at => this.wakeBy(at), audit: (kind, detail) => this.audit(kind, detail) });
 
@@ -111,7 +109,6 @@ export class ThreadDO extends DurableObject<Env> {
         ${MCP_CATALOG_SCHEMA}
         ${MCP_POLICY_SCHEMA}
         ${SUBAGENT_SCHEMA}
-        ${SANDBOX_TASK_SCHEMA}
         ${MISSION_SCHEMA}
         CREATE TABLE IF NOT EXISTS session_state (id INTEGER PRIMARY KEY CHECK(id=1), generation INTEGER NOT NULL);
         INSERT OR IGNORE INTO session_state VALUES (1,0);
@@ -138,6 +135,7 @@ export class ThreadDO extends DurableObject<Env> {
       if (!(await tx.all<{name:string}>("PRAGMA table_info(web_outputs)")).some(c=>c.name==="assets_json")) await tx.exec("ALTER TABLE web_outputs ADD COLUMN assets_json TEXT NOT NULL DEFAULT '[]'");
       // 跟进输入会并入同一 Pi run、共用 turn_id；定时运行的发送条数只能按输入计。
       if (!outboxColumns.some(column => column.name === "input_id")) await tx.exec("ALTER TABLE outbox ADD COLUMN input_id TEXT");
+      await this.missions.ensureWorkspaceEpochColumn(tx);
       await tx.exec("CREATE INDEX IF NOT EXISTS outgoing_intents_input ON outgoing_intents(input_id)");
       await tx.exec("CREATE INDEX IF NOT EXISTS inbound_turn ON inbound(turn_id); CREATE INDEX IF NOT EXISTS outbox_turn ON outbox(turn_id)");
       await tx.exec("CREATE INDEX IF NOT EXISTS inbound_platform ON inbound(platform_message_id,user_id,chat_kind,chat_id); CREATE INDEX IF NOT EXISTS outbox_message ON outbox(message_id)");
@@ -227,7 +225,7 @@ export class ThreadDO extends DurableObject<Env> {
       prepareTurnContexts: (harness, read, id, context) => this.prepareTurnContexts(harness, read, id, context),
       injectTurnContexts: (id, messages) => this.injectTurnContexts(id, messages),
       memoryBinding: (input, ns) => this.memoryBinding(input, ns), sessionGeneration: () => this.sessionGeneration(),
-      agentSend: (input, args, seed, ticket) => this.sendAgentMessage(args, seed, input, undefined, ticket),
+      agentSend: (input, args, seed, ticket) => this.sendAgentMessage(args, seed, ticket, input),
       agentReserve: async (input, args, seed, at) => {
         if (input.session_generation !== await this.sessionGeneration()) throw new Error("agent_session_revoked");
         await this.narrowAgentRecipient(args, input);
@@ -240,7 +238,8 @@ export class ThreadDO extends DurableObject<Env> {
         return new MediaRepository({ bucket: this.env.ASSETS, scope }).put({ ...file, name: name ?? file.name });
       },
       readAgentFile: async (input, path, options) => decodeFileRead((await this.readAgentBlob(input, path)).bytes, options),
-      ownerTurnKind: input => this.ownerTurnKind(input), sandboxTaskForInput: input => this.sandboxTaskForInput(input),
+      ownerTurnKind: input => this.ownerTurnKind(input),
+      codingPrincipal: input => this.codingPrincipalForInput(input),
       policyPrincipal: input => this.resolvePolicyPrincipal(input),
       subagentCaller: (input, selection) => this.subagentCaller(input, selection), scheduleAccess: input => this.scheduleAccess(input),
       mcpAuthority: input => this.mcpAuthority(input), deliver: (input, text, outputId, options) => this.deliver(input, text, outputId, options),
@@ -302,16 +301,9 @@ export class ThreadDO extends DurableObject<Env> {
       return !!principal?.admin && canDeliverCrossScope(principal) && (principal.owner || scopeOf(target) === source.scope);
     }
     if (input.user_id === input.self_id) return false;
-    if (input.kind === "agent") return scopeOf(target) === source.scope && !!await this.outgoingSelfId(this.database, input);
+    if (input.kind === "agent") return scopeOf(target) === source.scope && !!input.self_id;
     if (scopeOf(target) === source.scope) return true;
     return input.kind === "message" && this.env.REGISTRY.getByName("main").canAccess({ user: "qq:" + input.user_id, cap: "send", scope: source.scope, target: "qq:" + scopeOf(target) });
-  }
-
-  // 新回合在接收时固定机器人身份；旧版已入箱的回合只查当时绑定的同代次记录。
-  private async outgoingSelfId(db: Pick<DurableObjectSqliteDatabase, "get">, input: InboundRow) {
-    if (input.kind !== "agent" || input.self_id !== "agent") return input.self_id;
-    return (await db.get<{ self_id: string }>("SELECT self_id FROM inbound WHERE message_id=? AND session_generation=? AND kind='message'",
-      input.agent_authority ?? null, input.session_generation))?.self_id;
   }
 
   private async projectDelivery(receipt: Delivery): Promise<void> {
@@ -327,7 +319,7 @@ export class ThreadDO extends DurableObject<Env> {
       await tx.run("INSERT INTO outbox(message_id,text,sent_at,turn_id,input_id,delivery_id) VALUES(?,?,?,?,?,?)", receipt.messageId ?? "", pending.text, receipt.updatedAt, input.turn_id, input.message_id, receipt.id);
       const target: Target = JSON.parse(pending.target_json);
       if (!receipt.messageId) return;
-      const selfId = receipt.senderId || await this.outgoingSelfId(tx, input);
+      const selfId = receipt.senderId || input.self_id;
       if (!selfId) return;
       const targetNs = this.targetThread(target);
       const sameScope = scopeOf(target) === scopeOf(targetOf(input));
@@ -931,7 +923,7 @@ export class ThreadDO extends DurableObject<Env> {
     }
     await this.subagents.narrow(child.id, identity);
   }
-  private async sendAgentMessage(args: AgentSend, seed: string, input?: InboundRow, caller?: SubagentIdentity, ticket?: AgentTicket): Promise<AgentReceipt> {
+  private async sendAgentMessage(args: AgentSend, seed: string, ticket: AgentTicket, input?: InboundRow, caller?: SubagentIdentity): Promise<AgentReceipt> {
     await this.initialize();
     const generation = await this.sessionGeneration();
     if (input && input.session_generation !== generation) throw new Error("agent_session_revoked");
@@ -943,9 +935,9 @@ export class ThreadDO extends DurableObject<Env> {
     await this.narrowAgentRecipient(args, input, caller);
     const receipt = await sendAgent({ env: this.env, storage: this.ctx.storage, agentSessionId: await this.namespace(), generation,
       readFile: async path => {
-        const task = input && await this.sandboxTaskForInput(input);
-        if (input?.kind === "agent" && !task?.permissions.coding) return this.readAgentBlob(input, path);
-        if (!task?.permissions.coding) throw new Error("agent_file_access_denied");
+        const coding = input && Boolean(await this.codingPrincipalForInput(input));
+        if (input?.kind === "agent" && !coding) return this.readAgentBlob(input, path);
+        if (!coding) throw new Error("agent_file_access_denied");
         const sandbox = this.env.SANDBOX.getByName(await this.namespace());
         if (path.startsWith("r2://")) {
           const normalized = "r2://" + fileKey(path);
@@ -953,7 +945,7 @@ export class ThreadDO extends DurableObject<Env> {
         }
         return sandbox.readBlob(sandboxPath(path));
       },
-    }, args, seed, undefined, ticket);
+    }, args, seed, ticket);
     await this.audit("agent_send", { to: args.to, messageId: receipt.messageId, status: receipt.status, files: receipt.files.length });
     return receipt;
   }
@@ -1006,10 +998,7 @@ export class ThreadDO extends DurableObject<Env> {
         : authority!.chat_id;
       const scopeName = ownAccess ? ownAccess.origin.scopeName : authority!.scope_name;
       const agentAuthority = ownAccess ? null : authority!.message_id;
-      if (missionId) {
-        await this.missions.bind(message.id, missionId);
-        if (ownAccess?.sandboxTask) await this.sandboxTasks.bind(message.id, ownAccess.sandboxTask.id);
-      }
+      if (missionId) await this.missions.bind(message.id, missionId);
       const paths = await importFiles(this.env, message, async (path, bytes) => {
         await this.env.SANDBOX.getByName(ns).writeObject(path, bytes);
       });
@@ -1112,7 +1101,8 @@ export class ThreadDO extends DurableObject<Env> {
       return {
         domain: "direct_human", scope, actor: input.user_id, owner: liveOwner,
         ...(isWebAdmin(input) ? { admin: true as const } : {}), generation, replyChannel: input.reply_channel,
-        missionId: lease.id, turnId: input.turn_id, inputId: input.message_id,
+        missionId: lease.id, sourceInputId: lease.sourceInputId, ...(lease.workspaceEpoch ? { workspaceEpoch: lease.workspaceEpoch } : {}),
+        turnId: input.turn_id, inputId: input.message_id,
       };
     }
     if (input.kind === "subagent") {
@@ -1129,7 +1119,9 @@ export class ThreadDO extends DurableObject<Env> {
       return {
         domain: "mission_continuation", scope, actor: report.sourceAccess.authority.actor, owner: report.owner,
         ...(isWebAdmin(input) ? { admin: true as const } : {}), generation, replyChannel: report.sourceAccess.authority.replyChannel,
-        missionId: report.sourceAccess.missionId, sourceChildId: report.sourceId, turnId: input.turn_id, inputId: input.message_id,
+        missionId: report.sourceAccess.missionId, sourceInputId: report.sourceAccess.sourceInputId,
+        ...(report.sourceAccess.workspaceEpoch ? { workspaceEpoch: report.sourceAccess.workspaceEpoch } : {}),
+        sourceChildId: report.sourceId, turnId: input.turn_id, inputId: input.message_id,
       };
     }
     if (input.kind === "schedule") {
@@ -1155,37 +1147,20 @@ export class ThreadDO extends DurableObject<Env> {
     return this.env.REGISTRY.getByName("main").privateWorkspaceEpoch("qq:" + principal.actor, principal.scope);
   }
 
-  private async sandboxTaskForInput(input: InboundRow | undefined): Promise<SandboxTask | undefined> {
+  private async codingPrincipalForInput(input: InboundRow | undefined): Promise<PolicyPrincipal | undefined> {
     const principal = await this.resolvePolicyPrincipal(input);
-    if (!principal) return;
+    if (!principal?.missionId) return;
     const access = await this.codingAccess(principal);
     if (!access) return;
     if (principal.domain === "mission_continuation" && principal.sourceChildId) {
-      const access = await this.subagentAccess(principal.sourceChildId, true);
-      if (!access?.sandboxTask) return;
-      const task = await this.sandboxTasks.resolve(access.sandboxTask.id, {
-        scope: principal.scope, actor: principal.actor, generation: principal.generation,
-        replyChannel: principal.replyChannel, owner: principal.owner,
-      });
-      if (!task) return;
-      await this.sandboxTasks.bind(input!.message_id, task.id);
-      return { ...task, permissions: { coding: task.permissions.coding && !!access.capabilities.coding } };
+      const subAccess = await this.subagentAccess(principal.sourceChildId, true);
+      if (!subAccess?.capabilities.coding) return;
     }
-    const subject = {
-      scope: principal.scope, actor: principal.actor, generation: principal.generation,
-      replyChannel: principal.replyChannel, owner: principal.owner,
-    };
-    let id = await this.sandboxTasks.inputTask(input!.message_id);
-    if (id === undefined && principal.domain === "direct_human") {
-      const task = await this.sandboxTasks.issue({
-        sourceInputId: input!.message_id, subject, workspace: this.env.SANDBOX.idFromName(principal.scope).toString(),
-        ...(typeof access === "string" ? { workspaceEpoch: access } : {}),
-        permissions: { coding: true },
-      });
-      id = task.id;
-    }
-    const task = id ? await this.sandboxTasks.resolve(id, subject) : undefined;
-    return access === true || task?.workspaceEpoch === access ? task : undefined;
+    if (access === true) return principal;
+    const pinned = principal.domain === "direct_human"
+      ? await this.missions.pinWorkspaceEpoch(principal.missionId, access)
+      : principal.workspaceEpoch;
+    return pinned === access ? { ...principal, workspaceEpoch: pinned } : undefined;
   }
 
   private async mcpAuthority(input: InboundRow | undefined): Promise<McpAuthority | undefined> {
@@ -1228,25 +1203,25 @@ export class ThreadDO extends DurableObject<Env> {
     if (!missionId) return;
     const lease = await this.missions.resolve(missionId, { scope, generation, actor: as.userId, replyChannel, liveOwner });
     if (!lease) return;
-    const { sandboxId, sandboxTask, coding, mcp, skillRuntime } = access.origin.capabilities ?? {};
+    const { sandboxId, coding, mcp, skillRuntime } = access.origin.capabilities ?? {};
     const capabilities = {
       ...(sandboxId === undefined ? {} : { sandboxId }),
-      ...(sandboxTask ? { sandboxTask } : {}),
       ...(mcp ? { mcp } : {}),
       ...(skillRuntime ? { skillRuntime } : {}),
       coding: !!coding,
     };
-    const subject = { scope, actor: as.userId, owner: as.owner, generation: access.origin.generation, replyChannel } satisfies SandboxSubject;
-    const task = capabilities.sandboxTask ? await this.sandboxTasks.resolve(capabilities.sandboxTask, subject) : undefined;
     const sandbox = sandboxId === undefined ? null : await this.env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner").get(scope, sandboxId);
-    const accessGrant = coding && await this.codingAccess({ ...subject, domain: "mission_subagent" });
-    const scopeCoding = accessGrant === true || typeof accessGrant === "string" && task?.workspaceEpoch === accessGrant;
+    const accessGrant = coding && await this.codingAccess({
+      scope, actor: as.userId, owner: as.owner, replyChannel, domain: "mission_subagent",
+    });
+    const scopeCoding = accessGrant === true || typeof accessGrant === "string" && lease.workspaceEpoch === accessGrant;
     // 显式分配的旧远程资源或缺失资源一律拒绝，只有从未绑定 ID 的旧子任务沿用原工作区。
-    capabilities.coding = !!task?.permissions.coding && !!coding && scopeCoding && (sandboxId === undefined || !!sandbox);
+    capabilities.coding = !!coding && scopeCoding && (sandboxId === undefined || !!sandbox);
     return {
       missionId: lease.id,
+      sourceInputId: lease.sourceInputId,
+      ...(lease.workspaceEpoch ? { workspaceEpoch: lease.workspaceEpoch } : {}),
       ...(sandbox ? { sandbox } : {}),
-      ...(task ? { sandboxTask: task } : {}),
       origin: { ...access.origin, missionId: lease.id },
       identity: access.identity,
       authority: { kind: "subagent" as const, scope, actor: as.userId, owner: as.owner,
@@ -1317,30 +1292,27 @@ export class ThreadDO extends DurableObject<Env> {
       }).catch(() => {});
     }
   }
+  private committedReadResult(file: ReadResult): Awaited<ReturnType<SubagentCapabilityHost["subagentCoding"]>> {
+    if ("kind" in file) {
+      const image = { type: "image" as const, data: file.data, mimeType: file.mimeType };
+      return { output: [image], structuredOutput: { kind: "image", image } };
+    }
+    const text = JSON.stringify({ status: "committed", result: file });
+    return { output: [{ type: "text", text }], structuredOutput: { kind: "text", text } };
+  }
+
   async subagentCoding(id: string, operation: SubagentCodingOperation): ReturnType<SubagentCapabilityHost["subagentCoding"]> {
     const access = await this.validateSubagentAccess(id);
     if (operation.kind === "read" && access && !access.capabilities.coding) {
       try {
-        const file = decodeFileRead((await this.subagentReadBlob(id, operation.path)).bytes, operation);
-        if ("kind" in file) {
-          const image = { type: "image" as const, data: file.data, mimeType: file.mimeType };
-          return { output: [image], structuredOutput: { kind: "image", image } };
-        }
-        const text = JSON.stringify({ status: "committed", result: file });
-        return { output: [{ type: "text", text }], structuredOutput: { kind: "text", text } };
+        return this.committedReadResult(decodeFileRead((await this.subagentReadBlob(id, operation.path)).bytes, operation));
       } catch { return { isError: true, output: [{ type: "text", text: "delegation_denied" }] }; }
     }
     if (!access?.capabilities.coding) return { isError: true, output: [{ type: "text", text: "delegation_denied" }] };
     const name = access.sandbox?.name ?? subagentName(await this.namespace(), id), sandbox = this.env.SANDBOX.getByName(name);
     if (operation.kind === "read" && operation.path.startsWith("r2://")) {
       try {
-        const file = decodeFileRead(await sandbox.readObject("r2://" + fileKey(operation.path)), operation);
-        if ("kind" in file) {
-          const image = { type: "image" as const, data: file.data, mimeType: file.mimeType };
-          return { output: [image], structuredOutput: { kind: "image", image } };
-        }
-        const text = JSON.stringify({ status: "committed", result: file });
-        return { output: [{ type: "text", text }], structuredOutput: { kind: "text", text } };
+        return this.committedReadResult(decodeFileRead(await sandbox.readObject("r2://" + fileKey(operation.path)), operation));
       } catch (error) {
         return { isError: true, output: [{ type: "text", text: sandboxFailure(error) }] };
       }
@@ -1431,9 +1403,8 @@ export class ThreadDO extends DurableObject<Env> {
     if (spawn) {
       const authority = await this.mcpAuthority(input);
       const { mcp } = await this.open();
-      const task = await this.sandboxTaskForInput(input);
+      const coding = !!(await this.codingPrincipalForInput(input));
       const scope = principal.scope;
-      const coding = !!task?.permissions.coding;
       let resource;
       if (coding) {
         const resources = this.env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner");
@@ -1451,7 +1422,6 @@ export class ThreadDO extends DurableObject<Env> {
       capabilities = {
         coding,
         ...(resource ? { sandboxId: resource.id } : {}),
-        ...(task ? { sandboxTask: task.id } : {}),
         ...(freshMcp && (freshMcp.tools.length || freshMcp.resourceAllow?.length) ? { mcp: freshMcp } : {}),
         ...(skillRuntime?.grants.length ? { skillRuntime } : {}),
       };
@@ -1865,10 +1835,7 @@ export class ThreadDO extends DurableObject<Env> {
   async stop(): Promise<{ stopped: boolean }> {
     await this.initialize();
     const queuedIds = (await this.database.all<{ message_id: string }>("SELECT message_id FROM inbound WHERE status='queued'")).map(row => row.message_id);
-    await Promise.all([
-      this.sandboxTasks.revokeAll(queuedIds),
-      this.missions.revokeAll(queuedIds),
-    ]);
+    await this.missions.revokeAll(queuedIds);
     const children = (await this.subagents.list()).filter(child => child.status === "running");
     await Promise.all(children.map(child => this.subagents.cancel(child.id)));
     if (!await this.database.get("SELECT 1 FROM inbound WHERE status = 'queued' LIMIT 1")) return { stopped: children.length > 0 };
@@ -1890,17 +1857,6 @@ export class ThreadDO extends DurableObject<Env> {
 
 
 
-  async workspaceResetRuntime(thread: string): Promise<{ reset: boolean }> {
-    await this.initialize(); await this.bindNamespace(thread);
-    return this.env.SANDBOX.getByName(thread).resetRuntime();
-  }
-  async workspaceDeleteObject(thread: string, key: string): Promise<{ deleted: true; key: string }> {
-    await this.initialize(); await this.bindNamespace(thread);
-    const normalized = persistentFileKey(key);
-    await this.env.SANDBOX.getByName(thread).deleteObject(normalized);
-    return { deleted: true, key: normalized };
-  }
-
   private async collectAssets():Promise<void>{
     const ns=await this.namespace();
     if(!ns)return;
@@ -1909,10 +1865,6 @@ export class ThreadDO extends DurableObject<Env> {
       .maintenancePage(ns,await this.ctx.storage.get<string>("asset-gc-resource"));
     for(const resource of resources.resources)if(resource.name!==ns)await this.env.SANDBOX.getByName(resource.name).gc({dryRun:false,batchSize:100});
     if(resources.cursor)await this.ctx.storage.put("asset-gc-resource",resources.cursor);else await this.ctx.storage.delete("asset-gc-resource");
-    const after=await this.ctx.storage.get<number>("asset-gc-child")??0;
-    const children=await this.database.all<{rowid:number;id:string}>("SELECT rowid,id FROM subagents WHERE rowid>? ORDER BY rowid LIMIT 5",after);
-    for(const child of children)await this.env.SANDBOX.getByName(subagentName(ns,child.id)).gc({dryRun:false,batchSize:100});
-    await this.ctx.storage.put("asset-gc-child",children.length===5?children[children.length-1]!.rowid:0);
     if(ns==="owner"){
       const result=await gcMediaTickets(this.env.ASSETS,{limit:1000,cursor:await this.ctx.storage.get<string>("asset-gc-tickets")});
       if(result.cursor)await this.ctx.storage.put("asset-gc-tickets",result.cursor);else await this.ctx.storage.delete("asset-gc-tickets");

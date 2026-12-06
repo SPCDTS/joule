@@ -104,7 +104,7 @@ export class WorkspaceManager {
         op_key TEXT PRIMARY KEY,
         fingerprint TEXT NOT NULL,
         state TEXT NOT NULL,
-        revision TEXT NOT NULL,
+        revision TEXT NOT NULL DEFAULT '0',
         result_json TEXT,
         error TEXT,
         issues_json TEXT,
@@ -142,8 +142,8 @@ export class WorkspaceManager {
     const error = record.state === "failed" ? record.error : null;
     const issuesJson = record.state === "failed" && record.issues !== undefined ? JSON.stringify(record.issues) : null;
     this.deps.storage.sql.exec(
-      `INSERT INTO workspace_ops(op_key, fingerprint, state, revision, result_json, error, issues_json, updated_at)
-       VALUES (?, ?, ?, '0', ?, ?, ?, ?)
+      `INSERT INTO workspace_ops(op_key, fingerprint, state, result_json, error, issues_json, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(op_key) DO UPDATE SET
          fingerprint = excluded.fingerprint,
          state = excluded.state,

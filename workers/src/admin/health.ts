@@ -12,12 +12,12 @@ export function resetHealthProbeCacheForTest(): void {
   cachedR2Probe = undefined;
 }
 
-async function withTimeout<T>(work: Promise<T>, fallback: T, ms = HEALTH_TIMEOUT_MS): Promise<T> {
+export async function withTimeout<T, F = T>(work: Promise<T>, fallback: F, ms = HEALTH_TIMEOUT_MS): Promise<T | F> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
       work.catch(() => fallback),
-      new Promise<T>(resolve => { timer = setTimeout(() => resolve(fallback), ms); }),
+      new Promise<F>(resolve => { timer = setTimeout(() => resolve(fallback), ms); }),
     ]);
   } finally {
     if (timer !== undefined) clearTimeout(timer);

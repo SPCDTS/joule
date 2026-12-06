@@ -488,7 +488,7 @@ describe("github rules and capabilities", () => {
       filters:{requireLabels:["not-present"],excludeLabels:[],excludeSenders:["editor"]}}});
     await sql("INSERT INTO event_run(input_key,source,keys_json,delivered_at,status) VALUES('synthetic-budget','github','[]',?,'queued')",Date.now());
     await post("installation",envelope({action:"deleted"}),"revoke");
-    expect((await events().githubConnectionsView()).installations[0]?.status).toBe("revoked");
+    expect((await events().adminStatus()).github.connections.installations[0]?.status).toBe("revoked");
   });
   it("bounds generic backlog independently of normal receipt quota",async()=>{
     await configure({selections:[],rules:[{event:"future_notice",actions:"*"}],paused:true});
@@ -539,7 +539,7 @@ describe("github rules and capabilities", () => {
     spy.mockImplementation(async()=>new Response(null,{status:503}));
     await events().syncGitHubConnect();
     expect(await events().claimGitHubRun(key)).toBe("wait");
-    expect((await events().githubConnectionsView()).installations[0]?.repositories).toEqual([]);
+    expect((await events().adminStatus()).github.connections.installations[0]?.repositories).toEqual([]);
     spy.mockImplementation(async()=>new Response(null,{status:401}));
     await sql("UPDATE github_installations SET value=json_set(value,'$.retryAt',0)");
     await events().syncGitHubConnect();

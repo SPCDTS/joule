@@ -161,9 +161,6 @@ export class MemoryStore {
       this.ns, this.now(), this.now(),
     );
   }
-  async touchRecall(ids: readonly number[]) {
-    await this.db.transaction(async tx => { for (const id of ids) await tx.run("UPDATE memories SET last_recalled_at=?, recall_count=recall_count+1 WHERE ns=? AND id=?", this.now(), this.ns, id); });
-  }
   profileEntries(tx: SqliteExecutor = this.db) {
     const trusted = ["dashboard", "admin", "admin:web", ...this.ownerIds.map(id => `qq:${id}`)];
     return tx.all<MemoryRow>(`SELECT * FROM memories WHERE ns=? AND status='active'

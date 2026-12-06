@@ -139,7 +139,7 @@ export class SubagentDO extends DurableObject<Env> {
   }
 
   /** 同一 requestId 只收一次；已取消的不再接受，已结束的重新进入运行并保留之前的上下文。 */
-  async message(requestId: string, text: string, nextModel?: ModelSelection, communication?: { hash: string; files: string[] }, steer = false): Promise<{ result: "accepted" | "duplicate" | "ended"; state: SubagentState }> {
+  private async message(requestId: string, text: string, nextModel?: ModelSelection, communication?: { hash: string; files: string[] }, steer = false): Promise<{ result: "accepted" | "duplicate" | "ended"; state: SubagentState }> {
     if (nextModel && steer) throw new Error("agent_invalid_message");
     await this.initialize();
     if (nextModel && this.runtime && usesDynamicCatalog(nextModel.provider)) await this.refreshCatalogs();
@@ -212,14 +212,14 @@ export class SubagentDO extends DurableObject<Env> {
     await parent.agentChildWake(meta.id);
     return { messageId: message.id, status: result.result, files: paths };
   }
-  private async sendAgentMessage(args: AgentSend, seed: string, report?: SubagentReport, ticket?: AgentTicket): Promise<AgentReceipt> {
+  private async sendAgentMessage(args: AgentSend, seed: string, report: SubagentReport | undefined, ticket: AgentTicket): Promise<AgentReceipt> {
     if (args.childModel) throw new Error("agent_model_denied");
     if (args.childSteer) throw new Error("agent_invalid_message");
     const meta = await this.meta();
     if (!meta || meta.status === "cancelled") throw new Error("agent_session_ended");
     return sendAgent({ env: this.env, storage: this.ctx.storage, agentSessionId: subagentName(meta.parent, meta.id), generation: meta.createdAt,
       readFile: path => this.env.THREAD.getByName(meta.parent).subagentReadBlob(meta.id, path),
-    }, args, seed, report, ticket);
+    }, args, seed, ticket, report);
   }
 
   /** 切换已有子 agent 的模型（不追加消息）；先预刷动态目录避免瞬时故障卡死 lastModelOp，新模型在下一次 answer() 边界生效。 */

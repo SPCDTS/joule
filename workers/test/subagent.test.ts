@@ -141,8 +141,10 @@ describe("subagents as child Durable Objects", () => {
     expect(assignments.every(ids=>ids.length===1)).toBe(true);
     expect(new Set(assignments.flat()).size).toBe(2);
     expect(sub.deadline).toBeNull();
-    expect((await stub.message("dup-1", "直接追加")).result).toBe("accepted");
-    expect((await stub.message("dup-1", "直接追加")).result).toBe("duplicate");
+    await runInDurableObject(stub, async instance => {
+      expect((await (instance as any).message("dup-1", "直接追加")).result).toBe("accepted");
+      expect((await (instance as any).message("dup-1", "直接追加")).result).toBe("duplicate");
+    });
     const third = await reports("owner", 3);
     expect(third.filter(row => row.message_id.endsWith(":dup-1"))).toHaveLength(1);
     expect((await stub.status())?.inbox).toEqual({ reported: 3 });

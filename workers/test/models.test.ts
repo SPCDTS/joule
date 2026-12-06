@@ -543,14 +543,14 @@ it("主 agent 与子 agent 工具续轮均由原 DO alarm 发出模型请求，�
   const childRequests = withSearch.filter(r => r.actor === childId);
   expect(childRequests).toHaveLength(2);
   expect(childRequests[0]!.binding!.turnId).toBe(childRequests[1]!.binding!.turnId);
-  const previews = [];
+  const queries = [];
   for (const request of withSearch) {
     const tools = (await requests.detail(request.id))!.tools.filter(t => t.name === "web_search");
     expect(tools).toHaveLength(1);
     expect(tools[0]).toMatchObject({ callId: request.id + ":ws_0", status: "done" });
-    if (request.actor === childId) previews.push(tools[0]?.argumentPreview);
+    if (request.actor === childId) queries.push(JSON.parse((await requests.toolDetail(tools[0]!.id))!.arguments!.text).query);
   }
-  expect(previews.sort()).toEqual(["query: 后续文档", "query: 官方文档"].sort());
+  expect(queries.sort()).toEqual(["后续文档", "官方文档"].sort());
   const audit = await adminJson<{ events: { detail: unknown }[] }>("GET", "/admin/events?thread=owner&kind=web_search");
   expect(audit.events.map(e => e.detail))
     .toEqual([expect.objectContaining({ result: "ok", provider: "openai-codex", calls: 1 })]);

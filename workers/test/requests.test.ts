@@ -18,14 +18,14 @@ import { contextSource } from "../src/requests/context-source";
 import { ExecutionStore, type TraceQuery } from "../src/requests/executions";
 import { initialPruneCursor, pruneLedgerBatch } from "../src/requests/prune";
 import { totalChars } from "../src/requests/context-types";
-import { argumentPreview, toolResultSnapshot } from "../src/requests/tool-snapshot";
+import { toolResultSnapshot } from "../src/requests/tool-snapshot";
 import type { RequestDetail, RequestQuery, ToolTrace } from "../src/requests/types";
 import { readAgentTopology, type AgentTopology } from "../src/requests/topology";
 import type { SubagentActivity } from "../src/subagent/activity";
 import worker from "../src/index";
 
-const recordTool = (store: { recordBatch(items: Array<{ kind: "tool"; trace: ToolTrace }>): Promise<void> }, trace: ToolTrace) =>
-  store.recordBatch([{ kind: "tool", trace }]);
+const recordTool = (store: { recordBatch(items: ToolTrace[]): Promise<void> }, trace: ToolTrace) =>
+  store.recordBatch([trace]);
 
 describe("requests core", () => {
   afterEach(() => reset());
@@ -721,7 +721,6 @@ describe("requests tool execution", () => {
     expect(captured.structuredResult?.text).not.toContain("private-base64");
     expect(toolResultSnapshot({ structuredOutput: { token: "private-token" } }).structuredResult?.text).toContain("已隐藏");
     expect(toolResultSnapshot({ structuredOutput: { content: "长".repeat(20000) } }).structuredResult?.truncated).toBe(true);
-    expect(argumentPreview({ command: "curl -H 'Authorization: Bearer private-token'" })).toBe("含凭据的参数已隐藏");
   });
 
   it("独立快照预算防止工具定义挤空消息，原地脱敏保留周边上下文，内容寻址去重并在过期后自动回收", async () => {
@@ -827,7 +826,6 @@ describe("requests tool execution", () => {
     await runInDurableObject(store, (_instance, state) => {
       state.storage.sql.exec("UPDATE requests SET started=? WHERE id != ?", now - 8 * 86400_000, legacyId);
       state.storage.sql.exec("UPDATE request_details SET started=? WHERE id != ?", now - 8 * 86400_000, legacyId);
-      state.storage.sql.exec("UPDATE snapshot_blobs SET updated=?", now - 8 * 86400_000);
     });
     await runDurableObjectAlarm(store);
     await runInDurableObject(store, (_instance, state) => {

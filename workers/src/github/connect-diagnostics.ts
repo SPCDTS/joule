@@ -21,7 +21,6 @@ function classify(error: unknown, stage: ConnectStage): { status: number; code: 
       case "rate_limited": return { status: 429, code: "github_app_rate_limited" };
       case "unavailable": return { status: 502, code: "github_app_unavailable" };
       case "reauthorization_required": return { status: 400, code: "github_app_reauthorization_required" };
-      case "identity_changed": return { status: 400, code: "github_app_identity_changed" };
       case "unauthorized":
         switch (stage) {
           case "state_missing": return { status: 400, code: "github_connect_state_missing" };

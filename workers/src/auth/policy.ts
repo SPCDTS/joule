@@ -1,4 +1,4 @@
-import type { SqliteDatabase } from "@earendil-works/chord/sqlite";
+import type { SqliteDatabase, SqliteExecutor } from "@earendil-works/chord/sqlite";
 
 export const MISSION_SCHEMA = `
 CREATE TABLE IF NOT EXISTS missions (
@@ -10,6 +10,7 @@ CREATE TABLE IF NOT EXISTS missions (
   admin INTEGER NOT NULL DEFAULT 0,
   generation INTEGER NOT NULL,
   reply_channel TEXT NOT NULL,
+  workspace_epoch TEXT,
   status TEXT NOT NULL CHECK (status IN ('active', 'revoked')),
   created_at INTEGER NOT NULL,
   revoked_at INTEGER
@@ -29,6 +30,7 @@ export type MissionLease = {
   admin?: true;
   generation: number;
   replyChannel: "qq" | "web";
+  workspaceEpoch?: string;
   status: "active" | "revoked";
   createdAt: number;
   revokedAt: number | null;
@@ -43,6 +45,7 @@ type MissionRow = {
   admin: number;
   generation: number;
   reply_channel: string;
+  workspace_epoch: string | null;
   status: "active" | "revoked";
   created_at: number;
   revoked_at: number | null;
@@ -58,6 +61,7 @@ function toLease(row: MissionRow): MissionLease {
     ...(row.admin ? { admin: true as const } : {}),
     generation: row.generation,
     replyChannel: row.reply_channel === "web" ? "web" : "qq",
+    ...(row.workspace_epoch ? { workspaceEpoch: row.workspace_epoch } : {}),
     status: row.status,
     createdAt: row.created_at,
     revokedAt: row.revoked_at,
@@ -67,6 +71,13 @@ function toLease(row: MissionRow): MissionLease {
 /** 统一任务租约存储：按真实人类输入签发，被整棵任务树的续推/子任务通信继承，可随时整体撤销。 */
 export class MissionStore {
   constructor(private readonly db: SqliteDatabase) {}
+
+  async ensureWorkspaceEpochColumn(exec: SqliteExecutor = this.db): Promise<void> {
+    const columns = await exec.all<{ name: string }>("PRAGMA table_info(missions)");
+    if (!columns.some(column => column.name === "workspace_epoch")) {
+      await exec.exec("ALTER TABLE missions ADD COLUMN workspace_epoch TEXT");
+    }
+  }
 
   async issue(input: {
     sourceInputId: string;
@@ -153,6 +164,21 @@ export class MissionStore {
     return toLease(row);
   }
 
+  async pinWorkspaceEpoch(missionId: string, epoch: string): Promise<string | undefined> {
+    return this.db.transaction(async tx => {
+      await tx.run(
+        "UPDATE missions SET workspace_epoch = ? WHERE id = ? AND status = 'active' AND workspace_epoch IS NULL",
+        epoch,
+        missionId,
+      );
+      const row = await tx.get<{ workspace_epoch: string | null }>(
+        "SELECT workspace_epoch FROM missions WHERE id = ? AND status = 'active'",
+        missionId,
+      );
+      return row?.workspace_epoch ?? undefined;
+    });
+  }
+
   async revokeAll(pendingInputs: string[] = []): Promise<void> {
     await this.db.transaction(async tx => {
       await tx.run("UPDATE missions SET status = 'revoked', revoked_at = ? WHERE status = 'active'", Date.now());
@@ -179,6 +205,8 @@ export type PolicyPrincipal = {
   generation: number;
   replyChannel: "qq" | "web";
   missionId?: string;
+  sourceInputId?: string;
+  workspaceEpoch?: string;
   subagentId?: string;
   sourceChildId?: string;
   turnId?: string;

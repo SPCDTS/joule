@@ -11,7 +11,7 @@ export const EXEC_MAX_TIMEOUT_MS = 120_000;
 export const SANDBOX_FAILURES = ["sandbox_unavailable", "path_denied", "not_found", "is_directory", "not_a_directory", "binary_file", "too_large",
   "output_limit", "skill_deps_install_failed",
   "skill_markdown_missing", "skill_too_many_files", "skill_too_large", "file_too_large", "files_too_large", "skill_binary_file",
-  "workspace_quota", "persistence_failed", "operation_unknown", "operation_expired", "operation_conflict", "workspace_conflict", "blob_corrupt", "restore_incomplete", "offset_out_of_range", "edit_not_found", "edit_ambiguous", "edit_overlap", "permission_denied", "invalid_request", "sandbox_error"] as const;
+  "workspace_quota", "persistence_failed", "operation_unknown", "operation_expired", "operation_conflict", "workspace_conflict", "blob_corrupt", "offset_out_of_range", "edit_not_found", "edit_ambiguous", "edit_overlap", "permission_denied", "invalid_request", "sandbox_error"] as const;
 export type SandboxFailure = typeof SANDBOX_FAILURES[number];
 const known = (code: unknown): SandboxFailure => SANDBOX_FAILURES.find(item => item === code) ?? "sandbox_error";
 export const sandboxFailure = (error: unknown): SandboxFailure => known(error instanceof Error ? error.message.split(":")[0] : undefined);
@@ -28,7 +28,7 @@ export type ExecResult = {
 type TextReadResult = { text: string; startLine: number; endLine: number; totalLines: number };
 type ImageReadResult = { kind: "image"; data: string; mimeType: string };
 export type ReadResult = TextReadResult | ImageReadResult;
-type RuntimeFile = { path: string; sha256: string; bytes: number; mime: string; mode: number };
+type RuntimeFile = { path: string; sha256: string; bytes: number; mode: number };
 export type RuntimeSnapshot = { files: RuntimeFile[]; directories: string[]; totalBytes: number };
 export class SandboxError extends Error { constructor(code: string, readonly issues?: unknown) { super(code); } }
 export type FileEdit = { oldText: string; newText: string };

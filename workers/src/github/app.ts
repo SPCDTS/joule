@@ -13,7 +13,7 @@ export const UPSTREAM_REASONS = ["request_init", "network", "timeout", "http_err
   "server_error", "temporarily_unavailable", "body_too_large"] as const;
 export type UpstreamReason = typeof UPSTREAM_REASONS[number];
 export class GitHubAppError extends Error {
-  constructor(readonly code: "unconfigured" | "unavailable" | "unauthorized" | "capacity" | "rate_limited" | "reauthorization_required" | "identity_changed" = "unavailable",
+  constructor(readonly code: "unconfigured" | "unavailable" | "unauthorized" | "capacity" | "rate_limited" | "reauthorization_required" = "unavailable",
     readonly reason?: UpstreamReason, readonly upstreamStatus?: number, readonly retryAfterMs?: number) { super("github_app_" + code); }
 }
 const id = (v: unknown): v is number => Number.isSafeInteger(v) && Number(v) > 0;

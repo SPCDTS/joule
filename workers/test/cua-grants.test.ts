@@ -219,7 +219,7 @@ it('管理员从反向节点取得精简目录，私聊与群使用独立分配�
   expect((await update('local:desktop',[scope],view.revision)).status).toBe(400);
   expect((await update('direct:missing.test:8080',[scope],view.revision)).status).toBe(400);
   const grant = await (await update(device,[scope],view.revision)).json<{revision:string}>();
-  expect(await registry.cuaAssigned(scope,accessRevision)).toEqual([device]);
+  expect(Object.keys(await registry.cuaGrantVersions(scope,accessRevision))).toEqual([device]);
   expect((await registry.mcpConfig(scope)).cuaSpaces).toEqual([device]);
   expect((await update(second,['private:123456'],view.revision)).status).toBe(409);
   const next = await (await update(second,['private:123456'],grant.revision)).json<{revision:string}>();
@@ -227,9 +227,9 @@ it('管理员从反向节点取得精简目录，私聊与群使用独立分配�
   expect((await (await admin('devices')).json<CuaDirectory>()).devices[0]?.scopes).toEqual([scope]);
   ws.close(1000);
   expect((await update(device,[],next.revision)).status).toBe(200);
-  expect(await registry.cuaAssigned(scope,accessRevision)).toEqual([]);
+  expect(Object.keys(await registry.cuaGrantVersions(scope,accessRevision))).toEqual([]);
   await registry.mcpCredentialPut(id,ready.revision,{Authorization:'Bearer '+'r'.repeat(43)});
-  expect(await registry.cuaAssigned('private:123456',accessRevision)).toEqual([]);
+  expect(Object.keys(await registry.cuaGrantVersions('private:123456',accessRevision))).toEqual([]);
   expect((await registry.cuaGrantsList()).grants).toEqual([]);
 });
 
@@ -243,7 +243,7 @@ it('停用保留会话分配并允许撤销，重新启用同一节点后只恢�
   const disabled = await registry.mcpServerDisable(id,ready.revision);
   const paused = await (await admin('devices')).json<CuaDirectory>();
   expect(paused).toMatchObject({enabled:false,devices:[],grants:[{scope,spaces:[device,second]}]});
-  expect(await registry.cuaAssigned(scope,prior)).toEqual([]);
+  expect(Object.keys(await registry.cuaGrantVersions(scope,prior))).toEqual([]);
   expect((await registry.mcpConfig(scope)).cuaSpaces).toEqual([]);
   expect((await admin('device-grants',{space:second,scopes:[],expectedRevision:paused.revision})).status).toBe(200);
   const reduced = await registry.cuaGrantsList();
@@ -252,7 +252,7 @@ it('停用保留会话分配并允许撤销，重新启用同一节点后只恢�
   const restored = await registry.mcpServerActivate(id,disabled.revision,{allow:['list_spaces']});
   if ('error' in restored) throw new Error('fixture_reactivation_failed');
   expect(restored.server.access.revision).not.toBe(prior);
-  expect(await registry.cuaAssigned(scope,prior)).toEqual([]);
+  expect(Object.keys(await registry.cuaGrantVersions(scope,prior))).toEqual([]);
   expect((await registry.mcpConfig(scope)).cuaSpaces).toEqual([device]);
   await registry.mcpServerPut({id,transport:'reverse-websocket'},restored.revision);
   expect((await registry.cuaGrantsList()).grants).toEqual([]);
@@ -292,7 +292,7 @@ it('设备改名保留 ID 和已有分配，过时的改名不能覆盖新名称
     const renamed = await devices();
     expect(renamed.devices[0]).toMatchObject({id:device,defaultName:'fixture-a',name:'测试 Mac',alias:'测试 Mac',scopes:[scope]});
     expect(renamed.revision).toBe(grant.revision);
-    expect(await registry.cuaAssigned(scope,accessRevision)).toEqual([device]);
+    expect(Object.keys(await registry.cuaGrantVersions(scope,accessRevision))).toEqual([device]);
     expect((await rename('','旧标签')).status).toBe(409);
     expect((await rename('测试 Mac','')).status).toBe(200);
     expect((await devices()).devices[0]?.name).toBe('fixture-a');
@@ -598,7 +598,7 @@ it('设备变更免审防重放、区分 remote_error 与异常响应，收紧�
         const limited = await registry.mcpServerActivate(id,current.revision,{allow:fixtureTools,readOnly:['call_tool','space_job']});
         if ('error' in limited) throw new Error('fixture_activation_failed');
         expect(limited.server.access.revision).not.toBe(accessRevision);
-        expect(await registry.cuaAssigned(scope,limited.server.access.revision!)).toEqual([device]);
+        expect(Object.keys(await registry.cuaGrantVersions(scope,limited.server.access.revision!))).toEqual([device]);
         const sync = async () => {
           const config = await registry.mcpConfig(scope);
           await mcp.syncConfig({...config,servers:config.servers.filter(server => server.id === id)});

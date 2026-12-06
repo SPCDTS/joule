@@ -48,8 +48,7 @@ describe("memory store & render", () => {
       expect((await store.search({ query: "临时住址" })).rows).toEqual([]);
       expect((await store.search({ query: "临时住址", history: true })).rows.map(r => r.id)).toEqual([expiredFact.row.id]);
 
-      await store.touchRecall([ep.row.id]);
-      expect(await store.get(ep.row.id)).toMatchObject({ recall_count: 1, last_recalled_at: 1000 });
+      expect(await store.get(ep.row.id)).toMatchObject({ text: "去杭州出差" });
     }, () => sec);
   });
 
@@ -137,7 +136,7 @@ describe("memory tools in the real Harness", () => {
     expect(seen.outputs.at(-1)).toContain("本轮写入记忆已达上限（20 次）");
     expect(seen.offers[0]).toEqual(expect.arrayContaining(["mem_search", "mem_remember", "mem_update", "mem_forget"]));
     expect(seen.offers[0]).not.toContain("mem_profile");
-    expect(res.row).toMatchObject({ status: "active", author: "qq:10000001", recall_count: 1 });
+    expect(res.row).toMatchObject({ status: "active", author: "qq:10000001" });
     expect(JSON.stringify(res.events)).not.toContain("烟雾弹");
     await env.THREAD.getByName("group:200000001").syncAdminView("group:200000001");
     expect((await env.REQUESTS.getByName("view:thread:group:200000001").memoryList("group:200000001", { query: "训练", status: "active" })).items.map(r => r.text)).toEqual(["共享训练安排"]);
