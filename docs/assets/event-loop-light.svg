@@ -1,0 +1,266 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1184 416" width="1184" height="416" fill="none" role="img" aria-label="ThreadDO 与 pi-durable 事件驱动 Agent Loop (light)">
+  <style>
+    .dep-plate { fill: #eceae2; stroke: rgba(21,21,20,0.14); stroke-width: 1; stroke-dasharray: 4 4; opacity: 0.9; }
+    .dep-kicker { fill: #7d7c73; font-size: 10.5px; font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace; letter-spacing: 0.8px; }
+    .dep-title { fill: #151514; font-size: 12.5px; font-weight: 600; font-family: -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans SC', 'Microsoft YaHei', sans-serif; }
+    .dep-edge-lbl { fill: #7d7c73; font-size: 10px; font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace; paint-order: stroke; stroke: #f3f2ec; stroke-width: 5px; stroke-linejoin: round; }
+    .dep-internal-edge { stroke: rgba(21,21,20,0.24); stroke-width: 1.3; }
+    .dep-wire { stroke: rgba(21,21,20,0.24); stroke-width: 1.35; fill: none; }
+    .dep-wire-dash { stroke-dasharray: 4 4; }
+    .dep-arr-fill { fill: #7d7c73; }
+    .dep-node rect.box { fill: #faf9f5; stroke: rgba(21,21,20,0.14); stroke-width: 1; }
+    .dep-node.is-sleep rect.box { fill: #eceae2; stroke-dasharray: 4 4; }
+    .dep-tunnel-tag rect.box { fill: #f3f2ec; stroke: rgba(21,21,20,0.24); }
+    .loop-kernel-plate { stroke: #0d7148; stroke-opacity: 0.34; fill: rgba(13,113,72,0.10); opacity: 0.55; }
+    .loop-kernel-kicker { fill: #0d7148; }
+    .loop-in { stroke: #0284c7; stroke-width: 1.5; }
+    .loop-wake { stroke: #0d7148; stroke-width: 1.5; }
+    .loop-exec { stroke: #7c3aed; stroke-width: 1.5; }
+    .loop-tool { stroke: #db2777; stroke-width: 1.5; }
+    .loop-buf { stroke: #56564f; stroke-width: 1.5; }
+    .loop-async { stroke: #b45309; stroke-width: 1.55; }
+    .loop-lbl-in { fill: #0284c7; }
+    .loop-lbl-wake { fill: #0d7148; }
+    .loop-lbl-exec { fill: #7c3aed; }
+    .loop-lbl-tool { fill: #db2777; }
+    .loop-lbl-buf { fill: #56564f; }
+    .loop-lbl-async { fill: #b45309; }
+    .loop-arr-in { fill: #0284c7; }
+    .loop-arr-wake { fill: #0d7148; }
+    .loop-arr-exec { fill: #7c3aed; }
+    .loop-arr-tool { fill: #db2777; }
+    .loop-arr-buf { fill: #56564f; }
+    .loop-arr-async { fill: #b45309; }
+    .loop-sub { fill: #7d7c73; font-size: 10px; font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace; }
+  </style>
+  <rect x="0.5" y="0.5" width="1183" height="415" rx="16" fill="#f3f2ec" stroke="rgba(21,21,20,0.14)" />
+  <g transform="translate(12, 12)">
+
+          <defs>
+<symbol id="chat-logo-github" viewBox="0 0 16 16">
+    <path d="M6.766 11.328c-2.063-.25-3.516-1.734-3.516-3.656 0-.781.281-1.625.75-2.188-.203-.515-.172-1.609.063-2.062.625-.078 1.468.25 1.968.703.594-.187 1.219-.281 1.985-.281.765 0 1.39.094 1.953.265.484-.437 1.344-.765 1.969-.687.218.422.25 1.515.046 2.047.5.593.766 1.39.766 2.203 0 1.922-1.453 3.375-3.547 3.64.531.344.89 1.094.89 1.954v1.625c0 .468.391.734.86.547C13.781 14.359 16 11.53 16 8.03 16 3.61 12.406 0 7.984 0 3.563 0 0 3.61 0 8.031a7.88 7.88 0 0 0 5.172 7.422c.422.156.828-.125.828-.547v-1.25c-.219.094-.5.156-.75.156-1.031 0-1.64-.562-2.078-1.609-.172-.422-.36-.672-.719-.719-.187-.015-.25-.093-.25-.187 0-.188.313-.328.625-.328.453 0 .844.281 1.25.86.313.452.64.655 1.031.655s.641-.14 1-.5c.266-.265.47-.5.657-.656" />
+  </symbol>
+<symbol id="chat-logo-qq" viewBox="0 0 24 25">
+    <path d="M6.79544 3.03531C8.05204 1.23874 10.0126 0.042174 12.7493 0.0424805C15.486 0.042787 17.4464 1.23932 18.7029 3.03575C19.9429 4.80872 20.478 7.13344 20.478 9.40764C20.478 9.54481 20.4745 9.74203 20.4711 9.90466L20.4666 10.1056L21.4578 12.5837C21.7412 13.3235 22.0251 14.1027 22.2345 14.7765C22.7325 16.3766 22.9107 17.5377 22.9255 18.3241C22.9328 18.7145 22.9003 19.0333 22.8345 19.2751C22.8021 19.3938 22.755 19.5194 22.6821 19.6296C22.6205 19.7226 22.4702 19.9091 22.2032 19.9414C21.9344 19.9739 21.713 19.8452 21.6002 19.7698C21.4647 19.6792 21.3338 19.5593 21.2156 19.4377C20.9767 19.1921 20.7243 18.871 20.5007 18.5654C20.4885 18.5488 20.4764 18.5322 20.4644 18.5156C20.1949 19.4871 19.6651 20.4984 18.8593 21.3764C19.2446 21.535 19.6304 21.7284 19.9335 21.9535C20.2212 22.1677 20.4027 22.4274 20.466 22.7125C20.5274 22.9887 20.4666 23.2386 20.3639 23.4124C20.2655 23.5785 20.1164 23.6694 20.023 23.7166C19.9188 23.7693 19.8041 23.8071 19.6949 23.8358C19.4753 23.8936 19.2031 23.9339 18.9091 23.9631C18.3165 24.022 17.5559 24.0434 16.7725 24.0422C15.2449 24.0398 13.5672 23.951 12.7528 23.8643C11.9383 23.9513 10.2605 24.0401 8.73288 24.0424C7.94939 24.0436 7.18876 24.0222 6.59608 23.9632C6.30207 23.9339 6.02982 23.8936 5.81012 23.8358C5.70089 23.8071 5.58628 23.7693 5.48207 23.7167C5.38879 23.6696 5.24052 23.5795 5.14207 23.4142C5.03786 23.2397 4.97592 22.9888 5.03753 22.7117C5.10123 22.4252 5.28375 22.1659 5.57249 21.9527C5.8763 21.7289 6.26103 21.5357 6.64501 21.3773C5.8388 20.499 5.30885 19.4873 5.0393 18.5154C5.02719 18.532 5.01503 18.5487 5.00282 18.5654C4.77918 18.8711 4.52676 19.1921 4.2879 19.4377C4.16971 19.5593 4.03884 19.6791 3.90345 19.7697C3.79082 19.8451 3.56935 19.9739 3.30055 19.9414L3.29911 19.9412C3.03518 19.9085 2.88493 19.7259 2.82169 19.6312C2.74791 19.5207 2.7002 19.3947 2.66748 19.2756C2.60087 19.0332 2.5681 18.714 2.57516 18.3237C2.58938 17.5372 2.76718 16.3763 3.26333 14.777C3.47269 14.1032 3.75615 13.3238 4.04036 12.5834L4.0431 12.5763L5.03119 10.1062C5.02991 10.0515 5.02831 9.98107 5.02672 9.9042C5.02336 9.74129 5.01996 9.5443 5.01996 9.40764C5.01996 7.13342 5.55527 4.80842 6.79544 3.03531Z" />
+  </symbol>
+<symbol id="ico-cf" viewBox="0 0 24 24">
+    <path fill="#f38020" d="M16.5088 16.8447c.1475-.5068.0908-.9707-.1553-1.3154-.2246-.3164-.6045-.499-1.0615-.5205l-8.6592-.1123a.1559.1559 0 0 1-.1333-.0713c-.0283-.042-.0351-.0986-.021-.1553.0278-.084.1123-.1484.2036-.1562l8.7359-.1123c1.0351-.0489 2.1601-.8868 2.5537-1.9136l.499-1.3013c.0215-.0561.0293-.1128.0147-.168-.5625-2.5463-2.835-4.4453-5.5499-4.4453-2.5039 0-4.6284 1.6177-5.3876 3.8614-.4927-.3658-1.1187-.5625-1.794-.499-1.2026.119-2.1665 1.083-2.2861 2.2856-.0283.31-.0069.6128.0635.894C1.5683 13.171 0 14.7754 0 16.752c0 .1748.0142.3515.0352.5273.0141.083.0844.1475.1689.1475h15.9814c.0909 0 .1758-.0645.2032-.1553l.12-.4268zm2.7568-5.5634c-.0771 0-.1611 0-.2383.0112-.0566 0-.1054.0415-.127.0976l-.3378 1.1744c-.1475.5068-.0918.9707.1543 1.3164.2256.3164.6055.498 1.0625.5195l1.8437.1133c.0557 0 .1055.0263.1329.0703.0283.043.0351.1074.0214.1562-.0283.084-.1132.1485-.204.1553l-1.921.1123c-1.041.0488-2.1582.8867-2.5527 1.914l-.1406.3585c-.0283.0713.0215.1416.0986.1416h6.5977c.0771 0 .1474-.0489.169-.126.1122-.4082.1757-.837.1757-1.2803 0-2.6025-2.125-4.727-4.7344-4.727"/>
+  </symbol>
+<symbol id="ico-db" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+    <ellipse cx="12" cy="5" rx="9" ry="3"/>
+    <path d="M3 5V19A9 3 0 0 0 21 19V5"/>
+    <path d="M3 12A9 3 0 0 0 21 12"/>
+  </symbol>
+<symbol id="ico-container" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M22 7.7c0-.6-.4-1.2-.8-1.5l-6.3-3.9a1.72 1.72 0 0 0-1.7 0l-10.3 6c-.5.2-.9.8-.9 1.4v6.6c0 .5.4 1.2.8 1.5l6.3 3.9a1.72 1.72 0 0 0 1.7 0l10.3-6c.5-.3.9-1 .9-1.5Z"/>
+    <path d="M10 21.9V14L2.1 9.1"/>
+    <path d="m10 14 11.9-6.9"/>
+    <path d="M14 19.8v-8.1"/>
+    <path d="M18 17.5V9.4"/>
+  </symbol>
+<symbol id="ico-tunnel" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+    <path d="m10.586 5.414-5.172 5.172"/>
+    <path d="m18.586 13.414-5.172 5.172"/>
+    <path d="M6 12h12"/>
+    <circle cx="12" cy="20" r="2"/>
+    <circle cx="12" cy="4" r="2"/>
+    <circle cx="20" cy="12" r="2"/>
+    <circle cx="4" cy="12" r="2"/>
+  </symbol>
+<symbol id="ico-openai" viewBox="0 0 24 24">
+    <path fill="currentColor" d="M22.2819 9.8211a5.9847 5.9847 0 0 0-.5157-4.9108 6.0462 6.0462 0 0 0-6.5098-2.9A6.0651 6.0651 0 0 0 4.9807 4.1818a5.9847 5.9847 0 0 0-3.9977 2.9 6.0462 6.0462 0 0 0 .7427 7.0966 5.98 5.98 0 0 0 .511 4.9107 6.051 6.051 0 0 0 6.5146 2.9001A5.9847 5.9847 0 0 0 13.2599 24a6.0557 6.0557 0 0 0 5.7718-4.2058 5.9894 5.9894 0 0 0 3.9977-2.9001 6.0557 6.0557 0 0 0-.7475-7.0729zm-9.022 12.6081a4.4755 4.4755 0 0 1-2.8764-1.0408l.1419-.0804 4.7783-2.7582a.7948.7948 0 0 0 .3927-.6813v-6.7369l2.02 1.1686a.071.071 0 0 1 .038.052v5.5826a4.504 4.504 0 0 1-4.4945 4.4944zm-9.6607-4.1254a4.4708 4.4708 0 0 1-.5346-3.0137l.142.0852 4.783 2.7582a.7712.7712 0 0 0 .7806 0l5.8428-3.3685v2.3324a.0804.0804 0 0 1-.0332.0615L9.74 19.9502a4.4992 4.4992 0 0 1-6.1408-1.6464zM2.3408 7.8956a4.485 4.485 0 0 1 2.3655-1.9728V11.6a.7664.7664 0 0 0 .3879.6765l5.8144 3.3543-2.0201 1.1685a.0757.0757 0 0 1-.071 0l-4.8303-2.7865A4.504 4.504 0 0 1 2.3408 7.872zm16.5963 3.8558L13.1038 8.364 15.1192 7.2a.0757.0757 0 0 1 .071 0l4.8303 2.7913a4.4944 4.4944 0 0 1-.6765 8.1042v-5.6772a.79.79 0 0 0-.407-.667zm2.0107-3.0231l-.142-.0852-4.7735-2.7818a.7759.7759 0 0 0-.7854 0L9.409 9.2297V6.8974a.0662.0662 0 0 1 .0284-.0615l4.8303-2.7866a4.4992 4.4992 0 0 1 6.6802 4.66zM8.3065 12.863l-2.02-1.1638a.0804.0804 0 0 1-.038-.0567V6.0742a4.4992 4.4992 0 0 1 7.3757-3.4537l-.142.0805L8.704 5.459a.7948.7948 0 0 0-.3927.6813zm1.0976-2.3654l2.602-1.4998 2.6069 1.4998v2.9994l-2.5974 1.4997-2.6067-1.4997Z"/>
+  </symbol>
+<symbol id="ico-gemini" viewBox="0 0 24 24">
+    <path fill="currentColor" d="M11.04 19.32Q12 21.51 12 24q0-2.49.93-4.68.96-2.19 2.58-3.81t3.81-2.55Q21.51 12 24 12q-2.49 0-4.68-.93a12.3 12.3 0 0 1-3.81-2.58 12.3 12.3 0 0 1-2.58-3.81Q12 2.49 12 0q0 2.49-.96 4.68-.93 2.19-2.55 3.81a12.3 12.3 0 0 1-3.81 2.58Q2.49 12 0 12q2.49 0 4.68.96 2.19.93 3.81 2.55t2.55 3.81"/>
+  </symbol>
+<symbol id="ico-deepseek" viewBox="0 0 24 24">
+    <path fill="currentColor" d="M23.748 4.482c-.254-.124-.364.113-.512.234-.051.039-.094.09-.137.136-.372.397-.806.657-1.373.626-.829-.046-1.537.214-2.163.848-.133-.782-.575-1.248-1.247-1.548-.352-.156-.708-.311-.955-.65-.172-.241-.219-.51-.305-.774-.055-.16-.11-.323-.293-.35-.2-.031-.278.136-.356.276-.313.572-.434 1.202-.422 1.84.027 1.436.633 2.58 1.838 3.393.137.093.172.187.129.323-.082.28-.18.552-.266.833-.055.179-.137.217-.329.14a5.526 5.526 0 01-1.736-1.18c-.857-.828-1.631-1.742-2.597-2.458a11.365 11.365 0 00-.689-.471c-.985-.957.13-1.743.388-1.836.27-.098.093-.432-.779-.428-.872.004-1.67.295-2.687.684a3.055 3.055 0 01-.465.137 9.597 9.597 0 00-2.883-.102c-1.885.21-3.39 1.102-4.497 2.623C.082 8.606-.231 10.684.152 12.85c.403 2.284 1.569 4.175 3.36 5.653 1.858 1.533 3.997 2.284 6.438 2.14 1.482-.085 3.133-.284 4.994-1.86.47.234.962.327 1.78.397.63.059 1.236-.03 1.705-.128.735-.156.684-.837.419-.961-2.155-1.004-1.682-.595-2.113-.926 1.096-1.296 2.746-2.642 3.392-7.003.05-.347.007-.565 0-.845-.004-.17.035-.237.23-.256a4.173 4.173 0 001.545-.475c1.396-.763 1.96-2.015 2.093-3.517.02-.23-.004-.467-.247-.588zM11.581 18c-2.089-1.642-3.102-2.183-3.52-2.16-.392.024-.321.471-.235.763.09.288.207.486.371.739.114.167.192.416-.113.603-.673.416-1.842-.14-1.897-.167-1.361-.802-2.5-1.86-3.301-3.307-.774-1.393-1.224-2.887-1.298-4.482-.02-.386.093-.522.477-.592a4.696 4.696 0 011.529-.039c2.132.312 3.946 1.265 5.468 2.774.868.86 1.525 1.887 2.202 2.891.72 1.066 1.494 2.082 2.48 2.914.348.292.625.514.891.677-.802.09-2.14.11-3.054-.614zm1-6.44a.306.306 0 01.415-.287.302.302 0 01.2.288.306.306 0 01-.31.307.303.303 0 01-.304-.308zm3.11 1.596c-.2.081-.399.151-.59.16a1.245 1.245 0 01-.798-.254c-.274-.23-.47-.358-.552-.758a1.73 1.73 0 01.016-.588c.07-.327-.008-.537-.239-.727-.187-.156-.426-.199-.688-.199a.559.559 0 01-.254-.078c-.11-.054-.2-.19-.114-.358.028-.054.16-.186.192-.21.356-.202.767-.136 1.146.016.352.144.618.408 1.001.782.391.451.462.576.685.914.176.265.336.537.445.848.067.195-.019.354-.25.452z"/>
+  </symbol>
+<symbol id="ico-js" viewBox="0 0 24 24">
+    <path fill="currentColor" d="M0 0h24v24H0V0zm22.034 18.276c-.175-1.095-.888-2.015-3.003-2.873-.736-.345-1.554-.585-1.797-1.14-.091-.33-.105-.51-.046-.705.15-.646.915-.84 1.515-.66.39.12.75.42.976.9 1.034-.676 1.034-.676 1.755-1.125-.27-.42-.404-.601-.586-.78-.63-.705-1.469-1.065-2.834-1.034l-.705.089c-.676.165-1.32.525-1.71 1.005-1.14 1.291-.811 3.541.569 4.471 1.365 1.02 3.361 1.244 3.616 2.205.24 1.17-.87 1.545-1.966 1.41-.811-.18-1.26-.586-1.755-1.336l-1.83 1.051c.21.48.45.689.81 1.109 1.74 1.756 6.09 1.666 6.871-1.004.029-.09.24-.705.074-1.65l.046.067zm-8.983-7.245h-2.248c0 1.938-.009 3.864-.009 5.805 0 1.232.063 2.363-.138 2.711-.33.689-1.18.601-1.566.48-.396-.196-.597-.466-.83-.855-.063-.105-.11-.196-.127-.196l-1.825 1.125c.305.63.75 1.172 1.324 1.517.855.51 2.004.675 3.207.405.783-.226 1.458-.691 1.811-1.411.51-.93.402-2.07.397-3.346.012-2.054 0-4.109 0-6.179l.004-.056z"/>
+  </symbol>
+<symbol id="ico-alarm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="12" cy="13" r="8"/>
+    <path d="M12 9v4l2 2"/>
+    <path d="M5 3 2 6"/>
+    <path d="m22 6-3-3"/>
+    <path d="M6.38 18.7 4 21"/>
+    <path d="M17.64 18.67 20 21"/>
+  </symbol>
+<symbol id="ico-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>
+  </symbol>
+<symbol id="ico-inbox" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+    <polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/>
+    <path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>
+  </symbol>
+<symbol id="ico-cpu" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+    <rect width="16" height="16" x="4" y="4" rx="2"/>
+    <rect width="6" height="6" x="9" y="9" rx="1"/>
+    <path d="M15 2v2"/><path d="M15 20v2"/><path d="M2 15h2"/><path d="M2 9h2"/><path d="M20 15h2"/><path d="M20 9h2"/><path d="M9 2v2"/><path d="M9 20v2"/>
+  </symbol>
+<symbol id="ico-wrench" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/>
+  </symbol>
+            <marker id="loop-arr-in" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+              <path d="M 0 1.2 L 9 5 L 0 8.8 z" class="loop-arr-in"/>
+            </marker>
+            <marker id="loop-arr-wake" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+              <path d="M 0 1.2 L 9 5 L 0 8.8 z" class="loop-arr-wake"/>
+            </marker>
+            <marker id="loop-arr-exec" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+              <path d="M 0 1.2 L 9 5 L 0 8.8 z" class="loop-arr-exec"/>
+            </marker>
+            <marker id="loop-arr-tool" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+              <path d="M 0 1.2 L 9 5 L 0 8.8 z" class="loop-arr-tool"/>
+            </marker>
+            <marker id="loop-arr-async" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto">
+              <path d="M 0 1.2 L 9 5 L 0 8.8 z" class="loop-arr-async"/>
+            </marker>
+            <marker id="loop-arr-muted" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+              <path d="M 0 1.2 L 9 5 L 0 8.8 z" class="loop-arr-buf"/>
+            </marker>
+          </defs>
+
+          <!-- Top Legend -->
+          <line x1="976" y1="22" x2="998" y2="22" class="dep-wire"/>
+          <text x="1004" y="26" class="dep-kicker">同步调用</text>
+          <line x1="1070" y1="22" x2="1092" y2="22" class="dep-wire dep-wire-dash loop-async"/>
+          <text x="1098" y="26" class="dep-kicker loop-lbl-async">异步调用</text>
+
+          <!-- Left Plate: Event Sources -->
+          <text x="12" y="26" class="dep-kicker">EVENT SOURCES</text>
+          <rect x="12" y="34" width="158" height="344" rx="14" class="dep-plate"/>
+          <text x="91" y="348" text-anchor="middle" class="loop-sub">统一转为 InboundInput</text>
+
+          <!-- Center Outer Plate: ThreadDO Host Shell (LLM & Tools live outside) -->
+          <use href="#ico-cf" x="236" y="14" width="15" height="15"/>
+          <text x="257" y="26" class="dep-kicker">THREADDO · CLOUDFLARE DURABLE OBJECT</text>
+          <rect x="234" y="34" width="606" height="344" rx="14" class="dep-plate"/>
+
+          <!-- Center Inner Kernel Plate: pi-durable Harness -->
+          <rect x="248" y="170" width="578" height="194" rx="12" class="dep-plate loop-kernel-plate"/>
+          <text x="264" y="354" class="dep-kicker loop-kernel-kicker">PI-DURABLE · 持久化状态机内核（pi_* SQLite）</text>
+
+          <!-- Sync Chain 1 (Blue): Event Sources <-> inbound -->
+          <path class="dep-wire loop-wire loop-in" d="M174 79 H244" marker-start="url(#loop-arr-in)" marker-end="url(#loop-arr-in)"/>
+          <text x="202" y="69" text-anchor="middle" class="dep-edge-lbl loop-lbl-in">INSERT</text>
+          <text x="202" y="95" text-anchor="middle" class="dep-edge-lbl loop-lbl-in">accepted</text>
+
+          <!-- Async: inbound -> alarm() -->
+          <path class="dep-wire dep-wire-dash loop-wire loop-async" d="M396 79 H458" marker-end="url(#loop-arr-async)"/>
+          <text x="429" y="70" text-anchor="middle" class="dep-edge-lbl loop-lbl-async">armPump()</text>
+
+          <!-- Sync Chain 2 (Green): alarm() <-> Harness -->
+          <path class="dep-wire loop-wire loop-wake" d="M552 110 V184" marker-start="url(#loop-arr-wake)" marker-end="url(#loop-arr-wake)"/>
+          <text x="542" y="136" text-anchor="end" class="dep-edge-lbl loop-lbl-wake">root.submit() · resume()</text>
+          <text x="542" y="156" text-anchor="end" class="dep-edge-lbl loop-lbl-wake">Submission</text>
+
+          <!-- Internal SQLite Buffer (Muted): Harness <-> InboxDoc -->
+          <path class="dep-wire loop-wire loop-buf" d="M448 258 H516" marker-start="url(#loop-arr-muted)" marker-end="url(#loop-arr-muted)"/>
+          <text x="482" y="248" text-anchor="middle" class="dep-edge-lbl loop-lbl-buf">忙碌暂存</text>
+          <text x="482" y="274" text-anchor="middle" class="dep-edge-lbl loop-lbl-buf">边界消费</text>
+
+          <!-- LLM Request-Response (Purple): Harness <-> External LLM -->
+          <path class="dep-wire loop-wire loop-exec" d="M814 218 H950" marker-start="url(#loop-arr-exec)" marker-end="url(#loop-arr-exec)"/>
+          <text x="897" y="208" text-anchor="middle" class="dep-edge-lbl loop-lbl-exec">SSE 请求</text>
+          <text x="897" y="234" text-anchor="middle" class="dep-edge-lbl loop-lbl-exec">text / tool_call</text>
+
+          <!-- Synchronous Tool Request-Response (Rose): Harness <-> External Tools -->
+          <path class="dep-wire loop-wire loop-tool" d="M814 302 H950" marker-start="url(#loop-arr-tool)" marker-end="url(#loop-arr-tool)"/>
+          <text x="897" y="292" text-anchor="middle" class="dep-edge-lbl loop-lbl-tool">tool_call</text>
+          <text x="897" y="318" text-anchor="middle" class="dep-edge-lbl loop-lbl-tool">tool_result</text>
+
+          <!-- Async: onWake() & deleteAlarm() -> Hibernate -->
+          <path class="dep-wire dep-wire-dash loop-wire loop-async" d="M606 188 V110" marker-end="url(#loop-arr-async)"/>
+          <text x="616" y="148" text-anchor="start" class="dep-edge-lbl loop-lbl-async">onWake() 续拨闹钟</text>
+
+          <path class="dep-wire dep-wire-dash loop-wire loop-async" d="M632 79 H716" marker-end="url(#loop-arr-async)"/>
+          <text x="676" y="70" text-anchor="middle" class="dep-edge-lbl loop-lbl-async">deleteAlarm()</text>
+
+          <!-- Concurrent Animated Signal Pulses (5 bouncing sync/buffer dots + 3 async dots) -->
+
+          <!-- Left Column Nodes: Event Sources -->
+          <g class="dep-node">
+            <rect class="box" x="21" y="56" width="140" height="42" rx="10"/>
+            <use href="#chat-logo-qq" x="39" y="69" width="16" height="16" style="fill:#38bdf8"/>
+            <text x="61" y="82" class="dep-title">QQ / Web</text>
+          </g>
+
+          <g class="dep-node">
+            <rect class="box" x="21" y="118" width="140" height="42" rx="10"/>
+            <use href="#chat-logo-github" x="29" y="131" width="16" height="16" style="fill:#151514"/>
+            <text x="51" y="144" class="dep-title">GitHub / Mail</text>
+          </g>
+
+          <g class="dep-node">
+            <rect class="box" x="21" y="180" width="140" height="42" rx="10"/>
+            <use href="#ico-alarm" x="36" y="193" width="16" height="16" style="color:#f38020"/>
+            <text x="58" y="206" class="dep-title">ScheduleDO</text>
+          </g>
+
+          <g class="dep-node">
+            <rect class="box" x="21" y="242" width="140" height="42" rx="10"/>
+            <use href="#ico-tunnel" x="30" y="255" width="16" height="16" style="color:#0d7148"/>
+            <text x="52" y="268" class="dep-title">Subagent 汇报</text>
+          </g>
+
+          <!-- ThreadDO Top Row Nodes -->
+          <g class="dep-node">
+            <rect class="box" x="248" y="52" width="148" height="54" rx="10"/>
+            <use href="#ico-db" x="273" y="62" width="14" height="14" style="color:#0284c7"/>
+            <text x="292" y="74" class="dep-title">inbound 队列</text>
+            <text x="322" y="93" text-anchor="middle" class="loop-sub">SQLite 去重 · 写完即返</text>
+          </g>
+
+          <g class="dep-node">
+            <rect class="box" x="462" y="52" width="170" height="54" rx="10"/>
+            <use href="#ico-alarm" x="496" y="62" width="14" height="14" style="color:#b45309"/>
+            <text x="515" y="74" class="dep-title">alarm() 调度</text>
+            <text x="547" y="93" text-anchor="middle" class="loop-sub">dispatch · pump · 65s</text>
+          </g>
+
+          <g class="dep-node is-sleep">
+            <rect class="box" x="720" y="52" width="106" height="54" rx="10"/>
+            <use href="#ico-moon" x="733" y="62" width="14" height="14" style="color:#7d7c73"/>
+            <text x="752" y="74" class="dep-title">Hibernate</text>
+            <text x="773" y="93" text-anchor="middle" class="loop-sub">无闹钟 · 零计费</text>
+          </g>
+
+          <!-- pi-durable Inner Kernel Nodes -->
+          <g class="dep-node">
+            <rect class="box" x="264" y="224" width="180" height="68" rx="10"/>
+            <use href="#ico-inbox" x="315" y="239" width="15" height="15" style="color:#56564f"/>
+            <text x="335" y="251" class="dep-title">InboxDoc</text>
+            <text x="354" y="271" text-anchor="middle" class="loop-sub">steer 插话 / followUp 排队</text>
+          </g>
+
+          <g class="dep-node">
+            <rect class="box" x="520" y="188" width="290" height="144" rx="10"/>
+            <use href="#ico-cpu" x="607" y="229" width="16" height="16" style="color:#0d7148"/>
+            <text x="629" y="242" class="dep-title">pi-durable 状态机</text>
+            <text x="665" y="264" text-anchor="middle" class="loop-sub">Generation · ToolTask</text>
+            <text x="665" y="280" text-anchor="middle" class="loop-sub">pi_* 落库 · 驱逐续跑</text>
+          </g>
+
+          <!-- External Nodes (Outside ThreadDO): LLM & Tools -->
+          <g class="dep-node">
+            <rect class="box" x="954" y="184" width="194" height="68" rx="10"/>
+            <use href="#ico-deepseek" x="998" y="196" width="14" height="14" style="color:#4D6BFE"/>
+            <use href="#ico-gemini" x="1018" y="196" width="14" height="14" style="color:#60a5fa"/>
+            <use href="#ico-openai" x="1038" y="196" width="14" height="14" style="color:#151514"/>
+            <text x="1060" y="208" class="dep-title">LLM</text>
+            <text x="1051" y="233" text-anchor="middle" class="loop-sub">DeepSeek · Gemini · Codex</text>
+          </g>
+
+          <g class="dep-node">
+            <rect class="box" x="954" y="268" width="194" height="68" rx="10"/>
+            <use href="#ico-wrench" x="984" y="280" width="14" height="14" style="color:#db2777"/>
+            <text x="1004" y="292" class="dep-title">Registry &amp; Tools</text>
+            <use href="#ico-js" x="968" y="306" width="12" height="12" style="color:#e5a00d"/>
+            <use href="#ico-container" x="984" y="306" width="12" height="12" style="color:#0d7148"/>
+            <text x="1002" y="316" class="loop-sub">QuickJS · MCP · Sandbox</text>
+          </g>
+        
+  </g>
+</svg>

@@ -4,35 +4,35 @@
 
 ## 通过 Joule 接入
 
-在主人私聊或共享 owner 上下文的管理页会话中，提供服务名称、官方 MCP 地址、认证方式和希望开放的能力。Joule 使用 `mcp_manage` 完成登记、检测工具与启用；该工具不会授予群聊、事件或子 agent 管理服务的权限。
+在主人私聊或共享 owner 上下文的管理台会话中，提供服务名称、官方 MCP 地址、认证方式和希望开放的能力。Joule 使用 `mcp_manage` 完成登记、检测工具与启用；该工具不会授予群聊、事件或子 agent 管理服务的权限。
 
 1. `list` / `get` 查看配置与当前 `revision`。
 2. `put` 登记连接。新服务的 `expectedRevision` 为 `absent`，默认停用；已有服务修改须携带当前版本。
-3. 无认证服务直接检测；Token 服务给出管理页入口，主人在页面填写凭据；OAuth 服务用 `login` 获取现有一次性授权链接。
+3. 无认证服务直接检测；Token 服务给出管理台入口，主人在页面填写凭据；OAuth 服务用 `login` 获取现有一次性授权链接。
 4. 完成凭据填写或登录后，回到对话告知完成。agent 重新 `get`、`probe`，选择发现的工具并 `activate`，随后在当前会话使用。
 5. 后续调用继续使用 `codemode` 下的远端工具、`mcp_refresh_tools` 和 `mcp_resources_*`。管理工具只负责接入配置。
 
 模型工具的参数外层是 `request`，例如 `mcp_manage({request:{action:"list"}})`。服务描述、工具描述和 `readOnlyHint` 都是远端资料；只读清单由主人意图与工具实际用途决定，不能直接信任服务声明。无法确认时不标记为只读。
 
-工具定义兼容 GitHub 的 `x-mcp-header` 元数据；当前 SDK 协议下不需要生成对应 HTTP 参数头，该元数据不会进入模型参数校验，也不会被当作授权。启用时若仍有不支持的定义，agent 与管理 API 会收到 `tools_rejected`、被拒工具名和原因，管理页也会显示明细。失败保留原有配置与凭据，调整工具选择后即可重试。
+工具定义兼容 GitHub 的 `x-mcp-header` 元数据；当前 SDK 协议下不需要生成对应 HTTP 参数头，该元数据不会进入模型参数校验，也不会被当作授权。启用时若仍有不支持的定义，agent 与管理 API 会收到 `tools_rejected`、被拒工具名和原因，管理台也会显示明细。失败保留原有配置与凭据，调整工具选择后即可重试。
 
 当前 OAuth 支持沿用 CIMD + PKCE。要求预注册 OAuth App 或其他授权机制的服务需额外适配，也可使用服务支持的 Token。登录完成不会自动发起新的模型回合；用户返回对话后继续接入。
 
-## 管理页
+## 管理台
 
-“模型与接入 → MCP 服务 → + 接入或管理远程 MCP 服务”可手动完成相同流程。页面只在进入该页时加载服务，不新增后台轮询。
+「模型与接入 → MCP 服务 → + 接入或管理远程 MCP 服务」可手动完成相同流程。页面只在进入该页时加载服务，不新增后台轮询。
 
 - 保存名称、HTTPS 地址及认证方式。
 - Token 选项可填写认证头名称和值；`Authorization` 可直接填 Token，页面补上 `Bearer`。服务要求其他认证头时填写对应名称和完整值。API 支持多个认证头。
 - 凭据保存后自动检测；检测成功后勾选需要的工具，核实只读分类，按需填写允许读取的资源 URI 前缀，再启用。
-- 重新保存已有连接会清除旧凭据、工具选择和检测结果。只换 Token 时使用“保存凭据并检测”。
-- 停用保留配置及凭据；移除删除配置和该服务的 OAuth 登录数据。更换连接或凭据后，已有会话（群聊与普通私聊）授权失效，需在“模型与接入 → MCP 服务”重新确认。
+- 重新保存已有连接会清除旧凭据、工具选择和检测结果。只换 Token 时使用「保存凭据并检测」。
+- 停用保留配置及凭据；移除删除配置和该服务的 OAuth 登录数据。更换连接或凭据后，已有会话（群聊与普通私聊）授权失效，需在「模型与接入 → MCP 服务」重新确认。
 
 Token 不通过聊天或模型工具参数接收，不回显。凭据使用现有 `OAUTH_STORE_KEY` 加密保存在 Registry；不要更换这把密钥。变更审计复用 owner 会话的 `mcp_management` 事件，只包含服务 ID、操作和来源，不含凭据。
 
 ## API 与存储
 
-以下接口沿用管理页的 `ADMIN_TOKEN` Bearer 校验：
+以下接口沿用管理台的 `ADMIN_TOKEN` Bearer 或会话票据校验：
 
 | 接口 | 用途 |
 |---|---|
@@ -40,7 +40,7 @@ Token 不通过聊天或模型工具参数接收，不回显。凭据使用现�
 | `POST /admin/mcp/manage` | 传入 `action` 和对应参数，执行与 agent 相同的管理流程 |
 | `PUT /admin/mcp/servers/:id/credentials` | 传入 `expectedRevision` 和 `headers`，加密保存认证头 |
 
-服务存储复用 RegistryDO。首次启动将 `workers/mcp.json` 导入；公开默认模板的服务目录为空，由管理页或 agent 完成接入。升级已有实例保留 Registry 中的 Notion OAuth 凭据、Workshop secret 引用及工具策略。此后以 Registry 数据为准；部署、DO 重启和静态配置变更不会覆盖运行时修改，也不会重新添加已移除的服务。原文件仍提供初始数据和全局 MCP 限额。
+服务存储复用 RegistryDO。首次启动将 `workers/mcp.json` 导入；公开默认模板的服务目录为空，由管理台或 agent 完成接入。升级已有实例保留 Registry 中的 Notion OAuth 凭据、Workshop secret 引用及工具策略。此后以 Registry 数据为准；部署、DO 重启和静态配置变更不会覆盖运行时修改，也不会重新添加已移除的服务。原文件仍提供初始数据和全局 MCP 限额。
 
 接纳新输入时同步配置；agent 启用服务后立即刷新目录。调用前核对当前配置，停用、删除或更换服务后，旧会话及已派发子任务不能继续使用旧连接执行新的调用。已经发出的远端操作无法通过停用撤回。无需新增 DO 类型、容器、Cloudflare API 权限或定时任务。
 
@@ -52,11 +52,11 @@ Token 不通过聊天或模型工具参数接收，不回显。凭据使用现�
 
 Cloudflare 容器提供会话私有的编码工作区。临时 Windows Sandbox 单独登记为提供 `env_*` 的宿主机服务。[WSB 配置](WINDOWS-MCP.md)
 
-Windows runner 的固定 env_* 工具使用环境级授权：管理页「模型与接入 → MCP 服务」会话授权中的 environments 是 envId 清单（同时适用于群聊与普通私聊），留空即不开放；environmentApproval（与普通工具的 toolApproval 一样）默认为 none（授权范围内直接执行，免重复确认），可明确设为 required 要求每次审批。两字段沿用现有 PUT /admin/mcp/access 和 mcp_access JSON 存储，不新增服务。固定工具名及宿主元数据协议见 [Windows MCP](WINDOWS-MCP.md)。这些名称由平台按环境协议识别；其他普通 MCP 工具在授权范围内同样默认免重复确认，可按需切换为 required（外部 agent / event 回合仍强制审批）。
+Windows runner 的固定 `env_*` 工具使用环境级授权：在管理台「模型与接入 → MCP 服务」会话授权中填写 `environments` 作为 `envId` 清单（适用于群聊与普通私聊），留空则不开放。`environmentApproval` 与普通工具的 `toolApproval` 相同，默认为 `none`（授权范围内直接执行，免重复确认），也可显式设为 `required` 要求每次审批；两字段沿用原有 `PUT /admin/mcp/access` 与 `mcp_access` JSON 存储，不新增服务。固定工具名与宿主元数据协议见 [Windows MCP](WINDOWS-MCP.md)；其他普通 MCP 工具在授权范围内同样默认免重复确认，外部 `agent` 或 `event` 回合仍强制审批。
 
 ## 不开放入站端口的节点：反向 WebSocket
 
-在管理页选择「反向 WebSocket」，或通过 `put` 提交 `server: {"id":"phone","transport":"reverse-websocket"}`。不用提供公网 MCP 地址，也不创建 Cloudflare Tunnel。在管理页为此实例设置独立的 `Authorization` Bearer 凭据（由密码管理器生成至少 32 个随机 URL-safe 字符）；绝不要使用管理员 Token 或在聊天中传递凭据。
+在管理台选择「反向 WebSocket」，或通过 `put` 提交 `server: {"id":"phone","transport":"reverse-websocket"}`。不用提供公网 MCP 地址，也不创建 Cloudflare Tunnel。在管理台为此实例设置独立的 `Authorization` Bearer 凭据（由密码管理器生成至少 32 个随机 URL-safe 字符）；绝不要使用管理员 Token 或在聊天中传递凭据。
 
 节点使用支持自定义请求头的 WebSocket 客户端，主动连接 `wss://<Joule 主机>/mcp/reverse/phone`，握手携带 `Authorization: Bearer <专用凭据>`。HTTP 101 表示注册成功；401 表示未获授权。只接受请求头，不支持 URL 参数或普通浏览器页面的原生 WebSocket 构造器。连接后执行原有的 `probe → activate` 并选择允许工具；节点不能自行启用工具或授予会话权限。
 
@@ -69,4 +69,4 @@ Windows runner 的固定 env_* 工具使用环境级授权：管理页「模型�
 
 可参考 `workers/test/mcp-reverse.test.ts` 中用标准 SDK Server 处理会话的可运行例子。
 
-**独立节点试用**：仓库自带仅返回固定问候的 Node 示例，无 shell 或文件权限。安装仓库依赖后，在节点环境安全注入 `REVERSE_MCP_URL`（完整 wss 注册地址）和 `REVERSE_MCP_TOKEN`（不含 Bearer 前缀，不要写进版本库或命令历史），运行 `node runner/scripts/reverse-mcp-example.ts`。保持进程开启，在管理页检测并启用 `hello`。断线后可重新启动示例；示例不自动重试。
+**独立节点试用**：仓库自带仅返回固定问候的 Node 示例，无 shell 或文件权限。安装仓库依赖后，在节点环境安全注入 `REVERSE_MCP_URL`（完整 wss 注册地址）和 `REVERSE_MCP_TOKEN`（不含 Bearer 前缀，不要写进版本库或命令历史），运行 `node runner/scripts/reverse-mcp-example.ts`。保持进程开启，在管理台检测并启用 `hello`。断线后可重新启动示例；示例不自动重试。

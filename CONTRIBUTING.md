@@ -21,12 +21,13 @@ npm run check
 
 #### DO 后台任务与跨用例竞态规避
 
-`cloudflare:test` 的 `reset()` 底层调用 `deleteAllDurableObjects()`，仅重置当前仍在 `ActorNamespace` 中活跃的 DO；一方面，若在 `reset()` 之前调用 `abortAllDurableObjects()`，会把 DO 从活跃映射移除导致存储未被清空、把脏数据漏给下一用例，还可能让遗留后台 Promise 抛出未捕获的 `Application called abortAllDurableObjects()` 异常；另一方面，若 DO 在用例内因 `ctx.waitUntil()`（如模型记账、20ms `pi-telemetry` 批量上报）提前被驱逐或测试 `afterEach` 先调用 `vi.restoreAllMocks()`，遗留后台任务还会打到真实网络、还原真实 provider，甚至使已驱逐 DO 的持久状态污染同文件后续用例（如在相同消息 ID 上返回 `{ deduped: true }`）。因此：
-1. `workers` 池统一由 [workers/test/setup-workers.ts](workers/test/setup-workers.ts) 在每用例结束后通过 `listDurableObjectIds()` 兜底清理已驱逐 DO 的残留存储/alarm，并按 `reset() -> vi.restoreAllMocks()` 兜底收尾；
-2. 任何测试文件自定义 `afterEach` 必须严格按「关闭客户端 WebSocket/句柄 -> `await reset()` ->（如确需显式中止活跃 DO 则再调用 `await abortAllDurableObjects()`）-> `vi.restoreAllMocks()`（如使用）」顺序执行，禁止在 `reset()` 前调用 `abortAllDurableObjects()` 或先还原 mock；
-3. 业务代码中 DO 内延迟异步工作（如遥测聚合、日志/回执同步）必须挂载 `ctx.waitUntil()` 并控制队列/重试有界，避免无界定时 loop 在运行期与测试清理期长期悬停 DO。
+`cloudflare:test` 的 `reset()` 底层调用 `deleteAllDurableObjects()`，仅重置仍在 `ActorNamespace` 中活跃的 DO。若在 `reset()` 前调用 `abortAllDurableObjects()`，会把 DO 从活跃映射移除导致存储未清空、脏数据漏给下一用例，并可能引发未捕获的 `Application called abortAllDurableObjects()` 异常；若因 `ctx.waitUntil()`（如模型记账、20ms `pi-telemetry` 上报）提前驱逐 DO 或提前执行 `vi.restoreAllMocks()`，遗留后台任务还会打到真实网络并污染后续用例。因此所有测试遵循以下约定：
 
-`npm run test:ci` 自动执行测试卫生门禁（禁止过程命名文件、禁止 >12s 超时、纯逻辑必须分流至 `NODE_TESTS`、`workers` 池文件数上限 36，以及 `afterEach` 清理顺序校验），CI 还会输出 Vitest 耗时摘要并校验耗时预算红线；仅修改 `docs/` 或根目录 5 个说明文档（`README.md`、`AGENTS.md`、`CLAUDE.md`、`CONTRIBUTING.md`、`SECURITY.md`）时跳过 `workers` 检查与 Worker 部署（`deploy-workers`），但合并 `main` 后仍会运行 `deploy-vps` 核对 Cua 反向桥（修改 `workers/README.md` 会触发完整检查）。合并 main 后的代码发布仍须通过该提交的完整检查。
+1. `workers` 池统一由 [workers/test/setup-workers.ts](workers/test/setup-workers.ts) 在每用例结束后通过 `listDurableObjectIds()` 兜底清理已驱逐 DO 的残留存储和 alarm，并依次执行 `reset()` 与 `vi.restoreAllMocks()`。
+2. 任何测试文件自定义 `afterEach` 必须严格按顺序执行：先关闭客户端 WebSocket 与句柄，再 `await reset()`，如确需显式中止活跃 DO 再调用 `await abortAllDurableObjects()`，最后按需 `vi.restoreAllMocks()`；禁止在 `reset()` 前调用 `abortAllDurableObjects()` 或先还原 mock。
+3. 业务代码中 DO 内延迟异步工作（如遥测聚合、日志与回执同步）必须挂载 `ctx.waitUntil()` 并控制队列与重试有界，避免无界定时循环长期悬停 DO。
+
+`npm run test:ci` 自动执行测试卫生门禁，包括：禁止过程命名文件、禁止超过 12 秒超时、纯逻辑分流至 `NODE_TESTS`、`workers` 池 36 文件上限，以及 `afterEach` 清理顺序校验；CI 还会输出 Vitest 耗时摘要并校验耗时预算。仅修改 `docs/` 或根目录 5 个说明文档（`README.md`、`AGENTS.md`、`CLAUDE.md`、`CONTRIBUTING.md`、`SECURITY.md`）时跳过 `workers` 检查与 `deploy-workers`，但合并 `main` 后仍会运行 `deploy-vps` 核对 Cua 反向桥（修改 `workers/README.md` 会触发完整检查）。合并 main 后的代码发布仍须通过该提交的完整检查。
 
 ## 测试取舍
 

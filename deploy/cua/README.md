@@ -1,12 +1,12 @@
 # Cua 设备目录与执行部署
 
-这套模板让 cs-agent 通过反向桥读取已登记设备及其 Driver 工具清单，并按设备开放通用 Shell、后台长任务（Linux/macOS）、文本写文件与完整 Driver 桌面操作。启用后，主人及获分配该设备的会话和获授权子任务均可在授权范围内直接执行这些操作。控制机需有 Linux、支持 `LoadCredential` 的 systemd、Caddy 2 和 Node.js 24。上游 `cua-sdk-v0.31.0` 对应的 CLI 与 daemon 为 0.31.0，同一提交的 `cua-relay` 和设备端 `cua-spacesd` 为 0.17.2。示例域名和机器 ID 需按本次接入填写。[Cua 固定版本](https://github.com/trycua/cua/tree/78fe31378569aab57ddb5131a08fc90fc3c6fbb9) [spacesd 版本](https://github.com/trycua/cua/blob/78fe31378569aab57ddb5131a08fc90fc3c6fbb9/libs/cua-spacesd/VERSION)
+这套模板让 Joule 通过反向桥读取已登记设备及其 Driver 工具清单，并按设备开放通用 Shell、后台长任务（Linux/macOS）、文本写文件与完整 Driver 桌面操作。启用后，主人及获分配该设备的会话和获授权子任务均可在授权范围内直接执行这些操作。控制机需有 Linux、支持 `LoadCredential` 的 systemd、Caddy 2 和 Node.js 24。上游 `cua-sdk-v0.31.0` 对应的 CLI 与 daemon 为 0.31.0，同一提交的 `cua-relay` 和设备端 `cua-spacesd` 为 0.17.2。示例域名和机器 ID 需按本次接入填写。[Cua 固定版本](https://github.com/trycua/cua/tree/78fe31378569aab57ddb5131a08fc90fc3c6fbb9) [spacesd 版本](https://github.com/trycua/cua/blob/78fe31378569aab57ddb5131a08fc90fc3c6fbb9/libs/cua-spacesd/VERSION)
 
 ## 规划设备身份
 
 每台设备分配一个长期保留的 machine-id、一个私有 Relay 实例和一个目录端口。公网仅有一个 TLS 域名。Caddy 按精确的 join 路径和机器头选择 Relay，Relay 用本机专属的注册令牌验证 Bearer。默认每个私有目录端口仅放行该机器的 `SystemService/GetCapabilities`、`DriverService/ListTools` 两条 gRPC 请求。
 
-| 设备示例 | 公网 join 使用的 machine-id | 原生 Relay 回环端口 | 目录回环端口 | cs-agent 授权使用的 Space ID |
+| 设备示例 | 公网 join 使用的 machine-id | 原生 Relay 回环端口 | 目录回环端口 | Joule 授权使用的 Space ID |
 | --- | --- | --- | --- | --- |
 | 工作用 Mac | `computer-alpha` | 18181 | 18281 | `direct:127.0.0.1:18281` |
 | Windows VM | `computer-bravo` | 18182 | 18282 | `direct:127.0.0.1:18282` |
@@ -21,15 +21,15 @@ Linux amd64 可从 [Relay 构建工作流](../../.github/workflows/build-cua-rel
 2. 将本目录的四个 `.service` 文件安装到 `/etc/systemd/system/` 并运行 `systemctl daemon-reload`。在 `/etc/cs-agent/cua/` 建立 `relays/` 和 `spaces/`，目录仅准 root 访问。以下凭据文件均由 root 持有，权限为 `0600`。
 3. 每台设备准备两个独立、随机的秘密。*注册令牌*只给该设备和它的 Relay，放入 `relays/18181.token` 或 `relays/18182.token`，每个文件恰好一行。*设备令牌*供设备验证目录请求，稍后写入对应的 `spaces/<目录端口>.env`。可使用密码管理器分发。令牌应直接写入受保护的文件，避免终端输出和命令行参数。
 4. 按表填写 [Caddyfile](Caddyfile)。域名应直接解析到控制机，公网只开放 443/TCP。若与其他站点共用 Caddy，按下节核对完整配置与监听端口。运行 `systemctl enable --now cua-relay@18181 cua-relay@18182 cua-directory`。
-5. 在 cs-agent「模型与接入 → Cua 设备」输入 VPS 桥令牌，点「启用 Cua」。首次可用密码管理器生成 64 个随机十六进制字符。管理台会登记 `cua`、保存加密凭据并显示该桥的 WSS 地址。此时可关闭页面，启用请求已经保存。
-6. 在 VPS 把页面上的 WSS 地址和同一枚令牌写入 `/etc/cs-agent/cua/bridge.env`，格式如下，再运行 `systemctl enable --now cua-directory-bridge`。桥连接后 cs-agent 自动检测并启用下表的执行工具以及 `list_spaces`、`list_tools`。首次握手失败会在重连时或五分钟内重试。需要自选工具或只读限制的管理员可使用原有的「接入或管理远程 MCP 服务」手工配置。
+5. 在 Joule 管理台「模型与接入 → Cua 设备」输入 VPS 桥令牌，点「启用 Cua」。首次可用密码管理器生成 64 个随机十六进制字符。管理台会登记 `cua`、保存加密凭据并显示该桥的 WSS 地址。此时可关闭页面，启用请求已经保存。
+6. 在 VPS 把页面上的 WSS 地址和同一枚令牌写入 `/etc/cs-agent/cua/bridge.env`，格式如下，再运行 `systemctl enable --now cua-directory-bridge`。桥连接后 Joule 自动检测并启用下表的执行工具以及 `list_spaces`、`list_tools`。首次握手失败会在重连时或五分钟内重试。需要自选工具或只读限制的管理员可使用「+ 接入或管理远程 MCP 服务」手工配置。
 
 ```ini
 REVERSE_MCP_URL=wss://agent.example.org/mcp/reverse/cua
 REVERSE_MCP_TOKEN=<管理员生成并在服务凭据中保存的令牌>
 ```
 
-目录 daemon 和登记命令均设置 `CUA_CREDENTIAL_STORE=file`，服务账号将凭据保存在专用的 `0700` 状态目录 `/var/lib/cs-agent-cua` 中。原生 MCP 仅监听 Unix socket。daemon 和各 Relay unit 的 systemd IP 策略只允许回环网络。桥会出站连接上面指定的 cs-agent WSS 地址。
+目录 daemon 和登记命令均设置 `CUA_CREDENTIAL_STORE=file`，服务账号将凭据保存在专用的 `0700` 状态目录 `/var/lib/cs-agent-cua` 中。原生 MCP 仅监听 Unix socket。daemon 和各 Relay unit 的 systemd IP 策略只允许回环网络。桥会出站连接上面指定的 Joule WSS 地址。
 
 ### 通过 GitHub Actions 发布反向桥
 
@@ -93,7 +93,7 @@ tls {
 
 VPS 首次启用管理台配对后，管理员只需在「模型与接入 → Cua 设备」点「+ 添加桌面设备」，在待接入卡片选择 macOS 或 Windows x64 并把生成的命令私下交给设备用户（也可在主人私聊或管理台主人会话调用 `cua_pair_device` 工具生成一次性命令与二维码）。用户在 Mac 终端或 Windows PowerShell 运行命令，保持窗口打开，管理员刷新设备列表即可按主机名分配会话。命令仅下载固定版本的原生客户端并核对 SHA-256，使用当前用户身份运行。Windows 使用组织允许的 PowerShell 脚本执行策略。
 
-配对码由 cs-agent 签发，十分钟内可在一台设备上兑换。VPS 在兑换时创建该设备专属的两枚随机凭据。设备通过 HTTPS 领取凭据，之后始终使用原生 `cua-spacesd join` 连接 Relay。重复执行同一命令可以恢复传输失败的领取。连接成功后可用终端给出的本机命令重连，配对码到期也不影响重连。Mac 的本地文件位于 `~/Library/Application Support/joule/cua/`，Windows 文件位于 `%LOCALAPPDATA%\joule\cua\`（旧版 `cs-agent/cua/` 目录会在运行时自动迁移）。
+配对码由 Joule 签发，十分钟内可在一台设备上兑换。VPS 在兑换时创建该设备专属的两枚随机凭据。设备通过 HTTPS 领取凭据，之后始终使用原生 `cua-spacesd join` 连接 Relay。重复执行同一命令可以恢复传输失败的领取。连接成功后可用终端给出的本机命令重连，配对码到期也不影响重连。Mac 的本地文件位于 `~/Library/Application Support/joule/cua/`，Windows 文件位于 `%LOCALAPPDATA%\joule\cua\`（旧版 `cs-agent/cua/` 目录会在运行时自动迁移）。
 
 ### 首次配置 VPS 配对入口
 
@@ -131,7 +131,7 @@ MACHINE_ID=computer-alpha
 CUA_ENV_TOKEN=<设备专属令牌>
 ```
 
-运行 `systemctl start cua-directory-register@18281`，仅在设备已加入且能力握手成功后登记该条目。Cua 默认采用 `GetCapabilities.hostname` 作为设备卡名称。旧版曾显式指定名称时，安装新版 register unit、运行 `systemctl daemon-reload`，然后对仍在线的设备重新执行同一个 register 服务即可刷新名称。Space ID 和配对凭据保持有效。第二台设备使用另一份文件和端口。到 cs-agent「模型与接入 → Cua 设备」，点「刷新设备与分配」，核对设备名与完整 Space ID，在目标设备卡片内勾选授权的群聊或私聊并点击「保存授权」。会话可列出已分配设备并查看其 Driver 工具清单。列表中的状态反映 Cua 最近的握手结果。管理台可另设显示名（支持中文），清除显示名后恢复设备默认名称。模型按完整 Space ID 调用设备。
+运行 `systemctl start cua-directory-register@18281`，仅在设备已加入且能力握手成功后登记该条目。Cua 默认采用 `GetCapabilities.hostname` 作为设备卡名称。旧版曾显式指定名称时，安装新版 register unit、运行 `systemctl daemon-reload`，然后对仍在线的设备重新执行同一个 register 服务即可刷新名称。Space ID 和配对凭据保持有效。第二台设备使用另一份文件和端口。到 Joule 管理台「模型与接入 → Cua 设备」，点「刷新设备与分配」，核对设备名与完整 Space ID，在目标设备卡片内勾选授权的群聊或私聊并点击「保存授权」。会话可列出已分配设备并查看其 Driver 工具清单。列表中的状态反映 Cua 最近的握手结果。管理台可另设显示名（支持中文），清除显示名后恢复设备默认名称。模型按完整 Space ID 调用设备。
 
 ## 为设备启用执行能力（Shell、后台任务、写文件与完整桌面）
 
@@ -161,7 +161,13 @@ http://127.0.0.1:18281 {
 
 在开放设备 Shell、文件与桌面操作时，请务必将控制机目录 daemon 的 Unix socket 和供应凭据保留在专用服务账号下。拥有这些凭据的操作系统账号可以直接使用 Cua 管理资源。
 
-本部署继续将 Space 的创建和销毁留在控制端人工管理（反向桥与 Worker 均拒绝 `create_space`、`delete_space` 等生命周期工具），原因如下：Cua 0.31.0 用 `local:<名称>` 标识本机实例，同名重建后 ID 可以复用；原生 MCP 的 `delete_space` 只接收 `space`，会递归删除子 Space。即便 cs-agent 记下本会话创建过哪个 ID，稍后删除也可能命中同名的新实例或其他会话的子 Space。此外本机 `create_space.timeout` 仅限制等待就绪的时长，设置到期删除需要额外一步，若控制机在两步之间中断，实例可能持续运行。[本机 Space ID](https://github.com/trycua/cua/blob/78fe31378569aab57ddb5131a08fc90fc3c6fbb9/libs/cua/crates/cua-spaces/src/id.rs#L70-L90) [原生 MCP 删除参数](https://github.com/trycua/cua/blob/78fe31378569aab57ddb5131a08fc90fc3c6fbb9/libs/cua/crates/cua-spaces/src/mcp/tools.rs#L363-L366) [子树删除逻辑](https://github.com/trycua/cua/blob/78fe31378569aab57ddb5131a08fc90fc3c6fbb9/libs/cua/crates/cua-spaces/src/tree.rs#L235-L275) [本机创建参数](https://github.com/trycua/cua/blob/78fe31378569aab57ddb5131a08fc90fc3c6fbb9/libs/cua/crates/cua-spaces/src/spaces.rs#L3318-L3347) [设置 Space 到期时间](https://github.com/trycua/cua/blob/78fe31378569aab57ddb5131a08fc90fc3c6fbb9/libs/cua/crates/cua-spaces/src/lifetimes.rs#L115-L157)
+本部署将 Space 的创建与销毁保留在控制端人工管理，反向桥与 Worker 均拒绝 `create_space`、`delete_space` 等生命周期工具：
+
+1. Cua 0.31.0 使用 `local:<名称>` 标识本机实例，同名重建后 ID 会被复用，而原生 MCP 的 `delete_space` 只接收 `space` 参数。
+2. `delete_space` 会递归删除子 Space；即使 Joule 记录了本次会话创建的 ID，后续删除仍可能误删同名新实例或其他会话的子 Space。
+3. 本机 `create_space.timeout` 仅限制等待就绪的时长，设置到期时间需要额外一步；若控制机在两步之间中断，实例会持续滞留运行。
+
+参考源码：[本机 Space ID](https://github.com/trycua/cua/blob/78fe31378569aab57ddb5131a08fc90fc3c6fbb9/libs/cua/crates/cua-spaces/src/id.rs#L70-L90)、[原生 MCP 删除参数](https://github.com/trycua/cua/blob/78fe31378569aab57ddb5131a08fc90fc3c6fbb9/libs/cua/crates/cua-spaces/src/mcp/tools.rs#L363-L366)、[子树删除逻辑](https://github.com/trycua/cua/blob/78fe31378569aab57ddb5131a08fc90fc3c6fbb9/libs/cua/crates/cua-spaces/src/tree.rs#L235-L275)、[本机创建参数](https://github.com/trycua/cua/blob/78fe31378569aab57ddb5131a08fc90fc3c6fbb9/libs/cua/crates/cua-spaces/src/spaces.rs#L3318-L3347)、[设置 Space 到期时间](https://github.com/trycua/cua/blob/78fe31378569aab57ddb5131a08fc90fc3c6fbb9/libs/cua/crates/cua-spaces/src/lifetimes.rs#L115-L157)。
 
 ## 撤销与轮换
 

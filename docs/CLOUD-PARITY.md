@@ -7,13 +7,16 @@
 | 项目 | 默认限制 |
 | --- | --- |
 | 容器 | `lite`；按需启动，空闲 3 分钟后停止，不设每日时长、单次寿命或全局并发配额 |
-| 沙箱工作台与对象 | `/scratch` 临时工作台 48 小时 TTL，非缓存上限 32 MiB / 5,000 文件、保留 1 份 `DirectoryBackup` 压缩备份；`/out` 单次最多 10 文件 / 20 MiB 自动导出 7 天 `r2://.tmp/...`；`r2://` 持久对象单文件 10 MiB；Skill 加密状态（`/opt/skill-state`）限 50 MiB / 单文件 10 MiB / 20,000 项、保留最近 3 版 |
+| 沙箱工作台 `/scratch` | 48 小时 TTL；非缓存上限 32 MiB / 5,000 文件；保留 1 份 `DirectoryBackup` 压缩备份 |
+| 沙箱自动导出 `/out` | 单次最多 10 文件 / 20 MiB；命令退出后自动导出至 7 天 `r2://.tmp/...` |
+| 持久对象 `r2://` | 单文件上限 10 MiB，与容器工作台分离长期保存 |
+| Skill 加密状态 | `/opt/skill-state` 上限 50 MiB / 单文件 10 MiB / 20,000 项，保留最近 3 版密文 |
 | 子任务 | 不设固定并发、默认期限或模型调用次数；显式设置 `timeoutMs` 才按截止时间取消 |
 | Worker CPU | 每次调用 30 秒活跃 CPU（网络等待不计入） |
 | 发送账本 | 最多 5,000 条（待发 `queued + sending` 上限 200）；正文保留 30 天（单条 4,000 字、10 附件），紧凑回执 90 天 |
 | 通用告警 | 最多 500 条（单条 1,000 字）；列表最多 200，Cron 待通知最多 10 |
 | 请求明细 | 7 天 / 128 MiB（工具追踪上限 50,000 条）；请求元数据 30 天 / 最多 20,000 条 |
-| 后台任务 | 复用既有 5 分钟与每日 UTC 19:30 维护计划；管理面板按需加载，不增加后台轮询 |
+| 后台任务 | 复用既有 5 分钟与每日 UTC 19:30 维护计划；管理台按需加载，不增加后台轮询 |
 
 工作区只读 `r2://` 访问不唤醒容器；账本、告警、工作区 GC 均按有界批次执行，不扫描整个 R2 桶。价格与规格参考 [Cloudflare Containers](https://developers.cloudflare.com/containers/platform/limits/)、[R2](https://developers.cloudflare.com/r2/pricing/) 与 [Workers](https://developers.cloudflare.com/workers/platform/pricing/)。
 
@@ -38,7 +41,7 @@ BridgeDO 是 QQ 唯一发送事实源，RegistryDO 保存授权、人设、技�
 - **授权**：Registry 提供 `grantsList`、`grantPut(input, actor)`、`grantRevoke(input, actor)`、`canAccess({ user, cap, scope, target? })`，写授权再次与 `QQ_OWNER` 校验。`caps` 为 `send` / `schedule` / `workspace`；`scopes` 省略表示所有来源，空数组表示无来源；`send` 必须命中 `targets`。撤权立即生效。`createAccessExtension` 仅在 owner 私聊或鉴权 owner 网页开放 `qq_chats` / `auth_*` / `edge_*` 工具，子 agent 不继承。
 - **定时撤权**：`ScheduleDO` 的列表与管理写入均核验有效 `schedule` grant（普通授权用户只能管理自己创建的同会话任务）；后台触发前复验 `created_by`，失效即暂停并标 `authorization_revoked`。
 - **人设与技能 CAS**：`persona` / `setPersona` 与 memory profile 独立；`skillRevision` / `skillPublish(input, expected | "absent")` 原子 CAS，所有变更递增独立修订防 ABA。
-- **运维配置与告警**：`opsSettings` / `putOpsSettings` 独立 CAS，管理发送限速（默认每会话 6/分、60/时、全局 30/分、熔断 60/10 分）、告警节流（同类 10 分钟、owner 私聊 30 分钟）及各线程保留期/整理开关。`Thread` 回合结算调用 `recordTurn`；网页来源告警仅在面板展示。5 分钟 Cron 驱动 `Bridge.tick()` 与 `Registry.opsTick()`。
+- **运维配置与告警**：`opsSettings` / `putOpsSettings` 独立 CAS，管理发送限速（默认每会话 6/分、60/时、全局 30/分、熔断 60/10 分）、告警节流（同类 10 分钟、owner 私聊 30 分钟）及各线程保留期/整理开关。`Thread` 回合结算调用 `recordTurn`；网页来源告警仅在管理台展示。5 分钟 Cron 驱动 `Bridge.tick()` 与 `Registry.opsTick()`。
 
 ## 3. 私有媒体、持久工作区与 Code Mode 文件环境
 
@@ -79,7 +82,7 @@ BridgeDO 是 QQ 唯一发送事实源，RegistryDO 保存授权、人设、技�
 - **只读 Skill 物化与可选依赖**：`/opt/skill` 以 `root:root` 只读物化 `SKILL.md` 及技能全部附件；若附件包含 `package.json` + `package-lock.json`，容器冷启动时联网运行 `npm ci --no-audit --no-fund --ignore-scripts --omit=dev --maxsockets=4`（超时 90 秒，结果经 R2 `dir-cache` 跨冷启动缓存）将依赖安装到只读 `/opt/skill-deps`，并通过 `/opt/skill/node_modules` 符号链接与 `NODE_PATH` 同时暴露给 ESM 与 CJS 脚本（不计入状态快照）。
 - **状态隔离与产物出口**：`/opt/skill-state`（同时暴露为 `SKILL_STATE_DIR`、`HOME=/opt/skill-state/home`、`XDG_CONFIG_HOME=/opt/skill-state/.config`、`XDG_DATA_HOME=/opt/skill-state/.local/share`）保存 CLI/SDK/脚本落盘的登录态；`/opt/skill-out`（`SKILL_OUT_DIR`）作为单次运行产物出口，运行结束后校验无软链接并按最多 5 个文件、总计 8 MiB 写入调用方 `r2://.tmp/...` 后清空。
 - **自动加密写回与并发保护**：同一个 Skill 的所有操作（含 `skill_bash`、查看、导入与清空）经串行队列执行（在途总上限 4 个，超限返回 `skill_busy`），避免并发刷新一次性 `refresh_token`。进程正常退出即对 `/opt/skill-state` 做快照，使用 `TokenVault`（`AES-GCM` + AAD 绑定）串行加密写入 R2（保留最近 3 个历史版本并自动清理被淘汰版本不再引用的孤儿密文 blob）；超时或容器异常直接回滚并销毁容器，不提交半截状态。删除 Skill 时同步清理加密登录态。
-- **信任边界与授权管理**：主人交互回合可在 Code Mode `skills` 命名空间使用 `skill_bash`（在技能专属状态沙箱完成登录或执行）、`skill_state_import`（从 `/scratch/...` 或 `r2://...` 直拷文件）、`skill_state_list`、`skill_state_clear` 与 `skill_grant({ skill, group, enabled })`（`group` 参数接受 `group:<id>` 或 `private:<id>`）；亦可在管理台「会话与记忆 → 技能目录 → Skill 登录态与会话授权」按 Skill 授权或撤销指定群聊与普通私聊。已授权会话及子任务（按授予 `revision` 与实时授权校验，撤权后重授不复活旧子任务）可执行 `skill_list` 与 `skill_bash`；`outputs[].path`（`r2://.tmp/...`）在未开启 `coding` 的会话中也可直接传给 `send_file({ path })` 发送。注意：被授权会话在 `skill_bash` 中可直接访问该技能的 `/opt/skill-state`，因此**仅向完全信任的群或私聊授予共享状态权限**。
+- **信任边界与授权管理**：主人交互回合可在 Code Mode `skills` 命名空间调用 `skill_bash`、`skill_state_import`（从 `/scratch/...` 或 `r2://...` 拷贝）、`skill_state_list`、`skill_state_clear` 与 `skill_grant({ skill, group, enabled })`，其中 `group` 接受 `group:<id>` 或 `private:<id>`。管理员也可在管理台「会话与记忆 → 技能目录 → Skill 登录态与会话授权」按技能授权或撤销群聊与普通私聊。已授权会话及子任务（按授予 `revision` 与实时授权校验，撤权后重授不复活旧子任务）可执行 `skill_list` 与 `skill_bash`；`outputs[].path`（`r2://.tmp/...`）在未开启 `coding` 的会话中也可直接传给 `send_file({ path })` 发送。注意：被授权会话在 `skill_bash` 中可直接访问该技能的 `/opt/skill-state`，因此**仅向完全信任的群或私聊授予共享状态权限**。
 
 ## 4. MCP、子 agent 能力委派与群审批契约
 
@@ -88,7 +91,7 @@ BridgeDO 是 QQ 唯一发送事实源，RegistryDO 保存授权、人设、技�
 - 主线程复用 `ThreadMcp` 连接、目录缓存与队列；子 agent 只保存派出时的有界目录快照（`catalogJson`），所有 MCP 调用经父线程 `SubagentCapabilityHost`（`workers/src/mcp/delegated.ts`）代理并重核父 scope、当前 `generation`、取消状态与当前授权。目录快照只能缩小权限，不能扩大。
 - 派出参数支持可选 `mcpTools: [{ server, tools }]` 收窄原始工具名，可选 `sandboxId`（来自 `sandbox_list` / `sandbox_create`，省略继承父默认工作区；同一 ID 共享 `/scratch` 与 `r2://`）。子 agent 没有发送、鉴权、技能发布、记忆写入或继续派出子 agent 的工具。
 - 宿主在 `tools/call` 的 `params._meta["joule/caller"]` 注入不可伪造的调用 scope（以及 Windows MCP 的授权环境范围 `environments`），模型工具参数不能覆盖。
-- 自托管 Cua 通过 `list_spaces` 和 `list_tools`（`service=driver`）展示获准设备及其 Driver 工具契约。主人通过管理台按设备分配会话，子任务只可查看派出时清单与当前分配的交集。已启用的 `space_bash`、`space_job`（仅限 Linux/macOS；Windows 不支持）、`space_write` 与完整 `call_tool(service=driver)` 按只读/写分类执行：目录与只读工具免批直通，`call_tool` 与 `space_job` 支持管理台可选收紧为只读模式；桌面 Cua 写操作经宿主持久防重放回执保护、无需人工审批弹窗，非主人会话调用 Android ARC 的 `sensitive` 写操作则需管理台在线逐次审批。`call_tool` 返回的合法截图写入调用方私有 R2 并给出 `structuredContent.imageId` / `imageIds`，可用于 `send_message.images`。
+- 自托管 Cua 通过 `list_spaces` 和 `list_tools`（`service=driver`）展示获准设备及其 Driver 工具契约。主人通过管理台按设备分配会话，子任务只可查看派出时清单与当前分配的交集。已启用的 `space_bash`、`space_job`（仅限 Linux/macOS，Windows 不支持）、`space_write` 与完整 `call_tool(service=driver)` 按读写分类执行：目录与只读工具免批直通，`call_tool` 与 `space_job` 支持在管理台收紧为只读模式。桌面 Cua 写操作受宿主持久防重放回执保护、无需人工审批弹窗；非主人会话调用 Android ARC 的 `sensitive` 写操作则需在管理台逐次审批。`call_tool` 返回的合法截图写入调用方私有 R2 并附带 `structuredContent.imageId` / `imageIds`，可用于 `send_message.images`。
 - Cloudflare 编码沙箱和独立 Windows Sandbox MCP 依据各自的执行权限运行任务。`/scratch` 归档与 `r2://` 持久对象属于会话的 Cloudflare 编码沙箱。停止子任务后仍需对已经提交的 WSB 命令显式取消并等待确认。
 
 ### 4.2 资源、图片与统一返回契约
