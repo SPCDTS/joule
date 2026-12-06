@@ -225,6 +225,5 @@ void (async () => {
   else if (document.body.dataset.sessionHint === "1") { seedCookieSessionHint(); start(); void restoreSession(true).then(ok => { if (!ok && !readToken()) showLogin("会话已过期，请重新登录"); }); }
   else if (await restoreSession()) start();
   else showLogin("");
-  if (outlookCb) await outlookCb();
-  if (hasCf) await (await ensureModels()).completeCloudflareLogin();
+  try { if (outlookCb) await outlookCb(); if (hasCf) await (await ensureModels()).completeCloudflareLogin(); } catch (e) { fail(e); }
 })();

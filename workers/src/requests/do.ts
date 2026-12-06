@@ -11,6 +11,12 @@ const LEGACY_TRIGGERS = [
   "detail_bytes_delete", "tool_bytes_insert", "tool_bytes_update", "tool_bytes_delete",
   "blob_bytes_insert", "blob_bytes_update", "blob_bytes_delete", "detail_refs_delete",
 ];
+const LEGACY_TABLES = [
+  "request_retention", "request_blob_refs", "snapshot_blobs",
+  "agent_activity", "codemode_catalogs", "agent_dispatch", "trace_roots",
+  "admin_live_tickets", "pi_observations",
+  "admin_projection_tables", "admin_projection_changes", "admin_projection_state",
+];
 
 export class RequestsDO extends DurableObject<Env> {
   private mainSchemaReady = false;
@@ -30,6 +36,7 @@ export class RequestsDO extends DurableObject<Env> {
       CREATE INDEX IF NOT EXISTS request_details_started ON request_details(started, id);
       CREATE TABLE IF NOT EXISTS tool_traces (id TEXT PRIMARY KEY, thread TEXT NOT NULL, turn_id TEXT NOT NULL, call_id TEXT NOT NULL, started INTEGER NOT NULL, revision INTEGER NOT NULL, record TEXT NOT NULL, payload TEXT, bytes INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS tool_traces_turn ON tool_traces(thread, turn_id);
+      CREATE INDEX IF NOT EXISTS tool_traces_started ON tool_traces(started);
       CREATE INDEX IF NOT EXISTS tool_traces_running_idx ON tool_traces(started) WHERE json_extract(record,'$.status') = 'running';
       CREATE INDEX IF NOT EXISTS tool_traces_actor_turn_running ON tool_traces(thread, COALESCE(json_extract(record,'$.actor'),'thread'), turn_id) WHERE json_extract(record,'$.status') = 'running';
       CREATE INDEX IF NOT EXISTS tool_payload_started ON tool_traces(started, id) WHERE payload IS NOT NULL;
@@ -50,6 +57,7 @@ export class RequestsDO extends DurableObject<Env> {
     sql.exec("CREATE INDEX IF NOT EXISTS requests_turn ON requests(thread,turn_id)");
     sql.exec("CREATE INDEX IF NOT EXISTS tool_traces_update_steps ON tool_traces(thread,turn_id,started DESC) WHERE json_extract(record,'$.name') = 'update_steps' AND COALESCE(json_extract(record,'$.actor'),'thread') = 'thread' AND json_extract(record,'$.status') != 'error'");
     for (const trigger of LEGACY_TRIGGERS) sql.exec(`DROP TRIGGER IF EXISTS ${trigger}`);
+    for (const table of LEGACY_TABLES) sql.exec(`DROP TABLE IF EXISTS ${table}`);
     this.mainSchemaReady = true;
   }
 

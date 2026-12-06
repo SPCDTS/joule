@@ -45,15 +45,18 @@ describe("observability, requests ledger, diagnostics and tail worker", () => {
       "detail_bytes_delete", "tool_bytes_insert", "tool_bytes_update", "tool_bytes_delete",
       "blob_bytes_insert", "blob_bytes_update", "blob_bytes_delete", "detail_refs_delete",
     ];
+    const legacyTables = [
+      "request_retention", "request_blob_refs", "snapshot_blobs", "agent_activity",
+      "codemode_catalogs", "agent_dispatch", "trace_roots", "admin_live_tickets",
+      "pi_observations", "admin_projection_tables", "admin_projection_changes", "admin_projection_state",
+    ];
     const now = Date.now();
     await runInDurableObject(store, async (_i, state) => {
       const sql = state.storage.sql;
       sql.exec(`DROP TABLE IF EXISTS requests; DROP TABLE IF EXISTS request_details;
         CREATE TABLE requests (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL, started INTEGER NOT NULL, thread TEXT NOT NULL, model TEXT NOT NULL, purpose TEXT NOT NULL, status TEXT NOT NULL, input_tokens INTEGER, output_tokens INTEGER, cache_read INTEGER, duration INTEGER, record TEXT NOT NULL);
-        CREATE TABLE request_details (id TEXT PRIMARY KEY, started INTEGER NOT NULL, bytes INTEGER NOT NULL, payload TEXT NOT NULL);
-        CREATE TABLE request_retention (id INTEGER PRIMARY KEY);
-        CREATE TABLE snapshot_blobs (hash TEXT PRIMARY KEY, bytes INTEGER, body TEXT);
-        CREATE TABLE request_blob_refs (request_id TEXT, hash TEXT);`);
+        CREATE TABLE request_details (id TEXT PRIMARY KEY, started INTEGER NOT NULL, bytes INTEGER NOT NULL, payload TEXT NOT NULL);`);
+      for (const tbl of legacyTables) sql.exec(`CREATE TABLE IF NOT EXISTS ${tbl} (id INTEGER PRIMARY KEY)`);
       for (const trig of legacyTriggers) sql.exec(`CREATE TRIGGER ${trig} AFTER INSERT ON requests BEGIN SELECT 1; END`);
       const rec = JSON.stringify({ ...makeDetail("blob-row", now).request, id: "blob-row" });
       sql.exec("INSERT INTO requests(id,started,thread,model,purpose,status,record) VALUES('blob-row',?,'owner','faux/test','conversation','done',?)", now, rec);
@@ -76,6 +79,9 @@ describe("observability, requests ledger, diagnostics and tail worker", () => {
     await runInDurableObject(store, async (_i, state) => {
       const triggers = state.storage.sql.exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type='trigger'").toArray().map(r => r.name);
       for (const trig of legacyTriggers) expect(triggers).not.toContain(trig);
+      const tables = state.storage.sql.exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type='table'").toArray().map(r => r.name);
+      for (const tbl of legacyTables) expect(tables).not.toContain(tbl);
+      expect(tables).toEqual(expect.arrayContaining(["requests", "request_details", "tool_traces", "ops_logs", "turn_timings"]));
       const cols = state.storage.sql.exec<{ name: string }>("PRAGMA table_info(requests)").toArray().map(r => r.name);
       expect(cols).toEqual(expect.arrayContaining(["turn_id", "ttft_ms", "reasoning_tokens", "cost_usd"]));
       state.storage.sql.exec("UPDATE requests SET started=? WHERE id='expired'", now - 31 * 86_400_000);

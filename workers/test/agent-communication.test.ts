@@ -1,4 +1,4 @@
-import { env, reset, runInDurableObject } from "cloudflare:test";
+import { abortAllDurableObjects, env, reset, runInDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createRegistry } from "@earendil-works/pi-durable";
 import {
@@ -6,7 +6,6 @@ import {
   createSubagentFixture,
   input,
   sandboxRuntimeFixture,
-  scriptedModel,
   seedThreadInput,
   thread,
   twoModels,
@@ -23,12 +22,13 @@ import { ThreadMcp } from "../src/mcp";
 import { MCP_CONFIG } from "../src/mcp/config";
 import { McpPolicyStore } from "../src/mcp/policy";
 import { MediaRepository } from "../src/media/repository";
-import { ThreadDO } from "../src/thread";
+import type { InboundRow } from "../src/thread/model";
 
 const group = TEST_GROUP;
 
 afterEach(async () => {
   await reset();
+  await abortAllDurableObjects();
   vi.restoreAllMocks();
 });
 
@@ -148,10 +148,35 @@ describe("cross-thread authority, idempotency, and attachment recovery", () => {
     });
   });
 
-  it("protects child identity against narrow/agent hijacking and rejects revoked generation sends", async () => {
+  it("protects child identity against narrow/agent hijacking, childSteer forgery, cross-principal follow-up, and stale generations", async () => {
     const { cid, address } = await createSubagentFixture("owner");
     await expect((async () => await thread("owner").agentChildNarrow(cid))()).rejects.toThrow("agent_child_identity_denied");
     expect((await sendFrom("owner", address, "ok-parent", "来自父会话的追问")).status).toBe("accepted");
+
+    // Reject forged childSteer without valid parent/caller or combined with childModel
+    await runInDurableObject(thread("owner"), async (i, s) => {
+      const host = i as unknown as {
+        subagentHost: { sendAgentMessage(args: { to: string; text?: string; childSteer?: true; childModel?: { provider: string; id: string } }, seed: string, row?: InboundRow, caller?: unknown): Promise<unknown> };
+      };
+      const row = s.storage.sql.exec<InboundRow>("SELECT * FROM inbound WHERE kind='message' LIMIT 1").one();
+      await expect(host.subagentHost.sendAgentMessage({ to: group, text: "bad-peer-steer", childSteer: true }, "steer-1", row, { turn: "message", as: { userId: "10000001", nickname: "主", owner: true } })).rejects.toThrow("agent_invalid_message");
+      await expect(host.subagentHost.sendAgentMessage({ to: address, text: "bad-combo", childSteer: true, childModel: { provider: "faux", id: "test" } }, "steer-2", row, { turn: "message", as: { userId: "10000001", nickname: "主", owner: true } })).rejects.toThrow("agent_invalid_message");
+      await expect(host.subagentHost.sendAgentMessage({ to: address, text: "no-caller", childSteer: true }, "steer-3", row, undefined)).rejects.toThrow("agent_invalid_message");
+      await s.storage.deleteAlarm();
+    });
+    await expect((async () => await thread("owner").agentReceive({ id: messageId(group, "0:forged-steer"), from: group, to: "owner", text: "hijack", files: [], childSteer: true, targetGeneration: 0 }))()).rejects.toThrow("agent_invalid_message");
+
+    // Cross-principal follow-up isolation in group thread
+    const { address: grpChildAddr } = await createSubagentFixture(group);
+    await seedThreadInput(group, 10000004, 2, "turn-other-member");
+    await runInDurableObject(thread(group), async (i, s) => {
+      const host = i as unknown as {
+        subagentHost: { sendAgentMessage(args: { to: string; text: string }, seed: string, row?: InboundRow): Promise<unknown> };
+      };
+      const otherRow = s.storage.sql.exec<InboundRow>("SELECT * FROM inbound WHERE user_id='10000004'").one();
+      await expect(host.subagentHost.sendAgentMessage({ to: grpChildAddr, text: "cross-member-steer" }, "cross-1", otherRow)).rejects.toThrow("agent_child_identity_denied");
+      await s.storage.deleteAlarm();
+    });
 
     await runInDurableObject(thread("owner"), (_i, s) => {
       s.storage.sql.exec("UPDATE session_state SET generation=1 WHERE id=1");
@@ -161,5 +186,6 @@ describe("cross-thread authority, idempotency, and attachment recovery", () => {
     twoModels([{ text: "unused" }], []);
     expect(await thread("owner").agentGeneration()).toBe(1);
     await runInDurableObject(env.SUBAGENT.getByName(address), (_i, s) => s.storage.deleteAlarm());
+    await runInDurableObject(env.SUBAGENT.getByName(grpChildAddr), (_i, s) => s.storage.deleteAlarm());
   });
 });

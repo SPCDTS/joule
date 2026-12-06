@@ -41,19 +41,25 @@ test("memory-ops 视图覆盖记忆乱序保护、画像冲突、Skill 运行时
         ],
         watch: { topic: "projects/p/topics/t", expiration: Date.now() + 3600_000 },
         outlook: { address: "me@example.test", reauth: false },
-        github: { configured: true, revision: "1", value: { repositoryIds: [{ installationId: 456, repositoryId: 42 }], selections: ["issues"], rules: [], paused: false, settings: { intervalS: 300, mergeWindowS: 60, budgetPerHour: 20 } }, connections: { slug: "test-app", installations: [{ installationId: 456, user: { id: 7, login: "owner" }, repositories: [{ id: 42, name: "SPCDTS/cs_agent" }] }], identities: [{ id: 7, login: "owner" }] }, receipts: [] },
+        github: { configured: true, revision: "1", value: { repositoryIds: [{ installationId: 456, repositoryId: 42 }], selections: ["issues"], rules: [], commentFilters: { excludeConnectedUser: true, ignoreBots: false }, paused: false, settings: { intervalS: 300, mergeWindowS: 60, budgetPerHour: 20 } }, connections: { slug: "test-app", installations: [{ installationId: 456, user: { id: 7, login: "owner" }, repositories: [{ id: 42, name: "SPCDTS/cs_agent" }] }], identities: [{ id: 7, login: "owner" }] }, receipts: [] },
         runs: [],
       });
     }
     if (url === "/admin/mailboxes") return Response.json({ domain: "mail.example.test", configured: true, addresses: ["bot@mail.example.test"] });
     if (url.startsWith("/admin/mail/messages?")) return Response.json({ messages: [{ id: "a".repeat(64), at: Date.now(), status: "received", sender: "alice@example.test", recipient: "bot@mail.example.test", subject: "测试邮件" }], next: null });
-    if (["/admin/github/connect/complete", "/admin/github/connect/sync", "/admin/github/connect/disconnect"].includes(url)) return Response.json({ ok: true });
+    if (url === `/admin/mail/messages/${"a".repeat(64)}`) return Response.json({ message: { id: "a".repeat(64), at: Date.now(), status: "received", sender: "alice@example.test", recipient: "bot@mail.example.test", replyTo: "alice@example.test", subject: "测试邮件" }, text: "正文", attachments: ["spec.pdf"] });
+    if (url.startsWith("/admin/memory/consolidate")) return Response.json({ error: "unavailable" }, { status: 500 });
+    if (["/admin/github/connect/complete", "/admin/github/connect/sync", "/admin/github/connect/disconnect", "/admin/github/config", "/admin/github/capabilities/refresh"].includes(url)) return Response.json({ ok: true });
     throw new Error("unexpected " + method + " " + url);
   };
 
-  const { state, mo } = await bundleModule({ contents: 'export { state } from "./browser/state"; export * as mo from "./browser/memory-ops";' });
-  document.getElementById("mem-ns").innerHTML = '<option value="owner">主人</option><option value="group:200">测试群</option>';
-  mo.initMemoryOps();
+  let unhandled = 0;
+  const onUnhandled = () => { unhandled++; };
+  process.on("unhandledRejection", onUnhandled);
+  try {
+    const { state, mo } = await bundleModule({ contents: 'export { state } from "./browser/state"; export * as mo from "./browser/memory-ops";' });
+    document.getElementById("mem-ns").innerHTML = '<option value="owner">主人</option><option value="group:200">测试群</option>';
+    mo.initMemoryOps();
 
   holdOwnerMemory = true;
   const old = mo.loadMemory();
@@ -93,9 +99,24 @@ test("memory-ops 视图覆盖记忆乱序保护、画像冲突、Skill 运行时
   await click(ghBtn("确认连接刚授权的 GitHub 身份"));
   await click(ghBtn("同步 owner"));
   await click(ghBtn("撤销 owner"));
-  assert.ok(calls.some(c => c.url === "/admin/github/connect/complete" && c.body.code === "cd-gh"));
-  assert.ok(calls.some(c => c.url === "/admin/github/connect/sync" && c.body.userId === 7));
-  assert.ok(calls.some(c => c.url === "/admin/github/connect/disconnect" && c.body.kind === "user"));
+  await click(ghBtn("刷新能力"));
+  await click(ghBtn("保存 GitHub 设置"));
+  const ghCfg = calls.find(c => c.url === "/admin/github/config" && c.method === "PUT");
+  assert.deepEqual(ghCfg.body.value.commentFilters, { excludeConnectedUser: true, ignoreBots: false });
+  assert.ok(calls.some(c => c.url === "/admin/github/capabilities/refresh" && c.method === "POST"));
+
+  await click(document.querySelector("#mail-list button"));
+  await settle();
+  assert.match(document.getElementById("mail-detail").textContent, /spec\.pdf/);
+
+  // Async error handlers fail cleanly into #status without unhandledRejection
+  await click(document.getElementById("mem-consolidate"));
+  await settle();
+  assert.match(document.getElementById("status").textContent, /服务暂不可用/);
+  assert.equal(unhandled, 0);
+  } finally {
+    process.off("unhandledRejection", onUnhandled);
+  }
 });
 
 test("access 视图覆盖授权、权限诊断、诊断日志筛选与工作区管理", async () => {

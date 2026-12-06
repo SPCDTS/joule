@@ -1,4 +1,4 @@
-import { env, evictDurableObject, reset, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
+import { abortAllDurableObjects, env, evictDurableObject, reset, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DurableObjectSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import {
@@ -26,6 +26,7 @@ const sockets: WebSocket[] = [];
 afterEach(async () => {
   for (const s of sockets.splice(0)) s.close();
   await reset();
+  await abortAllDurableObjects();
   vi.restoreAllMocks();
 });
 
@@ -198,5 +199,42 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
     expect(frame.params.group_id).toBe("200000001");
     reply(socket, frame.echo);
     await expect.poll(async () => (await threadView(TEST_GROUP).stats()).inbound.done, { timeout: 8_000 }).toBe(1);
+  });
+
+  it("ThreadDO.pump() fails queued non-busy revoked rows and settles waiters while keeping when_busy active rows queued", async () => {
+    const t = thread("owner");
+    const hold = { resolve: () => {} };
+    const gatePromise = new Promise<void>(r => { hold.resolve = r; });
+    let running: Promise<unknown> | undefined, busyWait: Promise<unknown> | undefined;
+    try {
+      twoModels([{ text: "首轮阻塞", after: gatePromise }, { text: "后续完成" }], []);
+      running = t.submit(input(1, "首轮占用", 10000001));
+      await expect.poll(async () => (await rows<{ status: string }>("owner", "SELECT status FROM inbound WHERE platform_message_id='1'"))[0]?.status, { timeout: 5_000 }).toBe("queued");
+
+      busyWait = t.submit(input(2, "busy排队", 10000001));
+      await expect.poll(async () => (await rows<{ when_busy: string | null }>("owner", "SELECT when_busy FROM inbound WHERE platform_message_id='2'"))[0]?.when_busy ?? null, { timeout: 5_000 }).not.toBeNull();
+
+      // Inject a revoked when_busy IS NULL queued row and register a waiter in ThreadDO.waiters before pump()
+      const revokedOutcome = await runInDurableObject(t, async (inst, state) => {
+        state.storage.sql.exec("INSERT INTO inbound(message_id,platform_message_id,user_id,self_id,text,received_at,status,chat_kind,chat_id,nickname,scope_name,kind,reply_channel,session_generation,revoked,when_busy) VALUES('revoked-q','rq','10000001','10000000','被撤回',?,'queued','private','10000001','主','','message','qq',0,1,NULL)", Date.now());
+        const host = inst as unknown as {
+          waiters: Map<string, (admission: unknown) => void>;
+          pump(): Promise<void>;
+        };
+        const waiter = new Promise<unknown>(resolve => host.waiters.set("revoked-q", resolve));
+        await host.pump();
+        return await waiter;
+      });
+      expect(revokedOutcome).toBeUndefined();
+      expect(await rows<{ status: string }>("owner", "SELECT status FROM inbound WHERE message_id='revoked-q'")).toEqual([{ status: "failed" }]);
+      expect(await rows<{ status: string; when_busy: string | null }>("owner", "SELECT status, when_busy FROM inbound WHERE platform_message_id='2'")).toEqual([{ status: "queued", when_busy: "steer" }]);
+
+      hold.resolve();
+      expect(await running).toEqual({ status: "done" });
+      expect(await busyWait).toEqual({ status: "done" });
+    } finally {
+      hold.resolve();
+      await Promise.allSettled([running, busyWait].filter(Boolean));
+    }
   });
 });

@@ -130,7 +130,7 @@ function renderWorkspace(t: string, s: WorkspaceSummary) {
     el("td", { className: "workspace-path", text: "r2://" + f.key }), el("td", { text: bytes(f.bytes) }),
     el("td", { className: "row" }, [
       el("button", { className: "btn compact", text: "下载", onclick: () => void adminDownload(wsBase(t) + "/file?" + new URLSearchParams({ key: f.key }), f.key.split("/").pop() ?? "download").catch(e => wsStatus(describe(e), true)) }),
-      el("button", { className: "btn compact danger", text: "删除", onclick: async () => { if (!confirm("确认删除 r2://" + f.key + "？")) return; await api("DELETE", wsBase(t) + "/file?" + new URLSearchParams({ key: f.key })); renderWorkspace(t, await readApi(G.workspace, "GET", wsBase(t))); wsStatus("已删除 r2://" + f.key); } }),
+      el("button", { className: "btn compact danger", text: "删除", onclick: async () => { if (!confirm("确认删除 r2://" + f.key + "？")) return; try { await api("DELETE", wsBase(t) + "/file?" + new URLSearchParams({ key: f.key })); renderWorkspace(t, await readApi(G.workspace, "GET", wsBase(t))); wsStatus("已删除 r2://" + f.key); } catch (e) { wsStatus(describe(e), true); } } }),
     ]),
   ])));
   box.append(el("table", {}, [tbody])); paginateChildren(tbody, { key: "workspace-files:" + t });

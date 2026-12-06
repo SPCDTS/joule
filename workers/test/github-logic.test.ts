@@ -1,6 +1,7 @@
 import { exportPKCS8, generateKeyPair, jwtVerify } from "jose";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { diagnoseConnect, GitHubAppClient, GitHubAppError, type ConnectStage, type GitHubAppSecrets, type UpstreamReason } from "../src/github/app";
+import { DEFAULT_GITHUB, parseGitHubConfig } from "../src/github/model";
 
 let secrets: GitHubAppSecrets, publicKey: CryptoKey;
 const sensitive = "synthetic-private-marker", verifier = "v".repeat(43), challenge = "c".repeat(43);
@@ -56,14 +57,23 @@ describe("GitHub App client", () => {
     const fetcher = mock([
       { access_token: "user-test-token", token_type: "bearer", expires_in: 28800, refresh_token: "unused-test-refresh" },
       { id: 7, login: "owner", email: "private@example.test" },
-      { total_count: 1, installations: [{ id: 456, app_id: 123, suspended_at: null }] },
-      { total_count: 1, repositories: [{ id: 42, full_name: "owner/repo", private: true }] },
+      { total_count: 101, installations: Array.from({ length: 100 }, (_, i) => ({ id: i + 1, app_id: 999, suspended_at: null })) },
+      { total_count: 101, installations: [{ id: 456, app_id: 123, suspended_at: null }] },
+      { total_count: 0, repositories: [] },
     ]);
     const client = new GitHubAppClient(authSecrets);
+    await expect(client.exchange("test-code", "short")).rejects.toThrow("github_app_unauthorized");
+    expect(fetcher).not.toHaveBeenCalled();
     const res = await client.inspect(await client.exchange("test-code", verifier), 456);
-    expect(res).toMatchObject({ user: { id: 7, login: "owner" }, repositories: [{ id: 42, name: "owner/repo" }] });
+    expect(res).toMatchObject({ user: { id: 7, login: "owner" }, repositories: [] });
+    expect(fetcher.mock.calls.some(([r]) => r.url.includes("/user/installations?per_page=100&page=2"))).toBe(true);
     for (const secret of ["user-test-token", "unused-test-refresh", "private@example.test"]) expect(JSON.stringify(res)).not.toContain(secret);
     expect(fetcher.mock.calls[0]![0].redirect).toBe("manual");
+
+    // Empty repository scope guard & inconsistent pagination total_count failure
+    expect(parseGitHubConfig({ ...DEFAULT_GITHUB, repositoryIds: [] })?.repositoryIds).toEqual([]);
+    mock([{ id: 7, login: "owner" }, { total_count: 5, installations: [{ id: 1, app_id: 123, suspended_at: null }] }]);
+    await expect(client.discover({ access: "t", refresh: "", expiresAt: Date.now() + 60_000, refreshUntil: 0 })).rejects.toThrow("github_app_unavailable");
   });
 });
 

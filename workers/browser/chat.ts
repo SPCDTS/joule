@@ -214,17 +214,17 @@ export function renderChatHeader() {
   if (child) group?.remove(); else if (!group) menu.append(($("chat-thread-actions") as HTMLTemplateElement).content.cloneNode(true));
   $("chat-older").hidden = !child; $("chat-parent").hidden = !child;
 }
-function selectChat(target: ChatTarget) {
+function selectChat(target: ChatTarget, locateTurn?: string | null) {
   ($("chat-actions") as HTMLElement & { api?: { close(): void } }).api?.close();
   if (window.matchMedia("(max-width: 820px)").matches) { const nav = $("chat-navigation-disclosure") as HTMLElement & { api?: { close(): void; focus(): void } }, rf = nav.contains(document.activeElement); nav.api?.close(); if (rf) nav.api?.focus(); }
   if (cs.chat.kind === "thread" && !cs.pending) chatDrafts.set(cs.chat.thread, area("chat-input").value);
-  clearTimeout(cs.timer); cs.chat = target; cs.chatVersion++; resetChatTrace(); expandChatThread(target.thread);
+  clearTimeout(cs.timer); cs.chat = target; cs.chatVersion++; resetChatTrace(); cs.locateTurn = locateTurn ?? null; expandChatThread(target.thread);
   $("chat-messages").replaceChildren(el("div", { className: "empty-state", text: "正在载入对话…" })); $("chat-state").textContent = "正在载入…";
   area("chat-input").value = ""; cs.pending = null;
   if (target.kind === "thread") { restorePending(); if (!cs.pending) area("chat-input").value = chatDrafts.get(target.thread) || ""; }
   renderChatHeader(); runtimeHooks.renderConsoleThreads?.(); if (cs.view === "chat") void loadChat().catch(fail);
 }
-export const chooseChat = (key: string) => selectChat({ kind: "thread", thread: key });
+export const chooseChat = (key: string, locateTurn?: string | null) => selectChat({ kind: "thread", thread: key }, locateTurn);
 export const chooseSubagent = (thread: string, id: string, summary: string) => { selectChat({ kind: "subagent", thread, id, summary }); if (cs.view !== "chat") runtimeHooks.consoleView?.("chat"); $("chat-title").scrollIntoView({ block: "nearest" }); };
 
 let chatDisclosures: Array<() => void> = [];

@@ -100,6 +100,7 @@ test("cua 视图渲染桌面与 Android ARC 设备、支持配对、改名、作
     if (method === "PUT" && url === "/admin/cua/device-grants") return Response.json({ revision: "rev-2", grants: [] });
     if (method === "PUT" && url === "/admin/cua/capabilities") return Response.json({ revision: "rev-3", grants: [] });
     if (method === "PUT" && url === "/admin/cua/name") return Response.json({ name: body.name });
+    if (method === "PUT" && url === "/admin/cua/android/devices") return Response.json({ device: { space: "android:" + body.id.replace(/^android:/, "") } });
     throw new Error("unexpected " + method + " " + url);
   };
 
@@ -126,4 +127,37 @@ test("cua 视图渲染桌面与 Android ARC 设备、支持配对、改名、作
   boxes[1].dispatchEvent(new window.Event("change", { bubbles: true }));
   await click([...capRow.querySelectorAll("button")].find(b => b.textContent === "保存能力"));
   assert.deepEqual(calls.find(c => c.url === "/admin/cua/capabilities").body.caps, ["screen", "interaction"]);
+
+  // el({ oninput }) updates androidDraft on input for both create and edit modes
+  const typeIn = (ph, val) => {
+    const inp = [...document.querySelectorAll("#cua-android-panel input")].find(n => n.placeholder === ph);
+    inp.value = val;
+    inp.dispatchEvent(new window.Event("input", { bubbles: true }));
+  };
+  await click(document.getElementById("cua-android-add"));
+  typeIn("phone-1", "pixel-9");
+  typeIn("https://phone1.example.com/mcp", "https://pixel9.example.test/mcp");
+  typeIn("ARC Bearer Token", "tok-9");
+  document.querySelector("#cua-android-panel form").dispatchEvent(new window.Event("submit", { cancelable: true }));
+  await settle();
+  assert.deepEqual(calls.find(c => c.url === "/admin/cua/android/devices").body, {
+    id: "pixel-9", url: "https://pixel9.example.test/mcp", auth: "token", token: "tok-9", enabled: true, expectedRevision: "absent",
+  });
+
+  await click([...document.querySelectorAll('[data-space="android:phone-1"] button')].find(b => b.textContent === "编辑"));
+  typeIn("显示名称（可选）", "新像素");
+  document.querySelector("#cua-android-panel form").dispatchEvent(new window.Event("submit", { cancelable: true }));
+  await settle();
+  assert.equal(calls.filter(c => c.url === "/admin/cua/android/devices").at(-1).body.name, "新像素");
+
+  // Logout clears pending cards, androidDraft, and dir state
+  await click([...document.querySelectorAll('[data-space="android:phone-1"] button')].find(b => b.textContent === "编辑"));
+  await click(document.getElementById("cua-pair-add"));
+  assert.ok(document.querySelector("[data-pending-card]"));
+  assert.equal(document.getElementById("cua-android-panel").hidden, false);
+  document.dispatchEvent(new window.CustomEvent("joule-logout"));
+  await settle();
+  assert.equal(document.querySelector("[data-pending-card]"), null);
+  assert.equal(document.getElementById("cua-android-panel").hidden, true);
+  assert.equal(document.getElementById("cua-stat-online").textContent, "0 / 0");
 });

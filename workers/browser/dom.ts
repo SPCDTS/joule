@@ -27,15 +27,17 @@ type Props = {
   className?: string;
   onclick?: (event: MouseEvent) => unknown;
   onchange?: (event: Event) => unknown;
+  oninput?: (event: Event) => unknown;
   ontoggle?: (event: Event) => unknown;
   [attribute: string]: unknown;
 };
 
 export function el<K extends keyof HTMLElementTagNameMap>(tag: K, props: Props = {}, children: readonly Child[] = []): HTMLElementTagNameMap[K] {
   const node = document.createElement(tag);
-  const { onclick, onchange, ontoggle, ...attrs } = props;
+  const { onclick, onchange, oninput, ontoggle, ...attrs } = props;
   if (onclick) node.addEventListener("click", event => { if (event instanceof MouseEvent) onclick(event); });
   if (onchange) node.addEventListener("change", onchange);
+  if (oninput) node.addEventListener("input", oninput);
   if (ontoggle) node.addEventListener("toggle", ontoggle);
   for (const [key, value] of Object.entries(attrs)) {
     if (value === undefined || value === null || value === false) continue;

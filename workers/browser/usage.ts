@@ -118,19 +118,22 @@ export async function openRequest(id: string) {
     const nodes: (Node | string)[] = [
       el("div", { className: "row" }, [
         requestPill(r.status), el("span", { className: "muted small", text: r.thread + " / " + (purposes[r.purpose] || r.purpose) }),
-        el("button", { className: "request-link", type: "button", text: "定位到对话", onclick: () => { dlg("request-detail").close(); if (r.actor === "thread") { cs.locateTurn = r.binding?.turnId ?? null; runtimeHooks.chooseChat?.(r.thread); runtimeHooks.consoleView?.("chat"); } else runtimeHooks.chooseSubagent?.(r.thread, r.actor, ""); } }),
+        el("button", { className: "request-link", type: "button", text: "定位到对话", onclick: () => { dlg("request-detail").close(); if (r.actor === "thread") { runtimeHooks.chooseChat?.(r.thread, r.binding?.turnId ?? null); runtimeHooks.consoleView?.("chat"); } else runtimeHooks.chooseSubagent?.(r.thread, r.actor, ""); } }),
       ]),
       el("div", { className: "detail-stats" }, [["输入 token", nf(r.inputTokens)], ["输出 token", nf(r.outputTokens)], ["缓存命中率", percent(cacheRate(r))], ["模型耗时", duration(r.durationMs)]].map(([n, v]) => el("div", { className: "metric-label" }, [n, el("strong", { text: v })]))),
     ];
     if (r.error) nodes.push(el("pre", { className: "context-note", text: r.error }));
-    if (r.toolCalls?.length) nodes.push(el("div", { className: "row", style: "margin:8px 0" }, [el("span", { className: "muted small", text: "工具调用：" }), ...r.toolCalls.map(tc => el("span", { className: "pill neutral mono", text: tc.name }))]));
+    if (r.toolCalls?.length) nodes.push(el("div", { className: "row", style: "margin:8px 0" }, [el("span", { className: "muted small", text: "工具调用：" }), ...r.toolCalls.map(tc => el("button", { type: "button", className: "pill neutral mono", style: "border:1px solid var(--border-strong);cursor:pointer", text: tc.name, onclick: () => void openTool(tc.id) }))]));
     nodes.push(d.response ? lazyBlock("模型输出正文（" + nf(d.response.chars ?? d.response.text.length) + " 字符）", () => messageContent(d.response!), true) : el("p", { className: "context-note", text: r.status === "running" ? "模型仍在生成中。" : "本次模型输出未保留。" }));
-    if (d.detailAvailable && d.context) nodes.push(el("div", { className: "stack flat-stack" }, [
-      el("p", { className: "muted small", text: `上下文：系统 ${nf(d.context.chars.system)} 字 · 消息 ${d.context.messageCount} 条 (${nf(d.context.chars.messages)} 字) · 工具 ${d.context.toolCount} 个` }),
-      lazyBlock("系统提示 (System Prompt)", () => textPart(d.context!.system)),
-      lazyBlock(`上下文消息 (${d.context.messages.length} 条)`, () => el("div", { className: "stack flat-stack" }, d.context!.messages.map((m, idx) => lazyBlock(`${idx + 1}. ${m.toolName || m.role}`, () => messageContent(m))))),
-      lazyBlock(`工具定义 (${d.context.tools.length} 个)`, () => el("div", { className: "stack flat-stack" }, d.context!.tools.map(t => lazyBlock(t.name, () => structuredPart(t))))),
-    ])); else nodes.push(el("p", { className: "context-note", text: "上下文快照已清理或来自旧版快照分片，请求用量统计仍可查看。" }));
+    if (d.detailAvailable && d.context) {
+      const paired = new Map(d.context.messages.filter(m => m.toolCallId).map(m => [m.toolCallId!, m]));
+      nodes.push(el("div", { className: "stack flat-stack" }, [
+        el("p", { className: "muted small", text: `上下文：系统 ${nf(d.context.chars.system)} 字 · 消息 ${d.context.messageCount} 条 (${nf(d.context.chars.messages)} 字) · 工具 ${d.context.toolCount} 个` }),
+        lazyBlock("系统提示 (System Prompt)", () => textPart(d.context!.system)),
+        lazyBlock(`上下文消息 (${d.context.messages.length} 条)`, () => el("div", { className: "stack flat-stack" }, d.context!.messages.map((m, idx) => lazyBlock(`${idx + 1}. ${m.toolName || m.role}`, () => messageContent(m, paired))))),
+        lazyBlock(`工具定义 (${d.context.tools.length} 个)`, () => el("div", { className: "stack flat-stack" }, d.context!.tools.map(t => lazyBlock(t.name, () => structuredPart(t))))),
+      ]));
+    } else nodes.push(el("p", { className: "context-note", text: "上下文快照已清理或来自旧版快照分片，请求用量统计仍可查看。" }));
     nodes.push(lazyBlock("原始请求快照 (JSON)", () => el("pre", { text: JSON.stringify(d, null, 2) })));
     $("detail-body").replaceChildren(...nodes);
   } catch (error) { if (version === cs.detailVersion) $("detail-body").replaceChildren(el("p", { text: "详情读取失败，请关闭后重试。" })); fail(error); }

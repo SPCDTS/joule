@@ -5,6 +5,7 @@ import {
   admin,
   adminStatus,
   child,
+  createSubagentFixture,
   gate,
   idOf,
   input,
@@ -13,6 +14,7 @@ import {
   reports,
   rows,
   sandboxRuntimeFixture,
+  seedThreadInput,
   spawn,
   thread,
   threadView,
@@ -23,6 +25,7 @@ import { ModelAlarm } from "../src/models";
 import { SandboxDO } from "../src/sandbox/do";
 import { SubagentDO } from "../src/subagent/do";
 import { reportText } from "../src/subagent/model";
+import type { ParentSubagents } from "../src/subagent/parent";
 import { ThreadDO } from "../src/thread";
 import type { SubagentView } from "../src/subagent/parent";
 
@@ -172,7 +175,6 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
       { text: "已派出" },
       spawn("全能力并检查撤销"),
       { text: "已续派" },
-      { text: "全部完成" },
       outs => ({ tool: "subagent", args: { action: "message", id: idOf(outs[1]), text: "成员 B 越权插话" } }),
       { text: "已拦截" },
     ], [
@@ -193,11 +195,11 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
     expect(outputs.child[0]).toContain("r2://out.txt");
     expect(new TextDecoder().decode(await env.SANDBOX.getByName(group).readObject("r2://out.txt"))).toBe("ok");
 
-    // Revoking source inbound immediately denies child coding access without needing any legacy missions table
+    // Revoking source inbound immediately denies child coding access and ignores subsequent reports
     await rows(group, "UPDATE inbound SET revoked=1 WHERE kind='message'");
     revokeGate.open();
-    await reports(group, 2);
-    expect(outputs.child.at(-1)).toContain("denied");
+    await expect.poll(() => outputs.child.at(-1), { timeout: 5_000 }).toContain("denied");
+    expect(await reports(group, 1)).toHaveLength(1);
     expect(runSpy).toHaveBeenCalled();
     expect(targets.every(t => t === env.SANDBOX.idFromName(group).toString())).toBe(true);
 
@@ -225,7 +227,7 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
     expect(runSpy).not.toHaveBeenCalled();
   });
 
-  it("ThreadDO.stop() revokes running subagents and blocks access/narrowing on done subagents from stopped input", async () => {
+  it("ThreadDO.stop() revokes all inbound & subagents, blocks all child surfaces, and fails closed on missing sourceInputId", async () => {
     const hold = gate();
     try {
       const { outputs } = twoModels(
@@ -242,13 +244,56 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
       expect(runRows).toHaveLength(1);
       const runningId = runRows[0]!.id;
 
+      // Seed unrevoked failed inbound + failed subagent to prove stop() revokes all unrevoked rows
+      const failedSubId = "33333333-3333-4333-8333-333333333333";
+      await createSubagentFixture("owner", { cid: failedSubId, withSource: true });
+      await rows("owner", "UPDATE subagents SET status='failed' WHERE id=?", failedSubId);
+      await rows("owner", "INSERT INTO inbound(message_id,platform_message_id,user_id,self_id,text,received_at,status,chat_kind,chat_id,nickname,scope_name,kind,reply_channel,session_generation) VALUES('failed-in','fi','10000001','10000000','失败输入',?,'failed','private','10000001','主','','message','qq',0)", Date.now());
+
       await thread("owner").stop();
-      expect(await rows<{ revoked: number }>("owner", "SELECT revoked FROM subagents WHERE id=?", runningId)).toEqual([{ revoked: 1 }]);
+      expect(await rows<{ revoked: number }>("owner", "SELECT revoked FROM subagents WHERE id IN (?,?,?) ORDER BY id", doneId, runningId, failedSubId)).toEqual([{ revoked: 1 }, { revoked: 1 }, { revoked: 1 }]);
+      expect(await rows<{ revoked: number }>("owner", "SELECT revoked FROM inbound WHERE message_id='failed-in'")).toEqual([{ revoked: 1 }]);
+
       expect(await thread("owner").agentChildAllowed(runningId)).toBe(false);
+      expect(await thread("owner").agentChildAllowed(doneId)).toBe(false);
       expect(await thread("owner").validateSubagentAccess(runningId)).toBeUndefined();
-      await expect((async () => await thread("owner").agentChildNarrow(runningId))()).rejects.toThrow("agent_session_revoked");
       expect(await thread("owner").validateSubagentAccess(doneId)).toBeUndefined();
-      expect(await runInDurableObject(thread("owner"), i => (i as unknown as { subagentHost: { subagentAccess(id: string, completed?: boolean): Promise<unknown> } }).subagentHost.subagentAccess(doneId, true))).toBeUndefined();
+      await expect((async () => await thread("owner").agentChildNarrow(runningId))()).rejects.toThrow("agent_session_revoked");
+      await expect((async () => await thread("owner").agentChildWake(doneId))()).rejects.toThrow("agent_session_revoked");
+      await expect((async () => await thread("owner").subagentImportFile(doneId, `r2://agent-files/${"0".repeat(64)}/1-a.txt`, new Uint8Array([1])))()).rejects.toThrow("delegation_denied");
+      await expect((async () => await thread("owner").subagentContext(runningId, { query: "测试" }))()).rejects.toThrow("subagent_unknown");
+      expect(await thread("owner").subagentMemory(runningId, { query: "测试" })).toMatchObject({ error: true });
+
+      const caller = {
+        identity: { turn: "message" as const, as: { userId: "10000001", nickname: "主", owner: true } },
+        origin: { sourceInputId: "10000000:private::10000001:1", generation: 0, target: { kind: "private" as const, userId: "10000001" }, selfId: "10000000", scopeName: "私聊" },
+      };
+      await runInDurableObject(thread("owner"), async i => {
+        const host = i as unknown as {
+          subagentHost: { subagentAccess(id: string, completed?: boolean): Promise<unknown>; subagentReport(report: unknown): Promise<string> };
+          subagents: ParentSubagents;
+        };
+        expect(await host.subagentHost.subagentReport({ subagentId: doneId, requestId: "r-stop", text: "late", outcome: "done", state: { status: "done", version: 9 }, identity: { turn: "subagent", as: { userId: "10000001", nickname: "主", owner: true } } })).toBe("ignored");
+        expect(await host.subagentHost.subagentAccess(doneId, true)).toBeUndefined();
+        expect(await host.subagents.message(caller, doneId, "追问", "seed-msg")).toMatchObject({ error: true });
+        expect(await host.subagents.setModel(caller, doneId, { provider: "faux", id: "test" }, "seed-mdl")).toMatchObject({ error: true });
+      });
+
+      // Missing origin.sourceInputId fails closed immediately AND ThreadDO.initialize() revokes legacy rows on reload
+      const missingSrcId = "44444444-4444-4444-8444-444444444444";
+      await seedThreadInput("owner", 10000001, 9);
+      await createSubagentFixture("owner", { cid: missingSrcId, withSource: false });
+      await runInDurableObject(thread("owner"), async i => {
+        const host = (i as unknown as { subagentHost: { subagentAccess(id: string, completed?: boolean): Promise<unknown> }; subagents: ParentSubagents });
+        expect(await host.subagentHost.subagentAccess(missingSrcId, true)).toBeUndefined();
+        expect(await host.subagents.message(caller, missingSrcId, "无源追问", "seed-ns")).toMatchObject({ error: true });
+      });
+      await runInDurableObject(thread("owner"), async i => {
+        const t = i as unknown as { initialized?: Promise<void>; initialize(): Promise<void> };
+        t.initialized = undefined;
+        await t.initialize();
+      });
+      expect(await rows<{ revoked: number }>("owner", "SELECT revoked FROM subagents WHERE id=?", missingSrcId)).toEqual([{ revoked: 1 }]);
 
       // Enqueueing a fresh input after stop keeps revoked=0 intact
       await rows("owner", "INSERT INTO inbound(message_id,platform_message_id,user_id,self_id,text,received_at,status,chat_kind,chat_id,nickname,scope_name,kind,reply_channel,session_generation) VALUES('fresh-after-stop','fas','10000001','10000000','新输入',?,'queued','private','10000001','主','','message','qq',0)", Date.now());

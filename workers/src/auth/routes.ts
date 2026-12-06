@@ -28,7 +28,12 @@ const mcpRoute = (handler: AdminRoute["handle"]): AdminRoute["handle"] => async 
 
 const userGrantRoute = (handle: AdminRoute["handle"]): AdminRoute["handle"] => async ctx => {
   try { return await handle(ctx); }
-  catch (error) { return json({ error: error instanceof Error ? error.message : "invalid_request" }, 400); }
+  catch (error) {
+    if (error instanceof HttpError) throw error;
+    const code = error instanceof Error ? /\b(invalid_grant|invalid_actor|invalid_revoke|owner_required)\b/.exec(error.message)?.[1] : undefined;
+    if (code) throw new HttpError(code === "owner_required" ? 403 : 400, code);
+    throw error;
+  }
 };
 
 const strict = { additionalProperties: false } as const;

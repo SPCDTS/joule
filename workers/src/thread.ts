@@ -87,6 +87,7 @@ export class ThreadDO extends DurableObject<Env> {
       if (!(await cols("web_outputs")).has("assets_json")) await tx.exec("ALTER TABLE web_outputs ADD COLUMN assets_json TEXT NOT NULL DEFAULT '[]'");
       await tx.exec(`CREATE UNIQUE INDEX IF NOT EXISTS outbox_delivery ON outbox(delivery_id); CREATE INDEX IF NOT EXISTS outgoing_intents_input ON outgoing_intents(input_id); CREATE INDEX IF NOT EXISTS inbound_turn ON inbound(turn_id); CREATE INDEX IF NOT EXISTS outbox_turn ON outbox(turn_id); CREATE INDEX IF NOT EXISTS inbound_platform ON inbound(platform_message_id,user_id,chat_kind,chat_id); CREATE INDEX IF NOT EXISTS outbox_message ON outbox(message_id);`);
       await dropLegacyProjections(tx);
+      await tx.run("UPDATE subagents SET revoked=1 WHERE revoked=0 AND COALESCE(json_extract(origin_json,'$.sourceInputId'),'')=''");
       await tx.run("UPDATE inbound SET chat_id=user_id WHERE chat_id=''"); await tx.run("UPDATE inbound SET platform_message_id=message_id WHERE platform_message_id=''");
     });
   }
@@ -207,7 +208,8 @@ export class ThreadDO extends DurableObject<Env> {
   private serial<T>(work: () => Promise<T>): Promise<T> { const run = this.admissions.then(work); this.admissions = run.then(() => {}, () => {}); return run; }
   private pump(afterIdle = false): Promise<void> {
     return this.serial(async () => {
-      await this.database.run("UPDATE inbound SET status='failed' WHERE status='queued' AND revoked=1"); let runtime: Runtime;
+      for (const row of await this.database.all<{ message_id: string }>("UPDATE inbound SET status='failed' WHERE status='queued' AND when_busy IS NULL AND revoked=1 RETURNING message_id")) this.track(row.message_id, undefined);
+      let runtime: Runtime;
       try { runtime = await this.open(); } catch (error) {
         const ns = await this.namespace(); logDiag(this.env, this.ctx, { event: "thread_runtime_open_failed", thread: ns, error });
         for (const row of await this.database.all<InboundRow>("SELECT * FROM inbound WHERE status='queued' AND revoked=0 ORDER BY rowid LIMIT 20")) {
@@ -293,11 +295,7 @@ export class ThreadDO extends DurableObject<Env> {
   private enqueue(input: InboundInput, wait: boolean): Promise<{ key: string; admitted?: Promise<Admission | undefined> } | undefined> {
     return this.serial(async () => {
       await this.ingest(input); const kind: TurnKind = input.kind ?? "message";
-      if (kind === "subagent") {
-        const id = /^subagent-report:([0-9a-f-]{36}):/.exec(input.messageId)?.[1];
-        const src = id && await this.database.get<{ generation: number | null; status: string; revoked: number | null }>("SELECT json_extract(origin_json,'$.generation') AS generation,status,revoked FROM subagents WHERE id=?", id);
-        if (!src || src.revoked || src.status === "cancelled" || src.status === "timeout" || (src.generation ?? 0) !== await this.sessionGeneration()) return;
-      }
+      if (kind === "subagent") { const id = /^subagent-report:([0-9a-f-]{36}):/.exec(input.messageId)?.[1]; if (!id || !await this.subagentHost.agentChildAllowed(id)) return; }
       const key = kind === "event" || kind === "subagent" ? input.messageId : inboundKey(input);
       if (kind !== "event" && kind !== "subagent" && await this.database.get<InboundRow>("SELECT * FROM inbound WHERE message_id=? AND self_id='' AND user_id=?", input.messageId, input.userId)) return;
       const inserted = await this.database.transaction(async tx => {
@@ -464,8 +462,10 @@ export class ThreadDO extends DurableObject<Env> {
   }
   async stop(): Promise<{ stopped: boolean }> {
     await this.initialize();
-    await this.database.run("UPDATE inbound SET revoked=1 WHERE revoked=0 AND status IN ('queued','done')");
-    await this.database.run("UPDATE subagents SET revoked=1 WHERE revoked=0 AND status='running'");
+    await this.database.transaction(async tx => {
+      await tx.run("UPDATE inbound SET revoked=1 WHERE revoked=0");
+      await tx.run("UPDATE subagents SET revoked=1 WHERE revoked=0");
+    });
     const children = (await this.subagents.list()).filter(c => c.status === "running"); await Promise.all(children.map(c => this.subagents.cancel(c.id)));
     if (!await this.database.get("SELECT 1 FROM inbound WHERE status='queued' LIMIT 1")) return { stopped: children.length > 0 };
     const idle = await this.onAlarm(() => this.serial(async () => {

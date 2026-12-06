@@ -4,7 +4,7 @@ import { ADMIN_PAGE_HTML } from "../src/admin/app.generated.ts";
 import { bundleModule, mountDom } from "./browser-harness.mjs";
 
 test("usage 视图加载统计、图表、请求列表并打开请求与工具详情弹窗", async () => {
-  const { document, click, settle } = mountDom(ADMIN_PAGE_HTML, { token: "synthetic-admin-test" });
+  const { window, document, click, settle } = mountDom(ADMIN_PAGE_HTML, { token: "synthetic-admin-test" });
   const calls = [];
   globalThis.fetch = async (path, opts) => {
     calls.push([opts?.method ?? "GET", String(path)]);
@@ -21,13 +21,21 @@ test("usage 视图加载统计、图表、请求列表并打开请求与工具�
       return Response.json({ requests: [{ id: "req-1", thread: "owner", actor: "thread", purpose: "conversation", startedAt: Date.now(), endedAt: Date.now(), provider: "faux", model: "test", status: "done", inputTokens: 1000, outputTokens: 250, cacheRead: 200, cacheWrite: 0, reasoningTokens: 40, durationMs: 500, contextWindow: 8192, detailAvailable: true }] });
     }
     if (String(path) === "/admin/requests/req-1") {
+      const callText = JSON.stringify({ arguments: { x: 1 } });
       return Response.json({
         request: { id: "req-1", thread: "owner", actor: "thread", purpose: "conversation", startedAt: Date.now(), endedAt: Date.now(), provider: "faux", model: "test", status: "done", inputTokens: 1000, outputTokens: 250, cacheRead: 200, cacheWrite: 0, reasoningTokens: 40, durationMs: 500, contextWindow: 8192, toolCalls: [{ id: "tc-1", name: "codemode" }] },
-        context: { system: { text: "sys", chars: 3, truncated: false }, messages: [{ role: "user", text: "hi", chars: 2, truncated: false }], tools: [{ name: "codemode", text: "{}", chars: 2, truncated: false }], messageCount: 1, toolCount: 1, omittedMessages: 0, chars: { system: 3, messages: 2, tools: 2 }, truncated: false },
+        context: {
+          system: { text: "sys", chars: 3, truncated: false },
+          messages: [
+            { role: "assistant", text: callText, blocks: [{ kind: "toolCall", id: "tc-1", name: "codemode", start: 0, end: callText.length }], chars: callText.length, truncated: false },
+            { role: "toolResult", toolCallId: "tc-1", toolName: "codemode", text: "paired-result-42", chars: 16, truncated: false },
+          ],
+          tools: [{ name: "codemode", text: "{}", chars: 2, truncated: false }], messageCount: 2, toolCount: 1, omittedMessages: 0, chars: { system: 3, messages: callText.length + 16, tools: 2 }, truncated: false,
+        },
         response: { text: "完成", chars: 2, truncated: false }, detailAvailable: true,
       });
     }
-    if (String(path) === "/admin/tools/tool-1") {
+    if (String(path) === "/admin/tools/tool-1" || String(path) === "/admin/tools/tc-1") {
       return Response.json({
         id: "tool-1", thread: "owner", binding: { turnId: "turn:1", inputId: "web:1", generation: 0 }, callId: "tc-1", name: "codemode",
         startedAt: Date.now(), endedAt: Date.now(), status: "done", detailAvailable: true,
@@ -50,13 +58,27 @@ test("usage 视图加载统计、图表、请求列表并打开请求与工具�
   assert.equal(document.getElementById("request-detail").open, true);
   assert.match(document.getElementById("detail-body").textContent, /系统提示/);
 
+  // Paired toolCall result inside lazy context message block + clickable tool pill -> openTool(tc.id)
+  const msgSummary = [...document.querySelectorAll("#detail-body summary")].find(s => s.textContent.includes("上下文消息"));
+  msgSummary.parentElement.open = true;
+  msgSummary.parentElement.dispatchEvent(new window.Event("toggle"));
+  const firstMsg = [...msgSummary.parentElement.querySelectorAll("details")][0];
+  firstMsg.open = true;
+  firstMsg.dispatchEvent(new window.Event("toggle"));
+  assert.match(firstMsg.textContent, /paired-result-42/);
+
+  const toolPill = [...document.querySelectorAll("#detail-body button.pill")].find(b => b.textContent === "codemode");
+  await click(toolPill);
+  assert.match(document.getElementById("detail-body").textContent, /return 42;/);
+  assert.ok(calls.some(([, p]) => p === "/admin/tools/tc-1"));
+
   await usage.openTool("tool-1");
   assert.match(document.getElementById("detail-body").textContent, /return 42;/);
   assert.ok(calls.some(([, p]) => p.startsWith("/admin/requests?")));
 });
 
 test("chat 与 chat-navigation 渲染对话、步骤进度、子会话历史及导航树", async () => {
-  const { document, click, settle } = mountDom(ADMIN_PAGE_HTML, { token: "synthetic-admin-test" });
+  const { window, document, click, settle } = mountDom(ADMIN_PAGE_HTML, { token: "synthetic-admin-test" });
   const requests = [];
   globalThis.fetch = async (path, opts) => {
     requests.push([opts?.method ?? "GET", String(path)]);
@@ -79,11 +101,14 @@ test("chat 与 chat-navigation 渲染对话、步骤进度、子会话历史及�
     if (String(path).startsWith("/admin/subagents/")) {
       return Response.json({ entries: [{ id: 1, kind: "pi.user", reset: false, messages: [{ role: "user", text: "核查上下文" }, { role: "assistant", text: "已确认正常" }] }], status: "done", summary: "排查日志", syncedAt: Date.now() });
     }
+    if (String(path) === "/admin/requests/req-locate") {
+      return Response.json({ request: { id: "req-locate", thread: "owner", actor: "thread", purpose: "conversation", startedAt: Date.now(), endedAt: Date.now(), provider: "faux", model: "test", status: "done", inputTokens: 1, outputTokens: 1, cacheRead: 0, cacheWrite: 0, reasoningTokens: 0, durationMs: 1, contextWindow: 8192, binding: { turnId: "turn:1", inputId: "web:1", generation: 0 } }, detailAvailable: false });
+    }
     throw new Error("unexpected " + path);
   };
 
-  const { state, cs, chat, nav } = await bundleModule({
-    contents: 'export { state, cs } from "./browser/state"; export * as chat from "./browser/chat"; export * as nav from "./browser/chat-navigation";',
+  const { state, cs, chat, nav, usage } = await bundleModule({
+    contents: 'export { state, cs } from "./browser/state"; export * as chat from "./browser/chat"; export * as nav from "./browser/chat-navigation"; export * as usage from "./browser/usage";',
   });
   state.overview = { threads: [{ key: "owner", name: "主人会话", kind: "owner", stats: {} }, { key: "group:test", name: "测试群", kind: "group", stats: {} }], commit: "abc", bridge: { connected: true, selfId: "1", ignored: 0 }, model: { provider: "faux", id: "test" }, sendRules: [], schedule: { active: 0, paused: 0 }, events: { held: 0 }, mcp: [], configured: {} };
   cs.view = "chat";
@@ -106,6 +131,19 @@ test("chat 与 chat-navigation 渲染对话、步骤进度、子会话历史及�
   await settle();
   assert.match(document.getElementById("chat-messages").textContent, /已确认正常/);
   assert.ok(requests.some(([, p]) => p.includes("/admin/subagents/")));
+
+  // "定位到对话" preserves locateTurn across chooseChat and scrolls to the turn section
+  let scrolledTurn = null;
+  await usage.openRequest("req-locate");
+  const origScroll = window.HTMLElement.prototype.scrollIntoView;
+  window.HTMLElement.prototype.scrollIntoView = function () { scrolledTurn = this.dataset?.turn ?? null; };
+  try {
+    await click([...document.querySelectorAll("#detail-body button")].find(b => b.textContent === "定位到对话"));
+    await settle();
+    assert.equal(scrolledTurn, "turn:1");
+  } finally {
+    window.HTMLElement.prototype.scrollIntoView = origScroll;
+  }
 
   // chatProse renders 4-backtick outer fence containing nested 3-backtick fence as one block
   const prose = chat.chatProse("````markdown\n```ts\nconst x = 1;\n```\n````");

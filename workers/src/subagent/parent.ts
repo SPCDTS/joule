@@ -61,10 +61,15 @@ export class ParentSubagents {
     await this.host.audit("subagent_spawn", { id, model: `${model.provider}/${model.id}`, timeoutMs: row.timeout_ms, chars: row.task.length });
     return { dispatch: { actor: id, inputId: "task" }, text: `已派出子 agent ${id}（模型 ${model.provider}/${model.id}，${row.timeout_ms ? "限时 " + span(row.timeout_ms) : "不设自动超时"}），完成后结果会作为「[子 agent 完成]」输入交回给你。` };
   }
+  private async sourceActive(origin: SubagentOrigin, tx: SqliteExecutor = this.host.db): Promise<boolean> {
+    if (!origin.sourceInputId || origin.generation === undefined) return false;
+    const src = await tx.get<{ revoked: number | null; session_generation: number }>("SELECT revoked, session_generation FROM inbound WHERE message_id=?", origin.sourceInputId);
+    return !!src && !src.revoked && src.session_generation === origin.generation;
+  }
   async narrow(id: string, next: SubagentIdentity): Promise<void> {
     await this.host.db.transaction(async tx => {
       const row = await tx.get<Row>("SELECT * FROM subagents WHERE id=?", id);
-      if (!row) throw new Error("agent_session_revoked");
+      if (!row || row.revoked || !await this.sourceActive(JSON.parse(row.origin_json) as SubagentOrigin, tx)) throw new Error("agent_session_revoked");
       const current = JSON.parse(row.identity_json) as SubagentIdentity, identity = narrowIdentity(current, next);
       if (!identity.as || identity.as.owner !== current.as?.owner) throw new Error("agent_child_identity_denied");
       await tx.run("UPDATE subagents SET identity_json=? WHERE id=?", JSON.stringify(identity), id);
@@ -73,13 +78,15 @@ export class ParentSubagents {
   async message(caller: SubagentCaller, id: string, text: string, seed: string, nextModel?: ModelSelection, steer = false): Promise<Reply> {
     if (nextModel && steer) return { text: "mode='steer' 不能与 model 切换同用；需要切换模型请省略 mode。", error: true };
     if (nextModel && (caller.identity.turn !== "message" || !caller.identity.as?.owner)) return { text: "只有 owner 权限的非子任务交互回合可以切换子 agent 的模型。", error: true };
-    const row = await this.row(id);
-    if (!row) return { text: `本会话没有子 agent ${id}`, error: true };
+    const row = await this.row(id); if (!row) return { text: `本会话没有子 agent ${id}`, error: true };
     if (row.status === "cancelled" || row.status === "timeout") return { text: `子 agent ${id} ${STATUS_TEXT[row.status]}，不能再发消息；需要的话重新 spawn。`, error: true };
     const savedOrigin = JSON.parse(row.origin_json) as SubagentOrigin;
-    if (savedOrigin.generation !== caller.origin.generation) return { text: "该子任务属于已归档会话，请重新 spawn。", error: true };
+    if (row.revoked || savedOrigin.generation !== caller.origin.generation || !await this.sourceActive(savedOrigin)) return { text: "该子任务属于已归档或已中止会话，请重新 spawn。", error: true };
     if (savedOrigin.replyChannel !== caller.origin.replyChannel) return { text: "这个子任务属于另一个回复入口，请在当前入口新建子任务。", error: true };
-    try { await this.narrow(id, caller.identity); } catch (error) { if (error instanceof Error && error.message === "agent_child_identity_denied") return { text: error.message, error: true }; throw error; }
+    try { await this.narrow(id, caller.identity); } catch (error) {
+      if (error instanceof Error && (error.message === "agent_child_identity_denied" || error.message === "agent_session_revoked")) return { text: error.message === "agent_child_identity_denied" ? error.message : "该子任务属于已归档或已中止会话，请重新 spawn。", error: true };
+      throw error;
+    }
     const thread = await this.host.thread();
     let receipt: AgentReceipt;
     try { receipt = await this.host.communicate(subagentName(thread, id), text, seed, caller.identity, nextModel, steer); } catch (error) {
@@ -112,7 +119,7 @@ export class ParentSubagents {
     if (!row) return { text: `本会话没有子 agent ${id}`, error: true };
     if (row.status === "cancelled" || row.status === "timeout") return { text: `子 agent ${id} ${STATUS_TEXT[row.status]}，不能切换模型。`, error: true };
     const savedOrigin = JSON.parse(row.origin_json) as SubagentOrigin;
-    if (savedOrigin.generation !== caller.origin.generation) return { text: "该子任务属于已归档会话，不能切换模型。", error: true };
+    if (row.revoked || savedOrigin.generation !== caller.origin.generation || !await this.sourceActive(savedOrigin)) return { text: "该子任务属于已归档或已中止会话，不能切换模型。", error: true };
     if (savedOrigin.replyChannel !== caller.origin.replyChannel) return { text: "这个子任务属于另一个回复入口，不能跨入口切换模型。", error: true };
     let rpcResult: { result: "updated" | "duplicate" | "ended"; state: SubagentState };
     try { rpcResult = await this.child(thread, id).setModel(`mm-${(await stableId(seed)).slice(0, 22)}`, nextModel); } catch (error) {
@@ -135,7 +142,7 @@ export class ParentSubagents {
   }
   async report(report: SubagentReport): Promise<"accepted" | "duplicate" | "ignored"> {
     const row = await this.row(report.subagentId);
-    if (!row || row.revoked || row.status === "cancelled" || row.status === "timeout") return "ignored";
+    if (!row || row.revoked || row.status === "cancelled" || row.status === "timeout" || !await this.sourceActive(JSON.parse(row.origin_json) as SubagentOrigin)) return "ignored";
     await this.apply(row.id, report.state);
     await this.host.db.run("UPDATE subagents SET last_report_at=? WHERE id=?", Date.now(), row.id);
     const result = await this.host.wake(this.input(row, narrowIdentity(JSON.parse(row.identity_json) as SubagentIdentity, report.identity), reportKey(row.id, report.requestId), reportText(report.outcome, row.id, row.task, report.text)));
@@ -144,7 +151,7 @@ export class ParentSubagents {
   }
   async expire(now: number): Promise<void> {
     const thread = await this.host.thread();
-    for (const row of await this.host.db.all<Row>("SELECT * FROM subagents WHERE status='running' AND deadline>0 AND deadline<=?", now)) {
+    for (const row of await this.host.db.all<Row>("SELECT * FROM subagents WHERE status='running' AND revoked=0 AND deadline>0 AND deadline<=?", now)) {
       try { const st = await this.child(thread, row.id).cancel(); if (st.status === "done" || st.status === "failed") { await this.apply(row.id, st); continue; } }
       catch (error) { logDiag(this.host.env, this.host.ctx, { event: "subagent_cancel_failed", thread, actor: row.id, error }); }
       await this.host.wake(this.input(row, JSON.parse(row.identity_json) as SubagentIdentity, reportKey(row.id, `timeout@${row.deadline}`), reportText("timeout", row.id, row.task, `超过限时 ${span(row.timeout_ms)} 仍未完成，已取消。`)));
@@ -162,8 +169,8 @@ export class ParentSubagents {
   async access(id: string, completed = false): Promise<{ scope: string; identity: SubagentIdentity; origin: SubagentOrigin; revoked: boolean } | undefined> {
     const row = await this.row(id);
     if (!row || row.status !== "running" && !(completed && (row.status === "done" || row.status === "failed"))) return;
-    const origin = JSON.parse(row.origin_json) as SubagentOrigin;
-    return { scope: scopeOf(origin.target), origin, revoked: Boolean(row.revoked), identity: confirmedIdentity(JSON.parse(row.identity_json) as SubagentIdentity, ownerIds(this.host.env)) };
+    const origin = JSON.parse(row.origin_json) as SubagentOrigin, revoked = Boolean(row.revoked) || !await this.sourceActive(origin);
+    return { scope: scopeOf(origin.target), origin, revoked, identity: confirmedIdentity(JSON.parse(row.identity_json) as SubagentIdentity, ownerIds(this.host.env)) };
   }
   async refresh(id: string): Promise<void> { const c = await this.child(await this.host.thread(), id).status(); if (c) await this.apply(id, { status: c.meta.status, version: c.meta.version }); }
   tool(caller: (api: ToolExecutionApi, context: Context, selection: { spawn?: boolean; sandboxId?: string; mcpTools?: McpToolSelection }) => Promise<SubagentCaller | undefined>, model: () => Promise<ModelSelection>) {

@@ -13,7 +13,7 @@ import { GitHubInbox } from "../src/github/inbox";
 import worker from "../src/index";
 import { MEMORY_EXTRACT_PROMPT } from "../src/memory/extractor";
 import * as models from "../src/models";
-import { normalizeMessage, type InboundInput } from "../src/policy";
+import { inboundKey, normalizeMessage, type InboundInput } from "../src/policy";
 import { relativeSandboxPath, type SandboxClient } from "../src/sandbox/client";
 import { sha256Hex } from "../src/shared/hash";
 import type { SubagentView } from "../src/subagent/parent";
@@ -151,7 +151,7 @@ export async function createSubagentFixture(
     target: parent === TEST_GROUP ? { kind: "group", groupId: "200000001" } : { kind: "private", userId: "10000001" },
     selfId: "99999999",
     scopeName: "",
-    ...(withSource ? { sourceInputId: "1" } : {}),
+    ...(withSource ? { sourceInputId: inboundKey(input(1, "local", 10000001, parent === TEST_GROUP ? 200000001 : undefined)) } : {}),
     capabilities: { coding: options.coding ?? parent === "owner" },
   };
   await runInDurableObject(env.THREAD.getByName(parent), (_instance, state) => {

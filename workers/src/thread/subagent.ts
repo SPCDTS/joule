@@ -30,32 +30,33 @@ const errOut = (text: string) => ({ isError: true as const, output: [{ type: "te
 
 export class ThreadSubagentRuntime {
   constructor(private readonly deps: ThreadSubagentDeps) {}
-  async subagentContext(id: string, options: RecallOptions): Promise<string> {
-    await this.deps.initialize(); const access = await this.deps.subagents.access(id);
-    if (!access || access.revoked) throw new Error("subagent_unknown"); return recall(this.deps.database, access.scope, options);
+  private async verifiedChild(id: string, completed = false) {
+    await this.deps.initialize();
+    const access = await this.deps.subagents.access(id, completed), as = access?.identity.as, generation = await this.deps.sessionGeneration();
+    if (!access || access.revoked || !as || access.origin.generation === undefined || access.origin.generation !== generation || !access.origin.sourceInputId) return;
+    const scope = await this.deps.namespace(), replyChannel: "qq" | "web" = access.origin.replyChannel === "web" ? "web" : "qq";
+    if (as.owner !== (as.admin ? scope === "owner" : ownerIds(this.deps.env).includes(as.userId))) return;
+    const source = await this.deps.database.get<InboundRow>("SELECT * FROM inbound WHERE message_id=?", access.origin.sourceInputId);
+    if (!source || source.revoked || source.session_generation !== generation || source.user_id !== as.userId || source.reply_channel !== replyChannel) return;
+    return { access, as, generation, scope, replyChannel, source };
   }
+  async subagentContext(id: string, options: RecallOptions): Promise<string> { const v = await this.verifiedChild(id); if (!v) throw new Error("subagent_unknown"); return recall(this.deps.database, v.access.scope, options); }
   async subagentMemory(id: string, args: Static<typeof memoryParameters.mem_search>): Promise<{ text: string; error?: true }> {
-    await this.deps.initialize(); const access = await this.deps.subagents.access(id), ns = await this.deps.namespace();
-    if (!access || access.revoked || !ns || ns === "owner" && !access.identity.as?.owner) return { text: "本轮身份未确证，不能访问记忆；本轮请勿重试。", error: true };
-    try { return { text: await searchMemory(new MemoryStore(this.deps.database, ns), args) }; } catch (e) { return { text: e instanceof Error ? e.message : "记忆操作失败", error: true }; }
+    const v = await this.verifiedChild(id);
+    if (!v || !v.scope || v.scope === "owner" && !v.as.owner) return { text: "本轮身份未确证，不能访问记忆；本轮请勿重试。", error: true };
+    try { return { text: await searchMemory(new MemoryStore(this.deps.database, v.scope), args) }; } catch (e) { return { text: e instanceof Error ? e.message : "记忆操作失败", error: true }; }
   }
   async cancelSubagent(id: string): Promise<ParentSubagentStatus | undefined> { await this.deps.initialize(); return this.deps.subagents.cancel(id); }
   validateSubagentAccess(id: string): ReturnType<SubagentCapabilityHost["validateSubagentAccess"]> { return this.subagentAccess(id); }
   async subagentAccess(id: string, completed = false) {
-    await this.deps.initialize();
-    const access = await this.deps.subagents.access(id, completed), as = access?.identity.as, generation = await this.deps.sessionGeneration();
-    if (!access || access.revoked || !as || access.origin.generation === undefined || access.origin.generation !== generation) return;
-    const scope = await this.deps.namespace(), replyChannel: "qq" | "web" = access.origin.replyChannel === "web" ? "web" : "qq";
-    if (as.owner !== (as.admin ? scope === "owner" : ownerIds(this.deps.env).includes(as.userId))) return;
-    const source = access.origin.sourceInputId ? await this.deps.database.get<InboundRow>("SELECT * FROM inbound WHERE message_id=?", access.origin.sourceInputId) : undefined;
-    if (access.origin.sourceInputId && (!source || source.revoked || source.session_generation !== generation || source.user_id !== as.userId || source.reply_channel !== replyChannel)) return;
-    const { sandboxId, coding, mcp, skillRuntime } = access.origin.capabilities ?? {};
+    const v = await this.verifiedChild(id, completed); if (!v) return;
+    const { access, as, scope, replyChannel, source } = v, { sandboxId, coding, mcp, skillRuntime } = access.origin.capabilities ?? {};
     const sandbox = sandboxId === undefined ? null : await this.deps.env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner").get(scope, sandboxId);
     const accessGrant = coding && await this.deps.codingAccess({ scope, actor: as.userId, owner: as.owner, replyChannel, domain: "mission_subagent" });
-    const pinnedEpoch = source?.workspace_epoch ?? access.origin.workspaceEpoch, scopeCoding = accessGrant === true || typeof accessGrant === "string" && pinnedEpoch === accessGrant;
+    const pinnedEpoch = source.workspace_epoch ?? access.origin.workspaceEpoch, scopeCoding = accessGrant === true || typeof accessGrant === "string" && pinnedEpoch === accessGrant;
     return {
-      sourceInputId: access.origin.sourceInputId ?? "", ...(pinnedEpoch ? { workspaceEpoch: pinnedEpoch } : {}), ...(sandbox ? { sandbox } : {}), origin: access.origin, identity: access.identity,
-      authority: { kind: "subagent" as const, scope, actor: as.userId, owner: as.owner, generation: access.origin.generation, replyChannel, subagentId: id },
+      sourceInputId: access.origin.sourceInputId!, ...(pinnedEpoch ? { workspaceEpoch: pinnedEpoch } : {}), ...(sandbox ? { sandbox } : {}), origin: access.origin, identity: access.identity,
+      authority: { kind: "subagent" as const, scope, actor: as.userId, owner: as.owner, generation: access.origin.generation!, replyChannel, subagentId: id },
       capabilities: { ...(sandboxId === undefined ? {} : { sandboxId }), ...(mcp ? { mcp } : {}), ...(skillRuntime ? { skillRuntime } : {}), coding: !!coding && scopeCoding && (sandboxId === undefined || !!sandbox) },
     };
   }
@@ -100,11 +101,9 @@ export class ThreadSubagentRuntime {
   }
   private async subagentWorkspaceFiles(id: string, completed = false) { const a = await this.subagentAccess(id, completed); if (!a?.capabilities.coding) throw new Error("delegation_denied"); return this.deps.env.SANDBOX.getByName(a.sandbox?.name ?? subagentName(await this.deps.namespace(), id)); }
   private async subagentAttachmentWorkspace(id: string) {
-    await this.deps.initialize();
-    const access = await this.deps.subagents.access(id, true), scope = await this.deps.namespace();
-    if (!access || access.revoked || !access.identity.as || access.origin.generation !== await this.deps.sessionGeneration()) throw new Error("delegation_denied");
-    const resourceId = access.origin.capabilities?.sandboxId, resource = resourceId ? await this.deps.env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner").get(scope, resourceId) : undefined;
-    if (resourceId && !resource) throw new Error("delegation_denied"); return this.deps.env.SANDBOX.getByName(resource?.name ?? subagentName(scope, id));
+    const v = await this.verifiedChild(id, true); if (!v) throw new Error("delegation_denied");
+    const resourceId = v.access.origin.capabilities?.sandboxId, resource = resourceId ? await this.deps.env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner").get(v.scope, resourceId) : undefined;
+    if (resourceId && !resource) throw new Error("delegation_denied"); return this.deps.env.SANDBOX.getByName(resource?.name ?? subagentName(v.scope, id));
   }
   async subagentImportFile(id: string, path: string, bytes: Uint8Array) { const n = "r2://" + fileKey(path); if (!/^r2:\/\/agent-files\/[0-9a-f]{64}\/[0-9]+-/.test(n)) throw new Error("agent_file_access_denied"); await (await this.subagentAttachmentWorkspace(id)).writeObject(n, bytes); }
   async subagentReadBlob(id: string, path: string) {
@@ -145,17 +144,13 @@ export class ThreadSubagentRuntime {
       origin: { ...(principal.sourceInputId ? { sourceInputId: principal.sourceInputId } : {}), ...(workspaceEpoch ? { workspaceEpoch } : {}), capabilities, generation: principal.generation, target: targetOf(input!), selfId: input!.self_id, scopeName: input!.scope_name, ...(principal.replyChannel === "web" ? { replyChannel: "web" as const } : {}) },
     };
   }
-  async subagentReport(report: SubagentReport): Promise<"accepted" | "duplicate" | "ignored"> {
-    await this.deps.initialize();
-    const s = await this.deps.database.get<{ generation: number | null; revoked: number | null }>("SELECT json_extract(origin_json,'$.generation') AS generation, revoked FROM subagents WHERE id=?", report.subagentId);
-    return !s || s.revoked || (s.generation ?? 0) !== await this.deps.sessionGeneration() ? "ignored" : this.deps.subagents.report(report);
-  }
+  async subagentReport(report: SubagentReport): Promise<"accepted" | "duplicate" | "ignored"> { return await this.verifiedChild(report.subagentId, true) ? this.deps.subagents.report(report) : "ignored"; }
   async agentAuthority(input: InboundRow | undefined): Promise<InboundRow | undefined> {
     if (input?.kind !== "agent") return input;
     if (input.revoked || !input.agent_authority || input.session_generation !== await this.deps.sessionGeneration()) return;
     return this.deps.database.get<InboundRow>("SELECT * FROM inbound WHERE message_id=? AND kind='message' AND revoked=0 AND session_generation=?", input.agent_authority, input.session_generation);
   }
-  async agentChildAllowed(id: string): Promise<boolean> { await this.deps.initialize(); const a = await this.deps.subagents.access(id, true); return !!a && !a.revoked && (a.origin.generation ?? 0) === await this.deps.sessionGeneration(); }
+  async agentChildAllowed(id: string): Promise<boolean> { return Boolean(await this.verifiedChild(id, true)); }
   async agentChildWake(id: string) { if (!await this.agentChildAllowed(id)) throw new Error("agent_session_revoked"); await this.deps.subagents.refresh(id); }
   async agentGeneration() { await this.deps.initialize(); return this.deps.sessionGeneration(); }
   async agentChildNarrow(id: string) { if (!await this.agentChildAllowed(id)) throw new Error("agent_session_revoked"); await this.deps.subagents.narrow(id, { turn: "agent" }); }

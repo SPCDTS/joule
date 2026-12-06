@@ -1,4 +1,5 @@
-import { abortAllDurableObjects, env, reset, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
+import { abortAllDurableObjects, env, evictDurableObject, reset, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { sandboxPath } from "../src/sandbox/client";
 import { nativeSandboxClient, type NativeContainer, type NativeFiles } from "../src/sandbox/native";
@@ -6,6 +7,7 @@ import { ObjectFiles, cleanupTemporaryObjects, persistentFileKey, temporaryFileR
 import { SandboxDO, createWorkspaceAdminApi } from "../src/sandbox/do";
 import { WorkspaceManager } from "../src/sandbox/workspace";
 import { sha256Hex } from "../src/shared/hash";
+import { createCodingExtension } from "../src/tools/coding";
 import worker from "../src/index";
 import { TOKEN, input, sandboxRuntimeFixture, scriptedModel } from "./helpers";
 
@@ -131,10 +133,21 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
       }
       expect((await inst.scratchStatus()).hasBackup).toBe(true);
 
-      // Force resetRuntime + subsequent run restores /scratch backup
+      // Force resetRuntime + subsequent real DO eviction restores /scratch backup cleanly
       await inst.resetRuntime();
       await inst.run({ operationId: "read-triggers-restore", operation: { kind: "read", path: "a.txt" } });
       expect(restoredBackupId).toBe("backup-1");
+    });
+
+    await evictDurableObject(sbx);
+    let evictedRestoreId = "";
+    await runInDurableObject(sbx, async (inst, state) => {
+      const ws = (inst as unknown as { workspace: { deps: Record<string, unknown> } }).workspace;
+      const client = sandboxRuntimeFixture().client;
+      Object.assign(client, { restoreScratch: async (r: { id: string }) => { evictedRestoreId = r.id; } });
+      Object.assign(ws.deps, { runtime: client, runtimeReady: () => false, resetRuntime: async () => true });
+      await inst.run({ operationId: "after-eviction-read", operation: { kind: "read", path: "a.txt" } });
+      expect(evictedRestoreId).toBe("backup-1");
 
       // Expire scratch backup and trigger SandboxDO.alarm()
       state.storage.sql.exec("UPDATE workspace_scratch SET expires_at=1 WHERE id=1");
@@ -193,5 +206,21 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     await priv.submit(input(4, "撤权后尝试导出", 10000003));
     expect(seen.outputs.slice(-2).join("\n")).toContain("denied");
     expect(exported).not.toHaveBeenCalled();
+
+    // Non-coding_exec `read` tool serves authorized attachment blobs via readFile without waking Linux runtime
+    const recorded: string[] = [];
+    const runSpy = vi.spyOn(SandboxDO.prototype, "run");
+    const codingExt = createCodingExtension({
+      allowed: async (_a, _c, kind) => kind === "coding_read",
+      sandbox: () => env.SANDBOX.getByName("owner"),
+      readFile: async ({ path }) => path === "r2://attachments/note.txt" ? { text: "attachment-body", startLine: 1, endLine: 1, totalLines: 1 } : undefined,
+      record: async kind => { recorded.push(kind); },
+    });
+    const readTool = codingExt.tools!.find(t => t.name === "read")!;
+    const readRes = await readTool.execute({ path: "r2://attachments/note.txt" } as never, { taskId: "r-1", conversationId: "owner" } as never, BACKGROUND_CONTEXT);
+    expect(readRes.isError).not.toBe(true);
+    expect(JSON.stringify(readRes)).toContain("attachment-body");
+    expect(runSpy).not.toHaveBeenCalled();
+    expect(recorded).toEqual(["coding_read"]);
   });
 });

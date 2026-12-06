@@ -5,6 +5,7 @@ import { Check } from "typebox/value";
 import { secretsEqual } from "../auth";
 import { CuaBridgeToken } from "../cua/contracts";
 import { cuaTools, isCuaReadOnlyTool, isCuaTool } from "../cua/discovery";
+import { CuaGrants } from "../cua/grants";
 import { TokenVault } from "../shared/crypto";
 import { safeText } from "../shared/redact";
 import { connectionDigest, digest, jsonBytes, MCP_CONFIG, parseMcpConfig, publicOrigin, serverDigest, setupUrl as checkSetupUrl, validateManagedHeaderNames, type McpServerConfig } from "./config";
@@ -34,9 +35,9 @@ export class McpServerStore {
     if (!this.sql.exec("SELECT 1 FROM mcp_server_meta WHERE key='legacy_android_purged'").toArray().length) { this.sql.exec("DELETE FROM mcp_servers WHERE id='android';INSERT INTO mcp_server_meta VALUES('legacy_android_purged','1')"); purgedLegacyAndroid = true; }
     return { purgedLegacyAndroid };
   }
-  async migrateLegacyExternalAccounts(envSecrets: unknown): Promise<string[]> {
+  async migrateLegacyExternalAccounts(envSecrets: unknown, onCuaChanged?: () => void): Promise<string[]> {
     if (this.sql.exec("SELECT 1 FROM mcp_server_meta WHERE key='legacy_mcp_schema_cleaned'").toArray().length) return [];
-    const updates: Array<{ id: string; config: string; revision: string; secret?: string | null }> = [], stale: string[] = [], obj = (v: unknown) => v && typeof v === "object" && !Array.isArray(v) ? v as Record<string, unknown> : undefined;
+    const updates: Array<{ id: string; config: string; revision: string; secret?: string | null; cuaCredChanged?: boolean }> = [], stale: string[] = [], obj = (v: unknown) => v && typeof v === "object" && !Array.isArray(v) ? v as Record<string, unknown> : undefined;
     for (const row of this.sql.exec<Row>("SELECT id,config,revision,discovered,secret FROM mcp_servers").toArray()) {
       let parsed: Record<string, unknown> | undefined; try { parsed = obj(JSON.parse(row.config)); } catch { continue; }
       if (!parsed) continue;
@@ -53,12 +54,16 @@ export class McpServerStore {
         next.credential = { kind: "managed", accountId, revision: credRev }; if (!ok) { next.enabled = false; nextSecret = null; }
       }
       if (prevDigest) { const nt = obj(next.transport); if ((nt?.kind === "reverse-websocket" ? digest([row.id, nt, next.credential]) : undefined) !== prevDigest) stale.push(prevDigest); }
-      updates.push({ id: row.id, config: JSON.stringify(next), revision: isExt ? crypto.randomUUID() : row.revision, secret: nextSecret });
+      updates.push({ id: row.id, config: JSON.stringify(next), revision: isExt ? crypto.randomUUID() : row.revision, secret: nextSecret, cuaCredChanged: row.id === "cua" && isExt });
     }
     let migrated = false;
     this.storage.transactionSync(() => {
       if (this.sql.exec("SELECT 1 FROM mcp_server_meta WHERE key='legacy_mcp_schema_cleaned'").toArray().length) return;
       for (const u of updates) u.secret !== undefined ? this.sql.exec("UPDATE mcp_servers SET config=?,revision=?,secret=? WHERE id=?", u.config, u.revision, u.secret, u.id) : this.sql.exec("UPDATE mcp_servers SET config=?,revision=? WHERE id=?", u.config, u.revision, u.id);
+      if (updates.some(u => u.cuaCredChanged)) {
+        if (onCuaChanged) onCuaChanged();
+        else if (this.sql.exec("SELECT 1 FROM sqlite_master WHERE type='table' AND name='cua_device_grants'").toArray().length) new CuaGrants(this.storage).purgeDesktopOnCredentialChange();
+      }
       this.sql.exec("INSERT INTO mcp_server_meta VALUES('legacy_mcp_schema_cleaned','1')"); migrated = true;
     });
     return migrated ? stale : [];

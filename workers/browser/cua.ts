@@ -154,5 +154,5 @@ export function initCuaGrants() {
   $("cua-search").addEventListener("input", e => { query = (e.target as HTMLInputElement).value; renderAll(); });
   $("cua-setup-form").addEventListener("submit", async e => { e.preventDefault(); const token = inp("cua-setup-token").value.trim(); if (!isCuaBridgeToken(token)) { show("桥令牌需为 32~256 位合法字符。", "error"); return; } inp("cua-setup-token").value = ""; try { await api("PUT", "/admin/cua/setup", { token }); await loadCuaGrants(); } catch (err) { fail(err); } });
   $("cua-grant-reload").addEventListener("click", () => void loadCuaGrants());
-  document.addEventListener("joule-logout", () => { clearTimeout(setupTimer); androidDraft = null; dir = undefined; drafts.clear(); capDrafts.clear(); pendingCards.length = 0; renderAll(); });
+  document.addEventListener("joule-logout", () => { clearTimeout(setupTimer); for (const c of pendingCards) clearTimeout(c.timer); pendingCards.length = 0; androidDraft = null; dir = undefined; drafts.clear(); capDrafts.clear(); renaming.clear(); busySpaces.clear(); deleting.clear(); testReports.clear(); oauthUrls.clear(); renderAll(); });
 }

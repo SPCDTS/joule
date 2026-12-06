@@ -15,6 +15,10 @@ import { McpConnection } from "../src/mcp/transport";
 import { createSubagentCapabilityHost, installDelegatedCapabilities, type SubagentCapabilityHost } from "../src/mcp/delegated";
 import type { McpApproval } from "../src/mcp/policy";
 import { MCP_CATALOG_SCHEMA, compileMcpSchema, convertMcpResult, makeCatalog, mcpCodemodeResult, mcpCodemodeSchema } from "../src/mcp/schema";
+import { CuaGrants } from "../src/cua/grants";
+import { buildPairingPayload, issuePairingTicket } from "../src/cua/pairing";
+import { createCuaPairingExtension } from "../src/tools/cua-pairing";
+import { MediaRepository } from "../src/media/repository";
 import worker from "../src/index";
 import { ACCESS, adminEnv, callback, ensureNotionServer, fakeRemote, input, login, sampleTools, scriptedModel, threadWithBindings, twoModels } from "./helpers";
 
@@ -120,7 +124,22 @@ describe("MCP onboarding, Reverse WS, OAuth, CodeMode, approvals and delegation"
     await expect(c1.callTool("hello", {}, { scope: "owner" }, AbortSignal.timeout(3000))).rejects.toThrow();
     const c2 = await McpConnection.open(rec.server, env, limits, AbortSignal.timeout(3000), () => {});
     expect((await c2.callTool("hello", {}, { scope: "owner" }, AbortSignal.timeout(3000))).content).toEqual([{ type: "text", text: "two" }]);
-    expect(connectionDigest(rec.server).length).toBeGreaterThan(0);
+    const oldDigest = connectionDigest(rec.server);
+    expect(oldDigest.length).toBeGreaterThan(0);
+
+    // Changing reverse credential rotates connectionDigest and evicts orphan BridgeDO relay
+    const newBearer = "Bearer " + "b".repeat(43);
+    await registry().mcpCredentialPut(id, rec.revision, { Authorization: newBearer });
+    await expect.poll(() => env.BRIDGE.getByName("mcp-reverse:" + oldDigest).reverseOnline(), { timeout: 5_000 }).toBe(false);
+
+    // Non-cua reverse node advertising serverInfo.name='cua-spaces' is rejected with cua_identity
+    const impId = "not-cua", impBearer = "Bearer " + "c".repeat(43);
+    const impPut = await registry().mcpServerPut({ id: impId, transport: "reverse-websocket" }, "absent");
+    await registry().mcpCredentialPut(impId, impPut.revision, { Authorization: impBearer });
+    const impWs = await startReverseNode(impId, impBearer, "cua-spaces");
+    const impRec = await registry().mcpServerGet(impId);
+    await expect(McpConnection.open(impRec.server, env, limits, AbortSignal.timeout(3000), () => {})).rejects.toMatchObject({ code: "cua_identity" });
+    impWs.close(1000);
     await Promise.all([c1.close(), c2.close()]);
     s2.close(1000); s1.close(1000);
   });
@@ -194,6 +213,18 @@ describe("MCP onboarding, Reverse WS, OAuth, CodeMode, approvals and delegation"
       expect(JSON.stringify(okRes.output)).toContain("合成文档正文");
       const deniedRes = await mcp.invoke({ name: "mcp_resources_read", args: { server: server.id, uri: "notion://private/hidden" }, operationId: "res-2" }, async () => caller);
       expect(deniedRes.isError).toBe(true);
+
+      // Pending-approval write failing/interrupted mid-dispatch settles as unknown and refuses replay
+      remote.state.beforeCall = async () => { throw new Error("upstream_drop"); };
+      const opDrop = await mcp.invoke({ name: toolName, args: { title: "中断写操作" }, operationId: "op-drop" }, async () => caller);
+      expect(JSON.stringify(opDrop.output)).toContain("pending");
+      const dropRow = (await db.all<McpApproval>("SELECT * FROM mcp_approvals WHERE operation_id='op-drop'"))[0]!;
+      const dropReview = await mcp.reviewApproval(caller.scope, dropRow.id, "approve", reviewer, async () => caller);
+      expect(JSON.stringify(dropReview)).toContain("outcome_unknown");
+      expect((await db.all<{ status: string }>("SELECT status FROM mcp_approvals WHERE id=?", dropRow.id))[0]?.status).toBe("unknown");
+      const callsBeforeReplay = remote.state.calls;
+      expect(JSON.stringify((await mcp.invoke({ name: toolName, args: { title: "中断写操作" }, operationId: "op-drop" }, async () => caller)).output)).toContain("outcome_unknown");
+      expect(remote.state.calls).toBe(callsBeforeReplay);
       await mcp.close();
     });
 

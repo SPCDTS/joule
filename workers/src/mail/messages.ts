@@ -26,7 +26,7 @@ export async function receiveMail(message: ForwardableEmailMessage, env: Env) {
   const headerId = message.headers.get("Message-ID")?.trim() ?? "", messageId = validMessageId(headerId) ? headerId : "";
   const subject = singleLine(decodeWords(message.headers.get("Subject")?.slice(0, 4096) ?? "")).slice(0, 300);
   const metadata = (identity: string): Incoming => ({ id: sha256Hex(JSON.stringify(["in", mailbox, message.from, identity])), mailbox, sender, replyTo, subject, messageId });
-  if (message.rawSize <= PREVIEW_BYTES) return archive(env, metadata(messageId || sha256Hex(await readBoundedBytes(new Response(message.raw), { maxBytes: PREVIEW_BYTES }))), await readBoundedBytes(new Response(message.raw), { maxBytes: PREVIEW_BYTES }));
+  if (message.rawSize <= PREVIEW_BYTES) { const raw = await readBoundedBytes(new Response(message.raw), { maxBytes: PREVIEW_BYTES }); return archive(env, metadata(messageId || sha256Hex(raw)), raw); }
   if (messageId) { const meta = metadata(messageId), first = await env.ASSETS.head(rawKey(meta.id)); if (first) return events.receiveMail(archivedMetadata(meta, first)); }
   const temp = ASSET_PREFIX + "/temporary-files/" + Date.now() + "/mail-ingress/" + crypto.randomUUID(), sized = new FixedLengthStream(message.rawSize), hash = createHash("sha256");
   const input = message.raw.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({ transform(c, ctrl) { if (!messageId) hash.update(c); ctrl.enqueue(c); } }));

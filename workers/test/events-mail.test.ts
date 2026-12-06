@@ -154,6 +154,14 @@ describe("events, Gmail PubSub/Watch, Joule Mail and Outlook", () => {
     await worker.email(incoming(address), env);
     const { messages } = await events().mailList(address);
     expect(messages).toHaveLength(1);
+
+    // Inbound mail missing Message-ID with rawSize <= PREVIEW_BYTES succeeds without stream double-read failure
+    const noMsgIdRaw = ["From: " + sender, "To: " + address, "Subject: NoMsgId", "Content-Type: text/plain; charset=utf-8", "", "无 Message-ID 正文"].join("\r\n");
+    await worker.email({
+      from: sender, to: address, raw: new Response(noMsgIdRaw).body!, rawSize: Buffer.byteLength(noMsgIdRaw),
+      headers: new Headers({ Subject: "NoMsgId" }), setReject: reject,
+    } as unknown as ForwardableEmailMessage, env);
+    expect((await events().mailList(address)).messages).toHaveLength(2);
     const id = messages[0]!.id;
     expect(new TextDecoder().decode(await (await adminCall(`mail/messages/${id}/raw`)).arrayBuffer())).toBe(raw);
     const seen = scriptedModel([{ name: "mail_read", args: { id } }]);

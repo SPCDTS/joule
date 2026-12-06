@@ -92,12 +92,14 @@ export class CuaGrants {
       if (verifiedAndroidRevisions) for (const [sp, rev] of Object.entries(verifiedAndroidRevisions)) if (this.androidRevision(sp, true) !== rev) return { status: 'conflict' as const };
       const desktopRev = this.serverRevision(false) ?? '';
       const kept = new Set(this.sql.exec<{ space_id: string }>(`SELECT space_id FROM cua_device_grants WHERE scope=? AND ((${ANY_ANDROID}) OR (? != '' AND space_id NOT LIKE 'android:%' AND server_revision=?))`, input.scope, desktopRev, desktopRev).toArray().map(r => r.space_id));
+      const inserts: Array<[string, string]> = [];
       for (const id of input.spaces) {
         if (kept.has(id)) continue;
         const rev = id.startsWith('android:') ? (verifiedAndroidRevisions?.[id] && this.androidRevision(id, true) === verifiedAndroidRevisions[id] ? verifiedAndroidRevisions[id] : undefined) : verifiedDesktopRevision;
         if (!rev) return { status: 'invalid' as const };
-        this.sql.exec('INSERT OR IGNORE INTO cua_device_grants(scope,space_id,server_revision,updated_at,grant_id) VALUES(?,?,?,?,lower(hex(randomblob(16))))', input.scope, id, rev, Date.now());
+        inserts.push([id, rev]);
       }
+      for (const [id, rev] of inserts) this.sql.exec('INSERT OR IGNORE INTO cua_device_grants(scope,space_id,server_revision,updated_at,grant_id) VALUES(?,?,?,?,lower(hex(randomblob(16))))', input.scope, id, rev, Date.now());
       this.sql.exec('DELETE FROM cua_device_grants WHERE scope=? AND space_id NOT IN (SELECT value FROM json_each(?))', input.scope, JSON.stringify(input.spaces));
       this.bumpRevision();
       return { status: 'ok' as const, ...this.list() };

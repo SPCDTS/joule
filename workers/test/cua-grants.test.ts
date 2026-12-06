@@ -7,7 +7,9 @@ import { CallToolRequestSchema, ListToolsRequestSchema, type JSONRPCMessage } fr
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CuaDirectory } from "../src/cua/contracts";
 import { CuaGrants } from "../src/cua/grants";
-import { issuePairingTicket } from "../src/cua/pairing";
+import { buildPairingPayload, issuePairingTicket } from "../src/cua/pairing";
+import { createCuaPairingExtension } from "../src/tools/cua-pairing";
+import { MediaRepository } from "../src/media/repository";
 import { ThreadMcp, type McpAuthority } from "../src/mcp";
 import { MCP_CONFIG, toolNames } from "../src/mcp/config";
 import { createSubagentCapabilityHost } from "../src/mcp/delegated";
@@ -162,6 +164,11 @@ describe("Cua pairing, grants, cap_epochs, Android ARC, and legacy trigger clean
     expect(reEn.status).toBe("ok");
     expect(await reg().cuaCapEpochs(scope, space)).toEqual(epochs3);
 
+    // CuaGrants.replace() rejects partial/invalid input atomically without committing earlier rows
+    const badReplace = await reg().cuaGrantsPut({ scope, spaces: [space, "relay:unverified"], expectedRevision: (await reg().cuaGrantsList(scope)).revision }, undefined, { [space]: pixRev });
+    expect(badReplace.status).toBe("invalid");
+    expect((await reg().cuaGrantsList(scope)).grants[0]?.spaces).toEqual([space, desktop]);
+
     // Credential rotation & server removal purge desktop grants/names while preserving Android grants, cap_epochs, and names
     const cred2 = await reg().mcpCredentialPut("cua", (await reg().mcpServerGet("cua")).revision, { Authorization: "Bearer " + "h".repeat(43) });
     expect("error" in cred2).toBe(false);
@@ -239,6 +246,12 @@ describe("Cua pairing, grants, cap_epochs, Android ARC, and legacy trigger clean
         const withheld = JSON.stringify(await waiting);
         expect(withheld).toContain("outcome_unknown");
         expect(withheld).not.toContain("private-rc2-body");
+
+        // Subagent frozen Cua snapshot denies access once cap epoch or grant rotates
+        const subSnap = await mcp.captureCapabilities({ ...who, kind: "subagent", subagentId: "11111111-1111-4111-8111-111111111111" });
+        const afterCapRotate = await reg().cuaCapsPut({ scope: chat, space, caps: ["interaction"], expectedRevision: (await reg().cuaGrantsList(chat)).revision }, capDevRev);
+        await reg().cuaCapsPut({ scope: chat, space, caps: ["screen", "interaction"], expectedRevision: (afterCapRotate as { revision: string }).revision }, capDevRev);
+        expect((await mcp.invoke({ name: callName, args: { space, service: "driver", tool: "android_get_screen_state", arguments: {} }, operationId: "sub-stale-epoch", snapshot: subSnap }, async () => ({ ...who, kind: "subagent", subagentId: "11111111-1111-4111-8111-111111111111" }))).isError).toBe(true);
         await mcp.close();
       });
     } finally { release.resolve(); }
@@ -299,5 +312,38 @@ describe("Cua pairing, grants, cap_epochs, Android ARC, and legacy trigger clean
     }), adminEnv());
     expect(claimRes.status).toBe(200);
     expect(await claimRes.text()).toBe(["wss://relay.example.test", "paired-1", "a".repeat(64), "b".repeat(64)].join("\n") + "\n");
+
+    // cua_pair_device generates QR asset without leaking plaintext ticket into audit logs
+    const audits: object[] = [];
+    const ext = createCuaPairingExtension({
+      allowed: async () => true,
+      issue: () => issuePairingTicket(env),
+      repository: new MediaRepository({ bucket: env.ASSETS, scope: "owner" }),
+      audit: async detail => { audits.push(detail); },
+    });
+    const pairTool = ext.tools![0]!;
+    const toolRes = await pairTool.execute({ platform: "mac" }, { taskId: "p-1", conversationId: "owner" } as never, {} as never);
+    expect(toolRes.isError).not.toBe(true);
+    expect(JSON.stringify(audits)).not.toContain(env.PUBLIC_ORIGIN + "/cua/join/");
+    expect(JSON.stringify(audits)).not.toMatch(/[a-f0-9-]{36}\.\d{13}\.[a-f0-9]{64}\.[a-f0-9]{64}/);
+    expect(buildPairingPayload("mac", { ticket: "t", expires: 1, origin: "https://o.test" }).qrFormat).toBe("command");
+
+    // Forged, expired, missing-client, and rotated-revision pairing tickets are rejected 401
+    const [invId, expTs, revHex, hmac] = ticket.split(".");
+    const tampered = `${invId}.${expTs}.${revHex}.${hmac!.slice(0, -1)}${hmac!.endsWith("a") ? "b" : "a"}`;
+    for (const [authHdr, clientHdr] of [
+      [`Bearer ${tampered}`, "c".repeat(64)],
+      [`Bearer ${invId}.1000000000000.${revHex}.${hmac}`, "c".repeat(64)],
+      [`Bearer ${ticket}`, "bad-client"],
+    ]) {
+      expect((await worker.fetch(new Request(`${env.PUBLIC_ORIGIN}/cua/join/claim`, {
+        method: "POST", headers: { Authorization: authHdr!, "X-Cua-Client": clientHdr! },
+      }), adminEnv())).status).toBe(401);
+    }
+    const curCua = await reg().mcpServerGet("cua");
+    await reg().mcpServerActivate("cua", curCua.revision, { allow: ["list_spaces", "list_tools"] });
+    expect((await worker.fetch(new Request(`${env.PUBLIC_ORIGIN}/cua/join/claim`, {
+      method: "POST", headers: { Authorization: `Bearer ${ticket}`, "X-Cua-Client": "c".repeat(64) },
+    }), adminEnv())).status).toBe(401);
   });
 });
