@@ -16,11 +16,13 @@ export class GitHubInbox {
   }) {
     this.sql.exec(`
       CREATE TABLE IF NOT EXISTS github_config (id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL, revision INTEGER NOT NULL);
-      DROP TABLE IF EXISTS github_repo_pin;
       CREATE TABLE IF NOT EXISTS github_receipt (
         delivery_id TEXT PRIMARY KEY, body_hash TEXT NOT NULL UNIQUE, repository TEXT NOT NULL, repository_id INTEGER NOT NULL,
         event TEXT NOT NULL, action TEXT NOT NULL, received_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
-        state TEXT NOT NULL, reason TEXT, event_key TEXT NOT NULL UNIQUE, input_key TEXT, outcome TEXT, quota INTEGER NOT NULL DEFAULT 1);
+        state TEXT NOT NULL, reason TEXT, event_key TEXT NOT NULL UNIQUE, input_key TEXT, outcome TEXT,
+        installation_id INTEGER NOT NULL DEFAULT 0, comment_subject TEXT NOT NULL DEFAULT '',
+        author_id INTEGER NOT NULL DEFAULT 0, author_type TEXT NOT NULL DEFAULT '',
+        generic INTEGER NOT NULL DEFAULT 0, quota INTEGER NOT NULL DEFAULT 1);
       CREATE TABLE IF NOT EXISTS github_aux_receipt (
         delivery_id TEXT PRIMARY KEY,body_hash TEXT NOT NULL UNIQUE,repository TEXT NOT NULL,repository_id INTEGER NOT NULL,
         event TEXT NOT NULL,action TEXT NOT NULL,received_at INTEGER NOT NULL,updated_at INTEGER NOT NULL,
@@ -30,17 +32,6 @@ export class GitHubInbox {
       CREATE INDEX IF NOT EXISTS github_aux_kind ON github_aux_receipt(kind);
       CREATE INDEX IF NOT EXISTS github_receipt_input ON github_receipt(input_key);
     `);
-    if (!this.sql.exec<{name:string}>("PRAGMA table_info(github_receipt)").toArray().some(c=>c.name==="installation_id"))
-      this.sql.exec("ALTER TABLE github_receipt ADD COLUMN installation_id INTEGER NOT NULL DEFAULT 0");
-    for (const [name, definition] of [["comment_subject", "TEXT NOT NULL DEFAULT ''"], ["author_id", "INTEGER NOT NULL DEFAULT 0"],
-      ["author_type", "TEXT NOT NULL DEFAULT ''"], ["generic", "INTEGER NOT NULL DEFAULT 0"]]) {
-      if (!this.sql.exec<{name:string}>("PRAGMA table_info(github_receipt)").toArray().some(c => c.name === name))
-        this.sql.exec("ALTER TABLE github_receipt ADD COLUMN " + name + " " + definition);
-    }
-    // Old receipts (at most the former 5000 cap) keep their full ledger/dedupe retention but
-    // cannot hold the new owner quota hostage. New code always inserts quota=1 explicitly.
-    if (!this.sql.exec<{name:string}>("PRAGMA table_info(github_receipt)").toArray().some(c=>c.name==="quota"))
-      this.sql.exec("ALTER TABLE github_receipt ADD COLUMN quota INTEGER NOT NULL DEFAULT 0");
     // INSERT OR IGNORE is atomic; an explicit [] is data, never treated as missing.
     this.sql.exec("INSERT OR IGNORE INTO github_config(id,value,revision) VALUES(1,?,1)", JSON.stringify(DEFAULT_GITHUB));
     // Old name-based or mixed configs never become ID permissions. Preserve the ledger, not old authority.

@@ -207,17 +207,27 @@ it("enforces cua_identity on reverse-websocket handshake and idempotently purges
     wrongCua.close(1000);
   }
 
-  // 模拟存量 RegistryDO 中遗留的旧 id='android' 行与关联凭据，初始化事务应幂等清除且不误伤 ARC 设备表。
+  // 模拟存量 RegistryDO 中遗留的旧 id='android' 行、旧 schema 字段（secretHeaders/eventAllow）与 external-account 服务端行，初始化事务应幂等清除且不误伤 ARC 设备表。
   await runInDurableObject(registry, (_instance, state) => {
     const sql = state.storage.sql;
-    sql.exec("DELETE FROM mcp_server_meta WHERE key='legacy_android_purged'");
+    sql.exec("DELETE FROM mcp_server_meta WHERE key IN ('legacy_android_purged','legacy_mcp_schema_cleaned')");
     sql.exec("INSERT INTO mcp_servers(id,config,revision,secret) SELECT 'android',json_set(config,'$.id','android','$.enabled',json('true')),'old',secret FROM mcp_servers WHERE id=?", id);
+    sql.exec("INSERT INTO mcp_servers(id,config,revision,secret) VALUES('legacy-ext',?,'old-ext',NULL)", JSON.stringify({
+      id: "legacy-ext", enabled: true, transport: { kind: "streamable-http", url: "https://ext.example/mcp", secretHeaders: { Authorization: "LEGACY" } },
+      credential: { kind: "external-account", accountId: "owner-ext", revision: "1" }, access: { kind: "owner-private" },
+      tools: { allow: ["a"], eventAllow: ["a"] }, replay: "unsafe",
+    }));
+    sql.exec("UPDATE mcp_servers SET config=json_set(config,'$.transport.secretHeaders',json('{\"X-Old\":\"V\"}'),'$.tools.eventAllow',json('[\"a\"]')) WHERE id=?", id);
     sql.exec("INSERT INTO mcp_oauth_tokens(server_id,account_id,revision,issuer,access_token,updated_at) VALUES('android','acct','old','https://issuer.test','enc',1)");
     sql.exec("INSERT INTO mcp_oauth_logins(state,server_id,verifier,nonce_hash,created_at,expires_at) VALUES('st-android','android','v','nh',1,2)");
     sql.exec("INSERT INTO cua_android_devices(space_id,name,url,auth,enabled,revision,secret,updated_at) VALUES('android:pixel','Pixel','https://arc.example.com/mcp','token',1,'r1','sec',1)");
     const restarted = new RegistryDO(state, env);
-    expect(restarted.mcpConfig().servers.some(server => server.id === "android")).toBe(false);
+    expect(restarted.mcpConfig().servers.some(server => server.id === "android" || server.id === "legacy-ext")).toBe(false);
+    const cleaned = JSON.parse(sql.exec<{ config: string }>("SELECT config FROM mcp_servers WHERE id=?", id).one().config);
+    expect(cleaned.transport.secretHeaders).toBeUndefined();
+    expect(cleaned.tools.eventAllow).toBeUndefined();
     expect(sql.exec("SELECT 1 FROM mcp_servers WHERE id='android'").toArray()).toHaveLength(0);
+    expect(sql.exec("SELECT 1 FROM mcp_servers WHERE id='legacy-ext'").toArray()).toHaveLength(0);
     expect(sql.exec("SELECT 1 FROM mcp_oauth_tokens WHERE server_id='android'").toArray()).toHaveLength(0);
     expect(sql.exec("SELECT 1 FROM mcp_oauth_logins WHERE server_id='android'").toArray()).toHaveLength(0);
     expect(sql.exec("SELECT 1 FROM cua_android_devices WHERE space_id='android:pixel'").toArray()).toHaveLength(1);

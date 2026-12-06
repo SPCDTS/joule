@@ -108,19 +108,17 @@ describe("mcp tools core", () => {
   });
   
   describe("MCP transport, snapshots and connection lifetime", () => {
-    it("uses SDK Streamable HTTP pagination with static secrets, accepts optional GET 405, and closes sessions", async () => {
+    it("uses SDK Streamable HTTP pagination with managed credentials, accepts optional GET 405, and closes sessions", async () => {
       const remote = fakeRemote();
-      await runInDurableObject(env.THREAD.getByName("owner"), async () => {
-        const server = { ...MCP_CONFIG.servers[0], credential: { kind: "external-account", accountId: "fixture", revision: "1" } as const,
-          transport: { ...MCP_CONFIG.servers[0].transport, secretHeaders: { Authorization: "STATIC_HEADER" } } };
-        const staticEnv = { ...env, STATIC_HEADER: "Bearer synthetic-static" };
-        const connection = await McpConnection.open(server, staticEnv, MCP_CONFIG.limits, new AbortController().signal, () => {});
-        expect(await connection.listTools(new AbortController().signal)).toHaveLength(4);
-        await connection.close();
-      });
+      const registry = env.REGISTRY.getByName("main");
+      const draft = await registry.mcpServerPut({ id: "fixture-static", url: MCP_CONFIG.servers[0].transport.url, auth: "token" }, "absent");
+      const record = await registry.mcpCredentialPut("fixture-static", draft.revision, { Authorization: "Bearer synthetic-managed" });
+      const connection = await McpConnection.open(record.server, env, MCP_CONFIG.limits, new AbortController().signal, () => {});
+      expect(await connection.listTools(new AbortController().signal)).toHaveLength(4);
+      await connection.close();
       expect(remote.state.initializations).toBe(1); expect(remote.state.pages).toBe(2);
       expect(remote.requests.some(r => r.method === "DELETE")).toBe(true);
-      expect(remote.requests.every(r => r.headers.get("authorization") === "Bearer synthetic-static")).toBe(true);
+      expect(remote.requests.every(r => r.headers.get("authorization") === "Bearer synthetic-managed")).toBe(true);
     });
     it("restores snapshots before network refresh, preserves them on partial failure and expires idle connections", async () => {
       const remote = fakeRemote(); await login();
@@ -218,7 +216,7 @@ describe("mcp images", () => {
       const remote = fakeRemote(endpoint); await env.THREAD.getByName("owner").syncAdminView("owner");
       remote.state.tools = [{ name: "desktop_capture", inputSchema: { type: "object" }, outputSchema: schema }];
       const server = { ...MCP_CONFIG.servers[0]!, id, credential: { kind: "none" as const },
-        transport: { ...MCP_CONFIG.servers[0]!.transport, url: endpoint }, tools: { allow: ["desktop_capture"], eventAllow: [] } };
+        transport: { ...MCP_CONFIG.servers[0]!.transport, url: endpoint }, tools: { allow: ["desktop_capture"] } };
       const config = { ...MCP_CONFIG, servers: [server] };
       remote.state.toolResult = { content: [image], structuredContent: metadata };
       await runInDurableObject(env.THREAD.getByName("owner"), async (_instance, state) => {

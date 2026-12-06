@@ -58,8 +58,7 @@ import { isWeb, isWebAdmin, targetOf, type InboundRow, type ToolProfile } from '
 
 const context = BACKGROUND_CONTEXT;
 const REPLY_GUARD_PROMPT = "系统提示：你刚才直接输出的文字用户看不到，且本轮尚未调用 send_message 或 send_file 发送任何内容。若需要将上述内容回复给用户，请立即调用 send_message 发送纯文本回复；若本轮确实无需对外回复，请直接结束且不要输出正文。";
-const EVENT_MODEL_TOOLS = new Set(["send_message", "qq_context", "mem_search", "gmail_search", "gmail_read", "outlook_read", "mail_list", "mail_read", "web_page", "read_skill",
-  "codemode"]);
+const EVENT_MODEL_TOOLS = new Set(["send_message", "qq_context", "mem_search", "gmail_search", "gmail_read", "outlook_read", "mail_list", "mail_read", "web_page", "read_skill"]);
 
 export type Runtime = { harness: Harness; root: Conversation; registry: Registry; selection: ModelSelection; profile: ToolProfile; syncSchedule(privileged: boolean): Promise<void>; mcp: ThreadMcp; recovered: boolean; switchCompactKeepTokens?: number; flushTelemetry(): Promise<void>; clearTraceBinding(): void };
 
@@ -131,7 +130,7 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
     name: "cs-event-guard",
     hooks: [hook(ToolTask, {
       beforeTool: async (call, api, callContext) => {
-        // 嵌套调用（codemode 内部）由各自工具的权限门禁控制（如 coding 返回无权提示、ThreadMcp 按 eventAllow 放行/拒绝）。
+        // 嵌套调用（codemode 内部）由各自工具的权限门禁控制（如 coding 返回无权提示、ThreadMcp 拒绝事件/未授权会话）。
         if (call.parent) return;
         const input = await host.currentInput(harness, api, api.conversationId, callContext);
         if (input?.kind !== "event") return;

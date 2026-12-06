@@ -24,14 +24,6 @@ CREATE TABLE IF NOT EXISTS extract_daily (day TEXT PRIMARY KEY, calls INTEGER NO
 CREATE TABLE IF NOT EXISTS memory_tool_writes (turn_id TEXT PRIMARY KEY, writes INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS events (at INTEGER NOT NULL, kind TEXT NOT NULL, detail TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS thread_namespace (ns TEXT PRIMARY KEY);
-DROP TRIGGER IF EXISTS memories_ai; DROP TRIGGER IF EXISTS memories_ad; DROP TRIGGER IF EXISTS memories_au; DROP TABLE IF EXISTS memories_fts;
-DROP TRIGGER IF EXISTS memory_profile_invalidate; DROP TRIGGER IF EXISTS memory_profile_forget_invalidate;
-DROP TRIGGER IF EXISTS memory_rule_protect_update; DROP TRIGGER IF EXISTS memory_rule_protect_aux_update;
-DROP TRIGGER IF EXISTS memory_rule_protect_version_insert; DROP TRIGGER IF EXISTS memory_rule_protect_delete;
-DROP TRIGGER IF EXISTS memory_rule_profile_insert; DROP TRIGGER IF EXISTS memory_rule_profile_update;
-DROP TRIGGER IF EXISTS memory_history_label_insert; DROP TRIGGER IF EXISTS memory_history_label_update; DROP TRIGGER IF EXISTS memory_history_label_delete;
-DROP TRIGGER IF EXISTS memory_history_version_insert; DROP TRIGGER IF EXISTS memory_history_version_update; DROP TRIGGER IF EXISTS memory_history_version_delete;
-DROP TRIGGER IF EXISTS memory_history_append_insert; DROP VIEW IF EXISTS memory_history_append;
 `;
 
 export const nowSec = () => Math.floor(Date.now() / 1000);

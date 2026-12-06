@@ -337,31 +337,19 @@ describe("memory extractor & consolidation", () => {
     });
   });
 
-  it("drops legacy triggers/FTS/projection tables cleanly on existing DO upgrade (ThreadDO & RequestsDO) and serves admin HTTP CRUD", async () => {
+  it("drops stale admin_projection tables cleanly on DO upgrade and serves admin HTTP CRUD", async () => {
     const owner = env.THREAD.getByName("owner");
     const view = env.REQUESTS.getByName("view:thread:owner");
     await runInDurableObject(owner, (_inst, state) => {
       state.storage.sql.exec(`
         CREATE TABLE IF NOT EXISTS memories (id INTEGER PRIMARY KEY AUTOINCREMENT, ns TEXT NOT NULL, kind TEXT NOT NULL, subject TEXT, text TEXT NOT NULL, since INTEGER, until INTEGER, due_at INTEGER, done_at INTEGER, status TEXT NOT NULL DEFAULT 'active', author TEXT NOT NULL, source_scope TEXT, source_message_id TEXT, source_turn_id TEXT, confidence REAL NOT NULL DEFAULT 1, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, last_recalled_at INTEGER, recall_count INTEGER NOT NULL DEFAULT 0, hash TEXT NOT NULL);
-        CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(text, subject, content='memories', content_rowid='id', tokenize='trigram');
-        CREATE TABLE IF NOT EXISTS memory_versions (id INTEGER PRIMARY KEY AUTOINCREMENT, memory_id INTEGER NOT NULL, at INTEGER NOT NULL, by TEXT NOT NULL, before_json TEXT, after_json TEXT NOT NULL, reason TEXT);
-        CREATE TABLE IF NOT EXISTS memory_rule_bindings (ns TEXT NOT NULL, memory_id INTEGER NOT NULL, scope_key TEXT NOT NULL, state TEXT NOT NULL, revision INTEGER NOT NULL, PRIMARY KEY(ns,memory_id));
         INSERT INTO memories(ns,kind,text,author,created_at,updated_at,hash) VALUES ('owner','rule','旧规则','dashboard',1,1,'h1');
-        INSERT INTO memory_rule_bindings VALUES ('owner',1,'private:1','enabled',1);
-        CREATE TRIGGER memory_rule_protect_update BEFORE UPDATE ON memories WHEN EXISTS(SELECT 1 FROM memory_rule_bindings WHERE ns=old.ns AND memory_id=old.id AND state='enabled') BEGIN SELECT RAISE(ABORT,'memory_rule:protected'); END;
+        CREATE TABLE IF NOT EXISTS memory_versions (id INTEGER PRIMARY KEY AUTOINCREMENT, memory_id INTEGER NOT NULL, at INTEGER NOT NULL, by TEXT NOT NULL, before_json TEXT, after_json TEXT NOT NULL, reason TEXT);
         CREATE TABLE IF NOT EXISTS admin_projection_tables(name TEXT PRIMARY KEY, columns_json TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS admin_projection_changes(seq INTEGER PRIMARY KEY AUTOINCREMENT,table_name TEXT NOT NULL,row_key INTEGER NOT NULL,value TEXT,UNIQUE(table_name,row_key));
         INSERT INTO admin_projection_tables VALUES ('memory_versions','["id"]'),('memory_jobs','["id"]');
         INSERT INTO admin_projection_changes(table_name,row_key,value) VALUES ('memory_versions',1,'[1]');
         CREATE TRIGGER admin_projection_memory_versions_insert AFTER INSERT ON memory_versions BEGIN SELECT 1; END;
-      `);
-    });
-    await runInDurableObject(view, (_inst, state) => {
-      state.storage.sql.exec(`
-        CREATE TABLE IF NOT EXISTS memories (id INTEGER PRIMARY KEY, ns TEXT NOT NULL, kind TEXT NOT NULL, subject TEXT, text TEXT NOT NULL, since INTEGER, until INTEGER, due_at INTEGER, done_at INTEGER, status TEXT NOT NULL, author TEXT NOT NULL, source_scope TEXT, source_message_id TEXT, source_turn_id TEXT, confidence REAL NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, last_recalled_at INTEGER, recall_count INTEGER NOT NULL, hash TEXT NOT NULL);
-        CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(text, subject, content='memories', content_rowid='id', tokenize='trigram');
-        CREATE TRIGGER memory_view_insert AFTER INSERT ON memories BEGIN INSERT INTO memories_fts(rowid, text, subject) VALUES (new.id, new.text, COALESCE(new.subject,'')); END;
-        CREATE TRIGGER memory_view_delete AFTER DELETE ON memories BEGIN DELETE FROM memories_fts WHERE rowid=old.id; END;
       `);
     });
     const { default: worker } = await import("../src/index");
@@ -378,15 +366,7 @@ describe("memory extractor & consolidation", () => {
 
     await runInDurableObject(owner, (_inst, state) => {
       const triggers = state.storage.sql.exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type='trigger'").toArray().map(r => r.name);
-      expect(triggers).not.toContain("memory_rule_protect_update");
       expect(triggers).not.toContain("admin_projection_memory_versions_insert");
-      expect(state.storage.sql.exec("SELECT 1 FROM sqlite_master WHERE name='memories_fts'").toArray()).toHaveLength(0);
-    });
-    await runInDurableObject(view, (_inst, state) => {
-      const triggers = state.storage.sql.exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type='trigger'").toArray().map(r => r.name);
-      expect(triggers).not.toContain("memory_view_insert");
-      expect(triggers).not.toContain("memory_view_delete");
-      expect(state.storage.sql.exec("SELECT 1 FROM sqlite_master WHERE name='memories_fts'").toArray()).toHaveLength(0);
     });
     expect((await view.memoryList("owner", { query: "旧规则", status: "active" })).items.map(m => m.text)).toEqual(["旧规则已可编辑"]);
     const routes = createMemoryAdminRoutes(() => { throw new Error("memory_admin:not_found"); }, () => { throw new Error("memory_admin:invalid"); });

@@ -2,7 +2,7 @@ import { Type, type Static } from "typebox";
 import { Check } from "typebox/value";
 import { renderToolSignature } from "@earendil-works/pi-codemode/declarations";
 import { ListToolsResultSchema, type Tool } from "@modelcontextprotocol/sdk/types.js";
-import { MCP_CONFIG, parseMcpConfig, publicOrigin, setupUrl as checkSetupUrl, type McpServerConfig } from "./config";
+import { MCP_CONFIG, parseMcpConfig, publicOrigin, setupUrl as checkSetupUrl, validateManagedHeaderNames, type McpServerConfig } from "./config";
 import { cuaTools, isCuaReadOnlyTool, isCuaTool } from "../cua/discovery";
 import { CuaBridgeToken } from "../cua/contracts";
 import { secretsEqual } from "../auth";
@@ -31,7 +31,7 @@ export function setupUrl(raw: string): string {
   catch { throw new McpSetupError("invalid"); }
 }
 
-/** 配置和凭据共用 Registry；mcp.json 只在首次初始化时导入，之后部署不覆盖运行时修改。 */
+/** 配置和凭据共用 Registry；默认种子配置只在首次初始化时导入，之后部署不覆盖运行时修改。 */
 export class McpServerStore {
   constructor(private readonly storage: DurableObjectStorage, private readonly vault: TokenVault, private readonly origin: string) {}
   private get sql() { return this.storage.sql; }
@@ -47,6 +47,11 @@ export class McpServerStore {
       this.sql.exec("DELETE FROM mcp_servers WHERE id='android'");
       this.sql.exec("INSERT INTO mcp_server_meta VALUES('legacy_android_purged','1')");
       purgedLegacyAndroid = true;
+    }
+    if (!this.sql.exec("SELECT 1 FROM mcp_server_meta WHERE key='legacy_mcp_schema_cleaned'").toArray().length) {
+      this.sql.exec("UPDATE mcp_servers SET config = json_remove(config, '$.transport.secretHeaders', '$.tools.eventAllow')");
+      this.sql.exec("DELETE FROM mcp_servers WHERE json_extract(config, '$.credential.kind') = 'external-account'");
+      this.sql.exec("INSERT INTO mcp_server_meta VALUES('legacy_mcp_schema_cleaned','1')");
     }
     return { purgedLegacyAndroid };
   }
@@ -190,7 +195,7 @@ export class McpServerStore {
       transport: { kind: reverse ? "reverse-websocket" : "streamable-http", url, headers: reverse ? {} : input.headers ?? {} },
       credential: !reverse && input.auth === "none" ? { kind: "none" } : reverse || input.auth === "token" ? { kind: "managed", accountId: "owner-" + input.id, revision } :
         { kind: "oauth", accountId: "owner-" + input.id, revision, registration: "cimd", clientMetadataUrl: publicOrigin(this.origin) + "/oauth/client-metadata.json", ...(input.scope ? { scope: input.scope } : {}) },
-      access: { kind: "owner-private", revision }, tools: { allow: [], readOnly: [], eventAllow: [] }, replay: "unsafe" }] }).servers[0]!;
+      access: { kind: "owner-private", revision }, tools: { allow: [], readOnly: [] }, replay: "unsafe" }] }).servers[0]!;
     this.sql.exec("INSERT INTO mcp_servers(id,config,revision,secret) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET config=excluded.config,revision=excluded.revision,secret=excluded.secret,discovered=NULL", input.id, JSON.stringify(server), revision, secret);
     return this.get(input.id);
   }
@@ -222,7 +227,7 @@ export class McpServerStore {
     const tools: Tool[] = ListToolsResultSchema.parse(JSON.parse(row.discovered)).tools;
     if (input.allow.some(name => !tools.some(tool => tool.name === name))) throw new McpSetupError("invalid");
     const next = parseMcpConfig({ version: 1, enabled: true, servers: [{ ...server, enabled: true,
-      tools: { allow: input.allow, readOnly: input.readOnly ?? [], eventAllow: [] }, resourceAllow: input.resourceAllow ?? [] }] }).servers[0]!;
+      tools: { allow: input.allow, readOnly: input.readOnly ?? [] }, resourceAllow: input.resourceAllow ?? [] }] }).servers[0]!;
     const accepted = makeCatalog(next, tools, MCP_CONFIG.limits);
     if (accepted.rejected) return { error: "tools_rejected" as const, rejected: accepted.rejected, rejectedTools: accepted.rejectedTools,
       message: "部分所选工具的定义不受支持，未修改服务状态或工具选择。请根据 rejectedTools 调整选择后重试，无需重新填写凭据。" };
@@ -242,8 +247,9 @@ export class McpServerStore {
     const row = this.row(id, expected), server = this.parse(row);
     if (server.credential.kind !== "managed" || !Check(Type.Record(Type.String(), Type.String({ minLength: 1, maxLength: 8192, pattern: "^[^\\r\\n]*$" })), headers) || !Object.keys(headers).length) throw new McpSetupError("invalid");
     if (server.transport.kind === "reverse-websocket" && (Object.keys(headers).length !== 1 || !/^Bearer [A-Za-z0-9._~-]{32,256}$/.test(headers.Authorization ?? ""))) throw new McpSetupError("invalid");
-    // 复用配置头名校验；模型与公开配置只接触引用，不接触值。
-    parseMcpConfig({ version: 1, enabled: true, servers: [{ ...server, transport: { ...server.transport, secretHeaders: Object.fromEntries(Object.keys(headers).map(name => [name, "MANAGED_HEADER"])) } }] });
+    // 校验头名格式与禁用传输头，同时禁止静态 headers 与加密托管头同名。
+    try { validateManagedHeaderNames([...Object.keys(server.transport.headers), ...Object.keys(headers)]); }
+    catch { throw new McpSetupError("invalid"); }
     const revision = crypto.randomUUID(), credential = { ...server.credential, revision };
     const secret = await this.vault.encrypt(JSON.stringify(headers), JSON.stringify([id, revision]));
     this.row(id, expected);

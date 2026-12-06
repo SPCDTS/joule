@@ -22,6 +22,7 @@ test('正式部署首次登记私有客户端，再次部署复用；固定公�
   assert.equal(await ensureCloudflareClient({...vars,DEVICE_CLOUDFLARE_OAUTH_CLIENT_ID:client.client_id},{},()=>assert.fail()),client.client_id);
   client.visibility = 'public'; await assert.rejects(ensureCloudflareClient(vars,env,request),/不匹配/);
 });
+import seedConfig from '../src/mcp/seed-config.ts';
 const read = async path => JSON.parse(await readFile(new URL(path, import.meta.url), 'utf8'));
 test('默认部署不连接维护者的资源，生产档案保留现有资源和全部迁移', async () => {
   const source = await readFile(new URL('../wrangler.jsonc', import.meta.url), 'utf8');
@@ -30,10 +31,12 @@ test('默认部署不连接维护者的资源，生产档案保留现有资源�
   assert.equal(base.routes, undefined);
   assert.equal(base.tail_consumers, undefined);
   assert.equal(base.vars.GMAIL_PUBSUB_TOPIC, '');
-  assert.deepEqual((await read('../mcp.json')).servers, []);
+  assert.deepEqual(seedConfig.servers, []);
+  assert.deepEqual(base.assets, { directory: './public', binding: 'STATIC_ASSETS' });
   const profile = await read('../deployments/production.json');
   const config = deploymentConfig(base, profile);
   assert.equal(config.name, 'cs-agent');
+  assert.deepEqual(config.assets, base.assets);
   assert.equal(config.r2_buckets[0].bucket_name, 'joule-bucket');
   assert.equal(config.vars.PUBLIC_ORIGIN, 'https://agent.spcdts.dev');
   assert.deepEqual(config.tail_consumers, [{service: 'cs-agent-tail'}]);

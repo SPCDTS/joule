@@ -500,7 +500,7 @@ describe("github rules and capabilities", () => {
     expect((await events().adminStatus()).github.count).toBe(1);
   });
   
-  it("runs signed comments through actual event Code Mode and rejects nested shell/file/MCP writes at host",async()=>{
+  it("blocks event turns from entering Code Mode at beforeTool and rejects sandbox/MCP writes",async()=>{
     const remote=fakeRemote();
     remote.state.tools.find(t=>t.name==="notion-create-pages")!.inputSchema={type:"object",properties:{}};
     await login();
@@ -520,8 +520,7 @@ describe("github rules and capabilities", () => {
     await runDurableObjectAlarm(events());
     await vi.waitFor(async()=>expect((await events().githubReceipt("host-denial"))?.state).toBe("finished"),{timeout:10000});
     expect(model.outputs.length).toBe(3);
-    expect(model.outputs[0]).toContain("本回合无权使用沙箱工具");expect(model.outputs[1]).toContain("本回合无权使用沙箱工具");
-    expect(model.outputs[2]).toContain("denied");expect(model.outputs[2]).not.toContain("missing_fixture");
+    expect(model.outputs.every(o=>o.includes("event_turn_readonly"))).toBe(true);
     expect(exec).not.toHaveBeenCalled();expect(write).not.toHaveBeenCalled();expect(remote.state.calls).toBe(0);
     expect(model.requests.find(r=>r.user.includes("[外部事件]"))?.user).toContain("(system]");
   });

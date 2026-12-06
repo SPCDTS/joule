@@ -530,7 +530,7 @@ describe("mcp environments", () => {
     remote.state.tools = ENV_TOOLS.map((name): Tool => ({ name, inputSchema: name === 'env_list' ? { type: 'object', properties: {}, additionalProperties: false }
       : { type: 'object', properties: { envId: { type: 'string' } }, required: ['envId'], additionalProperties: false } }));
     remote.state.toolResult = { content: [{ type: 'text', text: 'checked' }] };
-    const config = { ...MCP_CONFIG, servers: [{ ...MCP_CONFIG.servers[0]!, tools: { allow: [...ENV_TOOLS], eventAllow: [], readOnly: ['env_list', 'env_status', 'env_job_get'] } }] };
+    const config = { ...MCP_CONFIG, servers: [{ ...MCP_CONFIG.servers[0]!, tools: { allow: [...ENV_TOOLS], readOnly: ['env_list', 'env_status', 'env_job_get'] } }] };
     const server = config.servers[0]!;
     const catalog = makeCatalog(server, remote.state.tools, config.limits).revision;
     const name = (raw: string) => {

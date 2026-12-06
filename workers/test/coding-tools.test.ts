@@ -217,12 +217,17 @@ describe("coding tools suite", () => {
       expect(seen.outputs.join("\n")).toContain("本回合无权使用沙箱工具");
     });
   
-    it("refuses sandbox calls in event turns even when Code Mode is available", async () => {
+    it("refuses codemode and coding principal on event turns", async () => {
       const exec = vi.spyOn(SandboxDO.prototype, "exec");
       const seen = scriptedModel([{ name: "codemode", args: { code: 'text(await tools.bash({command:"forbidden"}));' } }]);
       await env.THREAD.getByName("owner").submit({ ...nextInput("事件", 10000001), kind: "event" });
       expect(exec).not.toHaveBeenCalled();
-      expect(seen.outputs.join("\n")).toContain("本回合无权使用沙箱工具");
+      expect(seen.outputs.join("\n")).toContain("event_turn_readonly");
+      await runInDurableObject(env.THREAD.getByName("owner"), async (instance, state) => {
+        const row = state.storage.sql.exec("SELECT * FROM inbound WHERE kind = 'event' ORDER BY rowid DESC LIMIT 1").toArray()[0]
+          ?? { kind: "event", sender_id: 10000001, text: "事件", at: Date.now(), message_id: "evt-check" };
+        expect(await (instance as unknown as { codingPrincipalForInput(input: unknown): Promise<unknown> }).codingPrincipalForInput(row)).toBeUndefined();
+      });
     });
   
     it("tells the model the sandbox is unavailable and audits only the classification", async () => {

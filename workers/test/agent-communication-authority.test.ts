@@ -32,7 +32,7 @@ async function send(from: string, to: string, seedId = "message", text = "hello"
   });
 }
 
-it("group to owner keeps a session principal, cannot borrow owner sandbox, and MCP is bounded by eventAllow", async () => {
+it("group to owner keeps a session principal, cannot borrow owner sandbox, and denies untrusted agent MCP", async () => {
   await seed("owner"); await seed(group, 10000003);
   await send(group, "owner");
   await runInDurableObject(env.THREAD.getByName("owner"), async (i, s) => {
@@ -43,10 +43,10 @@ it("group to owner keeps a session principal, cannot borrow owner sandbox, and M
     const authority = await (i as any).mcpAuthority(peer);
     expect(authority).toMatchObject({ kind: "agent", actor: "agent:owner", owner: false });
     const policy = new McpPolicyStore((i as any).database);
-    const server = { id: "test", tools: { eventAllow: ["safe_read"] }, resourceAllow: ["private:"] } as any;
+    const server = { id: "test", tools: { allow: ["safe_read"] }, resourceAllow: ["private:"] } as any;
     for (const candidate of [authority, { ...authority, owner: true }]) {
       expect(await policy.allows(candidate, server, "write_admin")).toBe(false);
-      expect(await policy.allows(candidate, server, "safe_read")).toBe(true);
+      expect(await policy.allows(candidate, server, "safe_read")).toBe(false);
       expect(await policy.resourcePrefixes(candidate, server)).toEqual([]);
       expect(await policy.environments(candidate, server)).toEqual({ kind: "selected", envIds: [] });
       expect(await policy.requiresApproval(candidate, server, "write_admin")).toBe(true);
@@ -110,7 +110,7 @@ it("session MCP authority survives speaker changes, requires an explicit session
   const decisions = await runInDurableObject(env.THREAD.getByName(group), async i => {
     const policy = new McpPolicyStore((i as any).database);
     await policy.initialize();
-    const server = { id: "review", access: { revision: "r" }, resourceAllow: ["repo:"], tools: { eventAllow: [] } } as any;
+    const server = { id: "review", access: { revision: "r" }, resourceAllow: ["repo:"], tools: { allow: ["read"] } } as any;
     const grant = { scope: group, server: "review", revision: "g", serverRevision: "r", tools: ["read"], resourceAllow: [], actors: ["10000003"], expiresAt: null };
     await (i as any).database.run("INSERT INTO mcp_access(scope,server_id,value_json,revision) VALUES(?,?,?,?)", group, "review", JSON.stringify(grant), "g");
     expect(await policy.allows(a, server, "read")).toBe(false);

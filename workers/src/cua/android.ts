@@ -79,7 +79,7 @@ export function arcServerConfig(device: Pick<AndroidDeviceConfig, "space" | "url
   return {
     id,
     enabled: device.enabled,
-    transport: { kind: "streamable-http", url: endpoint, headers: {}, secretHeaders: {} },
+    transport: { kind: "streamable-http", url: endpoint, headers: {} },
     credential: device.auth === "oauth"
       ? {
         kind: "oauth",
@@ -92,7 +92,7 @@ export function arcServerConfig(device: Pick<AndroidDeviceConfig, "space" | "url
       : { kind: "managed", accountId, revision: device.revision },
     access: { kind: "owner-private", revision: device.revision },
     resourceAllow: [],
-    tools: { allow: [], eventAllow: [], readOnly: [] },
+    tools: { allow: [], readOnly: [] },
     replay: "unsafe",
   };
 }
@@ -145,11 +145,11 @@ export function virtualCuaServer(revision: string, origin: string): McpServerCon
   return {
     id: "cua",
     enabled: true,
-    transport: { kind: "streamable-http", url: publicOrigin(origin) + "/cua/virtual", headers: {}, secretHeaders: {} },
+    transport: { kind: "streamable-http", url: publicOrigin(origin) + "/cua/virtual", headers: {} },
     credential: { kind: "none" },
     access: { kind: "owner-private", revision },
     resourceAllow: [],
-    tools: { allow: ["list_spaces", "list_tools", "call_tool"], readOnly: ["list_spaces", "list_tools"], eventAllow: [] },
+    tools: { allow: ["list_spaces", "list_tools", "call_tool"], readOnly: ["list_spaces", "list_tools"] },
     replay: "unsafe",
   };
 }

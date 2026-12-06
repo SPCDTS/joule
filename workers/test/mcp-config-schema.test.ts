@@ -18,7 +18,9 @@ describe("MCP fixture config and strict schema", () => {
     ...[{ access: { kind: "public" } }, { access: { kind: "owner-private", groups: ["123"] } }, { replay: "safe" },
       { transport: { kind: "stdio", command: "ignored" } }, { transport: { kind: "streamable-http", url: "http://localhost/mcp" } },
       { tools: { allow: ["a", "a"] } }, { credential: { ...MCP_CONFIG.servers[0].credential, registration: "dynamic" } },
+      { credential: { kind: "external-account", accountId: "test", revision: "1" } },
       { transport: { ...MCP_CONFIG.servers[0].transport, secretHeaders: { Authorization: "KEY" } } },
+      { tools: { allow: ["notion-search"], eventAllow: ["notion-search"] } },
       { transport: { ...MCP_CONFIG.servers[0].transport, headers: { Cookie: "synthetic" } } },
       { transport: { ...MCP_CONFIG.servers[0].transport, headers: { "Mcp-Session-Id": "synthetic" } } },
       { transport: { ...MCP_CONFIG.servers[0].transport, headers: { "invalid header": "synthetic" } } },
@@ -26,10 +28,9 @@ describe("MCP fixture config and strict schema", () => {
   ])("rejects unsupported or unsafe config %#", patch => {
     expect(() => parseMcpConfig({ ...MCP_CONFIG, ...patch })).toThrow("mcp_config_invalid");
   });
-  it("accepts static secret references and none credentials", () => {
-    for (const credential of [{ kind: "none" }, { kind: "external-account", accountId: "test", revision: "1" }]) {
-      expect(parseMcpConfig({ ...MCP_CONFIG, servers: [{ ...MCP_CONFIG.servers[0], credential,
-        transport: { ...MCP_CONFIG.servers[0].transport, secretHeaders: credential.kind === "none" ? {} : { Authorization: "TEST_AUTH" } } }] }).servers).toHaveLength(1);
+  it("accepts managed and none credentials without static secretHeaders", () => {
+    for (const credential of [{ kind: "none" }, { kind: "managed", accountId: "test", revision: "1" }]) {
+      expect(parseMcpConfig({ ...MCP_CONFIG, servers: [{ ...MCP_CONFIG.servers[0], credential }] }).servers).toHaveLength(1);
     }
   });
   it("checks local refs, $defs, numeric exclusive bounds and strips only schema annotations", () => {

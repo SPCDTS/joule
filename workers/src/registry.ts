@@ -7,7 +7,7 @@ import { Type } from "typebox";
 import { Check } from "typebox/value";
 import type { Credential } from "@earendil-works/pi-ai";
 import type { Env } from "./env";
-import { MCP_CONFIG, isOAuthServer, publicOrigin, referencedSecret, type McpConfig, type OAuthServer } from "./mcp/config";
+import { MCP_CONFIG, isOAuthServer, publicOrigin, type McpConfig, type OAuthServer } from "./mcp/config";
 import { TokenVault, randomSecret } from "./shared/crypto";
 import { DiscoverySchema, discover, exchange, TokenRejected, type OAuthTokens } from "./mcp/oauth";
 import { OAuthFailure, oauthErrorCode } from "./mcp/oauth-fetch";
@@ -853,9 +853,8 @@ export class RegistryDO extends DurableObject<Env> {
       let login: McpStatus["login"] = "ok";
       if (isOAuthServer(server)) login = await this.oauthState(server);
       else if (server.credential.kind === "managed") login = this.mcpServers.get(server.id).credentialSet ? "ok" : "needed";
-      else if (server.credential.kind === "external-account" && Object.values(server.transport.secretHeaders).some(ref => !referencedSecret(this.env, ref))) login = "unconfigured";
       return { server: server.id, enabled: MCP_CONFIG.enabled && server.enabled,
-        credential: server.credential.kind === "external-account" || server.credential.kind === "managed" ? "static" : server.credential.kind, login };
+        credential: server.credential.kind === "managed" ? "static" : server.credential.kind, login };
     }));
   }
 }

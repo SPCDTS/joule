@@ -6,7 +6,7 @@ import { NODE_TESTS } from "./test/projects.mjs";
 
 // 测试显式使用合成服务目录与 faux 测试模型，生产默认目录为空且不打包 faux。
 const ALIAS = [
-  { find: "../../mcp.json", replacement: fileURLToPath(new URL("./test/fixtures/mcp.json", import.meta.url).href) },
+  { find: "./seed-config", replacement: fileURLToPath(new URL("./test/fixtures/mcp.json", import.meta.url).href) },
   { find: "./providers/faux", replacement: fileURLToPath(new URL("./test/fixtures/models-faux.ts", import.meta.url).href) },
 ];
 
