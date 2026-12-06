@@ -14,7 +14,7 @@
     "typecheck": "npm --prefix workers run typecheck && npm --prefix runner run typecheck",
     "test": "npm --prefix workers test --",
     "test:related": "npm --prefix workers run test:related --",
-    "test:ci": "node --test scripts/*.test.mjs && node scripts/check-test-hygiene.mjs",
+    "test:ci": "node --test scripts/*.test.mjs && node scripts/check-test-hygiene.mjs && node scripts/check-import-cycles.mjs",
     "test:node": "npm --prefix workers run test:node && npm --prefix runner test",
     "test:all": "npm run test && npm run test:node",
     "check": "npm run typecheck && npm run test:ci && npm test && npm run test:node && npm run build",
