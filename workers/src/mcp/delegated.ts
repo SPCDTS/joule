@@ -3,7 +3,7 @@ import { Type } from "typebox";
 import { Check } from "typebox/value";
 import { installCodemode } from "../codemode";
 import { cuaOutput, CuaSnapshot } from "../cua/discovery";
-import { CLOUDFLARE_DELEGATED_INSTRUCTIONS } from "../sandbox/client";
+import { CLOUDFLARE_DELEGATED_INSTRUCTIONS, EXEC_MAX_TIMEOUT_MS } from "../sandbox/client";
 import { SandboxResourceSchema, type SandboxResource } from "../sandbox/resources";
 import { classifyError } from "../shared/diagnostics";
 import { SkillNameSchema, SkillRuntimeSnapshotSchema } from "../skill-runtime/grants";
@@ -11,7 +11,7 @@ import type { SubagentCapabilities } from "../subagent/model";
 import { SandboxReadOutput } from "../tools/coding";
 import { EnvironmentSnapshotsSchema, MCP_CONFIG, toolNames } from "./config";
 import { McpAuthoritySchema, snapshotCatalogs, type McpAuthority } from "./policy";
-import { boundedJson, compileMcpSchema, MCP_RESULT_INSTRUCTIONS, mcpCodemodeResult, mcpCodemodeSchema, mcpFailure } from "./schema";
+import { boundedJson, compileMcpSchema, cuaMcpInstructions, MCP_RESULT_INSTRUCTIONS, mcpCodemodeResult, mcpCodemodeSchema, mcpFailure } from "./schema";
 
 export type SubagentCodingOperation =
   | { kind: "exec"; operationId: string; command: string; cwd?: string; timeoutMs: number }
@@ -34,14 +34,14 @@ export function installDelegatedCapabilities(registry: Registry, host: SubagentC
   registry.install(defineExtension({ name: "cs.subagent.coding",
     sections: [section("sandbox", async ({ agent }) => { const access = await host.validateSubagentAccess(id); if (!agent.callable.some(t => t.name === "bash") || !access?.capabilities.coding) return; return CLOUDFLARE_DELEGATED_INSTRUCTIONS + (access.sandbox ? `分配给你的资源 ID：${access.sandbox.id}。同 ID 的 agent 共享文件；只有父 agent 分配的新资源才独立。` : "这是升级前已派出的独立工作区。"); })],
     tools: [
-      defineTool({ name: "bash", callers: ["tools"], description: "在分配的 Cloudflare 资源执行命令（默认 cwd=/scratch），最长60秒；写入 /out 的产物退出后自动转存 r2://；同 ID 的 agent 共享此工作区。", parameters: Type.Object({ command: Type.String({ minLength: 1 }), cwd: Type.Optional(Type.String({ minLength: 1 })), timeout: Type.Optional(Type.Number({ minimum: 1, maximum: 60 })) }, strict), replay: "unsafe", execute: (args, api) => host.subagentCoding(id, { kind: "exec", operationId: String(api.taskId), command: args.command, ...(args.cwd ? { cwd: args.cwd } : {}), timeoutMs: (args.timeout ?? 60) * 1000 }) }),
-      defineTool({ name: "read", callers: ["tools"], structuredOutputSchema: SandboxReadOutput, description: "读取分配的沙箱工作区文本（相对路径默认基于 /scratch）。", parameters: Type.Object({ path: Type.String({ minLength: 1 }), offset: Type.Optional(Type.Integer({ minimum: 1 })), limit: Type.Optional(Type.Integer({ minimum: 1 })) }, strict), replay: "safe", execute: (args, api) => host.subagentCoding(id, { kind: "read", operationId: String(api.taskId), ...args }) }),
-      defineTool({ name: "write", callers: ["tools"], description: "写入分配的沙箱工作区文本（相对路径默认基于 /scratch；长期文件请用 r2_write）。", parameters: Type.Object({ path: Type.String({ minLength: 1 }), content: Type.String() }, strict), replay: "unsafe", execute: (args, api) => host.subagentCoding(id, { kind: "write", operationId: String(api.taskId), ...args }) }),
+      defineTool({ name: "bash", callers: ["tools"], description: `在分配的 Cloudflare 沙箱工作区执行命令（默认 cwd=/scratch），默认 60 秒、最长 ${EXEC_MAX_TIMEOUT_MS / 1000} 秒；写入 /out 的产物退出后自动转存 r2://；同 ID 的 agent 共享此工作区。`, parameters: Type.Object({ command: Type.String({ minLength: 1 }), cwd: Type.Optional(Type.String({ minLength: 1 })), timeout: Type.Optional(Type.Number({ minimum: 1, maximum: EXEC_MAX_TIMEOUT_MS / 1000 })) }, strict), replay: "unsafe", execute: (args, api) => host.subagentCoding(id, { kind: "exec", operationId: String(api.taskId), command: args.command, ...(args.cwd ? { cwd: args.cwd } : {}), timeoutMs: (args.timeout ?? 60) * 1000 }) }),
+      defineTool({ name: "read", callers: ["tools"], structuredOutputSchema: SandboxReadOutput, description: "读取分配的沙箱工作区文件或图片（相对路径基于 /scratch，也可读 r2://...）。", parameters: Type.Object({ path: Type.String({ minLength: 1 }), offset: Type.Optional(Type.Integer({ minimum: 1 })), limit: Type.Optional(Type.Integer({ minimum: 1 })) }, strict), replay: "safe", execute: (args, api) => host.subagentCoding(id, { kind: "read", operationId: String(api.taskId), ...args }) }),
+      defineTool({ name: "write", callers: ["tools"], description: "写入分配的沙箱工作区文本（相对路径基于 /scratch；长期文件请用 r2_write）。", parameters: Type.Object({ path: Type.String({ minLength: 1 }), content: Type.String() }, strict), replay: "unsafe", execute: (args, api) => host.subagentCoding(id, { kind: "write", operationId: String(api.taskId), ...args }) }),
       defineTool({ name: "edit", callers: ["tools"], description: "在分配的沙箱工作区执行精确文本替换。", parameters: Type.Object({ path: Type.String({ minLength: 1 }), edits: Type.Array(Type.Object({ oldText: Type.String({ minLength: 1 }), newText: Type.String() }, strict), { minItems: 1 }) }, strict), replay: "unsafe", execute: (args, api) => host.subagentCoding(id, { kind: "edit", operationId: String(api.taskId), ...args }) }),
     ].filter(t => capabilities.coding || t.name === "read"),
   }));
   if (catalogs.length) {
-    registry.install(defineExtension({ name: "cs.subagent.mcp", sections: [section("mcp-delegation", () => "MCP 只能使用派出目录、环境范围与父线程当前授权的交集；写调用可能等待逐次审批。网页来源保持网页，不得另行通知 QQ。" + MCP_RESULT_INSTRUCTIONS)] }));
+    registry.install(defineExtension({ name: "cs.subagent.mcp", sections: [section("mcp-delegation", () => "MCP 只能使用派出目录、环境范围与父线程当前授权的交集；写调用可能等待逐次审批。网页来源保持网页，不得另行通知 QQ。" + MCP_RESULT_INSTRUCTIONS + (snapshot?.cua ? " " + cuaMcpInstructions(true) : ""))] }));
     for (const catalog of catalogs) registry.install(defineExtension({ name: `cs.subagent.mcp.${catalog.serverId}`, ...(catalog.tools.length ? { namespace: { name: catalog.serverId, description: "" } } : {}),
       tools: catalog.tools.map(tool => { const name = toolNames(catalog, tool).nativeName, input = compileMcpSchema(tool.inputSchema, MCP_CONFIG.limits), output = tool.outputSchema ? compileMcpSchema(tool.outputSchema, MCP_CONFIG.limits) : undefined; return defineTool({ name, description: tool.description, parameters: input.schema, structuredOutputSchema: mcpCodemodeSchema(cuaOutput(catalog.serverId, tool.name) ?? output?.schema), replay: "unsafe", callers: ["tools"], execute: async (args, api) => mcpCodemodeResult(await host.subagentMcp(id, { name, args, operationId: String(api.taskId) })) }); }) }));
     if (snapshot?.resourceAllow?.some(r => r.prefixes.length)) registry.install(defineExtension({ name: "cs.subagent.mcp.resources", tools: (["list", "templates", "read"] as const).map(action => defineTool({

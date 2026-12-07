@@ -174,6 +174,12 @@ export function convertMcpResult(input: unknown, outputSchema: ReturnType<typeof
   } catch { return mcpFailure("result_rejected"); }
 }
 export const MCP_RESULT_INSTRUCTIONS = "远端 MCP 及 mcp_resources_* 返回 { content, structuredContent?, isError? }：结构化字段读 result.structuredContent；content 的 text 块用 text(block.text)，image 块必须用 image(block) 展示（禁打图片 Base64，勿仅凭 frameId 假定已见截图）。";
+export function cuaMcpInstructions(delegated: boolean): string {
+  const base = "Cua 设备工具按已启用清单开放：先用 list_spaces 取完整设备 ID；list_tools(service='driver') 查 Driver 参数；桌面支持 space_bash（最长 50 秒）、space_job、space_write 与 call_tool(service='driver')（返回图片会自动保存并给出 structuredContent.imageId / imageIds）；Android 仅支持 list_spaces、list_tools(service='driver') 与 call_tool(service='driver')；";
+  return delegated
+    ? base + "涉及删除/改写文件、读写剪贴板等高敏操作且未经任务明确授权时，应暂停并回报父会话由主人确认；非主人会话的敏感操作需管理员在线审批。"
+    : base + "主人会话免管理台审批，但执行删除/改写文件、读写剪贴板等高敏操作前应先在会话内向主人确认；非主人会话的敏感操作需管理员在线审批。";
+}
 const contentSchema = Type.Array(Type.Union([Type.Object({ type: Type.Literal("text"), text: Type.String() }, { additionalProperties: false }), Type.Object({ type: Type.Literal("image"), data: Type.String(), mimeType: Type.String() }, { additionalProperties: false })]));
 function embeddedSchema(schema: TSchema): TSchema {
   const result = structuredClone(schema);

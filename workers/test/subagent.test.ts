@@ -178,7 +178,7 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
       outs => ({ tool: "subagent", args: { action: "message", id: idOf(outs[1]), text: "成员 B 越权插话" } }),
       { text: "已拦截" },
     ], [
-      { tool: "codemode", args: { code: 'text(JSON.stringify(ALL_TOOLS.map(t=>t.name))); text(await tools.bash({command:"pwd"})); text(JSON.stringify(await tools.r2_write({key:"out.txt",content:"ok"})));' } },
+      { tool: "codemode", args: { code: 'text(JSON.stringify(ALL_TOOLS.map(t=>t.name))); text(await tools.bash({command:"pwd",timeout:120})); text(JSON.stringify(await tools.r2_write({key:"out.txt",content:"ok"})));' } },
       { text: "子 1 完成" },
       { tool: "codemode", args: { code: 'text(JSON.stringify(ALL_TOOLS.map(t=>t.name))); text(await tools.bash({command:"id"}));' } },
       { tool: "codemode", after: revokeGate.promise, args: { code: 'text(await tools.bash({command:"after-revoke"}));' } },

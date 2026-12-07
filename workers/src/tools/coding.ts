@@ -70,11 +70,11 @@ function codingTool<P extends TSchema>(deps: CodingDeps, { kind, audit, run, ...
 }
 const sandboxTarget = { sandboxId: Type.Optional(ResourceIdSchema) };
 const EditParams = Type.Object({
-  ...sandboxTarget, path: Type.String({ minLength: 1, description: `Path to the file to edit (relative to ${SCRATCH_ROOT} or absolute)` }),
+  ...sandboxTarget, path: Type.String({ minLength: 1, description: `待编辑文件路径（相对 ${SCRATCH_ROOT} 或绝对路径）` }),
   edits: Type.Array(Type.Object({
-    oldText: Type.String({ minLength: 1, description: "Exact text for one targeted replacement. It must be unique in the original file and must not overlap with any other edits[].oldText in the same call." }),
-    newText: Type.String({ description: "Replacement text for this targeted edit." }),
-  }, { additionalProperties: false }), { minItems: 1, description: "One or more targeted replacements. Each edit is matched against the original file, not incrementally. Do not include overlapping or nested edits. If two changes touch the same block or nearby lines, merge them into one edit instead." }),
+    oldText: Type.String({ minLength: 1, description: "要精确替换的原文件片段，须在原文件中唯一，且不得与本次其他 edits[].oldText 重叠。" }),
+    newText: Type.String({ description: "替换后的新文本。" }),
+  }, { additionalProperties: false }), { minItems: 1, description: "一处或多处精确替换；全部基于原文件匹配（非增量顺序），禁止重叠或嵌套，相邻改动请合并为同一条。" }),
 }, { additionalProperties: false });
 function prepareEditArguments(input: unknown): Static<typeof EditParams> {
   if (!input || typeof input !== "object" || Array.isArray(input)) return input as Static<typeof EditParams>;
@@ -91,12 +91,12 @@ export function createCodingExtension(deps: CodingDeps) {
   const tools = [
     codingTool(deps, {
       name: "read", kind: "coding_read", replay: "safe", structuredOutputSchema: SandboxReadOutput,
-      description: `Read a text file or image in the sandbox or private R2 storage. Images return structured image content for image(result.image). Text output is truncated to 2000 lines or 50KB (whichever is hit first). Use offset/limit for large files. Relative paths resolve against ${SCRATCH_ROOT}; pass r2://... to read durable private objects without booting a container. Owner conversations may set workspace to group:<id> to read that group's r2:// object without starting its container; omit it for the current sandbox.`,
+      description: `读取沙箱文件或私有 R2 对象（文本或图片）。文本最多返回 2000 行或 50KB，大文件请配合 offset/limit 分段读取。相对路径基于 ${SCRATCH_ROOT}；传 r2://... 可不启容器直接读取私有对象。主人会话可传 workspace=\"group:<群号>\" 只读该群 r2:// 对象，省略则读当前沙箱。`,
       parameters: Type.Object({ ...sandboxTarget,
-        path: Type.String({ minLength: 1, description: `Path to the file to read (relative to ${SCRATCH_ROOT}, absolute under ${SCRATCH_ROOT}/${OUT_ROOT}, or r2://...)` }),
-        workspace: Type.Optional(Type.String({ pattern: "^group:[1-9][0-9]{0,19}$", description: "Owner-only target group workspace (for r2:// objects); omitted means the current sandbox" })),
-        offset: Type.Optional(Type.Integer({ minimum: 1, description: "Line number to start reading from (1-indexed)" })),
-        limit: Type.Optional(Type.Integer({ minimum: 1, description: "Maximum number of lines to read" })),
+        path: Type.String({ minLength: 1, description: `待读路径（相对 ${SCRATCH_ROOT}、${SCRATCH_ROOT}/${OUT_ROOT} 绝对路径或 r2://...）` }),
+        workspace: Type.Optional(Type.String({ pattern: "^group:[1-9][0-9]{0,19}$", description: "仅主人会话可用：只读指定群工作区的 r2:// 对象；省略则读当前沙箱" })),
+        offset: Type.Optional(Type.Integer({ minimum: 1, description: "起始行号（从 1 开始）" })),
+        limit: Type.Optional(Type.Integer({ minimum: 1, description: "最多读取行数" })),
       }, { additionalProperties: false }),
       run: async ({ path, workspace, sandboxId, offset, limit }, sandbox, api, context) => {
         if (workspace !== undefined && sandboxId !== undefined) throw new Error("invalid_request");
@@ -110,20 +110,20 @@ export function createCodingExtension(deps: CodingDeps) {
     }),
     codingTool(deps, {
       name: "write", kind: "coding_write", replay: "safe",
-      description: `Write content to a file in the sandbox (${SCRATCH_ROOT} or ${OUT_ROOT}). Relative paths resolve against ${SCRATCH_ROOT} (48h task scratchpad); use r2_write for permanent single files. Creates parent directories automatically.`,
-      parameters: Type.Object({ ...sandboxTarget, path: Type.String({ minLength: 1, description: `Path to the file to write (relative to ${SCRATCH_ROOT} or under ${OUT_ROOT})` }), content: Type.String({ description: "Content to write to the file" }) }, { additionalProperties: false }),
+      description: `向沙箱工作区写入文件（${SCRATCH_ROOT} 或 ${OUT_ROOT}）。相对路径基于 ${SCRATCH_ROOT}（48h 临时工作台）；永久保存单文件请用 r2_write。自动创建父目录。`,
+      parameters: Type.Object({ ...sandboxTarget, path: Type.String({ minLength: 1, description: `待写入路径（相对 ${SCRATCH_ROOT} 或位于 ${OUT_ROOT} 下）` }), content: Type.String({ description: "要写入的文件内容" }) }, { additionalProperties: false }),
       run: async ({ path, content }, sandbox, api) => { const t = sandboxPath(path), { bytes } = await sandbox.writeFile(t, content, `task:${api.taskId}`); return { result: text(`Successfully wrote ${bytes} bytes to ${t}`) }; },
     }),
     codingTool(deps, {
       name: "edit", kind: "coding_edit", replay: "safe", parameters: EditParams, prepareArguments: prepareEditArguments,
-      description: "Edit a single file in the sandbox using exact text replacement. Every edits[].oldText must match a unique, non-overlapping region of the original file. If two changes affect the same block or nearby lines, merge them into one edit instead of emitting overlapping edits. Do not include large unchanged regions just to connect distant changes.",
+      description: "通过精确文本替换编辑沙箱中的单个文件。每条 edits[].oldText 须在原文件中唯一且互不重叠；改动同一块或相邻行时请合并为一条，勿包含大段未修改内容。",
       run: async ({ path, edits }, sandbox, api) => { const t = sandboxPath(path), { replaced } = await sandbox.editFile(t, edits, `task:${api.taskId}`); return { result: text(`Successfully replaced ${replaced} block(s) in ${t}.`) }; },
     }),
     codingTool(deps, {
       name: "bash", kind: "coding_exec", replay: "unsafe", outputLimits: { retain: "tail" }, audit: ({ command }) => ({ commandLength: command.length }),
-      description: `Execute a bash command in the sandbox, defaulting to ${SCRATCH_ROOT}. Files written to ${OUT_ROOT} are exported as 7-day r2:// outputs upon exit. Returns stdout, stderr and the exit code; each stream keeps only its last 64KB. Each command has a maximum duration of ${EXEC_MAX_TIMEOUT_MS / 1000} seconds; omitting timeout uses ${DEFAULT_TIMEOUT_S} seconds.`,
-      parameters: Type.Object({ ...sandboxTarget, command: Type.String({ minLength: 1, description: "Bash command to execute" }), cwd: Type.Optional(Type.String({ minLength: 1, description: `Working directory (defaults to ${SCRATCH_ROOT})` })),
-        timeout: Type.Optional(Type.Number({ exclusiveMinimum: 0, maximum: EXEC_MAX_TIMEOUT_MS / 1000, description: `Timeout in seconds (optional, defaults to ${DEFAULT_TIMEOUT_S} seconds, maximum ${EXEC_MAX_TIMEOUT_MS / 1000} seconds).` })) }, { additionalProperties: false }),
+      description: `在沙箱中执行 bash 命令（默认 cwd=${SCRATCH_ROOT}）。写入 ${OUT_ROOT} 的文件在正常退出后自动导出为 7 天 r2:// 引用。返回 stdout、stderr 末尾各最多 64KB 及退出码；默认超时 ${DEFAULT_TIMEOUT_S} 秒，上限 ${EXEC_MAX_TIMEOUT_MS / 1000} 秒。`,
+      parameters: Type.Object({ ...sandboxTarget, command: Type.String({ minLength: 1, description: "要执行的 bash 命令" }), cwd: Type.Optional(Type.String({ minLength: 1, description: `工作目录（默认 ${SCRATCH_ROOT}）` })),
+        timeout: Type.Optional(Type.Number({ exclusiveMinimum: 0, maximum: EXEC_MAX_TIMEOUT_MS / 1000, description: `超时秒数（默认 ${DEFAULT_TIMEOUT_S}，上限 ${EXEC_MAX_TIMEOUT_MS / 1000}）` })) }, { additionalProperties: false }),
       run: async ({ command, cwd, timeout }, sandbox, api) => {
         const seconds = timeout ?? DEFAULT_TIMEOUT_S;
         const run = await sandbox.exec(command, { cwd: sandboxPath(cwd ?? SCRATCH_ROOT), timeoutMs: Math.ceil(seconds * 1000), operationId: `task:${api.taskId}` });

@@ -154,17 +154,27 @@ export async function renderCommitmentsSection(store: MemoryStore): Promise<stri
   const commitments = await store.openCommitments();
   return commitments.length ? ["未完成的承诺：", ...commitments.map(r => `- #${r.id}${memoryTiming(r) ? ` (${memoryTiming(r)})` : ""} ${r.text}`)].join("\n") : undefined;
 }
-export async function renderMemorySection(store: MemoryStore, options: { includeCommitments?: boolean } = {}): Promise<string | undefined> {
-  const { profile, deltas } = await store.profileDeltas(), commitments = (options.includeCommitments ?? true) ? await store.openCommitments() : [], profileText = profile.text.trim(), deltaLines: string[] = [];
+function formatDeltaLines(deltas: readonly MemoryRow[], hasProfile: boolean): string[] {
+  const deltaLines: string[] = [];
   for (let used = 0, i = 0; i < deltas.length; i++) {
     const r = deltas[i]!, t = memoryTiming(r), subj = r.subject && r.subject !== "self" ? ` {${fence(r.subject)}}` : "", line = `- #${r.id} [${r.kind}]${subj}${t ? ` (${t})` : ""} ${fence(r.text)}`;
     if (deltaLines.length > 0 && used + line.length + 1 > 1024) break;
     deltaLines.push(line); used += line.length + 1;
   }
-  if (!profileText && !deltaLines.length && !commitments.length) return undefined;
+  return deltaLines.length ? [hasProfile ? "近期新增与更新（若与上方画像不一致以此为准）：" : "当前已知事实与偏好：", ...deltaLines] : [];
+}
+export async function renderMemoryDeltasSection(store: MemoryStore): Promise<string | undefined> {
+  const { profile, deltas } = await store.profileDeltas(), lines = formatDeltaLines(deltas, Boolean(profile.text.trim()));
+  return lines.length ? lines.join("\n") : undefined;
+}
+export async function renderMemorySection(store: MemoryStore, options: { includeCommitments?: boolean; includeDeltas?: boolean } = {}): Promise<string | undefined> {
+  const includeDeltas = options.includeDeltas ?? true, includeCommitments = options.includeCommitments ?? true;
+  const { profile, deltas } = includeDeltas ? await store.profileDeltas() : { profile: await store.profile(), deltas: [] as MemoryRow[] };
+  const commitments = includeCommitments ? await store.openCommitments() : [], profileText = profile.text.trim(), deltaBlock = formatDeltaLines(deltas, Boolean(profileText));
+  if (!profileText && !deltaBlock.length && !commitments.length) return undefined;
   const body: string[] = [];
   if (profileText) body.push(fence(profileText));
-  if (deltaLines.length) { if (body.length) body.push(""); body.push(profileText ? "近期新增与更新（若与上方画像不一致以此为准）：" : "当前已知事实与偏好：", ...deltaLines); }
+  if (deltaBlock.length) { if (body.length) body.push(""); body.push(...deltaBlock); }
   if (commitments.length) { if (body.length) body.push(""); body.push("未完成的承诺：", ...commitments.map(r => `- #${r.id}${memoryTiming(r) ? ` (${memoryTiming(r)})` : ""} ${fence(r.text)}`)); }
   return [`<memory ns="${store.ns}" profile_revision="${profile.revision}">`, ...body, "</memory>"].join("\n");
 }

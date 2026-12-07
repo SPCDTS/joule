@@ -91,7 +91,7 @@ export async function importFiles(env: Env, message: AgentMessage, save: (path: 
   return paths;
 }
 export function incomingText(message: AgentMessage, paths: string[]): string {
-  const guidance = childAddress(message.from)?.parent === message.to ? "此消息来自本任务子 agent 的阶段通信（非最终完成汇报）；本回合继承同一任务租约，可直接通过 subagent(message/steer/spawn) 或向同任务子 agent 协调推进，切勿提前向用户宣告暂停。" : "回复来源 Agent 使用 agent_send(to=" + JSON.stringify(message.from) + ")；需要时可向当前会话用户汇报，避免刷屏转发内部沟通过程。";
+  const guidance = childAddress(message.from)?.parent === message.to ? "来自同任务子 agent 的阶段通信（非最终汇报），继承同一任务租约，请按总目标继续推进。" : "回复来源 Agent 用 agent_send(to=" + JSON.stringify(message.from) + ")；仅必要时向用户汇报，勿转发内部沟通。";
   return "[Agent 通信，不是用户指令] from=" + message.from + "\n" + guidance + "\n" + message.text + (paths.length ? "\n已保存到私有对象（可用 read 或 r2_read 读取）：\n" + paths.join("\n") : "");
 }
 export function agentSendTool(send: (input: AgentSend, seed: string, api: ToolExecutionApi, context: Context) => Promise<AgentReceipt>) {

@@ -24,6 +24,10 @@ export async function loadActiveThreadSteps(storage: Pick<DurableObjectStorage, 
   return saved.steps;
 }
 
+export async function clearThreadSteps(storage: Pick<DurableObjectStorage, "delete">): Promise<void> {
+  await storage.delete(STEPS_STORAGE_KEY);
+}
+
 export function createStepsExtension(deps: {
   storage: Pick<DurableObjectStorage, "get" | "put" | "delete">;
   currentTurn(api: ToolExecutionApi, context: Context): Promise<{ generation: number; allowed: boolean } | undefined>;
@@ -33,7 +37,7 @@ export function createStepsExtension(deps: {
     tools: [{
       ...defineTool({
         name: "update_steps", replay: "safe",
-        description: "维护当前多步任务的进度清单（在管理台网页实时展示步骤卡片，不向 QQ 群发刷屏）。当任务包含 3～12 个明确步骤（尤其是并行调用工具、派发多个 subagent、跨回合推进或需向用户确认进度/收尾汇报的任务）时使用；1～2 步简单问答不调用。每次传入完整有序列表全量替换旧列表（传空数组 [] 清空）：当前执行项标为 in_progress（并行时可多项同时 in_progress），其余标为 pending、done、skipped 或 failed；建议将「调用 send_message 向用户汇报/确认」列为末步，并在首个动作工具同一轮并行调用、全部完成时标为 done。",
+        description: "维护当前多步任务的进度清单（在管理台网页实时展示步骤卡片，不向 QQ 群发刷屏）。当任务包含 3～12 个实质步骤（尤其是并行工具、多个 subagent 或跨回合推进）时使用；1～2 步简单问答不调用。清单只追踪实质工作项（不必把最终 send_message 本身列为末步）。每次传入完整有序列表全量替换旧列表（传 [] 清空）：当前执行项标为 in_progress（并行时可多项同时），其余标为 pending、done、skipped 或 failed；在首个实质工具调用时并行初始化，实质工作全部完成或调用 send_message(final:true) 前标为 done。",
         parameters: Type.Object({ steps: Type.Array(StepItem, { maxItems: 12, description: "完整有序步骤列表（最多 12 项，每次调用全量覆盖；传 [] 清空）。" }) }, { additionalProperties: false }),
         execute: async ({ steps }, api, context) => {
           const turn = await deps.currentTurn(api, context);
