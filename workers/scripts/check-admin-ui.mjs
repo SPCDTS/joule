@@ -43,6 +43,7 @@ function fixtures(messages) {
   window.fetch = async (url, init = {}) => {
     const u = new URL(String(url), location.origin), path = u.pathname, method = init.method || "GET";
     window.qaCalls.push({ path, method });
+    if (path === "/admin/usage" || path === "/admin/requests") { window.qaUsageQueries = window.qaUsageQueries || []; window.qaUsageQueries.push(u.pathname + u.search); }
     if (path === "/admin/usage") return Response.json({ summary: { inputTokens: 1200, outputTokens: 300, requests: 2, failed: 1, running: 0, measured: 2, cacheRead: 200, cacheInputTokens: 1200, cacheMeasured: 2, avgDuration: 540, doneCount: 1 }, series: [{ at: Date.UTC(2026, 11, 1, 2, 0), inputTokens: 1200, outputTokens: 300 }], models: [{ model: "demo/demo-model", inputTokens: 1200, outputTokens: 300, requests: 2 }], choices: ["demo/demo-model"], bucket: 3600000, retainedSince: Date.UTC(2026, 11, 1, 0, 0) });
     if (path === "/admin/requests") return Response.json({ requests: u.searchParams.get("status") === "error" ? reqRows.filter(r => r.status === "error") : reqRows });
     if (path === "/admin/requests/req-err" || path === "/admin/requests/req-done") return Response.json({ request: reqRows.find(r => path.endsWith(r.id)) || reqRows[0], detailAvailable: true, responseAvailable: true, context: { system: { text: "sys" }, messages: [], tools: [], messageCount: 0, toolCount: 0, omittedMessages: 0, truncated: false, chars: { system: 3, messages: 0, tools: 0 } }, response: { text: "模型回复正文" } });
@@ -108,7 +109,7 @@ async function test({ call, evaluate, errors }) {
   await focus('[data-management="models"] [role="tab"][aria-selected="true"]'); const first = await selected();
   await key("ArrowRight"); assert.equal(await selected(), first); await key("Enter"); assert.notEqual(await selected(), first);
   await point('[data-view="chat"]'); await waitVisibility(more, true);
-  await focus(more); await key("ArrowDown"); assert.equal(await active(), "history");
+  await focus(more); await key("ArrowDown"); assert.equal(await active(), "requests"); await key("ArrowDown"); assert.equal(await active(), "history");
   await key("Escape"); assert.ok(await evaluate(s => document.activeElement.matches(s), more)); await assertClosed(more, '[role="menu"]');
 
   await navigate("/admin/?agent-test");
@@ -164,7 +165,7 @@ async function test({ call, evaluate, errors }) {
   const tree = (await visibleEntries()).find(x => x.component === "tree" && x.label === "会话与子 agent"); assert.ok(tree);
   for (const name of ["检查样例", "主人会话"]) { const item = tree.items.find(i => i.label.startsWith(name)); assert.ok(item); await perform(tree.ref, "setValue", [item.label]); assert.equal(await chatTitle(), name); }
 
-  await focus(more); await key("ArrowDown"); assert.equal(await active(), "history");
+  await focus(more); await key("ArrowDown"); await key("ArrowDown"); assert.equal(await active(), "history");
   await screenshot("desktop-menu"); await key("Escape"); assert.ok(await evaluate(s => document.activeElement.matches(s), more)); await assertClosed(more, '[role="menu"]');
   await focus(more); await key("ArrowDown"); await key("End"); await key("Enter");
   assert.equal(await evaluate(() => window.qaConfirmations.length), 1); assert.equal(await count("/admin/threads/owner/reset"), 0);
@@ -172,10 +173,10 @@ async function test({ call, evaluate, errors }) {
   assert.equal((await evaluate(ref => window.qaAgent.act({ steps: [{ ref, action: "press", args: ["归档重置"] }] }), menu.ref)).ok, false);
   await perform(menu.ref, "press", ["归档历史"]); assert.ok(await locate("#session-history[open]")); await key("Escape");
 
-  const compact = 'ui-menu-item[value="compact"]';
+  const compact = 'ui-menu-item[value="compact"]', requestsItem = 'ui-menu-item[value="requests"]';
   await point(more); await point(compact); await point(compact); assert.equal(await count("/admin/threads/owner/compact"), 1);
   await point(child + " .chat-child-title"); assert.equal(await chatTitle(), "检查样例"); await assertClosed(more, '[role="menu"]');
-  await point(more); assert.equal(await locate(compact), false);
+  await point(more); assert.equal(await locate(compact), false); assert.equal(await locate(requestsItem), true);
   await point(owner + " .chat-thread-title"); await point(more); await point(compact); assert.equal(await count("/admin/threads/owner/compact"), 1);
   await evaluate(() => window.qaFinishCompact()); await settle(); await key("Escape");
   if (await locate("#status")) await point("#status");
@@ -200,15 +201,20 @@ async function test({ call, evaluate, errors }) {
     }
   }
   await viewport(1440, 960); await settle();
-  await focus(more); await key("ArrowDown"); await key("Enter");
+  await focus(more); await key("ArrowDown"); await key("ArrowDown"); await key("Enter");
   assert.ok(await evaluate(() => document.getElementById("session-history").contains(document.activeElement)));
   await key("Escape"); assert.ok(await evaluate(s => document.activeElement.matches(s), more));
-  await key("ArrowDown"); await key("Enter"); await point("#session-history-close"); assert.ok(await evaluate(s => document.activeElement.matches(s), more));
+  await key("ArrowDown"); await key("ArrowDown"); await key("Enter"); await point("#session-history-close"); assert.ok(await evaluate(s => document.activeElement.matches(s), more));
   assert.deepEqual(await evaluate(() => window.qaCalls.filter(c => c.method !== "GET")), [
     { path: "/admin/mailboxes", method: "POST" },
     { path: "/admin/mail/send", method: "POST" },
     { path: "/admin/threads/owner/compact", method: "POST" },
   ]);
+  await point(child + " .chat-child-title"); assert.equal(await chatTitle(), "检查样例");
+  await point(more); assert.equal(await locate(requestsItem), true); await point(requestsItem);
+  await waitVisibility("#req-actor-scope", true);
+  assert.ok(await evaluate(() => (window.qaUsageQueries || []).some(q => q.includes("actor=sample-child") && q.includes("purpose=subagent"))));
+  await point("#req-actor-clear"); await waitVisibility("#req-actor-scope", false);
   assert.deepEqual(errors, []);
 }
 

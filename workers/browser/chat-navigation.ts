@@ -17,6 +17,10 @@ type Children = { kind: "loading" } | { kind: "ready"; items: SubagentItem[]; at
 const children = new Map<string, Children>(), expanded = new Set<string>(), pending = new Set<string>(), showAll = new Set<string>();
 export function resetChatNavigation() { children.clear(); expanded.clear(); pending.clear(); showAll.clear(); }
 export function expandChatThread(thread: string) { expanded.add(thread); }
+export function subagentCreatedAt(thread: string, id: string): number | undefined {
+  const c = children.get(thread), item = c?.kind === "ready" ? c.items.find(x => x.id === id) : undefined;
+  return item ? (item.createdAt || item.lastActiveAt) : undefined;
+}
 
 export async function loadChatChildren(thread: string, force = false) {
   const current = children.get(thread);

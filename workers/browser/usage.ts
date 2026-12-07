@@ -3,7 +3,7 @@ import { readApi, readToken } from "./api";
 import { $, btn, dlg, el, input, sel, svgEl } from "./dom";
 import { cs, runtimeHooks } from "./state";
 import { G, type MessagePart, type RequestDetail, type RequestRecord, type TextPart, type ToolDetail, type Usage } from "./types";
-import { bjTime, compact, duration, fail, nf, purposes, requestPill, statuses, time } from "./utils";
+import { bjTime, compact, duration, fail, nf, purposes, requestPill, statuses, threadLabel, time } from "./utils";
 
 export const cacheRate = (r: Pick<RequestRecord, "cacheRead" | "inputTokens">) => typeof r.cacheRead === "number" && typeof r.inputTokens === "number" && r.inputTokens > 0 ? r.cacheRead / r.inputTokens : null;
 export const percent = (n: number | null | undefined) => typeof n === "number" ? (n * 100).toFixed(1) + "%" : "—";
@@ -70,6 +70,7 @@ export function scheduleUsagePoll() {
 function usageParams() {
   const p = new URLSearchParams({ since: String(cs.until - Number(sel("req-range").value) * 3600000), until: String(cs.until) });
   for (const [k, id] of [["thread", "req-thread"], ["model", "req-model"], ["status", "req-status"], ["purpose", "req-purpose"]] as const) if (input(id).value) p.set(k, input(id).value);
+  if (reqActor) p.set("actor", reqActor);
   return p;
 }
 export function drawTokens(u: Usage, since: number, until: number) {
@@ -92,8 +93,13 @@ export function drawTokens(u: Usage, since: number, until: number) {
   $("chart-note").textContent = "北京时间 · " + (step === 3600000 ? "每小时" : "每天") + "汇总 · " + (u.summary.requests - u.summary.measured) + " 条请求未返回用量";
 }
 
-let modelsExpanded = false, reqCursor: number | undefined, reqHistory: (number | undefined)[] = [];
+let modelsExpanded = false, reqCursor: number | undefined, reqHistory: (number | undefined)[] = [], reqActor = "", reqActorLabel = "";
 const detailCache = new Map<string, RequestDetail>();
+function syncActorScope() {
+  $("req-actor-scope").hidden = !reqActor;
+  $("req-actor-label").textContent = reqActor ? (reqActorLabel || "子 agent " + reqActor.slice(0, 6)) : "";
+}
+export function resetUsageFilter() { reqActor = ""; reqActorLabel = ""; syncActorScope(); }
 
 export async function openTool(id: string) {
   const version = ++cs.detailVersion, epoch = cs.epoch;
@@ -153,7 +159,7 @@ async function loadRequests(version: number, epoch: number, p: URLSearchParams) 
   if (version !== cs.requestVersion || epoch !== cs.epoch) return;
   const body = $("requests-list");
   body.replaceChildren(...(data.requests.length ? data.requests.map(r => el("tr", {}, [
-    el("td", { className: "mono nowrap", text: bjTime(r.startedAt) }), el("td", { text: r.thread + " · " + (purposes[r.purpose] || r.purpose) }),
+    el("td", { className: "mono nowrap", text: bjTime(r.startedAt) }), el("td", { text: r.thread + " · " + (purposes[r.purpose] || r.purpose) + (r.actor && r.actor !== "thread" ? ` (${r.actor.slice(0, 6)})` : "") }),
     el("td", { className: "mono cell-text", text: r.provider + "/" + r.model }), el("td", {}, [requestPill(r.status)]),
     el("td", { className: "mono nowrap", text: nf(r.inputTokens) + " / " + nf(r.outputTokens) }), el("td", { className: "mono nowrap", text: duration(r.durationMs) }),
     el("td", {}, [el("button", { type: "button", className: "btn compact", text: "详情", onclick: () => void openRequest(r.id) })]),
@@ -165,7 +171,8 @@ async function loadRequests(version: number, epoch: number, p: URLSearchParams) 
 }
 
 export async function loadUsage() {
-  $("req-reset").hidden = !(input("req-thread").value || input("req-model").value || input("req-purpose").value || input("req-status").value || sel("req-range").value !== "24");
+  syncActorScope();
+  $("req-reset").hidden = !(reqActor || input("req-thread").value || input("req-model").value || input("req-purpose").value || input("req-status").value || sel("req-range").value !== "24");
   const version = ++cs.requestVersion, epoch = cs.epoch, p = usageParams(), reqSection = $("view-requests");
   $("request-state").textContent = "正在载入…"; if ($("metric-requests").textContent === "—") reqSection.dataset.loading = "1";
   try {
@@ -206,16 +213,39 @@ export async function loadUsage() {
 
 export const refreshUsage = () => { reqCursor = undefined; reqHistory = []; cs.until = Date.now(); void loadUsage().catch(fail); };
 
+export function openUsage(criteria: { thread?: string; actor?: string; purpose?: string; range?: string; label?: string }) {
+  const threadSel = sel("req-thread");
+  if (criteria.thread && ![...threadSel.options].some(o => o.value === criteria.thread)) threadSel.append(el("option", { value: criteria.thread, text: threadLabel(criteria.thread) }));
+  threadSel.value = criteria.thread ?? "";
+  sel("req-model").value = "";
+  sel("req-purpose").value = criteria.purpose ?? "";
+  sel("req-status").value = "";
+  sel("req-range").value = criteria.range ?? "24";
+  ($("req-errors-only") as HTMLElement & { api?: { setPressed(v: boolean): void } }).api?.setPressed(false);
+  reqActor = criteria.actor ?? "";
+  reqActorLabel = criteria.label ?? "";
+  syncActorScope();
+  reqCursor = undefined; reqHistory = []; cs.until = Date.now();
+  if (cs.view !== "usage") {
+    if (runtimeHooks.consoleView) { runtimeHooks.consoleView("usage"); return; }
+    cs.view = "usage";
+  }
+  void loadUsage().catch(fail);
+}
+
 export function initUsage() {
   for (const id of ["req-range", "req-thread", "req-model", "req-purpose", "req-status"]) $(id).addEventListener("change", () => {
+    if (id === "req-thread") { reqActor = ""; reqActorLabel = ""; }
+    if (id === "req-purpose" && reqActor && reqActor !== "thread" && sel("req-purpose").value !== "" && sel("req-purpose").value !== "subagent") { reqActor = ""; reqActorLabel = ""; }
     if (id === "req-status") ($("req-errors-only") as HTMLElement & { api?: { setPressed(v: boolean): void } }).api?.setPressed(sel("req-status").value === "error");
     refreshUsage();
   });
   $("req-errors-only").addEventListener("pressedchange", e => { sel("req-status").value = (e as CustomEvent<{ value: boolean }>).detail.value ? "error" : (sel("req-status").value === "error" ? "" : sel("req-status").value); refreshUsage(); });
-  $("req-reset").addEventListener("click", () => { sel("req-range").value = "24"; for (const id of ["req-thread", "req-model", "req-purpose", "req-status"]) input(id).value = ""; ($("req-errors-only") as HTMLElement & { api?: { setPressed(v: boolean): void } }).api?.setPressed(false); refreshUsage(); });
+  $("req-actor-clear").addEventListener("click", () => { resetUsageFilter(); refreshUsage(); });
+  $("req-reset").addEventListener("click", () => { resetUsageFilter(); sel("req-range").value = "24"; for (const id of ["req-thread", "req-model", "req-purpose", "req-status"]) input(id).value = ""; ($("req-errors-only") as HTMLElement & { api?: { setPressed(v: boolean): void } }).api?.setPressed(false); refreshUsage(); });
   $("req-refresh").addEventListener("click", refreshUsage);
   $("detail-close").addEventListener("click", () => { dlg("request-detail").close(); cs.detailVersion++; });
   window.addEventListener("resize", () => { clearTimeout(cs.resizeTimer); cs.resizeTimer = setTimeout(() => { if (cs.chart && cs.view === "usage") drawTokens(cs.chart.u, cs.chart.since, cs.chart.until); }, 100); });
 }
 
-Object.assign(runtimeHooks, { loadUsage, refreshUsage, scheduleUsagePoll, openRequest, clearRequestDetail: () => { detailCache.clear(); } });
+Object.assign(runtimeHooks, { loadUsage, refreshUsage, scheduleUsagePoll, openRequest, openUsage, resetUsageFilter, clearRequestDetail: () => { detailCache.clear(); } });

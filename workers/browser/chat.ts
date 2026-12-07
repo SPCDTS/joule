@@ -1,5 +1,5 @@
 import { adminDownload, api, ApiError, readApi, readToken } from "./api";
-import { expandChatThread, refreshChatChildren, resetChatNavigation } from "./chat-navigation";
+import { expandChatThread, refreshChatChildren, resetChatNavigation, subagentCreatedAt } from "./chat-navigation";
 import { $, area, btn, dlg, el, frm } from "./dom";
 import { cs, runtimeHooks } from "./state";
 import { G, type Asset, type ChatMessage, type ChatTarget, type StepItem, type SubagentConversation } from "./types";
@@ -212,6 +212,9 @@ export function renderChatHeader() {
   $("chat-form").hidden = child; $("chat-stop").hidden = child || !cs.chatActive;
   const menu = $("chat-actions-content"), group = menu.querySelector("ui-menu-group");
   if (child) group?.remove(); else if (!group) menu.append(($("chat-thread-actions") as HTMLTemplateElement).content.cloneNode(true));
+  const hasActions = !!menu.querySelector("ui-menu-item");
+  if (!hasActions) ($("chat-actions") as HTMLElement & { api?: { close(): void } }).api?.close();
+  $("chat-actions").hidden = !hasActions;
   $("chat-older").hidden = !child; $("chat-parent").hidden = !child;
 }
 function selectChat(target: ChatTarget, locateTurn?: string | null) {
@@ -239,7 +242,21 @@ export function initChat() {
   }
   const pendingActions = new Map<string, Promise<void>>(), menu = $("chat-actions") as HTMLElement & { api: { close(): void; focus(): void } };
   menu.addEventListener("action", event => {
-    const detail = (event as CustomEvent<{ value: string; waitUntil(p: Promise<unknown>): void }>).detail, t = cs.chat; if (t.kind !== "thread") return;
+    const detail = (event as CustomEvent<{ value: string; waitUntil(p: Promise<unknown>): void }>).detail, t = cs.chat;
+    if (detail.value === "requests") {
+      menu.api?.close();
+      if (t.kind === "subagent") {
+        let oldest = subagentCreatedAt(t.thread, t.id);
+        if (!oldest) for (const entry of subEntries.values()) for (const m of entry.messages) if (m.at && (!oldest || m.at < oldest)) oldest = m.at;
+        const ageMs = oldest ? Math.max(0, Date.now() - oldest) : 0;
+        const range = ageMs > 7 * 86400_000 ? "720" : ageMs > 86400_000 ? "168" : "24";
+        runtimeHooks.openUsage?.({ thread: t.thread, purpose: "subagent", actor: t.id, range, label: "子 agent " + t.id.slice(0, 6) });
+      } else {
+        runtimeHooks.openUsage?.({ thread: t.thread });
+      }
+      return;
+    }
+    if (t.kind !== "thread") return;
     if (detail.value === "history") { menu.api.close(); menu.api.focus(); openHistory(t.thread); return; }
     if (detail.value !== "compact" && detail.value !== "reset") return;
     const key = detail.value + "/" + t.thread; let p = pendingActions.get(key);

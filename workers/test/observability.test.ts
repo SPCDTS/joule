@@ -234,6 +234,25 @@ describe("observability, requests ledger, diagnostics and tail worker", () => {
     expect((await adminReq("GET", `/admin/tools/${callMockId}`)).status).toBe(404);
     expect((await adminReq("GET", `/admin/tools/${linkedDetail.tools[0]!.id}`)).status).toBe(200);
 
+    // actor filter for /admin/usage and /admin/requests (subagent UUID vs thread vs invalid)
+    const subActorId = crypto.randomUUID(), subReqId = crypto.randomUUID();
+    const baseSub = makeDetail(subReqId, Date.now());
+    await store.record({
+      ...baseSub,
+      request: { ...baseSub.request, actor: subActorId, purpose: "subagent", inputTokens: 100, outputTokens: 25, cacheRead: 10 },
+    });
+    const subReqsRes = await adminReq("GET", `/admin/requests?thread=owner&actor=${subActorId}`);
+    expect(subReqsRes.status).toBe(200);
+    const subReqs = (await subReqsRes.json<{ requests: { id: string; actor: string }[] }>()).requests;
+    expect(subReqs.map(r => r.id)).toEqual([subReqId]);
+    const subUsageRes = await adminReq("GET", `/admin/usage?thread=owner&actor=${subActorId}`);
+    expect(subUsageRes.status).toBe(200);
+    expect((await subUsageRes.json<{ summary: { requests: number; inputTokens: number } }>()).summary).toMatchObject({ requests: 1, inputTokens: 100 });
+    const threadOnlyRes = await adminReq("GET", "/admin/requests?thread=owner&actor=thread");
+    expect(threadOnlyRes.status).toBe(200);
+    expect((await threadOnlyRes.json<{ requests: { id: string }[] }>()).requests.some(r => r.id === subReqId)).toBe(false);
+    expect((await adminReq("GET", "/admin/requests?actor=not-a-uuid")).status).toBe(400);
+
     // Failure with provider-reported zero vs missing usage + HTML error sanitization + Set-Cookie stripped
     let reported = false;
     const errProvider = fauxProvider({ models: [{ id: "err" }] });

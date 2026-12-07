@@ -56,6 +56,7 @@
     <label>模型<select id="req-model"><option value="">全部模型</option></select></label>
     <label>用途<select id="req-purpose"><option value="">全部用途</option><option value="conversation">主会话</option><option value="subagent">子任务</option><option value="background">记忆与维护</option><option value="compaction">上下文压缩</option></select></label>
     <label>状态<select id="req-status"><option value="">全部状态</option><option value="done">完成</option><option value="running">进行中</option><option value="error">错误</option><option value="aborted">已取消</option><option value="interrupted">采集未完成</option></select></label>
+    <span id="req-actor-scope" class="req-scope" hidden><span id="req-actor-label" class="mono small"></span><button id="req-actor-clear" class="btn compact ghost" type="button" aria-label="清除子任务限定">×</button></span>
     <button id="req-reset" class="btn compact" type="button" hidden>重置筛选</button>
   </div>
   <div id="usage-summary">
@@ -101,7 +102,7 @@
               <button id="chat-reload" class="chat-icon-btn" type="button" title="刷新会话" aria-label="刷新会话"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button>
               <ui-menu class="chat-more" id="chat-actions" container="#view-chat" modal="false" pending-announcement="正在处理会话操作">
                 <ui-menu-trigger><button class="chat-icon-btn" type="button" title="更多操作" aria-label="更多操作"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.5" fill="currentColor" stroke="none"/></svg></button></ui-menu-trigger>
-                <ui-menu-content id="chat-actions-content" class="chat-more-panel" side="bottom" align="end" side-offset="6" keep-mounted hidden></ui-menu-content>
+                <ui-menu-content id="chat-actions-content" class="chat-more-panel" side="bottom" align="end" side-offset="6" keep-mounted hidden><ui-menu-item value="requests">查看请求记录</ui-menu-item></ui-menu-content>
               </ui-menu>
             </div>
           </ui-collapsible-panel>

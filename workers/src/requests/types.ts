@@ -45,6 +45,6 @@ export type ToolSummary = {
 };
 export type ToolTrace = ToolSummary & { arguments: TextPart; result?: TextPart; structuredResult?: TextPart };
 export type RequestDetail = { request: RequestRecord; context: ContextSnapshot; response?: MessagePart };
-export type RequestFilters = { since: number; until: number; thread?: string; model?: string; status?: RequestStatus; purpose?: string; turnId?: string; excludeTurnId?: string };
+export type RequestFilters = { since: number; until: number; thread?: string; actor?: string; model?: string; status?: RequestStatus; purpose?: string; turnId?: string; excludeTurnId?: string };
 export type RequestQuery = RequestFilters & { before?: number; limit: number };
 export type EventQuery = { kind?: string; result?: string; excludeTurnId?: string; since?: number; before?: number; limit: number };

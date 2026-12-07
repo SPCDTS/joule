@@ -32,6 +32,8 @@ export const runtimeHooks: {
   renderChatHeader?: () => void;
   openRequest?: (id: string) => Promise<void>;
   clearRequestDetail?: () => void;
+  openUsage?: (criteria: { thread?: string; actor?: string; purpose?: string; range?: string; label?: string }) => void;
+  resetUsageFilter?: () => void;
   openHistory?: (thread: string) => void;
   compactChat?: (thread: string) => Promise<void>;
   resetThread?: (thread: string, trigger?: HTMLButtonElement) => Promise<void>;
