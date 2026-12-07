@@ -11,9 +11,10 @@ import type { memoryParameters } from "../memory/types";
 import { MemoryStore } from "../memory/store";
 import { searchMemory } from "../memory/tools";
 import { ownerIds } from "../policy";
-import { decodeFileRead, sandboxFailure, sandboxPath, SCRATCH_ROOT, type ReadResult } from "../sandbox/client";
+import { decodeFileRead, isUnexpectedSandboxFailure, sandboxFailure, sandboxPath, SCRATCH_ROOT, type ReadResult, type SandboxFailure } from "../sandbox/client";
 import { fileKey } from "../sandbox/object-files";
-import type { WorkspaceOperation } from "../sandbox/workspace";
+import type { WorkspaceOperation, WorkspaceRunResult } from "../sandbox/workspace";
+import { classifyError, logDiag } from "../shared/diagnostics";
 import { executeResolvedSkillBash, jsonToolResult, skillRuntimeErrorCode } from "../skill-runtime/tools";
 import type { SkillCatalog } from "../skills";
 import { subagentName, type ParentSubagentStatus, type SubagentIdentity, type SubagentReport } from "../subagent/model";
@@ -89,12 +90,30 @@ export class ThreadSubagentRuntime {
     const access = await this.validateSubagentAccess(id);
     if (operation.kind === "read" && access && !access.capabilities.coding) { try { return this.committedReadResult(decodeFileRead((await this.subagentReadBlob(id, operation.path)).bytes, operation)); } catch { return errOut("delegation_denied"); } }
     if (!access?.capabilities.coding) return errOut("delegation_denied");
+    const logFailure = (tool: string, code: SandboxFailure, error?: unknown, extra?: Record<string, string | number | boolean | null>) => {
+      if (!isUnexpectedSandboxFailure(code)) return;
+      logDiag(this.deps.env, this.deps.ctx, {
+        subsystem: "sandbox", thread: access.authority.scope, actor: id, event: "sandbox_tool_failed",
+        code: (error !== undefined ? classifyError(error).code : undefined) ?? code,
+        ...(error !== undefined ? { error } : {}),
+        detail: { tool, sandboxCode: code, ...(access.capabilities.sandboxId ? { sandboxId: access.capabilities.sandboxId } : {}), ...(extra ?? {}) },
+      });
+    };
     const sandbox = this.deps.env.SANDBOX.getByName(access.sandbox?.name ?? subagentName(await this.deps.namespace(), id));
-    if (operation.kind === "read" && operation.path.startsWith("r2://")) { try { return this.committedReadResult(decodeFileRead(await sandbox.readObject("r2://" + fileKey(operation.path)), operation)); } catch (e) { return errOut(sandboxFailure(e)); } }
+    if (operation.kind === "read" && operation.path.startsWith("r2://")) {
+      try { return this.committedReadResult(decodeFileRead(await sandbox.readObject("r2://" + fileKey(operation.path)), operation)); }
+      catch (e) { const code = sandboxFailure(e); logFailure("subagent_read", code, e); return errOut(code); }
+    }
     let op: WorkspaceOperation;
     try { op = operation.kind === "write" ? { kind: "write", path: sandboxPath(operation.path), text: operation.content } : operation.kind === "exec" ? { kind: "exec", command: operation.command, cwd: sandboxPath(operation.cwd ?? SCRATCH_ROOT), timeoutMs: operation.timeoutMs } : { ...operation, path: sandboxPath(operation.path) }; }
     catch (e) { return errOut(sandboxFailure(e)); }
-    const result = await sandbox.run({ operationId: "sub:" + id + ":" + operation.operationId, operation: op });
+    let result: WorkspaceRunResult;
+    try { result = await sandbox.run({ operationId: "sub:" + id + ":" + operation.operationId, operation: op }) as unknown as WorkspaceRunResult; }
+    catch (e) { logFailure(`subagent_${operation.kind}`, sandboxFailure(e), e); throw e; }
+    if (result.status !== "committed") {
+      const code: SandboxFailure = result.status === "failed" ? sandboxFailure(new Error(result.error)) : "operation_unknown";
+      logFailure(`subagent_${operation.kind}`, code, undefined, { status: result.status });
+    }
     if (result.status === "committed" && "kind" in result.result && result.result.kind === "image") { const image = { type: "image" as const, data: result.result.data, mimeType: result.result.mimeType }; return { output: [image], structuredOutput: { kind: "image", image } }; }
     const value = JSON.stringify(result);
     return { ...(result.status === "committed" ? {} : { isError: true }), output: [{ type: "text", text: value }], ...(operation.kind === "read" && result.status === "committed" ? { structuredOutput: { kind: "text", text: value } } : {}) };

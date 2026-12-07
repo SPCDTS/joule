@@ -5,7 +5,7 @@ import { defineExtension, defineTool, section, type ToolExecutionApi, type ToolE
 import { Check } from "typebox/value";
 import type { SandboxDO } from "../sandbox/do";
 import { CreateResourceSchema, ResourceIdSchema, ResourceListSchema, SandboxResourceSchema } from "../sandbox/resources";
-import { CLOUDFLARE_INSTRUCTIONS, CLOUDFLARE_RESOURCE_INSTRUCTIONS, decodeFileRead, EXEC_MAX_TIMEOUT_MS, OUT_ROOT, SCRATCH_ROOT, sandboxFailure, sandboxPath, type SandboxFailure, type ReadResult } from "../sandbox/client";
+import { CLOUDFLARE_INSTRUCTIONS, CLOUDFLARE_RESOURCE_INSTRUCTIONS, decodeFileRead, EXEC_MAX_TIMEOUT_MS, isUnexpectedSandboxFailure, OUT_ROOT, SCRATCH_ROOT, sandboxFailure, sandboxPath, type SandboxFailure, type ReadResult } from "../sandbox/client";
 
 type SandboxApi = Pick<SandboxDO, "exec" | "readFile" | "writeFile" | "editFile" | "readObject">;
 type WorkspaceReadInput = NonNullable<Parameters<SandboxApi["readFile"]>[1]> & { workspace: string; path: string };
@@ -17,6 +17,7 @@ type CodingDeps = {
   readFile?(input: { path: string; workspace?: string; sandboxId?: string; offset?: number; limit?: number }, api: ToolExecutionApi, context: Context): Promise<ReadResult | undefined>;
   readWorkspace?(input: WorkspaceReadInput, api: ToolExecutionApi, context: Context): Promise<ReadResult>;
   record(kind: CodingAuditKind, detail: object): Promise<unknown>;
+  onError?(info: { kind: CodingAuditKind; code: SandboxFailure; error: unknown; ms: number; sandboxId?: string }, api: ToolExecutionApi, context: Context): void | Promise<void>;
 };
 const DEFAULT_TIMEOUT_S = 60, NOT_ALLOWED = "本回合无权使用沙箱工具。";
 const FAILURES: Record<SandboxFailure, string> = {
@@ -55,14 +56,16 @@ function codingTool<P extends TSchema>(deps: CodingDeps, { kind, audit, run, ...
   return defineTool({ ...tool, execute: async (args, api, context) => {
     if (!await deps.allowed(api, context, kind)) return text(NOT_ALLOWED, true);
     const started = Date.now(), before = audit?.(args) ?? {};
+    const sandboxId = args && typeof args === "object" && "sandboxId" in args && typeof args.sandboxId === "string" ? args.sandboxId : undefined;
     try {
-      const sb = await deps.sandbox(args && typeof args === "object" && "sandboxId" in args && typeof args.sandboxId === "string" ? args.sandboxId : undefined);
+      const sb = await deps.sandbox(sandboxId);
       const { result, outcome, audit: after } = await run(args, sb, api, context);
       await deps.record(kind, { result: outcome ?? "ok", ...before, ...after, ms: Date.now() - started });
       return result;
     } catch (error) {
-      const code = sandboxFailure(error);
-      await deps.record(kind, { result: code, ...before, ms: Date.now() - started });
+      const code = sandboxFailure(error), ms = Date.now() - started;
+      await deps.record(kind, { result: code, ...before, ms });
+      if (isUnexpectedSandboxFailure(code)) await Promise.resolve(deps.onError?.({ kind, code, error, ms, ...(sandboxId ? { sandboxId } : {}) }, api, context)).catch(() => {});
       const detail = code === "workspace_quota" && error instanceof Error && error.message.includes(":") ? `\n${error.message.slice(error.message.indexOf(":") + 1, 1800)}` : "";
       return text(`${code}：${FAILURES[code]}${detail}`, true);
     }
@@ -140,7 +143,7 @@ export function createCodingExtension(deps: CodingDeps) {
     tools: tools.map(tool => ({ ...tool, callers: ["tools"] as const })),
   });
 }
-export function sandboxResourceTools(resources: { list(): Promise<Static<typeof ResourceListSchema>>; create(operationId: string, input: Static<typeof CreateResourceSchema>): Promise<Static<typeof SandboxResourceSchema>>; allowed(api: ToolExecutionApi, context: Context): Promise<boolean> }) {
+export function sandboxResourceTools(resources: { list(): Promise<Static<typeof ResourceListSchema>>; create(operationId: string, input: Static<typeof CreateResourceSchema>): Promise<Static<typeof SandboxResourceSchema>>; allowed(api: ToolExecutionApi, context: Context): Promise<boolean>; onError?(error: unknown, api: ToolExecutionApi, context: Context): void | Promise<void> }) {
   function resourceResult<S extends TSchema>(schema: S, result: Static<S>): ToolExecutionResult {
     const raw = JSON.stringify(result), value: unknown = JSON.parse(raw);
     return Check(schema, value) ? { ...text(raw), structuredOutput: value } : text("invalid_resource：Cloudflare 工作区记录无效。", true);
@@ -154,7 +157,10 @@ export function sandboxResourceTools(resources: { list(): Promise<Static<typeof 
       execute: async (args, api, c) => {
         if (!await resources.allowed(api, c)) return text(NOT_ALLOWED, true);
         try { return resourceResult(SandboxResourceSchema, await resources.create("task:" + sha256Hex(String(api.taskId)), args)); }
-        catch (err) { return text((err instanceof Error && /^[a-z_]{1,100}$/.test(err.message) ? err.message : "sandbox_error") + "：无法创建 Cloudflare 工作区。", true); }
+        catch (err) {
+          if (isUnexpectedSandboxFailure(sandboxFailure(err))) await Promise.resolve(resources.onError?.(err, api, c)).catch(() => {});
+          return text((err instanceof Error && /^[a-z_]{1,100}$/.test(err.message) ? err.message : "sandbox_error") + "：无法创建 Cloudflare 工作区。", true);
+        }
       } }),
   ];
 }

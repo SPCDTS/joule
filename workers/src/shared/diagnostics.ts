@@ -26,7 +26,9 @@ const SAFE_ERROR_NAME = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
 const STACK_SITE = /(?:^|[\s(/\\])(?:workers[\\/])?(src[\\/][A-Za-z0-9_.\/\\-]+\.[tj]sx?:\d+)/;
 const PLATFORM_ERRORS: readonly [RegExp, string][] = [
   [/Durable Object reset/i, "do_reset"], [/Network connection lost/i, "network_lost"],
-  [/SQLITE_BUSY/i, "sqlite_busy"], [/SQLITE_CONSTRAINT/i, "sqlite_constraint"],
+  [/SQLITE_BUSY|database is locked/i, "sqlite_busy"],
+  [/SQLITE_CONSTRAINT|(?:NOT NULL|UNIQUE|CHECK|FOREIGN KEY|PRIMARY KEY) constraint failed/i, "sqlite_constraint"],
+  [/no such (?:table|column|index|trigger)/i, "sqlite_schema"],
   [/exceededCpu|CPU time limit/i, "exceeded_cpu"], [/exceededMemory|memory limit/i, "exceeded_memory"],
   [/\br2_get\b|\br2_put\b|\bR2\b.*(?:error|failed)/i, "r2_error"],
 ];
