@@ -30,14 +30,14 @@ const PARAMETERS = Type.Object({
   action: Type.Union([Type.Literal("spawn"), Type.Literal("message"), Type.Literal("set_model"), Type.Literal("list"), Type.Literal("cancel")]),
   sandboxId: Type.Optional(ResourceIdSchema), mcpTools: Type.Optional(McpToolSelectionSchema),
   model: Type.Optional(Type.Object({ ...ModelSelectionSchema.properties }, { additionalProperties: false, description: "仅主人交互会话可用：为 spawn / message / set_model 显式指定或切换该子 agent 的模型（省略时沿用子任务默认模型或主模型）" })),
-  task: Type.Optional(Type.String({ minLength: 1, maxLength: 20000, description: "spawn 必填：自包含的任务目标、上下文与验收标准" })),
+  task: Type.Optional(Type.String({ minLength: 1, maxLength: 20000, description: "spawn 必填：自包含的任务目标、上下文与验收标准；若涉及已启用技能须写明技能名，便于子 agent 用 read_skill 读取" })),
   summary: Type.Optional(Type.String({ minLength: 1, maxLength: 80, description: "spawn 必填：15–30 字中文任务简介（供管理台展示，不含凭据或原始参数）" })),
   id: Type.Optional(Type.String({ pattern: `^${SUBAGENT_ID}$`, description: "message / set_model / cancel 必填：spawn 或 list 返回的子 agent ID" })),
   text: Type.Optional(Type.String({ minLength: 1, maxLength: 20000, description: "message 必填：追加给该子 agent 的说明" })),
   mode: Type.Optional(Type.Union([Type.Literal("followUp"), Type.Literal("steer")], { description: "message 可选：followUp（默认，当前步骤完成后再处理）或 steer（若子 agent 正在运行，在下一工具边界立即注入纠偏；不可与 model 同用）" })),
   timeoutMs: Type.Optional(Type.Integer({ minimum: MIN_TIMEOUT_MS, description: "spawn 可选：明确截止时长（毫秒）；无硬期限请省略" })),
 }, { additionalProperties: false });
-const DESCRIPTION = "管理后台独立上下文子 agent（spawn 派出 / message 追问 / set_model 切换模型 / list 查看 / cancel 取消）。spawn 立即返回，结果以“[子 agent 完成]”自动唤醒父回合；勿轮询 list。对运行中的子任务需紧急纠偏或同步关键契约变更时，传 message(mode=\"steer\") 可在下一工具边界立即注入。默认继承子任务默认模型或当前主模型，主人会话可通过 model 为单个子任务指定或切换模型。默认继承当前任务租约已批准的技能、工作区与 MCP；传 mcpTools 可按服务与原始工具名收敛权限（空数组为不授 MCP，且不含 MCP 资源读取）。传 sandboxId 绑定 sandbox_list 中的工作区（同 ID 共享文件与运行时；需隔离请先调 sandbox_create 再传入返回 ID；省略则继承父默认工作区）。子 agent 不能直接发 QQ、改权限、改模型或发布技能；可用 agent_send 与授权会话通信。";
+const DESCRIPTION = "管理后台独立上下文子 agent（spawn 派出 / message 追问 / set_model 切换模型 / list 查看 / cancel 取消）。spawn 立即返回，结果以“[子 agent 完成]”自动唤醒父回合，勿轮询 list。运行中紧急纠偏或同步契约变更用 message(mode=\"steer\") 在下一工具边界注入。默认继承子任务默认模型或主模型（主人会话可用 model 指定/切换），并继承当前租约的技能、工作区与 MCP（传 mcpTools 可收敛权限，空数组为不授 MCP）。传 sandboxId 绑定已有工作区（同 ID 共享；需隔离先调 sandbox_create）。子 agent 不能发 QQ、改权限/模型或发布技能；可用 agent_send 与授权会话通信。";
 
 export class ParentSubagents {
   constructor(private readonly host: Host) {}

@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { threadView } from "../src/admin/read-views";
 import { runConsolidate, synthesizeProfile } from "../src/maintenance/consolidate";
 import { MEMORY_EXTRACT_PROMPT, MemoryExtractor, directComplete } from "../src/memory/extractor";
-import { MemoryStore, memoryHash, renderCommitmentsSection, renderLines, renderMemorySection } from "../src/memory/store";
+import { MemoryStore, memoryHash, renderCommitmentsSection, renderLines, renderMemoryDeltasSection, renderMemorySection } from "../src/memory/store";
 import { parseMemoryTime } from "../src/memory/types";
 import { createMemoryTools, type MemoryBinding } from "../src/memory/tools";
 import * as models from "../src/models";
@@ -82,6 +82,12 @@ describe("memory store, tools, extractor and consolidation", () => {
       expect(mem).toContain("初始画像</memory_>正文");
       expect(mem).toContain("新事实</memory_>测试");
       expect(mem).not.toContain("周五提交报告");
+      const profileOnly = await renderMemorySection(store, { includeCommitments: false, includeDeltas: false });
+      expect(profileOnly).toContain("初始画像</memory_>正文");
+      expect(profileOnly).not.toContain("新事实</memory_>测试");
+      const deltasOnly = await renderMemoryDeltasSection(store);
+      expect(deltasOnly).toContain("新事实</memory_>测试");
+      expect(deltasOnly).not.toContain("初始画像");
       expect(await renderCommitmentsSection(store)).toContain("周五提交报告");
       expect(renderLines((await store.search({ query: "报告" })).rows).text).toContain("截止 2026-09-18 18:00");
     }, () => sec);
@@ -131,23 +137,31 @@ describe("memory store, tools, extractor and consolidation", () => {
       await store.db.run("INSERT INTO inbound(message_id, platform_message_id, user_id, text, received_at, status, chat_kind, chat_id, nickname, turn_id) VALUES (?, ?, '10000001', ?, 1700000000, 'done', 'private', '10000001', '成员', ?)", "in-1", "src-1", userText, turn);
       await store.db.run("INSERT INTO outbox(message_id, text, sent_at, turn_id) VALUES (?, '好。', 1700000001000, ?)", "out-1", turn);
 
-      const extractor = new MemoryExtractor(store, async () => ({
-        text: JSON.stringify([
-          { kind: "preference", subject: "self", text: "叫我阿青", confidence: 0.9, quote: "以后叫我阿青" },
-          { kind: "fact", subject: "self", text: "sk-test-secret", confidence: 0.9, quote: "sk-test-secret" },
-          { kind: "fact", subject: "self", text: "低置信条目", confidence: 0.4, quote: "我叫阿青" },
-          { kind: "fact", subject: "self", text: "未引用原文", confidence: 0.95, quote: "完全不存在的话" },
-        ]),
-      }), () => true);
+      await store.remember({ kind: "fact", subject: "self", text: "避免泄露密钥", author: "dashboard" });
+      const extractPrompts: string[] = [];
+      const extractor = new MemoryExtractor(store, async prompt => {
+        extractPrompts.push(prompt);
+        return {
+          text: JSON.stringify([
+            { kind: "preference", subject: "self", text: "叫我阿青", confidence: 0.9, quote: "以后叫我阿青" },
+            { kind: "fact", subject: "self", text: "sk-test-secret", confidence: 0.9, quote: "sk-test-secret" },
+            { kind: "fact", subject: "self", text: "低置信条目", confidence: 0.4, quote: "我叫阿青" },
+            { kind: "fact", subject: "self", text: "未引用原文", confidence: 0.95, quote: "完全不存在的话" },
+          ]),
+        };
+      }, () => true);
       await extractor.enqueue(turn);
       await extractor.drain(0);
+      expect(extractPrompts[0]).toContain("[fact·显式]");
       expect((await store.search({ query: "阿青" })).rows).toHaveLength(1);
       expect((await store.search({ query: "低置信" })).rows).toHaveLength(0);
 
       // Consolidate synthesizes profile safely & rejects secrets
-      const fakeComp = vi.fn(async () => ({ text: JSON.stringify({ profile: "偏好：简称阿青" }) }));
+      const fakeComp = vi.fn(async (_prompt: string) => ({ text: JSON.stringify({ profile: "偏好：简称阿青" }) }));
       const prof = await synthesizeProfile(store, fakeComp, { force: true });
       expect(prof.result).toBe("synthesized");
+      expect(fakeComp.mock.calls[0]?.[0]).toContain('"updated":"');
+      expect(fakeComp.mock.calls[0]?.[0]).not.toContain("800～1100");
       expect((await store.profile()).text).toBe("偏好：简称阿青");
       await runConsolidate({ store, kv: state.storage, complete: fakeComp, now: Date.now() }, { force: true });
 

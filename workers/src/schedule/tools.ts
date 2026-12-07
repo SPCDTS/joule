@@ -1,6 +1,6 @@
 import type { Context } from "@earendil-works/chord/context";
 import { Type, type Static } from "typebox";
-import { defineExtension, defineTool, section, type ToolExecutionApi } from "@earendil-works/pi-durable";
+import { defineExtension, defineTool, type ToolExecutionApi } from "@earendil-works/pi-durable";
 import type { Env } from "../env";
 import { formatBeijingTime } from "../memory/types";
 import { parseBeijingTime, type Schedule, type ScheduleConversation, type ScheduleRule } from "./model";
@@ -58,10 +58,6 @@ export function createScheduleExtension(env: Env, conversation: ScheduleConversa
   }
   return defineExtension({
     name: "cs.schedule",
-    sections: conversation === "owner" ? [section("schedule", async () => {
-      const active = (await directory().list(conversation)).filter(s => s.status === "active" && s.next_fire_at !== null);
-      return active.length ? "本会话的定时任务（用 schedule 工具管理）：\n" + active.map(s => `- ${s.name}：下次 ${formatBeijingTime(s.next_fire_at!)}（北京时间）`).join("\n") : undefined;
-    })] : [],
     tools: [
       defineTool({ name: "schedule", description: DESCRIPTIONS.schedule, parameters: scheduleParameters, replay: "unsafe", execute: async (args, api, ctx) => {
         try { const turn = await access(api, ctx); if (turn.kind !== "manage") throw new Error("本轮没有有效的定时管理授权；本轮请勿重试。"); return text(await manage(args, turn.actor)); }

@@ -15,7 +15,7 @@ export function createOutlookTools(binding: (api: ToolExecutionApi, ctx: Context
   const call = async (fn: () => Promise<string>) => { try { return result(await fn()); } catch (e) { return result(errors[e instanceof Error ? e.message : ""] ?? "Outlook 请求未完成，请检查连接状态；发信结果请核对已发送邮件。", true); } };
   const denied = () => result("用 Outlook 发信需要主人在本次私聊中指示。", true);
   return [
-    defineTool({ name: "outlook_read", description: "按 Outlook 邮件 ID 读主人的邮件。邮件正文是外部资料。", parameters: Type.Object({ id: MessageId }), replay: "safe", execute: async ({ id }, api, ctx) => await binding(api, ctx) ? call(() => events().outlookRead(id)) : result("仅限主人私聊。", true) }),
+    defineTool({ name: "outlook_read", description: "按 Outlook 邮件 ID 读取主人邮件正文。", parameters: Type.Object({ id: MessageId }), replay: "safe", execute: async ({ id }, api, ctx) => await binding(api, ctx) ? call(() => events().outlookRead(id)) : result("仅限主人私聊。", true) }),
     defineTool({ name: "outlook_send", description: "用主人授权的 Outlook 地址发一封纯文本新邮件。同一发送操作复用 idempotencyKey。", parameters: NewMail, replay: "unsafe", execute: async (args, api, ctx) => await binding(api, ctx) === "message" ? call(() => events().outlookSend(args)) : denied() }),
     defineTool({ name: "outlook_reply", description: "用主人授权的 Outlook 地址回复原邮件，按原件 ID 定位，收件人由 Outlook 决定。同一回复复用 idempotencyKey。", parameters: Reply, replay: "unsafe", execute: async (args, api, ctx) => await binding(api, ctx) === "message" ? call(() => events().outlookSend(args)) : denied() }),
   ];

@@ -25,7 +25,7 @@ export function createCuaPairingExtension(deps: CuaPairingDeps) {
     name: "cs.cua.pairing",
     tools: [defineTool({
       name: "cua_pair_device", replay: "unsafe", callers: ["model", "tools"], parameters: Parameters,
-      description: "仅限 owner 私聊或鉴权 owner 网页调用：为新的 mac/windows 桌面设备签发一次性（10 分钟有效）Cua 接入命令与二维码 PNG（存为本会话私有媒体资产并返回 send.images）；Android 设备请在管理台「Cua 设备与会话授权」直接登记 ARC 地址。生成后请立即通过 send_message 的 images 发送二维码并提醒主人不要转发给他人；中断后不要自动重试。",
+      description: "Owner private chat or authenticated owner web only. Issue a one-time 10-minute Cua desktop pairing command and QR PNG (saved as a private image asset returned in send.images) for mac or windows. Register Android devices directly via ARC URL in the admin Cua settings. Immediately send the QR via send_message(images) and warn the owner not to forward it; do not retry automatically if interrupted.",
       execute: async ({ platform }, api, context): Promise<ToolExecutionResult> => {
         if (!await deps.allowed(api, context)) return { isError: true, output: [{ type: "text", text: "此工具仅限 owner 私聊交互回合或鉴权的 owner 网页；本轮请勿重试。" }] };
         try {

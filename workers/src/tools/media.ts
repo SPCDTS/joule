@@ -94,7 +94,7 @@ export function createMediaExtension(deps: MediaDeps) {
   }
   const recall = (imageOnly: boolean) => defineTool({
     name: imageOnly ? "qq_image" : "qq_attachment", replay: "safe",
-    description: imageOnly ? "Recall images by message_id in the current authorized chat. Returns image content directly; ordinal selects one attachment." : "Retrieve attachments from this chat. Writable sessions receive a private seven-day r2:// reference for r2_read or send_file. Set path to save under /scratch instead. Use ordinal to select a single attachment when specifying path. Read-only chats receive private asset references.",
+    description: imageOnly ? "按本会话 message_id 取回图片附件，直接返回图片内容；多图时用 ordinal 指定序号。" : "按本会话 message_id 取回聊天附件。有工作区权限时默认保存为 7 天私有 r2:// 引用（供 r2_read 或 send_file），传 path 可直接存到 /scratch（多附件须同时传 ordinal）；无工作区权限返回私有资产引用。",
     parameters: Type.Object({ ...recallFields, ...(imageOnly ? {} : { path: Type.Optional(Type.String({ minLength: 1, maxLength: 1024 })) }) }, { additionalProperties: false }),
     execute: (args, api, context) => boundary("media_recall", api, context, { messageId: args.message_id, ordinal: args.ordinal }, async trace => {
       const repository = await trace.run("repository", () => deps.repository(api, context)), writable = !imageOnly && await deps.canWriteWorkspace(api, context);
@@ -124,7 +124,7 @@ export function createMediaExtension(deps: MediaDeps) {
   return defineExtension({
     name: "cs.media",
     tools: [recall(true), recall(false), defineTool({
-      name: "send_file", replay: "unsafe", description: "Send a private r2:// object or a file under /scratch or /out from this sandbox through the current authorized reply route. The file must be at most 10MiB. Owner turns may specify sandboxId to send from an owned Cloudflare resource, including a subagent's assigned sandbox. Omit it for the current sandbox.",
+      name: "send_file", replay: "unsafe", description: "通过当前授权路由发送沙箱 /scratch、/out 文件或私有 r2:// 对象（单文件上限 10MiB）。主人回合可传 sandboxId 从已分配工作区（含子 agent 沙箱）发送；省略则用当前沙箱。",
       parameters: Type.Object({ path: Type.String({ minLength: 1, maxLength: 1024 }), name: Type.Optional(Type.String({ minLength: 1, maxLength: 255 })), sandboxId: Type.Optional(ResourceIdSchema),
         target: Type.Optional(Type.String({ pattern: "^qq:(group|private):[1-9][0-9]{0,19}$", description: "默认发送到当前回复通道（网页回合省略时只展示在网页）；需发往指定 QQ 会话时填 qq:group:ID 或 qq:private:ID。" })) }, { additionalProperties: false }),
       execute: (args, api, context) => boundary("media_send", api, context, {}, async trace => {

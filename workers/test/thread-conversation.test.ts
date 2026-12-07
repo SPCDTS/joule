@@ -8,6 +8,7 @@ import {
   connect,
   action,
   event,
+  extractTurnContextSection,
   input,
   reply,
   rows,
@@ -153,6 +154,44 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
     await t.submit(input(3, "触发回复保护", 10000001));
     expect(guardSeen.seen.parent.some(r => r.user.includes("系统提示：你刚才直接输出的文字用户看不到"))).toBe(true);
     expect((await rows<{ kind: string }>("owner", "SELECT kind FROM events WHERE kind='reply_guard'"))).toHaveLength(1);
+  });
+
+  it("places dynamic/optional sections after static sections, injects schedules into turn-context, and clears steps on final send_message", async () => {
+    const { socket, frames } = await connect(sockets);
+    await env.SCHEDULE.getByName("main").create({
+      name: "日报提醒", prompt: "汇总今日进展", conversation: "owner",
+      rule: { kind: "rrule", rrule: "FREQ=DAILY;BYHOUR=20;BYMINUTE=0;BYSECOND=0", dtstart: Date.now() },
+    }, "qq:10000001");
+    await thread("owner").writeProfile("owner", "主人长期档案", "none");
+    await thread("owner").saveMemory("owner", null, { kind: "fact", text: "常驻北京" });
+    await runInDurableObject(thread("owner"), (_i, s) => {
+      s.storage.sql.exec("UPDATE profile SET updated_at = updated_at - 60 WHERE ns='owner'");
+    });
+    await env.REGISTRY.getByName("main").skillPublish({ name: "demo-skill", description: "示例技能", body: "---\nname: demo-skill\ndescription: 示例技能\n---\n步骤" }, "absent");
+
+    const { seen } = twoModels([
+      { tool: "update_steps", args: { steps: [{ title: "整理进度", status: "in_progress" }, { title: "汇报结果", status: "pending" }] } },
+      { tool: "send_message", args: { text: "已完成并发送", final: true } },
+      { tool: "send_message", args: { text: "第二轮回复", final: true } },
+    ], []);
+
+    const t = thread("owner");
+    const firstRun = t.submit(input(1, "执行多步任务", 10000001));
+    reply(socket, (await action(frames, 0, "send_private_msg")).echo);
+    expect(await firstRun).toEqual({ status: "done" });
+
+    const sectionOrder = Object.keys(seen.parent[0]!.sections);
+    expect(sectionOrder).not.toContain("schedule");
+    expect(sectionOrder.indexOf("codemode")).toBeGreaterThan(-1);
+    expect(sectionOrder.indexOf("skills")).toBeGreaterThan(sectionOrder.indexOf("codemode"));
+    expect(sectionOrder.indexOf("memory")).toBeGreaterThan(sectionOrder.indexOf("codemode"));
+    expect(extractTurnContextSection(seen.parent[0]!.user, "schedules")).toContain("日报提醒");
+    expect(extractTurnContextSection(seen.parent[0]!.user, "recent-memory")).toContain("常驻北京");
+
+    const secondRun = t.submit(input(2, "新一轮话题", 10000001));
+    reply(socket, (await action(frames, 1, "send_private_msg")).echo);
+    expect(await secondRun).toEqual({ status: "done" });
+    expect(extractTurnContextSection(seen.parent.at(-1)!.user, "turn-steps")).toBe("");
   });
 
   it("dispatches ModelAlarm on first line of alarm() and drops legacy admin_projection triggers/tables", async () => {
