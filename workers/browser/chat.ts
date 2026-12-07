@@ -135,7 +135,7 @@ function renderTurnSteps(steps: readonly StepItem[], active: boolean): HTMLEleme
     el("ul", { className: "trace-steps-list" }, steps.map(s => { const p = s.status === "in_progress" && !active, cls = p ? "paused" : s.status, ic = s.status === "done" ? "✓" : s.status === "failed" ? "✕" : s.status === "skipped" ? "–" : p ? "‖" : s.status === "in_progress" ? "●" : ""; return el("li", { className: "trace-step is-" + cls }, [el("span", { className: "trace-step-icon", "aria-hidden": "true", text: ic }), el("span", { className: "trace-step-title", text: s.title })]); })),
   ]);
 }
-function renderChatMessages(messages: ChatMessage[]) {
+function renderChatMessages(messages: ChatMessage[], deferLocate = false) {
   const list = $("chat-messages"), nearBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 100, first = !list.querySelector(".chat-message");
   const expanded = new Set([...list.querySelectorAll<HTMLDetailsElement>("details[data-entry][open]")].map(n => n.dataset.entry)), focused = document.activeElement?.matches("#chat-messages details[data-entry] > summary") ? document.activeElement.parentElement?.dataset.entry : undefined;
   const turns = new Map<string, ChatMessage[]>(), blocks: ({ kind: "turn"; turnId: string } | { kind: "message"; msg: ChatMessage })[] = [];
@@ -146,12 +146,15 @@ function renderChatMessages(messages: ChatMessage[]) {
     const items = turns.get(b.turnId)!, prog = cs.progress.get(b.turnId), stepsEl = prog ? renderTurnSteps(prog.steps, prog.active) : null, body = el("div", { className: "chat-turn-body" }); let inserted = false;
     for (const m of items) { if (stepsEl && !inserted && m.role === "assistant") { body.append(stepsEl); inserted = true; } body.append(chatCard(m, m.status ? chatStatus[m.status] || m.status : "", dl, expanded.has(m.id))); }
     if (stepsEl && !inserted) body.append(stepsEl);
-    return el("section", { className: "chat-turn" + (prog?.active ? " is-active" : ""), "data-turn": b.turnId }, [el("header", { className: "chat-turn-head" }, [el("span", { className: "chat-turn-meta" }, [el("span", { className: "chat-turn-badge mono", text: "Turn #" + b.turnId.replace(/^turn:/, "").slice(0, 10) }), el("span", { className: "chat-turn-count", text: items.length + " 条消息" + (prog?.active ? " · 执行中" : "") })])]), body]);
+    return el("section", { className: "chat-turn" + (prog?.active ? " is-active" : ""), "data-turn": b.turnId }, [el("header", { className: "chat-turn-head" }, [
+      el("span", { className: "chat-turn-meta" }, [el("span", { className: "chat-turn-badge mono", text: "Turn #" + b.turnId.replace(/^turn:/, "").slice(0, 10) }), el("span", { className: "chat-turn-count", text: items.length + " 条消息" + (prog?.active ? " · 执行中" : "") })]),
+      el("button", { className: "request-link chat-turn-link", type: "button", text: "查看执行轨迹 →", onclick: () => runtimeHooks.openTurnTrace?.(cs.chat.thread, b.turnId) }),
+    ]), body]);
   });
   list.replaceChildren(...content);
   if (focused) list.querySelector<HTMLElement>("details[data-entry=" + CSS.escape(focused) + "] > summary")?.focus({ preventScroll: true });
   if (!messages.length) list.append(el("div", { className: "empty-state" }, [el("strong", { text: "从这里继续对话" }), "网页发言会进入当前会话，QQ 里的上下文仍然保留。"]));
-  if (cs.locateTurn) { const target = [...list.querySelectorAll<HTMLElement>("section[data-turn]")].find(n => n.dataset.turn === cs.locateTurn); if (target) target.scrollIntoView({ block: "nearest" }); else if (nearBottom || first) list.scrollTop = list.scrollHeight; cs.locateTurn = null; }
+  if (cs.locateTurn) { const target = [...list.querySelectorAll<HTMLElement>("section[data-turn]")].find(n => n.dataset.turn === cs.locateTurn); if (target) target.scrollIntoView({ block: "nearest" }); else if (nearBottom || first) list.scrollTop = list.scrollHeight; if (!deferLocate) cs.locateTurn = null; }
   else if (nearBottom || first) list.scrollTop = list.scrollHeight;
 }
 export async function loadChat() {
@@ -166,6 +169,7 @@ export async function loadChat() {
     const messages = [...cs.messages.values()].sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)).slice(-100);
     cs.messages = new Map(messages.map(m => [m.id, m])); cs.chatAfter = messages.at(-1)?.at ?? null;
     const tp = new URLSearchParams(); for (const t of new Set(messages.map(m => m.turnId))) if (t) tp.append("turn", t);
+    if (!cs.fingerprint) { $("chat-title").textContent = threadLabel(thread); renderChatMessages(messages, tp.size > 0); }
     const progress = tp.size ? await readApi(G.progress, "GET", "/admin/threads/" + encodeURIComponent(thread) + "/progress?" + tp).catch(() => null) : [];
     if (cs.chat.kind !== "thread" || thread !== cs.chat.thread || version !== cs.chatVersion || epoch !== cs.epoch) return;
     cs.progress = new Map((progress ?? []).map(row => [row.turnId, row]));

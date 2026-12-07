@@ -120,14 +120,31 @@ test("chat 与 chat-navigation 渲染对话、步骤进度、子会话历史及�
     if (String(path).startsWith("/admin/subagents/")) {
       return Response.json({ entries: [{ id: 1, kind: "pi.user", reset: false, messages: [{ role: "user", text: "核查上下文" }, { role: "assistant", text: "已确认正常" }] }], status: "done", summary: "排查日志", syncedAt: Date.now() });
     }
+    if (String(path) === "/admin/tools/tool-nest") {
+      return Response.json({ id: "tool-nest", name: "web_search", status: "error", startedAt: 1700000000200, endedAt: 1700000000400, arguments: { text: JSON.stringify({ q: "test" }), chars: 12, truncated: false }, result: { text: "timeout", chars: 7, truncated: false }, detailAvailable: true });
+    }
+    if (String(path) === "/admin/threads/owner/trace?turn=turn%3A1") {
+      const subId = "22222222-2222-4222-8222-222222222222";
+      return Response.json({
+        thread: "owner", turnId: "turn:1", started: 1700000000000, last: 1700000001200, requests: 2, tools: 2, children: 1, failures: 1, running: 0,
+        input: 120, output: 30, cached: 60, cacheInput: 120, cost: 0.004, truncated: false,
+        observations: [
+          { id: "req-locate", kind: "model", actor: "thread", turn: "turn:1", inputId: "web:1", label: "faux/test", status: "done", started: 1700000000000, ended: 1700000000500, input: 100, output: 20, cached: 60, written: 0, reasoning: 0, cost: 0.003, firstEvent: 50, firstToken: 60, alarmWait: 5, callId: "", calls: ["c1"], parentCall: "", dispatch: "" },
+          { id: "tool-outer", kind: "tool", actor: "thread", turn: "turn:1", inputId: "web:1", label: "codemode", status: "done", started: 1700000000100, ended: 1700000000450, input: null, output: null, cached: null, written: null, reasoning: null, cost: null, firstEvent: null, firstToken: null, alarmWait: null, callId: "c1", calls: [], parentCall: "", dispatch: "" },
+          { id: "tool-nest", kind: "tool", actor: "thread", turn: "turn:1", inputId: "web:1", label: "web_search", status: "error", started: 1700000000200, ended: 1700000000400, input: null, output: null, cached: null, written: null, reasoning: null, cost: null, firstEvent: null, firstToken: null, alarmWait: null, callId: "c2", calls: [], parentCall: "c1", dispatch: "" },
+          { id: "req-child", kind: "model", actor: subId, turn: "turn:sub", inputId: "task", label: "faux/sub", status: "done", started: 1700000000600, ended: 1700000001000, input: 20, output: 10, cached: 0, written: 0, reasoning: 0, cost: 0.001, firstEvent: 40, firstToken: 40, alarmWait: 0, callId: "", calls: [], parentCall: "", dispatch: "tool-outer" },
+          { id: "turn-end", kind: "turn", actor: "thread", turn: "turn:1", inputId: "web:1", label: "web", status: "done", started: 1699999999990, ended: 1700000001200, input: null, output: null, cached: null, written: null, reasoning: null, cost: null, firstEvent: null, firstToken: null, alarmWait: null, callId: "", calls: [], parentCall: "", dispatch: "", timing: { queue: 10, firstVisible: 900, delivery: 0 } },
+        ],
+      });
+    }
     if (String(path) === "/admin/requests/req-locate") {
       return Response.json({ request: { id: "req-locate", thread: "owner", actor: "thread", purpose: "conversation", startedAt: Date.now(), endedAt: Date.now(), provider: "faux", model: "test", status: "done", inputTokens: 1, outputTokens: 1, cacheRead: 0, cacheWrite: 0, reasoningTokens: 0, durationMs: 1, contextWindow: 8192, binding: { turnId: "turn:1", inputId: "web:1", generation: 0 } }, detailAvailable: false });
     }
     throw new Error("unexpected " + path);
   };
 
-  const { runtimeHooks, state, cs, chat, nav, usage } = await bundleModule({
-    contents: 'export { runtimeHooks, state, cs } from "./browser/state"; export * as chat from "./browser/chat"; export * as nav from "./browser/chat-navigation"; export * as usage from "./browser/usage";',
+  const { runtimeHooks, state, cs, chat, nav, usage, turnTrace } = await bundleModule({
+    contents: 'export { runtimeHooks, state, cs } from "./browser/state"; export * as chat from "./browser/chat"; export * as nav from "./browser/chat-navigation"; export * as usage from "./browser/usage"; export * as turnTrace from "./browser/turn-trace";',
   });
   state.overview = { threads: [{ key: "owner", name: "主人会话", kind: "owner", stats: {} }, { key: "group:test", name: "测试群", kind: "group", stats: {} }], commit: "abc", bridge: { connected: true, selfId: "1", ignored: 0 }, model: { provider: "faux", id: "test" }, sendRules: [], schedule: { active: 0, paused: 0 }, events: { held: 0 }, mcp: [], configured: {} };
   cs.view = "chat";
@@ -138,6 +155,7 @@ test("chat 与 chat-navigation 渲染对话、步骤进度、子会话历史及�
     if (view === "usage") void usage.loadUsage();
     else if (view === "chat") void chat.loadChat();
   };
+  turnTrace.initTurnTrace();
   usage.initUsage();
   chat.initChat();
   nav.renderChatNavigation();
@@ -150,6 +168,24 @@ test("chat 与 chat-navigation 渲染对话、步骤进度、子会话历史及�
   assert.match(msgs.textContent, /第一条/);
   assert.match(msgs.innerHTML, /chat-media-label/);
   assert.match(msgs.textContent, /PR #1/);
+
+  // Turn header "查看执行轨迹 →" opens Langfuse waterfall trace dialog, renders tree/tool payload & issues filter
+  const turnBtn = msgs.querySelector('.chat-turn[data-turn="turn:1"] .chat-turn-link');
+  assert.ok(turnBtn);
+  await click(turnBtn);
+  await settle();
+  const traceDialog = document.getElementById("turn-trace-dialog");
+  assert.equal(traceDialog.open, true);
+  assert.match(document.getElementById("trace-tree").textContent, /子 agent · 22222222/);
+  assert.match(document.getElementById("trace-inspect").textContent, /timeout/);
+  await click(document.querySelector('#trace-tree .execution-node.model'));
+  await settle();
+  assert.match(document.getElementById("trace-inspect").textContent, /100 \/ 20/);
+  await click(document.getElementById("trace-issues-only"));
+  await settle();
+  assert.equal(document.querySelectorAll("#trace-tree .execution-node.tool").length, 2); // outer codemode ancestor + failing web_search
+  await click(document.getElementById("trace-close"));
+  assert.equal(traceDialog.open, false);
 
   await click(document.querySelector('ui-tree-item[value="group:test"] ui-tree-item-indicator'));
   assert.match(document.getElementById("chat-thread-list").textContent, /排查日志/);

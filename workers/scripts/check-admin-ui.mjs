@@ -26,7 +26,7 @@ const server = createServer((req, res) => {
 });
 
 const eventMessages = () => [
-  { id: "m-demo-42", role: "user", source: "gmail", name: "", at: Date.UTC(2026, 11, 1, 2, 30), status: null, turnId: null, assets: [],
+  { id: "m-demo-42", role: "user", source: "gmail", name: "", at: Date.UTC(2026, 11, 1, 2, 30), status: null, turnId: "turn:demo", assets: [],
     text: "[外部事件] gmail · 新邮件 1 件 · 12-01 10:30（北京时间）\n1. ref=m-demo-42 · 设计组 · 主题：管理台键盘验收记录 · 12-01 10:30\n   桌面与手机的会话切换已完成验收。" },
   { id: "https://github.com/example/project/pull/42", role: "user", source: "github", name: "", at: Date.UTC(2026, 11, 1, 2, 31), status: null, turnId: null, assets: [],
     text: "[外部事件] github · 事件 1 件 · 12-01 10:31（北京时间）\n1. ref=https://github.com/example/project/pull/42 · reviewer · 主题：example/project: 适配管理台会话导航 · 12-01 10:31\n   opened" },
@@ -61,6 +61,16 @@ function fixtures(messages) {
     if (path === "/admin/events") return Response.json({ events: [] });
     if (path === "/admin/event-sources") return Response.json({ sources: [], watch: { topic: false }, runs: [], github: { connections: { configured: false, slug: "demo", identities: [], installations: [] }, configured: false, revision: "r1", count: 0, capacity: 0, pendingCapacity: 0, value: { repositoryIds: [], selections: [], paused: false, settings: { intervalS: 60, mergeWindowS: 30, budgetPerHour: 10, filters: { requireLabels: [], excludeLabels: [], excludeSenders: [] } } }, receipts: [] } });
     if (path.endsWith("/chat")) return Response.json({ messages, revision: 1, delta: false, active: 0 });
+    if (path === "/admin/threads/owner/progress") return Response.json([]);
+    if (path === "/admin/threads/owner/trace") return Response.json({
+      thread: "owner", turnId: u.searchParams.get("turn") || "turn:demo", started: 1700000000000, last: 1700000000800,
+      requests: 1, tools: 1, children: 0, failures: 0, running: 0, input: 100, output: 20, cached: 50, cacheInput: 100, cost: 0.002, truncated: false,
+      observations: [
+        { id: "req-done", kind: "model", actor: "thread", turn: "turn:demo", inputId: "web:demo", label: "demo/demo-model", status: "done", started: 1700000000000, ended: 1700000000600, input: 100, output: 20, cached: 50, written: 0, reasoning: 0, cost: 0.002, firstEvent: 80, firstToken: 90, alarmWait: 0, callId: "", calls: ["call-1"], parentCall: "", dispatch: "" },
+        { id: "tool-demo", kind: "tool", actor: "thread", turn: "turn:demo", inputId: "web:demo", label: "web_search", status: "done", started: 1700000000100, ended: 1700000000500, input: null, output: null, cached: null, written: null, reasoning: null, cost: null, firstEvent: null, firstToken: null, alarmWait: null, callId: "call-1", calls: [], parentCall: "", dispatch: "" },
+      ],
+    });
+    if (path === "/admin/tools/tool-demo") return Response.json({ id: "tool-demo", name: "web_search", status: "done", startedAt: 1700000000100, endedAt: 1700000000500, arguments: { text: "{\"q\":\"demo\"}", chars: 12, truncated: false }, result: { text: "ok", chars: 2, truncated: false }, detailAvailable: true });
     if (path === "/admin/threads/owner/subagents") return Response.json([{ id: "sample-child", summary: "检查样例", task: "查看测试结果", status: "running", createdAt: 1, lastActiveAt: Date.now() }]);
     if (path.endsWith("/subagents") || path === "/admin/schedules") return Response.json([]);
     if (path === "/admin/subagents/sample-child/history") return Response.json({ summary: "检查样例", status: "running", syncedAt: 2, entries: [] });
@@ -153,6 +163,10 @@ async function test({ call, evaluate, errors }) {
   assert.ok(nav); await perform(nav.ref, "press");
   assert.ok(await locate("#view-chat")); assert.ok(await locate("article .mail-item"));
   assert.ok(await locate('article a[href="https://github.com/example/project/pull/42"]'));
+  await point(".chat-turn-link"); await waitVisibility("#turn-trace-dialog[open]", true);
+  assert.ok(await locate("#trace-tree .execution-node.model"));
+  await point("#trace-tree .execution-node.tool"); await waitVisibility("#trace-inspect .tool-pair", true);
+  await point("#trace-close"); await waitVisibility("#turn-trace-dialog[open]", false);
   await screenshot("desktop-chat");
   const owner = 'ui-tree-item[value="owner"]', childValue = "subagent:owner/sample-child", child = `ui-tree-item[value="${childValue}"]`, group = 'ui-tree-item[value="group:demo"]';
   const chatTitle = () => evaluate(() => document.getElementById("chat-title").textContent);

@@ -190,6 +190,22 @@ describe("admin routes, session, settings, alerts and web chat", () => {
     await expect.poll(async () => (await adminJson<{ messages: { text: string }[] }>("GET", "/admin/threads/owner/chat")).messages.some(m => m.text === "步进完成")).toBe(true);
     expect((await adminJson<{ entries: unknown[] }>("GET", "/admin/threads/owner/history")).entries.length).toBeGreaterThan(0);
 
+    // Verify delta chat query + ensure EXPLAIN QUERY PLAN hits chat indexes (no full table SCAN on pi_entries/pi_submissions/events/messages)
+    const fullChat = await adminJson<{ messages: { id: string; at: number }[]; revision: number }>("GET", "/admin/threads/owner/chat");
+    const lastAt = fullChat.messages.at(-1)!.at, pendingWeb = `web:${reqId}`;
+    const deltaChat = await adminJson<{ messages: { id: string }[]; delta: boolean }>("GET", `/admin/threads/owner/chat?after=${lastAt}&revision=${fullChat.revision}&pending=${encodeURIComponent(pendingWeb)}`);
+    expect(deltaChat.delta).toBe(true);
+    expect(deltaChat.messages.some(m => m.id === pendingWeb)).toBe(true);
+    await runInDurableObject(owner, (_i, s) => {
+      const plan = (q: string, ...args: unknown[]) => s.storage.sql.exec<{ detail: string }>(`EXPLAIN QUERY PLAN ${q}`, ...args).toArray().map(r => r.detail).join(" | ");
+      expect(plan("SELECT id FROM messages ORDER BY time DESC, id DESC LIMIT 100")).toContain("messages_time");
+      expect(plan("SELECT rowid FROM events WHERE kind='agent_send' ORDER BY at DESC, rowid DESC LIMIT 100")).toContain("events_kind_at");
+      expect(plan("SELECT message_id FROM inbound WHERE reply_channel='web' AND kind='message' ORDER BY received_at DESC, message_id DESC LIMIT 100")).toContain("inbound_web_recent");
+      expect(plan("SELECT id FROM pi_entries e WHERE e.conversation_id=2 AND json_extract(e.record,'$.kind')='pi.user' ORDER BY json_extract(e.record,'$.model[0].timestamp') DESC, e.id DESC LIMIT 100")).toContain("chat_pi_entry_kind_time");
+      expect(plan("SELECT 1 FROM pi_submissions s WHERE s.conversation_id=2 AND json_extract(s.record,'$.type')='input' AND json_extract(s.record,'$.entry')=1")).toContain("chat_pi_sub_entry");
+      expect(plan("SELECT 1 FROM pi_submissions s WHERE s.conversation_id=2 AND json_extract(s.record,'$.type')='input' AND json_extract(s.record,'$.answer')=1")).toContain("chat_pi_sub_answer");
+    });
+
     await runInDurableObject(owner, (_i, s) => {
       s.storage.sql.exec("INSERT INTO events(at, kind, detail) VALUES (?, 'mcp_call', ?)", Date.now(), JSON.stringify({ server: "notion", tool: "a", result: "ok" }));
     });

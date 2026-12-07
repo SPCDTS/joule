@@ -11,6 +11,7 @@ const lazy = <T>(load: () => Promise<T>, init?: (m: T) => void) => {
 };
 
 const ensureUsage = lazy(() => import("./usage"), m => m.initUsage());
+const ensureTurnTrace = lazy(() => import("./turn-trace"), m => m.initTurnTrace());
 const ensureChat = lazy(() => Promise.all([import("./chat"), import("./chat-navigation")]), ([c]) => c.initChat());
 const ensureModels = lazy(() => import("./models"), m => m.initModels());
 const ensureCua = lazy(() => import("./cua"), m => m.initCuaGrants());
@@ -136,7 +137,7 @@ export function showLogin(message: string) {
   state.health = null; clearInterval(state.healthTimer); state.healthTimer = undefined; clearTimeout(state.noticeTimer);
   listPages.clear(); clearTimeout(cs.timer); cs.epoch++; cs.requestVersion++; cs.chatVersion++; cs.detailVersion++;
   runtimeHooks.resetMemory?.(); runtimeHooks.clearRequestDetail?.(); runtimeHooks.resetUsageFilter?.(); runtimeHooks.resetChatTrace?.();
-  for (const id of ["schedule-dialog", "ops-detail", "request-detail", "shortcuts-dialog", "session-history"]) (document.getElementById(id) as HTMLDialogElement | null)?.close();
+  for (const id of ["schedule-dialog", "ops-detail", "request-detail", "turn-trace-dialog", "shortcuts-dialog", "session-history"]) (document.getElementById(id) as HTMLDialogElement | null)?.close();
   $("app").hidden = true; $("login").hidden = false; $("login-message").textContent = message;
   inp("cua-setup-token").value = ""; $("cua-grant-devices").replaceChildren();
   document.dispatchEvent(new Event("joule-logout"));
@@ -161,7 +162,11 @@ export function refresh() {
   ]).then(() => { $("refreshed").textContent = "刷新于 " + time(Date.now()); }).catch(fail);
 }
 
-Object.assign(runtimeHooks, { showLogin, refresh, consoleView, selectManagementSubtab, renderConsoleThreads, openUsage: (criteria: Parameters<NonNullable<typeof runtimeHooks.openUsage>>[0]) => { void ensureUsage().then(u => u.openUsage(criteria)).catch(fail); } });
+Object.assign(runtimeHooks, {
+  showLogin, refresh, consoleView, selectManagementSubtab, renderConsoleThreads,
+  openUsage: (criteria: Parameters<NonNullable<typeof runtimeHooks.openUsage>>[0]) => { void ensureUsage().then(u => u.openUsage(criteria)).catch(fail); },
+  openTurnTrace: (thread: string, turnId: string, focusId?: string) => { void ensureTurnTrace().then(m => m.openTurnTrace(thread, turnId, focusId)).catch(fail); },
+});
 
 // === 初始化与路由启动 ===
 for (const page of $("view-manage").querySelectorAll<HTMLElement>("[data-management]")) {
