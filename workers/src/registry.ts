@@ -19,6 +19,7 @@ import { CODEX_PROVIDER, accountCodexCatalog, fetchCatalog, refreshNeedsReauth, 
 import { CHATGPT_SCHEMA, ChatGPTAccounts, type ChatGPTView } from "./models/providers/codex/accounts";
 import { ownerIds } from "./policy";
 import { defaultOpsSettings, defaultSettings, effectiveSettings, opsSettingsRevision, OpsSettingsSchema, ModelSelectionSchema, settingsRevision, type ModelSelection, type OpsSettings, type OpsSettingsSnapshot, type Settings, type SettingsSnapshot } from "./settings";
+import { notifyAdmin } from "./requests/live-hub";
 import { TokenVault, randomSecret } from "./shared/crypto";
 import { createDiagRecord } from "./shared/diagnostics";
 import { sha256Bytes, sha256Hex } from "./shared/hash";
@@ -50,7 +51,7 @@ export class RegistryDO extends DurableObject<Env> {
       const status = "status" in failure ? failure.status : undefined, oauthCode = "oauthCode" in failure ? failure.oauthCode : undefined, requestId = "requestId" in failure ? failure.requestId : undefined;
       const { record, dropped } = createDiagRecord({ event: "model_oauth_refresh_failed", subsystem: "model", code: oauthCode ?? failure.kind, ...(status !== undefined ? { status } : {}), detail: { provider, ...(oauthCode ? { oauthCode } : {}), ...(requestId ? { requestId } : {}) } });
       if (!dropped) this.ctx.waitUntil(this.env.REQUESTS.getByName("main").recordDiag(record).catch(() => {}));
-      if (refreshNeedsReauth(failure) || status === 401 || status === 403) { this.alertStore.record({ kind: "model_auth", scope: provider, origin: "qq", episode: `${expectedUpdatedAt ?? 0}:${oauthCode ?? failure.kind}`, message: `${provider} 模型凭据刷新失败，请在管理面板检查模型登录与凭据。` }); this.ctx.waitUntil(this.opsTick().catch(() => {})); }
+      if (refreshNeedsReauth(failure) || status === 401 || status === 403) { this.alertStore.record({ kind: "model_auth", scope: provider, origin: "qq", episode: `${expectedUpdatedAt ?? 0}:${oauthCode ?? failure.kind}`, message: `${provider} 模型凭据刷新失败，请在管理面板检查模型登录与凭据。` }); this.notifyAlertChange(); this.ctx.waitUntil(this.opsTick().catch(() => {})); }
     },
     provider => { this.resolveAlert("model_auth", provider, "qq"); this.resolveAlert("model_auth", provider, "web"); },
   );
@@ -248,15 +249,17 @@ export class RegistryDO extends DurableObject<Env> {
     this.ctx.storage.sql.exec("INSERT INTO settings(key,value,revision,updated_at) VALUES ('ops',?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,revision=excluded.revision,updated_at=excluded.updated_at", JSON.stringify(value), opsSettingsRevision(value), Date.now());
     return { ok: true, current: this.opsSettings() };
   }
+  private notifyAlertChange(): void { notifyAdmin(this.env, this.ctx, { topics: ["alert", "health"] }); }
   alerts(limit = 100, before?: Parameters<AlertStore["list"]>[1]) { return this.alertStore.list(limit, before); }
   activeAlerts(limit = 50) { return this.alertStore.active(limit); }
   activeAlertCount() { return this.alertStore.activeCount(); }
   unackedAlertCount() { return this.alertStore.unackedCount(); }
-  ackAlert(id: string) { return this.alertStore.ack(id); }
-  resolveAlertById(id: string) { return this.alertStore.resolveById(id); }
-  recordAlert(input: AlertInput) { return this.alertStore.record(input); }
+  ackAlert(id: string) { const res = this.alertStore.ack(id); if (res) this.notifyAlertChange(); return res; }
+  resolveAlertById(id: string) { const res = this.alertStore.resolveById(id); if (res) this.notifyAlertChange(); return res; }
+  recordAlert(input: AlertInput) { const res = this.alertStore.record(input); this.notifyAlertChange(); return res; }
   resolveAlert(kind: AlertInput["kind"], scope: string, origin: AlertInput["origin"], options?: { notifyRecovery?: boolean; episode?: string; summary?: string }) {
     this.alertStore.close(kind, scope, origin);
+    this.notifyAlertChange();
     if (options?.notifyRecovery && options.summary) { this.alertStore.recordRecoveryNotice({ kind, scope, origin, episode: options.episode ?? `recovered:${Date.now()}`, message: options.summary }); this.ctx.waitUntil(this.opsTick().catch(() => {})); }
   }
   recordTurn(input: TurnReport): void { this.alertStore.recordTurn(input); }

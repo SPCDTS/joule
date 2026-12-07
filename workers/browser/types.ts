@@ -112,6 +112,9 @@ export interface McpApproval { id: string; scope: string; status: string; server
 export interface SkillRuntimeOverview { skills: { skill: string; description: string; enabled: boolean; deps: string | null; grants: { group: string; revision: string; updatedAt: number }[]; state: { error: "unavailable" } | { skill: string; updatedAt: number; totalBytes: number; fileCount: number; files: { path: string; bytes: number }[] } }[]; groups: { key: string; name?: string }[] }
 export interface CuaDevice { id: string; name: string; os: string; status: string; defaultName?: string; alias?: string; scopes: string[]; missing?: boolean; arc?: { url: string; auth: "token" | "oauth"; scope?: string; enabled: boolean; revision: string; credentialSet: boolean; ready: boolean; oauthStatus?: string } }
 export interface CuaDirectory { setup?: "new" | "pending" | "managed"; bridgeUrl?: string; configured: boolean; online: boolean; enabled: boolean; available: boolean; error?: string; tools?: string[]; revision: string; devices: CuaDevice[]; grants: { scope: string; spaces: string[]; capabilities?: Record<string, string[]> }[]; threads: { key: string; name?: string }[] }
+export type AdminLiveTopic = "chat" | "subagents" | "usage" | "health" | "alert";
+export interface AdminLiveNotice { type: "invalidate"; topics: AdminLiveTopic[]; thread?: string; actor?: string; at: number }
+export interface AdminLiveTicket { ticket: string; expiresAt: number }
 
 export const ENV_TOOLS = new Set(["env_list", "env_status", "env_submit", "env_job_get", "env_job_cancel", "env_close"]);
 export const isEnvironmentTool = (name: string) => ENV_TOOLS.has(name);
@@ -176,5 +179,7 @@ export const G = {
   cfChanges: (v: unknown): v is { id: string; domain: string; account: string; status: string; change: Record<string, unknown> }[] => isArr(v),
   ghStart: asRec<{ url: string; installationUrl?: string }>(r => isStr(r.url) && optStr(r.installationUrl)),
   ghResult: asRec<{ state: string; code: string }>(r => isStr(r.state) && r.state.length <= 100 && isStr(r.code) && r.code.length <= 512),
+  liveTicket: asRec<AdminLiveTicket>(r => isStr(r.ticket) && isNum(r.expiresAt)),
+  liveNotice: asRec<AdminLiveNotice>(r => r.type === "invalidate" && isArr(r.topics) && r.topics.length > 0 && r.topics.every(t => t === "chat" || t === "subagents" || t === "usage" || t === "health" || t === "alert") && (r.thread === undefined || isStr(r.thread)) && (r.actor === undefined || isStr(r.actor)) && isNum(r.at)),
   anyRec: asRec<Record<string, unknown>>(() => true),
 };

@@ -1,6 +1,7 @@
 import { ADMIN_PAGE_SIZE } from "../src/shared/pagination";
 import { readApi, readToken } from "./api";
 import { $, btn, dlg, el, input, sel, svgEl } from "./dom";
+import { isLiveConnected } from "./live";
 import { cs, runtimeHooks } from "./state";
 import { G, type MessagePart, type RequestDetail, type RequestRecord, type TextPart, type ToolDetail, type Usage } from "./types";
 import { bjTime, compact, duration, fail, nf, purposes, requestPill, statuses, threadLabel, time } from "./utils";
@@ -65,7 +66,7 @@ export function choices(id: string, values: (string | { key: string; name?: stri
 }
 export function scheduleUsagePoll() {
   clearTimeout(cs.timer); cs.timer = undefined;
-  if (!document.hidden && readToken() && cs.view === "usage" && cs.requestActive) cs.timer = setTimeout(() => { cs.until = Date.now(); void loadUsage().catch(fail); }, 5000);
+  if (!document.hidden && readToken() && cs.view === "usage" && cs.requestActive) cs.timer = setTimeout(() => { cs.until = Date.now(); void loadUsage().catch(fail); }, isLiveConnected() ? 15_000 : 5_000);
 }
 function usageParams() {
   const p = new URLSearchParams({ since: String(cs.until - Number(sel("req-range").value) * 3600000), until: String(cs.until) });
@@ -213,6 +214,7 @@ export async function loadUsage() {
 }
 
 export const refreshUsage = () => { reqCursor = undefined; reqHistory = []; cs.until = Date.now(); void loadUsage().catch(fail); };
+export const refreshUsageLive = () => { if (cs.view === "usage" && reqCursor === undefined) { cs.until = Date.now(); void loadUsage().catch(fail); } };
 
 export function openUsage(criteria: { thread?: string; actor?: string; purpose?: string; range?: string; label?: string }) {
   const threadSel = sel("req-thread");
@@ -249,4 +251,4 @@ export function initUsage() {
   window.addEventListener("resize", () => { clearTimeout(cs.resizeTimer); cs.resizeTimer = setTimeout(() => { if (cs.chart && cs.view === "usage") drawTokens(cs.chart.u, cs.chart.since, cs.chart.until); }, 100); });
 }
 
-Object.assign(runtimeHooks, { loadUsage, refreshUsage, scheduleUsagePoll, openRequest, openUsage, resetUsageFilter, clearRequestDetail: () => { detailCache.clear(); } });
+Object.assign(runtimeHooks, { loadUsage, refreshUsage, refreshUsageLive, scheduleUsagePoll, openRequest, openUsage, resetUsageFilter, clearRequestDetail: () => { detailCache.clear(); } });

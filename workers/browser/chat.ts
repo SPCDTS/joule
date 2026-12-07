@@ -1,6 +1,7 @@
 import { adminDownload, api, ApiError, readApi, readToken } from "./api";
 import { expandChatThread, refreshChatChildren, resetChatNavigation, subagentCreatedAt } from "./chat-navigation";
 import { $, area, btn, dlg, el, frm } from "./dom";
+import { isLiveConnected } from "./live";
 import { cs, runtimeHooks } from "./state";
 import { G, type Asset, type ChatMessage, type ChatTarget, type StepItem, type SubagentConversation } from "./types";
 import { bjTime, bytes, fail, notice, pill, statuses, threadLabel, time } from "./utils";
@@ -90,8 +91,16 @@ function chatCard(m: ChatMessage, status: string, download: (asset: Asset) => vo
 
 const chatStatus: Record<string, string> = { ...statuses, accepted: "对端已入箱（非已读）", duplicate: "对端已入箱（重复投递）", unconfirmed: "未确认入箱", waiting: "等待进入模型" };
 const subEntries = new Map<number, SubagentConversation["entries"][number]>(), subLifecycle: Record<string, string> = { running: "执行中", done: "已完成", failed: "失败", cancelled: "已取消" };
-let subNext: string | undefined;
-export const resetSubagentChat = () => { subEntries.clear(); subNext = undefined; };
+let subNext: string | undefined, lastChatSyncedAt: number | undefined, lastSubState: { status: string; syncedAt?: number } | null = null;
+export const resetSubagentChat = () => { subEntries.clear(); subNext = undefined; lastSubState = null; };
+export function syncChatStateBanner() {
+  if (cs.chat.kind === "subagent") {
+    if (!lastSubState) return;
+    $("chat-state").textContent = (subLifecycle[lastSubState.status] || lastSubState.status) + (isLiveConnected() ? " · 实时推送已连接" : cs.chatActive ? "，正在自动更新…" : "") + (lastSubState.syncedAt ? " · 同步于 " + time(lastSubState.syncedAt) : "");
+    return;
+  }
+  $("chat-state").textContent = (cs.pending ? "上次发送结果未确认，重试沿用原编号。" : cs.chatActive ? (isLiveConnected() ? "本轮执行中 · 实时推送已连接" : "本轮执行中，正在增量更新…") : (isLiveConnected() ? "回复仅显示网页 · 实时推送已连接" : "回复仅显示网页。空闲时停止自动刷新，点击刷新查看新消息。")) + (lastChatSyncedAt ? " · 同步于 " + time(lastChatSyncedAt) : "");
+}
 
 export async function loadSubagentChat(older = false) {
   const target = cs.chat; if (target.kind !== "subagent" || cs.chatLoading || (older && !subNext)) return;
@@ -103,8 +112,8 @@ export async function loadSubagentChat(older = false) {
     const loaded = [...first.entries]; let page = first;
     while (!older && newest && page.next && page.entries.length && page.entries.every(e => e.id > newest)) { page = await get(page.next); if (!valid()) return; loaded.push(...page.entries); }
     if (older || !newest) subNext = first.next; for (const entry of loaded) subEntries.set(entry.id, entry);
-    target.summary = first.summary; cs.chatActive = first.status === "running"; renderChatHeader(); refreshChatChildren();
-    $("chat-state").textContent = (subLifecycle[first.status] || first.status) + (cs.chatActive ? "，正在自动更新…" : "") + (first.syncedAt ? " · 同步于 " + time(first.syncedAt) : "");
+    target.summary = first.summary; cs.chatActive = first.status === "running"; lastSubState = { status: first.status, syncedAt: first.syncedAt }; renderChatHeader(); refreshChatChildren();
+    syncChatStateBanner();
     btn("chat-older").disabled = !subNext;
     const sorted = [...subEntries.values()].sort((a, b) => a.id - b.id), fp = JSON.stringify(sorted);
     if (fp !== cs.fingerprint) {
@@ -125,7 +134,13 @@ export async function loadSubagentChat(older = false) {
   } catch (error) { if (!valid()) return; cs.chatActive = false; $("chat-state").textContent = "子会话读取失败，请点击刷新重试。"; btn("chat-older").disabled = !subNext; fail(error); }
   finally { if (valid()) { cs.chatLoading = false; if (cs.chatPendingReload) { cs.chatPendingReload = false; void loadSubagentChat().catch(fail); } else scheduleChatPoll(); } }
 }
-export function scheduleChatPoll() { clearTimeout(cs.timer); cs.timer = undefined; if (!document.hidden && readToken() && cs.view === "chat" && cs.chatActive) cs.timer = setTimeout(() => void loadChat().catch(fail), 2500); }
+export function scheduleChatPoll() { clearTimeout(cs.timer); cs.timer = undefined; if (!document.hidden && readToken() && cs.view === "chat" && cs.chatActive) cs.timer = setTimeout(() => void loadChat().catch(fail), isLiveConnected() ? 15_000 : 2_500); }
+export function requestChatReload() {
+  if (cs.view !== "chat" || !readToken() || document.hidden) return;
+  if (cs.chatLoading) { cs.chatPendingReload = true; return; }
+  clearTimeout(cs.timer); cs.timer = undefined;
+  void loadChat().catch(fail);
+}
 
 function renderTurnSteps(steps: readonly StepItem[], active: boolean): HTMLElement | null {
   if (!steps.length) return null;
@@ -175,13 +190,14 @@ export async function loadChat() {
     cs.progress = new Map((progress ?? []).map(row => [row.turnId, row]));
     if (cs.awaitingInput && cs.messages.has(cs.awaitingInput) && cs.messages.get(cs.awaitingInput)?.status !== "queued") cs.awaitingInput = null;
     cs.chatActive = !!cs.awaitingInput || !!d.active || [...cs.progress.values()].some(r => r.active);
+    lastChatSyncedAt = d.syncedAt;
     $("chat-title").textContent = threadLabel(thread); $("chat-stop").hidden = !cs.chatActive;
-    $("chat-state").textContent = (cs.pending ? "上次发送结果未确认，重试沿用原编号。" : cs.chatActive ? "本轮执行中，正在增量更新…" : "回复仅显示网页。空闲时停止自动刷新，点击刷新查看新消息。") + (d.syncedAt ? " · 同步于 " + time(d.syncedAt) : "");
+    syncChatStateBanner();
     const fp = JSON.stringify([messages, progress]);
     if (fp !== cs.fingerprint) { if (cs.fingerprint) refreshChatChildren(); cs.fingerprint = fp; renderChatMessages(messages); }
-  } finally { if (version === cs.chatVersion) { cs.chatLoading = false; if (cs.chatPendingReload) { cs.chatPendingReload = false; void loadChat().catch(fail); } else if (!cs.timer) scheduleChatPoll(); } }
+  } finally { if (version === cs.chatVersion) { cs.chatLoading = false; if (cs.chatPendingReload) { cs.chatPendingReload = false; void loadChat().catch(fail); } else scheduleChatPoll(); } }
 }
-export function resetChatTrace() { resetSubagentChat(); cs.fingerprint = ""; cs.messages.clear(); cs.progress.clear(); cs.chatAfter = null; cs.chatRevision = undefined; cs.chatActive = false; cs.chatLoading = false; cs.chatPendingReload = false; cs.awaitingInput = null; cs.locateTurn = null; }
+export function resetChatTrace() { resetSubagentChat(); lastChatSyncedAt = undefined; cs.fingerprint = ""; cs.messages.clear(); cs.progress.clear(); cs.chatAfter = null; cs.chatRevision = undefined; cs.chatActive = false; cs.chatLoading = false; cs.chatPendingReload = false; cs.awaitingInput = null; cs.locateTurn = null; }
 
 const sh = { thread: "owner", next: undefined as string | undefined, version: 0 };
 export function openHistory(thread: string) { sh.thread = thread; sh.next = undefined; $("session-history-title").textContent = "会话历史与归档"; $("session-history-scope").textContent = thread; dlg("session-history").showModal(); void sessionHistory(false); }
@@ -295,4 +311,4 @@ export function initChat() {
   document.addEventListener("joule-open-thread", e => { if (e instanceof CustomEvent && typeof e.detail === "string" && e.detail) { chooseChat(e.detail); runtimeHooks.consoleView?.("chat"); } });
 }
 export function resetChatAll() { resetChatNavigation(); chatDrafts.clear(); resetChatTrace(); dlg("session-history").close(); sh.version++; $("chat-messages").replaceChildren(); }
-Object.assign(runtimeHooks, { loadChat, loadSubagentChat, resetChatTrace, resetSubagentChat, renderChatHeader, chooseChat, chooseSubagent, openHistory, compactChat, resetThread, closeSessionHistory: () => { dlg("session-history").close(); sh.version++; } });
+Object.assign(runtimeHooks, { loadChat, loadSubagentChat, requestChatReload, scheduleChatPoll, syncChatStateBanner, resetChatTrace, resetSubagentChat, renderChatHeader, chooseChat, chooseSubagent, openHistory, compactChat, resetThread, closeSessionHistory: () => { dlg("session-history").close(); sh.version++; } });

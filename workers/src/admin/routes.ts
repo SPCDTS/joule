@@ -268,6 +268,16 @@ const ADMIN_ROUTES: AdminRoute[] = [
     sameOriginAdminRequest(request, url) ? Response.json({ ok: true }, { status: 200, headers: { ...API_HEADERS, "Set-Cookie": formatAdminSessionCookie(url, null) } }) : plain("forbidden", 403) },
 
   { method: "GET", path: "/admin/logs", handle: async ({ env, url }) => json(await env.REQUESTS.getByName("main").queryLogs(diagQuery(url))) },
+  { method: "POST", path: "/admin/live/ticket", handle: async ({ env }) => json(await env.REQUESTS.getByName("main").issueLiveTicket()) },
+  { method: "GET", path: "/admin/live", public: true, handle: async ({ env, request, url }) => {
+    if (!env.ADMIN_TOKEN) return plain("unauthorized", 401);
+    if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") return plain("upgrade required", 426);
+    const origin = request.headers.get("Origin");
+    if (origin && origin !== url.origin) return plain("forbidden", 403);
+    const ticket = url.searchParams.get("ticket") ?? "";
+    if (!/^[a-f0-9]{64}$/.test(ticket)) return plain("unauthorized", 401);
+    return env.REQUESTS.getByName("main").fetch(new Request("https://live/connect?ticket=" + ticket, { headers: request.headers }));
+  } },
   { method: "GET", path: "/admin/usage", handle: async ({ env, url }) => json(await env.REQUESTS.getByName("main").usage(requestFilters(url))) },
   { method: "GET", path: "/admin/requests", handle: async ({ env, url }) => {
     const before = intParam(url.searchParams, "before"), limit = intParam(url.searchParams, "limit") ?? ADMIN_PAGE_SIZE;

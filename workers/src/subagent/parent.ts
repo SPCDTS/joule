@@ -10,6 +10,7 @@ import { ResourceIdSchema } from "../sandbox/resources";
 import { ownerIds, scopeOf, type InboundInput, type Target } from "../policy";
 import { ModelSelectionSchema, type ModelSelection } from "../settings";
 import { formatBeijingTime } from "../memory/types";
+import { notifyAdmin } from "../requests/live-hub";
 import { logDiag } from "../shared/diagnostics";
 import { MIN_TIMEOUT_MS, SUBAGENT_ID, clip, confirmedIdentity, narrowIdentity, reportKey, reportText, shortSummary, stableId, subagentName, type ParentSubagentStatus, type SubagentCapabilities, type SubagentIdentity, type SubagentReport, type SubagentState } from "./model";
 
@@ -56,9 +57,10 @@ export class ParentSubagents {
     await this.host.db.run(`INSERT OR IGNORE INTO subagents (id,task,summary,created_at,status,identity_json,origin_json,timeout_ms,deadline) VALUES (?,?,?,?,'running',?,?,?,?)`, id, task, shortSummary(summary || task), now, JSON.stringify(caller.identity), JSON.stringify(origin), timeout, timeout ? now + timeout : 0);
     const row = (await this.row(id))!;
     try { await this.apply(id, await this.child(thread, id).start({ parent: thread, id, task: row.task, summary: row.summary ?? shortSummary(row.task), identity: JSON.parse(row.identity_json) as SubagentIdentity, model, capabilities: (JSON.parse(row.origin_json) as SubagentOrigin).capabilities })); }
-    catch (error) { logDiag(this.host.env, this.host.ctx, { event: "subagent_start_failed", thread, actor: id, error }); await this.host.db.run("UPDATE subagents SET status='failed',ended_at=? WHERE id=? AND status='running'", Date.now(), id); return { text: "子 agent 启动失败，请稍后再试。", error: true }; }
+    catch (error) { logDiag(this.host.env, this.host.ctx, { event: "subagent_start_failed", thread, actor: id, error }); await this.host.db.run("UPDATE subagents SET status='failed',ended_at=? WHERE id=? AND status='running'", Date.now(), id); notifyAdmin(this.host.env, this.host.ctx, { topics: ["subagents", "chat"], thread, actor: id }); return { text: "子 agent 启动失败，请稍后再试。", error: true }; }
     if (row.deadline) await this.host.wakeBy(row.deadline);
     await this.host.audit("subagent_spawn", { id, model: `${model.provider}/${model.id}`, timeoutMs: row.timeout_ms, chars: row.task.length });
+    notifyAdmin(this.host.env, this.host.ctx, { topics: ["subagents", "chat"], thread, actor: id });
     return { dispatch: { actor: id, inputId: "task" }, text: `已派出子 agent ${id}（模型 ${model.provider}/${model.id}，${row.timeout_ms ? "限时 " + span(row.timeout_ms) : "不设自动超时"}），完成后结果会作为「[子 agent 完成]」输入交回给你。` };
   }
   private async sourceActive(origin: SubagentOrigin, tx: SqliteExecutor = this.host.db): Promise<boolean> {
@@ -99,6 +101,7 @@ export class ParentSubagents {
     }
     const current = await this.child(thread, id).status();
     if (current) await this.apply(id, { status: current.meta.status, version: current.meta.version });
+    if (receipt.status === "accepted" || nextModel) notifyAdmin(this.host.env, this.host.ctx, { topics: ["subagents", "chat"], thread, actor: id });
     if (nextModel) {
       await this.host.db.run("UPDATE subagents SET origin_json=? WHERE id=?", JSON.stringify({ ...savedOrigin, model: current?.meta.model ?? nextModel }), id);
       if (receipt.status === "accepted") await this.host.audit("model_change", { target: "subagent_instance", subagentId: id, model: `${nextModel.provider}/${nextModel.id}`, result: "ok" });
@@ -138,6 +141,7 @@ export class ParentSubagents {
     const thread = await this.host.thread();
     try { await this.apply(id, await this.child(thread, id).cancel()); } catch (error) { logDiag(this.host.env, this.host.ctx, { event: "subagent_cancel_failed", thread, actor: id, error }); }
     await this.host.db.run("UPDATE subagents SET status='cancelled',ended_at=? WHERE id=? AND status='running'", Date.now(), id);
+    notifyAdmin(this.host.env, this.host.ctx, { topics: ["subagents", "chat"], thread, actor: id });
     return (await this.row(id))?.status;
   }
   async report(report: SubagentReport): Promise<"accepted" | "duplicate" | "ignored"> {
@@ -145,6 +149,7 @@ export class ParentSubagents {
     if (!row || row.revoked || row.status === "cancelled" || row.status === "timeout" || !await this.sourceActive(JSON.parse(row.origin_json) as SubagentOrigin)) return "ignored";
     await this.apply(row.id, report.state);
     await this.host.db.run("UPDATE subagents SET last_report_at=? WHERE id=?", Date.now(), row.id);
+    notifyAdmin(this.host.env, this.host.ctx, { topics: ["subagents", "chat"], thread: await this.host.thread(), actor: row.id });
     const result = await this.host.wake(this.input(row, narrowIdentity(JSON.parse(row.identity_json) as SubagentIdentity, report.identity), reportKey(row.id, report.requestId), reportText(report.outcome, row.id, row.task, report.text)));
     if (result === "accepted") await this.host.audit("subagent_report", { id: row.id, outcome: report.outcome, ms: Date.now() - row.created_at, chars: report.text.length });
     return result;
@@ -157,6 +162,7 @@ export class ParentSubagents {
       await this.host.wake(this.input(row, JSON.parse(row.identity_json) as SubagentIdentity, reportKey(row.id, `timeout@${row.deadline}`), reportText("timeout", row.id, row.task, `超过限时 ${span(row.timeout_ms)} 仍未完成，已取消。`)));
       await this.host.db.run("UPDATE subagents SET status='timeout',ended_at=? WHERE id=? AND status='running'", now, row.id);
       await this.host.audit("subagent_report", { id: row.id, outcome: "timeout", ms: now - row.created_at, chars: 0 });
+      notifyAdmin(this.host.env, this.host.ctx, { topics: ["subagents", "chat"], thread, actor: row.id });
     }
   }
   nextDeadline(db: SqliteExecutor = this.host.db): Promise<number | undefined> { return db.get<{ at: number | null }>("SELECT MIN(deadline) AS at FROM subagents WHERE status='running' AND deadline>0").then(r => r?.at ?? undefined); }
@@ -172,7 +178,10 @@ export class ParentSubagents {
     const origin = JSON.parse(row.origin_json) as SubagentOrigin, revoked = Boolean(row.revoked) || !await this.sourceActive(origin);
     return { scope: scopeOf(origin.target), origin, revoked, identity: confirmedIdentity(JSON.parse(row.identity_json) as SubagentIdentity, ownerIds(this.host.env)) };
   }
-  async refresh(id: string): Promise<void> { const c = await this.child(await this.host.thread(), id).status(); if (c) await this.apply(id, { status: c.meta.status, version: c.meta.version }); }
+  async refresh(id: string): Promise<void> {
+    const thread = await this.host.thread(), c = await this.child(thread, id).status();
+    if (c) { await this.apply(id, { status: c.meta.status, version: c.meta.version }); notifyAdmin(this.host.env, this.host.ctx, { topics: ["subagents", "chat"], thread, actor: id }); }
+  }
   tool(caller: (api: ToolExecutionApi, context: Context, selection: { spawn?: boolean; sandboxId?: string; mcpTools?: McpToolSelection }) => Promise<SubagentCaller | undefined>, model: () => Promise<ModelSelection>) {
     return defineTool({
       name: "subagent", description: DESCRIPTION, parameters: PARAMETERS, replay: "safe",

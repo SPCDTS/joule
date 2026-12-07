@@ -6,6 +6,7 @@ import { DEFAULT_SEND_LIMITS, effectiveSettings, type SendLimits, type SettingsS
 import { DeliveryStore, type AuthorizedQqIntent, type SystemQqIntent, type Delivery, type DeliverySource } from "./delivery";
 import { MediaRepository } from "./media/repository";
 import { FILE_MAX_BYTES, imageMime } from "./media/model";
+import { notifyAdmin } from "./requests/live-hub";
 import { logDiag } from "./shared/diagnostics";
 
 type Frame = { kind: "meta"; selfId: string } | { kind: "message"; input: InboundInput } | { kind: "notice"; notice: InboundNotice } | { kind: "response"; echo: string; ok: boolean; retcode?: number; data: unknown };
@@ -261,6 +262,7 @@ export class BridgeDO extends DurableObject<Env> {
     const at = await this.ctx.storage.get<number>("disconnectedAt"); await this.ctx.storage.delete("disconnectedAt");
     const min = at !== undefined && Date.now() - at >= 300000 ? Math.ceil((Date.now() - at) / 60000) : undefined;
     await this.env.REGISTRY.getByName("main").resolveAlert("qq_disconnect", "bridge", "qq", min !== undefined ? { notifyRecovery: true, episode: `recovered:${at}`, summary: `QQ 连接已恢复；此前中断约 ${min} 分钟。` } : undefined);
+    notifyAdmin(this.env, this.ctx, { topics: ["health"] });
     await this.tick();
   }
   async tick(): Promise<void> {
@@ -290,7 +292,7 @@ export class BridgeDO extends DurableObject<Env> {
   threadKeys() { return this.ctx.storage.sql.exec<{ key: string }>("SELECT key FROM threads ORDER BY key").toArray().map(r => r.key); }
   private disconnect(socket: WebSocket): void {
     const a = socket.deserializeAttachment() as Attachment | null; if (a) socket.serializeAttachment({ ...a, active: false });
-    if (a?.active) this.ctx.waitUntil(this.ctx.storage.put("disconnectedAt", Date.now()));
+    if (a?.active) { this.ctx.waitUntil(this.ctx.storage.put("disconnectedAt", Date.now())); notifyAdmin(this.env, this.ctx, { topics: ["health"] }); }
     for (const p of this.pending.values()) if (p.socket === socket) p.reject(new Error(p.mediaRead ? "onebot_disconnected" : "onebot_disconnected: API 结果不确定，请先核实，不要重试"));
   }
   override webSocketClose(socket: WebSocket, code: number) { if (this.reverse.owns(socket)) return this.reverse.disconnect(socket); this.disconnect(socket); socket.close(code === 1005 || code === 1006 ? 1000 : code); }

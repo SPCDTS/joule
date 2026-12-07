@@ -36,9 +36,10 @@ export async function loadChatChildren(thread: string, force = false) {
   if (epoch === cs.epoch) { pending.delete(thread); renderChatNavigation(); }
 }
 
-export function refreshChatChildren() {
+export function refreshChatChildren(force = false, thread?: string) {
   if (cs.view !== "chat") return;
-  for (const thread of expanded) void loadChatChildren(thread);
+  if (thread) { if (expanded.has(thread)) void loadChatChildren(thread, force); return; }
+  for (const key of expanded) void loadChatChildren(key, force);
 }
 
 const subDot = (status: string) => status === "running" ? "active" : status === "done" ? "done" : status === "failed" || status === "timeout" ? "error" : "recent";

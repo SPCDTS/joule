@@ -9,6 +9,7 @@ import { markMessageRecalled, recordMessage } from "./context";
 import type { Env } from "./env";
 import type { AssetRef } from "./media/repository";
 import { ownerIds, scopeOf, type InboundInput, type Target } from "./policy";
+import { notifyAdmin } from "./requests/live-hub";
 import { logDiag } from "./shared/diagnostics";
 import { isWeb, isWebAdmin, targetOf, type InboundRow } from "./thread/model";
 
@@ -117,7 +118,11 @@ export class ThreadDeliveryHost {
     if (input.kind === "agent") assertNoCredentials(text);
     if (input.revoked || input.session_generation !== await this.deps.sessionGeneration()) return { status: "rejected", reason: "session_generation_revoked" };
     if (isWeb(input)) {
-      if (!options.target) { await this.deps.database.run("INSERT OR IGNORE INTO web_outputs(id,input_id,text,at,assets_json) VALUES(?,?,?,?,?)", outputId, input.message_id, text, Date.now(), JSON.stringify(options.attachments ?? [])); return { status: "sent", message_id: outputId }; }
+      if (!options.target) {
+        await this.deps.database.run("INSERT OR IGNORE INTO web_outputs(id,input_id,text,at,assets_json) VALUES(?,?,?,?,?)", outputId, input.message_id, text, Date.now(), JSON.stringify(options.attachments ?? []));
+        notifyAdmin(this.deps.env, this.deps.ctx, { topics: ["chat"], thread: await this.deps.namespace(), actor: "thread" });
+        return { status: "sent", message_id: outputId };
+      }
       if (input.kind !== "message" || !isWebAdmin(input)) return { status: "rejected", reason: "web_reply_only" };
     }
     const thread = await this.deps.namespace(), target = options.target ?? targetOf(input), id = thread + ":" + input.session_generation + ":" + outputId, source = { thread, inputId: input.message_id, generation: input.session_generation, scope: scopeOf(targetOf(input)) };
@@ -144,17 +149,19 @@ export class ThreadDeliveryHost {
     return scopeOf(target) === source.scope || (input.kind === "message" && this.deps.env.REGISTRY.getByName("main").canAccess({ user: "qq:" + input.user_id, cap: "send", scope: source.scope, target: "qq:" + scopeOf(target) }));
   }
   async projectDelivery(receipt: Delivery): Promise<void> {
-    const currentNs = await this.deps.namespace(); let crossTarget: { ns: string; message: InboundInput } | undefined;
+    const currentNs = await this.deps.namespace(); let crossTarget: { ns: string; message: InboundInput } | undefined; let sentInserted = false;
     await this.deps.database.transaction(async tx => {
       const pending = await tx.get<{ input_id: string; target_json: string; text: string; assets_json: string }>("SELECT * FROM outgoing_intents WHERE id=?", receipt.id); if (!pending) return;
       await tx.run("UPDATE outgoing_intents SET state=? WHERE id=?", receipt.state, receipt.id); if (receipt.state !== "sent") return;
       const input = await tx.get<InboundRow>("SELECT * FROM inbound WHERE message_id=?", pending.input_id); if (!input || await tx.get("SELECT 1 FROM outbox WHERE delivery_id=?", receipt.id)) return;
       await tx.run("INSERT INTO outbox(message_id,text,sent_at,turn_id,input_id,delivery_id) VALUES(?,?,?,?,?,?)", receipt.messageId ?? "", pending.text, receipt.updatedAt, input.turn_id, input.message_id, receipt.id);
+      sentInserted = true;
       const target: Target = JSON.parse(pending.target_json), selfId = receipt.senderId || input.self_id; if (!receipt.messageId || !selfId) return;
       const targetNs = this.targetThread(target), sameScope = scopeOf(target) === scopeOf(targetOf(input));
       const selfMessage: InboundInput = { messageId: receipt.messageId, selfId, userId: selfId, nickname: "机器人", target, text: pending.text || "[附件]", routeText: pending.text, time: Math.floor(receipt.updatedAt / 1000), mentionedSelf: false, replyToId: !isWeb(input) && input.kind === "message" && sameScope ? input.platform_message_id : null, imageCount: 0, ...(sameScope && input.scope_name ? { scopeName: input.scope_name } : {}) };
       if (targetNs === currentNs) await recordMessage(tx, selfMessage, true); else crossTarget = { ns: targetNs, message: selfMessage };
     });
+    if (sentInserted && currentNs) notifyAdmin(this.deps.env, this.deps.ctx, { topics: ["chat"], thread: currentNs, actor: "thread" });
     if (crossTarget) { const t = crossTarget; this.deps.ctx.waitUntil(this.deps.env.THREAD.getByName(t.ns).ingest(t.message).catch(error => logDiag(this.deps.env, this.deps.ctx, { event: "cross_thread_self_ingest_failed", thread: currentNs, error, detail: { target: t.ns } }))); }
   }
   async syncDeliveries(): Promise<void> { await this.deps.initialize(); for (const row of await this.deps.database.all<{ id: string }>("SELECT id FROM outgoing_intents WHERE state IN ('queued','sending','unknown') ORDER BY rowid LIMIT 10")) { const r = await this.deps.env.BRIDGE.getByName("napcat").delivery(row.id); if (r) await this.projectDelivery(r); } }

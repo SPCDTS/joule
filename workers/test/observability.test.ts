@@ -11,10 +11,12 @@ import type { RequestDetail, RequestQuery, ToolTrace } from "../src/requests/typ
 import worker from "../src/index";
 import { TOKEN } from "./helpers";
 
+const sockets: WebSocket[] = [];
 const adminReq = (method: string, path: string, token: string | null = TOKEN) =>
   worker.fetch(new Request(`https://test${path}`, { method, headers: token === null ? {} : { Authorization: `Bearer ${token}` } }), { ...env, ADMIN_TOKEN: TOKEN });
 
 afterEach(async () => {
+  while (sockets.length) { try { sockets.pop()!.close(1000, "test_done"); } catch {} }
   await reset();
   await abortAllDurableObjects();
   resetDiagRateLimiterForTest();
@@ -38,7 +40,7 @@ const makeTool = (id: string, turnId: string, overrides: Partial<ToolTrace> = {}
 });
 
 describe("observability, requests ledger, diagnostics and tail worker", () => {
-  it("drops all 12 legacy retention triggers/tables, degrades snapshot_blobs hash refs gracefully, and handles alarm retention", async () => {
+  it("drops all legacy retention triggers/tables, degrades snapshot_blobs hash refs gracefully, and handles alarm retention", async () => {
     const store = env.REQUESTS.getByName("main");
     const legacyTriggers = [
       "request_count_insert", "request_count_delete", "detail_bytes_insert", "detail_bytes_update",
@@ -47,7 +49,7 @@ describe("observability, requests ledger, diagnostics and tail worker", () => {
     ];
     const legacyTables = [
       "request_retention", "request_blob_refs", "snapshot_blobs", "agent_activity",
-      "codemode_catalogs", "agent_dispatch", "trace_roots", "admin_live_tickets",
+      "codemode_catalogs", "agent_dispatch", "trace_roots",
       "pi_observations", "admin_projection_tables", "admin_projection_changes", "admin_projection_state",
     ];
     const now = Date.now();
@@ -359,5 +361,67 @@ describe("observability, requests ledger, diagnostics and tail worker", () => {
     const tailLogs = (await store.queryLogs({ event: "platform_invocation_failed", limit: 50 })).logs;
     expect(tailLogs).toHaveLength(20);
     expect(JSON.stringify(tailLogs[0])).not.toContain("token=secret");
+  });
+
+  it("issues single-use live tickets, validates WS origin/upgrade, answers ping/pong, broadcasts invalidations, and prunes expired tickets", async () => {
+    expect((await adminReq("POST", "/admin/live/ticket", null)).status).toBe(401);
+    expect((await adminReq("POST", "/admin/live/ticket", "wrong")).status).toBe(401);
+
+    const issue = async () => {
+      const res = await adminReq("POST", "/admin/live/ticket");
+      expect(res.status).toBe(200);
+      const body = await res.json<{ ticket: string; expiresAt: number }>();
+      expect(body.ticket).toMatch(/^[a-f0-9]{64}$/);
+      expect(body.expiresAt).toBeGreaterThan(Date.now());
+      return body.ticket;
+    };
+
+    const ticket = await issue();
+    expect((await worker.fetch(new Request(`https://test/admin/live?ticket=${ticket}`), { ...env, ADMIN_TOKEN: TOKEN })).status).toBe(426);
+    expect((await worker.fetch(new Request(`https://test/admin/live?ticket=${ticket}`, { headers: { Upgrade: "websocket", Origin: "https://evil.example" } }), { ...env, ADMIN_TOKEN: TOKEN })).status).toBe(403);
+    expect((await worker.fetch(new Request("https://test/admin/live?ticket=invalid", { headers: { Upgrade: "websocket", Origin: "https://test" } }), { ...env, ADMIN_TOKEN: TOKEN })).status).toBe(401);
+
+    const upgradeRes = await worker.fetch(new Request(`https://test/admin/live?ticket=${ticket}`, { headers: { Upgrade: "websocket", Origin: "https://test" } }), { ...env, ADMIN_TOKEN: TOKEN });
+    expect(upgradeRes.status).toBe(101);
+    const ws = upgradeRes.webSocket!;
+    expect(ws).toBeTruthy();
+    const queue: string[] = [], waiters: ((raw: string) => void)[] = [];
+    ws.addEventListener("message", ev => {
+      const raw = String(ev.data), w = waiters.shift();
+      if (w) w(raw); else queue.push(raw);
+    });
+    ws.accept();
+    sockets.push(ws);
+    const nextMsg = () => queue.length ? Promise.resolve(queue.shift()!) : new Promise<string>(r => waiters.push(r));
+
+    // Ticket is single-use
+    expect((await worker.fetch(new Request(`https://test/admin/live?ticket=${ticket}`, { headers: { Upgrade: "websocket", Origin: "https://test" } }), { ...env, ADMIN_TOKEN: TOKEN })).status).toBe(401);
+
+    ws.send("ping");
+    expect(await nextMsg()).toBe("pong");
+
+    const store = env.REQUESTS.getByName("main");
+    await store.record(makeDetail(crypto.randomUUID(), Date.now()));
+    expect(JSON.parse(await nextMsg())).toMatchObject({ type: "invalidate", topics: ["usage", "chat"], thread: "owner", actor: "thread" });
+
+    await store.recordBatch([makeTool(crypto.randomUUID(), "turn:live-1", { name: "update_steps", status: "done", steps: [{ title: "同步状态", status: "done" }] })]);
+    expect(JSON.parse(await nextMsg())).toMatchObject({ type: "invalidate", topics: ["chat"], thread: "owner", actor: "thread" });
+
+    const subId = crypto.randomUUID();
+    await store.notifyAdmin({ topics: ["subagents"], thread: "owner", actor: subId });
+    expect(JSON.parse(await nextMsg())).toMatchObject({ type: "invalidate", topics: ["subagents"], thread: "owner", actor: subId });
+
+    await env.REGISTRY.getByName("main").recordAlert({ kind: "qq_disconnect", scope: "bridge", episode: "live-ep", origin: "qq", message: "连接断开" });
+    expect(JSON.parse(await nextMsg())).toMatchObject({ type: "invalidate", topics: ["alert", "health"] });
+
+    // Expired tickets are pruned during alarm maintenance
+    const staleTicket = await issue();
+    expect(staleTicket).toMatch(/^[a-f0-9]{64}$/);
+    await runInDurableObject(store, async (_i, state) => {
+      state.storage.sql.exec("UPDATE admin_live_tickets SET expires_at=?", Date.now() - 1000);
+      await state.storage.setAlarm(Date.now() + 60_000);
+    });
+    expect(await runDurableObjectAlarm(store)).toBe(true);
+    expect(await runInDurableObject(store, (_i, state) => state.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM admin_live_tickets").one().n)).toBe(0);
   });
 });

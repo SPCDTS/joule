@@ -21,6 +21,7 @@ import type { MemoryEditor, MemoryInput, Profile } from "./memory/types";
 import { ModelAlarm, compactAndSwitchModel, hydrateCatalogs, isModelCallable, modelChange, openModels, planSwitchCompaction, remoteCredentials, sameSelection, type ProviderCatalogs } from "./models";
 import { inboundKey, ownerIds, scopeOf, type InboundInput, type Target, type TurnKind } from "./policy";
 import { captureModels, withTraceInput } from "./requests/capture";
+import { notifyAdmin } from "./requests/live-hub";
 import type { EventQuery } from "./requests/types";
 import { decodeFileRead } from "./sandbox/client";
 import { parseScheduleInputKey } from "./schedule/model";
@@ -127,7 +128,10 @@ export class ThreadDO extends DurableObject<Env> {
     await this.initialize(); if (input.kind === "subagent") return { repliedToSelf: false };
     const ns = this.deliveryHost.targetThread(input.target); if (input.kind === "event" && ns !== "owner") throw new Error("event input must bind the owner thread");
     await this.bindNamespace(ns);
-    if ((input.kind ?? "message") === "message") await this.database.transaction(tx => recordMessage(tx, input));
+    if ((input.kind ?? "message") === "message") {
+      await this.database.transaction(tx => recordMessage(tx, input));
+      notifyAdmin(this.env, this.ctx, { topics: ["chat"], thread: ns, actor: "thread" });
+    }
     return { repliedToSelf: input.replyToId !== null && !!(await this.database.get("SELECT 1 FROM messages WHERE scope=? AND message_id=? AND is_self=1", scopeOf(input.target), input.replyToId)) };
   }
   private open() { return this.runtime ??= this.openRuntime().catch(error => { this.runtime = undefined; throw error; }); }
@@ -163,7 +167,11 @@ export class ThreadDO extends DurableObject<Env> {
     });
   }
   validateDeliverySource(source: DeliverySource, target: Target) { return this.deliveryHost.validateDeliverySource(source, target); }
-  markRecalled(scope: string, messageId: string) { return this.deliveryHost.markRecalled(scope, messageId); }
+  async markRecalled(scope: string, messageId: string) {
+    await this.deliveryHost.markRecalled(scope, messageId);
+    const ns = await this.namespace();
+    if (ns) notifyAdmin(this.env, this.ctx, { topics: ["chat"], thread: ns, actor: "thread" });
+  }
   private audit(kind: string, detail: object) { return this.database.run("INSERT INTO events(at,kind,detail) VALUES (?,?,?)", Date.now(), kind, JSON.stringify(detail)); }
 
   private async admit({ harness, root, mcp, syncSchedule }: Runtime, row: InboundRow): Promise<Submission> {
@@ -212,10 +220,12 @@ export class ThreadDO extends DurableObject<Env> {
       let runtime: Runtime;
       try { runtime = await this.open(); } catch (error) {
         const ns = await this.namespace(); logDiag(this.env, this.ctx, { event: "thread_runtime_open_failed", thread: ns, error });
+        let updated = false;
         for (const row of await this.database.all<InboundRow>("SELECT * FROM inbound WHERE status='queued' AND revoked=0 ORDER BY rowid LIMIT 20")) {
-          await this.database.run("UPDATE inbound SET status='failed' WHERE message_id=? AND status='queued'", row.message_id); this.track(row.message_id, undefined);
+          await this.database.run("UPDATE inbound SET status='failed' WHERE message_id=? AND status='queued'", row.message_id); this.track(row.message_id, undefined); updated = true;
           await this.env.REGISTRY.getByName("main").recordTurn({ scope: ns, origin: isWeb(row) ? "web" : "qq", outcome: error instanceof Error && /auth|unauthorized|credential/i.test(error.message) ? "auth_failed" : "failed" }).catch(err => logDiag(this.env, this.ctx, { event: "turn_outcome_report_failed", thread: ns, error: err }));
         }
+        if (updated && ns) notifyAdmin(this.env, this.ctx, { topics: ["chat"], thread: ns, actor: "thread" });
         return;
       }
       this.runtimeStarted = true;
@@ -233,12 +243,14 @@ export class ThreadDO extends DurableObject<Env> {
             if (!await this.idle(runtime)) { waitForIdle(); deferred.add(row.message_id); continue pumping; }
             const permit = await this.env.EVENTS.getByName("main").claimGitHubRun(row.message_id);
             if (permit === "wait") { deferred.add(row.message_id); continue pumping; }
-            if (permit === "suppressed") { await this.database.run("UPDATE inbound SET status='done' WHERE message_id=?", row.message_id); await this.env.EVENTS.getByName("main").finishRun(row.message_id, "silent"); continue; }
+            if (permit === "suppressed") { await this.database.run("UPDATE inbound SET status='done' WHERE message_id=?", row.message_id); notifyAdmin(this.env, this.ctx, { topics: ["chat"], thread: await this.namespace(), actor: "thread" }); await this.env.EVENTS.getByName("main").finishRun(row.message_id, "silent"); continue; }
           }
           let sub: Submission | undefined;
           try { sub = await this.admit(runtime, row); } catch (error) {
-            logDiag(this.env, this.ctx, { event: "thread_admit_failed", thread: await this.namespace(), turnId: row.turn_id ?? undefined, error, detail: { messageId: row.message_id, kind: row.kind } });
+            const ns = await this.namespace();
+            logDiag(this.env, this.ctx, { event: "thread_admit_failed", thread: ns, turnId: row.turn_id ?? undefined, error, detail: { messageId: row.message_id, kind: row.kind } });
             await this.database.run("UPDATE inbound SET status='failed' WHERE message_id=?", row.message_id);
+            if (ns) notifyAdmin(this.env, this.ctx, { topics: ["chat"], thread: ns, actor: "thread" });
           }
           this.track(row.message_id, sub);
         }
@@ -269,6 +281,7 @@ export class ThreadDO extends DurableObject<Env> {
         return r;
       });
       if (row) {
+        notifyAdmin(this.env, this.ctx, { topics: ["chat"], thread: ns, actor: "thread" });
         await this.env.REGISTRY.getByName("main").recordTurn({ scope: ns, origin: isWeb(row) ? "web" : "qq", outcome: status === "done" ? "ok" : authFailed ? "auth_failed" : "failed" }).catch(err => logDiag(this.env, this.ctx, { event: "turn_outcome_report_failed", thread: ns, turnId: row.turn_id ?? undefined, error: err }));
         if (row.turn_id) {
           const settledAt = Date.now(), receivedAt = Math.round(row.received_at < 1e12 ? row.received_at * 1000 : row.received_at), admittedAt = row.admitted_at ?? receivedAt;
@@ -304,6 +317,7 @@ export class ThreadDO extends DurableObject<Env> {
         if (row) await this.armPump(); return row;
       });
       if (!inserted) return;
+      notifyAdmin(this.env, this.ctx, { topics: ["chat"], thread: await this.namespace(), actor: "thread" });
       return { key, ...(wait ? { admitted: new Promise<Admission | undefined>(resolve => this.waiters.set(key, resolve)) } : {}) };
     });
   }
@@ -392,6 +406,7 @@ export class ThreadDO extends DurableObject<Env> {
           key, requestId, "admin:web", last?.self_id ?? "", text, Date.now() / 1000, kind, chatId, "网页管理员", last?.scope_name ?? "");
         await this.armPump();
       });
+      notifyAdmin(this.env, this.ctx, { topics: ["chat"], thread, actor: "thread" });
       return { id: key, status: "queued" as const, duplicate: false };
     });
   }
@@ -441,6 +456,7 @@ export class ThreadDO extends DurableObject<Env> {
       await Promise.all((await this.subagents.list()).filter(i => i.status === "running").map(i => this.subagents.cancel(i.id)));
       await this.database.transaction(async tx => { await tx.run("INSERT INTO session_resets VALUES (?,?,?,?,'pending')", requestId, gen + 1, normalized, Date.now()); await tx.run("UPDATE session_state SET generation=? WHERE id=1", gen + 1); });
       await this.recoverSessionReset(runtime.root); await this.audit("session_reset", { requestId, generation: gen + 1 });
+      notifyAdmin(this.env, this.ctx, { topics: ["chat", "subagents"], thread, actor: "thread" });
       return { status: "reset", generation: gen + 1 };
     }));
   }
@@ -467,7 +483,11 @@ export class ThreadDO extends DurableObject<Env> {
       await tx.run("UPDATE subagents SET revoked=1 WHERE revoked=0");
     });
     const children = (await this.subagents.list()).filter(c => c.status === "running"); await Promise.all(children.map(c => this.subagents.cancel(c.id)));
-    if (!await this.database.get("SELECT 1 FROM inbound WHERE status='queued' LIMIT 1")) return { stopped: children.length > 0 };
+    if (!await this.database.get("SELECT 1 FROM inbound WHERE status='queued' LIMIT 1")) {
+      const nsIdle = await this.namespace();
+      if (nsIdle && children.length > 0) notifyAdmin(this.env, this.ctx, { topics: ["chat", "subagents"], thread: nsIdle, actor: "thread" });
+      return { stopped: children.length > 0 };
+    }
     const idle = await this.onAlarm(() => this.serial(async () => {
       for (const row of await this.database.all<{ message_id: string }>("UPDATE inbound SET status='failed' WHERE status='queued' AND when_busy IS NULL AND revoked=1 RETURNING message_id")) this.track(row.message_id, undefined);
       return { completion: (await this.open()).root.abort(context) };
@@ -476,6 +496,7 @@ export class ThreadDO extends DurableObject<Env> {
     if (ns) {
       if (this.runtime) await this.runtime.then(r => { r.clearTraceBinding(); return r.flushTelemetry(); }).catch(() => {});
       this.ctx.waitUntil(this.env.REQUESTS.getByName("main").settleRunningTools(ns, "thread", undefined, "aborted", Date.now()).catch(() => {}));
+      notifyAdmin(this.env, this.ctx, { topics: ["chat", "subagents"], thread: ns, actor: "thread" });
     }
     await Promise.race([idle.completion, scheduler.wait(2000)]); return { stopped: true };
   }

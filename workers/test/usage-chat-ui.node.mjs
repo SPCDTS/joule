@@ -234,3 +234,135 @@ test("chat 与 chat-navigation 渲染对话、步骤进度、子会话历史及�
   assert.equal(prose.querySelectorAll("pre").length, 1);
   assert.match(prose.querySelector("pre code").textContent, /```ts\nconst x = 1;\n```/);
 });
+
+function installMockWs() {
+  const OriginalWs = globalThis.WebSocket;
+  const instances = [];
+  class MockWebSocket {
+    constructor(url) {
+      this.url = url; this.readyState = 0; this.sent = []; this.listeners = new Map();
+      instances.push(this);
+    }
+    addEventListener(type, fn) { if (!this.listeners.has(type)) this.listeners.set(type, new Set()); this.listeners.get(type).add(fn); }
+    emit(type, ev = {}) { for (const fn of this.listeners.get(type) ?? []) fn(ev); }
+    open() { this.readyState = 1; this.emit("open"); }
+    send(data) { this.sent.push(data); if (data === "ping") this.emit("message", { data: "pong" }); }
+    close() { if (this.readyState === 3) return; this.readyState = 3; this.emit("close", { code: 1000 }); }
+  }
+  globalThis.WebSocket = MockWebSocket;
+  return { instances, restore: () => { globalThis.WebSocket = OriginalWs; } };
+}
+
+test("实时推送在空闲态通过防抖合并刷新对话并支持子 agent 与未知会话刷新", async () => {
+  const wsEnv = installMockWs();
+  const { document, settle } = mountDom(ADMIN_PAGE_HTML, { token: "synthetic-admin-live" });
+  const mod = await bundleModule({
+    contents: 'export { runtimeHooks, state, cs } from "./browser/state"; export * as chat from "./browser/chat"; export * as nav from "./browser/chat-navigation"; export * as live from "./browser/live";',
+  });
+  mod.live.liveTimings.debounceMs = 5; mod.live.liveTimings.heartbeatMs = 5000; mod.live.liveTimings.pongTimeoutMs = 1000; mod.live.liveTimings.baseBackoffMs = 10; mod.live.liveTimings.maxBackoffMs = 40;
+  let chatCalls = 0, subCalls = 0, overviewCalls = 0;
+  globalThis.fetch = async path => {
+    if (path === "/admin/live/ticket") return Response.json({ ticket: "a".repeat(64), expiresAt: Date.now() + 30000 });
+    if (String(path).startsWith("/admin/threads/owner/chat")) {
+      chatCalls++;
+      const rows = chatCalls === 1 ? [] : [{ id: "qq:10", source: "qq", role: "user", name: "测试", text: "空闲推送新消息", assets: [], at: 500, status: null, turnId: null }];
+      return Response.json({ messages: rows, active: 0, revision: chatCalls, delta: false });
+    }
+    if (String(path) === "/admin/threads/owner/subagents") { subCalls++; return Response.json([]); }
+    if (String(path).startsWith("/admin/threads/owner/progress")) return Response.json([]);
+    throw new Error("unexpected " + path);
+  };
+  mod.runtimeHooks.loadOverview = async () => { overviewCalls++; };
+  try {
+    mod.state.overview = { commit: "test", bridge: { connected: true, selfId: null, ignored: 0 }, model: { unavailable: "test" }, threads: [{ key: "owner", kind: "owner", stats: {} }], sendRules: [], mcp: [], configured: {}, schedule: { active: 0, paused: 0 }, events: { held: 0 } };
+    mod.cs.view = "chat";
+    mod.chat.initChat();
+    mod.nav.expandChatThread("owner");
+    await mod.chat.loadChat();
+    await settle();
+
+    mod.live.startLive();
+    await settle();
+    assert.equal(wsEnv.instances.length, 1);
+    assert.equal(wsEnv.instances[0].url, "wss://test/admin/live?ticket=" + "a".repeat(64));
+
+    wsEnv.instances[0].open();
+    assert.equal(mod.live.isLiveConnected(), true);
+    assert.match(document.getElementById("chat-state").textContent, /实时推送已连接/);
+
+    const beforeChat = chatCalls;
+    for (let i = 0; i < 3; i++) {
+      wsEnv.instances[0].emit("message", { data: JSON.stringify({ type: "invalidate", topics: ["chat"], thread: "owner", actor: "thread", at: Date.now() + i }) });
+    }
+    await new Promise(r => setTimeout(r, 25));
+    await settle();
+    assert.equal(chatCalls, beforeChat + 1);
+    assert.match(document.getElementById("chat-messages").textContent, /空闲推送新消息/);
+
+    const beforeSub = subCalls;
+    wsEnv.instances[0].emit("message", { data: JSON.stringify({ type: "invalidate", topics: ["subagents"], thread: "owner", actor: "child-1", at: Date.now() }) });
+    await new Promise(r => setTimeout(r, 25));
+    await settle();
+    assert.equal(subCalls, beforeSub + 1);
+
+    wsEnv.instances[0].emit("message", { data: JSON.stringify({ type: "invalidate", topics: ["chat"], thread: "group:200000001", at: Date.now() }) });
+    await new Promise(r => setTimeout(r, 25));
+    await settle();
+    assert.equal(overviewCalls, 1);
+
+    mod.live.stopLive();
+    assert.equal(mod.live.isLiveConnected(), false);
+    await new Promise(r => setTimeout(r, 30));
+    assert.equal(wsEnv.instances.length, 1);
+    clearTimeout(mod.cs.timer);
+  } finally {
+    mod.live.stopLive();
+    wsEnv.restore();
+  }
+});
+
+test("在飞刷新期间收到的推送信号会在完成后补拉，不会丢失通知", async () => {
+  const wsEnv = installMockWs();
+  const { document, settle } = mountDom(ADMIN_PAGE_HTML, { token: "synthetic-admin-live" });
+  const mod = await bundleModule({
+    contents: 'export { runtimeHooks, cs } from "./browser/state"; export * as chat from "./browser/chat"; export * as live from "./browser/live";',
+  });
+  mod.live.liveTimings.debounceMs = 5; mod.live.liveTimings.heartbeatMs = 5000;
+  let chatCalls = 0, releaseSecond;
+  globalThis.fetch = async path => {
+    if (path === "/admin/live/ticket") return Response.json({ ticket: "b".repeat(64), expiresAt: Date.now() + 30000 });
+    if (String(path).startsWith("/admin/threads/owner/chat")) {
+      chatCalls++;
+      if (chatCalls === 2) await new Promise(r => { releaseSecond = r; });
+      return Response.json({
+        messages: chatCalls >= 3 ? [{ id: "qq:20", source: "qq", role: "user", name: "测试", text: "不丢通知", assets: [], at: 900, status: null, turnId: null }] : [],
+        active: 0, revision: chatCalls, delta: false,
+      });
+    }
+    return Response.json([]);
+  };
+  try {
+    mod.cs.view = "chat";
+    mod.chat.initChat();
+    await mod.chat.loadChat();
+    await settle();
+    mod.live.startLive();
+    await settle();
+    wsEnv.instances[0].open();
+
+    const loadingPromise = mod.chat.loadChat();
+    await settle();
+    assert.equal(chatCalls, 2);
+    wsEnv.instances[0].emit("message", { data: JSON.stringify({ type: "invalidate", topics: ["chat"], thread: "owner", at: Date.now() }) });
+    await new Promise(r => setTimeout(r, 25));
+    releaseSecond();
+    await loadingPromise;
+    await settle();
+    assert.equal(chatCalls, 3);
+    assert.match(document.getElementById("chat-messages").textContent, /不丢通知/);
+    clearTimeout(mod.cs.timer);
+  } finally {
+    mod.live.stopLive();
+    wsEnv.restore();
+  }
+});
