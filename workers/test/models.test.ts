@@ -250,7 +250,7 @@ describe("models, OAuth, providers, compaction and model_manage", () => {
     vi.spyOn(spec, "create").mockImplementation(opts => ({ ...orig(opts), stream: faux.provider.stream, streamSimple: faux.provider.streamSimple }));
     let alarmDispatched = 0;
     const origDispatch = ModelAlarm.prototype.dispatch;
-    vi.spyOn(ModelAlarm.prototype, "dispatch").mockImplementation(function (this: ModelAlarm) { alarmDispatched++; return origDispatch.call(this); });
+    vi.spyOn(ModelAlarm.prototype, "dispatch").mockImplementation(function (this: ModelAlarm) { if (this.pending) alarmDispatched++; return origDispatch.call(this); });
     const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a/mQAAAAASUVORK5CYII=";
     network({
       [CODEX_BASE_URL + "/images/generations"]: async req => {
@@ -263,7 +263,7 @@ describe("models, OAuth, providers, compaction and model_manage", () => {
     await env.THREAD.getByName("owner").submitWeb("owner", crypto.randomUUID(), "生成猫");
     await expect.poll(async () => (await adminJson<{ messages: { role: string; text: string }[] }>("GET", "/admin/threads/owner/chat")).messages
       .some(m => m.role === "assistant" && m.text === "已生成")).toBe(true);
-    expect(alarmDispatched).toBeGreaterThanOrEqual(1);
+    expect(alarmDispatched).toBe(1);
   });
 
   it("compacts CJK-aware contexts, awaits failure hooks in compactAndSwitchModel, and switches models via model_manage", async () => {

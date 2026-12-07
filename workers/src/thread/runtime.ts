@@ -86,7 +86,7 @@ export async function readAnswerText(harness: Harness, answer: EntryId): Promise
 }
 interface ThreadRuntimeHost {
   env: Env; ctx: DurableObjectState; database: DurableObjectSqliteDatabase; skills: SkillCatalog; subagents: ParentSubagents;
-  namespace(): Promise<string>; models(): MutableModels; modelFetch?: typeof globalThis.fetch; loadSettings(fresh?: boolean): Promise<Settings>;
+  namespace(): Promise<string>; models(): MutableModels; modelFetch: typeof globalThis.fetch; loadSettings(fresh?: boolean): Promise<Settings>;
   agentSend(input: InboundRow, args: AgentSend, seed: string): Promise<AgentReceipt>; exportAgentFile(input: InboundRow, path: string, scope: string, name?: string): Promise<AssetRef>;
   readAgentFile(input: InboundRow, path: string, options: { offset?: number; limit?: number }): Promise<ReadResult>;
   currentInput(harness: Harness, read: Pick<Harness, "snapshot">, conversationId: Conversation["id"], context: Context): Promise<InboundRow | undefined>;

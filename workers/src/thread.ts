@@ -154,7 +154,7 @@ export class ThreadDO extends DurableObject<Env> {
   private async openRuntime(): Promise<Runtime> {
     await this.initialize();
     return openThreadRuntime({
-      env: this.env, ctx: this.ctx, database: this.database, skills: this.skills, subagents: this.subagents, namespace: () => this.namespace(), models: () => this.models(), loadSettings: f => this.loadSettings(f),
+      env: this.env, ctx: this.ctx, database: this.database, skills: this.skills, subagents: this.subagents, namespace: () => this.namespace(), models: () => this.models(), modelFetch: this.modelAlarm.fetch, loadSettings: f => this.loadSettings(f),
       currentInput: (h, r, id, c) => this.currentInput(h, r, id, c), currentRunInputId: (h, r, id, c) => this.currentRunInputId(h, r, id, c),
       prepareTurnContexts: (h, r, id, c) => prepareTurnContexts(this.turnContextDeps(), h, r, id, c), injectTurnContexts: (id, msgs) => injectTurnContexts(this.database, id, msgs),
       memoryBinding: (i, ns) => this.memoryBinding(i, ns), sessionGeneration: () => this.sessionGeneration(), agentSend: (i, args, seed) => this.subagentHost.sendAgentMessage(args, seed, i),
