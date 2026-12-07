@@ -3,7 +3,7 @@ import { FILE_MAX_BYTES } from "../media/model";
 import { scopePrefix } from "../media/repository";
 import { classifyError } from "../shared/diagnostics";
 import { sha256Hex } from "../shared/hash";
-import { relativeSandboxPath, SandboxError, sandboxPath, SCRATCH_ROOT, type ExecResult, type ExportedOutput, type FileEdit, type ReadResult, type SandboxClient, type ScratchStamp, type SkillDirPackage } from "./client";
+import { isUnexpectedSandboxFailure, relativeSandboxPath, SandboxError, sandboxFailure, sandboxPath, SCRATCH_ROOT, type ExecResult, type ExportedOutput, type FileEdit, type ReadResult, type SandboxClient, type SandboxFailure, type ScratchStamp, type SkillDirPackage } from "./client";
 
 export const SCRATCH_TTL_MS = 48 * 3600_000;
 const SCRATCH_MAX_BYTES = 32 * 1024 * 1024, SCRATCH_MAX_FILES = 5000, OUT_MAX_FILES = 10, OUT_MAX_TOTAL_BYTES = 20 * 1024 * 1024;
@@ -35,14 +35,21 @@ export class WorkspaceManager {
     workspace: string; bucket: R2Bucket; storage: WorkspaceStorage; runtime: SandboxClient;
     resetRuntime(): Promise<unknown>; runtimeReady(): boolean;
     exportOutput?(relativePath: string, bytes: Uint8Array): Promise<ExportedOutput>; discardOutput?(ref: string): Promise<void>;
-    onScratchChanged?(): Promise<void>; onDiag?(input: { level?: "warn" | "error"; event: string; error?: unknown; code?: string; detail?: Record<string, string | number | boolean | null> }): void;
+    onScratchChanged?(): Promise<void>; onDiag?(input: { level?: "warn" | "error"; event: string; stage?: string; error?: unknown; code?: string; detail?: Record<string, string | number | boolean | null> }): void;
     onTelemetryEvent?(kind: "scratch_restore_failed" | "out_export_failed"): void;
   }) {}
 
-  private diag(input: { level?: "warn" | "error"; event: string; error?: unknown; code?: string; detail?: Record<string, string | number | boolean | null> }) {
+  private diag(input: { level?: "warn" | "error"; event: string; stage?: string; error?: unknown; code?: string; detail?: Record<string, string | number | boolean | null> }) {
     if (this.deps.onDiag) { this.deps.onDiag(input); return; }
-    const payload = { event: input.event, ...(input.code ? { code: input.code } : {}), ...(input.error !== undefined ? classifyError(input.error) : {}), ...(input.detail ?? {}) };
+    const payload = { event: input.event, ...(input.stage ? { stage: input.stage } : {}), ...(input.code ? { code: input.code } : {}), ...(input.error !== undefined ? classifyError(input.error) : {}), ...(input.detail ?? {}) };
     if (input.level === "error") console.error(payload); else console.warn(payload);
+  }
+  private diagUnexpected(stage: "setup" | "read" | "execute" | "persist", op: WorkspaceOperation["kind"] | "readBlob", error: unknown, reportedCode?: SandboxFailure) {
+    const effective = reportedCode ?? sandboxFailure(error);
+    if (!isUnexpectedSandboxFailure(effective)) return;
+    // Prefer classified platform/SQLite code (e.g. sqlite_constraint, r2_error) so "sandbox_error" / "persistence_failed" never shadows the real cause.
+    const code = classifyError(error).code ?? effective;
+    this.diag({ level: "error", event: "workspace_op_failed", stage, error, code, detail: { op, sandboxCode: effective } });
   }
   serial<T>(work: () => Promise<T>): Promise<T> { const p = this.queue.then(work, work); this.queue = p.catch(() => undefined); return p; }
   private ensureTables() {
@@ -66,8 +73,8 @@ export class WorkspaceManager {
   private saveOp(opKey: string, record: OperationRecord, now = Date.now()) {
     this.ensureTables();
     this.deps.storage.sql.exec(
-      `INSERT INTO workspace_ops(op_key, fingerprint, state, result_json, error, issues_json, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT(op_key) DO UPDATE SET fingerprint=excluded.fingerprint, state=excluded.state, result_json=excluded.result_json, error=excluded.error, issues_json=excluded.issues_json, updated_at=excluded.updated_at`,
+      `INSERT INTO workspace_ops(op_key, fingerprint, state, revision, result_json, error, issues_json, updated_at) VALUES (?, ?, ?, '0', ?, ?, ?, ?)
+       ON CONFLICT(op_key) DO UPDATE SET fingerprint=excluded.fingerprint, state=excluded.state, revision=excluded.revision, result_json=excluded.result_json, error=excluded.error, issues_json=excluded.issues_json, updated_at=excluded.updated_at`,
       opKey, record.fingerprint, record.state, record.state === "committed" ? JSON.stringify(record.result) : null,
       record.state === "failed" ? record.error : null, record.state === "failed" && record.issues !== undefined ? JSON.stringify(record.issues) : null, now,
     );
@@ -181,66 +188,86 @@ export class WorkspaceManager {
   }
   run(input: { operationId: string; operation: WorkspaceOperation }): Promise<WorkspaceRunResult> {
     return this.serial(async () => {
-      if (!input.operationId || input.operationId.length > 240) throw new Error("invalid_request");
-      if (input.operation.kind === "read") { await this.ensureRuntime(); return { status: "committed", result: await this.execute(input.operation) }; }
-      if (input.operation.kind === "writeBytes" && (!(input.operation.data instanceof Uint8Array) || input.operation.data.byteLength > FILE_MAX_BYTES)) throw new Error("too_large");
-      const fingerprint = sha256Hex(JSON.stringify(input.operation.kind === "writeBytes" ? { ...input.operation, data: sha256Hex(input.operation.data) } : input.operation));
-      const key = `workspace:op:${sha256Hex(input.operationId)}`, previous = this.loadOp(key);
-      if (previous) {
-        if (previous.fingerprint !== fingerprint) throw new Error("operation_conflict");
-        if (previous.state === "executing" || previous.state === "unknown") {
-          this.hydrated = false; this.saveOp(key, { ...previous, state: "unknown" });
-          await this.deps.storage.put(EPOCH, (await this.deps.storage.get<number>(EPOCH) ?? 0) + 1); await this.deps.resetRuntime();
-          return { status: "unknown", operationId: input.operationId };
-        }
-        if (previous.state === "expired") return { status: "failed", error: "operation_expired" };
-        if (previous.state === "failed") return { status: "failed", error: previous.error, issues: previous.issues };
-        if (previous.state !== "committed") return { status: "unknown", operationId: input.operationId };
-        if (previous.result.kind === "inline") return { status: "committed", result: previous.result.value };
-        const obj = await this.deps.bucket.get(previous.result.key);
-        if (!obj) throw new Error("workspace_result_missing");
-        return { status: "committed", result: await obj.json<WorkspaceOperationResult>() };
-      }
-      await this.ensureRuntime();
-      const epoch = (await this.deps.storage.get<number>(EPOCH) ?? 0) + 1;
-      await this.deps.storage.put(EPOCH, epoch); this.saveOp(key, { fingerprint, state: "executing" });
-      let executed = false, pendingScratch: ScratchSyncPlan = { kind: "noop" }, exportedOutputs: ExportedOutput[] = [];
+      let stage: "setup" | "read" | "execute" | "persist" = "setup";
+      let diagnosedError: unknown;
       try {
-        const rawResult = await this.execute(input.operation);
-        executed = true;
-        const inlineScratch = input.operation.kind === "exec" && "stdout" in rawResult ? rawResult.scratch : undefined;
-        if ((input.operation.kind === "exec" && inlineScratch) || (input.operation.kind !== "exec" && isScratchPath(sandboxPath(input.operation.path)))) pendingScratch = await this.prepareScratchSync(inlineScratch);
-        if (await this.deps.storage.get<number>(EPOCH) !== epoch) throw new Error("workspace_conflict");
-        const result = input.operation.kind === "exec" && "stdout" in rawResult ? await this.collectExecOutputs(rawResult) : rawResult;
-        if (input.operation.kind === "exec" && "outputs" in result && result.outputs?.length) exportedOutputs = result.outputs;
-        const resultKey = `${await this.resultsPrefix()}/${sha256Hex(input.operationId)}`, encoded = JSON.stringify(result);
-        const stored: OperationResultRef = new TextEncoder().encode(encoded).length <= 32768 ? { kind: "inline", value: result } : { kind: "r2", key: resultKey };
-        if (stored.kind === "r2") await this.deps.bucket.put(resultKey, encoded, { httpMetadata: { contentType: "application/json" } });
-        await this.deps.storage.transaction(async tx => { if (await tx.get<number>(EPOCH) !== epoch) throw new Error("workspace_conflict"); });
-        this.applyScratchPlan(pendingScratch); this.saveOp(key, { fingerprint, state: "committed", result: stored });
-        const committed = pendingScratch; pendingScratch = { kind: "noop" }; exportedOutputs = [];
-        if (committed.kind !== "noop") {
-          if (committed.kind === "delete") await this.deleteScratchObject(committed.oldRecordJson);
-          else if (committed.kind === "replace" && committed.oldRecordJson && this.parseScratchRecord(committed.oldRecordJson)?.id !== committed.record.id) await this.deleteScratchObject(committed.oldRecordJson);
-          await this.notifyScratchChanged();
+        if (!input.operationId || input.operationId.length > 240) throw new Error("invalid_request");
+        if (input.operation.kind === "read") { await this.ensureRuntime(); stage = "read"; return { status: "committed", result: await this.execute(input.operation) }; }
+        if (input.operation.kind === "writeBytes" && (!(input.operation.data instanceof Uint8Array) || input.operation.data.byteLength > FILE_MAX_BYTES)) throw new Error("too_large");
+        const fingerprint = sha256Hex(JSON.stringify(input.operation.kind === "writeBytes" ? { ...input.operation, data: sha256Hex(input.operation.data) } : input.operation));
+        const key = `workspace:op:${sha256Hex(input.operationId)}`, previous = this.loadOp(key);
+        if (previous) {
+          if (previous.fingerprint !== fingerprint) throw new Error("operation_conflict");
+          if (previous.state === "executing" || previous.state === "unknown") {
+            this.hydrated = false; this.saveOp(key, { ...previous, state: "unknown" });
+            await this.deps.storage.put(EPOCH, (await this.deps.storage.get<number>(EPOCH) ?? 0) + 1); await this.deps.resetRuntime();
+            return { status: "unknown", operationId: input.operationId };
+          }
+          if (previous.state === "expired") return { status: "failed", error: "operation_expired" };
+          if (previous.state === "failed") return { status: "failed", error: previous.error, issues: previous.issues };
+          if (previous.state !== "committed") return { status: "unknown", operationId: input.operationId };
+          if (previous.result.kind === "inline") return { status: "committed", result: previous.result.value };
+          const obj = await this.deps.bucket.get(previous.result.key);
+          if (!obj) throw new Error("workspace_result_missing");
+          return { status: "committed", result: await obj.json<WorkspaceOperationResult>() };
         }
-        await this.expireOldOps();
-        return { status: "committed", result };
+        await this.ensureRuntime();
+        const epoch = (await this.deps.storage.get<number>(EPOCH) ?? 0) + 1;
+        await this.deps.storage.put(EPOCH, epoch); this.saveOp(key, { fingerprint, state: "executing" });
+        let executed = false, pendingScratch: ScratchSyncPlan = { kind: "noop" }, exportedOutputs: ExportedOutput[] = [];
+        try {
+          stage = "execute";
+          const rawResult = await this.execute(input.operation);
+          executed = true;
+          stage = "persist";
+          const inlineScratch = input.operation.kind === "exec" && "stdout" in rawResult ? rawResult.scratch : undefined;
+          if ((input.operation.kind === "exec" && inlineScratch) || (input.operation.kind !== "exec" && isScratchPath(sandboxPath(input.operation.path)))) pendingScratch = await this.prepareScratchSync(inlineScratch);
+          if (await this.deps.storage.get<number>(EPOCH) !== epoch) throw new Error("workspace_conflict");
+          const result = input.operation.kind === "exec" && "stdout" in rawResult ? await this.collectExecOutputs(rawResult) : rawResult;
+          if (input.operation.kind === "exec" && "outputs" in result && result.outputs?.length) exportedOutputs = result.outputs;
+          const resultKey = `${await this.resultsPrefix()}/${sha256Hex(input.operationId)}`, encoded = JSON.stringify(result);
+          const stored: OperationResultRef = new TextEncoder().encode(encoded).length <= 32768 ? { kind: "inline", value: result } : { kind: "r2", key: resultKey };
+          if (stored.kind === "r2") await this.deps.bucket.put(resultKey, encoded, { httpMetadata: { contentType: "application/json" } });
+          await this.deps.storage.transaction(async tx => { if (await tx.get<number>(EPOCH) !== epoch) throw new Error("workspace_conflict"); });
+          this.applyScratchPlan(pendingScratch); this.saveOp(key, { fingerprint, state: "committed", result: stored });
+          const committed = pendingScratch; pendingScratch = { kind: "noop" }; exportedOutputs = [];
+          if (committed.kind !== "noop") {
+            if (committed.kind === "delete") await this.deleteScratchObject(committed.oldRecordJson);
+            else if (committed.kind === "replace" && committed.oldRecordJson && this.parseScratchRecord(committed.oldRecordJson)?.id !== committed.record.id) await this.deleteScratchObject(committed.oldRecordJson);
+            await this.notifyScratchChanged();
+          }
+          await this.expireOldOps();
+          return { status: "committed", result };
+        } catch (error) {
+          if (pendingScratch.kind === "replace") await this.deleteScratchObjectById(pendingScratch.record.id);
+          if (exportedOutputs.length && this.deps.discardOutput) await Promise.all(exportedOutputs.map(i => this.deps.discardOutput!(i.path).catch(() => {})));
+          this.hydrated = false;
+          const code = error instanceof Error ? error.message : "sandbox_error";
+          if (!executed && code === "sandbox_unavailable" && input.operation.kind === "exec") {
+            this.diagUnexpected("execute", input.operation.kind, error, "operation_unknown");
+            diagnosedError = error;
+            stage = "persist";
+            this.saveOp(key, { fingerprint, state: "unknown" }); await this.deps.resetRuntime(); return { status: "unknown", operationId: input.operationId };
+          }
+          const passthrough = ["workspace_quota", "blob_corrupt", "workspace_conflict", "output_limit", "path_denied"];
+          const failure = { fingerprint, state: "failed", error: executed && !passthrough.includes(code) ? "persistence_failed" : code, ...(error instanceof SandboxError && error.issues !== undefined ? { issues: error.issues } : {}) } satisfies OperationRecord;
+          this.diagUnexpected(executed ? "persist" : "execute", input.operation.kind, error, sandboxFailure(new Error(failure.error)));
+          diagnosedError = error;
+          stage = "persist";
+          this.saveOp(key, failure); await this.deps.resetRuntime();
+          return { status: "failed", error: failure.error, ...("issues" in failure ? { issues: failure.issues } : {}) };
+        }
       } catch (error) {
-        if (pendingScratch.kind === "replace") await this.deleteScratchObjectById(pendingScratch.record.id);
-        if (exportedOutputs.length && this.deps.discardOutput) await Promise.all(exportedOutputs.map(i => this.deps.discardOutput!(i.path).catch(() => {})));
-        this.hydrated = false;
-        const code = error instanceof Error ? error.message : "sandbox_error";
-        if (!executed && code === "sandbox_unavailable" && input.operation.kind === "exec") { this.saveOp(key, { fingerprint, state: "unknown" }); await this.deps.resetRuntime(); return { status: "unknown", operationId: input.operationId }; }
-        const passthrough = ["workspace_quota", "blob_corrupt", "workspace_conflict", "output_limit", "path_denied"];
-        const failure = { fingerprint, state: "failed", error: executed && !passthrough.includes(code) ? "persistence_failed" : code, ...(error instanceof SandboxError && error.issues !== undefined ? { issues: error.issues } : {}) } satisfies OperationRecord;
-        this.saveOp(key, failure); await this.deps.resetRuntime();
-        return { status: "failed", error: failure.error, ...("issues" in failure ? { issues: failure.issues } : {}) };
+        if (error !== diagnosedError) this.diagUnexpected(stage, input.operation.kind, error);
+        throw error;
       }
     });
   }
   readBlob(path: string, maxBytes = FILE_MAX_BYTES): Promise<{ bytes: Uint8Array; mime: string; name: string }> {
-    return this.serial(async () => { await this.ensureRuntime(); const norm = sandboxPath(path), bytes = await this.deps.runtime.readBlob(norm); if (bytes.byteLength > maxBytes) throw new Error("file_too_large"); return { bytes, mime: "application/octet-stream", name: norm.split("/").at(-1) ?? "file" }; });
+    return this.serial(async () => {
+      try { await this.ensureRuntime(); const norm = sandboxPath(path), bytes = await this.deps.runtime.readBlob(norm); if (bytes.byteLength > maxBytes) throw new Error("file_too_large"); return { bytes, mime: "application/octet-stream", name: norm.split("/").at(-1) ?? "file" }; }
+      catch (error) { this.diagUnexpected("read", "readBlob", error); throw error; }
+    });
   }
   readSkillDir(path: string): Promise<SkillDirPackage> { return this.serial(async () => { await this.ensureRuntime(); if (!this.deps.runtime.readSkillDir) throw new Error("sandbox_unavailable"); return this.deps.runtime.readSkillDir(sandboxPath(path)); }); }
   resetRuntime(): Promise<{ reset: boolean }> { return this.serial(async () => { this.hydrated = false; await this.deps.storage.put(EPOCH, (await this.deps.storage.get<number>(EPOCH) ?? 0) + 1); return { reset: Boolean(await this.deps.resetRuntime()) }; }); }

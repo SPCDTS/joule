@@ -6,6 +6,7 @@ import { nativeSandboxClient, type NativeContainer, type NativeFiles } from "../
 import { ObjectFiles, cleanupTemporaryObjects, persistentFileKey, temporaryFileRef } from "../src/sandbox/object-files";
 import { SandboxDO, createWorkspaceAdminApi } from "../src/sandbox/do";
 import { WorkspaceManager } from "../src/sandbox/workspace";
+import { resetDiagRateLimiterForTest } from "../src/shared/diagnostics";
 import { sha256Hex } from "../src/shared/hash";
 import { createCodingExtension } from "../src/tools/coding";
 import worker from "../src/index";
@@ -222,5 +223,82 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     expect(JSON.stringify(readRes)).toContain("attachment-body");
     expect(runSpy).not.toHaveBeenCalled();
     expect(recorded).toEqual(["coding_read"]);
+  });
+
+  it("supports legacy workspace_ops schema without revision default across write/edit/exec", async () => {
+    const legacySbx = env.SANDBOX.getByName("legacy-ops");
+    const host = sandboxRuntimeFixture();
+    host.client.editFile = async () => ({ replaced: 1 });
+    await runInDurableObject(legacySbx, async (inst, state) => {
+      state.storage.sql.exec("CREATE TABLE workspace_ops (op_key TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, state TEXT NOT NULL, revision TEXT NOT NULL, result_json TEXT, error TEXT, issues_json TEXT, updated_at INTEGER NOT NULL);");
+      Object.assign((inst as unknown as { workspace: { deps: Record<string, unknown> } }).workspace.deps, { runtime: host.client, resetRuntime: host.reset, runtimeReady: host.ready });
+    });
+
+    expect(await legacySbx.writeFile("a.txt", "hello", "legacy-w1")).toEqual({ bytes: 5 });
+    expect(await legacySbx.writeFile("a.txt", "hello", "legacy-w1")).toEqual({ bytes: 5 });
+    expect(await legacySbx.editFile("a.txt", [{ oldText: "hello", newText: "world" }], "legacy-e1")).toEqual({ replaced: 1 });
+    const execRes = await legacySbx.exec("echo ok", { timeoutMs: 5000, operationId: "legacy-x1" });
+    expect(execRes.code).toBe(0);
+
+    await runInDurableObject(legacySbx, async (_inst, state) => {
+      const rows = state.storage.sql.exec<{ revision: string; state: string }>("SELECT revision, state FROM workspace_ops").toArray();
+      expect(rows).toHaveLength(3);
+      for (const row of rows) {
+        expect(row.revision).toBe("0");
+        expect(row.state).toBe("committed");
+      }
+    });
+  });
+
+  it("records unexpected sandbox and tool failures to ops_logs without logging expected user errors", async () => {
+    resetDiagRateLimiterForTest();
+    const sbx = env.SANDBOX.getByName("owner");
+    const host = sandboxRuntimeFixture();
+    host.client.readFile = async () => { throw new Error("not_found"); };
+    await runInDurableObject(sbx, async (inst, state) => {
+      const ws = (inst as unknown as { workspace: { ensureTables(): void; deps: Record<string, unknown> } }).workspace;
+      Object.assign(ws.deps, { runtime: host.client, resetRuntime: host.reset, runtimeReady: host.ready });
+      ws.ensureTables();
+      state.storage.sql.exec("CREATE TRIGGER fail_ws_ops BEFORE INSERT ON workspace_ops BEGIN SELECT RAISE(ABORT, 'NOT NULL constraint failed: workspace_ops.revision'); END;");
+    });
+
+    const seen = scriptedModel([
+      { name: "codemode", args: { code: 'let rErr = "", wErr = ""; try { await tools.read({ path: "missing.txt" }); } catch (e) { rErr = String(e); } try { await tools.write({ path: "probe.txt", content: "hi" }); } catch (e) { wErr = String(e); } text(JSON.stringify({ rErr, wErr }));' } },
+      { name: "", args: {} },
+      { name: "codemode", args: { code: 'text(JSON.stringify(await tools.ops_logs({ subsystem: "sandbox", includeCurrentTurn: true })));' } },
+      { name: "", args: {} },
+    ]);
+
+    const owner = env.THREAD.getByName("owner");
+    await owner.submit(input(501, "触发沙箱写入故障", 10000001));
+    expect(seen.outputs[0] ?? "").toContain("not_found");
+    expect(seen.outputs[0] ?? "").toContain("sandbox_error");
+
+    const reqStore = env.REQUESTS.getByName("main");
+    await vi.waitFor(async () => {
+      const { logs } = await reqStore.queryLogs({ subsystem: "sandbox", limit: 20 });
+      expect(logs.some(l => l.event === "workspace_op_failed")).toBe(true);
+      expect(logs.some(l => l.event === "sandbox_tool_failed")).toBe(true);
+    }, { timeout: 2000, interval: 25 });
+
+    await owner.submit(input(502, "查询沙箱诊断日志", 10000001));
+    const rawLogs = seen.outputs[1] ?? "";
+    const logsOut = JSON.parse(rawLogs.slice(rawLogs.indexOf("{"), rawLogs.lastIndexOf("}") + 1) || "{}") as { logs?: Array<{ event: string; stage?: string; code: string; thread?: string; turnId?: string; site?: string; detail?: Record<string, unknown> }> };
+    const logs = logsOut.logs ?? [];
+    const wsLog = logs.find(l => l.event === "workspace_op_failed");
+    expect(wsLog).toBeDefined();
+    expect(wsLog?.stage).toBe("setup");
+    expect(wsLog?.code).toBe("sqlite_constraint");
+    expect(wsLog?.detail?.op).toBe("write");
+    expect(wsLog?.site).toContain("src/sandbox/workspace.ts");
+
+    const toolLog = logs.find(l => l.event === "sandbox_tool_failed");
+    expect(toolLog).toBeDefined();
+    expect(toolLog?.thread).toBe("owner");
+    expect(toolLog?.turnId).toBeTruthy();
+    expect(toolLog?.code).toBe("sqlite_constraint");
+    expect(toolLog?.detail?.tool).toBe("coding_write");
+    expect(toolLog?.detail?.sandboxCode).toBe("sandbox_error");
+    expect(logs.some(l => l.code === "not_found")).toBe(false);
   });
 });

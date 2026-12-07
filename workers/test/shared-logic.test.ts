@@ -3,6 +3,7 @@ import { inflateSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 import { buildRruleFromPreset, formatRelativeTime, formatRruleZh, formatUtcToBeijingInput, parseBeijingInputToUtc, parseRruleToPreset } from "../browser/ops-format";
 import { buildPairingPayload } from "../src/cua/pairing";
+import { classifyError } from "../src/shared/diagnostics";
 import { renderQrPng } from "../src/shared/qrcode-png";
 import { containsSecret, redactInPlace, safeClip } from "../src/shared/redact";
 
@@ -100,5 +101,30 @@ describe("ops-format helpers", () => {
     expect(parseRruleToPreset(weekly!)).toEqual({ mode: "weekly", days: ["MO", "FR"], time: "09:30" });
     expect(buildRruleFromPreset({ mode: "interval", time: "08:00", days: [], monthDay: 1, intervalMinutes: 3, custom: "" })).toBeNull();
     expect(parseRruleToPreset("FREQ=HOURLY;INTERVAL=2")).toEqual({ mode: "interval", intervalMinutes: 120 });
+  });
+});
+
+describe("diagnostics error classification", () => {
+  it("classifies SQLite constraint, schema, and lock messages without SQLITE_* prefixes", () => {
+    expect(classifyError(new Error("NOT NULL constraint failed: workspace_ops.revision"))).toEqual({
+      errorName: "Error",
+      code: "sqlite_constraint",
+    });
+    expect(classifyError(new Error("SQLITE_CONSTRAINT_UNIQUE: UNIQUE constraint failed: t.c"))).toEqual({
+      errorName: "Error",
+      code: "sqlite_constraint",
+    });
+    expect(classifyError(new Error("SQLITE_ERROR: no such column: revision"))).toEqual({
+      errorName: "Error",
+      code: "sqlite_schema",
+    });
+    expect(classifyError(new Error("no such table: workspace_ops"))).toEqual({
+      errorName: "Error",
+      code: "sqlite_schema",
+    });
+    expect(classifyError(new Error("database is locked"))).toEqual({
+      errorName: "Error",
+      code: "sqlite_busy",
+    });
   });
 });

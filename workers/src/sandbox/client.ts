@@ -14,6 +14,8 @@ export const sandboxFailure = (error: unknown): SandboxFailure => {
   const code = error instanceof Error ? error.message.split(":")[0] : undefined;
   return SANDBOX_FAILURES.find(item => item === code) ?? "sandbox_error";
 };
+const UNEXPECTED_SANDBOX_FAILURES = new Set<SandboxFailure>(["sandbox_error", "sandbox_unavailable", "persistence_failed", "blob_corrupt", "operation_unknown"]);
+export const isUnexpectedSandboxFailure = (code: SandboxFailure): boolean => UNEXPECTED_SANDBOX_FAILURES.has(code);
 
 export type ExportedOutput = { path: string; name: string; bytes: number };
 export type ScratchStamp = { empty: boolean; signature: string; totalBytes?: number; fileCount?: number; overLimit?: boolean };

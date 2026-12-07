@@ -28,14 +28,14 @@ import { ownerIds, scopeOf, type Target, type TurnKind } from "../policy";
 import { BASE_IDENTITY_RULE, DELEGATION_RULE, PI_SAFETY_RULE, SEND_RULE, WEB_RULE } from "../prompt";
 import { captureModels, requestTrace } from "../requests/capture";
 import type { RequestBinding } from "../requests/types";
-import { decodeFileRead, type ReadResult } from "../sandbox/client";
+import { decodeFileRead, sandboxFailure, type ReadResult, type SandboxFailure } from "../sandbox/client";
 import { workspaceExecutionEnv } from "../sandbox/execution-env";
 import { fileKey } from "../sandbox/object-files";
 import type { ScheduleConversation } from "../schedule/model";
 import { createScheduleExtension, type ScheduleAccess } from "../schedule/tools";
 import { cleanOutgoing, stripProviderMarkup } from "../send-clean";
 import { replyGuardEnabled, type ModelSelection, type Settings } from "../settings";
-import { logDiag } from "../shared/diagnostics";
+import { classifyError, logDiag } from "../shared/diagnostics";
 import { skillRuntimeExtension } from "../skill-runtime/tools";
 import type { SkillCatalog } from "../skills";
 import type { ParentSubagents, SubagentCaller } from "../subagent/parent";
@@ -215,6 +215,18 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
           host.subagents.tool(async (api, c, sel) => host.subagentCaller(await curInput(api, c), sel), async () => { const s = await host.loadSettings(true); return s.subagentModel ?? s.model; }),
         ].map(tool => ({ ...tool, callers: ["model"] as const })),
       }));
+      const logSandboxError = async (
+        info: { tool: string; code: SandboxFailure; error: unknown; ms?: number; sandboxId?: string },
+        api: ToolExecutionApi,
+        c: Context,
+      ) => {
+        const turnId = (await curInput(api, c).catch(() => undefined))?.turn_id ?? undefined;
+        logDiag(host.env, host.ctx, {
+          subsystem: "sandbox", thread: ns, ...(turnId ? { turnId } : {}),
+          event: "sandbox_tool_failed", code: classifyError(info.error).code ?? info.code, error: info.error,
+          detail: { tool: info.tool, sandboxCode: info.code, ...(info.ms !== undefined ? { ms: info.ms } : {}), ...(info.sandboxId ? { sandboxId: info.sandboxId } : {}) },
+        });
+      };
       registry.install(createCodingExtension({
         allowed: async (api, c, kind) => await codingAllowed(api, c) || kind === "coding_read" && await agentFileAllowed(api, c),
         sectionAllowed: async () => ns === "owner" || ns.startsWith("group:") || (ns.startsWith("private:") && Boolean(await host.env.REGISTRY.getByName("main").privateWorkspaceEpoch("qq:" + ns.slice(8), ns))),
@@ -222,8 +234,9 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
         resourceInstructions: ns === "owner", sandbox: workspaceFor,
         readWorkspace: async ({ workspace, path, ...opts }, api, c) => { if (!await ownerTaskAllowed(api, c)) throw new Error("permission_denied"); return decodeFileRead(await host.env.SANDBOX.getByName(workspace).readObject("r2://" + fileKey(path)), opts); },
         record: (kind, detail) => host.audit(kind, detail),
+        onError: (info, api, c) => logSandboxError({ tool: info.kind, code: info.code, error: info.error, ms: info.ms, sandboxId: info.sandboxId }, api, c),
       }));
-      registry.install(objectFileTools(async (api, c, sandboxId, readKey) => { if (!await (sandboxId ? ownerTaskAllowed : codingAllowed)(api, c) && !(readKey && !sandboxId && await privateSkillOut(api, c, readKey))) throw new Error("permission_denied"); return workspaceFor(sandboxId); }));
+      registry.install(objectFileTools(async (api, c, sandboxId, readKey) => { if (!await (sandboxId ? ownerTaskAllowed : codingAllowed)(api, c) && !(readKey && !sandboxId && await privateSkillOut(api, c, readKey))) throw new Error("permission_denied"); return workspaceFor(sandboxId); }, logSandboxError));
       const permissions = new PermissionManagement(host.env);
       registry.install(skillRuntimeExtension({
         setGrant: (skill, scope, enabled) => permissions.apply({ action: "set_skill", input: { skill, scope, enabled } }), namespace: ns, registry: host.env.REGISTRY.getByName("main"),
@@ -234,7 +247,7 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
         registry.install(createModelManagementExtension({ env: host.env, allowed: ownerMayManage, syncSelfModel: () => host.syncSelfModel(), modelReasoning: (p, id) => Boolean(host.models().getModels(p).find(m => m.id === id)?.reasoning),
           setSubagentModel: async (api, c, subagentId, model) => { const who = await host.subagentCaller(await curInput(api, c), { spawn: false }); return who ? host.subagents.setModel(who, subagentId, model, `${api.conversationId}:${api.taskId}`) : { text: "仅限主人非子任务交互回合切换子 agent 模型；本轮请勿重试。", error: true }; }, audit: detail => host.audit("model_change", detail) }));
         registry.install(createCloudflareExtension(ownerMayManage, () => host.env.REGISTRY.getByName("main"), detail => host.audit("cloudflare_management", detail)));
-        registry.install(createOpsExtension({ resourceTools: sandboxResourceTools({ allowed: ownerTaskAllowed, list: () => resources.list(ns), create: (opId, input) => resources.create(ns, opId, input) }), env: host.env, allowed: ownerMayManage, currentTurnId: async (api, c) => (await curInput(api, c))?.turn_id ?? undefined, audit: detail => host.audit("runtime_ops", detail) }));
+        registry.install(createOpsExtension({ resourceTools: sandboxResourceTools({ allowed: ownerTaskAllowed, list: () => resources.list(ns), create: (opId, input) => resources.create(ns, opId, input), onError: (error, api, c) => logSandboxError({ tool: "sandbox_create", code: sandboxFailure(error), error }, api, c) }), env: host.env, allowed: ownerMayManage, currentTurnId: async (api, c) => (await curInput(api, c))?.turn_id ?? undefined, audit: detail => host.audit("runtime_ops", detail) }));
         registry.install(createAccessExtension({ permissions, registry: () => host.env.REGISTRY.getByName("main"), bridge: () => host.env.BRIDGE.getByName("napcat"),
           allowManage: async (api, c) => { const i = await ownerMgmtInput(api, c); if (!i) return; const id = isWebAdmin(i) ? ownerIds(host.env)[0] : i.user_id; return id ? "qq:" + id : undefined; } }));
         registry.install(createCuaPairingExtension({ allowed: ownerMayManage, issue: () => issuePairingTicket(host.env), repository: new MediaRepository({ bucket: host.env.ASSETS, scope: ns }), audit: detail => host.audit("cua_pairing", detail) }));
