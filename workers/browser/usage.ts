@@ -7,7 +7,7 @@ import { bjTime, compact, duration, fail, nf, purposes, requestPill, statuses, t
 
 export const cacheRate = (r: Pick<RequestRecord, "cacheRead" | "inputTokens">) => typeof r.cacheRead === "number" && typeof r.inputTokens === "number" && r.inputTokens > 0 ? r.cacheRead / r.inputTokens : null;
 export const percent = (n: number | null | undefined) => typeof n === "number" ? (n * 100).toFixed(1) + "%" : "—";
-const formatUsd = (cost: number) => "$" + cost.toLocaleString("en-US", cost >= 1 ? { minimumFractionDigits: 2, maximumFractionDigits: 2 } : { minimumFractionDigits: 2, maximumFractionDigits: 4 });
+export const formatUsd = (cost: number) => "$" + cost.toLocaleString("en-US", cost >= 1 ? { minimumFractionDigits: 2, maximumFractionDigits: 2 } : { minimumFractionDigits: 2, maximumFractionDigits: 4 });
 
 export function lazyBlock(label: string, build: () => Node, open = false, className = "") {
   const body = el("div", { className: "message-block-content" }), details = el("details", { className: "message-block " + className }, [el("summary", { text: label }), body]);
@@ -17,7 +17,7 @@ export function lazyBlock(label: string, build: () => Node, open = false, classN
   if (open) { details.open = true; fill(); }
   return details;
 }
-const textPart = (part: TextPart | undefined) => el("div", {}, [part?.truncated ? el("p", { className: "muted small", text: "内容已截断" }) : null, el("pre", { text: part?.text || "（未保留正文）" })]);
+export const textPart = (part: TextPart | undefined) => el("div", {}, [part?.truncated ? el("p", { className: "muted small", text: "内容已截断" }) : null, el("pre", { text: part?.text || "（未保留正文）" })]);
 function jsonValue(value: unknown): HTMLElement {
   if (value === null || typeof value !== "object") return el("span", { text: value === null ? "null" : String(value) });
   return el("dl", { className: "json-fields" }, Object.entries(value).map(([k, v]) => el("div", {}, [el("dt", { text: k }), el("dd", {}, [v !== null && typeof v === "object" ? lazyBlock(Array.isArray(v) ? v.length + " 项" : "展开字段", () => jsonValue(v)) : jsonValue(v)])])));
@@ -125,6 +125,7 @@ export async function openRequest(id: string) {
       el("div", { className: "row" }, [
         requestPill(r.status), el("span", { className: "muted small", text: r.thread + " / " + (purposes[r.purpose] || r.purpose) }),
         el("button", { className: "request-link", type: "button", text: "定位到对话", onclick: () => { dlg("request-detail").close(); if (r.actor === "thread") { runtimeHooks.chooseChat?.(r.thread, r.binding?.turnId ?? null); runtimeHooks.consoleView?.("chat"); } else runtimeHooks.chooseSubagent?.(r.thread, r.actor, ""); } }),
+        el("button", { className: "request-link", type: "button", text: "查看本轮轨迹", onclick: () => { dlg("request-detail").close(); runtimeHooks.openTurnTrace?.(r.thread, r.binding?.turnId ?? ("request:" + r.id), r.id); } }),
       ]),
       el("div", { className: "detail-stats" }, [["输入 token", nf(r.inputTokens)], ["输出 token", nf(r.outputTokens)], ["缓存命中率", percent(cacheRate(r))], ["模型耗时", duration(r.durationMs)]].map(([n, v]) => el("div", { className: "metric-label" }, [n, el("strong", { text: v })]))),
     ];

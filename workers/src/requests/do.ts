@@ -1,13 +1,15 @@
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "../env";
 import type { DiagQuery, DiagRecord } from "../shared/diagnostics";
-import type { MessagePart, RequestDetail, RequestFilters, RequestQuery, RequestRecord, ToolSummary, ToolTrace, TurnProgress, TurnTiming } from "./types";
+import type { MessagePart, RequestDetail, RequestFilters, RequestQuery, RequestRecord, ToolSummary, ToolTrace, TraceObservation, TurnProgress, TurnTiming, TurnTrace } from "./types";
 
 const DAY = 86_400_000, METADATA_MS = 30 * DAY, DETAILS_MS = 7 * DAY;
 const MAX_REQUESTS = 20_000, MAX_TOOL_TRACES = 50_000, MAX_TURN_TIMINGS = 20_000, MAX_DETAIL_BYTES = 128 * 1024 * 1024;
 const DETAIL_TRIM_HIGH_WATER = Math.floor(MAX_DETAIL_BYTES * 0.9), DETAIL_TRIM_TARGET = Math.floor(MAX_DETAIL_BYTES * 0.8);
 const ALARM_IDLE_MS = 3600_000, ALARM_URGENT_MS = 5_000, ALARM_RETRY_MS = 60_000;
-const MAX_ERROR_DIAG_LOGS = 1500, MAX_WARN_DIAG_LOGS = 500, encoder = new TextEncoder();
+const MAX_ERROR_DIAG_LOGS = 1500, MAX_WARN_DIAG_LOGS = 500, MAX_TRACE_OBS = 400, MAX_DISPATCHES = 64, encoder = new TextEncoder();
+const RUN_ACTOR_SQL = "CAST(COALESCE(json_extract(record,'$.actor'),'thread') AS TEXT)";
+const RUN_INPUT_SQL = "CAST(COALESCE(NULLIF(json_extract(record,'$.binding.runInputId'),''), json_extract(record,'$.binding.inputId'), '') AS TEXT)";
 const LEGACY_TRIGGERS = [
   "request_count_insert", "request_count_delete", "detail_bytes_insert", "detail_bytes_update",
   "detail_bytes_delete", "tool_bytes_insert", "tool_bytes_update", "tool_bytes_delete",
@@ -74,6 +76,8 @@ export class RequestsDO extends DurableObject<Env> {
     sql.exec("CREATE INDEX IF NOT EXISTS tool_traces_actor_call ON tool_traces(thread,COALESCE(json_extract(record,'$.actor'),'thread'),call_id,started)");
     sql.exec("CREATE INDEX IF NOT EXISTS requests_actor_started ON requests(thread,json_extract(record,'$.actor'),started,id)");
     sql.exec("CREATE INDEX IF NOT EXISTS requests_turn ON requests(thread,turn_id)");
+    sql.exec(`CREATE INDEX IF NOT EXISTS requests_trace_run_input ON requests(thread, ${RUN_ACTOR_SQL}, ${RUN_INPUT_SQL})`);
+    sql.exec(`CREATE INDEX IF NOT EXISTS tool_traces_run_input ON tool_traces(thread, ${RUN_ACTOR_SQL}, ${RUN_INPUT_SQL})`);
     sql.exec("CREATE INDEX IF NOT EXISTS tool_traces_update_steps ON tool_traces(thread,turn_id,started DESC) WHERE json_extract(record,'$.name') = 'update_steps' AND COALESCE(json_extract(record,'$.actor'),'thread') = 'thread' AND json_extract(record,'$.status') != 'error'");
     for (const trigger of LEGACY_TRIGGERS) sql.exec(`DROP TRIGGER IF EXISTS ${trigger}`);
     for (const table of LEGACY_TABLES) sql.exec(`DROP TABLE IF EXISTS ${table}`);
@@ -332,6 +336,109 @@ export class RequestsDO extends DurableObject<Env> {
     for (const row of sql.exec<{ thread: string; turn_id: string }>("SELECT thread, turn_id FROM tool_traces WHERE json_extract(record,'$.status')='running'")) if (row.thread === thread && turnSet.has(row.turn_id)) activeTurns.add(row.turn_id);
     return sql.exec<{ turnId: string; steps: string | null }>(`SELECT t.value AS turnId, (SELECT json_extract(k.record,'$.steps') FROM tool_traces k WHERE k.thread=? AND k.turn_id=t.value AND json_extract(k.record,'$.name')='update_steps' AND COALESCE(json_extract(k.record,'$.actor'),'thread')='thread' AND json_extract(k.record,'$.status')!='error' AND json_type(k.record,'$.steps')='array' ORDER BY k.started DESC LIMIT 1) AS steps FROM json_each(?) t`, thread, JSON.stringify(turns))
       .toArray().filter(r => activeTurns.has(r.turnId) || r.steps).map(r => ({ turnId: r.turnId, active: activeTurns.has(r.turnId), steps: r.steps ? JSON.parse(r.steps) : [] }));
+  }
+
+  turnTrace(thread: string, turnId: string): TurnTrace {
+    this.ensureMainSchema();
+    const sql = this.ctx.storage.sql;
+    const seenReq = new Set<string>(), seenTool = new Set<string>(), seenTurn = new Set<string>(), seenDisp = new Set<string>();
+    const observations: TraceObservation[] = [], queue: { actor: string; inputId: string; dispatch: string; checkReport: boolean }[] = [];
+    let truncated = false;
+    const pushObs = (obs: TraceObservation) => {
+      if (observations.length >= MAX_TRACE_OBS) { truncated = true; return false; }
+      observations.push(obs); return true;
+    };
+    const addReq = (r: RequestRecord, dispatch: string) => {
+      if (seenReq.has(r.id)) return; seenReq.add(r.id);
+      pushObs({
+        id: r.id, kind: "model", actor: r.actor, turn: r.binding?.turnId ?? "request:" + r.id,
+        inputId: r.binding?.runInputId || r.binding?.inputId || "", label: r.provider ? `${r.provider}/${r.model}` : r.model, status: r.status,
+        started: r.startedAt, ended: r.endedAt, input: r.inputTokens, output: r.outputTokens, cached: r.cacheRead, written: r.cacheWrite,
+        reasoning: r.reasoningTokens, cost: r.costUsd ?? null, firstEvent: r.firstEventMs ?? r.ttftMs ?? null, firstToken: r.ttftMs ?? null,
+        alarmWait: r.alarmWaitMs ?? null, ...(r.stopReason ? { stopReason: r.stopReason } : {}), ...(r.error ? { error: r.error } : {}),
+        callId: "", calls: r.toolCalls?.map(c => c.id) ?? [], parentCall: "", dispatch,
+      });
+    };
+    const addTool = (t: ToolSummary, dispatch: string) => {
+      if (seenTool.has(t.id)) return; seenTool.add(t.id);
+      pushObs({
+        id: t.id, kind: "tool", actor: t.actor ?? "thread", turn: t.binding.turnId,
+        inputId: t.binding.runInputId || t.binding.inputId || "", label: t.name, status: t.status,
+        started: t.startedAt, ended: t.endedAt, input: null, output: null, cached: null, written: null,
+        reasoning: null, cost: null, firstEvent: null, firstToken: null, alarmWait: null,
+        callId: t.callId, calls: [], parentCall: t.parentCallId ?? "", dispatch,
+      });
+      if (t.dispatch && queue.length + seenDisp.size < MAX_DISPATCHES) {
+        const key = `${t.dispatch.actor}\0${t.dispatch.inputId}`;
+        if (!seenDisp.has(key)) { seenDisp.add(key); queue.push({ actor: t.dispatch.actor, inputId: t.dispatch.inputId, dispatch: t.id, checkReport: true }); }
+      }
+    };
+    const addTurn = (m: TurnTiming, dispatch: string) => {
+      if (seenTurn.has(m.inputId)) return; seenTurn.add(m.inputId);
+      pushObs({
+        id: m.inputId, kind: "turn", actor: "thread", turn: m.turnId, inputId: m.inputId, label: m.origin, status: m.status,
+        started: m.receivedAt, ended: m.endedAt, input: null, output: null, cached: null, written: null,
+        reasoning: null, cost: null, firstEvent: null, firstToken: null, alarmWait: null,
+        callId: "", calls: [], parentCall: "", dispatch,
+        timing: { queue: m.queueWaitMs, firstVisible: m.firstDeliveredAt === null ? null : Math.max(0, m.firstDeliveredAt - m.receivedAt), delivery: m.deliveryWaitMs },
+      });
+    };
+
+    if (turnId.startsWith("request:")) {
+      const reqRow = sql.exec<{ record: string }>("SELECT record FROM requests WHERE id=? AND thread=?", turnId.slice(8), thread).toArray()[0];
+      if (reqRow) {
+        const rec = JSON.parse(reqRow.record) as RequestRecord;
+        addReq(rec, "");
+        if (rec.binding) {
+          for (const row of sql.exec<{ record: string }>("SELECT record FROM tool_traces WHERE thread=? AND COALESCE(json_extract(record,'$.actor'),'thread')=? AND turn_id=?", thread, rec.actor, rec.binding.turnId)) {
+            const tool = JSON.parse(row.record) as ToolSummary;
+            if (!rec.toolCalls?.length || rec.toolCalls.some(c => c.id === tool.callId || c.id === tool.parentCallId)) addTool(tool, "");
+          }
+        }
+      }
+    } else {
+      for (const row of sql.exec<{ record: string }>("SELECT record FROM requests WHERE thread=? AND turn_id=?", thread, turnId)) addReq(JSON.parse(row.record) as RequestRecord, "");
+      for (const row of sql.exec<{ record: string }>("SELECT record FROM tool_traces WHERE thread=? AND turn_id=?", thread, turnId)) addTool(JSON.parse(row.record) as ToolSummary, "");
+      for (const row of sql.exec<{ record: string }>("SELECT record FROM turn_timings WHERE thread=? AND turn_id=?", thread, turnId)) addTurn(JSON.parse(row.record) as TurnTiming, "");
+    }
+
+    while (queue.length && !truncated) {
+      const { actor, inputId, dispatch, checkReport } = queue.shift()!;
+      for (const row of sql.exec<{ record: string }>(`SELECT record FROM requests WHERE thread=? AND ${RUN_ACTOR_SQL}=? AND ${RUN_INPUT_SQL}=?`, thread, actor, inputId)) addReq(JSON.parse(row.record) as RequestRecord, dispatch);
+      for (const row of sql.exec<{ record: string }>(`SELECT record FROM tool_traces WHERE thread=? AND ${RUN_ACTOR_SQL}=? AND ${RUN_INPUT_SQL}=?`, thread, actor, inputId)) addTool(JSON.parse(row.record) as ToolSummary, dispatch);
+      if (checkReport) {
+        const reportInput = `subagent-report:${actor}:${inputId}`, rKey = `thread\0${reportInput}`;
+        if (!seenDisp.has(rKey) && queue.length + seenDisp.size < MAX_DISPATCHES) {
+          seenDisp.add(rKey);
+          queue.push({ actor: "thread", inputId: reportInput, dispatch: reportInput, checkReport: false });
+          for (const row of sql.exec<{ record: string }>("SELECT record FROM turn_timings WHERE thread=? AND input_id=?", thread, reportInput)) addTurn(JSON.parse(row.record) as TurnTiming, reportInput);
+        }
+      }
+    }
+
+    observations.sort((a, b) => a.started - b.started || a.kind.localeCompare(b.kind) || a.id.localeCompare(b.id));
+    let started = observations[0]?.started ?? 0, last = observations[0] ? (observations[0].ended ?? observations[0].started) : 0;
+    let requests = 0, tools = 0, failures = 0, running = 0, inputSum = 0, outputSum = 0, cachedSum = 0, cacheInputSum = 0, costSum = 0;
+    let hasInput = false, hasOutput = false, hasCached = false, hasCost = false;
+    const childActors = new Set<string>();
+    for (const o of observations) {
+      if (o.started < started) started = o.started;
+      const end = o.ended ?? o.started; if (end > last) last = end;
+      if (o.actor !== "thread") childActors.add(o.actor);
+      if (o.kind === "model") requests++; else if (o.kind === "tool") tools++;
+      if (o.status === "running") running++;
+      else if (o.status === "error" || o.status === "failed" || o.status === "aborted" || o.status === "interrupted") failures++;
+      if (o.input !== null) { inputSum += o.input; hasInput = true; }
+      if (o.output !== null) { outputSum += o.output; hasOutput = true; }
+      if (o.cached !== null) { cachedSum += o.cached; hasCached = true; if (o.input !== null) cacheInputSum += o.input; }
+      if (o.cost !== null) { costSum += o.cost; hasCost = true; }
+    }
+    return {
+      thread, turnId, started, last, requests, tools, children: childActors.size, failures, running,
+      input: hasInput ? inputSum : null, output: hasOutput ? outputSum : null,
+      cached: hasCached ? cachedSum : null, cacheInput: hasCached ? cacheInputSum : null,
+      cost: hasCost ? costSum : null, truncated, observations,
+    };
   }
 
   override async alarm(): Promise<void> {

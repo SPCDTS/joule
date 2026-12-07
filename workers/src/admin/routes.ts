@@ -301,6 +301,11 @@ const ADMIN_ROUTES: AdminRoute[] = [
     if (turns.length > 100 || turns.some(t => !/^turn:[A-Za-z0-9:_-]{1,180}$/.test(t))) throw new HttpError(400, "invalid_query");
     return json(await env.REQUESTS.getByName("main").turnProgress(params.key!, [...new Set(turns)]));
   } },
+  { method: "GET", path: new RegExp(`^/admin/threads/(?<key>${THREAD_KEY})/trace$`), handle: async ({ env, params, url }) => {
+    const turn = url.searchParams.get("turn") || "";
+    if (!/^(?:turn:[A-Za-z0-9:_-]{1,180}|request:[0-9a-f-]{36})$/.test(turn)) throw new HttpError(400, "invalid_query");
+    return json(await env.REQUESTS.getByName("main").turnTrace(params.key!, turn));
+  } },
   { method: "POST", path: new RegExp(`^/admin/threads/(?<key>${THREAD_KEY})/chat$`), handle: async ({ env, request, params }) => {
     const v = await readAdminBody(request, Type.Object({ requestId: Type.String({ pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$" }), text: Type.String({ minLength: 1, maxLength: 16000 }) }, strict), { maxBytes: 68000, tooLargeCode: "too_large" });
     if (!v.text.trim()) throw new HttpError(400, "invalid_request");

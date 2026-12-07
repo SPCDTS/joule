@@ -48,3 +48,15 @@ export type RequestDetail = { request: RequestRecord; context: ContextSnapshot; 
 export type RequestFilters = { since: number; until: number; thread?: string; actor?: string; model?: string; status?: RequestStatus; purpose?: string; turnId?: string; excludeTurnId?: string };
 export type RequestQuery = RequestFilters & { before?: number; limit: number };
 export type EventQuery = { kind?: string; result?: string; excludeTurnId?: string; since?: number; before?: number; limit: number };
+export type TraceObservation = {
+  id: string; kind: "model" | "tool" | "turn"; actor: string; turn: string; inputId: string; label: string; status: string;
+  started: number; ended: number | null; input: number | null; output: number | null; cached: number | null; written: number | null;
+  reasoning: number | null; cost: number | null; firstEvent: number | null; firstToken: number | null; alarmWait: number | null;
+  stopReason?: string; error?: string; callId: string; calls: string[]; parentCall: string; dispatch: string;
+  timing?: { queue: number; firstVisible: number | null; delivery: number | null };
+};
+export type TurnTrace = {
+  thread: string; turnId: string; started: number; last: number; requests: number; tools: number; children: number; failures: number; running: number;
+  input: number | null; output: number | null; cached: number | null; cacheInput: number | null; cost: number | null;
+  truncated: boolean; observations: TraceObservation[];
+};

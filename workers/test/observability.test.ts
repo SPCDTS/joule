@@ -275,6 +275,38 @@ describe("observability, requests ledger, diagnostics and tail worker", () => {
     expect(errRows.map(r => r.inputTokens)).toEqual([0, null]);
     expect(errRows[0]!.error).toBe("HTTP 403 · Request blocked\nContact support.");
     expect(JSON.stringify(errRows)).not.toContain("never-cookie");
+
+    // turnTrace graph query: root turn + nested tool + dispatched subagent + report turn + request:<uuid> + 400 validation
+    const traceSubId = crypto.randomUUID(), tMainReq = crypto.randomUUID(), tSubReq = crypto.randomUUID(), tReportReq = crypto.randomUUID();
+    const tOuterTool = crypto.randomUUID(), tSubTool = crypto.randomUUID(), tChildTool = crypto.randomUUID(), tNow = Date.now();
+    await store.record({
+      ...makeDetail(tMainReq, tNow),
+      request: { ...makeDetail(tMainReq, tNow).request, inputTokens: 100, outputTokens: 20, cacheRead: 40, costUsd: 0.01, binding: { turnId: "turn:trace-1", runInputId: "web:trace-1", inputId: "web:trace-1", generation: 0 }, toolCalls: [{ id: "c-outer", name: "codemode" }, { id: "c-sub", name: "subagent" }] },
+    });
+    await store.record({
+      ...makeDetail(tSubReq, tNow + 20),
+      request: { ...makeDetail(tSubReq, tNow + 20).request, actor: traceSubId, purpose: "subagent", status: "error", error: "boom", inputTokens: 50, outputTokens: 10, cacheRead: 10, costUsd: 0.005, binding: { turnId: `turn:sub:${traceSubId}:1`, runInputId: "task", inputId: "task", generation: 0 }, toolCalls: [{ id: "c-child", name: "web_search" }] },
+    });
+    await store.record({
+      ...makeDetail(tReportReq, tNow + 50),
+      request: { ...makeDetail(tReportReq, tNow + 50).request, inputTokens: 30, outputTokens: 5, cacheRead: 0, costUsd: 0.002, binding: { turnId: "turn:report-1", runInputId: `subagent-report:${traceSubId}:task`, inputId: `subagent-report:${traceSubId}:task`, generation: 0 } },
+    });
+    await store.recordBatch([
+      makeTool(tOuterTool, "turn:trace-1", { callId: "c-outer", name: "codemode", startedAt: tNow + 5, endedAt: tNow + 15, status: "done" }),
+      makeTool(tSubTool, "turn:trace-1", { callId: "c-sub", parentCallId: "c-outer", name: "subagent", startedAt: tNow + 8, endedAt: tNow + 12, status: "done", dispatch: { actor: traceSubId, inputId: "task" } }),
+      makeTool(tChildTool, `turn:sub:${traceSubId}:1`, { actor: traceSubId, binding: { turnId: `turn:sub:${traceSubId}:1`, runInputId: "task", inputId: "task", generation: 0 }, callId: "c-child", name: "web_search", startedAt: tNow + 25, endedAt: tNow + 35, status: "error" }),
+    ]);
+    await store.recordTurnTiming({ thread: "owner", turnId: "turn:trace-1", inputId: "web:trace-1", kind: "message", origin: "web", status: "done", receivedAt: tNow - 5, admittedAt: tNow, queueWaitMs: 5, firstDeliveredAt: tNow + 60, deliveryWaitMs: 0, endedAt: tNow + 65, totalMs: 70 });
+    const traceRes = await adminReq("GET", "/admin/threads/owner/trace?turn=turn:trace-1");
+    expect(traceRes.status).toBe(200);
+    const traceBody = await traceRes.json<{ requests: number; tools: number; children: number; failures: number; input: number; output: number; cached: number; observations: { id: string; actor: string; dispatch: string; kind: string }[] }>();
+    expect(traceBody).toMatchObject({ requests: 3, tools: 3, children: 1, failures: 2, input: 180, output: 35, cached: 50 });
+    expect(traceBody.observations.find(o => o.id === tSubReq)?.dispatch).toBe(tSubTool);
+    expect(traceBody.observations.find(o => o.id === tReportReq)?.dispatch).toBe(`subagent-report:${traceSubId}:task`);
+    const singleReqTrace = await adminReq("GET", `/admin/threads/owner/trace?turn=request:${tSubReq}`);
+    expect(singleReqTrace.status).toBe(200);
+    expect((await singleReqTrace.json<{ requests: number; tools: number }>())).toMatchObject({ requests: 1, tools: 1 });
+    expect((await adminReq("GET", "/admin/threads/owner/trace?turn=bad")).status).toBe(400);
   });
 
   it("enforces diagnostics redaction, rate limits, error/warn ring caps, /admin/logs filtering, and tail consumer limits", async () => {

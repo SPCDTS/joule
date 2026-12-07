@@ -34,6 +34,7 @@ export const runtimeHooks: {
   clearRequestDetail?: () => void;
   openUsage?: (criteria: { thread?: string; actor?: string; purpose?: string; range?: string; label?: string }) => void;
   resetUsageFilter?: () => void;
+  openTurnTrace?: (thread: string, turnId: string, focusId?: string) => void;
   openHistory?: (thread: string) => void;
   compactChat?: (thread: string) => Promise<void>;
   resetThread?: (thread: string, trigger?: HTMLButtonElement) => Promise<void>;

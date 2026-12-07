@@ -57,6 +57,18 @@ export interface ChatMessage { id: string; role: string; source: string; name: s
 export interface ChatView { messages: ChatMessage[]; revision?: number; delta: boolean; active: number; syncedAt?: number }
 export interface StepItem { title: string; status: "pending" | "in_progress" | "done" | "failed" | "skipped" }
 export interface TurnProgress { turnId: string; active: boolean; steps: StepItem[] }
+export interface TraceObservation {
+  id: string; kind: "model" | "tool" | "turn"; actor: string; turn: string; inputId: string; label: string; status: string;
+  started: number; ended: number | null; input: number | null; output: number | null; cached: number | null; written: number | null;
+  reasoning: number | null; cost: number | null; firstEvent: number | null; firstToken: number | null; alarmWait: number | null;
+  stopReason?: string; error?: string; callId: string; calls: string[]; parentCall: string; dispatch: string;
+  timing?: { queue: number; firstVisible: number | null; delivery: number | null };
+}
+export interface TurnTrace {
+  thread: string; turnId: string; started: number; last: number; requests: number; tools: number; children: number; failures: number; running: number;
+  input: number | null; output: number | null; cached: number | null; cacheInput: number | null; cost: number | null;
+  truncated: boolean; observations: TraceObservation[];
+}
 export type ChatTarget = { kind: "thread"; thread: string } | { kind: "subagent"; thread: string; id: string; summary: string };
 export interface SubagentItem { id: string; task: string; summary: string; status: string; createdAt: number; lastActiveAt: number; model?: ModelSelection; deadline?: number | null; endedAt?: number | null; spawner?: string | null }
 export interface SessionHistory { entries: { id: number; kind: string; reset: boolean; archive?: { label: string; at: number }; messages: { role: string; text: string; toolName?: string }[] }[]; next?: string }
@@ -129,6 +141,7 @@ export const G = {
   toolDetail: asRec<ToolDetail>(r => isStr(r.id) && isStr(r.name) && isStr(r.status)),
   chatView: asRec<ChatView>(r => isArr(r.messages) && isBool(r.delta) && isNum(r.active)),
   progress: (v: unknown): v is TurnProgress[] => isArr(v) && v.every(x => isRec(x) && isStr(x.turnId) && isArr(x.steps)),
+  turnTrace: asRec<TurnTrace>(r => isStr(r.thread) && isStr(r.turnId) && isArr(r.observations)),
   subagents: (v: unknown): v is SubagentItem[] => isArr(v) && v.every(x => isRec(x) && isStr(x.id) && isStr(x.status)),
   history: asRec<SessionHistory>(r => isArr(r.entries)),
   subagentConv: asRec<SubagentConversation>(r => isArr(r.entries) && isStr(r.status) && isStr(r.summary)),
