@@ -4,7 +4,9 @@ import type { DiagQuery, DiagRecord } from "../shared/diagnostics";
 import type { MessagePart, RequestDetail, RequestFilters, RequestQuery, RequestRecord, ToolSummary, ToolTrace, TurnProgress, TurnTiming } from "./types";
 
 const DAY = 86_400_000, METADATA_MS = 30 * DAY, DETAILS_MS = 7 * DAY;
-const MAX_REQUESTS = 20_000, MAX_TOOL_TRACES = 50_000, MAX_TURN_TIMINGS = 20_000, MAX_DETAIL_BYTES = 64 * 1024 * 1024;
+const MAX_REQUESTS = 20_000, MAX_TOOL_TRACES = 50_000, MAX_TURN_TIMINGS = 20_000, MAX_DETAIL_BYTES = 128 * 1024 * 1024;
+const DETAIL_TRIM_HIGH_WATER = Math.floor(MAX_DETAIL_BYTES * 0.9), DETAIL_TRIM_TARGET = Math.floor(MAX_DETAIL_BYTES * 0.8);
+const ALARM_IDLE_MS = 3600_000, ALARM_URGENT_MS = 5_000, ALARM_RETRY_MS = 60_000;
 const MAX_ERROR_DIAG_LOGS = 1500, MAX_WARN_DIAG_LOGS = 500, encoder = new TextEncoder();
 const LEGACY_TRIGGERS = [
   "request_count_insert", "request_count_delete", "detail_bytes_insert", "detail_bytes_update",
@@ -20,8 +22,25 @@ const LEGACY_TABLES = [
 
 export class RequestsDO extends DurableObject<Env> {
   private mainSchemaReady = false;
+  private approxDetailBytes?: number;
   private isMain() { return this.ctx.id.equals(this.env.REQUESTS.idFromName("main")); }
   constructor(ctx: DurableObjectState, env: Env) { super(ctx, env); if (this.isMain()) this.ensureMainSchema(); }
+
+  private readDetailBytes(): number {
+    const n = this.ctx.storage.sql.exec<{ n: number }>("SELECT (SELECT COALESCE(SUM(bytes),0) FROM request_details) + (SELECT COALESCE(SUM(bytes),0) FROM tool_traces) AS n").one().n;
+    this.approxDetailBytes = n;
+    return n;
+  }
+
+  private ensureDetailBytes(): number {
+    return this.approxDetailBytes ?? this.readDetailBytes();
+  }
+
+  private async scheduleMaintenance(now: number, urgent = false): Promise<void> {
+    const target = now + (urgent ? ALARM_URGENT_MS : ALARM_IDLE_MS);
+    const existing = await this.ctx.storage.getAlarm();
+    if (existing === null || (urgent && existing > target)) await this.ctx.storage.setAlarm(target);
+  }
 
   private ensureMainSchema(): void {
     if (this.mainSchemaReady) return;
@@ -61,55 +80,69 @@ export class RequestsDO extends DurableObject<Env> {
     this.mainSchemaReady = true;
   }
 
-  private async upsertRequest(r: RequestRecord, writeDetail: (sql: SqlStorage) => void): Promise<void> {
+  private async upsertRequest(r: RequestRecord, writeDetail: (sql: SqlStorage) => number): Promise<void> {
     this.ensureMainSchema();
     const sql = this.ctx.storage.sql, now = Date.now();
     if (r.startedAt < now - METADATA_MS) return;
     const prev = sql.exec<{ status: string }>("SELECT status FROM requests WHERE id = ?", r.id).toArray()[0];
     if (prev && prev.status !== "running" && (prev.status !== "interrupted" || r.status === "running")) return;
+    const baseBytes = this.ensureDetailBytes();
+    let delta = 0;
     this.ctx.storage.transactionSync(() => {
       sql.exec(`INSERT INTO requests(id,started,thread,model,purpose,status,input_tokens,output_tokens,cache_read,duration,record,turn_id,ttft_ms,reasoning_tokens,cost_usd)
         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET status=excluded.status, input_tokens=excluded.input_tokens,
         output_tokens=excluded.output_tokens,cache_read=excluded.cache_read,duration=excluded.duration,record=excluded.record,turn_id=excluded.turn_id,
         ttft_ms=excluded.ttft_ms,reasoning_tokens=excluded.reasoning_tokens,cost_usd=excluded.cost_usd`,
         r.id, r.startedAt, r.thread, r.provider + "/" + r.model, r.purpose, r.status, r.inputTokens, r.outputTokens, r.cacheRead, r.durationMs, JSON.stringify(r), r.binding?.turnId ?? null, r.ttftMs ?? null, r.reasoningTokens ?? null, r.costUsd ?? null);
-      if (r.startedAt >= now - DETAILS_MS) writeDetail(sql); else sql.exec("DELETE FROM request_details WHERE id = ?", r.id);
+      if (r.startedAt >= now - DETAILS_MS) {
+        delta = writeDetail(sql);
+      } else {
+        const prevBytes = sql.exec<{ bytes: number }>("SELECT bytes FROM request_details WHERE id = ?", r.id).toArray()[0]?.bytes ?? 0;
+        sql.exec("DELETE FROM request_details WHERE id = ?", r.id);
+        delta = -prevBytes;
+      }
     });
-    if (await this.ctx.storage.getAlarm() === null) await this.ctx.storage.setAlarm(now + 3600_000);
+    this.approxDetailBytes = Math.max(0, baseBytes + delta);
+    await this.scheduleMaintenance(now, this.approxDetailBytes >= DETAIL_TRIM_HIGH_WATER);
   }
 
   async record(detail: RequestDetail): Promise<void> {
     const r = detail.request;
     await this.upsertRequest(r, sql => {
+      const prevBytes = sql.exec<{ bytes: number }>("SELECT bytes FROM request_details WHERE id = ?", r.id).toArray()[0]?.bytes ?? 0;
       const payload = JSON.stringify({ context: detail.context, ...(detail.response ? { response: detail.response } : {}) });
+      const nextBytes = encoder.encode(payload).byteLength;
       sql.exec("INSERT INTO request_details(id,started,bytes,payload) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET started=excluded.started,bytes=excluded.bytes,payload=excluded.payload",
-        r.id, r.startedAt, encoder.encode(payload).byteLength, payload);
+        r.id, r.startedAt, nextBytes, payload);
+      return nextBytes - prevBytes;
     });
   }
 
   async recordCompletion(r: RequestRecord, response?: MessagePart): Promise<void> {
     await this.upsertRequest(r, sql => {
-      if (response === undefined) return;
-      const existing = sql.exec<{ payload: string }>("SELECT payload FROM request_details WHERE id=?", r.id).toArray()[0];
-      if (!existing) return;
+      if (response === undefined) return 0;
+      const existing = sql.exec<{ bytes: number; payload: string }>("SELECT bytes, payload FROM request_details WHERE id=?", r.id).toArray()[0];
+      if (!existing) return 0;
       try {
         const parsed = JSON.parse(existing.payload) as Record<string, unknown>;
         parsed.response = response;
         const nextPayload = JSON.stringify(parsed);
-        sql.exec("UPDATE request_details SET payload=?,bytes=? WHERE id=?", nextPayload, encoder.encode(nextPayload).byteLength, r.id);
-      } catch { /* ignore corrupt legacy payload */ }
+        const nextBytes = encoder.encode(nextPayload).byteLength;
+        sql.exec("UPDATE request_details SET payload=?,bytes=? WHERE id=?", nextPayload, nextBytes, r.id);
+        return nextBytes - existing.bytes;
+      } catch { return 0; /* ignore corrupt legacy payload */ }
     });
   }
 
   async recordBatch(traces: ToolTrace[]): Promise<void> {
     if (!traces.length) return;
     this.ensureMainSchema();
-    const sql = this.ctx.storage.sql, now = Date.now();
-    let wrote = false;
+    const sql = this.ctx.storage.sql, now = Date.now(), baseBytes = this.ensureDetailBytes();
+    let wrote = false, delta = 0;
     this.ctx.storage.transactionSync(() => {
       for (const trace of traces) {
         if (trace.startedAt < now - METADATA_MS) continue;
-        const prev = sql.exec<{ record: string }>("SELECT record FROM tool_traces WHERE id=?", trace.id).toArray()[0];
+        const prev = sql.exec<{ record: string; bytes: number }>("SELECT record, bytes FROM tool_traces WHERE id=?", trace.id).toArray()[0];
         const prevStatus = prev ? (JSON.parse(prev.record) as ToolSummary).status : undefined;
         if (prevStatus && prevStatus !== "running" && (prevStatus !== "interrupted" || trace.status === "running")) continue;
         const { arguments: args, result, structuredResult, ...summary } = trace;
@@ -122,10 +155,14 @@ export class RequestsDO extends DurableObject<Env> {
           if (!(e instanceof Error) || !e.message.includes("UNIQUE constraint failed")) throw e;
           sql.exec(q, trace.id, trace.thread, trace.binding.turnId, `${trace.callId}#${trace.id.slice(0, 8)}`, trace.startedAt, recJson, payload, bytes);
         }
+        delta += bytes - (prev?.bytes ?? 0);
         wrote = true;
       }
     });
-    if (wrote && await this.ctx.storage.getAlarm() === null) await this.ctx.storage.setAlarm(now + 3600_000);
+    if (wrote) {
+      this.approxDetailBytes = Math.max(0, baseBytes + delta);
+      await this.scheduleMaintenance(now, this.approxDetailBytes >= DETAIL_TRIM_HIGH_WATER);
+    }
   }
 
   async settleRunningTools(thread: string, actor: string, turnId: string | undefined, status: "aborted" | "interrupted", endedAt = Date.now()): Promise<number> {
@@ -195,7 +232,7 @@ export class RequestsDO extends DurableObject<Env> {
   healthSummary(now = Date.now()) {
     this.ensureMainSchema();
     const sql = this.ctx.storage.sql;
-    const detailBytes = sql.exec<{ n: number }>("SELECT (SELECT COALESCE(SUM(bytes),0) FROM request_details) + (SELECT COALESCE(SUM(bytes),0) FROM tool_traces) AS n").one().n;
+    const detailBytes = this.readDetailBytes();
     const counts = sql.exec<{ level: string; n: number }>("SELECT level, COUNT(*) AS n FROM ops_logs WHERE at >= ? GROUP BY level", now - 3600_000).toArray();
     return { detailBytes, maxDetailBytes: MAX_DETAIL_BYTES, detailUtilization: detailBytes / MAX_DETAIL_BYTES, recentErrors1h: counts.find(r => r.level === "error")?.n ?? 0, recentWarns1h: counts.find(r => r.level === "warn")?.n ?? 0 };
   }
@@ -317,22 +354,27 @@ export class RequestsDO extends DurableObject<Env> {
       sql.exec("DELETE FROM turn_timings WHERE rowid IN (SELECT rowid FROM turn_timings ORDER BY ended DESC LIMIT -1 OFFSET ?)", MAX_TURN_TIMINGS);
       sql.exec("DELETE FROM tool_traces WHERE rowid IN (SELECT rowid FROM tool_traces ORDER BY started DESC LIMIT -1 OFFSET ?)", MAX_TOOL_TRACES);
 
-      let bytes = sql.exec<{ n: number }>("SELECT (SELECT COALESCE(SUM(bytes),0) FROM request_details) + (SELECT COALESCE(SUM(bytes),0) FROM tool_traces) AS n").one().n;
-      for (let i = 0; i < 16 && bytes > MAX_DETAIL_BYTES; i++) {
-        const reqOld = sql.exec<{ id: string; started: number; bytes: number }>("SELECT id,started,bytes FROM request_details ORDER BY started,id LIMIT 64").toArray();
-        const toolOld = sql.exec<{ id: string; started: number; bytes: number }>("SELECT id,started,bytes FROM tool_traces WHERE payload IS NOT NULL ORDER BY started,id LIMIT 64").toArray();
-        const batch = [...reqOld.map(x => ({ ...x, k: "r" as const })), ...toolOld.map(x => ({ ...x, k: "t" as const }))].sort((a, b) => a.started - b.started || a.id.localeCompare(b.id)).slice(0, 64);
-        if (!batch.length) break;
-        for (const item of batch) {
-          if (item.k === "r") sql.exec("DELETE FROM request_details WHERE id=?", item.id);
-          else sql.exec("UPDATE tool_traces SET payload=NULL, bytes=0 WHERE id=?", item.id);
-          bytes -= item.bytes;
-          if (bytes <= MAX_DETAIL_BYTES) break;
+      let bytes = this.readDetailBytes();
+      if (bytes >= DETAIL_TRIM_HIGH_WATER) {
+        for (let i = 0; i < 16 && bytes > DETAIL_TRIM_TARGET; i++) {
+          const reqOld = sql.exec<{ id: string; started: number; bytes: number }>("SELECT id,started,bytes FROM request_details ORDER BY started,id LIMIT 64").toArray();
+          const toolOld = sql.exec<{ id: string; started: number; bytes: number }>("SELECT id,started,bytes FROM tool_traces WHERE payload IS NOT NULL ORDER BY started,id LIMIT 64").toArray();
+          const batch = [...reqOld.map(x => ({ ...x, k: "r" as const })), ...toolOld.map(x => ({ ...x, k: "t" as const }))].sort((a, b) => a.started - b.started || a.id.localeCompare(b.id)).slice(0, 64);
+          if (!batch.length) break;
+          for (const item of batch) {
+            if (item.k === "r") sql.exec("DELETE FROM request_details WHERE id=?", item.id);
+            else sql.exec("UPDATE tool_traces SET payload=NULL, bytes=0 WHERE id=?", item.id);
+            bytes -= item.bytes;
+            if (bytes <= DETAIL_TRIM_TARGET) break;
+          }
         }
       }
+      this.approxDetailBytes = Math.max(0, bytes);
     });
-    if (sql.exec<{ p: number }>("SELECT EXISTS(SELECT 1 FROM requests) OR EXISTS(SELECT 1 FROM tool_traces) OR EXISTS(SELECT 1 FROM ops_logs) OR EXISTS(SELECT 1 FROM turn_timings) AS p").one().p) {
-      await this.ctx.storage.setAlarm(Date.now() + 3600_000);
+    const remainingBytes = this.approxDetailBytes ?? 0;
+    const hasRows = sql.exec<{ p: number }>("SELECT EXISTS(SELECT 1 FROM requests) OR EXISTS(SELECT 1 FROM tool_traces) OR EXISTS(SELECT 1 FROM ops_logs) OR EXISTS(SELECT 1 FROM turn_timings) AS p").one().p;
+    if (hasRows || remainingBytes >= DETAIL_TRIM_HIGH_WATER) {
+      await this.ctx.storage.setAlarm(Date.now() + (remainingBytes >= DETAIL_TRIM_HIGH_WATER ? ALARM_RETRY_MS : ALARM_IDLE_MS));
     }
   }
 }
