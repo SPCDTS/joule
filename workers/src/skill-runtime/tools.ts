@@ -79,7 +79,7 @@ export function skillRuntimeExtension(host: SkillRuntimeHost) {
     if (!after || after.scope !== expected) throw new Error("skill_denied");
   };
   const ownerTools = host.namespace === "owner" ? [
-    defineTool({ name: "skill_state_import", description: "仅主人交互回合可用：从主人沙箱（/scratch/...）或私有对象（r2://...）直接导入登录态文件到技能的加密状态目录，不经模型上下文传递内容。", replay: "unsafe", structuredOutputSchema: resultSchema,
+    defineTool({ name: "skill_state_import", description: "Owner interactive turns only. Import a login state file from owner sandbox (/scratch/...) or private R2 (r2://...) directly into a skill's encrypted state directory without passing file contents through model context.", replay: "unsafe", structuredOutputSchema: resultSchema,
       parameters: Type.Object({ skill: SkillNameSchema, fromPath: Type.String({ minLength: 1, maxLength: 1024 }), toPath: Type.String({ minLength: 1, maxLength: 1024 }) }, strict),
       execute: ({ skill, fromPath, toPath }, api, context) => run(api, context, "state_import", skill, async caller => {
         await host.registry.skillRuntimeResolve("owner", skill);
@@ -89,23 +89,23 @@ export function skillRuntimeExtension(host: SkillRuntimeHost) {
         const summary = await host.sandbox("skill-state:" + skill).skillStateImport({ skill, files: [{ path: relativeSandboxPath(toPath), bytes }] });
         return { skill: summary.skill, revision: summary.revision, fileCount: summary.fileCount, totalBytes: summary.totalBytes };
       }) }),
-    defineTool({ name: "skill_state_list", description: "仅主人交互回合可用：查看技能加密状态目录的文件路径与字节数（不返回文件内容）。", replay: "safe", structuredOutputSchema: resultSchema,
+    defineTool({ name: "skill_state_list", description: "Owner interactive turns only. List file paths and byte sizes in a skill's encrypted state directory (without returning file contents).", replay: "safe", structuredOutputSchema: resultSchema,
       parameters: Type.Object({ skill: SkillNameSchema }, strict),
       execute: ({ skill }, api, context) => run(api, context, "state_list", skill, async () => { await host.registry.skillRuntimeResolve("owner", skill); return host.sandbox("skill-state:" + skill).skillStateList(skill); }) }),
-    defineTool({ name: "skill_state_clear", description: "仅主人交互回合可用：清空指定技能的全部加密登录态文件（含已删除技能的残留状态）。", replay: "unsafe", structuredOutputSchema: resultSchema,
+    defineTool({ name: "skill_state_clear", description: "Owner interactive turns only. Delete all encrypted login state files for a skill (including leftover state for deleted skills).", replay: "unsafe", structuredOutputSchema: resultSchema,
       parameters: Type.Object({ skill: SkillNameSchema }, strict),
       execute: ({ skill }, api, context) => run(api, context, "state_clear", skill, async () => ({ skill, ...await host.sandbox("skill-state:" + skill).skillStateClear(skill) })) }),
-    defineTool({ name: "skill_grant", description: "仅主人交互回合可用：授予或撤销指定私聊或群使用某技能加密状态沙箱（skill_bash）的权限。", replay: "unsafe", structuredOutputSchema: resultSchema,
+    defineTool({ name: "skill_grant", description: "Owner interactive turns only. Grant or revoke a group or private chat's permission to run a skill's encrypted state sandbox (skill_bash).", replay: "unsafe", structuredOutputSchema: resultSchema,
       parameters: Type.Object({ skill: SkillNameSchema, group: SkillGroupSchema, enabled: Type.Boolean() }, strict),
       execute: ({ skill, group, enabled }, api, context) => run(api, context, "grant", skill, () => host.setGrant(skill, group, enabled), { group, enabled }) }),
   ] : [];
   return defineExtension({
-    name: "cs.skill-runtime", namespace: { name: "skills", description: "技能专属加密状态沙箱与指定会话共享授权" },
+    name: "cs.skill-runtime", namespace: { name: "skills", description: "Encrypted skill state sandbox execution and per-scope skill grants" },
     tools: [
       ...ownerTools,
-      defineTool({ name: "skill_list", description: "列出当前会话已获授权可使用 skill_bash 共享状态沙箱的技能列表。", replay: "safe", structuredOutputSchema: resultSchema, parameters: Type.Object({}, strict),
+      defineTool({ name: "skill_list", description: "List skills currently authorized to run in the shared encrypted state sandbox via skill_bash.", replay: "safe", structuredOutputSchema: resultSchema, parameters: Type.Object({}, strict),
         execute: (_a, api, context) => run(api, context, "list", "", async caller => ({ skills: await host.registry.skillRuntimeList(caller.scope) })) }),
-      defineTool({ name: "skill_bash", description: "在技能专属加密状态沙箱中执行命令（群与普通私聊限用主人已授权的技能）。/opt/skill 为只读 SKILL.md 与技能附件；/opt/skill-state（SKILL_STATE_DIR、HOME、XDG_*）保存持久登录态并在正常退出后自动加密写回 R2；/opt/skill-out（SKILL_OUT_DIR）中的产物会自动写入 r2://.tmp/...，outputs[].path 可直接传给 send_file({ path })。", replay: "unsafe", structuredOutputSchema: resultSchema,
+      defineTool({ name: "skill_bash", description: "Run a bash command in a skill's isolated encrypted state sandbox (groups and non-owner private chats require owner grant). /opt/skill holds read-only SKILL.md and skill files; /opt/skill-state (SKILL_STATE_DIR, HOME, XDG_*) persists encrypted state back to R2 on normal exit; files written to /opt/skill-out (SKILL_OUT_DIR) export to r2://.tmp/... and outputs[].path can be passed to send_file.", replay: "unsafe", structuredOutputSchema: resultSchema,
         parameters: Type.Object({ skill: SkillNameSchema, command: Type.String({ minLength: 1, maxLength: 16384 }), timeoutSec: Type.Optional(Type.Integer({ minimum: 1, maximum: 120 })) }, strict),
         execute: ({ skill, command, timeoutSec }, api, context) => run(api, context, "bash", skill, caller => executeResolvedSkillBash({
           scope: caller.scope, skill, command, timeoutSec, registry: host.registry, stateSandbox: host.sandbox("skill-state:" + skill), outputSandbox: host.sandbox(caller.scope),

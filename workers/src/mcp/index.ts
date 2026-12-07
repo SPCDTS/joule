@@ -71,9 +71,9 @@ export class ThreadMcp {
       sections: [section("mcp-policy", () => MCP_RULE + MCP_RESULT_INSTRUCTIONS + (this.entries.has("cua") && (this.scope === "owner" || !!this.config.cuaSpaces?.length)
         ? " " + cuaMcpInstructions(false) : ""))],
       tools: [
-        defineTool({ name: "mcp_refresh_tools", description: "在 codemode 中刷新 MCP 目录，不执行远端业务操作。", parameters: Type.Object({}, { additionalProperties: false }), replay: "unsafe", callers: ["tools"],
+        defineTool({ name: "mcp_refresh_tools", description: "Refresh remote MCP tool catalogs inside codemode without executing business operations.", parameters: Type.Object({}, { additionalProperties: false }), replay: "unsafe", callers: ["tools"],
           execute: async (_a, api, ctx) => { const owner = async () => { const a = await this.authorize(api, ctx); return !!a && await this.hasAccess(a); }; return await owner() ? { output: [{ type: "text", text: JSON.stringify(await this.refreshAll(owner, ctx.abortSignal)) }] } : mcpFailure("denied"); } }),
-        ...(["list", "templates", "read"] as const).map(action => defineTool({ name: `mcp_resources_${action}`, description: action === "read" ? "读取已授权服务目录或模板中的资源 URI。" : "列出已授权 MCP 服务的资源或资源模板。",
+        ...(["list", "templates", "read"] as const).map(action => defineTool({ name: `mcp_resources_${action}`, description: action === "read" ? "Read a resource URI from an authorized MCP server catalog or template." : "List resources or resource templates from an authorized MCP server.",
           parameters: Type.Object({ server: Type.String({ minLength: 1, maxLength: 64 }), uri: Type.Optional(Type.String({ minLength: 1, maxLength: 4096 })) }, { additionalProperties: false }),
           structuredOutputSchema: mcpCodemodeSchema(), replay: "safe", callers: ["tools"], execute: async (args, api, ctx) => mcpCodemodeResult(await this.resourceCall(args.server, action, args.uri, () => this.authorize(api, ctx), ctx)) })),
       ] }));

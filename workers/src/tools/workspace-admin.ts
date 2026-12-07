@@ -47,7 +47,7 @@ const text = (value: unknown, isError = false, structured = false): ToolExecutio
   output: [{ type: "text", text: typeof value === "string" ? value : JSON.stringify(value) }],
 });
 const pathParams = {
-  path: Type.String({ minLength: 1, maxLength: 1024, description: "/scratch 下的技能目录路径（相对路径基于 /scratch）" }),
+  path: Type.String({ minLength: 1, maxLength: 1024, description: "Skill directory under /scratch (relative paths resolve against /scratch)" }),
   name: Type.Optional(Type.String({ pattern: "^[a-z0-9][a-z0-9-]{0,63}$" })),
 };
 
@@ -64,14 +64,14 @@ export function createWorkspaceAdminExtension(deps: WorkspaceAdminToolDeps) {
     }
   }
   return defineExtension({
-    name: "cs.workspace-admin", namespace: { name: "workspace-skills", description: "Cloudflare 沙箱技能检查与发布" },
+    name: "cs.workspace-admin", namespace: { name: "workspace-skills", description: "Inspect and publish skills from the Cloudflare sandbox workspace" },
     tools: [
-      defineTool({ name: "skill_inspect", replay: "safe", description: "检查 /scratch 下的技能目录结构并返回 packageHash 与 Registry 的 expectedRevision，供 skill_publish 使用。",
+      defineTool({ name: "skill_inspect", replay: "safe", description: "Inspect a skill directory under /scratch and return its packageHash and Registry expectedRevision before calling skill_publish.",
         parameters: Type.Object(pathParams, { additionalProperties: false }),
         structuredOutputSchema: Type.Object({ name: Type.String(), description: Type.String(), packageHash: Type.String(), expectedRevision: Type.String(),
           files: Type.Array(Type.Object({ path: Type.String(), bytes: Type.Number(), sha256: Type.String() })) }),
         execute: (args, api, context) => boundary("inspect", api, context, (sb, reg) => inspectWorkspaceSkill(sb, reg, args)) }),
-      defineTool({ name: "skill_publish", replay: "unsafe", description: "基于 skill_inspect 返回的 packageHash 与 expectedRevision 做 CAS 检查并发布 /scratch 下的技能目录。",
+      defineTool({ name: "skill_publish", replay: "unsafe", description: "Publish the inspected skill directory under /scratch with CAS verification using packageHash and expectedRevision from skill_inspect.",
         parameters: Type.Object({ ...pathParams, packageHash: Type.String({ pattern: "^[a-f0-9]{64}$" }), expectedRevision: Type.String({ minLength: 1, maxLength: 100 }) }, { additionalProperties: false }),
         execute: (args, api, context) => boundary("publish", api, context, (sb, reg) => publishWorkspaceSkill(sb, reg, args)) }),
     ].map(tool => ({ ...tool, callers: ["tools"] as const })),

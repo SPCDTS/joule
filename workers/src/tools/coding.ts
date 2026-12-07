@@ -70,11 +70,11 @@ function codingTool<P extends TSchema>(deps: CodingDeps, { kind, audit, run, ...
 }
 const sandboxTarget = { sandboxId: Type.Optional(ResourceIdSchema) };
 const EditParams = Type.Object({
-  ...sandboxTarget, path: Type.String({ minLength: 1, description: `待编辑文件路径（相对 ${SCRATCH_ROOT} 或绝对路径）` }),
+  ...sandboxTarget, path: Type.String({ minLength: 1, description: `Path to the file to edit (relative to ${SCRATCH_ROOT} or absolute)` }),
   edits: Type.Array(Type.Object({
-    oldText: Type.String({ minLength: 1, description: "要精确替换的原文件片段，须在原文件中唯一，且不得与本次其他 edits[].oldText 重叠。" }),
-    newText: Type.String({ description: "替换后的新文本。" }),
-  }, { additionalProperties: false }), { minItems: 1, description: "一处或多处精确替换；全部基于原文件匹配（非增量顺序），禁止重叠或嵌套，相邻改动请合并为同一条。" }),
+    oldText: Type.String({ minLength: 1, description: "Exact text for one targeted replacement. Must be unique in the original file and must not overlap with other edits[].oldText." }),
+    newText: Type.String({ description: "Replacement text for this targeted edit." }),
+  }, { additionalProperties: false }), { minItems: 1, description: "Targeted replacements matched against the original file (not incrementally). Do not overlap or nest; merge adjacent changes into one edit." }),
 }, { additionalProperties: false });
 function prepareEditArguments(input: unknown): Static<typeof EditParams> {
   if (!input || typeof input !== "object" || Array.isArray(input)) return input as Static<typeof EditParams>;
@@ -91,12 +91,12 @@ export function createCodingExtension(deps: CodingDeps) {
   const tools = [
     codingTool(deps, {
       name: "read", kind: "coding_read", replay: "safe", structuredOutputSchema: SandboxReadOutput,
-      description: `读取沙箱文件或私有 R2 对象（文本或图片）。文本最多返回 2000 行或 50KB，大文件请配合 offset/limit 分段读取。相对路径基于 ${SCRATCH_ROOT}；传 r2://... 可不启容器直接读取私有对象。主人会话可传 workspace=\"group:<群号>\" 只读该群 r2:// 对象，省略则读当前沙箱。`,
+      description: `Read a text file or image from the sandbox or private R2 storage. Images return structured content for image(result.image). Text truncates at 2000 lines or 50KB; use offset/limit for large files. Relative paths resolve against ${SCRATCH_ROOT}; pass r2://... to read durable objects without booting a container. Owner turns may set workspace="group:<id>" to read that group's r2:// object.`,
       parameters: Type.Object({ ...sandboxTarget,
-        path: Type.String({ minLength: 1, description: `待读路径（相对 ${SCRATCH_ROOT}、${SCRATCH_ROOT}/${OUT_ROOT} 绝对路径或 r2://...）` }),
-        workspace: Type.Optional(Type.String({ pattern: "^group:[1-9][0-9]{0,19}$", description: "仅主人会话可用：只读指定群工作区的 r2:// 对象；省略则读当前沙箱" })),
-        offset: Type.Optional(Type.Integer({ minimum: 1, description: "起始行号（从 1 开始）" })),
-        limit: Type.Optional(Type.Integer({ minimum: 1, description: "最多读取行数" })),
+        path: Type.String({ minLength: 1, description: `Path to read (relative to ${SCRATCH_ROOT}, under ${SCRATCH_ROOT}/${OUT_ROOT}, or r2://...)` }),
+        workspace: Type.Optional(Type.String({ pattern: "^group:[1-9][0-9]{0,19}$", description: "Owner-only target group workspace for r2:// objects; omitted reads the current sandbox" })),
+        offset: Type.Optional(Type.Integer({ minimum: 1, description: "1-indexed start line number" })),
+        limit: Type.Optional(Type.Integer({ minimum: 1, description: "Maximum number of lines to read" })),
       }, { additionalProperties: false }),
       run: async ({ path, workspace, sandboxId, offset, limit }, sandbox, api, context) => {
         if (workspace !== undefined && sandboxId !== undefined) throw new Error("invalid_request");
@@ -110,20 +110,20 @@ export function createCodingExtension(deps: CodingDeps) {
     }),
     codingTool(deps, {
       name: "write", kind: "coding_write", replay: "safe",
-      description: `向沙箱工作区写入文件（${SCRATCH_ROOT} 或 ${OUT_ROOT}）。相对路径基于 ${SCRATCH_ROOT}（48h 临时工作台）；永久保存单文件请用 r2_write。自动创建父目录。`,
-      parameters: Type.Object({ ...sandboxTarget, path: Type.String({ minLength: 1, description: `待写入路径（相对 ${SCRATCH_ROOT} 或位于 ${OUT_ROOT} 下）` }), content: Type.String({ description: "要写入的文件内容" }) }, { additionalProperties: false }),
+      description: `Write content to a sandbox file (${SCRATCH_ROOT} or ${OUT_ROOT}). Relative paths resolve against ${SCRATCH_ROOT} (48h task scratchpad); use r2_write for permanent files. Creates parent directories automatically.`,
+      parameters: Type.Object({ ...sandboxTarget, path: Type.String({ minLength: 1, description: `Path to write (relative to ${SCRATCH_ROOT} or under ${OUT_ROOT})` }), content: Type.String({ description: "File content to write" }) }, { additionalProperties: false }),
       run: async ({ path, content }, sandbox, api) => { const t = sandboxPath(path), { bytes } = await sandbox.writeFile(t, content, `task:${api.taskId}`); return { result: text(`Successfully wrote ${bytes} bytes to ${t}`) }; },
     }),
     codingTool(deps, {
       name: "edit", kind: "coding_edit", replay: "safe", parameters: EditParams, prepareArguments: prepareEditArguments,
-      description: "通过精确文本替换编辑沙箱中的单个文件。每条 edits[].oldText 须在原文件中唯一且互不重叠；改动同一块或相邻行时请合并为一条，勿包含大段未修改内容。",
+      description: "Edit a single sandbox file using exact text replacement. Every edits[].oldText must match a unique, non-overlapping region of the original file; merge adjacent changes into one edit.",
       run: async ({ path, edits }, sandbox, api) => { const t = sandboxPath(path), { replaced } = await sandbox.editFile(t, edits, `task:${api.taskId}`); return { result: text(`Successfully replaced ${replaced} block(s) in ${t}.`) }; },
     }),
     codingTool(deps, {
       name: "bash", kind: "coding_exec", replay: "unsafe", outputLimits: { retain: "tail" }, audit: ({ command }) => ({ commandLength: command.length }),
-      description: `在沙箱中执行 bash 命令（默认 cwd=${SCRATCH_ROOT}）。写入 ${OUT_ROOT} 的文件在正常退出后自动导出为 7 天 r2:// 引用。返回 stdout、stderr 末尾各最多 64KB 及退出码；默认超时 ${DEFAULT_TIMEOUT_S} 秒，上限 ${EXEC_MAX_TIMEOUT_MS / 1000} 秒。`,
-      parameters: Type.Object({ ...sandboxTarget, command: Type.String({ minLength: 1, description: "要执行的 bash 命令" }), cwd: Type.Optional(Type.String({ minLength: 1, description: `工作目录（默认 ${SCRATCH_ROOT}）` })),
-        timeout: Type.Optional(Type.Number({ exclusiveMinimum: 0, maximum: EXEC_MAX_TIMEOUT_MS / 1000, description: `超时秒数（默认 ${DEFAULT_TIMEOUT_S}，上限 ${EXEC_MAX_TIMEOUT_MS / 1000}）` })) }, { additionalProperties: false }),
+      description: `Execute a bash command in the sandbox (default cwd=${SCRATCH_ROOT}). Files written to ${OUT_ROOT} export as 7-day r2:// outputs on normal exit. Returns stdout, stderr (last 64KB each), and exit code; default timeout ${DEFAULT_TIMEOUT_S}s, max ${EXEC_MAX_TIMEOUT_MS / 1000}s.`,
+      parameters: Type.Object({ ...sandboxTarget, command: Type.String({ minLength: 1, description: "Bash command to execute" }), cwd: Type.Optional(Type.String({ minLength: 1, description: `Working directory (defaults to ${SCRATCH_ROOT})` })),
+        timeout: Type.Optional(Type.Number({ exclusiveMinimum: 0, maximum: EXEC_MAX_TIMEOUT_MS / 1000, description: `Timeout in seconds (default ${DEFAULT_TIMEOUT_S}, max ${EXEC_MAX_TIMEOUT_MS / 1000})` })) }, { additionalProperties: false }),
       run: async ({ command, cwd, timeout }, sandbox, api) => {
         const seconds = timeout ?? DEFAULT_TIMEOUT_S;
         const run = await sandbox.exec(command, { cwd: sandboxPath(cwd ?? SCRATCH_ROOT), timeoutMs: Math.ceil(seconds * 1000), operationId: `task:${api.taskId}` });
@@ -146,10 +146,10 @@ export function sandboxResourceTools(resources: { list(): Promise<Static<typeof 
     return Check(schema, value) ? { ...text(raw), structuredOutput: value } : text("invalid_resource：Cloudflare 工作区记录无效。", true);
   }
   return [
-    defineTool({ name: "sandbox_list", replay: "safe", callers: ["tools"], description: "列出当前会话的 Cloudflare 工作区 resources 与默认 ID assignedSandboxId。",
+    defineTool({ name: "sandbox_list", replay: "safe", callers: ["tools"], description: "List available Cloudflare sandbox workspaces (resources) and the default assignedSandboxId for this thread.",
       parameters: Type.Object({}, { additionalProperties: false }), structuredOutputSchema: ResourceListSchema,
       execute: async (_a, api, c) => await resources.allowed(api, c) ? resourceResult(ResourceListSchema, await resources.list()) : text(NOT_ALLOWED, true) }),
-    defineTool({ name: "sandbox_create", replay: "safe", callers: ["tools"], description: "创建独立的 Cloudflare 工作区（空 `/scratch`）。把返回的 id 传给 subagent.spawn.sandboxId 可分配给子任务。",
+    defineTool({ name: "sandbox_create", replay: "safe", callers: ["tools"], description: "Create an isolated Cloudflare sandbox workspace with an empty /scratch directory. Pass the returned id to subagent.spawn.sandboxId to assign it to subagents.",
       parameters: CreateResourceSchema, structuredOutputSchema: SandboxResourceSchema,
       execute: async (args, api, c) => {
         if (!await resources.allowed(api, c)) return text(NOT_ALLOWED, true);

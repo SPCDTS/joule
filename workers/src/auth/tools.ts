@@ -29,31 +29,31 @@ export function createAccessExtension(host: AccessDeps) {
     }
   }
   return defineExtension({
-    name: "cs.access", namespace: { name: "access", description: "QQ 用户、设备、MCP、技能授权及聊天目录和有向通信边" },
+    name: "cs.access", namespace: { name: "access", description: "QQ user, device, MCP, and skill grants, chat directory, and directed agent communication edges" },
     tools: [
-      defineTool({ name: "edge_list", description: "列出部署基线、持久覆盖及有效有向边。", replay: "safe", parameters: Type.Object({}, { additionalProperties: false }),
+      defineTool({ name: "edge_list", description: "List baseline, override, and effective directed agent communication edges.", replay: "safe", parameters: Type.Object({}, { additionalProperties: false }),
         execute: (_a, api, c) => run(api, c, () => host.registry().edgeList()) }),
       ...(["allow", "deny"] as const).map(d => defineTool({ name: d === "allow" ? "edge_grant" : "edge_revoke", replay: "unsafe",
-        description: d === "allow" ? "授予单向通信；反向需要另行授权。" : "持久撤销单向通信，包括部署基线。",
+        description: d === "allow" ? "Grant a one-way agent communication edge; the reverse direction must be granted separately." : "Persistently revoke a one-way agent communication edge, including deployment baselines.",
         parameters: Type.Object({ from: Type.String(), to: Type.String() }, { additionalProperties: false }),
         execute: ({ from, to }, api, c) => run(api, c, actor => host.registry().edgeSet(from, to, d, actor)) })),
-      defineTool({ name: "qq_chats", description: "仅主人可用：列出机器人可发消息的好友与群目录，可按名称/ID 过滤（默认 50 条，上限 100）。仅作目录查询，不授予发送或读历史权限。", replay: "safe",
+      defineTool({ name: "qq_chats", description: "Owner only. List friends and groups the bot can message. Optional query filters names or IDs; limit defaults to 50 (max 100). Grants no send or read history permission.", replay: "safe",
         parameters: Type.Object({ query: Type.Optional(Type.String({ maxLength: 100 })), limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 100 })), refresh: Type.Optional(Type.Boolean()) }, { additionalProperties: false }),
         execute: (args, api, c) => run(api, c, async () => {
           const q = args.query?.trim().toLowerCase(), matched = (await host.bridge().chats(args.refresh ?? false)).filter(chat => !q || `${chat.name} ${scopeOf(chat.target)}`.toLowerCase().includes(q));
           return { total: matched.length, chats: matched.slice(0, args.limit ?? 50).map(chat => ({ ...chat, address: `qq:${scopeOf(chat.target)}` })) };
         }) }),
-      defineTool({ name: "auth_devices", replay: "safe", structuredOutputSchema: recordSchema, description: "查询可分配设备、目标会话的现有设备及 Android 能力、授权修订号。",
+      defineTool({ name: "auth_devices", replay: "safe", structuredOutputSchema: recordSchema, description: "List assignable Cua devices, current device grants, Android capabilities, and grant revision for a QQ scope.",
         parameters: Type.Object({ scope: QqConversationScope }, { additionalProperties: false }), execute: ({ scope }, api, c) => run(api, c, () => permissions.deviceDirectory(scope), true) }),
-      defineTool({ name: "auth_mcp_list", replay: "safe", structuredOutputSchema: recordSchema, description: "查询可授权的 MCP 服务和工具。传 server 时同时返回目标会话在该服务的授权及修订号。",
+      defineTool({ name: "auth_mcp_list", replay: "safe", structuredOutputSchema: recordSchema, description: "List grantable MCP servers and tools. Pass server to include the target scope's current grant and revision.",
         parameters: Type.Object({ scope: QqConversationScope, server: Type.Optional(McpServerId) }, { additionalProperties: false }), execute: ({ scope, server }, api, c) => run(api, c, () => permissions.mcpDirectory(scope, server), true) }),
-      defineTool({ name: "auth_manage", replay: "unsafe", structuredOutputSchema: recordSchema, description: "修改一项授权。用 auth_list 核对账号，用 auth_devices 或 auth_mcp_list 取得可选资源与修订号。set 类操作替换所选范围的配置；保留仍需要的项目。空设备/工具列表、关闭技能或 revoke_user 可撤权。",
+      defineTool({ name: "auth_manage", replay: "unsafe", structuredOutputSchema: recordSchema, description: "Apply one permission change (user, device, Android capability, MCP, or skill grant). Read auth_list, auth_devices, or auth_mcp_list first for targets and revisions; set actions replace the selected scope.",
         parameters: Type.Object({ change: PermissionChange }, { additionalProperties: false }),
         execute: ({ change }, api, c) => run(api, c, async actor => {
           const res = await permissions.apply(change, actor);
           return res && "grants" in res ? (change.action === "set_devices" || change.action === "set_android_caps" ? { revision: res.revision, grant: res.grants.find(g => g.scope === change.input.scope) ?? null } : { revision: res.revision }) : { grant: res };
         }, true) }),
-      defineTool({ name: "auth_list", replay: "safe", description: "查询授权。传 user 一次查看该 QQ 账号在本人私聊或指定群的用户能力、设备、MCP 和技能。省略 user 时列出前 100 条 QQ 用户授权。",
+      defineTool({ name: "auth_list", replay: "safe", description: "Inspect permissions. Pass user to view that QQ user's capabilities, device, MCP, and skill grants (optionally scoped); omit user to list the first 100 QQ user grants.",
         parameters: Type.Object({ user: Type.Optional(GrantInputSchema.properties.user), scope: Type.Optional(QqConversationScope) }, { additionalProperties: false }),
         execute: ({ user, scope }, api, c) => run(api, c, async () => {
           if (user) return permissions.inspect(user, scope);
@@ -61,9 +61,9 @@ export function createAccessExtension(host: AccessDeps) {
           const grants = await permissions.listUsers();
           return { total: grants.length, grants: grants.slice(0, 100) };
         }) }),
-      defineTool({ name: "auth_grant", description: "仅主人可用：用完整能力列表覆盖用户的发送/定时/工作区授权（修改前先查现有授权）。workspace 仅开放该用户本人 QQ 私聊及其派生子任务；targets 留空禁止主动跨会话发送；scopes 省略表示不限来源，空数组表示禁止任何来源；省略 expires_in_hours 表示长期有效。", replay: "unsafe", parameters: GrantInputSchema,
+      defineTool({ name: "auth_grant", description: "Owner only. Replace a user's send, schedule, and workspace capabilities with the complete list (read existing grants first). workspace allows files and shell only in that user's own QQ private chat and its subagents. Empty targets forbid proactive cross-chat sends; omitted scopes allow any source; omitted expires_in_hours means no expiry.", replay: "unsafe", parameters: GrantInputSchema,
         execute: (args, api, c) => run(api, c, actor => permissions.apply({ action: "set_user", input: args }, actor)) }),
-      defineTool({ name: "auth_revoke", description: "仅主人可用：立即撤销指定用户的选定能力；省略 caps 时一并撤销 send、schedule 与 workspace 授权。设备、MCP 与技能授权请用 auth_manage 单独管理。", replay: "unsafe", parameters: GrantRevokeSchema,
+      defineTool({ name: "auth_revoke", description: "Owner only. Revoke selected user capabilities immediately; omit caps to revoke send, schedule, and workspace grants. Manage device, MCP, and skill grants via auth_manage.", replay: "unsafe", parameters: GrantRevokeSchema,
         execute: (args, api, c) => run(api, c, actor => permissions.apply({ action: "revoke_user", input: args }, actor)) }),
     ].map(tool => ({ ...tool, callers: ["model", "tools"] as const })),
   });

@@ -99,7 +99,7 @@ export function createOpsExtension(deps: OpsExtensionDeps) {
   const healthTool = {
     ...defineTool({
       name: "ops_health",
-      description: "查看实例健康摘要（Bridge、模型、MCP、定时任务、事件来源、沙箱遥测及未关闭告警）。深入查询用量、请求、工具详情或日志请在 codemode 中调用 tools.ops_usage / tools.ops_requests / tools.ops_inspect / tools.ops_logs。",
+      description: "Read instance health summary (Bridge, models, MCP, schedules, event sources, sandbox telemetry, and active alerts). For deeper queries use tools.ops_usage, ops_requests, ops_inspect, or ops_logs in codemode.",
       parameters: Type.Object({}, { additionalProperties: false }), structuredOutputSchema: structuredSchema, replay: "safe",
       execute: (_args, api, context) => guard("ops_health", api, context, async () => {
         const [report, activeAlerts] = await Promise.all([healthReport(deps.env), deps.env.REGISTRY.getByName("main").activeAlerts(10).catch(() => [])]);
@@ -112,7 +112,7 @@ export function createOpsExtension(deps: OpsExtensionDeps) {
   const codemodeTools = [
     defineTool({
       name: "ops_usage",
-      description: "统计时间窗内模型请求量、失败数、Token、估算费用与延迟指标，默认排除当前回合。",
+      description: "Aggregate model request counts, failures, token usage, estimated cost, and latency over a time window (excludes current turn by default).",
       parameters: Type.Object({
         hours: Type.Optional(Type.Integer({ minimum: 1, maximum: 720 })), thread: Type.Optional(Type.String({ pattern: THREAD_PATTERN })),
         model: Type.Optional(Type.String({ minLength: 1, maxLength: 160 })), purpose: Type.Optional(PURPOSE_SCHEMA), includeCurrentTurn: Type.Optional(Type.Boolean()),
@@ -126,7 +126,7 @@ export function createOpsExtension(deps: OpsExtensionDeps) {
     }),
     defineTool({
       name: "ops_requests",
-      description: "列出近期模型请求记录（默认排除当前回合），可选附带回合耗时；非 owner 记录自动脱敏。",
+      description: "List recent model request records (excludes current turn by default) with optional turn timings; non-owner records are automatically redacted.",
       parameters: Type.Object({
         hours: Type.Optional(Type.Integer({ minimum: 1, maximum: 720 })), thread: Type.Optional(Type.String({ pattern: THREAD_PATTERN })),
         model: Type.Optional(Type.String({ minLength: 1, maxLength: 160 })), status: Type.Optional(STATUS_SCHEMA), purpose: Type.Optional(PURPOSE_SCHEMA),
@@ -147,7 +147,7 @@ export function createOpsExtension(deps: OpsExtensionDeps) {
     }),
     defineTool({
       name: "ops_inspect",
-      description: "按 ID 查看单次请求（kind='request'）或工具调用（kind='tool'）详情；非 owner 强制仅返回脱敏摘要。",
+      description: "Inspect a single model request (kind='request') or tool call (kind='tool') by ID; non-owner records return redacted summaries only.",
       parameters: Type.Object({ kind: Type.Union([Type.Literal("request"), Type.Literal("tool")]), id: Type.String({ minLength: 1, maxLength: 80 }), summaryOnly: Type.Optional(Type.Boolean()) }, { additionalProperties: false }),
       structuredOutputSchema: structuredSchema, replay: "safe",
       execute: (args, api, context) => guard("ops_inspect", api, context, async () => {
@@ -167,7 +167,7 @@ export function createOpsExtension(deps: OpsExtensionDeps) {
     }),
     defineTool({
       name: "ops_logs",
-      description: "查询诊断日志（source='diag'）或会话审计日志（source='audit'）。",
+      description: "Query structured diagnostic logs (source='diag') or thread audit logs (source='audit').",
       parameters: Type.Object({
         source: Type.Optional(Type.Union([Type.Literal("diag"), Type.Literal("audit")])), hours: Type.Optional(Type.Integer({ minimum: 1, maximum: 720 })),
         thread: Type.Optional(Type.String({ pattern: THREAD_PATTERN })), level: Type.Optional(Type.Union([Type.Literal("warn"), Type.Literal("error")])),
@@ -195,5 +195,5 @@ export function createOpsExtension(deps: OpsExtensionDeps) {
     }),
   ].map(tool => ({ ...tool, callers: ["tools"] as const }));
 
-  return defineExtension({ name: "cs.ops", namespace: { name: "runtime-ops", description: "运行状态、用量、请求轨迹与诊断日志" }, tools: [healthTool, ...codemodeTools, ...deps.resourceTools ?? []] });
+  return defineExtension({ name: "cs.ops", namespace: { name: "runtime-ops", description: "Runtime health, model usage, request traces, and diagnostic or audit logs" }, tools: [healthTool, ...codemodeTools, ...deps.resourceTools ?? []] });
 }
