@@ -84,9 +84,23 @@ test("usage 视图加载统计、图表、请求列表并打开请求与工具�
 
 test("chat 与 chat-navigation 渲染对话、步骤进度、子会话历史及导航树", async () => {
   const { window, document, click, settle } = mountDom(ADMIN_PAGE_HTML, { token: "synthetic-admin-test" });
-  const requests = [];
+  const requests = [], usageCalls = [];
   globalThis.fetch = async (path, opts) => {
     requests.push([opts?.method ?? "GET", String(path)]);
+    if (String(path).startsWith("/admin/usage")) {
+      usageCalls.push(String(path));
+      return Response.json({
+        summary: { requests: 1, failed: 0, running: 0, measured: 1, inputTokens: 10, outputTokens: 5, reasoningTokens: 0, cacheRead: 0, cacheInputTokens: 0, cacheMeasured: 0, costUsd: 0, doneCount: 1, avgDuration: 100, avgTtft: 50, avgFirstEvent: 50, durationP50: 100, durationP95: 100 },
+        series: [{ at: Date.now(), requests: 1, inputTokens: 10, outputTokens: 5 }],
+        models: [{ model: "faux/test", requests: 1, inputTokens: 10, outputTokens: 5, costUsd: 0 }],
+        choices: ["faux/test"], bucket: 3600_000, retainedSince: Date.now(),
+        retention: { metadataDays: 30, detailsDays: 7, maxRequests: 20000, maxDetailBytes: 128 * 1024 * 1024 },
+      });
+    }
+    if (String(path).startsWith("/admin/requests?")) {
+      usageCalls.push(String(path));
+      return Response.json({ requests: [{ id: "req-sub-1", thread: "group:test", actor: "11111111-1111-4111-8111-111111111111", purpose: "subagent", startedAt: Date.now(), endedAt: Date.now(), provider: "faux", model: "test", status: "done", inputTokens: 10, outputTokens: 5, cacheRead: 0, cacheWrite: 0, reasoningTokens: 0, durationMs: 100, contextWindow: 8192, detailAvailable: true }] });
+    }
     if (String(path).startsWith("/admin/threads/owner/chat")) {
       return Response.json({
         messages: [
@@ -112,11 +126,19 @@ test("chat 与 chat-navigation 渲染对话、步骤进度、子会话历史及�
     throw new Error("unexpected " + path);
   };
 
-  const { state, cs, chat, nav, usage } = await bundleModule({
-    contents: 'export { state, cs } from "./browser/state"; export * as chat from "./browser/chat"; export * as nav from "./browser/chat-navigation"; export * as usage from "./browser/usage";',
+  const { runtimeHooks, state, cs, chat, nav, usage } = await bundleModule({
+    contents: 'export { runtimeHooks, state, cs } from "./browser/state"; export * as chat from "./browser/chat"; export * as nav from "./browser/chat-navigation"; export * as usage from "./browser/usage";',
   });
   state.overview = { threads: [{ key: "owner", name: "主人会话", kind: "owner", stats: {} }, { key: "group:test", name: "测试群", kind: "group", stats: {} }], commit: "abc", bridge: { connected: true, selfId: "1", ignored: 0 }, model: { provider: "faux", id: "test" }, sendRules: [], schedule: { active: 0, paused: 0 }, events: { held: 0 }, mcp: [], configured: {} };
   cs.view = "chat";
+  runtimeHooks.consoleView = view => {
+    cs.view = view;
+    document.getElementById("view-requests").hidden = view !== "usage";
+    document.getElementById("view-chat").hidden = view !== "chat";
+    if (view === "usage") void usage.loadUsage();
+    else if (view === "chat") void chat.loadChat();
+  };
+  usage.initUsage();
   chat.initChat();
   nav.renderChatNavigation();
   await settle();
@@ -136,6 +158,27 @@ test("chat 与 chat-navigation 渲染对话、步骤进度、子会话历史及�
   await settle();
   assert.match(document.getElementById("chat-messages").textContent, /已确认正常/);
   assert.ok(requests.some(([, p]) => p.includes("/admin/subagents/")));
+
+  // Subagent #chat-actions keeps "requests" item visible while hiding thread-only items, and navigates to scoped usage
+  const chatActions = document.getElementById("chat-actions");
+  assert.equal(chatActions.hidden, false);
+  const subMenuValues = [...document.querySelectorAll("#chat-actions-content ui-menu-item")].map(el => el.getAttribute("value"));
+  assert.deepEqual(subMenuValues, ["requests"]);
+  chatActions.dispatchEvent(new window.CustomEvent("action", { detail: { value: "requests", waitUntil() {} } }));
+  await settle();
+  assert.equal(document.getElementById("req-actor-scope").hidden, false);
+  assert.match(document.getElementById("req-actor-label").textContent, /111111/);
+  assert.ok(usageCalls.some(p => p.startsWith("/admin/usage?") && p.includes("actor=11111111-1111-4111-8111-111111111111") && p.includes("purpose=subagent")));
+  assert.ok(usageCalls.some(p => p.startsWith("/admin/requests?") && p.includes("actor=11111111-1111-4111-8111-111111111111")));
+  await click(document.getElementById("req-actor-clear"));
+  await settle();
+  assert.equal(document.getElementById("req-actor-scope").hidden, true);
+  assert.ok(usageCalls.at(-1).startsWith("/admin/") && !usageCalls.at(-1).includes("actor="));
+
+  // Fallback: when menu has zero items, renderChatHeader hides #chat-actions instead of leaving an empty popover
+  document.getElementById("chat-actions-content").replaceChildren();
+  chat.renderChatHeader();
+  assert.equal(chatActions.hidden, true);
 
   // "定位到对话" preserves locateTurn across chooseChat and scrolls to the turn section
   let scrolledTurn = null;

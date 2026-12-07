@@ -242,6 +242,10 @@ export class RequestsDO extends DurableObject<Env> {
     for (const [col, val] of [["thread", q.thread], ["model", q.model], ["status", q.status], ["purpose", q.purpose], ["turn_id", q.turnId]] as const) {
       if (val) { where.push(col + " = ?"); args.push(val); }
     }
+    if (q.actor) {
+      where.push(q.actor === "thread" ? "COALESCE(json_extract(record,'$.actor'),'thread') = ?" : "json_extract(record,'$.actor') = ?");
+      args.push(q.actor);
+    }
     if (q.excludeTurnId) { where.push("(turn_id IS NULL OR turn_id != ?)"); args.push(q.excludeTurnId); }
     return { where: where.join(" AND "), args };
   }

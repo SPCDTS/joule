@@ -135,11 +135,12 @@ const intParam = (p: URLSearchParams, k: string) => {
 };
 function requestFilters(url: URL): RequestFilters {
   const p = url.searchParams, now = Date.now(), since = intParam(p, "since") ?? now - 86400_000, until = intParam(p, "until") ?? now;
-  const thread = p.get("thread") || undefined, model = p.get("model") || undefined, status = p.get("status") || undefined, purpose = p.get("purpose") || undefined, turnId = p.get("turn") || undefined;
-  if (until < since || until - since > 31 * 86400_000 || (thread && !new RegExp(`^(${THREAD_KEY})$`).test(thread)) || (model && model.length > 200)
+  const thread = p.get("thread") || undefined, actor = p.get("actor") || undefined, model = p.get("model") || undefined, status = p.get("status") || undefined, purpose = p.get("purpose") || undefined, turnId = p.get("turn") || undefined;
+  if (until < since || until - since > 31 * 86400_000 || (thread && !new RegExp(`^(${THREAD_KEY})$`).test(thread))
+    || (actor && actor !== "thread" && !new RegExp(`^(${SUBAGENT_ID})$`).test(actor)) || (model && model.length > 200)
     || (status && !["running", "done", "error", "aborted", "interrupted"].includes(status)) || (purpose && !["conversation", "background", "subagent", "compaction"].includes(purpose))
     || (turnId && (!thread || !/^turn:[A-Za-z0-9:_-]{1,180}$/.test(turnId)))) throw new HttpError(400, "invalid_query");
-  return { since, until, thread, model, status: status as RequestFilters["status"], purpose, turnId };
+  return { since, until, thread, actor, model, status: status as RequestFilters["status"], purpose, turnId };
 }
 function diagQuery(url: URL): DiagQuery {
   const p = url.searchParams, level = p.get("level") || undefined, subsystem = p.get("subsystem") || undefined, event = p.get("event") || undefined,

@@ -135,7 +135,7 @@ export function consoleView(view: string, subtab?: string, options?: { fromHisto
 export function showLogin(message: string) {
   state.health = null; clearInterval(state.healthTimer); state.healthTimer = undefined; clearTimeout(state.noticeTimer);
   listPages.clear(); clearTimeout(cs.timer); cs.epoch++; cs.requestVersion++; cs.chatVersion++; cs.detailVersion++;
-  runtimeHooks.resetMemory?.(); runtimeHooks.clearRequestDetail?.(); runtimeHooks.resetChatTrace?.();
+  runtimeHooks.resetMemory?.(); runtimeHooks.clearRequestDetail?.(); runtimeHooks.resetUsageFilter?.(); runtimeHooks.resetChatTrace?.();
   for (const id of ["schedule-dialog", "ops-detail", "request-detail", "shortcuts-dialog", "session-history"]) (document.getElementById(id) as HTMLDialogElement | null)?.close();
   $("app").hidden = true; $("login").hidden = false; $("login-message").textContent = message;
   inp("cua-setup-token").value = ""; $("cua-grant-devices").replaceChildren();
@@ -161,7 +161,7 @@ export function refresh() {
   ]).then(() => { $("refreshed").textContent = "刷新于 " + time(Date.now()); }).catch(fail);
 }
 
-Object.assign(runtimeHooks, { showLogin, refresh, consoleView, selectManagementSubtab, renderConsoleThreads });
+Object.assign(runtimeHooks, { showLogin, refresh, consoleView, selectManagementSubtab, renderConsoleThreads, openUsage: (criteria: Parameters<NonNullable<typeof runtimeHooks.openUsage>>[0]) => { void ensureUsage().then(u => u.openUsage(criteria)).catch(fail); } });
 
 // === 初始化与路由启动 ===
 for (const page of $("view-manage").querySelectorAll<HTMLElement>("[data-management]")) {
