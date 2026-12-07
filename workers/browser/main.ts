@@ -2,6 +2,7 @@ import "./ui-sdk";
 import type { UiTabsElement } from "@ui-sdk/web";
 import { loginSession, logoutSession, readToken, restoreSession, seedCookieSessionHint } from "./api";
 import { $, dlg, el, inp } from "./dom";
+import { initLive, startLive, stopLive } from "./live";
 import { cs, isSpecialHash, listPages, parseNavHash, runtimeHooks, state, syncNavHash } from "./state";
 import { describe, fail, threadLabel, time } from "./utils";
 
@@ -134,6 +135,7 @@ export function consoleView(view: string, subtab?: string, options?: { fromHisto
 }
 
 export function showLogin(message: string) {
+  stopLive(true);
   state.health = null; clearInterval(state.healthTimer); state.healthTimer = undefined; clearTimeout(state.noticeTimer);
   listPages.clear(); clearTimeout(cs.timer); cs.epoch++; cs.requestVersion++; cs.chatVersion++; cs.detailVersion++;
   runtimeHooks.resetMemory?.(); runtimeHooks.clearRequestDetail?.(); runtimeHooks.resetUsageFilter?.(); runtimeHooks.resetChatTrace?.();
@@ -146,6 +148,7 @@ export function showLogin(message: string) {
 
 export function start() {
   $("login").hidden = true; $("app").hidden = false; $("status").hidden = true;
+  startLive();
   void ensureChat().then(([c]) => { if (cs.chat.kind === "thread") c.restorePending(); c.renderChatHeader(); });
   renderConsoleThreads(); consoleView(cs.view);
   void ensureModels().then(m => Promise.all([m.loadOverview(), m.loadHealth().catch(() => {})])).catch(fail);
@@ -224,6 +227,7 @@ if (hasCf || hasMcp) { cs.view = "models"; selectManagementSubtab("models", "mod
 else if (hasGithub && !hasOutlook) { cs.view = "operations"; selectManagementSubtab("operations", "ops-sources"); }
 else if (!hasOutlook) { const nav = parseNavHash(location.hash); if (nav) { cs.view = nav.view; if (nav.subtab) selectManagementSubtab(nav.view, nav.subtab); } }
 
+initLive();
 void (async () => {
   const outlookCb = hasOutlook ? (await ensureMemOps()).takeOutlookCallback() : undefined;
   if (readToken()) start();

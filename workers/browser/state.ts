@@ -9,7 +9,11 @@ export const runtimeHooks: {
   selectManagementSubtab?: (view: string, subtab: string) => boolean;
   loadUsage?: () => Promise<void>;
   refreshUsage?: () => void;
-  scheduleConsolePoll?: () => void;
+  refreshUsageLive?: () => void;
+  scheduleUsagePoll?: () => void;
+  scheduleChatPoll?: () => void;
+  requestChatReload?: () => void;
+  syncChatStateBanner?: () => void;
   loadHealth?: () => Promise<void>;
   loadOverview?: () => Promise<void>;
   loadModel?: () => Promise<void>;
@@ -23,7 +27,7 @@ export const runtimeHooks: {
   resetChatTrace?: () => void;
   resetSubagentChat?: () => void;
   renderChatNavigation?: (threads?: T.Overview["threads"]) => void;
-  refreshChatChildren?: () => void;
+  refreshChatChildren?: (force?: boolean, thread?: string) => void;
   expandChatThread?: (thread: string) => void;
   resetChatNavigation?: () => void;
   chooseChat?: (key: string, locateTurn?: string | null) => void;

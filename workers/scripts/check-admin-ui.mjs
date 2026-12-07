@@ -34,8 +34,20 @@ const eventMessages = () => [
 
 function fixtures(messages) {
   sessionStorage.setItem("joule-admin-token", "synthetic-browser-test");
-  window.qaCalls = []; window.qaConfirmations = [];
+  window.qaCalls = []; window.qaConfirmations = []; window.qaLiveSockets = [];
   window.confirm = message => { window.qaConfirmations.push(message); return false; };
+  window.WebSocket = class MockWebSocket {
+    constructor(url) {
+      this.url = url; this.readyState = 0; this.listeners = new Map();
+      window.qaLiveSockets.push(this);
+      queueMicrotask(() => { if (this.readyState !== 0) return; this.readyState = 1; this.dispatch("open", {}); });
+    }
+    addEventListener(type, fn) { if (!this.listeners.has(type)) this.listeners.set(type, new Set()); this.listeners.get(type).add(fn); }
+    dispatch(type, ev = {}) { for (const fn of this.listeners.get(type) ?? []) fn(ev); }
+    send(data) { if (data === "ping") this.dispatch("message", { data: "pong" }); }
+    close() { if (this.readyState === 3) return; this.readyState = 3; this.dispatch("close", { code: 1000 }); }
+    emitNotice(payload) { this.dispatch("message", { data: JSON.stringify(payload) }); }
+  };
   const reqRows = [
     { seq: 2, id: "req-done", thread: "owner", actor: "thread", purpose: "conversation", startedAt: Date.UTC(2026, 11, 1, 2, 30), endedAt: Date.UTC(2026, 11, 1, 2, 31), provider: "demo", model: "demo-model", status: "done", inputTokens: 800, outputTokens: 200, cacheRead: 100, cacheWrite: 0, durationMs: 420, contextWindow: 128000, detailAvailable: true },
     { seq: 1, id: "req-err", thread: "owner", actor: "thread", purpose: "conversation", startedAt: Date.UTC(2026, 11, 1, 2, 20), endedAt: Date.UTC(2026, 11, 1, 2, 21), provider: "demo", model: "demo-model", status: "error", inputTokens: 400, outputTokens: 100, cacheRead: 100, cacheWrite: 0, durationMs: 660, contextWindow: 128000, error: "upstream error", detailAvailable: true },
@@ -43,6 +55,7 @@ function fixtures(messages) {
   window.fetch = async (url, init = {}) => {
     const u = new URL(String(url), location.origin), path = u.pathname, method = init.method || "GET";
     window.qaCalls.push({ path, method });
+    if (path === "/admin/live/ticket") return Response.json({ ticket: "a".repeat(64), expiresAt: Date.now() + 30000 });
     if (path === "/admin/usage" || path === "/admin/requests") { window.qaUsageQueries = window.qaUsageQueries || []; window.qaUsageQueries.push(u.pathname + u.search); }
     if (path === "/admin/usage") return Response.json({ summary: { inputTokens: 1200, outputTokens: 300, requests: 2, failed: 1, running: 0, measured: 2, cacheRead: 200, cacheInputTokens: 1200, cacheMeasured: 2, avgDuration: 540, doneCount: 1 }, series: [{ at: Date.UTC(2026, 11, 1, 2, 0), inputTokens: 1200, outputTokens: 300 }], models: [{ model: "demo/demo-model", inputTokens: 1200, outputTokens: 300, requests: 2 }], choices: ["demo/demo-model"], bucket: 3600000, retainedSince: Date.UTC(2026, 11, 1, 0, 0) });
     if (path === "/admin/requests") return Response.json({ requests: u.searchParams.get("status") === "error" ? reqRows.filter(r => r.status === "error") : reqRows });
@@ -219,11 +232,19 @@ async function test({ call, evaluate, errors }) {
   assert.ok(await evaluate(() => document.getElementById("session-history").contains(document.activeElement)));
   await key("Escape"); assert.ok(await evaluate(s => document.activeElement.matches(s), more));
   await key("ArrowDown"); await key("ArrowDown"); await key("Enter"); await point("#session-history-close"); assert.ok(await evaluate(s => document.activeElement.matches(s), more));
-  assert.deepEqual(await evaluate(() => window.qaCalls.filter(c => c.method !== "GET")), [
+  assert.deepEqual(await evaluate(() => window.qaCalls.filter(c => c.method !== "GET" && c.path !== "/admin/live/ticket")), [
     { path: "/admin/mailboxes", method: "POST" },
     { path: "/admin/mail/send", method: "POST" },
     { path: "/admin/threads/owner/compact", method: "POST" },
   ]);
+  assert.ok(await evaluate(() => window.qaCalls.some(c => c.method === "POST" && c.path === "/admin/live/ticket")));
+  assert.ok(await evaluate(() => window.qaLiveSockets.some(s => s.url.includes("/admin/live?ticket="))));
+  await point(owner + " .chat-thread-title"); assert.equal(await chatTitle(), "主人会话");
+  assert.match(await evaluate(() => document.getElementById("chat-state").textContent), /实时推送已连接/);
+  const chatBeforeWs = await count("/admin/threads/owner/chat");
+  await evaluate(() => window.qaLiveSockets.at(-1).emitNotice({ type: "invalidate", topics: ["chat"], thread: "owner", at: Date.now() }));
+  await new Promise(r => setTimeout(r, 320)); await settle();
+  assert.ok((await count("/admin/threads/owner/chat")) > chatBeforeWs);
   await point(child + " .chat-child-title"); assert.equal(await chatTitle(), "检查样例");
   await point(more); assert.equal(await locate(requestsItem), true); await point(requestsItem);
   await waitVisibility("#req-actor-scope", true);

@@ -1,7 +1,8 @@
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "../env";
 import type { DiagQuery, DiagRecord } from "../shared/diagnostics";
-import type { MessagePart, RequestDetail, RequestFilters, RequestQuery, RequestRecord, ToolSummary, ToolTrace, TraceObservation, TurnProgress, TurnTiming, TurnTrace } from "./types";
+import { AdminLiveHub } from "./live-hub";
+import type { AdminLiveNoticeInput, AdminLiveTicket, MessagePart, RequestDetail, RequestFilters, RequestQuery, RequestRecord, ToolSummary, ToolTrace, TraceObservation, TurnProgress, TurnTiming, TurnTrace } from "./types";
 
 const DAY = 86_400_000, METADATA_MS = 30 * DAY, DETAILS_MS = 7 * DAY;
 const MAX_REQUESTS = 20_000, MAX_TOOL_TRACES = 50_000, MAX_TURN_TIMINGS = 20_000, MAX_DETAIL_BYTES = 128 * 1024 * 1024;
@@ -18,15 +19,30 @@ const LEGACY_TRIGGERS = [
 const LEGACY_TABLES = [
   "request_retention", "request_blob_refs", "snapshot_blobs",
   "agent_activity", "codemode_catalogs", "agent_dispatch", "trace_roots",
-  "admin_live_tickets", "pi_observations",
+  "pi_observations",
   "admin_projection_tables", "admin_projection_changes", "admin_projection_state",
 ];
 
 export class RequestsDO extends DurableObject<Env> {
   private mainSchemaReady = false;
   private approxDetailBytes?: number;
+  private liveHub?: AdminLiveHub;
+  private live() { return this.liveHub ??= new AdminLiveHub(this.ctx); }
   private isMain() { return this.ctx.id.equals(this.env.REQUESTS.idFromName("main")); }
   constructor(ctx: DurableObjectState, env: Env) { super(ctx, env); if (this.isMain()) this.ensureMainSchema(); }
+
+  issueLiveTicket(): AdminLiveTicket {
+    if (!this.isMain()) throw new Error("live_scope_mismatch");
+    return this.live().issueTicket();
+  }
+  notifyAdmin(input: AdminLiveNoticeInput): void { if (this.isMain()) this.live().broadcast(input); }
+  override fetch(request: Request): Response | Promise<Response> {
+    if (this.isMain() && request.method === "GET" && new URL(request.url).pathname === "/connect") return this.live().upgrade(request);
+    return new Response("not found", { status: 404 });
+  }
+  override webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): void { this.live().handleMessage(ws, message); }
+  override webSocketClose(ws: WebSocket, code: number): void { this.live().handleClose(ws, code); }
+  override webSocketError(ws: WebSocket): void { this.live().handleClose(ws); }
 
   private readDetailBytes(): number {
     const n = this.ctx.storage.sql.exec<{ n: number }>("SELECT (SELECT COALESCE(SUM(bytes),0) FROM request_details) + (SELECT COALESCE(SUM(bytes),0) FROM tool_traces) AS n").one().n;
@@ -107,6 +123,7 @@ export class RequestsDO extends DurableObject<Env> {
       }
     });
     this.approxDetailBytes = Math.max(0, baseBytes + delta);
+    this.live().broadcast({ topics: r.purpose === "conversation" || r.purpose === "subagent" ? ["usage", "chat"] : ["usage"], thread: r.thread, actor: r.actor });
     await this.scheduleMaintenance(now, this.approxDetailBytes >= DETAIL_TRIM_HIGH_WATER);
   }
 
@@ -143,6 +160,7 @@ export class RequestsDO extends DurableObject<Env> {
     this.ensureMainSchema();
     const sql = this.ctx.storage.sql, now = Date.now(), baseBytes = this.ensureDetailBytes();
     let wrote = false, delta = 0;
+    const chatActors = new Map<string, { thread: string; actor: string }>();
     this.ctx.storage.transactionSync(() => {
       for (const trace of traces) {
         if (trace.startedAt < now - METADATA_MS) continue;
@@ -161,10 +179,13 @@ export class RequestsDO extends DurableObject<Env> {
         }
         delta += bytes - (prev?.bytes ?? 0);
         wrote = true;
+        const actor = trace.actor ?? "thread";
+        if (actor !== "thread" || trace.name === "update_steps") chatActors.set(`${trace.thread}\0${actor}`, { thread: trace.thread, actor });
       }
     });
     if (wrote) {
       this.approxDetailBytes = Math.max(0, baseBytes + delta);
+      for (const target of chatActors.values()) this.live().broadcast({ topics: ["chat"], ...target });
       await this.scheduleMaintenance(now, this.approxDetailBytes >= DETAIL_TRIM_HIGH_WATER);
     }
   }
@@ -184,6 +205,7 @@ export class RequestsDO extends DurableObject<Env> {
       }
       count = rows.length;
     });
+    if (count > 0) this.live().broadcast({ topics: ["chat"], thread, actor });
     return count;
   }
 
@@ -192,6 +214,7 @@ export class RequestsDO extends DurableObject<Env> {
     if (timing.endedAt < Date.now() - METADATA_MS) return;
     this.ctx.storage.sql.exec("INSERT INTO turn_timings(thread,input_id,turn_id,ended,revision,record) VALUES(?,?,?,?,0,?) ON CONFLICT(thread,input_id) DO UPDATE SET turn_id=excluded.turn_id,ended=excluded.ended,record=excluded.record",
       timing.thread, timing.inputId, timing.turnId, timing.endedAt, JSON.stringify(timing));
+    this.live().broadcast({ topics: ["chat"], thread: timing.thread, actor: "thread" });
     if (await this.ctx.storage.getAlarm() === null) await this.ctx.storage.setAlarm(Date.now() + 3600_000);
   }
 
@@ -209,11 +232,13 @@ export class RequestsDO extends DurableObject<Env> {
     const cutoff = sql.exec<{ seq: number }>("SELECT seq FROM ops_logs WHERE level = ? ORDER BY seq DESC LIMIT 1 OFFSET ?", entry.level, entry.level === "warn" ? MAX_WARN_DIAG_LOGS : MAX_ERROR_DIAG_LOGS).toArray()[0]?.seq;
     if (cutoff !== undefined) sql.exec("DELETE FROM ops_logs WHERE level = ? AND seq <= ?", entry.level, cutoff);
   }
-  async recordDiag(entry: DiagRecord): Promise<void> { this.ensureMainSchema(); this.insertDiag(entry); if (await this.ctx.storage.getAlarm() === null) await this.ctx.storage.setAlarm(Date.now() + 3600_000); }
+  async recordDiag(entry: DiagRecord): Promise<void> { this.ensureMainSchema(); this.insertDiag(entry); if (entry.level === "error") this.live().broadcast({ topics: ["health"] }); if (await this.ctx.storage.getAlarm() === null) await this.ctx.storage.setAlarm(Date.now() + 3600_000); }
   async recordDiagBatch(entries: DiagRecord[]): Promise<void> {
     if (!entries.length) return;
     this.ensureMainSchema();
-    this.ctx.storage.transactionSync(() => { for (const entry of entries.slice(0, 50)) this.insertDiag(entry); });
+    const slice = entries.slice(0, 50);
+    this.ctx.storage.transactionSync(() => { for (const entry of slice) this.insertDiag(entry); });
+    if (slice.some(e => e.level === "error")) this.live().broadcast({ topics: ["health"] });
     if (await this.ctx.storage.getAlarm() === null) await this.ctx.storage.setAlarm(Date.now() + 3600_000);
   }
 
@@ -481,6 +506,7 @@ export class RequestsDO extends DurableObject<Env> {
         }
       }
       this.approxDetailBytes = Math.max(0, bytes);
+      this.live().pruneExpired(now);
     });
     const remainingBytes = this.approxDetailBytes ?? 0;
     const hasRows = sql.exec<{ p: number }>("SELECT EXISTS(SELECT 1 FROM requests) OR EXISTS(SELECT 1 FROM tool_traces) OR EXISTS(SELECT 1 FROM ops_logs) OR EXISTS(SELECT 1 FROM turn_timings) AS p").one().p;

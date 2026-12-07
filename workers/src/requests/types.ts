@@ -60,3 +60,7 @@ export type TurnTrace = {
   input: number | null; output: number | null; cached: number | null; cacheInput: number | null; cost: number | null;
   truncated: boolean; observations: TraceObservation[];
 };
+export type AdminLiveTopic = "chat" | "subagents" | "usage" | "health" | "alert";
+export type AdminLiveNotice = { type: "invalidate"; topics: AdminLiveTopic[]; thread?: string; actor?: string; at: number };
+export type AdminLiveNoticeInput = { topics: AdminLiveTopic[]; thread?: string; actor?: string; at?: number };
+export type AdminLiveTicket = { ticket: string; expiresAt: number };

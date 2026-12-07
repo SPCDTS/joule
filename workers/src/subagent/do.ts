@@ -11,6 +11,7 @@ import { formatBeijingTime, memoryDescriptions, memoryParameters } from "../memo
 import { ModelAlarm, compactAndSwitchModel, loadProviderCatalogs, modelChange, openModels, planSwitchCompaction, remoteCredentials, sameSelection, usesDynamicCatalog, type ProviderCatalogs } from "../models";
 import { appendTurnContext, PI_SAFETY_RULE, WEB_RULE } from "../prompt";
 import { withTraceInput } from "../requests/capture";
+import { notifyAdmin } from "../requests/live-hub";
 import { workspaceExecutionEnv } from "../sandbox/execution-env";
 import type { ModelSelection } from "../settings";
 import { wakeBy as wakeAlarmBy } from "../shared/alarm";
@@ -57,12 +58,14 @@ export class SubagentDO extends DurableObject<Env> {
     const row = await this.database.get<{ value: string }>("SELECT value FROM meta WHERE key='subagent'");
     return row ? JSON.parse(row.value) as SubagentMeta : undefined;
   }
-  private update(change: (meta: SubagentMeta, tx: SqliteExecutor) => Promise<boolean>): Promise<SubagentMeta> {
-    return this.database.transaction(async tx => {
+  private async update(change: (meta: SubagentMeta, tx: SqliteExecutor) => Promise<boolean>): Promise<SubagentMeta> {
+    let changed = false;
+    const meta = await this.database.transaction(async tx => {
       const row = await tx.get<{ value: string }>("SELECT value FROM meta WHERE key='subagent'");
       if (!row) throw new Error("subagent_missing");
       const meta = JSON.parse(row.value) as SubagentMeta, before = JSON.stringify([meta.status, meta.progress]);
       if (await change(meta, tx)) {
+        changed = true;
         meta.version++;
         if (before !== JSON.stringify([meta.status, meta.progress])) meta.activityAt = Date.now();
         await tx.run("UPDATE meta SET value=? WHERE key='subagent'", JSON.stringify(meta));
@@ -72,19 +75,25 @@ export class SubagentDO extends DurableObject<Env> {
       if (pending) await wakeAlarmBy(this.ctx.storage, next); else await this.ctx.storage.setAlarm(next);
       return meta;
     });
+    if (changed) notifyAdmin(this.env, this.ctx, { topics: ["chat", "subagents"], thread: meta.parent, actor: meta.id });
+    return meta;
   }
   async start(init: SubagentStart): Promise<SubagentState> {
     if (!this.ctx.id.equals(this.env.SUBAGENT.idFromName(subagentName(init.parent, init.id)))) throw new Error("subagent name mismatch");
     await this.initialize();
-    return state(await this.database.transaction(async tx => {
+    let createdNew = false;
+    const created = await this.database.transaction(async tx => {
       const existing = await tx.get<{ value: string }>("SELECT value FROM meta WHERE key='subagent'");
       if (existing) return JSON.parse(existing.value) as SubagentMeta;
+      createdNew = true;
       const now = Date.now(), created: SubagentMeta = { ...init, summary: shortSummary(init.summary || init.task), createdAt: now, activityAt: now, status: "running", reportCount: 0, version: 1 };
       await tx.run("INSERT INTO meta (key, value) VALUES ('subagent', ?)", JSON.stringify(created));
       await tx.run("INSERT INTO inbox (request_id, text, received_at, status) VALUES ('task', ?, ?, 'queued')", init.task, now);
       await wakeAlarmBy(this.ctx.storage, now);
       return created;
-    }));
+    });
+    if (createdNew) notifyAdmin(this.env, this.ctx, { topics: ["chat", "subagents"], thread: created.parent, actor: created.id });
+    return state(created);
   }
   private async message(requestId: string, text: string, nextModel?: ModelSelection, comm?: { hash: string; files: string[] }, steer = false): Promise<{ result: "accepted" | "duplicate" | "ended"; state: SubagentState }> {
     if (nextModel && steer) throw new Error("agent_invalid_message");
