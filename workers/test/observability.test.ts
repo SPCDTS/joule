@@ -108,36 +108,55 @@ describe("observability, requests ledger, diagnostics and tail worker", () => {
     });
   });
 
-  it("evicts oldest payloads over 20000 requests and 64MiB detail budget, and settles running tools", async () => {
+  it("evicts oldest payloads over 20000 requests and 128MiB detail budget with 80% hysteresis, and settles running tools", async () => {
     const store = env.REQUESTS.getByName("main"), now = Date.now(), seed = makeDetail("seed", now - 1000);
     await store.record(seed);
-    const bigText = "x".repeat(260_000);
     const bigPayload = JSON.stringify({
       context: {
-        system: { text: bigText, chars: bigText.length, truncated: false },
+        system: { text: "x".repeat(1024), chars: 1024, truncated: false },
         messages: [], tools: [], messageCount: 0, toolCount: 0, omittedMessages: 0,
-        chars: { system: bigText.length, messages: 0, tools: 0 }, truncated: false,
+        chars: { system: 1024, messages: 0, tools: 0 }, truncated: false,
       },
     });
-    const bigBytes = new TextEncoder().encode(bigPayload).byteLength;
+    const budget = 128 * 1024 * 1024;
     await runInDurableObject(store, (_i, state) => {
       const sql = state.storage.sql;
       sql.exec("DELETE FROM requests"); sql.exec("DELETE FROM request_details");
       sql.exec(`WITH RECURSIVE n(v) AS (SELECT 1 UNION ALL SELECT v+1 FROM n WHERE v<20000)
         INSERT INTO requests(id,started,thread,model,purpose,status,record)
         SELECT 'seed:'||v,?,'owner','faux/test','conversation','done',json_set(?,'$.id','seed:'||v) FROM n`, now - 1000, JSON.stringify(seed.request));
-      sql.exec("INSERT INTO request_details(id,started,bytes,payload) SELECT id,started,?,? FROM requests ORDER BY seq LIMIT 280", bigBytes, bigPayload);
+      // 260 * 512 KiB = 130 MiB recorded byte budget (> 128 MiB cap), while keeping Miniflare isolate RAM compact
+      sql.exec("INSERT INTO request_details(id,started,bytes,payload) SELECT id,started,?,? FROM requests ORDER BY seq LIMIT 260", 512 * 1024, bigPayload);
     });
-    const newest = makeDetail("newest", now, "y".repeat(600_000));
+    await store.healthSummary(); // sync cached detail bytes with raw SQL seed
+    const newest = makeDetail("newest", now, "y".repeat(2048));
     await store.record(newest);
     await runInDurableObject(store, async (_i, state) => {
-      await state.storage.setAlarm(Date.now() + 60_000);
+      const scheduled = await state.storage.getAlarm();
+      expect(scheduled).not.toBeNull();
+      expect(scheduled!).toBeLessThanOrEqual(Date.now() + 10_000);
     });
     expect(await runDurableObjectAlarm(store)).toBe(true);
     expect(await store.detail("seed:1")).toBeUndefined();
     expect((await store.detail("seed:10"))?.detailAvailable).toBe(false);
     expect((await store.detail("newest"))?.detailAvailable).toBe(true);
-    expect((await store.healthSummary()).detailBytes).toBeLessThanOrEqual(64 * 1024 * 1024);
+    const trimmed = await store.healthSummary();
+    expect(trimmed.maxDetailBytes).toBe(budget);
+    expect(trimmed.detailBytes).toBeLessThanOrEqual(Math.floor(budget * 0.8));
+
+    // Dead-zone check: entering the 90%-100% band pulls the alarm urgent and trims back down to <= 80%
+    await runInDurableObject(store, (_i, state) => {
+      state.storage.sql.exec("DELETE FROM request_details WHERE id != 'newest'");
+      state.storage.sql.exec("INSERT INTO request_details(id,started,bytes,payload) SELECT id,started,?,? FROM requests WHERE seq >= 2 AND seq <= 123", 1024 * 1024, bigPayload);
+    });
+    const bandHealth = await store.healthSummary();
+    expect(bandHealth.detailUtilization).toBeGreaterThanOrEqual(0.9);
+    expect(bandHealth.detailUtilization).toBeLessThan(1.0);
+    expect((await (await adminReq("GET", "/admin/health")).json<{ components: { requests: string } }>()).components.requests).toBe("degraded");
+    await store.record(makeDetail("band-trigger", now + 1, "z"));
+    expect(await runDurableObjectAlarm(store)).toBe(true);
+    expect((await store.healthSummary()).detailBytes).toBeLessThanOrEqual(Math.floor(budget * 0.8));
+    expect((await (await adminReq("GET", "/admin/health")).json<{ components: { requests: string } }>()).components.requests).toBe("ready");
 
     // settleRunningTools transitions only matching actor/turn running tools
     await store.recordBatch([

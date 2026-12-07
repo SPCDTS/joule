@@ -198,7 +198,7 @@ export async function loadUsage() {
       $("model-breakdown").replaceChildren(...items);
     };
     renderModels();
-    const maxMib = Math.round((u.retention?.maxDetailBytes ?? 64 * 1024 * 1024) / (1024 * 1024));
+    const maxMib = Math.round((u.retention?.maxDetailBytes ?? 128 * 1024 * 1024) / (1024 * 1024));
     $("request-retention").textContent = `元数据最多 ${u.retention?.metadataDays ?? 30} 天 / ${(u.retention?.maxRequests ?? 20000).toLocaleString("zh-CN")} 条，详情最多 ${u.retention?.detailsDays ?? 7} 天 / ${maxMib} MiB。` + (u.retainedSince ? "最早记录：" + bjTime(u.retainedSince) + "。" : "");
   } catch (error) { if (version === cs.requestVersion) { cs.requestActive = false; $("request-state").textContent = "数据载入失败，请刷新重试"; } throw error; }
   finally { if (version === cs.requestVersion) { delete reqSection.dataset.loading; scheduleUsagePoll(); } }

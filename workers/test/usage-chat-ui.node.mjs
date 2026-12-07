@@ -14,7 +14,7 @@ test("usage 视图加载统计、图表、请求列表并打开请求与工具�
         series: [{ at: Date.now() - 3600_000, requests: 2, inputTokens: 1000, outputTokens: 250 }],
         models: [{ model: "faux/test", requests: 2, inputTokens: 1000, outputTokens: 250, costUsd: 0.012 }],
         choices: ["faux/test"], bucket: 3600_000, retainedSince: Date.now() - 3600_000,
-        retention: { metadataDays: 30, detailsDays: 7, maxRequests: 20000, maxDetailBytes: 64 * 1024 * 1024 },
+        retention: { metadataDays: 30, detailsDays: 7, maxRequests: 20000, maxDetailBytes: 128 * 1024 * 1024 },
       });
     }
     if (String(path).startsWith("/admin/requests?")) {
