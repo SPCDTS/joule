@@ -70,7 +70,8 @@ export async function transcriptChat(db: SqliteDatabase, delta?: Delta): Promise
     if (!/^agent:[a-f0-9]{64}$/.test(a.mid) || !address.test(a.recipient) || !["accepted", "duplicate"].includes(a.status)) continue;
     const id = "sent:" + a.mid; if (!sent.has(id)) sent.set(id, { id, role: "assistant", source: "agent-out", name: "→ " + a.recipient, text: "投递回执（无对话正文）", at: a.at, status: a.status, turnId: null, assets_json: "[]" });
   }
-  const legacy = `CASE WHEN s.request_id GLOB 'agent:*' THEN 'agent' WHEN s.request_id GLOB 'subagent-report:*' THEN 'subagent' WHEN s.request_id GLOB 'evt_*' THEN 'event' WHEN s.request_id GLOB 'web:*' THEN 'web' END`;
+  const reqId = "json_extract(s.record,'$.requestId')";
+  const legacy = `CASE WHEN ${reqId} GLOB 'agent:*' THEN 'agent' WHEN ${reqId} GLOB 'subagent-report:*' THEN 'subagent' WHEN ${reqId} GLOB 'evt_*' THEN 'event' WHEN ${reqId} GLOB 'web:*' THEN 'web' END`;
   const kind = `CASE WHEN i.kind='message' AND i.reply_channel='web' THEN 'web' ELSE COALESCE(i.kind,${legacy}) END`, pending = new Set(delta?.pending);
   if (ready) {
     const pushInput = (r: { key: string; kind: string; sender: string | null; body: string | null; placed: number; at: number; status: string | null; turnId: string | null }) => {
@@ -81,8 +82,8 @@ export async function transcriptChat(db: SqliteDatabase, delta?: Delta): Promise
       output.push({ ...card, id, role: "user", at: r.at, status: r.placed ? r.status : r.status === "failed" ? "failed" : "waiting", text: r.placed ? card.text : "尚无入模记录", turnId: r.turnId, assets_json: "[]" });
     };
     const placedInputs = await db.all<{ key: string; kind: string; sender: string | null; body: string | null; placed: number; at: number; status: string | null; turnId: string | null }>(`
-      SELECT s.request_id key,${kind} kind,i.agent_from sender,i.turn_id turnId,1 placed,i.status,${bounded("json_extract(e.record,'$.model[0].content')")} body,json_extract(e.record,'$.model[0].timestamp') at
-      FROM pi_entries e JOIN pi_submissions s ON s.conversation_id=e.conversation_id AND json_extract(s.record,'$.type')='input' AND json_extract(s.record,'$.entry')=e.id LEFT JOIN inbound i ON i.message_id=s.request_id
+      SELECT ${reqId} key,${kind} kind,i.agent_from sender,i.turn_id turnId,1 placed,i.status,${bounded("json_extract(e.record,'$.model[0].content')")} body,json_extract(e.record,'$.model[0].timestamp') at
+      FROM pi_entries e JOIN pi_submissions s ON s.conversation_id=e.conversation_id AND json_extract(s.record,'$.type')='input' AND json_extract(s.record,'$.entry')=e.id LEFT JOIN inbound i ON i.message_id=${reqId}
       WHERE e.conversation_id=? AND json_extract(e.record,'$.kind')='pi.user' AND json_extract(e.record,'$.model[0].role')='user'
         ${delta && !pending.size ? "AND json_extract(e.record,'$.model[0].timestamp')>=?" : ""}
         AND ${kind} IN ('agent','subagent','event','web')
@@ -91,14 +92,14 @@ export async function transcriptChat(db: SqliteDatabase, delta?: Delta): Promise
       SELECT i.message_id key,i.kind,i.agent_from sender,i.turn_id turnId,0 placed,i.status,NULL body,
         CASE WHEN i.received_at<1e12 THEN i.received_at*1000 ELSE i.received_at END at
       FROM inbound i WHERE i.status IN ('queued','failed') AND i.kind IN ('agent','subagent','event')
-        AND NOT EXISTS(SELECT 1 FROM pi_submissions s JOIN pi_entries e ON e.id=json_extract(s.record,'$.entry') WHERE s.conversation_id=? AND s.request_id=i.message_id AND json_extract(s.record,'$.type')='input' AND e.conversation_id=? AND json_extract(e.record,'$.kind')='pi.user')
+        AND NOT EXISTS(SELECT 1 FROM pi_submissions s JOIN pi_entries e ON e.id=json_extract(s.record,'$.entry') WHERE s.conversation_id=? AND s.request_id=json_quote(i.message_id) AND ${reqId}=i.message_id AND json_extract(s.record,'$.type')='input' AND e.conversation_id=? AND json_extract(e.record,'$.kind')='pi.user')
       ORDER BY at DESC,key DESC LIMIT 100`, root, root);
     for (const r of [...placedInputs, ...waitingInputs]) pushInput(r);
     const sends = await db.all<{ id: string; at: number; turnId: string | null; recipient: string | null; body: string | null; error: number; unknown: number; receiptId: string | null; receipt: string | null }>(`
       WITH hits AS MATERIALIZED (SELECT e.id entry_id,'agent-out:'||CAST(e.id AS INTEGER) id,json_extract(e.record,'$.model[0].timestamp') at,json_extract(e.record,'$.model[0].toolCallId') call_id,json_extract(e.record,'$.model[0].isError') error,json_extract(e.record,'$.model[0].content[0].text') result
         FROM pi_entries e WHERE e.conversation_id=? AND json_extract(e.record,'$.kind')='pi.tool-result' AND json_extract(e.record,'$.model[0].toolName')='agent_send' AND json_extract(e.record,'$.model[0].role')='toolResult' ${delta ? "AND json_extract(e.record,'$.model[0].timestamp')>=?" : ""} ORDER BY json_extract(e.record,'$.model[0].timestamp') DESC,e.id DESC LIMIT 100)
       SELECT h.id,h.at,h.error,h.result='agent_delivery_unknown' AS unknown,CASE WHEN json_valid(h.result) THEN json_extract(h.result,'$.messageId') END receiptId,CASE WHEN json_valid(h.result) THEN json_extract(h.result,'$.status') END receipt,
-        json_extract(b.value,'$.arguments.to') recipient,${bounded("json_extract(b.value,'$.arguments.text')")} body,(SELECT i.turn_id FROM pi_submissions s JOIN inbound i ON i.message_id=s.request_id WHERE s.conversation_id=? AND json_extract(s.record,'$.type')='input' AND json_extract(s.record,'$.entry')<h.entry_id ORDER BY json_extract(s.record,'$.entry') DESC LIMIT 1) turnId
+        json_extract(b.value,'$.arguments.to') recipient,${bounded("json_extract(b.value,'$.arguments.text')")} body,(SELECT i.turn_id FROM pi_submissions s JOIN inbound i ON i.message_id=${reqId} WHERE s.conversation_id=? AND json_extract(s.record,'$.type')='input' AND json_extract(s.record,'$.entry')<h.entry_id ORDER BY json_extract(s.record,'$.entry') DESC LIMIT 1) turnId
       FROM hits h LEFT JOIN pi_entries a ON a.id=(SELECT p.id FROM pi_entries p WHERE p.conversation_id=? AND json_extract(p.record,'$.kind')='pi.assistant' AND p.id<h.entry_id ORDER BY p.id DESC LIMIT 1)
       LEFT JOIN json_each(a.record,'$.model[0].content') b ON json_extract(b.value,'$.type')='toolCall' AND json_extract(b.value,'$.name')='agent_send' AND json_extract(b.value,'$.id')=h.call_id`, root, ...(delta ? [delta.after] : []), root, root);
     const seen = new Set<string>();
@@ -109,10 +110,10 @@ export async function transcriptChat(db: SqliteDatabase, delta?: Delta): Promise
     }
     for (const r of await db.all<{ id: string; at: number; body: string | null; turnId: string | null }>(`
       SELECT 'answer:'||CAST(e.id AS INTEGER) id,json_extract(e.record,'$.model[0].timestamp') at,(SELECT ${bounded("group_concat(json_extract(b.value,'$.text'),char(10))")} FROM json_each(e.record,'$.model[0].content') b WHERE json_extract(b.value,'$.type')='text') body,
-        (SELECT i.turn_id FROM pi_submissions s JOIN inbound i ON i.message_id=s.request_id WHERE s.conversation_id=e.conversation_id AND json_extract(s.record,'$.type')='input' AND json_extract(s.record,'$.answer')=e.id AND i.kind IN ('message','agent','subagent','event') ORDER BY json_extract(s.record,'$.entry') DESC LIMIT 1) turnId
+        (SELECT i.turn_id FROM pi_submissions s JOIN inbound i ON i.message_id=${reqId} WHERE s.conversation_id=e.conversation_id AND json_extract(s.record,'$.type')='input' AND json_extract(s.record,'$.answer')=e.id AND i.kind IN ('message','agent','subagent','event') ORDER BY json_extract(s.record,'$.entry') DESC LIMIT 1) turnId
       FROM pi_entries e WHERE e.conversation_id=? AND json_extract(e.record,'$.kind')='pi.assistant' AND json_extract(e.record,'$.model[0].role')='assistant' AND body IS NOT NULL
-        AND EXISTS(SELECT 1 FROM pi_submissions s LEFT JOIN inbound i ON i.message_id=s.request_id WHERE s.conversation_id=e.conversation_id AND json_extract(s.record,'$.type')='input' AND json_extract(s.record,'$.answer')=e.id
-          AND (i.kind IN ('message','agent','subagent','event') OR (i.message_id IS NULL AND (${legacy} IS NOT NULL OR s.request_id GLOB 'web:*' OR s.request_id GLOB '*:private:*' OR s.request_id GLOB '*:group:*'))))
+        AND EXISTS(SELECT 1 FROM pi_submissions s LEFT JOIN inbound i ON i.message_id=${reqId} WHERE s.conversation_id=e.conversation_id AND json_extract(s.record,'$.type')='input' AND json_extract(s.record,'$.answer')=e.id
+          AND (i.kind IN ('message','agent','subagent','event') OR (i.message_id IS NULL AND (${legacy} IS NOT NULL OR ${reqId} GLOB 'web:*' OR ${reqId} GLOB '*:private:*' OR ${reqId} GLOB '*:group:*'))))
         ${delta ? "AND json_extract(e.record,'$.model[0].timestamp')>=?" : ""} ORDER BY json_extract(e.record,'$.model[0].timestamp') DESC,e.id DESC LIMIT 100`, root, ...(delta ? [delta.after] : []))) {
       if (r.body?.trim()) output.push({ id: r.id, at: r.at, text: safeChatText(r.body), role: "assistant", name: "助手", source: "model", status: null, assets_json: "[]", turnId: r.turnId });
     }

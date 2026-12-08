@@ -24,7 +24,8 @@ import {
 import { ModelAlarm } from "../src/models";
 import { SandboxDO } from "../src/sandbox/do";
 import { SubagentDO } from "../src/subagent/do";
-import { reportText } from "../src/subagent/model";
+import { PROGRESS_NUDGE_MS, STALL_THRESHOLD_MS, WATCH_INTERVAL_MS, reportText } from "../src/subagent/model";
+import { ThreadSubagentRuntime } from "../src/thread/subagent";
 import type { ParentSubagents } from "../src/subagent/parent";
 import { ThreadDO } from "../src/thread";
 import type { SubagentView } from "../src/subagent/parent";
@@ -300,6 +301,105 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
       expect(await rows<{ revoked: number }>("owner", "SELECT revoked FROM inbound WHERE message_id='fresh-after-stop'")).toEqual([{ revoked: 0 }]);
     } finally {
       hold.open();
+    }
+  });
+
+  it("exposes live tool activity in status()/list and drives progress nudge, milestone reset, and stall detection via alarm", async () => {
+    const toolGate = gate();
+    const stallHold = gate();
+    const ctxSpy = vi.spyOn(ThreadSubagentRuntime.prototype, "subagentContext").mockImplementation(async () => {
+      await toolGate.promise;
+      return "上下文片段";
+    });
+    const { seen, outputs } = twoModels([
+      spawn("长耗时测试任务", { summary: "核对实时进度与看门狗" }),
+      { text: "已派出" },
+      { tool: "subagent", args: { action: "list" } },
+      { text: "已查实时列表" },
+      { text: "已同步进度" },
+      { text: "收到阶段通信" },
+      { text: "收到最终汇报" },
+      spawn("停滞检测任务"),
+      { text: "已派出停滞测试" },
+      { text: "收到停滞告警" },
+    ], [
+      { tool: "qq_context", args: {}, progress: "【进度】正在核对上下文快照" },
+      { tool: "agent_send", args: { to: "owner", text: "阶段一已完成，继续下一阶段" } },
+      { text: "任务最终完成" },
+      { text: "不会返回", after: stallHold.promise },
+    ]);
+
+    try {
+      expect(await thread("owner").submit(input(1, "启动长耗时任务", 10000001))).toEqual({ status: "done" });
+      const sub = await onlySubagent("owner");
+      await vi.waitFor(() => expect(ctxSpy).toHaveBeenCalledTimes(1), { timeout: 8_000 });
+
+      const subOpenSpy = vi.spyOn(SubagentDO.prototype as unknown as { open(): unknown }, "open");
+      const liveStatus = await child("owner", sub.id).status();
+      expect(subOpenSpy).not.toHaveBeenCalled();
+      expect(liveStatus?.live?.phase).toBe("tool");
+      expect(liveStatus?.live?.toolName).toBe("qq_context");
+      expect(liveStatus?.live?.toolStartedAt).toBeTypeOf("number");
+      subOpenSpy.mockRestore();
+
+      expect(await thread("owner").submit(input(2, "啥进度", 10000001))).toEqual({ status: "done" });
+      const listOut = outputs.parent.find(o => o.includes("当前阶段：执行工具 qq_context"));
+      expect(listOut).toBeDefined();
+      expect(listOut).toContain("最近活动：");
+
+      // 1) Alive child silent past PROGRESS_NUDGE_MS -> parent wakes with [子 agent 进度巡检] and cools down
+      const now = Date.now();
+      await rows("owner", "UPDATE subagents SET created_at=?, last_progress_at=?, last_watch_at=? WHERE id=?", now - PROGRESS_NUDGE_MS - 1_000, now - PROGRESS_NUDGE_MS - 1_000, now - WATCH_INTERVAL_MS - 1_000, sub.id);
+      await runDurableObjectAlarm(thread("owner"));
+      await vi.waitFor(async () => expect(await rows("owner", "SELECT 1 FROM inbound WHERE kind='subagent' AND status='done'")).toHaveLength(1), { timeout: 8_000 });
+      const firstWatch = (await rows<{ text: string }>("owner", "SELECT text FROM inbound WHERE kind='subagent' ORDER BY rowid"))[0]!;
+      expect(firstWatch.text).toMatch(/^\[子 agent 进度巡检\] id=/);
+      expect(firstWatch.text).toContain("执行工具 qq_context");
+
+      // Immediate second checkWatch within cooldown does not duplicate alert
+      await rows("owner", "UPDATE subagents SET last_watch_at=? WHERE id=?", now - WATCH_INTERVAL_MS - 1_000, sub.id);
+      await runDurableObjectAlarm(thread("owner"));
+      expect(await rows("owner", "SELECT 1 FROM inbound WHERE kind='subagent'")).toHaveLength(1);
+
+      // 2) Child sends milestone via agent_send -> updates last_progress_at and parent receives stage communication
+      const beforeMilestone = Date.now();
+      await rows("owner", "UPDATE subagents SET last_progress_at=? WHERE id=?", beforeMilestone - 10_000, sub.id);
+      toolGate.open();
+      await vi.waitFor(async () => expect(await rows("owner", "SELECT 1 FROM inbound WHERE kind='agent' AND status='done'")).toHaveLength(1), { timeout: 8_000 });
+      const stageTurn = seen.parent.find(s => s.user.includes("阶段一已完成，继续下一阶段"));
+      expect(stageTurn?.identity).toContain("send_message");
+      const afterMilestone = (await rows<{ last_progress_at: number | null }>("owner", "SELECT last_progress_at FROM subagents WHERE id=?", sub.id))[0]!;
+      expect(afterMilestone.last_progress_at).toBeGreaterThanOrEqual(beforeMilestone);
+
+      await reports("owner", 2);
+
+      // 3) Hung child inactive >= STALL_THRESHOLD_MS -> triggers [子 agent 疑似停滞]
+      expect(await thread("owner").submit(input(3, "派出可能卡死的任务", 10000001))).toEqual({ status: "done" });
+      const runningRows = await rows<{ id: string }>("owner", "SELECT id FROM subagents WHERE status='running'");
+      expect(runningRows).toHaveLength(1);
+      const stuckId = runningRows[0]!.id;
+      await vi.waitFor(async () => expect((await child("owner", stuckId).status())?.live?.phase).toBe("model"), { timeout: 5_000 });
+
+      const staleAt = Date.now() - STALL_THRESHOLD_MS - 5_000;
+      await runInDurableObject(child("owner", stuckId), (inst, state) => {
+        (inst as unknown as { lastEventAt: number }).lastEventAt = staleAt;
+        const meta = JSON.parse(state.storage.sql.exec<{ value: string }>("SELECT value FROM meta WHERE key='subagent'").one().value);
+        state.storage.sql.exec("UPDATE meta SET value=? WHERE key='subagent'", JSON.stringify({ ...meta, createdAt: staleAt, activityAt: staleAt }));
+      });
+      await rows("owner", "UPDATE subagents SET created_at=?, last_progress_at=?, last_watch_at=? WHERE id=?", staleAt, staleAt, staleAt, stuckId);
+      await runDurableObjectAlarm(thread("owner"));
+      await vi.waitFor(async () => expect(await rows("owner", "SELECT 1 FROM inbound WHERE kind='subagent' AND text LIKE '[子 agent 疑似停滞]%' AND status='done'")).toHaveLength(1), { timeout: 8_000 });
+
+      // Revoked source inbound causes checkWatch() to mark running child revoked=1 and clear nextWatch()
+      await rows("owner", "UPDATE inbound SET revoked=1 WHERE kind='message'");
+      await rows("owner", "UPDATE subagents SET last_watch_at=? WHERE id=?", staleAt, stuckId);
+      await runDurableObjectAlarm(thread("owner"));
+      expect(await rows<{ revoked: number }>("owner", "SELECT revoked FROM subagents WHERE id=?", stuckId)).toEqual([{ revoked: 1 }]);
+      const nextWatchAt = await runInDurableObject(thread("owner"), i => (i as unknown as { subagents: ParentSubagents }).subagents.nextWatch());
+      expect(nextWatchAt).toBeUndefined();
+    } finally {
+      toolGate.open();
+      stallHold.open();
     }
   });
 });

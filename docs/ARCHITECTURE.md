@@ -38,7 +38,7 @@ QQ、网页、定时任务和事件输入先持久化入队，在同一事务里
 
 主 agent 与子 agent 共用 `ModelAlarm`：在每次 OpenAI/Codex HTTP 请求由 SDK 准备完成后，安排原执行 DO 的新 alarm；**`ThreadDO.alarm()` 与 `SubagentDO.alarm()` 第一行必须同步调用 `this.modelAlarm.dispatch()`，前面绝不能插入存储读取、配置读取或 RPC 的 `await`**，以隔离入站请求上下文对出站请求的影响。Codex 的 SSE 请求在进入 `ModelAlarm` 前还原 pi-ai 生成的 Zstd 请求体为原始 JSON，并移除压缩标记与旧 `Content-Length`，保留完整上下文、图片、认证、响应流与取消信号，不额外重试模型或工具。
 
-`ThreadDO` 将新输入、模型出站、Pi 恢复时间、记忆抽取、投影同步重试和子 agent 截止时间合并到单个 alarm，选择最早到期项；无待办时删除闹钟。
+`ThreadDO` 将新输入、模型出站、Pi 恢复时间、记忆抽取、投影同步重试、子 agent 截止时间以及运行中子 agent 的 3 分钟静默巡检合并到单个 alarm，选择最早到期项；无待办时删除闹钟。巡检只读取 `SubagentDO.status()` 实时活动快照，对持续 6 分钟未回报的活跃子任务触发进度巡检唤醒（随后 10 分钟冷却），对超过 5 分钟无模型或工具活动的子任务触发停滞提醒，也会修复终态未同步的记录。
 
 ### 4.2 读写分离与增量投影
 
