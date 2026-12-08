@@ -1,4 +1,4 @@
-import { ADMIN_PAGE_SIZE } from "../src/shared/pagination";
+import { ADMIN_PAGE_SIZE } from "../src/shared/page-size";
 import { adminDownload, api, ApiError, readApi, readToken } from "./api";
 import { $, area, btn, clear, det, dlg, el, frm, inp, pill, sel } from "./dom";
 import { buildRruleFromPreset, EVENT_KIND_LABEL, formatRelativeTime, formatRruleZh, formatUtcToBeijingInput, GITHUB_OUTCOME_LABEL, GITHUB_OUTCOME_TONE, GITHUB_STATE_LABEL, parseBeijingInputToUtc, parseRruleToPreset, SOURCE_PAUSE_LABEL, type SchedulePresetMode, type WeekdayCode } from "./ops-format";

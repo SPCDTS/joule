@@ -1,4 +1,4 @@
-import { ADMIN_PAGE_SIZE } from "../src/shared/pagination";
+import { ADMIN_PAGE_SIZE } from "../src/shared/page-size";
 import { el } from "./dom";
 import type * as T from "./types";
 

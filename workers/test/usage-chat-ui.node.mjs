@@ -367,6 +367,79 @@ test("在飞刷新期间收到的推送信号会在完成后补拉，不会丢�
   }
 });
 
+test("首屏启动不预拉 chat/model，切换仅看异常与快捷键 r 刷新用量生效", async t => {
+  const wsEnv = installMockWs();
+  const page = mountDom(ADMIN_PAGE_HTML, { token: "synthetic-admin-perf" });
+  const el = id => page.document.getElementById(id);
+  const paths = [];
+  t.mock.method(globalThis, "fetch", async path => {
+    paths.push(String(path));
+    if (path === "/admin/live/ticket") return Response.json({ ticket: "c".repeat(64), expiresAt: Date.now() + 30000 });
+    if (path === "/admin/overview") return Response.json({ commit: "test", bridge: { connected: true, ignored: 0 }, model: { unavailable: "test" }, threads: [], sendRules: [], mcp: [], configured: {}, schedule: { active: 0, paused: 0 }, events: { held: 0 } });
+    if (path === "/admin/health") return Response.json({ overall: "ready", sampledAt: 1, commit: "test", components: { worker: "ready", bridge: "ready", model: "ready", requests: "ready", r2: "ready", events: "ready", schedule: "ready", sandbox: "ready", mcp: "ready" }, alerts: null, requests: null, r2: null });
+    if (String(path).startsWith("/admin/usage?")) return Response.json({ summary: { inputTokens: 0, outputTokens: 0, requests: 0, failed: 0, running: 0, measured: 0, cacheRead: 0, cacheInputTokens: 0, cacheMeasured: 0, avgDuration: null }, series: [], models: [], choices: [], bucket: 3600000, retainedSince: null });
+    if (String(path).startsWith("/admin/requests?")) return Response.json({ requests: [] });
+    return new Promise(() => {});
+  });
+  const mod = await bundleModule({ contents: 'import "./browser/main"; export { cs, state } from "./browser/state"; export { stopLive } from "./browser/live";' });
+  t.after(() => {
+    mod.stopLive(true);
+    wsEnv.restore();
+    clearTimeout(mod.cs.timer);
+    clearInterval(mod.state.healthTimer);
+  });
+  await page.settle(20);
+
+  assert.ok(paths.some(p => p.startsWith("/admin/usage?")));
+  assert.ok(paths.includes("/admin/overview"));
+  assert.ok(!paths.some(p => p.includes("/chat")));
+  assert.ok(!paths.includes("/admin/model"));
+
+  await page.click(el("req-errors-only").querySelector("button"));
+  await page.settle(10);
+  assert.equal(el("req-status").value, "error");
+  assert.ok(paths.some(p => p.startsWith("/admin/usage?") && p.includes("status=error")));
+
+  const beforeUsage = paths.filter(p => p.startsWith("/admin/usage?")).length;
+  const ev = new page.window.Event("keydown", { bubbles: true, cancelable: true });
+  ev.key = "r";
+  page.document.body.dispatchEvent(ev);
+  await page.settle(15);
+  assert.equal(paths.filter(p => p.startsWith("/admin/usage?")).length, beforeUsage + 1);
+});
+
+test("在 ui-sdk 尚未注册前切换仅看异常，会同时写入宿主 pressed 与 aria-pressed 并可正常关闭", async t => {
+  const page = mountDom(ADMIN_PAGE_HTML, { token: "synthetic-admin-toggle", sdk: false });
+  const el = id => page.document.getElementById(id);
+  const paths = [];
+  t.mock.method(globalThis, "fetch", async path => {
+    paths.push(String(path));
+    if (String(path).startsWith("/admin/usage?")) {
+      return Response.json({ summary: { inputTokens: 0, outputTokens: 0, requests: 0, failed: 0, running: 0, measured: 0, cacheRead: 0, cacheInputTokens: 0, cacheMeasured: 0, avgDuration: null }, series: [], models: [], choices: [], bucket: 3600000, retainedSince: null });
+    }
+    if (String(path).startsWith("/admin/requests?")) return Response.json({ requests: [] });
+    return Response.json({});
+  });
+  const mod = await bundleModule({ contents: 'export { initUsage } from "./browser/usage"; export { cs } from "./browser/state";' });
+  t.after(() => clearTimeout(mod.cs.timer));
+  assert.equal(globalThis.customElements.get("ui-toggle"), undefined);
+  mod.initUsage();
+
+  const toggle = el("req-errors-only");
+  const btnEl = toggle.querySelector("button");
+  await page.click(btnEl);
+  assert.equal(el("req-status").value, "error");
+  assert.equal(toggle.pressed, true);
+  assert.equal(btnEl.getAttribute("aria-pressed"), "true");
+  assert.equal(paths.filter(p => p.startsWith("/admin/usage?") && p.includes("status=error")).length, 1);
+
+  await page.click(btnEl);
+  assert.equal(el("req-status").value, "");
+  assert.equal(toggle.pressed, false);
+  assert.equal(btnEl.getAttribute("aria-pressed"), "false");
+  assert.equal(paths.filter(p => p.startsWith("/admin/usage?")).length, 2);
+});
+
 test("已被后续回合更新的历史未完成步骤卡自动折叠为可展开快照", async () => {
   const { document, settle } = mountDom(ADMIN_PAGE_HTML, { token: "synthetic-admin-steps" });
   globalThis.fetch = async path => {

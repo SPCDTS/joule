@@ -1,7 +1,7 @@
 import { Type, type Static } from "typebox";
 import { Check } from "typebox/value";
-
-export const ADMIN_PAGE_SIZE = 10;
+import { ADMIN_PAGE_SIZE } from "./page-size";
+export { ADMIN_PAGE_SIZE };
 const CursorSchema = Type.Object({ at: Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }), id: Type.String({ minLength: 1, maxLength: 1024 }) }, { additionalProperties: false });
 export type AdminCursor = Static<typeof CursorSchema>;
 export function parseAdminCursor(raw: string | null): AdminCursor | undefined {
