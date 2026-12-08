@@ -28,6 +28,6 @@ export async function dropLegacyProjections(db: Pick<SqliteDatabase, "all" | "ge
     for (const row of await db.all<{ name: string }>("SELECT name FROM admin_projection_tables")) if (/^[a-z_]+$/.test(row.name)) tables.add(row.name);
   }
   const stmts = [...tables].flatMap(n => ["insert", "update", "delete"].map(a => `DROP TRIGGER IF EXISTS admin_projection_${n}_${a};`));
-  stmts.push("DROP TABLE IF EXISTS admin_projection_tables;", "DROP TABLE IF EXISTS admin_projection_changes;");
+  stmts.push("DROP TABLE IF EXISTS admin_projection_tables;", "DROP TABLE IF EXISTS admin_projection_changes;", "DROP TABLE IF EXISTS mcp_access;");
   await db.exec(stmts.join("\n"));
 }

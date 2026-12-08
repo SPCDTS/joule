@@ -182,35 +182,18 @@ describe("memory store, tools, extractor and consolidation", () => {
     expect(typeof directComplete).toBe("function");
   });
 
-  it("backfills legacy owner brain idempotently, isolates MindDO projections across channels, and exposes /admin/mind/* routes", async () => {
-    await useStore(async store => {
-      await store.writeProfile("主人画像：工程师", "none");
-      await store.remember({ kind: "preference", text: "偏好深色模式", author: "dashboard" });
-      await store.remember({ kind: "fact", text: "由提取器确认的习惯", author: "extractor" });
-      await store.remember({ kind: "fact", text: "已过期的临时约束", author: "dashboard", until: Math.floor(Date.now() / 1000) - 60 });
-      await store.remember({ kind: "commitment", text: "周五前写完周报", author: "dashboard", due_at: Math.floor((Date.now() + 3600_000) / 1000) });
-    });
-    const reg = env.REGISTRY.getByName("main");
+  it("isolates MindDO projections across channels, manages owner brain state, and exposes /admin/mind/* routes", async () => {
     const auth = { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" };
-    await worker.fetch(new Request("https://test/admin/persona", { method: "PUT", headers: auth, body: JSON.stringify({ text: "我是 Joule，独立个人助手。", expected: (await reg.persona()).revision }) }), { ...env, ADMIN_TOKEN: TOKEN });
+    await worker.fetch(new Request("https://test/admin/mind/self", { method: "PUT", headers: auth, body: JSON.stringify({ persona: "我是 Joule，独立个人助手。" }) }), { ...env, ADMIN_TOKEN: TOKEN });
+    await worker.fetch(new Request("https://test/admin/mind/owner", { method: "PUT", headers: auth, body: JSON.stringify({ summary: "主人画像：工程师" }) }), { ...env, ADMIN_TOKEN: TOKEN });
 
     const mind = env.MIND.getByName("main");
-    const first = await mind.ensureBackfill();
-    expect(first.alreadyDone).toBe(false);
-    expect(first.backfilledMemories).toBe(2);
-    expect(first.backfilledCommitments).toBe(1);
-    const syncedMems = await mind.searchMemories();
-    expect(syncedMems.find(m => m.text === "偏好深色模式")?.trust).toBe("owner_direct");
-    expect(syncedMems.find(m => m.text === "由提取器确认的习惯")?.trust).toBe("joule_verified");
-    expect(syncedMems.some(m => m.text === "已过期的临时约束")).toBe(false);
+    await mind.remember({ domain: "owner", visibility: "owner_private", trust: "owner_direct", kind: "preference", text: "偏好深色模式", sourceThread: "owner", author: "owner" });
+    await mind.createCommitment({ title: "周五前写完周报", dueAt: Date.now() + 3600_000 });
     await runInDurableObject(mind, async (_i, state) => {
       expect(await state.storage.getAlarm()).not.toBeNull();
+      expect(state.storage.sql.exec("SELECT name FROM sqlite_master WHERE type='table' AND name='backfill_state'").toArray()).toHaveLength(0);
     });
-
-    // Idempotent second run & non-destructive legacy storage
-    const second = await mind.ensureBackfill();
-    expect(second.alreadyDone).toBe(true);
-    expect((await useStore(s => s.list())).items).toHaveLength(4);
 
     // Owner tools + external tools end-to-end
     const ownerSeen = scriptedModel([

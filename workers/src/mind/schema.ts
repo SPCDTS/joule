@@ -43,7 +43,6 @@ CREATE TABLE IF NOT EXISTS memories (
   due_at INTEGER,
   done_at INTEGER,
   status TEXT NOT NULL DEFAULT 'active',
-  legacy_id INTEGER UNIQUE,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
@@ -58,7 +57,6 @@ CREATE TABLE IF NOT EXISTS commitments (
   thread TEXT NOT NULL DEFAULT 'owner',
   person_id TEXT,
   fired_at INTEGER,
-  legacy_id INTEGER UNIQUE,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
@@ -97,8 +95,4 @@ CREATE TABLE IF NOT EXISTS action_proposals (
   decided_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS mind_proposals_status ON action_proposals(status, created_at DESC);
-CREATE TABLE IF NOT EXISTS backfill_state (
-  key TEXT PRIMARY KEY,
-  completed_at INTEGER NOT NULL
-);
 `;

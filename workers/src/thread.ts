@@ -605,15 +605,4 @@ export class ThreadDO extends DurableObject<Env> {
     try { const r = await (await this.memoryStore(ns)).writeProfile(text, expected); return { status: r.ok ? "ok" : "conflict", current: r.current }; }
     catch (e) { if (e instanceof MemoryStoreError) return { status: "invalid", reason: e.message }; throw e; }
   }
-  async legacyMindSnapshot() {
-    await this.initialize();
-    const ns = await this.namespace();
-    if (ns !== "owner") return { profileText: "", entries: [] };
-    const profileRow = await this.database.get<{ text: string }>("SELECT text FROM profile WHERE ns='owner'");
-    const entries = await this.database.all<{
-      id: number; kind: string; text: string; subject: string | null; due_at: number | null; done_at: number | null;
-      since: number | null; until: number | null; author: string; source_scope: string; created_at: number; updated_at: number;
-    }>("SELECT id,kind,text,subject,due_at,done_at,since,until,author,source_scope,created_at,updated_at FROM memories WHERE ns='owner' AND status='active' ORDER BY id");
-    return { profileText: profileRow?.text ?? "", entries };
-  }
 }

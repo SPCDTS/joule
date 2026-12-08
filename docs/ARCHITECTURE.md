@@ -25,7 +25,7 @@
 
 | 组件 | 责任 |
 | --- | --- |
-| `MindDO` | 统一大脑单例（`v13` 迁移）：维护 `self_identity`、`owner_profile`、`people`、分级记忆、`commitments`（通过 `alarm()` 唤醒 `work:commitment:<id>`）、`external_inbox` 与 Tier 2 `action_proposals`，并幂等回填旧版 `owner` 记忆 |
+| `MindDO` | 统一大脑单例（`v13` 迁移）：维护 `self_identity`、`owner_profile`、`people`、分级记忆、`commitments`（通过 `alarm()` 唤醒 `work:commitment:<id>`）、`external_inbox` 与 Tier 2 `action_proposals` |
 | `BridgeDO` | NapCat 连接、聊天目录、发送规则与投递账本（不运行模型；回执未知保持 `unknown` 不盲目重发） |
 | `RegistryDO` | 运行设置、运维设置、统一告警状态机（含恢复通知与确认/关闭）、模型账号、技能、人设与动态 MCP 服务配置（写操作使用 revision CAS） |
 | `ThreadDO` | 会话执行引擎（`owner`、`work:*`、`ext:mail:*`、普通 `group:*` / `private:*`），管理输入准入、会话代次、聊天记录、线程记忆、规则与工具状态（`thread.ts`、`thread/runtime.ts`、`thread/views.ts`；管理 HTTP 路由在 `admin/routes.ts` 与 `admin/cua-mail-routes.ts`） |

@@ -45,8 +45,8 @@ type SelfRow = { id: string; name: string; persona: string; boundaries: string; 
 type OwnerRow = { id: string; summary: string; preferences: string; updated_at: number };
 type PersonRow = { id: string; display_name: string; relationship: string; notes: string; created_at: number; updated_at: number };
 type IdentityRow = { id: string; person_id: string; channel: "qq" | "email" | "github" | "web"; external_id: string; created_at: number };
-type MemoryRow = { id: string; domain: MindDomain; visibility: MindVisibility; trust: MindTrust; kind: string; text: string; subject_person_id: string | null; source_thread: string; author: string; due_at: number | null; done_at: number | null; status: "active" | "forgotten" | "done"; legacy_id: number | null; created_at: number; updated_at: number };
-type CommitmentRow = { id: string; title: string; detail: string; status: "active" | "done" | "cancelled"; due_at: number | null; thread: string; person_id: string | null; fired_at: number | null; legacy_id: number | null; created_at: number; updated_at: number };
+type MemoryRow = { id: string; domain: MindDomain; visibility: MindVisibility; trust: MindTrust; kind: string; text: string; subject_person_id: string | null; source_thread: string; author: string; due_at: number | null; done_at: number | null; status: "active" | "forgotten" | "done"; created_at: number; updated_at: number };
+type CommitmentRow = { id: string; title: string; detail: string; status: "active" | "done" | "cancelled"; due_at: number | null; thread: string; person_id: string | null; fired_at: number | null; created_at: number; updated_at: number };
 type InboxRow = { id: string; channel: "qq" | "email"; source_thread: string; sender_id: string; sender_label: string; summary: string; raw_excerpt: string; status: "unread" | "acked" | "dismissed"; created_at: number; updated_at: number };
 type ProposalRow = { id: string; tier: 0 | 1 | 2; action: string; summary: string; payload_json: string; source_thread: string; status: ActionProposalStatus; result_json: string | null; created_at: number; decided_at: number | null };
 
@@ -90,56 +90,8 @@ export class MindDO extends DurableObject<Env> {
   private initialize(): Promise<void> {
     return this.initialized ??= (async () => {
       this.sql.exec(MIND_SCHEMA);
-      await this.ensureBackfill();
+      this.sql.exec("DROP TABLE IF EXISTS backfill_state;");
     })().catch(e => { this.initialized = undefined; throw e; });
-  }
-
-  async ensureBackfill(): Promise<{ backfilledMemories: number; backfilledCommitments: number; alreadyDone: boolean }> {
-    this.sql.exec(MIND_SCHEMA);
-    const done = this.sql.exec<{ key: string }>("SELECT key FROM backfill_state WHERE key='v1_legacy_owner'").toArray()[0];
-    if (done) return { backfilledMemories: 0, backfilledCommitments: 0, alreadyDone: true };
-    const now = Date.now(), nowSec = Math.floor(now / 1000);
-    let backfilledMemories = 0, backfilledCommitments = 0;
-    const persona = await this.env.REGISTRY.getByName("main").persona().catch(() => ({ text: "" }));
-    if (persona.text.trim() && !containsSecret(persona.text)) {
-      this.sql.exec("INSERT OR IGNORE INTO self_identity(id,name,persona,boundaries,style,updated_at) VALUES('self','Joule',?,'','',?)", persona.text.trim(), now);
-    }
-    const legacy = await this.env.THREAD.getByName("owner").legacyMindSnapshot();
-    if (legacy.profileText.trim() && !containsSecret(legacy.profileText)) {
-      this.sql.exec("INSERT OR IGNORE INTO owner_profile(id,summary,preferences,updated_at) VALUES('owner',?,'',?)", legacy.profileText.trim(), now);
-    }
-    this.ctx.storage.transactionSync(() => {
-      for (const e of legacy.entries) {
-        if (!e.text.trim() || containsSecret(e.text)) continue;
-        const createdMs = e.created_at < 1e12 ? e.created_at * 1000 : e.created_at;
-        const updatedMs = e.updated_at < 1e12 ? e.updated_at * 1000 : e.updated_at;
-        if (e.kind === "commitment") {
-          const dueMs = e.due_at ? (e.due_at < 1e12 ? e.due_at * 1000 : e.due_at) : null;
-          const status = e.done_at ? "done" : "active";
-          const r = this.sql.exec(
-            "INSERT OR IGNORE INTO commitments(id,title,detail,status,due_at,thread,person_id,fired_at,legacy_id,created_at,updated_at) VALUES(?,?,?,?,?,'owner',NULL,NULL,?,?,?)",
-            crypto.randomUUID(), e.text.slice(0, 120), e.text, status, dueMs, e.id, createdMs, updatedMs,
-          );
-          if (r.rowsWritten) backfilledCommitments++;
-        } else {
-          if (e.kind !== "episode") {
-            const sinceSec = e.since != null ? (e.since > 1e12 ? Math.floor(e.since / 1000) : e.since) : null;
-            const untilSec = e.until != null ? (e.until > 1e12 ? Math.floor(e.until / 1000) : e.until) : null;
-            if ((untilSec != null && untilSec <= nowSec) || (sinceSec != null && sinceSec > nowSec)) continue;
-          }
-          const domain: MindDomain = e.kind === "rule" || e.subject === "self" ? "owner" : "world";
-          const trust: MindTrust = e.author === "extractor" ? "joule_verified" : "owner_direct";
-          const r = this.sql.exec(
-            "INSERT OR IGNORE INTO memories(id,domain,visibility,trust,kind,text,subject_person_id,source_thread,author,due_at,done_at,status,legacy_id,created_at,updated_at) VALUES(?,?, 'owner_private', ?, ?, ?, NULL, ?, ?, NULL, NULL, 'active', ?, ?, ?)",
-            crypto.randomUUID(), domain, trust, e.kind, e.text, e.source_scope || "owner", e.author, e.id, createdMs, updatedMs,
-          );
-          if (r.rowsWritten) backfilledMemories++;
-        }
-      }
-      this.sql.exec("INSERT OR IGNORE INTO backfill_state(key,completed_at) VALUES('v1_legacy_owner',?)", now);
-    });
-    if (backfilledCommitments > 0) await this.armCommitmentAlarm();
-    return { backfilledMemories, backfilledCommitments, alreadyDone: false };
   }
 
   async getSelf(): Promise<SelfIdentity> {
@@ -259,7 +211,7 @@ export class MindDO extends DurableObject<Env> {
     guardSecret(text);
     const now = Date.now(), id = crypto.randomUUID();
     this.sql.exec(
-      "INSERT INTO memories(id,domain,visibility,trust,kind,text,subject_person_id,source_thread,author,due_at,done_at,status,legacy_id,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,NULL,'active',NULL,?,?)",
+      "INSERT INTO memories(id,domain,visibility,trust,kind,text,subject_person_id,source_thread,author,due_at,done_at,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,NULL,'active',?,?)",
       id, input.domain, input.visibility, input.trust, input.kind ?? input.domain, text, input.subjectPersonId ?? null, input.sourceThread, input.author, input.dueAt ?? null, now, now,
     );
     return toMemory(this.sql.exec<MemoryRow>("SELECT * FROM memories WHERE id=?", id).one());
@@ -295,7 +247,7 @@ export class MindDO extends DurableObject<Env> {
     guardSecret(title, detail);
     const id = crypto.randomUUID(), now = Date.now();
     this.sql.exec(
-      "INSERT INTO commitments(id,title,detail,status,due_at,thread,person_id,fired_at,legacy_id,created_at,updated_at) VALUES(?,?,?,'active',?,?,?,NULL,NULL,?,?)",
+      "INSERT INTO commitments(id,title,detail,status,due_at,thread,person_id,fired_at,created_at,updated_at) VALUES(?,?,?,'active',?,?,?,NULL,?,?)",
       id, title, detail, input.dueAt ?? null, input.thread ?? "owner", input.personId ?? null, now, now,
     );
     await this.armCommitmentAlarm();

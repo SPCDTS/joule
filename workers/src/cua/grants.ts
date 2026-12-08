@@ -7,14 +7,12 @@ export class CuaGrants {
   initialize() {
     this.sql.exec(`CREATE TABLE IF NOT EXISTS cua_device_names (space_id TEXT PRIMARY KEY, name TEXT NOT NULL);
       DROP TRIGGER IF EXISTS cua_names_on_insert; DROP TRIGGER IF EXISTS cua_names_on_update; DROP TRIGGER IF EXISTS cua_names_on_replacement; DROP TRIGGER IF EXISTS cua_names_on_delete; DROP TRIGGER IF EXISTS cua_grants_on_replacement; DROP TRIGGER IF EXISTS cua_grants_on_toggle; DROP TRIGGER IF EXISTS cua_grants_on_delete;
+      DROP TABLE IF EXISTS cua_device_grants;
       INSERT OR IGNORE INTO mcp_server_meta VALUES('cua_grants_revision',lower(hex(randomblob(16))));`);
   }
   private bumpRevision() { this.sql.exec("UPDATE mcp_server_meta SET value=? WHERE key='cua_grants_revision'", crypto.randomUUID()); }
   purgeDesktopOnCredentialChange(): void {
     this.sql.exec("DELETE FROM cua_device_names WHERE space_id NOT LIKE 'android:%'");
-    if (this.sql.exec("SELECT 1 FROM sqlite_master WHERE type='table' AND name='cua_device_grants'").toArray().length) {
-      this.sql.exec("DELETE FROM cua_device_grants WHERE space_id NOT LIKE 'android:%'");
-    }
     this.bumpRevision();
   }
   revision() { return this.sql.exec<{ value: string }>("SELECT value FROM mcp_server_meta WHERE key='cua_grants_revision'").one().value; }
