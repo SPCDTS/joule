@@ -22,7 +22,7 @@ const [result, css, htmlTemplate, landingJs, landingCss, landingTemplate, jouleP
   build({ ...common, entryPoints: ["../site/landing.css"], loader: { ".css": "css" } }),
   readFile(new URL("../site/index.html", root), "utf8"),
   readFile(new URL("../site/joule.png", root)),
-  readFile(new URL("src/shared/pagination.ts", root), "utf8"),
+  readFile(new URL("src/shared/page-size.ts", root), "utf8"),
   readFile(new URL("device/join.sh", root), "utf8"),
   readFile(new URL("device/join.ps1", root), "utf8"),
 ]);

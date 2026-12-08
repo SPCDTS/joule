@@ -1,4 +1,3 @@
-import "./ui-sdk";
 import type { UiTabsElement } from "@ui-sdk/web";
 import { loginSession, logoutSession, readToken, restoreSession, seedCookieSessionHint } from "./api";
 import { $, dlg, el, inp } from "./dom";
@@ -11,9 +10,11 @@ const lazy = <T>(load: () => Promise<T>, init?: (m: T) => void) => {
   return () => (pending ??= load().catch(e => { pending = undefined; throw e; })).then(m => { if (init && !bound) { bound = true; init(m); } return m; });
 };
 
+const ensureUiSdk = lazy(() => import("./ui-sdk"));
+const ensureOverview = lazy(() => import("./overview"), m => m.initOverview());
 const ensureUsage = lazy(() => import("./usage"), m => m.initUsage());
 const ensureTurnTrace = lazy(() => import("./turn-trace"), m => m.initTurnTrace());
-const ensureChat = lazy(() => Promise.all([import("./chat"), import("./chat-navigation")]), ([c]) => c.initChat());
+const ensureChat = lazy(() => Promise.all([import("./chat"), import("./chat-navigation"), ensureUiSdk()]), ([c]) => c.initChat());
 const ensureModels = lazy(() => import("./models"), m => m.initModels());
 const ensureCua = lazy(() => import("./cua"), m => m.initCuaGrants());
 const ensureMemOps = lazy(() => import("./memory-ops"), m => m.initMemoryOps());
@@ -41,7 +42,10 @@ export function selectManagementSubtab(view: string, subtab: string): boolean {
   if (!tabs || !tabs.querySelector(`ui-tabs-tab[value="${CSS.escape(subtab)}"]`)) return false;
   pendingSubtabs[view] = subtab;
   const c = tabs as Partial<UiTabsElement>;
-  if (!c.api) return false;
+  if (!c.api) {
+    if (!tabs.hidden) void ensureUiSdk().then(() => { if (pendingSubtabs[view] === subtab && !tabs.hidden) selectManagementSubtab(view, subtab); });
+    return false;
+  }
   delete pendingSubtabs[view];
   if (tabs.hidden || loadingViews.has(view)) return applySubtabSilently(view, subtab);
   return c.value !== subtab && c.api.select(subtab);
@@ -65,7 +69,7 @@ async function loadSubtab(view: string, tab: string): Promise<unknown> {
   }
   if (view === "memory") {
     const mo = await ensureMemOps();
-    if (tab === "memory-threads") return (await ensureModels()).loadOverview();
+    if (tab === "memory-threads") return (await ensureOverview()).loadOverview();
     if (tab === "memory-skills") return Promise.all([mo.loadSkills(), mo.loadSkillRuntime()]);
     if (tab === "memory-persona") return (await ensureAccess()).loadAccessPersona();
     return mo.loadMemory();
@@ -81,7 +85,7 @@ async function loadSubtab(view: string, tab: string): Promise<unknown> {
     const a = await ensureAccess();
     if (tab === "access-ops-tab") return a.loadAccessOps();
     if (tab === "access-logs-tab") return Promise.all([a.loadAccessAlerts(true), a.loadAccessDeliveries(true)]);
-    if (tab === "access-diag-tab") return Promise.all([(await ensureModels()).loadHealth(), a.loadDiagLogs(true)]);
+    if (tab === "access-diag-tab") return Promise.all([(await ensureOverview()).loadHealth(), a.loadDiagLogs(true)]);
     return a.loadAccessGrants();
   }
   if (view === "workspace") return (await ensureAccess()).loadWorkspace();
@@ -90,6 +94,7 @@ async function loadSubtab(view: string, tab: string): Promise<unknown> {
 async function loadManagement(view: string) {
   loadingViews.add(view);
   try {
+    await ensureUiSdk();
     if (cs.view !== view) return;
     const p = pendingSubtabs[view];
     if (p) { delete pendingSubtabs[view]; applySubtabSilently(view, p); }
@@ -125,6 +130,8 @@ export function consoleView(view: string, subtab?: string, options?: { fromHisto
     if (!$("chat-messages").childElementCount) $("chat-messages").replaceChildren(el("div", { className: "empty-state", text: "正在载入对话…" }));
     void ensureChat().then(([c, nav]) => {
       if (cs.view !== "chat") return;
+      if (cs.chat.kind === "thread") c.restorePending();
+      c.renderChatHeader();
       c.syncChatDisclosures();
       if (cs.chat.kind === "thread") nav.expandChatThread(cs.chat.thread);
       nav.renderChatNavigation();
@@ -146,21 +153,41 @@ export function showLogin(message: string) {
   inp("login-token").value = ""; inp("login-token").focus();
 }
 
+function prefetchView(view: string) {
+  if (view === "usage") void ensureUsage();
+  else if (view === "chat") void ensureChat();
+  else if (managementPages[view]) {
+    void ensureUiSdk();
+    if (view === "models") void ensureModels();
+    else if (view === "memory" || view === "operations") void ensureMemOps();
+    else void ensureAccess();
+  }
+}
+
+function scheduleIdlePrefetch() {
+  const run = () => { void ensureUiSdk(); };
+  if (typeof requestIdleCallback === "function") requestIdleCallback(run, { timeout: 2500 });
+  else {
+    const t = setTimeout(run, 1500);
+    if (typeof (t as unknown as { unref?: () => void }).unref === "function") (t as unknown as { unref: () => void }).unref();
+  }
+}
+
 export function start() {
   $("login").hidden = true; $("app").hidden = false; $("status").hidden = true;
   startLive();
-  void ensureChat().then(([c]) => { if (cs.chat.kind === "thread") c.restorePending(); c.renderChatHeader(); });
   renderConsoleThreads(); consoleView(cs.view);
-  void ensureModels().then(m => Promise.all([m.loadOverview(), m.loadHealth().catch(() => {})])).catch(fail);
+  void ensureOverview().then(o => Promise.all([o.loadOverview(), o.loadHealth().catch(() => {})])).catch(fail);
   clearInterval(state.healthTimer);
-  const t = setInterval(() => { if (!document.hidden && readToken()) void ensureModels().then(m => m.loadHealth()).catch(() => {}); }, 60_000);
+  const t = setInterval(() => { if (!document.hidden && readToken()) void ensureOverview().then(o => o.loadHealth()).catch(() => {}); }, 60_000);
   if (typeof (t as unknown as { unref?: () => void }).unref === "function") (t as unknown as { unref: () => void }).unref();
   state.healthTimer = t as unknown as number;
+  scheduleIdlePrefetch();
 }
 
 export function refresh() {
   return Promise.all([
-    ensureModels().then(m => Promise.all([m.loadOverview(), m.loadHealth().catch(() => {})])),
+    ensureOverview().then(o => Promise.all([o.loadOverview(), o.loadHealth().catch(() => {})])),
     managementPages[cs.view] ? loadManagement(cs.view) : Promise.resolve(),
   ]).then(() => { $("refreshed").textContent = "刷新于 " + time(Date.now()); }).catch(fail);
 }
@@ -169,6 +196,10 @@ Object.assign(runtimeHooks, {
   showLogin, refresh, consoleView, selectManagementSubtab, renderConsoleThreads,
   openUsage: (criteria: Parameters<NonNullable<typeof runtimeHooks.openUsage>>[0]) => { void ensureUsage().then(u => u.openUsage(criteria)).catch(fail); },
   openTurnTrace: (thread: string, turnId: string, focusId?: string) => { void ensureTurnTrace().then(m => m.openTurnTrace(thread, turnId, focusId)).catch(fail); },
+  chooseChat: (key: string, locateTurn?: string | null) => { void ensureChat().then(([c]) => c.chooseChat(key, locateTurn)).catch(fail); },
+  chooseSubagent: (thread: string, id: string, summary: string) => { void ensureChat().then(([c]) => c.chooseSubagent(thread, id, summary)).catch(fail); },
+  openHistory: (thread: string) => { void ensureChat().then(([c]) => c.openHistory(thread)).catch(fail); },
+  resetThread: (thread: string, trigger?: HTMLButtonElement) => ensureChat().then(([c]) => c.resetThread(thread, trigger)),
 });
 
 // === 初始化与路由启动 ===
@@ -185,7 +216,9 @@ for (const page of $("view-manage").querySelectorAll<HTMLElement>("[data-managem
 for (const b of document.querySelectorAll<HTMLButtonElement>(".nav-btn[data-view]")) {
   const v = b.dataset.view!;
   b.closest("ui-button")!.addEventListener("action", () => consoleView(v));
-  b.addEventListener("click", () => { if (!customElements.get("ui-button")) consoleView(v); });
+  b.addEventListener("click", () => { if (typeof customElements === "undefined" || !customElements.get("ui-button")) consoleView(v); });
+  b.addEventListener("pointerenter", () => prefetchView(v), { passive: true });
+  b.addEventListener("focusin", () => prefetchView(v), { passive: true });
 }
 $("shortcuts-btn").addEventListener("click", () => { const d = dlg("shortcuts-dialog"); if (d.open) d.close(); else d.showModal(); });
 $("shortcuts-close").addEventListener("click", () => dlg("shortcuts-dialog").close());
@@ -199,7 +232,11 @@ document.addEventListener("keydown", e => {
   if (e.key === "?") { e.preventDefault(); const d = dlg("shortcuts-dialog"); if (d.open) d.close(); else d.showModal(); return; }
   if (dlg("shortcuts-dialog").open) return;
   if (e.key >= "1" && e.key <= "7") { e.preventDefault(); consoleView(VIEWS[Number(e.key) - 1]!); return; }
-  if (e.key === "r") { e.preventDefault(); void refresh(); if (cs.view === "usage") runtimeHooks.refreshUsage?.(); else if (cs.view === "chat") { cs.chatAfter = null; void runtimeHooks.loadChat?.(); } }
+  if (e.key === "r") {
+    e.preventDefault(); void refresh();
+    if (cs.view === "usage") void ensureUsage().then(u => u.refreshUsage()).catch(fail);
+    else if (cs.view === "chat") void ensureChat().then(([c]) => { if (cs.view !== "chat") return; cs.chatAfter = null; return c.loadChat(); }).catch(fail);
+  }
 });
 const syncHash = () => {
   if (!readToken() || $("app").hidden || isSpecialHash(location.hash)) return;

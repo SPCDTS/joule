@@ -366,3 +366,44 @@ test("在飞刷新期间收到的推送信号会在完成后补拉，不会丢�
     wsEnv.restore();
   }
 });
+
+test("首屏启动不预拉 chat/model，切换仅看异常与快捷键 r 刷新用量生效", async t => {
+  const wsEnv = installMockWs();
+  const page = mountDom(ADMIN_PAGE_HTML, { token: "synthetic-admin-perf" });
+  const el = id => page.document.getElementById(id);
+  const paths = [];
+  t.mock.method(globalThis, "fetch", async path => {
+    paths.push(String(path));
+    if (path === "/admin/live/ticket") return Response.json({ ticket: "c".repeat(64), expiresAt: Date.now() + 30000 });
+    if (path === "/admin/overview") return Response.json({ commit: "test", bridge: { connected: true, ignored: 0 }, model: { unavailable: "test" }, threads: [], sendRules: [], mcp: [], configured: {}, schedule: { active: 0, paused: 0 }, events: { held: 0 } });
+    if (path === "/admin/health") return Response.json({ overall: "ready", sampledAt: 1, commit: "test", components: { worker: "ready", bridge: "ready", model: "ready", requests: "ready", r2: "ready", events: "ready", schedule: "ready", sandbox: "ready", mcp: "ready" }, alerts: null, requests: null, r2: null });
+    if (String(path).startsWith("/admin/usage?")) return Response.json({ summary: { inputTokens: 0, outputTokens: 0, requests: 0, failed: 0, running: 0, measured: 0, cacheRead: 0, cacheInputTokens: 0, cacheMeasured: 0, avgDuration: null }, series: [], models: [], choices: [], bucket: 3600000, retainedSince: null });
+    if (String(path).startsWith("/admin/requests?")) return Response.json({ requests: [] });
+    return new Promise(() => {});
+  });
+  const mod = await bundleModule({ contents: 'import "./browser/main"; export { cs, state } from "./browser/state"; export { stopLive } from "./browser/live";' });
+  t.after(() => {
+    mod.stopLive(true);
+    wsEnv.restore();
+    clearTimeout(mod.cs.timer);
+    clearInterval(mod.state.healthTimer);
+  });
+  await page.settle(20);
+
+  assert.ok(paths.some(p => p.startsWith("/admin/usage?")));
+  assert.ok(paths.includes("/admin/overview"));
+  assert.ok(!paths.some(p => p.includes("/chat")));
+  assert.ok(!paths.includes("/admin/model"));
+
+  await page.click(el("req-errors-only").querySelector("button"));
+  await page.settle(10);
+  assert.equal(el("req-status").value, "error");
+  assert.ok(paths.some(p => p.startsWith("/admin/usage?") && p.includes("status=error")));
+
+  const beforeUsage = paths.filter(p => p.startsWith("/admin/usage?")).length;
+  const ev = new page.window.Event("keydown", { bubbles: true, cancelable: true });
+  ev.key = "r";
+  page.document.body.dispatchEvent(ev);
+  await page.settle(15);
+  assert.equal(paths.filter(p => p.startsWith("/admin/usage?")).length, beforeUsage + 1);
+});

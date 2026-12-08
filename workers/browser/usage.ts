@@ -1,4 +1,4 @@
-import { ADMIN_PAGE_SIZE } from "../src/shared/pagination";
+import { ADMIN_PAGE_SIZE } from "../src/shared/page-size";
 import { readApi, readToken } from "./api";
 import { $, btn, dlg, el, input, sel, svgEl } from "./dom";
 import { isLiveConnected } from "./live";
@@ -216,6 +216,12 @@ export async function loadUsage() {
 export const refreshUsage = () => { reqCursor = undefined; reqHistory = []; cs.until = Date.now(); void loadUsage().catch(fail); };
 export const refreshUsageLive = () => { if (cs.view === "usage" && reqCursor === undefined) { cs.until = Date.now(); void loadUsage().catch(fail); } };
 
+function setErrorsOnlyPressed(pressed: boolean) {
+  const toggle = $("req-errors-only") as HTMLElement & { api?: { setPressed(v: boolean): void } };
+  if (toggle.api) toggle.api.setPressed(pressed);
+  else toggle.querySelector("button")?.setAttribute("aria-pressed", pressed ? "true" : "false");
+}
+
 export function openUsage(criteria: { thread?: string; actor?: string; purpose?: string; range?: string; label?: string }) {
   const threadSel = sel("req-thread");
   if (criteria.thread && ![...threadSel.options].some(o => o.value === criteria.thread)) threadSel.append(el("option", { value: criteria.thread, text: threadLabel(criteria.thread) }));
@@ -224,7 +230,7 @@ export function openUsage(criteria: { thread?: string; actor?: string; purpose?:
   sel("req-purpose").value = criteria.purpose ?? "";
   sel("req-status").value = "";
   sel("req-range").value = criteria.range ?? "24";
-  ($("req-errors-only") as HTMLElement & { api?: { setPressed(v: boolean): void } }).api?.setPressed(false);
+  setErrorsOnlyPressed(false);
   reqActor = criteria.actor ?? "";
   reqActorLabel = criteria.label ?? "";
   syncActorScope();
@@ -240,12 +246,20 @@ export function initUsage() {
   for (const id of ["req-range", "req-thread", "req-model", "req-purpose", "req-status"]) $(id).addEventListener("change", () => {
     if (id === "req-thread") { reqActor = ""; reqActorLabel = ""; }
     if (id === "req-purpose" && reqActor && reqActor !== "thread" && sel("req-purpose").value !== "" && sel("req-purpose").value !== "subagent") { reqActor = ""; reqActorLabel = ""; }
-    if (id === "req-status") ($("req-errors-only") as HTMLElement & { api?: { setPressed(v: boolean): void } }).api?.setPressed(sel("req-status").value === "error");
+    if (id === "req-status") setErrorsOnlyPressed(sel("req-status").value === "error");
     refreshUsage();
   });
-  $("req-errors-only").addEventListener("pressedchange", e => { sel("req-status").value = (e as CustomEvent<{ value: boolean }>).detail.value ? "error" : (sel("req-status").value === "error" ? "" : sel("req-status").value); refreshUsage(); });
+  const errToggle = $("req-errors-only");
+  errToggle.addEventListener("pressedchange", e => { sel("req-status").value = (e as CustomEvent<{ value: boolean }>).detail.value ? "error" : (sel("req-status").value === "error" ? "" : sel("req-status").value); refreshUsage(); });
+  errToggle.querySelector("button")?.addEventListener("click", () => {
+    if ((errToggle as { api?: unknown }).api || (typeof customElements !== "undefined" && customElements.get("ui-toggle"))) return;
+    const next = sel("req-status").value !== "error";
+    sel("req-status").value = next ? "error" : "";
+    setErrorsOnlyPressed(next);
+    refreshUsage();
+  });
   $("req-actor-clear").addEventListener("click", () => { resetUsageFilter(); refreshUsage(); });
-  $("req-reset").addEventListener("click", () => { resetUsageFilter(); sel("req-range").value = "24"; for (const id of ["req-thread", "req-model", "req-purpose", "req-status"]) input(id).value = ""; ($("req-errors-only") as HTMLElement & { api?: { setPressed(v: boolean): void } }).api?.setPressed(false); refreshUsage(); });
+  $("req-reset").addEventListener("click", () => { resetUsageFilter(); sel("req-range").value = "24"; for (const id of ["req-thread", "req-model", "req-purpose", "req-status"]) input(id).value = ""; setErrorsOnlyPressed(false); refreshUsage(); });
   $("req-refresh").addEventListener("click", refreshUsage);
   $("detail-close").addEventListener("click", () => { dlg("request-detail").close(); cs.detailVersion++; });
   window.addEventListener("resize", () => { clearTimeout(cs.resizeTimer); cs.resizeTimer = setTimeout(() => { if (cs.chart && cs.view === "usage") drawTokens(cs.chart.u, cs.chart.since, cs.chart.until); }, 100); });

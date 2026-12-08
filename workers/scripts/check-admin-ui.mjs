@@ -10,7 +10,7 @@ import { openChrome } from "./test-support/chrome.mjs";
 
 const workers = fileURLToPath(new URL("../", import.meta.url));
 const bundleScript = contents => build({ stdin: { contents, resolveDir: workers }, platform: "browser", target: "es2022", bundle: true, write: false }).then(r => r.outputFiles[0].text);
-const agentScript = await bundleScript('import "./browser/main"; import {createAgent} from "@ui-sdk/web/agent"; window.qaAgent = createAgent();');
+const agentScript = await bundleScript('import "./browser/ui-sdk"; import "./browser/main"; import {createAgent} from "@ui-sdk/web/agent"; window.qaAgent = createAgent();');
 const files = {
   "/admin/": ["text/html; charset=utf-8", ADMIN_PAGE_HTML],
   "/admin/?agent-test": ["text/html; charset=utf-8", ADMIN_PAGE_HTML.replaceAll(/<link rel="modulepreload" href="[^"]+">\n?/g, "").replace(`type="module" src="${ADMIN_ENTRY_PATH}"`, 'src="/admin/test-agent.js"')],

@@ -62,6 +62,13 @@ describe("admin routes, session, settings, alerts and web chat", () => {
     expect(adminRes.status).toBe(200);
     expect(adminRes.headers.get("link")).toContain(`<${ADMIN_ENTRY_PATH}>; rel=modulepreload; as=script`);
     for (const preload of ADMIN_PRELOAD_PATHS) expect(await adminRes.clone().text()).toContain(preload);
+    let preloadBytes = 0;
+    for (const preload of new Set([ADMIN_ENTRY_PATH, ...ADMIN_PRELOAD_PATHS])) {
+      const js = await (await staticFetch(preload)).text();
+      preloadBytes += Buffer.byteLength(js, "utf8");
+      expect(js).not.toContain("ui-tabs-list");
+    }
+    expect(preloadBytes).toBeLessThan(80 * 1024);
     for (const removed of ["/landing.js", "/admin/app.js", "/joule.png"]) expect((await staticFetch(removed)).status).toBe(404);
 
     const pngRes = await staticFetch(JOULE_PNG_PATH);
@@ -71,6 +78,8 @@ describe("admin routes, session, settings, alerts and web chat", () => {
     expect(entryJs.length).toBeGreaterThan(200);
     for (const p of [LANDING_JS_PATH, ...ADMIN_ASSET_PATHS]) {
       const code = await (await staticFetch(p)).text();
+      expect(code).not.toContain("TypeBox");
+      expect(code).not.toContain("uri_reference");
       for (const sink of ["innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "localStorage", "document.cookie"]) expect(code).not.toContain(sink);
     }
 
