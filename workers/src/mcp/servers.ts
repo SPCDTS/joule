@@ -62,7 +62,7 @@ export class McpServerStore {
       for (const u of updates) u.secret !== undefined ? this.sql.exec("UPDATE mcp_servers SET config=?,revision=?,secret=? WHERE id=?", u.config, u.revision, u.secret, u.id) : this.sql.exec("UPDATE mcp_servers SET config=?,revision=? WHERE id=?", u.config, u.revision, u.id);
       if (updates.some(u => u.cuaCredChanged)) {
         if (onCuaChanged) onCuaChanged();
-        else if (this.sql.exec("SELECT 1 FROM sqlite_master WHERE type='table' AND name='cua_device_grants'").toArray().length) new CuaGrants(this.storage).purgeDesktopOnCredentialChange();
+        else new CuaGrants(this.storage).purgeDesktopOnCredentialChange();
       }
       this.sql.exec("INSERT INTO mcp_server_meta VALUES('legacy_mcp_schema_cleaned','1')"); migrated = true;
     });

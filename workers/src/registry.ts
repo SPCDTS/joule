@@ -67,6 +67,7 @@ export class RegistryDO extends DurableObject<Env> {
     ctx.storage.transactionSync(() => {
       if (this.mcpServers.initialize().purgedLegacyAndroid) this.ctx.storage.sql.exec("DELETE FROM mcp_oauth_tokens WHERE server_id='android'; DELETE FROM mcp_oauth_logins WHERE server_id='android';");
       this.androidDevices.initialize(); this.cuaGrants.initialize(); this.cloudflare.initialize(); this.cloudManager.initialize();
+      this.ctx.storage.sql.exec("DROP TABLE IF EXISTS grants; DROP TABLE IF EXISTS agent_edges; DROP TABLE IF EXISTS agent_edge_audit; DROP TABLE IF EXISTS skill_runtime_grants; DROP TABLE IF EXISTS cua_device_grants;");
     });
     this.mcpMigration = ctx.blockConcurrencyWhile(async () => this.evictReverseBridges(await this.mcpServers.migrateLegacyExternalAccounts(this.env)));
   }

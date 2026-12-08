@@ -98,11 +98,12 @@ describe("Cua pairing, grants, cap_epochs, Android ARC, and legacy trigger clean
       "cua_grants_on_replacement", "cua_grants_on_toggle", "cua_grants_on_delete",
     ];
     await runInDurableObject(reg(), (_i, state) => {
-      state.storage.sql.exec("CREATE TABLE IF NOT EXISTS cua_names (space_id TEXT PRIMARY KEY, name TEXT);");
+      state.storage.sql.exec("CREATE TABLE IF NOT EXISTS cua_names (space_id TEXT PRIMARY KEY, name TEXT); CREATE TABLE IF NOT EXISTS cua_device_grants (scope TEXT, space_id TEXT);");
       for (const t of legacyTriggers) state.storage.sql.exec(`CREATE TRIGGER IF NOT EXISTS ${t} AFTER INSERT ON cua_names BEGIN SELECT 1; END;`);
       new CuaGrants(state.storage).initialize();
       const triggers = state.storage.sql.exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type='trigger'").toArray().map(r => r.name);
       for (const t of legacyTriggers) expect(triggers).not.toContain(t);
+      expect(state.storage.sql.exec("SELECT name FROM sqlite_master WHERE type='table' AND name='cua_device_grants'").toArray()).toHaveLength(0);
     });
 
     // Put desktop + android device and test cap_epochs pinning + toggle vs cap rotation
