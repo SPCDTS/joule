@@ -83,7 +83,7 @@ export class ThreadDO extends DurableObject<Env> {
         agent_from: "TEXT", agent_hash: "TEXT", agent_files: "TEXT", agent_authority: "TEXT", mission_id: "TEXT", turn_context: "TEXT", workspace_epoch: "TEXT", revoked: "INTEGER NOT NULL DEFAULT 0",
       })) if (!inCols.has(name)) await tx.exec(`ALTER TABLE inbound ADD COLUMN ${name} ${def}`);
       const subCols = await cols("subagents"), outCols = await cols("outbox");
-      for (const [n, d] of [["summary", "TEXT"], ["mission_id", "TEXT"], ["revoked", "INTEGER NOT NULL DEFAULT 0"]] as const) if (!subCols.has(n)) await tx.exec(`ALTER TABLE subagents ADD COLUMN ${n} ${d}`);
+      for (const [n, d] of [["summary", "TEXT"], ["mission_id", "TEXT"], ["revoked", "INTEGER NOT NULL DEFAULT 0"], ["last_watch_at", "INTEGER"], ["last_progress_at", "INTEGER"], ["watch_alert_at", "INTEGER"], ["watch_seq", "INTEGER NOT NULL DEFAULT 0"]] as const) if (!subCols.has(n)) await tx.exec(`ALTER TABLE subagents ADD COLUMN ${n} ${d}`);
       for (const [n, d] of [["turn_id", "TEXT"], ["delivery_id", "TEXT"], ["input_id", "TEXT"]] as const) if (!outCols.has(n)) await tx.exec(`ALTER TABLE outbox ADD COLUMN ${n} ${d}`);
       if (!(await cols("web_outputs")).has("assets_json")) await tx.exec("ALTER TABLE web_outputs ADD COLUMN assets_json TEXT NOT NULL DEFAULT '[]'");
       await tx.exec(`CREATE UNIQUE INDEX IF NOT EXISTS outbox_delivery ON outbox(delivery_id); CREATE INDEX IF NOT EXISTS outgoing_intents_input ON outgoing_intents(input_id); CREATE INDEX IF NOT EXISTS inbound_turn ON inbound(turn_id); CREATE INDEX IF NOT EXISTS outbox_turn ON outbox(turn_id); CREATE INDEX IF NOT EXISTS inbound_platform ON inbound(platform_message_id,user_id,chat_kind,chat_id); CREATE INDEX IF NOT EXISTS outbox_message ON outbox(message_id); CREATE INDEX IF NOT EXISTS events_kind_at ON events(kind, at DESC); CREATE INDEX IF NOT EXISTS inbound_status_channel ON inbound(status, reply_channel); CREATE INDEX IF NOT EXISTS inbound_web_recent ON inbound(received_at DESC, message_id DESC) WHERE reply_channel='web' AND kind='message'; CREATE INDEX IF NOT EXISTS web_outputs_at ON web_outputs(at DESC, id DESC);`);
@@ -359,8 +359,9 @@ export class ThreadDO extends DurableObject<Env> {
   }
   private rearmAlarm(): Promise<void> {
     return this.database.transaction(async tx => {
-      const deadline = await this.subagents.nextDeadline(tx), now = Date.now(), extraction = await tx.get<{ at: number | null }>("SELECT CASE WHEN EXISTS(SELECT 1 FROM extract_queue) THEN ? END AS at", now + EXTRACT_ALARM_DELAY_MS);
-      const due = [await this.ctx.storage.get(AGENT_WAKE) !== undefined ? now : undefined, await this.ctx.storage.get<number>(RUNTIME_WAKE), extraction?.at ?? undefined, deadline === undefined ? undefined : deadline <= now ? now + 30_000 : deadline].filter(at => at !== undefined);
+      const [deadline, watchAt] = await Promise.all([this.subagents.nextDeadline(tx), this.subagents.nextWatch(tx)]);
+      const now = Date.now(), extraction = await tx.get<{ at: number | null }>("SELECT CASE WHEN EXISTS(SELECT 1 FROM extract_queue) THEN ? END AS at", now + EXTRACT_ALARM_DELAY_MS);
+      const due = [await this.ctx.storage.get(AGENT_WAKE) !== undefined ? now : undefined, await this.ctx.storage.get<number>(RUNTIME_WAKE), extraction?.at ?? undefined, deadline === undefined ? undefined : deadline <= now ? now + 30_000 : deadline, watchAt === undefined ? undefined : watchAt <= now ? now + 30_000 : watchAt].filter(at => at !== undefined);
       if (this.modelAlarm.pending) due.push(Date.now());
       if (due.length) await this.ctx.storage.setAlarm(Math.min(...due)); else await this.ctx.storage.deleteAlarm();
     });
@@ -424,6 +425,7 @@ export class ThreadDO extends DurableObject<Env> {
     try {
       for (const cmd of this.alarmCommands.splice(0)) await cmd();
       await this.subagents.expire(Date.now()).catch(async e => logDiag(this.env, this.ctx, { event: "subagent_expire_failed", thread: await this.namespace().catch(() => undefined), error: e }));
+      await this.subagents.checkWatch(Date.now()).catch(async e => logDiag(this.env, this.ctx, { event: "subagent_watch_failed", thread: await this.namespace().catch(() => undefined), error: e }));
       if (requested !== undefined || await this.ctx.storage.get(RUNTIME_WAKE) !== undefined || await this.database.get("SELECT 1 FROM inbound WHERE status='queued' LIMIT 1")) await this.pump(requested ?? false);
       const runtime = await this.runtime; if (runtime) await this.runtimeWake(runtime.harness.wake());
       const busy = Boolean(await this.database.get("SELECT 1 FROM inbound WHERE status='queued' AND revoked=0 LIMIT 1"));

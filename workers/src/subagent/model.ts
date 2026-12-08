@@ -18,9 +18,59 @@ export type SubagentMeta = { parent: string; id: string; task: string; createdAt
 export type SubagentStart = Pick<SubagentMeta, "parent" | "id" | "task" | "summary" | "identity" | "model" | "capabilities">;
 export type SubagentReport = { subagentId: string; requestId: string; text: string; identity: SubagentIdentity; outcome: "done" | "failed"; state: SubagentState };
 
+export type SubagentLiveActivity = { phase: "idle" | "model" | "tool"; toolName?: string; toolStartedAt?: number; lastEventAt: number };
+export type SubagentWatchChild = { status: SubagentStatus; version: number; progress?: AgentDescription; activityAt?: number; live?: SubagentLiveActivity } | "unreachable";
+export type SubagentWatchConfig = { stallMs?: number; progressNudgeMs?: number; cooldownMs?: number };
+export type SubagentWatchDecision =
+  | { action: "noop" }
+  | { action: "sync_ended"; status: Exclude<SubagentStatus, "running">; version: number; progress?: AgentDescription }
+  | { action: "stall"; reason: "unreachable" | "inactive"; idleMs?: number; lastEventAt?: number }
+  | { action: "progress"; idleMs: number; lastEventAt: number };
+
 export const MIN_TIMEOUT_MS = 1000, RETENTION_MS = 14 * 86400_000, SUBAGENT_ID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
+export const WATCH_INTERVAL_MS = 3 * 60_000, STALL_THRESHOLD_MS = 5 * 60_000, PROGRESS_NUDGE_MS = 6 * 60_000, WATCH_ALERT_COOLDOWN_MS = 10 * 60_000;
 export const subagentName = (parent: string, id: string) => `sub:${parent}:${id}`, reportKey = (id: string, requestId: string) => `subagent-report:${id}:${requestId}`;
 export const clip = (text: string, max: number) => text.length > max ? text.slice(0, max) + `…（截断，共 ${text.length} 字）` : text;
+const cleanTaskTitle = (task: string) => clip(redactInPlace(task.replace(/\s+/g, " ")).text, 80);
+export function formatDurationBrief(ms: number): string {
+  if (ms <= 0) return "刚刚";
+  return ms < 60_000 ? `${Math.max(1, Math.round(ms / 1000))} 秒` : `${Math.round(ms / 60_000)} 分钟`;
+}
+export function formatSubagentLiveSummary(now: number, input: { createdAt: number; progress?: AgentDescription; activityAt?: number; live?: SubagentLiveActivity }): string {
+  const ran = formatDurationBrief(Math.max(1, now - input.createdAt));
+  const phase = input.live?.phase === "tool"
+    ? `执行工具 ${input.live.toolName || "未知工具"}${input.live.toolStartedAt ? `（已 ${formatDurationBrief(Math.max(1, now - input.live.toolStartedAt))}）` : ""}`
+    : input.live?.phase === "model" ? "模型思考中" : "处理中";
+  const lastEventAt = Math.max(input.live?.lastEventAt ?? 0, input.activityAt ?? 0, input.createdAt);
+  const idle = now <= lastEventAt ? "刚刚" : `${formatDurationBrief(now - lastEventAt)}前`;
+  const parts = [`已运行 ${ran}`, `当前阶段：${phase}`];
+  if (input.progress?.text) parts.push(`最近进度：${input.progress.text}`);
+  parts.push(`最近活动：${idle}`);
+  return parts.join("；");
+}
+export function watchReportText(kind: "progress" | "stall" | "sync", id: string, task: string, detail: string): string {
+  const label = kind === "progress" ? "[子 agent 进度巡检]" : kind === "stall" ? "[子 agent 疑似停滞]" : "[子 agent 状态同步]";
+  return `${label} id=${id} 任务：${cleanTaskTitle(task)}\n${detail}`;
+}
+export function evaluateSubagentWatch(input: {
+  now: number; createdAt: number; lastUpdateAt: number; watchAlertAt: number | null; child: SubagentWatchChild; config?: SubagentWatchConfig;
+}): SubagentWatchDecision {
+  const stallMs = input.config?.stallMs ?? STALL_THRESHOLD_MS;
+  const progressNudgeMs = input.config?.progressNudgeMs ?? PROGRESS_NUDGE_MS;
+  const cooldownMs = input.config?.cooldownMs ?? WATCH_ALERT_COOLDOWN_MS;
+  const canAlert = input.watchAlertAt === null || input.now - input.watchAlertAt >= cooldownMs;
+  if (input.child === "unreachable") return canAlert ? { action: "stall", reason: "unreachable" } : { action: "noop" };
+  if (input.child.status !== "running") {
+    return { action: "sync_ended", status: input.child.status, version: input.child.version, ...(input.child.progress ? { progress: input.child.progress } : {}) };
+  }
+  const lastEventAt = Math.max(input.child.live?.lastEventAt ?? 0, input.child.activityAt ?? 0, input.createdAt);
+  const idleMs = Math.max(0, input.now - lastEventAt);
+  if (idleMs >= stallMs) return canAlert ? { action: "stall", reason: "inactive", idleMs, lastEventAt } : { action: "noop" };
+  const dueProgress = input.watchAlertAt === null
+    ? input.now - input.lastUpdateAt >= progressNudgeMs
+    : input.now - input.watchAlertAt >= cooldownMs && input.now - input.lastUpdateAt >= cooldownMs;
+  return dueProgress ? { action: "progress", idleMs, lastEventAt } : { action: "noop" };
+}
 export function narrowIdentity(current: SubagentIdentity, next: SubagentIdentity): SubagentIdentity {
   const a = current.as, b = next.as, as = !a || !b ? undefined : a.userId === b.userId ? { ...a, owner: a.owner && b.owner } : a.owner && b.owner ? a : undefined;
   return { turn: next.turn, ...(as ? { as } : {}) };

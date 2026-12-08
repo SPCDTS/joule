@@ -232,6 +232,7 @@ export class ThreadSubagentRuntime {
           message.id, message.id, selfId, incomingText(message, paths), Date.now(), chatKind, chatId, "", ownAccess ? ownAccess.origin.scopeName : authority!.scope_name, replyChannel, generation, message.from, hash, JSON.stringify(paths), ownAccess ? null : authority!.message_id, ownAccess?.workspaceEpoch ?? null);
         await this.deps.armPump();
       });
+      if (isOwnChild && ownChild) await this.deps.subagents.recordChildProgress(ownChild.id, Date.now());
       return { messageId: message.id, status: "accepted" as const, files: paths };
     });
   }
