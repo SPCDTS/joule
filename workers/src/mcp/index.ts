@@ -435,7 +435,7 @@ interface McpAdminHost { env: Pick<Env, "REGISTRY">; initialize(): Promise<void>
 export class McpAdmin implements McpAdminRpc {
   constructor(private readonly host: McpAdminHost) {}
   private async open(scope?: string) { if (scope !== undefined) await this.host.prepare(scope); const mcp = await this.host.open(); if (!mcp) throw new Error("mcp_unavailable"); await mcp.syncConfig(await this.host.env.REGISTRY.getByName("main").mcpConfig(scope ?? mcp.scope)); return mcp; }
-  private async reviewer(scope: string): Promise<McpAuthority> { return { scope, actor: "admin:web", owner: true, kind: "message", generation: await this.host.generation(), replyChannel: "web" }; }
+  private async reviewer(scope: string): Promise<McpAuthority> { return { scope, actor: "owner", owner: true, kind: "message", generation: await this.host.generation(), replyChannel: "web" }; }
   async mcpReviewApproval(scope: string, id: string, decision: "approve" | "reject"): ReturnType<McpAdminRpc["mcpReviewApproval"]> {
     const mcp = await this.open(scope), reviewed = await mcp.reviewApproval(scope, id, decision, await this.reviewer(scope), async o => o.scope === scope && o.generation === await this.host.generation() ? this.host.currentAuthority(o) : undefined);
     await this.host.publish();

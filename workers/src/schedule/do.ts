@@ -1,6 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "../env";
-import { cleanName, ownerIds, type InboundInput, type Target } from "../policy";
+import { isOwnerActor, ownerDeliveryTarget, ownerQqId } from "../identity";
+import { cleanName, type InboundInput, type Target } from "../policy";
 import { logDiag } from "../shared/diagnostics";
 import { DEFAULT_SCHEDULE_OPTIONS, missedFires, nextFireAt, parseCreate, parseUpdate, scheduledInput, scheduleInputKey, validateRule, type Schedule, type ScheduleConversation, type ScheduleRule, type ScheduleRun, type ScheduleRunStatus, type ScheduleStatus } from "./model";
 
@@ -29,7 +30,7 @@ export class ScheduleDO extends DurableObject<Env> {
     await this.requireManagement(conversation, actor);
     return (await this.list(conversation)).filter(s => this.isManager(actor) || s.created_by === actor);
   }
-  private isManager(actor: string) { return actor === "admin" || actor === "admin:web" || actor.startsWith("qq:") && ownerIds(this.env).includes(actor.slice(3)); }
+  private isManager(actor: string) { return isOwnerActor(this.env, actor); }
   private async requireManagement(conversation: ScheduleConversation, actor: string, _createdBy?: string): Promise<void> {
     if (!this.isManager(actor) || conversation !== "owner") throw new Error("定时任务仅限主人管理");
   }
@@ -41,8 +42,9 @@ export class ScheduleDO extends DurableObject<Env> {
     this.ctx.waitUntil(Promise.all([reg.resolveAlert("schedule_paused", id, "qq"), reg.resolveAlert("schedule_paused", id, "web")]).catch(() => {}));
   }
   async create(input: unknown, by: string): Promise<Schedule> {
-    const fields = parseCreate(input), now = Date.now(), creator = by === "admin" || by === "admin:web" ? `qq:${ownerIds(this.env)[0] ?? ""}` : by;
-    if (!/^qq:[1-9]\d{0,15}$/.test(creator)) throw new Error("创建者无效");
+    const fields = parseCreate(input), now = Date.now(), owner = ownerQqId(this.env);
+    const creator = by === "admin" || by === "admin:web" || by === "owner" ? (owner ? `qq:${owner}` : "owner") : by;
+    if (creator !== "owner" && !/^qq:[1-9]\d{0,15}$/.test(creator)) throw new Error("创建者无效");
     await this.requireManagement(fields.conversation, creator);
     const next = validateRule(fields.rule, now), id = crypto.randomUUID();
     this.sql.exec(`INSERT INTO schedules (id, revision, name, prompt, conversation, rule_json, status, created_by, created_at, updated_at, next_fire_at) VALUES (?, 1, ?, ?, ?, ?, 'active', ?, ?, ?, ?)`, id, fields.name, fields.prompt, fields.conversation, JSON.stringify(fields.rule), creator, now, now, next);
@@ -92,7 +94,7 @@ export class ScheduleDO extends DurableObject<Env> {
         logDiag(this.env, this.ctx, { event: "schedule_fire_failed", thread: row.conversation, error, detail: { id: row.id } });
         if (this.sql.exec("UPDATE schedules SET status = 'paused', pause_reason = 'error', next_fire_at = NULL, revision = revision + 1, updated_at = ? WHERE id = ? AND revision = ?", Date.now(), row.id, row.revision).rowsWritten > 0) {
           const registry = this.env.REGISTRY.getByName("main");
-          this.ctx.waitUntil(registry.recordAlert({ kind: "schedule_paused", scope: row.id, origin: "qq", episode: String(row.revision + 1), message: `定时任务「${cleanName(row.name)}」触发异常已自动暂停，请在管理面板检查。` }).then(() => registry.opsTick()).catch(() => {}));
+          this.ctx.waitUntil(registry.recordAlert({ kind: "schedule_paused", scope: row.id, origin: ownerQqId(this.env) ? "qq" : "web", episode: String(row.revision + 1), message: `定时任务「${cleanName(row.name)}」触发异常已自动暂停，请在管理台检查。` }).then(() => registry.opsTick()).catch(() => {}));
         }
       }
     }
@@ -140,12 +142,12 @@ export class ScheduleDO extends DurableObject<Env> {
     return this.toRun(this.runRow(fireKey)!);
   }
   private async input(row: ScheduleRow, fireAt: number, inputKey: string): Promise<InboundInput> {
-    const conversation = row.conversation, owner = ownerIds(this.env)[0]; let target: Target;
-    if (conversation === "owner") { if (!owner) throw new Error("owner_missing"); target = { kind: "private", userId: owner }; }
+    const conversation = row.conversation, owner = ownerQqId(this.env); let target: Target;
+    if (conversation === "owner") target = ownerDeliveryTarget(this.env);
     else { const [kind, chat] = conversation.split(":") as ["group" | "private", string]; target = kind === "group" ? { kind: "group", groupId: chat } : { kind: "private", userId: chat }; }
     const selfId = await this.env.BRIDGE.getByName("napcat").status().then(s => s.selfId ?? "", () => "");
     const text = scheduledInput(this.toSchedule(row), fireAt, row.fire_count);
-    return { messageId: inputKey, selfId, userId: row.created_by.replace(/^qq:/, ""), nickname: "定时任务", target, text, routeText: text, time: Math.floor(fireAt / 1000), mentionedSelf: false, replyToId: null, imageCount: 0, kind: "schedule", meta: { fireKey: `${row.id}@${fireAt}` } };
+    return { messageId: inputKey, selfId, userId: row.created_by.replace(/^qq:/, ""), nickname: "定时任务", target, text, routeText: text, time: Math.floor(fireAt / 1000), mentionedSelf: false, replyToId: null, imageCount: 0, kind: "schedule", replyChannel: conversation === "owner" && !owner ? "web" : "qq", meta: { fireKey: `${row.id}@${fireAt}` } };
   }
   private async reconcile(row: ScheduleRow, run: RunRow): Promise<void> {
     if (this.delivering.has(run.fire_key)) return;
@@ -181,7 +183,7 @@ export class ScheduleDO extends DurableObject<Env> {
     logDiag(this.env, this.ctx, { event: "schedule_paused", thread: schedule.conversation, code: "failures", detail: { id: schedule.id, failures: schedule.failures } });
     const registry = this.env.REGISTRY.getByName("main");
     try {
-      await registry.recordAlert({ kind: "schedule_paused", scope: schedule.id, origin: "qq", episode: String(schedule.revision), message });
+      await registry.recordAlert({ kind: "schedule_paused", scope: schedule.id, origin: ownerQqId(this.env) ? "qq" : "web", episode: String(schedule.revision), message });
       this.ctx.waitUntil(registry.opsTick().catch(e => logDiag(this.env, this.ctx, { event: "schedule_alert_failed", thread: schedule.conversation, error: e, detail: { id: schedule.id } })));
     } catch (error) { logDiag(this.env, this.ctx, { event: "schedule_alert_failed", thread: schedule.conversation, error, detail: { id: schedule.id } }); }
   }

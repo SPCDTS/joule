@@ -7,6 +7,7 @@ import { assertNoCredentials, type AgentMessage } from "./communication/service"
 import { MESSAGE_SCHEMA, recall, recordMessage, withReplyContext, type RecallOptions } from "./context";
 import { ThreadDeliveryHost, type DeliverySource } from "./delivery";
 import type { Env } from "./env";
+import { ownerQqId } from "./identity";
 import type { EventRunStatus } from "./events/model";
 import { runMaintenanceJob, type MaintenanceJob, type MaintenanceReport } from "./maintenance";
 import { runConsolidate, synthesizeProfile } from "./maintenance/consolidate";
@@ -361,7 +362,10 @@ export class ThreadDO extends DurableObject<Env> {
     });
   }
   private async onAlarm<T>(op: () => Promise<T>): Promise<T> { const res = Promise.withResolvers<T>(); this.alarmCommands.push(async () => { try { res.resolve(await op()); } catch (e) { res.reject(e); } }); await this.requestPump(); return res.promise; }
-  private async eventStatus(row: InboundRow): Promise<EventRunStatus> { return row.status !== "done" ? (row.status === "failed" ? "failed" : "queued") : await this.database.get("SELECT 1 FROM outbox WHERE input_id=? LIMIT 1", row.message_id) ? "sent" : "silent"; }
+  private async eventStatus(row: InboundRow): Promise<EventRunStatus> {
+    if (row.status !== "done") return row.status === "failed" ? "failed" : "queued";
+    return (await this.database.get("SELECT 1 FROM outbox WHERE input_id=? UNION ALL SELECT 1 FROM web_outputs WHERE input_id=? LIMIT 1", row.message_id, row.message_id)) ? "sent" : "silent";
+  }
   async eventOutcome(key: string): Promise<EventRunStatus | undefined> {
     await this.initialize(); const row = await this.database.get<InboundRow>("SELECT * FROM inbound WHERE message_id=? AND kind='event'", key);
     if (!row) return; if (row.status === "queued" && !row.revoked && !this.settling.has(row.message_id)) await this.requestPump(); return this.eventStatus(row);
@@ -374,11 +378,11 @@ export class ThreadDO extends DurableObject<Env> {
     const p = await this.policy.resolvePolicyPrincipal(input); if (!p || p.domain === "external_untrusted" || p.scope !== "owner") return { kind: "none" };
     if (p.domain === "schedule_run") { const k = parseScheduleInputKey(input!.message_id); return k ? { kind: "control", scheduleId: k.scheduleId, fireKey: k.fireKey } : { kind: "none" }; }
     if (!p.owner) return { kind: "none" };
-    return { kind: "manage", actor: p.replyChannel === "web" || isWebAdmin(input!) ? "admin:web" : `qq:${p.actor}` };
+    return { kind: "manage", actor: p.replyChannel === "web" || isWebAdmin(input!) ? "owner" : `qq:${p.actor}` };
   }
   private async reportScheduleRun(row: InboundRow, status: "done" | "failed", answer: Awaited<ReturnType<Submission["wait"]>>["answer"]): Promise<void> {
     const key = parseScheduleInputKey(row.message_id); if (!key) return;
-    const sent = (await this.database.get<{ n: number }>("SELECT COUNT(*) AS n FROM outbox WHERE input_id=?", row.message_id))?.n ?? 0;
+    const sent = (await this.database.get<{ n: number }>("SELECT (SELECT COUNT(*) FROM outbox WHERE input_id=?) + (SELECT COUNT(*) FROM web_outputs WHERE input_id=?) AS n", row.message_id, row.message_id))?.n ?? 0;
     let note = ""; if (answer !== undefined) try { note = safeClip(await readAnswerText((await this.open()).harness, answer), 200).text; } catch {}
     try { await this.env.SCHEDULE.getByName("main").recordRun(key.scheduleId, { fire_key: key.fireKey, fire_at: key.fireAt, input_key: row.message_id, status: status === "failed" ? "failed" : sent ? "sent" : "silent", ...(status === "failed" ? { reason: "backend_failed" as const } : {}), sent, note, ended_at: Date.now() }); }
     catch (error) { logDiag(this.env, this.ctx, { event: "schedule_record_failed", thread: await this.namespace(), turnId: row.turn_id ?? undefined, error, detail: { key: row.message_id } }); }
@@ -386,7 +390,7 @@ export class ThreadDO extends DurableObject<Env> {
   async scheduleRunOutcome(key: string): Promise<{ status: "queued" | "done" | "failed" | "missing"; sent: number }> {
     await this.initialize(); const row = await this.database.get<InboundRow>("SELECT * FROM inbound WHERE message_id=? AND kind='schedule'", key);
     if (row?.status === "queued" && !row.revoked && !this.settling.has(row.message_id)) await this.requestPump();
-    return { status: row?.status ?? "missing", sent: (await this.database.get<{ n: number }>("SELECT COUNT(*) AS n FROM outbox WHERE input_id=?", key))?.n ?? 0 };
+    return { status: row?.status ?? "missing", sent: (await this.database.get<{ n: number }>("SELECT (SELECT COUNT(*) FROM outbox WHERE input_id=?) + (SELECT COUNT(*) FROM web_outputs WHERE input_id=?) AS n", key, key))?.n ?? 0 };
   }
   async submitWeb(thread: string, requestId: string, text: string) {
     const key = "web:" + requestId;
@@ -395,10 +399,10 @@ export class ThreadDO extends DurableObject<Env> {
       const prev = await this.database.get<InboundRow>("SELECT * FROM inbound WHERE message_id=?", key);
       if (prev) return prev.text === text ? { id: key, status: prev.status, duplicate: true } : { error: "request_conflict" as const };
       const last = await this.database.get<InboundRow>("SELECT * FROM inbound WHERE reply_channel='qq' AND kind='message' ORDER BY rowid DESC LIMIT 1");
-      const kind = thread.startsWith("group:") ? "group" : "private", chatId = thread === "owner" ? last?.chat_id ?? ownerIds(this.env)[0] ?? "web" : thread.slice(thread.indexOf(":") + 1);
+      const kind = thread.startsWith("group:") ? "group" : "private", chatId = thread === "owner" ? last?.chat_id ?? ownerQqId(this.env) ?? "owner" : thread.slice(thread.indexOf(":") + 1);
       await this.database.transaction(async tx => {
         await tx.run("INSERT INTO inbound(message_id,platform_message_id,user_id,self_id,text,received_at,status,chat_kind,chat_id,nickname,scope_name,kind,reply_channel,session_generation) VALUES(?,?,?,?,?,?,'queued',?,?,?,?,'message','web',(SELECT generation FROM session_state WHERE id=1))",
-          key, requestId, "admin:web", last?.self_id ?? "", text, Date.now() / 1000, kind, chatId, "网页管理员", last?.scope_name ?? "");
+          key, requestId, thread === "owner" ? "owner" : "admin:web", last?.self_id ?? "", text, Date.now() / 1000, kind, chatId, "主人", last?.scope_name ?? "");
         await this.armPump();
       });
       notifyAdmin(this.env, this.ctx, { topics: ["chat"], thread, actor: "thread" });
@@ -520,7 +524,7 @@ export class ThreadDO extends DurableObject<Env> {
     await this.initialize(); if (await this.namespace() !== "owner" || source.generation !== await this.sessionGeneration()) return;
     const i = await this.database.get<InboundRow>("SELECT * FROM inbound WHERE message_id=?", source.inputId);
     if (!i || i.revoked || i.session_generation !== source.generation || await this.ownerTurnKind(i) !== "message" || i.user_id === i.self_id) return;
-    return { author: isWebAdmin(i) ? "admin:web" : "qq:" + i.user_id, source_scope: isWeb(i) ? "web:owner" : scopeOf(targetOf(i)), source_message_id: i.platform_message_id, source_turn_id: i.turn_id };
+    return { author: isWebAdmin(i) ? "owner" : "qq:" + i.user_id, source_scope: isWeb(i) ? "web:owner" : scopeOf(targetOf(i)), source_message_id: i.platform_message_id, source_turn_id: i.turn_id };
   }
   async rememberFromOwner(ns: string, input: Omit<MemoryInput, "ns">, options: { supersedes?: number }, source: { inputId: string; generation: number }): ReturnType<MemoryStore["remember"]> {
     const origin = await this.env.THREAD.getByName("owner").validateMemorySource(source); if (!origin) throw new Error("memory_source_denied");
@@ -530,7 +534,7 @@ export class ThreadDO extends DurableObject<Env> {
     const p = await this.policy.resolvePolicyPrincipal(input); if (!p) return;
     if (p.domain === "mission_continuation") return { ns, origin: "subagent", owner: p.owner, userId: p.actor, turnId: input.turn_id!, scope: p.replyChannel === "web" ? `web:${ns}` : ns === "owner" ? `private:${p.actor}` : ns, messageId: input.message_id };
     const owner = isWebAdmin(input) ? true : ownerIds(this.env).includes(input.user_id);
-    if ((isWebAdmin(input) ? ns : owner && input.chat_kind === "private" ? "owner" : scopeOf(targetOf(input))) !== ns || input.user_id === input.self_id) return;
+    if ((isWebAdmin(input) ? ns : owner && input.chat_kind === "private" ? "owner" : scopeOf(targetOf(input))) !== ns || (input.self_id && input.user_id === input.self_id)) return;
     return { ns, origin: isWeb(input) ? "web" : input.kind, owner: owner && input.kind !== "event", userId: input.user_id, turnId: input.turn_id!, scope: scopeOf(targetOf(input)), messageId: input.platform_message_id };
   }
   private readonly complete: ExtractComplete = async (prompt, signal) => {

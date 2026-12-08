@@ -182,6 +182,10 @@ describe("admin routes, session, settings, alerts and web chat", () => {
 
     await expect.poll(async () => (await adminJson<{ messages: { role: string; text: string }[] }>("GET", "/admin/threads/owner/chat")).messages
       .some(m => m.role === "assistant" && m.text === "记得海风")).toBe(true);
+    await runInDurableObject(owner, (_i, s) => {
+      const webRow = s.storage.sql.exec<{ user_id: string }>("SELECT user_id FROM inbound WHERE message_id=?", `web:${reqId}`).one();
+      expect(webRow.user_id).toBe("owner");
+    });
 
     // update_steps progress endpoint + history + events + memory CAS + Outlook event & model answer cards
     await owner.submitWeb("owner", crypto.randomUUID(), "执行步骤任务");

@@ -23,7 +23,8 @@ export async function turnContextSections(deps: TurnContextDeps, row: InboundRow
   else if (row.kind === "subagent") identity = subagentTurnIdentity({ userId: row.user_id, nickname: row.nickname, target: targetOf(row), scopeName: row.scope_name }, owners.includes(row.user_id), isWeb(row));
   else {
     const remind = row.kind === "message" && replyGuardEnabled(await deps.loadSettings(), deps.env);
-    identity = isWeb(row) ? "本回合来自已通过管理口令认证的网页管理员（管理台网页入口），当前会话：" + ns + "；管理员权限只作用于本会话范围。" + (remind ? "直接输出文字对方不可见，需要回复时请调用 send_message。" : "")
+    identity = isWeb(row)
+      ? "当前与你对话的是主人（入口：Web）；你拥有完整主人能力，当前会话：" + ns + "；默认答复展示在 Web，仅当主人明确要求发往 QQ 时通过 target 发送。" + (remind ? "直接输出文字对方不可见，需要回复时请调用 send_message。" : "")
       : turnIdentity({ userId: row.user_id, nickname: row.nickname, target: targetOf(row), scopeName: row.scope_name }, owners.includes(row.user_id), remind);
   }
   const store = new MemoryStore(deps.database, ns, undefined, owners), generation = await deps.sessionGeneration();

@@ -12,7 +12,8 @@ import type { SendDraft } from "../mail/model";
 import { MailStore } from "../mail/store";
 import { OutlookAuth, type Outgoing, type OutlookAuthFailure } from "../outlook/auth";
 import { OutlookMail } from "../outlook/mail";
-import { ownerIds, type InboundInput } from "../policy";
+import { ownerDeliveryTarget, ownerQqId } from "../identity";
+import { type InboundInput } from "../policy";
 import { logDiag } from "../shared/diagnostics";
 import { DEFAULT_SETTINGS, eventKey, normalizeEvent, parseSettings, quietRemaining, renderEventInput, suppressed, type EventRunStatus, type EventSource, type ExternalEvent, type HeldReason, type SourceSettings } from "./model";
 
@@ -240,11 +241,11 @@ export class EventsDO extends DurableObject<Env> {
   }
   private async deliver(id: string, inputKey: string): Promise<void> {
     const rows = this.sql.exec<HeldRow>("SELECT * FROM event_held WHERE input_key = ? ORDER BY received_at, rowid", inputKey).toArray();
-    const run = this.sql.exec<RunRow>("SELECT * FROM event_run WHERE input_key = ?", inputKey).toArray()[0], owner = ownerIds(this.env)[0];
-    if (!rows.length || !run || !owner || (id === "github" && rows.some(i => !this.github.ready(i.key)))) return;
+    const run = this.sql.exec<RunRow>("SELECT * FROM event_run WHERE input_key = ?", inputKey).toArray()[0], owner = ownerQqId(this.env);
+    if (!rows.length || !run || (id === "github" && rows.some(i => !this.github.ready(i.key)))) return;
     const events = rows.filter(i => i.reason !== "budget").map(i => JSON.parse(i.event_json) as ExternalEvent);
     const selfId = (await this.env.BRIDGE.getByName("napcat").status().catch(() => undefined))?.selfId ?? "";
-    const input: InboundInput = { kind: "event", messageId: inputKey, selfId, userId: owner, nickname: "", target: { kind: "private", userId: owner }, text: renderEventInput(id, events, rows.length - events.length, run.delivered_at), routeText: "", time: Math.floor(run.delivered_at / 1000), mentionedSelf: false, replyToId: null, imageCount: 0 };
+    const input: InboundInput = { kind: "event", messageId: inputKey, selfId, userId: owner ?? "owner", nickname: "", target: ownerDeliveryTarget(this.env), text: renderEventInput(id, events, rows.length - events.length, run.delivered_at), routeText: "", time: Math.floor(run.delivered_at / 1000), mentionedSelf: false, replyToId: null, imageCount: 0, replyChannel: owner ? "qq" : "web" };
     if (id === "github" && rows.some(i => !this.github.ready(i.key))) return;
     try { await this.env.THREAD.getByName("owner").deliverEvent(input); }
     catch (error) { logDiag(this.env, this.ctx, { event: "event_delivery_failed", thread: "owner", error, detail: { source: id, key: inputKey } }); return; }
@@ -312,7 +313,7 @@ export class EventsDO extends DurableObject<Env> {
     } catch (error) {
       const code = errorKind(error); logDiag(this.env, this.ctx, { event: "gmail_watch_failed", thread: "owner", code, error });
       const registry = this.env.REGISTRY.getByName("main");
-      this.ctx.waitUntil(registry.recordAlert({ kind: "event_source", scope: "gmail_watch", origin: "qq", episode: `gmail_watch:${row?.expiration ?? 0}`, message: `Gmail Pub/Sub watch 续期失败（${code}），请检查 Gmail 授权与 Pub/Sub 配置。` }).then(() => registry.opsTick()).catch(() => {}));
+      this.ctx.waitUntil(registry.recordAlert({ kind: "event_source", scope: "gmail_watch", origin: ownerQqId(this.env) ? "qq" : "web", episode: `gmail_watch:${row?.expiration ?? 0}`, message: `Gmail Pub/Sub watch 续期失败（${code}），请检查 Gmail 授权与 Pub/Sub 配置。` }).then(() => registry.opsTick()).catch(() => {}));
     }
   }
   private async alert(reason: string, scope: string, text: string): Promise<void> {
@@ -321,7 +322,7 @@ export class EventsDO extends DurableObject<Env> {
     await this.ctx.storage.put(key, now);
     const registry = this.env.REGISTRY.getByName("main");
     try {
-      await registry.recordAlert({ kind: "event_source", scope, origin: "qq", episode: `${reason}:${Math.floor(now / HOUR)}`, message: text });
+      await registry.recordAlert({ kind: "event_source", scope, origin: ownerQqId(this.env) ? "qq" : "web", episode: `${reason}:${Math.floor(now / HOUR)}`, message: text });
       this.ctx.waitUntil(registry.opsTick().catch(e => logDiag(this.env, this.ctx, { event: "event_alert_failed", thread: "owner", error: e, detail: { reason } })));
     } catch (e) { logDiag(this.env, this.ctx, { event: "event_alert_failed", thread: "owner", error: e, detail: { reason } }); }
   }

@@ -10,6 +10,7 @@ import type { SubagentCapabilityHost, SubagentCodingOperation } from "../mcp/del
 import type { memoryParameters } from "../memory/types";
 import { MemoryStore } from "../memory/store";
 import { searchMemory } from "../memory/tools";
+import { isOwnerActor } from "../identity";
 import { ownerIds } from "../policy";
 import { decodeFileRead, isUnexpectedSandboxFailure, sandboxFailure, sandboxPath, SCRATCH_ROOT, type ReadResult, type SandboxFailure } from "../sandbox/client";
 import { fileKey } from "../sandbox/object-files";
@@ -36,7 +37,7 @@ export class ThreadSubagentRuntime {
     const access = await this.deps.subagents.access(id, completed), as = access?.identity.as, generation = await this.deps.sessionGeneration();
     if (!access || access.revoked || !as || access.origin.generation === undefined || access.origin.generation !== generation || !access.origin.sourceInputId) return;
     const scope = await this.deps.namespace(), replyChannel: "qq" | "web" = access.origin.replyChannel === "web" ? "web" : "qq";
-    if (scope !== "owner" || !as.owner || as.owner !== (as.admin ? scope === "owner" : ownerIds(this.deps.env).includes(as.userId))) return;
+    if (scope !== "owner" || !as.owner || !isOwnerActor(this.deps.env, as.userId, replyChannel)) return;
     const source = await this.deps.database.get<InboundRow>("SELECT * FROM inbound WHERE message_id=?", access.origin.sourceInputId);
     if (!source || source.revoked || source.session_generation !== generation || source.user_id !== as.userId || source.reply_channel !== replyChannel) return;
     return { access, as, generation, scope, replyChannel, source };

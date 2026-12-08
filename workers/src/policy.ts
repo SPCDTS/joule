@@ -17,7 +17,7 @@ export function parseInboundMedia(value: unknown): InboundMedia[] { if (!Check(T
 export type InboundNotice = { kind: "upload"; input: InboundInput } | { kind: "recall"; target: Target; messageId: string; userId: string; selfId: string; time: number };
 export type InboundInput = {
   messageId: string; selfId: string; userId: string; nickname: string; target: Target; text: string; routeText: string; time: number;
-  mentionedSelf: boolean; replyToId: string | null; imageCount: number; scopeName?: string; media?: InboundMedia[]; replyChannel?: "web";
+  mentionedSelf: boolean; replyToId: string | null; imageCount: number; scopeName?: string; media?: InboundMedia[]; replyChannel?: "qq" | "web";
   kind?: "message" | "schedule" | "event" | "subagent" | "agent"; meta?: { fireKey: string };
 };
 export type TurnKind = NonNullable<InboundInput["kind"]>;

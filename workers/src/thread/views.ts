@@ -78,7 +78,7 @@ export async function transcriptChat(db: SqliteDatabase, delta?: Delta): Promise
       const id = r.kind === "web" ? r.key : "internal:" + sha256Hex(r.key);
       if (delta && r.at < delta.after && !pending.has(id)) return;
       const cleanBody = r.body === null ? null : stripTurnContext(r.body);
-      const card = r.kind === "web" ? { name: "网页管理员", source: "web", text: cleanBody === null ? hidden : safeChatText(cleanBody, 16000) } : inputCard(r.kind, cleanBody, r.sender);
+      const card = r.kind === "web" ? { name: "主人 (Web)", source: "web", text: cleanBody === null ? hidden : safeChatText(cleanBody, 16000) } : inputCard(r.kind, cleanBody, r.sender);
       output.push({ ...card, id, role: "user", at: r.at, status: r.placed ? r.status : r.status === "failed" ? "failed" : "waiting", text: r.placed ? card.text : "尚无入模记录", turnId: r.turnId, assets_json: "[]" });
     };
     const placedInputs = await db.all<{ key: string; kind: string; sender: string | null; body: string | null; placed: number; at: number; status: string | null; turnId: string | null }>(`

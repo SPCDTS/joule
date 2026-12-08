@@ -28,7 +28,7 @@ export type MaintenanceReport = Awaited<ReturnType<typeof JOBS[MaintenanceJob["k
 export const runMaintenanceJob = (kind: MaintenanceJob["kind"], context: MaintenanceContext): Promise<MaintenanceReport> => JOBS[kind](context);
 
 export async function runMaintenance(env: Env, now: number, ctx?: { waitUntil(promise: Promise<unknown>): void }): Promise<void> {
-  const registered = await env.BRIDGE.getByName("napcat").threadKeys();
+  const registered = await env.BRIDGE.getByName("napcat").threadKeys().catch(() => [] as string[]);
   const keys = registered.includes("owner") ? registered : [...registered, "owner"];
   for (const key of keys) {
     const thread = env.THREAD.getByName(key);

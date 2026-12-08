@@ -2,7 +2,8 @@ import type { DurableObjectSqliteDatabase } from "@earendil-works/pi-durable/sto
 import { canUseCoding, type PolicyPrincipal } from "../auth/policy";
 import type { Env } from "../env";
 import type { McpAuthority, McpCapabilitySnapshot, McpReviewOrigin } from "../mcp/policy";
-import { ownerIds, scopeOf } from "../policy";
+import { isOwnerActor } from "../identity";
+import { scopeOf } from "../policy";
 import { isWebAdmin, targetOf, type InboundRow } from "./model";
 
 export interface PolicySubagentAccess {
@@ -24,7 +25,7 @@ export class ThreadPolicy {
     if (input.kind === "agent") return;
     if (!input.turn_id || input.user_id === input.self_id) return;
     if (input.kind === "message") {
-      const liveOwner = isWebAdmin(input) ? scope === "owner" : ownerIds(this.deps.env).includes(input.user_id);
+      const liveOwner = scope === "owner" && isOwnerActor(this.deps.env, input.user_id, input.reply_channel);
       if ((scope === "owner" && !liveOwner) || (!isWebAdmin(input) && !scope.startsWith("private:") && scope !== "owner" && scopeOf(targetOf(input)) !== scope) || (scope.startsWith("private:") && !isWebAdmin(input) && scope !== `private:${input.user_id}`)) return;
       return { domain: "direct_human", scope, actor: input.user_id, owner: liveOwner, ...(isWebAdmin(input) ? { admin: true as const } : {}), generation, replyChannel: input.reply_channel, sourceInputId: input.message_id, turnId: input.turn_id, inputId: input.message_id };
     }
@@ -32,7 +33,7 @@ export class ThreadPolicy {
       const report = await this.deps.subagentReportSource(input); if (!report) return; const sa = report.sourceAccess;
       return { domain: "mission_continuation", scope, actor: sa.authority.actor, owner: report.owner, ...(isWebAdmin(input) ? { admin: true as const } : {}), generation, replyChannel: sa.authority.replyChannel, sourceInputId: sa.sourceInputId, sourceChildId: report.sourceId, turnId: input.turn_id, inputId: input.message_id };
     }
-    if (input.kind === "schedule") return { domain: "schedule_run", scope, actor: input.user_id, owner: isWebAdmin(input) ? scope === "owner" : ownerIds(this.deps.env).includes(input.user_id), generation, replyChannel: input.reply_channel, turnId: input.turn_id, inputId: input.message_id };
+    if (input.kind === "schedule") return { domain: "schedule_run", scope, actor: input.user_id, owner: scope === "owner" && isOwnerActor(this.deps.env, input.user_id, input.reply_channel), generation, replyChannel: input.reply_channel, turnId: input.turn_id, inputId: input.message_id };
     if (input.kind === "event") return { domain: "external_untrusted", scope, actor: input.user_id || "event", owner: false, generation, replyChannel: input.reply_channel, turnId: input.turn_id, inputId: input.message_id };
     void readOnly;
   }

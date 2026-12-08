@@ -118,6 +118,20 @@ describe("schedules, chat tools and maintenance cron", () => {
     expect(await owner.maintain({ kind: "consolidate", now })).toMatchObject({ status: "ok", dedup: 1, retiredCommitments: 1 });
     expect(await owner.maintain({ kind: "retention", now })).toMatchObject({ kind: "retention", events: 1 });
 
+    // Owner schedule creation via unified "owner" actor & web-delivered schedule run count as sent
+    const webSched = await directory().create({ name: "Web 晨报", prompt: "生成无QQ晨报", conversation: "owner", rule: daily }, "owner");
+    expect(webSched.conversation).toBe("owner");
+    scriptedModel([{ name: "send_message", args: { text: "Web 定时完成", final: true } }]);
+    const ownerThread = env.THREAD.getByName("owner"), fk = `${webSched.id}@${Date.now()}`;
+    await directory().recordRun(webSched.id, { fire_key: fk, fire_at: Date.now(), status: "queued" });
+    await ownerThread.submit({
+      messageId: `run_${fk}`, selfId: "", userId: "owner", nickname: "定时任务",
+      target: { kind: "private", userId: "owner" }, text: "执行无QQ定时", routeText: "执行无QQ定时",
+      time: Math.floor(Date.now() / 1000), mentionedSelf: false, replyToId: null, imageCount: 0,
+      kind: "schedule", replyChannel: "web", meta: { fireKey: fk },
+    });
+    await expect.poll(async () => (await ownerThread.scheduleRunOutcome(`run_${fk}`)).sent, { timeout: 8_000 }).toBeGreaterThanOrEqual(1);
+
     // Cron sweeps all registered threads serially and continues after a single failure
     await runInDurableObject(env.BRIDGE.getByName("napcat"), (_i, s) => {
       for (const key of ["group:200000001", "group:200000002"]) s.storage.sql.exec("INSERT INTO threads (key, seen_at) VALUES (?, 0)", key);

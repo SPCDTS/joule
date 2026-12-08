@@ -115,7 +115,7 @@ export class MemoryStore {
   }
   openCommitments() { return this.db.all<MemoryRow>(`SELECT * FROM memories WHERE ns=? AND kind='commitment' AND status='active' AND done_at IS NULL AND ${effectiveMemory()} ORDER BY due_at IS NULL, due_at, CASE WHEN author = 'extractor' THEN 1 ELSE 0 END, updated_at DESC, id DESC LIMIT 10`, this.ns, this.now(), this.now()); }
   profileEntries(tx: SqliteExecutor = this.db) {
-    const trusted = ["dashboard", "admin", "admin:web", ...this.ownerIds.map(id => `qq:${id}`)];
+    const trusted = ["dashboard", "owner", "admin", "admin:web", ...this.ownerIds.map(id => `qq:${id}`)];
     return tx.all<MemoryRow>(`SELECT * FROM memories WHERE ns=? AND status='active' AND (kind IN ('fact','preference') OR (kind='rule' AND ((?='owner' AND author<>'extractor') OR (?<>'owner' AND author IN (${trusted.map(() => "?").join(",")}))))) AND (?<>'owner' OR subject IS NULL OR subject='self') AND ${effectiveMemory()} ORDER BY id`, this.ns, this.ns, this.ns, ...trusted, this.ns, this.now(), this.now());
   }
   async profile(tx: SqliteExecutor = this.db): Promise<Profile & { updated_at: number }> { return (await tx.get<Profile & { updated_at: number }>("SELECT text, revision, updated_at FROM profile WHERE ns = ?", this.ns)) ?? { text: "", revision: "none", updated_at: 0 }; }

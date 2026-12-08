@@ -4,6 +4,7 @@ import {
   canDeliverCrossScope, canManageControlPlane, canOrchestrateSubagents,
   canUseCoding, canUseMedia, canUseSkillRuntime, canUseSteps, mcpApprovalRequired, type PolicyPrincipal,
 } from "../src/auth/policy";
+import { isOwnerActor, ownerDeliveryTarget, ownerQqId, ownerQqTarget, resolveChannelKind } from "../src/identity";
 import { FILE_MAX_BYTES } from "../src/media/model";
 import { canWriteMemory, canWriteRuleMemory, type MemoryBinding } from "../src/memory/tools";
 import { inboundKey, isAllowed, isTriggered, normalizeMessage, ownerIds, policyFrom, renderText, threadKey, type InboundInput } from "../src/policy";
@@ -96,13 +97,29 @@ describe("memory write authorization", () => {
     expect(canWriteMemory({ ...member, owner: true, origin: "subagent" })).toBe(true);
     expect(canWriteMemory({ ...member, owner: true, origin: "event" })).toBe(false);
     expect(canWriteMemory({ ...member, owner: true, origin: "agent" })).toBe(false);
+    expect(canWriteMemory({ ...member, origin: "web", userId: "owner" })).toBe(true);
     expect(canWriteMemory({ ...member, origin: "web", userId: "admin:web" })).toBe(true);
 
     expect(canWriteRuleMemory({ ...member, owner: true })).toBe(true);
+    expect(canWriteRuleMemory({ ...member, owner: true, origin: "web", userId: "owner" })).toBe(true);
     expect(canWriteRuleMemory({ ...member, owner: true, origin: "web", userId: "admin:web" })).toBe(true);
     expect(canWriteRuleMemory(member)).toBe(false);
     expect(canWriteRuleMemory({ ...member, owner: true, origin: "subagent" })).toBe(false);
     expect(canWriteRuleMemory({ ...member, owner: true, origin: "event" })).toBe(false);
+  });
+
+  it("unifies owner actors across web and QQ even when QQ_OWNER is empty", () => {
+    expect(isOwnerActor({}, "owner", "web")).toBe(true);
+    expect(isOwnerActor({}, "admin:web", "web")).toBe(true);
+    expect(isOwnerActor({}, "admin:web", "qq")).toBe(false);
+    expect(isOwnerActor({ QQ_OWNER: "10000001" }, "qq:10000001")).toBe(true);
+    expect(isOwnerActor({ QQ_OWNER: "10000001" }, "10000003")).toBe(false);
+    expect(ownerQqId({})).toBeUndefined();
+    expect(ownerQqTarget({})).toBeUndefined();
+    expect(ownerDeliveryTarget({})).toEqual({ kind: "private", userId: "owner" });
+    expect(ownerDeliveryTarget({ QQ_OWNER: "10000001" })).toEqual({ kind: "private", userId: "10000001" });
+    expect(resolveChannelKind({ reply_channel: "web", kind: "message" })).toBe("web");
+    expect(resolveChannelKind({ reply_channel: "qq", kind: "event" })).toBe("system");
   });
 });
 
