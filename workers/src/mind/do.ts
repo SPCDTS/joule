@@ -1,7 +1,8 @@
+import { isWorkThread } from "../agency/policy";
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "../env";
 import { notifyAdmin } from "../requests/live-hub";
-import { containsSecret } from "../shared/redact";
+import { containsSecret, redactInPlace } from "../shared/redact";
 import { buildProjection } from "./projection";
 import { MIND_SCHEMA } from "./schema";
 import type {
@@ -31,6 +32,8 @@ export type LegacyMemorySnapshot = {
     subject: string | null;
     due_at: number | null;
     done_at: number | null;
+    since?: number | null;
+    until?: number | null;
     author: string;
     source_scope: string;
     created_at: number;
@@ -88,53 +91,54 @@ export class MindDO extends DurableObject<Env> {
     return this.initialized ??= (async () => {
       this.sql.exec(MIND_SCHEMA);
       await this.ensureBackfill();
-    })();
+    })().catch(e => { this.initialized = undefined; throw e; });
   }
 
   async ensureBackfill(): Promise<{ backfilledMemories: number; backfilledCommitments: number; alreadyDone: boolean }> {
     this.sql.exec(MIND_SCHEMA);
     const done = this.sql.exec<{ key: string }>("SELECT key FROM backfill_state WHERE key='v1_legacy_owner'").toArray()[0];
     if (done) return { backfilledMemories: 0, backfilledCommitments: 0, alreadyDone: true };
-    const now = Date.now();
+    const now = Date.now(), nowSec = Math.floor(now / 1000);
     let backfilledMemories = 0, backfilledCommitments = 0;
-    try {
-      const persona = await this.env.REGISTRY.getByName("main").persona().catch(() => ({ text: "" }));
-      if (persona.text.trim() && !containsSecret(persona.text)) {
-        this.sql.exec("INSERT OR IGNORE INTO self_identity(id,name,persona,boundaries,style,updated_at) VALUES('self','Joule',?,'','',?)", persona.text.trim(), now);
-      }
-      const legacy = await this.env.THREAD.getByName("owner").legacyMindSnapshot().catch(() => undefined);
-      if (legacy) {
-        if (legacy.profileText.trim() && !containsSecret(legacy.profileText)) {
-          this.sql.exec("INSERT OR IGNORE INTO owner_profile(id,summary,preferences,updated_at) VALUES('owner',?,'',?)", legacy.profileText.trim(), now);
-        }
-        this.ctx.storage.transactionSync(() => {
-          for (const e of legacy.entries) {
-            if (!e.text.trim() || containsSecret(e.text)) continue;
-            const createdMs = e.created_at < 1e12 ? e.created_at * 1000 : e.created_at;
-            const updatedMs = e.updated_at < 1e12 ? e.updated_at * 1000 : e.updated_at;
-            if (e.kind === "commitment") {
-              const dueMs = e.due_at ? (e.due_at < 1e12 ? e.due_at * 1000 : e.due_at) : null;
-              const status = e.done_at ? "done" : "active";
-              const r = this.sql.exec(
-                "INSERT OR IGNORE INTO commitments(id,title,detail,status,due_at,thread,person_id,fired_at,legacy_id,created_at,updated_at) VALUES(?,?,?,?,?,'owner',NULL,NULL,?,?,?)",
-                crypto.randomUUID(), e.text.slice(0, 120), e.text, status, dueMs, e.id, createdMs, updatedMs,
-              );
-              if (r.rowsWritten) backfilledCommitments++;
-            } else {
-              const domain: MindDomain = e.kind === "rule" || e.subject === "self" ? "owner" : "world";
-              const r = this.sql.exec(
-                "INSERT OR IGNORE INTO memories(id,domain,visibility,trust,kind,text,subject_person_id,source_thread,author,due_at,done_at,status,legacy_id,created_at,updated_at) VALUES(?,?, 'owner_private', 'owner_direct', ?, ?, NULL, ?, ?, NULL, NULL, 'active', ?, ?, ?)",
-                crypto.randomUUID(), domain, e.kind, e.text, e.source_scope || "owner", e.author, e.id, createdMs, updatedMs,
-              );
-              if (r.rowsWritten) backfilledMemories++;
-            }
-          }
-          this.sql.exec("INSERT OR IGNORE INTO backfill_state(key,completed_at) VALUES('v1_legacy_owner',?)", now);
-        });
-      }
-    } catch {
-      // 首次初始化时若旧 DO 尚未可用，保留未完成状态待下次调用自动重试
+    const persona = await this.env.REGISTRY.getByName("main").persona().catch(() => ({ text: "" }));
+    if (persona.text.trim() && !containsSecret(persona.text)) {
+      this.sql.exec("INSERT OR IGNORE INTO self_identity(id,name,persona,boundaries,style,updated_at) VALUES('self','Joule',?,'','',?)", persona.text.trim(), now);
     }
+    const legacy = await this.env.THREAD.getByName("owner").legacyMindSnapshot();
+    if (legacy.profileText.trim() && !containsSecret(legacy.profileText)) {
+      this.sql.exec("INSERT OR IGNORE INTO owner_profile(id,summary,preferences,updated_at) VALUES('owner',?,'',?)", legacy.profileText.trim(), now);
+    }
+    this.ctx.storage.transactionSync(() => {
+      for (const e of legacy.entries) {
+        if (!e.text.trim() || containsSecret(e.text)) continue;
+        const createdMs = e.created_at < 1e12 ? e.created_at * 1000 : e.created_at;
+        const updatedMs = e.updated_at < 1e12 ? e.updated_at * 1000 : e.updated_at;
+        if (e.kind === "commitment") {
+          const dueMs = e.due_at ? (e.due_at < 1e12 ? e.due_at * 1000 : e.due_at) : null;
+          const status = e.done_at ? "done" : "active";
+          const r = this.sql.exec(
+            "INSERT OR IGNORE INTO commitments(id,title,detail,status,due_at,thread,person_id,fired_at,legacy_id,created_at,updated_at) VALUES(?,?,?,?,?,'owner',NULL,NULL,?,?,?)",
+            crypto.randomUUID(), e.text.slice(0, 120), e.text, status, dueMs, e.id, createdMs, updatedMs,
+          );
+          if (r.rowsWritten) backfilledCommitments++;
+        } else {
+          if (e.kind !== "episode") {
+            const sinceSec = e.since != null ? (e.since > 1e12 ? Math.floor(e.since / 1000) : e.since) : null;
+            const untilSec = e.until != null ? (e.until > 1e12 ? Math.floor(e.until / 1000) : e.until) : null;
+            if ((untilSec != null && untilSec <= nowSec) || (sinceSec != null && sinceSec > nowSec)) continue;
+          }
+          const domain: MindDomain = e.kind === "rule" || e.subject === "self" ? "owner" : "world";
+          const trust: MindTrust = e.author === "extractor" ? "joule_verified" : "owner_direct";
+          const r = this.sql.exec(
+            "INSERT OR IGNORE INTO memories(id,domain,visibility,trust,kind,text,subject_person_id,source_thread,author,due_at,done_at,status,legacy_id,created_at,updated_at) VALUES(?,?, 'owner_private', ?, ?, ?, NULL, ?, ?, NULL, NULL, 'active', ?, ?, ?)",
+            crypto.randomUUID(), domain, trust, e.kind, e.text, e.source_scope || "owner", e.author, e.id, createdMs, updatedMs,
+          );
+          if (r.rowsWritten) backfilledMemories++;
+        }
+      }
+      this.sql.exec("INSERT OR IGNORE INTO backfill_state(key,completed_at) VALUES('v1_legacy_owner',?)", now);
+    });
+    if (backfilledCommitments > 0) await this.armCommitmentAlarm();
     return { backfilledMemories, backfilledCommitments, alreadyDone: false };
   }
 
@@ -424,16 +428,25 @@ export class MindDO extends DurableObject<Env> {
 
   async createProposal(input: { tier: 0 | 1 | 2; action: string; summary: string; payload: unknown; sourceThread: string }): Promise<ActionProposalRecord> {
     await this.initialize();
-    const summary = input.summary.trim(), payloadJson = JSON.stringify(input.payload ?? {});
-    if (!summary) throw new Error("mind_empty_proposal");
-    guardSecret(summary, payloadJson);
+    const action = input.action.trim(), summary = input.summary.trim(), payloadJson = redactInPlace(JSON.stringify(input.payload ?? {})).text;
+    if (!action || !summary) throw new Error("mind_empty_proposal");
+    guardSecret(action, summary);
     const id = crypto.randomUUID(), now = Date.now();
     this.sql.exec(
       "INSERT INTO action_proposals(id,tier,action,summary,payload_json,source_thread,status,result_json,created_at,decided_at) VALUES(?,?,?,?,?,?,'pending',NULL,?,NULL)",
-      id, input.tier, input.action.trim(), summary.slice(0, 600), payloadJson, input.sourceThread, now,
+      id, input.tier, action, summary.slice(0, 600), payloadJson, input.sourceThread, now,
     );
     notifyAdmin(this.env, this.ctx, { topics: ["alert", "health"] });
     return toProposal(this.sql.exec<ProposalRow>("SELECT * FROM action_proposals WHERE id=?", id).one());
+  }
+
+  async findApprovedProposal(sourceThread: string, action: string, payloadJson: string): Promise<ActionProposalRecord | undefined> {
+    await this.initialize();
+    const row = this.sql.exec<ProposalRow>(
+      "SELECT * FROM action_proposals WHERE source_thread=? AND action=? AND payload_json=? AND status='approved' ORDER BY decided_at DESC, rowid DESC LIMIT 1",
+      sourceThread, action.trim(), payloadJson,
+    ).toArray()[0];
+    return row ? toProposal(row) : undefined;
   }
 
   async getProposal(id: string): Promise<ActionProposalRecord | undefined> {
@@ -452,20 +465,31 @@ export class MindDO extends DurableObject<Env> {
 
   async decideProposal(id: string, decision: "approved" | "rejected", result?: unknown): Promise<ActionProposalRecord | undefined> {
     await this.initialize();
-    const now = Date.now(), resultJson = result === undefined ? null : JSON.stringify(result);
+    const now = Date.now(), resultJson = result === undefined ? null : redactInPlace(JSON.stringify(result)).text;
     const row = this.sql.exec<ProposalRow>(
       "UPDATE action_proposals SET status=?,result_json=COALESCE(?,result_json),decided_at=? WHERE id=? AND status='pending' RETURNING *",
       decision, resultJson, now, id,
     ).toArray()[0];
-    if (row) notifyAdmin(this.env, this.ctx, { topics: ["alert", "health"] });
+    if (row) {
+      notifyAdmin(this.env, this.ctx, { topics: ["alert", "health"] });
+      if (decision === "approved" && isWorkThread(row.source_thread)) {
+        this.ctx.waitUntil(this.env.THREAD.getByName(row.source_thread).deliverWork({
+          thread: row.source_thread,
+          messageId: `proposal-approved:${row.id}`,
+          kind: "message",
+          text: `[提案已批准] 主人已批准提案 ID=${row.id}（动作：${row.action}，摘要：${row.summary}）。如仍需执行该动作，请按原参数重新调用 ${row.action}。`,
+        }).catch(() => {}));
+      }
+    }
     return row ? toProposal(row) : undefined;
   }
 
   async markProposalExecuted(id: string, result: unknown): Promise<ActionProposalRecord | undefined> {
     await this.initialize();
+    const safeResult = redactInPlace(JSON.stringify(result ?? { ok: true })).text;
     const row = this.sql.exec<ProposalRow>(
       "UPDATE action_proposals SET status='executed',result_json=? WHERE id=? AND status='approved' RETURNING *",
-      JSON.stringify(result ?? { ok: true }), id,
+      safeResult, id,
     ).toArray()[0];
     if (row) notifyAdmin(this.env, this.ctx, { topics: ["alert", "health"] });
     return row ? toProposal(row) : undefined;

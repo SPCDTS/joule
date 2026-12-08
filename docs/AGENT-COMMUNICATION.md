@@ -2,7 +2,7 @@
 
 ## 1. 当前架构（单主人线程内委派）
 
-随着 Joule 迁移为单主人个人智能体，跨主线程的 `agent_send` 道具与 `AGENT_COMMUNICATION_EDGES` 配置已被移除：
+随着 Joule 迁移为单主人个人智能体，跨主线程的 `agent_send` 工具与 `AGENT_COMMUNICATION_EDGES` 配置已被移除：
 
 - **父子任务通信（`SubagentDO`）**：主线程（`owner` 或 `work:*`）派出的自有子任务继续通过既有 `subagent` 接口推进（`spawn`、`message` / `steer`、`cancel`、`list`、`set_model`），并保留完整产物冻结与防凭据泄漏机制。
 - **外部信息转交（`MindDO`）**：隔离的外部线程（`ext:mail:<hash>`、普通 QQ `group:<id>` / `private:<id>`）不可直接访问其他线程文件或唤醒高危工具，仅通过 `note_observation`（写入 `external_unverified` 记忆）与 `relay_to_owner`（投递到 `external_inbox` 并提醒主人）向上汇报。

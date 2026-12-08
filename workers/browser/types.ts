@@ -125,13 +125,13 @@ export interface MindPerson {
   identities: { channel: string; externalId: string }[];
 }
 export interface MindCommitment {
-  id: string; title: string; detail: string; status: "open" | "in_progress" | "done" | "cancelled"; dueAt: number | null; personId: string | null; updatedAt: number;
+  id: string; title: string; detail: string; status: "active" | "done" | "cancelled"; dueAt: number | null; thread: string; personId: string | null; firedAt: number | null; createdAt: number; updatedAt: number;
 }
 export interface MindInboxItem {
-  id: string; channel: string; senderId: string; senderLabel: string; subject: string; summary: string; status: "unread" | "acked" | "dismissed"; createdAt: number;
+  id: string; channel: "qq" | "email"; sourceThread: string; senderId: string; senderLabel: string; summary: string; rawExcerpt: string; status: "unread" | "acked" | "dismissed"; createdAt: number; updatedAt: number;
 }
 export interface ActionProposal {
-  id: string; tier: number; sourceThread: string; toolName: string; summary: string; argsJson: string; reason: string; status: "pending" | "approved" | "rejected" | "executed" | "expired"; createdAt: number;
+  id: string; tier: number; action: string; summary: string; payloadJson: string; sourceThread: string; status: "pending" | "approved" | "rejected" | "executed" | "expired"; resultJson: string | null; createdAt: number; decidedAt: number | null;
 }
 
 export const ENV_TOOLS = new Set(["env_list", "env_status", "env_submit", "env_job_get", "env_job_cancel", "env_close"]);
@@ -196,8 +196,8 @@ export const G = {
   liveNotice: asRec<AdminLiveNotice>(r => r.type === "invalidate" && isArr(r.topics) && r.topics.length > 0 && r.topics.every(t => t === "chat" || t === "subagents" || t === "usage" || t === "health" || t === "alert") && (r.thread === undefined || isStr(r.thread)) && (r.actor === undefined || isStr(r.actor)) && isNum(r.at)),
   mindOverview: asRec<MindOverview>(r => isRec(r.self) && isRec(r.owner) && isRec(r.counts)),
   mindPeople: asRec<{ people: MindPerson[] }>(r => isArr(r.people)),
-  mindCommitments: asRec<{ commitments: MindCommitment[] }>(r => isArr(r.commitments)),
-  mindInbox: asRec<{ items: MindInboxItem[] }>(r => isArr(r.items)),
-  proposals: asRec<{ proposals: ActionProposal[] }>(r => isArr(r.proposals)),
+  mindCommitments: asRec<{ commitments: MindCommitment[] }>(r => isArr(r.commitments) && r.commitments.every(c => isRec(c) && isStr(c.id) && isStr(c.title) && isStr(c.status))),
+  mindInbox: asRec<{ items: MindInboxItem[] }>(r => isArr(r.items) && r.items.every(i => isRec(i) && isStr(i.id) && isStr(i.summary) && isStr(i.status))),
+  proposals: asRec<{ proposals: ActionProposal[] }>(r => isArr(r.proposals) && r.proposals.every(p => isRec(p) && isStr(p.id) && isStr(p.action) && isStr(p.summary) && isStr(p.status))),
   anyRec: asRec<Record<string, unknown>>(() => true),
 };

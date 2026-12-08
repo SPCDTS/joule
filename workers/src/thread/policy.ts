@@ -54,8 +54,7 @@ export class ThreadPolicy {
   }
   async codingPrincipalForInput(input: InboundRow | undefined): Promise<PolicyPrincipal | undefined> {
     const p = await this.resolvePolicyPrincipal(input);
-    if (!p || (p.domain !== "direct_human" && p.domain !== "mission_continuation") || !p.sourceInputId) return;
-    if (!canUseCoding(p)) return;
+    if (!p || !canUseCoding(p) || !p.sourceInputId) return;
     if (p.domain === "mission_continuation" && p.sourceChildId && !(await this.deps.subagentAccess(p.sourceChildId, true))?.capabilities.coding) return;
     return p;
   }

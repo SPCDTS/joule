@@ -2,6 +2,7 @@ import type { SqliteDatabase } from "@earendil-works/chord/sqlite";
 import type { ToolExecutionResult } from "@earendil-works/pi-durable";
 import { Type, type Static } from "typebox";
 import { Check } from "typebox/value";
+import { isPrivilegedThread } from "../agency/policy";
 import { mcpApprovalRequired } from "../auth/policy";
 import { digest, isEnvironmentTool, MCP_CONFIG, noEnvironments, type EnvironmentAccess, type McpConfig, type McpLimits, type McpServerConfig } from "./config";
 import { boundedJson, mcpFailure, validateTool, type Catalog } from "./schema";
@@ -54,20 +55,20 @@ export class McpPolicyStore {
   initialize() { return this.ready ??= (async () => { await this.db.exec(MCP_POLICY_SCHEMA); })(); }
   async recoverInterrupted() { await this.initialize(); await this.db.run("UPDATE mcp_invocations SET status='unknown' WHERE status='executing'"); await this.db.run("UPDATE mcp_approvals SET status='unknown' WHERE status='executing'"); }
   async allows(a: McpAuthority, s: McpServerConfig, tool?: string, uri?: string) {
-    if (a.scope !== "owner" || !a.owner || a.kind === "agent" || a.kind === "event") return false;
+    if (!isPrivilegedThread(a.scope) || !a.owner || a.kind === "agent" || a.kind === "event") return false;
     if (tool !== undefined) return s.tools.allow.includes(tool);
     if (uri !== undefined) return s.resourceAllow.some(p => uri.startsWith(p));
     return s.resourceAllow.length > 0;
   }
   async environments(a: McpAuthority, _s: McpServerConfig): Promise<EnvironmentAccess> {
-    return a.scope === "owner" && a.owner && a.kind !== "agent" && a.kind !== "event" ? { kind: "all" } : noEnvironments();
+    return isPrivilegedThread(a.scope) && a.owner && a.kind !== "agent" && a.kind !== "event" ? { kind: "all" } : noEnvironments();
   }
   async requiresApproval(a: McpAuthority, _s: McpServerConfig, _tool: string): Promise<boolean> {
     const domain = a.kind === "agent" || a.kind === "event" ? "external_untrusted" : a.kind === "schedule" ? "schedule_run" : a.kind === "subagent" ? (a.subagentId ? "mission_subagent" : "mission_continuation") : "direct_human";
     return mcpApprovalRequired({ domain, owner: a.owner });
   }
   async resourcePrefixes(a: McpAuthority, s: McpServerConfig): Promise<string[]> {
-    return a.scope === "owner" && a.owner && a.kind !== "event" && a.kind !== "agent" ? s.resourceAllow : [];
+    return isPrivilegedThread(a.scope) && a.owner && a.kind !== "event" && a.kind !== "agent" ? s.resourceAllow : [];
   }
   async approval(id: string, scope: string) { await this.initialize(); const r = await this.db.get<McpApproval>("SELECT * FROM mcp_approvals WHERE id=? AND scope=?", id, scope); if (!r) throw new McpPolicyError("not_found"); return r; }
   async claim(call: { authority: McpAuthority; server: string; name: string; contract: string; args: unknown; operationId: string }, approvalRequired: boolean):

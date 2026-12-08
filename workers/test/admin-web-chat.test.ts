@@ -246,10 +246,16 @@ describe("admin routes, session, settings, alerts and web chat", () => {
     expect(await adminJson("POST", "/admin/mcp/notion/logout")).toEqual({ ok: true });
     expect((await admin("POST", "/admin/mcp/missing/logout")).status).toBe(400);
 
+    await env.MIND.getByName("main").enqueueInbox({ channel: "qq", sourceThread: "work:events", senderId: "joule", summary: "事件汇总" });
+    await env.MIND.getByName("main").touchConversation("work:events", "system", "事件工作流");
     vi.spyOn(BridgeDO.prototype, "status").mockRejectedValue(new Error("bridge_down"));
     vi.spyOn(RegistryDO.prototype, "modelStatus").mockRejectedValue(new Error("model_down"));
-    expect(await adminJson("GET", "/admin/overview")).toMatchObject({ bridge: { connected: false }, model: { unavailable: "status_unavailable" } });
+    const ov = await adminJson<{ threads: { key: string }[]; bridge: unknown; model: unknown }>("GET", "/admin/overview");
+    expect(ov).toMatchObject({ bridge: { connected: false }, model: { unavailable: "status_unavailable" } });
+    expect(ov.threads.some(t => t.key === "work:events")).toBe(true);
     expect(await adminJson("GET", "/admin/health")).toMatchObject({ components: { bridge: "unavailable", model: "unavailable" } });
+    expect((await admin("GET", "/admin/threads/work%3Aevents/workspace")).status).not.toBe(404);
+    expect((await admin("GET", "/admin/threads/bad..ns/workspace")).status).toBe(404);
 
     // Core Admin routes: /admin/requests, /admin/schedules*, /admin/skills*, /oauth/client-metadata.json
     expect((await adminJson<{ requests: unknown[] }>("GET", "/admin/requests?limit=10")).requests).toBeInstanceOf(Array);

@@ -3,6 +3,7 @@ import { Type, type Static } from "typebox";
 import { Check } from "typebox/value";
 import type { Credential } from "@earendil-works/pi-ai";
 import type { Env } from "./env";
+import { isPrivilegedThread } from "./agency/policy";
 import { ownerIds } from "./policy";
 import { AlertStore, type AlertInput, type TurnReport } from "./alerts";
 import { CloudflareGrant, type Change, type CloudflareInventory } from "./cloudflare/cloudflare";
@@ -81,20 +82,20 @@ export class RegistryDO extends DurableObject<Env> {
 
   private depsHashFor(files: Record<string, string>, installNpmDeps: boolean) { return installNpmDeps ? sha256Hex((files["package.json"] ?? "") + "\0" + (files["package-lock.json"] ?? "")) : ""; }
   skillRuntimeList(scope: string) {
-    return scope === "owner"
+    return isPrivilegedThread(scope)
       ? this.skillsList().map(s => ({ skill: s.name, enabled: s.enabled, description: s.description, deps: hasNpmLockFiles(this.skillGet(s.name)?.files ?? {}) ? "npm" : null }))
       : [];
   }
   skillRuntimeSnapshot(scope: string): SkillRuntimeSnapshot {
-    return { scope, grants: scope === "owner" ? this.skillsList().filter(s => s.enabled).map(s => ({ skill: s.name, revision: this.skillRevision(s.name) ?? "1" })) : [] };
+    return { scope, grants: isPrivilegedThread(scope) ? this.skillsList().filter(s => s.enabled).map(s => ({ skill: s.name, revision: this.skillRevision(s.name) ?? "1" })) : [] };
   }
   skillRuntimeListForSnapshot(scope: string, snapshot: SkillRuntimeSnapshot) {
-    if (scope !== "owner" || snapshot.scope !== scope) return [];
+    if (!isPrivilegedThread(scope) || snapshot.scope !== scope) return [];
     const bySkill = new Map(snapshot.grants.map(g => [g.skill, g]));
     return this.skillsList().flatMap(s => { const snap = s.enabled ? bySkill.get(s.name) : undefined; if (!snap) return []; const live = this.skillRevision(s.name) ?? "1"; return snap.revision === live ? [{ skill: s.name, description: s.description }] : []; });
   }
   skillRuntimeResolve(scope: string, skillName: string, snapshot?: SkillRuntimeSnapshot) {
-    if (scope !== "owner") throw new Error("skill_denied");
+    if (!isPrivilegedThread(scope)) throw new Error("skill_denied");
     const skill = this.skillGet(skillName); if (!skill) throw new Error("skill_not_found");
     if (snapshot !== undefined && !skill.enabled) throw new Error("skill_denied");
     const skillRevision = this.skillRevision(skillName) ?? "1";
@@ -111,12 +112,12 @@ export class RegistryDO extends DurableObject<Env> {
     return config;
   }
   cuaDirectoryToolsJson(scope: string, _rev: string, digestValue: string) {
-    if (scope !== "owner" || !MCP_CONFIG.enabled) return;
+    if (!isPrivilegedThread(scope) || !MCP_CONFIG.enabled) return;
     return this.mcpServers.cuaDirectoryToolsJson(digestValue) ?? (this.androidDevices.listEnabledSync().devices.length > 0 ? JSON.stringify({ tools: CUA_ANDROID_BASE_TOOLS }) : undefined);
   }
   cuaRevision() { return this.cuaGrants.revision(); }
   cuaAccessState(scope: string, _serverRevision: string, configDigest: string, space?: string): { current: boolean; deviceRevision?: string } {
-    if (!MCP_CONFIG.enabled || scope !== "owner") return { current: false };
+    if (!MCP_CONFIG.enabled || !isPrivilegedThread(scope)) return { current: false };
     if (space?.startsWith("android:")) {
       const deviceRevision = this.androidDevices.enabledRevisionSync(space); if (!deviceRevision) return { current: false };
       return { current: true, deviceRevision };

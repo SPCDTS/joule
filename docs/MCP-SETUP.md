@@ -52,7 +52,7 @@ Token 不通过聊天或模型工具参数接收，不回显。凭据使用现�
 
 Cloudflare 容器提供会话私有的编码工作区。临时 Windows Sandbox 单独登记为提供 `env_*` 的宿主机服务。[WSB 配置](WINDOWS-MCP.md)
 
-Windows runner 的固定 `env_*` 工具使用环境级授权：在管理台「模型与接入 → MCP 服务」会话授权中填写 `environments` 作为 `envId` 清单（适用于群聊与普通私聊），留空则不开放。`environmentApproval` 与普通工具的 `toolApproval` 相同，默认为 `none`（授权范围内直接执行，免重复确认），也可显式设为 `required` 要求每次审批；两字段沿用原有 `PUT /admin/mcp/access` 与 `mcp_access` JSON 存储，不新增服务。固定工具名与宿主元数据协议见 [Windows MCP](WINDOWS-MCP.md)；其他普通 MCP 工具在授权范围内同样默认免重复确认，外部 `agent` 或 `event` 回合仍强制审批。
+Windows runner 的固定 `env_*` 工具遵循单主人权限模型：仅主人工作线程（`owner`、`work:*` 与授权子任务）开放调用，普通 QQ 群聊、外部私聊与外部邮件回合不开放环境控制工具。可在管理台「模型与接入 → MCP 服务」或 `mcp_manage` 中按服务配置启用工具列表，固定工具名与宿主元数据协议见 [Windows MCP](WINDOWS-MCP.md)；`env_list`、`env_status`、`env_job_get` 标记为只读，后台工作线程调用 Tier 2 外发或基础设施变更工具仍须生成 `ActionProposal` 审批。
 
 ## 不开放入站端口的节点：反向 WebSocket
 

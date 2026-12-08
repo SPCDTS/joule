@@ -240,14 +240,21 @@ describe("events, Gmail PubSub/Watch, Joule Mail and Outlook", () => {
     await runInDurableObject(events(), (_i, state) => {
       state.storage.sql.exec("INSERT OR IGNORE INTO mail_address VALUES (?)", address);
     });
-    const sendMock = vi.fn(async () => ({ messageId: "<reply-1@mail.example.test>" }));
-    const seen = scriptedModel([{ name: "mail_thread_reply", args: { text: "收到合作细节，sk-secret1234567890abcdef 已脱敏" } }, { name: "", args: {} }]);
+    const sentPayloads: { to?: string; subject?: string; text?: string }[] = [];
+    const sendMock = vi.fn(async (msg: { to?: string; subject?: string; text?: string }) => {
+      sentPayloads.push(msg);
+      return { messageId: `<reply-${sentPayloads.length}@mail.example.test>` };
+    });
+    const seen = scriptedModel([
+      { name: "mail_thread_reply", args: { text: "收到合作细节，sk-secret1234567890abcdef 已脱敏" } },
+      { name: "", args: {} },
+    ]);
 
-    const makeMail = (idx: number, extraHeaders: Record<string, string> = {}) => {
-      const raw = [`From: ${sender}`, `To: ${address}`, `Message-ID: <m-${idx}@example.test>`, "Subject: Project Sync", "Content-Type: text/plain; charset=utf-8", "", `内容 #${idx}`].join("\r\n");
+    const makeMail = (idx: number, extraHeaders: Record<string, string> = {}, envelope = sender, subject = "Project Sync") => {
+      const raw = [`From: ${extraHeaders.From ?? envelope}`, ...(extraHeaders["Reply-To"] ? [`Reply-To: ${extraHeaders["Reply-To"]}`] : []), `To: ${address}`, `Message-ID: <m-${idx}@example.test>`, `Subject: ${subject}`, "Content-Type: text/plain; charset=utf-8", "", `内容 #${idx}`].join("\r\n");
       return {
-        from: sender, to: address, raw: new Response(raw).body!, rawSize: Buffer.byteLength(raw),
-        headers: new Headers({ From: sender, "Message-ID": `<m-${idx}@example.test>`, Subject: "Project Sync", ...extraHeaders }),
+        from: envelope, to: address, raw: new Response(raw).body!, rawSize: Buffer.byteLength(raw),
+        headers: new Headers({ From: envelope, "Message-ID": `<m-${idx}@example.test>`, Subject: subject, ...extraHeaders }),
         setReject: vi.fn(),
       } as unknown as ForwardableEmailMessage;
     };
@@ -260,17 +267,28 @@ describe("events, Gmail PubSub/Watch, Joule Mail and Outlook", () => {
       expect(tables).toHaveLength(0);
     });
 
-    // Normal incoming mail routes into ext:mail:<hash>, runs Tier 1 reply + owner digest
-    await worker.email(makeMail(1), { ...env, MAILER: { send: sendMock } as unknown as SendEmail });
+    // Spoofed Reply-To / From cannot hijack mailThreadKey, rate limit, or reply recipient; secret subject redacted before truncation
+    await worker.email(
+      makeMail(1, { From: "Spoofed <victim@example.test>", "Reply-To": "attacker@evil.test" }, sender, `Project Sync sk-secret1234567890abcdef ${"x".repeat(310)}`),
+      { ...env, MAILER: { send: sendMock } as unknown as SendEmail },
+    );
     await expect.poll(async () => (await env.MIND.getByName("main").listInbox("unread")).length, { timeout: 8_000 }).toBeGreaterThanOrEqual(1);
-    expect(seen.outputs.join("\n")).toContain("sent");
-    expect((await env.MIND.getByName("main").listInbox("unread"))[0]?.summary).toContain("partner@example.test");
+    await expect.poll(() => seen.outputs.join("\n"), { timeout: 8_000 }).toContain("sent");
+    const replyOut = JSON.parse(seen.outputs[0]!) as { status: string; id: string };
+    expect(replyOut.status).toBe("sent");
+    const sentRow = (await eventsSql<{ recipient: string; status: string }>("SELECT recipient, status FROM mail_message WHERE id=?", replyOut.id))[0];
+    expect(sentRow).toMatchObject({ recipient: sender, status: "sent" });
+    const rawReply = await (await env.ASSETS.get(rawKey(replyOut.id)))?.text();
+    expect(rawReply).not.toContain("sk-secret1234567890abcdef");
+    expect((await env.MIND.getByName("main").listInbox("unread"))[0]?.summary).toContain(sender);
+    const archived = await events().mailList(address);
+    expect(archived.messages.every(m => !m.subject.includes("sk-secret"))).toBe(true);
 
-    // Per-sender rate limit stops after 5 conversational triggers in 1h
+    // Per-sender rate limit stops after 5 total triggers in 1h even when Reply-To varies (makeMail(1) used slot 1; 2..5 use slots 2..5; 6 is rate-limited)
     for (let i = 2; i <= 6; i++) {
-      await worker.email(makeMail(i), { ...env, MAILER: { send: sendMock } as unknown as SendEmail });
+      await worker.email(makeMail(i, { "Reply-To": `alt-${i}@evil.test` }), { ...env, MAILER: { send: sendMock } as unknown as SendEmail });
     }
     const inboundCount = await runInDurableObject(env.THREAD.getByName(ns), (_i, s) => s.storage.sql.exec<{ n: number }>("SELECT COUNT(*) n FROM inbound").one().n);
-    expect(inboundCount).toBe(5);
+    expect(inboundCount).toBe(4);
   });
 });

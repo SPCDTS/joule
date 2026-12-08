@@ -132,6 +132,24 @@ describe("schedules, chat tools and maintenance cron", () => {
     });
     await expect.poll(async () => (await ownerThread.scheduleRunOutcome(`run_${fk}`)).sent, { timeout: 8_000 }).toBeGreaterThanOrEqual(1);
 
+    // work:schedule:<uuid> routes via deliverWork without thread namespace mismatch; legacy group schedules can be paused/deleted by owner
+    const workConv = `work:schedule:${crypto.randomUUID()}`;
+    const workSched = await directory().create({ name: "后台工作流", prompt: "执行后台检查", conversation: workConv, rule: daily }, "owner");
+    scriptedModel([{ name: "send_message", args: { text: "后台检查已完成", final: true } }]);
+    expect(await directory().runNow(workSched.id, "owner")).toMatchObject({ status: "queued" });
+    await expect.poll(async () => (await find(workSched.id)).runs[0]?.status, { timeout: 8_000 }).toBe("sent");
+
+    const legacyId = crypto.randomUUID();
+    await runInDurableObject(directory(), (_i, s) => {
+      s.storage.sql.exec(
+        "INSERT INTO schedules(id,revision,name,prompt,conversation,rule_json,status,next_fire_at,failures,created_by,created_at,updated_at,fire_count) VALUES(?,1,?,?,?,?,?,?,?,?,?,?,0)",
+        legacyId, "旧群任务", "x", "group:200000001", JSON.stringify(daily), "active", null, 0, "qq:10000001", now, now,
+      );
+    });
+    expect((await directory().setStatus(legacyId, "paused", "迁移暂停", "owner")).status).toBe("paused");
+    await directory().remove(legacyId, "owner");
+    expect((await directory().list()).some(s => s.id === legacyId)).toBe(false);
+
     // Cron sweeps all registered threads serially and continues after a single failure
     await runInDurableObject(env.BRIDGE.getByName("napcat"), (_i, s) => {
       for (const key of ["group:200000001", "group:200000002"]) s.storage.sql.exec("INSERT INTO threads (key, seen_at) VALUES (?, 0)", key);

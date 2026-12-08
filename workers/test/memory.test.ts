@@ -12,7 +12,7 @@ import { parseMemoryTime } from "../src/memory/types";
 import { createMemoryTools, type MemoryBinding } from "../src/memory/tools";
 import * as models from "../src/models";
 import worker from "../src/index";
-import { TOKEN, input, scriptedModel } from "./helpers";
+import { TOKEN, fakeRemote, input, scriptedModel } from "./helpers";
 
 afterEach(async () => {
   await reset();
@@ -186,7 +186,9 @@ describe("memory store, tools, extractor and consolidation", () => {
     await useStore(async store => {
       await store.writeProfile("主人画像：工程师", "none");
       await store.remember({ kind: "preference", text: "偏好深色模式", author: "dashboard" });
-      await store.remember({ kind: "commitment", text: "周五前写完周报", author: "dashboard", due_at: 2_000_000_000 });
+      await store.remember({ kind: "fact", text: "由提取器确认的习惯", author: "extractor" });
+      await store.remember({ kind: "fact", text: "已过期的临时约束", author: "dashboard", until: Math.floor(Date.now() / 1000) - 60 });
+      await store.remember({ kind: "commitment", text: "周五前写完周报", author: "dashboard", due_at: Math.floor((Date.now() + 3600_000) / 1000) });
     });
     const reg = env.REGISTRY.getByName("main");
     const auth = { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" };
@@ -195,13 +197,20 @@ describe("memory store, tools, extractor and consolidation", () => {
     const mind = env.MIND.getByName("main");
     const first = await mind.ensureBackfill();
     expect(first.alreadyDone).toBe(false);
-    expect(first.backfilledMemories).toBe(1);
+    expect(first.backfilledMemories).toBe(2);
     expect(first.backfilledCommitments).toBe(1);
+    const syncedMems = await mind.searchMemories();
+    expect(syncedMems.find(m => m.text === "偏好深色模式")?.trust).toBe("owner_direct");
+    expect(syncedMems.find(m => m.text === "由提取器确认的习惯")?.trust).toBe("joule_verified");
+    expect(syncedMems.some(m => m.text === "已过期的临时约束")).toBe(false);
+    await runInDurableObject(mind, async (_i, state) => {
+      expect(await state.storage.getAlarm()).not.toBeNull();
+    });
 
     // Idempotent second run & non-destructive legacy storage
     const second = await mind.ensureBackfill();
     expect(second.alreadyDone).toBe(true);
-    expect((await useStore(s => s.list())).items).toHaveLength(2);
+    expect((await useStore(s => s.list())).items).toHaveLength(4);
 
     // Owner tools + external tools end-to-end
     const ownerSeen = scriptedModel([
@@ -252,13 +261,48 @@ describe("memory store, tools, extractor and consolidation", () => {
   });
 
   it("fires due commitment via MindDO.alarm() into work:commitment:<id> and handles Tier 2 ActionProposal lifecycle", async () => {
+    const ghEndpoint = "https://mcp.github.test/mcp";
+    const remote = fakeRemote(ghEndpoint);
+    const ghTool = { name: "create_issue", description: "Create issue", inputSchema: { type: "object" as const, properties: { title: { type: "string" } }, required: ["title"], additionalProperties: false } };
+    remote.state.tools = [ghTool];
+    const reg = env.REGISTRY.getByName("main");
+    const put = await reg.mcpServerPut({ id: "github", url: ghEndpoint, auth: "none" }, "absent");
+    const probed = await reg.mcpServerProbe("github", put.revision, { tools: [ghTool] });
+    await reg.mcpServerActivate("github", probed.revision, { allow: ["create_issue"], readOnly: [], resourceAllow: [] });
+
+    const faux = fauxProvider({ models: [{ id: "test" }], tokensPerSecond: Infinity });
+    const toolOutputs: string[] = [];
+    let refreshed = false, step = 0;
+    const respond: FauxResponseFactory = transcript => {
+      faux.setResponses([respond]);
+      for (const m of transcript.messages) if (m.role === "toolResult") toolOutputs.push(m.content.filter(b => b.type === "text").map(b => b.text).join(""));
+      const sectionText = transcript.messages.filter(m => m.role === "system").map(m => Object.values(m.sections ?? {}).join("\n")).join("\n");
+      const nativeName = /mcp_github_create_issue_[a-f0-9]+/.exec(sectionText)?.[0];
+      const latest = transcript.messages.findLast(m => m.role !== "system");
+      if (latest?.role === "user" || latest?.role === "toolResult") {
+        if (!nativeName && !refreshed) {
+          refreshed = true;
+          return fauxAssistantMessage(fauxToolCall("codemode", { code: "text(await tools.mcp_refresh_tools({}))" }), { stopReason: "toolUse" });
+        }
+        if (nativeName) {
+          step++;
+          if (step === 1 || step === 3) return fauxAssistantMessage(fauxToolCall("codemode", { code: `text(await tools[${JSON.stringify(nativeName)}]({ title: "Q4 发票" }))` }), { stopReason: "toolUse" });
+          if (step === 2) return fauxAssistantMessage(fauxToolCall("send_message", { text: "已提交 Tier 2 提案等待审批", final: true }), { stopReason: "toolUse" });
+          if (step === 4) return fauxAssistantMessage(fauxToolCall("send_message", { text: "已完成执行", final: true }), { stopReason: "toolUse" });
+        }
+      }
+      return fauxAssistantMessage("done");
+    };
+    faux.setResponses([respond]);
+    vi.spyOn(models, "openModels").mockImplementation((_env, credentials) => {
+      const registry = createModels({ credentials });
+      registry.setProvider(faux.provider);
+      return registry;
+    });
+
     const mind = env.MIND.getByName("main");
     const c = await mind.createCommitment({ title: "季度财报核对", detail: "核对 Q4 发票", dueAt: Date.now() - 1000 });
     const workNs = `work:commitment:${c.id}`;
-    const workSeen = scriptedModel([
-      { name: "propose_action", args: { action: "gmail_send", summary: "发送 Q4 发票确认邮件给财务", payload: { to: "fin@example.test" } } },
-      { name: "send_message", args: { text: "已生成待审批提案", final: true } },
-    ]);
 
     expect(await runDurableObjectAlarm(mind)).toBe(true);
     const updated = (await mind.listCommitments("active")).find(x => x.id === c.id);
@@ -267,10 +311,13 @@ describe("memory store, tools, extractor and consolidation", () => {
     expect(await runDurableObjectAlarm(mind)).toBe(false);
 
     await expect.poll(async () => (await mind.listProposals("pending")).length, { timeout: 8_000 }).toBe(1);
-    await expect.poll(() => workSeen.outputs[0], { timeout: 8_000 }).toContain("发送 Q4 发票确认邮件给财务");
+    expect(remote.state.calls).toBe(0);
+    await expect.poll(() => toolOutputs.join("\n"), { timeout: 8_000 }).toContain("action_proposal_created");
+    await expect.poll(async () => (await mind.listInbox("unread")).some(x => x.sourceThread === workNs), { timeout: 8_000 }).toBe(true);
 
-    // Background work:* cannot approve its own Tier 2 proposal; Admin / Owner interactive approves it cleanly
+    // Background work:* cannot approve its own Tier 2 proposal; Admin approval wakes workNs and consumes it once
     const prop = (await mind.listProposals("pending"))[0]!;
+    expect(prop.action).toMatch(/^mcp_github_create_issue_/);
     const auth = { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" };
     const listRes = await worker.fetch(new Request("https://test/admin/proposals?status=pending", { headers: auth }), { ...env, ADMIN_TOKEN: TOKEN });
     expect(listRes.status).toBe(200);
@@ -278,7 +325,8 @@ describe("memory store, tools, extractor and consolidation", () => {
 
     const approveRes = await worker.fetch(new Request(`https://test/admin/proposals/${prop.id}/approve`, { method: "POST", headers: auth }), { ...env, ADMIN_TOKEN: TOKEN });
     expect(approveRes.status).toBe(200);
-    expect((await mind.listProposals("approved"))[0]?.id).toBe(prop.id);
+    await expect.poll(async () => (await mind.listProposals("executed"))[0]?.id, { timeout: 8_000 }).toBe(prop.id);
+    expect(remote.state.calls).toBe(1);
     expect(workNs).toMatch(/^work:commitment:/);
   });
 });

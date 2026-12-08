@@ -264,7 +264,8 @@ export function createMindExternalTools(
           const caller = await externalCaller(api, ctx);
           if (!caller || caller.channel !== "email" || !caller.mailbox || !caller.senderId) throw new Error("mail_thread_reply_denied");
           const clean = redactInPlace(args.text).text;
-          const subj = args.subject?.trim() || (caller.subject ? `Re: ${caller.subject.replace(/^re:\s*/i, "")}` : "Re: 消息回复");
+          const rawSubj = args.subject?.trim() || (caller.subject ? `Re: ${caller.subject.replace(/^re:\s*/i, "")}` : "Re: 消息回复");
+          const subj = redactInPlace(rawSubj).text.slice(0, 300);
           const res = await sendThreadMail({
             from: caller.mailbox,
             to: caller.senderId,
@@ -273,13 +274,15 @@ export function createMindExternalTools(
             ...(caller.mailId ? { replyToId: caller.mailId } : {}),
             idempotencyKey: `ext-mail:${caller.thread}:${api.taskId}`,
           });
-          await mind().enqueueInbox({
-            channel: "email",
-            sourceThread: caller.thread,
-            senderId: caller.senderId,
-            senderLabel: caller.senderLabel,
-            summary: `Joule 已以 ${caller.mailbox} 身份回复 ${caller.senderId}（${subj}）：${clean.slice(0, 180)}`,
-          });
+          try {
+            await mind().enqueueInbox({
+              channel: "email",
+              sourceThread: caller.thread,
+              senderId: caller.senderId,
+              senderLabel: caller.senderLabel,
+              summary: redactInPlace(`Joule 已以 ${caller.mailbox} 身份回复 ${caller.senderId}（${subj}）：${clean}`).text.slice(0, 180),
+            });
+          } catch {}
           return json({ status: res.status, id: res.id });
         } catch (e) { return err(e instanceof Error ? e.message : "mail_reply_failed"); }
       },

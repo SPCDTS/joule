@@ -117,25 +117,26 @@ export class EventsDO extends DurableObject<Env> {
   mailMessage(id: string) { return this.mail.message(id); }
   sendMail(draft: SendDraft) { return this.mail.send(draft); }
   async receiveMail(message: Incoming) {
-    if (!this.mail.receive(message)) return;
-    await this.accept("mailbox", [{ source: "mailbox", externalId: message.id, ref: message.id, occurredAt: Date.now(), kind: "email", title: message.subject, actor: message.sender, summary: "寄给 " + message.mailbox, labels: ["INBOX"] }], message.id);
+    const cleanSubject = redactInPlace(message.subject).text;
+    if (!this.mail.receive({ ...message, subject: cleanSubject })) return;
+    await this.accept("mailbox", [{ source: "mailbox", externalId: message.id, ref: message.id, occurredAt: Date.now(), kind: "email", title: cleanSubject, actor: message.sender, summary: "寄给 " + message.mailbox, labels: ["INBOX"] }], message.id);
     this.mail.markNotified(message.id); await this.schedule();
     if (message.loop) return;
-    const senderKey = (message.replyTo || message.sender).trim().toLowerCase(), now = Date.now();
-    const row = this.sql.exec<{ window_start: number; count: number }>("SELECT window_start,count FROM mail_rate_limit WHERE sender=?", senderKey).toArray()[0];
+    const envelopeSender = (message.envelopeFrom || message.sender).trim().toLowerCase(), now = Date.now();
+    const row = this.sql.exec<{ window_start: number; count: number }>("SELECT window_start,count FROM mail_rate_limit WHERE sender=?", envelopeSender).toArray()[0];
     const inWindow = row && now - row.window_start < MAIL_RATE_LIMIT.windowMs;
     if (inWindow && row.count >= MAIL_RATE_LIMIT.maxPerWindow) {
-      logDiag(this.env, this.ctx, { level: "warn", event: "mail_rate_limited", detail: { sender: senderKey, mailbox: message.mailbox } });
+      logDiag(this.env, this.ctx, { level: "warn", event: "mail_rate_limited", detail: { sender: envelopeSender, mailbox: message.mailbox } });
       return;
     }
     this.sql.exec("INSERT INTO mail_rate_limit(sender,window_start,count) VALUES(?,?,1) ON CONFLICT(sender) DO UPDATE SET count=CASE WHEN ?-window_start<? THEN count+1 ELSE 1 END, window_start=CASE WHEN ?-window_start<? THEN window_start ELSE ? END",
-      senderKey, now, now, MAIL_RATE_LIMIT.windowMs, now, MAIL_RATE_LIMIT.windowMs, now);
-    const thread = mailThreadKey(message.mailbox, message.replyTo || message.sender, message.subject);
-    const body = redactInPlace(message.previewText || message.subject || "（无正文）").text;
-    const prompt = `收到来自 ${message.replyTo || message.sender} 寄给 ${message.mailbox} 的邮件（主题：${redactInPlace(message.subject).text || "无主题"}）：\n\n${body}`;
+      envelopeSender, now, now, MAIL_RATE_LIMIT.windowMs, now, MAIL_RATE_LIMIT.windowMs, now);
+    const thread = mailThreadKey(message.mailbox, envelopeSender, cleanSubject);
+    const body = redactInPlace(message.previewText || cleanSubject || "（无正文）").text;
+    const prompt = `收到来自 ${envelopeSender} 寄给 ${message.mailbox} 的邮件（主题：${cleanSubject || "无主题"}）：\n\n${body}`;
     await this.env.THREAD.getByName(thread).deliverWork({
       thread, messageId: `mail:${message.id}`, kind: "message", text: prompt,
-      sender: message.replyTo || message.sender, senderLabel: message.sender, mailbox: message.mailbox, mailId: message.id, subject: message.subject,
+      sender: envelopeSender, senderLabel: message.sender, mailbox: message.mailbox, mailId: message.id, subject: cleanSubject,
     }).catch(() => {});
   }
   refreshGitHubCapabilities(force = false) { return this.githubCapabilities.refresh(force); }

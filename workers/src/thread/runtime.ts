@@ -104,7 +104,7 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
   const resources = host.env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner");
   const workspaceFor = async (id?: string) => { if (!id) return host.env.SANDBOX.getByName(ns); const r = await resources.get(ns, id); if (!r) throw new Error("invalid_request"); return host.env.SANDBOX.getByName(r.name); };
   let runtimeRef: Runtime | undefined, mcp!: ThreadMcp, codemode!: ReturnType<typeof installCodemode>, syncSchedule!: (p: boolean) => Promise<void>;
-  const remindedInputs = new Set<string>();
+  const remindedInputs = new Set<string>(), approvedProposals = new Map<string, string>();
   const shared = await openAgentHarness({
     env: host.env, ctx: host.ctx, storage: host.ctx.storage, thread: ns, actor: "thread", purpose: "conversation", models: host.models(), selection,
     switchCompactKeepTokens: () => runtimeRef?.switchCompactKeepTokens, onWake: wake => host.ctx.waitUntil(host.runtimeWake(wake)),
@@ -117,7 +117,6 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
         name: "cs-event-guard",
         hooks: [hook(ToolTask, {
           beforeTool: async (call, api, c) => {
-            if (call.parent) return;
             const cur = await host.currentInput(getHarness(), api, api.conversationId, c);
             if (cur?.kind === "event" && !EVENT_MODEL_TOOLS.has(call.name)) {
               return { block: "event_turn_readonly：外部事件分诊回合为只读，本轮不可调用该工具。" };
@@ -125,6 +124,9 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
             if (isWorkThread(ns)) {
               const tierAction = classifyToolAction(call.name);
               if (tierAction && requiresProposal(tierAction, true)) {
+                const payloadJson = JSON.stringify(call.arguments ?? {});
+                const approved = await host.env.MIND.getByName("main").findApprovedProposal(ns, call.name, payloadJson);
+                if (approved) { approvedProposals.set(call.id, approved.id); return; }
                 const prop = await host.env.MIND.getByName("main").createProposal({
                   tier: 2,
                   action: call.name,
@@ -135,6 +137,12 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
                 return { block: `action_proposal_created: 已生成待主人审批的 Tier 2 提案 ID=${prop.id}，请等待主人批准后再继续。` };
               }
             }
+          },
+          afterTool: async (call, result) => {
+            const propId = approvedProposals.get(call.id);
+            if (!propId) return;
+            approvedProposals.delete(call.id);
+            await host.env.MIND.getByName("main").markProposalExecuted(propId, { ok: !result?.isError, ...(result?.isError ? { error: "tool_error" } : {}) }).catch(() => {});
           },
         })],
       }));
@@ -161,7 +169,7 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
             const text = answer.content.filter((b): b is Extract<typeof b, { type: "text" }> => b.type === "text").map(b => b.text).join("").trim();
             if (!text || !replyGuardEnabled(await host.loadSettings(), host.env)) return;
             const input = await curInput(api, callContext);
-            if (!input || input.kind !== "message" || input.revoked || remindedInputs.has(input.message_id) || input.session_generation !== await host.sessionGeneration()) return;
+            if (!input || isExternalMailThread(ns) || input.kind !== "message" || input.revoked || remindedInputs.has(input.message_id) || input.session_generation !== await host.sessionGeneration()) return;
             const delivered = isWeb(input) ? await host.database.get("SELECT 1 FROM web_outputs WHERE input_id=? LIMIT 1", input.message_id)
               : await host.database.get("SELECT 1 FROM outgoing_intents WHERE input_id=? OR (created_at>=? AND input_id IN (SELECT message_id FROM inbound WHERE turn_id IS NOT NULL AND turn_id=?)) LIMIT 1", input.message_id, input.admitted_at ?? 0, input.turn_id ?? "");
             if (delivered) return;
@@ -214,7 +222,7 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
           ...(ns === "owner" ? [...(host.env.OUTLOOK_CLIENT_ID && host.env.OUTLOOK_CLIENT_SECRET ? createOutlookTools(ownerMailTurn, () => host.env.EVENTS.getByName("main")) : []), ...createGmailTools(ownerMailTurn, () => host.env.EVENTS.getByName("main")), ...createMailTools(ownerMailTurn, host.env)] : []),
           createWebPageTool(),
           createImageTool({ models: host.models(), fetch: host.modelFetch, repository: new MediaRepository({ bucket: host.env.ASSETS, scope: ns }),
-            allowed: async (api, c) => { const i = await curInput(api, c); return !!i && !i.revoked && i.kind === "message" && i.session_generation === await host.sessionGeneration(); }, record: detail => host.audit("generate_image", detail) }),
+            allowed: async (api, c) => { const i = await curInput(api, c); return !!i && !i.revoked && !isExternalMailThread(ns) && i.kind === "message" && i.session_generation === await host.sessionGeneration(); }, record: detail => host.audit("generate_image", detail) }),
           host.skills.tool(),
           defineTool({
             name: "send_message", replay: "unsafe", description: "向用户发送消息。用户只能看到 text 中的纯文本与 images 中的图片。",

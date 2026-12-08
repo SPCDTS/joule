@@ -4,6 +4,7 @@ import { defineExtension, defineTool, section, type Registry, type ToolExecution
 import { ListToolsResultSchema, type Resource, type ResourceTemplate } from "@modelcontextprotocol/sdk/types.js";
 import { Type, type Static } from "typebox";
 import { Check } from "typebox/value";
+import { isPrivilegedThread } from "../agency/policy";
 import { ANDROID_CAPABILITIES, androidCapability, arcServerConfig, CUA_ANDROID_BASE_TOOLS } from "../cua/android";
 import { cuaCards } from "../cua/contracts";
 import { cuaCallIsReadOnly, cuaOutput, cuaQueryAllowed, cuaResult, cuaSubject, cuaTools, isCuaDeviceOperation, isCuaTool } from "../cua/discovery";
@@ -53,7 +54,7 @@ export class ThreadMcp {
     private readonly authorize: AuthorizeMcp, private config: McpConfig = MCP_CONFIG,
     private readonly options: { scope?: string; callerNamespace?: string; current?(id: string, digest: string): Promise<boolean> } = {}) {
     this.policy = new McpPolicyStore(db, config);
-    if (config.enabled) for (const s of config.servers.filter(x => x.enabled)) this.entries.set(s.id, { server: s, listedAt: 0, lastUsed: 0, changed: 1, discovered: 0, tail: Promise.resolve(), pending: 0, ...(options.scope && options.scope !== "owner" ? { visible: new Set<string>() } : {}) });
+    if (config.enabled) for (const s of config.servers.filter(x => x.enabled)) this.entries.set(s.id, { server: s, listedAt: 0, lastUsed: 0, changed: 1, discovered: 0, tail: Promise.resolve(), pending: 0, ...(options.scope && !isPrivilegedThread(options.scope) ? { visible: new Set<string>() } : {}) });
     this.installControl();
   }
   get scope() { return this.options.scope; }
@@ -68,7 +69,7 @@ export class ThreadMcp {
 
   private installControl() {
     this.registry.install(defineExtension({ name: "cs.mcp.control",
-      sections: [section("mcp-policy", () => MCP_RULE + MCP_RESULT_INSTRUCTIONS + (this.entries.has("cua") && this.scope === "owner" ? " " + cuaMcpInstructions(false) : ""))],
+      sections: [section("mcp-policy", () => MCP_RULE + MCP_RESULT_INSTRUCTIONS + (this.entries.has("cua") && this.scope && isPrivilegedThread(this.scope) ? " " + cuaMcpInstructions(false) : ""))],
       tools: [
         defineTool({ name: "mcp_refresh_tools", description: "Refresh remote MCP tool catalogs inside codemode without executing business operations.", parameters: Type.Object({}, { additionalProperties: false }), replay: "unsafe", callers: ["tools"],
           execute: async (_a, api, ctx) => { const owner = async () => { const a = await this.authorize(api, ctx); return !!a && await this.hasAccess(a); }; return await owner() ? { output: [{ type: "text", text: JSON.stringify(await this.refreshAll(owner, ctx.abortSignal)) }] } : mcpFailure("denied"); } }),
@@ -94,7 +95,7 @@ export class ThreadMcp {
     }
     this.config = config; this.policy.setConfig(config);
     for (const [id, server] of active) if (!this.entries.has(id)) {
-      const entry: Entry = { server, listedAt: 0, lastUsed: 0, changed: 1, discovered: 0, tail: Promise.resolve(), pending: 0, ...(this.options.scope && this.options.scope !== "owner" ? { visible: new Set<string>() } : {}) };
+      const entry: Entry = { server, listedAt: 0, lastUsed: 0, changed: 1, discovered: 0, tail: Promise.resolve(), pending: 0, ...(this.options.scope && !isPrivilegedThread(this.options.scope) ? { visible: new Set<string>() } : {}) };
       this.entries.set(id, entry); await this.restoreEntry(entry);
     }
     const cua = this.entries.get("cua"); if (cua && !cua.catalog) this.bootstrapCuaCatalog(cua); this.installControl(); await this.refreshVisibility(); await this.loadGrantedCuaTools();
@@ -118,7 +119,7 @@ export class ThreadMcp {
   }
   async restore(): Promise<void> { await this.policy.recoverInterrupted(); await this.refreshVisibility(); for (const e of this.entries.values()) await this.restoreEntry(e); await this.loadGrantedCuaTools(); }
   private async loadGrantedCuaTools() {
-    const entry = this.entries.get("cua"), scope = this.scope, enabled = () => scope === "owner" && Boolean(this.config.cuaAndroid?.devices.length || this.config.cuaDesktop);
+    const entry = this.entries.get("cua"), scope = this.scope, enabled = () => !!scope && isPrivilegedThread(scope) && Boolean(this.config.cuaAndroid?.devices.length || this.config.cuaDesktop);
     if (!scope || !enabled() || !entry?.server.access.revision || entry.catalog || !entry.server.tools.allow.some(isCuaTool)) return;
     return entry.loadingCatalog ??= this.env.REGISTRY.getByName("main").cuaDirectoryToolsJson(scope, entry.server.access.revision, serverDigest(entry.server))
       .then(json => { if (!json || this.stopped || this.entries.get("cua") !== entry || !enabled() || entry.catalog) return; entry.catalog = makeCatalog(entry.server, ListToolsResultSchema.parse(JSON.parse(json)).tools, this.config.limits).revision; this.install(entry, entry.catalog); })
@@ -128,7 +129,7 @@ export class ThreadMcp {
     const results: { server: string; status: string; tools: number; code?: string }[] = [];
     for (const entry of this.entries.values()) {
       try {
-        if (this.scope !== "owner") { results.push({ server: entry.server.id, status: "denied", tools: 0 }); continue; }
+        if (!this.scope || !isPrivilegedThread(this.scope)) { results.push({ server: entry.server.id, status: "denied", tools: 0 }); continue; }
         await this.queued(entry, signal, async budget => {
           if (!await allowed() || !await this.current(entry)) throw new Error("denied");
           if (entry.server.id === "cua" && !this.config.cuaDesktop && this.config.cuaAndroid?.devices.length) this.bootstrapCuaCatalog(entry); else await this.refresh(entry, budget);
@@ -218,7 +219,7 @@ export class ThreadMcp {
       targetSpace = cuaAndroid ? String(space) : undefined;
       const initRev = entry.server.access.revision, initState = entry.server.id === "cua" && initRev && cuaAndroid ? await this.cuaState(entry, initial.scope, initRev, targetSpace) : undefined;
       const initCaps = cuaAndroid && initState?.deviceRevision ? ownerCaps(initState.deviceRevision) : {};
-      protectedDirectory = entry.server.id === "cua" && tool.name === "list_spaces" && initial.scope === "owner";
+      protectedDirectory = entry.server.id === "cua" && tool.name === "list_spaces" && isPrivilegedThread(initial.scope);
       if (cuaAndroid && (!initRev || !initState?.current || !initState.deviceRevision)) return failWith("denied");
       result = await this.queued(entry, context.abortSignal, async signal => {
         if (!await authorized()) return failWith("denied");
@@ -316,19 +317,19 @@ export class ThreadMcp {
     return result;
   }
   private async allowed(entry: Entry, a: McpAuthority, tool?: string): Promise<boolean> {
-    if (a.scope !== "owner" || !a.owner) return false;
+    if (!isPrivilegedThread(a.scope) || !a.owner) return false;
     if (entry.server.id === "cua") return (entry.server.transport.kind === "reverse-websocket" || !!this.config.cuaAndroid?.devices.length) && !!entry.server.access.revision && a.scope === this.scope && cuaSubject(a) && !!tool && isCuaTool(tool) && entry.server.tools.allow.includes(tool) && (!isCuaDeviceOperation(tool) || a.kind === "message" || a.kind === "subagent");
     if (!await this.policy.allows(a, entry.server, tool)) return false;
     if (!tool || !isEnvironmentTool(tool)) return true;
     const access = await this.policy.environments(a, entry.server); return access.kind === "all" || access.envIds.length > 0;
   }
   private async hasAccess(a: McpAuthority) {
-    if (a.kind === "event" || a.scope !== "owner" || !a.owner) return false;
+    if (a.kind === "event" || !isPrivilegedThread(a.scope) || !a.owner) return false;
     for (const e of this.entries.values()) if (await this.allowed(e, a) || await Promise.all(e.server.tools.allow.map(t => this.allowed(e, a, t))).then(r => r.some(Boolean))) return true;
     return false;
   }
   async refreshVisibility() {
-    if (!this.options.scope || this.options.scope === "owner") return;
+    if (!this.options.scope || isPrivilegedThread(this.options.scope)) return;
     for (const entry of this.entries.values()) {
       entry.visible = new Set<string>();
       if (entry.catalog) this.install(entry, entry.catalog);
@@ -356,7 +357,7 @@ export class ThreadMcp {
   async captureCapabilities(authority: McpAuthority, selection?: McpToolSelection): Promise<McpCapabilitySnapshot> {
     const catalogs: Catalog[] = [], resourceAllow: { server: string; prefixes: string[] }[] = [], environments: NonNullable<McpCapabilitySnapshot["environments"]> = [];
     let cua: McpCapabilitySnapshot["cua"];
-    if (authority.scope === "owner" && authority.owner) for (const entry of this.entries.values()) if (entry.catalog) {
+    if (isPrivilegedThread(authority.scope) && authority.owner) for (const entry of this.entries.values()) if (entry.catalog) {
       const selected = selection?.filter(r => r.server === entry.server.id).flatMap(r => r.tools);
       if (selected?.length === 0) continue;
       const tools: CatalogTool[] = [];
@@ -400,7 +401,7 @@ export class ThreadMcp {
   }
   private async resourceCall(serverId: string, action: "list" | "templates" | "read", uri: string | undefined, authorize: () => Promise<McpAuthority | undefined>, context: Context, snapshot?: McpCapabilitySnapshot): Promise<ToolExecutionResult> {
     const entry = this.entries.get(serverId); if (!entry || entry.server.id === "cua" || !entry.server.resourceAllow.length) return mcpFailure("denied");
-    const origin = await authorize(); if (!origin || origin.scope !== "owner" || !await this.allowed(entry, origin)) return mcpFailure("denied");
+    const origin = await authorize(); if (!origin || !isPrivilegedThread(origin.scope) || !await this.allowed(entry, origin)) return mcpFailure("denied");
     const snapshotPrefixes = snapshot?.resourceAllow?.find(r => r.server === serverId)?.prefixes;
     const allowed = async () => { const l = await authorize(); return !!l && l.kind === origin.kind && l.owner === origin.owner && sameMcpOrigin(l, origin) && l.subagentId === origin.subagentId && l.continuationInputId === origin.continuationInputId && this.entries.get(serverId) === entry && await this.current(entry) && await this.allowed(entry, l); };
     try {

@@ -20,8 +20,7 @@ const INBOX_ST: Record<MindInboxItem["status"], readonly [string, "warn" | "ok" 
 };
 
 const COMMIT_ST: Record<MindCommitment["status"], readonly [string, "warn" | "ok" | "neutral"]> = {
-  open: ["待开始", "warn"],
-  in_progress: ["进行中", "warn"],
+  active: ["进行中", "warn"],
   done: ["已完成", "ok"],
   cancelled: ["已取消", "neutral"],
 };
@@ -62,7 +61,7 @@ function renderCommitments(commitments: MindCommitment[]) {
   for (const c of commitments) {
     const [label, tone] = COMMIT_ST[c.status] ?? [c.status, "neutral"];
     const act = el("td");
-    if (c.status === "open" || c.status === "in_progress") {
+    if (c.status === "active") {
       act.append(el("div", { className: "row" }, [
         el("button", {
           type: "button", className: "btn compact", text: "完成",
@@ -137,8 +136,12 @@ export async function loadProposals(): Promise<void> {
     } else act.textContent = "-";
     body.append(el("tr", {}, [
       el("td", { className: "mono small", text: `${bjTime(p.createdAt)}\n${p.sourceThread}` }),
-      el("td", { className: "cell-text" }, [el("div", { className: "mono", text: p.toolName }), el("div", { className: "small muted", text: p.summary || `Tier ${p.tier}` })]),
-      el("td", { className: "cell-text" }, [el("div", { text: p.reason || "-" }), p.argsJson ? el("pre", { className: "ops-json", text: p.argsJson.slice(0, 300) }) : null]),
+      el("td", { className: "cell-text" }, [el("div", { className: "mono", text: p.action }), el("div", { className: "small muted", text: `Tier ${p.tier}` })]),
+      el("td", { className: "cell-text" }, [
+        el("div", { text: p.summary || "-" }),
+        p.payloadJson ? el("pre", { className: "ops-json", text: p.payloadJson.slice(0, 300) }) : null,
+        p.resultJson ? el("div", { className: "small muted", text: `结果：${p.resultJson.slice(0, 160)}` }) : null,
+      ]),
       el("td", {}, [pill(label, tone)]),
       act,
     ]));
@@ -177,9 +180,9 @@ export async function loadInbox(): Promise<void> {
       ]));
     } else act.textContent = "-";
     body.append(el("tr", {}, [
-      el("td", { className: "mono small", text: `${bjTime(item.createdAt)} · ${item.channel}` }),
+      el("td", { className: "mono small", text: `${bjTime(item.createdAt)} · ${item.channel}\n${item.sourceThread}` }),
       accessCell(item.senderLabel || item.senderId),
-      el("td", { className: "cell-text" }, [el("strong", { text: item.subject || "(无主题)" }), item.summary ? el("div", { className: "small muted", text: item.summary }) : null]),
+      el("td", { className: "cell-text" }, [el("strong", { text: item.summary || "（无摘要）" }), item.rawExcerpt ? el("div", { className: "small muted", text: item.rawExcerpt }) : null]),
       el("td", {}, [pill(label, tone)]),
       act,
     ]));

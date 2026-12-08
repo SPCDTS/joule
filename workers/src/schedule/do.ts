@@ -60,6 +60,7 @@ export class ScheduleDO extends DurableObject<Env> {
   async setStatus(id: string, status: ScheduleStatus, reason: string | undefined, by: string): Promise<Schedule> {
     const before = this.row(id), control = by.startsWith("run:") && by.slice(4).startsWith(`${id}@`) && this.runRow(by.slice(4));
     if (control && status !== "active") { if (settled(control.status)) throw new Error("定时运行已经结束"); }
+    else if (status === "paused") { if (!this.isManager(by)) throw new Error("定时任务仅限主人管理"); }
     else await this.requireManagement(before.conversation, by, before.created_by);
     const row = this.row(id), now = Date.now();
     if (status === "active") {
@@ -71,7 +72,7 @@ export class ScheduleDO extends DurableObject<Env> {
     await this.changed(status, id, by); return this.toSchedule(this.row(id));
   }
   async remove(id: string, by: string): Promise<void> {
-    const before = this.row(id); await this.requireManagement(before.conversation, by, before.created_by);
+    this.row(id); if (!this.isManager(by)) throw new Error("定时任务仅限主人管理");
     this.ctx.storage.transactionSync(() => { this.sql.exec("DELETE FROM schedule_runs WHERE schedule_id = ?", id); this.sql.exec("DELETE FROM schedules WHERE id = ?", id); });
     this.resolveAlerts(id); await this.changed("delete", id, by);
   }
@@ -132,8 +133,17 @@ export class ScheduleDO extends DurableObject<Env> {
     }
     const current = this.row(row.id); this.delivering.add(fireKey);
     try {
-      const result = await this.env.THREAD.getByName(current.conversation).submit(await this.input(current, fireAt, inputKey));
-      if ("status" in result && result.status === "failed") throw new Error("admission_failed");
+      if (current.conversation.startsWith("work:")) {
+        await this.env.THREAD.getByName(current.conversation).deliverWork({
+          thread: current.conversation,
+          messageId: inputKey,
+          kind: "schedule",
+          text: scheduledInput(this.toSchedule(current), fireAt, current.fire_count),
+        });
+      } else {
+        const result = await this.env.THREAD.getByName(current.conversation).submit(await this.input(current, fireAt, inputKey));
+        if ("status" in result && result.status === "failed") throw new Error("admission_failed");
+      }
     } catch (error) {
       logDiag(this.env, this.ctx, { event: "schedule_deliver_failed", thread: current.conversation, error, detail: { id: row.id, key: inputKey } });
       const paused = this.apply(row.id, { fire_key: fireKey, fire_at: fireAt, status: "failed", reason: "backend_failed", ended_at: Date.now(), note: "投递失败", input_key: inputKey });

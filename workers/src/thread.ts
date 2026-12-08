@@ -3,7 +3,7 @@ import type { MutableModels } from "@earendil-works/pi-ai/models";
 import { InboxDoc, LiveDoc, type Conversation, type Harness, type Submission } from "@earendil-works/pi-durable";
 import { DurableObjectSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import { DurableObject } from "cloudflare:workers";
-import { isExternalMailThread, isWorkThread } from "./agency/policy";
+import { isExternalMailThread, isPrivilegedThread, isWorkThread } from "./agency/policy";
 import { assertNoCredentials, type AgentMessage } from "./communication/service";
 import { MESSAGE_SCHEMA, recall, recordMessage, withReplyContext, type RecallOptions } from "./context";
 import { ThreadDeliveryHost, type DeliverySource } from "./delivery";
@@ -173,8 +173,9 @@ export class ThreadDO extends DurableObject<Env> {
   private audit(kind: string, detail: object) { return this.database.run("INSERT INTO events(at,kind,detail) VALUES (?,?,?)", Date.now(), kind, JSON.stringify(detail)); }
 
   private async admit({ harness, root, mcp, syncSchedule }: Runtime, row: InboundRow): Promise<Submission> {
-    await syncSchedule(row.kind === "schedule" || isWebAdmin(row) || (await this.namespace() === "owner" && row.kind !== "event")); await mcp.syncConfig(await this.env.REGISTRY.getByName("main").mcpConfig(await this.namespace()));
-    if (row.persona_text === null) await this.database.run("UPDATE inbound SET persona_text=? WHERE message_id=? AND persona_text IS NULL", (await this.env.REGISTRY.getByName("main").persona()).text, row.message_id);
+    const ns = await this.namespace();
+    await syncSchedule(row.kind === "schedule" || isWebAdmin(row) || (ns === "owner" && row.kind !== "event")); await mcp.syncConfig(await this.env.REGISTRY.getByName("main").mcpConfig(ns));
+    if (row.persona_text === null) await this.database.run("UPDATE inbound SET persona_text=? WHERE message_id=? AND persona_text IS NULL", isPrivilegedThread(ns) ? (await this.env.REGISTRY.getByName("main").persona()).text : "", row.message_id);
     let whenBusy = row.when_busy;
     if (!whenBusy) {
       const inbox = await harness.snapshot(InboxDoc, root.id, context), active = await this.currentInput(harness, harness, root.id, context);
@@ -603,8 +604,8 @@ export class ThreadDO extends DurableObject<Env> {
     const profileRow = await this.database.get<{ text: string }>("SELECT text FROM profile WHERE ns='owner'");
     const entries = await this.database.all<{
       id: number; kind: string; text: string; subject: string | null; due_at: number | null; done_at: number | null;
-      author: string; source_scope: string; created_at: number; updated_at: number;
-    }>("SELECT id,kind,text,subject,due_at,done_at,author,source_scope,created_at,updated_at FROM memories WHERE ns='owner' AND status='active' ORDER BY id");
+      since: number | null; until: number | null; author: string; source_scope: string; created_at: number; updated_at: number;
+    }>("SELECT id,kind,text,subject,due_at,done_at,since,until,author,source_scope,created_at,updated_at FROM memories WHERE ns='owner' AND status='active' ORDER BY id");
     return { profileText: profileRow?.text ?? "", entries };
   }
 }

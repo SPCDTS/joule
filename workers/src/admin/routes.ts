@@ -185,7 +185,7 @@ function memQuery(url: URL): MemoryListQuery {
   return parsed;
 }
 const wsRoute = (method: AdminRoute["method"], suffix: string, fn: (api: ReturnType<typeof workspaceView>, ctx: AdminContext) => Promise<Response>): AdminRoute => ({
-  method, path: new RegExp(`^/admin/threads/(?<thread>owner|group:[1-9][0-9]{0,15}|private:[1-9][0-9]{0,15})/workspace${suffix}$`),
+  method, path: new RegExp(`^/admin/threads/(?<thread>${THREAD_KEY})/workspace${suffix}$`),
   handle: async c => {
     try { return await fn(workspaceView(c.env, c.params.thread!), c); }
     catch (error) {
@@ -334,18 +334,28 @@ const ADMIN_ROUTES: AdminRoute[] = [
     const bridge = env.BRIDGE.getByName("napcat"), owner = threadView(env, "owner"), registry = env.REGISTRY.getByName("main");
     const unavailable = () => ({ error: "unavailable" as const });
     const bridgeFallback = { connected: false, selfId: null as string | null, ignored: 0, threads: [] as string[], sendRules: [] as { scope: string; until: number }[] };
-    const [status, list, model, accounts, counts, schedule, events] = await Promise.all([
+    const [status, list, mindConvs, model, accounts, counts, schedule, events] = await Promise.all([
       overviewCall(bridge.status(), bridgeFallback), overviewCall(bridge.threadList(), [] as { key: string; seenAt: number; name?: string }[]),
+      overviewCall(env.MIND.getByName("main").listConversations(), []),
       overviewCall(registry.modelStatus().catch(() => ({ unavailable: "status_unavailable" })), { unavailable: "status_unavailable" }),
       overviewCall(registry.status().catch(() => []), []), overviewCall(owner.mcpToolCounts(), null),
       overviewCall(env.SCHEDULE.getByName("main").status(), unavailable()), overviewCall(env.EVENTS.getByName("main").health(), unavailable()),
     ]);
     const { threads: _keys, sendRules, ...connection } = status;
-    const keys = list.some(t => t.key === "owner") ? list : [{ key: "owner", seenAt: 0, name: undefined }, ...list];
+    const mergedMap = new Map<string, { key: string; seenAt: number; name?: string }>();
+    mergedMap.set("owner", { key: "owner", seenAt: 0 });
+    for (const item of list) mergedMap.set(item.key, item);
+    for (const conv of mindConvs) {
+      if (!mergedMap.has(conv.thread) && (isWorkThread(conv.thread) || isExternalMailThread(conv.thread))) {
+        mergedMap.set(conv.thread, { key: conv.thread, seenAt: conv.lastActiveAt, ...(conv.title ? { name: conv.title } : {}) });
+      }
+    }
+    const keys = [...mergedMap.values()];
     const threads = await Promise.all(keys.map(async ({ key, name, seenAt }) => {
       const stats = await overviewCall(threadView(env, key).stats().catch(unavailable), unavailable());
       const sandbox = key === "owner" ? await overviewCall(env.SANDBOX.getByName(key).status(), "unavailable" as const) : undefined;
-      return { key, ...(name ? { name } : {}), kind: key === "owner" ? "owner" : key.startsWith("group:") ? "group" : "private", seenAt, stats, ...(sandbox ? { sandbox } : {}) };
+      const kind = key === "owner" ? "owner" : isWorkThread(key) ? "work" : isExternalMailThread(key) ? "mail" : key.startsWith("group:") ? "group" : "private";
+      return { key, ...(name ? { name } : {}), kind, seenAt, stats, ...(sandbox ? { sandbox } : {}) };
     }));
     return json({ commit: env.JOULE_COMMIT, bridge: connection, model, sendRules, threads, schedule, events,
       mcp: accounts.map(a => ({ ...a, tools: counts === null ? null : counts[a.server] ?? 0 })),

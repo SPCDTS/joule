@@ -3,13 +3,16 @@ import { Check } from "typebox/value";
 import type { DurableObjectSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import type { AdminCursor } from "./shared/pagination";
 import { digest } from "./mcp/config";
+import { isWorkThread } from "./agency/policy";
 import { canDeliverCrossScope, type PolicyPrincipal } from "./auth/policy";
 import { markMessageRecalled, recordMessage } from "./context";
 import type { Env } from "./env";
+import { ownerQqTarget } from "./identity";
 import type { AssetRef } from "./media/repository";
 import { ownerIds, scopeOf, type InboundInput, type Target } from "./policy";
 import { notifyAdmin } from "./requests/live-hub";
 import { logDiag } from "./shared/diagnostics";
+import { redactInPlace } from "./shared/redact";
 import { isWeb, isWebAdmin, targetOf, type InboundRow } from "./thread/model";
 
 const strict = { additionalProperties: false };
@@ -120,13 +123,42 @@ export class ThreadDeliveryHost {
       if (!options.target) {
         await this.deps.database.run("INSERT OR IGNORE INTO web_outputs(id,input_id,text,at,assets_json) VALUES(?,?,?,?,?)", outputId, input.message_id, text, Date.now(), JSON.stringify(options.attachments ?? []));
         notifyAdmin(this.deps.env, this.deps.ctx, { topics: ["chat"], thread, actor: "thread" });
+        if (isWorkThread(thread)) {
+          const clean = redactInPlace(text).text;
+          const qqTarget = ownerQqTarget(this.deps.env);
+          if (clean.trim()) {
+            this.deps.ctx.waitUntil(
+              this.deps.env.MIND.getByName("main").enqueueInbox({
+                channel: "qq",
+                sourceThread: thread,
+                senderId: "joule",
+                senderLabel: "后台工作流",
+                summary: clean.slice(0, 600),
+              }).catch(error => logDiag(this.deps.env, this.deps.ctx, { event: "work_mind_inbox_failed", thread, error })),
+            );
+          }
+          if (qqTarget && (clean.trim() || options.attachments?.length)) {
+            const id = thread + ":" + input.session_generation + ":" + outputId;
+            this.deps.ctx.waitUntil(
+              this.deps.env.BRIDGE.getByName("napcat").systemDeliver({
+                id,
+                operationAt: Date.now(),
+                runId: thread + ":" + (input.turn_id ?? input.message_id),
+                target: qqTarget,
+                text: clean.slice(0, 4000),
+                ...(options.attachments?.length ? { attachments: options.attachments } : {}),
+                purpose: "owner_alert",
+              }).catch(error => logDiag(this.deps.env, this.deps.ctx, { event: "work_owner_qq_deliver_failed", thread, error })),
+            );
+          }
+        }
         return { status: "sent", message_id: outputId };
       }
-      if (input.kind !== "message" || !isWebAdmin(input)) return { status: "rejected", reason: "web_reply_only" };
+      if (!isWorkThread(thread) && (input.kind !== "message" || !isWebAdmin(input))) return { status: "rejected", reason: "web_reply_only" };
     }
     const target = options.target ?? targetOf(input), id = thread + ":" + input.session_generation + ":" + outputId;
-    const rawScope = scopeOf(targetOf(input)), source = { thread, inputId: input.message_id, generation: input.session_generation, scope: isWeb(input) && thread === "owner" ? "owner" : rawScope };
-    if (!/^(owner|web:owner|(group|private):[1-9][0-9]{0,19})$/.test(source.scope) || !await this.validateDeliverySource(source, target)) return { status: "rejected", reason: "send_denied" };
+    const rawScope = scopeOf(targetOf(input)), source = { thread, inputId: input.message_id, generation: input.session_generation, scope: isWeb(input) && (thread === "owner" || isWorkThread(thread)) ? thread : rawScope };
+    if (!/^(owner|web:owner|(group|private):[1-9][0-9]{0,19}|work:[^\s]+)$/.test(source.scope) || !await this.validateDeliverySource(source, target)) return { status: "rejected", reason: "send_denied" };
     await this.deps.database.run("INSERT OR IGNORE INTO outgoing_intents(id,input_id,target_json,text,assets_json,state,created_at) VALUES (?,?,?,?,?,'queued',?)", id, input.message_id, JSON.stringify(target), text, JSON.stringify(options.attachments ?? []), Date.now());
     const op = await this.deps.database.get<{ created_at: number }>("SELECT created_at FROM outgoing_intents WHERE id=?", id);
     if (!op) throw new Error("delivery_missing");
@@ -140,8 +172,12 @@ export class ThreadDeliveryHost {
     await this.deps.initialize(); if (source.thread !== await this.deps.namespace() || source.generation !== await this.deps.sessionGeneration()) return false;
     const input = await this.deps.database.get<InboundRow>("SELECT * FROM inbound WHERE message_id=?", source.inputId);
     if (!input || input.revoked || input.session_generation !== source.generation) return false;
-    const expectedScope = isWeb(input) && source.thread === "owner" ? "owner" : scopeOf(targetOf(input));
+    const expectedScope = isWeb(input) && (source.thread === "owner" || isWorkThread(source.thread)) ? source.thread : scopeOf(targetOf(input));
     if (source.scope !== expectedScope && source.scope !== scopeOf(targetOf(input))) return false;
+    if (isWorkThread(source.thread)) {
+      const qq = ownerQqTarget(this.deps.env);
+      return !!qq && scopeOf(target) === scopeOf(qq);
+    }
     if (isWeb(input)) { const p = await this.deps.resolvePolicyPrincipal(input); return !!p?.admin && canDeliverCrossScope(p) && (p.owner || scopeOf(target) === source.scope); }
     if (input.user_id === input.self_id) return false;
     if (scopeOf(target) === source.scope) return true;
