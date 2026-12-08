@@ -1,7 +1,7 @@
 import { Type } from "typebox";
 import { Check } from "typebox/value";
+import { isExternalMailThread, isWorkThread } from "../agency/policy";
 import { authenticated, authenticatedAdmin, formatAdminSessionCookie, issueAdminSession, sameOriginAdminRequest, secretsEqual, verifyAdminSessionCookie, verifyAdminSessionPageHint } from "../auth";
-import { PERMISSION_ROUTES } from "../auth/routes";
 import type { Env } from "../env";
 import type { ConnectResult } from "../github/app";
 import { MAX_CONFIG_BYTES, readBounded, WebhookError } from "../github/model";
@@ -27,7 +27,7 @@ import { threadView, workspaceView, type AdminContext, type AdminRoute } from ".
 export type { AdminContext, AdminRoute } from "./read-views";
 
 const CSP = "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
-const THREAD_KEY = `owner|group:${QQ_ID}|private:${QQ_ID}`, MEMORY_NS = new RegExp(`^(owner|(?:group|private):${QQ_ID})$`);
+const THREAD_KEY = `owner|group:${QQ_ID}|private:${QQ_ID}|work:(?:events|(?:schedule|commitment):[0-9a-f-]{36})|ext:mail:[a-f0-9]{16}`, MEMORY_NS = new RegExp(`^(owner|(?:group|private):${QQ_ID})$`);
 const SERVER = "[A-Za-z][A-Za-z0-9_-]{0,63}", SOURCE = "[A-Za-z][A-Za-z0-9_:-]{0,63}", SKILL = "[^/]{1,128}", strict = { additionalProperties: false } as const;
 const SECRET_NAMES = ["ADMIN_TOKEN", "NAPCAT_TOKEN", "QQ_OWNER", "QQ_ALLOW_USERS", "QQ_ALLOW_GROUPS", "OAUTH_STORE_KEY", ...PROVIDER_SECRET_NAMES] as const;
 
@@ -159,7 +159,7 @@ function eventQuery(url: URL): { thread: string; query: EventQuery } {
   return { thread, query: { kind, result, before: before === undefined ? undefined : Number(before), limit: Number(limit) } };
 }
 async function knownThread(env: Env, key: string) {
-  if (key !== "owner" && !(await env.BRIDGE.getByName("napcat").threadList()).some(t => t.key === key)) throw new HttpError(404, "not_found");
+  if (key !== "owner" && !isWorkThread(key) && !isExternalMailThread(key) && !(await env.BRIDGE.getByName("napcat").threadList()).some(t => t.key === key)) throw new HttpError(404, "not_found");
   return env.THREAD.getByName(key);
 }
 const memNs = (ctx: AdminContext) => { const ns = ctx.url.searchParams.get("ns"); if (!isMemoryNs(ns)) throw new HttpError(400, "invalid"); return ns; };
@@ -185,7 +185,7 @@ function memQuery(url: URL): MemoryListQuery {
   return parsed;
 }
 const wsRoute = (method: AdminRoute["method"], suffix: string, fn: (api: ReturnType<typeof workspaceView>, ctx: AdminContext) => Promise<Response>): AdminRoute => ({
-  method, path: new RegExp(`^/admin/threads/(?<thread>owner|group:[1-9][0-9]{0,15}|private:[1-9][0-9]{0,15})/workspace${suffix}$`),
+  method, path: new RegExp(`^/admin/threads/(?<thread>${THREAD_KEY})/workspace${suffix}$`),
   handle: async c => {
     try { return await fn(workspaceView(c.env, c.params.thread!), c); }
     catch (error) {
@@ -202,7 +202,6 @@ const wsRoute = (method: AdminRoute["method"], suffix: string, fn: (api: ReturnT
 const ADMIN_ROUTES: AdminRoute[] = [
   { method: "GET", path: "/admin/health", handle: async ({ env }) => json(await healthReport(env)) },
   ...CUA_MAIL_ROUTES,
-  ...PERMISSION_ROUTES,
   { method: "POST", path: "/admin/outlook/start", handle: ({ env }) => outlookLogin(() => env.EVENTS.getByName("main").startOutlook()) },
   { method: "POST", path: "/admin/outlook/complete", handle: async ({ env, request }) => { const { state, code } = await body(request, LoginCallback, 12000); return outlookLogin(() => env.EVENTS.getByName("main").completeOutlook(state, code)); } },
   { method: "GET", path: "/admin/persona", handle: async ({ env }) => json(await env.REGISTRY.getByName("main").persona()) },
@@ -317,6 +316,7 @@ const ADMIN_ROUTES: AdminRoute[] = [
     return json(await env.REQUESTS.getByName("main").turnTrace(params.key!, turn));
   } },
   { method: "POST", path: new RegExp(`^/admin/threads/(?<key>${THREAD_KEY})/chat$`), handle: async ({ env, request, params }) => {
+    if (isExternalMailThread(params.key!)) throw new HttpError(400, "mail_thread_readonly");
     const v = await readAdminBody(request, Type.Object({ requestId: Type.String({ pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$" }), text: Type.String({ minLength: 1, maxLength: 16000 }) }, strict), { maxBytes: 68000, tooLargeCode: "too_large" });
     if (!v.text.trim()) throw new HttpError(400, "invalid_request");
     const res = await (await knownThread(env, params.key!)).submitWeb(params.key!, v.requestId, v.text.trim());
@@ -335,19 +335,28 @@ const ADMIN_ROUTES: AdminRoute[] = [
     const bridge = env.BRIDGE.getByName("napcat"), owner = threadView(env, "owner"), registry = env.REGISTRY.getByName("main");
     const unavailable = () => ({ error: "unavailable" as const });
     const bridgeFallback = { connected: false, selfId: null as string | null, ignored: 0, threads: [] as string[], sendRules: [] as { scope: string; until: number }[] };
-    const [status, list, model, accounts, counts, schedule, events, workspaceScopes] = await Promise.all([
+    const [status, list, mindConvs, model, accounts, counts, schedule, events] = await Promise.all([
       overviewCall(bridge.status(), bridgeFallback), overviewCall(bridge.threadList(), [] as { key: string; seenAt: number; name?: string }[]),
+      overviewCall(env.MIND.getByName("main").listConversations(), []),
       overviewCall(registry.modelStatus().catch(() => ({ unavailable: "status_unavailable" })), { unavailable: "status_unavailable" }),
       overviewCall(registry.status().catch(() => []), []), overviewCall(owner.mcpToolCounts(), null),
       overviewCall(env.SCHEDULE.getByName("main").status(), unavailable()), overviewCall(env.EVENTS.getByName("main").health(), unavailable()),
-      overviewCall(registry.privateWorkspaceScopes(), [] as string[]),
     ]);
-    const privateWorkspaces = new Set(workspaceScopes), { threads: _keys, sendRules, ...connection } = status;
-    const keys = list.some(t => t.key === "owner") ? list : [{ key: "owner", seenAt: 0, name: undefined }, ...list];
+    const { threads: _keys, sendRules, ...connection } = status;
+    const mergedMap = new Map<string, { key: string; seenAt: number; name?: string }>();
+    mergedMap.set("owner", { key: "owner", seenAt: 0 });
+    for (const item of list) mergedMap.set(item.key, item);
+    for (const conv of mindConvs) {
+      if (!mergedMap.has(conv.thread) && (isWorkThread(conv.thread) || isExternalMailThread(conv.thread))) {
+        mergedMap.set(conv.thread, { key: conv.thread, seenAt: conv.lastActiveAt, ...(conv.title ? { name: conv.title } : {}) });
+      }
+    }
+    const keys = [...mergedMap.values()];
     const threads = await Promise.all(keys.map(async ({ key, name, seenAt }) => {
       const stats = await overviewCall(threadView(env, key).stats().catch(unavailable), unavailable());
-      const sandbox = key === "owner" || key.startsWith("group:") || privateWorkspaces.has(key) ? await overviewCall(env.SANDBOX.getByName(key).status(), "unavailable" as const) : undefined;
-      return { key, ...(name ? { name } : {}), kind: key === "owner" ? "owner" : key.startsWith("group:") ? "group" : "private", seenAt, stats, ...(sandbox ? { sandbox } : {}) };
+      const sandbox = key === "owner" ? await overviewCall(env.SANDBOX.getByName(key).status(), "unavailable" as const) : undefined;
+      const kind = key === "owner" ? "owner" : isWorkThread(key) ? "work" : isExternalMailThread(key) ? "mail" : key.startsWith("group:") ? "group" : "private";
+      return { key, ...(name ? { name } : {}), kind, seenAt, stats, ...(sandbox ? { sandbox } : {}) };
     }));
     return json({ commit: env.JOULE_COMMIT, bridge: connection, model, sendRules, threads, schedule, events,
       mcp: accounts.map(a => ({ ...a, tools: counts === null ? null : counts[a.server] ?? 0 })),
@@ -452,6 +461,56 @@ const ADMIN_ROUTES: AdminRoute[] = [
   { method: "POST", path: new RegExp(`^/admin/mcp/(?<server>${SERVER})/refresh$`), handle: async ({ env, ctx, params }) => {
     try { return json({ results: await env.THREAD.getByName("owner").refreshMcp() }); }
     catch (error) { const info = classifyError(error); logDiag(env, ctx, { event: "mcp_refresh_failed", thread: "owner", error, detail: { server: params.server! } }); throw new HttpError(503, "unavailable", info.code ? { reason: info.code } : undefined); }
+  } },
+  { method: "GET", path: "/admin/mind/overview", handle: async ({ env }) => json(await env.MIND.getByName("main").overview()) },
+  { method: "PUT", path: "/admin/mind/self", handle: async ({ env, request }) => {
+    const v = await body(request, Type.Object({ name: Type.Optional(Type.String({ maxLength: 80 })), persona: Type.Optional(Type.String({ maxLength: 8192 })), boundaries: Type.Optional(Type.String({ maxLength: 4096 })), style: Type.Optional(Type.String({ maxLength: 4096 })) }, strict));
+    try { return json(await env.MIND.getByName("main").updateSelf(v)); } catch (e) { throw new HttpError(400, e instanceof Error ? e.message : "mind_invalid"); }
+  } },
+  { method: "PUT", path: "/admin/mind/owner", handle: async ({ env, request }) => {
+    const v = await body(request, Type.Object({ summary: Type.Optional(Type.String({ maxLength: 8192 })), preferences: Type.Optional(Type.String({ maxLength: 4096 })) }, strict));
+    try { return json(await env.MIND.getByName("main").updateOwnerProfile(v)); } catch (e) { throw new HttpError(400, e instanceof Error ? e.message : "mind_invalid"); }
+  } },
+  { method: "GET", path: "/admin/mind/people", handle: async ({ env }) => json({ people: await env.MIND.getByName("main").listPeople() }) },
+  { method: "POST", path: "/admin/mind/people", handle: async ({ env, request }) => {
+    const v = await body(request, Type.Object({ id: Type.Optional(Type.String({ maxLength: 64 })), displayName: Type.String({ minLength: 1, maxLength: 120 }), relationship: Type.Optional(Type.String({ maxLength: 120 })), notes: Type.Optional(Type.String({ maxLength: 2000 })), channel: Type.Optional(Type.Union([Type.Literal("qq"), Type.Literal("email"), Type.Literal("github"), Type.Literal("web")])), externalId: Type.Optional(Type.String({ maxLength: 256 })) }, strict));
+    try { return json(await env.MIND.getByName("main").upsertPerson(v)); } catch (e) { throw new HttpError(400, e instanceof Error ? e.message : "mind_invalid"); }
+  } },
+  { method: "GET", path: "/admin/mind/commitments", handle: async ({ env }) => json({ commitments: await env.MIND.getByName("main").listCommitments() }) },
+  { method: "POST", path: "/admin/mind/commitments", handle: async ({ env, request }) => {
+    const v = await body(request, Type.Object({ title: Type.String({ minLength: 1, maxLength: 240 }), detail: Type.Optional(Type.String({ maxLength: 2000 })), dueAt: Type.Optional(Type.Union([Type.Integer({ minimum: 0, maximum: 4_102_444_800_000 }), Type.Null()])), personId: Type.Optional(Type.Union([Type.String({ maxLength: 64 }), Type.Null()])) }, strict));
+    try { return json(await env.MIND.getByName("main").createCommitment(v), 201); } catch (e) { throw new HttpError(400, e instanceof Error ? e.message : "mind_invalid"); }
+  } },
+  { method: "POST", path: /^\/admin\/mind\/commitments\/(?<id>[0-9a-f-]{36})\/(?<decision>complete|cancel)$/, handle: async ({ env, params }) => {
+    const row = await env.MIND.getByName("main").updateCommitmentStatus(params.id!, params.decision === "complete" ? "done" : "cancelled");
+    if (!row) throw new HttpError(404, "not_found");
+    return json(row);
+  } },
+  { method: "GET", path: "/admin/mind/inbox", handle: async ({ env }) => json({ items: await env.MIND.getByName("main").listInbox() }) },
+  { method: "POST", path: /^\/admin\/mind\/inbox\/(?<id>[0-9a-f-]{36})\/(?<decision>ack|dismiss)$/, handle: async ({ env, params }) => {
+    const item = await env.MIND.getByName("main").decideInbox(params.id!, params.decision === "ack" ? "acked" : "dismissed");
+    if (!item) throw new HttpError(404, "not_found");
+    return json(item);
+  } },
+  { method: "GET", path: "/admin/proposals", handle: async ({ env, url }) => {
+    const status = url.searchParams.get("status") ?? undefined;
+    if (status && !["pending", "approved", "rejected", "executed", "expired"].includes(status)) throw new HttpError(400, "invalid_query");
+    return json({ proposals: await env.MIND.getByName("main").listProposals(status as never) });
+  } },
+  { method: "POST", path: /^\/admin\/proposals\/(?<id>[0-9a-f-]{36})\/(?<decision>approve|reject)$/, handle: async ({ env, params }) => {
+    const row = await env.MIND.getByName("main").decideProposal(params.id!, params.decision === "approve" ? "approved" : "rejected");
+    if (!row) throw new HttpError(404, "not_found");
+    return json(row);
+  } },
+  { method: "GET", path: "/admin/mcp/approvals", handle: async ({ env, url }) => {
+    const scope = url.searchParams.get("scope") ?? "owner";
+    if (!new RegExp(`^(${THREAD_KEY})$`).test(scope)) throw new HttpError(400, "invalid_query");
+    return json({ approvals: await threadView(env, scope).mcpApprovals(scope) });
+  } },
+  { method: "POST", path: /^\/admin\/mcp\/approvals\/(?<id>[a-f0-9]{64})\/(?<decision>approve|reject)$/, handle: async ({ env, url, params }) => {
+    const scope = url.searchParams.get("scope") ?? "owner";
+    if (!new RegExp(`^(${THREAD_KEY})$`).test(scope)) throw new HttpError(400, "invalid_query");
+    return json(await env.THREAD.getByName(scope).mcpReviewApproval(scope, params.id!, params.decision === "approve" ? "approve" : "reject"));
   } },
   { method: "POST", path: "/admin/send-rules/release", handle: async ({ env, request }) => json(await env.BRIDGE.getByName("napcat").releaseSendRule((await body(request, Type.Object({ scope: Type.String({ pattern: `^(global|group:${QQ_ID}|private:${QQ_ID})$` }) }, strict))).scope)) },
 ];

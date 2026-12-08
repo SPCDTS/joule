@@ -260,7 +260,7 @@ export function requestTrace(
         try {
           const memo = await api.memo<{ binding: RequestBinding; id: string; at: number }>("cs.trace", context); if (!memo) return;
           const details = !result.isError && result.details && typeof result.details === "object" && !Array.isArray(result.details) ? result.details as Record<string, unknown> : undefined;
-          const rawDispatch = details && (call.name === "subagent" || (call.name === "agent_send" && details.dispatchThread === thread)) ? details.dispatch : undefined;
+          const rawDispatch = details && call.name === "subagent" ? details.dispatch : undefined;
           const d = rawDispatch && typeof rawDispatch === "object" && !Array.isArray(rawDispatch) ? rawDispatch as Record<string, unknown> : undefined;
           const dispatch = d && typeof d.actor === "string" && d.actor && typeof d.inputId === "string" && d.inputId ? { actor: d.actor, inputId: d.inputId } : undefined;
           const steps = result.isError ? undefined : extractStepsSnapshot(call.name, call.arguments);

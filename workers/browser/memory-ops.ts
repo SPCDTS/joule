@@ -115,19 +115,11 @@ export async function loadSkillRuntime() {
     for (const item of data.skills) {
       const hasState = !("error" in item.state) && item.state.fileCount > 0;
       const clearBtn = !("error" in item.state) ? el("button", { type: "button", className: "btn danger compact", text: "清空登录态", disabled: !hasState, onclick: async () => { if (!clearBtn) return; if (clearBtn.dataset.ok !== "1") { clearBtn.dataset.ok = "1"; clearBtn.textContent = "确认清空？"; return; } try { await api("POST", `/admin/skill-runtime/${encodeURIComponent(item.skill)}/state/clear`); show("已清空登录态", "info"); await loadSkillRuntime(); } catch (e) { fail(e); } } }) : null;
-      const gSel = el("select", {}, [...data.groups.map(g => el("option", { value: g.key, text: g.name ? `${g.name} · ${g.key}` : g.key })), el("option", { value: "__custom__", text: "手动输入会话…" })]) as HTMLSelectElement;
-      const cIn = el("input", { type: "text", placeholder: "private:QQ号 或 group:群号", hidden: data.groups.length > 0 }) as HTMLInputElement;
-      gSel.addEventListener("change", () => { cIn.hidden = gSel.value !== "__custom__"; });
-      const grantForm = el("form", { className: "row" }, [gSel, cIn, el("button", { type: "submit", className: "btn primary compact", text: "授权给该会话" })]);
-      grantForm.addEventListener("submit", async e => { e.preventDefault(); const group = (gSel.value === "__custom__" ? cIn.value : gSel.value).trim(); if (!/^(group|private):[1-9][0-9]{0,19}$/.test(group)) { show("请输入合法会话键", "error"); return; } try { await api("PUT", `/admin/skill-runtime/${encodeURIComponent(item.skill)}/grants`, { group, enabled: true }); show(`已授权 ${group}`, "info"); await loadSkillRuntime(); } catch (err) { fail(err); } });
       const bodyNodes = [
         el("div", { className: "muted small", text: item.description }),
         "error" in item.state ? el("div", { className: "muted small", text: "加密登录态：不可用" }) : el("div", { className: "row" }, [el("span", { className: "small", text: `加密登录态：${item.state.fileCount} 文件 · ${bytes(item.state.totalBytes)}` }), el("div", { className: "grow" }), clearBtn]),
-        ...item.grants.map(g => el("div", { className: "row" }, [el("span", { className: "mono", text: g.group }), pill("已授权", "ok"), el("div", { className: "grow" }), el("button", { type: "button", className: "btn danger compact", text: "撤销", onclick: async () => { try { await api("PUT", `/admin/skill-runtime/${encodeURIComponent(item.skill)}/grants`, { group: g.group, enabled: false }); await loadSkillRuntime(); } catch (e) { fail(e); } } })])),
-        grantForm,
       ];
-      box.append(hasState || item.grants.length ? el("article", { className: "source stack" }, [el("div", { className: "row" }, [el("strong", { text: item.skill }), pill(item.enabled ? "已启用" : "已停用", item.enabled ? "ok" : "neutral")]), ...bodyNodes])
-        : el("details", { className: "source form-disclosure skill-runtime-compact" }, [el("summary", { className: "row" }, [el("strong", { text: item.skill }), el("span", { className: "muted small", text: "点击管理授权" })]), el("div", { className: "stack flat-stack" }, bodyNodes)]));
+      box.append(el("article", { className: "source stack" }, [el("div", { className: "row" }, [el("strong", { text: item.skill }), pill(item.enabled ? "已启用" : "已停用", item.enabled ? "ok" : "neutral")]), ...bodyNodes]));
     }
   } catch (e) { fail(e); }
 }
@@ -153,7 +145,7 @@ function syncScheduleDialogRule() {
 function openScheduleDialog(s?: Schedule, clone = false) {
   const edit = Boolean(s && !clone); state.editingScheduleId = edit ? s!.id : null; $("sched-error").hidden = true;
   $("schedule-dialog-title").textContent = clone ? "复用新建定时任务" : edit ? "编辑定时任务" : "新建定时任务"; btn("sched-submit").textContent = edit ? "保存修改" : "创建定时任务";
-  const conv = sel("sched-conv"); clear(conv); for (const k of new Set(["owner", ...(s ? [s.conversation] : []), ...(state.overview?.threads ?? []).map(t => t.key)])) conv.append(el("option", { value: k, text: k }));
+  const conv = sel("sched-conv"); clear(conv); for (const k of new Set(["owner", ...(s ? [s.conversation] : []), ...(state.overview?.threads ?? []).map(t => t.key).filter(k => k === "owner" || k.startsWith("work:schedule:"))])) conv.append(el("option", { value: k, text: k }));
   conv.value = s?.conversation || "owner"; conv.disabled = edit; inp("sched-name").value = s?.name ?? ""; area("sched-prompt").value = s?.prompt ?? "";
   inp("sched-time").value = "08:00"; inp("sched-monthday").value = "1"; inp("sched-interval").value = "30"; inp("sched-at").value = formatUtcToBeijingInput(Date.now() + 3600_000); inp("sched-rrule").value = "";
   const wbs = [...$("sched-weekdays").querySelectorAll<HTMLInputElement>("input")]; for (const b of wbs) b.checked = ["MO", "TU", "WE", "TH", "FR"].includes(b.value);

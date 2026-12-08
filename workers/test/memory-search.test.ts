@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { buildProjection } from "../src/mind/projection";
+import type { MindMemoryRecord } from "../src/mind/types";
 import { rankMemoryCandidates, segmentQueryTokens } from "../src/memory/search";
 import type { MemoryRow } from "../src/memory/types";
 
@@ -68,5 +70,50 @@ describe("Intl.Segmenter memory search tokenization and weighted ranking", () =>
     const question = rankMemoryCandidates("之前回复长度有什么要求", [noisy, exact], 10);
     expect(question.fallback).toBe(true);
     expect(question.rows[0]?.id).toBe(1);
+  });
+
+  it("enforces strict Information Wall across owner vs external MindDO context projections", () => {
+    const baseMem = (over: Partial<MindMemoryRecord>): MindMemoryRecord => ({
+      id: crypto.randomUUID(), domain: "owner", visibility: "owner_private", trust: "owner_direct",
+      kind: "fact", text: "default", subjectPersonId: null, sourceThread: "owner", author: "owner",
+      dueAt: null, doneAt: null, status: "active", createdAt: 1000, updatedAt: 1000, ...over,
+    });
+    const data = {
+      self: { id: "self" as const, name: "Joule", persona: "主人私有身份描述", boundaries: "不泄露主人隐私", style: "克制清晰", updatedAt: 1000 },
+      owner: { id: "owner" as const, summary: "主人机密画像", preferences: "住在北京", updatedAt: 1000 },
+      memories: [
+        baseMem({ text: "主人银行卡尾号秘密", visibility: "owner_private", trust: "owner_direct" }),
+        baseMem({ text: "Joule 公开原则：独立助手", domain: "self", visibility: "public_self", trust: "joule_verified" }),
+        baseMem({ text: "Alice 喜欢喝乌龙茶", domain: "person", visibility: "shared_with_person", trust: "owner_direct", subjectPersonId: "p-alice", sourceThread: "private:111" }),
+        baseMem({ text: "Bob 私人秘密", domain: "person", visibility: "shared_with_person", trust: "owner_direct", subjectPersonId: "p-bob", sourceThread: "private:222" }),
+        baseMem({ text: "Alice 本线程未核实观察", domain: "person", visibility: "shared_with_person", trust: "external_unverified", subjectPersonId: "p-alice", sourceThread: "private:111" }),
+        baseMem({ text: "Alice 另一群未核实观察", domain: "person", visibility: "shared_with_person", trust: "external_unverified", subjectPersonId: "p-alice", sourceThread: "group:999" }),
+      ],
+      commitments: [{ id: "c1", title: "主人待办：交税", detail: "", status: "active" as const, dueAt: null, thread: "owner", personId: null, firedAt: null, createdAt: 1000, updatedAt: 1000 }],
+      inbox: [{ id: "i1", channel: "qq" as const, sourceThread: "group:999", senderId: "333", senderLabel: "Dave", summary: "有人找主人", rawExcerpt: "", status: "unread" as const, createdAt: 1000, updatedAt: 1000 }],
+      person: { id: "p-alice", displayName: "Alice", relationship: "朋友", notes: "仅主人可见备注", createdAt: 1000, updatedAt: 1000 },
+    };
+
+    const ownerView = buildProjection(data, { kind: "owner", thread: "owner" });
+    expect(ownerView.ownerText).toContain("主人机密画像");
+    expect(ownerView.memoryText).toContain("主人银行卡尾号秘密");
+    expect(ownerView.memoryText).not.toContain("未核实观察");
+    expect(ownerView.commitmentsText).toContain("交税");
+    expect(ownerView.inboxText).toContain("有人找主人");
+
+    const aliceView = buildProjection(data, { kind: "external", thread: "private:111", channel: "qq", personId: "p-alice" });
+    expect(aliceView.ownerText).toBeUndefined();
+    expect(aliceView.commitmentsText).toBeUndefined();
+    expect(aliceView.inboxText).toBeUndefined();
+    expect(aliceView.selfText).not.toContain("主人私有身份描述");
+    expect(aliceView.selfText).toContain("不泄露主人隐私");
+    expect(aliceView.personText).toContain("Alice");
+    expect(aliceView.personText).not.toContain("仅主人可见备注");
+    expect(aliceView.memoryText).toContain("Joule 公开原则");
+    expect(aliceView.memoryText).toContain("Alice 喜欢喝乌龙茶");
+    expect(aliceView.memoryText).toContain("Alice 本线程未核实观察");
+    expect(aliceView.memoryText).not.toContain("主人银行卡尾号秘密");
+    expect(aliceView.memoryText).not.toContain("Bob 私人秘密");
+    expect(aliceView.memoryText).not.toContain("Alice 另一群未核实观察");
   });
 });

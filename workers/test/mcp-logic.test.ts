@@ -1,6 +1,5 @@
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { incomingText } from "../src/communication/service";
 import { ANDROID_CAPABILITIES, androidCapability, arcServerConfig, arcServerId, arcSpaceFromServerId, CUA_ANDROID_BASE_TOOLS, normalizeAndroidSpace, virtualCuaServer } from "../src/cua/android";
 import { DEFAULT_MCP_LIMITS, MCP_CONFIG, parseMcpConfig, toolNames } from "../src/mcp/config";
 import { compileMcpSchema, convertMcpResult, cuaMcpInstructions, makeCatalog } from "../src/mcp/schema";
@@ -66,8 +65,6 @@ describe("MCP config, schema, catalog & result conversion", () => {
     expect(convertMcpResult({ content: [], structuredContent: { ok: true } }, outSchema, DEFAULT_MCP_LIMITS).structuredOutput).toEqual({ ok: true });
     expect(convertMcpResult({ content: [], structuredContent: { ok: 1 } }, outSchema, DEFAULT_MCP_LIMITS).isError).toBe(true);
 
-    const childText = incomingText({ id: "agent:" + "a".repeat(64), from: "sub:owner:11111111-1111-4111-8111-111111111111", to: "owner", text: "进展", files: [] }, []);
-    expect(childText).toContain("继承同一任务租约");
     expect(cuaMcpInstructions(false)).toContain("主人会话免管理台审批");
     expect(cuaMcpInstructions(true)).toContain("暂停并回报父会话由主人确认");
   });

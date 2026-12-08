@@ -27,8 +27,7 @@ test("memory-ops 视图覆盖记忆乱序保护、画像冲突、Skill 运行时
     if (url.startsWith("/admin/memory/1") && method === "DELETE") return Response.json({ status: "forgotten" });
     if (url === "/admin/skill-runtime") {
       return Response.json({
-        skills: [{ skill: "shop", description: "购物助手", enabled: true, grants: [{ group: "group:200", revision: "r1", updatedAt: 100 }], state: { fileCount: 1, totalBytes: 120 } }],
-        groups: [{ key: "group:200", name: "测试群" }],
+        skills: [{ skill: "shop", description: "购物助手", enabled: true, state: { fileCount: 1, totalBytes: 120 } }],
       });
     }
     if (url === "/admin/skill-runtime/shop/state/clear") return Response.json({ skill: "shop", cleared: true });
@@ -154,14 +153,10 @@ test("memory-ops 视图覆盖记忆乱序保护、画像冲突、Skill 运行时
   }
 });
 
-test("access 视图覆盖授权、权限诊断、诊断日志筛选与工作区管理", async () => {
-  const { document, click, settle } = mountDom(ADMIN_PAGE_HTML, { token: "synthetic-admin-test" });
-  const calls = [];
+test("access 视图覆盖诊断日志筛选与工作区管理", async () => {
+  const { document, settle } = mountDom(ADMIN_PAGE_HTML, { token: "synthetic-admin-test" });
   globalThis.fetch = async (path, opts) => {
     const method = opts?.method ?? "GET", url = String(path);
-    calls.push({ method, url });
-    if (url === "/admin/grants") return Response.json({ grants: [{ user: "qq:10000003", caps: ["workspace"], targets: [], scopes: ["private:10000003"], expires_at: null, expired: false }] });
-    if (url.startsWith("/admin/permissions?")) return Response.json({ user: "qq:10000003", scope: "group:200", isOwner: false, caps: ["send"], targets: ["qq:private:10000003"], devices: [{ id: "android:phone-1", caps: ["screen"] }], skills: ["shop"], mcp: [{ server: "notion", status: "granted", tools: ["notion-search"] }] });
     if (url.startsWith("/admin/logs?")) return Response.json({ logs: [{ seq: 1, at: Date.now(), level: "error", subsystem: "events", event: "gmail_poll_failed", code: "upstream_503", fingerprint: "deadbeef", thread: "owner", actor: "thread" }] });
     if (url === "/admin/threads/owner/workspace") return Response.json({ container: "running", scratch: { hasBackup: true, sizeBytes: 512 }, objects: { files: [{ key: "reports/a.txt", bytes: 12 }], totalBytes: 12 } });
     throw new Error("unexpected " + method + " " + url);
@@ -169,19 +164,76 @@ test("access 视图覆盖授权、权限诊断、诊断日志筛选与工作区�
 
   const access = await bundleModule("browser/access.ts");
   access.initAccess();
-  await access.loadAccessGrants();
   await access.loadDiagLogs(true);
   await access.loadWorkspace();
   await settle();
 
-  assert.match(document.getElementById("access-grants").textContent, /qq:10000003/);
   assert.match(document.getElementById("diag-logs").textContent, /gmail_poll_failed/);
   assert.match(document.getElementById("workspace-files").textContent, /r2:\/\/reports\/a\.txt/);
+});
 
-  document.getElementById("permission-user").value = "10000003";
-  document.getElementById("permission-group").value = "200";
-  document.getElementById("permission-query").dispatchEvent(new window.Event("submit", { cancelable: true }));
+test("mind 与 inbox 视图覆盖大脑总览、联系人、承诺、提案审批与外部收件箱", async () => {
+  const { window, document, click, settle } = mountDom(ADMIN_PAGE_HTML, { token: "synthetic-admin-test" });
+  const calls = [];
+  let proposalStatus = "pending";
+  let inboxStatus = "unread";
+  let commitStatus = "active";
+  globalThis.fetch = async (path, opts) => {
+    const method = opts?.method ?? "GET", url = String(path), body = opts?.body ? JSON.parse(opts.body) : undefined;
+    calls.push({ method, url, body });
+    if (url === "/admin/mind/overview") {
+      return Response.json({
+        self: { name: "Joule", persona: "独立个人助手", boundaries: "信息墙", style: "简洁", updatedAt: 1 },
+        owner: { summary: "全栈工程师", preferences: "先结论后细节", updatedAt: 1 },
+        counts: { people: 1, memories: 3, commitmentsActive: commitStatus === "active" ? 1 : 0, inboxUnread: inboxStatus === "unread" ? 1 : 0, proposalsPending: proposalStatus === "pending" ? 1 : 0, conversations: 1 },
+      });
+    }
+    if (url === "/admin/mind/people") return Response.json({ people: [{ id: "p1", displayName: "Alice", relationship: "同事", notes: "前端", updatedAt: 1, identities: [{ channel: "email", externalId: "alice@example.test" }] }] });
+    if (url === "/admin/mind/commitments") return Response.json({ commitments: [{ id: "c1111111-1111-4111-8111-111111111111", title: "跟进验收", detail: "发版前确认", status: commitStatus, dueAt: Date.UTC(2026, 11, 2, 10, 0), thread: "owner", personId: null, firedAt: null, createdAt: 1, updatedAt: 1 }] });
+    if (url === "/admin/mind/commitments/c1111111-1111-4111-8111-111111111111/complete") { commitStatus = "done"; return Response.json({ id: "c1111111-1111-4111-8111-111111111111", status: "done" }); }
+    if (url === "/admin/proposals" || url.startsWith("/admin/proposals?")) return Response.json({ proposals: [{ id: "p1111111-1111-4111-8111-111111111111", tier: 2, action: "mail_send", summary: "发周报邮件", payloadJson: "{\"to\":\"alice@example.test\"}", sourceThread: "work:weekly", status: proposalStatus, resultJson: null, createdAt: Date.UTC(2026, 11, 1, 9, 0), decidedAt: null }] });
+    if (url === "/admin/proposals/p1111111-1111-4111-8111-111111111111/approve") { proposalStatus = "approved"; return Response.json({ id: "p1111111-1111-4111-8111-111111111111", status: "approved" }); }
+    if (url === "/admin/mind/inbox") return Response.json({ items: [{ id: "i1111111-1111-4111-8111-111111111111", channel: "email", sourceThread: "ext:mail:0123456789abcdef", senderId: "alice@example.test", senderLabel: "Alice", summary: "周报确认", rawExcerpt: "请确认明日安排", status: inboxStatus, createdAt: Date.UTC(2026, 11, 1, 9, 30), updatedAt: Date.UTC(2026, 11, 1, 9, 30) }] });
+    if (url === "/admin/mind/inbox/i1111111-1111-4111-8111-111111111111/ack") { inboxStatus = "acked"; return Response.json({ id: "i1111111-1111-4111-8111-111111111111", status: "acked" }); }
+    if (url === "/admin/mind/self" || url === "/admin/mind/owner" || url === "/admin/mind/people" || url === "/admin/mind/commitments") return Response.json({ ok: true });
+    throw new Error("unexpected " + method + " " + url);
+  };
+
+  const mind = await bundleModule("browser/mind.ts");
+  mind.initMind();
+  await mind.loadMind();
+  await mind.loadProposals();
+  await mind.loadInbox();
   await settle();
-  assert.match(document.getElementById("permission-result").textContent, /android:phone-1/);
-  assert.ok(calls.some(c => c.url.startsWith("/admin/permissions?")));
+
+  assert.equal(document.getElementById("mind-stat-people").textContent, "1");
+  assert.match(document.getElementById("mind-people-list").textContent, /Alice/);
+  assert.match(document.getElementById("mind-commitments-list").textContent, /跟进验收/);
+  assert.match(document.getElementById("proposals-list").textContent, /mail_send/);
+  assert.match(document.getElementById("proposals-list").textContent, /发周报邮件/);
+  assert.match(document.getElementById("external-inbox-list").textContent, /周报确认/);
+  assert.match(document.getElementById("external-inbox-list").textContent, /请确认明日安排/);
+
+  await click([...document.querySelectorAll("#proposals-list button")].find(b => b.textContent === "批准"));
+  await settle();
+  assert.match(document.getElementById("proposals-list").textContent, /已批准/);
+
+  await click([...document.querySelectorAll("#external-inbox-list button")].find(b => b.textContent === "确认已读"));
+  await settle();
+  assert.match(document.getElementById("external-inbox-list").textContent, /已确认/);
+
+  await click([...document.querySelectorAll("#mind-commitments-list button")].find(b => b.textContent === "完成"));
+  await settle();
+  assert.match(document.getElementById("mind-commitments-list").textContent, /已完成/);
+
+  assert.ok(calls.some(c => c.url === "/admin/proposals/p1111111-1111-4111-8111-111111111111/approve" && c.method === "POST"));
+  assert.ok(calls.some(c => c.url === "/admin/mind/inbox/i1111111-1111-4111-8111-111111111111/ack" && c.method === "POST"));
+  assert.ok(calls.some(c => c.url === "/admin/mind/commitments/c1111111-1111-4111-8111-111111111111/complete" && c.method === "POST"));
+
+  document.getElementById("mind-commit-title").value = "下月季度汇报";
+  document.getElementById("mind-commit-detail").value = "核对指标";
+  document.getElementById("mind-commit-due").value = "2026-10-30T09:00";
+  document.getElementById("mind-commitment-form").dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
+  await settle();
+  assert.ok(calls.some(c => c.url === "/admin/mind/commitments" && c.method === "POST" && c.body?.title === "下月季度汇报" && c.body?.dueAt === Date.UTC(2026, 9, 30, 1, 0)));
 });

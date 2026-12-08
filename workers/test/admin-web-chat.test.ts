@@ -3,7 +3,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall, type FauxResponseFactory } from "@earendil-works/pi-ai/providers/faux";
 import { AlertStore } from "../src/alerts";
 import { ADMIN_CSRF_HEADER, ADMIN_SESSION_MAX_AGE_S, issueAdminSession } from "../src/auth";
-import { PERMISSION_ROUTES } from "../src/auth/routes";
 import { ADMIN_ASSET_PATHS, ADMIN_ENTRY_PATH, ADMIN_PRELOAD_PATHS, JOULE_PNG_PATH, LANDING_JS_PATH } from "../src/admin/app.generated";
 import { threadView } from "../src/admin/read-views";
 import { BridgeDO } from "../src/bridge";
@@ -111,7 +110,6 @@ describe("admin routes, session, settings, alerts and web chat", () => {
     expect((await threadView(env, "group:200000001").stats()).memory.extractQueue).toBe(1);
 
     // Persona, OpsSettings, Alerts & Deliveries pagination + ack/resolve + recovery notice
-    expect(PERMISSION_ROUTES.every(r => !r.public)).toBe(true);
     const p0 = await adminJson<{ text: string; revision: string }>("GET", "/admin/persona");
     expect(await adminJson("PUT", "/admin/persona", { text: "中文人格", expected: p0.revision })).toMatchObject({ ok: true });
     expect((await admin("PUT", "/admin/persona", { text: "中".repeat(22000), expected: p0.revision })).status).toBe(400);
@@ -161,7 +159,7 @@ describe("admin routes, session, settings, alerts and web chat", () => {
     expect(await fail.json()).toEqual({ error: "internal" });
   });
 
-  it("handles web chat, update_steps progress, memory/events/overview/health/MCP routes, and graceful degradation", async () => {
+  it("handles web chat, update_steps progress, Outlook event & model cards, delta/index checks, and ext:mail read-only guard", async () => {
     const owner = env.THREAD.getByName("owner");
     mockFaux(ctx => {
       if (ctx.messages.at(-1)?.role === "toolResult") return fauxAssistantMessage("done");
@@ -181,11 +179,16 @@ describe("admin routes, session, settings, alerts and web chat", () => {
     expect((await admin("POST", "/admin/threads/owner/chat", { requestId: reqId, text: "网页里继续" })).status).toBe(202);
     expect((await admin("POST", "/admin/threads/owner/chat", { requestId: reqId, text: "冲突" })).status).toBe(409);
     expect((await admin("POST", "/admin/threads/owner/chat", { requestId: crypto.randomUUID(), text: "  " })).status).toBe(400);
+    expect((await admin("POST", "/admin/threads/ext%3Amail%3A0123456789abcdef/chat", { requestId: crypto.randomUUID(), text: "禁发" })).status).toBe(400);
 
     await expect.poll(async () => (await adminJson<{ messages: { role: string; text: string }[] }>("GET", "/admin/threads/owner/chat")).messages
       .some(m => m.role === "assistant" && m.text === "记得海风")).toBe(true);
+    await runInDurableObject(owner, (_i, s) => {
+      const webRow = s.storage.sql.exec<{ user_id: string }>("SELECT user_id FROM inbound WHERE message_id=?", `web:${reqId}`).one();
+      expect(webRow.user_id).toBe("owner");
+    });
 
-    // update_steps progress endpoint + history + events + memory CAS + Outlook event & model answer cards
+    // update_steps progress endpoint + history + Outlook event & model answer cards
     await owner.submitWeb("owner", crypto.randomUUID(), "执行步骤任务");
     await expect.poll(async () => (await adminJson<{ messages: { text: string }[] }>("GET", "/admin/threads/owner/chat")).messages.some(m => m.text === "步进完成")).toBe(true);
     await owner.deliverEvent({
@@ -217,6 +220,11 @@ describe("admin routes, session, settings, alerts and web chat", () => {
       expect(plan("SELECT 1 FROM pi_submissions s WHERE s.conversation_id=2 AND json_extract(s.record,'$.type')='input' AND json_extract(s.record,'$.answer')=1")).toContain("chat_pi_sub_answer");
       expect(plan("SELECT 1 FROM pi_submissions s WHERE s.conversation_id=1 AND s.request_id=json_quote('evt_1')")).toContain("pi_submissions_by_request");
     });
+  });
+
+  it("handles admin events/memory routes, stop, MCP logout, overview/health degradation, and schedules/skills CRUD", async () => {
+    const owner = env.THREAD.getByName("owner");
+    await owner.stats();
 
     await runInDurableObject(owner, (_i, s) => {
       s.storage.sql.exec("INSERT INTO events(at, kind, detail) VALUES (?, 'mcp_call', ?)", Date.now(), JSON.stringify({ server: "notion", tool: "a", result: "ok" }));
@@ -244,10 +252,16 @@ describe("admin routes, session, settings, alerts and web chat", () => {
     expect(await adminJson("POST", "/admin/mcp/notion/logout")).toEqual({ ok: true });
     expect((await admin("POST", "/admin/mcp/missing/logout")).status).toBe(400);
 
+    await env.MIND.getByName("main").enqueueInbox({ channel: "qq", sourceThread: "work:events", senderId: "joule", summary: "事件汇总" });
+    await env.MIND.getByName("main").touchConversation("work:events", "system", "事件工作流");
     vi.spyOn(BridgeDO.prototype, "status").mockRejectedValue(new Error("bridge_down"));
     vi.spyOn(RegistryDO.prototype, "modelStatus").mockRejectedValue(new Error("model_down"));
-    expect(await adminJson("GET", "/admin/overview")).toMatchObject({ bridge: { connected: false }, model: { unavailable: "status_unavailable" } });
+    const ov = await adminJson<{ threads: { key: string }[]; bridge: unknown; model: unknown }>("GET", "/admin/overview");
+    expect(ov).toMatchObject({ bridge: { connected: false }, model: { unavailable: "status_unavailable" } });
+    expect(ov.threads.some(t => t.key === "work:events")).toBe(true);
     expect(await adminJson("GET", "/admin/health")).toMatchObject({ components: { bridge: "unavailable", model: "unavailable" } });
+    expect((await admin("GET", "/admin/threads/work%3Aevents/workspace")).status).not.toBe(404);
+    expect((await admin("GET", "/admin/threads/bad..ns/workspace")).status).toBe(404);
 
     // Core Admin routes: /admin/requests, /admin/schedules*, /admin/skills*, /oauth/client-metadata.json
     expect((await adminJson<{ requests: unknown[] }>("GET", "/admin/requests?limit=10")).requests).toBeInstanceOf(Array);

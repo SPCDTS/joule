@@ -126,7 +126,7 @@ describe("skill state runtime, publishing and scoped grants", () => {
     expect((await registry().skillGet("example"))?.body).toContain("读取 sources.md");
   });
 
-  it("enforces scoped skill_grant, skill_bash output isolation, and admin revoke", async () => {
+  it("allows owner skill_bash output isolation & state clear, and denies non-owner group/private skill runtime", async () => {
 
     await seedShopSkill();
     const scope = "private:10000003", group = "group:200000001";
@@ -135,27 +135,23 @@ describe("skill state runtime, publishing and scoped grants", () => {
       outputs: [{ path: "out.txt", bytes: 6, data: encoder.encode("result") }],
     });
     const runSeen = scriptedModel([
-      { name: "codemode", args: { code: `text(await tools.skill_grant({skill:"shop",group:"${scope}",enabled:true})); text(await tools.skill_grant({skill:"shop",group:"${group}",enabled:true}));` } }, { name: "", args: {} },
-      { name: "codemode", args: { code: 'const s=await tools.skill_bash({skill:"shop",command:"test"});text(await tools.r2_read({key:s.outputs[0].path}));' } },
-      { name: "codemode", args: { code: 'text(await tools.r2_read({key:"unrelated"}));' } }, { name: "", args: {} },
+      { name: "codemode", args: { code: 'const s=await tools.skill_bash({skill:"shop",command:"test"});text(await tools.r2_read({key:s.outputs[0].path}));' } }, { name: "", args: {} },
+      { name: "codemode", args: { code: 'try{await tools.skill_bash({skill:"shop",command:"denied"})}catch(e){text(String(e))}' } }, { name: "", args: {} },
       { name: "codemode", args: { code: 'try{await tools.skill_state_list({skill:"shop"})}catch(e){text(String(e))}' } }, { name: "", args: {} },
-      { name: "codemode", args: { code: 'text(await tools.skill_bash({skill:"shop",command:"again"}));' } },
     ]);
-    await env.THREAD.getByName("owner").submit(input(2, "授权技能", 10000001));
-    await env.THREAD.getByName(scope).submit(input(3, "私聊运行技能", 10000003));
-    expect(runSeen.outputs[1]).toContain("result");
-    expect(runSeen.outputs[2]).toContain("permission_denied");
+    await env.THREAD.getByName("owner").submit(input(2, "主人运行技能", 10000001));
+    expect(runSeen.outputs[0]).toContain("result");
+
+    await env.THREAD.getByName(scope).submit(input(3, "私聊无技能工具", 10000003));
+    expect(runSeen.outputs[1]).not.toContain("result");
 
     await env.THREAD.getByName(group).submit(input(4, "群禁止读状态", 10000004, 200000001, true));
-    expect(runSeen.outputs[3]).toContain("does not exist");
+    expect(runSeen.outputs[2]).not.toContain("result");
 
-    const revoke = await worker.fetch(new Request("https://test/admin/skill-runtime/shop/grants", {
-      method: "PUT", headers: { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ group: scope, enabled: false }),
+    const cleared = await worker.fetch(new Request("https://test/admin/skill-runtime/shop/state/clear", {
+      method: "POST", headers: { Authorization: `Bearer ${TOKEN}` },
     }), { ...env, ADMIN_TOKEN: TOKEN });
-    expect(revoke.status).toBe(200);
-    await env.THREAD.getByName(scope).submit(input(5, "撤权后运行", 10000003));
-    expect(runSeen.outputs.at(-1)).toContain("denied");
+    expect(cleared.status).toBe(200);
     expect(bash).toHaveBeenCalledTimes(1);
   });
 });

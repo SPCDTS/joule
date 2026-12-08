@@ -1,4 +1,5 @@
 import type { SqliteDatabase } from "@earendil-works/chord/sqlite";
+import { isOwnerActor } from "../identity";
 import type { Target, TurnKind } from "../policy";
 
 export type InboundRow = {
@@ -12,7 +13,10 @@ export type InboundRow = {
 export type TurnResult = { status: "done" | "failed" };
 export type ToolProfile = "chat" | "event" | "web" | "agent" | "private_schedule";
 export const AGENT_WAKE = "agent_wake", RUNTIME_WAKE = "runtime_wake", RECOVERY_MS = 65_000;
-export const isWeb = (row: InboundRow) => row.reply_channel === "web", isWebAdmin = (row: InboundRow) => isWeb(row) && row.user_id === "admin:web";
+export const isWeb = (row: InboundRow) => row.reply_channel === "web";
+export const isWebAdmin = (row: InboundRow) => isWeb(row) && (row.user_id === "owner" || row.user_id === "admin:web");
+export const isOwnerRow = (env: { QQ_OWNER?: string }, row: InboundRow, scope: string) =>
+  scope === "owner" && isOwnerActor(env, row.user_id, row.reply_channel);
 export const profileOf = (row: InboundRow): ToolProfile => row.kind === "agent" ? "agent" : isWeb(row) ? "web" : row.kind === "event" ? "event" : row.kind === "schedule" && row.chat_kind === "private" ? "private_schedule" : "chat";
 export const targetOf = (row: InboundRow): Target => row.chat_kind === "group" ? { kind: "group", groupId: row.chat_id } : { kind: "private", userId: row.chat_id };
 const LEGACY_PROJECTION_TABLES = ["messages", "inbound", "outbox", "web_outputs", "events", "subagents", "memories", "profile", "extract_queue", "summaries", "mcp_access", "mcp_approvals", "mcp_catalog", "pi_entries", "pi_submissions", "meta"];

@@ -23,6 +23,7 @@ export { SubagentDO } from "./subagent/do";
 export { DirectoryBackupGateway } from "@cloudflare/sandbox";
 export { SandboxDO } from "./sandbox/do";
 export { CloudflareWorkspaceResourcesDO } from "./sandbox/resources";
+export { MindDO } from "./mind/do";
 
 const CRONS: Record<string, (env: Env, scheduledTime: number, ctx?: ExecutionContext) => Promise<void>> = {
   "*/5 * * * *": async (env, now) => {

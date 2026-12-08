@@ -6,7 +6,7 @@ import { cuaOutput, CuaSnapshot } from "../cua/discovery";
 import { CLOUDFLARE_DELEGATED_INSTRUCTIONS, EXEC_MAX_TIMEOUT_MS } from "../sandbox/client";
 import { SandboxResourceSchema, type SandboxResource } from "../sandbox/resources";
 import { classifyError } from "../shared/diagnostics";
-import { SkillNameSchema, SkillRuntimeSnapshotSchema } from "../skill-runtime/grants";
+import { SkillNameSchema, SkillRuntimeSnapshotSchema } from "../skills";
 import type { SubagentCapabilities } from "../subagent/model";
 import { SandboxReadOutput } from "../tools/coding";
 import { EnvironmentSnapshotsSchema, MCP_CONFIG, toolNames } from "./config";
@@ -77,7 +77,7 @@ export function createSubagentCapabilityHost(stub: object | (() => object)): Sub
     authority: McpAuthoritySchema, sandbox: Type.Optional(SandboxResourceSchema),
     capabilities: Type.Object({
       sandboxId: Type.Optional(Type.String()), coding: Type.Optional(Type.Boolean()), skillRuntime: Type.Optional(SkillRuntimeSnapshotSchema),
-      mcp: Type.Optional(Type.Object({ scope: Type.String(), actor: Type.String(), generation: Type.Integer({ minimum: 0 }), replyChannel: Type.Union([Type.Literal("web"), Type.Literal("qq")]), catalogJson: Type.String(), tools: Type.Array(Type.String()), environments: Type.Optional(EnvironmentSnapshotsSchema), grantRevisions: Type.Optional(Type.Record(Type.String(), Type.String())), cua: Type.Optional(CuaSnapshot), resourceAllow: Type.Optional(Type.Array(Type.Object({ server: Type.String(), prefixes: Type.Array(Type.String()) }))) })),
+      mcp: Type.Optional(Type.Object({ scope: Type.String(), actor: Type.String(), generation: Type.Integer({ minimum: 0 }), replyChannel: Type.Union([Type.Literal("web"), Type.Literal("qq")]), catalogJson: Type.String(), tools: Type.Array(Type.String()), environments: Type.Optional(EnvironmentSnapshotsSchema), cua: Type.Optional(CuaSnapshot), resourceAllow: Type.Optional(Type.Array(Type.Object({ server: Type.String(), prefixes: Type.Array(Type.String()) }))) })),
     }),
   });
   return {

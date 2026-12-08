@@ -26,7 +26,7 @@
 - Token 选项可填写认证头名称和值；`Authorization` 可直接填 Token，页面补上 `Bearer`。服务要求其他认证头时填写对应名称和完整值。API 支持多个认证头。
 - 凭据保存后自动检测；检测成功后勾选需要的工具，核实只读分类，按需填写允许读取的资源 URI 前缀，再启用。
 - 重新保存已有连接会清除旧凭据、工具选择和检测结果。只换 Token 时使用「保存凭据并检测」。
-- 停用保留配置及凭据；移除删除配置和该服务的 OAuth 登录数据。更换连接或凭据后，已有会话（群聊与普通私聊）授权失效，需在「模型与接入 → MCP 服务」重新确认。
+- 停用保留配置及凭据；移除删除配置和该服务的 OAuth 登录数据。MCP 服务遵循单主人模型，仅向主人工作线程（`owner`、`work:*` 与授权子任务）开放；更换连接或凭据会清除已发现的工具目录，需在「模型与接入 → MCP 服务」重新检测并启用。
 
 Token 不通过聊天或模型工具参数接收，不回显。凭据使用现有 `OAUTH_STORE_KEY` 加密保存在 Registry；不要更换这把密钥。变更审计复用 owner 会话的 `mcp_management` 事件，只包含服务 ID、操作和来源，不含凭据。
 
@@ -40,7 +40,7 @@ Token 不通过聊天或模型工具参数接收，不回显。凭据使用现�
 | `POST /admin/mcp/manage` | 传入 `action` 和对应参数，执行与 agent 相同的管理流程 |
 | `PUT /admin/mcp/servers/:id/credentials` | 传入 `expectedRevision` 和 `headers`，加密保存认证头 |
 
-服务存储复用 RegistryDO。首次启动从 `workers/src/mcp/seed-config.ts` 导入初始配置；公开默认模板的服务目录为空，由管理台或 agent 完成接入。升级已有实例保留 Registry 中的 Notion OAuth 凭据、Workshop Token 凭据及工具策略。此后以 Registry 数据为准；部署、DO 重启和静态配置变更不会覆盖运行时修改，也不会重新添加已移除的服务。代码种子配置提供默认初始数据和全局 MCP 限额。
+服务存储复用 `RegistryDO`。默认服务目录为空，由管理台或主人会话通过 `mcp_manage` 完成接入；全局 MCP 限额定义位于 `workers/src/mcp/config.ts`（`DEFAULT_MCP_LIMITS`）。升级已有实例保留 Registry 中的 Notion OAuth 凭据、Workshop Token 凭据及工具策略。此后以 Registry 数据为准；部署、DO 重启和静态配置变更不会覆盖运行时修改，也不会重新添加已移除的服务。
 
 接纳新输入时同步配置；agent 启用服务后立即刷新目录。调用前核对当前配置，停用、删除或更换服务后，旧会话及已派发子任务不能继续使用旧连接执行新的调用。已经发出的远端操作无法通过停用撤回。无需新增 DO 类型、容器、Cloudflare API 权限或定时任务。
 
@@ -48,11 +48,11 @@ Token 不通过聊天或模型工具参数接收，不回显。凭据使用现�
 
 ## 个人设备与 Windows Sandbox
 
-个人设备和持久 VM 共用 `cua`。设备卡默认显示主机名，管理台支持自定义显示名。模型用 `list_spaces` 选择获准设备，再用 `list_tools(service=driver)` 查询该卡的 Driver 工具与参数契约。为目标设备启用对应工具后，获授权的交互会话和子任务可直接调用通用 `space_bash`（短命令）、`space_job`（Linux/macOS 后台长任务）、`space_write`（设备内写文本文件）和完整 `call_tool(service=driver)`（桌面操作与截图），写操作经持久防重放回执保护、无需逐次人工弹窗。设备分配、桥安全边界与隔离验证见 [Cua 设备接入](DEVICE-MCP.md)。
+个人设备和持久 VM 共用 `cua`。设备卡默认显示主机名，管理台支持自定义显示名。模型用 `list_spaces` 选择可用设备，再用 `list_tools(service=driver)` 查询该卡的 Driver 工具与参数契约。为目标设备启用对应工具后，主人工作线程（`owner`、`work:*`）及授权子任务可直接调用通用 `space_bash`（短命令）、`space_job`（Linux/macOS 后台长任务）、`space_write`（设备内写文本文件）和完整 `call_tool(service=driver)`（桌面操作与截图），写操作经持久防重放回执保护、无需逐次人工弹窗。设备隔离、桥安全边界与验证清单见 [Cua 设备接入](DEVICE-MCP.md)。
 
 Cloudflare 容器提供会话私有的编码工作区。临时 Windows Sandbox 单独登记为提供 `env_*` 的宿主机服务。[WSB 配置](WINDOWS-MCP.md)
 
-Windows runner 的固定 `env_*` 工具使用环境级授权：在管理台「模型与接入 → MCP 服务」会话授权中填写 `environments` 作为 `envId` 清单（适用于群聊与普通私聊），留空则不开放。`environmentApproval` 与普通工具的 `toolApproval` 相同，默认为 `none`（授权范围内直接执行，免重复确认），也可显式设为 `required` 要求每次审批；两字段沿用原有 `PUT /admin/mcp/access` 与 `mcp_access` JSON 存储，不新增服务。固定工具名与宿主元数据协议见 [Windows MCP](WINDOWS-MCP.md)；其他普通 MCP 工具在授权范围内同样默认免重复确认，外部 `agent` 或 `event` 回合仍强制审批。
+Windows runner 的固定 `env_*` 工具遵循单主人权限模型：仅主人工作线程（`owner`、`work:*` 与授权子任务）开放调用，普通 QQ 群聊、外部私聊与外部邮件回合不开放环境控制工具。可在管理台「模型与接入 → MCP 服务」或 `mcp_manage` 中按服务配置启用工具列表，固定工具名与宿主元数据协议见 [Windows MCP](WINDOWS-MCP.md)；`env_list`、`env_status`、`env_job_get` 标记为只读，后台工作线程调用 Tier 2 外发或基础设施变更工具仍须生成 `ActionProposal` 审批。
 
 ## 不开放入站端口的节点：反向 WebSocket
 

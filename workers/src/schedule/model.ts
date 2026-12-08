@@ -4,7 +4,7 @@ import { Check } from "typebox/value";
 import { BEIJING_OFFSET_MS as SHANGHAI_OFFSET_MS, beijingShortTime } from "../memory/types";
 import { cleanName } from "../policy";
 
-export type ScheduleConversation = "owner" | `group:${string}` | `private:${string}`;
+export type ScheduleConversation = "owner" | "work:events" | `work:schedule:${string}` | `group:${string}` | `private:${string}`;
 export type ScheduleRule = { kind: "rrule"; rrule: string; dtstart: number } | { kind: "at"; at: number };
 export type ScheduleStatus = "active" | "paused" | "completed";
 export type ScheduleRunStatus = "queued" | "running" | "sent" | "silent" | "failed" | "skipped";
@@ -28,7 +28,7 @@ const RuleSchema = Type.Union([
   Type.Object({ kind: Type.Literal("rrule"), rrule: Type.String({ minLength: 1, maxLength: 2000 }), dtstart: timestamp }, { additionalProperties: false }),
 ]);
 const fields = { name: Type.String({ minLength: 1, maxLength: 64 }), prompt: Type.String({ minLength: 1, maxLength: 8000 }), rule: RuleSchema };
-export const CreateSchema = Type.Object({ ...fields, conversation: Type.String({ pattern: "^(owner|(group|private):[1-9][0-9]{0,15})$" }) }, { additionalProperties: false });
+export const CreateSchema = Type.Object({ ...fields, conversation: Type.String({ pattern: "^(owner|work:(?:events|schedule:[0-9a-f-]{36})|(group|private):[1-9][0-9]{0,15})$" }) }, { additionalProperties: false });
 export const UpdateSchema = Type.Object({ name: Type.Optional(fields.name), prompt: Type.Optional(fields.prompt), rule: Type.Optional(fields.rule) }, { additionalProperties: false });
 
 function trimmed<T extends { name?: string; prompt?: string }>(value: T): T {

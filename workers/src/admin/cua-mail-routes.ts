@@ -1,9 +1,9 @@
 import { Type } from "typebox";
 import { Check } from "typebox/value";
-import { cuaDirectory } from "../auth/devices";
+import { cuaDirectory } from "../cua/discovery";
 import { CloudflareCallback } from "../cloudflare/cloudflare";
 import { androidCapability, AndroidDeviceDeleteInput, AndroidDevicePutInput } from "../cua/android";
-import { CuaNameInput, CuaScope, CuaSetupInput, deviceAlias } from "../cua/contracts";
+import { CuaNameInput, CuaSetupInput, deviceAlias } from "../cua/contracts";
 import { issuePairing } from "../cua/pairing";
 import { readMail, readRawMail } from "../mail/messages";
 import { LocalPart, SendDraft } from "../mail/model";
@@ -11,8 +11,7 @@ import { connectionDigest, MCP_CONFIG, publicOrigin } from "../mcp/config";
 import { manageMcp, mcpChange, McpManageInput, setupFailure } from "../mcp/index";
 import { McpConnection, safeError } from "../mcp/transport";
 import { adminJson as json, API_HEADERS, HttpError, readAdminBody, readAdminJson } from "../shared/http";
-import { isQqConversationScope } from "../shared/qq-scope";
-import { SkillNameSchema } from "../skill-runtime/grants";
+import { SkillNameSchema } from "../skills";
 import type { AdminRoute } from "./read-views";
 
 const ANDROID_SPACE = "android:[a-z0-9][a-z0-9-]{0,47}";
@@ -93,25 +92,21 @@ export const CUA_MAIL_ROUTES: AdminRoute[] = [
   } },
   { method: "GET", path: "/admin/cua/devices", handle: async ({ env }) => {
     const registry = env.REGISTRY.getByName("main");
-    const [before, threads, setup, androidDevices] = await Promise.all([
-      registry.cuaGrantsList(), env.BRIDGE.getByName("napcat").threadList(), registry.cuaSetupState(), registry.cuaAndroidList(),
+    const [revision, setup, androidDevices] = await Promise.all([
+      registry.cuaRevision(), registry.cuaSetupState(), registry.cuaAndroidList(),
     ]);
     const view = await cuaDirectory(env);
     const names: Record<string, string> = await registry.cuaNames([...view.devices.map(r => r.id), ...androidDevices.map(d => d.space)], view.revision);
-    const after = await registry.cuaGrantsList();
-    if (before.revision !== after.revision) throw new HttpError(409, "conflict");
-    const scopesByDevice = new Map<string, string[]>();
-    for (const g of after.grants) for (const id of g.spaces) (scopesByDevice.get(id) ?? scopesByDevice.set(id, []).get(id)!).push(g.scope);
     const bridgeUrl = new URL("/mcp/reverse/cua", publicOrigin(env.PUBLIC_ORIGIN));
     bridgeUrl.protocol = "wss:";
-    const desktopCards = view.devices.map(r => { const alias = deviceAlias(names, r.id); return { ...r, defaultName: r.name, alias, name: alias ?? r.name, scopes: scopesByDevice.get(r.id) ?? [] }; });
+    const desktopCards = view.devices.map(r => { const alias = deviceAlias(names, r.id); return { ...r, defaultName: r.name, alias, name: alias ?? r.name }; });
     const androidCards = androidDevices.map(d => {
       const alias = deviceAlias(names, d.space);
-      return { id: d.space, name: alias ?? d.name, defaultName: d.name, alias, os: "android", status: d.ready ? "ready" : !d.enabled ? "disabled" : "auth_required", scopes: scopesByDevice.get(d.space) ?? [],
+      return { id: d.space, name: alias ?? d.name, defaultName: d.name, alias, os: "android", status: d.ready ? "ready" : !d.enabled ? "disabled" : "auth_required",
         arc: { url: d.url, auth: d.auth, ...(d.scope ? { scope: d.scope } : {}), enabled: d.enabled, revision: d.revision, credentialSet: d.credentialSet, ready: d.ready, ...(d.oauthStatus ? { oauthStatus: d.oauthStatus } : {}) } };
     });
     return json({ setup, bridgeUrl: bridgeUrl.href, configured: view.configured, enabled: view.enabled, online: view.online, available: view.available || androidDevices.some(d => d.enabled),
-      error: view.error, tools: view.tools, ...after, devices: [...desktopCards, ...androidCards], threads: threads.filter(r => Check(CuaScope, r.key)).map(({ key, name }) => ({ key, name })) });
+      error: view.error, tools: view.tools, revision, devices: [...desktopCards, ...androidCards] });
   } },
   { method: "PUT", path: "/admin/cua/name", handle: async ({ env, request }) => {
     const input = await readAdminBody(request, CuaNameInput, { maxBytes: 2048 }), registry = env.REGISTRY.getByName("main");
@@ -132,12 +127,12 @@ export const CUA_MAIL_ROUTES: AdminRoute[] = [
   } },
 
   { method: "GET", path: "/admin/skill-runtime", handle: async ({ env }) => {
-    const [overview, threads] = await Promise.all([env.REGISTRY.getByName("main").skillRuntimeAdminOverview(), env.BRIDGE.getByName("napcat").threadList().catch(() => [])]);
+    const overview = await env.REGISTRY.getByName("main").skillRuntimeAdminOverview();
     const skills = await Promise.all(overview.map(async item => {
       try { return { ...item, state: await env.SANDBOX.getByName("skill-state:" + item.skill).skillStateList(item.skill) }; }
       catch { return { ...item, state: { error: "unavailable" as const } }; }
     }));
-    return json({ skills, groups: threads.filter(t => isQqConversationScope(t.key)).map(t => ({ key: t.key, ...(t.name ? { name: t.name } : {}) })) });
+    return json({ skills });
   } },
   { method: "POST", path: /^\/admin\/skill-runtime\/(?<name>[^/]{1,128})\/state\/clear$/, handle: async ({ env, params }) => {
     if (!Check(SkillNameSchema, params.name)) throw new HttpError(400, "invalid_skill");

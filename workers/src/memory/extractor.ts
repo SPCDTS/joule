@@ -82,7 +82,7 @@ async function applyExtraction(store: MemoryStore, turnId: string, items: readon
     const src = item.source_message_id ? sources.find(s => s.platform_message_id === item.source_message_id) : sources.length === 1 ? sources[0] : undefined;
     if (!src || item.quote && !src.text.includes(item.quote)) { drop("invalid_source"); continue; }
     let since: number | null; try { since = item.since ? parseMemoryTime(item.since) : null; } catch { drop("invalid_time"); continue; }
-    const input: Omit<MemoryInput, "ns"> = { kind: item.kind, text: item.text, subject: item.subject, since, due_at: null, author: "extractor", confidence: item.confidence, source_turn_id: turnId, source_scope: src.reply_channel === "web" || src.user_id === "admin:web" ? `web:${store.ns}` : `${src.chat_kind}:${src.chat_id}`, source_message_id: src.platform_message_id };
+    const input: Omit<MemoryInput, "ns"> = { kind: item.kind, text: item.text, subject: item.subject, since, due_at: null, author: "extractor", confidence: item.confidence, source_turn_id: turnId, source_scope: src.reply_channel === "web" || src.user_id === "owner" || src.user_id === "admin:web" ? `web:${store.ns}` : `${src.chat_kind}:${src.chat_id}`, source_message_id: src.platform_message_id };
     if (!await store.findActiveDuplicate(item.kind, item.text, store.db, input) && written >= 5) { drop("over_limit"); continue; }
     const snap = item.supersedes ? known.find(k => k.id === item.supersedes) : undefined;
     if (item.supersedes && !snap) { drop("unknown_target"); continue; }
