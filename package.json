@@ -8,6 +8,8 @@
   },
   "scripts": {
     "install:workers": "npm --prefix workers ci && npm --prefix runner ci",
+    "e2e:local": "npm --prefix workers run build:admin && node workers/scripts/e2e-local.mjs",
+    "e2e:staging": "npm --prefix e2e test",
     "eval": "node workers/evals/cli.mjs",
     "dev": "npm --prefix workers run dev",
     "build": "npm --prefix runner run build && npm --prefix workers run build",

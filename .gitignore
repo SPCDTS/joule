@@ -18,3 +18,7 @@ workers/wrangler.deploy.json
 # 管理台从 browser TypeScript 构建，禁止手改或提交产物
 workers/src/admin/app.generated.ts
 workers/public/
+
+# 浏览器端到端运行报告与本地 Wrangler 临时配置
+/e2e/.e2e/
+/workers/.wrangler-e2e-*.json

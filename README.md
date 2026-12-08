@@ -192,6 +192,8 @@ npm run check
 4. 独立 Node 环境测试（管理台 UI、部署配置、采集器、沙箱脚本、Codex 登录助手、技能导入与 `runner` 单元测试）。
 5. `runner` 来宾执行器、WSB 启动助手与 Cua 反向桥构建，以及 Wrangler 默认开发配置（`workers/wrangler.jsonc`）与 `tail-consumer` 的 dry-run 打包检查（`--containers-rollout=none`）。
 
+浏览器端到端用例覆盖真实管理台、网页回复、执行轨迹和 R2 附件。测试实例采用独立的 Worker、域名与存储。见[端到端验证](docs/EVAL.md#浏览器端到端验证)与[线上测试环境](docs/DEPLOY.md#线上测试环境)。
+
 ### 常用命令
 
 | 命令 | 用途 |

@@ -89,3 +89,27 @@ HTTP 403 的 HTML 响应和 Cloudflare challenge 属于接入失败证据，不�
 旧设备的收据、Tunnel/DNS、登录任务和本地凭据需在切换时分别核对。部署新版前先结清旧任务，再撤销设备并清理专用云资源。[设备清退与验收](DEVICE-MCP.md#从旧设备服务切换)
 
 Windows Sandbox 沿用原 Windows MCP 服务与任务账本。[WSB 配置](WINDOWS-MCP.md) Cloudflare 资源由 v12 DO class rename 保留，部署时必须连同迁移发布。
+
+## 线上测试环境
+
+`staging` 分支的推送触发「staging e2e」。工作流先在临时 workerd 运行 Chromium 用例和全部合成评测，再将同一 SHA 部署到测试环境。也可在 GitHub Actions 手动选择 `main` 或 `staging` 运行这个工作流。整个线上部署与浏览器验收串行。PR 仅运行本地作业。
+
+| 测试资源 | 用途 |
+| --- | --- |
+| `joule-staging.spcdts.dev` | 测试入口，管理台路径为 `/admin/` |
+| `joule-staging` | 独立 Worker，使用自己的 Durable Object 命名空间和沙箱容器 |
+| `joule-staging-assets` | 独立 R2 桶，部署时检查并在缺失时创建 |
+| GitHub Environment「joule-staging」 | 保存测试部署和浏览器登录所需的密钥 |
+
+在「Settings」→「Environments」创建「joule-staging」，将可部署分支限制为 `staging` 和 `main`。在该环境写入以下 Secret。
+
+| Secret | 内容 |
+| --- | --- |
+| `CLOUDFLARE_ACCOUNT_ID` | 托管测试 Worker 的账户 ID |
+| `CLOUDFLARE_API_TOKEN` | 可在目标账户发布 Workers、容器，读写测试 R2 桶，并在目标 zone 绑定自定义域名的令牌 |
+| `STAGING_ADMIN_TOKEN` | 随机生成的独立管理口令，也是测试管理台的登录口令 |
+| `STAGING_DEEPSEEK_API_KEY` | 测试专用 DeepSeek 密钥。网页对话用例会产生实际模型调用费用 |
+
+首次部署可将已通过 PR 检查的提交推到 `staging`。账户须已启用 R2、Containers，并托管测试域名所在的 zone。部署入口为 `node workers/scripts/deploy-staging.mjs`，使用仓库中的测试档案，构建并发布沙箱镜像。该入口只下发管理口令和模型密钥。QQ、邮箱、设备和 GitHub App 的真实账户接入另行配置。恢复旧版本时，可在专用分支用常规回退提交重新发布，再核对浏览器报告。
+
+已有部署可独立复验。把要核对的部署 SHA 写入 `JOULE_E2E_COMMIT`，在本机环境提供 `STAGING_ADMIN_TOKEN`，然后运行 `npm run e2e:staging`。浏览器依赖与覆盖范围见[端到端验证](EVAL.md#浏览器端到端验证)。
