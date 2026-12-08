@@ -27,5 +27,5 @@ Joule 通过全局单例 `MindDO`（`workers/src/mind/`）将跨通道的人格�
 - **信息墙投影（Context Projection）**：`workers/src/mind/projection.ts` 按当前线程构建隔离视图：
   - `owner` 与 `work:*` 注入 `mind-self`、`mind-owner`、`mind-commitments` 与待处理 `external-inbox`。
   - `ext:mail:*` 与普通 `group:*` / `private:*` 仅注入公开自我设定与该联系人的 `shared_with_person` 记忆，严禁投影 `commitments`、`owner_private` 记忆与主人敏感画像。
-- **主人与外部工具集**：主人工作线程注册 `mind_self`、`mind_owner`、`mind_remember`、`mind_recall`、`mind_forget`、`mind_person`、`mind_commitment`、`mind_inbox`、`propose_action`、`proposal_list` 与 `proposal_decide`；外部邮件与群/私聊仅注册低权限的 `note_observation`（标记为 `external_unverified`）与 `relay_to_owner`（投入 `external_inbox` 并唤醒主人摘要；自有邮箱会话额外开放 `mail_thread_reply`）。
+- **主人与外部工具集**：主人工作线程注册 `mind_remember`、`mind_recall`、`mind_forget`、`mind_person`、`mind_commitment`、`mind_inbox`、`propose_action`、`proposal_list` 与 `proposal_decide`（`self_identity` 与 `owner_profile` 通过管理台 `PUT /admin/mind/{self,owner}` 维护，不向模型暴露工具）；外部邮件与群/私聊仅注册低权限的 `note_observation`（标记为 `external_unverified`）与 `relay_to_owner`（投入 `external_inbox` 并唤醒主人摘要；自有邮箱会话额外开放 `mail_thread_reply`）。
 - **幂等非破坏性回填与到期闹钟**：`MindDO.ensureBackfill()` 可从 `ThreadDO("owner").legacyMindSnapshot()` 幂等同步旧版画像、未过期活跃记忆与待办承诺而不删除原表；`MindDO.alarm()` 在 `commitments.due_at` 到期后自动派发工作流回合（`work:commitment:<id>`）提醒或跟进承诺。

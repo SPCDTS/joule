@@ -59,7 +59,7 @@ Joule 面向单人自托管部署，是一个以独立个体运行的个人智�
 - **统一主人身份与信息墙隔离**：系统以单主人为中心，`ADMIN_TOKEN` 登录的管理台网页与可选的 `QQ_OWNER` 私聊在 `owner` 线程共享统一主人身份与权限。普通 QQ 群聊与外部私聊隔离在独立 `ThreadDO` 中，不授予外部命令、设备、MCP 写入或调度能力，并通过 Context Projection 信息墙隔离 `owner_private` 记忆。
 - **统一大脑（MindDO）与分级自治**：全局单例 `MindDO` 保存 Joule 自我认知、主人画像、联系人图谱、分级记忆（`owner_private` / `shared_with_person` / `public_self`）、承诺与待办、外部收件箱以及 Tier 2 高风险动作提案（`ActionProposal`）。到期承诺通过 `MindDO.alarm()` 自动唤醒后台工作流（`work:*`）推进；高风险外发动作挂起生成提案，待主人在管理台或对话中批准。
 - **虚拟 Actor 休眠与数字家园**：每个会话对应一个 `ThreadDO`，每个子任务对应一个 `SubagentDO`。个人电脑休眠时，QQ 消息、邮件、GitHub 事件、定时任务与工作流仍在云端按需唤醒推进；持久笔记与项目产物保存在 `r2://home/` 数字家园中，`/scratch` 仅作临时容器工作台。需要重执行时再按需拉起 Cloudflare 编码容器，或经反向连接连回你自己的 Mac、Linux、Windows 与 Android 设备。
-- **控制面与数据面分离（CQRS 只读投影）**：执行侧状态通过 SQLite 触发器与事务性发件箱增量同步到 `RequestsDO` 只读副本。管理台查询只读副本，不唤醒休眠中的 `ThreadDO` 或 `SubagentDO`。
+- **直连权威 DO 与集中遥测**：管理台会话、大脑、配置与写操作直接访问权威业务 DO（`ThreadDO`、`SubagentDO`、`MindDO`、`ScheduleDO`、`EventsDO`、`RegistryDO`、`BridgeDO`、`SandboxDO`）；请求明细、用量统计、工具轨迹、分级诊断日志与 `/admin/live` 实时推送由单例 `RequestsDO` 集中承载。
 - **复用个人账号与外部服务**：支持绑定个人 ChatGPT 订阅账号（经 Codex 原生 OAuth 配对，共享推理与 `gpt-image-2` 生图额度）、DeepSeek API Key 和 Google Gemini API Key，并接入个人 Gmail、Outlook、Joule 邮箱与 GitHub App 事件，统一沉淀到 `MindDO` 长期记忆与各会话上下文中。
 
 ---

@@ -25,13 +25,11 @@
 
 | 组件 | 责任 |
 | --- | --- |
-| 组件 | 责任 |
-| --- | --- |
 | `MindDO` | 统一大脑单例（`v13` 迁移）：维护 `self_identity`、`owner_profile`、`people`、分级记忆、`commitments`（通过 `alarm()` 唤醒 `work:commitment:<id>`）、`external_inbox` 与 Tier 2 `action_proposals`，并幂等回填旧版 `owner` 记忆 |
 | `BridgeDO` | NapCat 连接、聊天目录、发送规则与投递账本（不运行模型；回执未知保持 `unknown` 不盲目重发） |
 | `RegistryDO` | 运行设置、运维设置、统一告警状态机（含恢复通知与确认/关闭）、模型账号、技能、人设与动态 MCP 服务配置（写操作使用 revision CAS） |
-| `ThreadDO` | 会话执行引擎（`owner`、`work:*`、`ext:mail:*`、普通 `group:*` / `private:*`），管理输入准入、会话代次、聊天记录、线程记忆、规则与工具状态（`thread.ts` + `thread/runtime.ts` + `mcp/admin.ts`；记忆管理 HTTP 路由在 `admin/memory-routes.ts`） |
-| `RequestsDO` | 集中记录模型请求明细、用量统计、工具执行追踪、上下文监控、Pi 原生阶段遥测与拓扑（以及 `/admin/live` 实时推送中心） |
+| `ThreadDO` | 会话执行引擎（`owner`、`work:*`、`ext:mail:*`、普通 `group:*` / `private:*`），管理输入准入、会话代次、聊天记录、线程记忆、规则与工具状态（`thread.ts`、`thread/runtime.ts`、`thread/views.ts`；管理 HTTP 路由在 `admin/routes.ts` 与 `admin/cua-mail-routes.ts`） |
+| `RequestsDO` | 集中记录模型请求明细、用量统计、工具执行追踪、回合执行轨迹、分级诊断日志与 `/admin/live` 实时推送中心 |
 | `ScheduleDO` / `EventsDO` | `ScheduleDO` 靠自身 DO alarm 调度定时任务；`EventsDO` 管理外部事件来源（GitHub App / Gmail / Outlook / Joule 邮箱）与投递状态；每 5 分钟 Cron 驱动事件/发送/告警/Cua 轮询及每小时临时文件清理，每日 UTC 19:30 由 Worker `scheduled()` 直接触发各线程维护 |
 | `SubagentDO` | 子任务独立执行、心跳与结束 14 天后清理 |
 | `SandboxDO` + R2 | 按需编码容器（`workers/sandbox/Dockerfile`，`lite` 规格，空闲 3 分钟停止，uid 1000 降权，主线程 `bash` 最长 120 秒、子任务委派最长 60 秒）、`/scratch` 48 小时压缩备份、`/out` 自动导出与 `r2://` 持久对象 |
@@ -45,7 +43,7 @@ QQ、网页、定时任务和事件输入先持久化入队，在同一事务里
 
 主 agent 与子 agent 共用 `ModelAlarm`：在每次 OpenAI/Codex HTTP 请求由 SDK 准备完成后，安排原执行 DO 的新 alarm；**`ThreadDO.alarm()` 与 `SubagentDO.alarm()` 第一行必须同步调用 `this.modelAlarm.dispatch()`，前面绝不能插入存储读取、配置读取或 RPC 的 `await`**，以隔离入站请求上下文对出站请求的影响。Codex 的 SSE 请求在进入 `ModelAlarm` 前还原 pi-ai 生成的 Zstd 请求体为原始 JSON，并移除压缩标记与旧 `Content-Length`，保留完整上下文、图片、认证、响应流与取消信号，不额外重试模型或工具。
 
-`ThreadDO` 将新输入、模型出站、Pi 恢复时间、记忆抽取、投影同步重试、子 agent 截止时间以及运行中子 agent 的 3 分钟静默巡检合并到单个 alarm，选择最早到期项；无待办时删除闹钟。巡检只读取 `SubagentDO.status()` 实时活动快照，对持续 6 分钟未回报的活跃子任务触发进度巡检唤醒（随后 10 分钟冷却），对超过 5 分钟无模型或工具活动的子任务触发停滞提醒，也会修复终态未同步的记录。
+`ThreadDO` 将新输入、模型出站、Pi 恢复时间、记忆抽取、子 agent 截止时间以及运行中子 agent 的 3 分钟静默巡检合并到单个 alarm，选择最早到期项；无待办时删除闹钟。巡检只读取 `SubagentDO.status()` 实时活动快照，对持续 6 分钟未回报的活跃子任务触发进度巡检唤醒（随后 10 分钟冷却），对超过 5 分钟无模型或工具活动的子任务触发停滞提醒，也会修复终态未同步的记录。
 
 ### 4.2 职责分离与遥测写入
 
@@ -53,26 +51,23 @@ QQ、网页、定时任务和事件输入先持久化入队，在同一事务里
 
 | 入口或数据 | 负责对象 | 行为 |
 | --- | --- | --- |
-| QQ、网页发言、定时与事件命令 | `ThreadDO` / `SubagentDO` | 持久化输入，由原对象 alarm 执行；管理台会话/子任务对话直接读取权威状态 |
-| 请求明细、用量、工具追踪、拓扑 | `RequestsDO` (`main`) | 异步有界采集（元数据 30 天 / 20,000 条；正文与内容寻址去重块 7 天 / 128 MiB），并承载 `/admin/live` 实时推送 |
-| Pi 原生运行时阶段 | `RequestsDO` (`pi-trace:<线程>`) | 异步记录运行时阶段与跨 span 链接（主线程 2,048 条、每子任务 256 条、根会话总上限 8,192 条，保留 7 天） |
+| QQ、网页发言、定时与事件命令 | `ThreadDO` / `SubagentDO` | 持久化输入，由原对象 alarm 执行；管理台会话与子任务对话直接读取权威状态 |
+| 请求明细、用量、工具轨迹、诊断日志、实时推送 | `RequestsDO` (`main`) | 异步写入 `requests`、`request_details`、`tool_traces`、`ops_logs`、`turn_timings`（元数据 30 天 / 20,000 条，正文与工具详情 7 天 / 128 MiB），并承载 `/admin/live` 实时推送 |
 
-- 模型请求追踪、工具参数摘要与上下文快照在 DO 执行后通过有界异步上报写入 `RequestsDO`，不保存凭据与原始二进制。
+- 模型请求追踪、工具参数摘要与脱敏快照在 DO 执行后通过有界异步上报写入 `RequestsDO`，不保存凭据与原始二进制。
 - 管理台视图切换与写操作直接访问权威业务 DO（`ThreadDO`、`SubagentDO`、`MindDO`、`ScheduleDO`、`EventsDO`、`RegistryDO`、`BridgeDO`、`SandboxDO`），不经过中间投影层。
 
-## 5. 上下文监控与 CodeMode 执行组
+## 5. 请求追踪、执行轨迹与 CodeMode
 
-管理台「与 Joule 对话」提供按当前 agent（父会话或单个子 agent）隔离的上下文趋势与明细分析，全部读取 `RequestsDO`，不新增独立采集 RPC、Queue、DO 或后台轮询：
+管理台「用量与请求」与「与 Joule 对话」中的执行轨迹分析统一读取 `RequestsDO`（`workers/src/requests/capture.ts`、`do.ts`），不新增独立采集 Queue、DO 或后台轮询：
 
-- **上下文组成与前后变化**：统计归一化快照文本的字符长度（区分系统提示、工具定义、历史摘要、用户消息、助手消息、工具结果），在正文截断前计算分类总量与逐项大小；按指纹和出现次数比较同一会话、同一 actor、同一用途的相邻请求。
-- **压缩过程**：基于引擎真实的 `pi.compaction` 条目（主/子 agent 在 `beforeRequest` / `beforeCompact` 记录轻量范围选择，不存额外正文），不靠 token 下降推断。
-- **CodeMode 执行组**：将一次 CodeMode 调用聚合为执行组，折叠显示内部工具名称、次数、耗时与异常数，展开按父调用 ID 显示调用树，脚本源码与参数/结果按需加载。**内部工具结果不重复计入模型上下文**；主、子 agent 共用同一套工具追踪。
+- **请求与工具采集**：`capture.ts` 记录脱敏后的请求/响应快照、模型用量、回合耗时与工具调用；内部 Code Mode 调用仅计入父工具耗时与子工具轨迹，**内部工具结果不重复膨胀模型上下文**。
+- **回合执行轨迹弹窗**：在「与 Joule 对话」点击回合上的「查看执行轨迹 →」打开「执行轨迹」弹窗，展示该回合关联的模型请求与嵌套工具调用树，支持「只看异常」「刷新」与「导出 OTLP JSON」。
 - **查询接口**（全部要求管理员 Bearer 或 `HttpOnly` 会话票据）：
-  - `GET /admin/context-timeline?thread=...&actor=...`（每页 10 项趋势）
-  - `GET /admin/requests/:id?summary=1`（元数据与详情可用性）
-  - `GET /admin/requests/:id/context` 与 `GET /admin/requests/:id/context/:part`（组成、相邻差异与按需正文）
-  - `GET /admin/agent-traces`、`GET /admin/agent-traces/detail`（定位执行并展开模型与工具调用树）
-  - `GET /admin/tools/:id`（单个工具的参数与结果）
+  - `GET /admin/usage`、`GET /admin/requests`（按时间、会话、模型、用途与状态汇总用量与请求列表）
+  - `GET /admin/requests/:id`（支持 `?summary=1`，读取单次模型请求元数据与脱敏快照）
+  - `GET /admin/tools/:id`（读取单个工具调用的参数、状态与结果）
+  - `GET /admin/threads/:key/trace?turn=...`（按回合或请求定位调用树与异常明细）
 
 ## 6. 外部服务与构建边界
 

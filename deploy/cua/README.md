@@ -131,7 +131,7 @@ MACHINE_ID=computer-alpha
 CUA_ENV_TOKEN=<设备专属令牌>
 ```
 
-运行 `systemctl start cua-directory-register@18281`，仅在设备已加入且能力握手成功后登记该条目。Cua 默认采用 `GetCapabilities.hostname` 作为设备卡名称。旧版曾显式指定名称时，安装新版 register unit、运行 `systemctl daemon-reload`，然后对仍在线的设备重新执行同一个 register 服务即可刷新名称。Space ID 和配对凭据保持有效。第二台设备使用另一份文件和端口。到 Joule 管理台「模型与接入 → Cua 设备」，点「刷新设备与分配」，核对设备名与完整 Space ID，在目标设备卡片内勾选授权的群聊或私聊并点击「保存授权」。会话可列出已分配设备并查看其 Driver 工具清单。列表中的状态反映 Cua 最近的握手结果。管理台可另设显示名（支持中文），清除显示名后恢复设备默认名称。模型按完整 Space ID 调用设备。
+运行 `systemctl start cua-directory-register@18281`，仅在设备已加入且能力握手成功后登记该条目。Cua 默认采用 `GetCapabilities.hostname` 作为设备卡名称。旧版曾显式指定名称时，安装新版 register unit、运行 `systemctl daemon-reload`，然后对仍在线的设备重新执行同一个 register 服务即可刷新名称。Space ID 和配对凭据保持有效。第二台设备使用另一份文件和端口。到 Joule 管理台「模型与接入 → Cua 设备」，点「刷新设备」，核对设备名与完整 Space ID；Cua 设备仅向主人工作线程（`owner`、`work:*` 与授权子任务）开放，无需按群聊或私聊逐个分配。列表中的状态反映 Cua 最近的握手结果。管理台可另设显示名（支持中文），清除显示名后恢复设备默认名称。模型按完整 Space ID 调用设备。
 
 ## 为设备启用执行能力（Shell、后台任务、写文件与完整桌面）
 
@@ -153,7 +153,7 @@ http://127.0.0.1:18281 {
 | `space_write` | 原子写文本到指定绝对路径并自动创建父目录（底层走 `FilesystemService` 上传） | 单次 `content` UTF-8 ≤ 256 KiB |
 | `call_tool` | 透传 `service="driver"` 的完整桌面工具与参数（查询、截图、点击、键入、窗口控制等） | 返回的截图（PNG/JPEG/WebP/GIF）经魔数校验并自动存入当前会话媒体库，给出 `imageId`/`imageIds` |
 
-先在管理台核对已获分配的群聊和私聊，再为 `cua` **重新检测（probe）并启用**所需工具。如果从仅开放目录/只读窗口的旧版本升级，未重新检测直接启用 `space_bash` 或完整 `call_tool` 会返回 `probe_required`。重新检测新契约后启用即可；管理员也可随时为 `call_tool` 勾选「仅允许只读桌面查询」或为 `space_job` 勾选「仅允许查询后台任务」，将已有授权收紧回只读模式（并自动使旧子任务快照失效）。被动事件、跨会话 `agent` 回合及定时任务不可调用上述设备工具。
+先在管理台核对设备在线状态，再为 `cua` **重新检测（probe）并启用**所需工具。如果从仅开放目录/只读窗口的旧版本升级，未重新检测直接启用 `space_bash` 或完整 `call_tool` 会返回 `probe_required`。重新检测新契约后启用即可；管理员也可随时为 `call_tool` 勾选「仅允许只读桌面查询」或为 `space_job` 勾选「仅允许查询后台任务」，将已有授权收紧回只读模式（并自动使旧子任务快照失效）。普通 QQ 群聊、外部私聊、外部邮件与被动事件回合不可调用上述设备工具。
 
 为保护控制机（VPS）本地文件系统与系统安全，反向桥刻意拒绝宿主与设备之间搬运 VPS 本地文件的工具（`upload`、`download`、`send_file`）。要回退某台设备回目录模式，只需移除该回环站点的 `import device-execution`，校验并重载 Caddy。
 
@@ -171,7 +171,7 @@ http://127.0.0.1:18281 {
 
 ## 撤销与轮换
 
-先在管理台移除设备的所有会话分配，再从公网和目录两组 Caddy 路由移除该机并 reload，停止相应的 Relay 实例。使用运行目录 daemon 的账号清理控制机上的登记。以下示例仅移除第一台设备的本地目录条目。归档已使用的端口与 machine-id，后续设备分配全新组合。
+先在管理台停用相关设备能力或确认无活跃任务，再从公网和目录两组 Caddy 路由移除该机并 reload，停止相应的 Relay 实例。使用运行目录 daemon 的账号清理控制机上的登记。以下示例仅移除第一台设备的本地目录条目。归档已使用的端口与 machine-id，后续设备分配全新组合。
 
 ```sh
 sudo -u cua-directory env CUA_HOME=/var/lib/cs-agent-cua CUA_CREDENTIAL_STORE=file \
@@ -179,4 +179,4 @@ sudo -u cua-directory env CUA_HOME=/var/lib/cs-agent-cua CUA_CREDENTIAL_STORE=fi
   /usr/local/bin/cua --daemon /run/cs-agent-cua/cua.sock spaces rm direct:127.0.0.1:18281
 ```
 
-同一设备只轮换注册令牌时，更新设备和控制机的注册文件并重启对应 Relay。设备令牌轮换后，重启设备端 join，并重新执行该设备的 register unit。在管理台暂停 `cua` 服务会保留已有设备分配，暂停期间仍可撤回分配。轮换桥的 WSS 凭据会清空原分配。更新控制机桥凭据、重启并核对连接后，按完整 Space ID 重新向所需会话分配设备。
+同一设备只轮换注册令牌时，更新设备和控制机的注册文件并重启对应 Relay。设备令牌轮换后，重启设备端 join，并重新执行该设备的 register unit。在管理台停用 `cua` 服务会保留已有配置并禁用工具调用。轮换桥的 WSS 凭据会清空已发现工具目录并断开旧连接，更新控制机桥凭据、重启并核对连接后，需在管理台重新检测（probe）并启用工具。

@@ -434,7 +434,7 @@
           <!-- Left Plate: Event Sources -->
           <text x="12" y="26" class="dep-kicker">EVENT SOURCES</text>
           <rect x="12" y="34" width="158" height="344" rx="14" class="dep-plate"/>
-          <text x="91" y="348" text-anchor="middle" class="loop-sub">统一写入 inbound 队列</text>
+          <text x="91" y="348" text-anchor="middle" class="loop-sub">统一转为 InboundInput</text>
 
           <!-- Center Outer Plate: ThreadDO Host Shell (LLM & Tools live outside) -->
           <use href="#ico-cf" x="236" y="14" width="15" height="15"/>
@@ -517,7 +517,7 @@
           <g class="dep-node">
             <rect class="box" x="21" y="118" width="140" height="42" rx="10"/>
             <use href="#chat-logo-github" x="29" y="131" width="16" height="16" style="fill:var(--ink)"/>
-            <text x="51" y="144" class="dep-title">GitHub / 邮件</text>
+            <text x="51" y="144" class="dep-title">GitHub / Mail</text>
           </g>
 
           <g class="dep-node">
@@ -528,8 +528,8 @@
 
           <g class="dep-node">
             <rect class="box" x="21" y="242" width="140" height="42" rx="10"/>
-            <use href="#ico-tunnel" x="28" y="255" width="16" height="16" style="color:var(--accent)"/>
-            <text x="48" y="268" class="dep-title">Subagent · Agent</text>
+            <use href="#ico-tunnel" x="30" y="255" width="16" height="16" style="color:var(--accent)"/>
+            <text x="52" y="268" class="dep-title">Subagent 汇报</text>
           </g>
 
           <!-- ThreadDO Top Row Nodes -->
@@ -537,7 +537,7 @@
             <rect class="box" x="248" y="52" width="148" height="54" rx="10"/>
             <use href="#ico-db" x="273" y="62" width="14" height="14" style="color:var(--loop-in)"/>
             <text x="292" y="74" class="dep-title">inbound 队列</text>
-            <text x="322" y="93" text-anchor="middle" class="loop-sub">SQLite 去重 · 持久化入队</text>
+            <text x="322" y="93" text-anchor="middle" class="loop-sub">SQLite 去重 · 写完即返</text>
           </g>
 
           <g class="dep-node">
@@ -566,8 +566,8 @@
             <rect class="box" x="520" y="188" width="290" height="144" rx="10"/>
             <use href="#ico-cpu" x="607" y="229" width="16" height="16" style="color:var(--accent)"/>
             <text x="629" y="242" class="dep-title">pi-durable 状态机</text>
-            <text x="665" y="264" text-anchor="middle" class="loop-sub">Generation · QuickJS · ToolTask</text>
-            <text x="665" y="280" text-anchor="middle" class="loop-sub">pi_* 落库 · 中断续跑</text>
+            <text x="665" y="264" text-anchor="middle" class="loop-sub">Generation · ToolTask</text>
+            <text x="665" y="280" text-anchor="middle" class="loop-sub">pi_* 落库 · 驱逐续跑</text>
           </g>
 
           <!-- External Nodes (Outside ThreadDO): LLM & Tools -->
@@ -582,9 +582,11 @@
 
           <g class="dep-node">
             <rect class="box" x="954" y="268" width="194" height="68" rx="10"/>
-            <use href="#ico-wrench" x="990" y="280" width="14" height="14" style="color:var(--loop-tool)"/>
-            <text x="1010" y="292" class="dep-title">External Tools</text>
-            <text x="1051" y="316" text-anchor="middle" class="loop-sub">Sandbox · MCP · RegistryDO</text>
+            <use href="#ico-wrench" x="984" y="280" width="14" height="14" style="color:var(--loop-tool)"/>
+            <text x="1004" y="292" class="dep-title">Registry &amp; Tools</text>
+            <use href="#ico-js" x="968" y="306" width="12" height="12" style="color:var(--amber)"/>
+            <use href="#ico-container" x="984" y="306" width="12" height="12" style="color:var(--accent)"/>
+            <text x="1002" y="316" class="loop-sub">QuickJS · MCP · Sandbox</text>
           </g>
         </svg>
       </div>
@@ -596,12 +598,12 @@
     <div class="chap-head">
       <p class="eyebrow">03 / MEMORY SYSTEM</p>
       <h2 class="chap-title">记忆系统</h2>
-      <p class="chap-note">记忆按会话隔离在 ThreadDO SQLite。原始条目落盘后定期合成为 4 KiB 核心画像，每轮静态注入画像与待合入增量，未完成承诺随每轮 &lt;turn-context&gt; 冻结写入以保前缀缓存。</p>
+      <p class="chap-note">跨通道自我认知、主人画像、联系人、分级记忆与承诺统一沉淀在 MindDO，按线程通过信息墙投影注入上下文；各 ThreadDO SQLite 同步维护线程记忆与 4 KiB 核心画像，未完成承诺随每轮 &lt;turn-context&gt; 冻结写入以保前缀缓存。</p>
     </div>
 
     <div class="deploy-stage">
       <div class="deploy-scroll">
-        <svg id="memory-svg" class="deploy-svg diag-svg" viewBox="0 0 1160 440" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Joule 记忆写入入口、ThreadDO SQLite 物化画像与上下文读取示意图">
+        <svg id="memory-svg" class="deploy-svg diag-svg" viewBox="0 0 1160 440" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Joule MindDO 信息墙投影、ThreadDO 物化画像与上下文读取示意图">
           <defs>
             <!-- Subtle dot-grid canvas -->
             <pattern id="mem-v2-dotGrid" width="22" height="22" patternUnits="userSpaceOnUse">
@@ -790,8 +792,8 @@
             <!-- Table Header Strip -->
             <path d="M 330 236 A 10 10 0 0 1 340 226 H 740 A 10 10 0 0 1 750 236 V 250 H 330 Z" fill="var(--surface)" />
             <line x1="330" y1="250" x2="750" y2="250" stroke="var(--line)" stroke-width="1" />
-            <text x="346" y="242" class="t-mono" fill="var(--ink)">ThreadDO SQLite · memories</text>
-            <text x="734" y="242" text-anchor="end" class="t-mono" fill="var(--faint)">按会话隔离</text>
+            <text x="346" y="242" class="t-mono" fill="var(--ink)">MindDO &amp; ThreadDO · memories</text>
+            <text x="734" y="242" text-anchor="end" class="t-mono" fill="var(--faint)">分级可见 · 信息墙投影</text>
 
             <!-- Row 1: Explicit Delta above Watermark -->
             <circle cx="348" cy="263" r="3.5" fill="var(--accent)" />
