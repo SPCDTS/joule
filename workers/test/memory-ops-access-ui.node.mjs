@@ -199,8 +199,12 @@ test("mind 与 inbox 视图覆盖大脑总览、联系人、承诺、提案审�
     throw new Error("unexpected " + method + " " + url);
   };
 
+  const submitters = [...document.querySelectorAll('ui-tabs-panel[value="memory-mind"] button[type="submit"]')];
+  assert.equal(submitters.length, 4);
+  assert.ok(submitters.every(button => button.disabled));
   const mind = await bundleModule("browser/mind.ts");
   mind.initMind();
+  assert.ok(submitters.every(button => !button.disabled));
   await mind.loadMind();
   await mind.loadProposals();
   await mind.loadInbox();
