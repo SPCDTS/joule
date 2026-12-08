@@ -401,9 +401,17 @@ test("已被后续回合更新的历史未完成步骤卡自动折叠为可展�
   const oldCard = document.querySelector('.chat-turn[data-turn="turn:1"] .trace-steps');
   assert.equal(oldCard.tagName, "DETAILS");
   assert.equal(oldCard.hasAttribute("open"), false);
+  assert.equal(oldCard.dataset.entry, "steps:turn:1");
   assert.ok(oldCard.classList.contains("is-superseded"));
   assert.match(oldCard.querySelector("summary").textContent, /1\/2 steps/);
   assert.match(oldCard.querySelector("summary").textContent, /已在后续回合更新/);
+
+  // Manually expand old collapsed card and verify live reload preserves open state via data-entry
+  oldCard.setAttribute("open", "");
+  await chat.loadChat();
+  await settle();
+  const reloadedOldCard = document.querySelector('.chat-turn[data-turn="turn:1"] .trace-steps');
+  assert.equal(reloadedOldCard.hasAttribute("open"), true);
 
   const latestCard = document.querySelector('.chat-turn[data-turn="turn:2"] .trace-steps');
   assert.equal(latestCard.tagName, "DIV");

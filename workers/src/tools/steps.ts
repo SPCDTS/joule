@@ -30,7 +30,7 @@ export async function clearThreadSteps(storage: Pick<DurableObjectStorage, "dele
 
 export function createStepsExtension(deps: {
   storage: Pick<DurableObjectStorage, "get" | "put" | "delete">;
-  currentTurn(api: ToolExecutionApi, context: Context): Promise<{ generation: number; allowed: boolean } | undefined>;
+  currentTurn(api: ToolExecutionApi, context: Context): Promise<{ generation: number; allowed: boolean; isWeb?: boolean } | undefined>;
 }) {
   return defineExtension({
     name: "cs.steps",
@@ -67,7 +67,7 @@ export function createStepsExtension(deps: {
                 open,
                 ...(open > 0 && newlyDone.length ? { newlyDone } : {}),
                 ...(open > 0 && newlyFailed.length ? { newlyFailed } : {}),
-                ...(open > 0 && (newlyDone.length || newlyFailed.length) ? {
+                ...(open > 0 && !turn.isWeb && (newlyDone.length || newlyFailed.length) ? {
                   hint: "如当前为 QQ 入口且本轮尚未同步本步进展，请顺手调用 send_message（不带 final），按「[步骤 已完成/总数 ✓] 标题\\n1～2 句结果与下一步」格式简短通知用户（失败用 ✕）。",
                 } : {}),
               }),

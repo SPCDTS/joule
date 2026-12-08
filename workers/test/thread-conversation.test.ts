@@ -1,6 +1,9 @@
 import { abortAllDurableObjects, env, evictDurableObject, reset, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DurableObjectSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
+import { createModels } from "@earendil-works/pi-ai/models";
+import { fauxAssistantMessage, fauxProvider, fauxToolCall, type FauxResponseFactory } from "@earendil-works/pi-ai/providers/faux";
+import * as models from "../src/models";
 import {
   TEST_GROUP,
   TOKEN,
@@ -327,6 +330,132 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
       expect(extractTurnContextSection(seen.parent.at(-1)!.user, "turn-steps")).toBe("");
     } finally {
       childHold.open();
+    }
+  });
+
+  it("guards thread_steps against parallel tool races, queued subagent reports, non-step event turns, and web hint emission", async () => {
+    const { socket, frames } = await connect(sockets);
+    const faux = fauxProvider({ models: [{ id: "test" }], tokensPerSecond: Infinity });
+    const seenUsers: string[] = [];
+    const stepOutputs: Record<string, unknown>[] = [];
+    const captured = new Set<string>();
+    const sub2Gate = gate();
+    const r2BeforeSendGate = gate();
+    let r2Entered = false;
+    let phase = 0;
+    const respond: FauxResponseFactory = async transcript => {
+      faux.setResponses([respond]);
+      for (const m of transcript.messages) if (m.role === "toolResult" && !captured.has(m.toolCallId)) {
+        captured.add(m.toolCallId);
+        const text = m.content.filter(b => b.type === "text").map(b => b.text).join("");
+        if (text.includes('"completed"')) stepOutputs.push(JSON.parse(text));
+      }
+      const user = transcript.messages.findLast(m => m.role === "user");
+      const userText = typeof user?.content === "string" ? user.content : user?.content.map(b => b.type === "text" ? b.text : "").join("") ?? "";
+      seenUsers.push(userText);
+      const lastRole = transcript.messages.findLast(m => m.role !== "system")?.role;
+      if (lastRole !== "user" && lastRole !== "toolResult") return fauxAssistantMessage("done");
+      if (transcript.messages.some(m => m.role === "system" && m.sections?.subagent)) {
+        if (userText.includes("第二个子任务")) await sub2Gate.promise;
+        return fauxAssistantMessage("子任务处理完");
+      }
+      if (userText.includes("[子 agent 完成]")) return fauxAssistantMessage("收到子任务");
+
+      if (phase === 0 && userText.includes("同轮并行")) {
+        phase = 1;
+        return fauxAssistantMessage([
+          fauxToolCall("update_steps", { steps: [{ title: "第一步", status: "in_progress" }, { title: "第二步", status: "pending" }] }),
+          fauxToolCall("subagent", { action: "spawn", task: "第一个子任务", summary: "检查状态" }),
+          fauxToolCall("send_message", { text: "已同步派出", final: true }),
+        ], { stopReason: "toolUse" });
+      }
+      if (lastRole === "toolResult") return fauxAssistantMessage("done");
+      if (phase === 1 && userText.includes("外部事件")) {
+        phase = 2;
+        return fauxAssistantMessage(fauxToolCall("send_message", { text: "事件已处理", final: true }), { stopReason: "toolUse" });
+      }
+      if (phase === 2 && userText.includes("再派一个子任务")) {
+        phase = 3;
+        return fauxAssistantMessage([
+          fauxToolCall("subagent", { action: "spawn", task: "第二个子任务", summary: "准备入队窗口" }),
+          fauxToolCall("send_message", { text: "已派出第二个", final: true }),
+        ], { stopReason: "toolUse" });
+      }
+      if (phase === 3 && userText.includes("插话但有排队汇报")) {
+        phase = 4;
+        r2Entered = true;
+        await r2BeforeSendGate.promise;
+        return fauxAssistantMessage(fauxToolCall("send_message", { text: "插话已回复", final: true }), { stopReason: "toolUse" });
+      }
+      if (phase === 4 && userText.includes("网页推进")) {
+        phase = 5;
+        return fauxAssistantMessage(fauxToolCall("update_steps", { steps: [{ title: "第一步", status: "done" }, { title: "第二步", status: "in_progress" }] }), { stopReason: "toolUse" });
+      }
+      if (phase === 5 && userText.includes("收尾")) {
+        phase = 6;
+        return fauxAssistantMessage([
+          fauxToolCall("update_steps", { steps: [{ title: "第一步", status: "done" }, { title: "第二步", status: "done" }] }),
+          fauxToolCall("send_message", { text: "全部完成", final: true }),
+        ], { stopReason: "toolUse" });
+      }
+      return fauxAssistantMessage("ok");
+    };
+    faux.setResponses([respond]);
+    vi.spyOn(models, "openModels").mockImplementation((_env, credentials) => {
+      const registry = createModels({ credentials });
+      registry.setProvider(faux.provider);
+      return registry;
+    });
+
+    const t = thread("owner");
+    try {
+      // 1) Parallel update_steps + subagent(spawn) + send_message(final:true) in one round keeps thread_steps
+      const r1 = t.submit(input(20, "同轮并行启动", 10000001));
+      reply(socket, (await action(frames, 0, "send_private_msg")).echo);
+      expect(await r1).toEqual({ status: "done" });
+      await vi.waitFor(async () => expect(await rows("owner", "SELECT 1 FROM inbound WHERE kind='subagent' AND status='done'")).toHaveLength(1), { timeout: 8_000 });
+
+      // 2) Non-step event turn send_message(final:true) must NOT wipe active thread_steps
+      const evtRun = t.submit({ ...input(21, "外部事件告警", 10000001), kind: "event" });
+      reply(socket, (await action(frames, 1, "send_private_msg")).echo);
+      expect(await evtRun).toEqual({ status: "done" });
+
+      // 3) Queued subagent report window: child finishes (no running subagents) and report sits queued in inbound while r2 calls send_message(final:true)
+      const rSpawn2 = t.submit(input(22, "再派一个子任务", 10000001));
+      reply(socket, (await action(frames, 2, "send_private_msg")).echo);
+      expect(await rSpawn2).toEqual({ status: "done" });
+
+      const r2 = t.submit(input(23, "插话但有排队汇报", 10000001));
+      await vi.waitFor(() => expect(r2Entered).toBe(true), { timeout: 8_000 });
+      sub2Gate.open();
+      await vi.waitFor(async () => {
+        const running = await rows("owner", "SELECT 1 FROM subagents WHERE status='running'");
+        const queuedReports = await rows("owner", "SELECT 1 FROM inbound WHERE kind='subagent' AND status='queued'");
+        expect(running).toHaveLength(0);
+        expect(queuedReports).toHaveLength(1);
+      }, { timeout: 8_000 });
+      r2BeforeSendGate.open();
+      reply(socket, (await action(frames, 3, "send_private_msg")).echo);
+      expect(await r2).toEqual({ status: "done" });
+      await vi.waitFor(async () => expect(await rows("owner", "SELECT 1 FROM inbound WHERE kind='subagent' AND status='done'")).toHaveLength(2), { timeout: 8_000 });
+
+      // 4) Web turn advancing steps preserves <turn-steps> from prior rounds and omits QQ hint
+      const webRes = await t.submitWeb("owner", crypto.randomUUID(), "网页推进第二步");
+      expect(webRes).toMatchObject({ status: "queued" });
+      await vi.waitFor(() => expect(stepOutputs).toHaveLength(2), { timeout: 8_000 });
+      expect(seenUsers.some(u => extractTurnContextSection(u, "turn-steps").includes("第一步"))).toBe(true);
+      expect(stepOutputs.at(-1)).toMatchObject({ newlyDone: ["第一步"] });
+      expect(stepOutputs.at(-1)).not.toHaveProperty("hint");
+
+      // 5) Final clean turn finishes steps and clears when no pending subagent exists
+      const r3 = t.submit(input(24, "收尾结束", 10000001));
+      reply(socket, (await action(frames, 4, "send_private_msg")).echo);
+      expect(await r3).toEqual({ status: "done" });
+      expect(await t.submit(input(25, "检查已清空", 10000001))).toEqual({ status: "done" });
+      expect(extractTurnContextSection(seenUsers.at(-1)!, "turn-steps")).toBe("");
+    } finally {
+      sub2Gate.open();
+      r2BeforeSendGate.open();
     }
   });
 });

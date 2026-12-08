@@ -143,12 +143,12 @@ export function requestChatReload() {
 }
 
 const hasOpenSteps = (steps: readonly StepItem[]) => steps.some(s => s.status === "pending" || s.status === "in_progress");
-function renderTurnSteps(steps: readonly StepItem[], active: boolean, superseded = false): HTMLElement | null {
+function renderTurnSteps(steps: readonly StepItem[], active: boolean, superseded = false, turnId?: string, expanded = false): HTMLElement | null {
   if (!steps.length) return null;
   const done = steps.filter(s => s.status === "done" || s.status === "skipped").length;
   const list = el("ul", { className: "trace-steps-list" }, steps.map(s => { const p = s.status === "in_progress" && !active, cls = p ? "paused" : s.status, ic = s.status === "done" ? "✓" : s.status === "failed" ? "✕" : s.status === "skipped" ? "–" : p ? "‖" : s.status === "in_progress" ? "●" : ""; return el("li", { className: "trace-step is-" + cls }, [el("span", { className: "trace-step-icon", "aria-hidden": "true", text: ic }), el("span", { className: "trace-step-title", text: s.title })]); }));
   if (superseded && !active && hasOpenSteps(steps)) {
-    return el("details", { className: "trace-steps is-superseded" }, [
+    return el("details", { className: "trace-steps is-superseded", ...(turnId ? { "data-entry": "steps:" + turnId } : {}), ...(expanded ? { open: true } : {}) }, [
       el("summary", { className: "trace-steps-head" }, [el("span", { className: "trace-steps-count", text: `${done}/${steps.length} steps` }), el("span", { className: "trace-steps-state", text: "已在后续回合更新" })]),
       list,
     ]);
@@ -169,7 +169,7 @@ function renderChatMessages(messages: ChatMessage[], deferLocate = false) {
   const dl = (a: Asset) => void adminDownload(`/media/assets/${encodeURIComponent(a.scope)}/${encodeURIComponent(a.id)}`, a.name).catch(fail);
   const content = blocks.map(b => {
     if (b.kind === "message") return chatCard(b.msg, b.msg.status ? chatStatus[b.msg.status] || b.msg.status : "", dl, expanded.has(b.msg.id));
-    const items = turns.get(b.turnId)!, prog = cs.progress.get(b.turnId), stepsEl = prog ? renderTurnSteps(prog.steps, prog.active, b.turnId !== latestStepsTurnId) : null, body = el("div", { className: "chat-turn-body" }); let inserted = false;
+    const items = turns.get(b.turnId)!, prog = cs.progress.get(b.turnId), stepsEl = prog ? renderTurnSteps(prog.steps, prog.active, b.turnId !== latestStepsTurnId, b.turnId, expanded.has("steps:" + b.turnId)) : null, body = el("div", { className: "chat-turn-body" }); let inserted = false;
     for (const m of items) { if (stepsEl && !inserted && m.role === "assistant") { body.append(stepsEl); inserted = true; } body.append(chatCard(m, m.status ? chatStatus[m.status] || m.status : "", dl, expanded.has(m.id))); }
     if (stepsEl && !inserted) body.append(stepsEl);
     return el("section", { className: "chat-turn" + (prog?.active ? " is-active" : ""), "data-turn": b.turnId }, [el("header", { className: "chat-turn-head" }, [

@@ -1,7 +1,7 @@
 import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context";
 import type { Message } from "@earendil-works/pi-ai";
 import type { MutableModels } from "@earendil-works/pi-ai/models";
-import { AgentDoc, createRegistry, defineExtension, defineTool, GenerationTask, Harness, hook, section, ToolTask, type Conversation, type EntryId, type HookApi, type Registry, type ToolExecutionApi } from "@earendil-works/pi-durable";
+import { AgentDoc, createRegistry, defineExtension, defineTool, GenerationTask, Harness, hook, LiveDoc, section, ToolTask, type Conversation, type EntryId, type HookApi, type Registry, type ToolExecutionApi } from "@earendil-works/pi-durable";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import { openDurableObjectSqliteStorage, type DurableObjectSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import { Type } from "typebox";
@@ -98,7 +98,7 @@ interface ThreadRuntimeHost {
   subagentCaller(input: InboundRow | undefined, selection: { spawn?: boolean; sandboxId?: string; mcpTools?: McpToolSelection }): Promise<SubagentCaller | undefined>;
   scheduleAccess(input: InboundRow | undefined): Promise<ScheduleAccess>; mcpAuthority(input: InboundRow | undefined): Promise<McpAuthority | undefined>;
   deliver(input: InboundRow, text: string, outputId: string, options?: { target?: Target; attachments?: AssetRef[] }): Promise<{ status: string; message_id?: string; reason?: string }>;
-  hasRunningSubagents(): Promise<boolean>;
+  hasPendingSubagentWork(): Promise<boolean>;
   syncSelfModel(): Promise<void>; scheduleProfileSelfHeal(ns: string): void; audit(kind: string, detail: object): Promise<unknown>; runtimeWake(wake: ReturnType<Harness["wake"]>): Promise<void>; closed(): void;
 }
 export async function applyToolProfile(runtime: Runtime, profile: ToolProfile, storage: DurableObjectStorage): Promise<void> { await storage.put("tool_profile", profile); runtime.profile = profile; }
@@ -195,7 +195,17 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
               const to: Target | undefined = target ? (target.startsWith("qq:group:") ? { kind: "group", groupId: target.slice(9) } : { kind: "private", userId: target.slice(11) }) : undefined;
               const receipt = await host.deliver(input, cleanOutgoing(text), String(api.taskId), { target: to, attachments });
               const shouldTerminate = Boolean(final && receipt.status === "sent" && (!isWeb(input) || !to));
-              if (shouldTerminate && !await host.hasRunningSubagents()) await clearThreadSteps(host.ctx.storage);
+              if (shouldTerminate) {
+                const [principal, live, pendingSubagent] = await Promise.all([
+                  host.policyPrincipal(input),
+                  api.snapshot(LiveDoc, api.conversationId, c),
+                  host.hasPendingSubagentWork(),
+                ]);
+                const hasSiblingStepOrSubagent = Boolean(live?.tools?.some(t => t.taskId !== api.taskId && (t.name === "update_steps" || t.name === "subagent")));
+                if (principal && canUseSteps(principal) && !hasSiblingStepOrSubagent && !pendingSubagent) {
+                  await clearThreadSteps(host.ctx.storage);
+                }
+              }
               return { output: [{ type: "text", text: JSON.stringify(receipt) }], ...(shouldTerminate ? { control: { terminate: true as const } } : {}) };
             },
           }),
@@ -254,7 +264,7 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
         registry.install(createCuaPairingExtension({ allowed: ownerMayManage, issue: () => issuePairingTicket(host.env), repository: new MediaRepository({ bucket: host.env.ASSETS, scope: ns }), audit: detail => host.audit("cua_pairing", detail) }));
       }
       registry.install(createWorkspaceAdminExtension({ allowed: ownerTaskAllowed, sandbox: () => host.env.SANDBOX.getByName(ns), registry: () => host.env.REGISTRY.getByName("main") }));
-      registry.install(createStepsExtension({ storage: host.ctx.storage, currentTurn: async (api, c) => { const i = await curInput(api, c), p = i ? await host.policyPrincipal(i) : undefined; return i ? { generation: await host.sessionGeneration(), allowed: !!p && canUseSteps(p) } : undefined; } }));
+      registry.install(createStepsExtension({ storage: host.ctx.storage, currentTurn: async (api, c) => { const i = await curInput(api, c), p = i ? await host.policyPrincipal(i) : undefined; return i ? { generation: await host.sessionGeneration(), allowed: !!p && canUseSteps(p), isWeb: isWeb(i) } : undefined; } }));
       registry.install(createMediaExtension({
         bridge: host.env.BRIDGE.getByName("napcat"), canWriteWorkspace: codingAllowed,
         storeFile: async (path, bytes, api, c) => { if (!await codingAllowed(api, c)) throw new Error("permission_denied"); const s = host.env.SANDBOX.getByName(ns); if (path.startsWith("r2://")) await s.writeObject(path, bytes); else await s.writeFile(path, bytes); },

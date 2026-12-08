@@ -163,7 +163,10 @@ export class ThreadDO extends DurableObject<Env> {
       ownerTurnKind: i => this.ownerTurnKind(i), codingPrincipal: i => this.policy.codingPrincipalForInput(i), policyPrincipal: i => this.policy.resolvePolicyPrincipal(i),
       subagentCaller: (i, sel) => this.subagentHost.subagentCaller(i, sel), scheduleAccess: i => this.scheduleAccess(i), mcpAuthority: i => this.policy.mcpAuthority(i),
       deliver: (i, t, o, opts) => this.deliveryHost.deliver(i, t, o, opts),
-      hasRunningSubagents: async () => Boolean(await this.database.get("SELECT 1 FROM subagents WHERE status='running' AND revoked=0 LIMIT 1")),
+      hasPendingSubagentWork: async () => Boolean(
+        await this.database.get("SELECT 1 FROM subagents WHERE status='running' AND revoked=0 LIMIT 1")
+        || await this.database.get("SELECT 1 FROM inbound WHERE kind='subagent' AND status='queued' AND revoked=0 LIMIT 1")
+      ),
       syncSelfModel: async () => { await this.loadSettings(true); }, scheduleProfileSelfHeal: ns => this.scheduleProfileSelfHeal(ns),
       audit: (k, d) => this.audit(k, d), runtimeWake: w => this.runtimeWake(w), closed: () => { this.runtime = undefined; this.runtimeStarted = false; },
     });
