@@ -28,7 +28,7 @@ const [result, css, htmlTemplate, landingJs, landingCss, landingTemplate, jouleP
 ]);
 
 const pageSize = /export const ADMIN_PAGE_SIZE = (\d+);/.exec(pagination)?.[1];
-if (!pageSize) throw new Error("ADMIN_PAGE_SIZE not found in src/shared/pagination.ts");
+if (!pageSize) throw new Error("ADMIN_PAGE_SIZE not found in src/shared/page-size.ts");
 
 const adminAssets = {};
 let adminEntryPath = "";

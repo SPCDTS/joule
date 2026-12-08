@@ -217,9 +217,13 @@ export const refreshUsage = () => { reqCursor = undefined; reqHistory = []; cs.u
 export const refreshUsageLive = () => { if (cs.view === "usage" && reqCursor === undefined) { cs.until = Date.now(); void loadUsage().catch(fail); } };
 
 function setErrorsOnlyPressed(pressed: boolean) {
-  const toggle = $("req-errors-only") as HTMLElement & { api?: { setPressed(v: boolean): void } };
-  if (toggle.api) toggle.api.setPressed(pressed);
-  else toggle.querySelector("button")?.setAttribute("aria-pressed", pressed ? "true" : "false");
+  const toggle = $("req-errors-only") as HTMLElement & { pressed?: boolean; api?: { setPressed(v: boolean): void } };
+  if (toggle.api) {
+    toggle.api.setPressed(pressed);
+  } else {
+    toggle.pressed = pressed;
+    toggle.querySelector("button")?.setAttribute("aria-pressed", pressed ? "true" : "false");
+  }
 }
 
 export function openUsage(criteria: { thread?: string; actor?: string; purpose?: string; range?: string; label?: string }) {

@@ -13,7 +13,7 @@ const DOM_GLOBALS = [
 
 let sdkScript;
 
-export function mountDom(html = "<!doctype html><html><body></body></html>", { token } = {}) {
+export function mountDom(html = "<!doctype html><html><body></body></html>", { token, sdk = true } = {}) {
   const { window } = parseHTML(html);
   for (const key of DOM_GLOBALS) {
     if (window[key] !== undefined) globalThis[key] = window[key];
@@ -56,9 +56,11 @@ export function mountDom(html = "<!doctype html><html><body></body></html>", { t
     globalThis.requestAnimationFrame = callback => setTimeout(callback, 0);
     globalThis.cancelAnimationFrame = clearTimeout;
     // 每个 linkedom 文档有自己的 customElements 注册表，同一份打包结果需要重新执行。
-    sdkScript ??= buildSync({ absWorkingDir: WORKERS_DIR, entryPoints: ["browser/ui-sdk.ts"], bundle: true,
-      format: "iife", platform: "browser", write: false }).outputFiles[0].text;
-    runInThisContext(sdkScript, { filename: "admin-ui-sdk.test.js" });
+    if (sdk) {
+      sdkScript ??= buildSync({ absWorkingDir: WORKERS_DIR, entryPoints: ["browser/ui-sdk.ts"], bundle: true,
+        format: "iife", platform: "browser", write: false }).outputFiles[0].text;
+      runInThisContext(sdkScript, { filename: "admin-ui-sdk.test.js" });
+    }
   }
   const storage = new Map(token ? [["joule-admin-token", token]] : []);
   globalThis.sessionStorage = {

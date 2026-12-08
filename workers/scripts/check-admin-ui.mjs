@@ -17,11 +17,14 @@ const files = {
   "/admin/test-agent.js": ["text/javascript; charset=utf-8", agentScript],
   [JOULE_PNG_PATH]: ["image/png", await readFile(join(workers, "public", JOULE_PNG_PATH.slice(1)))],
 };
+let holdSdk = false, releaseSdk = null;
 for (const p of ADMIN_ASSET_PATHS) files[p] = ["text/javascript; charset=utf-8", await readFile(join(workers, "public", p.slice(1)), "utf8")];
-const server = createServer((req, res) => {
+const server = createServer(async (req, res) => {
   const f = files[req.url];
   if (!f) { res.writeHead(404).end(); return; }
+  if (holdSdk && /\/ui-sdk-[^/]+\.js$/.test(req.url)) await new Promise(resolve => { releaseSdk = resolve; });
   res.setHeader("content-security-policy", "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self'");
+  res.setHeader("cache-control", "no-store");
   res.writeHead(200, { "content-type": f[0] }).end(f[1]);
 });
 
@@ -122,10 +125,44 @@ async function test({ call, evaluate, errors }) {
   await call("Page.addScriptToEvaluateOnNewDocument", { source: "(" + fixtures.toString() + ")(" + JSON.stringify(eventMessages()) + ")" });
   await viewport(1440, 960);
   const more = 'button[aria-label="更多操作"]';
+  holdSdk = true;
   await navigate("/admin/");
   assert.equal(await evaluate(() => typeof window.qaAgent), "undefined");
   await waitVisibility("#requests-list tr", true);
-  assert.equal(await evaluate(() => document.querySelectorAll("#requests-list tr").length), 2);
+  assert.equal(await evaluate(() => customElements.get("ui-toggle")), undefined);
+  await click("#req-errors-only button");
+  await settle();
+  assert.deepEqual(await evaluate(() => ({
+    pressedProp: document.getElementById("req-errors-only").pressed,
+    ariaPressed: document.querySelector("#req-errors-only button").getAttribute("aria-pressed"),
+    status: document.getElementById("req-status").value,
+    rows: document.querySelectorAll("#requests-list tr").length,
+  })), { pressedProp: true, ariaPressed: "true", status: "error", rows: 1 });
+  holdSdk = false;
+  releaseSdk?.();
+  releaseSdk = null;
+  await evaluate(() => customElements.whenDefined("ui-toggle"));
+  await settle();
+  assert.deepEqual(await evaluate(() => {
+    const toggle = document.getElementById("req-errors-only");
+    return {
+      isPressed: toggle.api?.isPressed?.(),
+      ariaPressed: toggle.querySelector("button")?.getAttribute("aria-pressed"),
+      status: document.getElementById("req-status").value,
+      rows: document.querySelectorAll("#requests-list tr").length,
+    };
+  }), { isPressed: true, ariaPressed: "true", status: "error", rows: 1 });
+  await click("#req-errors-only button");
+  await settle();
+  assert.deepEqual(await evaluate(() => {
+    const toggle = document.getElementById("req-errors-only");
+    return {
+      isPressed: toggle.api?.isPressed?.(),
+      ariaPressed: toggle.querySelector("button")?.getAttribute("aria-pressed"),
+      status: document.getElementById("req-status").value,
+      rows: document.querySelectorAll("#requests-list tr").length,
+    };
+  }), { isPressed: false, ariaPressed: "false", status: "", rows: 2 });
   await click("#requests-list button"); await waitVisibility("#request-detail[open]", true);
   await click("#detail-close"); await waitVisibility("#request-detail[open]", false);
   await point('[data-view="models"]'); await waitVisibility('[data-management="models"] [role="tab"][aria-selected="true"]', true);

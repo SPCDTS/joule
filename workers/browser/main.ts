@@ -199,7 +199,7 @@ Object.assign(runtimeHooks, {
   chooseChat: (key: string, locateTurn?: string | null) => { void ensureChat().then(([c]) => c.chooseChat(key, locateTurn)).catch(fail); },
   chooseSubagent: (thread: string, id: string, summary: string) => { void ensureChat().then(([c]) => c.chooseSubagent(thread, id, summary)).catch(fail); },
   openHistory: (thread: string) => { void ensureChat().then(([c]) => c.openHistory(thread)).catch(fail); },
-  resetThread: (thread: string, trigger?: HTMLButtonElement) => ensureChat().then(([c]) => c.resetThread(thread, trigger)),
+  resetThread: (thread: string, trigger?: HTMLButtonElement) => ensureChat().then(([c]) => c.resetThread(thread, trigger)).catch(fail),
 });
 
 // === 初始化与路由启动 ===

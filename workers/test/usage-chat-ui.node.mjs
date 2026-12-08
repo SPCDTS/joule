@@ -407,3 +407,35 @@ test("首屏启动不预拉 chat/model，切换仅看异常与快捷键 r 刷新
   await page.settle(15);
   assert.equal(paths.filter(p => p.startsWith("/admin/usage?")).length, beforeUsage + 1);
 });
+
+test("在 ui-sdk 尚未注册前切换仅看异常，会同时写入宿主 pressed 与 aria-pressed 并可正常关闭", async t => {
+  const page = mountDom(ADMIN_PAGE_HTML, { token: "synthetic-admin-toggle", sdk: false });
+  const el = id => page.document.getElementById(id);
+  const paths = [];
+  t.mock.method(globalThis, "fetch", async path => {
+    paths.push(String(path));
+    if (String(path).startsWith("/admin/usage?")) {
+      return Response.json({ summary: { inputTokens: 0, outputTokens: 0, requests: 0, failed: 0, running: 0, measured: 0, cacheRead: 0, cacheInputTokens: 0, cacheMeasured: 0, avgDuration: null }, series: [], models: [], choices: [], bucket: 3600000, retainedSince: null });
+    }
+    if (String(path).startsWith("/admin/requests?")) return Response.json({ requests: [] });
+    return Response.json({});
+  });
+  const mod = await bundleModule({ contents: 'export { initUsage } from "./browser/usage"; export { cs } from "./browser/state";' });
+  t.after(() => clearTimeout(mod.cs.timer));
+  assert.equal(globalThis.customElements.get("ui-toggle"), undefined);
+  mod.initUsage();
+
+  const toggle = el("req-errors-only");
+  const btnEl = toggle.querySelector("button");
+  await page.click(btnEl);
+  assert.equal(el("req-status").value, "error");
+  assert.equal(toggle.pressed, true);
+  assert.equal(btnEl.getAttribute("aria-pressed"), "true");
+  assert.equal(paths.filter(p => p.startsWith("/admin/usage?") && p.includes("status=error")).length, 1);
+
+  await page.click(btnEl);
+  assert.equal(el("req-status").value, "");
+  assert.equal(toggle.pressed, false);
+  assert.equal(btnEl.getAttribute("aria-pressed"), "false");
+  assert.equal(paths.filter(p => p.startsWith("/admin/usage?")).length, 2);
+});
