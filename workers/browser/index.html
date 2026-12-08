@@ -160,34 +160,20 @@
           <div id="mcp-link" class="link-box" hidden><input id="mcp-link-url" type="text" readonly aria-label="一次性登录链接"><button id="mcp-link-copy" class="btn" type="button">复制</button></div>
         </div>
       </section>
-      <section class="card" id="mcp-access-section"><div class="section-head"><h2 class="h2">MCP 会话授权与审批</h2></div>
-        <div class="stack">
-          <div class="row"><label for="mcp-access-thread">线程</label><select id="mcp-access-thread"><option value="owner">owner</option></select><label for="mcp-access-server">服务</label><select id="mcp-access-server"></select><button type="button" class="btn" id="mcp-access-threads">刷新线程</button><button type="button" class="btn" id="mcp-access-refresh">刷新</button></div>
-          <div class="approval-panel"><div class="row"><h3 class="sub-h3">调用审批</h3><label><input type="checkbox" id="mcp-approvals-pending" checked>只看待审批</label></div><div id="mcp-approvals-list" class="stack flat-stack"></div><div id="mcp-approval-result" class="source" hidden></div></div>
-          <div id="mcp-access-note" class="muted small"></div>
-          <div id="mcp-access-editor" class="stack flat-stack" hidden>
-            <div class="field"><label>允许的工具</label><div id="mcp-access-tools" class="row"></div></div>
-            <div class="pair"><div class="field grow"><label for="mcp-access-actors">允许成员 QQ</label><textarea id="mcp-access-actors" rows="2" class="mid-area"></textarea></div><div class="field grow"><label for="mcp-access-resources">允许资源前缀</label><textarea id="mcp-access-resources" rows="2" class="mid-area"></textarea></div></div>
-            <div class="row"><label for="mcp-access-tool-approval">非只读工具审批</label><select id="mcp-access-tool-approval"><option value="none">免重复确认</option><option value="required">每次审批</option></select></div>
-            <div id="mcp-access-environment-fields" hidden><div class="field"><label for="mcp-access-environments">允许的环境 ID</label><textarea id="mcp-access-environments" rows="2" class="mid-area"></textarea></div><label for="mcp-access-environment-approval">环境审批</label><select id="mcp-access-environment-approval"><option value="none">授权范围内直接执行</option><option value="required">每次审批</option></select></div>
-            <div class="row"><label for="mcp-access-expires">到期时间</label><input id="mcp-access-expires" type="datetime-local"><span id="mcp-access-revision" class="mono muted small">revision=none</span><button type="button" id="mcp-access-save" class="btn primary">保存授权</button><button type="button" id="mcp-access-revoke" class="btn danger">撤销授权</button></div>
-          </div>
-        </div>
-      </section>
     </ui-tabs-panel>
     <ui-tabs-panel value="models-cua" keep-mounted>
       <section class="card" id="cua-grants-section">
-        <div class="section-head"><h2 class="h2">Cua 设备与会话授权</h2><div class="grow"></div><div class="row"><button type="button" class="btn" id="cua-grant-reload">刷新设备与分配</button><button type="button" class="btn primary" id="cua-pair-add" disabled>+ 添加桌面设备</button><button type="button" class="btn" id="cua-android-add">+ 添加 Android 设备</button></div></div>
+        <div class="section-head"><h2 class="h2">Cua 设备管理</h2><div class="grow"></div><div class="row"><button type="button" class="btn" id="cua-grant-reload">刷新设备</button><button type="button" class="btn primary" id="cua-pair-add" disabled>+ 添加桌面设备</button><button type="button" class="btn" id="cua-android-add">+ 添加 Android 设备</button></div></div>
         <div class="stack">
           <div id="cua-android-panel" class="cua-setup-card stack" hidden></div>
           <form id="cua-setup-form" class="cua-setup-card stack" hidden><div class="row"><label for="cua-setup-token">VPS 桥令牌</label><input id="cua-setup-token" type="password" required minlength="32" maxlength="256" autocomplete="new-password"><button id="cua-setup-enable" type="submit" class="btn primary">启用 Cua</button></div></form>
           <div id="cua-relay-card" class="cua-relay-card">
             <div class="row"><span id="cua-relay-pill" class="pill neutral">正在检测 VPS Relay…</span><span id="cua-bridge-url" class="mono muted small" hidden></span><button type="button" class="btn compact" id="cua-bridge-copy" hidden>复制地址</button></div>
             <div id="cua-relay-tools" class="row" hidden></div>
-            <div class="cua-kpi-grid"><div class="cua-kpi"><span class="muted small">在线设备</span><strong id="cua-stat-online">0 / 0</strong></div><div class="cua-kpi"><span class="muted small">待接入</span><strong id="cua-stat-pending">0</strong></div><div class="cua-kpi"><span class="muted small">已生效授权</span><strong id="cua-stat-grants">0</strong></div><div class="cua-kpi"><span class="muted small">可分配会话</span><strong id="cua-stat-threads">0</strong></div></div>
+            <div class="cua-kpi-grid"><div class="cua-kpi"><span class="muted small">在线设备</span><strong id="cua-stat-online">0 / 0</strong></div><div class="cua-kpi"><span class="muted small">待接入</span><strong id="cua-stat-pending">0</strong></div></div>
             <p class="muted small cua-status-note" id="cua-grant-status" role="status"></p>
           </div>
-          <div id="cua-toolbar" class="cua-toolbar"><div id="cua-filter-tabs" class="row"></div><div class="grow"></div><input id="cua-search" type="search" class="search-sm" placeholder="搜索设备名称、Space ID 或会话…"></div>
+          <div id="cua-toolbar" class="cua-toolbar"><div id="cua-filter-tabs" class="row"></div><div class="grow"></div><input id="cua-search" type="search" class="search-sm" placeholder="搜索设备名称或 Space ID…"></div>
           <div id="cua-grant-devices" class="cua-device-grid"></div>
         </div>
       </section>
@@ -233,7 +219,7 @@
       <section class="card" id="skills-section"><div class="section-head"><h2 class="h2">技能目录</h2></div><div class="scroll"><table class="wide"><thead><tr><th>名称</th><th>描述</th><th>附件</th><th>状态</th><th></th></tr></thead><tbody id="skills"></tbody></table></div>
         <div class="stack"><details id="skill-editor" class="source form-disclosure"><summary>+ 新建 / 编辑 SKILL.md</summary><div class="stack flat-stack"><div class="field"><label for="skill-md">SKILL.md</label><textarea id="skill-md" class="mono" spellcheck="false"></textarea></div><div class="row"><button id="skill-save" class="btn primary" type="button">保存技能</button><button id="skill-new" class="btn" type="button">清空</button><span id="skill-meta" class="muted small"></span></div></div></details></div>
       </section>
-      <section class="card" id="skill-runtime-section"><div class="section-head"><h2 class="h2">Skill 登录态与会话授权</h2><div class="grow"></div><button type="button" id="skill-runtime-refresh" class="btn">刷新</button></div><div id="skill-runtime-list" class="stack"></div></section>
+      <section class="card" id="skill-runtime-section"><div class="section-head"><h2 class="h2">Skill 加密登录态</h2><div class="grow"></div><button type="button" id="skill-runtime-refresh" class="btn">刷新</button></div><div id="skill-runtime-list" class="stack"></div></section>
     </ui-tabs-panel>
     <ui-tabs-panel value="memory-persona" keep-mounted>
       <section class="card" id="persona-section"><div class="section-head"><h2 class="h2">全局人格设定</h2><div class="grow"></div><span id="access-persona-revision" class="muted small"></span></div>
@@ -276,16 +262,10 @@
       </section>
     </ui-tabs-panel>
   </ui-tabs>
-  <ui-tabs class="manage-page" data-management="access" activation="manual" default-value="access-grants-tab" hidden>
-    <div class="console-head manage-head"><div class="head-title"><h1>权限与运维</h1><p class="muted small">用户授权、额度、保留期、告警与健康诊断。</p></div>
-      <ui-tabs-list class="subtabs" aria-label="权限与运维"><ui-tabs-tab value="access-grants-tab"><button class="subtab" type="button">授权总览</button></ui-tabs-tab><ui-tabs-tab value="access-ops-tab"><button class="subtab" type="button">额度与保留期</button></ui-tabs-tab><ui-tabs-tab value="access-logs-tab"><button class="subtab" type="button">告警与发送账本</button></ui-tabs-tab><ui-tabs-tab value="access-diag-tab"><button class="subtab" type="button">诊断与健康</button></ui-tabs-tab></ui-tabs-list>
+  <ui-tabs class="manage-page" data-management="access" activation="manual" default-value="access-ops-tab" hidden>
+    <div class="console-head manage-head"><div class="head-title"><h1>运维与诊断</h1><p class="muted small">额度、保留期、告警与健康诊断。</p></div>
+      <ui-tabs-list class="subtabs" aria-label="运维与诊断"><ui-tabs-tab value="access-ops-tab"><button class="subtab" type="button">额度与保留期</button></ui-tabs-tab><ui-tabs-tab value="access-logs-tab"><button class="subtab" type="button">告警与发送账本</button></ui-tabs-tab><ui-tabs-tab value="access-diag-tab"><button class="subtab" type="button">诊断与健康</button></ui-tabs-tab></ui-tabs-list>
     </div>
-    <ui-tabs-panel value="access-grants-tab" keep-mounted>
-      <section class="card"><div class="section-head"><h2 class="h2">按账号查看显式授权</h2></div><form id="permission-query" class="row"><div class="field"><label for="permission-user">查询 QQ 号</label><input id="permission-user" type="text" inputmode="numeric" pattern="[1-9][0-9]{0,19}" required></div><div class="field"><label for="permission-group">所在群号</label><input id="permission-group" type="text" inputmode="numeric" pattern="[1-9][0-9]{0,19}"></div><button class="btn" type="submit">查看会话授权</button></form><div id="permission-result" class="stack" aria-live="polite"></div></section>
-      <section class="card" id="grants-section"><div class="section-head"><h2 class="h2">用户能力与适用会话</h2></div><div class="scroll"><table class="wide"><thead><tr><th>用户</th><th>能力</th><th>目标 / 来源</th><th>期限</th><th></th></tr></thead><tbody id="access-grants"></tbody></table></div>
-        <div class="stack"><details id="grant-editor" class="source form-disclosure"><summary>+ 新增 / 修改用户授权</summary><form id="access-grant-form" class="stack flat-stack"><div class="row"><div class="field"><label for="access-grant-user">用户 QQ 号</label><input id="access-grant-user" type="text" required></div><label><input id="access-grant-send" type="checkbox" checked> 主动发送</label><label><input id="access-grant-schedule" type="checkbox"> 定时任务</label><label><input id="access-grant-workspace" type="checkbox"> 私聊工作区</label><div class="field"><label for="access-grant-hours">有效小时数</label><input id="access-grant-hours" type="number" min="0.01" step="any"></div></div><div class="pair"><div class="field grow"><label for="access-grant-targets">发送目标</label><textarea id="access-grant-targets" class="mid-area"></textarea></div><div class="field grow"><label><input id="access-grant-restrict" type="checkbox"> 限制来源会话</label><textarea id="access-grant-scopes" class="mid-area" disabled></textarea></div></div><button class="btn primary" type="submit">保存该用户授权</button></form></details></div>
-      </section>
-    </ui-tabs-panel>
     <ui-tabs-panel value="access-ops-tab" keep-mounted>
       <section class="card" id="ops-section"><div class="section-head"><h2 class="h2">发送额度、告警与保留期</h2><span id="access-ops-revision" class="muted small"></span></div>
         <form id="access-ops-form" class="stack">

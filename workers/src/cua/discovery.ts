@@ -4,13 +4,15 @@ import type { ToolExecutionResult } from '@earendil-works/pi-durable';
 import { Type } from 'typebox';
 import { Check } from 'typebox/value';
 import type { Env } from '../env';
-import type { McpLimits } from '../mcp/config';
+import { connectionDigest, MCP_CONFIG, serverDigest, type McpLimits } from '../mcp/config';
 import type { McpAuthority } from '../mcp/policy';
 import { boundedJson, boundedMcpText, convertMcpResult, mcpFailure } from '../mcp/schema';
+import { McpConnection } from '../mcp/transport';
 import { imageMime } from '../media/model';
 import { MediaRepository } from '../media/repository';
+import { HttpError } from '../shared/http';
 import { androidCapability, type AndroidCapability } from './android';
-import { Card, CuaDeviceId, CuaScope, cuaCards, deviceAlias } from './contracts';
+import { Card, CuaDeviceId, cuaCards, deviceAlias, type CuaCard } from './contracts';
 
 export const cuaTools = ['list_spaces', 'list_tools', 'space_bash', 'space_job', 'space_write', 'call_tool'] as const;
 const CUA_DRIVER_READ_ONLY_TOOLS = new Set(['list_windows', 'list_apps', 'list_sessions', 'get_window_state', 'get_desktop_state', 'get_browser_state', 'get_screen_size', 'get_cursor_position', 'get_accessibility_tree', 'get_config', 'get_session', 'get_guide', 'get_agent_cursor_state', 'get_recording_state', 'clipboard_read', 'parse_visual_regions', 'verify_state', 'zoom', 'debug_window_info', 'health_report', 'check_for_update']);
@@ -23,7 +25,27 @@ export function cuaCallIsReadOnly(name: string, args: Record<string, unknown>) {
   if (name !== 'call_tool' || (typeof args.space === 'string' && args.space.startsWith('android:')) || typeof args.tool !== 'string') return false;
   return CUA_DRIVER_READ_ONLY_TOOLS.has(args.tool) || (args.tool === 'check_permissions' && isPlainRecord(args.arguments) && args.arguments.prompt === false);
 }
-export const cuaSubject = (a: McpAuthority) => !(a.kind === 'agent' || a.kind === 'event' || (a.kind === 'subagent' && !a.subagentId)) && (a.scope === 'owner' ? a.owner : Check(CuaScope, a.scope));
+export const cuaSubject = (a: McpAuthority) => !(a.kind === 'agent' || a.kind === 'event' || (a.kind === 'subagent' && !a.subagentId)) && a.scope === 'owner' && a.owner;
+export async function cuaDirectory(env: Env) {
+  const registry = env.REGISTRY.getByName('main'), config = await registry.mcpConfig();
+  const server = config.servers.find(row => row.id === 'cua' && row.transport.kind === 'reverse-websocket');
+  const view = { configured: !!server, enabled: !!(config.enabled && server?.enabled), online: false, available: false,
+    revision: server?.access.revision, tools: server?.tools.allow ?? [], devices: [] as CuaCard[], error: undefined as 'directory_unavailable' | undefined };
+  if (!server) return view;
+  const signal = AbortSignal.timeout(MCP_CONFIG.limits.callMs);
+  let connection: McpConnection | undefined;
+  try {
+    view.online = await env.BRIDGE.getByName('mcp-reverse:' + connectionDigest(server)).reverseOnline();
+    if (!view.enabled || !view.online || !server.tools.allow.includes('list_spaces')) return view;
+    connection = await McpConnection.open(server, env, config.limits, signal, () => {});
+    const devices = cuaCards(await connection.callTool('list_spaces', {}, { scope: 'owner' }, signal)).filter(row => !row.id.startsWith('android:'));
+    if (!await registry.mcpServerCurrent('cua', serverDigest(server))) throw new HttpError(409, 'conflict');
+    return { ...view, available: true, devices };
+  } catch (error) {
+    if (error instanceof HttpError) throw error;
+    return { ...view, error: 'directory_unavailable' as const };
+  } finally { await connection?.close(); }
+}
 export const CuaSnapshot = Type.Object({
   revision: Type.String(), spaces: Type.Array(Type.String({ minLength: 1, maxLength: 256 }), { maxItems: 1024 }), native: Type.Optional(Type.Literal(1)),
   caps: Type.Optional(Type.Record(CuaDeviceId, Type.Record(Type.String({ pattern: '^(screen|interaction|sensitive)$' }), Type.String({ pattern: '^[a-f0-9]{32}$' })), { maxProperties: 64 })),

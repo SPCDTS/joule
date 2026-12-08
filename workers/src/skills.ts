@@ -1,5 +1,18 @@
-import { Type } from "typebox";
+import { Type, type Static } from "typebox";
 import { defineTool } from "@earendil-works/pi-durable";
+
+export const SKILL_MAX_OUTPUT_FILES = 5;
+export const SKILL_MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
+export const SKILL_STATE_FILE_MAX_BYTES = 10 * 1024 * 1024;
+export const SKILL_STATE_MAX_BYTES = 50 * 1024 * 1024;
+export const SkillNameSchema = Type.String({ pattern: "^[a-z0-9][a-z0-9-]{0,63}$" });
+export const hasNpmLockFiles = (files: Record<string, string>): boolean =>
+  Object.hasOwn(files, "package.json") && Object.hasOwn(files, "package-lock.json");
+export const SkillRuntimeSnapshotSchema = Type.Object({
+  scope: Type.String({ minLength: 1, maxLength: 64 }),
+  grants: Type.Array(Type.Object({ skill: SkillNameSchema, revision: Type.String({ minLength: 1, maxLength: 64 }) }, { additionalProperties: false })),
+}, { additionalProperties: false });
+export type SkillRuntimeSnapshot = Static<typeof SkillRuntimeSnapshotSchema>;
 
 export const SKILLS_SCHEMA = `CREATE TABLE IF NOT EXISTS skills (name TEXT PRIMARY KEY, description TEXT NOT NULL, body TEXT NOT NULL, files_json TEXT NOT NULL, updated_at INTEGER NOT NULL, enabled INTEGER NOT NULL DEFAULT 1)`;
 export type SkillInput = { name: string; description: string; body: string; files?: Record<string, string> };

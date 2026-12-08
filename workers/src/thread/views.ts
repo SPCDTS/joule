@@ -5,7 +5,7 @@ import type { SqliteDatabase, SqliteValue } from "@earendil-works/chord/sqlite";
 import { ROOT_CONVERSATION_ID, type Cursor, type EntryRecord } from "@earendil-works/pi-durable";
 import { assertNoCredentials, SESSION_PATTERN } from "../communication/service";
 import type { AssetRef } from "../media/repository";
-import { reviewableScopeRow, type McpApproval } from "../mcp/policy";
+import type { McpApproval } from "../mcp/policy";
 import { stripTurnContext } from "../prompt";
 import type { EventQuery } from "../requests/types";
 import { sha256Hex } from "../shared/hash";
@@ -193,7 +193,7 @@ export async function queryMcpHealth(db: SqliteDatabase, windowMs = 86_400_000) 
   }]));
 }
 export async function queryMcpApprovals(db: SqliteDatabase, scope: string): Promise<McpApproval[]> {
-  return (await db.all<McpApproval>("SELECT * FROM mcp_approvals WHERE scope=? ORDER BY created_at DESC LIMIT 100", scope)).filter(reviewableScopeRow).map(r => r.expires_at <= Date.now() && ["pending", "approved"].includes(r.status) ? { ...r, status: "expired" } : r);
+  return (await db.all<McpApproval>("SELECT * FROM mcp_approvals WHERE scope=? ORDER BY created_at DESC LIMIT 100", scope)).map(r => r.expires_at <= Date.now() && ["pending", "approved"].includes(r.status) ? { ...r, status: "expired" } : r);
 }
 export async function modelHistory(db: SqliteDatabase, cursor?: string, format: "history" | "chat" = "history") {
   const c = readHistoryCursor(cursor), after = c?.after;

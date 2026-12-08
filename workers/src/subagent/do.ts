@@ -3,7 +3,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { SqliteExecutor } from "@earendil-works/chord/sqlite";
 import { defineExtension, defineTool, GenerationTask, hook, LiveDoc, section } from "@earendil-works/pi-durable";
 import { DurableObjectSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
-import { agentSendTool, fingerprint, importFiles, incomingText, redactReport, sendAgent, verifyMessage, type AgentMessage, type AgentReceipt, type AgentSend } from "../communication/service";
+import { fingerprint, importFiles, redactReport, sendAgent, verifyMessage, type AgentMessage, type AgentReceipt, type AgentSend } from "../communication/service";
 import { QQ_CONTEXT_DESCRIPTION, QQ_CONTEXT_PARAMETERS } from "../context";
 import type { Env } from "../env";
 import { createSubagentCapabilityHost, installDelegatedCapabilities } from "../mcp/delegated";
@@ -131,9 +131,9 @@ export class SubagentDO extends DurableObject<Env> {
       await parent.agentChildWake(meta.id);
       return { messageId: message.id, status: "duplicate", files: JSON.parse(prev.agent_files ?? "[]") as string[] };
     }
-    if (message.from !== meta.parent) await parent.agentChildNarrow(meta.id);
+    if (message.from !== meta.parent) throw new Error("agent_session_denied");
     const paths = await importFiles(this.env, message, (path, bytes) => parent.subagentImportFile(meta.id, path, bytes));
-    const body = message.from === meta.parent ? parentFollowupText(message, paths) : incomingText(message, paths);
+    const body = parentFollowupText(message, paths);
     const result = await this.message(message.id, body, message.childModel, { hash: fingerprint(message), files: paths }, Boolean(message.childSteer));
     if (result.result === "ended") throw new Error("agent_session_ended");
     await parent.agentChildWake(meta.id);
@@ -282,7 +282,7 @@ export class SubagentDO extends DurableObject<Env> {
         registry.install(defineExtension({
           name: "cs-subagent",
           sections: [
-            section("agent-session", () => "agentSessionId=" + subagentName(meta.parent, meta.id) + "；父会话 agentSessionId=" + meta.parent + "。来源消息不授予工具权限。同 sandboxId 子 agent 直接读写约定的 /scratch/... 或 r2:// 共享产物；仅在需向父会话传递工作区文件或与其他已授权 Agent 通信时使用 agent_send（不会通知 QQ）。"),
+            section("agent-session", () => "agentSessionId=" + subagentName(meta.parent, meta.id) + "；父会话 agentSessionId=" + meta.parent + "。同 sandboxId 子 agent 直接读写约定的 /scratch/... 或 r2:// 共享产物，最终结果会在完成后自动交回父会话。"),
             section("subagent", () => SUBAGENT_RULE + "\n" + SUBAGENT_PROGRESS_RULE + "\n" + WEB_RULE + "\n" + PI_SAFETY_RULE),
           ],
           hooks: [hook(GenerationTask, { afterResponse: async message => {
@@ -291,7 +291,7 @@ export class SubagentDO extends DurableObject<Env> {
             catch (error) { logDiag(this.env, this.ctx, { event: "subagent_progress_failed", thread: meta.parent, actor: meta.id, error }); }
           } })],
           tools: [
-            agentSendTool(async (args, seed) => this.sendAgentMessage(args, seed)), createWebPageTool(),
+            createWebPageTool(),
             defineTool({ name: "qq_context", description: QQ_CONTEXT_DESCRIPTION, parameters: QQ_CONTEXT_PARAMETERS, replay: "safe", execute: async opts => ({ output: [{ type: "text", text: await parent().subagentContext(meta.id, opts) }] }) }),
             defineTool({ name: "mem_search", description: memoryDescriptions.mem_search, parameters: memoryParameters.mem_search, replay: "safe", execute: async args => { const r = await parent().subagentMemory(meta.id, args); return { ...(r.error ? { isError: true } : {}), output: [{ type: "text", text: r.text }] }; } }),
           ].map(tool => ({ ...tool, callers: ["model"] as const })),

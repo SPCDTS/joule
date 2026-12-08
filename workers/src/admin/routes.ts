@@ -1,7 +1,6 @@
 import { Type } from "typebox";
 import { Check } from "typebox/value";
 import { authenticated, authenticatedAdmin, formatAdminSessionCookie, issueAdminSession, sameOriginAdminRequest, secretsEqual, verifyAdminSessionCookie, verifyAdminSessionPageHint } from "../auth";
-import { PERMISSION_ROUTES } from "../auth/routes";
 import type { Env } from "../env";
 import type { ConnectResult } from "../github/app";
 import { MAX_CONFIG_BYTES, readBounded, WebhookError } from "../github/model";
@@ -202,7 +201,6 @@ const wsRoute = (method: AdminRoute["method"], suffix: string, fn: (api: ReturnT
 const ADMIN_ROUTES: AdminRoute[] = [
   { method: "GET", path: "/admin/health", handle: async ({ env }) => json(await healthReport(env)) },
   ...CUA_MAIL_ROUTES,
-  ...PERMISSION_ROUTES,
   { method: "POST", path: "/admin/outlook/start", handle: ({ env }) => outlookLogin(() => env.EVENTS.getByName("main").startOutlook()) },
   { method: "POST", path: "/admin/outlook/complete", handle: async ({ env, request }) => { const { state, code } = await body(request, LoginCallback, 12000); return outlookLogin(() => env.EVENTS.getByName("main").completeOutlook(state, code)); } },
   { method: "GET", path: "/admin/persona", handle: async ({ env }) => json(await env.REGISTRY.getByName("main").persona()) },
@@ -335,18 +333,17 @@ const ADMIN_ROUTES: AdminRoute[] = [
     const bridge = env.BRIDGE.getByName("napcat"), owner = threadView(env, "owner"), registry = env.REGISTRY.getByName("main");
     const unavailable = () => ({ error: "unavailable" as const });
     const bridgeFallback = { connected: false, selfId: null as string | null, ignored: 0, threads: [] as string[], sendRules: [] as { scope: string; until: number }[] };
-    const [status, list, model, accounts, counts, schedule, events, workspaceScopes] = await Promise.all([
+    const [status, list, model, accounts, counts, schedule, events] = await Promise.all([
       overviewCall(bridge.status(), bridgeFallback), overviewCall(bridge.threadList(), [] as { key: string; seenAt: number; name?: string }[]),
       overviewCall(registry.modelStatus().catch(() => ({ unavailable: "status_unavailable" })), { unavailable: "status_unavailable" }),
       overviewCall(registry.status().catch(() => []), []), overviewCall(owner.mcpToolCounts(), null),
       overviewCall(env.SCHEDULE.getByName("main").status(), unavailable()), overviewCall(env.EVENTS.getByName("main").health(), unavailable()),
-      overviewCall(registry.privateWorkspaceScopes(), [] as string[]),
     ]);
-    const privateWorkspaces = new Set(workspaceScopes), { threads: _keys, sendRules, ...connection } = status;
+    const { threads: _keys, sendRules, ...connection } = status;
     const keys = list.some(t => t.key === "owner") ? list : [{ key: "owner", seenAt: 0, name: undefined }, ...list];
     const threads = await Promise.all(keys.map(async ({ key, name, seenAt }) => {
       const stats = await overviewCall(threadView(env, key).stats().catch(unavailable), unavailable());
-      const sandbox = key === "owner" || key.startsWith("group:") || privateWorkspaces.has(key) ? await overviewCall(env.SANDBOX.getByName(key).status(), "unavailable" as const) : undefined;
+      const sandbox = key === "owner" ? await overviewCall(env.SANDBOX.getByName(key).status(), "unavailable" as const) : undefined;
       return { key, ...(name ? { name } : {}), kind: key === "owner" ? "owner" : key.startsWith("group:") ? "group" : "private", seenAt, stats, ...(sandbox ? { sandbox } : {}) };
     }));
     return json({ commit: env.JOULE_COMMIT, bridge: connection, model, sendRules, threads, schedule, events,
@@ -452,6 +449,16 @@ const ADMIN_ROUTES: AdminRoute[] = [
   { method: "POST", path: new RegExp(`^/admin/mcp/(?<server>${SERVER})/refresh$`), handle: async ({ env, ctx, params }) => {
     try { return json({ results: await env.THREAD.getByName("owner").refreshMcp() }); }
     catch (error) { const info = classifyError(error); logDiag(env, ctx, { event: "mcp_refresh_failed", thread: "owner", error, detail: { server: params.server! } }); throw new HttpError(503, "unavailable", info.code ? { reason: info.code } : undefined); }
+  } },
+  { method: "GET", path: "/admin/mcp/approvals", handle: async ({ env, url }) => {
+    const scope = url.searchParams.get("scope") ?? "owner";
+    if (!new RegExp(`^(${THREAD_KEY})$`).test(scope)) throw new HttpError(400, "invalid_query");
+    return json({ approvals: await threadView(env, scope).mcpApprovals(scope) });
+  } },
+  { method: "POST", path: /^\/admin\/mcp\/approvals\/(?<id>[a-f0-9]{64})\/(?<decision>approve|reject)$/, handle: async ({ env, url, params }) => {
+    const scope = url.searchParams.get("scope") ?? "owner";
+    if (!new RegExp(`^(${THREAD_KEY})$`).test(scope)) throw new HttpError(400, "invalid_query");
+    return json(await env.THREAD.getByName(scope).mcpReviewApproval(scope, params.id!, params.decision === "approve" ? "approve" : "reject"));
   } },
   { method: "POST", path: "/admin/send-rules/release", handle: async ({ env, request }) => json(await env.BRIDGE.getByName("napcat").releaseSendRule((await body(request, Type.Object({ scope: Type.String({ pattern: `^(global|group:${QQ_ID}|private:${QQ_ID})$` }) }, strict))).scope)) },
 ];

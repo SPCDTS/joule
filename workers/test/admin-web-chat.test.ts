@@ -3,7 +3,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall, type FauxResponseFactory } from "@earendil-works/pi-ai/providers/faux";
 import { AlertStore } from "../src/alerts";
 import { ADMIN_CSRF_HEADER, ADMIN_SESSION_MAX_AGE_S, issueAdminSession } from "../src/auth";
-import { PERMISSION_ROUTES } from "../src/auth/routes";
 import { ADMIN_ASSET_PATHS, ADMIN_ENTRY_PATH, ADMIN_PRELOAD_PATHS, JOULE_PNG_PATH, LANDING_JS_PATH } from "../src/admin/app.generated";
 import { threadView } from "../src/admin/read-views";
 import { BridgeDO } from "../src/bridge";
@@ -111,7 +110,6 @@ describe("admin routes, session, settings, alerts and web chat", () => {
     expect((await threadView(env, "group:200000001").stats()).memory.extractQueue).toBe(1);
 
     // Persona, OpsSettings, Alerts & Deliveries pagination + ack/resolve + recovery notice
-    expect(PERMISSION_ROUTES.every(r => !r.public)).toBe(true);
     const p0 = await adminJson<{ text: string; revision: string }>("GET", "/admin/persona");
     expect(await adminJson("PUT", "/admin/persona", { text: "中文人格", expected: p0.revision })).toMatchObject({ ok: true });
     expect((await admin("PUT", "/admin/persona", { text: "中".repeat(22000), expected: p0.revision })).status).toBe(400);

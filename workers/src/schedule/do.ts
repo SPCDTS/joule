@@ -30,12 +30,11 @@ export class ScheduleDO extends DurableObject<Env> {
     return (await this.list(conversation)).filter(s => this.isManager(actor) || s.created_by === actor);
   }
   private isManager(actor: string) { return actor === "admin" || actor === "admin:web" || actor.startsWith("qq:") && ownerIds(this.env).includes(actor.slice(3)); }
-  private async requireManagement(conversation: ScheduleConversation, actor: string, createdBy?: string): Promise<void> {
-    if (this.isManager(actor)) return;
-    if (conversation === "owner" || createdBy !== undefined && createdBy !== actor || !await this.env.REGISTRY.getByName("main").canAccess({ user: actor, cap: "schedule", scope: conversation })) throw new Error("只能管理有有效授权、由自己创建的本会话定时任务");
+  private async requireManagement(conversation: ScheduleConversation, actor: string, _createdBy?: string): Promise<void> {
+    if (!this.isManager(actor) || conversation !== "owner") throw new Error("定时任务仅限主人管理");
   }
   private async creatorAllowed(row: ScheduleRow): Promise<boolean> {
-    return this.isManager(row.created_by) || (row.conversation !== "owner" && await this.env.REGISTRY.getByName("main").canAccess({ user: row.created_by, cap: "schedule", scope: row.conversation }));
+    return this.isManager(row.created_by) && row.conversation === "owner";
   }
   private resolveAlerts(id: string) {
     const reg = this.env.REGISTRY.getByName("main");

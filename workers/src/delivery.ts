@@ -2,9 +2,8 @@ import { Type, type Static } from "typebox";
 import { Check } from "typebox/value";
 import type { DurableObjectSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import type { AdminCursor } from "./shared/pagination";
-import { digest } from "./auth/grants";
+import { digest } from "./mcp/config";
 import { canDeliverCrossScope, type PolicyPrincipal } from "./auth/policy";
-import { assertNoCredentials } from "./communication/service";
 import { markMessageRecalled, recordMessage } from "./context";
 import type { Env } from "./env";
 import type { AssetRef } from "./media/repository";
@@ -115,7 +114,6 @@ export class ThreadDeliveryHost {
   constructor(private readonly deps: ThreadDeliveryDeps) {}
   targetThread(target: Target) { return target.kind === "private" && ownerIds(this.deps.env).includes(target.userId) ? "owner" : scopeOf(target); }
   async deliver(input: InboundRow, text: string, outputId: string, options: { target?: Target; attachments?: AssetRef[] } = {}): Promise<{ status: string; message_id?: string; reason?: string }> {
-    if (input.kind === "agent") assertNoCredentials(text);
     if (input.revoked || input.session_generation !== await this.deps.sessionGeneration()) return { status: "rejected", reason: "session_generation_revoked" };
     if (isWeb(input)) {
       if (!options.target) {
@@ -127,11 +125,8 @@ export class ThreadDeliveryHost {
     }
     const thread = await this.deps.namespace(), target = options.target ?? targetOf(input), id = thread + ":" + input.session_generation + ":" + outputId, source = { thread, inputId: input.message_id, generation: input.session_generation, scope: scopeOf(targetOf(input)) };
     if (!/^(group|private):[1-9][0-9]{0,19}$/.test(source.scope) || !await this.validateDeliverySource(source, target)) return { status: "rejected", reason: "send_denied" };
-    const agentTurn = input.kind === "agent" && (await this.deps.resolvePolicyPrincipal(input))?.domain === "external_untrusted";
-    const withinBudget = agentTurn ? ` WHERE (SELECT COUNT(*) FROM outgoing_intents WHERE input_id IN (SELECT message_id FROM inbound WHERE message_id=? OR (kind='agent' AND turn_id=? AND session_generation=?))) < 2` : "";
-    await this.deps.database.run("INSERT OR IGNORE INTO outgoing_intents(id,input_id,target_json,text,assets_json,state,created_at) SELECT ?,?,?,?,?,'queued',?" + withinBudget, id, input.message_id, JSON.stringify(target), text, JSON.stringify(options.attachments ?? []), Date.now(), ...(agentTurn ? [input.message_id, input.turn_id, input.session_generation] : []));
+    await this.deps.database.run("INSERT OR IGNORE INTO outgoing_intents(id,input_id,target_json,text,assets_json,state,created_at) VALUES (?,?,?,?,?,'queued',?)", id, input.message_id, JSON.stringify(target), text, JSON.stringify(options.attachments ?? []), Date.now());
     const op = await this.deps.database.get<{ created_at: number }>("SELECT created_at FROM outgoing_intents WHERE id=?", id);
-    if (!op && agentTurn) return { status: "rejected", reason: "agent_turn_send_limit" };
     if (!op) throw new Error("delivery_missing");
     const bridge = this.deps.env.BRIDGE.getByName("napcat"); let receipt: Delivery | undefined;
     try { receipt = await bridge.deliver({ id, operationAt: op.created_at, runId: thread + ":" + (input.turn_id ?? input.message_id), target, text, source, attachments: options.attachments, ...(target.kind === "group" && !isWeb(input) && input.kind === "message" && scopeOf(target) === source.scope ? { atUserId: input.user_id } : {}) }); }
@@ -145,8 +140,9 @@ export class ThreadDeliveryHost {
     if (!input || input.revoked || input.session_generation !== source.generation || source.scope !== scopeOf(targetOf(input))) return false;
     if (isWeb(input)) { const p = await this.deps.resolvePolicyPrincipal(input); return !!p?.admin && canDeliverCrossScope(p) && (p.owner || scopeOf(target) === source.scope); }
     if (input.user_id === input.self_id) return false;
-    if (input.kind === "agent") return scopeOf(target) === source.scope && !!input.self_id;
-    return scopeOf(target) === source.scope || (input.kind === "message" && this.deps.env.REGISTRY.getByName("main").canAccess({ user: "qq:" + input.user_id, cap: "send", scope: source.scope, target: "qq:" + scopeOf(target) }));
+    if (scopeOf(target) === source.scope) return true;
+    const p = await this.deps.resolvePolicyPrincipal(input);
+    return !!p && canDeliverCrossScope(p);
   }
   async projectDelivery(receipt: Delivery): Promise<void> {
     const currentNs = await this.deps.namespace(); let crossTarget: { ns: string; message: InboundInput } | undefined; let sentInserted = false;

@@ -27,8 +27,7 @@ test("memory-ops 视图覆盖记忆乱序保护、画像冲突、Skill 运行时
     if (url.startsWith("/admin/memory/1") && method === "DELETE") return Response.json({ status: "forgotten" });
     if (url === "/admin/skill-runtime") {
       return Response.json({
-        skills: [{ skill: "shop", description: "购物助手", enabled: true, grants: [{ group: "group:200", revision: "r1", updatedAt: 100 }], state: { fileCount: 1, totalBytes: 120 } }],
-        groups: [{ key: "group:200", name: "测试群" }],
+        skills: [{ skill: "shop", description: "购物助手", enabled: true, state: { fileCount: 1, totalBytes: 120 } }],
       });
     }
     if (url === "/admin/skill-runtime/shop/state/clear") return Response.json({ skill: "shop", cleared: true });
@@ -154,14 +153,10 @@ test("memory-ops 视图覆盖记忆乱序保护、画像冲突、Skill 运行时
   }
 });
 
-test("access 视图覆盖授权、权限诊断、诊断日志筛选与工作区管理", async () => {
-  const { document, click, settle } = mountDom(ADMIN_PAGE_HTML, { token: "synthetic-admin-test" });
-  const calls = [];
+test("access 视图覆盖诊断日志筛选与工作区管理", async () => {
+  const { document, settle } = mountDom(ADMIN_PAGE_HTML, { token: "synthetic-admin-test" });
   globalThis.fetch = async (path, opts) => {
     const method = opts?.method ?? "GET", url = String(path);
-    calls.push({ method, url });
-    if (url === "/admin/grants") return Response.json({ grants: [{ user: "qq:10000003", caps: ["workspace"], targets: [], scopes: ["private:10000003"], expires_at: null, expired: false }] });
-    if (url.startsWith("/admin/permissions?")) return Response.json({ user: "qq:10000003", scope: "group:200", isOwner: false, caps: ["send"], targets: ["qq:private:10000003"], devices: [{ id: "android:phone-1", caps: ["screen"] }], skills: ["shop"], mcp: [{ server: "notion", status: "granted", tools: ["notion-search"] }] });
     if (url.startsWith("/admin/logs?")) return Response.json({ logs: [{ seq: 1, at: Date.now(), level: "error", subsystem: "events", event: "gmail_poll_failed", code: "upstream_503", fingerprint: "deadbeef", thread: "owner", actor: "thread" }] });
     if (url === "/admin/threads/owner/workspace") return Response.json({ container: "running", scratch: { hasBackup: true, sizeBytes: 512 }, objects: { files: [{ key: "reports/a.txt", bytes: 12 }], totalBytes: 12 } });
     throw new Error("unexpected " + method + " " + url);
@@ -169,19 +164,10 @@ test("access 视图覆盖授权、权限诊断、诊断日志筛选与工作区�
 
   const access = await bundleModule("browser/access.ts");
   access.initAccess();
-  await access.loadAccessGrants();
   await access.loadDiagLogs(true);
   await access.loadWorkspace();
   await settle();
 
-  assert.match(document.getElementById("access-grants").textContent, /qq:10000003/);
   assert.match(document.getElementById("diag-logs").textContent, /gmail_poll_failed/);
   assert.match(document.getElementById("workspace-files").textContent, /r2:\/\/reports\/a\.txt/);
-
-  document.getElementById("permission-user").value = "10000003";
-  document.getElementById("permission-group").value = "200";
-  document.getElementById("permission-query").dispatchEvent(new window.Event("submit", { cancelable: true }));
-  await settle();
-  assert.match(document.getElementById("permission-result").textContent, /android:phone-1/);
-  assert.ok(calls.some(c => c.url.startsWith("/admin/permissions?")));
 });

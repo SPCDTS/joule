@@ -5,15 +5,14 @@ import { Type } from "typebox";
 import type { Env } from "../env";
 import { relativeSandboxPath, sandboxPath } from "../sandbox/client";
 import { temporaryFileRef } from "../sandbox/object-files";
-import { SKILL_STATE_FILE_MAX_BYTES, SkillGroupSchema, SkillNameSchema, type SkillRuntimeSnapshot } from "./grants";
+import { SKILL_STATE_FILE_MAX_BYTES, SkillNameSchema, type SkillRuntimeSnapshot } from "../skills";
 
-type SkillRuntimeCaller = { scope: string; origin: "qq" | "web"; manageGrants?: boolean };
+type SkillRuntimeCaller = { scope: string; origin: "qq" | "web" };
 type SkillRuntimeRegistry = Pick<ReturnType<Env["REGISTRY"]["getByName"]>, "skillRuntimeList" | "skillRuntimeResolve">;
 type SkillRuntimeSandbox = Pick<ReturnType<Env["SANDBOX"]["getByName"]>, "skillBash" | "skillStateList" | "skillStateImport" | "skillStateClear" | "readObject" | "readBlob" | "writeObject">;
 type SkillRuntimeHost = {
   namespace: string; caller(api: ToolExecutionApi, context: Context): Promise<SkillRuntimeCaller | undefined>;
-  registry: SkillRuntimeRegistry; setGrant(skill: string, scope: string, enabled: boolean): Promise<unknown>;
-  sandbox(name: string): SkillRuntimeSandbox; audit(op: string, detail: object): Promise<unknown>;
+  registry: SkillRuntimeRegistry; sandbox(name: string): SkillRuntimeSandbox; audit(op: string, detail: object): Promise<unknown>;
 };
 
 const strict = { additionalProperties: false } as const, resultSchema = Type.Record(Type.String(), Type.Unknown());
@@ -53,13 +52,15 @@ export async function executeResolvedSkillBash(deps: {
 }
 
 export function skillRuntimeExtension(host: SkillRuntimeHost) {
-  async function run(api: ToolExecutionApi, context: Context, op: string, skill: string, work: (c: SkillRuntimeCaller) => Promise<unknown>, extraAudit?: object): Promise<ToolExecutionResult> {
+  if (host.namespace !== "owner") {
+    return defineExtension({ name: "cs.skill-runtime", tools: [] });
+  }
+  async function run(api: ToolExecutionApi, context: Context, op: string, skill: string, work: (c: SkillRuntimeCaller) => Promise<unknown>): Promise<ToolExecutionResult> {
     const started = Date.now();
     let outcome = "error", scope = host.namespace, code: number | null | undefined;
     try {
       const caller = await host.caller(api, context);
-      if (!caller || caller.scope !== host.namespace || (op !== "list" && op !== "bash" && caller.scope !== "owner")) throw new Error("skill_denied");
-      if (op === "grant" && !caller.manageGrants) throw new Error("skill_denied");
+      if (!caller || caller.scope !== "owner") throw new Error("skill_denied");
       scope = caller.scope;
       const value = await work(caller);
       if (value && typeof value === "object" && "code" in value && (typeof value.code === "number" || value.code === null)) code = value.code;
@@ -70,7 +71,7 @@ export function skillRuntimeExtension(host: SkillRuntimeHost) {
       return { isError: true, output: [{ type: "text", text: outcome }] };
     } finally {
       if (op !== "list" && op !== "state_list") {
-        await host.audit(op, { skill, scope, result: outcome, ...(code !== undefined ? { code } : {}), ...extraAudit, ms: Date.now() - started }).catch(() => console.warn("skill_runtime_audit_failed"));
+        await host.audit(op, { skill, scope, result: outcome, ...(code !== undefined ? { code } : {}), ms: Date.now() - started }).catch(() => console.warn("skill_runtime_audit_failed"));
       }
     }
   }
@@ -78,34 +79,28 @@ export function skillRuntimeExtension(host: SkillRuntimeHost) {
     const after = await host.caller(api, context);
     if (!after || after.scope !== expected) throw new Error("skill_denied");
   };
-  const ownerTools = host.namespace === "owner" ? [
-    defineTool({ name: "skill_state_import", description: "Owner interactive turns only. Import a login state file from owner sandbox (/scratch/...) or private R2 (r2://...) directly into a skill's encrypted state directory without passing file contents through model context.", replay: "unsafe", structuredOutputSchema: resultSchema,
-      parameters: Type.Object({ skill: SkillNameSchema, fromPath: Type.String({ minLength: 1, maxLength: 1024 }), toPath: Type.String({ minLength: 1, maxLength: 1024 }) }, strict),
-      execute: ({ skill, fromPath, toPath }, api, context) => run(api, context, "state_import", skill, async caller => {
-        await host.registry.skillRuntimeResolve("owner", skill);
-        const ownerSb = host.sandbox("owner"), bytes = fromPath.startsWith("r2://") ? await ownerSb.readObject(fromPath) : (await ownerSb.readBlob(sandboxPath(fromPath), SKILL_STATE_FILE_MAX_BYTES)).bytes;
-        if (bytes.byteLength > SKILL_STATE_FILE_MAX_BYTES) throw new Error("too_large");
-        await requireCallerScope(api, context, caller.scope);
-        const summary = await host.sandbox("skill-state:" + skill).skillStateImport({ skill, files: [{ path: relativeSandboxPath(toPath), bytes }] });
-        return { skill: summary.skill, revision: summary.revision, fileCount: summary.fileCount, totalBytes: summary.totalBytes };
-      }) }),
-    defineTool({ name: "skill_state_list", description: "Owner interactive turns only. List file paths and byte sizes in a skill's encrypted state directory (without returning file contents).", replay: "safe", structuredOutputSchema: resultSchema,
-      parameters: Type.Object({ skill: SkillNameSchema }, strict),
-      execute: ({ skill }, api, context) => run(api, context, "state_list", skill, async () => { await host.registry.skillRuntimeResolve("owner", skill); return host.sandbox("skill-state:" + skill).skillStateList(skill); }) }),
-    defineTool({ name: "skill_state_clear", description: "Owner interactive turns only. Delete all encrypted login state files for a skill (including leftover state for deleted skills).", replay: "unsafe", structuredOutputSchema: resultSchema,
-      parameters: Type.Object({ skill: SkillNameSchema }, strict),
-      execute: ({ skill }, api, context) => run(api, context, "state_clear", skill, async () => ({ skill, ...await host.sandbox("skill-state:" + skill).skillStateClear(skill) })) }),
-    defineTool({ name: "skill_grant", description: "Owner interactive turns only. Grant or revoke a group or private chat's permission to run a skill's encrypted state sandbox (skill_bash).", replay: "unsafe", structuredOutputSchema: resultSchema,
-      parameters: Type.Object({ skill: SkillNameSchema, group: SkillGroupSchema, enabled: Type.Boolean() }, strict),
-      execute: ({ skill, group, enabled }, api, context) => run(api, context, "grant", skill, () => host.setGrant(skill, group, enabled), { group, enabled }) }),
-  ] : [];
   return defineExtension({
-    name: "cs.skill-runtime", namespace: { name: "skills", description: "Encrypted skill state sandbox execution and per-scope skill grants" },
+    name: "cs.skill-runtime", namespace: { name: "skills", description: "Encrypted skill state sandbox execution for owner" },
     tools: [
-      ...ownerTools,
-      defineTool({ name: "skill_list", description: "List skills currently authorized to run in the shared encrypted state sandbox via skill_bash.", replay: "safe", structuredOutputSchema: resultSchema, parameters: Type.Object({}, strict),
+      defineTool({ name: "skill_state_import", description: "Owner interactive turns only. Import a login state file from owner sandbox (/scratch/...) or private R2 (r2://...) directly into a skill's encrypted state directory without passing file contents through model context.", replay: "unsafe", structuredOutputSchema: resultSchema,
+        parameters: Type.Object({ skill: SkillNameSchema, fromPath: Type.String({ minLength: 1, maxLength: 1024 }), toPath: Type.String({ minLength: 1, maxLength: 1024 }) }, strict),
+        execute: ({ skill, fromPath, toPath }, api, context) => run(api, context, "state_import", skill, async caller => {
+          await host.registry.skillRuntimeResolve("owner", skill);
+          const ownerSb = host.sandbox("owner"), bytes = fromPath.startsWith("r2://") ? await ownerSb.readObject(fromPath) : (await ownerSb.readBlob(sandboxPath(fromPath), SKILL_STATE_FILE_MAX_BYTES)).bytes;
+          if (bytes.byteLength > SKILL_STATE_FILE_MAX_BYTES) throw new Error("too_large");
+          await requireCallerScope(api, context, caller.scope);
+          const summary = await host.sandbox("skill-state:" + skill).skillStateImport({ skill, files: [{ path: relativeSandboxPath(toPath), bytes }] });
+          return { skill: summary.skill, revision: summary.revision, fileCount: summary.fileCount, totalBytes: summary.totalBytes };
+        }) }),
+      defineTool({ name: "skill_state_list", description: "Owner interactive turns only. List file paths and byte sizes in a skill's encrypted state directory (without returning file contents).", replay: "safe", structuredOutputSchema: resultSchema,
+        parameters: Type.Object({ skill: SkillNameSchema }, strict),
+        execute: ({ skill }, api, context) => run(api, context, "state_list", skill, async () => { await host.registry.skillRuntimeResolve("owner", skill); return host.sandbox("skill-state:" + skill).skillStateList(skill); }) }),
+      defineTool({ name: "skill_state_clear", description: "Owner interactive turns only. Delete all encrypted login state files for a skill (including leftover state for deleted skills).", replay: "unsafe", structuredOutputSchema: resultSchema,
+        parameters: Type.Object({ skill: SkillNameSchema }, strict),
+        execute: ({ skill }, api, context) => run(api, context, "state_clear", skill, async () => ({ skill, ...await host.sandbox("skill-state:" + skill).skillStateClear(skill) })) }),
+      defineTool({ name: "skill_list", description: "List enabled skills available in the encrypted state sandbox via skill_bash.", replay: "safe", structuredOutputSchema: resultSchema, parameters: Type.Object({}, strict),
         execute: (_a, api, context) => run(api, context, "list", "", async caller => ({ skills: await host.registry.skillRuntimeList(caller.scope) })) }),
-      defineTool({ name: "skill_bash", description: "Run a bash command in a skill's isolated encrypted state sandbox (groups and non-owner private chats require owner grant). /opt/skill holds read-only SKILL.md and skill files; /opt/skill-state (SKILL_STATE_DIR, HOME, XDG_*) persists encrypted state back to R2 on normal exit; files written to /opt/skill-out (SKILL_OUT_DIR) export to r2://.tmp/... and outputs[].path can be passed to send_file.", replay: "unsafe", structuredOutputSchema: resultSchema,
+      defineTool({ name: "skill_bash", description: "Run a bash command in a skill's isolated encrypted state sandbox. /opt/skill holds read-only SKILL.md and skill files; /opt/skill-state (SKILL_STATE_DIR, HOME, XDG_*) persists encrypted state back to R2 on normal exit; files written to /opt/skill-out (SKILL_OUT_DIR) export to r2://.tmp/... and outputs[].path can be passed to send_file.", replay: "unsafe", structuredOutputSchema: resultSchema,
         parameters: Type.Object({ skill: SkillNameSchema, command: Type.String({ minLength: 1, maxLength: 16384 }), timeoutSec: Type.Optional(Type.Integer({ minimum: 1, maximum: 120 })) }, strict),
         execute: ({ skill, command, timeoutSec }, api, context) => run(api, context, "bash", skill, caller => executeResolvedSkillBash({
           scope: caller.scope, skill, command, timeoutSec, registry: host.registry, stateSandbox: host.sandbox("skill-state:" + skill), outputSandbox: host.sandbox(caller.scope),

@@ -55,18 +55,21 @@ describe("QQ routing & PolicyPrincipal", () => {
   it("enforces ExecutionDomain capability checks and MCP approval rules", () => {
     const base: PolicyPrincipal = { domain: "direct_human", scope: "owner", actor: "10000001", owner: true, generation: 1, replyChannel: "qq", sourceInputId: "in-1" };
     const cont: PolicyPrincipal = { ...base, domain: "mission_continuation" };
-    const groupCont: PolicyPrincipal = { ...cont, scope: "group:200000001", actor: "10000003", owner: false };
-    const sub: PolicyPrincipal = { ...groupCont, domain: "mission_subagent", subagentId: "sub-1" };
+    const sub: PolicyPrincipal = { ...cont, domain: "mission_subagent", subagentId: "sub-1" };
+    const groupCont: PolicyPrincipal = { domain: "mission_continuation", scope: "group:200000001", actor: "10000003", owner: false, generation: 1, replyChannel: "qq", sourceInputId: "in-1" };
     const ext: PolicyPrincipal = { ...base, domain: "external_untrusted", owner: false, sourceInputId: undefined };
 
     expect(canOrchestrateSubagents(cont)).toBe(true);
+    expect(canOrchestrateSubagents(groupCont)).toBe(false);
     expect(canOrchestrateSubagents(sub)).toBe(false);
     expect(canOrchestrateSubagents(ext)).toBe(false);
+    expect(canUseCoding(base)).toBe(true);
     expect(canUseCoding(sub)).toBe(true);
-    expect(canUseSkillRuntime(groupCont)).toBe(true);
+    expect(canUseCoding(groupCont)).toBe(false);
+    expect(canUseSkillRuntime(cont)).toBe(true);
+    expect(canUseSkillRuntime(groupCont)).toBe(false);
     expect(canUseCoding(ext)).toBe(false);
     expect(canUseCoding({ ...base, scope: "private:10000003", owner: false })).toBe(false);
-    expect(canUseCoding({ ...base, scope: "private:10000003", actor: "10000003", owner: false }, true)).toBe(true);
     expect(canManageControlPlane(base)).toBe(true);
     expect(canManageControlPlane(cont)).toBe(false);
     expect(canDeliverCrossScope(base)).toBe(true);
@@ -76,9 +79,9 @@ describe("QQ routing & PolicyPrincipal", () => {
     expect(canUseMedia(cont, "media_recall")).toBe(true);
     expect(canUseMedia(ext, "media_recall")).toBe(false);
     expect(canUseMedia(ext, "media_send")).toBe(true);
-    expect(mcpApprovalRequired(groupCont, { toolApproval: "required" }, false)).toBe(true);
-    expect(mcpApprovalRequired(groupCont, { environmentApproval: "required" }, true)).toBe(true);
-    expect(mcpApprovalRequired(ext, { toolApproval: "none", environmentApproval: "none" }, false)).toBe(true);
+    expect(mcpApprovalRequired(base)).toBe(false);
+    expect(mcpApprovalRequired(groupCont)).toBe(true);
+    expect(mcpApprovalRequired(ext)).toBe(true);
   });
 });
 

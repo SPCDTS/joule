@@ -58,7 +58,7 @@ function showManagement(view: string, subtab?: string) {
 async function loadSubtab(view: string, tab: string): Promise<unknown> {
   if (view === "models") {
     const m = await ensureModels();
-    if (tab === "models-mcp") return Promise.all([m.loadMcpServers(), m.mcpUiThreads()]);
+    if (tab === "models-mcp") return m.loadMcpServers();
     if (tab === "models-cua") return ensureCua().then(c => c.loadCuaGrants());
     if (tab === "models-qq") return m.loadSettings();
     return m.loadModel();
@@ -79,10 +79,9 @@ async function loadSubtab(view: string, tab: string): Promise<unknown> {
   }
   if (view === "access") {
     const a = await ensureAccess();
-    if (tab === "access-ops-tab") return a.loadAccessOps();
     if (tab === "access-logs-tab") return Promise.all([a.loadAccessAlerts(true), a.loadAccessDeliveries(true)]);
     if (tab === "access-diag-tab") return Promise.all([(await ensureModels()).loadHealth(), a.loadDiagLogs(true)]);
-    return a.loadAccessGrants();
+    return a.loadAccessOps();
   }
   if (view === "workspace") return (await ensureAccess()).loadWorkspace();
 }
@@ -95,7 +94,7 @@ async function loadManagement(view: string) {
     if (p) { delete pendingSubtabs[view]; applySubtabSilently(view, p); }
   } finally { loadingViews.delete(view); }
   const c = managementPages[view] as (Partial<UiTabsElement> & { getAttribute?(n: string): string | null }) | undefined;
-  const fallback: Record<string, string> = { models: "models-core", memory: "memory-entries", operations: "ops-schedules", access: "access-grants-tab" };
+  const fallback: Record<string, string> = { models: "models-core", memory: "memory-entries", operations: "ops-schedules", access: "access-ops-tab" };
   return loadSubtab(view, pendingSubtabs[view] || c?.value || c?.getAttribute?.("default-value") || fallback[view] || "");
 }
 

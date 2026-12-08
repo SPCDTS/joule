@@ -76,19 +76,26 @@ describe("schedules, chat tools and maintenance cron", () => {
     expect(ungranted.seen.parent.flatMap(s => s.tools)).not.toContain("schedule");
   });
 
-  it("allows schedule turn self-pause on private scope even alongside queued QQ messages", async () => {
-    const scope = "private:10000003", stub = env.THREAD.getByName(scope);
+  it("denies non-owner schedule creation and runs schedule self-pause on owner thread alongside queued QQ messages", async () => {
+    try {
+      await directory().create({ name: "越权任务", prompt: "x", conversation: "private:10000003", rule: daily }, "qq:10000003");
+      expect.unreachable();
+    } catch (e) {
+      expect(String(e)).toContain("定时任务仅限主人管理");
+    }
+
+    const stub = env.THREAD.getByName("owner");
     const seen = scriptedModel([{ name: "schedule_control", args: { action: "pause", reason: "任务结束" } }, { name: "", args: {} }, { name: "schedule", args: { action: "list" } }]);
-    const created = await directory().create({ name: "自停检查", prompt: "暂停本任务", conversation: scope, rule: daily }, "admin:web");
+    const created = await directory().create({ name: "自停检查", prompt: "暂停本任务", conversation: "owner", rule: daily }, "admin:web");
     const fireAt = Date.now(), fireKey = `${created.id}@${fireAt}`;
     await directory().recordRun(created.id, { fire_key: fireKey, fire_at: fireAt, status: "queued" });
-    await stub.ingest(input(1, "初始化", 10000003));
+    await stub.ingest(input(1, "初始化", 10000001));
     await runInDurableObject(stub, (_i, state) => {
       const put = (k: string, kind: string, u: string, body: string) => state.storage.sql.exec(
-        "INSERT INTO inbound(message_id,platform_message_id,user_id,self_id,text,received_at,status,chat_kind,chat_id,kind,reply_channel,session_generation) VALUES(?,?,?,'10000000',?,?,'queued','private','10000003',?,'qq',(SELECT generation FROM session_state WHERE id=1))",
+        "INSERT INTO inbound(message_id,platform_message_id,user_id,self_id,text,received_at,status,chat_kind,chat_id,kind,reply_channel,session_generation) VALUES(?,?,?,'10000000',?,?,'queued','private','10000001',?,'qq',(SELECT generation FROM session_state WHERE id=1))",
         k, k, u, body, fireAt, kind);
       put("run_" + fireKey, "schedule", "admin:web", "暂停本任务");
-      put("qq-after", "message", "10000003", "列出");
+      put("qq-after", "message", "10000001", "列出");
       return state.storage.setAlarm(Date.now() + 60_000);
     });
     await runDurableObjectAlarm(stub);

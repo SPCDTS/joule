@@ -1,6 +1,6 @@
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type { McpCapabilitySnapshot } from "../mcp/policy";
-import type { SkillRuntimeSnapshot } from "../skill-runtime/grants";
+import type { SkillRuntimeSnapshot } from "../skills";
 import type { ModelSelection } from "../settings";
 import type { TurnKind } from "../policy";
 import { sha256Hex } from "../shared/hash";

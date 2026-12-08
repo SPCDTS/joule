@@ -3,13 +3,12 @@ import { Type, type Static } from "typebox";
 import { Check } from "typebox/value";
 import type { Credential } from "@earendil-works/pi-ai";
 import type { Env } from "./env";
+import { ownerIds } from "./policy";
 import { AlertStore, type AlertInput, type TurnReport } from "./alerts";
-import { GrantStore, digest, type GrantAccess } from "./auth/grants";
 import { CloudflareGrant, type Change, type CloudflareInventory } from "./cloudflare/cloudflare";
 import { CloudflareManagement } from "./cloudflare/cloudflare-management";
-import { EDGE_SCHEMA, EdgeStore } from "./communication/edges";
 import { CUA_ANDROID_BASE_TOOLS, AndroidDeviceStore, arcServerConfig, arcServerId, arcSpaceFromServerId, normalizeAndroidSpace, virtualCuaServer, type AndroidDevicePutInput } from "./cua/android";
-import type { CuaCapsInput, CuaDeviceGrantInput, CuaGrantInput, CuaNameInput } from "./cua/contracts";
+import type { CuaNameInput } from "./cua/contracts";
 import { CuaGrants } from "./cua/grants";
 import { MCP_CONFIG, connectionDigest, isOAuthServer, publicOrigin, type McpConfig, type OAuthServer } from "./mcp/config";
 import { DiscoverySchema, OAuthFailure, discover, exchange, oauthErrorCode, TokenRejected, type OAuthTokens } from "./mcp/oauth";
@@ -17,14 +16,12 @@ import { McpServerStore, type ServerSelectionInput, type ServerSetupInput } from
 import { MODEL_CREDENTIALS_SCHEMA, SqlCredentialStore, openModels, providerStatuses, selectionProblem, usesDynamicCatalog, type CredentialLease, type ProviderStatus } from "./models";
 import { CODEX_PROVIDER, accountCodexCatalog, fetchCatalog, refreshNeedsReauth, type RefreshFailure } from "./models/providers/codex";
 import { CHATGPT_SCHEMA, ChatGPTAccounts, type ChatGPTView } from "./models/providers/codex/accounts";
-import { ownerIds } from "./policy";
 import { defaultOpsSettings, defaultSettings, effectiveSettings, opsSettingsRevision, OpsSettingsSchema, ModelSelectionSchema, settingsRevision, type ModelSelection, type OpsSettings, type OpsSettingsSnapshot, type Settings, type SettingsSnapshot } from "./settings";
 import { notifyAdmin } from "./requests/live-hub";
 import { TokenVault, randomSecret } from "./shared/crypto";
 import { createDiagRecord } from "./shared/diagnostics";
 import { sha256Bytes, sha256Hex } from "./shared/hash";
-import { SKILL_RUNTIME_GRANT_SCHEMA, SkillGrantStore, SkillNameSchema, hasNpmLockFiles, type SkillRuntimeSnapshot } from "./skill-runtime/grants";
-import { SKILLS_SCHEMA, parseSkill, type Skill, type SkillInput, type SkillSummary } from "./skills";
+import { SKILLS_SCHEMA, SkillNameSchema, hasNpmLockFiles, parseSkill, type Skill, type SkillInput, type SkillRuntimeSnapshot, type SkillSummary } from "./skills";
 
 type TokenRow = { server_id: string; account_id: string; revision: string; issuer: string; access_token: string; refresh_token: string | null; scope: string | null; expires_at: number | null; updated_at: number };
 type LoginRow = { state: string; server_id: string; verifier: string; nonce_hash: string; created_at: number; expires_at: number };
@@ -36,8 +33,8 @@ type ModelStatus = (ModelSelection & { subagentModel?: ModelSelection; backgroun
 type PutSettingsResult = { ok: true; current: SettingsSnapshot } | { ok: false; error: "conflict"; current: SettingsSnapshot } | { ok: false; error: "invalid_model"; reason: string };
 
 export class RegistryDO extends DurableObject<Env> {
-  private readonly edges = new EdgeStore(this.ctx.storage, this.env.AGENT_COMMUNICATION_EDGES); private readonly grantStore = new GrantStore(this.ctx.storage, this.env); private readonly alertStore = new AlertStore(this.ctx.storage);
-  private readonly vault = new TokenVault(this.env.OAUTH_STORE_KEY); private readonly skillGrants = new SkillGrantStore(this.ctx.storage.sql); private readonly mcpServers = new McpServerStore(this.ctx.storage, this.vault, this.env.PUBLIC_ORIGIN);
+  private readonly alertStore = new AlertStore(this.ctx.storage);
+  private readonly vault = new TokenVault(this.env.OAUTH_STORE_KEY); private readonly mcpServers = new McpServerStore(this.ctx.storage, this.vault, this.env.PUBLIC_ORIGIN);
   private readonly androidDevices = new AndroidDeviceStore(this.ctx.storage, this.vault, this.env.PUBLIC_ORIGIN); private readonly cuaGrants = new CuaGrants(this.ctx.storage); private readonly cloudflare = new CloudflareGrant(this.ctx.storage.sql, this.vault, this.env);
   private readonly cloudManager = new CloudflareManagement(this.ctx.storage.sql, scope => this.lock("cf:grant", async () => {
     if (!this.cloudflare.status().domain) throw new Error("device_cloudflare_denied");
@@ -61,7 +58,6 @@ export class RegistryDO extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     ctx.storage.sql.exec(`
-      ${SKILL_RUNTIME_GRANT_SCHEMA} ${EDGE_SCHEMA}
       CREATE TABLE IF NOT EXISTS mcp_oauth_tokens (server_id TEXT NOT NULL, account_id TEXT NOT NULL, revision TEXT NOT NULL, issuer TEXT NOT NULL, access_token TEXT NOT NULL, refresh_token TEXT, scope TEXT, expires_at INTEGER, updated_at INTEGER NOT NULL, PRIMARY KEY(server_id, account_id, revision));
       CREATE TABLE IF NOT EXISTS mcp_oauth_logins (state TEXT PRIMARY KEY, server_id TEXT NOT NULL, verifier TEXT NOT NULL, nonce_hash TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS mcp_oauth_nonce ON mcp_oauth_logins(nonce_hash);
@@ -73,9 +69,6 @@ export class RegistryDO extends DurableObject<Env> {
     });
     this.mcpMigration = ctx.blockConcurrencyWhile(async () => this.evictReverseBridges(await this.mcpServers.migrateLegacyExternalAccounts(this.env)));
   }
-  edgeAllowed(from: string, to: string) { return this.edges.allowed(from, to); }
-  edgeList() { return this.edges.list(); }
-  edgeSet(from: string, to: string, decision: "allow" | "deny", actor: string) { return this.edges.set(from, to, decision, actor); }
   private evictReverseBridges(digests: readonly string[]): void { const u = [...new Set(digests.filter(Boolean))]; if (u.length) this.ctx.waitUntil(Promise.allSettled(u.map(d => this.env.BRIDGE.getByName("mcp-reverse:" + d).reverseDisconnect()))); }
   private reverseDigest(id: string): string | undefined { try { const s = this.mcpServers.get(id).server; return s.transport.kind === "reverse-websocket" ? connectionDigest(s) : undefined; } catch { return undefined; } }
   cloudflareStart() { return this.cloudflare.start(); }
@@ -89,55 +82,48 @@ export class RegistryDO extends DurableObject<Env> {
   private depsHashFor(files: Record<string, string>, installNpmDeps: boolean) { return installNpmDeps ? sha256Hex((files["package.json"] ?? "") + "\0" + (files["package-lock.json"] ?? "")) : ""; }
   skillRuntimeList(scope: string) {
     return scope === "owner"
-      ? this.skillsList().map(s => ({ skill: s.name, enabled: s.enabled, description: s.description, deps: hasNpmLockFiles(this.skillGet(s.name)?.files ?? {}) ? "npm" : null, groups: this.skillGrants.list(s.name).map(g => ({ group: g.scope, revision: g.revision })) }))
-      : this.skillGrants.forScope(scope).flatMap(g => { const sk = this.skillGet(g.skill); return sk?.enabled ? [{ skill: sk.name, description: sk.description }] : []; });
+      ? this.skillsList().map(s => ({ skill: s.name, enabled: s.enabled, description: s.description, deps: hasNpmLockFiles(this.skillGet(s.name)?.files ?? {}) ? "npm" : null }))
+      : [];
   }
   skillRuntimeSnapshot(scope: string): SkillRuntimeSnapshot {
-    return { scope, grants: scope === "owner" ? this.skillsList().filter(s => s.enabled).map(s => ({ skill: s.name, revision: this.skillRevision(s.name) ?? "1" })) : this.skillGrants.forScope(scope).flatMap(g => this.skillGet(g.skill)?.enabled ? [{ skill: g.skill, revision: g.revision }] : []) };
+    return { scope, grants: scope === "owner" ? this.skillsList().filter(s => s.enabled).map(s => ({ skill: s.name, revision: this.skillRevision(s.name) ?? "1" })) : [] };
   }
   skillRuntimeListForSnapshot(scope: string, snapshot: SkillRuntimeSnapshot) {
-    if (snapshot.scope !== scope) return [];
-    const bySkill = new Map(snapshot.grants.map(g => [g.skill, g])), scopeGrants = scope === "owner" ? undefined : this.skillGrants.forScope(scope);
-    return this.skillsList().flatMap(s => { const snap = s.enabled ? bySkill.get(s.name) : undefined; if (!snap) return []; const live = scope === "owner" ? (this.skillRevision(s.name) ?? "1") : scopeGrants!.find(g => g.skill === s.name)?.revision; return live && snap.revision === live ? [{ skill: s.name, description: s.description }] : []; });
+    if (scope !== "owner" || snapshot.scope !== scope) return [];
+    const bySkill = new Map(snapshot.grants.map(g => [g.skill, g]));
+    return this.skillsList().flatMap(s => { const snap = s.enabled ? bySkill.get(s.name) : undefined; if (!snap) return []; const live = this.skillRevision(s.name) ?? "1"; return snap.revision === live ? [{ skill: s.name, description: s.description }] : []; });
   }
   skillRuntimeResolve(scope: string, skillName: string, snapshot?: SkillRuntimeSnapshot) {
+    if (scope !== "owner") throw new Error("skill_denied");
     const skill = this.skillGet(skillName); if (!skill) throw new Error("skill_not_found");
-    if ((scope !== "owner" || snapshot !== undefined) && !skill.enabled) throw new Error("skill_denied");
-    const grant = scope === "owner" ? undefined : this.skillGrants.forScope(scope).find(g => g.skill === skillName);
-    if (scope !== "owner" && !grant) throw new Error("skill_denied");
+    if (snapshot !== undefined && !skill.enabled) throw new Error("skill_denied");
     const skillRevision = this.skillRevision(skillName) ?? "1";
-    if (snapshot) { const snap = snapshot.grants.find(g => g.skill === skillName), live = scope === "owner" ? skillRevision : grant!.revision; if (snapshot.scope !== scope || !snap || snap.revision !== live) throw new Error("skill_denied"); }
+    if (snapshot) { const snap = snapshot.grants.find(g => g.skill === skillName); if (snapshot.scope !== scope || !snap || snap.revision !== skillRevision) throw new Error("skill_denied"); }
     const installNpmDeps = hasNpmLockFiles(skill.files);
     return { skill: skillName, revision: skillRevision, files: { "SKILL.md": skill.body, ...skill.files }, installNpmDeps, depsHash: this.depsHashFor(skill.files, installNpmDeps) };
   }
-  skillRuntimeGrant(skillName: string, group: string, enabled: boolean) { if (!this.skillGet(skillName)) throw new Error("skill_not_found"); return this.skillGrants.set(skillName, group, enabled); }
-  skillRuntimeAdminOverview() { return this.skillsList().map(s => ({ skill: s.name, description: s.description, enabled: s.enabled, updatedAt: s.updatedAt, deps: hasNpmLockFiles(this.skillGet(s.name)?.files ?? {}) ? "npm" : null, grants: this.skillGrants.list(s.name).map(g => ({ group: g.scope, revision: g.revision, updatedAt: g.updatedAt })) })); }
+  skillRuntimeAdminOverview() { return this.skillsList().map(s => ({ skill: s.name, description: s.description, enabled: s.enabled, updatedAt: s.updatedAt, deps: hasNpmLockFiles(this.skillGet(s.name)?.files ?? {}) ? "npm" : null })); }
 
-  mcpPermissionCatalog() { const c = this.mcpServers.config(); return c.servers.filter(s => s.id !== "cua").map(s => ({ server: s.id, enabled: c.enabled && s.enabled, revision: s.access.revision, tools: s.tools.allow, resourceAllow: s.resourceAllow })); }
-  mcpConfig(scope?: string): McpConfig {
+  mcpConfig(_scope?: string): McpConfig {
     const config = this.mcpServers.config(), desktop = config.servers.find(r => r.id === "cua" && r.enabled && r.transport.kind === "reverse-websocket"), android = config.enabled ? this.androidDevices.listEnabledSync() : { revision: "empty", devices: [] };
     config.cuaDesktop = Boolean(config.enabled && desktop);
     if (android.devices.length) { config.cuaAndroid = android; if (!desktop) { config.servers = config.servers.filter(r => r.id !== "cua"); config.servers.push(virtualCuaServer("android", this.env.PUBLIC_ORIGIN)); } }
-    if (scope !== undefined && scope !== "owner") config.cuaSpaces = config.enabled && (desktop || android.devices.length) ? this.cuaGrants.assigned(scope, desktop?.access.revision) : [];
     return config;
   }
-  cuaGrantVersions(scope: string, rev?: string): Record<string, string> { return MCP_CONFIG.enabled ? this.cuaGrants.grantVersions(scope, rev) : {}; }
-  cuaDirectoryToolsJson(scope: string, rev: string, digestValue: string) {
-    if (scope !== "owner" && !(MCP_CONFIG.enabled && this.cuaGrants.assigned(scope, rev).length)) return;
+  cuaDirectoryToolsJson(scope: string, _rev: string, digestValue: string) {
+    if (scope !== "owner" || !MCP_CONFIG.enabled) return;
     return this.mcpServers.cuaDirectoryToolsJson(digestValue) ?? (this.androidDevices.listEnabledSync().devices.length > 0 ? JSON.stringify({ tools: CUA_ANDROID_BASE_TOOLS }) : undefined);
   }
-  cuaCapEpochs(scope: string, space?: string, grant?: string) { return this.cuaGrants.capEpochs(scope, space, grant); }
-  cuaAccessState(scope: string, serverRevision: string, configDigest: string, space?: string, grant?: string): { current: boolean; deviceRevision?: string; grants?: Record<string, string>; caps?: Record<string, Record<string, string>> } {
-    if (!MCP_CONFIG.enabled) return { current: false };
+  cuaRevision() { return this.cuaGrants.revision(); }
+  cuaAccessState(scope: string, _serverRevision: string, configDigest: string, space?: string): { current: boolean; deviceRevision?: string } {
+    if (!MCP_CONFIG.enabled || scope !== "owner") return { current: false };
     if (space?.startsWith("android:")) {
       const deviceRevision = this.androidDevices.enabledRevisionSync(space); if (!deviceRevision) return { current: false };
-      if (scope === "owner") return { current: true, deviceRevision };
-      const grants = this.cuaGrants.grantVersions(scope, serverRevision), grantId = grant ?? grants[space], caps = grantId ? this.cuaGrants.capEpochs(scope, space, grantId) : undefined;
-      return { current: true, deviceRevision, grants, ...(caps ? { caps } : {}) };
+      return { current: true, deviceRevision };
     }
     const desktopOk = this.mcpServers.current("cua", configDigest);
     if (space === undefined ? (!desktopOk && !this.androidDevices.listEnabledSync().devices.length) : !desktopOk) return { current: false };
-    return scope === "owner" ? { current: true } : { current: true, grants: this.cuaGrants.grantVersions(scope, serverRevision) };
+    return { current: true };
   }
   cuaAndroidList() { return this.androidDevices.list(s => this.oauthState(s)); }
   cuaAndroidGet(space: string) { return this.androidDevices.get(space, s => this.oauthState(s)); }
@@ -149,16 +135,12 @@ export class RegistryDO extends DurableObject<Env> {
     try { await discover(server); return { ok: true, url: (await this.loginLink(arcServerId(space))).url }; }
     catch (e) { const code = oauthErrorCode(e); return { ok: false, error: code === "oauth_network" ? "unavailable" : code === "unconfigured" ? "unconfigured" : "oauth_not_supported" }; }
   }
-  cuaCapsPut(input: CuaCapsInput, verified?: string) { return this.cuaGrants.setCapabilities(input, verified); }
-  cuaGrantsList(scope?: string) { return this.cuaGrants.list(scope); }
   cuaNames(ids: string[], desktopRevision?: string) { return this.cuaGrants.names(ids, desktopRevision); }
   cuaRename(input: CuaNameInput, verifiedRevision: string) { return this.cuaGrants.rename(input, verifiedRevision); }
-  cuaGrantsPut(input: CuaGrantInput, desktop?: string, android?: Record<string, string>) { return this.cuaGrants.replace(input, desktop, android); }
-  cuaDeviceGrantsPut(input: CuaDeviceGrantInput, verifiedRevision?: string) { return this.cuaGrants.replaceForDevice(input, verifiedRevision); }
   cuaSetup(token: string) { return this.lock("cua:setup", async () => { const prev = this.reverseDigest("cua"), res = await this.mcpServers.setupCua(token, () => this.cuaGrants.purgeDesktopOnCredentialChange()); if (prev && this.reverseDigest("cua") !== prev) this.evictReverseBridges([prev]); return res; }); }
   cuaSetupState() { return this.mcpServers.cuaSetupState(); }
   cuaPendingSetup() { return this.mcpServers.cuaSetupState() === "pending" ? this.mcpServers.get("cua") : null; }
-  cuaFinishSetup(expected: string, tools: Parameters<McpServerStore["finishCuaSetup"]>[1]) { return this.mcpServers.finishCuaSetup(expected, tools, (o, n) => this.cuaGrants.onCuaServerToggle(o, n)); }
+  cuaFinishSetup(expected: string, tools: Parameters<McpServerStore["finishCuaSetup"]>[1]) { return this.mcpServers.finishCuaSetup(expected, tools); }
   mcpServersList() { return this.mcpServers.list(); }
   mcpServerGet(id: string) { return this.mcpServers.get(id); }
   mcpServerCurrent(id: string, d: string) { return this.mcpServers.current(id, d); }
@@ -172,21 +154,10 @@ export class RegistryDO extends DurableObject<Env> {
   }
   mcpServerProbe(id: string, expected: string, tools: unknown) { return this.mcpServers.recordProbe(id, expected, tools); }
   mcpServerActivate(id: string, expected: string, input: ServerSelectionInput) {
-    return this.ctx.storage.transactionSync(() => {
-      let before: { enabled: boolean; rev: string } | undefined;
-      if (id === "cua") { try { const s = this.mcpServers.get("cua").server; before = { enabled: s.enabled, rev: s.access.revision ?? "" }; } catch {} }
-      const res = this.mcpServers.activate(id, expected, input);
-      if (before && !("error" in res) && (before.enabled !== res.server.enabled || before.rev !== (res.server.access.revision ?? ""))) this.cuaGrants.onCuaServerToggle(before.rev, res.server.access.revision ?? before.rev);
-      return res;
-    });
+    return this.ctx.storage.transactionSync(() => this.mcpServers.activate(id, expected, input));
   }
   mcpServerDisable(id: string, expected: string) {
-    return this.ctx.storage.transactionSync(() => {
-      let beforeRev = ""; if (id === "cua") { try { beforeRev = this.mcpServers.get("cua").server.access.revision ?? ""; } catch {} }
-      const res = this.mcpServers.disable(id, expected);
-      if (id === "cua") this.cuaGrants.onCuaServerToggle(beforeRev, res.server.access.revision ?? beforeRev);
-      return res;
-    });
+    return this.ctx.storage.transactionSync(() => this.mcpServers.disable(id, expected));
   }
   mcpServerRemove(id: string, expected: string) {
     return this.ctx.storage.transactionSync(() => {
@@ -211,7 +182,7 @@ export class RegistryDO extends DurableObject<Env> {
   }
   async skillDelete(name: string): Promise<boolean> {
     const removed = this.ctx.storage.sql.exec("DELETE FROM skills WHERE name=? RETURNING name", name).toArray().length > 0;
-    if (removed) { this.bumpSkillRevision(name); this.skillGrants.deleteSkill(name); if (Check(SkillNameSchema, name)) await this.env.SANDBOX.getByName("skill-state:" + name).skillStateClear(name); }
+    if (removed) { this.bumpSkillRevision(name); if (Check(SkillNameSchema, name)) await this.env.SANDBOX.getByName("skill-state:" + name).skillStateClear(name); }
     return removed;
   }
   skillSetEnabled(name: string, enabled: boolean): boolean { const c = this.ctx.storage.sql.exec("UPDATE skills SET enabled=?,updated_at=? WHERE name=? RETURNING name", enabled ? 1 : 0, Date.now(), name).toArray().length > 0; if (c) this.bumpSkillRevision(name); return c; }
@@ -224,20 +195,13 @@ export class RegistryDO extends DurableObject<Env> {
     this.ctx.storage.sql.exec("INSERT INTO settings(key,value,revision,updated_at) VALUES ('persona',?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,revision=excluded.revision,updated_at=excluded.updated_at", text, value.revision, Date.now());
     return { ok: true, value };
   }
-  skillRevision(name: string): string | undefined { const s = this.skillGet(name); return s ? (this.ctx.storage.sql.exec<{ revision: string }>("SELECT revision FROM settings WHERE key=?", `skill:${name}`).toArray()[0]?.revision ?? digest(s)) : undefined; }
+  skillRevision(name: string): string | undefined { const s = this.skillGet(name); return s ? (this.ctx.storage.sql.exec<{ revision: string }>("SELECT revision FROM settings WHERE key=?", `skill:${name}`).toArray()[0]?.revision ?? sha256Hex(JSON.stringify(s))) : undefined; }
   skillPublish(input: SkillInput, expected: string) {
     const checked = parseSkill(input.name, input.body, input.files), current = this.skillGet(input.name), revision = this.skillRevision(input.name);
     if (expected === "absent" ? current !== undefined : revision !== expected) return { ok: false, conflict: current ? { skill: current, revision } : null };
     return { ok: true, value: { ...this.skillPut(checked), revision: this.skillRevision(input.name) } };
   }
   private bumpSkillRevision(name: string): void { this.ctx.storage.sql.exec("INSERT INTO settings(key,value,revision,updated_at) VALUES (?,'',?,?) ON CONFLICT(key) DO UPDATE SET revision=excluded.revision,updated_at=excluded.updated_at", `skill:${name}`, crypto.randomUUID(), Date.now()); }
-  grantsList(user?: string) { return this.grantStore.list(user); }
-  grantPut(input: unknown, actor: string) { this.requireGrantOwner(actor); return this.grantStore.put(input, actor); }
-  grantRevoke(input: unknown, actor: string) { this.requireGrantOwner(actor); return this.grantStore.revoke(input); }
-  privateWorkspaceScopes() { return this.grantStore.privateWorkspaceScopes(); }
-  privateWorkspaceEpoch(user: string, scope: string) { return this.grantStore.workspaceEpoch(user, scope); }
-  canAccess(input: GrantAccess) { return this.grantStore.canAccess(input); }
-  private requireGrantOwner(actor: string): void { if (!actor.startsWith("qq:") || !ownerIds(this.env).includes(actor.slice(3))) throw new Error("owner_required"); }
   opsSettings(): OpsSettingsSnapshot {
     const row = this.ctx.storage.sql.exec<{ value: string; updated_at: number }>("SELECT value,updated_at FROM settings WHERE key='ops'").toArray()[0], value: unknown = row ? JSON.parse(row.value) : defaultOpsSettings(this.env);
     if (!Check(OpsSettingsSchema, value)) throw new Error("invalid_stored_ops_settings");

@@ -115,19 +115,11 @@ export async function loadSkillRuntime() {
     for (const item of data.skills) {
       const hasState = !("error" in item.state) && item.state.fileCount > 0;
       const clearBtn = !("error" in item.state) ? el("button", { type: "button", className: "btn danger compact", text: "清空登录态", disabled: !hasState, onclick: async () => { if (!clearBtn) return; if (clearBtn.dataset.ok !== "1") { clearBtn.dataset.ok = "1"; clearBtn.textContent = "确认清空？"; return; } try { await api("POST", `/admin/skill-runtime/${encodeURIComponent(item.skill)}/state/clear`); show("已清空登录态", "info"); await loadSkillRuntime(); } catch (e) { fail(e); } } }) : null;
-      const gSel = el("select", {}, [...data.groups.map(g => el("option", { value: g.key, text: g.name ? `${g.name} · ${g.key}` : g.key })), el("option", { value: "__custom__", text: "手动输入会话…" })]) as HTMLSelectElement;
-      const cIn = el("input", { type: "text", placeholder: "private:QQ号 或 group:群号", hidden: data.groups.length > 0 }) as HTMLInputElement;
-      gSel.addEventListener("change", () => { cIn.hidden = gSel.value !== "__custom__"; });
-      const grantForm = el("form", { className: "row" }, [gSel, cIn, el("button", { type: "submit", className: "btn primary compact", text: "授权给该会话" })]);
-      grantForm.addEventListener("submit", async e => { e.preventDefault(); const group = (gSel.value === "__custom__" ? cIn.value : gSel.value).trim(); if (!/^(group|private):[1-9][0-9]{0,19}$/.test(group)) { show("请输入合法会话键", "error"); return; } try { await api("PUT", `/admin/skill-runtime/${encodeURIComponent(item.skill)}/grants`, { group, enabled: true }); show(`已授权 ${group}`, "info"); await loadSkillRuntime(); } catch (err) { fail(err); } });
       const bodyNodes = [
         el("div", { className: "muted small", text: item.description }),
         "error" in item.state ? el("div", { className: "muted small", text: "加密登录态：不可用" }) : el("div", { className: "row" }, [el("span", { className: "small", text: `加密登录态：${item.state.fileCount} 文件 · ${bytes(item.state.totalBytes)}` }), el("div", { className: "grow" }), clearBtn]),
-        ...item.grants.map(g => el("div", { className: "row" }, [el("span", { className: "mono", text: g.group }), pill("已授权", "ok"), el("div", { className: "grow" }), el("button", { type: "button", className: "btn danger compact", text: "撤销", onclick: async () => { try { await api("PUT", `/admin/skill-runtime/${encodeURIComponent(item.skill)}/grants`, { group: g.group, enabled: false }); await loadSkillRuntime(); } catch (e) { fail(e); } } })])),
-        grantForm,
       ];
-      box.append(hasState || item.grants.length ? el("article", { className: "source stack" }, [el("div", { className: "row" }, [el("strong", { text: item.skill }), pill(item.enabled ? "已启用" : "已停用", item.enabled ? "ok" : "neutral")]), ...bodyNodes])
-        : el("details", { className: "source form-disclosure skill-runtime-compact" }, [el("summary", { className: "row" }, [el("strong", { text: item.skill }), el("span", { className: "muted small", text: "点击管理授权" })]), el("div", { className: "stack flat-stack" }, bodyNodes)]));
+      box.append(el("article", { className: "source stack" }, [el("div", { className: "row" }, [el("strong", { text: item.skill }), pill(item.enabled ? "已启用" : "已停用", item.enabled ? "ok" : "neutral")]), ...bodyNodes]));
     }
   } catch (e) { fail(e); }
 }

@@ -83,13 +83,11 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
     const history = await threadView("owner").sessionHistory("owner");
     expect(history.entries.length).toBeGreaterThan(0);
     expect((await threadView("owner").memoryList("owner", {})).items).toBeInstanceOf(Array);
-    expect(await threadView("owner").mcpAccess("owner", "notion")).toBeUndefined();
     expect(await threadView("owner").mcpApprovals("owner")).toEqual([]);
     expect(await threadView("owner").mcpToolCounts()).toEqual({});
     expect(await threadView("owner").mcpHealth()).toEqual({});
     expect(await threadView("owner").subagentList()).toEqual([]);
     expect(await threadView("owner").subagentHistory("11111111-1111-4111-8111-111111111111")).toBeUndefined();
-    expect((await admin("GET", "/admin/mcp/access?scope=owner&server=notion")).status).toBe(200);
     expect((await admin("GET", "/admin/mcp/approvals?scope=owner")).status).toBe(200);
     expect(openSpy).not.toHaveBeenCalled();
 

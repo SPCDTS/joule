@@ -112,18 +112,17 @@ describe("SubagentDO lifecycle, steer, timeout, and read-only views", () => {
   it("cancels timed-out subagent on parent alarm and exposes admin subagents list", async () => {
     const hold = gate();
     twoModels([spawn("超时任务", { timeoutMs: 1000 })], [{ text: "迟到结果", after: hold.promise }]);
-    const group = TEST_GROUP;
     try {
-      expect(await thread(group).submit(input(1, "派个慢的", 10000003, 200000001, true))).toEqual({ status: "done" });
-      const sub = await onlySubagent(group);
+      expect(await thread("owner").submit(input(1, "派个慢的", 10000001))).toEqual({ status: "done" });
+      const sub = await onlySubagent("owner");
 
-      await rows(group, "UPDATE subagents SET deadline=? WHERE id=?", Date.now() - 1, sub.id);
-      await runDurableObjectAlarm(thread(group));
-      expect((await threadView(group).subagentList())[0]?.status).toBe("timeout");
+      await rows("owner", "UPDATE subagents SET deadline=? WHERE id=?", Date.now() - 1, sub.id);
+      await runDurableObjectAlarm(thread("owner"));
+      expect((await threadView("owner").subagentList())[0]?.status).toBe("timeout");
 
-      const [report] = await reports(group, 1);
+      const [report] = await reports("owner", 1);
       expect(report?.text).toMatch(/^\[子 agent 超时\] id=/);
-      const list = await (await admin("GET", `/admin/threads/${group}/subagents`)).json<SubagentView[]>();
+      const list = await (await admin("GET", `/admin/threads/owner/subagents`)).json<SubagentView[]>();
       expect(list[0]?.id).toBe(sub.id);
     } finally {
       hold.open();
@@ -146,15 +145,13 @@ describe("SubagentDO lifecycle, steer, timeout, and read-only views", () => {
 });
 
 describe("subagent sandbox coding, MCP scoping, and isolation", () => {
-  it("delegates coding + r2:// files, scopes MCP per child, revokes on inbound.revoked, and isolates group members", async () => {
+  it("delegates coding + r2:// files, scopes MCP per child, revokes on inbound.revoked, and denies group subagents", async () => {
     fakeRemote();
     await login();
     const group = TEST_GROUP;
-    const ownerSandbox = (await env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner").list("owner")).assignedSandboxId;
     const targets: string[] = [];
 
-    // Install fake sandbox runtime for group sandbox
-    await runInDurableObject(env.SANDBOX.getByName(group), instance => {
+    await runInDurableObject(env.SANDBOX.getByName("owner"), instance => {
       const host = sandboxRuntimeFixture();
       Object.assign((instance as unknown as { workspace: { deps: Record<string, unknown> } }).workspace.deps, {
         runtime: host.client,
@@ -170,13 +167,12 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
 
     const revokeGate = gate();
     const { outputs } = twoModels([
-      spawn("越权沙箱检查", { sandboxId: ownerSandbox }),
+      spawn("群越权检查"),
+      { text: "群无子任务权" },
       spawn("受限 MCP 与编码", { mcpTools: [] }),
       { text: "已派出" },
       spawn("全能力并检查撤销"),
       { text: "已续派" },
-      outs => ({ tool: "subagent", args: { action: "message", id: idOf(outs[1]), text: "成员 B 越权插话" } }),
-      { text: "已拦截" },
     ], [
       { tool: "codemode", args: { code: 'text(JSON.stringify(ALL_TOOLS.map(t=>t.name))); text(await tools.bash({command:"pwd",timeout:120})); text(JSON.stringify(await tools.r2_write({key:"out.txt",content:"ok"})));' } },
       { text: "子 1 完成" },
@@ -185,28 +181,25 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
       { text: "子 2 完成" },
     ]);
 
-    // Owner MCP works on owner thread; first test group member spawn isolation & denied owner sandboxId
-    expect(await thread(group).submit(input(1, "群内多步编码", 10000003, 200000001, true))).toEqual({ status: "done" });
-    expect(outputs.parent[0]).toContain("sandbox_not_assigned");
+    // Non-owner group thread receives no subagent tool
+    expect(await thread(group).submit(input(1, "群内尝试派子任务", 10000003, 200000001, true))).toEqual({ status: "done" });
+    expect(outputs.parent[0]).toContain("Tool subagent is not available");
 
+    // Owner thread delegates coding + r2:// files and restricts MCP tools per child
+    expect(await thread("owner").submit(input(1, "多步编码", 10000001))).toEqual({ status: "done" });
     await vi.waitFor(() => expect(outputs.child.length).toBeGreaterThanOrEqual(2), { timeout: 8_000 });
     expect(outputs.child[0]).not.toContain("mcp_notion_");
     expect(outputs.child[0]).toContain("sandbox-ok");
     expect(outputs.child[0]).toContain("r2://out.txt");
-    expect(new TextDecoder().decode(await env.SANDBOX.getByName(group).readObject("r2://out.txt"))).toBe("ok");
+    expect(new TextDecoder().decode(await env.SANDBOX.getByName("owner").readObject("r2://out.txt"))).toBe("ok");
 
     // Revoking source inbound immediately denies child coding access and ignores subsequent reports
-    await rows(group, "UPDATE inbound SET revoked=1 WHERE kind='message'");
+    await rows("owner", "UPDATE inbound SET revoked=1 WHERE kind='message'");
     revokeGate.open();
     await expect.poll(() => outputs.child.at(-1), { timeout: 5_000 }).toContain("denied");
-    expect(await reports(group, 1)).toHaveLength(1);
+    expect(await reports("owner", 1)).toHaveLength(1);
     expect(runSpy).toHaveBeenCalled();
-    expect(targets.every(t => t === env.SANDBOX.idFromName(group).toString())).toBe(true);
-
-    // Another member cannot message/hijack member 10000003's child
-    await rows(group, "UPDATE inbound SET revoked=0 WHERE kind='message'");
-    expect(await thread(group).submit(input(2, "换成员插话", 10000004, 200000001, true))).toEqual({ status: "done" });
-    expect(outputs.parent.at(-1)).toContain("agent_child_identity_denied");
+    expect(targets.every(t => t === env.SANDBOX.idFromName("owner").toString())).toBe(true);
   });
 
   it("blocks stale remote or missing sandbox IDs for subagentCoding", async () => {
@@ -258,7 +251,6 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
       expect(await thread("owner").agentChildAllowed(doneId)).toBe(false);
       expect(await thread("owner").validateSubagentAccess(runningId)).toBeUndefined();
       expect(await thread("owner").validateSubagentAccess(doneId)).toBeUndefined();
-      await expect((async () => await thread("owner").agentChildNarrow(runningId))()).rejects.toThrow("agent_session_revoked");
       await expect((async () => await thread("owner").agentChildWake(doneId))()).rejects.toThrow("agent_session_revoked");
       await expect((async () => await thread("owner").subagentImportFile(doneId, `r2://agent-files/${"0".repeat(64)}/1-a.txt`, new Uint8Array([1])))()).rejects.toThrow("delegation_denied");
       await expect((async () => await thread("owner").subagentContext(runningId, { query: "测试" }))()).rejects.toThrow("subagent_unknown");
