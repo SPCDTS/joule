@@ -24,7 +24,7 @@ test.beforeAll(async () => {
       assert.equal(health.status, 200);
       const report = await health.json();
       assert.equal(report.commit, commit, '提交号不匹配');
-      for (const name of ['worker', 'requests', 'r2', 'model']) {
+      for (const name of ['worker', 'requests', 'r2']) {
         assert.equal(report.components[name], 'ready', name + ' 未就绪');
       }
       return;
@@ -36,6 +36,13 @@ test.beforeAll(async () => {
   } while (Date.now() < deadline);
   throw Error('等待测试部署就绪超时。' + reason);
 });
+
+async function requireModel() {
+  const health = await request('/admin/health', { headers: authorization });
+  assert.equal(health.status, 200);
+  const report = await health.json();
+  assert.equal(report.components.model, 'ready', '测试环境需要配置可用的模型凭据：' + (report.model?.unavailable ?? 'unknown'));
+}
 
 test('访客打开管理台，受保护的数据要求登录', async ({ app, browser }) => {
   assert.equal((await request('/admin/overview')).status, 401);
@@ -70,6 +77,7 @@ test.describe('管理员操作', () => {
   });
 
   test('网页发消息，查看同一回合的回复、执行轨迹和持久化历史', async ({ browser }) => {
+    await requireModel();
     const marker = 'joule-e2e-' + randomUUID();
     await browser.locator('button[data-view="chat"]').click();
     await browser.locator('#chat-input').fill('请在当前网页回复以下校验码，保留完整字符：' + marker);
@@ -86,6 +94,7 @@ test.describe('管理员操作', () => {
   test('线上沙箱导出文件，用户从当前网页回合下载原始字节', async ({ browser }) => {
     test.skip(Boolean(process.env.JOULE_E2E_LOCAL_ORIGIN), '本地 workerd 没有容器引擎');
     test.setTimeout(180_000);
+    await requireModel();
     const marker = 'joule-file-' + randomUUID(), name = marker + '.txt';
     await browser.locator('button[data-view="chat"]').click();
     await browser.locator('#chat-input').fill(

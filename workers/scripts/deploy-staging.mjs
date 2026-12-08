@@ -10,8 +10,8 @@ const root = fileURLToPath(new URL('../', import.meta.url));
 process.chdir(root);
 const { CLOUDFLARE_ACCOUNT_ID: account, CLOUDFLARE_API_TOKEN: token, STAGING_ADMIN_TOKEN: admin,
   STAGING_DEEPSEEK_API_KEY: modelKey, JOULE_E2E_COMMIT: commit } = process.env;
-if (!/^[a-f0-9]{32}$/.test(account ?? '') || !token || !admin || !modelKey || !/^[a-f0-9]{40}$/.test(commit ?? '')) {
-  throw Error('请配置测试环境 Cloudflare 账户、API 令牌、管理口令、模型密钥和完整提交号');
+if (!/^[a-f0-9]{32}$/.test(account ?? '') || !token || !admin || !/^[a-f0-9]{40}$/.test(commit ?? '')) {
+  throw Error('请配置测试环境 Cloudflare 账户、API 令牌、管理口令和完整提交号');
 }
 
 const configPath = await prepareDeployment('deployments/staging.json', false, {});
@@ -37,7 +37,7 @@ if (lookup.status === 404) {
 const temp = await mkdtemp(join(tmpdir(), 'joule-staging-'));
 try {
   const path = join(temp, 'bindings.json');
-  await writeFile(path, JSON.stringify({ ADMIN_TOKEN: admin, DEEPSEEK_API_KEY: modelKey }), { mode: 0o600 });
+  await writeFile(path, JSON.stringify({ ADMIN_TOKEN: admin, ...(modelKey ? { DEEPSEEK_API_KEY: modelKey } : {}) }), { mode: 0o600 });
   const result = spawnSync(process.execPath, ['node_modules/wrangler/bin/wrangler.js', 'deploy', '--config', configPath,
     '--var', 'JOULE_COMMIT:' + commit, '--secrets-file', path], { stdio: 'inherit' });
   if (result.error) throw result.error;

@@ -101,15 +101,15 @@ Windows Sandbox 沿用原 Windows MCP 服务与任务账本。[WSB 配置](WINDO
 | `joule-staging-assets` | 独立 R2 桶，部署时检查并在缺失时创建 |
 | GitHub Environment「joule-staging」 | 保存测试部署和浏览器登录所需的密钥 |
 
-在「Settings」→「Environments」创建「joule-staging」，将可部署分支限制为 `staging` 和 `main`。在该环境写入以下 Secret。
+在「Settings」→「Environments」创建「joule-staging」，将可部署分支限制为 `staging` 和 `main`。在该环境配置以下 Secret。首次部署仅需 Cloudflare 的两项凭据。
 
 | Secret | 内容 |
 | --- | --- |
 | `CLOUDFLARE_ACCOUNT_ID` | 托管测试 Worker 的账户 ID |
 | `CLOUDFLARE_API_TOKEN` | 可在目标账户发布 Workers、容器，读写测试 R2 桶，并在目标 zone 绑定自定义域名的令牌 |
-| `STAGING_ADMIN_TOKEN` | 随机生成的独立管理口令，也是测试管理台的登录口令 |
-| `STAGING_DEEPSEEK_API_KEY` | 测试专用 DeepSeek 密钥。网页对话用例会产生实际模型调用费用 |
+| `STAGING_ADMIN_TOKEN` | 可选的固定管理口令。缺省时 Actions 为此次部署生成随机口令，仅供该作业的 Chromium 验收。人工登录和独立复验需设置固定口令后重新部署 |
+| `STAGING_DEEPSEEK_API_KEY` | 完整模型验收所需的测试专用 DeepSeek 密钥。首次部署可以留空。网页对话用例会产生实际模型调用费用 |
 
-首次部署可将已通过 PR 检查的提交推到 `staging`。账户须已启用 R2、Containers，并托管测试域名所在的 zone。部署入口为 `node workers/scripts/deploy-staging.mjs`，使用仓库中的测试档案，构建并发布沙箱镜像。该入口只下发管理口令和模型密钥。QQ、邮箱、设备和 GitHub App 的真实账户接入另行配置。恢复旧版本时，可在专用分支用常规回退提交重新发布，再核对浏览器报告。
+首次部署可将已通过 PR 检查的提交推到 `staging`。账户须已启用 R2、Containers，并托管测试域名所在的 zone。部署入口为 `node workers/scripts/deploy-staging.mjs`，使用仓库中的测试档案，构建并发布沙箱镜像。该入口下发管理口令，有测试模型密钥时一并设置。缺少可用模型时，对话与容器交付用例会明确失败，其余用例照常验证。QQ、邮箱、设备和 GitHub App 的真实账户接入另行配置。恢复旧版本时，可在专用分支用常规回退提交重新发布，再核对浏览器报告。
 
 已有部署可独立复验。把要核对的部署 SHA 写入 `JOULE_E2E_COMMIT`，在本机环境提供 `STAGING_ADMIN_TOKEN`，然后运行 `npm run e2e:staging`。浏览器依赖与覆盖范围见[端到端验证](EVAL.md#浏览器端到端验证)。

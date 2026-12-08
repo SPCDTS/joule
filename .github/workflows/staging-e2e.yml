@@ -62,17 +62,26 @@ jobs:
       - run: npm --prefix e2e install --no-audit --no-fund
       - working-directory: e2e
         run: npx --no-install playwright install --with-deps chromium
+      - name: Prepare browser login for this deployment
+        env:
+          STAGING_ADMIN_TOKEN: ${{ secrets.STAGING_ADMIN_TOKEN }}
+        shell: bash
+        run: |
+          if [[ -z "$STAGING_ADMIN_TOKEN" ]]; then
+            STAGING_ADMIN_TOKEN=$(openssl rand -hex 32)
+            echo "::add-mask::$STAGING_ADMIN_TOKEN"
+          fi
+          [[ "$STAGING_ADMIN_TOKEN" != *$'\n'* && "$STAGING_ADMIN_TOKEN" != *$'\r'* ]]
+          printf 'STAGING_ADMIN_TOKEN=%s\n' "$STAGING_ADMIN_TOKEN" >> "$GITHUB_ENV"
       - name: Deploy isolated Worker, container and R2
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          STAGING_ADMIN_TOKEN: ${{ secrets.STAGING_ADMIN_TOKEN }}
           STAGING_DEEPSEEK_API_KEY: ${{ secrets.STAGING_DEEPSEEK_API_KEY }}
           JOULE_E2E_COMMIT: ${{ github.sha }}
         run: node workers/scripts/deploy-staging.mjs
       - name: Verify deployed commit in Chromium
         env:
-          STAGING_ADMIN_TOKEN: ${{ secrets.STAGING_ADMIN_TOKEN }}
           JOULE_E2E_COMMIT: ${{ github.sha }}
         run: npm run e2e:staging
       - uses: actions/upload-artifact@v4
