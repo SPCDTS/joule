@@ -389,6 +389,14 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
       await rows("owner", "UPDATE subagents SET created_at=?, last_progress_at=?, last_watch_at=? WHERE id=?", staleAt, staleAt, staleAt, stuckId);
       await runDurableObjectAlarm(thread("owner"));
       await vi.waitFor(async () => expect(await rows("owner", "SELECT 1 FROM inbound WHERE kind='subagent' AND text LIKE '[子 agent 疑似停滞]%' AND status='done'")).toHaveLength(1), { timeout: 8_000 });
+
+      // Revoked source inbound causes checkWatch() to mark running child revoked=1 and clear nextWatch()
+      await rows("owner", "UPDATE inbound SET revoked=1 WHERE kind='message'");
+      await rows("owner", "UPDATE subagents SET last_watch_at=? WHERE id=?", staleAt, stuckId);
+      await runDurableObjectAlarm(thread("owner"));
+      expect(await rows<{ revoked: number }>("owner", "SELECT revoked FROM subagents WHERE id=?", stuckId)).toEqual([{ revoked: 1 }]);
+      const nextWatchAt = await runInDurableObject(thread("owner"), i => (i as unknown as { subagents: ParentSubagents }).subagents.nextWatch());
+      expect(nextWatchAt).toBeUndefined();
     } finally {
       toolGate.open();
       stallHold.open();

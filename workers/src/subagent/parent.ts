@@ -214,7 +214,10 @@ export class ParentSubagents {
     const thread = await this.host.thread();
     for (const row of candidates) {
       const origin = JSON.parse(row.origin_json) as SubagentOrigin;
-      if (!await this.sourceActive(origin)) continue;
+      if (!await this.sourceActive(origin)) {
+        await this.host.db.run("UPDATE subagents SET revoked=1 WHERE id=? AND status='running'", row.id);
+        continue;
+      }
       const child = await this.childStatus(thread, row.id, statusTimeoutMs);
       await this.host.db.run("UPDATE subagents SET last_watch_at=? WHERE id=? AND status='running'", now, row.id);
       const decision = evaluateSubagentWatch({
@@ -228,7 +231,7 @@ export class ParentSubagents {
         await this.apply(row.id, { status: decision.status, version: decision.version });
         await this.host.db.run("UPDATE subagents SET status=?,ended_at=COALESCE(ended_at,?) WHERE id=? AND status='running'", decision.status, now, row.id);
         notifyAdmin(this.host.env, this.host.ctx, { topics: ["subagents", "chat"], thread, actor: row.id });
-        if (decision.status !== "cancelled" && (!row.last_report_at || row.last_report_at < row.created_at)) {
+        if (decision.status !== "cancelled" && (!row.last_report_at || row.last_report_at < Math.max(row.created_at, row.last_progress_at ?? 0))) {
           const seq = (row.watch_seq ?? 0) + 1;
           const detail = `子任务已变为 ${STATUS_TEXT[decision.status]}${decision.progress?.text ? `（最近结果：${decision.progress.text}）` : ""}，已自动同步状态。`;
           await this.host.wake(this.input(row, identity, reportKey(row.id, `watch-sync@${seq}`), watchReportText("sync", row.id, row.task, detail)));
