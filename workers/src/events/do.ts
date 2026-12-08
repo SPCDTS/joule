@@ -347,7 +347,9 @@ export class EventsDO extends DurableObject<Env> {
       const r = this.source(s.id), settings = r ? this.settings(r) : DEFAULT_SETTINGS;
       return { id: s.id, configured: s.configured(), enabled: !!r?.enabled, paused: !!r?.paused, pauseReason: r?.pause_reason ?? null, degraded: !!r?.degraded, failures: r?.failures ?? 0, cursor: s.id === "outlook" ? !!r?.cursor : r?.cursor ?? null, lastPollAt: r?.last_poll_at ?? null, lastErrorCode: r?.last_error_code ?? null, held: this.heldCount(s.id), budget: { used: this.budgetUsed(s.id), perHour: settings.budgetPerHour }, settings };
     });
-    const runs = this.sql.exec<RunRow>("SELECT * FROM event_run ORDER BY delivered_at DESC, rowid DESC LIMIT 20").toArray().map(r => ({ key: r.input_key, source: r.source, events: (JSON.parse(r.keys_json) as unknown[]).length, deliveredAt: r.delivered_at, status: r.status, endedAt: r.ended_at }));
+    const runs = this.sql.exec<RunRow>(
+      "SELECT input_key, source, keys_json, delivered_at, status, ended_at FROM (SELECT input_key, source, keys_json, delivered_at, status, ended_at, rowid AS rid, ROW_NUMBER() OVER (PARTITION BY source ORDER BY delivered_at DESC, rowid DESC) AS rn FROM event_run) WHERE rn <= 20 ORDER BY delivered_at DESC, rid DESC",
+    ).toArray().map(r => ({ key: r.input_key, source: r.source, events: (JSON.parse(r.keys_json) as unknown[]).length, deliveredAt: r.delivered_at, status: r.status, endedAt: r.ended_at }));
     const watch = this.sql.exec<{ expiration: number }>("SELECT expiration FROM gmail_watch WHERE id = 'owner'").toArray()[0];
     return { sources, runs, outlook: this.outlookAuth.status(), github: { ...this.github.status(), capabilities: this.githubCapabilities.snapshot(), connections: this.githubConnections.snapshot(), configured: this.githubConnections.configured() }, watch: { topic: !!this.watchTopic(), expiration: watch?.expiration ?? null } };
   }

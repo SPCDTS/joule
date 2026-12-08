@@ -122,6 +122,17 @@ describe("events, Gmail PubSub/Watch, Joule Mail and Outlook", () => {
     await eventsSql("INSERT INTO event_run (input_key, source, keys_json, delivered_at, status) VALUES ('k1','gmail','[]',1,'queued'),('k2','gmail','[]',2,'queued'),('k3','gmail','[]',3,'queued')");
     await events().finishRun("k1", "failed"); await events().finishRun("k2", "failed"); await events().finishRun("k3", "failed");
     expect(await eventsSql("SELECT paused, pause_reason FROM event_source WHERE id='gmail'")).toEqual([{ paused: 1, pause_reason: "turn_failures" }]);
+
+    // Per-source run retention in adminStatus() prevents GitHub bursts from crowding out Outlook/other sources
+    for (let i = 1; i <= 2; i++) {
+      await eventsSql("INSERT INTO event_run (input_key, source, keys_json, delivered_at, status, ended_at) VALUES (?, 'outlook', '[\"o\"]', ?, 'silent', ?)", `out-${i}`, 100 + i, 110 + i);
+    }
+    for (let i = 1; i <= 25; i++) {
+      await eventsSql("INSERT INTO event_run (input_key, source, keys_json, delivered_at, status, ended_at) VALUES (?, 'github', '[\"g\"]', ?, 'silent', ?)", `gh-${i}`, 1000 + i, 1010 + i);
+    }
+    const status = await events().adminStatus();
+    expect(status.runs.filter(r => r.source === "outlook")).toHaveLength(2);
+    expect(status.runs.filter(r => r.source === "github")).toHaveLength(20);
   });
 
   it("handles Joule Mail routing, deduplicated archive, mail_read/send, large recovery, and Outlook reauth alerts", async () => {

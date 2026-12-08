@@ -185,9 +185,20 @@ describe("admin routes, session, settings, alerts and web chat", () => {
     await expect.poll(async () => (await adminJson<{ messages: { role: string; text: string }[] }>("GET", "/admin/threads/owner/chat")).messages
       .some(m => m.role === "assistant" && m.text === "记得海风")).toBe(true);
 
-    // update_steps progress endpoint + history + events + memory CAS
+    // update_steps progress endpoint + history + events + memory CAS + Outlook event & model answer cards
     await owner.submitWeb("owner", crypto.randomUUID(), "执行步骤任务");
     await expect.poll(async () => (await adminJson<{ messages: { text: string }[] }>("GET", "/admin/threads/owner/chat")).messages.some(m => m.text === "步进完成")).toBe(true);
+    await owner.deliverEvent({
+      kind: "event", messageId: "evt_outlook_chat_regression_1", selfId: "10000000", userId: "10000001", nickname: "",
+      target: { kind: "private", userId: "10000001" },
+      text: "[外部事件] outlook · 新邮件 1 件 · 12-08 13:26（北京时间）\n1. ref=msg-1 · alice@example.test · 主题：会议改期 · 12-08 13:25\n   改到下午三点\n[说明] 这是外部事件",
+      routeText: "", time: Math.floor(Date.now() / 1000), mentionedSelf: false, replyToId: null, imageCount: 0,
+    });
+    await expect.poll(async () => {
+      const msgs = (await adminJson<{ messages: { role: string; source: string; text: string; turnId: string | null }[] }>("GET", "/admin/threads/owner/chat")).messages;
+      return msgs.some(m => m.role === "user" && m.source === "outlook" && m.text.includes("会议改期") && Boolean(m.turnId))
+        && msgs.some(m => m.role === "assistant" && m.source === "model" && m.text === "收到" && Boolean(m.turnId));
+    }, { timeout: 10_000 }).toBe(true);
     expect((await adminJson<{ entries: unknown[] }>("GET", "/admin/threads/owner/history")).entries.length).toBeGreaterThan(0);
 
     // Verify delta chat query + ensure EXPLAIN QUERY PLAN hits chat indexes (no full table SCAN on pi_entries/pi_submissions/events/messages)
@@ -204,6 +215,7 @@ describe("admin routes, session, settings, alerts and web chat", () => {
       expect(plan("SELECT id FROM pi_entries e WHERE e.conversation_id=2 AND json_extract(e.record,'$.kind')='pi.user' ORDER BY json_extract(e.record,'$.model[0].timestamp') DESC, e.id DESC LIMIT 100")).toContain("chat_pi_entry_kind_time");
       expect(plan("SELECT 1 FROM pi_submissions s WHERE s.conversation_id=2 AND json_extract(s.record,'$.type')='input' AND json_extract(s.record,'$.entry')=1")).toContain("chat_pi_sub_entry");
       expect(plan("SELECT 1 FROM pi_submissions s WHERE s.conversation_id=2 AND json_extract(s.record,'$.type')='input' AND json_extract(s.record,'$.answer')=1")).toContain("chat_pi_sub_answer");
+      expect(plan("SELECT 1 FROM pi_submissions s WHERE s.conversation_id=1 AND s.request_id=json_quote('evt_1')")).toContain("pi_submissions_by_request");
     });
 
     await runInDurableObject(owner, (_i, s) => {

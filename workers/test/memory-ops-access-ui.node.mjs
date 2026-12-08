@@ -33,16 +33,34 @@ test("memory-ops 视图覆盖记忆乱序保护、画像冲突、Skill 运行时
     }
     if (url === "/admin/skill-runtime/shop/state/clear") return Response.json({ skill: "shop", cleared: true });
     if (url === "/admin/event-sources") {
+      const now = Date.now();
+      const receipts = Array.from({ length: 12 }, (_, i) => ({
+        delivery_id: `del-${String(i + 1).padStart(2, "0")}-abcdef`,
+        received_at: now - i * 60_000,
+        repository: "SPCDTS/cs_agent",
+        event: "push",
+        action: "",
+        state: "done",
+        reason: null,
+        outcome: "silent",
+      }));
+      const runs = Array.from({ length: 12 }, (_, i) => ({
+        source: "outlook",
+        status: "silent",
+        deliveredAt: now - i * 60_000,
+        events: 1,
+        endedAt: now - i * 60_000 + 5000,
+      }));
       return Response.json({
         sources: [
-          { id: "gmail", paused: false, degraded: false, configured: true, budget: { used: 1, perHour: 20 }, held: 0, settings: { intervalS: 300, mergeWindowS: 60, budgetPerHour: 20, filters: { requireLabels: ["INBOX"], excludeLabels: [], excludeSenders: [] } } },
-          { id: "outlook", paused: false, degraded: false, configured: true, budget: { used: 0, perHour: 20 }, held: 0, settings: { intervalS: 300, mergeWindowS: 60, budgetPerHour: 20, filters: { requireLabels: [], excludeLabels: [], excludeSenders: [] } } },
-          { id: "github", paused: false, degraded: false, configured: true, budget: { used: 0, perHour: 20 }, held: 0, settings: { intervalS: 300, mergeWindowS: 60, budgetPerHour: 20, filters: { requireLabels: [], excludeLabels: [], excludeSenders: [] } } },
+          { id: "gmail", paused: false, degraded: false, configured: true, cursor: "100", lastPollAt: now, budget: { used: 1, perHour: 20 }, held: 0, settings: { intervalS: 300, mergeWindowS: 60, budgetPerHour: 20, filters: { requireLabels: ["INBOX"], excludeLabels: [], excludeSenders: [] } } },
+          { id: "outlook", paused: false, degraded: false, configured: true, cursor: true, lastPollAt: now, budget: { used: 0, perHour: 20 }, held: 0, settings: { intervalS: 300, mergeWindowS: 60, budgetPerHour: 20, filters: { requireLabels: [], excludeLabels: [], excludeSenders: [] } } },
+          { id: "github", paused: false, degraded: false, configured: true, cursor: null, lastPollAt: null, budget: { used: 0, perHour: 20 }, held: 0, settings: { intervalS: 300, mergeWindowS: 60, budgetPerHour: 20, filters: { requireLabels: [], excludeLabels: [], excludeSenders: [] } } },
         ],
-        watch: { topic: "projects/p/topics/t", expiration: Date.now() + 3600_000 },
+        watch: { topic: "projects/p/topics/t", expiration: now + 3600_000 },
         outlook: { address: "me@example.test", reauth: false },
-        github: { configured: true, revision: "1", value: { repositoryIds: [{ installationId: 456, repositoryId: 42 }], selections: ["issues"], rules: [], commentFilters: { excludeConnectedUser: true, ignoreBots: false }, paused: false, settings: { intervalS: 300, mergeWindowS: 60, budgetPerHour: 20 } }, connections: { slug: "test-app", installations: [{ installationId: 456, user: { id: 7, login: "owner" }, repositories: [{ id: 42, name: "SPCDTS/cs_agent" }] }], identities: [{ id: 7, login: "owner" }] }, receipts: [] },
-        runs: [],
+        github: { configured: true, revision: "1", value: { repositoryIds: [{ installationId: 456, repositoryId: 42 }], selections: ["issues"], rules: [], commentFilters: { excludeConnectedUser: true, ignoreBots: false }, paused: false, settings: { intervalS: 300, mergeWindowS: 60, budgetPerHour: 20 } }, connections: { slug: "test-app", installations: [{ installationId: 456, user: { id: 7, login: "owner" }, repositories: [{ id: 42, name: "SPCDTS/cs_agent" }] }], identities: [{ id: 7, login: "owner" }] }, receipts },
+        runs,
       });
     }
     if (url === "/admin/mailboxes") return Response.json({ domain: "mail.example.test", configured: true, addresses: ["bot@mail.example.test"] });
@@ -93,7 +111,24 @@ test("memory-ops 视图覆盖记忆乱序保护、画像冲突、Skill 运行时
   await settle();
   assert.match(document.getElementById("sources").textContent, /GitHub App/);
   assert.match(document.getElementById("sources").textContent, /me@example\.test/);
+  assert.match(document.getElementById("sources").textContent, /游标已建立/);
+  assert.match(document.getElementById("sources").textContent, /未打扰/);
+  assert.match(document.getElementById("sources").textContent, /第 1 页 · 每页 10 条 · 共 12 条/);
   assert.match(document.getElementById("mail-list").textContent, /测试邮件/);
+
+  const sourceCards = [...document.querySelectorAll("#sources .source")];
+  const outlookCard = sourceCards.find(c => c.querySelector(".source-head strong")?.textContent === "Outlook");
+  const githubCard = sourceCards.find(c => c.querySelector(".source-head strong")?.textContent === "GitHub App");
+  assert.equal(outlookCard.querySelectorAll("tbody tr").length, 10);
+  assert.equal(githubCard.querySelectorAll("tbody tr").length, 10);
+  const outlookPager = outlookCard.querySelector('.scroll + [data-list-pager="true"]');
+  const githubPager = githubCard.querySelector('.scroll + [data-list-pager="true"]');
+  await click([...outlookPager.querySelectorAll("button")].find(b => b.textContent === "下一页"));
+  await click([...githubPager.querySelectorAll("button")].find(b => b.textContent === "下一页"));
+  assert.equal(outlookCard.querySelectorAll("tbody tr").length, 2);
+  assert.equal(githubCard.querySelectorAll("tbody tr").length, 2);
+  assert.match(outlookPager.textContent, /第 2 页/);
+  assert.match(githubPager.textContent, /第 2 页/);
 
   const ghBtn = text => [...document.querySelectorAll("#sources button")].find(b => b.textContent === text);
   await click(ghBtn("确认连接刚授权的 GitHub 身份"));
