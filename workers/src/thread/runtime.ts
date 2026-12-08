@@ -19,6 +19,7 @@ import type { McpAuthority, McpToolSelection } from "../mcp/policy";
 import { MemoryStore, renderMemorySection } from "../memory/store";
 import { createMemoryTools, type MemoryBinding } from "../memory/tools";
 import { MEMORY_RULE } from "../memory/types";
+import { createMindExternalTools, createMindOwnerTools } from "../mind/tools";
 import { MediaRepository, type AssetRef } from "../media/repository";
 import { hostedSearchSteps, modelChange, selectionFromAgent } from "../models";
 import { createOutlookTools } from "../outlook/tools";
@@ -50,7 +51,7 @@ import { createWebPageTool } from "../tools/web-page";
 import { createWorkspaceAdminExtension } from "../tools/workspace-admin";
 import { isWeb, isWebAdmin, targetOf, type InboundRow, type ToolProfile } from "./model";
 
-const context = BACKGROUND_CONTEXT, EVENT_MODEL_TOOLS = new Set(["send_message", "qq_context", "mem_search", "gmail_search", "gmail_read", "outlook_read", "mail_list", "mail_read", "web_page", "read_skill"]);
+const context = BACKGROUND_CONTEXT, EVENT_MODEL_TOOLS = new Set(["send_message", "qq_context", "mem_search", "mind_recall", "gmail_search", "gmail_read", "outlook_read", "mail_list", "mail_read", "web_page", "read_skill"]);
 const REPLY_GUARD_PROMPT = "系统提示：你刚才直接输出的文字用户看不到，且本轮尚未调用 send_message 或 send_file 发送任何内容。若需要将上述内容回复给用户，请立即调用 send_message 发送纯文本回复；若本轮确实无需对外回复，请直接结束且不要输出正文。";
 export type SharedHarness = { harness: Harness; root: Conversation; registry: Registry; models: MutableModels; selection: ModelSelection; switchCompactKeepTokens?: number; flushTelemetry(): Promise<void>; clearTraceBinding(): void };
 export type Runtime = SharedHarness & { profile: ToolProfile; syncSchedule(privileged: boolean): Promise<void>; mcp: ThreadMcp; recovered: boolean };
@@ -164,6 +165,17 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
             },
             onForget: () => host.scheduleProfileSelfHeal(ns),
           }),
+          ...(ns === "owner"
+            ? createMindOwnerTools(() => host.env.MIND.getByName("main"), async (api, c) => {
+              const i = await curInput(api, c), p = i ? await host.policyPrincipal(i) : undefined;
+              return p && p.owner && p.domain !== "external_untrusted" ? { thread: ns, actor: p.actor } : undefined;
+            })
+            : createMindExternalTools(() => host.env.MIND.getByName("main"), async (api, c) => {
+              const i = await curInput(api, c);
+              return i && !i.revoked && i.kind === "message" && i.user_id !== i.self_id
+                ? { thread: ns, channel: "qq", senderId: i.user_id, senderLabel: i.nickname || i.user_id }
+                : undefined;
+            })),
           ...(ns === "owner" ? [...(host.env.OUTLOOK_CLIENT_ID && host.env.OUTLOOK_CLIENT_SECRET ? createOutlookTools(ownerMailTurn, () => host.env.EVENTS.getByName("main")) : []), ...createGmailTools(ownerMailTurn, () => host.env.EVENTS.getByName("main")), ...createMailTools(ownerMailTurn, host.env)] : []),
           createWebPageTool(),
           createImageTool({ models: host.models(), fetch: host.modelFetch, repository: new MediaRepository({ bucket: host.env.ASSETS, scope: ns }),

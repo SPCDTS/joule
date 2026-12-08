@@ -2,7 +2,7 @@ import { cleanName, type Target } from "./policy";
 import { beijingWeekday, formatBeijingTime } from "./memory/types";
 
 const TURN_CONTEXT_START = "<turn-context>\n", TURN_CONTEXT_END = "\n</turn-context>";
-const RESERVED_TURN_CONTEXT_TAGS = ["turn-context", "turn-identity", "time", "recent-memory", "commitments", "schedules", "turn-steps"] as const;
+const RESERVED_TURN_CONTEXT_TAGS = ["turn-context", "turn-identity", "time", "recent-memory", "commitments", "schedules", "turn-steps", "mind-self", "mind-owner", "mind-person", "mind-memory", "mind-commitments", "external-inbox"] as const;
 export const BASE_IDENTITY_RULE = "你是 Joule，一个自托管个人助手。默认直接给出结论，保持简洁自然、贴合聊天场景；不确定或工具失败时如实说明原因与下一步，不编造事实或结果。";
 export const SEND_RULE = "回复通道：用户看不到你直接输出的文字，答复、确认、汇报或提问必须调用 send_message（文字/图片）或 send_file（附件）。进度消息省略 final，所有工作完成后单独调用 send_message(final:true)。消息按纯文本原样显示，不渲染 Markdown 链接，也不解析内部标签。\n" +
   "- QQ（私聊/群）：群聊用户消息回合的首条回复会自动 @ 发送者；queued 仅表示入队，不代表已送达。\n" +

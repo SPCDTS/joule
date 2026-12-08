@@ -22,11 +22,12 @@ interface __BaseEnv_Env {
 	SUBAGENT: DurableObjectNamespace<import("./src/index").SubagentDO>;
 	SANDBOX: DurableObjectNamespace<import("./src/index").SandboxDO>;
 	CLOUDFLARE_WORKSPACE_RESOURCES: DurableObjectNamespace<import("./src/index").CloudflareWorkspaceResourcesDO>;
+	MIND: DurableObjectNamespace<import("./src/index").MindDO>;
 }
 declare namespace Cloudflare {
 	interface GlobalProps {
 		mainModule: typeof import("./src/index");
-		durableNamespaces: "ThreadDO" | "BridgeDO" | "RegistryDO" | "ScheduleDO" | "EventsDO" | "SubagentDO" | "SandboxDO" | "RequestsDO" | "CloudflareWorkspaceResourcesDO";
+		durableNamespaces: "ThreadDO" | "BridgeDO" | "RegistryDO" | "ScheduleDO" | "EventsDO" | "SubagentDO" | "SandboxDO" | "RequestsDO" | "CloudflareWorkspaceResourcesDO" | "MindDO";
 	}
 	interface Env extends __BaseEnv_Env {}
 }

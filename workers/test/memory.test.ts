@@ -11,7 +11,8 @@ import { MemoryStore, memoryHash, renderCommitmentsSection, renderLines, renderM
 import { parseMemoryTime } from "../src/memory/types";
 import { createMemoryTools, type MemoryBinding } from "../src/memory/tools";
 import * as models from "../src/models";
-import { input } from "./helpers";
+import worker from "../src/index";
+import { TOKEN, input, scriptedModel } from "./helpers";
 
 afterEach(async () => {
   await reset();
@@ -179,5 +180,74 @@ describe("memory store, tools, extractor and consolidation", () => {
     });
     expect(MEMORY_EXTRACT_PROMPT.length).toBeGreaterThan(10);
     expect(typeof directComplete).toBe("function");
+  });
+
+  it("backfills legacy owner brain idempotently, isolates MindDO projections across channels, and exposes /admin/mind/* routes", async () => {
+    await useStore(async store => {
+      await store.writeProfile("主人画像：工程师", "none");
+      await store.remember({ kind: "preference", text: "偏好深色模式", author: "dashboard" });
+      await store.remember({ kind: "commitment", text: "周五前写完周报", author: "dashboard", due_at: 2_000_000_000 });
+    });
+    const reg = env.REGISTRY.getByName("main");
+    const auth = { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" };
+    await worker.fetch(new Request("https://test/admin/persona", { method: "PUT", headers: auth, body: JSON.stringify({ text: "我是 Joule，独立个人助手。", expected: (await reg.persona()).revision }) }), { ...env, ADMIN_TOKEN: TOKEN });
+
+    const mind = env.MIND.getByName("main");
+    const first = await mind.ensureBackfill();
+    expect(first.alreadyDone).toBe(false);
+    expect(first.backfilledMemories).toBe(1);
+    expect(first.backfilledCommitments).toBe(1);
+
+    // Idempotent second run & non-destructive legacy storage
+    const second = await mind.ensureBackfill();
+    expect(second.alreadyDone).toBe(true);
+    expect((await useStore(s => s.list())).items).toHaveLength(2);
+
+    // Owner tools + external tools end-to-end
+    const ownerSeen = scriptedModel([
+      { name: "mind_person", args: { action: "upsert", displayName: "Bob", relationship: "同事", channel: "qq", externalId: "10000003" } },
+      { name: "mind_remember", args: { domain: "self", visibility: "public_self", text: "Joule 喜欢帮助大家" } },
+      { name: "mind_commitment", args: { action: "create", title: "提交季度总结" } },
+      { name: "", args: {} },
+    ]);
+    await owner().submit(input(1, "记录联系人和待办", 10000001));
+    expect(ownerSeen.outputs.join("\n")).toContain("提交季度总结");
+
+    const extSeen = scriptedModel([
+      { name: "note_observation", args: { text: "Bob 最近在学 Rust" } },
+      { name: "relay_to_owner", args: { summary: "Bob 问周六是否聚餐" } },
+      { name: "mem_remember", args: { kind: "fact", text: "普通群聊旧工具仍独立或仅限本群" } },
+      { name: "send_message", args: { text: "好的，已帮你转达", final: true } },
+    ]);
+    await env.THREAD.getByName("private:10000003").submit(input(2, "帮我转告主人周六聚餐", 10000003));
+    expect(extSeen.outputs.some(o => o.includes('"status":"noted"'))).toBe(true);
+    expect(extSeen.outputs.some(o => o.includes('"status":"queued_for_owner"'))).toBe(true);
+    expect(extSeen.outputs.join("\n")).not.toContain("工程师");
+
+    // Strict Information Wall in DO projection
+    const bobProj = await mind.projectContext({ kind: "external", thread: "private:10000003", channel: "qq", senderId: "10000003" });
+    expect(bobProj.ownerText).toBeUndefined();
+    expect(bobProj.commitmentsText).toBeUndefined();
+    expect(bobProj.inboxText).toBeUndefined();
+    expect(bobProj.memoryText).toContain("Joule 喜欢帮助大家");
+    expect(bobProj.memoryText).toContain("Bob 最近在学 Rust");
+    expect(bobProj.memoryText).not.toContain("偏好深色模式");
+
+    const strangerProj = await mind.projectContext({ kind: "external", thread: "private:10000099", channel: "qq", senderId: "10000099" });
+    expect(strangerProj.memoryText ?? "").not.toContain("Bob 最近在学 Rust");
+
+    const ownerProj = await mind.projectContext({ kind: "owner", thread: "owner" });
+    expect(ownerProj.ownerText).toContain("主人画像：工程师");
+    expect(ownerProj.inboxText).toContain("Bob 问周六是否聚餐");
+
+    // Admin HTTP endpoints
+    const ov = await worker.fetch(new Request("https://test/admin/mind/overview", { headers: auth }), { ...env, ADMIN_TOKEN: TOKEN });
+    expect(ov.status).toBe(200);
+    expect(await ov.json()).toMatchObject({ counts: { inboxUnread: 1 } });
+
+    const inbox = await (await worker.fetch(new Request("https://test/admin/mind/inbox", { headers: auth }), { ...env, ADMIN_TOKEN: TOKEN })).json<{ items: { id: string }[] }>();
+    const ack = await worker.fetch(new Request(`https://test/admin/mind/inbox/${inbox.items[0]!.id}/ack`, { method: "POST", headers: auth }), { ...env, ADMIN_TOKEN: TOKEN });
+    expect(ack.status).toBe(200);
+    expect((await mind.listInbox("unread"))).toHaveLength(0);
   });
 });

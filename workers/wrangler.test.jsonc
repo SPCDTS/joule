@@ -25,7 +25,8 @@
       // 子 agent：每个一个对象，名字 sub:<父线程键>:<id>，结束 14 天后自删
       { "name": "SUBAGENT", "class_name": "SubagentDO" },
       { "name": "SANDBOX", "class_name": "SandboxDO" },
-      { "name": "CLOUDFLARE_WORKSPACE_RESOURCES", "class_name": "CloudflareWorkspaceResourcesDO" }
+      { "name": "CLOUDFLARE_WORKSPACE_RESOURCES", "class_name": "CloudflareWorkspaceResourcesDO" },
+      { "name": "MIND", "class_name": "MindDO" }
     ]
   },
   "migrations": [
@@ -40,7 +41,8 @@
     { "tag": "v9", "new_sqlite_classes": ["SandboxDO"] },
     { "tag": "v10", "new_sqlite_classes": ["RequestsDO"] },
     { "tag": "v11", "new_sqlite_classes": ["SandboxFleetDO"] },
-    { "tag": "v12", "renamed_classes": [{ "from": "SandboxFleetDO", "to": "CloudflareWorkspaceResourcesDO" }] }
+    { "tag": "v12", "renamed_classes": [{ "from": "SandboxFleetDO", "to": "CloudflareWorkspaceResourcesDO" }] },
+    { "tag": "v13", "new_sqlite_classes": ["MindDO"] }
   ],
   // QQ_OWNER、NAPCAT_TOKEN、DEEPSEEK_API_KEY、OAUTH_STORE_KEY 等都是 secrets（wrangler secret put），不写在这里
   "vars": {

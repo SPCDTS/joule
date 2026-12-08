@@ -1,0 +1,386 @@
+import { DurableObject } from "cloudflare:workers";
+import type { Env } from "../env";
+import { containsSecret } from "../shared/redact";
+import { buildProjection } from "./projection";
+import { MIND_SCHEMA } from "./schema";
+import type {
+  CommitmentRecord,
+  ConversationRecord,
+  ExternalInboxItem,
+  MindDomain,
+  MindMemoryRecord,
+  MindProjection,
+  MindTrust,
+  MindVisibility,
+  OwnerProfile,
+  PersonIdentityRecord,
+  PersonRecord,
+  ProjectionAudience,
+  SelfIdentity,
+} from "./types";
+
+export type LegacyMemorySnapshot = {
+  profileText: string;
+  entries: Array<{
+    id: number;
+    kind: string;
+    text: string;
+    subject: string | null;
+    due_at: number | null;
+    done_at: number | null;
+    author: string;
+    source_scope: string;
+    created_at: number;
+    updated_at: number;
+  }>;
+};
+
+type SelfRow = { id: string; name: string; persona: string; boundaries: string; style: string; updated_at: number };
+type OwnerRow = { id: string; summary: string; preferences: string; updated_at: number };
+type PersonRow = { id: string; display_name: string; relationship: string; notes: string; created_at: number; updated_at: number };
+type IdentityRow = { id: string; person_id: string; channel: "qq" | "email" | "github" | "web"; external_id: string; created_at: number };
+type MemoryRow = { id: string; domain: MindDomain; visibility: MindVisibility; trust: MindTrust; kind: string; text: string; subject_person_id: string | null; source_thread: string; author: string; due_at: number | null; done_at: number | null; status: "active" | "forgotten" | "done"; legacy_id: number | null; created_at: number; updated_at: number };
+type CommitmentRow = { id: string; title: string; detail: string; status: "active" | "done" | "cancelled"; due_at: number | null; thread: string; person_id: string | null; fired_at: number | null; legacy_id: number | null; created_at: number; updated_at: number };
+type InboxRow = { id: string; channel: "qq" | "email"; source_thread: string; sender_id: string; sender_label: string; summary: string; raw_excerpt: string; status: "unread" | "acked" | "dismissed"; created_at: number; updated_at: number };
+
+const toSelf = (r: SelfRow | undefined): SelfIdentity => r
+  ? { id: "self", name: r.name, persona: r.persona, boundaries: r.boundaries, style: r.style, updatedAt: r.updated_at }
+  : { id: "self", name: "Joule", persona: "", boundaries: "", style: "", updatedAt: 0 };
+
+const toOwner = (r: OwnerRow | undefined): OwnerProfile => r
+  ? { id: "owner", summary: r.summary, preferences: r.preferences, updatedAt: r.updated_at }
+  : { id: "owner", summary: "", preferences: "", updatedAt: 0 };
+
+const toPerson = (r: PersonRow): PersonRecord => ({ id: r.id, displayName: r.display_name, relationship: r.relationship, notes: r.notes, createdAt: r.created_at, updatedAt: r.updated_at });
+const toIdentity = (r: IdentityRow): PersonIdentityRecord => ({ id: r.id, personId: r.person_id, channel: r.channel, externalId: r.external_id, createdAt: r.created_at });
+const toMemory = (r: MemoryRow): MindMemoryRecord => ({
+  id: r.id, domain: r.domain, visibility: r.visibility, trust: r.trust, kind: r.kind, text: r.text,
+  subjectPersonId: r.subject_person_id, sourceThread: r.source_thread, author: r.author,
+  dueAt: r.due_at, doneAt: r.done_at, status: r.status, createdAt: r.created_at, updatedAt: r.updated_at,
+});
+const toCommitment = (r: CommitmentRow): CommitmentRecord => ({
+  id: r.id, title: r.title, detail: r.detail, status: r.status, dueAt: r.due_at,
+  thread: r.thread, personId: r.person_id, firedAt: r.fired_at, createdAt: r.created_at, updatedAt: r.updated_at,
+});
+const toInbox = (r: InboxRow): ExternalInboxItem => ({
+  id: r.id, channel: r.channel, sourceThread: r.source_thread, senderId: r.sender_id, senderLabel: r.sender_label,
+  summary: r.summary, rawExcerpt: r.raw_excerpt, status: r.status, createdAt: r.created_at, updatedAt: r.updated_at,
+});
+
+function guardSecret(...values: Array<string | undefined | null>) {
+  for (const v of values) if (v && containsSecret(v)) throw new Error("mind_secret_forbidden");
+}
+
+export class MindDO extends DurableObject<Env> {
+  private readonly sql = this.ctx.storage.sql;
+  private initialized?: Promise<void>;
+
+  private initialize(): Promise<void> {
+    return this.initialized ??= (async () => {
+      this.sql.exec(MIND_SCHEMA);
+      await this.ensureBackfill();
+    })();
+  }
+
+  async ensureBackfill(): Promise<{ backfilledMemories: number; backfilledCommitments: number; alreadyDone: boolean }> {
+    this.sql.exec(MIND_SCHEMA);
+    const done = this.sql.exec<{ key: string }>("SELECT key FROM backfill_state WHERE key='v1_legacy_owner'").toArray()[0];
+    if (done) return { backfilledMemories: 0, backfilledCommitments: 0, alreadyDone: true };
+    const now = Date.now();
+    let backfilledMemories = 0, backfilledCommitments = 0;
+    try {
+      const persona = await this.env.REGISTRY.getByName("main").persona().catch(() => ({ text: "" }));
+      if (persona.text.trim() && !containsSecret(persona.text)) {
+        this.sql.exec("INSERT OR IGNORE INTO self_identity(id,name,persona,boundaries,style,updated_at) VALUES('self','Joule',?,'','',?)", persona.text.trim(), now);
+      }
+      const legacy = await this.env.THREAD.getByName("owner").legacyMindSnapshot().catch(() => undefined);
+      if (legacy) {
+        if (legacy.profileText.trim() && !containsSecret(legacy.profileText)) {
+          this.sql.exec("INSERT OR IGNORE INTO owner_profile(id,summary,preferences,updated_at) VALUES('owner',?,'',?)", legacy.profileText.trim(), now);
+        }
+        this.ctx.storage.transactionSync(() => {
+          for (const e of legacy.entries) {
+            if (!e.text.trim() || containsSecret(e.text)) continue;
+            const createdMs = e.created_at < 1e12 ? e.created_at * 1000 : e.created_at;
+            const updatedMs = e.updated_at < 1e12 ? e.updated_at * 1000 : e.updated_at;
+            if (e.kind === "commitment") {
+              const dueMs = e.due_at ? (e.due_at < 1e12 ? e.due_at * 1000 : e.due_at) : null;
+              const status = e.done_at ? "done" : "active";
+              const r = this.sql.exec(
+                "INSERT OR IGNORE INTO commitments(id,title,detail,status,due_at,thread,person_id,fired_at,legacy_id,created_at,updated_at) VALUES(?,?,?,?,?,'owner',NULL,NULL,?,?,?)",
+                crypto.randomUUID(), e.text.slice(0, 120), e.text, status, dueMs, e.id, createdMs, updatedMs,
+              );
+              if (r.rowsWritten) backfilledCommitments++;
+            } else {
+              const domain: MindDomain = e.kind === "rule" || e.subject === "self" ? "owner" : "world";
+              const r = this.sql.exec(
+                "INSERT OR IGNORE INTO memories(id,domain,visibility,trust,kind,text,subject_person_id,source_thread,author,due_at,done_at,status,legacy_id,created_at,updated_at) VALUES(?,?, 'owner_private', 'owner_direct', ?, ?, NULL, ?, ?, NULL, NULL, 'active', ?, ?, ?)",
+                crypto.randomUUID(), domain, e.kind, e.text, e.source_scope || "owner", e.author, e.id, createdMs, updatedMs,
+              );
+              if (r.rowsWritten) backfilledMemories++;
+            }
+          }
+          this.sql.exec("INSERT OR IGNORE INTO backfill_state(key,completed_at) VALUES('v1_legacy_owner',?)", now);
+        });
+      }
+    } catch {
+      // 首次初始化时若旧 DO 尚未可用，保留未完成状态待下次调用自动重试
+    }
+    return { backfilledMemories, backfilledCommitments, alreadyDone: false };
+  }
+
+  async getSelf(): Promise<SelfIdentity> {
+    await this.initialize();
+    return toSelf(this.sql.exec<SelfRow>("SELECT * FROM self_identity WHERE id='self'").toArray()[0]);
+  }
+
+  async updateSelf(patch: { name?: string; persona?: string; boundaries?: string; style?: string }): Promise<SelfIdentity> {
+    await this.initialize();
+    guardSecret(patch.name, patch.persona, patch.boundaries, patch.style);
+    const cur = await this.getSelf(), now = Date.now();
+    const next: SelfIdentity = {
+      id: "self",
+      name: (patch.name ?? cur.name).trim() || "Joule",
+      persona: patch.persona ?? cur.persona,
+      boundaries: patch.boundaries ?? cur.boundaries,
+      style: patch.style ?? cur.style,
+      updatedAt: now,
+    };
+    this.sql.exec(
+      "INSERT INTO self_identity(id,name,persona,boundaries,style,updated_at) VALUES('self',?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,persona=excluded.persona,boundaries=excluded.boundaries,style=excluded.style,updated_at=excluded.updated_at",
+      next.name, next.persona, next.boundaries, next.style, now,
+    );
+    return next;
+  }
+
+  async getOwnerProfile(): Promise<OwnerProfile> {
+    await this.initialize();
+    return toOwner(this.sql.exec<OwnerRow>("SELECT * FROM owner_profile WHERE id='owner'").toArray()[0]);
+  }
+
+  async updateOwnerProfile(patch: { summary?: string; preferences?: string }): Promise<OwnerProfile> {
+    await this.initialize();
+    guardSecret(patch.summary, patch.preferences);
+    const cur = await this.getOwnerProfile(), now = Date.now();
+    const next: OwnerProfile = { id: "owner", summary: patch.summary ?? cur.summary, preferences: patch.preferences ?? cur.preferences, updatedAt: now };
+    this.sql.exec(
+      "INSERT INTO owner_profile(id,summary,preferences,updated_at) VALUES('owner',?,?,?) ON CONFLICT(id) DO UPDATE SET summary=excluded.summary,preferences=excluded.preferences,updated_at=excluded.updated_at",
+      next.summary, next.preferences, now,
+    );
+    return next;
+  }
+
+  async upsertPerson(input: { id?: string; displayName: string; relationship?: string; notes?: string; channel?: "qq" | "email" | "github" | "web"; externalId?: string }): Promise<PersonRecord> {
+    await this.initialize();
+    guardSecret(input.displayName, input.relationship, input.notes, input.externalId);
+    const now = Date.now();
+    let existing = input.id ? this.sql.exec<PersonRow>("SELECT * FROM people WHERE id=?", input.id).toArray()[0] : undefined;
+    if (!existing && input.channel && input.externalId) {
+      const link = this.sql.exec<IdentityRow>("SELECT * FROM person_identities WHERE channel=? AND external_id=?", input.channel, input.externalId).toArray()[0];
+      if (link) existing = this.sql.exec<PersonRow>("SELECT * FROM people WHERE id=?", link.person_id).toArray()[0];
+    }
+    const id = existing?.id ?? input.id ?? crypto.randomUUID();
+    const name = input.displayName.trim() || existing?.display_name || "未命名联系人";
+    const rel = input.relationship ?? existing?.relationship ?? "";
+    const notes = input.notes ?? existing?.notes ?? "";
+    this.ctx.storage.transactionSync(() => {
+      this.sql.exec(
+        "INSERT INTO people(id,display_name,relationship,notes,created_at,updated_at) VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET display_name=excluded.display_name,relationship=excluded.relationship,notes=excluded.notes,updated_at=excluded.updated_at",
+        id, name, rel, notes, existing?.created_at ?? now, now,
+      );
+      if (input.channel && input.externalId) {
+        this.sql.exec(
+          "INSERT OR REPLACE INTO person_identities(id,person_id,channel,external_id,created_at) VALUES(?,?,?,?,?)",
+          crypto.randomUUID(), id, input.channel, input.externalId.trim(), now,
+        );
+      }
+    });
+    return toPerson(this.sql.exec<PersonRow>("SELECT * FROM people WHERE id=?", id).one());
+  }
+
+  async linkIdentity(personId: string, channel: "qq" | "email" | "github" | "web", externalId: string): Promise<PersonIdentityRecord> {
+    await this.initialize();
+    guardSecret(externalId);
+    const person = this.sql.exec<PersonRow>("SELECT * FROM people WHERE id=?", personId).toArray()[0];
+    if (!person) throw new Error("mind_person_not_found");
+    const id = crypto.randomUUID(), now = Date.now();
+    this.sql.exec("INSERT OR REPLACE INTO person_identities(id,person_id,channel,external_id,created_at) VALUES(?,?,?,?,?)", id, personId, channel, externalId.trim(), now);
+    return toIdentity(this.sql.exec<IdentityRow>("SELECT * FROM person_identities WHERE id=?", id).one());
+  }
+
+  async findPersonByIdentity(channel: "qq" | "email" | "github" | "web", externalId: string): Promise<PersonRecord | undefined> {
+    await this.initialize();
+    const link = this.sql.exec<IdentityRow>("SELECT * FROM person_identities WHERE channel=? AND external_id=?", channel, externalId).toArray()[0];
+    if (!link) return undefined;
+    const row = this.sql.exec<PersonRow>("SELECT * FROM people WHERE id=?", link.person_id).toArray()[0];
+    return row ? toPerson(row) : undefined;
+  }
+
+  async ensureExternalPerson(channel: "qq" | "email", externalId: string, displayName?: string): Promise<PersonRecord> {
+    const existing = await this.findPersonByIdentity(channel, externalId);
+    if (existing) return existing;
+    return this.upsertPerson({ displayName: displayName?.trim() || `${channel}:${externalId}`, channel, externalId });
+  }
+
+  async listPeople(): Promise<Array<PersonRecord & { identities: PersonIdentityRecord[] }>> {
+    await this.initialize();
+    const people = this.sql.exec<PersonRow>("SELECT * FROM people ORDER BY updated_at DESC").toArray().map(toPerson);
+    const links = this.sql.exec<IdentityRow>("SELECT * FROM person_identities ORDER BY created_at").toArray().map(toIdentity);
+    return people.map(p => ({ ...p, identities: links.filter(l => l.personId === p.id) }));
+  }
+
+  async remember(input: {
+    domain: MindDomain;
+    visibility: MindVisibility;
+    trust: MindTrust;
+    kind?: string;
+    text: string;
+    subjectPersonId?: string | null;
+    sourceThread: string;
+    author: string;
+    dueAt?: number | null;
+  }): Promise<MindMemoryRecord> {
+    await this.initialize();
+    const text = input.text.trim();
+    if (!text) throw new Error("mind_empty_memory");
+    guardSecret(text);
+    const now = Date.now(), id = crypto.randomUUID();
+    this.sql.exec(
+      "INSERT INTO memories(id,domain,visibility,trust,kind,text,subject_person_id,source_thread,author,due_at,done_at,status,legacy_id,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,NULL,'active',NULL,?,?)",
+      id, input.domain, input.visibility, input.trust, input.kind ?? input.domain, text, input.subjectPersonId ?? null, input.sourceThread, input.author, input.dueAt ?? null, now, now,
+    );
+    return toMemory(this.sql.exec<MemoryRow>("SELECT * FROM memories WHERE id=?", id).one());
+  }
+
+  async searchMemories(opts: { query?: string; domain?: MindDomain; visibility?: MindVisibility; personId?: string; includeExternalUnverified?: boolean; limit?: number } = {}): Promise<MindMemoryRecord[]> {
+    await this.initialize();
+    const where = ["status='active'"], args: Array<string | number> = [];
+    if (opts.domain) { where.push("domain=?"); args.push(opts.domain); }
+    if (opts.visibility) { where.push("visibility=?"); args.push(opts.visibility); }
+    if (opts.personId) { where.push("subject_person_id=?"); args.push(opts.personId); }
+    if (!opts.includeExternalUnverified) where.push("trust!='external_unverified'");
+    for (const kw of (opts.query ?? "").trim().split(/\s+/).filter(Boolean).slice(0, 5)) {
+      where.push("instr(lower(text), lower(?)) > 0");
+      args.push(kw);
+    }
+    const limit = Math.min(100, Math.max(1, opts.limit ?? 30));
+    return this.sql.exec<MemoryRow>(`SELECT * FROM memories WHERE ${where.join(" AND ")} ORDER BY updated_at DESC LIMIT ?`, ...args, limit).toArray().map(toMemory);
+  }
+
+  async forgetMemory(id: string): Promise<boolean> {
+    await this.initialize();
+    return this.sql.exec("UPDATE memories SET status='forgotten',updated_at=? WHERE id=? AND status='active'", Date.now(), id).rowsWritten > 0;
+  }
+
+  async createCommitment(input: { title: string; detail?: string; dueAt?: number | null; thread?: string; personId?: string | null }): Promise<CommitmentRecord> {
+    await this.initialize();
+    const title = input.title.trim(), detail = (input.detail ?? "").trim();
+    if (!title) throw new Error("mind_empty_commitment");
+    guardSecret(title, detail);
+    const id = crypto.randomUUID(), now = Date.now();
+    this.sql.exec(
+      "INSERT INTO commitments(id,title,detail,status,due_at,thread,person_id,fired_at,legacy_id,created_at,updated_at) VALUES(?,?,?,'active',?,?,?,NULL,NULL,?,?)",
+      id, title, detail, input.dueAt ?? null, input.thread ?? "owner", input.personId ?? null, now, now,
+    );
+    return toCommitment(this.sql.exec<CommitmentRow>("SELECT * FROM commitments WHERE id=?", id).one());
+  }
+
+  async updateCommitmentStatus(id: string, status: "done" | "cancelled"): Promise<CommitmentRecord | undefined> {
+    await this.initialize();
+    const row = this.sql.exec<CommitmentRow>("UPDATE commitments SET status=?,updated_at=? WHERE id=? RETURNING *", status, Date.now(), id).toArray()[0];
+    return row ? toCommitment(row) : undefined;
+  }
+
+  async listCommitments(status?: "active" | "done" | "cancelled"): Promise<CommitmentRecord[]> {
+    await this.initialize();
+    const rows = status
+      ? this.sql.exec<CommitmentRow>("SELECT * FROM commitments WHERE status=? ORDER BY due_at IS NULL, due_at ASC, updated_at DESC", status).toArray()
+      : this.sql.exec<CommitmentRow>("SELECT * FROM commitments ORDER BY CASE status WHEN 'active' THEN 0 ELSE 1 END, due_at IS NULL, due_at ASC, updated_at DESC").toArray();
+    return rows.map(toCommitment);
+  }
+
+  async touchConversation(thread: string, channel: ConversationRecord["channel"], title = "", personId?: string): Promise<void> {
+    await this.initialize();
+    const now = Date.now();
+    this.sql.exec(
+      "INSERT INTO conversations(thread,channel,person_id,title,last_active_at,message_count) VALUES(?,?,?,?,?,1) ON CONFLICT(thread) DO UPDATE SET channel=excluded.channel,person_id=COALESCE(excluded.person_id,conversations.person_id),title=CASE WHEN excluded.title!='' THEN excluded.title ELSE conversations.title END,last_active_at=excluded.last_active_at,message_count=conversations.message_count+1",
+      thread, channel, personId ?? null, title, now,
+    );
+  }
+
+  async listConversations(): Promise<ConversationRecord[]> {
+    await this.initialize();
+    return this.sql.exec<{ thread: string; channel: ConversationRecord["channel"]; person_id: string | null; title: string; last_active_at: number; message_count: number }>("SELECT * FROM conversations ORDER BY last_active_at DESC LIMIT 100")
+      .toArray().map(r => ({ thread: r.thread, channel: r.channel, personId: r.person_id, title: r.title, lastActiveAt: r.last_active_at, messageCount: r.message_count }));
+  }
+
+  async enqueueInbox(input: { channel: "qq" | "email"; sourceThread: string; senderId: string; senderLabel?: string; summary: string; rawExcerpt?: string }): Promise<ExternalInboxItem> {
+    await this.initialize();
+    const summary = input.summary.trim(), raw = (input.rawExcerpt ?? "").trim();
+    if (!summary) throw new Error("mind_empty_inbox");
+    guardSecret(summary, raw);
+    const id = crypto.randomUUID(), now = Date.now();
+    this.sql.exec(
+      "INSERT INTO external_inbox(id,channel,source_thread,sender_id,sender_label,summary,raw_excerpt,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,'unread',?,?)",
+      id, input.channel, input.sourceThread, input.senderId, (input.senderLabel ?? "").trim(), summary.slice(0, 1000), raw.slice(0, 2000), now, now,
+    );
+    return toInbox(this.sql.exec<InboxRow>("SELECT * FROM external_inbox WHERE id=?", id).one());
+  }
+
+  async listInbox(status?: "unread" | "acked" | "dismissed"): Promise<ExternalInboxItem[]> {
+    await this.initialize();
+    const rows = status
+      ? this.sql.exec<InboxRow>("SELECT * FROM external_inbox WHERE status=? ORDER BY created_at DESC LIMIT 100", status).toArray()
+      : this.sql.exec<InboxRow>("SELECT * FROM external_inbox ORDER BY CASE status WHEN 'unread' THEN 0 ELSE 1 END, created_at DESC LIMIT 100").toArray();
+    return rows.map(toInbox);
+  }
+
+  async decideInbox(id: string, status: "acked" | "dismissed"): Promise<ExternalInboxItem | undefined> {
+    await this.initialize();
+    const row = this.sql.exec<InboxRow>("UPDATE external_inbox SET status=?,updated_at=? WHERE id=? RETURNING *", status, Date.now(), id).toArray()[0];
+    return row ? toInbox(row) : undefined;
+  }
+
+  async projectContext(audience: ProjectionAudience): Promise<MindProjection> {
+    await this.initialize();
+    const self = await this.getSelf();
+    if (audience.kind === "external") {
+      let personId = audience.personId;
+      let person: PersonRecord | undefined;
+      if (!personId && audience.senderId) {
+        person = await this.findPersonByIdentity(audience.channel, audience.senderId);
+        personId = person?.id;
+      } else if (personId) {
+        const row = this.sql.exec<PersonRow>("SELECT * FROM people WHERE id=?", personId).toArray()[0];
+        person = row ? toPerson(row) : undefined;
+      }
+      const memories = this.sql.exec<MemoryRow>(
+        "SELECT * FROM memories WHERE status='active' AND (visibility='public_self' OR (visibility='shared_with_person' AND subject_person_id=?)) ORDER BY updated_at DESC LIMIT 40",
+        personId ?? "",
+      ).toArray().map(toMemory);
+      // 信息墙硬隔离：external 投影绝不查询/传入 ownerProfile、commitments 与 external_inbox
+      return buildProjection({ self, memories, commitments: [], inbox: [], person }, { ...audience, personId });
+    }
+    const owner = await this.getOwnerProfile();
+    const memories = this.sql.exec<MemoryRow>("SELECT * FROM memories WHERE status='active' AND trust!='external_unverified' ORDER BY updated_at DESC LIMIT 40").toArray().map(toMemory);
+    const commitments = await this.listCommitments("active");
+    const inbox = await this.listInbox("unread");
+    return buildProjection({ self, owner, memories, commitments, inbox }, audience);
+  }
+
+  async overview() {
+    await this.initialize();
+    const scalar = (sql: string) => this.sql.exec<{ n: number }>(sql).one().n;
+    return {
+      self: await this.getSelf(),
+      owner: await this.getOwnerProfile(),
+      counts: {
+        people: scalar("SELECT COUNT(*) n FROM people"),
+        memories: scalar("SELECT COUNT(*) n FROM memories WHERE status='active'"),
+        commitmentsActive: scalar("SELECT COUNT(*) n FROM commitments WHERE status='active'"),
+        inboxUnread: scalar("SELECT COUNT(*) n FROM external_inbox WHERE status='unread'"),
+        conversations: scalar("SELECT COUNT(*) n FROM conversations"),
+      },
+    };
+  }
+}

@@ -28,7 +28,7 @@ export async function turnContextSections(deps: TurnContextDeps, row: InboundRow
       : turnIdentity({ userId: row.user_id, nickname: row.nickname, target: targetOf(row), scopeName: row.scope_name }, owners.includes(row.user_id), remind);
   }
   const store = new MemoryStore(deps.database, ns, undefined, owners), generation = await deps.sessionGeneration();
-  const [recentMemory, commitments, activeSteps, schedules] = await Promise.all([
+  const [recentMemory, commitments, activeSteps, schedules, mindProjection] = await Promise.all([
     renderMemoryDeltasSection(store),
     renderCommitmentsSection(store),
     principal && canUseSteps(principal) && row.session_generation === generation ? loadActiveThreadSteps(deps.ctx.storage, generation) : Promise.resolve(undefined),
@@ -36,10 +36,23 @@ export async function turnContextSections(deps: TurnContextDeps, row: InboundRow
       const active = items.filter(s => s.status === "active" && s.next_fire_at !== null);
       return active.length ? "本会话的活跃定时任务（用 schedule 工具管理）：\n" + active.map(s => `- ${s.name}：下次 ${formatBeijingTime(s.next_fire_at!)}（北京时间）`).join("\n") : undefined;
     }).catch(() => undefined) : Promise.resolve(undefined),
+    deps.env.MIND ? deps.env.MIND.getByName("main").projectContext(
+      ns === "owner" ? { kind: "owner", thread: ns, queryText: row.text } : { kind: "external", thread: ns, channel: "qq", senderId: row.user_id, queryText: row.text },
+    ).catch(() => undefined) : Promise.resolve(undefined),
   ]);
+  if (deps.env.MIND) {
+    const channel = isWeb(row) ? "web" : "qq";
+    deps.ctx.waitUntil(deps.env.MIND.getByName("main").touchConversation(ns, channel, row.scope_name || ns, mindProjection?.resolvedPersonId).catch(() => {}));
+  }
   return [
     { key: "turn-identity", value: identity },
     { key: "time", value: formatTurnTime(row.received_at) },
+    { key: "mind-self", value: mindProjection?.selfText },
+    { key: "mind-owner", value: mindProjection?.ownerText },
+    { key: "mind-person", value: mindProjection?.personText },
+    { key: "mind-memory", value: mindProjection?.memoryText },
+    { key: "mind-commitments", value: mindProjection?.commitmentsText },
+    { key: "external-inbox", value: mindProjection?.inboxText },
     { key: "recent-memory", value: recentMemory },
     { key: "commitments", value: commitments },
     { key: "schedules", value: schedules },

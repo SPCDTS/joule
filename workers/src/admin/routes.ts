@@ -450,6 +450,36 @@ const ADMIN_ROUTES: AdminRoute[] = [
     try { return json({ results: await env.THREAD.getByName("owner").refreshMcp() }); }
     catch (error) { const info = classifyError(error); logDiag(env, ctx, { event: "mcp_refresh_failed", thread: "owner", error, detail: { server: params.server! } }); throw new HttpError(503, "unavailable", info.code ? { reason: info.code } : undefined); }
   } },
+  { method: "GET", path: "/admin/mind/overview", handle: async ({ env }) => json(await env.MIND.getByName("main").overview()) },
+  { method: "PUT", path: "/admin/mind/self", handle: async ({ env, request }) => {
+    const v = await body(request, Type.Object({ name: Type.Optional(Type.String({ maxLength: 80 })), persona: Type.Optional(Type.String({ maxLength: 8192 })), boundaries: Type.Optional(Type.String({ maxLength: 4096 })), style: Type.Optional(Type.String({ maxLength: 4096 })) }, strict));
+    try { return json(await env.MIND.getByName("main").updateSelf(v)); } catch (e) { throw new HttpError(400, e instanceof Error ? e.message : "mind_invalid"); }
+  } },
+  { method: "PUT", path: "/admin/mind/owner", handle: async ({ env, request }) => {
+    const v = await body(request, Type.Object({ summary: Type.Optional(Type.String({ maxLength: 8192 })), preferences: Type.Optional(Type.String({ maxLength: 4096 })) }, strict));
+    try { return json(await env.MIND.getByName("main").updateOwnerProfile(v)); } catch (e) { throw new HttpError(400, e instanceof Error ? e.message : "mind_invalid"); }
+  } },
+  { method: "GET", path: "/admin/mind/people", handle: async ({ env }) => json({ people: await env.MIND.getByName("main").listPeople() }) },
+  { method: "POST", path: "/admin/mind/people", handle: async ({ env, request }) => {
+    const v = await body(request, Type.Object({ id: Type.Optional(Type.String({ maxLength: 64 })), displayName: Type.String({ minLength: 1, maxLength: 120 }), relationship: Type.Optional(Type.String({ maxLength: 120 })), notes: Type.Optional(Type.String({ maxLength: 2000 })), channel: Type.Optional(Type.Union([Type.Literal("qq"), Type.Literal("email"), Type.Literal("github"), Type.Literal("web")])), externalId: Type.Optional(Type.String({ maxLength: 256 })) }, strict));
+    try { return json(await env.MIND.getByName("main").upsertPerson(v)); } catch (e) { throw new HttpError(400, e instanceof Error ? e.message : "mind_invalid"); }
+  } },
+  { method: "GET", path: "/admin/mind/commitments", handle: async ({ env }) => json({ commitments: await env.MIND.getByName("main").listCommitments() }) },
+  { method: "POST", path: "/admin/mind/commitments", handle: async ({ env, request }) => {
+    const v = await body(request, Type.Object({ title: Type.String({ minLength: 1, maxLength: 240 }), detail: Type.Optional(Type.String({ maxLength: 2000 })), dueAt: Type.Optional(Type.Union([Type.Integer({ minimum: 0 }), Type.Null()])), personId: Type.Optional(Type.Union([Type.String({ maxLength: 64 }), Type.Null()])) }, strict));
+    try { return json(await env.MIND.getByName("main").createCommitment(v), 201); } catch (e) { throw new HttpError(400, e instanceof Error ? e.message : "mind_invalid"); }
+  } },
+  { method: "POST", path: /^\/admin\/mind\/commitments\/(?<id>[0-9a-f-]{36})\/(?<decision>complete|cancel)$/, handle: async ({ env, params }) => {
+    const row = await env.MIND.getByName("main").updateCommitmentStatus(params.id!, params.decision === "complete" ? "done" : "cancelled");
+    if (!row) throw new HttpError(404, "not_found");
+    return json(row);
+  } },
+  { method: "GET", path: "/admin/mind/inbox", handle: async ({ env }) => json({ items: await env.MIND.getByName("main").listInbox() }) },
+  { method: "POST", path: /^\/admin\/mind\/inbox\/(?<id>[0-9a-f-]{36})\/(?<decision>ack|dismiss)$/, handle: async ({ env, params }) => {
+    const item = await env.MIND.getByName("main").decideInbox(params.id!, params.decision === "ack" ? "acked" : "dismissed");
+    if (!item) throw new HttpError(404, "not_found");
+    return json(item);
+  } },
   { method: "GET", path: "/admin/mcp/approvals", handle: async ({ env, url }) => {
     const scope = url.searchParams.get("scope") ?? "owner";
     if (!new RegExp(`^(${THREAD_KEY})$`).test(scope)) throw new HttpError(400, "invalid_query");
