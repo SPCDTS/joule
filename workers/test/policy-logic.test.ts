@@ -4,7 +4,9 @@ import {
   canDeliverCrossScope, canManageControlPlane, canOrchestrateSubagents,
   canUseCoding, canUseMedia, canUseSkillRuntime, canUseSteps, mcpApprovalRequired, type PolicyPrincipal,
 } from "../src/auth/policy";
+import { classifyActionTier, classifyToolAction, isExternalMailThread, isWorkThread, requiresProposal } from "../src/agency/policy";
 import { isOwnerActor, ownerDeliveryTarget, ownerQqId, ownerQqTarget, resolveChannelKind } from "../src/identity";
+import { isLoopOrAutoMail, mailThreadKey, normalizeSubject } from "../src/mail/guard";
 import { FILE_MAX_BYTES } from "../src/media/model";
 import { canWriteMemory, canWriteRuleMemory, type MemoryBinding } from "../src/memory/tools";
 import { inboundKey, isAllowed, isTriggered, normalizeMessage, ownerIds, policyFrom, renderText, threadKey, type InboundInput } from "../src/policy";
@@ -120,6 +122,32 @@ describe("memory write authorization", () => {
     expect(ownerDeliveryTarget({ QQ_OWNER: "10000001" })).toEqual({ kind: "private", userId: "10000001" });
     expect(resolveChannelKind({ reply_channel: "web", kind: "message" })).toBe("web");
     expect(resolveChannelKind({ reply_channel: "qq", kind: "event" })).toBe("system");
+  });
+
+  it("classifies workstream tiers, detects email loops, and stabilizes ext:mail thread keys", () => {
+    const wid = "11111111-1111-4111-8111-111111111111";
+    expect(isWorkThread("work:events")).toBe(true);
+    expect(isWorkThread(`work:schedule:${wid}`)).toBe(true);
+    expect(isWorkThread(`work:commitment:${wid}`)).toBe(true);
+    expect(isWorkThread("owner")).toBe(false);
+    expect(classifyActionTier("mind_write")).toBe(0);
+    expect(classifyActionTier("mail_reply")).toBe(1);
+    expect(classifyActionTier("gmail_send")).toBe(2);
+    expect(classifyToolAction("gmail_send")).toBe("gmail_send");
+    expect(requiresProposal("gmail_send", true)).toBe(true);
+    expect(requiresProposal("gmail_send", false)).toBe(false);
+    expect(requiresProposal("mail_reply", true)).toBe(false);
+
+    expect(normalizeSubject("Re: 回复:  项目进展 ")).toBe("项目进展");
+    const k1 = mailThreadKey("Joule@mail.example.test", "Bob@Example.Test", "项目进展");
+    const k2 = mailThreadKey("joule@mail.example.test", "bob@example.test", "Re: 项目进展");
+    expect(k1).toBe(k2);
+    expect(isExternalMailThread(k1)).toBe(true);
+    expect(isLoopOrAutoMail(new Headers({ "X-Joule-Loop": "1" }), "a@b.test", "joule@b.test")).toBe(true);
+    expect(isLoopOrAutoMail(new Headers({ "Auto-Submitted": "auto-replied" }), "a@b.test", "joule@b.test")).toBe(true);
+    expect(isLoopOrAutoMail(new Headers({ Precedence: "bulk" }), "a@b.test", "joule@b.test")).toBe(true);
+    expect(isLoopOrAutoMail(new Headers(), "joule@b.test", "joule@b.test")).toBe(true);
+    expect(isLoopOrAutoMail(new Headers(), "human@b.test", "joule@b.test")).toBe(false);
   });
 });
 

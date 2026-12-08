@@ -1,4 +1,5 @@
 import type { DurableObjectSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
+import { isExternalMailThread, isWorkThread } from "../agency/policy";
 import { canUseCoding, type PolicyPrincipal } from "../auth/policy";
 import type { Env } from "../env";
 import type { McpAuthority, McpCapabilitySnapshot, McpReviewOrigin } from "../mcp/policy";
@@ -23,7 +24,13 @@ export class ThreadPolicy {
     const generation = await this.deps.sessionGeneration(), scope = await this.deps.namespace();
     if (input.session_generation !== generation || !scope) return;
     if (input.kind === "agent") return;
-    if (!input.turn_id || input.user_id === input.self_id) return;
+    if (!input.turn_id || (input.self_id && input.user_id === input.self_id)) return;
+    if (isWorkThread(scope)) {
+      return { domain: input.kind === "schedule" ? "schedule_run" : "mission_continuation", scope, actor: "owner", owner: true, admin: true, generation, replyChannel: input.reply_channel, sourceInputId: input.message_id, turnId: input.turn_id, inputId: input.message_id };
+    }
+    if (isExternalMailThread(scope)) {
+      return { domain: "external_untrusted", scope, actor: input.user_id || "email", owner: false, generation, replyChannel: "web", turnId: input.turn_id, inputId: input.message_id };
+    }
     if (input.kind === "message") {
       const liveOwner = scope === "owner" && isOwnerActor(this.deps.env, input.user_id, input.reply_channel);
       if ((scope === "owner" && !liveOwner) || (!isWebAdmin(input) && !scope.startsWith("private:") && scope !== "owner" && scopeOf(targetOf(input)) !== scope) || (scope.startsWith("private:") && !isWebAdmin(input) && scope !== `private:${input.user_id}`)) return;

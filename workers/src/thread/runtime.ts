@@ -5,6 +5,7 @@ import { AgentDoc, createRegistry, defineExtension, defineTool, GenerationTask, 
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import { openDurableObjectSqliteStorage, type DurableObjectSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import { Type } from "typebox";
+import { classifyToolAction, isExternalMailThread, isPrivilegedThread, isWorkThread, requiresProposal } from "../agency/policy";
 import { canManageControlPlane, canUseMedia, canUseSkillRuntime, canUseSteps, type PolicyPrincipal } from "../auth/policy";
 import { createAccessExtension } from "../auth/tools";
 import { installCodemode } from "../codemode";
@@ -112,7 +113,31 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
       return input?.turn_id ? { turnId: input.turn_id, runInputId: (await host.currentRunInputId(harness, api, api.conversationId, c)) ?? input.message_id, inputId: input.message_id, generation: input.session_generation } : undefined;
     },
     installBeforeTrace: (registry, getHarness) => {
-      registry.install(defineExtension({ name: "cs-event-guard", hooks: [hook(ToolTask, { beforeTool: async (call, api, c) => { if (!call.parent && (await host.currentInput(getHarness(), api, api.conversationId, c))?.kind === "event" && !EVENT_MODEL_TOOLS.has(call.name)) return { block: "event_turn_readonly：外部事件分诊回合为只读，本轮不可调用该工具。" }; } })] }));
+      registry.install(defineExtension({
+        name: "cs-event-guard",
+        hooks: [hook(ToolTask, {
+          beforeTool: async (call, api, c) => {
+            if (call.parent) return;
+            const cur = await host.currentInput(getHarness(), api, api.conversationId, c);
+            if (cur?.kind === "event" && !EVENT_MODEL_TOOLS.has(call.name)) {
+              return { block: "event_turn_readonly：外部事件分诊回合为只读，本轮不可调用该工具。" };
+            }
+            if (isWorkThread(ns)) {
+              const tierAction = classifyToolAction(call.name);
+              if (tierAction && requiresProposal(tierAction, true)) {
+                const prop = await host.env.MIND.getByName("main").createProposal({
+                  tier: 2,
+                  action: call.name,
+                  summary: `后台工作流请求执行 ${call.name}`,
+                  payload: call.arguments ?? {},
+                  sourceThread: ns,
+                });
+                return { block: `action_proposal_created: 已生成待主人审批的 Tier 2 提案 ID=${prop.id}，请等待主人批准后再继续。` };
+              }
+            }
+          },
+        })],
+      }));
     },
     installAfterTrace: async (registry, getHarness) => {
       const curInput = (api: Pick<ToolExecutionApi, "snapshot" | "conversationId">, c: Context) => host.currentInput(getHarness(), api, api.conversationId, c);
@@ -165,17 +190,27 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
             },
             onForget: () => host.scheduleProfileSelfHeal(ns),
           }),
-          ...(ns === "owner"
+          ...(isPrivilegedThread(ns)
             ? createMindOwnerTools(() => host.env.MIND.getByName("main"), async (api, c) => {
               const i = await curInput(api, c), p = i ? await host.policyPrincipal(i) : undefined;
-              return p && p.owner && p.domain !== "external_untrusted" ? { thread: ns, actor: p.actor } : undefined;
+              return p && p.owner && p.domain !== "external_untrusted" ? { thread: ns, actor: p.actor, interactive: ns === "owner" && p.domain === "direct_human" } : undefined;
             })
-            : createMindExternalTools(() => host.env.MIND.getByName("main"), async (api, c) => {
-              const i = await curInput(api, c);
-              return i && !i.revoked && i.kind === "message" && i.user_id !== i.self_id
-                ? { thread: ns, channel: "qq", senderId: i.user_id, senderLabel: i.nickname || i.user_id }
-                : undefined;
-            })),
+            : createMindExternalTools(
+              () => host.env.MIND.getByName("main"),
+              async (api, c) => {
+                const i = await curInput(api, c);
+                return i && !i.revoked && i.kind === "message" && (!i.self_id || i.user_id !== i.self_id)
+                  ? {
+                    thread: ns,
+                    channel: isExternalMailThread(ns) ? "email" : "qq",
+                    senderId: i.user_id,
+                    senderLabel: i.nickname || i.user_id,
+                    ...(isExternalMailThread(ns) ? { mailbox: i.self_id, mailId: i.platform_message_id, subject: i.scope_name } : {}),
+                  }
+                  : undefined;
+              },
+              isExternalMailThread(ns) ? draft => host.env.EVENTS.getByName("main").sendMail(draft) : undefined,
+            )),
           ...(ns === "owner" ? [...(host.env.OUTLOOK_CLIENT_ID && host.env.OUTLOOK_CLIENT_SECRET ? createOutlookTools(ownerMailTurn, () => host.env.EVENTS.getByName("main")) : []), ...createGmailTools(ownerMailTurn, () => host.env.EVENTS.getByName("main")), ...createMailTools(ownerMailTurn, host.env)] : []),
           createWebPageTool(),
           createImageTool({ models: host.models(), fetch: host.modelFetch, repository: new MediaRepository({ bucket: host.env.ASSETS, scope: ns }),
@@ -215,7 +250,7 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
               return { output: [{ type: "text", text: await recall(host.database, scopeOf(targetOf(input)), query) }] };
             },
           }),
-          ...(ns === "owner" ? [host.subagents.tool(async (api, c, sel) => host.subagentCaller(await curInput(api, c), sel), async () => { const s = await host.loadSettings(true); return s.subagentModel ?? s.model; })] : []),
+          ...(isPrivilegedThread(ns) ? [host.subagents.tool(async (api, c, sel) => host.subagentCaller(await curInput(api, c), sel), async () => { const s = await host.loadSettings(true); return s.subagentModel ?? s.model; })] : []),
         ].map(tool => ({ ...tool, callers: ["model"] as const })),
       }));
       const logSandboxError = async (
@@ -232,8 +267,8 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
       };
       registry.install(createCodingExtension({
         allowed: codingAllowed,
-        sectionAllowed: async () => ns === "owner",
-        resourceInstructions: ns === "owner", sandbox: workspaceFor,
+        sectionAllowed: async () => isPrivilegedThread(ns),
+        resourceInstructions: isPrivilegedThread(ns), sandbox: workspaceFor,
         readWorkspace: async ({ workspace, path, ...opts }, api, c) => { if (!await ownerTaskAllowed(api, c)) throw new Error("permission_denied"); return decodeFileRead(await host.env.SANDBOX.getByName(workspace).readObject("r2://" + fileKey(path)), opts); },
         record: (kind, detail) => host.audit(kind, detail),
         onError: (info, api, c) => logSandboxError({ tool: info.kind, code: info.code, error: info.error, ms: info.ms, sandboxId: info.sandboxId }, api, c),

@@ -2,6 +2,7 @@ import type { Context } from "@earendil-works/chord/context";
 import type { Message, UserMessage } from "@earendil-works/pi-ai";
 import { LiveDoc, type Conversation, type Harness } from "@earendil-works/pi-durable";
 import type { DurableObjectSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
+import { isExternalMailThread, isWorkThread } from "../agency/policy";
 import { canUseSteps, type PolicyPrincipal } from "../auth/policy";
 import type { Env } from "../env";
 import { MemoryStore, renderCommitmentsSection, renderMemoryDeltasSection } from "../memory/store";
@@ -19,7 +20,9 @@ export interface TurnContextDeps {
 export async function turnContextSections(deps: TurnContextDeps, row: InboundRow): Promise<{ key: string; value?: string }[]> {
   const ns = await deps.namespace(), owners = ownerIds(deps.env), principal = await deps.resolvePolicyPrincipal(row, { readOnly: true });
   let identity: string;
-  if (row.kind === "event") identity = EVENT_TURN_IDENTITY;
+  if (isWorkThread(ns)) identity = `本回合是 Joule 后台自主工作流（会话：${ns}）。可执行 Tier 0（Mind 记忆/承诺/Owner 沙箱/子任务）与 Tier 1 动作；若需执行 Tier 2 高影响动作，请调用 propose_action 生成待审批提案，切勿越权直接执行。`;
+  else if (isExternalMailThread(ns)) identity = `本回合来自 Joule 自有邮箱会话（会话：${ns}，发件方：${row.user_id}）。请严格遵守信息墙（绝不泄露主人私密资料或收件箱），可通过 note_observation、relay_to_owner 或 mail_thread_reply 处理。`;
+  else if (row.kind === "event") identity = EVENT_TURN_IDENTITY;
   else if (row.kind === "subagent") identity = subagentTurnIdentity({ userId: row.user_id, nickname: row.nickname, target: targetOf(row), scopeName: row.scope_name }, owners.includes(row.user_id), isWeb(row));
   else {
     const remind = row.kind === "message" && replyGuardEnabled(await deps.loadSettings(), deps.env);
@@ -37,11 +40,15 @@ export async function turnContextSections(deps: TurnContextDeps, row: InboundRow
       return active.length ? "本会话的活跃定时任务（用 schedule 工具管理）：\n" + active.map(s => `- ${s.name}：下次 ${formatBeijingTime(s.next_fire_at!)}（北京时间）`).join("\n") : undefined;
     }).catch(() => undefined) : Promise.resolve(undefined),
     deps.env.MIND ? deps.env.MIND.getByName("main").projectContext(
-      ns === "owner" ? { kind: "owner", thread: ns, queryText: row.text } : { kind: "external", thread: ns, channel: "qq", senderId: row.user_id, queryText: row.text },
+      ns === "owner"
+        ? { kind: "owner", thread: ns, queryText: row.text }
+        : isWorkThread(ns)
+          ? { kind: "work", thread: ns, queryText: row.text }
+          : { kind: "external", thread: ns, channel: isExternalMailThread(ns) ? "email" : "qq", senderId: row.user_id, queryText: row.text },
     ).catch(() => undefined) : Promise.resolve(undefined),
   ]);
   if (deps.env.MIND) {
-    const channel = isWeb(row) ? "web" : "qq";
+    const channel = isExternalMailThread(ns) ? "email" : isWorkThread(ns) ? "system" : isWeb(row) ? "web" : "qq";
     deps.ctx.waitUntil(deps.env.MIND.getByName("main").touchConversation(ns, channel, row.scope_name || ns, mindProjection?.resolvedPersonId).catch(() => {}));
   }
   return [

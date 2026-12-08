@@ -77,7 +77,7 @@ export class MailStore {
     if (existing.fingerprint !== fingerprint) throw new Error("mail_key_conflict");
     const pending = this.sends.get(id); if (pending) return pending;
     if (existing.status !== "preparing") return this.message(id)!;
-    const raw = "From: " + draft.from + "\r\nDate: " + new Date(existing.at).toUTCString() + "\r\nMessage-ID: " + messageId + "\r\n" + mime;
+    const raw = "From: " + draft.from + "\r\nDate: " + new Date(existing.at).toUTCString() + "\r\nMessage-ID: " + messageId + "\r\nX-Joule-Loop: 1\r\n" + mime;
     const task = this.dispatch(id, draft, messageId, raw, this.env.MAILER).finally(() => this.sends.delete(id));
     this.sends.set(id, task); return task;
   }

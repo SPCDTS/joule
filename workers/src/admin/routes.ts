@@ -1,5 +1,6 @@
 import { Type } from "typebox";
 import { Check } from "typebox/value";
+import { isExternalMailThread, isWorkThread } from "../agency/policy";
 import { authenticated, authenticatedAdmin, formatAdminSessionCookie, issueAdminSession, sameOriginAdminRequest, secretsEqual, verifyAdminSessionCookie, verifyAdminSessionPageHint } from "../auth";
 import type { Env } from "../env";
 import type { ConnectResult } from "../github/app";
@@ -26,7 +27,7 @@ import { threadView, workspaceView, type AdminContext, type AdminRoute } from ".
 export type { AdminContext, AdminRoute } from "./read-views";
 
 const CSP = "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
-const THREAD_KEY = `owner|group:${QQ_ID}|private:${QQ_ID}`, MEMORY_NS = new RegExp(`^(owner|(?:group|private):${QQ_ID})$`);
+const THREAD_KEY = `owner|group:${QQ_ID}|private:${QQ_ID}|work:(?:events|(?:schedule|commitment):[0-9a-f-]{36})|ext:mail:[a-f0-9]{16}`, MEMORY_NS = new RegExp(`^(owner|(?:group|private):${QQ_ID})$`);
 const SERVER = "[A-Za-z][A-Za-z0-9_-]{0,63}", SOURCE = "[A-Za-z][A-Za-z0-9_:-]{0,63}", SKILL = "[^/]{1,128}", strict = { additionalProperties: false } as const;
 const SECRET_NAMES = ["ADMIN_TOKEN", "NAPCAT_TOKEN", "QQ_OWNER", "QQ_ALLOW_USERS", "QQ_ALLOW_GROUPS", "OAUTH_STORE_KEY", ...PROVIDER_SECRET_NAMES] as const;
 
@@ -158,7 +159,7 @@ function eventQuery(url: URL): { thread: string; query: EventQuery } {
   return { thread, query: { kind, result, before: before === undefined ? undefined : Number(before), limit: Number(limit) } };
 }
 async function knownThread(env: Env, key: string) {
-  if (key !== "owner" && !(await env.BRIDGE.getByName("napcat").threadList()).some(t => t.key === key)) throw new HttpError(404, "not_found");
+  if (key !== "owner" && !isWorkThread(key) && !isExternalMailThread(key) && !(await env.BRIDGE.getByName("napcat").threadList()).some(t => t.key === key)) throw new HttpError(404, "not_found");
   return env.THREAD.getByName(key);
 }
 const memNs = (ctx: AdminContext) => { const ns = ctx.url.searchParams.get("ns"); if (!isMemoryNs(ns)) throw new HttpError(400, "invalid"); return ns; };
@@ -479,6 +480,16 @@ const ADMIN_ROUTES: AdminRoute[] = [
     const item = await env.MIND.getByName("main").decideInbox(params.id!, params.decision === "ack" ? "acked" : "dismissed");
     if (!item) throw new HttpError(404, "not_found");
     return json(item);
+  } },
+  { method: "GET", path: "/admin/proposals", handle: async ({ env, url }) => {
+    const status = url.searchParams.get("status") ?? undefined;
+    if (status && !["pending", "approved", "rejected", "executed", "expired"].includes(status)) throw new HttpError(400, "invalid_query");
+    return json({ proposals: await env.MIND.getByName("main").listProposals(status as never) });
+  } },
+  { method: "POST", path: /^\/admin\/proposals\/(?<id>[0-9a-f-]{36})\/(?<decision>approve|reject)$/, handle: async ({ env, params }) => {
+    const row = await env.MIND.getByName("main").decideProposal(params.id!, params.decision === "approve" ? "approved" : "rejected");
+    if (!row) throw new HttpError(404, "not_found");
+    return json(row);
   } },
   { method: "GET", path: "/admin/mcp/approvals", handle: async ({ env, url }) => {
     const scope = url.searchParams.get("scope") ?? "owner";

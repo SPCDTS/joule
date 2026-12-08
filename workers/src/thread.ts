@@ -3,6 +3,7 @@ import type { MutableModels } from "@earendil-works/pi-ai/models";
 import { InboxDoc, LiveDoc, type Conversation, type Harness, type Submission } from "@earendil-works/pi-durable";
 import { DurableObjectSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import { DurableObject } from "cloudflare:workers";
+import { isExternalMailThread, isWorkThread } from "./agency/policy";
 import { assertNoCredentials, type AgentMessage } from "./communication/service";
 import { MESSAGE_SCHEMA, recall, recordMessage, withReplyContext, type RecallOptions } from "./context";
 import { ThreadDeliveryHost, type DeliverySource } from "./delivery";
@@ -324,6 +325,25 @@ export class ThreadDO extends DurableObject<Env> {
   }
   async deliverMessage(input: InboundInput): Promise<"accepted" | "duplicate"> { if ((input.kind ?? "message") !== "message") throw new Error("deliverMessage requires a message input"); return this.queueInput(input); }
   async deliverEvent(input: InboundInput): Promise<"accepted" | "duplicate"> { if (input.kind !== "event") throw new Error("deliverEvent requires an event input"); return this.queueInput(input); }
+  async deliverWork(input: { thread: string; messageId: string; kind?: "schedule" | "event" | "message"; text: string; sender?: string; senderLabel?: string; mailbox?: string; mailId?: string; subject?: string }): Promise<"accepted" | "duplicate"> {
+    if (!isWorkThread(input.thread) && !isExternalMailThread(input.thread)) throw new Error("invalid_work_thread");
+    return this.serial(async () => {
+      await this.initialize();
+      await this.bindNamespace(input.thread);
+      const inserted = await this.database.transaction(async tx => {
+        const isMail = isExternalMailThread(input.thread);
+        const row = await tx.get<InboundRow>(
+          "INSERT OR IGNORE INTO inbound(message_id,platform_message_id,user_id,self_id,text,received_at,status,chat_kind,chat_id,nickname,scope_name,kind,reply_channel,session_generation) VALUES(?,?,?,?,?,?,'queued','private',?,?,?,?,'web',(SELECT generation FROM session_state WHERE id=1)) RETURNING *",
+          input.messageId, input.mailId ?? input.messageId, isMail ? (input.sender ?? "external") : "owner", input.mailbox ?? "", input.text, Date.now() / 1000,
+          isMail ? input.thread : "owner", input.senderLabel ?? (isMail ? (input.sender ?? "来信者") : "后台工作流"), input.subject ?? "", input.kind ?? (isMail ? "message" : "schedule"),
+        );
+        if (row) await this.armPump();
+        return row;
+      });
+      if (inserted) notifyAdmin(this.env, this.ctx, { topics: ["chat"], thread: input.thread, actor: "thread" });
+      return inserted ? "accepted" : "duplicate";
+    });
+  }
   private async queueInput(input: InboundInput): Promise<"accepted" | "duplicate"> { return (await this.enqueue(input, false)) ? "accepted" : "duplicate"; }
 
   agentChildAllowed(id: string) { return this.subagentHost.agentChildAllowed(id); }
@@ -534,7 +554,8 @@ export class ThreadDO extends DurableObject<Env> {
     const p = await this.policy.resolvePolicyPrincipal(input); if (!p) return;
     if (p.domain === "mission_continuation") return { ns, origin: "subagent", owner: p.owner, userId: p.actor, turnId: input.turn_id!, scope: p.replyChannel === "web" ? `web:${ns}` : ns === "owner" ? `private:${p.actor}` : ns, messageId: input.message_id };
     const owner = isWebAdmin(input) ? true : ownerIds(this.env).includes(input.user_id);
-    if ((isWebAdmin(input) ? ns : owner && input.chat_kind === "private" ? "owner" : scopeOf(targetOf(input))) !== ns || (input.self_id && input.user_id === input.self_id)) return;
+    if ((isWebAdmin(input) ? ns : owner && input.chat_kind === "private" ? "owner" : scopeOf(targetOf(input))) !== ns && !isWorkThread(ns)) return;
+    if (input.self_id && input.user_id === input.self_id) return;
     return { ns, origin: isWeb(input) ? "web" : input.kind, owner: owner && input.kind !== "event", userId: input.user_id, turnId: input.turn_id!, scope: scopeOf(targetOf(input)), messageId: input.platform_message_id };
   }
   private readonly complete: ExtractComplete = async (prompt, signal) => {

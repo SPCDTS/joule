@@ -3,6 +3,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { EventsDO } from "../src/events/do";
 import { DEFAULT_SETTINGS } from "../src/events/model";
 import { rawKey } from "../src/mail/messages";
+import { mailThreadKey } from "../src/mail/guard";
 import { ensureRoute } from "../src/mail/store";
 import worker from "../src/index";
 import { action, connect, eventsSql, fakeGoogle, input, reply, scriptedModel } from "./helpers";
@@ -173,6 +174,11 @@ describe("events, Gmail PubSub/Watch, Joule Mail and Outlook", () => {
       headers: new Headers({ Subject: "NoMsgId" }), setReject: reject,
     } as unknown as ForwardableEmailMessage, env);
     expect((await events().mailList(address)).messages).toHaveLength(2);
+    // Drain the two background ext:mail conversational alarms before scripting the owner turn
+    for (const subj of ["测试", "NoMsgId"]) {
+      const mThread = mailThreadKey(address, subj === "测试" ? "reply@example.test" : sender, subj);
+      await runDurableObjectAlarm(env.THREAD.getByName(mThread)).catch(() => {});
+    }
     const id = messages[0]!.id;
     expect(new TextDecoder().decode(await (await adminCall(`mail/messages/${id}/raw`)).arrayBuffer())).toBe(raw);
     const seen = scriptedModel([{ name: "mail_read", args: { id } }]);
@@ -227,5 +233,44 @@ describe("events, Gmail PubSub/Watch, Joule Mail and Outlook", () => {
     const link2 = await events().startOutlook();
     await events().completeOutlook(new URL(link2.url).searchParams.get("state")!, "code");
     expect(await reg.activeAlerts(10)).toEqual([]);
+  });
+
+  it("routes incoming Joule Mail into ext:mail:<hash> with anti-loop, per-sender rate limit, and Tier 1 reply digest", async () => {
+    const address = "joule@mail.example.test", sender = "partner@example.test";
+    await runInDurableObject(events(), (_i, state) => {
+      state.storage.sql.exec("INSERT OR IGNORE INTO mail_address VALUES (?)", address);
+    });
+    const sendMock = vi.fn(async () => ({ messageId: "<reply-1@mail.example.test>" }));
+    const seen = scriptedModel([{ name: "mail_thread_reply", args: { text: "收到合作细节，sk-secret1234567890abcdef 已脱敏" } }, { name: "", args: {} }]);
+
+    const makeMail = (idx: number, extraHeaders: Record<string, string> = {}) => {
+      const raw = [`From: ${sender}`, `To: ${address}`, `Message-ID: <m-${idx}@example.test>`, "Subject: Project Sync", "Content-Type: text/plain; charset=utf-8", "", `内容 #${idx}`].join("\r\n");
+      return {
+        from: sender, to: address, raw: new Response(raw).body!, rawSize: Buffer.byteLength(raw),
+        headers: new Headers({ From: sender, "Message-ID": `<m-${idx}@example.test>`, Subject: "Project Sync", ...extraHeaders }),
+        setReject: vi.fn(),
+      } as unknown as ForwardableEmailMessage;
+    };
+
+    // Loop/Auto-Submitted mail does NOT start a conversational thread turn
+    await worker.email(makeMail(0, { "X-Joule-Loop": "1" }), { ...env, MAILER: { send: sendMock } as unknown as SendEmail });
+    const ns = mailThreadKey(address, sender, "Project Sync");
+    await runInDurableObject(env.THREAD.getByName(ns), (_i, state) => {
+      const tables = state.storage.sql.exec("SELECT 1 FROM sqlite_master WHERE name='inbound'").toArray();
+      expect(tables).toHaveLength(0);
+    });
+
+    // Normal incoming mail routes into ext:mail:<hash>, runs Tier 1 reply + owner digest
+    await worker.email(makeMail(1), { ...env, MAILER: { send: sendMock } as unknown as SendEmail });
+    await expect.poll(async () => (await env.MIND.getByName("main").listInbox("unread")).length, { timeout: 8_000 }).toBeGreaterThanOrEqual(1);
+    expect(seen.outputs.join("\n")).toContain("sent");
+    expect((await env.MIND.getByName("main").listInbox("unread"))[0]?.summary).toContain("partner@example.test");
+
+    // Per-sender rate limit stops after 5 conversational triggers in 1h
+    for (let i = 2; i <= 6; i++) {
+      await worker.email(makeMail(i), { ...env, MAILER: { send: sendMock } as unknown as SendEmail });
+    }
+    const inboundCount = await runInDurableObject(env.THREAD.getByName(ns), (_i, s) => s.storage.sql.exec<{ n: number }>("SELECT COUNT(*) n FROM inbound").one().n);
+    expect(inboundCount).toBe(5);
   });
 });

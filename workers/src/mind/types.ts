@@ -101,3 +101,17 @@ export type MindProjection = {
   resolvedPersonId?: string;
   counts: { memories: number; commitments: number; inboxUnread: number };
 };
+
+export type ActionProposalStatus = "pending" | "approved" | "rejected" | "executed" | "expired";
+export type ActionProposalRecord = {
+  id: string;
+  tier: 0 | 1 | 2;
+  action: string;
+  summary: string;
+  payloadJson: string;
+  sourceThread: string;
+  status: ActionProposalStatus;
+  resultJson: string | null;
+  createdAt: number;
+  decidedAt: number | null;
+};

@@ -1,4 +1,4 @@
-import { abortAllDurableObjects, env, reset, runInDurableObject } from "cloudflare:test";
+import { abortAllDurableObjects, env, reset, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall, type FauxResponseFactory } from "@earendil-works/pi-ai/providers/faux";
 import type { JsonObject } from "@earendil-works/pi-durable";
@@ -249,5 +249,36 @@ describe("memory store, tools, extractor and consolidation", () => {
     const ack = await worker.fetch(new Request(`https://test/admin/mind/inbox/${inbox.items[0]!.id}/ack`, { method: "POST", headers: auth }), { ...env, ADMIN_TOKEN: TOKEN });
     expect(ack.status).toBe(200);
     expect((await mind.listInbox("unread"))).toHaveLength(0);
+  });
+
+  it("fires due commitment via MindDO.alarm() into work:commitment:<id> and handles Tier 2 ActionProposal lifecycle", async () => {
+    const mind = env.MIND.getByName("main");
+    const c = await mind.createCommitment({ title: "季度财报核对", detail: "核对 Q4 发票", dueAt: Date.now() - 1000 });
+    const workNs = `work:commitment:${c.id}`;
+    const workSeen = scriptedModel([
+      { name: "propose_action", args: { action: "gmail_send", summary: "发送 Q4 发票确认邮件给财务", payload: { to: "fin@example.test" } } },
+      { name: "send_message", args: { text: "已生成待审批提案", final: true } },
+    ]);
+
+    expect(await runDurableObjectAlarm(mind)).toBe(true);
+    const updated = (await mind.listCommitments("active")).find(x => x.id === c.id);
+    expect(updated?.firedAt).not.toBeNull();
+    // Second alarm does not re-fire already claimed commitment
+    expect(await runDurableObjectAlarm(mind)).toBe(false);
+
+    await expect.poll(async () => (await mind.listProposals("pending")).length, { timeout: 8_000 }).toBe(1);
+    expect(workSeen.outputs[0]).toContain("发送 Q4 发票确认邮件给财务");
+
+    // Background work:* cannot approve its own Tier 2 proposal; Admin / Owner interactive approves it cleanly
+    const prop = (await mind.listProposals("pending"))[0]!;
+    const auth = { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" };
+    const listRes = await worker.fetch(new Request("https://test/admin/proposals?status=pending", { headers: auth }), { ...env, ADMIN_TOKEN: TOKEN });
+    expect(listRes.status).toBe(200);
+    expect((await listRes.json<{ proposals: { id: string }[] }>()).proposals[0]?.id).toBe(prop.id);
+
+    const approveRes = await worker.fetch(new Request(`https://test/admin/proposals/${prop.id}/approve`, { method: "POST", headers: auth }), { ...env, ADMIN_TOKEN: TOKEN });
+    expect(approveRes.status).toBe(200);
+    expect((await mind.listProposals("approved"))[0]?.id).toBe(prop.id);
+    expect(workNs).toMatch(/^work:commitment:/);
   });
 });

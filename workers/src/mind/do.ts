@@ -1,9 +1,12 @@
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "../env";
+import { notifyAdmin } from "../requests/live-hub";
 import { containsSecret } from "../shared/redact";
 import { buildProjection } from "./projection";
 import { MIND_SCHEMA } from "./schema";
 import type {
+  ActionProposalRecord,
+  ActionProposalStatus,
   CommitmentRecord,
   ConversationRecord,
   ExternalInboxItem,
@@ -42,6 +45,12 @@ type IdentityRow = { id: string; person_id: string; channel: "qq" | "email" | "g
 type MemoryRow = { id: string; domain: MindDomain; visibility: MindVisibility; trust: MindTrust; kind: string; text: string; subject_person_id: string | null; source_thread: string; author: string; due_at: number | null; done_at: number | null; status: "active" | "forgotten" | "done"; legacy_id: number | null; created_at: number; updated_at: number };
 type CommitmentRow = { id: string; title: string; detail: string; status: "active" | "done" | "cancelled"; due_at: number | null; thread: string; person_id: string | null; fired_at: number | null; legacy_id: number | null; created_at: number; updated_at: number };
 type InboxRow = { id: string; channel: "qq" | "email"; source_thread: string; sender_id: string; sender_label: string; summary: string; raw_excerpt: string; status: "unread" | "acked" | "dismissed"; created_at: number; updated_at: number };
+type ProposalRow = { id: string; tier: 0 | 1 | 2; action: string; summary: string; payload_json: string; source_thread: string; status: ActionProposalStatus; result_json: string | null; created_at: number; decided_at: number | null };
+
+const toProposal = (r: ProposalRow): ActionProposalRecord => ({
+  id: r.id, tier: r.tier, action: r.action, summary: r.summary, payloadJson: r.payload_json,
+  sourceThread: r.source_thread, status: r.status, resultJson: r.result_json, createdAt: r.created_at, decidedAt: r.decided_at,
+});
 
 const toSelf = (r: SelfRow | undefined): SelfIdentity => r
   ? { id: "self", name: r.name, persona: r.persona, boundaries: r.boundaries, style: r.style, updatedAt: r.updated_at }
@@ -282,13 +291,58 @@ export class MindDO extends DurableObject<Env> {
       "INSERT INTO commitments(id,title,detail,status,due_at,thread,person_id,fired_at,legacy_id,created_at,updated_at) VALUES(?,?,?,'active',?,?,?,NULL,NULL,?,?)",
       id, title, detail, input.dueAt ?? null, input.thread ?? "owner", input.personId ?? null, now, now,
     );
+    await this.armCommitmentAlarm();
     return toCommitment(this.sql.exec<CommitmentRow>("SELECT * FROM commitments WHERE id=?", id).one());
   }
 
   async updateCommitmentStatus(id: string, status: "done" | "cancelled"): Promise<CommitmentRecord | undefined> {
     await this.initialize();
     const row = this.sql.exec<CommitmentRow>("UPDATE commitments SET status=?,updated_at=? WHERE id=? RETURNING *", status, Date.now(), id).toArray()[0];
+    if (row) await this.armCommitmentAlarm();
     return row ? toCommitment(row) : undefined;
+  }
+
+  private async armCommitmentAlarm(): Promise<void> {
+    const next = this.sql.exec<{ at: number | null }>(
+      "SELECT MIN(due_at) AS at FROM commitments WHERE status='active' AND fired_at IS NULL AND due_at IS NOT NULL",
+    ).one().at;
+    if (next === null) await this.ctx.storage.deleteAlarm();
+    else await this.ctx.storage.setAlarm(Math.max(Date.now() + 50, next));
+  }
+
+  override async alarm(): Promise<void> {
+    await this.initialize();
+    const now = Date.now();
+    const claimed = this.ctx.storage.transactionSync(() => {
+      const due = this.sql.exec<CommitmentRow>(
+        "SELECT * FROM commitments WHERE status='active' AND fired_at IS NULL AND due_at IS NOT NULL AND due_at<=? ORDER BY due_at LIMIT 10",
+        now,
+      ).toArray();
+      for (const c of due) {
+        this.sql.exec("UPDATE commitments SET fired_at=?,updated_at=? WHERE id=? AND fired_at IS NULL", now, now, c.id);
+      }
+      return due.map(toCommitment);
+    });
+    for (const c of claimed) {
+      const workThread = `work:commitment:${c.id}`;
+      try {
+        await this.env.THREAD.getByName(workThread).deliverWork({
+          thread: workThread,
+          messageId: `commitment:${c.id}:${c.dueAt ?? now}`,
+          kind: "schedule",
+          text: `[到期承诺提醒] 承诺「${c.title}」已到期，请评估执行或主动提醒主人。${c.detail ? `\n详情：${c.detail}` : ""}`,
+        });
+      } catch (e) {
+        await this.enqueueInbox({
+          channel: "qq",
+          sourceThread: workThread,
+          senderId: "mind",
+          senderLabel: "承诺到期",
+          summary: `承诺「${c.title}」已到期（唤醒工作区失败：${e instanceof Error ? e.message : "unknown"}）`,
+        }).catch(() => {});
+      }
+    }
+    await this.armCommitmentAlarm();
   }
 
   async listCommitments(status?: "active" | "done" | "cancelled"): Promise<CommitmentRecord[]> {
@@ -368,6 +422,55 @@ export class MindDO extends DurableObject<Env> {
     return buildProjection({ self, owner, memories, commitments, inbox }, audience);
   }
 
+  async createProposal(input: { tier: 0 | 1 | 2; action: string; summary: string; payload: unknown; sourceThread: string }): Promise<ActionProposalRecord> {
+    await this.initialize();
+    const summary = input.summary.trim(), payloadJson = JSON.stringify(input.payload ?? {});
+    if (!summary) throw new Error("mind_empty_proposal");
+    guardSecret(summary, payloadJson);
+    const id = crypto.randomUUID(), now = Date.now();
+    this.sql.exec(
+      "INSERT INTO action_proposals(id,tier,action,summary,payload_json,source_thread,status,result_json,created_at,decided_at) VALUES(?,?,?,?,?,?,'pending',NULL,?,NULL)",
+      id, input.tier, input.action.trim(), summary.slice(0, 600), payloadJson, input.sourceThread, now,
+    );
+    notifyAdmin(this.env, this.ctx, { topics: ["alert", "health"] });
+    return toProposal(this.sql.exec<ProposalRow>("SELECT * FROM action_proposals WHERE id=?", id).one());
+  }
+
+  async getProposal(id: string): Promise<ActionProposalRecord | undefined> {
+    await this.initialize();
+    const row = this.sql.exec<ProposalRow>("SELECT * FROM action_proposals WHERE id=?", id).toArray()[0];
+    return row ? toProposal(row) : undefined;
+  }
+
+  async listProposals(status?: ActionProposalStatus): Promise<ActionProposalRecord[]> {
+    await this.initialize();
+    const rows = status
+      ? this.sql.exec<ProposalRow>("SELECT * FROM action_proposals WHERE status=? ORDER BY created_at DESC LIMIT 100", status).toArray()
+      : this.sql.exec<ProposalRow>("SELECT * FROM action_proposals ORDER BY CASE status WHEN 'pending' THEN 0 ELSE 1 END, created_at DESC LIMIT 100").toArray();
+    return rows.map(toProposal);
+  }
+
+  async decideProposal(id: string, decision: "approved" | "rejected", result?: unknown): Promise<ActionProposalRecord | undefined> {
+    await this.initialize();
+    const now = Date.now(), resultJson = result === undefined ? null : JSON.stringify(result);
+    const row = this.sql.exec<ProposalRow>(
+      "UPDATE action_proposals SET status=?,result_json=COALESCE(?,result_json),decided_at=? WHERE id=? AND status='pending' RETURNING *",
+      decision, resultJson, now, id,
+    ).toArray()[0];
+    if (row) notifyAdmin(this.env, this.ctx, { topics: ["alert", "health"] });
+    return row ? toProposal(row) : undefined;
+  }
+
+  async markProposalExecuted(id: string, result: unknown): Promise<ActionProposalRecord | undefined> {
+    await this.initialize();
+    const row = this.sql.exec<ProposalRow>(
+      "UPDATE action_proposals SET status='executed',result_json=? WHERE id=? AND status='approved' RETURNING *",
+      JSON.stringify(result ?? { ok: true }), id,
+    ).toArray()[0];
+    if (row) notifyAdmin(this.env, this.ctx, { topics: ["alert", "health"] });
+    return row ? toProposal(row) : undefined;
+  }
+
   async overview() {
     await this.initialize();
     const scalar = (sql: string) => this.sql.exec<{ n: number }>(sql).one().n;
@@ -379,6 +482,7 @@ export class MindDO extends DurableObject<Env> {
         memories: scalar("SELECT COUNT(*) n FROM memories WHERE status='active'"),
         commitmentsActive: scalar("SELECT COUNT(*) n FROM commitments WHERE status='active'"),
         inboxUnread: scalar("SELECT COUNT(*) n FROM external_inbox WHERE status='unread'"),
+        proposalsPending: scalar("SELECT COUNT(*) n FROM action_proposals WHERE status='pending'"),
         conversations: scalar("SELECT COUNT(*) n FROM conversations"),
       },
     };

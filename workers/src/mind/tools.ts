@@ -2,14 +2,15 @@ import type { Context } from "@earendil-works/chord/context";
 import { defineTool, type ToolExecutionApi } from "@earendil-works/pi-durable";
 import { Type } from "typebox";
 import { parseMemoryTime } from "../memory/types";
+import { redactInPlace } from "../shared/redact";
 import type { MindDO } from "./do";
 
 const strict = { additionalProperties: false } as const;
 const json = (v: unknown) => ({ output: [{ type: "text" as const, text: JSON.stringify(v) }] });
 const err = (msg: string) => ({ isError: true as const, output: [{ type: "text" as const, text: msg }] });
 
-export type MindOwnerCaller = { thread: string; actor: string };
-export type MindExternalCaller = { thread: string; channel: "qq" | "email"; senderId: string; senderLabel: string };
+export type MindOwnerCaller = { thread: string; actor: string; interactive: boolean };
+export type MindExternalCaller = { thread: string; channel: "qq" | "email"; senderId: string; senderLabel: string; mailbox?: string; mailId?: string; subject?: string };
 
 export function createMindOwnerTools(
   mind: () => DurableObjectStub<MindDO>,
@@ -147,12 +148,64 @@ export function createMindOwnerTools(
         } catch (e) { return err(e instanceof Error ? e.message : "mind_failed"); }
       },
     }),
+    defineTool({
+      name: "propose_action",
+      replay: "unsafe",
+      description: "提交一个需要主人确认的 Tier 2 高影响动作提案（ActionProposal），等待主人在管理台或对话中批准。",
+      parameters: Type.Object({
+        action: Type.String({ minLength: 1, maxLength: 80 }),
+        summary: Type.String({ minLength: 1, maxLength: 600 }),
+        payload: Type.Optional(Type.Record(Type.String(), Type.Unknown())),
+      }, strict),
+      execute: async (args, api, ctx) => {
+        try {
+          const caller = await guard(api, ctx);
+          return json(await mind().createProposal({ tier: 2, action: args.action, summary: args.summary, payload: args.payload ?? {}, sourceThread: caller.thread }));
+        } catch (e) { return err(e instanceof Error ? e.message : "mind_failed"); }
+      },
+    }),
+    defineTool({
+      name: "proposal_list",
+      replay: "safe",
+      description: "列出待审批或历史 Tier 2 动作提案（ActionProposal）。",
+      parameters: Type.Object({
+        status: Type.Optional(Type.Union([Type.Literal("pending"), Type.Literal("approved"), Type.Literal("rejected"), Type.Literal("executed"), Type.Literal("expired")])),
+      }, strict),
+      execute: async (args, api, ctx) => {
+        try {
+          await guard(api, ctx);
+          return json(await mind().listProposals(args.status));
+        } catch (e) { return err(e instanceof Error ? e.message : "mind_failed"); }
+      },
+    }),
+    defineTool({
+      name: "proposal_decide",
+      replay: "unsafe",
+      description: "批准或拒绝一条待处理 ActionProposal（仅限主人交互回合）。",
+      parameters: Type.Object({
+        id: Type.String({ minLength: 1, maxLength: 64 }),
+        decision: Type.Union([Type.Literal("approved"), Type.Literal("rejected")]),
+        note: Type.Optional(Type.String({ maxLength: 400 })),
+      }, strict),
+      execute: async (args, api, ctx) => {
+        try {
+          const caller = await guard(api, ctx);
+          if (!caller.interactive) throw new Error("proposal_requires_owner_interactive");
+          const row = await mind().decideProposal(args.id, args.decision, args.note ? { note: args.note } : undefined);
+          if (!row) throw new Error("proposal_not_found_or_settled");
+          return json(row);
+        } catch (e) { return err(e instanceof Error ? e.message : "mind_failed"); }
+      },
+    }),
   ];
 }
+
+export type MailReplySender = (draft: { from: string; to: string; subject: string; text: string; replyToId?: string; idempotencyKey: string }) => Promise<{ status: string; id: string }>;
 
 export function createMindExternalTools(
   mind: () => DurableObjectStub<MindDO>,
   externalCaller: (api: ToolExecutionApi, ctx: Context) => Promise<MindExternalCaller | undefined>,
+  sendThreadMail?: MailReplySender,
 ) {
   return [
     defineTool({
@@ -198,5 +251,38 @@ export function createMindExternalTools(
         } catch (e) { return err(e instanceof Error ? e.message : "mind_failed"); }
       },
     }),
+    ...(sendThreadMail ? [defineTool({
+      name: "mail_thread_reply",
+      replay: "unsafe",
+      description: "以 Joule 自己的邮箱身份回复当前邮件会话（Tier 1 自主执行，自动脱敏并为主人生成事后摘要）。",
+      parameters: Type.Object({
+        text: Type.String({ minLength: 1, maxLength: 20000 }),
+        subject: Type.Optional(Type.String({ minLength: 1, maxLength: 300 })),
+      }, strict),
+      execute: async (args, api, ctx) => {
+        try {
+          const caller = await externalCaller(api, ctx);
+          if (!caller || caller.channel !== "email" || !caller.mailbox || !caller.senderId) throw new Error("mail_thread_reply_denied");
+          const clean = redactInPlace(args.text).text;
+          const subj = args.subject?.trim() || (caller.subject ? `Re: ${caller.subject.replace(/^re:\s*/i, "")}` : "Re: 消息回复");
+          const res = await sendThreadMail({
+            from: caller.mailbox,
+            to: caller.senderId,
+            subject: subj,
+            text: clean,
+            ...(caller.mailId ? { replyToId: caller.mailId } : {}),
+            idempotencyKey: `ext-mail:${caller.thread}:${api.taskId}`,
+          });
+          await mind().enqueueInbox({
+            channel: "email",
+            sourceThread: caller.thread,
+            senderId: caller.senderId,
+            senderLabel: caller.senderLabel,
+            summary: `Joule 已以 ${caller.mailbox} 身份回复 ${caller.senderId}（${subj}）：${clean.slice(0, 180)}`,
+          });
+          return json({ status: res.status, id: res.id });
+        } catch (e) { return err(e instanceof Error ? e.message : "mail_reply_failed"); }
+      },
+    })] : []),
   ];
 }

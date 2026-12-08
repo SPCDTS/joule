@@ -8,8 +8,10 @@ import { DEFAULT_GITHUB, type GitHubDelivery } from "../github/model";
 import { errorKind, GmailClient, type GmailErrorKind, type SendRequest } from "../gmail/client";
 import { GmailAuth } from "../gmail/oauth";
 import type { Incoming } from "../mail/messages";
+import { MAIL_RATE_LIMIT, mailThreadKey } from "../mail/guard";
 import type { SendDraft } from "../mail/model";
 import { MailStore } from "../mail/store";
+import { redactInPlace } from "../shared/redact";
 import { OutlookAuth, type Outgoing, type OutlookAuthFailure } from "../outlook/auth";
 import { OutlookMail } from "../outlook/mail";
 import { ownerDeliveryTarget, ownerQqId } from "../identity";
@@ -34,7 +36,8 @@ CREATE INDEX IF NOT EXISTS event_run_source ON event_run(source, delivered_at);
 CREATE TABLE IF NOT EXISTS outlook_auth_alert (episode TEXT PRIMARY KEY, recovered INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS gmail_auth (id TEXT PRIMARY KEY, access_token_enc TEXT NOT NULL, expires_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS gmail_watch (id TEXT PRIMARY KEY, history_id TEXT NOT NULL, expiration INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS gmail_send_receipts (key TEXT PRIMARY KEY, message_id TEXT NOT NULL, sent_at INTEGER NOT NULL);`;
+CREATE TABLE IF NOT EXISTS gmail_send_receipts (key TEXT PRIMARY KEY, message_id TEXT NOT NULL, sent_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS mail_rate_limit (sender TEXT PRIMARY KEY, window_start INTEGER NOT NULL, count INTEGER NOT NULL);`;
 
 export class EventsDO extends DurableObject<Env> {
   private readonly sql = this.ctx.storage.sql;
@@ -117,6 +120,23 @@ export class EventsDO extends DurableObject<Env> {
     if (!this.mail.receive(message)) return;
     await this.accept("mailbox", [{ source: "mailbox", externalId: message.id, ref: message.id, occurredAt: Date.now(), kind: "email", title: message.subject, actor: message.sender, summary: "寄给 " + message.mailbox, labels: ["INBOX"] }], message.id);
     this.mail.markNotified(message.id); await this.schedule();
+    if (message.loop) return;
+    const senderKey = (message.replyTo || message.sender).trim().toLowerCase(), now = Date.now();
+    const row = this.sql.exec<{ window_start: number; count: number }>("SELECT window_start,count FROM mail_rate_limit WHERE sender=?", senderKey).toArray()[0];
+    const inWindow = row && now - row.window_start < MAIL_RATE_LIMIT.windowMs;
+    if (inWindow && row.count >= MAIL_RATE_LIMIT.maxPerWindow) {
+      logDiag(this.env, this.ctx, { level: "warn", event: "mail_rate_limited", detail: { sender: senderKey, mailbox: message.mailbox } });
+      return;
+    }
+    this.sql.exec("INSERT INTO mail_rate_limit(sender,window_start,count) VALUES(?,?,1) ON CONFLICT(sender) DO UPDATE SET count=CASE WHEN ?-window_start<? THEN count+1 ELSE 1 END, window_start=CASE WHEN ?-window_start<? THEN window_start ELSE ? END",
+      senderKey, now, now, MAIL_RATE_LIMIT.windowMs, now, MAIL_RATE_LIMIT.windowMs, now);
+    const thread = mailThreadKey(message.mailbox, message.replyTo || message.sender, message.subject);
+    const body = redactInPlace(message.previewText || message.subject || "（无正文）").text;
+    const prompt = `收到来自 ${message.replyTo || message.sender} 寄给 ${message.mailbox} 的邮件（主题：${redactInPlace(message.subject).text || "无主题"}）：\n\n${body}`;
+    await this.env.THREAD.getByName(thread).deliverWork({
+      thread, messageId: `mail:${message.id}`, kind: "message", text: prompt,
+      sender: message.replyTo || message.sender, senderLabel: message.sender, mailbox: message.mailbox, mailId: message.id, subject: message.subject,
+    }).catch(() => {});
   }
   refreshGitHubCapabilities(force = false) { return this.githubCapabilities.refresh(force); }
   startGitHubConnect(admin: string, browser: string, requestId: string) { return diagnoseConnect(requestId, "start", m => this.githubConnections.start(admin, browser, m)); }

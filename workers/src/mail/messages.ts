@@ -7,11 +7,12 @@ import { sha256Hex } from "../shared/hash";
 import { htmlText } from "../shared/html";
 import { readBoundedBytes } from "../shared/http-body";
 import { singleLine } from "../shared/mime";
+import { isLoopOrAutoMail } from "./guard";
 import { MailAddress } from "./model";
 
 const PREVIEW_BYTES = 4 * 1024 * 1024, SERVICE_LIMIT = 25 * 1024 * 1024;
 export const rawKey = (id: string) => ASSET_PREFIX + "/mail/owner/" + id + ".eml";
-export type Incoming = { id: string; mailbox: string; sender: string; replyTo: string; subject: string; messageId: string };
+export type Incoming = { id: string; mailbox: string; sender: string; replyTo: string; subject: string; messageId: string; loop?: boolean; previewText?: string };
 const validMessageId = (id: string) => /^<[^<>\s\x00-\x1f\x7f]{1,250}>$/.test(id);
 function headerAddress(header: string | null) {
   if (!header || header.length > 4096) return "";
@@ -25,8 +26,14 @@ export async function receiveMail(message: ForwardableEmailMessage, env: Env) {
   const sender = headerAddress(message.headers.get("From")) || message.from, replyTo = headerAddress(message.headers.get("Reply-To")) || sender;
   const headerId = message.headers.get("Message-ID")?.trim() ?? "", messageId = validMessageId(headerId) ? headerId : "";
   const subject = singleLine(decodeWords(message.headers.get("Subject")?.slice(0, 4096) ?? "")).slice(0, 300);
-  const metadata = (identity: string): Incoming => ({ id: sha256Hex(JSON.stringify(["in", mailbox, message.from, identity])), mailbox, sender, replyTo, subject, messageId });
-  if (message.rawSize <= PREVIEW_BYTES) { const raw = await readBoundedBytes(new Response(message.raw), { maxBytes: PREVIEW_BYTES }); return archive(env, metadata(messageId || sha256Hex(raw)), raw); }
+  const loop = isLoopOrAutoMail(message.headers, sender, mailbox);
+  const metadata = (identity: string, previewText?: string): Incoming => ({ id: sha256Hex(JSON.stringify(["in", mailbox, message.from, identity])), mailbox, sender, replyTo, subject, messageId, ...(loop ? { loop: true } : {}), ...(previewText ? { previewText } : {}) });
+  if (message.rawSize <= PREVIEW_BYTES) {
+    const raw = await readBoundedBytes(new Response(message.raw), { maxBytes: PREVIEW_BYTES });
+    const parsed = await PostalMime.parse(raw, { maxNestingDepth: 12, maxHeadersSize: 64 * 1024, maxPartCount: 64, maxRfc822NestingDepth: 1 }).catch(() => undefined);
+    const preview = parsed ? (parsed.text || htmlText((parsed.html ?? "").slice(0, 16_000))).slice(0, 4000) : undefined;
+    return archive(env, metadata(messageId || sha256Hex(raw), preview), raw);
+  }
   if (messageId) { const meta = metadata(messageId), first = await env.ASSETS.head(rawKey(meta.id)); if (first) return events.receiveMail(archivedMetadata(meta, first)); }
   const temp = ASSET_PREFIX + "/temporary-files/" + Date.now() + "/mail-ingress/" + crypto.randomUUID(), sized = new FixedLengthStream(message.rawSize), hash = createHash("sha256");
   const input = message.raw.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({ transform(c, ctrl) { if (!messageId) hash.update(c); ctrl.enqueue(c); } }));

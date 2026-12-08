@@ -32,10 +32,10 @@ export class ScheduleDO extends DurableObject<Env> {
   }
   private isManager(actor: string) { return isOwnerActor(this.env, actor); }
   private async requireManagement(conversation: ScheduleConversation, actor: string, _createdBy?: string): Promise<void> {
-    if (!this.isManager(actor) || conversation !== "owner") throw new Error("定时任务仅限主人管理");
+    if (!this.isManager(actor) || (conversation !== "owner" && !conversation.startsWith("work:"))) throw new Error("定时任务仅限主人管理");
   }
   private async creatorAllowed(row: ScheduleRow): Promise<boolean> {
-    return this.isManager(row.created_by) && row.conversation === "owner";
+    return this.isManager(row.created_by) && (row.conversation === "owner" || row.conversation.startsWith("work:"));
   }
   private resolveAlerts(id: string) {
     const reg = this.env.REGISTRY.getByName("main");
@@ -143,11 +143,11 @@ export class ScheduleDO extends DurableObject<Env> {
   }
   private async input(row: ScheduleRow, fireAt: number, inputKey: string): Promise<InboundInput> {
     const conversation = row.conversation, owner = ownerQqId(this.env); let target: Target;
-    if (conversation === "owner") target = ownerDeliveryTarget(this.env);
+    if (conversation === "owner" || conversation.startsWith("work:")) target = ownerDeliveryTarget(this.env);
     else { const [kind, chat] = conversation.split(":") as ["group" | "private", string]; target = kind === "group" ? { kind: "group", groupId: chat } : { kind: "private", userId: chat }; }
     const selfId = await this.env.BRIDGE.getByName("napcat").status().then(s => s.selfId ?? "", () => "");
     const text = scheduledInput(this.toSchedule(row), fireAt, row.fire_count);
-    return { messageId: inputKey, selfId, userId: row.created_by.replace(/^qq:/, ""), nickname: "定时任务", target, text, routeText: text, time: Math.floor(fireAt / 1000), mentionedSelf: false, replyToId: null, imageCount: 0, kind: "schedule", replyChannel: conversation === "owner" && !owner ? "web" : "qq", meta: { fireKey: `${row.id}@${fireAt}` } };
+    return { messageId: inputKey, selfId, userId: row.created_by.replace(/^qq:/, ""), nickname: "定时任务", target, text, routeText: text, time: Math.floor(fireAt / 1000), mentionedSelf: false, replyToId: null, imageCount: 0, kind: "schedule", replyChannel: (conversation.startsWith("work:") || !owner) ? "web" : "qq", meta: { fireKey: `${row.id}@${fireAt}` } };
   }
   private async reconcile(row: ScheduleRow, run: RunRow): Promise<void> {
     if (this.delivering.has(run.fire_key)) return;

@@ -84,6 +84,19 @@ CREATE TABLE IF NOT EXISTS external_inbox (
   updated_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS mind_inbox_status ON external_inbox(status, created_at DESC);
+CREATE TABLE IF NOT EXISTS action_proposals (
+  id TEXT PRIMARY KEY,
+  tier INTEGER NOT NULL,
+  action TEXT NOT NULL,
+  summary TEXT NOT NULL,
+  payload_json TEXT NOT NULL,
+  source_thread TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending',
+  result_json TEXT,
+  created_at INTEGER NOT NULL,
+  decided_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS mind_proposals_status ON action_proposals(status, created_at DESC);
 CREATE TABLE IF NOT EXISTS backfill_state (
   key TEXT PRIMARY KEY,
   completed_at INTEGER NOT NULL
