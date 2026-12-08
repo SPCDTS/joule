@@ -142,12 +142,21 @@ export function requestChatReload() {
   void loadChat().catch(fail);
 }
 
-function renderTurnSteps(steps: readonly StepItem[], active: boolean): HTMLElement | null {
+const hasOpenSteps = (steps: readonly StepItem[]) => steps.some(s => s.status === "pending" || s.status === "in_progress");
+function renderTurnSteps(steps: readonly StepItem[], active: boolean, superseded = false): HTMLElement | null {
   if (!steps.length) return null;
-  const done = steps.filter(s => s.status === "done" || s.status === "skipped").length, stTxt = steps.some(s => s.status === "failed") ? "存在失败步骤" : done === steps.length ? "已完成" : active ? "执行中" : "等待继续";
+  const done = steps.filter(s => s.status === "done" || s.status === "skipped").length;
+  const list = el("ul", { className: "trace-steps-list" }, steps.map(s => { const p = s.status === "in_progress" && !active, cls = p ? "paused" : s.status, ic = s.status === "done" ? "✓" : s.status === "failed" ? "✕" : s.status === "skipped" ? "–" : p ? "‖" : s.status === "in_progress" ? "●" : ""; return el("li", { className: "trace-step is-" + cls }, [el("span", { className: "trace-step-icon", "aria-hidden": "true", text: ic }), el("span", { className: "trace-step-title", text: s.title })]); }));
+  if (superseded && !active && hasOpenSteps(steps)) {
+    return el("details", { className: "trace-steps is-superseded" }, [
+      el("summary", { className: "trace-steps-head" }, [el("span", { className: "trace-steps-count", text: `${done}/${steps.length} steps` }), el("span", { className: "trace-steps-state", text: "已在后续回合更新" })]),
+      list,
+    ]);
+  }
+  const stTxt = steps.some(s => s.status === "failed") ? "存在失败步骤" : done === steps.length ? "已完成" : active ? "执行中" : "等待继续";
   return el("div", { className: "trace-steps", role: "group", "aria-label": `步骤进度 ${done}/${steps.length}` }, [
     el("div", { className: "trace-steps-head" }, [el("span", { className: "trace-steps-count", text: `${done}/${steps.length} steps` }), el("span", { className: "trace-steps-state", text: stTxt })]),
-    el("ul", { className: "trace-steps-list" }, steps.map(s => { const p = s.status === "in_progress" && !active, cls = p ? "paused" : s.status, ic = s.status === "done" ? "✓" : s.status === "failed" ? "✕" : s.status === "skipped" ? "–" : p ? "‖" : s.status === "in_progress" ? "●" : ""; return el("li", { className: "trace-step is-" + cls }, [el("span", { className: "trace-step-icon", "aria-hidden": "true", text: ic }), el("span", { className: "trace-step-title", text: s.title })]); })),
+    list,
   ]);
 }
 function renderChatMessages(messages: ChatMessage[], deferLocate = false) {
@@ -155,10 +164,12 @@ function renderChatMessages(messages: ChatMessage[], deferLocate = false) {
   const expanded = new Set([...list.querySelectorAll<HTMLDetailsElement>("details[data-entry][open]")].map(n => n.dataset.entry)), focused = document.activeElement?.matches("#chat-messages details[data-entry] > summary") ? document.activeElement.parentElement?.dataset.entry : undefined;
   const turns = new Map<string, ChatMessage[]>(), blocks: ({ kind: "turn"; turnId: string } | { kind: "message"; msg: ChatMessage })[] = [];
   for (const m of messages) { if (!m.turnId) { blocks.push({ kind: "message", msg: m }); continue; } let b = turns.get(m.turnId); if (!b) { b = []; turns.set(m.turnId, b); blocks.push({ kind: "turn", turnId: m.turnId }); } b.push(m); }
+  let latestStepsTurnId: string | null = null;
+  for (let i = blocks.length - 1; i >= 0; i--) { const b = blocks[i]!; if (b.kind === "turn" && cs.progress.get(b.turnId)?.steps.length) { latestStepsTurnId = b.turnId; break; } }
   const dl = (a: Asset) => void adminDownload(`/media/assets/${encodeURIComponent(a.scope)}/${encodeURIComponent(a.id)}`, a.name).catch(fail);
   const content = blocks.map(b => {
     if (b.kind === "message") return chatCard(b.msg, b.msg.status ? chatStatus[b.msg.status] || b.msg.status : "", dl, expanded.has(b.msg.id));
-    const items = turns.get(b.turnId)!, prog = cs.progress.get(b.turnId), stepsEl = prog ? renderTurnSteps(prog.steps, prog.active) : null, body = el("div", { className: "chat-turn-body" }); let inserted = false;
+    const items = turns.get(b.turnId)!, prog = cs.progress.get(b.turnId), stepsEl = prog ? renderTurnSteps(prog.steps, prog.active, b.turnId !== latestStepsTurnId) : null, body = el("div", { className: "chat-turn-body" }); let inserted = false;
     for (const m of items) { if (stepsEl && !inserted && m.role === "assistant") { body.append(stepsEl); inserted = true; } body.append(chatCard(m, m.status ? chatStatus[m.status] || m.status : "", dl, expanded.has(m.id))); }
     if (stepsEl && !inserted) body.append(stepsEl);
     return el("section", { className: "chat-turn" + (prog?.active ? " is-active" : ""), "data-turn": b.turnId }, [el("header", { className: "chat-turn-head" }, [

@@ -9,10 +9,12 @@ import {
   action,
   event,
   extractTurnContextSection,
+  gate,
   input,
   reply,
   rows,
   scriptedModel,
+  spawn,
   thread,
   threadView,
   twoModels,
@@ -274,6 +276,57 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
     } finally {
       hold.resolve();
       await Promise.allSettled([running, busyWait].filter(Boolean));
+    }
+  });
+
+  it("keeps active thread_steps across send_message(final:true) while subagents run, emits newlyDone hints only for mid-task transitions, and clears after children finish", async () => {
+    const { socket, frames } = await connect(sockets);
+    const childHold = gate();
+    try {
+      const { seen, outputs } = twoModels([
+        { tool: "update_steps", args: { steps: [{ title: "收集背景", status: "in_progress" }, { title: "核对配置", status: "pending" }, { title: "整理答复", status: "pending" }] } },
+        spawn("后台收集资料"),
+        { tool: "send_message", args: { text: "已派出后台任务", final: true } },
+        { tool: "send_message", args: { text: "顺便回答", final: true } },
+        { tool: "update_steps", args: { steps: [{ title: "收集背景", status: "done" }, { title: "核对配置", status: "in_progress" }, { title: "整理答复", status: "pending" }] } },
+        { tool: "send_message", args: { text: "[步骤 1/3 ✓] 收集背景\n已完成资料收集，下一步核对配置。" } },
+        { tool: "update_steps", args: { steps: [{ title: "收集背景", status: "done" }, { title: "核对配置", status: "done" }, { title: "整理答复", status: "done" }] } },
+        { tool: "send_message", args: { text: "全部完成", final: true } },
+        { text: "清理后回合" },
+      ], [
+        { text: "子任务完成", after: childHold.promise },
+      ]);
+
+      const t = thread("owner");
+      const r1 = t.submit(input(10, "启动三步任务", 10000001));
+      reply(socket, (await action(frames, 0, "send_private_msg")).echo);
+      expect(await r1).toEqual({ status: "done" });
+      expect(JSON.parse(outputs.parent[0]!)).not.toHaveProperty("hint");
+
+      // Unrelated quick turn with send_message(final:true) must NOT wipe steps while subagent is still running
+      const r2 = t.submit(input(11, "顺便问一句", 10000001));
+      reply(socket, (await action(frames, 1, "send_private_msg")).echo);
+      expect(await r2).toEqual({ status: "done" });
+      expect(extractTurnContextSection(seen.parent.at(-1)!.user, "turn-steps")).toContain("收集背景");
+
+      // Release subagent; report turn advances step 1 -> done (emits hint), then finishes all steps -> done (no hint) and clears on final:true
+      childHold.open();
+      reply(socket, (await action(frames, 2, "send_private_msg")).echo);
+      reply(socket, (await action(frames, 3, "send_private_msg")).echo);
+      await vi.waitFor(async () => expect(await rows("owner", "SELECT 1 FROM inbound WHERE kind='subagent' AND status='done'")).toHaveLength(1), { timeout: 8_000 });
+
+      const midUpdate = JSON.parse(outputs.parent.find(o => o.includes("newlyDone"))!);
+      expect(midUpdate.newlyDone).toEqual(["收集背景"]);
+      expect(midUpdate.hint).toContain("[步骤 已完成/总数 ✓]");
+
+      const finalUpdate = JSON.parse(outputs.parent.filter(o => o.includes('"total":3')).at(-1)!);
+      expect(finalUpdate.open).toBe(0);
+      expect(finalUpdate.hint).toBeUndefined();
+
+      expect(await t.submit(input(12, "确认已清空", 10000001))).toEqual({ status: "done" });
+      expect(extractTurnContextSection(seen.parent.at(-1)!.user, "turn-steps")).toBe("");
+    } finally {
+      childHold.open();
     }
   });
 });

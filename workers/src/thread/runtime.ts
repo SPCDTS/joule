@@ -98,6 +98,7 @@ interface ThreadRuntimeHost {
   subagentCaller(input: InboundRow | undefined, selection: { spawn?: boolean; sandboxId?: string; mcpTools?: McpToolSelection }): Promise<SubagentCaller | undefined>;
   scheduleAccess(input: InboundRow | undefined): Promise<ScheduleAccess>; mcpAuthority(input: InboundRow | undefined): Promise<McpAuthority | undefined>;
   deliver(input: InboundRow, text: string, outputId: string, options?: { target?: Target; attachments?: AssetRef[] }): Promise<{ status: string; message_id?: string; reason?: string }>;
+  hasRunningSubagents(): Promise<boolean>;
   syncSelfModel(): Promise<void>; scheduleProfileSelfHeal(ns: string): void; audit(kind: string, detail: object): Promise<unknown>; runtimeWake(wake: ReturnType<Harness["wake"]>): Promise<void>; closed(): void;
 }
 export async function applyToolProfile(runtime: Runtime, profile: ToolProfile, storage: DurableObjectStorage): Promise<void> { await storage.put("tool_profile", profile); runtime.profile = profile; }
@@ -194,7 +195,7 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
               const to: Target | undefined = target ? (target.startsWith("qq:group:") ? { kind: "group", groupId: target.slice(9) } : { kind: "private", userId: target.slice(11) }) : undefined;
               const receipt = await host.deliver(input, cleanOutgoing(text), String(api.taskId), { target: to, attachments });
               const shouldTerminate = Boolean(final && receipt.status === "sent" && (!isWeb(input) || !to));
-              if (shouldTerminate) await clearThreadSteps(host.ctx.storage);
+              if (shouldTerminate && !await host.hasRunningSubagents()) await clearThreadSteps(host.ctx.storage);
               return { output: [{ type: "text", text: JSON.stringify(receipt) }], ...(shouldTerminate ? { control: { terminate: true as const } } : {}) };
             },
           }),

@@ -366,3 +366,48 @@ test("在飞刷新期间收到的推送信号会在完成后补拉，不会丢�
     wsEnv.restore();
   }
 });
+
+test("已被后续回合更新的历史未完成步骤卡自动折叠为可展开快照", async () => {
+  const { document, settle } = mountDom(ADMIN_PAGE_HTML, { token: "synthetic-admin-steps" });
+  globalThis.fetch = async path => {
+    if (String(path).startsWith("/admin/threads/owner/chat")) {
+      return Response.json({
+        messages: [
+          { id: "qq:1", role: "user", source: "qq", name: "成员", text: "开始", at: 1000, status: "done", turnId: "turn:1", assets: [] },
+          { id: "web-out:1", role: "assistant", source: "web", name: "助手", text: "第一步完成", at: 1100, status: null, turnId: "turn:1", assets: [] },
+          { id: "qq:2", role: "user", source: "qq", name: "成员", text: "继续", at: 2000, status: "done", turnId: "turn:2", assets: [] },
+          { id: "web-out:2", role: "assistant", source: "web", name: "助手", text: "全部完成", at: 2100, status: null, turnId: "turn:2", assets: [] },
+        ],
+        queued: 0, active: 0, limit: 100, revision: 1, delta: false, syncedAt: Date.now(),
+      });
+    }
+    if (String(path).startsWith("/admin/threads/owner/progress")) {
+      return Response.json([
+        { turnId: "turn:1", active: false, steps: [{ title: "检查配置", status: "done" }, { title: "验证输出", status: "in_progress" }] },
+        { turnId: "turn:2", active: false, steps: [{ title: "检查配置", status: "done" }, { title: "验证输出", status: "done" }] },
+      ]);
+    }
+    throw new Error("unexpected " + path);
+  };
+  const { state, cs, chat } = await bundleModule({
+    contents: 'export { state, cs } from "./browser/state"; export * as chat from "./browser/chat";',
+  });
+  state.overview = { threads: [{ key: "owner", name: "主人会话", kind: "owner", stats: {} }], commit: "abc", bridge: { connected: true, selfId: "1", ignored: 0 }, model: { provider: "faux", id: "test" }, sendRules: [], schedule: { active: 0, paused: 0 }, events: { held: 0 }, mcp: [], configured: {} };
+  cs.view = "chat";
+  chat.initChat();
+  await chat.loadChat();
+  await settle();
+
+  const oldCard = document.querySelector('.chat-turn[data-turn="turn:1"] .trace-steps');
+  assert.equal(oldCard.tagName, "DETAILS");
+  assert.equal(oldCard.hasAttribute("open"), false);
+  assert.ok(oldCard.classList.contains("is-superseded"));
+  assert.match(oldCard.querySelector("summary").textContent, /1\/2 steps/);
+  assert.match(oldCard.querySelector("summary").textContent, /已在后续回合更新/);
+
+  const latestCard = document.querySelector('.chat-turn[data-turn="turn:2"] .trace-steps');
+  assert.equal(latestCard.tagName, "DIV");
+  assert.match(latestCard.textContent, /2\/2 steps/);
+  assert.match(latestCard.textContent, /已完成/);
+  clearTimeout(cs.timer);
+});
