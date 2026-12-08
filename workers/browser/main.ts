@@ -173,6 +173,10 @@ export function refresh() {
 
 Object.assign(runtimeHooks, {
   showLogin, refresh, consoleView, selectManagementSubtab, renderConsoleThreads,
+  refreshMindLive: () => {
+    if (cs.view === "inbox") void ensureMind().then(m => Promise.all([m.loadProposals(), m.loadInbox()])).catch(fail);
+    else if (cs.view === "memory" && currentSubtab("memory") === "memory-mind") void ensureMind().then(m => m.loadMind()).catch(fail);
+  },
   openUsage: (criteria: Parameters<NonNullable<typeof runtimeHooks.openUsage>>[0]) => { void ensureUsage().then(u => u.openUsage(criteria)).catch(fail); },
   openTurnTrace: (thread: string, turnId: string, focusId?: string) => { void ensureTurnTrace().then(m => m.openTurnTrace(thread, turnId, focusId)).catch(fail); },
 });

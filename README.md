@@ -111,7 +111,7 @@ Joule 面向单人自托管部署，是一个以独立个体运行的个人智�
 - **QQ、网页、自有邮箱与多渠道协同**：独立运行的 NapCat（可选）通过 `/onebot` 反向 WebSocket 连接 `BridgeDO`；管理台 `/admin/` 与 `QQ_OWNER` 私聊共享 `owner` 上下文。Joule 自有邮箱的外部来信自动进入独立 `ext:mail:<hash>` 线程对话并附带 `X-Joule-Loop: 1` 防循环与发件人频控保护，同时向主人汇报摘要。所有 QQ 出站消息写入持久化投递账本并受限速保护，网络中断后保留 `unknown` 状态供只读对账。
 - **多模型推理、联网搜索与生图**：支持 DeepSeek、Google Gemini 与 ChatGPT 订阅账号。ChatGPT 凭据由 `RegistryDO` 串行租约续期。主线程与子任务均支持对应供应商的服务端联网搜索（`web_search`、`deepseek_web_search`、`googleSearch`）与网页抓取，并通过 Codex 接口调用 `gpt-image-2` 生成或编辑图片，产物存入会话私有 R2。
 - **Cloudflare 云端编码容器与数字家园**：`SandboxDO` 按需启动 Lite 容器，空闲 3 分钟停止。`r2://home/` 作为 Joule 跨回合持久数字家园保存长期笔记、草稿与项目交付物；`/scratch` 作为临时工作台以 48 小时 TTL 的 `DirectoryBackup` 压缩备份至 R2（非缓存上限 32 MiB / 5,000 文件），`/out` 产物在命令退出后自动导出至 7 天 `r2://.tmp/...`，支持为子任务分配独立工作区。
-- **个人设备与持久 VM（Cua / Android ARC）**：通过自托管 Cua 反向 MCP 将个人电脑、持久 VM 与 Android 手机接入对话，按设备授权开放目录查询（`list_spaces` / `list_tools`）、Shell（`space_bash`）、Linux/macOS 后台任务（`space_job`）、写文件（`space_write`）以及桌面或手机操作（`call_tool`）。详见 [设备接入说明](docs/DEVICE-MCP.md) 与 [Android ARC 配置](docs/android-arc-setup.md)。
+- **个人设备与持久 VM（Cua / Android ARC）**：通过自托管 Cua 反向 MCP 将个人电脑、持久 VM 与 Android 手机接入主人工作线程，开放目录查询（`list_spaces` / `list_tools`）、Shell（`space_bash`）、Linux/macOS 后台任务（`space_job`）、写文件（`space_write`）以及桌面或手机操作（`call_tool`）。详见 [设备接入说明](docs/DEVICE-MCP.md) 与 [Android ARC 配置](docs/android-arc-setup.md)。
 - **Windows Sandbox（WSB）**：由 Windows 宿主机 `runner/` 创建与回收临时环境实例，支持单 session 连续执行、幂等收据查询与到期自动清理。
 
 ### 安全编排、记忆与可观测性
@@ -132,7 +132,7 @@ Joule 面向单人自托管部署，是一个以独立个体运行的个人智�
 | `ThreadDO` | 会话级执行引擎（`pi-durable`），涵盖 `owner` 主人会话、`work:*` 后台工作流、`ext:mail:*` 邮件线程与隔离的普通 `group:*` / `private:*` 会话 |
 | `SubagentDO` | 异步子任务执行，冻结派出时的身份与能力快照，支持显式分配工作区（`sandboxId`）与收窄 MCP 工具列表（`mcpTools`） |
 | `RegistryDO` | 全局设置、模型账号与 OAuth 加密凭据（`OAUTH_STORE_KEY`）、人设、技能（双版本 CAS）与动态 MCP 服务配置 |
-| `RequestsDO` | 集中保存有界模型请求快照、Token 用量、Code Mode 工具树，以及各会话/子任务的只读展示副本（`view:thread:*` / `view:sub:*`） |
+| `RequestsDO` | 集中保存有界模型请求快照、Token 用量、Code Mode 工具树、Pi 原生遥测与 `/admin/live` 实时推送中心 |
 | `ScheduleDO` / `EventsDO` | `ScheduleDO` 负责定时规则调度；Worker 每日 UTC 19:30 Cron 直接触发各 `ThreadDO` 维护；`EventsDO` 负责 Gmail / Outlook / Joule 邮箱 / GitHub App 事件的验签、去重与向 owner 的投递 |
 | `SandboxDO` / `CloudflareWorkspaceResourcesDO` | 按需启动 Cloudflare 编码容器，管理 `/scratch` 备份、`/out` 导出及 `r2://` 持久对象，登记分配独立工作区并执行有界 GC |
 
@@ -227,10 +227,10 @@ npm run check
 
 | 主题 | 文档 | 说明 |
 | --- | --- | --- |
-| 架构与契约 | [架构与运行设计](docs/ARCHITECTURE.md) | 入口路由、身份租约、DO 职责、`ModelAlarm` 与 CQRS 增量投影 |
+| 架构与契约 | [架构与运行设计](docs/ARCHITECTURE.md) | 入口路由、身份租约、DO 职责、`ModelAlarm` 与遥测写入 |
 | 功能与限额 | [云端功能与契约](docs/CLOUD-PARITY.md) | 资源预算、发送账本、`SandboxDO` 生命周期、Skill 状态沙箱与 MCP 权限 |
-| 管理与观测 | [管理台指南](docs/ADMIN-CONSOLE.md) | `/admin/` 分区说明、按账号与会话授权、上下文监控与 OTLP 导出 |
-| 记忆与通信 | [记忆系统](docs/MEMORY-SYSTEM.md) · [Agent 通信](docs/AGENT-COMMUNICATION.md) | 作用域记忆、画像合成、跨会话边授权、任务租约与防重放信封 |
+| 管理与观测 | [管理台指南](docs/ADMIN-CONSOLE.md) | `/admin/` 分区说明、提案与大脑管理、上下文监控与 OTLP 导出 |
+| 记忆与通信 | [记忆系统](docs/MEMORY-SYSTEM.md) · [Agent 通信](docs/AGENT-COMMUNICATION.md) | 分级记忆、信息墙投影、线程内子任务委派、任务租约与防重放信封 |
 | 部署与接入 | [部署与验证](docs/DEPLOY.md) · [Workers 指南](workers/README.md) | 档案配置、OAuth 与邮箱绑定、Tail Consumer、CI 范围与发布核对 |
 | 工具与设备 | [动态 MCP](docs/MCP-SETUP.md) · [Cua 设备](docs/DEVICE-MCP.md) · [VPS 模板](deploy/cua/README.md) · [Android ARC](docs/android-arc-setup.md) · [Windows Sandbox](docs/WINDOWS-MCP.md) | 远程 HTTPS/反向 WS MCP、桌面配对与执行路由、手机接入及 WSB 宿主机配置 |
 | 事件与扩展 | [GitHub 事件](docs/GITHUB-EVENTS.md) · [本地 Workshop](docs/WORKSHOP-LOCAL.md) · [QQ 附件诊断](docs/ATTACHMENT-DIAGNOSTICS.md) · [技能与早报](docs/NEWS-SKILL.md) · [评测说明](docs/EVAL.md) | Webhook 安全边界、CS2 Tunnel、结构化阶段日志、技能发布与本地 Eval |

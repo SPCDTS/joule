@@ -28,13 +28,13 @@ npm run check
 1. 在 Cloudflare Email Service 为选定域名接入 Email Routing 和 Email Sending，并按控制台提示验证 DNS。已有其他邮箱服务的域名应先核对 MX 记录。[接入收信](https://developers.cloudflare.com/email-service/get-started/route-emails/) · [接入发信](https://developers.cloudflare.com/email-service/get-started/send-emails/)
 2. 在 GitHub 的 `workers` 部署环境设置变量 `MAIL_DOMAIN`（例如 `mail.example.com`）和 `MAIL_ZONE_ID`（所属 DNS 区域的 ID）。本地部署也可在部署档案的 `vars` 中填写。部署脚本根据实际 Worker 名称配置路由目标，并添加 `MAILER` 发信绑定。
 3. 创建仅限目标 Zone、具有 **Email Routing Rules Write** 权限的 API 令牌，在 Joule Worker 的 Secrets 中保存为 `MAIL_ROUTING_TOKEN`。此令牌用于管理员点击创建时登记精确地址规则。[路由 API](https://developers.cloudflare.com/api/resources/email_routing/subresources/rules/methods/create/)
-4. 完成部署后，进入「管理 → 任务与事件 → Joule 邮箱」，填写邮箱名称并点击「创建邮箱」。之后每个新地址均在此创建。Workers Free 可主动发给账号内已验证的目的地址，主动发给其他收件人需要 Workers Paid。[套餐说明](https://developers.cloudflare.com/email-service/platform/pricing/)
+4. 完成部署后，进入「任务与事件 → Joule 邮箱」，填写邮箱名称并点击「创建邮箱」。之后每个新地址均在此创建。Workers Free 可主动发给账号内已验证的目的地址，主动发给其他收件人需要 Workers Paid。[套餐说明](https://developers.cloudflare.com/email-service/platform/pricing/)
 
 ## 连接主人的 Outlook 邮箱
 
 1. 在 Microsoft Entra 的「应用注册」中新建应用。若选择「任何组织目录中的账户和个人 Microsoft 账户」，使用默认登录入口即可。若选择仅个人 Microsoft 账户（Outlook.com 或 Hotmail），将 Worker 的 `OUTLOOK_TENANT_ID` 设为 `consumers`；组织单租户应用则填该组织的目录（租户）ID。在「身份验证」添加 **Web** 平台，重定向 URI 精确填写 `https://<PUBLIC_ORIGIN 的主机名>/admin/`，保留末尾斜杠。使用授权码流程与 PKCE。[注册应用](https://learn.microsoft.com/entra/identity-platform/quickstart-register-app)
 2. 在「API 权限」选择 Microsoft Graph **委托权限**。申请 `User.Read` 核验本人邮箱、`Mail.Read` 读取收件箱、`Mail.Send` 从本人地址发送；登录时还会请求 `offline_access` 以便后台续期。组织禁用了用户同意时，由租户管理员批准。此集成绑定一个主人邮箱。[Graph 权限](https://learn.microsoft.com/graph/permissions-reference)
-3. 在「证书和密码」创建客户端密码。对目标 Worker 分别执行 `npx wrangler secret put OUTLOOK_CLIENT_ID --config wrangler.deploy.json` 和 `npx wrangler secret put OUTLOOK_CLIENT_SECRET --config wrangler.deploy.json`，按提示粘贴应用程序（客户端）ID 和密码的**值**。需要指定登录入口时，同样用 `wrangler secret put OUTLOOK_TENANT_ID --config wrangler.deploy.json` 设置。沿用当前 `OAUTH_STORE_KEY`。应用凭据齐全后，「管理 → 任务与事件 → 事件来源」显示 Outlook。
+3. 在「证书和密码」创建客户端密码。对目标 Worker 分别执行 `npx wrangler secret put OUTLOOK_CLIENT_ID --config wrangler.deploy.json` 和 `npx wrangler secret put OUTLOOK_CLIENT_SECRET --config wrangler.deploy.json`，按提示粘贴应用程序（客户端）ID 和密码的**值**。需要指定登录入口时，同样用 `wrangler secret put OUTLOOK_TENANT_ID --config wrangler.deploy.json` 设置。沿用当前 `OAUTH_STORE_KEY`。应用凭据齐全后，「任务与事件 → 事件来源」显示 Outlook。
 4. 点击「连接 Outlook」，用希望作为发件人的账号登录并同意授权。返回管理台核对显示的发件地址。令牌加密保存在 EventsDO，重新授权限于最初绑定的账号。
 
 首次同步按绑定时间忽略历史邮件；已有 Cron 每五分钟拉取收件箱增量。可以在主人私聊中让 Joule 使用 Outlook 地址发新邮件，或回复最近提醒中的原件。暂停事件来源只暂停收信分诊。发信结果为「已受理」表示 Microsoft 已接受提交；已受理回执保留 30 天。结果待核实的发送标识会继续保留，请先查该账号的「已发送邮件」。授权失效时，管理台会标记降级，并按主人告警设置投递提醒；重新授权后自动关闭对应告警。[增量同步](https://learn.microsoft.com/graph/delta-query-messages) · [Graph 发信](https://learn.microsoft.com/graph/api/user-sendmail)
@@ -63,7 +63,7 @@ NapCat 独立运行，在其反向 WebSocket 客户端中配置 `wss://<Worker �
 
 ## 上线核对
 
-管理只读视图从 `RequestsDO` 展示副本读取，首次同步前显示“待同步”；详见 [架构与运行设计](ARCHITECTURE.md#42-读写分离与增量投影)。
+管理台状态与记忆配置直接读取各权威 DO，用量趋势与请求明细从 `RequestsDO` 读取；详见 [架构与运行设计](ARCHITECTURE.md#42-职责分离与遥测写入)。
 
 公开 `/healthz` 只返回 `{ "ok": true }`，不读取 DO，也不代表 QQ 或模型可用。携带 `Authorization: Bearer <ADMIN_TOKEN>` 读取 `/admin/health`，核对提交号、`overall` 和 `components` 中独立的 Worker / Bridge / 模型状态；详情查询成功返回 HTTP 200，依赖异常由各组件状态表达。登录 `/admin/` 检查请求统计、会话、MCP 与工作区，左侧栏底部状态区分别显示 Worker、QQ 和模型状态。部署成功不能代替模型实际可用性验证。真实 QQ 发送、邮件发送与 Workshop 制作动作需要相应授权；常规自动测试使用模拟服务。
 

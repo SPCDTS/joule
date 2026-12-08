@@ -5,7 +5,7 @@ export type PolicyPrincipal = {
   domain: ExecutionDomain; scope: string; actor: string; owner: boolean; admin?: true; generation: number;
   replyChannel: "qq" | "web"; sourceInputId?: string; subagentId?: string; sourceChildId?: string; turnId?: string; inputId?: string;
 };
-export const canOrchestrateSubagents = (p: PolicyPrincipal) => (p.domain === "direct_human" || p.domain === "mission_continuation") && p.owner && isPrivilegedThread(p.scope) && Boolean(p.sourceInputId);
+export const canOrchestrateSubagents = (p: PolicyPrincipal) => (p.domain === "direct_human" || p.domain === "mission_continuation") && p.owner && p.scope === "owner" && Boolean(p.sourceInputId);
 export const canUseCoding = (p: Pick<PolicyPrincipal, "domain" | "scope" | "owner">) =>
   (p.domain === "direct_human" || p.domain === "mission_continuation" || p.domain === "mission_subagent" || (isWorkThread(p.scope) && p.domain === "schedule_run")) && p.owner && isPrivilegedThread(p.scope);
 export const canUseSkillRuntime = (p: PolicyPrincipal) => canUseCoding(p);

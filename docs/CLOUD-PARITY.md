@@ -73,14 +73,14 @@ BridgeDO 是 QQ 唯一发送事实源，RegistryDO 保存授权、人设、技�
 - `image(block)` 和超长输出自动写入 `r2://.tmp/<时间戳>/codemode/...`，不唤醒 Linux 容器。系统每小时从 R2 清理一批已超过七天的自动输出和默认 QQ 附件，每批最多 1000 个，资源退出后仍可回收。`r2_write` 写入的自选 key 长期保存；`.tmp/` 为系统保留前缀。要保留自动产物，可用 `r2_read({key,path})` 取入 `/scratch`，再用 `r2_write({key:"home/notes/...",path})` 存为数字家园长期对象，也可在管理台「数字家园」页面查看或删除。
 - 主 agent 可以通过 `send_file({path:"r2://..."})` 转发原始文件。子 agent 汇报其资源 ID 和引用，主人可用 `r2_read({sandboxId,key})` 核对内容再发送。指定 `path` 时，副本写入调用方自己的 `/scratch`。
 
-### Skill 专属加密登录态沙箱与会话共享
+### Skill 专属加密登录态沙箱与信任边界
 
-每个 Skill（无需额外编写 `runner.json`）均拥有独立隔离的状态沙箱（`SandboxDO("skill-state:<skill>")`），使主人登录后，已明确授权的群聊或普通私聊会话及对应子任务可直接复用与刷新该技能的登录态：
+每个 Skill（无需额外编写 `runner.json`）均拥有独立隔离的状态沙箱（`SandboxDO("skill-state:<skill>")`），由 `owner` 交互回合导入或维护加密登录态，并在单主人工作线程中安全执行：
 
 - **只读 Skill 物化与可选依赖**：`/opt/skill` 以 `root:root` 只读物化 `SKILL.md` 及技能全部附件；若附件包含 `package.json` + `package-lock.json`，容器冷启动时联网运行 `npm ci --no-audit --no-fund --ignore-scripts --omit=dev --maxsockets=4`（超时 90 秒，结果经 R2 `dir-cache` 跨冷启动缓存）将依赖安装到只读 `/opt/skill-deps`，并通过 `/opt/skill/node_modules` 符号链接与 `NODE_PATH` 同时暴露给 ESM 与 CJS 脚本（不计入状态快照）。
 - **状态隔离与产物出口**：`/opt/skill-state`（同时暴露为 `SKILL_STATE_DIR`、`HOME=/opt/skill-state/home`、`XDG_CONFIG_HOME=/opt/skill-state/.config`、`XDG_DATA_HOME=/opt/skill-state/.local/share`）保存 CLI/SDK/脚本落盘的登录态；`/opt/skill-out`（`SKILL_OUT_DIR`）作为单次运行产物出口，运行结束后校验无软链接并按最多 5 个文件、总计 8 MiB 写入调用方 `r2://.tmp/...` 后清空。
 - **自动加密写回与并发保护**：同一个 Skill 的所有操作（含 `skill_bash`、查看、导入与清空）经串行队列执行（在途总上限 4 个，超限返回 `skill_busy`），避免并发刷新一次性 `refresh_token`。进程正常退出即对 `/opt/skill-state` 做快照，使用 `TokenVault`（`AES-GCM` + AAD 绑定）串行加密写入 R2（保留最近 3 个历史版本并自动清理被淘汰版本不再引用的孤儿密文 blob）；超时或容器异常直接回滚并销毁容器，不提交半截状态。删除 Skill 时同步清理加密登录态。
-- **信任边界与单主人运行**：仅主人交互回合及授权工作线程可通过 Code Mode `skills` 命名空间调用 `skill_bash`、`skill_state_import`（从 `/scratch/...` 或 `r2://...` 拷贝）、`skill_state_list` 与 `skill_state_clear`；已删除对外部 QQ 群聊或外部私聊的共享技能状态授权接口。
+- **单主人运行边界**：仅 `owner` 交互回合可调用 `skill_state_import`（从 `/scratch/...` 或 `r2://...` 拷贝）、`skill_state_list` 与 `skill_state_clear`；`owner`、`work:*` 与授权子任务可调用 `skill_list` 与 `skill_bash`。已彻底移除对外部 QQ 群聊或外部私聊的技能执行与共享登录态授权。
 
 ## 4. MCP 与子 agent 能力委派
 

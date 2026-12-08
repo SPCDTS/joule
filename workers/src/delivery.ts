@@ -148,6 +148,7 @@ export class ThreadDeliveryHost {
                 text: clean.slice(0, 4000),
                 ...(options.attachments?.length ? { attachments: options.attachments } : {}),
                 purpose: "owner_alert",
+                source: { thread, inputId: input.message_id, generation: input.session_generation, scope: thread },
               }).catch(error => logDiag(this.deps.env, this.deps.ctx, { event: "work_owner_qq_deliver_failed", thread, error })),
             );
           }
@@ -175,8 +176,7 @@ export class ThreadDeliveryHost {
     const expectedScope = isWeb(input) && (source.thread === "owner" || isWorkThread(source.thread)) ? source.thread : scopeOf(targetOf(input));
     if (source.scope !== expectedScope && source.scope !== scopeOf(targetOf(input))) return false;
     if (isWorkThread(source.thread)) {
-      const qq = ownerQqTarget(this.deps.env);
-      return !!qq && scopeOf(target) === scopeOf(qq);
+      return target.kind === "private" && ownerIds(this.deps.env).includes(target.userId);
     }
     if (isWeb(input)) { const p = await this.deps.resolvePolicyPrincipal(input); return !!p?.admin && canDeliverCrossScope(p) && (p.owner || scopeOf(target) === source.scope); }
     if (input.user_id === input.self_id) return false;

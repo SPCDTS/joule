@@ -159,7 +159,7 @@ describe("admin routes, session, settings, alerts and web chat", () => {
     expect(await fail.json()).toEqual({ error: "internal" });
   });
 
-  it("handles web chat, update_steps progress, memory/events/overview/health/MCP routes, and graceful degradation", async () => {
+  it("handles web chat, update_steps progress, Outlook event & model cards, delta/index checks, and ext:mail read-only guard", async () => {
     const owner = env.THREAD.getByName("owner");
     mockFaux(ctx => {
       if (ctx.messages.at(-1)?.role === "toolResult") return fauxAssistantMessage("done");
@@ -179,6 +179,7 @@ describe("admin routes, session, settings, alerts and web chat", () => {
     expect((await admin("POST", "/admin/threads/owner/chat", { requestId: reqId, text: "网页里继续" })).status).toBe(202);
     expect((await admin("POST", "/admin/threads/owner/chat", { requestId: reqId, text: "冲突" })).status).toBe(409);
     expect((await admin("POST", "/admin/threads/owner/chat", { requestId: crypto.randomUUID(), text: "  " })).status).toBe(400);
+    expect((await admin("POST", "/admin/threads/ext%3Amail%3A0123456789abcdef/chat", { requestId: crypto.randomUUID(), text: "禁发" })).status).toBe(400);
 
     await expect.poll(async () => (await adminJson<{ messages: { role: string; text: string }[] }>("GET", "/admin/threads/owner/chat")).messages
       .some(m => m.role === "assistant" && m.text === "记得海风")).toBe(true);
@@ -187,7 +188,7 @@ describe("admin routes, session, settings, alerts and web chat", () => {
       expect(webRow.user_id).toBe("owner");
     });
 
-    // update_steps progress endpoint + history + events + memory CAS + Outlook event & model answer cards
+    // update_steps progress endpoint + history + Outlook event & model answer cards
     await owner.submitWeb("owner", crypto.randomUUID(), "执行步骤任务");
     await expect.poll(async () => (await adminJson<{ messages: { text: string }[] }>("GET", "/admin/threads/owner/chat")).messages.some(m => m.text === "步进完成")).toBe(true);
     await owner.deliverEvent({
@@ -219,6 +220,11 @@ describe("admin routes, session, settings, alerts and web chat", () => {
       expect(plan("SELECT 1 FROM pi_submissions s WHERE s.conversation_id=2 AND json_extract(s.record,'$.type')='input' AND json_extract(s.record,'$.answer')=1")).toContain("chat_pi_sub_answer");
       expect(plan("SELECT 1 FROM pi_submissions s WHERE s.conversation_id=1 AND s.request_id=json_quote('evt_1')")).toContain("pi_submissions_by_request");
     });
+  });
+
+  it("handles admin events/memory routes, stop, MCP logout, overview/health degradation, and schedules/skills CRUD", async () => {
+    const owner = env.THREAD.getByName("owner");
+    await owner.stats();
 
     await runInDurableObject(owner, (_i, s) => {
       s.storage.sql.exec("INSERT INTO events(at, kind, detail) VALUES (?, 'mcp_call', ?)", Date.now(), JSON.stringify({ server: "notion", tool: "a", result: "ok" }));

@@ -38,7 +38,7 @@ const EVENT_RESULT_PATH: Record<string, string> = { mcp_call: "$.result", mcp_ca
 const MCP_SERVER_FAILURE_RESULTS = new Set(["not_started", "outcome_unknown", "remote_error", "result_rejected"]);
 export function safeChatText(text: string, limit = 4000): string { try { assertNoCredentials(text); } catch { return hidden; } return text.slice(0, limit); }
 function inputCard(kind: string, body: string | null, sender: string | null) {
-  const name = kind === "agent" && sender && address.test(sender) ? sender : kind === "agent" ? "Agent" : kind === "subagent" ? "子 agent" : "事件来源";
+  const name = kind === "agent" && sender && address.test(sender) ? sender : kind === "agent" ? "Agent" : kind === "subagent" ? "子 agent" : kind === "schedule" ? "定时 / 承诺工作流" : "事件来源";
   let source = kind === "agent" ? "agent-in" : kind, text = body ?? hidden;
   if (body === null) return { name, source, text };
   if (kind === "agent") text = body.split("\n").slice(2).join("\n").split(/\n(?:已保存到私有对象（可用 read 或 r2_read 读取）：|已复制到本工作区：)\n/)[0] ?? "";
@@ -71,7 +71,7 @@ export async function transcriptChat(db: SqliteDatabase, delta?: Delta): Promise
     const id = "sent:" + a.mid; if (!sent.has(id)) sent.set(id, { id, role: "assistant", source: "agent-out", name: "→ " + a.recipient, text: "投递回执（无对话正文）", at: a.at, status: a.status, turnId: null, assets_json: "[]" });
   }
   const reqId = "json_extract(s.record,'$.requestId')";
-  const legacy = `CASE WHEN ${reqId} GLOB 'agent:*' THEN 'agent' WHEN ${reqId} GLOB 'subagent-report:*' THEN 'subagent' WHEN ${reqId} GLOB 'evt_*' THEN 'event' WHEN ${reqId} GLOB 'web:*' THEN 'web' END`;
+  const legacy = `CASE WHEN ${reqId} GLOB 'agent:*' THEN 'agent' WHEN ${reqId} GLOB 'subagent-report:*' THEN 'subagent' WHEN ${reqId} GLOB 'evt_*' THEN 'event' WHEN ${reqId} GLOB 'web:*' THEN 'web' WHEN ${reqId} GLOB 'run_*' OR ${reqId} GLOB 'commitment:*' OR ${reqId} GLOB 'proposal-approved:*' THEN 'schedule' END`;
   const kind = `CASE WHEN i.kind='message' AND i.reply_channel='web' THEN 'web' ELSE COALESCE(i.kind,${legacy}) END`, pending = new Set(delta?.pending);
   if (ready) {
     const pushInput = (r: { key: string; kind: string; sender: string | null; body: string | null; placed: number; at: number; status: string | null; turnId: string | null }) => {
@@ -86,12 +86,12 @@ export async function transcriptChat(db: SqliteDatabase, delta?: Delta): Promise
       FROM pi_entries e JOIN pi_submissions s ON s.conversation_id=e.conversation_id AND json_extract(s.record,'$.type')='input' AND json_extract(s.record,'$.entry')=e.id LEFT JOIN inbound i ON i.message_id=${reqId}
       WHERE e.conversation_id=? AND json_extract(e.record,'$.kind')='pi.user' AND json_extract(e.record,'$.model[0].role')='user'
         ${delta && !pending.size ? "AND json_extract(e.record,'$.model[0].timestamp')>=?" : ""}
-        AND ${kind} IN ('agent','subagent','event','web')
+        AND ${kind} IN ('agent','subagent','event','web','schedule')
       ORDER BY json_extract(e.record,'$.model[0].timestamp') DESC,e.id DESC LIMIT 100`, root, ...(delta && !pending.size ? [delta.after] : []));
     const waitingInputs = await db.all<{ key: string; kind: string; sender: string | null; body: string | null; placed: number; at: number; status: string | null; turnId: string | null }>(`
       SELECT i.message_id key,i.kind,i.agent_from sender,i.turn_id turnId,0 placed,i.status,NULL body,
         CASE WHEN i.received_at<1e12 THEN i.received_at*1000 ELSE i.received_at END at
-      FROM inbound i WHERE i.status IN ('queued','failed') AND i.kind IN ('agent','subagent','event')
+      FROM inbound i WHERE i.status IN ('queued','failed') AND i.kind IN ('agent','subagent','event','schedule')
         AND NOT EXISTS(SELECT 1 FROM pi_submissions s JOIN pi_entries e ON e.id=json_extract(s.record,'$.entry') WHERE s.conversation_id=? AND s.request_id=json_quote(i.message_id) AND ${reqId}=i.message_id AND json_extract(s.record,'$.type')='input' AND e.conversation_id=? AND json_extract(e.record,'$.kind')='pi.user')
       ORDER BY at DESC,key DESC LIMIT 100`, root, root);
     for (const r of [...placedInputs, ...waitingInputs]) pushInput(r);
@@ -110,15 +110,15 @@ export async function transcriptChat(db: SqliteDatabase, delta?: Delta): Promise
     }
     for (const r of await db.all<{ id: string; at: number; body: string | null; turnId: string | null }>(`
       SELECT 'answer:'||CAST(e.id AS INTEGER) id,json_extract(e.record,'$.model[0].timestamp') at,(SELECT ${bounded("group_concat(json_extract(b.value,'$.text'),char(10))")} FROM json_each(e.record,'$.model[0].content') b WHERE json_extract(b.value,'$.type')='text') body,
-        (SELECT i.turn_id FROM pi_submissions s JOIN inbound i ON i.message_id=${reqId} WHERE s.conversation_id=e.conversation_id AND json_extract(s.record,'$.type')='input' AND json_extract(s.record,'$.answer')=e.id AND i.kind IN ('message','agent','subagent','event') ORDER BY json_extract(s.record,'$.entry') DESC LIMIT 1) turnId
+        (SELECT i.turn_id FROM pi_submissions s JOIN inbound i ON i.message_id=${reqId} WHERE s.conversation_id=e.conversation_id AND json_extract(s.record,'$.type')='input' AND json_extract(s.record,'$.answer')=e.id AND i.kind IN ('message','agent','subagent','event','schedule') ORDER BY json_extract(s.record,'$.entry') DESC LIMIT 1) turnId
       FROM pi_entries e WHERE e.conversation_id=? AND json_extract(e.record,'$.kind')='pi.assistant' AND json_extract(e.record,'$.model[0].role')='assistant' AND body IS NOT NULL
         AND EXISTS(SELECT 1 FROM pi_submissions s LEFT JOIN inbound i ON i.message_id=${reqId} WHERE s.conversation_id=e.conversation_id AND json_extract(s.record,'$.type')='input' AND json_extract(s.record,'$.answer')=e.id
-          AND (i.kind IN ('message','agent','subagent','event') OR (i.message_id IS NULL AND (${legacy} IS NOT NULL OR ${reqId} GLOB 'web:*' OR ${reqId} GLOB '*:private:*' OR ${reqId} GLOB '*:group:*'))))
+          AND (i.kind IN ('message','agent','subagent','event','schedule') OR (i.message_id IS NULL AND (${legacy} IS NOT NULL OR ${reqId} GLOB 'web:*' OR ${reqId} GLOB '*:private:*' OR ${reqId} GLOB '*:group:*'))))
         ${delta ? "AND json_extract(e.record,'$.model[0].timestamp')>=?" : ""} ORDER BY json_extract(e.record,'$.model[0].timestamp') DESC,e.id DESC LIMIT 100`, root, ...(delta ? [delta.after] : []))) {
       if (r.body?.trim()) output.push({ id: r.id, at: r.at, text: safeChatText(r.body), role: "assistant", name: "助手", source: "model", status: null, assets_json: "[]", turnId: r.turnId });
     }
   } else {
-    for (const r of await db.all<{ key: string; kind: string; sender: string | null; at: number; status: string; turnId: string | null }>("SELECT message_id key,kind,agent_from sender,CASE WHEN received_at<1e12 THEN received_at*1000 ELSE received_at END at,status,turn_id turnId FROM inbound WHERE status IN ('queued','failed') AND kind IN ('agent','subagent','event') ORDER BY at DESC,key DESC LIMIT 100")) {
+    for (const r of await db.all<{ key: string; kind: string; sender: string | null; at: number; status: string; turnId: string | null }>("SELECT message_id key,kind,agent_from sender,CASE WHEN received_at<1e12 THEN received_at*1000 ELSE received_at END at,status,turn_id turnId FROM inbound WHERE status IN ('queued','failed') AND kind IN ('agent','subagent','event','schedule') ORDER BY at DESC,key DESC LIMIT 100")) {
       const id = "internal:" + sha256Hex(r.key);
       if (!delta || r.at >= delta.after || pending.has(id)) output.push({ ...inputCard(r.kind, null, r.sender), id, role: "user", at: r.at, status: r.status === "failed" ? "failed" : "waiting", text: "尚无入模记录", turnId: r.turnId, assets_json: "[]" });
     }

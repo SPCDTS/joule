@@ -124,8 +124,7 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
             if (isWorkThread(ns)) {
               const tierAction = classifyToolAction(call.name);
               if (tierAction && requiresProposal(tierAction, true)) {
-                const payloadJson = JSON.stringify(call.arguments ?? {});
-                const approved = await host.env.MIND.getByName("main").findApprovedProposal(ns, call.name, payloadJson);
+                const approved = await host.env.MIND.getByName("main").findApprovedProposal(ns, call.name, call.arguments ?? {});
                 if (approved) { approvedProposals.set(call.id, approved.id); return; }
                 const prop = await host.env.MIND.getByName("main").createProposal({
                   tier: 2,
@@ -142,7 +141,8 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
             const propId = approvedProposals.get(call.id);
             if (!propId) return;
             approvedProposals.delete(call.id);
-            await host.env.MIND.getByName("main").markProposalExecuted(propId, { ok: !result?.isError, ...(result?.isError ? { error: "tool_error" } : {}) }).catch(() => {});
+            if (result?.isError) return;
+            await host.env.MIND.getByName("main").markProposalExecuted(propId, { ok: true }).catch(() => {});
           },
         })],
       }));
@@ -258,7 +258,7 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
               return { output: [{ type: "text", text: await recall(host.database, scopeOf(targetOf(input)), query) }] };
             },
           }),
-          ...(isPrivilegedThread(ns) ? [host.subagents.tool(async (api, c, sel) => host.subagentCaller(await curInput(api, c), sel), async () => { const s = await host.loadSettings(true); return s.subagentModel ?? s.model; })] : []),
+          ...(ns === "owner" ? [host.subagents.tool(async (api, c, sel) => host.subagentCaller(await curInput(api, c), sel), async () => { const s = await host.loadSettings(true); return s.subagentModel ?? s.model; })] : []),
         ].map(tool => ({ ...tool, callers: ["model"] as const })),
       }));
       const logSandboxError = async (
@@ -294,9 +294,9 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
         registry.install(createOpsExtension({ resourceTools: sandboxResourceTools({ allowed: ownerTaskAllowed, list: () => resources.list(ns), create: (opId, input) => resources.create(ns, opId, input), onError: (error, api, c) => logSandboxError({ tool: "sandbox_create", code: sandboxFailure(error), error }, api, c) }), env: host.env, allowed: ownerMayManage, currentTurnId: async (api, c) => (await curInput(api, c))?.turn_id ?? undefined, audit: detail => host.audit("runtime_ops", detail) }));
         registry.install(createAccessExtension({ bridge: () => host.env.BRIDGE.getByName("napcat"),
           allowManage: async (api, c) => { const i = await ownerMgmtInput(api, c); if (!i) return; const id = isWebAdmin(i) ? ownerIds(host.env)[0] : i.user_id; return id ? "qq:" + id : undefined; } }));
+        registry.install(createWorkspaceAdminExtension({ allowed: ownerTaskAllowed, sandbox: () => host.env.SANDBOX.getByName(ns), registry: () => host.env.REGISTRY.getByName("main") }));
         registry.install(createCuaPairingExtension({ allowed: ownerMayManage, issue: () => issuePairingTicket(host.env), repository: new MediaRepository({ bucket: host.env.ASSETS, scope: ns }), audit: detail => host.audit("cua_pairing", detail) }));
       }
-      registry.install(createWorkspaceAdminExtension({ allowed: ownerTaskAllowed, sandbox: () => host.env.SANDBOX.getByName(ns), registry: () => host.env.REGISTRY.getByName("main") }));
       registry.install(createStepsExtension({ storage: host.ctx.storage, currentTurn: async (api, c) => { const i = await curInput(api, c), p = i ? await host.policyPrincipal(i) : undefined; return i ? { generation: await host.sessionGeneration(), allowed: !!p && canUseSteps(p) } : undefined; } }));
       registry.install(createMediaExtension({
         bridge: host.env.BRIDGE.getByName("napcat"), canWriteWorkspace: codingAllowed,
@@ -328,7 +328,7 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
       }));
       const schedule = createScheduleExtension(host.env, ns as ScheduleConversation, async (api, c) => host.scheduleAccess(await curInput(api, c)));
       let scheduleVisible: boolean | undefined;
-      syncSchedule = async (privileged: boolean) => { const visible = ns === "owner" && privileged; if (visible !== scheduleVisible) registry.install(visible ? schedule : defineExtension({ name: schedule.name, tools: [] })); scheduleVisible = visible; };
+      syncSchedule = async (privileged: boolean) => { const visible = (ns === "owner" || ns.startsWith("work:schedule:")) && privileged; if (visible !== scheduleVisible) registry.install(visible ? schedule : defineExtension({ name: schedule.name, tools: [] })); scheduleVisible = visible; };
     },
     executionEnv: (target, getHarness) => workspaceExecutionEnv({ id: "cloudflare:" + host.env.SANDBOX.idFromName(ns), cwd: target.cwd, files: async c => { if (!await host.codingPrincipal(await host.currentInput(getHarness(), target.read, target.conversationId, c))) throw new Error("permission_denied"); return workspaceFor(); } }),
   });

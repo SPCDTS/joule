@@ -397,9 +397,9 @@ export class ThreadDO extends DurableObject<Env> {
     return isWebAdmin(i) && this.ctx.id.equals(this.env.THREAD.idFromName("owner")) ? i.kind : !i.turn_id || i.chat_kind !== "private" || !ownerIds(this.env).includes(i.user_id) ? undefined : i.kind;
   }
   private async scheduleAccess(input: InboundRow | undefined): Promise<ScheduleAccess> {
-    const p = await this.policy.resolvePolicyPrincipal(input); if (!p || p.domain === "external_untrusted" || p.scope !== "owner") return { kind: "none" };
+    const p = await this.policy.resolvePolicyPrincipal(input); if (!p || p.domain === "external_untrusted" || (!p.scope.startsWith("work:schedule:") && p.scope !== "owner")) return { kind: "none" };
     if (p.domain === "schedule_run") { const k = parseScheduleInputKey(input!.message_id); return k ? { kind: "control", scheduleId: k.scheduleId, fireKey: k.fireKey } : { kind: "none" }; }
-    if (!p.owner) return { kind: "none" };
+    if (!p.owner || p.scope !== "owner") return { kind: "none" };
     return { kind: "manage", actor: p.replyChannel === "web" || isWebAdmin(input!) ? "owner" : `qq:${p.actor}` };
   }
   private async reportScheduleRun(row: InboundRow, status: "done" | "failed", answer: Awaited<ReturnType<Submission["wait"]>>["answer"]): Promise<void> {

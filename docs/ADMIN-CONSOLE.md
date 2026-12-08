@@ -26,7 +26,7 @@
   - **任务与事件**：分「定时任务」「事件来源」「Joule 邮箱」「审计事件」子标签，涵盖定时任务管理、GitHub App、Gmail 与 Outlook 事件来源配置、Joule 邮箱收发及审计事件（每页 10 条）。
   - **运维与诊断**：分「额度与保留期」「告警与发送账本」「诊断与健康」子标签，涵盖运维设置 CAS、告警与 QQ 发送账本/核对、系统组件健康与结构化诊断日志。
 
-聊天与管理只读视图来自执行对象主动推送到 `RequestsDO` 的最终一致展示副本；首次同步前返回 `503 view_pending`，不会因查询唤醒执行 DO。管理写命令仍直接进入业务 DO 并尽力同步展示结果。
+聊天、大脑与管理配置视图直接向对应权威 DO 查询与提交修改；用量、执行链路与诊断日志从 `RequestsDO` 集中读取。
 
 ## 2. 管理 HTTP 接口
 
@@ -56,7 +56,7 @@
 | `workers/browser/index.html`、`admin.css` | 静态页面壳与样式（构建时由 esbuild 压缩 CSS 并内联生成 `ADMIN_PAGE_HTML`） |
 | `workers/browser/*.ts` | 浏览器交互、状态管理与 TypeBox 响应契约校验（经 `tsconfig.browser.json` 严格检查，由 `workers/scripts/build-admin.mjs` 代码分割打包为 `ADMIN_ASSETS`） |
 | `workers/src/admin/routes.ts` 及子路由 | 统一 Bearer / `HttpOnly` 会话票据鉴权、参数校验与 DO RPC 转发 |
-| `workers/src/requests/` | `capture.ts`（模型请求采集）、`snapshot.ts`（白名单投影与脱敏）、`trace.ts`（Pi 运行时回合与工具钩子）、`do.ts`（SQLite 索引、聚合、保留清理与展示副本） |
+| `workers/src/requests/` | `capture.ts`（模型请求采集）、`snapshot.ts`（白名单投影与脱敏）、`trace.ts`（Pi 运行时回合与工具钩子）、`do.ts`（SQLite 索引、聚合与保留清理） |
 
 ## 4. 统计口径、保留与轮询边界
 
@@ -90,7 +90,7 @@ Joule 采用单主人架构，**已移除**外部 `group:<群号>` / `private:<Q
 
 ## Joule 邮箱
 
-域名接入后，在「管理 → 任务与事件 → Joule 邮箱」填写名称并点击「创建邮箱」。例如在 `mail.example.com` 下创建 `joule` 后，可把 `joule@mail.example.com` 交给联系人。同名地址已有其他邮件路由时，管理台会提示换名。[域名与令牌配置](DEPLOY.md#启用-joule-邮箱)
+域名接入后，在「任务与事件 → Joule 邮箱」填写名称并点击「创建邮箱」。例如在 `mail.example.com` 下创建 `joule` 后，可把 `joule@mail.example.com` 交给联系人。同名地址已有其他邮件路由时，管理台会提示换名。[域名与令牌配置](DEPLOY.md#启用-joule-邮箱)
 
 在「当前邮箱」选择地址即可查看收发历史、写信或回复来信。点击一封邮件可读正文、查看附件名称、下载含附件的完整 `.eml`。单封来信支持到 25 MiB，4 MiB 以内提供正文预览。列表中的「已提交发送」表示 Cloudflare 已接受投递；「发送结果待核实」可通过 Cloudflare 的发信活动日志核对。
 

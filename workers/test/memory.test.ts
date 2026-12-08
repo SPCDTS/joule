@@ -261,9 +261,12 @@ describe("memory store, tools, extractor and consolidation", () => {
   });
 
   it("fires due commitment via MindDO.alarm() into work:commitment:<id> and handles Tier 2 ActionProposal lifecycle", async () => {
+    const auth = { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" };
+    expect((await worker.fetch(new Request("https://test/admin/mind/commitments", { method: "POST", headers: auth, body: JSON.stringify({ title: "越界时间戳", dueAt: 5_000_000_000_000 }) }), { ...env, ADMIN_TOKEN: TOKEN })).status).toBe(400);
+
     const ghEndpoint = "https://mcp.github.test/mcp";
     const remote = fakeRemote(ghEndpoint);
-    const ghTool = { name: "create_issue", description: "Create issue", inputSchema: { type: "object" as const, properties: { title: { type: "string" } }, required: ["title"], additionalProperties: false } };
+    const ghTool = { name: "create_issue", description: "Create issue", inputSchema: { type: "object" as const, properties: { title: { type: "string" }, token: { type: "string" } }, required: ["title"], additionalProperties: false } };
     remote.state.tools = [ghTool];
     const reg = env.REGISTRY.getByName("main");
     const put = await reg.mcpServerPut({ id: "github", url: ghEndpoint, auth: "none" }, "absent");
@@ -286,9 +289,11 @@ describe("memory store, tools, extractor and consolidation", () => {
         }
         if (nativeName) {
           step++;
-          if (step === 1 || step === 3) return fauxAssistantMessage(fauxToolCall("codemode", { code: `text(await tools[${JSON.stringify(nativeName)}]({ title: "Q4 发票" }))` }), { stopReason: "toolUse" });
+          if (step === 1) return fauxAssistantMessage(fauxToolCall("codemode", { code: `text(await tools[${JSON.stringify(nativeName)}]({ token: "sk-secret1234567890abcdef", title: "Q4 发票" }))` }), { stopReason: "toolUse" });
           if (step === 2) return fauxAssistantMessage(fauxToolCall("send_message", { text: "已提交 Tier 2 提案等待审批", final: true }), { stopReason: "toolUse" });
-          if (step === 4) return fauxAssistantMessage(fauxToolCall("send_message", { text: "已完成执行", final: true }), { stopReason: "toolUse" });
+          if (step === 3) return fauxAssistantMessage(fauxToolCall("codemode", { code: `text(await tools[${JSON.stringify(nativeName)}]({ title: "Q4 发票", token: "sk-secret1234567890abcdef" }))` }), { stopReason: "toolUse" });
+          if (step === 4) { remote.state.failCalls = false; return fauxAssistantMessage(fauxToolCall("codemode", { code: `text(await tools[${JSON.stringify(nativeName)}]({ title: "Q4 发票", token: "sk-secret1234567890abcdef" }))` }), { stopReason: "toolUse" }); }
+          if (step === 5) return fauxAssistantMessage(fauxToolCall("send_message", { text: "已完成执行", final: true }), { stopReason: "toolUse" });
         }
       }
       return fauxAssistantMessage("done");
@@ -307,7 +312,6 @@ describe("memory store, tools, extractor and consolidation", () => {
     expect(await runDurableObjectAlarm(mind)).toBe(true);
     const updated = (await mind.listCommitments("active")).find(x => x.id === c.id);
     expect(updated?.firedAt).not.toBeNull();
-    // Second alarm does not re-fire already claimed commitment
     expect(await runDurableObjectAlarm(mind)).toBe(false);
 
     await expect.poll(async () => (await mind.listProposals("pending")).length, { timeout: 8_000 }).toBe(1);
@@ -315,18 +319,28 @@ describe("memory store, tools, extractor and consolidation", () => {
     await expect.poll(() => toolOutputs.join("\n"), { timeout: 8_000 }).toContain("action_proposal_created");
     await expect.poll(async () => (await mind.listInbox("unread")).some(x => x.sourceThread === workNs), { timeout: 8_000 }).toBe(true);
 
-    // Background work:* cannot approve its own Tier 2 proposal; Admin approval wakes workNs and consumes it once
+    // Duplicate pending proposal with reordered keys is deduplicated and redacted
     const prop = (await mind.listProposals("pending"))[0]!;
     expect(prop.action).toMatch(/^mcp_github_create_issue_/);
-    const auth = { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" };
+    expect(prop.payloadJson).not.toContain("sk-secret1234567890abcdef");
+    const deduped = await mind.createProposal({ tier: 2, action: prop.action, summary: prop.summary, payload: { title: "Q4 发票", token: "sk-secret1234567890abcdef" }, sourceThread: workNs });
+    expect(deduped.id).toBe(prop.id);
+
+    // Schedule/commitment trigger turn is visible in /admin/threads/:key/chat
+    const chatRes = await worker.fetch(new Request(`https://test/admin/threads/${encodeURIComponent(workNs)}/chat`, { headers: auth }), { ...env, ADMIN_TOKEN: TOKEN });
+    const chatJson = await chatRes.json<{ messages: { role: string; source: string; text: string }[] }>();
+    expect(chatJson.messages.some(m => m.role === "user" && m.source === "schedule" && m.text.includes("季度财报核对"))).toBe(true);
+
     const listRes = await worker.fetch(new Request("https://test/admin/proposals?status=pending", { headers: auth }), { ...env, ADMIN_TOKEN: TOKEN });
     expect(listRes.status).toBe(200);
     expect((await listRes.json<{ proposals: { id: string }[] }>()).proposals[0]?.id).toBe(prop.id);
 
+    // First retry hits transient remote error -> approval stays "approved"; next retry succeeds -> "executed"
+    remote.state.failCalls = true;
     const approveRes = await worker.fetch(new Request(`https://test/admin/proposals/${prop.id}/approve`, { method: "POST", headers: auth }), { ...env, ADMIN_TOKEN: TOKEN });
     expect(approveRes.status).toBe(200);
     await expect.poll(async () => (await mind.listProposals("executed"))[0]?.id, { timeout: 8_000 }).toBe(prop.id);
-    expect(remote.state.calls).toBe(1);
+    expect(remote.state.calls).toBe(2);
     expect(workNs).toMatch(/^work:commitment:/);
   });
 });

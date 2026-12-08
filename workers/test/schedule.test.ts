@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { DurableObjectSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import { threadView } from "../src/admin/read-views";
 import { MAINTENANCE_CRON, type MaintenanceJob } from "../src/maintenance";
+import { MediaRepository } from "../src/media/repository";
 import { memoryHash } from "../src/memory/store";
 import { nextFireAt, parseBeijingTime as bj, validateRule } from "../src/schedule/model";
 import type { ScheduleRule } from "../src/schedule/model";
@@ -132,11 +133,21 @@ describe("schedules, chat tools and maintenance cron", () => {
     });
     await expect.poll(async () => (await ownerThread.scheduleRunOutcome(`run_${fk}`)).sent, { timeout: 8_000 }).toBeGreaterThanOrEqual(1);
 
-    // work:schedule:<uuid> routes via deliverWork without thread namespace mismatch; legacy group schedules can be paused/deleted by owner
+    // work:schedule:<uuid> routes via deliverWork with schedule_control + attachment source; legacy group schedules can be paused/deleted by owner
+    const { socket: workSock, frames: workFrames } = await connect(sockets);
     const workConv = `work:schedule:${crypto.randomUUID()}`;
-    const workSched = await directory().create({ name: "后台工作流", prompt: "执行后台检查", conversation: workConv, rule: daily }, "owner");
-    scriptedModel([{ name: "send_message", args: { text: "后台检查已完成", final: true } }]);
+    const pngBytes = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82]);
+    const savedImg = await new MediaRepository({ bucket: env.ASSETS, scope: workConv }).put({ bytes: pngBytes, mime: "image/png", name: "report.png", kind: "image" });
+    const workSched = await directory().create({ name: "后台工作流", prompt: "执行后台检查并汇报", conversation: workConv, rule: daily }, "owner");
+    scriptedModel([
+      { name: "schedule_control", args: { action: "pause", reason: "检查完成自动暂停" } },
+      { name: "send_message", args: { text: "后台检查已完成", images: [savedImg.id], final: true } },
+    ]);
     expect(await directory().runNow(workSched.id, "owner")).toMatchObject({ status: "queued" });
+    const workNotice = await action(workFrames, 0, "send_private_msg");
+    expect(JSON.stringify(workNotice.params.message)).toContain("image");
+    reply(workSock, workNotice.echo);
+    await expect.poll(async () => await find(workSched.id), { timeout: 8_000 }).toMatchObject({ status: "paused", pause_reason: "检查完成自动暂停" });
     await expect.poll(async () => (await find(workSched.id)).runs[0]?.status, { timeout: 8_000 }).toBe("sent");
 
     const legacyId = crypto.randomUUID();

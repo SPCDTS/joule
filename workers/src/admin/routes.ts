@@ -316,6 +316,7 @@ const ADMIN_ROUTES: AdminRoute[] = [
     return json(await env.REQUESTS.getByName("main").turnTrace(params.key!, turn));
   } },
   { method: "POST", path: new RegExp(`^/admin/threads/(?<key>${THREAD_KEY})/chat$`), handle: async ({ env, request, params }) => {
+    if (isExternalMailThread(params.key!)) throw new HttpError(400, "mail_thread_readonly");
     const v = await readAdminBody(request, Type.Object({ requestId: Type.String({ pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$" }), text: Type.String({ minLength: 1, maxLength: 16000 }) }, strict), { maxBytes: 68000, tooLargeCode: "too_large" });
     if (!v.text.trim()) throw new HttpError(400, "invalid_request");
     const res = await (await knownThread(env, params.key!)).submitWeb(params.key!, v.requestId, v.text.trim());
@@ -477,7 +478,7 @@ const ADMIN_ROUTES: AdminRoute[] = [
   } },
   { method: "GET", path: "/admin/mind/commitments", handle: async ({ env }) => json({ commitments: await env.MIND.getByName("main").listCommitments() }) },
   { method: "POST", path: "/admin/mind/commitments", handle: async ({ env, request }) => {
-    const v = await body(request, Type.Object({ title: Type.String({ minLength: 1, maxLength: 240 }), detail: Type.Optional(Type.String({ maxLength: 2000 })), dueAt: Type.Optional(Type.Union([Type.Integer({ minimum: 0 }), Type.Null()])), personId: Type.Optional(Type.Union([Type.String({ maxLength: 64 }), Type.Null()])) }, strict));
+    const v = await body(request, Type.Object({ title: Type.String({ minLength: 1, maxLength: 240 }), detail: Type.Optional(Type.String({ maxLength: 2000 })), dueAt: Type.Optional(Type.Union([Type.Integer({ minimum: 0, maximum: 4_102_444_800_000 }), Type.Null()])), personId: Type.Optional(Type.Union([Type.String({ maxLength: 64 }), Type.Null()])) }, strict));
     try { return json(await env.MIND.getByName("main").createCommitment(v), 201); } catch (e) { throw new HttpError(400, e instanceof Error ? e.message : "mind_invalid"); }
   } },
   { method: "POST", path: /^\/admin\/mind\/commitments\/(?<id>[0-9a-f-]{36})\/(?<decision>complete|cancel)$/, handle: async ({ env, params }) => {

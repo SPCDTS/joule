@@ -8,7 +8,7 @@ export const liveTimings = { debounceMs: 250, heartbeatMs: 30_000, pongTimeoutMs
 let ws: WebSocket | null = null, connected = false, wasConnected = false, stopped = false, epoch = 0, attempt = 0;
 let reconnectTimer: ReturnType<typeof setTimeout> | undefined, heartbeatTimer: ReturnType<typeof setInterval> | undefined;
 let pongTimer: ReturnType<typeof setTimeout> | undefined, flushTimer: ReturnType<typeof setTimeout> | undefined;
-const dirty = { chat: false, subagents: new Set<string>(), usage: false, overview: false, health: false };
+const dirty = { chat: false, subagents: new Set<string>(), usage: false, overview: false, health: false, mind: false };
 
 export const isLiveConnected = (): boolean => connected;
 
@@ -24,18 +24,19 @@ function clearLiveTimers() {
   clearTimeout(pongTimer); pongTimer = undefined;
   clearTimeout(flushTimer); flushTimer = undefined;
 }
-function resetDirty() { dirty.chat = false; dirty.subagents.clear(); dirty.usage = false; dirty.overview = false; dirty.health = false; }
+function resetDirty() { dirty.chat = false; dirty.subagents.clear(); dirty.usage = false; dirty.overview = false; dirty.health = false; dirty.mind = false; }
 
 function catchUpActiveView() {
   if (!readToken() || document.hidden) return;
   if (cs.view === "chat") { runtimeHooks.refreshChatChildren?.(true); runtimeHooks.requestChatReload?.(); }
   else if (cs.view === "usage") runtimeHooks.refreshUsageLive?.();
+  else if (cs.view === "inbox" || cs.view === "memory") runtimeHooks.refreshMindLive?.();
   void (runtimeHooks.loadHealth?.().catch(() => {}));
 }
 
 function flushDirty() {
   flushTimer = undefined;
-  const chat = dirty.chat, subs = [...dirty.subagents], usage = dirty.usage, overview = dirty.overview, health = dirty.health;
+  const chat = dirty.chat, subs = [...dirty.subagents], usage = dirty.usage, overview = dirty.overview, health = dirty.health, mind = dirty.mind;
   resetDirty();
   if (!readToken() || document.hidden) return;
   if (chat && cs.view === "chat") runtimeHooks.requestChatReload?.();
@@ -46,6 +47,7 @@ function flushDirty() {
   if (usage && cs.view === "usage") runtimeHooks.refreshUsageLive?.();
   if (overview) void (runtimeHooks.loadOverview?.().catch(fail));
   if (health) void (runtimeHooks.loadHealth?.().catch(() => {}));
+  if (mind && (cs.view === "inbox" || cs.view === "memory")) runtimeHooks.refreshMindLive?.();
 }
 
 function scheduleFlush() {
@@ -110,7 +112,7 @@ async function openSocket(myEpoch: number) {
       }
       if (parsed.topics.includes("subagents") && cs.view === "chat") { dirty.subagents.add(parsed.thread || "*"); queued = true; }
       if (parsed.topics.includes("usage") && cs.view === "usage") { dirty.usage = true; queued = true; }
-      if (parsed.topics.includes("health") || parsed.topics.includes("alert")) { dirty.health = true; queued = true; }
+      if (parsed.topics.includes("health") || parsed.topics.includes("alert")) { dirty.health = true; dirty.mind = true; queued = true; }
       if (queued) scheduleFlush();
     });
 

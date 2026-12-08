@@ -173,7 +173,7 @@ test("access 视图覆盖诊断日志筛选与工作区管理", async () => {
 });
 
 test("mind 与 inbox 视图覆盖大脑总览、联系人、承诺、提案审批与外部收件箱", async () => {
-  const { document, click, settle } = mountDom(ADMIN_PAGE_HTML, { token: "synthetic-admin-test" });
+  const { window, document, click, settle } = mountDom(ADMIN_PAGE_HTML, { token: "synthetic-admin-test" });
   const calls = [];
   let proposalStatus = "pending";
   let inboxStatus = "unread";
@@ -229,4 +229,11 @@ test("mind 与 inbox 视图覆盖大脑总览、联系人、承诺、提案审�
   assert.ok(calls.some(c => c.url === "/admin/proposals/p1111111-1111-4111-8111-111111111111/approve" && c.method === "POST"));
   assert.ok(calls.some(c => c.url === "/admin/mind/inbox/i1111111-1111-4111-8111-111111111111/ack" && c.method === "POST"));
   assert.ok(calls.some(c => c.url === "/admin/mind/commitments/c1111111-1111-4111-8111-111111111111/complete" && c.method === "POST"));
+
+  document.getElementById("mind-commit-title").value = "下月季度汇报";
+  document.getElementById("mind-commit-detail").value = "核对指标";
+  document.getElementById("mind-commit-due").value = "2026-10-30T09:00";
+  document.getElementById("mind-commitment-form").dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
+  await settle();
+  assert.ok(calls.some(c => c.url === "/admin/mind/commitments" && c.method === "POST" && c.body?.title === "下月季度汇报" && c.body?.dueAt === Date.UTC(2026, 9, 30, 1, 0)));
 });

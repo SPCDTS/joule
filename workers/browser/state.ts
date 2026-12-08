@@ -16,6 +16,7 @@ export const runtimeHooks: {
   syncChatStateBanner?: () => void;
   loadHealth?: () => Promise<void>;
   loadOverview?: () => Promise<void>;
+  refreshMindLive?: () => void;
   loadModel?: () => Promise<void>;
   loadSettings?: () => Promise<void>;
   loadSkills?: () => Promise<void>;

@@ -1,4 +1,4 @@
-import { isWorkThread } from "../agency/policy";
+import { canonicalProposalPayload, isWorkThread } from "../agency/policy";
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "../env";
 import { notifyAdmin } from "../requests/live-hub";
@@ -289,6 +289,9 @@ export class MindDO extends DurableObject<Env> {
     await this.initialize();
     const title = input.title.trim(), detail = (input.detail ?? "").trim();
     if (!title) throw new Error("mind_empty_commitment");
+    if (input.dueAt !== undefined && input.dueAt !== null && (!Number.isSafeInteger(input.dueAt) || input.dueAt < 0 || input.dueAt > 4_102_444_800_000)) {
+      throw new Error("mind_invalid_due_at");
+    }
     guardSecret(title, detail);
     const id = crypto.randomUUID(), now = Date.now();
     this.sql.exec(
@@ -382,6 +385,7 @@ export class MindDO extends DurableObject<Env> {
       "INSERT INTO external_inbox(id,channel,source_thread,sender_id,sender_label,summary,raw_excerpt,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,'unread',?,?)",
       id, input.channel, input.sourceThread, input.senderId, (input.senderLabel ?? "").trim(), summary.slice(0, 1000), raw.slice(0, 2000), now, now,
     );
+    notifyAdmin(this.env, this.ctx, { topics: ["alert", "health"] });
     return toInbox(this.sql.exec<InboxRow>("SELECT * FROM external_inbox WHERE id=?", id).one());
   }
 
@@ -396,6 +400,7 @@ export class MindDO extends DurableObject<Env> {
   async decideInbox(id: string, status: "acked" | "dismissed"): Promise<ExternalInboxItem | undefined> {
     await this.initialize();
     const row = this.sql.exec<InboxRow>("UPDATE external_inbox SET status=?,updated_at=? WHERE id=? RETURNING *", status, Date.now(), id).toArray()[0];
+    if (row) notifyAdmin(this.env, this.ctx, { topics: ["alert", "health"] });
     return row ? toInbox(row) : undefined;
   }
 
@@ -428,9 +433,14 @@ export class MindDO extends DurableObject<Env> {
 
   async createProposal(input: { tier: 0 | 1 | 2; action: string; summary: string; payload: unknown; sourceThread: string }): Promise<ActionProposalRecord> {
     await this.initialize();
-    const action = input.action.trim(), summary = input.summary.trim(), payloadJson = redactInPlace(JSON.stringify(input.payload ?? {})).text;
+    const action = input.action.trim(), summary = input.summary.trim(), payloadJson = canonicalProposalPayload(input.payload ?? {});
     if (!action || !summary) throw new Error("mind_empty_proposal");
     guardSecret(action, summary);
+    const existing = this.sql.exec<ProposalRow>(
+      "SELECT * FROM action_proposals WHERE source_thread=? AND action=? AND payload_json=? AND status='pending' ORDER BY created_at DESC LIMIT 1",
+      input.sourceThread, action, payloadJson,
+    ).toArray()[0];
+    if (existing) return toProposal(existing);
     const id = crypto.randomUUID(), now = Date.now();
     this.sql.exec(
       "INSERT INTO action_proposals(id,tier,action,summary,payload_json,source_thread,status,result_json,created_at,decided_at) VALUES(?,?,?,?,?,?,'pending',NULL,?,NULL)",
@@ -440,8 +450,9 @@ export class MindDO extends DurableObject<Env> {
     return toProposal(this.sql.exec<ProposalRow>("SELECT * FROM action_proposals WHERE id=?", id).one());
   }
 
-  async findApprovedProposal(sourceThread: string, action: string, payloadJson: string): Promise<ActionProposalRecord | undefined> {
+  async findApprovedProposal(sourceThread: string, action: string, payload: unknown): Promise<ActionProposalRecord | undefined> {
     await this.initialize();
+    const payloadJson = canonicalProposalPayload(payload);
     const row = this.sql.exec<ProposalRow>(
       "SELECT * FROM action_proposals WHERE source_thread=? AND action=? AND payload_json=? AND status='approved' ORDER BY decided_at DESC, rowid DESC LIMIT 1",
       sourceThread, action.trim(), payloadJson,
@@ -477,7 +488,7 @@ export class MindDO extends DurableObject<Env> {
           thread: row.source_thread,
           messageId: `proposal-approved:${row.id}`,
           kind: "message",
-          text: `[提案已批准] 主人已批准提案 ID=${row.id}（动作：${row.action}，摘要：${row.summary}）。如仍需执行该动作，请按原参数重新调用 ${row.action}。`,
+          text: `[提案已批准] 主人已批准提案 ID=${row.id}（动作：${row.action}，摘要：${row.summary}，已审参数：${row.payload_json.slice(0, 1000)}）。如仍需执行该动作，请按原参数重新调用 ${row.action}。`,
         }).catch(() => {}));
       }
     }

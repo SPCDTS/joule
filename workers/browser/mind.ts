@@ -253,7 +253,7 @@ export function initMind() {
     if (dueRaw) {
       const parsed = parseBeijingInputToUtc(dueRaw);
       if (parsed === null) { show("到期时间格式无效", "error"); return; }
-      dueAt = parsed * 1000;
+      dueAt = parsed;
     }
     void accessRun(btn("mind-commit-save"), async () => {
       await readApi(G.anyRec, "POST", "/admin/mind/commitments", {

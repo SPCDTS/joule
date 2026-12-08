@@ -1,3 +1,5 @@
+import { redactInPlace } from "../shared/redact";
+
 export const WORK_THREAD_RE = /^work:(?:events|(?:schedule|commitment):[0-9a-f-]{36})$/;
 export const EXT_MAIL_THREAD_RE = /^ext:mail:[a-f0-9]{16}$/;
 export const ANY_THREAD_RE = /^(?:owner|(?:group|private):[1-9][0-9]{0,19}|work:(?:events|(?:schedule|commitment):[0-9a-f-]{36})|ext:mail:[a-f0-9]{16})$/;
@@ -46,7 +48,7 @@ export function classifyActionTier(action: TieredAction): ActionTier {
 export function classifyToolAction(toolName: string): TieredAction | undefined {
   if (toolName === "gmail_send") return "gmail_send";
   if (toolName === "outlook_send") return "outlook_send";
-  if (toolName.startsWith("mcp_github_") && /(create|update|delete|merge|comment|close|open|push|write|put|post)/i.test(toolName)) {
+  if (toolName.startsWith("mcp_github_") && /(create|update|delete|merge|comment|close|open|reopen|push|write|put|post|add|remove|assign|unassign|label|review|submit|approve|request|dismiss|edit|fork|archive|dispatch|rerun|cancel|trigger|publish|release)/i.test(toolName)) {
     return "github_write";
   }
   if (toolName.startsWith("mcp_cua_") && !/(list_spaces|list_tools|get_screen_state|find_nodes)/i.test(toolName)) {
@@ -61,4 +63,21 @@ export function classifyToolAction(toolName: string): TieredAction | undefined {
 
 export function requiresProposal(action: TieredAction, isBackgroundWorkstream: boolean): boolean {
   return isBackgroundWorkstream && classifyActionTier(action) === 2;
+}
+
+function normalizeProposalValue(v: unknown): unknown {
+  if (Array.isArray(v)) return v.map(item => (item === undefined ? null : normalizeProposalValue(item)));
+  if (v && typeof v === "object" && Object.getPrototypeOf(v) === Object.prototype) {
+    const out: Record<string, unknown> = {};
+    for (const k of Object.keys(v as Record<string, unknown>).sort()) {
+      const val = (v as Record<string, unknown>)[k];
+      if (val !== undefined) out[k] = normalizeProposalValue(val);
+    }
+    return out;
+  }
+  return v;
+}
+
+export function canonicalProposalPayload(payload: unknown): string {
+  return redactInPlace(JSON.stringify(normalizeProposalValue(payload ?? {})) ?? "{}").text;
 }

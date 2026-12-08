@@ -1,6 +1,6 @@
 # 记忆系统设计
 
-长期记忆按 `owner`、群聊（`group:<群号>`）、私聊（`private:<QQ号>`）分片存放在各自 `ThreadDO` 的 SQLite 中；管理台列表从 `RequestsDO` 展示副本读取，写操作直接落到目标 `ThreadDO` 并刷新展示副本。
+长期记忆按 `owner`、群聊（`group:<群号>`）、私聊（`private:<QQ号>`）分片存放在各自 `ThreadDO` 的 SQLite 中；管理台直接读取与修改目标 `ThreadDO` 及 `MindDO`，不经过中间展示副本。
 
 ## 1. 存储与检索
 
@@ -20,12 +20,12 @@
 
 Joule 通过全局单例 `MindDO`（`workers/src/mind/`）将跨通道的人格、主人认知与长期记忆统一到一个事实源：
 
-- **数据结构**：包括 `self_identity`（自我名字、设定、边界与表达风格）、`owner_profile`（主人概况与偏好）、`people` 与 `person_identities`（跨 QQ / 邮箱 / GitHub / Web 联系人图谱）、`mind_memories`（按 `domain` 与可见性存储）、`commitments`（关联到人并可带 `due_at`）、`external_inbox`（外部来信与汇报分诊队列）以及 `action_proposals`（Tier 2 动作审批单）。
+- **数据结构**：包括 `self_identity`（自我名字、设定、边界与表达风格）、`owner_profile`（主人概况与偏好）、`people` 与 `person_identities`（跨 QQ / 邮箱 / GitHub / Web 联系人图谱）、`memories`（按 `domain` 与可见性存储）、`commitments`（支持 `active` / `done` / `cancelled` 状态并可带 `due_at`）、`external_inbox`（外部来信与汇报分诊队列）以及 `action_proposals`（Tier 2 动作审批单）。
 - **分级可见性与信任级别**：
   - `visibility` 分为 `owner_private`（仅主人与工作流可见）、`shared_with_person`（仅在与绑定联系人的外部会话及其主人上下文中投影）与 `public_self`（Joule 对外公开的身份设定）。
-  - `trust` 分为 `owner_direct`、`owner_confirmed`、`external_unverified`（外部通道记录的未核实观察）与 `inferred`。所有写入同样经过 `containsSecret()` 凭据拦截。
+  - `trust` 分为 `owner_direct`、`joule_verified` 与 `external_unverified`（外部通道记录的未核实观察）。所有写入同样经过 `containsSecret()` 凭据拦截。
 - **信息墙投影（Context Projection）**：`workers/src/mind/projection.ts` 按当前线程构建隔离视图：
   - `owner` 与 `work:*` 注入 `mind-self`、`mind-owner`、`mind-commitments` 与待处理 `external-inbox`。
-  - `ext:mail:*` 与普通 `group:*` / `private:*` 仅注入公开自我设定与该联系人的 `shared_with_person` / `open` 承诺，严禁投影 `owner_private` 记忆与主人敏感画像。
-- **主人与外部工具集**：主人工作线程注册 `mind_remember`、`mind_recall`、`mind_forget`、`mind_person`、`mind_commitment`、`mind_inbox`；外部邮件与群/私聊仅注册低权限的 `note_observation`（标记为 `external_unverified`）与 `relay_to_owner`（投入 `external_inbox` 并唤醒主人摘要）。
-- **幂等非破坏性回填与到期闹钟**：`MindDO.backfillFromLegacy()` 可从 `ThreadDO("owner").legacyMindSnapshot()` 幂等同步旧版画像与活跃记忆而不删除原表；`MindDO.alarm()` 在 `commitments.due_at` 到期后自动派发工作流回合（`work:commitment:<id>`）提醒或跟进承诺。
+  - `ext:mail:*` 与普通 `group:*` / `private:*` 仅注入公开自我设定与该联系人的 `shared_with_person` 记忆，严禁投影 `commitments`、`owner_private` 记忆与主人敏感画像。
+- **主人与外部工具集**：主人工作线程注册 `mind_self`、`mind_owner`、`mind_remember`、`mind_recall`、`mind_forget`、`mind_person`、`mind_commitment`、`mind_inbox`、`propose_action`、`proposal_list` 与 `proposal_decide`；外部邮件与群/私聊仅注册低权限的 `note_observation`（标记为 `external_unverified`）与 `relay_to_owner`（投入 `external_inbox` 并唤醒主人摘要；自有邮箱会话额外开放 `mail_thread_reply`）。
+- **幂等非破坏性回填与到期闹钟**：`MindDO.ensureBackfill()` 可从 `ThreadDO("owner").legacyMindSnapshot()` 幂等同步旧版画像、未过期活跃记忆与待办承诺而不删除原表；`MindDO.alarm()` 在 `commitments.due_at` 到期后自动派发工作流回合（`work:commitment:<id>`）提醒或跟进承诺。

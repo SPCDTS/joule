@@ -1,6 +1,6 @@
 # Cua 设备目录与执行部署
 
-这套模板让 Joule 通过反向桥读取已登记设备及其 Driver 工具清单，并按设备开放通用 Shell、后台长任务（Linux/macOS）、文本写文件与完整 Driver 桌面操作。启用后，主人及获分配该设备的会话和获授权子任务均可在授权范围内直接执行这些操作。控制机需有 Linux、支持 `LoadCredential` 的 systemd、Caddy 2 和 Node.js 24。上游 `cua-sdk-v0.31.0` 对应的 CLI 与 daemon 为 0.31.0，同一提交的 `cua-relay` 和设备端 `cua-spacesd` 为 0.17.2。示例域名和机器 ID 需按本次接入填写。[Cua 固定版本](https://github.com/trycua/cua/tree/78fe31378569aab57ddb5131a08fc90fc3c6fbb9) [spacesd 版本](https://github.com/trycua/cua/blob/78fe31378569aab57ddb5131a08fc90fc3c6fbb9/libs/cua-spacesd/VERSION)
+这套模板让 Joule 通过反向桥读取已登记设备及其 Driver 工具清单，并按设备开放通用 Shell、后台长任务（Linux/macOS）、文本写文件与完整 Driver 桌面操作。启用后，主人工作线程及获授权子任务均可在授权范围内执行这些操作。控制机需有 Linux、支持 `LoadCredential` 的 systemd、Caddy 2 和 Node.js 24。上游 `cua-sdk-v0.31.0` 对应的 CLI 与 daemon 为 0.31.0，同一提交的 `cua-relay` 和设备端 `cua-spacesd` 为 0.17.2。示例域名和机器 ID 需按本次接入填写。[Cua 固定版本](https://github.com/trycua/cua/tree/78fe31378569aab57ddb5131a08fc90fc3c6fbb9) [spacesd 版本](https://github.com/trycua/cua/blob/78fe31378569aab57ddb5131a08fc90fc3c6fbb9/libs/cua-spacesd/VERSION)
 
 ## 规划设备身份
 
@@ -91,7 +91,7 @@ tls {
 
 ## 管理台添加设备
 
-VPS 首次启用管理台配对后，管理员只需在「模型与接入 → Cua 设备」点「+ 添加桌面设备」，在待接入卡片选择 macOS 或 Windows x64 并把生成的命令私下交给设备用户（也可在主人私聊或管理台主人会话调用 `cua_pair_device` 工具生成一次性命令与二维码）。用户在 Mac 终端或 Windows PowerShell 运行命令，保持窗口打开，管理员刷新设备列表即可按主机名分配会话。命令仅下载固定版本的原生客户端并核对 SHA-256，使用当前用户身份运行。Windows 使用组织允许的 PowerShell 脚本执行策略。
+VPS 首次启用管理台配对后，管理员只需在「模型与接入 → Cua 设备」点「+ 添加桌面设备」，在待接入卡片选择 macOS 或 Windows x64 并把生成的命令私下交给设备持有者（也可在主人私聊或管理台主人会话调用 `cua_pair_device` 工具生成一次性命令与二维码）。在设备端 Mac 终端或 Windows PowerShell 运行命令并保持窗口打开后，管理台刷新设备列表并按需启用工具即可在主人工作线程调用。命令仅下载固定版本的原生客户端并核对 SHA-256，使用当前用户身份运行。Windows 使用组织允许的 PowerShell 脚本执行策略。
 
 配对码由 Joule 签发，十分钟内可在一台设备上兑换。VPS 在兑换时创建该设备专属的两枚随机凭据。设备通过 HTTPS 领取凭据，之后始终使用原生 `cua-spacesd join` 连接 Relay。重复执行同一命令可以恢复传输失败的领取。连接成功后可用终端给出的本机命令重连，配对码到期也不影响重连。Mac 的本地文件位于 `~/Library/Application Support/joule/cua/`，Windows 文件位于 `%LOCALAPPDATA%\joule\cua\`（旧版 `cs-agent/cua/` 目录会在运行时自动迁移）。
 
@@ -109,7 +109,7 @@ VPS 首次启用管理台配对后，管理员只需在「模型与接入 → Cu
 3. 在 Caddyfile 全局选项的花括号内加入 `import /etc/caddy/cua-pair/servers.caddy`。在 Relay 公网站点的兜底 `handle` 前加入 `import /etc/caddy/cua-pair/join.caddy`。在所有站点之外加入 `import /etc/caddy/cua-pair/directory.caddy`。三个文件复用本仓库 Caddyfile 中的 `(join)`、`(device-execution)` 和 `(directory)` 定义，升级旧配置时先补齐这三个片段。校验并重载 Caddy，沿用既有证书策略和 443/TCP 入口。
 4. 将 `CUA_PAIR_RELAY_URL=wss://relay.example.org` 加入原有的 `/etc/cs-agent/cua/bridge.env`（换成实际域名）。执行 `systemctl daemon-reload` 和 `systemctl restart cua-directory-bridge`。此后只有实际兑换的设备才启动原生 Relay。桥进程以 `cua-directory` 身份写入专用状态，在设备握手成功后调用原生 `cua spaces add`。
 
-默认预留 8 个名额。扩大容量时，可在生成三个配置片段的命令环境和桥的环境文件中设置相同的 `CUA_PAIR_CAPACITY`，如 `16`。每个端口段最多容纳 100 台，扩容前检查新增端口是否空闲，重新生成片段、重载 Caddy 并重启桥，保留既有槽位。每台设备独占固定的 Relay 和回环目录端口。`directory.caddy` 默认同时开启目录查询与设备执行路由（`device-execution`），实际可调用的工具与会话范围由管理台设备授权与工具只读开关控制；若需将某个配对槽位降回仅目录模式，可在 `directory.caddy` 中移除该槽位的 `import device-execution` 并重载 Caddy。请备份权限为 0700 的 `/var/lib/cs-agent-cua-pairing` 目录及 Cua 目录状态。已分配的端口永久保留，恢复备份时应与已有分配使用同一组身份。若丢失身份数据，应先停用配对、轮换桥凭据使旧分配失效，再重建。退役单台配对设备时先撤销会话分配，在其 `paired-N` 状态目录内创建空的 `retired` 文件，桥会停止该 Relay。再按「撤销与轮换」移除目录条目，保留槽位目录防止旧授权漂移。
+默认预留 8 个名额。扩大容量时，可在生成三个配置片段的命令环境和桥的环境文件中设置相同的 `CUA_PAIR_CAPACITY`，如 `16`。每个端口段最多容纳 100 台，扩容前检查新增端口是否空闲，重新生成片段、重载 Caddy 并重启桥，保留既有槽位。每台设备独占固定的 Relay 和回环目录端口。`directory.caddy` 默认同时开启目录查询与设备执行路由（`device-execution`），实际可调用的工具范围由单主人工具目录与只读开关控制（外部群聊/私聊始终隔离）；若需将某个配对槽位降回仅目录模式，可在 `directory.caddy` 中移除该槽位的 `import device-execution` 并重载 Caddy。请备份权限为 0700 的 `/var/lib/cs-agent-cua-pairing` 目录及 Cua 目录状态。已分配的端口永久保留，恢复备份时应与已有配置使用同一组身份。若丢失身份数据，应先停用配对、轮换桥凭据使旧配置失效，再重建。退役单台配对设备时在其 `paired-N` 状态目录内创建空的 `retired` 文件，桥会停止该 Relay。再按「撤销与轮换」移除目录条目，保留槽位目录防止旧凭据漂移。
 
 ## 登记一台设备
 
