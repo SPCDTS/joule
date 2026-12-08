@@ -458,4 +458,96 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
       r2BeforeSendGate.open();
     }
   });
+
+  it("clears thread_steps on the final kind='subagent' send_message(final:true) without update_steps while preserving when another report is queued", async () => {
+    const { socket, frames } = await connect(sockets);
+    const faux = fauxProvider({ models: [{ id: "test" }], tokensPerSecond: Infinity });
+    const seenUsers: string[] = [];
+    const subAGate = gate();
+    const subBGate = gate();
+    const reportABeforeSendGate = gate();
+    let reportAEntered = false;
+    let reportCount = 0;
+    let reportBUserText = "";
+    let spawned = false;
+
+    const respond: FauxResponseFactory = async transcript => {
+      faux.setResponses([respond]);
+      const user = transcript.messages.findLast(m => m.role === "user");
+      const userText = typeof user?.content === "string" ? user.content : user?.content.map(b => b.type === "text" ? b.text : "").join("") ?? "";
+      const isSubagent = transcript.messages.some(m => m.role === "system" && m.sections?.subagent);
+      if (!isSubagent) seenUsers.push(userText);
+
+      const lastRole = transcript.messages.findLast(m => m.role !== "system")?.role;
+      if (lastRole !== "user" && lastRole !== "toolResult") return fauxAssistantMessage("done");
+      if (isSubagent) {
+        if (userText.includes("子任务甲")) await subAGate.promise;
+        else if (userText.includes("子任务乙")) await subBGate.promise;
+        return fauxAssistantMessage("子任务结果");
+      }
+      if (lastRole === "toolResult") return fauxAssistantMessage("done");
+
+      if (!spawned && userText.includes("双子任务")) {
+        spawned = true;
+        return fauxAssistantMessage([
+          fauxToolCall("update_steps", { steps: [{ title: "核查甲", status: "in_progress" }, { title: "核查乙", status: "pending" }] }),
+          fauxToolCall("subagent", { action: "spawn", task: "子任务甲", summary: "甲检查" }),
+          fauxToolCall("subagent", { action: "spawn", task: "子任务乙", summary: "乙检查" }),
+          fauxToolCall("send_message", { text: "已启动两个子任务", final: true }),
+        ], { stopReason: "toolUse" });
+      }
+      if (userText.includes("[子 agent 完成]")) {
+        if (reportCount === 0) {
+          reportCount = 1;
+          reportAEntered = true;
+          await reportABeforeSendGate.promise;
+          return fauxAssistantMessage(fauxToolCall("send_message", { text: "第一个子任务汇报", final: true }), { stopReason: "toolUse" });
+        }
+        reportCount = 2;
+        reportBUserText = userText;
+        return fauxAssistantMessage(fauxToolCall("send_message", { text: "最后一个子任务汇报", final: true }), { stopReason: "toolUse" });
+      }
+      return fauxAssistantMessage("ok");
+    };
+    faux.setResponses([respond]);
+    vi.spyOn(models, "openModels").mockImplementation((_env, credentials) => {
+      const registry = createModels({ credentials });
+      registry.setProvider(faux.provider);
+      return registry;
+    });
+
+    const t = thread("owner");
+    try {
+      const r1 = t.submit(input(30, "启动双子任务", 10000001));
+      reply(socket, (await action(frames, 0, "send_private_msg")).echo);
+      expect(await r1).toEqual({ status: "done" });
+
+      // Finish child A first so report A enters, then finish child B while report A is paused before send_message(final:true)
+      subAGate.open();
+      await vi.waitFor(() => expect(reportAEntered).toBe(true), { timeout: 8_000 });
+      subBGate.open();
+      await vi.waitFor(async () => {
+        const running = await rows("owner", "SELECT 1 FROM subagents WHERE status='running'");
+        const queuedReports = await rows("owner", "SELECT 1 FROM inbound WHERE kind='subagent' AND status='queued'");
+        expect(running).toHaveLength(0);
+        expect(queuedReports).toHaveLength(2);
+      }, { timeout: 8_000 });
+
+      // Report A finishes via send_message(final:true) without update_steps: must keep steps because report B is still queued
+      reportABeforeSendGate.open();
+      reply(socket, (await action(frames, 1, "send_private_msg")).echo);
+      // Report B is now the sole queued kind='subagent' row and calls send_message(final:true) without update_steps: must clear steps
+      reply(socket, (await action(frames, 2, "send_private_msg")).echo);
+      await vi.waitFor(async () => expect(await rows("owner", "SELECT 1 FROM inbound WHERE kind='subagent' AND status='done'")).toHaveLength(2), { timeout: 8_000 });
+
+      expect(extractTurnContextSection(reportBUserText, "turn-steps")).toContain("核查甲");
+
+      expect(await t.submit(input(31, "确认最终子任务汇报已清空", 10000001))).toEqual({ status: "done" });
+      expect(extractTurnContextSection(seenUsers.at(-1)!, "turn-steps")).toBe("");
+    } finally {
+      subAGate.open();
+      subBGate.open();
+      reportABeforeSendGate.open();
+    }
+  });
 });

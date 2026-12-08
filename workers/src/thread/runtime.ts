@@ -98,7 +98,7 @@ interface ThreadRuntimeHost {
   subagentCaller(input: InboundRow | undefined, selection: { spawn?: boolean; sandboxId?: string; mcpTools?: McpToolSelection }): Promise<SubagentCaller | undefined>;
   scheduleAccess(input: InboundRow | undefined): Promise<ScheduleAccess>; mcpAuthority(input: InboundRow | undefined): Promise<McpAuthority | undefined>;
   deliver(input: InboundRow, text: string, outputId: string, options?: { target?: Target; attachments?: AssetRef[] }): Promise<{ status: string; message_id?: string; reason?: string }>;
-  hasPendingSubagentWork(): Promise<boolean>;
+  hasPendingSubagentWork(current: Pick<InboundRow, "message_id" | "turn_id">): Promise<boolean>;
   syncSelfModel(): Promise<void>; scheduleProfileSelfHeal(ns: string): void; audit(kind: string, detail: object): Promise<unknown>; runtimeWake(wake: ReturnType<Harness["wake"]>): Promise<void>; closed(): void;
 }
 export async function applyToolProfile(runtime: Runtime, profile: ToolProfile, storage: DurableObjectStorage): Promise<void> { await storage.put("tool_profile", profile); runtime.profile = profile; }
@@ -199,7 +199,7 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
                 const [principal, live, pendingSubagent] = await Promise.all([
                   host.policyPrincipal(input),
                   api.snapshot(LiveDoc, api.conversationId, c),
-                  host.hasPendingSubagentWork(),
+                  host.hasPendingSubagentWork(input),
                 ]);
                 const hasSiblingStepOrSubagent = Boolean(live?.tools?.some(t => t.taskId !== api.taskId && (t.name === "update_steps" || t.name === "subagent")));
                 if (principal && canUseSteps(principal) && !hasSiblingStepOrSubagent && !pendingSubagent) {
