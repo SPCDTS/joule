@@ -1,10 +1,9 @@
-import { abortAllDurableObjects, createExecutionContext, createScheduledController, env, reset, runDurableObjectAlarm, runInDurableObject, waitOnExecutionContext } from "cloudflare:test";
+import { abortAllDurableObjects, createExecutionContext, createScheduledController, env, evictDurableObject, reset, runDurableObjectAlarm, runInDurableObject, waitOnExecutionContext } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DurableObjectSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import { threadView } from "../src/admin/read-views";
 import { MAINTENANCE_CRON, type MaintenanceJob } from "../src/maintenance";
 import { MediaRepository } from "../src/media/repository";
-import { memoryHash } from "../src/memory/store";
 import { nextFireAt, parseBeijingTime as bj, validateRule } from "../src/schedule/model";
 import type { ScheduleRule } from "../src/schedule/model";
 import { ThreadDO } from "../src/thread";
@@ -60,7 +59,7 @@ describe("schedules, chat tools and maintenance cron", () => {
     expect(await find(failTask.id)).toMatchObject({ status: "paused", pause_reason: "failures", next_fire_at: null });
   });
 
-  it("exposes schedule/schedule_control to owner, allows schedule self-pause on private scope, and hides from ungranted private scope", async () => {
+  it("exposes schedule/schedule_control to owner and denies non-owner schedule calls on owner session", async () => {
     const seen = scriptedModel([
       { name: "schedule", args: { action: "create", name: "晨报", prompt: "整理安排", rule: { rrule: "FREQ=DAILY;BYHOUR=8;BYMINUTE=0;BYSECOND=0" } } },
       { name: "schedule", args: { action: "list" } },
@@ -71,18 +70,25 @@ describe("schedules, chat tools and maintenance cron", () => {
     expect(seen.outputs[2]).toBe("create 需要字段：prompt、rule");
     expect((await directory().list("owner"))[0]).toMatchObject({ name: "晨报", conversation: "owner" });
 
-    // Non-owner private thread without grant receives no schedule tools
-    const ungranted = twoModels([], []);
-    await env.THREAD.getByName("private:10000003").submit(input(2, "查看定时", 10000003));
-    expect(ungranted.seen.parent.flatMap(s => s.tools)).not.toContain("schedule");
+    // Non-owner private message in owner session is blocked by turn-level IAM
+    await evictDurableObject(env.THREAD.getByName("owner"));
+    const denied = scriptedModel([{ name: "schedule", args: { action: "list" } }]);
+    await env.THREAD.getByName("owner").submit(input(2, "查看定时", 10000003));
+    expect(denied.outputs[0]).toContain("external_turn_denied");
   });
 
   it("denies non-owner schedule creation and runs schedule self-pause on owner thread alongside queued QQ messages", async () => {
     try {
-      await directory().create({ name: "越权任务", prompt: "x", conversation: "private:10000003", rule: daily }, "qq:10000003");
+      await directory().create({ name: "越权任务", prompt: "x", conversation: "owner", rule: daily }, "qq:10000003");
       expect.unreachable();
     } catch (e) {
       expect(String(e)).toContain("定时任务仅限主人管理");
+    }
+    try {
+      await directory().create({ name: "非法会话", prompt: "x", conversation: "private:10000003" as "owner", rule: daily }, "qq:10000001");
+      expect.unreachable();
+    } catch (e) {
+      expect(String(e)).toContain("定时任务字段无效");
     }
 
     const stub = env.THREAD.getByName("owner");
@@ -107,16 +113,21 @@ describe("schedules, chat tools and maintenance cron", () => {
   it("runs aging, memory consolidation, audit retention, and scheduled maintenance sweep resiliently", async () => {
     const owner = env.THREAD.getByName("owner");
     await owner.stats();
-    const DAY = 86_400, now = Date.now(), sec = Math.floor(now / 1000);
+    const DAY = 86_400, now = Date.now();
     await runInDurableObject(owner, async (_i, state) => {
       const db = new DurableObjectSqliteDatabase(state.storage);
       await db.run("INSERT INTO events(at, kind, detail) VALUES (?, 'memory_extract', '{}'), (?, 'memory_extract', '{}')", now - 31 * DAY * 1000, now - DAY * 1000);
-      await db.run("INSERT INTO memories(id,ns,kind,text,due_at,status,author,confidence,created_at,updated_at,recall_count,hash) VALUES (1,'owner','fact','早上喝咖啡',NULL,'active','extractor',1,?,?,0,?),(2,'owner','fact','早上喝咖啡。',NULL,'active','extractor',1,?,?,0,?),(3,'owner','commitment','陈旧自动待办',NULL,'active','extractor',1,?,?,0,?)",
-        sec - 10 * DAY, sec - 10 * DAY, memoryHash("owner", "fact", "早上喝咖啡"),
-        sec - 5 * DAY, sec - 5 * DAY, memoryHash("owner", "fact", "早上喝咖啡。"),
-        sec - 20 * DAY, sec - 20 * DAY, memoryHash("owner", "commitment", "陈旧自动待办"));
     });
-    expect(await owner.maintain({ kind: "consolidate", now })).toMatchObject({ status: "ok", dedup: 1, retiredCommitments: 1 });
+    const mind = env.MIND.getByName("main");
+    await mind.overview();
+    await runInDurableObject(mind, (_i, s) => {
+      s.storage.sql.exec(
+        "INSERT INTO memories(id,domain,visibility,trust,kind,text,subject_person_id,source_thread,author,due_at,done_at,status,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,NULL,'active',?,?),(?,?,?,?,?,?,?,?,?,?,NULL,'active',?,?)",
+        "dup-1", "owner", "owner_private", "owner_direct", "fact", "早上喝咖啡", null, "owner", "extractor", null, now - 10_000, now - 10_000,
+        "dup-2", "owner", "owner_private", "owner_direct", "fact", "早上喝咖啡。", null, "owner", "extractor", null, now - 5_000, now - 5_000,
+      );
+    });
+    expect(await owner.maintain({ kind: "consolidate", now })).toMatchObject({ status: "ok", dedup: 1 });
     expect(await owner.maintain({ kind: "retention", now })).toMatchObject({ kind: "retention", events: 1 });
 
     // Owner schedule creation via unified "owner" actor & web-delivered schedule run count as sent
@@ -133,12 +144,12 @@ describe("schedules, chat tools and maintenance cron", () => {
     });
     await expect.poll(async () => (await ownerThread.scheduleRunOutcome(`run_${fk}`)).sent, { timeout: 8_000 }).toBeGreaterThanOrEqual(1);
 
-    // work:schedule:<uuid> routes via deliverWork with schedule_control + attachment source; legacy group schedules can be paused/deleted by owner
+    // owner schedule runs with schedule_control + attachment source; legacy group schedules can be paused/deleted by owner
     const { socket: workSock, frames: workFrames } = await connect(sockets);
-    const workConv = `work:schedule:${crypto.randomUUID()}`;
     const pngBytes = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82]);
-    const savedImg = await new MediaRepository({ bucket: env.ASSETS, scope: workConv }).put({ bytes: pngBytes, mime: "image/png", name: "report.png", kind: "image" });
-    const workSched = await directory().create({ name: "后台工作流", prompt: "执行后台检查并汇报", conversation: workConv, rule: daily }, "owner");
+    const savedImg = await new MediaRepository({ bucket: env.ASSETS, scope: "owner" }).put({ bytes: pngBytes, mime: "image/png", name: "report.png", kind: "image" });
+    const workSched = await directory().create({ name: "后台工作流", prompt: "执行后台检查并汇报", conversation: "owner", rule: daily }, "owner");
+    await evictDurableObject(ownerThread);
     scriptedModel([
       { name: "schedule_control", args: { action: "pause", reason: "检查完成自动暂停" } },
       { name: "send_message", args: { text: "后台检查已完成", images: [savedImg.id], final: true } },
@@ -161,16 +172,12 @@ describe("schedules, chat tools and maintenance cron", () => {
     await directory().remove(legacyId, "owner");
     expect((await directory().list()).some(s => s.id === legacyId)).toBe(false);
 
-    // Cron sweeps all registered threads serially and continues after a single failure
-    await runInDurableObject(env.BRIDGE.getByName("napcat"), (_i, s) => {
-      for (const key of ["group:200000001", "group:200000002"]) s.storage.sql.exec("INSERT INTO threads (key, seen_at) VALUES (?, 0)", key);
-    });
+    // Cron sweeps owner serially and continues through remaining kinds after a single failure
     const maintainSpy = vi.spyOn(ThreadDO.prototype, "maintain").mockImplementationOnce(async () => { throw new Error("synthetic"); });
     const cronNow = bj("2026-10-24 03:30"), ctx = createExecutionContext();
     await worker.scheduled(createScheduledController({ cron: MAINTENANCE_CRON, scheduledTime: cronNow }), env, ctx);
     await waitOnExecutionContext(ctx);
-    expect(maintainSpy.mock.calls.map(([job]: [MaintenanceJob]) => job.kind)).toEqual(["aging", "consolidate", "retention", "aging", "consolidate", "retention", "aging", "consolidate", "retention"]);
-    expect((await threadView(env, "group:200000001").stats()).maintenance.agingLastRun).toBeNull();
-    expect((await threadView(env, "group:200000002").stats()).maintenance.agingLastRun).toBe(cronNow);
+    expect(maintainSpy.mock.calls.map(([job]: [MaintenanceJob]) => job.kind)).toEqual(["aging", "consolidate", "retention"]);
+    expect((await threadView(env, "owner").stats()).maintenance.agingLastRun).toBeNull();
   });
 });

@@ -33,7 +33,7 @@ Joule 通过名为 `cua` 的反向 MCP 访问自托管的 Cua Spaces。设备卡
 
 首次配置时，在「模型与接入 → Cua 设备」输入 VPS 桥令牌并点「启用 Cua」。页面会显示 VPS 应连接的 WSS 地址。桥使用同一枚令牌连回后，Joule 自动检测并启用设备工具。设备端登记及 VPS 配置见[部署指南](../deploy/cua/README.md#安装控制机)。
 
-Cua 桌面设备与 Android ARC 设备仅服务主人工作线程（`owner`、`work:*` 及授权子任务），管理台不再向外部 QQ `group:<id>` 或 `private:<id>` 分配个人设备。管理员可通过「仅允许只读桌面查询」和「仅允许查询后台任务」分别限制 `call_tool` 与 `space_job` 的写操作。
+Cua 桌面设备与 Android ARC 设备仅服务 `owner` 授权回合（`direct_human`、`schedule_run` 及授权子任务），外部 QQ 群聊、非主人私聊与外部来信回合由 `beforeTool` 硬拦截。管理员可通过「仅允许只读桌面查询」和「仅允许查询后台任务」分别限制 `call_tool` 与 `space_job` 的写操作。
 
 上线前使用两个可区分的设备身份验收目录、执行与隔离。每个身份使用各自的注册令牌、设备令牌、Relay 和目录端口。协议回归可用返回不同执行结果的探针，真实 Shell/写文件/桌面操作以真实设备核验：
 

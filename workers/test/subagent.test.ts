@@ -182,9 +182,9 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
       { text: "子 2 完成" },
     ]);
 
-    // Non-owner group thread receives no subagent tool
-    expect(await thread(group).submit(input(1, "群内尝试派子任务", 10000003, 200000001, true))).toEqual({ status: "done" });
-    expect(outputs.parent[0]).toContain("Tool subagent is not available");
+    // Non-owner group message on owner session is blocked by turn-level IAM
+    expect(await thread("owner").submit(input(1, "群内尝试派子任务", 10000003, 200000001, true))).toEqual({ status: "done" });
+    expect(outputs.parent[0]).toContain("external_turn_denied");
 
     // Owner thread delegates coding + r2:// files and restricts MCP tools per child
     expect(await thread("owner").submit(input(1, "多步编码", 10000001))).toEqual({ status: "done" });

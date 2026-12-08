@@ -5,7 +5,6 @@ import type { SqliteDatabase, SqliteValue } from "@earendil-works/chord/sqlite";
 import { ROOT_CONVERSATION_ID, type Cursor, type EntryRecord } from "@earendil-works/pi-durable";
 import { assertNoCredentials, SESSION_PATTERN } from "../communication/service";
 import type { AssetRef } from "../media/repository";
-import type { McpApproval } from "../mcp/policy";
 import { stripTurnContext } from "../prompt";
 import type { EventQuery } from "../requests/types";
 import { sha256Hex } from "../shared/hash";
@@ -135,17 +134,20 @@ export async function queryChatView(db: SqliteDatabase, revision: number, delta?
       SELECT id FROM (SELECT id FROM messages ${delta ? "WHERE time >= ?" : ""} ORDER BY time DESC, id DESC LIMIT 100)
       ${delta && pendingQq.length ? `UNION SELECT id FROM messages WHERE id IN (${pendingQq.map(() => "?").join(",")})` : ""}
     )
-    SELECT 'qq:' || m.id AS id, CASE WHEN m.is_self=1 THEN 'assistant' ELSE 'user' END AS role, 'qq' AS source, m.nickname AS name, m.text, m.time * 1000 AS at, i.status, '[]' AS assets_json,
+    SELECT 'qq:' || m.id AS id, CASE WHEN m.is_self=1 THEN 'assistant' ELSE 'user' END AS role, 'qq' AS source,
+      CASE WHEN m.scope LIKE 'group:%' THEN m.nickname || ' [群 ' || COALESCE(NULLIF(i.scope_name,''), substr(m.scope,7)) || ']'
+           ELSE m.nickname || CASE WHEN m.is_self=1 THEN '' ELSE ' [' || substr(m.scope,9) || ']' END END AS name,
+      m.text, m.time * 1000 AS at, i.status, '[]' AS assets_json,
       COALESCE(i.turn_id, (SELECT turn_id FROM outbox WHERE message_id=m.message_id ORDER BY id DESC LIMIT 1)) AS turnId
     FROM recent r JOIN messages m ON m.id=r.id
     LEFT JOIN inbound i ON i.message_id=(SELECT message_id FROM inbound WHERE platform_message_id=m.message_id AND user_id=m.user_id AND chat_kind || ':' || chat_id=m.scope ORDER BY rowid DESC LIMIT 1)`,
     ...(delta ? [afterSec, ...pendingQq] : []));
   const webInRows = await db.all<ChatRow>(`
-    SELECT message_id AS id, 'user' AS role, 'web' AS source, nickname AS name, text, received_at * 1000 AS at, status, '[]' AS assets_json, turn_id AS turnId FROM (
-      SELECT message_id, nickname, text, received_at, status, turn_id FROM (
-        SELECT message_id, nickname, text, received_at, status, turn_id FROM inbound WHERE reply_channel='web' AND kind='message' ${delta ? "AND received_at >= ?" : ""} ORDER BY received_at DESC, message_id DESC LIMIT 100
+    SELECT message_id AS id, 'user' AS role, CASE WHEN mail_meta IS NOT NULL THEN 'mail' ELSE 'web' END AS source, nickname AS name, text, received_at * 1000 AS at, status, '[]' AS assets_json, turn_id AS turnId FROM (
+      SELECT message_id, nickname, text, received_at, status, turn_id, mail_meta FROM (
+        SELECT message_id, nickname, text, received_at, status, turn_id, mail_meta FROM inbound WHERE reply_channel='web' AND kind='message' ${delta ? "AND received_at >= ?" : ""} ORDER BY received_at DESC, message_id DESC LIMIT 100
       )
-      ${delta && pendingWeb.length ? `UNION SELECT message_id, nickname, text, received_at, status, turn_id FROM inbound WHERE reply_channel='web' AND kind='message' AND message_id IN (${pendingWeb.map(() => "?").join(",")})` : ""}
+      ${delta && pendingWeb.length ? `UNION SELECT message_id, nickname, text, received_at, status, turn_id, mail_meta FROM inbound WHERE reply_channel='web' AND kind='message' AND message_id IN (${pendingWeb.map(() => "?").join(",")})` : ""}
     )`,
     ...(delta ? [afterSec, ...pendingWeb] : []));
   const webOutRows = await db.all<ChatRow>(`
@@ -159,7 +161,7 @@ export async function queryChatView(db: SqliteDatabase, revision: number, delta?
   for (const r of [...qqRows, ...webInRows, ...webOutRows]) if (!delta || r.at >= delta.after || pendingSet.has(r.id)) byId.set(r.id, r);
   for (const row of await transcriptChat(db, delta)) byId.set(row.id, row);
   const merged = [...byId.values()].sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-  return { messages: merged.slice(-100).map(({ assets_json, ...r }) => ({ ...r, text: r.source === "qq" || r.source === "web" ? safeChatText(r.text, r.text.length) : r.text, assets: JSON.parse(assets_json) as AssetRef[] })), queued, active, limit: 100, revision, delta: !!delta, syncedAt: Date.now() };
+  return { messages: merged.slice(-100).map(({ assets_json, ...r }) => ({ ...r, text: r.source === "qq" || r.source === "web" || r.source === "mail" ? safeChatText(r.text, r.text.length) : r.text, assets: JSON.parse(assets_json) as AssetRef[] })), queued, active, limit: 100, revision, delta: !!delta, syncedAt: Date.now() };
 }
 export async function queryEvents(db: SqliteDatabase, q: EventQuery) {
   const where: string[] = [], args: SqliteValue[] = [];
@@ -182,7 +184,7 @@ export async function queryMcpHealth(db: SqliteDatabase, windowMs = 86_400_000) 
     item.calls++; if (item.lastCallAt === null || row.at > item.lastCallAt) item.lastCallAt = row.at;
     const ms = typeof d.ms === "number" && Number.isFinite(d.ms) ? d.ms : undefined;
     if (ms !== undefined) { item.measuredCalls++; item.totalMs += ms; item.maxMs = item.maxMs === null ? ms : Math.max(item.maxMs, ms); }
-    const result = typeof d.result === "string" ? d.result : "unknown", ok = result === "ok" || result === "receipt" || result === "approval_pending";
+    const result = typeof d.result === "string" ? d.result : "unknown", ok = result === "ok" || result === "receipt";
     if (!ok) item.failed++;
     if (ok) { item.lastCallOk ??= true; item.streakOpen = false; }
     else if (MCP_SERVER_FAILURE_RESULTS.has(result)) { item.lastCallOk ??= false; if (item.streakOpen) item.consecutiveFailures++; item.lastError ??= typeof d.code === "string" ? `${result}:${d.code}` : result; }
@@ -191,9 +193,6 @@ export async function queryMcpHealth(db: SqliteDatabase, windowMs = 86_400_000) 
     calls: s.calls, failed: s.failed, avgMs: s.measuredCalls > 0 ? Math.round(s.totalMs / s.measuredCalls) : null, maxMs: s.maxMs, lastCallAt: s.lastCallAt,
     ...(s.lastCallOk !== undefined ? { lastCallOk: s.lastCallOk, consecutiveFailures: s.consecutiveFailures } : {}), ...(s.lastError ? { lastError: s.lastError } : {}), ...(s.catalogStatus ? { catalogStatus: s.catalogStatus } : {}), ...(s.catalogCode ? { catalogCode: s.catalogCode } : {}),
   }]));
-}
-export async function queryMcpApprovals(db: SqliteDatabase, scope: string): Promise<McpApproval[]> {
-  return (await db.all<McpApproval>("SELECT * FROM mcp_approvals WHERE scope=? ORDER BY created_at DESC LIMIT 100", scope)).map(r => r.expires_at <= Date.now() && ["pending", "approved"].includes(r.status) ? { ...r, status: "expired" } : r);
 }
 export async function modelHistory(db: SqliteDatabase, cursor?: string, format: "history" | "chat" = "history") {
   const c = readHistoryCursor(cursor), after = c?.after;

@@ -2,7 +2,7 @@ import { cleanName, type Target } from "./policy";
 import { beijingWeekday, formatBeijingTime } from "./memory/types";
 
 const TURN_CONTEXT_START = "<turn-context>\n", TURN_CONTEXT_END = "\n</turn-context>";
-const RESERVED_TURN_CONTEXT_TAGS = ["turn-context", "turn-identity", "time", "recent-memory", "commitments", "schedules", "turn-steps", "mind-self", "mind-owner", "mind-person", "mind-memory", "mind-commitments", "external-inbox"] as const;
+const RESERVED_TURN_CONTEXT_TAGS = ["turn-context", "turn-identity", "time", "schedules", "turn-steps", "mind-self", "mind-owner", "mind-person", "mind-memory", "mind-commitments", "external-inbox"] as const;
 export const BASE_IDENTITY_RULE = "你是 Joule，主人专属的个人助手（Personal Agent），在网页管理台、QQ 与自有邮箱间以统一身份连续工作。默认直接给出结论，保持简洁自然、贴合聊天场景；不确定或工具失败时如实说明原因与下一步，不编造事实或结果。";
 export const DIGITAL_HOME_RULE = "数字家园与工作台：\n" +
   "- 持久家园（r2://home/）：这是你跨回合、跨容器重置的长期文件系统，建议按目录保存在 r2://home/notes/、r2://home/projects/、r2://home/drafts/ 等路径。笔记、草稿、长期产物和正式交付物优先写入 r2://home/...，并在回复中写明对应 r2:// 路径。\n" +

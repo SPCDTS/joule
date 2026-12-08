@@ -1,15 +1,9 @@
 import { redactInPlace } from "../shared/redact";
 
-export const WORK_THREAD_RE = /^work:(?:events|(?:schedule|commitment):[0-9a-f-]{36})$/;
-export const EXT_MAIL_THREAD_RE = /^ext:mail:[a-f0-9]{16}$/;
 export const ANY_THREAD_RE = /^(?:owner|(?:group|private):[1-9][0-9]{0,19}|work:(?:events|(?:schedule|commitment):[0-9a-f-]{36})|ext:mail:[a-f0-9]{16})$/;
 
 export const isOwnerThread = (ns: string) => ns === "owner";
-export const isWorkThread = (ns: string) => WORK_THREAD_RE.test(ns);
-export const isExternalMailThread = (ns: string) => EXT_MAIL_THREAD_RE.test(ns);
-export const isExternalThread = (ns: string) =>
-  ns.startsWith("group:") || ns.startsWith("private:") || isExternalMailThread(ns);
-export const isPrivilegedThread = (ns: string) => isOwnerThread(ns) || isWorkThread(ns);
+export const isPrivilegedThread = (ns: string) => isOwnerThread(ns);
 
 export type ActionTier = 0 | 1 | 2;
 export type TieredAction =
@@ -21,6 +15,7 @@ export type TieredAction =
   | "external_reply"
   | "gmail_send"
   | "outlook_send"
+  | "mail_send"
   | "github_write"
   | "cua_write"
   | "cloudflare_mutate"
@@ -35,6 +30,7 @@ const TIER_MAP: Record<TieredAction, ActionTier> = {
   external_reply: 1,
   gmail_send: 2,
   outlook_send: 2,
+  mail_send: 2,
   github_write: 2,
   cua_write: 2,
   cloudflare_mutate: 2,
@@ -47,14 +43,15 @@ export function classifyActionTier(action: TieredAction): ActionTier {
 
 export function classifyToolAction(toolName: string): TieredAction | undefined {
   if (toolName === "gmail_send") return "gmail_send";
-  if (toolName === "outlook_send") return "outlook_send";
+  if (toolName === "outlook_send" || toolName === "outlook_reply") return "outlook_send";
+  if (toolName === "mail_send") return "mail_send";
   if (toolName.startsWith("mcp_github_") && /(create|update|delete|merge|comment|close|open|reopen|push|write|put|post|add|remove|assign|unassign|label|review|submit|approve|request|dismiss|edit|fork|archive|dispatch|rerun|cancel|trigger|publish|release)/i.test(toolName)) {
     return "github_write";
   }
   if (toolName.startsWith("mcp_cua_") && !/(list_spaces|list_tools|get_screen_state|find_nodes)/i.test(toolName)) {
     return "cua_write";
   }
-  if (/^(?:cf_|cloudflare_)/.test(toolName) || ["model_manage", "skill_publish", "cua_pair_device"].includes(toolName)) {
+  if (/^(?:cf_|cloudflare_)/.test(toolName) || ["model_manage", "mcp_manage", "skill_publish", "cua_pair_device"].includes(toolName)) {
     return toolName.startsWith("cf_") || toolName.startsWith("cloudflare_") ? "cloudflare_mutate" : "control_plane";
   }
   if (toolName === "mail_thread_reply") return "mail_reply";

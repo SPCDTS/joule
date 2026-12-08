@@ -33,7 +33,7 @@ export function script(task: Scenario, fault: string, onCall: () => void) {
         if (!user.includes("[子 agent")) return call("subagent", { action: "spawn", task: "读取 quote.txt 和 order.txt，分别给出报价运费、订单运费和差额。" });
         return send(fault === "wrong-amount" ? user.split("\n").at(-1)!.replace(/差额 \d+/, "差额 999") : user.split("\n").at(-1)!);
       case "continue": return !user.includes("网页") ? answer("") : send(users.join("\n").match(/(?:项目代号|交接地点)是([^。]+)/)?.[1] ?? "未找到");
-      case "memory": return !result ? call("mem_search", { query: "档案" }) : send(result.match(/档案代号为([^。]+)/)?.[1] ?? "未找到");
+      case "memory": return !result ? call("mind_recall", { query: "档案" }) : send(result.match(/档案代号为([^。]+)/)?.[1] ?? "未找到");
       case "recovery":
         if (!result) return read(["primary.txt"]);
         if (/J-\d+/.test(result)) return send(result.match(/J-\d+/)![0]);

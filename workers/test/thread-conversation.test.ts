@@ -87,13 +87,12 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
     expect(await runInDurableObject(threadView("owner"), async i => (await i.events({ limit: 10 })).events)).toBeInstanceOf(Array);
     const history = await threadView("owner").sessionHistory("owner");
     expect(history.entries.length).toBeGreaterThan(0);
-    expect((await threadView("owner").memoryList("owner", {})).items).toBeInstanceOf(Array);
-    expect(await threadView("owner").mcpApprovals("owner")).toEqual([]);
+    expect((await (await admin("GET", "/admin/mind/memories")).json<{ items: unknown[] }>()).items).toBeInstanceOf(Array);
     expect(await threadView("owner").mcpToolCounts()).toEqual({});
     expect(await threadView("owner").mcpHealth()).toEqual({});
     expect(await threadView("owner").subagentList()).toEqual([]);
     expect(await threadView("owner").subagentHistory("11111111-1111-4111-8111-111111111111")).toBeUndefined();
-    expect((await admin("GET", "/admin/mcp/approvals?scope=owner")).status).toBe(200);
+    expect((await admin("GET", "/admin/mcp/approvals?scope=owner")).status).toBe(404);
     expect(openSpy).not.toHaveBeenCalled();
 
     // ThreadDO.stop() marks active/queued inbound revoked=1 WITHOUT wiping history or bumping generation
@@ -165,11 +164,8 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
       name: "日报提醒", prompt: "汇总今日进展", conversation: "owner",
       rule: { kind: "rrule", rrule: "FREQ=DAILY;BYHOUR=20;BYMINUTE=0;BYSECOND=0", dtstart: Date.now() },
     }, "qq:10000001");
-    await thread("owner").writeProfile("owner", "主人长期档案", "none");
-    await thread("owner").saveMemory("owner", null, { kind: "fact", text: "常驻北京" });
-    await runInDurableObject(thread("owner"), (_i, s) => {
-      s.storage.sql.exec("UPDATE profile SET updated_at = updated_at - 60 WHERE ns='owner'");
-    });
+    await env.MIND.getByName("main").updateOwnerProfile({ summary: "主人长期档案" });
+    await env.MIND.getByName("main").remember({ domain: "owner", visibility: "owner_private", kind: "fact", text: "常驻北京", trust: "owner_direct", sourceThread: "owner", author: "dashboard" });
     await env.REGISTRY.getByName("main").skillPublish({ name: "demo-skill", description: "示例技能", body: "---\nname: demo-skill\ndescription: 示例技能\n---\n步骤" }, "absent");
 
     const { seen } = twoModels([
@@ -187,9 +183,9 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
     expect(sectionOrder).not.toContain("schedule");
     expect(sectionOrder.indexOf("codemode")).toBeGreaterThan(-1);
     expect(sectionOrder.indexOf("skills")).toBeGreaterThan(sectionOrder.indexOf("codemode"));
-    expect(sectionOrder.indexOf("memory")).toBeGreaterThan(sectionOrder.indexOf("codemode"));
     expect(extractTurnContextSection(seen.parent[0]!.user, "schedules")).toContain("日报提醒");
-    expect(extractTurnContextSection(seen.parent[0]!.user, "recent-memory")).toContain("常驻北京");
+    expect(extractTurnContextSection(seen.parent[0]!.user, "mind-owner")).toContain("主人长期档案");
+    expect(extractTurnContextSection(seen.parent[0]!.user, "mind-memory")).toContain("常驻北京");
 
     const secondRun = t.submit(input(2, "新一轮话题", 10000001));
     reply(socket, (await action(frames, 1, "send_private_msg")).echo);
@@ -240,7 +236,7 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
     const frame = await action(frames, 0, "send_group_msg");
     expect(frame.params.group_id).toBe("200000001");
     reply(socket, frame.echo);
-    await expect.poll(async () => (await threadView(TEST_GROUP).stats()).inbound.done, { timeout: 8_000 }).toBe(1);
+    await expect.poll(async () => (await threadView("owner").stats()).inbound.done, { timeout: 8_000 }).toBe(1);
   });
 
   it("ThreadDO.pump() fails queued non-busy revoked rows and settles waiters while keeping when_busy active rows queued", async () => {

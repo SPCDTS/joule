@@ -7,17 +7,17 @@
 `workers/src/index.ts` 提供公开 Landing 页（`/`、`/landing.<hash>.js`、`/joule.<hash>.png`）、`/healthz`、`/onebot` NapCat 反向 WebSocket、`/cua/join/*` 桌面设备配对、管理台与管理 API、私有媒体下载、MCP OAuth 与定时任务入口。公开 `/healthz` 仅证明 Worker 存活，不访问 DO；运行详情位于鉴权的 `/admin/health`，管理数据和写操作必须携带 Bearer `ADMIN_TOKEN` 或经 `POST /admin/session` 签发的 `HttpOnly` 会话票据（配合 `X-Joule-Admin: 1` 同源头校验）。Codex 配对入口先校验票据格式，再按实际流字节读取最多 64 KiB JSON，令牌字段最多 16,384 字符，最终由 Registry 校验并消费票据。
 
 1. 独立 NapCat（可选）经 `/onebot` 连接 `BridgeDO`；Bridge 校验身份、触发条件和作用域，记录消息并路由到 `ThreadDO`。
-2. `ThreadDO` 覆盖四类线程：`owner`（主人主会话）、`work:<名称>`（自主后台工作流）、`ext:mail:<16hex>`（Joule 自有邮箱外部来信会话）与隔离的普通 QQ 会话（`group:<群号>` / `private:<QQ号>`）。执行前根据线程域从 `MindDO` 投影上下文（信息墙）。
-3. QQ 回复经 Bridge 的发送账本与限速规则投递；管理台网页续聊共享相应会话上下文，网页回复默认留在网页（网页主人在交互回合显式指定 `target` 时可投递到 QQ）；外部邮箱线程可通过 `mail_thread_reply` 回信，触发 Tier 2 审批的动作由 `ActionProposal` 挂起待主人批准。
+2. 所有消息渠道、Joule 邮箱外部来信、事件分诊与定时/承诺自主工作全部路由至单一 `ThreadDO("owner")` 执行（不同渠道共用静态工具表以保障提示词前缀缓存，在工具钩子与每轮上下文中按来源域隔离能力与视角；回复按原入站目标投递回对应 QQ 私聊、QQ 群聊、网页或邮箱线程）。
+3. QQ 回复经 Bridge 的发送账本与限速规则投递；管理台网页回复默认留在网页（网页主人在交互回合显式指定 `target` 时可投递到 QQ）；外部邮箱来信回合可通过 `mail_thread_reply` 原路回信，自主回合触发 Tier 2 动作由 `ActionProposal` 挂起待主人批准。
 4. 子任务在 `SubagentDO` 中运行，定时任务由 `ScheduleDO` 调度，外部事件由 `EventsDO` 处理，全局大脑与到期承诺闹钟由 `MindDO` 管理。
 
 ## 2. 统一身份、分级自治与信息墙
 
-系统定位为单主人个人智能体（`workers/src/identity.ts`）：管理台网页账号 `admin:web` 与可选的 `QQ_OWNER` 统一识别为主人（`isOwnerActor`），不再保留多租户外部授权表或跨主线程 `agent_send`。`workers/src/auth/policy.ts` 判定本轮执行身份、`domain`（`direct_human` / `mission_continuation` / `background_work` / `external_untrusted` / `scheduled_event`）与任务租约：
+系统定位为单主人单会话个人智能体（`workers/src/identity.ts`）：管理台网页账号 `admin:web` 与可选的 `QQ_OWNER` 统一识别为主人（`isOwnerActor`），全部渠道接入 `ThreadDO("owner")` 并通过 `workers/src/auth/policy.ts` 在每轮工具钩子判定 `PolicyPrincipal.domain`：
 
-- **主人工作线程（`owner` 与 `work:*`）**：拥有完整个人工具、数字家园 `r2://home/`、`MindDO` 读写与管理控制面；后台工作流按 `workers/src/agency/policy.ts` 的 Tier 0（只读与内记）、Tier 1（安全内部进展与可信草稿）直接执行，Tier 2（外发邮件或跨目标写操作）写入 `action_proposals` 挂起生成审批提案。
-- **外部来信线程（`ext:mail:<hash>`）**：围绕外部发件人与规范化主题维持连续上下文，仅挂载只读查证、外部观察上报（`note_observation` / `relay_to_owner`）与受限回信工具；回信携带 `X-Joule-Loop: 1` 与每小时每发件人限频（5 次），并向主人汇报摘要。
-- **普通 QQ 群聊与外部私聊（`group:*` / `private:*`）**：保留纯对话能力，零高危工具（禁止沙箱命令、设备、MCP、外发或控制面）；`workers/src/mind/projection.ts` 的 Context Projection 强制剥离 `owner_private` 记忆与内部信息，严防信息泄漏与 Confused Deputy。
+- **主人交互与续航回合（`direct_human` / `mission_continuation`）**：覆盖管理台网页与 `QQ_OWNER` 私聊以及由其派生的子任务汇报，拥有完整个人工具、数字家园 `r2://home/`、`MindDO` 读写与管理控制面。
+- **自主工作回合（`schedule_run`）**：覆盖 `ScheduleDO` 定时任务、`MindDO` 到期承诺与提案审批唤醒，在 `owner` 会话内可直接调用沙箱、`MindDO` 读写及只读工具（Tier 0/1）；调用 `workers/src/agency/policy.ts` 定义的 Tier 2 外发/控制面动作或 MCP 写操作时，由 `beforeTool` 自动拦截并生成 `action_proposals` 审批单。
+- **外部受限回合（`external_untrusted`）**：覆盖普通 QQ 群聊（含主人在群聊内的发言）、非主人私聊、Joule 邮箱外部来信与只读事件分诊；模型静态工具表保持不变，但 `beforeTool` 硬拒绝所有高危工具、私有媒体与跨渠道发送，仅开放原路回复、本会话历史查询、`note_observation`、`relay_to_owner` 与外部来信 `mail_thread_reply`（带 `X-Joule-Loop: 1` 与每小时每发件人 5 次限频），且 `MindDO` 上下文投影强剥离 `owner_private` 记忆与主人敏感画像。
 
 子任务保存派出时的身份快照，执行敏感能力时仍检查当前主人权限与代次（`session_generation`）。
 
@@ -25,10 +25,10 @@
 
 | 组件 | 责任 |
 | --- | --- |
-| `MindDO` | 统一大脑单例（`v13` 迁移）：维护 `self_identity`、`owner_profile`、`people`、分级记忆、`commitments`（通过 `alarm()` 唤醒 `work:commitment:<id>`）、`external_inbox` 与 Tier 2 `action_proposals` |
+| `MindDO` | 统一大脑单例（`v13` 迁移）：维护 `self_identity`、`owner_profile`、`people`、分级记忆、`commitments`（通过 `alarm()` 唤醒 `owner` 自主回合）、`external_inbox` 与 Tier 2 `action_proposals` |
 | `BridgeDO` | NapCat 连接、聊天目录、发送规则与投递账本（不运行模型；回执未知保持 `unknown` 不盲目重发） |
 | `RegistryDO` | 运行设置、运维设置、统一告警状态机（含恢复通知与确认/关闭）、模型账号、技能、人设与动态 MCP 服务配置（写操作使用 revision CAS） |
-| `ThreadDO` | 会话执行引擎（`owner`、`work:*`、`ext:mail:*`、普通 `group:*` / `private:*`），管理输入准入、会话代次、聊天记录、线程记忆、规则与工具状态（`thread.ts`、`thread/runtime.ts`、`thread/views.ts`；管理 HTTP 路由在 `admin/routes.ts` 与 `admin/cua-mail-routes.ts`） |
+| `ThreadDO` | 单一 `owner` 会话执行引擎，承接 Web、QQ 全部私聊/群聊、外部邮箱来信与自主定时/承诺回合，管理输入准入、per-chat/per-sender `steer`、`beforeTool` 权限门禁与工具状态（`thread.ts`、`thread/runtime.ts`、`thread/views.ts`；管理 HTTP 路由在 `admin/routes.ts` 与 `admin/cua-mail-routes.ts`） |
 | `RequestsDO` | 集中记录模型请求明细、用量统计、工具执行追踪、回合执行轨迹、分级诊断日志与 `/admin/live` 实时推送中心 |
 | `ScheduleDO` / `EventsDO` | `ScheduleDO` 靠自身 DO alarm 调度定时任务；`EventsDO` 管理外部事件来源（GitHub App / Gmail / Outlook / Joule 邮箱）与投递状态；每 5 分钟 Cron 驱动事件/发送/告警/Cua 轮询及每小时临时文件清理，每日 UTC 19:30 由 Worker `scheduled()` 直接触发各线程维护 |
 | `SubagentDO` | 子任务独立执行、心跳与结束 14 天后清理 |

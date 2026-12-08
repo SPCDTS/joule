@@ -142,10 +142,10 @@ describe("skill state runtime, publishing and scoped grants", () => {
     await env.THREAD.getByName("owner").submit(input(2, "主人运行技能", 10000001));
     expect(runSeen.outputs[0]).toContain("result");
 
-    await env.THREAD.getByName(scope).submit(input(3, "私聊无技能工具", 10000003));
+    await env.THREAD.getByName("owner").submit(input(3, "私聊无技能工具", 10000003));
     expect(runSeen.outputs[1]).not.toContain("result");
 
-    await env.THREAD.getByName(group).submit(input(4, "群禁止读状态", 10000004, 200000001, true));
+    await env.THREAD.getByName("owner").submit(input(4, "群禁止读状态", 10000004, 200000001, true));
     expect(runSeen.outputs[2]).not.toContain("result");
 
     const cleared = await worker.fetch(new Request("https://test/admin/skill-runtime/shop/state/clear", {

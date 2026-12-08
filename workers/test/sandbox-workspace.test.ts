@@ -195,9 +195,8 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     expect(new TextDecoder().decode((await sbx.readBlob("local.txt")).bytes)).toBe("子资源对象");
     expect(writeSpy).toHaveBeenCalledTimes(1); // Only the explicit copy to /scratch/local.txt touched Linux runtime
 
-    const priv = env.THREAD.getByName(scope);
     const exported = vi.spyOn(SandboxDO.prototype, "exportAsset");
-    await priv.submit(input(3, "非主人尝试使用工作区与导出", 10000003));
+    await owner.submit(input(3, "非主人尝试使用工作区与导出", 10000003));
     expect(seen.outputs.slice(-2).join("\n")).toMatch(/denied|not a function|undefined/);
     expect(exported).not.toHaveBeenCalled();
 

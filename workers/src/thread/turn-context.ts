@@ -2,17 +2,15 @@ import type { Context } from "@earendil-works/chord/context";
 import type { Message, UserMessage } from "@earendil-works/pi-ai";
 import { LiveDoc, type Conversation, type Harness } from "@earendil-works/pi-durable";
 import type { DurableObjectSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
-import { isExternalMailThread, isWorkThread } from "../agency/policy";
 import { canUseSteps, type PolicyPrincipal } from "../auth/policy";
 import type { Env } from "../env";
 import { isOwnerActor } from "../identity";
-import { MemoryStore, renderCommitmentsSection, renderMemoryDeltasSection } from "../memory/store";
 import { formatBeijingTime } from "../memory/types";
 import { ownerIds } from "../policy";
 import { attachTurnContext, escapeTurnContextTags, EVENT_TURN_IDENTITY, formatTurnTime, renderTurnContext, subagentTurnIdentity, turnIdentity } from "../prompt";
 import { replyGuardEnabled, type Settings } from "../settings";
 import { formatTurnStepsContext, loadActiveThreadSteps } from "../tools/steps";
-import { isWeb, targetOf, type InboundRow } from "./model";
+import { isInboundMail, isWeb, parseMailMeta, targetOf, type InboundRow } from "./model";
 
 export interface TurnContextDeps {
   env: Env; ctx: DurableObjectState; database: DurableObjectSqliteDatabase; namespace(): Promise<string>; sessionGeneration(): Promise<number>;
@@ -20,40 +18,42 @@ export interface TurnContextDeps {
 }
 export async function turnContextSections(deps: TurnContextDeps, row: InboundRow): Promise<{ key: string; value?: string }[]> {
   const ns = await deps.namespace(), owners = ownerIds(deps.env), principal = await deps.resolvePolicyPrincipal(row, { readOnly: true });
+  const mail = parseMailMeta(row);
   let identity: string;
-  if (isWorkThread(ns)) identity = `本回合是 Joule 后台自主工作流（会话：${ns}）。可执行 Tier 0（Mind 记忆/承诺/Owner 沙箱）与 Tier 1 动作；若需执行 Tier 2 高影响动作，请直接调用对应工具，运行时会自动拦截并生成待主人审批提案，切勿自行绕过审批。`;
-  else if (isExternalMailThread(ns)) identity = `本回合来自 Joule 自有邮箱会话（会话：${ns}，发件方：${row.user_id}）。请严格遵守信息墙（绝不泄露主人私密资料或收件箱），可通过 note_observation、relay_to_owner 或 mail_thread_reply 处理。`;
-  else if (row.kind === "agent") identity = `本回合是子 agent(${row.agent_from}) 的阶段通信（非最终汇报），${isWeb(row) ? "入口：管理台网页；" : ""}继承原任务租约：若包含用户关心的新阶段产出或卡点变化，可先调 send_message（不带 final）简短同步一句进度给用户，再继续协调/沙箱操作/记任务记忆（禁改画像/常驻规则或控制面），勿提前宣告结束或暂停。`;
-  else if (row.kind === "event") identity = EVENT_TURN_IDENTITY;
-  else if (row.kind === "subagent") identity = subagentTurnIdentity({ userId: row.user_id, nickname: row.nickname, target: targetOf(row), scopeName: row.scope_name }, isOwnerActor(deps.env, row.user_id, row.reply_channel), isWeb(row));
-  else {
+  if (mail) {
+    identity = `本回合来自 Joule 自有邮箱来信（收件箱：${mail.mailbox}，发件方：${mail.sender}，主题：${mail.subject || "无主题"}）。请保持得体并避免泄露主人私密资料，可通过 note_observation、relay_to_owner 或 mail_thread_reply 处理。`;
+  } else if (row.kind === "schedule") {
+    identity = "本回合是 Joule 后台自主任务（定时 / 到期承诺 / 提案续推）。可执行 Tier 0/1 动作（MindDO 记忆与承诺、沙箱、只读工具、send_message）；调用 Tier 2 高影响工具时运行时会自动拦截并生成待主人审批提案。需要通知主人时调用 send_message，无需打扰则直接结束。";
+  } else if (row.kind === "agent") {
+    identity = `本回合是子 agent(${row.agent_from}) 的阶段通信（非最终汇报），${isWeb(row) ? "入口：管理台网页；" : ""}继承原任务租约：若包含用户关心的新阶段产出或卡点变化，可先调 send_message（不带 final）简短同步一句进度给用户，再继续协调/沙箱操作/记任务记忆（禁改画像/常驻规则或控制面），勿提前宣告结束或暂停。`;
+  } else if (row.kind === "event") {
+    identity = EVENT_TURN_IDENTITY;
+  } else if (row.kind === "subagent") {
+    identity = subagentTurnIdentity({ userId: row.user_id, nickname: row.nickname, target: targetOf(row), scopeName: row.scope_name }, isOwnerActor(deps.env, row.user_id, row.reply_channel), isWeb(row));
+  } else {
     const remind = row.kind === "message" && replyGuardEnabled(await deps.loadSettings(), deps.env);
     identity = isWeb(row)
-      ? ns === "owner"
-        ? "当前与你对话的是主人（入口：Web）；你拥有完整主人能力，当前会话：" + ns + "；默认答复展示在 Web，仅当主人明确要求发往 QQ 时通过 target 发送。" + (remind ? "直接输出文字对方不可见，需要回复时请调用 send_message。" : "")
-        : "当前通过管理台网页调试外部会话（" + ns + "）；你处于受限调试模式，不开放主人高危工具，回复仅展示在 Web。" + (remind ? "直接输出文字对方不可见，需要回复时请调用 send_message。" : "")
-      : turnIdentity({ userId: row.user_id, nickname: row.nickname, target: targetOf(row), scopeName: row.scope_name }, owners.includes(row.user_id), remind);
+      ? "当前与你对话的是主人（入口：Web）；你拥有完整主人能力，当前会话：" + ns + "；默认答复展示在 Web，仅当主人明确要求发往 QQ 时通过 target 发送。" + (remind ? "直接输出文字对方不可见，需要回复时请调用 send_message。" : "")
+      : turnIdentity({ userId: row.user_id, nickname: row.nickname, target: targetOf(row), scopeName: row.scope_name }, owners.includes(row.user_id), remind)
+        + (principal?.domain === "external_untrusted" ? " 本回合处于外部通道受限模式：特权工具已锁定，仅可回复当前会话（send_message）、查阅当前会话历史（qq_context）或记观察/转达主人；回答时勿泄露主人私密信息或凭据。" : "");
   }
-  const store = new MemoryStore(deps.database, ns, undefined, owners), generation = await deps.sessionGeneration();
-  const [recentMemory, commitments, activeSteps, schedules, mindProjection] = await Promise.all([
-    renderMemoryDeltasSection(store),
-    renderCommitmentsSection(store),
+  const generation = await deps.sessionGeneration();
+  const isUntrustedExternal = principal?.domain === "external_untrusted" && row.kind !== "event";
+  const [activeSteps, schedules, mindProjection] = await Promise.all([
     principal && canUseSteps(principal) && row.session_generation === generation ? loadActiveThreadSteps(deps.ctx.storage, generation) : Promise.resolve(undefined),
-    ns === "owner" ? deps.env.SCHEDULE.getByName("main").list("owner").then(items => {
+    ns === "owner" && !isUntrustedExternal ? deps.env.SCHEDULE.getByName("main").list("owner").then(items => {
       const active = items.filter(s => s.status === "active" && s.next_fire_at !== null);
       return active.length ? "本会话的活跃定时任务（用 schedule 工具管理）：\n" + active.map(s => `- ${s.name}：下次 ${formatBeijingTime(s.next_fire_at!)}（北京时间）`).join("\n") : undefined;
     }).catch(() => undefined) : Promise.resolve(undefined),
     deps.env.MIND ? deps.env.MIND.getByName("main").projectContext(
-      ns === "owner"
-        ? { kind: "owner", thread: ns, queryText: row.text }
-        : isWorkThread(ns)
-          ? { kind: "work", thread: ns, queryText: row.text }
-          : { kind: "external", thread: ns, channel: isExternalMailThread(ns) ? "email" : "qq", senderId: row.user_id, queryText: row.text },
+      isUntrustedExternal
+        ? { kind: "external", thread: "owner", channel: mail ? "email" : "qq", senderId: row.user_id, queryText: row.text }
+        : { kind: "owner", thread: "owner", queryText: row.text },
     ).catch(() => undefined) : Promise.resolve(undefined),
   ]);
   if (deps.env.MIND) {
-    const channel = isExternalMailThread(ns) ? "email" : isWorkThread(ns) ? "system" : isWeb(row) ? "web" : "qq";
-    deps.ctx.waitUntil(deps.env.MIND.getByName("main").touchConversation(ns, channel, row.scope_name || ns, mindProjection?.resolvedPersonId).catch(() => {}));
+    const channel = mail ? "email" : row.kind === "schedule" ? "system" : isWeb(row) ? "web" : "qq";
+    deps.ctx.waitUntil(deps.env.MIND.getByName("main").touchConversation("owner", channel, row.scope_name || "owner", mindProjection?.resolvedPersonId).catch(() => {}));
   }
   return [
     { key: "turn-identity", value: identity },
@@ -64,8 +64,6 @@ export async function turnContextSections(deps: TurnContextDeps, row: InboundRow
     { key: "mind-memory", value: mindProjection?.memoryText },
     { key: "mind-commitments", value: mindProjection?.commitmentsText },
     { key: "external-inbox", value: mindProjection?.inboxText },
-    { key: "recent-memory", value: recentMemory },
-    { key: "commitments", value: commitments },
     { key: "schedules", value: schedules },
     { key: "turn-steps", value: activeSteps ? formatTurnStepsContext(activeSteps) : undefined },
   ];

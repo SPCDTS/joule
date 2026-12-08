@@ -4,9 +4,9 @@
 
 随着 Joule 迁移为单主人个人智能体，跨主线程的 `agent_send` 工具与 `AGENT_COMMUNICATION_EDGES` 配置已被移除：
 
-- **父子任务通信（`SubagentDO`）**：主线程（`owner` 或 `work:*`）派出的自有子任务继续通过既有 `subagent` 接口推进（`spawn`、`message` / `steer`、`cancel`、`list`、`set_model`），并保留完整产物冻结与防凭据泄漏机制。
-- **外部信息转交（`MindDO`）**：隔离的外部线程（`ext:mail:<hash>`、普通 QQ `group:<id>` / `private:<id>`）不可直接访问其他线程文件或唤醒高危工具，仅通过 `note_observation`（写入 `external_unverified` 记忆）与 `relay_to_owner`（投递到 `external_inbox` 并提醒主人）向上汇报。
-- **自主工作流（`work:*`）**：到期承诺或背景任务由 `MindDO.alarm()` 唤醒对应的 `work:*` 线程处理，按 Tier 0/1/2 分级自治策略执行，Tier 2 高风险外发动作生成 `ActionProposal` 交主人审批。
+- **父子任务通信（`SubagentDO`）**：`owner` 主会话派出的自有子任务继续通过既有 `subagent` 接口推进（`spawn`、`message` / `steer`、`cancel`、`list`、`set_model`），并保留完整产物冻结与防凭据泄漏机制。
+- **外部信息转交（`MindDO`）**：运行在 `owner` 中的外部受限回合（Joule 邮箱来信、普通 QQ 群聊与非主人私聊）不可唤醒高危工具或读取他人私密记忆，仅通过 `note_observation`（写入 `external_unverified` 记忆）与 `relay_to_owner`（投递到 `external_inbox` 并提醒主人）记录外部动态。
+- **自主工作回合（`schedule_run`）**：到期承诺、定时任务与提案审批恢复直接在 `owner` 会话的 `schedule_run` 域执行，按 Tier 0/1/2 分级自治策略拦截高风险操作并生成 `ActionProposal` 交主人审批。
 
 ## 2. 子任务附件与凭据安全
 

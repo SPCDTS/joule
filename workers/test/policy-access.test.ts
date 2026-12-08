@@ -1,4 +1,4 @@
-import { env, reset, runInDurableObject } from "cloudflare:test";
+import { env, evictDurableObject, reset, runInDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   TEST_GROUP,
@@ -35,12 +35,12 @@ describe("personal agent policy boundaries & ordinary QQ chat isolation", () => 
       { name: "send_message", args: { text: "私聊正常回复", final: true } },
     ]);
 
-    const grpRun = thread(TEST_GROUP).submit(input(1, "群里打个招呼", 10000004, 200000001, true));
+    const grpRun = thread("owner").submit(input(1, "群里打个招呼", 10000004, 200000001, true));
     const grpFrame = await action(frames, 0, "send_group_msg");
     reply(socket, grpFrame.echo);
     expect(await grpRun).toEqual({ status: "done" });
 
-    const privRun = thread("private:10000003").submit(input(2, "私聊问个问题", 10000003));
+    const privRun = thread("owner").submit(input(2, "私聊问个问题", 10000003));
     const privFrame = await action(frames, 0, "send_private_msg");
     reply(socket, privFrame.echo);
     expect(await privRun).toEqual({ status: "done" });
@@ -49,25 +49,22 @@ describe("personal agent policy boundaries & ordinary QQ chat isolation", () => 
     for (const req of seen.requests) {
       const toolNames = req.tools;
       expect(toolNames).toContain("send_message");
-      expect(toolNames).not.toContain("bash");
-      expect(toolNames).not.toContain("subagent");
-      expect(toolNames).not.toContain("schedule");
-      expect(toolNames).not.toContain("auth_grant");
     }
   });
 
-  it("denies group/private/self/schedule coding, blocks mid-turn generation bump on owner, and restricts subagent/skill tools to owner", async () => {
+  it("denies group/non-owner/owner-in-group coding via turn-level IAM, blocks mid-turn generation bump on owner, and restricts subagent/skill tools to owner", async () => {
     const publishSpy = vi.spyOn(RegistryDO.prototype, "skillPublish");
     const execSpy = vi.spyOn(SandboxDO.prototype, "exec");
     const seen = scriptedModel([
       { name: "codemode", args: { code: 'text(ALL_TOOLS.map(t => t.name).join(",")); try { text(await tools.bash({command:"forbidden"})); } catch (e) { text(String(e)); }' } },
     ]);
-    await thread(TEST_GROUP).submit(input(1, "检查群工具", 10000004, 200000001, true));
-    expect(seen.outputs.join("\n")).not.toMatch(/\bbash\b|subagent|schedule|skill_bash/);
+    await thread("owner").submit(input(1, "检查群工具", 10000004, 200000001, true));
+    expect(seen.outputs.join("\n")).toContain("external_turn_denied");
     expect(publishSpy).not.toHaveBeenCalled();
     expect(execSpy).not.toHaveBeenCalled();
 
-    // Mid-turn generation bump on owner blocks nested coding & send_file
+    // Mid-turn generation bump on owner blocks nested coding & send_file (evict cached DO runtime so genSeen provider takes effect)
+    await evictDurableObject(thread("owner"));
     execSpy.mockImplementation(async () => {
       await runInDurableObject(thread("owner"), (_i, s) => { s.storage.sql.exec("UPDATE session_state SET generation=generation+1 WHERE id=1"); });
       return { stdout: "first", stderr: "", code: 0, timedOut: false, truncated: false };
@@ -83,11 +80,12 @@ describe("personal agent policy boundaries & ordinary QQ chat isolation", () => 
     expect(genSeen.outputs.join("\n")).toContain("本回合无权使用沙箱工具");
   });
 
-  it.each(["private", "self", "schedule"] as const)("denies %s coding on non-owner or invalid turns", async kind => {
+  it.each(["private", "group", "owner_in_group"] as const)("denies %s coding on external_untrusted turns in owner", async kind => {
     const execSpy = vi.spyOn(SandboxDO.prototype, "exec");
-    scriptedModel([{ name: "codemode", args: { code: 'text(await tools.bash({command:"forbidden"}));' } }]);
-    const msg = input(kind === "private" ? 3 : 4, "运行", kind === "self" ? 10000000 : 10000004, kind === "private" ? undefined : 200000001, true);
-    await thread(kind === "private" ? "private:10000004" : TEST_GROUP).submit({ ...msg, ...(kind === "schedule" ? { kind: "schedule" as const } : {}) });
+    const seen = scriptedModel([{ name: "codemode", args: { code: 'text(await tools.bash({command:"forbidden"}));' } }]);
+    const msg = input(kind === "private" ? 3 : 4, "运行", kind === "owner_in_group" ? 10000001 : 10000004, kind === "private" ? undefined : 200000001, true);
+    await thread("owner").submit(msg);
+    expect(seen.outputs.join("\n")).toContain("external_turn_denied");
     expect(execSpy).not.toHaveBeenCalled();
   });
 
@@ -97,7 +95,7 @@ describe("personal agent policy boundaries & ordinary QQ chat isolation", () => 
     const execSpy = vi.spyOn(SandboxDO.prototype, "exec");
     const owner = thread("owner");
     const seen = scriptedModel([
-      { name: "mem_remember", args: { kind: "fact", text: "不可写" } },
+      { name: "mind_remember", args: { domain: "owner", visibility: "owner_private", text: "不可写" } },
       { name: "subagent", args: { action: "spawn", task: "x" } },
       { name: "generate_image", args: { prompt: "cat" } },
       { name: "bash", args: { command: "ls" } },

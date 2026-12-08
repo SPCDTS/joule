@@ -3,20 +3,17 @@ import { Check } from "typebox/value";
 import type { DurableObjectSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import type { AdminCursor } from "./shared/pagination";
 import { digest } from "./mcp/config";
-import { isWorkThread } from "./agency/policy";
 import { canDeliverCrossScope, type PolicyPrincipal } from "./auth/policy";
 import { markMessageRecalled, recordMessage } from "./context";
 import type { Env } from "./env";
-import { ownerQqTarget } from "./identity";
 import type { AssetRef } from "./media/repository";
 import { ownerIds, scopeOf, type InboundInput, type Target } from "./policy";
 import { notifyAdmin } from "./requests/live-hub";
 import { logDiag } from "./shared/diagnostics";
-import { redactInPlace } from "./shared/redact";
-import { isWeb, isWebAdmin, targetOf, type InboundRow } from "./thread/model";
+import { isInboundMail, isWeb, isWebAdmin, targetOf, type InboundRow } from "./thread/model";
 
 const strict = { additionalProperties: false };
-const DeliverySourceSchema = Type.Object({ thread: Type.String({ pattern: "^(owner|(group|private):[1-9][0-9]{0,19}|work:(?:events|(?:schedule|commitment):[0-9a-f-]{36})|ext:mail:[a-f0-9]{16})$" }), inputId: Type.String({ minLength: 1, maxLength: 200 }), generation: Type.Integer({ minimum: 0 }), scope: Type.String({ pattern: "^(owner|web:owner|(group|private):[1-9][0-9]{0,19}|work:[^\\s]+|ext:mail:[a-f0-9]{16})$" }) }, strict);
+const DeliverySourceSchema = Type.Object({ thread: Type.Literal("owner"), inputId: Type.String({ minLength: 1, maxLength: 200 }), generation: Type.Integer({ minimum: 0 }), scope: Type.String({ pattern: "^(owner|web:owner|(group|private):[1-9][0-9]{0,19})$" }) }, strict);
 export type DeliverySource = Static<typeof DeliverySourceSchema>;
 const DeliveryAssetSchema = Type.Object({ id: Type.String({ minLength: 1, maxLength: 200 }), scope: Type.String({ minLength: 1, maxLength: 100 }), sha256: Type.String({ pattern: "^[a-f0-9]{64}$" }), bytes: Type.Integer({ minimum: 0 }), mime: Type.String({ minLength: 1, maxLength: 200 }), name: Type.String({ minLength: 1, maxLength: 200 }), kind: Type.Union([Type.Literal("image"), Type.Literal("file"), Type.Literal("audio"), Type.Literal("video")]) }, strict);
 const SystemIntentSchema = Type.Object({ id: Type.String({ minLength: 1, maxLength: 500 }), operationAt: Type.Integer({ minimum: 0 }), runId: Type.String({ minLength: 1, maxLength: 500 }), target: Type.Union([Type.Object({ kind: Type.Literal("private"), userId: Type.String({ pattern: "^[1-9][0-9]{0,19}$" }) }, strict), Type.Object({ kind: Type.Literal("group"), groupId: Type.String({ pattern: "^[1-9][0-9]{0,19}$" }) }, strict)]), text: Type.String({ maxLength: 4000 }), atUserId: Type.Optional(Type.String({ pattern: "^[1-9][0-9]{0,19}$" })), attachments: Type.Optional(Type.Array(DeliveryAssetSchema, { maxItems: 10 })), purpose: Type.Optional(Type.Literal("owner_alert")), source: Type.Optional(DeliverySourceSchema) }, strict);
@@ -115,51 +112,22 @@ export class DeliveryStore {
 export interface ThreadDeliveryDeps { env: Env; ctx: DurableObjectState; database: DurableObjectSqliteDatabase; initialize(): Promise<void>; namespace(): Promise<string>; sessionGeneration(): Promise<number>; resolvePolicyPrincipal(input: InboundRow | undefined, opts?: { readOnly?: boolean }): Promise<PolicyPrincipal | undefined>; }
 export class ThreadDeliveryHost {
   constructor(private readonly deps: ThreadDeliveryDeps) {}
-  targetThread(target: Target) { return target.kind === "private" && (target.userId === "owner" || ownerIds(this.deps.env).includes(target.userId)) ? "owner" : scopeOf(target); }
+  targetThread(_target: Target) { return "owner"; }
   async deliver(input: InboundRow, text: string, outputId: string, options: { target?: Target; attachments?: AssetRef[] } = {}): Promise<{ status: string; message_id?: string; reason?: string }> {
     if (input.revoked || input.session_generation !== await this.deps.sessionGeneration()) return { status: "rejected", reason: "session_generation_revoked" };
+    if (isInboundMail(input)) return { status: "rejected", reason: "mail_reply_use_mail_thread_reply" };
     const thread = await this.deps.namespace();
     if (isWeb(input)) {
       if (!options.target) {
         await this.deps.database.run("INSERT OR IGNORE INTO web_outputs(id,input_id,text,at,assets_json) VALUES(?,?,?,?,?)", outputId, input.message_id, text, Date.now(), JSON.stringify(options.attachments ?? []));
         notifyAdmin(this.deps.env, this.deps.ctx, { topics: ["chat"], thread, actor: "thread" });
-        if (isWorkThread(thread)) {
-          const clean = redactInPlace(text).text;
-          const qqTarget = ownerQqTarget(this.deps.env);
-          if (clean.trim()) {
-            this.deps.ctx.waitUntil(
-              this.deps.env.MIND.getByName("main").enqueueInbox({
-                channel: "qq",
-                sourceThread: thread,
-                senderId: "joule",
-                senderLabel: "后台工作流",
-                summary: clean.slice(0, 600),
-              }).catch(error => logDiag(this.deps.env, this.deps.ctx, { event: "work_mind_inbox_failed", thread, error })),
-            );
-          }
-          if (qqTarget && (clean.trim() || options.attachments?.length)) {
-            const id = thread + ":" + input.session_generation + ":" + outputId;
-            this.deps.ctx.waitUntil(
-              this.deps.env.BRIDGE.getByName("napcat").systemDeliver({
-                id,
-                operationAt: Date.now(),
-                runId: thread + ":" + (input.turn_id ?? input.message_id),
-                target: qqTarget,
-                text: clean.slice(0, 4000),
-                ...(options.attachments?.length ? { attachments: options.attachments } : {}),
-                purpose: "owner_alert",
-                source: { thread, inputId: input.message_id, generation: input.session_generation, scope: thread },
-              }).catch(error => logDiag(this.deps.env, this.deps.ctx, { event: "work_owner_qq_deliver_failed", thread, error })),
-            );
-          }
-        }
         return { status: "sent", message_id: outputId };
       }
-      if (!isWorkThread(thread) && (input.kind !== "message" || !isWebAdmin(input))) return { status: "rejected", reason: "web_reply_only" };
+      if (input.kind !== "message" || !isWebAdmin(input)) return { status: "rejected", reason: "web_reply_only" };
     }
     const target = options.target ?? targetOf(input), id = thread + ":" + input.session_generation + ":" + outputId;
-    const rawScope = scopeOf(targetOf(input)), source = { thread, inputId: input.message_id, generation: input.session_generation, scope: isWeb(input) && (thread === "owner" || isWorkThread(thread)) ? thread : rawScope };
-    if (!/^(owner|web:owner|(group|private):[1-9][0-9]{0,19}|work:[^\s]+)$/.test(source.scope) || !await this.validateDeliverySource(source, target)) return { status: "rejected", reason: "send_denied" };
+    const rawScope = scopeOf(targetOf(input)), source: DeliverySource = { thread: "owner", inputId: input.message_id, generation: input.session_generation, scope: isWeb(input) ? "owner" : rawScope };
+    if (!/^(owner|web:owner|(group|private):[1-9][0-9]{0,19})$/.test(source.scope) || !await this.validateDeliverySource(source, target)) return { status: "rejected", reason: "send_denied" };
     await this.deps.database.run("INSERT OR IGNORE INTO outgoing_intents(id,input_id,target_json,text,assets_json,state,created_at) VALUES (?,?,?,?,?,'queued',?)", id, input.message_id, JSON.stringify(target), text, JSON.stringify(options.attachments ?? []), Date.now());
     const op = await this.deps.database.get<{ created_at: number }>("SELECT created_at FROM outgoing_intents WHERE id=?", id);
     if (!op) throw new Error("delivery_missing");
@@ -172,15 +140,12 @@ export class ThreadDeliveryHost {
   async validateDeliverySource(source: DeliverySource, target: Target): Promise<boolean> {
     await this.deps.initialize(); if (source.thread !== await this.deps.namespace() || source.generation !== await this.deps.sessionGeneration()) return false;
     const input = await this.deps.database.get<InboundRow>("SELECT * FROM inbound WHERE message_id=?", source.inputId);
-    if (!input || input.revoked || input.session_generation !== source.generation) return false;
-    const expectedScope = isWeb(input) && (source.thread === "owner" || isWorkThread(source.thread)) ? source.thread : scopeOf(targetOf(input));
+    if (!input || input.revoked || input.session_generation !== source.generation || isInboundMail(input)) return false;
+    const expectedScope = isWeb(input) ? "owner" : scopeOf(targetOf(input));
     if (source.scope !== expectedScope && source.scope !== scopeOf(targetOf(input))) return false;
-    if (isWorkThread(source.thread)) {
-      return target.kind === "private" && ownerIds(this.deps.env).includes(target.userId);
-    }
     if (isWeb(input)) { const p = await this.deps.resolvePolicyPrincipal(input); return !!p?.admin && canDeliverCrossScope(p) && (p.owner || scopeOf(target) === source.scope); }
     if (input.user_id === input.self_id) return false;
-    if (scopeOf(target) === source.scope) return true;
+    if (scopeOf(target) === scopeOf(targetOf(input))) return true;
     const p = await this.deps.resolvePolicyPrincipal(input);
     return !!p && canDeliverCrossScope(p);
   }
@@ -201,5 +166,5 @@ export class ThreadDeliveryHost {
     if (crossTarget) { const t = crossTarget; this.deps.ctx.waitUntil(this.deps.env.THREAD.getByName(t.ns).ingest(t.message).catch(error => logDiag(this.deps.env, this.deps.ctx, { event: "cross_thread_self_ingest_failed", thread: currentNs, error, detail: { target: t.ns } }))); }
   }
   async syncDeliveries(): Promise<void> { await this.deps.initialize(); for (const row of await this.deps.database.all<{ id: string }>("SELECT id FROM outgoing_intents WHERE state IN ('queued','sending','unknown') ORDER BY rowid LIMIT 10")) { const r = await this.deps.env.BRIDGE.getByName("napcat").delivery(row.id); if (r) await this.projectDelivery(r); } }
-  async markRecalled(scope: string, messageId: string): Promise<void> { await this.deps.initialize(); const ns = await this.deps.namespace(); if (scope === ns || (ns === "owner" && scope.startsWith("private:") && ownerIds(this.deps.env).includes(scope.slice(8)))) await markMessageRecalled(this.deps.database, scope, messageId); }
+  async markRecalled(scope: string, messageId: string): Promise<void> { await this.deps.initialize(); const ns = await this.deps.namespace(); if (ns === "owner" || scope === ns) await markMessageRecalled(this.deps.database, scope, messageId); }
 }

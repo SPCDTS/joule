@@ -32,6 +32,6 @@
   - `cua.list_tools({ space: "android:phone-1", service: "driver" })`：查询该手机开放给当前会话的 Driver 工具；
   - `cua.call_tool({ space: "android:phone-1", service: "driver", tool: "...", arguments: { ... } })`：按 `space` 路由到对应手机执行。
 - **权限规则**：
-  - **主人工作线程（`owner`、`work:*` 及授权子任务）**：已启用的设备免管理台在线逐次点击，可执行读屏（`screen`）、常规交互（`interaction`）与敏感操作（`sensitive`）；删除/改写文件、读写剪贴板等高敏操作由助手向主人确认（后台工作线程写入类 Cua 操作经 `ActionProposal` 审批）；高危扩展意图与 Shell（`android_shell_*`、任意 Intent / URI / 外部下载分享等）默认拦截。
+  - **主人授权回合（`direct_human`、`schedule_run` 及授权子任务）**：已启用的设备免管理台在线逐次点击，可执行读屏（`screen`）、常规交互（`interaction`）与敏感操作（`sensitive`）；删除/改写文件、读写剪贴板等高敏操作由助手向主人确认（自主回合写入类 Cua 操作经 `ActionProposal` 审批）；高危扩展意图与 Shell（`android_shell_*`、任意 Intent / URI / 外部下载分享等）默认拦截。
   - **普通 QQ 群聊 / 外部私聊 / 外部邮件**：严格隔离，不开放任何 Cua 设备发现或调用能力。
   - 修改设备 URL 或凭据时会自动失效旧凭据及进行中的子 agent 快照，需重新启用或重新测试连接。

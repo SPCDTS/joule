@@ -1,7 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "../env";
 import { isOwnerActor, ownerDeliveryTarget, ownerQqId } from "../identity";
-import { cleanName, type InboundInput, type Target } from "../policy";
+import { cleanName, type InboundInput } from "../policy";
 import { logDiag } from "../shared/diagnostics";
 import { DEFAULT_SCHEDULE_OPTIONS, missedFires, nextFireAt, parseCreate, parseUpdate, scheduledInput, scheduleInputKey, validateRule, type Schedule, type ScheduleConversation, type ScheduleRule, type ScheduleRun, type ScheduleRunStatus, type ScheduleStatus } from "./model";
 
@@ -22,9 +22,8 @@ export class ScheduleDO extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS schedule_runs (fire_key TEXT PRIMARY KEY, schedule_id TEXT NOT NULL, fire_at INTEGER NOT NULL, status TEXT NOT NULL, reason TEXT, skipped_count INTEGER, started_at INTEGER, ended_at INTEGER, sent INTEGER, note TEXT, input_key TEXT);
       CREATE INDEX IF NOT EXISTS schedule_runs_schedule ON schedule_runs(schedule_id, fire_at);`);
   }
-  async list(conversation?: ScheduleConversation): Promise<Schedule[]> {
-    const rows = conversation === undefined ? this.sql.exec<ScheduleRow>("SELECT * FROM schedules ORDER BY created_at, id").toArray() : this.sql.exec<ScheduleRow>("SELECT * FROM schedules WHERE conversation = ? ORDER BY created_at, id", conversation).toArray();
-    return rows.map(r => this.toSchedule(r));
+  async list(_conversation?: ScheduleConversation): Promise<Schedule[]> {
+    return this.sql.exec<ScheduleRow>("SELECT * FROM schedules ORDER BY created_at, id").toArray().map(r => this.toSchedule(r));
   }
   async listFor(conversation: ScheduleConversation, actor: string): Promise<Schedule[]> {
     await this.requireManagement(conversation, actor);
@@ -32,10 +31,10 @@ export class ScheduleDO extends DurableObject<Env> {
   }
   private isManager(actor: string) { return isOwnerActor(this.env, actor); }
   private async requireManagement(conversation: ScheduleConversation, actor: string, _createdBy?: string): Promise<void> {
-    if (!this.isManager(actor) || (conversation !== "owner" && !conversation.startsWith("work:"))) throw new Error("定时任务仅限主人管理");
+    if (!this.isManager(actor) || conversation !== "owner") throw new Error("定时任务仅限主人管理");
   }
   private async creatorAllowed(row: ScheduleRow): Promise<boolean> {
-    return this.isManager(row.created_by) && (row.conversation === "owner" || row.conversation.startsWith("work:"));
+    return this.isManager(row.created_by);
   }
   private resolveAlerts(id: string) {
     const reg = this.env.REGISTRY.getByName("main");
@@ -52,7 +51,7 @@ export class ScheduleDO extends DurableObject<Env> {
   }
   async update(id: string, patch: unknown, by: string): Promise<Schedule> {
     const fields = parseUpdate(patch), before = this.row(id);
-    await this.requireManagement(before.conversation, by, before.created_by);
+    await this.requireManagement("owner", by, before.created_by);
     const row = this.row(id), rule = fields.rule ?? this.rule(row), next = fields.rule || row.status === "active" ? validateRule(rule, Date.now()) : null;
     this.sql.exec(`UPDATE schedules SET name = ?, prompt = ?, rule_json = ?, next_fire_at = CASE WHEN status = 'active' THEN ? ELSE next_fire_at END, revision = revision + 1, updated_at = ? WHERE id = ?`, fields.name ?? row.name, fields.prompt ?? row.prompt, JSON.stringify(rule), next, Date.now(), id);
     await this.changed("update", id, by); return this.toSchedule(this.row(id));
@@ -61,7 +60,7 @@ export class ScheduleDO extends DurableObject<Env> {
     const before = this.row(id), control = by.startsWith("run:") && by.slice(4).startsWith(`${id}@`) && this.runRow(by.slice(4));
     if (control && status !== "active") { if (settled(control.status)) throw new Error("定时运行已经结束"); }
     else if (status === "paused") { if (!this.isManager(by)) throw new Error("定时任务仅限主人管理"); }
-    else await this.requireManagement(before.conversation, by, before.created_by);
+    else await this.requireManagement("owner", by, before.created_by);
     const row = this.row(id), now = Date.now();
     if (status === "active") {
       this.sql.exec("UPDATE schedules SET status = 'active', pause_reason = NULL, failures = 0, next_fire_at = ?, revision = revision + 1, updated_at = ? WHERE id = ?", validateRule(this.rule(row), now), now, id);
@@ -77,7 +76,7 @@ export class ScheduleDO extends DurableObject<Env> {
     this.resolveAlerts(id); await this.changed("delete", id, by);
   }
   async runNow(id: string, by: string): Promise<ScheduleRun> {
-    const before = this.row(id); await this.requireManagement(before.conversation, by, before.created_by);
+    const before = this.row(id); await this.requireManagement("owner", by, before.created_by);
     const row = this.row(id); console.log({ event: "schedule_change", action: "run_now", id, by }); return this.fire(row, Date.now());
   }
   async recordRun(scheduleId: string, run: ScheduleRun): Promise<void> { const paused = this.apply(scheduleId, run); if (paused) await this.alert(paused); await this.arm(); }
@@ -133,36 +132,25 @@ export class ScheduleDO extends DurableObject<Env> {
     }
     const current = this.row(row.id); this.delivering.add(fireKey);
     try {
-      if (current.conversation.startsWith("work:")) {
-        await this.env.THREAD.getByName(current.conversation).deliverWork({
-          thread: current.conversation,
-          messageId: inputKey,
-          kind: "schedule",
-          text: scheduledInput(this.toSchedule(current), fireAt, current.fire_count),
-        });
-      } else {
-        const result = await this.env.THREAD.getByName(current.conversation).submit(await this.input(current, fireAt, inputKey));
-        if ("status" in result && result.status === "failed") throw new Error("admission_failed");
-      }
+      const result = await this.env.THREAD.getByName("owner").submit(await this.input(current, fireAt, inputKey));
+      if ("status" in result && result.status === "failed") throw new Error("admission_failed");
     } catch (error) {
-      logDiag(this.env, this.ctx, { event: "schedule_deliver_failed", thread: current.conversation, error, detail: { id: row.id, key: inputKey } });
+      logDiag(this.env, this.ctx, { event: "schedule_deliver_failed", thread: "owner", error, detail: { id: row.id, key: inputKey } });
       const paused = this.apply(row.id, { fire_key: fireKey, fire_at: fireAt, status: "failed", reason: "backend_failed", ended_at: Date.now(), note: "投递失败", input_key: inputKey });
       if (paused) await this.alert(paused);
     } finally { this.delivering.delete(fireKey); }
     return this.toRun(this.runRow(fireKey)!);
   }
   private async input(row: ScheduleRow, fireAt: number, inputKey: string): Promise<InboundInput> {
-    const conversation = row.conversation, owner = ownerQqId(this.env); let target: Target;
-    if (conversation === "owner" || conversation.startsWith("work:")) target = ownerDeliveryTarget(this.env);
-    else { const [kind, chat] = conversation.split(":") as ["group" | "private", string]; target = kind === "group" ? { kind: "group", groupId: chat } : { kind: "private", userId: chat }; }
+    const owner = ownerQqId(this.env), target = ownerDeliveryTarget(this.env);
     const selfId = await this.env.BRIDGE.getByName("napcat").status().then(s => s.selfId ?? "", () => "");
     const text = scheduledInput(this.toSchedule(row), fireAt, row.fire_count);
-    return { messageId: inputKey, selfId, userId: row.created_by.replace(/^qq:/, ""), nickname: "定时任务", target, text, routeText: text, time: Math.floor(fireAt / 1000), mentionedSelf: false, replyToId: null, imageCount: 0, kind: "schedule", replyChannel: (conversation.startsWith("work:") || !owner) ? "web" : "qq", meta: { fireKey: `${row.id}@${fireAt}` } };
+    return { messageId: inputKey, selfId, userId: row.created_by.replace(/^qq:/, ""), nickname: "定时任务", target, text, routeText: text, time: Math.floor(fireAt / 1000), mentionedSelf: false, replyToId: null, imageCount: 0, kind: "schedule", replyChannel: owner ? "qq" : "web", meta: { fireKey: `${row.id}@${fireAt}` } };
   }
   private async reconcile(row: ScheduleRow, run: RunRow): Promise<void> {
     if (this.delivering.has(run.fire_key)) return;
     const key = run.input_key ?? scheduleInputKey(run.fire_key);
-    let outcome; try { outcome = await this.env.THREAD.getByName(row.conversation).scheduleRunOutcome(key); } catch { return; }
+    let outcome; try { outcome = await this.env.THREAD.getByName("owner").scheduleRunOutcome(key); } catch { return; }
     if (outcome.status === "queued") return;
     const base = { fire_key: run.fire_key, fire_at: run.fire_at, input_key: key, ended_at: Date.now() };
     const paused = this.apply(row.id, outcome.status === "missing" ? { ...base, status: "skipped", reason: "interrupted", note: "定时输入丢失，未执行" }

@@ -70,7 +70,7 @@ export async function loadOverview() {
   if (!o.mcp.length) mList.append(el("div", { className: "muted", text: "尚未接入 MCP 服务" }));
   paginateChildren(mList);
   $("s-secrets").replaceChildren(el("div", { text: "owner 只来自 secret QQ_OWNER，面板不能修改。secrets（只显示是否已配置）：" }), el("div", { className: "row", style: "margin-top:6px;gap:6px" }, Object.entries(o.configured).map(([n, set]) => pill(n + (set ? " 已配置" : " 未配置"), set ? "ok" : "neutral"))));
-  fillSelect(sel("ev-thread"), o.threads.map(t => t.key), state.eventThread); fillSelect(sel("mem-ns"), o.threads.map(t => t.key).filter(k => k === "owner" || k.startsWith("group:") || k.startsWith("private:")), state.memoryNs);
+  fillSelect(sel("ev-thread"), o.threads.map(t => t.key), state.eventThread);
   runtimeHooks.renderConsoleThreads?.();
   if (cs.view === "memory") await Promise.all(Object.keys(state.subagents).map(loadSubagents));
 }

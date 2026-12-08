@@ -1,5 +1,4 @@
 import type { DurableObjectSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
-import type { Static } from "typebox";
 import { canOrchestrateSubagents, canUseCoding, canUseSkillRuntime, type PolicyPrincipal } from "../auth/policy";
 import { childAddress, fingerprint, importFiles, incomingText, sendAgent, verifyMessage, type AgentMessage, type AgentReceipt, type AgentSend } from "../communication/service";
 import { recall, type RecallOptions } from "../context";
@@ -7,9 +6,7 @@ import type { Env } from "../env";
 import type { McpAuthority, McpToolSelection } from "../mcp/policy";
 import type { ThreadMcp } from "../mcp";
 import type { SubagentCapabilityHost, SubagentCodingOperation } from "../mcp/delegated";
-import type { memoryParameters } from "../memory/types";
-import { MemoryStore } from "../memory/store";
-import { searchMemory } from "../memory/tools";
+import type { MindDomain } from "../mind/types";
 import { isOwnerActor } from "../identity";
 import { ownerIds } from "../policy";
 import { decodeFileRead, isUnexpectedSandboxFailure, sandboxFailure, sandboxPath, SCRATCH_ROOT, type ReadResult, type SandboxFailure } from "../sandbox/client";
@@ -43,10 +40,11 @@ export class ThreadSubagentRuntime {
     return { access, as, generation, scope, replyChannel, source };
   }
   async subagentContext(id: string, options: RecallOptions): Promise<string> { const v = await this.verifiedChild(id); if (!v) throw new Error("subagent_unknown"); return recall(this.deps.database, v.access.scope, options); }
-  async subagentMemory(id: string, args: Static<typeof memoryParameters.mem_search>): Promise<{ text: string; error?: true }> {
+  async subagentMemory(id: string, args: { query?: string; domain?: MindDomain; limit?: number }): Promise<{ text: string; error?: true }> {
     const v = await this.verifiedChild(id);
     if (!v || v.scope !== "owner" || !v.as.owner) return { text: "本轮身份未确证，不能访问记忆；本轮请勿重试。", error: true };
-    try { return { text: await searchMemory(new MemoryStore(this.deps.database, v.scope), args) }; } catch (e) { return { text: e instanceof Error ? e.message : "记忆操作失败", error: true }; }
+    try { return { text: JSON.stringify(await this.deps.env.MIND.getByName("main").searchMemories({ query: args.query, domain: args.domain, limit: args.limit ?? 20 })) }; }
+    catch (e) { return { text: e instanceof Error ? e.message : "记忆操作失败", error: true }; }
   }
   async cancelSubagent(id: string): Promise<ParentSubagentStatus | undefined> { await this.deps.initialize(); return this.deps.subagents.cancel(id); }
   validateSubagentAccess(id: string): ReturnType<SubagentCapabilityHost["validateSubagentAccess"]> { return this.subagentAccess(id); }

@@ -60,7 +60,7 @@ npm --prefix runner start -- run --config D:\windows-mcp-state\config.json
 | `env_close` | 关闭临时 WSB session，销毁实例中的临时文件 |
 
 - **幂等与恢复**：同 `requestId` + 同参数返回原收据，异参拒绝；`unknown` 表示远端可能已执行，必须继续查询或取消，绝不换 ID 重跑。HTTP 断开不取消任务；WSB 具备独立硬期限 guardian。
-- **单主人与子任务隔离**：主人工作线程（`owner`、`work:*` 与授权子任务）可访问已启用的 `env_*` 工具；普通 QQ 群聊、外部私聊、外部邮件与只读事件分诊回合默认禁止所有 `env_*` 工具。子 agent 派出时通过 `mcpTools` 收窄可用工具集。
+- **单主人与子任务隔离**：仅 `owner` 授权回合（`direct_human`、`schedule_run` 及授权子任务）可访问已启用的 `env_*` 工具；普通 QQ 群聊、非主人私聊、外部邮件与只读事件分诊回合默认禁止所有 `env_*` 工具。子 agent 派出时通过 `mcpTools` 收窄可用工具集。
 - **本机 SQLite 账本**：任务身份、参数指纹、终态与退出摘要长期保留（无硬上限停服）；命令与输出正文存独立 payload 表，完成 7 天后每小时在线清理（已清理返回 `details: "archived"` 并保留 `resultSummary`）。调度器在每次派发前先结算所有已过期排队项，避免前序任务阻塞后续超时回执。
 
 ## 验证
