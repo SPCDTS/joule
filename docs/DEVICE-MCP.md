@@ -6,14 +6,14 @@ Joule 通过名为 `cua` 的反向 MCP 访问自托管的 Cua Spaces。设备卡
 
 | 工具 | 参数与结果 | 谁可以调用 |
 | --- | --- | --- |
-| `list_spaces` | 返回当前会话可见的设备卡 | 主人及获分配设备的会话 |
+| `list_spaces` | 返回主人可用设备卡 | 主人工作线程及授权子任务 |
 | `list_tools` | 传入 `space` 和 `service=driver`，可用 `name` 筛选 Driver 工具并查看参数契约 | 同上 |
-| `space_bash` | 传入 `space`、任意 Shell `command` 及可选 `timeout`（默认 30s，最长 50s） | 主人、已获设备分配的群聊或私聊，以及在该授权范围内派出的子任务 |
+| `space_bash` | 传入 `space`、任意 Shell `command` 及可选 `timeout`（默认 30s，最长 50s） | 同上 |
 | `space_job` | 传入 `space` 和 `action`（`start`/`status`/`logs`/`cancel`/`list`），在 Linux/macOS 后台运行长耗时任务（不含跨线程 `notify`/`wake`）；Windows 会由上游拒绝 | 同上 |
 | `space_write` | 传入 `space`、目标绝对路径 `path` 与文本 `content`（单次 UTF-8 ≤ 256 KiB），原子覆盖写入并创建父目录 | 同上 |
 | `call_tool` | 传入 `space`、`service=driver`、Driver 工具名 `tool` 与 `arguments`。支持完整桌面查询与输入操作；返回图片会自动写入当前会话媒体库并附带 `structuredContent.imageId` / `imageIds` | 同上 |
 
-后四项沿用 Cua 原生工具名。在控制机为目标设备启用执行路由后，还需在管理台重新检测并启用对应工具。管理员可在管理台为 `call_tool` 勾选「仅允许只读桌面查询」、为 `space_job` 勾选「仅允许查询后台任务」，从而把对应工具收敛为只读；`list_spaces` 与 `list_tools` 固定只读，`space_bash` 与 `space_write` 固定读写执行。获分配设备的群聊、外部私聊及有效快照范围内的子任务可直接免审使用已启用的桌面 Cua 工具；若为 Android ARC 设备，非主人会话的 `sensitive` 操作仍须经管理台逐次审批。后四项执行工具禁止定时任务、被动事件与跨会话 `agent` 回合调用；`list_spaces` 与 `list_tools` 仅拒绝被动事件与跨会话 `agent`。
+后四项沿用 Cua 原生工具名。在控制机为目标设备启用执行路由后，还需在管理台重新检测并启用对应工具。管理员可在管理台为 `call_tool` 勾选「仅允许只读桌面查询」、为 `space_job` 勾选「仅允许查询后台任务」，从而把对应工具收敛为只读；`list_spaces` 与 `list_tools` 固定只读，`space_bash` 与 `space_write` 固定读写执行。普通 QQ 群聊、外部私聊、外部邮件与被动事件回合均不开放 Cua 设备执行能力。
 
 为避免把控制机（VPS）本地文件系统暴露给会话或触发上游 `local:<name>` 同名复用与递归删除子树风险，反向桥刻意不向模型开放宿主传文件工具（`upload`、`download`、`send_file`）及原生生命周期工具（`create_space`、`delete_space`、`remove_space`、`add_space` 等）。设备端回复图片时，可将结果中的 `structuredContent.imageId` 放入 `send_message.images` 回传聊天窗口。遇到执行结果未知（`outcome_unknown`），先通过查询状态确认再决定下一步，切勿盲目重复写操作。
 
@@ -29,18 +29,17 @@ Joule 通过名为 `cua` 的反向 MCP 访问自托管的 Cua Spaces。设备卡
 
 公网入口只接受所需的设备注册流量。设备代理路径 `/m/<machine-id>/…` 和聚合 MCP 仅能从内部访问。设备与控制端凭据分开保存，按各自身份鉴权。管理台中的「节点在线」表示反向桥已连接 Worker。设备状态和 Driver 工具目录要从对应的 Space 查询。安装步骤、按设备分配端口的示例和凭据轮换方式见[控制机部署指南](../deploy/cua/README.md)。
 
-## 会话分配与生产验收
+## 单主人接入与生产验收
 
 首次配置时，在「模型与接入 → Cua 设备」输入 VPS 桥令牌并点「启用 Cua」。页面会显示 VPS 应连接的 WSS 地址。桥使用同一枚令牌连回后，Joule 自动检测并启用设备工具。设备端登记及 VPS 配置见[部署指南](../deploy/cua/README.md#安装控制机)。
 
-主人在「模型与接入 → Cua 设备」的「Cua 设备与会话授权」卡片中，在目标设备卡内勾选需要授权的 `group:<id>` 或 `private:<id>` 并点击「保存授权」。主人可使用全部设备；其他会话的已启用桌面 Cua 工具均仅限获分配设备并免审直接执行，Android ARC 设备则按读屏、交互与敏感能力分项授权且敏感操作需逐次审批。管理员可通过「仅允许只读桌面查询」和「仅允许查询后台任务」分别限制 `call_tool` 与 `space_job` 的写操作。子任务可用的设备取派出时清单与当前分配的交集；撤销后重新分配同一台设备时，须重新派发子任务。普通第三方 MCP 与 WSB 的授权独立配置。
+Cua 桌面设备与 Android ARC 设备仅服务主人工作线程（`owner`、`work:*` 及授权子任务），管理台不再向外部 QQ `group:<id>` 或 `private:<id>` 分配个人设备。管理员可通过「仅允许只读桌面查询」和「仅允许查询后台任务」分别限制 `call_tool` 与 `space_job` 的写操作。
 
 上线前使用两个可区分的设备身份验收目录、执行与隔离。每个身份使用各自的注册令牌、设备令牌、Relay 和目录端口。协议回归可用返回不同执行结果的探针，真实 Shell/写文件/桌面操作以真实设备核验：
 
 1. 在纯自托管配置下，确认控制端和设备都能运行。重启其中一台后核对两台的稳定 ID 和实际主机名，再核对旧身份无法接管新分配。
 2. 在主人会话列出两台设备的名称、系统和完整 ID，分别查询 Driver 清单并核对响应来自选定设备。到已启用 `(device-execution)` 的测试 Mac 上依次验证 `space_bash` 执行命令、`space_write` 写入文件、`space_job` 启动并轮询日志，以及 `call_tool` 执行桌面截图/交互并确认截图自动保存 `imageId` 可回传会话；确认 `create_space`/`delete_space` 与 `upload`/`download` 继续拒绝。
-3. 仅向一个测试会话分配设备 B。核对会话与该会话派出的子任务均可在 B 上免审执行已启用的 `space_bash`/`space_job`/`space_write`/`call_tool`，指定未分配的 A 被拒。派发子任务后撤销 B，再核对其下一次调用被拒。
-4. 暂停 `cua`，核对分配仍在、设备调用被拒、管理员仍可撤回。恢复并重新查询。轮换桥凭据后，核对旧分配已清空，再按完整 ID 分配并验证访问。最后复查普通 MCP、QQ 收发及 WSB。
+3. 核对普通 QQ 群聊与外部私聊均无法列出或调用 Cua 设备，再核对停用或轮换桥凭据后设备状态同步失效。最后复查普通 MCP、QQ 收发及 WSB。
 
 公网 443 上的自托管 Relay 已用临时设备验过注册、目录查询和重连；按本轮约定，Windows 真机验收延后由仓库主人现场确认，生产切换时仍须先完成目标 Worker 的实测与旧入口清理。
 

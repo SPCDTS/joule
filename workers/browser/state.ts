@@ -105,7 +105,7 @@ export const cs = {
   locateTurn: null as string | null,
 };
 
-const VALID_VIEWS = new Set(["usage", "chat", "models", "memory", "operations", "access", "workspace"]);
+const VALID_VIEWS = new Set(["usage", "chat", "inbox", "models", "memory", "operations", "access", "workspace"]);
 
 export function isSpecialHash(hash: string): boolean {
   if (!hash || hash.startsWith("#v=")) return false;

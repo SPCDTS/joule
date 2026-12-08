@@ -171,3 +171,60 @@ test("access 视图覆盖诊断日志筛选与工作区管理", async () => {
   assert.match(document.getElementById("diag-logs").textContent, /gmail_poll_failed/);
   assert.match(document.getElementById("workspace-files").textContent, /r2:\/\/reports\/a\.txt/);
 });
+
+test("mind 与 inbox 视图覆盖大脑总览、联系人、承诺、提案审批与外部收件箱", async () => {
+  const { document, click, settle } = mountDom(ADMIN_PAGE_HTML, { token: "synthetic-admin-test" });
+  const calls = [];
+  let proposalStatus = "pending";
+  let inboxStatus = "unread";
+  let commitStatus = "open";
+  globalThis.fetch = async (path, opts) => {
+    const method = opts?.method ?? "GET", url = String(path), body = opts?.body ? JSON.parse(opts.body) : undefined;
+    calls.push({ method, url, body });
+    if (url === "/admin/mind/overview") {
+      return Response.json({
+        self: { name: "Joule", persona: "独立个人助手", boundaries: "信息墙", style: "简洁", updatedAt: 1 },
+        owner: { summary: "全栈工程师", preferences: "先结论后细节", updatedAt: 1 },
+        counts: { people: 1, memories: 3, commitmentsActive: commitStatus === "open" ? 1 : 0, inboxUnread: inboxStatus === "unread" ? 1 : 0, proposalsPending: proposalStatus === "pending" ? 1 : 0, conversations: 1 },
+      });
+    }
+    if (url === "/admin/mind/people") return Response.json({ people: [{ id: "p1", displayName: "Alice", relationship: "同事", notes: "前端", updatedAt: 1, identities: [{ channel: "email", externalId: "alice@example.test" }] }] });
+    if (url === "/admin/mind/commitments") return Response.json({ commitments: [{ id: "c1111111-1111-4111-8111-111111111111", title: "跟进验收", detail: "发版前确认", status: commitStatus, dueAt: Date.UTC(2026, 11, 2, 10, 0), personId: null, updatedAt: 1 }] });
+    if (url === "/admin/mind/commitments/c1111111-1111-4111-8111-111111111111/complete") { commitStatus = "done"; return Response.json({ id: "c1111111-1111-4111-8111-111111111111", status: "done" }); }
+    if (url === "/admin/proposals" || url.startsWith("/admin/proposals?")) return Response.json({ proposals: [{ id: "p1111111-1111-4111-8111-111111111111", tier: 2, sourceThread: "work:weekly", toolName: "mail_send", summary: "发周报邮件", argsJson: "{\"to\":\"alice@example.test\"}", reason: "按计划发送", status: proposalStatus, createdAt: Date.UTC(2026, 11, 1, 9, 0) }] });
+    if (url === "/admin/proposals/p1111111-1111-4111-8111-111111111111/approve") { proposalStatus = "approved"; return Response.json({ id: "p1111111-1111-4111-8111-111111111111", status: "approved" }); }
+    if (url === "/admin/mind/inbox") return Response.json({ items: [{ id: "i1111111-1111-4111-8111-111111111111", channel: "email", senderId: "alice@example.test", senderLabel: "Alice", subject: "周报确认", summary: "请确认明日安排", status: inboxStatus, createdAt: Date.UTC(2026, 11, 1, 9, 30) }] });
+    if (url === "/admin/mind/inbox/i1111111-1111-4111-8111-111111111111/ack") { inboxStatus = "acked"; return Response.json({ id: "i1111111-1111-4111-8111-111111111111", status: "acked" }); }
+    if (url === "/admin/mind/self" || url === "/admin/mind/owner" || url === "/admin/mind/people" || url === "/admin/mind/commitments") return Response.json({ ok: true });
+    throw new Error("unexpected " + method + " " + url);
+  };
+
+  const mind = await bundleModule("browser/mind.ts");
+  mind.initMind();
+  await mind.loadMind();
+  await mind.loadProposals();
+  await mind.loadInbox();
+  await settle();
+
+  assert.equal(document.getElementById("mind-stat-people").textContent, "1");
+  assert.match(document.getElementById("mind-people-list").textContent, /Alice/);
+  assert.match(document.getElementById("mind-commitments-list").textContent, /跟进验收/);
+  assert.match(document.getElementById("proposals-list").textContent, /mail_send/);
+  assert.match(document.getElementById("external-inbox-list").textContent, /周报确认/);
+
+  await click([...document.querySelectorAll("#proposals-list button")].find(b => b.textContent === "批准"));
+  await settle();
+  assert.match(document.getElementById("proposals-list").textContent, /已批准/);
+
+  await click([...document.querySelectorAll("#external-inbox-list button")].find(b => b.textContent === "确认已读"));
+  await settle();
+  assert.match(document.getElementById("external-inbox-list").textContent, /已确认/);
+
+  await click([...document.querySelectorAll("#mind-commitments-list button")].find(b => b.textContent === "完成"));
+  await settle();
+  assert.match(document.getElementById("mind-commitments-list").textContent, /已完成/);
+
+  assert.ok(calls.some(c => c.url === "/admin/proposals/p1111111-1111-4111-8111-111111111111/approve" && c.method === "POST"));
+  assert.ok(calls.some(c => c.url === "/admin/mind/inbox/i1111111-1111-4111-8111-111111111111/ack" && c.method === "POST"));
+  assert.ok(calls.some(c => c.url === "/admin/mind/commitments/c1111111-1111-4111-8111-111111111111/complete" && c.method === "POST"));
+});

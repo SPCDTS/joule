@@ -48,7 +48,7 @@
 
 </div>
 
-Joule 面向单人自托管部署。主人通过 QQ（私聊与群聊）和 `/admin/` 管理台交互。QQ 消息、Gmail、Outlook、Joule 邮箱、GitHub Webhook、定时任务与子任务汇报统一进入同一个 `inbound` 收件队列；空闲时 Durable Objects 自动休眠不计费，事件到达再按需唤醒处理。
+Joule 面向单人自托管部署，是一个以独立个体运行的个人智能体。主人通过管理台 `/admin/` 与可选的 QQ（`QQ_OWNER`）交互，两者享有统一的主人身份；普通 QQ 群聊与外部私聊按零信任会话隔离运行（仅基础对话，不开放高危工具）。QQ 消息、Gmail、Outlook、Joule 自有邮箱（首次建立 `ext:mail:*` 会话）、GitHub Webhook、定时任务、`MindDO` 到期承诺与子任务汇报按需求驱动 Durable Objects 执行；空闲时自动休眠不计费。
 
 主应用位于 `workers/`，Windows Sandbox（WSB）宿主机服务与 Cua 反向桥位于 `runner/`，VPS 部署模板位于 `deploy/cua/`。内置交互式 Landing Page 源码位于 `site/index.html`，本地执行 `npm run dev` 或上线后访问 `/` 即可查看包含物理部署、事件循环、记忆系统、持久化与上下文工程的完整交互图解。
 
@@ -56,10 +56,11 @@ Joule 面向单人自托管部署。主人通过 QQ（私聊与群聊）和 `/ad
 
 ## 设计定位
 
-- **单主人能力边界（防 Confused Deputy）**：全部权限以 `QQ_OWNER` 为根。主人在本人私聊和管理台拥有完整控制权。群聊和非主人私聊的跨会话发消息、外部 MCP 与写操作一律由宿主按真实触发身份、会话代次和授权边界校验或逐次审批，模型传入的参数无法提升权限。
-- **虚拟 Actor 休眠与持久执行**：每个会话对应一个 `ThreadDO`，每个子任务对应一个 `SubagentDO`。个人电脑休眠时，QQ 消息、邮件、GitHub 事件与定时任务仍在云端继续推进；需要重执行时再按需拉起 Cloudflare 编码容器，或经反向连接连回你自己的 Mac、Linux、Windows 与 Android 设备。
-- **控制面与数据面分离（CQRS 只读投影）**：执行侧状态通过 SQLite 触发器与事务性发件箱增量同步到 `RequestsDO` 只读副本。管理台查询只读副本，绝不唤醒休眠中的 `ThreadDO` 或 `SubagentDO`。
-- **复用个人账号与外部服务**：支持绑定个人 ChatGPT 订阅账号（经 Codex 原生 OAuth 配对，共享推理与 `gpt-image-2` 生图额度）、DeepSeek API Key 和 Google Gemini API Key，并接入个人 Gmail、Outlook 与 GitHub App 事件，统一沉淀到分作用域的长期记忆中。
+- **统一主人身份与信息墙隔离**：系统以单主人为中心，`ADMIN_TOKEN` 登录的管理台网页与可选的 `QQ_OWNER` 私聊在 `owner` 线程共享统一主人身份与权限。普通 QQ 群聊与外部私聊隔离在独立 `ThreadDO` 中，不授予外部命令、设备、MCP 写入或调度能力，并通过 Context Projection 信息墙隔离 `owner_private` 记忆。
+- **统一大脑（MindDO）与分级自治**：全局单例 `MindDO` 保存 Joule 自我认知、主人画像、联系人图谱、分级记忆（`owner_private` / `shared_with_person` / `public_self`）、承诺与待办、外部收件箱以及 Tier 2 高风险动作提案（`ActionProposal`）。到期承诺通过 `MindDO.alarm()` 自动唤醒后台工作流（`work:*`）推进；高风险外发动作挂起生成提案，待主人在管理台或对话中批准。
+- **虚拟 Actor 休眠与数字家园**：每个会话对应一个 `ThreadDO`，每个子任务对应一个 `SubagentDO`。个人电脑休眠时，QQ 消息、邮件、GitHub 事件、定时任务与工作流仍在云端按需唤醒推进；持久笔记与项目产物保存在 `r2://home/` 数字家园中，`/scratch` 仅作临时容器工作台。需要重执行时再按需拉起 Cloudflare 编码容器，或经反向连接连回你自己的 Mac、Linux、Windows 与 Android 设备。
+- **控制面与数据面分离（CQRS 只读投影）**：执行侧状态通过 SQLite 触发器与事务性发件箱增量同步到 `RequestsDO` 只读副本。管理台查询只读副本，不唤醒休眠中的 `ThreadDO` 或 `SubagentDO`。
+- **复用个人账号与外部服务**：支持绑定个人 ChatGPT 订阅账号（经 Codex 原生 OAuth 配对，共享推理与 `gpt-image-2` 生图额度）、DeepSeek API Key 和 Google Gemini API Key，并接入个人 Gmail、Outlook、Joule 邮箱与 GitHub App 事件，统一沉淀到 `MindDO` 长期记忆与各会话上下文中。
 
 ---
 
@@ -107,18 +108,18 @@ Joule 面向单人自托管部署。主人通过 QQ（私聊与群聊）和 `/ad
 
 ### 渠道协同、模型与多端执行
 
-- **QQ 与网页双入口及幂等投递**：独立运行的 NapCat 通过 `/onebot` 反向 WebSocket 连接 `BridgeDO`。管理台 `/admin/` 可打开任意 QQ 会话继续对话，共享同一上下文，网页发起的回复默认留在网页。所有 QQ 出站消息写入持久化投递账本并受限速保护，网络中断后保留 `unknown` 状态供只读对账，不自动重发。
+- **QQ、网页、自有邮箱与多渠道协同**：独立运行的 NapCat（可选）通过 `/onebot` 反向 WebSocket 连接 `BridgeDO`；管理台 `/admin/` 与 `QQ_OWNER` 私聊共享 `owner` 上下文。Joule 自有邮箱的外部来信自动进入独立 `ext:mail:<hash>` 线程对话并附带 `X-Joule-Loop: 1` 防循环与发件人频控保护，同时向主人汇报摘要。所有 QQ 出站消息写入持久化投递账本并受限速保护，网络中断后保留 `unknown` 状态供只读对账。
 - **多模型推理、联网搜索与生图**：支持 DeepSeek、Google Gemini 与 ChatGPT 订阅账号。ChatGPT 凭据由 `RegistryDO` 串行租约续期。主线程与子任务均支持对应供应商的服务端联网搜索（`web_search`、`deepseek_web_search`、`googleSearch`）与网页抓取，并通过 Codex 接口调用 `gpt-image-2` 生成或编辑图片，产物存入会话私有 R2。
-- **Cloudflare 云端编码容器**：`SandboxDO` 按需启动 Lite 容器，空闲 3 分钟停止。`/scratch` 工作台以 48 小时 TTL 的 `DirectoryBackup` 压缩备份至 R2（非缓存上限 32 MiB / 5,000 文件），`/out` 产物在命令退出后自动导出至 7 天 `r2://.tmp/...`，长期文件存入 `r2://`（`ObjectFiles`），支持为子任务分配独立空工作区。
+- **Cloudflare 云端编码容器与数字家园**：`SandboxDO` 按需启动 Lite 容器，空闲 3 分钟停止。`r2://home/` 作为 Joule 跨回合持久数字家园保存长期笔记、草稿与项目交付物；`/scratch` 作为临时工作台以 48 小时 TTL 的 `DirectoryBackup` 压缩备份至 R2（非缓存上限 32 MiB / 5,000 文件），`/out` 产物在命令退出后自动导出至 7 天 `r2://.tmp/...`，支持为子任务分配独立工作区。
 - **个人设备与持久 VM（Cua / Android ARC）**：通过自托管 Cua 反向 MCP 将个人电脑、持久 VM 与 Android 手机接入对话，按设备授权开放目录查询（`list_spaces` / `list_tools`）、Shell（`space_bash`）、Linux/macOS 后台任务（`space_job`）、写文件（`space_write`）以及桌面或手机操作（`call_tool`）。详见 [设备接入说明](docs/DEVICE-MCP.md) 与 [Android ARC 配置](docs/android-arc-setup.md)。
 - **Windows Sandbox（WSB）**：由 Windows 宿主机 `runner/` 创建与回收临时环境实例，支持单 session 连续执行、幂等收据查询与到期自动清理。
 
 ### 安全编排、记忆与可观测性
 
 - **Code Mode 编排与能力衰减委派**：模型在 QuickJS 沙箱中编写脚本串联多步工具调用，大体积中间输出落盘 R2 不挤占主对话上下文。主线程派生 `SubagentDO` 时冻结能力快照，权限只能按 `mcpTools` 与当前授权交集收窄（Capability Attenuation），不能扩大。宿主在每次调用注入不可伪造的 `params._meta["joule/caller"]`，并按会话代次（Fencing Epoch）与任务租约（`MissionLease`）即时生效撤权。
-- **个人长期记忆与前缀缓存**：按 `owner`、群聊与私聊作用域隔离存储长期记忆，支持带原文证据的后台抽取、显式条目保护、遗忘触发的画像异步重建与夜间整理。系统将稳定 4 KiB 画像固定在请求前缀以命中 KV 前缀缓存，未完成待办独立随回合增量更新。
-- **技能双版本 CAS 发布与事件引擎**：主人在编码工作区编写、自检技能并通过内容哈希与 Registry 修订号双版本 CAS 发布；每个技能拥有 AES-GCM 加密隔离登录态沙箱。`ScheduleDO` 负责定时任务，`EventsDO` 处理 Gmail 推送、Outlook 增量同步、Joule 邮箱收发与多身份 GitHub App Webhook，并将摘要投递至主人私聊。
-- **可观测与运维管理台**：`/admin/` 提供 Token 用量与缓存命中率趋势、侧栏 24 小时会话与子任务拓扑、子任务只读流式查看、请求级上下文组成与相邻回合 diff、Code Mode 内部调用树、OTLP JSON 链路导出，以及带 CAS 保护的人设、记忆、授权、MCP 与运维配置管理。
+- **统一大脑记忆、信息墙与分级自治**：`MindDO` 管理跨通道分级记忆、自我认知、主人画像、联系人图谱、到期自动唤醒工作流（`work:*`）的承诺清单与外部收件箱；各 `ThreadDO` 按严格上下文投影接收所需信息，`owner_private` 记忆与敏感凭据不会泄漏到群聊或外部来信线程。Tier 2 高风险外发动作挂起生成 `ActionProposal`，等待主人批准。
+- **技能双版本 CAS 发布与事件引擎**：主人在编码工作区编写、自检技能并通过内容哈希与 Registry 修订号双版本 CAS 发布；每个技能拥有 AES-GCM 加密隔离登录态沙箱。`ScheduleDO` 负责定时任务，`EventsDO` 处理 Gmail 推送、Outlook 增量同步、Joule 邮箱收发与 GitHub App Webhook，并将重要动态路由至 `MindDO` / `owner` 私聊或邮件会话。
+- **以个人智能体为核心的管理台**：`/admin/` 分为「与 Joule 共事」（对话、提案与收件箱、大脑与记忆、数字家园）与「系统与连接」（模型与接入、任务与事件、运维与诊断、用量与请求），提供用量趋势、调用树、OTLP JSON 导出及各类运维配置。
 
 ---
 
@@ -126,10 +127,11 @@ Joule 面向单人自托管部署。主人通过 QQ（私聊与群聊）和 `/ad
 
 | 组件 | 核心职责 |
 | --- | --- |
+| `MindDO` | 全局大脑单例：存储自我认知、主人画像、分级记忆、联系人图谱、承诺与待办（`alarm()` 到期唤醒）、外部收件箱及 `ActionProposal` 审批状态机 |
 | `BridgeDO` | 维护 NapCat 反向 WebSocket 连接、聊天目录、限速熔断与持久化发送账本（`queued / sending / sent / unknown / failed / rejected`） |
-| `ThreadDO` | 会话级执行引擎（`pi-durable`），主人私聊共享 `owner` 线程，群与外部私聊按各自键隔离；管理人设、记忆、技能、Code Mode、`ModelAlarm` 出站与子任务权限复核 |
+| `ThreadDO` | 会话级执行引擎（`pi-durable`），涵盖 `owner` 主人会话、`work:*` 后台工作流、`ext:mail:*` 邮件线程与隔离的普通 `group:*` / `private:*` 会话 |
 | `SubagentDO` | 异步子任务执行，冻结派出时的身份与能力快照，支持显式分配工作区（`sandboxId`）与收窄 MCP 工具列表（`mcpTools`） |
-| `RegistryDO` | 全局设置、模型账号与 OAuth 加密凭据（`OAUTH_STORE_KEY`）、人设、技能（双版本 CAS）、跨目标发送与会话 MCP 授权 |
+| `RegistryDO` | 全局设置、模型账号与 OAuth 加密凭据（`OAUTH_STORE_KEY`）、人设、技能（双版本 CAS）与动态 MCP 服务配置 |
 | `RequestsDO` | 集中保存有界模型请求快照、Token 用量、Code Mode 工具树，以及各会话/子任务的只读展示副本（`view:thread:*` / `view:sub:*`） |
 | `ScheduleDO` / `EventsDO` | `ScheduleDO` 负责定时规则调度；Worker 每日 UTC 19:30 Cron 直接触发各 `ThreadDO` 维护；`EventsDO` 负责 Gmail / Outlook / Joule 邮箱 / GitHub App 事件的验签、去重与向 owner 的投递 |
 | `SandboxDO` / `CloudflareWorkspaceResourcesDO` | 按需启动 Cloudflare 编码容器，管理 `/scratch` 备份、`/out` 导出及 `r2://` 持久对象，登记分配独立工作区并执行有界 GC |
@@ -212,7 +214,7 @@ npm run check
 完整步骤、Secret 清单与故障排查见 [部署与验证](docs/DEPLOY.md) 与 [Workers 开发与管理](workers/README.md)。
 
 1. **准备部署档案**：复制 `workers/deployments/example.json` 为被 Git 忽略的 `workers/deployments/my.local.json`，填入 Worker 名称、`PUBLIC_ORIGIN`、路由域名与 R2 桶名称。
-2. **配置运行密钥**：参考 `.env.example` 准备 `.env`，必填 `NAPCAT_TOKEN` 与 `QQ_OWNER`（主人 QQ 号），按需填入 `DEEPSEEK_APIKEY` 与 `GEMINI_API_KEY`。`ADMIN_TOKEN` 与 `OAUTH_STORE_KEY`（32 字节加密主密钥，已有实例切勿覆盖）由 `workers/scripts/put-secrets.sh` 从 `secrets/admin-token.env` 和 `secrets/oauth-store-key.env` 读取并在缺失时自动生成，不从 `.env` 读取。准备就绪后运行 `bash workers/scripts/put-secrets.sh deployments/my.local.json` 上传。
+2. **配置运行密钥**：参考 `.env.example` 准备 `.env`，若开启 QQ 通道可配置 `NAPCAT_TOKEN` 与 `QQ_OWNER`（可选，不配时仅管理台与自有邮箱/事件运行），按需填入 `DEEPSEEK_APIKEY` 与 `GEMINI_API_KEY`。`ADMIN_TOKEN` 与 `OAUTH_STORE_KEY`（32 字节加密主密钥，已有实例切勿覆盖）由 `workers/scripts/put-secrets.sh` 从 `secrets/admin-token.env` 和 `secrets/oauth-store-key.env` 读取并在缺失时自动生成，不从 `.env` 读取。准备就绪后运行 `bash workers/scripts/put-secrets.sh deployments/my.local.json` 上传。
 3. **接入模型与设备**：
    - **NapCat**：配置反向 WebSocket 指向 `wss://<Worker 域名>/onebot`，携带相同 `NAPCAT_TOKEN`。
    - **模型账号**：DeepSeek 通过 `DEEPSEEK_API_KEY`（`.env` 中为 `DEEPSEEK_APIKEY`）配置，Gemini 通过 `GEMINI_API_KEY` 配置。个人 ChatGPT 订阅可在 `/admin/` 管理台下载一次性本机配对助手完成 Codex OAuth 登录。

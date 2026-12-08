@@ -25,7 +25,7 @@ import { MediaRepository, type AssetRef } from "../media/repository";
 import { hostedSearchSteps, modelChange, selectionFromAgent } from "../models";
 import { createOutlookTools } from "../outlook/tools";
 import { ownerIds, scopeOf, type Target, type TurnKind } from "../policy";
-import { BASE_IDENTITY_RULE, DELEGATION_RULE, PI_SAFETY_RULE, SEND_RULE, WEB_RULE } from "../prompt";
+import { BASE_IDENTITY_RULE, DELEGATION_RULE, DIGITAL_HOME_RULE, PI_SAFETY_RULE, SEND_RULE, WEB_RULE } from "../prompt";
 import { captureModels, requestTrace } from "../requests/capture";
 import type { RequestBinding } from "../requests/types";
 import { decodeFileRead, sandboxFailure, type SandboxFailure } from "../sandbox/client";
@@ -178,7 +178,7 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
           },
         })],
         sections: [
-          section("rules", () => [BASE_IDENTITY_RULE, SEND_RULE, WEB_RULE, PI_SAFETY_RULE, MEMORY_RULE].join("\n\n")),
+          section("rules", () => [BASE_IDENTITY_RULE, SEND_RULE, WEB_RULE, PI_SAFETY_RULE, MEMORY_RULE, ...(isPrivilegedThread(ns) ? [DIGITAL_HOME_RULE] : [])].join("\n\n")),
           ...(ns === "owner" ? [section("delegation", () => DELEGATION_RULE)] : []),
         ],
         tools: [

@@ -18,6 +18,7 @@ const ensureModels = lazy(() => import("./models"), m => m.initModels());
 const ensureCua = lazy(() => import("./cua"), m => m.initCuaGrants());
 const ensureMemOps = lazy(() => import("./memory-ops"), m => m.initMemoryOps());
 const ensureAccess = lazy(() => import("./access"), m => m.initAccess());
+const ensureMind = lazy(() => import("./mind"), m => m.initMind());
 
 const managementPages: Record<string, HTMLElement> = Object.create(null);
 const pendingSubtabs: Record<string, string> = Object.create(null);
@@ -63,11 +64,17 @@ async function loadSubtab(view: string, tab: string): Promise<unknown> {
     if (tab === "models-qq") return m.loadSettings();
     return m.loadModel();
   }
+  if (view === "inbox") {
+    const m = await ensureMind();
+    if (tab === "inbox-external") return m.loadInbox();
+    return m.loadProposals();
+  }
   if (view === "memory") {
     const mo = await ensureMemOps();
     if (tab === "memory-threads") return (await ensureModels()).loadOverview();
     if (tab === "memory-skills") return Promise.all([mo.loadSkills(), mo.loadSkillRuntime()]);
     if (tab === "memory-persona") return (await ensureAccess()).loadAccessPersona();
+    if (tab === "memory-mind") return (await ensureMind()).loadMind();
     return mo.loadMemory();
   }
   if (view === "operations") {
@@ -94,7 +101,7 @@ async function loadManagement(view: string) {
     if (p) { delete pendingSubtabs[view]; applySubtabSilently(view, p); }
   } finally { loadingViews.delete(view); }
   const c = managementPages[view] as (Partial<UiTabsElement> & { getAttribute?(n: string): string | null }) | undefined;
-  const fallback: Record<string, string> = { models: "models-core", memory: "memory-entries", operations: "ops-schedules", access: "access-ops-tab" };
+  const fallback: Record<string, string> = { inbox: "inbox-proposals", models: "models-core", memory: "memory-entries", operations: "ops-schedules", access: "access-ops-tab" };
   return loadSubtab(view, pendingSubtabs[view] || c?.value || c?.getAttribute?.("default-value") || fallback[view] || "");
 }
 
@@ -188,7 +195,7 @@ for (const b of document.querySelectorAll<HTMLButtonElement>(".nav-btn[data-view
 }
 $("shortcuts-btn").addEventListener("click", () => { const d = dlg("shortcuts-dialog"); if (d.open) d.close(); else d.showModal(); });
 $("shortcuts-close").addEventListener("click", () => dlg("shortcuts-dialog").close());
-const VIEWS = ["usage", "chat", "models", "memory", "operations", "access", "workspace"] as const;
+const VIEWS = ["chat", "inbox", "memory", "workspace", "models", "operations", "access", "usage"] as const;
 document.addEventListener("keydown", e => {
   if (!readToken() || $("app").hidden || e.metaKey || e.ctrlKey || e.altKey || e.isComposing) return;
   const tgt = e.target as HTMLElement | null;
@@ -197,7 +204,7 @@ document.addEventListener("keydown", e => {
   if (modal && modal !== $("shortcuts-dialog")) return;
   if (e.key === "?") { e.preventDefault(); const d = dlg("shortcuts-dialog"); if (d.open) d.close(); else d.showModal(); return; }
   if (dlg("shortcuts-dialog").open) return;
-  if (e.key >= "1" && e.key <= "7") { e.preventDefault(); consoleView(VIEWS[Number(e.key) - 1]!); return; }
+  if (e.key >= "1" && e.key <= "8") { e.preventDefault(); consoleView(VIEWS[Number(e.key) - 1]!); return; }
   if (e.key === "r") { e.preventDefault(); void refresh(); if (cs.view === "usage") runtimeHooks.refreshUsage?.(); else if (cs.view === "chat") { cs.chatAfter = null; void runtimeHooks.loadChat?.(); } }
 });
 const syncHash = () => {

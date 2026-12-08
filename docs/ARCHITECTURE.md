@@ -6,24 +6,31 @@
 
 `workers/src/index.ts` 提供公开 Landing 页（`/`、`/landing.<hash>.js`、`/joule.<hash>.png`）、`/healthz`、`/onebot` NapCat 反向 WebSocket、`/cua/join/*` 桌面设备配对、管理台与管理 API、私有媒体下载、MCP OAuth 与定时任务入口。公开 `/healthz` 仅证明 Worker 存活，不访问 DO；运行详情位于鉴权的 `/admin/health`，管理数据和写操作必须携带 Bearer `ADMIN_TOKEN` 或经 `POST /admin/session` 签发的 `HttpOnly` 会话票据（配合 `X-Joule-Admin: 1` 同源头校验）。Codex 配对入口先校验票据格式，再按实际流字节读取最多 64 KiB JSON，令牌字段最多 16,384 字符，最终由 Registry 校验并消费票据。
 
-1. 独立 NapCat 经 `/onebot` 连接 `BridgeDO`；Bridge 校验身份、触发条件和作用域，记录消息并路由到 `ThreadDO`。
-2. 每个会话的 `ThreadDO` 运行 `pi-durable`，组合人设、记忆、技能与工具；模型调用由 `RegistryDO` 中的账号与模型配置决定。
-3. QQ 回复经 Bridge 的发送账本与限速规则投递；管理台网页续聊共享相应会话上下文，网页回复默认留在网页（网页管理员显式指定 `target` 时可投递到授权 QQ 会话）。
-4. 子任务在 `SubagentDO` 中运行，定时任务由 `ScheduleDO` 调度，外部事件由 `EventsDO` 处理。
+1. 独立 NapCat（可选）经 `/onebot` 连接 `BridgeDO`；Bridge 校验身份、触发条件和作用域，记录消息并路由到 `ThreadDO`。
+2. `ThreadDO` 覆盖四类线程：`owner`（主人主会话）、`work:<名称>`（自主后台工作流）、`ext:mail:<16hex>`（Joule 自有邮箱外部来信会话）与隔离的普通 QQ 会话（`group:<群号>` / `private:<QQ号>`）。执行前根据线程域从 `MindDO` 投影上下文（信息墙）。
+3. QQ 回复经 Bridge 的发送账本与限速规则投递；管理台网页续聊共享相应会话上下文，网页回复默认留在网页（网页主人在交互回合显式指定 `target` 时可投递到 QQ）；外部邮箱线程可通过 `mail_thread_reply` 回信，触发 Tier 2 审批的动作由 `ActionProposal` 挂起待主人批准。
+4. 子任务在 `SubagentDO` 中运行，定时任务由 `ScheduleDO` 调度，外部事件由 `EventsDO` 处理，全局大脑与到期承诺闹钟由 `MindDO` 管理。
 
-## 2. 身份与权限边界
+## 2. 统一身份、分级自治与信息墙
 
-每轮执行绑定触发时的身份、会话和入口，工具不能通过模型传入的 QQ 号、namespace 或路径取得额外权限。owner 账号来自 `QQ_OWNER`。`workers/src/auth/policy.ts` 统一判定本轮执行身份和任务租约。`auth/management.ts` 集中管理 QQ 用户、设备、MCP、技能四类显式授权，管理台的授权路由集中在 `auth/routes.ts`，owner 的查询与变更工具集中在 `auth/tools.ts`。管理台与 owner 共用 `inspect` 和 `apply`，查询可按账号和会话聚合。执行时，各能力从原有存储核对最新授权、任务快照、修订号及逐次审批。
+系统定位为单主人个人智能体（`workers/src/identity.ts`）：管理台网页账号 `admin:web` 与可选的 `QQ_OWNER` 统一识别为主人（`isOwnerActor`），不再保留多租户外部授权表或跨主线程 `agent_send`。`workers/src/auth/policy.ts` 判定本轮执行身份、`domain`（`direct_human` / `mission_continuation` / `background_work` / `external_untrusted` / `scheduled_event`）与任务租约：
 
-子任务保存派出时的身份快照，使用能力时仍检查当前授权；不把后来到达的其他人的消息当作派出者授权。群或其他私聊的上下文读取范围以当前线程为准。
+- **主人工作线程（`owner` 与 `work:*`）**：拥有完整个人工具、数字家园 `r2://home/`、`MindDO` 读写与管理控制面；后台工作流按 `workers/src/agency/policy.ts` 的 Tier 0（只读与内记）、Tier 1（安全内部进展与可信草稿）直接执行，Tier 2（外发邮件或跨目标写操作）写入 `action_proposals` 挂起生成审批提案。
+- **外部来信线程（`ext:mail:<hash>`）**：围绕外部发件人与规范化主题维持连续上下文，仅挂载只读查证、外部观察上报（`note_observation` / `relay_to_owner`）与受限回信工具；回信携带 `X-Joule-Loop: 1` 与每小时每发件人限频（5 次），并向主人汇报摘要。
+- **普通 QQ 群聊与外部私聊（`group:*` / `private:*`）**：保留纯对话能力，零高危工具（禁止沙箱命令、设备、MCP、外发或控制面）；`workers/src/mind/projection.ts` 的 Context Projection 强制剥离 `owner_private` 记忆与内部信息，严防信息泄漏与 Confused Deputy。
+
+子任务保存派出时的身份快照，执行敏感能力时仍检查当前主人权限与代次（`session_generation`）。
 
 ## 3. 组件职责
 
 | 组件 | 责任 |
 | --- | --- |
+| 组件 | 责任 |
+| --- | --- |
+| `MindDO` | 统一大脑单例（`v13` 迁移）：维护 `self_identity`、`owner_profile`、`people`、分级记忆、`commitments`（通过 `alarm()` 唤醒 `work:commitment:<id>`）、`external_inbox` 与 Tier 2 `action_proposals`，并幂等回填旧版 `owner` 记忆 |
 | `BridgeDO` | NapCat 连接、聊天目录、发送规则与投递账本（不运行模型；回执未知保持 `unknown` 不盲目重发） |
-| `RegistryDO` | 运行设置、运维设置、统一告警状态机（含恢复通知与确认/关闭）、模型账号、技能、人设、授权与动态 MCP 服务配置（写操作使用 revision CAS） |
-| `ThreadDO` | 会话执行、输入准入、会话代次、聊天记录、记忆、规则与工具状态（`thread.ts` + `thread/runtime.ts` + `mcp/admin.ts`；记忆管理 HTTP 路由在 `admin/memory-routes.ts`） |
+| `RegistryDO` | 运行设置、运维设置、统一告警状态机（含恢复通知与确认/关闭）、模型账号、技能、人设与动态 MCP 服务配置（写操作使用 revision CAS） |
+| `ThreadDO` | 会话执行引擎（`owner`、`work:*`、`ext:mail:*`、普通 `group:*` / `private:*`），管理输入准入、会话代次、聊天记录、线程记忆、规则与工具状态（`thread.ts` + `thread/runtime.ts` + `mcp/admin.ts`；记忆管理 HTTP 路由在 `admin/memory-routes.ts`） |
 | `RequestsDO` | 模型请求明细、用量统计、工具执行追踪、上下文监控、拓扑以及各会话/子任务的只读展示副本 |
 | `ScheduleDO` / `EventsDO` | `ScheduleDO` 靠自身 DO alarm 调度定时任务；`EventsDO` 管理外部事件来源（GitHub App / Gmail / Outlook / Joule 邮箱）与投递状态；每 5 分钟 Cron 驱动事件/发送/告警/Cua 轮询及每小时临时文件清理，每日 UTC 19:30 由 Worker `scheduled()` 直接触发各线程维护 |
 | `SubagentDO` | 子任务独立执行、心跳与结束 14 天后清理 |
