@@ -267,7 +267,7 @@ describe("memory store, tools, extractor and consolidation", () => {
     expect(await runDurableObjectAlarm(mind)).toBe(false);
 
     await expect.poll(async () => (await mind.listProposals("pending")).length, { timeout: 8_000 }).toBe(1);
-    expect(workSeen.outputs[0]).toContain("发送 Q4 发票确认邮件给财务");
+    await expect.poll(() => workSeen.outputs[0], { timeout: 8_000 }).toContain("发送 Q4 发票确认邮件给财务");
 
     // Background work:* cannot approve its own Tier 2 proposal; Admin / Owner interactive approves it cleanly
     const prop = (await mind.listProposals("pending"))[0]!;

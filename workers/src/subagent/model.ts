@@ -77,7 +77,7 @@ export function narrowIdentity(current: SubagentIdentity, next: SubagentIdentity
 }
 export function confirmedIdentity(identity: SubagentIdentity, owners: readonly string[]): SubagentIdentity {
   const as = identity.as;
-  return as && (as.admin === true && as.userId === "admin:web" || as.owner === owners.includes(as.userId)) ? identity : { turn: identity.turn };
+  return as && ((as.admin === true && (as.userId === "admin:web" || as.userId === "owner")) || as.owner === owners.includes(as.userId)) ? identity : { turn: identity.turn };
 }
 export function reportText(kind: "done" | "failed" | "timeout", id: string, task: string, text: string): string {
   const label = kind === "done" ? "[子 agent 完成]" : kind === "failed" ? "[子 agent 失败]" : "[子 agent 超时]";
