@@ -30,18 +30,20 @@ export async function clearThreadSteps(storage: Pick<DurableObjectStorage, "dele
 
 export function createStepsExtension(deps: {
   storage: Pick<DurableObjectStorage, "get" | "put" | "delete">;
-  currentTurn(api: ToolExecutionApi, context: Context): Promise<{ generation: number; allowed: boolean } | undefined>;
+  currentTurn(api: ToolExecutionApi, context: Context): Promise<{ generation: number; allowed: boolean; isWeb?: boolean } | undefined>;
 }) {
   return defineExtension({
     name: "cs.steps",
     tools: [{
       ...defineTool({
         name: "update_steps", replay: "safe",
-        description: "维护当前多步任务的进度清单（在管理台网页实时展示步骤卡片，不向 QQ 群发刷屏）。当任务包含 3～12 个实质步骤（尤其是并行工具、多个 subagent 或跨回合推进）时使用；1～2 步简单问答不调用。清单只追踪实质工作项（不必把最终 send_message 本身列为末步）。每次传入完整有序列表全量替换旧列表（传 [] 清空）：当前执行项标为 in_progress（并行时可多项同时），其余标为 pending、done、skipped 或 failed；在首个实质工具调用时并行初始化，实质工作全部完成或调用 send_message(final:true) 前标为 done。",
+        description: "维护当前多步任务的进度清单（管理台网页显示步骤卡片；QQ 入口需配合 send_message 同步关键步进）。仅用于含 3～12 个实质步骤的多步或并行任务；1～2 步简单问答、纯查询或仅单次派发子任务并转达结果时不调用。清单只追踪实质工作项（不把最终 send_message 本身列为末步）。标题用简短祈使句和大白话（4～14 字），不写步骤编号、内部 ID 或代码符号。每次传入完整有序列表全量覆盖（传 [] 清空，推进时保持原步骤标题一致）：首个实质工具调用时并行初始化；中间步骤变为 done/failed 且仍有未完成项时，若当前为 QQ 入口，同轮调用 send_message（省略 final）按「[步骤 已完成/总数 ✓] 刚完成步骤标题\\n1～2 句结果与下一步」同步用户（失败用 ✕，跳过用 –；初始化和网页入口不发 QQ）；全部完成后必须先调用 update_steps 将所有步骤标为 done，再单独调用 send_message(final:true)（切勿与 final:true 并行）。",
         parameters: Type.Object({ steps: Type.Array(StepItem, { maxItems: 12, description: "完整有序步骤列表（最多 12 项，每次调用全量覆盖；传 [] 清空）。" }) }, { additionalProperties: false }),
         execute: async ({ steps }, api, context) => {
           const turn = await deps.currentTurn(api, context);
           if (!turn?.allowed) return { isError: true, output: [{ type: "text", text: "steps_denied：当前回合不支持更新步骤清单。" }] };
+          const prev = await deps.storage.get<SavedThreadSteps>(STEPS_STORAGE_KEY);
+          const prevStatus = new Map(prev?.generation === turn.generation ? prev.steps.map(s => [s.title, s.status]) : []);
           const normalized: StepItem[] = [];
           for (const item of steps) {
             const title = safeText(item.title).replace(/\s+/g, " ").trim().slice(0, 120);
@@ -50,9 +52,27 @@ export function createStepsExtension(deps: {
           }
           const open = normalized.filter(s => isOpenStep(s.status)).length;
           const completed = normalized.filter(s => s.status === "done" || s.status === "skipped").length;
+          const hasPrev = prev?.generation === turn.generation;
+          const newlyDone = hasPrev ? normalized.filter(s => s.status === "done" && prevStatus.get(s.title) !== "done").map(s => s.title) : [];
+          const newlyFailed = hasPrev ? normalized.filter(s => s.status === "failed" && prevStatus.get(s.title) !== "failed").map(s => s.title) : [];
           if (open > 0) await deps.storage.put(STEPS_STORAGE_KEY, { generation: turn.generation, updatedAt: Date.now(), steps: normalized } satisfies SavedThreadSteps);
           else await deps.storage.delete(STEPS_STORAGE_KEY);
-          return { output: [{ type: "text", text: JSON.stringify({ ok: true, completed, total: normalized.length, open }) }] };
+          return {
+            output: [{
+              type: "text",
+              text: JSON.stringify({
+                ok: true,
+                completed,
+                total: normalized.length,
+                open,
+                ...(open > 0 && newlyDone.length ? { newlyDone } : {}),
+                ...(open > 0 && newlyFailed.length ? { newlyFailed } : {}),
+                ...(open > 0 && !turn.isWeb && (newlyDone.length || newlyFailed.length) ? {
+                  hint: "如当前为 QQ 入口且本轮尚未同步本步进展，请顺手调用 send_message（不带 final），按「[步骤 已完成/总数 ✓] 标题\\n1～2 句结果与下一步」格式简短通知用户（失败用 ✕）。",
+                } : {}),
+              }),
+            }],
+          };
         },
       }),
       callers: ["model"] as const,
