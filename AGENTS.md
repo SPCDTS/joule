@@ -25,6 +25,14 @@
 - 测试分池与文件预算：纯逻辑单测须登记到 `workers/test/projects.mjs` 的 `NODE_TESTS`；`workers` 池测试文件数上限为 `36`。修 bug、补 review 回归或扩展同域测试须追加到对应业务域现有文件，禁止新建 `*-fix`、`*-fixes`、`*-review`、`*-regression`、`*-regressions` 或 `*-pr<数字>` 文件。
 - 测试清理顺序与卫生门禁：`workers` 池全局通过 `workers/test/setup-workers.ts` 兜底清理已驱逐 DO 存储，并依次执行 `reset()` 与 `vi.restoreAllMocks()`。自定义 `afterEach` 必须依次执行：关闭客户端连接、`reset()`、按需调用 `abortAllDurableObjects()`、最后 `vi.restoreAllMocks()`；禁止在 `reset()` 前调用 `abortAllDurableObjects()`（会绕过 `deleteAllDurableObjects()` 清理）或提前还原 mock。容量与超时边界须用批量预置或可注入小超时，不写长等待或数百次串行 DO RPC；`npm run test:ci` 自动执行上述测试卫生门禁。
 - 中文说明采用中文正文；编辑已有文本前检查编码、BOM 和换行，并原样保留。
+- **代码与文档同 PR 同步**：凡修改对外契约、默认限额、环境变量或密钥、HTTP 路由、工具名与参数、权限或审批默认策略、管理台导航与按钮文案、设备接入或 CI/构建流程，必须在同一 PR 中同步更新对应文档，不得留待后续补写：
+  - 架构、入口路由与 DO 职责：`docs/ARCHITECTURE.md`、`README.md`
+  - 资源预算、沙箱、Skill 状态、MCP 与子任务委派：`docs/CLOUD-PARITY.md`、`docs/MCP-SETUP.md`
+  - 管理台分区、按钮文案、HTTP 接口与保留口径：`docs/ADMIN-CONSOLE.md`、`workers/README.md`
+  - 记忆、Agent 通信、附件诊断、GitHub、部署与密钥：`docs/MEMORY-SYSTEM.md`、`docs/AGENT-COMMUNICATION.md`、`docs/ATTACHMENT-DIAGNOSTICS.md`、`docs/GITHUB-EVENTS.md`、`docs/DEPLOY.md`
+  - 设备与外部环境（Cua / Android ARC / WSB / Workshop）：`docs/DEVICE-MCP.md`、`deploy/cua/README.md`、`docs/android-arc-setup.md`、`docs/WINDOWS-MCP.md`、`docs/WORKSHOP-LOCAL.md`
+  - 架构图同步：改动 `site/index.html` 的物理部署或事件循环图时，同步检查 `docs/assets/{deployment,event-loop}-{light,dark}.svg` 与 `README.md`（保持深/浅双色与 `<picture>` 浅色兜底）。
+- **文档术语与表达一致**：产品正文统一称 `Joule`（仅真实文件系统路径、systemd 单元与既有 Worker 名保留 `cs-agent`）；管理界面统一称 `管理台`（不用 `管理页` 或 `管理面板`），界面路径与按钮统一用 `「...」`；禁用营销套话、未定义内部缩写（如 `Harness`）、破折号连接句子与多层嵌套括号长句，保持一句一事，并核对跨文件相对路径与 `#anchor` 有效。
 - 不提交 `.env`、`secrets/`、`data/`、`workspace/`、`napcat/` 或真实执行环境数据。
 - 不修改已上线 DO 的迁移历史；主/子 agent 的 `alarm()` 必须先派发已经准备好的模型请求。
 - 退役设备接入时保留持久 VM 的工作区和项目盘。WSB 是独立的临时环境，其 session 关闭后销毁。
@@ -38,5 +46,6 @@
 - 运行时硬边界与并发：涉及大对象编解码、并发 `Promise.all` 或经过全局单例 DO（`BridgeDO`、`RequestsDO`、`RegistryDO`）的路径，核算峰值内存（DO 128 MiB 上限）、WS 帧上限（32 MiB）、RPC 超时与 CPU 预算，防止单点 OOM 或打断共享连接。
 - 安全与平台红线：同步核查授权/命名空间隔离、凭据与 PII 脱敏顺序（先检测再截断）、后台 RPC 是否挂 `ctx.waitUntil()`、DO 迁移历史未改及主/子 agent `alarm()` 首行派发模型请求。
 - CI 耗时与测试卫生：核查 CI Summary 慢测榜，确认无 >3s 新慢测、未私自拉高超时、未将纯逻辑误放进 `workers` 池、未突破 `workers` 池文件数上限，且未与同域已有文件重复搭建全栈 DO 夹具。
+- 文档与代码一致：凡涉及契约、配置项、路由、工具签名、默认限额、管理台文案或 CI 流程的代码 PR，核对对应文档是否在同一 PR 中同步更新，术语统一且无断链。
 
 详细流程见 [CONTRIBUTING.md](CONTRIBUTING.md) 和 [CLAUDE.md](CLAUDE.md)。
