@@ -13,6 +13,8 @@ const request = (path: string, options: RequestInit = {}) =>
 // 先核对正在服务的版本，再写入测试数据。新版本或域名尚在传播时有界重试。
 test.beforeAll(async () => {
   const deadline = Date.now() + 90_000;
+  const stableMs = process.env.JOULE_E2E_LOCAL_ORIGIN ? 0 : 30_000;
+  let readySince: number | undefined;
   let reason = '尚未收到响应';
   do {
     try {
@@ -27,11 +29,23 @@ test.beforeAll(async () => {
       for (const name of ['worker', 'requests', 'r2']) {
         assert.equal(report.components[name], 'ready', name + ' 未就绪');
       }
-      return;
+      // 口令轮换时同一测试域名可暂时同时命中新旧版本。确认表单接口签发 Cookie。
+      const login = await request('/admin/session', {
+        method: 'POST',
+        headers: { Origin: origin, 'X-Joule-Admin': '1', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token: process.env.STAGING_ADMIN_TOKEN }),
+      });
+      assert.equal(login.status, 200, '登录探针 HTTP ' + login.status);
+      assert.ok(login.headers.has('set-cookie'), '登录探针未签发 Cookie');
+      await login.arrayBuffer();
+      readySince ??= Date.now();
+      if (Date.now() - readySince >= stableMs) return;
+      reason = '部署就绪信号尚未持续 30 秒';
     } catch (error) {
+      readySince = undefined;
       reason = error instanceof Error ? error.message : String(error);
     }
-    await delay(1500);
+    await delay(3000);
   } while (Date.now() < deadline);
   throw Error('等待测试部署就绪超时。' + reason);
 });
