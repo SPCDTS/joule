@@ -4,7 +4,7 @@ import { scopePrefix } from "../media/repository";
 import { relativeSandboxPath, SKILL_STATE_ROOT, type RuntimeSnapshot, type SandboxClient } from "../sandbox/client";
 import { TokenVault } from "../shared/crypto";
 import { sha256Hex } from "../shared/hash";
-import { SKILL_MAX_OUTPUT_BYTES, SKILL_MAX_OUTPUT_FILES, SKILL_STATE_FILE_MAX_BYTES, SKILL_STATE_MAX_BYTES, SkillNameSchema } from "./grants";
+import { SKILL_MAX_OUTPUT_BYTES, SKILL_MAX_OUTPUT_FILES, SKILL_STATE_FILE_MAX_BYTES, SKILL_STATE_MAX_BYTES, SkillNameSchema } from "../skills";
 
 const SKILL_STATE_HEAD = "skill-state:head", SKILL_STATE_RECENT = "skill-state:recent";
 const strict = { additionalProperties: false } as const;

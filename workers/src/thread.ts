@@ -3,15 +3,17 @@ import type { MutableModels } from "@earendil-works/pi-ai/models";
 import { InboxDoc, LiveDoc, type Conversation, type Harness, type Submission } from "@earendil-works/pi-durable";
 import { DurableObjectSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import { DurableObject } from "cloudflare:workers";
+import { isExternalMailThread, isPrivilegedThread, isWorkThread } from "./agency/policy";
 import { assertNoCredentials, type AgentMessage } from "./communication/service";
 import { MESSAGE_SCHEMA, recall, recordMessage, withReplyContext, type RecallOptions } from "./context";
 import { ThreadDeliveryHost, type DeliverySource } from "./delivery";
 import type { Env } from "./env";
+import { ownerQqId } from "./identity";
 import type { EventRunStatus } from "./events/model";
 import { runMaintenanceJob, type MaintenanceJob, type MaintenanceReport } from "./maintenance";
 import { runConsolidate, synthesizeProfile } from "./maintenance/consolidate";
 import { McpAdmin } from "./mcp/index";
-import { MCP_POLICY_SCHEMA, McpPolicyStore, type McpGrant } from "./mcp/policy";
+import { MCP_POLICY_SCHEMA, McpPolicyStore } from "./mcp/policy";
 import { MCP_CATALOG_SCHEMA } from "./mcp/schema";
 import { MediaRepository, gcMediaTickets } from "./media/repository";
 import { MemoryExtractor, directComplete, EXTRACT_ALARM_DELAY_MS, type ExtractComplete } from "./memory/extractor";
@@ -23,7 +25,6 @@ import { inboundKey, ownerIds, scopeOf, type InboundInput, type Target, type Tur
 import { captureModels, withTraceInput } from "./requests/capture";
 import { notifyAdmin } from "./requests/live-hub";
 import type { EventQuery } from "./requests/types";
-import { decodeFileRead } from "./sandbox/client";
 import { parseScheduleInputKey } from "./schedule/model";
 import type { ScheduleAccess } from "./schedule/tools";
 import { effectiveSettings, threadOpsSettings, type ModelSelection, type Settings } from "./settings";
@@ -56,11 +57,11 @@ export class ThreadDO extends DurableObject<Env> {
     communicate: (to, text, seed, id, childModel, childSteer) => this.subagentHost.sendAgentMessage({ to, text, ...(childModel ? { childModel } : {}), ...(childSteer ? { childSteer: true as const } : {}) }, seed, undefined, id),
   });
   private readonly deliveryHost = new ThreadDeliveryHost({ env: this.env, ctx: this.ctx, database: this.database, initialize: () => this.initialize(), namespace: () => this.namespace(), sessionGeneration: () => this.sessionGeneration(), resolvePolicyPrincipal: (i, o) => this.policy.resolvePolicyPrincipal(i, o) });
-  private readonly policy: ThreadPolicy = new ThreadPolicy({ env: this.env, database: this.database, namespace: () => this.namespace(), sessionGeneration: () => this.sessionGeneration(), subagentAccess: (id, c) => this.subagentHost.subagentAccess(id, c), agentAuthority: i => this.subagentHost.agentAuthority(i), subagentReportSource: i => this.subagentHost.subagentReportSource(i) });
+  private readonly policy: ThreadPolicy = new ThreadPolicy({ env: this.env, database: this.database, namespace: () => this.namespace(), sessionGeneration: () => this.sessionGeneration(), subagentAccess: (id, c) => this.subagentHost.subagentAccess(id, c), subagentReportSource: i => this.subagentHost.subagentReportSource(i) });
   private readonly subagentHost = new ThreadSubagentRuntime({
     env: this.env, ctx: this.ctx, database: this.database, subagents: this.subagents, skills: this.skills, initialize: () => this.initialize(), namespace: () => this.namespace(), sessionGeneration: () => this.sessionGeneration(),
     serial: w => this.serial(w), armPump: a => this.armPump(a), openMcp: async () => (await this.open()).mcp, audit: (k, d) => this.audit(k, d),
-    resolvePolicyPrincipal: (i, o) => this.policy.resolvePolicyPrincipal(i, o), codingAccess: p => this.policy.codingAccess(p), codingPrincipalForInput: i => this.policy.codingPrincipalForInput(i), mcpAuthority: i => this.policy.mcpAuthority(i),
+    resolvePolicyPrincipal: (i, o) => this.policy.resolvePolicyPrincipal(i, o), codingPrincipalForInput: i => this.policy.codingPrincipalForInput(i), mcpAuthority: i => this.policy.mcpAuthority(i),
   });
   private readonly mcpAdmin = new McpAdmin({ env: this.env, initialize: () => this.initialize(), prepare: async s => { await this.initialize(); await this.bindNamespace(s); }, open: async () => (await this.open()).mcp, generation: () => this.sessionGeneration(), currentAuthority: o => this.policy.currentMcpAuthority(o), publish: async () => {}, audit: (k, d) => this.audit(k, d) });
   private turnContextDeps(): TurnContextDeps { return { env: this.env, ctx: this.ctx, database: this.database, namespace: () => this.namespace(), sessionGeneration: () => this.sessionGeneration(), resolvePolicyPrincipal: (i, o) => this.policy.resolvePolicyPrincipal(i, o), loadSettings: () => this.loadSettings() }; }
@@ -83,7 +84,7 @@ export class ThreadDO extends DurableObject<Env> {
         agent_from: "TEXT", agent_hash: "TEXT", agent_files: "TEXT", agent_authority: "TEXT", mission_id: "TEXT", turn_context: "TEXT", workspace_epoch: "TEXT", revoked: "INTEGER NOT NULL DEFAULT 0",
       })) if (!inCols.has(name)) await tx.exec(`ALTER TABLE inbound ADD COLUMN ${name} ${def}`);
       const subCols = await cols("subagents"), outCols = await cols("outbox");
-      for (const [n, d] of [["summary", "TEXT"], ["mission_id", "TEXT"], ["revoked", "INTEGER NOT NULL DEFAULT 0"]] as const) if (!subCols.has(n)) await tx.exec(`ALTER TABLE subagents ADD COLUMN ${n} ${d}`);
+      for (const [n, d] of [["summary", "TEXT"], ["mission_id", "TEXT"], ["revoked", "INTEGER NOT NULL DEFAULT 0"], ["last_watch_at", "INTEGER"], ["last_progress_at", "INTEGER"], ["watch_alert_at", "INTEGER"], ["watch_seq", "INTEGER NOT NULL DEFAULT 0"]] as const) if (!subCols.has(n)) await tx.exec(`ALTER TABLE subagents ADD COLUMN ${n} ${d}`);
       for (const [n, d] of [["turn_id", "TEXT"], ["delivery_id", "TEXT"], ["input_id", "TEXT"]] as const) if (!outCols.has(n)) await tx.exec(`ALTER TABLE outbox ADD COLUMN ${n} ${d}`);
       if (!(await cols("web_outputs")).has("assets_json")) await tx.exec("ALTER TABLE web_outputs ADD COLUMN assets_json TEXT NOT NULL DEFAULT '[]'");
       await tx.exec(`CREATE UNIQUE INDEX IF NOT EXISTS outbox_delivery ON outbox(delivery_id); CREATE INDEX IF NOT EXISTS outgoing_intents_input ON outgoing_intents(input_id); CREATE INDEX IF NOT EXISTS inbound_turn ON inbound(turn_id); CREATE INDEX IF NOT EXISTS outbox_turn ON outbox(turn_id); CREATE INDEX IF NOT EXISTS inbound_platform ON inbound(platform_message_id,user_id,chat_kind,chat_id); CREATE INDEX IF NOT EXISTS outbox_message ON outbox(message_id); CREATE INDEX IF NOT EXISTS events_kind_at ON events(kind, at DESC); CREATE INDEX IF NOT EXISTS inbound_status_channel ON inbound(status, reply_channel); CREATE INDEX IF NOT EXISTS inbound_web_recent ON inbound(received_at DESC, message_id DESC) WHERE reply_channel='web' AND kind='message'; CREATE INDEX IF NOT EXISTS web_outputs_at ON web_outputs(at DESC, id DESC);`);
@@ -108,7 +109,6 @@ export class ThreadDO extends DurableObject<Env> {
   }
   async events(q: EventQuery) { await this.initialize(); return queryEvents(this.database, q); }
   async memoryList(ns: string, query: MemoryListQuery) { return (await this.memoryStore(ns)).list(query); }
-  async mcpAccess(scope: string, server: string) { await this.initialize(); return new McpPolicyStore(this.database).grant(scope, server); }
   async mcpApprovals(scope: string) { await this.initialize(); return queryMcpApprovals(this.database, scope); }
   async mcpToolCounts(): Promise<Record<string, number>> { await this.initialize(); return Object.fromEntries((await this.database.all<{ server_id: string; n: number }>("SELECT server_id,COUNT(*) AS n FROM mcp_catalog GROUP BY server_id")).map(r => [r.server_id, r.n])); }
   async mcpHealth(windowMs = 86_400_000) { await this.initialize(); return queryMcpHealth(this.database, windowMs); }
@@ -157,12 +157,18 @@ export class ThreadDO extends DurableObject<Env> {
       env: this.env, ctx: this.ctx, database: this.database, skills: this.skills, subagents: this.subagents, namespace: () => this.namespace(), models: () => this.models(), modelFetch: this.modelAlarm.fetch, loadSettings: f => this.loadSettings(f),
       currentInput: (h, r, id, c) => this.currentInput(h, r, id, c), currentRunInputId: (h, r, id, c) => this.currentRunInputId(h, r, id, c),
       prepareTurnContexts: (h, r, id, c) => prepareTurnContexts(this.turnContextDeps(), h, r, id, c), injectTurnContexts: (id, msgs) => injectTurnContexts(this.database, id, msgs),
-      memoryBinding: (i, ns) => this.memoryBinding(i, ns), sessionGeneration: () => this.sessionGeneration(), agentSend: (i, args, seed) => this.subagentHost.sendAgentMessage(args, seed, i),
-      exportAgentFile: async (i, path, scope, name) => { const f = await this.subagentHost.readAgentBlob(i, path); assertNoCredentials(new TextDecoder().decode(f.bytes), path); assertNoCredentials("", name); return new MediaRepository({ bucket: this.env.ASSETS, scope }).put({ ...f, name: name ?? f.name }); },
-      readAgentFile: async (i, path, opts) => decodeFileRead((await this.subagentHost.readAgentBlob(i, path)).bytes, opts),
+      memoryBinding: (i, ns) => this.memoryBinding(i, ns), sessionGeneration: () => this.sessionGeneration(),
       ownerTurnKind: i => this.ownerTurnKind(i), codingPrincipal: i => this.policy.codingPrincipalForInput(i), policyPrincipal: i => this.policy.resolvePolicyPrincipal(i),
       subagentCaller: (i, sel) => this.subagentHost.subagentCaller(i, sel), scheduleAccess: i => this.scheduleAccess(i), mcpAuthority: i => this.policy.mcpAuthority(i),
-      deliver: (i, t, o, opts) => this.deliveryHost.deliver(i, t, o, opts), syncSelfModel: async () => { await this.loadSettings(true); }, scheduleProfileSelfHeal: ns => this.scheduleProfileSelfHeal(ns),
+      deliver: (i, t, o, opts) => this.deliveryHost.deliver(i, t, o, opts),
+      hasPendingSubagentWork: async current => Boolean(
+        await this.database.get("SELECT 1 FROM subagents WHERE status='running' AND revoked=0 LIMIT 1")
+        || await this.database.get(
+          "SELECT 1 FROM inbound WHERE kind='subagent' AND status='queued' AND revoked=0 AND message_id!=? AND (?='' OR COALESCE(turn_id,'')!=?) LIMIT 1",
+          current.message_id, current.turn_id ?? "", current.turn_id ?? "",
+        )
+      ),
+      syncSelfModel: async () => { await this.loadSettings(true); }, scheduleProfileSelfHeal: ns => this.scheduleProfileSelfHeal(ns),
       audit: (k, d) => this.audit(k, d), runtimeWake: w => this.runtimeWake(w), closed: () => { this.runtime = undefined; this.runtimeStarted = false; },
     });
   }
@@ -175,8 +181,9 @@ export class ThreadDO extends DurableObject<Env> {
   private audit(kind: string, detail: object) { return this.database.run("INSERT INTO events(at,kind,detail) VALUES (?,?,?)", Date.now(), kind, JSON.stringify(detail)); }
 
   private async admit({ harness, root, mcp, syncSchedule }: Runtime, row: InboundRow): Promise<Submission> {
-    await syncSchedule(isWebAdmin(row) || row.kind === "schedule"); await mcp.syncConfig(await this.env.REGISTRY.getByName("main").mcpConfig(await this.namespace()));
-    if (row.persona_text === null) await this.database.run("UPDATE inbound SET persona_text=? WHERE message_id=? AND persona_text IS NULL", (await this.env.REGISTRY.getByName("main").persona()).text, row.message_id);
+    const ns = await this.namespace();
+    await syncSchedule(row.kind === "schedule" || isWebAdmin(row) || (ns === "owner" && row.kind !== "event")); await mcp.syncConfig(await this.env.REGISTRY.getByName("main").mcpConfig(ns));
+    if (row.persona_text === null) await this.database.run("UPDATE inbound SET persona_text=? WHERE message_id=? AND persona_text IS NULL", isPrivilegedThread(ns) ? (await this.env.REGISTRY.getByName("main").persona()).text : "", row.message_id);
     let whenBusy = row.when_busy;
     if (!whenBusy) {
       const inbox = await harness.snapshot(InboxDoc, root.id, context), active = await this.currentInput(harness, harness, root.id, context);
@@ -327,12 +334,30 @@ export class ThreadDO extends DurableObject<Env> {
   }
   async deliverMessage(input: InboundInput): Promise<"accepted" | "duplicate"> { if ((input.kind ?? "message") !== "message") throw new Error("deliverMessage requires a message input"); return this.queueInput(input); }
   async deliverEvent(input: InboundInput): Promise<"accepted" | "duplicate"> { if (input.kind !== "event") throw new Error("deliverEvent requires an event input"); return this.queueInput(input); }
+  async deliverWork(input: { thread: string; messageId: string; kind?: "schedule" | "event" | "message"; text: string; sender?: string; senderLabel?: string; mailbox?: string; mailId?: string; subject?: string }): Promise<"accepted" | "duplicate"> {
+    if (!isWorkThread(input.thread) && !isExternalMailThread(input.thread)) throw new Error("invalid_work_thread");
+    return this.serial(async () => {
+      await this.initialize();
+      await this.bindNamespace(input.thread);
+      const inserted = await this.database.transaction(async tx => {
+        const isMail = isExternalMailThread(input.thread);
+        const row = await tx.get<InboundRow>(
+          "INSERT OR IGNORE INTO inbound(message_id,platform_message_id,user_id,self_id,text,received_at,status,chat_kind,chat_id,nickname,scope_name,kind,reply_channel,session_generation) VALUES(?,?,?,?,?,?,'queued','private',?,?,?,?,'web',(SELECT generation FROM session_state WHERE id=1)) RETURNING *",
+          input.messageId, input.mailId ?? input.messageId, isMail ? (input.sender ?? "external") : "owner", input.mailbox ?? "", input.text, Date.now() / 1000,
+          isMail ? input.thread : "owner", input.senderLabel ?? (isMail ? (input.sender ?? "来信者") : "后台工作流"), input.subject ?? "", input.kind ?? (isMail ? "message" : "schedule"),
+        );
+        if (row) await this.armPump();
+        return row;
+      });
+      if (inserted) notifyAdmin(this.env, this.ctx, { topics: ["chat"], thread: input.thread, actor: "thread" });
+      return inserted ? "accepted" : "duplicate";
+    });
+  }
   private async queueInput(input: InboundInput): Promise<"accepted" | "duplicate"> { return (await this.enqueue(input, false)) ? "accepted" : "duplicate"; }
 
   agentChildAllowed(id: string) { return this.subagentHost.agentChildAllowed(id); }
   agentChildWake(id: string) { return this.subagentHost.agentChildWake(id); }
   agentGeneration() { return this.subagentHost.agentGeneration(); }
-  agentChildNarrow(id: string) { return this.subagentHost.agentChildNarrow(id); }
   agentReceive(message: AgentMessage) { return this.subagentHost.agentReceive(message); }
   subagentContext(id: string, options: RecallOptions) { return this.subagentHost.subagentContext(id, options); }
   subagentMemory(...args: Parameters<ThreadSubagentRuntime["subagentMemory"]>) { return this.subagentHost.subagentMemory(...args); }
@@ -359,14 +384,18 @@ export class ThreadDO extends DurableObject<Env> {
   }
   private rearmAlarm(): Promise<void> {
     return this.database.transaction(async tx => {
-      const deadline = await this.subagents.nextDeadline(tx), now = Date.now(), extraction = await tx.get<{ at: number | null }>("SELECT CASE WHEN EXISTS(SELECT 1 FROM extract_queue) THEN ? END AS at", now + EXTRACT_ALARM_DELAY_MS);
-      const due = [await this.ctx.storage.get(AGENT_WAKE) !== undefined ? now : undefined, await this.ctx.storage.get<number>(RUNTIME_WAKE), extraction?.at ?? undefined, deadline === undefined ? undefined : deadline <= now ? now + 30_000 : deadline].filter(at => at !== undefined);
+      const [deadline, watchAt] = await Promise.all([this.subagents.nextDeadline(tx), this.subagents.nextWatch(tx)]);
+      const now = Date.now(), extraction = await tx.get<{ at: number | null }>("SELECT CASE WHEN EXISTS(SELECT 1 FROM extract_queue) THEN ? END AS at", now + EXTRACT_ALARM_DELAY_MS);
+      const due = [await this.ctx.storage.get(AGENT_WAKE) !== undefined ? now : undefined, await this.ctx.storage.get<number>(RUNTIME_WAKE), extraction?.at ?? undefined, deadline === undefined ? undefined : deadline <= now ? now + 30_000 : deadline, watchAt === undefined ? undefined : watchAt <= now ? now + 30_000 : watchAt].filter(at => at !== undefined);
       if (this.modelAlarm.pending) due.push(Date.now());
       if (due.length) await this.ctx.storage.setAlarm(Math.min(...due)); else await this.ctx.storage.deleteAlarm();
     });
   }
   private async onAlarm<T>(op: () => Promise<T>): Promise<T> { const res = Promise.withResolvers<T>(); this.alarmCommands.push(async () => { try { res.resolve(await op()); } catch (e) { res.reject(e); } }); await this.requestPump(); return res.promise; }
-  private async eventStatus(row: InboundRow): Promise<EventRunStatus> { return row.status !== "done" ? (row.status === "failed" ? "failed" : "queued") : await this.database.get("SELECT 1 FROM outbox WHERE input_id=? LIMIT 1", row.message_id) ? "sent" : "silent"; }
+  private async eventStatus(row: InboundRow): Promise<EventRunStatus> {
+    if (row.status !== "done") return row.status === "failed" ? "failed" : "queued";
+    return (await this.database.get("SELECT 1 FROM outbox WHERE input_id=? UNION ALL SELECT 1 FROM web_outputs WHERE input_id=? LIMIT 1", row.message_id, row.message_id)) ? "sent" : "silent";
+  }
   async eventOutcome(key: string): Promise<EventRunStatus | undefined> {
     await this.initialize(); const row = await this.database.get<InboundRow>("SELECT * FROM inbound WHERE message_id=? AND kind='event'", key);
     if (!row) return; if (row.status === "queued" && !row.revoked && !this.settling.has(row.message_id)) await this.requestPump(); return this.eventStatus(row);
@@ -376,14 +405,14 @@ export class ThreadDO extends DurableObject<Env> {
     return isWebAdmin(i) && this.ctx.id.equals(this.env.THREAD.idFromName("owner")) ? i.kind : !i.turn_id || i.chat_kind !== "private" || !ownerIds(this.env).includes(i.user_id) ? undefined : i.kind;
   }
   private async scheduleAccess(input: InboundRow | undefined): Promise<ScheduleAccess> {
-    const p = await this.policy.resolvePolicyPrincipal(input); if (!p || p.domain === "external_untrusted") return { kind: "none" };
+    const p = await this.policy.resolvePolicyPrincipal(input); if (!p || p.domain === "external_untrusted" || (!p.scope.startsWith("work:schedule:") && p.scope !== "owner")) return { kind: "none" };
     if (p.domain === "schedule_run") { const k = parseScheduleInputKey(input!.message_id); return k ? { kind: "control", scheduleId: k.scheduleId, fireKey: k.fireKey } : { kind: "none" }; }
-    if (p.replyChannel === "web" || isWebAdmin(input!)) return { kind: "manage", actor: "admin:web" };
-    return await this.env.REGISTRY.getByName("main").canAccess({ user: "qq:" + p.actor, cap: "schedule", scope: scopeOf(targetOf(input!)) }) ? { kind: "manage", actor: `qq:${p.actor}` } : { kind: "none" };
+    if (!p.owner || p.scope !== "owner") return { kind: "none" };
+    return { kind: "manage", actor: p.replyChannel === "web" || isWebAdmin(input!) ? "owner" : `qq:${p.actor}` };
   }
   private async reportScheduleRun(row: InboundRow, status: "done" | "failed", answer: Awaited<ReturnType<Submission["wait"]>>["answer"]): Promise<void> {
     const key = parseScheduleInputKey(row.message_id); if (!key) return;
-    const sent = (await this.database.get<{ n: number }>("SELECT COUNT(*) AS n FROM outbox WHERE input_id=?", row.message_id))?.n ?? 0;
+    const sent = (await this.database.get<{ n: number }>("SELECT (SELECT COUNT(*) FROM outbox WHERE input_id=?) + (SELECT COUNT(*) FROM web_outputs WHERE input_id=?) AS n", row.message_id, row.message_id))?.n ?? 0;
     let note = ""; if (answer !== undefined) try { note = safeClip(await readAnswerText((await this.open()).harness, answer), 200).text; } catch {}
     try { await this.env.SCHEDULE.getByName("main").recordRun(key.scheduleId, { fire_key: key.fireKey, fire_at: key.fireAt, input_key: row.message_id, status: status === "failed" ? "failed" : sent ? "sent" : "silent", ...(status === "failed" ? { reason: "backend_failed" as const } : {}), sent, note, ended_at: Date.now() }); }
     catch (error) { logDiag(this.env, this.ctx, { event: "schedule_record_failed", thread: await this.namespace(), turnId: row.turn_id ?? undefined, error, detail: { key: row.message_id } }); }
@@ -391,7 +420,7 @@ export class ThreadDO extends DurableObject<Env> {
   async scheduleRunOutcome(key: string): Promise<{ status: "queued" | "done" | "failed" | "missing"; sent: number }> {
     await this.initialize(); const row = await this.database.get<InboundRow>("SELECT * FROM inbound WHERE message_id=? AND kind='schedule'", key);
     if (row?.status === "queued" && !row.revoked && !this.settling.has(row.message_id)) await this.requestPump();
-    return { status: row?.status ?? "missing", sent: (await this.database.get<{ n: number }>("SELECT COUNT(*) AS n FROM outbox WHERE input_id=?", key))?.n ?? 0 };
+    return { status: row?.status ?? "missing", sent: (await this.database.get<{ n: number }>("SELECT (SELECT COUNT(*) FROM outbox WHERE input_id=?) + (SELECT COUNT(*) FROM web_outputs WHERE input_id=?) AS n", key, key))?.n ?? 0 };
   }
   async submitWeb(thread: string, requestId: string, text: string) {
     const key = "web:" + requestId;
@@ -400,10 +429,10 @@ export class ThreadDO extends DurableObject<Env> {
       const prev = await this.database.get<InboundRow>("SELECT * FROM inbound WHERE message_id=?", key);
       if (prev) return prev.text === text ? { id: key, status: prev.status, duplicate: true } : { error: "request_conflict" as const };
       const last = await this.database.get<InboundRow>("SELECT * FROM inbound WHERE reply_channel='qq' AND kind='message' ORDER BY rowid DESC LIMIT 1");
-      const kind = thread.startsWith("group:") ? "group" : "private", chatId = thread === "owner" ? last?.chat_id ?? ownerIds(this.env)[0] ?? "web" : thread.slice(thread.indexOf(":") + 1);
+      const kind = thread.startsWith("group:") ? "group" : "private", chatId = thread === "owner" ? last?.chat_id ?? ownerQqId(this.env) ?? "owner" : thread.slice(thread.indexOf(":") + 1);
       await this.database.transaction(async tx => {
         await tx.run("INSERT INTO inbound(message_id,platform_message_id,user_id,self_id,text,received_at,status,chat_kind,chat_id,nickname,scope_name,kind,reply_channel,session_generation) VALUES(?,?,?,?,?,?,'queued',?,?,?,?,'message','web',(SELECT generation FROM session_state WHERE id=1))",
-          key, requestId, "admin:web", last?.self_id ?? "", text, Date.now() / 1000, kind, chatId, "网页管理员", last?.scope_name ?? "");
+          key, requestId, thread === "owner" ? "owner" : "admin:web", last?.self_id ?? "", text, Date.now() / 1000, kind, chatId, "主人", last?.scope_name ?? "");
         await this.armPump();
       });
       notifyAdmin(this.env, this.ctx, { topics: ["chat"], thread, actor: "thread" });
@@ -424,6 +453,7 @@ export class ThreadDO extends DurableObject<Env> {
     try {
       for (const cmd of this.alarmCommands.splice(0)) await cmd();
       await this.subagents.expire(Date.now()).catch(async e => logDiag(this.env, this.ctx, { event: "subagent_expire_failed", thread: await this.namespace().catch(() => undefined), error: e }));
+      await this.subagents.checkWatch(Date.now()).catch(async e => logDiag(this.env, this.ctx, { event: "subagent_watch_failed", thread: await this.namespace().catch(() => undefined), error: e }));
       if (requested !== undefined || await this.ctx.storage.get(RUNTIME_WAKE) !== undefined || await this.database.get("SELECT 1 FROM inbound WHERE status='queued' LIMIT 1")) await this.pump(requested ?? false);
       const runtime = await this.runtime; if (runtime) await this.runtimeWake(runtime.harness.wake());
       const busy = Boolean(await this.database.get("SELECT 1 FROM inbound WHERE status='queued' AND revoked=0 LIMIT 1"));
@@ -511,10 +541,6 @@ export class ThreadDO extends DurableObject<Env> {
       if (res.cursor) await this.ctx.storage.put("asset-gc-tickets", res.cursor); else await this.ctx.storage.delete("asset-gc-tickets");
     }
   }
-  private async hasMcpGrants(scope: string) { if (!this.ctx.id.equals(this.env.THREAD.idFromName(scope))) throw new Error("thread namespace mismatch"); return !!await this.database.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='mcp_access'"); }
-  async mcpGrants(scope: string) { return await this.hasMcpGrants(scope) ? (await this.database.all<{ value_json: string }>("SELECT value_json FROM mcp_access WHERE scope=? ORDER BY server_id", scope)).map(r => JSON.parse(r.value_json) as McpGrant) : []; }
-  async mcpGrant(scope: string, server: string) { if (!await this.hasMcpGrants(scope)) return null; const r = await this.database.get<{ value_json: string }>("SELECT value_json FROM mcp_access WHERE scope=? AND server_id=?", scope, server); return r ? JSON.parse(r.value_json) as McpGrant : null; }
-  mcpSetAccess(...args: Parameters<McpAdmin["mcpSetAccess"]>) { return this.mcpAdmin.mcpSetAccess(...args); }
   mcpReviewApproval(...args: Parameters<McpAdmin["mcpReviewApproval"]>) { return this.mcpAdmin.mcpReviewApproval(...args); }
   refreshMcp(...args: Parameters<McpAdmin["refreshMcp"]>) { return this.mcpAdmin.refreshMcp(...args); }
   recordMcpChange(...args: Parameters<McpAdmin["recordMcpChange"]>) { return this.mcpAdmin.recordMcpChange(...args); }
@@ -529,7 +555,7 @@ export class ThreadDO extends DurableObject<Env> {
     await this.initialize(); if (await this.namespace() !== "owner" || source.generation !== await this.sessionGeneration()) return;
     const i = await this.database.get<InboundRow>("SELECT * FROM inbound WHERE message_id=?", source.inputId);
     if (!i || i.revoked || i.session_generation !== source.generation || await this.ownerTurnKind(i) !== "message" || i.user_id === i.self_id) return;
-    return { author: isWebAdmin(i) ? "admin:web" : "qq:" + i.user_id, source_scope: isWeb(i) ? "web:owner" : scopeOf(targetOf(i)), source_message_id: i.platform_message_id, source_turn_id: i.turn_id };
+    return { author: isWebAdmin(i) ? "owner" : "qq:" + i.user_id, source_scope: isWeb(i) ? "web:owner" : scopeOf(targetOf(i)), source_message_id: i.platform_message_id, source_turn_id: i.turn_id };
   }
   async rememberFromOwner(ns: string, input: Omit<MemoryInput, "ns">, options: { supersedes?: number }, source: { inputId: string; generation: number }): ReturnType<MemoryStore["remember"]> {
     const origin = await this.env.THREAD.getByName("owner").validateMemorySource(source); if (!origin) throw new Error("memory_source_denied");
@@ -537,10 +563,10 @@ export class ThreadDO extends DurableObject<Env> {
   }
   private async memoryBinding(input: InboundRow, ns: string): Promise<MemoryBinding | undefined> {
     const p = await this.policy.resolvePolicyPrincipal(input); if (!p) return;
-    if (p.domain === "external_untrusted" && input.kind === "agent") return { ns, origin: "agent", owner: false, userId: "", turnId: input.turn_id ?? "", scope: ns, messageId: input.message_id };
     if (p.domain === "mission_continuation") return { ns, origin: "subagent", owner: p.owner, userId: p.actor, turnId: input.turn_id!, scope: p.replyChannel === "web" ? `web:${ns}` : ns === "owner" ? `private:${p.actor}` : ns, messageId: input.message_id };
     const owner = isWebAdmin(input) ? true : ownerIds(this.env).includes(input.user_id);
-    if ((isWebAdmin(input) ? ns : owner && input.chat_kind === "private" ? "owner" : scopeOf(targetOf(input))) !== ns || input.user_id === input.self_id) return;
+    if ((isWebAdmin(input) ? ns : owner && input.chat_kind === "private" ? "owner" : scopeOf(targetOf(input))) !== ns && !isWorkThread(ns)) return;
+    if (input.self_id && input.user_id === input.self_id) return;
     return { ns, origin: isWeb(input) ? "web" : input.kind, owner: owner && input.kind !== "event", userId: input.user_id, turnId: input.turn_id!, scope: scopeOf(targetOf(input)), messageId: input.platform_message_id };
   }
   private readonly complete: ExtractComplete = async (prompt, signal) => {

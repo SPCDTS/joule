@@ -31,7 +31,8 @@
       // 子 agent：每个一个对象，名字 sub:<父线程键>:<id>，结束 14 天后自删
       { "name": "SUBAGENT", "class_name": "SubagentDO" },
       { "name": "SANDBOX", "class_name": "SandboxDO" },
-      { "name": "CLOUDFLARE_WORKSPACE_RESOURCES", "class_name": "CloudflareWorkspaceResourcesDO" }
+      { "name": "CLOUDFLARE_WORKSPACE_RESOURCES", "class_name": "CloudflareWorkspaceResourcesDO" },
+      { "name": "MIND", "class_name": "MindDO" }
     ]
   },
   "migrations": [
@@ -47,7 +48,8 @@
     { "tag": "v9", "new_sqlite_classes": ["SandboxDO"] },
     { "tag": "v10", "new_sqlite_classes": ["RequestsDO"] },
     { "tag": "v11", "new_sqlite_classes": ["SandboxFleetDO"] },
-    { "tag": "v12", "renamed_classes": [{ "from": "SandboxFleetDO", "to": "CloudflareWorkspaceResourcesDO" }] }
+    { "tag": "v12", "renamed_classes": [{ "from": "SandboxFleetDO", "to": "CloudflareWorkspaceResourcesDO" }] },
+    { "tag": "v13", "new_sqlite_classes": ["MindDO"] }
   ],
   // coding 工具的沙箱（sandbox/Dockerfile）。本账户只允许 durable_object 调度策略：SandboxDO 用 ctx.container.start()
   // 按需拉起镜像 images.sandbox，规格在 start() 里给；本地 dev 与测试不起容器（wrangler.test.jsonc 不带这一段）

@@ -4,6 +4,9 @@ import {
   canDeliverCrossScope, canManageControlPlane, canOrchestrateSubagents,
   canUseCoding, canUseMedia, canUseSkillRuntime, canUseSteps, mcpApprovalRequired, type PolicyPrincipal,
 } from "../src/auth/policy";
+import { classifyActionTier, classifyToolAction, isExternalMailThread, isWorkThread, requiresProposal } from "../src/agency/policy";
+import { isOwnerActor, ownerDeliveryTarget, ownerQqId, ownerQqTarget, resolveChannelKind } from "../src/identity";
+import { isLoopOrAutoMail, mailThreadKey, normalizeSubject } from "../src/mail/guard";
 import { FILE_MAX_BYTES } from "../src/media/model";
 import { canWriteMemory, canWriteRuleMemory, type MemoryBinding } from "../src/memory/tools";
 import { inboundKey, isAllowed, isTriggered, normalizeMessage, ownerIds, policyFrom, renderText, threadKey, type InboundInput } from "../src/policy";
@@ -55,18 +58,21 @@ describe("QQ routing & PolicyPrincipal", () => {
   it("enforces ExecutionDomain capability checks and MCP approval rules", () => {
     const base: PolicyPrincipal = { domain: "direct_human", scope: "owner", actor: "10000001", owner: true, generation: 1, replyChannel: "qq", sourceInputId: "in-1" };
     const cont: PolicyPrincipal = { ...base, domain: "mission_continuation" };
-    const groupCont: PolicyPrincipal = { ...cont, scope: "group:200000001", actor: "10000003", owner: false };
-    const sub: PolicyPrincipal = { ...groupCont, domain: "mission_subagent", subagentId: "sub-1" };
+    const sub: PolicyPrincipal = { ...cont, domain: "mission_subagent", subagentId: "sub-1" };
+    const groupCont: PolicyPrincipal = { domain: "mission_continuation", scope: "group:200000001", actor: "10000003", owner: false, generation: 1, replyChannel: "qq", sourceInputId: "in-1" };
     const ext: PolicyPrincipal = { ...base, domain: "external_untrusted", owner: false, sourceInputId: undefined };
 
     expect(canOrchestrateSubagents(cont)).toBe(true);
+    expect(canOrchestrateSubagents(groupCont)).toBe(false);
     expect(canOrchestrateSubagents(sub)).toBe(false);
     expect(canOrchestrateSubagents(ext)).toBe(false);
+    expect(canUseCoding(base)).toBe(true);
     expect(canUseCoding(sub)).toBe(true);
-    expect(canUseSkillRuntime(groupCont)).toBe(true);
+    expect(canUseCoding(groupCont)).toBe(false);
+    expect(canUseSkillRuntime(cont)).toBe(true);
+    expect(canUseSkillRuntime(groupCont)).toBe(false);
     expect(canUseCoding(ext)).toBe(false);
     expect(canUseCoding({ ...base, scope: "private:10000003", owner: false })).toBe(false);
-    expect(canUseCoding({ ...base, scope: "private:10000003", actor: "10000003", owner: false }, true)).toBe(true);
     expect(canManageControlPlane(base)).toBe(true);
     expect(canManageControlPlane(cont)).toBe(false);
     expect(canDeliverCrossScope(base)).toBe(true);
@@ -76,9 +82,9 @@ describe("QQ routing & PolicyPrincipal", () => {
     expect(canUseMedia(cont, "media_recall")).toBe(true);
     expect(canUseMedia(ext, "media_recall")).toBe(false);
     expect(canUseMedia(ext, "media_send")).toBe(true);
-    expect(mcpApprovalRequired(groupCont, { toolApproval: "required" }, false)).toBe(true);
-    expect(mcpApprovalRequired(groupCont, { environmentApproval: "required" }, true)).toBe(true);
-    expect(mcpApprovalRequired(ext, { toolApproval: "none", environmentApproval: "none" }, false)).toBe(true);
+    expect(mcpApprovalRequired(base)).toBe(false);
+    expect(mcpApprovalRequired(groupCont)).toBe(true);
+    expect(mcpApprovalRequired(ext)).toBe(true);
   });
 });
 
@@ -93,13 +99,55 @@ describe("memory write authorization", () => {
     expect(canWriteMemory({ ...member, owner: true, origin: "subagent" })).toBe(true);
     expect(canWriteMemory({ ...member, owner: true, origin: "event" })).toBe(false);
     expect(canWriteMemory({ ...member, owner: true, origin: "agent" })).toBe(false);
+    expect(canWriteMemory({ ...member, origin: "web", userId: "owner" })).toBe(true);
     expect(canWriteMemory({ ...member, origin: "web", userId: "admin:web" })).toBe(true);
 
     expect(canWriteRuleMemory({ ...member, owner: true })).toBe(true);
+    expect(canWriteRuleMemory({ ...member, owner: true, origin: "web", userId: "owner" })).toBe(true);
     expect(canWriteRuleMemory({ ...member, owner: true, origin: "web", userId: "admin:web" })).toBe(true);
     expect(canWriteRuleMemory(member)).toBe(false);
     expect(canWriteRuleMemory({ ...member, owner: true, origin: "subagent" })).toBe(false);
     expect(canWriteRuleMemory({ ...member, owner: true, origin: "event" })).toBe(false);
+  });
+
+  it("unifies owner actors across web and QQ even when QQ_OWNER is empty", () => {
+    expect(isOwnerActor({}, "owner", "web")).toBe(true);
+    expect(isOwnerActor({}, "admin:web", "web")).toBe(true);
+    expect(isOwnerActor({}, "admin:web", "qq")).toBe(false);
+    expect(isOwnerActor({ QQ_OWNER: "10000001" }, "qq:10000001")).toBe(true);
+    expect(isOwnerActor({ QQ_OWNER: "10000001" }, "10000003")).toBe(false);
+    expect(ownerQqId({})).toBeUndefined();
+    expect(ownerQqTarget({})).toBeUndefined();
+    expect(ownerDeliveryTarget({})).toEqual({ kind: "private", userId: "owner" });
+    expect(ownerDeliveryTarget({ QQ_OWNER: "10000001" })).toEqual({ kind: "private", userId: "10000001" });
+    expect(resolveChannelKind({ reply_channel: "web", kind: "message" })).toBe("web");
+    expect(resolveChannelKind({ reply_channel: "qq", kind: "event" })).toBe("system");
+  });
+
+  it("classifies workstream tiers, detects email loops, and stabilizes ext:mail thread keys", () => {
+    const wid = "11111111-1111-4111-8111-111111111111";
+    expect(isWorkThread("work:events")).toBe(true);
+    expect(isWorkThread(`work:schedule:${wid}`)).toBe(true);
+    expect(isWorkThread(`work:commitment:${wid}`)).toBe(true);
+    expect(isWorkThread("owner")).toBe(false);
+    expect(classifyActionTier("mind_write")).toBe(0);
+    expect(classifyActionTier("mail_reply")).toBe(1);
+    expect(classifyActionTier("gmail_send")).toBe(2);
+    expect(classifyToolAction("gmail_send")).toBe("gmail_send");
+    expect(requiresProposal("gmail_send", true)).toBe(true);
+    expect(requiresProposal("gmail_send", false)).toBe(false);
+    expect(requiresProposal("mail_reply", true)).toBe(false);
+
+    expect(normalizeSubject("Re: 回复:  项目进展 ")).toBe("项目进展");
+    const k1 = mailThreadKey("Joule@mail.example.test", "Bob@Example.Test", "项目进展");
+    const k2 = mailThreadKey("joule@mail.example.test", "bob@example.test", "Re: 项目进展");
+    expect(k1).toBe(k2);
+    expect(isExternalMailThread(k1)).toBe(true);
+    expect(isLoopOrAutoMail(new Headers({ "X-Joule-Loop": "1" }), "a@b.test", "joule@b.test")).toBe(true);
+    expect(isLoopOrAutoMail(new Headers({ "Auto-Submitted": "auto-replied" }), "a@b.test", "joule@b.test")).toBe(true);
+    expect(isLoopOrAutoMail(new Headers({ Precedence: "bulk" }), "a@b.test", "joule@b.test")).toBe(true);
+    expect(isLoopOrAutoMail(new Headers(), "joule@b.test", "joule@b.test")).toBe(true);
+    expect(isLoopOrAutoMail(new Headers(), "human@b.test", "joule@b.test")).toBe(false);
   });
 });
 

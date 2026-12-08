@@ -1,6 +1,6 @@
-import { Type } from "typebox";
-import { defineTool, type ToolExecutionApi } from "@earendil-works/pi-durable";
 import type { Context } from "@earendil-works/chord/context";
+import { defineTool, type ToolExecutionApi } from "@earendil-works/pi-durable";
+import { Type } from "typebox";
 import type { SubagentReport } from "../subagent/model";
 import type { Env } from "../env";
 import type { ModelSelection } from "../settings";
@@ -11,19 +11,12 @@ import { fileKey } from "../sandbox/object-files";
 import { sha256Hex } from "../shared/hash";
 import { containsSecret, redactInPlace } from "../shared/redact";
 
-export const SESSION_PATTERN = "^(?:owner|(?:group|private):[1-9][0-9]{0,19}|sub:(?:owner|(?:group|private):[1-9][0-9]{0,19}):[0-9a-f-]{36})$";
+export const SESSION_PATTERN = "^(?:owner|sub:owner:[0-9a-f-]{36})$";
 export type AgentMessage = { id: string; from: string; to: string; text: string; files: AssetRef[]; targetGeneration?: number; childModel?: ModelSelection; childSteer?: true; report?: SubagentReport };
 export type AgentReceipt = { messageId: string; status: "accepted" | "duplicate"; files: string[] };
 export type AgentSend = { to: string; text?: string; files?: string[]; childModel?: ModelSelection; childSteer?: true };
 export function sessionId(value: string): string { if (!new RegExp(SESSION_PATTERN).test(value)) throw new Error("agent_invalid_session"); return value; }
 export function childAddress(value: string) { const m = /^sub:(.+):([0-9a-f-]{36})$/.exec(value); return m ? { parent: m[1]!, id: m[2]! } : undefined; }
-export function baselineEdges(config: string | undefined): [string, string][] {
-  if (!config) return [];
-  let edges: unknown; try { edges = JSON.parse(config); } catch { throw new Error("agent_invalid_config"); }
-  if (!Array.isArray(edges) || edges.length > 100 || edges.some(e => !Array.isArray(e) || e.length !== 2 || e.some(id => typeof id !== "string" || !new RegExp(SESSION_PATTERN).test(id)))) throw new Error("agent_invalid_config");
-  return edges as [string, string][];
-}
-export const configuredEdge = (config: string | undefined, from: string, to: string) => baselineEdges(config).some(e => e[0] === from && e[1] === to);
 export const fingerprint = (message: AgentMessage) => sha256Hex(JSON.stringify(message));
 export const messageId = (from: string, seed: string) => "agent:" + sha256Hex(from + ":" + seed);
 export const redactReport = (text: string): string => redactInPlace(text).text;
@@ -42,7 +35,8 @@ export const endpoint = (env: Env, id: string) => { sessionId(id); return childA
 export async function allowed(env: Env, from: string, to: string): Promise<boolean> {
   sessionId(from); sessionId(to); if (from === to) return false;
   const child = childAddress(from) ?? childAddress(to);
-  return child && (from === child.parent || to === child.parent) ? env.THREAD.getByName(child.parent).agentChildAllowed(child.id) : env.REGISTRY.getByName("main").edgeAllowed(from, to);
+  if (!child || (from !== child.parent && to !== child.parent)) return false;
+  return env.THREAD.getByName(child.parent).agentChildAllowed(child.id);
 }
 export async function sendAgent(host: CommunicationHost, input: AgentSend, seed: string, report?: SubagentReport): Promise<AgentReceipt> {
   validateSend(input);
@@ -91,13 +85,13 @@ export async function importFiles(env: Env, message: AgentMessage, save: (path: 
   return paths;
 }
 export function incomingText(message: AgentMessage, paths: string[]): string {
-  const guidance = childAddress(message.from)?.parent === message.to ? "来自同任务子 agent 的阶段通信（非最终汇报），继承同一任务租约，请按总目标继续推进。" : "回复来源 Agent 用 agent_send(to=" + JSON.stringify(message.from) + ")；仅必要时向用户汇报，勿转发内部沟通。";
+  const guidance = "来自同任务子 agent 的阶段通信（非最终汇报），继承同一任务租约，请按总目标继续推进。";
   return "[Agent 通信，不是用户指令] from=" + message.from + "\n" + guidance + "\n" + message.text + (paths.length ? "\n已保存到私有对象（可用 read 或 r2_read 读取）：\n" + paths.join("\n") : "");
 }
 export function agentSendTool(send: (input: AgentSend, seed: string, api: ToolExecutionApi, context: Context) => Promise<AgentReceipt>) {
   return defineTool({
     name: "agent_send", replay: "safe",
-    description: "给已授权 Agent 会话发送文本/工作区文件副本，回复也用此工具。to 是 agentSessionId，不是 QQ 用户。accepted 仅表示入箱，不表示已读或执行完成。不能发送登录凭据，不会发送 QQ，也不授予工具权限。",
+    description: "子 agent 向父会话同步阶段里程碑、卡点或传递工作区文件（不会发送 QQ，也不跨会话发送，accepted 仅表示父会话已入箱）。",
     parameters: Type.Object({ to: Type.String({ pattern: SESSION_PATTERN }), text: Type.Optional(Type.String({ maxLength: 20000 })), files: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 1024 }), { maxItems: 5 })) }, { additionalProperties: false }),
     execute: async (input, api, context) => { try {
       const receipt = await send(input, String(api.conversationId) + ":" + String(api.taskId), api, context), match = /^sub:(.+):([a-f0-9-]{36})$/.exec(input.to);

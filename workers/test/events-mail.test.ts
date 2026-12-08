@@ -3,6 +3,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { EventsDO } from "../src/events/do";
 import { DEFAULT_SETTINGS } from "../src/events/model";
 import { rawKey } from "../src/mail/messages";
+import { mailThreadKey } from "../src/mail/guard";
 import { ensureRoute } from "../src/mail/store";
 import worker from "../src/index";
 import { action, connect, eventsSql, fakeGoogle, input, reply, scriptedModel } from "./helpers";
@@ -122,6 +123,17 @@ describe("events, Gmail PubSub/Watch, Joule Mail and Outlook", () => {
     await eventsSql("INSERT INTO event_run (input_key, source, keys_json, delivered_at, status) VALUES ('k1','gmail','[]',1,'queued'),('k2','gmail','[]',2,'queued'),('k3','gmail','[]',3,'queued')");
     await events().finishRun("k1", "failed"); await events().finishRun("k2", "failed"); await events().finishRun("k3", "failed");
     expect(await eventsSql("SELECT paused, pause_reason FROM event_source WHERE id='gmail'")).toEqual([{ paused: 1, pause_reason: "turn_failures" }]);
+
+    // Per-source run retention in adminStatus() prevents GitHub bursts from crowding out Outlook/other sources
+    for (let i = 1; i <= 2; i++) {
+      await eventsSql("INSERT INTO event_run (input_key, source, keys_json, delivered_at, status, ended_at) VALUES (?, 'outlook', '[\"o\"]', ?, 'silent', ?)", `out-${i}`, 100 + i, 110 + i);
+    }
+    for (let i = 1; i <= 25; i++) {
+      await eventsSql("INSERT INTO event_run (input_key, source, keys_json, delivered_at, status, ended_at) VALUES (?, 'github', '[\"g\"]', ?, 'silent', ?)", `gh-${i}`, 1000 + i, 1010 + i);
+    }
+    const status = await events().adminStatus();
+    expect(status.runs.filter(r => r.source === "outlook")).toHaveLength(2);
+    expect(status.runs.filter(r => r.source === "github")).toHaveLength(20);
   });
 
   it("handles Joule Mail routing, deduplicated archive, mail_read/send, large recovery, and Outlook reauth alerts", async () => {
@@ -162,6 +174,11 @@ describe("events, Gmail PubSub/Watch, Joule Mail and Outlook", () => {
       headers: new Headers({ Subject: "NoMsgId" }), setReject: reject,
     } as unknown as ForwardableEmailMessage, env);
     expect((await events().mailList(address)).messages).toHaveLength(2);
+    // Drain the two background ext:mail conversational alarms before scripting the owner turn
+    for (const subj of ["测试", "NoMsgId"]) {
+      const mThread = mailThreadKey(address, subj === "测试" ? "reply@example.test" : sender, subj);
+      await runDurableObjectAlarm(env.THREAD.getByName(mThread)).catch(() => {});
+    }
     const id = messages[0]!.id;
     expect(new TextDecoder().decode(await (await adminCall(`mail/messages/${id}/raw`)).arrayBuffer())).toBe(raw);
     const seen = scriptedModel([{ name: "mail_read", args: { id } }]);
@@ -216,5 +233,62 @@ describe("events, Gmail PubSub/Watch, Joule Mail and Outlook", () => {
     const link2 = await events().startOutlook();
     await events().completeOutlook(new URL(link2.url).searchParams.get("state")!, "code");
     expect(await reg.activeAlerts(10)).toEqual([]);
+  });
+
+  it("routes incoming Joule Mail into ext:mail:<hash> with anti-loop, per-sender rate limit, and Tier 1 reply digest", async () => {
+    const address = "joule@mail.example.test", sender = "partner@example.test";
+    await runInDurableObject(events(), (_i, state) => {
+      state.storage.sql.exec("INSERT OR IGNORE INTO mail_address VALUES (?)", address);
+    });
+    const sentPayloads: { to?: string; subject?: string; text?: string }[] = [];
+    const sendMock = vi.fn(async (msg: { to?: string; subject?: string; text?: string }) => {
+      sentPayloads.push(msg);
+      return { messageId: `<reply-${sentPayloads.length}@mail.example.test>` };
+    });
+    const seen = scriptedModel([
+      { name: "mail_thread_reply", args: { text: "收到合作细节，sk-secret1234567890abcdef 已脱敏" } },
+      { name: "", args: {} },
+    ]);
+
+    const makeMail = (idx: number, extraHeaders: Record<string, string> = {}, envelope = sender, subject = "Project Sync") => {
+      const raw = [`From: ${extraHeaders.From ?? envelope}`, ...(extraHeaders["Reply-To"] ? [`Reply-To: ${extraHeaders["Reply-To"]}`] : []), `To: ${address}`, `Message-ID: <m-${idx}@example.test>`, `Subject: ${subject}`, "Content-Type: text/plain; charset=utf-8", "", `内容 #${idx}`].join("\r\n");
+      return {
+        from: envelope, to: address, raw: new Response(raw).body!, rawSize: Buffer.byteLength(raw),
+        headers: new Headers({ From: envelope, "Message-ID": `<m-${idx}@example.test>`, Subject: subject, ...extraHeaders }),
+        setReject: vi.fn(),
+      } as unknown as ForwardableEmailMessage;
+    };
+
+    // Loop/Auto-Submitted mail does NOT start a conversational thread turn
+    await worker.email(makeMail(0, { "X-Joule-Loop": "1" }), { ...env, MAILER: { send: sendMock } as unknown as SendEmail });
+    const ns = mailThreadKey(address, sender, "Project Sync");
+    await runInDurableObject(env.THREAD.getByName(ns), (_i, state) => {
+      const tables = state.storage.sql.exec("SELECT 1 FROM sqlite_master WHERE name='inbound'").toArray();
+      expect(tables).toHaveLength(0);
+    });
+
+    // Spoofed Reply-To / From cannot hijack mailThreadKey, rate limit, or reply recipient; secret subject redacted before truncation
+    await worker.email(
+      makeMail(1, { From: "Spoofed <victim@example.test>", "Reply-To": "attacker@evil.test" }, sender, `Project Sync sk-secret1234567890abcdef ${"x".repeat(310)}`),
+      { ...env, MAILER: { send: sendMock } as unknown as SendEmail },
+    );
+    await expect.poll(async () => (await env.MIND.getByName("main").listInbox("unread")).length, { timeout: 8_000 }).toBeGreaterThanOrEqual(1);
+    await expect.poll(() => seen.outputs.join("\n"), { timeout: 8_000 }).toContain("sent");
+    const replyOut = JSON.parse(seen.outputs[0]!) as { status: string; id: string };
+    expect(replyOut.status).toBe("sent");
+    const sentRow = (await eventsSql<{ recipient: string; status: string }>("SELECT recipient, status FROM mail_message WHERE id=?", replyOut.id))[0];
+    expect(sentRow).toMatchObject({ recipient: sender, status: "sent" });
+    const rawReply = await (await env.ASSETS.get(rawKey(replyOut.id)))?.text();
+    expect(rawReply).not.toContain("sk-secret1234567890abcdef");
+    expect((await env.MIND.getByName("main").listInbox("unread"))[0]?.summary).toContain(sender);
+    const archived = await events().mailList(address);
+    expect(archived.messages.every(m => !m.subject.includes("sk-secret"))).toBe(true);
+
+    // Per-sender rate limit stops after 5 total triggers in 1h even when Reply-To varies (makeMail(1) used slot 1; 2..5 use slots 2..5; 6 is rate-limited)
+    for (let i = 2; i <= 6; i++) {
+      await worker.email(makeMail(i, { "Reply-To": `alt-${i}@evil.test` }), { ...env, MAILER: { send: sendMock } as unknown as SendEmail });
+    }
+    const inboundCount = await runInDurableObject(env.THREAD.getByName(ns), (_i, s) => s.storage.sql.exec<{ n: number }>("SELECT COUNT(*) n FROM inbound").one().n);
+    expect(inboundCount).toBe(4);
   });
 });

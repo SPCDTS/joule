@@ -11,6 +11,7 @@ const DO_NAMESPACES = [
   "SUBAGENT",
   "SANDBOX",
   "CLOUDFLARE_WORKSPACE_RESOURCES",
+  "MIND",
 ] as const;
 
 afterEach(async () => {

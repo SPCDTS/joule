@@ -4,12 +4,12 @@ import { cs } from "./state";
 import { G, isCuaBridgeToken, isCuaDeviceId, isNum, isRec, isStr, type CuaDevice, type CuaDirectory } from "./types";
 import { bjTime, fail, show } from "./utils";
 
-type PendingCard = { id: string; platform: "mac" | "windows"; ticket: string; expires: number; origin: string; baseline: Set<string>; preScopes: string[]; expired: boolean; timer?: ReturnType<typeof setTimeout> };
+type PendingCard = { id: string; platform: "mac" | "windows"; ticket: string; expires: number; origin: string; baseline: Set<string>; expired: boolean; timer?: ReturnType<typeof setTimeout> };
 type AndroidDraft = { mode: "create" | "edit"; expectedRevision: string; id: string; name: string; url: string; auth: "token" | "oauth"; token: string; scope: string; enabled: boolean };
 
 let dir: CuaDirectory | undefined, seq = 0, pendSeq = 0, filter: "all" | "online" | "offline" | "pending" = "all", query = "";
 let setupTimer: ReturnType<typeof setTimeout> | undefined, androidDraft: AndroidDraft | null = null, boundDoc: Document | undefined;
-const pendingCards: PendingCard[] = [], drafts = new Map<string, Set<string>>(), capDrafts = new Map<string, Set<string>>();
+const pendingCards: PendingCard[] = [];
 const renaming = new Set<string>(), busySpaces = new Set<string>(), deleting = new Set<string>();
 const testReports = new Map<string, string>(), oauthUrls = new Map<string, string>();
 const joinCmd = (p: "mac" | "windows", o: string, t: string) => p === "windows"
@@ -24,22 +24,7 @@ function statusPill(v: CuaDirectory | undefined, d: CuaDevice) {
 }
 function mergedDevices(v: CuaDirectory | undefined): CuaDevice[] {
   if (!v) return [];
-  const valid = v.devices.filter(d => isCuaDeviceId(d.id)).map(d => ({ ...d, defaultName: d.defaultName ?? d.name, missing: false }));
-  const known = new Set(valid.map(d => d.id)), missing = new Map<string, string[]>();
-  for (const g of v.grants) for (const id of g.spaces) if (!known.has(id)) missing.set(id, [...(missing.get(id) ?? []), g.scope]);
-  return [...valid, ...[...missing].map(([id, scopes]) => ({ id, name: id, defaultName: id, os: "", status: "offline", scopes, missing: true }))];
-}
-function scopeList(selected: Set<string>, saved: Set<string>, allowNew: boolean, isPending: boolean, onChange: (next: Set<string>) => void) {
-  const scopes = dir?.threads ?? [];
-  return el("div", { className: "cua-session-list" }, scopes.length ? scopes.map(s => {
-    const checked = selected.has(s.key), locked = !isPending && !allowNew && !saved.has(s.key);
-    const cb = el("input", { type: "checkbox", value: s.key, disabled: locked }) as HTMLInputElement; cb.checked = checked;
-    cb.addEventListener("change", () => { const next = new Set(selected); if (cb.checked) next.add(s.key); else next.delete(s.key); onChange(next); });
-    return el("label", { className: `cua-session-row${checked ? " is-checked" : ""}${locked ? " is-disabled" : ""}` }, [
-      el("div", { className: "cua-session-main" }, [cb, pill(s.key.startsWith("private:") ? "私聊" : "群聊", "neutral"), el("div", { className: "cua-session-text" }, [el("span", { text: s.name || s.key }), el("small", { className: "muted mono", text: s.key })])]),
-      isPending ? pill(checked ? "上线后生效" : "未预选", checked ? "ok" : "neutral") : saved.has(s.key) !== checked ? pill(checked ? "待新增" : "待撤销", checked ? "warn" : "bad") : checked ? pill("已保存", "ok") : null,
-    ]);
-  }) : [el("div", { className: "muted small", text: "暂无可分配的群聊或私聊。" })]);
+  return v.devices.filter(d => isCuaDeviceId(d.id)).map(d => ({ ...d, defaultName: d.defaultName ?? d.name, missing: false }));
 }
 function renderAndroidPanel() {
   const box = $("cua-android-panel"), d = androidDraft;
@@ -65,8 +50,7 @@ function renderAndroidPanel() {
   box.replaceChildren(form);
 }
 function renderDeviceCard(v: CuaDirectory, d: CuaDevice): HTMLElement {
-  const saved = new Set(d.scopes), draft = drafts.get(d.id) ?? new Set(saved), allowNew = d.id.startsWith("android:") ? !d.missing && d.status === "ready" : Boolean(v.enabled && v.online && v.available && !d.missing);
-  const busy = busySpaces.has(d.id), canRename = !d.missing && (d.id.startsWith("android:") ? !!d.arc?.enabled : v.online && v.available), dirty = [...draft].some(s => !saved.has(s)) || [...saved].some(s => !draft.has(s));
+  const busy = busySpaces.has(d.id), canRename = !d.missing && (d.id.startsWith("android:") ? !!d.arc?.enabled : v.online && v.available);
   const renameIn = el("input", { type: "text", value: d.alias ?? "", placeholder: `默认名称 · ${d.defaultName || d.name}`, "data-rename-input": d.id }) as HTMLInputElement;
   const renameRow = renaming.has(d.id) ? el("div", { className: "cua-rename-row" }, [renameIn, el("button", { type: "button", className: "btn compact primary", text: "保存名称", onclick: async () => { try { await api("PUT", "/admin/cua/name", { space: d.id, name: renameIn.value.trim(), expectedName: d.alias ?? "", expectedRevision: v.revision }); renaming.delete(d.id); show("设备名称已更新。", "info"); await loadCuaGrants(); } catch (e) { fail(e); } } }), el("button", { type: "button", className: "btn compact", text: "取消", onclick: () => { renaming.delete(d.id); renderAll(); } })]) : null;
   const arc = d.arc ? el("div", { className: "stack flat-stack" }, [
@@ -80,23 +64,11 @@ function renderDeviceCard(v: CuaDirectory, d: CuaDevice): HTMLElement {
     ]),
     testReports.get(d.id) ? el("small", { className: "muted", text: testReports.get(d.id) }) : null,
   ]) : null;
-  const capRows = d.id.startsWith("android:") ? [...saved].map(scope => {
-    const key = `${d.id}\0${scope}`, prior = v.grants.find(g => g.scope === scope)?.capabilities?.[d.id] ?? [], capSet = capDrafts.get(key) ?? new Set(prior); capDrafts.set(key, capSet);
-    const saveBtn = el("button", { type: "button", className: "btn compact primary", text: "保存能力", disabled: busy || (capSet.size === prior.length && prior.every(c => capSet.has(c))), onclick: async () => { busySpaces.add(d.id); renderAll(); try { await readApi(G.cuaGrants, "PUT", "/admin/cua/capabilities", { space: d.id, scope, caps: [...capSet], expectedRevision: v.revision }); capDrafts.delete(key); show("会话能力已更新。", "info"); await loadCuaGrants(); } catch (e) { fail(e); } finally { busySpaces.delete(d.id); renderAll(); } } }) as HTMLButtonElement;
-    return el("div", { className: "row", "data-native-scope": scope }, [el("span", { className: "small mono", text: scope }), ...(["screen", "interaction", "sensitive"] as const).map((cap, i) => {
-      const cb = el("input", { type: "checkbox", checked: capSet.has(cap), onchange: () => { if (cb.checked) capSet.add(cap); else capSet.delete(cap); saveBtn.disabled = capSet.size === prior.length && prior.every(c => capSet.has(c)); } }) as HTMLInputElement;
-      return el("label", {}, [cb, el("span", { text: ["读屏", "常规交互", "敏感操作"][i] })]);
-    }), saveBtn]);
-  }) : [];
   return el("article", { className: "cua-card", "data-space": d.id }, [
     el("div", { className: "cua-card-head" }, [el("div", { className: "cua-card-title" }, [el("div", { className: "cua-card-meta" }, [d.os ? pill(d.os, "neutral") : null, statusPill(v, d)]), el("div", { className: "cua-card-name" }, [el("strong", { text: d.name })])]), canRename ? el("button", { type: "button", className: "btn compact", text: renaming.has(d.id) ? "收起" : "改名", onclick: () => { if (renaming.has(d.id)) renaming.delete(d.id); else renaming.add(d.id); renderAll(); } }) : null]),
     renameRow,
     el("div", { className: "cua-card-meta" }, [el("span", { className: "muted small mono", text: `Space ID: ${d.id}` }), el("button", { type: "button", className: "btn compact", text: "复制 ID", onclick: () => void navigator.clipboard.writeText(d.id).then(() => show("已复制 ID", "info")) })]),
-    arc, scopeList(draft, saved, allowNew, false, next => { if (next.size === saved.size && [...saved].every(k => next.has(k))) drafts.delete(d.id); else drafts.set(d.id, next); renderAll(); }), ...capRows,
-    el("div", { className: "cua-card-foot" }, [el("span", { className: "muted small", text: dirty ? "有未保存修改" : "已同步" }), el("div", { className: "row" }, [
-      el("button", { type: "button", className: "btn compact", text: "撤销改动", disabled: !dirty || busy, onclick: () => { drafts.delete(d.id); renderAll(); } }),
-      el("button", { type: "button", className: "btn compact primary", text: "保存授权", "data-save-device": d.id, disabled: !dirty || busy, onclick: async () => { busySpaces.add(d.id); renderAll(); try { await readApi(G.cuaGrants, "PUT", "/admin/cua/device-grants", { space: d.id, scopes: [...draft], expectedRevision: v.revision }); drafts.delete(d.id); show("设备分配已保存。", "info"); await loadCuaGrants(); } catch (e) { fail(e); } finally { busySpaces.delete(d.id); renderAll(); } } }),
-    ])]),
+    arc,
   ]);
 }
 function renderPending(c: PendingCard): HTMLElement {
@@ -106,7 +78,6 @@ function renderPending(c: PendingCard): HTMLElement {
     el("div", { className: "cua-card-head" }, [el("div", { className: "cua-card-title" }, [el("div", { className: "cua-card-meta" }, [pill("等待设备接入", "warn")]), el("strong", { text: "待接入新设备" })]), el("button", { type: "button", className: "btn danger compact", text: "移除", onclick: () => { clearTimeout(c.timer); pendingCards.splice(pendingCards.indexOf(c), 1); renderAll(); } })]),
     el("div", { className: "row" }, [pSel, el("button", { type: "button", className: "btn compact", text: "复制命令", disabled: c.expired, onclick: () => void navigator.clipboard.writeText(area.value).then(() => show("已复制接入命令", "info")) })]),
     el("small", { className: "muted", text: c.expired ? "命令已过期" : `有效至北京时间 ${bjTime(c.expires)}` }), area,
-    scopeList(new Set(c.preScopes), new Set(), true, true, next => { c.preScopes = [...next]; renderAll(); }),
     el("div", { className: "cua-card-foot" }, [el("span", { className: "muted small", text: "运行后点击刷新上线" }), el("button", { type: "button", className: "btn primary compact", text: "刷新检测上线", onclick: () => void loadCuaGrants() })]),
   ]);
 }
@@ -118,10 +89,9 @@ function renderAll() {
   $("cua-bridge-url").hidden = !v?.bridgeUrl; $("cua-bridge-url").textContent = v?.bridgeUrl ? `VPS 桥接地址：${v.bridgeUrl}` : ""; $("cua-bridge-copy").hidden = !v?.bridgeUrl;
   $("cua-relay-tools").hidden = !(v?.tools?.length); $("cua-relay-tools").replaceChildren(...(v?.tools ?? []).map(t => pill(t, "neutral")));
   $("cua-stat-online").textContent = `${onlineCount} / ${devices.length}`; $("cua-stat-pending").textContent = String(pendingCards.length);
-  $("cua-stat-grants").textContent = String(v?.grants.reduce((s, g) => s + g.spaces.length, 0) ?? 0); $("cua-stat-threads").textContent = String(v?.threads.length ?? 0);
   btn("cua-pair-add").disabled = !v?.enabled || !v.online; btn("cua-android-add").disabled = !readToken();
   $("cua-filter-tabs").replaceChildren(...([["all", "全部", devices.length + pendingCards.length], ["online", "在线", onlineCount], ["offline", "离线", devices.length - onlineCount], ["pending", "待接入", pendingCards.length]] as const).map(([id, label, count]) => el("button", { type: "button", className: `chip${filter === id ? " on" : ""}`, text: `${label} ${count}`, onclick: () => { filter = id; renderAll(); } })));
-  const cards: HTMLElement[] = [...(filter === "all" || filter === "pending" ? pendingCards.map(renderPending) : []), ...(v && filter !== "pending" ? devices.filter(d => (filter === "all" || (filter === "online") === deviceOnline(v, d)) && (!q || [d.name, d.id, d.os, ...d.scopes].some(s => s.toLowerCase().includes(q)))).map(d => renderDeviceCard(v, d)) : [])];
+  const cards: HTMLElement[] = [...(filter === "all" || filter === "pending" ? pendingCards.map(renderPending) : []), ...(v && filter !== "pending" ? devices.filter(d => (filter === "all" || (filter === "online") === deviceOnline(v, d)) && (!q || [d.name, d.id, d.os].some(s => s.toLowerCase().includes(q)))).map(d => renderDeviceCard(v, d)) : [])];
   if (!cards.length && v) cards.push(el("div", { className: "cua-empty", text: "暂无匹配设备。点击右上角可添加桌面或 Android 设备。" }));
   $("cua-grant-devices").replaceChildren(...cards);
 }
@@ -129,13 +99,13 @@ export async function loadCuaGrants() {
   clearTimeout(setupTimer);
   const v = ++seq, epoch = cs.epoch, token = readToken(), isCur = () => v === seq && epoch === cs.epoch && readToken() === token;
   if (!token) { dir = undefined; renderAll(); return; }
-  $("cua-grant-status").textContent = "正在读取设备目录和会话分配…";
+  $("cua-grant-status").textContent = "正在读取设备目录…";
   try {
     const data = await readApi(G.cuaDir, "GET", "/admin/cua/devices", undefined, isCur);
     if (!data.enabled || !data.online) { for (const c of pendingCards) clearTimeout(c.timer); pendingCards.length = 0; }
     else if (pendingCards.length === 1) {
       const p = pendingCards[0]!, joined = data.devices.filter(d => !d.id.startsWith("android:") && !p.baseline.has(d.id));
-      if (joined.length === 1) { if (p.preScopes.length) drafts.set(joined[0]!.id, new Set([...joined[0]!.scopes, ...p.preScopes])); clearTimeout(p.timer); pendingCards.length = 0; show(`新设备「${joined[0]!.name}」已上线`, "info"); }
+      if (joined.length === 1) { clearTimeout(p.timer); pendingCards.length = 0; show(`新设备「${joined[0]!.name}」已上线`, "info"); }
     }
     dir = data; frm("cua-setup-form").hidden = data.setup !== "new";
     if (data.setup === "pending") setupTimer = setTimeout(() => { if (isCur() && !$("cua-grants-section").closest("[hidden]")) void loadCuaGrants(); }, 5000);
@@ -148,11 +118,11 @@ export function initCuaGrants() {
   $("cua-android-add").addEventListener("click", () => { androidDraft = { mode: "create", expectedRevision: "absent", id: "", name: "", url: "", auth: "token", token: "", scope: "", enabled: true }; renderAll(); });
   $("cua-pair-add").addEventListener("click", async () => {
     if (!dir?.enabled || !dir.online) return;
-    try { const r = await readApi(G.anyRec, "POST", "/admin/cua/pair"); if (!isStr(r.ticket) || !isNum(r.expires) || !isStr(r.origin)) return; const card: PendingCard = { id: `pending-${++pendSeq}`, platform: "mac", ticket: r.ticket, expires: r.expires, origin: r.origin, baseline: new Set(dir.devices.map(d => d.id)), preScopes: [], expired: false }; card.timer = setTimeout(() => { card.expired = true; renderAll(); }, Math.max(0, r.expires - Date.now())); pendingCards.unshift(card); renderAll(); } catch (e) { fail(e); }
+    try { const r = await readApi(G.anyRec, "POST", "/admin/cua/pair"); if (!isStr(r.ticket) || !isNum(r.expires) || !isStr(r.origin)) return; const card: PendingCard = { id: `pending-${++pendSeq}`, platform: "mac", ticket: r.ticket, expires: r.expires, origin: r.origin, baseline: new Set(dir.devices.map(d => d.id)), expired: false }; card.timer = setTimeout(() => { card.expired = true; renderAll(); }, Math.max(0, r.expires - Date.now())); pendingCards.unshift(card); renderAll(); } catch (e) { fail(e); }
   });
   $("cua-bridge-copy").addEventListener("click", () => { if (dir?.bridgeUrl) void navigator.clipboard.writeText(dir.bridgeUrl).then(() => show("桥接地址已复制", "info")); });
   $("cua-search").addEventListener("input", e => { query = (e.target as HTMLInputElement).value; renderAll(); });
   $("cua-setup-form").addEventListener("submit", async e => { e.preventDefault(); const token = inp("cua-setup-token").value.trim(); if (!isCuaBridgeToken(token)) { show("桥令牌需为 32~256 位合法字符。", "error"); return; } inp("cua-setup-token").value = ""; try { await api("PUT", "/admin/cua/setup", { token }); await loadCuaGrants(); } catch (err) { fail(err); } });
   $("cua-grant-reload").addEventListener("click", () => void loadCuaGrants());
-  document.addEventListener("joule-logout", () => { clearTimeout(setupTimer); for (const c of pendingCards) clearTimeout(c.timer); pendingCards.length = 0; androidDraft = null; dir = undefined; drafts.clear(); capDrafts.clear(); renaming.clear(); busySpaces.clear(); deleting.clear(); testReports.clear(); oauthUrls.clear(); renderAll(); });
+  document.addEventListener("joule-logout", () => { clearTimeout(setupTimer); for (const c of pendingCards) clearTimeout(c.timer); pendingCards.length = 0; androidDraft = null; dir = undefined; renaming.clear(); busySpaces.clear(); deleting.clear(); testReports.clear(); oauthUrls.clear(); renderAll(); });
 }

@@ -103,18 +103,36 @@ export interface AlertItem { id?: string; updatedAt: number; scope: string; orig
 export interface DiagLog { seq?: number; at: number; level: "warn" | "error"; event: string; subsystem?: string; code?: string; site?: string; fingerprint?: string; thread?: string; turnId?: string; actor?: string }
 export interface AuditEvent { id?: number | string; at: number; kind: string; detail: unknown }
 export interface DeliveryItem { id: string; createdAt: number; state: string; messageId?: string; error?: string }
-export interface PermissionView { user: string; scope: string; isOwner: boolean; caps: string[]; targets: string[]; expiresAt: number | null; devices: { id: string; caps: string[] }[]; skills: string[]; mcp: { server: string; status: string; tools: string[]; resources: string[]; environments: string[]; toolApproval: string; environmentApproval: string; expiresAt: number | null }[] }
 export interface WorkspaceObject { key: string; bytes: number; uploadedAt: number }
 export interface WorkspaceSummary { container: string; scratch: { hasBackup: boolean; sizeBytes: number; updatedAt: number | null; expiresAt: number | null }; objects: { files: WorkspaceObject[]; totalBytes: number; truncated: boolean } }
 export interface McpServerRecord { online?: boolean; server: { id: string; enabled: boolean; transport: { kind?: string; url: string; headers: Record<string, string> }; credential: { kind: string; scope?: string }; resourceAllow: string[]; access: { revision?: string }; tools: { allow: string[]; readOnly?: string[] } }; revision: string; credentialSet: boolean; discovered: { name: string; description: string; declaration?: string; inputSchema?: string; outputSchema?: string; schemaTruncated?: boolean }[] | null }
-export interface McpGrant { environments?: string[]; environmentApproval?: "required" | "none"; toolApproval?: "required" | "none"; revision: string; tools: string[]; actors: string[]; resourceAllow: string[]; expiresAt: number | null; serverRevision?: string }
-export interface McpApproval { id: string; scope: string; status: string; server_id: string; tool_name: string; actor: string; generation: number; reply_channel: string; operation_id: string; contract: string; args_json: string; created_at: number; expires_at: number; result_json: string | null }
-export interface SkillRuntimeOverview { skills: { skill: string; description: string; enabled: boolean; deps: string | null; grants: { group: string; revision: string; updatedAt: number }[]; state: { error: "unavailable" } | { skill: string; updatedAt: number; totalBytes: number; fileCount: number; files: { path: string; bytes: number }[] } }[]; groups: { key: string; name?: string }[] }
-export interface CuaDevice { id: string; name: string; os: string; status: string; defaultName?: string; alias?: string; scopes: string[]; missing?: boolean; arc?: { url: string; auth: "token" | "oauth"; scope?: string; enabled: boolean; revision: string; credentialSet: boolean; ready: boolean; oauthStatus?: string } }
-export interface CuaDirectory { setup?: "new" | "pending" | "managed"; bridgeUrl?: string; configured: boolean; online: boolean; enabled: boolean; available: boolean; error?: string; tools?: string[]; revision: string; devices: CuaDevice[]; grants: { scope: string; spaces: string[]; capabilities?: Record<string, string[]> }[]; threads: { key: string; name?: string }[] }
+export interface SkillRuntimeOverview { skills: { skill: string; description: string; enabled: boolean; deps: string | null; state: { error: "unavailable" } | { skill: string; updatedAt: number; totalBytes: number; fileCount: number; files: { path: string; bytes: number }[] } }[] }
+export interface CuaDevice { id: string; name: string; os: string; status: string; defaultName?: string; alias?: string; missing?: boolean; arc?: { url: string; auth: "token" | "oauth"; scope?: string; enabled: boolean; revision: string; credentialSet: boolean; ready: boolean; oauthStatus?: string } }
+export interface CuaDirectory { setup?: "new" | "pending" | "managed"; bridgeUrl?: string; configured: boolean; online: boolean; enabled: boolean; available: boolean; error?: string; tools?: string[]; revision: string; devices: CuaDevice[] }
 export type AdminLiveTopic = "chat" | "subagents" | "usage" | "health" | "alert";
 export interface AdminLiveNotice { type: "invalidate"; topics: AdminLiveTopic[]; thread?: string; actor?: string; at: number }
 export interface AdminLiveTicket { ticket: string; expiresAt: number }
+
+export interface MindSelfIdentity { name: string; persona: string; boundaries: string; style: string; updatedAt: number }
+export interface MindOwnerProfile { summary: string; preferences: string; updatedAt: number }
+export interface MindOverview {
+  self: MindSelfIdentity;
+  owner: MindOwnerProfile;
+  counts: { people: number; memories: number; commitmentsActive: number; inboxUnread: number; proposalsPending: number; conversations: number };
+}
+export interface MindPerson {
+  id: string; displayName: string; relationship: string; notes: string; updatedAt: number;
+  identities: { channel: string; externalId: string }[];
+}
+export interface MindCommitment {
+  id: string; title: string; detail: string; status: "active" | "done" | "cancelled"; dueAt: number | null; thread: string; personId: string | null; firedAt: number | null; createdAt: number; updatedAt: number;
+}
+export interface MindInboxItem {
+  id: string; channel: "qq" | "email"; sourceThread: string; senderId: string; senderLabel: string; summary: string; rawExcerpt: string; status: "unread" | "acked" | "dismissed"; createdAt: number; updatedAt: number;
+}
+export interface ActionProposal {
+  id: string; tier: number; action: string; summary: string; payloadJson: string; sourceThread: string; status: "pending" | "approved" | "rejected" | "executed" | "expired"; resultJson: string | null; createdAt: number; decidedAt: number | null;
+}
 
 export const ENV_TOOLS = new Set(["env_list", "env_status", "env_submit", "env_job_get", "env_job_cancel", "env_close"]);
 export const isEnvironmentTool = (name: string) => ENV_TOOLS.has(name);
@@ -159,27 +177,27 @@ export const G = {
   events: asRec<{ events: AuditEvent[]; next?: number }>(r => isArr(r.events)),
   persona: asRec<Persona>(r => isStr(r.text) && isStr(r.revision)),
   ops: asRec<OpsSnapshot>(r => isRec(r.value) && isStr(r.revision)),
-  grants: asRec<{ grants: { user: string; caps: string[]; targets: string[]; scopes?: string[]; expired: boolean; expires_at?: number }[] }>(r => isArr(r.grants)),
-  permissions: asRec<PermissionView>(r => isStr(r.user) && isStr(r.scope) && isArr(r.caps) && isArr(r.mcp)),
   alerts: asRec<{ alerts: AlertItem[]; next?: string }>(r => isArr(r.alerts)),
   deliveries: asRec<{ deliveries: DeliveryItem[]; next?: string }>(r => isArr(r.deliveries)),
   diagLogs: asRec<{ logs: DiagLog[]; next?: number }>(r => isArr(r.logs)),
   workspace: asRec<WorkspaceSummary>(r => isStr(r.container) && isRec(r.scratch) && isRec(r.objects) && isArr(r.objects.files)),
   mcpServers: asRec<{ servers: McpServerRecord[] }>(r => isArr(r.servers)),
-  mcpAccess: asRec<{ grant: McpGrant | null }>(r => r.grant === null || isRec(r.grant)),
-  mcpApprovals: asRec<{ approvals: McpApproval[] }>(r => isArr(r.approvals)),
-  cuaDir: asRec<CuaDirectory>(r => isStr(r.revision) && isArr(r.devices) && isArr(r.grants) && isArr(r.threads)),
-  cuaGrants: asRec<{ revision: string; grants: CuaDirectory["grants"] }>(r => isStr(r.revision) && isArr(r.grants)),
+  cuaDir: asRec<CuaDirectory>(r => isStr(r.revision) && isArr(r.devices)),
   mailSettings: asRec<MailSettings>(r => isStr(r.domain) && isBool(r.configured) && isArr(r.addresses)),
   mailPage: asRec<MailPage>(r => isArr(r.messages)),
   mailDetail: asRec<MailDetail>(r => isRec(r.message) && isStr(r.text) && isArr(r.attachments)),
   mailSummary: asRec<MailSummary>(r => isStr(r.id) && isStr(r.status)),
-  skillRuntime: asRec<SkillRuntimeOverview>(r => isArr(r.skills) && isArr(r.groups)),
+  skillRuntime: asRec<SkillRuntimeOverview>(r => isArr(r.skills)),
   cfStatus: asRec<{ available: boolean; domain?: string | null; scopes: string[]; reauth?: boolean }>(r => isBool(r.available) && isArr(r.scopes)),
   cfChanges: (v: unknown): v is { id: string; domain: string; account: string; status: string; change: Record<string, unknown> }[] => isArr(v),
   ghStart: asRec<{ url: string; installationUrl?: string }>(r => isStr(r.url) && optStr(r.installationUrl)),
   ghResult: asRec<{ state: string; code: string }>(r => isStr(r.state) && r.state.length <= 100 && isStr(r.code) && r.code.length <= 512),
   liveTicket: asRec<AdminLiveTicket>(r => isStr(r.ticket) && isNum(r.expiresAt)),
   liveNotice: asRec<AdminLiveNotice>(r => r.type === "invalidate" && isArr(r.topics) && r.topics.length > 0 && r.topics.every(t => t === "chat" || t === "subagents" || t === "usage" || t === "health" || t === "alert") && (r.thread === undefined || isStr(r.thread)) && (r.actor === undefined || isStr(r.actor)) && isNum(r.at)),
+  mindOverview: asRec<MindOverview>(r => isRec(r.self) && isRec(r.owner) && isRec(r.counts)),
+  mindPeople: asRec<{ people: MindPerson[] }>(r => isArr(r.people)),
+  mindCommitments: asRec<{ commitments: MindCommitment[] }>(r => isArr(r.commitments) && r.commitments.every(c => isRec(c) && isStr(c.id) && isStr(c.title) && isStr(c.status))),
+  mindInbox: asRec<{ items: MindInboxItem[] }>(r => isArr(r.items) && r.items.every(i => isRec(i) && isStr(i.id) && isStr(i.summary) && isStr(i.status))),
+  proposals: asRec<{ proposals: ActionProposal[] }>(r => isArr(r.proposals) && r.proposals.every(p => isRec(p) && isStr(p.id) && isStr(p.action) && isStr(p.summary) && isStr(p.status))),
   anyRec: asRec<Record<string, unknown>>(() => true),
 };

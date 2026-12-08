@@ -168,8 +168,8 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     expect(listRes.resources.some(r => r.id === "sbx:" + "b".repeat(64))).toBe(false);
   });
 
-  it("isolates private workspace grants/revocation, keeps r2:// off Linux runtime, and bridges child r2 resources", async () => {
-    const user = "qq:10000003", scope = "private:10000003";
+  it("isolates owner coding from non-owner private chats, keeps r2:// off Linux runtime, and bridges child r2 resources", async () => {
+    const scope = "private:10000003";
     const sbx = env.SANDBOX.getByName("owner");
     const host = sandboxRuntimeFixture();
     await runInDurableObject(sbx, inst => {
@@ -180,17 +180,14 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     const writeSpy = vi.spyOn(host.client, "writeFile");
 
     const seen = scriptedModel([
-      { name: "auth_grant", args: { user, caps: ["workspace"], scopes: [scope] } }, { name: "", args: {} },
       { name: "codemode", args: { code: `text(await tools.r2_write({key:"reports/a.txt",content:"独立对象"})); text(await tools.r2_read({sandboxId:${JSON.stringify(res.id)},key:"reports/a.txt",path:"/scratch/local.txt"}));` } }, { name: "", args: {} },
       { name: "codemode", args: { code: 'text(JSON.stringify(await tools.read({workspace:"group:200000001",path:"r2://shared.txt"})))' } }, { name: "", args: {} },
-      { name: "codemode", args: { code: 'text(await tools.r2_write({key:"trial.txt",content:"私聊文件"}))' } }, { name: "", args: {} },
-      { name: "codemode", args: { code: 'text(await tools.r2_read({key:"trial.txt"}))' } },
+      { name: "codemode", args: { code: 'try { text(await tools.r2_write({key:"trial.txt",content:"私聊文件"})); } catch (e) { text(String(e)); }' } },
       { name: "send_file", args: { path: "r2://trial.txt" } },
     ]);
 
     const owner = env.THREAD.getByName("owner");
     await env.SANDBOX.getByName("group:200000001").writeObject("shared.txt", "跨群只读正文");
-    await owner.submit(input(1, "授权私聊并读写R2", 10000001));
     await owner.submit(input(2, "桥接子资源到scratch", 10000001));
     await owner.submit(input(20, "跨会话读取群对象", 10000001));
     expect(seen.outputs.join("\n")).toContain("跨群只读正文");
@@ -199,13 +196,9 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     expect(writeSpy).toHaveBeenCalledTimes(1); // Only the explicit copy to /scratch/local.txt touched Linux runtime
 
     const priv = env.THREAD.getByName(scope);
-    await priv.submit(input(3, "保存私聊R2", 10000003));
-    expect(new TextDecoder().decode(await env.SANDBOX.getByName(scope).readObject("trial.txt"))).toBe("私聊文件");
-
-    expect((await adminFetch("POST", "/admin/grants/revoke", { user, caps: ["workspace"] })).status).toBe(200);
     const exported = vi.spyOn(SandboxDO.prototype, "exportAsset");
-    await priv.submit(input(4, "撤权后尝试导出", 10000003));
-    expect(seen.outputs.slice(-2).join("\n")).toContain("denied");
+    await priv.submit(input(3, "非主人尝试使用工作区与导出", 10000003));
+    expect(seen.outputs.slice(-2).join("\n")).toMatch(/denied|not a function|undefined/);
     expect(exported).not.toHaveBeenCalled();
 
     // Non-coding_exec `read` tool serves authorized attachment blobs via readFile without waking Linux runtime

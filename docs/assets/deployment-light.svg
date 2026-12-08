@@ -239,8 +239,9 @@
 
           <g class="dep-node">
             <rect class="box" x="304" y="162" width="162" height="42" rx="10"/>
-            <use href="#ico-db" x="325" y="174" width="18" height="18" style="color:#0d7148"/>
-            <text x="350" y="188" class="dep-title">Durable Objects</text>
+            <use href="#ico-db" x="320" y="174" width="18" height="18" style="color:#0d7148"/>
+            <text x="344" y="182" class="dep-title">Durable Objects</text>
+            <text x="344" y="197" class="loop-sub">MindDO · ThreadDO</text>
           </g>
 
           <g class="dep-node">

@@ -1,8 +1,8 @@
-import { adminDownload, api, readApi, readToken } from "./api";
-import { $, area, btn, el, frm, inp, pill, sel } from "./dom";
+import { adminDownload, api, readApi } from "./api";
+import { $, area, btn, el, inp, pill, sel } from "./dom";
 import { cs, listPager, paginateChildren, renderListPager, runtimeHooks } from "./state";
 import { G, isRec, type MaintenanceOverride, type OpsSnapshot, type Persona, type WorkspaceObject, type WorkspaceSummary } from "./types";
-import { accessCell, accessEmpty, accessRun, bjTime, bytes, describe, fail, parseList, show, time } from "./utils";
+import { accessCell, accessEmpty, accessRun, bjTime, bytes, describe, fail, show, time } from "./utils";
 
 type PageState = { cursor: string | undefined; history: (string | undefined)[]; version: number };
 export const accessState = {
@@ -15,7 +15,6 @@ const LIMIT_NAMES: (keyof OpsSnapshot["value"]["sendLimits"])[] = ["perChatMinut
 const RET_NAMES: Exclude<keyof MaintenanceOverride, "consolidate">[] = ["rawDays", "rawHardMaxDays", "summaryDays", "eventsDays"];
 const RET_LABELS = { rawDays: "原文", rawHardMaxDays: "原文上限", summaryDays: "摘要", eventsDays: "事件" };
 const ACCESS_ST: Record<string, string> = { queued: "等待发送", sending: "等待回执", sent: "已确认", unknown: "结果不明", failed: "失败", rejected: "已拒绝", panel: "仅面板", pending: "待通知", acked: "已确认", resolved: "已恢复" };
-const CAP_LABELS: Record<string, string> = { send: "主动发送", schedule: "定时任务", workspace: "本人私聊工作区" };
 
 export async function loadAccessPersona() {
   const value = await readApi(G.persona, "GET", "/admin/persona"); accessState.persona = value;
@@ -107,18 +106,6 @@ export async function loadDiagLogs(reset = false) {
   btn("diag-next").onclick = () => { if (page.next !== undefined) { d.history.push(d.before); d.before = page.next; void loadDiagLogs(false).catch(fail); } };
   $("diag-meta").textContent = `第 ${d.history.length + 1} 页 · 本页 ${page.logs.length} 条`;
 }
-let refreshInspect: (() => Promise<void>) | undefined;
-export async function loadAccessGrants() {
-  const data = await readApi(G.grants, "GET", "/admin/grants"), body = $("access-grants"); body.replaceChildren();
-  for (const g of data.grants) body.append(el("tr", {}, [
-    accessCell(g.user), accessCell(g.caps.map(c => CAP_LABELS[c] ?? c).join("、")),
-    accessCell((g.targets.length ? g.targets.join("、") : "无主动发送目标") + " / " + (g.scopes === undefined ? "任意来源" : g.scopes.length ? g.scopes.join("、") : "无允许来源")),
-    accessCell((g.expired ? "已过期 · " : "") + (g.expires_at ? time(g.expires_at) : "长期")),
-    el("td", {}, [el("button", { type: "button", className: "btn danger compact", text: "撤销", onclick: e => void accessRun(e.currentTarget as HTMLButtonElement, async () => { await api("POST", "/admin/grants/revoke", { user: g.user }); await loadAccessGrants(); show("授权已撤销", "info"); }) })]),
-  ]));
-  if (!data.grants.length) accessEmpty("access-grants", 5);
-  paginateChildren(body); await refreshInspect?.();
-}
 const wsBase = (t: string) => "/admin/threads/" + encodeURIComponent(t) + "/workspace";
 const wsStatus = (msg: string, bad = false) => { $("workspace-state").textContent = msg; $("workspace-state").style.color = bad ? "var(--bad-fg)" : "var(--ok-fg)"; };
 function renderWorkspace(t: string, s: WorkspaceSummary) {
@@ -162,34 +149,6 @@ export function initAccess() {
     const r = await readApi(G.anyRec, "PUT", "/admin/ops-settings", { value, expected: ops.revision });
     if (G.ops(r.current)) { accessState.ops = r.current; $("access-ops-revision").textContent = "修订 " + r.current.revision.slice(0, 8); show("运维设置已保存", "info"); }
   }); });
-  let permVer = 0; const clearPerm = () => { permVer++; refreshInspect = undefined; $("permission-result").replaceChildren(); };
-  $("permission-query").addEventListener("input", clearPerm);
-  document.addEventListener("joule-logout", () => { clearPerm(); inp("permission-user").value = ""; inp("permission-group").value = ""; });
-  const inspect = async () => {
-    const v = ++permVer, q = new URLSearchParams({ user: "qq:" + inp("permission-user").value.trim() }), grp = inp("permission-group").value.trim(); if (grp) q.set("scope", "group:" + grp);
-    try {
-      const view = await readApi(G.permissions, "GET", "/admin/permissions?" + q, undefined, () => v === permVer && !!readToken()), res = $("permission-result");
-      res.replaceChildren(el("strong", { text: view.user + " · " + view.scope }));
-      if (view.isOwner) res.append(el("p", { text: "此账号属于 owner。" }));
-      const row = (l: string, items: string[]) => res.append(el("div", {}, [el("strong", { text: l + "　" }), el("span", { text: items.join("、") || "无" })]));
-      row("用户能力", view.caps.map(c => CAP_LABELS[c] ?? c)); if (view.caps.includes("send")) row("发送目标", view.targets);
-      row("设备", view.devices.map(d => d.id + (d.caps.length ? "（" + d.caps.join("、") + "）" : ""))); row("可执行技能", view.skills);
-      if (!view.mcp.length) row("MCP 服务", []); for (const g of view.mcp) row("MCP · " + g.server, [g.status, ...g.tools]);
-    } catch (e) { if (v === permVer) fail(e); }
-  };
-  $("permission-query").addEventListener("submit", e => { e.preventDefault(); refreshInspect = inspect; void inspect(); });
-  $("access-grant-restrict").addEventListener("change", () => { area("access-grant-scopes").disabled = !inp("access-grant-restrict").checked; });
-  $("access-grant-form").addEventListener("submit", e => {
-    e.preventDefault(); void accessRun(frm("access-grant-form").querySelector("button[type=submit]"), async () => {
-      const user = inp("access-grant-user").value.trim(), caps: string[] = [];
-      if (inp("access-grant-send").checked) caps.push("send"); if (inp("access-grant-schedule").checked) caps.push("schedule"); if (inp("access-grant-workspace").checked) caps.push("workspace");
-      if (!caps.length) { show("至少选择一项授权能力", "error"); return; }
-      const body: Record<string, unknown> = { user: user.startsWith("qq:") ? user : "qq:" + user, caps, targets: parseList(area("access-grant-targets").value) };
-      if (inp("access-grant-restrict").checked) body.scopes = parseList(area("access-grant-scopes").value);
-      if (inp("access-grant-hours").value.trim()) body.expires_in_hours = Number(inp("access-grant-hours").value);
-      await api("POST", "/admin/grants", body); await loadAccessGrants(); show("授权已保存", "info");
-    });
-  });
   $("workspace-load").onclick = () => void loadWorkspace();
   $("workspace-stop").onclick = () => { const t = inp("workspace-thread").value.trim() || "owner"; if (confirm("确认停止当前会话 " + t + " 的沙箱容器？")) void accessRun(btn("workspace-stop"), async () => { await api("POST", wsBase(t) + "/reset-runtime", {}); renderWorkspace(t, await readApi(G.workspace, "GET", wsBase(t))); wsStatus("容器已停止。"); }); };
 }

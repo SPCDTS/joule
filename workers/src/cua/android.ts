@@ -111,7 +111,7 @@ export class AndroidDeviceStore {
       if ((latest?.revision ?? "absent") !== expected) return { status: "conflict" as const };
       if (!latest && this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM cua_android_devices").one().n >= 32) return { status: "device_limit" as const };
       this.sql.exec("INSERT INTO cua_android_devices(space_id, name, url, auth, scope, enabled, revision, secret, updated_at) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(space_id) DO UPDATE SET name=excluded.name, url=excluded.url, auth=excluded.auth, scope=excluded.scope, enabled=excluded.enabled, revision=excluded.revision, secret=excluded.secret, updated_at=excluded.updated_at", space, name, url, input.auth, scope ?? null, enabled ? 1 : 0, revision, secret, Date.now());
-      if (rotate) { this.sql.exec("DELETE FROM mcp_oauth_tokens WHERE server_id=?", serverId); this.sql.exec("DELETE FROM mcp_oauth_logins WHERE server_id=?", serverId); this.sql.exec("DELETE FROM cua_device_grants WHERE space_id=?", space); this.bumpGrantsRevision(); }
+      if (rotate) { this.sql.exec("DELETE FROM mcp_oauth_tokens WHERE server_id=?", serverId); this.sql.exec("DELETE FROM mcp_oauth_logins WHERE server_id=?", serverId); this.bumpGrantsRevision(); }
       else if (latest && (latest.enabled === 1) !== enabled) this.bumpGrantsRevision();
       return { status: "ok" as const };
     });
@@ -127,7 +127,7 @@ export class AndroidDeviceStore {
       if (!existing) return { status: "not_found" as const };
       if (existing.revision !== expectedRevision) return { status: "conflict" as const };
       const serverId = arcServerId(normalized);
-      for (const t of ["cua_android_devices", "cua_device_grants", "cua_device_names"]) this.sql.exec(`DELETE FROM ${t} WHERE space_id=?`, normalized);
+      for (const t of ["cua_android_devices", "cua_device_names"]) this.sql.exec(`DELETE FROM ${t} WHERE space_id=?`, normalized);
       this.sql.exec("DELETE FROM mcp_oauth_tokens WHERE server_id=?", serverId); this.sql.exec("DELETE FROM mcp_oauth_logins WHERE server_id=?", serverId);
       this.bumpGrantsRevision();
       return { status: "ok" as const };

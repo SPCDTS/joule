@@ -8,11 +8,14 @@ import { DEFAULT_GITHUB, type GitHubDelivery } from "../github/model";
 import { errorKind, GmailClient, type GmailErrorKind, type SendRequest } from "../gmail/client";
 import { GmailAuth } from "../gmail/oauth";
 import type { Incoming } from "../mail/messages";
+import { MAIL_RATE_LIMIT, mailThreadKey } from "../mail/guard";
 import type { SendDraft } from "../mail/model";
 import { MailStore } from "../mail/store";
+import { redactInPlace } from "../shared/redact";
 import { OutlookAuth, type Outgoing, type OutlookAuthFailure } from "../outlook/auth";
 import { OutlookMail } from "../outlook/mail";
-import { ownerIds, type InboundInput } from "../policy";
+import { ownerDeliveryTarget, ownerQqId } from "../identity";
+import { type InboundInput } from "../policy";
 import { logDiag } from "../shared/diagnostics";
 import { DEFAULT_SETTINGS, eventKey, normalizeEvent, parseSettings, quietRemaining, renderEventInput, suppressed, type EventRunStatus, type EventSource, type ExternalEvent, type HeldReason, type SourceSettings } from "./model";
 
@@ -33,7 +36,8 @@ CREATE INDEX IF NOT EXISTS event_run_source ON event_run(source, delivered_at);
 CREATE TABLE IF NOT EXISTS outlook_auth_alert (episode TEXT PRIMARY KEY, recovered INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS gmail_auth (id TEXT PRIMARY KEY, access_token_enc TEXT NOT NULL, expires_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS gmail_watch (id TEXT PRIMARY KEY, history_id TEXT NOT NULL, expiration INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS gmail_send_receipts (key TEXT PRIMARY KEY, message_id TEXT NOT NULL, sent_at INTEGER NOT NULL);`;
+CREATE TABLE IF NOT EXISTS gmail_send_receipts (key TEXT PRIMARY KEY, message_id TEXT NOT NULL, sent_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS mail_rate_limit (sender TEXT PRIMARY KEY, window_start INTEGER NOT NULL, count INTEGER NOT NULL);`;
 
 export class EventsDO extends DurableObject<Env> {
   private readonly sql = this.ctx.storage.sql;
@@ -113,9 +117,27 @@ export class EventsDO extends DurableObject<Env> {
   mailMessage(id: string) { return this.mail.message(id); }
   sendMail(draft: SendDraft) { return this.mail.send(draft); }
   async receiveMail(message: Incoming) {
-    if (!this.mail.receive(message)) return;
-    await this.accept("mailbox", [{ source: "mailbox", externalId: message.id, ref: message.id, occurredAt: Date.now(), kind: "email", title: message.subject, actor: message.sender, summary: "寄给 " + message.mailbox, labels: ["INBOX"] }], message.id);
+    const cleanSubject = redactInPlace(message.subject).text;
+    if (!this.mail.receive({ ...message, subject: cleanSubject })) return;
+    await this.accept("mailbox", [{ source: "mailbox", externalId: message.id, ref: message.id, occurredAt: Date.now(), kind: "email", title: cleanSubject, actor: message.sender, summary: "寄给 " + message.mailbox, labels: ["INBOX"] }], message.id);
     this.mail.markNotified(message.id); await this.schedule();
+    if (message.loop) return;
+    const envelopeSender = (message.envelopeFrom || message.sender).trim().toLowerCase(), now = Date.now();
+    const row = this.sql.exec<{ window_start: number; count: number }>("SELECT window_start,count FROM mail_rate_limit WHERE sender=?", envelopeSender).toArray()[0];
+    const inWindow = row && now - row.window_start < MAIL_RATE_LIMIT.windowMs;
+    if (inWindow && row.count >= MAIL_RATE_LIMIT.maxPerWindow) {
+      logDiag(this.env, this.ctx, { level: "warn", event: "mail_rate_limited", detail: { sender: envelopeSender, mailbox: message.mailbox } });
+      return;
+    }
+    this.sql.exec("INSERT INTO mail_rate_limit(sender,window_start,count) VALUES(?,?,1) ON CONFLICT(sender) DO UPDATE SET count=CASE WHEN ?-window_start<? THEN count+1 ELSE 1 END, window_start=CASE WHEN ?-window_start<? THEN window_start ELSE ? END",
+      envelopeSender, now, now, MAIL_RATE_LIMIT.windowMs, now, MAIL_RATE_LIMIT.windowMs, now);
+    const thread = mailThreadKey(message.mailbox, envelopeSender, cleanSubject);
+    const body = redactInPlace(message.previewText || cleanSubject || "（无正文）").text;
+    const prompt = `收到来自 ${envelopeSender} 寄给 ${message.mailbox} 的邮件（主题：${cleanSubject || "无主题"}）：\n\n${body}`;
+    await this.env.THREAD.getByName(thread).deliverWork({
+      thread, messageId: `mail:${message.id}`, kind: "message", text: prompt,
+      sender: envelopeSender, senderLabel: message.sender, mailbox: message.mailbox, mailId: message.id, subject: cleanSubject,
+    }).catch(() => {});
   }
   refreshGitHubCapabilities(force = false) { return this.githubCapabilities.refresh(force); }
   startGitHubConnect(admin: string, browser: string, requestId: string) { return diagnoseConnect(requestId, "start", m => this.githubConnections.start(admin, browser, m)); }
@@ -240,11 +262,11 @@ export class EventsDO extends DurableObject<Env> {
   }
   private async deliver(id: string, inputKey: string): Promise<void> {
     const rows = this.sql.exec<HeldRow>("SELECT * FROM event_held WHERE input_key = ? ORDER BY received_at, rowid", inputKey).toArray();
-    const run = this.sql.exec<RunRow>("SELECT * FROM event_run WHERE input_key = ?", inputKey).toArray()[0], owner = ownerIds(this.env)[0];
-    if (!rows.length || !run || !owner || (id === "github" && rows.some(i => !this.github.ready(i.key)))) return;
+    const run = this.sql.exec<RunRow>("SELECT * FROM event_run WHERE input_key = ?", inputKey).toArray()[0], owner = ownerQqId(this.env);
+    if (!rows.length || !run || (id === "github" && rows.some(i => !this.github.ready(i.key)))) return;
     const events = rows.filter(i => i.reason !== "budget").map(i => JSON.parse(i.event_json) as ExternalEvent);
     const selfId = (await this.env.BRIDGE.getByName("napcat").status().catch(() => undefined))?.selfId ?? "";
-    const input: InboundInput = { kind: "event", messageId: inputKey, selfId, userId: owner, nickname: "", target: { kind: "private", userId: owner }, text: renderEventInput(id, events, rows.length - events.length, run.delivered_at), routeText: "", time: Math.floor(run.delivered_at / 1000), mentionedSelf: false, replyToId: null, imageCount: 0 };
+    const input: InboundInput = { kind: "event", messageId: inputKey, selfId, userId: owner ?? "owner", nickname: "", target: ownerDeliveryTarget(this.env), text: renderEventInput(id, events, rows.length - events.length, run.delivered_at), routeText: "", time: Math.floor(run.delivered_at / 1000), mentionedSelf: false, replyToId: null, imageCount: 0, replyChannel: owner ? "qq" : "web" };
     if (id === "github" && rows.some(i => !this.github.ready(i.key))) return;
     try { await this.env.THREAD.getByName("owner").deliverEvent(input); }
     catch (error) { logDiag(this.env, this.ctx, { event: "event_delivery_failed", thread: "owner", error, detail: { source: id, key: inputKey } }); return; }
@@ -312,7 +334,7 @@ export class EventsDO extends DurableObject<Env> {
     } catch (error) {
       const code = errorKind(error); logDiag(this.env, this.ctx, { event: "gmail_watch_failed", thread: "owner", code, error });
       const registry = this.env.REGISTRY.getByName("main");
-      this.ctx.waitUntil(registry.recordAlert({ kind: "event_source", scope: "gmail_watch", origin: "qq", episode: `gmail_watch:${row?.expiration ?? 0}`, message: `Gmail Pub/Sub watch 续期失败（${code}），请检查 Gmail 授权与 Pub/Sub 配置。` }).then(() => registry.opsTick()).catch(() => {}));
+      this.ctx.waitUntil(registry.recordAlert({ kind: "event_source", scope: "gmail_watch", origin: ownerQqId(this.env) ? "qq" : "web", episode: `gmail_watch:${row?.expiration ?? 0}`, message: `Gmail Pub/Sub watch 续期失败（${code}），请检查 Gmail 授权与 Pub/Sub 配置。` }).then(() => registry.opsTick()).catch(() => {}));
     }
   }
   private async alert(reason: string, scope: string, text: string): Promise<void> {
@@ -321,7 +343,7 @@ export class EventsDO extends DurableObject<Env> {
     await this.ctx.storage.put(key, now);
     const registry = this.env.REGISTRY.getByName("main");
     try {
-      await registry.recordAlert({ kind: "event_source", scope, origin: "qq", episode: `${reason}:${Math.floor(now / HOUR)}`, message: text });
+      await registry.recordAlert({ kind: "event_source", scope, origin: ownerQqId(this.env) ? "qq" : "web", episode: `${reason}:${Math.floor(now / HOUR)}`, message: text });
       this.ctx.waitUntil(registry.opsTick().catch(e => logDiag(this.env, this.ctx, { event: "event_alert_failed", thread: "owner", error: e, detail: { reason } })));
     } catch (e) { logDiag(this.env, this.ctx, { event: "event_alert_failed", thread: "owner", error: e, detail: { reason } }); }
   }
@@ -347,7 +369,9 @@ export class EventsDO extends DurableObject<Env> {
       const r = this.source(s.id), settings = r ? this.settings(r) : DEFAULT_SETTINGS;
       return { id: s.id, configured: s.configured(), enabled: !!r?.enabled, paused: !!r?.paused, pauseReason: r?.pause_reason ?? null, degraded: !!r?.degraded, failures: r?.failures ?? 0, cursor: s.id === "outlook" ? !!r?.cursor : r?.cursor ?? null, lastPollAt: r?.last_poll_at ?? null, lastErrorCode: r?.last_error_code ?? null, held: this.heldCount(s.id), budget: { used: this.budgetUsed(s.id), perHour: settings.budgetPerHour }, settings };
     });
-    const runs = this.sql.exec<RunRow>("SELECT * FROM event_run ORDER BY delivered_at DESC, rowid DESC LIMIT 20").toArray().map(r => ({ key: r.input_key, source: r.source, events: (JSON.parse(r.keys_json) as unknown[]).length, deliveredAt: r.delivered_at, status: r.status, endedAt: r.ended_at }));
+    const runs = this.sql.exec<RunRow>(
+      "SELECT input_key, source, keys_json, delivered_at, status, ended_at FROM (SELECT input_key, source, keys_json, delivered_at, status, ended_at, rowid AS rid, ROW_NUMBER() OVER (PARTITION BY source ORDER BY delivered_at DESC, rowid DESC) AS rn FROM event_run) WHERE rn <= 20 ORDER BY delivered_at DESC, rid DESC",
+    ).toArray().map(r => ({ key: r.input_key, source: r.source, events: (JSON.parse(r.keys_json) as unknown[]).length, deliveredAt: r.delivered_at, status: r.status, endedAt: r.ended_at }));
     const watch = this.sql.exec<{ expiration: number }>("SELECT expiration FROM gmail_watch WHERE id = 'owner'").toArray()[0];
     return { sources, runs, outlook: this.outlookAuth.status(), github: { ...this.github.status(), capabilities: this.githubCapabilities.snapshot(), connections: this.githubConnections.snapshot(), configured: this.githubConnections.configured() }, watch: { topic: !!this.watchTopic(), expiration: watch?.expiration ?? null } };
   }

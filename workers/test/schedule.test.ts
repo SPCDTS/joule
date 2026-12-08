@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { DurableObjectSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import { threadView } from "../src/admin/read-views";
 import { MAINTENANCE_CRON, type MaintenanceJob } from "../src/maintenance";
+import { MediaRepository } from "../src/media/repository";
 import { memoryHash } from "../src/memory/store";
 import { nextFireAt, parseBeijingTime as bj, validateRule } from "../src/schedule/model";
 import type { ScheduleRule } from "../src/schedule/model";
@@ -76,19 +77,26 @@ describe("schedules, chat tools and maintenance cron", () => {
     expect(ungranted.seen.parent.flatMap(s => s.tools)).not.toContain("schedule");
   });
 
-  it("allows schedule turn self-pause on private scope even alongside queued QQ messages", async () => {
-    const scope = "private:10000003", stub = env.THREAD.getByName(scope);
+  it("denies non-owner schedule creation and runs schedule self-pause on owner thread alongside queued QQ messages", async () => {
+    try {
+      await directory().create({ name: "越权任务", prompt: "x", conversation: "private:10000003", rule: daily }, "qq:10000003");
+      expect.unreachable();
+    } catch (e) {
+      expect(String(e)).toContain("定时任务仅限主人管理");
+    }
+
+    const stub = env.THREAD.getByName("owner");
     const seen = scriptedModel([{ name: "schedule_control", args: { action: "pause", reason: "任务结束" } }, { name: "", args: {} }, { name: "schedule", args: { action: "list" } }]);
-    const created = await directory().create({ name: "自停检查", prompt: "暂停本任务", conversation: scope, rule: daily }, "admin:web");
+    const created = await directory().create({ name: "自停检查", prompt: "暂停本任务", conversation: "owner", rule: daily }, "admin:web");
     const fireAt = Date.now(), fireKey = `${created.id}@${fireAt}`;
     await directory().recordRun(created.id, { fire_key: fireKey, fire_at: fireAt, status: "queued" });
-    await stub.ingest(input(1, "初始化", 10000003));
+    await stub.ingest(input(1, "初始化", 10000001));
     await runInDurableObject(stub, (_i, state) => {
       const put = (k: string, kind: string, u: string, body: string) => state.storage.sql.exec(
-        "INSERT INTO inbound(message_id,platform_message_id,user_id,self_id,text,received_at,status,chat_kind,chat_id,kind,reply_channel,session_generation) VALUES(?,?,?,'10000000',?,?,'queued','private','10000003',?,'qq',(SELECT generation FROM session_state WHERE id=1))",
+        "INSERT INTO inbound(message_id,platform_message_id,user_id,self_id,text,received_at,status,chat_kind,chat_id,kind,reply_channel,session_generation) VALUES(?,?,?,'10000000',?,?,'queued','private','10000001',?,'qq',(SELECT generation FROM session_state WHERE id=1))",
         k, k, u, body, fireAt, kind);
       put("run_" + fireKey, "schedule", "admin:web", "暂停本任务");
-      put("qq-after", "message", "10000003", "列出");
+      put("qq-after", "message", "10000001", "列出");
       return state.storage.setAlarm(Date.now() + 60_000);
     });
     await runDurableObjectAlarm(stub);
@@ -110,6 +118,48 @@ describe("schedules, chat tools and maintenance cron", () => {
     });
     expect(await owner.maintain({ kind: "consolidate", now })).toMatchObject({ status: "ok", dedup: 1, retiredCommitments: 1 });
     expect(await owner.maintain({ kind: "retention", now })).toMatchObject({ kind: "retention", events: 1 });
+
+    // Owner schedule creation via unified "owner" actor & web-delivered schedule run count as sent
+    const webSched = await directory().create({ name: "Web 晨报", prompt: "生成无QQ晨报", conversation: "owner", rule: daily }, "owner");
+    expect(webSched.conversation).toBe("owner");
+    scriptedModel([{ name: "send_message", args: { text: "Web 定时完成", final: true } }]);
+    const ownerThread = env.THREAD.getByName("owner"), fk = `${webSched.id}@${Date.now()}`;
+    await directory().recordRun(webSched.id, { fire_key: fk, fire_at: Date.now(), status: "queued" });
+    await ownerThread.submit({
+      messageId: `run_${fk}`, selfId: "", userId: "owner", nickname: "定时任务",
+      target: { kind: "private", userId: "owner" }, text: "执行无QQ定时", routeText: "执行无QQ定时",
+      time: Math.floor(Date.now() / 1000), mentionedSelf: false, replyToId: null, imageCount: 0,
+      kind: "schedule", replyChannel: "web", meta: { fireKey: fk },
+    });
+    await expect.poll(async () => (await ownerThread.scheduleRunOutcome(`run_${fk}`)).sent, { timeout: 8_000 }).toBeGreaterThanOrEqual(1);
+
+    // work:schedule:<uuid> routes via deliverWork with schedule_control + attachment source; legacy group schedules can be paused/deleted by owner
+    const { socket: workSock, frames: workFrames } = await connect(sockets);
+    const workConv = `work:schedule:${crypto.randomUUID()}`;
+    const pngBytes = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82]);
+    const savedImg = await new MediaRepository({ bucket: env.ASSETS, scope: workConv }).put({ bytes: pngBytes, mime: "image/png", name: "report.png", kind: "image" });
+    const workSched = await directory().create({ name: "后台工作流", prompt: "执行后台检查并汇报", conversation: workConv, rule: daily }, "owner");
+    scriptedModel([
+      { name: "schedule_control", args: { action: "pause", reason: "检查完成自动暂停" } },
+      { name: "send_message", args: { text: "后台检查已完成", images: [savedImg.id], final: true } },
+    ]);
+    expect(await directory().runNow(workSched.id, "owner")).toMatchObject({ status: "queued" });
+    const workNotice = await action(workFrames, 0, "send_private_msg");
+    expect(JSON.stringify(workNotice.params.message)).toContain("image");
+    reply(workSock, workNotice.echo);
+    await expect.poll(async () => await find(workSched.id), { timeout: 8_000 }).toMatchObject({ status: "paused", pause_reason: "检查完成自动暂停" });
+    await expect.poll(async () => (await find(workSched.id)).runs[0]?.status, { timeout: 8_000 }).toBe("sent");
+
+    const legacyId = crypto.randomUUID();
+    await runInDurableObject(directory(), (_i, s) => {
+      s.storage.sql.exec(
+        "INSERT INTO schedules(id,revision,name,prompt,conversation,rule_json,status,next_fire_at,failures,created_by,created_at,updated_at,fire_count) VALUES(?,1,?,?,?,?,?,?,?,?,?,?,0)",
+        legacyId, "旧群任务", "x", "group:200000001", JSON.stringify(daily), "active", null, 0, "qq:10000001", now, now,
+      );
+    });
+    expect((await directory().setStatus(legacyId, "paused", "迁移暂停", "owner")).status).toBe("paused");
+    await directory().remove(legacyId, "owner");
+    expect((await directory().list()).some(s => s.id === legacyId)).toBe(false);
 
     // Cron sweeps all registered threads serially and continues after a single failure
     await runInDurableObject(env.BRIDGE.getByName("napcat"), (_i, s) => {

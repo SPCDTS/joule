@@ -12,13 +12,36 @@ import { ModelSelectionSchema, type ModelSelection } from "../settings";
 import { formatBeijingTime } from "../memory/types";
 import { notifyAdmin } from "../requests/live-hub";
 import { logDiag } from "../shared/diagnostics";
-import { MIN_TIMEOUT_MS, SUBAGENT_ID, clip, confirmedIdentity, narrowIdentity, reportKey, reportText, shortSummary, stableId, subagentName, type ParentSubagentStatus, type SubagentCapabilities, type SubagentIdentity, type SubagentReport, type SubagentState } from "./model";
+import {
+  MIN_TIMEOUT_MS,
+  SUBAGENT_ID,
+  WATCH_INTERVAL_MS,
+  clip,
+  confirmedIdentity,
+  evaluateSubagentWatch,
+  formatDurationBrief,
+  formatSubagentLiveSummary,
+  narrowIdentity,
+  reportKey,
+  reportText,
+  shortSummary,
+  stableId,
+  subagentName,
+  watchReportText,
+  type ParentSubagentStatus,
+  type SubagentCapabilities,
+  type SubagentIdentity,
+  type SubagentReport,
+  type SubagentState,
+  type SubagentWatchChild,
+  type SubagentWatchConfig,
+} from "./model";
 
-export const SUBAGENT_SCHEMA = `CREATE TABLE IF NOT EXISTS subagents (id TEXT PRIMARY KEY, task TEXT NOT NULL, summary TEXT, created_at INTEGER NOT NULL, status TEXT NOT NULL CHECK (status IN ('running', 'done', 'failed', 'cancelled', 'timeout')), ended_at INTEGER, identity_json TEXT NOT NULL, last_report_at INTEGER, origin_json TEXT NOT NULL, timeout_ms INTEGER NOT NULL, deadline INTEGER NOT NULL, child_version INTEGER NOT NULL DEFAULT 0); CREATE INDEX IF NOT EXISTS subagents_deadline ON subagents(status, deadline);`;
+export const SUBAGENT_SCHEMA = `CREATE TABLE IF NOT EXISTS subagents (id TEXT PRIMARY KEY, task TEXT NOT NULL, summary TEXT, created_at INTEGER NOT NULL, status TEXT NOT NULL CHECK (status IN ('running', 'done', 'failed', 'cancelled', 'timeout')), ended_at INTEGER, identity_json TEXT NOT NULL, last_report_at INTEGER, origin_json TEXT NOT NULL, timeout_ms INTEGER NOT NULL, deadline INTEGER NOT NULL, child_version INTEGER NOT NULL DEFAULT 0, last_watch_at INTEGER, last_progress_at INTEGER, watch_alert_at INTEGER, watch_seq INTEGER NOT NULL DEFAULT 0); CREATE INDEX IF NOT EXISTS subagents_deadline ON subagents(status, deadline);`;
 export type SubagentOrigin = { sourceInputId?: string; workspaceEpoch?: string; capabilities?: SubagentCapabilities; model?: ModelSelection; generation?: number; target: Target; selfId: string; scopeName: string; replyChannel?: "web" };
 export type SubagentCaller = { identity: SubagentIdentity; origin: SubagentOrigin };
 export type SubagentView = { id: string; task: string; summary: string; status: ParentSubagentStatus; createdAt: number; deadline: number | null; endedAt?: number; lastReportAt?: number; spawner?: string; sandboxId?: string; model?: ModelSelection };
-type Row = { id: string; task: string; summary: string | null; created_at: number; status: ParentSubagentStatus; ended_at: number | null; identity_json: string; last_report_at: number | null; origin_json: string; timeout_ms: number; deadline: number; child_version: number; revoked?: number | null };
+type Row = { id: string; task: string; summary: string | null; created_at: number; status: ParentSubagentStatus; ended_at: number | null; identity_json: string; last_report_at: number | null; origin_json: string; timeout_ms: number; deadline: number; child_version: number; revoked?: number | null; last_watch_at: number | null; last_progress_at: number | null; watch_alert_at: number | null; watch_seq: number | null };
 type Dispatch = { actor: string; inputId: string };
 type Reply = { text: string; error?: true; dispatch?: Dispatch };
 type Host = { db: DurableObjectSqliteDatabase; env: Env; ctx?: { waitUntil(promise: Promise<unknown>): void }; thread(): Promise<string>; communicate(to: string, text: string, seed: string, identity: SubagentIdentity, nextModel?: ModelSelection, childSteer?: boolean): Promise<AgentReceipt>; wake(input: InboundInput): Promise<"accepted" | "duplicate">; wakeBy(at: number): Promise<void>; audit(kind: string, detail: object): Promise<unknown> };
@@ -37,7 +60,7 @@ const PARAMETERS = Type.Object({
   mode: Type.Optional(Type.Union([Type.Literal("followUp"), Type.Literal("steer")], { description: "message 可选：followUp（默认，当前步骤完成后再处理）或 steer（若子 agent 正在运行，在下一工具边界立即注入纠偏；不可与 model 同用）" })),
   timeoutMs: Type.Optional(Type.Integer({ minimum: MIN_TIMEOUT_MS, description: "spawn 可选：明确截止时长（毫秒）；无硬期限请省略" })),
 }, { additionalProperties: false });
-const DESCRIPTION = "管理后台独立上下文子 agent（spawn 派出 / message 追问 / set_model 切换模型 / list 查看 / cancel 取消）。spawn 立即返回，结果以“[子 agent 完成]”自动唤醒父回合，勿轮询 list。运行中紧急纠偏或同步契约变更用 message(mode=\"steer\") 在下一工具边界注入。默认继承子任务默认模型或主模型（主人会话可用 model 指定/切换），并继承当前租约的技能、工作区与 MCP（传 mcpTools 可收敛权限，空数组为不授 MCP）。传 sandboxId 绑定已有工作区（同 ID 共享；需隔离先调 sandbox_create）。子 agent 不能发 QQ、改权限/模型或发布技能；可用 agent_send 与授权会话通信。";
+const DESCRIPTION = "管理后台独立上下文子 agent（spawn 派出 / message 追问 / set_model 切换模型 / list 查看 / cancel 取消）。spawn 立即返回，结果以“[子 agent 完成]”自动唤醒父回合，勿轮询 list。运行中紧急纠偏或同步契约变更用 message(mode=\"steer\") 在下一工具边界注入。默认继承子任务默认模型或主模型（主人会话可用 model 指定/切换），并继承当前租约的技能、工作区与 MCP（传 mcpTools 可收敛权限，空数组为不授 MCP）。传 sandboxId 绑定已有工作区（同 ID 共享；需隔离先调 sandbox_create）。子 agent 不能发 QQ、改权限/模型或发布技能。";
 
 export class ParentSubagents {
   constructor(private readonly host: Host) {}
@@ -54,11 +77,12 @@ export class ParentSubagents {
     const thread = await this.host.thread(), id = await stableId(`${thread}:${seed}`), now = Date.now();
     if (timeoutMs !== undefined && (!Number.isSafeInteger(timeoutMs) || timeoutMs < MIN_TIMEOUT_MS || !Number.isSafeInteger(now + timeoutMs))) return { text: "timeoutMs 必须为至少 1000 的安全整数，且截止时间不能溢出。", error: true };
     const timeout = timeoutMs ?? 0, origin: SubagentOrigin = { ...caller.origin, model };
-    await this.host.db.run(`INSERT OR IGNORE INTO subagents (id,task,summary,created_at,status,identity_json,origin_json,timeout_ms,deadline) VALUES (?,?,?,?,'running',?,?,?,?)`, id, task, shortSummary(summary || task), now, JSON.stringify(caller.identity), JSON.stringify(origin), timeout, timeout ? now + timeout : 0);
+    await this.host.db.run(`INSERT OR IGNORE INTO subagents (id,task,summary,created_at,status,identity_json,origin_json,timeout_ms,deadline,last_progress_at) VALUES (?,?,?,?,'running',?,?,?,?,?)`, id, task, shortSummary(summary || task), now, JSON.stringify(caller.identity), JSON.stringify(origin), timeout, timeout ? now + timeout : 0, now);
     const row = (await this.row(id))!;
     try { await this.apply(id, await this.child(thread, id).start({ parent: thread, id, task: row.task, summary: row.summary ?? shortSummary(row.task), identity: JSON.parse(row.identity_json) as SubagentIdentity, model, capabilities: (JSON.parse(row.origin_json) as SubagentOrigin).capabilities })); }
     catch (error) { logDiag(this.host.env, this.host.ctx, { event: "subagent_start_failed", thread, actor: id, error }); await this.host.db.run("UPDATE subagents SET status='failed',ended_at=? WHERE id=? AND status='running'", Date.now(), id); notifyAdmin(this.host.env, this.host.ctx, { topics: ["subagents", "chat"], thread, actor: id }); return { text: "子 agent 启动失败，请稍后再试。", error: true }; }
-    if (row.deadline) await this.host.wakeBy(row.deadline);
+    const nextWatch = now + WATCH_INTERVAL_MS;
+    await this.host.wakeBy(row.deadline ? Math.min(row.deadline, nextWatch) : nextWatch);
     await this.host.audit("subagent_spawn", { id, model: `${model.provider}/${model.id}`, timeoutMs: row.timeout_ms, chars: row.task.length });
     notifyAdmin(this.host.env, this.host.ctx, { topics: ["subagents", "chat"], thread, actor: id });
     return { dispatch: { actor: id, inputId: "task" }, text: `已派出子 agent ${id}（模型 ${model.provider}/${model.id}，${row.timeout_ms ? "限时 " + span(row.timeout_ms) : "不设自动超时"}），完成后结果会作为「[子 agent 完成]」输入交回给你。` };
@@ -106,9 +130,9 @@ export class ParentSubagents {
       await this.host.db.run("UPDATE subagents SET origin_json=? WHERE id=?", JSON.stringify({ ...savedOrigin, model: current?.meta.model ?? nextModel }), id);
       if (receipt.status === "accepted") await this.host.audit("model_change", { target: "subagent_instance", subagentId: id, model: `${nextModel.provider}/${nextModel.id}`, result: "ok" });
     }
-    const deadline = row.timeout_ms ? Date.now() + row.timeout_ms : 0;
-    await this.host.db.run("UPDATE subagents SET deadline=? WHERE id=? AND status='running'", deadline, id);
-    if (deadline) await this.host.wakeBy(deadline);
+    const now = Date.now(), deadline = row.timeout_ms ? now + row.timeout_ms : 0, nextWatch = now + WATCH_INTERVAL_MS;
+    await this.host.db.run("UPDATE subagents SET deadline=?,last_watch_at=?,last_progress_at=?,watch_alert_at=NULL WHERE id=? AND status='running'", deadline, now, now, id);
+    await this.host.wakeBy(deadline ? Math.min(deadline, nextWatch) : nextWatch);
     const modelNote = !nextModel ? "" : receipt.status === "duplicate" ? "（原消息已处理，未重复切换模型）" : `（模型已切换为 ${nextModel.provider}/${nextModel.id}）`;
     const steerNote = !steer ? "" : receipt.status === "duplicate" ? "（原纠偏消息已处理）" : "（已设为即时纠偏，若正在运行将在下一工具边界立即注入）";
     return { dispatch: { actor: id, inputId: receipt.messageId }, text: `已把消息交给子 agent ${id}${modelNote}${steerNote}，回答会作为「[子 agent 完成]」输入交回给你。` };
@@ -165,7 +189,78 @@ export class ParentSubagents {
       notifyAdmin(this.host.env, this.host.ctx, { topics: ["subagents", "chat"], thread, actor: row.id });
     }
   }
+  async recordChildProgress(id: string, now = Date.now()): Promise<void> {
+    await this.host.db.run("UPDATE subagents SET last_progress_at=? WHERE id=? AND status='running'", now, id);
+  }
+  private async childStatus(thread: string, id: string, timeoutMs = 5_000): Promise<SubagentWatchChild> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const current = await Promise.race([
+        this.child(thread, id).status(),
+        new Promise<undefined>((_, reject) => { timer = setTimeout(() => reject(new Error("subagent_status_timeout")), timeoutMs); }),
+      ]);
+      if (!current) return "unreachable";
+      return { status: current.meta.status, version: current.meta.version, progress: current.meta.progress, activityAt: current.meta.activityAt, live: current.live };
+    } catch {
+      return "unreachable";
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  }
+  async checkWatch(now = Date.now(), config?: SubagentWatchConfig & { intervalMs?: number; statusTimeoutMs?: number }): Promise<void> {
+    const intervalMs = config?.intervalMs ?? WATCH_INTERVAL_MS, statusTimeoutMs = config?.statusTimeoutMs ?? 5_000;
+    const candidates = await this.host.db.all<Row>("SELECT * FROM subagents WHERE status='running' AND revoked=0 AND COALESCE(last_watch_at, created_at)+?<=? ORDER BY created_at ASC LIMIT 20", intervalMs, now);
+    if (!candidates.length) return;
+    const thread = await this.host.thread();
+    for (const row of candidates) {
+      const origin = JSON.parse(row.origin_json) as SubagentOrigin;
+      if (!await this.sourceActive(origin)) {
+        await this.host.db.run("UPDATE subagents SET revoked=1 WHERE id=? AND status='running'", row.id);
+        continue;
+      }
+      const child = await this.childStatus(thread, row.id, statusTimeoutMs);
+      await this.host.db.run("UPDATE subagents SET last_watch_at=? WHERE id=? AND status='running'", now, row.id);
+      const decision = evaluateSubagentWatch({
+        now, createdAt: row.created_at,
+        lastUpdateAt: Math.max(row.created_at, row.last_progress_at ?? 0, row.last_report_at ?? 0, row.watch_alert_at ?? 0),
+        watchAlertAt: row.watch_alert_at, child, config,
+      });
+      if (decision.action === "noop") continue;
+      const identity = JSON.parse(row.identity_json) as SubagentIdentity;
+      if (decision.action === "sync_ended") {
+        await this.apply(row.id, { status: decision.status, version: decision.version });
+        await this.host.db.run("UPDATE subagents SET status=?,ended_at=COALESCE(ended_at,?) WHERE id=? AND status='running'", decision.status, now, row.id);
+        notifyAdmin(this.host.env, this.host.ctx, { topics: ["subagents", "chat"], thread, actor: row.id });
+        if (decision.status !== "cancelled" && (!row.last_report_at || row.last_report_at < Math.max(row.created_at, row.last_progress_at ?? 0))) {
+          const seq = (row.watch_seq ?? 0) + 1;
+          const detail = `子任务已变为 ${STATUS_TEXT[decision.status]}${decision.progress?.text ? `（最近结果：${decision.progress.text}）` : ""}，已自动同步状态。`;
+          await this.host.wake(this.input(row, identity, reportKey(row.id, `watch-sync@${seq}`), watchReportText("sync", row.id, row.task, detail)));
+          await this.host.db.run("UPDATE subagents SET watch_seq=?,last_progress_at=?,watch_alert_at=? WHERE id=?", seq, now, now, row.id);
+          await this.host.audit("subagent_watch", { id: row.id, action: "sync_ended", status: decision.status, seq });
+        }
+        continue;
+      }
+      const seq = (row.watch_seq ?? 0) + 1;
+      const liveSummary = child === "unreachable" ? "" : formatSubagentLiveSummary(now, { createdAt: row.created_at, progress: child.progress, activityAt: child.activityAt, live: child.live });
+      if (decision.action === "progress") {
+        const detail = `${liveSummary}。\n子任务仍在正常推进中。请用 send_message（不带 final）简短同步一句当前进展给用户，勿重复前面已说明过的限制，发完继续等待子任务完成（不要取消或宣告结束）。`;
+        await this.host.wake(this.input(row, identity, reportKey(row.id, `watch-progress@${seq}`), watchReportText("progress", row.id, row.task, detail)));
+        await this.host.db.run("UPDATE subagents SET watch_seq=?,last_progress_at=?,watch_alert_at=? WHERE id=?", seq, now, now, row.id);
+        await this.host.audit("subagent_watch", { id: row.id, action: "progress", idleMs: decision.idleMs, seq });
+        continue;
+      }
+      const detail = decision.reason === "unreachable"
+        ? `已运行 ${formatDurationBrief(Math.max(1, now - row.created_at))}，但连续巡检无法获取子 agent 运行状态（可能异常或失联）。\n请简短告知用户可能遇到异常，并检查状态后决定是否用 subagent(action="message", mode="steer") 挽救或 cancel 重试。`
+        : `已运行 ${formatDurationBrief(Math.max(1, now - row.created_at))}，已超过 ${formatDurationBrief(decision.idleMs ?? 0)} 无任何模型或工具活动（${liveSummary}）。\n请向用户说明当前可能卡住的位置，并用 subagent(action="message", mode="steer") 纠偏或 cancel 后换方案重试。`;
+      await this.host.wake(this.input(row, identity, reportKey(row.id, `watch-stall@${seq}`), watchReportText("stall", row.id, row.task, detail)));
+      await this.host.db.run("UPDATE subagents SET watch_seq=?,last_progress_at=?,watch_alert_at=? WHERE id=?", seq, now, now, row.id);
+      await this.host.audit("subagent_watch", { id: row.id, action: "stall", reason: decision.reason, ...(decision.idleMs !== undefined ? { idleMs: decision.idleMs } : {}), seq });
+    }
+  }
   nextDeadline(db: SqliteExecutor = this.host.db): Promise<number | undefined> { return db.get<{ at: number | null }>("SELECT MIN(deadline) AS at FROM subagents WHERE status='running' AND deadline>0").then(r => r?.at ?? undefined); }
+  nextWatch(db: SqliteExecutor = this.host.db, intervalMs = WATCH_INTERVAL_MS): Promise<number | undefined> {
+    return db.get<{ at: number | null }>("SELECT MIN(COALESCE(last_watch_at, created_at)+?) AS at FROM subagents WHERE status='running' AND revoked=0", intervalMs).then(r => r?.at ?? undefined);
+  }
   async list(): Promise<SubagentView[]> {
     return (await this.host.db.all<Row>("SELECT * FROM subagents ORDER BY created_at DESC LIMIT 50")).map(row => {
       const as = (JSON.parse(row.identity_json) as SubagentIdentity).as, origin = JSON.parse(row.origin_json) as SubagentOrigin, sandboxId = origin.capabilities?.sandboxId;
@@ -202,7 +297,18 @@ export class ParentSubagents {
         if (args.action === "spawn") { if (!args.task || args.id || args.text) return reply("spawn 需要 task 与任务短简介 summary（可选 timeoutMs、model）", true); const res = await this.spawn(who, args.task, args.timeoutMs, args.model ?? await model(), seed, args.summary); return reply(res.text, res.error, res.dispatch); }
         if (args.action === "message") { if (!args.id || !args.text) return reply("message 需要 id 与 text", true); const res = await this.message(who, args.id, args.text, seed, args.model, args.mode === "steer"); return reply(res.text, res.error, res.dispatch); }
         if (args.action === "cancel") { if (!args.id) return reply("cancel 需要 id", true); const st = await this.cancel(args.id); return st ? reply(`子 agent ${args.id}：${STATUS_TEXT[st]}`) : reply(`本会话没有子 agent ${args.id}`, true); }
-        return reply((await this.list()).map(v => `${v.id} · ${STATUS_TEXT[v.status]}${v.model ? ` · 模型 ${v.model.provider}/${v.model.id}` : ""}${v.sandboxId ? " · 沙箱 " + v.sandboxId : ""} · 派出 ${formatBeijingTime(v.createdAt)}（北京时间） · 任务：${clip(v.task.replace(/\s+/g, " "), 80)}`).join("\n") || "本会话没有子 agent。");
+        const items = await this.list(), running = items.filter(v => v.status === "running");
+        const liveMap = new Map<string, SubagentWatchChild>();
+        if (running.length) {
+          const thread = await this.host.thread();
+          await Promise.all(running.map(async v => liveMap.set(v.id, await this.childStatus(thread, v.id, 3_000))));
+        }
+        const now = Date.now();
+        return reply(items.map(v => {
+          const live = liveMap.get(v.id);
+          const liveText = !live ? "" : live === "unreachable" ? " · 实时状态暂不可达" : ` · ${formatSubagentLiveSummary(now, { createdAt: v.createdAt, progress: live.progress, activityAt: live.activityAt, live: live.live })}`;
+          return `${v.id} · ${STATUS_TEXT[v.status]}${v.model ? ` · 模型 ${v.model.provider}/${v.model.id}` : ""}${v.sandboxId ? " · 沙箱 " + v.sandboxId : ""} · 派出 ${formatBeijingTime(v.createdAt)}（北京时间）${liveText} · 任务：${clip(v.task.replace(/\s+/g, " "), 80)}`;
+        }).join("\n") || "本会话没有子 agent。");
       },
     });
   }

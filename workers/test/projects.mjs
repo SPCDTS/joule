@@ -8,6 +8,7 @@ export const NODE_TESTS = [
   "test/policy-logic.test.ts",
   "test/shared-logic.test.ts",
   "test/skill-runtime-manifest.test.ts",
+  "test/subagent-watch.test.ts",
   "test/tail-consumer.test.ts",
   "test/web-tools.test.ts",
 ];

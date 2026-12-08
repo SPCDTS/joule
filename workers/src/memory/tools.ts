@@ -11,8 +11,8 @@ const memoryToolNames = (ns: string): MemoryTool[] => isMemoryNs(ns) ? ["mem_sea
 
 export function canWriteMemory(b: MemoryBinding): boolean {
   if (!["message", "web", "schedule", "subagent"].includes(b.origin) || !isMemoryNs(b.ns) || !b.userId || !b.turnId) return false;
-  if (b.ns === "owner") return b.owner && (b.origin === "web" || b.scope === `private:${b.userId}` || (b.origin === "subagent" && b.userId === "admin:web"));
-  return b.scope === b.ns && (!b.ns.startsWith("private:") || b.origin === "web" || b.ns === `private:${b.userId}` || (b.origin === "subagent" && b.userId === "admin:web"));
+  if (b.ns === "owner") return b.owner && (b.origin === "web" || b.scope === `private:${b.userId}` || (b.origin === "subagent" && (b.userId === "owner" || b.userId === "admin:web")));
+  return b.scope === b.ns && (!b.ns.startsWith("private:") || b.origin === "web" || b.ns === `private:${b.userId}` || (b.origin === "subagent" && (b.userId === "owner" || b.userId === "admin:web")));
 }
 export const canWriteRuleMemory = (b: MemoryBinding) => canWriteMemory(b) && b.owner && (b.origin === "message" || b.origin === "web");
 const memoryEvent = (store: MemoryStore, kind: "memory_recall" | "memory_write", detail: object) => store.db.run("INSERT INTO events(at, kind, detail) VALUES (?, ?, ?)", Date.now(), kind, JSON.stringify(detail));
@@ -41,8 +41,8 @@ export function createMemoryTools(store: MemoryStore, binding: (api: ToolExecuti
       execute: (args, api, ctx) => run(api, ctx, true, async b => {
         check(args.text, args.subject); if (args.kind === "rule") requireRuleWrite(b);
         if (args.due_at !== undefined && args.kind !== "commitment") throw new Error("due_at 只用于 kind=commitment；episode 的事件日期请填 since。");
-        const isWeb = b.origin === "web" || b.userId === "admin:web";
-        const input: Omit<MemoryInput, "ns"> = { text: args.text, kind: args.kind, subject: args.subject, since: args.since === undefined ? null : parseMemoryTime(args.since, "since"), due_at: args.due_at === undefined ? null : parseMemoryTime(args.due_at, "due_at"), author: isWeb ? "admin:web" : `qq:${b.userId}`, source_scope: isWeb ? `web:${b.ns}` : b.scope, source_message_id: b.messageId, source_turn_id: b.turnId, confidence: 1 };
+        const isWeb = b.origin === "web" || b.userId === "owner" || b.userId === "admin:web";
+        const input: Omit<MemoryInput, "ns"> = { text: args.text, kind: args.kind, subject: args.subject, since: args.since === undefined ? null : parseMemoryTime(args.since, "since"), due_at: args.due_at === undefined ? null : parseMemoryTime(args.due_at, "due_at"), author: isWeb ? "owner" : `qq:${b.userId}`, source_scope: isWeb ? `web:${b.ns}` : b.scope, source_message_id: b.messageId, source_turn_id: b.turnId, confidence: 1 };
         const target = b.ns === "owner" && args.subject && /^(?:group|private):[1-9][0-9]{0,19}$/.test(args.subject) ? args.subject : undefined;
         let result;
         if (target) {
@@ -58,7 +58,7 @@ export function createMemoryTools(store: MemoryStore, binding: (api: ToolExecuti
     defineTool({ name: "mem_update", description: memoryDescriptions.mem_update, parameters: memoryParameters.mem_update, replay: "unsafe",
       execute: (args, api, ctx) => run(api, ctx, true, async b => {
         check(args.text, args.subject); if ((await store.get(args.id))?.kind === "rule") requireRuleWrite(b);
-        const actor = b.origin === "web" || b.userId === "admin:web" ? "admin:web" : `qq:${b.userId}`;
+        const actor = b.origin === "web" || b.userId === "owner" || b.userId === "admin:web" ? "owner" : `qq:${b.userId}`;
         const row = await store.update(args.id, { text: args.text, subject: args.subject, until: parseClearableTime(args.until, "until"), due_at: parseClearableTime(args.due_at, "due_at"), done_at: parseClearableTime(args.done_at, "done_at") }, actor).catch(err => { throw err instanceof Error && err.message === "not_found" ? new Error("只能修改本会话的 active 条目") : err; });
         await memoryEvent(store, "memory_write", { tool: "mem_update", written: 1 });
         return "已更新：" + formatMemoryLine(row);

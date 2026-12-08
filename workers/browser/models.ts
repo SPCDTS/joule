@@ -1,15 +1,14 @@
 import { api, ApiError, readApi, readToken } from "./api";
-import { $, btn, clear, det, el, inp, pill, sel } from "./dom";
+import { $, btn, clear, det, el, inp, sel } from "./dom";
 import { loadOverview } from "./overview";
 import { cs, listInputs, paginateChildren, runtimeHooks, state } from "./state";
-import { G, isEnvironmentTool, isStr, type McpApproval, type McpGrant, type McpServerRecord, type ModelSelection, type ModelView, type Settings } from "./types";
+import { G, isStr, type McpServerRecord, type ModelSelection, type ModelView, type Settings } from "./types";
 import { fail, MODEL_REASONS, notice, parseList, refreshDiagnostic, show, time } from "./utils";
 import { lazyBlock, structuredPart } from "./usage";
 
 export { loadHealth, loadOverview, renderSubagents } from "./overview";
 
 const CODEX_STATUS: Record<string, string> = { catalog_pending: "已授权，目录待恢复", logged_out: "未登录", ready: "凭据有效", refresh_due: "到期待刷新", refresh_failed: "刷新失败", reauth_required: "需要重新授权" };
-
 export async function loadSettings() { renderSettings(await readApi(G.settings, "GET", "/admin/settings")); }
 export function renderSettings(s: Settings) {
   state.settings = s; const v = s.value, d = s.defaults;
@@ -57,8 +56,6 @@ async function putModel(patch: Record<string, unknown>, msg: string) {
 }
 
 let mcpRows: McpServerRecord[] = [], mcpSelected = "", mcpRev = "absent", mcpLoadSeq = 0, cfSeq = 0;
-let mcpUiServers: { id: string; tools: string[]; readOnly: string[]; revision?: string }[] = [];
-const mcpUi = { revision: "none", approvals: [] as McpApproval[], version: 0, loaded: false };
 const lines = (v: string) => [...new Set(v.split(/\r?\n/).map(s => s.trim()).filter(Boolean))];
 const syncAuthFields = () => { const a = sel("mcp-server-auth").value; $("mcp-server-url-field").hidden = a === "reverse-websocket"; $("mcp-server-scope-field").hidden = a !== "oauth"; btn("mcp-server-login").hidden = a !== "oauth"; };
 
@@ -106,51 +103,6 @@ async function mcpAction(action: "put" | "login" | "probe" | "activate" | "disab
     await loadOverview();
   } catch (e) { if (e instanceof ApiError && e.body?.rejectedTools) { const m = "启用失败：" + e.body.rejectedTools.map(t => t.name + "（" + t.reason + "）").join("；"); show(m, "error"); $("mcp-server-state").textContent = m; } else { fail(e); $("mcp-server-state").textContent = "操作失败，请重试。"; } }
 }
-export async function mcpUiLoad() {
-  if (!readToken()) return; const version = ++mcpUi.version, scope = sel("mcp-access-thread").value, server = sel("mcp-access-server").value;
-  mcpUi.loaded = false; mcpUi.approvals = [];
-  const data = await readApi(G.mcpServers, "GET", "/admin/mcp/servers"); if (version !== mcpUi.version) return;
-  mcpUiServers = data.servers.filter(r => r.server.enabled && r.server.id !== "cua").map(({ server: s }) => ({ id: s.id, tools: s.tools.allow, readOnly: s.tools.readOnly ?? [], revision: s.access.revision }));
-  sel("mcp-access-server").replaceChildren(...mcpUiServers.map(s => el("option", { value: s.id, text: s.id })));
-  if (mcpUiServers.some(s => s.id === server)) sel("mcp-access-server").value = server;
-  const curSrv = sel("mcp-access-server").value;
-  const [access, review] = await Promise.all([curSrv ? readApi(G.mcpAccess, "GET", "/admin/mcp/access?scope=" + encodeURIComponent(scope) + "&server=" + encodeURIComponent(curSrv)) : Promise.resolve(null), readApi(G.mcpApprovals, "GET", "/admin/mcp/approvals?scope=" + encodeURIComponent(scope))]);
-  if (version !== mcpUi.version) return;
-  const grant: McpGrant | null = access?.grant ?? null; mcpUi.revision = grant ? grant.revision : "none"; mcpUi.loaded = !!curSrv; mcpUi.approvals = review.approvals;
-  $("mcp-access-editor").hidden = scope === "owner" || !curSrv;
-  $("mcp-access-note").textContent = !curSrv ? "此处仅查看审批；Cua 设备授权请在设备页管理。" : grant ? "已加载当前授权。" : scope === "owner" ? "owner 私聊默认可使用所有已启用 MCP 服务。" : "当前会话尚未配置该服务授权。";
-  ($("mcp-access-actors") as HTMLTextAreaElement).value = grant ? grant.actors.join("\n") : scope.startsWith("private:") ? scope.slice(8) : "";
-  ($("mcp-access-resources") as HTMLTextAreaElement).value = grant ? grant.resourceAllow.join("\n") : "";
-  ($("mcp-access-environments") as HTMLTextAreaElement).value = grant?.environments?.join("\n") ?? "";
-  sel("mcp-access-tool-approval").value = grant?.toolApproval ?? "none"; sel("mcp-access-environment-approval").value = grant?.environmentApproval ?? "none";
-  $("mcp-access-revision").textContent = "revision=" + mcpUi.revision; btn("mcp-access-revoke").disabled = !grant;
-  const exp = grant?.expiresAt ? new Date(grant.expiresAt) : null;
-  inp("mcp-access-expires").value = exp ? new Date(exp.getTime() - exp.getTimezoneOffset() * 60000).toISOString().slice(0, 16) : "";
-  const srvDef = mcpUiServers.find(s => s.id === curSrv); $("mcp-access-environment-fields").hidden = !srvDef?.tools.some(isEnvironmentTool);
-  const tList = $("mcp-access-tools"); tList.replaceChildren();
-  for (const name of srvDef?.tools ?? []) { const cb = el("input", { type: "checkbox", value: name }) as HTMLInputElement; cb.checked = !!grant && grant.tools.includes(name); tList.append(el("label", { className: "row", style: "gap:5px" }, [cb, el("span", { className: "mono", text: name }), el("span", { className: "small muted", text: (srvDef?.readOnly ?? []).includes(name) ? "只读" : "非只读" })])); }
-  paginateChildren(tList, { key: "mcp-access-tools:" + scope + ":" + curSrv }); renderApprovals();
-}
-function renderApprovals() {
-  const list = $("mcp-approvals-list"); list.replaceChildren();
-  const rows = mcpUi.approvals.filter(r => !inp("mcp-approvals-pending").checked || r.status === "pending");
-  for (const row of rows) list.append(el("article", { className: "source" }, [
-    el("div", { className: "row" }, [el("strong", { text: row.server_id + " · " + row.tool_name }), pill(row.status, "neutral")]),
-    el("div", { className: "muted small", text: `申请人 ${row.actor} · ${row.scope} · 创建 ${time(row.created_at)}` }),
-    el("details", {}, [el("summary", { text: "查看固定参数" }), el("pre", { className: "profile-text mono", text: row.args_json })]),
-    row.status === "pending" ? el("div", { className: "row" }, [el("button", { className: "btn primary", type: "button", text: "批准并执行一次", onclick: () => void decideApproval(row, "approve") }), el("button", { className: "btn danger", type: "button", text: "拒绝", onclick: () => void decideApproval(row, "reject") })]) : null,
-  ]));
-  if (!rows.length) list.append(el("div", { className: "muted", text: inp("mcp-approvals-pending").checked ? "当前没有待审批调用。" : "当前没有调用审批记录。" }));
-  paginateChildren(list, { key: "mcp-approvals:" + inp("mcp-approvals-pending").checked });
-}
-async function decideApproval(row: McpApproval, decision: "approve" | "reject") {
-  try { const res = await readApi(G.anyRec, "POST", `/admin/mcp/approvals/${encodeURIComponent(row.id)}/${decision}?scope=${encodeURIComponent(row.scope)}`); const t = $("mcp-approval-result"); t.hidden = false; t.replaceChildren(el("strong", { text: decision === "approve" ? "审批执行结果" : "已拒绝调用" }), el("pre", { className: "profile-text mono", text: JSON.stringify(res.result ?? res, null, 2) })); await mcpUiLoad(); } catch (e) { fail(e); }
-}
-export async function mcpUiThreads() {
-  if (!readToken()) return; const o = await readApi(G.overview, "GET", "/admin/overview"), select = sel("mcp-access-thread"), cur = select.value;
-  select.replaceChildren(el("option", { value: "owner", text: "owner（默认私聊策略）" }), ...o.threads.filter(t => /^(?:group|private):[1-9][0-9]{0,19}$/.test(t.key)).map(t => el("option", { value: t.key, text: (t.name ? t.name + " · " : "") + t.key })));
-  if ([...select.options].some(op => op.value === cur)) select.value = cur; await mcpUiLoad();
-}
 async function loadCloudflare() {
   if (!readToken()) return; const v = ++cfSeq, epoch = cs.epoch, g = await readApi(G.cfStatus, "GET", "/admin/cloudflare"); if (v !== cfSeq || epoch !== cs.epoch) return;
   $("cloudflare-login").hidden = !g.available; $("cloudflare-login").textContent = g.domain ? "重新授权 Cloudflare" : "授权 Cloudflare";
@@ -190,14 +142,6 @@ export function initModels() {
   $("mcp-secret-save").addEventListener("click", async () => { const key = inp("mcp-secret-header").value.trim(), val = inp("mcp-secret-value").value.trim(); if (!mcpSelected || !key || !val) return; inp("mcp-secret-value").value = ""; btn("mcp-secret-save").disabled = true; try { await api("PUT", `/admin/mcp/servers/${encodeURIComponent(mcpSelected)}/credentials`, { expectedRevision: mcpRev, headers: { [key]: key.toLowerCase() === "authorization" && !/^[a-z]+\s/i.test(val) ? "Bearer " + val : val } }); await loadMcpServers(mcpSelected); await mcpAction("probe"); } catch (e) { fail(e); } finally { btn("mcp-secret-save").disabled = false; } });
   $("mcp-server-auth").addEventListener("change", syncAuthFields); $("mcp-server-select").addEventListener("change", () => mcpServerRender(sel("mcp-server-select").value)); $("mcp-server-reload").addEventListener("click", () => void loadMcpServers().catch(fail));
   for (const [b, a] of [["save", "put"], ["login", "login"], ["probe", "probe"], ["enable", "activate"], ["disable", "disable"], ["remove", "remove"]] as const) $("mcp-server-" + b).addEventListener("click", () => void mcpAction(a));
-  $("mcp-access-threads").addEventListener("click", () => void mcpUiThreads()); $("mcp-access-refresh").addEventListener("click", () => void mcpUiLoad()); $("mcp-access-thread").addEventListener("change", () => void mcpUiLoad()); $("mcp-access-server").addEventListener("change", () => void mcpUiLoad()); $("mcp-approvals-pending").addEventListener("change", renderApprovals);
-  for (const revoke of [false, true]) $(revoke ? "mcp-access-revoke" : "mcp-access-save").addEventListener("click", async () => {
-    const scope = sel("mcp-access-thread").value, server = sel("mcp-access-server").value; if (scope === "owner" || !mcpUi.loaded) return;
-    const actors = lines(($("mcp-access-actors") as HTMLTextAreaElement).value); if (!revoke && !actors.length) { show("请填写允许成员；* 表示全部", "error"); return; }
-    const rawExp = inp("mcp-access-expires").value, expiresAt = rawExp ? new Date(rawExp).getTime() : null;
-    const input = { ...($("mcp-access-environment-fields").hidden ? {} : { environments: revoke ? [] : lines(($("mcp-access-environments") as HTMLTextAreaElement).value), environmentApproval: sel("mcp-access-environment-approval").value }), ...(revoke ? {} : { toolApproval: sel("mcp-access-tool-approval").value }), tools: revoke ? [] : listInputs($("mcp-access-tools"), "input:checked").map(n => n.value), resourceAllow: revoke ? [] : lines(($("mcp-access-resources") as HTMLTextAreaElement).value), actors: actors.length ? actors : ["*"], expiresAt: revoke ? null : expiresAt };
-    try { await api("PUT", `/admin/mcp/access?scope=${encodeURIComponent(scope)}&server=${encodeURIComponent(server)}`, { server, expected: mcpUi.revision, input }); show(revoke ? "已撤销授权" : "已保存授权", "info"); await mcpUiLoad(); } catch (e) { fail(e); }
-  });
   $("cloudflare-login").addEventListener("click", async () => { try { const l = await readApi(G.anyRec, "POST", "/admin/cloudflare/start"); if (!isStr(l.url)) return; const u = new URL(l.url), st = u.searchParams.get("state"); if (u.origin !== "https://dash.cloudflare.com" || !st) throw new Error("device_oauth_state"); sessionStorage.setItem("joule-cloudflare-state", st); location.assign(u.href); } catch (e) { fail(e); } });
   $("cloudflare-editor").addEventListener("toggle", () => { if (det("cloudflare-editor").open) void loadCloudflare().catch(fail); }); $("cloudflare-reload").addEventListener("click", () => void loadCloudflare().catch(fail));
   if (/^#mcp-server=[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(location.hash)) { mcpSelected = location.hash.slice(12); det("mcp-server-editor").open = true; }

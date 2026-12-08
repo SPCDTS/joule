@@ -1,4 +1,4 @@
-import { abortAllDurableObjects, env, reset, runInDurableObject } from "cloudflare:test";
+import { abortAllDurableObjects, env, reset, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall, type FauxResponseFactory } from "@earendil-works/pi-ai/providers/faux";
 import type { JsonObject } from "@earendil-works/pi-durable";
@@ -11,7 +11,8 @@ import { MemoryStore, memoryHash, renderCommitmentsSection, renderLines, renderM
 import { parseMemoryTime } from "../src/memory/types";
 import { createMemoryTools, type MemoryBinding } from "../src/memory/tools";
 import * as models from "../src/models";
-import { input } from "./helpers";
+import worker from "../src/index";
+import { TOKEN, fakeRemote, input, scriptedModel } from "./helpers";
 
 afterEach(async () => {
   await reset();
@@ -179,5 +180,150 @@ describe("memory store, tools, extractor and consolidation", () => {
     });
     expect(MEMORY_EXTRACT_PROMPT.length).toBeGreaterThan(10);
     expect(typeof directComplete).toBe("function");
+  });
+
+  it("isolates MindDO projections across channels, manages owner brain state, and exposes /admin/mind/* routes", async () => {
+    const auth = { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" };
+    await worker.fetch(new Request("https://test/admin/mind/self", { method: "PUT", headers: auth, body: JSON.stringify({ persona: "我是 Joule，独立个人助手。" }) }), { ...env, ADMIN_TOKEN: TOKEN });
+    await worker.fetch(new Request("https://test/admin/mind/owner", { method: "PUT", headers: auth, body: JSON.stringify({ summary: "主人画像：工程师" }) }), { ...env, ADMIN_TOKEN: TOKEN });
+
+    const mind = env.MIND.getByName("main");
+    await mind.remember({ domain: "owner", visibility: "owner_private", trust: "owner_direct", kind: "preference", text: "偏好深色模式", sourceThread: "owner", author: "owner" });
+    await mind.createCommitment({ title: "周五前写完周报", dueAt: Date.now() + 3600_000 });
+    await runInDurableObject(mind, async (_i, state) => {
+      expect(await state.storage.getAlarm()).not.toBeNull();
+      expect(state.storage.sql.exec("SELECT name FROM sqlite_master WHERE type='table' AND name='backfill_state'").toArray()).toHaveLength(0);
+    });
+
+    // Owner tools + external tools end-to-end
+    const ownerSeen = scriptedModel([
+      { name: "mind_person", args: { action: "upsert", displayName: "Bob", relationship: "同事", channel: "qq", externalId: "10000003" } },
+      { name: "mind_remember", args: { domain: "self", visibility: "public_self", text: "Joule 喜欢帮助大家" } },
+      { name: "mind_commitment", args: { action: "create", title: "提交季度总结" } },
+      { name: "", args: {} },
+    ]);
+    await owner().submit(input(1, "记录联系人和待办", 10000001));
+    expect(ownerSeen.outputs.join("\n")).toContain("提交季度总结");
+
+    const extSeen = scriptedModel([
+      { name: "note_observation", args: { text: "Bob 最近在学 Rust" } },
+      { name: "relay_to_owner", args: { summary: "Bob 问周六是否聚餐" } },
+      { name: "mem_remember", args: { kind: "fact", text: "普通群聊旧工具仍独立或仅限本群" } },
+      { name: "send_message", args: { text: "好的，已帮你转达", final: true } },
+    ]);
+    await env.THREAD.getByName("private:10000003").submit(input(2, "帮我转告主人周六聚餐", 10000003));
+    expect(extSeen.outputs.some(o => o.includes('"status":"noted"'))).toBe(true);
+    expect(extSeen.outputs.some(o => o.includes('"status":"queued_for_owner"'))).toBe(true);
+    expect(extSeen.outputs.join("\n")).not.toContain("工程师");
+
+    // Strict Information Wall in DO projection
+    const bobProj = await mind.projectContext({ kind: "external", thread: "private:10000003", channel: "qq", senderId: "10000003" });
+    expect(bobProj.ownerText).toBeUndefined();
+    expect(bobProj.commitmentsText).toBeUndefined();
+    expect(bobProj.inboxText).toBeUndefined();
+    expect(bobProj.memoryText).toContain("Joule 喜欢帮助大家");
+    expect(bobProj.memoryText).toContain("Bob 最近在学 Rust");
+    expect(bobProj.memoryText).not.toContain("偏好深色模式");
+
+    const strangerProj = await mind.projectContext({ kind: "external", thread: "private:10000099", channel: "qq", senderId: "10000099" });
+    expect(strangerProj.memoryText ?? "").not.toContain("Bob 最近在学 Rust");
+
+    const ownerProj = await mind.projectContext({ kind: "owner", thread: "owner" });
+    expect(ownerProj.ownerText).toContain("主人画像：工程师");
+    expect(ownerProj.inboxText).toContain("Bob 问周六是否聚餐");
+
+    // Admin HTTP endpoints
+    const ov = await worker.fetch(new Request("https://test/admin/mind/overview", { headers: auth }), { ...env, ADMIN_TOKEN: TOKEN });
+    expect(ov.status).toBe(200);
+    expect(await ov.json()).toMatchObject({ counts: { inboxUnread: 1 } });
+
+    const inbox = await (await worker.fetch(new Request("https://test/admin/mind/inbox", { headers: auth }), { ...env, ADMIN_TOKEN: TOKEN })).json<{ items: { id: string }[] }>();
+    const ack = await worker.fetch(new Request(`https://test/admin/mind/inbox/${inbox.items[0]!.id}/ack`, { method: "POST", headers: auth }), { ...env, ADMIN_TOKEN: TOKEN });
+    expect(ack.status).toBe(200);
+    expect((await mind.listInbox("unread"))).toHaveLength(0);
+  });
+
+  it("fires due commitment via MindDO.alarm() into work:commitment:<id> and handles Tier 2 ActionProposal lifecycle", async () => {
+    const auth = { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" };
+    expect((await worker.fetch(new Request("https://test/admin/mind/commitments", { method: "POST", headers: auth, body: JSON.stringify({ title: "越界时间戳", dueAt: 5_000_000_000_000 }) }), { ...env, ADMIN_TOKEN: TOKEN })).status).toBe(400);
+
+    const ghEndpoint = "https://mcp.github.test/mcp";
+    const remote = fakeRemote(ghEndpoint);
+    const ghTool = { name: "create_issue", description: "Create issue", inputSchema: { type: "object" as const, properties: { title: { type: "string" }, token: { type: "string" } }, required: ["title"], additionalProperties: false } };
+    remote.state.tools = [ghTool];
+    const reg = env.REGISTRY.getByName("main");
+    const put = await reg.mcpServerPut({ id: "github", url: ghEndpoint, auth: "none" }, "absent");
+    const probed = await reg.mcpServerProbe("github", put.revision, { tools: [ghTool] });
+    await reg.mcpServerActivate("github", probed.revision, { allow: ["create_issue"], readOnly: [], resourceAllow: [] });
+
+    const faux = fauxProvider({ models: [{ id: "test" }], tokensPerSecond: Infinity });
+    const toolOutputs: string[] = [];
+    let refreshed = false, step = 0;
+    const respond: FauxResponseFactory = transcript => {
+      faux.setResponses([respond]);
+      for (const m of transcript.messages) if (m.role === "toolResult") toolOutputs.push(m.content.filter(b => b.type === "text").map(b => b.text).join(""));
+      const sectionText = transcript.messages.filter(m => m.role === "system").map(m => Object.values(m.sections ?? {}).join("\n")).join("\n");
+      const nativeName = /mcp_github_create_issue_[a-f0-9]+/.exec(sectionText)?.[0];
+      const latest = transcript.messages.findLast(m => m.role !== "system");
+      if (latest?.role === "user" || latest?.role === "toolResult") {
+        if (!nativeName && !refreshed) {
+          refreshed = true;
+          return fauxAssistantMessage(fauxToolCall("codemode", { code: "text(await tools.mcp_refresh_tools({}))" }), { stopReason: "toolUse" });
+        }
+        if (nativeName) {
+          step++;
+          if (step === 1) return fauxAssistantMessage(fauxToolCall("codemode", { code: `text(await tools[${JSON.stringify(nativeName)}]({ token: "sk-secret1234567890abcdef", title: "Q4 发票" }))` }), { stopReason: "toolUse" });
+          if (step === 2) return fauxAssistantMessage(fauxToolCall("send_message", { text: "已提交 Tier 2 提案等待审批", final: true }), { stopReason: "toolUse" });
+          if (step === 3) return fauxAssistantMessage(fauxToolCall("codemode", { code: `text(await tools[${JSON.stringify(nativeName)}]({ title: "Q4 发票", token: "sk-secret1234567890abcdef" }))` }), { stopReason: "toolUse" });
+          if (step === 4) { remote.state.failCalls = false; return fauxAssistantMessage(fauxToolCall("codemode", { code: `text(await tools[${JSON.stringify(nativeName)}]({ title: "Q4 发票", token: "sk-secret1234567890abcdef" }))` }), { stopReason: "toolUse" }); }
+          if (step === 5) return fauxAssistantMessage(fauxToolCall("send_message", { text: "已完成执行", final: true }), { stopReason: "toolUse" });
+        }
+      }
+      return fauxAssistantMessage("done");
+    };
+    faux.setResponses([respond]);
+    vi.spyOn(models, "openModels").mockImplementation((_env, credentials) => {
+      const registry = createModels({ credentials });
+      registry.setProvider(faux.provider);
+      return registry;
+    });
+
+    const mind = env.MIND.getByName("main");
+    const c = await mind.createCommitment({ title: "季度财报核对", detail: "核对 Q4 发票", dueAt: Date.now() - 1000 });
+    const workNs = `work:commitment:${c.id}`;
+
+    expect(await runDurableObjectAlarm(mind)).toBe(true);
+    const updated = (await mind.listCommitments("active")).find(x => x.id === c.id);
+    expect(updated?.firedAt).not.toBeNull();
+    expect(await runDurableObjectAlarm(mind)).toBe(false);
+
+    await expect.poll(async () => (await mind.listProposals("pending")).length, { timeout: 8_000 }).toBe(1);
+    expect(remote.state.calls).toBe(0);
+    await expect.poll(() => toolOutputs.join("\n"), { timeout: 8_000 }).toContain("action_proposal_created");
+    await expect.poll(async () => (await mind.listInbox("unread")).some(x => x.sourceThread === workNs), { timeout: 8_000 }).toBe(true);
+
+    // Duplicate pending proposal with reordered keys is deduplicated and redacted
+    const prop = (await mind.listProposals("pending"))[0]!;
+    expect(prop.action).toMatch(/^mcp_github_create_issue_/);
+    expect(prop.payloadJson).not.toContain("sk-secret1234567890abcdef");
+    const deduped = await mind.createProposal({ tier: 2, action: prop.action, summary: prop.summary, payload: { title: "Q4 发票", token: "sk-secret1234567890abcdef" }, sourceThread: workNs });
+    expect(deduped.id).toBe(prop.id);
+
+    // Schedule/commitment trigger turn is visible in /admin/threads/:key/chat
+    const chatRes = await worker.fetch(new Request(`https://test/admin/threads/${encodeURIComponent(workNs)}/chat`, { headers: auth }), { ...env, ADMIN_TOKEN: TOKEN });
+    const chatJson = await chatRes.json<{ messages: { role: string; source: string; text: string }[] }>();
+    expect(chatJson.messages.some(m => m.role === "user" && m.source === "schedule" && m.text.includes("季度财报核对"))).toBe(true);
+
+    const listRes = await worker.fetch(new Request("https://test/admin/proposals?status=pending", { headers: auth }), { ...env, ADMIN_TOKEN: TOKEN });
+    expect(listRes.status).toBe(200);
+    expect((await listRes.json<{ proposals: { id: string }[] }>()).proposals[0]?.id).toBe(prop.id);
+
+    // First retry hits transient remote error -> approval stays "approved"; next retry succeeds -> "executed"
+    remote.state.failCalls = true;
+    const approveRes = await worker.fetch(new Request(`https://test/admin/proposals/${prop.id}/approve`, { method: "POST", headers: auth }), { ...env, ADMIN_TOKEN: TOKEN });
+    expect(approveRes.status).toBe(200);
+    await expect.poll(async () => (await mind.listProposals("executed"))[0]?.id, { timeout: 8_000 }).toBe(prop.id);
+    expect(remote.state.calls).toBe(2);
+    expect(workNs).toMatch(/^work:commitment:/);
   });
 });

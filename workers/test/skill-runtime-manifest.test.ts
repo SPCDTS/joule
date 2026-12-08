@@ -1,15 +1,12 @@
 import { Check } from "typebox/value";
 import { describe, expect, it } from "vitest";
 import { TokenVault } from "../src/shared/crypto";
-import { parseSkill } from "../src/skills";
-import { hasNpmLockFiles, SkillGroupSchema, SkillNameSchema } from "../src/skill-runtime/grants";
+import { hasNpmLockFiles, parseSkill, SkillNameSchema } from "../src/skills";
 
 describe("skill-runtime helpers & crypto", () => {
-  it("校验 Skill / 群名模式并检测 npm 锁文件", () => {
+  it("校验 Skill 名模式并检测 npm 锁文件", () => {
     expect(Check(SkillNameSchema, "my-skill-1")).toBe(true);
     expect(Check(SkillNameSchema, "../escape")).toBe(false);
-    expect(Check(SkillGroupSchema, "group:200000001")).toBe(true);
-    expect(Check(SkillGroupSchema, "owner")).toBe(false);
 
     expect(hasNpmLockFiles({ "package.json": "{}" })).toBe(false);
     expect(hasNpmLockFiles({ "package.json": "{}", "package-lock.json": "{}" })).toBe(true);

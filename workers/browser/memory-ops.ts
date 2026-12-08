@@ -11,6 +11,7 @@ const MEM_STATUSES: Record<string, string> = { active: "活跃", superseded: "�
 const CONSOLIDATE_MSG: Record<string, string> = { synthesized: "已自动合并更新画像", below_threshold: "有效条目不足，未更新画像", unchanged: "依据未变化，无需更新画像", timeout: "模型超时", model_error: "模型调用失败", skipped: "没有需要整理的记忆", ok: "整理已完成" };
 const SCHED_ST: Record<string, [string, string]> = { active: ["启用", "ok"], paused: ["已暂停", "warn"], completed: ["已结束", "neutral"] };
 const RUN_ST: Record<string, [string, string]> = { queued: ["排队", "warn"], running: ["执行中", "warn"], sent: ["已发送", "ok"], silent: ["没发消息", "neutral"], failed: ["失败", "bad"], skipped: ["跳过", "neutral"] };
+const SOURCE_RUN: Record<string, [string, string]> = { queued: ["处理中", "warn"], sent: ["已发送", "ok"], silent: ["未打扰", "neutral"], failed: ["失败", "bad"] };
 const EVENT_KINDS = ["", "mcp_call", "mcp_catalog", "mcp_management", "memory_extract", "memory_write"];
 const MORE_KINDS = ["cloudflare_management", "cua_pairing", "web_search", "generate_image", "reply_guard", "coding_exec", "coding_read", "coding_write", "coding_edit"];
 const MAIL_ST: Record<string, string> = { received: "收件", sent: "已提交发送", preparing: "正在归档", unknown: "待核实", rejected: "被拒绝" };
@@ -114,19 +115,11 @@ export async function loadSkillRuntime() {
     for (const item of data.skills) {
       const hasState = !("error" in item.state) && item.state.fileCount > 0;
       const clearBtn = !("error" in item.state) ? el("button", { type: "button", className: "btn danger compact", text: "清空登录态", disabled: !hasState, onclick: async () => { if (!clearBtn) return; if (clearBtn.dataset.ok !== "1") { clearBtn.dataset.ok = "1"; clearBtn.textContent = "确认清空？"; return; } try { await api("POST", `/admin/skill-runtime/${encodeURIComponent(item.skill)}/state/clear`); show("已清空登录态", "info"); await loadSkillRuntime(); } catch (e) { fail(e); } } }) : null;
-      const gSel = el("select", {}, [...data.groups.map(g => el("option", { value: g.key, text: g.name ? `${g.name} · ${g.key}` : g.key })), el("option", { value: "__custom__", text: "手动输入会话…" })]) as HTMLSelectElement;
-      const cIn = el("input", { type: "text", placeholder: "private:QQ号 或 group:群号", hidden: data.groups.length > 0 }) as HTMLInputElement;
-      gSel.addEventListener("change", () => { cIn.hidden = gSel.value !== "__custom__"; });
-      const grantForm = el("form", { className: "row" }, [gSel, cIn, el("button", { type: "submit", className: "btn primary compact", text: "授权给该会话" })]);
-      grantForm.addEventListener("submit", async e => { e.preventDefault(); const group = (gSel.value === "__custom__" ? cIn.value : gSel.value).trim(); if (!/^(group|private):[1-9][0-9]{0,19}$/.test(group)) { show("请输入合法会话键", "error"); return; } try { await api("PUT", `/admin/skill-runtime/${encodeURIComponent(item.skill)}/grants`, { group, enabled: true }); show(`已授权 ${group}`, "info"); await loadSkillRuntime(); } catch (err) { fail(err); } });
       const bodyNodes = [
         el("div", { className: "muted small", text: item.description }),
         "error" in item.state ? el("div", { className: "muted small", text: "加密登录态：不可用" }) : el("div", { className: "row" }, [el("span", { className: "small", text: `加密登录态：${item.state.fileCount} 文件 · ${bytes(item.state.totalBytes)}` }), el("div", { className: "grow" }), clearBtn]),
-        ...item.grants.map(g => el("div", { className: "row" }, [el("span", { className: "mono", text: g.group }), pill("已授权", "ok"), el("div", { className: "grow" }), el("button", { type: "button", className: "btn danger compact", text: "撤销", onclick: async () => { try { await api("PUT", `/admin/skill-runtime/${encodeURIComponent(item.skill)}/grants`, { group: g.group, enabled: false }); await loadSkillRuntime(); } catch (e) { fail(e); } } })])),
-        grantForm,
       ];
-      box.append(hasState || item.grants.length ? el("article", { className: "source stack" }, [el("div", { className: "row" }, [el("strong", { text: item.skill }), pill(item.enabled ? "已启用" : "已停用", item.enabled ? "ok" : "neutral")]), ...bodyNodes])
-        : el("details", { className: "source form-disclosure skill-runtime-compact" }, [el("summary", { className: "row" }, [el("strong", { text: item.skill }), el("span", { className: "muted small", text: "点击管理授权" })]), el("div", { className: "stack flat-stack" }, bodyNodes)]));
+      box.append(el("article", { className: "source stack" }, [el("div", { className: "row" }, [el("strong", { text: item.skill }), pill(item.enabled ? "已启用" : "已停用", item.enabled ? "ok" : "neutral")]), ...bodyNodes]));
     }
   } catch (e) { fail(e); }
 }
@@ -152,7 +145,7 @@ function syncScheduleDialogRule() {
 function openScheduleDialog(s?: Schedule, clone = false) {
   const edit = Boolean(s && !clone); state.editingScheduleId = edit ? s!.id : null; $("sched-error").hidden = true;
   $("schedule-dialog-title").textContent = clone ? "复用新建定时任务" : edit ? "编辑定时任务" : "新建定时任务"; btn("sched-submit").textContent = edit ? "保存修改" : "创建定时任务";
-  const conv = sel("sched-conv"); clear(conv); for (const k of new Set(["owner", ...(s ? [s.conversation] : []), ...(state.overview?.threads ?? []).map(t => t.key)])) conv.append(el("option", { value: k, text: k }));
+  const conv = sel("sched-conv"); clear(conv); for (const k of new Set(["owner", ...(s ? [s.conversation] : []), ...(state.overview?.threads ?? []).map(t => t.key).filter(k => k === "owner" || k.startsWith("work:schedule:"))])) conv.append(el("option", { value: k, text: k }));
   conv.value = s?.conversation || "owner"; conv.disabled = edit; inp("sched-name").value = s?.name ?? ""; area("sched-prompt").value = s?.prompt ?? "";
   inp("sched-time").value = "08:00"; inp("sched-monthday").value = "1"; inp("sched-interval").value = "30"; inp("sched-at").value = formatUtcToBeijingInput(Date.now() + 3600_000); inp("sched-rrule").value = "";
   const wbs = [...$("sched-weekdays").querySelectorAll<HTMLInputElement>("input")]; for (const b of wbs) b.checked = ["MO", "TU", "WE", "TH", "FR"].includes(b.value);
@@ -204,7 +197,7 @@ function renderGitHub(source: Sources["sources"][number], gh: GitHubView) {
   for (const r of value.rules ?? []) addRule(r);
   const ghAct = (text: string, run: () => Promise<unknown>, danger = false, msg?: string) => el("button", { type: "button", className: "btn compact" + (danger ? " danger" : ""), text, onclick: async () => { if (msg && !confirm(msg)) return; try { await run(); await loadSources(); } catch (e) { fail(e); } } });
   let ghOauthRaw: string | null = null; try { ghOauthRaw = sessionStorage.getItem("github-oauth-result"); } catch {}
-  return el("div", { className: "source" }, [
+  const card = el("div", { className: "source" }, [
     el("div", { className: "source-head" }, [el("strong", { text: "GitHub App" }), pill(source.paused ? "已暂停" : "运行中", source.paused ? "warn" : "ok"), pill(gh.configured ? "Secret 已配置" : "Secret 未配置", gh.configured ? "ok" : "bad"), el("div", { className: "grow" }), el("button", { type: "button", className: "btn compact", text: source.paused ? "恢复" : "暂停", onclick: () => void api("PUT", "/admin/github/config", { expectedRevision: gh.revision, value: { ...value, paused: !source.paused } }).then(() => loadSources(), fail) })]),
     el("div", { className: "row" }, [
       el("a", { href: `https://github.com/apps/${encodeURIComponent(c.slug)}/installations/new`, rel: "noreferrer", text: "安装 / 调整仓库授权" }),
@@ -225,21 +218,41 @@ function renderGitHub(source: Sources["sources"][number], gh: GitHubView) {
       el("td", {}, [pill(r.outcome ? (GITHUB_OUTCOME_LABEL[r.outcome] || r.outcome) : "未结算", r.outcome ? (GITHUB_OUTCOME_TONE[r.outcome] || "neutral") : "neutral")]),
     ])))])]),
   ]);
+  paginateChildren(card.querySelector("tbody")!, { key: "github-receipts" });
+  return card;
 }
 export async function loadSources() {
   const view = await readApi(G.sources, "GET", "/admin/event-sources"); state.sources = view; renderOpsSummary(); const box = $("sources"); clear(box);
+  if (!view.sources.length) { box.append(el("div", { className: "muted", text: "没有事件来源" })); paginateChildren(box); return; }
   for (const src of view.sources) {
     if (src.id === "github") { box.append(renderGitHub(src, view.github)); continue; }
     const s = src.settings, q = s.quietHours || { start: "", end: "" }, comma = (v: string) => [...new Set(v.split(/[,，]/).map(x => x.trim()).filter(Boolean))];
+    const runs = view.runs.filter(r => r.source === src.id);
+    const problems = [src.paused ? SOURCE_PAUSE_LABEL[src.pauseReason || ""] || src.pauseReason : null, src.failures ? "连续拉取失败 " + src.failures + " 次" : null, src.lastErrorCode ? "最近错误 " + src.lastErrorCode : null].filter(Boolean);
     const f = { intervalS: el("input", { type: "number", value: s.intervalS }) as HTMLInputElement, mergeWindowS: el("input", { type: "number", value: s.mergeWindowS }) as HTMLInputElement, budgetPerHour: el("input", { type: "number", value: s.budgetPerHour }) as HTMLInputElement, requireLabels: el("input", { type: "text", value: s.filters.requireLabels.join(", ") }) as HTMLInputElement, excludeLabels: el("input", { type: "text", value: s.filters.excludeLabels.join(", ") }) as HTMLInputElement, excludeSenders: el("input", { type: "text", value: s.filters.excludeSenders.join(", ") }) as HTMLInputElement, quietStart: el("input", { type: "time", value: q.start }) as HTMLInputElement, quietEnd: el("input", { type: "time", value: q.end }) as HTMLInputElement };
-    box.append(el("div", { className: "source" }, [
+    const card = el("div", { className: "source" }, [
       el("div", { className: "source-head" }, [el("strong", { text: src.id === "outlook" ? "Outlook" : src.id === "gmail" ? "Gmail" : src.id === "mailbox" ? "Joule 邮箱" : src.id }), pill(src.paused ? "已暂停" : src.degraded ? "降级" : "正常", src.paused ? "warn" : src.degraded ? "bad" : "ok"), pill(src.configured ? "凭据已配置" : "未配置凭据", src.configured ? "ok" : "neutral"), el("div", { className: "grow" }), el("button", { className: "btn compact", type: "button", text: src.paused ? "恢复" : "暂停", onclick: () => void api("POST", `/admin/event-sources/${encodeURIComponent(src.id)}/${src.paused ? "resume" : "pause"}`).then(() => { notice("已更新"); void loadSources(); }, fail) })]),
-      el("div", { className: "source-kpis" }, [el("div", { className: "source-kpi" }, [el("span", { className: "muted small", text: "本小时预算" }), el("strong", { text: `${src.budget.used} / ${src.budget.perHour}` })]), el("div", { className: "source-kpi" }, [el("span", { className: "muted small", text: "当前积压" }), el("strong", { text: src.held })]), ...(src.id === "gmail" ? [el("div", { className: "source-kpi" }, [el("span", { className: "muted small", text: "Pub/Sub Watch" }), el("strong", { text: !view.watch.topic ? "未配置" : view.watch.expiration ? "到期 " + bjTime(view.watch.expiration) : "未建立" })])] : [])]),
+      el("div", { className: "source-kpis" }, [
+        el("div", { className: "source-kpi" }, [el("span", { className: "muted small", text: "本小时预算" }), el("strong", { text: `${src.budget.used} / ${src.budget.perHour}` })]),
+        el("div", { className: "source-kpi" }, [el("span", { className: "muted small", text: "当前积压" }), el("strong", { text: src.held })]),
+        el("div", { className: "source-kpi" }, [el("span", { className: "muted small", text: "上次轮询 / 游标" }), el("strong", { text: `${bjTime(src.lastPollAt)} · ${src.cursor ? "游标已建立" : "无游标"}` })]),
+        ...(src.id === "gmail" ? [el("div", { className: "source-kpi" }, [el("span", { className: "muted small", text: "Pub/Sub Watch" }), el("strong", { text: !view.watch.topic ? "未配置" : view.watch.expiration ? "到期 " + bjTime(view.watch.expiration) : "未建立" })])] : []),
+      ]),
       src.id === "outlook" ? el("div", { className: "row" }, [el("button", { type: "button", className: "btn", text: view.outlook?.address ? "重新授权 Outlook" : "连接 Outlook", onclick: async () => { try { const link = await readApi(G.anyRec, "POST", "/admin/outlook/start"); if (!isStr(link.url)) return; const u = new URL(link.url), st = u.searchParams.get("state"); if (u.origin !== "https://login.microsoftonline.com" || !st) throw new Error("outlook_state"); sessionStorage.setItem("joule-outlook-state", st); location.assign(link.url); } catch (e) { fail(e); } } }), el("span", { className: "muted small", text: view.outlook?.reauth ? "授权已失效" : view.outlook?.address ? "发件地址 " + view.outlook.address : "未连接" })]) : null,
-      src.paused && src.pauseReason ? el("div", { className: "source-alert", text: SOURCE_PAUSE_LABEL[src.pauseReason] || src.pauseReason }) : null,
+      problems.length ? el("div", { className: "source-alert", text: problems.join(" · ") }) : null,
       el("details", {}, [el("summary", { text: "过滤与拉取设置" }), el("div", { className: "stack flat-stack", style: "padding-top:10px" }, [el("div", { className: "source-form-grid" }, [f.intervalS, f.mergeWindowS, f.budgetPerHour].map((n, i) => el("label", { className: "field" }, [el("span", { text: ["轮询秒", "合并秒", "小时预算"][i] }), n]))), el("div", { className: "source-form-grid" }, [f.requireLabels, f.excludeLabels, f.excludeSenders].map((n, i) => el("label", { className: "field" }, [el("span", { text: ["必含标签", "排除标签", "排除发件人"][i] }), n]))), el("div", { className: "source-form-grid" }, [f.quietStart, f.quietEnd].map((n, i) => el("label", { className: "field" }, [el("span", { text: ["安静开始", "安静结束"][i] }), n]))), el("button", { className: "btn primary", type: "button", text: "保存设置", onclick: () => void api("PUT", `/admin/event-sources/${encodeURIComponent(src.id)}/settings`, { intervalS: Number(f.intervalS.value), mergeWindowS: Number(f.mergeWindowS.value), budgetPerHour: Number(f.budgetPerHour.value), filters: { requireLabels: comma(f.requireLabels.value), excludeLabels: comma(f.excludeLabels.value), excludeSenders: comma(f.excludeSenders.value) }, ...(f.quietStart.value || f.quietEnd.value ? { quietHours: { start: f.quietStart.value, end: f.quietEnd.value } } : {}) }).then(() => { notice("已保存"); void loadSources(); }, fail) })])]),
-    ]));
+      runs.length ? el("div", { className: "scroll" }, [el("table", {}, [
+        el("thead", {}, [el("tr", {}, ["投递时间", "事件数", "状态", "结束"].map(text => el("th", { text })))]),
+        el("tbody", {}, runs.map(run => {
+          const tone = SOURCE_RUN[run.status] || [run.status, "neutral"];
+          return el("tr", {}, [el("td", { className: "mono", text: bjTime(run.deliveredAt) }), el("td", { className: "mono", text: run.events }), el("td", {}, [pill(tone[0], tone[1])]), el("td", { className: "mono", text: bjTime(run.endedAt) })]);
+        })),
+      ])]) : el("div", { className: "muted small", text: "还没有投递记录" }),
+    ]);
+    const body = card.querySelector("tbody"); if (body) paginateChildren(body, { key: "source-runs:" + src.id });
+    box.append(card);
   }
+  paginateChildren(box);
 }
 export function takeOutlookCallback() {
   const q = new URLSearchParams(location.hash.slice(1)); if (!q.has("state") || (!q.has("code") && !q.has("error"))) return;

@@ -1,0 +1,141 @@
+import { describe, expect, it } from "vitest";
+import {
+  PROGRESS_NUDGE_MS,
+  STALL_THRESHOLD_MS,
+  WATCH_ALERT_COOLDOWN_MS,
+  evaluateSubagentWatch,
+  formatDurationBrief,
+  formatSubagentLiveSummary,
+  watchReportText,
+} from "../src/subagent/model";
+
+const BASE = 1_700_000_000_000;
+
+describe("evaluateSubagentWatch", () => {
+  it("stays silent while active and within the progress nudge window", () => {
+    const decision = evaluateSubagentWatch({
+      now: BASE + 3 * 60_000,
+      createdAt: BASE,
+      lastUpdateAt: BASE,
+      watchAlertAt: null,
+      child: {
+        status: "running",
+        version: 1,
+        live: { phase: "tool", toolName: "codemode", toolStartedAt: BASE + 150_000, lastEventAt: BASE + 150_000 },
+      },
+    });
+    expect(decision).toEqual({ action: "noop" });
+  });
+
+  it("nudges progress once child is alive past PROGRESS_NUDGE_MS, respects cooldown, and nudges again after cooldown", () => {
+    const child = {
+      status: "running" as const,
+      version: 2,
+      live: { phase: "tool" as const, toolName: "bash", toolStartedAt: BASE + 350_000, lastEventAt: BASE + 350_000 },
+    };
+    expect(evaluateSubagentWatch({
+      now: BASE + PROGRESS_NUDGE_MS,
+      createdAt: BASE,
+      lastUpdateAt: BASE,
+      watchAlertAt: null,
+      child,
+    })).toEqual({ action: "progress", idleMs: 10_000, lastEventAt: BASE + 350_000 });
+
+    const firstAlertAt = BASE + PROGRESS_NUDGE_MS;
+    expect(evaluateSubagentWatch({
+      now: firstAlertAt + WATCH_ALERT_COOLDOWN_MS - 1_000,
+      createdAt: BASE,
+      lastUpdateAt: firstAlertAt,
+      watchAlertAt: firstAlertAt,
+      child: { ...child, live: { phase: "model", lastEventAt: firstAlertAt + WATCH_ALERT_COOLDOWN_MS - 10_000 } },
+    })).toEqual({ action: "noop" });
+
+    expect(evaluateSubagentWatch({
+      now: firstAlertAt + WATCH_ALERT_COOLDOWN_MS,
+      createdAt: BASE,
+      lastUpdateAt: firstAlertAt,
+      watchAlertAt: firstAlertAt,
+      child: { ...child, live: { phase: "model", lastEventAt: firstAlertAt + WATCH_ALERT_COOLDOWN_MS - 10_000 } },
+    })).toEqual({
+      action: "progress",
+      idleMs: 10_000,
+      lastEventAt: firstAlertAt + WATCH_ALERT_COOLDOWN_MS - 10_000,
+    });
+  });
+
+  it("suppresses progress nudge if child already sent milestone or report recently", () => {
+    expect(evaluateSubagentWatch({
+      now: BASE + 7 * 60_000,
+      createdAt: BASE,
+      lastUpdateAt: BASE + 4 * 60_000,
+      watchAlertAt: null,
+      child: {
+        status: "running",
+        version: 2,
+        live: { phase: "idle", lastEventAt: BASE + 6 * 60_000 },
+      },
+    })).toEqual({ action: "noop" });
+  });
+
+  it("flags stall when inactive >= STALL_THRESHOLD_MS or child is unreachable, and enforces cooldown", () => {
+    const inactive = evaluateSubagentWatch({
+      now: BASE + STALL_THRESHOLD_MS,
+      createdAt: BASE,
+      lastUpdateAt: BASE,
+      watchAlertAt: null,
+      child: { status: "running", version: 1, activityAt: BASE },
+    });
+    expect(inactive).toEqual({ action: "stall", reason: "inactive", idleMs: STALL_THRESHOLD_MS, lastEventAt: BASE });
+
+    expect(evaluateSubagentWatch({
+      now: BASE + STALL_THRESHOLD_MS + 3 * 60_000,
+      createdAt: BASE,
+      lastUpdateAt: BASE + STALL_THRESHOLD_MS,
+      watchAlertAt: BASE + STALL_THRESHOLD_MS,
+      child: "unreachable",
+    })).toEqual({ action: "noop" });
+
+    expect(evaluateSubagentWatch({
+      now: BASE + 20 * 60_000,
+      createdAt: BASE,
+      lastUpdateAt: BASE + STALL_THRESHOLD_MS,
+      watchAlertAt: BASE + STALL_THRESHOLD_MS,
+      child: "unreachable",
+    })).toEqual({ action: "stall", reason: "unreachable" });
+  });
+
+  it("syncs ended child state regardless of timestamps", () => {
+    expect(evaluateSubagentWatch({
+      now: BASE + 60_000,
+      createdAt: BASE,
+      lastUpdateAt: BASE,
+      watchAlertAt: null,
+      child: { status: "done", version: 4, progress: { kind: "result", text: "已完成", updatedAt: BASE + 50_000 } },
+    })).toEqual({
+      action: "sync_ended",
+      status: "done",
+      version: 4,
+      progress: { kind: "result", text: "已完成", updatedAt: BASE + 50_000 },
+    });
+  });
+});
+
+describe("watch formatting helpers", () => {
+  it("formats durations, live summary, and redacts secrets in watch reports", () => {
+    expect(formatDurationBrief(0)).toBe("刚刚");
+    expect(formatDurationBrief(28_400)).toBe("28 秒");
+    expect(formatDurationBrief(6 * 60_000)).toBe("6 分钟");
+
+    const summary = formatSubagentLiveSummary(BASE + 6 * 60_000, {
+      createdAt: BASE,
+      progress: { kind: "progress", text: "正在核对嘉年华第 12 抽", updatedAt: BASE + 300_000 },
+      live: { phase: "tool", toolName: "bash", toolStartedAt: BASE + 6 * 60_000 - 28_000, lastEventAt: BASE + 6 * 60_000 - 28_000 },
+    });
+    expect(summary).toBe("已运行 6 分钟；当前阶段：执行工具 bash（已 28 秒）；最近进度：正在核对嘉年华第 12 抽；最近活动：28 秒前");
+
+    const text = watchReportText("stall", "s1", "检查 token ghp_1234567890abcdefghij1234567890", "长时间无活动");
+    expect(text).toContain("[子 agent 疑似停滞] id=s1");
+    expect(text).toContain("[令牌已隐藏]");
+    expect(text).not.toContain("ghp_1234567890abcdefghij1234567890");
+  });
+});

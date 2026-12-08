@@ -66,7 +66,7 @@ function eventContent(source: string, batch: EventBatch, key: string, open: bool
   ]);
 }
 
-const SOURCES: Record<string, string> = { outlook: "Outlook 邮件", gmail: "Gmail 邮件", github: "GitHub 事件", event: "外部事件", qq: "QQ", web: "网页", model: "模型回答（非投递回执）", "agent-in": "Agent 收件", "agent-out": "Agent 发件", subagent: "子任务报告" };
+const SOURCES: Record<string, string> = { outlook: "Outlook 邮件", gmail: "Gmail 邮件", github: "GitHub 事件", event: "外部事件", schedule: "定时 / 承诺工作流", qq: "QQ", web: "网页", model: "模型回答（非投递回执）", "agent-in": "Agent 收件", "agent-out": "Agent 发件", subagent: "子任务报告" };
 const PATHS = { event: "M4 5h16v14H4z M7 10h3l2-3 2 7 2-4h2", chat: "M4 4h16v13H9l-5 4z M8 9h8 M8 12h5", agent: "M3 7h15m-4-4 4 4-4 4 M21 17H6m4-4-4 4 4 4", subagent: "M4 4h6v5H4z M14 15h6v5h-6z M7 9v8h7", file: "M5 3h9l5 5v13H5z M14 3v6h5 M8 14h8 M8 17h5", download: "M12 3v12m-5-5 5 5 5-5 M4 16v4h16v-4" };
 function chatIcon(key: keyof typeof PATHS | "gmail" | "github" | "qq") {
   const ns = "http://www.w3.org/2000/svg", svg = document.createElementNS(ns, "svg"); svg.setAttribute("viewBox", "0 0 24 24"); svg.setAttribute("aria-hidden", "true");
@@ -74,8 +74,8 @@ function chatIcon(key: keyof typeof PATHS | "gmail" | "github" | "qq") {
   const path = document.createElementNS(ns, "path"); path.setAttribute("d", PATHS[key]); svg.append(path); return svg;
 }
 function chatCard(m: ChatMessage, status: string, download: (asset: Asset) => void, batchOpen: boolean) {
-  const source = Object.hasOwn(SOURCES, m.source) ? m.source : undefined, external = source === "outlook" || source === "gmail" || source === "github" || source === "event", system = external || source === "agent-in" || source === "agent-out" || source === "subagent";
-  const label = source ? SOURCES[source]! : "未知来源", author = m.role === "assistant" ? "助手" : m.name || "用户", mark = external || source === "qq" || source === "subagent" ? source : system ? "agent" : "chat";
+  const source = Object.hasOwn(SOURCES, m.source) ? m.source : undefined, external = source === "outlook" || source === "gmail" || source === "github" || source === "event", system = external || source === "agent-in" || source === "agent-out" || source === "subagent" || source === "schedule";
+  const label = source ? SOURCES[source]! : "未知来源", author = m.role === "assistant" ? "助手" : m.name || "用户", mark = external || source === "qq" || source === "subagent" ? source : source === "schedule" ? "event" : system ? "agent" : "chat";
   const tone = m.status === "failed" || m.status === "error" ? " bad" : m.status === "waiting" || m.status === "queued" || m.status === "unconfirmed" ? " warn" : "", name = !system ? author : source === "agent-in" || source === "agent-out" ? m.name : "";
   const batch = external && source ? readBatch(source, m.text) : undefined;
   let content: HTMLElement | undefined;
@@ -142,12 +142,21 @@ export function requestChatReload() {
   void loadChat().catch(fail);
 }
 
-function renderTurnSteps(steps: readonly StepItem[], active: boolean): HTMLElement | null {
+const hasOpenSteps = (steps: readonly StepItem[]) => steps.some(s => s.status === "pending" || s.status === "in_progress");
+function renderTurnSteps(steps: readonly StepItem[], active: boolean, superseded = false, turnId?: string, expanded = false): HTMLElement | null {
   if (!steps.length) return null;
-  const done = steps.filter(s => s.status === "done" || s.status === "skipped").length, stTxt = steps.some(s => s.status === "failed") ? "存在失败步骤" : done === steps.length ? "已完成" : active ? "执行中" : "等待继续";
+  const done = steps.filter(s => s.status === "done" || s.status === "skipped").length;
+  const list = el("ul", { className: "trace-steps-list" }, steps.map(s => { const p = s.status === "in_progress" && !active, cls = p ? "paused" : s.status, ic = s.status === "done" ? "✓" : s.status === "failed" ? "✕" : s.status === "skipped" ? "–" : p ? "‖" : s.status === "in_progress" ? "●" : ""; return el("li", { className: "trace-step is-" + cls }, [el("span", { className: "trace-step-icon", "aria-hidden": "true", text: ic }), el("span", { className: "trace-step-title", text: s.title })]); }));
+  if (superseded && !active && hasOpenSteps(steps)) {
+    return el("details", { className: "trace-steps is-superseded", ...(turnId ? { "data-entry": "steps:" + turnId } : {}), ...(expanded ? { open: true } : {}) }, [
+      el("summary", { className: "trace-steps-head" }, [el("span", { className: "trace-steps-count", text: `${done}/${steps.length} steps` }), el("span", { className: "trace-steps-state", text: "已在后续回合更新" })]),
+      list,
+    ]);
+  }
+  const stTxt = steps.some(s => s.status === "failed") ? "存在失败步骤" : done === steps.length ? "已完成" : active ? "执行中" : "等待继续";
   return el("div", { className: "trace-steps", role: "group", "aria-label": `步骤进度 ${done}/${steps.length}` }, [
     el("div", { className: "trace-steps-head" }, [el("span", { className: "trace-steps-count", text: `${done}/${steps.length} steps` }), el("span", { className: "trace-steps-state", text: stTxt })]),
-    el("ul", { className: "trace-steps-list" }, steps.map(s => { const p = s.status === "in_progress" && !active, cls = p ? "paused" : s.status, ic = s.status === "done" ? "✓" : s.status === "failed" ? "✕" : s.status === "skipped" ? "–" : p ? "‖" : s.status === "in_progress" ? "●" : ""; return el("li", { className: "trace-step is-" + cls }, [el("span", { className: "trace-step-icon", "aria-hidden": "true", text: ic }), el("span", { className: "trace-step-title", text: s.title })]); })),
+    list,
   ]);
 }
 function renderChatMessages(messages: ChatMessage[], deferLocate = false) {
@@ -155,10 +164,12 @@ function renderChatMessages(messages: ChatMessage[], deferLocate = false) {
   const expanded = new Set([...list.querySelectorAll<HTMLDetailsElement>("details[data-entry][open]")].map(n => n.dataset.entry)), focused = document.activeElement?.matches("#chat-messages details[data-entry] > summary") ? document.activeElement.parentElement?.dataset.entry : undefined;
   const turns = new Map<string, ChatMessage[]>(), blocks: ({ kind: "turn"; turnId: string } | { kind: "message"; msg: ChatMessage })[] = [];
   for (const m of messages) { if (!m.turnId) { blocks.push({ kind: "message", msg: m }); continue; } let b = turns.get(m.turnId); if (!b) { b = []; turns.set(m.turnId, b); blocks.push({ kind: "turn", turnId: m.turnId }); } b.push(m); }
+  let latestStepsTurnId: string | null = null;
+  for (let i = blocks.length - 1; i >= 0; i--) { const b = blocks[i]!; if (b.kind === "turn" && cs.progress.get(b.turnId)?.steps.length) { latestStepsTurnId = b.turnId; break; } }
   const dl = (a: Asset) => void adminDownload(`/media/assets/${encodeURIComponent(a.scope)}/${encodeURIComponent(a.id)}`, a.name).catch(fail);
   const content = blocks.map(b => {
     if (b.kind === "message") return chatCard(b.msg, b.msg.status ? chatStatus[b.msg.status] || b.msg.status : "", dl, expanded.has(b.msg.id));
-    const items = turns.get(b.turnId)!, prog = cs.progress.get(b.turnId), stepsEl = prog ? renderTurnSteps(prog.steps, prog.active) : null, body = el("div", { className: "chat-turn-body" }); let inserted = false;
+    const items = turns.get(b.turnId)!, prog = cs.progress.get(b.turnId), stepsEl = prog ? renderTurnSteps(prog.steps, prog.active, b.turnId !== latestStepsTurnId, b.turnId, expanded.has("steps:" + b.turnId)) : null, body = el("div", { className: "chat-turn-body" }); let inserted = false;
     for (const m of items) { if (stepsEl && !inserted && m.role === "assistant") { body.append(stepsEl); inserted = true; } body.append(chatCard(m, m.status ? chatStatus[m.status] || m.status : "", dl, expanded.has(m.id))); }
     if (stepsEl && !inserted) body.append(stepsEl);
     return el("section", { className: "chat-turn" + (prog?.active ? " is-active" : ""), "data-turn": b.turnId }, [el("header", { className: "chat-turn-head" }, [
@@ -226,10 +237,10 @@ export function restorePending() {
   area("chat-input").value = cs.pending ? cs.pending.text : ""; area("chat-input").readOnly = !!cs.pending; btn("chat-send").textContent = cs.pending ? "重试发送" : "发送消息";
 }
 export function renderChatHeader() {
-  const t = cs.chat, child = t.kind === "subagent", name = threadLabel(t.thread);
+  const t = cs.chat, child = t.kind === "subagent", readonlyMail = !child && t.thread.startsWith("ext:mail:"), name = threadLabel(t.thread);
   $("chat-title").textContent = child ? (t.summary || "子 agent " + t.id.slice(0, 6)) : name;
-  $("chat-subtitle").textContent = child ? `${name} / 子 agent ${t.id.slice(0, 6)} · 只读会话` : "共享上下文 · 网页发言只回复网页";
-  $("chat-form").hidden = child; $("chat-stop").hidden = child || !cs.chatActive;
+  $("chat-subtitle").textContent = child ? `${name} / 子 agent ${t.id.slice(0, 6)} · 只读会话` : readonlyMail ? "外部邮件线索 · 只读观测" : "共享上下文 · 网页发言只回复网页";
+  $("chat-form").hidden = child || readonlyMail; $("chat-stop").hidden = child || !cs.chatActive;
   const menu = $("chat-actions-content"), group = menu.querySelector("ui-menu-group");
   if (child) group?.remove(); else if (!group) menu.append(($("chat-thread-actions") as HTMLTemplateElement).content.cloneNode(true));
   const hasActions = !!menu.querySelector("ui-menu-item");
@@ -288,7 +299,7 @@ export function initChat() {
   $("chat-reload").addEventListener("click", () => { cs.chatAfter = null; void loadChat().catch(fail); });
   $("chat-stop").addEventListener("click", async () => { if (cs.chat.kind === "thread") try { await api("POST", "/admin/threads/" + encodeURIComponent(cs.chat.thread) + "/stop"); notice("已请求停止当前回合"); void loadChat().catch(fail); } catch (e) { fail(e); } });
   frm("chat-form").addEventListener("submit", async e => {
-    e.preventDefault(); if (cs.sending || cs.chat.kind !== "thread") return;
+    e.preventDefault(); if (cs.sending || cs.chat.kind !== "thread" || cs.chat.thread.startsWith("ext:mail:")) return;
     const thread = cs.chat.thread, text = area("chat-input").value.trim(); if (!text) return;
     const current = () => cs.chat.kind === "thread" && cs.chat.thread === thread, pending = cs.pending || { requestId: crypto.randomUUID(), text }; cs.pending = pending;
     try { sessionStorage.setItem(pendingKey(), JSON.stringify(pending)); } catch {}

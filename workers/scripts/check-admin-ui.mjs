@@ -71,6 +71,13 @@ function fixtures(messages) {
     if (path === "/admin/logs") return Response.json({ logs: [] });
     if (path === "/admin/alerts") return Response.json({ alerts: [] });
     if (path === "/admin/deliveries") return Response.json({ deliveries: [] });
+    if (path === "/admin/mind/overview") return Response.json({ self: { name: "Joule", persona: "独立个人助手", boundaries: "信息墙", style: "简洁", updatedAt: Date.now() }, owner: { summary: "Owner", preferences: "简洁", updatedAt: Date.now() }, counts: { people: 1, memories: 1, commitmentsActive: 1, inboxUnread: 1, proposalsPending: 1, conversations: 2 } });
+    if (path === "/admin/mind/people") return Response.json({ people: [{ id: "p1", displayName: "Alice", relationship: "同事", notes: "", updatedAt: Date.now(), identities: [{ channel: "email", externalId: "alice@example.test" }] }] });
+    if (path === "/admin/mind/commitments") return Response.json({ commitments: [{ id: "c1111111-1111-4111-8111-111111111111", title: "跟进验收", detail: "", status: "active", dueAt: null, thread: "owner", personId: null, firedAt: null, createdAt: Date.now(), updatedAt: Date.now() }] });
+    if (path === "/admin/mind/inbox") return Response.json({ items: [{ id: "i1111111-1111-4111-8111-111111111111", channel: "email", sourceThread: "ext:mail:0123456789abcdef", senderId: "alice@example.test", senderLabel: "Alice", summary: "进度询问", rawExcerpt: "请查收", status: "unread", createdAt: Date.now(), updatedAt: Date.now() }] });
+    if (path === "/admin/proposals") return Response.json({ proposals: [{ id: "p1111111-1111-4111-8111-111111111111", tier: 2, action: "mail_send", summary: "外发邮件", payloadJson: "{}", sourceThread: "work:weekly", status: "pending", resultJson: null, createdAt: Date.now(), decidedAt: null }] });
+    if (path === "/admin/proposals/p1111111-1111-4111-8111-111111111111/approve") return Response.json({ id: "p1111111-1111-4111-8111-111111111111", status: "approved" });
+    if (path === "/admin/mind/inbox/i1111111-1111-4111-8111-111111111111/ack") return Response.json({ id: "i1111111-1111-4111-8111-111111111111", status: "acked" });
     if (path === "/admin/grants") return Response.json({ grants: [] });
     if (path === "/admin/ops-settings") return Response.json({ revision: "r1", value: { sendLimits: { perChatMinute: 6, perChatHour: 60, chatBreakerMinutes: 10, globalMinute: 30, globalBreakerMinutes: 5 }, alertOwner: true, alertThrottleMinutes: 10, ownerAlertThrottleMinutes: 10, defaults: { rawDays: 7, rawHardMaxDays: 30, summaryDays: 30, eventsDays: 7, consolidate: true }, threads: {} } });
     if (path === "/admin/persona") return Response.json({ text: "", revision: "r1" });
@@ -177,7 +184,7 @@ async function test({ call, evaluate, errors }) {
   assert.ok(errToggle); await perform(errToggle.ref, "toggle");
   assert.equal(await evaluate(() => document.querySelectorAll("#requests-list tr").length), 1);
 
-  for (const [view, expected] of Object.entries({ models: 4, memory: 4, operations: 4, access: 4 })) {
+  for (const [view, expected] of Object.entries({ inbox: 2, models: 4, memory: 5, operations: 4, access: 3 })) {
     await click('[data-view="' + view + '"]'); await settle();
     const labels = await evaluate(() => [...document.querySelectorAll('[role="tab"]')].filter(el => el.checkVisibility()).map(el => el.textContent.trim()));
     assert.equal(labels.length, expected, view); assert.equal(await selected(), labels[0]);
@@ -190,10 +197,9 @@ async function test({ call, evaluate, errors }) {
     const entries = await visibleEntries();
     for (const e of entries) assert.ok(e.label, "缺少名称：" + JSON.stringify(e));
     const tabs = entries.find(x => x.component === "tabs"); assert.ok(tabs);
-    if (view === "access") {
-      await perform(tabs.ref, "setValue", ["授权总览"]); await evaluate(() => { document.getElementById("permission-user").value = "10000003"; });
-      await focus("#permission-user"); await key("Enter"); await waitVisibility("#permission-result strong", true);
-      assert.match(await evaluate(() => document.getElementById("permission-result").textContent), /qq:10000003.*shop/);
+    if (view === "inbox") {
+      await perform(tabs.ref, "setValue", ["外部收件箱"]); await waitVisibility("#external-inbox-list tr", true);
+      assert.match(await evaluate(() => document.getElementById("external-inbox-list").textContent), /进度询问/);
     }
     if (view === "operations") {
       await perform(tabs.ref, "setValue", ["Joule 邮箱"]); await focus("#mail-local"); await key("Enter"); await settle();
@@ -209,7 +215,7 @@ async function test({ call, evaluate, errors }) {
   assert.match(await evaluate(() => document.getElementById("workspace-current").textContent), /owner/);
   await screenshot("desktop-management");
 
-  const nav = (await visibleEntries()).find(x => x.component === "button" && x.label === "会话对话");
+  const nav = (await visibleEntries()).find(x => x.component === "button" && x.label === "与 Joule 对话");
   assert.ok(nav); await perform(nav.ref, "press");
   assert.ok(await locate("#view-chat")); assert.ok(await locate("article .mail-item"));
   assert.ok(await locate('article a[href="https://github.com/example/project/pull/42"]'));

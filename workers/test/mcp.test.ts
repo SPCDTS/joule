@@ -190,40 +190,32 @@ describe("MCP onboarding, Reverse WS, OAuth, CodeMode, approvals and delegation"
     const caller: McpAuthority = { kind: "message", scope: "group:200000001", actor: "10000003", owner: false, generation: 2, replyChannel: "web" };
     const reviewer: McpAuthority = { kind: "message", scope: "owner", actor: "10000001", owner: true, generation: 1, replyChannel: "web" };
 
-    await env.THREAD.getByName("group:200000001").stats();
-    await runInDurableObject(env.THREAD.getByName("group:200000001"), async (_i, state) => {
+    await env.THREAD.getByName("owner").stats();
+    await runInDurableObject(env.THREAD.getByName("owner"), async (_i, state) => {
       const db = new DurableObjectSqliteDatabase(state.storage); await db.exec(MCP_CATALOG_SCHEMA);
-      const mcp = new ThreadMcp(db, env, createRegistry(), async () => caller, cfg, { scope: "group:200000001" });
+      const mcp = new ThreadMcp(db, env, createRegistry(), async () => reviewer, cfg, { scope: "owner" });
       await mcp.restore(); await mcp.refreshAll();
       const cat = makeCatalog(server, remote.state.tools, MCP_CONFIG.limits).revision;
       const toolName = toolNames(cat, cat.tools[0]!).nativeName;
+      // Non-owner group caller is denied MCP tools & resources
       expect((await mcp.invoke({ name: toolName, args: { title: "未授权" }, operationId: "op-0" }, async () => caller)).isError).toBe(true);
-      await mcp.setAccess("group:200000001", "notion", {
-        tools: ["notion-create-pages"], environments: [], environmentApproval: "none", toolApproval: "required",
-        resourceAllow: ["notion://docs/"], actors: [caller.actor], expiresAt: null,
-      }, "none", reviewer);
-      await mcp.refreshAll();
-      const pendingRes = await mcp.invoke({ name: toolName, args: { title: "审批项" }, operationId: "op-1" }, async () => caller);
-      expect(JSON.stringify(pendingRes.output)).toContain("pending");
-      expect(remote.state.calls).toBe(0);
-      const pending = (await db.all<McpApproval>("SELECT * FROM mcp_approvals WHERE scope=? ORDER BY created_at DESC", caller.scope))[0]!;
-      expect(await mcp.reviewApproval(caller.scope, pending.id, "approve", reviewer, async () => caller)).toMatchObject({ status: "reviewed" });
+      expect((await mcp.invoke({ name: "mcp_resources_read", args: { server: server.id, uri: "notion://docs/start" }, operationId: "res-denied" }, async () => caller)).isError).toBe(true);
+
+      // Owner executes allowed tool & reads allowed resource prefix without pending approval
+      const ownerRes = await mcp.invoke({ name: toolName, args: { title: "主人创建" }, operationId: "op-1" }, async () => reviewer);
+      expect(ownerRes.isError).not.toBe(true);
       expect(remote.state.calls).toBe(1);
-      const okRes = await mcp.invoke({ name: "mcp_resources_read", args: { server: server.id, uri: "notion://docs/start" }, operationId: "res-1" }, async () => caller);
+      const okRes = await mcp.invoke({ name: "mcp_resources_read", args: { server: server.id, uri: "notion://docs/start" }, operationId: "res-1" }, async () => reviewer);
       expect(JSON.stringify(okRes.output)).toContain("合成文档正文");
-      const deniedRes = await mcp.invoke({ name: "mcp_resources_read", args: { server: server.id, uri: "notion://private/hidden" }, operationId: "res-2" }, async () => caller);
+      const deniedRes = await mcp.invoke({ name: "mcp_resources_read", args: { server: server.id, uri: "notion://private/hidden" }, operationId: "res-2" }, async () => reviewer);
       expect(deniedRes.isError).toBe(true);
 
-      // Pending-approval write failing/interrupted mid-dispatch settles as unknown and refuses replay
+      // Fail-closed idempotency when upstream drops mid-dispatch
       remote.state.beforeCall = async () => { throw new Error("upstream_drop"); };
-      const opDrop = await mcp.invoke({ name: toolName, args: { title: "中断写操作" }, operationId: "op-drop" }, async () => caller);
-      expect(JSON.stringify(opDrop.output)).toContain("pending");
-      const dropRow = (await db.all<McpApproval>("SELECT * FROM mcp_approvals WHERE operation_id='op-drop'"))[0]!;
-      const dropReview = await mcp.reviewApproval(caller.scope, dropRow.id, "approve", reviewer, async () => caller);
-      expect(JSON.stringify(dropReview)).toContain("outcome_unknown");
-      expect((await db.all<{ status: string }>("SELECT status FROM mcp_approvals WHERE id=?", dropRow.id))[0]?.status).toBe("unknown");
+      const opDrop = await mcp.invoke({ name: toolName, args: { title: "中断写操作" }, operationId: "op-drop" }, async () => reviewer);
+      expect(opDrop.isError).toBe(true);
       const callsBeforeReplay = remote.state.calls;
-      expect(JSON.stringify((await mcp.invoke({ name: toolName, args: { title: "中断写操作" }, operationId: "op-drop" }, async () => caller)).output)).toContain("outcome_unknown");
+      expect(JSON.stringify((await mcp.invoke({ name: toolName, args: { title: "中断写操作" }, operationId: "op-drop" }, async () => reviewer)).output)).toContain("outcome_unknown");
       expect(remote.state.calls).toBe(callsBeforeReplay);
       await mcp.close();
     });

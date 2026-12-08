@@ -24,7 +24,8 @@ import {
 import { ModelAlarm } from "../src/models";
 import { SandboxDO } from "../src/sandbox/do";
 import { SubagentDO } from "../src/subagent/do";
-import { reportText } from "../src/subagent/model";
+import { PROGRESS_NUDGE_MS, STALL_THRESHOLD_MS, WATCH_INTERVAL_MS, reportText } from "../src/subagent/model";
+import { ThreadSubagentRuntime } from "../src/thread/subagent";
 import type { ParentSubagents } from "../src/subagent/parent";
 import { ThreadDO } from "../src/thread";
 import type { SubagentView } from "../src/subagent/parent";
@@ -112,18 +113,17 @@ describe("SubagentDO lifecycle, steer, timeout, and read-only views", () => {
   it("cancels timed-out subagent on parent alarm and exposes admin subagents list", async () => {
     const hold = gate();
     twoModels([spawn("超时任务", { timeoutMs: 1000 })], [{ text: "迟到结果", after: hold.promise }]);
-    const group = TEST_GROUP;
     try {
-      expect(await thread(group).submit(input(1, "派个慢的", 10000003, 200000001, true))).toEqual({ status: "done" });
-      const sub = await onlySubagent(group);
+      expect(await thread("owner").submit(input(1, "派个慢的", 10000001))).toEqual({ status: "done" });
+      const sub = await onlySubagent("owner");
 
-      await rows(group, "UPDATE subagents SET deadline=? WHERE id=?", Date.now() - 1, sub.id);
-      await runDurableObjectAlarm(thread(group));
-      expect((await threadView(group).subagentList())[0]?.status).toBe("timeout");
+      await rows("owner", "UPDATE subagents SET deadline=? WHERE id=?", Date.now() - 1, sub.id);
+      await runDurableObjectAlarm(thread("owner"));
+      expect((await threadView("owner").subagentList())[0]?.status).toBe("timeout");
 
-      const [report] = await reports(group, 1);
+      const [report] = await reports("owner", 1);
       expect(report?.text).toMatch(/^\[子 agent 超时\] id=/);
-      const list = await (await admin("GET", `/admin/threads/${group}/subagents`)).json<SubagentView[]>();
+      const list = await (await admin("GET", `/admin/threads/owner/subagents`)).json<SubagentView[]>();
       expect(list[0]?.id).toBe(sub.id);
     } finally {
       hold.open();
@@ -146,15 +146,13 @@ describe("SubagentDO lifecycle, steer, timeout, and read-only views", () => {
 });
 
 describe("subagent sandbox coding, MCP scoping, and isolation", () => {
-  it("delegates coding + r2:// files, scopes MCP per child, revokes on inbound.revoked, and isolates group members", async () => {
+  it("delegates coding + r2:// files, scopes MCP per child, revokes on inbound.revoked, and denies group subagents", async () => {
     fakeRemote();
     await login();
     const group = TEST_GROUP;
-    const ownerSandbox = (await env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner").list("owner")).assignedSandboxId;
     const targets: string[] = [];
 
-    // Install fake sandbox runtime for group sandbox
-    await runInDurableObject(env.SANDBOX.getByName(group), instance => {
+    await runInDurableObject(env.SANDBOX.getByName("owner"), instance => {
       const host = sandboxRuntimeFixture();
       Object.assign((instance as unknown as { workspace: { deps: Record<string, unknown> } }).workspace.deps, {
         runtime: host.client,
@@ -170,13 +168,12 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
 
     const revokeGate = gate();
     const { outputs } = twoModels([
-      spawn("越权沙箱检查", { sandboxId: ownerSandbox }),
+      spawn("群越权检查"),
+      { text: "群无子任务权" },
       spawn("受限 MCP 与编码", { mcpTools: [] }),
       { text: "已派出" },
       spawn("全能力并检查撤销"),
       { text: "已续派" },
-      outs => ({ tool: "subagent", args: { action: "message", id: idOf(outs[1]), text: "成员 B 越权插话" } }),
-      { text: "已拦截" },
     ], [
       { tool: "codemode", args: { code: 'text(JSON.stringify(ALL_TOOLS.map(t=>t.name))); text(await tools.bash({command:"pwd",timeout:120})); text(JSON.stringify(await tools.r2_write({key:"out.txt",content:"ok"})));' } },
       { text: "子 1 完成" },
@@ -185,28 +182,25 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
       { text: "子 2 完成" },
     ]);
 
-    // Owner MCP works on owner thread; first test group member spawn isolation & denied owner sandboxId
-    expect(await thread(group).submit(input(1, "群内多步编码", 10000003, 200000001, true))).toEqual({ status: "done" });
-    expect(outputs.parent[0]).toContain("sandbox_not_assigned");
+    // Non-owner group thread receives no subagent tool
+    expect(await thread(group).submit(input(1, "群内尝试派子任务", 10000003, 200000001, true))).toEqual({ status: "done" });
+    expect(outputs.parent[0]).toContain("Tool subagent is not available");
 
+    // Owner thread delegates coding + r2:// files and restricts MCP tools per child
+    expect(await thread("owner").submit(input(1, "多步编码", 10000001))).toEqual({ status: "done" });
     await vi.waitFor(() => expect(outputs.child.length).toBeGreaterThanOrEqual(2), { timeout: 8_000 });
     expect(outputs.child[0]).not.toContain("mcp_notion_");
     expect(outputs.child[0]).toContain("sandbox-ok");
     expect(outputs.child[0]).toContain("r2://out.txt");
-    expect(new TextDecoder().decode(await env.SANDBOX.getByName(group).readObject("r2://out.txt"))).toBe("ok");
+    expect(new TextDecoder().decode(await env.SANDBOX.getByName("owner").readObject("r2://out.txt"))).toBe("ok");
 
     // Revoking source inbound immediately denies child coding access and ignores subsequent reports
-    await rows(group, "UPDATE inbound SET revoked=1 WHERE kind='message'");
+    await rows("owner", "UPDATE inbound SET revoked=1 WHERE kind='message'");
     revokeGate.open();
     await expect.poll(() => outputs.child.at(-1), { timeout: 5_000 }).toContain("denied");
-    expect(await reports(group, 1)).toHaveLength(1);
+    expect(await reports("owner", 1)).toHaveLength(1);
     expect(runSpy).toHaveBeenCalled();
-    expect(targets.every(t => t === env.SANDBOX.idFromName(group).toString())).toBe(true);
-
-    // Another member cannot message/hijack member 10000003's child
-    await rows(group, "UPDATE inbound SET revoked=0 WHERE kind='message'");
-    expect(await thread(group).submit(input(2, "换成员插话", 10000004, 200000001, true))).toEqual({ status: "done" });
-    expect(outputs.parent.at(-1)).toContain("agent_child_identity_denied");
+    expect(targets.every(t => t === env.SANDBOX.idFromName("owner").toString())).toBe(true);
   });
 
   it("blocks stale remote or missing sandbox IDs for subagentCoding", async () => {
@@ -258,7 +252,6 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
       expect(await thread("owner").agentChildAllowed(doneId)).toBe(false);
       expect(await thread("owner").validateSubagentAccess(runningId)).toBeUndefined();
       expect(await thread("owner").validateSubagentAccess(doneId)).toBeUndefined();
-      await expect((async () => await thread("owner").agentChildNarrow(runningId))()).rejects.toThrow("agent_session_revoked");
       await expect((async () => await thread("owner").agentChildWake(doneId))()).rejects.toThrow("agent_session_revoked");
       await expect((async () => await thread("owner").subagentImportFile(doneId, `r2://agent-files/${"0".repeat(64)}/1-a.txt`, new Uint8Array([1])))()).rejects.toThrow("delegation_denied");
       await expect((async () => await thread("owner").subagentContext(runningId, { query: "测试" }))()).rejects.toThrow("subagent_unknown");
@@ -300,6 +293,105 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
       expect(await rows<{ revoked: number }>("owner", "SELECT revoked FROM inbound WHERE message_id='fresh-after-stop'")).toEqual([{ revoked: 0 }]);
     } finally {
       hold.open();
+    }
+  });
+
+  it("exposes live tool activity in status()/list and drives progress nudge, milestone reset, and stall detection via alarm", async () => {
+    const toolGate = gate();
+    const stallHold = gate();
+    const ctxSpy = vi.spyOn(ThreadSubagentRuntime.prototype, "subagentContext").mockImplementation(async () => {
+      await toolGate.promise;
+      return "上下文片段";
+    });
+    const { seen, outputs } = twoModels([
+      spawn("长耗时测试任务", { summary: "核对实时进度与看门狗" }),
+      { text: "已派出" },
+      { tool: "subagent", args: { action: "list" } },
+      { text: "已查实时列表" },
+      { text: "已同步进度" },
+      { text: "收到阶段通信" },
+      { text: "收到最终汇报" },
+      spawn("停滞检测任务"),
+      { text: "已派出停滞测试" },
+      { text: "收到停滞告警" },
+    ], [
+      { tool: "qq_context", args: {}, progress: "【进度】正在核对上下文快照" },
+      { tool: "agent_send", args: { to: "owner", text: "阶段一已完成，继续下一阶段" } },
+      { text: "任务最终完成" },
+      { text: "不会返回", after: stallHold.promise },
+    ]);
+
+    try {
+      expect(await thread("owner").submit(input(1, "启动长耗时任务", 10000001))).toEqual({ status: "done" });
+      const sub = await onlySubagent("owner");
+      await vi.waitFor(() => expect(ctxSpy).toHaveBeenCalledTimes(1), { timeout: 8_000 });
+
+      const subOpenSpy = vi.spyOn(SubagentDO.prototype as unknown as { open(): unknown }, "open");
+      const liveStatus = await child("owner", sub.id).status();
+      expect(subOpenSpy).not.toHaveBeenCalled();
+      expect(liveStatus?.live?.phase).toBe("tool");
+      expect(liveStatus?.live?.toolName).toBe("qq_context");
+      expect(liveStatus?.live?.toolStartedAt).toBeTypeOf("number");
+      subOpenSpy.mockRestore();
+
+      expect(await thread("owner").submit(input(2, "啥进度", 10000001))).toEqual({ status: "done" });
+      const listOut = outputs.parent.find(o => o.includes("当前阶段：执行工具 qq_context"));
+      expect(listOut).toBeDefined();
+      expect(listOut).toContain("最近活动：");
+
+      // 1) Alive child silent past PROGRESS_NUDGE_MS -> parent wakes with [子 agent 进度巡检] and cools down
+      const now = Date.now();
+      await rows("owner", "UPDATE subagents SET created_at=?, last_progress_at=?, last_watch_at=? WHERE id=?", now - PROGRESS_NUDGE_MS - 1_000, now - PROGRESS_NUDGE_MS - 1_000, now - WATCH_INTERVAL_MS - 1_000, sub.id);
+      await runDurableObjectAlarm(thread("owner"));
+      await vi.waitFor(async () => expect(await rows("owner", "SELECT 1 FROM inbound WHERE kind='subagent' AND status='done'")).toHaveLength(1), { timeout: 8_000 });
+      const firstWatch = (await rows<{ text: string }>("owner", "SELECT text FROM inbound WHERE kind='subagent' ORDER BY rowid"))[0]!;
+      expect(firstWatch.text).toMatch(/^\[子 agent 进度巡检\] id=/);
+      expect(firstWatch.text).toContain("执行工具 qq_context");
+
+      // Immediate second checkWatch within cooldown does not duplicate alert
+      await rows("owner", "UPDATE subagents SET last_watch_at=? WHERE id=?", now - WATCH_INTERVAL_MS - 1_000, sub.id);
+      await runDurableObjectAlarm(thread("owner"));
+      expect(await rows("owner", "SELECT 1 FROM inbound WHERE kind='subagent'")).toHaveLength(1);
+
+      // 2) Child sends milestone via agent_send -> updates last_progress_at and parent receives stage communication
+      const beforeMilestone = Date.now();
+      await rows("owner", "UPDATE subagents SET last_progress_at=? WHERE id=?", beforeMilestone - 10_000, sub.id);
+      toolGate.open();
+      await vi.waitFor(async () => expect(await rows("owner", "SELECT 1 FROM inbound WHERE kind='agent' AND status='done'")).toHaveLength(1), { timeout: 8_000 });
+      const stageTurn = seen.parent.find(s => s.user.includes("阶段一已完成，继续下一阶段"));
+      expect(stageTurn?.identity).toContain("send_message");
+      const afterMilestone = (await rows<{ last_progress_at: number | null }>("owner", "SELECT last_progress_at FROM subagents WHERE id=?", sub.id))[0]!;
+      expect(afterMilestone.last_progress_at).toBeGreaterThanOrEqual(beforeMilestone);
+
+      await reports("owner", 2);
+
+      // 3) Hung child inactive >= STALL_THRESHOLD_MS -> triggers [子 agent 疑似停滞]
+      expect(await thread("owner").submit(input(3, "派出可能卡死的任务", 10000001))).toEqual({ status: "done" });
+      const runningRows = await rows<{ id: string }>("owner", "SELECT id FROM subagents WHERE status='running'");
+      expect(runningRows).toHaveLength(1);
+      const stuckId = runningRows[0]!.id;
+      await vi.waitFor(async () => expect((await child("owner", stuckId).status())?.live?.phase).toBe("model"), { timeout: 5_000 });
+
+      const staleAt = Date.now() - STALL_THRESHOLD_MS - 5_000;
+      await runInDurableObject(child("owner", stuckId), (inst, state) => {
+        (inst as unknown as { lastEventAt: number }).lastEventAt = staleAt;
+        const meta = JSON.parse(state.storage.sql.exec<{ value: string }>("SELECT value FROM meta WHERE key='subagent'").one().value);
+        state.storage.sql.exec("UPDATE meta SET value=? WHERE key='subagent'", JSON.stringify({ ...meta, createdAt: staleAt, activityAt: staleAt }));
+      });
+      await rows("owner", "UPDATE subagents SET created_at=?, last_progress_at=?, last_watch_at=? WHERE id=?", staleAt, staleAt, staleAt, stuckId);
+      await runDurableObjectAlarm(thread("owner"));
+      await vi.waitFor(async () => expect(await rows("owner", "SELECT 1 FROM inbound WHERE kind='subagent' AND text LIKE '[子 agent 疑似停滞]%' AND status='done'")).toHaveLength(1), { timeout: 8_000 });
+
+      // Revoked source inbound causes checkWatch() to mark running child revoked=1 and clear nextWatch()
+      await rows("owner", "UPDATE inbound SET revoked=1 WHERE kind='message'");
+      await rows("owner", "UPDATE subagents SET last_watch_at=? WHERE id=?", staleAt, stuckId);
+      await runDurableObjectAlarm(thread("owner"));
+      expect(await rows<{ revoked: number }>("owner", "SELECT revoked FROM subagents WHERE id=?", stuckId)).toEqual([{ revoked: 1 }]);
+      const nextWatchAt = await runInDurableObject(thread("owner"), i => (i as unknown as { subagents: ParentSubagents }).subagents.nextWatch());
+      expect(nextWatchAt).toBeUndefined();
+    } finally {
+      toolGate.open();
+      stallHold.open();
     }
   });
 });

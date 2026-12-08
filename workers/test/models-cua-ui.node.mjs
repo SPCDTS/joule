@@ -51,7 +51,6 @@ test("models 视图支持主/子/后台模型保存与清空、Codex 状态、�
     if (url === "/admin/mcp/servers") {
       return Response.json({ servers: [{ server: { id: "notion", enabled: true, transport: { kind: "streamable-http", url: "https://mcp.notion.com/mcp", headers: {} }, credential: { kind: "oauth", accountId: "a", revision: "1", clientMetadataUrl: "https://a.test/c" }, access: { kind: "owner-private", revision: "r1" }, tools: { allow: ["notion-search"], readOnly: ["notion-search"] }, replay: "unsafe", resourceAllow: ["notion://docs/"] }, revision: "r1", credentialSet: true }] });
     }
-    if (url.startsWith("/admin/mcp/access")) return Response.json({ grant: null });
     if (url.startsWith("/admin/mcp/approvals")) return Response.json({ approvals: [] });
     throw new Error("unexpected " + method + " " + url);
   };
@@ -60,7 +59,6 @@ test("models 视图支持主/子/后台模型保存与清空、Codex 状态、�
   m.initModels();
   await m.loadModel();
   await m.loadSettings();
-  await m.mcpUiThreads();
   await settle();
 
   assert.equal(document.getElementById("m-sub-model").value, "openai-codex/gpt-6-astra");
@@ -75,10 +73,9 @@ test("models 视图支持主/子/后台模型保存与清空、Codex 状态、�
   document.getElementById("s-reply-guard").value = "off";
   await click(document.getElementById("s-save"));
   assert.equal(puts.at(-1).value.replyGuard, false);
-  assert.equal(document.getElementById("mcp-access-server").value, "notion");
 });
 
-test("cua 视图渲染桌面与 Android ARC 设备、支持配对、改名、作用域与能力开关保存", async () => {
+test("cua 视图渲染桌面与 Android ARC 设备、支持配对、改名与设备配置保存", async () => {
   const { window, document, click, settle } = mountDom(ADMIN_PAGE_HTML, { token: "synthetic-admin-test" });
   const calls = [];
   globalThis.fetch = async (path, opts) => {
@@ -88,17 +85,13 @@ test("cua 视图渲染桌面与 Android ARC 设备、支持配对、改名、作
       return Response.json({
         setup: "configured", bridgeUrl: "wss://agent.example/mcp/reverse/cua", configured: true, enabled: true, online: true, available: true, revision: "rev-1",
         tools: ["list_spaces", "list_tools", "call_tool"],
-        grants: [{ scope: "group:200000001", spaces: ["android:phone-1"], capabilities: { "android:phone-1": ["screen"] } }],
         devices: [
-          { id: "relay:desktop1234", name: "MacBook", defaultName: "MacBook", os: "macos", status: "online", scopes: [] },
-          { id: "android:phone-1", name: "Pixel", defaultName: "Pixel", os: "android", status: "ready", scopes: ["group:200000001"], arc: { url: "https://phone.example.test/mcp", auth: "token", enabled: true, revision: "arc-1", credentialSet: true, ready: true } },
+          { id: "relay:desktop1234", name: "MacBook", defaultName: "MacBook", os: "macos", status: "online" },
+          { id: "android:phone-1", name: "Pixel", defaultName: "Pixel", os: "android", status: "ready", arc: { url: "https://phone.example.test/mcp", auth: "token", enabled: true, revision: "arc-1", credentialSet: true, ready: true } },
         ],
-        threads: [{ key: "group:200000001", name: "测试群" }, { key: "private:10000003", name: "成员" }],
       });
     }
     if (method === "POST" && url === "/admin/cua/pair") return Response.json({ ticket: "pair-ticket", expires: Date.now() + 150, origin: "https://agent.example" });
-    if (method === "PUT" && url === "/admin/cua/device-grants") return Response.json({ revision: "rev-2", grants: [] });
-    if (method === "PUT" && url === "/admin/cua/capabilities") return Response.json({ revision: "rev-3", grants: [] });
     if (method === "PUT" && url === "/admin/cua/name") return Response.json({ name: body.name });
     if (method === "PUT" && url === "/admin/cua/android/devices") return Response.json({ device: { space: "android:" + body.id.replace(/^android:/, "") } });
     throw new Error("unexpected " + method + " " + url);
@@ -112,21 +105,6 @@ test("cua 视图渲染桌面与 Android ARC 设备、支持配对、改名、作
   assert.equal(document.getElementById("cua-stat-online").textContent, "2 / 2");
   await click(document.getElementById("cua-pair-add"));
   assert.ok(document.querySelector('[data-pending-card]'));
-
-  const macCb = document.querySelector('[data-space="relay:desktop1234"] input[type="checkbox"][value="group:200000001"]');
-  macCb.checked = true;
-  macCb.dispatchEvent(new window.Event("change", { bubbles: true }));
-  await settle();
-  await click(document.querySelector('[data-save-device="relay:desktop1234"]'));
-  assert.deepEqual(calls.find(c => c.url === "/admin/cua/device-grants").body.scopes, ["group:200000001"]);
-
-  const androidCard = document.querySelector('[data-space="android:phone-1"]');
-  const capRow = androidCard.querySelector('[data-native-scope="group:200000001"]');
-  const boxes = [...capRow.querySelectorAll('input[type="checkbox"]')];
-  boxes[1].checked = true;
-  boxes[1].dispatchEvent(new window.Event("change", { bubbles: true }));
-  await click([...capRow.querySelectorAll("button")].find(b => b.textContent === "保存能力"));
-  assert.deepEqual(calls.find(c => c.url === "/admin/cua/capabilities").body.caps, ["screen", "interaction"]);
 
   // el({ oninput }) updates androidDraft on input for both create and edit modes
   const typeIn = (ph, val) => {

@@ -46,13 +46,13 @@ npm --prefix runner start -- run --config D:\windows-mcp-state\config.json
 
 配置 Tunnel 将专用 HTTPS 域名转发到 `http://127.0.0.1:7791`（`httpHostHeader: localhost:7791`），其余路径返回 404。在管理台「模型与接入 → MCP 服务」登记 `https://<域名>/mcp`、选择 Token 认证填写 `WINDOWS_MCP_TOKEN`，检测后勾选全部 6 个 `env_*` 工具并启用（仅 `env_list`、`env_status`、`env_job_get` 标记为只读）。
 
-## Agent 调用流程、群环境授权与账本
+## Agent 调用流程、单主人隔离与账本
 
 宿主机服务提供以下六项工具。
 
 | 工具 | 作用 |
 | --- | --- |
-| `env_list` | 列出当前调用方已授权环境的 `envId`、类型、工作目录与说明（不启动或探测实例） |
+| `env_list` | 列出当前已接入环境的 `envId`、类型、工作目录与说明（不启动或探测实例） |
 | `env_status` | 独立只读探测环境就绪状态、助手构建 SHA-256、队列与账本容量（不等待排队、不启动/关闭实例） |
 | `env_submit` | 指定 `envId`、UUID `requestId`、`script`（可选 `cwd`、`timeoutMs` 默认 120s 上限 20m、`sessionId`），立即返回收据 |
 | `env_job_get` | 按 `envId` + `requestId` 查询当前作用域任务与输出 |
@@ -60,7 +60,7 @@ npm --prefix runner start -- run --config D:\windows-mcp-state\config.json
 | `env_close` | 关闭临时 WSB session，销毁实例中的临时文件 |
 
 - **幂等与恢复**：同 `requestId` + 同参数返回原收据，异参拒绝；`unknown` 表示远端可能已执行，必须继续查询或取消，绝不换 ID 重跑。HTTP 断开不取消任务；WSB 具备独立硬期限 guardian。
-- **子 agent 与会话环境授权**：owner 私聊可访问全部已配置环境；群聊与非主人私聊默认禁止所有 `env_*`，需在「模型与接入 → MCP 服务 → MCP 会话授权与逐次审批」显式配置允许的 `envId` 列表、工具与成员，授权范围内的环境写操作默认直接执行（`environmentApproval: "none"`），也可按需切换为每次审批（`required`）。子 agent 派出时通过 `mcpTools` 收窄工具并冻结当前环境范围快照。
+- **单主人与子任务隔离**：主人工作线程（`owner`、`work:*` 与授权子任务）可访问已启用的 `env_*` 工具；普通 QQ 群聊、外部私聊、外部邮件与只读事件分诊回合默认禁止所有 `env_*` 工具。子 agent 派出时通过 `mcpTools` 收窄可用工具集。
 - **本机 SQLite 账本**：任务身份、参数指纹、终态与退出摘要长期保留（无硬上限停服）；命令与输出正文存独立 payload 表，完成 7 天后每小时在线清理（已清理返回 `details: "archived"` 并保留 `resultSummary`）。调度器在每次派发前先结算所有已过期排队项，避免前序任务阻塞后续超时回执。
 
 ## 验证
