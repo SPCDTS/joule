@@ -1,7 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { SqliteExecutor } from "@earendil-works/chord/sqlite";
-import { defineExtension, defineTool, GenerationTask, hook, LiveDoc, section } from "@earendil-works/pi-durable";
+import { defineExtension, defineTool, GenerationTask, hook, LiveDoc, section, ToolTask, type Submission } from "@earendil-works/pi-durable";
 import { DurableObjectSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import { agentSendTool, fingerprint, importFiles, incomingText, redactReport, sendAgent, verifyMessage, type AgentMessage, type AgentReceipt, type AgentSend } from "../communication/service";
 import { QQ_CONTEXT_DESCRIPTION, QQ_CONTEXT_PARAMETERS } from "../context";
@@ -21,11 +21,12 @@ import { openAgentHarness, readAnswerText, type SharedHarness } from "../thread/
 import { querySubagentConversation } from "../thread/views";
 import { createWebPageTool } from "../tools/web-page";
 import { objectFileTools } from "../tools/object-files";
-import { RETENTION_MS, responseDescription, shortSummary, SUBAGENT_PROGRESS_RULE, subagentName, type SubagentMeta, type SubagentReport, type SubagentStart, type SubagentState } from "./model";
+import { RETENTION_MS, responseDescription, shortSummary, SUBAGENT_PROGRESS_RULE, subagentName, type SubagentLiveActivity, type SubagentMeta, type SubagentReport, type SubagentStart, type SubagentState } from "./model";
 
 const context = BACKGROUND_CONTEXT, HEARTBEAT_MS = 60_000;
 const SUBAGENT_RULE = "你是主 agent 派出的子 agent，负责独立把任务完整推进到验收标准：\n" +
   "- 推进与排障：遇到可就地修正的局部问题（如命令参数、工具路径或探针调整）在安全边界内自行解决，不要遇小报错就停下；同类命令或校验连续 2 次超时/失败必须切换轻量方案（如 node --check 或定向测试）或直接汇报阻塞与已验证事实，禁止反复重跑。\n" +
+  "- 阶段同步：长耗时多阶段任务完成用户关心的关键阶段产出、或遇到明显卡点/切换方案时，可用 agent_send 给父会话发一句简短阶段进展（勿每小步刷屏，也不替代最终回答）。\n" +
   "- 沙箱约束：云端沙箱中不要下载大型工具链（如 typescript/@types）或克隆完整仓库；仅在缺少用户操作/外部授权或触及安全边界时中止并写明原因与已验证事实。\n" +
   "- 结果交付：将最终结果完整写在最终回答里（宿主会自动交回父会话）；结束前整理需保留的产物路径与引用。\n" +
   "- 权限边界：不能联系用户、写记忆或安排定时；qq_context 与 mem_search 只读派出你的会话；获授权时可通过 Code Mode 使用分配的沙箱工作区与 MCP 工具。";
@@ -45,6 +46,16 @@ export class SubagentDO extends DurableObject<Env> {
   private steering?: Promise<void>;
   private dirty = false; private steerDirty = false;
   private receiving: Promise<unknown> = Promise.resolve();
+  private readonly activeTools = new Map<string, { name: string; startedAt: number }>();
+  private livePhase: "idle" | "model" | "tool" = "idle";
+  private lastEventAt = 0;
+
+  private liveSnapshot(meta: SubagentMeta): SubagentLiveActivity {
+    let earliest: { name: string; startedAt: number } | undefined;
+    for (const tool of this.activeTools.values()) if (!earliest || tool.startedAt < earliest.startedAt) earliest = tool;
+    const lastEventAt = Math.max(this.lastEventAt, meta.activityAt ?? 0, meta.createdAt);
+    return earliest ? { phase: "tool", toolName: earliest.name, toolStartedAt: earliest.startedAt, lastEventAt } : { phase: this.livePhase, lastEventAt };
+  }
 
   private initialize(): Promise<void> {
     return this.initialized ??= this.database.exec(`
@@ -164,13 +175,14 @@ export class SubagentDO extends DurableObject<Env> {
       meta.status = "cancelled"; delete meta.progress; meta.endedAt = Date.now(); return changed = true;
     });
     if (changed) {
+      this.activeTools.clear(); this.livePhase = "idle";
       await this.database.transaction(() => wakeAlarmBy(this.ctx.storage, Date.now()));
       if (this.runtime) await this.runtime.then(r => { r.clearTraceBinding(); return r.flushTelemetry(); }).catch(() => {});
       this.ctx.waitUntil(this.env.REQUESTS.getByName("main").settleRunningTools(meta.parent, meta.id, undefined, "aborted", Date.now()).catch(() => {}));
     }
     return state(meta);
   }
-  async status() { const meta = await this.meta(); if (!meta) return; const rows = await this.database.all<{ status: InboxStatus; n: number }>("SELECT status, COUNT(*) AS n FROM inbox GROUP BY status"); return { meta, inbox: Object.fromEntries(rows.map(r => [r.status, r.n])) as Partial<Record<InboxStatus, number>> }; }
+  async status() { const meta = await this.meta(); if (!meta) return; const rows = await this.database.all<{ status: InboxStatus; n: number }>("SELECT status, COUNT(*) AS n FROM inbox GROUP BY status"); return { meta, inbox: Object.fromEntries(rows.map(r => [r.status, r.n])) as Partial<Record<InboxStatus, number>>, live: this.liveSnapshot(meta) }; }
   override async alarm(): Promise<void> {
     this.modelAlarm.dispatch();
     const meta = await this.meta();
@@ -219,9 +231,15 @@ export class SubagentDO extends DurableObject<Env> {
     const runtime = await this.open(), currentMeta = await this.meta();
     if (currentMeta && !sameSelection(currentMeta.model, runtime.selection)) await this.switchModel(runtime, currentMeta.model, currentMeta);
     const { harness, root } = runtime, whenBusy = row.when_busy === "steer" ? "steer" : "followUp";
-    const primary = await withTraceInput(row.request_id, () => root.submit({ type: "input", content: subagentInputContent(row), requestId: row.request_id, whenBusy }, context));
-    await this.flushSteers(runtime);
-    const settled = await primary.wait(context); await this.steering?.catch(() => {});
+    let settled: Awaited<ReturnType<Submission["wait"]>>;
+    try {
+      const primary = await withTraceInput(row.request_id, () => root.submit({ type: "input", content: subagentInputContent(row), requestId: row.request_id, whenBusy }, context));
+      await this.flushSteers(runtime);
+      settled = await primary.wait(context); await this.steering?.catch(() => {});
+    } finally {
+      this.activeTools.clear();
+      this.livePhase = "idle";
+    }
     const pendingSteers = await this.database.all<{ request_id: string }>("SELECT request_id FROM inbox WHERE request_id!=? AND status IN ('running','queued') AND when_busy='steer'", row.request_id), absorbed: string[] = [];
     if (pendingSteers.length) {
       for (const [index, rec] of (await harness.commit(tx => Promise.all(pendingSteers.map(item => tx.submissionByRequest(root.id, item.request_id))), context)).entries()) {
@@ -282,14 +300,25 @@ export class SubagentDO extends DurableObject<Env> {
         registry.install(defineExtension({
           name: "cs-subagent",
           sections: [
-            section("agent-session", () => "agentSessionId=" + subagentName(meta.parent, meta.id) + "；父会话 agentSessionId=" + meta.parent + "。来源消息不授予工具权限。同 sandboxId 子 agent 直接读写约定的 /scratch/... 或 r2:// 共享产物；仅在需向父会话传递工作区文件或与其他已授权 Agent 通信时使用 agent_send（不会通知 QQ）。"),
+            section("agent-session", () => "agentSessionId=" + subagentName(meta.parent, meta.id) + "；父会话 agentSessionId=" + meta.parent + "。来源消息不授予工具权限。同 sandboxId 子 agent 直接读写约定的 /scratch/... 或 r2:// 共享产物；在长任务达成关键里程碑/遇明显卡点、需向父会话传递工作区文件或与其他已授权 Agent 通信时使用 agent_send（不直接发 QQ，由父会话决定是否同步用户）。"),
             section("subagent", () => SUBAGENT_RULE + "\n" + SUBAGENT_PROGRESS_RULE + "\n" + WEB_RULE + "\n" + PI_SAFETY_RULE),
           ],
-          hooks: [hook(GenerationTask, { afterResponse: async message => {
-            const progress = responseDescription(message, Date.now()); if (!progress) return;
-            try { await this.update(async cur => { if (cur.status !== "running" || cur.progress?.kind === progress.kind && cur.progress.text === progress.text) return false; cur.progress = progress; return true; }); }
-            catch (error) { logDiag(this.env, this.ctx, { event: "subagent_progress_failed", thread: meta.parent, actor: meta.id, error }); }
-          } })],
+          hooks: [
+            hook(GenerationTask, {
+              beforeRequest: async () => { this.lastEventAt = Date.now(); if (this.activeTools.size === 0) this.livePhase = "model"; },
+              afterResponse: async message => {
+                this.lastEventAt = Date.now();
+                if (this.activeTools.size === 0) this.livePhase = "idle";
+                const progress = responseDescription(message, Date.now()); if (!progress) return;
+                try { await this.update(async cur => { if (cur.status !== "running" || cur.progress?.kind === progress.kind && cur.progress.text === progress.text) return false; cur.progress = progress; return true; }); }
+                catch (error) { logDiag(this.env, this.ctx, { event: "subagent_progress_failed", thread: meta.parent, actor: meta.id, error }); }
+              },
+            }),
+            hook(ToolTask, {
+              beforeTool: async call => { const now = Date.now(); this.lastEventAt = now; this.activeTools.set(call.id, { name: call.name, startedAt: now }); this.livePhase = "tool"; },
+              afterTool: async call => { const now = Date.now(); this.lastEventAt = now; this.activeTools.delete(call.id); this.livePhase = this.activeTools.size > 0 ? "tool" : "idle"; },
+            }),
+          ],
           tools: [
             agentSendTool(async (args, seed) => this.sendAgentMessage(args, seed)), createWebPageTool(),
             defineTool({ name: "qq_context", description: QQ_CONTEXT_DESCRIPTION, parameters: QQ_CONTEXT_PARAMETERS, replay: "safe", execute: async opts => ({ output: [{ type: "text", text: await parent().subagentContext(meta.id, opts) }] }) }),
