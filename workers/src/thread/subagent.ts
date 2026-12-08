@@ -1,7 +1,7 @@
 import type { DurableObjectSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import type { Static } from "typebox";
 import { canOrchestrateSubagents, canUseCoding, canUseSkillRuntime, type PolicyPrincipal } from "../auth/policy";
-import { childAddress, sendAgent, verifyMessage, type AgentMessage, type AgentReceipt, type AgentSend } from "../communication/service";
+import { childAddress, fingerprint, importFiles, incomingText, sendAgent, verifyMessage, type AgentMessage, type AgentReceipt, type AgentSend } from "../communication/service";
 import { recall, type RecallOptions } from "../context";
 import type { Env } from "../env";
 import type { McpAuthority, McpToolSelection } from "../mcp/policy";
@@ -196,9 +196,31 @@ export class ThreadSubagentRuntime {
     await this.deps.initialize(); const ns = await this.deps.namespace();
     if (!ns || !this.deps.ctx.id.equals(this.deps.env.THREAD.idFromName(message.to))) throw new Error("agent_recipient_not_ready");
     await verifyMessage(this.deps.env, ns, message, await this.deps.sessionGeneration());
-    const source = /^sub:(.+):([0-9a-f-]{36})$/.exec(message.from);
-    if (!message.report || !source || source[1] !== ns || source[2] !== message.report.subagentId) throw new Error("agent_session_denied");
-    const result = await this.subagentReport(message.report); if (result === "ignored") throw new Error("agent_session_revoked");
-    return { messageId: message.id, status: result, files: [] };
+    if (message.report) {
+      const source = /^sub:(.+):([0-9a-f-]{36})$/.exec(message.from);
+      if (!source || source[1] !== ns || source[2] !== message.report.subagentId) throw new Error("agent_session_denied");
+      const result = await this.subagentReport(message.report); if (result === "ignored") throw new Error("agent_session_revoked");
+      return { messageId: message.id, status: result, files: [] };
+    }
+    const ownChild = childAddress(message.from);
+    if (!ownChild || ownChild.parent !== ns) throw new Error("agent_session_denied");
+    return this.deps.serial(async () => {
+      const hash = fingerprint(message), generation = await this.deps.sessionGeneration();
+      if (message.targetGeneration !== undefined && message.targetGeneration !== generation) throw new Error("agent_session_revoked");
+      const existing = await this.deps.database.get<InboundRow>("SELECT * FROM inbound WHERE message_id=?", message.id);
+      if (existing) { if (existing.session_generation !== generation) throw new Error("agent_session_revoked"); if (existing.agent_hash !== hash) throw new Error("agent_message_conflict"); return { messageId: message.id, status: "duplicate" as const, files: JSON.parse(existing.agent_files ?? "[]") as string[] }; }
+      const ownAccess = await this.subagentAccess(ownChild.id, true);
+      if (!ownAccess) throw new Error("agent_session_revoked");
+      const replyChannel: "qq" | "web" = ownAccess.origin.replyChannel ?? "qq", selfId = ownAccess.origin.selfId;
+      const chatKind = ownAccess.origin.target.kind, chatId = ownAccess.origin.target.kind === "group" ? ownAccess.origin.target.groupId : ownAccess.origin.target.userId;
+      const paths = await importFiles(this.deps.env, message, async (path, bytes) => { await this.deps.env.SANDBOX.getByName(ns).writeObject(path, bytes); });
+      await this.deps.database.transaction(async tx => {
+        await tx.run("INSERT INTO inbound(message_id,platform_message_id,user_id,self_id,text,received_at,status,chat_kind,chat_id,nickname,scope_name,kind,reply_channel,session_generation,when_busy,agent_from,agent_hash,agent_files,agent_authority,workspace_epoch) VALUES(?,?,'',?,?,?,'queued',?,?,?,?,'agent',?,?,NULL,?,?,?,?,?)",
+          message.id, message.id, selfId, incomingText(message, paths), Date.now(), chatKind, chatId, "", ownAccess.origin.scopeName, replyChannel, generation, message.from, hash, JSON.stringify(paths), null, null);
+        await this.deps.armPump();
+      });
+      await this.deps.subagents.recordChildProgress(ownChild.id, Date.now());
+      return { messageId: message.id, status: "accepted" as const, files: paths };
+    });
   }
 }

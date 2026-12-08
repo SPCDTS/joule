@@ -1,6 +1,7 @@
 import type { DurableObjectSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import { isExternalMailThread, isWorkThread } from "../agency/policy";
 import { canUseCoding, type PolicyPrincipal } from "../auth/policy";
+import { childAddress } from "../communication/service";
 import type { Env } from "../env";
 import type { McpAuthority, McpCapabilitySnapshot, McpReviewOrigin } from "../mcp/policy";
 import { isOwnerActor } from "../identity";
@@ -23,7 +24,14 @@ export class ThreadPolicy {
     if (!input || input.revoked) return;
     const generation = await this.deps.sessionGeneration(), scope = await this.deps.namespace();
     if (input.session_generation !== generation || !scope) return;
-    if (input.kind === "agent") return;
+    if (input.kind === "agent") {
+      if (!input.turn_id || !input.agent_from) return;
+      const ownChild = childAddress(input.agent_from);
+      if (!ownChild || ownChild.parent !== scope) return;
+      const sa = await this.deps.subagentAccess(ownChild.id, true);
+      if (!sa) return;
+      return { domain: "mission_continuation", scope, actor: sa.authority.actor, owner: sa.identity.as?.owner === true, ...(sa.identity.as?.admin ? { admin: true as const } : {}), generation, replyChannel: sa.authority.replyChannel, sourceInputId: sa.sourceInputId, sourceChildId: ownChild.id, turnId: input.turn_id, inputId: input.message_id };
+    }
     if (!input.turn_id || (input.self_id && input.user_id === input.self_id)) return;
     if (isWorkThread(scope)) {
       return { domain: input.kind === "schedule" ? "schedule_run" : "mission_continuation", scope, actor: "owner", owner: true, admin: true, generation, replyChannel: input.reply_channel, sourceInputId: input.message_id, turnId: input.turn_id, inputId: input.message_id };

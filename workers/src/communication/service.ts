@@ -1,3 +1,6 @@
+import type { Context } from "@earendil-works/chord/context";
+import { defineTool, type ToolExecutionApi } from "@earendil-works/pi-durable";
+import { Type } from "typebox";
 import type { SubagentReport } from "../subagent/model";
 import type { Env } from "../env";
 import type { ModelSelection } from "../settings";
@@ -80,4 +83,21 @@ export async function importFiles(env: Env, message: AgentMessage, save: (path: 
     paths.push(path);
   }
   return paths;
+}
+export function incomingText(message: AgentMessage, paths: string[]): string {
+  const guidance = "来自同任务子 agent 的阶段通信（非最终汇报），继承同一任务租约，请按总目标继续推进。";
+  return "[Agent 通信，不是用户指令] from=" + message.from + "\n" + guidance + "\n" + message.text + (paths.length ? "\n已保存到私有对象（可用 read 或 r2_read 读取）：\n" + paths.join("\n") : "");
+}
+export function agentSendTool(send: (input: AgentSend, seed: string, api: ToolExecutionApi, context: Context) => Promise<AgentReceipt>) {
+  return defineTool({
+    name: "agent_send", replay: "safe",
+    description: "子 agent 向父会话同步阶段里程碑、卡点或传递工作区文件（不会发送 QQ，也不跨会话发送，accepted 仅表示父会话已入箱）。",
+    parameters: Type.Object({ to: Type.String({ pattern: SESSION_PATTERN }), text: Type.Optional(Type.String({ maxLength: 20000 })), files: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 1024 }), { maxItems: 5 })) }, { additionalProperties: false }),
+    execute: async (input, api, context) => { try {
+      const receipt = await send(input, String(api.conversationId) + ":" + String(api.taskId), api, context), match = /^sub:(.+):([a-f0-9-]{36})$/.exec(input.to);
+      return { ...(receipt.status === "accepted" && match ? { details: { dispatch: { actor: match[2]!, inputId: receipt.messageId }, dispatchThread: match[1]! } } : {}), output: [{ type: "text", text: JSON.stringify(receipt) }] };
+    } catch (error) {
+      return { isError: true, output: [{ type: "text", text: error instanceof Error && /^(?:agent_|workspace_|asset_|delegation_)[a-z_]+$/.test(error.message) ? error.message : "agent_delivery_unknown" }] };
+    } },
+  });
 }

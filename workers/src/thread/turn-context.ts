@@ -22,6 +22,7 @@ export async function turnContextSections(deps: TurnContextDeps, row: InboundRow
   let identity: string;
   if (isWorkThread(ns)) identity = `本回合是 Joule 后台自主工作流（会话：${ns}）。可执行 Tier 0（Mind 记忆/承诺/Owner 沙箱/子任务）与 Tier 1 动作；若需执行 Tier 2 高影响动作，请调用 propose_action 生成待审批提案，切勿越权直接执行。`;
   else if (isExternalMailThread(ns)) identity = `本回合来自 Joule 自有邮箱会话（会话：${ns}，发件方：${row.user_id}）。请严格遵守信息墙（绝不泄露主人私密资料或收件箱），可通过 note_observation、relay_to_owner 或 mail_thread_reply 处理。`;
+  else if (row.kind === "agent") identity = `本回合是子 agent(${row.agent_from}) 的阶段通信（非最终汇报），${isWeb(row) ? "入口：管理台网页；" : ""}继承原任务租约：若包含用户关心的新阶段产出或卡点变化，可先调 send_message（不带 final）简短同步一句进度给用户，再继续协调/沙箱操作/记任务记忆（禁改画像/常驻规则或控制面），勿提前宣告结束或暂停。`;
   else if (row.kind === "event") identity = EVENT_TURN_IDENTITY;
   else if (row.kind === "subagent") identity = subagentTurnIdentity({ userId: row.user_id, nickname: row.nickname, target: targetOf(row), scopeName: row.scope_name }, owners.includes(row.user_id), isWeb(row));
   else {
