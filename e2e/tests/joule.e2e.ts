@@ -30,7 +30,6 @@ test.beforeAll(async () => {
       return;
     } catch (error) {
       reason = error instanceof Error ? error.message : String(error);
-      if (reason === '测试管理口令未被接受') throw error;
     }
     await delay(1500);
   } while (Date.now() < deadline);
@@ -47,22 +46,35 @@ async function requireModel() {
 test('访客打开管理台，受保护的数据要求登录', async ({ app, browser }) => {
   assert.equal((await request('/admin/overview')).status, 401);
   await app.open('/admin/');
-  await expect(browser.locator('#login-form')).toBeVisible();
+  await expect(browser.locator('#login-token')).toBeFocused();
   await browser.locator('#login-token').fill('invalid-e2e-password');
   await browser.locator('#login-form button').click();
   await expect(browser.locator('#login-message')).toContainText('口令无效');
 });
 
+// 管理台先恢复 Cookie 再聚焦输入框。等待初始化完成后从正常表单取得一次会话。
+test.setup('登录已部署的管理台', { sessions: ['joule-admin'] }, async ({ app, browser, session }) => {
+  await app.open('/admin/');
+  assert.equal(await browser.evaluate(() => location.origin), origin);
+  const input = browser.locator('#login-token');
+  await expect(input).toBeFocused();
+  await input.fill(secrets.get('adminToken'));
+  const [login] = await Promise.all([
+    browser.waitForResponse({ method: 'POST', url: '**/admin/session' }),
+    browser.locator('#login-form button').click(),
+  ]);
+  assert.equal(login.status, 200, '管理台登录请求');
+  await expect(browser.locator('#commit')).toContainText(commit!);
+  await session.save('joule-admin');
+});
+
 test.describe('管理员操作', () => {
   test.beforeEach(async ({ app, browser }) => {
     await app.open('/admin/');
-    assert.equal(await browser.evaluate(() => location.origin), origin);
-    await browser.locator('#login-token').fill(secrets.get('adminToken'));
-    await browser.locator('#login-form button').click();
-    await expect(browser.locator('#commit')).toContainText(commit!);
+    await expect(browser.locator('#logout')).toBeVisible();
   });
 
-  test('刷新后保持会话，登出后重新进入需要口令', async ({ browser }) => {
+  test('刷新后保持会话，登出后重新进入需要口令', { session: 'joule-admin' }, async ({ browser }) => {
     await browser.goto('/admin/');
     await expect(browser.locator('#logout')).toBeVisible();
     // 登出按钮先切换界面，待服务端清除 Cookie 后再重新导航。
@@ -76,7 +88,7 @@ test.describe('管理员操作', () => {
     assert.equal(status, 401);
   });
 
-  test('网页发消息，查看同一回合的回复、执行轨迹和持久化历史', async ({ browser }) => {
+  test('网页发消息，查看同一回合的回复、执行轨迹和持久化历史', { session: 'joule-admin' }, async ({ browser }) => {
     await requireModel();
     const marker = 'joule-e2e-' + randomUUID();
     await browser.locator('button[data-view="chat"]').click();
@@ -91,7 +103,7 @@ test.describe('管理员操作', () => {
     await expect(reply).toBeVisible();
   });
 
-  test('线上沙箱导出文件，用户从当前网页回合下载原始字节', async ({ browser }) => {
+  test('线上沙箱导出文件，用户从当前网页回合下载原始字节', { session: 'joule-admin' }, async ({ browser }) => {
     test.skip(Boolean(process.env.JOULE_E2E_LOCAL_ORIGIN), '本地 workerd 没有容器引擎');
     test.setTimeout(180_000);
     await requireModel();
@@ -109,7 +121,7 @@ test.describe('管理员操作', () => {
     assert.deepEqual(await readFile(file.absolutePath), Buffer.from(marker));
   });
 
-  test('创建承诺并完成，重新载入后保留完成状态', async ({ browser }) => {
+  test('创建承诺并完成，重新载入后保留完成状态', { session: 'joule-admin' }, async ({ browser }) => {
     const title = 'e2e-' + randomUUID();
     await browser.goto('/admin/#v=memory/memory-mind');
     await browser.locator('#mind-commitments-section summary').click();
