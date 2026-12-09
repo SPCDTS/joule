@@ -1,4 +1,4 @@
-import { abortAllDurableObjects, env, reset, runInDurableObject } from "cloudflare:test";
+import { abortAllDurableObjects, env, evictDurableObject, reset, runInDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall, type FauxResponseFactory } from "@earendil-works/pi-ai/providers/faux";
 import { AlertStore } from "../src/alerts";
@@ -15,7 +15,7 @@ import type { Settings, SettingsSnapshot } from "../src/settings";
 import { TokenVault } from "../src/shared/crypto";
 import { sha256Bytes } from "../src/shared/hash";
 import worker from "../src/index";
-import { TEST_STORE_KEY, TOKEN, action, adminEnv, connect, input, login, fakeRemote, reply } from "./helpers";
+import { TEST_STORE_KEY, TOKEN, action, adminEnv, connect, input, login, fakeRemote, reply, scriptedModel } from "./helpers";
 
 function admin(method: string, path: string, body?: unknown, token: string | null = TOKEN) {
   const headers: Record<string, string> = {};
@@ -107,16 +107,18 @@ describe("admin routes, session, settings, alerts and web chat", () => {
 
   it("manages settings CAS, pushes group triggers to live Bridge, checks persona/alerts/deliveries pagination, and handles 500 redaction", async () => {
     const initial = await adminJson<SettingsSnapshot>("GET", "/admin/settings");
-    const updated: Settings = { ...initial.value, groupTrigger: "mention_or_reply", extractNamespaces: ["group:200000001"] };
+    const updated: Settings = { ...initial.value, groupTrigger: "mention_or_reply", extractNamespaces: ["owner", "group:200000001"] };
     const saved = await adminJson<SettingsSnapshot & { applied: boolean }>("PUT", "/admin/settings", { value: updated, expectedRevision: initial.revision });
     expect(saved.applied).toBe(true);
     expect((await admin("PUT", "/admin/settings", { value: initial.value, expectedRevision: initial.revision })).status).toBe(409);
     expect((await admin("PUT", "/admin/settings", { value: { ...updated, allowGroups: ["1234"] }, expectedRevision: saved.revision })).status).toBe(400);
 
-    // Live Bridge uses saved extractNamespaces & groupTrigger
-    const group = env.THREAD.getByName("group:200000001");
-    expect(await group.submit(input(1, "本群偏好".repeat(25), 10000004, 200000001, true))).toEqual({ status: "done" });
-    expect((await threadView(env, "group:200000001").stats()).memory.extractQueue).toBe(1);
+    // Group input routes to owner without extraction; owner private direct message triggers extraction
+    const ownerDo = env.THREAD.getByName("owner");
+    expect(await ownerDo.submit(input(1, "本群偏好".repeat(25), 10000004, 200000001, true))).toEqual({ status: "done" });
+    expect((await threadView(env, "owner").stats()).memory.extractQueue).toBe(0);
+    expect(await ownerDo.submit(input(2, "主人偏好".repeat(25), 10000001))).toEqual({ status: "done" });
+    expect((await threadView(env, "owner").stats()).memory.extractQueue).toBe(1);
 
     // Persona, OpsSettings, Alerts & Deliveries pagination + ack/resolve + recovery notice
     const p0 = await adminJson<{ text: string; revision: string }>("GET", "/admin/persona");
@@ -146,9 +148,11 @@ describe("admin routes, session, settings, alerts and web chat", () => {
     expect((await adminJson<{ alert: { status: string } }>("POST", `/admin/alerts/${encodeURIComponent(repeated.id)}/resolve`)).alert.status).toBe("resolved");
 
     const { socket, frames } = await connect(sockets);
+    const echoFrame = await action(frames, 0, "send_private_msg");
+    reply(socket, echoFrame.echo);
     await reg.recordAlert({ kind: "qq_disconnect", scope: "bridge", origin: "qq", episode: "ep-2", message: "断连2" });
     await reg.resolveAlert("qq_disconnect", "bridge", "qq", { notifyRecovery: true, episode: "recovered:ep-2", summary: "QQ 连接已恢复" });
-    const nf = await action(frames, 0, "send_private_msg");
+    const nf = await action(frames, 1, "send_private_msg");
     expect(nf.params.message?.[0]?.data.text).toContain("[恢复通知]");
     reply(socket, nf.echo);
 
@@ -168,7 +172,7 @@ describe("admin routes, session, settings, alerts and web chat", () => {
     expect(await fail.json()).toEqual({ error: "internal" });
   });
 
-  it("handles web chat, update_steps progress, Outlook event & model cards, delta/index checks, and ext:mail read-only guard", async () => {
+  it("handles web chat, update_steps progress, Outlook event & model cards, and delta/index checks", async () => {
     const owner = env.THREAD.getByName("owner");
     mockFaux(ctx => {
       if (ctx.messages.at(-1)?.role === "toolResult") return fauxAssistantMessage("done");
@@ -188,7 +192,7 @@ describe("admin routes, session, settings, alerts and web chat", () => {
     expect((await admin("POST", "/admin/threads/owner/chat", { requestId: reqId, text: "网页里继续" })).status).toBe(202);
     expect((await admin("POST", "/admin/threads/owner/chat", { requestId: reqId, text: "冲突" })).status).toBe(409);
     expect((await admin("POST", "/admin/threads/owner/chat", { requestId: crypto.randomUUID(), text: "  " })).status).toBe(400);
-    expect((await admin("POST", "/admin/threads/ext%3Amail%3A0123456789abcdef/chat", { requestId: crypto.randomUUID(), text: "禁发" })).status).toBe(400);
+    expect((await admin("POST", "/admin/threads/ext%3Amail%3A0123456789abcdef/chat", { requestId: crypto.randomUUID(), text: "禁发" })).status).toBe(404);
 
     await expect.poll(async () => (await adminJson<{ messages: { role: string; text: string }[] }>("GET", "/admin/threads/owner/chat")).messages
       .some(m => m.role === "assistant" && m.text === "记得海风")).toBe(true);
@@ -241,19 +245,19 @@ describe("admin routes, session, settings, alerts and web chat", () => {
     expect((await adminJson<{ events: { kind: string }[] }>("GET", "/admin/events?thread=owner&kind=mcp_call")).events).toHaveLength(1);
     expect((await admin("GET", "/admin/events?thread=../owner")).status).toBe(400);
 
-    const m1 = await adminJson<{ id: number }>("POST", "/admin/memory/entries?ns=owner", { kind: "fact", text: "喜欢烟雾弹" });
-    const memList = await adminJson<{ profile: { revision: string }; items: { id: number }[] }>("GET", "/admin/memory/list?ns=owner");
+    const m1 = await adminJson<{ id: string }>("POST", "/admin/mind/memories", { domain: "owner", visibility: "owner_private", kind: "fact", text: "喜欢烟雾弹" });
+    const memList = await adminJson<{ total: number; items: { id: string }[] }>("GET", "/admin/mind/memories");
     expect(memList.items.map(i => i.id)).toEqual([m1.id]);
-    expect((await admin("PUT", "/admin/memory/profile", { ns: "owner", text: "token=synthetic-only", expected: memList.profile.revision })).status).toBe(400);
-    expect(await adminJson("DELETE", `/admin/memory/${m1.id}?ns=owner`)).toEqual({ status: "forgotten" });
+    expect((await admin("POST", "/admin/mind/memories", { domain: "owner", visibility: "owner_private", kind: "fact", text: "token=synthetic-only" })).status).toBe(400);
+    expect(await adminJson("DELETE", `/admin/mind/memories/${m1.id}`)).toEqual({ status: "forgotten" });
+    expect(await adminJson("POST", `/admin/mind/memories/${m1.id}/restore`)).toMatchObject({ id: m1.id, status: "active" });
 
     // Stop in-flight turn via admin + graceful overview/health degradation + MCP logout
     vi.restoreAllMocks();
     const { socket, frames } = await connect(sockets);
-    const grp = env.THREAD.getByName("group:200000001");
-    const turn = (async () => grp.submit(input(1, "一", 10000004, 200000001, true)))();
+    const turn = (async () => owner.submit(input(1, "一", 10000004, 200000001, true)))();
     const pending = await action(frames);
-    expect(await adminJson("POST", "/admin/threads/group%3A200000001/stop")).toEqual({ stopped: true });
+    expect(await adminJson("POST", "/admin/threads/owner/stop")).toEqual({ stopped: true });
     reply(socket, pending.echo);
     expect(await turn).toEqual({ status: "failed" });
 
@@ -261,15 +265,13 @@ describe("admin routes, session, settings, alerts and web chat", () => {
     expect(await adminJson("POST", "/admin/mcp/notion/logout")).toEqual({ ok: true });
     expect((await admin("POST", "/admin/mcp/missing/logout")).status).toBe(400);
 
-    await env.MIND.getByName("main").enqueueInbox({ channel: "qq", sourceThread: "work:events", senderId: "joule", summary: "事件汇总" });
-    await env.MIND.getByName("main").touchConversation("work:events", "system", "事件工作流");
     vi.spyOn(BridgeDO.prototype, "status").mockRejectedValue(new Error("bridge_down"));
     vi.spyOn(RegistryDO.prototype, "modelStatus").mockRejectedValue(new Error("model_down"));
     const ov = await adminJson<{ threads: { key: string }[]; bridge: unknown; model: unknown }>("GET", "/admin/overview");
     expect(ov).toMatchObject({ bridge: { connected: false }, model: { unavailable: "status_unavailable" } });
-    expect(ov.threads.some(t => t.key === "work:events")).toBe(true);
+    expect(ov.threads.some(t => t.key === "owner")).toBe(true);
     expect(await adminJson("GET", "/admin/health")).toMatchObject({ components: { bridge: "unavailable", model: "unavailable" } });
-    expect((await admin("GET", "/admin/threads/work%3Aevents/workspace")).status).not.toBe(404);
+    expect((await admin("GET", "/admin/threads/owner/workspace")).status).not.toBe(404);
     expect((await admin("GET", "/admin/threads/bad..ns/workspace")).status).toBe(404);
 
     // Core Admin routes: /admin/requests, /admin/schedules*, /admin/skills*, /oauth/client-metadata.json
@@ -292,6 +294,24 @@ describe("admin routes, session, settings, alerts and web chat", () => {
     const cimd = await worker.fetch(new Request(`${env.PUBLIC_ORIGIN}/oauth/client-metadata.json`), env);
     expect(cimd.status).toBe(200);
     expect(await cimd.json()).toMatchObject({ client_id: `${env.PUBLIC_ORIGIN}/oauth/client-metadata.json`, token_endpoint_auth_method: "none" });
+
+    // Deprecated non-owner thread routes & event queries are rejected
+    expect((await admin("POST", "/admin/threads/group%3A200000001/stop")).status).toBe(404);
+    expect((await admin("GET", "/admin/threads/work%3Aevents/subagents")).status).toBe(404);
+    expect((await admin("GET", "/admin/threads/ext%3Amail%3A0123456789abcdef/workspace")).status).toBe(404);
+    expect((await admin("GET", "/admin/events?thread=group:200000001")).status).toBe(400);
+
+    // Inbound mail records origin === "mail" in turn timings
+    await evictDurableObject(owner);
+    scriptedModel([{ name: "", args: {} }]);
+    expect(await owner.deliverMail({
+      messageId: "mail:origin-check-1", text: "来信来源统计测试", sender: "alice@example.com",
+      mailbox: "me@joule.test", mailId: "origin-check-1", subject: "Origin",
+    })).toBe("accepted");
+    await expect.poll(async () => {
+      const turns = await env.REQUESTS.getByName("main").recentTurns("owner", 10);
+      return turns.find(t => t.inputId === "mail:origin-check-1")?.origin;
+    }, { timeout: 8_000 }).toBe("mail");
   });
 
   it("handles Cloudflare OAuth grant, single-shot management proposals, and admin guard", async () => {

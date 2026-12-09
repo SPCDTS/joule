@@ -79,5 +79,5 @@ export const isTriggered = (policy: PolicyConfig, msg: InboundInput, repliedToSe
 export const ownerIds = (env: { QQ_OWNER?: string }) => idList(env.QQ_OWNER);
 export const policyFrom = (env: { QQ_OWNER?: string }, settings: Settings): PolicyConfig => ({ owners: ownerIds(env), allowUsers: settings.allowUsers, allowGroups: settings.allowGroups, groupTrigger: settings.groupTrigger });
 export const scopeOf = (target: Target) => target.kind === "group" ? `group:${target.groupId}` : `private:${target.userId}`;
-export const threadKey = (policy: PolicyConfig, msg: InboundInput) => msg.target.kind === "private" && policy.owners.includes(msg.userId) ? "owner" : scopeOf(msg.target);
+export const threadKey = (_policy?: PolicyConfig, _msg?: InboundInput) => "owner";
 export const inboundKey = (msg: InboundInput) => msg.kind === "schedule" ? msg.messageId : `${msg.selfId}:${msg.target.kind}:${msg.target.kind === "group" ? msg.target.groupId : ""}:${msg.userId}:${msg.messageId}`;

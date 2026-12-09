@@ -5,8 +5,8 @@ import { AgentDoc, createRegistry, defineExtension, defineTool, GenerationTask, 
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import { openDurableObjectSqliteStorage, type DurableObjectSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import { Type } from "typebox";
-import { classifyToolAction, isExternalMailThread, isPrivilegedThread, isWorkThread, requiresProposal } from "../agency/policy";
-import { canManageControlPlane, canUseMedia, canUseSkillRuntime, canUseSteps, type PolicyPrincipal } from "../auth/policy";
+import { classifyToolAction, requiresProposal } from "../agency/policy";
+import { canManageControlPlane, canManageSkillState, canUseMedia, canUseSkillRuntime, canUseSteps, type PolicyPrincipal } from "../auth/policy";
 import { createAccessExtension } from "../auth/tools";
 import { installCodemode } from "../codemode";
 import { QQ_CONTEXT_DESCRIPTION, QQ_CONTEXT_PARAMETERS, recall } from "../context";
@@ -17,8 +17,6 @@ import { createMailTools } from "../mail/tools";
 import { ThreadMcp } from "../mcp";
 import { createMcpManagementExtension } from "../mcp/index";
 import type { McpAuthority, McpToolSelection } from "../mcp/policy";
-import { MemoryStore, renderMemorySection } from "../memory/store";
-import { createMemoryTools, type MemoryBinding } from "../memory/tools";
 import { MEMORY_RULE } from "../memory/types";
 import { createMindExternalTools, createMindOwnerTools } from "../mind/tools";
 import { MediaRepository, type AssetRef } from "../media/repository";
@@ -31,11 +29,11 @@ import type { RequestBinding } from "../requests/types";
 import { decodeFileRead, sandboxFailure, type SandboxFailure } from "../sandbox/client";
 import { workspaceExecutionEnv } from "../sandbox/execution-env";
 import { fileKey } from "../sandbox/object-files";
-import type { ScheduleConversation } from "../schedule/model";
 import { createScheduleExtension, type ScheduleAccess } from "../schedule/tools";
 import { cleanOutgoing, stripProviderMarkup } from "../send-clean";
 import { replyGuardEnabled, type ModelSelection, type Settings } from "../settings";
 import { classifyError, logDiag } from "../shared/diagnostics";
+import { redactInPlace } from "../shared/redact";
 import { skillRuntimeExtension } from "../skill-runtime/tools";
 import type { SkillCatalog } from "../skills";
 import type { ParentSubagents, SubagentCaller } from "../subagent/parent";
@@ -50,12 +48,13 @@ import { createOpsExtension } from "../tools/ops";
 import { clearThreadSteps, createStepsExtension } from "../tools/steps";
 import { createWebPageTool } from "../tools/web-page";
 import { createWorkspaceAdminExtension } from "../tools/workspace-admin";
-import { isWeb, isWebAdmin, targetOf, type InboundRow, type ToolProfile } from "./model";
+import { EXTERNAL_MAIL_TOOLS, EXTERNAL_QQ_TOOLS, isInboundMail, isWeb, isWebAdmin, parseMailMeta, targetOf, type InboundRow, type ToolProfile } from "./model";
 
-const context = BACKGROUND_CONTEXT, EVENT_MODEL_TOOLS = new Set(["send_message", "qq_context", "mem_search", "mind_recall", "gmail_search", "gmail_read", "outlook_read", "mail_list", "mail_read", "web_page", "read_skill"]);
-const REPLY_GUARD_PROMPT = "系统提示：你刚才直接输出的文字用户看不到，且本轮尚未调用 send_message 或 send_file 发送任何内容。若需要将上述内容回复给用户，请立即调用 send_message 发送纯文本回复；若本轮确实无需对外回复，请直接结束且不要输出正文。";
+const context = BACKGROUND_CONTEXT;
+const EVENT_MODEL_TOOLS = new Set(["send_message", "qq_context", "mind_recall", "gmail_search", "gmail_read", "outlook_read", "mail_list", "mail_read", "web_page", "read_skill"]);
+export const REPLY_GUARD_PROMPT = "系统提示：你刚才直接输出的文字用户看不到，且本轮尚未调用 send_message 或 send_file 发送任何内容。若需要将上述内容回复给用户，请立即调用 send_message 发送纯文本回复；若本轮确实无需对外回复，请直接结束且不要输出正文。";
 export type SharedHarness = { harness: Harness; root: Conversation; registry: Registry; models: MutableModels; selection: ModelSelection; switchCompactKeepTokens?: number; flushTelemetry(): Promise<void>; clearTraceBinding(): void };
-export type Runtime = SharedHarness & { profile: ToolProfile; syncSchedule(privileged: boolean): Promise<void>; mcp: ThreadMcp; recovered: boolean };
+export type Runtime = SharedHarness & { profile: ToolProfile; mcp: ThreadMcp; recovered: boolean };
 
 export async function openAgentHarness(opts: {
   env: Env; ctx: DurableObjectState; storage: DurableObjectStorage; thread: string; actor: string; purpose: "conversation" | "subagent";
@@ -91,20 +90,20 @@ interface ThreadRuntimeHost {
   currentRunInputId(harness: Harness, read: Pick<Harness, "snapshot">, conversationId: Conversation["id"], context: Context): Promise<string | undefined>;
   prepareTurnContexts(harness: Harness, read: Pick<Harness, "snapshot">, conversationId: Conversation["id"], context: Context): Promise<void>;
   injectTurnContexts(conversationId: Conversation["id"], messages: readonly Message[]): Promise<{ messages: readonly Message[] } | undefined>;
-  memoryBinding(input: InboundRow, namespace: string): Promise<MemoryBinding | undefined> | MemoryBinding | undefined; policyPrincipal(input: InboundRow | undefined): Promise<PolicyPrincipal | undefined>;
+  policyPrincipal(input: InboundRow | undefined): Promise<PolicyPrincipal | undefined>;
   sessionGeneration(): Promise<number>; ownerTurnKind(input: InboundRow): Promise<TurnKind | undefined>; codingPrincipal(input: InboundRow | undefined): Promise<PolicyPrincipal | undefined>;
   subagentCaller(input: InboundRow | undefined, selection: { spawn?: boolean; sandboxId?: string; mcpTools?: McpToolSelection }): Promise<SubagentCaller | undefined>;
   scheduleAccess(input: InboundRow | undefined): Promise<ScheduleAccess>; mcpAuthority(input: InboundRow | undefined): Promise<McpAuthority | undefined>;
   deliver(input: InboundRow, text: string, outputId: string, options?: { target?: Target; attachments?: AssetRef[] }): Promise<{ status: string; message_id?: string; reason?: string }>;
   hasPendingSubagentWork(current: Pick<InboundRow, "message_id" | "turn_id">): Promise<boolean>;
-  syncSelfModel(): Promise<void>; scheduleProfileSelfHeal(ns: string): void; audit(kind: string, detail: object): Promise<unknown>; runtimeWake(wake: ReturnType<Harness["wake"]>): Promise<void>; closed(): void;
+  syncSelfModel(): Promise<void>; audit(kind: string, detail: object): Promise<unknown>; runtimeWake(wake: ReturnType<Harness["wake"]>): Promise<void>; closed(): void;
 }
 export async function applyToolProfile(runtime: Runtime, profile: ToolProfile, storage: DurableObjectStorage): Promise<void> { await storage.put("tool_profile", profile); runtime.profile = profile; }
 export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtime> {
-  const ns = await host.namespace(), selection = (await host.loadSettings(true)).model, memory = new MemoryStore(host.database, ns, undefined, ownerIds(host.env));
+  const ns = await host.namespace(), selection = (await host.loadSettings(true)).model;
   const resources = host.env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner");
   const workspaceFor = async (id?: string) => { if (!id) return host.env.SANDBOX.getByName(ns); const r = await resources.get(ns, id); if (!r) throw new Error("invalid_request"); return host.env.SANDBOX.getByName(r.name); };
-  let runtimeRef: Runtime | undefined, mcp!: ThreadMcp, codemode!: ReturnType<typeof installCodemode>, syncSchedule!: (p: boolean) => Promise<void>;
+  let runtimeRef: Runtime | undefined, mcp!: ThreadMcp, codemode!: ReturnType<typeof installCodemode>;
   const remindedInputs = new Set<string>(), approvedProposals = new Map<string, string>();
   const shared = await openAgentHarness({
     env: host.env, ctx: host.ctx, storage: host.ctx.storage, thread: ns, actor: "thread", purpose: "conversation", models: host.models(), selection,
@@ -119,20 +118,31 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
         hooks: [hook(ToolTask, {
           beforeTool: async (call, api, c) => {
             const cur = await host.currentInput(getHarness(), api, api.conversationId, c);
-            if (cur?.kind === "event" && !EVENT_MODEL_TOOLS.has(call.name)) {
-              return { block: "event_turn_readonly：外部事件分诊回合为只读，本轮不可调用该工具。" };
+            if (cur?.kind === "event") {
+              if (!EVENT_MODEL_TOOLS.has(call.name)) return { block: "event_turn_readonly：外部事件分诊回合为只读，本轮不可调用该工具。" };
+              return;
             }
-            if (isWorkThread(ns)) {
+            const principal = await host.policyPrincipal(cur);
+            if (principal?.domain === "external_untrusted") {
+              if (cur && isInboundMail(cur)) {
+                if (!EXTERNAL_MAIL_TOOLS.has(call.name)) return { block: "external_turn_denied：外部来信回合禁止调用特权工具。" };
+              } else if (!EXTERNAL_QQ_TOOLS.has(call.name)) {
+                return { block: "external_turn_denied：外部群聊或非主人私聊回合禁止调用特权工具。" };
+              }
+              return;
+            }
+            if (principal?.domain === "schedule_run") {
               const tierAction = classifyToolAction(call.name);
-              if (tierAction && requiresProposal(tierAction, true)) {
-                const approved = await host.env.MIND.getByName("main").findApprovedProposal(ns, call.name, call.arguments ?? {});
+              const needsProp = Boolean((tierAction && requiresProposal(tierAction, true)) || mcp.isMutationTool(call.name));
+              if (needsProp) {
+                const approved = await host.env.MIND.getByName("main").findApprovedProposal("owner", call.name, call.arguments ?? {});
                 if (approved) { approvedProposals.set(call.id, approved.id); return; }
                 const prop = await host.env.MIND.getByName("main").createProposal({
                   tier: 2,
                   action: call.name,
-                  summary: `后台工作流请求执行 ${call.name}`,
+                  summary: `后台自主任务请求执行 ${call.name}`,
                   payload: call.arguments ?? {},
-                  sourceThread: ns,
+                  sourceThread: "owner",
                 });
                 return { block: `action_proposal_created: 已生成待主人审批的 Tier 2 提案 ID=${prop.id}，请等待主人批准后再继续。` };
               }
@@ -150,7 +160,15 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
     },
     installAfterTrace: async (registry, getHarness) => {
       const curInput = (api: Pick<ToolExecutionApi, "snapshot" | "conversationId">, c: Context) => host.currentInput(getHarness(), api, api.conversationId, c);
-      const ownerMailTurn = async (api: ToolExecutionApi, c: Context) => { const i = await curInput(api, c); return i ? host.ownerTurnKind(i) : undefined; };
+      const ownerMailTurn = async (api: ToolExecutionApi, c: Context) => {
+        const i = await curInput(api, c);
+        if (!i) return undefined;
+        if (i.kind === "event") return host.ownerTurnKind(i);
+        const p = await host.policyPrincipal(i);
+        if (!p || p.domain === "external_untrusted") return undefined;
+        if (p.domain === "schedule_run" && p.owner) return "message";
+        return host.ownerTurnKind(i);
+      };
       const codingAllowed = async (api: Pick<ToolExecutionApi, "snapshot" | "conversationId">, c: Context) => !!await host.codingPrincipal(await curInput(api, c));
       const ownerTaskAllowed = async (api: Pick<ToolExecutionApi, "snapshot" | "conversationId">, c: Context) => {
         const input = await curInput(api, c), p = ns === "owner" && input ? await host.codingPrincipal(input) : undefined;
@@ -160,7 +178,15 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
       };
       const ownerMgmtInput = async (api: ToolExecutionApi, c: Context) => { const i = await curInput(api, c), p = i ? await host.policyPrincipal(i) : undefined; return p && canManageControlPlane(p) ? i : undefined; };
       const ownerMayManage = async (api: ToolExecutionApi, c: Context) => !!await ownerMgmtInput(api, c);
-      registry.install(defineExtension({ name: "cs-turn-context", hooks: [hook(GenerationTask, { beforeRequest: async ({ messages }, api, c) => { await host.prepareTurnContexts(getHarness(), api, api.conversationId, c); return host.injectTurnContexts(api.conversationId, messages); } })] }));
+      registry.install(defineExtension({
+        name: "cs-turn-context",
+        hooks: [hook(GenerationTask, {
+          beforeRequest: async ({ messages }, api, c) => {
+            await host.prepareTurnContexts(getHarness(), api, api.conversationId, c);
+            return host.injectTurnContexts(api.conversationId, messages);
+          },
+        })],
+      }));
       registry.install(defineExtension({
         name: "cs-workers",
         hooks: [hook(GenerationTask, {
@@ -170,7 +196,7 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
             const text = answer.content.filter((b): b is Extract<typeof b, { type: "text" }> => b.type === "text").map(b => b.text).join("").trim();
             if (!text || !replyGuardEnabled(await host.loadSettings(), host.env)) return;
             const input = await curInput(api, callContext);
-            if (!input || isExternalMailThread(ns) || input.kind !== "message" || input.revoked || remindedInputs.has(input.message_id) || input.session_generation !== await host.sessionGeneration()) return;
+            if (!input || isInboundMail(input) || input.kind !== "message" || input.revoked || remindedInputs.has(input.message_id) || input.session_generation !== await host.sessionGeneration()) return;
             const delivered = isWeb(input) ? await host.database.get("SELECT 1 FROM web_outputs WHERE input_id=? LIMIT 1", input.message_id)
               : await host.database.get("SELECT 1 FROM outgoing_intents WHERE input_id=? OR (created_at>=? AND input_id IN (SELECT message_id FROM inbound WHERE turn_id IS NOT NULL AND turn_id=?)) LIMIT 1", input.message_id, input.admitted_at ?? 0, input.turn_id ?? "");
             if (delivered) return;
@@ -187,63 +213,57 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
           },
         })],
         sections: [
-          section("rules", () => [BASE_IDENTITY_RULE, SEND_RULE, WEB_RULE, PI_SAFETY_RULE, MEMORY_RULE, ...(isPrivilegedThread(ns) ? [DIGITAL_HOME_RULE] : [])].join("\n\n")),
-          ...(ns === "owner" ? [section("delegation", () => DELEGATION_RULE)] : []),
+          section("rules", () => [BASE_IDENTITY_RULE, SEND_RULE, WEB_RULE, PI_SAFETY_RULE, MEMORY_RULE, DIGITAL_HOME_RULE].join("\n\n")),
+          section("delegation", () => DELEGATION_RULE),
         ],
         tools: [
-          ...createMemoryTools(memory, async (api, c) => { const i = await curInput(api, c); return i ? host.memoryBinding(i, ns) : undefined; }, {
-            rememberInNamespace: async (targetNs, input, options, binding) => {
-              const src = await host.database.get<InboundRow>("SELECT * FROM inbound WHERE turn_id=? AND platform_message_id=? AND user_id=? AND revoked=0 ORDER BY rowid DESC LIMIT 1", binding.turnId, binding.messageId, binding.userId);
-              if (!src) throw new Error("memory_source_denied");
-              return host.env.THREAD.getByName(targetNs).rememberFromOwner(targetNs, input, options, { inputId: src.message_id, generation: src.session_generation });
-            },
-            onForget: () => host.scheduleProfileSelfHeal(ns),
+          ...createMindOwnerTools(() => host.env.MIND.getByName("main"), async (api, c) => {
+            const i = await curInput(api, c), p = i ? await host.policyPrincipal(i) : undefined;
+            return p && p.owner && p.domain !== "external_untrusted" ? { thread: ns, actor: p.actor, interactive: p.domain === "direct_human" } : undefined;
           }),
-          ...(isPrivilegedThread(ns)
-            ? createMindOwnerTools(() => host.env.MIND.getByName("main"), async (api, c) => {
+          ...createMindExternalTools(
+            () => host.env.MIND.getByName("main"),
+            async (api, c) => {
               const i = await curInput(api, c), p = i ? await host.policyPrincipal(i) : undefined;
-              return p && p.owner && p.domain !== "external_untrusted" ? { thread: ns, actor: p.actor, interactive: ns === "owner" && p.domain === "direct_human" } : undefined;
-            })
-            : createMindExternalTools(
-              () => host.env.MIND.getByName("main"),
-              async (api, c) => {
-                const i = await curInput(api, c);
-                return i && !i.revoked && i.kind === "message" && (!i.self_id || i.user_id !== i.self_id)
-                  ? {
-                    thread: ns,
-                    channel: isExternalMailThread(ns) ? "email" : "qq",
-                    senderId: i.user_id,
-                    senderLabel: i.nickname || i.user_id,
-                    ...(isExternalMailThread(ns) ? { mailbox: i.self_id, mailId: i.platform_message_id, subject: i.scope_name } : {}),
-                  }
-                  : undefined;
-              },
-              isExternalMailThread(ns) ? draft => host.env.EVENTS.getByName("main").sendMail(draft) : undefined,
-            )),
-          ...(ns === "owner" ? [...(host.env.OUTLOOK_CLIENT_ID && host.env.OUTLOOK_CLIENT_SECRET ? createOutlookTools(ownerMailTurn, () => host.env.EVENTS.getByName("main")) : []), ...createGmailTools(ownerMailTurn, () => host.env.EVENTS.getByName("main")), ...createMailTools(ownerMailTurn, host.env)] : []),
+              if (!i || i.revoked || i.kind !== "message" || p?.domain !== "external_untrusted") return undefined;
+              const mail = parseMailMeta(i);
+              if (mail) return { thread: ns, channel: "email", senderId: mail.sender, senderLabel: mail.senderLabel, mailbox: mail.mailbox, mailId: mail.mailId, subject: mail.subject };
+              if (i.self_id && i.user_id === i.self_id) return undefined;
+              return { thread: ns, channel: "qq", senderId: i.user_id, senderLabel: i.nickname || i.user_id };
+            },
+            draft => host.env.EVENTS.getByName("main").sendMail(draft),
+          ),
+          ...(host.env.OUTLOOK_CLIENT_ID && host.env.OUTLOOK_CLIENT_SECRET ? createOutlookTools(ownerMailTurn, () => host.env.EVENTS.getByName("main")) : []),
+          ...createGmailTools(ownerMailTurn, () => host.env.EVENTS.getByName("main")),
+          ...createMailTools(ownerMailTurn, host.env),
           createWebPageTool(),
           createImageTool({ models: host.models(), fetch: host.modelFetch, repository: new MediaRepository({ bucket: host.env.ASSETS, scope: ns }),
-            allowed: async (api, c) => { const i = await curInput(api, c); return !!i && !i.revoked && !isExternalMailThread(ns) && i.kind === "message" && i.session_generation === await host.sessionGeneration(); }, record: detail => host.audit("generate_image", detail) }),
+            allowed: async (api, c) => {
+              const i = await curInput(api, c), p = i ? await host.policyPrincipal(i) : undefined;
+              return !!i && !i.revoked && !isInboundMail(i) && !!p && p.domain !== "external_untrusted" && i.kind === "message" && i.session_generation === await host.sessionGeneration();
+            }, record: detail => host.audit("generate_image", detail) }),
           host.skills.tool(),
           defineTool({
             name: "send_message", replay: "unsafe", description: "向用户发送消息。用户只能看到 text 中的纯文本与 images 中的图片。",
             parameters: Type.Object({
               text: Type.String({ maxLength: 4000, description: "展示给用户的纯文本正文（配 images 时可留空）。不用 Markdown 链接或内部检索引用标记。" }),
               final: Type.Optional(Type.Boolean({ default: false, description: "仅在本轮工作全部完成、单独发送最终答复时设为 true；进度消息省略。" })),
-              images: Type.Optional(Type.Array(Type.String({ pattern: "^[a-f0-9]{64}$" }), { maxItems: 5, description: "当前会话已有的私有图片资产 ID，最多 5 个；Agent 回合不可用，已接收的附件请用 send_file。" })),
+              images: Type.Optional(Type.Array(Type.String({ pattern: "^[a-f0-9]{64}$" }), { maxItems: 5, description: "当前会话已有的私有图片资产 ID，最多 5 个；外部或 Agent 回合不可用，已接收的附件请用 send_file。" })),
               target: Type.Optional(Type.String({ pattern: "^qq:(group|private):[1-9][0-9]{0,19}$", description: "默认回复当前通道（Web 回合省略时只展示在 Web）。指定 QQ 目标用 qq:group:ID 或 qq:private:ID（仅主人直接消息回合明确要求发往 QQ 时填写）。" })),
             }, { additionalProperties: false }),
             execute: async ({ text, images, target, final }, api, c) => {
               const input = await curInput(api, c); if (!input) throw new Error("current input missing");
-              if ((input.kind === "agent" || input.kind === "event") && images?.length && (await host.policyPrincipal(input))?.domain === "external_untrusted") throw new Error("agent_file_access_denied");
+              const principal = await host.policyPrincipal(input);
+              if (images?.length && (principal?.domain === "external_untrusted" || input.kind === "agent")) throw new Error("external_media_denied");
               const repo = new MediaRepository({ bucket: host.env.ASSETS, scope: ns });
               const attachments = await Promise.all((images ?? []).map(async id => { const { ref } = await repo.get(id); if (ref.kind !== "image") throw new Error("unsupported_image"); return ref; }));
               const to: Target | undefined = target ? (target.startsWith("qq:group:") ? { kind: "group", groupId: target.slice(9) } : { kind: "private", userId: target.slice(11) }) : undefined;
-              const receipt = await host.deliver(input, cleanOutgoing(text), String(api.taskId), { target: to, attachments });
+              const cleaned = cleanOutgoing(text);
+              const outText = principal?.domain === "external_untrusted" ? redactInPlace(cleaned).text : cleaned;
+              const receipt = await host.deliver(input, outText, String(api.taskId), { target: to, attachments });
               const shouldTerminate = Boolean(final && receipt.status === "sent" && (!isWeb(input) || !to));
               if (shouldTerminate) {
-                const [principal, live, pendingSubagent] = await Promise.all([
-                  host.policyPrincipal(input),
+                const [live, pendingSubagent] = await Promise.all([
                   api.snapshot(LiveDoc, api.conversationId, c),
                   host.hasPendingSubagentWork(input),
                 ]);
@@ -263,13 +283,12 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
               const { target, ...query } = options;
               if (target && target !== scopeOf(targetOf(input))) {
                 if (await host.ownerTurnKind(input) !== "message" || input.revoked) throw new Error("context_denied");
-                const targetNs = target.startsWith("private:") && ownerIds(host.env).includes(target.slice(8)) ? "owner" : target;
-                return { output: [{ type: "text", text: await host.env.THREAD.getByName(targetNs).recallForOwner(targetNs, target, query, { inputId: input.message_id, generation: input.session_generation }) }] };
+                return { output: [{ type: "text", text: await recall(host.database, target, query) }] };
               }
               return { output: [{ type: "text", text: await recall(host.database, scopeOf(targetOf(input)), query) }] };
             },
           }),
-          ...(ns === "owner" ? [host.subagents.tool(async (api, c, sel) => host.subagentCaller(await curInput(api, c), sel), async () => { const s = await host.loadSettings(true); return s.subagentModel ?? s.model; })] : []),
+          host.subagents.tool(async (api, c, sel) => host.subagentCaller(await curInput(api, c), sel), async () => { const s = await host.loadSettings(true); return s.subagentModel ?? s.model; }),
         ].map(tool => ({ ...tool, callers: ["model"] as const })),
       }));
       const logSandboxError = async (
@@ -286,8 +305,8 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
       };
       registry.install(createCodingExtension({
         allowed: codingAllowed,
-        sectionAllowed: async () => isPrivilegedThread(ns),
-        resourceInstructions: isPrivilegedThread(ns), sandbox: workspaceFor,
+        sectionAllowed: async () => true,
+        resourceInstructions: true, sandbox: workspaceFor,
         readWorkspace: async ({ workspace, path, ...opts }, api, c) => { if (!await ownerTaskAllowed(api, c)) throw new Error("permission_denied"); return decodeFileRead(await host.env.SANDBOX.getByName(workspace).readObject("r2://" + fileKey(path)), opts); },
         record: (kind, detail) => host.audit(kind, detail),
         onError: (info, api, c) => logSandboxError({ tool: info.kind, code: info.code, error: info.error, ms: info.ms, sandboxId: info.sandboxId }, api, c),
@@ -295,7 +314,7 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
       registry.install(objectFileTools(async (api, c, sandboxId) => { if (!await (sandboxId ? ownerTaskAllowed : codingAllowed)(api, c)) throw new Error("permission_denied"); return workspaceFor(sandboxId); }, logSandboxError));
       registry.install(skillRuntimeExtension({
         namespace: ns, registry: host.env.REGISTRY.getByName("main"),
-        caller: async (api, c) => { const p = await host.policyPrincipal(await curInput(api, c)); return p && canUseSkillRuntime(p) ? { scope: ns, origin: p.replyChannel } : undefined; },
+        caller: async (api, c) => { const p = await host.policyPrincipal(await curInput(api, c)); return p && canUseSkillRuntime(p) ? { scope: ns, origin: p.replyChannel, interactiveOwner: canManageSkillState(p) } : undefined; },
         sandbox: name => host.env.SANDBOX.getByName(name), audit: (op, detail) => host.audit("skill_runtime", { op, ...detail }),
       }));
       if (ns === "owner") {
@@ -334,20 +353,16 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
         sections: [
           section("persona", async (api, c) => (await host.currentInput(getHarness(), api.read, api.conversationId, c))?.persona_text || undefined),
           section("skills", () => host.skills.section(), { tag: false }),
-          section("memory", () => renderMemorySection(memory, { includeCommitments: false, includeDeltas: false }), { tag: false }),
         ],
       }));
-      const schedule = createScheduleExtension(host.env, ns as ScheduleConversation, async (api, c) => host.scheduleAccess(await curInput(api, c)));
-      let scheduleVisible: boolean | undefined;
-      syncSchedule = async (privileged: boolean) => { const visible = (ns === "owner" || ns.startsWith("work:schedule:")) && privileged; if (visible !== scheduleVisible) registry.install(visible ? schedule : defineExtension({ name: schedule.name, tools: [] })); scheduleVisible = visible; };
+      registry.install(createScheduleExtension(host.env, "owner", async (api, c) => host.scheduleAccess(await curInput(api, c))));
     },
     executionEnv: (target, getHarness) => workspaceExecutionEnv({ id: "cloudflare:" + host.env.SANDBOX.idFromName(ns), cwd: target.cwd, files: async c => { if (!await host.codingPrincipal(await host.currentInput(getHarness(), target.read, target.conversationId, c))) throw new Error("permission_denied"); return workspaceFor(); } }),
   });
   await mcp.restore();
   const savedProfile = await host.ctx.storage.get<ToolProfile>("tool_profile") ?? "chat";
-  await syncSchedule(savedProfile !== "event" && savedProfile !== "agent");
   if ((await shared.harness.snapshot(AgentDoc, shared.root.id, context))?.modelTools !== undefined) await shared.root.configure({ modelTools: null }, context);
-  runtimeRef = { ...shared, profile: savedProfile, syncSchedule, mcp, recovered: false };
+  runtimeRef = { ...shared, profile: savedProfile, mcp, recovered: false };
   host.ctx.waitUntil(mcp.refreshAll().then(() => {}));
   void shared.harness.closed.then(async () => { host.closed(); await codemode.close(); await mcp.close(); });
   return runtimeRef;

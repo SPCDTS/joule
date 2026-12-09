@@ -73,9 +73,8 @@ export type ChatTarget = { kind: "thread"; thread: string } | { kind: "subagent"
 export interface SubagentItem { id: string; task: string; summary: string; status: string; createdAt: number; lastActiveAt: number; model?: ModelSelection; deadline?: number | null; endedAt?: number | null; spawner?: string | null }
 export interface SessionHistory { entries: { id: number; kind: string; reset: boolean; archive?: { label: string; at: number }; messages: { role: string; text: string; toolName?: string }[] }[]; next?: string }
 export interface SubagentConversation { entries: { id: number; kind: string; reset: boolean; archive?: { label: string; at: number }; messages: { role: string; text: string; at?: number; toolName?: string; isError?: boolean; toolCalls?: { id: string; name: string; arguments: string }[] }[] }[]; next?: string; status: "running" | "done" | "failed" | "cancelled"; summary: string; syncedAt?: number }
-export interface Profile { text: string; revision: string }
-export interface MemoryRow { id: number; text: string; kind: string; status: string; subject?: string | null; since?: number | null; until?: number | null; due_at?: number | null; done_at?: number | null; author: string; updated_at: number }
-export interface MemoryList { items: MemoryRow[]; total: number; profile: Profile }
+export interface MindMemoryRow { id: string; domain: "self" | "owner" | "person" | "world" | "project" | "commitment"; visibility: "owner_private" | "shared_with_person" | "public_self"; trust: string; kind: string; text: string; subjectPersonId: string | null; sourceThread: string; author: string; dueAt: number | null; doneAt: number | null; status: "active" | "forgotten" | "done"; createdAt: number; updatedAt: number }
+export interface MindMemoryList { items: MindMemoryRow[]; total: number; page: number; limit: number }
 export interface SkillSummary { name: string; description: string; files: unknown[]; enabled: boolean }
 export interface SkillDetail { name: string; body: string; files: Record<string, string> }
 export interface Schedule { id: string; name: string; prompt?: string; conversation: string; status: string; rule: { kind: "rrule"; rrule: string; dtstart?: number | null } | { kind: "at"; at: number }; runs: { status: string; ended_at?: number | null; started_at?: number | null; fire_at: number; reason?: string | null; skipped_count?: number | null; note?: string | null }[]; pause_reason?: string | null; next_fire_at?: number | null; failures: number; created_by?: string | null }
@@ -168,8 +167,7 @@ export const G = {
   subagentConv: asRec<SubagentConversation>(r => isArr(r.entries) && isStr(r.status) && isStr(r.summary)),
   settings: asRec<Settings>(r => isRec(r.value) && isRec(r.defaults) && isStr(r.revision)),
   modelView: asRec<ModelView>(r => isStr(r.revision) && isRec(r.current) && isArr(r.providers) && isRec(r.codex)),
-  memoryList: asRec<MemoryList>(r => isArr(r.items) && isNum(r.total) && isRec(r.profile) && isStr(r.profile.text)),
-  profile: asRec<Profile>(r => isStr(r.text) && isStr(r.revision)),
+  mindMemoryList: asRec<MindMemoryList>(r => isArr(r.items) && isNum(r.total) && isNum(r.page) && isNum(r.limit)),
   skills: asRec<{ skills: SkillSummary[] }>(r => isArr(r.skills)),
   skill: asRec<SkillDetail>(r => isStr(r.name) && isStr(r.body) && isRec(r.files)),
   schedules: (v: unknown): v is Schedule[] => isArr(v) && v.every(x => isRec(x) && isStr(x.id) && isStr(x.name)),

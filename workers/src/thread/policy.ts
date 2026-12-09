@@ -1,12 +1,10 @@
 import type { DurableObjectSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
-import { isExternalMailThread, isWorkThread } from "../agency/policy";
 import { canUseCoding, type PolicyPrincipal } from "../auth/policy";
 import { childAddress } from "../communication/service";
 import type { Env } from "../env";
-import type { McpAuthority, McpCapabilitySnapshot, McpReviewOrigin } from "../mcp/policy";
+import type { McpAuthority, McpCapabilitySnapshot } from "../mcp/policy";
 import { isOwnerActor } from "../identity";
-import { scopeOf } from "../policy";
-import { isWebAdmin, targetOf, type InboundRow } from "./model";
+import { isInboundMail, isWebAdmin, type InboundRow } from "./model";
 
 export interface PolicySubagentAccess {
   sourceInputId: string; origin: { replyChannel?: "qq" | "web"; sourceInputId?: string; generation?: number };
@@ -32,23 +30,26 @@ export class ThreadPolicy {
       if (!sa) return;
       return { domain: "mission_continuation", scope, actor: sa.authority.actor, owner: sa.identity.as?.owner === true, ...(sa.identity.as?.admin ? { admin: true as const } : {}), generation, replyChannel: sa.authority.replyChannel, sourceInputId: sa.sourceInputId, sourceChildId: ownChild.id, turnId: input.turn_id, inputId: input.message_id };
     }
-    if (!input.turn_id || (input.self_id && input.user_id === input.self_id)) return;
-    if (isWorkThread(scope)) {
-      return { domain: input.kind === "schedule" ? "schedule_run" : "mission_continuation", scope, actor: "owner", owner: true, admin: true, generation, replyChannel: input.reply_channel, sourceInputId: input.message_id, turnId: input.turn_id, inputId: input.message_id };
-    }
-    if (isExternalMailThread(scope)) {
+    if (!input.turn_id) return;
+    if (isInboundMail(input)) {
       return { domain: "external_untrusted", scope, actor: input.user_id || "email", owner: false, generation, replyChannel: "web", turnId: input.turn_id, inputId: input.message_id };
     }
+    if (input.self_id && input.user_id === input.self_id) return;
     if (input.kind === "message") {
-      const liveOwner = scope === "owner" && isOwnerActor(this.deps.env, input.user_id, input.reply_channel);
-      if ((scope === "owner" && !liveOwner) || (!isWebAdmin(input) && !scope.startsWith("private:") && scope !== "owner" && scopeOf(targetOf(input)) !== scope) || (scope.startsWith("private:") && !isWebAdmin(input) && scope !== `private:${input.user_id}`)) return;
-      return { domain: "direct_human", scope, actor: input.user_id, owner: liveOwner, ...(isWebAdmin(input) ? { admin: true as const } : {}), generation, replyChannel: input.reply_channel, sourceInputId: input.message_id, turnId: input.turn_id, inputId: input.message_id };
+      const liveOwner = scope === "owner" && (isWebAdmin(input) || (input.reply_channel === "qq" && input.chat_kind === "private" && isOwnerActor(this.deps.env, input.user_id, "qq")));
+      if (liveOwner) {
+        return { domain: "direct_human", scope, actor: input.user_id, owner: true, ...(isWebAdmin(input) ? { admin: true as const } : {}), generation, replyChannel: input.reply_channel, sourceInputId: input.message_id, turnId: input.turn_id, inputId: input.message_id };
+      }
+      return { domain: "external_untrusted", scope, actor: input.user_id, owner: false, generation, replyChannel: input.reply_channel, turnId: input.turn_id, inputId: input.message_id };
     }
     if (input.kind === "subagent") {
       const report = await this.deps.subagentReportSource(input); if (!report) return; const sa = report.sourceAccess;
       return { domain: "mission_continuation", scope, actor: sa.authority.actor, owner: report.owner, ...(isWebAdmin(input) ? { admin: true as const } : {}), generation, replyChannel: sa.authority.replyChannel, sourceInputId: sa.sourceInputId, sourceChildId: report.sourceId, turnId: input.turn_id, inputId: input.message_id };
     }
-    if (input.kind === "schedule") return { domain: "schedule_run", scope, actor: input.user_id, owner: scope === "owner" && isOwnerActor(this.deps.env, input.user_id, input.reply_channel), generation, replyChannel: input.reply_channel, turnId: input.turn_id, inputId: input.message_id };
+    if (input.kind === "schedule") {
+      const owner = scope === "owner" && (input.user_id === "owner" || isOwnerActor(this.deps.env, input.user_id, input.reply_channel));
+      return { domain: "schedule_run", scope, actor: input.user_id || "owner", owner, generation, replyChannel: input.reply_channel, sourceInputId: input.message_id, turnId: input.turn_id, inputId: input.message_id };
+    }
     if (input.kind === "event") return { domain: "external_untrusted", scope, actor: input.user_id || "event", owner: false, generation, replyChannel: input.reply_channel, turnId: input.turn_id, inputId: input.message_id };
     void readOnly;
   }
@@ -63,15 +64,7 @@ export class ThreadPolicy {
       return { kind: "event", scope: await this.deps.namespace(), actor: input.user_id, owner: false, generation: input.session_generation, replyChannel: input.reply_channel };
     }
     const p = await this.resolvePolicyPrincipal(input); if (!p) return;
-    if (p.domain === "external_untrusted") return { kind: "event", scope: p.scope, actor: p.actor, owner: false, generation: p.generation, replyChannel: p.replyChannel };
+    if (p.domain === "external_untrusted") return;
     return { kind: p.domain === "mission_continuation" ? "subagent" : p.domain === "schedule_run" ? "schedule" : "message", scope: p.scope, actor: p.actor, owner: p.owner, generation: p.generation, replyChannel: p.replyChannel, ...(p.sourceChildId ? { subagentId: p.sourceChildId, continuationInputId: p.inputId } : {}) };
-  }
-  async currentMcpAuthority(original: McpAuthority): Promise<McpReviewOrigin | undefined> {
-    if (original.continuationInputId) return this.mcpAuthority(await this.deps.database.get<InboundRow>("SELECT * FROM inbound WHERE message_id=?", original.continuationInputId));
-    if (original.subagentId) {
-      const access = await this.deps.subagentAccess(original.subagentId, true), snapshot = access?.capabilities.mcp;
-      return access && snapshot && snapshot.scope === original.scope && snapshot.actor === original.actor && snapshot.generation === original.generation && snapshot.replyChannel === original.replyChannel ? { authority: access.authority, snapshot } : undefined;
-    }
-    return this.mcpAuthority(await this.deps.database.get<InboundRow>("SELECT * FROM inbound WHERE user_id=? AND reply_channel=? AND session_generation=? AND kind=? ORDER BY rowid DESC LIMIT 1", original.actor, original.replyChannel, original.generation, original.kind));
   }
 }

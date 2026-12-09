@@ -62,7 +62,6 @@ describe("communication service boundaries & credential redaction", () => {
 describe("owner-subagent authority & child identity protection", () => {
   it("denies cross-thread peer agentReceive and event/schedule sendAgentMessage", async () => {
     await seedThreadInput("owner", 10000001, 1, "turn-owner");
-    await seedThreadInput(group, 10000003, 1, "turn-group");
     const { address } = await createSubagentFixture("owner");
 
     try {

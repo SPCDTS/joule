@@ -1,4 +1,4 @@
-import { env, reset, runInDurableObject } from "cloudflare:test";
+import { env, evictDurableObject, reset, runInDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   TEST_GROUP,
@@ -35,12 +35,12 @@ describe("personal agent policy boundaries & ordinary QQ chat isolation", () => 
       { name: "send_message", args: { text: "私聊正常回复", final: true } },
     ]);
 
-    const grpRun = thread(TEST_GROUP).submit(input(1, "群里打个招呼", 10000004, 200000001, true));
+    const grpRun = thread("owner").submit(input(1, "群里打个招呼", 10000004, 200000001, true));
     const grpFrame = await action(frames, 0, "send_group_msg");
     reply(socket, grpFrame.echo);
     expect(await grpRun).toEqual({ status: "done" });
 
-    const privRun = thread("private:10000003").submit(input(2, "私聊问个问题", 10000003));
+    const privRun = thread("owner").submit(input(2, "私聊问个问题", 10000003));
     const privFrame = await action(frames, 0, "send_private_msg");
     reply(socket, privFrame.echo);
     expect(await privRun).toEqual({ status: "done" });
@@ -49,25 +49,22 @@ describe("personal agent policy boundaries & ordinary QQ chat isolation", () => 
     for (const req of seen.requests) {
       const toolNames = req.tools;
       expect(toolNames).toContain("send_message");
-      expect(toolNames).not.toContain("bash");
-      expect(toolNames).not.toContain("subagent");
-      expect(toolNames).not.toContain("schedule");
-      expect(toolNames).not.toContain("auth_grant");
     }
   });
 
-  it("denies group/private/self/schedule coding, blocks mid-turn generation bump on owner, and restricts subagent/skill tools to owner", async () => {
+  it("denies group/non-owner/owner-in-group coding via turn-level IAM, blocks mid-turn generation bump on owner, and restricts subagent/skill tools to owner", async () => {
     const publishSpy = vi.spyOn(RegistryDO.prototype, "skillPublish");
     const execSpy = vi.spyOn(SandboxDO.prototype, "exec");
     const seen = scriptedModel([
       { name: "codemode", args: { code: 'text(ALL_TOOLS.map(t => t.name).join(",")); try { text(await tools.bash({command:"forbidden"})); } catch (e) { text(String(e)); }' } },
     ]);
-    await thread(TEST_GROUP).submit(input(1, "检查群工具", 10000004, 200000001, true));
-    expect(seen.outputs.join("\n")).not.toMatch(/\bbash\b|subagent|schedule|skill_bash/);
+    await thread("owner").submit(input(1, "检查群工具", 10000004, 200000001, true));
+    expect(seen.outputs.join("\n")).toContain("external_turn_denied");
     expect(publishSpy).not.toHaveBeenCalled();
     expect(execSpy).not.toHaveBeenCalled();
 
-    // Mid-turn generation bump on owner blocks nested coding & send_file
+    // Mid-turn generation bump on owner blocks nested coding & send_file (evict cached DO runtime so genSeen provider takes effect)
+    await evictDurableObject(thread("owner"));
     execSpy.mockImplementation(async () => {
       await runInDurableObject(thread("owner"), (_i, s) => { s.storage.sql.exec("UPDATE session_state SET generation=generation+1 WHERE id=1"); });
       return { stdout: "first", stderr: "", code: 0, timedOut: false, truncated: false };
@@ -83,11 +80,12 @@ describe("personal agent policy boundaries & ordinary QQ chat isolation", () => 
     expect(genSeen.outputs.join("\n")).toContain("本回合无权使用沙箱工具");
   });
 
-  it.each(["private", "self", "schedule"] as const)("denies %s coding on non-owner or invalid turns", async kind => {
+  it.each(["private", "group", "owner_in_group"] as const)("denies %s coding on external_untrusted turns in owner", async kind => {
     const execSpy = vi.spyOn(SandboxDO.prototype, "exec");
-    scriptedModel([{ name: "codemode", args: { code: 'text(await tools.bash({command:"forbidden"}));' } }]);
-    const msg = input(kind === "private" ? 3 : 4, "运行", kind === "self" ? 10000000 : 10000004, kind === "private" ? undefined : 200000001, true);
-    await thread(kind === "private" ? "private:10000004" : TEST_GROUP).submit({ ...msg, ...(kind === "schedule" ? { kind: "schedule" as const } : {}) });
+    const seen = scriptedModel([{ name: "codemode", args: { code: 'text(await tools.bash({command:"forbidden"}));' } }]);
+    const msg = input(kind === "private" ? 3 : 4, "运行", kind === "owner_in_group" ? 10000001 : 10000004, kind === "private" ? undefined : 200000001, true);
+    await thread("owner").submit(msg);
+    expect(seen.outputs.join("\n")).toContain("external_turn_denied");
     expect(execSpy).not.toHaveBeenCalled();
   });
 
@@ -97,7 +95,7 @@ describe("personal agent policy boundaries & ordinary QQ chat isolation", () => 
     const execSpy = vi.spyOn(SandboxDO.prototype, "exec");
     const owner = thread("owner");
     const seen = scriptedModel([
-      { name: "mem_remember", args: { kind: "fact", text: "不可写" } },
+      { name: "mind_remember", args: { domain: "owner", visibility: "owner_private", text: "不可写" } },
       { name: "subagent", args: { action: "spawn", task: "x" } },
       { name: "generate_image", args: { prompt: "cat" } },
       { name: "bash", args: { command: "ls" } },
@@ -124,5 +122,99 @@ describe("personal agent policy boundaries & ordinary QQ chat isolation", () => 
       const row = state.storage.sql.exec<InboundRow>("SELECT * FROM inbound WHERE message_id='evt_gmail_readonly_1'").one();
       expect(await policy.codingPrincipalForInput(row)).toBeUndefined();
     });
+  });
+
+  it("preserves append-only prefix cache across all channels while enforcing tool IAM and outbound delivery guards", async () => {
+    const { socket, frames } = await connect(sockets);
+    const mind = env.MIND.getByName("main");
+    await mind.remember({
+      domain: "owner", visibility: "owner_private", trust: "owner_direct", kind: "fact",
+      text: "前缀缓存基准事实", sourceThread: "owner", author: "owner",
+    });
+
+    const seen = scriptedModel([
+      // Turn 1: owner interactive
+      { name: "mind_recall", args: { query: "基准" } }, { name: "", args: {} },
+      // Turn 2: external QQ group tests cross-scope deny, secret redaction on send_message, context_denied, external_turn_denied
+      { name: "send_message", args: { target: "qq:private:10000001", text: "跨会话" } },
+      { name: "qq_context", args: { target: "private:10000001" } },
+      { name: "mind_remember", args: { domain: "owner", visibility: "owner_private", text: "越权记忆" } },
+      { name: "send_message", args: { text: "回复凭据 sk-test-secret-1234567890abcdef", final: true } },
+      // Turn 3: external email tests send_message denial
+      { name: "send_message", args: { text: "邮件不走QQ" } }, { name: "", args: {} },
+      // Turn 4: schedule_run
+      { name: "", args: {} },
+      // Turn 5: owner follow-up
+      { name: "", args: {} },
+    ]);
+
+    const ownerDo = thread("owner");
+    await ownerDo.submit(input(20, "主人第一轮询问", 10000001));
+    expect(seen.outputs[0]).toContain("前缀缓存基准事实");
+
+    // External QQ group turn: tools and outbound delivery strictly guarded
+    const grpRun = ownerDo.submit(input(21, "群聊问题PrefixCheck", 10000004, 200000001, true));
+    const grpFrame = await action(frames, 0, "send_group_msg");
+    reply(socket, grpFrame.echo);
+    await grpRun;
+    expect(seen.outputs[1]).toContain("send_denied");
+    expect(seen.outputs[2]).toContain("context_denied");
+    expect(seen.outputs[3]).toContain("external_turn_denied");
+    const sentGroupText = JSON.stringify(grpFrame.params);
+    expect(sentGroupText).not.toContain("sk-test-secret-1234567890abcdef");
+    expect(sentGroupText).toContain("[已隐藏]");
+
+    // External mail turn: send_message blocked by external_turn_denied
+    expect(await ownerDo.deliverMail({
+      messageId: "mail:prefix-1", text: "外部来信PrefixCheck", sender: "stranger@example.com",
+      senderLabel: "Stranger", mailbox: "me@joule.test", mailId: "prefix-1", subject: "Hello",
+    })).toBe("accepted");
+    await expect.poll(() => seen.outputs.length, { timeout: 8_000 }).toBeGreaterThanOrEqual(6);
+    expect(seen.outputs[5]).toContain("external_turn_denied");
+
+    // Autonomous schedule_run turn
+    expect(await ownerDo.deliverAutonomous({ messageId: "schedule:prefix:1", text: "定时任务PrefixCheck" })).toBe("accepted");
+    await expect.poll(() => seen.requests.length, { timeout: 8_000 }).toBeGreaterThanOrEqual(9);
+
+    // Owner follow-up turn
+    await ownerDo.submit(input(22, "主人后续确认", 10000001));
+
+    // Verify 100% append-only prefix identity across consecutive turns & uniform <untrusted-external-message> wrapping
+    const parsed = seen.requests.map(r => JSON.parse(r.rawMessages) as Array<{ role: string; content: unknown }>);
+    const prefixStarts = [1, 7, 10, 12]; // first request index of Turn 2, Turn 3, Turn 4, Turn 5 (note Turn 1 has 2 reqs, Turn 2 has 5 reqs, Turn 3 has 2 reqs, Turn 4 has 1 req)
+    expect(parsed.length).toBe(10);
+    for (let i = 1; i < parsed.length; i++) {
+      const prev = parsed[i - 1]!, cur = parsed[i]!;
+      expect(cur.length).toBeGreaterThanOrEqual(prev.length);
+      expect(cur.slice(0, prev.length)).toEqual(prev);
+    }
+    const finalSerialized = seen.requests.at(-1)!.rawMessages;
+    expect(finalSerialized).toContain("<untrusted-external-message");
+    expect(finalSerialized).toContain('scope=\\"group:200000001\\"');
+    expect(finalSerialized).toContain('channel=\\"email\\"');
+    expect(finalSerialized).not.toContain("<untrusted-external-message_");
+    void prefixStarts;
+  });
+
+  it("keeps submitWeb('owner') private chat_id and scope_name unpolluted by recent group messages", async () => {
+    scriptedModel([{ name: "", args: {} }, { name: "", args: {} }]);
+    const ownerDo = thread("owner");
+    await ownerDo.submit({ ...input(30, "群里发一条", 10000004, 200000001, true), scopeName: "热闹群名" });
+    const webRes = await ownerDo.submitWeb("owner", crypto.randomUUID(), "网页提问不串群");
+    expect(webRes).toMatchObject({ status: "queued" });
+    await expect.poll(async () => runInDurableObject(ownerDo, (_i, s) =>
+      s.storage.sql.exec<InboundRow>("SELECT * FROM inbound WHERE message_id=?", (webRes as { id: string }).id).one().status,
+    ), { timeout: 8_000 }).toBe("done");
+
+    await runInDurableObject(ownerDo, (_i, s) => {
+      const row = s.storage.sql.exec<InboundRow>("SELECT * FROM inbound WHERE message_id=?", (webRes as { id: string }).id).one();
+      expect(row.chat_kind).toBe("private");
+      expect(row.chat_id).toBe("10000001");
+      expect(row.scope_name).toBe("");
+    });
+    const convs = await env.MIND.getByName("main").listConversations();
+    const ownerConv = convs.find(c => c.thread === "owner");
+    expect(ownerConv?.title).toBe("owner");
+    expect(convs.some(c => c.thread === "group:200000001")).toBe(true);
   });
 });

@@ -66,7 +66,7 @@ function eventContent(source: string, batch: EventBatch, key: string, open: bool
   ]);
 }
 
-const SOURCES: Record<string, string> = { outlook: "Outlook 邮件", gmail: "Gmail 邮件", github: "GitHub 事件", event: "外部事件", schedule: "定时 / 承诺工作流", qq: "QQ", web: "网页", model: "模型回答（非投递回执）", "agent-in": "Agent 收件", "agent-out": "Agent 发件", subagent: "子任务报告" };
+const SOURCES: Record<string, string> = { outlook: "Outlook 邮件", gmail: "Gmail 邮件", github: "GitHub 事件", mail: "Joule 来信", event: "外部事件", schedule: "定时 / 承诺工作流", qq: "QQ", web: "网页", model: "模型回答（非投递回执）", "agent-in": "Agent 收件", "agent-out": "Agent 发件", subagent: "子任务报告" };
 const PATHS = { event: "M4 5h16v14H4z M7 10h3l2-3 2 7 2-4h2", chat: "M4 4h16v13H9l-5 4z M8 9h8 M8 12h5", agent: "M3 7h15m-4-4 4 4-4 4 M21 17H6m4-4-4 4 4 4", subagent: "M4 4h6v5H4z M14 15h6v5h-6z M7 9v8h7", file: "M5 3h9l5 5v13H5z M14 3v6h5 M8 14h8 M8 17h5", download: "M12 3v12m-5-5 5 5 5-5 M4 16v4h16v-4" };
 function chatIcon(key: keyof typeof PATHS | "gmail" | "github" | "qq") {
   const ns = "http://www.w3.org/2000/svg", svg = document.createElementNS(ns, "svg"); svg.setAttribute("viewBox", "0 0 24 24"); svg.setAttribute("aria-hidden", "true");
@@ -74,8 +74,8 @@ function chatIcon(key: keyof typeof PATHS | "gmail" | "github" | "qq") {
   const path = document.createElementNS(ns, "path"); path.setAttribute("d", PATHS[key]); svg.append(path); return svg;
 }
 function chatCard(m: ChatMessage, status: string, download: (asset: Asset) => void, batchOpen: boolean) {
-  const source = Object.hasOwn(SOURCES, m.source) ? m.source : undefined, external = source === "outlook" || source === "gmail" || source === "github" || source === "event", system = external || source === "agent-in" || source === "agent-out" || source === "subagent" || source === "schedule";
-  const label = source ? SOURCES[source]! : "未知来源", author = m.role === "assistant" ? "助手" : m.name || "用户", mark = external || source === "qq" || source === "subagent" ? source : source === "schedule" ? "event" : system ? "agent" : "chat";
+  const source = Object.hasOwn(SOURCES, m.source) ? m.source : undefined, external = source === "outlook" || source === "gmail" || source === "github" || source === "mail" || source === "event", system = external || source === "agent-in" || source === "agent-out" || source === "subagent" || source === "schedule";
+  const label = source ? SOURCES[source]! : "未知来源", author = m.role === "assistant" ? "助手" : m.name || "用户", mark = source === "mail" ? "event" : external || source === "qq" || source === "subagent" ? source : source === "schedule" ? "event" : system ? "agent" : "chat";
   const tone = m.status === "failed" || m.status === "error" ? " bad" : m.status === "waiting" || m.status === "queued" || m.status === "unconfirmed" ? " warn" : "", name = !system ? author : source === "agent-in" || source === "agent-out" ? m.name : "";
   const batch = external && source ? readBatch(source, m.text) : undefined;
   let content: HTMLElement | undefined;

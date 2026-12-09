@@ -51,7 +51,6 @@ test("models 视图支持主/子/后台模型保存与清空、Codex 状态、�
     if (url === "/admin/mcp/servers") {
       return Response.json({ servers: [{ server: { id: "notion", enabled: true, transport: { kind: "streamable-http", url: "https://mcp.notion.com/mcp", headers: {} }, credential: { kind: "oauth", accountId: "a", revision: "1", clientMetadataUrl: "https://a.test/c" }, access: { kind: "owner-private", revision: "r1" }, tools: { allow: ["notion-search"], readOnly: ["notion-search"] }, replay: "unsafe", resourceAllow: ["notion://docs/"] }, revision: "r1", credentialSet: true }] });
     }
-    if (url.startsWith("/admin/mcp/approvals")) return Response.json({ approvals: [] });
     throw new Error("unexpected " + method + " " + url);
   };
 

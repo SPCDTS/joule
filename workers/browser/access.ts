@@ -60,7 +60,7 @@ export function loadAccessAlerts(reset = false) {
         row.append(el("button", { type: "button", className: "btn compact", text: "关闭", onclick: e => void accessRun(e.currentTarget as HTMLButtonElement, async () => { await api("POST", `/admin/alerts/${encodeURIComponent(id)}/resolve`); await loadAccessAlerts(); void runtimeHooks.loadHealth?.(); show("告警已关闭", "info"); }) }));
         act.append(row);
       } else act.textContent = "-";
-      body.append(el("tr", {}, [el("td", { className: "mono", text: bjTime(at) + " / " + a.scope }), accessCell(a.origin === "web" ? "网页" : "QQ"), accessCell(a.message), el("td", {}, [pill(label, tone)]), act]));
+      body.append(el("tr", {}, [el("td", { className: "mono", text: bjTime(at) + " / " + a.scope }), accessCell(a.origin === "web" ? "网页" : a.origin === "mail" ? "邮件" : "QQ"), accessCell(a.message), el("td", {}, [pill(label, tone)]), act]));
     }
     if (!data.alerts.length) accessEmpty("access-alerts", 5);
   }, reset);

@@ -142,10 +142,10 @@ describe("skill state runtime, publishing and scoped grants", () => {
     await env.THREAD.getByName("owner").submit(input(2, "主人运行技能", 10000001));
     expect(runSeen.outputs[0]).toContain("result");
 
-    await env.THREAD.getByName(scope).submit(input(3, "私聊无技能工具", 10000003));
+    await env.THREAD.getByName("owner").submit(input(3, "私聊无技能工具", 10000003));
     expect(runSeen.outputs[1]).not.toContain("result");
 
-    await env.THREAD.getByName(group).submit(input(4, "群禁止读状态", 10000004, 200000001, true));
+    await env.THREAD.getByName("owner").submit(input(4, "群禁止读状态", 10000004, 200000001, true));
     expect(runSeen.outputs[2]).not.toContain("result");
 
     const cleared = await worker.fetch(new Request("https://test/admin/skill-runtime/shop/state/clear", {
@@ -153,5 +153,43 @@ describe("skill state runtime, publishing and scoped grants", () => {
     }), { ...env, ADMIN_TOKEN: TOKEN });
     expect(cleared.status).toBe(200);
     expect(bash).toHaveBeenCalledTimes(1);
+  });
+
+  it("denies skill_state_* on schedule_run turns while allowing skill_list/skill_bash and interactive owner skill_state_list", async () => {
+    await seedShopSkill();
+    const seen = scriptedModel([
+      {
+        name: "codemode",
+        args: {
+          code: [
+            'const out = [];',
+            'for (const fn of [',
+            '  () => tools.skill_state_list({skill:"shop"}),',
+            '  () => tools.skill_state_import({skill:"shop",fromPath:"/scratch/a.txt",toPath:"a.txt"}),',
+            '  () => tools.skill_state_clear({skill:"shop"}),',
+            ']) {',
+            '  try { out.push("OK:" + JSON.stringify(await fn())); } catch (e) { out.push("ERR:" + String(e)); }',
+            '}',
+            'out.push("LIST:" + JSON.stringify(await tools.skill_list({})));',
+            'text(out.join("\\n"));',
+          ].join("\n"),
+        },
+      },
+      { name: "", args: {} },
+      { name: "codemode", args: { code: 'text(JSON.stringify(await tools.skill_state_list({skill:"shop"})));' } },
+      { name: "", args: {} },
+    ]);
+    const ownerDo = env.THREAD.getByName("owner");
+    expect(await ownerDo.deliverAutonomous({ messageId: "schedule:skill-guard:1", text: "巡检技能状态" })).toBe("accepted");
+    await expect.poll(async () => runInDurableObject(ownerDo, (_i, s) =>
+      s.storage.sql.exec<{ status: string }>("SELECT status FROM inbound WHERE message_id='schedule:skill-guard:1'").one().status,
+    ), { timeout: 8_000 }).toBe("done");
+    expect(seen.outputs[0]?.split("ERR:").length).toBe(4);
+    expect(seen.outputs[0]).toContain("skill_denied");
+    expect(seen.outputs[0]).toContain('LIST:{"skills":[{"skill":"shop"');
+
+    await ownerDo.submit(input(10, "交互查看技能状态", 10000001));
+    expect(seen.outputs[1]).toContain('"skill":"shop"');
+    expect(seen.outputs[1]).toContain('"fileCount":0');
   });
 });

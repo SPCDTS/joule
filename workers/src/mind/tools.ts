@@ -191,7 +191,7 @@ export function createMindOwnerTools(
         try {
           const caller = await guard(api, ctx);
           if (!caller.interactive) throw new Error("proposal_requires_owner_interactive");
-          const row = await mind().decideProposal(args.id, args.decision, args.note ? { note: args.note } : undefined);
+          const row = await mind().decideProposal(args.id, args.decision, args.note ? { note: args.note } : undefined, { notifyThread: false });
           if (!row) throw new Error("proposal_not_found_or_settled");
           return json(row);
         } catch (e) { return err(e instanceof Error ? e.message : "mind_failed"); }
@@ -272,7 +272,7 @@ export function createMindExternalTools(
             subject: subj,
             text: clean,
             ...(caller.mailId ? { replyToId: caller.mailId } : {}),
-            idempotencyKey: `ext-mail:${caller.thread}:${api.taskId}`,
+            idempotencyKey: `ext-mail:${caller.mailId ?? caller.thread}:${api.taskId}`,
           });
           try {
             await mind().enqueueInbox({

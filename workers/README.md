@@ -12,7 +12,7 @@
 
 管理台与 `QQ_OWNER` 私聊共用统一的主人身份（见 `src/identity.ts`）；网页续聊共享所选会话上下文，网页回复默认留在网页（主人显式指定 `target` 时可发往 QQ）。`QQ_OWNER` 改为可选配置，未接入 QQ 时仅使用管理台与外部邮箱、事件来源即可运行。
 
-设置使用 revision CAS；保存时发生冲突会返回 409，不能覆盖别人刚写入的版本。普通 QQ 群聊与外部私聊按零信任会话隔离执行，管理台与会话工具均不开放向外部会话授予高危工具能力。
+设置使用 revision CAS；保存时发生冲突会返回 409，不能覆盖别人刚写入的版本。普通 QQ 群聊、非主人私聊与 Joule 来信统一进入 `owner` 会话共享只增不减的前缀以最大化提示词缓存复用，外部消息统一包裹在 `<untrusted-external-message>` 中，并在工具调用层（`external_untrusted` 权限域）与消息出口（作用域锁定与凭据脱敏）严格执行安全拦截。
 
 ## 最终答复与进度消息
 
@@ -46,13 +46,13 @@ DeepSeek、Gemini 和 GPT 的普通聊天、网页聊天都能调用同一个 `g
 ## 联网与外部工具
 
 - **服务端联网搜索**：主 agent 和子 agent 使用当前模型的服务端搜索，GPT 走 ChatGPT 账号的 `web_search`，Gemini 走原生 `googleSearch`，DeepSeek Pro 走 Responses API 的 `web_search`，Flash 走 `deepseek_web_search`（未指定推理强度或设为 `none` 时自动开启 `low` 思考）。是否搜索由模型判断，管理台请求详情记录实际调用；后台提取与上下文压缩不启用搜索，`web_page` 仍可读取指定 URL。
-- **MCP 与远程设备接入**：管理员在管理台「模型与接入」配置 MCP 服务、凭据与工具白名单（仅主人工作线程可用，不向外部 QQ 会话开放授权）。全局默认 MCP 限额位于 `src/mcp/config.ts`（`DEFAULT_MCP_LIMITS`），默认服务目录为空；升级不会覆盖已保存的服务。远程执行环境由各自服务提供，个人电脑与持久 VM 见 [Cua 设备接入](../docs/DEVICE-MCP.md)，Android 手机见 [Android ARC 配置](../docs/android-arc-setup.md)，临时 WSB 宿主机见 [Windows Sandbox](../docs/WINDOWS-MCP.md)；OAuth 登录、目录刷新、资源读取与子任务委派见 [云端功能与契约](../docs/CLOUD-PARITY.md#4-mcp-与子-agent-能力委派)。
+- **MCP 与远程设备接入**：管理员在管理台「模型与接入」配置 MCP 服务、凭据与工具白名单（仅在 `owner` 交互或受控后台回合可用，`external_untrusted` 外部回合完全拦截）。全局默认 MCP 限额位于 `src/mcp/config.ts`（`DEFAULT_MCP_LIMITS`），默认服务目录为空；升级不会覆盖已保存的服务。远程执行环境由各自服务提供，个人电脑与持久 VM 见 [Cua 设备接入](../docs/DEVICE-MCP.md)，Android 手机见 [Android ARC 配置](../docs/android-arc-setup.md)，临时 WSB 宿主机见 [Windows Sandbox](../docs/WINDOWS-MCP.md)；OAuth 登录、目录刷新、资源读取与子任务委派见 [云端功能与契约](../docs/CLOUD-PARITY.md#4-mcp-与子-agent-能力委派)。
 
 CS2 Workshop 是外部项目。此仓库的 `scripts/workshop-local.*` 只维护连接它的本机 MCP 与 Cloudflare Tunnel；录制、合成、投稿和资源状态由 Workshop 自己管理，见 [本机接入](../docs/WORKSHOP-LOCAL.md)。
 
 ## 聊天、记忆与技能
 
-每个 `ThreadDO` 保存自己的聊天记录与线程摘要，同时全局 `MindDO`（`MIND` DO 绑定）统一保存 Joule 自我认知、主人画像、联系人图谱、分级记忆、承诺与外部收件箱；管理台列表可按会话查看，也能在「大脑与记忆 → 大脑总览」管理跨通道记忆。后台维护负责摘要、保留期、承诺到期唤醒（`MindDO.alarm()`）与记忆整理。
+单主会话 `ThreadDO("owner")` 保存聊天记录与线程摘要，全局 `MindDO`（`MIND` DO 绑定）统一保存 Joule 自我认知、主人画像、联系人图谱、分级记忆、承诺与外部收件箱；管理台列表展示 `owner` 主会话及其子任务，并在「大脑与记忆 → 长期记忆 / 大脑总览」管理统一记忆与跨通道条目。后台维护负责摘要、保留期、承诺到期唤醒（`MindDO.alarm()`）与记忆整理。
 
 技能在 Registry 存储，目录只向模型提供名称与描述，正文通过 `read_skill` 按需读取，并在主人工作区中经 `skill_inspect` 与 `skill_publish` 检查和双版本 CAS 发布，见 [云端功能与契约](../docs/CLOUD-PARITY.md#3-私有媒体持久工作区与-code-mode-文件环境)。
 

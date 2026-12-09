@@ -7,7 +7,8 @@ import { agentSendTool, fingerprint, importFiles, redactReport, sendAgent, verif
 import { QQ_CONTEXT_DESCRIPTION, QQ_CONTEXT_PARAMETERS } from "../context";
 import type { Env } from "../env";
 import { createSubagentCapabilityHost, installDelegatedCapabilities } from "../mcp/delegated";
-import { formatBeijingTime, memoryDescriptions, memoryParameters } from "../memory/types";
+import { Type } from "typebox";
+import { formatBeijingTime } from "../memory/types";
 import { ModelAlarm, compactAndSwitchModel, loadProviderCatalogs, modelChange, openModels, planSwitchCompaction, remoteCredentials, sameSelection, usesDynamicCatalog, type ProviderCatalogs } from "../models";
 import { appendTurnContext, PI_SAFETY_RULE, WEB_RULE } from "../prompt";
 import { withTraceInput } from "../requests/capture";
@@ -29,7 +30,7 @@ const SUBAGENT_RULE = "你是主 agent 派出的子 agent，负责独立把任�
   "- 阶段同步：长耗时多阶段任务完成用户关心的关键阶段产出、或遇到明显卡点/切换方案时，可用 agent_send 给父会话发一句简短阶段进展（勿每小步刷屏，也不替代最终回答）。\n" +
   "- 沙箱约束：云端沙箱中不要下载大型工具链（如 typescript/@types）或克隆完整仓库；仅在缺少用户操作/外部授权或触及安全边界时中止并写明原因与已验证事实。\n" +
   "- 结果交付：将最终结果完整写在最终回答里（宿主会自动交回父会话）；结束前整理需保留的产物路径与引用。\n" +
-  "- 权限边界：不能联系用户、写记忆或安排定时；qq_context 与 mem_search 只读派出你的会话；获授权时可通过 Code Mode 使用分配的沙箱工作区与 MCP 工具。";
+  "- 权限边界：不能联系用户、写记忆或安排定时；qq_context 与 mind_recall 只读派出你的会话；获授权时可通过 Code Mode 使用分配的沙箱工作区与 MCP 工具。";
 type InboxStatus = "queued" | "running" | "answered" | "reported" | "cancelled";
 type InboxRow = { request_id: string; text: string; received_at: number; status: InboxStatus; answer: string | null; outcome: "done" | "failed" | null; answered_at?: number; when_busy?: "followUp" | "steer" | null };
 const state = (meta: SubagentMeta): SubagentState => ({ status: meta.status, version: meta.version });
@@ -322,7 +323,7 @@ export class SubagentDO extends DurableObject<Env> {
           tools: [
             agentSendTool(async (args, seed) => this.sendAgentMessage(args, seed)), createWebPageTool(),
             defineTool({ name: "qq_context", description: QQ_CONTEXT_DESCRIPTION, parameters: QQ_CONTEXT_PARAMETERS, replay: "safe", execute: async opts => ({ output: [{ type: "text", text: await parent().subagentContext(meta.id, opts) }] }) }),
-            defineTool({ name: "mem_search", description: memoryDescriptions.mem_search, parameters: memoryParameters.mem_search, replay: "safe", execute: async args => { const r = await parent().subagentMemory(meta.id, args); return { ...(r.error ? { isError: true } : {}), output: [{ type: "text", text: r.text }] }; } }),
+            defineTool({ name: "mind_recall", description: "在 MindDO 统一大脑中只读检索记忆（仅限主人任务）。", parameters: Type.Object({ query: Type.Optional(Type.String({ maxLength: 500 })), domain: Type.Optional(Type.Union([Type.Literal("self"), Type.Literal("owner"), Type.Literal("person"), Type.Literal("world"), Type.Literal("project"), Type.Literal("commitment")])), limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 50 })) }, { additionalProperties: false }), replay: "safe", execute: async args => { const r = await parent().subagentMemory(meta.id, args); return { ...(r.error ? { isError: true } : {}), output: [{ type: "text", text: r.text }] }; } }),
           ].map(tool => ({ ...tool, callers: ["model"] as const })),
         }));
         if (meta.capabilities?.coding) registry.install(objectFileTools(async (_api, _c, sandboxId) => { if (sandboxId !== undefined) throw new Error("permission_denied"); if (!(await parent().validateSubagentAccess(meta.id))?.capabilities.coding) throw new Error("permission_denied"); return files(); }));

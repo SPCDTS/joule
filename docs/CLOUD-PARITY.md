@@ -39,7 +39,7 @@ BridgeDO 是 QQ 唯一发送事实源，RegistryDO 保存授权、人设、技�
 ### 2.2 统一主人权限、人设、技能与运维配置
 
 - **单主人与隔离通道**：管理台 `admin:web` 与可选的 `QQ_OWNER` 统一识别为主人（`workers/src/identity.ts`）。已移除外部多租户能力授权、`ScheduleDO` 非主人调度及跨主线程 `agent_send`；普通 QQ `group:<id>` 与 `private:<id>` 保留纯对话并严格零高危工具。
-- **分级自治与提案（`ActionProposal`）**：主人的后台工作流（`work:*`）支持 Tier 0/1 工具自动执行，Tier 2 高风险外发动作自动挂起并写入 `MindDO` 的 `action_proposals` 队列，待主人确认后放行。
+- **分级自治与提案（`ActionProposal`）**：`owner` 内的自主定时与到期承诺回合（`schedule_run`）支持 Tier 0/1 工具自动执行，Tier 2 高风险外发、控制面操作与 MCP 写工具调用由 `beforeTool` 自动拦截并写入 `MindDO` 的 `action_proposals` 队列，待主人确认后放行。
 - **人设与技能 CAS**：`persona` / `setPersona` 与 memory profile 独立；`skillRevision` / `skillPublish(input, expected | "absent")` 原子 CAS，所有变更递增独立修订防 ABA。
 - **运维配置与告警**：`opsSettings` / `putOpsSettings` 独立 CAS，管理发送限速（默认每会话 6/分、60/时、全局 30/分、熔断 60/10 分）、告警节流（同类 10 分钟、owner 私聊 30 分钟）及各线程保留期/整理开关。`Thread` 回合结算调用 `recordTurn`；网页来源告警仅在管理台展示。5 分钟 Cron 驱动 `Bridge.tick()` 与 `Registry.opsTick()`。
 
@@ -62,7 +62,7 @@ BridgeDO 是 QQ 唯一发送事实源，RegistryDO 保存授权、人设、技�
 - `.git`、`node_modules`、`.wrangler`、`__pycache__`、`.pytest_cache`、`.cache`、`.venv` 等缓存目录及裸 git 目录留在容器内，不计入 `/scratch` 备份配额。
 - `run({ operationId, operation })` 串行执行 `exec / read / write / writeBytes / edit`，返回 `committed | failed | unknown`；同 ID 异参拒绝，已执行中断的 `bash` 返回 `unknown` 绝不重跑。`epoch` 递增阻止旧容器覆盖提交，`resetRuntime()` 销毁容器但保留有效 `/scratch` 备份与 `r2://` 持久对象。
 - **有界 GC**：`/scratch` 到期（48 小时）由 `SandboxDO` alarm 触发清理；单轮 `gc`（默认 dry-run）按游标分页扫描并清理过期孤儿 `/scratch` 归档与超期操作结果对象，维护涵盖默认会话工作区与登记表中的显式 Cloudflare 资源。
-- **主人工作区与数字家园（`r2://home/`）**：沙箱工具、Code Mode、`skill_inspect` 与 `skill_publish` 仅对主人工作线程（`owner`、`work:*` 及其授权子任务）开放；普通 QQ 群聊与外部私聊不授予沙箱执行权。长期笔记、草稿与正式交付物写入 `r2://home/`（如 `r2://home/notes/`、`r2://home/projects/`），`/scratch` 仅作临时工作台并在容器重置后清空未归档状态。
+- **主人工作区与数字家园（`r2://home/`）**：沙箱工具、Code Mode、`skill_inspect` 与 `skill_publish` 仅对主人会话内的授权回合（`direct_human`、`mission_continuation`、`schedule_run` 及授权子任务）开放；普通 QQ 群聊、非主人私聊与外部来信回合不授予沙箱执行权。长期笔记、草稿与正式交付物写入 `r2://home/`（如 `r2://home/notes/`、`r2://home/projects/`），`/scratch` 仅作临时工作台并在容器重置后清空未归档状态。
 
 ### 3.3 Code Mode 输出文件环境
 
@@ -80,7 +80,7 @@ BridgeDO 是 QQ 唯一发送事实源，RegistryDO 保存授权、人设、技�
 - **只读 Skill 物化与可选依赖**：`/opt/skill` 以 `root:root` 只读物化 `SKILL.md` 及技能全部附件；若附件包含 `package.json` + `package-lock.json`，容器冷启动时联网运行 `npm ci --no-audit --no-fund --ignore-scripts --omit=dev --maxsockets=4`（超时 90 秒，结果经 R2 `dir-cache` 跨冷启动缓存）将依赖安装到只读 `/opt/skill-deps`，并通过 `/opt/skill/node_modules` 符号链接与 `NODE_PATH` 同时暴露给 ESM 与 CJS 脚本（不计入状态快照）。
 - **状态隔离与产物出口**：`/opt/skill-state`（同时暴露为 `SKILL_STATE_DIR`、`HOME=/opt/skill-state/home`、`XDG_CONFIG_HOME=/opt/skill-state/.config`、`XDG_DATA_HOME=/opt/skill-state/.local/share`）保存 CLI/SDK/脚本落盘的登录态；`/opt/skill-out`（`SKILL_OUT_DIR`）作为单次运行产物出口，运行结束后校验无软链接并按最多 5 个文件、总计 8 MiB 写入调用方 `r2://.tmp/...` 后清空。
 - **自动加密写回与并发保护**：同一个 Skill 的所有操作（含 `skill_bash`、查看、导入与清空）经串行队列执行（在途总上限 4 个，超限返回 `skill_busy`），避免并发刷新一次性 `refresh_token`。进程正常退出即对 `/opt/skill-state` 做快照，使用 `TokenVault`（`AES-GCM` + AAD 绑定）串行加密写入 R2（保留最近 3 个历史版本并自动清理被淘汰版本不再引用的孤儿密文 blob）；超时或容器异常直接回滚并销毁容器，不提交半截状态。删除 Skill 时同步清理加密登录态。
-- **单主人运行边界**：仅 `owner` 交互回合可调用 `skill_state_import`（从 `/scratch/...` 或 `r2://...` 拷贝）、`skill_state_list` 与 `skill_state_clear`；`owner`、`work:*` 与授权子任务可调用 `skill_list` 与 `skill_bash`。已彻底移除对外部 QQ 群聊或外部私聊的技能执行与共享登录态授权。
+- **单主人运行边界**：仅 `owner` 交互回合可调用 `skill_state_import`（从 `/scratch/...` 或 `r2://...` 拷贝）、`skill_state_list` 与 `skill_state_clear`；授权回合（`direct_human`、`schedule_run` 与授权子任务）可调用 `skill_list` 与 `skill_bash`。外部 QQ 群聊、非主人私聊与外部来信回合由 `beforeTool` 硬拦截所有技能工具。
 
 ## 4. MCP 与子 agent 能力委派
 
@@ -97,8 +97,7 @@ BridgeDO 是 QQ 唯一发送事实源，RegistryDO 保存授权、人设、技�
 - MCP 资源目录与读取（如 Notion 仅允许 `notion://docs/` 且在远端目录/模板内）复用同一授权与连接队列。图片 blob（PNG/JPEG/WebP/GIF，单张 ≤ 4 MiB、最多 4 张）转原生 image content；其他二进制资源写入当前 scope 私有 R2 并返回 `AssetRef`。
 - Code Mode 中的远端工具与 `mcp_resources_*` 统一返回 `{ content, structuredContent?, isError? }`：程序从 `structuredContent` 读字段，文本块用 `text(block.text)`，图片块用 `image(block)`，禁止将含 Base64 的整对象传给 `text()`。文本输出上限 8,000 字。
 
-### 4.3 MCP 审批机制
+### 4.3 MCP 权限与防重放机制
 
-- MCP 服务与远程设备仅供主人工作线程（`owner`、`work:*` 及授权子任务）调用，不再向普通 QQ 群聊或外部私聊开放授权。
-- 宿主维护静态 `tools.readOnly` 清单（不信任远端声明）；主人交互对话与有效工作线程中，需要逐次确认的操作生成独立审批记录并绑定 `actor`、`scope`、`generation`、`replyChannel`、完整参数 JSON 与 10 分钟有效期。
-- 批准接口只接受请求 ID 与动作，严格执行已保存参数；执行中若 DO 中断，下次 `restore` 经 `recoverInterrupted` 将 `executing` 标为 `outcome_unknown` 绝不重放。
+- MCP 服务与远程设备仅供 `owner` 授权回合（`direct_human`、`schedule_run` 及授权子任务）调用；`beforeTool` 与 `ThreadMcp.invoke` 双层校验身份，彻底拦截外部 QQ 群聊、非主人私聊与外部来信回合的 MCP 调用。
+- `schedule_run` 自主回合调用写类 MCP 工具（`isMutationTool`）或 Tier 2 控制面动作时自动拦截生成 `ActionProposal`，主人批准后凭原参数放行；写操作仍保留持久防重放表 `mcp_invocations`，执行中若 DO 中断，下次 `restore` 将 `executing` 标为 `outcome_unknown` 绝不重放。

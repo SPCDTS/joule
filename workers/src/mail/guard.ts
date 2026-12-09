@@ -1,5 +1,3 @@
-import { sha256Hex } from "../shared/hash";
-
 export const MAIL_RATE_LIMIT = { maxPerWindow: 5, windowMs: 3600_000 } as const;
 
 export function normalizeSubject(subject: string): string {
@@ -8,11 +6,6 @@ export function normalizeSubject(subject: string): string {
     .replace(/\s+/g, " ")
     .trim()
     .toLowerCase();
-}
-
-export function mailThreadKey(mailbox: string, replyTo: string, subject: string): `ext:mail:${string}` {
-  const norm = [mailbox.trim().toLowerCase(), replyTo.trim().toLowerCase(), normalizeSubject(subject)];
-  return `ext:mail:${sha256Hex(JSON.stringify(norm)).slice(0, 16)}`;
 }
 
 function getHeader(headers: Headers | Record<string, string | undefined>, name: string): string {

@@ -1,6 +1,7 @@
-import { canonicalProposalPayload, isWorkThread } from "../agency/policy";
+import { canonicalProposalPayload } from "../agency/policy";
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "../env";
+import { segmentQueryTokens } from "../memory/search";
 import { notifyAdmin } from "../requests/live-hub";
 import { containsSecret, redactInPlace } from "../shared/redact";
 import { buildProjection } from "./projection";
@@ -82,6 +83,9 @@ const toInbox = (r: InboxRow): ExternalInboxItem => ({
 function guardSecret(...values: Array<string | undefined | null>) {
   for (const v of values) if (v && containsSecret(v)) throw new Error("mind_secret_forbidden");
 }
+
+const normalizeMemoryKey = (text: string) =>
+  text.normalize("NFKC").replace(/[\p{P}\p{S}\s]+/gu, " ").trim().toLowerCase();
 
 export class MindDO extends DurableObject<Env> {
   private readonly sql = this.ctx.storage.sql;
@@ -204,16 +208,56 @@ export class MindDO extends DurableObject<Env> {
     sourceThread: string;
     author: string;
     dueAt?: number | null;
+    supersedesId?: string;
   }): Promise<MindMemoryRecord> {
     await this.initialize();
     const text = input.text.trim();
     if (!text) throw new Error("mind_empty_memory");
     guardSecret(text);
+    const normKey = normalizeMemoryKey(text);
+    const subj = input.subjectPersonId ?? null;
+    const activeRows = this.sql.exec<MemoryRow>(
+      "SELECT * FROM memories WHERE domain=? AND visibility=? AND COALESCE(subject_person_id,'')=? AND status='active'",
+      input.domain, input.visibility, subj ?? "",
+    ).toArray();
+    const dup = activeRows.find(r => normalizeMemoryKey(r.text) === normKey);
+    if (dup) {
+      const now = Date.now();
+      this.ctx.storage.transactionSync(() => {
+        if (input.supersedesId && input.supersedesId !== dup.id) {
+          const prev = this.sql.exec<MemoryRow>("SELECT * FROM memories WHERE id=? AND status='active'", input.supersedesId).toArray()[0];
+          if (prev && (input.author !== "extractor" || prev.author === "extractor")) {
+            this.sql.exec("UPDATE memories SET status='forgotten',updated_at=? WHERE id=?", now, prev.id);
+          }
+        }
+        if (dup.author === "extractor" && input.author !== "extractor") {
+          this.sql.exec("UPDATE memories SET author=?,updated_at=? WHERE id=?", input.author, now, dup.id);
+        }
+      });
+      return toMemory(this.sql.exec<MemoryRow>("SELECT * FROM memories WHERE id=?", dup.id).one());
+    }
+    if (input.author === "extractor") {
+      const forgotten = this.sql.exec<{ text: string }>(
+        "SELECT text FROM memories WHERE domain=? AND visibility=? AND COALESCE(subject_person_id,'')=? AND status='forgotten'",
+        input.domain, input.visibility, subj ?? "",
+      ).toArray();
+      if (forgotten.some(r => normalizeMemoryKey(r.text) === normKey)) {
+        throw new Error("mind_forgotten_suppressed");
+      }
+    }
     const now = Date.now(), id = crypto.randomUUID();
-    this.sql.exec(
-      "INSERT INTO memories(id,domain,visibility,trust,kind,text,subject_person_id,source_thread,author,due_at,done_at,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,NULL,'active',?,?)",
-      id, input.domain, input.visibility, input.trust, input.kind ?? input.domain, text, input.subjectPersonId ?? null, input.sourceThread, input.author, input.dueAt ?? null, now, now,
-    );
+    this.ctx.storage.transactionSync(() => {
+      if (input.supersedesId) {
+        const prev = this.sql.exec<MemoryRow>("SELECT * FROM memories WHERE id=? AND status='active'", input.supersedesId).toArray()[0];
+        if (prev && (input.author !== "extractor" || prev.author === "extractor")) {
+          this.sql.exec("UPDATE memories SET status='forgotten',updated_at=? WHERE id=?", now, prev.id);
+        }
+      }
+      this.sql.exec(
+        "INSERT INTO memories(id,domain,visibility,trust,kind,text,subject_person_id,source_thread,author,due_at,done_at,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,NULL,'active',?,?)",
+        id, input.domain, input.visibility, input.trust, input.kind ?? input.domain, text, subj, input.sourceThread, input.author, input.dueAt ?? null, now, now,
+      );
+    });
     return toMemory(this.sql.exec<MemoryRow>("SELECT * FROM memories WHERE id=?", id).one());
   }
 
@@ -224,12 +268,94 @@ export class MindDO extends DurableObject<Env> {
     if (opts.visibility) { where.push("visibility=?"); args.push(opts.visibility); }
     if (opts.personId) { where.push("subject_person_id=?"); args.push(opts.personId); }
     if (!opts.includeExternalUnverified) where.push("trust!='external_unverified'");
-    for (const kw of (opts.query ?? "").trim().split(/\s+/).filter(Boolean).slice(0, 5)) {
+    const limit = Math.min(100, Math.max(1, opts.limit ?? 30));
+    const q = (opts.query ?? "").trim();
+    if (!q) {
+      return this.sql.exec<MemoryRow>(`SELECT * FROM memories WHERE ${where.join(" AND ")} ORDER BY updated_at DESC LIMIT ?`, ...args, limit).toArray().map(toMemory);
+    }
+    const rows = this.sql.exec<MemoryRow>(`SELECT * FROM memories WHERE ${where.join(" AND ")} ORDER BY updated_at DESC LIMIT 300`, ...args).toArray();
+    const tokens = segmentQueryTokens(q, 12);
+    const qNorm = q.normalize("NFKC").toLowerCase();
+    const scored = rows.map(row => {
+      const tNorm = row.text.normalize("NFKC").toLowerCase();
+      let score = tNorm === qNorm ? 1000 : tNorm.includes(qNorm) ? 500 : 0;
+      for (const tok of tokens) if (tNorm.includes(tok.term)) score += tok.weight * 10;
+      if (score > 0 && row.author !== "extractor") score += 0.5;
+      return { row, score };
+    }).filter(x => x.score > 0);
+    scored.sort((a, b) => b.score - a.score || b.row.updated_at - a.row.updated_at);
+    return scored.slice(0, limit).map(x => toMemory(x.row));
+  }
+
+  async listMemories(opts: { query?: string; domain?: MindDomain; visibility?: MindVisibility; status?: "active" | "forgotten" | "done" | "all"; page?: number; limit?: number } = {}): Promise<{ items: MindMemoryRecord[]; total: number; page: number; limit: number }> {
+    await this.initialize();
+    const where: string[] = [], args: Array<string | number> = [];
+    if (opts.status && opts.status !== "all") { where.push("status=?"); args.push(opts.status); }
+    else if (!opts.status) where.push("status='active'");
+    if (opts.domain) { where.push("domain=?"); args.push(opts.domain); }
+    if (opts.visibility) { where.push("visibility=?"); args.push(opts.visibility); }
+    const q = (opts.query ?? "").trim();
+    for (const kw of q ? segmentQueryTokens(q, 6).map(t => t.term) : []) {
       where.push("instr(lower(text), lower(?)) > 0");
       args.push(kw);
     }
+    const clause = where.length ? ` WHERE ${where.join(" AND ")}` : "";
     const limit = Math.min(100, Math.max(1, opts.limit ?? 30));
-    return this.sql.exec<MemoryRow>(`SELECT * FROM memories WHERE ${where.join(" AND ")} ORDER BY updated_at DESC LIMIT ?`, ...args, limit).toArray().map(toMemory);
+    const page = Math.max(1, opts.page ?? 1);
+    const offset = (page - 1) * limit;
+    const total = this.sql.exec<{ n: number }>(`SELECT COUNT(*) AS n FROM memories${clause}`, ...args).one().n;
+    const items = this.sql.exec<MemoryRow>(`SELECT * FROM memories${clause} ORDER BY updated_at DESC LIMIT ? OFFSET ?`, ...args, limit, offset).toArray().map(toMemory);
+    return { items, total, page, limit };
+  }
+
+  async updateMemory(id: string, patch: { text?: string; domain?: MindDomain; visibility?: MindVisibility; kind?: string; subjectPersonId?: string | null }): Promise<MindMemoryRecord | undefined> {
+    await this.initialize();
+    const cur = this.sql.exec<MemoryRow>("SELECT * FROM memories WHERE id=?", id).toArray()[0];
+    if (!cur) return undefined;
+    const nextText = (patch.text ?? cur.text).trim();
+    if (!nextText) throw new Error("mind_empty_memory");
+    guardSecret(nextText);
+    const sets: string[] = ["text=?", "updated_at=?", "author=CASE WHEN author='extractor' THEN 'dashboard' ELSE author END"];
+    const args: Array<string | number | null> = [nextText, Date.now()];
+    if (patch.domain !== undefined) { sets.push("domain=?"); args.push(patch.domain); }
+    if (patch.visibility !== undefined) { sets.push("visibility=?"); args.push(patch.visibility); }
+    if (patch.kind !== undefined) { sets.push("kind=?"); args.push(patch.kind); }
+    if (patch.subjectPersonId !== undefined) { sets.push("subject_person_id=?"); args.push(patch.subjectPersonId); }
+    const row = this.sql.exec<MemoryRow>(`UPDATE memories SET ${sets.join(", ")} WHERE id=? RETURNING *`, ...args, id).toArray()[0];
+    return row ? toMemory(row) : undefined;
+  }
+
+  async restoreMemory(id: string): Promise<MindMemoryRecord | undefined> {
+    await this.initialize();
+    const row = this.sql.exec<MemoryRow>("UPDATE memories SET status='active',updated_at=? WHERE id=? AND status='forgotten' RETURNING *", Date.now(), id).toArray()[0];
+    return row ? toMemory(row) : undefined;
+  }
+
+  async dedupMemories(): Promise<{ dedup: number }> {
+    await this.initialize();
+    const rows = this.sql.exec<MemoryRow>(
+      "SELECT * FROM memories WHERE status='active' ORDER BY CASE WHEN author='extractor' THEN 1 ELSE 0 END, created_at ASC, id ASC",
+    ).toArray();
+    const seen = new Set<string>();
+    const now = Date.now();
+    let dedup = 0;
+    this.ctx.storage.transactionSync(() => {
+      for (const r of rows) {
+        const key = `${r.domain}\n${r.visibility}\n${r.subject_person_id ?? ""}\n${normalizeMemoryKey(r.text)}`;
+        if (!seen.has(key)) { seen.add(key); continue; }
+        this.sql.exec("UPDATE memories SET status='forgotten',updated_at=? WHERE id=?", now, r.id);
+        dedup++;
+      }
+    });
+    return { dedup };
+  }
+
+  async recentMemoriesForProfile(limit = 200): Promise<MindMemoryRecord[]> {
+    await this.initialize();
+    return this.sql.exec<MemoryRow>(
+      "SELECT * FROM memories WHERE status='active' AND visibility='owner_private' AND trust!='external_unverified' ORDER BY updated_at DESC LIMIT ?",
+      Math.min(200, Math.max(1, limit)),
+    ).toArray().map(toMemory);
   }
 
   async forgetMemory(id: string): Promise<boolean> {
@@ -283,21 +409,19 @@ export class MindDO extends DurableObject<Env> {
       return due.map(toCommitment);
     });
     for (const c of claimed) {
-      const workThread = `work:commitment:${c.id}`;
       try {
-        await this.env.THREAD.getByName(workThread).deliverWork({
-          thread: workThread,
+        await this.env.THREAD.getByName("owner").deliverAutonomous({
           messageId: `commitment:${c.id}:${c.dueAt ?? now}`,
-          kind: "schedule",
+          nickname: "承诺到期",
           text: `[到期承诺提醒] 承诺「${c.title}」已到期，请评估执行或主动提醒主人。${c.detail ? `\n详情：${c.detail}` : ""}`,
         });
       } catch (e) {
         await this.enqueueInbox({
           channel: "qq",
-          sourceThread: workThread,
+          sourceThread: "owner",
           senderId: "mind",
           senderLabel: "承诺到期",
-          summary: `承诺「${c.title}」已到期（唤醒工作区失败：${e instanceof Error ? e.message : "unknown"}）`,
+          summary: `承诺「${c.title}」已到期（唤醒主人会话失败：${e instanceof Error ? e.message : "unknown"}）`,
         }).catch(() => {});
       }
     }
@@ -426,7 +550,7 @@ export class MindDO extends DurableObject<Env> {
     return rows.map(toProposal);
   }
 
-  async decideProposal(id: string, decision: "approved" | "rejected", result?: unknown): Promise<ActionProposalRecord | undefined> {
+  async decideProposal(id: string, decision: "approved" | "rejected", result?: unknown, opts?: { notifyThread?: boolean }): Promise<ActionProposalRecord | undefined> {
     await this.initialize();
     const now = Date.now(), resultJson = result === undefined ? null : redactInPlace(JSON.stringify(result)).text;
     const row = this.sql.exec<ProposalRow>(
@@ -435,11 +559,10 @@ export class MindDO extends DurableObject<Env> {
     ).toArray()[0];
     if (row) {
       notifyAdmin(this.env, this.ctx, { topics: ["alert", "health"] });
-      if (decision === "approved" && isWorkThread(row.source_thread)) {
-        this.ctx.waitUntil(this.env.THREAD.getByName(row.source_thread).deliverWork({
-          thread: row.source_thread,
+      if (decision === "approved" && opts?.notifyThread !== false) {
+        this.ctx.waitUntil(this.env.THREAD.getByName("owner").deliverAutonomous({
           messageId: `proposal-approved:${row.id}`,
-          kind: "message",
+          nickname: "提案已批准",
           text: `[提案已批准] 主人已批准提案 ID=${row.id}（动作：${row.action}，摘要：${row.summary}，已审参数：${row.payload_json.slice(0, 1000)}）。如仍需执行该动作，请按原参数重新调用 ${row.action}。`,
         }).catch(() => {}));
       }

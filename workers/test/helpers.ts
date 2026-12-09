@@ -326,7 +326,7 @@ export function eventsSql<T>(query: string, ...args: unknown[]): Promise<T[]> {
 
 export function scriptedModel(steps: { name: string; args: JsonObject }[]) {
   const faux = fauxProvider({ models: [{ id: "test" }], tokensPerSecond: Infinity });
-  const requests: { tools: string[]; user: string; sections: Record<string, string | null> }[] = [], outputs: string[] = [];
+  const requests: { tools: string[]; user: string; sections: Record<string, string | null>; rawMessages: string }[] = [], outputs: string[] = [];
   const pendingCalls = new Set<string>();
   const respond: FauxResponseFactory = transcript => {
     faux.setResponses([respond]);
@@ -338,7 +338,8 @@ export function scriptedModel(steps: { name: string; args: JsonObject }[]) {
       for (const t of m.toolsAdded ?? []) tools.add(t.name);
     }
     const user = transcript.messages.findLast(m => m.role === "user");
-    requests.push({ tools: [...tools], sections, user: typeof user?.content === "string" ? user.content : user?.content.map(b => b.type === "text" ? b.text : "").join("") ?? "" });
+    const rawMessages = JSON.stringify(transcript.messages.filter(m => m.role !== "system"));
+    requests.push({ tools: [...tools], sections, rawMessages, user: typeof user?.content === "string" ? user.content : user?.content.map(b => b.type === "text" ? b.text : "").join("") ?? "" });
     for (const m of transcript.messages) if (m.role === "toolResult" && pendingCalls.delete(m.toolCallId)) {
       outputs.push(m.content.filter(b => b.type === "text").map(b => b.text).join(""));
     }
