@@ -1,17 +1,21 @@
 import { Type } from "typebox";
+import { Check } from "typebox/value";
 import { authenticated, authenticatedAdmin, formatAdminSessionCookie, issueAdminSession, sameOriginAdminRequest, secretsEqual, verifyAdminSessionCookie, verifyAdminSessionPageHint } from "../auth";
 import type { Env } from "../env";
 import type { ConnectResult } from "../github/app";
 import { MAX_CONFIG_BYTES, readBounded, WebhookError } from "../github/model";
 import { oauthErrorCode } from "../mcp/oauth";
+import { FILE_MAX_BYTES, imageMime } from "../media/model";
 import { PROVIDER_SECRET_NAMES } from "../models";
 import { catalogFailure, modelLoginErrorCode, refreshFailure, TokenResponseSchema } from "../models/providers/codex";
 import { LoginCallback } from "../outlook/auth";
 import type { EventQuery, RequestFilters } from "../requests/types";
+import { CreateResourceSchema, defaultSandboxId, ResourceIdSchema, SANDBOX_RESOURCE_LIMIT } from "../sandbox/resources";
 import { CreateSchema as ScheduleCreateSchema, UpdateSchema as ScheduleUpdateSchema } from "../schedule/model";
 import { ModelSelectionSchema, OpsSettingsSchema, QQ_ID, SettingsSchema, type Settings } from "../settings";
 import { classifyError, createDiagRecord, logDiag, type DiagQuery, type DiagSubsystem } from "../shared/diagnostics";
 import { adminJson as json, adminPlain as plain, API_HEADERS, etagMatches, HttpError, readAdminBody } from "../shared/http";
+import { BodyLimitError, readBoundedBytes } from "../shared/http-body";
 import { ADMIN_PAGE_SIZE, nextAdminCursor, readAdminCursor } from "../shared/pagination";
 import { parseSkill, SkillError } from "../skills";
 import { SUBAGENT_ID } from "../subagent/model";
@@ -22,7 +26,7 @@ import { threadView, workspaceView, type AdminContext, type AdminRoute } from ".
 
 export type { AdminContext, AdminRoute } from "./read-views";
 
-const CSP = "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+const CSP = "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 const THREAD_KEY = "owner";
 const SERVER = "[A-Za-z][A-Za-z0-9_-]{0,63}", SOURCE = "[A-Za-z][A-Za-z0-9_:-]{0,63}", SKILL = "[^/]{1,128}", strict = { additionalProperties: false } as const;
 const SECRET_NAMES = ["ADMIN_TOKEN", "NAPCAT_TOKEN", "QQ_OWNER", "QQ_ALLOW_USERS", "QQ_ALLOW_GROUPS", "OAUTH_STORE_KEY", ...PROVIDER_SECRET_NAMES] as const;
@@ -186,11 +190,22 @@ const MindMemoryUpdateSchema = Type.Object({
 const wsRoute = (method: AdminRoute["method"], suffix: string, fn: (api: ReturnType<typeof workspaceView>, ctx: AdminContext) => Promise<Response>): AdminRoute => ({
   method, path: new RegExp(`^/admin/threads/(?<thread>${THREAD_KEY})/workspace${suffix}$`),
   handle: async c => {
-    try { return await fn(workspaceView(c.env, c.params.thread!), c); }
+    try {
+      const sandboxId = c.url.searchParams.get("sandboxId") ?? undefined;
+      let target = c.params.thread!;
+      if (sandboxId !== undefined) {
+        if (!Check(ResourceIdSchema, sandboxId)) throw new Error("invalid_request");
+        const resource = await c.env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner").get(target, sandboxId);
+        if (!resource) throw new Error("not_found");
+        target = resource.name;
+      }
+      return await fn(workspaceView(c.env, target), c);
+    }
     catch (error) {
       const code = error instanceof Error && /^[a-z_]{1,80}$/.test(error.message) ? error.message : "workspace_error";
-      if (code === "not_found" || code === "sandbox_unavailable" || code === "invalid_request" || code === "too_large") {
-        return json({ error: code }, code === "not_found" ? 404 : code === "sandbox_unavailable" ? 503 : 400);
+      if (code === "not_found" || code === "sandbox_unavailable" || code === "invalid_request" || code === "too_large" || code === "sandbox_in_use" || code === "cannot_delete_default_sandbox" || code === "sandbox_limit") {
+        const status = code === "not_found" ? 404 : code === "sandbox_unavailable" ? 503 : code === "too_large" ? 413 : code === "sandbox_in_use" ? 409 : 400;
+        return json({ error: code }, status);
       }
       logDiag(c.env, c.ctx, { subsystem: "admin", thread: c.params.thread, event: "workspace_admin_error", code, error });
       return json({ error: "workspace_error" }, 500);
@@ -224,10 +239,68 @@ const ADMIN_ROUTES: AdminRoute[] = [
   { method: "POST", path: /^\/admin\/deliveries\/(?<id>.+)\/reconcile$/, handle: async ({ env, params }) => {
     try { return json(await env.BRIDGE.getByName("napcat").reconcile(params.id!)); } catch (e) { if (e instanceof Error && e.message.includes("delivery_not_found")) throw new HttpError(404, "not_found"); throw e; }
   } },
+  { method: "GET", path: new RegExp(`^/admin/threads/(?<thread>${THREAD_KEY})/workspace/resources$`), handle: async ({ env, params }) => {
+    const t = params.thread!;
+    const [list, subs] = await Promise.all([
+      env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner").list(t),
+      threadView(env, t).subagentList().catch(() => []),
+    ]);
+    const runningBySandbox = new Map<string, number>();
+    for (const s of subs) {
+      if (s.status === "running" && s.sandboxId) runningBySandbox.set(s.sandboxId, (runningBySandbox.get(s.sandboxId) ?? 0) + 1);
+    }
+    const resources = list.resources
+      .map(r => ({ ...r, isDefault: r.id === list.assignedSandboxId, runningSubagents: runningBySandbox.get(r.id) ?? 0 }))
+      .sort((a, b) => Number(b.isDefault) - Number(a.isDefault) || b.createdAt - a.createdAt);
+    return json({ assignedSandboxId: list.assignedSandboxId, capacity: SANDBOX_RESOURCE_LIMIT, resources });
+  } },
+  { method: "POST", path: new RegExp(`^/admin/threads/(?<thread>${THREAD_KEY})/workspace/resources$`), handle: async ({ env, params, request }) => {
+    const input = await body(request, CreateResourceSchema, 4096);
+    try {
+      const r = await env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner").create(params.thread!, "admin-" + crypto.randomUUID(), input);
+      return json({ ...r, isDefault: false, runningSubagents: 0 }, 201);
+    } catch (error) {
+      const code = error instanceof Error && /^[a-z_]{1,80}$/.test(error.message) ? error.message : "workspace_error";
+      if (code === "invalid_request" || code === "sandbox_limit" || code === "operation_conflict") {
+        return json({ error: code }, code === "operation_conflict" ? 409 : 400);
+      }
+      throw error;
+    }
+  } },
+  { method: "DELETE", path: new RegExp(`^/admin/threads/(?<thread>${THREAD_KEY})/workspace/resources/(?<id>sbx:[a-f0-9-]{36,64})$`), handle: async ({ env, params }) => {
+    const t = params.thread!, id = params.id!;
+    if (id === defaultSandboxId(t)) return json({ error: "cannot_delete_default_sandbox" }, 400);
+    const resources = env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner");
+    const resource = await resources.get(t, id);
+    if (!resource) return json({ error: "not_found" }, 404);
+    const subs = await threadView(env, t).subagentList();
+    if (subs.some(s => s.status === "running" && s.sandboxId === id)) return json({ error: "sandbox_in_use" }, 409);
+    await env.SANDBOX.getByName(resource.name).purge();
+    await resources.delete(t, id);
+    return json({ deleted: true, id });
+  } },
   wsRoute("GET", "", async api => json(await api.summary())),
-  wsRoute("GET", "/file", async (api, c) => { const f = await api.download({ key: c.url.searchParams.get("key") ?? "" }); return new Response(f.bytes, { headers: { ...API_HEADERS, "Content-Type": "application/octet-stream", "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(f.name)}` } }); }),
+  wsRoute("GET", "/file", async (api, c) => {
+    const f = await api.download({ key: c.url.searchParams.get("key") ?? "" });
+    const inline = c.url.searchParams.get("inline") === "1";
+    const img = inline ? imageMime(f.bytes) : undefined;
+    const isText = inline && !img && !f.bytes.includes(0);
+    const contentType = img ?? (isText ? "text/plain; charset=utf-8" : "application/octet-stream");
+    const disposition = img || isText ? "inline" : `attachment; filename*=UTF-8''${encodeURIComponent(f.name)}`;
+    return new Response(f.bytes, { headers: { ...API_HEADERS, "Content-Type": contentType, "Content-Disposition": disposition } });
+  }),
+  wsRoute("PUT", "/file", async (api, c) => {
+    let bytes: Uint8Array;
+    try { bytes = await readBoundedBytes(c.request, { maxBytes: FILE_MAX_BYTES }); }
+    catch (error) {
+      if (error instanceof BodyLimitError && error.kind === "too_large") throw new Error("too_large");
+      throw new Error("invalid_request");
+    }
+    return json(await api.write({ key: c.url.searchParams.get("key") ?? "", bytes }));
+  }),
   wsRoute("DELETE", "/file", async (api, c) => json(await api.remove({ key: c.url.searchParams.get("key") ?? "" }))),
   wsRoute("POST", "/reset-runtime", async api => json(await api.resetRuntime())),
+  wsRoute("POST", "/clear-scratch", async api => json(await api.clearScratch())),
 
   { method: "GET", path: "/admin", public: true, handle: async () => new Response(null, { status: 308, headers: { ...API_HEADERS, Location: "/admin/" } }) },
   { method: "GET", path: "/admin/", public: true, handle: async ({ env, request }) => {

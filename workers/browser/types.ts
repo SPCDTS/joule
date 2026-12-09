@@ -104,6 +104,8 @@ export interface AuditEvent { id?: number | string; at: number; kind: string; de
 export interface DeliveryItem { id: string; createdAt: number; state: string; messageId?: string; error?: string }
 export interface WorkspaceObject { key: string; bytes: number; uploadedAt: number }
 export interface WorkspaceSummary { container: string; scratch: { hasBackup: boolean; sizeBytes: number; updatedAt: number | null; expiresAt: number | null }; objects: { files: WorkspaceObject[]; totalBytes: number; truncated: boolean } }
+export interface WorkspaceResourceItem { id: string; owner: string; createdAt: number; kind: "cloudflare"; providerId: "cloudflare"; name: string; sourceId?: string; label?: string; isDefault: boolean; runningSubagents: number }
+export interface WorkspaceResourcesResponse { assignedSandboxId: string; capacity: number; resources: WorkspaceResourceItem[] }
 export interface McpServerRecord { online?: boolean; server: { id: string; enabled: boolean; transport: { kind?: string; url: string; headers: Record<string, string> }; credential: { kind: string; scope?: string }; resourceAllow: string[]; access: { revision?: string }; tools: { allow: string[]; readOnly?: string[] } }; revision: string; credentialSet: boolean; discovered: { name: string; description: string; declaration?: string; inputSchema?: string; outputSchema?: string; schemaTruncated?: boolean }[] | null }
 export interface SkillRuntimeOverview { skills: { skill: string; description: string; enabled: boolean; deps: string | null; state: { error: "unavailable" } | { skill: string; updatedAt: number; totalBytes: number; fileCount: number; files: { path: string; bytes: number }[] } }[] }
 export interface CuaDevice { id: string; name: string; os: string; status: string; defaultName?: string; alias?: string; missing?: boolean; arc?: { url: string; auth: "token" | "oauth"; scope?: string; enabled: boolean; revision: string; credentialSet: boolean; ready: boolean; oauthStatus?: string } }
@@ -179,6 +181,7 @@ export const G = {
   deliveries: asRec<{ deliveries: DeliveryItem[]; next?: string }>(r => isArr(r.deliveries)),
   diagLogs: asRec<{ logs: DiagLog[]; next?: number }>(r => isArr(r.logs)),
   workspace: asRec<WorkspaceSummary>(r => isStr(r.container) && isRec(r.scratch) && isRec(r.objects) && isArr(r.objects.files)),
+  workspaceResources: asRec<WorkspaceResourcesResponse>(r => isStr(r.assignedSandboxId) && isNum(r.capacity) && isArr(r.resources)),
   mcpServers: asRec<{ servers: McpServerRecord[] }>(r => isArr(r.servers)),
   cuaDir: asRec<CuaDirectory>(r => isStr(r.revision) && isArr(r.devices)),
   mailSettings: asRec<MailSettings>(r => isStr(r.domain) && isBool(r.configured) && isArr(r.addresses)),

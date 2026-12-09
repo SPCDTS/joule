@@ -321,7 +321,25 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
         registry.install(createModelManagementExtension({ env: host.env, allowed: ownerMayManage, syncSelfModel: () => host.syncSelfModel(), modelReasoning: (p, id) => Boolean(host.models().getModels(p).find(m => m.id === id)?.reasoning),
           setSubagentModel: async (api, c, subagentId, model) => { const who = await host.subagentCaller(await curInput(api, c), { spawn: false }); return who ? host.subagents.setModel(who, subagentId, model, `${api.conversationId}:${api.taskId}`) : { text: "仅限主人非子任务交互回合切换子 agent 模型；本轮请勿重试。", error: true }; }, audit: detail => host.audit("model_change", detail) }));
         registry.install(createCloudflareExtension(ownerMayManage, () => host.env.REGISTRY.getByName("main"), detail => host.audit("cloudflare_management", detail)));
-        registry.install(createOpsExtension({ resourceTools: sandboxResourceTools({ allowed: ownerTaskAllowed, list: () => resources.list(ns), create: (opId, input) => resources.create(ns, opId, input), onError: (error, api, c) => logSandboxError({ tool: "sandbox_create", code: sandboxFailure(error), error }, api, c) }), env: host.env, allowed: ownerMayManage, currentTurnId: async (api, c) => (await curInput(api, c))?.turn_id ?? undefined, audit: detail => host.audit("runtime_ops", detail) }));
+        registry.install(createOpsExtension({
+          resourceTools: sandboxResourceTools({
+            allowed: ownerTaskAllowed,
+            list: () => resources.list(ns),
+            create: (opId, input) => resources.create(ns, opId, input),
+            remove: async sandboxId => {
+              const resource = await resources.get(ns, sandboxId);
+              if (!resource) throw new Error("not_found");
+              if (resource.name === ns) throw new Error("cannot_delete_default_sandbox");
+              if ((await host.subagents.list()).some(s => s.status === "running" && s.sandboxId === sandboxId)) throw new Error("sandbox_in_use");
+              await host.env.SANDBOX.getByName(resource.name).purge();
+              await resources.delete(ns, sandboxId);
+              await host.audit("sandbox_delete", { sandboxId, name: resource.name });
+              return { deleted: true as const, sandboxId };
+            },
+            onError: (error, api, c) => logSandboxError({ tool: "sandbox_resource", code: sandboxFailure(error), error }, api, c),
+          }),
+          env: host.env, allowed: ownerMayManage, currentTurnId: async (api, c) => (await curInput(api, c))?.turn_id ?? undefined, audit: detail => host.audit("runtime_ops", detail),
+        }));
         registry.install(createAccessExtension({ bridge: () => host.env.BRIDGE.getByName("napcat"),
           allowManage: async (api, c) => { const i = await ownerMgmtInput(api, c); if (!i) return; const id = isWebAdmin(i) ? ownerIds(host.env)[0] : i.user_id; return id ? "qq:" + id : undefined; } }));
         registry.install(createWorkspaceAdminExtension({ allowed: ownerTaskAllowed, sandbox: () => host.env.SANDBOX.getByName(ns), registry: () => host.env.REGISTRY.getByName("main") }));

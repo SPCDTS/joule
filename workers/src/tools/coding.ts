@@ -143,7 +143,10 @@ export function createCodingExtension(deps: CodingDeps) {
     tools: tools.map(tool => ({ ...tool, callers: ["tools"] as const })),
   });
 }
-export function sandboxResourceTools(resources: { list(): Promise<Static<typeof ResourceListSchema>>; create(operationId: string, input: Static<typeof CreateResourceSchema>): Promise<Static<typeof SandboxResourceSchema>>; allowed(api: ToolExecutionApi, context: Context): Promise<boolean>; onError?(error: unknown, api: ToolExecutionApi, context: Context): void | Promise<void> }) {
+const DeleteResourceResultSchema = Type.Object({ deleted: Type.Literal(true), sandboxId: ResourceIdSchema }, { additionalProperties: false });
+const KNOWN_DELETE_ERRORS = new Set(["not_found", "cannot_delete_default_sandbox", "sandbox_in_use", "invalid_request"]);
+
+export function sandboxResourceTools(resources: { list(): Promise<Static<typeof ResourceListSchema>>; create(operationId: string, input: Static<typeof CreateResourceSchema>): Promise<Static<typeof SandboxResourceSchema>>; remove(sandboxId: string): Promise<{ deleted: true; sandboxId: string }>; allowed(api: ToolExecutionApi, context: Context): Promise<boolean>; onError?(error: unknown, api: ToolExecutionApi, context: Context): void | Promise<void> }) {
   function resourceResult<S extends TSchema>(schema: S, result: Static<S>): ToolExecutionResult {
     const raw = JSON.stringify(result), value: unknown = JSON.parse(raw);
     return Check(schema, value) ? { ...text(raw), structuredOutput: value } : text("invalid_resource：Cloudflare 工作区记录无效。", true);
@@ -152,7 +155,7 @@ export function sandboxResourceTools(resources: { list(): Promise<Static<typeof 
     defineTool({ name: "sandbox_list", replay: "safe", callers: ["tools"], description: "List available Cloudflare sandbox workspaces (resources) and the default assignedSandboxId for this thread.",
       parameters: Type.Object({}, { additionalProperties: false }), structuredOutputSchema: ResourceListSchema,
       execute: async (_a, api, c) => await resources.allowed(api, c) ? resourceResult(ResourceListSchema, await resources.list()) : text(NOT_ALLOWED, true) }),
-    defineTool({ name: "sandbox_create", replay: "safe", callers: ["tools"], description: "Create an isolated Cloudflare sandbox workspace with an empty /scratch directory. Pass the returned id to subagent.spawn.sandboxId to assign it to subagents.",
+    defineTool({ name: "sandbox_create", replay: "safe", callers: ["tools"], description: "Create an isolated Cloudflare sandbox workspace with an empty /scratch directory (optional label up to 80 chars). Pass the returned id to subagent.spawn.sandboxId to assign it to subagents.",
       parameters: CreateResourceSchema, structuredOutputSchema: SandboxResourceSchema,
       execute: async (args, api, c) => {
         if (!await resources.allowed(api, c)) return text(NOT_ALLOWED, true);
@@ -160,6 +163,17 @@ export function sandboxResourceTools(resources: { list(): Promise<Static<typeof 
         catch (err) {
           if (isUnexpectedSandboxFailure(sandboxFailure(err))) await Promise.resolve(resources.onError?.(err, api, c)).catch(() => {});
           return text((err instanceof Error && /^[a-z_]{1,100}$/.test(err.message) ? err.message : "sandbox_error") + "：无法创建 Cloudflare 工作区。", true);
+        }
+      } }),
+    defineTool({ name: "sandbox_delete", replay: "unsafe", callers: ["tools"], description: "Delete an isolated Cloudflare sandbox workspace created by sandbox_create after its subagents finish, purging its container, /scratch, and r2:// files to reclaim the 256-slot quota. Cannot delete the default workspace or a workspace with running subagents.",
+      parameters: Type.Object({ sandboxId: ResourceIdSchema }, { additionalProperties: false }), structuredOutputSchema: DeleteResourceResultSchema,
+      execute: async ({ sandboxId }, api, c) => {
+        if (!await resources.allowed(api, c)) return text(NOT_ALLOWED, true);
+        try { return resourceResult(DeleteResourceResultSchema, await resources.remove(sandboxId)); }
+        catch (err) {
+          const code = err instanceof Error && /^[a-z_]{1,100}$/.test(err.message) ? err.message : "sandbox_error";
+          if (!KNOWN_DELETE_ERRORS.has(code)) await Promise.resolve(resources.onError?.(err, api, c)).catch(() => {});
+          return text(`${code}：无法回收 Cloudflare 工作区。`, true);
         }
       } }),
   ];

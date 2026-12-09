@@ -23,7 +23,7 @@ const server = createServer(async (req, res) => {
   const f = files[req.url];
   if (!f) { res.writeHead(404).end(); return; }
   if (holdSdk && /\/ui-sdk-[^/]+\.js$/.test(req.url)) await new Promise(resolve => { releaseSdk = resolve; });
-  res.setHeader("content-security-policy", "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self'");
+  res.setHeader("content-security-policy", "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:");
   res.setHeader("cache-control", "no-store");
   res.writeHead(200, { "content-type": f[0] }).end(f[1]);
 });
@@ -67,7 +67,33 @@ function fixtures(messages) {
     if (path === "/admin/overview") return Response.json({ commit: "preview", bridge: { connected: true, ignored: 0 }, model: { provider: "demo", id: "演示模型" }, sendRules: [], mcp: [], configured: {}, schedule: { active: 0, paused: 0 }, events: { held: 0 }, threads: ["owner", "group:demo"].map((key, i) => ({ key, kind: i ? "group" : "owner", name: i ? "演示会话" : "主人会话", stats: { inbound: { queued: 0, done: 1, failed: 0 }, outbox: 0, memory: { active: 0, profileBytes: 0 }, subagents: { running: i ? 0 : 1 }, lastSentAt: null } })) });
     if (path === "/admin/health") return Response.json({ overall: "ready", sampledAt: Date.now(), commit: "preview", components: { worker: "ready", bridge: "ready", model: "ready", requests: "ready", r2: "ready", events: "ready", schedule: "ready", sandbox: "ready", mcp: "ready" }, alerts: { active: 0, unacked: 0 }, requests: { detailBytes: 1024, maxDetailBytes: 134217728, detailUtilization: 0.001, recentErrors1h: 0, recentWarns1h: 0, latencyMs: 2 }, r2: { status: "ready" } });
     if (path === "/admin/cua/devices") return Response.json({ setup: "managed", configured: true, online: true, enabled: true, available: true, revision: "r1", devices: [], grants: [], threads: [{ key: "owner", name: "主人会话" }] });
-    if (path === "/admin/threads/owner/workspace") return Response.json({ container: "stopped", scratch: { hasBackup: false, sizeBytes: 0, updatedAt: null, expiresAt: null }, objects: { files: [], totalBytes: 0, truncated: false } });
+    const wsDefaultId = "sbx:" + "1".repeat(64), wsExtraId = "sbx:" + "2".repeat(64);
+    if (path === "/admin/threads/owner/workspace/resources") return Response.json({
+      assignedSandboxId: wsDefaultId, capacity: 256,
+      resources: [
+        { id: wsDefaultId, owner: "owner", createdAt: 0, kind: "cloudflare", providerId: "cloudflare", name: "owner", isDefault: true, runningSubagents: 0 },
+        { id: wsExtraId, owner: "owner", createdAt: Date.UTC(2026, 11, 1, 2, 0), kind: "cloudflare", providerId: "cloudflare", name: "resource:" + "2".repeat(64), label: "代码审计", isDefault: false, runningSubagents: 0 },
+      ],
+    });
+    if (path === "/admin/threads/owner/workspace") {
+      if (u.searchParams.get("sandboxId") === wsExtraId) {
+        return Response.json({ container: "stopped", scratch: { hasBackup: false, sizeBytes: 0, updatedAt: null, expiresAt: null }, objects: { files: [], totalBytes: 0, truncated: false } });
+      }
+      return Response.json({
+        container: "stopped",
+        scratch: { hasBackup: false, sizeBytes: 0, updatedAt: null, expiresAt: null },
+        objects: {
+          files: [
+            { key: "home/notes/demo.md", bytes: 24, uploadedAt: Date.UTC(2026, 11, 1, 2, 10) },
+            { key: "home/projects/app.ts", bytes: 42, uploadedAt: Date.UTC(2026, 11, 1, 2, 12) },
+          ],
+          totalBytes: 66, truncated: false,
+        },
+      });
+    }
+    if (path === "/admin/threads/owner/workspace/file") {
+      return new Response("# 示例笔记\n持久文件正文", { status: 200, headers: { "Content-Type": "text/plain; charset=utf-8" } });
+    }
     if (path === "/admin/logs") return Response.json({ logs: [] });
     if (path === "/admin/alerts") return Response.json({ alerts: [] });
     if (path === "/admin/deliveries") return Response.json({ deliveries: [] });
@@ -214,6 +240,9 @@ async function test({ call, evaluate, errors }) {
   }
   await click('[data-view="workspace"]'); await waitVisibility("#workspace-current", true);
   assert.match(await evaluate(() => document.getElementById("workspace-current").textContent), /owner/);
+  assert.match(await evaluate(() => document.getElementById("workspace-switcher").textContent), /代码审计/);
+  await click(".ws-file-row"); await waitVisibility("#workspace-file-preview", true);
+  assert.match(await evaluate(() => document.getElementById("workspace-file-preview").textContent), /示例笔记/);
   await screenshot("desktop-management");
 
   const nav = (await visibleEntries()).find(x => x.component === "button" && x.label === "与 Joule 对话");

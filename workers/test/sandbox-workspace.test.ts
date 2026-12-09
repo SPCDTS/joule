@@ -8,7 +8,8 @@ import { SandboxDO, createWorkspaceAdminApi } from "../src/sandbox/do";
 import { WorkspaceManager } from "../src/sandbox/workspace";
 import { resetDiagRateLimiterForTest } from "../src/shared/diagnostics";
 import { sha256Hex } from "../src/shared/hash";
-import { createCodingExtension } from "../src/tools/coding";
+import { defaultSandboxId, SANDBOX_RESOURCE_LIMIT } from "../src/sandbox/resources";
+import { createCodingExtension, sandboxResourceTools } from "../src/tools/coding";
 import worker from "../src/index";
 import { TOKEN, input, sandboxRuntimeFixture, scriptedModel } from "./helpers";
 
@@ -292,5 +293,122 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     expect(toolLog?.detail?.tool).toBe("coding_write");
     expect(toolLog?.detail?.sandboxCode).toBe("sandbox_error");
     expect(logs.some(l => l.code === "not_found")).toBe(false);
+  });
+
+  it("supports multi-sandbox resource lifecycle, storage reclamation, file PUT/inline preview, and sandbox_delete tool", async () => {
+    // 1. ObjectFiles.deleteAll + SandboxDO.clearScratch + SandboxDO.purge (safe without container binding)
+    const purgeTarget = env.SANDBOX.getByName("resource:purge-test");
+    await purgeTarget.writeObject("home/notes/a.md", "# Hello");
+    await purgeTarget.writeObject("home/projects/b.txt", "data");
+    await runInDurableObject(purgeTarget, async (inst, state) => {
+      const ws = (inst as unknown as { workspace: { ensureTables(): void } }).workspace;
+      ws.ensureTables();
+      state.storage.sql.exec("INSERT INTO workspace_scratch (id, record_json, signature, updated_at, expires_at) VALUES (1, ?, 'sig', 10, 9999999999999)", JSON.stringify({ id: "b-1", dir: "/scratch", size: 64 }));
+    });
+    expect(await purgeTarget.clearScratch()).toEqual({ cleared: true, reset: false });
+    expect((await purgeTarget.scratchStatus()).hasBackup).toBe(false);
+    const purged = await purgeTarget.purge();
+    expect(purged).toEqual({ clearedScratch: false, reset: false, deletedObjects: 2 });
+    expect((await purgeTarget.listObjects("", 100)).files).toHaveLength(0);
+
+    // 2. CloudflareWorkspaceResourcesDO label & delete semantics
+    const resDo = env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner");
+    const defId = defaultSandboxId("owner");
+    await expect((async () => await resDo.delete("owner", defId))()).rejects.toThrow("cannot_delete_default_sandbox");
+    const labeled = await resDo.create("owner", "op-labeled", { label: "  代码审计  " });
+    expect(labeled.label).toBe("代码审计");
+    await expect((async () => await resDo.create("owner", "op-blank", { label: "   " }))()).rejects.toThrow("invalid_request");
+
+    // 3. Admin HTTP API: resources list/create/delete, PUT file, inline=1 MIME, ?sandboxId= routing, clear-scratch
+    const listRes = await adminFetch("GET", "/admin/threads/owner/workspace/resources");
+    expect(listRes.status).toBe(200);
+    const listJson = await listRes.json() as { assignedSandboxId: string; capacity: number; resources: Array<{ id: string; isDefault: boolean; label?: string; runningSubagents: number }> };
+    expect(listJson.assignedSandboxId).toBe(defId);
+    expect(listJson.capacity).toBe(SANDBOX_RESOURCE_LIMIT);
+    expect(listJson.resources.find(r => r.id === defId)?.isDefault).toBe(true);
+    expect(listJson.resources.find(r => r.id === labeled.id)?.label).toBe("代码审计");
+
+    const createHttp = await adminFetch("POST", "/admin/threads/owner/workspace/resources", { label: "网页新建" });
+    expect(createHttp.status).toBe(201);
+    const createdHttp = await createHttp.json() as { id: string; name: string; label?: string };
+    expect(createdHttp.label).toBe("网页新建");
+
+    // PUT & inline=1 on isolated sandbox via ?sandboxId=
+    const putMd = await worker.fetch(new Request(`https://test/admin/threads/owner/workspace/file?key=${encodeURIComponent("home/notes/hello.html")}&sandboxId=${encodeURIComponent(createdHttp.id)}`, {
+      method: "PUT", headers: { Authorization: `Bearer ${TOKEN}`, "Content-Type": "text/plain" }, body: "<h1>Hi</h1>",
+    }), { ...env, ADMIN_TOKEN: TOKEN });
+    expect(putMd.status).toBe(200);
+    const inlineHtml = await adminFetch("GET", `/admin/threads/owner/workspace/file?key=${encodeURIComponent("home/notes/hello.html")}&sandboxId=${encodeURIComponent(createdHttp.id)}&inline=1`);
+    expect(inlineHtml.status).toBe(200);
+    expect(inlineHtml.headers.get("content-type")).toBe("text/plain; charset=utf-8");
+    expect(await inlineHtml.text()).toBe("<h1>Hi</h1>");
+
+    const pngBytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13]);
+    const putPng = await worker.fetch(new Request(`https://test/admin/threads/owner/workspace/file?key=${encodeURIComponent("home/img.png")}&sandboxId=${encodeURIComponent(createdHttp.id)}`, {
+      method: "PUT", headers: { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/octet-stream" }, body: pngBytes,
+    }), { ...env, ADMIN_TOKEN: TOKEN });
+    expect(putPng.status).toBe(200);
+    const inlinePng = await adminFetch("GET", `/admin/threads/owner/workspace/file?key=${encodeURIComponent("home/img.png")}&sandboxId=${encodeURIComponent(createdHttp.id)}&inline=1`);
+    expect(inlinePng.headers.get("content-type")).toBe("image/png");
+    expect(inlinePng.headers.get("content-disposition")).toBe("inline");
+
+    // Reject .tmp/ write and oversized body (Content-Length > 10MiB)
+    const putTmp = await worker.fetch(new Request(`https://test/admin/threads/owner/workspace/file?key=${encodeURIComponent(".tmp/bad.txt")}`, {
+      method: "PUT", headers: { Authorization: `Bearer ${TOKEN}` }, body: "x",
+    }), { ...env, ADMIN_TOKEN: TOKEN });
+    expect(putTmp.status).toBe(400);
+    const putHuge = await worker.fetch(new Request(`https://test/admin/threads/owner/workspace/file?key=${encodeURIComponent("home/huge.bin")}`, {
+      method: "PUT", headers: { Authorization: `Bearer ${TOKEN}`, "Content-Length": String(11 * 1024 * 1024) }, body: "x",
+    }), { ...env, ADMIN_TOKEN: TOKEN });
+    expect(putHuge.status).toBe(413);
+
+    // clear-scratch HTTP endpoint
+    expect((await adminFetch("POST", `/admin/threads/owner/workspace/clear-scratch?sandboxId=${encodeURIComponent(createdHttp.id)}`, {})).status).toBe(200);
+
+    // Running subagent blocks deletion (409 sandbox_in_use); finishing subagent allows 200 purge + delete
+    const owner = env.THREAD.getByName("owner");
+    await owner.subagentList();
+    const subId = "11111111-1111-4111-8111-111111111111";
+    await runInDurableObject(owner, async (_inst, state) => {
+      state.storage.sql.exec(
+        "INSERT INTO subagents (id, task, summary, created_at, status, identity_json, origin_json, timeout_ms, deadline) VALUES (?, 't', 's', 1, 'running', '{}', ?, 0, 0)",
+        subId, JSON.stringify({ capabilities: { coding: true, sandboxId: createdHttp.id }, target: { kind: "private", id: "10000001" }, selfId: "1", scopeName: "owner" }),
+      );
+    });
+    expect((await adminFetch("DELETE", `/admin/threads/owner/workspace/resources/${defId}`)).status).toBe(400);
+    expect((await adminFetch("DELETE", `/admin/threads/owner/workspace/resources/${createdHttp.id}`)).status).toBe(409);
+
+    await runInDurableObject(owner, async (_inst, state) => {
+      state.storage.sql.exec("UPDATE subagents SET status='done', ended_at=2 WHERE id=?", subId);
+    });
+    const delRes = await adminFetch("DELETE", `/admin/threads/owner/workspace/resources/${createdHttp.id}`);
+    expect(delRes.status).toBe(200);
+    expect(await resDo.get("owner", createdHttp.id)).toBeNull();
+    expect((await env.SANDBOX.getByName(createdHttp.name).listObjects("", 100)).files).toHaveLength(0);
+
+    // 4. Agent sandbox_delete tool
+    let removedId = "";
+    const resourceTools = sandboxResourceTools({
+      allowed: async () => true,
+      list: () => resDo.list("owner"),
+      create: (opId, inp) => resDo.create("owner", opId, inp),
+      remove: async id => {
+        if (id === defId) throw new Error("cannot_delete_default_sandbox");
+        const r = await resDo.get("owner", id);
+        if (!r) throw new Error("not_found");
+        await env.SANDBOX.getByName(r.name).purge();
+        await resDo.delete("owner", id);
+        removedId = id;
+        return { deleted: true, sandboxId: id };
+      },
+    });
+    const deleteTool = resourceTools.find(t => t.name === "sandbox_delete")!;
+    const denyDef = await deleteTool.execute({ sandboxId: defId } as never, { taskId: "d1", conversationId: "owner" } as never, BACKGROUND_CONTEXT);
+    expect(denyDef.isError).toBe(true);
+    expect(JSON.stringify(denyDef)).toContain("cannot_delete_default_sandbox");
+    const okDel = await deleteTool.execute({ sandboxId: labeled.id } as never, { taskId: "d2", conversationId: "owner" } as never, BACKGROUND_CONTEXT);
+    expect(okDel.isError).not.toBe(true);
+    expect(removedId).toBe(labeled.id);
+    expect(await resDo.get("owner", labeled.id)).toBeNull();
   });
 });

@@ -374,7 +374,85 @@
       </section>
     </ui-tabs-panel>
   </ui-tabs>
-  <section class="manage-page" data-management="workspace" hidden><div class="console-head manage-head"><div class="head-title"><h1>数字家园与工作区</h1><p class="muted small">Joule 持久文件家园（r2://home/）与临时容器工作台（/scratch）。</p></div></div><section id="workspace-panel" class="card"><div class="section-head"><h2 class="h2">工作区对象与容器</h2></div><div class="stack"><p class="note">持久家园位于 <code>r2://home/</code>（例如 <code>r2://home/notes/</code>、<code>r2://home/projects/</code>、<code>r2://home/drafts/</code>），跨容器重置保留；<code>/scratch</code> 仅用于临时构建与运行，容器重置后清空。</p><div class="workspace-controls"><label>会话<input id="workspace-thread" type="text" list="known-threads-list" value="owner"></label><button id="workspace-load" class="btn" type="button">加载工作区</button><button id="workspace-stop" class="btn danger" type="button" disabled>停止容器</button></div><div class="stack flat-stack"><p id="workspace-current" class="workspace-version"></p><div id="workspace-files" class="workspace-files"></div><p id="workspace-state" class="small" role="status"></p></div></div></section></section>
+  <section class="manage-page" data-management="workspace" hidden>
+    <div class="console-head manage-head">
+      <div class="head-title">
+        <h1>数字家园与工作区</h1>
+        <p class="muted small">管理持久文件家园（r2://home/）、隔离沙箱工作区与容器状态。</p>
+      </div>
+      <div class="row"><button id="workspace-refresh" class="btn compact" type="button">刷新</button></div>
+    </div>
+    <section id="workspace-resources-card" class="card">
+      <div class="section-head">
+        <h2 class="h2">工作区与沙箱池</h2>
+        <span id="workspace-capacity" class="pill neutral">-</span>
+        <div class="grow"></div>
+        <form id="workspace-create-form" class="ws-create-form">
+          <input id="workspace-create-label" type="text" maxlength="80" placeholder="新建隔离沙箱标签（可选）">
+          <button id="workspace-create-btn" class="btn compact primary" type="submit">新建沙箱</button>
+        </form>
+      </div>
+      <div id="workspace-switcher" class="ws-switcher"></div>
+    </section>
+    <div class="ws-kpi-grid">
+      <div class="cua-kpi"><span class="muted small">当前工作区</span><strong id="workspace-current">-</strong><span id="workspace-current-id" class="muted small mono">owner</span></div>
+      <div class="cua-kpi"><span class="muted small">容器状态</span><div class="ws-kpi-row"><span id="workspace-container-pill" class="pill neutral">-</span><button id="workspace-stop" class="btn compact danger" type="button" disabled>停止容器</button></div></div>
+      <div class="cua-kpi"><span class="muted small">/scratch 临时台</span><strong id="workspace-scratch-size">-</strong><div class="ws-kpi-row"><span id="workspace-scratch-meta" class="muted small">-</span><button id="workspace-clear-scratch" class="btn compact" type="button" disabled>清空 /scratch</button></div></div>
+      <div class="cua-kpi"><span class="muted small">持久对象（r2://）</span><strong id="workspace-objects-total">-</strong><span id="workspace-objects-meta" class="muted small">-</span></div>
+    </div>
+    <div class="ws-split">
+      <section class="card ws-browser-pane">
+        <div class="ws-toolbar">
+          <input id="workspace-search" type="search" placeholder="筛选路径（如 notes/）">
+          <div class="ws-scope-chips">
+            <button id="workspace-scope-all" type="button" class="btn compact is-active" aria-pressed="true">全部</button>
+            <button id="workspace-scope-home" type="button" class="btn compact" aria-pressed="false">home/</button>
+            <button id="workspace-scope-other" type="button" class="btn compact" aria-pressed="false">其他</button>
+          </div>
+          <div class="row">
+            <button id="workspace-new-file" class="btn compact" type="button">新建文件</button>
+            <button id="workspace-upload-btn" class="btn compact" type="button">上传文件</button>
+            <input id="workspace-upload-input" type="file" hidden>
+          </div>
+        </div>
+        <div id="workspace-files" class="ws-file-tree"></div>
+        <p id="workspace-state" class="small muted" role="status"></p>
+      </section>
+      <section id="workspace-inspector" class="card ws-inspector-pane">
+        <div id="workspace-empty-view" class="ws-empty-state">
+          <p class="muted">从左侧选择文件进行在线预览或编辑，或创建新的持久笔记与项目文件。</p>
+          <div class="row">
+            <button id="workspace-empty-new" class="btn" type="button">新建笔记 home/notes/</button>
+            <button id="workspace-empty-upload" class="btn" type="button">上传文件</button>
+          </div>
+        </div>
+        <form id="workspace-new-view" class="stack" hidden>
+          <div class="section-head"><h2 class="h2">新建持久文件</h2></div>
+          <div class="field"><label for="workspace-new-path">路径（相对 r2://，建议 home/ 开头）</label><input id="workspace-new-path" type="text" class="mono" value="home/notes/note.md" required></div>
+          <div class="field"><label for="workspace-new-content">内容（UTF-8 文本）</label><textarea id="workspace-new-content" class="ws-editor mono" rows="14"></textarea></div>
+          <div class="row"><button id="workspace-new-save" class="btn primary" type="submit">保存创建</button><button id="workspace-new-cancel" class="btn" type="button">取消</button></div>
+        </form>
+        <div id="workspace-detail-view" class="stack" hidden>
+          <div class="ws-detail-head">
+            <div class="ws-detail-title"><strong id="workspace-file-path" class="mono"></strong><span id="workspace-file-meta" class="muted small"></span></div>
+            <div class="row">
+              <button id="workspace-file-mode" class="btn compact" type="button" hidden>编辑</button>
+              <button id="workspace-file-save" class="btn compact primary" type="button" disabled hidden>保存</button>
+              <button id="workspace-file-download" class="btn compact" type="button">下载</button>
+              <button id="workspace-file-delete" class="btn compact danger" type="button">删除</button>
+            </div>
+          </div>
+          <div id="workspace-file-body" class="ws-file-body">
+            <div id="workspace-file-loading" class="muted small" hidden>正在读取文件内容…</div>
+            <pre id="workspace-file-preview" class="ws-code-preview mono" hidden></pre>
+            <textarea id="workspace-file-editor" class="ws-editor mono" rows="16" hidden></textarea>
+            <div id="workspace-file-image-wrap" class="ws-image-wrap" hidden><img id="workspace-file-image" alt="文件预览"></div>
+            <div id="workspace-file-binary" class="ws-binary-note muted" hidden></div>
+          </div>
+        </div>
+      </section>
+    </div>
+  </section>
   <datalist id="known-threads-list"></datalist>
 </div>
 <dialog id="request-detail" class="detail-dialog" aria-labelledby="detail-title"><header class="detail-head"><div><h2 id="detail-title">请求详情</h2><div id="detail-id" class="detail-id"></div></div><button id="detail-close" class="btn" type="button">关闭</button></header><div id="detail-body" class="detail-body"></div></dialog>

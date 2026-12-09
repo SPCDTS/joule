@@ -271,6 +271,36 @@ export class WorkspaceManager {
   }
   readSkillDir(path: string): Promise<SkillDirPackage> { return this.serial(async () => { await this.ensureRuntime(); if (!this.deps.runtime.readSkillDir) throw new Error("sandbox_unavailable"); return this.deps.runtime.readSkillDir(sandboxPath(path)); }); }
   resetRuntime(): Promise<{ reset: boolean }> { return this.serial(async () => { this.hydrated = false; await this.deps.storage.put(EPOCH, (await this.deps.storage.get<number>(EPOCH) ?? 0) + 1); return { reset: Boolean(await this.deps.resetRuntime()) }; }); }
+  clearScratch(): Promise<{ cleared: boolean; reset: boolean }> {
+    return this.serial(async () => {
+      this.ensureTables();
+      const row = this.deps.storage.sql.exec<ScratchRow>("SELECT record_json, expires_at FROM workspace_scratch WHERE id=1").toArray()[0];
+      if (row) await this.deleteScratchObject(row.record_json, true);
+      await this.sweepPrefix(`${await this.scratchPrefix()}/`, 200, false, () => false);
+      this.deps.storage.sql.exec("DELETE FROM workspace_scratch WHERE id=1");
+      await this.notifyScratchChanged();
+      this.hydrated = false;
+      await this.deps.storage.put(EPOCH, (await this.deps.storage.get<number>(EPOCH) ?? 0) + 1);
+      const reset = Boolean(await this.deps.resetRuntime());
+      return { cleared: Boolean(row), reset };
+    });
+  }
+  purge(): Promise<{ clearedScratch: boolean; reset: boolean }> {
+    return this.serial(async () => {
+      this.ensureTables();
+      const row = this.deps.storage.sql.exec<ScratchRow>("SELECT record_json, expires_at FROM workspace_scratch WHERE id=1").toArray()[0];
+      if (row) await this.deleteScratchObject(row.record_json, true);
+      await this.sweepPrefix(`${await this.scratchPrefix()}/`, 200, false, () => false);
+      await this.sweepPrefix(`${await this.resultsPrefix()}/`, 200, false, () => false);
+      this.deps.storage.sql.exec("DELETE FROM workspace_scratch");
+      this.deps.storage.sql.exec("DELETE FROM workspace_ops");
+      await this.notifyScratchChanged();
+      this.hydrated = false;
+      await this.deps.storage.put(EPOCH, (await this.deps.storage.get<number>(EPOCH) ?? 0) + 1);
+      const reset = Boolean(await this.deps.resetRuntime());
+      return { clearedScratch: Boolean(row), reset };
+    });
+  }
   cleanupExpiredScratch(): Promise<{ cleared: boolean }> { return this.serial(() => this.cleanupExpiredScratchImpl()); }
   private async cleanupExpiredScratchImpl() {
     this.ensureTables();
