@@ -82,24 +82,34 @@ export async function runAging({ db, kv, complete, config, now }: MaintenanceCon
   await kv.put(AGING_LAST_RUN_KEY, now); report.ms = Date.now() - started; return report;
 }
 
-const CONSOLIDATE_LAST_RUN_KEY = "maint:consolidate_last_run", PROFILE_SYNTHESIS_MIN = 5;
+const CONSOLIDATE_LAST_RUN_KEY = "maint:consolidate_last_run", PROFILE_SYNTHESIS_SIG_KEY = "maint:profile_synthesis_sig", PROFILE_SYNTHESIS_MIN = 5;
 const ProfileReply = Type.Object({ profile: Type.String() }, { additionalProperties: false });
 const safe = (text: string) => text.replace(/</g, "‹"), utf8Bytes = (text: string) => new TextEncoder().encode(text).byteLength;
+async function memoriesSignature(rows: readonly { id: string; updatedAt: number }[]): Promise<string> {
+  const raw = rows.map(r => `${r.id}:${r.updatedAt}`).sort().join("|");
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(raw));
+  return Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, "0")).join("");
+}
 function parseProfile(raw: string): string | undefined {
   const fenced = /^```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n?```$/i.exec(raw.trim());
   let v: unknown; try { v = JSON.parse(fenced ? fenced[1]! : raw); } catch { return; }
   return Check(ProfileReply, v) ? v.profile.replace(/\r\n?/g, "\n").trim() : undefined;
 }
-export async function synthesizeMindProfile(mind: DurableObjectStub<MindDO>, complete: ExtractComplete, options: { force?: boolean; rebuild?: boolean } = {}) {
+export async function synthesizeMindProfile(mind: DurableObjectStub<MindDO>, complete: ExtractComplete, options: { force?: boolean; rebuild?: boolean; kv?: Pick<DurableObjectStorage, "get" | "put"> } = {}) {
   const [rows, owner] = await Promise.all([mind.recentMemoriesForProfile(200), mind.getOwnerProfile()]);
   if (!rows.length) {
     if ((options.force || options.rebuild) && owner.summary.trim()) {
       await mind.updateOwnerProfile({ summary: "" });
+      if (options.kv) await options.kv.put(PROFILE_SYNTHESIS_SIG_KEY, "");
       return { result: "synthesized" as const };
     }
     return { result: "below_threshold" as const };
   }
   if (!options.force && !options.rebuild && rows.length < PROFILE_SYNTHESIS_MIN) return { result: "below_threshold" as const };
+  const sig = await memoriesSignature(rows);
+  if (!options.force && !options.rebuild && options.kv && owner.summary.trim() && await options.kv.get<string>(PROFILE_SYNTHESIS_SIG_KEY) === sig) {
+    return { result: "unchanged" as const };
+  }
   const day = (ms: number) => formatBeijingTime(ms).slice(0, 10);
   const entries = rows.slice(0, 200).map(r => JSON.stringify({ kind: r.kind, domain: r.domain, text: safe(r.text), updated: day(r.updatedAt) }));
   const prompt = (options.rebuild
@@ -118,12 +128,13 @@ export async function synthesizeMindProfile(mind: DurableObjectStub<MindDO>, com
     if (utf8Bytes(text) > PROFILE_MAX_BYTES) return { result: "oversize" as const };
   }
   await mind.updateOwnerProfile({ summary: text });
+  if (options.kv) await options.kv.put(PROFILE_SYNTHESIS_SIG_KEY, sig);
   return { result: "synthesized" as const };
 }
 export async function runConsolidate({ db, kv, mind, complete, now }: Pick<MaintenanceContext, "db" | "kv" | "mind" | "complete" | "now">, options: { force?: boolean } = {}) {
   const started = Date.now();
   const { dedup } = await mind.dedupMemories();
-  const out = await synthesizeMindProfile(mind, complete, options);
+  const out = await synthesizeMindProfile(mind, complete, { ...options, kv });
   const report = { kind: "consolidate" as const, status: "ok" as const, dedup, profile: out.result, ms: Date.now() - started };
   await db.run("INSERT INTO events(at, kind, detail) VALUES (?, 'memory_consolidate', ?)", Date.now(), JSON.stringify(report));
   await kv.put(CONSOLIDATE_LAST_RUN_KEY, now); return report;

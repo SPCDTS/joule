@@ -7,10 +7,10 @@ import type { Env } from "../env";
 import { isOwnerActor } from "../identity";
 import { formatBeijingTime } from "../memory/types";
 import { ownerIds } from "../policy";
-import { attachTurnContext, escapeTurnContextTags, EVENT_TURN_IDENTITY, formatTurnTime, renderTurnContext, subagentTurnIdentity, turnIdentity } from "../prompt";
+import { attachTurnContext, escapeTurnContextTags, EVENT_TURN_IDENTITY, formatTurnTime, renderTurnContext, subagentTurnIdentity, turnIdentity, wrapUntrustedExternalMessage } from "../prompt";
 import { replyGuardEnabled, type Settings } from "../settings";
 import { formatTurnStepsContext, loadActiveThreadSteps } from "../tools/steps";
-import { isInboundMail, isWeb, parseMailMeta, targetOf, type InboundRow } from "./model";
+import { EXTERNAL_MAIL_TOOLS, EXTERNAL_QQ_TOOLS, externalScopeOf, isExternalUntrustedRow, isInboundMail, isWeb, parseMailMeta, targetOf, type InboundRow } from "./model";
 
 export interface TurnContextDeps {
   env: Env; ctx: DurableObjectState; database: DurableObjectSqliteDatabase; namespace(): Promise<string>; sessionGeneration(): Promise<number>;
@@ -53,7 +53,9 @@ export async function turnContextSections(deps: TurnContextDeps, row: InboundRow
   ]);
   if (deps.env.MIND) {
     const channel = mail ? "email" : row.kind === "schedule" ? "system" : isWeb(row) ? "web" : "qq";
-    deps.ctx.waitUntil(deps.env.MIND.getByName("main").touchConversation("owner", channel, row.scope_name || "owner", mindProjection?.resolvedPersonId).catch(() => {}));
+    const convKey = isUntrustedExternal ? externalScopeOf(row) : "owner";
+    const convTitle = isUntrustedExternal ? (row.scope_name || row.nickname || convKey) : "owner";
+    deps.ctx.waitUntil(deps.env.MIND.getByName("main").touchConversation(convKey, channel, convTitle, isUntrustedExternal ? mindProjection?.resolvedPersonId : undefined).catch(() => {}));
   }
   return [
     { key: "turn-identity", value: identity },
@@ -80,25 +82,127 @@ export async function prepareTurnContexts(deps: TurnContextDeps, harness: Harnes
     if (row && row.turn_context === null) await deps.database.run("UPDATE inbound SET turn_context=? WHERE message_id=? AND turn_context IS NULL", renderTurnContext(await turnContextSections(deps, row)), key);
   }
 }
-export async function injectTurnContexts(database: DurableObjectSqliteDatabase, conversationId: Conversation["id"], messages: readonly Message[]): Promise<{ messages: readonly Message[] } | undefined> {
+export interface InjectTurnContextOptions {
+  env: { QQ_OWNER?: string };
+  currentInput?: InboundRow;
+  principal?: PolicyPrincipal;
+  replyGuardPrompt?: string;
+}
+
+type MatchedInboundRow = Pick<InboundRow, "message_id" | "turn_context" | "kind" | "reply_channel" | "chat_kind" | "chat_id" | "user_id" | "nickname" | "scope_name" | "mail_meta"> & {
+  ts: number;
+  content: string | null;
+  content_type: string | null;
+};
+
+export async function injectTurnContexts(
+  database: DurableObjectSqliteDatabase,
+  conversationId: Conversation["id"],
+  messages: readonly Message[],
+  opts?: InjectTurnContextOptions,
+): Promise<{ messages: readonly Message[] } | undefined> {
   const userTs = messages.filter(m => m.role === "user").map(m => m.timestamp);
-  if (!userTs.length) return undefined;
-  const rows = await database.all<{ ts: number; content: string | null; content_type: string | null; turn_context: string }>(
-    `SELECT json_extract(e.record,'$.model[0].timestamp') AS ts, json_extract(e.record,'$.model[0].content') AS content, json_type(e.record,'$.model[0].content') AS content_type, i.turn_context AS turn_context
-     FROM pi_entries e JOIN pi_submissions s ON s.conversation_id=e.conversation_id AND json_extract(s.record,'$.type')='input' AND json_extract(s.record,'$.entry')=e.id JOIN inbound i ON i.message_id=json_extract(s.record,'$.requestId')
-     WHERE e.conversation_id=? AND json_extract(e.record,'$.kind')='pi.user' AND i.turn_context IS NOT NULL AND i.turn_context!='' AND json_extract(e.record,'$.model[0].timestamp') BETWEEN ? AND ? ORDER BY e.id ASC`,
-    conversationId, Math.min(...userTs), Math.max(...userTs));
-  if (!rows.length) return undefined;
+  const isExternalTurn = opts?.principal?.domain === "external_untrusted" && Boolean(opts.currentInput) && opts.currentInput!.kind !== "event";
+  const isAutonomousTurn = opts?.principal?.domain === "schedule_run" || opts?.currentInput?.kind === "event";
+  const mode = isExternalTurn ? "external" : isAutonomousTurn ? "autonomous" : "owner";
+  if (!userTs.length && mode !== "external") return undefined;
+
+  const rows = userTs.length
+    ? await database.all<MatchedInboundRow>(
+        `SELECT json_extract(e.record,'$.model[0].timestamp') AS ts, json_extract(e.record,'$.model[0].content') AS content, json_type(e.record,'$.model[0].content') AS content_type,
+          i.message_id AS message_id, i.turn_context AS turn_context, i.kind AS kind, i.reply_channel AS reply_channel, i.chat_kind AS chat_kind, i.chat_id AS chat_id,
+          i.user_id AS user_id, i.nickname AS nickname, i.scope_name AS scope_name, i.mail_meta AS mail_meta
+         FROM pi_entries e JOIN pi_submissions s ON s.conversation_id=e.conversation_id AND json_extract(s.record,'$.type')='input' AND json_extract(s.record,'$.entry')=e.id JOIN inbound i ON i.message_id=json_extract(s.record,'$.requestId')
+         WHERE e.conversation_id=? AND json_extract(e.record,'$.kind')='pi.user' AND json_extract(e.record,'$.model[0].timestamp') BETWEEN ? AND ? ORDER BY e.id ASC`,
+        conversationId, Math.min(...userTs), Math.max(...userTs),
+      )
+    : [];
+  const env = opts?.env ?? {};
   const textOf = (c: UserMessage["content"]) => typeof c === "string" ? c : c.flatMap(b => b.type === "text" ? [b.text] : []).join("\n");
   const rowText = (r: { content: string | null; content_type: string | null }) => { if (r.content === null) return undefined; if (r.content_type !== "array") return r.content; try { return textOf(JSON.parse(r.content) as UserMessage["content"]); } catch { return undefined; } };
-  let cursor = 0, changed = false;
-  const next = messages.map(m => {
-    if (m.role !== "user") return m;
-    const raw = textOf(m.content), idx = rows.findIndex((r, i) => i >= cursor && Number(r.ts) === m.timestamp && rowText(r) === raw);
-    if (idx < 0) return m;
-    cursor = idx + 1; changed = true; const block = rows[idx]!.turn_context;
-    return typeof m.content === "string" ? { ...m, content: attachTurnContext(m.content, block) }
-      : { ...m, content: [...m.content.map(p => p.type === "text" ? { ...p, text: escapeTurnContextTags(p.text) } : p), { type: "text" as const, text: block }] };
-  });
+
+  const segments: { row?: MatchedInboundRow; messages: Message[] }[] = [];
+  let cursor = 0;
+  for (const m of messages) {
+    if (m.role === "user") {
+      const raw = textOf(m.content), idx = rows.findIndex((r, i) => i >= cursor && Number(r.ts) === m.timestamp && rowText(r) === raw);
+      if (idx >= 0) {
+        cursor = idx + 1;
+        segments.push({ row: rows[idx]!, messages: [m] });
+      } else if (opts?.replyGuardPrompt && raw === opts.replyGuardPrompt && segments.length > 0) {
+        segments[segments.length - 1]!.messages.push(m);
+      } else {
+        segments.push({ messages: [m] });
+      }
+    } else if (segments.length > 0) {
+      segments[segments.length - 1]!.messages.push(m);
+    } else {
+      segments.push({ messages: [m] });
+    }
+  }
+
+  const currentScope = isExternalTurn ? externalScopeOf(opts!.currentInput!) : undefined;
+  const allowedTools = isExternalTurn ? (isInboundMail(opts!.currentInput!) ? EXTERNAL_MAIL_TOOLS : EXTERNAL_QQ_TOOLS) : undefined;
+  let changed = false;
+  const next: Message[] = [];
+
+  for (const seg of segments) {
+    const ext = seg.row !== undefined && isExternalUntrustedRow(env, seg.row);
+    const keepSeg = mode === "external"
+      ? Boolean(seg.row && ext && externalScopeOf(seg.row) === currentScope)
+      : mode === "autonomous"
+        ? !ext
+        : true;
+    if (!keepSeg) {
+      for (const m of seg.messages) {
+        if (m.role === "system") next.push(m);
+        else changed = true;
+      }
+      continue;
+    }
+
+    const isCurrentSeg = Boolean(opts?.currentInput?.message_id && seg.row?.message_id === opts.currentInput.message_id);
+    for (let i = 0; i < seg.messages.length; i++) {
+      const m = seg.messages[i]!;
+      if (m.role === "user" && seg.row && !seg.messages.slice(0, i).some(prev => prev.role === "user")) {
+        if (mode === "owner" && ext) {
+          const mail = parseMailMeta(seg.row);
+          const meta = {
+            channel: (mail ? "email" : "qq") as "email" | "qq",
+            scope: externalScopeOf(seg.row),
+            sender: mail ? (mail.senderLabel || mail.sender) : (seg.row.nickname || seg.row.user_id),
+          };
+          changed = true;
+          next.push(typeof m.content === "string"
+            ? { ...m, content: wrapUntrustedExternalMessage(m.content, meta) }
+            : { ...m, content: m.content.map(p => p.type === "text" ? { ...p, text: wrapUntrustedExternalMessage(p.text, meta) } : p) });
+          continue;
+        }
+        const block = seg.row.turn_context;
+        if (block) {
+          changed = true;
+          next.push(typeof m.content === "string"
+            ? { ...m, content: attachTurnContext(m.content, block) }
+            : { ...m, content: [...m.content.map(p => p.type === "text" ? { ...p, text: escapeTurnContextTags(p.text) } : p), { type: "text" as const, text: block }] });
+          continue;
+        }
+      }
+      if (mode === "external" && m.role === "toolResult" && !isCurrentSeg && !m.isError && allowedTools && !allowedTools.has(m.toolName)) {
+        changed = true;
+        next.push({ ...m, content: [{ type: "text" as const, text: "[restricted tool output omitted]" }] });
+        continue;
+      }
+      next.push(m);
+    }
+  }
+
+  if (mode === "external" && !next.some(m => m.role === "user")) {
+    const lastUser = [...messages].reverse().find(m => m.role === "user");
+    if (lastUser) {
+      changed = true;
+      next.push(lastUser);
+    }
+  }
+
   return changed ? { messages: next } : undefined;
 }

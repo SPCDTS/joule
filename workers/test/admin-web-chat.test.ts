@@ -1,4 +1,4 @@
-import { abortAllDurableObjects, env, reset, runInDurableObject } from "cloudflare:test";
+import { abortAllDurableObjects, env, evictDurableObject, reset, runInDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall, type FauxResponseFactory } from "@earendil-works/pi-ai/providers/faux";
 import { AlertStore } from "../src/alerts";
@@ -15,7 +15,7 @@ import type { Settings, SettingsSnapshot } from "../src/settings";
 import { TokenVault } from "../src/shared/crypto";
 import { sha256Bytes } from "../src/shared/hash";
 import worker from "../src/index";
-import { TEST_STORE_KEY, TOKEN, action, adminEnv, connect, input, login, fakeRemote, reply } from "./helpers";
+import { TEST_STORE_KEY, TOKEN, action, adminEnv, connect, input, login, fakeRemote, reply, scriptedModel } from "./helpers";
 
 function admin(method: string, path: string, body?: unknown, token: string | null = TOKEN) {
   const headers: Record<string, string> = {};
@@ -294,6 +294,24 @@ describe("admin routes, session, settings, alerts and web chat", () => {
     const cimd = await worker.fetch(new Request(`${env.PUBLIC_ORIGIN}/oauth/client-metadata.json`), env);
     expect(cimd.status).toBe(200);
     expect(await cimd.json()).toMatchObject({ client_id: `${env.PUBLIC_ORIGIN}/oauth/client-metadata.json`, token_endpoint_auth_method: "none" });
+
+    // Deprecated non-owner thread routes & event queries are rejected
+    expect((await admin("POST", "/admin/threads/group%3A200000001/stop")).status).toBe(404);
+    expect((await admin("GET", "/admin/threads/work%3Aevents/subagents")).status).toBe(404);
+    expect((await admin("GET", "/admin/threads/ext%3Amail%3A0123456789abcdef/workspace")).status).toBe(404);
+    expect((await admin("GET", "/admin/events?thread=group:200000001")).status).toBe(400);
+
+    // Inbound mail records origin === "mail" in turn timings
+    await evictDurableObject(owner);
+    scriptedModel([{ name: "", args: {} }]);
+    expect(await owner.deliverMail({
+      messageId: "mail:origin-check-1", text: "来信来源统计测试", sender: "alice@example.com",
+      mailbox: "me@joule.test", mailId: "origin-check-1", subject: "Origin",
+    })).toBe("accepted");
+    await expect.poll(async () => {
+      const turns = await env.REQUESTS.getByName("main").recentTurns("owner", 10);
+      return turns.find(t => t.inputId === "mail:origin-check-1")?.origin;
+    }, { timeout: 8_000 }).toBe("mail");
   });
 
   it("handles Cloudflare OAuth grant, single-shot management proposals, and admin guard", async () => {

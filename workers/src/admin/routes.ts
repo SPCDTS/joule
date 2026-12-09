@@ -23,7 +23,7 @@ import { threadView, workspaceView, type AdminContext, type AdminRoute } from ".
 export type { AdminContext, AdminRoute } from "./read-views";
 
 const CSP = "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
-const THREAD_KEY = `owner|group:${QQ_ID}|private:${QQ_ID}|work:(?:events|(?:schedule|commitment):[0-9a-f-]{36})|ext:mail:[a-f0-9]{16}`;
+const THREAD_KEY = "owner";
 const SERVER = "[A-Za-z][A-Za-z0-9_-]{0,63}", SOURCE = "[A-Za-z][A-Za-z0-9_:-]{0,63}", SKILL = "[^/]{1,128}", strict = { additionalProperties: false } as const;
 const SECRET_NAMES = ["ADMIN_TOKEN", "NAPCAT_TOKEN", "QQ_OWNER", "QQ_ALLOW_USERS", "QQ_ALLOW_GROUPS", "OAUTH_STORE_KEY", ...PROVIDER_SECRET_NAMES] as const;
 const MIND_DOMAINS = ["self", "owner", "person", "world", "project", "commitment"] as const;

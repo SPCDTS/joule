@@ -154,4 +154,42 @@ describe("skill state runtime, publishing and scoped grants", () => {
     expect(cleared.status).toBe(200);
     expect(bash).toHaveBeenCalledTimes(1);
   });
+
+  it("denies skill_state_* on schedule_run turns while allowing skill_list/skill_bash and interactive owner skill_state_list", async () => {
+    await seedShopSkill();
+    const seen = scriptedModel([
+      {
+        name: "codemode",
+        args: {
+          code: [
+            'const out = [];',
+            'for (const fn of [',
+            '  () => tools.skill_state_list({skill:"shop"}),',
+            '  () => tools.skill_state_import({skill:"shop",fromPath:"/scratch/a.txt",toPath:"a.txt"}),',
+            '  () => tools.skill_state_clear({skill:"shop"}),',
+            ']) {',
+            '  try { out.push("OK:" + JSON.stringify(await fn())); } catch (e) { out.push("ERR:" + String(e)); }',
+            '}',
+            'out.push("LIST:" + JSON.stringify(await tools.skill_list({})));',
+            'text(out.join("\\n"));',
+          ].join("\n"),
+        },
+      },
+      { name: "", args: {} },
+      { name: "codemode", args: { code: 'text(JSON.stringify(await tools.skill_state_list({skill:"shop"})));' } },
+      { name: "", args: {} },
+    ]);
+    const ownerDo = env.THREAD.getByName("owner");
+    expect(await ownerDo.deliverAutonomous({ messageId: "schedule:skill-guard:1", text: "巡检技能状态" })).toBe("accepted");
+    await expect.poll(async () => runInDurableObject(ownerDo, (_i, s) =>
+      s.storage.sql.exec<{ status: string }>("SELECT status FROM inbound WHERE message_id='schedule:skill-guard:1'").one().status,
+    ), { timeout: 8_000 }).toBe("done");
+    expect(seen.outputs[0]?.split("ERR:").length).toBe(4);
+    expect(seen.outputs[0]).toContain("skill_denied");
+    expect(seen.outputs[0]).toContain('LIST:{"skills":[{"skill":"shop"');
+
+    await ownerDo.submit(input(10, "交互查看技能状态", 10000001));
+    expect(seen.outputs[1]).toContain('"skill":"shop"');
+    expect(seen.outputs[1]).toContain('"fileCount":0');
+  });
 });

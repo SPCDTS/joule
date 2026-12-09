@@ -6,7 +6,7 @@ import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import { openDurableObjectSqliteStorage, type DurableObjectSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import { Type } from "typebox";
 import { classifyToolAction, requiresProposal } from "../agency/policy";
-import { canManageControlPlane, canUseMedia, canUseSkillRuntime, canUseSteps, type PolicyPrincipal } from "../auth/policy";
+import { canManageControlPlane, canManageSkillState, canUseMedia, canUseSkillRuntime, canUseSteps, type PolicyPrincipal } from "../auth/policy";
 import { createAccessExtension } from "../auth/tools";
 import { installCodemode } from "../codemode";
 import { QQ_CONTEXT_DESCRIPTION, QQ_CONTEXT_PARAMETERS, recall } from "../context";
@@ -47,13 +47,11 @@ import { createOpsExtension } from "../tools/ops";
 import { clearThreadSteps, createStepsExtension } from "../tools/steps";
 import { createWebPageTool } from "../tools/web-page";
 import { createWorkspaceAdminExtension } from "../tools/workspace-admin";
-import { isInboundMail, isWeb, isWebAdmin, parseMailMeta, targetOf, type InboundRow, type ToolProfile } from "./model";
+import { EXTERNAL_MAIL_TOOLS, EXTERNAL_QQ_TOOLS, isInboundMail, isWeb, isWebAdmin, parseMailMeta, targetOf, type InboundRow, type ToolProfile } from "./model";
 
 const context = BACKGROUND_CONTEXT;
 const EVENT_MODEL_TOOLS = new Set(["send_message", "qq_context", "mind_recall", "gmail_search", "gmail_read", "outlook_read", "mail_list", "mail_read", "web_page", "read_skill"]);
-const EXTERNAL_QQ_TOOLS = new Set(["send_message", "qq_context", "note_observation", "relay_to_owner", "web_page"]);
-const EXTERNAL_MAIL_TOOLS = new Set(["mail_thread_reply", "note_observation", "relay_to_owner", "web_page"]);
-const REPLY_GUARD_PROMPT = "系统提示：你刚才直接输出的文字用户看不到，且本轮尚未调用 send_message 或 send_file 发送任何内容。若需要将上述内容回复给用户，请立即调用 send_message 发送纯文本回复；若本轮确实无需对外回复，请直接结束且不要输出正文。";
+export const REPLY_GUARD_PROMPT = "系统提示：你刚才直接输出的文字用户看不到，且本轮尚未调用 send_message 或 send_file 发送任何内容。若需要将上述内容回复给用户，请立即调用 send_message 发送纯文本回复；若本轮确实无需对外回复，请直接结束且不要输出正文。";
 export type SharedHarness = { harness: Harness; root: Conversation; registry: Registry; models: MutableModels; selection: ModelSelection; switchCompactKeepTokens?: number; flushTelemetry(): Promise<void>; clearTraceBinding(): void };
 export type Runtime = SharedHarness & { profile: ToolProfile; mcp: ThreadMcp; recovered: boolean };
 
@@ -90,7 +88,7 @@ interface ThreadRuntimeHost {
   currentInput(harness: Harness, read: Pick<Harness, "snapshot">, conversationId: Conversation["id"], context: Context): Promise<InboundRow | undefined>;
   currentRunInputId(harness: Harness, read: Pick<Harness, "snapshot">, conversationId: Conversation["id"], context: Context): Promise<string | undefined>;
   prepareTurnContexts(harness: Harness, read: Pick<Harness, "snapshot">, conversationId: Conversation["id"], context: Context): Promise<void>;
-  injectTurnContexts(conversationId: Conversation["id"], messages: readonly Message[]): Promise<{ messages: readonly Message[] } | undefined>;
+  injectTurnContexts(conversationId: Conversation["id"], messages: readonly Message[], opts?: { currentInput?: InboundRow; principal?: PolicyPrincipal; replyGuardPrompt?: string }): Promise<{ messages: readonly Message[] } | undefined>;
   policyPrincipal(input: InboundRow | undefined): Promise<PolicyPrincipal | undefined>;
   sessionGeneration(): Promise<number>; ownerTurnKind(input: InboundRow): Promise<TurnKind | undefined>; codingPrincipal(input: InboundRow | undefined): Promise<PolicyPrincipal | undefined>;
   subagentCaller(input: InboundRow | undefined, selection: { spawn?: boolean; sandboxId?: string; mcpTools?: McpToolSelection }): Promise<SubagentCaller | undefined>;
@@ -179,7 +177,17 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
       };
       const ownerMgmtInput = async (api: ToolExecutionApi, c: Context) => { const i = await curInput(api, c), p = i ? await host.policyPrincipal(i) : undefined; return p && canManageControlPlane(p) ? i : undefined; };
       const ownerMayManage = async (api: ToolExecutionApi, c: Context) => !!await ownerMgmtInput(api, c);
-      registry.install(defineExtension({ name: "cs-turn-context", hooks: [hook(GenerationTask, { beforeRequest: async ({ messages }, api, c) => { await host.prepareTurnContexts(getHarness(), api, api.conversationId, c); return host.injectTurnContexts(api.conversationId, messages); } })] }));
+      registry.install(defineExtension({
+        name: "cs-turn-context",
+        hooks: [hook(GenerationTask, {
+          beforeRequest: async ({ messages }, api, c) => {
+            await host.prepareTurnContexts(getHarness(), api, api.conversationId, c);
+            const cur = await curInput(api, c);
+            const principal = await host.policyPrincipal(cur);
+            return host.injectTurnContexts(api.conversationId, messages, { currentInput: cur, principal, replyGuardPrompt: REPLY_GUARD_PROMPT });
+          },
+        })],
+      }));
       registry.install(defineExtension({
         name: "cs-workers",
         hooks: [hook(GenerationTask, {
@@ -305,7 +313,7 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
       registry.install(objectFileTools(async (api, c, sandboxId) => { if (!await (sandboxId ? ownerTaskAllowed : codingAllowed)(api, c)) throw new Error("permission_denied"); return workspaceFor(sandboxId); }, logSandboxError));
       registry.install(skillRuntimeExtension({
         namespace: ns, registry: host.env.REGISTRY.getByName("main"),
-        caller: async (api, c) => { const p = await host.policyPrincipal(await curInput(api, c)); return p && canUseSkillRuntime(p) ? { scope: ns, origin: p.replyChannel } : undefined; },
+        caller: async (api, c) => { const p = await host.policyPrincipal(await curInput(api, c)); return p && canUseSkillRuntime(p) ? { scope: ns, origin: p.replyChannel, interactiveOwner: canManageSkillState(p) } : undefined; },
         sandbox: name => host.env.SANDBOX.getByName(name), audit: (op, detail) => host.audit("skill_runtime", { op, ...detail }),
       }));
       if (ns === "owner") {

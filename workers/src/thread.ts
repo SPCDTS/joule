@@ -30,7 +30,7 @@ import { safeClip } from "./shared/redact";
 import { SkillCatalog } from "./skills";
 import { RETENTION_MS, subagentName } from "./subagent/model";
 import { ParentSubagents, SUBAGENT_SCHEMA } from "./subagent/parent";
-import { AGENT_WAKE, RECOVERY_MS, RUNTIME_WAKE, dropLegacyProjections, isInboundMail, isWeb, isWebAdmin, profileOf, targetOf, type InboundRow, type TurnResult } from "./thread/model";
+import { AGENT_WAKE, RECOVERY_MS, RUNTIME_WAKE, dropLegacyProjections, isInboundMail, isWeb, isWebAdmin, profileOf, targetOf, turnOrigin, type InboundRow, type TurnResult } from "./thread/model";
 import { ThreadPolicy } from "./thread/policy";
 import { applyToolProfile, openThreadRuntime, readAnswerText, type Runtime } from "./thread/runtime";
 import { ThreadSubagentRuntime } from "./thread/subagent";
@@ -151,7 +151,7 @@ export class ThreadDO extends DurableObject<Env> {
     return openThreadRuntime({
       env: this.env, ctx: this.ctx, database: this.database, skills: this.skills, subagents: this.subagents, namespace: () => this.namespace(), models: () => this.models(), modelFetch: this.modelAlarm.fetch, loadSettings: f => this.loadSettings(f),
       currentInput: (h, r, id, c) => this.currentInput(h, r, id, c), currentRunInputId: (h, r, id, c) => this.currentRunInputId(h, r, id, c),
-      prepareTurnContexts: (h, r, id, c) => prepareTurnContexts(this.turnContextDeps(), h, r, id, c), injectTurnContexts: (id, msgs) => injectTurnContexts(this.database, id, msgs),
+      prepareTurnContexts: (h, r, id, c) => prepareTurnContexts(this.turnContextDeps(), h, r, id, c), injectTurnContexts: (id, msgs, opts) => injectTurnContexts(this.database, id, msgs, { ...opts, env: this.env }),
       sessionGeneration: () => this.sessionGeneration(),
       ownerTurnKind: i => this.ownerTurnKind(i), codingPrincipal: i => this.policy.codingPrincipalForInput(i), policyPrincipal: i => this.policy.resolvePolicyPrincipal(i),
       subagentCaller: (i, sel) => this.subagentHost.subagentCaller(i, sel), scheduleAccess: i => this.scheduleAccess(i), mcpAuthority: i => this.policy.mcpAuthority(i),
@@ -225,7 +225,7 @@ export class ThreadDO extends DurableObject<Env> {
         let updated = false;
         for (const row of await this.database.all<InboundRow>("SELECT * FROM inbound WHERE status='queued' AND revoked=0 ORDER BY rowid LIMIT 20")) {
           await this.database.run("UPDATE inbound SET status='failed' WHERE message_id=? AND status='queued'", row.message_id); this.track(row.message_id, undefined); updated = true;
-          await this.env.REGISTRY.getByName("main").recordTurn({ scope: ns, origin: isWeb(row) ? "web" : "qq", outcome: error instanceof Error && /auth|unauthorized|credential/i.test(error.message) ? "auth_failed" : "failed" }).catch(err => logDiag(this.env, this.ctx, { event: "turn_outcome_report_failed", thread: ns, error: err }));
+          await this.env.REGISTRY.getByName("main").recordTurn({ scope: ns, origin: turnOrigin(row), outcome: error instanceof Error && /auth|unauthorized|credential/i.test(error.message) ? "auth_failed" : "failed" }).catch(err => logDiag(this.env, this.ctx, { event: "turn_outcome_report_failed", thread: ns, error: err }));
         }
         if (updated && ns) notifyAdmin(this.env, this.ctx, { topics: ["chat"], thread: ns, actor: "thread" });
         return;
@@ -238,7 +238,7 @@ export class ThreadDO extends DurableObject<Env> {
       pumping: for (;;) {
         let rows = (await this.database.all<InboundRow>("SELECT * FROM inbound WHERE status='queued' AND revoked=0 AND when_busy IS NULL ORDER BY rowid")).filter(r => !deferred.has(r.message_id));
         if (rows.some(github) && !await this.idle(runtime)) { waitForIdle(); for (const r of rows) if (github(r)) deferred.add(r.message_id); rows = rows.filter(r => !deferred.has(r.message_id)); }
-        const barrier = rows.findIndex(r => profileOf(r) !== runtime.profile), admissible = rows.slice(0, barrier < 0 ? rows.length : barrier);
+        const barrier = rows.findIndex(r => profileOf(r, this.env) !== runtime.profile), admissible = rows.slice(0, barrier < 0 ? rows.length : barrier);
         if (admissible.length && await this.syncModel(runtime) === "deferred") { if (!this.switchCompacting) waitForIdle(); return; }
         for (const row of admissible) {
           if (github(row)) {
@@ -256,9 +256,9 @@ export class ThreadDO extends DurableObject<Env> {
           }
           this.track(row.message_id, sub);
         }
-        const next = rows.find(r => profileOf(r) !== runtime.profile); if (!next) return;
+        const next = rows.find(r => profileOf(r, this.env) !== runtime.profile); if (!next) return;
         if (!await this.idle(runtime)) { waitForIdle(); return; }
-        await applyToolProfile(runtime, profileOf(next), this.ctx.storage);
+        await applyToolProfile(runtime, profileOf(next, this.env), this.ctx.storage);
       }
     }).catch(async error => { logDiag(this.env, this.ctx, { event: "thread_pump_failed", thread: await this.namespace().catch(() => undefined), error }); throw error; });
   }
@@ -286,7 +286,7 @@ export class ThreadDO extends DurableObject<Env> {
       });
       if (row) {
         notifyAdmin(this.env, this.ctx, { topics: ["chat"], thread: ns, actor: "thread" });
-        await this.env.REGISTRY.getByName("main").recordTurn({ scope: ns, origin: isWeb(row) ? "web" : "qq", outcome: status === "done" ? "ok" : authFailed ? "auth_failed" : "failed" }).catch(err => logDiag(this.env, this.ctx, { event: "turn_outcome_report_failed", thread: ns, turnId: row.turn_id ?? undefined, error: err }));
+        await this.env.REGISTRY.getByName("main").recordTurn({ scope: ns, origin: turnOrigin(row), outcome: status === "done" ? "ok" : authFailed ? "auth_failed" : "failed" }).catch(err => logDiag(this.env, this.ctx, { event: "turn_outcome_report_failed", thread: ns, turnId: row.turn_id ?? undefined, error: err }));
         if (row.turn_id) {
           const settledAt = Date.now(), receivedAt = Math.round(row.received_at < 1e12 ? row.received_at * 1000 : row.received_at), admittedAt = row.admitted_at ?? receivedAt;
           const tq = (byTurn: boolean) => { const f = byTurn ? "IN (SELECT message_id FROM inbound WHERE turn_id=?)" : "=?"; return isWeb(row)
@@ -294,7 +294,7 @@ export class ThreadDO extends DurableObject<Env> {
             : `SELECT MIN(o.sent_at) AS first_sent,MAX(o.sent_at-COALESCE(i.created_at,o.sent_at)) AS delivery_wait FROM outbox o LEFT JOIN outgoing_intents i ON i.id=o.delivery_id WHERE o.input_id ${f}`; };
           let out = await this.database.get<{ first_sent: number | null; delivery_wait: number | null }>(tq(false), ...(isWeb(row) ? [messageId, messageId] : [messageId]));
           if (out?.first_sent == null) out = await this.database.get<{ first_sent: number | null; delivery_wait: number | null }>(tq(true), ...(isWeb(row) ? [row.turn_id, row.turn_id] : [row.turn_id]));
-          this.ctx.waitUntil(this.env.REQUESTS.getByName("main").recordTurnTiming({ thread: ns, turnId: row.turn_id, inputId: messageId, kind: row.kind, origin: isWeb(row) ? "web" : "qq", status, receivedAt, admittedAt, queueWaitMs: Math.max(0, admittedAt - receivedAt), firstDeliveredAt: out?.first_sent ?? null, deliveryWaitMs: out?.first_sent != null && out.delivery_wait != null ? Math.max(0, out.delivery_wait) : null, endedAt: settledAt, totalMs: Math.max(0, settledAt - receivedAt) }).catch(err => logDiag(this.env, this.ctx, { event: "turn_timing_report_failed", thread: ns, turnId: row.turn_id ?? undefined, error: err })));
+          this.ctx.waitUntil(this.env.REQUESTS.getByName("main").recordTurnTiming({ thread: ns, turnId: row.turn_id, inputId: messageId, kind: row.kind, origin: turnOrigin(row), status, receivedAt, admittedAt, queueWaitMs: Math.max(0, admittedAt - receivedAt), firstDeliveredAt: out?.first_sent ?? null, deliveryWaitMs: out?.first_sent != null && out.delivery_wait != null ? Math.max(0, out.delivery_wait) : null, endedAt: settledAt, totalMs: Math.max(0, settledAt - receivedAt) }).catch(err => logDiag(this.env, this.ctx, { event: "turn_timing_report_failed", thread: ns, turnId: row.turn_id ?? undefined, error: err })));
           if (this.runtime) await this.runtime.then(r => r.flushTelemetry()).catch(() => {});
           if (!await this.database.get("SELECT 1 FROM inbound WHERE turn_id=? AND status='queued' LIMIT 1", row.turn_id)) {
             if (this.runtime) await this.runtime.then(r => r.clearTraceBinding()).catch(() => {});
@@ -444,11 +444,20 @@ export class ThreadDO extends DurableObject<Env> {
       await this.initialize(); await this.bindNamespace(thread);
       const prev = await this.database.get<InboundRow>("SELECT * FROM inbound WHERE message_id=?", key);
       if (prev) return prev.text === text ? { id: key, status: prev.status, duplicate: true } : { error: "request_conflict" as const };
-      const last = await this.database.get<InboundRow>("SELECT * FROM inbound WHERE reply_channel='qq' AND kind='message' ORDER BY rowid DESC LIMIT 1");
+      const owners = ownerIds(this.env);
+      const last = thread === "owner"
+        ? (owners.length
+            ? await this.database.get<InboundRow>(
+                `SELECT * FROM inbound WHERE reply_channel='qq' AND kind='message' AND chat_kind='private' AND mail_meta IS NULL AND user_id IN (${owners.map(() => "?").join(",")}) ORDER BY rowid DESC LIMIT 1`,
+                ...owners,
+              )
+            : undefined)
+        : await this.database.get<InboundRow>("SELECT * FROM inbound WHERE reply_channel='qq' AND kind='message' ORDER BY rowid DESC LIMIT 1");
       const kind = thread.startsWith("group:") ? "group" : "private", chatId = thread === "owner" ? last?.chat_id ?? ownerQqId(this.env) ?? "owner" : thread.slice(thread.indexOf(":") + 1);
+      const scopeName = thread === "owner" ? "" : (last?.scope_name ?? "");
       await this.database.transaction(async tx => {
         await tx.run("INSERT INTO inbound(message_id,platform_message_id,user_id,self_id,text,received_at,status,chat_kind,chat_id,nickname,scope_name,kind,reply_channel,session_generation) VALUES(?,?,?,?,?,?,'queued',?,?,?,?,'message','web',(SELECT generation FROM session_state WHERE id=1))",
-          key, requestId, thread === "owner" ? "owner" : "admin:web", last?.self_id ?? "", text, Date.now() / 1000, kind, chatId, "主人", last?.scope_name ?? "");
+          key, requestId, thread === "owner" ? "owner" : "admin:web", last?.self_id ?? "", text, Date.now() / 1000, kind, chatId, "主人", scopeName);
         await this.armPump();
       });
       notifyAdmin(this.env, this.ctx, { topics: ["chat"], thread, actor: "thread" });

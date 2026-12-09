@@ -299,4 +299,40 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
     await expect.poll(async () => (await mind.listProposals("executed"))[0]?.id, { timeout: 8_000 }).toBe(prop.id);
     expect(remote.state.calls).toBe(2);
   });
+
+  it("skips redundant nightly profile synthesis when MindDO memories are unchanged", async () => {
+    await owner().stats();
+    const mind = env.MIND.getByName("main");
+    for (let i = 1; i <= 5; i++) {
+      await mind.remember({
+        domain: "owner", visibility: "owner_private", trust: "owner_direct", kind: "fact",
+        text: `主人稳定偏好条目 ${i}`, sourceThread: "owner", author: "owner",
+      });
+    }
+    const fakeComp = vi.fn(async () => ({ text: JSON.stringify({ profile: "稳定画像总结" }) }));
+    await runInDurableObject(owner(), async (inst, state) => {
+      const db = new DurableObjectSqliteDatabase(state.storage);
+      const innerMind = () => (inst as unknown as { env: Env }).env.MIND.getByName("main") as unknown as DurableObjectStub<MindDO>;
+
+      const first = await runConsolidate({ db, kv: state.storage, mind: innerMind(), complete: fakeComp, now: Date.now() });
+      expect(first.profile).toBe("synthesized");
+      expect(fakeComp).toHaveBeenCalledTimes(1);
+
+      const second = await runConsolidate({ db, kv: state.storage, mind: innerMind(), complete: fakeComp, now: Date.now() + 86_400_000 });
+      expect(second.profile).toBe("unchanged");
+      expect(fakeComp).toHaveBeenCalledTimes(1);
+    });
+
+    await mind.remember({
+      domain: "owner", visibility: "owner_private", trust: "owner_direct", kind: "fact",
+      text: "主人新增偏好条目 6", sourceThread: "owner", author: "owner",
+    });
+    await runInDurableObject(owner(), async (inst, state) => {
+      const db = new DurableObjectSqliteDatabase(state.storage);
+      const innerMind = () => (inst as unknown as { env: Env }).env.MIND.getByName("main") as unknown as DurableObjectStub<MindDO>;
+      const third = await runConsolidate({ db, kv: state.storage, mind: innerMind(), complete: fakeComp, now: Date.now() + 172_800_000 });
+      expect(third.profile).toBe("synthesized");
+      expect(fakeComp).toHaveBeenCalledTimes(2);
+    });
+  });
 });

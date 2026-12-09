@@ -34,7 +34,7 @@ export type RequestRecord = RequestScope & {
   binding?: RequestBinding; toolCalls?: { id: string; name: string }[];
 };
 export type TurnTiming = {
-  thread: string; turnId: string; inputId: string; kind: string; origin: "qq" | "web"; status: "done" | "failed";
+  thread: string; turnId: string; inputId: string; kind: string; origin: "qq" | "web" | "mail"; status: "done" | "failed";
   receivedAt: number; admittedAt: number; queueWaitMs: number; firstDeliveredAt: number | null;
   deliveryWaitMs: number | null; endedAt: number; totalMs: number;
 };

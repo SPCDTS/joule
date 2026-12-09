@@ -1,7 +1,5 @@
 import { redactInPlace } from "../shared/redact";
 
-export const ANY_THREAD_RE = /^(?:owner|(?:group|private):[1-9][0-9]{0,19}|work:(?:events|(?:schedule|commitment):[0-9a-f-]{36})|ext:mail:[a-f0-9]{16})$/;
-
 export const isOwnerThread = (ns: string) => ns === "owner";
 export const isPrivilegedThread = (ns: string) => isOwnerThread(ns);
 
