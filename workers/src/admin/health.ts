@@ -71,7 +71,7 @@ export async function healthReport(env: Env, options: { timeoutMs?: number } = {
     requests: requests === null ? "unavailable" : requests.detailUtilization >= 0.9 || requests.recentErrors1h >= 20 ? "degraded" : "ready",
     r2,
     events: "error" in events ? "unavailable" : events.sources.some(s => s.degraded || s.paused) ? "degraded" : "ready",
-    schedule: "error" in schedule ? "unavailable" : schedule.paused > 0 ? "degraded" : "ready",
+    schedule: "error" in schedule ? "unavailable" : schedule.abnormalPaused > 0 ? "degraded" : "ready",
     sandbox: sandbox.status === "unavailable" ? "degraded" : sandboxIssue ? "degraded" : "ready",
     mcp: mcp === null ? "unavailable" : mcp.some(a => a.issue !== undefined) ? "degraded" : "ready",
   } satisfies Record<"worker" | "bridge" | "model" | "requests" | "r2" | "events" | "schedule" | "sandbox" | "mcp", HealthState>;
