@@ -9,7 +9,7 @@ import type { SubagentCapabilityHost, SubagentCodingOperation } from "../mcp/del
 import type { MindDomain } from "../mind/types";
 import { isOwnerActor } from "../identity";
 import { ownerIds } from "../policy";
-import { decodeFileRead, isUnexpectedSandboxFailure, sandboxFailure, sandboxPath, SCRATCH_ROOT, type ReadResult, type SandboxFailure } from "../sandbox/client";
+import { decodeFileRead, isUnexpectedSandboxFailure, normalizeToolPath, sandboxFailure, type ReadResult, type SandboxFailure } from "../sandbox/client";
 import { fileKey } from "../sandbox/object-files";
 import type { WorkspaceOperation, WorkspaceRunResult } from "../sandbox/workspace";
 import { classifyError, logDiag } from "../shared/diagnostics";
@@ -103,7 +103,7 @@ export class ThreadSubagentRuntime {
       catch (e) { const code = sandboxFailure(e); logFailure("subagent_read", code, e); return errOut(code); }
     }
     let op: WorkspaceOperation;
-    try { op = operation.kind === "write" ? { kind: "write", path: sandboxPath(operation.path), text: operation.content } : operation.kind === "exec" ? { kind: "exec", command: operation.command, cwd: sandboxPath(operation.cwd ?? SCRATCH_ROOT), timeoutMs: operation.timeoutMs } : { ...operation, path: sandboxPath(operation.path) }; }
+    try { op = operation.kind === "write" ? { kind: "write", path: normalizeToolPath(operation.path), text: operation.content } : operation.kind === "exec" ? { kind: "exec", command: operation.command, ...(operation.cwd !== undefined ? { cwd: normalizeToolPath(operation.cwd) } : {}), timeoutMs: operation.timeoutMs } : { ...operation, path: normalizeToolPath(operation.path) }; }
     catch (e) { return errOut(sandboxFailure(e)); }
     let result: WorkspaceRunResult;
     try { result = await sandbox.run({ operationId: "sub:" + id + ":" + operation.operationId, operation: op }) as unknown as WorkspaceRunResult; }
@@ -127,13 +127,13 @@ export class ThreadSubagentRuntime {
     if ((await this.subagentAccess(id))?.capabilities.coding) {
       const s = await this.subagentWorkspaceFiles(id);
       if (path.startsWith("r2://")) { const n = "r2://" + fileKey(path); return { bytes: await s.readObject(n), mime: "application/octet-stream", name: n.split("/").at(-1) ?? "file" }; }
-      return s.readBlob(sandboxPath(path));
+      return s.readBlob(normalizeToolPath(path));
     }
     const n = "r2://" + fileKey(path);
     if (!await this.deps.env.SUBAGENT.getByName(subagentName(await this.deps.namespace(), id)).agentFileAllowed(n)) throw new Error("delegation_denied");
     return { bytes: await (await this.subagentAttachmentWorkspace(id)).readObject(n), mime: "application/octet-stream", name: n.split("/").at(-1) ?? "file" };
   }
-  async subagentWriteFile(id: string, path: string, content: string | Uint8Array, operationId?: string) { return { bytes: (await (await this.subagentWorkspaceFiles(id)).writeFile(sandboxPath(path), content, operationId)).bytes }; }
+  async subagentWriteFile(id: string, path: string, content: string | Uint8Array, operationId?: string) { return { bytes: (await (await this.subagentWorkspaceFiles(id)).writeFile(normalizeToolPath(path), content, operationId)).bytes }; }
   async subagentCreateOutputPrefix(id: string, prefix?: string) { return (await this.subagentWorkspaceFiles(id)).createOutputPrefix(prefix); }
   async subagentReadObject(id: string, key: string) { return (await this.subagentWorkspaceFiles(id)).readObject(key); }
   async subagentWriteObject(id: string, key: string, content: string | Uint8Array) { return { bytes: (await (await this.subagentWorkspaceFiles(id)).writeObject(key, content)).bytes }; }
@@ -185,7 +185,7 @@ export class ThreadSubagentRuntime {
         if (!coding) throw new Error("agent_file_access_denied");
         const sandbox = this.deps.env.SANDBOX.getByName(await this.deps.namespace());
         if (path.startsWith("r2://")) { const n = "r2://" + fileKey(path); return { bytes: await sandbox.readObject(n), mime: "application/octet-stream", name: n.split("/").at(-1) ?? "file" }; }
-        return sandbox.readBlob(sandboxPath(path));
+        return sandbox.readBlob(normalizeToolPath(path));
       },
     }, args, seed);
     await this.deps.audit("agent_send", { to: args.to, messageId: receipt.messageId, status: receipt.status, files: receipt.files.length }); return receipt;

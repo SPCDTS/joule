@@ -411,4 +411,140 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     expect(removedId).toBe(labeled.id);
     expect(await resDo.get("owner", labeled.id)).toBeNull();
   });
+
+  it("supports optional layerfs workspace mode without 48h expiry, scoped GC/purge, and storage switching", async () => {
+    // 1. Unconfigured LayerFS bindings reject switching/creation cleanly
+    const unconfCreate = await adminFetch("POST", "/admin/threads/owner/workspace/resources", { label: "lfs-fail", storage: "layerfs" });
+    expect(unconfCreate.status).toBe(400);
+    expect(await unconfCreate.json()).toEqual({ error: "layerfs_unconfigured" });
+    const unconfSwitch = await adminFetch("PUT", "/admin/threads/owner/workspace/storage", { storage: "layerfs" });
+    expect(unconfSwitch.status).toBe(400);
+    expect(await unconfSwitch.json()).toEqual({ error: "layerfs_unconfigured" });
+
+    // 2. Configured WorkspaceManager + SandboxDO LayerFS lifecycle
+    const sbx = env.SANDBOX.getByName("owner");
+    const storeCalls: string[] = [];
+    const mockStore = {
+      async fetch(input: RequestInfo | URL, init?: RequestInit) {
+        const req = new Request(input, init);
+        storeCalls.push(`${req.method} ${new URL(req.url).pathname} auth=${req.headers.get("Authorization")}`);
+        return Response.json({ state: "mark_history", head_seq: 1, incarnation: 1 });
+      },
+    } as unknown as Fetcher;
+
+    const mountedDirs: string[] = [];
+    const commits: string[] = [];
+    let unmounted = 0;
+    let fakeReady = false;
+    const files = new Map<string, string>();
+    const host = sandboxRuntimeFixture();
+    await runInDurableObject(sbx, async (inst, state) => {
+      Object.assign((inst as unknown as { env: Record<string, unknown> }).env, {
+        LAYERFS_STORE: mockStore,
+        LAYERFS_STORE_TOKEN: "test-store-tok",
+        LAYERFS_SIGNING_KEY: "test-signing-key",
+        PUBLIC_ORIGIN: "https://joule.test",
+      });
+      const wsDeps = (inst as unknown as { workspace: { deps: Record<string, unknown> } }).workspace.deps;
+      Object.assign(wsDeps, {
+        runtime: {
+          ...host.client,
+          exec: vi.fn(async (_cmd: string, opts: { cwd?: string }) => ({ stdout: opts.cwd ?? "", stderr: "", code: 0, timedOut: false, truncated: false })),
+          writeFile: vi.fn(async (p: string, data: string | Uint8Array) => {
+            const text = typeof data === "string" ? data : new TextDecoder().decode(data);
+            files.set(p, text);
+            return { bytes: text.length };
+          }),
+          readFile: vi.fn(async (p: string) => ({ text: files.get(p) ?? "", startLine: 1, endLine: 1, totalLines: 1 })),
+          layerfsMount: vi.fn(async (cfg: { r2Prefix: string; storeBaseUrl: string; branch?: string }) => {
+            fakeReady = true;
+            mountedDirs.push(`${cfg.r2Prefix}:${cfg.branch ?? ""}`);
+            return { mounted: true as const, path: "/workspace" };
+          }),
+          layerfsCommit: vi.fn(async (msg: string) => {
+            commits.push(msg);
+            return { committed: true, commit: "c1" };
+          }),
+          layerfsUnmount: vi.fn(async () => { unmounted += 1; }),
+        },
+        resetRuntime: async () => { const prev = fakeReady; fakeReady = false; return prev; },
+        runtimeReady: () => fakeReady,
+      });
+      expect(state).toBeDefined();
+    });
+
+    // Switch default sandbox to layerfs
+    expect(await sbx.setStorageMode("layerfs")).toEqual({ storage: "layerfs", reset: false });
+    expect(await sbx.storageMode()).toBe("layerfs");
+
+    // Relative write/exec resolve under /workspace and trigger LayerFS commit without scheduling 48h expiry
+    await sbx.writeFile("notes/todo.md", "persistent", "op-lfs-1");
+    expect(files.has("/workspace/notes/todo.md")).toBe(true);
+    const execOut = await sbx.exec("pwd", { timeoutMs: 5000, operationId: "op-lfs-2" });
+    expect(execOut.stdout).toBe("/workspace");
+    expect(mountedDirs.length).toBe(1);
+    expect(commits.length).toBe(2);
+
+    const summary = await createWorkspaceAdminApi({ sandbox: () => sbx }).summary();
+    expect(summary.storage).toBe("layerfs");
+    expect(summary.layerfs?.configured).toBe(true);
+    expect(summary.layerfs?.maxBytes).toBeGreaterThan(0);
+    await runInDurableObject(sbx, async (_inst, state) => {
+      expect(await state.storage.getAlarm()).toBeNull();
+    });
+
+    // Seed an R2 pack object for this storeKey, run GC & purge, verify store DO calls and R2 deletion
+    const storePrefix = `layerfs/${summary.layerfs!.storeKey}/packs/deadbeef`;
+    await env.ASSETS.put(storePrefix, new Uint8Array([1, 2, 3]));
+    await sbx.gc({ dryRun: false, graceMs: 0 });
+    expect(storeCalls.some(c => c.includes(`/stores/${summary.layerfs!.storeKey}/v1/gc/run auth=Bearer test-store-tok`))).toBe(true);
+
+    await sbx.purge();
+    expect(unmounted).toBeGreaterThanOrEqual(1);
+    expect(await env.ASSETS.head(storePrefix)).toBeNull();
+
+    // Switch back to scratch succeeds and persists
+    expect((await sbx.setStorageMode("scratch")).storage).toBe("scratch");
+    expect(await sbx.storageMode()).toBe("scratch");
+
+    // 3. HTTP routes with configured LayerFS env: create resource, PUT /storage (with 409 sandbox_in_use guard), POST /gc
+    const lfsEnv = {
+      ...env,
+      ADMIN_TOKEN: TOKEN,
+      LAYERFS_STORE: mockStore,
+      LAYERFS_STORE_TOKEN: "test-store-tok",
+      LAYERFS_SIGNING_KEY: "test-signing-key",
+    };
+    const adminLfsFetch = (method: string, path: string, body?: unknown) => worker.fetch(new Request(`https://test${path}`, {
+      method,
+      headers: { Authorization: `Bearer ${TOKEN}`, ...(body ? { "Content-Type": "application/json" } : {}) },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    }), lfsEnv);
+
+    const createdLfsRes = await adminLfsFetch("POST", "/admin/threads/owner/workspace/resources", { label: "持久工程", storage: "layerfs" });
+    expect(createdLfsRes.status).toBe(201);
+    const createdLfs = await createdLfsRes.json() as { id: string; name: string; storage?: string };
+    expect(createdLfs.storage).toBe("layerfs");
+    expect(await env.SANDBOX.getByName(createdLfs.name).storageMode()).toBe("layerfs");
+
+    const ownerThread = env.THREAD.getByName("owner");
+    await ownerThread.subagentList();
+    const busySub = "22222222-2222-4222-8222-222222222222";
+    await runInDurableObject(ownerThread, async (_inst, state) => {
+      state.storage.sql.exec(
+        "INSERT INTO subagents (id, task, summary, created_at, status, identity_json, origin_json, timeout_ms, deadline) VALUES (?, 't', 's', 1, 'running', '{}', ?, 0, 0)",
+        busySub, JSON.stringify({ capabilities: { coding: true, sandboxId: createdLfs.id }, target: { kind: "private", id: "10000001" }, selfId: "1", scopeName: "owner" }),
+      );
+    });
+    expect((await adminLfsFetch("PUT", `/admin/threads/owner/workspace/storage?sandboxId=${encodeURIComponent(createdLfs.id)}`, { storage: "scratch" })).status).toBe(409);
+
+    await runInDurableObject(ownerThread, async (_inst, state) => {
+      state.storage.sql.exec("UPDATE subagents SET status='done', ended_at=2 WHERE id=?", busySub);
+    });
+    const switchedRes = await adminLfsFetch("PUT", `/admin/threads/owner/workspace/storage?sandboxId=${encodeURIComponent(createdLfs.id)}`, { storage: "scratch" });
+    expect(switchedRes.status).toBe(200);
+    expect(await switchedRes.json()).toEqual({ storage: "scratch", reset: false });
+    expect((await env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner").get("owner", createdLfs.id))?.storage).toBe("scratch");
+    expect((await adminLfsFetch("POST", `/admin/threads/owner/workspace/gc?sandboxId=${encodeURIComponent(createdLfs.id)}`, {})).status).toBe(200);
+  });
 });

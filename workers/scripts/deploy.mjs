@@ -10,8 +10,8 @@ const object = value => value !== null && typeof value === 'object' && !Array.is
 
 // 部署档案只携带环境身份；绑定、迁移、构建规则仍只有 wrangler.jsonc 一份来源。
 export function deploymentConfig(base, profile, env = {}) {
-  if (!object(base) || !object(profile) || Object.keys(profile).some(key => !['name', 'routes', 'r2_buckets', 'vars', 'tail_consumers'].includes(key))) {
-    throw new Error('部署档案仅允许 name、routes、r2_buckets、vars、tail_consumers');
+  if (!object(base) || !object(profile) || Object.keys(profile).some(key => !['name', 'routes', 'r2_buckets', 'services', 'vars', 'tail_consumers'].includes(key))) {
+    throw new Error('部署档案仅允许 name、routes、r2_buckets、services、vars、tail_consumers');
   }
   if (!/^[a-z0-9][a-z0-9-]*$/.test(profile.name ?? '') || !object(profile.vars)) throw new Error('请配置 Worker 名称及 vars');
   const origin = new URL(profile.vars.PUBLIC_ORIGIN);
@@ -19,6 +19,9 @@ export function deploymentConfig(base, profile, env = {}) {
     || /(^|\.)(example\.(com|org|net)|invalid|test|localhost)$/.test(origin.hostname)) throw new Error('PUBLIC_ORIGIN 必须是本次部署的真实 HTTPS 来源');
   if (!Array.isArray(profile.r2_buckets) || profile.r2_buckets.length !== 1 || profile.r2_buckets[0]?.binding !== 'ASSETS'
     || !/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(profile.r2_buckets[0]?.bucket_name ?? '')) throw new Error('请配置 ASSETS 的 R2 桶');
+  if (profile.services !== undefined && (!Array.isArray(profile.services) || profile.services.some(item => !object(item) || !/^[A-Z][A-Z0-9_]*$/.test(item.binding ?? '') || !/^[a-z0-9][a-z0-9-]*$/.test(item.service ?? '')))) {
+    throw new Error('services 格式无效');
+  }
   if (profile.routes !== undefined && (!Array.isArray(profile.routes) || profile.routes.some(route => !object(route) || typeof route.pattern !== 'string'))) throw new Error('routes 格式无效');
   if (profile.tail_consumers !== undefined && (!Array.isArray(profile.tail_consumers) || profile.tail_consumers.some(item => !object(item) || !/^[a-z0-9][a-z0-9-]*$/.test(item.service ?? '')))) {
     throw new Error('tail_consumers 格式无效');

@@ -28,6 +28,7 @@ import { captureModels, requestTrace } from "../requests/capture";
 import type { RequestBinding } from "../requests/types";
 import { decodeFileRead, sandboxFailure, type SandboxFailure } from "../sandbox/client";
 import { workspaceExecutionEnv } from "../sandbox/execution-env";
+import { layerfsConfigured } from "../sandbox/layerfs-gateway";
 import { fileKey } from "../sandbox/object-files";
 import { createScheduleExtension, type ScheduleAccess } from "../schedule/tools";
 import { cleanOutgoing, stripProviderMarkup } from "../send-clean";
@@ -325,7 +326,12 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
           resourceTools: sandboxResourceTools({
             allowed: ownerTaskAllowed,
             list: () => resources.list(ns),
-            create: (opId, input) => resources.create(ns, opId, input),
+            create: async (opId, input) => {
+              if (input.storage === "layerfs" && !layerfsConfigured(host.env)) throw new Error("layerfs_unconfigured");
+              const resource = await resources.create(ns, opId, input);
+              if (resource.storage === "layerfs") await host.env.SANDBOX.getByName(resource.name).setStorageMode("layerfs");
+              return resource;
+            },
             remove: async sandboxId => {
               const resource = await resources.get(ns, sandboxId);
               if (!resource) throw new Error("not_found");

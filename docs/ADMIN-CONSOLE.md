@@ -19,7 +19,7 @@
 - **工作与系统分区**（进入对应视图才按需加载，不增加后台轮询；各分区通过顶部二级 Sub-tabs 切换，低频大表单默认折叠收起）：
   - **提案与收件箱**：分「待审提案」（审核并批准或拒绝 Tier 2 高风险 `ActionProposal`）与「外部收件箱」（确认已读或忽略外部通道转交条目）。
   - **大脑与记忆**：分「长期记忆」「活跃会话」「技能目录」「全局人格」「大脑总览」子标签，涵盖统一长期记忆筛选/增删改/遗忘恢复与触发整理、会话状态与停止/重置、技能 `SKILL.md` 与加密登录态、全局人格设定，以及 `MindDO` 自我认知、主人画像、联系人图谱与承诺待办管理（详见 [记忆系统](MEMORY-SYSTEM.md)）。
-  - **数字家园**：展示 `owner` 主家园与 `sandbox_create` 创建的隔离沙箱池（支持自定义标签新建、查看绑定任务数与回收闲置沙箱），顶部状态卡片呈现容器运行态、`/scratch` 备份容量与 `r2://` 对象占用并支持停止容器与清空 `/scratch`，下方分栏提供目录分组浏览器、文本与图片在线预览、文本在线编辑保存、上传与删除（支持 `?sandboxId=...` 切换不同工作区）。
+  - **数字家园**：展示 `owner` 主家园与 `sandbox_create` 创建的隔离沙箱池（支持自定义标签与存储模式新建、查看绑定任务数与回收闲置沙箱），顶部状态卡片呈现容器运行态、工作区存储模式切换（「切换为持久化 LayerFS」/「切换为暂存 /scratch」）、`/scratch` 备份容量或 LayerFS `/workspace` 占用与 `r2://` 对象占用，并支持停止容器、清空 `/scratch` 或在 LayerFS 模式下「执行存储回收」；下方分栏提供目录分组浏览器、文本与图片在线预览、文本在线编辑保存、上传与删除（支持 `?sandboxId=...` 切换不同工作区）。
   - **模型与接入**：分「模型与账号」「MCP 服务」「Cua 设备」「QQ 响应与状态」子标签，涵盖模型切换（CAS）、Codex 原生多账号授权/目录刷新/登出、动态 MCP 服务、反向节点连接状态、Cloudflare 账户授权、桌面/Android Cua 设备接入与 QQ 响应设置。
   - **任务与事件**：分「定时任务」「事件来源」「Joule 邮箱」「审计事件」子标签，涵盖定时任务管理、GitHub App、Gmail 与 Outlook 事件来源配置、Joule 邮箱收发及审计事件（每页 10 条）。
   - **运维与诊断**：分「额度与保留期」「告警与发送账本」「诊断与健康」子标签，涵盖运维设置 CAS、告警与 QQ 发送账本/核对、系统组件健康与结构化诊断日志。
@@ -42,7 +42,7 @@
 | MCP 与设备 | `/admin/mcp/servers*`、`POST /admin/mcp/manage`、`POST /admin/mcp/:server/{login-link,logout,refresh}` | 动态 MCP 服务配置、OAuth 登录与目录刷新 |
 | Cua 设备目录 | `GET /admin/cua/devices`、`POST /admin/cua/pair`、`PUT /admin/cua/setup`、`PUT /admin/cua/name`、`PUT /admin/cua/android/devices`、`DELETE/POST /admin/cua/android/devices/:space[/test\|oauth/start]` | 查看桥接状态、配对码签发、首次启用、设备改名与桌面/Android ARC 设备管理（仅主人线程使用） |
 | Cloudflare 账户管理 | `GET /admin/cloudflare`、`POST /admin/cloudflare/start`、`POST /admin/cloudflare/complete`、`GET /admin/cloudflare/changes`、`POST /admin/cloudflare/changes/:id/{approve,reject}` | 查看账户授权及审核模型提交的资源变更 |
-| 工作区与媒体 | `GET/POST /admin/threads/:thread/workspace/resources`、`DELETE /admin/threads/:thread/workspace/resources/:id`、`GET /admin/threads/:thread/workspace`、`GET/PUT/DELETE /admin/threads/:thread/workspace/file?key=...`、`POST /admin/threads/:thread/workspace/{reset-runtime,clear-scratch}`、`POST/GET /media/assets/:scope[/:id]` | 隔离沙箱池列举/创建/回收、`/scratch` 备份查看与清空、`r2://` 持久对象分组查看/在线预览（`inline=1`）/上传编辑/下载/删除、容器停止与私有媒体 |
+| 工作区与媒体 | `GET/POST /admin/threads/:thread/workspace/resources`、`DELETE /admin/threads/:thread/workspace/resources/:id`、`GET /admin/threads/:thread/workspace`、`PUT /admin/threads/:thread/workspace/storage`、`GET/PUT/DELETE /admin/threads/:thread/workspace/file?key=...`、`POST /admin/threads/:thread/workspace/{reset-runtime,clear-scratch,gc}`、`POST/GET /media/assets/:scope[/:id]` | 隔离沙箱池列举/创建/回收、`/scratch` 与 `layerfs` 存储模式切换、LayerFS 存储回收、`/scratch` 备份查看与清空、`r2://` 持久对象分组查看/在线预览（`inline=1`）/上传编辑/下载/删除、容器停止与私有媒体 |
 | Outlook 与 Joule 邮箱 | `POST /admin/outlook/start`、`POST /admin/outlook/complete`、`GET/POST /admin/mailboxes`、`GET /admin/mail/messages[/:id[/raw]]`、`POST /admin/mail/send` | 微软 Outlook 授权绑定，以及 Joule 自有邮箱地址创建、收发历史、`.eml` 下载与发信 |
 
 ## 3. 代码结构与构建
