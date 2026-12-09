@@ -3,6 +3,7 @@ export const NODE_TESTS = [
   "test/chat-navigation-layout.test.ts",
   "test/events-model.test.ts",
   "test/github-logic.test.ts",
+  "test/layerfs-gateway.test.ts",
   "test/mcp-logic.test.ts",
   "test/memory-search.test.ts",
   "test/policy-logic.test.ts",

@@ -12,6 +12,12 @@
       "bucket_name": "joule-bucket"
     }
   ],
+  "services": [
+    {
+      "binding": "LAYERFS_STORE",
+      "service": "layerfs-store-worker"
+    }
+  ],
   "tail_consumers": [
     {
       "service": "cs-agent-tail"

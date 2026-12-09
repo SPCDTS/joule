@@ -10,7 +10,8 @@ import { PROVIDER_SECRET_NAMES } from "../models";
 import { catalogFailure, modelLoginErrorCode, refreshFailure, TokenResponseSchema } from "../models/providers/codex";
 import { LoginCallback } from "../outlook/auth";
 import type { EventQuery, RequestFilters } from "../requests/types";
-import { CreateResourceSchema, defaultSandboxId, ResourceIdSchema, SANDBOX_RESOURCE_LIMIT } from "../sandbox/resources";
+import { layerfsConfigured } from "../sandbox/layerfs-gateway";
+import { CreateResourceSchema, defaultSandboxId, ResourceIdSchema, SANDBOX_RESOURCE_LIMIT, WorkspaceStorageSchema } from "../sandbox/resources";
 import { CreateSchema as ScheduleCreateSchema, UpdateSchema as ScheduleUpdateSchema } from "../schedule/model";
 import { ModelSelectionSchema, OpsSettingsSchema, QQ_ID, SettingsSchema, type Settings } from "../settings";
 import { classifyError, createDiagRecord, logDiag, type DiagQuery, type DiagSubsystem } from "../shared/diagnostics";
@@ -203,7 +204,7 @@ const wsRoute = (method: AdminRoute["method"], suffix: string, fn: (api: ReturnT
     }
     catch (error) {
       const code = error instanceof Error && /^[a-z_]{1,80}$/.test(error.message) ? error.message : "workspace_error";
-      if (code === "not_found" || code === "sandbox_unavailable" || code === "invalid_request" || code === "too_large" || code === "sandbox_in_use" || code === "cannot_delete_default_sandbox" || code === "sandbox_limit") {
+      if (code === "not_found" || code === "sandbox_unavailable" || code === "invalid_request" || code === "too_large" || code === "sandbox_in_use" || code === "cannot_delete_default_sandbox" || code === "sandbox_limit" || code === "layerfs_unconfigured") {
         const status = code === "not_found" ? 404 : code === "sandbox_unavailable" ? 503 : code === "too_large" ? 413 : code === "sandbox_in_use" ? 409 : 400;
         return json({ error: code }, status);
       }
@@ -257,11 +258,13 @@ const ADMIN_ROUTES: AdminRoute[] = [
   { method: "POST", path: new RegExp(`^/admin/threads/(?<thread>${THREAD_KEY})/workspace/resources$`), handle: async ({ env, params, request }) => {
     const input = await body(request, CreateResourceSchema, 4096);
     try {
+      if (input.storage === "layerfs" && !layerfsConfigured(env)) return json({ error: "layerfs_unconfigured" }, 400);
       const r = await env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner").create(params.thread!, "admin-" + crypto.randomUUID(), input);
+      if (r.storage === "layerfs") await env.SANDBOX.getByName(r.name).setStorageMode("layerfs");
       return json({ ...r, isDefault: false, runningSubagents: 0 }, 201);
     } catch (error) {
       const code = error instanceof Error && /^[a-z_]{1,80}$/.test(error.message) ? error.message : "workspace_error";
-      if (code === "invalid_request" || code === "sandbox_limit" || code === "operation_conflict") {
+      if (code === "invalid_request" || code === "sandbox_limit" || code === "operation_conflict" || code === "layerfs_unconfigured") {
         return json({ error: code }, code === "operation_conflict" ? 409 : 400);
       }
       throw error;
@@ -301,6 +304,18 @@ const ADMIN_ROUTES: AdminRoute[] = [
   wsRoute("DELETE", "/file", async (api, c) => json(await api.remove({ key: c.url.searchParams.get("key") ?? "" }))),
   wsRoute("POST", "/reset-runtime", async api => json(await api.resetRuntime())),
   wsRoute("POST", "/clear-scratch", async api => json(await api.clearScratch())),
+  wsRoute("POST", "/gc", async api => json(await api.gc({ dryRun: false }))),
+  wsRoute("PUT", "/storage", async (api, c) => {
+    const { storage } = await body(c.request, Type.Object({ storage: WorkspaceStorageSchema }, strict), 1024);
+    if (storage === "layerfs" && !layerfsConfigured(c.env)) throw new Error("layerfs_unconfigured");
+    const t = c.params.thread!;
+    const resourceId = c.url.searchParams.get("sandboxId") ?? defaultSandboxId(t);
+    const subs = await threadView(c.env, t).subagentList().catch(() => []);
+    if (subs.some(s => s.status === "running" && s.sandboxId === resourceId)) throw new Error("sandbox_in_use");
+    const res = await api.setStorage(storage);
+    await c.env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner").setStorage(t, resourceId, storage);
+    return json(res);
+  }),
 
   { method: "GET", path: "/admin", public: true, handle: async () => new Response(null, { status: 308, headers: { ...API_HEADERS, Location: "/admin/" } }) },
   { method: "GET", path: "/admin/", public: true, handle: async ({ env, request }) => {

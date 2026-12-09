@@ -142,3 +142,30 @@ test("workspaceControl 快照、EXDEV 回退、配额校验与符号链接拒收
     } finally { await fs.rm(outsideDir, { recursive: true, force: true }); await fs.rm(linkStage, { recursive: true, force: true }); }
   } finally { await fs.rm(wsBase, { recursive: true, force: true }); }
 });
+
+test("LayerFS 模式下剥离 LAYERFS_* 敏感变量、在工作区内保留缓存并强制路径边界", async () => {
+  const base = await fs.mkdtemp(path.join(tmpdir(), "sandbox-lfs-")), work = path.join(base, "workspace"), out = path.join(base, "out");
+  await fs.mkdir(work);
+  await fs.mkdir(out);
+  const rt = createSandboxRuntime({
+    scratchRoot: work,
+    exportOutRoot: out,
+    layerfs: true,
+    env: { LAYERFS_SIGNING_KEY: "secret-key", LAYERFS_STORE_TOKEN: "secret-tok", KEEP_OK: "1" },
+  });
+  try {
+    const res = await rt.exec({
+      command: `${JSON.stringify(process.execPath)} -e 'console.log(JSON.stringify({sign:process.env.LAYERFS_SIGNING_KEY||null,tok:process.env.LAYERFS_STORE_TOKEN||null,keep:process.env.KEEP_OK,uv:process.env.UV_CACHE_DIR,cwd:process.cwd()}))'`,
+      timeoutMs: 10_000,
+    });
+    assert.equal(res.code, 0, res.stderr);
+    const parsed = JSON.parse(res.stdout.trim());
+    assert.equal(parsed.sign, null);
+    assert.equal(parsed.tok, null);
+    assert.equal(parsed.keep, "1");
+    assert.equal(parsed.uv, path.join(work, ".uv-cache"));
+    assert.equal(parsed.cwd, await fs.realpath(work));
+    assert.equal(res.scratch, undefined);
+    await assert.rejects(rt.resolve("../outside.txt"), /path_denied/);
+  } finally { await fs.rm(base, { recursive: true, force: true }); }
+});

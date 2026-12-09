@@ -107,6 +107,7 @@ function renderResources() {
         el("span", { className: "ws-chip-title" }, [
           el("strong", { text: label }),
           r.isDefault ? el("span", { className: "pill ok", text: "默认" }) : null,
+          el("span", { className: "pill " + (r.storage === "layerfs" ? "ok" : "neutral"), text: r.storage === "layerfs" ? "持久化 LayerFS" : "暂存 /scratch" }),
           r.runningSubagents > 0 ? el("span", { className: "pill warn", text: `${r.runningSubagents} 任务` }) : null,
         ]),
         el("span", { className: "muted small mono", text: `${r.isDefault ? "owner" : r.id.slice(0, 16)} · ${subMeta}` }),
@@ -116,7 +117,8 @@ function renderResources() {
         disabled: r.runningSubagents > 0,
         title: r.runningSubagents > 0 ? "仍有子任务运行，无法回收" : "删除并清空该隔离沙箱",
         onclick: () => {
-          if (!confirm(`确认回收隔离沙箱「${label}」？\n容器、/scratch 与该沙箱内所有 r2:// 对象将被永久清空。`)) return;
+          const modeText = r.storage === "layerfs" ? "LayerFS 持久化数据（/workspace）" : "/scratch 临时数据";
+          if (!confirm(`确认回收隔离沙箱「${label}」？\n容器、${modeText}与该沙箱内所有 r2:// 对象将被永久清空。`)) return;
           void accessRun(null, async () => {
             await api("DELETE", "/admin/threads/owner/workspace/resources/" + encodeURIComponent(r.id));
             if (ws.activeSandboxId === r.id) ws.activeSandboxId = undefined;
@@ -139,13 +141,23 @@ function renderSummary() {
   $("workspace-current-id").textContent = !res || res.isDefault ? "owner" : res.id;
 
   const pillNode = $("workspace-container-pill");
+  const storagePill = $("workspace-storage-pill");
+  const toggleBtn = btn("workspace-storage-toggle");
+  const clearBtn = btn("workspace-clear-scratch");
+  const gcBtn = btn("workspace-gc-btn");
   if (!s) {
     pillNode.textContent = "-";
     pillNode.className = "pill neutral";
+    storagePill.textContent = "-";
+    storagePill.className = "pill neutral";
+    toggleBtn.disabled = true;
     btn("workspace-stop").disabled = true;
+    $("workspace-scratch-label").textContent = "/scratch 临时台";
     $("workspace-scratch-size").textContent = "-";
     $("workspace-scratch-meta").textContent = "-";
-    btn("workspace-clear-scratch").disabled = true;
+    clearBtn.hidden = false;
+    clearBtn.disabled = true;
+    gcBtn.hidden = true;
     $("workspace-objects-total").textContent = "-";
     $("workspace-objects-meta").textContent = "-";
     return;
@@ -156,9 +168,31 @@ function renderSummary() {
   pillNode.className = "pill " + (running ? "ok" : s.container === "stopped" ? "neutral" : "bad");
   btn("workspace-stop").disabled = !running;
 
-  $("workspace-scratch-size").textContent = s.scratch.hasBackup ? bytes(s.scratch.sizeBytes) : "无备份";
-  $("workspace-scratch-meta").textContent = s.scratch.expiresAt ? `过期 ${bjTime(s.scratch.expiresAt)}` : (running ? "容器临时工作台运行中" : "空闲停机后保留 48 小时");
-  btn("workspace-clear-scratch").disabled = !s.scratch.hasBackup && !running;
+  const isLayerfs = (s.storage ?? res?.storage ?? "scratch") === "layerfs";
+  storagePill.textContent = isLayerfs ? "持久化 LayerFS" : "暂存 /scratch";
+  storagePill.className = "pill " + (isLayerfs ? "ok" : "neutral");
+  toggleBtn.disabled = Boolean(res && res.runningSubagents > 0);
+  toggleBtn.textContent = isLayerfs ? "切换为暂存 /scratch" : "切换为持久化 LayerFS";
+
+  if (isLayerfs) {
+    $("workspace-scratch-label").textContent = "LayerFS 持久化（/workspace）";
+    const lfs = s.layerfs;
+    $("workspace-scratch-size").textContent = lfs ? `${bytes(lfs.bytes)} / ${bytes(lfs.maxBytes)}` : "持久化已开启";
+    $("workspace-scratch-meta").textContent = lfs
+      ? `${lfs.objects} 个对象 · 永久保留（无 48h 过期）` + (lfs.configured ? "" : " · 存储服务未配置")
+      : "永久保留（无 48h 过期）";
+    clearBtn.hidden = true;
+    clearBtn.disabled = true;
+    gcBtn.hidden = false;
+    gcBtn.disabled = !lfs?.configured;
+  } else {
+    $("workspace-scratch-label").textContent = "/scratch 临时台";
+    $("workspace-scratch-size").textContent = s.scratch.hasBackup ? bytes(s.scratch.sizeBytes) : "无备份";
+    $("workspace-scratch-meta").textContent = s.scratch.expiresAt ? `过期 ${bjTime(s.scratch.expiresAt)}` : (running ? "容器临时工作台运行中" : "空闲停机后保留 48 小时");
+    clearBtn.hidden = false;
+    clearBtn.disabled = !s.scratch.hasBackup && !running;
+    gcBtn.hidden = true;
+  }
 
   $("workspace-objects-total").textContent = `${s.objects.files.length} 个 · ${bytes(s.objects.totalBytes)}`;
   $("workspace-objects-meta").textContent = s.objects.truncated ? "列表已截断（仅显示前 500 项）" : "跨容器重置长期保留";
@@ -408,21 +442,49 @@ export function initWorkspace() {
   frm("workspace-create-form").onsubmit = e => {
     e.preventDefault();
     const label = inp("workspace-create-label").value.trim();
+    const storageSelect = $("workspace-create-storage") as HTMLSelectElement;
+    const storage = storageSelect.value === "layerfs" ? "layerfs" : "scratch";
     void accessRun(btn("workspace-create-btn"), async () => {
-      const created = await api("POST", "/admin/threads/owner/workspace/resources", label ? { label } : {}) as WorkspaceResourceItem;
+      const created = await api("POST", "/admin/threads/owner/workspace/resources", { ...(label ? { label } : {}), storage }) as WorkspaceResourceItem;
       inp("workspace-create-label").value = "";
+      storageSelect.value = "scratch";
       ws.activeSandboxId = created.id;
       ws.selectedKey = null;
       ws.editing = false;
       await loadWorkspace();
-      wsStatus(`已创建隔离沙箱 ${created.label || created.id.slice(0, 14)}。`);
+      wsStatus(`已创建隔离沙箱 ${created.label || created.id.slice(0, 14)}（${created.storage === "layerfs" ? "持久化 LayerFS" : "暂存 /scratch"}）。`);
+    });
+  };
+
+  btn("workspace-storage-toggle").onclick = () => {
+    const s = ws.summary, res = currentResource();
+    if (!s) return;
+    const current = s.storage ?? res?.storage ?? "scratch";
+    const next = current === "layerfs" ? "scratch" : "layerfs";
+    const nextLabel = next === "layerfs" ? "持久化 LayerFS（/workspace，无 48h 过期）" : "暂存 /scratch（空闲 48h 过期）";
+    if (!confirm(`确认将当前工作区存储模式切换为「${nextLabel}」？\n切换会重置运行中的容器；原有另一种模式中的数据不会被删除。`)) return;
+    void accessRun(btn("workspace-storage-toggle"), async () => {
+      await api("PUT", wsUrl("/storage"), { storage: next });
+      await loadWorkspace();
+      wsStatus(`工作区已切换为${next === "layerfs" ? "持久化 LayerFS（/workspace）" : "暂存 /scratch"}。`);
+    });
+  };
+
+  btn("workspace-gc-btn").onclick = () => {
+    if (!confirm("确认触发 LayerFS 存储回收？\n将清理已无引用且超出保留宽限期的包对象。")) return;
+    void accessRun(btn("workspace-gc-btn"), async () => {
+      await api("POST", wsUrl("/gc"), {});
+      await refreshSummaryOnly();
+      wsStatus("已触发 LayerFS 存储回收。");
     });
   };
 
   btn("workspace-stop").onclick = () => {
     const res = currentResource();
     const label = !res || res.isDefault ? "owner" : (res.label || res.id.slice(0, 14));
-    if (!confirm(`确认停止工作区「${label}」的沙箱容器？\n/scratch 会按契约保留备份，r2://home/ 持久文件不受影响。`)) return;
+    const isLfs = (ws.summary?.storage ?? res?.storage ?? "scratch") === "layerfs";
+    const persistHint = isLfs ? "LayerFS（/workspace）持久化数据与 r2://home/ 文件不受影响。" : "/scratch 会按契约保留备份，r2://home/ 持久文件不受影响。";
+    if (!confirm(`确认停止工作区「${label}」的沙箱容器？\n${persistHint}`)) return;
     void accessRun(btn("workspace-stop"), async () => {
       await api("POST", wsUrl("/reset-runtime"), {});
       await refreshSummaryOnly();

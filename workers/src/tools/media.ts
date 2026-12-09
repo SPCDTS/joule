@@ -7,7 +7,7 @@ import { id, isRecord, normalizeMedia, scopeOf, type InboundMedia, type Target }
 import { FILE_MAX_BYTES, cleanFileName, imageMime, validScope } from "../media/model";
 import { MediaRepository, downloadMedia, mediaErrorDetail, mediaStage, MediaTrace, type AssetRef, type MediaLog } from "../media/repository";
 import { ResourceIdSchema } from "../sandbox/resources";
-import { SCRATCH_ROOT, relativeSandboxPath, sandboxPath } from "../sandbox/client";
+import { normalizeToolPath, OUT_ROOT, SCRATCH_ROOT, WORKSPACE_ROOT } from "../sandbox/client";
 import { temporaryFileRef } from "../sandbox/object-files";
 import { sha256Hex } from "../shared/hash";
 
@@ -69,7 +69,21 @@ export type MediaDeps = {
 const text = (v: string, isError = false): ToolExecutionResult => ({ ...(isError ? { isError } : {}), output: [{ type: "text", text: v }] });
 const recallFields = { message_id: Type.String({ minLength: 1, maxLength: 512 }), ordinal: Type.Optional(Type.Integer({ minimum: 1, maximum: 100 })) };
 const pathEncoder = new TextEncoder();
-const attachmentPath = (path: string) => { const rel = relativeSandboxPath(sandboxPath(path)); if (path.endsWith("/") || rel.split("/").some(p => pathEncoder.encode(p).length > 255)) throw new Error("path_denied"); return `${SCRATCH_ROOT}/${rel}`; };
+const attachmentPath = (raw: string) => {
+  const normalized = normalizeToolPath(raw);
+  if (raw.endsWith("/") || normalized === "." || normalized === SCRATCH_ROOT || normalized === WORKSPACE_ROOT || normalized === OUT_ROOT || normalized.startsWith(`${OUT_ROOT}/`)) {
+    throw new Error("path_denied");
+  }
+  const rel = normalized.startsWith(`${SCRATCH_ROOT}/`)
+    ? normalized.slice(SCRATCH_ROOT.length + 1)
+    : normalized.startsWith(`${WORKSPACE_ROOT}/`)
+      ? normalized.slice(WORKSPACE_ROOT.length + 1)
+      : normalized;
+  if (!rel || rel.length > 1024 || rel.includes("\\") || rel.startsWith("/") || rel.split("/").some(p => !p || p === "." || p === ".." || pathEncoder.encode(p).length > 255)) {
+    throw new Error("path_denied");
+  }
+  return normalized;
+};
 const MEDIA_ERRORS: Record<string, string> = {
   napcat_image_content_missing: "NapCat 未返回图片内容，请检查本机媒体回传设置。", napcat_file_content_missing: "请在 NapCat 启用 enableLocalFile2Url，让 get_file 回传文件内容。",
   media_access_denied: "本回合无权访问媒体或发送附件。", media_not_found: "本会话这条消息没有可访问的附件。",
@@ -94,7 +108,7 @@ export function createMediaExtension(deps: MediaDeps) {
   }
   const recall = (imageOnly: boolean) => defineTool({
     name: imageOnly ? "qq_image" : "qq_attachment", replay: "safe",
-    description: imageOnly ? "按本会话 message_id 取回图片附件，直接返回图片内容；多图时用 ordinal 指定序号。" : "按本会话 message_id 取回聊天附件。有工作区权限时默认保存为 7 天私有 r2:// 引用（供 r2_read 或 send_file），传 path 可直接存到 /scratch（多附件须同时传 ordinal）；无工作区权限返回私有资产引用。",
+    description: imageOnly ? "按本会话 message_id 取回图片附件，直接返回图片内容；多图时用 ordinal 指定序号。" : "按本会话 message_id 取回聊天附件。有工作区权限时默认保存为 7 天私有 r2:// 引用（供 r2_read 或 send_file），传 path 可直接存到工作区（/scratch 或 /workspace；相对路径按当前工作区解析，多附件须同时传 ordinal）；无工作区权限返回私有资产引用。",
     parameters: Type.Object({ ...recallFields, ...(imageOnly ? {} : { path: Type.Optional(Type.String({ minLength: 1, maxLength: 1024 })) }) }, { additionalProperties: false }),
     execute: (args, api, context) => boundary("media_recall", api, context, { messageId: args.message_id, ordinal: args.ordinal }, async trace => {
       const repository = await trace.run("repository", () => deps.repository(api, context)), writable = !imageOnly && await deps.canWriteWorkspace(api, context);
@@ -124,7 +138,7 @@ export function createMediaExtension(deps: MediaDeps) {
   return defineExtension({
     name: "cs.media",
     tools: [recall(true), recall(false), defineTool({
-      name: "send_file", replay: "unsafe", description: "通过当前授权路由发送沙箱 /scratch、/out 文件或私有 r2:// 对象（单文件上限 10MiB）。主人回合可传 sandboxId 从已分配工作区（含子 agent 沙箱）发送；省略则用当前沙箱。",
+      name: "send_file", replay: "unsafe", description: "通过当前授权路由发送沙箱 /scratch、/workspace、/out 文件或私有 r2:// 对象（单文件上限 10MiB）。主人回合可传 sandboxId 从已分配工作区（含子 agent 沙箱）发送；省略则用当前沙箱。",
       parameters: Type.Object({ path: Type.String({ minLength: 1, maxLength: 1024 }), name: Type.Optional(Type.String({ minLength: 1, maxLength: 255 })), sandboxId: Type.Optional(ResourceIdSchema),
         target: Type.Optional(Type.String({ pattern: "^qq:(group|private):[1-9][0-9]{0,19}$", description: "默认发送到当前回复通道（网页回合省略时只展示在网页）；需发往指定 QQ 会话时填 qq:group:ID 或 qq:private:ID。" })) }, { additionalProperties: false }),
       execute: (args, api, context) => boundary("media_send", api, context, {}, async trace => {

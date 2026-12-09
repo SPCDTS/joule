@@ -2,13 +2,14 @@ import { type DirectoryBackup, type DirectoryBackupRecord, Files, SandboxFileErr
 import { Type, type Static, type TSchema } from "typebox";
 import { Check } from "typebox/value";
 import { FILE_MAX_BYTES } from "../media/model";
-import { decodeFileRead, EXEC_MAX_TIMEOUT_MS, OUT_ROOT, relativeSandboxPath, SandboxError, sandboxFailure, sandboxPath, SCRATCH_ROOT, SKILL_OUT_ROOT, type SandboxClient } from "./client";
+import { decodeFileRead, EXEC_MAX_TIMEOUT_MS, OUT_ROOT, relativeSandboxPath, SandboxError, sandboxFailure, sandboxPath, SCRATCH_ROOT, SKILL_OUT_ROOT, type LayerfsMountConfig, type SandboxClient } from "./client";
 
 export type NativeContainer = Pick<Container, "exec">;
 export type NativeFiles = Pick<Files, "readFile" | "writeFile" | "stat" | "mkdir" | "remove">;
 const SCRATCH_EXCLUDES = [".git/", "node_modules/", ".wrangler/", "__pycache__/", ".pytest_cache/", ".mypy_cache/", ".ruff_cache/", ".cache/", ".npm/", ".uv-cache/", ".venv/"] as const;
 type Dependencies = {
   container(): Promise<NativeContainer>;
+  workspaceRoot?(): string;
   scratchBackup?(): Promise<Pick<DirectoryBackup, "backup" | "restore">>;
   dirCache?(): Promise<{ bucket: R2Bucket; prefix: string; backup(): Promise<Pick<DirectoryBackup, "backup" | "restore">> }>;
   files?(container: NativeContainer): NativeFiles;
@@ -37,10 +38,12 @@ export function nativeSandboxClient(deps: Dependencies): SandboxClient {
     throw new SandboxError("sandbox_unavailable");
   }
   const boundary = async <T>(work: () => Promise<T>): Promise<T> => { try { return await work(); } catch (e) { return failure(e); } };
+  const resolveRoot = () => deps.workspaceRoot ? deps.workspaceRoot() : SCRATCH_ROOT;
+  const targetPath = (path: string) => { const root = resolveRoot(); return sandboxPath(path, root, [root, OUT_ROOT]); };
   const files = async (): Promise<NativeFiles> => { const c = await deps.container(); return deps.files ? deps.files(c) : new Files(c); };
   const helper = <S extends TSchema>(action: string, input: object, schema: S, timeoutMs = EXEC_MAX_TIMEOUT_MS): Promise<Static<S>> => boundary(async () => {
     const proc = await (await deps.container()).exec(["/usr/local/bin/node", "/opt/sandbox/runtime.mjs", action], {
-      user: "0:0", cwd: SCRATCH_ROOT, env: { PATH: "/usr/local/bin:/usr/bin:/bin" }, signal: AbortSignal.timeout(timeoutMs + 3000),
+      user: "0:0", cwd: "/", env: { PATH: "/usr/local/bin:/usr/bin:/bin", SANDBOX_WORKSPACE_ROOT: resolveRoot() }, signal: AbortSignal.timeout(timeoutMs + 3000),
       stdin: new Blob([JSON.stringify(input)]).stream(), stdout: "pipe", stderr: "pipe",
     });
     const output = await proc.output();
@@ -50,7 +53,7 @@ export function nativeSandboxClient(deps: Dependencies): SandboxClient {
     if (output.exitCode !== 0 || !Check(schema, value)) throw new SandboxError("sandbox_unavailable");
     return value;
   });
-  const resolve = (path: string) => helper("resolve", { path: sandboxPath(path) }, Type.String({ pattern: "^/(?:scratch|out)(?:/|$)" }));
+  const resolve = (path: string) => helper("resolve", { path: targetPath(path) }, Type.String({ pattern: "^/(?:scratch|workspace|out)(?:/|$)" }));
   async function bytesAt(absolute: string): Promise<Uint8Array> {
     const fs = await files(), stat = await fs.stat(absolute, { user });
     if (stat.type === "directory") throw new SandboxError("is_directory");
@@ -71,12 +74,15 @@ export function nativeSandboxClient(deps: Dependencies): SandboxClient {
   }
   return {
     readBlob: path => boundary(() => bytes(path)),
-    readSkillDir: dirPath => helper("readSkillDir", { path: sandboxPath(dirPath) }, SkillDirPackage),
+    readSkillDir: dirPath => helper("readSkillDir", { path: targetPath(dirPath) }, SkillDirPackage),
     readSkillStateBlob: relPath => boundary(async () => bytesAt(await helper("resolve", { path: relativeSandboxPath(relPath), scope: "skill-state" }, Type.String({ pattern: "^/opt/skill-state/.+" })))),
     ...(deps.scratchBackup ? { backupScratch: async () => (await deps.scratchBackup!()).backup({ dir: SCRATCH_ROOT, exclude: SCRATCH_EXCLUDES, gitignore: true }), restoreScratch: async (r: DirectoryBackupRecord) => (await deps.scratchBackup!()).restore(r, { dir: SCRATCH_ROOT }) } : {}),
     scratchFingerprint: () => helper("scratchFingerprint", {}, ScratchFingerprint),
-    readOutBlob: path => boundary(() => { const n = sandboxPath(path.startsWith("/") ? path : `${OUT_ROOT}/${path}`); if (!n.startsWith(`${OUT_ROOT}/`)) throw new SandboxError("path_denied"); return bytes(n); }),
+    readOutBlob: path => boundary(() => { const n = sandboxPath(path.startsWith("/") ? path : `${OUT_ROOT}/${path}`, OUT_ROOT, [OUT_ROOT]); return bytes(n); }),
     clearOut: async () => { await helper("clearOut", {}, Cleared); },
+    layerfsMount: (config: LayerfsMountConfig) => helper("layerfsMount", config, Type.Object({ mounted: Type.Literal(true), path: Type.String() }, strict), 60_000),
+    layerfsCommit: (message: string) => helper("layerfsCommit", { message }, Type.Object({ committed: Type.Boolean(), commit: Type.Union([Type.String(), Type.Null()]) }, strict), 60_000),
+    layerfsUnmount: async () => { await helper("layerfsUnmount", {}, Type.Object({ unmounted: Type.Literal(true) }, strict), 30_000); },
     ...(deps.dirCache ? {
       restoreCachedDir: async (cacheKey: string, targetDir: string) => {
         if (!/^[a-zA-Z0-9._-]{1,128}$/.test(cacheKey) || !targetDir.startsWith("/opt/") || targetDir.includes("..") || targetDir.includes("\0")) return false;
@@ -98,7 +104,7 @@ export function nativeSandboxClient(deps: Dependencies): SandboxClient {
     exec: (command, options) => {
       if (!Number.isFinite(options.timeoutMs)) return Promise.reject(new SandboxError("invalid_request"));
       const timeoutMs = Math.min(EXEC_MAX_TIMEOUT_MS, Math.max(1, Math.trunc(options.timeoutMs)));
-      return helper("exec", { command, cwd: sandboxPath(options.cwd ?? SCRATCH_ROOT), timeoutMs }, Exec, timeoutMs);
+      return helper("exec", { command, cwd: targetPath(options.cwd ?? resolveRoot()), timeoutMs }, Exec, timeoutMs);
     },
     readFile: (path, options = {}) => boundary(async () => decodeFileRead(await bytes(path), options)),
     writeFile: (path, text) => boundary(() => write(path, text)),

@@ -6,8 +6,9 @@
 
 | 项目 | 默认限制 |
 | --- | --- |
-| 容器 | `lite`；按需启动，空闲 3 分钟后停止，不设每日时长、单次寿命或全局并发配额 |
-| 沙箱工作台 `/scratch` | 48 小时 TTL；非缓存上限 32 MiB / 5,000 文件；保留 1 份 `DirectoryBackup` 压缩备份 |
+| 容器 | 默认 `scratch` 用 `lite`，LayerFS 持久化用 `basic`；按需启动，空闲 3 分钟后停止，不设每日时长、单次寿命或全局并发配额 |
+| 沙箱工作台 `/scratch` | 默认 `scratch` 模式：48 小时 TTL；非缓存上限 32 MiB / 5,000 文件；保留 1 份 `DirectoryBackup` 压缩备份 |
+| LayerFS 工作台 `/workspace` | 可选 `layerfs` 模式：无 48 小时过期；经代理 R2 前缀写入（单对象上限 64 MiB，单工作区默认上限 1 GiB，`LAYERFS_MAX_BYTES` 可配） |
 | 沙箱自动导出 `/out` | 单次最多 10 文件 / 20 MiB；命令退出后自动导出至 7 天 `r2://.tmp/...` |
 | 持久对象 `r2://` | 单文件上限 10 MiB，与容器工作台分离长期保存 |
 | Skill 加密状态 | `/opt/skill-state` 上限 50 MiB / 单文件 10 MiB / 20,000 项，保留最近 3 版密文 |
@@ -52,24 +53,24 @@ BridgeDO 是 QQ 唯一发送事实源，RegistryDO 保存授权、人设、技�
 - `MediaRepository`（`workers/src/media/repository.ts`）固定作用域，单资产上限 10 MiB，`AssetRef = { id, scope, sha256, bytes, mime, name, kind }`（`image | file | audio | video`）。`issueUrl` 签发 5 分钟（最长 600 秒）单对象随机票据 `/media/object?token=...`，不含管理口令或原始 scope；`POST /media/assets/<scope>` 与 `GET /media/assets/<scope>/<id>` 媒体上传下载要求管理员鉴权（Bearer 或 `HttpOnly` 会话票据）。
 - 图片、音频、视频可与文字同条发送；普通文件走独立 `upload_group_file / upload_private_file` intent（成功 ACK 允许无 `messageId`）。
 - 本机 NapCat 启用 `enableLocalFile2Url: true` 后，Bridge 从 `get_file` 和 `get_image` 接收并校验文件字节，普通文件优先使用消息中的 `file_id`。单附件上限为 10 MiB。下载 HTTP(S) 链接时逐跳检查公网地址。
-- `qq_attachment` 在可写会话中默认将附件保存为私有 R2 对象 `r2://.tmp/<时间戳>/attachments/<内容哈希>/<文件名>`。传 `/scratch/...` 或相对路径会保存进容器 `/scratch` 工作台。一条消息有多个附件时用 `ordinal` 选择文件。
+- `qq_attachment` 在可写会话中默认将附件保存为私有 R2 对象 `r2://.tmp/<时间戳>/attachments/<内容哈希>/<文件名>`。传 `/scratch/...`、`/workspace/...` 或相对路径会保存进当前容器工作台。一条消息有多个附件时用 `ordinal` 选择文件。
 - `qq_image` 返回图片内容和会话私有资产引用。仅有媒体读取权限的回合仍可通过 `qq_attachment` 获取私有引用。历史消息中已有的私有资产按原会话读取。
 - `createMediaExtension` 注册 `qq_image`、`qq_attachment`、`send_file`，由宿主 `lookupHostMedia` 校验当前 scope 与目标，每次最多解析 5 个附件。
 
 ### 3.2 沙箱工作台与数字家园
 
-- `SandboxDO` 的 Cloudflare 容器通过原生 `Files` 与 `Container.exec` 操作 `/scratch`（默认工作台 cwd，停机恢复、48 小时 TTL、非缓存内容上限 32 MiB / 5000 文件）、`/out`（命令正常退出自动导出 7 天 `r2://.tmp/...` 后清空）与 `/tmp`（纯临时缓存）。DO SQLite 保存操作账本与当前 `/scratch` 备份元数据；R2 通过 `DirectoryBackup` 仅保留最近 1 份有效 `/scratch` 压缩备份（无变更只延长 TTL，不重传）。
-- `.git`、`node_modules`、`.wrangler`、`__pycache__`、`.pytest_cache`、`.cache`、`.venv` 等缓存目录及裸 git 目录留在容器内，不计入 `/scratch` 备份配额。
-- `run({ operationId, operation })` 串行执行 `exec / read / write / writeBytes / edit`，返回 `committed | failed | unknown`；同 ID 异参拒绝，已执行中断的 `bash` 返回 `unknown` 绝不重跑。`epoch` 递增阻止旧容器覆盖提交，`resetRuntime()` 销毁容器但保留有效 `/scratch` 备份与 `r2://` 持久对象。
-- **有界 GC 与隔离沙箱回收**：`/scratch` 到期（48 小时）由 `SandboxDO` alarm 触发清理；单轮 `gc`（默认 dry-run）按游标分页扫描并清理过期孤儿 `/scratch` 归档与超期操作结果对象，维护涵盖默认会话工作区与登记表中的显式 Cloudflare 资源。通过 `sandbox_create({label?})` 创建的隔离沙箱共占 256 个槽位，任务结束后可由主 agent 调用 `sandbox_delete({sandboxId})` 或在管理台「数字家园」一键回收（先停止容器并清空 `/scratch` 与 `r2://` 对象再删除登记；默认工作区或仍有运行中子任务的沙箱禁止删除）。
+- `SandboxDO` 的 Cloudflare 容器支持两种可切换存储后端：
+  - **默认 `scratch` 模式**：通过原生 `Files` 与 `Container.exec` 操作 `/scratch`（默认工作台 cwd，停机恢复、48 小时 TTL、非缓存内容上限 32 MiB / 5000 文件）、`/out` 与 `/tmp`。`.git`、`node_modules`、`.wrangler`、`__pycache__`、`.pytest_cache`、`.cache`、`.venv` 等缓存目录留在容器内，不计入 `/scratch` 备份配额。
+  - **可选 `layerfs` 模式**：按工作区通过 `sandbox_create({storage:"layerfs"})` 或管理台「切换为持久化 LayerFS」启用；容器挂载 LayerFS FUSE 至 `/workspace`（默认 cwd），每次写操作或 `bash` 执行完成后自动向独立的 `layerfs-store-worker`（Service Binding `LAYERFS_STORE`）提交版本历史，容器内仅获短时、限前缀的 `/_internal/layerfs/*` 代理凭据（不注入用户 `bash` 环境），`/workspace` 内缓存随工作区保留，不设 48 小时自动过期，可通过管理台或周期任务清理无用文件并执行存储回收。
+- **双模式工作区与资源回收**：`/scratch` 到期（48 小时）由 `SandboxDO` alarm 触发清理（`layerfs` 模式下不安排 48 小时清理）；单轮 `gc`（默认 dry-run）清理过期归档与超期操作结果对象，在 `layerfs` 模式下还会向 `LayerfsStoreDO` 发起 `/v1/gc/run`。通过 `sandbox_create({label?,storage?})` 创建的隔离沙箱共占 256 个槽位，任务结束后可由主 agent 调用 `sandbox_delete({sandboxId})` 或在管理台「数字家园」一键回收（先停止容器并清空 `/scratch`、LayerFS 前缀对象与 `r2://` 对象再删除登记；默认工作区或仍有运行中子任务的沙箱禁止删除）。
 - **主人工作区与数字家园（`r2://home/`）**：沙箱工具、Code Mode、`skill_inspect` 与 `skill_publish` 仅对主人会话内的授权回合（`direct_human`、`mission_continuation`、`schedule_run` 及授权子任务）开放；普通 QQ 群聊、非主人私聊与外部来信回合不授予沙箱执行权。长期笔记、草稿与正式交付物写入 `r2://home/`（如 `r2://home/notes/`、`r2://home/projects/`），`/scratch` 仅作临时工作台并在容器重置后清空未归档状态。管理台「数字家园」支持多工作区切换、文件夹分组预览与在线编辑上传。
 
 ### 3.3 Code Mode 输出文件环境
 
-主会话及获准使用相应工作区的子 agent 可以通过 Code Mode 访问独立的 R2 文件存储。同一个 Cloudflare 工作区资源使用同一个私有 key 前缀。容器 `/scratch` 临时工作台和 `r2://` 持久对象单独保存。
+主会话及获准使用相应工作区的子 agent 可以通过 Code Mode 访问独立的 R2 文件存储。同一个 Cloudflare 工作区资源使用同一个私有 key 前缀。容器工作台（`/scratch` 或 `/workspace`）和 `r2://` 持久对象单独保存。
 
-- `r2_write({key,content})` 保存文本；`r2_write({key,path})` 将 `/scratch` 中的文件上传到该 key 持久保存。建议长期文档统一保存到 `home/...` 前缀（即 `r2://home/...`）。
-- `r2_read({key})` 直接读取文本或图片；`r2_read({key,path:"/scratch/in/file.bin"})` 将原始字节复制进 `/scratch` 供 `bash` 打开。两处副本后续独立修改。
+- `r2_write({key,content})` 保存文本；`r2_write({key,path})` 将当前工作台中的文件上传到该 key 持久保存。建议长期文档统一保存到 `home/...` 前缀（即 `r2://home/...`）。
+- `r2_read({key})` 直接读取文本或图片；`r2_read({key,path:"in/file.bin"})` 将原始字节复制进当前工作台供 `bash` 打开。两处副本后续独立修改。
 - `image(block)` 和超长输出自动写入 `r2://.tmp/<时间戳>/codemode/...`，不唤醒 Linux 容器。系统每小时从 R2 清理一批已超过七天的自动输出和默认 QQ 附件，每批最多 1000 个，资源退出后仍可回收。`r2_write` 写入的自选 key 长期保存；`.tmp/` 为系统保留前缀。要保留自动产物，可用 `r2_read({key,path})` 取入 `/scratch`，再用 `r2_write({key:"home/notes/...",path})` 存为数字家园长期对象，也可在管理台「数字家园」页面查看或删除。
 - 主 agent 可以通过 `send_file({path:"r2://..."})` 转发原始文件。子 agent 汇报其资源 ID 和引用，主人可用 `r2_read({sandboxId,key})` 核对内容再发送。指定 `path` 时，副本写入调用方自己的 `/scratch`。
 

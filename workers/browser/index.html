@@ -389,15 +389,19 @@
         <div class="grow"></div>
         <form id="workspace-create-form" class="ws-create-form">
           <input id="workspace-create-label" type="text" maxlength="80" placeholder="新建隔离沙箱标签（可选）">
+          <select id="workspace-create-storage" aria-label="工作区存储模式">
+            <option value="scratch">暂存 /scratch（48h）</option>
+            <option value="layerfs">持久化 LayerFS（/workspace）</option>
+          </select>
           <button id="workspace-create-btn" class="btn compact primary" type="submit">新建沙箱</button>
         </form>
       </div>
       <div id="workspace-switcher" class="ws-switcher"></div>
     </section>
     <div class="ws-kpi-grid">
-      <div class="cua-kpi"><span class="muted small">当前工作区</span><strong id="workspace-current">-</strong><span id="workspace-current-id" class="muted small mono">owner</span></div>
+      <div class="cua-kpi"><span class="muted small">当前工作区</span><div class="ws-kpi-row"><strong id="workspace-current">-</strong><span id="workspace-storage-pill" class="pill neutral">-</span></div><div class="ws-kpi-row"><span id="workspace-current-id" class="muted small mono">owner</span><button id="workspace-storage-toggle" class="btn compact" type="button" disabled>切换存储模式</button></div></div>
       <div class="cua-kpi"><span class="muted small">容器状态</span><div class="ws-kpi-row"><span id="workspace-container-pill" class="pill neutral">-</span><button id="workspace-stop" class="btn compact danger" type="button" disabled>停止容器</button></div></div>
-      <div class="cua-kpi"><span class="muted small">/scratch 临时台</span><strong id="workspace-scratch-size">-</strong><div class="ws-kpi-row"><span id="workspace-scratch-meta" class="muted small">-</span><button id="workspace-clear-scratch" class="btn compact" type="button" disabled>清空 /scratch</button></div></div>
+      <div class="cua-kpi"><span id="workspace-scratch-label" class="muted small">/scratch 临时台</span><strong id="workspace-scratch-size">-</strong><div class="ws-kpi-row"><span id="workspace-scratch-meta" class="muted small">-</span><button id="workspace-clear-scratch" class="btn compact" type="button" disabled>清空 /scratch</button><button id="workspace-gc-btn" class="btn compact" type="button" hidden>执行存储回收</button></div></div>
       <div class="cua-kpi"><span class="muted small">持久对象（r2://）</span><strong id="workspace-objects-total">-</strong><span id="workspace-objects-meta" class="muted small">-</span></div>
     </div>
     <div class="ws-split">
