@@ -117,7 +117,8 @@ function renderResources() {
         disabled: r.runningSubagents > 0,
         title: r.runningSubagents > 0 ? "仍有子任务运行，无法回收" : "删除并清空该隔离沙箱",
         onclick: () => {
-          if (!confirm(`确认回收隔离沙箱「${label}」？\n容器、/scratch 与该沙箱内所有 r2:// 对象将被永久清空。`)) return;
+          const modeText = r.storage === "layerfs" ? "LayerFS 持久化数据（/workspace）" : "/scratch 临时数据";
+          if (!confirm(`确认回收隔离沙箱「${label}」？\n容器、${modeText}与该沙箱内所有 r2:// 对象将被永久清空。`)) return;
           void accessRun(null, async () => {
             await api("DELETE", "/admin/threads/owner/workspace/resources/" + encodeURIComponent(r.id));
             if (ws.activeSandboxId === r.id) ws.activeSandboxId = undefined;
@@ -481,7 +482,9 @@ export function initWorkspace() {
   btn("workspace-stop").onclick = () => {
     const res = currentResource();
     const label = !res || res.isDefault ? "owner" : (res.label || res.id.slice(0, 14));
-    if (!confirm(`确认停止工作区「${label}」的沙箱容器？\n/scratch 会按契约保留备份，r2://home/ 持久文件不受影响。`)) return;
+    const isLfs = (ws.summary?.storage ?? res?.storage ?? "scratch") === "layerfs";
+    const persistHint = isLfs ? "LayerFS（/workspace）持久化数据与 r2://home/ 文件不受影响。" : "/scratch 会按契约保留备份，r2://home/ 持久文件不受影响。";
+    if (!confirm(`确认停止工作区「${label}」的沙箱容器？\n${persistHint}`)) return;
     void accessRun(btn("workspace-stop"), async () => {
       await api("POST", wsUrl("/reset-runtime"), {});
       await refreshSummaryOnly();

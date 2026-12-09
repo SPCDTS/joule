@@ -73,7 +73,7 @@ function codingTool<P extends TSchema>(deps: CodingDeps, { kind, audit, run, ...
 }
 const sandboxTarget = { sandboxId: Type.Optional(ResourceIdSchema) };
 const EditParams = Type.Object({
-  ...sandboxTarget, path: Type.String({ minLength: 1, description: `Path to the file to edit (relative to ${SCRATCH_ROOT} or absolute)` }),
+  ...sandboxTarget, path: Type.String({ minLength: 1, description: `Path to the file to edit (relative to workspace root, or under ${SCRATCH_ROOT}, ${WORKSPACE_ROOT}, or ${OUT_ROOT})` }),
   edits: Type.Array(Type.Object({
     oldText: Type.String({ minLength: 1, description: "Exact text for one targeted replacement. Must be unique in the original file and must not overlap with other edits[].oldText." }),
     newText: Type.String({ description: "Replacement text for this targeted edit." }),
@@ -94,9 +94,9 @@ export function createCodingExtension(deps: CodingDeps) {
   const tools = [
     codingTool(deps, {
       name: "read", kind: "coding_read", replay: "safe", structuredOutputSchema: SandboxReadOutput,
-      description: `Read a text file or image from the sandbox or private R2 storage. Images return structured content for image(result.image). Text truncates at 2000 lines or 50KB; use offset/limit for large files. Relative paths resolve against ${SCRATCH_ROOT}; pass r2://... to read durable objects without booting a container. Owner turns may set workspace="group:<id>" to read that group's r2:// object.`,
+      description: `Read a text file or image from the sandbox or private R2 storage. Images return structured content for image(result.image). Text truncates at 2000 lines or 50KB; use offset/limit for large files. Relative paths resolve against workspace root (${SCRATCH_ROOT} or ${WORKSPACE_ROOT}); pass r2://... to read durable objects without booting a container. Owner turns may set workspace="group:<id>" to read that group's r2:// object.`,
       parameters: Type.Object({ ...sandboxTarget,
-        path: Type.String({ minLength: 1, description: `Path to read (relative to ${SCRATCH_ROOT}, under ${SCRATCH_ROOT}/${OUT_ROOT}, or r2://...)` }),
+        path: Type.String({ minLength: 1, description: `Path to read (relative to workspace root, under ${SCRATCH_ROOT}, ${WORKSPACE_ROOT}, ${OUT_ROOT}, or r2://...)` }),
         workspace: Type.Optional(Type.String({ pattern: "^group:[1-9][0-9]{0,19}$", description: "Owner-only target group workspace for r2:// objects; omitted reads the current sandbox" })),
         offset: Type.Optional(Type.Integer({ minimum: 1, description: "1-indexed start line number" })),
         limit: Type.Optional(Type.Integer({ minimum: 1, description: "Maximum number of lines to read" })),
@@ -165,7 +165,7 @@ export function sandboxResourceTools(resources: { list(): Promise<Static<typeof 
           return text((err instanceof Error && /^[a-z_]{1,100}$/.test(err.message) ? err.message : "sandbox_error") + "：无法创建 Cloudflare 工作区。", true);
         }
       } }),
-    defineTool({ name: "sandbox_delete", replay: "unsafe", callers: ["tools"], description: "Delete an isolated Cloudflare sandbox workspace created by sandbox_create after its subagents finish, purging its container, /scratch, and r2:// files to reclaim the 256-slot quota. Cannot delete the default workspace or a workspace with running subagents.",
+    defineTool({ name: "sandbox_delete", replay: "unsafe", callers: ["tools"], description: "Delete an isolated Cloudflare sandbox workspace created by sandbox_create after its subagents finish, purging its container, workspace storage (/scratch backup or LayerFS /workspace), and r2:// files to reclaim the 256-slot quota. Cannot delete the default workspace or a workspace with running subagents.",
       parameters: Type.Object({ sandboxId: ResourceIdSchema }, { additionalProperties: false }), structuredOutputSchema: DeleteResourceResultSchema,
       execute: async ({ sandboxId }, api, c) => {
         if (!await resources.allowed(api, c)) return text(NOT_ALLOWED, true);

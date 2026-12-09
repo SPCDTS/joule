@@ -299,11 +299,45 @@ describe("layerfs-gateway", () => {
     }), env);
     expect(quotaRes?.status).toBe(507);
 
-    const tooLargeReq = new Request(`${credsA.r2Endpoint}/${LAYERFS_BUCKET_NAME}/${packKeyA}`, {
+    // Unauthenticated large PUT is rejected with 403 before buffering/consuming any body bytes
+    let bodyPulled = false;
+    const unauthStream = new ReadableStream({
+      pull(controller) {
+        bodyPulled = true;
+        controller.enqueue(new Uint8Array(1024));
+        controller.close();
+      },
+    }, { highWaterMark: 0 });
+    const unauthLargeReq = new Request(`${credsA.r2Endpoint}/${LAYERFS_BUCKET_NAME}/${packKeyA}`, {
       method: "PUT",
-      body: new Uint8Array(LAYERFS_MAX_OBJECT_BYTES + 1),
+      headers: { "Content-Length": String(LAYERFS_MAX_OBJECT_BYTES + 1) },
+      body: unauthStream,
+      duplex: "half",
+    } as RequestInit);
+    expect((await handleLayerfsGateway(unauthLargeReq, env))?.status).toBe(403);
+    expect(unauthLargeReq.bodyUsed).toBe(false);
+    expect(bodyPulled).toBe(false);
+
+    // Authenticated oversized PUT is rejected with 413 before buffering beyond 64 MiB
+    const signedLarge = signS3Request({
+      method: "PUT",
+      url: `${credsA.r2Endpoint}/${LAYERFS_BUCKET_NAME}/${packKeyA}`,
+      body: "x",
+      accessKey: credsA.r2AccessKey,
+      secretKey: credsA.r2SecretKey,
     });
-    expect((await handleLayerfsGateway(tooLargeReq, env))?.status).toBe(413);
+    const authLargeHeaders = new Headers(signedLarge.headers);
+    authLargeHeaders.set("Content-Length", String(LAYERFS_MAX_OBJECT_BYTES + 1));
+    const authLargeReq = new Request(signedLarge.url, {
+      method: "PUT",
+      headers: authLargeHeaders,
+      body: "x",
+    });
+    expect((await handleLayerfsGateway(authLargeReq, env))?.status).toBe(413);
+
+    // Malformed percent-encoding returns 400 (never throws URIError 500)
+    expect((await handleLayerfsGateway(new Request(`${credsA.storeBaseUrl}/stores/%ZZ/v1/health`), env))?.status).toBe(400);
+    expect((await handleLayerfsGateway(new Request(`${credsA.r2Endpoint}/${LAYERFS_BUCKET_NAME}/%ZZ`), env))?.status).toBe(400);
 
     expect(await computeLayerfsUsage(bucket, storeKeyA)).toEqual({ objects: 1, bytes: 12, truncated: false });
 

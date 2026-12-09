@@ -1,7 +1,7 @@
 import { abortAllDurableObjects, env, evictDurableObject, reset, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { sandboxPath } from "../src/sandbox/client";
+import { normalizeToolPath, sandboxPath } from "../src/sandbox/client";
 import { nativeSandboxClient, type NativeContainer, type NativeFiles } from "../src/sandbox/native";
 import { ObjectFiles, cleanupTemporaryObjects, persistentFileKey, temporaryFileRef } from "../src/sandbox/object-files";
 import { SandboxDO, createWorkspaceAdminApi } from "../src/sandbox/do";
@@ -10,6 +10,8 @@ import { resetDiagRateLimiterForTest } from "../src/shared/diagnostics";
 import { sha256Hex } from "../src/shared/hash";
 import { defaultSandboxId, SANDBOX_RESOURCE_LIMIT } from "../src/sandbox/resources";
 import { createCodingExtension, sandboxResourceTools } from "../src/tools/coding";
+import { createMediaExtension } from "../src/tools/media";
+import { inspectWorkspaceSkill } from "../src/tools/workspace-admin";
 import worker from "../src/index";
 import { TOKEN, input, sandboxRuntimeFixture, scriptedModel } from "./helpers";
 
@@ -546,5 +548,56 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     expect(await switchedRes.json()).toEqual({ storage: "scratch", reset: false });
     expect((await env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner").get("owner", createdLfs.id))?.storage).toBe("scratch");
     expect((await adminLfsFetch("POST", `/admin/threads/owner/workspace/gc?sandboxId=${encodeURIComponent(createdLfs.id)}`, {})).status).toBe(200);
+
+    // 4. Verify normalizeToolPath, qq_attachment, and inspectWorkspaceSkill accept relative and /workspace paths
+    expect(normalizeToolPath("in/a.bin")).toBe("in/a.bin");
+    expect(normalizeToolPath("/workspace/in/a.bin")).toBe("/workspace/in/a.bin");
+    expect(() => normalizeToolPath("../escape")).toThrow("path_denied");
+
+    const savedAttachments: Array<{ path: string; bytes: number }> = [];
+    const mediaExt = createMediaExtension({
+      bridge: {
+        async getMessage() { return {}; },
+        async getFileAttachment() { return { bytes: encoder.encode("file-data"), name: "doc.txt" }; },
+        async getImage() { return { bytes: encoder.encode("img"), name: "a.png" }; },
+        async getRecord() { return ""; },
+        async getFile() { return ""; },
+      },
+      canWriteWorkspace: async () => true,
+      storeFile: async (path, bytes) => { savedAttachments.push({ path, bytes: bytes.byteLength }); },
+      allowed: async () => true,
+      repository: async () => ({ async put() { throw new Error("unused"); } }) as never,
+      lookup: async () => [{ kind: "file", ordinal: 1, name: "doc.txt", fileId: "f1" }],
+      sandbox: async () => ({ async exportAsset() { throw new Error("unused"); } }),
+      deliver: async () => ({ status: "sent" }),
+    });
+    const qqAttachment = mediaExt.tools!.find(t => t.name === "qq_attachment")!;
+    const att1 = await qqAttachment.execute({ message_id: "m1", ordinal: 1, path: "in/doc.txt" } as never, { taskId: "a1", conversationId: "owner" } as never, BACKGROUND_CONTEXT);
+    const att2 = await qqAttachment.execute({ message_id: "m1", ordinal: 1, path: "/workspace/in/doc2.txt" } as never, { taskId: "a2", conversationId: "owner" } as never, BACKGROUND_CONTEXT);
+    expect(att1.isError).not.toBe(true);
+    expect(att2.isError).not.toBe(true);
+    expect(savedAttachments).toEqual([
+      { path: "in/doc.txt", bytes: 9 },
+      { path: "/workspace/in/doc2.txt", bytes: 9 },
+    ]);
+    const deniedOut = await qqAttachment.execute({ message_id: "m1", ordinal: 1, path: "/out/doc.txt" } as never, { taskId: "a3", conversationId: "owner" } as never, BACKGROUND_CONTEXT);
+    expect(deniedOut.isError).toBe(true);
+
+    const skillDirCalls: string[] = [];
+    const inspected = await inspectWorkspaceSkill(
+      {
+        async readSkillDir(dir) {
+          skillDirCalls.push(dir);
+          return {
+            files: [{ path: "SKILL.md", bytes: 32, sha256: "a".repeat(64), text: "---\nname: demo\ndescription: demo skill\n---\nbody\n" }],
+            packageHash: "b".repeat(64),
+          };
+        },
+      },
+      { async skillRevision() { return undefined; }, async skillPublish() { return {}; } },
+      { path: "/workspace/skills/demo" },
+    );
+    expect(inspected.name).toBe("demo");
+    expect(skillDirCalls).toEqual(["/workspace/skills/demo"]);
   });
 });

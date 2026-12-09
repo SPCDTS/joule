@@ -98,7 +98,7 @@ export function createSandboxRuntime({
     }
   };
 
-  function runProcess({ command, args, cwd, processEnv, timeoutMs, shellMode = false, stdinText }) {
+  function runProcess({ command, args, cwd, processEnv, timeoutMs, shellMode = false, stdinText, killGroupOnExit = true }) {
     return new Promise((resolve, reject) => {
       const hasStdin = stdinText !== undefined;
       const child = spawn(shellMode ? shell : command, shellMode ? ["-c", command] : args, {
@@ -112,14 +112,14 @@ export function createSandboxRuntime({
       const finish = code => {
         if (settled) return;
         settled = true; clearTimeout(timer);
-        try { kill(); } catch (e) { reject(e); return; }
+        if (timedOut || killGroupOnExit) { try { kill(); } catch (e) { reject(e); return; } }
         const out = stdout.result(), err = stderr.result();
         resolve({ stdout: out.text, stderr: err.text, code: timedOut ? null : code, timedOut, truncated: out.truncated || err.truncated });
       };
       child.stdout.on("data", c => stdout.push(c)); child.stderr.on("data", c => stderr.push(c));
       child.once("error", e => { stderr.push(Buffer.from(e.message)); finish(127); });
       child.once("close", finish);
-      child.once("exit", () => { try { kill(); } catch (e) { reject(e); } setTimeout(() => { child.stdout.destroy(); child.stderr.destroy(); finish(child.exitCode); }, 1000).unref(); });
+      child.once("exit", () => { if (timedOut || killGroupOnExit) { try { kill(); } catch (e) { reject(e); } } setTimeout(() => { child.stdout.destroy(); child.stderr.destroy(); finish(child.exitCode); }, 1000).unref(); });
     });
   }
 
@@ -270,7 +270,7 @@ export function createSandboxRuntime({
     await fs.mkdir(layerfsRoot, { recursive: true });
     if (user) { await fs.chmod(layerfsRoot, 0o700); await own(layerfsRoot); }
     const lfsEnv = { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: "/home/sandbox", USER: "sandbox", LAYERFS_ROOT: layerfsRoot, LAYERFS_AUTHOR: "agent" };
-    const res = await runProcess({ command: "/usr/local/bin/layerfs", args, cwd: layerfsRoot, processEnv: lfsEnv, timeoutMs, stdinText });
+    const res = await runProcess({ command: "/usr/local/bin/layerfs", args, cwd: layerfsRoot, processEnv: lfsEnv, timeoutMs, stdinText, killGroupOnExit: false });
     if (res.timedOut) fail("sandbox_unavailable");
     if (res.code !== 0 && !allowFail) fail("persistence_failed");
     try { return { ok: res.code === 0, data: JSON.parse(res.stdout.trim() || "{}"), stderr: res.stderr }; }

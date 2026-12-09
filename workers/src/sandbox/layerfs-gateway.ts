@@ -1,11 +1,16 @@
 import { timingSafeEqual } from "node:crypto";
 import type { Env } from "../env";
 import { sha256Hex } from "../shared/hash";
+import { BodyLimitError, readBoundedBytes } from "../shared/http-body";
 
 export const LAYERFS_BUCKET_NAME = "joule-layerfs";
 export const LAYERFS_DEFAULT_MAX_BYTES = 1024 * 1024 * 1024;
 export const LAYERFS_MAX_OBJECT_BYTES = 64 * 1024 * 1024;
+export const LAYERFS_MAX_STORE_BODY_BYTES = 32 * 1024 * 1024;
+export const LAYERFS_UPSTREAM_TIMEOUT_MS = 30_000;
 export const LAYERFS_CREDENTIAL_TTL_MS = 2 * 3600_000;
+
+const EMPTY_SHA256_HEX = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
 const TEXT_ENCODER = new TextEncoder();
 const STORE_KEY_PATTERN = /^[0-9a-f]{32}$/;
@@ -127,7 +132,12 @@ export async function layerfsStoreFetch(
   return env.LAYERFS_STORE.fetch(`https://layerfs-store.internal/stores/${encodeURIComponent(storeKey)}${path}`, {
     ...init,
     headers,
+    signal: init.signal ?? AbortSignal.timeout(LAYERFS_UPSTREAM_TIMEOUT_MS),
   });
+}
+
+function safeDecodeURIComponent(raw: string): string | null {
+  try { return decodeURIComponent(raw); } catch { return null; }
 }
 
 function storeJsonError(status: number, code: string, message: string): Response {
@@ -199,10 +209,9 @@ function canonicalQueryString(url: URL): string {
 async function verifyScopedSigV4(
   request: Request,
   url: URL,
-  bodyBytes: Uint8Array,
   signingKey: string,
   nowMs: number,
-): Promise<{ storeKey: string } | null> {
+): Promise<{ storeKey: string; payloadHash: string } | null> {
   const auth = request.headers.get("Authorization");
   if (!auth) return null;
   const m = /^AWS4-HMAC-SHA256\s+Credential=([^/]+)\/(\d{8})\/([^/]+)\/s3\/aws4_request,\s*SignedHeaders=([^,]+),\s*Signature=([0-9a-fA-F]{64})$/.exec(auth.trim());
@@ -216,9 +225,10 @@ async function verifyScopedSigV4(
 
   const amzDate = request.headers.get("x-amz-date");
   const payloadHash = request.headers.get("x-amz-content-sha256");
-  if (!amzDate || !payloadHash || !amzDate.startsWith(date)) return null;
-  const computedPayloadHex = toHex(await sha256Bytes(bodyBytes));
-  if (!(await timingSafeEqualStr(payloadHash.toLowerCase(), computedPayloadHex))) return null;
+  if (!amzDate || !payloadHash || !amzDate.startsWith(date) || !/^[0-9a-f]{64}$/i.test(payloadHash)) return null;
+  if ((request.method === "GET" || request.method === "HEAD") && !(await timingSafeEqualStr(payloadHash.toLowerCase(), EMPTY_SHA256_HEX))) {
+    return null;
+  }
 
   const signedHeaders = signedHeadersRaw.split(";").map(h => h.trim().toLowerCase()).filter(Boolean);
   if (signedHeaders.length === 0 || !signedHeaders.includes("host") || !signedHeaders.includes("x-amz-date") || !signedHeaders.includes("x-amz-content-sha256")) {
@@ -250,7 +260,7 @@ async function verifyScopedSigV4(
   const providedSig = fromHex(providedSigHex);
   if (!providedSig || providedSig.length !== expectedSig.length) return null;
   if (!timingSafeEqual(providedSig, expectedSig)) return null;
-  return { storeKey };
+  return { storeKey, payloadHash: payloadHash.toLowerCase() };
 }
 
 function hasUnsafeKeySegment(key: string): boolean {
@@ -313,10 +323,20 @@ async function handleStoreProxy(request: Request, url: URL, env: Env, storeKey: 
   }
   forwardHeaders.set("Authorization", `Bearer ${env.LAYERFS_STORE_TOKEN!.trim()}`);
   const hasBody = request.method !== "GET" && request.method !== "HEAD";
-  const body = hasBody ? await request.arrayBuffer() : undefined;
+  let body: Uint8Array | undefined;
+  if (hasBody) {
+    try {
+      body = await readBoundedBytes(request, { maxBytes: LAYERFS_MAX_STORE_BODY_BYTES, checkContentLength: "strict" });
+    } catch (error) {
+      if (error instanceof BodyLimitError && error.kind === "too_large") {
+        return storeJsonError(413, "payload_too_large", "LayerFS store request body exceeds maximum allowed size");
+      }
+      return storeJsonError(400, "invalid_input", "failed to read LayerFS store request body");
+    }
+  }
   return env.LAYERFS_STORE!.fetch(
     `https://layerfs-store.internal/stores/${encodeURIComponent(storeKey)}${v1Path}${url.search}`,
-    { method: request.method, headers: forwardHeaders, ...(body !== undefined ? { body } : {}) },
+    { method: request.method, headers: forwardHeaders, ...(body !== undefined ? { body } : {}), signal: AbortSignal.timeout(LAYERFS_UPSTREAM_TIMEOUT_MS) },
   );
 }
 
@@ -328,16 +348,14 @@ async function handleR2Proxy(request: Request, url: URL, env: Env): Promise<Resp
   const rel = url.pathname.slice("/_internal/layerfs/r2/".length);
   const slash = rel.indexOf("/");
   const bucket = slash === -1 ? rel : rel.slice(0, slash);
-  const key = slash === -1 ? "" : decodeURIComponent(rel.slice(slash + 1));
+  const key = slash === -1 ? "" : safeDecodeURIComponent(rel.slice(slash + 1));
+  if (key === null) {
+    return s3XmlError(400, "InvalidURI", "Malformed percent-encoding in object key");
+  }
   if (bucket !== LAYERFS_BUCKET_NAME) {
     return s3XmlError(404, "NoSuchBucket", `The specified bucket does not exist: ${bucket}`);
   }
-  const bodyBuf = request.method === "GET" || request.method === "HEAD" ? new ArrayBuffer(0) : await request.arrayBuffer();
-  const bodyBytes = new Uint8Array(bodyBuf);
-  if (request.method === "PUT" && bodyBytes.byteLength > LAYERFS_MAX_OBJECT_BYTES) {
-    return s3XmlError(413, "EntityTooLarge", "Object exceeds maximum allowed size");
-  }
-  const verified = await verifyScopedSigV4(request, url, bodyBytes, signingKey, Date.now());
+  const verified = await verifyScopedSigV4(request, url, signingKey, Date.now());
   if (!verified) {
     return s3XmlError(403, "AccessDenied", "Invalid or expired LayerFS S3 signature");
   }
@@ -407,6 +425,19 @@ async function handleR2Proxy(request: Request, url: URL, env: Env): Promise<Resp
     });
   }
   if (request.method === "PUT") {
+    let bodyBytes: Uint8Array;
+    try {
+      bodyBytes = await readBoundedBytes(request, { maxBytes: LAYERFS_MAX_OBJECT_BYTES, checkContentLength: "strict" });
+    } catch (error) {
+      if (error instanceof BodyLimitError && error.kind === "too_large") {
+        return s3XmlError(413, "EntityTooLarge", "Object exceeds maximum allowed size");
+      }
+      return s3XmlError(400, "InvalidRequest", "Failed to read PUT body");
+    }
+    const computedPayloadHex = toHex(await sha256Bytes(bodyBytes));
+    if (!(await timingSafeEqualStr(verified.payloadHash, computedPayloadHex))) {
+      return s3XmlError(403, "XAmzContentSHA256Mismatch", "The provided 'x-amz-content-sha256' header does not match what was computed.");
+    }
     const maxBytes = layerfsMaxBytes(env);
     const [usage, existing] = await Promise.all([
       computeLayerfsUsage(env.ASSETS, verified.storeKey),
@@ -438,7 +469,9 @@ export async function handleLayerfsGateway(request: Request, env: Env): Promise<
   if (!url.pathname.startsWith("/_internal/layerfs/")) return null;
   const storeMatch = /^\/_internal\/layerfs\/stores\/([^/]+)(\/v1\/.*)$/.exec(url.pathname);
   if (storeMatch) {
-    return handleStoreProxy(request, url, env, decodeURIComponent(storeMatch[1]!), storeMatch[2]!);
+    const storeKey = safeDecodeURIComponent(storeMatch[1]!);
+    if (storeKey === null) return storeJsonError(400, "invalid_input", "malformed percent-encoding in storeKey");
+    return handleStoreProxy(request, url, env, storeKey, storeMatch[2]!);
   }
   if (url.pathname.startsWith("/_internal/layerfs/r2/")) {
     return handleR2Proxy(request, url, env);

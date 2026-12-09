@@ -6,7 +6,7 @@ import type { Env } from "../env";
 import type { ModelSelection } from "../settings";
 import { MediaRepository, type AssetRef } from "../media/repository";
 import { cleanFileName, FILE_MAX_BYTES } from "../media/model";
-import { sandboxPath } from "../sandbox/client";
+import { normalizeToolPath } from "../sandbox/client";
 import { fileKey } from "../sandbox/object-files";
 import { sha256Hex } from "../shared/hash";
 import { containsSecret, redactInPlace } from "../shared/redact";
@@ -48,7 +48,7 @@ export async function sendAgent(host: CommunicationHost, input: AgentSend, seed:
     const repo = new MediaRepository({ bucket: host.env.ASSETS, scope: from });
     for (let total = 0, i = 0; i < input.files.length; i++) {
       const path = input.files[i]!; assertNoCredentials("", path);
-      const file = await host.readFile(path.startsWith("r2://") ? "r2://" + fileKey(path) : sandboxPath(path));
+      const file = await host.readFile(path.startsWith("r2://") ? "r2://" + fileKey(path) : normalizeToolPath(path));
       if (file.bytes.byteLength > FILE_MAX_BYTES || (total += file.bytes.byteLength) > FILE_MAX_BYTES) throw new Error("agent_files_too_large");
       assertNoCredentials(new TextDecoder().decode(file.bytes), path);
       message.files.push(await repo.put(file));
