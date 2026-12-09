@@ -8,7 +8,7 @@ import { nextFireAt, parseBeijingTime as bj, validateRule } from "../src/schedul
 import type { ScheduleRule } from "../src/schedule/model";
 import { ThreadDO } from "../src/thread";
 import worker from "../src/index";
-import { action, connect, input, reply, scriptedModel, twoModels } from "./helpers";
+import { action, adminHealth, connect, input, reply, scriptedModel, twoModels } from "./helpers";
 
 const sockets: WebSocket[] = [];
 afterEach(async () => {
@@ -179,5 +179,28 @@ describe("schedules, chat tools and maintenance cron", () => {
     await waitOnExecutionContext(ctx);
     expect(maintainSpy.mock.calls.map(([job]: [MaintenanceJob]) => job.kind)).toEqual(["aging", "consolidate", "retention"]);
     expect((await threadView(env, "owner").stats()).maintenance.agingLastRun).toBeNull();
+  });
+
+  it("reports schedule health ready for manual pauses and degraded only for abnormal auto-pauses", async () => {
+    const manualTask = await directory().create({ name: "手动停用任务", prompt: "test", conversation: "owner", rule: daily }, "admin");
+    await directory().setStatus(manualTask.id, "paused", undefined, "admin");
+    const customPauseTask = await directory().create({ name: "自主暂停任务", prompt: "test", conversation: "owner", rule: daily }, "owner");
+    await directory().setStatus(customPauseTask.id, "paused", "检查完成自动暂停", "owner");
+
+    expect(await directory().status()).toMatchObject({ active: 0, paused: 2, abnormalPaused: 0 });
+    expect((await (await adminHealth()).json<{ components: { schedule: string } }>()).components.schedule).toBe("ready");
+
+    const failTask = await directory().create({ name: "异常失败任务", prompt: "fail", conversation: "owner", rule: daily }, "admin");
+    const now = Date.now();
+    for (let i = 1; i <= 3; i++) {
+      await directory().recordRun(failTask.id, { fire_key: `${failTask.id}@${now + i}`, fire_at: now + i, status: "failed", ended_at: now + i });
+    }
+    expect(await find(failTask.id)).toMatchObject({ status: "paused", pause_reason: "failures" });
+    expect(await directory().status()).toMatchObject({ active: 0, paused: 3, abnormalPaused: 1 });
+    expect((await (await adminHealth()).json<{ components: { schedule: string } }>()).components.schedule).toBe("degraded");
+
+    await directory().setStatus(failTask.id, "active", undefined, "admin");
+    expect(await directory().status()).toMatchObject({ active: 1, paused: 2, abnormalPaused: 0 });
+    expect((await (await adminHealth()).json<{ components: { schedule: string } }>()).components.schedule).toBe("ready");
   });
 });

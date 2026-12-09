@@ -7,7 +7,7 @@ import { DEFAULT_SCHEDULE_OPTIONS, missedFires, nextFireAt, parseCreate, parseUp
 
 type ScheduleRow = { id: string; revision: number; name: string; prompt: string; conversation: ScheduleConversation; rule_json: string; status: ScheduleStatus; pause_reason: string | null; created_by: string; created_at: number; updated_at: number; next_fire_at: number | null; failures: number; fire_count: number };
 type RunRow = { fire_key: string; schedule_id: string; fire_at: number; status: ScheduleRunStatus; reason: NonNullable<ScheduleRun["reason"]> | null; skipped_count: number | null; started_at: number | null; ended_at: number | null; sent: number | null; note: string | null; input_key: string | null };
-type ScheduleSummary = { active: number; paused: number; nextFireAt: number | null; lastFailure?: { id: string; name: string; fire_at: number; ended_at?: number } };
+type ScheduleSummary = { active: number; paused: number; abnormalPaused: number; nextFireAt: number | null; lastFailure?: { id: string; name: string; fire_at: number; ended_at?: number } };
 
 const settled = (s: ScheduleRunStatus) => s === "sent" || s === "silent" || s === "failed" || s === "skipped";
 const KEEP_RUNS = 20, FAILURE_LIMIT = 3, RUN_FIELDS = ["reason", "skipped_count", "started_at", "ended_at", "sent", "note", "input_key"] as const;
@@ -82,9 +82,10 @@ export class ScheduleDO extends DurableObject<Env> {
   async recordRun(scheduleId: string, run: ScheduleRun): Promise<void> { const paused = this.apply(scheduleId, run); if (paused) await this.alert(paused); await this.arm(); }
   async status(): Promise<ScheduleSummary> {
     const counts = this.sql.exec<{ status: ScheduleStatus; n: number }>("SELECT status, COUNT(*) AS n FROM schedules GROUP BY status").toArray();
+    const abnormalPaused = this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM schedules WHERE status = 'paused' AND pause_reason IN ('error', 'failures', 'authorization_revoked')").one().n;
     const next = this.sql.exec<{ at: number | null }>("SELECT MIN(next_fire_at) AS at FROM schedules WHERE status = 'active'").one().at;
     const failure = this.sql.exec<{ id: string; name: string; fire_at: number; ended_at: number | null }>(`SELECT s.id, s.name, r.fire_at, r.ended_at FROM schedule_runs r JOIN schedules s ON s.id = r.schedule_id WHERE r.status = 'failed' ORDER BY r.ended_at DESC, r.fire_at DESC LIMIT 1`).toArray()[0];
-    return { active: counts.find(r => r.status === "active")?.n ?? 0, paused: counts.find(r => r.status === "paused")?.n ?? 0, nextFireAt: next, ...(failure ? { lastFailure: { id: failure.id, name: failure.name, fire_at: failure.fire_at, ...(failure.ended_at === null ? {} : { ended_at: failure.ended_at }) } } : {}) };
+    return { active: counts.find(r => r.status === "active")?.n ?? 0, paused: counts.find(r => r.status === "paused")?.n ?? 0, abnormalPaused, nextFireAt: next, ...(failure ? { lastFailure: { id: failure.id, name: failure.name, fire_at: failure.fire_at, ...(failure.ended_at === null ? {} : { ended_at: failure.ended_at }) } } : {}) };
   }
   override async alarm(): Promise<void> {
     const now = Date.now(), due = this.sql.exec<ScheduleRow>("SELECT * FROM schedules WHERE status = 'active' AND next_fire_at <= ? ORDER BY next_fire_at", now).toArray();
