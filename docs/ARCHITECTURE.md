@@ -15,7 +15,7 @@
 
 系统定位为单主人单会话个人智能体（`workers/src/identity.ts`）：管理台网页账号 `admin:web` 与可选的 `QQ_OWNER` 统一识别为主人（`isOwnerActor`），全部渠道接入 `ThreadDO("owner")` 并通过 `workers/src/auth/policy.ts` 在每轮工具钩子判定 `PolicyPrincipal.domain`：
 
-- **主人交互与续航回合（`direct_human` / `mission_continuation`）**：覆盖管理台网页与 `QQ_OWNER` 私聊以及由其派生的子任务汇报，拥有完整个人工具、数字家园 `r2://home/`、`MindDO` 读写与管理控制面。
+- **主人交互与续航回合（`direct_human` / `mission_continuation`）**：覆盖管理台网页与 `QQ_OWNER` 私聊以及由其派生的子任务汇报，拥有完整个人工具、持久目录 `r2://home/`、`MindDO` 读写与管理控制面。
 - **自主工作回合（`schedule_run`）**：覆盖 `ScheduleDO` 定时任务、`MindDO` 到期承诺与提案审批唤醒，在 `owner` 会话内可直接调用沙箱、`MindDO` 读写及只读工具（Tier 0/1）；调用 `workers/src/agency/policy.ts` 定义的 Tier 2 外发/控制面动作或 MCP 写操作时，由 `beforeTool` 自动拦截并生成 `action_proposals` 审批单。
 - **外部受限回合（`external_untrusted`）**：覆盖普通 QQ 群聊（含主人在群聊内的发言）、非主人私聊、Joule 邮箱外部来信与只读事件分诊；模型静态工具表保持不变，但 `beforeTool` 硬拒绝所有高危工具、私有媒体与跨渠道发送，仅开放原路回复、本会话历史查询、`note_observation`、`relay_to_owner` 与外部来信 `mail_thread_reply`（带 `X-Joule-Loop: 1` 与每小时每发件人 5 次限频），且 `MindDO` 上下文投影强剥离 `owner_private` 记忆与主人敏感画像。
 

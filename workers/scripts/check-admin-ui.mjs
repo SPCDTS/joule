@@ -79,16 +79,24 @@ function fixtures(messages) {
       if (u.searchParams.get("sandboxId") === wsExtraId) {
         return Response.json({ container: "stopped", scratch: { hasBackup: false, sizeBytes: 0, updatedAt: null, expiresAt: null }, objects: { files: [], totalBytes: 0, truncated: false } });
       }
+      const wsFiles = [
+        { key: "home/notes/demo.md", bytes: 24, uploadedAt: Date.UTC(2026, 11, 1, 2, 10) },
+        { key: "home/projects/app.ts", bytes: 42, uploadedAt: Date.UTC(2026, 11, 1, 2, 12) },
+        ...Array.from({ length: 18 }, (_, i) => ({
+          key: `drafts/cs2-news-brief/20261207-html-${String(i + 1).padStart(2, "0")}/index.html`,
+          bytes: 1200 + i * 37,
+          uploadedAt: Date.UTC(2026, 11, 7, 10, i),
+        })),
+        ...Array.from({ length: 8 }, (_, i) => ({
+          key: `reports/2026-12/day-${String(i + 1).padStart(2, "0")}.md`,
+          bytes: 640 + i * 19,
+          uploadedAt: Date.UTC(2026, 11, 8, 9, i),
+        })),
+      ];
       return Response.json({
         container: "stopped",
         scratch: { hasBackup: false, sizeBytes: 0, updatedAt: null, expiresAt: null },
-        objects: {
-          files: [
-            { key: "home/notes/demo.md", bytes: 24, uploadedAt: Date.UTC(2026, 11, 1, 2, 10) },
-            { key: "home/projects/app.ts", bytes: 42, uploadedAt: Date.UTC(2026, 11, 1, 2, 12) },
-          ],
-          totalBytes: 66, truncated: false,
-        },
+        objects: { files: wsFiles, totalBytes: wsFiles.reduce((s, f) => s + f.bytes, 0), truncated: false },
       });
     }
     if (path === "/admin/threads/owner/workspace/file") {
@@ -241,6 +249,9 @@ async function test({ call, evaluate, errors }) {
   await click('[data-view="workspace"]'); await waitVisibility("#workspace-current", true);
   assert.match(await evaluate(() => document.getElementById("workspace-current").textContent), /owner/);
   assert.match(await evaluate(() => document.getElementById("workspace-switcher").textContent), /代码审计/);
+  await click("#workspace-tree-toggle"); await settle();
+  const minTreeRowHeight = await evaluate(() => Math.min(...[...document.querySelectorAll(".ws-tree-dir,.ws-file-row")].filter(el => el.checkVisibility()).map(el => el.getBoundingClientRect().height)));
+  assert.ok(minTreeRowHeight >= 24, "树节点行高不能被 flex 挤压塌陷：" + minTreeRowHeight);
   await click(".ws-file-row"); await waitVisibility("#workspace-file-preview", true);
   assert.match(await evaluate(() => document.getElementById("workspace-file-preview").textContent), /示例笔记/);
   await screenshot("desktop-management");
