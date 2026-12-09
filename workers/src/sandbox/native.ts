@@ -2,7 +2,7 @@ import { type DirectoryBackup, type DirectoryBackupRecord, Files, SandboxFileErr
 import { Type, type Static, type TSchema } from "typebox";
 import { Check } from "typebox/value";
 import { FILE_MAX_BYTES } from "../media/model";
-import { decodeFileRead, EXEC_MAX_TIMEOUT_MS, OUT_ROOT, relativeSandboxPath, SandboxError, sandboxFailure, sandboxPath, SCRATCH_ROOT, SKILL_OUT_ROOT, type LayerfsMountConfig, type SandboxClient } from "./client";
+import { decodeFileRead, EXEC_MAX_TIMEOUT_MS, OUT_ROOT, relativeSandboxPath, SandboxError, sandboxFailure, sandboxPath, SCRATCH_ROOT, SKILL_OUT_ROOT, WORKSPACE_ROOT, type LayerfsMountConfig, type SandboxClient } from "./client";
 
 export type NativeContainer = Pick<Container, "exec">;
 export type NativeFiles = Pick<Files, "readFile" | "writeFile" | "stat" | "mkdir" | "remove">;
@@ -41,9 +41,9 @@ export function nativeSandboxClient(deps: Dependencies): SandboxClient {
   const resolveRoot = () => deps.workspaceRoot ? deps.workspaceRoot() : SCRATCH_ROOT;
   const targetPath = (path: string) => { const root = resolveRoot(); return sandboxPath(path, root, [root, OUT_ROOT]); };
   const files = async (): Promise<NativeFiles> => { const c = await deps.container(); return deps.files ? deps.files(c) : new Files(c); };
-  const helper = <S extends TSchema>(action: string, input: object, schema: S, timeoutMs = EXEC_MAX_TIMEOUT_MS): Promise<Static<S>> => boundary(async () => {
+  const helper = <S extends TSchema>(action: string, input: object, schema: S, timeoutMs = EXEC_MAX_TIMEOUT_MS, helperUser = "0:0"): Promise<Static<S>> => boundary(async () => {
     const proc = await (await deps.container()).exec(["/usr/local/bin/node", "/opt/sandbox/runtime.mjs", action], {
-      user: "0:0", cwd: "/", env: { PATH: "/usr/local/bin:/usr/bin:/bin", SANDBOX_WORKSPACE_ROOT: resolveRoot() }, signal: AbortSignal.timeout(timeoutMs + 3000),
+      user: helperUser, cwd: "/", env: { PATH: "/usr/local/bin:/usr/bin:/bin", SANDBOX_WORKSPACE_ROOT: resolveRoot() }, signal: AbortSignal.timeout(timeoutMs + 3000),
       stdin: new Blob([JSON.stringify(input)]).stream(), stdout: "pipe", stderr: "pipe",
     });
     const output = await proc.output();
@@ -53,7 +53,8 @@ export function nativeSandboxClient(deps: Dependencies): SandboxClient {
     if (output.exitCode !== 0 || !Check(schema, value)) throw new SandboxError("sandbox_unavailable");
     return value;
   });
-  const resolve = (path: string) => helper("resolve", { path: targetPath(path) }, Type.String({ pattern: "^/(?:scratch|workspace|out)(?:/|$)" }));
+  const workspaceHelperUser = () => resolveRoot() === WORKSPACE_ROOT ? user : "0:0";
+  const resolve = (path: string) => helper("resolve", { path: targetPath(path) }, Type.String({ pattern: "^/(?:scratch|workspace|out)(?:/|$)" }), EXEC_MAX_TIMEOUT_MS, workspaceHelperUser());
   async function bytesAt(absolute: string): Promise<Uint8Array> {
     const fs = await files(), stat = await fs.stat(absolute, { user });
     if (stat.type === "directory") throw new SandboxError("is_directory");
@@ -74,7 +75,7 @@ export function nativeSandboxClient(deps: Dependencies): SandboxClient {
   }
   return {
     readBlob: path => boundary(() => bytes(path)),
-    readSkillDir: dirPath => helper("readSkillDir", { path: targetPath(dirPath) }, SkillDirPackage),
+    readSkillDir: dirPath => helper("readSkillDir", { path: targetPath(dirPath) }, SkillDirPackage, EXEC_MAX_TIMEOUT_MS, workspaceHelperUser()),
     readSkillStateBlob: relPath => boundary(async () => bytesAt(await helper("resolve", { path: relativeSandboxPath(relPath), scope: "skill-state" }, Type.String({ pattern: "^/opt/skill-state/.+" })))),
     ...(deps.scratchBackup ? { backupScratch: async () => (await deps.scratchBackup!()).backup({ dir: SCRATCH_ROOT, exclude: SCRATCH_EXCLUDES, gitignore: true }), restoreScratch: async (r: DirectoryBackupRecord) => (await deps.scratchBackup!()).restore(r, { dir: SCRATCH_ROOT }) } : {}),
     scratchFingerprint: () => helper("scratchFingerprint", {}, ScratchFingerprint),
@@ -104,7 +105,7 @@ export function nativeSandboxClient(deps: Dependencies): SandboxClient {
     exec: (command, options) => {
       if (!Number.isFinite(options.timeoutMs)) return Promise.reject(new SandboxError("invalid_request"));
       const timeoutMs = Math.min(EXEC_MAX_TIMEOUT_MS, Math.max(1, Math.trunc(options.timeoutMs)));
-      return helper("exec", { command, cwd: targetPath(options.cwd ?? resolveRoot()), timeoutMs }, Exec, timeoutMs);
+      return helper("exec", { command, cwd: targetPath(options.cwd ?? resolveRoot()), timeoutMs }, Exec, timeoutMs, workspaceHelperUser());
     },
     readFile: (path, options = {}) => boundary(async () => decodeFileRead(await bytes(path), options)),
     writeFile: (path, text) => boundary(() => write(path, text)),

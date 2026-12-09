@@ -599,5 +599,66 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     );
     expect(inspected.name).toBe("demo");
     expect(skillDirCalls).toEqual(["/workspace/skills/demo"]);
+
+    // 5. Verify nativeSandboxClient uses uid:gid 1000:1000 for LayerFS workspace helper calls while keeping 0:0 for privileged/scratch calls
+    const makeHelperHarness = (root: string) => {
+      const execUsers: Array<{ action: string; user: string | undefined }> = [];
+      const container: NativeContainer = {
+        async exec(cmd, opts) {
+          const action = String(cmd.at(-1) ?? "");
+          execUsers.push({ action, user: opts?.user });
+          const inp = await new Response(opts?.stdin as ReadableStream).json() as { path?: string; scope?: string };
+          const payload = action === "exec" ? { stdout: "ok\n", stderr: "", code: 0, timedOut: false, truncated: false }
+            : action === "resolve" ? inp.scope === "skill-state" ? "/opt/skill-state/state.json" : (inp.path ?? `${root}/a.txt`)
+              : action === "readSkillDir" ? { files: [{ path: "SKILL.md", bytes: 4, sha256: "a".repeat(64), text: "body" }], packageHash: "b".repeat(64) }
+                : action === "layerfsMount" ? { mounted: true, path: "/workspace" }
+                  : action === "layerfsCommit" ? { committed: true, commit: "c1" }
+                    : action === "layerfsUnmount" ? { unmounted: true }
+                      : { cleared: true };
+          return { stdin: null, stdout: null, stderr: null, pid: 1, isPty: false, exitCode: Promise.resolve(0), kill() {}, resize() {},
+            async output() { return { stdout: await new Blob([JSON.stringify(payload)]).arrayBuffer(), stderr: new ArrayBuffer(0), exitCode: 0 }; } };
+        },
+      };
+      const files: NativeFiles = {
+        readFile: vi.fn(async () => new Response(encoder.encode("ok"))),
+        writeFile: vi.fn(async () => {}),
+        stat: vi.fn(async () => ({ type: "file" as const, size: 2n, mode: 420, uid: 1000, gid: 1000, accessedAt: new Date(), modifiedAt: new Date(), changedAt: new Date() })),
+        mkdir: vi.fn(async () => {}),
+        remove: vi.fn(async () => {}),
+      };
+      return { execUsers, client: nativeSandboxClient({ container: async () => container, files: () => files, workspaceRoot: () => root }) };
+    };
+
+    const lfsHarness = makeHelperHarness("/workspace");
+    await lfsHarness.client.exec("pwd", { timeoutMs: 5000 });
+    await lfsHarness.client.readFile("a.txt");
+    await lfsHarness.client.writeFile("b.txt", "hi");
+    await lfsHarness.client.readSkillDir!("skills/demo");
+    await lfsHarness.client.readSkillStateBlob!("state.json");
+    await lfsHarness.client.clearOut!();
+    await lfsHarness.client.layerfsMount!({ storeBaseUrl: "https://e.test/_internal/layerfs", storeKey: "0".repeat(32), r2Endpoint: "https://e.test", r2Bucket: "b", r2Prefix: "p", storeToken: "t", r2AccessKey: "k", r2SecretKey: "s" });
+    await lfsHarness.client.layerfsCommit!("m");
+    await lfsHarness.client.layerfsUnmount!();
+    expect(lfsHarness.execUsers).toEqual([
+      { action: "exec", user: "1000:1000" },
+      { action: "resolve", user: "1000:1000" },
+      { action: "resolve", user: "1000:1000" },
+      { action: "readSkillDir", user: "1000:1000" },
+      { action: "resolve", user: "0:0" },
+      { action: "clearOut", user: "0:0" },
+      { action: "layerfsMount", user: "0:0" },
+      { action: "layerfsCommit", user: "0:0" },
+      { action: "layerfsUnmount", user: "0:0" },
+    ]);
+
+    const scratchHarness = makeHelperHarness("/scratch");
+    await scratchHarness.client.exec("pwd", { timeoutMs: 5000 });
+    await scratchHarness.client.readFile("a.txt");
+    await scratchHarness.client.readSkillDir!("skills/demo");
+    expect(scratchHarness.execUsers).toEqual([
+      { action: "exec", user: "0:0" },
+      { action: "resolve", user: "0:0" },
+      { action: "readSkillDir", user: "0:0" },
+    ]);
   });
 });
