@@ -169,3 +169,21 @@ test("LayerFS 模式下剥离 LAYERFS_* 敏感变量、在工作区内保留缓�
     await assert.rejects(rt.resolve("../outside.txt"), /path_denied/);
   } finally { await fs.rm(base, { recursive: true, force: true }); }
 });
+
+test("LayerFS 工作区助手以非 root UID 执行时兼容已挂载根目录与 spawn", async () => {
+  const base = await fs.mkdtemp(path.join(tmpdir(), "sandbox-nonroot-")), work = path.join(base, "workspace"), out = path.join(base, "out");
+  await fs.mkdir(work);
+  await fs.mkdir(out);
+  const skillDir = path.join(work, "skills", "demo");
+  await fs.mkdir(skillDir, { recursive: true });
+  await fs.writeFile(path.join(skillDir, "SKILL.md"), "---\nname: demo\ndescription: nonroot\n---\nbody\n", "utf8");
+  const rt = createSandboxRuntime({ scratchRoot: work, exportOutRoot: out, layerfs: true, user: { uid: 1000, gid: 1000 } });
+  try {
+    const res = await rt.exec({ command: "pwd", timeoutMs: 10_000 });
+    assert.equal(res.code, 0, res.stderr);
+    assert.equal(res.stdout.trim(), await fs.realpath(work));
+    assert.equal(await rt.resolve("skills/demo/SKILL.md"), await fs.realpath(path.join(skillDir, "SKILL.md")));
+    const pkg = await rt.readSkillDir({ path: "skills/demo" });
+    assert.equal(pkg.files[0]?.path, "SKILL.md");
+  } finally { await fs.rm(base, { recursive: true, force: true }); }
+});

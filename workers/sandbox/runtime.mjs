@@ -84,14 +84,16 @@ export function createSandboxRuntime({
   const isLayerfs = Boolean(layerfs);
   const baseEnv = stripLayerfsEnv({ PATH: "/usr/local/bin:/usr/bin:/bin", LANG: "C.UTF-8", TERM: "dumb", USER: "sandbox", ...env });
   const commandEnv = { ...baseEnv, HOME: "/home/sandbox", UV_CACHE_DIR: isLayerfs ? path.join(scratchRoot, ".uv-cache") : "/tmp/uv-cache" };
-  const own = async file => { if (user) await fs.chown(file, user.uid, user.gid); };
+  const isRoot = typeof process.getuid === "function" && process.getuid() === 0;
+  const own = async file => { if (user && isRoot) await fs.chown(file, user.uid, user.gid); };
   const stateWorkspace = workspaceControl({ root: stateRoot, own }), sandboxRoots = [scratchRoot, exportOutRoot];
   const resetOwnedDir = async dir => { await fs.rm(dir, { recursive: true, force: true }); await fs.mkdir(dir, { recursive: true }); await own(dir); return { cleared: true }; };
   const ensureSandboxDirs = async () => {
     for (const dir of sandboxRoots) {
-      if (isLayerfs && dir === scratchRoot) {
-        const st = await fs.stat(dir).catch(() => null);
-        if (st?.isDirectory()) continue;
+      const st = await fs.stat(dir).catch(() => null);
+      if (st?.isDirectory()) {
+        if (isRoot && !(isLayerfs && dir === scratchRoot)) await own(dir);
+        continue;
       }
       await fs.mkdir(dir, { recursive: true });
       await own(dir);
@@ -102,7 +104,7 @@ export function createSandboxRuntime({
     return new Promise((resolve, reject) => {
       const hasStdin = stdinText !== undefined;
       const child = spawn(shellMode ? shell : command, shellMode ? ["-c", command] : args, {
-        cwd, env: processEnv, shell: false, detached: process.platform !== "win32", stdio: [hasStdin ? "pipe" : "ignore", "pipe", "pipe"], ...(user ? { uid: user.uid, gid: user.gid } : {}),
+        cwd, env: processEnv, shell: false, detached: process.platform !== "win32", stdio: [hasStdin ? "pipe" : "ignore", "pipe", "pipe"], ...(user && isRoot ? { uid: user.uid, gid: user.gid } : {}),
       });
       if (hasStdin && child.stdin) child.stdin.end(stdinText);
       const stdout = tailCollector(), stderr = tailCollector();
@@ -147,7 +149,7 @@ export function createSandboxRuntime({
   const scanOut = () => scanOutDir(exportOutRoot, SANDBOX_OUT_MAX_FILES, FILE_LIMIT, SANDBOX_OUT_MAX_TOTAL_BYTES);
 
   async function scratchFingerprint() {
-    await fs.mkdir(scratchRoot, { recursive: true }); await own(scratchRoot);
+    if (!await fs.stat(scratchRoot).then(s => s.isDirectory(), () => false)) await fs.mkdir(scratchRoot, { recursive: true }); await own(scratchRoot);
     const entries = [];
     let totalBytes = 0, fileCount = 0, overLimit = false;
     async function walk(dir, prefix = "") {
@@ -234,7 +236,7 @@ export function createSandboxRuntime({
 
   async function readSkillDir({ path: dirPath }) {
     if (typeof dirPath !== "string" || !dirPath.trim()) fail("invalid_request");
-    await fs.mkdir(scratchRoot, { recursive: true });
+    if (!await fs.stat(scratchRoot).then(s => s.isDirectory(), () => false)) await fs.mkdir(scratchRoot, { recursive: true });
     const dir = await resolveInside(scratchRoot, dirPath), dirStat = await fs.lstat(dir).catch(() => null);
     if (!dirStat) fail("not_found");
     if (!dirStat.isDirectory()) fail("not_a_directory");
