@@ -7,7 +7,7 @@
 打开 `/admin/` 并输入 `ADMIN_TOKEN`，经 `POST /admin/session` 校验后签发 30 天有效期的 `__Host-joule_admin` 会话票据（本地 HTTP 为 `joule_admin`；属性为 `HttpOnly; SameSite=Strict`）。前端不留存明文口令，所有请求携带 `X-Joule-Admin: 1` 同源头校验并在 401 时清除登录态退回登录页，同时保留 `Authorization: Bearer` 兼容脚本调用。浏览器源码通过 esbuild 代码分割构建为带哈希的 `/admin/app.<hash>.js` 与 `/admin/chunks/*.js`；静态资源不包含私有数据，数据接口在 `src/admin/routes.ts` 等路由模块中鉴权。
 
 主要入口分为两组：
-- **「与 Joule 共事」**：「与 Joule 对话」、「提案与收件箱」（Tier 2 高风险提案批准/拒绝、外部收件箱分诊）、「大脑与记忆」（`MindDO` 自我认知、主人画像、联系人图谱、承诺待办与长期记忆）与「数字家园」（`r2://home/` 持久文件系统与 `/scratch` 容器状态）。
+- **「与 Joule 共事」**：「与 Joule 对话」、「提案与收件箱」（Tier 2 高风险提案批准/拒绝、外部收件箱分诊）、「大脑与记忆」（`MindDO` 自我认知、主人画像、联系人图谱、承诺待办与长期记忆）与「工作区」（`r2://home/` 持久文件、沙箱工作区与容器状态）。
 - **「系统与连接」**：「模型与接入」、「任务与事件」、「运维与诊断」与「用量与请求」。
 
 管理台与 `QQ_OWNER` 私聊共用统一的主人身份（见 `src/identity.ts`）；网页续聊共享所选会话上下文，网页回复默认留在网页（主人显式指定 `target` 时可发往 QQ）。`QQ_OWNER` 改为可选配置，未接入 QQ 时仅使用管理台与外部邮箱、事件来源即可运行。
@@ -68,9 +68,9 @@ ScheduleDO 管理定时规则、下次触发和运行状态；EventsDO 管理外
 
 `sandbox/Dockerfile` 与 `sandbox/Dockerfile.layerfs` 属于当前 Cloudflare 部署：前者为默认 `scratch` 模式，后者额外集成 LayerFS FUSE 客户端（仅在工作区切换或创建为 `layerfs` 时使用）。SandboxDO 按需启动容器，通过原生 `container.exec` 调用 `/opt/sandbox/runtime.mjs`，并经 `@cloudflare/sandbox` 的 `Files`（`sandbox-shim`）操作文件；执行命令的用户为 sandbox（uid 1000）。`bash` 默认 60 秒、最长 120 秒（子任务委派最长 60 秒），stdout / stderr 各保留末尾 64 KiB。镜像含 Python、Node、Git 和 curl，具体版本及软件以 Dockerfile 为准。
 
-主人可以在 Code Mode 中调用 `sandbox_list({})` 查看默认工作区 ID 和已分配资源，用 `sandbox_create({label?,storage?})` 创建新的独立工作区（`scratch` 为 48 小时 `/scratch`，`layerfs` 为永久 `/workspace`），任务完成后用 `sandbox_delete({sandboxId})` 回收释放配额；管理台「数字家园」页也可直接切换沙箱工作区与存储模式、清空 `/scratch` 或触发 LayerFS 存储回收，并在线预览、编辑或上传 `r2://home/` 持久文件。
+主人可以在 Code Mode 中调用 `sandbox_list({})` 查看默认工作区 ID 和已分配资源，用 `sandbox_create({label?,storage?})` 创建新的独立工作区（`scratch` 为 48 小时 `/scratch`，`layerfs` 为永久 `/workspace`），任务完成后用 `sandbox_delete({sandboxId})` 回收释放配额；管理台「工作区」页也可直接切换沙箱工作区与存储模式、清空 `/scratch` 或触发 LayerFS 存储回收，并在线预览、编辑或上传 `r2://home/` 持久文件。
 
-容器的 `/scratch` 是 `scratch` 模式下 48 小时 TTL 的临时工作台，停止容器时通过 `DirectoryBackup` 将非缓存内容（上限 32 MiB / 5,000 文件，不含符号链接）压缩备份至 R2，重启时恢复；切换为 `layerfs` 模式后，工作区永久持久化于 `/workspace`（每次写操作或 `bash` 后自动提交至 `layerfs-store-worker`，无 48 小时自动过期，受 R2 前缀与 `LAYERFS_MAX_BYTES` 上限保护）。`/out` 中的交付物在命令正常退出后自动导出至 7 天 `r2://.tmp/...`；`r2://home/...` 跨模式长期保留（单文件上限 10 MiB）。完整协议见 [云端功能与契约](../docs/CLOUD-PARITY.md#32-沙箱工作台与数字家园)。
+容器的 `/scratch` 是 `scratch` 模式下 48 小时 TTL 的临时工作台，停止容器时通过 `DirectoryBackup` 将非缓存内容（上限 32 MiB / 5,000 文件，不含符号链接）压缩备份至 R2，重启时恢复；切换为 `layerfs` 模式后，工作区永久持久化于 `/workspace`（每次写操作或 `bash` 后自动提交至 `layerfs-store-worker`，无 48 小时自动过期，受 R2 前缀与 `LAYERFS_MAX_BYTES` 上限保护）。`/out` 中的交付物在命令正常退出后自动导出至 7 天 `r2://.tmp/...`；`r2://home/...` 跨模式长期保留（单文件上限 10 MiB）。完整协议见 [云端功能与契约](../docs/CLOUD-PARITY.md#32-沙箱工作区与持久文件)。
 
 本地测试配置不启动 Cloudflare 容器。`test/sandbox-*.node.mjs` 在普通 Node 环境测试运行时脚本与文件操作；workerd 测试使用沙箱接口替身。Worker dry-run 不验证远端容器构建。
 

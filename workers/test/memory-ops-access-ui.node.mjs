@@ -178,9 +178,9 @@ test("access 视图覆盖诊断日志筛选与工作区管理", async () => {
   await settle();
 
   assert.match(document.getElementById("diag-logs").textContent, /gmail_poll_failed/);
-  assert.match(document.getElementById("workspace-switcher").textContent, /主家园/);
+  assert.match(document.getElementById("workspace-switcher").textContent, /主工作区/);
   assert.match(document.getElementById("workspace-current").textContent, /owner/);
-  assert.match(document.getElementById("workspace-files").textContent, /r2:\/\/reports\//);
+  assert.match(document.getElementById("workspace-files").textContent, /reports\//);
 
   await click(document.querySelector(".ws-file-row"));
   await settle();

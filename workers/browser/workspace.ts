@@ -21,6 +21,9 @@ const ws = {
   isTextFile: false,
   previewUrl: null as string | null,
   viewSeq: 0,
+  expandedDirs: new Set<string>(),
+  treeSeededFor: null as string | null,
+  visibleDirs: [] as string[],
 };
 
 function currentResource(): WorkspaceResourceItem | undefined {
@@ -90,7 +93,7 @@ function renderResources() {
   const active = currentResource();
   for (const r of data.resources) {
     const isActive = active ? active.id === r.id : r.isDefault;
-    const label = r.isDefault ? "主家园 (owner)" : (r.label || r.id.slice(0, 14));
+    const label = r.isDefault ? "主工作区 (owner)" : (r.label || r.id.slice(0, 14));
     const subMeta = r.isDefault ? "默认共享工作区" : r.runningSubagents > 0 ? `运行中子任务 ${r.runningSubagents}` : `创建于 ${bjTime(r.createdAt)}`;
     const card = el("div", { className: "ws-chip" + (isActive ? " is-active" : "") }, [
       el("button", {
@@ -136,7 +139,7 @@ function renderResources() {
 
 function renderSummary() {
   const s = ws.summary, res = currentResource();
-  const displayName = !res || res.isDefault ? "主家园 (owner)" : (res.label || res.id.slice(0, 14));
+  const displayName = !res || res.isDefault ? "主工作区 (owner)" : (res.label || res.id.slice(0, 14));
   $("workspace-current").textContent = displayName;
   $("workspace-current-id").textContent = !res || res.isDefault ? "owner" : res.id;
 
@@ -208,52 +211,150 @@ function filterFiles(files: WorkspaceObject[]): WorkspaceObject[] {
   });
 }
 
+type TreeDir = { name: string; path: string; dirs: Map<string, TreeDir>; files: WorkspaceObject[]; totalFiles: number };
+
+function buildFileTree(files: WorkspaceObject[]): TreeDir {
+  const root: TreeDir = { name: "", path: "", dirs: new Map(), files: [], totalFiles: 0 };
+  for (const f of files) {
+    const parts = f.key.split("/").filter(Boolean);
+    const fileName = parts.pop();
+    if (!fileName) continue;
+    let node = root;
+    node.totalFiles += 1;
+    let curPath = "";
+    for (const seg of parts) {
+      curPath = curPath ? `${curPath}/${seg}` : seg;
+      let child = node.dirs.get(seg);
+      if (!child) {
+        child = { name: seg, path: curPath, dirs: new Map(), files: [], totalFiles: 0 };
+        node.dirs.set(seg, child);
+      }
+      child.totalFiles += 1;
+      node = child;
+    }
+    node.files.push(f);
+  }
+  return root;
+}
+
+function collectDirPaths(node: TreeDir, out: string[] = []): string[] {
+  for (const d of node.dirs.values()) {
+    out.push(d.path);
+    collectDirPaths(d, out);
+  }
+  return out;
+}
+
+function sortedDirs(node: TreeDir): TreeDir[] {
+  return [...node.dirs.values()].sort((a, b) => {
+    if (!node.path) {
+      if (a.name === "home" && b.name !== "home") return -1;
+      if (b.name === "home" && a.name !== "home") return 1;
+    }
+    return a.name.localeCompare(b.name);
+  });
+}
+
+function renderTreeFile(f: WorkspaceObject, label: string): HTMLElement {
+  const active = ws.selectedKey === f.key;
+  return el("button", {
+    type: "button",
+    className: "ws-file-row" + (active ? " is-active" : ""),
+    title: `r2://${f.key} · ${bytes(f.bytes)} · ${bjTime(f.uploadedAt)}`,
+    ...(active ? { "aria-current": "true" } : {}),
+    onclick: () => void openFile(f),
+  }, [
+    el("span", { className: "ws-file-name mono", text: label }),
+    el("span", { className: "ws-file-meta muted", text: bytes(f.bytes) }),
+  ]);
+}
+
+function renderTreeNode(node: TreeDir, forceExpand: boolean): HTMLElement[] {
+  const out: HTMLElement[] = [];
+  for (const dir of sortedDirs(node)) {
+    const expanded = forceExpand || ws.expandedDirs.has(dir.path);
+    out.push(el("div", { className: "ws-tree-group" }, [
+      el("button", {
+        type: "button",
+        className: "ws-tree-dir",
+        "aria-expanded": String(expanded),
+        title: `r2://${dir.path}/ (${dir.totalFiles})`,
+        onclick: () => {
+          if (ws.expandedDirs.has(dir.path)) ws.expandedDirs.delete(dir.path);
+          else ws.expandedDirs.add(dir.path);
+          renderFileTree();
+        },
+      }, [
+        el("span", { className: "ws-tree-caret", "aria-hidden": "true", text: expanded ? "▾" : "▸" }),
+        el("span", { className: "ws-tree-dir-name mono", text: dir.name + "/" }),
+        el("span", { className: "ws-tree-count", text: String(dir.totalFiles) }),
+      ]),
+      el("div", { className: "ws-tree-children", hidden: !expanded }, renderTreeNode(dir, forceExpand)),
+    ]));
+  }
+  const sortedFiles = [...node.files].sort((a, b) => a.key.localeCompare(b.key));
+  for (const f of sortedFiles) {
+    const idx = f.key.lastIndexOf("/");
+    out.push(renderTreeFile(f, idx >= 0 ? f.key.slice(idx + 1) : f.key));
+  }
+  return out;
+}
+
+function expandAncestors(key: string) {
+  const parts = key.split("/").filter(Boolean);
+  parts.pop();
+  let cur = "";
+  for (const seg of parts) {
+    cur = cur ? `${cur}/${seg}` : seg;
+    ws.expandedDirs.add(cur);
+  }
+}
+
 function renderFileTree() {
   const box = $("workspace-files");
   box.replaceChildren();
   const files = ws.summary?.objects.files ?? [];
+  const resKey = currentResource()?.id ?? "owner";
+  if (ws.summary && ws.treeSeededFor !== resKey) {
+    ws.treeSeededFor = resKey;
+    ws.expandedDirs.clear();
+    const fullTree = buildFileTree(files);
+    if (files.length <= 20) {
+      for (const p of collectDirPaths(fullTree)) ws.expandedDirs.add(p);
+    } else {
+      const homeDir = fullTree.dirs.get("home");
+      if (homeDir) {
+        ws.expandedDirs.add(homeDir.path);
+        if (homeDir.totalFiles <= 25) for (const p of collectDirPaths(homeDir)) ws.expandedDirs.add(p);
+      }
+    }
+  }
+
+  const toggleBtn = btn("workspace-tree-toggle");
   const filtered = filterFiles(files);
   if (!files.length) {
+    ws.visibleDirs = [];
+    toggleBtn.disabled = true;
+    toggleBtn.textContent = "展开全部";
     box.append(el("div", { className: "workspace-empty", text: "当前工作区暂无持久对象（r2://）。点击右上角「新建文件」或「上传文件」开始使用。" }));
     return;
   }
   if (!filtered.length) {
+    ws.visibleDirs = [];
+    toggleBtn.disabled = true;
+    toggleBtn.textContent = "展开全部";
     box.append(el("div", { className: "workspace-empty", text: "没有匹配当前筛选条件的文件。" }));
     return;
   }
 
-  const groups = new Map<string, WorkspaceObject[]>();
-  for (const f of filtered) {
-    const idx = f.key.lastIndexOf("/");
-    const dir = idx > 0 ? f.key.slice(0, idx) : "(根目录)";
-    const list = groups.get(dir) ?? [];
-    list.push(f);
-    groups.set(dir, list);
-  }
-
-  for (const [dir, items] of groups) {
-    const rows = items.map(f => {
-      const idx = f.key.lastIndexOf("/");
-      const name = idx >= 0 ? f.key.slice(idx + 1) : f.key;
-      const active = ws.selectedKey === f.key;
-      return el("button", {
-        type: "button",
-        className: "ws-file-row" + (active ? " is-active" : ""),
-        ...(active ? { "aria-current": "true" } : {}),
-        onclick: () => void openFile(f),
-      }, [
-        el("span", { className: "ws-file-name mono", text: name }),
-        el("span", { className: "ws-file-meta muted small", text: `${bytes(f.bytes)} · ${bjTime(f.uploadedAt)}` }),
-      ]);
-    });
-    box.append(el("details", { className: "ws-folder", open: true }, [
-      el("summary", { className: "ws-folder-head" }, [
-        el("span", { className: "mono", text: dir === "(根目录)" ? dir : `r2://${dir}/` }),
-        el("span", { className: "pill neutral", text: String(items.length) }),
-      ]),
-      el("div", { className: "ws-folder-list" }, rows),
-    ]));
-  }
+  const tree = buildFileTree(filtered);
+  const dirs = collectDirPaths(tree);
+  ws.visibleDirs = dirs;
+  const forceExpand = Boolean(ws.query.trim());
+  const allExpanded = dirs.length > 0 && (forceExpand || dirs.every(d => ws.expandedDirs.has(d)));
+  toggleBtn.disabled = dirs.length === 0 || forceExpand;
+  toggleBtn.textContent = allExpanded ? "收起全部" : "展开全部";
+  box.append(...renderTreeNode(tree, forceExpand));
 }
 
 async function readErrorBody(res: Response): Promise<unknown> {
@@ -419,12 +520,13 @@ async function handleUpload(file: File) {
     return;
   }
   const cleanName = file.name.replace(/[\\/\x00-\x1f]/g, "_") || "upload.bin";
-  const raw = prompt("上传到持久家园（r2:// 路径，建议 home/ 开头）：", "home/" + cleanName);
+  const raw = prompt("上传到持久存储（r2:// 路径，建议 home/ 开头）：", "home/" + cleanName);
   if (!raw) return;
   const key = normalizeR2Key(raw);
   if (!key) { wsStatus("路径不能为空", true); return; }
   await accessRun(btn("workspace-upload-btn"), async () => {
     await putObject(key, file, "application/octet-stream");
+    expandAncestors(key);
     await refreshSummaryOnly();
     const created = ws.summary?.objects.files.find(f => f.key === key);
     if (created) await openFile(created);
@@ -506,6 +608,14 @@ export function initWorkspace() {
     renderFileTree();
   };
 
+  btn("workspace-tree-toggle").onclick = () => {
+    if (!ws.visibleDirs.length) return;
+    const allExpanded = ws.visibleDirs.every(d => ws.expandedDirs.has(d));
+    if (allExpanded) ws.expandedDirs.clear();
+    else for (const d of ws.visibleDirs) ws.expandedDirs.add(d);
+    renderFileTree();
+  };
+
   for (const [scope, id] of [["all", "workspace-scope-all"], ["home", "workspace-scope-home"], ["other", "workspace-scope-other"]] as const) {
     btn(id).onclick = () => {
       ws.scope = scope;
@@ -525,6 +635,7 @@ export function initWorkspace() {
     if (!key) { wsStatus("请输入有效的 r2:// 路径", true); return; }
     void accessRun(btn("workspace-new-save"), async () => {
       await putObject(key, content, "text/plain; charset=utf-8");
+      expandAncestors(key);
       await refreshSummaryOnly();
       const created = ws.summary?.objects.files.find(f => f.key === key);
       if (created) await openFile(created);
