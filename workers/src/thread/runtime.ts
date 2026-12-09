@@ -33,6 +33,7 @@ import { createScheduleExtension, type ScheduleAccess } from "../schedule/tools"
 import { cleanOutgoing, stripProviderMarkup } from "../send-clean";
 import { replyGuardEnabled, type ModelSelection, type Settings } from "../settings";
 import { classifyError, logDiag } from "../shared/diagnostics";
+import { redactInPlace } from "../shared/redact";
 import { skillRuntimeExtension } from "../skill-runtime/tools";
 import type { SkillCatalog } from "../skills";
 import type { ParentSubagents, SubagentCaller } from "../subagent/parent";
@@ -88,7 +89,7 @@ interface ThreadRuntimeHost {
   currentInput(harness: Harness, read: Pick<Harness, "snapshot">, conversationId: Conversation["id"], context: Context): Promise<InboundRow | undefined>;
   currentRunInputId(harness: Harness, read: Pick<Harness, "snapshot">, conversationId: Conversation["id"], context: Context): Promise<string | undefined>;
   prepareTurnContexts(harness: Harness, read: Pick<Harness, "snapshot">, conversationId: Conversation["id"], context: Context): Promise<void>;
-  injectTurnContexts(conversationId: Conversation["id"], messages: readonly Message[], opts?: { currentInput?: InboundRow; principal?: PolicyPrincipal; replyGuardPrompt?: string }): Promise<{ messages: readonly Message[] } | undefined>;
+  injectTurnContexts(conversationId: Conversation["id"], messages: readonly Message[]): Promise<{ messages: readonly Message[] } | undefined>;
   policyPrincipal(input: InboundRow | undefined): Promise<PolicyPrincipal | undefined>;
   sessionGeneration(): Promise<number>; ownerTurnKind(input: InboundRow): Promise<TurnKind | undefined>; codingPrincipal(input: InboundRow | undefined): Promise<PolicyPrincipal | undefined>;
   subagentCaller(input: InboundRow | undefined, selection: { spawn?: boolean; sandboxId?: string; mcpTools?: McpToolSelection }): Promise<SubagentCaller | undefined>;
@@ -182,9 +183,7 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
         hooks: [hook(GenerationTask, {
           beforeRequest: async ({ messages }, api, c) => {
             await host.prepareTurnContexts(getHarness(), api, api.conversationId, c);
-            const cur = await curInput(api, c);
-            const principal = await host.policyPrincipal(cur);
-            return host.injectTurnContexts(api.conversationId, messages, { currentInput: cur, principal, replyGuardPrompt: REPLY_GUARD_PROMPT });
+            return host.injectTurnContexts(api.conversationId, messages);
           },
         })],
       }));
@@ -254,15 +253,17 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
             }, { additionalProperties: false }),
             execute: async ({ text, images, target, final }, api, c) => {
               const input = await curInput(api, c); if (!input) throw new Error("current input missing");
-              if (images?.length && ((await host.policyPrincipal(input))?.domain === "external_untrusted" || input.kind === "agent")) throw new Error("external_media_denied");
+              const principal = await host.policyPrincipal(input);
+              if (images?.length && (principal?.domain === "external_untrusted" || input.kind === "agent")) throw new Error("external_media_denied");
               const repo = new MediaRepository({ bucket: host.env.ASSETS, scope: ns });
               const attachments = await Promise.all((images ?? []).map(async id => { const { ref } = await repo.get(id); if (ref.kind !== "image") throw new Error("unsupported_image"); return ref; }));
               const to: Target | undefined = target ? (target.startsWith("qq:group:") ? { kind: "group", groupId: target.slice(9) } : { kind: "private", userId: target.slice(11) }) : undefined;
-              const receipt = await host.deliver(input, cleanOutgoing(text), String(api.taskId), { target: to, attachments });
+              const cleaned = cleanOutgoing(text);
+              const outText = principal?.domain === "external_untrusted" ? redactInPlace(cleaned).text : cleaned;
+              const receipt = await host.deliver(input, outText, String(api.taskId), { target: to, attachments });
               const shouldTerminate = Boolean(final && receipt.status === "sent" && (!isWeb(input) || !to));
               if (shouldTerminate) {
-                const [principal, live, pendingSubagent] = await Promise.all([
-                  host.policyPrincipal(input),
+                const [live, pendingSubagent] = await Promise.all([
                   api.snapshot(LiveDoc, api.conversationId, c),
                   host.hasPendingSubagentWork(input),
                 ]);

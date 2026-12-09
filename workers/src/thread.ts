@@ -151,7 +151,7 @@ export class ThreadDO extends DurableObject<Env> {
     return openThreadRuntime({
       env: this.env, ctx: this.ctx, database: this.database, skills: this.skills, subagents: this.subagents, namespace: () => this.namespace(), models: () => this.models(), modelFetch: this.modelAlarm.fetch, loadSettings: f => this.loadSettings(f),
       currentInput: (h, r, id, c) => this.currentInput(h, r, id, c), currentRunInputId: (h, r, id, c) => this.currentRunInputId(h, r, id, c),
-      prepareTurnContexts: (h, r, id, c) => prepareTurnContexts(this.turnContextDeps(), h, r, id, c), injectTurnContexts: (id, msgs, opts) => injectTurnContexts(this.database, id, msgs, { ...opts, env: this.env }),
+      prepareTurnContexts: (h, r, id, c) => prepareTurnContexts(this.turnContextDeps(), h, r, id, c), injectTurnContexts: (id, msgs) => injectTurnContexts(this.database, id, msgs, this.env),
       sessionGeneration: () => this.sessionGeneration(),
       ownerTurnKind: i => this.ownerTurnKind(i), codingPrincipal: i => this.policy.codingPrincipalForInput(i), policyPrincipal: i => this.policy.resolvePolicyPrincipal(i),
       subagentCaller: (i, sel) => this.subagentHost.subagentCaller(i, sel), scheduleAccess: i => this.scheduleAccess(i), mcpAuthority: i => this.policy.mcpAuthority(i),

@@ -124,82 +124,76 @@ describe("personal agent policy boundaries & ordinary QQ chat isolation", () => 
     });
   });
 
-  it("isolates turn-domain context across owner, external groups/mail, and schedule_run while wrapping external history safely for owner", async () => {
+  it("preserves append-only prefix cache across all channels while enforcing tool IAM and outbound delivery guards", async () => {
+    const { socket, frames } = await connect(sockets);
     const mind = env.MIND.getByName("main");
-    await mind.updateOwnerProfile({ summary: "主人机密档案Sentinel" });
     await mind.remember({
       domain: "owner", visibility: "owner_private", trust: "owner_direct", kind: "fact",
-      text: "私人银行卡Sentinel9988", sourceThread: "owner", author: "owner",
+      text: "前缀缓存基准事实", sourceThread: "owner", author: "owner",
     });
 
     const seen = scriptedModel([
-      { name: "mind_recall", args: { query: "9988" } }, { name: "", args: {} },
+      // Turn 1: owner interactive
+      { name: "mind_recall", args: { query: "基准" } }, { name: "", args: {} },
+      // Turn 2: external QQ group tests cross-scope deny, secret redaction on send_message, context_denied, external_turn_denied
+      { name: "send_message", args: { target: "qq:private:10000001", text: "跨会话" } },
+      { name: "qq_context", args: { target: "private:10000001" } },
+      { name: "mind_remember", args: { domain: "owner", visibility: "owner_private", text: "越权记忆" } },
+      { name: "send_message", args: { text: "回复凭据 sk-test-secret-1234567890abcdef", final: true } },
+      // Turn 3: external email tests send_message denial
+      { name: "send_message", args: { text: "邮件不走QQ" } }, { name: "", args: {} },
+      // Turn 4: schedule_run
       { name: "", args: {} },
-      { name: "", args: {} },
-      { name: "", args: {} },
-      { name: "", args: {} },
-      { name: "", args: {} },
+      // Turn 5: owner follow-up
       { name: "", args: {} },
     ]);
 
     const ownerDo = thread("owner");
-    await ownerDo.submit(input(20, "主人查隐私Sentinel", 10000001));
-    expect(seen.outputs.join("\n")).toContain("私人银行卡Sentinel9988");
+    await ownerDo.submit(input(20, "主人第一轮询问", 10000001));
+    expect(seen.outputs[0]).toContain("前缀缓存基准事实");
 
-    // External Group A turn 1: cannot see owner turn, mind-owner, owner_private memory, or mind_recall toolResult
-    await ownerDo.submit(input(21, "群A首条问题Sentinel", 10000004, 200000001, true));
-    const grpA1Req = seen.requests[2]!;
-    expect(grpA1Req.rawMessages).toContain("群A首条问题Sentinel");
-    expect(grpA1Req.rawMessages).not.toContain("主人查隐私Sentinel");
-    expect(grpA1Req.rawMessages).not.toContain("主人机密档案Sentinel");
-    expect(grpA1Req.rawMessages).not.toContain("私人银行卡Sentinel9988");
-    expect(grpA1Req.rawMessages).not.toContain("<mind-owner>");
+    // External QQ group turn: tools and outbound delivery strictly guarded
+    const grpRun = ownerDo.submit(input(21, "群聊问题PrefixCheck", 10000004, 200000001, true));
+    const grpFrame = await action(frames, 0, "send_group_msg");
+    reply(socket, grpFrame.echo);
+    await grpRun;
+    expect(seen.outputs[1]).toContain("send_denied");
+    expect(seen.outputs[2]).toContain("context_denied");
+    expect(seen.outputs[3]).toContain("external_turn_denied");
+    const sentGroupText = JSON.stringify(grpFrame.params);
+    expect(sentGroupText).not.toContain("sk-test-secret-1234567890abcdef");
+    expect(sentGroupText).toContain("[已隐藏]");
 
-    // External Group A turn 2: sees Group A turn 1, still isolated from owner history
-    await ownerDo.submit(input(22, "群A第二条追问", 10000004, 200000001, true));
-    const grpA2Req = seen.requests[3]!;
-    expect(grpA2Req.rawMessages).toContain("群A首条问题Sentinel");
-    expect(grpA2Req.rawMessages).toContain("群A第二条追问");
-    expect(grpA2Req.rawMessages).not.toContain("主人查隐私Sentinel");
-    expect(grpA2Req.rawMessages).not.toContain("私人银行卡Sentinel9988");
-
-    // External Group B turn: isolated from both Group A and owner
-    await ownerDo.submit(input(23, "群B独立消息", 10000004, 200000002, true));
-    const grpBReq = seen.requests[4]!;
-    expect(grpBReq.rawMessages).toContain("群B独立消息");
-    expect(grpBReq.rawMessages).not.toContain("群A首条问题Sentinel");
-    expect(grpBReq.rawMessages).not.toContain("主人查隐私Sentinel");
-
-    // External Email turn: isolated from QQ groups and owner
+    // External mail turn: send_message blocked by external_turn_denied
     expect(await ownerDo.deliverMail({
-      messageId: "mail:iso-1", text: "外部邮件询问Sentinel", sender: "stranger@example.com",
-      senderLabel: "Stranger", mailbox: "me@joule.test", mailId: "iso-1", subject: "合作",
+      messageId: "mail:prefix-1", text: "外部来信PrefixCheck", sender: "stranger@example.com",
+      senderLabel: "Stranger", mailbox: "me@joule.test", mailId: "prefix-1", subject: "Hello",
     })).toBe("accepted");
-    await expect.poll(() => seen.requests.length, { timeout: 8_000 }).toBeGreaterThanOrEqual(6);
-    const mailReq = seen.requests[5]!;
-    expect(mailReq.rawMessages).toContain("外部邮件询问Sentinel");
-    expect(mailReq.rawMessages).not.toContain("群A首条问题Sentinel");
-    expect(mailReq.rawMessages).not.toContain("群B独立消息");
-    expect(mailReq.rawMessages).not.toContain("主人查隐私Sentinel");
-    expect(mailReq.rawMessages).not.toContain("私人银行卡Sentinel9988");
+    await expect.poll(() => seen.outputs.length, { timeout: 8_000 }).toBeGreaterThanOrEqual(6);
+    expect(seen.outputs[5]).toContain("external_turn_denied");
 
-    // Autonomous schedule_run turn: strips external_untrusted turns
-    expect(await ownerDo.deliverAutonomous({ messageId: "schedule:iso:1", text: "定时巡检任务Sentinel" })).toBe("accepted");
-    await expect.poll(() => seen.requests.length, { timeout: 8_000 }).toBeGreaterThanOrEqual(7);
-    const schedReq = seen.requests[6]!;
-    expect(schedReq.rawMessages).toContain("定时巡检任务Sentinel");
-    expect(schedReq.rawMessages).not.toContain("群A首条问题Sentinel");
-    expect(schedReq.rawMessages).not.toContain("群B独立消息");
-    expect(schedReq.rawMessages).not.toContain("外部邮件询问Sentinel");
+    // Autonomous schedule_run turn
+    expect(await ownerDo.deliverAutonomous({ messageId: "schedule:prefix:1", text: "定时任务PrefixCheck" })).toBe("accepted");
+    await expect.poll(() => seen.requests.length, { timeout: 8_000 }).toBeGreaterThanOrEqual(9);
 
-    // Owner turn sees full session continuity with external history wrapped in <untrusted-external-message>
-    await ownerDo.submit(input(24, "主人复盘刚才消息", 10000001));
-    const ownerFollowReq = seen.requests[7]!;
-    expect(ownerFollowReq.rawMessages).toContain("主人复盘刚才消息");
-    expect(ownerFollowReq.rawMessages).toContain("<untrusted-external-message");
-    expect(ownerFollowReq.rawMessages).toContain('scope=\\"group:200000001\\"');
-    expect(ownerFollowReq.rawMessages).toContain("群A首条问题Sentinel");
-    expect(ownerFollowReq.rawMessages).toContain("外部邮件询问Sentinel");
+    // Owner follow-up turn
+    await ownerDo.submit(input(22, "主人后续确认", 10000001));
+
+    // Verify 100% append-only prefix identity across consecutive turns & uniform <untrusted-external-message> wrapping
+    const parsed = seen.requests.map(r => JSON.parse(r.rawMessages) as Array<{ role: string; content: unknown }>);
+    const prefixStarts = [1, 7, 10, 12]; // first request index of Turn 2, Turn 3, Turn 4, Turn 5 (note Turn 1 has 2 reqs, Turn 2 has 5 reqs, Turn 3 has 2 reqs, Turn 4 has 1 req)
+    expect(parsed.length).toBe(10);
+    for (let i = 1; i < parsed.length; i++) {
+      const prev = parsed[i - 1]!, cur = parsed[i]!;
+      expect(cur.length).toBeGreaterThanOrEqual(prev.length);
+      expect(cur.slice(0, prev.length)).toEqual(prev);
+    }
+    const finalSerialized = seen.requests.at(-1)!.rawMessages;
+    expect(finalSerialized).toContain("<untrusted-external-message");
+    expect(finalSerialized).toContain('scope=\\"group:200000001\\"');
+    expect(finalSerialized).toContain('channel=\\"email\\"');
+    expect(finalSerialized).not.toContain("<untrusted-external-message_");
+    void prefixStarts;
   });
 
   it("keeps submitWeb('owner') private chat_id and scope_name unpolluted by recent group messages", async () => {
