@@ -61,8 +61,8 @@ BridgeDO 是 QQ 唯一发送事实源，RegistryDO 保存授权、人设、技�
 - `SandboxDO` 的 Cloudflare 容器通过原生 `Files` 与 `Container.exec` 操作 `/scratch`（默认工作台 cwd，停机恢复、48 小时 TTL、非缓存内容上限 32 MiB / 5000 文件）、`/out`（命令正常退出自动导出 7 天 `r2://.tmp/...` 后清空）与 `/tmp`（纯临时缓存）。DO SQLite 保存操作账本与当前 `/scratch` 备份元数据；R2 通过 `DirectoryBackup` 仅保留最近 1 份有效 `/scratch` 压缩备份（无变更只延长 TTL，不重传）。
 - `.git`、`node_modules`、`.wrangler`、`__pycache__`、`.pytest_cache`、`.cache`、`.venv` 等缓存目录及裸 git 目录留在容器内，不计入 `/scratch` 备份配额。
 - `run({ operationId, operation })` 串行执行 `exec / read / write / writeBytes / edit`，返回 `committed | failed | unknown`；同 ID 异参拒绝，已执行中断的 `bash` 返回 `unknown` 绝不重跑。`epoch` 递增阻止旧容器覆盖提交，`resetRuntime()` 销毁容器但保留有效 `/scratch` 备份与 `r2://` 持久对象。
-- **有界 GC**：`/scratch` 到期（48 小时）由 `SandboxDO` alarm 触发清理；单轮 `gc`（默认 dry-run）按游标分页扫描并清理过期孤儿 `/scratch` 归档与超期操作结果对象，维护涵盖默认会话工作区与登记表中的显式 Cloudflare 资源。
-- **主人工作区与数字家园（`r2://home/`）**：沙箱工具、Code Mode、`skill_inspect` 与 `skill_publish` 仅对主人会话内的授权回合（`direct_human`、`mission_continuation`、`schedule_run` 及授权子任务）开放；普通 QQ 群聊、非主人私聊与外部来信回合不授予沙箱执行权。长期笔记、草稿与正式交付物写入 `r2://home/`（如 `r2://home/notes/`、`r2://home/projects/`），`/scratch` 仅作临时工作台并在容器重置后清空未归档状态。
+- **有界 GC 与隔离沙箱回收**：`/scratch` 到期（48 小时）由 `SandboxDO` alarm 触发清理；单轮 `gc`（默认 dry-run）按游标分页扫描并清理过期孤儿 `/scratch` 归档与超期操作结果对象，维护涵盖默认会话工作区与登记表中的显式 Cloudflare 资源。通过 `sandbox_create({label?})` 创建的隔离沙箱共占 256 个槽位，任务结束后可由主 agent 调用 `sandbox_delete({sandboxId})` 或在管理台「数字家园」一键回收（先停止容器并清空 `/scratch` 与 `r2://` 对象再删除登记；默认工作区或仍有运行中子任务的沙箱禁止删除）。
+- **主人工作区与数字家园（`r2://home/`）**：沙箱工具、Code Mode、`skill_inspect` 与 `skill_publish` 仅对主人会话内的授权回合（`direct_human`、`mission_continuation`、`schedule_run` 及授权子任务）开放；普通 QQ 群聊、非主人私聊与外部来信回合不授予沙箱执行权。长期笔记、草稿与正式交付物写入 `r2://home/`（如 `r2://home/notes/`、`r2://home/projects/`），`/scratch` 仅作临时工作台并在容器重置后清空未归档状态。管理台「数字家园」支持多工作区切换、文件夹分组预览与在线编辑上传。
 
 ### 3.3 Code Mode 输出文件环境
 
@@ -87,7 +87,7 @@ BridgeDO 是 QQ 唯一发送事实源，RegistryDO 保存授权、人设、技�
 ### 4.1 主/子 agent 委派与能力边界
 
 - 主线程复用 `ThreadMcp` 连接、目录缓存与队列；子 agent 只保存派出时的有界目录快照（`catalogJson`），所有 MCP 调用经父线程 `SubagentCapabilityHost`（`workers/src/mcp/delegated.ts`）代理并重核父 scope、当前 `generation` 与取消状态。目录快照只能缩小权限，不能扩大。
-- 派出参数支持可选 `mcpTools: [{ server, tools }]` 收窄原始工具名，可选 `sandboxId`（来自 `sandbox_list` / `sandbox_create`，省略继承父默认工作区；同一 ID 共享 `/scratch` 与 `r2://`）。子 agent 没有发送、鉴权、技能发布、跨线程写入或继续派出子 agent 的工具。
+- 派出参数支持可选 `mcpTools: [{ server, tools }]` 收窄原始工具名，可选 `sandboxId`（来自 `sandbox_list` / `sandbox_create`，省略继承父默认工作区；同一 ID 共享 `/scratch` 与 `r2://`；任务完成后可用 `sandbox_delete` 回收隔离沙箱）。子 agent 没有发送、鉴权、技能发布、跨线程写入或继续派出子 agent 的工具。
 - 宿主在 `tools/call` 的 `params._meta["joule/caller"]` 注入不可伪造的调用 scope（以及 Windows MCP 的授权环境范围 `environments`），模型工具参数不能覆盖。
 - 自托管 Cua 通过 `list_spaces` 和 `list_tools`（`service=driver`）展示设备目录及其 Driver 工具契约（仅限主人工作线程与授权子任务）。`call_tool` 返回的合法截图写入调用方私有 R2 并附带 `structuredContent.imageId` / `imageIds`，可用于 `send_message.images`。
 - Cloudflare 编码沙箱和独立 Windows Sandbox MCP 依据各自的执行权限运行任务。`/scratch` 归档与 `r2://` 持久对象属于会话的 Cloudflare 编码沙箱。停止子任务后仍需对已经提交的 WSB 命令显式取消并等待确认。

@@ -1,0 +1,534 @@
+import { adminDownload, adminFetch, ApiError, api, readApi, readToken, writeToken } from "./api";
+import { $, area, btn, el, frm, inp } from "./dom";
+import { runtimeHooks } from "./state";
+import { G, type WorkspaceObject, type WorkspaceResourceItem, type WorkspaceResourcesResponse, type WorkspaceSummary } from "./types";
+import { accessRun, bjTime, bytes, describe } from "./utils";
+
+const TEXT_PREVIEW_LIMIT = 512 * 1024;
+const FILE_MAX_BYTES = 10 * 1024 * 1024;
+
+type ScopeFilter = "all" | "home" | "other";
+
+const ws = {
+  resources: null as WorkspaceResourcesResponse | null,
+  activeSandboxId: undefined as string | undefined,
+  summary: null as WorkspaceSummary | null,
+  scope: "all" as ScopeFilter,
+  query: "",
+  selectedKey: null as string | null,
+  editing: false,
+  loadedText: "",
+  isTextFile: false,
+  previewUrl: null as string | null,
+  viewSeq: 0,
+};
+
+function currentResource(): WorkspaceResourceItem | undefined {
+  const list = ws.resources?.resources ?? [];
+  if (!ws.activeSandboxId) return list.find(r => r.isDefault) ?? list[0];
+  return list.find(r => r.id === ws.activeSandboxId) ?? list.find(r => r.isDefault) ?? list[0];
+}
+
+function wsUrl(suffix: string, extra?: Record<string, string>): string {
+  const res = currentResource();
+  const params = new URLSearchParams(extra ?? {});
+  if (res && !res.isDefault) params.set("sandboxId", res.id);
+  const qs = params.toString();
+  return "/admin/threads/owner/workspace" + suffix + (qs ? "?" + qs : "");
+}
+
+function wsStatus(msg: string, bad = false) {
+  const elState = $("workspace-state");
+  elState.textContent = msg;
+  elState.style.color = bad ? "var(--bad-fg)" : "var(--ok-fg)";
+}
+
+function revokePreviewUrl() {
+  if (ws.previewUrl) {
+    URL.revokeObjectURL(ws.previewUrl);
+    ws.previewUrl = null;
+  }
+  const img = $("workspace-file-image") as HTMLImageElement;
+  img.removeAttribute("src");
+}
+
+function confirmDiscardIfDirty(): boolean {
+  if (!ws.editing) return true;
+  if (area("workspace-file-editor").value === ws.loadedText) return true;
+  return confirm("当前文件有未保存的修改，确认放弃并切换？");
+}
+
+function setInspectorMode(mode: "empty" | "new" | "detail") {
+  $("workspace-empty-view").hidden = mode !== "empty";
+  $("workspace-new-view").hidden = mode !== "new";
+  $("workspace-detail-view").hidden = mode !== "detail";
+}
+
+function normalizeR2Key(raw: string): string {
+  return raw.trim().replace(/^r2:\/\//, "").replace(/^\/+/, "");
+}
+
+function syncScopeChips() {
+  const map: Record<ScopeFilter, string> = { all: "workspace-scope-all", home: "workspace-scope-home", other: "workspace-scope-other" };
+  for (const [k, id] of Object.entries(map) as [ScopeFilter, string][]) {
+    const active = ws.scope === k;
+    const node = btn(id);
+    node.classList.toggle("is-active", active);
+    node.setAttribute("aria-pressed", String(active));
+  }
+}
+
+function renderResources() {
+  const data = ws.resources;
+  const box = $("workspace-switcher");
+  box.replaceChildren();
+  if (!data) {
+    $("workspace-capacity").textContent = "-";
+    return;
+  }
+  $("workspace-capacity").textContent = `${data.resources.length} / ${data.capacity}`;
+  const active = currentResource();
+  for (const r of data.resources) {
+    const isActive = active ? active.id === r.id : r.isDefault;
+    const label = r.isDefault ? "主家园 (owner)" : (r.label || r.id.slice(0, 14));
+    const subMeta = r.isDefault ? "默认共享工作区" : r.runningSubagents > 0 ? `运行中子任务 ${r.runningSubagents}` : `创建于 ${bjTime(r.createdAt)}`;
+    const card = el("div", { className: "ws-chip" + (isActive ? " is-active" : "") }, [
+      el("button", {
+        type: "button", className: "ws-chip-main",
+        "aria-pressed": String(isActive),
+        onclick: () => {
+          if (isActive || !confirmDiscardIfDirty()) return;
+          ws.activeSandboxId = r.isDefault ? undefined : r.id;
+          ws.selectedKey = null;
+          ws.editing = false;
+          void loadWorkspace();
+        },
+      }, [
+        el("span", { className: "ws-chip-title" }, [
+          el("strong", { text: label }),
+          r.isDefault ? el("span", { className: "pill ok", text: "默认" }) : null,
+          r.runningSubagents > 0 ? el("span", { className: "pill warn", text: `${r.runningSubagents} 任务` }) : null,
+        ]),
+        el("span", { className: "muted small mono", text: `${r.isDefault ? "owner" : r.id.slice(0, 16)} · ${subMeta}` }),
+      ]),
+      !r.isDefault ? el("button", {
+        type: "button", className: "btn compact danger ws-chip-del", text: "回收",
+        disabled: r.runningSubagents > 0,
+        title: r.runningSubagents > 0 ? "仍有子任务运行，无法回收" : "删除并清空该隔离沙箱",
+        onclick: () => {
+          if (!confirm(`确认回收隔离沙箱「${label}」？\n容器、/scratch 与该沙箱内所有 r2:// 对象将被永久清空。`)) return;
+          void accessRun(null, async () => {
+            await api("DELETE", "/admin/threads/owner/workspace/resources/" + encodeURIComponent(r.id));
+            if (ws.activeSandboxId === r.id) ws.activeSandboxId = undefined;
+            ws.selectedKey = null;
+            ws.editing = false;
+            await loadWorkspace();
+            wsStatus(`已回收沙箱 ${label}。`);
+          });
+        },
+      }) : null,
+    ]);
+    box.append(card);
+  }
+}
+
+function renderSummary() {
+  const s = ws.summary, res = currentResource();
+  const displayName = !res || res.isDefault ? "主家园 (owner)" : (res.label || res.id.slice(0, 14));
+  $("workspace-current").textContent = displayName;
+  $("workspace-current-id").textContent = !res || res.isDefault ? "owner" : res.id;
+
+  const pillNode = $("workspace-container-pill");
+  if (!s) {
+    pillNode.textContent = "-";
+    pillNode.className = "pill neutral";
+    btn("workspace-stop").disabled = true;
+    $("workspace-scratch-size").textContent = "-";
+    $("workspace-scratch-meta").textContent = "-";
+    btn("workspace-clear-scratch").disabled = true;
+    $("workspace-objects-total").textContent = "-";
+    $("workspace-objects-meta").textContent = "-";
+    return;
+  }
+
+  const running = s.container === "running";
+  pillNode.textContent = running ? "运行中" : s.container === "stopped" ? "已停止" : "不可用";
+  pillNode.className = "pill " + (running ? "ok" : s.container === "stopped" ? "neutral" : "bad");
+  btn("workspace-stop").disabled = !running;
+
+  $("workspace-scratch-size").textContent = s.scratch.hasBackup ? bytes(s.scratch.sizeBytes) : "无备份";
+  $("workspace-scratch-meta").textContent = s.scratch.expiresAt ? `过期 ${bjTime(s.scratch.expiresAt)}` : (running ? "容器临时工作台运行中" : "空闲停机后保留 48 小时");
+  btn("workspace-clear-scratch").disabled = !s.scratch.hasBackup && !running;
+
+  $("workspace-objects-total").textContent = `${s.objects.files.length} 个 · ${bytes(s.objects.totalBytes)}`;
+  $("workspace-objects-meta").textContent = s.objects.truncated ? "列表已截断（仅显示前 500 项）" : "跨容器重置长期保留";
+}
+
+function filterFiles(files: WorkspaceObject[]): WorkspaceObject[] {
+  const q = ws.query.trim().toLowerCase();
+  return files.filter(f => {
+    if (ws.scope === "home" && !f.key.startsWith("home/")) return false;
+    if (ws.scope === "other" && f.key.startsWith("home/")) return false;
+    if (q && !f.key.toLowerCase().includes(q)) return false;
+    return true;
+  });
+}
+
+function renderFileTree() {
+  const box = $("workspace-files");
+  box.replaceChildren();
+  const files = ws.summary?.objects.files ?? [];
+  const filtered = filterFiles(files);
+  if (!files.length) {
+    box.append(el("div", { className: "workspace-empty", text: "当前工作区暂无持久对象（r2://）。点击右上角「新建文件」或「上传文件」开始使用。" }));
+    return;
+  }
+  if (!filtered.length) {
+    box.append(el("div", { className: "workspace-empty", text: "没有匹配当前筛选条件的文件。" }));
+    return;
+  }
+
+  const groups = new Map<string, WorkspaceObject[]>();
+  for (const f of filtered) {
+    const idx = f.key.lastIndexOf("/");
+    const dir = idx > 0 ? f.key.slice(0, idx) : "(根目录)";
+    const list = groups.get(dir) ?? [];
+    list.push(f);
+    groups.set(dir, list);
+  }
+
+  for (const [dir, items] of groups) {
+    const rows = items.map(f => {
+      const idx = f.key.lastIndexOf("/");
+      const name = idx >= 0 ? f.key.slice(idx + 1) : f.key;
+      const active = ws.selectedKey === f.key;
+      return el("button", {
+        type: "button",
+        className: "ws-file-row" + (active ? " is-active" : ""),
+        ...(active ? { "aria-current": "true" } : {}),
+        onclick: () => void openFile(f),
+      }, [
+        el("span", { className: "ws-file-name mono", text: name }),
+        el("span", { className: "ws-file-meta muted small", text: `${bytes(f.bytes)} · ${bjTime(f.uploadedAt)}` }),
+      ]);
+    });
+    box.append(el("details", { className: "ws-folder", open: true }, [
+      el("summary", { className: "ws-folder-head" }, [
+        el("span", { className: "mono", text: dir === "(根目录)" ? dir : `r2://${dir}/` }),
+        el("span", { className: "pill neutral", text: String(items.length) }),
+      ]),
+      el("div", { className: "ws-folder-list" }, rows),
+    ]));
+  }
+}
+
+async function readErrorBody(res: Response): Promise<unknown> {
+  try { return await res.json(); } catch { return { error: "request_failed" }; }
+}
+
+async function assertAdminResponse(res: Response, token: string | null): Promise<void> {
+  if (res.status === 401) {
+    if (readToken() === token) {
+      writeToken(null);
+      runtimeHooks.showLogin?.("口令无效或已失效，请重新输入");
+    }
+    throw new ApiError(401, null);
+  }
+  if (!res.ok) throw new ApiError(res.status, await readErrorBody(res));
+}
+
+function showDetailEditMode(edit: boolean) {
+  ws.editing = edit;
+  $("workspace-file-preview").hidden = edit;
+  $("workspace-file-editor").hidden = !edit;
+  btn("workspace-file-mode").textContent = edit ? "预览" : "编辑";
+  btn("workspace-file-save").hidden = !edit;
+  if (edit) {
+    area("workspace-file-editor").value = ws.loadedText;
+    btn("workspace-file-save").disabled = true;
+  }
+}
+
+async function openFile(file: WorkspaceObject) {
+  if (ws.selectedKey !== file.key && !confirmDiscardIfDirty()) return;
+  ws.selectedKey = file.key;
+  ws.editing = false;
+  ws.isTextFile = false;
+  ws.loadedText = "";
+  const seq = ++ws.viewSeq;
+  revokePreviewUrl();
+  renderFileTree();
+  setInspectorMode("detail");
+
+  $("workspace-file-path").textContent = "r2://" + file.key;
+  $("workspace-file-meta").textContent = `${bytes(file.bytes)} · 更新于 ${bjTime(file.uploadedAt)}`;
+  btn("workspace-file-mode").hidden = true;
+  btn("workspace-file-save").hidden = true;
+  btn("workspace-file-save").disabled = true;
+  $("workspace-file-preview").hidden = true;
+  $("workspace-file-editor").hidden = true;
+  $("workspace-file-image-wrap").hidden = true;
+  $("workspace-file-binary").hidden = true;
+  $("workspace-file-loading").hidden = false;
+
+  const likelyImage = /\.(png|jpe?g|gif|webp)$/i.test(file.key);
+  if (!likelyImage && file.bytes > TEXT_PREVIEW_LIMIT) {
+    $("workspace-file-loading").hidden = true;
+    $("workspace-file-binary").textContent = `文件较大（${bytes(file.bytes)}），暂不支持在线预览，请点击右上角「下载」查看。`;
+    $("workspace-file-binary").hidden = false;
+    return;
+  }
+
+  try {
+    const token = readToken();
+    const res = await adminFetch(wsUrl("/file", { key: file.key, inline: "1" }));
+    if (seq !== ws.viewSeq) return;
+    await assertAdminResponse(res, token);
+    const ct = (res.headers.get("content-type") || "").toLowerCase();
+    $("workspace-file-loading").hidden = true;
+
+    if (ct.startsWith("image/")) {
+      const blob = await res.blob();
+      if (seq !== ws.viewSeq) return;
+      const url = URL.createObjectURL(blob);
+      if (seq !== ws.viewSeq) { URL.revokeObjectURL(url); return; }
+      ws.previewUrl = url;
+      ($("workspace-file-image") as HTMLImageElement).src = url;
+      $("workspace-file-image-wrap").hidden = false;
+      return;
+    }
+
+    if (file.bytes > TEXT_PREVIEW_LIMIT) {
+      $("workspace-file-binary").textContent = `文件较大（${bytes(file.bytes)}），暂不支持在线预览，请点击右上角「下载」查看。`;
+      $("workspace-file-binary").hidden = false;
+      return;
+    }
+
+    const buf = new Uint8Array(await res.arrayBuffer());
+    if (seq !== ws.viewSeq) return;
+    if (buf.includes(0)) {
+      $("workspace-file-binary").textContent = `二进制文件（${bytes(buf.byteLength)}），请点击右上角「下载」查看。`;
+      $("workspace-file-binary").hidden = false;
+      return;
+    }
+
+    const text = new TextDecoder("utf-8", { fatal: false }).decode(buf);
+    ws.isTextFile = true;
+    ws.loadedText = text;
+    $("workspace-file-preview").textContent = text || "(空文件)";
+    $("workspace-file-preview").hidden = false;
+    btn("workspace-file-mode").hidden = false;
+    btn("workspace-file-mode").textContent = "编辑";
+  } catch (error) {
+    if (seq !== ws.viewSeq) return;
+    $("workspace-file-loading").hidden = true;
+    $("workspace-file-binary").textContent = "读取文件内容失败：" + describe(error);
+    $("workspace-file-binary").hidden = false;
+  }
+}
+
+async function putObject(key: string, body: string | File, contentType: string): Promise<void> {
+  const token = readToken();
+  const res = await adminFetch(wsUrl("/file", { key }), {
+    method: "PUT",
+    headers: { "Content-Type": contentType },
+    body,
+  });
+  await assertAdminResponse(res, token);
+}
+
+async function refreshSummaryOnly() {
+  ws.summary = await readApi(G.workspace, "GET", wsUrl(""));
+  renderSummary();
+  renderFileTree();
+}
+
+export async function loadWorkspace(): Promise<void> {
+  await accessRun(btn("workspace-refresh"), async () => {
+    const resources = await readApi(G.workspaceResources, "GET", "/admin/threads/owner/workspace/resources");
+    ws.resources = resources;
+    if (ws.activeSandboxId && !resources.resources.some(r => r.id === ws.activeSandboxId)) ws.activeSandboxId = undefined;
+    renderResources();
+
+    const summary = await readApi(G.workspace, "GET", wsUrl(""));
+    ws.summary = summary;
+    renderSummary();
+    renderFileTree();
+
+    const selected = ws.selectedKey ? summary.objects.files.find(f => f.key === ws.selectedKey) : undefined;
+    if (selected) await openFile(selected);
+    else {
+      ws.selectedKey = null;
+      ws.editing = false;
+      revokePreviewUrl();
+      setInspectorMode("empty");
+    }
+    wsStatus("已同步工作区状态。");
+  });
+}
+
+function startNewFile() {
+  if (!confirmDiscardIfDirty()) return;
+  ws.selectedKey = null;
+  ws.editing = false;
+  revokePreviewUrl();
+  renderFileTree();
+  setInspectorMode("new");
+  inp("workspace-new-path").value = "home/notes/note.md";
+  area("workspace-new-content").value = "";
+  inp("workspace-new-path").focus();
+}
+
+async function handleUpload(file: File) {
+  if (file.size > FILE_MAX_BYTES) {
+    wsStatus("文件大小超过 10 MiB 上限", true);
+    return;
+  }
+  const cleanName = file.name.replace(/[\\/\x00-\x1f]/g, "_") || "upload.bin";
+  const raw = prompt("上传到持久家园（r2:// 路径，建议 home/ 开头）：", "home/" + cleanName);
+  if (!raw) return;
+  const key = normalizeR2Key(raw);
+  if (!key) { wsStatus("路径不能为空", true); return; }
+  await accessRun(btn("workspace-upload-btn"), async () => {
+    await putObject(key, file, "application/octet-stream");
+    await refreshSummaryOnly();
+    const created = ws.summary?.objects.files.find(f => f.key === key);
+    if (created) await openFile(created);
+    wsStatus("已上传 r2://" + key);
+  });
+}
+
+let boundDoc: Document | undefined;
+export function initWorkspace() {
+  if (boundDoc === document) return;
+  boundDoc = document;
+
+  btn("workspace-refresh").onclick = () => void loadWorkspace();
+
+  frm("workspace-create-form").onsubmit = e => {
+    e.preventDefault();
+    const label = inp("workspace-create-label").value.trim();
+    void accessRun(btn("workspace-create-btn"), async () => {
+      const created = await api("POST", "/admin/threads/owner/workspace/resources", label ? { label } : {}) as WorkspaceResourceItem;
+      inp("workspace-create-label").value = "";
+      ws.activeSandboxId = created.id;
+      ws.selectedKey = null;
+      ws.editing = false;
+      await loadWorkspace();
+      wsStatus(`已创建隔离沙箱 ${created.label || created.id.slice(0, 14)}。`);
+    });
+  };
+
+  btn("workspace-stop").onclick = () => {
+    const res = currentResource();
+    const label = !res || res.isDefault ? "owner" : (res.label || res.id.slice(0, 14));
+    if (!confirm(`确认停止工作区「${label}」的沙箱容器？\n/scratch 会按契约保留备份，r2://home/ 持久文件不受影响。`)) return;
+    void accessRun(btn("workspace-stop"), async () => {
+      await api("POST", wsUrl("/reset-runtime"), {});
+      await refreshSummaryOnly();
+      wsStatus("沙箱容器已停止。");
+    });
+  };
+
+  btn("workspace-clear-scratch").onclick = () => {
+    if (!confirm("确认清空当前工作区的 /scratch 临时工作台与 R2 备份？\n此操作不影响 r2://home/ 下的持久文件。")) return;
+    void accessRun(btn("workspace-clear-scratch"), async () => {
+      await api("POST", wsUrl("/clear-scratch"), {});
+      await refreshSummaryOnly();
+      wsStatus("已清空 /scratch 临时工作台。");
+    });
+  };
+
+  inp("workspace-search").oninput = () => {
+    ws.query = inp("workspace-search").value;
+    renderFileTree();
+  };
+
+  for (const [scope, id] of [["all", "workspace-scope-all"], ["home", "workspace-scope-home"], ["other", "workspace-scope-other"]] as const) {
+    btn(id).onclick = () => {
+      ws.scope = scope;
+      syncScopeChips();
+      renderFileTree();
+    };
+  }
+
+  btn("workspace-new-file").onclick = startNewFile;
+  btn("workspace-empty-new").onclick = startNewFile;
+  btn("workspace-new-cancel").onclick = () => setInspectorMode("empty");
+
+  frm("workspace-new-view").onsubmit = e => {
+    e.preventDefault();
+    const key = normalizeR2Key(inp("workspace-new-path").value);
+    const content = area("workspace-new-content").value;
+    if (!key) { wsStatus("请输入有效的 r2:// 路径", true); return; }
+    void accessRun(btn("workspace-new-save"), async () => {
+      await putObject(key, content, "text/plain; charset=utf-8");
+      await refreshSummaryOnly();
+      const created = ws.summary?.objects.files.find(f => f.key === key);
+      if (created) await openFile(created);
+      else setInspectorMode("empty");
+      wsStatus("已创建 r2://" + key);
+    });
+  };
+
+  const triggerUpload = () => inp("workspace-upload-input").click();
+  btn("workspace-upload-btn").onclick = triggerUpload;
+  btn("workspace-empty-upload").onclick = triggerUpload;
+  inp("workspace-upload-input").onchange = () => {
+    const inputEl = inp("workspace-upload-input");
+    const file = inputEl.files?.[0];
+    inputEl.value = "";
+    if (file) void handleUpload(file);
+  };
+
+  btn("workspace-file-mode").onclick = () => {
+    if (!ws.isTextFile) return;
+    if (ws.editing && !confirmDiscardIfDirty()) return;
+    showDetailEditMode(!ws.editing);
+  };
+
+  area("workspace-file-editor").oninput = () => {
+    btn("workspace-file-save").disabled = area("workspace-file-editor").value === ws.loadedText;
+  };
+  area("workspace-file-editor").onkeydown = e => {
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
+      e.preventDefault();
+      if (!btn("workspace-file-save").disabled) btn("workspace-file-save").click();
+    }
+  };
+
+  btn("workspace-file-save").onclick = () => {
+    const key = ws.selectedKey;
+    if (!key || !ws.editing) return;
+    const nextText = area("workspace-file-editor").value;
+    void accessRun(btn("workspace-file-save"), async () => {
+      await putObject(key, nextText, "text/plain; charset=utf-8");
+      ws.loadedText = nextText;
+      $("workspace-file-preview").textContent = nextText || "(空文件)";
+      btn("workspace-file-save").disabled = true;
+      await refreshSummaryOnly();
+      wsStatus("已保存 r2://" + key);
+    });
+  };
+
+  btn("workspace-file-download").onclick = () => {
+    const key = ws.selectedKey;
+    if (!key) return;
+    void adminDownload(wsUrl("/file", { key }), key.split("/").pop() ?? "download").catch(e => wsStatus(describe(e), true));
+  };
+
+  btn("workspace-file-delete").onclick = () => {
+    const key = ws.selectedKey;
+    if (!key) return;
+    if (!confirm("确认永久删除 r2://" + key + "？")) return;
+    void accessRun(btn("workspace-file-delete"), async () => {
+      await api("DELETE", wsUrl("/file", { key }));
+      ws.selectedKey = null;
+      ws.editing = false;
+      revokePreviewUrl();
+      await refreshSummaryOnly();
+      setInspectorMode("empty");
+      wsStatus("已删除 r2://" + key);
+    });
+  };
+}

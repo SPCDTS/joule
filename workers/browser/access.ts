@@ -1,8 +1,8 @@
-import { adminDownload, api, readApi } from "./api";
+import { api, readApi } from "./api";
 import { $, area, btn, el, inp, pill, sel } from "./dom";
 import { cs, listPager, paginateChildren, renderListPager, runtimeHooks } from "./state";
-import { G, isRec, type MaintenanceOverride, type OpsSnapshot, type Persona, type WorkspaceObject, type WorkspaceSummary } from "./types";
-import { accessCell, accessEmpty, accessRun, bjTime, bytes, describe, fail, show, time } from "./utils";
+import { G, isRec, type MaintenanceOverride, type OpsSnapshot, type Persona } from "./types";
+import { accessCell, accessEmpty, accessRun, bjTime, fail, show, time } from "./utils";
 
 type PageState = { cursor: string | undefined; history: (string | undefined)[]; version: number };
 export const accessState = {
@@ -106,26 +106,6 @@ export async function loadDiagLogs(reset = false) {
   btn("diag-next").onclick = () => { if (page.next !== undefined) { d.history.push(d.before); d.before = page.next; void loadDiagLogs(false).catch(fail); } };
   $("diag-meta").textContent = `第 ${d.history.length + 1} 页 · 本页 ${page.logs.length} 条`;
 }
-const wsBase = (t: string) => "/admin/threads/" + encodeURIComponent(t) + "/workspace";
-const wsStatus = (msg: string, bad = false) => { $("workspace-state").textContent = msg; $("workspace-state").style.color = bad ? "var(--bad-fg)" : "var(--ok-fg)"; };
-function renderWorkspace(t: string, s: WorkspaceSummary) {
-  btn("workspace-stop").disabled = s.container !== "running";
-  $("workspace-current").textContent = `${t} · 容器${s.container === "running" ? "运行中" : s.container === "stopped" ? "已停止" : "不可用"} · ${s.scratch.hasBackup ? "/scratch " + bytes(s.scratch.sizeBytes) : "/scratch 无备份"} · 持久对象 ${s.objects.files.length} 个 (${bytes(s.objects.totalBytes)})`;
-  const box = $("workspace-files"); box.replaceChildren();
-  if (!s.objects.files.length) { box.append(el("div", { className: "workspace-empty", text: "暂无持久对象（r2://）。" })); return; }
-  const tbody = el("tbody", {}, s.objects.files.map((f: WorkspaceObject) => el("tr", {}, [
-    el("td", { className: "workspace-path", text: "r2://" + f.key }), el("td", { text: bytes(f.bytes) }),
-    el("td", { className: "row" }, [
-      el("button", { className: "btn compact", text: "下载", onclick: () => void adminDownload(wsBase(t) + "/file?" + new URLSearchParams({ key: f.key }), f.key.split("/").pop() ?? "download").catch(e => wsStatus(describe(e), true)) }),
-      el("button", { className: "btn compact danger", text: "删除", onclick: async () => { if (!confirm("确认删除 r2://" + f.key + "？")) return; try { await api("DELETE", wsBase(t) + "/file?" + new URLSearchParams({ key: f.key })); renderWorkspace(t, await readApi(G.workspace, "GET", wsBase(t))); wsStatus("已删除 r2://" + f.key); } catch (e) { wsStatus(describe(e), true); } } }),
-    ]),
-  ])));
-  box.append(el("table", {}, [tbody])); paginateChildren(tbody, { key: "workspace-files:" + t });
-}
-export async function loadWorkspace() {
-  const t = inp("workspace-thread").value.trim() || "owner"; inp("workspace-thread").value = t;
-  await accessRun(btn("workspace-load"), async () => { renderWorkspace(t, await readApi(G.workspace, "GET", wsBase(t))); wsStatus("已加载工作区状态。"); });
-}
 let boundDoc: Document | undefined;
 export function initAccess() {
   if (boundDoc === document) return; boundDoc = document;
@@ -149,6 +129,4 @@ export function initAccess() {
     const r = await readApi(G.anyRec, "PUT", "/admin/ops-settings", { value, expected: ops.revision });
     if (G.ops(r.current)) { accessState.ops = r.current; $("access-ops-revision").textContent = "修订 " + r.current.revision.slice(0, 8); show("运维设置已保存", "info"); }
   }); });
-  $("workspace-load").onclick = () => void loadWorkspace();
-  $("workspace-stop").onclick = () => { const t = inp("workspace-thread").value.trim() || "owner"; if (confirm("确认停止当前会话 " + t + " 的沙箱容器？")) void accessRun(btn("workspace-stop"), async () => { await api("POST", wsBase(t) + "/reset-runtime", {}); renderWorkspace(t, await readApi(G.workspace, "GET", wsBase(t))); wsStatus("容器已停止。"); }); };
 }

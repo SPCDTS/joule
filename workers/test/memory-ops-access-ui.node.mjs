@@ -142,22 +142,58 @@ test("memory-ops 视图覆盖 MindDO 记忆乱序保护、遗忘操作、Skill �
 });
 
 test("access 视图覆盖诊断日志筛选与工作区管理", async () => {
-  const { document, settle } = mountDom(ADMIN_PAGE_HTML, { token: "synthetic-admin-test" });
+  const { window, document, click, settle } = mountDom(ADMIN_PAGE_HTML, { token: "synthetic-admin-test" });
+  const wsDefaultId = "sbx:" + "1".repeat(64);
+  let fileContent = "初始正文";
+  const putBodies = [];
   globalThis.fetch = async (path, opts) => {
     const method = opts?.method ?? "GET", url = String(path);
     if (url.startsWith("/admin/logs?")) return Response.json({ logs: [{ seq: 1, at: Date.now(), level: "error", subsystem: "events", event: "gmail_poll_failed", code: "upstream_503", fingerprint: "deadbeef", thread: "owner", actor: "thread" }] });
-    if (url === "/admin/threads/owner/workspace") return Response.json({ container: "running", scratch: { hasBackup: true, sizeBytes: 512 }, objects: { files: [{ key: "reports/a.txt", bytes: 12 }], totalBytes: 12 } });
+    if (url === "/admin/threads/owner/workspace/resources") {
+      return Response.json({
+        assignedSandboxId: wsDefaultId, capacity: 256,
+        resources: [{ id: wsDefaultId, owner: "owner", createdAt: 0, kind: "cloudflare", providerId: "cloudflare", name: "owner", isDefault: true, runningSubagents: 0 }],
+      });
+    }
+    if (url === "/admin/threads/owner/workspace") {
+      return Response.json({ container: "running", scratch: { hasBackup: true, sizeBytes: 512, updatedAt: 1, expiresAt: 2 }, objects: { files: [{ key: "reports/a.txt", bytes: fileContent.length, uploadedAt: Date.now() }], totalBytes: fileContent.length, truncated: false } });
+    }
+    if (url.startsWith("/admin/threads/owner/workspace/file") && method === "GET") {
+      return new Response(fileContent, { status: 200, headers: { "Content-Type": "text/plain; charset=utf-8" } });
+    }
+    if (url.startsWith("/admin/threads/owner/workspace/file") && method === "PUT") {
+      fileContent = String(opts?.body ?? "");
+      putBodies.push(fileContent);
+      return Response.json({ key: "reports/a.txt", bytes: fileContent.length });
+    }
     throw new Error("unexpected " + method + " " + url);
   };
 
   const access = await bundleModule("browser/access.ts");
   access.initAccess();
   await access.loadDiagLogs(true);
-  await access.loadWorkspace();
+  const workspace = await bundleModule("browser/workspace.ts");
+  workspace.initWorkspace();
+  await workspace.loadWorkspace();
   await settle();
 
   assert.match(document.getElementById("diag-logs").textContent, /gmail_poll_failed/);
-  assert.match(document.getElementById("workspace-files").textContent, /r2:\/\/reports\/a\.txt/);
+  assert.match(document.getElementById("workspace-switcher").textContent, /主家园/);
+  assert.match(document.getElementById("workspace-current").textContent, /owner/);
+  assert.match(document.getElementById("workspace-files").textContent, /r2:\/\/reports\//);
+
+  await click(document.querySelector(".ws-file-row"));
+  await settle();
+  assert.equal(document.getElementById("workspace-file-preview").textContent, "初始正文");
+
+  await click(document.getElementById("workspace-file-mode"));
+  const editor = document.getElementById("workspace-file-editor");
+  editor.value = "更新后的正文";
+  editor.dispatchEvent(new window.Event("input", { bubbles: true }));
+  await click(document.getElementById("workspace-file-save"));
+  await settle();
+  assert.deepEqual(putBodies, ["更新后的正文"]);
+  assert.equal(document.getElementById("workspace-file-preview").textContent, "更新后的正文");
 });
 
 test("mind 与 inbox 视图覆盖大脑总览、联系人、承诺、提案审批与外部收件箱", async () => {

@@ -17,12 +17,15 @@ const TELEMETRY_KEY = "sandbox:telemetry";
 const EMPTY_TELEMETRY: SandboxTelemetry = { bootCount: 0, lastBootMs: null, lastBootAt: null, exitCount: 0, lastExitAt: null, lastExitCode: null, execCount: 0, timeoutCount: 0, scratchRestoreFailures: 0, lastScratchRestoreFailureAt: null, outExportFailures: 0, lastOutExportFailureAt: null };
 
 export type WorkspaceSummary = { container: SandboxStatus; scratch: ScratchStatus; objects: { files: Array<{ key: string; bytes: number; uploadedAt: number }>; totalBytes: number; truncated: boolean } };
-export function createWorkspaceAdminApi(deps: { sandbox(): Pick<SandboxDO, "status" | "scratchStatus" | "listObjects" | "readObject" | "deleteObject" | "resetRuntime"> | Promise<Pick<SandboxDO, "status" | "scratchStatus" | "listObjects" | "readObject" | "deleteObject" | "resetRuntime">> }) {
+export function createWorkspaceAdminApi(deps: { sandbox(): Pick<SandboxDO, "status" | "scratchStatus" | "listObjects" | "readObject" | "writeObject" | "deleteObject" | "resetRuntime" | "clearScratch" | "purge"> | Promise<Pick<SandboxDO, "status" | "scratchStatus" | "listObjects" | "readObject" | "writeObject" | "deleteObject" | "resetRuntime" | "clearScratch" | "purge">> }) {
   return {
     async summary(): Promise<WorkspaceSummary> { const sb = await deps.sandbox(); return { container: await sb.status(), scratch: await sb.scratchStatus(), objects: await sb.listObjects("", 500) }; },
     async download(input: { key: string }): Promise<{ bytes: Uint8Array; name: string }> { const key = persistentFileKey(input.key); return { bytes: await (await deps.sandbox()).readObject(key), name: key.split("/").at(-1) ?? "file" }; },
+    async write(input: { key: string; bytes: Uint8Array }): Promise<{ key: string; bytes: number }> { const key = persistentFileKey(input.key); const { bytes } = await (await deps.sandbox()).writeObject(key, input.bytes); return { key, bytes }; },
     async remove(input: { key: string }): Promise<{ deleted: true; key: string }> { const key = persistentFileKey(input.key); await (await deps.sandbox()).deleteObject(key); return { deleted: true, key }; },
     async resetRuntime(): Promise<{ reset: boolean }> { return (await deps.sandbox()).resetRuntime(); },
+    async clearScratch(): Promise<{ cleared: boolean; reset: boolean }> { return (await deps.sandbox()).clearScratch(); },
+    async purge(): Promise<{ clearedScratch: boolean; reset: boolean; deletedObjects: number }> { return (await deps.sandbox()).purge(); },
   };
 }
 export type WorkspaceAdminApi = ReturnType<typeof createWorkspaceAdminApi>;
@@ -129,12 +132,18 @@ export class SandboxDO extends DurableObject<Env> {
   async status(): Promise<SandboxStatus> { const c = this.ctx.container; return !c ? "unavailable" : c.running ? "running" : "stopped"; }
   async telemetry(): Promise<{ status: SandboxStatus } & SandboxTelemetry> { return { status: await this.status(), ...EMPTY_TELEMETRY, ...((await this.ctx.storage.get<SandboxTelemetry>(TELEMETRY_KEY)) ?? EMPTY_TELEMETRY) }; }
   private async destroyRuntime(): Promise<boolean> {
-    const c = this.container(); this.ready = false; ++this.runtimeGeneration;
-    if (!c.running) return false;
+    const c = this.ctx.container; this.ready = false; ++this.runtimeGeneration;
+    if (!c?.running) return false;
     await c.destroy("reset sandbox container"); return true;
   }
   gc(options?: Parameters<WorkspaceManager["gc"]>[0]) { return this.workspace.gc(options); }
   resetRuntime() { return this.workspace.resetRuntime(); }
+  clearScratch() { return this.workspace.clearScratch(); }
+  async purge(): Promise<{ clearedScratch: boolean; reset: boolean; deletedObjects: number }> {
+    const ws = await this.workspace.purge();
+    const obj = await this.objects.deleteAll();
+    return { ...ws, deletedObjects: obj.deleted };
+  }
   skillBash(input: SkillBashInput): Promise<SkillRunOutcome> { return this.skillState.runBash(input); }
   skillStateList(skill: string): Promise<SkillStateSummary> { return this.skillState.list(skill); }
   skillStateImport(input: { skill: string; files: Array<{ path: string; bytes: Uint8Array }> }): Promise<SkillStateSummary> { return this.skillState.importFiles(input); }

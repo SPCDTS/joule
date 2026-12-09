@@ -68,7 +68,7 @@ ScheduleDO 管理定时规则、下次触发和运行状态；EventsDO 管理外
 
 `sandbox/Dockerfile` 属于当前 Cloudflare 部署。SandboxDO 按需启动容器，通过原生 `container.exec` 调用 `/opt/sandbox/runtime.mjs`，并经 `@cloudflare/sandbox` 的 `Files`（`sandbox-shim`）操作文件；执行命令的用户为 sandbox（uid 1000）。`bash` 默认 60 秒、最长 120 秒（子任务委派最长 60 秒），stdout / stderr 各保留末尾 64 KiB。镜像含 Python、Node、Git 和 curl，具体版本及软件以 Dockerfile 为准。
 
-主人可以在 Code Mode 中调用 `sandbox_list({})` 查看默认工作区 ID 和已分配资源，再用 `sandbox_create({})` 创建新的独立空工作区（`/scratch`）。
+主人可以在 Code Mode 中调用 `sandbox_list({})` 查看默认工作区 ID 和已分配资源，用 `sandbox_create({label?})` 创建新的独立空工作区（`/scratch`），任务完成后用 `sandbox_delete({sandboxId})` 回收释放配额；管理台「数字家园」页也可直接切换沙箱工作区、清空 `/scratch` 并在线预览、编辑或上传 `r2://home/` 持久文件。
 
 容器的 `/scratch` 是 48 小时 TTL 的临时工作台，停止容器时通过 `DirectoryBackup` 将非缓存内容（上限 32 MiB / 5,000 文件，不含符号链接）压缩备份至 R2，重启时恢复；`/out` 中的交付物在命令正常退出后自动导出至 7 天 `r2://.tmp/...`。长期持久文件（笔记、草稿与项目产物）应写入数字家园 `r2://home/...`（单文件上限 10 MiB），在容器重置后仍然保留。完整协议见 [云端功能与契约](../docs/CLOUD-PARITY.md#32-沙箱工作台与数字家园)。
 

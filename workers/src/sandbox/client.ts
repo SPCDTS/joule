@@ -97,7 +97,7 @@ export const CLOUDFLARE_INSTRUCTIONS =
   `- ${OUT_ROOT}：交付物出口；bash 正常退出后自动将其中文件转存 7 天 r2://.tmp/... 并清空，返回的 r2:// 引用可直接传 send_file({path,sandboxId?}) 发送（最多 10 文件 / 总计 20MiB）。\n` +
   `- /tmp：纯临时缓存与含软链目录（UV_CACHE_DIR 默认在此），停机即丢。\n` +
   `Code Mode 无内置 fetch/fs，请写脚本经 bash 执行；read 返回 {kind:"text",text} 或 {kind:"image",image}，分别用 text(result.text) / image(result.image) 输出。遇 workspace_quota / persistence_failed / operation_unknown 时容器已重置回滚，不可宣称成功或盲目重跑有副作用命令。`;
-export const CLOUDFLARE_RESOURCE_INSTRUCTIONS = " 用 sandbox_list 查看可用工作区；主人可用 sandbox_create 创建新的独立空工作区（/scratch）。";
+export const CLOUDFLARE_RESOURCE_INSTRUCTIONS = " 用 sandbox_list 查看可用工作区；主人可用 sandbox_create({label?}) 创建新的独立空工作区（/scratch），任务结束后用 sandbox_delete({sandboxId}) 回收释放配额。";
 export const CLOUDFLARE_DELEGATED_INSTRUCTIONS =
   `沙箱工具 read / write / edit / bash 仅经 Code Mode 调用，路由至父 agent 分配的工作区（256MiB 轻量沙箱，单条命令最长 ${EXEC_MAX_TIMEOUT_MS / 1000} 秒，勿安装大型工具链如 typescript/@types 或克隆整库；超时应拆步或改轻量检查，不反复重跑）：\n` +
   `- ${SCRATCH_ROOT}（默认 cwd）：工作台目录（停机恢复、48h 过期），同 sandboxId 的 agent 共享此目录。\n` +

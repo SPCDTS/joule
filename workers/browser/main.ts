@@ -19,6 +19,7 @@ const ensureModels = lazy(() => import("./models"), m => m.initModels());
 const ensureCua = lazy(() => import("./cua"), m => m.initCuaGrants());
 const ensureMemOps = lazy(() => import("./memory-ops"), m => m.initMemoryOps());
 const ensureAccess = lazy(() => import("./access"), m => m.initAccess());
+const ensureWorkspace = lazy(() => import("./workspace"), m => m.initWorkspace());
 const ensureMind = lazy(() => import("./mind"), m => m.initMind());
 
 const managementPages: Record<string, HTMLElement> = Object.create(null);
@@ -94,7 +95,7 @@ async function loadSubtab(view: string, tab: string): Promise<unknown> {
     if (tab === "access-diag-tab") return Promise.all([(await ensureOverview()).loadHealth(), a.loadDiagLogs(true)]);
     return a.loadAccessOps();
   }
-  if (view === "workspace") return (await ensureAccess()).loadWorkspace();
+  if (view === "workspace") return (await ensureWorkspace()).loadWorkspace();
 }
 
 async function loadManagement(view: string) {
