@@ -61,18 +61,18 @@ describe("schedules, chat tools and maintenance cron", () => {
 
   it("exposes schedule/schedule_control to owner and denies non-owner schedule calls on owner session", async () => {
     const seen = scriptedModel([
-      { name: "schedule", args: { action: "create", name: "晨报", prompt: "整理安排", rule: { rrule: "FREQ=DAILY;BYHOUR=8;BYMINUTE=0;BYSECOND=0" } } },
-      { name: "schedule", args: { action: "list" } },
-      { name: "schedule", args: { action: "create", name: "缺字段" } },
+      { name: "codemode", args: { code: 'text(JSON.stringify(await tools.schedule({ action: "create", name: "晨报", prompt: "整理安排", rule: { rrule: "FREQ=DAILY;BYHOUR=8;BYMINUTE=0;BYSECOND=0" } })));' } },
+      { name: "codemode", args: { code: 'text(JSON.stringify(await tools.schedule({ action: "list" })));' } },
+      { name: "codemode", args: { code: 'try { text(JSON.stringify(await tools.schedule({ action: "create", name: "缺字段" }))); } catch (e) { text(String(e)); }' } },
     ]);
     await env.THREAD.getByName("owner").submit(input(1, "每天八点晨报", 10000001));
     expect(seen.outputs[0]).toContain("晨报");
-    expect(seen.outputs[2]).toBe("create 需要字段：prompt、rule");
+    expect(seen.outputs[2]).toContain("create 需要字段：prompt、rule");
     expect((await directory().list("owner"))[0]).toMatchObject({ name: "晨报", conversation: "owner" });
 
     // Non-owner private message in owner session is blocked by turn-level IAM
     await evictDurableObject(env.THREAD.getByName("owner"));
-    const denied = scriptedModel([{ name: "schedule", args: { action: "list" } }]);
+    const denied = scriptedModel([{ name: "codemode", args: { code: 'try { text(JSON.stringify(await tools.schedule({ action: "list" }))); } catch (e) { text(String(e)); }' } }]);
     await env.THREAD.getByName("owner").submit(input(2, "查看定时", 10000003));
     expect(denied.outputs[0]).toContain("external_turn_denied");
   });
@@ -92,7 +92,11 @@ describe("schedules, chat tools and maintenance cron", () => {
     }
 
     const stub = env.THREAD.getByName("owner");
-    const seen = scriptedModel([{ name: "schedule_control", args: { action: "pause", reason: "任务结束" } }, { name: "", args: {} }, { name: "schedule", args: { action: "list" } }]);
+    const seen = scriptedModel([
+      { name: "codemode", args: { code: 'text(JSON.stringify(await tools.schedule_control({ action: "pause", reason: "任务结束" })));' } },
+      { name: "", args: {} },
+      { name: "codemode", args: { code: 'text(JSON.stringify(await tools.schedule({ action: "list" })));' } },
+    ]);
     const created = await directory().create({ name: "自停检查", prompt: "暂停本任务", conversation: "owner", rule: daily }, "admin:web");
     const fireAt = Date.now(), fireKey = `${created.id}@${fireAt}`;
     await directory().recordRun(created.id, { fire_key: fireKey, fire_at: fireAt, status: "queued" });
@@ -151,7 +155,7 @@ describe("schedules, chat tools and maintenance cron", () => {
     const workSched = await directory().create({ name: "后台工作流", prompt: "执行后台检查并汇报", conversation: "owner", rule: daily }, "owner");
     await evictDurableObject(ownerThread);
     scriptedModel([
-      { name: "schedule_control", args: { action: "pause", reason: "检查完成自动暂停" } },
+      { name: "codemode", args: { code: 'text(JSON.stringify(await tools.schedule_control({ action: "pause", reason: "检查完成自动暂停" })));' } },
       { name: "send_message", args: { text: "后台检查已完成", images: [savedImg.id], final: true } },
     ]);
     expect(await directory().runNow(workSched.id, "owner")).toMatchObject({ status: "queued" });

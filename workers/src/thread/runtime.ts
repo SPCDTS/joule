@@ -9,21 +9,19 @@ import { classifyToolAction, requiresProposal } from "../agency/policy";
 import { canManageControlPlane, canManageSkillState, canUseMedia, canUseSkillRuntime, canUseSteps, type PolicyPrincipal } from "../auth/policy";
 import { createAccessExtension } from "../auth/tools";
 import { installCodemode } from "../codemode";
-import { QQ_CONTEXT_DESCRIPTION, QQ_CONTEXT_PARAMETERS, recall } from "../context";
+import { recall } from "../context";
 import { issuePairingTicket } from "../cua/pairing";
 import type { Env } from "../env";
-import { createGmailTools } from "../gmail/tools";
-import { createMailTools } from "../mail/tools";
+import { createMailExtension } from "../mail/tools";
 import { ThreadMcp } from "../mcp";
 import { createMcpManagementExtension } from "../mcp/index";
 import type { McpAuthority, McpToolSelection } from "../mcp/policy";
 import { MEMORY_RULE } from "../memory/types";
-import { createMindExternalTools, createMindOwnerTools } from "../mind/tools";
+import { createMindExtension, createMindExternalTools } from "../mind/tools";
 import { MediaRepository, type AssetRef } from "../media/repository";
 import { hostedSearchSteps, modelChange, selectionFromAgent } from "../models";
-import { createOutlookTools } from "../outlook/tools";
 import { ownerIds, scopeOf, type Target, type TurnKind } from "../policy";
-import { BASE_IDENTITY_RULE, DELEGATION_RULE, DIGITAL_HOME_RULE, PI_SAFETY_RULE, SEND_RULE, WEB_RULE } from "../prompt";
+import { BASE_IDENTITY_RULE, CODEMODE_ROUTING_RULE, DELEGATION_RULE, DIGITAL_HOME_RULE, PI_SAFETY_RULE, SEND_RULE, WEB_RULE } from "../prompt";
 import { captureModels, requestTrace } from "../requests/capture";
 import type { RequestBinding } from "../requests/types";
 import { decodeFileRead, sandboxFailure, type SandboxFailure } from "../sandbox/client";
@@ -41,7 +39,7 @@ import type { ParentSubagents, SubagentCaller } from "../subagent/parent";
 import { createCloudflareExtension } from "../tools/cloudflare";
 import { createCodingExtension, sandboxResourceTools } from "../tools/coding";
 import { createCuaPairingExtension } from "../tools/cua-pairing";
-import { createImageTool } from "../tools/imagegen";
+import { createImageExtension } from "../tools/imagegen";
 import { createMediaExtension, lookupHostMedia } from "../tools/media";
 import { createModelManagementExtension } from "../tools/model";
 import { objectFileTools } from "../tools/object-files";
@@ -52,7 +50,7 @@ import { createWorkspaceAdminExtension } from "../tools/workspace-admin";
 import { EXTERNAL_MAIL_TOOLS, EXTERNAL_QQ_TOOLS, isInboundMail, isWeb, isWebAdmin, parseMailMeta, targetOf, type InboundRow, type ToolProfile } from "./model";
 
 const context = BACKGROUND_CONTEXT;
-const EVENT_MODEL_TOOLS = new Set(["send_message", "qq_context", "mind_recall", "gmail_search", "gmail_read", "outlook_read", "mail_list", "mail_read", "web_page", "read_skill"]);
+const EVENT_MODEL_TOOLS = new Set(["send_message", "qq_read", "mind_recall", "mail_read", "web_page", "read_skill"]);
 export const REPLY_GUARD_PROMPT = "系统提示：你刚才直接输出的文字用户看不到，且本轮尚未调用 send_message 或 send_file 发送任何内容。若需要将上述内容回复给用户，请立即调用 send_message 发送纯文本回复；若本轮确实无需对外回复，请直接结束且不要输出正文。";
 export type SharedHarness = { harness: Harness; root: Conversation; registry: Registry; models: MutableModels; selection: ModelSelection; switchCompactKeepTokens?: number; flushTelemetry(): Promise<void>; clearTraceBinding(): void };
 export type Runtime = SharedHarness & { profile: ToolProfile; mcp: ThreadMcp; recovered: boolean };
@@ -121,14 +119,23 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
             const cur = await host.currentInput(getHarness(), api, api.conversationId, c);
             if (cur?.kind === "event") {
               if (!EVENT_MODEL_TOOLS.has(call.name)) return { block: "event_turn_readonly：外部事件分诊回合为只读，本轮不可调用该工具。" };
+              if (call.name === "qq_read" && (call.arguments as { kind?: unknown } | undefined)?.kind !== "context") {
+                return { block: "event_turn_readonly：外部事件分诊回合仅可查阅会话上下文，不可提取私有媒体。" };
+              }
               return;
             }
             const principal = await host.policyPrincipal(cur);
             if (principal?.domain === "external_untrusted") {
               if (cur && isInboundMail(cur)) {
                 if (!EXTERNAL_MAIL_TOOLS.has(call.name)) return { block: "external_turn_denied：外部来信回合禁止调用特权工具。" };
-              } else if (!EXTERNAL_QQ_TOOLS.has(call.name)) {
-                return { block: "external_turn_denied：外部群聊或非主人私聊回合禁止调用特权工具。" };
+              } else {
+                if (!EXTERNAL_QQ_TOOLS.has(call.name)) return { block: "external_turn_denied：外部群聊或非主人私聊回合禁止调用特权工具。" };
+                if (call.name === "qq_read" && (call.arguments as { kind?: unknown } | undefined)?.kind !== "context") {
+                  return { block: "external_turn_denied：外部群聊或非主人私聊回合仅可查阅会话上下文，不可提取私有媒体。" };
+                }
+                if (call.name === "external_action" && (call.arguments as { action?: unknown } | undefined)?.action === "mail_reply") {
+                  return { block: "external_turn_denied：外部 QQ 回合不可调用 mail_reply。" };
+                }
               }
               return;
             }
@@ -179,6 +186,10 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
       };
       const ownerMgmtInput = async (api: ToolExecutionApi, c: Context) => { const i = await curInput(api, c), p = i ? await host.policyPrincipal(i) : undefined; return p && canManageControlPlane(p) ? i : undefined; };
       const ownerMayManage = async (api: ToolExecutionApi, c: Context) => !!await ownerMgmtInput(api, c);
+      const ownerMindAllowed = async (api: Pick<ToolExecutionApi, "snapshot" | "conversationId">, c: Context) => {
+        const p = await host.policyPrincipal(await curInput(api, c));
+        return Boolean(ns === "owner" && p && p.owner && p.domain !== "external_untrusted");
+      };
       registry.install(defineExtension({
         name: "cs-turn-context",
         hooks: [hook(GenerationTask, {
@@ -214,14 +225,10 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
           },
         })],
         sections: [
-          section("rules", () => [BASE_IDENTITY_RULE, SEND_RULE, WEB_RULE, PI_SAFETY_RULE, MEMORY_RULE, DIGITAL_HOME_RULE].join("\n\n")),
+          section("rules", () => [BASE_IDENTITY_RULE, CODEMODE_ROUTING_RULE, SEND_RULE, WEB_RULE, PI_SAFETY_RULE, MEMORY_RULE, DIGITAL_HOME_RULE].join("\n\n")),
           section("delegation", () => DELEGATION_RULE),
         ],
         tools: [
-          ...createMindOwnerTools(() => host.env.MIND.getByName("main"), async (api, c) => {
-            const i = await curInput(api, c), p = i ? await host.policyPrincipal(i) : undefined;
-            return p && p.owner && p.domain !== "external_untrusted" ? { thread: ns, actor: p.actor, interactive: p.domain === "direct_human" } : undefined;
-          }),
           ...createMindExternalTools(
             () => host.env.MIND.getByName("main"),
             async (api, c) => {
@@ -234,15 +241,7 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
             },
             draft => host.env.EVENTS.getByName("main").sendMail(draft),
           ),
-          ...(host.env.OUTLOOK_CLIENT_ID && host.env.OUTLOOK_CLIENT_SECRET ? createOutlookTools(ownerMailTurn, () => host.env.EVENTS.getByName("main")) : []),
-          ...createGmailTools(ownerMailTurn, () => host.env.EVENTS.getByName("main")),
-          ...createMailTools(ownerMailTurn, host.env),
           createWebPageTool(),
-          createImageTool({ models: host.models(), fetch: host.modelFetch, repository: new MediaRepository({ bucket: host.env.ASSETS, scope: ns }),
-            allowed: async (api, c) => {
-              const i = await curInput(api, c), p = i ? await host.policyPrincipal(i) : undefined;
-              return !!i && !i.revoked && !isInboundMail(i) && !!p && p.domain !== "external_untrusted" && i.kind === "message" && i.session_generation === await host.sessionGeneration();
-            }, record: detail => host.audit("generate_image", detail) }),
           host.skills.tool(),
           defineTool({
             name: "send_message", replay: "unsafe", description: "向用户发送消息。用户只能看到 text 中的纯文本与 images 中的图片。",
@@ -276,21 +275,20 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
               return { output: [{ type: "text", text: JSON.stringify(receipt) }], ...(shouldTerminate ? { control: { terminate: true as const } } : {}) };
             },
           }),
-          defineTool({
-            name: "qq_context", replay: "safe", description: QQ_CONTEXT_DESCRIPTION + " 主人私聊可显式指定 target 读取其他会话已保存历史；发送授权不授予历史读取权。",
-            parameters: Type.Object({ ...QQ_CONTEXT_PARAMETERS.properties, target: Type.Optional(Type.String({ pattern: "^(group|private):[1-9][0-9]{0,19}$" })) }, { additionalProperties: false }),
-            execute: async (options, api, c) => {
-              const input = await curInput(api, c); if (!input) throw new Error("current input missing");
-              const { target, ...query } = options;
-              if (target && target !== scopeOf(targetOf(input))) {
-                if (await host.ownerTurnKind(input) !== "message" || input.revoked) throw new Error("context_denied");
-                return { output: [{ type: "text", text: await recall(host.database, target, query) }] };
-              }
-              return { output: [{ type: "text", text: await recall(host.database, scopeOf(targetOf(input)), query) }] };
-            },
-          }),
           host.subagents.tool(async (api, c, sel) => host.subagentCaller(await curInput(api, c), sel), async () => { const s = await host.loadSettings(true); return s.subagentModel ?? s.model; }),
         ].map(tool => ({ ...tool, callers: ["model"] as const })),
+      }));
+      registry.install(createMindExtension(() => host.env.MIND.getByName("main"), async (api, c) => {
+        const i = await curInput(api, c), p = i ? await host.policyPrincipal(i) : undefined;
+        return p && p.owner && p.domain !== "external_untrusted" ? { thread: ns, actor: p.actor, interactive: p.domain === "direct_human" } : undefined;
+      }));
+      registry.install(createMailExtension(ownerMailTurn, host.env));
+      registry.install(createImageExtension({
+        models: host.models(), fetch: host.modelFetch, repository: new MediaRepository({ bucket: host.env.ASSETS, scope: ns }),
+        allowed: async (api, c) => {
+          const i = await curInput(api, c), p = i ? await host.policyPrincipal(i) : undefined;
+          return !!i && !i.revoked && !isInboundMail(i) && !!p && p.domain !== "external_untrusted" && i.kind === "message" && i.session_generation === await host.sessionGeneration();
+        }, record: detail => host.audit("generate_image", detail),
       }));
       const logSandboxError = async (
         info: { tool: string; code: SandboxFailure; error: unknown; ms?: number; sandboxId?: string },
@@ -365,13 +363,22 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
           return workspaceFor(sandboxId);
         },
         deliver: async (ref, api, c, target) => { const i = await curInput(api, c); if (!i) throw new Error("media_scope_denied"); return host.deliver(i, "", String(api.taskId), { target, attachments: [ref] }); },
+        readContext: async (options, api, c) => {
+          const input = await curInput(api, c); if (!input) throw new Error("current input missing");
+          const { target, ...query } = options;
+          if (target && target !== scopeOf(targetOf(input))) {
+            if (await host.ownerTurnKind(input) !== "message" || input.revoked) throw new Error("context_denied");
+            return { output: [{ type: "text", text: await recall(host.database, target, query) }] };
+          }
+          return { output: [{ type: "text", text: await recall(host.database, scopeOf(targetOf(input)), query) }] };
+        },
         record: (kind, detail) => host.audit(kind, detail),
         log: e => { if (e.state === "failure") logDiag(host.env, host.ctx, { level: "warn", event: "media_stage_failed", thread: ns, code: e.code, status: e.status, detail: { traceId: e.traceId, stage: e.stage, ms: e.ms, ...(e.retcode !== undefined ? { retcode: e.retcode } : {}) } }); else console.info(e); },
       }));
       mcp = new ThreadMcp(host.database, host.env, registry, async (api, c) => host.mcpAuthority(await curInput(api, c)), await host.env.REGISTRY.getByName("main").mcpConfig(ns),
         { scope: ns, callerNamespace: host.ctx.id.toString(), current: (id, digest) => host.env.REGISTRY.getByName("main").mcpServerCurrent(id, digest) });
       if (ns === "owner") registry.install(createMcpManagementExtension(host.env, ownerMayManage, async refresh => { await mcp.syncConfig(await host.env.REGISTRY.getByName("main").mcpConfig(ns)); if (refresh) await mcp.refreshAll(); }, change => host.audit("mcp_management", { ...change, source: "agent" })));
-      codemode = installCodemode(registry, { allowed: async (api, c) => await codingAllowed(api, c) || await mcp.canUseCodemode(api, c) || (ns === "owner" && await ownerMayManage(api, c)) });
+      codemode = installCodemode(registry, { allowed: async (api, c) => await codingAllowed(api, c) || await mcp.canUseCodemode(api, c) || (ns === "owner" && await ownerMayManage(api, c)) || (await host.scheduleAccess(await curInput(api, c))).kind !== "none" || await ownerMindAllowed(api, c) });
       registry.install(defineExtension({
         name: "cs-dynamic-sections",
         sections: [

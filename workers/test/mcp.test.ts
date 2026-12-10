@@ -168,14 +168,14 @@ describe("MCP onboarding, Reverse WS, OAuth, CodeMode, approvals and delegation"
     expect(seen.outputs.parent.join("\n")).toContain("external_turn_denied");
     const offered = seen.seen.parent.flatMap(s => s.tools);
     expect(offered).toContain("codemode");
-    expect(offered.filter(n => n.startsWith("mcp_")).every(n => n === "mcp_manage")).toBe(true);
+    expect(offered.filter(n => n.startsWith("mcp_"))).toEqual([]);
 
-    // Owner web without QQ_OWNER still allows cloudflare_inventory
-    const cfSeen = scriptedModel([{ name: "cloudflare_inventory", args: { resource: "dns" } }]);
+    // Owner web without QQ_OWNER still allows cloudflare_inventory via codemode
+    const cfSeen = scriptedModel([{ name: "codemode", args: { code: 'try { text(JSON.stringify(await tools.cloudflare_inventory({ resource: "dns" }))); } catch (e) { text(String(e)); }' } }]);
     await runInDurableObject(env.THREAD.getByName("owner"), async (inst, state) => {
       await threadWithBindings(inst, state, { ...env, QQ_OWNER: "", MEMORY_EXTRACT_NAMESPACES: "" }).submitWeb("owner", crypto.randomUUID(), "查 DNS");
     });
-    await expect.poll(() => cfSeen.outputs).toContain(JSON.stringify("device_cloudflare_denied"));
+    await expect.poll(() => cfSeen.outputs.join("\n")).toContain("device_cloudflare_denied");
   });
 
   it("enforces exact-call approvals, resource prefix checks, schema compilation, and delegated subagent capabilities", async () => {

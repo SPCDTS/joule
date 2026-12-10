@@ -52,7 +52,7 @@ export function classifyToolAction(toolName: string): TieredAction | undefined {
   if (/^(?:cf_|cloudflare_)/.test(toolName) || ["model_manage", "mcp_manage", "skill_publish", "cua_pair_device"].includes(toolName)) {
     return toolName.startsWith("cf_") || toolName.startsWith("cloudflare_") ? "cloudflare_mutate" : "control_plane";
   }
-  if (toolName === "mail_thread_reply") return "mail_reply";
+  if (toolName === "mail_thread_reply" || toolName === "external_action") return "mail_reply";
   return undefined;
 }
 

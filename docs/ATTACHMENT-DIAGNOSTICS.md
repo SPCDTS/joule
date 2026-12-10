@@ -8,7 +8,7 @@
 - `authorize/repository/recall/send/lookup/metadata`：回合授权、资产仓库、拉取/发送外层包装、媒体元数据查找。
 - `get_msg`：仅在本会话已持有消息且本地媒体记录为空时回退查 OneBot。
 - `resolve_url` 在选定附件后解析引用。私聊和群聊的普通文件与视频都用 `get_file`，图片用 `get_image`，语音用 `get_record`。
-- `get_file`、`get_image` 和 `get_record` 记录 NapCat 取件；`download` 记录公网下载，`asset_get` 记录读取既有私有资产。可写工作区的 `qq_attachment` 用 `workspace_write` 记录文件提交，返回的 `path` 可直接交给 Code Mode。写入私有资产记为 `store`。
+- `get_file`、`get_image` 和 `get_record` 记录 NapCat 取件；`download` 记录公网下载，`asset_get` 记录读取既有私有资产。可写工作区的 `qq_read(kind="attachment")` 用 `workspace_write` 记录文件提交，返回的 `path` 可直接交给 Code Mode。写入私有资产记为 `store`。
 - `audit`：最终审计写入。成功结果不会因审计失败变成附件失败；失败审计也不会覆盖原业务错误，且不自动重试。
 - 发送复用安全边界并记录 `export/deliver`，不改变发送幂等或授权政策。
 

@@ -179,7 +179,7 @@ describe("events, Gmail PubSub/Watch, Joule Mail and Outlook", () => {
     await evictDurableObject(env.THREAD.getByName("owner"));
     const id = messages[0]!.id;
     expect(new TextDecoder().decode(await (await adminCall(`mail/messages/${id}/raw`)).arrayBuffer())).toBe(raw);
-    const seen = scriptedModel([{ name: "mail_read", args: { id } }]);
+    const seen = scriptedModel([{ name: "mail_read", args: { provider: "joule", action: "read", id } }]);
     await env.THREAD.getByName("owner").submit(input(41, "读邮件", 10000001));
     expect(seen.outputs[0]).toContain("你好 Joule");
 
@@ -244,7 +244,7 @@ describe("events, Gmail PubSub/Watch, Joule Mail and Outlook", () => {
       return { messageId: `<reply-${sentPayloads.length}@mail.example.test>` };
     });
     const seen = scriptedModel([
-      { name: "mail_thread_reply", args: { text: "收到合作细节，sk-secret1234567890abcdef 已脱敏" } },
+      { name: "external_action", args: { action: "mail_reply", text: "收到合作细节，sk-secret1234567890abcdef 已脱敏" } },
       { name: "", args: {} },
     ]);
 

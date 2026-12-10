@@ -53,9 +53,9 @@ BridgeDO 是 QQ 唯一发送事实源，RegistryDO 保存授权、人设、技�
 - `MediaRepository`（`workers/src/media/repository.ts`）固定作用域，单资产上限 10 MiB，`AssetRef = { id, scope, sha256, bytes, mime, name, kind }`（`image | file | audio | video`）。`issueUrl` 签发 5 分钟（最长 600 秒）单对象随机票据 `/media/object?token=...`，不含管理口令或原始 scope；`POST /media/assets/<scope>` 与 `GET /media/assets/<scope>/<id>` 媒体上传下载要求管理员鉴权（Bearer 或 `HttpOnly` 会话票据）。
 - 图片、音频、视频可与文字同条发送；普通文件走独立 `upload_group_file / upload_private_file` intent（成功 ACK 允许无 `messageId`）。
 - 本机 NapCat 启用 `enableLocalFile2Url: true` 后，Bridge 从 `get_file` 和 `get_image` 接收并校验文件字节，普通文件优先使用消息中的 `file_id`。单附件上限为 10 MiB。下载 HTTP(S) 链接时逐跳检查公网地址。
-- `qq_attachment` 在可写会话中默认将附件保存为私有 R2 对象 `r2://.tmp/<时间戳>/attachments/<内容哈希>/<文件名>`。传 `/scratch/...`、`/workspace/...` 或相对路径会保存进当前容器工作台。一条消息有多个附件时用 `ordinal` 选择文件。
-- `qq_image` 返回图片内容和会话私有资产引用。仅有媒体读取权限的回合仍可通过 `qq_attachment` 获取私有引用。历史消息中已有的私有资产按原会话读取。
-- `createMediaExtension` 注册 `qq_image`、`qq_attachment`、`send_file`，由宿主 `lookupHostMedia` 校验当前 scope 与目标，每次最多解析 5 个附件。
+- `qq_read(kind="attachment")` 在可写会话中默认将附件保存为私有 R2 对象 `r2://.tmp/<时间戳>/attachments/<内容哈希>/<文件名>`。传 `/scratch/...`、`/workspace/...` 或相对路径会保存进当前容器工作台。一条消息有多个附件时用 `ordinal` 选择文件。
+- `qq_read(kind="image")` 返回图片内容和会话私有资产引用；`qq_read(kind="context")` 查询会话历史消息。仅有媒体读取权限的回合仍可通过 `qq_read(kind="attachment")` 获取私有引用。历史消息中已有的私有资产按原会话读取。
+- `createMediaExtension` 注册 `qq_read` 和 `send_file`，由宿主 `lookupHostMedia` 校验当前 scope 与目标，每次最多解析 5 个附件。
 
 ### 3.2 沙箱工作区与持久文件
 

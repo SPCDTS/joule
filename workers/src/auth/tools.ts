@@ -30,6 +30,6 @@ export function createAccessExtension(host: AccessDeps) {
           }
         },
       }),
-    ].map(tool => ({ ...tool, callers: ["model", "tools"] as const })),
+    ].map(tool => ({ ...tool, callers: ["tools"] as const })),
   });
 }

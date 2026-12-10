@@ -95,19 +95,19 @@ describe("personal agent policy boundaries & ordinary QQ chat isolation", () => 
     const execSpy = vi.spyOn(SandboxDO.prototype, "exec");
     const owner = thread("owner");
     const seen = scriptedModel([
-      { name: "mind_remember", args: { domain: "owner", visibility: "owner_private", text: "不可写" } },
+      { name: "qq_read", args: { kind: "image", message_id: "m1" } },
+      { name: "external_action", args: { action: "relay", summary: "x" } },
       { name: "subagent", args: { action: "spawn", task: "x" } },
-      { name: "generate_image", args: { prompt: "cat" } },
+      { name: "send_file", args: { path: "x.txt" } },
+      { name: "codemode", args: { code: 'text("blocked")' } },
       { name: "bash", args: { command: "ls" } },
       { name: "write", args: { path: "x.txt", content: "x" } },
       { name: "edit", args: { path: "x.txt", edits: [{ oldText: "x", newText: "y" }] } },
-      { name: "send_file", args: { path: "x.txt" } },
-      { name: "codemode", args: { code: 'text("blocked")' } },
     ]);
     await owner.deliverEvent({ ...input(10, "[外部事件] gmail · 告警", 10000001), kind: "event", messageId: "evt_gmail_readonly_1" });
     await expect.poll(() => seen.outputs.length, { timeout: 8_000 }).toBeGreaterThanOrEqual(8);
-    expect(seen.outputs.slice(0, 3).every(o => o.includes("event_turn_readonly"))).toBe(true);
-    expect(seen.outputs.slice(3).every(o => o.includes("not available") || o.includes("event_turn_readonly"))).toBe(true);
+    expect(seen.outputs.slice(0, 5).every(o => o.includes("event_turn_readonly"))).toBe(true);
+    expect(seen.outputs.slice(5).every(o => o.includes("not available") || o.includes("event_turn_readonly"))).toBe(true);
     expect(execSpy).not.toHaveBeenCalled();
 
     await runInDurableObject(owner, async (i, state) => {
@@ -137,12 +137,13 @@ describe("personal agent policy boundaries & ordinary QQ chat isolation", () => 
       { name: "mind_recall", args: { query: "基准" } }, { name: "", args: {} },
       // Turn 2: external QQ group tests cross-scope deny, secret redaction on send_message, context_denied, external_turn_denied
       { name: "send_message", args: { target: "qq:private:10000001", text: "跨会话" } },
-      { name: "qq_context", args: { target: "private:10000001" } },
-      { name: "mind_remember", args: { domain: "owner", visibility: "owner_private", text: "越权记忆" } },
+      { name: "qq_read", args: { kind: "context", target: "private:10000001" } },
+      { name: "codemode", args: { code: 'try { text(JSON.stringify(await tools.mind_remember({ domain: "owner", visibility: "owner_private", text: "越权记忆" }))); } catch (e) { text(String(e)); }' } },
       { name: "send_message", args: { text: "回复凭据 sk-test-secret-1234567890abcdef", final: true } },
       // Turn 3: external email tests send_message denial
       { name: "send_message", args: { text: "邮件不走QQ" } }, { name: "", args: {} },
-      // Turn 4: schedule_run
+      // Turn 4: schedule_run tests Tier 2 interception via codemode
+      { name: "codemode", args: { code: 'try { text(JSON.stringify(await tools.gmail_send({ to: "dest@example.com", subject: "Auto", text: "Hi", idempotencyKey: "prefix-auto-1" }))); } catch (e) { text(String(e)); }' } },
       { name: "", args: {} },
       // Turn 5: owner follow-up
       { name: "", args: {} },
@@ -151,6 +152,19 @@ describe("personal agent policy boundaries & ordinary QQ chat isolation", () => 
     const ownerDo = thread("owner");
     await ownerDo.submit(input(20, "主人第一轮询问", 10000001));
     expect(seen.outputs[0]).toContain("前缀缓存基准事实");
+    expect([...seen.requests[0]!.tools].sort()).toEqual([
+      "codemode",
+      "external_action",
+      "mail_read",
+      "mind_recall",
+      "qq_read",
+      "read_skill",
+      "send_file",
+      "send_message",
+      "subagent",
+      "update_steps",
+      "web_page",
+    ]);
 
     // External QQ group turn: tools and outbound delivery strictly guarded
     const grpRun = ownerDo.submit(input(21, "群聊问题PrefixCheck", 10000004, 200000001, true));
@@ -174,15 +188,15 @@ describe("personal agent policy boundaries & ordinary QQ chat isolation", () => 
 
     // Autonomous schedule_run turn
     expect(await ownerDo.deliverAutonomous({ messageId: "schedule:prefix:1", text: "定时任务PrefixCheck" })).toBe("accepted");
-    await expect.poll(() => seen.requests.length, { timeout: 8_000 }).toBeGreaterThanOrEqual(9);
+    await expect.poll(() => seen.requests.length, { timeout: 8_000 }).toBeGreaterThanOrEqual(10);
+    expect((await env.MIND.getByName("main").listProposals("pending")).some(p => p.action === "gmail_send")).toBe(true);
 
     // Owner follow-up turn
     await ownerDo.submit(input(22, "主人后续确认", 10000001));
 
     // Verify 100% append-only prefix identity across consecutive turns & uniform <untrusted-external-message> wrapping
     const parsed = seen.requests.map(r => JSON.parse(r.rawMessages) as Array<{ role: string; content: unknown }>);
-    const prefixStarts = [1, 7, 10, 12]; // first request index of Turn 2, Turn 3, Turn 4, Turn 5 (note Turn 1 has 2 reqs, Turn 2 has 5 reqs, Turn 3 has 2 reqs, Turn 4 has 1 req)
-    expect(parsed.length).toBe(10);
+    expect(parsed.length).toBe(11);
     for (let i = 1; i < parsed.length; i++) {
       const prev = parsed[i - 1]!, cur = parsed[i]!;
       expect(cur.length).toBeGreaterThanOrEqual(prev.length);
@@ -193,7 +207,6 @@ describe("personal agent policy boundaries & ordinary QQ chat isolation", () => 
     expect(finalSerialized).toContain('scope=\\"group:200000001\\"');
     expect(finalSerialized).toContain('channel=\\"email\\"');
     expect(finalSerialized).not.toContain("<untrusted-external-message_");
-    void prefixStarts;
   });
 
   it("keeps submitWeb('owner') private chat_id and scope_name unpolluted by recent group messages", async () => {

@@ -108,7 +108,7 @@ Joule 面向单人自托管部署，是一个以独立个体运行的个人智�
 
 ### 渠道协同、模型与多端执行
 
-- **QQ、网页、自有邮箱与多渠道协同**：独立运行的 NapCat（可选）通过 `/onebot` 反向 WebSocket 连接 `BridgeDO`；所有入站消息、外部来信与自主任务统一接入 `ThreadDO("owner")`，回复按原入口目标投递（QQ 回对应群/私聊、网页留管理台、自有邮箱来信通过 `mail_thread_reply` 原路回信并附带 `X-Joule-Loop: 1` 与每发件人每小时 5 次频控保护）。所有 QQ 出站消息写入持久化投递账本并受限速保护，网络中断后保留 `unknown` 状态供只读对账。
+- **QQ、网页、自有邮箱与多渠道协同**：独立运行的 NapCat（可选）通过 `/onebot` 反向 WebSocket 连接 `BridgeDO`；所有入站消息、外部来信与自主任务统一接入 `ThreadDO("owner")`，回复按原入口目标投递（QQ 回对应群/私聊、网页留管理台、自有邮箱来信通过 `external_action(action="mail_reply")` 原路回信并附带 `X-Joule-Loop: 1` 与每发件人每小时 5 次频控保护）。所有 QQ 出站消息写入持久化投递账本并受限速保护，网络中断后保留 `unknown` 状态供只读对账。
 - **多模型推理、联网搜索与生图**：支持 DeepSeek、Google Gemini 与 ChatGPT 订阅账号。ChatGPT 凭据由 `RegistryDO` 串行租约续期。主线程与子任务均支持对应供应商的服务端联网搜索（`web_search`、`deepseek_web_search`、`googleSearch`）与网页抓取，并通过 Codex 接口调用 `gpt-image-2` 生成或编辑图片，产物存入会话私有 R2。
 - **Cloudflare 云端编码容器与持久存储**：`SandboxDO` 按需启动 Lite 容器，空闲 3 分钟停止。`r2://home/` 作为 Joule 跨回合持久存储保存长期笔记、草稿与项目交付物；`/scratch` 作为临时工作台以 48 小时 TTL 的 `DirectoryBackup` 压缩备份至 R2（非缓存上限 32 MiB / 5,000 文件），`/out` 产物在命令退出后自动导出至 7 天 `r2://.tmp/...`，支持为子任务分配独立工作区。
 - **个人设备与持久 VM（Cua / Android ARC）**：通过自托管 Cua 反向 MCP 将个人电脑、持久 VM 与 Android 手机接入主人工作线程，开放目录查询（`list_spaces` / `list_tools`）、Shell（`space_bash`）、Linux/macOS 后台任务（`space_job`）、写文件（`space_write`）以及桌面或手机操作（`call_tool`）。详见 [设备接入说明](docs/DEVICE-MCP.md) 与 [Android ARC 配置](docs/android-arc-setup.md)。
@@ -116,7 +116,7 @@ Joule 面向单人自托管部署，是一个以独立个体运行的个人智�
 
 ### 安全编排、记忆与可观测性
 
-- **Code Mode 编排与能力衰减委派**：模型在 QuickJS 沙箱中编写脚本串联多步工具调用，大体积中间输出落盘 R2 不挤占主对话上下文。主线程派生 `SubagentDO` 时冻结能力快照，权限只能按 `mcpTools` 与当前授权交集收窄（Capability Attenuation），不能扩大。宿主在每次调用注入不可伪造的 `params._meta["joule/caller"]`，并按会话代次（Fencing Epoch）与任务租约（`MissionLease`）即时生效撤权。
+- **Code Mode 编排与能力衰减委派**：`ThreadDO("owner")` 固定只向模型直接暴露 11 个顶层静态工具，其余写操作、发信、定时、生图、MCP 与沙箱控制面工具统一放入 `codemode` 按需脚本调用，大体积中间输出落盘 R2 不挤占主对话上下文。主线程派生 `SubagentDO` 时冻结能力快照，权限只能按 `mcpTools` 与当前授权交集收窄（Capability Attenuation），不能扩大。宿主在每次调用注入不可伪造的 `params._meta["joule/caller"]`，并按会话代次（Fencing Epoch）与任务租约（`MissionLease`）即时生效撤权。
 - **统一大脑记忆、信息墙与分级自治**：`MindDO` 管理跨通道分级记忆、自我认知、主人画像、联系人图谱、到期自动唤醒 `owner` 自主回合的承诺清单与外部收件箱；各回合按严格上下文投影接收所需信息，`owner_private` 记忆与敏感凭据不会投影到外部来信或非主人对话回合。自主回合触发 Tier 2 高风险外发动作时自动挂起生成 `ActionProposal`，等待主人批准。
 - **技能双版本 CAS 发布与事件引擎**：主人在编码工作区编写、自检技能并通过内容哈希与 Registry 修订号双版本 CAS 发布；每个技能拥有 AES-GCM 加密隔离登录态沙箱。`ScheduleDO` 负责定时任务，`EventsDO` 处理 Gmail 推送、Outlook 增量同步、Joule 邮箱收发与 GitHub App Webhook，并将重要动态路由至 `MindDO` / `owner` 私聊或邮件会话。
 - **以个人智能体为核心的管理台**：`/admin/` 分为「与 Joule 共事」（对话、提案与收件箱、大脑与记忆、工作区）与「系统与连接」（模型与接入、任务与事件、运维与诊断、用量与请求），提供用量趋势、调用树、OTLP JSON 导出及各类运维配置。

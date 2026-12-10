@@ -128,6 +128,7 @@ describe("identity, inbound classification & action tiers", () => {
     expect(classifyActionTier("gmail_send")).toBe(2);
     expect(classifyActionTier("mail_send")).toBe(2);
     expect(classifyToolAction("gmail_send")).toBe("gmail_send");
+    expect(classifyToolAction("external_action")).toBe("mail_reply");
     expect(classifyToolAction("mcp_manage")).toBe("control_plane");
     expect(requiresProposal("gmail_send", true)).toBe(true);
     expect(requiresProposal("mail_send", true)).toBe(true);

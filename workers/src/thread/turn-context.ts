@@ -21,7 +21,7 @@ export async function turnContextSections(deps: TurnContextDeps, row: InboundRow
   const mail = parseMailMeta(row);
   let identity: string;
   if (mail) {
-    identity = `本回合来自 Joule 自有邮箱来信（收件箱：${mail.mailbox}，发件方：${mail.sender}，主题：${mail.subject || "无主题"}）。请保持得体并避免泄露主人私密资料，可通过 note_observation、relay_to_owner 或 mail_thread_reply 处理。`;
+    identity = `本回合来自 Joule 自有邮箱来信（收件箱：${mail.mailbox}，发件方：${mail.sender}，主题：${mail.subject || "无主题"}）。请保持得体并避免泄露主人私密资料，可通过 external_action（action='note' / 'relay' / 'mail_reply'）处理。`;
   } else if (row.kind === "schedule") {
     identity = "本回合是 Joule 后台自主任务（定时 / 到期承诺 / 提案续推）。可执行 Tier 0/1 动作（MindDO 记忆与承诺、沙箱、只读工具、send_message）；调用 Tier 2 高影响工具时运行时会自动拦截并生成待主人审批提案。需要通知主人时调用 send_message，无需打扰则直接结束。";
   } else if (row.kind === "agent") {
@@ -35,7 +35,7 @@ export async function turnContextSections(deps: TurnContextDeps, row: InboundRow
     identity = isWeb(row)
       ? "当前与你对话的是主人（入口：Web）；你拥有完整主人能力，当前会话：" + ns + "；默认答复展示在 Web，仅当主人明确要求发往 QQ 时通过 target 发送。" + (remind ? "直接输出文字对方不可见，需要回复时请调用 send_message。" : "")
       : turnIdentity({ userId: row.user_id, nickname: row.nickname, target: targetOf(row), scopeName: row.scope_name }, owners.includes(row.user_id), remind)
-        + (principal?.domain === "external_untrusted" ? " 本回合处于外部通道受限模式：特权工具已锁定，仅可回复当前会话（send_message）、查阅当前会话历史（qq_context）或记观察/转达主人；回答时勿泄露主人私密信息或凭据。" : "");
+        + (principal?.domain === "external_untrusted" ? " 本回合处于外部通道受限模式：特权工具已锁定，仅可回复当前会话（send_message）、查阅当前会话历史（qq_read(kind='context')）或调用 external_action(action='note'|'relay') 记观察/转达主人；回答时勿泄露主人私密信息或凭据。" : "");
   }
   const generation = await deps.sessionGeneration();
   const isUntrustedExternal = principal?.domain === "external_untrusted" && row.kind !== "event";
