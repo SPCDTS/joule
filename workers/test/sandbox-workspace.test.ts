@@ -660,5 +660,57 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
       { action: "resolve", user: "0:0" },
       { action: "readSkillDir", user: "0:0" },
     ]);
+
+    // 6. Verify SandboxDO container.monitor() classifies idle runtime signals as warn (no alert/exitCount) and unexpected exits with code/summary
+    resetDiagRateLimiterForTest();
+    const exitSbx = env.SANDBOX.getByName("exit-diag-test");
+    await runInDurableObject(exitSbx, async (inst, state) => {
+      const pending: Promise<unknown>[] = [];
+      const origWaitUntil = state.waitUntil.bind(state);
+      state.waitUntil = p => { pending.push(p); origWaitUntil(p); };
+
+      let rejectMonitor: (error: unknown) => void = () => {};
+      const fakeContainer = {
+        running: false,
+        images: { sandbox: {} },
+        start() { fakeContainer.running = true; },
+        setInactivityTimeout: async () => {},
+        monitor: () => new Promise<void>((_res, rej) => { rejectMonitor = rej; }),
+        destroy: async () => { fakeContainer.running = false; },
+      };
+      (inst as unknown as { container: () => unknown; startRuntime: () => Promise<unknown> }).container = () => fakeContainer;
+
+      await (inst as unknown as { startRuntime: () => Promise<unknown> }).startRuntime();
+      rejectMonitor(new Error("runtime signalled the container to exit: 143"));
+      await Promise.all(pending.splice(0));
+
+      const afterIdle = await inst.telemetry();
+      expect(afterIdle.exitCount).toBe(0);
+      expect(afterIdle.lastExitCode).toBeNull();
+
+      fakeContainer.running = false;
+      await (inst as unknown as { startRuntime: () => Promise<unknown> }).startRuntime();
+      rejectMonitor(new Error("container exited with unexpected exit code: 137"));
+      await Promise.all(pending.splice(0));
+
+      const afterCrash = await inst.telemetry();
+      expect(afterCrash.exitCount).toBe(1);
+      expect(afterCrash.lastExitCode).toBe("exit_137");
+    });
+
+    const diagRes = await adminFetch("GET", "/admin/logs?subsystem=sandbox&limit=20");
+    expect(diagRes.status).toBe(200);
+    const diagLogs = ((await diagRes.json()) as { logs: Array<{ event: string; level: string; code: string; detail?: Record<string, unknown> }> }).logs;
+    const idleLog = diagLogs.find(l => l.event === "sandbox_container_exit" && l.code === "runtime_signal_143");
+    expect(idleLog).toMatchObject({ level: "warn", code: "runtime_signal_143", detail: { expected: true, signal: "SIGTERM" } });
+    const crashLog = diagLogs.find(l => l.event === "sandbox_container_exit" && l.code === "exit_137");
+    expect(crashLog).toMatchObject({ level: "error", code: "exit_137", detail: { expected: false, exitCode: 137, signal: "SIGKILL" } });
+
+    const alertsRes = await adminFetch("GET", "/admin/alerts");
+    expect(alertsRes.status).toBe(200);
+    const alerts = ((await alertsRes.json()) as { alerts: Array<{ kind: string; scope: string; message: string }> }).alerts;
+    const exitAlerts = alerts.filter(a => a.kind === "sandbox_error" && a.message.includes("exit_137"));
+    expect(exitAlerts).toHaveLength(1);
+    expect(alerts.some(a => a.kind === "sandbox_error" && a.message.includes("runtime_signal_143"))).toBe(false);
   });
 });
