@@ -3,10 +3,10 @@ import type { Message, UserMessage } from "@earendil-works/pi-ai";
 import { LiveDoc, type Conversation, type Harness } from "@earendil-works/pi-durable";
 import type { DurableObjectSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import { canUseSteps, type PolicyPrincipal } from "../auth/policy";
+import { recallMedia } from "../context";
 import type { Env } from "../env";
 import { isOwnerActor } from "../identity";
-import { formatBeijingTime } from "../memory/types";
-import { ownerIds } from "../policy";
+import { ownerIds, scopeOf } from "../policy";
 import { attachTurnContext, escapeTurnContextTags, EVENT_TURN_IDENTITY, formatTurnTime, renderTurnContext, subagentTurnIdentity, turnIdentity, wrapUntrustedExternalMessage } from "../prompt";
 import { replyGuardEnabled, type Settings } from "../settings";
 import { formatTurnStepsContext, loadActiveThreadSteps } from "../tools/steps";
@@ -39,12 +39,26 @@ export async function turnContextSections(deps: TurnContextDeps, row: InboundRow
   }
   const generation = await deps.sessionGeneration();
   const isUntrustedExternal = principal?.domain === "external_untrusted" && row.kind !== "event";
-  const [activeSteps, schedules, mindProjection] = await Promise.all([
+  const formatTurnMedia = async (): Promise<string | undefined> => {
+    if (isWeb(row) || mail || row.kind !== "message" || !row.platform_message_id) return undefined;
+    const media = await recallMedia(deps.database, scopeOf(targetOf(row)), row.platform_message_id).catch(() => []);
+    if (!media.length) return undefined;
+    const id = row.platform_message_id, idJson = JSON.stringify(id);
+    if (principal?.domain === "external_untrusted") {
+      return `本条 QQ 消息（message_id: ${id}）包含媒体占位符；当前处于外部受限回合，不可提取图片或附件，请仅结合文本内容回复或请对方文字描述。`;
+    }
+    const images = media.filter(m => m.kind === "image").length, others = media.length - images;
+    if (images > 0 && others > 0) {
+      return `本条 QQ 消息（message_id: ${id}）包含 ${images} 张图片与 ${others} 个附件。查看图片请直接调用 qq_read(kind="image", message_id=${idJson})，读取附件请调用 qq_read(kind="attachment", message_id=${idJson})（多件可传 ordinal）。`;
+    }
+    if (images > 0) {
+      return `本条 QQ 消息（message_id: ${id}）包含 ${images} 张图片。如需查看图片内容，请直接调用 qq_read(kind="image", message_id=${idJson})${images > 1 ? "（可传 ordinal 指定第几张）" : ""}，不要直接回复看不到图片。`;
+    }
+    return `本条 QQ 消息（message_id: ${id}）包含 ${others} 个附件。如需读取附件，请直接调用 qq_read(kind="attachment", message_id=${idJson})${others > 1 ? "（可传 ordinal 指定第几个）" : ""}。`;
+  };
+  const [activeSteps, turnMedia, mindProjection] = await Promise.all([
     principal && canUseSteps(principal) && row.session_generation === generation ? loadActiveThreadSteps(deps.ctx.storage, generation) : Promise.resolve(undefined),
-    ns === "owner" && !isUntrustedExternal ? deps.env.SCHEDULE.getByName("main").list("owner").then(items => {
-      const active = items.filter(s => s.status === "active" && s.next_fire_at !== null);
-      return active.length ? "本会话的活跃定时任务（用 schedule 工具管理）：\n" + active.map(s => `- ${s.name}：下次 ${formatBeijingTime(s.next_fire_at!)}（北京时间）`).join("\n") : undefined;
-    }).catch(() => undefined) : Promise.resolve(undefined),
+    formatTurnMedia(),
     deps.env.MIND ? deps.env.MIND.getByName("main").projectContext(
       isUntrustedExternal
         ? { kind: "external", thread: "owner", channel: mail ? "email" : "qq", senderId: row.user_id, queryText: row.text }
@@ -60,13 +74,13 @@ export async function turnContextSections(deps: TurnContextDeps, row: InboundRow
   return [
     { key: "turn-identity", value: identity },
     { key: "time", value: formatTurnTime(row.received_at) },
+    { key: "turn-media", value: turnMedia },
     { key: "mind-self", value: mindProjection?.selfText },
     { key: "mind-owner", value: mindProjection?.ownerText },
     { key: "mind-person", value: mindProjection?.personText },
     { key: "mind-memory", value: mindProjection?.memoryText },
     { key: "mind-commitments", value: mindProjection?.commitmentsText },
     { key: "external-inbox", value: mindProjection?.inboxText },
-    { key: "schedules", value: schedules },
     { key: "turn-steps", value: activeSteps ? formatTurnStepsContext(activeSteps) : undefined },
   ];
 }
