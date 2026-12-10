@@ -1,6 +1,8 @@
 import type { DirectoryBackupRecord } from "@cloudflare/sandbox";
 import { Buffer } from "node:buffer";
 import { imageMime } from "../media/model";
+import { classifyError } from "../shared/diagnostics";
+import { containsSecret } from "../shared/redact";
 
 export const SCRATCH_ROOT = "/scratch", WORKSPACE_ROOT = "/workspace", OUT_ROOT = "/out", SKILL_STATE_ROOT = "/opt/skill-state", SKILL_OUT_ROOT = "/opt/skill-out", EXEC_MAX_TIMEOUT_MS = 120_000;
 export type WorkspaceStorageKind = "scratch" | "layerfs";
@@ -104,6 +106,79 @@ export function decodeFileRead(content: Uint8Array, options: NonNullable<Paramet
     taken.push(line); size += length;
   }
   return { text: taken.join("\n"), startLine: start + 1, endLine: start + taken.length, totalLines: lines.length };
+}
+
+export type ContainerExitReason =
+  | "runtime_signalled"
+  | "inactivity_timeout"
+  | "oom_killed"
+  | "unexpected_exit"
+  | "no_container_instance"
+  | "container_rate_limited"
+  | "unknown";
+
+export type ContainerExitInfo = {
+  code: string;
+  reason: ContainerExitReason;
+  expected: boolean;
+  exitCode: number | null;
+  signal: string | null;
+  summary: string;
+  message?: string;
+};
+
+const RUNTIME_SIGNAL_RE = /runtime signalled the container to exit:\s*(-?\d+)/i;
+const UNEXPECTED_EXIT_RE = /container exited with unexpected exit code:\s*(-?\d+)/i;
+const STANDARD_SIGNALS: Record<number, string> = { 130: "SIGINT", 137: "SIGKILL", 139: "SIGSEGV", 143: "SIGTERM" };
+
+function signalForExitCode(code: number): string | null {
+  if (code in STANDARD_SIGNALS) return STANDARD_SIGNALS[code]!;
+  return code > 128 && code <= 192 ? `SIG${code - 128}` : null;
+}
+
+function parseExitCode(error: unknown, rawMessage: string): number | null {
+  const fromMessage = RUNTIME_SIGNAL_RE.exec(rawMessage)?.[1] ?? UNEXPECTED_EXIT_RE.exec(rawMessage)?.[1];
+  if (fromMessage !== undefined) {
+    const parsed = Number(fromMessage);
+    if (Number.isInteger(parsed)) return parsed;
+  }
+  const rawCode = error && typeof error === "object" ? (error as { exitCode?: unknown }).exitCode : undefined;
+  return typeof rawCode === "number" && Number.isInteger(rawCode) ? rawCode : null;
+}
+
+/** Classify Cloudflare Container monitor() rejections into safe machine codes and expected idle stops. */
+export function classifyContainerExit(error: unknown, context: { active?: boolean } = {}): ContainerExitInfo {
+  const rawMessage = (error instanceof Error ? error.message : typeof error === "string" ? error : "").trim();
+  const message = rawMessage ? (containsSecret(rawMessage) ? "[redacted]" : rawMessage.slice(0, 160)) : undefined;
+  const exitCode = parseExitCode(error, rawMessage);
+  const signal = exitCode !== null ? signalForExitCode(exitCode) : null;
+  const active = Boolean(context.active);
+  const msgProp = message ? { message } : {};
+
+  if (/inactivity|idle timeout/i.test(rawMessage)) {
+    return { code: "inactivity_timeout", reason: "inactivity_timeout", expected: !active, exitCode, signal, summary: "inactivity_timeout", ...msgProp };
+  }
+  if (/runtime signalled the container to exit:/i.test(rawMessage)) {
+    const code = exitCode !== null ? `runtime_signal_${exitCode}` : "runtime_signalled";
+    return { code, reason: "runtime_signalled", expected: !active, exitCode, signal, summary: signal ? `${code} (${signal})` : code, ...msgProp };
+  }
+  if (/\boom\b|out of memory|exceeded memory/i.test(rawMessage)) {
+    return { code: "oom_killed", reason: "oom_killed", expected: false, exitCode, signal: signal ?? "SIGKILL", summary: "oom_killed (OOM)", ...msgProp };
+  }
+  if (/there is no container instance/i.test(rawMessage)) {
+    return { code: "no_container_instance", reason: "no_container_instance", expected: false, exitCode, signal, summary: "no_container_instance", ...msgProp };
+  }
+  if (/too many containers per second/i.test(rawMessage)) {
+    return { code: "container_rate_limited", reason: "container_rate_limited", expected: false, exitCode, signal, summary: "container_rate_limited", ...msgProp };
+  }
+  if (/container exited with unexpected exit code:/i.test(rawMessage) || exitCode !== null) {
+    const code = exitCode !== null ? `exit_${exitCode}` : "unexpected_exit";
+    const summary = exitCode === 137 ? "exit_137 (SIGKILL/疑似 OOM)" : signal ? `${code} (${signal})` : code;
+    return { code, reason: "unexpected_exit", expected: exitCode === 0, exitCode, signal, summary, ...msgProp };
+  }
+  const fallback = classifyError(error);
+  const code = fallback.code ?? fallback.errorName ?? "exit";
+  return { code, reason: "unknown", expected: false, exitCode: null, signal: null, summary: code, ...msgProp };
 }
 
 export const CLOUDFLARE_INSTRUCTIONS =

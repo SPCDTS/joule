@@ -5,9 +5,9 @@ import { ASSET_PREFIX, cleanFileName, imageMime } from "../media/model";
 import { MediaRepository, scopePrefix, type AssetRef } from "../media/repository";
 import { TokenVault } from "../shared/crypto";
 import { publicOrigin } from "../mcp/config";
-import { classifyError, logDiag } from "../shared/diagnostics";
+import { logDiag } from "../shared/diagnostics";
 import { SkillStateManager, type SkillBashInput, type SkillRunOutcome, type SkillStateSummary } from "../skill-runtime/state";
-import { workspaceRootFor, type ExecResult, type ExportedOutput, type FileEdit, type ReadResult, type WorkspaceStorageKind } from "./client";
+import { classifyContainerExit, workspaceRootFor, type ExecResult, type ExportedOutput, type FileEdit, type ReadResult, type WorkspaceStorageKind } from "./client";
 import { computeLayerfsUsage, deleteLayerfsObjects, layerfsConfigured, layerfsMaxBytes, layerfsStoreFetch, layerfsStoreKey, mintLayerfsCredentials } from "./layerfs-gateway";
 import { nativeSandboxClient } from "./native";
 import { ObjectFiles, persistentFileKey, temporaryFileRef } from "./object-files";
@@ -51,6 +51,8 @@ export class SandboxDO extends DurableObject<Env> {
   private ready = false;
   private runtimeGeneration = 0;
   private currentStorage: WorkspaceStorageKind = "scratch";
+  private activeOps = 0;
+  private lastActivityAt = 0;
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.ctx.blockConcurrencyWhile(async () => {
@@ -155,36 +157,72 @@ export class SandboxDO extends DurableObject<Env> {
       return next;
     });
   }
+  private async trackActivity<T>(work: () => Promise<T>): Promise<T> {
+    this.activeOps++;
+    this.lastActivityAt = Date.now();
+    try { return await work(); }
+    finally {
+      this.activeOps = Math.max(0, this.activeOps - 1);
+      this.lastActivityAt = Date.now();
+    }
+  }
   private async startRuntime(): Promise<Container> {
     const container = this.container(), booting = !container.running, bootStarted = booting ? Date.now() : 0, scope = this.alertScope();
     if (booting) {
-      this.ready = false; const generation = ++this.runtimeGeneration;
+      this.ready = false; const generation = ++this.runtimeGeneration; this.lastActivityAt = bootStarted;
       const images = container.images as Record<string, Container["images"]["sandbox"]>;
       const image = (this.currentStorage === "layerfs" ? images.sandbox_layerfs : images.sandbox) ?? container.images.sandbox;
       container.start({ image, enableInternet: true, instance: this.currentStorage === "layerfs" ? "basic" : "lite" });
       this.ctx.waitUntil(container.monitor().catch(async error => {
         if (this.runtimeGeneration !== generation) return;
-        const info = classifyError(error), exitCode = info.code ?? info.errorName ?? "exit";
-        logDiag(this.env, this.ctx, { subsystem: "sandbox", actor: scope, event: "sandbox_container_exit", code: exitCode, error });
-        await this.updateTelemetry(t => ({ ...t, exitCount: t.exitCount + 1, lastExitAt: Date.now(), lastExitCode: exitCode })).catch(() => {});
-        await this.env.REGISTRY.getByName("main").recordAlert({ kind: "sandbox_error", scope, origin: "web", episode: `${this.ctx.id.toString()}:${generation}`, message: `沙箱容器异常退出（${exitCode}），后续调用将自动重建。` }).catch(() => {});
+        const active = this.activeOps > 0;
+        const idleMs = this.lastActivityAt > 0 ? Math.max(0, Date.now() - this.lastActivityAt) : undefined;
+        const exit = classifyContainerExit(error, { active });
+        logDiag(this.env, this.ctx, {
+          level: exit.expected ? "warn" : "error",
+          subsystem: "sandbox",
+          actor: scope,
+          event: "sandbox_container_exit",
+          code: exit.code,
+          error,
+          detail: {
+            reason: exit.reason,
+            expected: exit.expected,
+            active,
+            ...(exit.exitCode !== null ? { exitCode: exit.exitCode } : {}),
+            ...(exit.signal ? { signal: exit.signal } : {}),
+            ...(idleMs !== undefined ? { idleMs } : {}),
+            ...(exit.message ? { message: exit.message } : {}),
+          },
+        });
+        if (exit.expected) return;
+        await this.updateTelemetry(t => ({ ...t, exitCount: t.exitCount + 1, lastExitAt: Date.now(), lastExitCode: exit.code })).catch(() => {});
+        await this.env.REGISTRY.getByName("main").recordAlert({
+          kind: "sandbox_error",
+          scope,
+          origin: "web",
+          episode: `${this.ctx.id.toString()}:${generation}`,
+          message: `沙箱容器异常退出（${exit.summary}），后续调用将自动重建。`,
+        }).catch(() => {});
       }).finally(() => { if (this.runtimeGeneration === generation) this.ready = false; }));
     }
     await container.setInactivityTimeout(SandboxDO.IDLE_MS);
-    this.ready = true;
+    this.ready = true; this.lastActivityAt = Date.now();
     if (booting) {
       const now = Date.now();
       this.ctx.waitUntil(Promise.all([this.updateTelemetry(t => ({ ...t, bootCount: t.bootCount + 1, lastBootMs: Math.max(0, now - bootStarted), lastBootAt: now })), this.env.REGISTRY.getByName("main").resolveAlert("sandbox_error", scope, "web")]).catch(() => {}));
     }
     return container;
   }
-  async run(input: { operationId: string; operation: WorkspaceOperation }): Promise<WorkspaceRunResult> {
-    const out = await this.workspace.run(input);
-    if (input.operation.kind === "exec" && out.status === "committed" && "stdout" in out.result) {
-      const timedOut = Boolean(out.result.timedOut);
-      this.ctx.waitUntil(this.updateTelemetry(t => ({ ...t, execCount: t.execCount + 1, timeoutCount: t.timeoutCount + (timedOut ? 1 : 0) })).catch(() => {}));
-    }
-    return out;
+  run(input: { operationId: string; operation: WorkspaceOperation }): Promise<WorkspaceRunResult> {
+    return this.trackActivity(async () => {
+      const out = await this.workspace.run(input);
+      if (input.operation.kind === "exec" && out.status === "committed" && "stdout" in out.result) {
+        const timedOut = Boolean(out.result.timedOut);
+        this.ctx.waitUntil(this.updateTelemetry(t => ({ ...t, execCount: t.execCount + 1, timeoutCount: t.timeoutCount + (timedOut ? 1 : 0) })).catch(() => {}));
+      }
+      return out;
+    });
   }
   private async result(operation: WorkspaceOperation, operationId?: string) {
     const run = await this.run({ operationId: operationId ?? crypto.randomUUID(), operation });
@@ -200,8 +238,8 @@ export class SandboxDO extends DurableObject<Env> {
   listObjects(prefix?: string, limit?: number) { return this.objects.list(prefix, limit); }
   createOutputPrefix(prefix = "output-") { return Promise.resolve(this.objects.outputPrefix(prefix)); }
   async editFile(path: string, edits: FileEdit[], operationId?: string): Promise<{ replaced: number }> { const r = await this.result({ kind: "edit", path, edits }, operationId); if (!("replaced" in r)) throw new Error("sandbox_error"); return r; }
-  readBlob(path: string, maxBytes?: number) { return this.workspace.readBlob(path, maxBytes); }
-  readSkillDir(path: string) { return this.workspace.readSkillDir(path); }
+  readBlob(path: string, maxBytes?: number) { return this.trackActivity(() => this.workspace.readBlob(path, maxBytes)); }
+  readSkillDir(path: string) { return this.trackActivity(() => this.workspace.readSkillDir(path)); }
   async scratchStatus() { return this.workspace.scratchStatus(); }
   async exportAsset(path: string, scope: string, name?: string): Promise<AssetRef> {
     const file = path.startsWith("r2://") ? { bytes: await this.readObject(path), name: path.split("/").at(-1)! } : await this.readBlob(path);
@@ -222,8 +260,8 @@ export class SandboxDO extends DurableObject<Env> {
     const obj = await this.objects.deleteAll();
     return { ...ws, deletedObjects: obj.deleted };
   }
-  skillBash(input: SkillBashInput): Promise<SkillRunOutcome> { return this.skillState.runBash(input); }
-  skillStateList(skill: string): Promise<SkillStateSummary> { return this.skillState.list(skill); }
-  skillStateImport(input: { skill: string; files: Array<{ path: string; bytes: Uint8Array }> }): Promise<SkillStateSummary> { return this.skillState.importFiles(input); }
-  skillStateClear(skill: string): Promise<{ cleared: true }> { return this.skillState.clear(skill); }
+  skillBash(input: SkillBashInput): Promise<SkillRunOutcome> { return this.trackActivity(() => this.skillState.runBash(input)); }
+  skillStateList(skill: string): Promise<SkillStateSummary> { return this.trackActivity(() => this.skillState.list(skill)); }
+  skillStateImport(input: { skill: string; files: Array<{ path: string; bytes: Uint8Array }> }): Promise<SkillStateSummary> { return this.trackActivity(() => this.skillState.importFiles(input)); }
+  skillStateClear(skill: string): Promise<{ cleared: true }> { return this.trackActivity(() => this.skillState.clear(skill)); }
 }
