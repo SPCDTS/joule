@@ -59,8 +59,8 @@
 - **Token 与性能口径**：输入 token = `input + cacheRead + cacheWrite`；输出已含 reasoning 不重复叠加（同时单独汇总 `reasoningTokens` 与估算 `costUsd`）。请求采集记录首字延迟 `ttftMs` 与 DO alarm 调度等待 `alarmWaitMs`，回合落定记录端到端耗时 `TurnTiming`（排队等待、投递延迟与总耗时）。缓存命中率仅对已上报 `cacheRead` 的请求按输入加权；未上报显示 `—`。字符数仅反映归一化快照文本，不伪造逐段 token。
 - **保留期与诊断日志**：请求元数据与回合耗时保留 30 天或最多 20,000 条，已结束子任务保留 14 天。分级诊断日志 `ops_logs` 分别保留最近 1,500 条 `error` 与 500 条 `warn`（最长 30 天），保证必含错误分类码、子系统与安全代码位置/指纹，并对同类错误 60 秒 5 次后聚合抑制，不保存自由异常正文。独立 Tail Consumer Worker `workers/tail-consumer/`（`cs-agent-tail`）通过 `tail_consumers` 绑定将平台级调用终态写入 `ops_logs`。
 - **请求快照配额与脱敏**：请求详情（`request_details`）与工具正文（`tool_traces`）共用 7 天或 128 MiB 预算。单次输入采用独立配额：`system ≤ 24,000` 字、`tools ≤ 32,000` 字、`messages ≤ 64,000` 字；输出上限 24,000 字，工具参数与结果各上限 12,000 字。正文中命中凭据模式按原地局部脱敏保留上下文，短元字段整值遮蔽；图片二进制、隐藏推理与认证选项不进入快照。
-- **Agent 自观测（仅主人权限）**：仅在 `owner` 命名空间注册顶层只读工具 `ops_health` 与 Code Mode `runtime-ops` 命名空间（`tools.ops_usage`、`tools.ops_requests`、`tools.ops_inspect`、`tools.ops_logs` 及沙箱资源工具）。SQL 层默认过滤当前回合自身请求以避免递归干扰；单次输出限 48 KB，跨会话记录强制仅返回摘要。
-- **模型自管理（仅主人权限）**：在主人会话确证 `owner` 的非 `subagent` 交互消息回合中，主 agent 可通过 `model_manage` 查询可用模型目录（含推理能力标记）、切换自身模型（`target='self'`）、子任务默认模型（`target='subagent'` / `'both'` / `inheritSelf=true` / `subagentId`）、后台轻量模型（`target='background'`）或开关 `replyGuard`。主线程也可在 `subagent` 的 `spawn` / `message` / `set_model` 中按实例指定或切换子任务模型；子 agent 自身、子任务汇报回合、群聊、非主人成员与自动事件/定时回合一律禁止或隔离，变更记入 `model_change` 审计事件。
+- **Agent 自观测（仅主人权限）**：仅在 `owner` 命名空间注入 Code Mode `runtime-ops` 命名空间（`tools.ops_health`、`tools.ops_usage`、`tools.ops_requests`、`tools.ops_inspect`、`tools.ops_logs` 及沙箱资源工具）。SQL 层默认过滤当前回合自身请求以避免递归干扰；单次输出限 48 KB，跨会话记录强制仅返回摘要。
+- **模型自管理（仅主人权限）**：在主人会话确证 `owner` 的非 `subagent` 交互消息回合中，主 agent 可通过 `codemode`（`model` 命名空间下的 `tools.model_manage`）查询可用模型目录（含推理能力标记）、切换自身模型（`target='self'`）、子任务默认模型（`target='subagent'` / `'both'` / `inheritSelf=true` / `subagentId`）、后台轻量模型（`target='background'`）或开关 `replyGuard`。主线程也可在 `subagent` 的 `spawn` / `message` / `set_model` 中按实例指定或切换子任务模型；子 agent 自身、子任务汇报回合、群聊、非主人成员与自动事件/定时回合一律禁止或隔离，变更记入 `model_change` 审计事件。
 - **拓扑简介**：父 agent 在 `spawn` 填写 `summary`（建议 15–30 字）；子 agent 在工具调用前写首行 `【进度】...`，最终回答以 `【结果】...` 开头（向父线程汇报时自动剥离前缀），展示限 60 字并脱敏。
 - **实时推送与按需轮询**：页面可见时通过 `/admin/live` WebSocket 接收实时推送（250ms 防抖）；WS 已连接时活跃对话与用量的兜底轮询降至每 15 秒，WS 断线时回退至 2.5 秒 / 5 秒 / 10 秒；另在页面可见且已登录时每 60 秒轮询一次 `/admin/health`（隐藏或登出后全部停止）。
 - **网页通道隔离**：网页输入仅开放 `owner` 会话（写入 `inbound`，`reply_channel = "web"`、`user_id = "owner"`），不进入 QQ `messages`、`outbox`；只有 `owner` 直连消息（网页与主人 QQ 私聊）可进入自动记忆抽取并写入全局 `MindDO`；同一子任务不允许跨回复入口追加指令。
@@ -86,4 +86,4 @@ Joule 采用单主人单会话架构，所有渠道共享 `owner` 会话的静�
 
 在「当前邮箱」选择地址即可查看收发历史、写信或回复来信。点击一封邮件可读正文、查看附件名称、下载含附件的完整 `.eml`。单封来信支持到 25 MiB，4 MiB 以内提供正文预览。列表中的「已提交发送」表示 Cloudflare 已接受投递；「发送结果待核实」可通过 Cloudflare 的发信活动日志核对。
 
-原件保存在现有私有 R2 桶的 `joule/v1/mail/owner/` 下，邮箱列表和邮件索引由 EventsDO 的 SQLite 保存。主人可以在管理台或私聊会话中让 Joule 查看邮箱、发信或回信。陌生或外部联系人的来信经 `owner` 会话的 `external_untrusted` 回合接收入站，通过 `mail_thread_reply` 原路回信并附带 `X-Joule-Loop: 1` 与每发件人每小时 5 次回信频控，同时向主人摘要汇报。
+原件保存在现有私有 R2 桶的 `joule/v1/mail/owner/` 下，邮箱列表和邮件索引由 EventsDO 的 SQLite 保存。主人可以在管理台或私聊会话中让 Joule 通过 `mail_read` 与 `codemode`（`mail` 命名空间）查看邮箱、发信或回信。陌生或外部联系人的来信经 `owner` 会话的 `external_untrusted` 回合接收入站，通过 `external_action(action="mail_reply")` 原路回信并附带 `X-Joule-Loop: 1` 与每发件人每小时 5 次回信频控，同时向主人摘要汇报。

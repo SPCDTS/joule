@@ -141,7 +141,7 @@ export class ParentSubagents {
     const thread = await this.host.thread();
     if (caller.identity.turn !== "message" || !caller.identity.as?.owner) return { text: "只有 owner 权限的非子任务交互回合可以切换子 agent 的模型。", error: true };
     const check = await this.host.env.REGISTRY.getByName("main").validateModel(nextModel);
-    if (!check.ok) { await this.host.audit("model_change", { target: "subagent_instance", subagentId: id, model: `${nextModel.provider}/${nextModel.id}`, result: "invalid_model" }); return { text: `目标模型不可用（${check.reason}），请先用 model_manage 查看已就绪模型。`, error: true }; }
+    if (!check.ok) { await this.host.audit("model_change", { target: "subagent_instance", subagentId: id, model: `${nextModel.provider}/${nextModel.id}`, result: "invalid_model" }); return { text: `目标模型不可用（${check.reason}），请先经 codemode 调用 model_manage 查看已就绪模型。`, error: true }; }
     const row = await this.row(id);
     if (!row) return { text: `本会话没有子 agent ${id}`, error: true };
     if (row.status === "cancelled" || row.status === "timeout") return { text: `子 agent ${id} ${STATUS_TEXT[row.status]}，不能切换模型。`, error: true };
@@ -292,7 +292,7 @@ export class ParentSubagents {
         if (args.model) {
           if (who.identity.turn !== "message" || !who.identity.as?.owner) return reply("只有 owner 权限的非子任务交互回合可以指定或切换子 agent 的模型。", true);
           const check = await this.host.env.REGISTRY.getByName("main").validateModel(args.model);
-          if (!check.ok) return reply(`目标模型不可用（${check.reason}），请先用 model_manage 查看已就绪模型。`, true);
+          if (!check.ok) return reply(`目标模型不可用（${check.reason}），请先经 codemode 调用 model_manage 查看已就绪模型。`, true);
         }
         if (args.action === "spawn") { if (!args.task || args.id || args.text) return reply("spawn 需要 task 与任务短简介 summary（可选 timeoutMs、model）", true); const res = await this.spawn(who, args.task, args.timeoutMs, args.model ?? await model(), seed, args.summary); return reply(res.text, res.error, res.dispatch); }
         if (args.action === "message") { if (!args.id || !args.text) return reply("message 需要 id 与 text", true); const res = await this.message(who, args.id, args.text, seed, args.model, args.mode === "steer"); return reply(res.text, res.error, res.dispatch); }

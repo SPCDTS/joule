@@ -58,6 +58,7 @@ export function createScheduleExtension(env: Env, conversation: ScheduleConversa
   }
   return defineExtension({
     name: "cs.schedule",
+    namespace: { name: "schedule", description: "Create, manage, and control recurring or one-shot schedules" },
     tools: [
       defineTool({ name: "schedule", description: DESCRIPTIONS.schedule, parameters: scheduleParameters, replay: "unsafe", execute: async (args, api, ctx) => {
         try { const turn = await access(api, ctx); if (turn.kind !== "manage") throw new Error("本轮没有有效的定时管理授权；本轮请勿重试。"); return text(await manage(args, turn.actor)); }
@@ -67,6 +68,6 @@ export function createScheduleExtension(env: Env, conversation: ScheduleConversa
         try { const turn = await access(api, ctx); if (turn.kind !== "control") throw new Error("schedule_control 仅限定时运行控制自己的任务；本轮请勿重试。"); return text(summary(await directory().setStatus(turn.scheduleId, args.action === "pause" ? "paused" : "completed", args.reason, `run:${turn.fireKey}`))); }
         catch (e) { return text(e instanceof Error ? e.message : "定时任务操作失败", true); }
       } }),
-    ].map(tool => ({ ...tool, callers: ["model"] as const })),
+    ].map(tool => ({ ...tool, callers: ["tools"] as const })),
   });
 }

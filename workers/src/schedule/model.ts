@@ -115,5 +115,5 @@ const neutral = (text: string) => text.replace(/^(\s*)\[/gm, "$1(");
 export function scheduledInput(schedule: Schedule, fireAt: number, ordinal: number): string {
   const recent = schedule.runs.filter(r => r.fire_at !== fireAt && r.status !== "queued" && r.status !== "running").slice(-3)
     .map(r => `${beijingShortTime(r.fire_at)} ${r.status}${r.note ? " " + r.note.replace(/\s+/g, " ").slice(0, 200) : ""}`);
-  return `[定时任务] ${cleanName(schedule.name)} · 计划时间 ${beijingShortTime(fireAt)}（北京时间）· 第 ${ordinal} 次 · 创建者 ${schedule.created_by}\n${neutral(schedule.prompt)}\n[最近运行] ${neutral(recent.join("；")) || "无"}\n[说明] 这是定时任务，不是用户消息。需要通知主人就调用 send_message，不需要就直接结束。需要停止后续触发时调用 schedule_control，说明暂停或完成的原因。`;
+  return `[定时任务] ${cleanName(schedule.name)} · 计划时间 ${beijingShortTime(fireAt)}（北京时间）· 第 ${ordinal} 次 · 创建者 ${schedule.created_by}\n${neutral(schedule.prompt)}\n[最近运行] ${neutral(recent.join("；")) || "无"}\n[说明] 这是定时任务，不是用户消息。需要通知主人就调用 send_message，不需要就直接结束。需要停止后续触发时，请通过 codemode 调用 tools.schedule_control，说明暂停或完成的原因。`;
 }

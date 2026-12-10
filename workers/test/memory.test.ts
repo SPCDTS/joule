@@ -70,7 +70,7 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
     expect((await mind.searchMemories({ query: "深蓝" })).map(r => r.text)).toContain("喜欢深蓝配色");
 
     const seen = scriptTools([
-      { name: "mind_remember", args: { domain: "owner", visibility: "owner_private", text: "日常使用 TypeScript" } },
+      { name: "codemode", args: { code: 'text(JSON.stringify(await tools.mind_remember({ domain: "owner", visibility: "owner_private", text: "日常使用 TypeScript" })));' } },
       { name: "mind_recall", args: { query: "TypeScript" } },
     ]);
     await owner().submit(input(1, "记住我常用 TypeScript", 10000001));
@@ -160,9 +160,9 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
 
     // Owner tools + external tools end-to-end inside single owner session
     const ownerSeen = scriptedModel([
-      { name: "mind_person", args: { action: "upsert", displayName: "Bob", relationship: "同事", channel: "qq", externalId: "10000003" } },
-      { name: "mind_remember", args: { domain: "self", visibility: "public_self", text: "Joule 喜欢帮助大家" } },
-      { name: "mind_commitment", args: { action: "create", title: "提交季度总结" } },
+      { name: "codemode", args: { code: 'text(JSON.stringify(await tools.mind_person({ action: "upsert", displayName: "Bob", relationship: "同事", channel: "qq", externalId: "10000003" })));' } },
+      { name: "codemode", args: { code: 'text(JSON.stringify(await tools.mind_remember({ domain: "self", visibility: "public_self", text: "Joule 喜欢帮助大家" })));' } },
+      { name: "codemode", args: { code: 'text(JSON.stringify(await tools.mind_commitment({ action: "create", title: "提交季度总结" })));' } },
       { name: "", args: {} },
     ]);
     await owner().submit(input(1, "记录联系人和待办", 10000001));
@@ -170,9 +170,9 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
 
     await evictDurableObject(owner());
     const extSeen = scriptedModel([
-      { name: "note_observation", args: { text: "Bob 最近在学 Rust" } },
-      { name: "relay_to_owner", args: { summary: "Bob 问周六是否聚餐" } },
-      { name: "mind_remember", args: { domain: "owner", visibility: "owner_private", text: "越权写入" } },
+      { name: "external_action", args: { action: "note", text: "Bob 最近在学 Rust" } },
+      { name: "external_action", args: { action: "relay", summary: "Bob 问周六是否聚餐" } },
+      { name: "codemode", args: { code: 'try { text(JSON.stringify(await tools.mind_remember({ domain: "owner", visibility: "owner_private", text: "越权写入" }))); } catch (e) { text(String(e)); }' } },
       { name: "send_message", args: { text: "好的，已帮你转达", final: true } },
     ]);
     await owner().submit(input(2, "帮我转告主人周六聚餐", 10000003));

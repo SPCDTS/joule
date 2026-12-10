@@ -1,5 +1,5 @@
 import type { Context } from "@earendil-works/chord/context";
-import { defineTool, type ToolExecutionApi } from "@earendil-works/pi-durable";
+import { defineExtension, defineTool, type ToolExecutionApi } from "@earendil-works/pi-durable";
 import { Type } from "typebox";
 import { parseMemoryTime } from "../memory/types";
 import { redactInPlace } from "../shared/redact";
@@ -24,7 +24,7 @@ export function createMindOwnerTools(
   return [
     defineTool({
       name: "mind_remember",
-      replay: "unsafe",
+      replay: "unsafe", callers: ["tools"] as const,
       description: "向 Joule 统一大脑 MindDO 写入分级记忆（owner_private / shared_with_person / public_self）。",
       parameters: Type.Object({
         text: Type.String({ minLength: 1, maxLength: 2000 }),
@@ -49,7 +49,7 @@ export function createMindOwnerTools(
     }),
     defineTool({
       name: "mind_recall",
-      replay: "safe",
+      replay: "safe", callers: ["model", "tools"] as const,
       description: "在 Joule 统一大脑 MindDO 中检索记忆，可按 domain 或 personId 过滤。",
       parameters: Type.Object({
         query: Type.Optional(Type.String({ maxLength: 500 })),
@@ -65,7 +65,7 @@ export function createMindOwnerTools(
     }),
     defineTool({
       name: "mind_forget",
-      replay: "unsafe",
+      replay: "unsafe", callers: ["tools"] as const,
       description: "将 MindDO 中的某条记忆标记为 forgotten。",
       parameters: Type.Object({ id: Type.String({ minLength: 1, maxLength: 64 }) }, strict),
       execute: async (args, api, ctx) => {
@@ -77,7 +77,7 @@ export function createMindOwnerTools(
     }),
     defineTool({
       name: "mind_person",
-      replay: "unsafe",
+      replay: "unsafe", callers: ["tools"] as const,
       description: "管理 MindDO 联系人与跨渠道身份映射（QQ / 邮箱 / GitHub）。",
       parameters: Type.Object({
         action: Type.Union([Type.Literal("list"), Type.Literal("upsert"), Type.Literal("link")]),
@@ -103,7 +103,7 @@ export function createMindOwnerTools(
     }),
     defineTool({
       name: "mind_commitment",
-      replay: "unsafe",
+      replay: "unsafe", callers: ["tools"] as const,
       description: "管理 MindDO 跨会话承诺/待办（创建、列表、完成、取消）。",
       parameters: Type.Object({
         action: Type.Union([Type.Literal("list"), Type.Literal("create"), Type.Literal("complete"), Type.Literal("cancel")]),
@@ -131,7 +131,7 @@ export function createMindOwnerTools(
     }),
     defineTool({
       name: "mind_inbox",
-      replay: "unsafe",
+      replay: "unsafe", callers: ["tools"] as const,
       description: "查看并确认/忽略来自外部对话转达给主人的外部收件箱消息。",
       parameters: Type.Object({
         action: Type.Union([Type.Literal("list"), Type.Literal("ack"), Type.Literal("dismiss")]),
@@ -150,7 +150,7 @@ export function createMindOwnerTools(
     }),
     defineTool({
       name: "propose_action",
-      replay: "unsafe",
+      replay: "unsafe", callers: ["tools"] as const,
       description: "提交一个需要主人确认的 Tier 2 高影响动作提案（ActionProposal），等待主人在管理台或对话中批准。",
       parameters: Type.Object({
         action: Type.String({ minLength: 1, maxLength: 80 }),
@@ -166,7 +166,7 @@ export function createMindOwnerTools(
     }),
     defineTool({
       name: "proposal_list",
-      replay: "safe",
+      replay: "safe", callers: ["tools"] as const,
       description: "列出待审批或历史 Tier 2 动作提案（ActionProposal）。",
       parameters: Type.Object({
         status: Type.Optional(Type.Union([Type.Literal("pending"), Type.Literal("approved"), Type.Literal("rejected"), Type.Literal("executed"), Type.Literal("expired")])),
@@ -180,7 +180,7 @@ export function createMindOwnerTools(
     }),
     defineTool({
       name: "proposal_decide",
-      replay: "unsafe",
+      replay: "unsafe", callers: ["tools"] as const,
       description: "批准或拒绝一条待处理 ActionProposal（仅限主人交互回合）。",
       parameters: Type.Object({
         id: Type.String({ minLength: 1, maxLength: 64 }),
@@ -200,6 +200,17 @@ export function createMindOwnerTools(
   ];
 }
 
+export function createMindExtension(
+  mind: () => DurableObjectStub<MindDO>,
+  allowed: (api: ToolExecutionApi, ctx: Context) => Promise<MindOwnerCaller | undefined>,
+) {
+  return defineExtension({
+    name: "cs.mind",
+    namespace: { name: "mind", description: "MindDO unified memory, people, commitments, inbox, and Tier 2 proposals" },
+    tools: createMindOwnerTools(mind, allowed),
+  });
+}
+
 export type MailReplySender = (draft: { from: string; to: string; subject: string; text: string; replyToId?: string; idempotencyKey: string }) => Promise<{ status: string; id: string }>;
 
 export function createMindExternalTools(
@@ -209,60 +220,47 @@ export function createMindExternalTools(
 ) {
   return [
     defineTool({
-      name: "note_observation",
+      name: "external_action",
       replay: "unsafe",
-      description: "为当前外部联系人在 MindDO 记录一条仅限该联系人与本会话可见的观察笔记（external_unverified），不可读取或写入主人私有记忆。",
-      parameters: Type.Object({ text: Type.String({ minLength: 1, maxLength: 1000 }) }, strict),
-      execute: async (args, api, ctx) => {
-        try {
-          const caller = await externalCaller(api, ctx);
-          if (!caller) throw new Error("mind_external_denied");
-          const person = await mind().ensureExternalPerson(caller.channel, caller.senderId, caller.senderLabel);
-          const rec = await mind().remember({
-            domain: "person",
-            visibility: "shared_with_person",
-            trust: "external_unverified",
-            text: args.text,
-            subjectPersonId: person.id,
-            sourceThread: caller.thread,
-            author: `${caller.channel}:${caller.senderId}`,
-          });
-          return json({ status: "noted", id: rec.id, personId: person.id });
-        } catch (e) { return err(e instanceof Error ? e.message : "mind_failed"); }
-      },
-    }),
-    defineTool({
-      name: "relay_to_owner",
-      replay: "unsafe",
-      description: "将需要转达给主人的消息摘要投递到外部收件箱（单向投递，不返回也不泄露任何主人信息）。",
-      parameters: Type.Object({ summary: Type.String({ minLength: 1, maxLength: 600 }) }, strict),
-      execute: async (args, api, ctx) => {
-        try {
-          const caller = await externalCaller(api, ctx);
-          if (!caller) throw new Error("mind_external_denied");
-          const item = await mind().enqueueInbox({
-            channel: caller.channel,
-            sourceThread: caller.thread,
-            senderId: caller.senderId,
-            senderLabel: caller.senderLabel,
-            summary: args.summary,
-          });
-          return json({ status: "queued_for_owner", id: item.id });
-        } catch (e) { return err(e instanceof Error ? e.message : "mind_failed"); }
-      },
-    }),
-    ...(sendThreadMail ? [defineTool({
-      name: "mail_thread_reply",
-      replay: "unsafe",
-      description: "以 Joule 自己的邮箱身份回复当前邮件会话（Tier 1 自主执行，自动脱敏并为主人生成事后摘要）。",
+      callers: ["model"] as const,
+      description: "仅外部受限回合可用：action='note' 为当前外部联系人记观察笔记（传 text≤1000）；action='relay' 向主人外部收件箱转达摘要（传 summary≤600）；action='mail_reply' 以 Joule 邮箱回复当前外部来信会话（仅邮箱回合可用，传 text≤20000、可选 subject，自动脱敏并汇总主人）。",
       parameters: Type.Object({
-        text: Type.String({ minLength: 1, maxLength: 20000 }),
+        action: Type.Union([Type.Literal("note"), Type.Literal("relay"), Type.Literal("mail_reply")]),
+        text: Type.Optional(Type.String({ minLength: 1, maxLength: 20000 })),
+        summary: Type.Optional(Type.String({ minLength: 1, maxLength: 600 })),
         subject: Type.Optional(Type.String({ minLength: 1, maxLength: 300 })),
       }, strict),
       execute: async (args, api, ctx) => {
         try {
           const caller = await externalCaller(api, ctx);
-          if (!caller || caller.channel !== "email" || !caller.mailbox || !caller.senderId) throw new Error("mail_thread_reply_denied");
+          if (!caller) throw new Error("mind_external_denied");
+          if (args.action === "note") {
+            if (!args.text || args.text.length > 1000) throw new Error("mind_invalid_note_text");
+            const person = await mind().ensureExternalPerson(caller.channel, caller.senderId, caller.senderLabel);
+            const rec = await mind().remember({
+              domain: "person",
+              visibility: "shared_with_person",
+              trust: "external_unverified",
+              text: args.text,
+              subjectPersonId: person.id,
+              sourceThread: caller.thread,
+              author: `${caller.channel}:${caller.senderId}`,
+            });
+            return json({ status: "noted", id: rec.id, personId: person.id });
+          }
+          if (args.action === "relay") {
+            if (!args.summary) throw new Error("mind_invalid_relay_summary");
+            const item = await mind().enqueueInbox({
+              channel: caller.channel,
+              sourceThread: caller.thread,
+              senderId: caller.senderId,
+              senderLabel: caller.senderLabel,
+              summary: args.summary,
+            });
+            return json({ status: "queued_for_owner", id: item.id });
+          }
+          if (!sendThreadMail || caller.channel !== "email" || !caller.mailbox || !caller.senderId) throw new Error("mail_thread_reply_denied");
+          if (!args.text) throw new Error("mail_reply_text_required");
           const clean = redactInPlace(args.text).text;
           const rawSubj = args.subject?.trim() || (caller.subject ? `Re: ${caller.subject.replace(/^re:\s*/i, "")}` : "Re: 消息回复");
           const subj = redactInPlace(rawSubj).text.slice(0, 300);
@@ -284,8 +282,10 @@ export function createMindExternalTools(
             });
           } catch {}
           return json({ status: res.status, id: res.id });
-        } catch (e) { return err(e instanceof Error ? e.message : "mail_reply_failed"); }
+        } catch (e) {
+          return err(e instanceof Error ? e.message : args.action === "mail_reply" ? "mail_reply_failed" : "mind_failed");
+        }
       },
-    })] : []),
+    }),
   ];
 }

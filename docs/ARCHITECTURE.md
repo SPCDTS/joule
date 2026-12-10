@@ -7,8 +7,8 @@
 `workers/src/index.ts` 提供公开 Landing 页（`/`、`/landing.<hash>.js`、`/joule.<hash>.png`）、`/healthz`、`/onebot` NapCat 反向 WebSocket、`/cua/join/*` 桌面设备配对、管理台与管理 API、私有媒体下载、MCP OAuth 与定时任务入口。公开 `/healthz` 仅证明 Worker 存活，不访问 DO；运行详情位于鉴权的 `/admin/health`，管理数据和写操作必须携带 Bearer `ADMIN_TOKEN` 或经 `POST /admin/session` 签发的 `HttpOnly` 会话票据（配合 `X-Joule-Admin: 1` 同源头校验）。Codex 配对入口先校验票据格式，再按实际流字节读取最多 64 KiB JSON，令牌字段最多 16,384 字符，最终由 Registry 校验并消费票据。
 
 1. 独立 NapCat（可选）经 `/onebot` 连接 `BridgeDO`；Bridge 校验身份、触发条件和作用域，记录消息并路由到 `ThreadDO`。
-2. 所有消息渠道、Joule 邮箱外部来信、事件分诊与定时/承诺自主工作全部路由至单一 `ThreadDO("owner")` 执行（不同渠道共用静态工具表以保障提示词前缀缓存，在工具钩子与每轮上下文中按来源域隔离能力与视角；回复按原入站目标投递回对应 QQ 私聊、QQ 群聊、网页或邮箱线程）。
-3. QQ 回复经 Bridge 的发送账本与限速规则投递；管理台网页回复默认留在网页（网页主人在交互回合显式指定 `target` 时可投递到 QQ）；外部邮箱来信回合可通过 `mail_thread_reply` 原路回信，自主回合触发 Tier 2 动作由 `ActionProposal` 挂起待主人批准。
+2. 所有消息渠道、Joule 邮箱外部来信、事件分诊与定时/承诺自主工作全部路由至单一 `ThreadDO("owner")` 执行（不同渠道共用 11 个固定静态顶层工具以保障提示词前缀缓存，写操作、发信、定时、生图与控制面工具集中在 `codemode` 命名空间内调用，在工具钩子与每轮上下文中按来源域隔离能力与视角；回复按原入站目标投递回对应 QQ 私聊、QQ 群聊、网页或邮箱线程）。
+3. QQ 回复经 Bridge 的发送账本与限速规则投递；管理台网页回复默认留在网页（网页主人在交互回合显式指定 `target` 时可投递到 QQ）；外部邮箱来信回合可通过 `external_action(action="mail_reply")` 原路回信，自主回合触发 Tier 2 动作由 `ActionProposal` 挂起待主人批准。
 4. 子任务在 `SubagentDO` 中运行，定时任务由 `ScheduleDO` 调度，外部事件由 `EventsDO` 处理，全局大脑与到期承诺闹钟由 `MindDO` 管理。
 
 ## 2. 统一身份、分级自治与信息墙
@@ -17,7 +17,7 @@
 
 - **主人交互与续航回合（`direct_human` / `mission_continuation`）**：覆盖管理台网页与 `QQ_OWNER` 私聊以及由其派生的子任务汇报，拥有完整个人工具、持久目录 `r2://home/`、`MindDO` 读写与管理控制面。
 - **自主工作回合（`schedule_run`）**：覆盖 `ScheduleDO` 定时任务、`MindDO` 到期承诺与提案审批唤醒，在 `owner` 会话内可直接调用沙箱、`MindDO` 读写及只读工具（Tier 0/1）；调用 `workers/src/agency/policy.ts` 定义的 Tier 2 外发/控制面动作或 MCP 写操作时，由 `beforeTool` 自动拦截并生成 `action_proposals` 审批单。
-- **外部受限回合（`external_untrusted`）**：覆盖普通 QQ 群聊（含主人在群聊内的发言）、非主人私聊、Joule 邮箱外部来信与只读事件分诊；模型静态工具表保持不变，但 `beforeTool` 硬拒绝所有高危工具、私有媒体与跨渠道发送，仅开放原路回复、本会话历史查询、`note_observation`、`relay_to_owner` 与外部来信 `mail_thread_reply`（带 `X-Joule-Loop: 1` 与每小时每发件人 5 次限频），且 `MindDO` 上下文投影强剥离 `owner_private` 记忆与主人敏感画像。
+- **外部受限回合（`external_untrusted`）**：覆盖普通 QQ 群聊（含主人在群聊内的发言）、非主人私聊、Joule 邮箱外部来信与只读事件分诊；模型静态工具表保持 11 个固定工具不变，但 `beforeTool` 硬拒绝所有高危工具、私有媒体与跨渠道发送，仅开放原路回复、`qq_read(kind="context")` 本会话历史查询与 `external_action`（QQ 回合开放 `note` / `relay`，外部来信开放 `mail_reply`，带 `X-Joule-Loop: 1` 与每小时每发件人 5 次限频），且 `MindDO` 上下文投影强剥离 `owner_private` 记忆与主人敏感画像。
 
 子任务保存派出时的身份快照，执行敏感能力时仍检查当前主人权限与代次（`session_generation`）。
 

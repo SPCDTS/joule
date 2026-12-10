@@ -571,16 +571,16 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
       sandbox: async () => ({ async exportAsset() { throw new Error("unused"); } }),
       deliver: async () => ({ status: "sent" }),
     });
-    const qqAttachment = mediaExt.tools!.find(t => t.name === "qq_attachment")!;
-    const att1 = await qqAttachment.execute({ message_id: "m1", ordinal: 1, path: "in/doc.txt" } as never, { taskId: "a1", conversationId: "owner" } as never, BACKGROUND_CONTEXT);
-    const att2 = await qqAttachment.execute({ message_id: "m1", ordinal: 1, path: "/workspace/in/doc2.txt" } as never, { taskId: "a2", conversationId: "owner" } as never, BACKGROUND_CONTEXT);
+    const qqRead = mediaExt.tools!.find(t => t.name === "qq_read")!;
+    const att1 = await qqRead.execute({ kind: "attachment", message_id: "m1", ordinal: 1, path: "in/doc.txt" } as never, { taskId: "a1", conversationId: "owner" } as never, BACKGROUND_CONTEXT);
+    const att2 = await qqRead.execute({ kind: "attachment", message_id: "m1", ordinal: 1, path: "/workspace/in/doc2.txt" } as never, { taskId: "a2", conversationId: "owner" } as never, BACKGROUND_CONTEXT);
     expect(att1.isError).not.toBe(true);
     expect(att2.isError).not.toBe(true);
     expect(savedAttachments).toEqual([
       { path: "in/doc.txt", bytes: 9 },
       { path: "/workspace/in/doc2.txt", bytes: 9 },
     ]);
-    const deniedOut = await qqAttachment.execute({ message_id: "m1", ordinal: 1, path: "/out/doc.txt" } as never, { taskId: "a3", conversationId: "owner" } as never, BACKGROUND_CONTEXT);
+    const deniedOut = await qqRead.execute({ kind: "attachment", message_id: "m1", ordinal: 1, path: "/out/doc.txt" } as never, { taskId: "a3", conversationId: "owner" } as never, BACKGROUND_CONTEXT);
     expect(deniedOut.isError).toBe(true);
 
     const skillDirCalls: string[] = [];
