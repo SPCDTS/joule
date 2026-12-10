@@ -56,7 +56,7 @@ export async function healthReport(env: Env, options: { timeoutMs?: number } = {
   ]);
 
   const now = Date.now();
-  const sandboxExited = "lastExitAt" in sandbox && sandbox.lastExitAt !== null && (sandbox.lastBootAt === null || sandbox.lastExitAt > sandbox.lastBootAt);
+  const sandboxExited = "lastExitAt" in sandbox && typeof sandbox.lastExitAt === "number" && (sandbox.lastBootAt === null || sandbox.lastExitAt > sandbox.lastBootAt) && now - sandbox.lastExitAt < SANDBOX_RECENT_FAILURE_MS;
   const sandboxStorageErr = ("lastScratchRestoreFailureAt" in sandbox && typeof sandbox.lastScratchRestoreFailureAt === "number" && now - sandbox.lastScratchRestoreFailureAt < SANDBOX_RECENT_FAILURE_MS)
     || ("lastOutExportFailureAt" in sandbox && typeof sandbox.lastOutExportFailureAt === "number" && now - sandbox.lastOutExportFailureAt < SANDBOX_RECENT_FAILURE_MS);
   const sandboxIssue = sandboxExited || sandboxStorageErr;
