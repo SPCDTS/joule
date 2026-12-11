@@ -15,9 +15,9 @@ import { WorkspaceManager, type ScratchStatus, type WorkspaceOperation, type Wor
 
 export type SandboxStatus = "running" | "stopped" | "unavailable";
 export type LayerfsSummary = { configured: boolean; storeKey: string; objects: number; bytes: number; maxBytes: number; truncated: boolean };
-type SandboxTelemetry = { bootCount: number; lastBootMs: number | null; lastBootAt: number | null; exitCount: number; lastExitAt: number | null; lastExitCode: string | null; execCount: number; timeoutCount: number; scratchRestoreFailures?: number; lastScratchRestoreFailureAt?: number | null; outExportFailures?: number; lastOutExportFailureAt?: number | null };
+type SandboxTelemetry = { bootCount: number; lastBootMs: number | null; lastBootAt: number | null; exitCount: number; lastExitAt: number | null; lastExitCode: string | null; execCount: number; timeoutCount: number; oomCount?: number; lastOomAt?: number | null; scratchRestoreFailures?: number; lastScratchRestoreFailureAt?: number | null; outExportFailures?: number; lastOutExportFailureAt?: number | null };
 const TELEMETRY_KEY = "sandbox:telemetry";
-const EMPTY_TELEMETRY: SandboxTelemetry = { bootCount: 0, lastBootMs: null, lastBootAt: null, exitCount: 0, lastExitAt: null, lastExitCode: null, execCount: 0, timeoutCount: 0, scratchRestoreFailures: 0, lastScratchRestoreFailureAt: null, outExportFailures: 0, lastOutExportFailureAt: null };
+const EMPTY_TELEMETRY: SandboxTelemetry = { bootCount: 0, lastBootMs: null, lastBootAt: null, exitCount: 0, lastExitAt: null, lastExitCode: null, execCount: 0, timeoutCount: 0, oomCount: 0, lastOomAt: null, scratchRestoreFailures: 0, lastScratchRestoreFailureAt: null, outExportFailures: 0, lastOutExportFailureAt: null };
 
 export type WorkspaceSummary = { container: SandboxStatus; storage?: WorkspaceStorageKind; layerfs?: LayerfsSummary | null; scratch: ScratchStatus; objects: { files: Array<{ key: string; bytes: number; uploadedAt: number }>; totalBytes: number; truncated: boolean } };
 type AdminSandboxHandle = Pick<SandboxDO, "status" | "storageMode" | "setStorageMode" | "layerfsSummary" | "scratchStatus" | "listObjects" | "readObject" | "writeObject" | "deleteObject" | "resetRuntime" | "clearScratch" | "purge" | "gc">;
@@ -218,8 +218,24 @@ export class SandboxDO extends DurableObject<Env> {
     return this.trackActivity(async () => {
       const out = await this.workspace.run(input);
       if (input.operation.kind === "exec" && out.status === "committed" && "stdout" in out.result) {
-        const timedOut = Boolean(out.result.timedOut);
-        this.ctx.waitUntil(this.updateTelemetry(t => ({ ...t, execCount: t.execCount + 1, timeoutCount: t.timeoutCount + (timedOut ? 1 : 0) })).catch(() => {}));
+        const timedOut = Boolean(out.result.timedOut), oomKilled = Boolean(out.result.oomKilled), now = Date.now();
+        this.ctx.waitUntil(this.updateTelemetry(t => ({
+          ...t,
+          execCount: t.execCount + 1,
+          timeoutCount: t.timeoutCount + (timedOut ? 1 : 0),
+          oomCount: (t.oomCount ?? 0) + (oomKilled ? 1 : 0),
+          ...(oomKilled ? { lastOomAt: now } : {}),
+        })).catch(() => {}));
+        if (oomKilled) {
+          logDiag(this.env, this.ctx, {
+            level: "warn",
+            subsystem: "sandbox",
+            actor: this.alertScope(),
+            event: "sandbox_exec_oom_killed",
+            code: "oom_killed",
+            detail: { timedOut, ...(out.result.code !== null ? { exitCode: out.result.code } : {}) },
+          });
+        }
       }
       return out;
     });

@@ -892,4 +892,102 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     expect(seen.outputs[3]).toContain("external_turn_denied");
     expect(runSpy).not.toHaveBeenCalled();
   });
+
+  it("resets container without committing on timed-out exec and records cgroup OOM telemetry & status", async () => {
+    // 1. LayerFS timed-out exec must skip layerfsCommit and reset container immediately to kill detached processes
+    resetDiagRateLimiterForTest();
+    const sbx = env.SANDBOX.getByName("timeout-oom-test");
+    const commits: string[] = [];
+    let unmounted = 0;
+    let mounts = 0;
+    let resets = 0;
+    let fakeReady = false;
+    let nextExecResult = { stdout: "partial\n", stderr: "", code: null as number | null, timedOut: true, truncated: false, oomKilled: false };
+
+    await runInDurableObject(sbx, async (inst, state) => {
+      const pending: Promise<unknown>[] = [];
+      const origWaitUntil = state.waitUntil.bind(state);
+      state.waitUntil = p => { pending.push(p); origWaitUntil(p); };
+
+      const wsDeps = (inst as unknown as { workspace: { deps: Record<string, unknown> } }).workspace.deps;
+      Object.assign(wsDeps, {
+        storageMode: () => "layerfs",
+        layerfsConfig: async () => ({
+          storeBaseUrl: "https://joule.test/_internal/layerfs",
+          storeKey: "0".repeat(32),
+          r2Endpoint: "https://r2.test",
+          r2Bucket: "b",
+          r2Prefix: "p",
+          storeToken: "tok",
+          r2AccessKey: "k",
+          r2SecretKey: "s",
+        }),
+        runtime: {
+          ...sandboxRuntimeFixture().client,
+          exec: vi.fn(async () => ({ ...nextExecResult })),
+          layerfsMount: vi.fn(async () => { fakeReady = true; mounts += 1; return { mounted: true as const, path: "/workspace" }; }),
+          layerfsCommit: vi.fn(async (msg: string) => { commits.push(msg); return { committed: true, commit: "c1" }; }),
+          layerfsUnmount: vi.fn(async () => { unmounted += 1; }),
+        },
+        resetRuntime: async () => { resets += 1; const prev = fakeReady; fakeReady = false; return prev; },
+        runtimeReady: () => fakeReady,
+      });
+
+      const timedOutRun = await inst.run({ operationId: "op-timeout-1", operation: { kind: "exec", command: "setsid sleep 30 & wait", timeoutMs: 1000 } });
+      expect(timedOutRun.status).toBe("committed");
+      expect(commits).toHaveLength(0);
+      expect(unmounted).toBe(0);
+      expect(resets).toBeGreaterThanOrEqual(2); // initial ensureRuntime + post-timeout reset
+      expect(fakeReady).toBe(false);
+
+      // 2. Subsequent OOM exec re-hydrates LayerFS, commits normal exit=137, increments oomCount, and logs warn diagnostic
+      nextExecResult = { stdout: "", stderr: "Killed\n", code: 137, timedOut: false, truncated: false, oomKilled: true };
+      const oomRun = await inst.run({ operationId: "op-oom-1", operation: { kind: "exec", command: "python3 alloc.py", timeoutMs: 5000 } });
+      expect(oomRun.status).toBe("committed");
+      expect(mounts).toBe(2);
+      expect(commits).toHaveLength(1);
+      await Promise.all(pending.splice(0));
+
+      const tel = await inst.telemetry();
+      expect(tel.execCount).toBe(2);
+      expect(tel.timeoutCount).toBe(1);
+      expect(tel.oomCount).toBe(1);
+      expect(typeof tel.lastOomAt).toBe("number");
+      expect(tel.exitCount).toBe(0);
+    });
+
+    const diagRes = await adminFetch("GET", "/admin/logs?subsystem=sandbox&code=oom_killed&limit=10");
+    expect(diagRes.status).toBe(200);
+    const diagLogs = ((await diagRes.json()) as { logs: Array<{ event: string; level: string; code: string; detail?: Record<string, unknown> }> }).logs;
+    expect(diagLogs.some(l => l.event === "sandbox_exec_oom_killed" && l.level === "warn" && l.detail?.exitCode === 137)).toBe(true);
+
+    // 3. codingTool bash renders clear OOM status + dual-stream bounded output, and nativeSandboxClient validates oomKilled on exec & execSkillBash
+    const recorded: Array<{ kind: string; detail: Record<string, unknown> }> = [];
+    const codingExt = createCodingExtension({
+      allowed: async () => true,
+      sandbox: () => sbx,
+      record: async (kind, detail) => { recorded.push({ kind, detail: detail as Record<string, unknown> }); },
+    });
+    const bashTool = codingExt.tools!.find(t => t.name === "bash")!;
+    const oomToolRes = await bashTool.execute({ command: "python3 alloc.py", timeout: 5 } as never, { taskId: "oom-1", conversationId: "owner" } as never, BACKGROUND_CONTEXT);
+    expect(oomToolRes.isError).toBe(true);
+    expect(oomToolRes.output?.[0]).toMatchObject({ type: "text" });
+    expect((oomToolRes.output?.[0] as { text: string }).text).toContain("OOM, exit code 137");
+    expect(recorded[0]?.detail).toMatchObject({ result: "oom_killed", code: 137, oomKilled: true });
+
+    const nativeClient = nativeSandboxClient({
+      container: async () => ({
+        async exec(cmd) {
+          const action = String(cmd.at(-1) ?? "");
+          const payload = action === "execSkillBash"
+            ? { stdout: "", stderr: "Killed\n", code: 137, timedOut: false, truncated: false, oomKilled: true, outputs: [] }
+            : { stdout: "", stderr: "Killed\n", code: 137, timedOut: false, truncated: false, oomKilled: true };
+          return { stdin: null, stdout: null, stderr: null, pid: 1, isPty: false, exitCode: Promise.resolve(0), kill() {}, resize() {},
+            async output() { return { stdout: await new Blob([JSON.stringify(payload)]).arrayBuffer(), stderr: new ArrayBuffer(0), exitCode: 0 }; } };
+        },
+      }),
+    });
+    expect((await nativeClient.exec("python3 alloc.py", { timeoutMs: 5000 })).oomKilled).toBe(true);
+    expect((await nativeClient.execSkillBash!({ command: "python3 alloc.py", timeoutMs: 5000 })).oomKilled).toBe(true);
+  });
 });

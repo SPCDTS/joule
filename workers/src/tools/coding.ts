@@ -5,7 +5,7 @@ import { defineExtension, defineTool, section, type ToolExecutionApi, type ToolE
 import { Check } from "typebox/value";
 import type { SandboxDO } from "../sandbox/do";
 import { CreateResourceSchema, ResourceIdSchema, ResourceListSchema, SandboxResourceSchema } from "../sandbox/resources";
-import { CLOUDFLARE_INSTRUCTIONS, CLOUDFLARE_RESOURCE_INSTRUCTIONS, decodeFileRead, EXEC_MAX_TIMEOUT_MS, isUnexpectedSandboxFailure, normalizeToolPath, OUT_ROOT, SCRATCH_ROOT, sandboxFailure, WORKSPACE_ROOT, type SandboxFailure, type ReadResult } from "../sandbox/client";
+import { CLOUDFLARE_INSTRUCTIONS, CLOUDFLARE_RESOURCE_INSTRUCTIONS, decodeFileRead, EXEC_MAX_TIMEOUT_MS, formatBashOutput, isUnexpectedSandboxFailure, normalizeToolPath, OUT_ROOT, SCRATCH_ROOT, sandboxFailure, WORKSPACE_ROOT, type SandboxFailure, type ReadResult } from "../sandbox/client";
 
 type SandboxApi = Pick<SandboxDO, "exec" | "readFile" | "writeFile" | "editFile" | "readObject">;
 type WorkspaceReadInput = NonNullable<Parameters<SandboxApi["readFile"]>[1]> & { workspace: string; path: string };
@@ -127,15 +127,27 @@ export function createCodingExtension(deps: CodingDeps) {
     }),
     codingTool(deps, {
       name: "bash", kind: "coding_exec", replay: "unsafe", outputLimits: { retain: "tail" }, audit: ({ command }) => ({ commandLength: command.length }),
-      description: `Execute a bash command in the sandbox (default cwd=${SCRATCH_ROOT} for scratch, ${WORKSPACE_ROOT} for layerfs). Files written to ${OUT_ROOT} export as 7-day r2:// outputs on normal exit. Returns a plain text string (not a {content:[...]} object) containing stdout, stderr (last 64KB each), and non-zero exit status; default timeout ${DEFAULT_TIMEOUT_S}s, max ${EXEC_MAX_TIMEOUT_MS / 1000}s.`,
+      description: `Execute a bash command in the sandbox (default cwd=${SCRATCH_ROOT} for scratch, ${WORKSPACE_ROOT} for layerfs). Files written to ${OUT_ROOT} export as 7-day r2:// outputs on normal exit. Returns a plain text string (not a {content:[...]} object) containing stdout, stderr (up to 48KB combined, preserving both stdout and stderr tails when both are present), and non-zero exit status; default timeout ${DEFAULT_TIMEOUT_S}s, max ${EXEC_MAX_TIMEOUT_MS / 1000}s.`,
       parameters: Type.Object({ ...sandboxTarget, command: Type.String({ minLength: 1, description: "Bash command to execute" }), cwd: Type.Optional(Type.String({ minLength: 1, description: "Working directory (defaults to workspace root)" })),
         timeout: Type.Optional(Type.Number({ exclusiveMinimum: 0, maximum: EXEC_MAX_TIMEOUT_MS / 1000, description: `Timeout in seconds (default ${DEFAULT_TIMEOUT_S}, max ${EXEC_MAX_TIMEOUT_MS / 1000})` })) }, { additionalProperties: false }),
       run: async ({ command, cwd, timeout }, sandbox, api) => {
         const seconds = timeout ?? DEFAULT_TIMEOUT_S;
         const run = await sandbox.exec(command, { ...(cwd !== undefined ? { cwd: normalizeToolPath(cwd) } : {}), timeoutMs: Math.ceil(seconds * 1000), operationId: `task:${api.taskId}` });
-        const status = run.timedOut ? `Command timed out after ${seconds} seconds (sandbox commands are capped at ${EXEC_MAX_TIMEOUT_MS / 1000}s; do not repeat the same slow command or install large toolchains—split into smaller steps or use lightweight checks)` : run.code === 0 ? "" : `Command exited with code ${run.code}`;
+        const status = run.timedOut
+          ? `Command timed out after ${seconds} seconds (sandbox container was reset to terminate background processes; uncommitted workspace changes from this command were discarded; sandbox commands are capped at ${EXEC_MAX_TIMEOUT_MS / 1000}s—split into smaller steps or use lightweight checks)`
+          : run.oomKilled
+            ? run.code === null
+              ? "Command killed by container memory limit (OOM; container was reset; reduce peak memory usage or process data in smaller chunks)"
+              : `Command hit container memory limit (OOM, exit code ${run.code}; reduce peak memory usage or process data in smaller chunks)`
+            : run.code === null
+              ? "Command terminated by signal (container was reset; uncommitted workspace changes from this command were discarded)"
+              : run.code === 0 ? "" : `Command exited with code ${run.code}`;
         const exported = run.outputs?.length ? `[exported outputs]\n${run.outputs.map(i => `- ${i.name} (${i.bytes} B) -> ${i.path}`).join("\n")}` : "";
-        return { result: text([run.stdout, run.stderr ? `[stderr]\n${run.stderr}` : "", exported, status].filter(Boolean).join("\n") || "(no output)", status !== ""), outcome: run.timedOut ? "timeout" : "ok", audit: { code: run.code } };
+        return {
+          result: text(formatBashOutput({ stdout: run.stdout, stderr: run.stderr, exported, status }), status !== ""),
+          outcome: run.timedOut ? "timeout" : run.oomKilled ? "oom_killed" : "ok",
+          audit: { code: run.code, ...(run.oomKilled ? { oomKilled: true } : {}) },
+        };
       },
     }),
   ];

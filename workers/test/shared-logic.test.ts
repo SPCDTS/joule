@@ -3,7 +3,7 @@ import { inflateSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 import { buildRruleFromPreset, formatRelativeTime, formatRruleZh, formatUtcToBeijingInput, parseBeijingInputToUtc, parseRruleToPreset } from "../browser/ops-format";
 import { buildPairingPayload } from "../src/cua/pairing";
-import { classifyContainerExit } from "../src/sandbox/client";
+import { BASH_OUTPUT_MAX_BYTES, classifyContainerExit, formatBashOutput } from "../src/sandbox/client";
 import { classifyError } from "../src/shared/diagnostics";
 import { renderQrPng } from "../src/shared/qrcode-png";
 import { containsSecret, redactInPlace, safeClip } from "../src/shared/redact";
@@ -186,5 +186,39 @@ describe("diagnostics error classification", () => {
     const secretExit = classifyContainerExit(new Error("Bearer sk-proj-1234567890abcdefghij"));
     expect(secretExit.message).toBe("[redacted]");
     expect(JSON.stringify(secretExit)).not.toContain("sk-proj-");
+  });
+
+  it("formats dual-stream bash output within 48 KiB budget while preserving both tails and UTF-8 boundaries", () => {
+    const bigOut = "OUT_HEAD_" + "a".repeat(60 * 1024) + "_OUT_TAIL";
+    const bigErr = "ERR_HEAD_" + "e".repeat(60 * 1024) + "_ERR_TAIL";
+    const exported = "[exported outputs]\n- report.txt (12 B) -> r2://.tmp/report.txt";
+    const status = "Command exited with code 2";
+    const combined = formatBashOutput({ stdout: bigOut, stderr: bigErr, exported, status });
+    expect(Buffer.byteLength(combined, "utf8")).toBeLessThanOrEqual(BASH_OUTPUT_MAX_BYTES);
+    expect(combined).toContain("[stdout 前 ");
+    expect(combined).toContain("_OUT_TAIL\n[stderr]\n[stderr 前 ");
+    expect(combined).toContain("_ERR_TAIL");
+    expect(combined).toContain(exported);
+    expect(combined).toContain(status);
+
+    // Asymmetric: short stdout stays intact while large stderr takes remaining budget (and vice versa)
+    const shortOutLongErr = formatBashOutput({ stdout: "short-out", stderr: "ERR_" + "z".repeat(60 * 1024) + "_END", status });
+    expect(Buffer.byteLength(shortOutLongErr, "utf8")).toBeLessThanOrEqual(BASH_OUTPUT_MAX_BYTES);
+    expect(shortOutLongErr).toContain("short-out\n[stderr]\n[stderr 前 ");
+    expect(shortOutLongErr).toContain("_END");
+
+    const longOutShortErr = formatBashOutput({ stdout: "OUT_" + "x".repeat(60 * 1024) + "_END", stderr: "short-err", status });
+    expect(Buffer.byteLength(longOutShortErr, "utf8")).toBeLessThanOrEqual(BASH_OUTPUT_MAX_BYTES);
+    expect(longOutShortErr).toContain("[stdout 前 ");
+    expect(longOutShortErr).toContain("_END\n[stderr]\nshort-err");
+
+    // Multi-byte UTF-8 boundary check: zero U+FFFD replacement chars across CJK + 4-byte emoji
+    const utf8Out = "中文🚀".repeat(12_000) + "OUT_END";
+    const utf8Err = "报错⚠️".repeat(12_000) + "ERR_END";
+    const utf8Combined = formatBashOutput({ stdout: utf8Out, stderr: utf8Err, status }, 2048);
+    expect(Buffer.byteLength(utf8Combined, "utf8")).toBeLessThanOrEqual(2048);
+    expect(utf8Combined).not.toContain("\uFFFD");
+    expect(utf8Combined).toContain("OUT_END");
+    expect(utf8Combined).toContain("ERR_END");
   });
 });
