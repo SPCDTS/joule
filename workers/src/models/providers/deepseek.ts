@@ -3,7 +3,7 @@ import { deepseekProvider } from "@earendil-works/pi-ai/providers/deepseek";
 import { openAIResponsesApi } from "@earendil-works/pi-ai/api/openai-responses.lazy";
 import { isRecord } from "../../shared/guards";
 import { withResponsesSearch } from "../hosted-search";
-import type { ProviderSpec } from "../types";
+import { withProviderFetch, type ProviderSpec } from "../types";
 
 export const DEEPSEEK_PROVIDER = "deepseek";
 
@@ -21,5 +21,5 @@ export function withDeepSeekSearch(regular: ProviderStreams, responses: Provider
 
 export const DEEPSEEK_SPEC: ProviderSpec = {
   name: "DeepSeek", listed: () => true, unavailable: "missing_key", secretName: "DEEPSEEK_API_KEY",
-  create: () => { const provider = deepseekProvider(); return { ...provider, ...withDeepSeekSearch(provider) }; },
+  create: ({ fetch } = {}) => { const provider = deepseekProvider(); return { ...provider, ...withProviderFetch(withDeepSeekSearch(provider), fetch) }; },
 };

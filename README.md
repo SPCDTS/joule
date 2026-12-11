@@ -98,7 +98,7 @@ Joule 面向单人自托管部署，是一个以独立个体运行的个人智�
 </p>
 
 1. **事务性入队**：QQ、管理台、定时任务、外部事件与子任务汇报统一转为 `InboundInput` 写入 `inbound` SQLite 表，在同一事务中调用 `armPump()` 拨动单闹钟。
-2. **首行出站隔离**：`ThreadDO.alarm()` 与 `SubagentDO.alarm()` 第一行同步调用 `modelAlarm.dispatch()`，在全新的 `alarm()` 中派发 OpenAI 或 Codex 请求，隔离入站 RPC 对请求上下文的影响。
+2. **首行出站隔离**：`ThreadDO.alarm()` 与 `SubagentDO.alarm()` 第一行同步调用 `modelAlarm.dispatch()`，在全新的 `alarm()` 中派发模型请求，隔离入站 RPC 对请求上下文的影响。
 3. **非阻塞插话与驱逐恢复**：执行期间收到新输入写入 `InboxDoc`，按 `steer` 或 `followUp` 在工具边界消费；DO 被平台驱逐后，下一次 `alarm()` 从 `pi_*` 状态表安全续跑，结果未知的外部写操作不盲目重放。
 4. **空闲零计费休眠**：所有输入、记忆抽取、投影同步与子任务定时器清零后调用 `deleteAlarm()`，对象进入休眠状态。
 

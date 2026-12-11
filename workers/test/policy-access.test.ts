@@ -136,12 +136,12 @@ describe("personal agent policy boundaries & ordinary QQ chat isolation", () => 
       // Turn 1: owner interactive
       { name: "mind_recall", args: { query: "基准" } }, { name: "", args: {} },
       // Turn 2: external QQ group tests cross-scope deny, secret redaction on send_message, context_denied, external_turn_denied
-      { name: "send_message", args: { target: "qq:private:10000001", text: "跨会话" } },
+      { name: "send_message", args: { target: "qq:private:10000001", text: "跨会话", final: true } },
       { name: "qq_read", args: { kind: "context", target: "private:10000001" } },
       { name: "codemode", args: { code: 'try { text(JSON.stringify(await tools.mind_remember({ domain: "owner", visibility: "owner_private", text: "越权记忆" }))); } catch (e) { text(String(e)); }' } },
       { name: "send_message", args: { text: "回复凭据 sk-test-secret-1234567890abcdef", final: true } },
       // Turn 3: external email tests send_message denial
-      { name: "send_message", args: { text: "邮件不走QQ" } }, { name: "", args: {} },
+      { name: "send_message", args: { text: "邮件不走QQ", final: true } }, { name: "", args: {} },
       // Turn 4: schedule_run tests Tier 2 interception via codemode
       { name: "codemode", args: { code: 'try { text(JSON.stringify(await tools.gmail_send({ to: "dest@example.com", subject: "Auto", text: "Hi", idempotencyKey: "prefix-auto-1" }))); } catch (e) { text(String(e)); }' } },
       { name: "", args: {} },
@@ -206,6 +206,7 @@ describe("personal agent policy boundaries & ordinary QQ chat isolation", () => 
     expect(finalSerialized).toContain("<untrusted-external-message");
     expect(finalSerialized).toContain('scope=\\"group:200000001\\"');
     expect(finalSerialized).toContain('channel=\\"email\\"');
+    expect(finalSerialized).toContain("主题：Hello）。本回合处于外部通道受限模式");
     expect(finalSerialized).not.toContain("<untrusted-external-message_");
   });
 

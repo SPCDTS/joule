@@ -5,7 +5,7 @@ import { googleProvider } from "@earendil-works/pi-ai/providers/google";
 import { GOOGLE_MODELS } from "@earendil-works/pi-ai/providers/google.models";
 import { isRecord } from "../../shared/guards";
 import type { SearchItem, SearchMessage, SearchOptions } from "../hosted-search";
-import type { ProviderSpec } from "../types";
+import { withProviderFetch, type ProviderSpec } from "../types";
 
 type UserBlock = Exclude<UserMessage["content"], string>[number];
 export const GOOGLE_PROVIDER = "google";
@@ -150,5 +150,5 @@ export function withGoogleSearch(regular: ProviderStreams): ProviderStreams {
 }
 export const GOOGLE_SPEC: ProviderSpec = {
   name: "Gemini", listed: () => true, unavailable: "missing_gemini_key", secretName: "GEMINI_API_KEY",
-  create: (): Provider => { const p = googleProvider(), catalog = geminiModels(); return { ...p, getModels: () => catalog, getAllModels: () => catalog, ...withGoogleSearch(p) }; },
+  create: ({ fetch } = {}): Provider => { const p = googleProvider(), catalog = geminiModels(); return { ...p, getModels: () => catalog, getAllModels: () => catalog, ...withProviderFetch(withGoogleSearch(p), fetch) }; },
 };

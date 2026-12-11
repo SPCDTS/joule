@@ -243,7 +243,7 @@ export class ParentSubagents {
       const seq = (row.watch_seq ?? 0) + 1;
       const liveSummary = child === "unreachable" ? "" : formatSubagentLiveSummary(now, { createdAt: row.created_at, progress: child.progress, activityAt: child.activityAt, live: child.live });
       if (decision.action === "progress") {
-        const detail = `${liveSummary}。\n子任务仍在正常推进中。请用 send_message（不带 final）简短同步一句当前进展给用户，勿重复前面已说明过的限制，发完继续等待子任务完成（不要取消或宣告结束）。`;
+        const detail = `${liveSummary}。\n子任务仍在正常推进中。请用 send_message(final:false) 简短同步一句当前进展给用户，勿重复前面已说明过的限制，发完继续等待子任务完成（不要取消或宣告结束）。`;
         await this.host.wake(this.input(row, identity, reportKey(row.id, `watch-progress@${seq}`), watchReportText("progress", row.id, row.task, detail)));
         await this.host.db.run("UPDATE subagents SET watch_seq=?,last_progress_at=?,watch_alert_at=? WHERE id=?", seq, now, now, row.id);
         await this.host.audit("subagent_watch", { id: row.id, action: "progress", idleMs: decision.idleMs, seq });

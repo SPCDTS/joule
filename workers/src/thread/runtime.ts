@@ -244,10 +244,10 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
           createWebPageTool(),
           host.skills.tool(),
           defineTool({
-            name: "send_message", replay: "unsafe", description: "向用户发送消息。用户只能看到 text 中的纯文本与 images 中的图片。",
+            name: "send_message", replay: "unsafe", description: "向用户发送消息。用户只能看到 text 中的纯文本与 images 中的图片。每次调用必须显式传入 final：最终答复且发完即结束本回合时传 true（不要发完后再输出「已回复对方」等内部文字）；中间进度消息或发完仍需继续调工具时传 false。",
             parameters: Type.Object({
               text: Type.String({ maxLength: 4000, description: "展示给用户的纯文本正文（配 images 时可留空）。不用 Markdown 链接或内部检索引用标记。" }),
-              final: Type.Optional(Type.Boolean({ default: false, description: "仅在本轮工作全部完成、单独发送最终答复时设为 true；进度消息省略。" })),
+              final: Type.Boolean({ description: "必填：true 表示最终答复，发送成功后直接结束本回合（勿再输出内部总结）；false 表示中间进度消息或发完仍需继续调工具（如网页跨目标发 QQ 后还需回网页汇报）。" }),
               images: Type.Optional(Type.Array(Type.String({ pattern: "^[a-f0-9]{64}$" }), { maxItems: 5, description: "当前会话已有的私有图片资产 ID，最多 5 个；外部或 Agent 回合不可用，已接收的附件请用 send_file。" })),
               target: Type.Optional(Type.String({ pattern: "^qq:(group|private):[1-9][0-9]{0,19}$", description: "默认回复当前通道（Web 回合省略时只展示在 Web）。指定 QQ 目标用 qq:group:ID 或 qq:private:ID（主人直接消息或定时任务回合需发往指定 QQ 时填写）。" })),
             }, { additionalProperties: false }),
