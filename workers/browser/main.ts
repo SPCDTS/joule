@@ -1,6 +1,7 @@
 import type { UiTabsElement } from "@ui-sdk/web";
 import { loginSession, logoutSession, readToken, restoreSession, seedCookieSessionHint } from "./api";
 import { $, dlg, el, inp } from "./dom";
+import { initDisclosure, syncDisclosure } from "./disclosure";
 import { initLive, startLive, stopLive } from "./live";
 import { withViewTransition } from "./motion";
 import { cs, isSpecialHash, listPages, parseNavHash, runtimeHooks, state, syncNavHash } from "./state";
@@ -63,7 +64,7 @@ function showManagement(view: string, subtab?: string) {
   }
 }
 
-async function loadSubtab(view: string, tab: string): Promise<unknown> {
+async function dispatchSubtab(view: string, tab: string): Promise<unknown> {
   if (view === "models") {
     const m = await ensureModels();
     if (tab === "models-mcp") return m.loadMcpServers();
@@ -99,6 +100,12 @@ async function loadSubtab(view: string, tab: string): Promise<unknown> {
     return a.loadAccessOps();
   }
   if (view === "workspace") return (await ensureWorkspace()).loadWorkspace();
+}
+
+async function loadSubtab(view: string, tab: string): Promise<unknown> {
+  const result = await dispatchSubtab(view, tab);
+  syncDisclosure(managementPages[view] ?? document);
+  return result;
 }
 
 async function loadManagement(view: string) {
@@ -219,6 +226,7 @@ Object.assign(runtimeHooks, {
 });
 
 // === 初始化与路由启动 ===
+initDisclosure();
 for (const page of $("view-manage").querySelectorAll<HTMLElement>("[data-management]")) {
   const view = page.dataset.management!; managementPages[view] = page;
   if (page.localName === "ui-tabs") page.addEventListener("valuechange", e => {

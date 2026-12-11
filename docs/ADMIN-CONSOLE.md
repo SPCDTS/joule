@@ -16,7 +16,7 @@
   - Gmail、Outlook 与 Joule 邮箱卡片显示发件人、主题和摘要，GitHub 卡片显示仓库、关联条目和动作。同批事件默认展开前两条，其余可按需展开。窄屏上使用「切换会话」打开列表，使用「会话工具」进入历史等操作。
   - 选择已有会话继续同一线程，显示最近 100 条消息以及子任务报告、外部事件与模型回答。网页发言使用稳定 UUID（断网重试不重复入队），回复留在网页。点击子 agent 在中间同一对话区只读查看，保留父会话草稿。
 - 键盘切换管理分区时，Tab 进入标签栏，左右方向键移动焦点，Enter 或空格打开所选页面（并支持全局快捷键 `1–8` 切视图、`r` 刷新、`?` 看快捷键说明）。在会话列表中，上下键浏览会话，左右键展开或收起子 agent，Enter 打开当前行。会话中的「更多操作」支持方向键选择，按 Esc 收起并返回触发按钮。
-- **工作与系统分区**（进入对应视图才按需加载，不增加后台轮询；各分区通过顶部二级 Sub-tabs 切换，低频大表单默认折叠收起）：
+- **工作与系统分区**（进入对应视图才按需加载，不增加后台轮询；各分区通过顶部二级子标签切换，低频配置区采用只读摘要与可展开编辑面板的渐进式披露，次要筛选与创建面板默认收起，「刷新」操作统一使用图标按钮）：
   - **提案与收件箱**：分「待审提案」（审核并批准或拒绝 Tier 2 高风险 `ActionProposal`）与「外部收件箱」（确认已读或忽略外部通道转交条目）。
   - **大脑与记忆**：分「长期记忆」「活跃会话」「技能目录」「全局人格」「大脑总览」子标签，涵盖统一长期记忆筛选/增删改/遗忘恢复与触发整理、会话状态与停止/重置、技能 `SKILL.md` 与加密登录态、全局人格设定，以及 `MindDO` 自我认知、主人画像、联系人图谱与承诺待办管理（详见 [记忆系统](MEMORY-SYSTEM.md)）。
   - **工作区**：展示 `owner` 主工作区与 `sandbox_create` 创建的隔离沙箱池（支持自定义标签与存储模式新建、查看绑定任务数与回收闲置沙箱），顶部状态卡片呈现容器运行态、工作区存储模式切换（「切换为持久化 LayerFS」/「切换为暂存 /scratch」）、`/scratch` 备份容量或 LayerFS `/workspace` 占用与 `r2://` 对象占用，并支持停止容器、清空 `/scratch` 或在 LayerFS 模式下「执行存储回收」；下方分栏提供多级可折叠目录树浏览器、文本与图片在线预览、文本在线编辑保存、上传与删除（支持 `?sandboxId=...` 切换不同工作区）。
@@ -50,7 +50,7 @@
 | 模块 | 职责 |
 | --- | --- |
 | `workers/browser/index.html`、`admin.css`、`motion.css` | 静态页面壳、与首页对齐的极简主题样式及克制动效系统，一次性动效仅使用 `transform` 与 `opacity` |
-| `workers/browser/*.ts`、`site/pixel-engine.ts` | 浏览器交互、数字缓动与视图揭示过渡 `motion.ts`、按需加载登录像素画 `login-art.ts`、共享像素引擎 `pixel-engine.ts` 及状态管理（经 `tsconfig.browser.json` 严格检查，由 `workers/scripts/build-admin.mjs` 分块打包为 `ADMIN_ASSETS`） |
+| `workers/browser/*.ts`、`site/pixel-engine.ts` | 浏览器交互、渐进式披露摘要与筛选徽章 `disclosure.ts`、数字缓动与视图揭示过渡 `motion.ts`、按需加载登录像素画 `login-art.ts`、共享像素引擎 `pixel-engine.ts` 及状态管理（经 `tsconfig.browser.json` 严格检查，由 `workers/scripts/build-admin.mjs` 分块打包为 `ADMIN_ASSETS`） |
 | `workers/src/admin/routes.ts` 及子路由 | 统一 Bearer / `HttpOnly` 会话票据鉴权、参数校验与 DO RPC 转发 |
 | `workers/src/requests/` | `capture.ts`（模型请求、脱敏快照与工具执行追踪采集）、`do.ts`（SQLite 索引、聚合、回合轨迹与保留清理）、`live-hub.ts`（`/admin/live` 实时推送中心）、`types.ts`（数据结构定义） |
 

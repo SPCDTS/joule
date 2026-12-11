@@ -255,6 +255,13 @@ async function test({ call, evaluate, errors }) {
     await click('[data-view="' + view + '"]'); await settle();
     const labels = await evaluate(() => [...document.querySelectorAll('[role="tab"]')].filter(el => el.checkVisibility()).map(el => el.textContent.trim()));
     assert.equal(labels.length, expected, view); assert.equal(await selected(), labels[0]);
+    if (view === "memory") {
+      assert.equal(await evaluate(() => document.getElementById("mem-filter-panel").hidden), true);
+      await click('[data-filter-toggle="mem-filter-panel"]');
+      assert.equal(await evaluate(() => document.getElementById("mem-filter-panel").hidden), false);
+      await click('[data-filter-toggle="mem-filter-panel"]');
+      assert.equal(await evaluate(() => document.getElementById("mem-filter-panel").hidden), true);
+    }
     await evaluate(() => [...document.querySelectorAll('[role="tab"]')].find(n => n.checkVisibility() && n.getAttribute("aria-selected") === "true").focus());
     const before = await count("/admin/cua/devices");
     await key("ArrowRight"); assert.equal(await selected(), labels[0]);
@@ -292,6 +299,12 @@ async function test({ call, evaluate, errors }) {
       await settle();
     }
     await perform(tabs.ref, "setValue", [labels.at(-1)]); assert.equal(await selected(), labels.at(-1));
+    if (view === "models") {
+      await settle();
+      const previewRows = await evaluate(() => document.querySelectorAll("#settings-section .fold-preview .fold-row").length);
+      assert.ok(previewRows >= 3, "QQ 响应与状态折叠摘要应包含字段：" + previewRows);
+      assert.equal(await evaluate(() => document.querySelector("#settings-section .fold-sheet").open), false);
+    }
   }
   await click('[data-view="workspace"]'); await waitVisibility("#workspace-current", true);
   assert.match(await evaluate(() => document.getElementById("workspace-current").textContent), /owner/);

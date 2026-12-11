@@ -56,6 +56,7 @@
 .manage-page > .console-head,
 .manage-page > ui-tabs-panel { animation: fx-rise 0.3s var(--fx-ease) both; }
 .filter-panel:not([hidden]) { animation: fx-rise 0.25s var(--fx-ease) both; }
+.fold-sheet[open] > :not(summary) { animation: fx-rise 0.25s var(--fx-ease) both; }
 
 @supports (animation-timeline: view()) {
   .manage-page .card,
