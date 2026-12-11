@@ -8,7 +8,7 @@ import { DEFAULT_GITHUB, type GitHubDelivery } from "../github/model";
 import { errorKind, GmailClient, type GmailErrorKind, type SendRequest } from "../gmail/client";
 import { GmailAuth } from "../gmail/oauth";
 import type { Incoming } from "../mail/messages";
-import { MAIL_RATE_LIMIT, mailThreadKey } from "../mail/guard";
+import { MAIL_RATE_LIMIT } from "../mail/guard";
 import type { SendDraft } from "../mail/model";
 import { MailStore } from "../mail/store";
 import { redactInPlace } from "../shared/redact";
@@ -119,8 +119,7 @@ export class EventsDO extends DurableObject<Env> {
   async receiveMail(message: Incoming) {
     const cleanSubject = redactInPlace(message.subject).text;
     if (!this.mail.receive({ ...message, subject: cleanSubject })) return;
-    await this.accept("mailbox", [{ source: "mailbox", externalId: message.id, ref: message.id, occurredAt: Date.now(), kind: "email", title: cleanSubject, actor: message.sender, summary: "寄给 " + message.mailbox, labels: ["INBOX"] }], message.id);
-    this.mail.markNotified(message.id); await this.schedule();
+    this.mail.markNotified(message.id);
     if (message.loop) return;
     const envelopeSender = (message.envelopeFrom || message.sender).trim().toLowerCase(), now = Date.now();
     const row = this.sql.exec<{ window_start: number; count: number }>("SELECT window_start,count FROM mail_rate_limit WHERE sender=?", envelopeSender).toArray()[0];
@@ -131,11 +130,10 @@ export class EventsDO extends DurableObject<Env> {
     }
     this.sql.exec("INSERT INTO mail_rate_limit(sender,window_start,count) VALUES(?,?,1) ON CONFLICT(sender) DO UPDATE SET count=CASE WHEN ?-window_start<? THEN count+1 ELSE 1 END, window_start=CASE WHEN ?-window_start<? THEN window_start ELSE ? END",
       envelopeSender, now, now, MAIL_RATE_LIMIT.windowMs, now, MAIL_RATE_LIMIT.windowMs, now);
-    const thread = mailThreadKey(message.mailbox, envelopeSender, cleanSubject);
     const body = redactInPlace(message.previewText || cleanSubject || "（无正文）").text;
     const prompt = `收到来自 ${envelopeSender} 寄给 ${message.mailbox} 的邮件（主题：${cleanSubject || "无主题"}）：\n\n${body}`;
-    await this.env.THREAD.getByName(thread).deliverWork({
-      thread, messageId: `mail:${message.id}`, kind: "message", text: prompt,
+    await this.env.THREAD.getByName("owner").deliverMail({
+      messageId: `mail:${message.id}`, text: prompt,
       sender: envelopeSender, senderLabel: message.sender, mailbox: message.mailbox, mailId: message.id, subject: cleanSubject,
     }).catch(() => {});
   }

@@ -3,7 +3,7 @@ import { FILE_MAX_BYTES } from "../media/model";
 import { scopePrefix } from "../media/repository";
 import { classifyError } from "../shared/diagnostics";
 import { sha256Hex } from "../shared/hash";
-import { isUnexpectedSandboxFailure, relativeSandboxPath, SandboxError, sandboxFailure, sandboxPath, SCRATCH_ROOT, type ExecResult, type ExportedOutput, type FileEdit, type ReadResult, type SandboxClient, type SandboxFailure, type ScratchStamp, type SkillDirPackage } from "./client";
+import { isUnexpectedSandboxFailure, OUT_ROOT, relativeSandboxPath, SandboxError, sandboxFailure, sandboxPath, SCRATCH_ROOT, WORKSPACE_ROOT, workspaceRootFor, type ExecResult, type ExportedOutput, type FileEdit, type LayerfsMountConfig, type ReadResult, type SandboxClient, type SandboxFailure, type ScratchStamp, type SkillDirPackage, type WorkspaceStorageKind } from "./client";
 
 export const SCRATCH_TTL_MS = 48 * 3600_000;
 const SCRATCH_MAX_BYTES = 32 * 1024 * 1024, SCRATCH_MAX_FILES = 5000, OUT_MAX_FILES = 10, OUT_MAX_TOTAL_BYTES = 20 * 1024 * 1024;
@@ -26,6 +26,7 @@ type ScratchRow = { record_json: string; signature: string; updated_at: number; 
 type ScratchSyncPlan = { kind: "noop" } | { kind: "delete"; oldRecordJson: string } | { kind: "touch"; expiresAt: number } | { kind: "replace"; record: DirectoryBackupRecord; signature: string; updatedAt: number; expiresAt: number; oldRecordJson?: string };
 
 const isScratchPath = (p: string) => p === SCRATCH_ROOT || p.startsWith(SCRATCH_ROOT + "/");
+const isWorkspacePath = (p: string) => p === WORKSPACE_ROOT || p.startsWith(WORKSPACE_ROOT + "/");
 
 export class WorkspaceManager {
   private queue: Promise<unknown> = Promise.resolve();
@@ -33,11 +34,19 @@ export class WorkspaceManager {
   private tablesReady = false;
   constructor(private readonly deps: {
     workspace: string; bucket: R2Bucket; storage: WorkspaceStorage; runtime: SandboxClient;
+    storageMode?(): WorkspaceStorageKind;
+    layerfsConfig?(): Promise<LayerfsMountConfig>;
+    purgeLayerfs?(): Promise<void>;
+    gcLayerfs?(options: { dryRun: boolean; graceMs: number }): Promise<{ scanned: number; candidates: number; deleted: number }>;
     resetRuntime(): Promise<unknown>; runtimeReady(): boolean;
     exportOutput?(relativePath: string, bytes: Uint8Array): Promise<ExportedOutput>; discardOutput?(ref: string): Promise<void>;
     onScratchChanged?(): Promise<void>; onDiag?(input: { level?: "warn" | "error"; event: string; stage?: string; error?: unknown; code?: string; detail?: Record<string, string | number | boolean | null> }): void;
     onTelemetryEvent?(kind: "scratch_restore_failed" | "out_export_failed"): void;
   }) {}
+
+  private mode(): WorkspaceStorageKind { return this.deps.storageMode ? this.deps.storageMode() : "scratch"; }
+  private rootPath(): string { return workspaceRootFor(this.mode()); }
+  private resolvePath(raw: string): string { const root = this.rootPath(); return sandboxPath(raw, root, [root, OUT_ROOT]); }
 
   private diag(input: { level?: "warn" | "error"; event: string; stage?: string; error?: unknown; code?: string; detail?: Record<string, string | number | boolean | null> }) {
     if (this.deps.onDiag) { this.deps.onDiag(input); return; }
@@ -101,7 +110,7 @@ export class WorkspaceManager {
   private async deleteScratchObject(json: string, strict = false) { const p = this.parseScratchRecord(json); if (p?.id) await this.deleteScratchObjectById(p.id, strict); }
   private async notifyScratchChanged() { try { await this.deps.onScratchChanged?.(); } catch (error) { this.diag({ level: "warn", event: "workspace_scratch_alarm_failed", error }); } }
 
-  nextScratchExpiry(): number | null { this.ensureTables(); return this.deps.storage.sql.exec<{ expires_at: number }>("SELECT expires_at FROM workspace_scratch WHERE id=1").toArray()[0]?.expires_at ?? null; }
+  nextScratchExpiry(): number | null { if (this.mode() === "layerfs") return null; this.ensureTables(); return this.deps.storage.sql.exec<{ expires_at: number }>("SELECT expires_at FROM workspace_scratch WHERE id=1").toArray()[0]?.expires_at ?? null; }
   scratchStatus(): ScratchStatus {
     this.ensureTables();
     const row = this.deps.storage.sql.exec<ScratchRow>("SELECT record_json, signature, updated_at, expires_at FROM workspace_scratch WHERE id=1").toArray()[0];
@@ -146,7 +155,11 @@ export class WorkspaceManager {
     if (this.hydrated && this.deps.runtimeReady()) return;
     this.hydrated = false;
     await this.deps.resetRuntime();
-    await this.restoreScratchOnBoot();
+    if (this.mode() === "layerfs") {
+      if (!this.deps.layerfsConfig || !this.deps.runtime.layerfsMount) throw new Error("layerfs_unconfigured");
+      await this.deps.runtime.layerfsMount(await this.deps.layerfsConfig());
+    }
+    else await this.restoreScratchOnBoot();
     this.hydrated = true;
   }
   private async collectExecOutputs(exec: ExecResult): Promise<ExecResult> {
@@ -179,11 +192,11 @@ export class WorkspaceManager {
   }
   private execute(op: WorkspaceOperation): Promise<WorkspaceOperationResult> {
     switch (op.kind) {
-      case "exec": return this.deps.runtime.exec(op.command, { cwd: op.cwd, timeoutMs: op.timeoutMs ?? 60000 });
-      case "read": return this.deps.runtime.readFile(op.path, { offset: op.offset, limit: op.limit });
-      case "write": return this.deps.runtime.writeFile(op.path, op.text);
-      case "writeBytes": return this.deps.runtime.writeFile(op.path, op.data);
-      case "edit": return this.deps.runtime.editFile(op.path, op.edits);
+      case "exec": return this.deps.runtime.exec(op.command, { cwd: op.cwd ? this.resolvePath(op.cwd) : this.rootPath(), timeoutMs: op.timeoutMs ?? 60000 });
+      case "read": return this.deps.runtime.readFile(this.resolvePath(op.path), { offset: op.offset, limit: op.limit });
+      case "write": return this.deps.runtime.writeFile(this.resolvePath(op.path), op.text);
+      case "writeBytes": return this.deps.runtime.writeFile(this.resolvePath(op.path), op.data);
+      case "edit": return this.deps.runtime.editFile(this.resolvePath(op.path), op.edits);
     }
   }
   run(input: { operationId: string; operation: WorkspaceOperation }): Promise<WorkspaceRunResult> {
@@ -221,7 +234,13 @@ export class WorkspaceManager {
           executed = true;
           stage = "persist";
           const inlineScratch = input.operation.kind === "exec" && "stdout" in rawResult ? rawResult.scratch : undefined;
-          if ((input.operation.kind === "exec" && inlineScratch) || (input.operation.kind !== "exec" && isScratchPath(sandboxPath(input.operation.path)))) pendingScratch = await this.prepareScratchSync(inlineScratch);
+          if (this.mode() === "layerfs") {
+            if (input.operation.kind === "exec" || isWorkspacePath(this.resolvePath(input.operation.path))) {
+              await this.deps.runtime.layerfsCommit?.(`op:${input.operationId.slice(0, 64)}`);
+            }
+          } else if ((input.operation.kind === "exec" && inlineScratch) || (input.operation.kind !== "exec" && isScratchPath(this.resolvePath(input.operation.path)))) {
+            pendingScratch = await this.prepareScratchSync(inlineScratch);
+          }
           if (await this.deps.storage.get<number>(EPOCH) !== epoch) throw new Error("workspace_conflict");
           const result = input.operation.kind === "exec" && "stdout" in rawResult ? await this.collectExecOutputs(rawResult) : rawResult;
           if (input.operation.kind === "exec" && "outputs" in result && result.outputs?.length) exportedOutputs = result.outputs;
@@ -265,14 +284,64 @@ export class WorkspaceManager {
   }
   readBlob(path: string, maxBytes = FILE_MAX_BYTES): Promise<{ bytes: Uint8Array; mime: string; name: string }> {
     return this.serial(async () => {
-      try { await this.ensureRuntime(); const norm = sandboxPath(path), bytes = await this.deps.runtime.readBlob(norm); if (bytes.byteLength > maxBytes) throw new Error("file_too_large"); return { bytes, mime: "application/octet-stream", name: norm.split("/").at(-1) ?? "file" }; }
+      try { await this.ensureRuntime(); const norm = this.resolvePath(path), bytes = await this.deps.runtime.readBlob(norm); if (bytes.byteLength > maxBytes) throw new Error("file_too_large"); return { bytes, mime: "application/octet-stream", name: norm.split("/").at(-1) ?? "file" }; }
       catch (error) { this.diagUnexpected("read", "readBlob", error); throw error; }
     });
   }
-  readSkillDir(path: string): Promise<SkillDirPackage> { return this.serial(async () => { await this.ensureRuntime(); if (!this.deps.runtime.readSkillDir) throw new Error("sandbox_unavailable"); return this.deps.runtime.readSkillDir(sandboxPath(path)); }); }
-  resetRuntime(): Promise<{ reset: boolean }> { return this.serial(async () => { this.hydrated = false; await this.deps.storage.put(EPOCH, (await this.deps.storage.get<number>(EPOCH) ?? 0) + 1); return { reset: Boolean(await this.deps.resetRuntime()) }; }); }
+  readSkillDir(path: string): Promise<SkillDirPackage> { return this.serial(async () => { await this.ensureRuntime(); if (!this.deps.runtime.readSkillDir) throw new Error("sandbox_unavailable"); return this.deps.runtime.readSkillDir(this.resolvePath(path)); }); }
+  resetRuntime(): Promise<{ reset: boolean }> {
+    return this.serial(async () => {
+      if (this.mode() === "layerfs" && this.deps.runtimeReady()) await this.deps.runtime.layerfsUnmount?.().catch(() => {});
+      this.hydrated = false;
+      await this.deps.storage.put(EPOCH, (await this.deps.storage.get<number>(EPOCH) ?? 0) + 1);
+      return { reset: Boolean(await this.deps.resetRuntime()) };
+    });
+  }
+  switchStorage(apply: () => Promise<void>): Promise<{ reset: boolean }> {
+    return this.serial(async () => {
+      if (this.mode() === "layerfs" && this.deps.runtimeReady()) await this.deps.runtime.layerfsUnmount?.().catch(() => {});
+      await apply();
+      this.hydrated = false;
+      await this.deps.storage.put(EPOCH, (await this.deps.storage.get<number>(EPOCH) ?? 0) + 1);
+      return { reset: Boolean(await this.deps.resetRuntime()) };
+    });
+  }
+  clearScratch(): Promise<{ cleared: boolean; reset: boolean }> {
+    return this.serial(async () => {
+      if (this.mode() === "layerfs") return { cleared: false, reset: false };
+      this.ensureTables();
+      const row = this.deps.storage.sql.exec<ScratchRow>("SELECT record_json, expires_at FROM workspace_scratch WHERE id=1").toArray()[0];
+      if (row) await this.deleteScratchObject(row.record_json, true);
+      await this.sweepPrefix(`${await this.scratchPrefix()}/`, 200, false, () => false);
+      this.deps.storage.sql.exec("DELETE FROM workspace_scratch WHERE id=1");
+      await this.notifyScratchChanged();
+      this.hydrated = false;
+      await this.deps.storage.put(EPOCH, (await this.deps.storage.get<number>(EPOCH) ?? 0) + 1);
+      const reset = Boolean(await this.deps.resetRuntime());
+      return { cleared: Boolean(row), reset };
+    });
+  }
+  purge(): Promise<{ clearedScratch: boolean; reset: boolean }> {
+    return this.serial(async () => {
+      if (this.mode() === "layerfs" && this.deps.runtimeReady()) await this.deps.runtime.layerfsUnmount?.().catch(() => {});
+      this.ensureTables();
+      const row = this.deps.storage.sql.exec<ScratchRow>("SELECT record_json, expires_at FROM workspace_scratch WHERE id=1").toArray()[0];
+      if (row) await this.deleteScratchObject(row.record_json, true);
+      await this.sweepPrefix(`${await this.scratchPrefix()}/`, 200, false, () => false);
+      await this.sweepPrefix(`${await this.resultsPrefix()}/`, 200, false, () => false);
+      await this.deps.purgeLayerfs?.();
+      this.deps.storage.sql.exec("DELETE FROM workspace_scratch");
+      this.deps.storage.sql.exec("DELETE FROM workspace_ops");
+      await this.notifyScratchChanged();
+      this.hydrated = false;
+      await this.deps.storage.put(EPOCH, (await this.deps.storage.get<number>(EPOCH) ?? 0) + 1);
+      const reset = Boolean(await this.deps.resetRuntime());
+      return { clearedScratch: Boolean(row), reset };
+    });
+  }
   cleanupExpiredScratch(): Promise<{ cleared: boolean }> { return this.serial(() => this.cleanupExpiredScratchImpl()); }
   private async cleanupExpiredScratchImpl() {
+    if (this.mode() === "layerfs") return { cleared: false };
     this.ensureTables();
     const row = this.deps.storage.sql.exec<ScratchRow>("SELECT record_json, expires_at FROM workspace_scratch WHERE id=1").toArray()[0];
     if (!row || Date.now() < row.expires_at) return { cleared: false };
@@ -303,7 +372,10 @@ export class WorkspaceManager {
       const resultsRoot = await this.resultsPrefix();
       const recent = new Set(this.deps.storage.sql.exec<{ op_key: string }>("SELECT op_key FROM workspace_ops WHERE state='committed' AND result_json IS NOT NULL").toArray().map(r => `${resultsRoot}/${r.op_key.slice("workspace:op:".length)}`));
       const r = await this.sweepPrefix(`${resultsRoot}/`, batch, dryRun, (k, u) => recent.has(k) || u > now - OP_HISTORY_RETENTION_MS);
-      return { scanned: s.scanned + r.scanned, candidates: s.candidates + r.candidates, deleted: s.deleted + r.deleted, dryRun };
+      const l = this.mode() === "layerfs" && this.deps.gcLayerfs
+        ? await this.deps.gcLayerfs({ dryRun, graceMs: options.graceMs ?? 86400_000 })
+        : { scanned: 0, candidates: 0, deleted: 0 };
+      return { scanned: s.scanned + r.scanned + l.scanned, candidates: s.candidates + r.candidates + l.candidates, deleted: s.deleted + r.deleted + l.deleted, dryRun };
     });
   }
 }

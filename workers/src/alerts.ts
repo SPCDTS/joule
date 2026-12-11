@@ -4,11 +4,11 @@ import { Check } from "typebox/value";
 import type { OpsSettings } from "./settings";
 
 const AlertKindSchema = Type.Union([Type.Literal("model_auth"), Type.Literal("credential_login"), Type.Literal("model_failures"), Type.Literal("qq_disconnect"), Type.Literal("schedule_paused"), Type.Literal("event_source"), Type.Literal("sandbox_error")]);
-const AlertInputSchema = Type.Object({ kind: AlertKindSchema, scope: Type.String({ minLength: 1, maxLength: 100 }), episode: Type.String({ minLength: 1, maxLength: 200 }), origin: Type.Union([Type.Literal("qq"), Type.Literal("web")]), message: Type.String({ minLength: 1, maxLength: 1000 }) }, { additionalProperties: false });
+const AlertInputSchema = Type.Object({ kind: AlertKindSchema, scope: Type.String({ minLength: 1, maxLength: 100 }), episode: Type.String({ minLength: 1, maxLength: 200 }), origin: Type.Union([Type.Literal("qq"), Type.Literal("web"), Type.Literal("mail")]), message: Type.String({ minLength: 1, maxLength: 1000 }) }, { additionalProperties: false });
 export type AlertInput = Static<typeof AlertInputSchema>;
 type AlertView = AlertInput & { id: string; createdAt: number; updatedAt: number; closedAt: number | null; ackedAt: number | null; notifiedAt: number | null; deliveryId: string | null; status: string; occurrences: number; lastSeenAt: number };
 type AlertRow = { id: string; kind: AlertInput["kind"]; scope: string; episode: string; origin: AlertInput["origin"]; message: string; created_at: number; updated_at: number; closed_at: number | null; acked_at?: number | null; notified_at: number | null; delivery_id: string | null; status: string; occurrences?: number; last_seen_at?: number | null };
-export type TurnReport = { scope: string; origin: "qq" | "web"; outcome: "ok" | "failed" | "auth_failed" };
+export type TurnReport = { scope: string; origin: "qq" | "web" | "mail"; outcome: "ok" | "failed" | "auth_failed" };
 
 export class AlertStore {
   constructor(private readonly storage: DurableObjectStorage) {
@@ -29,7 +29,7 @@ export class AlertStore {
     if (!Check(AlertInputSchema, input)) throw new Error("invalid_alert");
     const id = JSON.stringify([input.kind, input.scope, input.origin, input.episode]), existed = Boolean(this.get(id));
     this.storage.sql.exec(`INSERT INTO ops_alerts(id,kind,scope,episode,origin,message,created_at,updated_at,status,occurrences,last_seen_at) VALUES (?,?,?,?,?,?,?,?,?,1,?) ON CONFLICT(id) DO UPDATE SET message=excluded.message,updated_at=excluded.updated_at,last_seen_at=excluded.last_seen_at,occurrences=ops_alerts.occurrences+1 WHERE ops_alerts.closed_at IS NULL`,
-      id, input.kind, input.scope, input.episode, input.origin, input.message, now, now, input.origin === "web" ? "panel" : "pending", now);
+      id, input.kind, input.scope, input.episode, input.origin, input.message, now, now, input.origin === "qq" ? "pending" : "panel", now);
     if (!existed) this.prune(id);
     const row = this.get(id); if (!row) throw new Error("alert_not_found"); return row;
   }

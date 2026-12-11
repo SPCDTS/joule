@@ -3,28 +3,24 @@ import assert from "node:assert/strict";
 import { ADMIN_PAGE_HTML } from "../src/admin/app.generated.ts";
 import { bundleModule, mountDom } from "./browser-harness.mjs";
 
-test("memory-ops 视图覆盖记忆乱序保护、画像冲突、Skill 运行时授权及 GitHub/Outlook/Mail/Events", async () => {
+test("memory-ops 视图覆盖 MindDO 记忆乱序保护、遗忘操作、Skill 运行时授权及 GitHub/Outlook/Mail/Events", async () => {
   const { window, document, click, settle } = mountDom(ADMIN_PAGE_HTML, { token: "synthetic-admin-test" });
   globalThis.confirm = () => true;
   window.confirm = () => true;
 
   const calls = [];
-  let waits = [], holdOwnerMemory = false, profileConflict = true;
-  const memRow = (text, id = 1) => ({ id, text, kind: "preference", status: "active", subject: "self", since: null, until: null, due_at: null, done_at: null, source_scope: "private:100", source_message_id: "1", author: "dashboard", updated_at: 100 });
+  let waits = [], holdFirstMemory = false;
+  const memRow = (text, id = "m-1", domain = "owner") => ({ id, domain, visibility: "owner_private", trust: "owner_direct", kind: "fact", text, subjectPersonId: null, sourceThread: "owner", author: "dashboard", dueAt: null, doneAt: null, status: "active", createdAt: 1000, updatedAt: 1000 });
   globalThis.fetch = async (path, opts) => {
     const method = opts?.method ?? "GET", url = String(path), body = opts?.body ? JSON.parse(opts.body) : undefined;
     calls.push({ method, url, body });
-    if (url.startsWith("/admin/memory/list")) {
-      const ns = new URL(url, "http://test").searchParams.get("ns");
-      const respond = () => Response.json({ items: [memRow(ns === "owner" ? "主人偏好" : "群聊偏好")], total: 1, profile: { text: "画像旧内容", revision: "rev1" } });
-      if (holdOwnerMemory && ns === "owner") return new Promise(r => waits.push(() => r(respond())));
+    if (url.startsWith("/admin/mind/memories?") || url === "/admin/mind/memories") {
+      const domain = new URL(url, "http://test").searchParams.get("domain") || "";
+      const respond = () => Response.json({ items: [memRow(domain === "world" ? "世界知识条目" : "全部记忆", domain === "world" ? "m-world" : "m-all", domain || "owner")], total: 1, page: 1, limit: 25 });
+      if (holdFirstMemory && domain === "") return new Promise(r => waits.push(() => r(respond())));
       return respond();
     }
-    if (url.startsWith("/admin/memory/profile")) {
-      if (profileConflict) { profileConflict = false; return Response.json({ error: "conflict", current: { text: "别人修改的画像", revision: "rev2" } }, { status: 409 }); }
-      return Response.json({ profile: { text: body.text, revision: "rev3" } });
-    }
-    if (url.startsWith("/admin/memory/1") && method === "DELETE") return Response.json({ status: "forgotten" });
+    if (url.startsWith("/admin/mind/memories/") && method === "DELETE") return Response.json({ status: "forgotten" });
     if (url === "/admin/skill-runtime") {
       return Response.json({
         skills: [{ skill: "shop", description: "购物助手", enabled: true, state: { fileCount: 1, totalBytes: 120 } }],
@@ -65,7 +61,7 @@ test("memory-ops 视图覆盖记忆乱序保护、画像冲突、Skill 运行时
     if (url === "/admin/mailboxes") return Response.json({ domain: "mail.example.test", configured: true, addresses: ["bot@mail.example.test"] });
     if (url.startsWith("/admin/mail/messages?")) return Response.json({ messages: [{ id: "a".repeat(64), at: Date.now(), status: "received", sender: "alice@example.test", recipient: "bot@mail.example.test", subject: "测试邮件" }], next: null });
     if (url === `/admin/mail/messages/${"a".repeat(64)}`) return Response.json({ message: { id: "a".repeat(64), at: Date.now(), status: "received", sender: "alice@example.test", recipient: "bot@mail.example.test", replyTo: "alice@example.test", subject: "测试邮件" }, text: "正文", attachments: ["spec.pdf"] });
-    if (url.startsWith("/admin/memory/consolidate")) return Response.json({ error: "unavailable" }, { status: 500 });
+    if (url === "/admin/mind/consolidate") return Response.json({ error: "unavailable" }, { status: 500 });
     if (["/admin/github/connect/complete", "/admin/github/connect/sync", "/admin/github/connect/disconnect", "/admin/github/config", "/admin/github/capabilities/refresh"].includes(url)) return Response.json({ ok: true });
     throw new Error("unexpected " + method + " " + url);
   };
@@ -74,26 +70,18 @@ test("memory-ops 视图覆盖记忆乱序保护、画像冲突、Skill 运行时
   const onUnhandled = () => { unhandled++; };
   process.on("unhandledRejection", onUnhandled);
   try {
-    const { state, mo } = await bundleModule({ contents: 'export { state } from "./browser/state"; export * as mo from "./browser/memory-ops";' });
-    document.getElementById("mem-ns").innerHTML = '<option value="owner">主人</option><option value="group:200">测试群</option>';
+    const { mo } = await bundleModule({ contents: 'export * as mo from "./browser/memory-ops";' });
     mo.initMemoryOps();
 
-  holdOwnerMemory = true;
+  holdFirstMemory = true;
   const old = mo.loadMemory();
   await settle();
-  state.memoryNs = "group:200";
+  document.getElementById("mem-domain").value = "world";
   await mo.loadMemory();
   for (const r of waits) r();
   await old;
-  assert.match(document.getElementById("memories").textContent, /群聊偏好/);
-  assert.doesNotMatch(document.getElementById("memories").textContent, /主人偏好/);
-
-  await click(document.getElementById("profile-toggle"));
-  document.getElementById("profile-edit").value = "我的草稿";
-  await click(document.getElementById("profile-save"));
-  assert.equal(document.getElementById("profile-edit").value, "我的草稿");
-  await click(document.getElementById("profile-save"));
-  assert.equal(calls.filter(c => c.url.startsWith("/admin/memory/profile")).at(-1).body.expected, "rev1");
+  assert.match(document.getElementById("memories").textContent, /世界知识条目/);
+  assert.doesNotMatch(document.getElementById("memories").textContent, /全部记忆/);
 
   await mo.loadSkillRuntime();
   await settle();
@@ -154,22 +142,58 @@ test("memory-ops 视图覆盖记忆乱序保护、画像冲突、Skill 运行时
 });
 
 test("access 视图覆盖诊断日志筛选与工作区管理", async () => {
-  const { document, settle } = mountDom(ADMIN_PAGE_HTML, { token: "synthetic-admin-test" });
+  const { window, document, click, settle } = mountDom(ADMIN_PAGE_HTML, { token: "synthetic-admin-test" });
+  const wsDefaultId = "sbx:" + "1".repeat(64);
+  let fileContent = "初始正文";
+  const putBodies = [];
   globalThis.fetch = async (path, opts) => {
     const method = opts?.method ?? "GET", url = String(path);
     if (url.startsWith("/admin/logs?")) return Response.json({ logs: [{ seq: 1, at: Date.now(), level: "error", subsystem: "events", event: "gmail_poll_failed", code: "upstream_503", fingerprint: "deadbeef", thread: "owner", actor: "thread" }] });
-    if (url === "/admin/threads/owner/workspace") return Response.json({ container: "running", scratch: { hasBackup: true, sizeBytes: 512 }, objects: { files: [{ key: "reports/a.txt", bytes: 12 }], totalBytes: 12 } });
+    if (url === "/admin/threads/owner/workspace/resources") {
+      return Response.json({
+        assignedSandboxId: wsDefaultId, capacity: 256,
+        resources: [{ id: wsDefaultId, owner: "owner", createdAt: 0, kind: "cloudflare", providerId: "cloudflare", name: "owner", isDefault: true, runningSubagents: 0 }],
+      });
+    }
+    if (url === "/admin/threads/owner/workspace") {
+      return Response.json({ container: "running", scratch: { hasBackup: true, sizeBytes: 512, updatedAt: 1, expiresAt: 2 }, objects: { files: [{ key: "reports/a.txt", bytes: fileContent.length, uploadedAt: Date.now() }], totalBytes: fileContent.length, truncated: false } });
+    }
+    if (url.startsWith("/admin/threads/owner/workspace/file") && method === "GET") {
+      return new Response(fileContent, { status: 200, headers: { "Content-Type": "text/plain; charset=utf-8" } });
+    }
+    if (url.startsWith("/admin/threads/owner/workspace/file") && method === "PUT") {
+      fileContent = String(opts?.body ?? "");
+      putBodies.push(fileContent);
+      return Response.json({ key: "reports/a.txt", bytes: fileContent.length });
+    }
     throw new Error("unexpected " + method + " " + url);
   };
 
   const access = await bundleModule("browser/access.ts");
   access.initAccess();
   await access.loadDiagLogs(true);
-  await access.loadWorkspace();
+  const workspace = await bundleModule("browser/workspace.ts");
+  workspace.initWorkspace();
+  await workspace.loadWorkspace();
   await settle();
 
   assert.match(document.getElementById("diag-logs").textContent, /gmail_poll_failed/);
-  assert.match(document.getElementById("workspace-files").textContent, /r2:\/\/reports\/a\.txt/);
+  assert.match(document.getElementById("workspace-switcher").textContent, /主工作区/);
+  assert.match(document.getElementById("workspace-current").textContent, /owner/);
+  assert.match(document.getElementById("workspace-files").textContent, /reports\//);
+
+  await click(document.querySelector(".ws-file-row"));
+  await settle();
+  assert.equal(document.getElementById("workspace-file-preview").textContent, "初始正文");
+
+  await click(document.getElementById("workspace-file-mode"));
+  const editor = document.getElementById("workspace-file-editor");
+  editor.value = "更新后的正文";
+  editor.dispatchEvent(new window.Event("input", { bubbles: true }));
+  await click(document.getElementById("workspace-file-save"));
+  await settle();
+  assert.deepEqual(putBodies, ["更新后的正文"]);
+  assert.equal(document.getElementById("workspace-file-preview").textContent, "更新后的正文");
 });
 
 test("mind 与 inbox 视图覆盖大脑总览、联系人、承诺、提案审批与外部收件箱", async () => {

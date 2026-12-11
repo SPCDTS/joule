@@ -3,7 +3,7 @@ import type { Context } from "@earendil-works/chord/context";
 import type { Models } from "@earendil-works/pi-ai/models";
 import { Type, type Static } from "typebox";
 import { Check } from "typebox/value";
-import { defineTool, type ToolExecutionApi } from "@earendil-works/pi-durable";
+import { defineExtension, defineTool, type ToolExecutionApi } from "@earendil-works/pi-durable";
 import { CODEX_BASE_URL, CODEX_PROVIDER, responseDiagnostic } from "../models/providers/codex";
 import { FILE_MAX_BYTES } from "../media/model";
 import type { MediaRepository } from "../media/repository";
@@ -11,7 +11,7 @@ import { BodyLimitError, readBoundedJson } from "../shared/http-body";
 
 const ImageParameters = Type.Object({
   prompt: Type.String({ minLength: 1, description: "完整的绘图或修改要求。不要包含登录凭据。" }),
-  images: Type.Optional(Type.Array(Type.String({ pattern: "^[a-f0-9]{64}$" }), { description: "编辑时填写本会话已有图片资产 ID，可来自 qq_image 或上次生成结果；不接受 URL。" })),
+  images: Type.Optional(Type.Array(Type.String({ pattern: "^[a-f0-9]{64}$" }), { description: "编辑时填写本会话已有图片资产 ID，可来自 qq_read(kind='image') 或上次生成结果；不接受 URL。" })),
   size: Type.Optional(Type.Union([Type.Literal("auto"), Type.Literal("1024x1024"), Type.Literal("1536x1024"), Type.Literal("1024x1536")])),
   quality: Type.Optional(Type.Union([Type.Literal("auto"), Type.Literal("low"), Type.Literal("medium"), Type.Literal("high")])),
   background: Type.Optional(Type.Union([Type.Literal("auto"), Type.Literal("opaque"), Type.Literal("transparent")])),
@@ -71,17 +71,18 @@ export async function generateImage(options: ImageOptions, deps: { models: Pick<
     throw new ImageGenerationError(deps.signal?.aborted ? "aborted" : deadline.aborted ? "timeout" : "network");
   }
 }
-export function createImageTool(deps: { models: Pick<Models, "getAuth">; repository: MediaRepository; fetch?: typeof globalThis.fetch; allowed(api: ToolExecutionApi, context: Context): Promise<boolean>; record(detail: object): Promise<unknown> }) {
+export function createImageTool(deps: { models: Pick<Models, "getAuth">; repository: MediaRepository | ((api: ToolExecutionApi, context: Context) => MediaRepository | Promise<MediaRepository>); fetch?: typeof globalThis.fetch; allowed(api: ToolExecutionApi, context: Context): Promise<boolean>; record(detail: object): Promise<unknown> }) {
   const record = (detail: object) => deps.record(detail).catch(() => { console.error({ event: "image_audit_failed" }); });
   return defineTool({
-    name: "generate_image", replay: "unsafe", parameters: ImageParameters,
+    name: "generate_image", replay: "unsafe", callers: ["tools"] as const, parameters: ImageParameters,
     description: "使用已登录的 Codex / ChatGPT 订阅生成一张图片，或按图片资产 ID 编辑图片；DeepSeek 与 GPT 均可调用。需要用户明确要求生成或修改图片。结果已存为本会话私有图片资产；用 send_message 的 images 发送返回的资产 ID，网页回合默认仅展示在网页（显式指定 target 时可发往 QQ）。中断后不要自动重试。",
     execute: async (options, api, context) => {
       if (!await deps.allowed(api, context)) return { isError: true, output: [{ type: "text", text: "本回合无权生成图片。" }] };
       const start = Date.now();
       try {
         const operationId = await api.memo("cs.image.request-id", crypto.randomUUID(), context);
-        const image = await generateImage(options, { ...deps, signal: context.abortSignal, operationId });
+        const repository = typeof deps.repository === "function" ? await deps.repository(api, context) : deps.repository;
+        const image = await generateImage(options, { ...deps, repository, signal: context.abortSignal, operationId });
         await record({ result: "ok", ms: Date.now() - start, assets: [image.ref.id], mode: options.images?.length ? "edit" : "generate" });
         return { output: [{ type: "text", text: JSON.stringify({ image: image.ref, send: { images: [image.ref.id] } }) }] };
       } catch (error) {
@@ -90,5 +91,12 @@ export function createImageTool(deps: { models: Pick<Models, "getAuth">; reposit
         return { isError: true, output: [{ type: "text", text: failure.code + "：" + failure.message }] };
       }
     },
+  });
+}
+export function createImageExtension(deps: Parameters<typeof createImageTool>[0]) {
+  return defineExtension({
+    name: "cs.imagegen",
+    namespace: { name: "media", description: "Generate or edit images via Codex subscription" },
+    tools: [createImageTool(deps)],
   });
 }

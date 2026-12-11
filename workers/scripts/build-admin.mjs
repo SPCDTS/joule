@@ -91,7 +91,7 @@ const landingHtml = landingTemplate
 const adminHtmlEtag = shortHash(pageHtml);
 const adminAssetPaths = Object.keys(adminAssets);
 const publicDir = join(rootDir, "public");
-const CSP = "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+const CSP = "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 const headersFile = [
   "/",
   "  Cache-Control: public, max-age=60, stale-while-revalidate=3600",

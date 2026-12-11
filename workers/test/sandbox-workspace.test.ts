@@ -1,14 +1,17 @@
 import { abortAllDurableObjects, env, evictDurableObject, reset, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { sandboxPath } from "../src/sandbox/client";
+import { normalizeToolPath, sandboxPath } from "../src/sandbox/client";
 import { nativeSandboxClient, type NativeContainer, type NativeFiles } from "../src/sandbox/native";
 import { ObjectFiles, cleanupTemporaryObjects, persistentFileKey, temporaryFileRef } from "../src/sandbox/object-files";
 import { SandboxDO, createWorkspaceAdminApi } from "../src/sandbox/do";
 import { WorkspaceManager } from "../src/sandbox/workspace";
 import { resetDiagRateLimiterForTest } from "../src/shared/diagnostics";
 import { sha256Hex } from "../src/shared/hash";
-import { createCodingExtension } from "../src/tools/coding";
+import { defaultSandboxId, SANDBOX_RESOURCE_LIMIT } from "../src/sandbox/resources";
+import { createCodingExtension, sandboxResourceTools } from "../src/tools/coding";
+import { createMediaExtension } from "../src/tools/media";
+import { inspectWorkspaceSkill } from "../src/tools/workspace-admin";
 import worker from "../src/index";
 import { TOKEN, input, sandboxRuntimeFixture, scriptedModel } from "./helpers";
 
@@ -182,7 +185,8 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     const seen = scriptedModel([
       { name: "codemode", args: { code: `text(await tools.r2_write({key:"reports/a.txt",content:"独立对象"})); text(await tools.r2_read({sandboxId:${JSON.stringify(res.id)},key:"reports/a.txt",path:"/scratch/local.txt"}));` } }, { name: "", args: {} },
       { name: "codemode", args: { code: 'text(JSON.stringify(await tools.read({workspace:"group:200000001",path:"r2://shared.txt"})))' } }, { name: "", args: {} },
-      { name: "codemode", args: { code: 'try { text(await tools.r2_write({key:"trial.txt",content:"私聊文件"})); } catch (e) { text(String(e)); }' } },
+      { name: "codemode", args: { code: 'let out = ""; try { out += JSON.stringify(await tools.r2_read({key:"reports/a.txt"})); } catch (e) { out += "rerr:" + String(e); } out += "|" + JSON.stringify(await tools.r2_write({key:"trial.txt",content:"私聊文件"})); text(out);' } }, { name: "", args: {} },
+      { name: "codemode", args: { code: 'try { text(await tools.r2_write({key:"blocked.txt",content:"禁用"})); } catch (e) { text(String(e)); }' } },
       { name: "send_file", args: { path: "r2://trial.txt" } },
     ]);
 
@@ -195,10 +199,23 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     expect(new TextDecoder().decode((await sbx.readBlob("local.txt")).bytes)).toBe("子资源对象");
     expect(writeSpy).toHaveBeenCalledTimes(1); // Only the explicit copy to /scratch/local.txt touched Linux runtime
 
-    const priv = env.THREAD.getByName(scope);
+    // By default, external private chat isolates writes to ext:<scope> and cannot read owner's R2 objects
+    await owner.submit(input(3, "非主人使用隔离工作区", 10000003));
+    const extReadWriteOut = seen.outputs.at(-1) ?? "";
+    expect(extReadWriteOut).not.toContain("独立对象");
+    expect(extReadWriteOut).toContain("trial.txt");
+    expect(new TextDecoder().decode(await env.SANDBOX.getByName("ext:" + scope).readObject("r2://trial.txt"))).toBe("私聊文件");
+    const ownerHasTrial = await runInDurableObject(sbx, async inst => {
+      try { await inst.readObject("r2://trial.txt"); return true; } catch { return false; }
+    });
+    expect(ownerHasTrial).toBe(false);
+
+    // When coding + send_file are disabled in external toolPolicy, r2_write & send_file are denied
+    const pol = await env.REGISTRY.getByName("main").toolPolicy();
+    await env.REGISTRY.getByName("main").putToolPolicy({ ...pol.value, external: pol.value.external.filter(id => id !== "coding" && id !== "send_file") }, pol.revision);
     const exported = vi.spyOn(SandboxDO.prototype, "exportAsset");
-    await priv.submit(input(3, "非主人尝试使用工作区与导出", 10000003));
-    expect(seen.outputs.slice(-2).join("\n")).toMatch(/denied|not a function|undefined/);
+    await owner.submit(input(4, "策略关闭后禁用工作区与导出", 10000003));
+    expect(seen.outputs.slice(-2).join("\n")).toContain("external_turn_denied");
     expect(exported).not.toHaveBeenCalled();
 
     // Non-coding_exec `read` tool serves authorized attachment blobs via readFile without waking Linux runtime
@@ -293,5 +310,422 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     expect(toolLog?.detail?.tool).toBe("coding_write");
     expect(toolLog?.detail?.sandboxCode).toBe("sandbox_error");
     expect(logs.some(l => l.code === "not_found")).toBe(false);
+  });
+
+  it("supports multi-sandbox resource lifecycle, storage reclamation, file PUT/inline preview, and sandbox_delete tool", async () => {
+    // 1. ObjectFiles.deleteAll + SandboxDO.clearScratch + SandboxDO.purge (safe without container binding)
+    const purgeTarget = env.SANDBOX.getByName("resource:purge-test");
+    await purgeTarget.writeObject("home/notes/a.md", "# Hello");
+    await purgeTarget.writeObject("home/projects/b.txt", "data");
+    await runInDurableObject(purgeTarget, async (inst, state) => {
+      const ws = (inst as unknown as { workspace: { ensureTables(): void } }).workspace;
+      ws.ensureTables();
+      state.storage.sql.exec("INSERT INTO workspace_scratch (id, record_json, signature, updated_at, expires_at) VALUES (1, ?, 'sig', 10, 9999999999999)", JSON.stringify({ id: "b-1", dir: "/scratch", size: 64 }));
+    });
+    expect(await purgeTarget.clearScratch()).toEqual({ cleared: true, reset: false });
+    expect((await purgeTarget.scratchStatus()).hasBackup).toBe(false);
+    const purged = await purgeTarget.purge();
+    expect(purged).toEqual({ clearedScratch: false, reset: false, deletedObjects: 2 });
+    expect((await purgeTarget.listObjects("", 100)).files).toHaveLength(0);
+
+    // 2. CloudflareWorkspaceResourcesDO label & delete semantics
+    const resDo = env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner");
+    const defId = defaultSandboxId("owner");
+    await expect((async () => await resDo.delete("owner", defId))()).rejects.toThrow("cannot_delete_default_sandbox");
+    const labeled = await resDo.create("owner", "op-labeled", { label: "  代码审计  " });
+    expect(labeled.label).toBe("代码审计");
+    await expect((async () => await resDo.create("owner", "op-blank", { label: "   " }))()).rejects.toThrow("invalid_request");
+
+    // 3. Admin HTTP API: resources list/create/delete, PUT file, inline=1 MIME, ?sandboxId= routing, clear-scratch
+    const listRes = await adminFetch("GET", "/admin/threads/owner/workspace/resources");
+    expect(listRes.status).toBe(200);
+    const listJson = await listRes.json() as { assignedSandboxId: string; capacity: number; resources: Array<{ id: string; isDefault: boolean; label?: string; runningSubagents: number }> };
+    expect(listJson.assignedSandboxId).toBe(defId);
+    expect(listJson.capacity).toBe(SANDBOX_RESOURCE_LIMIT);
+    expect(listJson.resources.find(r => r.id === defId)?.isDefault).toBe(true);
+    expect(listJson.resources.find(r => r.id === labeled.id)?.label).toBe("代码审计");
+
+    const createHttp = await adminFetch("POST", "/admin/threads/owner/workspace/resources", { label: "网页新建" });
+    expect(createHttp.status).toBe(201);
+    const createdHttp = await createHttp.json() as { id: string; name: string; label?: string };
+    expect(createdHttp.label).toBe("网页新建");
+
+    // PUT & inline=1 on isolated sandbox via ?sandboxId=
+    const putMd = await worker.fetch(new Request(`https://test/admin/threads/owner/workspace/file?key=${encodeURIComponent("home/notes/hello.html")}&sandboxId=${encodeURIComponent(createdHttp.id)}`, {
+      method: "PUT", headers: { Authorization: `Bearer ${TOKEN}`, "Content-Type": "text/plain" }, body: "<h1>Hi</h1>",
+    }), { ...env, ADMIN_TOKEN: TOKEN });
+    expect(putMd.status).toBe(200);
+    const inlineHtml = await adminFetch("GET", `/admin/threads/owner/workspace/file?key=${encodeURIComponent("home/notes/hello.html")}&sandboxId=${encodeURIComponent(createdHttp.id)}&inline=1`);
+    expect(inlineHtml.status).toBe(200);
+    expect(inlineHtml.headers.get("content-type")).toBe("text/plain; charset=utf-8");
+    expect(await inlineHtml.text()).toBe("<h1>Hi</h1>");
+
+    const pngBytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13]);
+    const putPng = await worker.fetch(new Request(`https://test/admin/threads/owner/workspace/file?key=${encodeURIComponent("home/img.png")}&sandboxId=${encodeURIComponent(createdHttp.id)}`, {
+      method: "PUT", headers: { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/octet-stream" }, body: pngBytes,
+    }), { ...env, ADMIN_TOKEN: TOKEN });
+    expect(putPng.status).toBe(200);
+    const inlinePng = await adminFetch("GET", `/admin/threads/owner/workspace/file?key=${encodeURIComponent("home/img.png")}&sandboxId=${encodeURIComponent(createdHttp.id)}&inline=1`);
+    expect(inlinePng.headers.get("content-type")).toBe("image/png");
+    expect(inlinePng.headers.get("content-disposition")).toBe("inline");
+
+    // Reject .tmp/ write and oversized body (Content-Length > 10MiB)
+    const putTmp = await worker.fetch(new Request(`https://test/admin/threads/owner/workspace/file?key=${encodeURIComponent(".tmp/bad.txt")}`, {
+      method: "PUT", headers: { Authorization: `Bearer ${TOKEN}` }, body: "x",
+    }), { ...env, ADMIN_TOKEN: TOKEN });
+    expect(putTmp.status).toBe(400);
+    const putHuge = await worker.fetch(new Request(`https://test/admin/threads/owner/workspace/file?key=${encodeURIComponent("home/huge.bin")}`, {
+      method: "PUT", headers: { Authorization: `Bearer ${TOKEN}`, "Content-Length": String(11 * 1024 * 1024) }, body: "x",
+    }), { ...env, ADMIN_TOKEN: TOKEN });
+    expect(putHuge.status).toBe(413);
+
+    // clear-scratch HTTP endpoint
+    expect((await adminFetch("POST", `/admin/threads/owner/workspace/clear-scratch?sandboxId=${encodeURIComponent(createdHttp.id)}`, {})).status).toBe(200);
+
+    // Running subagent blocks deletion (409 sandbox_in_use); finishing subagent allows 200 purge + delete
+    const owner = env.THREAD.getByName("owner");
+    await owner.subagentList();
+    const subId = "11111111-1111-4111-8111-111111111111";
+    await runInDurableObject(owner, async (_inst, state) => {
+      state.storage.sql.exec(
+        "INSERT INTO subagents (id, task, summary, created_at, status, identity_json, origin_json, timeout_ms, deadline) VALUES (?, 't', 's', 1, 'running', '{}', ?, 0, 0)",
+        subId, JSON.stringify({ capabilities: { coding: true, sandboxId: createdHttp.id }, target: { kind: "private", id: "10000001" }, selfId: "1", scopeName: "owner" }),
+      );
+    });
+    expect((await adminFetch("DELETE", `/admin/threads/owner/workspace/resources/${defId}`)).status).toBe(400);
+    expect((await adminFetch("DELETE", `/admin/threads/owner/workspace/resources/${createdHttp.id}`)).status).toBe(409);
+
+    await runInDurableObject(owner, async (_inst, state) => {
+      state.storage.sql.exec("UPDATE subagents SET status='done', ended_at=2 WHERE id=?", subId);
+    });
+    const delRes = await adminFetch("DELETE", `/admin/threads/owner/workspace/resources/${createdHttp.id}`);
+    expect(delRes.status).toBe(200);
+    expect(await resDo.get("owner", createdHttp.id)).toBeNull();
+    expect((await env.SANDBOX.getByName(createdHttp.name).listObjects("", 100)).files).toHaveLength(0);
+
+    // 4. Agent sandbox_delete tool
+    let removedId = "";
+    const resourceTools = sandboxResourceTools({
+      allowed: async () => true,
+      list: () => resDo.list("owner"),
+      create: (opId, inp) => resDo.create("owner", opId, inp),
+      remove: async id => {
+        if (id === defId) throw new Error("cannot_delete_default_sandbox");
+        const r = await resDo.get("owner", id);
+        if (!r) throw new Error("not_found");
+        await env.SANDBOX.getByName(r.name).purge();
+        await resDo.delete("owner", id);
+        removedId = id;
+        return { deleted: true, sandboxId: id };
+      },
+    });
+    const deleteTool = resourceTools.find(t => t.name === "sandbox_delete")!;
+    const denyDef = await deleteTool.execute({ sandboxId: defId } as never, { taskId: "d1", conversationId: "owner" } as never, BACKGROUND_CONTEXT);
+    expect(denyDef.isError).toBe(true);
+    expect(JSON.stringify(denyDef)).toContain("cannot_delete_default_sandbox");
+    const okDel = await deleteTool.execute({ sandboxId: labeled.id } as never, { taskId: "d2", conversationId: "owner" } as never, BACKGROUND_CONTEXT);
+    expect(okDel.isError).not.toBe(true);
+    expect(removedId).toBe(labeled.id);
+    expect(await resDo.get("owner", labeled.id)).toBeNull();
+  });
+
+  it("supports optional layerfs workspace mode without 48h expiry, scoped GC/purge, and storage switching", async () => {
+    // 1. Unconfigured LayerFS bindings reject switching/creation cleanly
+    const unconfCreate = await adminFetch("POST", "/admin/threads/owner/workspace/resources", { label: "lfs-fail", storage: "layerfs" });
+    expect(unconfCreate.status).toBe(400);
+    expect(await unconfCreate.json()).toEqual({ error: "layerfs_unconfigured" });
+    const unconfSwitch = await adminFetch("PUT", "/admin/threads/owner/workspace/storage", { storage: "layerfs" });
+    expect(unconfSwitch.status).toBe(400);
+    expect(await unconfSwitch.json()).toEqual({ error: "layerfs_unconfigured" });
+
+    // 2. Configured WorkspaceManager + SandboxDO LayerFS lifecycle
+    const sbx = env.SANDBOX.getByName("owner");
+    const storeCalls: string[] = [];
+    const mockStore = {
+      async fetch(input: RequestInfo | URL, init?: RequestInit) {
+        const req = new Request(input, init);
+        storeCalls.push(`${req.method} ${new URL(req.url).pathname} auth=${req.headers.get("Authorization")}`);
+        return Response.json({ state: "mark_history", head_seq: 1, incarnation: 1 });
+      },
+    } as unknown as Fetcher;
+
+    const mountedDirs: string[] = [];
+    const commits: string[] = [];
+    let unmounted = 0;
+    let fakeReady = false;
+    const files = new Map<string, string>();
+    const host = sandboxRuntimeFixture();
+    await runInDurableObject(sbx, async (inst, state) => {
+      Object.assign((inst as unknown as { env: Record<string, unknown> }).env, {
+        LAYERFS_STORE: mockStore,
+        LAYERFS_STORE_TOKEN: "test-store-tok",
+        LAYERFS_SIGNING_KEY: "test-signing-key",
+        PUBLIC_ORIGIN: "https://joule.test",
+      });
+      const wsDeps = (inst as unknown as { workspace: { deps: Record<string, unknown> } }).workspace.deps;
+      Object.assign(wsDeps, {
+        runtime: {
+          ...host.client,
+          exec: vi.fn(async (_cmd: string, opts: { cwd?: string }) => ({ stdout: opts.cwd ?? "", stderr: "", code: 0, timedOut: false, truncated: false })),
+          writeFile: vi.fn(async (p: string, data: string | Uint8Array) => {
+            const text = typeof data === "string" ? data : new TextDecoder().decode(data);
+            files.set(p, text);
+            return { bytes: text.length };
+          }),
+          readFile: vi.fn(async (p: string) => ({ text: files.get(p) ?? "", startLine: 1, endLine: 1, totalLines: 1 })),
+          layerfsMount: vi.fn(async (cfg: { r2Prefix: string; storeBaseUrl: string; branch?: string }) => {
+            fakeReady = true;
+            mountedDirs.push(`${cfg.r2Prefix}:${cfg.branch ?? ""}`);
+            return { mounted: true as const, path: "/workspace" };
+          }),
+          layerfsCommit: vi.fn(async (msg: string) => {
+            commits.push(msg);
+            return { committed: true, commit: "c1" };
+          }),
+          layerfsUnmount: vi.fn(async () => { unmounted += 1; }),
+        },
+        resetRuntime: async () => { const prev = fakeReady; fakeReady = false; return prev; },
+        runtimeReady: () => fakeReady,
+      });
+      expect(state).toBeDefined();
+    });
+
+    // Switch default sandbox to layerfs
+    expect(await sbx.setStorageMode("layerfs")).toEqual({ storage: "layerfs", reset: false });
+    expect(await sbx.storageMode()).toBe("layerfs");
+
+    // Relative write/exec resolve under /workspace and trigger LayerFS commit without scheduling 48h expiry
+    await sbx.writeFile("notes/todo.md", "persistent", "op-lfs-1");
+    expect(files.has("/workspace/notes/todo.md")).toBe(true);
+    const execOut = await sbx.exec("pwd", { timeoutMs: 5000, operationId: "op-lfs-2" });
+    expect(execOut.stdout).toBe("/workspace");
+    expect(mountedDirs.length).toBe(1);
+    expect(commits.length).toBe(2);
+
+    const summary = await createWorkspaceAdminApi({ sandbox: () => sbx }).summary();
+    expect(summary.storage).toBe("layerfs");
+    expect(summary.layerfs?.configured).toBe(true);
+    expect(summary.layerfs?.maxBytes).toBeGreaterThan(0);
+    await runInDurableObject(sbx, async (_inst, state) => {
+      expect(await state.storage.getAlarm()).toBeNull();
+    });
+
+    // Seed an R2 pack object for this storeKey, run GC & purge, verify store DO calls and R2 deletion
+    const storePrefix = `layerfs/${summary.layerfs!.storeKey}/packs/deadbeef`;
+    await env.ASSETS.put(storePrefix, new Uint8Array([1, 2, 3]));
+    await sbx.gc({ dryRun: false, graceMs: 0 });
+    expect(storeCalls.some(c => c.includes(`/stores/${summary.layerfs!.storeKey}/v1/gc/run auth=Bearer test-store-tok`))).toBe(true);
+
+    await sbx.purge();
+    expect(unmounted).toBeGreaterThanOrEqual(1);
+    expect(await env.ASSETS.head(storePrefix)).toBeNull();
+
+    // Switch back to scratch succeeds and persists
+    expect((await sbx.setStorageMode("scratch")).storage).toBe("scratch");
+    expect(await sbx.storageMode()).toBe("scratch");
+
+    // 3. HTTP routes with configured LayerFS env: create resource, PUT /storage (with 409 sandbox_in_use guard), POST /gc
+    const lfsEnv = {
+      ...env,
+      ADMIN_TOKEN: TOKEN,
+      LAYERFS_STORE: mockStore,
+      LAYERFS_STORE_TOKEN: "test-store-tok",
+      LAYERFS_SIGNING_KEY: "test-signing-key",
+    };
+    const adminLfsFetch = (method: string, path: string, body?: unknown) => worker.fetch(new Request(`https://test${path}`, {
+      method,
+      headers: { Authorization: `Bearer ${TOKEN}`, ...(body ? { "Content-Type": "application/json" } : {}) },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    }), lfsEnv);
+
+    const createdLfsRes = await adminLfsFetch("POST", "/admin/threads/owner/workspace/resources", { label: "持久工程", storage: "layerfs" });
+    expect(createdLfsRes.status).toBe(201);
+    const createdLfs = await createdLfsRes.json() as { id: string; name: string; storage?: string };
+    expect(createdLfs.storage).toBe("layerfs");
+    expect(await env.SANDBOX.getByName(createdLfs.name).storageMode()).toBe("layerfs");
+
+    const ownerThread = env.THREAD.getByName("owner");
+    await ownerThread.subagentList();
+    const busySub = "22222222-2222-4222-8222-222222222222";
+    await runInDurableObject(ownerThread, async (_inst, state) => {
+      state.storage.sql.exec(
+        "INSERT INTO subagents (id, task, summary, created_at, status, identity_json, origin_json, timeout_ms, deadline) VALUES (?, 't', 's', 1, 'running', '{}', ?, 0, 0)",
+        busySub, JSON.stringify({ capabilities: { coding: true, sandboxId: createdLfs.id }, target: { kind: "private", id: "10000001" }, selfId: "1", scopeName: "owner" }),
+      );
+    });
+    expect((await adminLfsFetch("PUT", `/admin/threads/owner/workspace/storage?sandboxId=${encodeURIComponent(createdLfs.id)}`, { storage: "scratch" })).status).toBe(409);
+
+    await runInDurableObject(ownerThread, async (_inst, state) => {
+      state.storage.sql.exec("UPDATE subagents SET status='done', ended_at=2 WHERE id=?", busySub);
+    });
+    const switchedRes = await adminLfsFetch("PUT", `/admin/threads/owner/workspace/storage?sandboxId=${encodeURIComponent(createdLfs.id)}`, { storage: "scratch" });
+    expect(switchedRes.status).toBe(200);
+    expect(await switchedRes.json()).toEqual({ storage: "scratch", reset: false });
+    expect((await env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner").get("owner", createdLfs.id))?.storage).toBe("scratch");
+    expect((await adminLfsFetch("POST", `/admin/threads/owner/workspace/gc?sandboxId=${encodeURIComponent(createdLfs.id)}`, {})).status).toBe(200);
+
+    // 4. Verify normalizeToolPath, qq_attachment, and inspectWorkspaceSkill accept relative and /workspace paths
+    expect(normalizeToolPath("in/a.bin")).toBe("in/a.bin");
+    expect(normalizeToolPath("/workspace/in/a.bin")).toBe("/workspace/in/a.bin");
+    expect(() => normalizeToolPath("../escape")).toThrow("path_denied");
+
+    const savedAttachments: Array<{ path: string; bytes: number }> = [];
+    const mediaExt = createMediaExtension({
+      bridge: {
+        async getMessage() { return {}; },
+        async getFileAttachment() { return { bytes: encoder.encode("file-data"), name: "doc.txt" }; },
+        async getImage() { return { bytes: encoder.encode("img"), name: "a.png" }; },
+        async getRecord() { return ""; },
+        async getFile() { return ""; },
+      },
+      canWriteWorkspace: async () => true,
+      storeFile: async (path, bytes) => { savedAttachments.push({ path, bytes: bytes.byteLength }); },
+      allowed: async () => true,
+      repository: async () => ({ async put() { throw new Error("unused"); } }) as never,
+      lookup: async () => [{ kind: "file", ordinal: 1, name: "doc.txt", fileId: "f1" }],
+      sandbox: async () => ({ async exportAsset() { throw new Error("unused"); } }),
+      deliver: async () => ({ status: "sent" }),
+    });
+    const qqRead = mediaExt.tools!.find(t => t.name === "qq_read")!;
+    const att1 = await qqRead.execute({ kind: "attachment", message_id: "m1", ordinal: 1, path: "in/doc.txt" } as never, { taskId: "a1", conversationId: "owner" } as never, BACKGROUND_CONTEXT);
+    const att2 = await qqRead.execute({ kind: "attachment", message_id: "m1", ordinal: 1, path: "/workspace/in/doc2.txt" } as never, { taskId: "a2", conversationId: "owner" } as never, BACKGROUND_CONTEXT);
+    expect(att1.isError).not.toBe(true);
+    expect(att2.isError).not.toBe(true);
+    expect(savedAttachments).toEqual([
+      { path: "in/doc.txt", bytes: 9 },
+      { path: "/workspace/in/doc2.txt", bytes: 9 },
+    ]);
+    const deniedOut = await qqRead.execute({ kind: "attachment", message_id: "m1", ordinal: 1, path: "/out/doc.txt" } as never, { taskId: "a3", conversationId: "owner" } as never, BACKGROUND_CONTEXT);
+    expect(deniedOut.isError).toBe(true);
+
+    const skillDirCalls: string[] = [];
+    const inspected = await inspectWorkspaceSkill(
+      {
+        async readSkillDir(dir) {
+          skillDirCalls.push(dir);
+          return {
+            files: [{ path: "SKILL.md", bytes: 32, sha256: "a".repeat(64), text: "---\nname: demo\ndescription: demo skill\n---\nbody\n" }],
+            packageHash: "b".repeat(64),
+          };
+        },
+      },
+      { async skillRevision() { return undefined; }, async skillPublish() { return {}; } },
+      { path: "/workspace/skills/demo" },
+    );
+    expect(inspected.name).toBe("demo");
+    expect(skillDirCalls).toEqual(["/workspace/skills/demo"]);
+
+    // 5. Verify nativeSandboxClient uses uid:gid 1000:1000 for LayerFS workspace helper calls while keeping 0:0 for privileged/scratch calls
+    const makeHelperHarness = (root: string) => {
+      const execUsers: Array<{ action: string; user: string | undefined }> = [];
+      const container: NativeContainer = {
+        async exec(cmd, opts) {
+          const action = String(cmd.at(-1) ?? "");
+          execUsers.push({ action, user: opts?.user });
+          const inp = await new Response(opts?.stdin as ReadableStream).json() as { path?: string; scope?: string };
+          const payload = action === "exec" ? { stdout: "ok\n", stderr: "", code: 0, timedOut: false, truncated: false }
+            : action === "resolve" ? inp.scope === "skill-state" ? "/opt/skill-state/state.json" : (inp.path ?? `${root}/a.txt`)
+              : action === "readSkillDir" ? { files: [{ path: "SKILL.md", bytes: 4, sha256: "a".repeat(64), text: "body" }], packageHash: "b".repeat(64) }
+                : action === "layerfsMount" ? { mounted: true, path: "/workspace" }
+                  : action === "layerfsCommit" ? { committed: true, commit: "c1" }
+                    : action === "layerfsUnmount" ? { unmounted: true }
+                      : { cleared: true };
+          return { stdin: null, stdout: null, stderr: null, pid: 1, isPty: false, exitCode: Promise.resolve(0), kill() {}, resize() {},
+            async output() { return { stdout: await new Blob([JSON.stringify(payload)]).arrayBuffer(), stderr: new ArrayBuffer(0), exitCode: 0 }; } };
+        },
+      };
+      const files: NativeFiles = {
+        readFile: vi.fn(async () => new Response(encoder.encode("ok"))),
+        writeFile: vi.fn(async () => {}),
+        stat: vi.fn(async () => ({ type: "file" as const, size: 2n, mode: 420, uid: 1000, gid: 1000, accessedAt: new Date(), modifiedAt: new Date(), changedAt: new Date() })),
+        mkdir: vi.fn(async () => {}),
+        remove: vi.fn(async () => {}),
+      };
+      return { execUsers, client: nativeSandboxClient({ container: async () => container, files: () => files, workspaceRoot: () => root }) };
+    };
+
+    const lfsHarness = makeHelperHarness("/workspace");
+    await lfsHarness.client.exec("pwd", { timeoutMs: 5000 });
+    await lfsHarness.client.readFile("a.txt");
+    await lfsHarness.client.writeFile("b.txt", "hi");
+    await lfsHarness.client.readSkillDir!("skills/demo");
+    await lfsHarness.client.readSkillStateBlob!("state.json");
+    await lfsHarness.client.clearOut!();
+    await lfsHarness.client.layerfsMount!({ storeBaseUrl: "https://e.test/_internal/layerfs", storeKey: "0".repeat(32), r2Endpoint: "https://e.test", r2Bucket: "b", r2Prefix: "p", storeToken: "t", r2AccessKey: "k", r2SecretKey: "s" });
+    await lfsHarness.client.layerfsCommit!("m");
+    await lfsHarness.client.layerfsUnmount!();
+    expect(lfsHarness.execUsers).toEqual([
+      { action: "exec", user: "1000:1000" },
+      { action: "resolve", user: "1000:1000" },
+      { action: "resolve", user: "1000:1000" },
+      { action: "readSkillDir", user: "1000:1000" },
+      { action: "resolve", user: "0:0" },
+      { action: "clearOut", user: "0:0" },
+      { action: "layerfsMount", user: "0:0" },
+      { action: "layerfsCommit", user: "0:0" },
+      { action: "layerfsUnmount", user: "0:0" },
+    ]);
+
+    const scratchHarness = makeHelperHarness("/scratch");
+    await scratchHarness.client.exec("pwd", { timeoutMs: 5000 });
+    await scratchHarness.client.readFile("a.txt");
+    await scratchHarness.client.readSkillDir!("skills/demo");
+    expect(scratchHarness.execUsers).toEqual([
+      { action: "exec", user: "0:0" },
+      { action: "resolve", user: "0:0" },
+      { action: "readSkillDir", user: "0:0" },
+    ]);
+
+    // 6. Verify SandboxDO container.monitor() classifies idle runtime signals as warn (no alert/exitCount) and unexpected exits with code/summary
+    resetDiagRateLimiterForTest();
+    const exitSbx = env.SANDBOX.getByName("exit-diag-test");
+    await runInDurableObject(exitSbx, async (inst, state) => {
+      const pending: Promise<unknown>[] = [];
+      const origWaitUntil = state.waitUntil.bind(state);
+      state.waitUntil = p => { pending.push(p); origWaitUntil(p); };
+
+      let rejectMonitor: (error: unknown) => void = () => {};
+      const fakeContainer = {
+        running: false,
+        images: { sandbox: {} },
+        start() { fakeContainer.running = true; },
+        setInactivityTimeout: async () => {},
+        monitor: () => new Promise<void>((_res, rej) => { rejectMonitor = rej; }),
+        destroy: async () => { fakeContainer.running = false; },
+      };
+      (inst as unknown as { container: () => unknown; startRuntime: () => Promise<unknown> }).container = () => fakeContainer;
+
+      await (inst as unknown as { startRuntime: () => Promise<unknown> }).startRuntime();
+      rejectMonitor(new Error("runtime signalled the container to exit: 143"));
+      await Promise.all(pending.splice(0));
+
+      const afterIdle = await inst.telemetry();
+      expect(afterIdle.exitCount).toBe(0);
+      expect(afterIdle.lastExitCode).toBeNull();
+
+      fakeContainer.running = false;
+      await (inst as unknown as { startRuntime: () => Promise<unknown> }).startRuntime();
+      rejectMonitor(new Error("container exited with unexpected exit code: 137"));
+      await Promise.all(pending.splice(0));
+
+      const afterCrash = await inst.telemetry();
+      expect(afterCrash.exitCount).toBe(1);
+      expect(afterCrash.lastExitCode).toBe("exit_137");
+    });
+
+    const diagRes = await adminFetch("GET", "/admin/logs?subsystem=sandbox&limit=20");
+    expect(diagRes.status).toBe(200);
+    const diagLogs = ((await diagRes.json()) as { logs: Array<{ event: string; level: string; code: string; detail?: Record<string, unknown> }> }).logs;
+    const idleLog = diagLogs.find(l => l.event === "sandbox_container_exit" && l.code === "runtime_signal_143");
+    expect(idleLog).toMatchObject({ level: "warn", code: "runtime_signal_143", detail: { expected: true, signal: "SIGTERM" } });
+    const crashLog = diagLogs.find(l => l.event === "sandbox_container_exit" && l.code === "exit_137");
+    expect(crashLog).toMatchObject({ level: "error", code: "exit_137", detail: { expected: false, exitCode: 137, signal: "SIGKILL" } });
+
+    const alertsRes = await adminFetch("GET", "/admin/alerts");
+    expect(alertsRes.status).toBe(200);
+    const alerts = ((await alertsRes.json()) as { alerts: Array<{ kind: string; scope: string; message: string }> }).alerts;
+    const exitAlerts = alerts.filter(a => a.kind === "sandbox_error" && a.message.includes("exit_137"));
+    expect(exitAlerts).toHaveLength(1);
+    expect(alerts.some(a => a.kind === "sandbox_error" && a.message.includes("runtime_signal_143"))).toBe(false);
   });
 });

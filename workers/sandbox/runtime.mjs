@@ -1,5 +1,5 @@
 // 原生 Container.exec 调用的固定本地助手；不监听端口，也不接收宿主命令。
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import { promises as fs } from "node:fs";
 import path from "node:path";
@@ -77,20 +77,36 @@ async function replaceTree(stage, dest) {
 export function createSandboxRuntime({
   scratchRoot = "/scratch", exportOutRoot = "/out", stateRoot = "/opt/skill-state", skillOutRoot = "/opt/skill-out",
   scratchMaxBytes = SCRATCH_MAX_BYTES, scratchMaxFiles = SCRATCH_MAX_FILES, shell = "/bin/bash", user, env = {},
-  skillCodeRoot = "/opt/skill", skillDepsRoot = "/opt/skill-deps", cacheRoot = "/tmp/skill-cache",
+  skillCodeRoot = "/opt/skill", skillDepsRoot = "/opt/skill-deps", cacheRoot = "/tmp/skill-cache", layerfsRoot = "/var/lib/layerfs",
+  layerfs = scratchRoot === "/workspace",
 } = {}) {
-  const baseEnv = { PATH: "/usr/local/bin:/usr/bin:/bin", LANG: "C.UTF-8", TERM: "dumb", USER: "sandbox", ...env };
-  const commandEnv = { ...baseEnv, HOME: "/home/sandbox", UV_CACHE_DIR: "/tmp/uv-cache" };
-  const own = async file => { if (user) await fs.chown(file, user.uid, user.gid); };
+  const stripLayerfsEnv = record => Object.fromEntries(Object.entries(record).filter(([k]) => !k.startsWith("LAYERFS_")));
+  const isLayerfs = Boolean(layerfs);
+  const baseEnv = stripLayerfsEnv({ PATH: "/usr/local/bin:/usr/bin:/bin", LANG: "C.UTF-8", TERM: "dumb", USER: "sandbox", ...env });
+  const commandEnv = { ...baseEnv, HOME: "/home/sandbox", UV_CACHE_DIR: isLayerfs ? path.join(scratchRoot, ".uv-cache") : "/tmp/uv-cache" };
+  const isRoot = typeof process.getuid === "function" && process.getuid() === 0;
+  const own = async file => { if (user && isRoot) await fs.chown(file, user.uid, user.gid); };
   const stateWorkspace = workspaceControl({ root: stateRoot, own }), sandboxRoots = [scratchRoot, exportOutRoot];
   const resetOwnedDir = async dir => { await fs.rm(dir, { recursive: true, force: true }); await fs.mkdir(dir, { recursive: true }); await own(dir); return { cleared: true }; };
-  const ensureSandboxDirs = async () => { for (const dir of sandboxRoots) { await fs.mkdir(dir, { recursive: true }); await own(dir); } };
+  const ensureSandboxDirs = async () => {
+    for (const dir of sandboxRoots) {
+      const st = await fs.stat(dir).catch(() => null);
+      if (st?.isDirectory()) {
+        if (isRoot && !(isLayerfs && dir === scratchRoot)) await own(dir);
+        continue;
+      }
+      await fs.mkdir(dir, { recursive: true });
+      await own(dir);
+    }
+  };
 
-  function runProcess({ command, args, cwd, processEnv, timeoutMs, shellMode = false }) {
+  function runProcess({ command, args, cwd, processEnv, timeoutMs, shellMode = false, stdinText, killGroupOnExit = true }) {
     return new Promise((resolve, reject) => {
+      const hasStdin = stdinText !== undefined;
       const child = spawn(shellMode ? shell : command, shellMode ? ["-c", command] : args, {
-        cwd, env: processEnv, shell: false, detached: process.platform !== "win32", stdio: ["ignore", "pipe", "pipe"], ...(user ? { uid: user.uid, gid: user.gid } : {}),
+        cwd, env: processEnv, shell: false, detached: process.platform !== "win32", stdio: [hasStdin ? "pipe" : "ignore", "pipe", "pipe"], ...(user && isRoot ? { uid: user.uid, gid: user.gid } : {}),
       });
+      if (hasStdin && child.stdin) child.stdin.end(stdinText);
       const stdout = tailCollector(), stderr = tailCollector();
       let timedOut = false, settled = false;
       const kill = () => { try { if (process.platform === "win32") child.kill("SIGKILL"); else process.kill(-child.pid, "SIGKILL"); } catch (e) { if (e.code !== "ESRCH") throw e; } };
@@ -98,14 +114,14 @@ export function createSandboxRuntime({
       const finish = code => {
         if (settled) return;
         settled = true; clearTimeout(timer);
-        try { kill(); } catch (e) { reject(e); return; }
+        if (timedOut || killGroupOnExit) { try { kill(); } catch (e) { reject(e); return; } }
         const out = stdout.result(), err = stderr.result();
         resolve({ stdout: out.text, stderr: err.text, code: timedOut ? null : code, timedOut, truncated: out.truncated || err.truncated });
       };
       child.stdout.on("data", c => stdout.push(c)); child.stderr.on("data", c => stderr.push(c));
       child.once("error", e => { stderr.push(Buffer.from(e.message)); finish(127); });
       child.once("close", finish);
-      child.once("exit", () => { try { kill(); } catch (e) { reject(e); } setTimeout(() => { child.stdout.destroy(); child.stderr.destroy(); finish(child.exitCode); }, 1000).unref(); });
+      child.once("exit", () => { if (timedOut || killGroupOnExit) { try { kill(); } catch (e) { reject(e); } } setTimeout(() => { child.stdout.destroy(); child.stderr.destroy(); finish(child.exitCode); }, 1000).unref(); });
     });
   }
 
@@ -133,7 +149,7 @@ export function createSandboxRuntime({
   const scanOut = () => scanOutDir(exportOutRoot, SANDBOX_OUT_MAX_FILES, FILE_LIMIT, SANDBOX_OUT_MAX_TOTAL_BYTES);
 
   async function scratchFingerprint() {
-    await fs.mkdir(scratchRoot, { recursive: true }); await own(scratchRoot);
+    if (!await fs.stat(scratchRoot).then(s => s.isDirectory(), () => false)) await fs.mkdir(scratchRoot, { recursive: true }); await own(scratchRoot);
     const entries = [];
     let totalBytes = 0, fileCount = 0, overLimit = false;
     async function walk(dir, prefix = "") {
@@ -165,7 +181,7 @@ export function createSandboxRuntime({
     if (res.timedOut || res.code === null) return res;
     let outFiles, outError;
     try { const s = await scanOut(); if (s.length) outFiles = s; } catch (e) { outError = e?.message || "output_limit"; }
-    return { ...res, ...(outFiles ? { outFiles } : {}), ...(outError ? { outError } : {}), scratch: await scratchFingerprint() };
+    return { ...res, ...(outFiles ? { outFiles } : {}), ...(outError ? { outError } : {}), ...(isLayerfs ? {} : { scratch: await scratchFingerprint() }) };
   }
 
   async function materializeSkill({ files, revision, installNpmDeps = false, depsHash = "" }) {
@@ -220,7 +236,7 @@ export function createSandboxRuntime({
 
   async function readSkillDir({ path: dirPath }) {
     if (typeof dirPath !== "string" || !dirPath.trim()) fail("invalid_request");
-    await fs.mkdir(scratchRoot, { recursive: true });
+    if (!await fs.stat(scratchRoot).then(s => s.isDirectory(), () => false)) await fs.mkdir(scratchRoot, { recursive: true });
     const dir = await resolveInside(scratchRoot, dirPath), dirStat = await fs.lstat(dir).catch(() => null);
     if (!dirStat) fail("not_found");
     if (!dirStat.isDirectory()) fail("not_a_directory");
@@ -252,9 +268,70 @@ export function createSandboxRuntime({
     return { files, packageHash: createHash("sha256").update(JSON.stringify(files.map(f => [f.path, f.sha256]))).digest("hex") };
   }
 
+  async function runLayerfs(args, { stdinText, timeoutMs = 60_000, allowFail = false } = {}) {
+    await fs.mkdir(layerfsRoot, { recursive: true });
+    if (user) { await fs.chmod(layerfsRoot, 0o700); await own(layerfsRoot); }
+    const lfsEnv = { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: "/home/sandbox", USER: "sandbox", LAYERFS_ROOT: layerfsRoot, LAYERFS_AUTHOR: "agent" };
+    const res = await runProcess({ command: "/usr/local/bin/layerfs", args, cwd: layerfsRoot, processEnv: lfsEnv, timeoutMs, stdinText, killGroupOnExit: false });
+    if (res.timedOut) fail("sandbox_unavailable");
+    if (res.code !== 0 && !allowFail) fail("persistence_failed");
+    try { return { ok: res.code === 0, data: JSON.parse(res.stdout.trim() || "{}"), stderr: res.stderr }; }
+    catch { if (!allowFail) fail("persistence_failed"); return { ok: res.code === 0, data: {}, stderr: res.stderr }; }
+  }
+
+  async function isWorkspaceMounted() {
+    const mounts = await fs.readFile("/proc/mounts", "utf8").catch(() => "");
+    return mounts.split("\n").some(line => line.split(" ")[1] === "/workspace" && line.split(" ")[2]?.startsWith("fuse"));
+  }
+
+  async function layerfsMount({ storeBaseUrl, storeKey, r2Endpoint, r2Bucket, r2Prefix, storeToken, r2AccessKey, r2SecretKey, project = "workspace", branch = "work" }) {
+    if (!storeBaseUrl || !storeKey || !r2Endpoint || !r2Bucket || !r2Prefix || !storeToken || !r2AccessKey || !r2SecretKey || branch === "main") fail("invalid_request");
+    if (await isWorkspaceMounted()) return { mounted: true, path: "/workspace" };
+    await fs.mkdir("/workspace", { recursive: true });
+    await fs.chmod("/workspace", 0o755);
+    await own("/workspace");
+    await runLayerfs(["home", "init", "--json"], { allowFail: true });
+    await runLayerfs(["machine", "update", "linux-host", "--daemon", "/usr/local/bin/layerfs-daemon", "--json"]);
+    const parsedStore = new URL(storeBaseUrl);
+    const cfScheme = parsedStore.protocol === "http:" ? "cloudflare+http:" : "cloudflare+https:";
+    const basePath = parsedStore.pathname.replace(/\/+$/, "");
+    const connectUrl = `${cfScheme}//${parsedStore.host}${basePath}/stores/${encodeURIComponent(storeKey)}?r2=${encodeURIComponent(r2Endpoint)}&bucket=${encodeURIComponent(r2Bucket)}&prefix=${encodeURIComponent(r2Prefix)}`;
+    const connected = await runLayerfs(["store", "connect", "ws", connectUrl, "--user", r2AccessKey, "--password-stdin", "--json"], { stdinText: `${storeToken}\n${r2SecretKey}\n` });
+    await runLayerfs(["store", "attach", "ws", "--machine", "linux-host", "--json"]);
+    const projects = Array.isArray(connected.data?.projects) ? connected.data.projects : [];
+    if (!projects.includes(project)) {
+      const seedDir = `/tmp/layerfs-seed-${randomUUID()}`;
+      await fs.mkdir(seedDir, { recursive: true });
+      await own(seedDir);
+      try { await runLayerfs(["project", "init", `ws/${project}`, seedDir, "--json"]); }
+      finally { await fs.rm(seedDir, { recursive: true, force: true }).catch(() => {}); }
+    }
+    const forkRes = await runLayerfs(["branch", "fork", `ws/${project}`, branch, "main", "--json"], { allowFail: true });
+    if (!forkRes.ok) {
+      const detail = `${JSON.stringify(forkRes.data)} ${forkRes.stderr}`.toLowerCase();
+      if (!detail.includes("exist")) fail("persistence_failed");
+    }
+    await runLayerfs(["workspace", "mount", `ws/${project}`, branch, "--host", "--name", "ws", "--path", "/workspace", "--json"]);
+    return { mounted: true, path: "/workspace" };
+  }
+
+  async function layerfsCommit({ message = "workspace commit" } = {}) {
+    const res = await runLayerfs(["workspace", "commit", "host:ws", "-m", String(message || "workspace commit"), "--json"], { allowFail: true });
+    if (res.ok) return { committed: true, commit: typeof res.data?.commit === "string" ? res.data.commit : null };
+    const detail = `${JSON.stringify(res.data)} ${res.stderr}`.toLowerCase();
+    if (detail.includes("no changes") || detail.includes("nothing to commit") || detail.includes("clean")) return { committed: false, commit: null };
+    fail("persistence_failed");
+  }
+
+  async function layerfsUnmount() {
+    await runLayerfs(["workspace", "unmount", "host:ws", "--json"], { allowFail: true });
+    return { unmounted: true };
+  }
+
   return {
     resolve: async (raw, scope = "sandbox") => scope === "skill-state" ? resolveInside(stateRoot, raw) : scope === "skill-out" ? resolveInside(skillOutRoot, raw) : (await ensureSandboxDirs(), resolveInsideAny(sandboxRoots, raw, scratchRoot)),
     exec, scratchFingerprint, clearOut: () => resetOwnedDir(exportOutRoot), readSkillDir, materializeSkill, execSkillBash,
+    layerfsMount, layerfsCommit, layerfsUnmount,
     skillStateSnapshot: async () => { await fs.mkdir(stateRoot, { recursive: true }); await own(stateRoot); return stateWorkspace.scan(); },
     skillStateRestore: async ({ stage, snapshot }) => {
       if (typeof stage !== "string" || !/^\/tmp\/sandbox-import-[a-f0-9-]{36}$/.test(stage) || await fs.realpath(stage) !== stage) fail("path_denied");
@@ -265,7 +342,8 @@ export function createSandboxRuntime({
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const runtime = createSandboxRuntime({ scratchRoot: "/scratch", exportOutRoot: "/out", stateRoot: "/opt/skill-state", skillOutRoot: "/opt/skill-out", user: { uid: 1000, gid: 1000 } });
+  const scratchRoot = process.env.SANDBOX_WORKSPACE_ROOT === "/workspace" ? "/workspace" : "/scratch";
+  const runtime = createSandboxRuntime({ scratchRoot, exportOutRoot: "/out", stateRoot: "/opt/skill-state", skillOutRoot: "/opt/skill-out", user: { uid: 1000, gid: 1000 }, env: process.env });
   try {
     const chunks = []; for await (const chunk of process.stdin) chunks.push(chunk);
     const input = JSON.parse(Buffer.concat(chunks).toString("utf8")), action = process.argv[2];
@@ -274,6 +352,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       clearOut: () => runtime.clearOut(), readSkillDir: () => runtime.readSkillDir(input), materializeSkill: () => runtime.materializeSkill(input),
       execSkillBash: () => runtime.execSkillBash(input), skillStateSnapshot: () => runtime.skillStateSnapshot(),
       skillStateRestore: () => runtime.skillStateRestore(input), clearSkillOut: () => runtime.clearSkillOut(),
+      layerfsMount: () => runtime.layerfsMount(input), layerfsCommit: () => runtime.layerfsCommit(input), layerfsUnmount: () => runtime.layerfsUnmount(),
     };
     if (!Object.hasOwn(handlers, action)) fail("invalid_request");
     process.stdout.write(JSON.stringify(await handlers[action]()));

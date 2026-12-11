@@ -45,6 +45,7 @@ test("正式部署首次登记私有客户端并保留现有资源和全部迁�
   assert.equal(config.r2_buckets[0].bucket_name, "joule-bucket");
   assert.equal(config.vars.PUBLIC_ORIGIN, "https://agent.spcdts.dev");
   assert.deepEqual(config.tail_consumers, [{ service: "cs-agent-tail" }]);
+  assert.deepEqual(config.services, [{ binding: "LAYERFS_STORE", service: "layerfs-store-worker" }]);
   assert.deepEqual(config.durable_objects, base.durable_objects);
   assert.deepEqual(config.migrations, base.migrations);
   assert.equal(config.migrations.at(-1).tag, "v13");
@@ -54,6 +55,7 @@ test("正式部署首次登记私有客户端并保留现有资源和全部迁�
   assert.throws(() => deploymentConfig(base, profile, { MAIL_DOMAIN: "mail.example.test" }), /MAIL_ZONE_ID/);
   assert.throws(() => deploymentConfig(base, { ...profile, migrations: [] }));
   assert.throws(() => deploymentConfig(base, { ...profile, tail_consumers: [{ service: "BAD_SERVICE" }] }), /tail_consumers/);
+  assert.throws(() => deploymentConfig(base, { ...profile, services: [{ binding: "bad", service: "x" }] }), /services/);
 
   const tailConfig = parse(await readFile(new URL("../tail-consumer/wrangler.jsonc", import.meta.url), "utf8"));
   assert.equal(tailConfig.workers_dev, false);

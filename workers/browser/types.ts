@@ -73,9 +73,8 @@ export type ChatTarget = { kind: "thread"; thread: string } | { kind: "subagent"
 export interface SubagentItem { id: string; task: string; summary: string; status: string; createdAt: number; lastActiveAt: number; model?: ModelSelection; deadline?: number | null; endedAt?: number | null; spawner?: string | null }
 export interface SessionHistory { entries: { id: number; kind: string; reset: boolean; archive?: { label: string; at: number }; messages: { role: string; text: string; toolName?: string }[] }[]; next?: string }
 export interface SubagentConversation { entries: { id: number; kind: string; reset: boolean; archive?: { label: string; at: number }; messages: { role: string; text: string; at?: number; toolName?: string; isError?: boolean; toolCalls?: { id: string; name: string; arguments: string }[] }[] }[]; next?: string; status: "running" | "done" | "failed" | "cancelled"; summary: string; syncedAt?: number }
-export interface Profile { text: string; revision: string }
-export interface MemoryRow { id: number; text: string; kind: string; status: string; subject?: string | null; since?: number | null; until?: number | null; due_at?: number | null; done_at?: number | null; author: string; updated_at: number }
-export interface MemoryList { items: MemoryRow[]; total: number; profile: Profile }
+export interface MindMemoryRow { id: string; domain: "self" | "owner" | "person" | "world" | "project" | "commitment"; visibility: "owner_private" | "shared_with_person" | "public_self"; trust: string; kind: string; text: string; subjectPersonId: string | null; sourceThread: string; author: string; dueAt: number | null; doneAt: number | null; status: "active" | "forgotten" | "done"; createdAt: number; updatedAt: number }
+export interface MindMemoryList { items: MindMemoryRow[]; total: number; page: number; limit: number }
 export interface SkillSummary { name: string; description: string; files: unknown[]; enabled: boolean }
 export interface SkillDetail { name: string; body: string; files: Record<string, string> }
 export interface Schedule { id: string; name: string; prompt?: string; conversation: string; status: string; rule: { kind: "rrule"; rrule: string; dtstart?: number | null } | { kind: "at"; at: number }; runs: { status: string; ended_at?: number | null; started_at?: number | null; fire_at: number; reason?: string | null; skipped_count?: number | null; note?: string | null }[]; pause_reason?: string | null; next_fire_at?: number | null; failures: number; created_by?: string | null }
@@ -98,13 +97,30 @@ export interface MailDetail { message: MailSummary; text: string; attachments: s
 export interface Persona { text: string; revision: string }
 export interface MaintenanceOverride { rawDays?: number; rawHardMaxDays?: number; summaryDays?: number; eventsDays?: number; consolidate?: boolean }
 export interface OpsValue { sendLimits: Record<"perChatMinute" | "perChatHour" | "chatBreakerMinutes" | "globalMinute" | "globalBreakerMinutes", number>; alertOwner: boolean; alertThrottleMinutes: number; ownerAlertThrottleMinutes: number; defaults: Required<MaintenanceOverride>; threads: Record<string, MaintenanceOverride> }
+export type ToolDomainId = "owner" | "autonomous" | "external";
+export interface ToolPolicyConfig { owner: string[]; autonomous: string[]; external: string[] }
+export interface ToolDomainMeta { id: ToolDomainId; label: string; badge: string; summary: string; isolation: string }
+export interface ToolCategoryMeta { id: string; label: string; description: string }
+export interface ToolCapabilitySpec {
+  id: string; category: string; label: string; description: string; tools: string[];
+  codemode?: boolean; defaultOwner: boolean; defaultAutonomous: boolean; defaultExternal: boolean;
+  ownerLocked?: boolean; autonomousLocked?: boolean; externalLocked?: boolean;
+  externalIsolated?: boolean; tier2InAutonomous?: boolean; lockReason?: string; externalNote?: string;
+}
+export interface ToolPolicySnapshot {
+  value: ToolPolicyConfig; defaults: ToolPolicyConfig; revision: string; updatedAt: number | null;
+  domains: ToolDomainMeta[]; categories: ToolCategoryMeta[]; catalog: ToolCapabilitySpec[];
+}
 export interface OpsSnapshot { value: OpsValue; revision: string }
 export interface AlertItem { id?: string; updatedAt: number; scope: string; origin: string; message: string; status: string; closedAt: number | null; ackedAt?: number | null; occurrences?: number; lastSeenAt?: number | null }
 export interface DiagLog { seq?: number; at: number; level: "warn" | "error"; event: string; subsystem?: string; code?: string; site?: string; fingerprint?: string; thread?: string; turnId?: string; actor?: string }
 export interface AuditEvent { id?: number | string; at: number; kind: string; detail: unknown }
 export interface DeliveryItem { id: string; createdAt: number; state: string; messageId?: string; error?: string }
 export interface WorkspaceObject { key: string; bytes: number; uploadedAt: number }
-export interface WorkspaceSummary { container: string; scratch: { hasBackup: boolean; sizeBytes: number; updatedAt: number | null; expiresAt: number | null }; objects: { files: WorkspaceObject[]; totalBytes: number; truncated: boolean } }
+export interface LayerfsSummary { configured: boolean; storeKey: string; objects: number; bytes: number; maxBytes: number; truncated: boolean }
+export interface WorkspaceSummary { container: string; storage?: "scratch" | "layerfs"; layerfs?: LayerfsSummary | null; scratch: { hasBackup: boolean; sizeBytes: number; updatedAt: number | null; expiresAt: number | null }; objects: { files: WorkspaceObject[]; totalBytes: number; truncated: boolean } }
+export interface WorkspaceResourceItem { id: string; owner: string; createdAt: number; kind: "cloudflare"; providerId: "cloudflare"; name: string; sourceId?: string; label?: string; storage?: "scratch" | "layerfs"; isDefault: boolean; runningSubagents: number }
+export interface WorkspaceResourcesResponse { assignedSandboxId: string; capacity: number; resources: WorkspaceResourceItem[] }
 export interface McpServerRecord { online?: boolean; server: { id: string; enabled: boolean; transport: { kind?: string; url: string; headers: Record<string, string> }; credential: { kind: string; scope?: string }; resourceAllow: string[]; access: { revision?: string }; tools: { allow: string[]; readOnly?: string[] } }; revision: string; credentialSet: boolean; discovered: { name: string; description: string; declaration?: string; inputSchema?: string; outputSchema?: string; schemaTruncated?: boolean }[] | null }
 export interface SkillRuntimeOverview { skills: { skill: string; description: string; enabled: boolean; deps: string | null; state: { error: "unavailable" } | { skill: string; updatedAt: number; totalBytes: number; fileCount: number; files: { path: string; bytes: number }[] } }[] }
 export interface CuaDevice { id: string; name: string; os: string; status: string; defaultName?: string; alias?: string; missing?: boolean; arc?: { url: string; auth: "token" | "oauth"; scope?: string; enabled: boolean; revision: string; credentialSet: boolean; ready: boolean; oauthStatus?: string } }
@@ -168,19 +184,20 @@ export const G = {
   subagentConv: asRec<SubagentConversation>(r => isArr(r.entries) && isStr(r.status) && isStr(r.summary)),
   settings: asRec<Settings>(r => isRec(r.value) && isRec(r.defaults) && isStr(r.revision)),
   modelView: asRec<ModelView>(r => isStr(r.revision) && isRec(r.current) && isArr(r.providers) && isRec(r.codex)),
-  memoryList: asRec<MemoryList>(r => isArr(r.items) && isNum(r.total) && isRec(r.profile) && isStr(r.profile.text)),
-  profile: asRec<Profile>(r => isStr(r.text) && isStr(r.revision)),
+  mindMemoryList: asRec<MindMemoryList>(r => isArr(r.items) && isNum(r.total) && isNum(r.page) && isNum(r.limit)),
   skills: asRec<{ skills: SkillSummary[] }>(r => isArr(r.skills)),
   skill: asRec<SkillDetail>(r => isStr(r.name) && isStr(r.body) && isRec(r.files)),
   schedules: (v: unknown): v is Schedule[] => isArr(v) && v.every(x => isRec(x) && isStr(x.id) && isStr(x.name)),
   sources: asRec<Sources>(r => isArr(r.sources) && isRec(r.github) && isRec(r.watch) && isArr(r.runs)),
   events: asRec<{ events: AuditEvent[]; next?: number }>(r => isArr(r.events)),
   persona: asRec<Persona>(r => isStr(r.text) && isStr(r.revision)),
+  toolPolicy: asRec<ToolPolicySnapshot>(r => isRec(r.value) && isRec(r.defaults) && isStr(r.revision) && isArr(r.domains) && isArr(r.categories) && isArr(r.catalog)),
   ops: asRec<OpsSnapshot>(r => isRec(r.value) && isStr(r.revision)),
   alerts: asRec<{ alerts: AlertItem[]; next?: string }>(r => isArr(r.alerts)),
   deliveries: asRec<{ deliveries: DeliveryItem[]; next?: string }>(r => isArr(r.deliveries)),
   diagLogs: asRec<{ logs: DiagLog[]; next?: number }>(r => isArr(r.logs)),
   workspace: asRec<WorkspaceSummary>(r => isStr(r.container) && isRec(r.scratch) && isRec(r.objects) && isArr(r.objects.files)),
+  workspaceResources: asRec<WorkspaceResourcesResponse>(r => isStr(r.assignedSandboxId) && isNum(r.capacity) && isArr(r.resources)),
   mcpServers: asRec<{ servers: McpServerRecord[] }>(r => isArr(r.servers)),
   cuaDir: asRec<CuaDirectory>(r => isStr(r.revision) && isArr(r.devices)),
   mailSettings: asRec<MailSettings>(r => isStr(r.domain) && isBool(r.configured) && isArr(r.addresses)),

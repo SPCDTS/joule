@@ -23,7 +23,7 @@ const server = createServer(async (req, res) => {
   const f = files[req.url];
   if (!f) { res.writeHead(404).end(); return; }
   if (holdSdk && /\/ui-sdk-[^/]+\.js$/.test(req.url)) await new Promise(resolve => { releaseSdk = resolve; });
-  res.setHeader("content-security-policy", "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self'");
+  res.setHeader("content-security-policy", "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:");
   res.setHeader("cache-control", "no-store");
   res.writeHead(200, { "content-type": f[0] }).end(f[1]);
 });
@@ -67,20 +67,86 @@ function fixtures(messages) {
     if (path === "/admin/overview") return Response.json({ commit: "preview", bridge: { connected: true, ignored: 0 }, model: { provider: "demo", id: "演示模型" }, sendRules: [], mcp: [], configured: {}, schedule: { active: 0, paused: 0 }, events: { held: 0 }, threads: ["owner", "group:demo"].map((key, i) => ({ key, kind: i ? "group" : "owner", name: i ? "演示会话" : "主人会话", stats: { inbound: { queued: 0, done: 1, failed: 0 }, outbox: 0, memory: { active: 0, profileBytes: 0 }, subagents: { running: i ? 0 : 1 }, lastSentAt: null } })) });
     if (path === "/admin/health") return Response.json({ overall: "ready", sampledAt: Date.now(), commit: "preview", components: { worker: "ready", bridge: "ready", model: "ready", requests: "ready", r2: "ready", events: "ready", schedule: "ready", sandbox: "ready", mcp: "ready" }, alerts: { active: 0, unacked: 0 }, requests: { detailBytes: 1024, maxDetailBytes: 134217728, detailUtilization: 0.001, recentErrors1h: 0, recentWarns1h: 0, latencyMs: 2 }, r2: { status: "ready" } });
     if (path === "/admin/cua/devices") return Response.json({ setup: "managed", configured: true, online: true, enabled: true, available: true, revision: "r1", devices: [], grants: [], threads: [{ key: "owner", name: "主人会话" }] });
-    if (path === "/admin/threads/owner/workspace") return Response.json({ container: "stopped", scratch: { hasBackup: false, sizeBytes: 0, updatedAt: null, expiresAt: null }, objects: { files: [], totalBytes: 0, truncated: false } });
+    const wsDefaultId = "sbx:" + "1".repeat(64), wsExtraId = "sbx:" + "2".repeat(64);
+    if (path === "/admin/threads/owner/workspace/resources") return Response.json({
+      assignedSandboxId: wsDefaultId, capacity: 256,
+      resources: [
+        { id: wsDefaultId, owner: "owner", createdAt: 0, kind: "cloudflare", providerId: "cloudflare", name: "owner", isDefault: true, runningSubagents: 0 },
+        { id: wsExtraId, owner: "owner", createdAt: Date.UTC(2026, 11, 1, 2, 0), kind: "cloudflare", providerId: "cloudflare", name: "resource:" + "2".repeat(64), label: "代码审计", isDefault: false, runningSubagents: 0 },
+      ],
+    });
+    if (path === "/admin/threads/owner/workspace") {
+      if (u.searchParams.get("sandboxId") === wsExtraId) {
+        return Response.json({ container: "stopped", scratch: { hasBackup: false, sizeBytes: 0, updatedAt: null, expiresAt: null }, objects: { files: [], totalBytes: 0, truncated: false } });
+      }
+      const wsFiles = [
+        { key: "home/notes/demo.md", bytes: 24, uploadedAt: Date.UTC(2026, 11, 1, 2, 10) },
+        { key: "home/projects/app.ts", bytes: 42, uploadedAt: Date.UTC(2026, 11, 1, 2, 12) },
+        ...Array.from({ length: 18 }, (_, i) => ({
+          key: `drafts/cs2-news-brief/20261207-html-${String(i + 1).padStart(2, "0")}/index.html`,
+          bytes: 1200 + i * 37,
+          uploadedAt: Date.UTC(2026, 11, 7, 10, i),
+        })),
+        ...Array.from({ length: 8 }, (_, i) => ({
+          key: `reports/2026-12/day-${String(i + 1).padStart(2, "0")}.md`,
+          bytes: 640 + i * 19,
+          uploadedAt: Date.UTC(2026, 11, 8, 9, i),
+        })),
+      ];
+      return Response.json({
+        container: "stopped",
+        scratch: { hasBackup: false, sizeBytes: 0, updatedAt: null, expiresAt: null },
+        objects: { files: wsFiles, totalBytes: wsFiles.reduce((s, f) => s + f.bytes, 0), truncated: false },
+      });
+    }
+    if (path === "/admin/threads/owner/workspace/file") {
+      return new Response("# 示例笔记\n持久文件正文", { status: 200, headers: { "Content-Type": "text/plain; charset=utf-8" } });
+    }
     if (path === "/admin/logs") return Response.json({ logs: [] });
     if (path === "/admin/alerts") return Response.json({ alerts: [] });
     if (path === "/admin/deliveries") return Response.json({ deliveries: [] });
     if (path === "/admin/mind/overview") return Response.json({ self: { name: "Joule", persona: "独立个人助手", boundaries: "信息墙", style: "简洁", updatedAt: Date.now() }, owner: { summary: "Owner", preferences: "简洁", updatedAt: Date.now() }, counts: { people: 1, memories: 1, commitmentsActive: 1, inboxUnread: 1, proposalsPending: 1, conversations: 2 } });
     if (path === "/admin/mind/people") return Response.json({ people: [{ id: "p1", displayName: "Alice", relationship: "同事", notes: "", updatedAt: Date.now(), identities: [{ channel: "email", externalId: "alice@example.test" }] }] });
     if (path === "/admin/mind/commitments") return Response.json({ commitments: [{ id: "c1111111-1111-4111-8111-111111111111", title: "跟进验收", detail: "", status: "active", dueAt: null, thread: "owner", personId: null, firedAt: null, createdAt: Date.now(), updatedAt: Date.now() }] });
-    if (path === "/admin/mind/inbox") return Response.json({ items: [{ id: "i1111111-1111-4111-8111-111111111111", channel: "email", sourceThread: "ext:mail:0123456789abcdef", senderId: "alice@example.test", senderLabel: "Alice", summary: "进度询问", rawExcerpt: "请查收", status: "unread", createdAt: Date.now(), updatedAt: Date.now() }] });
-    if (path === "/admin/proposals") return Response.json({ proposals: [{ id: "p1111111-1111-4111-8111-111111111111", tier: 2, action: "mail_send", summary: "外发邮件", payloadJson: "{}", sourceThread: "work:weekly", status: "pending", resultJson: null, createdAt: Date.now(), decidedAt: null }] });
+    if (path === "/admin/mind/memories") return Response.json({ items: [], total: 0, page: 1, limit: 25 });
+    if (path === "/admin/mind/inbox") return Response.json({ items: [{ id: "i1111111-1111-4111-8111-111111111111", channel: "email", sourceThread: "owner", senderId: "alice@example.test", senderLabel: "Alice", summary: "进度询问", rawExcerpt: "请查收", status: "unread", createdAt: Date.now(), updatedAt: Date.now() }] });
+    if (path === "/admin/proposals") return Response.json({ proposals: [{ id: "p1111111-1111-4111-8111-111111111111", tier: 2, action: "mail_send", summary: "外发邮件", payloadJson: "{}", sourceThread: "owner", status: "pending", resultJson: null, createdAt: Date.now(), decidedAt: null }] });
     if (path === "/admin/proposals/p1111111-1111-4111-8111-111111111111/approve") return Response.json({ id: "p1111111-1111-4111-8111-111111111111", status: "approved" });
     if (path === "/admin/mind/inbox/i1111111-1111-4111-8111-111111111111/ack") return Response.json({ id: "i1111111-1111-4111-8111-111111111111", status: "acked" });
     if (path === "/admin/grants") return Response.json({ grants: [] });
     if (path === "/admin/ops-settings") return Response.json({ revision: "r1", value: { sendLimits: { perChatMinute: 6, perChatHour: 60, chatBreakerMinutes: 10, globalMinute: 30, globalBreakerMinutes: 5 }, alertOwner: true, alertThrottleMinutes: 10, ownerAlertThrottleMinutes: 10, defaults: { rawDays: 7, rawHardMaxDays: 30, summaryDays: 30, eventsDays: 7, consolidate: true }, threads: {} } });
     if (path === "/admin/persona") return Response.json({ text: "", revision: "r1" });
+    if (path === "/admin/tool-policy") {
+      if (method === "PUT") {
+        window.qaPolicyUpdate = JSON.parse(init.body);
+        const current = { ...window.qaPolicyFixture, revision: "pol-r2", updatedAt: Date.now(), value: window.qaPolicyUpdate.value };
+        window.qaPolicyFixture = current;
+        return Response.json({ ok: true, current });
+      }
+      window.qaPolicyFixture = window.qaPolicyFixture || {
+        revision: "pol-r1", updatedAt: null,
+        value: { owner: ["send_message", "coding", "subagent", "control_plane"], autonomous: ["send_message", "subagent"], external: ["send_message", "coding", "subagent"] },
+        defaults: { owner: ["send_message", "coding", "subagent", "control_plane"], autonomous: ["send_message", "subagent"], external: ["send_message", "coding", "subagent"] },
+        domains: [
+          { id: "owner", label: "主人直连", badge: "全能力", summary: "主人交互", isolation: "使用 owner 主工作区" },
+          { id: "autonomous", label: "后台自主", badge: "Tier 2 审批", summary: "定时任务", isolation: "Tier 2 审批" },
+          { id: "external", label: "外部通道", badge: "沙箱与媒体隔离", summary: "外部 QQ", isolation: "ext:<scope>" },
+        ],
+        categories: [
+          { id: "messaging", label: "消息、媒体与生图", description: "回复" },
+          { id: "sandbox", label: "代码沙箱与存储", description: "编码" },
+          { id: "orchestration", label: "子任务与步骤卡", description: "子任务" },
+          { id: "admin", label: "技能态与控制面", description: "管理" },
+        ],
+        catalog: [
+          { id: "send_message", category: "messaging", label: "发送消息与图片", description: "回复", tools: ["send_message"], defaultOwner: true, defaultAutonomous: true, defaultExternal: true, ownerLocked: true, externalIsolated: true },
+          { id: "coding", category: "sandbox", label: "编码沙箱与文件", description: "沙箱", tools: ["bash", "read"], codemode: true, defaultOwner: true, defaultAutonomous: true, defaultExternal: true, externalIsolated: true },
+          { id: "subagent", category: "orchestration", label: "派发异步子任务", description: "派生子 agent", tools: ["subagent"], defaultOwner: true, defaultAutonomous: true, defaultExternal: true, externalIsolated: true },
+          { id: "control_plane", category: "admin", label: "系统运维、模型与配对", description: "管理", tools: ["model_manage"], codemode: true, defaultOwner: true, defaultAutonomous: false, defaultExternal: false, autonomousLocked: true, externalLocked: true, lockReason: "仅主人" },
+        ],
+      };
+      return Response.json(window.qaPolicyFixture);
+    }
     if (path === "/admin/events") return Response.json({ events: [] });
     if (path === "/admin/event-sources") return Response.json({ sources: [], watch: { topic: false }, runs: [], github: { connections: { configured: false, slug: "demo", identities: [], installations: [] }, configured: false, revision: "r1", count: 0, capacity: 0, pendingCapacity: 0, value: { repositoryIds: [], selections: [], paused: false, settings: { intervalS: 60, mergeWindowS: 30, budgetPerHour: 10, filters: { requireLabels: [], excludeLabels: [], excludeSenders: [] } } }, receipts: [] } });
     if (path.endsWith("/chat")) return Response.json({ messages, revision: 1, delta: false, active: 0 });
@@ -184,7 +250,7 @@ async function test({ call, evaluate, errors }) {
   assert.ok(errToggle); await perform(errToggle.ref, "toggle");
   assert.equal(await evaluate(() => document.querySelectorAll("#requests-list tr").length), 1);
 
-  for (const [view, expected] of Object.entries({ inbox: 2, models: 4, memory: 5, operations: 4, access: 3 })) {
+  for (const [view, expected] of Object.entries({ inbox: 2, models: 4, memory: 5, operations: 4, access: 4 })) {
     await click('[data-view="' + view + '"]'); await settle();
     const labels = await evaluate(() => [...document.querySelectorAll('[role="tab"]')].filter(el => el.checkVisibility()).map(el => el.textContent.trim()));
     assert.equal(labels.length, expected, view); assert.equal(await selected(), labels[0]);
@@ -209,10 +275,31 @@ async function test({ call, evaluate, errors }) {
       await evaluate(() => { document.querySelector("#mail-to").value = "alice@example.test"; document.querySelector("#mail-text").value = "收到"; document.querySelector("#mail-send").requestSubmit(); });
       await settle(); assert.equal(await evaluate(() => window.qaReply.replyToId), "a".repeat(64));
     }
+    if (view === "access") {
+      await perform(tabs.ref, "setValue", ["权限与工具"]); await waitVisibility("#policy-root .policy-domain-card", true);
+      assert.ok(await locate("#policy-search"));
+      await evaluate(() => { const inp = document.querySelector("#policy-search"); inp.value = "subagent"; inp.dispatchEvent(new Event("input", { bubbles: true })); });
+      await settle();
+      await focus(".policy-row[data-cap-id='subagent'] .policy-switch[data-domain='autonomous']");
+      await key("Enter");
+      assert.equal(await evaluate(() => document.activeElement?.matches?.(".policy-row[data-cap-id='subagent'] .policy-switch[data-domain='autonomous']") ?? false), true);
+      await waitVisibility("#policy-save", true);
+      await click("#policy-save");
+      await settle();
+      assert.ok(await evaluate(() => window.qaPolicyUpdate && Array.isArray(window.qaPolicyUpdate.value.autonomous)));
+      await evaluate(() => { const inp = document.querySelector("#policy-search"); inp.value = ""; inp.dispatchEvent(new Event("input", { bubbles: true })); });
+      await settle();
+    }
     await perform(tabs.ref, "setValue", [labels.at(-1)]); assert.equal(await selected(), labels.at(-1));
   }
   await click('[data-view="workspace"]'); await waitVisibility("#workspace-current", true);
   assert.match(await evaluate(() => document.getElementById("workspace-current").textContent), /owner/);
+  assert.match(await evaluate(() => document.getElementById("workspace-switcher").textContent), /代码审计/);
+  await click("#workspace-tree-toggle"); await settle();
+  const minTreeRowHeight = await evaluate(() => Math.min(...[...document.querySelectorAll(".ws-tree-dir,.ws-file-row")].filter(el => el.checkVisibility()).map(el => el.getBoundingClientRect().height)));
+  assert.ok(minTreeRowHeight >= 24, "树节点行高不能被 flex 挤压塌陷：" + minTreeRowHeight);
+  await click(".ws-file-row"); await waitVisibility("#workspace-file-preview", true);
+  assert.match(await evaluate(() => document.getElementById("workspace-file-preview").textContent), /示例笔记/);
   await screenshot("desktop-management");
 
   const nav = (await visibleEntries()).find(x => x.component === "button" && x.label === "与 Joule 对话");
@@ -278,6 +365,7 @@ async function test({ call, evaluate, errors }) {
   assert.deepEqual(await evaluate(() => window.qaCalls.filter(c => c.method !== "GET" && c.path !== "/admin/live/ticket")), [
     { path: "/admin/mailboxes", method: "POST" },
     { path: "/admin/mail/send", method: "POST" },
+    { path: "/admin/tool-policy", method: "PUT" },
     { path: "/admin/threads/owner/compact", method: "POST" },
   ]);
   assert.ok(await evaluate(() => window.qaCalls.some(c => c.method === "POST" && c.path === "/admin/live/ticket")));

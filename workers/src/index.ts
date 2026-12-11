@@ -8,6 +8,7 @@ import { publicOrigin } from "./mcp/config";
 import { oauthErrorCode } from "./mcp/oauth";
 import type { Env } from "./env";
 import { cleanupTemporaryObjects } from "./sandbox/object-files";
+import { handleLayerfsGateway } from "./sandbox/layerfs-gateway";
 import { MAINTENANCE_CRON, runMaintenance } from "./maintenance";
 import { githubAppConfigured } from "./github/app";
 import { readWebhook, WebhookError } from "./github/model";
@@ -44,6 +45,7 @@ export default {
         { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "Content-Security-Policy": `default-src 'none'; script-src 'nonce-${nonce}'; base-uri 'none'; frame-ancestors 'none'` } });
     }
     if (request.method === "GET" && path === "/healthz") return Response.json({ ok: true }, { headers: { "Cache-Control": "no-store" } });
+    if (path.startsWith("/_internal/layerfs/")) return (await handleLayerfsGateway(request, env)) ?? new Response("not found", { status: 404 });
     if (path.startsWith("/cua/join/")) return devicePairing(request, env);
     const media = await handleMediaRequest(request, { bucket: env.ASSETS, authenticateAdmin: req => authenticatedAdmin(req, env.ADMIN_TOKEN) });
     if (media) return media;

@@ -177,8 +177,10 @@ export class BridgeDO extends DurableObject<Env> {
       if (files.length && (files.length !== 1 || input.attachments?.length !== 1 || input.text.trim() || input.atUserId)) return this.ledger.settle(deliveryId, "rejected", undefined, "file_delivery_requires_single_attachment");
       const media: { type: string; data: Record<string, string> }[] = [];
       for (const asset of input.attachments ?? []) {
-        if (!input.source || asset.scope !== input.source.thread) return this.ledger.settle(deliveryId, "rejected", undefined, "asset_scope_denied");
-        const repo = new MediaRepository({ bucket: this.env.ASSETS, scope: input.source.thread }), cur = await repo.get(asset.id);
+        const expectedExtScope = `ext:${scopeOf(input.target)}`;
+        const scopeAllowed = input.source && (asset.scope === input.source.thread || (input.source.thread === "owner" && asset.scope === expectedExtScope));
+        if (!scopeAllowed) return this.ledger.settle(deliveryId, "rejected", undefined, "asset_scope_denied");
+        const repo = new MediaRepository({ bucket: this.env.ASSETS, scope: asset.scope }), cur = await repo.get(asset.id);
         if (!cur || cur.ref.sha256 !== asset.sha256 || cur.ref.kind !== asset.kind || cur.ref.bytes !== asset.bytes || cur.ref.mime !== asset.mime || cur.ref.name !== asset.name) return this.ledger.settle(deliveryId, "rejected", undefined, "asset_reference_mismatch");
         media.push({ type: asset.kind === "audio" ? "record" : asset.kind, data: { file: await repo.issueUrl(asset.id, this.env.PUBLIC_ORIGIN, 300) } });
       }

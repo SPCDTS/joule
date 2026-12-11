@@ -4,7 +4,7 @@ import { Check } from "typebox/value";
 import { BEIJING_OFFSET_MS as SHANGHAI_OFFSET_MS, beijingShortTime } from "../memory/types";
 import { cleanName } from "../policy";
 
-export type ScheduleConversation = "owner" | "work:events" | `work:schedule:${string}` | `group:${string}` | `private:${string}`;
+export type ScheduleConversation = "owner";
 export type ScheduleRule = { kind: "rrule"; rrule: string; dtstart: number } | { kind: "at"; at: number };
 export type ScheduleStatus = "active" | "paused" | "completed";
 export type ScheduleRunStatus = "queued" | "running" | "sent" | "silent" | "failed" | "skipped";
@@ -28,7 +28,7 @@ const RuleSchema = Type.Union([
   Type.Object({ kind: Type.Literal("rrule"), rrule: Type.String({ minLength: 1, maxLength: 2000 }), dtstart: timestamp }, { additionalProperties: false }),
 ]);
 const fields = { name: Type.String({ minLength: 1, maxLength: 64 }), prompt: Type.String({ minLength: 1, maxLength: 8000 }), rule: RuleSchema };
-export const CreateSchema = Type.Object({ ...fields, conversation: Type.String({ pattern: "^(owner|work:(?:events|schedule:[0-9a-f-]{36})|(group|private):[1-9][0-9]{0,15})$" }) }, { additionalProperties: false });
+export const CreateSchema = Type.Object({ ...fields, conversation: Type.Literal("owner") }, { additionalProperties: false });
 export const UpdateSchema = Type.Object({ name: Type.Optional(fields.name), prompt: Type.Optional(fields.prompt), rule: Type.Optional(fields.rule) }, { additionalProperties: false });
 
 function trimmed<T extends { name?: string; prompt?: string }>(value: T): T {
@@ -115,5 +115,6 @@ const neutral = (text: string) => text.replace(/^(\s*)\[/gm, "$1(");
 export function scheduledInput(schedule: Schedule, fireAt: number, ordinal: number): string {
   const recent = schedule.runs.filter(r => r.fire_at !== fireAt && r.status !== "queued" && r.status !== "running").slice(-3)
     .map(r => `${beijingShortTime(r.fire_at)} ${r.status}${r.note ? " " + r.note.replace(/\s+/g, " ").slice(0, 200) : ""}`);
-  return `[定时任务] ${cleanName(schedule.name)} · 计划时间 ${beijingShortTime(fireAt)}（北京时间）· 第 ${ordinal} 次 · 创建者 ${schedule.created_by}\n${neutral(schedule.prompt)}\n[最近运行] ${neutral(recent.join("；")) || "无"}\n[说明] 这是定时任务，不是用户消息。需要通知就调用 send_message（发回本会话，不 @ 人），不需要就直接结束。需要停止后续触发时调用 schedule_control，说明暂停或完成的原因。`;
+  const targetHint = /^(group|private):[1-9][0-9]{0,19}$/.test(schedule.conversation) ? ` · 目标会话 qq:${schedule.conversation}` : "";
+  return `[定时任务] ${cleanName(schedule.name)} · 计划时间 ${beijingShortTime(fireAt)}（北京时间）· 第 ${ordinal} 次 · 创建者 ${schedule.created_by}${targetHint}\n${neutral(schedule.prompt)}\n[最近运行] ${neutral(recent.join("；")) || "无"}\n[说明] 这是定时任务，不是用户消息。需要通知主人时省略 target 调用 send_message(final:true)；需发往指定 QQ 群或私聊时传 target（qq:group:ID 或 qq:private:ID）并按需设置 final；不需要发送就直接结束。需要停止后续触发时，请通过 codemode 调用 tools.schedule_control，说明暂停或完成的原因。`;
 }

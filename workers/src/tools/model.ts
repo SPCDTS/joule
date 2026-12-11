@@ -27,6 +27,7 @@ const jsonOut = (v: unknown, isError = false): ToolExecutionResult => ({ ...(isE
 export function createModelManagementExtension(deps: ModelManagementDeps) {
   return defineExtension({
     name: "cs.model-management",
+    namespace: { name: "model", description: "Inspect and switch active primary, subagent, or background models" },
     tools: [{
       ...defineTool({
         name: "model_manage", replay: "unsafe", parameters: PARAMETERS,
@@ -92,7 +93,7 @@ export function createModelManagementExtension(deps: ModelManagementDeps) {
           });
         },
       }),
-      callers: ["model"] as const,
+      callers: ["tools"] as const,
     }],
   });
 }

@@ -7,32 +7,32 @@
 `workers/src/index.ts` 提供公开 Landing 页（`/`、`/landing.<hash>.js`、`/joule.<hash>.png`）、`/healthz`、`/onebot` NapCat 反向 WebSocket、`/cua/join/*` 桌面设备配对、管理台与管理 API、私有媒体下载、MCP OAuth 与定时任务入口。公开 `/healthz` 仅证明 Worker 存活，不访问 DO；运行详情位于鉴权的 `/admin/health`，管理数据和写操作必须携带 Bearer `ADMIN_TOKEN` 或经 `POST /admin/session` 签发的 `HttpOnly` 会话票据（配合 `X-Joule-Admin: 1` 同源头校验）。Codex 配对入口先校验票据格式，再按实际流字节读取最多 64 KiB JSON，令牌字段最多 16,384 字符，最终由 Registry 校验并消费票据。
 
 1. 独立 NapCat（可选）经 `/onebot` 连接 `BridgeDO`；Bridge 校验身份、触发条件和作用域，记录消息并路由到 `ThreadDO`。
-2. `ThreadDO` 覆盖四类线程：`owner`（主人主会话）、`work:<名称>`（自主后台工作流）、`ext:mail:<16hex>`（Joule 自有邮箱外部来信会话）与隔离的普通 QQ 会话（`group:<群号>` / `private:<QQ号>`）。执行前根据线程域从 `MindDO` 投影上下文（信息墙）。
-3. QQ 回复经 Bridge 的发送账本与限速规则投递；管理台网页续聊共享相应会话上下文，网页回复默认留在网页（网页主人在交互回合显式指定 `target` 时可投递到 QQ）；外部邮箱线程可通过 `mail_thread_reply` 回信，触发 Tier 2 审批的动作由 `ActionProposal` 挂起待主人批准。
+2. 所有消息渠道、Joule 邮箱外部来信、事件分诊与定时/承诺自主工作全部路由至单一 `ThreadDO("owner")` 执行（不同渠道共用 11 个固定静态顶层工具以保障提示词前缀缓存，写操作、发信、定时、生图与控制面工具集中在 `codemode` 命名空间内调用，在工具钩子与每轮上下文中按来源域隔离能力与视角；回复按原入站目标投递回对应 QQ 私聊、QQ 群聊、网页或邮箱线程）。
+3. QQ 回复经 Bridge 的发送账本与限速规则投递；管理台网页回复默认留在网页（网页主人在交互回合显式指定 `target` 时可投递到 QQ）；外部邮箱来信回合可通过 `external_action(action="mail_reply")` 原路回信，自主回合触发 Tier 2 动作由 `ActionProposal` 挂起待主人批准。
 4. 子任务在 `SubagentDO` 中运行，定时任务由 `ScheduleDO` 调度，外部事件由 `EventsDO` 处理，全局大脑与到期承诺闹钟由 `MindDO` 管理。
 
 ## 2. 统一身份、分级自治与信息墙
 
-系统定位为单主人个人智能体（`workers/src/identity.ts`）：管理台网页账号 `admin:web` 与可选的 `QQ_OWNER` 统一识别为主人（`isOwnerActor`），不再保留多租户外部授权表或跨主线程 `agent_send`。`workers/src/auth/policy.ts` 判定本轮执行身份、`domain`（`direct_human` / `mission_continuation` / `background_work` / `external_untrusted` / `scheduled_event`）与任务租约：
+系统定位为单主人单会话个人智能体（`workers/src/identity.ts`）：管理台网页账号 `admin:web` 与可选的 `QQ_OWNER` 统一识别为主人（`isOwnerActor`），全部渠道接入 `ThreadDO("owner")` 并通过 `workers/src/auth/policy.ts` 与动态 `toolPolicy`（`workers/src/auth/tool-policy.ts`，经管理台 `GET/PUT /admin/tool-policy` 配置）在每轮工具钩子判定 `PolicyPrincipal.domain`：
 
-- **主人工作线程（`owner` 与 `work:*`）**：拥有完整个人工具、数字家园 `r2://home/`、`MindDO` 读写与管理控制面；后台工作流按 `workers/src/agency/policy.ts` 的 Tier 0（只读与内记）、Tier 1（安全内部进展与可信草稿）直接执行，Tier 2（外发邮件或跨目标写操作）写入 `action_proposals` 挂起生成审批提案。
-- **外部来信线程（`ext:mail:<hash>`）**：围绕外部发件人与规范化主题维持连续上下文，仅挂载只读查证、外部观察上报（`note_observation` / `relay_to_owner`）与受限回信工具；回信携带 `X-Joule-Loop: 1` 与每小时每发件人限频（5 次），并向主人汇报摘要。
-- **普通 QQ 群聊与外部私聊（`group:*` / `private:*`）**：保留纯对话能力，零高危工具（禁止沙箱命令、设备、MCP、外发或控制面）；`workers/src/mind/projection.ts` 的 Context Projection 强制剥离 `owner_private` 记忆与内部信息，严防信息泄漏与 Confused Deputy。
+- **主人直连（`owner`）**：覆盖管理台网页与 `QQ_OWNER` 私聊以及由其派生的子任务续跑，拥有完整个人工具、持久目录 `r2://home/`、`MindDO` 读写与管理控制面。
+- **后台自主（`autonomous`）**：覆盖 `ScheduleDO` 定时任务、`MindDO` 到期承诺与提案审批唤醒，支持在 `owner` 会话内运行 `MindDO`、`SandboxDO`、子任务与只读工具，并可通过 `send_message` / `send_file` 向指定 QQ 目标投递（跨目标文本先经过凭据脱敏）或使用 `qq_read(kind="context", target=...)`；调用 `workers/src/agency/policy.ts` 定义的 Tier 2 外发/控制面动作或 MCP 写操作时，由 `beforeTool` 自动拦截并生成 `action_proposals` 审批单。
+- **外部通道（`external`）**：覆盖白名单 QQ 群聊（含主人在群聊内的发言）、非主人私聊、Joule 邮箱外部来信与只读事件分诊；模型静态工具表保持 11 个固定工具不变。其中外部来信与事件分诊维持极简只读；白名单 QQ 会话支持在管理台按需开关子任务、独立隔离沙箱（`SandboxDO("ext:<scope>")` 与 `MediaRepository("ext:<scope>")`）、看图读附件、生图、联网检索及分级检索 `MindDO`（仅返回 `public_self` 与对当前发送者 `shared_with_person` 的条目），并强制封锁主人主工作区、`owner_private` 记忆、跨会话目标及系统控制面。
 
-子任务保存派出时的身份快照，执行敏感能力时仍检查当前主人权限与代次（`session_generation`）。
+子任务保存派出时的身份与执行域快照，执行敏感能力时仍检查当前授权、实时 `toolPolicy` 与会话代次（`session_generation`）。
 
 ## 3. 组件职责
 
 | 组件 | 责任 |
 | --- | --- |
-| `MindDO` | 统一大脑单例（`v13` 迁移）：维护 `self_identity`、`owner_profile`、`people`、分级记忆、`commitments`（通过 `alarm()` 唤醒 `work:commitment:<id>`）、`external_inbox` 与 Tier 2 `action_proposals` |
+| `MindDO` | 统一大脑单例（`v13` 迁移）：维护 `self_identity`、`owner_profile`、`people`、分级记忆、`commitments`（通过 `alarm()` 唤醒 `owner` 自主回合）、`external_inbox` 与 Tier 2 `action_proposals` |
 | `BridgeDO` | NapCat 连接、聊天目录、发送规则与投递账本（不运行模型；回执未知保持 `unknown` 不盲目重发） |
 | `RegistryDO` | 运行设置、运维设置、统一告警状态机（含恢复通知与确认/关闭）、模型账号、技能、人设与动态 MCP 服务配置（写操作使用 revision CAS） |
-| `ThreadDO` | 会话执行引擎（`owner`、`work:*`、`ext:mail:*`、普通 `group:*` / `private:*`），管理输入准入、会话代次、聊天记录、线程记忆、规则与工具状态（`thread.ts`、`thread/runtime.ts`、`thread/views.ts`；管理 HTTP 路由在 `admin/routes.ts` 与 `admin/cua-mail-routes.ts`） |
+| `ThreadDO` | 单一 `owner` 会话执行引擎，承接 Web、QQ 全部私聊/群聊、外部邮箱来信与自主定时/承诺回合，管理输入准入、per-chat/per-sender `steer`、`beforeTool` 权限门禁与工具状态（`thread.ts`、`thread/runtime.ts`、`thread/views.ts`；管理 HTTP 路由在 `admin/routes.ts` 与 `admin/cua-mail-routes.ts`） |
 | `RequestsDO` | 集中记录模型请求明细、用量统计、工具执行追踪、回合执行轨迹、分级诊断日志与 `/admin/live` 实时推送中心 |
 | `ScheduleDO` / `EventsDO` | `ScheduleDO` 靠自身 DO alarm 调度定时任务；`EventsDO` 管理外部事件来源（GitHub App / Gmail / Outlook / Joule 邮箱）与投递状态；每 5 分钟 Cron 驱动事件/发送/告警/Cua 轮询及每小时临时文件清理，每日 UTC 19:30 由 Worker `scheduled()` 直接触发各线程维护 |
 | `SubagentDO` | 子任务独立执行、心跳与结束 14 天后清理 |
-| `SandboxDO` + R2 | 按需编码容器（`workers/sandbox/Dockerfile`，`lite` 规格，空闲 3 分钟停止，uid 1000 降权，主线程 `bash` 最长 120 秒、子任务委派最长 60 秒）、`/scratch` 48 小时压缩备份、`/out` 自动导出与 `r2://` 持久对象 |
+| `SandboxDO` + R2 | 按需编码容器（默认 `scratch` 模式用 `workers/sandbox/Dockerfile` `lite` 规格，空闲 3 分钟停止，`/scratch` 48 小时压缩备份；可选 `layerfs` 模式用 `workers/sandbox/Dockerfile.layerfs` `basic` 规格将 LayerFS FUSE 挂载于 `/workspace`，经 `/_internal/layerfs/*` 与 `LAYERFS_STORE` Service Binding 永久持久化，无 48 小时过期）、`/out` 自动导出与 `r2://` 持久对象 |
 | `CloudflareWorkspaceResourcesDO` | 显式 Cloudflare 工作区资源登记与分配 |
 
 ## 4. 执行恢复、查询隔离与模型出站
@@ -41,7 +41,7 @@
 
 QQ、网页、定时任务和事件输入先持久化入队，在同一事务里安排按需 alarm；只有 alarm 调用 `ThreadDO` 的 pump 接纳输入、恢复 Pi 任务并启动模型，`SubagentDO` 同理。恢复时不能把结果不确定的写操作当作未执行重放。
 
-主 agent 与子 agent 共用 `ModelAlarm`：在每次 OpenAI/Codex HTTP 请求由 SDK 准备完成后，安排原执行 DO 的新 alarm；**`ThreadDO.alarm()` 与 `SubagentDO.alarm()` 第一行必须同步调用 `this.modelAlarm.dispatch()`，前面绝不能插入存储读取、配置读取或 RPC 的 `await`**，以隔离入站请求上下文对出站请求的影响。Codex 的 SSE 请求在进入 `ModelAlarm` 前还原 pi-ai 生成的 Zstd 请求体为原始 JSON，并移除压缩标记与旧 `Content-Length`，保留完整上下文、图片、认证、响应流与取消信号，不额外重试模型或工具。
+主 agent 与子 agent 共用 `ModelAlarm`：在每次模型 HTTP 请求（Codex、DeepSeek、Gemini）由 SDK 准备完成后，安排原执行 DO 的新 alarm；**`ThreadDO.alarm()` 与 `SubagentDO.alarm()` 第一行必须同步调用 `this.modelAlarm.dispatch()`，前面绝不能插入存储读取、配置读取或 RPC 的 `await`**，以隔离入站请求上下文对出站请求的影响。Codex 的 SSE 请求在进入 `ModelAlarm` 前还原 pi-ai 生成的 Zstd 请求体为原始 JSON，并移除压缩标记与旧 `Content-Length`，保留完整上下文、图片、认证、响应流与取消信号，不额外重试模型或工具。
 
 `ThreadDO` 将新输入、模型出站、Pi 恢复时间、记忆抽取、子 agent 截止时间以及运行中子 agent 的 3 分钟静默巡检合并到单个 alarm，选择最早到期项；无待办时删除闹钟。巡检只读取 `SubagentDO.status()` 实时活动快照，对持续 6 分钟未回报的活跃子任务触发进度巡检唤醒（随后 10 分钟冷却），对超过 5 分钟无模型或工具活动的子任务触发停滞提醒，也会修复终态未同步的记录。
 

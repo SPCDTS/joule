@@ -23,8 +23,9 @@ export function createCuaPairingExtension(deps: CuaPairingDeps) {
   const audit = (detail: object) => deps.audit(detail).catch(() => { console.error({ event: "cua_pairing_audit_failed" }); });
   return defineExtension({
     name: "cs.cua.pairing",
+    namespace: { name: "cua", description: "Issue Cua device pairing tickets and QR assets" },
     tools: [defineTool({
-      name: "cua_pair_device", replay: "unsafe", callers: ["model", "tools"], parameters: Parameters,
+      name: "cua_pair_device", replay: "unsafe", callers: ["tools"], parameters: Parameters,
       description: "Owner private chat or authenticated owner web only. Issue a one-time 10-minute Cua desktop pairing command and QR PNG (saved as a private image asset returned in send.images) for mac or windows. Register Android devices directly via ARC URL in the admin Cua settings. Immediately send the QR via send_message(images) and warn the owner not to forward it; do not retry automatically if interrupted.",
       execute: async ({ platform }, api, context): Promise<ToolExecutionResult> => {
         if (!await deps.allowed(api, context)) return { isError: true, output: [{ type: "text", text: "此工具仅限 owner 私聊交互回合或鉴权的 owner 网页；本轮请勿重试。" }] };

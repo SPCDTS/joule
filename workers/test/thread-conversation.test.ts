@@ -16,6 +16,7 @@ import {
   input,
   reply,
   rows,
+  sandboxRuntimeFixture,
   scriptedModel,
   spawn,
   thread,
@@ -24,7 +25,9 @@ import {
 } from "./helpers";
 import { MESSAGE_SCHEMA, recall, recordMessage, withReplyContext } from "../src/context";
 import { BridgeDO } from "../src/bridge";
+import { MediaRepository } from "../src/media/repository";
 import { ModelAlarm } from "../src/models";
+import { PI_SAFETY_RULE } from "../src/prompt";
 import { ThreadDO } from "../src/thread";
 import worker from "../src/index";
 
@@ -87,13 +90,12 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
     expect(await runInDurableObject(threadView("owner"), async i => (await i.events({ limit: 10 })).events)).toBeInstanceOf(Array);
     const history = await threadView("owner").sessionHistory("owner");
     expect(history.entries.length).toBeGreaterThan(0);
-    expect((await threadView("owner").memoryList("owner", {})).items).toBeInstanceOf(Array);
-    expect(await threadView("owner").mcpApprovals("owner")).toEqual([]);
+    expect((await (await admin("GET", "/admin/mind/memories")).json<{ items: unknown[] }>()).items).toBeInstanceOf(Array);
     expect(await threadView("owner").mcpToolCounts()).toEqual({});
     expect(await threadView("owner").mcpHealth()).toEqual({});
     expect(await threadView("owner").subagentList()).toEqual([]);
     expect(await threadView("owner").subagentHistory("11111111-1111-4111-8111-111111111111")).toBeUndefined();
-    expect((await admin("GET", "/admin/mcp/approvals?scope=owner")).status).toBe(200);
+    expect((await admin("GET", "/admin/mcp/approvals?scope=owner")).status).toBe(404);
     expect(openSpy).not.toHaveBeenCalled();
 
     // ThreadDO.stop() marks active/queued inbound revoked=1 WITHOUT wiping history or bumping generation
@@ -159,23 +161,22 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
     expect((await rows<{ kind: string }>("owner", "SELECT kind FROM events WHERE kind='reply_guard'"))).toHaveLength(1);
   });
 
-  it("places dynamic/optional sections after static sections, injects schedules into turn-context, and clears steps on final send_message", async () => {
+  it("places dynamic/optional sections after static sections, omits schedules from turn-context, injects turn-media hints, and clears steps on final send_message", async () => {
     const { socket, frames } = await connect(sockets);
     await env.SCHEDULE.getByName("main").create({
       name: "日报提醒", prompt: "汇总今日进展", conversation: "owner",
       rule: { kind: "rrule", rrule: "FREQ=DAILY;BYHOUR=20;BYMINUTE=0;BYSECOND=0", dtstart: Date.now() },
     }, "qq:10000001");
-    await thread("owner").writeProfile("owner", "主人长期档案", "none");
-    await thread("owner").saveMemory("owner", null, { kind: "fact", text: "常驻北京" });
-    await runInDurableObject(thread("owner"), (_i, s) => {
-      s.storage.sql.exec("UPDATE profile SET updated_at = updated_at - 60 WHERE ns='owner'");
-    });
+    await env.MIND.getByName("main").updateOwnerProfile({ summary: "主人长期档案" });
+    await env.MIND.getByName("main").remember({ domain: "owner", visibility: "owner_private", kind: "fact", text: "常驻北京", trust: "owner_direct", sourceThread: "owner", author: "dashboard" });
     await env.REGISTRY.getByName("main").skillPublish({ name: "demo-skill", description: "示例技能", body: "---\nname: demo-skill\ndescription: 示例技能\n---\n步骤" }, "absent");
 
     const { seen } = twoModels([
       { tool: "update_steps", args: { steps: [{ title: "整理进度", status: "in_progress" }, { title: "汇报结果", status: "pending" }] } },
       { tool: "send_message", args: { text: "已完成并发送", final: true } },
       { tool: "send_message", args: { text: "第二轮回复", final: true } },
+      { tool: "send_message", args: { text: "已看到图片", final: true } },
+      { tool: "send_message", args: { text: "收到消息", final: true } },
     ], []);
 
     const t = thread("owner");
@@ -187,14 +188,41 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
     expect(sectionOrder).not.toContain("schedule");
     expect(sectionOrder.indexOf("codemode")).toBeGreaterThan(-1);
     expect(sectionOrder.indexOf("skills")).toBeGreaterThan(sectionOrder.indexOf("codemode"));
-    expect(sectionOrder.indexOf("memory")).toBeGreaterThan(sectionOrder.indexOf("codemode"));
-    expect(extractTurnContextSection(seen.parent[0]!.user, "schedules")).toContain("日报提醒");
-    expect(extractTurnContextSection(seen.parent[0]!.user, "recent-memory")).toContain("常驻北京");
+    expect(extractTurnContextSection(seen.parent[0]!.user, "schedules")).toBe("");
+    expect(extractTurnContextSection(seen.parent[0]!.user, "turn-media")).toBe("");
+    expect(extractTurnContextSection(seen.parent[0]!.user, "mind-owner")).toContain("主人长期档案");
+    expect(extractTurnContextSection(seen.parent[0]!.user, "mind-memory")).toContain("常驻北京");
 
     const secondRun = t.submit(input(2, "新一轮话题", 10000001));
     reply(socket, (await action(frames, 1, "send_private_msg")).echo);
     expect(await secondRun).toEqual({ status: "done" });
-    expect(extractTurnContextSection(seen.parent.at(-1)!.user, "turn-steps")).toBe("");
+    expect(extractTurnContextSection(seen.parent[2]!.user, "turn-steps")).toBe("");
+
+    // Owner QQ image turn injects message_id and qq_read(kind="image") hint
+    const ownerImageRun = t.submit({ ...input(3, "[image]", 10000001), imageCount: 1, media: [{ kind: "image", ordinal: 1, url: "https://example.test/pic.png" }] });
+    reply(socket, (await action(frames, 2, "send_private_msg")).echo);
+    expect(await ownerImageRun).toEqual({ status: "done" });
+    const ownerMediaHint = extractTurnContextSection(seen.parent[3]!.user, "turn-media");
+    expect(ownerMediaHint).toContain("message_id: 3");
+    expect(ownerMediaHint).toContain('qq_read(kind="image", message_id="3")');
+
+    // External group image turn allows qq_read(kind="image") by default, and suppresses it when qq_read is disabled in toolPolicy
+    const grpImageRun = t.submit({ ...input(4, "[image]", 10000004, 200000001, true), imageCount: 1, media: [{ kind: "image", ordinal: 1, url: "https://example.test/grp.png" }] });
+    reply(socket, (await action(frames, 0, "send_group_msg")).echo);
+    expect(await grpImageRun).toEqual({ status: "done" });
+    const grpMediaHint = extractTurnContextSection(seen.parent[4]!.user, "turn-media");
+    expect(grpMediaHint).toContain("message_id: 4");
+    expect(grpMediaHint).toContain('qq_read(kind="image", message_id="4")');
+
+    const polSnap = await env.REGISTRY.getByName("main").toolPolicy();
+    await env.REGISTRY.getByName("main").putToolPolicy({ ...polSnap.value, external: polSnap.value.external.filter(id => id !== "qq_read") }, polSnap.revision);
+    const grpRestrictedRun = t.submit({ ...input(5, "[image]", 10000004, 200000001, true), imageCount: 1, media: [{ kind: "image", ordinal: 1, url: "https://example.test/grp2.png" }] });
+    reply(socket, (await action(frames, 0, "send_group_msg")).echo);
+    expect(await grpRestrictedRun).toEqual({ status: "done" });
+    const grpRestrictedHint = extractTurnContextSection(seen.parent[5]!.user, "turn-media");
+    expect(grpRestrictedHint).toContain("message_id: 5");
+    expect(grpRestrictedHint).toContain("已关闭图片/附件提取");
+    expect(grpRestrictedHint).not.toContain('qq_read(kind="image"');
   });
 
   it("dispatches ModelAlarm on first line of alarm() and drops legacy admin_projection triggers/tables", async () => {
@@ -240,7 +268,7 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
     const frame = await action(frames, 0, "send_group_msg");
     expect(frame.params.group_id).toBe("200000001");
     reply(socket, frame.echo);
-    await expect.poll(async () => (await threadView(TEST_GROUP).stats()).inbound.done, { timeout: 8_000 }).toBe(1);
+    await expect.poll(async () => (await threadView("owner").stats()).inbound.done, { timeout: 8_000 }).toBe(1);
   });
 
   it("ThreadDO.pump() fails queued non-busy revoked rows and settles waiters while keeping when_busy active rows queued", async () => {
@@ -290,7 +318,7 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
         { tool: "send_message", args: { text: "已派出后台任务", final: true } },
         { tool: "send_message", args: { text: "顺便回答", final: true } },
         { tool: "update_steps", args: { steps: [{ title: "收集背景", status: "done" }, { title: "核对配置", status: "in_progress" }, { title: "整理答复", status: "pending" }] } },
-        { tool: "send_message", args: { text: "[步骤 1/3 ✓] 收集背景\n已完成资料收集，下一步核对配置。" } },
+        { tool: "send_message", args: { text: "[步骤 1/3 ✓] 收集背景\n已完成资料收集，下一步核对配置。", final: false } },
         { tool: "update_steps", args: { steps: [{ title: "收集背景", status: "done" }, { title: "核对配置", status: "done" }, { title: "整理答复", status: "done" }] } },
         { tool: "send_message", args: { text: "全部完成", final: true } },
         { text: "清理后回合" },
@@ -547,5 +575,77 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
       subBGate.open();
       reportABeforeSendGate.open();
     }
+  });
+
+  it("requires explicit final on send_message and injects dynamic capability rules on external turns", async () => {
+    const { socket, frames } = await connect(sockets);
+    const { seen, outputs } = twoModels([
+      // External turn: omitting final is rejected by schema; final:false continues; final:true terminates cleanly
+      { tool: "send_message", args: { text: "漏掉final" } },
+      { tool: "send_message", args: { text: "先同步一句", final: false } },
+      { tool: "send_message", args: { text: "隔离模式回复完成", final: true } },
+    ], []);
+
+    const t = thread("owner");
+    const run = t.submit(input(40, "你能帮我做什么？", 10000004));
+    reply(socket, (await action(frames, 0, "send_private_msg")).echo);
+    reply(socket, (await action(frames, 1, "send_private_msg")).echo);
+    expect(await run).toEqual({ status: "done" });
+
+    expect(seen.parent).toHaveLength(3);
+    expect(outputs.parent[0]).toMatch(/final|required/i);
+    expect(JSON.parse(outputs.parent[1]!)).toMatchObject({ status: "sent" });
+    const identity = extractTurnContextSection(seen.parent[0]!.user, "turn-identity");
+    expect(identity).toContain("send_message(final:true)");
+    expect(identity).toContain("ext:<scope>");
+    expect(identity).toContain("严禁访问主人私有工作区");
+    expect(PI_SAFETY_RULE).toContain("外部通道受限模式");
+  });
+
+  it("allows qq_read(kind='image'|'attachment') on group chats in owner thread and isolates assets/files to ext:<scope>", async () => {
+    const { socket, frames } = await connect(sockets);
+    for (const name of ["owner", `ext:${TEST_GROUP}`]) {
+      await runInDurableObject(env.SANDBOX.getByName(name), instance => {
+        const host = sandboxRuntimeFixture();
+        Object.assign((instance as unknown as { workspace: { deps: Record<string, unknown> } }).workspace.deps, {
+          runtime: host.client, runtimeReady: host.ready, resetRuntime: host.reset,
+        });
+      });
+    }
+    const pngBytes = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13]);
+    vi.spyOn(BridgeDO.prototype, "getImage").mockResolvedValue({ bytes: pngBytes, name: "grp-pic.png" });
+    vi.spyOn(BridgeDO.prototype, "getFileAttachment").mockResolvedValue({ bytes: new TextEncoder().encode("GROUP_ATTACH_BODY"), name: "grp.txt" });
+
+    const { outputs } = twoModels([
+      { tool: "qq_read", args: { kind: "image", message_id: "45", ordinal: 1 } },
+      { tool: "qq_read", args: { kind: "attachment", message_id: "45", ordinal: 2, path: "/scratch/grp-attach.txt" } },
+      { tool: "send_message", args: { text: "已读取群图片和附件", final: true } },
+    ], []);
+
+    const t = thread("owner");
+    const run = t.submit({
+      ...input(45, "[image][file]", 10000004, 200000001, true),
+      media: [
+        { kind: "image", ordinal: 1, file: "grp-pic.png" },
+        { kind: "file", ordinal: 2, fileId: "file-grp-2", name: "grp.txt", size: 17 },
+      ],
+    });
+    reply(socket, (await action(frames, 0, "send_group_msg")).echo);
+    expect(await run).toEqual({ status: "done" });
+
+    const imgResult = JSON.parse(outputs.parent[0]!) as { id?: string; scope?: string };
+    expect(imgResult.id).toMatch(/^[a-f0-9]{64}$/);
+    expect(imgResult.scope).toBe(`ext:${TEST_GROUP}`);
+    const extRepo = new MediaRepository({ bucket: env.ASSETS, scope: `ext:${TEST_GROUP}` });
+    const ownerRepo = new MediaRepository({ bucket: env.ASSETS, scope: "owner" });
+    expect((await extRepo.get(imgResult.id!)).bytes).toEqual(pngBytes);
+    await expect(ownerRepo.get(imgResult.id!).catch(() => null)).resolves.toBeNull();
+
+    const attachResult = JSON.parse(outputs.parent[1]!) as { path: string };
+    expect(attachResult.path).toBe("/scratch/grp-attach.txt");
+    const extBytes = (await env.SANDBOX.getByName(`ext:${TEST_GROUP}`).readBlob("/scratch/grp-attach.txt")).bytes;
+    expect(new TextDecoder().decode(extBytes)).toBe("GROUP_ATTACH_BODY");
+    const ownerCheck = await env.SANDBOX.getByName("owner").run({ operationId: "grp-no-leak", operation: { kind: "read", path: "/scratch/grp-attach.txt" } });
+    expect(JSON.stringify(ownerCheck)).not.toContain("GROUP_ATTACH_BODY");
   });
 });

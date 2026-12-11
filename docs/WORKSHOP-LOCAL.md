@@ -6,7 +6,7 @@
 
 录制、合成、下载、封面和投稿由本机 Workshop / Dispatcher 执行；云端只提交请求、读取回执和按需查询。Demo、视频与工程文件留在本机，不经 R2 中转，不增加云端容器或后台轮询。
 
-`cs2-workshop` 遵循单主人权限模型，仅对主人工作线程（`owner`、`work:*` 与授权子任务）开放；普通 QQ 群聊、外部私聊、外部邮件与只读事件回合不开放调用，后台 `work:*` 工作流的 Tier 2 变更经 `ActionProposal` 审批。配置保留 `replay: unsafe`。包含修改动作的 `workshop_results` 不列为只读。
+`cs2-workshop` 遵循单主人权限模型，仅对 `owner` 与启用 `mcp_tools` 的 `autonomous` 回合开放；`external` 外部回合永久锁定不开放调用。`autonomous` 自主回合的 Tier 2 变更与 MCP 写操作经 `ActionProposal` 审批，自主子任务仅限只读工具。配置保留 `replay: unsafe`。包含修改动作的 `workshop_results` 不列为只读。
 
 耗时动作由 Workshop 原生异步接口接受稳定 `request_id`，通过 `workshop_status(action="request", request_id=...)` 查询回执及原操作结果。同一任务沿用原编号，参数改变必须使用新编号；超时或断线后先查询，不能自动重新录制或投稿。业务状态、CAS、资源锁和任务恢复均由 Workshop 管理；对 Workshop 的改造统一提给 `cs-master` 会话。
 
