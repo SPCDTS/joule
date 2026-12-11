@@ -101,6 +101,41 @@ function syncActorScope() {
   $("req-actor-scope").hidden = !reqActor;
   $("req-actor-label").textContent = reqActor ? (reqActorLabel || "子 agent " + reqActor.slice(0, 6)) : "";
 }
+function syncRequestChrome() {
+  const range = sel("req-range").value;
+  for (const b of document.querySelectorAll<HTMLButtonElement>(".seg-btn[data-range]")) {
+    b.setAttribute("aria-pressed", b.dataset.range === range ? "true" : "false");
+  }
+  const chips: HTMLElement[] = [];
+  const selectFilters: readonly [string, string][] = [["req-thread", "会话"], ["req-model", "模型"], ["req-purpose", "用途"], ["req-status", "状态"]];
+  for (const [id, label] of selectFilters) {
+    const s = sel(id);
+    if (!s.value) continue;
+    const optText = s.selectedOptions?.[0]?.textContent || [...s.options].find(o => o.value === s.value)?.textContent || s.value;
+    chips.push(el("button", {
+      type: "button",
+      className: "filter-chip",
+      text: `${label}：${optText} ×`,
+      "aria-label": `清除${label}筛选`,
+      onclick: () => { s.value = ""; s.dispatchEvent(new Event("change")); },
+    }));
+  }
+  if (reqActor) {
+    chips.push(el("button", {
+      type: "button",
+      className: "filter-chip",
+      text: `子任务：${reqActorLabel || reqActor.slice(0, 6)} ×`,
+      "aria-label": "清除子任务筛选",
+      onclick: () => { resetUsageFilter(); refreshUsage(); },
+    }));
+  }
+  const badge = $("req-filter-count");
+  badge.textContent = chips.length ? String(chips.length) : "";
+  badge.hidden = chips.length === 0;
+  const bar = $("req-active-filters");
+  bar.replaceChildren(...chips);
+  bar.hidden = chips.length === 0;
+}
 export function resetUsageFilter() { reqActor = ""; reqActorLabel = ""; syncActorScope(); }
 
 export async function openTool(id: string) {
@@ -174,7 +209,7 @@ async function loadRequests(version: number, epoch: number, p: URLSearchParams) 
 }
 
 export async function loadUsage(fx = false) {
-  syncActorScope();
+  syncActorScope(); syncRequestChrome();
   $("req-reset").hidden = !(reqActor || input("req-thread").value || input("req-model").value || input("req-purpose").value || input("req-status").value || sel("req-range").value !== "24");
   const version = ++cs.requestVersion, epoch = cs.epoch, p = usageParams(), reqSection = $("view-requests");
   $("request-state").textContent = "正在载入…"; if ($("metric-requests").textContent === "—") reqSection.dataset.loading = "1";
@@ -274,6 +309,17 @@ export function initUsage() {
   });
   $("req-actor-clear").addEventListener("click", () => { resetUsageFilter(); refreshUsage(); });
   $("req-reset").addEventListener("click", () => { resetUsageFilter(); sel("req-range").value = "24"; for (const id of ["req-thread", "req-model", "req-purpose", "req-status"]) input(id).value = ""; setErrorsOnlyPressed(false); refreshUsage(); });
+  for (const b of document.querySelectorAll<HTMLButtonElement>(".seg-btn[data-range]")) b.addEventListener("click", () => {
+    const s = sel("req-range");
+    if (s.value === b.dataset.range) return;
+    s.value = b.dataset.range!;
+    s.dispatchEvent(new Event("change"));
+  });
+  $("req-filter-toggle").addEventListener("click", () => {
+    const panel = $("req-filter-panel");
+    panel.hidden = !panel.hidden;
+    $("req-filter-toggle").setAttribute("aria-expanded", panel.hidden ? "false" : "true");
+  });
   $("req-refresh").addEventListener("click", refreshUsage);
   $("detail-close").addEventListener("click", () => { dlg("request-detail").close(); cs.detailVersion++; });
   window.addEventListener("resize", () => { clearTimeout(cs.resizeTimer); cs.resizeTimer = setTimeout(() => { if (cs.chart && cs.view === "usage") drawTokens(cs.chart.u, cs.chart.since, cs.chart.until); }, 100); });

@@ -2,7 +2,7 @@ import type { UiTabsElement } from "@ui-sdk/web";
 import { loginSession, logoutSession, readToken, restoreSession, seedCookieSessionHint } from "./api";
 import { $, dlg, el, inp } from "./dom";
 import { initLive, startLive, stopLive } from "./live";
-import { flash, initMotion, withViewTransition } from "./motion";
+import { withViewTransition } from "./motion";
 import { cs, isSpecialHash, listPages, parseNavHash, runtimeHooks, state, syncNavHash } from "./state";
 import { describe, fail, threadLabel, time } from "./utils";
 
@@ -201,7 +201,7 @@ export function refresh() {
   return Promise.all([
     ensureOverview().then(o => Promise.all([o.loadOverview(), o.loadHealth().catch(() => {})])),
     managementPages[cs.view] ? loadManagement(cs.view) : Promise.resolve(),
-  ]).then(() => { const refreshedEl = $("refreshed"); refreshedEl.textContent = "刷新于 " + time(Date.now()); flash(refreshedEl); }).catch(fail);
+  ]).then(() => { $("refreshed").textContent = "刷新于 " + time(Date.now()); }).catch(fail);
 }
 
 Object.assign(runtimeHooks, {
@@ -219,7 +219,6 @@ Object.assign(runtimeHooks, {
 });
 
 // === 初始化与路由启动 ===
-initMotion();
 for (const page of $("view-manage").querySelectorAll<HTMLElement>("[data-management]")) {
   const view = page.dataset.management!; managementPages[view] = page;
   if (page.localName === "ui-tabs") page.addEventListener("valuechange", e => {

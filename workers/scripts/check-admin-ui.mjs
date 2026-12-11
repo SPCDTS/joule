@@ -379,33 +379,28 @@ async function test({ call, evaluate, errors }) {
   assert.ok((await count("/admin/threads/owner/chat")) > chatBeforeWs);
   await point(child + " .chat-child-title"); assert.equal(await chatTitle(), "检查样例");
   await point(more); assert.equal(await locate(requestsItem), true); await point(requestsItem);
-  await waitVisibility("#req-actor-scope", true);
+  await waitVisibility('[aria-label="清除子任务筛选"]', true);
   assert.ok(await evaluate(() => (window.qaUsageQueries || []).some(q => q.includes("actor=sample-child") && q.includes("purpose=subagent"))));
-  await point("#req-actor-clear"); await waitVisibility("#req-actor-scope", false);
+  await point('[aria-label="清除子任务筛选"]'); await waitVisibility('[aria-label="清除子任务筛选"]', false);
   const hiddenPanelDisplay = await evaluate(() => getComputedStyle(document.querySelector('[data-management="models"] ui-tabs-panel[value="models-mcp"]')).display);
   assert.equal(hiddenPanelDisplay, "none");
   await call("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "no-preference" }] });
   await viewport(1440, 960); await navigate("/admin/"); await waitVisibility("#requests-list tr", true);
   const fx = await evaluate(() => ({
-    ambient: getComputedStyle(document.body, "::before").animationName,
-    h1: getComputedStyle(document.querySelector("#view-requests h1")).animationName,
-    css: document.getAnimations().filter(a => a instanceof CSSAnimation).length,
-    pressed: document.getElementById("motion-toggle").getAttribute("aria-pressed"),
+    view: getComputedStyle(document.querySelector("#view-requests > .console-head")).animationName,
+    ambient: getComputedStyle(document.body, "::before").content,
     canvas: !!document.getElementById("login-joule"),
+    toggle: !!document.getElementById("motion-toggle"),
   }));
-  assert.notEqual(fx.ambient, "none");
-  assert.notEqual(fx.h1, "none");
-  assert.ok(fx.css >= 5, JSON.stringify(fx));
-  assert.equal(fx.pressed, "true");
+  assert.notEqual(fx.view, "none");
+  assert.equal(fx.ambient, "none");
   assert.equal(fx.canvas, true);
-  await click("#motion-toggle"); await settle();
-  const calm = await evaluate(() => ({
-    calm: document.body.classList.contains("calm"),
-    pressed: document.getElementById("motion-toggle").getAttribute("aria-pressed"),
-    css: document.getAnimations().filter(a => a instanceof CSSAnimation && a.playState === "running").length,
-  }));
-  assert.deepEqual(calm, { calm: true, pressed: "false", css: 0 });
-  await click("#motion-toggle"); await settle();
+  assert.equal(fx.toggle, false);
+  await click("#req-filter-toggle"); await settle();
+  assert.equal(await evaluate(() => document.getElementById("req-filter-panel").hidden), false);
+  await click('.seg-btn[data-range="168"]'); await settle();
+  assert.equal(await evaluate(() => document.getElementById("req-range").value), "168");
+  assert.ok(await evaluate(() => (window.qaUsageQueries || []).some(q => q.startsWith("/admin/usage"))));
   assert.deepEqual(errors, []);
 }
 
