@@ -182,9 +182,12 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
       { text: "子 2 完成" },
     ]);
 
-    // Non-owner group message on owner session is blocked by turn-level IAM
+    // When subagent capability is toggled off for external, non-owner group message on owner session is blocked by toolPolicy
+    const initPolicy = await env.REGISTRY.getByName("main").toolPolicy();
+    const narrowed = await env.REGISTRY.getByName("main").putToolPolicy({ ...initPolicy.value, external: initPolicy.value.external.filter(id => id !== "subagent") }, initPolicy.revision);
     expect(await thread("owner").submit(input(1, "群内尝试派子任务", 10000003, 200000001, true))).toEqual({ status: "done" });
     expect(outputs.parent[0]).toContain("external_turn_denied");
+    if (narrowed.ok) await env.REGISTRY.getByName("main").putToolPolicy(initPolicy.defaults, narrowed.current.revision);
 
     // Owner thread delegates coding + r2:// files and restricts MCP tools per child
     expect(await thread("owner").submit(input(1, "多步编码", 10000001))).toEqual({ status: "done" });
@@ -393,5 +396,48 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
       toolGate.open();
       stallHold.open();
     }
+  });
+
+  it("allows allowlisted external QQ to spawn isolated ext:<scope> subagents with filtered mind_recall and blocks owner files", async () => {
+    await env.MIND.getByName("main").remember({
+      domain: "owner", visibility: "owner_private", trust: "owner_direct", kind: "fact",
+      text: "OWNER_PRIVATE_SECRET_MEMORY", sourceThread: "owner", author: "owner",
+    });
+    await env.MIND.getByName("main").remember({
+      domain: "self", visibility: "public_self", trust: "owner_direct", kind: "fact",
+      text: "PUBLIC_SELF_BOT_FACT", sourceThread: "owner", author: "owner",
+    });
+    for (const name of ["owner", `ext:${TEST_GROUP}`]) {
+      await runInDurableObject(env.SANDBOX.getByName(name), instance => {
+        const host = sandboxRuntimeFixture();
+        Object.assign((instance as unknown as { workspace: { deps: Record<string, unknown> } }).workspace.deps, {
+          runtime: host.client, runtimeReady: host.ready, resetRuntime: host.reset,
+        });
+      });
+    }
+    await env.SANDBOX.getByName("owner").writeFile("/scratch/owner-only-sub.txt", "SECRET_IN_OWNER_SANDBOX");
+
+    const { outputs } = twoModels([
+      spawn("外部群隔离调研与写入", { summary: "外部隔离子任务测试" }),
+      { text: "已派出隔离子任务" },
+      { text: "外部主回合总结完成" },
+    ], [
+      { tool: "mind_recall", args: {} },
+      { tool: "codemode", args: { code: 'let out = ""; try { out += await tools.read({ path: "owner-only-sub.txt" }); } catch (e) { out += String(e); } await tools.write({ path: "ext-sub.txt", content: "FROM_EXT_SUBAGENT" }); text(out);' } },
+      { text: "子任务隔离验证结束" },
+    ]);
+
+    expect(await thread("owner").submit(input(50, "请派子任务查公开记忆和写隔离文件", 10000004, 200000001, true))).toEqual({ status: "done" });
+    await reports("owner", 1);
+
+    const childMem = outputs.child[0] ?? "";
+    expect(childMem).toContain("PUBLIC_SELF_BOT_FACT");
+    expect(childMem).not.toContain("OWNER_PRIVATE_SECRET_MEMORY");
+    expect(outputs.child[1] ?? "").not.toContain("SECRET_IN_OWNER_SANDBOX");
+
+    const extBytes = (await env.SANDBOX.getByName(`ext:${TEST_GROUP}`).readBlob("/scratch/ext-sub.txt")).bytes;
+    expect(new TextDecoder().decode(extBytes)).toBe("FROM_EXT_SUBAGENT");
+    const ownerReadExt = await env.SANDBOX.getByName("owner").run({ operationId: "verify-no-leak-sub", operation: { kind: "read", path: "/scratch/ext-sub.txt" } });
+    expect(JSON.stringify(ownerReadExt)).not.toContain("FROM_EXT_SUBAGENT");
   });
 });

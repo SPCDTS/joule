@@ -2,8 +2,12 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { describe, expect, it, vi } from "vitest";
 import {
   canDeliverCrossScope, canManageControlPlane, canOrchestrateSubagents,
-  canUseCoding, canUseMedia, canUseSkillRuntime, canUseSteps, type PolicyPrincipal,
+  canUseCoding, canUseMedia, canUseSkillRuntime, canUseSteps, isExternalIsolated, type PolicyPrincipal,
 } from "../src/auth/policy";
+import {
+  capabilityForToolName, DEFAULT_TOOL_POLICY, formatExternalTurnCapabilities,
+  hasAnyCodemodeCapability, isToolAllowedInDomain, normalizeToolPolicy,
+} from "../src/auth/tool-policy";
 import { classifyActionTier, classifyToolAction, requiresProposal } from "../src/agency/policy";
 import { isOwnerActor, ownerDeliveryTarget, ownerQqId, ownerQqTarget, resolveChannelKind } from "../src/identity";
 import { isLoopOrAutoMail, normalizeSubject } from "../src/mail/guard";
@@ -56,41 +60,88 @@ describe("QQ routing & PolicyPrincipal", () => {
     expect(normalizeMessage(qqEvent(1, "文".repeat(17000)))?.text).toHaveLength(16000);
   });
 
-  it("enforces ExecutionDomain capability checks and MCP approval rules", () => {
-    const base: PolicyPrincipal = { domain: "direct_human", scope: "owner", actor: "10000001", owner: true, generation: 1, replyChannel: "qq", sourceInputId: "in-1" };
-    const cont: PolicyPrincipal = { ...base, domain: "mission_continuation" };
-    const sub: PolicyPrincipal = { ...cont, domain: "mission_subagent", subagentId: "sub-1" };
-    const groupCont: PolicyPrincipal = { domain: "mission_continuation", scope: "group:200000001", actor: "10000003", owner: false, generation: 1, replyChannel: "qq", sourceInputId: "in-1" };
-    const ext: PolicyPrincipal = { ...base, domain: "external_untrusted", owner: false, sourceInputId: undefined };
-    const sched: PolicyPrincipal = { ...base, domain: "schedule_run", actor: "schedule" };
+  it("enforces ExecutionDomain capability checks and dynamic toolPolicy toggles", () => {
+    const base: PolicyPrincipal = { domain: "owner", scope: "owner", actor: "10000001", owner: true, generation: 1, replyChannel: "qq", sourceInputId: "in-1" };
+    const cont: PolicyPrincipal = { ...base, delegated: true };
+    const sub: PolicyPrincipal = { ...cont, subagentId: "sub-1" };
+    const extQq: PolicyPrincipal = { domain: "external", scope: "owner", actor: "10000003", owner: false, generation: 1, replyChannel: "qq", sourceInputId: "in-2" };
+    const extGroupCont: PolicyPrincipal = { domain: "external", scope: "group:200000001", actor: "10000003", owner: false, delegated: true, generation: 1, replyChannel: "qq", sourceInputId: "in-1" };
+    const extMail: PolicyPrincipal = { domain: "external", scope: "owner", actor: "stranger@example.test", owner: false, inboundMail: true, generation: 1, replyChannel: "web" };
+    const extEvent: PolicyPrincipal = { domain: "external", scope: "owner", actor: "event", owner: false, eventTriage: true, generation: 1, replyChannel: "qq" };
+    const auto: PolicyPrincipal = { ...base, domain: "autonomous", actor: "owner" };
 
+    expect(isExternalIsolated(extQq)).toBe(true);
+    expect(isExternalIsolated(extMail)).toBe(false);
+    expect(isExternalIsolated(extEvent)).toBe(false);
+
+    // Owner & autonomous
     expect(canOrchestrateSubagents(cont)).toBe(true);
-    expect(canOrchestrateSubagents(groupCont)).toBe(false);
-    expect(canOrchestrateSubagents(sub)).toBe(false);
-    expect(canOrchestrateSubagents(ext)).toBe(false);
+    expect(canOrchestrateSubagents(sub)).toBe(true);
+    expect(canOrchestrateSubagents(auto)).toBe(true);
+    expect(canOrchestrateSubagents(extQq)).toBe(true);
+    expect(canOrchestrateSubagents(extGroupCont)).toBe(false);
+    expect(canOrchestrateSubagents(extMail)).toBe(false);
+    expect(canOrchestrateSubagents(extEvent)).toBe(false);
+
+    // Coding & skill runtime
     expect(canUseCoding(base)).toBe(true);
     expect(canUseCoding(sub)).toBe(true);
-    expect(canUseCoding(sched)).toBe(true);
-    expect(canUseCoding(groupCont)).toBe(false);
-    expect(canUseSkillRuntime(cont)).toBe(true);
-    expect(canUseSkillRuntime(sched)).toBe(true);
-    expect(canUseSkillRuntime(groupCont)).toBe(false);
-    expect(canUseCoding(ext)).toBe(false);
+    expect(canUseCoding(auto)).toBe(true);
+    expect(canUseCoding(extQq)).toBe(true);
+    expect(canUseCoding(extMail)).toBe(false);
+    expect(canUseCoding(extEvent)).toBe(false);
     expect(canUseCoding({ ...base, scope: "private:10000003", owner: false })).toBe(false);
+    expect(canUseSkillRuntime(cont)).toBe(true);
+    expect(canUseSkillRuntime(auto)).toBe(true);
+    expect(canUseSkillRuntime(extQq)).toBe(false);
+
+    // Control plane & cross-scope delivery
     expect(canManageControlPlane(base)).toBe(true);
     expect(canManageControlPlane(cont)).toBe(false);
-    expect(canManageControlPlane(sched)).toBe(false);
+    expect(canManageControlPlane(auto)).toBe(false);
     expect(canDeliverCrossScope(base)).toBe(true);
-    expect(canDeliverCrossScope(sched)).toBe(true);
-    expect(canDeliverCrossScope({ ...sched, owner: false })).toBe(false);
+    expect(canDeliverCrossScope(auto)).toBe(true);
+    expect(canDeliverCrossScope({ ...auto, owner: false })).toBe(false);
     expect(canDeliverCrossScope(cont)).toBe(false);
-    expect(canDeliverCrossScope(ext)).toBe(false);
-    expect(canUseSteps(cont)).toBe(true);
-    expect(canUseSteps(ext)).toBe(false);
+    expect(canDeliverCrossScope(extQq)).toBe(false);
+
+    // Steps & media
+    expect(canUseSteps(base)).toBe(true);
+    expect(canUseSteps(auto)).toBe(false);
+    expect(canUseSteps(extQq)).toBe(false);
     expect(canUseMedia(cont, "media_recall")).toBe(true);
-    expect(canUseMedia(sched, "media_send")).toBe(true);
-    expect(canUseMedia(ext, "media_recall")).toBe(false);
-    expect(canUseMedia(ext, "media_send")).toBe(false);
+    expect(canUseMedia(auto, "media_send")).toBe(true);
+    expect(canUseMedia(extQq, "media_recall")).toBe(true);
+    expect(canUseMedia(extQq, "media_send")).toBe(true);
+    expect(canUseMedia(extMail, "media_recall")).toBe(false);
+    expect(canUseMedia(extEvent, "media_send")).toBe(false);
+
+    // Dynamic policy overrides + normalization + tool lookup
+    const normalized = normalizeToolPolicy({
+      autonomous: ["send_message", "skill_publish", "control_plane", "external_action", "sandbox_manage"],
+      external: ["send_message", "mind_write", "control_plane", "unknown_tool"],
+    });
+    expect(normalized.autonomous).toEqual(["send_message"]);
+    expect(normalized.external).toEqual(["send_message"]);
+    expect(normalized.owner.length).toBeGreaterThanOrEqual(20);
+
+    expect(canUseCoding(extQq, normalized)).toBe(false);
+    expect(canOrchestrateSubagents(extQq, normalized)).toBe(false);
+    expect(canOrchestrateSubagents(auto, normalized)).toBe(false);
+    expect(canUseMedia(extQq, "media_recall", normalized)).toBe(false);
+    expect(hasAnyCodemodeCapability(normalized, "external")).toBe(false);
+    expect(hasAnyCodemodeCapability(DEFAULT_TOOL_POLICY, "external")).toBe(true);
+
+    expect(capabilityForToolName("mcp_manage")).toBe("control_plane");
+    expect(capabilityForToolName("mcp_refresh_tools")).toBe("control_plane");
+    expect(capabilityForToolName("mcp_notion_search_deadbeef")).toBe("mcp_tools");
+    expect(capabilityForToolName("skill_list")).toBe("skill_bash");
+    expect(capabilityForToolName("read_skill")).toBe("read_skill");
+    expect(isToolAllowedInDomain(DEFAULT_TOOL_POLICY, "external", "bash")).toBe(true);
+    expect(isToolAllowedInDomain(DEFAULT_TOOL_POLICY, "external", "mind_remember")).toBe(false);
+    expect(isToolAllowedInDomain(normalized, "external", "bash")).toBe(false);
+    expect(formatExternalTurnCapabilities(DEFAULT_TOOL_POLICY)).toContain("ext:<scope>");
+    expect(formatExternalTurnCapabilities(normalized)).toContain("文件读写与沙箱脚本");
   });
 
   it("renders schedule target hint only for legacy group/private conversations", () => {

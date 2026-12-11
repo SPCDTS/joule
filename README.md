@@ -56,7 +56,7 @@ Joule 面向单人自托管部署，是一个以独立个体运行的个人智�
 
 ## 设计定位
 
-- **单一主会话与回合级权限控制**：系统以单一 `owner` 会话连续运行并保持静态工具列表以稳定前置缓存；管理台网页与 `QQ_OWNER` 私聊在 `direct_human` 域拥有完整主人权限，普通 QQ 群聊、非主人私聊与 Joule 邮箱外部来信按 `external_untrusted` 域在 `beforeTool` 拦截全部高危工具与跨渠道发送，并通过上下文投影剥离 `owner_private` 记忆。
+- **单一主会话与三域可配权限控制**：系统以单一 `owner` 会话连续运行并保持静态工具列表以稳定前置缓存；权限收敛为「主人直连（`owner`）」「后台自主（`autonomous`）」「外部通道（`external`）」三大执行域，支持在管理台「运维与诊断 → 权限与工具」动态配置各域可用能力，同时对白名单 QQ 的沙箱、子任务与媒体强制绑定独立 `ext:<scope>` 隔离，并对外部来信、个人设备、MCP 与 `owner_private` 记忆执行硬边界防线。
 - **统一大脑（MindDO）与分级自治**：全局单例 `MindDO` 保存 Joule 自我认知、主人画像、联系人图谱、分级记忆（`owner_private` / `shared_with_person` / `public_self`）、承诺与待办、外部收件箱以及 Tier 2 高风险动作提案（`ActionProposal`）。到期承诺通过 `MindDO.alarm()` 直接唤醒 `owner` 会话的自主工作回合推进；自主回合调用 Tier 2 高风险外发或控制面动作时自动挂起生成提案，待主人在管理台或对话中批准。
 - **虚拟 Actor 休眠与持久工作区**：每个会话对应一个 `ThreadDO`，每个子任务对应一个 `SubagentDO`。个人电脑休眠时，QQ 消息、邮件、GitHub 事件、定时任务与工作流仍在云端按需唤醒推进；持久笔记与项目产物保存在 `r2://home/` 中，`/scratch` 仅作临时容器工作台。需要重执行时再按需拉起 Cloudflare 编码容器，或经反向连接连回你自己的 Mac、Linux、Windows 与 Android 设备。
 - **直连权威 DO 与集中遥测**：管理台会话、大脑、配置与写操作直接访问权威业务 DO（`ThreadDO`、`SubagentDO`、`MindDO`、`ScheduleDO`、`EventsDO`、`RegistryDO`、`BridgeDO`、`SandboxDO`）；请求明细、用量统计、工具轨迹、分级诊断日志与 `/admin/live` 实时推送由单例 `RequestsDO` 集中承载。

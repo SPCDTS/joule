@@ -71,7 +71,7 @@ export async function generateImage(options: ImageOptions, deps: { models: Pick<
     throw new ImageGenerationError(deps.signal?.aborted ? "aborted" : deadline.aborted ? "timeout" : "network");
   }
 }
-export function createImageTool(deps: { models: Pick<Models, "getAuth">; repository: MediaRepository; fetch?: typeof globalThis.fetch; allowed(api: ToolExecutionApi, context: Context): Promise<boolean>; record(detail: object): Promise<unknown> }) {
+export function createImageTool(deps: { models: Pick<Models, "getAuth">; repository: MediaRepository | ((api: ToolExecutionApi, context: Context) => MediaRepository | Promise<MediaRepository>); fetch?: typeof globalThis.fetch; allowed(api: ToolExecutionApi, context: Context): Promise<boolean>; record(detail: object): Promise<unknown> }) {
   const record = (detail: object) => deps.record(detail).catch(() => { console.error({ event: "image_audit_failed" }); });
   return defineTool({
     name: "generate_image", replay: "unsafe", callers: ["tools"] as const, parameters: ImageParameters,
@@ -81,7 +81,8 @@ export function createImageTool(deps: { models: Pick<Models, "getAuth">; reposit
       const start = Date.now();
       try {
         const operationId = await api.memo("cs.image.request-id", crypto.randomUUID(), context);
-        const image = await generateImage(options, { ...deps, signal: context.abortSignal, operationId });
+        const repository = typeof deps.repository === "function" ? await deps.repository(api, context) : deps.repository;
+        const image = await generateImage(options, { ...deps, repository, signal: context.abortSignal, operationId });
         await record({ result: "ok", ms: Date.now() - start, assets: [image.ref.id], mode: options.images?.length ? "edit" : "generate" });
         return { output: [{ type: "text", text: JSON.stringify({ image: image.ref, send: { images: [image.ref.id] } }) }] };
       } catch (error) {

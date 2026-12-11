@@ -2,7 +2,8 @@ import type { Context } from "@earendil-works/chord/context";
 import type { Message, UserMessage } from "@earendil-works/pi-ai";
 import { LiveDoc, type Conversation, type Harness } from "@earendil-works/pi-durable";
 import type { DurableObjectSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
-import { canUseSteps, type PolicyPrincipal } from "../auth/policy";
+import { canUseSteps, isExternalIsolated, type PolicyPrincipal } from "../auth/policy";
+import { formatExternalTurnCapabilities, isCapabilityEnabled, type ToolPolicyConfig } from "../auth/tool-policy";
 import { recallMedia } from "../context";
 import type { Env } from "../env";
 import { isOwnerActor } from "../identity";
@@ -15,37 +16,41 @@ import { externalScopeOf, isExternalUntrustedRow, isWeb, parseMailMeta, targetOf
 export interface TurnContextDeps {
   env: Env; ctx: DurableObjectState; database: DurableObjectSqliteDatabase; namespace(): Promise<string>; sessionGeneration(): Promise<number>;
   resolvePolicyPrincipal(input: InboundRow | undefined, opts?: { readOnly?: boolean }): Promise<PolicyPrincipal | undefined>; loadSettings(): Promise<Settings>;
+  loadToolPolicy(fresh?: boolean): Promise<ToolPolicyConfig>; onSearchAllowed?: (allowed: boolean) => void;
 }
-export async function turnContextSections(deps: TurnContextDeps, row: InboundRow): Promise<{ key: string; value?: string }[]> {
+export async function turnContextSections(deps: TurnContextDeps, row: InboundRow, policy?: ToolPolicyConfig): Promise<{ key: string; value?: string }[]> {
   const ns = await deps.namespace(), owners = ownerIds(deps.env), principal = await deps.resolvePolicyPrincipal(row, { readOnly: true });
+  const activePolicy = policy ?? await deps.loadToolPolicy();
   const mail = parseMailMeta(row);
   let identity: string;
   if (mail) {
     identity = `本回合来自 Joule 自有邮箱来信（收件箱：${mail.mailbox}，发件方：${mail.sender}，主题：${mail.subject || "无主题"}）。本回合处于外部通道受限模式：特权工具已锁定，仅可调用 web_page 读取公开网页或通过 external_action（action='note' / 'relay' / 'mail_reply'）记观察、转达主人或原路回信；禁止且不得对外宣称支持文件读写、沙箱脚本、联网搜索、生图、设备/MCP 或定时任务；请保持得体并避免泄露主人私密资料或凭据。`;
   } else if (row.kind === "schedule") {
-    identity = "本回合是 Joule 后台自主任务（定时 / 到期承诺 / 提案续推）。可执行 Tier 0/1 动作（MindDO 记忆与承诺、沙箱、只读工具、send_message）；调用 Tier 2 高影响工具时运行时会自动拦截并生成待主人审批提案。需要通知主人时调用 send_message，无需打扰则直接结束。";
+    identity = "本回合是 Joule 后台自主任务（定时 / 到期承诺 / 提案续推）。可执行已授权工具（如 MindDO 记忆与承诺、沙箱、隔离子任务、只读工具、send_message）；调用 Tier 2 高影响工具时运行时会自动拦截并生成待主人审批提案。需要通知主人时调用 send_message，无需打扰则直接结束。";
   } else if (row.kind === "agent") {
-    identity = `本回合是子 agent(${row.agent_from}) 的阶段通信（非最终汇报），${isWeb(row) ? "入口：管理台网页；" : ""}继承原任务租约：若包含用户关心的新阶段产出或卡点变化，可先调 send_message(final:false) 简短同步一句进度给用户，再继续协调/沙箱操作/记任务记忆（禁改画像/常驻规则或控制面），勿提前宣告结束或暂停。`;
+    identity = `本回合是子 agent(${row.agent_from}) 的阶段通信（非最终汇报），${isWeb(row) ? "入口：管理台网页；" : ""}继承原任务租约：若包含用户关心的新阶段产出或卡点变化，可先调 send_message(final:false) 简短同步一句进度给用户，再继续协调/沙箱操作/记任务记忆（禁改画像/常驻规则或控制面），勿提前宣告结束或暂停。`
+      + (principal && isExternalIsolated(principal) ? ` ${formatExternalTurnCapabilities(activePolicy)}` : "");
   } else if (row.kind === "event") {
     identity = EVENT_TURN_IDENTITY;
   } else if (row.kind === "subagent") {
-    identity = subagentTurnIdentity({ userId: row.user_id, nickname: row.nickname, target: targetOf(row), scopeName: row.scope_name }, isOwnerActor(deps.env, row.user_id, row.reply_channel), isWeb(row));
+    identity = subagentTurnIdentity({ userId: row.user_id, nickname: row.nickname, target: targetOf(row), scopeName: row.scope_name }, isOwnerActor(deps.env, row.user_id, row.reply_channel), isWeb(row))
+      + (principal && isExternalIsolated(principal) ? ` ${formatExternalTurnCapabilities(activePolicy)}` : "");
   } else {
     const remind = row.kind === "message" && replyGuardEnabled(await deps.loadSettings(), deps.env);
     identity = isWeb(row)
       ? "当前与你对话的是主人（入口：Web）；你拥有完整主人能力，当前会话：" + ns + "；默认答复展示在 Web，仅当主人明确要求发往 QQ 时通过 target 发送。" + (remind ? "直接输出文字对方不可见，需要回复时请调用 send_message。" : "")
       : turnIdentity({ userId: row.user_id, nickname: row.nickname, target: targetOf(row), scopeName: row.scope_name }, owners.includes(row.user_id), remind)
-        + (principal?.domain === "external_untrusted" ? " 本回合处于外部通道受限模式：特权工具已锁定，仅可做纯文字对话、调用 send_message(final:true) 回复当前会话、调用 qq_read(kind='context') 查阅当前会话历史、调用 web_page 读取公开网页或调用 external_action(action='note'|'relay') 记观察/转达主人；禁止且不得对外宣称支持文件读写、沙箱脚本、联网搜索、生图、图片/附件提取、设备/MCP 或定时任务；回答时勿泄露主人私密信息或凭据。" : "");
+        + (principal?.domain === "external" ? ` ${formatExternalTurnCapabilities(activePolicy)}` : "");
   }
   const generation = await deps.sessionGeneration();
-  const isUntrustedExternal = principal?.domain === "external_untrusted" && row.kind !== "event";
+  const isUntrustedExternal = principal?.domain === "external" && row.kind !== "event";
   const formatTurnMedia = async (): Promise<string | undefined> => {
     if (isWeb(row) || mail || row.kind !== "message" || !row.platform_message_id) return undefined;
     const media = await recallMedia(deps.database, scopeOf(targetOf(row)), row.platform_message_id).catch(() => []);
     if (!media.length) return undefined;
     const id = row.platform_message_id, idJson = JSON.stringify(id);
-    if (principal?.domain === "external_untrusted") {
-      return `本条 QQ 消息（message_id: ${id}）包含媒体占位符；当前处于外部受限回合，不可提取图片或附件，请仅结合文本内容回复或请对方文字描述。`;
+    if (principal?.domain === "external" && !isCapabilityEnabled(activePolicy, "external", "qq_read")) {
+      return `本条 QQ 消息（message_id: ${id}）包含媒体占位符；当前外部执行域已关闭图片/附件提取，请仅结合文本内容回复或请对方文字描述。`;
     }
     const images = media.filter(m => m.kind === "image").length, others = media.length - images;
     if (images > 0 && others > 0) {
@@ -57,7 +62,7 @@ export async function turnContextSections(deps: TurnContextDeps, row: InboundRow
     return `本条 QQ 消息（message_id: ${id}）包含 ${others} 个附件。如需读取附件，请直接调用 qq_read(kind="attachment", message_id=${idJson})${others > 1 ? "（可传 ordinal 指定第几个）" : ""}。`;
   };
   const [activeSteps, turnMedia, mindProjection] = await Promise.all([
-    principal && canUseSteps(principal) && row.session_generation === generation ? loadActiveThreadSteps(deps.ctx.storage, generation) : Promise.resolve(undefined),
+    principal && canUseSteps(principal, activePolicy) && row.session_generation === generation ? loadActiveThreadSteps(deps.ctx.storage, generation) : Promise.resolve(undefined),
     formatTurnMedia(),
     deps.env.MIND ? deps.env.MIND.getByName("main").projectContext(
       isUntrustedExternal
@@ -91,9 +96,15 @@ export async function prepareTurnContexts(deps: TurnContextDeps, harness: Harnes
   if (!keys.length) return;
   const turnId = `turn:${live.run.inputs[0]}`;
   await deps.database.transaction(async tx => { for (const key of keys) await tx.run("UPDATE inbound SET turn_id=? WHERE message_id=?", turnId, key); });
+  const policy = await deps.loadToolPolicy(true);
   for (const key of keys) {
     const row = await deps.database.get<InboundRow>("SELECT * FROM inbound WHERE message_id=?", key);
-    if (row && row.turn_context === null) await deps.database.run("UPDATE inbound SET turn_context=? WHERE message_id=? AND turn_context IS NULL", renderTurnContext(await turnContextSections(deps, row)), key);
+    if (row && row.turn_context === null) await deps.database.run("UPDATE inbound SET turn_context=? WHERE message_id=? AND turn_context IS NULL", renderTurnContext(await turnContextSections(deps, row, policy)), key);
+  }
+  if (deps.onSearchAllowed) {
+    const activeRow = await deps.database.get<InboundRow>("SELECT * FROM inbound WHERE message_id=?", keys[keys.length - 1]!);
+    const activePrincipal = await deps.resolvePolicyPrincipal(activeRow, { readOnly: true });
+    deps.onSearchAllowed(Boolean(activePrincipal && !activePrincipal.inboundMail && !activePrincipal.eventTriage && isCapabilityEnabled(policy, activePrincipal.domain, "web_search")));
   }
 }
 type MatchedInboundRow = Pick<InboundRow, "turn_context" | "kind" | "reply_channel" | "chat_kind" | "chat_id" | "user_id" | "nickname" | "scope_name" | "mail_meta"> & {

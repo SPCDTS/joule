@@ -4,6 +4,7 @@ import { Type } from "typebox";
 import { defineTool, type ToolExecutionApi } from "@earendil-works/pi-durable";
 import type { DurableObjectSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import type { AgentReceipt } from "../communication/service";
+import type { ExecutionDomain } from "../auth/tool-policy";
 import type { Env } from "../env";
 import { McpToolSelectionSchema, type McpToolSelection } from "../mcp/policy";
 import { ResourceIdSchema } from "../sandbox/resources";
@@ -38,7 +39,7 @@ import {
 } from "./model";
 
 export const SUBAGENT_SCHEMA = `CREATE TABLE IF NOT EXISTS subagents (id TEXT PRIMARY KEY, task TEXT NOT NULL, summary TEXT, created_at INTEGER NOT NULL, status TEXT NOT NULL CHECK (status IN ('running', 'done', 'failed', 'cancelled', 'timeout')), ended_at INTEGER, identity_json TEXT NOT NULL, last_report_at INTEGER, origin_json TEXT NOT NULL, timeout_ms INTEGER NOT NULL, deadline INTEGER NOT NULL, child_version INTEGER NOT NULL DEFAULT 0, last_watch_at INTEGER, last_progress_at INTEGER, watch_alert_at INTEGER, watch_seq INTEGER NOT NULL DEFAULT 0); CREATE INDEX IF NOT EXISTS subagents_deadline ON subagents(status, deadline);`;
-export type SubagentOrigin = { sourceInputId?: string; workspaceEpoch?: string; capabilities?: SubagentCapabilities; model?: ModelSelection; generation?: number; target: Target; selfId: string; scopeName: string; replyChannel?: "web" };
+export type SubagentOrigin = { sourceInputId?: string; workspaceEpoch?: string; domain?: ExecutionDomain; inboundMail?: true; capabilities?: SubagentCapabilities; model?: ModelSelection; generation?: number; target: Target; selfId: string; scopeName: string; replyChannel?: "web" };
 export type SubagentCaller = { identity: SubagentIdentity; origin: SubagentOrigin };
 export type SubagentView = { id: string; task: string; summary: string; status: ParentSubagentStatus; createdAt: number; deadline: number | null; endedAt?: number; lastReportAt?: number; spawner?: string; sandboxId?: string; model?: ModelSelection };
 type Row = { id: string; task: string; summary: string | null; created_at: number; status: ParentSubagentStatus; ended_at: number | null; identity_json: string; last_report_at: number | null; origin_json: string; timeout_ms: number; deadline: number; child_version: number; revoked?: number | null; last_watch_at: number | null; last_progress_at: number | null; watch_alert_at: number | null; watch_seq: number | null };
@@ -79,7 +80,7 @@ export class ParentSubagents {
     const timeout = timeoutMs ?? 0, origin: SubagentOrigin = { ...caller.origin, model };
     await this.host.db.run(`INSERT OR IGNORE INTO subagents (id,task,summary,created_at,status,identity_json,origin_json,timeout_ms,deadline,last_progress_at) VALUES (?,?,?,?,'running',?,?,?,?,?)`, id, task, shortSummary(summary || task), now, JSON.stringify(caller.identity), JSON.stringify(origin), timeout, timeout ? now + timeout : 0, now);
     const row = (await this.row(id))!;
-    try { await this.apply(id, await this.child(thread, id).start({ parent: thread, id, task: row.task, summary: row.summary ?? shortSummary(row.task), identity: JSON.parse(row.identity_json) as SubagentIdentity, model, capabilities: (JSON.parse(row.origin_json) as SubagentOrigin).capabilities })); }
+    try { await this.apply(id, await this.child(thread, id).start({ parent: thread, id, task: row.task, summary: row.summary ?? shortSummary(row.task), ...(origin.domain ? { domain: origin.domain } : {}), identity: JSON.parse(row.identity_json) as SubagentIdentity, model, capabilities: (JSON.parse(row.origin_json) as SubagentOrigin).capabilities })); }
     catch (error) { logDiag(this.host.env, this.host.ctx, { event: "subagent_start_failed", thread, actor: id, error }); await this.host.db.run("UPDATE subagents SET status='failed',ended_at=? WHERE id=? AND status='running'", Date.now(), id); notifyAdmin(this.host.env, this.host.ctx, { topics: ["subagents", "chat"], thread, actor: id }); return { text: "子 agent 启动失败，请稍后再试。", error: true }; }
     const nextWatch = now + WATCH_INTERVAL_MS;
     await this.host.wakeBy(row.deadline ? Math.min(row.deadline, nextWatch) : nextWatch);
@@ -103,7 +104,7 @@ export class ParentSubagents {
   }
   async message(caller: SubagentCaller, id: string, text: string, seed: string, nextModel?: ModelSelection, steer = false): Promise<Reply> {
     if (nextModel && steer) return { text: "mode='steer' 不能与 model 切换同用；需要切换模型请省略 mode。", error: true };
-    if (nextModel && (caller.identity.turn !== "message" || !caller.identity.as?.owner)) return { text: "只有 owner 权限的非子任务交互回合可以切换子 agent 的模型。", error: true };
+    if (nextModel && (caller.identity.turn !== "message" || !caller.identity.as?.owner || (caller.origin.domain ?? "owner") !== "owner")) return { text: "只有 owner 权限的非子任务交互回合可以切换子 agent 的模型。", error: true };
     const row = await this.row(id); if (!row) return { text: `本会话没有子 agent ${id}`, error: true };
     if (row.status === "cancelled" || row.status === "timeout") return { text: `子 agent ${id} ${STATUS_TEXT[row.status]}，不能再发消息；需要的话重新 spawn。`, error: true };
     const savedOrigin = JSON.parse(row.origin_json) as SubagentOrigin;
@@ -139,7 +140,7 @@ export class ParentSubagents {
   }
   async setModel(caller: SubagentCaller, id: string, nextModel: ModelSelection, seed: string): Promise<Reply> {
     const thread = await this.host.thread();
-    if (caller.identity.turn !== "message" || !caller.identity.as?.owner) return { text: "只有 owner 权限的非子任务交互回合可以切换子 agent 的模型。", error: true };
+    if (caller.identity.turn !== "message" || !caller.identity.as?.owner || (caller.origin.domain ?? "owner") !== "owner") return { text: "只有 owner 权限的非子任务交互回合可以切换子 agent 的模型。", error: true };
     const check = await this.host.env.REGISTRY.getByName("main").validateModel(nextModel);
     if (!check.ok) { await this.host.audit("model_change", { target: "subagent_instance", subagentId: id, model: `${nextModel.provider}/${nextModel.id}`, result: "invalid_model" }); return { text: `目标模型不可用（${check.reason}），请先经 codemode 调用 model_manage 查看已就绪模型。`, error: true }; }
     const row = await this.row(id);

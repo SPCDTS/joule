@@ -13,13 +13,13 @@
 
 ## 2. 统一身份、分级自治与信息墙
 
-系统定位为单主人单会话个人智能体（`workers/src/identity.ts`）：管理台网页账号 `admin:web` 与可选的 `QQ_OWNER` 统一识别为主人（`isOwnerActor`），全部渠道接入 `ThreadDO("owner")` 并通过 `workers/src/auth/policy.ts` 在每轮工具钩子判定 `PolicyPrincipal.domain`：
+系统定位为单主人单会话个人智能体（`workers/src/identity.ts`）：管理台网页账号 `admin:web` 与可选的 `QQ_OWNER` 统一识别为主人（`isOwnerActor`），全部渠道接入 `ThreadDO("owner")` 并通过 `workers/src/auth/policy.ts` 与动态 `toolPolicy`（`workers/src/auth/tool-policy.ts`，经管理台 `GET/PUT /admin/tool-policy` 配置）在每轮工具钩子判定 `PolicyPrincipal.domain`：
 
-- **主人交互与续航回合（`direct_human` / `mission_continuation`）**：覆盖管理台网页与 `QQ_OWNER` 私聊以及由其派生的子任务汇报，拥有完整个人工具、持久目录 `r2://home/`、`MindDO` 读写与管理控制面。
-- **自主工作回合（`schedule_run`）**：覆盖 `ScheduleDO` 定时任务、`MindDO` 到期承诺与提案审批唤醒，在 `owner` 会话内可直接调用沙箱、`MindDO` 读写及只读工具（Tier 0/1），并可经 `send_message` / `send_file` 向指定 QQ 目标投递（跨目标文本先经过凭据脱敏）以及用 `qq_read(kind="context", target=...)` 查阅指定 QQ 会话历史；调用 `workers/src/agency/policy.ts` 定义的 Tier 2 外发/控制面动作或 MCP 写操作时，由 `beforeTool` 自动拦截并生成 `action_proposals` 审批单。
-- **外部受限回合（`external_untrusted`）**：覆盖普通 QQ 群聊（含主人在群聊内的发言）、非主人私聊、Joule 邮箱外部来信与只读事件分诊；模型静态工具表保持 11 个固定工具不变，但 `beforeTool` 硬拒绝所有高危工具、私有媒体与跨渠道发送，仅开放原路回复、`qq_read(kind="context")` 本会话历史查询与 `external_action`（QQ 回合开放 `note` / `relay`，外部来信开放 `mail_reply`，带 `X-Joule-Loop: 1` 与每小时每发件人 5 次限频），且 `MindDO` 上下文投影强剥离 `owner_private` 记忆与主人敏感画像。
+- **主人直连（`owner`）**：覆盖管理台网页与 `QQ_OWNER` 私聊以及由其派生的子任务续跑，拥有完整个人工具、持久目录 `r2://home/`、`MindDO` 读写与管理控制面。
+- **后台自主（`autonomous`）**：覆盖 `ScheduleDO` 定时任务、`MindDO` 到期承诺与提案审批唤醒，支持在 `owner` 会话内运行 `MindDO`、`SandboxDO`、子任务与只读工具，并可通过 `send_message` / `send_file` 向指定 QQ 目标投递（跨目标文本先经过凭据脱敏）或使用 `qq_read(kind="context", target=...)`；调用 `workers/src/agency/policy.ts` 定义的 Tier 2 外发/控制面动作或 MCP 写操作时，由 `beforeTool` 自动拦截并生成 `action_proposals` 审批单。
+- **外部通道（`external`）**：覆盖白名单 QQ 群聊（含主人在群聊内的发言）、非主人私聊、Joule 邮箱外部来信与只读事件分诊；模型静态工具表保持 11 个固定工具不变。其中外部来信与事件分诊维持极简只读；白名单 QQ 会话支持在管理台按需开关子任务、独立隔离沙箱（`SandboxDO("ext:<scope>")` 与 `MediaRepository("ext:<scope>")`）、看图读附件、生图、联网检索及分级检索 `MindDO`（仅返回 `public_self` 与对当前发送者 `shared_with_person` 的条目），并强制封锁主人主工作区、`owner_private` 记忆、跨会话目标及系统控制面。
 
-子任务保存派出时的身份快照，执行敏感能力时仍检查当前主人权限与代次（`session_generation`）。
+子任务保存派出时的身份与执行域快照，执行敏感能力时仍检查当前授权、实时 `toolPolicy` 与会话代次（`session_generation`）。
 
 ## 3. 组件职责
 

@@ -13,6 +13,7 @@ import type { EventQuery, RequestFilters } from "../requests/types";
 import { layerfsConfigured } from "../sandbox/layerfs-gateway";
 import { CreateResourceSchema, defaultSandboxId, ResourceIdSchema, SANDBOX_RESOURCE_LIMIT, WorkspaceStorageSchema } from "../sandbox/resources";
 import { CreateSchema as ScheduleCreateSchema, UpdateSchema as ScheduleUpdateSchema } from "../schedule/model";
+import { ToolPolicyConfigSchema } from "../auth/tool-policy";
 import { ModelSelectionSchema, OpsSettingsSchema, QQ_ID, SettingsSchema, type Settings } from "../settings";
 import { classifyError, createDiagRecord, logDiag, type DiagQuery, type DiagSubsystem } from "../shared/diagnostics";
 import { adminJson as json, adminPlain as plain, API_HEADERS, etagMatches, HttpError, readAdminBody } from "../shared/http";
@@ -229,6 +230,12 @@ const ADMIN_ROUTES: AdminRoute[] = [
   { method: "PUT", path: "/admin/ops-settings", handle: async ({ env, request }) => {
     const input = await body(request, Type.Object({ value: OpsSettingsSchema, expected: Type.String({ minLength: 1, maxLength: 100 }) }, strict), 1048576);
     const res = await env.REGISTRY.getByName("main").putOpsSettings(input.value, input.expected);
+    return json(res, res.ok ? 200 : 409);
+  } },
+  { method: "GET", path: "/admin/tool-policy", handle: async ({ env }) => json(await env.REGISTRY.getByName("main").toolPolicy()) },
+  { method: "PUT", path: "/admin/tool-policy", handle: async ({ env, request }) => {
+    const input = await body(request, Type.Object({ value: ToolPolicyConfigSchema, expected: Type.String({ minLength: 1, maxLength: 100 }) }, strict), 65536);
+    const res = await env.REGISTRY.getByName("main").putToolPolicy(input.value, input.expected);
     return json(res, res.ok ? 200 : 409);
   } },
   { method: "GET", path: "/admin/alerts", handle: async ({ env, url }) => { const rows = await env.REGISTRY.getByName("main").alerts(ADMIN_PAGE_SIZE + 1, cursorParam(url)); return json({ alerts: rows.slice(0, ADMIN_PAGE_SIZE), next: nextAdminCursor(rows, r => ({ at: r.updatedAt, id: r.id })) }); } },

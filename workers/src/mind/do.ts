@@ -261,15 +261,9 @@ export class MindDO extends DurableObject<Env> {
     return toMemory(this.sql.exec<MemoryRow>("SELECT * FROM memories WHERE id=?", id).one());
   }
 
-  async searchMemories(opts: { query?: string; domain?: MindDomain; visibility?: MindVisibility; personId?: string; includeExternalUnverified?: boolean; limit?: number } = {}): Promise<MindMemoryRecord[]> {
-    await this.initialize();
-    const where = ["status='active'"], args: Array<string | number> = [];
-    if (opts.domain) { where.push("domain=?"); args.push(opts.domain); }
-    if (opts.visibility) { where.push("visibility=?"); args.push(opts.visibility); }
-    if (opts.personId) { where.push("subject_person_id=?"); args.push(opts.personId); }
-    if (!opts.includeExternalUnverified) where.push("trust!='external_unverified'");
-    const limit = Math.min(100, Math.max(1, opts.limit ?? 30));
-    const q = (opts.query ?? "").trim();
+  private queryScoredMemories(where: string[], args: Array<string | number>, query?: string, rawLimit = 30): MindMemoryRecord[] {
+    const limit = Math.min(100, Math.max(1, rawLimit));
+    const q = (query ?? "").trim();
     if (!q) {
       return this.sql.exec<MemoryRow>(`SELECT * FROM memories WHERE ${where.join(" AND ")} ORDER BY updated_at DESC LIMIT ?`, ...args, limit).toArray().map(toMemory);
     }
@@ -285,6 +279,28 @@ export class MindDO extends DurableObject<Env> {
     }).filter(x => x.score > 0);
     scored.sort((a, b) => b.score - a.score || b.row.updated_at - a.row.updated_at);
     return scored.slice(0, limit).map(x => toMemory(x.row));
+  }
+
+  async searchMemories(opts: { query?: string; domain?: MindDomain; visibility?: MindVisibility; personId?: string; includeExternalUnverified?: boolean; limit?: number } = {}): Promise<MindMemoryRecord[]> {
+    await this.initialize();
+    const where = ["status='active'"], args: Array<string | number> = [];
+    if (opts.domain) { where.push("domain=?"); args.push(opts.domain); }
+    if (opts.visibility) { where.push("visibility=?"); args.push(opts.visibility); }
+    if (opts.personId) { where.push("subject_person_id=?"); args.push(opts.personId); }
+    if (!opts.includeExternalUnverified) where.push("trust!='external_unverified'");
+    return this.queryScoredMemories(where, args, opts.query, opts.limit);
+  }
+
+  async searchExternalMemories(opts: { channel: "qq" | "email"; senderId: string; query?: string; domain?: MindDomain; limit?: number }): Promise<MindMemoryRecord[]> {
+    await this.initialize();
+    const person = opts.senderId ? await this.findPersonByIdentity(opts.channel, opts.senderId) : undefined;
+    const where = [
+      "status='active'",
+      "(visibility='public_self' OR (visibility='shared_with_person' AND subject_person_id=?))",
+    ];
+    const args: Array<string | number> = [person?.id ?? ""];
+    if (opts.domain) { where.push("domain=?"); args.push(opts.domain); }
+    return this.queryScoredMemories(where, args, opts.query, opts.limit);
   }
 
   async listMemories(opts: { query?: string; domain?: MindDomain; visibility?: MindVisibility; status?: "active" | "forgotten" | "done" | "all"; page?: number; limit?: number } = {}): Promise<{ items: MindMemoryRecord[]; total: number; page: number; limit: number }> {

@@ -8,11 +8,11 @@
 
 主要入口分为两组：
 - **「与 Joule 共事」**：「与 Joule 对话」、「提案与收件箱」（Tier 2 高风险提案批准/拒绝、外部收件箱分诊）、「大脑与记忆」（`MindDO` 自我认知、主人画像、联系人图谱、承诺待办与长期记忆）与「工作区」（`r2://home/` 持久文件、沙箱工作区与容器状态）。
-- **「系统与连接」**：「模型与接入」、「任务与事件」、「运维与诊断」与「用量与请求」。
+- **「系统与连接」**：「模型与接入」、「任务与事件」、「运维与诊断」（含「额度与保留期」「权限与工具」「告警与发送账本」「诊断与健康」）与「用量与请求」。
 
 管理台与 `QQ_OWNER` 私聊共用统一的主人身份（见 `src/identity.ts`）；网页续聊共享所选会话上下文，网页回复默认留在网页（主人显式指定 `target` 时可发往 QQ）。`QQ_OWNER` 改为可选配置，未接入 QQ 时仅使用管理台与外部邮箱、事件来源即可运行。
 
-设置使用 revision CAS；保存时发生冲突会返回 409，不能覆盖别人刚写入的版本。普通 QQ 群聊、非主人私聊与 Joule 来信统一进入 `owner` 会话共享只增不减的前缀以最大化提示词缓存复用，外部消息统一包裹在 `<untrusted-external-message>` 中，并在工具调用层（`external_untrusted` 权限域）与消息出口（作用域锁定与凭据脱敏）严格执行安全拦截。
+设置与权限策略均使用 revision CAS；保存时发生冲突会返回 409，不能覆盖别人刚写入的版本。普通 QQ 群聊、非主人私聊与 Joule 来信统一进入 `owner` 会话共享只增不减的前缀以最大化提示词缓存复用，外部消息统一包裹在 `<untrusted-external-message>` 中。系统将执行域收敛为 `owner`（主人直连）、`autonomous`（后台自主）与 `external`（外部通道）：管理员可在「运维与诊断 → 权限与工具」调整自主与外部通道的工具开关，白名单 QQ 启用的编码沙箱、子任务、附件读取与生图均严格隔离在独立的 `ext:<scope>` 命名空间，与 `owner` 主工作区、控制面和 `owner_private` 记忆物理/逻辑隔离；外部来信与只读事件分诊维持严格只读边界。
 
 ## 最终答复与进度消息
 
@@ -46,7 +46,7 @@ DeepSeek、Gemini 和 GPT 的普通聊天、网页聊天都能通过 `codemode`�
 ## 联网与外部工具
 
 - **服务端联网搜索**：主 agent 和子 agent 使用当前模型的服务端搜索，GPT 走 ChatGPT 账号的 `web_search`，Gemini 走原生 `googleSearch`，DeepSeek Pro 走 Responses API 的 `web_search`，Flash 走 `deepseek_web_search`（未指定推理强度或设为 `none` 时自动开启 `low` 思考）。是否搜索由模型判断，管理台请求详情记录实际调用；后台提取与上下文压缩不启用搜索，`web_page` 仍可读取指定 URL。
-- **MCP 与远程设备接入**：管理员在管理台「模型与接入」配置 MCP 服务、凭据与工具白名单（仅在 `owner` 交互或受控后台回合可用，`external_untrusted` 外部回合完全拦截）。全局默认 MCP 限额位于 `src/mcp/config.ts`（`DEFAULT_MCP_LIMITS`），默认服务目录为空；升级不会覆盖已保存的服务。远程执行环境由各自服务提供，个人电脑与持久 VM 见 [Cua 设备接入](../docs/DEVICE-MCP.md)，Android 手机见 [Android ARC 配置](../docs/android-arc-setup.md)，临时 WSB 宿主机见 [Windows Sandbox](../docs/WINDOWS-MCP.md)；OAuth 登录、目录刷新、资源读取与子任务委派见 [云端功能与契约](../docs/CLOUD-PARITY.md#4-mcp-与子-agent-能力委派)。
+- **MCP 与远程设备接入**：管理员在管理台「模型与接入」配置 MCP 服务、凭据与工具白名单（仅在 `owner` 交互或启用授权的 `autonomous` 后台自主回合可用，`external` 外部回合硬锁定禁止调用）。全局默认 MCP 限额位于 `src/mcp/config.ts`（`DEFAULT_MCP_LIMITS`），默认服务目录为空；升级不会覆盖已保存的服务。远程执行环境由各自服务提供，个人电脑与持久 VM 见 [Cua 设备接入](../docs/DEVICE-MCP.md)，Android 手机见 [Android ARC 配置](../docs/android-arc-setup.md)，临时 WSB 宿主机见 [Windows Sandbox](../docs/WINDOWS-MCP.md)；OAuth 登录、目录刷新、资源读取与子任务委派见 [云端功能与契约](../docs/CLOUD-PARITY.md#4-mcp-与子-agent-能力委派)。
 
 CS2 Workshop 是外部项目。此仓库的 `scripts/workshop-local.*` 只维护连接它的本机 MCP 与 Cloudflare Tunnel；录制、合成、投稿和资源状态由 Workshop 自己管理，见 [本机接入](../docs/WORKSHOP-LOCAL.md)。
 

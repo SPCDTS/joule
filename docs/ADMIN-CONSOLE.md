@@ -22,7 +22,7 @@
   - **工作区**：展示 `owner` 主工作区与 `sandbox_create` 创建的隔离沙箱池（支持自定义标签与存储模式新建、查看绑定任务数与回收闲置沙箱），顶部状态卡片呈现容器运行态、工作区存储模式切换（「切换为持久化 LayerFS」/「切换为暂存 /scratch」）、`/scratch` 备份容量或 LayerFS `/workspace` 占用与 `r2://` 对象占用，并支持停止容器、清空 `/scratch` 或在 LayerFS 模式下「执行存储回收」；下方分栏提供多级可折叠目录树浏览器、文本与图片在线预览、文本在线编辑保存、上传与删除（支持 `?sandboxId=...` 切换不同工作区）。
   - **模型与接入**：分「模型与账号」「MCP 服务」「Cua 设备」「QQ 响应与状态」子标签，涵盖模型切换（CAS）、Codex 原生多账号授权/目录刷新/登出、动态 MCP 服务、反向节点连接状态、Cloudflare 账户授权、桌面/Android Cua 设备接入与 QQ 响应设置。
   - **任务与事件**：分「定时任务」「事件来源」「Joule 邮箱」「审计事件」子标签，涵盖定时任务管理、GitHub App、Gmail 与 Outlook 事件来源配置、Joule 邮箱收发及审计事件（每页 10 条）。
-  - **运维与诊断**：分「额度与保留期」「告警与发送账本」「诊断与健康」子标签，涵盖运维设置 CAS、告警与 QQ 发送账本/核对、系统组件健康与结构化诊断日志。
+  - **运维与诊断**：分「额度与保留期」「权限与工具」「告警与发送账本」「诊断与健康」子标签，涵盖运维设置 CAS、三大执行域（「主人直连」「后台自主」「外部通道」）的工具能力矩阵配置、告警与 QQ 发送账本/核对、系统组件健康与结构化诊断日志。
 
 聊天、大脑与管理配置视图直接向对应权威 DO 查询与提交修改；用量、请求与工具轨迹和诊断日志从 `RequestsDO` 集中读取。
 
@@ -37,7 +37,7 @@
 | 会话与续聊 | `GET/POST /admin/threads/:key/chat`、`GET /admin/threads/:key/history`、`GET /admin/threads/:key/progress`、`GET /admin/threads/:key/trace`、`POST /admin/threads/:key/{stop,compact,reset}`、`GET /admin/threads/:key/subagents`、`GET /admin/subagents/:id/history`、`POST /admin/subagents/:id/cancel` | 网页续聊（202 入队）、历史分页、聊天步骤进度、回合执行轨迹与子任务控制 |
 | 模型与设置 | `GET/PUT /admin/settings`、`GET/PUT /admin/model`、`POST /admin/model/oauth/codex/{start,select,catalog,logout}`、`POST /admin/send-rules/release` | 运行设置 CAS、主模型 / 子任务默认模型 / 后台模型（`backgroundModel`）选择、Codex 多账号管理与解封发送规则 |
 | 大脑与记忆 | `GET /admin/mind/overview`、`PUT /admin/mind/{self,owner}`、`GET/POST /admin/mind/people`、`GET/POST /admin/mind/memories`、`PUT/DELETE /admin/mind/memories/:id`、`POST /admin/mind/memories/:id/restore`、`POST /admin/mind/consolidate`、`GET/POST /admin/mind/commitments`、`POST /admin/mind/commitments/:id/{complete,cancel}`、`GET /admin/mind/inbox`、`POST /admin/mind/inbox/:id/{ack,dismiss}`、`GET /admin/proposals`、`POST /admin/proposals/:id/{approve,reject}` | `MindDO` 自我认知、主人画像、联系人图谱、统一记忆增删改查/整理、承诺管理、外部收件箱分诊与 Tier 2 提案审批 |
-| 技能与运维 | `GET/PUT/DELETE /admin/skills[/:name]`、`POST /admin/skills/:name/{enable,disable}`、`GET /admin/skill-runtime`、`POST /admin/skill-runtime/:name/state/clear`、`GET/PUT /admin/persona`、`GET/PUT /admin/ops-settings`、`GET /admin/alerts`、`POST /admin/alerts/:id/{ack,resolve}`、`GET /admin/deliveries`、`POST /admin/deliveries/:id/reconcile` | 技能编辑启停与加密登录态清理、人设、运维设置、告警确认/关闭与发送账本核对 |
+| 技能与运维 | `GET/PUT/DELETE /admin/skills[/:name]`、`POST /admin/skills/:name/{enable,disable}`、`GET /admin/skill-runtime`、`POST /admin/skill-runtime/:name/state/clear`、`GET/PUT /admin/persona`、`GET/PUT /admin/ops-settings`、`GET/PUT /admin/tool-policy`、`GET /admin/alerts`、`POST /admin/alerts/:id/{ack,resolve}`、`GET /admin/deliveries`、`POST /admin/deliveries/:id/reconcile` | 技能编辑启停与加密登录态清理、人设、运维设置、执行域与工具策略 CAS、告警确认/关闭与发送账本核对 |
 | 定时与事件 | `GET/POST /admin/schedules`、`PUT /admin/schedules/:id`、`POST /admin/schedules/:id/{pause,resume,delete,run-now}`、`GET /admin/events`、`GET /admin/event-sources`、`POST /admin/event-sources/:source/{pause,resume}`、`PUT /admin/event-sources/:source/settings`、`/admin/github/*` | 定时任务增改控、线程审计事件与 GitHub / Gmail / Outlook / Joule 邮箱事件来源管理 |
 | MCP 与设备 | `/admin/mcp/servers*`、`POST /admin/mcp/manage`、`POST /admin/mcp/:server/{login-link,logout,refresh}` | 动态 MCP 服务配置、OAuth 登录与目录刷新 |
 | Cua 设备目录 | `GET /admin/cua/devices`、`POST /admin/cua/pair`、`PUT /admin/cua/setup`、`PUT /admin/cua/name`、`PUT /admin/cua/android/devices`、`DELETE/POST /admin/cua/android/devices/:space[/test\|oauth/start]` | 查看桥接状态、配对码签发、首次启用、设备改名与桌面/Android ARC 设备管理（仅主人线程使用） |
@@ -68,7 +68,7 @@
 
 ## 外部会话隔离与提案审批模型
 
-Joule 采用单主人单会话架构，所有渠道共享 `owner` 会话的静态工具表与只增不减消息前缀以稳定命中提示词缓存；同时在**工具调用鉴权层**与**消息出口**强制隔离外部入口：普通 QQ 群聊、非主人私聊与 Joule 邮箱来信回合仅保留基础回复、会话历史查询与观察转达能力，严禁调用沙箱、工作区、设备、MCP、技能执行、定时任务或跨渠道发送，并在外部回复出口强制校验目标作用域与凭据脱敏；`owner` 自主定时/承诺回合触发 Tier 2 高风险外发或控制面操作时，则通过「提案与收件箱」生成 `ActionProposal` 供主人批准或拒绝。
+Joule 采用单主人单会话架构，所有渠道共享 `owner` 会话的静态工具表与只增不减消息前缀以稳定命中提示词缓存；同时在**工具调用鉴权层**、**动态 `toolPolicy` 矩阵**与**消息出口**隔离三大执行域（`owner` 主人直连、`autonomous` 后台自主、`external` 外部通道）。管理员可在「运维与诊断 → 权限与工具」开关各能力的域级授权。白名单 QQ 外部回合的文件、子任务与生成媒体默认运行于独立的 `ext:<scope>` 沙箱与 `MediaRepository` 中，`mind_recall` 在外部仅返回 `public_self` 与对当前发送者可见的 `shared_with_person` 条目，跨会话目标、主工作区与控制面工具仍被硬拦截；外部邮件与只读事件分诊保持极简只读边界；`owner` 自主定时或承诺回合触发 Tier 2 高风险外发或控制面操作时，则通过「提案与收件箱」生成 `ActionProposal` 供主人批准或拒绝。
 
 ## 回合执行轨迹
 
@@ -86,4 +86,4 @@ Joule 采用单主人单会话架构，所有渠道共享 `owner` 会话的静�
 
 在「当前邮箱」选择地址即可查看收发历史、写信或回复来信。点击一封邮件可读正文、查看附件名称、下载含附件的完整 `.eml`。单封来信支持到 25 MiB，4 MiB 以内提供正文预览。列表中的「已提交发送」表示 Cloudflare 已接受投递；「发送结果待核实」可通过 Cloudflare 的发信活动日志核对。
 
-原件保存在现有私有 R2 桶的 `joule/v1/mail/owner/` 下，邮箱列表和邮件索引由 EventsDO 的 SQLite 保存。主人可以在管理台或私聊会话中让 Joule 通过 `mail_read` 与 `codemode`（`mail` 命名空间）查看邮箱、发信或回信。陌生或外部联系人的来信经 `owner` 会话的 `external_untrusted` 回合接收入站，通过 `external_action(action="mail_reply")` 原路回信并附带 `X-Joule-Loop: 1` 与每发件人每小时 5 次回信频控，同时向主人摘要汇报。
+原件保存在现有私有 R2 桶的 `joule/v1/mail/owner/` 下，邮箱列表和邮件索引由 EventsDO 的 SQLite 保存。主人可以在管理台或私聊会话中让 Joule 通过 `mail_read` 与 `codemode`（`mail` 命名空间）查看邮箱、发信或回信。陌生或外部联系人的来信经 `owner` 会话的 `external` 外部来信受限模式接收入站，通过 `external_action(action="mail_reply")` 原路回信并附带 `X-Joule-Loop: 1` 与每发件人每小时 5 次回信频控，同时向主人摘要汇报。

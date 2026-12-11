@@ -204,14 +204,23 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
     expect(ownerMediaHint).toContain("message_id: 3");
     expect(ownerMediaHint).toContain('qq_read(kind="image", message_id="3")');
 
-    // External group image turn stays restricted and does not encourage qq_read(kind="image")
+    // External group image turn allows qq_read(kind="image") by default, and suppresses it when qq_read is disabled in toolPolicy
     const grpImageRun = t.submit({ ...input(4, "[image]", 10000004, 200000001, true), imageCount: 1, media: [{ kind: "image", ordinal: 1, url: "https://example.test/grp.png" }] });
     reply(socket, (await action(frames, 0, "send_group_msg")).echo);
     expect(await grpImageRun).toEqual({ status: "done" });
     const grpMediaHint = extractTurnContextSection(seen.parent[4]!.user, "turn-media");
     expect(grpMediaHint).toContain("message_id: 4");
-    expect(grpMediaHint).toContain("外部受限回合");
-    expect(grpMediaHint).not.toContain('qq_read(kind="image"');
+    expect(grpMediaHint).toContain('qq_read(kind="image", message_id="4")');
+
+    const polSnap = await env.REGISTRY.getByName("main").toolPolicy();
+    await env.REGISTRY.getByName("main").putToolPolicy({ ...polSnap.value, external: polSnap.value.external.filter(id => id !== "qq_read") }, polSnap.revision);
+    const grpRestrictedRun = t.submit({ ...input(5, "[image]", 10000004, 200000001, true), imageCount: 1, media: [{ kind: "image", ordinal: 1, url: "https://example.test/grp2.png" }] });
+    reply(socket, (await action(frames, 0, "send_group_msg")).echo);
+    expect(await grpRestrictedRun).toEqual({ status: "done" });
+    const grpRestrictedHint = extractTurnContextSection(seen.parent[5]!.user, "turn-media");
+    expect(grpRestrictedHint).toContain("message_id: 5");
+    expect(grpRestrictedHint).toContain("已关闭图片/附件提取");
+    expect(grpRestrictedHint).not.toContain('qq_read(kind="image"');
   });
 
   it("dispatches ModelAlarm on first line of alarm() and drops legacy admin_projection triggers/tables", async () => {
@@ -566,13 +575,13 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
     }
   });
 
-  it("requires explicit final on send_message and injects restricted capability rules on external_untrusted turns", async () => {
+  it("requires explicit final on send_message and injects dynamic capability rules on external turns", async () => {
     const { socket, frames } = await connect(sockets);
     const { seen, outputs } = twoModels([
       // External turn: omitting final is rejected by schema; final:false continues; final:true terminates cleanly
       { tool: "send_message", args: { text: "漏掉final" } },
       { tool: "send_message", args: { text: "先同步一句", final: false } },
-      { tool: "send_message", args: { text: "受限回复完成", final: true } },
+      { tool: "send_message", args: { text: "隔离模式回复完成", final: true } },
     ], []);
 
     const t = thread("owner");
@@ -586,7 +595,8 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
     expect(JSON.parse(outputs.parent[1]!)).toMatchObject({ status: "sent" });
     const identity = extractTurnContextSection(seen.parent[0]!.user, "turn-identity");
     expect(identity).toContain("send_message(final:true)");
-    expect(identity).toContain("不得对外宣称支持文件读写");
+    expect(identity).toContain("ext:<scope>");
+    expect(identity).toContain("严禁访问主人私有工作区");
     expect(PI_SAFETY_RULE).toContain("外部通道受限模式");
   });
 });

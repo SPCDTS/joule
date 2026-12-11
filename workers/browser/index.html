@@ -345,8 +345,8 @@
     </ui-tabs-panel>
   </ui-tabs>
   <ui-tabs class="manage-page" data-management="access" activation="manual" default-value="access-ops-tab" hidden>
-    <div class="console-head manage-head"><div class="head-title"><h1>运维与诊断</h1><p class="muted small">额度、保留期、告警与健康诊断。</p></div>
-      <ui-tabs-list class="subtabs" aria-label="运维与诊断"><ui-tabs-tab value="access-ops-tab"><button class="subtab" type="button">额度与保留期</button></ui-tabs-tab><ui-tabs-tab value="access-logs-tab"><button class="subtab" type="button">告警与发送账本</button></ui-tabs-tab><ui-tabs-tab value="access-diag-tab"><button class="subtab" type="button">诊断与健康</button></ui-tabs-tab></ui-tabs-list>
+    <div class="console-head manage-head"><div class="head-title"><h1>运维与诊断</h1><p class="muted small">执行域权限、额度、保留期、告警与健康诊断。</p></div>
+      <ui-tabs-list class="subtabs" aria-label="运维与诊断"><ui-tabs-tab value="access-ops-tab"><button class="subtab" type="button">额度与保留期</button></ui-tabs-tab><ui-tabs-tab value="access-policy-tab"><button class="subtab" type="button">权限与工具</button></ui-tabs-tab><ui-tabs-tab value="access-logs-tab"><button class="subtab" type="button">告警与发送账本</button></ui-tabs-tab><ui-tabs-tab value="access-diag-tab"><button class="subtab" type="button">诊断与健康</button></ui-tabs-tab></ui-tabs-list>
     </div>
     <ui-tabs-panel value="access-ops-tab" keep-mounted>
       <section class="card" id="ops-section"><div class="section-head"><h2 class="h2">发送额度、告警与保留期</h2><span id="access-ops-revision" class="muted small"></span></div>
@@ -358,6 +358,9 @@
           <div><button id="access-ops-save" class="btn primary" type="submit" disabled>保存运维设置</button></div>
         </form>
       </section>
+    </ui-tabs-panel>
+    <ui-tabs-panel value="access-policy-tab" keep-mounted>
+      <div id="policy-root" class="policy-shell"></div>
     </ui-tabs-panel>
     <ui-tabs-panel value="access-logs-tab" keep-mounted>
       <div class="stack flat-stack" id="logs-section">

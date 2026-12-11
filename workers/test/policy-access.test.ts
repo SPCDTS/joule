@@ -8,6 +8,7 @@ import {
   input,
   login,
   reply,
+  sandboxRuntimeFixture,
   scriptedModel,
   thread,
 } from "./helpers";
@@ -52,16 +53,35 @@ describe("personal agent policy boundaries & ordinary QQ chat isolation", () => 
     }
   });
 
-  it("denies group/non-owner/owner-in-group coding via turn-level IAM, blocks mid-turn generation bump on owner, and restricts subagent/skill tools to owner", async () => {
+  it("isolates external QQ coding to ext:<scope> away from owner workspace, blocks mid-turn generation bump, and denies locked control-plane tools", async () => {
     const publishSpy = vi.spyOn(RegistryDO.prototype, "skillPublish");
     const execSpy = vi.spyOn(SandboxDO.prototype, "exec");
+    for (const name of ["owner", `ext:${TEST_GROUP}`]) {
+      await runInDurableObject(env.SANDBOX.getByName(name), instance => {
+        const host = sandboxRuntimeFixture();
+        Object.assign((instance as unknown as { workspace: { deps: Record<string, unknown> } }).workspace.deps, {
+          runtime: host.client, runtimeReady: host.ready, resetRuntime: host.reset,
+        });
+      });
+    }
+    // Seed a private file in owner sandbox that external turns must NOT be able to read
+    await env.SANDBOX.getByName("owner").writeFile("/scratch/owner-only.txt", "TOP_SECRET_OWNER_FILE");
+
     const seen = scriptedModel([
-      { name: "codemode", args: { code: 'text(ALL_TOOLS.map(t => t.name).join(",")); try { text(await tools.bash({command:"forbidden"})); } catch (e) { text(String(e)); }' } },
+      { name: "codemode", args: { code: 'let r = ""; try { r += await tools.read({ path: "owner-only.txt" }); } catch (e) { r += String(e); } try { r += "|" + await tools.write({ path: "ext-note.txt", content: "hello-ext" }); } catch (e) { r += "|werr:" + String(e); } try { r += "|" + await tools.sandbox_list({}); } catch (e) { r += "|serr:" + String(e); } text(r);' } },
     ]);
-    await thread("owner").submit(input(1, "检查群工具", 10000004, 200000001, true));
-    expect(seen.outputs.join("\n")).toContain("external_turn_denied");
+    await thread("owner").submit(input(1, "隔离沙箱测试", 10000004, 200000001, true));
+    const extOut = seen.outputs.join("\n");
+    expect(extOut).not.toContain("TOP_SECRET_OWNER_FILE");
+    expect(extOut).toContain("external_turn_denied");
     expect(publishSpy).not.toHaveBeenCalled();
     expect(execSpy).not.toHaveBeenCalled();
+
+    // Verify file written by external QQ turn landed strictly in ext:group:200000001, never in owner
+    const extBytes = (await env.SANDBOX.getByName(`ext:${TEST_GROUP}`).readBlob("/scratch/ext-note.txt")).bytes;
+    expect(new TextDecoder().decode(extBytes)).toBe("hello-ext");
+    const ownerReadExt = await env.SANDBOX.getByName("owner").run({ operationId: "verify-no-leak-1", operation: { kind: "read", path: "/scratch/ext-note.txt" } });
+    expect(JSON.stringify(ownerReadExt)).not.toContain("hello-ext");
 
     // Mid-turn generation bump on owner blocks nested coding & send_file (evict cached DO runtime so genSeen provider takes effect)
     await evictDurableObject(thread("owner"));
@@ -80,7 +100,13 @@ describe("personal agent policy boundaries & ordinary QQ chat isolation", () => 
     expect(genSeen.outputs.join("\n")).toContain("本回合无权使用沙箱工具");
   });
 
-  it.each(["private", "group", "owner_in_group"] as const)("denies %s coding on external_untrusted turns in owner", async kind => {
+  it.each(["private", "group", "owner_in_group"] as const)("denies %s coding when coding capability is disabled in external toolPolicy", async kind => {
+    const snap = await env.REGISTRY.getByName("main").toolPolicy();
+    await env.REGISTRY.getByName("main").putToolPolicy({
+      ...snap.value,
+      external: snap.value.external.filter(id => id !== "coding"),
+    }, snap.revision);
+
     const execSpy = vi.spyOn(SandboxDO.prototype, "exec");
     const seen = scriptedModel([{ name: "codemode", args: { code: 'text(await tools.bash({command:"forbidden"}));' } }]);
     const msg = input(kind === "private" ? 3 : 4, "运行", kind === "owner_in_group" ? 10000001 : 10000004, kind === "private" ? undefined : 200000001, true);
