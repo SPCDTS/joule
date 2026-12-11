@@ -53,7 +53,7 @@ import { EXTERNAL_MAIL_TOOLS, isInboundMail, isWeb, isWebAdmin, parseMailMeta, t
 const context = BACKGROUND_CONTEXT;
 const EVENT_MODEL_TOOLS = new Set(["send_message", "qq_read", "mind_recall", "mail_read", "web_page", "read_skill"]);
 export const REPLY_GUARD_PROMPT = "系统提示：你刚才直接输出的文字用户看不到，且本轮尚未调用 send_message 或 send_file 发送任何内容。若需要将上述内容回复给用户，请立即调用 send_message 发送纯文本回复；若本轮确实无需对外回复，请直接结束且不要输出正文。";
-export type SharedHarness = { harness: Harness; root: Conversation; registry: Registry; models: MutableModels; selection: ModelSelection; switchCompactKeepTokens?: number; flushTelemetry(): Promise<void>; clearTraceBinding(): void };
+export type SharedHarness = { harness: Harness; root: Conversation; registry: Registry; models: MutableModels; selection: ModelSelection; switchCompactKeepTokens?: number; flushTelemetry(): Promise<void>; clearTraceBinding(expectedTurnId?: string): void };
 export type Runtime = SharedHarness & { profile: ToolProfile; mcp: ThreadMcp; recovered: boolean };
 
 export async function openAgentHarness(opts: {
@@ -78,7 +78,7 @@ export async function openAgentHarness(opts: {
   harnessRef = harness;
   const root = await harness.root(context, { agent: modelChange(opts.selection) }), persisted = selectionFromAgent(await root.agent(context), opts.selection);
   if (!persisted.persisted) await root.configure(modelChange(opts.selection), context);
-  return { harness, root, registry, models, selection: persisted.selection, flushTelemetry: () => trace.sink.flush(), clearTraceBinding: () => trace.clearBinding() };
+  return { harness, root, registry, models, selection: persisted.selection, flushTelemetry: () => trace.sink.flush(), clearTraceBinding: expectedTurnId => trace.clearBinding(expectedTurnId) };
 }
 export async function readAnswerText(harness: Harness, answer: EntryId): Promise<string> {
   const assistant = (await harness.commit(tx => tx.entry(answer), context))?.model?.find(item => item.role === "assistant");
@@ -266,10 +266,10 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
           createWebPageTool(),
           host.skills.tool(),
           defineTool({
-            name: "send_message", replay: "unsafe", description: "向用户发送消息。用户只能看到 text 中的纯文本与 images 中的图片。每次调用必须显式传入 final：最终答复且发完即结束本回合时传 true（不要发完后再输出「已回复对方」等内部文字）；中间进度消息或发完仍需继续调工具时传 false。",
+            name: "send_message", replay: "unsafe", description: "向用户发送消息。用户只能看到 text 中的纯文本与 images 中的图片。每次调用必须显式传入 final：任务全部完成，或已派出 subagent 且本轮不再继续调工具、等待异步唤醒时传 true（不要发完后再输出「已回复对方」等内部文字）；中间进度消息或发完仍需在同回合继续调工具时传 false。",
             parameters: Type.Object({
               text: Type.String({ maxLength: 4000, description: "展示给用户的纯文本正文（配 images 时可留空）。不用 Markdown 链接或内部检索引用标记。" }),
-              final: Type.Boolean({ description: "必填：true 表示最终答复，发送成功后直接结束本回合（勿再输出内部总结）；false 表示中间进度消息或发完仍需继续调工具（如网页跨目标发 QQ 后还需回网页汇报）。" }),
+              final: Type.Boolean({ description: "必填：true 表示发送成功后直接结束本回合（适用任务已完成，或已派出 subagent 并等待「[子 agent 完成]」唤醒、本轮不再调工具的情况；勿再输出内部总结）；false 表示中间进度消息或发完仍需在同回合继续调工具。" }),
               images: Type.Optional(Type.Array(Type.String({ pattern: "^[a-f0-9]{64}$" }), { maxItems: 5, description: "当前会话已有的图片资产 ID，最多 5 个；邮件、事件或子 agent 直传不可用，已接收的附件请用 send_file。" })),
               target: Type.Optional(Type.String({ pattern: "^qq:(group|private):[1-9][0-9]{0,19}$", description: "默认回复当前通道（Web 回合省略时只展示在 Web）。指定 QQ 目标用 qq:group:ID 或 qq:private:ID（主人直接消息或定时任务回合需发往指定 QQ 时填写）。" })),
             }, { additionalProperties: false }),

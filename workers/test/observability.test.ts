@@ -7,7 +7,7 @@ import tailConsumer from "../tail-consumer/src/index";
 import { classifyError, logDiag, resetDiagRateLimiterForTest, type DiagRecord } from "../src/shared/diagnostics";
 import { healthReport } from "../src/admin/health";
 import { RequestsDO } from "../src/requests/do";
-import { captureModels, snapshot, withTraceInput } from "../src/requests/capture";
+import { captureModels, requestTrace, snapshot, withTraceInput } from "../src/requests/capture";
 import type { RequestDetail, RequestQuery, ToolTrace } from "../src/requests/types";
 import worker from "../src/index";
 import { TOKEN } from "./helpers";
@@ -446,5 +446,30 @@ describe("observability, requests ledger, diagnostics and tail worker", () => {
     });
     expect(await runDurableObjectAlarm(store)).toBe(true);
     expect(await runInDurableObject(store, (_i, state) => state.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM admin_live_tickets").one().n)).toBe(0);
+  });
+
+  it("keeps newer turn binding when stale clearBinding(expectedTurnId) fires", async () => {
+    let activeTurn = "turn:A";
+    const trace = requestTrace(env, undefined, "owner", async () => ({ turnId: activeTurn, inputId: "in:1", generation: 0 }));
+    const beforeReq = (trace.extension.hooks?.[0] as { handlers?: { beforeRequest?: (...args: unknown[]) => Promise<void> } })?.handlers?.beforeRequest;
+    expect(beforeReq).toBeTypeOf("function");
+
+    await beforeReq!({}, {}, {});
+    expect(trace.binding()?.turnId).toBe("turn:A");
+
+    activeTurn = "turn:B";
+    await beforeReq!({}, {}, {});
+    expect(trace.binding()?.turnId).toBe("turn:B");
+
+    trace.clearBinding("turn:A");
+    expect(trace.binding()?.turnId).toBe("turn:B");
+
+    trace.clearBinding("turn:B");
+    expect(trace.binding()).toBeUndefined();
+
+    activeTurn = "turn:C";
+    await beforeReq!({}, {}, {});
+    trace.clearBinding();
+    expect(trace.binding()).toBeUndefined();
   });
 });
