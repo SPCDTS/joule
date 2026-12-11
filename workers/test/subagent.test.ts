@@ -131,6 +131,99 @@ describe("SubagentDO lifecycle, steer, timeout, and read-only views", () => {
     }
   });
 
+  it("includes final web notification turns in initial dispatch turn trace for both normal completion and timeout", async () => {
+    const hold = gate();
+    twoModels([
+      spawn("正常完成的网页只读子任务", { summary: "正常完成轨迹验证" }),
+      { tool: "send_message", args: { text: "已派出正常子任务", final: true } },
+      { tool: "send_message", args: { text: "正常结果已交付：42", final: true } },
+      spawn("短期限超时网页只读子任务", { summary: "超时轨迹验证", timeoutMs: 1000 }),
+      { tool: "send_message", args: { text: "已派出限时子任务", final: true } },
+      { tool: "send_message", args: { text: "超时结果已交付：任务超时已取消", final: true } },
+    ], [
+      { tool: "qq_context", args: {} },
+      { text: "子任务核对答案 42" },
+      { text: "迟到的子任务回答", after: hold.promise },
+    ]);
+
+    try {
+      // 1) Normal completion from web chat
+      const webReq1 = crypto.randomUUID();
+      await thread("owner").submitWeb("owner", webReq1, "请派只读子任务并等完成后告知结果");
+      await vi.waitFor(async () => {
+        const chat = await threadView("owner").chatView("owner");
+        expect(chat.messages.some(m => m.source === "web" && m.role === "assistant" && m.text.includes("正常结果已交付：42"))).toBe(true);
+      }, { timeout: 10_000 });
+
+      const sub1 = await onlySubagent("owner");
+      const [turn1Row] = await rows<{ turn_id: string }>("owner", "SELECT turn_id FROM inbound WHERE message_id=?", `web:${webReq1}`);
+      const [report1Row] = await rows<{ turn_id: string }>("owner", "SELECT turn_id FROM inbound WHERE message_id=?", `subagent-report:${sub1.id}:task`);
+      expect(turn1Row?.turn_id).toMatch(/^turn:/);
+      expect(report1Row?.turn_id).toMatch(/^turn:/);
+      expect(report1Row!.turn_id).not.toBe(turn1Row!.turn_id);
+
+      let sendTool1Id = "";
+      await vi.waitFor(async () => {
+        const trace = await (await admin("GET", `/admin/threads/owner/trace?turn=${encodeURIComponent(turn1Row!.turn_id)}`)).json<{
+          observations: { id: string; kind: string; actor: string; turn: string; label: string; dispatch: string }[];
+        }>();
+        const hasChild = trace.observations.some(o => o.actor === sub1.id);
+        const sendObs = trace.observations.find(o => o.kind === "tool" && o.actor === "thread" && o.turn === report1Row!.turn_id && o.label === "send_message");
+        expect(hasChild).toBe(true);
+        expect(sendObs).toBeDefined();
+        sendTool1Id = sendObs!.id;
+      }, { timeout: 5_000 });
+      const tool1Detail = await (await admin("GET", `/admin/tools/${sendTool1Id}`)).json<{ arguments?: { text: string } }>();
+      expect(tool1Detail.arguments?.text).toContain("正常结果已交付：42");
+
+      // 2) Short-deadline timeout from web chat
+      const webReq2 = crypto.randomUUID();
+      await thread("owner").submitWeb("owner", webReq2, "请派一个短期限只读子任务并在超时后告知结果");
+      await vi.waitFor(async () => {
+        const chat = await threadView("owner").chatView("owner");
+        expect(chat.messages.some(m => m.source === "web" && m.role === "assistant" && m.text.includes("已派出限时子任务"))).toBe(true);
+      }, { timeout: 10_000 });
+      const sub2 = (await threadView("owner").subagentList()).find(s => s.id !== sub1.id)!;
+      expect(sub2.status).toBe("running");
+      await vi.waitFor(async () => {
+        const reqs = await env.REQUESTS.getByName("main").list({ since: 0, until: Date.now() + 60_000, thread: "owner", actor: sub2.id, limit: 10 });
+        expect(reqs.requests.length).toBeGreaterThan(0);
+      }, { timeout: 5_000 });
+
+      await rows("owner", "UPDATE subagents SET deadline=? WHERE id=?", Date.now() - 1, sub2.id);
+      await runDurableObjectAlarm(thread("owner"));
+      await vi.waitFor(async () => {
+        const list = await (await admin("GET", "/admin/threads/owner/subagents")).json<SubagentView[]>();
+        expect(list.find(s => s.id === sub2.id)?.status).toBe("timeout");
+        const chat = await threadView("owner").chatView("owner");
+        expect(chat.messages.some(m => m.source === "web" && m.role === "assistant" && m.text.includes("超时结果已交付：任务超时已取消"))).toBe(true);
+      }, { timeout: 10_000 });
+
+      const [turn2Row] = await rows<{ turn_id: string }>("owner", "SELECT turn_id FROM inbound WHERE message_id=?", `web:${webReq2}`);
+      const sub2Prefix = `subagent-report:${sub2.id}:timeout@`;
+      const [timeoutRow] = await rows<{ message_id: string; turn_id: string }>("owner", "SELECT message_id, turn_id FROM inbound WHERE message_id >= ? AND message_id < ?", sub2Prefix, `subagent-report:${sub2.id}:timeoutA`);
+      expect(turn2Row?.turn_id).toMatch(/^turn:/);
+      expect(timeoutRow?.turn_id).toMatch(/^turn:/);
+      expect(timeoutRow!.turn_id).not.toBe(turn2Row!.turn_id);
+
+      let sendTool2Id = "";
+      await vi.waitFor(async () => {
+        const trace = await (await admin("GET", `/admin/threads/owner/trace?turn=${encodeURIComponent(turn2Row!.turn_id)}`)).json<{
+          observations: { id: string; kind: string; actor: string; turn: string; label: string; dispatch: string }[];
+        }>();
+        const hasChild = trace.observations.some(o => o.actor === sub2.id);
+        const sendObs = trace.observations.find(o => o.kind === "tool" && o.actor === "thread" && o.turn === timeoutRow!.turn_id && o.label === "send_message");
+        expect(hasChild).toBe(true);
+        expect(sendObs?.dispatch).toBe(timeoutRow!.message_id);
+        sendTool2Id = sendObs!.id;
+      }, { timeout: 5_000 });
+      const tool2Detail = await (await admin("GET", `/admin/tools/${sendTool2Id}`)).json<{ arguments?: { text: string } }>();
+      expect(tool2Detail.arguments?.text).toContain("超时结果已交付：任务超时已取消");
+    } finally {
+      hold.open();
+    }
+  });
+
   it("dispatches ModelAlarm on first line of SubagentDO.alarm() and drops legacy admin_projection triggers/tables", async () => {
     const sub = child("owner", "22222222-2222-4222-8222-222222222222");
     await runInDurableObject(sub, async (_i, s) => {

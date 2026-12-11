@@ -52,7 +52,7 @@ export type TraceObservation = {
   id: string; kind: "model" | "tool" | "turn"; actor: string; turn: string; inputId: string; label: string; status: string;
   started: number; ended: number | null; input: number | null; output: number | null; cached: number | null; written: number | null;
   reasoning: number | null; cost: number | null; firstEvent: number | null; firstToken: number | null; alarmWait: number | null;
-  stopReason?: string; error?: string; callId: string; calls: string[]; parentCall: string; dispatch: string;
+  stopReason?: string; error?: string; callId: string; calls: string[]; parentCall: string; dispatch: string; dispatchActor?: string;
   timing?: { queue: number; firstVisible: number | null; delivery: number | null };
 };
 export type TurnTrace = {

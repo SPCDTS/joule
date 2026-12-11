@@ -72,7 +72,7 @@ export class ParentSubagents {
   }
   private input(row: Row, identity: SubagentIdentity, key: string, text: string): InboundInput {
     const origin = JSON.parse(row.origin_json) as SubagentOrigin, as = confirmedIdentity(identity, ownerIds(this.host.env)).as;
-    return { messageId: key, selfId: origin.selfId, userId: as?.userId ?? "", nickname: as?.nickname ?? "", target: origin.target, text, routeText: text, time: Math.floor(Date.now() / 1000), mentionedSelf: false, replyToId: null, imageCount: 0, scopeName: origin.scopeName, replyChannel: origin.replyChannel, kind: "subagent" };
+    return { messageId: key, selfId: origin.selfId, userId: as?.userId ?? "", nickname: as?.nickname ?? "", target: origin.target, text, routeText: text, time: Date.now() / 1000, mentionedSelf: false, replyToId: null, imageCount: 0, scopeName: origin.scopeName, replyChannel: origin.replyChannel, kind: "subagent" };
   }
   async spawn(caller: SubagentCaller, task: string, timeoutMs: number | undefined, model: ModelSelection, seed: string, summary?: string): Promise<Reply> {
     const thread = await this.host.thread(), id = await stableId(`${thread}:${seed}`), now = Date.now();
