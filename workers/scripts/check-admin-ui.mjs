@@ -195,6 +195,7 @@ async function test({ call, evaluate, errors }) {
   const screenshot = async (name, s) => { if (!process.env.ADMIN_UI_SCREENSHOTS) return; const clip = s && await evaluate(sel => { const r = document.querySelector(sel).getBoundingClientRect(); return { x: r.x + scrollX, y: r.y + scrollY, width: r.width, height: r.height, scale: 1 }; }, s); const { data } = await call("Page.captureScreenshot", { format: "png", clip }); await mkdir(process.env.ADMIN_UI_SCREENSHOTS, { recursive: true }); await writeFile(join(process.env.ADMIN_UI_SCREENSHOTS, name + ".png"), Buffer.from(data, "base64")); };
   const navigate = async path => { await call("Page.navigate", { url: "http://127.0.0.1:" + server.address().port + path }); await evaluate(async () => { if (document.readyState !== "complete") await new Promise(r => addEventListener("load", r, { once: true })); }); await settle(); assert.ok(await locate("#app")); assert.deepEqual(errors, []); };
 
+  await call("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
   await call("Page.addScriptToEvaluateOnNewDocument", { source: "(" + fixtures.toString() + ")(" + JSON.stringify(eventMessages()) + ")" });
   await viewport(1440, 960);
   const more = 'button[aria-label="更多操作"]';
@@ -381,6 +382,30 @@ async function test({ call, evaluate, errors }) {
   await waitVisibility("#req-actor-scope", true);
   assert.ok(await evaluate(() => (window.qaUsageQueries || []).some(q => q.includes("actor=sample-child") && q.includes("purpose=subagent"))));
   await point("#req-actor-clear"); await waitVisibility("#req-actor-scope", false);
+  const hiddenPanelDisplay = await evaluate(() => getComputedStyle(document.querySelector('[data-management="models"] ui-tabs-panel[value="models-mcp"]')).display);
+  assert.equal(hiddenPanelDisplay, "none");
+  await call("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "no-preference" }] });
+  await viewport(1440, 960); await navigate("/admin/"); await waitVisibility("#requests-list tr", true);
+  const fx = await evaluate(() => ({
+    ambient: getComputedStyle(document.body, "::before").animationName,
+    h1: getComputedStyle(document.querySelector("#view-requests h1")).animationName,
+    css: document.getAnimations().filter(a => a instanceof CSSAnimation).length,
+    pressed: document.getElementById("motion-toggle").getAttribute("aria-pressed"),
+    canvas: !!document.getElementById("login-joule"),
+  }));
+  assert.notEqual(fx.ambient, "none");
+  assert.notEqual(fx.h1, "none");
+  assert.ok(fx.css >= 5, JSON.stringify(fx));
+  assert.equal(fx.pressed, "true");
+  assert.equal(fx.canvas, true);
+  await click("#motion-toggle"); await settle();
+  const calm = await evaluate(() => ({
+    calm: document.body.classList.contains("calm"),
+    pressed: document.getElementById("motion-toggle").getAttribute("aria-pressed"),
+    css: document.getAnimations().filter(a => a instanceof CSSAnimation && a.playState === "running").length,
+  }));
+  assert.deepEqual(calm, { calm: true, pressed: "false", css: 0 });
+  await click("#motion-toggle"); await settle();
   assert.deepEqual(errors, []);
 }
 

@@ -83,7 +83,7 @@ function chatCard(m: ChatMessage, status: string, download: (asset: Asset) => vo
   else if (source === "subagent") { const hdr = /^\[子 agent (完成|失败|超时)\] id=(\S+) 任务：([^\n]*)\n/.exec(m.text); if (hdr) content = el("div", { className: "chat-report" }, [el("small", { className: hdr[1] === "完成" ? "report-done" : "report-error", text: "任务" + hdr[1] }), el("small", { className: "muted", text: "任务 ID " + hdr[2] }), el("h4", { text: hdr[3] }), chatProse(m.text.slice(hdr[0].length))]); }
   else if (source === "qq") { const labels: Record<string, string> = { image: "图片", file: "文件", record: "语音", audio: "音频", video: "视频", face: "表情", forward: "合并转发", reply: "引用" }, body = el("div", { className: "chat-literal" }); let offset = 0; for (const match of m.text.matchAll(/\[(image|file|record|audio|video|face|forward|reply)\]/g)) { body.append(m.text.slice(offset, match.index), el("span", { className: "chat-media-label", text: labels[match[1]!], title: match[0] })); offset = match.index + match[0].length; } if (offset) { body.append(m.text.slice(offset)); content = body; } }
   if (!content && m.text) content = !external && (m.role === "assistant" || system) ? chatProse(m.text) : el("div", { className: "chat-literal", text: m.text });
-  return el("article", { className: "chat-message " + (system ? "system" : m.role === "assistant" ? "assistant" : "user"), "data-source": source ?? "unknown" }, [
+  return el("article", { className: "chat-message " + (system ? "system" : m.role === "assistant" ? "assistant" : "user"), "data-source": source ?? "unknown", "data-fx": "m:" + m.id }, [
     el("header", { className: "message-meta" }, [el("span", { className: "message-source" }, [chatIcon((mark === "outlook" ? "event" : mark) as keyof typeof PATHS), system ? label : name]), (system ? name : label) ? el("span", { className: "message-channel", text: system ? name : label }) : null, el("time", { title: "北京时间", text: bjTime(m.at) }), status ? el("span", { className: "message-status" + tone, text: status }) : null]),
     el("div", { className: "chat-body" }, [content, m.assets.length ? el("div", { className: "chat-files" }, m.assets.map(ref => el("button", { type: "button", className: "chat-file", onclick: () => download(ref), "aria-label": "下载 " + ref.name }, [chatIcon("file"), el("span", {}, [el("strong", { text: ref.name }), el("small", { text: bytes(ref.bytes) })]), chatIcon("download")]))) : null]),
   ]);
@@ -161,6 +161,8 @@ function renderTurnSteps(steps: readonly StepItem[], active: boolean, superseded
 }
 function renderChatMessages(messages: ChatMessage[], deferLocate = false) {
   const list = $("chat-messages"), nearBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 100, first = !list.querySelector(".chat-message");
+  const prevKeys = new Set([...list.querySelectorAll<HTMLElement>("[data-fx]")].map(n => n.dataset.fx!));
+  const firstPaint = prevKeys.size === 0;
   const expanded = new Set([...list.querySelectorAll<HTMLDetailsElement>("details[data-entry][open]")].map(n => n.dataset.entry)), focused = document.activeElement?.matches("#chat-messages details[data-entry] > summary") ? document.activeElement.parentElement?.dataset.entry : undefined;
   const turns = new Map<string, ChatMessage[]>(), blocks: ({ kind: "turn"; turnId: string } | { kind: "message"; msg: ChatMessage })[] = [];
   for (const m of messages) { if (!m.turnId) { blocks.push({ kind: "message", msg: m }); continue; } let b = turns.get(m.turnId); if (!b) { b = []; turns.set(m.turnId, b); blocks.push({ kind: "turn", turnId: m.turnId }); } b.push(m); }
@@ -172,10 +174,22 @@ function renderChatMessages(messages: ChatMessage[], deferLocate = false) {
     const items = turns.get(b.turnId)!, prog = cs.progress.get(b.turnId), stepsEl = prog ? renderTurnSteps(prog.steps, prog.active, b.turnId !== latestStepsTurnId, b.turnId, expanded.has("steps:" + b.turnId)) : null, body = el("div", { className: "chat-turn-body" }); let inserted = false;
     for (const m of items) { if (stepsEl && !inserted && m.role === "assistant") { body.append(stepsEl); inserted = true; } body.append(chatCard(m, m.status ? chatStatus[m.status] || m.status : "", dl, expanded.has(m.id))); }
     if (stepsEl && !inserted) body.append(stepsEl);
-    return el("section", { className: "chat-turn" + (prog?.active ? " is-active" : ""), "data-turn": b.turnId }, [el("header", { className: "chat-turn-head" }, [
+    return el("section", { className: "chat-turn" + (prog?.active ? " is-active" : ""), "data-turn": b.turnId, "data-fx": "t:" + b.turnId }, [el("header", { className: "chat-turn-head" }, [
       el("span", { className: "chat-turn-meta" }, [el("span", { className: "chat-turn-badge mono", text: "Turn #" + b.turnId.replace(/^turn:/, "").slice(0, 10) }), el("span", { className: "chat-turn-count", text: items.length + " 条消息" + (prog?.active ? " · 执行中" : "") })]),
       el("button", { className: "request-link chat-turn-link", type: "button", text: "查看执行轨迹 →", onclick: () => runtimeHooks.openTurnTrace?.(cs.chat.thread, b.turnId) }),
     ]), body]);
+  });
+  const tailStart = Math.max(0, content.length - 8);
+  content.forEach((node, idx) => {
+    const fxKey = node.dataset.fx;
+    if (fxKey && !prevKeys.has(fxKey)) {
+      node.classList.add("fx-enter");
+      if (firstPaint && idx >= tailStart) node.style.setProperty("--fx-i", String(idx - tailStart));
+    } else {
+      for (const child of node.querySelectorAll<HTMLElement>(".chat-turn-body > [data-fx]")) {
+        if (child.dataset.fx && !prevKeys.has(child.dataset.fx)) child.classList.add("fx-enter");
+      }
+    }
   });
   list.replaceChildren(...content);
   if (focused) list.querySelector<HTMLElement>("details[data-entry=" + CSS.escape(focused) + "] > summary")?.focus({ preventScroll: true });

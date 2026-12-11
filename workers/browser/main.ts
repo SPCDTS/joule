@@ -2,6 +2,7 @@ import type { UiTabsElement } from "@ui-sdk/web";
 import { loginSession, logoutSession, readToken, restoreSession, seedCookieSessionHint } from "./api";
 import { $, dlg, el, inp } from "./dom";
 import { initLive, startLive, stopLive } from "./live";
+import { flash, initMotion, withViewTransition } from "./motion";
 import { cs, isSpecialHash, listPages, parseNavHash, runtimeHooks, state, syncNavHash } from "./state";
 import { describe, fail, threadLabel, time } from "./utils";
 
@@ -134,7 +135,7 @@ export function consoleView(view: string, subtab?: string, options?: { fromHisto
   document.querySelectorAll<HTMLElement>("[data-view]").forEach(b => { if (b.dataset.view === view) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current"); });
   $("view-requests").hidden = view !== "usage"; $("usage-summary").hidden = view !== "usage"; $("view-chat").hidden = view !== "chat";
   showManagement(view, subtab);
-  if (view === "usage") void ensureUsage().then(u => u.loadUsage()).catch(fail);
+  if (view === "usage") void ensureUsage().then(u => u.loadUsage(true)).catch(fail);
   if (view === "chat") {
     if (!$("chat-messages").childElementCount) $("chat-messages").replaceChildren(el("div", { className: "empty-state", text: "正在载入对话…" }));
     void ensureChat().then(([c, nav]) => {
@@ -160,6 +161,7 @@ export function showLogin(message: string) {
   inp("cua-setup-token").value = ""; $("cua-grant-devices").replaceChildren();
   document.dispatchEvent(new Event("joule-logout"));
   inp("login-token").value = ""; inp("login-token").focus();
+  void import("./login-art").then(m => m.mountLoginArt()).catch(() => {});
 }
 
 function prefetchView(view: string) {
@@ -199,7 +201,7 @@ export function refresh() {
   return Promise.all([
     ensureOverview().then(o => Promise.all([o.loadOverview(), o.loadHealth().catch(() => {})])),
     managementPages[cs.view] ? loadManagement(cs.view) : Promise.resolve(),
-  ]).then(() => { $("refreshed").textContent = "刷新于 " + time(Date.now()); }).catch(fail);
+  ]).then(() => { const refreshedEl = $("refreshed"); refreshedEl.textContent = "刷新于 " + time(Date.now()); flash(refreshedEl); }).catch(fail);
 }
 
 Object.assign(runtimeHooks, {
@@ -217,6 +219,7 @@ Object.assign(runtimeHooks, {
 });
 
 // === 初始化与路由启动 ===
+initMotion();
 for (const page of $("view-manage").querySelectorAll<HTMLElement>("[data-management]")) {
   const view = page.dataset.management!; managementPages[view] = page;
   if (page.localName === "ui-tabs") page.addEventListener("valuechange", e => {
@@ -268,7 +271,7 @@ $("login-form").addEventListener("submit", async e => {
 });
 $("logout").addEventListener("click", () => { void logoutSession(); showLogin("已登出"); });
 const syncTheme = () => { $("admin-theme-toggle").textContent = document.body.classList.contains("dark") ? "LIGHT" : "DARK"; };
-syncTheme(); $("admin-theme-toggle").addEventListener("click", () => { document.body.classList.toggle("dark"); syncTheme(); });
+syncTheme(); $("admin-theme-toggle").addEventListener("click", e => { withViewTransition(e.clientX, e.clientY, () => { document.body.classList.toggle("dark"); syncTheme(); }); });
 $("status").addEventListener("click", () => { $("status").hidden = true; });
 
 const hq = new URLSearchParams(location.hash.slice(1)), hasOutlook = hq.has("state") && (hq.has("code") || hq.has("error"));

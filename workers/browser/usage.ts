@@ -2,6 +2,7 @@ import { ADMIN_PAGE_SIZE } from "../src/shared/page-size";
 import { readApi, readToken } from "./api";
 import { $, btn, dlg, el, input, sel, svgEl } from "./dom";
 import { isLiveConnected } from "./live";
+import { countUp } from "./motion";
 import { cs, runtimeHooks } from "./state";
 import { G, type MessagePart, type RequestDetail, type RequestRecord, type TextPart, type ToolDetail, type Usage } from "./types";
 import { bjTime, compact, duration, fail, nf, purposes, requestPill, statuses, threadLabel, time } from "./utils";
@@ -74,8 +75,8 @@ function usageParams() {
   if (reqActor) p.set("actor", reqActor);
   return p;
 }
-export function drawTokens(u: Usage, since: number, until: number) {
-  const svg = $("token-chart"); svg.replaceChildren(); cs.chart = { u, since, until };
+export function drawTokens(u: Usage, since: number, until: number, fx = false) {
+  const svg = $("token-chart"); svg.replaceChildren(); svg.classList.toggle("fx-grow", fx); cs.chart = { u, since, until };
   const map = new Map(u.series.map(x => [x.at, x])), bins = [], step = u.bucket;
   for (let at = Math.floor((since + 28800000) / step) * step - 28800000; at <= until; at += step) bins.push(map.get(at) || { at, inputTokens: 0, outputTokens: 0 });
   const max = Math.max(3, ...bins.map(x => x.inputTokens + x.outputTokens)), left = 48, top = 12, width = Math.max(230, svg.clientWidth - 64), height = 160;
@@ -87,7 +88,7 @@ export function drawTokens(u: Usage, since: number, until: number) {
   const cell = width / bins.length, bw = Math.max(2, Math.min(23, cell * 0.65));
   bins.forEach((b, i) => {
     const x = left + i * cell + (cell - bw) / 2, ih = b.inputTokens / max * height, rawOh = b.outputTokens / max * height, oh = b.outputTokens > 0 ? Math.max(3, rawOh) : 0, oy = Math.max(top, top + height - ih - oh);
-    svg.append(svgEl("g", {}, [svgEl("title", {}, bjTime(b.at) + " 输入 " + nf(b.inputTokens) + " / 输出 " + nf(b.outputTokens)), svgEl("rect", { x, y: top + height - ih, width: bw, height: ih, fill: "var(--chart-input)", rx: 2 }), svgEl("rect", { x, y: oy, width: bw, height: oh, fill: "var(--chart-output)", rx: 2 })]));
+    svg.append(svgEl("g", { style: "--fx-i:" + i }, [svgEl("title", {}, bjTime(b.at) + " 输入 " + nf(b.inputTokens) + " / 输出 " + nf(b.outputTokens)), svgEl("rect", { x, y: top + height - ih, width: bw, height: ih, fill: "var(--chart-input)", rx: 2 }), svgEl("rect", { x, y: oy, width: bw, height: oh, fill: "var(--chart-output)", rx: 2 })]));
     if (i % Math.max(1, Math.ceil(bins.length / (width < 400 ? 3 : 6))) === 0) svg.append(svgEl("text", { x: x + bw / 2, y: 199, "text-anchor": "middle" }, step === 3600000 ? bjTime(b.at).slice(-5) : bjTime(b.at).slice(0, 5)));
   });
   if (!u.summary.measured) svg.append(svgEl("text", { x: left + width / 2, y: 85, "text-anchor": "middle" }, "暂无已返回的 token 用量"));
@@ -172,7 +173,7 @@ async function loadRequests(version: number, epoch: number, p: URLSearchParams) 
   btn("req-prev").onclick = () => { reqCursor = reqHistory.pop(); void loadUsage().catch(fail); };
 }
 
-export async function loadUsage() {
+export async function loadUsage(fx = false) {
   syncActorScope();
   $("req-reset").hidden = !(reqActor || input("req-thread").value || input("req-model").value || input("req-purpose").value || input("req-status").value || sel("req-range").value !== "24");
   const version = ++cs.requestVersion, epoch = cs.epoch, p = usageParams(), reqSection = $("view-requests");
@@ -181,8 +182,15 @@ export async function loadUsage() {
     const [u] = await Promise.all([readApi(G.usage, "GET", "/admin/usage?" + p), loadRequests(version, epoch, p).catch(() => {})]);
     if (version !== cs.requestVersion || epoch !== cs.epoch) return;
     const s = u.summary; cs.requestActive = s.running > 0;
-    $("metric-requests").textContent = nf(s.requests); $("metric-failures").textContent = s.failed + " 条异常 · " + s.running + " 条进行中";
-    $("metric-input").textContent = s.measured ? nf(s.inputTokens) : "—"; $("metric-output").textContent = s.measured ? nf(s.outputTokens) : "—";
+    const setNum = (id: string, val: number) => {
+      const node = $(id);
+      if (fx) countUp(node, val, nf);
+      else { delete node.dataset.fxGen; node.textContent = nf(val); node.dataset.fxValue = String(val); }
+    };
+    const clearNum = (id: string) => { const node = $(id); delete node.dataset.fxGen; node.textContent = "—"; delete node.dataset.fxValue; };
+    setNum("metric-requests", s.requests); $("metric-failures").textContent = s.failed + " 条异常 · " + s.running + " 条进行中";
+    if (s.measured) { setNum("metric-input", s.inputTokens); setNum("metric-output", s.outputTokens); }
+    else { clearNum("metric-input"); clearNum("metric-output"); }
     const outNote = (s.reasoningTokens ?? 0) > 0 ? "其中推理 " + nf(s.reasoningTokens!) + " token" : "包含模型推理用量";
     $("metric-output-note").textContent = outNote; $("metric-output-note").title = outNote;
     $("metric-cache").textContent = s.cacheInputTokens ? percent(s.cacheRead / s.cacheInputTokens) : "—";
@@ -194,7 +202,7 @@ export async function loadUsage() {
     const measuredText = (s.doneCount ?? s.measured) + " / " + s.requests + " 条已完成" + (extras.length ? " · " + extras.join(" · ") : "");
     $("metric-measured").textContent = measuredText; $("metric-measured").title = measuredText;
     $("request-state").textContent = "更新于 " + time(Date.now());
-    choices("req-model", u.choices, "全部模型"); drawTokens(u, Number(p.get("since")), Number(p.get("until")));
+    choices("req-model", u.choices, "全部模型"); drawTokens(u, Number(p.get("since")), Number(p.get("until")), fx);
     const total = s.inputTokens + s.outputTokens;
     const renderModels = () => {
       const items: HTMLElement[] = (modelsExpanded ? u.models : u.models.slice(0, 5)).map(m => el("div", { className: "model-item" }, [
@@ -204,7 +212,9 @@ export async function loadUsage() {
       ]));
       if (u.models.length > 5) items.push(el("button", { type: "button", className: "btn compact model-more-btn", text: modelsExpanded ? "收起模型列表" : `+${u.models.length - 5} 个模型（点击展开）`, onclick: () => { modelsExpanded = !modelsExpanded; renderModels(); } }));
       if (!u.models.length) items.push(el("p", { className: "muted small", text: "有请求后，这里会显示各模型的用量占比。" }));
-      $("model-breakdown").replaceChildren(...items);
+      const mb = $("model-breakdown");
+      mb.classList.toggle("fx-grow", fx);
+      mb.replaceChildren(...items);
     };
     renderModels();
     const maxMib = Math.round((u.retention?.maxDetailBytes ?? 128 * 1024 * 1024) / (1024 * 1024));
@@ -213,7 +223,7 @@ export async function loadUsage() {
   finally { if (version === cs.requestVersion) { delete reqSection.dataset.loading; scheduleUsagePoll(); } }
 }
 
-export const refreshUsage = () => { reqCursor = undefined; reqHistory = []; cs.until = Date.now(); void loadUsage().catch(fail); };
+export const refreshUsage = () => { reqCursor = undefined; reqHistory = []; cs.until = Date.now(); void loadUsage(true).catch(fail); };
 export const refreshUsageLive = () => { if (cs.view === "usage" && reqCursor === undefined) { cs.until = Date.now(); void loadUsage().catch(fail); } };
 
 function setErrorsOnlyPressed(pressed: boolean) {
@@ -243,7 +253,7 @@ export function openUsage(criteria: { thread?: string; actor?: string; purpose?:
     if (runtimeHooks.consoleView) { runtimeHooks.consoleView("usage"); return; }
     cs.view = "usage";
   }
-  void loadUsage().catch(fail);
+  void loadUsage(true).catch(fail);
 }
 
 export function initUsage() {

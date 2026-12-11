@@ -155,6 +155,8 @@ export function renderListPager(target: HTMLElement, page: number, hasNext: bool
   return bar;
 }
 
+const drawnPages = new Map<string, number>();
+
 export function paginateChildren(target: HTMLElement, { key = target.id, attachedRows = false }: { key?: string; attachedRows?: boolean } = {}) {
   const groups: Element[][] = [];
   for (const node of target.children) {
@@ -163,11 +165,25 @@ export function paginateChildren(target: HTMLElement, { key = target.id, attache
     } else groups.push([node]);
   }
   listContents.set(target, groups.flat());
+  if (listPages.size === 0 && drawnPages.size > 0) drawnPages.clear();
   const pages = Math.max(1, Math.ceil(groups.length / ADMIN_PAGE_SIZE));
   let page = Math.min(listPages.get(key) || 1, pages);
   const draw = () => {
+    const animate = drawnPages.get(key) !== page;
+    drawnPages.set(key, page);
     listPages.set(key, page);
-    target.replaceChildren(...groups.slice((page - 1) * ADMIN_PAGE_SIZE, page * ADMIN_PAGE_SIZE).flat());
+    const visible = groups.slice((page - 1) * ADMIN_PAGE_SIZE, page * ADMIN_PAGE_SIZE);
+    if (animate) {
+      visible.forEach((group, idx) => {
+        for (const node of group) {
+          if (node instanceof HTMLElement) {
+            node.classList.add("fx-enter");
+            node.style.setProperty("--fx-i", String(idx));
+          }
+        }
+      });
+    }
+    target.replaceChildren(...visible.flat());
     const bar = renderListPager(target, page, page < pages, () => { page--; draw(); }, () => { page++; draw(); }, groups.length);
     bar.hidden = groups.length <= ADMIN_PAGE_SIZE;
   };
