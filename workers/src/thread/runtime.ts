@@ -346,11 +346,20 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
         allowed: codingAllowed,
         sectionAllowed: async () => true,
         resourceInstructions: true, sandbox: workspaceFor,
-        readWorkspace: async ({ workspace, path, ...opts }, api, c) => { if (!await ownerTaskAllowed(api, c)) throw new Error("permission_denied"); return decodeFileRead(await host.env.SANDBOX.getByName(workspace).readObject("r2://" + fileKey(path)), opts); },
+        readWorkspace: async ({ workspace, path, ...opts }, api, c) => { if (!await ownerTaskAllowed(api, c)) throw new Error("permission_denied"); if (path.endsWith("/")) throw new Error("is_directory"); return decodeFileRead(await host.env.SANDBOX.getByName(workspace).readObject("r2://" + fileKey(path)), opts); },
         record: (kind, detail) => host.audit(kind, detail),
         onError: (info, api, c) => logSandboxError({ tool: info.kind, code: info.code, error: info.error, ms: info.ms, sandboxId: info.sandboxId }, api, c),
       }));
-      registry.install(objectFileTools(async (api, c, sandboxId) => { if (!await (sandboxId ? ownerTaskAllowed : codingAllowed)(api, c)) throw new Error("permission_denied"); return workspaceFor(sandboxId, api, c); }, logSandboxError));
+      registry.install(objectFileTools(
+        async (api, c, sandboxId) => { if (!await (sandboxId ? ownerTaskAllowed : codingAllowed)(api, c)) throw new Error("permission_denied"); return workspaceFor(sandboxId, api, c); },
+        logSandboxError,
+        {
+          listWorkspace: async ({ workspace, prefix, limit }, api, c) => {
+            if (!await ownerTaskAllowed(api, c)) throw new Error("permission_denied");
+            return host.env.SANDBOX.getByName(workspace).listObjects(prefix, limit);
+          },
+        },
+      ));
       registry.install(skillRuntimeExtension({
         namespace: ns, registry: host.env.REGISTRY.getByName("main"),
         caller: async (api, c) => { const [p, policy] = await Promise.all([host.policyPrincipal(await curInput(api, c)), host.loadToolPolicy()]); return p && canUseSkillRuntime(p, policy) ? { scope: ns, origin: p.replyChannel, interactiveOwner: canManageSkillState(p) } : undefined; },

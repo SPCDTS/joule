@@ -69,10 +69,11 @@ BridgeDO 是 QQ 唯一发送事实源，RegistryDO 保存授权、人设、技�
 
 主会话及获准使用相应工作区的子 agent 可以通过 Code Mode 访问独立的 R2 文件存储。同一个 Cloudflare 工作区资源使用同一个私有 key 前缀。容器工作台（`/scratch` 或 `/workspace`）和 `r2://` 持久对象单独保存。
 
+- `r2_list({prefix?,limit?,sandboxId?,workspace?})` 零唤醒列出有权读取的 `r2://` 持久对象目录（保留目录前缀末尾 `/`，支持 `""`、`r2://`、`/`、`.` 作为根目录，拦截 `.tmp` 与 `.tmp/`），返回 `{files:[{key,path,bytes,uploadedAt}],count,totalBytes,truncated}`。主人直连交互回合还可传 `sandboxId` 或 `workspace:"group:<id>"` 列出对应工作区。
 - `r2_write({key,content})` 保存文本；`r2_write({key,path})` 将当前工作台中的文件上传到该 key 持久保存。建议长期文档统一保存到 `home/...` 前缀（即 `r2://home/...`）。
 - `r2_read({key})` 直接读取文本或图片；`r2_read({key,path:"in/file.bin"})` 将原始字节复制进当前工作台供 `bash` 打开。两处副本后续独立修改。
 - `image(block)` 和超长输出自动写入 `r2://.tmp/<时间戳>/codemode/...`，不唤醒 Linux 容器。系统每小时从 R2 清理一批已超过七天的自动输出和默认 QQ 附件，每批最多 1000 个，资源退出后仍可回收。`r2_write` 写入的自选 key 长期保存；`.tmp/` 为系统保留前缀。要保留自动产物，可用 `r2_read({key,path})` 取入 `/scratch`，再用 `r2_write({key:"home/notes/...",path})` 存为 `r2://home/` 持久对象，也可在管理台「工作区」页面查看或删除。
-- 主 agent 可以通过 `send_file({path:"r2://..."})` 转发原始文件。子 agent 汇报其资源 ID 和引用，主人可用 `r2_read({sandboxId,key})` 核对内容再发送。指定 `path` 时，副本写入调用方自己的 `/scratch`。
+- 主 agent 可以通过 `send_file({path:"r2://..."})` 转发原始文件。子 agent 汇报其资源 ID 和引用，主人可用 `r2_list({sandboxId,prefix?})` 或 `r2_read({sandboxId,key})` 核对内容再发送。指定 `path` 时，副本写入调用方自己的 `/scratch`。
 
 ### Skill 专属加密登录态沙箱与信任边界
 

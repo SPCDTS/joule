@@ -728,4 +728,168 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     expect(exitAlerts).toHaveLength(1);
     expect(alerts.some(a => a.kind === "sandbox_error" && a.message.includes("runtime_signal_143"))).toBe(false);
   });
+
+  it("lists r2:// workspace directories via ObjectFiles.list and r2_list with prefix isolation and permission boundaries", async () => {
+    const files = new ObjectFiles(env.ASSETS, "list-unit");
+    await files.write("materials/alpha-9f2a.txt", "alpha");
+    await files.write("materials/随机清单-01.md", "清单内容");
+    await files.write("materials/weird_77.log", "log");
+    await files.write("materials-2/unrelated.txt", "sibling");
+    await files.write(temporaryFileRef("out/tmp.txt"), "temp");
+
+    expect((await files.list("materials/")).files.map(f => f.key)).toEqual([
+      "materials/alpha-9f2a.txt",
+      "materials/weird_77.log",
+      "materials/随机清单-01.md",
+    ]);
+    expect((await files.list("r2://materials/")).files.map(f => f.key)).toEqual([
+      "materials/alpha-9f2a.txt",
+      "materials/weird_77.log",
+      "materials/随机清单-01.md",
+    ]);
+    for (const rootPrefix of ["", "r2://", "/", "."]) {
+      expect((await files.list(rootPrefix)).files.map(f => f.key)).toEqual([
+        "materials-2/unrelated.txt",
+        "materials/alpha-9f2a.txt",
+        "materials/weird_77.log",
+        "materials/随机清单-01.md",
+      ]);
+    }
+    const paged = await files.list("materials/", 2);
+    expect(paged.files).toHaveLength(2);
+    expect(paged.truncated).toBe(true);
+    for (const bad of [".tmp", ".tmp/", ".tmp/out", "r2://.tmp/", "../escape"]) {
+      await expect(files.list(bad)).rejects.toThrow("invalid_request");
+    }
+
+    const ownerSbx = env.SANDBOX.getByName("owner");
+    await ownerSbx.writeObject("materials/alpha-9f2a.txt", "Alpha 内容");
+    await ownerSbx.writeObject("materials/随机清单-01.md", "随机正文");
+    await ownerSbx.writeObject("materials/weird_77.log", "日志 77");
+    await ownerSbx.writeObject("materials-2/unrelated.txt", "不应出现");
+
+    const childRes = await env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner").create("owner", "r2-list-child", {});
+    await env.SANDBOX.getByName(childRes.name).writeObject("reports/q4.txt", "子资源报表");
+    await env.SANDBOX.getByName("group:200000001").writeObject("shared/agenda.md", "群议程");
+
+    const extScope = "private:10000003";
+    await env.SANDBOX.getByName("ext:" + extScope).writeObject("notes/ext-only.txt", "外部私有");
+
+    const runSpy = vi.spyOn(SandboxDO.prototype, "run");
+    const seen = scriptedModel([
+      {
+        name: "codemode",
+        args: {
+          code: [
+            'const listed = await tools.r2_list({ prefix: "materials/" });',
+            'const contents = await Promise.all(listed.files.map(f => tools.read({ path: f.path })));',
+            'let dirReadErr = "", r2DirErr = "", conflictErr = "";',
+            'try { await tools.read({ path: "r2://materials/" }); } catch (e) { dirReadErr = String(e); }',
+            'try { await tools.r2_read({ key: "materials/" }); } catch (e) { r2DirErr = String(e); }',
+            `const childList = await tools.r2_list({ sandboxId: ${JSON.stringify(childRes.id)}, prefix: "reports/" });`,
+            'const groupList = await tools.r2_list({ workspace: "group:200000001", prefix: "shared/" });',
+            `try { await tools.r2_list({ workspace: "group:200000001", sandboxId: ${JSON.stringify(childRes.id)} }); } catch (e) { conflictErr = String(e); }`,
+            'text(JSON.stringify({ listed, contents: contents.map(c => c.text), dirReadErr, r2DirErr, childKeys: childList.files.map(f => f.key), groupKeys: groupList.files.map(f => f.key), conflictErr }));',
+          ].join("\n"),
+        },
+      },
+      { name: "", args: {} },
+      {
+        name: "codemode",
+        args: {
+          code: [
+            'const own = await tools.r2_list({ prefix: "materials/" });',
+            'let wsErr = "", sbxErr = "";',
+            'try { await tools.r2_list({ workspace: "group:200000001" }); } catch (e) { wsErr = String(e); }',
+            `try { await tools.r2_list({ sandboxId: ${JSON.stringify(childRes.id)} }); } catch (e) { sbxErr = String(e); }`,
+            'text(JSON.stringify({ ownCount: own.count, wsErr, sbxErr }));',
+          ].join("\n"),
+        },
+      },
+      { name: "", args: {} },
+      {
+        name: "codemode",
+        args: {
+          code: [
+            'const extList = await tools.r2_list({});',
+            'let wsErr = "", sbxErr = "";',
+            'try { await tools.r2_list({ workspace: "group:200000001" }); } catch (e) { wsErr = String(e); }',
+            `try { await tools.r2_list({ sandboxId: ${JSON.stringify(childRes.id)} }); } catch (e) { sbxErr = String(e); }`,
+            'text(JSON.stringify({ extKeys: extList.files.map(f => f.key), wsErr, sbxErr }));',
+          ].join("\n"),
+        },
+      },
+      { name: "", args: {} },
+      {
+        name: "codemode",
+        args: { code: 'try { text(JSON.stringify(await tools.r2_list({}))); } catch (e) { text(String(e)); }' },
+      },
+      { name: "", args: {} },
+    ]);
+
+    const owner = env.THREAD.getByName("owner");
+    await owner.submit(input(601, "清点工作区 materials/ 目录", 10000001));
+    expect(runSpy).not.toHaveBeenCalled();
+    expect(seen.requests[0]?.sections.rules).toContain("r2_list");
+    expect(seen.requests[0]?.sections.sandbox).toContain("r2_list");
+
+    const ownerSummary = JSON.parse(seen.outputs[0]!.slice(seen.outputs[0]!.indexOf("{"), seen.outputs[0]!.lastIndexOf("}") + 1)) as {
+      listed: { count: number; totalBytes: number; truncated: boolean; files: Array<{ key: string; path: string }> };
+      contents: string[];
+      dirReadErr: string;
+      r2DirErr: string;
+      childKeys: string[];
+      groupKeys: string[];
+      conflictErr: string;
+    };
+    expect(ownerSummary.listed.count).toBe(3);
+    expect(ownerSummary.listed.truncated).toBe(false);
+    expect(ownerSummary.listed.files.map(f => f.path)).toEqual([
+      "r2://materials/alpha-9f2a.txt",
+      "r2://materials/weird_77.log",
+      "r2://materials/随机清单-01.md",
+    ]);
+    expect(ownerSummary.contents).toEqual(["Alpha 内容", "日志 77", "随机正文"]);
+    expect(ownerSummary.dirReadErr).toContain("is_directory");
+    expect(ownerSummary.dirReadErr).toContain("r2_list");
+    expect(ownerSummary.r2DirErr).toContain("is_directory");
+    expect(ownerSummary.r2DirErr).toContain("r2_list");
+    expect(ownerSummary.childKeys).toEqual(["reports/q4.txt"]);
+    expect(ownerSummary.groupKeys).toEqual(["shared/agenda.md"]);
+    expect(ownerSummary.conflictErr).toContain("invalid_request");
+
+    // Autonomous turns can list default owner R2 objects, but cannot access workspace="group:..." or sandboxId
+    expect(await owner.deliverAutonomous({ messageId: "schedule:r2-list:1", text: "后台清点" })).toBe("accepted");
+    await vi.waitFor(() => expect(seen.outputs.length).toBeGreaterThanOrEqual(2), { timeout: 8_000 });
+    const autoOut = JSON.parse(seen.outputs[1]!.slice(seen.outputs[1]!.indexOf("{"), seen.outputs[1]!.lastIndexOf("}") + 1)) as {
+      ownCount: number;
+      wsErr: string;
+      sbxErr: string;
+    };
+    expect(autoOut).toEqual({
+      ownCount: 3,
+      wsErr: "Error: permission_denied",
+      sbxErr: "Error: permission_denied",
+    });
+
+    // External QQ turn lists only ext:<scope>, cannot see owner files, and is denied workspace/sandboxId
+    await owner.submit(input(602, "外部通道列目录", 10000003));
+    const extOut = JSON.parse(seen.outputs[2]!.slice(seen.outputs[2]!.indexOf("{"), seen.outputs[2]!.lastIndexOf("}") + 1)) as {
+      extKeys: string[];
+      wsErr: string;
+      sbxErr: string;
+    };
+    expect(extOut).toEqual({
+      extKeys: ["notes/ext-only.txt"],
+      wsErr: "Error: permission_denied",
+      sbxErr: "Error: permission_denied",
+    });
+
+    // Disabling coding capability in external toolPolicy blocks r2_list
+    const pol = await env.REGISTRY.getByName("main").toolPolicy();
+    await env.REGISTRY.getByName("main").putToolPolicy({ ...pol.value, external: pol.value.external.filter(id => id !== "coding") }, pol.revision);
+    await owner.submit(input(603, "禁用编码后列目录", 10000003));
+    expect(seen.outputs[3]).toContain("external_turn_denied");
+    expect(runSpy).not.toHaveBeenCalled();
+  });
 });

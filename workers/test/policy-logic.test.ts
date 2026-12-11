@@ -137,9 +137,12 @@ describe("QQ routing & PolicyPrincipal", () => {
     expect(capabilityForToolName("mcp_notion_search_deadbeef")).toBe("mcp_tools");
     expect(capabilityForToolName("skill_list")).toBe("skill_bash");
     expect(capabilityForToolName("read_skill")).toBe("read_skill");
+    expect(capabilityForToolName("r2_list")).toBe("coding");
     expect(isToolAllowedInDomain(DEFAULT_TOOL_POLICY, "external", "bash")).toBe(true);
+    expect(isToolAllowedInDomain(DEFAULT_TOOL_POLICY, "external", "r2_list")).toBe(true);
     expect(isToolAllowedInDomain(DEFAULT_TOOL_POLICY, "external", "mind_remember")).toBe(false);
     expect(isToolAllowedInDomain(normalized, "external", "bash")).toBe(false);
+    expect(isToolAllowedInDomain(normalized, "external", "r2_list")).toBe(false);
     expect(formatExternalTurnCapabilities(DEFAULT_TOOL_POLICY)).toContain("ext:<scope>");
     expect(formatExternalTurnCapabilities(normalized)).toContain("文件读写与沙箱脚本");
   });
