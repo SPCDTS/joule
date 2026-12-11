@@ -472,4 +472,69 @@ describe("observability, requests ledger, diagnostics and tail worker", () => {
     trace.clearBinding();
     expect(trace.binding()).toBeUndefined();
   });
+
+  it("links subagent timeout, watchdog, coalesced followUp, and isolated episodes in turnTrace", async () => {
+    const store = env.REQUESTS.getByName("main");
+    const subA = crypto.randomUUID(), subB = crypto.randomUUID(), t0 = Date.now();
+    const mkReq = (id: string, startedAt: number, turnId: string, runInputId: string, inputId = runInputId, actor = "thread", toolCalls?: { id: string; name: string }[]) => ({
+      ...makeDetail(id, startedAt).request,
+      actor, purpose: actor === "thread" ? "conversation" as const : "subagent" as const,
+      binding: { turnId, runInputId, inputId, generation: 0 },
+      ...(toolCalls ? { toolCalls } : {}),
+    });
+
+    const ep1MainReq = crypto.randomUUID(), ep1SpawnTool = crypto.randomUUID(), ep1ChildReq = crypto.randomUUID();
+    const wpReq = crypto.randomUUID(), wpTool = crypto.randomUUID();
+    const r1Req = crypto.randomUUID(), r1SendTool = crypto.randomUUID();
+    const ep2MainReq = crypto.randomUUID(), ep2MsgTool = crypto.randomUUID(), ep2ChildReq = crypto.randomUUID();
+    const to2Req = crypto.randomUUID(), to2SendTool = crypto.randomUUID();
+
+    // Episode 1: spawn -> watch-progress -> exact normal completion report
+    await store.record({ ...makeDetail(ep1MainReq, t0), request: mkReq(ep1MainReq, t0, "turn:ep1", "web:ep1", "web:ep1", "thread", [{ id: "c-ep1-spawn", name: "subagent" }]) });
+    await store.record({ ...makeDetail(ep1ChildReq, t0 + 10), request: mkReq(ep1ChildReq, t0 + 10, `turn:sub:${subA}:1`, "task", "task", subA) });
+    await store.record({ ...makeDetail(wpReq, t0 + 20), request: mkReq(wpReq, t0 + 20, "turn:wp1", `subagent-report:${subA}:watch-progress@1`, `subagent-report:${subA}:watch-progress@1`, "thread", [{ id: "c-wp-send", name: "send_message" }]) });
+    await store.record({ ...makeDetail(r1Req, t0 + 40), request: mkReq(r1Req, t0 + 40, "turn:r1", `subagent-report:${subA}:task`, `subagent-report:${subA}:task`, "thread", [{ id: "c-r1-send", name: "send_message" }]) });
+
+    // Episode 2 on same subA: message -> child run -> coalesced timeout followUp
+    await store.record({ ...makeDetail(ep2MainReq, t0 + 100), request: mkReq(ep2MainReq, t0 + 100, "turn:ep2", "web:ep2", "web:ep2", "thread", [{ id: "c-ep2-msg", name: "subagent" }]) });
+    await store.record({ ...makeDetail(ep2ChildReq, t0 + 110), request: mkReq(ep2ChildReq, t0 + 110, `turn:sub:${subA}:2`, "agent:m2", "agent:m2", subA) });
+    await store.record({ ...makeDetail(to2Req, t0 + 200), request: mkReq(to2Req, t0 + 200, "turn:other-active", "web:unrelated", `subagent-report:${subA}:timeout@1000`, "thread", [{ id: "c-to2-send", name: "send_message" }]) });
+
+    await store.recordBatch([
+      makeTool(ep1SpawnTool, "turn:ep1", { callId: "c-ep1-spawn", name: "subagent", startedAt: t0 + 5, endedAt: t0 + 8, status: "done", dispatch: { actor: subA, inputId: "task" } }),
+      makeTool(wpTool, "turn:wp1", { binding: { turnId: "turn:wp1", runInputId: `subagent-report:${subA}:watch-progress@1`, inputId: `subagent-report:${subA}:watch-progress@1`, generation: 0 }, callId: "c-wp-send", name: "send_message", startedAt: t0 + 25, endedAt: t0 + 28, status: "done" }),
+      makeTool(r1SendTool, "turn:r1", { binding: { turnId: "turn:r1", runInputId: `subagent-report:${subA}:task`, inputId: `subagent-report:${subA}:task`, generation: 0 }, callId: "c-r1-send", name: "send_message", startedAt: t0 + 45, endedAt: t0 + 48, status: "done" }),
+      makeTool(ep2MsgTool, "turn:ep2", { callId: "c-ep2-msg", name: "subagent", startedAt: t0 + 105, endedAt: t0 + 108, status: "done", dispatch: { actor: subA, inputId: "agent:m2" } }),
+      makeTool(to2SendTool, "turn:other-active", { binding: { turnId: "turn:other-active", runInputId: "web:unrelated", inputId: `subagent-report:${subA}:timeout@1000`, generation: 0 }, callId: "c-to2-send", name: "send_message", startedAt: t0 + 205, endedAt: t0 + 208, status: "done" }),
+    ]);
+    await store.recordTurnTiming({ thread: "owner", turnId: "turn:r1", inputId: `subagent-report:${subA}:task`, kind: "subagent", origin: "web", status: "done", receivedAt: t0 + 38, admittedAt: t0 + 39, queueWaitMs: 1, firstDeliveredAt: t0 + 48, deliveryWaitMs: 0, endedAt: t0 + 50, totalMs: 12 });
+    await store.recordTurnTiming({ thread: "owner", turnId: "turn:other-active", inputId: `subagent-report:${subA}:timeout@1000`, kind: "subagent", origin: "web", status: "done", receivedAt: t0 + 198, admittedAt: t0 + 199, queueWaitMs: 1, firstDeliveredAt: t0 + 208, deliveryWaitMs: 0, endedAt: t0 + 210, totalMs: 12 });
+
+    const ep1Res = await adminReq("GET", "/admin/threads/owner/trace?turn=turn:ep1");
+    expect(ep1Res.status).toBe(200);
+    const ep1Ids = (await ep1Res.json<{ observations: { id: string; dispatchActor?: string }[] }>()).observations.map(o => o.id);
+    expect(ep1Ids).toEqual(expect.arrayContaining([ep1MainReq, ep1SpawnTool, ep1ChildReq, wpReq, wpTool, r1Req, r1SendTool, `subagent-report:${subA}:task`]));
+    expect(ep1Ids).not.toContain(ep2ChildReq);
+    expect(ep1Ids).not.toContain(to2Req);
+    expect(ep1Ids).not.toContain(to2SendTool);
+
+    const ep2Res = await adminReq("GET", "/admin/threads/owner/trace?turn=turn:ep2");
+    expect(ep2Res.status).toBe(200);
+    const ep2Ids = (await ep2Res.json<{ observations: { id: string }[] }>()).observations.map(o => o.id);
+    expect(ep2Ids).toEqual(expect.arrayContaining([ep2MainReq, ep2MsgTool, ep2ChildReq, to2Req, to2SendTool, `subagent-report:${subA}:timeout@1000`]));
+    expect(ep2Ids).not.toContain(wpReq);
+    expect(ep2Ids).not.toContain(r1Req);
+
+    // Zero-child-request timeout still links tool -> timeout follow-up turn and exposes dispatchActor
+    const ep3Req = crypto.randomUUID(), ep3Tool = crypto.randomUUID(), to3Req = crypto.randomUUID(), to3Tool = crypto.randomUUID();
+    await store.record({ ...makeDetail(ep3Req, t0 + 300), request: mkReq(ep3Req, t0 + 300, "turn:ep3", "web:ep3", "web:ep3", "thread", [{ id: "c-ep3-spawn", name: "subagent" }]) });
+    await store.record({ ...makeDetail(to3Req, t0 + 400), request: mkReq(to3Req, t0 + 400, "turn:to3", `subagent-report:${subB}:timeout@2000`, `subagent-report:${subB}:timeout@2000`, "thread", [{ id: "c-to3-send", name: "send_message" }]) });
+    await store.recordBatch([
+      makeTool(ep3Tool, "turn:ep3", { callId: "c-ep3-spawn", name: "subagent", startedAt: t0 + 305, endedAt: t0 + 308, status: "done", dispatch: { actor: subB, inputId: "task" } }),
+      makeTool(to3Tool, "turn:to3", { binding: { turnId: "turn:to3", runInputId: `subagent-report:${subB}:timeout@2000`, inputId: `subagent-report:${subB}:timeout@2000`, generation: 0 }, callId: "c-to3-send", name: "send_message", startedAt: t0 + 405, endedAt: t0 + 408, status: "done" }),
+    ]);
+    const ep3Body = await (await adminReq("GET", "/admin/threads/owner/trace?turn=turn:ep3")).json<{ observations: { id: string; dispatchActor?: string; dispatch: string }[] }>();
+    expect(ep3Body.observations.find(o => o.id === ep3Tool)?.dispatchActor).toBe(subB);
+    expect(ep3Body.observations.find(o => o.id === to3Tool)?.dispatch).toBe(`subagent-report:${subB}:timeout@2000`);
+  });
 });
