@@ -121,7 +121,8 @@ test("chat 与 chat-navigation 渲染对话、步骤进度、子会话历史及�
       return Response.json({ entries: [{ id: 1, kind: "pi.user", reset: false, messages: [{ role: "user", text: "核查上下文" }, { role: "assistant", text: "已确认正常" }] }], status: "done", summary: "排查日志", syncedAt: Date.now() });
     }
     if (String(path) === "/admin/tools/tool-nest") {
-      return Response.json({ id: "tool-nest", name: "web_search", status: "error", startedAt: 1700000000200, endedAt: 1700000000400, arguments: { text: JSON.stringify({ q: "test" }), chars: 12, truncated: false }, result: { text: "timeout", chars: 7, truncated: false }, detailAvailable: true });
+      const payload = { ok: false, code: null, timedOut: true, truncated: false, rolledBack: true, stateRevision: "rev-0", stdout: "", stderr: "timeout", outputs: [], message: "Command timed out after 1s; container reset and skill state rolled back to revision rev-0" };
+      return Response.json({ id: "tool-nest", name: "skill_bash", status: "error", startedAt: 1700000000200, endedAt: 1700000000400, arguments: { text: JSON.stringify({ skill: "shop", command: "sleep 5", timeoutSec: 1 }), chars: 48, truncated: false }, result: { text: JSON.stringify(payload), chars: 180, truncated: false }, structuredResult: { text: JSON.stringify(payload, null, 2), chars: 200, truncated: false }, detailAvailable: true });
     }
     if (String(path) === "/admin/threads/owner/trace?turn=turn%3A1") {
       const subId = "22222222-2222-4222-8222-222222222222";
@@ -131,7 +132,7 @@ test("chat 与 chat-navigation 渲染对话、步骤进度、子会话历史及�
         observations: [
           { id: "req-locate", kind: "model", actor: "thread", turn: "turn:1", inputId: "web:1", label: "faux/test", status: "done", started: 1700000000000, ended: 1700000000500, input: 100, output: 20, cached: 60, written: 0, reasoning: 0, cost: 0.003, firstEvent: 50, firstToken: 60, alarmWait: 5, callId: "", calls: ["c1"], parentCall: "", dispatch: "" },
           { id: "tool-outer", kind: "tool", actor: "thread", turn: "turn:1", inputId: "web:1", label: "codemode", status: "done", started: 1700000000100, ended: 1700000000450, input: null, output: null, cached: null, written: null, reasoning: null, cost: null, firstEvent: null, firstToken: null, alarmWait: null, callId: "c1", calls: [], parentCall: "", dispatch: "" },
-          { id: "tool-nest", kind: "tool", actor: "thread", turn: "turn:1", inputId: "web:1", label: "web_search", status: "error", started: 1700000000200, ended: 1700000000400, input: null, output: null, cached: null, written: null, reasoning: null, cost: null, firstEvent: null, firstToken: null, alarmWait: null, callId: "c2", calls: [], parentCall: "c1", dispatch: "" },
+          { id: "tool-nest", kind: "tool", actor: "thread", turn: "turn:1", inputId: "web:1", label: "skill_bash", status: "error", started: 1700000000200, ended: 1700000000400, input: null, output: null, cached: null, written: null, reasoning: null, cost: null, firstEvent: null, firstToken: null, alarmWait: null, callId: "c2", calls: [], parentCall: "c1", dispatch: "" },
           { id: "req-child", kind: "model", actor: subId, turn: "turn:sub", inputId: "task", label: "faux/sub", status: "done", started: 1700000000600, ended: 1700000001000, input: 20, output: 10, cached: 0, written: 0, reasoning: 0, cost: 0.001, firstEvent: 40, firstToken: 40, alarmWait: 0, callId: "", calls: [], parentCall: "", dispatch: "tool-outer" },
           { id: "turn-end", kind: "turn", actor: "thread", turn: "turn:1", inputId: "web:1", label: "web", status: "done", started: 1699999999990, ended: 1700000001200, input: null, output: null, cached: null, written: null, reasoning: null, cost: null, firstEvent: null, firstToken: null, alarmWait: null, callId: "", calls: [], parentCall: "", dispatch: "", timing: { queue: 10, firstVisible: 900, delivery: 0 } },
         ],
@@ -176,14 +177,17 @@ test("chat 与 chat-navigation 渲染对话、步骤进度、子会话历史及�
   await settle();
   const traceDialog = document.getElementById("turn-trace-dialog");
   assert.equal(traceDialog.open, true);
+  assert.match(document.getElementById("trace-summary").textContent, /1 项异常/);
   assert.match(document.getElementById("trace-tree").textContent, /子 agent · 22222222/);
-  assert.match(document.getElementById("trace-inspect").textContent, /timeout/);
+  assert.match(document.getElementById("trace-inspect").textContent, /调用失败/);
+  assert.match(document.getElementById("trace-inspect").textContent, /rolledBack/);
+  assert.match(document.getElementById("trace-inspect").textContent, /rev-0/);
   await click(document.querySelector('#trace-tree .execution-node.model'));
   await settle();
   assert.match(document.getElementById("trace-inspect").textContent, /100 \/ 20/);
   await click(document.getElementById("trace-issues-only"));
   await settle();
-  assert.equal(document.querySelectorAll("#trace-tree .execution-node.tool").length, 2); // outer codemode ancestor + failing web_search
+  assert.equal(document.querySelectorAll("#trace-tree .execution-node.tool").length, 2); // outer codemode ancestor + failing skill_bash
   await click(document.getElementById("trace-close"));
   assert.equal(traceDialog.open, false);
 

@@ -14,7 +14,7 @@ import { decodeFileRead, isUnexpectedSandboxFailure, normalizeToolPath, sandboxF
 import { fileKey } from "../sandbox/object-files";
 import type { WorkspaceOperation, WorkspaceRunResult } from "../sandbox/workspace";
 import { classifyError, logDiag } from "../shared/diagnostics";
-import { executeResolvedSkillBash, jsonToolResult, skillRuntimeErrorCode } from "../skill-runtime/tools";
+import { executeResolvedSkillBash, jsonToolResult, skillBashAuditOutcome, skillBashToolResult, skillRuntimeErrorCode } from "../skill-runtime/tools";
 import type { SkillCatalog } from "../skills";
 import { subagentName, type ParentSubagentStatus, type SubagentIdentity, type SubagentReport } from "../subagent/model";
 import type { ParentSubagents, SubagentCaller } from "../subagent/parent";
@@ -115,7 +115,7 @@ export class ThreadSubagentRuntime {
       const res = await executeResolvedSkillBash({ scope: access.authority.scope, skill: call.skill, command: call.command, timeoutSec: call.timeoutSec, snapshot, registry: this.deps.env.REGISTRY.getByName("main"),
         stateSandbox: this.deps.env.SANDBOX.getByName("skill-state:" + call.skill), outputSandbox: this.deps.env.SANDBOX.getByName(access.sandbox?.name ?? access.authority.scope),
         recheckAccess: async () => { const a = await this.validateSubagentAccess(id); if (!a?.capabilities.skillRuntime || a.capabilities.skillRuntime.scope !== a.authority.scope) throw new Error("delegation_denied"); } });
-      code = res.code; outcome = "ok"; return jsonToolResult(res);
+      code = res.code; outcome = skillBashAuditOutcome(res); return skillBashToolResult(res);
     } catch (e) { outcome = skillRuntimeErrorCode(e); return errOut(outcome); }
     finally { await this.deps.audit("skill_runtime", { op: "subagent_bash", subagentId: id, skill: call.skill, scope: access.authority.scope, result: outcome, ...(code !== undefined ? { code } : {}), ms: Date.now() - started }).catch(() => {}); }
   }

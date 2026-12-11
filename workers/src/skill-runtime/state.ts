@@ -13,7 +13,7 @@ const StateManifestSchema = Type.Object({ schemaVersion: Type.Literal(1), skill:
 type SkillStateManifest = Static<typeof StateManifestSchema>;
 
 export type SkillStateSummary = { skill: string; revision: string; updatedAt: number; totalBytes: number; fileCount: number; files: Array<{ path: string; bytes: number; mode: number }> };
-export type SkillRunOutcome = { stdout: string; stderr: string; code: number | null; timedOut: boolean; truncated: boolean; stateRevision: string; outputs: Array<{ path: string; bytes: number; data: Uint8Array }> };
+export type SkillRunOutcome = { stdout: string; stderr: string; code: number | null; timedOut: boolean; truncated: boolean; rolledBack: boolean; stateRevision: string; outputs: Array<{ path: string; bytes: number; data: Uint8Array }> };
 export type SkillBashInput = { skill: string; revision: string; files: Record<string, string>; installNpmDeps: boolean; depsHash: string; command: string; timeoutMs: number };
 
 type Deps = {
@@ -141,7 +141,7 @@ export class SkillStateManager {
         const res = await this.deps.runtime.execSkillBash({ command: input.command, timeoutMs: input.timeoutMs });
         if (res.timedOut || res.code === null) {
           this.hydrated = false; this.materializedDepsHash = ""; await this.deps.resetRuntime().catch(() => {});
-          return { stdout: res.stdout, stderr: res.stderr, code: res.code, timedOut: res.timedOut, truncated: res.truncated, stateRevision: previous.revision, outputs: [] };
+          return { stdout: res.stdout, stderr: res.stderr, code: res.code, timedOut: res.timedOut, truncated: res.truncated, rolledBack: true, stateRevision: previous.revision, outputs: [] };
         }
         if (res.outputs.length > SKILL_MAX_OUTPUT_FILES) throw new Error("output_limit");
         const outputs: SkillRunOutcome["outputs"] = [];
@@ -155,7 +155,7 @@ export class SkillStateManager {
         }
         await this.deps.runtime.clearSkillOut();
         const next = await this.commitSnapshot(input.skill, previous, await this.deps.runtime.skillStateSnapshot());
-        return { stdout: res.stdout, stderr: res.stderr, code: res.code, timedOut: res.timedOut, truncated: res.truncated, stateRevision: next.revision, outputs };
+        return { stdout: res.stdout, stderr: res.stderr, code: res.code, timedOut: res.timedOut, truncated: res.truncated, rolledBack: false, stateRevision: next.revision, outputs };
       } catch (error) {
         this.hydrated = false; this.materializedDepsHash = ""; await this.deps.resetRuntime().catch(() => {}); throw error;
       }
