@@ -478,4 +478,81 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
       expect(JSON.stringify(res)).toContain("delegation_denied");
     });
   });
+
+  it("exposes r2_list to coding subagents without waking container and isolates external ext:<scope> and cross-workspace access", async () => {
+    await env.SANDBOX.getByName("owner").writeObject("inbox-notes/doc-x19.txt", "内容A");
+    await env.SANDBOX.getByName("owner").writeObject("inbox-notes/备注.md", "内容B");
+    await env.SANDBOX.getByName("owner").writeObject("inbox-notes-2/other.txt", "无关");
+    await env.SANDBOX.getByName("group:200000001").writeObject("group-secret.txt", "群文件");
+    await env.SANDBOX.getByName(`ext:${TEST_GROUP}`).writeObject("notes/ext-item.txt", "外部子任务文件");
+
+    const runSpy = vi.spyOn(SandboxDO.prototype, "run");
+    const { outputs } = twoModels([
+      spawn("清点子任务 r2 目录"),
+      { text: "已派出" },
+      { text: "主人汇总完成" },
+      spawn("外部隔离子任务 r2 目录"),
+      { text: "已派出外部" },
+      { text: "外部汇总完成" },
+    ], [
+      {
+        tool: "codemode",
+        args: {
+          code: [
+            'const hasR2List = ALL_TOOLS.some(t => t.name === "r2_list");',
+            'const listed = await tools.r2_list({ prefix: "inbox-notes/" });',
+            'const bodies = await Promise.all(listed.files.map(f => tools.read({ path: f.path })));',
+            'const r2Bodies = await Promise.all(listed.files.map(f => tools.r2_read({ key: f.key })));',
+            'let dirErr = "", wsErr = "", sbxErr = "";',
+            'try { await tools.read({ path: "r2://inbox-notes/" }); } catch (e) { dirErr = String(e); }',
+            'try { await tools.r2_list({ workspace: "group:200000001" }); } catch (e) { wsErr = String(e); }',
+            'try { await tools.r2_list({ sandboxId: "sbx:11111111-1111-4111-8111-111111111111" }); } catch (e) { sbxErr = String(e); }',
+            'text(JSON.stringify({ hasR2List, keys: listed.files.map(f => f.key), texts: bodies.map(b => JSON.parse(b.text).result.text), r2Texts: r2Bodies.map(b => b.text), dirErr, wsErr, sbxErr }));',
+          ].join("\n"),
+        },
+      },
+      { text: "主人子任务清点完成" },
+      {
+        tool: "codemode",
+        args: {
+          code: [
+            'const listed = await tools.r2_list({});',
+            'let wsErr = "";',
+            'try { await tools.r2_list({ workspace: "group:200000001" }); } catch (e) { wsErr = String(e); }',
+            'text(JSON.stringify({ keys: listed.files.map(f => f.key), wsErr }));',
+          ].join("\n"),
+        },
+      },
+      { text: "外部子任务清点完成" },
+    ]);
+
+    expect(await thread("owner").submit(input(701, "派子任务清点 inbox-notes/", 10000001))).toEqual({ status: "done" });
+    await reports("owner", 1);
+    const ownerChildOut = JSON.parse(outputs.child[0]!.slice(outputs.child[0]!.indexOf("{"), outputs.child[0]!.lastIndexOf("}") + 1)) as {
+      hasR2List: boolean;
+      keys: string[];
+      texts: string[];
+      r2Texts: string[];
+      dirErr: string;
+      wsErr: string;
+      sbxErr: string;
+    };
+    expect(ownerChildOut.hasR2List).toBe(true);
+    expect(ownerChildOut.keys).toEqual(["inbox-notes/doc-x19.txt", "inbox-notes/备注.md"]);
+    expect(ownerChildOut.texts).toEqual(["内容A", "内容B"]);
+    expect(ownerChildOut.r2Texts).toEqual(["内容A", "内容B"]);
+    expect(ownerChildOut.dirErr).toContain("is_directory");
+    expect(ownerChildOut.dirErr).toContain("r2_list");
+    expect(ownerChildOut.wsErr).toBe("Error: permission_denied");
+    expect(ownerChildOut.sbxErr).toBe("Error: permission_denied");
+
+    expect(await thread("owner").submit(input(702, "外部群派子任务列目录", 10000004, 200000001, true))).toEqual({ status: "done" });
+    await reports("owner", 2);
+    const extChildOut = JSON.parse(outputs.child[1]!.slice(outputs.child[1]!.indexOf("{"), outputs.child[1]!.lastIndexOf("}") + 1)) as {
+      keys: string[];
+      wsErr: string;
+    };
+    expect(extChildOut).toEqual({ keys: ["notes/ext-item.txt"], wsErr: "Error: permission_denied" });
+    expect(runSpy).not.toHaveBeenCalled();
+  });
 });

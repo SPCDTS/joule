@@ -138,6 +138,7 @@ export class ThreadSubagentRuntime {
     };
     const sandbox = this.deps.env.SANDBOX.getByName(access.sandboxName ?? access.sandbox?.name ?? subagentName(await this.deps.namespace(), id));
     if (operation.kind === "read" && operation.path.startsWith("r2://")) {
+      if (operation.path.endsWith("/")) return errOut("is_directory：这是 r2:// 目录前缀；请改用 r2_list({prefix}) 列出目录内容。");
       try { return this.committedReadResult(decodeFileRead(await sandbox.readObject("r2://" + fileKey(operation.path)), operation)); }
       catch (e) { const code = sandboxFailure(e); logFailure("subagent_read", code, e); return errOut(code); }
     }
@@ -177,6 +178,7 @@ export class ThreadSubagentRuntime {
   async subagentCreateOutputPrefix(id: string, prefix?: string) { return (await this.subagentWorkspaceFiles(id)).createOutputPrefix(prefix); }
   async subagentReadObject(id: string, key: string) { return (await this.subagentWorkspaceFiles(id)).readObject(key); }
   async subagentWriteObject(id: string, key: string, content: string | Uint8Array) { return { bytes: (await (await this.subagentWorkspaceFiles(id)).writeObject(key, content)).bytes }; }
+  async subagentListObjects(id: string, prefix?: string, limit?: number) { return (await this.subagentWorkspaceFiles(id)).listObjects(prefix, limit); }
   async subagentReportSource(input: InboundRow | undefined) {
     if (input?.kind !== "subagent" || input.revoked || !input.turn_id || input.user_id === input.self_id || input.session_generation !== await this.deps.sessionGeneration()) return;
     const sourceId = /^subagent-report:([0-9a-f-]{36}):/.exec(input.message_id)?.[1], sourceAccess = sourceId ? await this.subagentAccess(sourceId, true) : undefined;

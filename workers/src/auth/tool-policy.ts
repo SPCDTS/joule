@@ -148,7 +148,7 @@ export const TOOL_POLICY_CATALOG: readonly ToolCapabilitySpec[] = [
     category: "sandbox",
     label: "编码沙箱与文件",
     description: "在云端 Debian 容器运行脚本命令、读写编辑工作区及 R2 对象。",
-    tools: ["codemode", "bash", "read", "write", "edit", "r2_read", "r2_write"],
+    tools: ["codemode", "bash", "read", "write", "edit", "r2_list", "r2_read", "r2_write"],
     codemode: true,
     defaultOwner: true, defaultAutonomous: true, defaultExternal: true,
     externalIsolated: true,
