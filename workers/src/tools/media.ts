@@ -71,7 +71,7 @@ const text = (v: string, isError = false): ToolExecutionResult => ({ ...(isError
 const QqReadParameters = Type.Object({
   kind: Type.Union([Type.Literal("context"), Type.Literal("image"), Type.Literal("attachment")], { description: "context=查询聊天历史/单条原文；image=取回图片；attachment=取回文件/语音/视频附件。" }),
   ...QQ_CONTEXT_PARAMETERS.properties,
-  target: Type.Optional(Type.String({ pattern: "^(group|private):[1-9][0-9]{0,19}$", description: "仅 kind='context' 且主人私聊时可指定其他会话 scope。" })),
+  target: Type.Optional(Type.String({ pattern: "^(group|private):[1-9][0-9]{0,19}$", description: "仅 kind='context' 且主人直接消息或定时任务回合可指定其他会话 scope。" })),
   ordinal: Type.Optional(Type.Integer({ minimum: 1, maximum: 5, description: "仅 kind='image'|'attachment'：指定第几个附件（最多 5 个）。" })),
   path: Type.Optional(Type.String({ minLength: 1, maxLength: 1024, description: "仅 kind='attachment' 且有工作区权限时可选：保存到 /scratch、/workspace 或相对路径。" })),
 }, { additionalProperties: false });
@@ -115,7 +115,7 @@ export function createMediaExtension(deps: MediaDeps) {
   }
   const qqRead = defineTool({
     name: "qq_read", replay: "safe", parameters: QqReadParameters,
-    description: "统一读取 QQ 会话内容与媒体附件：kind='context' 查聊天记录或单条引用原文（主人私聊可传 target）；kind='image' 按 message_id 取回图片；kind='attachment' 按 message_id 取回附件（有工作区权限默认保存为 7 天私有 r2:// 引用，传 path 可存进当前工作区）。",
+    description: "统一读取 QQ 会话内容与媒体附件：kind='context' 查聊天记录或单条引用原文（主人直接消息或定时任务可传 target）；kind='image' 按 message_id 取回图片；kind='attachment' 按 message_id 取回附件（有工作区权限默认保存为 7 天私有 r2:// 引用，传 path 可存进当前工作区）。",
     execute: async (args, api, context) => {
       if (args.kind === "context") {
         if (args.ordinal !== undefined || args.path !== undefined) return text("invalid_request：kind='context' 不接受 ordinal 或 path。", true);

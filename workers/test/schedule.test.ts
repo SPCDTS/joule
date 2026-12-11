@@ -207,4 +207,27 @@ describe("schedules, chat tools and maintenance cron", () => {
     expect(await directory().status()).toMatchObject({ active: 1, paused: 2, abnormalPaused: 0 });
     expect((await (await adminHealth()).json<{ components: { schedule: string } }>()).components.schedule).toBe("ready");
   });
+
+  it("allows owner schedule_run to read target group context and deliver redacted message to group", async () => {
+    const { socket, frames } = await connect(sockets);
+    const ownerThread = env.THREAD.getByName("owner");
+    await ownerThread.ingest(input(50, "昨日群聊已播报内容", 10000004, 200000001));
+    const sched = await directory().create({ name: "群早报", prompt: "读取群历史并发送早报", conversation: "owner", rule: daily }, "qq:10000001");
+    const seen = scriptedModel([
+      { name: "qq_read", args: { kind: "context", target: "group:200000001" } },
+      { name: "send_message", args: { target: "qq:group:200000001", text: "今日早报 sk-test-secret-1234567890abcdef", final: true } },
+    ]);
+
+    expect(await directory().runNow(sched.id, "qq:10000001")).toMatchObject({ status: "queued" });
+    const frame = await action(frames, 0, "send_group_msg");
+    expect(frame.params.group_id).toBe("200000001");
+    const sentText = JSON.stringify(frame.params.message);
+    expect(sentText).toContain("今日早报");
+    expect(sentText).toContain("[已隐藏]");
+    expect(sentText).not.toContain("sk-test-secret-1234567890abcdef");
+    reply(socket, frame.echo);
+
+    await expect.poll(async () => (await find(sched.id)).runs[0], { timeout: 8_000 }).toMatchObject({ status: "sent", sent: 1 });
+    expect(seen.outputs[0]).toContain("昨日群聊已播报内容");
+  });
 });

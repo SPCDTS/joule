@@ -10,6 +10,7 @@ import { isLoopOrAutoMail, normalizeSubject } from "../src/mail/guard";
 import { FILE_MAX_BYTES } from "../src/media/model";
 import { inboundKey, isAllowed, isTriggered, normalizeMessage, ownerIds, policyFrom, renderText, threadKey, type InboundInput } from "../src/policy";
 import { workspaceExecutionEnv, type WorkspaceFiles } from "../src/sandbox/execution-env";
+import { scheduledInput, type Schedule } from "../src/schedule/model";
 import { defaultSettings } from "../src/settings";
 import { isInboundMail, isOwnerDirectMessage, type InboundRow } from "../src/thread/model";
 
@@ -80,13 +81,41 @@ describe("QQ routing & PolicyPrincipal", () => {
     expect(canManageControlPlane(cont)).toBe(false);
     expect(canManageControlPlane(sched)).toBe(false);
     expect(canDeliverCrossScope(base)).toBe(true);
+    expect(canDeliverCrossScope(sched)).toBe(true);
+    expect(canDeliverCrossScope({ ...sched, owner: false })).toBe(false);
     expect(canDeliverCrossScope(cont)).toBe(false);
+    expect(canDeliverCrossScope(ext)).toBe(false);
     expect(canUseSteps(cont)).toBe(true);
     expect(canUseSteps(ext)).toBe(false);
     expect(canUseMedia(cont, "media_recall")).toBe(true);
     expect(canUseMedia(sched, "media_send")).toBe(true);
     expect(canUseMedia(ext, "media_recall")).toBe(false);
     expect(canUseMedia(ext, "media_send")).toBe(false);
+  });
+
+  it("renders schedule target hint only for legacy group/private conversations", () => {
+    const sample = (conversation: Schedule["conversation"]): Schedule => ({
+      id: "9e06c3bd-480f-4d45-bdea-67305d7a2058",
+      revision: 1,
+      name: "早报",
+      prompt: "生成早报",
+      conversation,
+      rule: { kind: "rrule", rrule: "FREQ=DAILY;BYHOUR=8;BYMINUTE=30", dtstart: 0 },
+      status: "active",
+      mode: "thread",
+      options: { stale_after_ms: 600_000 },
+      created_by: "qq:10000001",
+      created_at: 0,
+      updated_at: 0,
+      next_fire_at: 0,
+      failures: 0,
+      runs: [],
+    });
+    const ownerPrompt = scheduledInput(sample("owner"), 1_796_949_000_000, 1);
+    expect(ownerPrompt).not.toContain("目标会话");
+    expect(ownerPrompt).toContain("target（qq:group:ID 或 qq:private:ID）");
+    const legacyPrompt = scheduledInput(sample("group:200000001" as "owner"), 1_796_949_000_000, 2);
+    expect(legacyPrompt).toContain("目标会话 qq:group:200000001");
   });
 });
 

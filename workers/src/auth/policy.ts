@@ -11,7 +11,7 @@ export const canUseCoding = (p: Pick<PolicyPrincipal, "domain" | "scope" | "owne
 export const canUseSkillRuntime = (p: PolicyPrincipal) => canUseCoding(p);
 export const canManageControlPlane = (p: PolicyPrincipal) => p.domain === "direct_human" && p.owner && p.scope === "owner";
 export const canManageSkillState = (p: PolicyPrincipal) => p.domain === "direct_human" && p.owner && p.scope === "owner";
-export const canDeliverCrossScope = (p: PolicyPrincipal) => p.domain === "direct_human" && p.owner && p.scope === "owner";
+export const canDeliverCrossScope = (p: PolicyPrincipal) => (p.domain === "direct_human" || p.domain === "schedule_run") && p.owner && p.scope === "owner";
 export const canUseSteps = (p: PolicyPrincipal) => (p.domain === "direct_human" || p.domain === "mission_continuation") && p.owner && isPrivilegedThread(p.scope);
 export const canUseMedia = (p: PolicyPrincipal, _kind: "media_recall" | "media_send") =>
   p.domain === "direct_human" || p.domain === "mission_continuation" || (p.domain === "schedule_run" && p.owner && isPrivilegedThread(p.scope));
