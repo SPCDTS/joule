@@ -2,7 +2,7 @@ import type { DurableObjectSqliteDatabase } from "@earendil-works/pi-durable/sto
 import { canOrchestrateSubagents, canUseCoding, canUseSkillRuntime, isExternalIsolated, type PolicyPrincipal } from "../auth/policy";
 import { isCapabilityEnabled, type ExecutionDomain, type ToolPolicyConfig } from "../auth/tool-policy";
 import { childAddress, fingerprint, importFiles, incomingText, sendAgent, verifyMessage, type AgentMessage, type AgentReceipt, type AgentSend } from "../communication/service";
-import { recall, type RecallOptions } from "../context";
+import { recall, turnInboundMessageIds, type RecallOptions } from "../context";
 import type { Env } from "../env";
 import type { McpAuthority, McpToolSelection } from "../mcp/policy";
 import type { ThreadMcp } from "../mcp";
@@ -55,7 +55,11 @@ export class ThreadSubagentRuntime {
   async subagentContext(id: string, options: RecallOptions): Promise<string> {
     const v = await this.verifiedChild(id); if (!v) throw new Error("subagent_unknown");
     if (v.domain !== "owner" && !isCapabilityEnabled(await this.deps.loadToolPolicy(), v.domain, "qq_read")) throw new Error("permission_denied");
-    return recall(this.deps.database, v.domain === "external" ? scopeOf(v.access.origin.target) : v.access.scope, options);
+    const scope = v.domain === "external" ? scopeOf(v.access.origin.target) : v.access.scope;
+    const excludeMessageIds = v.source.kind === "message" && !isWeb(v.source) && !isInboundMail(v.source) && scope === scopeOf(targetOf(v.source))
+      ? await turnInboundMessageIds(this.deps.database, v.source.turn_id, v.source.platform_message_id)
+      : [];
+    return recall(this.deps.database, scope, options, { excludeMessageIds });
   }
   async subagentMemory(id: string, args: { query?: string; domain?: MindDomain; limit?: number }): Promise<{ text: string; error?: true }> {
     const v = await this.verifiedChild(id);
