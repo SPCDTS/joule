@@ -989,5 +989,41 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     });
     expect((await nativeClient.exec("python3 alloc.py", { timeoutMs: 5000 })).oomKilled).toBe(true);
     expect((await nativeClient.execSkillBash!({ command: "python3 alloc.py", timeoutMs: 5000 })).oomKilled).toBe(true);
+
+    // 4. Real pi-durable + codemode harness preserves 1-line stdout when stderr has >2000 short lines under 48 KiB
+    const stderr2100 = Array.from({ length: 2100 }, (_, i) => `err-${i}`).join("\n");
+    vi.spyOn(SandboxDO.prototype, "exec").mockResolvedValueOnce({
+      stdout: "STDOUT_KEEP_ME\n",
+      stderr: stderr2100,
+      code: 0,
+      timedOut: false,
+      truncated: false,
+    });
+    const seen = scriptedModel([
+      {
+        name: "codemode",
+        args: {
+          code: [
+            'const out = await tools.bash({ command: "echo ok" });',
+            'text(JSON.stringify({',
+            '  hasStdout: out.includes("STDOUT_KEEP_ME"),',
+            '  hasHeader: out.includes("[stderr]"),',
+            '  hasTail: out.includes("err-2099"),',
+            '  lines: out.split("\\n").length,',
+            '}));',
+          ].join("\n"),
+        },
+      },
+      { name: "", args: {} },
+    ]);
+    await env.THREAD.getByName("owner").submit(input(701, "测试多行 stderr 不吞 stdout", 10000001));
+    const harnessCheck = JSON.parse(seen.outputs[0]!.slice(seen.outputs[0]!.indexOf("{"), seen.outputs[0]!.lastIndexOf("}") + 1)) as {
+      hasStdout: boolean;
+      hasHeader: boolean;
+      hasTail: boolean;
+      lines: number;
+    };
+    expect(harnessCheck).toMatchObject({ hasStdout: true, hasHeader: true, hasTail: true });
+    expect(harnessCheck.lines).toBeGreaterThan(2000);
   });
 });
