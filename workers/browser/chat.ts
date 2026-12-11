@@ -317,6 +317,8 @@ export function initChat() {
   const chatInput = area("chat-input");
   chatInput.addEventListener("input", () => { chatInput.style.height = "auto"; chatInput.style.height = Math.min(160, Math.max(48, chatInput.scrollHeight)) + "px"; });
   chatInput.addEventListener("keydown", e => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); frm("chat-form").requestSubmit(); } });
+  chatInput.removeAttribute("disabled");
+  btn("chat-send").disabled = false;
   $("session-history-close").addEventListener("click", () => dlg("session-history").close()); $("session-history").addEventListener("close", () => { sh.version++; });
   $("session-history-refresh").addEventListener("click", () => void sessionHistory(false)); $("session-history-older").addEventListener("click", () => void sessionHistory(true));
   document.addEventListener("joule-open-thread", e => { if (e instanceof CustomEvent && typeof e.detail === "string" && e.detail) { chooseChat(e.detail); runtimeHooks.consoleView?.("chat"); } });

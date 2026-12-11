@@ -157,7 +157,10 @@ test("chat 与 chat-navigation 渲染对话、步骤进度、子会话历史及�
   };
   turnTrace.initTurnTrace();
   usage.initUsage();
+  const composerReady = () => ["chat-input", "chat-send"].map(id => !document.getElementById(id).hasAttribute("disabled"));
+  assert.deepEqual(composerReady(), [false, false]);
   chat.initChat();
+  assert.deepEqual(composerReady(), [true, true]);
   nav.renderChatNavigation();
   await settle();
   await chat.loadChat();
