@@ -22,6 +22,7 @@ import {
   fakeRemote,
 } from "./helpers";
 import { ModelAlarm } from "../src/models";
+import { toolNames } from "../src/mcp/config";
 import { SandboxDO } from "../src/sandbox/do";
 import { SubagentDO } from "../src/subagent/do";
 import { PROGRESS_NUDGE_MS, STALL_THRESHOLD_MS, WATCH_INTERVAL_MS, reportText } from "../src/subagent/model";
@@ -439,5 +440,42 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
     expect(new TextDecoder().decode(extBytes)).toBe("FROM_EXT_SUBAGENT");
     const ownerReadExt = await env.SANDBOX.getByName("owner").run({ operationId: "verify-no-leak-sub", operation: { kind: "read", path: "/scratch/ext-sub.txt" } });
     expect(JSON.stringify(ownerReadExt)).not.toContain("FROM_EXT_SUBAGENT");
+  });
+
+  it("restricts autonomous subagents to read-only MCP tools and blocks mutation MCP calls via subagentMcp", async () => {
+    fakeRemote();
+    await login();
+    const reg = env.REGISTRY.getByName("main");
+    const notion = (await reg.mcpServersList()).find(s => s.server.id === "notion")!;
+    await reg.mcpServerActivate("notion", notion.revision, { allow: ["notion-search", "notion-fetch"], readOnly: ["notion-search"] });
+
+    const { outputs } = twoModels([
+      spawn("自主只读 MCP 子任务", { summary: "核对自主子任务仅限只读 MCP" }),
+      { text: "已派出自主子任务" },
+      { text: "自主汇总完成" },
+    ], [
+      { tool: "codemode", args: { code: 'text(JSON.stringify(ALL_TOOLS.map(t => t.name)))' } },
+      { text: "子任务已完成只读查询" },
+    ]);
+
+    expect(await thread("owner").deliverAutonomous({ messageId: "schedule:sub-mcp:1", text: "派一个子任务查 MCP" })).toBe("accepted");
+    await reports("owner", 1);
+
+    const childTools = outputs.child[0] ?? "";
+    expect(childTools).toContain("mcp_notion_notion_search");
+    expect(childTools).not.toContain("notion_fetch");
+
+    const sub = await onlySubagent("owner");
+    await runInDurableObject(thread("owner"), async i => {
+      const t = i as unknown as {
+        open(): Promise<{ mcp: { entries: Map<string, { catalog?: Parameters<typeof toolNames>[0] & { tools: Parameters<typeof toolNames>[1][] } }> } }>;
+        subagentHost: { subagentMcp(id: string, call: { name: string; args: unknown; operationId: string }): Promise<{ isError?: boolean; output?: { text: string }[] }> };
+      };
+      const catalog = (await t.open()).mcp.entries.get("notion")?.catalog!;
+      const mutName = toolNames(catalog, catalog.tools.find(x => x.name === "notion-fetch")!).nativeName;
+      const res = await t.subagentHost.subagentMcp(sub.id, { name: mutName, args: {}, operationId: "mut-block-1" });
+      expect(res.isError).toBe(true);
+      expect(JSON.stringify(res)).toContain("delegation_denied");
+    });
   });
 });

@@ -16,6 +16,7 @@ import {
   input,
   reply,
   rows,
+  sandboxRuntimeFixture,
   scriptedModel,
   spawn,
   thread,
@@ -24,6 +25,7 @@ import {
 } from "./helpers";
 import { MESSAGE_SCHEMA, recall, recordMessage, withReplyContext } from "../src/context";
 import { BridgeDO } from "../src/bridge";
+import { MediaRepository } from "../src/media/repository";
 import { ModelAlarm } from "../src/models";
 import { PI_SAFETY_RULE } from "../src/prompt";
 import { ThreadDO } from "../src/thread";
@@ -598,5 +600,52 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
     expect(identity).toContain("ext:<scope>");
     expect(identity).toContain("严禁访问主人私有工作区");
     expect(PI_SAFETY_RULE).toContain("外部通道受限模式");
+  });
+
+  it("allows qq_read(kind='image'|'attachment') on group chats in owner thread and isolates assets/files to ext:<scope>", async () => {
+    const { socket, frames } = await connect(sockets);
+    for (const name of ["owner", `ext:${TEST_GROUP}`]) {
+      await runInDurableObject(env.SANDBOX.getByName(name), instance => {
+        const host = sandboxRuntimeFixture();
+        Object.assign((instance as unknown as { workspace: { deps: Record<string, unknown> } }).workspace.deps, {
+          runtime: host.client, runtimeReady: host.ready, resetRuntime: host.reset,
+        });
+      });
+    }
+    const pngBytes = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13]);
+    vi.spyOn(BridgeDO.prototype, "getImage").mockResolvedValue({ bytes: pngBytes, name: "grp-pic.png" });
+    vi.spyOn(BridgeDO.prototype, "getFileAttachment").mockResolvedValue({ bytes: new TextEncoder().encode("GROUP_ATTACH_BODY"), name: "grp.txt" });
+
+    const { outputs } = twoModels([
+      { tool: "qq_read", args: { kind: "image", message_id: "45", ordinal: 1 } },
+      { tool: "qq_read", args: { kind: "attachment", message_id: "45", ordinal: 2, path: "/scratch/grp-attach.txt" } },
+      { tool: "send_message", args: { text: "已读取群图片和附件", final: true } },
+    ], []);
+
+    const t = thread("owner");
+    const run = t.submit({
+      ...input(45, "[image][file]", 10000004, 200000001, true),
+      media: [
+        { kind: "image", ordinal: 1, file: "grp-pic.png" },
+        { kind: "file", ordinal: 2, fileId: "file-grp-2", name: "grp.txt", size: 17 },
+      ],
+    });
+    reply(socket, (await action(frames, 0, "send_group_msg")).echo);
+    expect(await run).toEqual({ status: "done" });
+
+    const imgResult = JSON.parse(outputs.parent[0]!) as { id?: string; scope?: string };
+    expect(imgResult.id).toMatch(/^[a-f0-9]{64}$/);
+    expect(imgResult.scope).toBe(`ext:${TEST_GROUP}`);
+    const extRepo = new MediaRepository({ bucket: env.ASSETS, scope: `ext:${TEST_GROUP}` });
+    const ownerRepo = new MediaRepository({ bucket: env.ASSETS, scope: "owner" });
+    expect((await extRepo.get(imgResult.id!)).bytes).toEqual(pngBytes);
+    await expect(ownerRepo.get(imgResult.id!).catch(() => null)).resolves.toBeNull();
+
+    const attachResult = JSON.parse(outputs.parent[1]!) as { path: string };
+    expect(attachResult.path).toBe("/scratch/grp-attach.txt");
+    const extBytes = (await env.SANDBOX.getByName(`ext:${TEST_GROUP}`).readBlob("/scratch/grp-attach.txt")).bytes;
+    expect(new TextDecoder().decode(extBytes)).toBe("GROUP_ATTACH_BODY");
+    const ownerCheck = await env.SANDBOX.getByName("owner").run({ operationId: "grp-no-leak", operation: { kind: "read", path: "/scratch/grp-attach.txt" } });
+    expect(JSON.stringify(ownerCheck)).not.toContain("GROUP_ATTACH_BODY");
   });
 });

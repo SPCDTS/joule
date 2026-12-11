@@ -75,6 +75,7 @@ function matchesSearch(cap: ToolCapabilitySpec, query: string): boolean {
 function presetButton(label: string, tone: "default" | "strict", active: boolean, onClick: () => void): HTMLButtonElement {
   return el("button", {
     type: "button",
+    "data-preset": tone,
     className: "btn compact policy-preset-btn" + (active ? " is-active" : "") + (tone === "strict" ? " is-strict" : ""),
     text: label,
     onclick: onClick,
@@ -102,6 +103,7 @@ function renderSwitchCell(cap: ToolCapabilitySpec, domain: ToolDomainId, domainL
   const sw = el("button", {
     type: "button",
     role: "switch",
+    "data-domain": domain,
     className: "policy-switch" + (checked ? " is-on" : "") + (dirty ? " is-dirty" : ""),
     "aria-checked": String(checked),
     "aria-label": `${domainLabel} · ${cap.label}`,
@@ -118,8 +120,20 @@ function renderSwitchCell(cap: ToolCapabilitySpec, domain: ToolDomainId, domainL
   return cell;
 }
 
+function captureFocusSelector(root: HTMLElement): string | null {
+  const active = document.activeElement;
+  if (!(active instanceof HTMLElement) || !root.contains(active)) return null;
+  if (active.id) return `#${CSS.escape(active.id)}`;
+  const dom = active.dataset.domain, cap = active.closest<HTMLElement>("[data-cap-id]")?.dataset.capId;
+  if (dom && cap) return `.policy-row[data-cap-id="${CSS.escape(cap)}"] .policy-switch[data-domain="${CSS.escape(dom)}"]`;
+  if (active.dataset.cat) return `.policy-cat-chip[data-cat="${CSS.escape(active.dataset.cat)}"]`;
+  if (active.dataset.preset) return `.policy-preset-btn[data-preset="${CSS.escape(active.dataset.preset)}"]`;
+  return null;
+}
+
 function renderPolicyView() {
   const root = $("policy-root");
+  const focusSel = captureFocusSelector(root);
   const snap = policyState.snapshot, draft = policyState.draft;
   if (!snap || !draft) {
     root.replaceChildren(el("div", { className: "card empty-state", text: "正在载入执行域与工具策略…" }));
@@ -201,6 +215,7 @@ function renderPolicyView() {
   const catBar = el("div", { id: "policy-cats", className: "policy-cat-bar" });
   const makeCatChip = (id: string, label: string, count: number) => el("button", {
     type: "button",
+    "data-cat": id,
     className: "btn compact policy-cat-chip" + (policyState.category === id ? " is-active" : ""),
     onclick: () => {
       policyState.category = id;
@@ -255,6 +270,10 @@ function renderPolicyView() {
 
   root.replaceChildren(domainGrid, toolbar, groupsWrap, saveDock);
   renderPolicyGroups();
+  if (focusSel) {
+    const target = root.querySelector<HTMLElement>(focusSel);
+    target?.focus({ preventScroll: true });
+  }
 }
 
 function renderPolicyGroups() {

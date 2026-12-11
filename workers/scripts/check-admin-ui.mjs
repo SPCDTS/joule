@@ -280,7 +280,9 @@ async function test({ call, evaluate, errors }) {
       assert.ok(await locate("#policy-search"));
       await evaluate(() => { const inp = document.querySelector("#policy-search"); inp.value = "subagent"; inp.dispatchEvent(new Event("input", { bubbles: true })); });
       await settle();
-      await click(".policy-row[data-cap-id='subagent'] .policy-switch");
+      await focus(".policy-row[data-cap-id='subagent'] .policy-switch[data-domain='autonomous']");
+      await key("Enter");
+      assert.equal(await evaluate(() => document.activeElement?.matches?.(".policy-row[data-cap-id='subagent'] .policy-switch[data-domain='autonomous']") ?? false), true);
       await waitVisibility("#policy-save", true);
       await click("#policy-save");
       await settle();

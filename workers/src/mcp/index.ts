@@ -341,14 +341,17 @@ export class ThreadMcp {
     }
     return false;
   }
-  async captureCapabilities(authority: McpAuthority, selection?: McpToolSelection): Promise<McpCapabilitySnapshot> {
+  async captureCapabilities(authority: McpAuthority, selection?: McpToolSelection, options?: { readOnlyOnly?: boolean }): Promise<McpCapabilitySnapshot> {
     const catalogs: Catalog[] = [], resourceAllow: { server: string; prefixes: string[] }[] = [], environments: NonNullable<McpCapabilitySnapshot["environments"]> = [];
     let cua: McpCapabilitySnapshot["cua"];
     if (isPrivilegedThread(authority.scope) && authority.owner) for (const entry of this.entries.values()) if (entry.catalog) {
       const selected = selection?.filter(r => r.server === entry.server.id).flatMap(r => r.tools);
       if (selected?.length === 0) continue;
       const tools: CatalogTool[] = [];
-      for (const t of entry.catalog.tools) if ((!selected || selected.includes(t.name)) && entry.server.tools.allow.includes(t.name) && await this.allowed(entry, authority, t.name)) tools.push(t);
+      for (const t of entry.catalog.tools) {
+        if (options?.readOnlyOnly && (entry.server.id === "cua" ? t.name !== "list_spaces" && t.name !== "list_tools" : !(entry.server.tools.readOnly ?? []).includes(t.name))) continue;
+        if ((!selected || selected.includes(t.name)) && entry.server.tools.allow.includes(t.name) && await this.allowed(entry, authority, t.name)) tools.push(t);
+      }
       if (entry.server.id === "cua" && tools.length) {
         const rev = entry.server.access.revision; if (!rev || !await this.current(entry)) continue;
         const androidDevices = this.config.cuaAndroid?.devices ?? []; let desktopSpaces: string[] = [];

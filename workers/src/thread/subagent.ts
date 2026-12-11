@@ -54,11 +54,8 @@ export class ThreadSubagentRuntime {
   }
   async subagentContext(id: string, options: RecallOptions): Promise<string> {
     const v = await this.verifiedChild(id); if (!v) throw new Error("subagent_unknown");
-    if (v.domain === "external") {
-      if (!isCapabilityEnabled(await this.deps.loadToolPolicy(), "external", "qq_read")) throw new Error("permission_denied");
-      return recall(this.deps.database, scopeOf(v.access.origin.target), options);
-    }
-    return recall(this.deps.database, v.access.scope, options);
+    if (v.domain !== "owner" && !isCapabilityEnabled(await this.deps.loadToolPolicy(), v.domain, "qq_read")) throw new Error("permission_denied");
+    return recall(this.deps.database, v.domain === "external" ? scopeOf(v.access.origin.target) : v.access.scope, options);
   }
   async subagentMemory(id: string, args: { query?: string; domain?: MindDomain; limit?: number }): Promise<{ text: string; error?: true }> {
     const v = await this.verifiedChild(id);
@@ -84,20 +81,22 @@ export class ThreadSubagentRuntime {
     const sandboxName = isExternal ? "ext:" + scopeOf(access.origin.target) : undefined;
     const sandbox = !isExternal && sandboxId !== undefined ? await this.deps.env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner").get(scope, sandboxId) : null;
     const scopeCoding = canUseCoding({ scope, owner: as.owner, domain, ...(access.origin.inboundMail ? { inboundMail: true as const } : {}) }, policy);
+    const mcpAllowed = !isExternal && !!mcp && (domain === "owner" || isCapabilityEnabled(policy, "autonomous", "mcp_tools"));
     const skillAllowed = !isExternal && !!skillRuntime && canUseSkillRuntime({ scope, owner: as.owner, domain, delegated: true, generation: access.origin.generation!, replyChannel, actor: as.userId }, policy);
     return {
       sourceInputId: access.origin.sourceInputId!, ...(sandbox ? { sandbox } : {}), ...(sandboxName ? { sandboxName } : {}), origin: access.origin, identity: access.identity,
       authority: { kind: "subagent" as const, scope, actor: as.userId, owner: as.owner, generation: access.origin.generation!, replyChannel, subagentId: id },
-      capabilities: { ...(!isExternal && sandboxId !== undefined ? { sandboxId } : {}), ...(!isExternal && mcp ? { mcp } : {}), ...(skillAllowed ? { skillRuntime } : {}), coding: !!coding && scopeCoding && (isExternal || sandboxId === undefined || !!sandbox) },
+      capabilities: { ...(!isExternal && sandboxId !== undefined ? { sandboxId } : {}), ...(mcpAllowed ? { mcp } : {}), ...(skillAllowed ? { skillRuntime } : {}), coding: !!coding && scopeCoding && (isExternal || sandboxId === undefined || !!sandbox) },
     };
   }
   async subagentMcp(id: string, call: { name: string; args: unknown; operationId: string }): ReturnType<SubagentCapabilityHost["subagentMcp"]> {
-    const access = await this.validateSubagentAccess(id), mcp = await this.deps.openMcp();
+    const [v, access, mcp] = await Promise.all([this.verifiedChild(id), this.validateSubagentAccess(id), this.deps.openMcp()]);
+    if (!v || v.domain === "external" || (v.domain === "autonomous" && mcp.isMutationTool(call.name))) return errOut("delegation_denied");
     return access?.capabilities.mcp ? mcp.invoke({ ...call, operationId: "sub:" + id + ":" + call.operationId, snapshot: access.capabilities.mcp }, async () => (await this.validateSubagentAccess(id))?.authority) : errOut("delegation_denied");
   }
   async subagentSkill(id: string, input: { name: string; path?: string }): ReturnType<SubagentCapabilityHost["subagentSkill"]> {
     const v = await this.verifiedChild(id);
-    if (!v || v.domain === "external" || !v.as.owner || !isCapabilityEnabled(await this.deps.loadToolPolicy(), v.domain, "read_skill")) return errOut("delegation_denied");
+    if (!v || !isCapabilityEnabled(await this.deps.loadToolPolicy(), v.domain, "read_skill")) return errOut("delegation_denied");
     return await this.validateSubagentAccess(id) ? { output: [{ type: "text", text: await this.deps.skills.read(input.name, input.path) }] } : errOut("delegation_denied");
   }
   async subagentSkillList(id: string): ReturnType<SubagentCapabilityHost["subagentSkillList"]> {
@@ -192,7 +191,7 @@ export class ThreadSubagentRuntime {
       let resource;
       if (coding && !isExt) { const resources = this.deps.env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner"); resource = await resources.get(scope, sandboxId ?? sourceAccess?.capabilities.sandboxId ?? (await resources.list(scope)).assignedSandboxId); if (!resource) throw new Error("sandbox_not_assigned"); }
       else if (sandboxId) throw new Error("permission_denied");
-      const freshMcp = authority && mcp ? await mcp.captureCapabilities(authority, mcpTools) : undefined, skillRuntime = !isExt && canUseSkillRuntime(principal, policy) ? await this.deps.env.REGISTRY.getByName("main").skillRuntimeSnapshot(scope) : undefined;
+      const freshMcp = authority && mcp ? await mcp.captureCapabilities(authority, mcpTools, principal.domain === "autonomous" ? { readOnlyOnly: true } : undefined) : undefined, skillRuntime = !isExt && canUseSkillRuntime(principal, policy) ? await this.deps.env.REGISTRY.getByName("main").skillRuntimeSnapshot(scope) : undefined;
       capabilities = { coding, ...(!isExt && resource ? { sandboxId: resource.id } : {}), ...(freshMcp && (freshMcp.tools.length || freshMcp.resourceAllow?.length) ? { mcp: freshMcp } : {}), ...(skillRuntime?.grants.length ? { skillRuntime } : {}) };
     }
     return {
