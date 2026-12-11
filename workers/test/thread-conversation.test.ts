@@ -25,6 +25,7 @@ import {
 import { MESSAGE_SCHEMA, recall, recordMessage, withReplyContext } from "../src/context";
 import { BridgeDO } from "../src/bridge";
 import { ModelAlarm } from "../src/models";
+import { PI_SAFETY_RULE } from "../src/prompt";
 import { ThreadDO } from "../src/thread";
 import worker from "../src/index";
 
@@ -306,7 +307,7 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
         { tool: "send_message", args: { text: "已派出后台任务", final: true } },
         { tool: "send_message", args: { text: "顺便回答", final: true } },
         { tool: "update_steps", args: { steps: [{ title: "收集背景", status: "done" }, { title: "核对配置", status: "in_progress" }, { title: "整理答复", status: "pending" }] } },
-        { tool: "send_message", args: { text: "[步骤 1/3 ✓] 收集背景\n已完成资料收集，下一步核对配置。" } },
+        { tool: "send_message", args: { text: "[步骤 1/3 ✓] 收集背景\n已完成资料收集，下一步核对配置。", final: false } },
         { tool: "update_steps", args: { steps: [{ title: "收集背景", status: "done" }, { title: "核对配置", status: "done" }, { title: "整理答复", status: "done" }] } },
         { tool: "send_message", args: { text: "全部完成", final: true } },
         { text: "清理后回合" },
@@ -563,5 +564,29 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
       subBGate.open();
       reportABeforeSendGate.open();
     }
+  });
+
+  it("requires explicit final on send_message and injects restricted capability rules on external_untrusted turns", async () => {
+    const { socket, frames } = await connect(sockets);
+    const { seen, outputs } = twoModels([
+      // External turn: omitting final is rejected by schema; final:false continues; final:true terminates cleanly
+      { tool: "send_message", args: { text: "漏掉final" } },
+      { tool: "send_message", args: { text: "先同步一句", final: false } },
+      { tool: "send_message", args: { text: "受限回复完成", final: true } },
+    ], []);
+
+    const t = thread("owner");
+    const run = t.submit(input(40, "你能帮我做什么？", 10000004));
+    reply(socket, (await action(frames, 0, "send_private_msg")).echo);
+    reply(socket, (await action(frames, 1, "send_private_msg")).echo);
+    expect(await run).toEqual({ status: "done" });
+
+    expect(seen.parent).toHaveLength(3);
+    expect(outputs.parent[0]).toMatch(/final|required/i);
+    expect(JSON.parse(outputs.parent[1]!)).toMatchObject({ status: "sent" });
+    const identity = extractTurnContextSection(seen.parent[0]!.user, "turn-identity");
+    expect(identity).toContain("send_message(final:true)");
+    expect(identity).toContain("不得对外宣称支持文件读写");
+    expect(PI_SAFETY_RULE).toContain("外部通道受限模式");
   });
 });

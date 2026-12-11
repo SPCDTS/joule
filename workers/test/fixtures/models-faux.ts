@@ -13,7 +13,7 @@ function echoProvider(): Provider {
     const rawText = typeof user?.content === "string" ? user.content
       : user?.content.filter(block => block.type === "text").map(block => block.text).join("") ?? "";
     const text = stripTurnContext(rawText);
-    return fauxAssistantMessage(fauxToolCall("send_message", { text: `echo: ${text}` }), { stopReason: "toolUse" });
+    return fauxAssistantMessage(fauxToolCall("send_message", { text: `echo: ${text}`, final: false }), { stopReason: "toolUse" });
   };
   faux.setResponses([respond]);
   return faux.provider;

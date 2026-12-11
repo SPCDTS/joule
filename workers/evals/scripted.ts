@@ -4,8 +4,8 @@ import { MODEL_PROVIDERS } from "../src/models";
 import { stripTurnContext } from "../src/prompt";
 import type { Scenario } from "./cases";
 
-const call = (name: string, args: Record<string, string>) => answer(fauxToolCall(name, args), { stopReason: "toolUse" });
-const send = (text: string) => call("send_message", { text });
+const call = (name: string, args: Record<string, string | boolean>) => answer(fauxToolCall(name, args), { stopReason: "toolUse" });
+const send = (text: string) => call("send_message", { text, final: true });
 const read = (paths: string[]) => call("codemode", { code: paths.map((p) => "text((await tools.read({path:" + JSON.stringify(p) + "})).text);").join("\n") });
 
 export function script(task: Scenario, fault: string, onCall: () => void) {

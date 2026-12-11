@@ -116,5 +116,5 @@ export function scheduledInput(schedule: Schedule, fireAt: number, ordinal: numb
   const recent = schedule.runs.filter(r => r.fire_at !== fireAt && r.status !== "queued" && r.status !== "running").slice(-3)
     .map(r => `${beijingShortTime(r.fire_at)} ${r.status}${r.note ? " " + r.note.replace(/\s+/g, " ").slice(0, 200) : ""}`);
   const targetHint = /^(group|private):[1-9][0-9]{0,19}$/.test(schedule.conversation) ? ` · 目标会话 qq:${schedule.conversation}` : "";
-  return `[定时任务] ${cleanName(schedule.name)} · 计划时间 ${beijingShortTime(fireAt)}（北京时间）· 第 ${ordinal} 次 · 创建者 ${schedule.created_by}${targetHint}\n${neutral(schedule.prompt)}\n[最近运行] ${neutral(recent.join("；")) || "无"}\n[说明] 这是定时任务，不是用户消息。需要通知主人时省略 target 调用 send_message；需发往指定 QQ 群或私聊时传 target（qq:group:ID 或 qq:private:ID）；不需要发送就直接结束。需要停止后续触发时，请通过 codemode 调用 tools.schedule_control，说明暂停或完成的原因。`;
+  return `[定时任务] ${cleanName(schedule.name)} · 计划时间 ${beijingShortTime(fireAt)}（北京时间）· 第 ${ordinal} 次 · 创建者 ${schedule.created_by}${targetHint}\n${neutral(schedule.prompt)}\n[最近运行] ${neutral(recent.join("；")) || "无"}\n[说明] 这是定时任务，不是用户消息。需要通知主人时省略 target 调用 send_message(final:true)；需发往指定 QQ 群或私聊时传 target（qq:group:ID 或 qq:private:ID）并按需设置 final；不需要发送就直接结束。需要停止后续触发时，请通过 codemode 调用 tools.schedule_control，说明暂停或完成的原因。`;
 }

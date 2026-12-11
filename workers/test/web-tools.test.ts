@@ -3,7 +3,8 @@ import { openAIResponsesApi } from "@earendil-works/pi-ai/api/openai-responses.l
 import { normalizeContext } from "@earendil-works/pi-ai/utils/transcript";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { agentSearchOption, hostedSearchSteps } from "../src/models";
-import { withDeepSeekSearch } from "../src/models/providers/deepseek";
+import { DEEPSEEK_SPEC, withDeepSeekSearch } from "../src/models/providers/deepseek";
+import { GOOGLE_SPEC } from "../src/models/providers/google";
 import { fetchPage, HttpPageError } from "../src/tools/web-page";
 
 afterEach(() => vi.restoreAllMocks());
@@ -86,5 +87,39 @@ describe("DeepSeek 服务端搜索", () => {
       ...agentSearchOption, apiKey: "test", fetch: async (url, init) => { input = (await new Request(url, init).json<{ input: typeof input }>()).input; return sse([{ type: "response.completed", response: { status: "completed", output: [] } }]); },
     }).result();
     expect(input.filter(i => i.id).map(i => i.id)).toEqual(["ws_1", "msg_1"]);
+  });
+
+  it("wires injected fetch into DeepSeek and Google provider streams for ModelAlarm isolation", async () => {
+    const requested: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (url) => {
+      throw new Error("unexpected global fetch: " + String(url));
+    });
+    const customFetch: typeof globalThis.fetch = async (url, init) => {
+      const req = new Request(url, init);
+      requested.push(req.url);
+      if (req.url.includes("generativelanguage.googleapis.com")) {
+        return new Response("data: " + JSON.stringify({ candidates: [{ content: { role: "model", parts: [{ text: "ok" }] }, finishReason: "STOP" }] }) + "\n\n", { headers: { "Content-Type": "text/event-stream" } });
+      }
+      if (req.url.endsWith("/responses")) {
+        return new Response("data: " + JSON.stringify({ type: "response.completed", response: { status: "completed", output: [] } }) + "\n\n", { headers: { "Content-Type": "text/event-stream" } });
+      }
+      return new Response("data: " + JSON.stringify({ id: "1", choices: [{ delta: { content: "ok" }, finish_reason: "stop" }] }) + "\n\n", { headers: { "Content-Type": "text/event-stream" } });
+    };
+
+    const ds = DEEPSEEK_SPEC.create({ fetch: customFetch });
+    const dsModel = ds.getModels()[0]!;
+    await ds.streamSimple(dsModel, context, { apiKey: "test" }).result();
+    await ds.streamSimple(dsModel, context, { ...agentSearchOption, apiKey: "test" }).result();
+
+    const gg = GOOGLE_SPEC.create({ fetch: customFetch });
+    const ggModel = gg.getModels()[0]!;
+    await gg.streamSimple(ggModel, context, { apiKey: "test" }).result();
+    await gg.streamSimple(ggModel, context, { ...agentSearchOption, apiKey: "test" }).result();
+
+    expect(requested).toHaveLength(4);
+    expect(requested[0]).toBe("https://api.deepseek.com/chat/completions");
+    expect(requested[1]).toBe("https://api.deepseek.com/responses");
+    expect(requested[2]).toContain("generativelanguage.googleapis.com");
+    expect(requested[3]).toContain("generativelanguage.googleapis.com");
   });
 });

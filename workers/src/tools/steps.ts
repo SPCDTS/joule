@@ -37,7 +37,7 @@ export function createStepsExtension(deps: {
     tools: [{
       ...defineTool({
         name: "update_steps", replay: "safe",
-        description: "维护当前多步任务的进度清单（管理台网页显示步骤卡片；QQ 入口需配合 send_message 同步关键步进）。仅用于含 3～12 个实质步骤的多步或并行任务；1～2 步简单问答、纯查询或仅单次派发子任务并转达结果时不调用。清单只追踪实质工作项（不把最终 send_message 本身列为末步）。标题用简短祈使句和大白话（4～14 字），不写步骤编号、内部 ID 或代码符号。每次传入完整有序列表全量覆盖（传 [] 清空，推进时保持原步骤标题一致）：首个实质工具调用时并行初始化；中间步骤变为 done/failed 且仍有未完成项时，若当前为 QQ 入口，同轮调用 send_message（省略 final）按「[步骤 已完成/总数 ✓] 刚完成步骤标题\\n1～2 句结果与下一步」同步用户（失败用 ✕，跳过用 –；初始化和网页入口不发 QQ）；全部完成后必须先调用 update_steps 将所有步骤标为 done，再单独调用 send_message(final:true)（切勿与 final:true 并行）。",
+        description: "维护当前多步任务的进度清单（管理台网页显示步骤卡片；QQ 入口需配合 send_message 同步关键步进）。仅用于含 3～12 个实质步骤的多步或并行任务；1～2 步简单问答、纯查询或仅单次派发子任务并转达结果时不调用。清单只追踪实质工作项（不把最终 send_message 本身列为末步）。标题用简短祈使句和大白话（4～14 字），不写步骤编号、内部 ID 或代码符号。每次传入完整有序列表全量覆盖（传 [] 清空，推进时保持原步骤标题一致）：首个实质工具调用时并行初始化；中间步骤变为 done/failed 且仍有未完成项时，若当前为 QQ 入口，同轮调用 send_message(final:false) 按「[步骤 已完成/总数 ✓] 刚完成步骤标题\\n1～2 句结果与下一步」同步用户（失败用 ✕，跳过用 –；初始化和网页入口不发 QQ）；全部完成后必须先调用 update_steps 将所有步骤标为 done，再单独调用 send_message(final:true)（切勿与 final:true 并行）。",
         parameters: Type.Object({ steps: Type.Array(StepItem, { maxItems: 12, description: "完整有序步骤列表（最多 12 项，每次调用全量覆盖；传 [] 清空）。" }) }, { additionalProperties: false }),
         execute: async ({ steps }, api, context) => {
           const turn = await deps.currentTurn(api, context);
@@ -68,7 +68,7 @@ export function createStepsExtension(deps: {
                 ...(open > 0 && newlyDone.length ? { newlyDone } : {}),
                 ...(open > 0 && newlyFailed.length ? { newlyFailed } : {}),
                 ...(open > 0 && !turn.isWeb && (newlyDone.length || newlyFailed.length) ? {
-                  hint: "如当前为 QQ 入口且本轮尚未同步本步进展，请顺手调用 send_message（不带 final），按「[步骤 已完成/总数 ✓] 标题\\n1～2 句结果与下一步」格式简短通知用户（失败用 ✕）。",
+                  hint: "如当前为 QQ 入口且本轮尚未同步本步进展，请顺手调用 send_message(final:false)，按「[步骤 已完成/总数 ✓] 标题\\n1～2 句结果与下一步」格式简短通知用户（失败用 ✕）。",
                 } : {}),
               }),
             }],
