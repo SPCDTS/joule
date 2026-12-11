@@ -44,6 +44,21 @@
   from { clip-path: circle(0 at var(--fx-vt-x, 50%) var(--fx-vt-y, 50%)); }
   to { clip-path: circle(150% at var(--fx-vt-x, 50%) var(--fx-vt-y, 50%)); }
 }
+@keyframes fx-vt-out {
+  to { opacity: 0; transform: translateY(-8px) scale(0.985); filter: blur(6px); }
+}
+@keyframes fx-vt-in {
+  from { opacity: 0; transform: translateY(14px) scale(0.985); filter: blur(8px); }
+}
+@keyframes fx-breathe {
+  0%, 100% { opacity: 0.35; transform: scale(0.96); }
+  50% { opacity: 0.8; transform: scale(1.04); }
+}
+@keyframes fx-flash {
+  0% { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 55%, transparent); }
+  100% { box-shadow: 0 0 0 0 transparent; }
+}
+.fx-flash { animation: fx-flash 1.2s ease-out; }
 
 /* App & view entrance */
 #app { animation: fx-rise 0.35s var(--fx-ease) both; }
@@ -143,11 +158,20 @@
 .shortcuts-dialog[open] { animation: fx-pop 0.28s var(--fx-spring) both; }
 .chat-more-panel { transform-origin: top right; animation: fx-pop 0.18s var(--fx-spring) both; }
 .status-line:not([hidden]) { animation: fx-pop 0.3s var(--fx-spring) both; }
+.edit-dock:not([hidden]) { animation: fx-pop 0.28s var(--fx-spring) both; }
 .execution-node { animation: fx-slide-l 0.28s var(--fx-ease) both; animation-delay: calc(min(var(--fx-i, 0), 16) * 20ms); }
 .execution-bar { transform-origin: left; animation: fx-meter 0.45s var(--fx-ease) both; }
 .form-disclosure[open] > :not(summary) { animation: fx-rise 0.25s var(--fx-ease) both; }
 
-/* Theme circular reveal view transition */
+/* View morph & circular theme reveal */
+.fx-swap main { view-transition-name: main-view; }
+.fx-swap .nav-btn[aria-current="page"] .nav-glow { view-transition-name: nav-glow; }
+::view-transition-old(main-view) { animation: fx-vt-out 0.2s var(--fx-ease) both; }
+::view-transition-new(main-view) { animation: fx-vt-in 0.38s var(--fx-spring) both; }
+::view-transition-group(nav-glow) {
+  animation-duration: 0.42s;
+  animation-timing-function: var(--fx-spring);
+}
 ::view-transition-old(root),
 ::view-transition-new(root) {
   animation: none;
@@ -155,6 +179,9 @@
 }
 ::view-transition-new(root) {
   animation: fx-vt-reveal 0.5s var(--fx-ease) both;
+}
+.fx-swap::view-transition-new(root) {
+  animation: none;
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -3,7 +3,7 @@ import { loginSession, logoutSession, readToken, restoreSession, seedCookieSessi
 import { $, dlg, el, inp } from "./dom";
 import { initDisclosure, syncDisclosure } from "./disclosure";
 import { initLive, startLive, stopLive } from "./live";
-import { withViewTransition } from "./motion";
+import { swapView, withViewTransition } from "./motion";
 import { cs, isSpecialHash, listPages, parseNavHash, runtimeHooks, state, syncNavHash } from "./state";
 import { describe, fail, threadLabel, time } from "./utils";
 
@@ -24,6 +24,8 @@ const ensureAccess = lazy(() => import("./access"), m => m.initAccess());
 const ensurePolicy = lazy(() => import("./policy"), m => m.initToolPolicy());
 const ensureWorkspace = lazy(() => import("./workspace"), m => m.initWorkspace());
 const ensureMind = lazy(() => import("./mind"), m => m.initMind());
+const ensurePalette = lazy(() => import("./palette"));
+const openPalette = () => { if (readToken() && !$("app").hidden) void ensurePalette().then(p => p.openPalette()).catch(fail); };
 
 const managementPages: Record<string, HTMLElement> = Object.create(null);
 const pendingSubtabs: Record<string, string> = Object.create(null);
@@ -139,27 +141,36 @@ export function consoleView(view: string, subtab?: string, options?: { fromHisto
   }
   if (cs.view !== "usage" && view === "usage") cs.until = Date.now();
   cs.view = view;
-  document.querySelectorAll<HTMLElement>("[data-view]").forEach(b => { if (b.dataset.view === view) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current"); });
-  $("view-requests").hidden = view !== "usage"; $("usage-summary").hidden = view !== "usage"; $("view-chat").hidden = view !== "chat";
-  showManagement(view, subtab);
-  if (view === "usage") void ensureUsage().then(u => u.loadUsage(true)).catch(fail);
-  if (view === "chat") {
-    if (!$("chat-messages").childElementCount) $("chat-messages").replaceChildren(el("div", { className: "empty-state", text: "正在载入对话…" }));
-    void ensureChat().then(([c, nav]) => {
-      if (cs.view !== "chat") return;
-      if (cs.chat.kind === "thread") c.restorePending();
-      c.renderChatHeader();
-      c.syncChatDisclosures();
-      if (cs.chat.kind === "thread") nav.expandChatThread(cs.chat.thread);
-      nav.renderChatNavigation();
-      return c.loadChat();
-    }).catch(fail);
-  }
-  if (managementPages[view]) void loadManagement(view).catch(fail);
+  const apply = () => {
+    document.querySelectorAll<HTMLElement>("[data-view]").forEach(b => { if (b.dataset.view === view) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current"); });
+    $("view-requests").hidden = view !== "usage"; $("usage-summary").hidden = view !== "usage"; $("view-chat").hidden = view !== "chat";
+    showManagement(view, subtab);
+  };
+  const after = () => {
+    if (cs.view !== view) return;
+    if (view === "usage") void ensureUsage().then(u => u.loadUsage(true)).catch(fail);
+    if (view === "chat") {
+      if (!$("chat-messages").childElementCount) $("chat-messages").replaceChildren(el("div", { className: "empty-state", text: "正在载入对话…" }));
+      void ensureChat().then(([c, nav]) => {
+        if (cs.view !== "chat") return;
+        if (cs.chat.kind === "thread") c.restorePending();
+        c.renderChatHeader();
+        c.syncChatDisclosures();
+        if (cs.chat.kind === "thread") nav.expandChatThread(cs.chat.thread);
+        nav.renderChatNavigation();
+        return c.loadChat();
+      }).catch(fail);
+    }
+    if (managementPages[view]) void loadManagement(view).catch(fail);
+  };
+  if (changed) void swapView(apply).then(after).catch(fail);
+  else { apply(); after(); }
 }
 
 export function showLogin(message: string) {
   stopLive(true);
+  delete document.body.dataset.health;
+  (document.getElementById("palette") as HTMLDialogElement | null)?.close();
   state.health = null; clearInterval(state.healthTimer); state.healthTimer = undefined; clearTimeout(state.noticeTimer);
   listPages.clear(); clearTimeout(cs.timer); cs.epoch++; cs.requestVersion++; cs.chatVersion++; cs.detailVersion++;
   runtimeHooks.resetMemory?.(); runtimeHooks.clearRequestDetail?.(); runtimeHooks.resetUsageFilter?.(); runtimeHooks.resetChatTrace?.();
@@ -219,7 +230,7 @@ Object.assign(runtimeHooks, {
   },
   openUsage: (criteria: Parameters<NonNullable<typeof runtimeHooks.openUsage>>[0]) => { void ensureUsage().then(u => u.openUsage(criteria)).catch(fail); },
   openTurnTrace: (thread: string, turnId: string, focusId?: string) => { void ensureTurnTrace().then(m => m.openTurnTrace(thread, turnId, focusId)).catch(fail); },
-  chooseChat: (key: string, locateTurn?: string | null) => { void ensureChat().then(([c]) => c.chooseChat(key, locateTurn)).catch(fail); },
+  chooseChat: (key: string, locateTurn?: string | null) => ensureChat().then(([c]) => c.chooseChat(key, locateTurn)).catch(fail),
   chooseSubagent: (thread: string, id: string, summary: string) => { void ensureChat().then(([c]) => c.chooseSubagent(thread, id, summary)).catch(fail); },
   openHistory: (thread: string) => { void ensureChat().then(([c]) => c.openHistory(thread)).catch(fail); },
   resetThread: (thread: string, trigger?: HTMLButtonElement) => ensureChat().then(([c]) => c.resetThread(thread, trigger)).catch(fail),
@@ -244,9 +255,14 @@ for (const b of document.querySelectorAll<HTMLButtonElement>(".nav-btn[data-view
   b.addEventListener("pointerenter", () => prefetchView(v), { passive: true });
   b.addEventListener("focusin", () => prefetchView(v), { passive: true });
 }
+$("palette-open").addEventListener("click", openPalette);
+$("rail-mark").addEventListener("click", openPalette);
 $("shortcuts-btn").addEventListener("click", () => { const d = dlg("shortcuts-dialog"); if (d.open) d.close(); else d.showModal(); });
 $("shortcuts-close").addEventListener("click", () => dlg("shortcuts-dialog").close());
 const VIEWS = ["chat", "inbox", "memory", "workspace", "models", "operations", "access", "usage"] as const;
+document.addEventListener("keydown", e => {
+  if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === "k") { e.preventDefault(); openPalette(); }
+});
 document.addEventListener("keydown", e => {
   if (!readToken() || $("app").hidden || e.metaKey || e.ctrlKey || e.altKey || e.isComposing) return;
   const tgt = e.target as HTMLElement | null;
@@ -255,6 +271,7 @@ document.addEventListener("keydown", e => {
   if (modal && modal !== $("shortcuts-dialog")) return;
   if (e.key === "?") { e.preventDefault(); const d = dlg("shortcuts-dialog"); if (d.open) d.close(); else d.showModal(); return; }
   if (dlg("shortcuts-dialog").open) return;
+  if (e.key === "/") { e.preventDefault(); openPalette(); return; }
   if (e.key >= "1" && e.key <= "8") { e.preventDefault(); consoleView(VIEWS[Number(e.key) - 1]!); return; }
   if (e.key === "r") {
     e.preventDefault(); void refresh();

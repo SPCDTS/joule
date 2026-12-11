@@ -15,6 +15,7 @@ export async function loadHealth() {
   const epoch = cs.epoch, report = await readApi(G.health, "GET", "/admin/health"); if (epoch !== cs.epoch) return;
   state.health = report;
   const [ot, otTone] = HEALTH_TEXT[report.overall]; $("health").textContent = ot; $("health").className = "pill " + otTone;
+  document.body.dataset.health = otTone;
   const [qt, qtTone] = COMP_STATE[report.components.bridge]; $("health-qq").textContent = report.components.bridge === "ready" ? "QQ 已连接" : "QQ " + qt; $("health-qq").className = "pill " + (report.components.bridge === "ready" ? "ok" : qtTone);
   const [mt, mtTone] = COMP_STATE[report.components.model]; $("health-model").textContent = report.components.model === "ready" ? "模型可用" : "模型" + mt; $("health-model").className = "pill " + mtTone;
   const ab = $("health-alerts");
@@ -41,6 +42,7 @@ export async function loadOverview() {
   const model = o.model, healthy = !("unavailable" in model);
   if (!state.health) {
     $("health").textContent = "Worker 在线"; $("health").className = "pill ok";
+    document.body.dataset.health = "ok";
     $("health-qq").textContent = o.bridge.connected ? "QQ 已连接" : "QQ 未连接"; $("health-qq").className = "pill " + (o.bridge.connected ? "ok" : "bad");
     $("health-model").textContent = healthy ? "模型可用" : "模型不可用"; $("health-model").className = "pill " + (healthy ? "ok" : "bad");
   }

@@ -300,10 +300,21 @@ async function test({ call, evaluate, errors }) {
     }
     await perform(tabs.ref, "setValue", [labels.at(-1)]); assert.equal(await selected(), labels.at(-1));
     if (view === "models") {
+      await waitVisibility('#settings-section .kv-form[data-synced="1"]', true);
+      assert.equal(await evaluate(() => document.getElementById("edit-dock").hidden), true);
+      const prevGroups = await evaluate(() => document.getElementById("s-groups").value);
+      await evaluate(() => {
+        const el = document.getElementById("s-groups");
+        el.value = "12345";
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+      });
       await settle();
-      const previewRows = await evaluate(() => document.querySelectorAll("#settings-section .fold-preview .fold-row").length);
-      assert.ok(previewRows >= 3, "QQ 响应与状态折叠摘要应包含字段：" + previewRows);
-      assert.equal(await evaluate(() => document.querySelector("#settings-section .fold-sheet").open), false);
+      assert.equal(await evaluate(() => document.getElementById("edit-dock").hidden), false);
+      assert.match(await evaluate(() => document.getElementById("edit-dock-count").textContent), /1/);
+      await click("#edit-dock-undo");
+      await settle();
+      assert.equal(await evaluate(() => document.getElementById("s-groups").value), prevGroups);
+      assert.equal(await evaluate(() => document.getElementById("edit-dock").hidden), true);
     }
   }
   await click('[data-view="workspace"]'); await waitVisibility("#workspace-current", true);
@@ -315,6 +326,20 @@ async function test({ call, evaluate, errors }) {
   await click(".ws-file-row"); await waitVisibility("#workspace-file-preview", true);
   assert.match(await evaluate(() => document.getElementById("workspace-file-preview").textContent), /示例笔记/);
   await screenshot("desktop-management");
+
+  await click("#palette-open");
+  await waitVisibility("#palette[open]", true);
+  await evaluate(() => {
+    const inp = document.getElementById("palette-input");
+    inp.value = "QQ 响应";
+    inp.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await settle();
+  assert.ok(await evaluate(() => document.querySelectorAll("#palette-list [role='option']").length > 0));
+  await focus("#palette-input");
+  await key("Enter");
+  await waitVisibility("#palette[open]", false);
+  assert.equal(await selected(), "QQ 响应与状态");
 
   const nav = (await visibleEntries()).find(x => x.component === "button" && x.label === "与 Joule 对话");
   assert.ok(nav); await perform(nav.ref, "press");

@@ -1,8 +1,8 @@
-import { el } from "./dom";
+type ControlElement = HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement;
 
 let initialized = false;
-
-type ControlElement = HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement;
+let activeForm: HTMLElement | null = null;
+const baselines = new WeakMap<Element, string>();
 
 function isControlElement(node: Element): node is ControlElement {
   return node.localName === "input" || node.localName === "select" || node.localName === "textarea";
@@ -44,75 +44,99 @@ export function syncFilterBadges(root: ParentNode = document): void {
   }
 }
 
-function fieldLabelText(field: HTMLElement, sheet: HTMLDetailsElement): string {
-  if (field.id) {
-    const explicit = sheet.querySelector<HTMLLabelElement>(`label[for="${CSS.escape(field.id)}"]`);
-    if (explicit?.textContent) return explicit.textContent.trim();
-  }
-  const near = field.closest(".field")?.querySelector("label");
-  if (near?.textContent) return near.textContent.trim();
-  const wrap = field.closest("label");
-  if (wrap?.textContent) return wrap.textContent.trim();
-  return field.getAttribute("aria-label")?.trim() || field.id || "";
-}
-
-function fieldDisplayValue(field: ControlElement): string {
-  if (field.localName === "select") {
-    const select = field as HTMLSelectElement;
-    const opt = [...select.options].find(o => o.value === select.value) ?? select.options[select.selectedIndex];
-    const text = (opt?.textContent ?? "").trim() || (select.value ?? "").trim();
-    return text || "未设置";
-  }
-  if (field.localName === "input") {
-    const input = field as HTMLInputElement;
-    if (input.type === "checkbox" || input.type === "radio") return input.checked ? "已启用" : "未启用";
-    if (input.type === "password") {
-      if ((input.value ?? "").trim()) return "已配置";
-      return (input.placeholder ?? "").includes("已") ? "已保留" : "未设置";
-    }
-  }
-  const compact = (field.value ?? "").trim().replace(/\s+/g, " ");
-  if (!compact) return "未设置";
-  return compact.length > 64 ? compact.slice(0, 64) + "…" : compact;
-}
-
-function findFoldParts(fold: Element): { preview: HTMLElement | null; sheet: HTMLDetailsElement | null } {
-  let preview: HTMLElement | null = null;
-  let sheet: HTMLDetailsElement | null = null;
-  for (const child of fold.children) {
-    if (!preview && child.localName === "dl" && child.classList.contains("fold-preview")) preview = child as HTMLElement;
-    else if (!sheet && child.localName === "details" && child.classList.contains("fold-sheet")) sheet = child as HTMLDetailsElement;
-  }
-  return { preview, sheet };
-}
-
-export function renderPreview(fold: Element): void {
-  const { preview, sheet } = findFoldParts(fold);
-  if (!preview || !sheet) return;
-  preview.hidden = Boolean(sheet.open);
-  const rows: HTMLElement[] = [];
-  const seen = new Set<HTMLElement>();
-  for (const node of sheet.querySelectorAll("input, select, textarea")) {
-    if (!isControlElement(node) || seen.has(node)) continue;
-    if (node.closest("details") !== sheet) continue;
+function controlsOf(form: Element): ControlElement[] {
+  const list: ControlElement[] = [];
+  for (const node of form.querySelectorAll("input, select, textarea")) {
+    if (!isControlElement(node)) continue;
     if (node.localName === "input") {
       const t = (node as HTMLInputElement).type;
-      if (t === "hidden" || t === "submit" || t === "button" || t === "reset") continue;
+      if (t === "hidden" || t === "submit" || t === "button" || t === "reset" || t === "file") continue;
     }
-    seen.add(node);
-    const label = fieldLabelText(node, sheet);
-    if (!label) continue;
-    rows.push(el("div", { className: "fold-row" }, [
-      el("dt", { text: label }),
-      el("dd", { text: fieldDisplayValue(node) }),
-    ]));
+    if ((node as HTMLInputElement | HTMLTextAreaElement).readOnly) continue;
+    const details = node.closest("details");
+    if (details && form.contains(details)) continue;
+    list.push(node);
   }
-  preview.replaceChildren(...rows);
+  return list;
+}
+
+function valueOf(control: ControlElement): string {
+  if (control.localName === "input") {
+    const t = (control as HTMLInputElement).type;
+    if (t === "checkbox" || t === "radio") return String(Boolean((control as HTMLInputElement).checked));
+  }
+  return control.value ?? "";
+}
+
+function snapshot(form: HTMLElement): void {
+  for (const control of controlsOf(form)) {
+    baselines.set(control, valueOf(control));
+    delete control.dataset.dirty;
+  }
+  form.dataset.synced = "1";
+}
+
+function hideDock(): void {
+  const dock = document.getElementById("edit-dock");
+  if (dock) dock.hidden = true;
+}
+
+function updateDock(form: HTMLElement): void {
+  const dock = document.getElementById("edit-dock");
+  const countEl = document.getElementById("edit-dock-count");
+  if (!dock || !countEl) return;
+  let dirty = 0;
+  for (const control of controlsOf(form)) {
+    if (!baselines.has(control)) baselines.set(control, valueOf(control));
+    const isDirty = valueOf(control) !== baselines.get(control);
+    if (isDirty) {
+      control.dataset.dirty = "1";
+      dirty++;
+    } else {
+      delete control.dataset.dirty;
+    }
+  }
+  if (dirty > 0) {
+    activeForm = form;
+    countEl.textContent = `${dirty} 处修改未保存`;
+    dock.hidden = false;
+  } else {
+    dock.hidden = true;
+  }
+}
+
+function undo(): void {
+  if (!activeForm) { hideDock(); return; }
+  for (const control of controlsOf(activeForm)) {
+    const base = baselines.get(control);
+    if (base === undefined) continue;
+    if (control.localName === "input" && ((control as HTMLInputElement).type === "checkbox" || (control as HTMLInputElement).type === "radio")) {
+      (control as HTMLInputElement).checked = base === "true";
+    } else {
+      control.value = base;
+    }
+    delete control.dataset.dirty;
+    control.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+  hideDock();
+}
+
+function save(): void {
+  if (!activeForm) return;
+  const saveId = activeForm.dataset.save;
+  if (!saveId) return;
+  const button = document.getElementById(saveId) as HTMLButtonElement | null;
+  if (!button || button.disabled) return;
+  if (button.type === "submit" && button.form) button.form.requestSubmit(button);
+  else button.click();
+  snapshot(activeForm);
+  hideDock();
 }
 
 export function syncDisclosure(root: ParentNode = document): void {
   syncFilterBadges(root);
-  for (const fold of root.querySelectorAll(".edit-fold")) renderPreview(fold);
+  for (const form of root.querySelectorAll<HTMLElement>(".kv-form")) snapshot(form);
+  if (activeForm && (root === document || (root as Element).contains?.(activeForm))) hideDock();
 }
 
 export function initDisclosure(): void {
@@ -132,22 +156,44 @@ export function initDisclosure(): void {
     toggle.setAttribute("aria-expanded", panel.hidden ? "false" : "true");
   });
 
-  document.addEventListener("toggle", event => {
+  document.addEventListener("focusin", event => {
     const target = event.target;
-    if (!(target instanceof Element) || target.localName !== "details" || !target.classList.contains("fold-sheet")) return;
-    const fold = target.parentElement;
-    if (fold?.classList.contains("edit-fold")) renderPreview(fold);
+    if (!(target instanceof Element) || !isControlElement(target)) return;
+    const form = target.closest<HTMLElement>(".kv-form");
+    if (!form) return;
+    if (!baselines.has(target) && controlsOf(form).includes(target)) {
+      baselines.set(target, valueOf(target));
+    }
   }, true);
 
   const onFieldChange = (event: Event) => {
     const target = event.target;
     if (!(target instanceof Element)) return;
-    const fold = target.closest(".edit-fold");
-    if (fold) renderPreview(fold);
     if (target.closest(".filter-panel")) syncFilterBadges();
+    const form = target.closest<HTMLElement>(".kv-form");
+    if (form && isControlElement(target) && controlsOf(form).includes(target)) {
+      updateDock(form);
+    }
   };
   document.addEventListener("input", onFieldChange);
   document.addEventListener("change", onFieldChange);
+
+  document.getElementById("edit-dock-undo")?.addEventListener("click", undo);
+  document.getElementById("edit-dock-save")?.addEventListener("click", save);
+
+  document.addEventListener("keydown", event => {
+    const dock = document.getElementById("edit-dock");
+    if (!dock || dock.hidden) return;
+    if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === "s") {
+      event.preventDefault();
+      save();
+      return;
+    }
+    if (event.key === "Escape" && activeForm && activeForm.contains(document.activeElement)) {
+      event.preventDefault();
+      undo();
+    }
+  });
 
   syncDisclosure();
 }

@@ -57,6 +57,8 @@ export function countUp(el: HTMLElement, to: number, format: (n: number) => stri
   activeCounts.set(el, requestAnimationFrame(tick));
 }
 
+let swapGen = 0;
+
 /** Run a theme switch wrapped in a circular View Transition when supported. */
 export function withViewTransition(x: number, y: number, update: () => void): void {
   const doc = document as Document & { startViewTransition?: (cb: () => void) => unknown };
@@ -68,4 +70,23 @@ export function withViewTransition(x: number, y: number, update: () => void): vo
     return;
   }
   update();
+}
+
+/** Morph between console views using View Transitions on the main pane and nav glow. */
+export function swapView(update: () => void): Promise<void> {
+  const doc = document as Document & {
+    startViewTransition?: (cb: () => void) => { updateCallbackDone: Promise<void>; finished: Promise<void> };
+  };
+  if (typeof doc.startViewTransition !== "function" || !motionOk()) {
+    update();
+    return Promise.resolve();
+  }
+  const id = ++swapGen;
+  const root = document.documentElement;
+  root.classList.add("fx-swap");
+  const t = doc.startViewTransition(update);
+  void t.finished.finally(() => {
+    if (id === swapGen) root.classList.remove("fx-swap");
+  });
+  return t.updateCallbackDone;
 }

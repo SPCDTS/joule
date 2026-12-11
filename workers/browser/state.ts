@@ -31,7 +31,7 @@ export const runtimeHooks: {
   refreshChatChildren?: (force?: boolean, thread?: string) => void;
   expandChatThread?: (thread: string) => void;
   resetChatNavigation?: () => void;
-  chooseChat?: (key: string, locateTurn?: string | null) => void;
+  chooseChat?: (key: string, locateTurn?: string | null) => Promise<void> | void;
   chooseSubagent?: (thread: string, id: string, summary: string) => void;
   renderConsoleThreads?: () => void;
   renderChatHeader?: () => void;

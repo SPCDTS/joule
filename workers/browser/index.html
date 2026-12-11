@@ -33,37 +33,38 @@
 <div id="app" hidden>
 <aside class="sidebar">
   <div class="brand-row">
-    <div class="wordmark"><img class="mark" src="__JOULE_PNG__" alt="Joule" width="25" height="25" decoding="async">Joule</div>
-    <div class="brand-actions"><button id="shortcuts-btn" class="env-badge theme-btn" type="button" aria-label="快捷键说明" title="快捷键 (?)">?</button><button id="admin-theme-toggle" class="env-badge theme-btn" type="button" aria-label="切换明暗主题">LIGHT</button></div>
+    <button id="rail-mark" class="rail-mark" type="button" aria-label="召唤 Joule 命令面板（⌘K）" title="召唤 Joule（⌘K）"><img class="mark" src="__JOULE_PNG__" alt="" width="32" height="32" decoding="async"><span class="rail-word">Joule</span></button>
   </div>
+  <button id="palette-open" class="palette-trigger" type="button" aria-label="命令面板" title="命令面板（⌘K）"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg><span class="nav-label">搜索或执行命令</span><kbd>⌘K</kbd></button>
   <nav aria-label="管理台导航">
     <div class="manage-nav-label">与 Joule 共事</div>
-    <ui-button><button type="button" class="nav-btn" data-view="chat"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8Z"/></svg>与 Joule 对话</button></ui-button>
-    <ui-button><button type="button" class="nav-btn" data-view="inbox"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16v12H5.17L4 17.17V4Z"/><path d="M8 9h8M8 13h5"/></svg>提案与收件箱</button></ui-button>
-    <ui-button><button type="button" class="nav-btn" data-view="memory"><svg viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v6c0 1.66 3.58 3 8 3s8-1.34 8-3V5"/><path d="M4 11v6c0 1.66 3.58 3 8 3s8-1.34 8-3v-6"/></svg>大脑与记忆</button></ui-button>
-    <ui-button><button type="button" class="nav-btn" data-view="workspace"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>工作区</button></ui-button>
+    <ui-button><button type="button" class="nav-btn" data-view="chat"><span class="nav-glow" aria-hidden="true"></span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8Z"/></svg><span class="nav-label">与 Joule 对话</span></button></ui-button>
+    <ui-button><button type="button" class="nav-btn" data-view="inbox"><span class="nav-glow" aria-hidden="true"></span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16v12H5.17L4 17.17V4Z"/><path d="M8 9h8M8 13h5"/></svg><span class="nav-label">提案与收件箱</span></button></ui-button>
+    <ui-button><button type="button" class="nav-btn" data-view="memory"><span class="nav-glow" aria-hidden="true"></span><svg viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v6c0 1.66 3.58 3 8 3s8-1.34 8-3V5"/><path d="M4 11v6c0 1.66 3.58 3 8 3s8-1.34 8-3v-6"/></svg><span class="nav-label">大脑与记忆</span></button></ui-button>
+    <ui-button><button type="button" class="nav-btn" data-view="workspace"><span class="nav-glow" aria-hidden="true"></span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg><span class="nav-label">工作区</span></button></ui-button>
     <div class="manage-nav-label">系统与连接</div>
-    <ui-button><button type="button" class="nav-btn" data-view="models"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4"/><circle cx="12" cy="12" r="3"/></svg>模型与接入</button></ui-button>
-    <ui-button><button type="button" class="nav-btn" data-view="operations"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>任务与事件</button></ui-button>
-    <ui-button><button type="button" class="nav-btn" data-view="access"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/></svg>运维与诊断</button></ui-button>
-    <ui-button><button type="button" class="nav-btn" data-view="usage" aria-current="page"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3v18h18"/><path d="M7 14l4-4 4 3 5-6"/></svg>用量与请求</button></ui-button>
+    <ui-button><button type="button" class="nav-btn" data-view="models"><span class="nav-glow" aria-hidden="true"></span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4"/><circle cx="12" cy="12" r="3"/></svg><span class="nav-label">模型与接入</span></button></ui-button>
+    <ui-button><button type="button" class="nav-btn" data-view="operations"><span class="nav-glow" aria-hidden="true"></span><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><span class="nav-label">任务与事件</span></button></ui-button>
+    <ui-button><button type="button" class="nav-btn" data-view="access"><span class="nav-glow" aria-hidden="true"></span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/></svg><span class="nav-label">运维与诊断</span></button></ui-button>
+    <ui-button><button type="button" class="nav-btn" data-view="usage" aria-current="page"><span class="nav-glow" aria-hidden="true"></span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3v18h18"/><path d="M7 14l4-4 4 3 5-6"/></svg><span class="nav-label">用量与请求</span></button></ui-button>
   </nav>
   <div class="health-dock">
     <div class="health-pills"><span id="health" class="pill neutral">加载中</span><span id="health-qq" class="pill neutral">QQ 待检测</span><span id="health-model" class="pill neutral">模型待检测</span><button id="health-alerts" class="pill warn health-pill-btn" type="button" hidden>0 条告警</button></div>
     <div id="health-components" class="health-components" hidden></div>
     <div id="commit" class="mono muted small"></div>
-    <div class="health-foot"><div id="refreshed" class="muted small"></div><button id="logout" class="icon-btn" type="button" aria-label="登出" title="登出"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg></button></div>
+    <div class="health-foot"><div id="refreshed" class="muted small"></div><button id="shortcuts-btn" class="env-badge theme-btn" type="button" aria-label="快捷键说明" title="快捷键 (?)">?</button><button id="admin-theme-toggle" class="env-badge theme-btn" type="button" aria-label="切换明暗主题">LIGHT</button><button id="logout" class="icon-btn" type="button" aria-label="登出" title="登出"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg></button></div>
   </div>
 </aside>
 <main>
 <div id="status" class="status-line" role="status" hidden></div>
+<div id="edit-dock" class="edit-dock" role="region" aria-label="未保存的修改" hidden><span class="edit-dock-dot" aria-hidden="true"></span><span id="edit-dock-count">0 处修改未保存</span><button id="edit-dock-undo" class="btn compact" type="button" title="撤销（Esc）">撤销</button><button id="edit-dock-save" class="btn compact primary" type="button" title="保存（⌘S）">保存</button></div>
 <section id="view-requests">
   <div class="console-head">
     <div class="head-title"><h1 id="requests-heading">用量与请求</h1><p id="requests-subtitle" class="muted small">按时间、会话和模型汇总用量与请求明细</p></div>
     <div class="head-actions">
       <div class="seg" role="group" aria-label="时间范围"><button type="button" class="seg-btn" data-range="24" aria-pressed="true">24h</button><button type="button" class="seg-btn" data-range="168" aria-pressed="false">7d</button><button type="button" class="seg-btn" data-range="720" aria-pressed="false">30d</button></div>
       <button id="req-filter-toggle" class="icon-btn" type="button" aria-expanded="false" aria-controls="req-filter-panel" aria-label="筛选" title="筛选"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16l-6 8v5l-4 2v-7z"/></svg><span id="req-filter-count" class="icon-badge" hidden></span></button>
-      <button id="req-refresh" class="icon-btn" type="button" aria-label="刷新数据" title="刷新数据"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button>
+      <button id="req-refresh" class="icon-btn" type="button" data-cmd="刷新用量" aria-label="刷新数据" title="刷新数据"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button>
     </div>
   </div>
   <div id="req-active-filters" class="active-filters" hidden></div>
@@ -140,23 +141,15 @@
     <ui-tabs-panel value="models-core" keep-mounted>
       <section class="card" id="model-section"><div class="section-head"><h2 class="h2">模型与账号</h2><span class="muted small">存在 Registry，切换后下一回合生效</span></div>
         <div class="pair split-pair">
-          <div class="stack">
+          <div class="stack kv-form" data-save="m-save">
             <div class="row kv-inline"><span class="muted small">当前生效</span><span id="m-current" class="mono">-</span></div>
-            <div class="edit-fold">
-              <dl class="fold-preview"></dl>
-              <details class="fold-sheet">
-                <summary class="fold-edit">编辑模型</summary>
-                <div class="stack flat-stack">
-                  <div class="field"><label for="m-model">模型</label><select id="m-model"></select></div>
-                  <div class="field"><label for="m-effort">推理强度</label><select id="m-effort"><option value="">模型默认</option><option value="low">low</option><option value="medium">medium</option><option value="high">high</option><option value="xhigh">xhigh</option></select></div>
-                  <div class="field"><label for="m-sub-model">子任务默认模型</label><select id="m-sub-model"></select></div>
-                  <div class="field"><label for="m-sub-effort">子任务推理强度</label><select id="m-sub-effort"><option value="">模型默认</option><option value="low">low</option><option value="medium">medium</option><option value="high">high</option><option value="xhigh">xhigh</option></select></div>
-                  <div class="field"><label for="m-bg-model">后台模型</label><select id="m-bg-model"></select></div>
-                  <div class="field"><label for="m-bg-effort">后台推理强度</label><select id="m-bg-effort"><option value="">默认 low</option><option value="low">low</option><option value="medium">medium</option><option value="high">high</option><option value="xhigh">xhigh</option></select></div>
-                  <div class="row"><button id="m-save" class="btn primary" type="button">切换</button><button id="m-sub-reset" class="btn" type="button" hidden>恢复跟随主模型</button><button id="m-bg-reset" class="btn" type="button" hidden>恢复后台默认</button></div>
-                </div>
-              </details>
-            </div>
+            <div class="field"><label for="m-model">模型</label><select id="m-model"></select></div>
+            <div class="field"><label for="m-effort">推理强度</label><select id="m-effort"><option value="">模型默认</option><option value="low">low</option><option value="medium">medium</option><option value="high">high</option><option value="xhigh">xhigh</option></select></div>
+            <div class="field"><label for="m-sub-model">子任务默认模型</label><select id="m-sub-model"></select></div>
+            <div class="field"><label for="m-sub-effort">子任务推理强度</label><select id="m-sub-effort"><option value="">模型默认</option><option value="low">low</option><option value="medium">medium</option><option value="high">high</option><option value="xhigh">xhigh</option></select></div>
+            <div class="field"><label for="m-bg-model">后台模型</label><select id="m-bg-model"></select></div>
+            <div class="field"><label for="m-bg-effort">后台推理强度</label><select id="m-bg-effort"><option value="">默认 low</option><option value="low">low</option><option value="medium">medium</option><option value="high">high</option><option value="xhigh">xhigh</option></select></div>
+            <div class="row"><button id="m-save" class="btn primary dock-proxy" type="button">切换</button><button id="m-sub-reset" class="btn" type="button" hidden>恢复跟随主模型</button><button id="m-bg-reset" class="btn" type="button" hidden>恢复后台默认</button></div>
           </div>
           <div class="stack">
             <div class="row"><strong>Codex 原生登录</strong><span id="codex-status" class="pill neutral">-</span></div>
@@ -165,7 +158,7 @@
               <summary class="fold-edit">管理账号</summary>
               <div class="stack flat-stack">
                 <select id="codex-accounts" aria-label="ChatGPT 账号"></select>
-                <div class="row"><button id="codex-select" class="btn" type="button">使用所选账号</button><button id="codex-start" class="btn primary" type="button">授权所选账号</button><button id="codex-logout" class="btn danger" type="button" hidden>登出</button><button id="codex-refresh" class="btn" type="button">刷新状态</button><button id="codex-catalog" class="btn" type="button">刷新模型列表</button></div>
+                <div class="row"><button id="codex-select" class="btn" type="button">使用所选账号</button><button id="codex-start" class="btn primary" type="button">授权所选账号</button><button id="codex-logout" class="btn danger" type="button" hidden>登出</button><button id="codex-refresh" class="btn" type="button" data-cmd="刷新 Codex 状态">刷新状态</button><button id="codex-catalog" class="btn" type="button" data-cmd="刷新模型列表">刷新模型列表</button></div>
               </div>
             </details>
             <div id="codex-pending" class="stack pending-box" hidden><a class="btn" href="/admin/model/oauth/codex/helper.mjs" download="chatgpt-login.mjs">下载授权助手</a><input id="codex-command" type="text" readonly aria-label="运行命令"><div class="link-box"><input id="codex-ticket" type="text" readonly aria-label="配对码"><button id="codex-copy" class="btn" type="button">复制配对码</button></div></div>
@@ -194,7 +187,7 @@
     </ui-tabs-panel>
     <ui-tabs-panel value="models-cua" keep-mounted>
       <section class="card" id="cua-grants-section">
-        <div class="section-head"><h2 class="h2">Cua 设备管理</h2><div class="grow"></div><div class="row"><button type="button" class="icon-btn" id="cua-grant-reload" aria-label="刷新设备" title="刷新设备"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button><button type="button" class="btn primary" id="cua-pair-add" disabled>+ 添加桌面设备</button><button type="button" class="btn" id="cua-android-add">+ 添加 Android 设备</button></div></div>
+        <div class="section-head"><h2 class="h2">Cua 设备管理</h2><div class="grow"></div><div class="row"><button type="button" class="icon-btn" id="cua-grant-reload" data-cmd="刷新 Cua 设备" aria-label="刷新设备" title="刷新设备"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button><button type="button" class="btn primary" id="cua-pair-add" disabled>+ 添加桌面设备</button><button type="button" class="btn" id="cua-android-add" data-cmd="添加 Android 设备">+ 添加 Android 设备</button></div></div>
         <div class="stack">
           <div id="cua-android-panel" class="cua-setup-card stack" hidden></div>
           <form id="cua-setup-form" class="cua-setup-card stack" hidden><div class="row"><label for="cua-setup-token">VPS 桥令牌</label><input id="cua-setup-token" type="password" required minlength="32" maxlength="256" autocomplete="new-password"><button id="cua-setup-enable" type="submit" class="btn primary">启用 Cua</button></div></form>
@@ -212,21 +205,15 @@
     <ui-tabs-panel value="models-qq" keep-mounted>
       <section class="card" id="settings-section"><div class="section-head"><h2 class="h2">QQ 响应与抽取设置</h2></div>
         <div class="stack">
-          <div class="edit-fold">
-            <dl class="fold-preview"></dl>
-            <details class="fold-sheet">
-              <summary class="fold-edit">编辑设置</summary>
-              <div class="stack flat-stack">
-                <div class="grid-fields">
-                  <div class="field"><label for="s-trigger">群里触发方式</label><select id="s-trigger"><option value="mention_or_reply">@机器人 或 回复它</option><option value="mention_only">只 @机器人</option><option value="off">群里不响应</option></select></div>
-                  <div class="field"><label for="s-reply-guard">防漏发回复兜底</label><select id="s-reply-guard"><option value="on">开启</option><option value="off">关闭</option></select></div>
-                  <div class="field"><label for="s-groups">允许的群</label><input id="s-groups" type="text" inputmode="numeric"></div>
-                  <div class="field"><label for="s-users">允许私聊的用户</label><input id="s-users" type="text" inputmode="numeric"></div>
-                  <div class="field"><label for="s-extract">记忆抽取命名空间</label><input id="s-extract" type="text"></div>
-                </div>
-                <div id="s-defaults" class="muted small"></div><div class="row"><button id="s-save" class="btn primary" type="button">保存</button><span id="s-meta" class="muted small"></span></div><div id="s-secrets" class="note"></div>
-              </div>
-            </details>
+          <div class="kv-form" data-save="s-save">
+            <div class="grid-fields">
+              <div class="field"><label for="s-trigger">群里触发方式</label><select id="s-trigger"><option value="mention_or_reply">@机器人 或 回复它</option><option value="mention_only">只 @机器人</option><option value="off">群里不响应</option></select></div>
+              <div class="field"><label for="s-reply-guard">防漏发回复兜底</label><select id="s-reply-guard"><option value="on">开启</option><option value="off">关闭</option></select></div>
+              <div class="field"><label for="s-groups">允许的群</label><input id="s-groups" type="text" inputmode="numeric"></div>
+              <div class="field"><label for="s-users">允许私聊的用户</label><input id="s-users" type="text" inputmode="numeric"></div>
+              <div class="field"><label for="s-extract">记忆抽取命名空间</label><input id="s-extract" type="text"></div>
+            </div>
+            <div id="s-defaults" class="muted small"></div><div class="row"><button id="s-save" class="btn primary dock-proxy" type="button">保存</button><span id="s-meta" class="muted small"></span></div><div id="s-secrets" class="note"></div>
           </div>
         </div>
       </section>
@@ -244,14 +231,14 @@
     </div>
     <ui-tabs-panel value="inbox-proposals" keep-mounted>
       <section class="card" id="proposals-section">
-        <div class="section-head"><h2 class="h2">高风险动作提案</h2><span id="proposals-meta" class="muted small"></span><div class="grow"></div><button class="icon-btn" type="button" data-filter-toggle="proposal-filter-panel" aria-expanded="false" aria-controls="proposal-filter-panel" aria-label="筛选提案" title="筛选提案"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16l-6 8v5l-4 2v-7z"/></svg><span class="icon-badge" hidden></span></button><button id="proposals-reload" class="icon-btn" type="button" aria-label="刷新" title="刷新"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button></div>
+        <div class="section-head"><h2 class="h2">高风险动作提案</h2><span id="proposals-meta" class="muted small"></span><div class="grow"></div><button class="icon-btn" type="button" data-filter-toggle="proposal-filter-panel" aria-expanded="false" aria-controls="proposal-filter-panel" aria-label="筛选提案" title="筛选提案"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16l-6 8v5l-4 2v-7z"/></svg><span class="icon-badge" hidden></span></button><button id="proposals-reload" class="icon-btn" type="button" data-cmd="刷新提案" aria-label="刷新" title="刷新"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button></div>
         <div id="proposal-filter-panel" class="filters filter-panel" hidden><label>状态<select id="proposal-status"><option value="">全部</option><option value="pending">待审批</option><option value="approved">已批准</option><option value="rejected">已拒绝</option><option value="executed">已执行</option><option value="expired">已过期</option></select></label></div>
         <div class="scroll"><table class="wide"><thead><tr><th>时间 / 来源线程</th><th>动作与风险</th><th>理由与参数</th><th>状态</th><th>操作</th></tr></thead><tbody id="proposals-list"></tbody></table></div>
       </section>
     </ui-tabs-panel>
     <ui-tabs-panel value="inbox-external" keep-mounted>
       <section class="card" id="external-inbox-section">
-        <div class="section-head"><h2 class="h2">外部通道收件箱</h2><span id="inbox-meta" class="muted small"></span><div class="grow"></div><button id="inbox-reload" class="icon-btn" type="button" aria-label="刷新" title="刷新"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button></div>
+        <div class="section-head"><h2 class="h2">外部通道收件箱</h2><span id="inbox-meta" class="muted small"></span><div class="grow"></div><button id="inbox-reload" class="icon-btn" type="button" data-cmd="刷新外部收件箱" aria-label="刷新" title="刷新"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button></div>
         <div class="scroll"><table class="wide"><thead><tr><th>时间 / 渠道</th><th>发送方</th><th>主题与摘要</th><th>状态</th><th>操作</th></tr></thead><tbody id="external-inbox-list"></tbody></table></div>
       </section>
     </ui-tabs-panel>
@@ -262,7 +249,7 @@
     </div>
     <ui-tabs-panel value="memory-entries" keep-mounted>
       <section class="card" id="memory-section">
-        <div class="section-head"><h2 id="mem-title" class="h2">统一大脑记忆</h2><span id="mem-meta" class="muted small"></span><div class="grow"></div><label for="mem-q" class="sr-only">搜索记忆</label><input id="mem-q" type="search" placeholder="搜索记忆" class="search-sm"><button class="icon-btn" type="button" data-filter-toggle="mem-filter-panel" aria-expanded="false" aria-controls="mem-filter-panel" aria-label="筛选记忆" title="筛选记忆"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16l-6 8v5l-4 2v-7z"/></svg><span class="icon-badge" hidden></span></button><button id="mem-refresh" class="icon-btn" type="button" aria-label="刷新" title="刷新"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button><button id="mem-consolidate" class="btn compact" type="button">整理与合成画像</button><button id="mem-add" class="btn compact primary" type="button">新增记忆</button></div>
+        <div class="section-head"><h2 id="mem-title" class="h2">统一大脑记忆</h2><span id="mem-meta" class="muted small"></span><div class="grow"></div><label for="mem-q" class="sr-only">搜索记忆</label><input id="mem-q" type="search" placeholder="搜索记忆" class="search-sm"><button class="icon-btn" type="button" data-filter-toggle="mem-filter-panel" aria-expanded="false" aria-controls="mem-filter-panel" aria-label="筛选记忆" title="筛选记忆"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16l-6 8v5l-4 2v-7z"/></svg><span class="icon-badge" hidden></span></button><button id="mem-refresh" class="icon-btn" type="button" data-cmd="刷新记忆" aria-label="刷新" title="刷新"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button><button id="mem-consolidate" class="btn compact" type="button" data-cmd="整理与合成画像">整理与合成画像</button><button id="mem-add" class="btn compact primary" type="button" data-cmd="新增记忆">新增记忆</button></div>
         <div id="mem-filter-panel" class="filters filter-panel" hidden><label>状态<select id="mem-status"><option value="active">活跃</option><option value="all">全部</option><option value="done">已完成</option><option value="forgotten">已遗忘</option></select></label><label>领域<select id="mem-domain"><option value="">全部</option><option value="self">自我</option><option value="owner">主人</option><option value="person">联系人</option><option value="world">世界</option><option value="project">项目</option><option value="commitment">承诺</option></select></label><label>可见性<select id="mem-visibility"><option value="">全部</option><option value="owner_private">仅主人</option><option value="shared_with_person">共享联系人</option><option value="public_self">公开自我</option></select></label></div>
         <div class="memory-entries"><table><thead><tr><th>领域 / 可见性</th><th>内容</th><th>来源 / 状态</th><th></th></tr></thead><tbody id="memories"></tbody></table></div>
         <div class="memory-pagination pager"><span id="mem-page" class="muted small"></span><div class="row"><button id="mem-prev" class="btn" type="button">上一页</button><button id="mem-next" class="btn" type="button">下一页</button></div></div>
@@ -275,16 +262,16 @@
       <section class="card" id="skills-section"><div class="section-head"><h2 class="h2">技能目录</h2></div><div class="scroll"><table class="wide"><thead><tr><th>名称</th><th>描述</th><th>附件</th><th>状态</th><th></th></tr></thead><tbody id="skills"></tbody></table></div>
         <div class="stack"><details id="skill-editor" class="source form-disclosure"><summary>+ 新建 / 编辑 SKILL.md</summary><div class="stack flat-stack"><div class="field"><label for="skill-md">SKILL.md</label><textarea id="skill-md" class="mono" spellcheck="false"></textarea></div><div class="row"><button id="skill-save" class="btn primary" type="button">保存技能</button><button id="skill-new" class="btn" type="button">清空</button><span id="skill-meta" class="muted small"></span></div></div></details></div>
       </section>
-      <section class="card" id="skill-runtime-section"><div class="section-head"><h2 class="h2">Skill 加密登录态</h2><div class="grow"></div><button type="button" id="skill-runtime-refresh" class="icon-btn" aria-label="刷新" title="刷新"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button></div><div id="skill-runtime-list" class="stack"></div></section>
+      <section class="card" id="skill-runtime-section"><div class="section-head"><h2 class="h2">Skill 加密登录态</h2><div class="grow"></div><button type="button" id="skill-runtime-refresh" class="icon-btn" data-cmd="刷新 Skill 登录态" aria-label="刷新" title="刷新"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button></div><div id="skill-runtime-list" class="stack"></div></section>
     </ui-tabs-panel>
     <ui-tabs-panel value="memory-persona" keep-mounted>
       <section class="card" id="persona-section"><div class="section-head"><h2 class="h2">全局人格设定</h2><div class="grow"></div><span id="access-persona-revision" class="muted small"></span></div>
-        <form id="access-persona-form" class="stack"><label for="access-persona">全局人格与工作方式</label><textarea id="access-persona" maxlength="65536"></textarea><div class="row"><button id="access-persona-save" class="btn primary" type="submit" disabled>保存人格</button></div></form>
+        <form id="access-persona-form" class="stack kv-form" data-save="access-persona-save"><label for="access-persona">全局人格与工作方式</label><textarea id="access-persona" maxlength="65536"></textarea><div class="row"><button id="access-persona-save" class="btn primary dock-proxy" type="submit" disabled>保存人格</button></div></form>
       </section>
     </ui-tabs-panel>
     <ui-tabs-panel value="memory-mind" keep-mounted>
       <section class="card" id="mind-overview-section">
-        <div class="section-head"><h2 class="h2">统一大脑（MindDO）</h2><div class="grow"></div><button id="mind-reload" class="icon-btn" type="button" aria-label="刷新大脑" title="刷新大脑"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button></div>
+        <div class="section-head"><h2 class="h2">统一大脑（MindDO）</h2><div class="grow"></div><button id="mind-reload" class="icon-btn" type="button" data-cmd="刷新大脑" aria-label="刷新大脑" title="刷新大脑"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button></div>
         <div class="stack">
           <div class="cua-kpi-grid ops-kpi-grid">
             <div class="cua-kpi"><span class="muted small">联系人</span><strong id="mind-stat-people">-</strong></div>
@@ -294,35 +281,19 @@
             <div class="cua-kpi"><span class="muted small">待审提案</span><strong id="mind-stat-proposals">-</strong></div>
           </div>
           <div class="pair">
-            <form id="mind-self-form" class="card stack">
+            <form id="mind-self-form" class="card stack kv-form" data-save="mind-self-save">
               <div class="section-head"><h3 class="sub-h3">Joule 自我认知</h3></div>
-              <div class="edit-fold">
-                <dl class="fold-preview"></dl>
-                <details class="fold-sheet">
-                  <summary class="fold-edit">编辑</summary>
-                  <div class="stack flat-stack">
-                    <div class="field"><label for="mind-self-name">名字</label><input id="mind-self-name" type="text" maxlength="80"></div>
-                    <div class="field"><label for="mind-self-persona">自我设定</label><textarea id="mind-self-persona" class="short-area" maxlength="8192"></textarea></div>
-                    <div class="field"><label for="mind-self-boundaries">行为边界</label><textarea id="mind-self-boundaries" class="short-area" maxlength="4096"></textarea></div>
-                    <div class="field"><label for="mind-self-style">表达风格</label><input id="mind-self-style" type="text" maxlength="4096"></div>
-                    <div><button id="mind-self-save" class="btn primary" type="submit">保存自我认知</button></div>
-                  </div>
-                </details>
-              </div>
+              <div class="field"><label for="mind-self-name">名字</label><input id="mind-self-name" type="text" maxlength="80"></div>
+              <div class="field"><label for="mind-self-persona">自我设定</label><textarea id="mind-self-persona" class="short-area" maxlength="8192"></textarea></div>
+              <div class="field"><label for="mind-self-boundaries">行为边界</label><textarea id="mind-self-boundaries" class="short-area" maxlength="4096"></textarea></div>
+              <div class="field"><label for="mind-self-style">表达风格</label><input id="mind-self-style" type="text" maxlength="4096"></div>
+              <div><button id="mind-self-save" class="btn primary dock-proxy" type="submit">保存自我认知</button></div>
             </form>
-            <form id="mind-owner-form" class="card stack">
+            <form id="mind-owner-form" class="card stack kv-form" data-save="mind-owner-save">
               <div class="section-head"><h3 class="sub-h3">主人画像</h3></div>
-              <div class="edit-fold">
-                <dl class="fold-preview"></dl>
-                <details class="fold-sheet">
-                  <summary class="fold-edit">编辑</summary>
-                  <div class="stack flat-stack">
-                    <div class="field"><label for="mind-owner-summary">主人概况</label><textarea id="mind-owner-summary" class="mid-area" maxlength="8192"></textarea></div>
-                    <div class="field"><label for="mind-owner-preferences">偏好与习惯</label><textarea id="mind-owner-preferences" class="mid-area" maxlength="4096"></textarea></div>
-                    <div><button id="mind-owner-save" class="btn primary" type="submit">保存主人画像</button></div>
-                  </div>
-                </details>
-              </div>
+              <div class="field"><label for="mind-owner-summary">主人概况</label><textarea id="mind-owner-summary" class="mid-area" maxlength="8192"></textarea></div>
+              <div class="field"><label for="mind-owner-preferences">偏好与习惯</label><textarea id="mind-owner-preferences" class="mid-area" maxlength="4096"></textarea></div>
+              <div><button id="mind-owner-save" class="btn primary dock-proxy" type="submit">保存主人画像</button></div>
             </form>
           </div>
         </div>
@@ -364,17 +335,17 @@
       <ui-tabs-list class="subtabs" aria-label="任务与事件"><ui-tabs-tab value="ops-schedules"><button class="subtab" type="button">定时任务</button></ui-tabs-tab><ui-tabs-tab value="ops-sources"><button class="subtab" type="button">事件来源</button></ui-tabs-tab><ui-tabs-tab value="ops-mail"><button class="subtab" type="button">Joule 邮箱</button></ui-tabs-tab><ui-tabs-tab value="ops-events"><button class="subtab" type="button">审计事件</button></ui-tabs-tab></ui-tabs-list>
     </div>
     <ui-tabs-panel value="ops-schedules" keep-mounted>
-      <section class="card ops-summary-card" id="ops-summary"><div class="section-head"><h2 class="h2">运行概览</h2><div class="grow"></div><button id="ops-refresh" class="icon-btn" type="button" aria-label="刷新本页" title="刷新本页"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button></div>
+      <section class="card ops-summary-card" id="ops-summary"><div class="section-head"><h2 class="h2">运行概览</h2><div class="grow"></div><button id="ops-refresh" class="icon-btn" type="button" data-cmd="刷新运行概览" aria-label="刷新本页" title="刷新本页"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button></div>
         <div class="cua-kpi-grid ops-kpi-grid"><div class="cua-kpi"><span class="muted small">定时任务</span><strong id="ops-stat-schedules">-</strong></div><div class="cua-kpi"><span class="muted small">最近触发</span><strong id="ops-stat-next">-</strong></div><div class="cua-kpi"><span class="muted small">事件来源</span><strong id="ops-stat-sources">-</strong></div><div class="cua-kpi"><span class="muted small">事件积压</span><strong id="ops-stat-held">-</strong></div></div>
       </section>
-      <section class="card" id="schedules-section"><div class="section-head"><h2 class="h2">定时任务</h2><div class="grow"></div><button id="schedule-new" class="btn primary" type="button">+ 新建定时任务</button></div>
+      <section class="card" id="schedules-section"><div class="section-head"><h2 class="h2">定时任务</h2><div class="grow"></div><button id="schedule-new" class="btn primary" type="button" data-cmd="新建定时任务">+ 新建定时任务</button></div>
         <div class="ops-toolbar"><div id="schedule-filters" class="row"></div><div class="grow"></div><input id="schedule-search" type="search" class="search-sm" placeholder="搜索任务名、会话或指令…"></div>
         <div class="scroll"><table class="wide"><thead><tr><th>任务</th><th>规则</th><th>状态</th><th>下次触发</th><th>最近运行</th><th></th></tr></thead><tbody id="schedules"></tbody></table></div>
       </section>
     </ui-tabs-panel>
     <ui-tabs-panel value="ops-sources" keep-mounted><section class="card" id="sources-section"><div class="section-head"><h2 class="h2">事件来源</h2></div><div id="sources" class="stack"></div></section></ui-tabs-panel>
     <ui-tabs-panel value="ops-mail" keep-mounted>
-      <section class="card"><div class="section-head"><h2 class="h2">Joule 邮箱</h2><div class="grow"></div><button class="icon-btn" type="button" id="mail-refresh" aria-label="刷新邮箱" title="刷新邮箱"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button></div>
+      <section class="card"><div class="section-head"><h2 class="h2">Joule 邮箱</h2><div class="grow"></div><button class="icon-btn" type="button" id="mail-refresh" data-cmd="刷新邮箱" aria-label="刷新邮箱" title="刷新邮箱"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button></div>
         <div class="stack">
           <details id="mail-create-disclosure" class="source form-disclosure" open><summary>+ 创建新邮箱</summary><form id="mail-create" class="row"><label for="mail-local">邮箱名称</label><input id="mail-local" value="joule" maxlength="64" required><span id="mail-domain"></span><button id="mail-create-button" class="btn primary" type="submit" disabled>创建邮箱</button></form></details>
           <p id="mail-state" class="muted small" role="status"></p>
@@ -387,7 +358,7 @@
       </section>
     </ui-tabs-panel>
     <ui-tabs-panel value="ops-events" keep-mounted>
-      <section class="card" id="events-section"><div class="section-head"><h2 class="h2">审计事件</h2><div class="grow"></div><button class="icon-btn" type="button" data-filter-toggle="ev-filter-panel" aria-expanded="false" aria-controls="ev-filter-panel" aria-label="筛选事件" title="筛选事件"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16l-6 8v5l-4 2v-7z"/></svg><span class="icon-badge" hidden></span></button><button id="ev-refresh" class="icon-btn" type="button" aria-label="刷新" title="刷新"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button></div>
+      <section class="card" id="events-section"><div class="section-head"><h2 class="h2">审计事件</h2><div class="grow"></div><button class="icon-btn" type="button" data-filter-toggle="ev-filter-panel" aria-expanded="false" aria-controls="ev-filter-panel" aria-label="筛选事件" title="筛选事件"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16l-6 8v5l-4 2v-7z"/></svg><span class="icon-badge" hidden></span></button><button id="ev-refresh" class="icon-btn" type="button" data-cmd="刷新审计事件" aria-label="刷新" title="刷新"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button></div>
         <div id="ev-filter-panel" class="filters filter-panel" hidden><label class="ops-filter-field">线程<select id="ev-thread"></select></label><label class="ops-filter-field">结果<select id="ev-result"><option value="">全部</option><option value="ok">成功</option><option value="error">异常</option><option value="timeout">超时</option><option value="skipped">跳过</option></select></label></div>
         <div id="event-kinds" class="row event-kinds-row"></div>
         <div class="scroll"><table class="wide"><thead><tr><th>时间</th><th>类型</th><th>详情</th><th>结果</th></tr></thead><tbody id="events"></tbody></table></div>
@@ -401,20 +372,12 @@
     </div>
     <ui-tabs-panel value="access-ops-tab" keep-mounted>
       <section class="card" id="ops-section"><div class="section-head"><h2 class="h2">发送额度、告警与保留期</h2><span id="access-ops-revision" class="muted small"></span></div>
-        <form id="access-ops-form" class="stack">
-          <div class="edit-fold">
-            <dl class="fold-preview"></dl>
-            <details class="fold-sheet">
-              <summary class="fold-edit">编辑运维设置</summary>
-              <div class="stack flat-stack">
-                <div class="grid-fields"><div class="field"><label for="access-limit-perChatMinute">每会话/分</label><input id="access-limit-perChatMinute" type="number" required></div><div class="field"><label for="access-limit-perChatHour">每会话/时</label><input id="access-limit-perChatHour" type="number" required></div><div class="field"><label for="access-limit-chatBreakerMinutes">会话熔断(分)</label><input id="access-limit-chatBreakerMinutes" type="number" required></div><div class="field"><label for="access-limit-globalMinute">全局/分</label><input id="access-limit-globalMinute" type="number" required></div><div class="field"><label for="access-limit-globalBreakerMinutes">全局熔断(分)</label><input id="access-limit-globalBreakerMinutes" type="number" required></div></div>
-                <div class="row"><label><input id="access-alert-owner" type="checkbox"> 向 owner 通知</label><div class="field"><label for="access-alert-throttle">会话间隔(分)</label><input id="access-alert-throttle" type="number" required></div><div class="field"><label for="access-owner-throttle">owner 间隔(分)</label><input id="access-owner-throttle" type="number" required></div></div>
-                <div class="grid-fields"><div class="field"><label for="access-default-rawDays">原文(天)</label><input id="access-default-rawDays" type="number" required></div><div class="field"><label for="access-default-rawHardMaxDays">原文上限(天)</label><input id="access-default-rawHardMaxDays" type="number" required></div><div class="field"><label for="access-default-summaryDays">摘要(天)</label><input id="access-default-summaryDays" type="number" required></div><div class="field"><label for="access-default-eventsDays">审计(天)</label><input id="access-default-eventsDays" type="number" required></div><label class="row"><input id="access-default-consolidate" type="checkbox"> 定期整理记忆</label></div>
-                <details class="source"><summary>按会话覆盖保留期</summary><div class="field"><label for="access-override-thread">会话</label><input id="access-override-thread" type="text" list="known-threads-list"></div><div class="grid-fields"><div class="field"><label for="access-override-rawDays">原文</label><input id="access-override-rawDays" type="number"></div><div class="field"><label for="access-override-rawHardMaxDays">上限</label><input id="access-override-rawHardMaxDays" type="number"></div><div class="field"><label for="access-override-summaryDays">摘要</label><input id="access-override-summaryDays" type="number"></div><div class="field"><label for="access-override-eventsDays">审计</label><input id="access-override-eventsDays" type="number"></div><div class="field"><label for="access-override-consolidate">整理</label><select id="access-override-consolidate"><option value="">沿用默认</option><option value="true">开启</option><option value="false">关闭</option></select></div></div><button id="access-override-add" class="btn" type="button">加入覆盖列表</button><div class="scroll"><table><thead><tr><th>会话</th><th>覆盖内容</th><th></th></tr></thead><tbody id="access-overrides"></tbody></table></div></details>
-                <div><button id="access-ops-save" class="btn primary" type="submit" disabled>保存运维设置</button></div>
-              </div>
-            </details>
-          </div>
+        <form id="access-ops-form" class="stack kv-form" data-save="access-ops-save">
+          <div class="grid-fields"><div class="field"><label for="access-limit-perChatMinute">每会话/分</label><input id="access-limit-perChatMinute" type="number" required></div><div class="field"><label for="access-limit-perChatHour">每会话/时</label><input id="access-limit-perChatHour" type="number" required></div><div class="field"><label for="access-limit-chatBreakerMinutes">会话熔断(分)</label><input id="access-limit-chatBreakerMinutes" type="number" required></div><div class="field"><label for="access-limit-globalMinute">全局/分</label><input id="access-limit-globalMinute" type="number" required></div><div class="field"><label for="access-limit-globalBreakerMinutes">全局熔断(分)</label><input id="access-limit-globalBreakerMinutes" type="number" required></div></div>
+          <div class="row"><label><input id="access-alert-owner" type="checkbox"> 向 owner 通知</label><div class="field"><label for="access-alert-throttle">会话间隔(分)</label><input id="access-alert-throttle" type="number" required></div><div class="field"><label for="access-owner-throttle">owner 间隔(分)</label><input id="access-owner-throttle" type="number" required></div></div>
+          <div class="grid-fields"><div class="field"><label for="access-default-rawDays">原文(天)</label><input id="access-default-rawDays" type="number" required></div><div class="field"><label for="access-default-rawHardMaxDays">原文上限(天)</label><input id="access-default-rawHardMaxDays" type="number" required></div><div class="field"><label for="access-default-summaryDays">摘要(天)</label><input id="access-default-summaryDays" type="number" required></div><div class="field"><label for="access-default-eventsDays">审计(天)</label><input id="access-default-eventsDays" type="number" required></div><label class="row"><input id="access-default-consolidate" type="checkbox"> 定期整理记忆</label></div>
+          <details class="source"><summary>按会话覆盖保留期</summary><div class="field"><label for="access-override-thread">会话</label><input id="access-override-thread" type="text" list="known-threads-list"></div><div class="grid-fields"><div class="field"><label for="access-override-rawDays">原文</label><input id="access-override-rawDays" type="number"></div><div class="field"><label for="access-override-rawHardMaxDays">上限</label><input id="access-override-rawHardMaxDays" type="number"></div><div class="field"><label for="access-override-summaryDays">摘要</label><input id="access-override-summaryDays" type="number"></div><div class="field"><label for="access-override-eventsDays">审计</label><input id="access-override-eventsDays" type="number"></div><div class="field"><label for="access-override-consolidate">整理</label><select id="access-override-consolidate"><option value="">沿用默认</option><option value="true">开启</option><option value="false">关闭</option></select></div></div><button id="access-override-add" class="btn" type="button">加入覆盖列表</button><div class="scroll"><table><thead><tr><th>会话</th><th>覆盖内容</th><th></th></tr></thead><tbody id="access-overrides"></tbody></table></div></details>
+          <div><button id="access-ops-save" class="btn primary dock-proxy" type="submit" disabled>保存运维设置</button></div>
         </form>
       </section>
     </ui-tabs-panel>
@@ -423,13 +386,13 @@
     </ui-tabs-panel>
     <ui-tabs-panel value="access-logs-tab" keep-mounted>
       <div class="stack flat-stack" id="logs-section">
-        <section class="card"><div class="section-head"><h2 class="h2">运行告警</h2><div class="grow"></div><button id="access-alerts-refresh" class="icon-btn" type="button" aria-label="刷新告警" title="刷新告警"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button></div><div class="scroll"><table class="wide"><thead><tr><th>时间 / 会话</th><th>来源</th><th>内容</th><th>状态</th><th>操作</th></tr></thead><tbody id="access-alerts"></tbody></table></div></section>
-        <section class="card"><div class="section-head"><h2 class="h2">发送记录</h2><div class="grow"></div><button id="access-deliveries-refresh" class="icon-btn" type="button" aria-label="刷新发送记录" title="刷新发送记录"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button></div><div class="scroll"><table class="wide"><thead><tr><th>时间 / 操作 ID</th><th>状态</th><th>消息 ID / 说明</th><th></th></tr></thead><tbody id="access-deliveries"></tbody></table></div></section>
+        <section class="card"><div class="section-head"><h2 class="h2">运行告警</h2><div class="grow"></div><button id="access-alerts-refresh" class="icon-btn" type="button" data-cmd="刷新告警" aria-label="刷新告警" title="刷新告警"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button></div><div class="scroll"><table class="wide"><thead><tr><th>时间 / 会话</th><th>来源</th><th>内容</th><th>状态</th><th>操作</th></tr></thead><tbody id="access-alerts"></tbody></table></div></section>
+        <section class="card"><div class="section-head"><h2 class="h2">发送记录</h2><div class="grow"></div><button id="access-deliveries-refresh" class="icon-btn" type="button" data-cmd="刷新发送记录" aria-label="刷新发送记录" title="刷新发送记录"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button></div><div class="scroll"><table class="wide"><thead><tr><th>时间 / 操作 ID</th><th>状态</th><th>消息 ID / 说明</th><th></th></tr></thead><tbody id="access-deliveries"></tbody></table></div></section>
       </div>
     </ui-tabs-panel>
     <ui-tabs-panel value="access-diag-tab" keep-mounted>
-      <section class="card" id="diag-health-card"><div class="section-head"><h2 class="h2">系统组件健康</h2><span id="diag-health-meta" class="muted small"></span><div class="grow"></div><button id="diag-health-refresh" class="icon-btn" type="button" aria-label="检测健康" title="检测健康"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button></div><div id="diag-health-grid" class="cua-kpi-grid diag-health-grid"></div></section>
-      <section class="card" id="diag-logs-card"><div class="section-head"><h2 class="h2">结构化诊断日志</h2><div class="grow"></div><button class="icon-btn" type="button" data-filter-toggle="diag-filters" aria-expanded="false" aria-controls="diag-filters" aria-label="筛选日志" title="筛选日志"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16l-6 8v5l-4 2v-7z"/></svg><span class="icon-badge" hidden></span></button><button id="diag-refresh" class="icon-btn" type="button" aria-label="刷新日志" title="刷新日志"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button></div>
+      <section class="card" id="diag-health-card"><div class="section-head"><h2 class="h2">系统组件健康</h2><span id="diag-health-meta" class="muted small"></span><div class="grow"></div><button id="diag-health-refresh" class="icon-btn" type="button" data-cmd="检测系统健康" aria-label="检测健康" title="检测健康"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button></div><div id="diag-health-grid" class="cua-kpi-grid diag-health-grid"></div></section>
+      <section class="card" id="diag-logs-card"><div class="section-head"><h2 class="h2">结构化诊断日志</h2><div class="grow"></div><button class="icon-btn" type="button" data-filter-toggle="diag-filters" aria-expanded="false" aria-controls="diag-filters" aria-label="筛选日志" title="筛选日志"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16l-6 8v5l-4 2v-7z"/></svg><span class="icon-badge" hidden></span></button><button id="diag-refresh" class="icon-btn" type="button" data-cmd="刷新诊断日志" aria-label="刷新日志" title="刷新日志"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button></div>
         <form id="diag-filters" class="filters filter-panel" hidden><label class="ops-filter-field">级别 <select id="diag-level"><option value="">全部</option><option value="error">error</option><option value="warn">warn</option></select></label><label class="ops-filter-field">子系统 <select id="diag-subsystem"><option value="">全部</option><option value="worker">worker</option><option value="bridge">bridge</option><option value="model">model</option><option value="thread">thread</option><option value="subagent">subagent</option><option value="requests">requests</option><option value="events">events</option><option value="schedule">schedule</option><option value="sandbox">sandbox</option><option value="mcp">mcp</option><option value="memory">memory</option><option value="mail">mail</option><option value="cua">cua</option><option value="admin">admin</option><option value="skill">skill</option></select></label><label class="ops-filter-field">线程 <input id="diag-thread" type="text" list="known-threads-list" class="search-sm"></label><label class="ops-filter-field">错误码 <input id="diag-code" type="text" class="search-sm"></label><label class="ops-filter-field">事件名 <input id="diag-event" type="text" class="search-sm"></label><label class="ops-filter-field">指纹 <input id="diag-fingerprint" type="text" class="search-sm mono"></label><button id="diag-query" class="btn compact" type="submit">筛选</button></form>
         <div class="scroll"><table class="wide"><thead><tr><th>时间</th><th>级别 / 模块</th><th>事件与调用点</th><th>上下文</th><th></th></tr></thead><tbody id="diag-logs"></tbody></table></div>
         <div class="pager"><span id="diag-meta" class="muted small"></span><div class="row"><button id="diag-prev" class="btn" type="button">上一页</button><button id="diag-next" class="btn" type="button">下一页</button></div></div>
@@ -442,14 +405,14 @@
         <h1>工作区与文件</h1>
         <p class="muted small">管理沙箱工作区、存储模式与 r2:// 持久文件。</p>
       </div>
-      <div class="row"><button id="workspace-refresh" class="icon-btn" type="button" aria-label="刷新" title="刷新"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button></div>
+      <div class="row"><button id="workspace-refresh" class="icon-btn" type="button" data-cmd="刷新工作区" aria-label="刷新" title="刷新"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button></div>
     </div>
     <section id="workspace-resources-card" class="card">
       <div class="section-head">
         <h2 class="h2">工作区与沙箱池</h2>
         <span id="workspace-capacity" class="pill neutral">-</span>
         <div class="grow"></div>
-        <button class="btn compact" type="button" data-filter-toggle="workspace-create-form" aria-expanded="false" aria-controls="workspace-create-form">+ 新建沙箱</button>
+        <button class="btn compact" type="button" data-filter-toggle="workspace-create-form" data-cmd="新建沙箱" aria-expanded="false" aria-controls="workspace-create-form">+ 新建沙箱</button>
       </div>
       <form id="workspace-create-form" class="ws-create-form filter-panel" hidden>
         <input id="workspace-create-label" type="text" maxlength="80" placeholder="新建隔离沙箱标签（可选）">
@@ -533,7 +496,8 @@
 <dialog id="session-history" class="detail-dialog" aria-labelledby="session-history-title"><header class="detail-head"><div><h2 id="session-history-title">会话历史与归档</h2><small id="session-history-scope"></small></div><button id="session-history-refresh" class="btn" type="button">刷新</button><button id="session-history-close" class="btn" type="button">关闭</button></header><div id="session-history-body" class="detail-body"></div><div class="pager"><span class="muted small">每次加载 __ADMIN_PAGE_SIZE__ 条</span><button id="session-history-older" class="btn" type="button">更早记录</button></div></dialog>
 <dialog id="schedule-dialog" class="detail-dialog" aria-labelledby="schedule-dialog-title"><header class="detail-head"><div><h2 id="schedule-dialog-title">新建定时任务</h2></div><button id="schedule-dialog-close" class="btn" type="button">关闭</button></header><form id="schedule-form" class="detail-body stack"><div class="grid-fields"><div class="field"><label for="sched-name">任务名称</label><input id="sched-name" type="text" maxlength="64" required></div><div class="field"><label for="sched-conv">目标会话</label><select id="sched-conv"><option value="owner">owner</option></select></div><div class="field"><label for="sched-kind">触发频率</label><select id="sched-kind"><option value="daily">每天</option><option value="weekly">每周</option><option value="monthly">每月</option><option value="interval">固定间隔</option><option value="at">一次性</option><option value="custom">自定义 RRULE</option></select></div></div><div class="grid-fields"><div class="field" id="sched-time-wrap"><label for="sched-time">执行时间</label><input id="sched-time" type="time" value="08:00"></div><div class="field" id="sched-monthday-wrap" hidden><label for="sched-monthday">每月日期</label><input id="sched-monthday" type="number" min="-31" max="31" value="1"></div><div class="field" id="sched-interval-wrap" hidden><label for="sched-interval">间隔分钟</label><input id="sched-interval" type="number" min="5" max="43200" value="30"></div><div class="field" id="sched-at-wrap" hidden><label for="sched-at">触发时间</label><input id="sched-at" type="datetime-local"></div><div class="field" id="sched-rrule-wrap" hidden><label for="sched-rrule">RRULE</label><input id="sched-rrule" type="text" class="mono"></div></div><div class="field" id="sched-weekdays-wrap" hidden><label>执行星期</label><div id="sched-weekdays" class="schedule-weekdays"><label class="github-check"><input type="checkbox" value="MO" checked><span>一</span></label><label class="github-check"><input type="checkbox" value="TU" checked><span>二</span></label><label class="github-check"><input type="checkbox" value="WE" checked><span>三</span></label><label class="github-check"><input type="checkbox" value="TH" checked><span>四</span></label><label class="github-check"><input type="checkbox" value="FR" checked><span>五</span></label><label class="github-check"><input type="checkbox" value="SA"><span>六</span></label><label class="github-check"><input type="checkbox" value="SU"><span>日</span></label></div></div><div id="sched-preview" class="schedule-preview muted small"></div><div class="field"><label for="sched-prompt">任务指令</label><textarea id="sched-prompt" rows="4" maxlength="8000" required></textarea></div><div id="sched-error" class="source-alert" role="alert" hidden></div><div class="row"><button id="sched-submit" class="btn primary" type="submit">创建定时任务</button><button id="sched-cancel" class="btn" type="button">取消</button></div></form></dialog>
 <dialog id="ops-detail" class="detail-dialog" aria-labelledby="ops-detail-title"><header class="detail-head"><div><h2 id="ops-detail-title">详情</h2><div id="ops-detail-id" class="detail-id"></div></div><button id="ops-detail-close" class="btn" type="button">关闭</button></header><div id="ops-detail-body" class="detail-body"></div></dialog>
-<dialog id="shortcuts-dialog" class="detail-dialog shortcuts-dialog" aria-labelledby="shortcuts-title"><header class="detail-head"><div><h2 id="shortcuts-title">管理台快捷键</h2></div><button id="shortcuts-close" class="btn" type="button">关闭</button></header><div class="detail-body shortcuts-list"><div class="shortcut-row"><span>切换主视图（1 对话 · 2 提案 · 3 大脑 · 4 工作区 · 5 模型 · 6 任务 · 7 运维 · 8 用量）</span><span><kbd>1</kbd>–<kbd>8</kbd></span></div><div class="shortcut-row"><span>刷新当前视图</span><kbd>r</kbd></div><div class="shortcut-row"><span>快捷键说明</span><kbd>?</kbd></div><div class="shortcut-row"><span>管理页切换二级子标签</span><span><kbd>←</kbd>/<kbd>→</kbd>+<kbd>Enter</kbd></span></div><div class="shortcut-row"><span>会话发送消息</span><span><kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>Enter</kbd></span></div></div></dialog>
+<dialog id="shortcuts-dialog" class="detail-dialog shortcuts-dialog" aria-labelledby="shortcuts-title"><header class="detail-head"><div><h2 id="shortcuts-title">管理台快捷键</h2></div><button id="shortcuts-close" class="btn" type="button">关闭</button></header><div class="detail-body shortcuts-list"><div class="shortcut-row"><span>命令面板：跳转、改设置、筛选或问 Joule</span><span><kbd>⌘</kbd>/<kbd>Ctrl</kbd>+<kbd>K</kbd> 或 <kbd>/</kbd></span></div><div class="shortcut-row"><span>保存 / 撤销配置修改</span><span><kbd>⌘</kbd>/<kbd>Ctrl</kbd>+<kbd>S</kbd> / <kbd>Esc</kbd></span></div><div class="shortcut-row"><span>切换主视图（1 对话 · 2 提案 · 3 大脑 · 4 工作区 · 5 模型 · 6 任务 · 7 运维 · 8 用量）</span><span><kbd>1</kbd>–<kbd>8</kbd></span></div><div class="shortcut-row"><span>刷新当前视图</span><kbd>r</kbd></div><div class="shortcut-row"><span>快捷键说明</span><kbd>?</kbd></div><div class="shortcut-row"><span>管理页切换二级子标签</span><span><kbd>←</kbd>/<kbd>→</kbd>+<kbd>Enter</kbd></span></div><div class="shortcut-row"><span>会话发送消息</span><span><kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>Enter</kbd></span></div></div></dialog>
+<dialog id="palette" class="palette" aria-label="命令面板"><div class="palette-box"><input id="palette-input" type="text" role="combobox" aria-expanded="true" aria-controls="palette-list" aria-autocomplete="list" aria-label="命令" placeholder="想做什么？跳转、改设置、筛选，或直接问 Joule" autocomplete="off" spellcheck="false"><div id="palette-list" class="palette-list" role="listbox" aria-label="命令结果"></div><div class="palette-foot muted small"><span>↑↓ 选择 · Enter 执行 · Esc 关闭</span><span id="palette-count"></span></div></div></dialog>
 </main>
 </div>
 <script type="module" src="__ADMIN_ENTRY__"></script>
