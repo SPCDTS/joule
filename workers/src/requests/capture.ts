@@ -271,5 +271,5 @@ export function requestTrace(
       },
     }),
   ] });
-  return { extension, binding: () => binding, clearBinding: () => { binding = undefined; }, sink };
+  return { extension, binding: () => binding, clearBinding: (expectedTurnId?: string) => { if (expectedTurnId === undefined || binding?.turnId === expectedTurnId) binding = undefined; }, sink };
 }
