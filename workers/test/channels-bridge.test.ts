@@ -116,7 +116,7 @@ describe("channels and bridge", () => {
     expect(await uniq).toMatchObject({ state: "sent", messageId: "123" });
 
     // Stale source & generation cancellation + tombstones
-    const source = { thread: "owner", inputId: "not-real", scope: "private:10000001", generation: 0 };
+    const source = { thread: "owner" as const, inputId: "not-real", scope: "private:10000001", generation: 0 };
     expect(await bridge.deliver({ ...intent("spoof", "测试消息", opAt), source })).toMatchObject({ state: "rejected", error: "delivery_source_revoked" });
     await runInDurableObject(bridge, (_i, s) => { new DeliveryStore(s.storage).create({ ...intent("old", "测试消息", opAt), source }); });
     expect(await bridge.cancelQueued({ thread: "owner", generation: 0 })).toEqual({ cancelled: 1 });
@@ -195,9 +195,9 @@ describe("channels and bridge", () => {
 
     // Recall & MediaTrace redaction
     const recalledInput = normalizeMessage({ post_type: "message", message_type: "private", self_id: 10000000, user_id: 10000003, message_id: 88, time: 1700000088, message: [{ type: "text", data: { text: "待撤回" } }] })!;
-    const privThread = env.THREAD.getByName("private:10000003");
-    await privThread.ingest(recalledInput);
-    await runInDurableObject(privThread, async (_i, s) => {
+    const ownerThread = env.THREAD.getByName("owner");
+    await ownerThread.ingest(recalledInput);
+    await runInDurableObject(ownerThread, async (_i, s) => {
       const db = new DurableObjectSqliteDatabase(s.storage);
       await markMessageRecalled(db, "private:10000003", "88");
       await expect(recallMedia(db, "private:10000003", "88")).rejects.toThrow("message_recalled");

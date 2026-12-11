@@ -3,7 +3,7 @@ import type { Context } from "@earendil-works/chord/context";
 import { Type } from "typebox";
 import { defineExtension, defineTool, type ToolExecutionApi, type ToolExecutionResult } from "@earendil-works/pi-durable";
 import { parseSkill, type SkillInput } from "../skills";
-import { sandboxPath, type SkillDirPackage } from "../sandbox/client";
+import { normalizeToolPath, type SkillDirPackage } from "../sandbox/client";
 
 export type SkillSandboxApi = { readSkillDir(path: string): Promise<SkillDirPackage> };
 type SkillPublishRegistry = { skillRevision(name: string): Promise<string | undefined>; skillPublish(input: SkillInput, expected: string): Promise<unknown> };
@@ -17,11 +17,12 @@ async function step<T>(stage: SkillStage, run: () => T | Promise<T>): Promise<T>
   try { return await run(); } catch (error) { throw new WorkspaceSkillFailure(stage, error); }
 }
 async function readSkillPackage(sandbox: SkillSandboxApi, options: WorkspaceSkillOptions) {
-  const normalized = sandboxPath(options.path), pkg = await step("sandbox_dir", () => sandbox.readSkillDir(normalized));
+  const normalized = normalizeToolPath(options.path), pkg = await step("sandbox_dir", () => sandbox.readSkillDir(normalized));
   const files: Record<string, string> = Object.create(null);
   let markdown = "";
   for (const file of pkg.files) { if (file.path === "SKILL.md") markdown = file.text; else files[file.path] = file.text; }
-  return { input: await step("validate_package", () => parseSkill(options.name ?? normalized.split("/").at(-1) ?? "", markdown, { ...files })), pkg };
+  const fallbackName = normalized === "." ? "" : normalized.split("/").at(-1) ?? "";
+  return { input: await step("validate_package", () => parseSkill(options.name ?? fallbackName, markdown, { ...files })), pkg };
 }
 export async function inspectWorkspaceSkill(sandbox: SkillSandboxApi, registry: SkillPublishRegistry, options: WorkspaceSkillOptions) {
   const { input, pkg } = await readSkillPackage(sandbox, options);
@@ -47,7 +48,7 @@ const text = (value: unknown, isError = false, structured = false): ToolExecutio
   output: [{ type: "text", text: typeof value === "string" ? value : JSON.stringify(value) }],
 });
 const pathParams = {
-  path: Type.String({ minLength: 1, maxLength: 1024, description: "Skill directory under /scratch (relative paths resolve against /scratch)" }),
+  path: Type.String({ minLength: 1, maxLength: 1024, description: "Skill directory under /scratch or /workspace (relative paths resolve against current workspace root)" }),
   name: Type.Optional(Type.String({ pattern: "^[a-z0-9][a-z0-9-]{0,63}$" })),
 };
 

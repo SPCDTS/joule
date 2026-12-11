@@ -46,6 +46,20 @@ export class ObjectFiles {
     return { bytes: data.byteLength };
   }
   async delete(key: string): Promise<void> { await this.bucket.delete(this.objectKey(key)); }
+  async deleteAll(): Promise<{ deleted: number }> {
+    const prefix = `${ASSET_PREFIX}/object-files/${this.scope}/`;
+    let deleted = 0, cursor: string | undefined;
+    for (let i = 0; i < 100; i++) {
+      const page = await this.bucket.list({ prefix, limit: 500, ...(cursor ? { cursor } : {}) });
+      if (page.objects.length) {
+        await this.bucket.delete(page.objects.map(o => o.key));
+        deleted += page.objects.length;
+      }
+      if (!page.truncated || !page.cursor) break;
+      cursor = page.cursor;
+    }
+    return { deleted };
+  }
   async list(prefix = "", limit = 500): Promise<{ files: Array<{ key: string; bytes: number; uploadedAt: number }>; totalBytes: number; truncated: boolean }> {
     const sub = prefix ? fileKey(prefix.endsWith("/") ? prefix.slice(0, -1) : prefix) : "";
     if (sub.startsWith(TEMP)) throw new Error("invalid_request");

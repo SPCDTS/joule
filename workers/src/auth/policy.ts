@@ -1,20 +1,57 @@
-import { isPrivilegedThread, isWorkThread } from "../agency/policy";
+import { isPrivilegedThread } from "../agency/policy";
+import { DEFAULT_TOOL_POLICY, isCapabilityEnabled, type ExecutionDomain, type ToolPolicyConfig } from "./tool-policy";
 
-export type ExecutionDomain = "direct_human" | "mission_continuation" | "mission_subagent" | "external_untrusted" | "schedule_run";
+export type { ExecutionDomain, ToolPolicyConfig } from "./tool-policy";
+
 export type PolicyPrincipal = {
-  domain: ExecutionDomain; scope: string; actor: string; owner: boolean; admin?: true; generation: number;
-  replyChannel: "qq" | "web"; sourceInputId?: string; subagentId?: string; sourceChildId?: string; turnId?: string; inputId?: string;
+  domain: ExecutionDomain;
+  scope: string;
+  actor: string;
+  owner: boolean;
+  admin?: true;
+  delegated?: true;
+  eventTriage?: true;
+  inboundMail?: true;
+  generation: number;
+  replyChannel: "qq" | "web";
+  sourceInputId?: string;
+  subagentId?: string;
+  sourceChildId?: string;
+  turnId?: string;
+  inputId?: string;
 };
-export const canOrchestrateSubagents = (p: PolicyPrincipal) => (p.domain === "direct_human" || p.domain === "mission_continuation") && p.owner && p.scope === "owner" && Boolean(p.sourceInputId);
-export const canUseCoding = (p: Pick<PolicyPrincipal, "domain" | "scope" | "owner">) =>
-  (p.domain === "direct_human" || p.domain === "mission_continuation" || p.domain === "mission_subagent" || (isWorkThread(p.scope) && p.domain === "schedule_run")) && p.owner && isPrivilegedThread(p.scope);
-export const canUseSkillRuntime = (p: PolicyPrincipal) => canUseCoding(p);
-export const canManageControlPlane = (p: PolicyPrincipal) => p.domain === "direct_human" && p.owner && p.scope === "owner";
-export const canDeliverCrossScope = (p: PolicyPrincipal) => p.domain === "direct_human" && p.owner && p.scope === "owner";
-export const canUseSteps = (p: PolicyPrincipal) => (p.domain === "direct_human" || p.domain === "mission_continuation") && p.owner && isPrivilegedThread(p.scope);
-export const canUseMedia = (p: PolicyPrincipal, kind: "media_recall" | "media_send") =>
-  p.domain === "direct_human" || p.domain === "mission_continuation" || (kind === "media_send" && p.domain === "external_untrusted");
-export function mcpApprovalRequired(p: Pick<PolicyPrincipal, "domain" | "owner">): boolean {
-  if (p.domain === "external_untrusted") return true;
-  return !p.owner;
-}
+
+export const isExternalIsolated = (p: Pick<PolicyPrincipal, "domain" | "inboundMail" | "eventTriage">) =>
+  p.domain === "external" && !p.inboundMail && !p.eventTriage;
+
+export const canOrchestrateSubagents = (p: PolicyPrincipal, policy: ToolPolicyConfig = DEFAULT_TOOL_POLICY) =>
+  Boolean(p.sourceInputId) && p.scope === "owner"
+  && (p.domain === "owner" || p.domain === "autonomous" || isExternalIsolated(p))
+  && isCapabilityEnabled(policy, p.domain, "subagent");
+
+export const canUseCoding = (p: Pick<PolicyPrincipal, "domain" | "scope" | "owner" | "inboundMail" | "eventTriage">, policy: ToolPolicyConfig = DEFAULT_TOOL_POLICY) =>
+  isPrivilegedThread(p.scope)
+  && ((p.domain === "owner" && p.owner) || (p.domain === "autonomous" && p.owner) || isExternalIsolated(p))
+  && isCapabilityEnabled(policy, p.domain, "coding");
+
+export const canUseSkillRuntime = (p: PolicyPrincipal, policy: ToolPolicyConfig = DEFAULT_TOOL_POLICY) =>
+  (p.domain === "owner" || p.domain === "autonomous") && p.owner && isPrivilegedThread(p.scope)
+  && isCapabilityEnabled(policy, p.domain, "skill_bash");
+
+export const canManageControlPlane = (p: PolicyPrincipal) =>
+  p.domain === "owner" && !p.delegated && p.owner && p.scope === "owner";
+
+export const canManageSkillState = (p: PolicyPrincipal) =>
+  p.domain === "owner" && !p.delegated && p.owner && p.scope === "owner";
+
+export const canDeliverCrossScope = (p: PolicyPrincipal) =>
+  (p.domain === "owner" || p.domain === "autonomous") && !p.delegated && p.owner && p.scope === "owner";
+
+export const canUseSteps = (p: PolicyPrincipal, policy: ToolPolicyConfig = DEFAULT_TOOL_POLICY) =>
+  isPrivilegedThread(p.scope)
+  && ((p.domain === "owner" && p.owner) || (p.domain === "autonomous" && p.owner))
+  && isCapabilityEnabled(policy, p.domain, "update_steps");
+
+export const canUseMedia = (p: PolicyPrincipal, kind: "media_recall" | "media_send", policy: ToolPolicyConfig = DEFAULT_TOOL_POLICY) =>
+  ((p.domain === "owner" && p.owner) || (p.domain === "autonomous" && p.owner) || isExternalIsolated(p))
+  && isCapabilityEnabled(policy, p.domain, kind === "media_send" ? "send_file" : "qq_read");

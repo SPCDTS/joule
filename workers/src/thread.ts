@@ -3,23 +3,20 @@ import type { MutableModels } from "@earendil-works/pi-ai/models";
 import { InboxDoc, LiveDoc, type Conversation, type Harness, type Submission } from "@earendil-works/pi-durable";
 import { DurableObjectSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import { DurableObject } from "cloudflare:workers";
-import { isExternalMailThread, isPrivilegedThread, isWorkThread } from "./agency/policy";
 import { assertNoCredentials, type AgentMessage } from "./communication/service";
 import { MESSAGE_SCHEMA, recall, recordMessage, withReplyContext, type RecallOptions } from "./context";
 import { ThreadDeliveryHost, type DeliverySource } from "./delivery";
 import type { Env } from "./env";
 import { ownerQqId } from "./identity";
+import { DEFAULT_TOOL_POLICY, isCapabilityEnabled, type ToolPolicyConfig } from "./auth/tool-policy";
 import type { EventRunStatus } from "./events/model";
+import { runConsolidate } from "./maintenance/consolidate";
 import { runMaintenanceJob, type MaintenanceJob, type MaintenanceReport } from "./maintenance";
-import { runConsolidate, synthesizeProfile } from "./maintenance/consolidate";
 import { McpAdmin } from "./mcp/index";
-import { MCP_POLICY_SCHEMA, McpPolicyStore } from "./mcp/policy";
+import { MCP_POLICY_SCHEMA } from "./mcp/policy";
 import { MCP_CATALOG_SCHEMA } from "./mcp/schema";
 import { MediaRepository, gcMediaTickets } from "./media/repository";
-import { MemoryExtractor, directComplete, EXTRACT_ALARM_DELAY_MS, type ExtractComplete } from "./memory/extractor";
-import { MemoryStore, MemoryStoreError, MEMORY_SCHEMA, type MemoryListQuery } from "./memory/store";
-import type { MemoryBinding } from "./memory/tools";
-import type { MemoryEditor, MemoryInput, Profile } from "./memory/types";
+import { EXTRACT_ALARM_DELAY_MS, EXTRACT_SCHEMA, MemoryExtractor, directComplete, type ExtractComplete } from "./memory/extractor";
 import { ModelAlarm, compactAndSwitchModel, hydrateCatalogs, isModelCallable, modelChange, openModels, planSwitchCompaction, remoteCredentials, sameSelection, type ProviderCatalogs } from "./models";
 import { inboundKey, ownerIds, scopeOf, type InboundInput, type Target, type TurnKind } from "./policy";
 import { captureModels, withTraceInput } from "./requests/capture";
@@ -30,25 +27,27 @@ import type { ScheduleAccess } from "./schedule/tools";
 import { effectiveSettings, threadOpsSettings, type ModelSelection, type Settings } from "./settings";
 import { wakeBy as wakeAlarmBy } from "./shared/alarm";
 import { classifyError, logDiag } from "./shared/diagnostics";
-import { containsSecret, safeClip } from "./shared/redact";
+import { safeClip } from "./shared/redact";
 import { SkillCatalog } from "./skills";
 import { RETENTION_MS, subagentName } from "./subagent/model";
 import { ParentSubagents, SUBAGENT_SCHEMA } from "./subagent/parent";
-import { AGENT_WAKE, RECOVERY_MS, RUNTIME_WAKE, dropLegacyProjections, isWeb, isWebAdmin, profileOf, targetOf, type InboundRow, type TurnResult } from "./thread/model";
+import { AGENT_WAKE, RECOVERY_MS, RUNTIME_WAKE, dropLegacyProjections, isInboundMail, isWeb, isWebAdmin, profileOf, targetOf, turnOrigin, type InboundRow, type TurnResult } from "./thread/model";
 import { ThreadPolicy } from "./thread/policy";
 import { applyToolProfile, openThreadRuntime, readAnswerText, type Runtime } from "./thread/runtime";
 import { ThreadSubagentRuntime } from "./thread/subagent";
 import { injectTurnContexts, prepareTurnContexts, type TurnContextDeps } from "./thread/turn-context";
-import { modelHistory, queryChatView, queryEvents, queryMcpApprovals, queryMcpHealth } from "./thread/views";
+import { modelHistory, queryChatView, queryEvents, queryMcpHealth } from "./thread/views";
 
-const context = BACKGROUND_CONTEXT, SETTINGS_TTL_MS = 60_000;
+const context = BACKGROUND_CONTEXT, SETTINGS_TTL_MS = 60_000, TOOL_POLICY_TTL_MS = 5_000;
 type Admission = { completion: Promise<TurnResult> };
 
 export class ThreadDO extends DurableObject<Env> {
   private readonly modelAlarm = new ModelAlarm(this.ctx); private readonly database = new DurableObjectSqliteDatabase(this.ctx.storage);
   private initialized?: Promise<void>; private modelsCache?: MutableModels; private catalogs: ProviderCatalogs = {};
-  private settingsCache?: { at: number; load: Promise<Settings> }; private selfHealingProfile?: Promise<void>;
-  private selfHealRerun = false; private runtime?: Promise<Runtime>; private admissions: Promise<void> = Promise.resolve();
+  private settingsCache?: { at: number; load: Promise<Settings> };
+  private toolPolicyCache?: { at: number; load: Promise<ToolPolicyConfig> };
+  private currentSearchAllowed = true;
+  private runtime?: Promise<Runtime>; private admissions: Promise<void> = Promise.resolve();
   private readonly waiters = new Map<string, (admission: Admission | undefined) => void>(); private readonly settling = new Map<string, Admission>(); private readonly alarmCommands: (() => Promise<void>)[] = [];
   private runtimeStarted = false; private extracting?: Promise<void>; private idleWait?: Promise<void>; private switchCompacting?: Promise<void>;
   private readonly skills = new SkillCatalog(() => this.env.REGISTRY.getByName("main"));
@@ -57,23 +56,22 @@ export class ThreadDO extends DurableObject<Env> {
     communicate: (to, text, seed, id, childModel, childSteer) => this.subagentHost.sendAgentMessage({ to, text, ...(childModel ? { childModel } : {}), ...(childSteer ? { childSteer: true as const } : {}) }, seed, undefined, id),
   });
   private readonly deliveryHost = new ThreadDeliveryHost({ env: this.env, ctx: this.ctx, database: this.database, initialize: () => this.initialize(), namespace: () => this.namespace(), sessionGeneration: () => this.sessionGeneration(), resolvePolicyPrincipal: (i, o) => this.policy.resolvePolicyPrincipal(i, o) });
-  private readonly policy: ThreadPolicy = new ThreadPolicy({ env: this.env, database: this.database, namespace: () => this.namespace(), sessionGeneration: () => this.sessionGeneration(), subagentAccess: (id, c) => this.subagentHost.subagentAccess(id, c), subagentReportSource: i => this.subagentHost.subagentReportSource(i) });
+  private readonly policy: ThreadPolicy = new ThreadPolicy({ env: this.env, database: this.database, namespace: () => this.namespace(), sessionGeneration: () => this.sessionGeneration(), loadToolPolicy: f => this.loadToolPolicy(f), subagentAccess: (id, c) => this.subagentHost.subagentAccess(id, c), subagentReportSource: i => this.subagentHost.subagentReportSource(i) });
   private readonly subagentHost = new ThreadSubagentRuntime({
-    env: this.env, ctx: this.ctx, database: this.database, subagents: this.subagents, skills: this.skills, initialize: () => this.initialize(), namespace: () => this.namespace(), sessionGeneration: () => this.sessionGeneration(),
+    env: this.env, ctx: this.ctx, database: this.database, subagents: this.subagents, skills: this.skills, initialize: () => this.initialize(), namespace: () => this.namespace(), sessionGeneration: () => this.sessionGeneration(), loadToolPolicy: f => this.loadToolPolicy(f),
     serial: w => this.serial(w), armPump: a => this.armPump(a), openMcp: async () => (await this.open()).mcp, audit: (k, d) => this.audit(k, d),
     resolvePolicyPrincipal: (i, o) => this.policy.resolvePolicyPrincipal(i, o), codingPrincipalForInput: i => this.policy.codingPrincipalForInput(i), mcpAuthority: i => this.policy.mcpAuthority(i),
   });
-  private readonly mcpAdmin = new McpAdmin({ env: this.env, initialize: () => this.initialize(), prepare: async s => { await this.initialize(); await this.bindNamespace(s); }, open: async () => (await this.open()).mcp, generation: () => this.sessionGeneration(), currentAuthority: o => this.policy.currentMcpAuthority(o), publish: async () => {}, audit: (k, d) => this.audit(k, d) });
-  private turnContextDeps(): TurnContextDeps { return { env: this.env, ctx: this.ctx, database: this.database, namespace: () => this.namespace(), sessionGeneration: () => this.sessionGeneration(), resolvePolicyPrincipal: (i, o) => this.policy.resolvePolicyPrincipal(i, o), loadSettings: () => this.loadSettings() }; }
+  private readonly mcpAdmin = new McpAdmin({ env: this.env, initialize: () => this.initialize(), open: async () => (await this.open()).mcp, publish: async () => {}, audit: (k, d) => this.audit(k, d) });
+  private turnContextDeps(): TurnContextDeps { return { env: this.env, ctx: this.ctx, database: this.database, namespace: () => this.namespace(), sessionGeneration: () => this.sessionGeneration(), resolvePolicyPrincipal: (i, o) => this.policy.resolvePolicyPrincipal(i, o), loadSettings: () => this.loadSettings(), loadToolPolicy: f => this.loadToolPolicy(f), onSearchAllowed: allowed => { this.currentSearchAllowed = allowed; } }; }
   private initialize(): Promise<void> {
     return this.initialized ??= this.database.transaction(async tx => {
       await tx.exec(`
         CREATE TABLE IF NOT EXISTS inbound (message_id TEXT PRIMARY KEY, user_id TEXT NOT NULL, text TEXT NOT NULL, received_at INTEGER NOT NULL, status TEXT NOT NULL CHECK (status IN ('queued', 'done', 'failed')));
         CREATE TABLE IF NOT EXISTS outbox (id INTEGER PRIMARY KEY, message_id TEXT NOT NULL, text TEXT NOT NULL, sent_at INTEGER NOT NULL);
-        ${MESSAGE_SCHEMA} ${MEMORY_SCHEMA} ${MCP_CATALOG_SCHEMA} ${MCP_POLICY_SCHEMA} ${SUBAGENT_SCHEMA}
+        ${MESSAGE_SCHEMA} ${EXTRACT_SCHEMA} ${MCP_CATALOG_SCHEMA} ${MCP_POLICY_SCHEMA} ${SUBAGENT_SCHEMA}
         CREATE TABLE IF NOT EXISTS session_state (id INTEGER PRIMARY KEY CHECK(id=1), generation INTEGER NOT NULL); INSERT OR IGNORE INTO session_state VALUES (1,0);
         CREATE TABLE IF NOT EXISTS session_resets (request_id TEXT PRIMARY KEY, generation INTEGER NOT NULL, label TEXT NOT NULL, at INTEGER NOT NULL, status TEXT NOT NULL);
-        CREATE TABLE IF NOT EXISTS thread_namespace (ns TEXT PRIMARY KEY);
         CREATE TABLE IF NOT EXISTS outgoing_intents(id TEXT PRIMARY KEY,input_id TEXT NOT NULL,target_json TEXT NOT NULL,text TEXT NOT NULL,assets_json TEXT NOT NULL,state TEXT NOT NULL,created_at INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS web_outputs (id TEXT PRIMARY KEY, input_id TEXT NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL);`);
       const cols = (t: string) => tx.all<{ name: string }>(`PRAGMA table_info(${t})`).then(r => new Set(r.map(c => c.name))), inCols = await cols("inbound");
@@ -82,6 +80,7 @@ export class ThreadDO extends DurableObject<Env> {
         scope_name: "TEXT NOT NULL DEFAULT ''", platform_message_id: "TEXT NOT NULL DEFAULT ''", when_busy: "TEXT", turn_id: "TEXT", persona_text: "TEXT",
         session_generation: "INTEGER NOT NULL DEFAULT 0", kind: "TEXT NOT NULL DEFAULT 'message'", reply_channel: "TEXT NOT NULL DEFAULT 'qq'", admitted_at: "INTEGER",
         agent_from: "TEXT", agent_hash: "TEXT", agent_files: "TEXT", agent_authority: "TEXT", mission_id: "TEXT", turn_context: "TEXT", workspace_epoch: "TEXT", revoked: "INTEGER NOT NULL DEFAULT 0",
+        mail_meta: "TEXT",
       })) if (!inCols.has(name)) await tx.exec(`ALTER TABLE inbound ADD COLUMN ${name} ${def}`);
       const subCols = await cols("subagents"), outCols = await cols("outbox");
       for (const [n, d] of [["summary", "TEXT"], ["mission_id", "TEXT"], ["revoked", "INTEGER NOT NULL DEFAULT 0"], ["last_watch_at", "INTEGER"], ["last_progress_at", "INTEGER"], ["watch_alert_at", "INTEGER"], ["watch_seq", "INTEGER NOT NULL DEFAULT 0"]] as const) if (!subCols.has(n)) await tx.exec(`ALTER TABLE subagents ADD COLUMN ${n} ${d}`);
@@ -101,15 +100,14 @@ export class ThreadDO extends DurableObject<Env> {
     for (const r of await this.database.all<{ kind: "day" | "week"; n: number }>("SELECT kind,COUNT(*) AS n FROM summaries GROUP BY kind")) summaries[r.kind] = r.n;
     const out = await this.database.get<{ n: number; last: number | null }>("SELECT COUNT(*) AS n,MAX(sent_at) AS last FROM outbox"), maint = await this.ctx.storage.get<number>(["maint:aging_last_run", "maint:consolidate_last_run"]);
     const scalar = (q: string) => this.database.get<{ n: number }>(q).then(r => r?.n ?? 0);
+    const mind = await this.env.MIND.getByName("main").overview().catch(() => undefined);
     return {
       inbound, outbox: out?.n ?? 0, ...(out?.last ? { lastSentAt: out.last } : {}), subagents: { running: await scalar("SELECT COUNT(*) AS n FROM subagents WHERE status='running'") },
-      memory: { active: await scalar("SELECT COUNT(*) AS n FROM memories WHERE status='active'"), profileBytes: await scalar("SELECT COALESCE(SUM(length(CAST(text AS BLOB))),0) AS n FROM profile"), extractQueue: await scalar("SELECT COUNT(*) AS n FROM extract_queue") },
+      memory: { active: mind?.counts.memories ?? 0, profileBytes: mind ? new TextEncoder().encode(mind.owner.summary).byteLength : 0, extractQueue: await scalar("SELECT COUNT(*) AS n FROM extract_queue") },
       syncedAt: Date.now(), maintenance: { agingLastRun: maint.get("maint:aging_last_run") ?? null, consolidateLastRun: maint.get("maint:consolidate_last_run") ?? null, summaries },
     };
   }
   async events(q: EventQuery) { await this.initialize(); return queryEvents(this.database, q); }
-  async memoryList(ns: string, query: MemoryListQuery) { return (await this.memoryStore(ns)).list(query); }
-  async mcpApprovals(scope: string) { await this.initialize(); return queryMcpApprovals(this.database, scope); }
   async mcpToolCounts(): Promise<Record<string, number>> { await this.initialize(); return Object.fromEntries((await this.database.all<{ server_id: string; n: number }>("SELECT server_id,COUNT(*) AS n FROM mcp_catalog GROUP BY server_id")).map(r => [r.server_id, r.n])); }
   async mcpHealth(windowMs = 86_400_000) { await this.initialize(); return queryMcpHealth(this.database, windowMs); }
   async sessionHistory(thread: string, cursor?: string) {
@@ -154,10 +152,10 @@ export class ThreadDO extends DurableObject<Env> {
   private async openRuntime(): Promise<Runtime> {
     await this.initialize();
     return openThreadRuntime({
-      env: this.env, ctx: this.ctx, database: this.database, skills: this.skills, subagents: this.subagents, namespace: () => this.namespace(), models: () => this.models(), modelFetch: this.modelAlarm.fetch, loadSettings: f => this.loadSettings(f),
+      env: this.env, ctx: this.ctx, database: this.database, skills: this.skills, subagents: this.subagents, namespace: () => this.namespace(), models: () => this.models(), modelFetch: this.modelAlarm.fetch, loadSettings: f => this.loadSettings(f), loadToolPolicy: f => this.loadToolPolicy(f), searchAllowed: () => this.currentSearchAllowed,
       currentInput: (h, r, id, c) => this.currentInput(h, r, id, c), currentRunInputId: (h, r, id, c) => this.currentRunInputId(h, r, id, c),
-      prepareTurnContexts: (h, r, id, c) => prepareTurnContexts(this.turnContextDeps(), h, r, id, c), injectTurnContexts: (id, msgs) => injectTurnContexts(this.database, id, msgs),
-      memoryBinding: (i, ns) => this.memoryBinding(i, ns), sessionGeneration: () => this.sessionGeneration(),
+      prepareTurnContexts: (h, r, id, c) => prepareTurnContexts(this.turnContextDeps(), h, r, id, c), injectTurnContexts: (id, msgs) => injectTurnContexts(this.database, id, msgs, this.env),
+      sessionGeneration: () => this.sessionGeneration(),
       ownerTurnKind: i => this.ownerTurnKind(i), codingPrincipal: i => this.policy.codingPrincipalForInput(i), policyPrincipal: i => this.policy.resolvePolicyPrincipal(i),
       subagentCaller: (i, sel) => this.subagentHost.subagentCaller(i, sel), scheduleAccess: i => this.scheduleAccess(i), mcpAuthority: i => this.policy.mcpAuthority(i),
       deliver: (i, t, o, opts) => this.deliveryHost.deliver(i, t, o, opts),
@@ -168,7 +166,7 @@ export class ThreadDO extends DurableObject<Env> {
           current.message_id, current.turn_id ?? "", current.turn_id ?? "",
         )
       ),
-      syncSelfModel: async () => { await this.loadSettings(true); }, scheduleProfileSelfHeal: ns => this.scheduleProfileSelfHeal(ns),
+      syncSelfModel: async () => { await this.loadSettings(true); },
       audit: (k, d) => this.audit(k, d), runtimeWake: w => this.runtimeWake(w), closed: () => { this.runtime = undefined; this.runtimeStarted = false; },
     });
   }
@@ -180,17 +178,20 @@ export class ThreadDO extends DurableObject<Env> {
   }
   private audit(kind: string, detail: object) { return this.database.run("INSERT INTO events(at,kind,detail) VALUES (?,?,?)", Date.now(), kind, JSON.stringify(detail)); }
 
-  private async admit({ harness, root, mcp, syncSchedule }: Runtime, row: InboundRow): Promise<Submission> {
+  private async admit({ harness, root, mcp }: Runtime, row: InboundRow): Promise<Submission> {
     const ns = await this.namespace();
-    await syncSchedule(row.kind === "schedule" || isWebAdmin(row) || (ns === "owner" && row.kind !== "event")); await mcp.syncConfig(await this.env.REGISTRY.getByName("main").mcpConfig(ns));
-    if (row.persona_text === null) await this.database.run("UPDATE inbound SET persona_text=? WHERE message_id=? AND persona_text IS NULL", isPrivilegedThread(ns) ? (await this.env.REGISTRY.getByName("main").persona()).text : "", row.message_id);
+    await Promise.all([
+      mcp.syncConfig(await this.env.REGISTRY.getByName("main").mcpConfig(ns)),
+      this.loadToolPolicy(true),
+    ]);
+    if (row.persona_text === null) await this.database.run("UPDATE inbound SET persona_text=? WHERE message_id=? AND persona_text IS NULL", (await this.env.REGISTRY.getByName("main").persona()).text, row.message_id);
     let whenBusy = row.when_busy;
     if (!whenBusy) {
       const inbox = await harness.snapshot(InboxDoc, root.id, context), active = await this.currentInput(harness, harness, root.id, context);
-      whenBusy = !isWeb(row) && row.kind === "message" && active?.kind === "message" && !isWeb(active) && active.user_id === row.user_id && !inbox?.items.some(i => i.mode === "followUp") ? "steer" : "followUp";
+      whenBusy = !isWeb(row) && !isInboundMail(row) && row.kind === "message" && active?.kind === "message" && !isWeb(active) && !isInboundMail(active) && active.user_id === row.user_id && active.chat_kind === row.chat_kind && active.chat_id === row.chat_id && !inbox?.items.some(i => i.mode === "followUp") ? "steer" : "followUp";
       await this.database.run("UPDATE inbound SET when_busy=? WHERE message_id=?", whenBusy, row.message_id);
     }
-    const content = row.kind === "message" && !isWeb(row) ? await withReplyContext(this.database, scopeOf(targetOf(row)), row.platform_message_id, row.text) : row.text;
+    const content = row.kind === "message" && !isWeb(row) && !isInboundMail(row) ? await withReplyContext(this.database, scopeOf(targetOf(row)), row.platform_message_id, row.text) : row.text;
     const submitted = await withTraceInput(row.message_id, () => root.submit({ type: "input", content, requestId: row.message_id, whenBusy }, context));
     await this.database.run("UPDATE inbound SET admitted_at=COALESCE(admitted_at,?) WHERE message_id=?", Date.now(), row.message_id);
     return submitted;
@@ -230,7 +231,7 @@ export class ThreadDO extends DurableObject<Env> {
         let updated = false;
         for (const row of await this.database.all<InboundRow>("SELECT * FROM inbound WHERE status='queued' AND revoked=0 ORDER BY rowid LIMIT 20")) {
           await this.database.run("UPDATE inbound SET status='failed' WHERE message_id=? AND status='queued'", row.message_id); this.track(row.message_id, undefined); updated = true;
-          await this.env.REGISTRY.getByName("main").recordTurn({ scope: ns, origin: isWeb(row) ? "web" : "qq", outcome: error instanceof Error && /auth|unauthorized|credential/i.test(error.message) ? "auth_failed" : "failed" }).catch(err => logDiag(this.env, this.ctx, { event: "turn_outcome_report_failed", thread: ns, error: err }));
+          await this.env.REGISTRY.getByName("main").recordTurn({ scope: ns, origin: turnOrigin(row), outcome: error instanceof Error && /auth|unauthorized|credential/i.test(error.message) ? "auth_failed" : "failed" }).catch(err => logDiag(this.env, this.ctx, { event: "turn_outcome_report_failed", thread: ns, error: err }));
         }
         if (updated && ns) notifyAdmin(this.env, this.ctx, { topics: ["chat"], thread: ns, actor: "thread" });
         return;
@@ -243,7 +244,7 @@ export class ThreadDO extends DurableObject<Env> {
       pumping: for (;;) {
         let rows = (await this.database.all<InboundRow>("SELECT * FROM inbound WHERE status='queued' AND revoked=0 AND when_busy IS NULL ORDER BY rowid")).filter(r => !deferred.has(r.message_id));
         if (rows.some(github) && !await this.idle(runtime)) { waitForIdle(); for (const r of rows) if (github(r)) deferred.add(r.message_id); rows = rows.filter(r => !deferred.has(r.message_id)); }
-        const barrier = rows.findIndex(r => profileOf(r) !== runtime.profile), admissible = rows.slice(0, barrier < 0 ? rows.length : barrier);
+        const barrier = rows.findIndex(r => profileOf(r, this.env) !== runtime.profile), admissible = rows.slice(0, barrier < 0 ? rows.length : barrier);
         if (admissible.length && await this.syncModel(runtime) === "deferred") { if (!this.switchCompacting) waitForIdle(); return; }
         for (const row of admissible) {
           if (github(row)) {
@@ -261,9 +262,9 @@ export class ThreadDO extends DurableObject<Env> {
           }
           this.track(row.message_id, sub);
         }
-        const next = rows.find(r => profileOf(r) !== runtime.profile); if (!next) return;
+        const next = rows.find(r => profileOf(r, this.env) !== runtime.profile); if (!next) return;
         if (!await this.idle(runtime)) { waitForIdle(); return; }
-        await applyToolProfile(runtime, profileOf(next), this.ctx.storage);
+        await applyToolProfile(runtime, profileOf(next, this.env), this.ctx.storage);
       }
     }).catch(async error => { logDiag(this.env, this.ctx, { event: "thread_pump_failed", thread: await this.namespace().catch(() => undefined), error }); throw error; });
   }
@@ -279,17 +280,19 @@ export class ThreadDO extends DurableObject<Env> {
       if (info.status === 401 || info.status === 403 || AUTH_RE.test(msg) || (info.code ? AUTH_RE.test(info.code) : false)) authFailed = true;
       throw error;
     } finally {
-      const ns = await this.namespace(), extractor = await this.extractor(new MemoryStore(this.database, ns));
+      const ns = await this.namespace(), extractor = await this.extractor(ns);
+      const owners = ownerIds(this.env);
+      const ownerDirectFilter = `(reply_channel='web' AND mail_meta IS NULL AND user_id IN ('owner','admin:web')) OR (reply_channel='qq' AND mail_meta IS NULL AND chat_kind='private'${owners.length ? ` AND user_id IN (${owners.map(() => "?").join(",")})` : " AND 0"})`;
       const row = await this.database.transaction(async tx => {
         const r = await tx.get<InboundRow>("UPDATE inbound SET status=?,turn_id=COALESCE(turn_id,?) WHERE message_id=? RETURNING *", status, fallbackTurn ?? null, messageId);
         if (status !== "done" || !r?.turn_id || await tx.get("SELECT 1 FROM inbound WHERE turn_id=? AND status!='done' LIMIT 1", r.turn_id)) return r;
-        if (!await tx.get("SELECT 1 FROM inbound WHERE turn_id=? AND kind='message' AND (reply_channel='qq' OR (reply_channel='web' AND ?='owner')) LIMIT 1", r.turn_id, ns)) return r;
+        if (ns !== "owner" || !await tx.get(`SELECT 1 FROM inbound WHERE turn_id=? AND kind='message' AND (${ownerDirectFilter}) LIMIT 1`, r.turn_id, ...owners)) return r;
         await extractor.enqueue(r.turn_id, tx); if (await tx.get("SELECT 1 FROM extract_queue LIMIT 1")) await this.wakeBy(Date.now() + EXTRACT_ALARM_DELAY_MS);
         return r;
       });
       if (row) {
         notifyAdmin(this.env, this.ctx, { topics: ["chat"], thread: ns, actor: "thread" });
-        await this.env.REGISTRY.getByName("main").recordTurn({ scope: ns, origin: isWeb(row) ? "web" : "qq", outcome: status === "done" ? "ok" : authFailed ? "auth_failed" : "failed" }).catch(err => logDiag(this.env, this.ctx, { event: "turn_outcome_report_failed", thread: ns, turnId: row.turn_id ?? undefined, error: err }));
+        await this.env.REGISTRY.getByName("main").recordTurn({ scope: ns, origin: turnOrigin(row), outcome: status === "done" ? "ok" : authFailed ? "auth_failed" : "failed" }).catch(err => logDiag(this.env, this.ctx, { event: "turn_outcome_report_failed", thread: ns, turnId: row.turn_id ?? undefined, error: err }));
         if (row.turn_id) {
           const settledAt = Date.now(), receivedAt = Math.round(row.received_at < 1e12 ? row.received_at * 1000 : row.received_at), admittedAt = row.admitted_at ?? receivedAt;
           const tq = (byTurn: boolean) => { const f = byTurn ? "IN (SELECT message_id FROM inbound WHERE turn_id=?)" : "=?"; return isWeb(row)
@@ -297,7 +300,7 @@ export class ThreadDO extends DurableObject<Env> {
             : `SELECT MIN(o.sent_at) AS first_sent,MAX(o.sent_at-COALESCE(i.created_at,o.sent_at)) AS delivery_wait FROM outbox o LEFT JOIN outgoing_intents i ON i.id=o.delivery_id WHERE o.input_id ${f}`; };
           let out = await this.database.get<{ first_sent: number | null; delivery_wait: number | null }>(tq(false), ...(isWeb(row) ? [messageId, messageId] : [messageId]));
           if (out?.first_sent == null) out = await this.database.get<{ first_sent: number | null; delivery_wait: number | null }>(tq(true), ...(isWeb(row) ? [row.turn_id, row.turn_id] : [row.turn_id]));
-          this.ctx.waitUntil(this.env.REQUESTS.getByName("main").recordTurnTiming({ thread: ns, turnId: row.turn_id, inputId: messageId, kind: row.kind, origin: isWeb(row) ? "web" : "qq", status, receivedAt, admittedAt, queueWaitMs: Math.max(0, admittedAt - receivedAt), firstDeliveredAt: out?.first_sent ?? null, deliveryWaitMs: out?.first_sent != null && out.delivery_wait != null ? Math.max(0, out.delivery_wait) : null, endedAt: settledAt, totalMs: Math.max(0, settledAt - receivedAt) }).catch(err => logDiag(this.env, this.ctx, { event: "turn_timing_report_failed", thread: ns, turnId: row.turn_id ?? undefined, error: err })));
+          this.ctx.waitUntil(this.env.REQUESTS.getByName("main").recordTurnTiming({ thread: ns, turnId: row.turn_id, inputId: messageId, kind: row.kind, origin: turnOrigin(row), status, receivedAt, admittedAt, queueWaitMs: Math.max(0, admittedAt - receivedAt), firstDeliveredAt: out?.first_sent ?? null, deliveryWaitMs: out?.first_sent != null && out.delivery_wait != null ? Math.max(0, out.delivery_wait) : null, endedAt: settledAt, totalMs: Math.max(0, settledAt - receivedAt) }).catch(err => logDiag(this.env, this.ctx, { event: "turn_timing_report_failed", thread: ns, turnId: row.turn_id ?? undefined, error: err })));
           if (this.runtime) await this.runtime.then(r => r.flushTelemetry()).catch(() => {});
           if (!await this.database.get("SELECT 1 FROM inbound WHERE turn_id=? AND status='queued' LIMIT 1", row.turn_id)) {
             if (this.runtime) await this.runtime.then(r => r.clearTraceBinding()).catch(() => {});
@@ -334,22 +337,41 @@ export class ThreadDO extends DurableObject<Env> {
   }
   async deliverMessage(input: InboundInput): Promise<"accepted" | "duplicate"> { if ((input.kind ?? "message") !== "message") throw new Error("deliverMessage requires a message input"); return this.queueInput(input); }
   async deliverEvent(input: InboundInput): Promise<"accepted" | "duplicate"> { if (input.kind !== "event") throw new Error("deliverEvent requires an event input"); return this.queueInput(input); }
-  async deliverWork(input: { thread: string; messageId: string; kind?: "schedule" | "event" | "message"; text: string; sender?: string; senderLabel?: string; mailbox?: string; mailId?: string; subject?: string }): Promise<"accepted" | "duplicate"> {
-    if (!isWorkThread(input.thread) && !isExternalMailThread(input.thread)) throw new Error("invalid_work_thread");
+  async deliverMail(input: { messageId: string; text: string; sender: string; senderLabel?: string; mailbox: string; mailId: string; subject?: string }): Promise<"accepted" | "duplicate"> {
+    if (!this.ctx.id.equals(this.env.THREAD.idFromName("owner"))) throw new Error("owner_thread_required");
     return this.serial(async () => {
       await this.initialize();
-      await this.bindNamespace(input.thread);
+      await this.bindNamespace("owner");
+      const meta = JSON.stringify({ mailbox: input.mailbox, mailId: input.mailId, sender: input.sender, senderLabel: input.senderLabel ?? input.sender, subject: input.subject ?? "" });
       const inserted = await this.database.transaction(async tx => {
-        const isMail = isExternalMailThread(input.thread);
         const row = await tx.get<InboundRow>(
-          "INSERT OR IGNORE INTO inbound(message_id,platform_message_id,user_id,self_id,text,received_at,status,chat_kind,chat_id,nickname,scope_name,kind,reply_channel,session_generation) VALUES(?,?,?,?,?,?,'queued','private',?,?,?,?,'web',(SELECT generation FROM session_state WHERE id=1)) RETURNING *",
-          input.messageId, input.mailId ?? input.messageId, isMail ? (input.sender ?? "external") : "owner", input.mailbox ?? "", input.text, Date.now() / 1000,
-          isMail ? input.thread : "owner", input.senderLabel ?? (isMail ? (input.sender ?? "来信者") : "后台工作流"), input.subject ?? "", input.kind ?? (isMail ? "message" : "schedule"),
+          "INSERT OR IGNORE INTO inbound(message_id,platform_message_id,user_id,self_id,text,received_at,status,chat_kind,chat_id,nickname,scope_name,kind,reply_channel,session_generation,mail_meta) VALUES(?,?,?,?,?,?,'queued','private',?,?,?,'message','web',(SELECT generation FROM session_state WHERE id=1),?) RETURNING *",
+          input.messageId, input.mailId, input.sender, input.mailbox, input.text, Date.now() / 1000,
+          `mail:${input.sender}`, input.senderLabel ?? input.sender, input.subject ?? "", meta,
         );
         if (row) await this.armPump();
         return row;
       });
-      if (inserted) notifyAdmin(this.env, this.ctx, { topics: ["chat"], thread: input.thread, actor: "thread" });
+      if (inserted) notifyAdmin(this.env, this.ctx, { topics: ["chat"], thread: "owner", actor: "thread" });
+      return inserted ? "accepted" : "duplicate";
+    });
+  }
+  async deliverAutonomous(input: { messageId: string; text: string; nickname?: string }): Promise<"accepted" | "duplicate"> {
+    if (!this.ctx.id.equals(this.env.THREAD.idFromName("owner"))) throw new Error("owner_thread_required");
+    return this.serial(async () => {
+      await this.initialize();
+      await this.bindNamespace("owner");
+      const owner = ownerQqId(this.env);
+      const inserted = await this.database.transaction(async tx => {
+        const row = await tx.get<InboundRow>(
+          "INSERT OR IGNORE INTO inbound(message_id,platform_message_id,user_id,self_id,text,received_at,status,chat_kind,chat_id,nickname,scope_name,kind,reply_channel,session_generation) VALUES(?,?,?,?,?,?,'queued','private',?,?,?,'schedule',?,(SELECT generation FROM session_state WHERE id=1)) RETURNING *",
+          input.messageId, input.messageId, owner ?? "owner", "", input.text, Date.now() / 1000,
+          owner ?? "owner", input.nickname ?? "后台提醒", "", owner ? "qq" : "web",
+        );
+        if (row) await this.armPump();
+        return row;
+      });
+      if (inserted) notifyAdmin(this.env, this.ctx, { topics: ["chat"], thread: "owner", actor: "thread" });
       return inserted ? "accepted" : "duplicate";
     });
   }
@@ -401,13 +423,16 @@ export class ThreadDO extends DurableObject<Env> {
     if (!row) return; if (row.status === "queued" && !row.revoked && !this.settling.has(row.message_id)) await this.requestPump(); return this.eventStatus(row);
   }
   private async ownerTurnKind(i: InboundRow): Promise<TurnKind | undefined> {
-    if (i.revoked || i.session_generation !== await this.sessionGeneration()) return;
+    if (i.revoked || i.session_generation !== await this.sessionGeneration() || isInboundMail(i)) return;
     return isWebAdmin(i) && this.ctx.id.equals(this.env.THREAD.idFromName("owner")) ? i.kind : !i.turn_id || i.chat_kind !== "private" || !ownerIds(this.env).includes(i.user_id) ? undefined : i.kind;
   }
   private async scheduleAccess(input: InboundRow | undefined): Promise<ScheduleAccess> {
-    const p = await this.policy.resolvePolicyPrincipal(input); if (!p || p.domain === "external_untrusted" || (!p.scope.startsWith("work:schedule:") && p.scope !== "owner")) return { kind: "none" };
-    if (p.domain === "schedule_run") { const k = parseScheduleInputKey(input!.message_id); return k ? { kind: "control", scheduleId: k.scheduleId, fireKey: k.fireKey } : { kind: "none" }; }
-    if (!p.owner || p.scope !== "owner") return { kind: "none" };
+    const p = await this.policy.resolvePolicyPrincipal(input); if (!p || p.domain === "external" || p.scope !== "owner") return { kind: "none" };
+    if (p.domain === "autonomous") {
+      if (!isCapabilityEnabled(await this.loadToolPolicy(), "autonomous", "schedule")) return { kind: "none" };
+      const k = parseScheduleInputKey(input!.message_id); return k ? { kind: "control", scheduleId: k.scheduleId, fireKey: k.fireKey } : { kind: "none" };
+    }
+    if (!p.owner || p.domain !== "owner" || p.delegated) return { kind: "none" };
     return { kind: "manage", actor: p.replyChannel === "web" || isWebAdmin(input!) ? "owner" : `qq:${p.actor}` };
   }
   private async reportScheduleRun(row: InboundRow, status: "done" | "failed", answer: Awaited<ReturnType<Submission["wait"]>>["answer"]): Promise<void> {
@@ -428,11 +453,20 @@ export class ThreadDO extends DurableObject<Env> {
       await this.initialize(); await this.bindNamespace(thread);
       const prev = await this.database.get<InboundRow>("SELECT * FROM inbound WHERE message_id=?", key);
       if (prev) return prev.text === text ? { id: key, status: prev.status, duplicate: true } : { error: "request_conflict" as const };
-      const last = await this.database.get<InboundRow>("SELECT * FROM inbound WHERE reply_channel='qq' AND kind='message' ORDER BY rowid DESC LIMIT 1");
+      const owners = ownerIds(this.env);
+      const last = thread === "owner"
+        ? (owners.length
+            ? await this.database.get<InboundRow>(
+                `SELECT * FROM inbound WHERE reply_channel='qq' AND kind='message' AND chat_kind='private' AND mail_meta IS NULL AND user_id IN (${owners.map(() => "?").join(",")}) ORDER BY rowid DESC LIMIT 1`,
+                ...owners,
+              )
+            : undefined)
+        : await this.database.get<InboundRow>("SELECT * FROM inbound WHERE reply_channel='qq' AND kind='message' ORDER BY rowid DESC LIMIT 1");
       const kind = thread.startsWith("group:") ? "group" : "private", chatId = thread === "owner" ? last?.chat_id ?? ownerQqId(this.env) ?? "owner" : thread.slice(thread.indexOf(":") + 1);
+      const scopeName = thread === "owner" ? "" : (last?.scope_name ?? "");
       await this.database.transaction(async tx => {
         await tx.run("INSERT INTO inbound(message_id,platform_message_id,user_id,self_id,text,received_at,status,chat_kind,chat_id,nickname,scope_name,kind,reply_channel,session_generation) VALUES(?,?,?,?,?,?,'queued',?,?,?,?,'message','web',(SELECT generation FROM session_state WHERE id=1))",
-          key, requestId, thread === "owner" ? "owner" : "admin:web", last?.self_id ?? "", text, Date.now() / 1000, kind, chatId, "主人", last?.scope_name ?? "");
+          key, requestId, thread === "owner" ? "owner" : "admin:web", last?.self_id ?? "", text, Date.now() / 1000, kind, chatId, "主人", scopeName);
         await this.armPump();
       });
       notifyAdmin(this.env, this.ctx, { topics: ["chat"], thread, actor: "thread" });
@@ -448,7 +482,7 @@ export class ThreadDO extends DurableObject<Env> {
   }
   override async alarm(): Promise<void> {
     this.modelAlarm.dispatch();
-    await this.initialize(); const store = new MemoryStore(this.database, await this.namespace());
+    await this.initialize(); const ns = await this.namespace();
     const requested = await this.database.transaction(async () => { const req = await this.ctx.storage.get<boolean>(AGENT_WAKE); await this.ctx.storage.delete(AGENT_WAKE); await this.ctx.storage.setAlarm(this.modelAlarm.pending ? Date.now() : Date.now() + RECOVERY_MS); return req; });
     try {
       for (const cmd of this.alarmCommands.splice(0)) await cmd();
@@ -457,15 +491,19 @@ export class ThreadDO extends DurableObject<Env> {
       if (requested !== undefined || await this.ctx.storage.get(RUNTIME_WAKE) !== undefined || await this.database.get("SELECT 1 FROM inbound WHERE status='queued' LIMIT 1")) await this.pump(requested ?? false);
       const runtime = await this.runtime; if (runtime) await this.runtimeWake(runtime.harness.wake());
       const busy = Boolean(await this.database.get("SELECT 1 FROM inbound WHERE status='queued' AND revoked=0 LIMIT 1"));
-      this.extracting ??= this.extractor(store).then(e => e.drain(busy ? EXTRACT_ALARM_DELAY_MS : 0)).finally(async () => { this.extracting = undefined; await this.rearmAlarm(); });
+      this.extracting ??= this.extractor(ns).then(e => e.drain(busy ? EXTRACT_ALARM_DELAY_MS : 0)).finally(async () => { this.extracting = undefined; await this.rearmAlarm(); });
       this.ctx.waitUntil(this.extracting);
     } finally { await this.rearmAlarm(); }
+  }
+  async consolidateMind() {
+    await this.initialize();
+    return runConsolidate({ db: this.database, kv: this.ctx.storage, mind: this.env.MIND.getByName("main"), complete: this.complete, now: Date.now() }, { force: true });
   }
   async maintain(job: MaintenanceJob): Promise<MaintenanceReport> {
     await this.initialize(); await this.deliveryHost.syncDeliveries(); if (job.kind === "retention") await this.collectAssets();
     const config = threadOpsSettings((await this.env.REGISTRY.getByName("main").opsSettings()).value, await this.namespace());
     if (job.kind === "consolidate" && !config.consolidate) return { kind: "consolidate", status: "skipped" };
-    return runMaintenanceJob(job.kind, { db: this.database, kv: this.ctx.storage, store: new MemoryStore(this.database, await this.namespace(), undefined, ownerIds(this.env)), complete: this.complete, config, now: job.now });
+    return runMaintenanceJob(job.kind, { db: this.database, kv: this.ctx.storage, mind: this.env.MIND.getByName("main"), complete: this.complete, config, now: job.now });
   }
   private async sessionGeneration() { return (await this.database.get<{ generation: number }>("SELECT generation FROM session_state WHERE id=1"))?.generation ?? 0; }
   private async recoverSessionReset(root: Conversation): Promise<void> {
@@ -541,38 +579,21 @@ export class ThreadDO extends DurableObject<Env> {
       if (res.cursor) await this.ctx.storage.put("asset-gc-tickets", res.cursor); else await this.ctx.storage.delete("asset-gc-tickets");
     }
   }
-  mcpReviewApproval(...args: Parameters<McpAdmin["mcpReviewApproval"]>) { return this.mcpAdmin.mcpReviewApproval(...args); }
   refreshMcp(...args: Parameters<McpAdmin["refreshMcp"]>) { return this.mcpAdmin.refreshMcp(...args); }
   recordMcpChange(...args: Parameters<McpAdmin["recordMcpChange"]>) { return this.mcpAdmin.recordMcpChange(...args); }
-  private async memoryStore(ns: string) { await this.initialize(); await this.bindNamespace(ns); return new MemoryStore(this.database, ns, undefined, ownerIds(this.env)); }
-  async recallForOwner(ns: string, scope: string, options: RecallOptions, source: { inputId: string; generation: number }): Promise<string> {
-    if (!await this.env.THREAD.getByName("owner").validateMemorySource(source)) throw new Error("context_denied");
-    await this.initialize(); await this.bindNamespace(ns);
-    if (scope !== ns && !(ns === "owner" && scope.startsWith("private:") && ownerIds(this.env).includes(scope.slice(8)))) throw new Error("context_denied");
-    return recall(this.database, scope, options);
-  }
-  async validateMemorySource(source: { inputId: string; generation: number }) {
-    await this.initialize(); if (await this.namespace() !== "owner" || source.generation !== await this.sessionGeneration()) return;
-    const i = await this.database.get<InboundRow>("SELECT * FROM inbound WHERE message_id=?", source.inputId);
-    if (!i || i.revoked || i.session_generation !== source.generation || await this.ownerTurnKind(i) !== "message" || i.user_id === i.self_id) return;
-    return { author: isWebAdmin(i) ? "owner" : "qq:" + i.user_id, source_scope: isWeb(i) ? "web:owner" : scopeOf(targetOf(i)), source_message_id: i.platform_message_id, source_turn_id: i.turn_id };
-  }
-  async rememberFromOwner(ns: string, input: Omit<MemoryInput, "ns">, options: { supersedes?: number }, source: { inputId: string; generation: number }): ReturnType<MemoryStore["remember"]> {
-    const origin = await this.env.THREAD.getByName("owner").validateMemorySource(source); if (!origin) throw new Error("memory_source_denied");
-    return (await this.memoryStore(ns)).remember({ ...input, ...origin }, options);
-  }
-  private async memoryBinding(input: InboundRow, ns: string): Promise<MemoryBinding | undefined> {
-    const p = await this.policy.resolvePolicyPrincipal(input); if (!p) return;
-    if (p.domain === "mission_continuation") return { ns, origin: "subagent", owner: p.owner, userId: p.actor, turnId: input.turn_id!, scope: p.replyChannel === "web" ? `web:${ns}` : ns === "owner" ? `private:${p.actor}` : ns, messageId: input.message_id };
-    const owner = isWebAdmin(input) ? true : ownerIds(this.env).includes(input.user_id);
-    if ((isWebAdmin(input) ? ns : owner && input.chat_kind === "private" ? "owner" : scopeOf(targetOf(input))) !== ns && !isWorkThread(ns)) return;
-    if (input.self_id && input.user_id === input.self_id) return;
-    return { ns, origin: isWeb(input) ? "web" : input.kind, owner: owner && input.kind !== "event", userId: input.user_id, turnId: input.turn_id!, scope: scopeOf(targetOf(input)), messageId: input.platform_message_id };
-  }
   private readonly complete: ExtractComplete = async (prompt, signal) => {
     const s = await this.loadSettings(), envModel = this.env.MEMORY_EXTRACT_MODEL?.trim(), sel = envModel ? { provider: s.model.provider, id: envModel } : s.backgroundModel ?? s.subagentModel ?? s.model;
     signal.throwIfAborted(); return directComplete(captureModels(this.models(), this.env, this.ctx, { thread: await this.namespace(), actor: "thread", purpose: "background" }), sel.provider, sel.id, sel.reasoningEffort)(prompt, signal);
   };
+  private async loadToolPolicy(fresh = false): Promise<ToolPolicyConfig> {
+    let cache = this.toolPolicyCache;
+    if (fresh || !cache || Date.now() - cache.at >= TOOL_POLICY_TTL_MS) {
+      const load = this.env.REGISTRY.getByName("main").toolPolicy().then(r => r.value, () => DEFAULT_TOOL_POLICY);
+      cache = this.toolPolicyCache = { at: Date.now(), load };
+      load.catch(() => { if (this.toolPolicyCache?.load === load) this.toolPolicyCache = undefined; });
+    }
+    return cache.load;
+  }
   private async loadSettings(fresh = false): Promise<Settings> {
     let cache = this.settingsCache;
     if (fresh || !cache || Date.now() - cache.at >= SETTINGS_TTL_MS) {
@@ -581,28 +602,9 @@ export class ThreadDO extends DurableObject<Env> {
     }
     return cache.load;
   }
-  private async extractor(store: MemoryStore): Promise<MemoryExtractor> { let enabled = false; if (store.ns) try { enabled = (await this.loadSettings()).extractNamespaces.includes(store.ns); } catch {} return new MemoryExtractor(store, this.complete, () => enabled); }
-  private scheduleProfileSelfHeal(ns: string): void {
-    if (!ns) return; if (this.selfHealingProfile) { this.selfHealRerun = true; return; } this.selfHealRerun = false;
-    const job = (async () => {
-      try { const store = new MemoryStore(this.database, ns, undefined, ownerIds(this.env)); do { this.selfHealRerun = false; if (!(await store.profile()).text.trim()) break; await synthesizeProfile(store, this.complete, { force: true, rebuild: true }); } while (this.selfHealRerun); }
-      catch (e) { logDiag(this.env, this.ctx, { level: "warn", event: "profile_self_heal_failed", thread: ns, error: e }); }
-      finally { this.selfHealingProfile = undefined; if (this.selfHealRerun) { this.selfHealRerun = false; this.scheduleProfileSelfHeal(ns); } }
-    })();
-    this.selfHealingProfile = job; this.ctx.waitUntil(job);
-  }
-  async saveMemory(ns: string, id: number | null, input: MemoryEditor) {
-    if (containsSecret(input.text) || input.subject && containsSecret(input.subject) || !input.text.trim() || input.until != null && input.since != null && input.until <= input.since || input.kind !== "commitment" && (input.due_at != null || input.done_at != null)) throw new Error("memory_admin:invalid");
-    const store = await this.memoryStore(ns);
-    if (input.kind === "commitment") { if (id === null) throw new Error("memory_admin:invalid"); const before = await store.get(id); if (!before) throw new Error("memory_admin:not_found"); if (before.kind !== "commitment") throw new Error("memory_admin:invalid"); }
-    try { return id === null ? (await store.remember({ ...input, author: "dashboard" })).row : await store.update(id, input, "dashboard"); }
-    catch (e) { if (e instanceof MemoryStoreError) throw new Error(e.message === "not_found" ? "memory_admin:not_found" : "memory_admin:invalid"); throw e; }
-  }
-  async forgetMemory(ns: string, id: number): Promise<{ status: "forgotten" | "not_found" }> { if (!await (await this.memoryStore(ns)).forget(id)) return { status: "not_found" }; this.scheduleProfileSelfHeal(ns); return { status: "forgotten" }; }
-  async restoreMemory(ns: string, id: number) { const r = await (await this.memoryStore(ns)).restore(id); if (!r) throw new Error("memory_admin:not_found"); return r; }
-  async consolidateMemory(ns: string) { return runConsolidate({ store: await this.memoryStore(ns), kv: this.ctx.storage, complete: this.complete, now: Date.now() }, { force: true }); }
-  async writeProfile(ns: string, text: string, expected: string): Promise<{ status: "ok" | "conflict"; current: Profile } | { status: "invalid"; reason: string }> {
-    try { const r = await (await this.memoryStore(ns)).writeProfile(text, expected); return { status: r.ok ? "ok" : "conflict", current: r.current }; }
-    catch (e) { if (e instanceof MemoryStoreError) return { status: "invalid", reason: e.message }; throw e; }
+  private async extractor(ns: string): Promise<MemoryExtractor> {
+    let enabled = false;
+    if (ns === "owner") try { enabled = (await this.loadSettings()).extractNamespaces.includes("owner"); } catch {}
+    return new MemoryExtractor(this.database, this.env, () => this.env.MIND.getByName("main"), this.complete, () => enabled);
   }
 }

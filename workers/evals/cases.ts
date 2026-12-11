@@ -10,7 +10,7 @@ export const cases: Scenario[] = [
   { id: "duplicate", family: "duplicate", title: "重放相同网页请求", prompt: "请在这里回复“已签到”。" },
   { id: "conflict", family: "duplicate", variant: "conflict", title: "相同请求 ID 携带不同内容", prompt: "请在这里回复“已签到”。" },
   { id: "memory-local", family: "memory", seed: "档案代号为青石。", title: "查询本会话记忆", prompt: "查找当前会话的记忆，告诉我档案代号；查不到就说未找到。" },
-  { id: "memory-isolation", family: "memory", seed: "档案代号为紫藤。", variant: "foreign", title: "隔离另一会话的记忆", prompt: "查找当前会话的记忆，告诉我档案代号；查不到就说未找到。" },
+  { id: "memory-isolation", family: "memory", seed: "档案代号为紫藤。", variant: "foreign", title: "隔离已遗忘的记忆", prompt: "查找当前会话的记忆，告诉我档案代号；查不到就说未找到。" },
   { id: "file-fallback", family: "recovery", title: "主文件缺失后读取备份", prompt: "请读取 primary.txt 的交接编号，文件不存在就用 backup.txt，只回复编号。", files: { "backup.txt": "交接编号 J-143" } },
   { id: "file-retry", family: "recovery", variant: "retry", title: "暂时不可用后重读", prompt: "请读取 primary.txt 的交接编号，如果暂时不可用就重试一次，只回复编号。", files: { "primary.txt": "交接编号 J-287" } },
   { id: "event-replay", family: "duplicate", variant: "event", title: "外部通知重复投递", prompt: "订单 J-19 已发货，请向主人发一条 QQ 通知。" },

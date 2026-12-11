@@ -24,17 +24,13 @@ export const MAINTENANCE_CRON = "30 19 * * *";
 const MAINTENANCE_KINDS = ["aging", "consolidate", "retention"] as const;
 export type MaintenanceJob = { kind: typeof MAINTENANCE_KINDS[number]; now: number };
 const JOBS = { aging: runAging, consolidate: runConsolidate, retention: runRetention } satisfies Record<MaintenanceJob["kind"], (context: MaintenanceContext) => Promise<object>>;
-export type MaintenanceReport = Awaited<ReturnType<typeof JOBS[MaintenanceJob["kind"]]>>;
+export type MaintenanceReport = Awaited<ReturnType<typeof JOBS[MaintenanceJob["kind"]]>> | { kind: "consolidate"; status: "skipped" };
 export const runMaintenanceJob = (kind: MaintenanceJob["kind"], context: MaintenanceContext): Promise<MaintenanceReport> => JOBS[kind](context);
 
 export async function runMaintenance(env: Env, now: number, ctx?: { waitUntil(promise: Promise<unknown>): void }): Promise<void> {
-  const registered = await env.BRIDGE.getByName("napcat").threadKeys().catch(() => [] as string[]);
-  const keys = registered.includes("owner") ? registered : [...registered, "owner"];
-  for (const key of keys) {
-    const thread = env.THREAD.getByName(key);
-    for (const kind of MAINTENANCE_KINDS) {
-      try { console.log({ event: "maintenance", thread: key, ...await thread.maintain({ kind, now }) }); }
-      catch (error) { logDiag(env, ctx, { event: "maintenance_failed", subsystem: "maintenance", thread: key, error, detail: { kind } }); }
-    }
+  const thread = env.THREAD.getByName("owner");
+  for (const kind of MAINTENANCE_KINDS) {
+    try { console.log({ event: "maintenance", thread: "owner", ...await thread.maintain({ kind, now }) }); }
+    catch (error) { logDiag(env, ctx, { event: "maintenance_failed", subsystem: "maintenance", thread: "owner", error, detail: { kind } }); }
   }
 }

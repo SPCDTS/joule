@@ -3,6 +3,7 @@ import { inflateSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 import { buildRruleFromPreset, formatRelativeTime, formatRruleZh, formatUtcToBeijingInput, parseBeijingInputToUtc, parseRruleToPreset } from "../browser/ops-format";
 import { buildPairingPayload } from "../src/cua/pairing";
+import { classifyContainerExit } from "../src/sandbox/client";
 import { classifyError } from "../src/shared/diagnostics";
 import { renderQrPng } from "../src/shared/qrcode-png";
 import { containsSecret, redactInPlace, safeClip } from "../src/shared/redact";
@@ -126,5 +127,64 @@ describe("diagnostics error classification", () => {
       errorName: "Error",
       code: "sqlite_busy",
     });
+  });
+
+  it("classifies Cloudflare Container monitor() exits, signals, expected idle stops, and redacts secrets", () => {
+    const sigTermIdle = classifyContainerExit(new Error("runtime signalled the container to exit: 143"), { active: false });
+    expect(sigTermIdle).toMatchObject({
+      code: "runtime_signal_143",
+      reason: "runtime_signalled",
+      expected: true,
+      exitCode: 143,
+      signal: "SIGTERM",
+      summary: "runtime_signal_143 (SIGTERM)",
+    });
+
+    const sigTermActive = classifyContainerExit(new Error("runtime signalled the container to exit: 143"), { active: true });
+    expect(sigTermActive).toMatchObject({ code: "runtime_signal_143", reason: "runtime_signalled", expected: false, signal: "SIGTERM" });
+
+    const sigKillIdle = classifyContainerExit(new Error("runtime signalled the container to exit: 137"), { active: false });
+    expect(sigKillIdle).toMatchObject({ code: "runtime_signal_137", reason: "runtime_signalled", expected: true, exitCode: 137, signal: "SIGKILL" });
+
+    const unexpectedOom = classifyContainerExit(new Error("container exited with unexpected exit code: 137"));
+    expect(unexpectedOom).toMatchObject({
+      code: "exit_137",
+      reason: "unexpected_exit",
+      expected: false,
+      exitCode: 137,
+      signal: "SIGKILL",
+      summary: "exit_137 (SIGKILL/疑似 OOM)",
+    });
+
+    expect(classifyContainerExit(new Error("container exited with unexpected exit code: 1"))).toMatchObject({
+      code: "exit_1",
+      reason: "unexpected_exit",
+      expected: false,
+      exitCode: 1,
+      signal: null,
+      summary: "exit_1",
+    });
+
+    expect(classifyContainerExit(new Error("there is no container instance that can be provided to this durable object"))).toMatchObject({
+      code: "no_container_instance",
+      reason: "no_container_instance",
+      expected: false,
+    });
+
+    expect(classifyContainerExit(new Error("you are requesting too many containers per second"))).toMatchObject({
+      code: "container_rate_limited",
+      reason: "container_rate_limited",
+      expected: false,
+    });
+
+    expect(classifyContainerExit(new Error("Container stopped due to inactivity"), { active: false })).toMatchObject({
+      code: "inactivity_timeout",
+      reason: "inactivity_timeout",
+      expected: true,
+    });
+
+    const secretExit = classifyContainerExit(new Error("Bearer sk-proj-1234567890abcdefghij"));
+    expect(secretExit.message).toBe("[redacted]");
+    expect(JSON.stringify(secretExit)).not.toContain("sk-proj-");
   });
 });

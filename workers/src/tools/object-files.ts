@@ -2,14 +2,14 @@ import type { Context } from "@earendil-works/chord/context";
 import { defineExtension, defineTool, type ToolExecutionApi, type ToolExecutionResult } from "@earendil-works/pi-durable";
 import { Type } from "typebox";
 import { SandboxReadOutput, readToolResult } from "./coding";
-import { decodeFileRead, isUnexpectedSandboxFailure, sandboxFailure, sandboxPath, type SandboxFailure } from "../sandbox/client";
+import { decodeFileRead, isUnexpectedSandboxFailure, normalizeToolPath, sandboxFailure, type SandboxFailure } from "../sandbox/client";
 import { ResourceIdSchema } from "../sandbox/resources";
 import { persistentFileKey } from "../sandbox/object-files";
 import type { SandboxDO } from "../sandbox/do";
 
 type Access = Pick<SandboxDO, "readObject" | "writeObject" | "readBlob" | "writeFile">;
 const key = Type.String({ minLength: 1, description: "Private R2 object key or r2:// reference returned by a tool" });
-const path = Type.String({ minLength: 1, description: "File path under sandbox /scratch or /out" });
+const path = Type.String({ minLength: 1, description: "File path under sandbox /scratch, /workspace, or /out" });
 const reply = (text: string): ToolExecutionResult => ({ output: [{ type: "text", text }] });
 
 export function objectFileTools(
@@ -33,7 +33,7 @@ export function objectFileTools(
         execute: (args, api, context) => run("r2_read", api, context, async store => {
           const bytes = await store.readObject(args.key);
           if (args.path !== undefined) {
-            const target = sandboxPath(args.path), destination = args.sandboxId ? await access(api, context) : store;
+            const target = normalizeToolPath(args.path), destination = args.sandboxId ? await access(api, context) : store;
             await destination.writeFile(target, bytes, `r2-import:${api.taskId}`);
             const text = `Copied ${bytes.length} bytes to ${target}`;
             return { ...reply(text), structuredOutput: { kind: "text", text } };
@@ -45,7 +45,7 @@ export function objectFileTools(
         parameters: Type.Object({ key, content: Type.Optional(Type.String()), path: Type.Optional(path) }, { additionalProperties: false }),
         execute: (args, api, context) => run("r2_write", api, context, async store => {
           if ((args.content === undefined) === (args.path === undefined)) throw new Error("invalid_request");
-          const k = persistentFileKey(args.key), data = args.content ?? (await store.readBlob(sandboxPath(args.path!))).bytes;
+          const k = persistentFileKey(args.key), data = args.content ?? (await store.readBlob(normalizeToolPath(args.path!))).bytes;
           return reply(JSON.stringify({ key: k, path: "r2://" + k, bytes: (await store.writeObject(k, data)).bytes }));
         }) }),
     ],

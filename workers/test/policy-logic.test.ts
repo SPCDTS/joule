@@ -2,16 +2,21 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { describe, expect, it, vi } from "vitest";
 import {
   canDeliverCrossScope, canManageControlPlane, canOrchestrateSubagents,
-  canUseCoding, canUseMedia, canUseSkillRuntime, canUseSteps, mcpApprovalRequired, type PolicyPrincipal,
+  canUseCoding, canUseMedia, canUseSkillRuntime, canUseSteps, isExternalIsolated, type PolicyPrincipal,
 } from "../src/auth/policy";
-import { classifyActionTier, classifyToolAction, isExternalMailThread, isWorkThread, requiresProposal } from "../src/agency/policy";
+import {
+  capabilityForToolName, DEFAULT_TOOL_POLICY, formatExternalTurnCapabilities,
+  hasAnyCodemodeCapability, isToolAllowedInDomain, normalizeToolPolicy,
+} from "../src/auth/tool-policy";
+import { classifyActionTier, classifyToolAction, requiresProposal } from "../src/agency/policy";
 import { isOwnerActor, ownerDeliveryTarget, ownerQqId, ownerQqTarget, resolveChannelKind } from "../src/identity";
-import { isLoopOrAutoMail, mailThreadKey, normalizeSubject } from "../src/mail/guard";
+import { isLoopOrAutoMail, normalizeSubject } from "../src/mail/guard";
 import { FILE_MAX_BYTES } from "../src/media/model";
-import { canWriteMemory, canWriteRuleMemory, type MemoryBinding } from "../src/memory/tools";
 import { inboundKey, isAllowed, isTriggered, normalizeMessage, ownerIds, policyFrom, renderText, threadKey, type InboundInput } from "../src/policy";
 import { workspaceExecutionEnv, type WorkspaceFiles } from "../src/sandbox/execution-env";
+import { scheduledInput, type Schedule } from "../src/schedule/model";
 import { defaultSettings } from "../src/settings";
+import { isInboundMail, isOwnerDirectMessage, type InboundRow } from "../src/thread/model";
 
 function qqEvent(messageId: number, text = "你好", userId = 10000003, groupId?: number, mention = false) {
   const message = [{ type: "text", data: { text } }];
@@ -45,8 +50,8 @@ describe("QQ routing & PolicyPrincipal", () => {
     expect(isTriggered({ ...policy, groupTrigger: "mention_or_reply" }, qqInput(1, "回复", 10000004, 200000001), true)).toBe(true);
     expect(isAllowed(policy, qqInput(1, "陌生人", 10000004))).toBe(false);
     expect(threadKey(policy, qqInput(1, "owner", 10000001))).toBe("owner");
-    expect(threadKey(policy, qqInput(1))).toBe("private:10000003");
-    expect(threadKey(policy, qqInput(1, "群", 10000001, 200000001))).toBe("group:200000001");
+    expect(threadKey(policy, qqInput(1))).toBe("owner");
+    expect(threadKey(policy, qqInput(1, "群", 10000001, 200000001))).toBe("owner");
     expect(inboundKey(qqInput(1, "群", 10000004, 200000001))).toBe("10000000:group:200000001:10000004:1");
 
     for (const bad of [null, { ...qqEvent(1), post_type: "notice" }, { ...qqEvent(1), user_id: "0" }, { ...qqEvent(1), self_id: "bad" }]) expect(normalizeMessage(bad)).toBeUndefined();
@@ -55,59 +60,132 @@ describe("QQ routing & PolicyPrincipal", () => {
     expect(normalizeMessage(qqEvent(1, "文".repeat(17000)))?.text).toHaveLength(16000);
   });
 
-  it("enforces ExecutionDomain capability checks and MCP approval rules", () => {
-    const base: PolicyPrincipal = { domain: "direct_human", scope: "owner", actor: "10000001", owner: true, generation: 1, replyChannel: "qq", sourceInputId: "in-1" };
-    const cont: PolicyPrincipal = { ...base, domain: "mission_continuation" };
-    const sub: PolicyPrincipal = { ...cont, domain: "mission_subagent", subagentId: "sub-1" };
-    const groupCont: PolicyPrincipal = { domain: "mission_continuation", scope: "group:200000001", actor: "10000003", owner: false, generation: 1, replyChannel: "qq", sourceInputId: "in-1" };
-    const ext: PolicyPrincipal = { ...base, domain: "external_untrusted", owner: false, sourceInputId: undefined };
+  it("enforces ExecutionDomain capability checks and dynamic toolPolicy toggles", () => {
+    const base: PolicyPrincipal = { domain: "owner", scope: "owner", actor: "10000001", owner: true, generation: 1, replyChannel: "qq", sourceInputId: "in-1" };
+    const cont: PolicyPrincipal = { ...base, delegated: true };
+    const sub: PolicyPrincipal = { ...cont, subagentId: "sub-1" };
+    const extQq: PolicyPrincipal = { domain: "external", scope: "owner", actor: "10000003", owner: false, generation: 1, replyChannel: "qq", sourceInputId: "in-2" };
+    const extGroupCont: PolicyPrincipal = { domain: "external", scope: "group:200000001", actor: "10000003", owner: false, delegated: true, generation: 1, replyChannel: "qq", sourceInputId: "in-1" };
+    const extMail: PolicyPrincipal = { domain: "external", scope: "owner", actor: "stranger@example.test", owner: false, inboundMail: true, generation: 1, replyChannel: "web" };
+    const extEvent: PolicyPrincipal = { domain: "external", scope: "owner", actor: "event", owner: false, eventTriage: true, generation: 1, replyChannel: "qq" };
+    const auto: PolicyPrincipal = { ...base, domain: "autonomous", actor: "owner" };
 
+    expect(isExternalIsolated(extQq)).toBe(true);
+    expect(isExternalIsolated(extMail)).toBe(false);
+    expect(isExternalIsolated(extEvent)).toBe(false);
+
+    // Owner & autonomous
     expect(canOrchestrateSubagents(cont)).toBe(true);
-    expect(canOrchestrateSubagents(groupCont)).toBe(false);
-    expect(canOrchestrateSubagents(sub)).toBe(false);
-    expect(canOrchestrateSubagents(ext)).toBe(false);
+    expect(canOrchestrateSubagents(sub)).toBe(true);
+    expect(canOrchestrateSubagents(auto)).toBe(true);
+    expect(canOrchestrateSubagents(extQq)).toBe(true);
+    expect(canOrchestrateSubagents(extGroupCont)).toBe(false);
+    expect(canOrchestrateSubagents(extMail)).toBe(false);
+    expect(canOrchestrateSubagents(extEvent)).toBe(false);
+
+    // Coding & skill runtime
     expect(canUseCoding(base)).toBe(true);
     expect(canUseCoding(sub)).toBe(true);
-    expect(canUseCoding(groupCont)).toBe(false);
-    expect(canUseSkillRuntime(cont)).toBe(true);
-    expect(canUseSkillRuntime(groupCont)).toBe(false);
-    expect(canUseCoding(ext)).toBe(false);
+    expect(canUseCoding(auto)).toBe(true);
+    expect(canUseCoding(extQq)).toBe(true);
+    expect(canUseCoding(extMail)).toBe(false);
+    expect(canUseCoding(extEvent)).toBe(false);
     expect(canUseCoding({ ...base, scope: "private:10000003", owner: false })).toBe(false);
+    expect(canUseSkillRuntime(cont)).toBe(true);
+    expect(canUseSkillRuntime(auto)).toBe(true);
+    expect(canUseSkillRuntime(extQq)).toBe(false);
+
+    // Control plane & cross-scope delivery
     expect(canManageControlPlane(base)).toBe(true);
     expect(canManageControlPlane(cont)).toBe(false);
+    expect(canManageControlPlane(auto)).toBe(false);
     expect(canDeliverCrossScope(base)).toBe(true);
+    expect(canDeliverCrossScope(auto)).toBe(true);
+    expect(canDeliverCrossScope({ ...auto, owner: false })).toBe(false);
     expect(canDeliverCrossScope(cont)).toBe(false);
-    expect(canUseSteps(cont)).toBe(true);
-    expect(canUseSteps(ext)).toBe(false);
+    expect(canDeliverCrossScope(extQq)).toBe(false);
+
+    // Steps & media
+    expect(canUseSteps(base)).toBe(true);
+    expect(canUseSteps(auto)).toBe(false);
+    expect(canUseSteps(extQq)).toBe(false);
     expect(canUseMedia(cont, "media_recall")).toBe(true);
-    expect(canUseMedia(ext, "media_recall")).toBe(false);
-    expect(canUseMedia(ext, "media_send")).toBe(true);
-    expect(mcpApprovalRequired(base)).toBe(false);
-    expect(mcpApprovalRequired(groupCont)).toBe(true);
-    expect(mcpApprovalRequired(ext)).toBe(true);
+    expect(canUseMedia(auto, "media_send")).toBe(true);
+    expect(canUseMedia(extQq, "media_recall")).toBe(true);
+    expect(canUseMedia(extQq, "media_send")).toBe(true);
+    expect(canUseMedia(extMail, "media_recall")).toBe(false);
+    expect(canUseMedia(extEvent, "media_send")).toBe(false);
+
+    // Dynamic policy overrides + normalization + tool lookup
+    const normalized = normalizeToolPolicy({
+      autonomous: ["send_message", "skill_publish", "control_plane", "external_action", "sandbox_manage"],
+      external: ["send_message", "mind_write", "control_plane", "unknown_tool"],
+    });
+    expect(normalized.autonomous).toEqual(["send_message"]);
+    expect(normalized.external).toEqual(["send_message"]);
+    expect(normalized.owner.length).toBeGreaterThanOrEqual(20);
+
+    expect(canUseCoding(extQq, normalized)).toBe(false);
+    expect(canOrchestrateSubagents(extQq, normalized)).toBe(false);
+    expect(canOrchestrateSubagents(auto, normalized)).toBe(false);
+    expect(canUseMedia(extQq, "media_recall", normalized)).toBe(false);
+    expect(hasAnyCodemodeCapability(normalized, "external")).toBe(false);
+    expect(hasAnyCodemodeCapability(DEFAULT_TOOL_POLICY, "external")).toBe(true);
+
+    expect(capabilityForToolName("mcp_manage")).toBe("control_plane");
+    expect(capabilityForToolName("mcp_refresh_tools")).toBe("control_plane");
+    expect(capabilityForToolName("mcp_notion_search_deadbeef")).toBe("mcp_tools");
+    expect(capabilityForToolName("skill_list")).toBe("skill_bash");
+    expect(capabilityForToolName("read_skill")).toBe("read_skill");
+    expect(isToolAllowedInDomain(DEFAULT_TOOL_POLICY, "external", "bash")).toBe(true);
+    expect(isToolAllowedInDomain(DEFAULT_TOOL_POLICY, "external", "mind_remember")).toBe(false);
+    expect(isToolAllowedInDomain(normalized, "external", "bash")).toBe(false);
+    expect(formatExternalTurnCapabilities(DEFAULT_TOOL_POLICY)).toContain("ext:<scope>");
+    expect(formatExternalTurnCapabilities(normalized)).toContain("文件读写与沙箱脚本");
+  });
+
+  it("renders schedule target hint only for legacy group/private conversations", () => {
+    const sample = (conversation: Schedule["conversation"]): Schedule => ({
+      id: "9e06c3bd-480f-4d45-bdea-67305d7a2058",
+      revision: 1,
+      name: "早报",
+      prompt: "生成早报",
+      conversation,
+      rule: { kind: "rrule", rrule: "FREQ=DAILY;BYHOUR=8;BYMINUTE=30", dtstart: 0 },
+      status: "active",
+      mode: "thread",
+      options: { stale_after_ms: 600_000 },
+      created_by: "qq:10000001",
+      created_at: 0,
+      updated_at: 0,
+      next_fire_at: 0,
+      failures: 0,
+      runs: [],
+    });
+    const ownerPrompt = scheduledInput(sample("owner"), 1_796_949_000_000, 1);
+    expect(ownerPrompt).not.toContain("目标会话");
+    expect(ownerPrompt).toContain("target（qq:group:ID 或 qq:private:ID）");
+    const legacyPrompt = scheduledInput(sample("group:200000001" as "owner"), 1_796_949_000_000, 2);
+    expect(legacyPrompt).toContain("目标会话 qq:group:200000001");
   });
 });
 
-describe("memory write authorization", () => {
-  const member: MemoryBinding = { ns: "group:200000001", owner: false, userId: "10000003", turnId: "turn:synthetic", scope: "group:200000001", messageId: "1", origin: "message" };
-  it("isolates memory & rule writes across scopes and origins", () => {
-    expect(canWriteMemory(member)).toBe(true);
-    expect(canWriteMemory({ ...member, ns: "private:10000003", scope: "private:10000003" })).toBe(true);
-    expect(canWriteMemory({ ...member, ns: "private:10000004", scope: "private:10000004" })).toBe(false);
-    expect(canWriteMemory({ ...member, ns: "owner" })).toBe(false);
-    expect(canWriteMemory({ ...member, ns: "owner", owner: true, scope: "private:10000003" })).toBe(true);
-    expect(canWriteMemory({ ...member, owner: true, origin: "subagent" })).toBe(true);
-    expect(canWriteMemory({ ...member, owner: true, origin: "event" })).toBe(false);
-    expect(canWriteMemory({ ...member, owner: true, origin: "agent" })).toBe(false);
-    expect(canWriteMemory({ ...member, origin: "web", userId: "owner" })).toBe(true);
-    expect(canWriteMemory({ ...member, origin: "web", userId: "admin:web" })).toBe(true);
-
-    expect(canWriteRuleMemory({ ...member, owner: true })).toBe(true);
-    expect(canWriteRuleMemory({ ...member, owner: true, origin: "web", userId: "owner" })).toBe(true);
-    expect(canWriteRuleMemory({ ...member, owner: true, origin: "web", userId: "admin:web" })).toBe(true);
-    expect(canWriteRuleMemory(member)).toBe(false);
-    expect(canWriteRuleMemory({ ...member, owner: true, origin: "subagent" })).toBe(false);
-    expect(canWriteRuleMemory({ ...member, owner: true, origin: "event" })).toBe(false);
+describe("identity, inbound classification & action tiers", () => {
+  it("classifies owner direct messages vs inbound mail", () => {
+    const row = (over: Partial<InboundRow>): InboundRow => ({
+      message_id: "m-1", platform_message_id: "p-1", user_id: "10000001", self_id: "10000000",
+      text: "hi", received_at: 1, status: "queued", turn_id: null,
+      chat_kind: "private", chat_id: "10000001", nickname: "主人", persona_text: null,
+      scope_name: "", when_busy: null, kind: "message", reply_channel: "qq",
+      session_generation: 0, mail_meta: null, ...over,
+    });
+    expect(isOwnerDirectMessage({ QQ_OWNER: "10000001" }, row({}))).toBe(true);
+    expect(isOwnerDirectMessage({ QQ_OWNER: "10000001" }, row({ user_id: "10000003", chat_id: "10000003" }))).toBe(false);
+    expect(isOwnerDirectMessage({ QQ_OWNER: "10000001" }, row({ chat_kind: "group", chat_id: "200000001" }))).toBe(false);
+    expect(isOwnerDirectMessage({ QQ_OWNER: "10000001" }, row({ user_id: "admin:web", chat_id: "owner", reply_channel: "web" }))).toBe(true);
+    const mailRow = row({ user_id: "mail:alice@example.test", chat_id: "owner", reply_channel: "web", mail_meta: JSON.stringify({ mailbox: "bot@mail.test", mailId: "m1", sender: "alice@example.test", senderLabel: "Alice", subject: "Hi" }) });
+    expect(isInboundMail(mailRow)).toBe(true);
+    expect(isOwnerDirectMessage({ QQ_OWNER: "10000001" }, mailRow)).toBe(false);
   });
 
   it("unifies owner actors across web and QQ even when QQ_OWNER is empty", () => {
@@ -124,25 +202,20 @@ describe("memory write authorization", () => {
     expect(resolveChannelKind({ reply_channel: "qq", kind: "event" })).toBe("system");
   });
 
-  it("classifies workstream tiers, detects email loops, and stabilizes ext:mail thread keys", () => {
-    const wid = "11111111-1111-4111-8111-111111111111";
-    expect(isWorkThread("work:events")).toBe(true);
-    expect(isWorkThread(`work:schedule:${wid}`)).toBe(true);
-    expect(isWorkThread(`work:commitment:${wid}`)).toBe(true);
-    expect(isWorkThread("owner")).toBe(false);
+  it("classifies action tiers and detects email loops", () => {
     expect(classifyActionTier("mind_write")).toBe(0);
     expect(classifyActionTier("mail_reply")).toBe(1);
     expect(classifyActionTier("gmail_send")).toBe(2);
+    expect(classifyActionTier("mail_send")).toBe(2);
     expect(classifyToolAction("gmail_send")).toBe("gmail_send");
+    expect(classifyToolAction("external_action")).toBe("mail_reply");
+    expect(classifyToolAction("mcp_manage")).toBe("control_plane");
     expect(requiresProposal("gmail_send", true)).toBe(true);
+    expect(requiresProposal("mail_send", true)).toBe(true);
     expect(requiresProposal("gmail_send", false)).toBe(false);
     expect(requiresProposal("mail_reply", true)).toBe(false);
 
     expect(normalizeSubject("Re: 回复:  项目进展 ")).toBe("项目进展");
-    const k1 = mailThreadKey("Joule@mail.example.test", "Bob@Example.Test", "项目进展");
-    const k2 = mailThreadKey("joule@mail.example.test", "bob@example.test", "Re: 项目进展");
-    expect(k1).toBe(k2);
-    expect(isExternalMailThread(k1)).toBe(true);
     expect(isLoopOrAutoMail(new Headers({ "X-Joule-Loop": "1" }), "a@b.test", "joule@b.test")).toBe(true);
     expect(isLoopOrAutoMail(new Headers({ "Auto-Submitted": "auto-replied" }), "a@b.test", "joule@b.test")).toBe(true);
     expect(isLoopOrAutoMail(new Headers({ Precedence: "bulk" }), "a@b.test", "joule@b.test")).toBe(true);

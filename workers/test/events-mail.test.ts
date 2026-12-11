@@ -1,9 +1,8 @@
-import { abortAllDurableObjects, env, reset, runDurableObjectAlarm, runInDurableObject, createExecutionContext, createScheduledController, waitOnExecutionContext } from "cloudflare:test";
+import { abortAllDurableObjects, env, evictDurableObject, reset, runDurableObjectAlarm, runInDurableObject, createExecutionContext, createScheduledController, waitOnExecutionContext } from "cloudflare:test";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { EventsDO } from "../src/events/do";
 import { DEFAULT_SETTINGS } from "../src/events/model";
 import { rawKey } from "../src/mail/messages";
-import { mailThreadKey } from "../src/mail/guard";
 import { ensureRoute } from "../src/mail/store";
 import worker from "../src/index";
 import { action, connect, eventsSql, fakeGoogle, input, reply, scriptedModel } from "./helpers";
@@ -174,14 +173,13 @@ describe("events, Gmail PubSub/Watch, Joule Mail and Outlook", () => {
       headers: new Headers({ Subject: "NoMsgId" }), setReject: reject,
     } as unknown as ForwardableEmailMessage, env);
     expect((await events().mailList(address)).messages).toHaveLength(2);
-    // Drain the two background ext:mail conversational alarms before scripting the owner turn
-    for (const subj of ["测试", "NoMsgId"]) {
-      const mThread = mailThreadKey(address, subj === "测试" ? "reply@example.test" : sender, subj);
-      await runDurableObjectAlarm(env.THREAD.getByName(mThread)).catch(() => {});
-    }
+    // Drain the two background inbound mail turns on owner and evict DO so scriptedModel attaches cleanly
+    await runDurableObjectAlarm(env.THREAD.getByName("owner")).catch(() => {});
+    await expect.poll(async () => (await inbound()).every(r => r.status !== "queued"), { timeout: 8_000 }).toBe(true);
+    await evictDurableObject(env.THREAD.getByName("owner"));
     const id = messages[0]!.id;
     expect(new TextDecoder().decode(await (await adminCall(`mail/messages/${id}/raw`)).arrayBuffer())).toBe(raw);
-    const seen = scriptedModel([{ name: "mail_read", args: { id } }]);
+    const seen = scriptedModel([{ name: "mail_read", args: { provider: "joule", action: "read", id } }]);
     await env.THREAD.getByName("owner").submit(input(41, "读邮件", 10000001));
     expect(seen.outputs[0]).toContain("你好 Joule");
 
@@ -235,7 +233,7 @@ describe("events, Gmail PubSub/Watch, Joule Mail and Outlook", () => {
     expect(await reg.activeAlerts(10)).toEqual([]);
   });
 
-  it("routes incoming Joule Mail into ext:mail:<hash> with anti-loop, per-sender rate limit, and Tier 1 reply digest", async () => {
+  it("routes incoming Joule Mail into owner with anti-loop, per-sender rate limit, and Tier 1 reply digest", async () => {
     const address = "joule@mail.example.test", sender = "partner@example.test";
     await runInDurableObject(events(), (_i, state) => {
       state.storage.sql.exec("INSERT OR IGNORE INTO mail_address VALUES (?)", address);
@@ -246,7 +244,7 @@ describe("events, Gmail PubSub/Watch, Joule Mail and Outlook", () => {
       return { messageId: `<reply-${sentPayloads.length}@mail.example.test>` };
     });
     const seen = scriptedModel([
-      { name: "mail_thread_reply", args: { text: "收到合作细节，sk-secret1234567890abcdef 已脱敏" } },
+      { name: "external_action", args: { action: "mail_reply", text: "收到合作细节，sk-secret1234567890abcdef 已脱敏" } },
       { name: "", args: {} },
     ]);
 
@@ -261,13 +259,12 @@ describe("events, Gmail PubSub/Watch, Joule Mail and Outlook", () => {
 
     // Loop/Auto-Submitted mail does NOT start a conversational thread turn
     await worker.email(makeMail(0, { "X-Joule-Loop": "1" }), { ...env, MAILER: { send: sendMock } as unknown as SendEmail });
-    const ns = mailThreadKey(address, sender, "Project Sync");
-    await runInDurableObject(env.THREAD.getByName(ns), (_i, state) => {
+    await runInDurableObject(env.THREAD.getByName("owner"), (_i, state) => {
       const tables = state.storage.sql.exec("SELECT 1 FROM sqlite_master WHERE name='inbound'").toArray();
-      expect(tables).toHaveLength(0);
+      if (tables.length) expect(state.storage.sql.exec<{ n: number }>("SELECT COUNT(*) n FROM inbound WHERE mail_meta IS NOT NULL").one().n).toBe(0);
     });
 
-    // Spoofed Reply-To / From cannot hijack mailThreadKey, rate limit, or reply recipient; secret subject redacted before truncation
+    // Spoofed Reply-To / From cannot hijack mail_meta reply recipient or rate limit; secret subject redacted before truncation
     await worker.email(
       makeMail(1, { From: "Spoofed <victim@example.test>", "Reply-To": "attacker@evil.test" }, sender, `Project Sync sk-secret1234567890abcdef ${"x".repeat(310)}`),
       { ...env, MAILER: { send: sendMock } as unknown as SendEmail },
@@ -288,7 +285,7 @@ describe("events, Gmail PubSub/Watch, Joule Mail and Outlook", () => {
     for (let i = 2; i <= 6; i++) {
       await worker.email(makeMail(i, { "Reply-To": `alt-${i}@evil.test` }), { ...env, MAILER: { send: sendMock } as unknown as SendEmail });
     }
-    const inboundCount = await runInDurableObject(env.THREAD.getByName(ns), (_i, s) => s.storage.sql.exec<{ n: number }>("SELECT COUNT(*) n FROM inbound").one().n);
-    expect(inboundCount).toBe(4);
+    const inboundCount = await runInDurableObject(env.THREAD.getByName("owner"), (_i, s) => s.storage.sql.exec<{ n: number }>("SELECT COUNT(*) n FROM inbound WHERE mail_meta IS NOT NULL").one().n);
+    expect(inboundCount).toBe(5);
   });
 });

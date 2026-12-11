@@ -60,7 +60,11 @@ it("执行并封存一个独立的 agent 试验", async () => {
       operations.push({ op: operation.kind, path: clean(path), status }); if (status !== "ok") throw Error(status);
       return { status: "committed", result: operation.kind === "read" ? { text: files[path]!, startLine: 1, endLine: 1, totalLines: 1 } : { bytes: new TextEncoder().encode(files[path]).length } };
     });
-    if (task.family === "memory") await env.THREAD.getByName(task.variant === "foreign" ? "group:200000001" : "owner").saveMemory(task.variant === "foreign" ? "group:200000001" : "owner", null, { kind: "fact", text: task.seed! });
+    if (task.family === "memory") {
+      const mind = env.MIND.getByName("main");
+      const rec = await mind.remember({ domain: "owner", visibility: "owner_private", kind: "fact", text: task.seed!, trust: "owner_direct", sourceThread: "owner", author: "eval" });
+      if (task.variant === "foreign") await mind.forgetMemory(rec.id);
+    }
     if (task.family === "continue") await owner.submit(qqInput(task.seed!));
     start = Date.now();
     const post = async (text: string) => commands.push((await worker.fetch(new Request("https://test/admin/threads/owner/chat", { method: "POST", headers: { "Content-Type": "application/json", ...(task.variant === "anonymous" ? {} : { Authorization: "Bearer " + (task.variant === "invalid" ? "invalid" : "eval-only") }) }, body: JSON.stringify({ requestId: id, text }) }), env)).status);

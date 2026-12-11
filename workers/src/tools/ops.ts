@@ -106,7 +106,7 @@ export function createOpsExtension(deps: OpsExtensionDeps) {
         return { body: { ...report, activeAlerts } };
       }),
     }),
-    callers: ["model", "tools"] as const,
+    callers: ["tools"] as const,
   };
 
   const codemodeTools = [

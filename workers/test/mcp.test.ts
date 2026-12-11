@@ -13,7 +13,6 @@ import { ThreadMcp, manageMcp, type McpAuthority } from "../src/mcp";
 import { MCP_CONFIG, connectionDigest, toolNames } from "../src/mcp/config";
 import { McpConnection } from "../src/mcp/transport";
 import { createSubagentCapabilityHost, installDelegatedCapabilities, type SubagentCapabilityHost } from "../src/mcp/delegated";
-import type { McpApproval } from "../src/mcp/policy";
 import { MCP_CATALOG_SCHEMA, compileMcpSchema, convertMcpResult, makeCatalog, mcpCodemodeResult, mcpCodemodeSchema } from "../src/mcp/schema";
 import { CuaGrants } from "../src/cua/grants";
 import { buildPairingPayload, issuePairingTicket } from "../src/cua/pairing";
@@ -162,20 +161,21 @@ describe("MCP onboarding, Reverse WS, OAuth, CodeMode, approvals and delegation"
       const t = threadWithBindings(inst, state, curEnv);
       expect(await t.submit(input(1, "调用两次", 10000001))).toEqual({ status: "done" });
       const events = state.storage.sql.exec<{ detail: string }>("SELECT detail FROM events WHERE kind='mcp_call'").toArray();
-      expect(events.some(e => JSON.parse(e.detail).result === "denied")).toBe(true);
+      expect(events).toHaveLength(1);
       for (const secret of [ACCESS, "private-query", "service-result"]) expect(JSON.stringify(events)).not.toContain(secret);
     });
     expect(remote.state.calls).toBe(1);
+    expect(seen.outputs.parent.join("\n")).toContain("external_turn_denied");
     const offered = seen.seen.parent.flatMap(s => s.tools);
     expect(offered).toContain("codemode");
-    expect(offered.filter(n => n.startsWith("mcp_")).every(n => n === "mcp_manage")).toBe(true);
+    expect(offered.filter(n => n.startsWith("mcp_"))).toEqual([]);
 
-    // Owner web without QQ_OWNER still allows cloudflare_inventory
-    const cfSeen = scriptedModel([{ name: "cloudflare_inventory", args: { resource: "dns" } }]);
+    // Owner web without QQ_OWNER still allows cloudflare_inventory via codemode
+    const cfSeen = scriptedModel([{ name: "codemode", args: { code: 'try { text(JSON.stringify(await tools.cloudflare_inventory({ resource: "dns" }))); } catch (e) { text(String(e)); }' } }]);
     await runInDurableObject(env.THREAD.getByName("owner"), async (inst, state) => {
       await threadWithBindings(inst, state, { ...env, QQ_OWNER: "", MEMORY_EXTRACT_NAMESPACES: "" }).submitWeb("owner", crypto.randomUUID(), "查 DNS");
     });
-    await expect.poll(() => cfSeen.outputs).toContain(JSON.stringify("device_cloudflare_denied"));
+    await expect.poll(() => cfSeen.outputs.join("\n")).toContain("device_cloudflare_denied");
   });
 
   it("enforces exact-call approvals, resource prefix checks, schema compilation, and delegated subagent capabilities", async () => {

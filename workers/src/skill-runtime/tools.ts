@@ -4,11 +4,11 @@ import { defineExtension, defineTool, type ToolExecutionApi, type ToolExecutionR
 import { Type } from "typebox";
 import { isPrivilegedThread } from "../agency/policy";
 import type { Env } from "../env";
-import { relativeSandboxPath, sandboxPath } from "../sandbox/client";
+import { normalizeToolPath, relativeSandboxPath } from "../sandbox/client";
 import { temporaryFileRef } from "../sandbox/object-files";
 import { SKILL_STATE_FILE_MAX_BYTES, SkillNameSchema, type SkillRuntimeSnapshot } from "../skills";
 
-type SkillRuntimeCaller = { scope: string; origin: "qq" | "web" };
+type SkillRuntimeCaller = { scope: string; origin: "qq" | "web"; interactiveOwner?: boolean };
 type SkillRuntimeRegistry = Pick<ReturnType<Env["REGISTRY"]["getByName"]>, "skillRuntimeList" | "skillRuntimeResolve">;
 type SkillRuntimeSandbox = Pick<ReturnType<Env["SANDBOX"]["getByName"]>, "skillBash" | "skillStateList" | "skillStateImport" | "skillStateClear" | "readObject" | "readBlob" | "writeObject">;
 type SkillRuntimeHost = {
@@ -62,7 +62,7 @@ export function skillRuntimeExtension(host: SkillRuntimeHost) {
     let outcome = "error", scope = host.namespace, code: number | null | undefined;
     try {
       const caller = await host.caller(api, context);
-      if (!caller || !isPrivilegedThread(caller.scope) || (requireOwner && caller.scope !== "owner")) throw new Error("skill_denied");
+      if (!caller || !isPrivilegedThread(caller.scope) || (requireOwner && (caller.scope !== "owner" || !caller.interactiveOwner))) throw new Error("skill_denied");
       scope = caller.scope;
       const value = await work(caller);
       if (value && typeof value === "object" && "code" in value && (typeof value.code === "number" || value.code === null)) code = value.code;
@@ -77,21 +77,21 @@ export function skillRuntimeExtension(host: SkillRuntimeHost) {
       }
     }
   }
-  const requireCallerScope = async (api: ToolExecutionApi, context: Context, expected: string) => {
+  const requireCallerScope = async (api: ToolExecutionApi, context: Context, expected: string, requireOwner = false) => {
     const after = await host.caller(api, context);
-    if (!after || after.scope !== expected) throw new Error("skill_denied");
+    if (!after || after.scope !== expected || (requireOwner && !after.interactiveOwner)) throw new Error("skill_denied");
   };
   return defineExtension({
     name: "cs.skill-runtime", namespace: { name: "skills", description: "Encrypted skill state sandbox execution for owner" },
     tools: [
       ...(ownerOnly ? [
-        defineTool({ name: "skill_state_import", description: "Owner interactive turns only. Import a login state file from owner sandbox (/scratch/...) or private R2 (r2://...) directly into a skill's encrypted state directory without passing file contents through model context.", replay: "unsafe", structuredOutputSchema: resultSchema,
+        defineTool({ name: "skill_state_import", description: "Owner interactive turns only. Import a login state file from owner sandbox (/scratch/..., /workspace/..., or relative path) or private R2 (r2://...) directly into a skill's encrypted state directory without passing file contents through model context.", replay: "unsafe", structuredOutputSchema: resultSchema,
           parameters: Type.Object({ skill: SkillNameSchema, fromPath: Type.String({ minLength: 1, maxLength: 1024 }), toPath: Type.String({ minLength: 1, maxLength: 1024 }) }, strict),
           execute: ({ skill, fromPath, toPath }, api, context) => run(api, context, "state_import", skill, async caller => {
             await host.registry.skillRuntimeResolve("owner", skill);
-            const ownerSb = host.sandbox("owner"), bytes = fromPath.startsWith("r2://") ? await ownerSb.readObject(fromPath) : (await ownerSb.readBlob(sandboxPath(fromPath), SKILL_STATE_FILE_MAX_BYTES)).bytes;
+            const ownerSb = host.sandbox("owner"), bytes = fromPath.startsWith("r2://") ? await ownerSb.readObject(fromPath) : (await ownerSb.readBlob(normalizeToolPath(fromPath), SKILL_STATE_FILE_MAX_BYTES)).bytes;
             if (bytes.byteLength > SKILL_STATE_FILE_MAX_BYTES) throw new Error("too_large");
-            await requireCallerScope(api, context, caller.scope);
+            await requireCallerScope(api, context, caller.scope, true);
             const summary = await host.sandbox("skill-state:" + skill).skillStateImport({ skill, files: [{ path: relativeSandboxPath(toPath), bytes }] });
             return { skill: summary.skill, revision: summary.revision, fileCount: summary.fileCount, totalBytes: summary.totalBytes };
           }, true) }),

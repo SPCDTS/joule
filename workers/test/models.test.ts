@@ -238,10 +238,11 @@ describe("models, OAuth, providers, compaction and model_manage", () => {
     let step = 0;
     const respond: FauxResponseFactory = t => {
       faux.setResponses([respond]);
-      if (step++ === 0) return fauxAssistantMessage(fauxToolCall("generate_image", { prompt: "画一只猫" }), { stopReason: "toolUse" });
+      if (step++ === 0) return fauxAssistantMessage(fauxToolCall("codemode", { code: 'const r = await tools.generate_image({ prompt: "画一只猫" }); text(typeof r === "string" ? r : JSON.stringify(r));' }), { stopReason: "toolUse" });
       const toolRes = t.messages.findLast(m => m.role === "toolResult");
-      if (toolRes?.role === "toolResult" && toolRes.toolName === "generate_image") {
-        const assetId = JSON.parse((toolRes.content[0] as { text: string }).text).image.id;
+      if (toolRes?.role === "toolResult" && toolRes.toolName === "codemode") {
+        const resText = toolRes.content.filter(b => b.type === "text").map(b => b.text).join("");
+        const assetId = JSON.parse(resText.slice(resText.indexOf("{"))).image.id as string;
         return fauxAssistantMessage(fauxToolCall("send_message", { text: "已生成", images: [assetId], final: true }), { stopReason: "toolUse" });
       }
       return fauxAssistantMessage("done");
@@ -289,7 +290,7 @@ describe("models, OAuth, providers, compaction and model_manage", () => {
     // model_manage switches subagent & background models and rejects subagent-turn model mutations
     const { calls, outputs, openSpy } = setupRoleModels(
       [
-        { tool: "model_manage", args: { action: "set", target: "subagent", model: { provider: "faux", id: "worker" } } },
+        { tool: "codemode", args: { code: 'text(JSON.stringify(await tools.model_manage({ action: "set", target: "subagent", model: { provider: "faux", id: "worker" } })));' } },
         { tool: "subagent", args: { action: "spawn", task: "检查", summary: "模型切换验证" } },
         out => ({ tool: "subagent", args: { action: "set_model", id: idOf(out[1]!), model: { provider: "faux", id: "pro" } } }),
         { text: "已派出" },

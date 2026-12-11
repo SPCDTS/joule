@@ -5,6 +5,7 @@ import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai/providers/faux";
 import tailConsumer from "../tail-consumer/src/index";
 import { classifyError, logDiag, resetDiagRateLimiterForTest, type DiagRecord } from "../src/shared/diagnostics";
+import { healthReport } from "../src/admin/health";
 import { RequestsDO } from "../src/requests/do";
 import { captureModels, snapshot, withTraceInput } from "../src/requests/capture";
 import type { RequestDetail, RequestQuery, ToolTrace } from "../src/requests/types";
@@ -159,6 +160,28 @@ describe("observability, requests ledger, diagnostics and tail worker", () => {
     expect(await runDurableObjectAlarm(store)).toBe(true);
     expect((await store.healthSummary()).detailBytes).toBeLessThanOrEqual(Math.floor(budget * 0.8));
     expect((await (await adminReq("GET", "/admin/health")).json<{ components: { requests: string } }>()).components.requests).toBe("ready");
+
+    // Sandbox historical exit degrades health only within the 15-minute decay window
+    const sbx = env.SANDBOX.getByName("owner");
+    const checkSandboxHealth = async () => (await healthReport({
+      ...env,
+      SANDBOX: { getByName: () => ({ telemetry: async () => ({ ...(await sbx.telemetry()), status: "stopped" as const }) }) } as never,
+    })).components.sandbox;
+    await runInDurableObject(sbx, async (_i, state) => {
+      const t = Date.now();
+      await state.storage.put("sandbox:telemetry", { bootCount: 1, lastBootMs: 50, lastBootAt: t - 120_000, exitCount: 1, lastExitAt: t - 60_000, lastExitCode: "exit_137", execCount: 0, timeoutCount: 0 });
+    });
+    expect(await checkSandboxHealth()).toBe("degraded");
+    await runInDurableObject(sbx, async (_i, state) => {
+      const t = Date.now();
+      await state.storage.put("sandbox:telemetry", { bootCount: 1, lastBootMs: 50, lastBootAt: t - 20 * 60_000, exitCount: 1, lastExitAt: t - 16 * 60_000, lastExitCode: "exit_137", execCount: 0, timeoutCount: 0 });
+    });
+    expect(await checkSandboxHealth()).toBe("ready");
+    await runInDurableObject(sbx, async (_i, state) => {
+      const t = Date.now();
+      await state.storage.put("sandbox:telemetry", { bootCount: 2, lastBootMs: 50, lastBootAt: t - 10_000, exitCount: 1, lastExitAt: t - 60_000, lastExitCode: "exit_137", execCount: 0, timeoutCount: 0 });
+    });
+    expect(await checkSandboxHealth()).toBe("ready");
 
     // settleRunningTools transitions only matching actor/turn running tools
     await store.recordBatch([

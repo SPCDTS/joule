@@ -3,11 +3,12 @@ import { adminDownload, api, ApiError, readApi, readToken } from "./api";
 import { $, area, btn, clear, det, dlg, el, frm, inp, pill, sel } from "./dom";
 import { buildRruleFromPreset, EVENT_KIND_LABEL, formatRelativeTime, formatRruleZh, formatUtcToBeijingInput, GITHUB_OUTCOME_LABEL, GITHUB_OUTCOME_TONE, GITHUB_STATE_LABEL, parseBeijingInputToUtc, parseRruleToPreset, SOURCE_PAUSE_LABEL, type SchedulePresetMode, type WeekdayCode } from "./ops-format";
 import { cs, paginatedBlock, paginateChildren, runtimeHooks, state } from "./state";
-import { formatBeijingTime, G, GITHUB_CHOICES, isStr, parseMemoryTime, validGitHubRule, type GitHubRule, type GitHubView, type MailDetail, type MailSummary, type MemoryRow, type Schedule, type Sources } from "./types";
-import { bjTime, bytes, describe, fail, notice, show, threadLabel, time } from "./utils";
+import { G, GITHUB_CHOICES, isStr, validGitHubRule, type GitHubRule, type GitHubView, type MailDetail, type MailSummary, type MindMemoryRow, type Schedule, type Sources } from "./types";
+import { bjTime, bytes, describe, fail, notice, show, time } from "./utils";
 
-const MEM_KINDS: Record<string, string> = { fact: "事实", preference: "偏好", rule: "要求", commitment: "承诺 / 待办", episode: "经历" };
-const MEM_STATUSES: Record<string, string> = { active: "活跃", superseded: "已替代", retired: "已归档", forgotten: "已遗忘" };
+const MEM_DOMAINS: Record<MindMemoryRow["domain"], string> = { self: "自我", owner: "主人", person: "联系人", world: "世界", project: "项目", commitment: "承诺" };
+const MEM_VISIBILITIES: Record<MindMemoryRow["visibility"], string> = { owner_private: "仅主人", shared_with_person: "共享联系人", public_self: "公开自我" };
+const MEM_STATUSES: Record<MindMemoryRow["status"], string> = { active: "活跃", done: "已完成", forgotten: "已遗忘" };
 const CONSOLIDATE_MSG: Record<string, string> = { synthesized: "已自动合并更新画像", below_threshold: "有效条目不足，未更新画像", unchanged: "依据未变化，无需更新画像", timeout: "模型超时", model_error: "模型调用失败", skipped: "没有需要整理的记忆", ok: "整理已完成" };
 const SCHED_ST: Record<string, [string, string]> = { active: ["启用", "ok"], paused: ["已暂停", "warn"], completed: ["已结束", "neutral"] };
 const RUN_ST: Record<string, [string, string]> = { queued: ["排队", "warn"], running: ["执行中", "warn"], sent: ["已发送", "ok"], silent: ["没发消息", "neutral"], failed: ["失败", "bad"], skipped: ["跳过", "neutral"] };
@@ -16,76 +17,59 @@ const EVENT_KINDS = ["", "mcp_call", "mcp_catalog", "mcp_management", "memory_ex
 const MORE_KINDS = ["cloudflare_management", "cua_pairing", "web_search", "generate_image", "reply_guard", "coding_exec", "coding_read", "coding_write", "coding_edit"];
 const MAIL_ST: Record<string, string> = { received: "收件", sent: "已提交发送", preparing: "正在归档", unknown: "待核实", rejected: "被拒绝" };
 
-const mm = { page: 1, key: "", total: 0, version: 0, loadVersion: 0 }, drafts = new Map<string, { text: string; revision: string }>(), memQuery = (ns: string) => "?ns=" + encodeURIComponent(ns);
-let memSession = 0, editing: { ns: string; revision: string } | null = null, srSeq = 0, mailNext: number | null = null, mailReply: { id: string; to: string } | undefined, mailPend: { key: string; sig: string } | undefined, boundDoc: Document | undefined;
+const mm = { page: 1, key: "", total: 0, version: 0, loadVersion: 0 };
+let memSession = 0, srSeq = 0, mailNext: number | null = null, mailReply: { id: string; to: string } | undefined, mailPend: { key: string; sig: string } | undefined, boundDoc: Document | undefined;
 
-function validity(r: MemoryRow) {
-  if (r.status !== "active") return MEM_STATUSES[r.status] || r.status;
-  if (r.kind === "commitment" && r.done_at != null) return "已完成";
-  const now = Date.now() / 1000;
-  return r.kind !== "episode" && r.until != null && r.until <= now ? "已过期" : r.since != null && r.since > now ? "尚未生效" : r.kind === "commitment" && r.due_at != null && r.due_at < now ? "承诺已逾期" : "当前有效";
-}
-function profileEdit(enabled: boolean) {
-  if (!enabled && editing) drafts.set(editing.ns, { text: area("profile-edit").value, revision: editing.revision });
-  editing = enabled && state.profile ? { ns: state.memoryNs, revision: drafts.get(state.memoryNs)?.revision ?? state.profile.revision } : null;
-  if (editing) det("profile-disclosure").open = true;
-  $("profile-edit").hidden = !editing; $("profile-save").hidden = !editing; $("profile-text").hidden = !!editing;
-  $("profile-toggle").textContent = editing ? "收起草稿" : "编辑画像";
-  if (editing) area("profile-edit").value = drafts.get(editing.ns)?.text ?? state.profile?.text ?? "";
-}
 export function resetMemory() {
-  memSession++; profileEdit(false); mm.loadVersion++; mm.version++; mm.key = ""; drafts.clear();
-  area("profile-edit").value = ""; $("profile-text").textContent = ""; $("profile-preview").textContent = ""; det("profile-disclosure").open = false; dlg("memory-detail").close(); state.profile = null;
+  memSession++; mm.loadVersion++; mm.version++; mm.key = ""; dlg("memory-detail").close();
 }
-async function actMemRow(ns: string, method: string, path: string, data: unknown, done: string) { try { await api(method, path + memQuery(ns), data); notice(done); if (ns === state.memoryNs) await loadMemory(); } catch (e) { fail(e); } }
+async function actMemRow(method: string, path: string, data: unknown, done: string) { try { await api(method, path, data); notice(done); await loadMemory(); } catch (e) { fail(e); } }
 
 export async function loadMemory() {
-  const ns = state.memoryNs, p = new URLSearchParams({ ns, q: state.memoryQuery, status: sel("mem-status").value }); if (sel("mem-kind").value) p.set("kind", sel("mem-kind").value);
+  const p = new URLSearchParams({ q: state.memoryQuery, status: sel("mem-status").value });
+  if (sel("mem-domain").value) p.set("domain", sel("mem-domain").value);
+  if (sel("mem-visibility").value) p.set("visibility", sel("mem-visibility").value);
   const key = p.toString(); if (key !== mm.key) { mm.page = 1; mm.key = key; }
-  const page = mm.page, version = ++mm.loadVersion; p.set("page", String(page)); p.set("limit", String(ADMIN_PAGE_SIZE));
-  $("mem-title").textContent = "记忆 · " + threadLabel(ns); $("mem-meta").textContent = "正在载入…"; $("memories").replaceChildren();
-  btn("mem-prev").disabled = true; btn("mem-next").disabled = true; btn("profile-toggle").disabled = true;
+  const page = mm.page, version = ++mm.loadVersion, session = memSession; p.set("page", String(page)); p.set("limit", String(ADMIN_PAGE_SIZE));
+  $("mem-title").textContent = "统一大脑记忆"; $("mem-meta").textContent = "正在载入…"; $("memories").replaceChildren();
+  btn("mem-prev").disabled = true; btn("mem-next").disabled = true;
   try {
-    const list = await readApi(G.memoryList, "GET", "/admin/memory/list?" + p); if (version !== mm.loadVersion || ns !== state.memoryNs) return;
-    mm.total = list.total; state.profile = list.profile; $("mem-meta").textContent = "共 " + list.total + " 条"; $("mem-page").textContent = `第 ${page} 页 · 共 ${list.total} 条`;
-    btn("mem-prev").disabled = page <= 1; btn("mem-next").disabled = page * ADMIN_PAGE_SIZE >= list.total; btn("profile-toggle").disabled = false;
-    $("profile-meta").textContent = list.profile.text ? "每轮使用 · " + new TextEncoder().encode(list.profile.text).byteLength + " / 4096 字节" : "未创建";
-    $("profile-preview").textContent = list.profile.text ? list.profile.text.replace(/\s+/g, " ").trim().slice(0, 80) : "暂无画像，点击展开或编辑";
-    $("profile-text").textContent = list.profile.text || "保存长期偏好与要求，或点击「整理与合成画像」自动生成。";
-    if (!list.items.length) { $("memories").append(el("tr", {}, [el("td", { colspan: 5, text: "没有匹配的记忆。", className: "muted" })])); return; }
+    const list = await readApi(G.mindMemoryList, "GET", "/admin/mind/memories?" + p); if (version !== mm.loadVersion || session !== memSession) return;
+    mm.total = list.total; $("mem-meta").textContent = "共 " + list.total + " 条"; $("mem-page").textContent = `第 ${page} 页 · 共 ${list.total} 条`;
+    btn("mem-prev").disabled = page <= 1; btn("mem-next").disabled = page * ADMIN_PAGE_SIZE >= list.total;
+    if (!list.items.length) { $("memories").append(el("tr", {}, [el("td", { colspan: 4, text: "没有匹配的记忆。", className: "muted" })])); return; }
     $("memories").replaceChildren(...list.items.map(row => el("tr", {}, [
-      el("td", { text: "#" + row.id }), el("td", {}, [pill(MEM_KINDS[row.kind] || row.kind, "neutral")]),
-      el("td", { className: "cell-text" }, [el("div", { text: row.text }), el("div", { className: "muted small", text: row.subject ? "对象：" + row.subject : "未指定对象" })]),
-      el("td", {}, [el("div", { text: row.author === "extractor" ? "自动抽取" : "显式记录" }), el("div", { className: "small muted", text: validity(row) }), el("div", { className: "small muted", text: row.updated_at ? time(row.updated_at * 1000) : "未设置" })]),
-      el("td", {}, [el("div", { className: "row-actions" }, row.status === "active" ? [
-        el("button", { className: "btn compact", text: "编辑", onclick: () => memoryEditor(ns, row) }),
-        ...(row.kind === "commitment" && row.done_at == null ? [el("button", { className: "btn compact", text: "完成", onclick: () => void actMemRow(ns, "PUT", "/admin/memory/" + row.id, { text: row.text, kind: row.kind, done_at: Math.floor(Date.now() / 1000) }, "承诺已完成") })] : []),
-        el("button", { className: "btn compact danger", text: "遗忘", onclick: () => { if (confirm("遗忘这条记忆？")) void actMemRow(ns, "DELETE", "/admin/memory/" + row.id, undefined, "已遗忘 #" + row.id); } }),
-      ] : row.status === "forgotten" ? [el("button", { className: "btn compact", text: "恢复", onclick: () => void actMemRow(ns, "POST", "/admin/memory/" + row.id + "/restore", {}, "记忆已恢复") })] : [])]),
+      el("td", {}, [pill(MEM_DOMAINS[row.domain] || row.domain, "neutral"), el("div", { className: "small muted", text: MEM_VISIBILITIES[row.visibility] || row.visibility })]),
+      el("td", { className: "cell-text" }, [el("div", { text: row.text }), el("div", { className: "muted small", text: [row.kind, row.subjectPersonId ? "对象：" + row.subjectPersonId : ""].filter(Boolean).join(" · ") })]),
+      el("td", {}, [el("div", { text: row.author === "extractor" ? "自动抽取" : row.author === "dashboard" ? "管理台录入" : row.author || "显式记录" }), el("div", { className: "small muted", text: MEM_STATUSES[row.status] || row.status }), el("div", { className: "small muted", text: row.updatedAt ? time(row.updatedAt) : "未设置" })]),
+      el("td", {}, [el("div", { className: "row-actions" }, row.status !== "forgotten" ? [
+        el("button", { className: "btn compact", text: "编辑", onclick: () => memoryEditor(row) }),
+        el("button", { className: "btn compact danger", text: "遗忘", onclick: () => { if (confirm("遗忘这条记忆？")) void actMemRow("DELETE", "/admin/mind/memories/" + encodeURIComponent(row.id), undefined, "已遗忘记忆"); } }),
+      ] : [el("button", { className: "btn compact", text: "恢复", onclick: () => void actMemRow("POST", "/admin/mind/memories/" + encodeURIComponent(row.id) + "/restore", {}, "记忆已恢复") })])]),
     ])));
   } catch (e) { if (version === mm.loadVersion) { $("mem-meta").textContent = "载入失败"; fail(e); } }
 }
-function memoryEditor(ns: string, row?: MemoryRow) {
+function memoryEditor(row?: MindMemoryRow) {
   const version = ++mm.version, form = el("form", { className: "memory-edit-grid" }), fields = new Map<string, HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>();
   const addF = (n: string, l: string, node: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement, full = false) => { fields.set(n, node); node.setAttribute("aria-label", l); form.append(el("label", { className: "field" + (full ? " full" : "") }, [el("span", { text: l }), node])); };
-  const text = el("textarea", { maxlength: 500, required: true }); text.value = row?.text ?? ""; addF("text", "记忆内容", text, true);
-  const kind = el("select", {}, Object.entries(MEM_KINDS).filter(([k]) => k !== "commitment" || row?.kind === "commitment").map(([k, l]) => el("option", { value: k, text: l }))); kind.value = row?.kind ?? "fact"; addF("kind", "类型", kind);
-  addF("subject", "对象", el("input", { type: "text", maxlength: 40, value: row?.subject ?? "", placeholder: "self、qq:账号" }));
-  for (const [n, l] of [["since", "生效 / 发生时间"], ["until", "失效时间"], ["due_at", "承诺截止时间"], ["done_at", "承诺完成时间"]] as const) addF(n, l, el("input", { type: "text", placeholder: "YYYY-MM-DD HH:mm", value: row?.[n] == null ? "" : formatBeijingTime(row[n]! * 1000) }));
-  const syncDates = () => { for (const n of ["due_at", "done_at"]) fields.get(n)!.disabled = kind.value !== "commitment"; }; kind.addEventListener("change", syncDates); syncDates();
-  const result = el("p", { className: "full muted small", role: "status", text: "所有时间均为北京时间。" }), save = el("button", { type: "submit", className: "btn primary", text: "保存记忆" });
+  const text = el("textarea", { maxlength: 2000, required: true }); text.value = row?.text ?? ""; addF("text", "记忆内容", text, true);
+  const domain = el("select", {}, Object.entries(MEM_DOMAINS).map(([k, l]) => el("option", { value: k, text: l }))); domain.value = row?.domain ?? "owner"; addF("domain", "领域", domain);
+  const visibility = el("select", {}, Object.entries(MEM_VISIBILITIES).map(([k, l]) => el("option", { value: k, text: l }))); visibility.value = row?.visibility ?? "owner_private"; addF("visibility", "可见性", visibility);
+  addF("kind", "类型标签", el("input", { type: "text", maxlength: 40, value: row?.kind ?? "fact", placeholder: "fact / preference / rule" }));
+  addF("subjectPersonId", "关联联系人 ID", el("input", { type: "text", maxlength: 64, value: row?.subjectPersonId ?? "", placeholder: "可选" }));
+  const result = el("p", { className: "full muted small", role: "status", text: "统一存入 MindDO 主脑记忆库。" }), save = el("button", { type: "submit", className: "btn primary", text: "保存记忆" });
   form.append(result, save);
   form.addEventListener("submit", async e => {
     e.preventDefault(); if (save.disabled) return;
     try {
-      const txt = text.value.trim(); if (!txt || txt.length > 500) throw new Error("请填写记忆内容（1~500字）。");
-      const entry: Record<string, unknown> = { text: txt, kind: kind.value, subject: fields.get("subject")!.value.trim() || null };
-      for (const n of ["since", "until", "due_at", "done_at"]) { const f = fields.get(n)!; entry[n] = f.disabled || !f.value.trim() ? null : parseMemoryTime(f.value.trim()); }
-      save.disabled = true; await api(row ? "PUT" : "POST", (row ? "/admin/memory/" + row.id : "/admin/memory/entries") + memQuery(ns), entry);
-      notice("记忆已保存"); if (version === mm.version) dlg("memory-detail").close(); if (ns === state.memoryNs) await loadMemory();
+      const txt = text.value.trim(); if (!txt || txt.length > 2000) throw new Error("请填写记忆内容（1~2000字）。");
+      const kindVal = fields.get("kind")!.value.trim(), subjectVal = fields.get("subjectPersonId")!.value.trim();
+      const entry: Record<string, unknown> = { text: txt, domain: domain.value, visibility: visibility.value, ...(kindVal ? { kind: kindVal } : {}), subjectPersonId: subjectVal || null };
+      save.disabled = true; await api(row ? "PUT" : "POST", row ? "/admin/mind/memories/" + encodeURIComponent(row.id) : "/admin/mind/memories", entry);
+      notice("记忆已保存"); if (version === mm.version) dlg("memory-detail").close(); await loadMemory();
     } catch (err) { result.textContent = err instanceof Error && !(err instanceof ApiError) ? err.message : "保存失败。"; save.disabled = false; }
   });
-  $("memory-detail-title").textContent = (row ? "编辑记忆 #" + row.id : "新增记忆") + " · " + threadLabel(ns);
+  $("memory-detail-title").textContent = row ? "编辑大脑记忆" : "新增大脑记忆";
   $("memory-detail-body").replaceChildren(form); if (!dlg("memory-detail").open) dlg("memory-detail").showModal();
 }
 
@@ -145,7 +129,7 @@ function syncScheduleDialogRule() {
 function openScheduleDialog(s?: Schedule, clone = false) {
   const edit = Boolean(s && !clone); state.editingScheduleId = edit ? s!.id : null; $("sched-error").hidden = true;
   $("schedule-dialog-title").textContent = clone ? "复用新建定时任务" : edit ? "编辑定时任务" : "新建定时任务"; btn("sched-submit").textContent = edit ? "保存修改" : "创建定时任务";
-  const conv = sel("sched-conv"); clear(conv); for (const k of new Set(["owner", ...(s ? [s.conversation] : []), ...(state.overview?.threads ?? []).map(t => t.key).filter(k => k === "owner" || k.startsWith("work:schedule:"))])) conv.append(el("option", { value: k, text: k }));
+  const conv = sel("sched-conv"); clear(conv); for (const k of new Set(["owner", ...(s ? [s.conversation] : [])])) conv.append(el("option", { value: k, text: k }));
   conv.value = s?.conversation || "owner"; conv.disabled = edit; inp("sched-name").value = s?.name ?? ""; area("sched-prompt").value = s?.prompt ?? "";
   inp("sched-time").value = "08:00"; inp("sched-monthday").value = "1"; inp("sched-interval").value = "30"; inp("sched-at").value = formatUtcToBeijingInput(Date.now() + 3600_000); inp("sched-rrule").value = "";
   const wbs = [...$("sched-weekdays").querySelectorAll<HTMLInputElement>("input")]; for (const b of wbs) b.checked = ["MO", "TU", "WE", "TH", "FR"].includes(b.value);
@@ -310,15 +294,12 @@ export async function loadMail(select?: string) {
 }
 export function initMemoryOps() {
   if (boundDoc === document) return; boundDoc = document;
-  for (const id of ["mem-status", "mem-kind"]) $(id).addEventListener("change", () => { mm.page = 1; void loadMemory(); });
+  for (const id of ["mem-status", "mem-domain", "mem-visibility"]) $(id).addEventListener("change", () => { mm.page = 1; void loadMemory(); });
   $("mem-prev").addEventListener("click", () => { mm.page = Math.max(1, mm.page - 1); void loadMemory(); }); $("mem-next").addEventListener("click", () => { mm.page++; void loadMemory(); });
-  $("mem-consolidate").addEventListener("click", async () => { const ns = state.memoryNs; try { const r = await readApi(G.anyRec, "POST", "/admin/memory/consolidate" + memQuery(ns), {}); notice(CONSOLIDATE_MSG[String(r.profile ?? r.status)] ?? "整理已完成"); if (ns === state.memoryNs) await loadMemory(); } catch (e) { fail(e); } });
-  $("mem-refresh").addEventListener("click", () => void loadMemory()); $("mem-add").addEventListener("click", () => memoryEditor(state.memoryNs));
+  $("mem-consolidate").addEventListener("click", async () => { try { const r = await readApi(G.anyRec, "POST", "/admin/mind/consolidate", {}); notice(CONSOLIDATE_MSG[String(r.profile ?? r.status)] ?? "整理已完成"); await loadMemory(); } catch (e) { fail(e); } });
+  $("mem-refresh").addEventListener("click", () => void loadMemory()); $("mem-add").addEventListener("click", () => memoryEditor());
   for (const ev of ["click", "cancel", "close"] as const) (ev === "click" ? $("memory-detail-close") : $("memory-detail")).addEventListener(ev, () => { if (ev === "click") dlg("memory-detail").close(); mm.version++; });
-  $("mem-ns").addEventListener("change", () => { profileEdit(false); mm.version++; dlg("memory-detail").close(); state.memoryNs = sel("mem-ns").value; state.profile = null; void loadMemory(); });
   $("mem-q").addEventListener("keydown", e => { if (e.key === "Enter") { state.memoryQuery = inp("mem-q").value.trim(); void loadMemory(); } });
-  $("profile-toggle").addEventListener("click", e => { e.preventDefault(); e.stopPropagation(); profileEdit(!editing); });
-  $("profile-save").addEventListener("click", async e => { e.preventDefault(); e.stopPropagation(); if (!editing) return; try { await api("PUT", "/admin/memory/profile", { ns: editing.ns, text: area("profile-edit").value, expected: editing.revision }); drafts.delete(editing.ns); editing = null; profileEdit(false); notice("画像已保存"); await loadMemory(); } catch (err) { fail(err); } });
   $("skill-save").addEventListener("click", async () => { const md = area("skill-md").value, front = /^---\r?\n([\s\S]*?)^---/m.exec(md), name = front && front.index === 0 ? /^name:\s*["']?([^"'\r\n]*?)["']?\s*$/m.exec(front[1]!)?.[1] : ""; if (!name) { show("SKILL.md 开头需要 name", "error"); return; } try { await api("PUT", "/admin/skills/" + encodeURIComponent(name), { markdown: md }); notice("技能已保存"); void loadSkills(); } catch (e) { fail(e); } });
   $("skill-new").addEventListener("click", () => { area("skill-md").value = ""; $("skill-meta").textContent = ""; det("skill-editor").open = true; area("skill-md").focus(); });
   $("skill-runtime-refresh").addEventListener("click", () => void loadSkillRuntime());

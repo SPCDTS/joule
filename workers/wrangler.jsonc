@@ -54,7 +54,7 @@
   // coding 工具的沙箱（sandbox/Dockerfile）。本账户只允许 durable_object 调度策略：SandboxDO 用 ctx.container.start()
   // 按需拉起镜像 images.sandbox，规格在 start() 里给；本地 dev 与测试不起容器（wrangler.test.jsonc 不带这一段）
   "containers": [
-    { "class_name": "SandboxDO", "scheduling_policy": "durable_object", "images": { "sandbox": { "dockerfile": "./sandbox/Dockerfile" } } }
+    { "class_name": "SandboxDO", "scheduling_policy": "durable_object", "images": { "sandbox": { "dockerfile": "./sandbox/Dockerfile" }, "sandbox_layerfs": { "dockerfile": "./sandbox/Dockerfile.layerfs" } } }
   ],
   "dev": { "enable_containers": false },
   // QQ_OWNER、NAPCAT_TOKEN、DEEPSEEK_API_KEY、OAUTH_STORE_KEY 等都是 secrets（wrangler secret put），不写在这里

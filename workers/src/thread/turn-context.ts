@@ -2,71 +2,90 @@ import type { Context } from "@earendil-works/chord/context";
 import type { Message, UserMessage } from "@earendil-works/pi-ai";
 import { LiveDoc, type Conversation, type Harness } from "@earendil-works/pi-durable";
 import type { DurableObjectSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
-import { isExternalMailThread, isWorkThread } from "../agency/policy";
-import { canUseSteps, type PolicyPrincipal } from "../auth/policy";
+import { canUseSteps, isExternalIsolated, type PolicyPrincipal } from "../auth/policy";
+import { formatExternalTurnCapabilities, isCapabilityEnabled, type ToolPolicyConfig } from "../auth/tool-policy";
+import { recallMedia } from "../context";
 import type { Env } from "../env";
 import { isOwnerActor } from "../identity";
-import { MemoryStore, renderCommitmentsSection, renderMemoryDeltasSection } from "../memory/store";
-import { formatBeijingTime } from "../memory/types";
-import { ownerIds } from "../policy";
-import { attachTurnContext, escapeTurnContextTags, EVENT_TURN_IDENTITY, formatTurnTime, renderTurnContext, subagentTurnIdentity, turnIdentity } from "../prompt";
+import { ownerIds, scopeOf } from "../policy";
+import { attachTurnContext, escapeTurnContextTags, EVENT_TURN_IDENTITY, formatTurnTime, renderTurnContext, subagentTurnIdentity, turnIdentity, wrapUntrustedExternalMessage } from "../prompt";
 import { replyGuardEnabled, type Settings } from "../settings";
 import { formatTurnStepsContext, loadActiveThreadSteps } from "../tools/steps";
-import { isWeb, targetOf, type InboundRow } from "./model";
+import { externalScopeOf, isExternalUntrustedRow, isWeb, parseMailMeta, targetOf, type InboundRow } from "./model";
 
 export interface TurnContextDeps {
   env: Env; ctx: DurableObjectState; database: DurableObjectSqliteDatabase; namespace(): Promise<string>; sessionGeneration(): Promise<number>;
   resolvePolicyPrincipal(input: InboundRow | undefined, opts?: { readOnly?: boolean }): Promise<PolicyPrincipal | undefined>; loadSettings(): Promise<Settings>;
+  loadToolPolicy(fresh?: boolean): Promise<ToolPolicyConfig>; onSearchAllowed?: (allowed: boolean) => void;
 }
-export async function turnContextSections(deps: TurnContextDeps, row: InboundRow): Promise<{ key: string; value?: string }[]> {
+export async function turnContextSections(deps: TurnContextDeps, row: InboundRow, policy?: ToolPolicyConfig): Promise<{ key: string; value?: string }[]> {
   const ns = await deps.namespace(), owners = ownerIds(deps.env), principal = await deps.resolvePolicyPrincipal(row, { readOnly: true });
+  const activePolicy = policy ?? await deps.loadToolPolicy();
+  const mail = parseMailMeta(row);
   let identity: string;
-  if (isWorkThread(ns)) identity = `本回合是 Joule 后台自主工作流（会话：${ns}）。可执行 Tier 0（Mind 记忆/承诺/Owner 沙箱）与 Tier 1 动作；若需执行 Tier 2 高影响动作，请直接调用对应工具，运行时会自动拦截并生成待主人审批提案，切勿自行绕过审批。`;
-  else if (isExternalMailThread(ns)) identity = `本回合来自 Joule 自有邮箱会话（会话：${ns}，发件方：${row.user_id}）。请严格遵守信息墙（绝不泄露主人私密资料或收件箱），可通过 note_observation、relay_to_owner 或 mail_thread_reply 处理。`;
-  else if (row.kind === "agent") identity = `本回合是子 agent(${row.agent_from}) 的阶段通信（非最终汇报），${isWeb(row) ? "入口：管理台网页；" : ""}继承原任务租约：若包含用户关心的新阶段产出或卡点变化，可先调 send_message（不带 final）简短同步一句进度给用户，再继续协调/沙箱操作/记任务记忆（禁改画像/常驻规则或控制面），勿提前宣告结束或暂停。`;
-  else if (row.kind === "event") identity = EVENT_TURN_IDENTITY;
-  else if (row.kind === "subagent") identity = subagentTurnIdentity({ userId: row.user_id, nickname: row.nickname, target: targetOf(row), scopeName: row.scope_name }, isOwnerActor(deps.env, row.user_id, row.reply_channel), isWeb(row));
-  else {
+  if (mail) {
+    identity = `本回合来自 Joule 自有邮箱来信（收件箱：${mail.mailbox}，发件方：${mail.sender}，主题：${mail.subject || "无主题"}）。本回合处于外部通道受限模式：特权工具已锁定，仅可调用 web_page 读取公开网页或通过 external_action（action='note' / 'relay' / 'mail_reply'）记观察、转达主人或原路回信；禁止且不得对外宣称支持文件读写、沙箱脚本、联网搜索、生图、设备/MCP 或定时任务；请保持得体并避免泄露主人私密资料或凭据。`;
+  } else if (row.kind === "schedule") {
+    identity = "本回合是 Joule 后台自主任务（定时 / 到期承诺 / 提案续推）。可执行已授权工具（如 MindDO 记忆与承诺、沙箱、隔离子任务、只读工具、send_message）；调用 Tier 2 高影响工具时运行时会自动拦截并生成待主人审批提案。需要通知主人时调用 send_message，无需打扰则直接结束。";
+  } else if (row.kind === "agent") {
+    identity = `本回合是子 agent(${row.agent_from}) 的阶段通信（非最终汇报），${isWeb(row) ? "入口：管理台网页；" : ""}继承原任务租约：若包含用户关心的新阶段产出或卡点变化，可先调 send_message(final:false) 简短同步一句进度给用户，再继续协调/沙箱操作/记任务记忆（禁改画像/常驻规则或控制面），勿提前宣告结束或暂停。`
+      + (principal && isExternalIsolated(principal) ? ` ${formatExternalTurnCapabilities(activePolicy)}` : "");
+  } else if (row.kind === "event") {
+    identity = EVENT_TURN_IDENTITY;
+  } else if (row.kind === "subagent") {
+    identity = subagentTurnIdentity({ userId: row.user_id, nickname: row.nickname, target: targetOf(row), scopeName: row.scope_name }, isOwnerActor(deps.env, row.user_id, row.reply_channel), isWeb(row))
+      + (principal && isExternalIsolated(principal) ? ` ${formatExternalTurnCapabilities(activePolicy)}` : "");
+  } else {
     const remind = row.kind === "message" && replyGuardEnabled(await deps.loadSettings(), deps.env);
     identity = isWeb(row)
-      ? ns === "owner"
-        ? "当前与你对话的是主人（入口：Web）；你拥有完整主人能力，当前会话：" + ns + "；默认答复展示在 Web，仅当主人明确要求发往 QQ 时通过 target 发送。" + (remind ? "直接输出文字对方不可见，需要回复时请调用 send_message。" : "")
-        : "当前通过管理台网页调试外部会话（" + ns + "）；你处于受限调试模式，不开放主人高危工具，回复仅展示在 Web。" + (remind ? "直接输出文字对方不可见，需要回复时请调用 send_message。" : "")
-      : turnIdentity({ userId: row.user_id, nickname: row.nickname, target: targetOf(row), scopeName: row.scope_name }, owners.includes(row.user_id), remind);
+      ? "当前与你对话的是主人（入口：Web）；你拥有完整主人能力，当前会话：" + ns + "；默认答复展示在 Web，仅当主人明确要求发往 QQ 时通过 target 发送。" + (remind ? "直接输出文字对方不可见，需要回复时请调用 send_message。" : "")
+      : turnIdentity({ userId: row.user_id, nickname: row.nickname, target: targetOf(row), scopeName: row.scope_name }, owners.includes(row.user_id), remind)
+        + (principal?.domain === "external" ? ` ${formatExternalTurnCapabilities(activePolicy)}` : "");
   }
-  const store = new MemoryStore(deps.database, ns, undefined, owners), generation = await deps.sessionGeneration();
-  const [recentMemory, commitments, activeSteps, schedules, mindProjection] = await Promise.all([
-    renderMemoryDeltasSection(store),
-    renderCommitmentsSection(store),
-    principal && canUseSteps(principal) && row.session_generation === generation ? loadActiveThreadSteps(deps.ctx.storage, generation) : Promise.resolve(undefined),
-    ns === "owner" ? deps.env.SCHEDULE.getByName("main").list("owner").then(items => {
-      const active = items.filter(s => s.status === "active" && s.next_fire_at !== null);
-      return active.length ? "本会话的活跃定时任务（用 schedule 工具管理）：\n" + active.map(s => `- ${s.name}：下次 ${formatBeijingTime(s.next_fire_at!)}（北京时间）`).join("\n") : undefined;
-    }).catch(() => undefined) : Promise.resolve(undefined),
+  const generation = await deps.sessionGeneration();
+  const isUntrustedExternal = principal?.domain === "external" && row.kind !== "event";
+  const formatTurnMedia = async (): Promise<string | undefined> => {
+    if (isWeb(row) || mail || row.kind !== "message" || !row.platform_message_id) return undefined;
+    const media = await recallMedia(deps.database, scopeOf(targetOf(row)), row.platform_message_id).catch(() => []);
+    if (!media.length) return undefined;
+    const id = row.platform_message_id, idJson = JSON.stringify(id);
+    if (principal?.domain === "external" && !isCapabilityEnabled(activePolicy, "external", "qq_read")) {
+      return `本条 QQ 消息（message_id: ${id}）包含媒体占位符；当前外部执行域已关闭图片/附件提取，请仅结合文本内容回复或请对方文字描述。`;
+    }
+    const images = media.filter(m => m.kind === "image").length, others = media.length - images;
+    if (images > 0 && others > 0) {
+      return `本条 QQ 消息（message_id: ${id}）包含 ${images} 张图片与 ${others} 个附件。查看图片请直接调用 qq_read(kind="image", message_id=${idJson})，读取附件请调用 qq_read(kind="attachment", message_id=${idJson})（多件可传 ordinal）。`;
+    }
+    if (images > 0) {
+      return `本条 QQ 消息（message_id: ${id}）包含 ${images} 张图片。如需查看图片内容，请直接调用 qq_read(kind="image", message_id=${idJson})${images > 1 ? "（可传 ordinal 指定第几张）" : ""}，不要直接回复看不到图片。`;
+    }
+    return `本条 QQ 消息（message_id: ${id}）包含 ${others} 个附件。如需读取附件，请直接调用 qq_read(kind="attachment", message_id=${idJson})${others > 1 ? "（可传 ordinal 指定第几个）" : ""}。`;
+  };
+  const [activeSteps, turnMedia, mindProjection] = await Promise.all([
+    principal && canUseSteps(principal, activePolicy) && row.session_generation === generation ? loadActiveThreadSteps(deps.ctx.storage, generation) : Promise.resolve(undefined),
+    formatTurnMedia(),
     deps.env.MIND ? deps.env.MIND.getByName("main").projectContext(
-      ns === "owner"
-        ? { kind: "owner", thread: ns, queryText: row.text }
-        : isWorkThread(ns)
-          ? { kind: "work", thread: ns, queryText: row.text }
-          : { kind: "external", thread: ns, channel: isExternalMailThread(ns) ? "email" : "qq", senderId: row.user_id, queryText: row.text },
+      isUntrustedExternal
+        ? { kind: "external", thread: "owner", channel: mail ? "email" : "qq", senderId: row.user_id, queryText: row.text }
+        : { kind: "owner", thread: "owner", queryText: row.text },
     ).catch(() => undefined) : Promise.resolve(undefined),
   ]);
   if (deps.env.MIND) {
-    const channel = isExternalMailThread(ns) ? "email" : isWorkThread(ns) ? "system" : isWeb(row) ? "web" : "qq";
-    deps.ctx.waitUntil(deps.env.MIND.getByName("main").touchConversation(ns, channel, row.scope_name || ns, mindProjection?.resolvedPersonId).catch(() => {}));
+    const channel = mail ? "email" : row.kind === "schedule" ? "system" : isWeb(row) ? "web" : "qq";
+    const convKey = isUntrustedExternal ? externalScopeOf(row) : "owner";
+    const convTitle = isUntrustedExternal ? (row.scope_name || row.nickname || convKey) : "owner";
+    deps.ctx.waitUntil(deps.env.MIND.getByName("main").touchConversation(convKey, channel, convTitle, isUntrustedExternal ? mindProjection?.resolvedPersonId : undefined).catch(() => {}));
   }
   return [
     { key: "turn-identity", value: identity },
     { key: "time", value: formatTurnTime(row.received_at) },
+    { key: "turn-media", value: turnMedia },
     { key: "mind-self", value: mindProjection?.selfText },
     { key: "mind-owner", value: mindProjection?.ownerText },
     { key: "mind-person", value: mindProjection?.personText },
     { key: "mind-memory", value: mindProjection?.memoryText },
     { key: "mind-commitments", value: mindProjection?.commitmentsText },
     { key: "external-inbox", value: mindProjection?.inboxText },
-    { key: "recent-memory", value: recentMemory },
-    { key: "commitments", value: commitments },
-    { key: "schedules", value: schedules },
     { key: "turn-steps", value: activeSteps ? formatTurnStepsContext(activeSteps) : undefined },
   ];
 }
@@ -77,19 +96,39 @@ export async function prepareTurnContexts(deps: TurnContextDeps, harness: Harnes
   if (!keys.length) return;
   const turnId = `turn:${live.run.inputs[0]}`;
   await deps.database.transaction(async tx => { for (const key of keys) await tx.run("UPDATE inbound SET turn_id=? WHERE message_id=?", turnId, key); });
+  const policy = await deps.loadToolPolicy(true);
   for (const key of keys) {
     const row = await deps.database.get<InboundRow>("SELECT * FROM inbound WHERE message_id=?", key);
-    if (row && row.turn_context === null) await deps.database.run("UPDATE inbound SET turn_context=? WHERE message_id=? AND turn_context IS NULL", renderTurnContext(await turnContextSections(deps, row)), key);
+    if (row && row.turn_context === null) await deps.database.run("UPDATE inbound SET turn_context=? WHERE message_id=? AND turn_context IS NULL", renderTurnContext(await turnContextSections(deps, row, policy)), key);
+  }
+  if (deps.onSearchAllowed) {
+    const activeRow = await deps.database.get<InboundRow>("SELECT * FROM inbound WHERE message_id=?", keys[keys.length - 1]!);
+    const activePrincipal = await deps.resolvePolicyPrincipal(activeRow, { readOnly: true });
+    deps.onSearchAllowed(Boolean(activePrincipal && !activePrincipal.inboundMail && !activePrincipal.eventTriage && isCapabilityEnabled(policy, activePrincipal.domain, "web_search")));
   }
 }
-export async function injectTurnContexts(database: DurableObjectSqliteDatabase, conversationId: Conversation["id"], messages: readonly Message[]): Promise<{ messages: readonly Message[] } | undefined> {
+type MatchedInboundRow = Pick<InboundRow, "turn_context" | "kind" | "reply_channel" | "chat_kind" | "chat_id" | "user_id" | "nickname" | "scope_name" | "mail_meta"> & {
+  ts: number;
+  content: string | null;
+  content_type: string | null;
+};
+
+export async function injectTurnContexts(
+  database: DurableObjectSqliteDatabase,
+  conversationId: Conversation["id"],
+  messages: readonly Message[],
+  env: { QQ_OWNER?: string } = {},
+): Promise<{ messages: readonly Message[] } | undefined> {
   const userTs = messages.filter(m => m.role === "user").map(m => m.timestamp);
   if (!userTs.length) return undefined;
-  const rows = await database.all<{ ts: number; content: string | null; content_type: string | null; turn_context: string }>(
-    `SELECT json_extract(e.record,'$.model[0].timestamp') AS ts, json_extract(e.record,'$.model[0].content') AS content, json_type(e.record,'$.model[0].content') AS content_type, i.turn_context AS turn_context
+  const rows = await database.all<MatchedInboundRow>(
+    `SELECT json_extract(e.record,'$.model[0].timestamp') AS ts, json_extract(e.record,'$.model[0].content') AS content, json_type(e.record,'$.model[0].content') AS content_type,
+      i.turn_context AS turn_context, i.kind AS kind, i.reply_channel AS reply_channel, i.chat_kind AS chat_kind, i.chat_id AS chat_id,
+      i.user_id AS user_id, i.nickname AS nickname, i.scope_name AS scope_name, i.mail_meta AS mail_meta
      FROM pi_entries e JOIN pi_submissions s ON s.conversation_id=e.conversation_id AND json_extract(s.record,'$.type')='input' AND json_extract(s.record,'$.entry')=e.id JOIN inbound i ON i.message_id=json_extract(s.record,'$.requestId')
-     WHERE e.conversation_id=? AND json_extract(e.record,'$.kind')='pi.user' AND i.turn_context IS NOT NULL AND i.turn_context!='' AND json_extract(e.record,'$.model[0].timestamp') BETWEEN ? AND ? ORDER BY e.id ASC`,
-    conversationId, Math.min(...userTs), Math.max(...userTs));
+     WHERE e.conversation_id=? AND json_extract(e.record,'$.kind')='pi.user' AND json_extract(e.record,'$.model[0].timestamp') BETWEEN ? AND ? ORDER BY e.id ASC`,
+    conversationId, Math.min(...userTs), Math.max(...userTs),
+  );
   if (!rows.length) return undefined;
   const textOf = (c: UserMessage["content"]) => typeof c === "string" ? c : c.flatMap(b => b.type === "text" ? [b.text] : []).join("\n");
   const rowText = (r: { content: string | null; content_type: string | null }) => { if (r.content === null) return undefined; if (r.content_type !== "array") return r.content; try { return textOf(JSON.parse(r.content) as UserMessage["content"]); } catch { return undefined; } };
@@ -98,7 +137,26 @@ export async function injectTurnContexts(database: DurableObjectSqliteDatabase, 
     if (m.role !== "user") return m;
     const raw = textOf(m.content), idx = rows.findIndex((r, i) => i >= cursor && Number(r.ts) === m.timestamp && rowText(r) === raw);
     if (idx < 0) return m;
-    cursor = idx + 1; changed = true; const block = rows[idx]!.turn_context;
+    cursor = idx + 1;
+    const row = rows[idx]!;
+    const block = row.turn_context ?? "";
+    if (isExternalUntrustedRow(env, row)) {
+      const mail = parseMailMeta(row);
+      const meta = {
+        channel: (mail ? "email" : "qq") as "email" | "qq",
+        scope: externalScopeOf(row),
+        sender: mail ? (mail.senderLabel || mail.sender) : (row.nickname || row.user_id),
+      };
+      changed = true;
+      if (typeof m.content === "string") {
+        const wrapped = wrapUntrustedExternalMessage(m.content, meta);
+        return { ...m, content: block ? `${wrapped}\n\n${block}` : wrapped };
+      }
+      const parts = m.content.map(p => p.type === "text" ? { ...p, text: wrapUntrustedExternalMessage(p.text, meta) } : p);
+      return { ...m, content: block ? [...parts, { type: "text" as const, text: block }] : parts };
+    }
+    if (!block) return m;
+    changed = true;
     return typeof m.content === "string" ? { ...m, content: attachTurnContext(m.content, block) }
       : { ...m, content: [...m.content.map(p => p.type === "text" ? { ...p, text: escapeTurnContextTags(p.text) } : p), { type: "text" as const, text: block }] };
   });

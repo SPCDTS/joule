@@ -32,7 +32,7 @@
     <ui-button><button type="button" class="nav-btn" data-view="chat"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8Z"/></svg>与 Joule 对话</button></ui-button>
     <ui-button><button type="button" class="nav-btn" data-view="inbox"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16v12H5.17L4 17.17V4Z"/><path d="M8 9h8M8 13h5"/></svg>提案与收件箱</button></ui-button>
     <ui-button><button type="button" class="nav-btn" data-view="memory"><svg viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v6c0 1.66 3.58 3 8 3s8-1.34 8-3V5"/><path d="M4 11v6c0 1.66 3.58 3 8 3s8-1.34 8-3v-6"/></svg>大脑与记忆</button></ui-button>
-    <ui-button><button type="button" class="nav-btn" data-view="workspace"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>数字家园</button></ui-button>
+    <ui-button><button type="button" class="nav-btn" data-view="workspace"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>工作区</button></ui-button>
     <div class="manage-nav-label">系统与连接</div>
     <ui-button><button type="button" class="nav-btn" data-view="models"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4"/><circle cx="12" cy="12" r="3"/></svg>模型与接入</button></ui-button>
     <ui-button><button type="button" class="nav-btn" data-view="operations"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>任务与事件</button></ui-button>
@@ -224,10 +224,9 @@
     </div>
     <ui-tabs-panel value="memory-entries" keep-mounted>
       <section class="card" id="memory-section">
-        <div class="section-head"><h2 id="mem-title" class="h2">长期记忆</h2><span id="mem-meta" class="muted small"></span><div class="grow"></div><label for="mem-ns">会话范围</label><select id="mem-ns"></select><label for="mem-q">搜索</label><input id="mem-q" type="search" placeholder="关键词或 #id" class="search-sm"></div>
-        <div class="memory-toolbar"><label>状态 <select id="mem-status"><option value="active">活跃</option><option value="all">全部</option><option value="superseded">已替代</option><option value="retired">已归档</option><option value="forgotten">已遗忘</option></select></label><label>类型 <select id="mem-kind"><option value="">全部</option><option value="fact">事实</option><option value="preference">偏好</option><option value="rule">要求</option><option value="commitment">承诺</option><option value="episode">经历</option></select></label><div class="grow"></div><button id="mem-consolidate" class="btn" type="button">整理与合成画像</button><button id="mem-refresh" class="btn" type="button">刷新</button><button id="mem-add" class="btn primary" type="button">新增记忆</button></div>
-        <details id="profile-disclosure" class="memory-profile"><summary class="memory-profile-summary"><strong>会话画像</strong><span id="profile-meta" class="muted small"></span><span id="profile-preview" class="profile-preview muted small"></span><div class="grow"></div><button id="profile-toggle" class="btn compact" type="button">编辑画像</button><button id="profile-save" class="btn primary compact" type="button" hidden>保存画像</button></summary><div class="memory-profile-body"><div id="profile-text" class="profile-text muted"></div><textarea id="profile-edit" hidden aria-label="编辑画像"></textarea></div></details>
-        <div class="memory-entries"><table><thead><tr><th>#</th><th>类型</th><th>内容</th><th>来源 / 状态</th><th></th></tr></thead><tbody id="memories"></tbody></table></div>
+        <div class="section-head"><h2 id="mem-title" class="h2">统一大脑记忆</h2><span id="mem-meta" class="muted small"></span><div class="grow"></div><label for="mem-q">搜索</label><input id="mem-q" type="search" placeholder="关键词" class="search-sm"></div>
+        <div class="memory-toolbar"><label>状态 <select id="mem-status"><option value="active">活跃</option><option value="all">全部</option><option value="done">已完成</option><option value="forgotten">已遗忘</option></select></label><label>领域 <select id="mem-domain"><option value="">全部</option><option value="self">自我</option><option value="owner">主人</option><option value="person">联系人</option><option value="world">世界</option><option value="project">项目</option><option value="commitment">承诺</option></select></label><label>可见性 <select id="mem-visibility"><option value="">全部</option><option value="owner_private">仅主人</option><option value="shared_with_person">共享联系人</option><option value="public_self">公开自我</option></select></label><div class="grow"></div><button id="mem-consolidate" class="btn" type="button">整理与合成画像</button><button id="mem-refresh" class="btn" type="button">刷新</button><button id="mem-add" class="btn primary" type="button">新增记忆</button></div>
+        <div class="memory-entries"><table><thead><tr><th>领域 / 可见性</th><th>内容</th><th>来源 / 状态</th><th></th></tr></thead><tbody id="memories"></tbody></table></div>
         <div class="memory-pagination pager"><span id="mem-page" class="muted small"></span><div class="row"><button id="mem-prev" class="btn" type="button">上一页</button><button id="mem-next" class="btn" type="button">下一页</button></div></div>
       </section>
     </ui-tabs-panel>
@@ -346,8 +345,8 @@
     </ui-tabs-panel>
   </ui-tabs>
   <ui-tabs class="manage-page" data-management="access" activation="manual" default-value="access-ops-tab" hidden>
-    <div class="console-head manage-head"><div class="head-title"><h1>运维与诊断</h1><p class="muted small">额度、保留期、告警与健康诊断。</p></div>
-      <ui-tabs-list class="subtabs" aria-label="运维与诊断"><ui-tabs-tab value="access-ops-tab"><button class="subtab" type="button">额度与保留期</button></ui-tabs-tab><ui-tabs-tab value="access-logs-tab"><button class="subtab" type="button">告警与发送账本</button></ui-tabs-tab><ui-tabs-tab value="access-diag-tab"><button class="subtab" type="button">诊断与健康</button></ui-tabs-tab></ui-tabs-list>
+    <div class="console-head manage-head"><div class="head-title"><h1>运维与诊断</h1><p class="muted small">执行域权限、额度、保留期、告警与健康诊断。</p></div>
+      <ui-tabs-list class="subtabs" aria-label="运维与诊断"><ui-tabs-tab value="access-ops-tab"><button class="subtab" type="button">额度与保留期</button></ui-tabs-tab><ui-tabs-tab value="access-policy-tab"><button class="subtab" type="button">权限与工具</button></ui-tabs-tab><ui-tabs-tab value="access-logs-tab"><button class="subtab" type="button">告警与发送账本</button></ui-tabs-tab><ui-tabs-tab value="access-diag-tab"><button class="subtab" type="button">诊断与健康</button></ui-tabs-tab></ui-tabs-list>
     </div>
     <ui-tabs-panel value="access-ops-tab" keep-mounted>
       <section class="card" id="ops-section"><div class="section-head"><h2 class="h2">发送额度、告警与保留期</h2><span id="access-ops-revision" class="muted small"></span></div>
@@ -359,6 +358,9 @@
           <div><button id="access-ops-save" class="btn primary" type="submit" disabled>保存运维设置</button></div>
         </form>
       </section>
+    </ui-tabs-panel>
+    <ui-tabs-panel value="access-policy-tab" keep-mounted>
+      <div id="policy-root" class="policy-shell"></div>
     </ui-tabs-panel>
     <ui-tabs-panel value="access-logs-tab" keep-mounted>
       <div class="stack flat-stack" id="logs-section">
@@ -375,7 +377,94 @@
       </section>
     </ui-tabs-panel>
   </ui-tabs>
-  <section class="manage-page" data-management="workspace" hidden><div class="console-head manage-head"><div class="head-title"><h1>数字家园与工作区</h1><p class="muted small">Joule 持久文件家园（r2://home/）与临时容器工作台（/scratch）。</p></div></div><section id="workspace-panel" class="card"><div class="section-head"><h2 class="h2">工作区对象与容器</h2></div><div class="stack"><p class="note">持久家园位于 <code>r2://home/</code>（例如 <code>r2://home/notes/</code>、<code>r2://home/projects/</code>、<code>r2://home/drafts/</code>），跨容器重置保留；<code>/scratch</code> 仅用于临时构建与运行，容器重置后清空。</p><div class="workspace-controls"><label>会话<input id="workspace-thread" type="text" list="known-threads-list" value="owner"></label><button id="workspace-load" class="btn" type="button">加载工作区</button><button id="workspace-stop" class="btn danger" type="button" disabled>停止容器</button></div><div class="stack flat-stack"><p id="workspace-current" class="workspace-version"></p><div id="workspace-files" class="workspace-files"></div><p id="workspace-state" class="small" role="status"></p></div></div></section></section>
+  <section class="manage-page" data-management="workspace" hidden>
+    <div class="console-head manage-head">
+      <div class="head-title">
+        <h1>工作区与文件</h1>
+        <p class="muted small">管理沙箱工作区、存储模式与 r2:// 持久文件。</p>
+      </div>
+      <div class="row"><button id="workspace-refresh" class="btn compact" type="button">刷新</button></div>
+    </div>
+    <section id="workspace-resources-card" class="card">
+      <div class="section-head">
+        <h2 class="h2">工作区与沙箱池</h2>
+        <span id="workspace-capacity" class="pill neutral">-</span>
+        <div class="grow"></div>
+        <form id="workspace-create-form" class="ws-create-form">
+          <input id="workspace-create-label" type="text" maxlength="80" placeholder="新建隔离沙箱标签（可选）">
+          <select id="workspace-create-storage" aria-label="工作区存储模式">
+            <option value="scratch">暂存 /scratch（48h）</option>
+            <option value="layerfs">持久化 LayerFS（/workspace）</option>
+          </select>
+          <button id="workspace-create-btn" class="btn compact primary" type="submit">新建沙箱</button>
+        </form>
+      </div>
+      <div id="workspace-switcher" class="ws-switcher"></div>
+    </section>
+    <div class="ws-kpi-grid">
+      <div class="cua-kpi"><span class="muted small">当前工作区</span><div class="ws-kpi-row"><strong id="workspace-current">-</strong><span id="workspace-storage-pill" class="pill neutral">-</span></div><div class="ws-kpi-row"><span id="workspace-current-id" class="muted small mono">owner</span><button id="workspace-storage-toggle" class="btn compact" type="button" disabled>切换存储模式</button></div></div>
+      <div class="cua-kpi"><span class="muted small">容器状态</span><div class="ws-kpi-row"><span id="workspace-container-pill" class="pill neutral">-</span><button id="workspace-stop" class="btn compact danger" type="button" disabled>停止容器</button></div></div>
+      <div class="cua-kpi"><span id="workspace-scratch-label" class="muted small">/scratch 临时台</span><strong id="workspace-scratch-size">-</strong><div class="ws-kpi-row"><span id="workspace-scratch-meta" class="muted small">-</span><button id="workspace-clear-scratch" class="btn compact" type="button" disabled>清空 /scratch</button><button id="workspace-gc-btn" class="btn compact" type="button" hidden>执行存储回收</button></div></div>
+      <div class="cua-kpi"><span class="muted small">持久对象（r2://）</span><strong id="workspace-objects-total">-</strong><span id="workspace-objects-meta" class="muted small">-</span></div>
+    </div>
+    <div class="ws-split">
+      <section class="card ws-browser-pane">
+        <div class="ws-toolbar">
+          <div class="ws-toolbar-top">
+            <input id="workspace-search" type="search" placeholder="筛选路径（如 notes/）">
+            <button id="workspace-tree-toggle" type="button" class="btn compact">展开全部</button>
+          </div>
+          <div class="ws-toolbar-sub">
+            <div class="ws-scope-chips">
+              <button id="workspace-scope-all" type="button" class="btn compact is-active" aria-pressed="true">全部</button>
+              <button id="workspace-scope-home" type="button" class="btn compact" aria-pressed="false">home/</button>
+              <button id="workspace-scope-other" type="button" class="btn compact" aria-pressed="false">其他</button>
+            </div>
+            <div class="row">
+              <button id="workspace-new-file" class="btn compact" type="button">新建文件</button>
+              <button id="workspace-upload-btn" class="btn compact" type="button">上传文件</button>
+              <input id="workspace-upload-input" type="file" hidden>
+            </div>
+          </div>
+        </div>
+        <div id="workspace-files" class="ws-file-tree"></div>
+        <p id="workspace-state" class="small muted" role="status"></p>
+      </section>
+      <section id="workspace-inspector" class="card ws-inspector-pane">
+        <div id="workspace-empty-view" class="ws-empty-state">
+          <p class="muted">从左侧选择文件进行在线预览或编辑，或创建新的持久笔记与项目文件。</p>
+          <div class="row">
+            <button id="workspace-empty-new" class="btn" type="button">新建笔记 home/notes/</button>
+            <button id="workspace-empty-upload" class="btn" type="button">上传文件</button>
+          </div>
+        </div>
+        <form id="workspace-new-view" class="stack" hidden>
+          <div class="section-head"><h2 class="h2">新建持久文件</h2></div>
+          <div class="field"><label for="workspace-new-path">路径（相对 r2://，建议 home/ 开头）</label><input id="workspace-new-path" type="text" class="mono" value="home/notes/note.md" required></div>
+          <div class="field"><label for="workspace-new-content">内容（UTF-8 文本）</label><textarea id="workspace-new-content" class="ws-editor mono" rows="14"></textarea></div>
+          <div class="row"><button id="workspace-new-save" class="btn primary" type="submit">保存创建</button><button id="workspace-new-cancel" class="btn" type="button">取消</button></div>
+        </form>
+        <div id="workspace-detail-view" class="stack" hidden>
+          <div class="ws-detail-head">
+            <div class="ws-detail-title"><strong id="workspace-file-path" class="mono"></strong><span id="workspace-file-meta" class="muted small"></span></div>
+            <div class="row">
+              <button id="workspace-file-mode" class="btn compact" type="button" hidden>编辑</button>
+              <button id="workspace-file-save" class="btn compact primary" type="button" disabled hidden>保存</button>
+              <button id="workspace-file-download" class="btn compact" type="button">下载</button>
+              <button id="workspace-file-delete" class="btn compact danger" type="button">删除</button>
+            </div>
+          </div>
+          <div id="workspace-file-body" class="ws-file-body">
+            <div id="workspace-file-loading" class="muted small" hidden>正在读取文件内容…</div>
+            <pre id="workspace-file-preview" class="ws-code-preview mono" hidden></pre>
+            <textarea id="workspace-file-editor" class="ws-editor mono" rows="16" hidden></textarea>
+            <div id="workspace-file-image-wrap" class="ws-image-wrap" hidden><img id="workspace-file-image" alt="文件预览"></div>
+            <div id="workspace-file-binary" class="ws-binary-note muted" hidden></div>
+          </div>
+        </div>
+      </section>
+    </div>
+  </section>
   <datalist id="known-threads-list"></datalist>
 </div>
 <dialog id="request-detail" class="detail-dialog" aria-labelledby="detail-title"><header class="detail-head"><div><h2 id="detail-title">请求详情</h2><div id="detail-id" class="detail-id"></div></div><button id="detail-close" class="btn" type="button">关闭</button></header><div id="detail-body" class="detail-body"></div></dialog>
@@ -384,7 +473,7 @@
 <dialog id="session-history" class="detail-dialog" aria-labelledby="session-history-title"><header class="detail-head"><div><h2 id="session-history-title">会话历史与归档</h2><small id="session-history-scope"></small></div><button id="session-history-refresh" class="btn" type="button">刷新</button><button id="session-history-close" class="btn" type="button">关闭</button></header><div id="session-history-body" class="detail-body"></div><div class="pager"><span class="muted small">每次加载 __ADMIN_PAGE_SIZE__ 条</span><button id="session-history-older" class="btn" type="button">更早记录</button></div></dialog>
 <dialog id="schedule-dialog" class="detail-dialog" aria-labelledby="schedule-dialog-title"><header class="detail-head"><div><h2 id="schedule-dialog-title">新建定时任务</h2></div><button id="schedule-dialog-close" class="btn" type="button">关闭</button></header><form id="schedule-form" class="detail-body stack"><div class="grid-fields"><div class="field"><label for="sched-name">任务名称</label><input id="sched-name" type="text" maxlength="64" required></div><div class="field"><label for="sched-conv">目标会话</label><select id="sched-conv"><option value="owner">owner</option></select></div><div class="field"><label for="sched-kind">触发频率</label><select id="sched-kind"><option value="daily">每天</option><option value="weekly">每周</option><option value="monthly">每月</option><option value="interval">固定间隔</option><option value="at">一次性</option><option value="custom">自定义 RRULE</option></select></div></div><div class="grid-fields"><div class="field" id="sched-time-wrap"><label for="sched-time">执行时间</label><input id="sched-time" type="time" value="08:00"></div><div class="field" id="sched-monthday-wrap" hidden><label for="sched-monthday">每月日期</label><input id="sched-monthday" type="number" min="-31" max="31" value="1"></div><div class="field" id="sched-interval-wrap" hidden><label for="sched-interval">间隔分钟</label><input id="sched-interval" type="number" min="5" max="43200" value="30"></div><div class="field" id="sched-at-wrap" hidden><label for="sched-at">触发时间</label><input id="sched-at" type="datetime-local"></div><div class="field" id="sched-rrule-wrap" hidden><label for="sched-rrule">RRULE</label><input id="sched-rrule" type="text" class="mono"></div></div><div class="field" id="sched-weekdays-wrap" hidden><label>执行星期</label><div id="sched-weekdays" class="schedule-weekdays"><label class="github-check"><input type="checkbox" value="MO" checked><span>一</span></label><label class="github-check"><input type="checkbox" value="TU" checked><span>二</span></label><label class="github-check"><input type="checkbox" value="WE" checked><span>三</span></label><label class="github-check"><input type="checkbox" value="TH" checked><span>四</span></label><label class="github-check"><input type="checkbox" value="FR" checked><span>五</span></label><label class="github-check"><input type="checkbox" value="SA"><span>六</span></label><label class="github-check"><input type="checkbox" value="SU"><span>日</span></label></div></div><div id="sched-preview" class="schedule-preview muted small"></div><div class="field"><label for="sched-prompt">任务指令</label><textarea id="sched-prompt" rows="4" maxlength="8000" required></textarea></div><div id="sched-error" class="source-alert" role="alert" hidden></div><div class="row"><button id="sched-submit" class="btn primary" type="submit">创建定时任务</button><button id="sched-cancel" class="btn" type="button">取消</button></div></form></dialog>
 <dialog id="ops-detail" class="detail-dialog" aria-labelledby="ops-detail-title"><header class="detail-head"><div><h2 id="ops-detail-title">详情</h2><div id="ops-detail-id" class="detail-id"></div></div><button id="ops-detail-close" class="btn" type="button">关闭</button></header><div id="ops-detail-body" class="detail-body"></div></dialog>
-<dialog id="shortcuts-dialog" class="detail-dialog shortcuts-dialog" aria-labelledby="shortcuts-title"><header class="detail-head"><div><h2 id="shortcuts-title">管理台快捷键</h2></div><button id="shortcuts-close" class="btn" type="button">关闭</button></header><div class="detail-body shortcuts-list"><div class="shortcut-row"><span>切换主视图（1 对话 · 2 提案 · 3 大脑 · 4 家园 · 5 模型 · 6 任务 · 7 运维 · 8 用量）</span><span><kbd>1</kbd>–<kbd>8</kbd></span></div><div class="shortcut-row"><span>刷新当前视图</span><kbd>r</kbd></div><div class="shortcut-row"><span>快捷键说明</span><kbd>?</kbd></div><div class="shortcut-row"><span>管理页切换二级子标签</span><span><kbd>←</kbd>/<kbd>→</kbd>+<kbd>Enter</kbd></span></div><div class="shortcut-row"><span>会话发送消息</span><span><kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>Enter</kbd></span></div></div></dialog>
+<dialog id="shortcuts-dialog" class="detail-dialog shortcuts-dialog" aria-labelledby="shortcuts-title"><header class="detail-head"><div><h2 id="shortcuts-title">管理台快捷键</h2></div><button id="shortcuts-close" class="btn" type="button">关闭</button></header><div class="detail-body shortcuts-list"><div class="shortcut-row"><span>切换主视图（1 对话 · 2 提案 · 3 大脑 · 4 工作区 · 5 模型 · 6 任务 · 7 运维 · 8 用量）</span><span><kbd>1</kbd>–<kbd>8</kbd></span></div><div class="shortcut-row"><span>刷新当前视图</span><kbd>r</kbd></div><div class="shortcut-row"><span>快捷键说明</span><kbd>?</kbd></div><div class="shortcut-row"><span>管理页切换二级子标签</span><span><kbd>←</kbd>/<kbd>→</kbd>+<kbd>Enter</kbd></span></div><div class="shortcut-row"><span>会话发送消息</span><span><kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>Enter</kbd></span></div></div></dialog>
 </main>
 </div>
 <script type="module" src="__ADMIN_ENTRY__"></script>
