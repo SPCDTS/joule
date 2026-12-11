@@ -6,7 +6,7 @@ import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import { openDurableObjectSqliteStorage, type DurableObjectSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import { Type } from "typebox";
 import { classifyToolAction, requiresProposal } from "../agency/policy";
-import { canManageControlPlane, canManageSkillState, canUseMedia, canUseSkillRuntime, canUseSteps, type PolicyPrincipal } from "../auth/policy";
+import { canDeliverCrossScope, canManageControlPlane, canManageSkillState, canUseMedia, canUseSkillRuntime, canUseSteps, type PolicyPrincipal } from "../auth/policy";
 import { createAccessExtension } from "../auth/tools";
 import { installCodemode } from "../codemode";
 import { recall } from "../context";
@@ -249,7 +249,7 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
               text: Type.String({ maxLength: 4000, description: "展示给用户的纯文本正文（配 images 时可留空）。不用 Markdown 链接或内部检索引用标记。" }),
               final: Type.Optional(Type.Boolean({ default: false, description: "仅在本轮工作全部完成、单独发送最终答复时设为 true；进度消息省略。" })),
               images: Type.Optional(Type.Array(Type.String({ pattern: "^[a-f0-9]{64}$" }), { maxItems: 5, description: "当前会话已有的私有图片资产 ID，最多 5 个；外部或 Agent 回合不可用，已接收的附件请用 send_file。" })),
-              target: Type.Optional(Type.String({ pattern: "^qq:(group|private):[1-9][0-9]{0,19}$", description: "默认回复当前通道（Web 回合省略时只展示在 Web）。指定 QQ 目标用 qq:group:ID 或 qq:private:ID（仅主人直接消息回合明确要求发往 QQ 时填写）。" })),
+              target: Type.Optional(Type.String({ pattern: "^qq:(group|private):[1-9][0-9]{0,19}$", description: "默认回复当前通道（Web 回合省略时只展示在 Web）。指定 QQ 目标用 qq:group:ID 或 qq:private:ID（主人直接消息或定时任务回合需发往指定 QQ 时填写）。" })),
             }, { additionalProperties: false }),
             execute: async ({ text, images, target, final }, api, c) => {
               const input = await curInput(api, c); if (!input) throw new Error("current input missing");
@@ -259,7 +259,9 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
               const attachments = await Promise.all((images ?? []).map(async id => { const { ref } = await repo.get(id); if (ref.kind !== "image") throw new Error("unsupported_image"); return ref; }));
               const to: Target | undefined = target ? (target.startsWith("qq:group:") ? { kind: "group", groupId: target.slice(9) } : { kind: "private", userId: target.slice(11) }) : undefined;
               const cleaned = cleanOutgoing(text);
-              const outText = principal?.domain === "external_untrusted" ? redactInPlace(cleaned).text : cleaned;
+              const outText = principal?.domain === "external_untrusted" || (principal?.domain === "schedule_run" && to && scopeOf(to) !== scopeOf(targetOf(input)))
+                ? redactInPlace(cleaned).text
+                : cleaned;
               const receipt = await host.deliver(input, outText, String(api.taskId), { target: to, attachments });
               const shouldTerminate = Boolean(final && receipt.status === "sent" && (!isWeb(input) || !to));
               if (shouldTerminate) {
@@ -367,7 +369,8 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
           const input = await curInput(api, c); if (!input) throw new Error("current input missing");
           const { target, ...query } = options;
           if (target && target !== scopeOf(targetOf(input))) {
-            if (await host.ownerTurnKind(input) !== "message" || input.revoked) throw new Error("context_denied");
+            const p = await host.policyPrincipal(input);
+            if (!p || !canDeliverCrossScope(p) || input.revoked) throw new Error("context_denied");
             return { output: [{ type: "text", text: await recall(host.database, target, query) }] };
           }
           return { output: [{ type: "text", text: await recall(host.database, scopeOf(targetOf(input)), query) }] };
