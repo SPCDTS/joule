@@ -124,7 +124,7 @@ export function createCodingExtension(deps: CodingDeps) {
     }),
     codingTool(deps, {
       name: "bash", kind: "coding_exec", replay: "unsafe", outputLimits: { retain: "tail" }, audit: ({ command }) => ({ commandLength: command.length }),
-      description: `Execute a bash command in the sandbox (default cwd=${SCRATCH_ROOT} for scratch, ${WORKSPACE_ROOT} for layerfs). Files written to ${OUT_ROOT} export as 7-day r2:// outputs on normal exit. Returns stdout, stderr (last 64KB each), and exit code; default timeout ${DEFAULT_TIMEOUT_S}s, max ${EXEC_MAX_TIMEOUT_MS / 1000}s.`,
+      description: `Execute a bash command in the sandbox (default cwd=${SCRATCH_ROOT} for scratch, ${WORKSPACE_ROOT} for layerfs). Files written to ${OUT_ROOT} export as 7-day r2:// outputs on normal exit. Returns a plain text string (not a {content:[...]} object) containing stdout, stderr (last 64KB each), and non-zero exit status; default timeout ${DEFAULT_TIMEOUT_S}s, max ${EXEC_MAX_TIMEOUT_MS / 1000}s.`,
       parameters: Type.Object({ ...sandboxTarget, command: Type.String({ minLength: 1, description: "Bash command to execute" }), cwd: Type.Optional(Type.String({ minLength: 1, description: "Working directory (defaults to workspace root)" })),
         timeout: Type.Optional(Type.Number({ exclusiveMinimum: 0, maximum: EXEC_MAX_TIMEOUT_MS / 1000, description: `Timeout in seconds (default ${DEFAULT_TIMEOUT_S}, max ${EXEC_MAX_TIMEOUT_MS / 1000})` })) }, { additionalProperties: false }),
       run: async ({ command, cwd, timeout }, sandbox, api) => {

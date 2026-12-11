@@ -45,7 +45,7 @@ describe("context & FTS recall", () => {
       const db = new DurableObjectSqliteDatabase(s.storage);
       await db.exec(MESSAGE_SCHEMA);
       await recordMessage(db, input(1, "部署 Cloudflare Workers 注意绑定", 10000001));
-      await recordMessage(db, { ...input(2, "已收到绑定清单", 10000001), replyToId: "1" }, true);
+      await recordMessage(db, { ...input(2, "已收到绑定清单，异常记录共 3 条，最大单笔金额 92300.00", 10000001), replyToId: "1" }, true);
       await recordMessage(db, input(3, "群聊秘密讨论", 10000003, 200000001));
 
       const ctx = await withReplyContext(db, "private:10000001", "2", "继续看看");
@@ -56,6 +56,11 @@ describe("context & FTS recall", () => {
       const hit = await recall(db, "private:10000001", { query: "Cloudflare" });
       expect(hit).toContain("部署 Cloudflare Workers");
       expect(hit).not.toContain("群聊秘密讨论");
+      expect(await recall(db, "private:10000001", { query: "部署 Workers 绑定" })).toContain("部署 Cloudflare Workers");
+      expect(await recall(db, "private:10000001", { query: "异常记录 最大单笔金额 92300" })).toContain("92300.00");
+      expect(await recall(db, "private:10000001", { query: "部署 Cloudflare" })).toContain("部署 Cloudflare Workers");
+      expect(await recall(db, "private:10000001", { query: "部署 绑定" })).toContain("部署 Cloudflare Workers");
+      expect(await recall(db, "private:10000001", { query: "不存在关键词 Cloudflare" })).toContain("部署 Cloudflare Workers");
       expect(await recall(db, "private:10000001", { query: "NEAR/2 OR *" })).toContain("未找到");
       expect(await recall(db, TEST_GROUP, { query: "Cloudflare" })).toContain("未找到");
     });
@@ -570,6 +575,12 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
 
       expect(await t.submit(input(31, "确认最终子任务汇报已清空", 10000001))).toEqual({ status: "done" });
       expect(extractTurnContextSection(seenUsers.at(-1)!, "turn-steps")).toBe("");
+      await vi.waitFor(async () => {
+        const page = await env.REQUESTS.getByName("main").list({ since: 0, until: Date.now() + 60_000, limit: 50 });
+        const convReqs = page.requests.filter(r => r.thread === "owner" && r.actor === "thread" && r.purpose === "conversation");
+        expect(convReqs.length).toBeGreaterThanOrEqual(3);
+        expect(convReqs.every(r => typeof r.binding?.turnId === "string" && r.binding.turnId.startsWith("turn:"))).toBe(true);
+      }, { timeout: 5_000 });
     } finally {
       subAGate.open();
       subBGate.open();

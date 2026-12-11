@@ -303,12 +303,14 @@ export class ThreadDO extends DurableObject<Env> {
           this.ctx.waitUntil(this.env.REQUESTS.getByName("main").recordTurnTiming({ thread: ns, turnId: row.turn_id, inputId: messageId, kind: row.kind, origin: turnOrigin(row), status, receivedAt, admittedAt, queueWaitMs: Math.max(0, admittedAt - receivedAt), firstDeliveredAt: out?.first_sent ?? null, deliveryWaitMs: out?.first_sent != null && out.delivery_wait != null ? Math.max(0, out.delivery_wait) : null, endedAt: settledAt, totalMs: Math.max(0, settledAt - receivedAt) }).catch(err => logDiag(this.env, this.ctx, { event: "turn_timing_report_failed", thread: ns, turnId: row.turn_id ?? undefined, error: err })));
           if (this.runtime) await this.runtime.then(r => r.flushTelemetry()).catch(() => {});
           if (!await this.database.get("SELECT 1 FROM inbound WHERE turn_id=? AND status='queued' LIMIT 1", row.turn_id)) {
-            if (this.runtime) await this.runtime.then(r => r.clearTraceBinding()).catch(() => {});
+            if (this.runtime) await this.runtime.then(r => r.clearTraceBinding(row.turn_id!)).catch(() => {});
             this.ctx.waitUntil(this.env.REQUESTS.getByName("main").settleRunningTools(ns, "thread", row.turn_id, status === "done" ? "interrupted" : "aborted", settledAt).catch(() => {}));
           }
         }
       }
-      if (!row?.turn_id && this.runtime && !await this.database.get("SELECT 1 FROM inbound WHERE status='queued' AND turn_id IS NOT NULL LIMIT 1")) await this.runtime.then(r => r.clearTraceBinding()).catch(() => {});
+      if (!row?.turn_id && this.runtime && !await this.database.get("SELECT 1 FROM inbound WHERE status='queued' AND turn_id IS NOT NULL LIMIT 1")) {
+        await this.runtime.then(async r => { if (await this.idle(r)) r.clearTraceBinding(); }).catch(() => {});
+      }
       if (row?.kind === "schedule") await this.reportScheduleRun(row, status, answer);
       if (row?.kind === "event") { const outcome = await this.eventStatus(row); this.ctx.waitUntil(this.env.EVENTS.getByName("main").finishRun(messageId, outcome).catch(err => logDiag(this.env, this.ctx, { event: "event_finish_report_failed", thread: ns, turnId: row.turn_id ?? undefined, error: err, detail: { status: outcome } }))); }
       if (await this.database.get("SELECT 1 FROM inbound WHERE status='queued' AND revoked=0 AND when_busy IS NULL LIMIT 1")) await this.requestPump();

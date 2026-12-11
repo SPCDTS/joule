@@ -32,13 +32,37 @@ export async function markMessageRecalled(database: Pick<DurableObjectSqliteData
   await database.run("INSERT INTO message_media (scope,message_id,recalled) VALUES (?,?,1) ON CONFLICT(scope,message_id) DO UPDATE SET recalled=1", scope, messageId);
 }
 export type RecallOptions = { message_id?: string; query?: string; limit?: number; before?: number };
-export const QQ_CONTEXT_DESCRIPTION = "只读检索本回合所在会话的聊天记录；message_id 读取单条全文及其引用原文，无 query 取最近消息，before 为 Unix 秒。";
+export const QQ_CONTEXT_DESCRIPTION = "只读检索本回合所在会话的聊天记录；message_id 读取单条全文及其引用原文，query 支持空格分隔的多关键词检索（无 query 取最近消息），before 为 Unix 秒。";
 export const QQ_CONTEXT_PARAMETERS = Type.Object({ message_id: Type.Optional(Type.String({ minLength: 1, maxLength: 512 })), query: Type.Optional(Type.String({ maxLength: 1000 })), limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 50 })), before: Type.Optional(Type.Number()) }, { additionalProperties: false });
 type MessageRow = { message_id: string; image_count: number | null; time: number; user_id: string; nickname: string; is_self: number; text: string; reply_to_id: string | null };
 export type SummaryRow = { id: number; scope: string; kind: "day" | "week"; period_start: number; period_end: number; text: string; msg_count: number };
 export const summaryLabel = (row: Pick<SummaryRow, "kind" | "period_start" | "period_end">) => row.kind === "day" ? `[日摘要 ${beijingIso(row.period_start * 1000).slice(5, 10)}]` : `[周摘要 ${beijingIso(row.period_start * 1000).slice(5, 10)}~${beijingIso((row.period_end - 86400) * 1000).slice(5, 10)}]`;
 type MessageDatabase = Pick<DurableObjectSqliteDatabase, "get">;
 const storedMessage = (db: MessageDatabase, scope: string, messageId: string) => db.get<MessageRow & { recalled: number | null }>("SELECT m.*, mm.recalled FROM messages m LEFT JOIN message_media mm ON mm.scope=m.scope AND mm.message_id=m.message_id WHERE m.scope=? AND m.message_id=?", scope, messageId);
+const quoteFts = (token: string) => `"${token.replace(/"/g, '""')}"`;
+const likePattern = (token: string) => `%${token.replace(/[\\%_]/g, "\\$&")}%`;
+function tokenizeQuery(raw: string): { fts: string[]; short: string[] } {
+  const fts: string[] = [], short: string[] = [];
+  for (const token of new Set(raw.split(/\s+/).filter(Boolean))) {
+    if (fts.length + short.length >= 8) break;
+    if ([...token].length >= 3) fts.push(token);
+    else short.push(token);
+  }
+  return { fts, short };
+}
+async function searchContext(database: DurableObjectSqliteDatabase, scope: string, before: number, limit: number, ftsExpr: string | undefined, short: readonly string[]): Promise<{ rows: MessageRow[]; summaries: SummaryRow[] }> {
+  const msgShortSql = short.map(() => "AND (m.text LIKE ? ESCAPE '\\' OR m.detail LIKE ? ESCAPE '\\')").join(" ");
+  const msgShortParams = short.flatMap(t => { const pat = likePattern(t); return [pat, pat]; });
+  const sumShortSql = short.map(() => "AND s.text LIKE ? ESCAPE '\\'").join(" ");
+  const sumShortParams = short.map(likePattern);
+  const rows = ftsExpr
+    ? await database.all<MessageRow>(`SELECT m.* FROM messages_fts JOIN messages m ON m.id=messages_fts.rowid WHERE messages_fts MATCH ? AND m.scope=? AND m.time<? ${msgShortSql} ORDER BY m.time DESC,m.id DESC LIMIT ?`, ftsExpr, scope, before, ...msgShortParams, limit)
+    : await database.all<MessageRow>(`SELECT m.* FROM messages m WHERE m.scope=? AND m.time<? ${msgShortSql} ORDER BY m.time DESC,m.id DESC LIMIT ?`, scope, before, ...msgShortParams, limit);
+  const summaries = ftsExpr
+    ? await database.all<SummaryRow>(`SELECT s.* FROM summaries_fts JOIN summaries s ON s.id=summaries_fts.rowid WHERE summaries_fts MATCH ? AND s.scope=? AND s.period_start<? ${sumShortSql} ORDER BY s.period_end DESC LIMIT ?`, ftsExpr, scope, before, ...sumShortParams, limit)
+    : await database.all<SummaryRow>(`SELECT s.* FROM summaries s WHERE s.scope=? AND s.period_start<? ${sumShortSql} ORDER BY s.period_end DESC LIMIT ?`, scope, before, ...sumShortParams, limit);
+  return { rows, summaries };
+}
 async function attachReply(database: MessageDatabase, scope: string, replyToId: string | null | undefined, text: string): Promise<string> {
   if (!replyToId) return text;
   const q = await storedMessage(database, scope, replyToId);
@@ -56,14 +80,12 @@ export async function recall(database: DurableObjectSqliteDatabase, scope: strin
   const limit = typeof options.limit === "number" && Number.isFinite(options.limit) ? Math.min(50, Math.max(1, Math.floor(options.limit))) : 20, before = typeof options.before === "number" && Number.isFinite(options.before) ? options.before : Number.MAX_SAFE_INTEGER, query = options.query?.trim().slice(0, 1000) ?? "";
   let rows: MessageRow[], summaries: SummaryRow[] = [];
   if (!query) rows = (await database.all<MessageRow>("SELECT * FROM messages WHERE scope=? AND time<? ORDER BY time DESC,id DESC LIMIT ?", scope, before, limit)).reverse();
-  else if ([...query].length < 3) {
-    const pat = `%${query.replace(/[\\%_]/g, "\\$&")}%`;
-    rows = await database.all<MessageRow>("SELECT * FROM messages WHERE scope=? AND time<? AND text LIKE ? ESCAPE '\\' ORDER BY time DESC,id DESC LIMIT ?", scope, before, pat, limit);
-    summaries = await database.all<SummaryRow>("SELECT * FROM summaries WHERE scope=? AND period_start<? AND text LIKE ? ESCAPE '\\' ORDER BY period_end DESC LIMIT ?", scope, before, pat, limit);
-  } else {
-    const phrase = `"${query.replace(/"/g, '""')}"`;
-    rows = await database.all<MessageRow>("SELECT m.* FROM messages_fts JOIN messages m ON m.id=messages_fts.rowid WHERE messages_fts MATCH ? AND m.scope=? AND m.time<? ORDER BY m.time DESC,m.id DESC LIMIT ?", phrase, scope, before, limit);
-    summaries = await database.all<SummaryRow>("SELECT s.* FROM summaries_fts JOIN summaries s ON s.id=summaries_fts.rowid WHERE summaries_fts MATCH ? AND s.scope=? AND s.period_start<? ORDER BY s.period_end DESC LIMIT ?", phrase, scope, before, limit);
+  else {
+    const { fts, short } = tokenizeQuery(query);
+    ({ rows, summaries } = await searchContext(database, scope, before, limit, fts.length ? fts.map(quoteFts).join(" AND ") : undefined, short));
+    if (!rows.length && !summaries.length && fts.length >= 2) {
+      ({ rows, summaries } = await searchContext(database, scope, before, limit, fts.map(quoteFts).join(" OR "), []));
+    }
   }
   if (!rows.length && !summaries.length) return "未找到本会话的聊天记录。";
   const mediaRows = rows.length ? await database.all<{ message_id: string; media_json: string; recalled: number }>(`SELECT message_id,media_json,recalled FROM message_media WHERE scope=? AND message_id IN (${rows.map(() => "?").join(",")})`, scope, ...rows.map(r => r.message_id)) : [];
