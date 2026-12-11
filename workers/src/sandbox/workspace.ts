@@ -233,8 +233,12 @@ export class WorkspaceManager {
           const rawResult = await this.execute(input.operation);
           executed = true;
           stage = "persist";
+          const execAborted = input.operation.kind === "exec" && "stdout" in rawResult && (rawResult.timedOut || rawResult.code === null);
           const inlineScratch = input.operation.kind === "exec" && "stdout" in rawResult ? rawResult.scratch : undefined;
-          if (this.mode() === "layerfs") {
+          if (execAborted) {
+            this.hydrated = false;
+            await this.deps.resetRuntime().catch(() => {});
+          } else if (this.mode() === "layerfs") {
             if (input.operation.kind === "exec" || isWorkspacePath(this.resolvePath(input.operation.path))) {
               await this.deps.runtime.layerfsCommit?.(`op:${input.operationId.slice(0, 64)}`);
             }

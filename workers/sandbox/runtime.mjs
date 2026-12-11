@@ -74,11 +74,17 @@ async function replaceTree(stage, dest) {
   await setTreeReadOnly(dest);
 }
 
+async function defaultReadOomKillCount() {
+  const events = await fs.readFile("/sys/fs/cgroup/memory.events", "utf8").catch(() => "");
+  const match = /^oom_kill\s+(\d+)$/m.exec(events);
+  return match ? Number(match[1]) : null;
+}
+
 export function createSandboxRuntime({
   scratchRoot = "/scratch", exportOutRoot = "/out", stateRoot = "/opt/skill-state", skillOutRoot = "/opt/skill-out",
   scratchMaxBytes = SCRATCH_MAX_BYTES, scratchMaxFiles = SCRATCH_MAX_FILES, shell = "/bin/bash", user, env = {},
   skillCodeRoot = "/opt/skill", skillDepsRoot = "/opt/skill-deps", cacheRoot = "/tmp/skill-cache", layerfsRoot = "/var/lib/layerfs",
-  layerfs = scratchRoot === "/workspace",
+  layerfs = scratchRoot === "/workspace", readOomKillCount = defaultReadOomKillCount,
 } = {}) {
   const stripLayerfsEnv = record => Object.fromEntries(Object.entries(record).filter(([k]) => !k.startsWith("LAYERFS_")));
   const isLayerfs = Boolean(layerfs);
@@ -100,8 +106,9 @@ export function createSandboxRuntime({
     }
   };
 
-  function runProcess({ command, args, cwd, processEnv, timeoutMs, shellMode = false, stdinText, killGroupOnExit = true }) {
-    return new Promise((resolve, reject) => {
+  async function runProcess({ command, args, cwd, processEnv, timeoutMs, shellMode = false, stdinText, killGroupOnExit = true, trackOom = false }) {
+    const oomBefore = trackOom ? await Promise.resolve(readOomKillCount()).catch(() => null) : null;
+    const raw = await new Promise((resolve, reject) => {
       const hasStdin = stdinText !== undefined;
       const child = spawn(shellMode ? shell : command, shellMode ? ["-c", command] : args, {
         cwd, env: processEnv, shell: false, detached: process.platform !== "win32", stdio: [hasStdin ? "pipe" : "ignore", "pipe", "pipe"], ...(user && isRoot ? { uid: user.uid, gid: user.gid } : {}),
@@ -109,9 +116,9 @@ export function createSandboxRuntime({
       if (hasStdin && child.stdin) child.stdin.end(stdinText);
       const stdout = tailCollector(), stderr = tailCollector();
       let timedOut = false, settled = false;
-      const kill = () => { try { if (process.platform === "win32") child.kill("SIGKILL"); else process.kill(-child.pid, "SIGKILL"); } catch (e) { if (e.code !== "ESRCH") throw e; } };
+      const kill = () => { if (!child.pid) return; try { if (process.platform === "win32") child.kill("SIGKILL"); else process.kill(-child.pid, "SIGKILL"); } catch (e) { if (e.code !== "ESRCH") throw e; } };
       const timer = setTimeout(() => { timedOut = true; try { kill(); } catch (e) { reject(e); } }, timeoutMs);
-      const finish = code => {
+      const finish = (code, _signal) => {
         if (settled) return;
         settled = true; clearTimeout(timer);
         if (timedOut || killGroupOnExit) { try { kill(); } catch (e) { reject(e); return; } }
@@ -119,10 +126,13 @@ export function createSandboxRuntime({
         resolve({ stdout: out.text, stderr: err.text, code: timedOut ? null : code, timedOut, truncated: out.truncated || err.truncated });
       };
       child.stdout.on("data", c => stdout.push(c)); child.stderr.on("data", c => stderr.push(c));
-      child.once("error", e => { stderr.push(Buffer.from(e.message)); finish(127); });
+      child.once("error", e => { stderr.push(Buffer.from(e.message)); finish(127, null); });
       child.once("close", finish);
-      child.once("exit", () => { if (timedOut || killGroupOnExit) { try { kill(); } catch (e) { reject(e); } } setTimeout(() => { child.stdout.destroy(); child.stderr.destroy(); finish(child.exitCode); }, 1000).unref(); });
+      child.once("exit", () => { if (timedOut || killGroupOnExit) { try { kill(); } catch (e) { reject(e); } } setTimeout(() => { child.stdout.destroy(); child.stderr.destroy(); finish(child.exitCode, child.signalCode); }, 1000).unref(); });
     });
+    if (!trackOom || raw.timedOut || oomBefore === null) return raw;
+    const oomAfter = await Promise.resolve(readOomKillCount()).catch(() => null);
+    return oomAfter !== null && oomAfter > oomBefore ? { ...raw, oomKilled: true } : raw;
   }
 
   async function scanOutDir(dir, maxFiles, maxFileBytes, maxTotalBytes) {
@@ -177,7 +187,7 @@ export function createSandboxRuntime({
     await ensureSandboxDirs();
     const dir = await resolveInsideAny(sandboxRoots, cwd ?? scratchRoot, scratchRoot);
     if (!(await fs.stat(dir)).isDirectory()) fail("not_a_directory");
-    const res = await runProcess({ command, cwd: dir, processEnv: commandEnv, timeoutMs, shellMode: true });
+    const res = await runProcess({ command, cwd: dir, processEnv: commandEnv, timeoutMs, shellMode: true, trackOom: true });
     if (res.timedOut || res.code === null) return res;
     let outFiles, outError;
     try { const s = await scanOut(); if (s.length) outFiles = s; } catch (e) { outError = e?.message || "output_limit"; }
@@ -230,7 +240,7 @@ export function createSandboxRuntime({
     await resetOwnedDir(skillOutRoot); await resetOwnedDir(cacheRoot);
     const depsModules = path.join(skillDepsRoot, "node_modules"), hasDeps = await fs.stat(depsModules).then(s => s.isDirectory()).catch(() => false);
     const skillEnv = { ...baseEnv, HOME: path.join(stateRoot, "home"), XDG_CONFIG_HOME: path.join(stateRoot, ".config"), XDG_DATA_HOME: path.join(stateRoot, ".local", "share"), XDG_CACHE_HOME: cacheRoot, SKILL_STATE_DIR: stateRoot, SKILL_OUT_DIR: skillOutRoot, SKILL_DIR: skillCodeRoot, PYTHONNOUSERSITE: "1", ...(hasDeps ? { NODE_PATH: depsModules } : {}) };
-    const res = await runProcess({ command, cwd: skillCodeRoot, processEnv: skillEnv, timeoutMs, shellMode: true });
+    const res = await runProcess({ command, cwd: skillCodeRoot, processEnv: skillEnv, timeoutMs, shellMode: true, trackOom: true });
     return { ...res, outputs: !res.timedOut && res.code !== null ? await scanSkillOut() : [] };
   }
 

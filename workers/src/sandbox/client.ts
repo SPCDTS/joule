@@ -4,7 +4,7 @@ import { imageMime } from "../media/model";
 import { classifyError } from "../shared/diagnostics";
 import { containsSecret } from "../shared/redact";
 
-export const SCRATCH_ROOT = "/scratch", WORKSPACE_ROOT = "/workspace", OUT_ROOT = "/out", SKILL_STATE_ROOT = "/opt/skill-state", SKILL_OUT_ROOT = "/opt/skill-out", EXEC_MAX_TIMEOUT_MS = 120_000;
+export const SCRATCH_ROOT = "/scratch", WORKSPACE_ROOT = "/workspace", OUT_ROOT = "/out", SKILL_STATE_ROOT = "/opt/skill-state", SKILL_OUT_ROOT = "/opt/skill-out", EXEC_MAX_TIMEOUT_MS = 120_000, BASH_OUTPUT_MAX_BYTES = 48 * 1024;
 export type WorkspaceStorageKind = "scratch" | "layerfs";
 export type LayerfsMountConfig = { storeBaseUrl: string; storeKey: string; r2Endpoint: string; r2Bucket: string; r2Prefix: string; storeToken: string; r2AccessKey: string; r2SecretKey: string; project?: string; branch?: string };
 export const workspaceRootFor = (storage: WorkspaceStorageKind): string => storage === "layerfs" ? WORKSPACE_ROOT : SCRATCH_ROOT;
@@ -24,7 +24,7 @@ export const isUnexpectedSandboxFailure = (code: SandboxFailure): boolean => UNE
 
 export type ExportedOutput = { path: string; name: string; bytes: number };
 export type ScratchStamp = { empty: boolean; signature: string; totalBytes?: number; fileCount?: number; overLimit?: boolean };
-export type ExecResult = { stdout: string; stderr: string; code: number | null; timedOut: boolean; truncated: boolean; outputs?: ExportedOutput[]; outFiles?: SkillOutputMeta[]; outError?: string; scratch?: ScratchStamp };
+export type ExecResult = { stdout: string; stderr: string; code: number | null; timedOut: boolean; truncated: boolean; oomKilled?: boolean; outputs?: ExportedOutput[]; outFiles?: SkillOutputMeta[]; outError?: string; scratch?: ScratchStamp };
 export type ReadResult = { text: string; startLine: number; endLine: number; totalLines: number } | { kind: "image"; data: string; mimeType: string };
 type RuntimeFile = { path: string; sha256: string; bytes: number; mode: number };
 export type RuntimeSnapshot = { files: RuntimeFile[]; directories: string[]; totalBytes: number };
@@ -52,6 +52,45 @@ export function sandboxPath(raw: string, root: string = SCRATCH_ROOT, allowedRoo
   if (!allowedRoots.some(allowed => normalized === allowed || normalized.startsWith(allowed + "/"))) throw new Error("path_denied");
   return normalized;
 }
+export function tailUtf8Stream(text: string, maxBytes: number, streamLabel: "stdout" | "stderr"): string {
+  if (!text || maxBytes <= 0) return "";
+  const buf = Buffer.from(text, "utf8");
+  if (buf.length <= maxBytes) return text;
+  const maxMarkerBytes = Buffer.byteLength(`[${streamLabel} 前 ${buf.length} 字节已省略]\n`, "utf8");
+  if (maxBytes <= maxMarkerBytes) {
+    let start = Math.max(0, buf.length - maxBytes);
+    while (start < buf.length && (buf[start]! & 0xc0) === 0x80) start++;
+    return buf.subarray(start).toString("utf8");
+  }
+  const avail = maxBytes - maxMarkerBytes;
+  let start = Math.max(1, buf.length - avail);
+  while (start < buf.length && (buf[start]! & 0xc0) === 0x80) start++;
+  return `[${streamLabel} 前 ${start} 字节已省略]\n${buf.subarray(start).toString("utf8")}`;
+}
+
+export function formatBashOutput(input: { stdout: string; stderr: string; exported?: string; status?: string }, maxBytes = BASH_OUTPUT_MAX_BYTES): string {
+  const tailText = [input.exported, input.status].filter(Boolean).join("\n");
+  if (!input.stdout && !input.stderr && !tailText) return "(no output)";
+  const hasOut = Boolean(input.stdout), hasErr = Boolean(input.stderr), hasTail = Boolean(tailText);
+  const partCount = Number(hasOut) + Number(hasErr) + Number(hasTail);
+  const overheadBytes = Buffer.byteLength(tailText, "utf8") + (hasErr ? Buffer.byteLength("[stderr]\n", "utf8") : 0) + Math.max(0, partCount - 1);
+  const streamBudget = Math.max(0, maxBytes - overheadBytes);
+  let outBudget = 0, errBudget = 0;
+  if (hasOut && hasErr) {
+    const outBytes = Buffer.byteLength(input.stdout, "utf8"), errBytes = Buffer.byteLength(input.stderr, "utf8");
+    if (outBytes + errBytes <= streamBudget) { outBudget = outBytes; errBudget = errBytes; }
+    else {
+      const half = Math.floor(streamBudget / 2);
+      if (outBytes <= half) { outBudget = outBytes; errBudget = streamBudget - outBytes; }
+      else if (errBytes <= half) { errBudget = errBytes; outBudget = streamBudget - errBytes; }
+      else { outBudget = half; errBudget = streamBudget - half; }
+    }
+  } else if (hasOut) outBudget = streamBudget;
+  else if (hasErr) errBudget = streamBudget;
+  const outText = tailUtf8Stream(input.stdout, outBudget, "stdout"), errText = tailUtf8Stream(input.stderr, errBudget, "stderr");
+  return [outText, errText ? `[stderr]\n${errText}` : "", tailText].filter(Boolean).join("\n") || "(no output)";
+}
+
 export function normalizeToolPath(raw: string): string {
   if (raw.includes("\0") || !raw.trim()) throw new Error("invalid_request");
   if (raw.startsWith("/")) return sandboxPath(raw, SCRATCH_ROOT, [SCRATCH_ROOT, WORKSPACE_ROOT, OUT_ROOT]);
