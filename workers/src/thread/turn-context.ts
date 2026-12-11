@@ -21,7 +21,7 @@ export async function turnContextSections(deps: TurnContextDeps, row: InboundRow
   const mail = parseMailMeta(row);
   let identity: string;
   if (mail) {
-    identity = `本回合来自 Joule 自有邮箱来信（收件箱：${mail.mailbox}，发件方：${mail.sender}，主题：${mail.subject || "无主题"}）。请保持得体并避免泄露主人私密资料，可通过 external_action（action='note' / 'relay' / 'mail_reply'）处理。`;
+    identity = `本回合来自 Joule 自有邮箱来信（收件箱：${mail.mailbox}，发件方：${mail.sender}，主题：${mail.subject || "无主题"}）。本回合处于外部通道受限模式：特权工具已锁定，仅可调用 web_page 读取公开网页或通过 external_action（action='note' / 'relay' / 'mail_reply'）记观察、转达主人或原路回信；禁止且不得对外宣称支持文件读写、沙箱脚本、联网搜索、生图、设备/MCP 或定时任务；请保持得体并避免泄露主人私密资料或凭据。`;
   } else if (row.kind === "schedule") {
     identity = "本回合是 Joule 后台自主任务（定时 / 到期承诺 / 提案续推）。可执行 Tier 0/1 动作（MindDO 记忆与承诺、沙箱、只读工具、send_message）；调用 Tier 2 高影响工具时运行时会自动拦截并生成待主人审批提案。需要通知主人时调用 send_message，无需打扰则直接结束。";
   } else if (row.kind === "agent") {

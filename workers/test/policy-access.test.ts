@@ -206,6 +206,7 @@ describe("personal agent policy boundaries & ordinary QQ chat isolation", () => 
     expect(finalSerialized).toContain("<untrusted-external-message");
     expect(finalSerialized).toContain('scope=\\"group:200000001\\"');
     expect(finalSerialized).toContain('channel=\\"email\\"');
+    expect(finalSerialized).toContain("主题：Hello）。本回合处于外部通道受限模式");
     expect(finalSerialized).not.toContain("<untrusted-external-message_");
   });
 
