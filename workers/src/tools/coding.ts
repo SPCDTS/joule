@@ -13,7 +13,7 @@ type CodingAuditKind = "coding_exec" | "coding_read" | "coding_write" | "coding_
 type CodingDeps = {
   allowed(api: Pick<ToolExecutionApi, "snapshot" | "conversationId">, context: Context, kind?: CodingAuditKind): Promise<boolean>;
   sectionAllowed?: (api: Pick<ToolExecutionApi, "snapshot" | "conversationId">, context: Context) => boolean | Promise<boolean>;
-  sandbox(id?: string): SandboxApi | Promise<SandboxApi>; resourceInstructions?: boolean;
+  sandbox(id: string | undefined, api: ToolExecutionApi, context: Context): SandboxApi | Promise<SandboxApi>; resourceInstructions?: boolean;
   readFile?(input: { path: string; workspace?: string; sandboxId?: string; offset?: number; limit?: number }, api: ToolExecutionApi, context: Context): Promise<ReadResult | undefined>;
   readWorkspace?(input: WorkspaceReadInput, api: ToolExecutionApi, context: Context): Promise<ReadResult>;
   record(kind: CodingAuditKind, detail: object): Promise<unknown>;
@@ -58,7 +58,7 @@ function codingTool<P extends TSchema>(deps: CodingDeps, { kind, audit, run, ...
     const started = Date.now(), before = audit?.(args) ?? {};
     const sandboxId = args && typeof args === "object" && "sandboxId" in args && typeof args.sandboxId === "string" ? args.sandboxId : undefined;
     try {
-      const sb = await deps.sandbox(sandboxId);
+      const sb = await deps.sandbox(sandboxId, api, context);
       const { result, outcome, audit: after } = await run(args, sb, api, context);
       await deps.record(kind, { result: outcome ?? "ok", ...before, ...after, ms: Date.now() - started });
       return result;

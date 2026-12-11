@@ -97,6 +97,20 @@ export interface MailDetail { message: MailSummary; text: string; attachments: s
 export interface Persona { text: string; revision: string }
 export interface MaintenanceOverride { rawDays?: number; rawHardMaxDays?: number; summaryDays?: number; eventsDays?: number; consolidate?: boolean }
 export interface OpsValue { sendLimits: Record<"perChatMinute" | "perChatHour" | "chatBreakerMinutes" | "globalMinute" | "globalBreakerMinutes", number>; alertOwner: boolean; alertThrottleMinutes: number; ownerAlertThrottleMinutes: number; defaults: Required<MaintenanceOverride>; threads: Record<string, MaintenanceOverride> }
+export type ToolDomainId = "owner" | "autonomous" | "external";
+export interface ToolPolicyConfig { owner: string[]; autonomous: string[]; external: string[] }
+export interface ToolDomainMeta { id: ToolDomainId; label: string; badge: string; summary: string; isolation: string }
+export interface ToolCategoryMeta { id: string; label: string; description: string }
+export interface ToolCapabilitySpec {
+  id: string; category: string; label: string; description: string; tools: string[];
+  codemode?: boolean; defaultOwner: boolean; defaultAutonomous: boolean; defaultExternal: boolean;
+  ownerLocked?: boolean; autonomousLocked?: boolean; externalLocked?: boolean;
+  externalIsolated?: boolean; tier2InAutonomous?: boolean; lockReason?: string; externalNote?: string;
+}
+export interface ToolPolicySnapshot {
+  value: ToolPolicyConfig; defaults: ToolPolicyConfig; revision: string; updatedAt: number | null;
+  domains: ToolDomainMeta[]; categories: ToolCategoryMeta[]; catalog: ToolCapabilitySpec[];
+}
 export interface OpsSnapshot { value: OpsValue; revision: string }
 export interface AlertItem { id?: string; updatedAt: number; scope: string; origin: string; message: string; status: string; closedAt: number | null; ackedAt?: number | null; occurrences?: number; lastSeenAt?: number | null }
 export interface DiagLog { seq?: number; at: number; level: "warn" | "error"; event: string; subsystem?: string; code?: string; site?: string; fingerprint?: string; thread?: string; turnId?: string; actor?: string }
@@ -177,6 +191,7 @@ export const G = {
   sources: asRec<Sources>(r => isArr(r.sources) && isRec(r.github) && isRec(r.watch) && isArr(r.runs)),
   events: asRec<{ events: AuditEvent[]; next?: number }>(r => isArr(r.events)),
   persona: asRec<Persona>(r => isStr(r.text) && isStr(r.revision)),
+  toolPolicy: asRec<ToolPolicySnapshot>(r => isRec(r.value) && isRec(r.defaults) && isStr(r.revision) && isArr(r.domains) && isArr(r.categories) && isArr(r.catalog)),
   ops: asRec<OpsSnapshot>(r => isRec(r.value) && isStr(r.revision)),
   alerts: asRec<{ alerts: AlertItem[]; next?: string }>(r => isArr(r.alerts)),
   deliveries: asRec<{ deliveries: DeliveryItem[]; next?: string }>(r => isArr(r.deliveries)),

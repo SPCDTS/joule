@@ -185,7 +185,8 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     const seen = scriptedModel([
       { name: "codemode", args: { code: `text(await tools.r2_write({key:"reports/a.txt",content:"独立对象"})); text(await tools.r2_read({sandboxId:${JSON.stringify(res.id)},key:"reports/a.txt",path:"/scratch/local.txt"}));` } }, { name: "", args: {} },
       { name: "codemode", args: { code: 'text(JSON.stringify(await tools.read({workspace:"group:200000001",path:"r2://shared.txt"})))' } }, { name: "", args: {} },
-      { name: "codemode", args: { code: 'try { text(await tools.r2_write({key:"trial.txt",content:"私聊文件"})); } catch (e) { text(String(e)); }' } },
+      { name: "codemode", args: { code: 'let out = ""; try { out += JSON.stringify(await tools.r2_read({key:"reports/a.txt"})); } catch (e) { out += "rerr:" + String(e); } out += "|" + JSON.stringify(await tools.r2_write({key:"trial.txt",content:"私聊文件"})); text(out);' } }, { name: "", args: {} },
+      { name: "codemode", args: { code: 'try { text(await tools.r2_write({key:"blocked.txt",content:"禁用"})); } catch (e) { text(String(e)); }' } },
       { name: "send_file", args: { path: "r2://trial.txt" } },
     ]);
 
@@ -198,9 +199,23 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     expect(new TextDecoder().decode((await sbx.readBlob("local.txt")).bytes)).toBe("子资源对象");
     expect(writeSpy).toHaveBeenCalledTimes(1); // Only the explicit copy to /scratch/local.txt touched Linux runtime
 
+    // By default, external private chat isolates writes to ext:<scope> and cannot read owner's R2 objects
+    await owner.submit(input(3, "非主人使用隔离工作区", 10000003));
+    const extReadWriteOut = seen.outputs.at(-1) ?? "";
+    expect(extReadWriteOut).not.toContain("独立对象");
+    expect(extReadWriteOut).toContain("trial.txt");
+    expect(new TextDecoder().decode(await env.SANDBOX.getByName("ext:" + scope).readObject("r2://trial.txt"))).toBe("私聊文件");
+    const ownerHasTrial = await runInDurableObject(sbx, async inst => {
+      try { await inst.readObject("r2://trial.txt"); return true; } catch { return false; }
+    });
+    expect(ownerHasTrial).toBe(false);
+
+    // When coding + send_file are disabled in external toolPolicy, r2_write & send_file are denied
+    const pol = await env.REGISTRY.getByName("main").toolPolicy();
+    await env.REGISTRY.getByName("main").putToolPolicy({ ...pol.value, external: pol.value.external.filter(id => id !== "coding" && id !== "send_file") }, pol.revision);
     const exported = vi.spyOn(SandboxDO.prototype, "exportAsset");
-    await owner.submit(input(3, "非主人尝试使用工作区与导出", 10000003));
-    expect(seen.outputs.slice(-2).join("\n")).toMatch(/denied|not a function|undefined/);
+    await owner.submit(input(4, "策略关闭后禁用工作区与导出", 10000003));
+    expect(seen.outputs.slice(-2).join("\n")).toContain("external_turn_denied");
     expect(exported).not.toHaveBeenCalled();
 
     // Non-coding_exec `read` tool serves authorized attachment blobs via readFile without waking Linux runtime

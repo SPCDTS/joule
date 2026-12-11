@@ -17,7 +17,7 @@ export type MediaLookupBridge = { getMessage(m: string): Promise<unknown>; getFi
 function sourceTarget(source: VerifiedMediaSource): Target {
   validScope(source.namespace);
   const target: Target = source.target.kind === "group" ? { kind: "group", groupId: source.target.groupId } : { kind: "private", userId: source.target.userId };
-  if (scopeOf(target) !== source.scope || source.namespace !== source.scope && (source.namespace !== "owner" || target.kind !== "private")) throw new Error("media_scope_denied");
+  if (scopeOf(target) !== source.scope || (source.namespace !== source.scope && source.namespace !== "owner")) throw new Error("media_scope_denied");
   return target;
 }
 function remoteMedia(value: unknown, target: Target, messageId: string): InboundMedia[] {

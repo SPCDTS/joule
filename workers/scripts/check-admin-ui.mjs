@@ -116,6 +116,37 @@ function fixtures(messages) {
     if (path === "/admin/grants") return Response.json({ grants: [] });
     if (path === "/admin/ops-settings") return Response.json({ revision: "r1", value: { sendLimits: { perChatMinute: 6, perChatHour: 60, chatBreakerMinutes: 10, globalMinute: 30, globalBreakerMinutes: 5 }, alertOwner: true, alertThrottleMinutes: 10, ownerAlertThrottleMinutes: 10, defaults: { rawDays: 7, rawHardMaxDays: 30, summaryDays: 30, eventsDays: 7, consolidate: true }, threads: {} } });
     if (path === "/admin/persona") return Response.json({ text: "", revision: "r1" });
+    if (path === "/admin/tool-policy") {
+      if (method === "PUT") {
+        window.qaPolicyUpdate = JSON.parse(init.body);
+        const current = { ...window.qaPolicyFixture, revision: "pol-r2", updatedAt: Date.now(), value: window.qaPolicyUpdate.value };
+        window.qaPolicyFixture = current;
+        return Response.json({ ok: true, current });
+      }
+      window.qaPolicyFixture = window.qaPolicyFixture || {
+        revision: "pol-r1", updatedAt: null,
+        value: { owner: ["send_message", "coding", "subagent", "control_plane"], autonomous: ["send_message", "subagent"], external: ["send_message", "coding", "subagent"] },
+        defaults: { owner: ["send_message", "coding", "subagent", "control_plane"], autonomous: ["send_message", "subagent"], external: ["send_message", "coding", "subagent"] },
+        domains: [
+          { id: "owner", label: "主人直连", badge: "全能力", summary: "主人交互", isolation: "使用 owner 主工作区" },
+          { id: "autonomous", label: "后台自主", badge: "Tier 2 审批", summary: "定时任务", isolation: "Tier 2 审批" },
+          { id: "external", label: "外部通道", badge: "沙箱与媒体隔离", summary: "外部 QQ", isolation: "ext:<scope>" },
+        ],
+        categories: [
+          { id: "messaging", label: "消息、媒体与生图", description: "回复" },
+          { id: "sandbox", label: "代码沙箱与存储", description: "编码" },
+          { id: "orchestration", label: "子任务与步骤卡", description: "子任务" },
+          { id: "admin", label: "技能态与控制面", description: "管理" },
+        ],
+        catalog: [
+          { id: "send_message", category: "messaging", label: "发送消息与图片", description: "回复", tools: ["send_message"], defaultOwner: true, defaultAutonomous: true, defaultExternal: true, ownerLocked: true, externalIsolated: true },
+          { id: "coding", category: "sandbox", label: "编码沙箱与文件", description: "沙箱", tools: ["bash", "read"], codemode: true, defaultOwner: true, defaultAutonomous: true, defaultExternal: true, externalIsolated: true },
+          { id: "subagent", category: "orchestration", label: "派发异步子任务", description: "派生子 agent", tools: ["subagent"], defaultOwner: true, defaultAutonomous: true, defaultExternal: true, externalIsolated: true },
+          { id: "control_plane", category: "admin", label: "系统运维、模型与配对", description: "管理", tools: ["model_manage"], codemode: true, defaultOwner: true, defaultAutonomous: false, defaultExternal: false, autonomousLocked: true, externalLocked: true, lockReason: "仅主人" },
+        ],
+      };
+      return Response.json(window.qaPolicyFixture);
+    }
     if (path === "/admin/events") return Response.json({ events: [] });
     if (path === "/admin/event-sources") return Response.json({ sources: [], watch: { topic: false }, runs: [], github: { connections: { configured: false, slug: "demo", identities: [], installations: [] }, configured: false, revision: "r1", count: 0, capacity: 0, pendingCapacity: 0, value: { repositoryIds: [], selections: [], paused: false, settings: { intervalS: 60, mergeWindowS: 30, budgetPerHour: 10, filters: { requireLabels: [], excludeLabels: [], excludeSenders: [] } } }, receipts: [] } });
     if (path.endsWith("/chat")) return Response.json({ messages, revision: 1, delta: false, active: 0 });
@@ -219,7 +250,7 @@ async function test({ call, evaluate, errors }) {
   assert.ok(errToggle); await perform(errToggle.ref, "toggle");
   assert.equal(await evaluate(() => document.querySelectorAll("#requests-list tr").length), 1);
 
-  for (const [view, expected] of Object.entries({ inbox: 2, models: 4, memory: 5, operations: 4, access: 3 })) {
+  for (const [view, expected] of Object.entries({ inbox: 2, models: 4, memory: 5, operations: 4, access: 4 })) {
     await click('[data-view="' + view + '"]'); await settle();
     const labels = await evaluate(() => [...document.querySelectorAll('[role="tab"]')].filter(el => el.checkVisibility()).map(el => el.textContent.trim()));
     assert.equal(labels.length, expected, view); assert.equal(await selected(), labels[0]);
@@ -243,6 +274,21 @@ async function test({ call, evaluate, errors }) {
       await evaluate(() => [...document.querySelectorAll("#mail-detail button")].find(b => b.textContent === "回复来信").click());
       await evaluate(() => { document.querySelector("#mail-to").value = "alice@example.test"; document.querySelector("#mail-text").value = "收到"; document.querySelector("#mail-send").requestSubmit(); });
       await settle(); assert.equal(await evaluate(() => window.qaReply.replyToId), "a".repeat(64));
+    }
+    if (view === "access") {
+      await perform(tabs.ref, "setValue", ["权限与工具"]); await waitVisibility("#policy-root .policy-domain-card", true);
+      assert.ok(await locate("#policy-search"));
+      await evaluate(() => { const inp = document.querySelector("#policy-search"); inp.value = "subagent"; inp.dispatchEvent(new Event("input", { bubbles: true })); });
+      await settle();
+      await focus(".policy-row[data-cap-id='subagent'] .policy-switch[data-domain='autonomous']");
+      await key("Enter");
+      assert.equal(await evaluate(() => document.activeElement?.matches?.(".policy-row[data-cap-id='subagent'] .policy-switch[data-domain='autonomous']") ?? false), true);
+      await waitVisibility("#policy-save", true);
+      await click("#policy-save");
+      await settle();
+      assert.ok(await evaluate(() => window.qaPolicyUpdate && Array.isArray(window.qaPolicyUpdate.value.autonomous)));
+      await evaluate(() => { const inp = document.querySelector("#policy-search"); inp.value = ""; inp.dispatchEvent(new Event("input", { bubbles: true })); });
+      await settle();
     }
     await perform(tabs.ref, "setValue", [labels.at(-1)]); assert.equal(await selected(), labels.at(-1));
   }
@@ -319,6 +365,7 @@ async function test({ call, evaluate, errors }) {
   assert.deepEqual(await evaluate(() => window.qaCalls.filter(c => c.method !== "GET" && c.path !== "/admin/live/ticket")), [
     { path: "/admin/mailboxes", method: "POST" },
     { path: "/admin/mail/send", method: "POST" },
+    { path: "/admin/tool-policy", method: "PUT" },
     { path: "/admin/threads/owner/compact", method: "POST" },
   ]);
   assert.ok(await evaluate(() => window.qaCalls.some(c => c.method === "POST" && c.path === "/admin/live/ticket")));

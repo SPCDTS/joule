@@ -84,7 +84,7 @@ function hasTokenDelta(event: unknown): boolean {
   return !!content && Array.isArray(content.parts) && content.parts.some(p => !!p && typeof p === "object" && ((typeof (p as Record<string, unknown>).text === "string" && ((p as Record<string, unknown>).text as string).length > 0) || "functionCall" in p));
 }
 
-export function captureModels(base: MutableModels, env: Env, ctx: Pick<DurableObjectState, "waitUntil">, scope: RequestScope, binding?: () => RequestBinding | undefined): MutableModels {
+export function captureModels(base: MutableModels, env: Env, ctx: Pick<DurableObjectState, "waitUntil">, scope: RequestScope, binding?: () => RequestBinding | undefined, searchEnabled?: () => boolean): MutableModels {
   const observe = (model: Model<Api>, context: Context, start: (notice: (e: unknown) => void, res: (r: Parameters<NonNullable<StreamOptions["onResponse"]>>[0]) => void) => AssistantMessageEventStream, purpose = scope.purpose) => {
     const startedAt = Date.now(), requestId = crypto.randomUUID();
     let reported = false, cacheReported = false, cacheWriteReported = false;
@@ -166,9 +166,9 @@ export function captureModels(base: MutableModels, env: Env, ctx: Pick<DurableOb
     onResponse: async (v: Parameters<NonNullable<StreamOptions["onResponse"]>>[0], m: Model<Api>) => { response(v); await options?.onResponse?.(v, m); },
     onProviderStreamEvent: async (e: unknown, m: Model<Api>) => { notice(e); await options?.onProviderStreamEvent?.(e, m); },
   });
-  const search = scope.purpose === "conversation" || scope.purpose === "subagent" ? agentSearchOption : {};
-  const stream: MutableModels["stream"] = (m, c, o) => observe(m, c, (n, r) => base.stream<Api>(m, c, { ...o, ...search, ...events(n, r, o) }));
-  const streamSimple: MutableModels["streamSimple"] = (m, c, o) => observe(m, c, (n, r) => base.streamSimple(m, c, { ...o, ...search, ...events(n, r, o) }));
+  const search = () => ((scope.purpose === "conversation" || scope.purpose === "subagent") && (searchEnabled ? searchEnabled() : true) ? agentSearchOption : {});
+  const stream: MutableModels["stream"] = (m, c, o) => observe(m, c, (n, r) => base.stream<Api>(m, c, { ...o, ...search(), ...events(n, r, o) }));
+  const streamSimple: MutableModels["streamSimple"] = (m, c, o) => observe(m, c, (n, r) => base.streamSimple(m, c, { ...o, ...search(), ...events(n, r, o) }));
   const complete: MutableModels["complete"] = (m, c, o) => stream(m, c, o).result();
   const completeSimple: MutableModels["completeSimple"] = (m, c, o) => { const clamped = clampCompactionContext(m, c, o); return observe(m, clamped, (n, r) => base.streamSimple(m, clamped, { ...o, ...events(n, r, o) }), "compaction").result(); };
   const overrides = { stream, streamSimple, complete, completeSimple };

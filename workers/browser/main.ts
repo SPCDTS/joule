@@ -19,6 +19,7 @@ const ensureModels = lazy(() => import("./models"), m => m.initModels());
 const ensureCua = lazy(() => import("./cua"), m => m.initCuaGrants());
 const ensureMemOps = lazy(() => import("./memory-ops"), m => m.initMemoryOps());
 const ensureAccess = lazy(() => import("./access"), m => m.initAccess());
+const ensurePolicy = lazy(() => import("./policy"), m => m.initToolPolicy());
 const ensureWorkspace = lazy(() => import("./workspace"), m => m.initWorkspace());
 const ensureMind = lazy(() => import("./mind"), m => m.initMind());
 
@@ -91,6 +92,7 @@ async function loadSubtab(view: string, tab: string): Promise<unknown> {
   }
   if (view === "access") {
     const a = await ensureAccess();
+    if (tab === "access-policy-tab") return (await ensurePolicy()).loadToolPolicy();
     if (tab === "access-logs-tab") return Promise.all([a.loadAccessAlerts(true), a.loadAccessDeliveries(true)]);
     if (tab === "access-diag-tab") return Promise.all([(await ensureOverview()).loadHealth(), a.loadDiagLogs(true)]);
     return a.loadAccessOps();

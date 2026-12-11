@@ -12,9 +12,12 @@ const err = (msg: string) => ({ isError: true as const, output: [{ type: "text" 
 export type MindOwnerCaller = { thread: string; actor: string; interactive: boolean };
 export type MindExternalCaller = { thread: string; channel: "qq" | "email"; senderId: string; senderLabel: string; mailbox?: string; mailId?: string; subject?: string };
 
+export type MindRecallCaller = { mode: "owner" } | { mode: "external"; channel: "qq" | "email"; senderId: string };
+
 export function createMindOwnerTools(
   mind: () => DurableObjectStub<MindDO>,
   allowed: (api: ToolExecutionApi, ctx: Context) => Promise<MindOwnerCaller | undefined>,
+  recallCaller?: (api: ToolExecutionApi, ctx: Context) => Promise<MindRecallCaller | undefined>,
 ) {
   const guard = async (api: ToolExecutionApi, ctx: Context) => {
     const c = await allowed(api, ctx);
@@ -58,7 +61,15 @@ export function createMindOwnerTools(
       }, strict),
       execute: async (args, api, ctx) => {
         try {
-          await guard(api, ctx);
+          if (recallCaller) {
+            const rc = await recallCaller(api, ctx);
+            if (!rc) throw new Error("mind_denied");
+            if (rc.mode === "external") {
+              return json(await mind().searchExternalMemories({ channel: rc.channel, senderId: rc.senderId, query: args.query, domain: args.domain }));
+            }
+          } else {
+            await guard(api, ctx);
+          }
           return json(await mind().searchMemories({ query: args.query, domain: args.domain, personId: args.personId, includeExternalUnverified: Boolean(args.personId) }));
         } catch (e) { return err(e instanceof Error ? e.message : "mind_failed"); }
       },
@@ -203,11 +214,12 @@ export function createMindOwnerTools(
 export function createMindExtension(
   mind: () => DurableObjectStub<MindDO>,
   allowed: (api: ToolExecutionApi, ctx: Context) => Promise<MindOwnerCaller | undefined>,
+  recallCaller?: (api: ToolExecutionApi, ctx: Context) => Promise<MindRecallCaller | undefined>,
 ) {
   return defineExtension({
     name: "cs.mind",
     namespace: { name: "mind", description: "MindDO unified memory, people, commitments, inbox, and Tier 2 proposals" },
-    tools: createMindOwnerTools(mind, allowed),
+    tools: createMindOwnerTools(mind, allowed, recallCaller),
   });
 }
 

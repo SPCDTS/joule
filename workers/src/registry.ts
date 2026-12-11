@@ -6,6 +6,7 @@ import type { Env } from "./env";
 import { isPrivilegedThread } from "./agency/policy";
 import { ownerIds } from "./policy";
 import { AlertStore, type AlertInput, type TurnReport } from "./alerts";
+import { DEFAULT_TOOL_POLICY, EXECUTION_DOMAINS, normalizeToolPolicy, TOOL_POLICY_CATALOG, TOOL_POLICY_CATEGORIES, toolPolicyRevision, type ToolPolicyConfig, type ToolPolicySnapshot } from "./auth/tool-policy";
 import { CloudflareGrant, type Change, type CloudflareInventory } from "./cloudflare/cloudflare";
 import { CloudflareManagement } from "./cloudflare/cloudflare-management";
 import { CUA_ANDROID_BASE_TOOLS, AndroidDeviceStore, arcServerConfig, arcServerId, arcSpaceFromServerId, normalizeAndroidSpace, virtualCuaServer, type AndroidDevicePutInput } from "./cua/android";
@@ -245,6 +246,20 @@ export class RegistryDO extends DurableObject<Env> {
     const row = this.ctx.storage.sql.exec<{ value: string; updated_at: number }>("SELECT value,updated_at FROM settings WHERE key='runtime'").toArray()[0];
     const defaults = defaultSettings(this.env), overrides: Settings | null = row ? { model: defaults.model, ...JSON.parse(row.value) } : null, value = effectiveSettings(this.env, overrides);
     return { value, revision: settingsRevision(value), defaults, overrides, updatedAt: row?.updated_at ?? null };
+  }
+  toolPolicy(): ToolPolicySnapshot {
+    const row = this.ctx.storage.sql.exec<{ value: string; updated_at: number }>("SELECT value,updated_at FROM settings WHERE key='tool_policy'").toArray()[0];
+    const value = row ? normalizeToolPolicy(JSON.parse(row.value) as Partial<ToolPolicyConfig>) : DEFAULT_TOOL_POLICY;
+    return { value, defaults: DEFAULT_TOOL_POLICY, revision: toolPolicyRevision(value), updatedAt: row?.updated_at ?? null, domains: EXECUTION_DOMAINS, categories: TOOL_POLICY_CATEGORIES, catalog: TOOL_POLICY_CATALOG };
+  }
+  putToolPolicy(value: ToolPolicyConfig, expectedRevision: string): Promise<{ ok: true; current: ToolPolicySnapshot } | { ok: false; error: "conflict"; current: ToolPolicySnapshot }> {
+    return this.lock("settings:tool_policy", async () => {
+      const current = this.toolPolicy();
+      if (current.revision !== expectedRevision) return { ok: false as const, error: "conflict" as const, current };
+      const next = normalizeToolPolicy(value);
+      this.ctx.storage.sql.exec("INSERT INTO settings (key,value,revision,updated_at) VALUES ('tool_policy',?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,revision=excluded.revision,updated_at=excluded.updated_at", JSON.stringify(next), toolPolicyRevision(next), Date.now());
+      return { ok: true as const, current: this.toolPolicy() };
+    });
   }
   private async checkModelSelection(providers: ProviderStatus[], selection: ModelSelection): Promise<string | undefined> {
     if (!Check(ModelSelectionSchema, selection)) return "invalid_format";

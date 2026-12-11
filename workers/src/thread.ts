@@ -8,6 +8,7 @@ import { MESSAGE_SCHEMA, recall, recordMessage, withReplyContext, type RecallOpt
 import { ThreadDeliveryHost, type DeliverySource } from "./delivery";
 import type { Env } from "./env";
 import { ownerQqId } from "./identity";
+import { DEFAULT_TOOL_POLICY, isCapabilityEnabled, type ToolPolicyConfig } from "./auth/tool-policy";
 import type { EventRunStatus } from "./events/model";
 import { runConsolidate } from "./maintenance/consolidate";
 import { runMaintenanceJob, type MaintenanceJob, type MaintenanceReport } from "./maintenance";
@@ -37,13 +38,15 @@ import { ThreadSubagentRuntime } from "./thread/subagent";
 import { injectTurnContexts, prepareTurnContexts, type TurnContextDeps } from "./thread/turn-context";
 import { modelHistory, queryChatView, queryEvents, queryMcpHealth } from "./thread/views";
 
-const context = BACKGROUND_CONTEXT, SETTINGS_TTL_MS = 60_000;
+const context = BACKGROUND_CONTEXT, SETTINGS_TTL_MS = 60_000, TOOL_POLICY_TTL_MS = 5_000;
 type Admission = { completion: Promise<TurnResult> };
 
 export class ThreadDO extends DurableObject<Env> {
   private readonly modelAlarm = new ModelAlarm(this.ctx); private readonly database = new DurableObjectSqliteDatabase(this.ctx.storage);
   private initialized?: Promise<void>; private modelsCache?: MutableModels; private catalogs: ProviderCatalogs = {};
   private settingsCache?: { at: number; load: Promise<Settings> };
+  private toolPolicyCache?: { at: number; load: Promise<ToolPolicyConfig> };
+  private currentSearchAllowed = true;
   private runtime?: Promise<Runtime>; private admissions: Promise<void> = Promise.resolve();
   private readonly waiters = new Map<string, (admission: Admission | undefined) => void>(); private readonly settling = new Map<string, Admission>(); private readonly alarmCommands: (() => Promise<void>)[] = [];
   private runtimeStarted = false; private extracting?: Promise<void>; private idleWait?: Promise<void>; private switchCompacting?: Promise<void>;
@@ -53,14 +56,14 @@ export class ThreadDO extends DurableObject<Env> {
     communicate: (to, text, seed, id, childModel, childSteer) => this.subagentHost.sendAgentMessage({ to, text, ...(childModel ? { childModel } : {}), ...(childSteer ? { childSteer: true as const } : {}) }, seed, undefined, id),
   });
   private readonly deliveryHost = new ThreadDeliveryHost({ env: this.env, ctx: this.ctx, database: this.database, initialize: () => this.initialize(), namespace: () => this.namespace(), sessionGeneration: () => this.sessionGeneration(), resolvePolicyPrincipal: (i, o) => this.policy.resolvePolicyPrincipal(i, o) });
-  private readonly policy: ThreadPolicy = new ThreadPolicy({ env: this.env, database: this.database, namespace: () => this.namespace(), sessionGeneration: () => this.sessionGeneration(), subagentAccess: (id, c) => this.subagentHost.subagentAccess(id, c), subagentReportSource: i => this.subagentHost.subagentReportSource(i) });
+  private readonly policy: ThreadPolicy = new ThreadPolicy({ env: this.env, database: this.database, namespace: () => this.namespace(), sessionGeneration: () => this.sessionGeneration(), loadToolPolicy: f => this.loadToolPolicy(f), subagentAccess: (id, c) => this.subagentHost.subagentAccess(id, c), subagentReportSource: i => this.subagentHost.subagentReportSource(i) });
   private readonly subagentHost = new ThreadSubagentRuntime({
-    env: this.env, ctx: this.ctx, database: this.database, subagents: this.subagents, skills: this.skills, initialize: () => this.initialize(), namespace: () => this.namespace(), sessionGeneration: () => this.sessionGeneration(),
+    env: this.env, ctx: this.ctx, database: this.database, subagents: this.subagents, skills: this.skills, initialize: () => this.initialize(), namespace: () => this.namespace(), sessionGeneration: () => this.sessionGeneration(), loadToolPolicy: f => this.loadToolPolicy(f),
     serial: w => this.serial(w), armPump: a => this.armPump(a), openMcp: async () => (await this.open()).mcp, audit: (k, d) => this.audit(k, d),
     resolvePolicyPrincipal: (i, o) => this.policy.resolvePolicyPrincipal(i, o), codingPrincipalForInput: i => this.policy.codingPrincipalForInput(i), mcpAuthority: i => this.policy.mcpAuthority(i),
   });
   private readonly mcpAdmin = new McpAdmin({ env: this.env, initialize: () => this.initialize(), open: async () => (await this.open()).mcp, publish: async () => {}, audit: (k, d) => this.audit(k, d) });
-  private turnContextDeps(): TurnContextDeps { return { env: this.env, ctx: this.ctx, database: this.database, namespace: () => this.namespace(), sessionGeneration: () => this.sessionGeneration(), resolvePolicyPrincipal: (i, o) => this.policy.resolvePolicyPrincipal(i, o), loadSettings: () => this.loadSettings() }; }
+  private turnContextDeps(): TurnContextDeps { return { env: this.env, ctx: this.ctx, database: this.database, namespace: () => this.namespace(), sessionGeneration: () => this.sessionGeneration(), resolvePolicyPrincipal: (i, o) => this.policy.resolvePolicyPrincipal(i, o), loadSettings: () => this.loadSettings(), loadToolPolicy: f => this.loadToolPolicy(f), onSearchAllowed: allowed => { this.currentSearchAllowed = allowed; } }; }
   private initialize(): Promise<void> {
     return this.initialized ??= this.database.transaction(async tx => {
       await tx.exec(`
@@ -149,7 +152,7 @@ export class ThreadDO extends DurableObject<Env> {
   private async openRuntime(): Promise<Runtime> {
     await this.initialize();
     return openThreadRuntime({
-      env: this.env, ctx: this.ctx, database: this.database, skills: this.skills, subagents: this.subagents, namespace: () => this.namespace(), models: () => this.models(), modelFetch: this.modelAlarm.fetch, loadSettings: f => this.loadSettings(f),
+      env: this.env, ctx: this.ctx, database: this.database, skills: this.skills, subagents: this.subagents, namespace: () => this.namespace(), models: () => this.models(), modelFetch: this.modelAlarm.fetch, loadSettings: f => this.loadSettings(f), loadToolPolicy: f => this.loadToolPolicy(f), searchAllowed: () => this.currentSearchAllowed,
       currentInput: (h, r, id, c) => this.currentInput(h, r, id, c), currentRunInputId: (h, r, id, c) => this.currentRunInputId(h, r, id, c),
       prepareTurnContexts: (h, r, id, c) => prepareTurnContexts(this.turnContextDeps(), h, r, id, c), injectTurnContexts: (id, msgs) => injectTurnContexts(this.database, id, msgs, this.env),
       sessionGeneration: () => this.sessionGeneration(),
@@ -177,7 +180,10 @@ export class ThreadDO extends DurableObject<Env> {
 
   private async admit({ harness, root, mcp }: Runtime, row: InboundRow): Promise<Submission> {
     const ns = await this.namespace();
-    await mcp.syncConfig(await this.env.REGISTRY.getByName("main").mcpConfig(ns));
+    await Promise.all([
+      mcp.syncConfig(await this.env.REGISTRY.getByName("main").mcpConfig(ns)),
+      this.loadToolPolicy(true),
+    ]);
     if (row.persona_text === null) await this.database.run("UPDATE inbound SET persona_text=? WHERE message_id=? AND persona_text IS NULL", (await this.env.REGISTRY.getByName("main").persona()).text, row.message_id);
     let whenBusy = row.when_busy;
     if (!whenBusy) {
@@ -421,9 +427,12 @@ export class ThreadDO extends DurableObject<Env> {
     return isWebAdmin(i) && this.ctx.id.equals(this.env.THREAD.idFromName("owner")) ? i.kind : !i.turn_id || i.chat_kind !== "private" || !ownerIds(this.env).includes(i.user_id) ? undefined : i.kind;
   }
   private async scheduleAccess(input: InboundRow | undefined): Promise<ScheduleAccess> {
-    const p = await this.policy.resolvePolicyPrincipal(input); if (!p || p.domain === "external_untrusted" || p.scope !== "owner") return { kind: "none" };
-    if (p.domain === "schedule_run") { const k = parseScheduleInputKey(input!.message_id); return k ? { kind: "control", scheduleId: k.scheduleId, fireKey: k.fireKey } : { kind: "none" }; }
-    if (!p.owner || p.domain !== "direct_human") return { kind: "none" };
+    const p = await this.policy.resolvePolicyPrincipal(input); if (!p || p.domain === "external" || p.scope !== "owner") return { kind: "none" };
+    if (p.domain === "autonomous") {
+      if (!isCapabilityEnabled(await this.loadToolPolicy(), "autonomous", "schedule")) return { kind: "none" };
+      const k = parseScheduleInputKey(input!.message_id); return k ? { kind: "control", scheduleId: k.scheduleId, fireKey: k.fireKey } : { kind: "none" };
+    }
+    if (!p.owner || p.domain !== "owner" || p.delegated) return { kind: "none" };
     return { kind: "manage", actor: p.replyChannel === "web" || isWebAdmin(input!) ? "owner" : `qq:${p.actor}` };
   }
   private async reportScheduleRun(row: InboundRow, status: "done" | "failed", answer: Awaited<ReturnType<Submission["wait"]>>["answer"]): Promise<void> {
@@ -576,6 +585,15 @@ export class ThreadDO extends DurableObject<Env> {
     const s = await this.loadSettings(), envModel = this.env.MEMORY_EXTRACT_MODEL?.trim(), sel = envModel ? { provider: s.model.provider, id: envModel } : s.backgroundModel ?? s.subagentModel ?? s.model;
     signal.throwIfAborted(); return directComplete(captureModels(this.models(), this.env, this.ctx, { thread: await this.namespace(), actor: "thread", purpose: "background" }), sel.provider, sel.id, sel.reasoningEffort)(prompt, signal);
   };
+  private async loadToolPolicy(fresh = false): Promise<ToolPolicyConfig> {
+    let cache = this.toolPolicyCache;
+    if (fresh || !cache || Date.now() - cache.at >= TOOL_POLICY_TTL_MS) {
+      const load = this.env.REGISTRY.getByName("main").toolPolicy().then(r => r.value, () => DEFAULT_TOOL_POLICY);
+      cache = this.toolPolicyCache = { at: Date.now(), load };
+      load.catch(() => { if (this.toolPolicyCache?.load === load) this.toolPolicyCache = undefined; });
+    }
+    return cache.load;
+  }
   private async loadSettings(fresh = false): Promise<Settings> {
     let cache = this.settingsCache;
     if (fresh || !cache || Date.now() - cache.at >= SETTINGS_TTL_MS) {

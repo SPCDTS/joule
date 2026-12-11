@@ -6,6 +6,7 @@ import { DurableObjectSqliteDatabase } from "@earendil-works/pi-durable/storage/
 import { agentSendTool, fingerprint, importFiles, redactReport, sendAgent, verifyMessage, type AgentMessage, type AgentReceipt, type AgentSend } from "../communication/service";
 import { QQ_CONTEXT_DESCRIPTION, QQ_CONTEXT_PARAMETERS } from "../context";
 import type { Env } from "../env";
+import { DEFAULT_TOOL_POLICY, isCapabilityEnabled, type ToolPolicyConfig } from "../auth/tool-policy";
 import { createSubagentCapabilityHost, installDelegatedCapabilities } from "../mcp/delegated";
 import { Type } from "typebox";
 import { formatBeijingTime } from "../memory/types";
@@ -43,6 +44,7 @@ export class SubagentDO extends DurableObject<Env> {
   private initialized?: Promise<void>;
   private catalogs: ProviderCatalogs = {};
   private runtime?: Promise<SharedHarness>;
+  private toolPolicy: ToolPolicyConfig = DEFAULT_TOOL_POLICY;
   private draining?: Promise<void>;
   private steering?: Promise<void>;
   private dirty = false; private steerDirty = false;
@@ -231,6 +233,7 @@ export class SubagentDO extends DurableObject<Env> {
     await this.database.run("UPDATE inbox SET status='running' WHERE request_id=? AND status='queued'", row.request_id);
     const runtime = await this.open(), currentMeta = await this.meta();
     if (currentMeta && !sameSelection(currentMeta.model, runtime.selection)) await this.switchModel(runtime, currentMeta.model, currentMeta);
+    this.toolPolicy = await this.env.REGISTRY.getByName("main").toolPolicy().then(r => r.value, () => DEFAULT_TOOL_POLICY);
     const { harness, root } = runtime, whenBusy = row.when_busy === "steer" ? "steer" : "followUp";
     let settled: Awaited<ReturnType<Submission["wait"]>>;
     try {
@@ -285,12 +288,15 @@ export class SubagentDO extends DurableObject<Env> {
   private async openRuntime(): Promise<SharedHarness> {
     const meta = await this.meta(); if (!meta) throw new Error("subagent_missing");
     if (usesDynamicCatalog(meta.model.provider)) await this.refreshCatalogs();
+    this.toolPolicy = await this.env.REGISTRY.getByName("main").toolPolicy().then(r => r.value, () => DEFAULT_TOOL_POLICY);
+    const domain = meta.domain ?? (meta.identity.as?.owner ? "owner" : "external");
     const parent = () => this.env.THREAD.getByName(meta.parent);
     const files = () => ({ readBlob: (p: string) => parent().subagentReadBlob(meta.id, p), writeFile: (p: string, c: string | Uint8Array, op?: string) => parent().subagentWriteFile(meta.id, p, c, op), createOutputPrefix: (prefix?: string) => parent().subagentCreateOutputPrefix(meta.id, prefix), readObject: (k: string) => parent().subagentReadObject(meta.id, k), writeObject: (k: string, c: string | Uint8Array) => parent().subagentWriteObject(meta.id, k, c) });
     let runtimeRef: SharedHarness | undefined, delegated!: ReturnType<typeof installDelegatedCapabilities>;
     const shared = await openAgentHarness({
       env: this.env, ctx: this.ctx, storage: this.ctx.storage, thread: meta.parent, actor: meta.id, purpose: "subagent",
       models: openModels(this.env, remoteCredentials(() => this.env.REGISTRY.getByName("main")), this.modelAlarm.fetch, () => this.catalogs), selection: meta.model, switchCompactKeepTokens: () => runtimeRef?.switchCompactKeepTokens,
+      searchEnabled: () => isCapabilityEnabled(this.toolPolicy, domain, "web_search"),
       resolveTrace: async (harness, api, callContext) => {
         const live = await api.snapshot(LiveDoc, api.conversationId, callContext), first = live?.run?.inputs[0], last = live?.run?.inputs.at(-1);
         if (!first || !last) return;
@@ -316,20 +322,23 @@ export class SubagentDO extends DurableObject<Env> {
               },
             }),
             hook(ToolTask, {
-              beforeTool: async call => { const now = Date.now(); this.lastEventAt = now; this.activeTools.set(call.id, { name: call.name, startedAt: now }); this.livePhase = "tool"; },
+              beforeTool: async call => {
+                if (call.name === "web_page" && !isCapabilityEnabled(this.toolPolicy, domain, "web_page")) return { block: "tool_policy_denied：当前执行域未启用 web_page。" };
+                const now = Date.now(); this.lastEventAt = now; this.activeTools.set(call.id, { name: call.name, startedAt: now }); this.livePhase = "tool";
+              },
               afterTool: async call => { const now = Date.now(); this.lastEventAt = now; this.activeTools.delete(call.id); this.livePhase = this.activeTools.size > 0 ? "tool" : "idle"; },
             }),
           ],
           tools: [
             agentSendTool(async (args, seed) => this.sendAgentMessage(args, seed)), createWebPageTool(),
             defineTool({ name: "qq_context", description: QQ_CONTEXT_DESCRIPTION, parameters: QQ_CONTEXT_PARAMETERS, replay: "safe", execute: async opts => ({ output: [{ type: "text", text: await parent().subagentContext(meta.id, opts) }] }) }),
-            defineTool({ name: "mind_recall", description: "在 MindDO 统一大脑中只读检索记忆（仅限主人任务）。", parameters: Type.Object({ query: Type.Optional(Type.String({ maxLength: 500 })), domain: Type.Optional(Type.Union([Type.Literal("self"), Type.Literal("owner"), Type.Literal("person"), Type.Literal("world"), Type.Literal("project"), Type.Literal("commitment")])), limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 50 })) }, { additionalProperties: false }), replay: "safe", execute: async args => { const r = await parent().subagentMemory(meta.id, args); return { ...(r.error ? { isError: true } : {}), output: [{ type: "text", text: r.text }] }; } }),
+            defineTool({ name: "mind_recall", description: "在 MindDO 统一大脑中只读检索记忆（外部会话仅返回公开及对本人可见条目）。", parameters: Type.Object({ query: Type.Optional(Type.String({ maxLength: 500 })), domain: Type.Optional(Type.Union([Type.Literal("self"), Type.Literal("owner"), Type.Literal("person"), Type.Literal("world"), Type.Literal("project"), Type.Literal("commitment")])), limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 50 })) }, { additionalProperties: false }), replay: "safe", execute: async args => { const r = await parent().subagentMemory(meta.id, args); return { ...(r.error ? { isError: true } : {}), output: [{ type: "text", text: r.text }] }; } }),
           ].map(tool => ({ ...tool, callers: ["model"] as const })),
         }));
         if (meta.capabilities?.coding) registry.install(objectFileTools(async (_api, _c, sandboxId) => { if (sandboxId !== undefined) throw new Error("permission_denied"); if (!(await parent().validateSubagentAccess(meta.id))?.capabilities.coding) throw new Error("permission_denied"); return files(); }));
         delegated = installDelegatedCapabilities(registry, createSubagentCapabilityHost(parent), meta.id, meta.capabilities ?? {});
       },
-      executionEnv: async target => { const a = await parent().validateSubagentAccess(meta.id); if (a?.capabilities.coding) return workspaceExecutionEnv({ id: "cloudflare:" + this.env.SANDBOX.idFromName(a.sandbox?.name ?? subagentName(meta.parent, meta.id)), cwd: target.cwd, files: async () => files() }); },
+      executionEnv: async target => { const a = await parent().validateSubagentAccess(meta.id); if (a?.capabilities.coding) return workspaceExecutionEnv({ id: "cloudflare:" + this.env.SANDBOX.idFromName(a.sandboxName ?? a.sandbox?.name ?? subagentName(meta.parent, meta.id)), cwd: target.cwd, files: async () => files() }); },
     });
     if (usesDynamicCatalog(shared.selection.provider) && !usesDynamicCatalog(meta.model.provider)) await this.refreshCatalogs().catch(() => {});
     void shared.harness.closed.then(() => { this.runtime = undefined; void delegated.close(); });

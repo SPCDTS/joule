@@ -19,7 +19,7 @@ export type SubagentCodingOperation =
   | { kind: "write"; operationId: string; path: string; content: string }
   | { kind: "edit"; operationId: string; path: string; edits: { oldText: string; newText: string }[] };
 export interface SubagentCapabilityHost {
-  validateSubagentAccess(id: string): Promise<{ authority: McpAuthority; capabilities: SubagentCapabilities; sandbox?: SandboxResource } | undefined>;
+  validateSubagentAccess(id: string): Promise<{ authority: McpAuthority; capabilities: SubagentCapabilities; sandbox?: SandboxResource; sandboxName?: string } | undefined>;
   subagentMcp(id: string, call: { name: string; args: unknown; operationId: string }): Promise<ToolExecutionResult>;
   subagentSkill(id: string, input: { name: string; path?: string }): Promise<ToolExecutionResult>;
   subagentSkillList(id: string): Promise<ToolExecutionResult>;
@@ -74,7 +74,7 @@ export function createSubagentCapabilityHost(stub: object | (() => object)): Sub
     }
   };
   const accessSchema = Type.Object({
-    authority: McpAuthoritySchema, sandbox: Type.Optional(SandboxResourceSchema),
+    authority: McpAuthoritySchema, sandbox: Type.Optional(SandboxResourceSchema), sandboxName: Type.Optional(Type.String()),
     capabilities: Type.Object({
       sandboxId: Type.Optional(Type.String()), coding: Type.Optional(Type.Boolean()), skillRuntime: Type.Optional(SkillRuntimeSnapshotSchema),
       mcp: Type.Optional(Type.Object({ scope: Type.String(), actor: Type.String(), generation: Type.Integer({ minimum: 0 }), replyChannel: Type.Union([Type.Literal("web"), Type.Literal("qq")]), catalogJson: Type.String(), tools: Type.Array(Type.String()), environments: Type.Optional(EnvironmentSnapshotsSchema), cua: Type.Optional(CuaSnapshot), resourceAllow: Type.Optional(Type.Array(Type.Object({ server: Type.String(), prefixes: Type.Array(Type.String()) }))) })),
