@@ -43,7 +43,8 @@ npm run check
 
 私有配置不进入 Git。`.env.example` 只列上传脚本使用的配置名；真实 `.env`、`secrets/` 继续由 Git 忽略。
 
-- 必需：`NAPCAT_TOKEN`、`QQ_OWNER`、`ADMIN_TOKEN`、`OAUTH_STORE_KEY`。
+- 管理台登录使用 `ADMIN_TOKEN`，加密保存 OAuth 凭据使用 `OAUTH_STORE_KEY`。
+- 接入 QQ 时配置 `NAPCAT_TOKEN` 和 `QQ_OWNER`。两项都留空且无连接时，管理台显示「QQ 未配置」，QQ 不影响整体健康状态。
 - 模型：DeepSeek 使用 `DEEPSEEK_API_KEY`，Gemini 使用 `GEMINI_API_KEY`；ChatGPT 订阅在管理台用一次性本机助手完成 Codex 原生授权。流程与诊断见 [模型与登录](../workers/README.md#模型与-chatgpt-登录)。
 - Gmail：按需提供 `GMAIL_CLIENT_ID`、`GMAIL_CLIENT_SECRET`、`GMAIL_REFRESH_TOKEN`，推送来源配置在 Wrangler vars。
 - LayerFS 持久化工作区（可选）：如需启用 `storage="layerfs"` 工作区，需先部署绑定相同 R2 桶的 `layerfs-store-worker` 并在 `deployments/<档案>.json` 的 `services` 中绑定 `LAYERFS_STORE`，同时配置相同口令 `LAYERFS_STORE_TOKEN`（与 `layerfs-store-worker` 的 `LAYERFS_AUTH_TOKEN` 一致）及 `LAYERFS_SIGNING_KEY`；单工作区存储上限默认 1 GiB，可通过 `LAYERFS_MAX_BYTES` 调整。

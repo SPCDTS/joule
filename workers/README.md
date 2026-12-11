@@ -6,6 +6,8 @@
 
 打开 `/admin/` 并输入 `ADMIN_TOKEN`，经 `POST /admin/session` 校验后签发 30 天有效期的 `__Host-joule_admin` 会话票据（本地 HTTP 为 `joule_admin`；属性为 `HttpOnly; SameSite=Strict`）。前端不留存明文口令，所有请求携带 `X-Joule-Admin: 1` 同源头校验并在 401 时清除登录态退回登录页，同时保留 `Authorization: Bearer` 兼容脚本调用。浏览器源码通过 esbuild 代码分割构建为带哈希的 `/admin/app.<hash>.js` 与 `/admin/chunks/*.js`；静态资源不包含私有数据，数据接口在 `src/admin/routes.ts` 等路由模块中鉴权。
 
+当 `NAPCAT_TOKEN` 和 `QQ_OWNER` 均为空且无 QQ 连接时，`GET /admin/health` 的 `components.bridge` 返回 `unconfigured`。此状态不影响整体健康。配置了接入信息后断线仍会降级。
+
 主要入口分为两组：
 - **「与 Joule 共事」**：「与 Joule 对话」、「提案与收件箱」（Tier 2 高风险提案批准/拒绝、外部收件箱分诊）、「大脑与记忆」（`MindDO` 自我认知、主人画像、联系人图谱、承诺待办与长期记忆）与「工作区」（`r2://home/` 持久文件、沙箱工作区与容器状态）。
 - **「系统与连接」**：「模型与接入」、「任务与事件」、「运维与诊断」（含「额度与保留期」「权限与工具」「告警与发送账本」「诊断与健康」）与「用量与请求」。

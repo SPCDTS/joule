@@ -21,7 +21,7 @@ export interface Settings { value: SettingsValue; defaults: SettingsValue; overr
 export type HealthState = "ready" | "degraded" | "unavailable";
 export interface HealthReport {
   overall: HealthState; sampledAt: number; commit: string;
-  components: Record<"worker" | "bridge" | "model" | "requests" | "r2" | "events" | "schedule" | "sandbox" | "mcp", HealthState>;
+  components: { bridge: HealthState | "unconfigured" } & Record<"worker" | "model" | "requests" | "r2" | "events" | "schedule" | "sandbox" | "mcp", HealthState>;
   alerts: { active: number; unacked: number } | null;
   requests: { detailBytes: number; maxDetailBytes: number; detailUtilization: number; recentErrors1h: number; recentWarns1h: number; latencyMs: number } | null;
   r2: { status: HealthState }; mcp?: { server: string; enabled: boolean; login: string; tools: number | null; issue?: string; health?: Record<string, unknown> }[] | null;

@@ -8,7 +8,7 @@ const LOGIN_TEXT: Record<string, [string, string]> = { ok: ["已登录", "ok"], 
 const CRED_TEXT: Record<string, string> = { oauth: "OAuth（CIMD）", static: "静态凭据", none: "无凭据" };
 const COMP_LABELS: Record<keyof HealthReport["components"], string> = { worker: "Worker", bridge: "QQ Bridge", model: "模型", requests: "账本 DO", r2: "R2 存储", events: "事件源", schedule: "定时任务", sandbox: "沙箱", mcp: "MCP" };
 const HEALTH_TEXT: Record<HealthReport["overall"], [string, string]> = { ready: ["系统正常", "ok"], degraded: ["部分降级", "warn"], unavailable: ["服务不可用", "bad"] };
-const COMP_STATE: Record<HealthReport["overall"], [string, string]> = { ready: ["正常", "ok"], degraded: ["降级", "warn"], unavailable: ["不可用", "bad"] };
+const COMP_STATE: Record<HealthReport["components"]["bridge"], [string, string]> = { unconfigured: ["未配置", "neutral"], ready: ["正常", "ok"], degraded: ["降级", "warn"], unavailable: ["不可用", "bad"] };
 const SANDBOX_TEXT: Record<string, string> = { running: "运行中", stopped: "已停", unavailable: "不可用" };
 
 export async function loadHealth() {
@@ -39,12 +39,14 @@ export async function loadOverview() {
   const o = await readApi(G.overview, "GET", "/admin/overview"); state.overview = o;
   $("commit").textContent = location.host + " · " + o.commit;
   const model = o.model, healthy = !("unavailable" in model);
+  const qqUnconfigured = !o.bridge.connected && !o.configured.NAPCAT_TOKEN && !o.configured.QQ_OWNER;
+  const qqLabel = o.bridge.connected ? "已连接" : qqUnconfigured ? "未配置" : "未连接";
   if (!state.health) {
     $("health").textContent = "Worker 在线"; $("health").className = "pill ok";
-    $("health-qq").textContent = o.bridge.connected ? "QQ 已连接" : "QQ 未连接"; $("health-qq").className = "pill " + (o.bridge.connected ? "ok" : "bad");
+    $("health-qq").textContent = "QQ " + qqLabel; $("health-qq").className = "pill " + (o.bridge.connected ? "ok" : qqUnconfigured ? "neutral" : "bad");
     $("health-model").textContent = healthy ? "模型可用" : "模型不可用"; $("health-model").className = "pill " + (healthy ? "ok" : "bad");
   }
-  $("card-napcat").textContent = o.bridge.connected ? "已连接" : "未连接"; $("card-napcat-sub").textContent = "反向 WebSocket" + (o.bridge.selfId ? " · 机器人 " + o.bridge.selfId : "") + " · 忽略 " + o.bridge.ignored;
+  $("card-napcat").textContent = qqLabel; $("card-napcat-sub").textContent = "反向 WebSocket" + (o.bridge.selfId ? " · 机器人 " + o.bridge.selfId : "") + " · 忽略 " + o.bridge.ignored;
   $("card-model").textContent = healthy ? model.id : "不可用"; $("card-model-sub").textContent = healthy ? "provider " + model.provider + (model.reasoningEffort ? " · 推理 " + model.reasoningEffort : "") : model.unavailable;
   const totals = { queued: 0, done: 0, failed: 0 }; for (const t of o.threads) if (!t.stats.error && t.stats.inbound) for (const k of ["queued", "done", "failed"] as const) totals[k] += t.stats.inbound[k];
   $("card-threads").textContent = o.threads.length + " 个线程"; $("card-threads-sub").textContent = `处理中 ${totals.queued} · 完成 ${totals.done} · 失败 ${totals.failed}`;
