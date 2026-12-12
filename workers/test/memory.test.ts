@@ -552,4 +552,73 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
     expect((await mind.searchMemories({ query: "PROJ-ALPHA-7F1A", domain: "project" })).map(r => r.id)).toEqual([old1.id]);
     expect((await mind.searchMemories({ query: "PROJ-BETA-9C2E", domain: "project" })).map(r => r.id)).toEqual([old2.id]);
   });
+
+  it("distinguishes signed numbers across admin API, MindDO deduplication, and extractor suppression", async () => {
+    const auth = { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" };
+    const postMemory = async (text: string) => {
+      const res = await worker.fetch(new Request("https://test/admin/mind/memories", {
+        method: "POST",
+        headers: auth,
+        body: JSON.stringify({ domain: "project", visibility: "owner_private", kind: "fact", text }),
+      }), { ...env, ADMIN_TOKEN: TOKEN });
+      expect(res.status).toBe(201);
+      return res.json<{ id: string; text: string }>();
+    };
+
+    const pos = await postMemory("样本甲 温度读数 +5 ℃");
+    const neg = await postMemory("样本甲 温度读数 -5 ℃");
+    const unsigned = await postMemory("样本甲 温度读数 5 ℃");
+    expect(pos.text).toBe("样本甲 温度读数 +5 ℃");
+    expect(neg.text).toBe("样本甲 温度读数 -5 ℃");
+    expect(neg.id).not.toBe(pos.id);
+    expect(unsigned.id).not.toBe(pos.id);
+    expect(unsigned.id).not.toBe(neg.id);
+
+    // Equivalent fullwidth sign, Unicode minus, punctuation, and whitespace still collapse to the matching record (including concurrent saves)
+    const concurrentPos = await Promise.all([
+      postMemory("  样本甲   温度读数  ＋5  ℃。"),
+      postMemory("样本甲：温度读数 +5 °C"),
+    ]);
+    expect(concurrentPos.map(r => r.id)).toEqual([pos.id, pos.id]);
+    expect((await postMemory("样本甲：温度读数 －5 ℃")).id).toBe(neg.id);
+    expect((await postMemory("样本甲 温度读数 −5 ℃")).id).toBe(neg.id);
+
+    const listRes = await worker.fetch(new Request("https://test/admin/mind/memories?domain=project&visibility=owner_private", { headers: auth }), { ...env, ADMIN_TOKEN: TOKEN });
+    const list = await listRes.json<{ total: number; items: { id: string; text: string }[] }>();
+    expect(list.total).toBe(3);
+    expect(list.items.map(i => i.text)).toEqual(expect.arrayContaining([
+      "样本甲 温度读数 +5 ℃",
+      "样本甲 温度读数 -5 ℃",
+      "样本甲 温度读数 5 ℃",
+    ]));
+
+    // Nightly dedupMemories keeps +5 and -5 distinct while collapsing equivalent fullwidth variants
+    const mind = env.MIND.getByName("main");
+    const now = Date.now();
+    await runInDurableObject(mind, (_i, s) => {
+      s.storage.sql.exec(
+        "INSERT INTO memories(id,domain,visibility,trust,kind,text,subject_person_id,source_thread,author,due_at,done_at,status,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,NULL,'active',?,?)",
+        "dup-plus-fw", "project", "owner_private", "owner_direct", "fact", "样本甲 温度读数 ＋5 ℃", null, "owner", "extractor", null, now, now,
+      );
+    });
+    expect(await mind.dedupMemories()).toEqual({ dedup: 1 });
+    expect((await mind.listMemories({ domain: "project", visibility: "owner_private", status: "active" })).total).toBe(3);
+
+    // Forgetting -5 suppresses extractor re-write of -5/－5/−5, without blocking +5 or -10
+    expect(await mind.forgetMemory(neg.id)).toBe(true);
+    try {
+      await mind.remember({
+        domain: "project", visibility: "owner_private", trust: "joule_verified", kind: "fact",
+        text: "样本甲 温度读数 −5 ℃", sourceThread: "owner", author: "extractor",
+      });
+      expect.unreachable();
+    } catch (e) {
+      expect(String(e)).toContain("mind_forgotten_suppressed");
+    }
+    const otherNeg = await mind.remember({
+      domain: "project", visibility: "owner_private", trust: "joule_verified", kind: "fact",
+      text: "样本甲 温度读数 -10 ℃", sourceThread: "owner", author: "extractor",
+    });
+    expect(otherNeg.text).toBe("样本甲 温度读数 -10 ℃");
+  });
 });

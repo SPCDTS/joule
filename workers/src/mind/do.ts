@@ -5,6 +5,7 @@ import { normalizeMemorySearchText, rankMindCandidates, segmentQueryTokens } fro
 import { notifyAdmin } from "../requests/live-hub";
 import { containsSecret, redactInPlace } from "../shared/redact";
 import { buildProjection } from "./projection";
+import { normalizeMemoryKey } from "./canonical";
 import { MIND_SCHEMA } from "./schema";
 import type {
   ActionProposalRecord,
@@ -83,9 +84,6 @@ const toInbox = (r: InboxRow): ExternalInboxItem => ({
 function guardSecret(...values: Array<string | undefined | null>) {
   for (const v of values) if (v && containsSecret(v)) throw new Error("mind_secret_forbidden");
 }
-
-const normalizeMemoryKey = (text: string) =>
-  text.normalize("NFKC").replace(/[\p{P}\p{S}\s]+/gu, " ").trim().toLowerCase();
 
 const normalizeSubject = (subject: string | null | undefined) => subject?.trim() || null;
 
