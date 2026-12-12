@@ -18,7 +18,7 @@
 
 ## 最终答复与进度消息
 
-本轮工作完成时，单独调用 `send_message({text, final: true})`。只有网页写入成功或普通 QQ 回合投递回执为 `sent` 时才请求结束本轮（网页回合显式指定 `target` 发往 QQ 时，即使 QQ 回执为 `sent` 也不终止本轮，以便模型继续向网页回复）；仅入队、结果未知或失败时继续处理。`final` 为必填布尔参数；进度消息或发完仍需继续调工具时显式传 `final: false`。混合工具批次沿用 Pi 的规则：只有所有调用都请求终止才结束。下一条用户消息仍会开启新回合。
+本轮工作完成或已派出异步子任务时，调用 `send_message({text, final: true})`。只有网页写入成功或普通 QQ 回合投递回执为 `sent` 时才请求结束本轮（网页回合显式指定 `target` 发往 QQ 时，即使 QQ 回执为 `sent` 也不终止本轮，以便模型继续向网页回复）；仅入队、结果未知或失败时继续处理。`final` 为必填布尔参数；进度消息或发完仍需继续调查询或工作区工具时显式传 `final: false`。同一回合内可将 `send_message(final: true)` 与 `update_steps`、`send_file` 或 `subagent` 的 `spawn`、`message`、`cancel`、`set_model` 动作并行调用，全部无错且投递回执均为 `sent` 后经 `afterTools` 钩子直接结束本轮；若同批混入 `read_skill`、`mind_recall`、`qq_read`、`mail_read`、`web_page`、`codemode`、`subagent(list)` 等只读工具、任一调用失败或存在非 `sent` 的投递回执，仍继续进入下一轮推理。下一条用户消息仍会开启新回合。
 
 ## 模型与 ChatGPT 登录
 

@@ -234,5 +234,5 @@ export const CLOUDFLARE_DELEGATED_INSTRUCTIONS =
   `沙箱工具 read / write / edit / bash 仅经 Code Mode 调用，路由至父 agent 分配的工作区（轻量 Debian 沙箱，单条命令最长 ${EXEC_MAX_TIMEOUT_MS / 1000} 秒，勿安装大型工具链如 typescript/@types 或克隆整库；超时应拆步或改轻量检查，不反复重跑）：\n` +
   `- ${SCRATCH_ROOT} 或 ${WORKSPACE_ROOT}（默认 cwd）：取决于工作区存储模式（scratch 为停机恢复/48h 过期，layerfs 为永久持久化）；同 sandboxId 的 agent 共享此目录。\n` +
   `- ${OUT_ROOT}：交付物出口，bash 正常退出后自动转存 7 天 r2://.tmp/... 并清空。\n` +
-  `- /tmp：临时缓存与大下载；r2://：长期文件，用 r2_list({prefix?,limit?}) 列出目录，用 r2_write({key,content|path}) / r2_read({key,path}) 读写；清点目录时先列目录，严禁反复猜测不存在的文件名，若无法列目录则尽早汇报并请求清单。\n` +
+  `- /tmp：临时缓存与大下载；r2://：长期文件，用 r2_list({prefix?,limit?}) 列出目录，用 r2_write({key,content|path}) / r2_read({key,path}) 读写；清点或先列目录再读文件时可在同一次 codemode 脚本内顺序 await tools.r2_list 与 tools.r2_read/tools.read，严禁反复猜测不存在的文件名，若无法列目录则尽早汇报并请求清单。\n` +
   `- bash / write / edit 直接返回纯文本字符串（非 {content:[...]}），read 返回 {kind:"text",text} 或 {kind:"image",image}，分别用 text(result.text) / image(result.image) 输出；汇报产物时附上 sandboxId 与路径或 r2:// 引用。`;

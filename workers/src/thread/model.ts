@@ -8,12 +8,29 @@ export const EXTERNAL_MAIL_TOOLS = new Set(["external_action", "web_page"]);
 export type InboundMailMeta = { mailbox: string; mailId: string; sender: string; senderLabel: string; subject: string };
 export type InboundRow = {
   agent_from?: string | null; agent_hash?: string | null; agent_files?: string | null; agent_authority?: string | null;
-  mission_id?: string | null; workspace_epoch?: string | null; revoked?: number | null;
+  mission_id?: string | null; workspace_epoch?: string | null; revoked?: number | null; coalesced_into?: string | null;
   message_id: string; platform_message_id: string; user_id: string; self_id: string; text: string; received_at: number; admitted_at?: number | null;
   status: "queued" | "done" | "failed"; chat_kind: "private" | "group"; chat_id: string; nickname: string;
   persona_text: string | null; session_generation: number; reply_channel: "qq" | "web"; scope_name: string; turn_id: string | null;
   when_busy: "steer" | "followUp" | null; kind: TurnKind; turn_context?: string | null; mail_meta?: string | null;
 };
+export const subagentIdOfReport = (messageId: string): string | undefined => /^subagent-report:([0-9a-f-]{36}):/.exec(messageId)?.[1];
+export const isLifecycleSubagentReport = (messageId: string): boolean => /^subagent-report:[^:]+:(?:watch-|timeout@)/.test(messageId);
+export type SubagentBatchMeta = { sourceInputId: string; domain: string; inboundMail: boolean; coding: boolean };
+export function canCoalesceSubagentRows(
+  a: Pick<InboundRow, "kind" | "message_id" | "reply_channel" | "chat_kind" | "chat_id" | "user_id" | "session_generation">,
+  b: Pick<InboundRow, "kind" | "message_id" | "reply_channel" | "chat_kind" | "chat_id" | "user_id" | "session_generation">,
+  metaA: SubagentBatchMeta | undefined,
+  metaB: SubagentBatchMeta | undefined,
+): boolean {
+  if (a.kind !== "subagent" || b.kind !== "subagent") return false;
+  if (isLifecycleSubagentReport(a.message_id) || isLifecycleSubagentReport(b.message_id)) return false;
+  if (a.reply_channel !== b.reply_channel || a.chat_kind !== b.chat_kind || a.chat_id !== b.chat_id || a.user_id !== b.user_id || a.session_generation !== b.session_generation) {
+    return false;
+  }
+  if (!metaA || !metaB || !metaA.sourceInputId || metaA.sourceInputId !== metaB.sourceInputId) return false;
+  return metaA.domain === metaB.domain && metaA.inboundMail === metaB.inboundMail && metaA.coding === metaB.coding;
+}
 export function parseMailMeta(row: Pick<InboundRow, "mail_meta">): InboundMailMeta | undefined {
   if (!row.mail_meta) return undefined;
   try {

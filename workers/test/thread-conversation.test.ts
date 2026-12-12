@@ -562,6 +562,10 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
       reply(socket, (await action(frames, 0, "send_private_msg")).echo);
       expect(await r1).toEqual({ status: "done" });
 
+      // Inject short coalesce window so report A wakes deterministically ahead of child B without waiting 2.5s
+      await runInDurableObject(t, instance => {
+        (instance as unknown as { subagentCoalesceMs: number }).subagentCoalesceMs = 80;
+      });
       // Finish child A first so report A enters, then finish child B while report A is paused before send_message(final:true)
       subAGate.open();
       await vi.waitFor(() => expect(reportAEntered).toBe(true), { timeout: 8_000 });
@@ -709,6 +713,435 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
       expect(new Set(burstRows.map(r => r.turn_id)).size).toBe(1);
     } finally {
       hold.open();
+    }
+  });
+
+  it("terminates mixed safe rounds in 1 model turn while preserving tool-result turns on query/list/error tools", async () => {
+    const { socket, frames } = await connect(sockets);
+    await env.REGISTRY.getByName("main").skillPublish({
+      name: "term-skill",
+      description: "终止测试技能",
+      body: "---\nname: term-skill\ndescription: 终止测试技能\n---\n技能正文",
+    }, "absent");
+
+    const seenParent: { lastRole: string | undefined; text: string }[] = [];
+    const childHold = gate();
+    let scenario = 0;
+
+    const respond: FauxResponseFactory = async transcript => {
+      faux.setResponses([respond]);
+      const isSubagent = transcript.messages.some(m => m.role === "system" && m.sections?.subagent);
+      const lastMsg = transcript.messages.findLast(m => m.role !== "system");
+      if (isSubagent) {
+        await childHold.promise;
+        return fauxAssistantMessage("child ok");
+      }
+      const user = transcript.messages.findLast(m => m.role === "user");
+      const userText = typeof user?.content === "string" ? user.content : user?.content.map(b => b.type === "text" ? b.text : "").join("") ?? "";
+      seenParent.push({ lastRole: lastMsg?.role, text: userText });
+      if (lastMsg?.role === "toolResult") {
+        // Safety guard cases reach toolResult and then finish cleanly
+        return fauxAssistantMessage(fauxToolCall("send_message", { text: "读取后回复", final: true }), { stopReason: "toolUse" });
+      }
+      if (scenario === 0) {
+        scenario = 1;
+        return fauxAssistantMessage([
+          fauxToolCall("update_steps", { steps: [{ title: "第一步", status: "done" }, { title: "第二步", status: "done" }] }),
+          fauxToolCall("send_message", { text: "网页一次完结", final: true }),
+        ], { stopReason: "toolUse" });
+      }
+      if (scenario === 1) {
+        scenario = 2;
+        return fauxAssistantMessage([
+          fauxToolCall("update_steps", { steps: [{ title: "派出子任务", status: "in_progress" }, { title: "汇总答复", status: "pending" }] }),
+          fauxToolCall("subagent", { action: "spawn", task: "子任务检查", summary: "检查" }),
+          fauxToolCall("send_message", { text: "已并行派出", final: true }),
+        ], { stopReason: "toolUse" });
+      }
+      if (scenario === 2) {
+        scenario = 3;
+        return fauxAssistantMessage([
+          fauxToolCall("read_skill", { name: "term-skill" }),
+          fauxToolCall("send_message", { text: "不应提前结束", final: true }),
+        ], { stopReason: "toolUse" });
+      }
+      if (scenario === 3) {
+        scenario = 4;
+        return fauxAssistantMessage([
+          fauxToolCall("subagent", { action: "list" }),
+          fauxToolCall("send_message", { text: "列出后需看结果", final: true }),
+        ], { stopReason: "toolUse" });
+      }
+      if (scenario === 4) {
+        scenario = 5;
+        return fauxAssistantMessage([
+          fauxToolCall("update_steps", { steps: [{ title: "   ", status: "done" }] }),
+          fauxToolCall("send_message", { text: "步骤校验失败", final: true }),
+        ], { stopReason: "toolUse" });
+      }
+      if (scenario === 5) {
+        scenario = 6;
+        return fauxAssistantMessage([
+          fauxToolCall("send_file", { path: "r2://ok.txt" }),
+          fauxToolCall("send_message", { text: "附件已一并发送", final: true }),
+        ], { stopReason: "toolUse" });
+      }
+      if (scenario === 6) {
+        scenario = 7;
+        return fauxAssistantMessage([
+          fauxToolCall("send_file", { path: "r2://ok.txt", target: "qq:private:10000001" }),
+          fauxToolCall("send_message", { text: "附件待核对状态", final: true }),
+        ], { stopReason: "toolUse" });
+      }
+      if (scenario === 7) {
+        scenario = 8;
+        return fauxAssistantMessage([
+          fauxToolCall("send_message", { text: "跨通道试发", target: "qq:private:10000001", final: false }),
+          fauxToolCall("send_message", { text: "网页同步结果", final: true }),
+        ], { stopReason: "toolUse" });
+      }
+      return fauxAssistantMessage(fauxToolCall("send_message", { text: "收尾汇报", final: true }), { stopReason: "toolUse" });
+    };
+    const faux = fauxProvider({ models: [{ id: "test" }], tokensPerSecond: Infinity });
+    faux.setResponses([respond]);
+    vi.spyOn(models, "openModels").mockImplementation((_env, credentials) => {
+      const registry = createModels({ credentials });
+      registry.setProvider(faux.provider);
+      return registry;
+    });
+
+    const t = thread("owner");
+    try {
+      // 1) Web [update_steps(done), send_message(final:true)] completes in 1 parent model request and clears steps
+      const webReq = crypto.randomUUID();
+      await t.submitWeb("owner", webReq, "网页并行收尾");
+      await expect.poll(async () => (await threadView("owner").chatView("owner")).active, { timeout: 5_000 }).toBe(0);
+      expect(seenParent.filter(s => s.lastRole === "toolResult")).toHaveLength(0);
+      expect(seenParent).toHaveLength(1);
+      expect(await rows("owner", "SELECT text FROM web_outputs WHERE input_id=?", `web:${webReq}`)).toEqual([{ text: "网页一次完结" }]);
+
+      // 2) QQ [update_steps(open), subagent(spawn), send_message(final:true)] completes in 1 request while keeping steps
+      const qqSpawn = t.submit(input(70, "并行派工", 10000001));
+      reply(socket, (await action(frames, 0, "send_private_msg")).echo);
+      expect(await qqSpawn).toEqual({ status: "done" });
+      expect(seenParent).toHaveLength(2);
+      expect(seenParent.filter(s => s.lastRole === "toolResult")).toHaveLength(0);
+      expect(extractTurnContextSection(seenParent[1]!.text, "turn-steps")).toBe("");
+
+      // 3) Safety gates (via Web): read_skill + send_message(final:true) does NOT terminate before toolResult
+      const rReadId = crypto.randomUUID();
+      await t.submitWeb("owner", rReadId, "混入read_skill");
+      await expect.poll(async () => (await rows<{ status: string }>("owner", "SELECT status FROM inbound WHERE message_id=?", `web:${rReadId}`))[0]?.status, { timeout: 5_000 }).toBe("done");
+      expect(extractTurnContextSection(seenParent[2]!.text, "turn-steps")).toContain("派出子任务");
+      expect(seenParent.filter(s => s.lastRole === "toolResult")).toHaveLength(1);
+
+      // 4) Safety gates: subagent(list) + send_message(final:true) does NOT terminate before toolResult
+      const rListId = crypto.randomUUID();
+      await t.submitWeb("owner", rListId, "混入list");
+      await expect.poll(async () => (await rows<{ status: string }>("owner", "SELECT status FROM inbound WHERE message_id=?", `web:${rListId}`))[0]?.status, { timeout: 5_000 }).toBe("done");
+      expect(seenParent.filter(s => s.lastRole === "toolResult")).toHaveLength(2);
+
+      // 5) Safety gates: errored update_steps + send_message(final:true) does NOT terminate before toolResult
+      const rErrId = crypto.randomUUID();
+      await t.submitWeb("owner", rErrId, "混入失败update_steps");
+      await expect.poll(async () => (await rows<{ status: string }>("owner", "SELECT status FROM inbound WHERE message_id=?", `web:${rErrId}`))[0]?.status, { timeout: 5_000 }).toBe("done");
+      expect(seenParent.filter(s => s.lastRole === "toolResult")).toHaveLength(3);
+
+      // 6) Positive: send_file(sent) + send_message(final:true) terminates in 1 parent model turn
+      await env.SANDBOX.getByName("owner").writeObject("r2://ok.txt", new TextEncoder().encode("FILE_OK"));
+      const rFileOkId = crypto.randomUUID();
+      await t.submitWeb("owner", rFileOkId, "附带成功文件发送");
+      await expect.poll(async () => (await rows<{ status: string }>("owner", "SELECT status FROM inbound WHERE message_id=?", `web:${rFileOkId}`))[0]?.status, { timeout: 5_000 }).toBe("done");
+      expect(seenParent.filter(s => s.lastRole === "toolResult")).toHaveLength(3);
+
+      // 7) Safety gates: non-'sent' send_file or sibling send_message does NOT terminate early
+      const deliverSpy = vi.spyOn(BridgeDO.prototype, "deliver");
+      deliverSpy.mockResolvedValueOnce({ id: "d-queued", state: "queued", payloadHash: "h1", createdAt: Date.now(), updatedAt: Date.now() });
+      const rFileQueuedId = crypto.randomUUID();
+      await t.submitWeb("owner", rFileQueuedId, "附带入队文件发送");
+      await expect.poll(async () => (await rows<{ status: string }>("owner", "SELECT status FROM inbound WHERE message_id=?", `web:${rFileQueuedId}`))[0]?.status, { timeout: 5_000 }).toBe("done");
+      expect(seenParent.filter(s => s.lastRole === "toolResult")).toHaveLength(4);
+
+      deliverSpy.mockResolvedValueOnce({ id: "d-failed", state: "failed", error: "bridge_err", payloadHash: "h2", createdAt: Date.now(), updatedAt: Date.now() });
+      const rSiblingFailId = crypto.randomUUID();
+      await t.submitWeb("owner", rSiblingFailId, "混入失败跨通道发送");
+      await expect.poll(async () => (await rows<{ status: string }>("owner", "SELECT status FROM inbound WHERE message_id=?", `web:${rSiblingFailId}`))[0]?.status, { timeout: 5_000 }).toBe("done");
+      expect(seenParent.filter(s => s.lastRole === "toolResult")).toHaveLength(5);
+
+      childHold.open();
+      reply(socket, (await action(frames, 1, "send_private_msg")).echo);
+      await vi.waitFor(async () => expect(await rows("owner", "SELECT 1 FROM inbound WHERE kind='subagent' AND status='done'")).toHaveLength(1), { timeout: 5_000 });
+    } finally {
+      childHold.open();
+    }
+  });
+
+  it("coalesces sibling subagent reports into one parent turn and annotates still-running siblings after coalesce deadline", async () => {
+    const t = thread("owner");
+    const faux = fauxProvider({ models: [{ id: "test" }], tokensPerSecond: Infinity });
+    const subAGate = gate();
+    const subBGate = gate();
+    const slowAGate = gate();
+    const slowBGate = gate();
+    const reportPrompts: { round: number; user: string; identity: string; steps: string }[] = [];
+    let parentTurn = 0;
+
+    const respond: FauxResponseFactory = async transcript => {
+      faux.setResponses([respond]);
+      const isSubagent = transcript.messages.some(m => m.role === "system" && m.sections?.subagent);
+      const user = transcript.messages.findLast(m => m.role === "user");
+      const userText = typeof user?.content === "string" ? user.content : user?.content.map(b => b.type === "text" ? b.text : "").join("") ?? "";
+      const lastMsg = transcript.messages.findLast(m => m.role !== "system");
+
+      if (isSubagent) {
+        if (userText.includes("核验甲仓")) { await subAGate.promise; return fauxAssistantMessage("甲仓温度 4.0°C，签发码 A-1"); }
+        if (userText.includes("核验乙仓")) { await subBGate.promise; return fauxAssistantMessage("乙仓温度 4.1°C，签发码 A-1"); }
+        if (userText.includes("慢甲任务")) { await slowAGate.promise; return fauxAssistantMessage("慢甲完成"); }
+        if (userText.includes("慢乙任务")) { await slowBGate.promise; return fauxAssistantMessage("慢乙完成"); }
+        return fauxAssistantMessage("ok");
+      }
+
+      parentTurn++;
+      if (lastMsg?.role === "toolResult") {
+        // Silent empty end after parallel spawn — must NOT produce web_outputs or trigger reply_guard
+        return fauxAssistantMessage("");
+      }
+      if (userText.includes("核验甲乙两仓")) {
+        return fauxAssistantMessage([
+          fauxToolCall("update_steps", { steps: [{ title: "核验甲仓", status: "in_progress" }, { title: "核验乙仓", status: "in_progress" }, { title: "汇总结论", status: "pending" }] }),
+          fauxToolCall("subagent", { action: "spawn", task: "核验甲仓 cargo", summary: "核验甲仓" }),
+          fauxToolCall("subagent", { action: "spawn", task: "核验乙仓 cargo", summary: "核验乙仓" }),
+        ], { stopReason: "toolUse" });
+      }
+      if (userText.includes("[子 agent 完成]")) {
+        reportPrompts.push({
+          round: parentTurn,
+          user: userText,
+          identity: extractTurnContextSection(userText, "turn-identity"),
+          steps: extractTurnContextSection(userText, "turn-steps"),
+        });
+        if (userText.includes("慢甲完成") && !userText.includes("慢乙完成")) {
+          // Sibling slowB still running: yield empty silently until slowB finishes
+          return fauxAssistantMessage("");
+        }
+        if (userText.includes("慢乙完成")) {
+          return fauxAssistantMessage([
+            fauxToolCall("update_steps", { steps: [{ title: "慢甲", status: "done" }, { title: "慢乙", status: "done" }] }),
+            fauxToolCall("send_message", { text: "双慢汇总完成", final: true }),
+          ], { stopReason: "toolUse" });
+        }
+        return fauxAssistantMessage([
+          fauxToolCall("update_steps", { steps: [{ title: "核验甲仓", status: "done" }, { title: "核验乙仓", status: "done" }, { title: "汇总结论", status: "done" }] }),
+          fauxToolCall("send_message", { text: JSON.stringify({ allow: true, code: "A-1" }), final: true }),
+        ], { stopReason: "toolUse" });
+      }
+      if (userText.includes("过期窗口测试")) {
+        return fauxAssistantMessage([
+          fauxToolCall("update_steps", { steps: [{ title: "慢甲", status: "in_progress" }, { title: "慢乙", status: "in_progress" }] }),
+          fauxToolCall("subagent", { action: "spawn", task: "慢甲任务", summary: "慢甲核验" }),
+          fauxToolCall("subagent", { action: "spawn", task: "慢乙任务", summary: "慢乙核验" }),
+        ], { stopReason: "toolUse" });
+      }
+      return fauxAssistantMessage(fauxToolCall("send_message", { text: "fallback", final: true }), { stopReason: "toolUse" });
+    };
+    faux.setResponses([respond]);
+    vi.spyOn(models, "openModels").mockImplementation((_env, credentials) => {
+      const registry = createModels({ credentials });
+      registry.setProvider(faux.provider);
+      return registry;
+    });
+
+    try {
+      // Part 1: Parallel subagents finish near each other -> coalesced into ONE parent wake, single Web delivery
+      const req1 = crypto.randomUUID();
+      await t.submitWeb("owner", req1, "核验甲乙两仓");
+      await vi.waitFor(async () => expect(await rows("owner", "SELECT 1 FROM subagents WHERE status='running'")).toHaveLength(2), { timeout: 5_000 });
+      await vi.waitFor(() => expect(parentTurn).toBe(2), { timeout: 5_000 });
+
+      // Child A finishes first while child B is still running -> held in coalesce window without waking parent
+      subAGate.open();
+      await vi.waitFor(async () => {
+        expect(await rows("owner", "SELECT 1 FROM inbound WHERE kind='subagent' AND status='queued'")).toHaveLength(1);
+        expect(await rows("owner", "SELECT 1 FROM subagents WHERE status='running'")).toHaveLength(1);
+      }, { timeout: 5_000 });
+      expect(parentTurn).toBe(2);
+
+      // Child B finishes -> cancels coalesce delay immediately and combines A+B into 1 parent turn + 1 final send
+      subBGate.open();
+      await expect.poll(async () => (await threadView("owner").chatView("owner")).active, { timeout: 5_000 }).toBe(0);
+
+      expect(reportPrompts).toHaveLength(1);
+      expect(reportPrompts[0]!.user).toContain("甲仓温度 4.0°C");
+      expect(reportPrompts[0]!.user).toContain("乙仓温度 4.1°C");
+      expect(parentTurn).toBe(3);
+
+      const webOut1 = await rows<{ text: string; input_id: string }>("owner", "SELECT text, input_id FROM web_outputs ORDER BY rowid");
+      expect(webOut1).toHaveLength(1);
+      expect(webOut1[0]!.text).toBe(JSON.stringify({ allow: true, code: "A-1" }));
+      expect(webOut1[0]!.input_id).toMatch(/^subagent-report:/);
+      const batchRows = await rows<{ turn_id: string | null; coalesced_into: string | null; status: string }>(
+        "owner", "SELECT turn_id, coalesced_into, status FROM inbound WHERE kind='subagent' ORDER BY rowid",
+      );
+      expect(batchRows).toHaveLength(2);
+      expect(batchRows.every(r => r.status === "done" && r.turn_id && r.turn_id === batchRows[0]!.turn_id)).toBe(true);
+      expect(batchRows.filter(r => r.coalesced_into !== null)).toHaveLength(1);
+
+      const view1 = await threadView("owner").chatView("owner");
+      expect(view1.messages.some(m => m.text === "尚无入模记录")).toBe(false);
+
+      // Part 2: Sibling B exceeds coalesce deadline -> report A wakes with sibling identity annotation, then B finishes
+      await runInDurableObject(t, instance => {
+        (instance as unknown as { subagentCoalesceMs: number }).subagentCoalesceMs = 80;
+      });
+      const req2 = crypto.randomUUID();
+      await t.submitWeb("owner", req2, "过期窗口测试");
+      await vi.waitFor(async () => expect(await rows("owner", "SELECT 1 FROM subagents WHERE status='running'")).toHaveLength(2), { timeout: 5_000 });
+      await vi.waitFor(() => expect(parentTurn).toBe(5), { timeout: 5_000 });
+
+      slowAGate.open();
+      await vi.waitFor(() => expect(reportPrompts).toHaveLength(2), { timeout: 5_000 });
+      expect(reportPrompts[1]!.identity).toContain("同批仍有 1 个并行子 agent 运行中");
+      expect(reportPrompts[1]!.identity).toContain("慢乙核验");
+      expect(parentTurn).toBe(6);
+
+      slowBGate.open();
+      await vi.waitFor(async () => expect(await rows("owner", "SELECT 1 FROM inbound WHERE kind='subagent' AND status='done'")).toHaveLength(4), { timeout: 5_000 });
+      await expect.poll(async () => (await threadView("owner").chatView("owner")).active, { timeout: 5_000 }).toBe(0);
+      expect(reportPrompts).toHaveLength(3);
+      expect(reportPrompts[2]!.user).toContain("慢乙完成");
+      const webOuts2 = await rows<{ text: string }>("owner", "SELECT text FROM web_outputs ORDER BY rowid");
+      expect(webOuts2.map(r => r.text)).toEqual([JSON.stringify({ allow: true, code: "A-1" }), "双慢汇总完成"]);
+    } finally {
+      subAGate.open();
+      subBGate.open();
+      slowAGate.open();
+      slowBGate.open();
+    }
+  });
+
+  it("isolates subagent report turns across distinct sourceInputId and execution domains", async () => {
+    const { socket, frames } = await connect(sockets);
+    const t = thread("owner");
+    const faux = fauxProvider({ models: [{ id: "test" }], tokensPerSecond: Infinity });
+    const busyGate = gate();
+    const schedChildGate = gate();
+    const qqOwnerChildGate = gate();
+    const seenReportTurns: { user: string; domain?: string; allowManage: boolean }[] = [];
+    let busyEntered = false;
+
+    // Give QQ owner & autonomous schedule distinct policy domains via toolPolicy while sharing identical QQ channel/user/generation
+    const polSnap = await env.REGISTRY.getByName("main").toolPolicy();
+    await env.REGISTRY.getByName("main").putToolPolicy({
+      ...polSnap.value,
+      autonomous: polSnap.value.autonomous.filter(id => id !== "coding"),
+    }, polSnap.revision);
+
+    const respond: FauxResponseFactory = async transcript => {
+      faux.setResponses([respond]);
+      const isSubagent = transcript.messages.some(m => m.role === "system" && m.sections?.subagent);
+      const user = transcript.messages.findLast(m => m.role === "user");
+      const userText = typeof user?.content === "string" ? user.content : user?.content.map(b => b.type === "text" ? b.text : "").join("") ?? "";
+      const lastMsg = transcript.messages.findLast(m => m.role !== "system");
+
+      if (isSubagent) {
+        if (userText.includes("定时子任务")) { await schedChildGate.promise; return fauxAssistantMessage("定时任务输出"); }
+        if (userText.includes("主人子任务")) { await qqOwnerChildGate.promise; return fauxAssistantMessage("主人任务输出"); }
+        return fauxAssistantMessage("ok");
+      }
+      if (lastMsg?.role === "toolResult") {
+        const lastResText = lastMsg.content.filter(b => b.type === "text").map(b => b.text).join("");
+        if (userText.includes("自主派工请求")) return fauxAssistantMessage("");
+        if (userText.includes("[子 agent 完成]") && seenReportTurns.length) {
+          seenReportTurns[seenReportTurns.length - 1]!.allowManage = !lastResText.includes("unavailable") && !lastResText.includes("denied") && !lastResText.includes("is not a function");
+        }
+        return fauxAssistantMessage(fauxToolCall("send_message", { text: "完成", final: true }), { stopReason: "toolUse" });
+      }
+      if (userText.includes("自主派工请求")) {
+        return fauxAssistantMessage([
+          fauxToolCall("subagent", { action: "spawn", task: "定时子任务", summary: "定时检查" }),
+        ], { stopReason: "toolUse" });
+      }
+      if (userText.includes("主人派工请求")) {
+        return fauxAssistantMessage([
+          fauxToolCall("subagent", { action: "spawn", task: "主人子任务", summary: "主人检查" }),
+          fauxToolCall("send_message", { text: "主人已派出", final: true }),
+        ], { stopReason: "toolUse" });
+      }
+      if (userText.includes("占位阻塞回合")) {
+        busyEntered = true;
+        await busyGate.promise;
+        return fauxAssistantMessage(fauxToolCall("send_message", { text: "占位结束", final: true }), { stopReason: "toolUse" });
+      }
+      if (userText.includes("[子 agent 完成]")) {
+        const identity = extractTurnContextSection(userText, "turn-identity");
+        seenReportTurns.push({
+          user: userText,
+          domain: identity.includes("owner") ? "owner" : "other",
+          allowManage: false,
+        });
+        // Probe domain-sensitive codemode r2_list to confirm autonomous report doesn't inherit owner coding permission
+        return fauxAssistantMessage([
+          fauxToolCall("codemode", { code: "return await tools.r2_list({});" }),
+        ], { stopReason: "toolUse" });
+      }
+      return fauxAssistantMessage(fauxToolCall("send_message", { text: "ok", final: true }), { stopReason: "toolUse" });
+    };
+    faux.setResponses([respond]);
+    vi.spyOn(models, "openModels").mockImplementation((_env, credentials) => {
+      const registry = createModels({ credentials });
+      registry.setProvider(faux.provider);
+      return registry;
+    });
+
+    try {
+      // 1) Spawn an autonomous schedule subagent (QQ channel) and an owner QQ subagent (same channel/user/generation, distinct sourceInputId & domain)
+      expect(await t.deliverAutonomous({ messageId: "schedule:run_isolate_1", text: "自主派工请求" })).toBe("accepted");
+      await vi.waitFor(async () => expect(await rows("owner", "SELECT 1 FROM subagents WHERE status='running'")).toHaveLength(1), { timeout: 5_000 });
+      await expect.poll(async () => (await rows<{ status: string }>("owner", "SELECT status FROM inbound WHERE message_id='schedule:run_isolate_1'"))[0]?.status, { timeout: 5_000 }).toBe("done");
+
+      const rOwnerSpawn = t.submit(input(81, "主人派工请求", 10000001));
+      reply(socket, (await action(frames, 0, "send_private_msg")).echo);
+      expect(await rOwnerSpawn).toEqual({ status: "done" });
+      await vi.waitFor(async () => expect(await rows("owner", "SELECT 1 FROM subagents WHERE status='running'")).toHaveLength(2), { timeout: 5_000 });
+
+      // 2) Hold a busy parent turn so BOTH distinct-domain/distinct-sourceInputId subagent reports queue together in inbound
+      const rBusy = t.submit(input(82, "占位阻塞回合", 10000001));
+      await vi.waitFor(() => expect(busyEntered).toBe(true), { timeout: 5_000 });
+
+      schedChildGate.open();
+      qqOwnerChildGate.open();
+      await vi.waitFor(async () => {
+        expect(await rows("owner", "SELECT 1 FROM subagents WHERE status='running'")).toHaveLength(0);
+        expect(await rows("owner", "SELECT 1 FROM inbound WHERE kind='subagent' AND status='queued'")).toHaveLength(2);
+      }, { timeout: 5_000 });
+
+      // Release busy turn -> both queued subagent reports MUST run as TWO separate isolated turns (distinct turn_id, coalesced_into=NULL)
+      busyGate.open();
+      reply(socket, (await action(frames, 1, "send_private_msg")).echo);
+      expect(await rBusy).toEqual({ status: "done" });
+
+      reply(socket, (await action(frames, 2, "send_private_msg")).echo);
+      reply(socket, (await action(frames, 3, "send_private_msg")).echo);
+      await vi.waitFor(async () => expect(await rows("owner", "SELECT 1 FROM inbound WHERE kind='subagent' AND status='done'")).toHaveLength(2), { timeout: 5_000 });
+
+      const reportRows = await rows<{ turn_id: string | null; coalesced_into: string | null }>(
+        "owner", "SELECT turn_id, coalesced_into FROM inbound WHERE kind='subagent' ORDER BY rowid",
+      );
+      expect(reportRows).toHaveLength(2);
+      expect(reportRows.every(r => r.coalesced_into === null && r.turn_id !== null)).toBe(true);
+      expect(new Set(reportRows.map(r => r.turn_id)).size).toBe(2);
+      expect(seenReportTurns).toHaveLength(2);
+      expect(seenReportTurns[0]!.user).toContain("定时任务输出");
+      expect(seenReportTurns[0]!.user).not.toContain("主人任务输出");
+      expect(seenReportTurns[1]!.user).toContain("主人任务输出");
+      expect(seenReportTurns[1]!.user).not.toContain("定时任务输出");
+      // Autonomous domain had 'coding' removed -> denied; owner domain keeps coding access
+      expect(seenReportTurns[0]!.allowManage).toBe(false);
+      expect(seenReportTurns[1]!.allowManage).toBe(true);
+    } finally {
+      busyGate.open();
+      schedChildGate.open();
+      qqOwnerChildGate.open();
     }
   });
 });
