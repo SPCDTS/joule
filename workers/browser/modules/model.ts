@@ -3,6 +3,7 @@ import {
   downloadBlob,
   escapeHtml,
   fsHeroMetricHTML,
+  setHtml,
   specGridHTML,
   stageHeaderHTML,
   stageJouleFootHTML,
@@ -416,7 +417,7 @@ export function renderModel(el: HTMLElement, state: D7State, ctx: ModCtx): Modul
         .join("")
     : `<tr><td colspan="4" class="muted">暂无可用模型目录</td></tr>`;
 
-  el.innerHTML = `
+  setHtml(el, `
     ${stageHeaderHTML(
       "model",
       state,
@@ -598,7 +599,7 @@ export function renderModel(el: HTMLElement, state: D7State, ctx: ModCtx): Modul
         { label: "省流", prompt: "后台切 deepseek-flash + low", reply: "后台已切 faux/deepseek-flash (low)", action: "save_bg" },
       ],
       ctx.replies,
-    )}`;
+    )}`);
 
   el.querySelectorAll<HTMLElement>("[data-m-prov-pick]").forEach((card) =>
     card.addEventListener("click", () => {

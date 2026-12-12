@@ -252,8 +252,70 @@
 
 #module-stage[data-module="cron"] .cron-form-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1.3fr) 108px minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1.2fr) 128px minmax(0, 1fr);
   gap: 8px;
+}
+
+#module-stage[data-module="cron"] .cron-subfields {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+#module-stage[data-module="cron"] .cron-inline-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--muted);
+}
+
+#module-stage[data-module="cron"] .cron-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+#module-stage[data-module="cron"] .cron-preview {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--accent);
+  padding: 5px 8px;
+  background: rgba(7, 187, 209, 0.06);
+  border: 1px solid rgba(7, 187, 209, 0.22);
+  border-radius: 2px;
+}
+
+#module-stage[data-module="cron"] .cron-error {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: #ff9c87;
+  padding: 5px 8px;
+  background: rgba(255, 90, 54, 0.08);
+  border: 1px solid rgba(255, 90, 54, 0.42);
+  border-radius: 2px;
+}
+
+#module-stage[data-module="cron"] .cron-runs-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-top: 4px;
+}
+
+#module-stage[data-module="cron"] .cron-run-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--muted);
 }
 
 #module-stage[data-module="cron"] .cron-form-foot {

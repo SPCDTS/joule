@@ -1,22 +1,14 @@
 import {
   escapeHtml,
   fmtSec,
+  loadModuleRenderer,
   MODULE_SUBTABS,
-  renderChat,
-  renderCron,
-  renderDiag,
-  renderEvents,
-  renderMcp,
-  renderMemory,
-  renderModel,
-  renderProposal,
-  renderQQ,
-  renderSandbox,
-  renderUsage,
+  setHtml,
   type ModCtx,
   type ModuleCommandMutator,
+  type ModuleRenderer,
 } from "./d7-modules";
-import { mountJoulePixels } from "./d7-pixel";
+import type { JoulePixelHandle } from "./d7-pixel";
 import { CHAT_16, createInitialState } from "./d7-state";
 import { createD7Sync, type D7SyncController } from "./d7-sync";
 
@@ -174,7 +166,13 @@ declare global {
   }
 }
 
-export function bootD7Admin(): void {
+export interface BootD7AppOptions {
+  preauthenticated?: boolean;
+  justUnlocked?: boolean;
+  pixelPromise?: Promise<JoulePixelHandle | null> | null;
+}
+
+export function bootD7App(opts: BootD7AppOptions = {}): void {
   const DPR = Math.min(2, window.devicePixelRatio || 1);
   const MAX_AMBIENT_PARTICLES = 260;
   const SVG_NS = "http://www.w3.org/2000/svg";
@@ -589,11 +587,21 @@ export function bootD7Admin(): void {
 
   /* ---------------- Core Joule Pixel Canvas ---------------- */
   const jouleCanvas = document.getElementById("joule-canvas") as HTMLCanvasElement | null;
-  const pixelHandle = jouleCanvas ? mountJoulePixels(jouleCanvas) : null;
-  pixelHandle?.redraw();
+  let pixelHandle: JoulePixelHandle | null = null;
+  if (opts.pixelPromise) {
+    void opts.pixelPromise.then((h) => {
+      pixelHandle = h;
+      pixelHandle?.redraw();
+    });
+  } else if (jouleCanvas) {
+    void import("./d7-pixel").then(({ mountJoulePixels }) => {
+      pixelHandle = mountJoulePixels(jouleCanvas);
+      pixelHandle.redraw();
+    });
+  }
 
   const NODES = [
-    { id: "qq", x: -370, y: -205, title: "QQ" },
+    { id: "qq", x: -370, y: -205, title: "IM" },
     { id: "model", x: 0, y: -285, title: "模型" },
     { id: "memory", x: 370, y: -205, title: "记忆" },
     { id: "events", x: 470, y: -10, title: "事件源" },
@@ -606,7 +614,7 @@ export function bootD7Admin(): void {
 
   const PANELS = [
     { id: "chat", name: "对话", glyph: "▸", desc: "与 Joule 对话", keywords: "chat conversation thread subagent trace" },
-    { id: "qq", name: "QQ", glyph: "▓", desc: "QQ", keywords: "qq onebot bridge circuit group" },
+    { id: "qq", name: "IM", glyph: "▓", desc: "IM 通道", keywords: "im qq onebot napcat bridge circuit group" },
     { id: "usage", name: "用量", glyph: "▮", desc: "用量", keywords: "usage ledger token cost otlp" },
     { id: "model", name: "模型", glyph: "❖", desc: "模型", keywords: "model llm codex oauth effort" },
     { id: "memory", name: "记忆", glyph: "◈", desc: "记忆", keywords: "memory skill vault mind" },
@@ -635,9 +643,12 @@ export function bootD7Admin(): void {
   const jouleWrap = document.getElementById("joule-wrap")!;
   const coreStatusPill = document.getElementById("core-status-pill")!;
   const coreStatusText = document.getElementById("core-status-text")!;
+  const isLocalhost = typeof location !== "undefined" && (location.hostname === "127.0.0.1" || location.hostname === "localhost");
+  const loginForm = document.getElementById("login-form") as HTMLFormElement;
+  const loginToken = document.getElementById("login-token") as HTMLInputElement;
+  const loginMessageEl = document.getElementById("login-message")!;
   const commandBox = document.getElementById("command-box") as HTMLFormElement;
   const commandInput = document.getElementById("command-input") as HTMLInputElement;
-  const loginErrorEl = document.getElementById("login-error")!;
   const bubbleHost = document.getElementById("bubble-host")!;
   const suggestPop = document.getElementById("suggest-pop")!;
   const moduleBackdrop = document.getElementById("module-backdrop")!;
@@ -645,6 +656,7 @@ export function bootD7Admin(): void {
   const jouleDockBadge = document.getElementById("joule-dock-badge") as HTMLButtonElement;
   const jouleDockArrow = document.getElementById("joule-dock-arrow")!;
   const toastEl = document.getElementById("toast")!;
+  const statusEl = document.getElementById("status")!;
   const fpsReadout = document.getElementById("fps-readout")!;
   const liveWsPill = document.getElementById("live-ws-pill")!;
   const liveWsText = document.getElementById("live-ws-text")!;
@@ -653,13 +665,15 @@ export function bootD7Admin(): void {
   const btnZoomOut = document.getElementById("btn-zoom-out")!;
   const btnPanorama = document.getElementById("btn-panorama")!;
   const commitEl = document.getElementById("commit")!;
-  const logoutBtn = document.getElementById("logout")!;
+  const logoutBtn = document.getElementById("logout") as HTMLButtonElement;
 
   let toastTimer: ReturnType<typeof setTimeout> | undefined;
   function showToast(msg: string, isError = false): void {
     toastEl.textContent = msg;
     toastEl.classList.toggle("is-error", isError);
     toastEl.classList.add("show");
+    statusEl.textContent = msg;
+    statusEl.dataset.tone = isError ? "error" : "ok";
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => toastEl.classList.remove("show"), 2500);
   }
@@ -934,7 +948,8 @@ export function bootD7Admin(): void {
     const jouleW = 260;
     const jouleH = 175;
     const statusCy = -(jouleH * 0.5 + 6 + statusH * 0.5);
-    const cmdInputH = commandInput.offsetHeight || 36;
+    const activeInput = state.authenticated ? commandInput : loginToken;
+    const cmdInputH = activeInput.offsetHeight || 36;
     const cmdTop = jouleH * 0.5 + 4;
     const cmdBottom = cmdTop + cmdInputH + 14;
     return {
@@ -1043,7 +1058,7 @@ export function bootD7Admin(): void {
       rec.socketCore.setAttribute("y", (first.y - 2).toFixed(1));
       rec.socketNode.setAttribute("x", (last.x - 2).toFixed(1));
       rec.socketNode.setAttribute("y", (last.y - 2).toFixed(1));
-      rec.vias.innerHTML = "";
+      rec.vias.replaceChildren();
       for (let i = 1; i < pts.length - 1; i++) {
         const pt = pts[i]!;
         const v = document.createElementNS(SVG_NS, "rect");
@@ -1059,7 +1074,7 @@ export function bootD7Admin(): void {
   }
 
   function buildEdges(): void {
-    edgesSvg.innerHTML = "";
+    edgesSvg.replaceChildren();
     edgeRecords.length = 0;
     for (const node of NODES) {
       const g = document.createElementNS(SVG_NS, "g");
@@ -1587,7 +1602,7 @@ export function bootD7Admin(): void {
   }
 
   function measureStageRestRig(id = diveFocusId, captureHubOrigin = false): void {
-    if (!id || !moduleStage.innerHTML) return;
+    if (!id || !moduleStage.hasChildNodes()) return;
     const prevTransform = moduleStage.style.transform;
     moduleStage.style.transform = "";
     const sRect = moduleStage.getBoundingClientRect();
@@ -1629,8 +1644,10 @@ export function bootD7Admin(): void {
     const chromeAlpha = Math.max(0, 1 - retractPhase * 2.4);
     coreStatusPill.style.opacity = chromeAlpha.toFixed(3);
     coreStatusPill.style.pointerEvents = diveClock < 0.04 ? "auto" : "none";
+    loginForm.style.opacity = chromeAlpha.toFixed(3);
+    loginForm.style.pointerEvents = !state.authenticated && diveClock < 0.04 ? "auto" : "none";
     commandBox.style.opacity = chromeAlpha.toFixed(3);
-    commandBox.style.pointerEvents = diveClock < 0.04 ? "auto" : "none";
+    commandBox.style.pointerEvents = state.authenticated && diveClock < 0.04 ? "auto" : "none";
 
     const stageFade = Math.max(0, Math.min(1, (panPhase - 0.04) / 0.64));
     const handoff = Math.max(0, Math.min(1, (diveClock - 0.8) / 0.16));
@@ -1661,8 +1678,8 @@ export function bootD7Admin(): void {
       moduleStage.style.opacity = "";
       moduleStage.style.pointerEvents = "";
     }
-    if (!activeModule && diveClock <= 0.38 && moduleStage.innerHTML) {
-      moduleStage.innerHTML = "";
+    if (!activeModule && diveClock <= 0.38 && moduleStage.hasChildNodes()) {
+      moduleStage.replaceChildren();
       delete moduleStage.dataset.module;
       delete moduleStage.dataset.port;
       delete moduleBackdrop.dataset.port;
@@ -1804,7 +1821,7 @@ export function bootD7Admin(): void {
   }
 
   function updateStageChassisOutline(el = moduleStage): void {
-    if (!el || !el.innerHTML) return;
+    if (!el || !el.hasChildNodes()) return;
     const port = el.dataset.port as DockPort | undefined;
     const spec = getStagePocketSpec(port);
     const W = el.offsetWidth;
@@ -1925,7 +1942,7 @@ export function bootD7Admin(): void {
   }
 
   function syncPortalGeometry(): void {
-    portalTraceSvg.innerHTML = "";
+    portalTraceSvg.replaceChildren();
     portalTraceSampler = null;
     if (!diveFocusId || diveClock < 0.38) { portalTraceSvg.style.opacity = "0"; return; }
     portalTraceSvg.style.opacity = "1";
@@ -2015,15 +2032,21 @@ export function bootD7Admin(): void {
     setTimeout(() => anchorEl.classList.remove("is-anchor-pulsing"), 440);
   }
 
-  const ROUTE_MODULE_SET = new Set(["chat", "model", "usage", "qq", "memory", "events", "cron", "sandbox", "mcp", "proposals", "diag"]);
+  const ROUTE_MODULE_SET = new Set(["chat", "model", "usage", "qq", "im", "memory", "events", "cron", "sandbox", "mcp", "proposals", "diag"]);
+
+  function normalizeModuleId(id: string): string {
+    return id === "im" ? "qq" : id;
+  }
 
   function parseRouteHash(): { module: string | null; subtab: string | null } {
     const raw = location.hash.replace(/^#/, "");
     if (!raw) return { module: null, subtab: null };
     if (raw.startsWith("v=")) {
       const val = decodeURIComponent(raw.slice(2));
-      const [m, sub] = val.split("/");
-      if (m && ROUTE_MODULE_SET.has(m)) {
+      const [rawMod, rawSub] = val.split("/");
+      if (rawMod && ROUTE_MODULE_SET.has(rawMod)) {
+        const m = normalizeModuleId(rawMod);
+        const sub = m === "memory" && rawSub === "memory-mind" ? "commitments" : rawSub;
         const subs = MODULE_SUBTABS[m];
         const validSub = subs && sub && subs.includes(sub) ? sub : null;
         return { module: m, subtab: validSub };
@@ -2036,6 +2059,7 @@ export function bootD7Admin(): void {
     if (!state.authenticated) return;
     let nextHash = "";
     if (activeModule) {
+      const routeId = activeModule === "qq" ? "im" : activeModule;
       const subs = MODULE_SUBTABS[activeModule];
       const sub =
         activeModule === "memory"
@@ -2049,7 +2073,7 @@ export function bootD7Admin(): void {
                 : activeModule === "diag"
                   ? state.diag.subtab
                   : "";
-      nextHash = subs && sub && subs.includes(sub) ? `#v=${activeModule}/${sub}` : `#v=${activeModule}`;
+      nextHash = subs && sub && subs.includes(sub) ? `#v=${routeId}/${sub}` : `#v=${routeId}`;
     }
     if (location.hash === nextHash) return;
     const url = location.pathname + location.search + nextHash;
@@ -2058,21 +2082,20 @@ export function bootD7Admin(): void {
   }
 
   function applyLockState(): void {
-    document.body.classList.toggle("is-locked", !state.authenticated);
-    if (!state.authenticated) {
-      commandInput.type = "password";
-      commandInput.placeholder = "管理员口令";
-      commandInput.setAttribute("aria-label", "管理员口令");
+    const locked = !state.authenticated;
+    document.body.classList.toggle("is-locked", locked);
+    loginForm.hidden = !locked;
+    commandBox.hidden = locked;
+    logoutBtn.hidden = locked;
+    if (locked) {
       commandInput.value = "";
     } else {
-      commandInput.type = "text";
-      commandInput.placeholder = "提问或 /";
-      commandInput.setAttribute("aria-label", "提问或 /");
+      loginToken.value = "";
       commandInput.value = "";
       state.loginError = "";
     }
-    loginErrorEl.textContent = state.loginError || "";
-    loginErrorEl.classList.toggle("is-visible", Boolean(state.loginError));
+    loginMessageEl.textContent = state.loginError || "";
+    loginMessageEl.classList.toggle("is-visible", Boolean(state.loginError));
   }
 
   function lockSessionUI(): void {
@@ -2080,12 +2103,13 @@ export function bootD7Admin(): void {
     state.authenticated = false;
     state.envMenuOpen = false;
     envPop.classList.remove("open");
+    envPop.hidden = true;
     hideSuggestions();
-    bubbleHost.innerHTML = "";
+    bubbleHost.replaceChildren();
     history.replaceState(null, "", location.pathname + location.search);
     applyLockState();
     refreshDynamicUI();
-    requestAnimationFrame(() => commandInput.focus({ preventScroll: true }));
+    requestAnimationFrame(() => loginToken.focus({ preventScroll: true }));
   }
 
   function unlockSessionUI(): void {
@@ -2111,11 +2135,13 @@ export function bootD7Admin(): void {
     else if (id === "diag") state.diag.subtab = subtab as typeof state.diag.subtab;
   }
 
-  function enterModule(id: string, opts: { subtab?: string | null; thread?: string; turnId?: string; skipPush?: boolean } = {}): void {
+  function enterModule(rawId: string, opts: { subtab?: string | null; thread?: string; turnId?: string; skipPush?: boolean } = {}): void {
     if (!state.authenticated) return;
+    const id = normalizeModuleId(rawId);
     if (!PANELS.find((p) => p.id === id)) return;
     state.envMenuOpen = false;
     envPop.classList.remove("open");
+    envPop.hidden = true;
     if (opts.subtab) setModuleSubtab(id, opts.subtab);
     if (id === "chat") {
       if (opts.thread && state.chat.threads.some((t) => t.key === opts.thread)) {
@@ -2147,7 +2173,7 @@ export function bootD7Admin(): void {
     document.body.classList.add("in-module");
     pixelHandle?.redraw();
     flashJouleCore();
-    bubbleHost.innerHTML = "";
+    bubbleHost.replaceChildren();
     moduleStage.scrollTop = 0;
     renderModuleStage(id);
     if (id === "chat") state.chat._justScrolledBottom = false;
@@ -2199,7 +2225,7 @@ export function bootD7Admin(): void {
     if (reducedMotion) {
       diveClock = 0;
       diveFocusId = null;
-      moduleStage.innerHTML = "";
+      moduleStage.replaceChildren();
       delete moduleStage.dataset.module;
       delete moduleStage.dataset.port;
       delete moduleBackdrop.dataset.port;
@@ -2217,7 +2243,8 @@ export function bootD7Admin(): void {
     ensureLoop();
   }
 
-  function toggleModule(id: string): void {
+  function toggleModule(rawId: string): void {
+    const id = normalizeModuleId(rawId);
     if (activeModule === id) returnToHub();
     else enterModule(id);
   }
@@ -2248,13 +2275,13 @@ export function bootD7Admin(): void {
       if (!reducedMotion) shockwaves.push({ wx: qqNode.x, wy: qqNode.y, life: 0, maxLife: 0.85, maxRadius: 140, color: "#ff5a36" });
       qqShakeMag = reducedMotion ? 0 : 10;
       spawnAmbientSpark(qqNode.x, qqNode.y, "#ff5a36", 16, 1.1);
-      showNodeChip("qq", "QQ 1006 断线", true);
+      showNodeChip("qq", "IM 断线 · 1006", true);
     } else if (next === "ready") {
       const qqRec = edgeRecords.find((r) => r.id === "qq");
       if (qqRec && !reducedMotion) qqRec.sweepT = 0;
-      showNodeChip("qq", "QQ 已连接", false);
+      showNodeChip("qq", "IM 在线", false);
     } else {
-      showNodeChip("qq", "QQ 未配置", false);
+      showNodeChip("qq", "IM 未配置", false);
     }
     ensureLoop();
     applyThemeVars();
@@ -2482,19 +2509,24 @@ export function bootD7Admin(): void {
     springNum: (el, targetVal, fmtFn, startVal) => animateSpringNumber(el, targetVal, fmtFn, startVal),
   };
 
+  const loadedRenderers = new Map<string, ModuleRenderer>();
+
   function renderModuleStage(id: string): void {
-    let mutator: ModuleCommandMutator | void = undefined;
-    if (id === "chat") renderChat(moduleStage, state, moduleCtx);
-    else if (id === "model") mutator = renderModel(moduleStage, state, moduleCtx);
-    else if (id === "usage") mutator = renderUsage(moduleStage, state, moduleCtx);
-    else if (id === "qq") mutator = renderQQ(moduleStage, state, moduleCtx);
-    else if (id === "memory") mutator = renderMemory(moduleStage, state, moduleCtx);
-    else if (id === "events") mutator = renderEvents(moduleStage, state, moduleCtx);
-    else if (id === "cron") mutator = renderCron(moduleStage, state, moduleCtx);
-    else if (id === "sandbox") renderSandbox(moduleStage, state, moduleCtx);
-    else if (id === "mcp") renderMcp(moduleStage, state, moduleCtx);
-    else if (id === "proposals") renderProposal(moduleStage, state, moduleCtx);
-    else renderDiag(moduleStage, state, moduleCtx);
+    const renderer = loadedRenderers.get(id);
+    if (!renderer) {
+      currentModuleMutator = null;
+      void loadModuleRenderer(id).then((fn) => {
+        loadedRenderers.set(id, fn);
+        if (activeModule === id) {
+          renderModuleStage(id);
+          measureStageRestRig(id, !stageRigMetrics || stageRigMetrics.id !== id);
+          if (!reducedMotion) syncCoreAndChoreography();
+          syncPortalGeometry();
+        }
+      });
+      return;
+    }
+    const mutator = renderer(moduleStage, state, moduleCtx);
     currentModuleMutator = typeof mutator === "function" ? mutator : null;
     hydrateModuleCommon(id, moduleStage, currentModuleMutator);
   }
@@ -2521,7 +2553,7 @@ export function bootD7Admin(): void {
   }
 
   function buildNodes(): void {
-    nodesLayer.innerHTML = "";
+    nodesLayer.replaceChildren();
     nodeEls.clear();
     for (const node of NODES) {
       const wrap = document.createElement("div");
@@ -2530,7 +2562,7 @@ export function bootD7Admin(): void {
       wrap.dataset.health = getNodeHealth(node.id);
       wrap.style.left = `${node.x}px`;
       wrap.style.top = `${node.y}px`;
-      wrap.innerHTML = `
+      setHtml(wrap, `
         <div class="pixel-obj" role="button" tabindex="0" aria-label="${node.title}">
           <div class="obj-stage">
             <canvas class="obj-sprite" width="88" height="88"></canvas>
@@ -2540,7 +2572,7 @@ export function bootD7Admin(): void {
             <div class="obj-title-row"><span class="obj-pip"></span><span class="obj-title">${node.title}</span></div>
             <span class="obj-metric"></span>
           </div>
-        </div>`;
+        </div>`);
       const trigger = wrap.querySelector<HTMLElement>(".pixel-obj")!;
       trigger.addEventListener("pointerenter", () => startSpriteGlint(node.id));
       trigger.addEventListener("click", (e) => { e.stopPropagation(); if (!state.authenticated) return; toggleModule(node.id); });
@@ -2558,11 +2590,13 @@ export function bootD7Admin(): void {
     liveWsPill.classList.toggle("is-accent", state.liveConnected);
     liveWsText.textContent = state.liveConnected ? "LIVE" : "轮询";
     commitEl.textContent = state.commit;
+    commitEl.title = state.commit;
     drawCoreShield();
     const activeComp = state.diag.components.filter((c) => c.st !== "unconfigured");
     const okComp = activeComp.filter((c) => c.st === "ready").length;
     const totalComp = activeComp.length || 9;
-    coreStatusText.textContent = state.qqHealth === "degraded" ? `${okComp}/${totalComp} · QQ` : `${okComp}/${totalComp}`;
+    coreStatusText.textContent = state.qqHealth === "degraded" ? `${okComp}/${totalComp} · IM` : `${okComp}/${totalComp}`;
+    coreStatusPill.title = state.qqHealth === "degraded" ? "系统诊断 · IM 通道异常" : "系统诊断";
     coreStatusPill.classList.toggle("is-open", activeModule === "diag");
     const needBackPano = !activeModule && (Math.hypot(cam.tx, cam.ty) > 40 || Math.abs(cam.tScale - getOverviewScale()) > 0.08);
     btnPanorama.classList.toggle("is-hidden", !needBackPano);
@@ -2575,7 +2609,7 @@ export function bootD7Admin(): void {
       renderObjectSprite(node.id);
       const metricEl = el.querySelector<HTMLElement>(".obj-metric");
       if (metricEl && !Array.from(activeCounters).some((c) => metricEl.contains(c.el))) {
-        metricEl.innerHTML = getNodeSummaryHTML(node.id);
+        setHtml(metricEl, getNodeSummaryHTML(node.id));
       }
     }
     for (const rec of edgeRecords) {
@@ -2653,14 +2687,14 @@ export function bootD7Admin(): void {
     const sig = filteredPanels.map((p) => p.id).join(",");
     const shouldAnimate = stagger && sig !== lastSuggestSignature && !reducedMotion;
     lastSuggestSignature = sig;
-    suggestPop.innerHTML = filteredPanels
+    setHtml(suggestPop, filteredPanels
       .map(
         (p, idx) => `
       <button type="button" class="suggest-item ${idx === activeSuggestIndex ? "active" : ""} ${shouldAnimate ? "stagger-in" : ""}" style="--stagger-delay:${idx * 22}ms" data-panel="${p.id}" role="option" aria-selected="${idx === activeSuggestIndex}">
         <span class="suggest-left"><span class="suggest-glyph">${p.glyph}</span><span class="suggest-name">${p.name}</span></span>
       </button>`,
       )
-      .join("");
+      .join(""));
     positionSuggestPop();
     suggestPop.classList.add("open");
   }
@@ -2684,7 +2718,7 @@ export function bootD7Admin(): void {
     clearTimeout(bubbleTimer);
     const short = userText.length > 28 ? `${userText.slice(0, 28)}…` : userText;
     const reply = replyOverride || `已受理「${short}」`;
-    bubbleHost.innerHTML = `<div class="chat-bubble px-frame" role="status"><span class="chat-bubble-pip"></span><div class="chat-bubble-text">${escapeHtml(reply)}</div><button type="button" class="chat-bubble-close" aria-label="关闭回复">×</button></div>`;
+    setHtml(bubbleHost, `<div class="chat-bubble px-frame" role="status"><span class="chat-bubble-pip"></span><div class="chat-bubble-text">${escapeHtml(reply)}</div><button type="button" class="chat-bubble-close" aria-label="关闭回复">×</button></div>`);
     const bubble = bubbleHost.querySelector<HTMLElement>(".chat-bubble")!;
     positionChatBubble();
     if (!reducedMotion) {
@@ -2692,9 +2726,9 @@ export function bootD7Admin(): void {
     }
     const dismiss = () => {
       if (!bubble.isConnected) return;
-      if (reducedMotion) { bubbleHost.innerHTML = ""; return; }
+      if (reducedMotion) { bubbleHost.replaceChildren(); return; }
       bubble.animate([{ opacity: 1, transform: "translateY(0)" }, { opacity: 0, transform: "translateY(4px)" }], { duration: 150, easing: "ease-out", fill: "forwards" }).onfinish = () => {
-        if (bubbleHost.contains(bubble)) bubbleHost.innerHTML = "";
+        if (bubbleHost.contains(bubble)) bubbleHost.replaceChildren();
       };
     };
     bubble.querySelector(".chat-bubble-close")?.addEventListener("click", dismiss);
@@ -2712,8 +2746,12 @@ export function bootD7Admin(): void {
       if (state.authenticated) {
         unlockSessionUI();
       } else {
+        if (activeModule) returnToHub({ skipHash: true });
         applyLockState();
         refreshDynamicUI();
+        requestAnimationFrame(() => {
+          if (!state.authenticated && !activeModule) loginToken.focus({ preventScroll: true });
+        });
       }
     },
     syncHudAndTopology: () => {
@@ -2738,7 +2776,15 @@ export function bootD7Admin(): void {
     },
     popEventChip: (modId, text, isErr) => showNodeChip(modId, text, isErr),
     setLiveState: () => refreshDynamicUI(),
-    setEnvSimAvailable: () => {},
+    setEnvSimAvailable: (avail) => {
+      const allowed = Boolean(avail && isLocalhost);
+      state.devSimAvailable = allowed;
+      if (!allowed) {
+        state.envMenuOpen = false;
+        envPop.classList.remove("open");
+        envPop.hidden = true;
+      }
+    },
     flashCore: (color) => flashJouleCore(color),
   });
 
@@ -2746,7 +2792,7 @@ export function bootD7Admin(): void {
   coreStatusPill.addEventListener("click", (e) => { e.stopPropagation(); if (!state.authenticated) return; toggleModule("diag"); });
   jouleWrap.addEventListener("click", (e) => {
     e.stopPropagation();
-    if (!state.authenticated) { commandInput.focus(); return; }
+    if (!state.authenticated) { loginToken.focus({ preventScroll: true }); return; }
     if (activeModule) returnToHub();
     else enterModule("chat");
   });
@@ -2802,7 +2848,9 @@ export function bootD7Admin(): void {
   liveWsPill.addEventListener("click", (e) => {
     e.stopPropagation();
     if (!state.authenticated) return;
-    if (!state.devSimAvailable) {
+    if (!(state.devSimAvailable && isLocalhost)) {
+      envPop.classList.remove("open");
+      envPop.hidden = true;
       if (!state.liveConnected) {
         sync.reconnectLive();
         showToast("正在重连 /admin/live…");
@@ -2812,6 +2860,7 @@ export function bootD7Admin(): void {
       return;
     }
     state.envMenuOpen = !state.envMenuOpen;
+    envPop.hidden = !state.envMenuOpen;
     envPop.classList.toggle("open", state.envMenuOpen);
   });
   envPop.addEventListener("click", (e) => {
@@ -2821,6 +2870,7 @@ export function bootD7Admin(): void {
     const act = btn.dataset.envAct!;
     state.envMenuOpen = false;
     envPop.classList.remove("open");
+    envPop.hidden = true;
     if (act.startsWith("qq:")) setQQHealth(act.slice(3) as HealthTone);
     void sync.triggerDevSim(act);
   });
@@ -2857,35 +2907,40 @@ export function bootD7Admin(): void {
   btnZoomIn.addEventListener("click", () => applyHubZoom(cam.tScale * 1.18));
   btnZoomOut.addEventListener("click", () => applyHubZoom(cam.tScale / 1.18));
 
-  let lastCmdSubmitAt = 0;
+  let lastCmdSubmitAt = -1000;
   let unlockCooldownUntil = 0;
   let loginInFlight = false;
+
+  async function handleLoginSubmit(): Promise<void> {
+    if (state.authenticated || loginInFlight) return;
+    const raw = loginToken.value.trim();
+    loginInFlight = true;
+    try {
+      const ok = await sync.submitLogin(raw);
+      if (ok) {
+        loginToken.value = "";
+        unlockCooldownUntil = performance.now() + 300;
+        showToast("已解锁");
+      } else {
+        if (!reducedMotion) {
+          loginForm.animate(
+            [{ transform: "translateX(-6px)" }, { transform: "translateX(6px)" }, { transform: "translateX(-3px)" }, { transform: "translateX(0)" }],
+            { duration: 240, easing: "ease-out" },
+          );
+        }
+        requestAnimationFrame(() => loginToken.focus({ preventScroll: true }));
+      }
+    } finally {
+      loginInFlight = false;
+    }
+  }
 
   async function handleCommandSubmit(): Promise<void> {
     const nowTs = performance.now();
     if (nowTs - lastCmdSubmitAt < 180) return;
     lastCmdSubmitAt = nowTs;
+    if (!state.authenticated) return;
     const raw = commandInput.value.trim();
-    if (!state.authenticated) {
-      if (loginInFlight) return;
-      loginInFlight = true;
-      try {
-        const ok = await sync.submitLogin(raw);
-        if (ok) {
-          commandInput.value = "";
-          unlockCooldownUntil = performance.now() + 300;
-          showToast("已解锁");
-        } else {
-          if (!reducedMotion) {
-            commandBox.animate([{ transform: "translateX(-6px)" }, { transform: "translateX(6px)" }, { transform: "translateX(-3px)" }, { transform: "translateX(0)" }], { duration: 240, easing: "ease-out" });
-          }
-          requestAnimationFrame(() => commandInput.focus({ preventScroll: true }));
-        }
-      } finally {
-        loginInFlight = false;
-      }
-      return;
-    }
     if (nowTs < unlockCooldownUntil) { commandInput.value = ""; return; }
     if (!raw) {
       if (isFault()) summonModule("diag");
@@ -2905,6 +2960,21 @@ export function bootD7Admin(): void {
     void sync.sendChat(raw);
   }
 
+  loginForm.addEventListener("submit", (e) => { e.preventDefault(); void handleLoginSubmit(); });
+  loginToken.addEventListener("pointerdown", (e) => e.stopPropagation());
+  loginToken.addEventListener("focus", () => loginForm.classList.add("focused"));
+  loginToken.addEventListener("blur", () => loginForm.classList.remove("focused"));
+  loginToken.addEventListener("input", () => {
+    loginForm.classList.add("is-typing");
+    clearTimeout(typingShimmerTimer);
+    typingShimmerTimer = setTimeout(() => loginForm.classList.remove("is-typing"), 500);
+    if (state.loginError) {
+      state.loginError = "";
+      loginMessageEl.textContent = "";
+      loginMessageEl.classList.remove("is-visible");
+    }
+  });
+
   commandBox.addEventListener("submit", (e) => { e.preventDefault(); void handleCommandSubmit(); });
   commandInput.addEventListener("pointerdown", (e) => e.stopPropagation());
   commandInput.addEventListener("focus", () => commandBox.classList.add("focused"));
@@ -2916,11 +2986,6 @@ export function bootD7Admin(): void {
     commandBox.classList.add("is-typing");
     clearTimeout(typingShimmerTimer);
     typingShimmerTimer = setTimeout(() => commandBox.classList.remove("is-typing"), 500);
-    if (!state.authenticated && state.loginError) {
-      state.loginError = "";
-      loginErrorEl.textContent = "";
-      loginErrorEl.classList.remove("is-visible");
-    }
     updateSuggestions((e.target as HTMLInputElement).value);
   });
   suggestPop.addEventListener("mousedown", (e) => e.preventDefault());
@@ -2952,12 +3017,13 @@ export function bootD7Admin(): void {
   document.addEventListener("keydown", (e) => {
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
       e.preventDefault();
-      commandInput.focus();
-      commandInput.select();
+      const target = state.authenticated ? commandInput : loginToken;
+      target.focus();
+      target.select();
       return;
     }
     if (e.key === "Escape") {
-      if (state.envMenuOpen) { state.envMenuOpen = false; envPop.classList.remove("open"); return; }
+      if (state.envMenuOpen) { state.envMenuOpen = false; envPop.classList.remove("open"); envPop.hidden = true; return; }
       if (suggestVisible) { e.preventDefault(); hideSuggestions(); return; }
       if (activeModule) { e.preventDefault(); returnToHub(); }
     }
@@ -2974,8 +3040,8 @@ export function bootD7Admin(): void {
 
   viewport.addEventListener("pointerdown", (e) => {
     if (viewW <= 820) return;
-    if ((e.target as Element).closest("#command-box, .pixel-obj, .core-status-pill, #joule-wrap, #joule-dock-badge, #env-pop, .chat-bubble")) return;
-    if (state.envMenuOpen) { state.envMenuOpen = false; envPop.classList.remove("open"); }
+    if ((e.target as Element).closest("#login-form, #command-box, .pixel-obj, .core-status-pill, #joule-wrap, #joule-dock-badge, #env-pop, .chat-bubble")) return;
+    if (state.envMenuOpen) { state.envMenuOpen = false; envPop.classList.remove("open"); envPop.hidden = true; }
     isDraggingCanvas = true;
     cam.hasMomentum = false;
     viewport.classList.add("is-panning");
@@ -3195,6 +3261,7 @@ export function bootD7Admin(): void {
   });
 
   /* ---------------- Init ---------------- */
+  if (opts.preauthenticated) state.authenticated = true;
   applyLockState();
   buildNodes();
   buildEdges();
@@ -3203,11 +3270,13 @@ export function bootD7Admin(): void {
   syncCameraDOM();
   renderDitherHalo(0, true);
   setFpsIdle();
+  if (opts.justUnlocked) showToast("已解锁");
   void sync.bootSession();
-  requestAnimationFrame(() => commandInput.focus({ preventScroll: true }));
   window.addEventListener("beforeunload", () => {
     if (cronInterval !== null) clearInterval(cronInterval);
     if (rafId !== null) cancelAnimationFrame(rafId);
     pixelHandle?.dispose();
   });
 }
+
+export { bootD7App as bootD7Admin };

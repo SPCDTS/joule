@@ -11,6 +11,7 @@ import {
   seedCookieSessionHint,
 } from "./api";
 import type {
+  ArchivedHistoryEntry,
   AuditLogView,
   ChatMessageItem,
   ChatStepItem,
@@ -35,13 +36,15 @@ import type {
   SandboxFileView,
   SandboxResourceView,
   ScheduleItemView,
+  ScheduleRuleSpec,
   SkillItemView,
   SubagentHistoryEntry,
   TurnSpanItem,
   TurnTraceItem,
 } from "./d7-state";
+import { formatScheduleRuleZh } from "./ops-format";
 import { runtimeHooks } from "./state";
-import { G, isRec, isStr, type MaintenanceOverride, type SourceSettings } from "./types";
+import { G, isCuaBridgeToken, isRec, isStr, type MaintenanceOverride, type SourceSettings } from "./types";
 
 export interface D7SyncCallbacks {
   renderOpenModule(forceId?: string): void;
@@ -64,13 +67,15 @@ export interface D7SyncController {
   triggerDevSim(act: string): Promise<void>;
   hydrateAll(): Promise<void>;
   loadModuleData(id: string): Promise<void>;
+  loadChatThread(threadKey?: string): Promise<void>;
+  loadThreadHistory(threadKey?: string, older?: boolean): Promise<void>;
   sendChat(text: string): Promise<void>;
-  compactChat(): Promise<void>;
-  resetChat(): Promise<void>;
-  stopChat(): Promise<void>;
-  openSubagent(id: string): Promise<void>;
-  cancelSubagent(id: string): Promise<void>;
-  openTurnTrace(turnId: string): Promise<void>;
+  compactChat(threadKey?: string): Promise<void>;
+  resetChat(threadKey?: string): Promise<void>;
+  stopChat(threadKey?: string): Promise<void>;
+  openSubagent(id: string, threadKey?: string): Promise<void>;
+  cancelSubagent(id: string, threadKey?: string): Promise<void>;
+  openTurnTrace(turnId: string, threadKey?: string): Promise<void>;
   downloadChatAsset(scope: string, id: string, name: string): Promise<void>;
   saveModel(patch: {
     model?: { provider: string; id: string; reasoningEffort?: string };
@@ -115,6 +120,21 @@ export interface D7SyncController {
   savePersona(text: string): Promise<void>;
   loadEvents(): Promise<void>;
   toggleSource(id: string, currentlyPaused: boolean): Promise<void>;
+  saveSourceSettings(sourceId: string, settings: SourceSettings): Promise<boolean>;
+  startOutlookOAuth(): Promise<void>;
+  startGitHubConnect(): Promise<void>;
+  completeGitHubConnect(): Promise<boolean>;
+  syncGitHubConnect(userId?: number): Promise<void>;
+  disconnectGitHubConnect(kind: "user" | "installation", id: number): Promise<void>;
+  refreshGitHubCapabilities(): Promise<void>;
+  saveGitHubConfig(patch: {
+    repositoryIds?: { installationId: number; repositoryId: number }[];
+    selections?: string[];
+    rules?: { event: string; actions: "*" | string[]; subject?: "any" | "issue" | "pull_request" }[];
+    commentFilters?: { excludeConnectedUser: boolean; ignoreBots: boolean };
+    paused?: boolean;
+    settings?: SourceSettings;
+  }): Promise<boolean>;
   saveGitHubRules(rules: { event: string; actions: "*" | string[]; subject?: "any" | "issue" | "pull_request" }[], paused?: boolean): Promise<void>;
   createMailbox(local: string): Promise<void>;
   selectMailbox(address: string): Promise<void>;
@@ -123,7 +143,8 @@ export interface D7SyncController {
   sendMail(draft: { from: string; to: string; subject: string; text: string; replyToId?: string }): Promise<boolean>;
   loadAuditLogs(): Promise<void>;
   loadSchedules(): Promise<void>;
-  createSchedule(input: { name: string; prompt: string; kind: string; expr: string }): Promise<void>;
+  createSchedule(input: { name: string; prompt: string; rule?: ScheduleRuleSpec; kind?: string; expr?: string }): Promise<boolean>;
+  updateSchedule(id: string, input: { name?: string; prompt?: string; rule?: ScheduleRuleSpec }): Promise<boolean>;
   scheduleAction(id: string, action: "pause" | "resume" | "run-now" | "delete"): Promise<void>;
   loadWorkspace(sandboxId?: string): Promise<void>;
   createSandboxResource(label: string, storage: "scratch" | "layerfs"): Promise<void>;
@@ -139,12 +160,27 @@ export interface D7SyncController {
   gcSandbox(): Promise<void>;
   loadMcp(): Promise<void>;
   mcpManageAction(action: "put" | "login" | "probe" | "activate" | "disable" | "remove", payload: Record<string, unknown>): Promise<void>;
+  loginMcpServer(serverId: string): Promise<string | null>;
+  logoutMcpServer(serverId: string): Promise<void>;
   saveMcpSecret(serverId: string, expectedRevision: string, header: string, val: string): Promise<void>;
   refreshMcpOAuth(serverId: string): Promise<void>;
+  cuaSetup(token: string): Promise<boolean>;
   cuaPair(): Promise<void>;
   cuaRename(space: string, name: string, expectedName: string, expectedRevision: string): Promise<void>;
   cuaTestDevice(id: string): Promise<void>;
   addAndroidDevice(id: string, name: string, url: string): Promise<void>;
+  saveAndroidDevice(input: {
+    id: string;
+    name?: string;
+    url: string;
+    auth: "token" | "oauth";
+    token?: string;
+    scope?: string;
+    enabled?: boolean;
+    expectedRevision?: string;
+  }): Promise<boolean>;
+  startAndroidOAuth(space: string): Promise<string | null>;
+  deleteAndroidDevice(space: string, expectedRevision: string): Promise<boolean>;
   startCloudflare(): Promise<void>;
   cloudflareDecision(id: string, decision: "approve" | "reject"): Promise<void>;
   loadProposals(): Promise<void>;
@@ -160,7 +196,7 @@ export interface D7SyncController {
 
 const COMP_META: { key: "worker" | "bridge" | "model" | "requests" | "r2" | "events" | "schedule" | "sandbox" | "mcp"; name: string }[] = [
   { key: "worker", name: "Worker" },
-  { key: "bridge", name: "QQ Bridge" },
+  { key: "bridge", name: "IM Bridge" },
   { key: "model", name: "模型" },
   { key: "requests", name: "账本" },
   { key: "r2", name: "R2" },
@@ -185,7 +221,7 @@ const ERROR_TEXT: Record<string, string> = {
   invalid_request: "请求格式无效",
   invalid_query: "查询参数无效",
   not_found: "目标记录不存在",
-  mind_memory_conflict: "该领域下已存在相同记忆",
+  mind_memory_conflict: "已存在相同内容的有效记忆",
   sandbox_in_use: "沙箱仍有子任务在运行，暂不能回收",
   cannot_delete_default_sandbox: "默认 owner 工作区不可删除",
   unavailable: "当前服务暂不可用",
@@ -474,7 +510,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
 
   const loadHealth = async () => {
     const h = await readApi(G.health, "GET", "/admin/health");
-    state.commit = h.commit.slice(0, 7);
+    state.commit = h.commit;
     const items: DiagComponentItem[] = COMP_META.map(({ key, name }) => {
       const status = h.components[key];
       let note = status === "ready" ? "正常" : status === "unconfigured" ? "未配置" : status === "degraded" ? "降级" : "不可用";
@@ -506,7 +542,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
 
   const loadOverview = async () => {
     const o = await readApi(G.overview, "GET", "/admin/overview");
-    state.commit = o.commit.slice(0, 7);
+    state.commit = o.commit;
     const qqUnconf = !o.bridge.connected && !o.configured.NAPCAT_TOKEN && !o.configured.QQ_OWNER;
     state.qqHealth = o.bridge.connected ? "ready" : qqUnconf ? "unconfigured" : "degraded";
     state.qq.selfId = o.bridge.selfId ?? null;
@@ -609,16 +645,75 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     };
   };
 
-  const loadChat = async () => {
+  const syncSandboxUrlParam = (wsId: string, isDefault: boolean) => {
+    if (typeof location === "undefined" || typeof history === "undefined") return;
+    try {
+      const url = new URL(location.href);
+      const prev = url.searchParams.get("sandboxId");
+      const next = !isDefault && wsId && wsId !== "owner" ? wsId : null;
+      if (prev === next) return;
+      if (next) url.searchParams.set("sandboxId", next);
+      else url.searchParams.delete("sandboxId");
+      history.replaceState(null, "", url.pathname + url.search + location.hash);
+    } catch {}
+  };
+
+  let pendingCfOAuth: { state: string; code: string } | null = null;
+  let pendingOutlookOAuth: { state: string; code: string; error?: string } | null = null;
+
+  const captureOAuthCallbacks = () => {
+    if (typeof location === "undefined") return;
+    try {
+      const hash = location.hash || "";
+      if (hash.startsWith("#cloudflare?")) {
+        const q = new URLSearchParams(hash.slice(12));
+        pendingCfOAuth = { state: q.get("state") ?? "", code: q.get("code") ?? "" };
+        if (typeof history !== "undefined") history.replaceState(null, "", location.pathname + location.search);
+        return;
+      }
+      const sp = new URLSearchParams(location.search);
+      if (sp.has("code") && sp.has("state")) {
+        pendingOutlookOAuth = {
+          state: sp.get("state") ?? "",
+          code: sp.get("code") ?? "",
+          ...(sp.has("error") ? { error: sp.get("error") ?? "error" } : {}),
+        };
+        sp.delete("code");
+        sp.delete("state");
+        sp.delete("error");
+        const nextSearch = sp.toString();
+        if (typeof history !== "undefined") {
+          history.replaceState(null, "", location.pathname + (nextSearch ? `?${nextSearch}` : "") + location.hash);
+        }
+        return;
+      }
+      if (hash.startsWith("#") && !hash.startsWith("#v=")) {
+        const hq = new URLSearchParams(hash.slice(1));
+        if (hq.has("state") && (hq.has("code") || hq.has("error"))) {
+          pendingOutlookOAuth = {
+            state: hq.get("state") ?? "",
+            code: hq.get("code") ?? "",
+            ...(hq.has("error") ? { error: hq.get("error") ?? "error" } : {}),
+          };
+          if (typeof history !== "undefined") history.replaceState(null, "", location.pathname + location.search);
+        }
+      }
+    } catch {}
+  };
+
+  const loadChat = async (threadKey = state.chat.activeThread || "owner") => {
+    const tKey = threadKey || "owner";
     const [view, subs] = await Promise.all([
-      readApi(G.chatView, "GET", "/admin/threads/owner/chat?limit=40"),
-      readApi(G.subagents, "GET", "/admin/threads/owner/subagents"),
+      readApi(G.chatView, "GET", `/admin/threads/${encodeURIComponent(tKey)}/chat?limit=40`),
+      readApi(G.subagents, "GET", `/admin/threads/${encodeURIComponent(tKey)}/subagents`).catch(() => []),
     ]);
-    state.chat.turnRunning = view.active > 0;
-    state.memory.activeTurnRunning = view.active > 0;
-    const ownerThread = state.chat.threads.find((t) => t.key === "owner");
-    if (ownerThread) {
-      ownerThread.subagents = subs.map((s) => ({
+    if (tKey === state.chat.activeThread) {
+      state.chat.turnRunning = view.active > 0;
+      state.memory.activeTurnRunning = view.active > 0;
+    }
+    const targetThread = state.chat.threads.find((t) => t.key === tKey);
+    if (targetThread) {
+      targetThread.subagents = subs.map((s) => ({
         id: s.id,
         status: s.status,
         summary: s.summary || s.task || s.id.slice(0, 8),
@@ -632,7 +727,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     if (turnIds.length) {
       const tp = new URLSearchParams();
       for (const tid of turnIds.slice(-8)) tp.append("turn", tid);
-      const prog = await readApi(G.progress, "GET", `/admin/threads/owner/progress?${tp.toString()}`).catch(() => []);
+      const prog = await readApi(G.progress, "GET", `/admin/threads/${encodeURIComponent(tKey)}/progress?${tp.toString()}`).catch(() => []);
       for (const item of prog) {
         if (item.turnId && Array.isArray(item.steps)) {
           progressMap.set(
@@ -645,11 +740,11 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         }
       }
     }
-    state.chat.messagesByThread.owner = view.messages.map((m): ChatMessageItem => ({
+    state.chat.messagesByThread[tKey] = view.messages.map((m): ChatMessageItem => ({
       id: m.id,
       source: m.source,
       role: m.role,
-      name: m.name || (m.source === "qq" ? "QQ" : m.source === "mail" ? "Mail" : undefined),
+      name: m.name || (m.source === "qq" ? "IM" : m.source === "mail" ? "Mail" : undefined),
       at: fmtShortClock(m.at),
       atMs: m.at,
       turnId: m.turnId,
@@ -671,8 +766,9 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     state.chat._scrollToBottom = true;
   };
 
-  const loadTurnTrace = async (turnId: string) => {
-    const trace = await readApi(G.turnTrace, "GET", `/admin/threads/owner/trace?turn=${encodeURIComponent(turnId)}`);
+  const loadTurnTrace = async (turnId: string, threadKey = state.chat.activeThread || "owner") => {
+    const tKey = threadKey || "owner";
+    const trace = await readApi(G.turnTrace, "GET", `/admin/threads/${encodeURIComponent(tKey)}/trace?turn=${encodeURIComponent(turnId)}`);
     const originMs = trace.started || Date.now();
     const spans: TurnSpanItem[] = trace.observations.map((obs) => {
       const startMs = Math.max(0, obs.started - originMs);
@@ -1059,16 +1155,19 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     ]);
     const list: EventSourceView[] = [];
     for (const s of srcView.sources) {
+      if (s.id === "github") continue;
       const addr = s.id === "outlook" ? (srcView.outlook?.address ?? undefined) : undefined;
+      const reauth = s.id === "outlook" ? Boolean(srcView.outlook?.reauth) : false;
       list.push({
         id: s.id,
         name: s.id === "outlook" ? "Outlook" : s.id === "gmail" ? "Gmail" : s.id === "mailbox" ? "Joule 邮箱" : s.id,
-        oauth: s.configured ? (addr || (s.paused ? "已暂停" : s.degraded ? "降级" : "已连接")) : "未连接",
+        oauth: reauth ? "授权失效" : s.configured ? (addr || (s.paused ? "已暂停" : s.degraded ? "降级" : "已连接")) : "未连接",
         addr,
         last: s.lastPollAt ? fmtClock(s.lastPollAt) : "—",
         enabled: !s.paused,
         degraded: s.degraded,
         canPause: true,
+        reauth,
         rules: [`${s.settings.intervalS}s`, `${s.settings.budgetPerHour}/h`],
         intervalS: s.settings.intervalS,
         mergeWindowS: s.settings.mergeWindowS,
@@ -1077,10 +1176,48 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         held: s.held,
         failures: s.failures,
         lastErrorCode: s.lastErrorCode ?? undefined,
+        filters: {
+          requireLabels: [...(s.settings.filters?.requireLabels ?? [])],
+          excludeLabels: [...(s.settings.filters?.excludeLabels ?? [])],
+          excludeSenders: [...(s.settings.filters?.excludeSenders ?? [])],
+        },
+        quietHours: s.settings.quietHours ? { ...s.settings.quietHours } : undefined,
       });
     }
     const gh = srcView.github;
     githubRaw = { revision: gh.revision, value: structuredClone(gh.value) };
+    let hasPendingGhOauth = false;
+    try {
+      hasPendingGhOauth = Boolean(sessionStorage.getItem("github-oauth-result"));
+    } catch {}
+    const appCapSt = gh.capabilities?.app?.status;
+    state.events.github = {
+      configured: Boolean(gh.configured),
+      revision: gh.revision,
+      slug: gh.connections.slug || "",
+      identities: gh.connections.identities.map((i) => ({ id: i.id, login: i.login })),
+      installations: gh.connections.installations.map((ins) => ({
+        installationId: ins.installationId,
+        login: ins.user.login,
+        status: ins.status,
+        repositories: ins.repositories.map((r) => ({ id: r.id, name: r.name })),
+      })),
+      repositoryIds: gh.value.repositoryIds.map((r) => ({ installationId: r.installationId, repositoryId: r.repositoryId })),
+      selections: [...gh.value.selections],
+      rules: [...(gh.value.rules ?? [])],
+      commentFilters: {
+        excludeConnectedUser: Boolean(gh.value.commentFilters?.excludeConnectedUser),
+        ignoreBots: Boolean(gh.value.commentFilters?.ignoreBots),
+      },
+      paused: Boolean(gh.value.paused),
+      settings: {
+        intervalS: gh.value.settings.intervalS,
+        mergeWindowS: gh.value.settings.mergeWindowS,
+        budgetPerHour: gh.value.settings.budgetPerHour,
+      },
+      capabilitiesNote: appCapSt ? `能力 ${appCapSt}` : "未同步",
+      pendingOAuth: hasPendingGhOauth,
+    };
     list.push({
       id: "gh",
       name: "GitHub App",
@@ -1088,7 +1225,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
       last: gh.receipts[0] ? fmtClock(gh.receipts[0].received_at) : "webhook",
       enabled: !gh.value.paused,
       degraded: false,
-      canPause: false,
+      canPause: true,
       rules: gh.value.selections,
       githubRevision: gh.revision,
       intervalS: gh.value.settings.intervalS,
@@ -1133,13 +1270,17 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     state.cron.schedules = list.map((s): ScheduleItemView => {
       const last = s.runs.at(-1);
       const remainSec = s.next_fire_at ? Math.max(0, Math.round((s.next_fire_at - now) / 1000)) : 0;
-      const expr = s.rule.kind === "rrule" ? s.rule.rrule : fmtClock(s.rule.at);
+      const ruleLabel = formatScheduleRuleZh(s.rule, fmtClock);
+      const expr = s.rule.kind === "rrule" ? s.rule.rrule : ruleLabel;
       return {
         id: s.id,
         name: s.name,
         kind: s.rule.kind,
+        status: s.status,
         rule: expr,
+        ruleLabel,
         rrule: expr,
+        rawRule: s.rule,
         thread: s.conversation,
         remainSec,
         enabled: s.status === "active",
@@ -1196,6 +1337,8 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         : resourcesRes.assignedSandboxId
       : sandboxId || "owner";
     state.sandbox.activeId = wsId;
+    const activeRes = resourcesRes?.resources.find((r) => r.id === wsId);
+    syncSandboxUrlParam(wsId, Boolean(activeRes?.isDefault || wsId === "owner"));
     const summary = await readApi(G.workspace, "GET", wsPath("", wsId));
     const totalBytes = summary.objects.totalBytes + summary.scratch.sizeBytes + (summary.layerfs?.bytes ?? 0);
     if (resourcesRes) {
@@ -1209,12 +1352,16 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         isDefault: r.isDefault,
       }));
     }
+    state.sandbox.activeStorage = summary.storage ?? activeRes?.storage ?? "scratch";
     state.sandbox.capacity = resourcesRes?.capacity ?? 256;
     state.sandbox.totalBytes = totalBytes;
     state.sandbox.scratchHasBackup = Boolean(summary.scratch.hasBackup);
     state.sandbox.scratchUpdatedAt = summary.scratch.updatedAt ? fmtClock(summary.scratch.updatedAt) : "—";
     state.sandbox.scratchExpiresAt = summary.scratch.expiresAt ? fmtClock(summary.scratch.expiresAt) : "—";
     state.sandbox.layerfsConfigured = Boolean(summary.layerfs?.configured);
+    state.sandbox.layerfsObjects = summary.layerfs?.objects ?? 0;
+    state.sandbox.layerfsBytes = summary.layerfs?.bytes ?? 0;
+    state.sandbox.layerfsMaxBytes = summary.layerfs?.maxBytes ?? 0;
     state.sandbox.containerStatus = summary.container === "running" ? "运行中" : "已停止";
     state.sandbox.sizeLabel = fmtBytes(totalBytes);
 
@@ -1472,12 +1619,12 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
       loadModel(),
       loadDeliveries(),
       loadAlerts(),
-      loadChat(),
+      loadChat(state.chat.activeThread),
       loadUsage(),
       loadMemory(),
       loadEvents(),
       loadSchedules(),
-      loadWorkspace("owner"),
+      loadWorkspace(state.sandbox.activeId),
       loadMcp(),
       loadProposals(),
       loadLogs(),
@@ -1488,9 +1635,85 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     cb.renderOpenModule();
   };
 
+  const completePendingOAuth = async () => {
+    if (pendingCfOAuth) {
+      const cf = pendingCfOAuth;
+      pendingCfOAuth = null;
+      let expected: string | null = null;
+      try {
+        expected = sessionStorage.getItem("joule-cloudflare-state");
+        sessionStorage.removeItem("joule-cloudflare-state");
+      } catch {}
+      if (!cf.code || !cf.state || (expected && cf.state !== expected)) {
+        cb.showToast("Cloudflare 授权未完成，请从本页重新发起。", true);
+      } else {
+        try {
+          const g = await readApi(G.cfStatus, "POST", "/admin/cloudflare/complete", { state: cf.state, code: cf.code });
+          await loadMcp();
+          cb.flashCore();
+          cb.syncHudAndTopology();
+          cb.renderOpenModule();
+          cb.showToast(`Cloudflare 已授权：${g.domain || "成功"}`);
+          if (typeof location !== "undefined") location.hash = "#v=mcp/cf";
+        } catch (err) {
+          notifyError(err);
+        }
+      }
+    }
+    if (pendingOutlookOAuth) {
+      const ol = pendingOutlookOAuth;
+      pendingOutlookOAuth = null;
+      let expected: string | null = null;
+      try {
+        expected = sessionStorage.getItem("joule-outlook-state");
+        sessionStorage.removeItem("joule-outlook-state");
+      } catch {}
+      if (ol.error || !ol.code || !ol.state || (expected && ol.state !== expected)) {
+        cb.showToast("Outlook 授权未完成。", true);
+      } else {
+        try {
+          const res = await readApi(G.anyRec, "POST", "/admin/outlook/complete", { state: ol.state, code: ol.code });
+          await loadEvents();
+          cb.flashCore();
+          cb.syncHudAndTopology();
+          cb.renderOpenModule();
+          cb.showToast(`Outlook 已连接：${isStr(res.address) ? res.address : ""}`);
+          if (typeof location !== "undefined") location.hash = "#v=events/sources";
+        } catch (err) {
+          notifyError(err);
+        }
+      }
+    }
+    try {
+      const ghRaw = sessionStorage.getItem("github-oauth-result");
+      const ghBrowser = sessionStorage.getItem("github-browser") ?? "";
+      if (ghRaw && ghBrowser) {
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(ghRaw);
+        } catch {
+          parsed = null;
+        }
+        sessionStorage.removeItem("github-oauth-result");
+        sessionStorage.removeItem("github-browser");
+        if (G.ghResult(parsed)) {
+          await api("POST", "/admin/github/connect/complete", { ...parsed, browser: ghBrowser });
+          await loadEvents();
+          cb.flashCore();
+          cb.syncHudAndTopology();
+          cb.renderOpenModule();
+          cb.showToast("GitHub 身份已连接");
+          if (typeof location !== "undefined") location.hash = "#v=events/sources";
+        }
+      }
+    } catch (err) {
+      notifyError(err);
+    }
+  };
+
   const loadModuleData = async (id: string) => {
     try {
-      if (id === "chat") await loadChat();
+      if (id === "chat") await loadChat(state.chat.activeThread);
       else if (id === "model") await Promise.all([loadModel(), loadSettings()]);
       else if (id === "usage") await loadUsage();
       else if (id === "qq") await Promise.all([loadOverview(), loadSettings(), loadDeliveries()]);
@@ -1511,21 +1734,33 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
   return {
     async bootSession() {
       seedCookieSessionHint();
+      captureOAuthCallbacks();
       runtimeHooks.showLogin = (message: string) => {
         stopLive();
         state.authenticated = false;
         state.loginError = message || "请重新验证管理员口令";
         cb.syncAuthUI();
       };
-      try {
-        const res = await fetch("/__dev/sim", { credentials: "same-origin" });
-        if (res.ok) {
-          const data = (await res.json().catch(() => null)) as { ok?: boolean } | null;
-          const avail = Boolean(data?.ok);
-          state.devSimAvailable = avail;
-          cb.setEnvSimAvailable(avail);
+      const isLocalhost =
+        typeof location !== "undefined" &&
+        (location.hostname === "127.0.0.1" || location.hostname === "localhost");
+      if (isLocalhost) {
+        try {
+          const res = await fetch("/__dev/sim", { credentials: "same-origin" });
+          if (res.ok) {
+            const data = (await res.json().catch(() => null)) as { ok?: boolean } | null;
+            const avail = Boolean(data?.ok);
+            state.devSimAvailable = avail;
+            cb.setEnvSimAvailable(avail);
+          } else {
+            state.devSimAvailable = false;
+            cb.setEnvSimAvailable(false);
+          }
+        } catch {
+          state.devSimAvailable = false;
+          cb.setEnvSimAvailable(false);
         }
-      } catch {
+      } else {
         state.devSimAvailable = false;
         cb.setEnvSimAvailable(false);
       }
@@ -1536,6 +1771,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
       if (ok) {
         startLive();
         await hydrateAll();
+        await completePendingOAuth();
       }
     },
 
@@ -1558,6 +1794,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
       cb.syncAuthUI();
       startLive();
       await hydrateAll();
+      await completePendingOAuth();
       return true;
     },
 
@@ -1595,7 +1832,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
           await Promise.all([loadHealth(), loadOverview(), loadDeliveries()]);
           cb.syncHudAndTopology();
           cb.renderOpenModule();
-          cb.showToast(act === "qq:degraded" ? "QQ Bridge 1006 故障" : act === "qq:unconfigured" ? "QQ 已切为未配置" : "QQ 已连接");
+          cb.showToast(act === "qq:degraded" ? "IM Bridge 1006 故障" : act === "qq:unconfigured" ? "IM 已切为未配置" : "IM 已连接");
         } else {
           cb.showToast(`已触发实时模拟：${act}`);
         }
@@ -1607,21 +1844,71 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     hydrateAll,
     loadModuleData,
 
+    async loadChatThread(threadKey = state.chat.activeThread || "owner") {
+      const tKey = threadKey || "owner";
+      state.chat.activeThread = tKey;
+      try {
+        await loadChat(tKey);
+        cb.syncHudAndTopology();
+        cb.renderOpenModule("chat");
+      } catch (err) {
+        notifyError(err);
+      }
+    },
+
+    async loadThreadHistory(threadKey = state.chat.activeThread || "owner", older = false) {
+      const tKey = threadKey || "owner";
+      const prev = state.chat.historyByThread[tKey];
+      const cursor = older ? prev?.next : undefined;
+      if (older && !cursor) return;
+      state.chat.historyLoading = true;
+      cb.renderOpenModule("chat");
+      try {
+        const q = cursor ? `?cursor=${encodeURIComponent(cursor)}` : "";
+        const view = await readApi(G.history, "GET", `/admin/threads/${encodeURIComponent(tKey)}/history${q}`);
+        const mapped: ArchivedHistoryEntry[] = view.entries.map((e) => ({
+          id: e.id,
+          kind: e.kind,
+          reset: e.reset,
+          archiveLabel: e.archive?.label,
+          archiveAt: e.archive ? fmtClock(e.archive.at) : undefined,
+          messages: e.messages.map((m) => ({
+            role: m.role,
+            text: m.text,
+            ...(m.toolName ? { toolName: m.toolName } : {}),
+          })),
+        }));
+        state.chat.historyByThread[tKey] = {
+          entries: older && prev ? [...prev.entries, ...mapped] : mapped,
+          next: view.next,
+        };
+      } catch (err) {
+        notifyError(err);
+      } finally {
+        state.chat.historyLoading = false;
+        cb.renderOpenModule("chat");
+      }
+    },
+
     async sendChat(text: string) {
       const trimmed = text.trim();
       if (!trimmed) return;
+      if (state.chat.activeThread !== "owner") {
+        cb.showToast("外部会话仅支持只读查看", true);
+        return;
+      }
       try {
         await api("POST", "/admin/threads/owner/chat", {
           requestId: crypto.randomUUID(),
           text: trimmed,
         });
-        state.chat.drafts[state.chat.activeThread] = "";
+        state.chat.drafts.owner = "";
         state.chat.turnRunning = true;
         cb.pulseEdge("qq", { dir: "toCore", color: "#07bbd1" });
-        await loadChat();
+        await loadChat("owner");
         cb.renderOpenModule("chat");
         setTimeout(() => {
-          void Promise.all([loadChat(), loadUsage(), loadOverview()]).then(() => {
+          void Promise.all([loadChat("owner"), loadUsage(), loadOverview()]).then(() => {
             cb.syncHudAndTopology();
             cb.renderOpenModule("chat");
           });
@@ -1631,48 +1918,56 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
       }
     },
 
-    async compactChat() {
+    async compactChat(threadKey = state.chat.activeThread || "owner") {
+      const tKey = threadKey || "owner";
       try {
-        await api("POST", "/admin/threads/owner/compact", {});
+        await api("POST", `/admin/threads/${encodeURIComponent(tKey)}/compact`, {});
         cb.flashCore();
         cb.showToast("已压缩上下文");
-        await loadChat();
+        await loadChat(tKey);
         cb.renderOpenModule("chat");
       } catch (err) {
         notifyError(err);
       }
     },
 
-    async resetChat() {
+    async resetChat(threadKey = state.chat.activeThread || "owner") {
+      const tKey = threadKey || "owner";
       try {
-        await api("POST", "/admin/threads/owner/reset", {
+        await api("POST", `/admin/threads/${encodeURIComponent(tKey)}/reset`, {
           requestId: crypto.randomUUID(),
           label: `手动归档 ${fmtClock(Date.now())}`,
         });
         cb.flashCore();
         cb.showToast("已归档重置，下条消息开启新上下文");
-        await loadChat();
+        await loadChat(tKey);
         cb.renderOpenModule("chat");
       } catch (err) {
         notifyError(err);
       }
     },
 
-    async stopChat() {
+    async stopChat(threadKey = state.chat.activeThread || "owner") {
+      const tKey = threadKey || "owner";
       try {
-        await api("POST", "/admin/threads/owner/stop", {});
+        await api("POST", `/admin/threads/${encodeURIComponent(tKey)}/stop`, {});
         cb.flashCore("#ff5a36");
         cb.showToast("已请求停止当前回合");
-        await loadChat();
+        await loadChat(tKey);
         cb.renderOpenModule("chat");
       } catch (err) {
         notifyError(err);
       }
     },
 
-    async openSubagent(id: string) {
+    async openSubagent(id: string, threadKey = state.chat.activeThread || "owner") {
+      const tKey = threadKey || "owner";
       try {
-        const res = await readApi(G.subagentConv, "GET", `/admin/subagents/${encodeURIComponent(id)}/history?thread=owner`);
+        const res = await readApi(
+          G.subagentConv,
+          "GET",
+          `/admin/subagents/${encodeURIComponent(id)}/history?thread=${encodeURIComponent(tKey)}`,
+        );
         const entries: SubagentHistoryEntry[] = [];
         for (const entry of res.entries) {
           for (let i = 0; i < entry.messages.length; i++) {
@@ -1697,20 +1992,22 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
       }
     },
 
-    async cancelSubagent(id: string) {
+    async cancelSubagent(id: string, threadKey = state.chat.activeThread || "owner") {
+      const tKey = threadKey || "owner";
       try {
-        await api("POST", `/admin/subagents/${encodeURIComponent(id)}/cancel?thread=owner`);
+        await api("POST", `/admin/subagents/${encodeURIComponent(id)}/cancel?thread=${encodeURIComponent(tKey)}`);
         cb.showToast("已取消子任务");
-        await loadChat();
+        await loadChat(tKey);
         cb.renderOpenModule("chat");
       } catch (err) {
         notifyError(err);
       }
     },
 
-    async openTurnTrace(turnId: string) {
+    async openTurnTrace(turnId: string, threadKey = state.chat.activeThread || "owner") {
+      const tKey = threadKey || "owner";
       try {
-        await loadTurnTrace(turnId);
+        await loadTurnTrace(turnId, tKey);
         cb.renderOpenModule("chat");
       } catch (err) {
         notifyError(err);
@@ -1910,8 +2207,14 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         cb.flashCore();
         cb.syncHudAndTopology();
         cb.renderOpenModule("memory");
+        cb.showToast(existingId ? "记忆已更新" : "记忆已添加");
       } catch (err) {
-        state.memory.memError = describeError(err);
+        const msg =
+          err instanceof ApiError && err.status === 409
+            ? ERROR_TEXT.mind_memory_conflict!
+            : describeError(err);
+        state.memory.memError = msg;
+        cb.showToast(msg, true);
         cb.renderOpenModule("memory");
       }
     },
@@ -1924,6 +2227,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         cb.flashCore();
         cb.syncHudAndTopology();
         cb.renderOpenModule("memory");
+        cb.showToast("已遗忘记忆");
       } catch (err) {
         notifyError(err);
       }
@@ -1937,20 +2241,34 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         cb.flashCore();
         cb.syncHudAndTopology();
         cb.renderOpenModule("memory");
+        cb.showToast("记忆已恢复");
       } catch (err) {
-        state.memory.memError = describeError(err);
+        const msg =
+          err instanceof ApiError && err.status === 409
+            ? ERROR_TEXT.mind_memory_conflict!
+            : describeError(err);
+        state.memory.memError = msg;
+        cb.showToast(msg, true);
         cb.renderOpenModule("memory");
       }
     },
 
     async consolidateMemory() {
       try {
-        await readApi(G.mindConsolidate, "POST", "/admin/mind/consolidate", {});
+        const res = await readApi(G.mindConsolidate, "POST", "/admin/mind/consolidate", {});
         await loadMemory();
         cb.flashCore();
         cb.syncHudAndTopology();
         cb.renderOpenModule("memory");
-        cb.showToast("已整理去重");
+        const parts: string[] = [];
+        if (typeof res.dedup === "number" && res.dedup > 0) parts.push(`精确去重 ${res.dedup} 条`);
+        if (res.semantic) {
+          parts.push(
+            `语义整理遗忘 ${res.semantic.forgotten} 条（重复 ${res.semantic.merged}、替代 ${res.semantic.superseded}）`,
+          );
+        }
+        if (res.profile === "synthesized") parts.push("已自动合并更新画像");
+        cb.showToast(parts.length ? parts.join("；") : "已整理去重");
       } catch (err) {
         notifyError(err);
       }
@@ -1997,7 +2315,11 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
       let dueAt: number | null = null;
       if (input.dueAtRaw?.trim()) {
         const parsed = parseBeijingInputMs(input.dueAtRaw);
-        if (parsed !== null) dueAt = parsed;
+        if (parsed === null) {
+          cb.showToast("到期时间格式无效", true);
+          return;
+        }
+        dueAt = parsed;
       }
       try {
         await readApi(G.anyRec, "POST", "/admin/mind/commitments", {
@@ -2005,9 +2327,12 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
           ...(input.detail ? { detail: input.detail } : {}),
           dueAt,
         });
+        state.memory.commitmentDraft = { open: null, title: "", dueAtRaw: "", detail: "", preset: "" };
         await loadMemory();
         cb.flashCore();
+        cb.syncHudAndTopology();
         cb.renderOpenModule("memory");
+        cb.showToast("承诺已创建");
       } catch (err) {
         notifyError(err);
       }
@@ -2018,7 +2343,9 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         await readApi(G.anyRec, "POST", `/admin/mind/commitments/${encodeURIComponent(id)}/complete`, {});
         await loadMemory();
         cb.flashCore();
+        cb.syncHudAndTopology();
         cb.renderOpenModule("memory");
+        cb.showToast("承诺已标记完成");
       } catch (err) {
         notifyError(err);
       }
@@ -2029,7 +2356,9 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         await readApi(G.anyRec, "POST", `/admin/mind/commitments/${encodeURIComponent(id)}/cancel`, {});
         await loadMemory();
         cb.flashCore();
+        cb.syncHudAndTopology();
         cb.renderOpenModule("memory");
+        cb.showToast("承诺已取消");
       } catch (err) {
         notifyError(err);
       }
@@ -2140,7 +2469,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
 
     async toggleSource(id: string, currentlyPaused: boolean) {
       if (id === "gh") {
-        await this.saveGitHubRules(githubRaw?.value.rules ?? [], !currentlyPaused);
+        await this.saveGitHubConfig({ paused: !currentlyPaused });
         return;
       }
       try {
@@ -2154,24 +2483,164 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
       }
     },
 
-    async saveGitHubRules(rules, paused) {
-      if (!githubRaw) return;
+    async saveSourceSettings(sourceId: string, settings: SourceSettings) {
+      if (sourceId === "gh" || sourceId === "github") {
+        return this.saveGitHubConfig({ settings });
+      }
+      try {
+        await api("PUT", `/admin/event-sources/${encodeURIComponent(sourceId)}/settings`, {
+          intervalS: settings.intervalS,
+          mergeWindowS: settings.mergeWindowS,
+          budgetPerHour: settings.budgetPerHour,
+          filters: settings.filters,
+          ...(settings.quietHours?.start || settings.quietHours?.end ? { quietHours: settings.quietHours } : {}),
+        });
+        await loadEvents();
+        cb.flashCore();
+        cb.syncHudAndTopology();
+        cb.renderOpenModule("events");
+        cb.showToast("事件源设置已保存");
+        return true;
+      } catch (err) {
+        notifyError(err);
+        return false;
+      }
+    },
+
+    async startOutlookOAuth() {
+      try {
+        const link = await readApi(G.anyRec, "POST", "/admin/outlook/start");
+        if (!isStr(link.url)) return;
+        const u = new URL(link.url);
+        const st = u.searchParams.get("state");
+        if (!st) throw new Error("outlook_state");
+        try {
+          sessionStorage.setItem("joule-outlook-state", st);
+        } catch {}
+        if (u.origin === "https://login.microsoftonline.com" || u.origin === location.origin) {
+          location.assign(link.url);
+        } else {
+          window.open?.(link.url, "_blank", "noopener,noreferrer");
+        }
+      } catch (err) {
+        notifyError(err);
+      }
+    },
+
+    async startGitHubConnect() {
+      try {
+        const browser = Array.from(crypto.getRandomValues(new Uint8Array(32)), (n) => n.toString(16).padStart(2, "0")).join("");
+        const s = await readApi(G.ghStart, "POST", "/admin/github/connect/start", { browser });
+        const u = new URL(s.url);
+        if (u.origin !== "https://github.com" && u.origin !== location.origin) {
+          throw new Error("invalid_oauth_url");
+        }
+        try {
+          sessionStorage.setItem("github-browser", browser);
+        } catch {}
+        location.assign(u.href);
+      } catch (err) {
+        notifyError(err);
+      }
+    },
+
+    async completeGitHubConnect() {
+      try {
+        const raw = sessionStorage.getItem("github-oauth-result");
+        const browser = sessionStorage.getItem("github-browser") ?? "";
+        if (!raw || !browser) {
+          cb.showToast("暂无待确认的 GitHub 授权回调", true);
+          return false;
+        }
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(raw);
+        } catch {
+          throw new Error("invalid_callback");
+        }
+        if (!G.ghResult(parsed)) throw new Error("invalid_callback");
+        await api("POST", "/admin/github/connect/complete", { ...parsed, browser });
+        sessionStorage.removeItem("github-oauth-result");
+        sessionStorage.removeItem("github-browser");
+        await loadEvents();
+        cb.flashCore();
+        cb.syncHudAndTopology();
+        cb.renderOpenModule("events");
+        cb.showToast("GitHub 身份已连接");
+        return true;
+      } catch (err) {
+        notifyError(err);
+        return false;
+      }
+    },
+
+    async syncGitHubConnect(userId?: number) {
+      try {
+        await api("POST", "/admin/github/connect/sync", userId !== undefined ? { userId } : {});
+        await loadEvents();
+        cb.flashCore();
+        cb.syncHudAndTopology();
+        cb.renderOpenModule("events");
+        cb.showToast("已同步 GitHub 连接");
+      } catch (err) {
+        notifyError(err);
+      }
+    },
+
+    async disconnectGitHubConnect(kind: "user" | "installation", id: number) {
+      try {
+        await api("POST", "/admin/github/connect/disconnect", { kind, id });
+        await loadEvents();
+        cb.flashCore("#ff5a36");
+        cb.syncHudAndTopology();
+        cb.renderOpenModule("events");
+        cb.showToast(kind === "user" ? "已撤销 GitHub 身份" : `已断开安装 #${id}`);
+      } catch (err) {
+        notifyError(err);
+      }
+    },
+
+    async refreshGitHubCapabilities() {
+      try {
+        await api("POST", "/admin/github/capabilities/refresh", {});
+        await loadEvents();
+        cb.flashCore();
+        cb.renderOpenModule("events");
+        cb.showToast("GitHub 能力已刷新");
+      } catch (err) {
+        notifyError(err);
+      }
+    },
+
+    async saveGitHubConfig(patch) {
+      if (!githubRaw) return false;
       try {
         await api("PUT", "/admin/github/config", {
           expectedRevision: githubRaw.revision,
           value: {
             ...githubRaw.value,
-            rules,
-            ...(paused !== undefined ? { paused } : {}),
+            ...patch,
+            ...(patch.settings ? { settings: { ...githubRaw.value.settings, ...patch.settings } } : {}),
           },
         });
         await loadEvents();
+        cb.flashCore();
         cb.syncHudAndTopology();
         cb.renderOpenModule("events");
-        cb.showToast("已更新 GitHub 规则");
+        cb.showToast("已保存 GitHub 设置");
+        return true;
       } catch (err) {
+        if (err instanceof ApiError && err.status === 409) await loadEvents().catch(() => {});
         notifyError(err);
+        return false;
       }
+    },
+
+    async saveGitHubRules(rules, paused) {
+      await this.saveGitHubConfig({
+        rules,
+        ...(paused !== undefined ? { paused } : {}),
+      });
     },
 
     async createMailbox(local: string) {
@@ -2250,19 +2719,37 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
 
     async createSchedule(input) {
       try {
+        const rule = input.rule ?? buildScheduleRule(input.kind ?? "daily", input.expr ?? "");
         await api("POST", "/admin/schedules", {
           name: input.name,
           prompt: input.prompt,
           conversation: "owner",
-          rule: buildScheduleRule(input.kind, input.expr),
+          rule,
         });
         await loadSchedules();
         cb.flashCore();
         cb.syncHudAndTopology();
         cb.renderOpenModule("cron");
         cb.showToast("定时任务已创建");
+        return true;
       } catch (err) {
         notifyError(err);
+        return false;
+      }
+    },
+
+    async updateSchedule(id, input) {
+      try {
+        await api("PUT", `/admin/schedules/${encodeURIComponent(id)}`, input);
+        await loadSchedules();
+        cb.flashCore();
+        cb.syncHudAndTopology();
+        cb.renderOpenModule("cron");
+        cb.showToast("定时任务已更新");
+        return true;
+      } catch (err) {
+        notifyError(err);
+        return false;
       }
     },
 
@@ -2324,6 +2811,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         await loadWorkspace(state.sandbox.activeId);
         cb.flashCore();
         cb.renderOpenModule("sandbox");
+        cb.showToast(storage === "layerfs" ? "已切换为 r2:// LayerFS" : "已切换为 /scratch");
       } catch (err) {
         notifyError(err);
       }
@@ -2448,6 +2936,34 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
       }
     },
 
+    async loginMcpServer(serverId: string) {
+      try {
+        const res = await readApi(G.anyRec, "POST", `/admin/mcp/${encodeURIComponent(serverId)}/login-link`, {});
+        if (isStr(res.url)) {
+          window.open?.(res.url, "_blank", "noopener,noreferrer");
+          cb.showToast("已生成一次性登录链接");
+          return res.url;
+        }
+        return null;
+      } catch (err) {
+        notifyError(err);
+        return null;
+      }
+    },
+
+    async logoutMcpServer(serverId: string) {
+      try {
+        await api("POST", `/admin/mcp/${encodeURIComponent(serverId)}/logout`, {});
+        await loadMcp();
+        cb.flashCore("#ff5a36");
+        cb.syncHudAndTopology();
+        cb.renderOpenModule("mcp");
+        cb.showToast("已登出 MCP 授权");
+      } catch (err) {
+        notifyError(err);
+      }
+    },
+
     async saveMcpSecret(serverId: string, expectedRevision: string, header: string, val: string) {
       try {
         const hdr = header.trim();
@@ -2473,6 +2989,26 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         cb.renderOpenModule("mcp");
       } catch (err) {
         notifyError(err);
+      }
+    },
+
+    async cuaSetup(token: string) {
+      const trimmed = token.trim();
+      if (!isCuaBridgeToken(trimmed)) {
+        cb.showToast("桥令牌需为 32~256 位合法字符", true);
+        return false;
+      }
+      try {
+        await api("PUT", "/admin/cua/setup", { token: trimmed });
+        await loadMcp();
+        cb.flashCore();
+        cb.syncHudAndTopology();
+        cb.renderOpenModule("mcp");
+        cb.showToast("Cua 桥令牌已保存");
+        return true;
+      } catch (err) {
+        notifyError(err);
+        return false;
       }
     },
 
@@ -2521,21 +3057,70 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     },
 
     async addAndroidDevice(id: string, name: string, url: string) {
+      await this.saveAndroidDevice({
+        id,
+        name,
+        url,
+        auth: "token",
+        token: "arc-mock-bearer-token-value",
+        enabled: true,
+        expectedRevision: "absent",
+      });
+    },
+
+    async saveAndroidDevice(input) {
       try {
         await api("PUT", "/admin/cua/android/devices", {
-          id,
-          name,
-          url,
-          auth: "token",
-          token: "arc-mock-bearer-token-value",
-          enabled: true,
-          expectedRevision: "absent",
+          id: input.id,
+          ...(input.name?.trim() ? { name: input.name.trim() } : {}),
+          url: input.url,
+          auth: input.auth,
+          ...(input.auth === "token" && input.token?.trim() ? { token: input.token.trim() } : {}),
+          ...(input.auth === "oauth" && input.scope?.trim() ? { scope: input.scope.trim() } : {}),
+          enabled: input.enabled ?? true,
+          expectedRevision: input.expectedRevision ?? "absent",
         });
         await loadMcp();
         cb.flashCore();
+        cb.syncHudAndTopology();
         cb.renderOpenModule("mcp");
+        cb.showToast(`已接入 ${input.id}`);
+        return true;
       } catch (err) {
         notifyError(err);
+        return false;
+      }
+    },
+
+    async startAndroidOAuth(space: string) {
+      try {
+        const r = await readApi(G.anyRec, "POST", `/admin/cua/android/devices/${encodeURIComponent(space)}/oauth/start`);
+        if (isStr(r.url)) {
+          window.open?.(r.url, "_blank", "noopener,noreferrer");
+          cb.showToast("已打开 Android ARC OAuth 授权页");
+          return r.url;
+        }
+        return null;
+      } catch (err) {
+        notifyError(err);
+        return null;
+      }
+    },
+
+    async deleteAndroidDevice(space: string, expectedRevision: string) {
+      try {
+        await api("DELETE", `/admin/cua/android/devices/${encodeURIComponent(space)}`, {
+          expectedRevision: expectedRevision || "absent",
+        });
+        await loadMcp();
+        cb.flashCore("#ff5a36");
+        cb.syncHudAndTopology();
+        cb.renderOpenModule("mcp");
+        cb.showToast(`已移除 ${space}`);
+        return true;
+      } catch (err) {
+        notifyError(err);
+        return false;
       }
     },
 
@@ -2543,6 +3128,15 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
       try {
         const l = await readApi(G.anyRec, "POST", "/admin/cloudflare/start");
         if (isStr(l.url)) {
+          try {
+            const u = new URL(l.url);
+            const st = u.searchParams.get("state");
+            if (st) sessionStorage.setItem("joule-cloudflare-state", st);
+            if (u.origin === "https://dash.cloudflare.com" || u.origin === location.origin) {
+              location.assign(u.href);
+              return;
+            }
+          } catch {}
           window.open?.(l.url, "_blank", "noopener,noreferrer");
           cb.showToast("已打开 Cloudflare 授权页");
         }
@@ -2694,7 +3288,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         return `${state.usage.period} 用量：In ${state.usage.totalIn} / Out ${state.usage.totalOut} · 缓存 ${state.usage.cachePct}`;
       }
       if (moduleId === "qq") {
-        return `QQ Bridge=${state.qqHealth} · 群白名单 ${state.qq.allowGroups.length} 个 · 投递 ${state.qq.deliveries.length} 条`;
+        return `IM Bridge=${state.qqHealth} · 群白名单 ${state.qq.allowGroups.length} 个 · 投递 ${state.qq.deliveries.length} 条`;
       }
       if (moduleId === "memory") {
         return `主脑记忆 ${state.memory.items.filter((m) => m.status === "active").length} 条 · 承诺 ${state.memory.commitments.filter((c) => c.status === "active").length} 项进行中`;

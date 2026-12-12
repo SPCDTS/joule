@@ -2,6 +2,7 @@ import type { D7State, SandboxFileView, SandboxResourceView } from "../d7-state"
 import {
   emptyPlateHTML,
   escapeHtml,
+  setHtml,
   stageHeaderHTML,
   stageJouleFootHTML,
   type ModCtx,
@@ -126,7 +127,8 @@ export function renderSandbox(el: HTMLElement, state: D7State, ctx: ModCtx): voi
   if (!activeFile || activeFile.key !== renamingKey) renamingKey = null;
 
   const activeRunning = activeWs.status === "运行中";
-  const storageRoot = activeWs.storage === "layerfs" ? "r2://layerfs" : "/scratch";
+  const storageMode = sb.activeStorage || activeWs.storage;
+  const storageRoot = storageMode === "layerfs" ? "r2://layerfs" : "/scratch";
   const curDirPath = activeFile
     ? (activeFile.key.includes("/") ? activeFile.key.slice(0, activeFile.key.lastIndexOf("/")) : "/")
     : sb.scope === "home"
@@ -137,10 +139,20 @@ export function renderSandbox(el: HTMLElement, state: D7State, ctx: ModCtx): voi
     <span class="hw-sub-pill sb-head-status">
       <span class="${activeRunning ? "hw-pulse-dot" : "p-pip muted"}"></span>
       <span>${escapeHtml(activeWs.status)}</span>
-      ${sb.scratchHasBackup ? `<span class="muted">· 快照 ${escapeHtml(sb.scratchUpdatedAt)}</span>` : ""}
+      ${
+        storageMode === "layerfs"
+          ? `<span class="muted">· ${sb.layerfsObjects} 对象 (${formatByteCount(sb.layerfsBytes)})</span>`
+          : sb.scratchHasBackup
+            ? `<span class="muted">· 快照 ${escapeHtml(sb.scratchUpdatedAt)}</span>`
+            : ""
+      }
     </span>
     <button type="button" class="px-btn sm ${sb.confirmAction === "stop" ? "danger" : ""}" id="sb-stop">${sb.confirmAction === "stop" ? "确认停止" : "停止"}</button>
-    <button type="button" class="px-btn sm ${sb.confirmAction === "clear" ? "danger" : ""}" id="sb-clear">${sb.confirmAction === "clear" ? "确认清理" : activeWs.storage === "layerfs" ? "GC" : "清空"}</button>`;
+    ${
+      storageMode === "layerfs"
+        ? `<button type="button" class="px-btn sm ${sb.confirmAction === "gc" ? "danger" : ""}" id="sb-gc">${sb.confirmAction === "gc" ? "确认 GC" : "GC"}</button>`
+        : `<button type="button" class="px-btn sm ${sb.confirmAction === "clear" ? "danger" : ""}" id="sb-clear">${sb.confirmAction === "clear" ? "确认清理" : "清空"}</button>`
+    }`;
 
   const poolSwitcherHTML = sb.resources
     .map((r) => {
@@ -282,17 +294,20 @@ export function renderSandbox(el: HTMLElement, state: D7State, ctx: ModCtx): voi
       </div>`;
   }
 
-  el.innerHTML = `
+  setHtml(
+    el,
+    `
     ${stageHeaderHTML("sandbox", state, sbHeadRight)}
     <section class="sb-topbar m-stagger" style="--row-i:1">
       <div class="sb-topbar-left">
         <div class="px-seg sb-pool-seg">
           ${poolSwitcherHTML}
           <button type="button" class="px-seg-btn sb-pool-add" id="sb-new-pool" ${sb.resources.length >= sb.capacity ? "disabled" : ""}>+ 新建池</button>
+          ${sb.layerfsConfigured ? `<button type="button" class="px-seg-btn sb-pool-add" id="sb-new-layerfs" ${sb.resources.length >= sb.capacity ? "disabled" : ""}>+ LayerFS 池</button>` : ""}
         </div>
         <div class="px-seg sb-mode-seg">
-          <button type="button" class="px-seg-btn ${activeWs.storage === "scratch" ? "is-on" : ""}" data-sb-mode="scratch">/scratch</button>
-          <button type="button" class="px-seg-btn ${activeWs.storage === "layerfs" ? "is-on" : ""}" data-sb-mode="layerfs">r2:// LayerFS</button>
+          <button type="button" class="px-seg-btn ${storageMode === "scratch" ? "is-on" : ""}" data-sb-mode="scratch">/scratch</button>
+          <button type="button" class="px-seg-btn ${storageMode === "layerfs" ? "is-on" : ""}" data-sb-mode="layerfs">r2:// LayerFS</button>
         </div>
         <div class="sb-path-pill" title="${escapeHtml(`${storageRoot}/${activeWs.id}/${curDirPath}`)}">
           <span class="sb-path-root">${escapeHtml(storageRoot)}</span>
@@ -332,7 +347,8 @@ export function renderSandbox(el: HTMLElement, state: D7State, ctx: ModCtx): voi
         </section>
       </div>
     </div>
-    ${stageJouleFootHTML("sandbox", [{ label: "查占用", prompt: "检查 r2 与 scratch", reply: `${wsAllFiles.length} 文件 · ${activeWs.size} (${activeWs.storage})` }], ctx.replies)}`;
+    ${stageJouleFootHTML("sandbox", [{ label: "查占用", prompt: "检查 r2 与 scratch", reply: `${wsAllFiles.length} 文件 · ${activeWs.size} (${activeWs.storage})` }], ctx.replies)}`,
+  );
 
   el.querySelectorAll<HTMLElement>("[data-ws-del]").forEach((delEl) =>
     delEl.addEventListener("click", (e) => {
@@ -354,6 +370,9 @@ export function renderSandbox(el: HTMLElement, state: D7State, ctx: ModCtx): voi
   );
   el.querySelector("#sb-new-pool")?.addEventListener("click", () => {
     void ctx.sync.createSandboxResource(`沙箱-${sb.resources.length + 1}`, "scratch");
+  });
+  el.querySelector("#sb-new-layerfs")?.addEventListener("click", () => {
+    void ctx.sync.createSandboxResource(`LayerFS-${sb.resources.length + 1}`, "layerfs");
   });
   el.querySelectorAll<HTMLElement>("[data-sb-mode]").forEach((modeEl) =>
     modeEl.addEventListener("click", () => {
@@ -400,7 +419,7 @@ export function renderSandbox(el: HTMLElement, state: D7State, ctx: ModCtx): voi
     const stats = computeTextStats(val);
     if (gutterEl && stats.lines !== lastLineCount) {
       lastLineCount = stats.lines;
-      gutterEl.innerHTML = lineNumbersHTML(stats.lines);
+      setHtml(gutterEl, lineNumbersHTML(stats.lines));
     }
     if (statEl) statEl.textContent = `${stats.lines} 行 · ${stats.chars} 字符 · ${stats.bytesLabel}`;
     if (dirtyEl) {
@@ -500,8 +519,15 @@ export function renderSandbox(el: HTMLElement, state: D7State, ctx: ModCtx): voi
       ctx.refresh();
       return;
     }
-    if (activeWs.storage === "layerfs") void ctx.sync.gcSandbox();
-    else void ctx.sync.clearSandboxScratch();
+    void ctx.sync.clearSandboxScratch();
+  });
+  el.querySelector("#sb-gc")?.addEventListener("click", () => {
+    if (sb.confirmAction !== "gc") {
+      sb.confirmAction = "gc";
+      ctx.refresh();
+      return;
+    }
+    void ctx.sync.gcSandbox();
   });
 
   const imgEl = el.querySelector<HTMLImageElement>(".sb-img-preview img");

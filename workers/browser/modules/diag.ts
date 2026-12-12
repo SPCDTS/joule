@@ -7,6 +7,7 @@ import {
   fsHeroMetricHTML,
   getComponentHealthSummary,
   pagerHTML,
+  setHtml,
   specGridHTML,
   stageHeaderHTML,
   stageJouleFootHTML,
@@ -435,10 +436,13 @@ export function renderDiag(el: HTMLElement, state: D7State, ctx: ModCtx): void {
           : renderOpsTab(state);
 
   const probeBtn = dg.subtab === "health" ? `<button type="button" class="px-btn sm accent" id="diag-probe">${dg.probing ? "…" : "巡检"}</button>` : "";
-  el.innerHTML = `
+  setHtml(
+    el,
+    `
     ${stageHeaderHTML("diag", state, probeBtn, subtabsHTML([["health", "健康"], ["policy", "权限"], ["alerts", "告警"], ["ops", "配额"]], dg.subtab, "data-dtab"))}
     ${bodyHTML}
-    ${stageJouleFootHTML("diag", [{ label: "异常聚合", prompt: "ops_logs 聚合", reply: `${dg.logs.filter((l) => l.level === "ERROR").length} 条 ERROR · ${dg.alerts.filter((a) => a.status === "unacked").length} 未确认告警` }], ctx.replies)}`;
+    ${stageJouleFootHTML("diag", [{ label: "异常聚合", prompt: "ops_logs 聚合", reply: `${dg.logs.filter((l) => l.level === "ERROR").length} 条 ERROR · ${dg.alerts.filter((a) => a.status === "unacked").length} 未确认告警` }], ctx.replies)}`,
+  );
 
   el.querySelectorAll<HTMLElement>("[data-dtab]").forEach((tabEl) =>
     tabEl.addEventListener("click", () => ctx.setSubtab("diag", tabEl.dataset.dtab!)),

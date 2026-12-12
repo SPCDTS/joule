@@ -36,6 +36,11 @@
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
 }
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
+.sr-only {
+  position: fixed; width: 1px; height: 1px; padding: 0; margin: -1px;
+  overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; pointer-events: none;
+}
 html, body {
   margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
   background-color: var(--bg); color: var(--ink); font-family: var(--sans);
@@ -139,6 +144,7 @@ body.degraded .core-status-pip { background: var(--danger); animation: blinkSqua
 
 .joule-wrap {
   position: relative; width: 260px; height: 175px; display: flex; align-items: center; justify-content: center; pointer-events: auto;
+  background: transparent; border: none; padding: 0; cursor: pointer;
   transition: filter 0.22s ease, transform 0.22s var(--spring);
 }
 .joule-wrap::before {
@@ -177,11 +183,11 @@ body.in-module .joule-wrap:hover #joule-canvas {
 .command-row { display: flex; align-items: center; justify-content: center; width: 100%; gap: 4px; padding: 0 8px; }
 .command-caret { font-family: var(--mono); font-size: 16px; font-weight: 700; color: var(--accent); opacity: 0.78; }
 body.degraded .command-caret { color: var(--amber); }
-#command-input {
+#command-input, #login-token {
   width: 100%; background: transparent; border: none; outline: none; text-align: center;
   font-family: var(--mono); font-size: 14.5px; font-weight: 450; letter-spacing: -0.01em; color: var(--ink); padding: 7px 4px 6px; caret-color: var(--accent);
 }
-#command-input::placeholder { color: rgba(242, 245, 249, 0.36); font-weight: 400; font-family: var(--sans); font-size: 13.5px; }
+#command-input::placeholder, #login-token::placeholder { color: rgba(242, 245, 249, 0.36); font-weight: 400; font-family: var(--sans); font-size: 13.5px; }
 .command-underline {
   position: relative; width: 190px; height: 2px; overflow: hidden; opacity: 0.8;
   background: linear-gradient(90deg, var(--accent) 0 4px, transparent 4px 10px, rgba(136, 148, 170, 0.24) 10px calc(100% - 10px), transparent calc(100% - 10px) calc(100% - 4px), var(--accent) calc(100% - 4px) 100%);
@@ -649,8 +655,7 @@ body.is-locked #nodes-layer, body.is-locked #edges-svg {
 }
 body.is-locked .core-status-pill, body.is-locked .hud-top-right { opacity: 0; pointer-events: none; }
 body.is-locked .command-box { width: 260px; }
-.unlock-btn { display: none; flex-shrink: 0; }
-body.is-locked .unlock-btn { display: inline-flex; }
+.unlock-btn { display: inline-flex; flex-shrink: 0; }
 .login-err {
   margin-top: 6px; font-family: var(--mono); font-size: 11px; color: #ff9c87; min-height: 16px;
   opacity: 0; transition: opacity 0.16s ease;
@@ -661,7 +666,8 @@ body.is-locked .unlock-btn { display: inline-flex; }
 .diag-cell.unconfigured .diag-pip { background: var(--faint); }
 .live-dot { width: 6px; height: 6px; background: var(--accent); display: inline-block; margin-right: 5px; }
 body.is-live-off .live-dot { background: var(--amber); animation: blinkSquare 1s steps(2, end) infinite; }
-.hud-meta { padding: 0 8px; font-size: 10.5px; color: var(--muted); border-left: 1px solid var(--line); border-right: 1px solid var(--line); }
+.hud-meta { padding: 0 8px; font-size: 10.5px; color: var(--muted); border-left: 1px solid var(--line); border-right: 1px solid var(--line); display: inline-flex; align-items: center; }
+#commit { display: inline-block; max-width: 7ch; overflow: hidden; white-space: nowrap; vertical-align: bottom; }
 #env-pop {
   position: fixed; top: 50px; right: 14px; z-index: 52; width: 210px; padding: 5px; border-radius: 2px;
   background: var(--surface); border: 1px solid var(--accent-line); box-shadow: 0 18px 42px rgba(0, 0, 0, 0.75);

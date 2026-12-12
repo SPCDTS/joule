@@ -6,15 +6,15 @@
 
 打开 `/admin/` 并输入 `ADMIN_TOKEN`，经 `POST /admin/session` 校验后签发 30 天有效期的 `__Host-joule_admin` 会话票据（本地 HTTP 为 `joule_admin`；属性为 `HttpOnly; SameSite=Strict`）。前端不留存明文口令，所有请求携带 `X-Joule-Admin: 1` 同源头校验并在 401 时清除登录态退回登录页，同时保留 `Authorization: Bearer` 兼容脚本调用。浏览器源码通过 esbuild 代码分割构建为带哈希的 `/admin/app.<hash>.js` 与 `/admin/chunks/*.js`；静态资源不包含私有数据，数据接口在 `src/admin/routes.ts` 等路由模块中鉴权。
 
-当 `NAPCAT_TOKEN` 和 `QQ_OWNER` 均为空且无 QQ 连接时，`GET /admin/health` 的 `components.bridge` 返回 `unconfigured`。此状态不影响整体健康。配置了接入信息后断线仍会降级。
+当 `NAPCAT_TOKEN` 和 `QQ_OWNER` 均为空且无连接时，`GET /admin/health` 的 `components.bridge` 返回 `unconfigured`（界面显示「IM 未配置」）。此状态不影响整体健康。配置了接入信息后断线仍会降级（显示「IM 断线」）。
 
-主要入口分为两组：
-- **「与 Joule 共事」**：「与 Joule 对话」、「提案与收件箱」（Tier 2 高风险提案批准/拒绝、外部收件箱分诊）、「大脑与记忆」（`MindDO` 自我认知、主人画像、联系人图谱、承诺待办与长期记忆）与「工作区」（`r2://home/` 持久文件、沙箱工作区与容器状态）。
-- **「系统与连接」**：「模型与接入」、「任务与事件」、「运维与诊断」（含「额度与保留期」「权限与工具」「告警与发送账本」「诊断与健康」）与「用量与请求」。
+登录后进入空间拓扑总览（Hub），共包含 11 个模块：
+- **中央核心与状态**：点击像素核心进入「对话」（`#v=chat`，支持 `owner` 续聊、只读外部会话、执行轨迹抽屉与归档历史），点击顶部状态胶囊进入「诊断」（`#v=diag`，分「健康」「权限」「告警」「配额」子标签），中央命令栏支持提问与 `/` 快速跳转模块。
+- **9 个外围节点**：「IM」（`#v=im`，兼容 `#v=qq`）、「模型」（`#v=model`）、「用量」（`#v=usage`）、「提案」（`#v=proposals`，含 Tier 2 审批与外部收件箱）、「记忆」（`#v=memory`，分「记忆」「大脑」「承诺」「技能」「会话」子标签）、「事件源」（`#v=events`，含来源配置、Joule 邮箱与审计）、「定时任务」（`#v=cron`，支持公历、RRULE 与农历规则）、「沙箱」（`#v=sandbox`，支持隔离池、`/scratch` 与 `layerfs` 切换、GC 与文件编辑）与「MCP」（`#v=mcp`，分「MCP」「设备」「Cloudflare」子标签）。
 
-管理台与 `QQ_OWNER` 私聊共用统一的主人身份（见 `src/identity.ts`）；网页续聊共享所选会话上下文，网页回复默认留在网页（主人显式指定 `target` 时可发往 QQ）。`QQ_OWNER` 改为可选配置，未接入 QQ 时仅使用管理台与外部邮箱、事件来源即可运行。
+管理台与 `QQ_OWNER` 私聊共用统一的主人身份（见 `src/identity.ts`）；网页续聊共享所选会话上下文，网页回复默认留在网页（主人显式指定 `target` 时可发往 IM）。`QQ_OWNER` 改为可选配置，未接入 IM 通道时仅使用管理台与外部邮箱、事件来源即可运行。
 
-设置与权限策略均使用 revision CAS；保存时发生冲突会返回 409，不能覆盖别人刚写入的版本。普通 QQ 群聊、非主人私聊与 Joule 来信统一进入 `owner` 会话共享只增不减的前缀以最大化提示词缓存复用，外部消息统一包裹在 `<untrusted-external-message>` 中。系统将执行域收敛为 `owner`（主人直连）、`autonomous`（后台自主）与 `external`（外部通道）：管理员可在「运维与诊断 → 权限与工具」调整自主与外部通道的工具开关，白名单 QQ 启用的编码沙箱、子任务、附件读取与生图均严格隔离在独立的 `ext:<scope>` 命名空间，与 `owner` 主工作区、控制面和 `owner_private` 记忆物理/逻辑隔离；外部来信与只读事件分诊维持严格只读边界。
+设置与权限策略均使用 revision CAS；保存时发生冲突会返回 409，不能覆盖别人刚写入的版本。普通 IM 群聊、非主人私聊与 Joule 来信统一进入 `owner` 会话共享只增不减的前缀以最大化提示词缓存复用，外部消息统一包裹在 `<untrusted-external-message>` 中。系统将执行域收敛为 `owner`（主人直连）、`autonomous`（后台自主）与 `external`（外部通道）：管理员可在「诊断 → 权限」调整自主与外部通道的工具开关，白名单 IM 启用的编码沙箱、子任务、附件读取与生图均严格隔离在独立的 `ext:<scope>` 命名空间，与 `owner` 主工作区、控制面和 `owner_private` 记忆物理或逻辑隔离；外部来信与只读事件分诊维持严格只读边界。
 
 ## 最终答复与进度消息
 
@@ -48,13 +48,13 @@ DeepSeek、Gemini 和 GPT 的普通聊天、网页聊天都能通过 `codemode`�
 ## 联网与外部工具
 
 - **服务端联网搜索**：主 agent 和子 agent 使用当前模型的服务端搜索，GPT 走 ChatGPT 账号的 `web_search`，Gemini 走原生 `googleSearch`，DeepSeek Pro 走 Responses API 的 `web_search`，Flash 走 `deepseek_web_search`（未指定推理强度或设为 `none` 时自动开启 `low` 思考）。是否搜索由模型判断，管理台请求详情记录实际调用；后台提取与上下文压缩不启用搜索，`web_page` 仍可读取指定 URL。
-- **MCP 与远程设备接入**：管理员在管理台「模型与接入」配置 MCP 服务、凭据与工具白名单（仅在 `owner` 交互或启用授权的 `autonomous` 后台自主回合可用，`external` 外部回合硬锁定禁止调用）。全局默认 MCP 限额位于 `src/mcp/config.ts`（`DEFAULT_MCP_LIMITS`），默认服务目录为空；升级不会覆盖已保存的服务。远程执行环境由各自服务提供，个人电脑与持久 VM 见 [Cua 设备接入](../docs/DEVICE-MCP.md)，Android 手机见 [Android ARC 配置](../docs/android-arc-setup.md)，临时 WSB 宿主机见 [Windows Sandbox](../docs/WINDOWS-MCP.md)；OAuth 登录、目录刷新、资源读取与子任务委派见 [云端功能与契约](../docs/CLOUD-PARITY.md#4-mcp-与子-agent-能力委派)。
+- **MCP 与远程设备接入**：管理员在管理台「MCP」模块配置 MCP 服务、凭据与工具白名单（仅在 `owner` 交互或启用授权的 `autonomous` 后台自主回合可用，`external` 外部回合硬锁定禁止调用）。全局默认 MCP 限额位于 `src/mcp/config.ts`（`DEFAULT_MCP_LIMITS`），默认服务目录为空；升级不会覆盖已保存的服务。远程执行环境由各自服务提供，个人电脑与持久 VM 见 [Cua 设备接入](../docs/DEVICE-MCP.md)，Android 手机见 [Android ARC 配置](../docs/android-arc-setup.md)，临时 WSB 宿主机见 [Windows Sandbox](../docs/WINDOWS-MCP.md)；OAuth 登录、目录刷新、资源读取与子任务委派见 [云端功能与契约](../docs/CLOUD-PARITY.md#4-mcp-与子-agent-能力委派)。
 
 CS2 Workshop 是外部项目。此仓库的 `scripts/workshop-local.*` 只维护连接它的本机 MCP 与 Cloudflare Tunnel；录制、合成、投稿和资源状态由 Workshop 自己管理，见 [本机接入](../docs/WORKSHOP-LOCAL.md)。
 
 ## 聊天、记忆与技能
 
-单主会话 `ThreadDO("owner")` 保存聊天记录与线程摘要，全局 `MindDO`（`MIND` DO 绑定）统一保存 Joule 自我认知、主人画像、联系人图谱、分级记忆、承诺与外部收件箱；管理台列表展示 `owner` 主会话及其子任务，并在「大脑与记忆 → 长期记忆 / 大脑总览」管理统一记忆与跨通道条目。后台维护负责摘要、保留期、承诺到期唤醒（`MindDO.alarm()`）与记忆整理。
+单主会话 `ThreadDO("owner")` 保存聊天记录与线程摘要，全局 `MindDO`（`MIND` DO 绑定）统一保存 Joule 自我认知、主人画像、联系人图谱、分级记忆、承诺与外部收件箱；管理台列表展示 `owner` 主会话及其子任务，并在「记忆 → 记忆 / 大脑 / 承诺」管理统一记忆与跨通道条目。后台维护负责摘要、保留期、承诺到期唤醒（`MindDO.alarm()`）与记忆整理。
 
 技能在 Registry 存储，目录只向模型提供名称与描述，正文通过 `read_skill` 按需读取，并在主人工作区中经 `skill_inspect` 与 `skill_publish` 检查和双版本 CAS 发布，见 [云端功能与契约](../docs/CLOUD-PARITY.md#3-私有媒体持久工作区与-code-mode-文件环境)。
 
@@ -72,7 +72,7 @@ ScheduleDO 管理定时规则、下次触发和运行状态；EventsDO 管理外
 
 测试环境使用独立的 LayerFS 存储服务和测试桶，部署前按[线上测试环境](../docs/DEPLOY.md#线上测试环境)配置两项测试专用密钥。测试档案设置 `SANDBOX_SCRATCH_INSTANCE=basic`，新启动的 scratch 与 LayerFS 都使用 `basic`。生产档案保留 scratch 的 `lite` 默认值。
 
-主人可以在 Code Mode 中调用 `sandbox_list({})` 查看默认工作区 ID 和已分配资源，用 `sandbox_create({label?,storage?})` 创建新的独立工作区（`scratch` 为 48 小时 `/scratch`，`layerfs` 为永久 `/workspace`），任务完成后用 `sandbox_delete({sandboxId})` 回收释放配额；管理台「工作区」页也可直接切换沙箱工作区与存储模式、清空 `/scratch` 或触发 LayerFS 存储回收，并在线预览、编辑或上传 `r2://home/` 持久文件。
+主人可以在 Code Mode 中调用 `sandbox_list({})` 查看默认工作区 ID 和已分配资源，用 `sandbox_create({label?,storage?})` 创建新的独立工作区（`scratch` 为 48 小时 `/scratch`，`layerfs` 为永久 `/workspace`），任务完成后用 `sandbox_delete({sandboxId})` 回收释放配额；管理台「沙箱」模块也可直接切换沙箱工作区与存储模式、清空 `/scratch` 或触发 LayerFS 存储回收，并在线预览、编辑或上传 `r2://home/` 持久文件。
 
 容器的 `/scratch` 是 `scratch` 模式下 48 小时 TTL 的临时工作台，停止容器时通过 `DirectoryBackup` 将非缓存内容（上限 32 MiB / 5,000 文件，不含符号链接）压缩备份至 R2，重启时恢复；切换为 `layerfs` 模式后，工作区永久持久化于 `/workspace`（每次写操作或 `bash` 后自动提交至 `layerfs-store-worker`，无 48 小时自动过期，受 R2 前缀与 `LAYERFS_MAX_BYTES` 上限保护）。`/out` 中的交付物在命令正常退出后自动导出至 7 天 `r2://.tmp/...`；`r2://home/...` 跨模式长期保留（单文件上限 10 MiB）。完整协议见 [云端功能与契约](../docs/CLOUD-PARITY.md#32-沙箱工作区与持久文件)。
 

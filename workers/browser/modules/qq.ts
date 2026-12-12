@@ -2,6 +2,7 @@ import type { D7State, DeliveryItemView } from "../d7-state";
 import {
   emptyPlateHTML,
   escapeHtml,
+  setHtml,
   stageHeaderHTML,
   stageJouleFootHTML,
   type ModCtx,
@@ -80,9 +81,11 @@ export function renderQQ(el: HTMLElement, state: D7State, ctx: ModCtx): ModuleCo
   const guardNodeTone = q.allowGroups.length + q.allowUsers.length > 0 ? "is-on" : "is-warn";
   const bridgeNodeTone = isDeg ? "is-err" : isUn ? "is-warn" : "is-on";
 
-  const bridgeValue = isUn ? "未配置" : isDeg ? "1006 断线" : "28ms · 在线";
+  const isLocalhost = typeof location !== "undefined" && (location.hostname === "127.0.0.1" || location.hostname === "localhost");
+  const bridgeValue = isUn ? "IM 未配置" : isDeg ? "IM 断线" : "IM 在线";
   const bridgeValTone = isUn ? "amber" : isDeg ? "err" : "accent";
-  const bridgeSub = `UIN ${q.selfId || "—"} · ${sentCount}发 / ${pendingCount}核${failedCount ? ` / ${failedCount}败` : ""}`;
+  const latencyNote = isUn ? "未连接" : isDeg ? "1006" : "28ms";
+  const bridgeSub = `NapCat / OneBot · ${latencyNote} · UIN ${q.selfId || "—"} · ${sentCount}发 / ${pendingCount}核${failedCount ? ` / ${failedCount}败` : ""}`;
 
   const breakerChipsHTML = q.sendRules
     .map(
@@ -96,7 +99,7 @@ export function renderQQ(el: HTMLElement, state: D7State, ctx: ModCtx): ModuleCo
       ? `<button type="button" class="px-btn sm danger" id="q-release">解除熔断</button>`
       : "";
 
-  const simControlsHTML = state.devSimAvailable
+  const simControlsHTML = state.devSimAvailable && isLocalhost
     ? `<div class="px-seg" aria-label="devSim">${([
         ["ready", "正常"],
         ["degraded", "模拟 1006"],
@@ -111,17 +114,18 @@ export function renderQQ(el: HTMLElement, state: D7State, ctx: ModCtx): ModuleCo
 
   const deliveryStreamHTML = q.deliveries.length
     ? q.deliveries.map(deliveryCardHTML).join("")
-    : emptyPlateHTML("DELIVERY_IDLE", "暂无出站投递回执", "BridgeDO 出站消息经 NapCat 确认后将显示于此");
+    : emptyPlateHTML("DELIVERY_IDLE", "暂无出站投递回执", "BridgeDO 出站消息经 NapCat / OneBot 确认后将显示于此");
 
-  el.innerHTML = `
+  setHtml(el, `
     ${stageHeaderHTML("qq", state)}
     <div class="fs-canvas is-fill">
       <section class="fs-hero qq-pipeline-hero m-stagger" style="--row-i:1">
         <div class="qq-pipeline-bar">
           <div class="qq-pipeline-kicker">
             <span class="${isUn ? "p-pip amber" : isDeg ? "hw-pulse-dot red" : "hw-pulse-dot"}"></span>
-            <span>SIGNAL PIPELINE · BridgeDO (napcat)</span>
-            <span class="px-badge ${isUn ? "warn" : isDeg ? "err" : "ok"}">${isUn ? "未配置" : isDeg ? "断线 1006" : q.selfId ? `已连接 ${escapeHtml(q.selfId)}` : "已连接"}</span>
+            <span>SIGNAL PIPELINE · BridgeDO (IM)</span>
+            <span class="hw-sub-pill">NapCat / OneBot</span>
+            <span class="px-badge ${isUn ? "warn" : isDeg ? "err" : "ok"}">${isUn ? "IM 未配置" : isDeg ? "IM 断线 · 1006" : q.selfId ? `IM 在线 · ${escapeHtml(q.selfId)}` : "IM 在线"}</span>
           </div>
           <div class="qq-pipeline-actions">
             ${breakerChipsHTML}
@@ -151,11 +155,11 @@ export function renderQQ(el: HTMLElement, state: D7State, ctx: ModCtx): ModuleCo
           ${pipeArrowHTML(pipeTone, isDeg || isUn)}
           <div class="qq-pipe-node ${bridgeNodeTone}">
             <div class="qq-pipe-node-top">
-              <span>03 · NAPCAT BRIDGE</span>
+              <span>03 · IM BRIDGE</span>
               <span>出站投递</span>
             </div>
             <div class="qq-pipe-val ${bridgeValTone}">${escapeHtml(bridgeValue)}</div>
-            <div class="qq-pipe-sub">${escapeHtml(bridgeSub)}</div>
+            <div class="qq-pipe-sub" title="${escapeHtml(bridgeSub)}">${escapeHtml(bridgeSub)}</div>
           </div>
         </div>
       </section>
@@ -222,7 +226,7 @@ export function renderQQ(el: HTMLElement, state: D7State, ctx: ModCtx): ModuleCo
                   )
                   .join("") || '<span class="mono muted qq-empty-inline">仅主人可私聊</span>'}
               </div>
-              <input type="text" class="px-input" id="q-users" value="${escapeHtml(q.allowUsers.join(", "))}" placeholder="QQ 号，逗号分隔">
+              <input type="text" class="px-input" id="q-users" value="${escapeHtml(q.allowUsers.join(", "))}" placeholder="IM 账号，逗号分隔">
             </div>
 
             <div class="qq-policy-sec">
@@ -256,11 +260,11 @@ export function renderQQ(el: HTMLElement, state: D7State, ctx: ModCtx): ModuleCo
     ${stageJouleFootHTML(
       "qq",
       [
-        { label: "核对回执", prompt: "核对 QQ 回执", reply: "已向 Bridge 请求核对待确认投递", action: "reconcile" },
+        { label: "核对回执", prompt: "核对 IM 回执", reply: "已向 Bridge 请求核对待确认投递", action: "reconcile" },
         { label: "加群 81203945", prompt: "添加群 81203945", reply: "已保存群 81203945", action: "add_81203945" },
       ],
       ctx.replies,
-    )}`;
+    )}`);
 
   const saveQQ = (
     patch?: Partial<Pick<D7State["qq"], "trigger" | "replyGuard" | "allowGroups" | "allowUsers" | "extractNamespaces">>,

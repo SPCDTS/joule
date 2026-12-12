@@ -6,6 +6,7 @@ import {
   escapeHtml,
   fsHeroMetricHTML,
   pagerHTML,
+  setHtml,
   stageHeaderHTML,
   stageJouleFootHTML,
   type ModCtx,
@@ -322,7 +323,7 @@ export function renderUsage(
           })
           .join("");
 
-  el.innerHTML = `
+  setHtml(el, `
     ${stageHeaderHTML("usage", state)}
     <div class="fs-top-bar m-stagger" style="--row-i:1">
       <div class="u-top-left">
@@ -382,7 +383,7 @@ export function renderUsage(
         { label: "今日占比", prompt: "汇总 Token 占比", reply: `累计 In ${totalIn} / Out ${totalOut} · 缓存 ${cachePct}` },
       ],
       ctx.replies,
-    )}`;
+    )}`);
 
   const heroBigEls = el.querySelectorAll<HTMLElement>(".u-hero-metrics .fs-stat-big");
   const inCounterEl = heroBigEls[0] ?? null;

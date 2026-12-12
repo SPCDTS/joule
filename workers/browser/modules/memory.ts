@@ -6,6 +6,7 @@ import {
   fsHeroMetricHTML,
   hwMeterHTML,
   pagerHTML,
+  setHtml,
   specGridHTML,
   stageHeaderHTML,
   stageJouleFootHTML,
@@ -227,7 +228,7 @@ export function renderMemory(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
           <div class="mem-spectrum-bar" aria-label="6 域分布光谱">${segHTML}</div>
           <div class="mem-spectrum-pills">${pillsHTML}</div>
         </div>
-        ${mem.memError ? `<div class="m-inline-detail" style="border-left-color:var(--danger);color:#ff9c87">${escapeHtml(mem.memError)}</div>` : ""}
+        ${mem.memError ? `<div class="m-inline-detail" role="status" style="border-left-color:var(--danger);color:#ff9c87">${escapeHtml(mem.memError)}</div>` : ""}
         <div class="fs-split is-wide is-fill">
           <div class="fs-stream m-scroll-pane" data-scroll-key="mem-list">
             ${pageRows
@@ -419,7 +420,7 @@ export function renderMemory(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
                 <form id="mind-people-add" class="fs-drawer-body">
                   <div class="hw-grid-2">
                     <input class="px-input" id="mp-name" placeholder="姓名…">
-                    <input class="px-input" id="mp-ext" placeholder="email / qq: / github:…">
+                    <input class="px-input" id="mp-ext" placeholder="email / im: / github:…">
                   </div>
                   <button type="submit" class="px-btn sm accent" style="align-self:flex-start">+ 添加联系人</button>
                 </form>
@@ -440,9 +441,12 @@ export function renderMemory(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
     });
     const nextActive = sortedCommitments.find((c) => c.status === "active") || null;
     const nextTTL = nextActive ? formatCommitmentTTL(nextActive.dueAt, nextActive.status) : null;
+    const draft = mem.commitmentDraft;
+    const hasDraft = Boolean(draft.title || draft.dueAtRaw || draft.detail);
+    const drawerOpen = draft.open ?? (mem.commitments.length === 0 || hasDraft);
 
     bodyHTML = `
-      <div class="fs-canvas is-fill m-stagger" style="--row-i:2">
+      <div class="fs-canvas is-fill m-stagger" id="mind-commitments-section" style="--row-i:2">
         <div class="fs-hero">
           <div class="fs-hero-metrics">
             ${fsHeroMetricHTML("待履约", String(activeCom), "MindDO 活跃承诺", activeCom ? "amber" : "accent")}
@@ -452,26 +456,26 @@ export function renderMemory(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
           </div>
           <span class="hw-sub-pill">owner 私域履约追踪</span>
         </div>
-        <details class="fs-drawer" ${mem.commitments.length === 0 ? "open" : ""}>
+        <details class="fs-drawer" id="com-drawer" ${drawerOpen ? "open" : ""}>
           <summary>+ 新建承诺 · 快捷设定截止时间</summary>
           <div class="fs-drawer-body">
             <div class="m-row-main" style="gap:6px">
-              <button type="button" class="px-btn sm" data-com-preset="3h">+3h</button>
-              <button type="button" class="px-btn sm" data-com-preset="tomorrow9">明早 09:00</button>
-              <button type="button" class="px-btn sm" data-com-preset="friday18">本周五 18:00</button>
+              <button type="button" class="px-btn sm${draft.preset === "3h" ? " accent" : ""}" data-com-preset="3h">+3h</button>
+              <button type="button" class="px-btn sm${draft.preset === "tomorrow9" ? " accent" : ""}" data-com-preset="tomorrow9">明早 09:00</button>
+              <button type="button" class="px-btn sm${draft.preset === "friday18" ? " accent" : ""}" data-com-preset="friday18">本周五 18:00</button>
               <span class="mono muted" style="font-size:10.5px">北京时间 (+08:00)</span>
             </div>
             <div class="hw-grid-2">
-              <input type="text" class="px-input" id="com-due-in" placeholder="YYYY-MM-DD HH:mm (可选)" autocomplete="off">
-              <input type="text" class="px-input" id="com-detail-in" placeholder="补充详情 / 交付条件 (可选)" autocomplete="off">
+              <input type="text" class="px-input" id="com-due-in" value="${escapeHtml(draft.dueAtRaw)}" placeholder="YYYY-MM-DD HH:mm (可选)" autocomplete="off">
+              <input type="text" class="px-input" id="com-detail-in" value="${escapeHtml(draft.detail)}" placeholder="补充详情 / 交付条件 (可选)" autocomplete="off">
             </div>
             <form id="com-add-form" class="m-row" style="gap:8px;min-height:0;padding:0;border:none">
-              <input type="text" class="px-input" id="com-add-in" placeholder="输入新增承诺标题…" autocomplete="off">
-              <button type="submit" class="px-btn sm accent">创建承诺</button>
+              <input type="text" class="px-input" id="com-add-in" value="${escapeHtml(draft.title)}" placeholder="输入新增承诺标题…" autocomplete="off">
+              <button type="submit" class="px-btn sm accent" id="com-save-btn">创建承诺</button>
             </form>
           </div>
         </details>
-        <div class="mem-com-grid fs-stream m-scroll-pane" style="flex:1 1 0" data-scroll-key="com-list">
+        <div class="mem-com-grid fs-stream m-scroll-pane" id="mind-commitments-list" style="flex:1 1 0" data-scroll-key="com-list">
           ${sortedCommitments
             .map((c) => {
               const ttl = formatCommitmentTTL(c.dueAt, c.status);
@@ -479,7 +483,7 @@ export function renderMemory(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
               const cardCls = isAct ? (ttl.overdue ? "is-overdue" : "is-active") : c.status === "done" ? "is-done" : "";
               const statusText = isAct ? (ttl.overdue ? "已逾期" : "待履约") : c.status === "done" ? "已完成" : "已取消";
               return `
-            <div class="fs-card mem-com-card ${cardCls}">
+            <div class="fs-card mem-com-card ${cardCls}" data-commitment-id="${escapeHtml(c.id)}">
               <div style="display:flex;flex-direction:column;gap:8px">
                 <div class="fs-card-head">
                   <div class="m-row-main" style="gap:7px">
@@ -729,10 +733,13 @@ export function renderMemory(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
       </div>`;
   }
 
-  el.innerHTML = `
+  setHtml(
+    el,
+    `
     ${stageHeaderHTML("memory", state, "", subtabsHTML([["entries", "记忆"], ["mind", "大脑"], ["commitments", "承诺"], ["skills", "技能"], ["threads", "会话"]], tab, "data-mtab"))}
     ${bodyHTML}
-    ${stageJouleFootHTML("memory", [{ label: "去重", prompt: "去重记忆", reply: "正在调用 MindDO 整理去重", action: "consolidate" }], ctx.replies)}`;
+    ${stageJouleFootHTML("memory", [{ label: "去重", prompt: "去重记忆", reply: "正在调用 MindDO 整理去重", action: "consolidate" }], ctx.replies)}`,
+  );
 
   el.querySelectorAll<HTMLElement>("[data-mtab]").forEach((node) =>
     node.addEventListener("click", () => ctx.setSubtab("memory", node.dataset.mtab!)),
@@ -849,7 +856,8 @@ export function renderMemory(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
       let externalId = ext;
       if (ext.includes(":")) {
         const idx = ext.indexOf(":");
-        channel = ext.slice(0, idx).trim();
+        const rawChan = ext.slice(0, idx).trim().toLowerCase();
+        channel = rawChan === "im" ? "qq" : rawChan;
         externalId = ext.slice(idx + 1).trim();
       } else if (ext) {
         channel = ext.includes("@") ? "email" : "qq";
@@ -861,6 +869,21 @@ export function renderMemory(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
       });
     });
   } else if (tab === "commitments") {
+    const drawerEl = el.querySelector<HTMLDetailsElement>("#com-drawer");
+    drawerEl?.addEventListener("toggle", () => {
+      mem.commitmentDraft.open = drawerEl.open;
+    });
+    el.querySelector<HTMLInputElement>("#com-add-in")?.addEventListener("input", (e) => {
+      mem.commitmentDraft.title = (e.target as HTMLInputElement).value;
+    });
+    el.querySelector<HTMLInputElement>("#com-due-in")?.addEventListener("input", (e) => {
+      mem.commitmentDraft.dueAtRaw = (e.target as HTMLInputElement).value;
+      mem.commitmentDraft.preset = "";
+      el.querySelectorAll("[data-com-preset]").forEach((peer) => peer.classList.remove("accent"));
+    });
+    el.querySelector<HTMLInputElement>("#com-detail-in")?.addEventListener("input", (e) => {
+      mem.commitmentDraft.detail = (e.target as HTMLInputElement).value;
+    });
     el.querySelectorAll<HTMLElement>("[data-com-act]").forEach((node) =>
       node.addEventListener("click", () => {
         const [st, id] = node.dataset.comAct!.split(":");
@@ -871,17 +894,21 @@ export function renderMemory(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
     );
     el.querySelectorAll<HTMLElement>("[data-com-preset]").forEach((node) =>
       node.addEventListener("click", () => {
+        const preset = node.dataset.comPreset || "3h";
+        const due = computePresetDue(preset);
+        mem.commitmentDraft.dueAtRaw = due;
+        mem.commitmentDraft.preset = preset;
         const dueField = el.querySelector<HTMLInputElement>("#com-due-in");
-        if (dueField) dueField.value = computePresetDue(node.dataset.comPreset || "3h");
+        if (dueField) dueField.value = due;
         el.querySelectorAll("[data-com-preset]").forEach((peer) => peer.classList.remove("accent"));
         node.classList.add("accent");
       }),
     );
     el.querySelector("#com-add-form")?.addEventListener("submit", (e) => {
       e.preventDefault();
-      const txt = el.querySelector<HTMLInputElement>("#com-add-in")?.value.trim() ?? "";
-      const dueRaw = el.querySelector<HTMLInputElement>("#com-due-in")?.value.trim() ?? "";
-      const detail = el.querySelector<HTMLInputElement>("#com-detail-in")?.value.trim() ?? "";
+      const txt = (el.querySelector<HTMLInputElement>("#com-add-in")?.value ?? mem.commitmentDraft.title).trim();
+      const dueRaw = (el.querySelector<HTMLInputElement>("#com-due-in")?.value ?? mem.commitmentDraft.dueAtRaw).trim();
+      const detail = (el.querySelector<HTMLInputElement>("#com-detail-in")?.value ?? mem.commitmentDraft.detail).trim();
       if (!txt) return;
       void ctx.sync.addCommitment({
         title: txt,

@@ -5,6 +5,7 @@ import {
   escapeHtml,
   pagerHTML,
   parseJsonKvPairs,
+  setHtml,
   stageHeaderHTML,
   stageJouleFootHTML,
   subtabsHTML,
@@ -147,11 +148,12 @@ function renderInboxReader(entry: ExternalInboxView | null): string {
 
   const st = getInboxStatusVisual(entry.status);
   const excerpt = entry.rawExcerpt || entry.summary || "（无原始内容）";
+  const channelLabel = entry.channel === "qq" ? "IM" : entry.channel;
 
   return `
     <div class="prop-spotlight-head">
       <div class="prop-spotlight-badges">
-        <span class="hw-sub-pill">${escapeHtml(entry.channel)}</span>
+        <span class="hw-sub-pill">${escapeHtml(channelLabel)}</span>
         <span class="px-badge ${st.badgeCls}">${escapeHtml(st.label)}</span>
         <span class="mono muted prop-id-tag">#${escapeHtml(entry.id.slice(0, 8))}</span>
       </div>
@@ -288,16 +290,17 @@ export function renderProposal(el: HTMLElement, state: D7State, ctx: ModCtx): vo
               ? inboxSlice
                   .map((it) => {
                     const st = getInboxStatusVisual(it.status);
+                    const chLabel = it.channel === "qq" ? "IM" : it.channel;
                     return `
                       <button type="button" class="prop-q-card ${it.id === activeInbox?.id ? "is-on" : ""} ${it.status === "unread" ? "is-pending" : ""}" data-ex-sel="${escapeHtml(it.id)}">
                         <span class="prop-q-top">
-                          <span class="hw-sub-pill">${escapeHtml(it.channel)}</span>
+                          <span class="hw-sub-pill">${escapeHtml(chLabel)}</span>
                           <span class="px-badge ${st.badgeCls}">${escapeHtml(st.label)}</span>
                         </span>
                         <span class="prop-q-title">${escapeHtml(it.from)}</span>
                         <span class="prop-q-snippet">${escapeHtml(it.summary || "（无摘要）")}</span>
                         <span class="prop-q-meta">
-                          <span class="prop-q-source">${escapeHtml(it.senderId || it.channel)}</span>
+                          <span class="prop-q-source">${escapeHtml(it.senderId || chLabel)}</span>
                           <span class="prop-q-time">${escapeHtml(it.at)}</span>
                         </span>
                       </button>`;
@@ -313,12 +316,15 @@ export function renderProposal(el: HTMLElement, state: D7State, ctx: ModCtx): vo
       </div>
     </div>`;
 
-  el.innerHTML = `
+  setHtml(
+    el,
+    `
     ${stageHeaderHTML("proposals", state, headerFilterHTML, subtabsHTML([["proposals", `待审 ${pendingCount}`], ["inbox", `收件箱 ${unreadCount}`]], pr.subtab, "data-ptab"))}
     <div class="fs-canvas is-fill m-stagger" style="--row-i:1">
       ${pr.subtab === "proposals" ? proposalsBodyHTML : inboxBodyHTML}
     </div>
-    ${stageJouleFootHTML("proposals", [{ label: "风险摘要", prompt: "汇总待批提案", reply: `${pendingCount} 项待审 · ${unreadCount} 条未读` }], ctx.replies)}`;
+    ${stageJouleFootHTML("proposals", [{ label: "风险摘要", prompt: "汇总待批提案", reply: `${pendingCount} 项待审 · ${unreadCount} 条未读` }], ctx.replies)}`,
+  );
 
   el.querySelectorAll<HTMLElement>("[data-ptab]").forEach((tabEl) =>
     tabEl.addEventListener("click", () => ctx.setSubtab("proposals", tabEl.dataset.ptab!)),

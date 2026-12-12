@@ -4,6 +4,7 @@ import {
   emptyPlateHTML,
   escapeHtml,
   fsHeroMetricHTML,
+  setHtml,
   specGridHTML,
   stageHeaderHTML,
   stageJouleFootHTML,
@@ -513,11 +514,11 @@ export function renderMcp(el: HTMLElement, state: D7State, ctx: ModCtx): void {
         ? renderCuaCanvas(m)
         : renderCloudflareCanvas(m);
 
-  el.innerHTML = `
+  setHtml(el, `
     ${stageHeaderHTML("mcp", state)}
     ${renderSubbarHTML(state)}
     ${subCanvasHTML}
-    ${stageJouleFootHTML("mcp", [{ label: "测连通", prompt: "检测 MCP 与 Cua", reply: `${m.servers.filter((s) => s.enabled).length}/${m.servers.length} MCP · ${m.cua.devices.length} 设备` }], ctx.replies)}`;
+    ${stageJouleFootHTML("mcp", [{ label: "测连通", prompt: "检测 MCP 与 Cua", reply: `${m.servers.filter((s) => s.enabled).length}/${m.servers.length} MCP · ${m.cua.devices.length} 设备` }], ctx.replies)}`);
 
   el.querySelectorAll<HTMLElement>("[data-mcptab]").forEach((tabEl) =>
     tabEl.addEventListener("click", () => {

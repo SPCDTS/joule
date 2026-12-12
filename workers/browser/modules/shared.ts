@@ -46,6 +46,14 @@ export function escapeHtml(str: unknown): string {
     .replace(/"/g, "&quot;");
 }
 
+export function setHtml(el: Element, html: string): void {
+  if (!html) {
+    el.replaceChildren();
+    return;
+  }
+  el.replaceChildren(document.createRange().createContextualFragment(html));
+}
+
 export function downloadBlob(filename: string, text: string, mime = "text/plain;charset=utf-8"): void {
   const blob = new Blob([text], { type: mime });
   const url = URL.createObjectURL(blob);
@@ -112,7 +120,7 @@ function getIdentityMeta(id: string, state: D7State): { name: string; badge: str
     },
     model: { name: "模型", badge: `r${state.model.revNum}`, tone: "green" },
     usage: { name: "用量", badge: "", tone: "green" },
-    qq: { name: "QQ", badge: qqB, tone: qqTone },
+    qq: { name: "IM", badge: qqB, tone: qqTone },
     memory: { name: "记忆", badge: String(state.memory.items.filter((m) => m.status === "active").length), tone: "green" },
     events: { name: "事件源", badge: "", tone: "green" },
     cron: { name: "定时任务", badge: `${state.cron.schedules.filter((s) => s.enabled).length}/${state.cron.schedules.length}`, tone: "green" },

@@ -7,6 +7,7 @@ import {
   hwMeterHTML,
   pagerHTML,
   parseJsonKvPairs,
+  setHtml,
   specGridHTML,
   stageHeaderHTML,
   stageJouleFootHTML,
@@ -239,6 +240,99 @@ function renderSourcesTab(evs: D7State["events"]): string {
       ])
     : "";
 
+  const gh = evs.github;
+  const repoChoices = gh.installations.flatMap((ins) =>
+    ins.repositories.map((repo) => ({
+      iid: ins.installationId,
+      rid: repo.id,
+      label: `${ins.login} / ${repo.name}`,
+      checked: gh.repositoryIds.some((v) => v.installationId === ins.installationId && v.repositoryId === repo.id),
+    })),
+  );
+  const ghConnectDrawer = `
+    <details class="fs-drawer" id="ev-gh-drawer">
+      <summary>GitHub App 授权、仓库与设置 · ${gh.identities.length} 身份 · ${gh.repositoryIds.length} 仓库</summary>
+      <div class="fs-drawer-body">
+        <div class="m-row-main" style="flex-wrap:wrap;gap:6px">
+          <button type="button" class="px-btn sm accent" id="ev-gh-connect">连接 GitHub 身份</button>
+          ${gh.pendingOAuth ? `<button type="button" class="px-btn sm accent" id="ev-gh-complete">确认连接刚授权的 GitHub 身份</button>` : ""}
+          <button type="button" class="px-btn sm" id="ev-gh-cap-refresh">刷新能力</button>
+          <span class="hw-sub-pill">${escapeHtml(gh.capabilitiesNote)}</span>
+        </div>
+        ${
+          gh.identities.length || gh.installations.length
+            ? `<div class="hw-chip-list">
+                ${gh.identities
+                  .map(
+                    (u) =>
+                      `<span class="hw-chip is-on">${escapeHtml(u.login)} <button type="button" class="px-btn sm" data-gh-sync="${u.id}">同步</button> <button type="button" class="px-btn sm danger" data-gh-disconn="user:${u.id}">撤销</button></span>`,
+                  )
+                  .join("")}
+                ${gh.installations
+                  .map(
+                    (ins) =>
+                      `<span class="hw-chip">#${ins.installationId} ${escapeHtml(ins.login)} (${escapeHtml(ins.status)}) <button type="button" class="px-btn sm danger" data-gh-disconn="installation:${ins.installationId}">断开</button></span>`,
+                  )
+                  .join("")}
+              </div>`
+            : `<div class="mono muted" style="font-size:11px">暂无已连接身份或安装，点击「连接 GitHub 身份」完成授权。</div>`
+        }
+        <form id="ev-gh-cfg-form" class="ev-gh-form" style="flex-direction:column;align-items:stretch">
+          ${
+            repoChoices.length
+              ? `<div class="hw-chip-list">
+                  ${repoChoices
+                    .map(
+                      (rc) =>
+                        `<label class="hw-chip ${rc.checked ? "is-on" : ""}" style="cursor:pointer"><input type="checkbox" data-gh-repo="${rc.iid}:${rc.rid}" ${rc.checked ? "checked" : ""}><span>${escapeHtml(rc.label)}</span></label>`,
+                    )
+                    .join("")}
+                </div>`
+              : ""
+          }
+          <div class="m-row-main" style="flex-wrap:wrap;gap:10px">
+            <label class="mono" style="font-size:11px;display:inline-flex;align-items:center;gap:5px"><input type="checkbox" id="ev-gh-ex-self" ${gh.commentFilters.excludeConnectedUser ? "checked" : ""}><span>排除己方评论</span></label>
+            <label class="mono" style="font-size:11px;display:inline-flex;align-items:center;gap:5px"><input type="checkbox" id="ev-gh-ign-bots" ${gh.commentFilters.ignoreBots ? "checked" : ""}><span>忽略 Bot 评论</span></label>
+            <label class="mono" style="font-size:11px;display:inline-flex;align-items:center;gap:5px"><span>合并秒</span><input class="px-input" style="width:70px" id="ev-gh-merge" type="number" min="0" max="600" value="${gh.settings.mergeWindowS}"></label>
+            <label class="mono" style="font-size:11px;display:inline-flex;align-items:center;gap:5px"><span>小时预算</span><input class="px-input" style="width:70px" id="ev-gh-budget" type="number" min="1" max="100" value="${gh.settings.budgetPerHour}"></label>
+            <button type="submit" class="px-btn sm accent" id="ev-gh-save-cfg">保存配置</button>
+          </div>
+        </form>
+      </div>
+    </details>`;
+
+  const outlookActionHTML =
+    selectedSource?.id === "outlook"
+      ? `<div class="m-row-main" style="justify-content:space-between;flex-wrap:wrap;gap:8px">
+          <span class="mono muted" style="font-size:11.5px">${selectedSource.reauth ? "Outlook 授权已失效，请重新授权" : selectedSource.addr ? `已连接邮箱：${escapeHtml(selectedSource.addr)}` : "尚未连接 Outlook 账户"}</span>
+          <button type="button" class="px-btn sm accent" id="ev-outlook-auth">${selectedSource.addr ? "重新授权 Outlook" : "连接 Outlook"}</button>
+        </div>`
+      : "";
+
+  const srcSettingsHTML =
+    selectedSource && selectedSource.id !== "gh"
+      ? `<details class="fs-drawer" id="ev-src-settings-drawer">
+          <summary>${escapeHtml(selectedSource.name)} · 轮询、预算与安静时段设置</summary>
+          <form id="ev-src-settings-form" class="fs-drawer-body" data-src-id="${escapeHtml(selectedSource.id)}">
+            <div class="ev-gh-form">
+              <label class="mono" style="font-size:11px;flex:1 1 90px"><span>轮询(s)</span><input class="px-input" id="ev-set-int" type="number" min="10" max="86400" value="${selectedSource.intervalS ?? 300}"></label>
+              <label class="mono" style="font-size:11px;flex:1 1 90px"><span>合并窗(s)</span><input class="px-input" id="ev-set-merge" type="number" min="0" max="3600" value="${selectedSource.mergeWindowS ?? 60}"></label>
+              <label class="mono" style="font-size:11px;flex:1 1 90px"><span>小时配额</span><input class="px-input" id="ev-set-budget" type="number" min="1" max="500" value="${selectedSource.budgetPerHour ?? 20}"></label>
+            </div>
+            <div class="ev-gh-form">
+              <label class="mono" style="font-size:11px;flex:1 1 110px"><span>安静开始</span><input class="px-input" id="ev-set-qstart" type="time" value="${escapeHtml(selectedSource.quietHours?.start ?? "")}"></label>
+              <label class="mono" style="font-size:11px;flex:1 1 110px"><span>安静结束</span><input class="px-input" id="ev-set-qend" type="time" value="${escapeHtml(selectedSource.quietHours?.end ?? "")}"></label>
+              <button type="submit" class="px-btn sm accent" id="ev-set-save">保存源设置</button>
+            </div>
+            <div class="ev-gh-form">
+              <input class="px-input" id="ev-set-req-lbl" value="${escapeHtml((selectedSource.filters?.requireLabels ?? []).join(", "))}" placeholder="必含标签 (逗号分隔)">
+              <input class="px-input" id="ev-set-exc-lbl" value="${escapeHtml((selectedSource.filters?.excludeLabels ?? []).join(", "))}" placeholder="排除标签 (逗号分隔)">
+              <input class="px-input" id="ev-set-exc-snd" value="${escapeHtml((selectedSource.filters?.excludeSenders ?? []).join(", "))}" placeholder="排除发件人 (逗号分隔)">
+            </div>
+          </form>
+        </details>`
+      : "";
+
   return `
     <div class="fs-canvas is-fill m-stagger" style="--row-i:1">
       <div class="ev-inst-grid">
@@ -254,6 +348,7 @@ function renderSourcesTab(evs: D7State["events"]): string {
             <span class="fs-card-title">GitHub Webhook 订阅与回执</span>
             <div class="m-row-right">${ghButtons}</div>
           </div>
+          ${ghConnectDrawer}
           <form id="ev-gh-rule-form" class="ev-gh-form">
             <input class="px-input" id="ev-gh-ev" placeholder="事件名 (如 issue_comment)" autocomplete="off">
             <select class="px-select" id="ev-gh-act">
@@ -279,6 +374,8 @@ function renderSourcesTab(evs: D7State["events"]): string {
             <span class="mono muted" style="font-size:11.5px">${evs.recentRuns.length} 条记录</span>
           </div>
           ${selectedSpec}
+          ${outlookActionHTML}
+          ${srcSettingsHTML}
           <div class="fs-stream">
             ${mergeItems || emptyPlateHTML("QUEUE CLEAR", "合并队列空闲", "最近轮询暂未产生新的事件批次")}
           </div>
@@ -502,10 +599,13 @@ export function renderEvents(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
         ? renderMailTab(evs)
         : renderAuditTab(evs);
 
-  el.innerHTML = `
+  setHtml(
+    el,
+    `
     ${stageHeaderHTML("events", state, "", subtabsHTML([["sources", "来源"], ["mail", "Joule 邮箱"], ["audit", "审计"]], evs.subtab, "data-etab"))}
     ${bodyHTML}
-    ${stageJouleFootHTML("events", [{ label: "切写信", prompt: "打开新邮件撰写", reply: "已切换到邮件撰写模式", action: "compose" }], ctx.replies)}`;
+    ${stageJouleFootHTML("events", [{ label: "切写信", prompt: "打开新邮件撰写", reply: "已切换到邮件撰写模式", action: "compose" }], ctx.replies)}`,
+  );
 
   el.querySelectorAll<HTMLElement>("[data-etab]").forEach((node) =>
     node.addEventListener("click", () => ctx.setSubtab("events", node.dataset.etab!)),
@@ -544,6 +644,70 @@ export function renderEvents(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
       }
       const actVal = actField?.value || "*";
       void ctx.sync.saveGitHubRules([{ event: eventName, actions: actVal === "*" ? "*" : [actVal] }]);
+    });
+    el.querySelector("#ev-gh-connect")?.addEventListener("click", () => void ctx.sync.startGitHubConnect());
+    el.querySelector("#ev-gh-complete")?.addEventListener("click", () => void ctx.sync.completeGitHubConnect());
+    el.querySelector("#ev-gh-cap-refresh")?.addEventListener("click", () => void ctx.sync.refreshGitHubCapabilities());
+    el.querySelectorAll<HTMLElement>("[data-gh-sync]").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        const uid = Number(btn.dataset.ghSync);
+        if (Number.isInteger(uid) && uid > 0) void ctx.sync.syncGitHubConnect(uid);
+      }),
+    );
+    el.querySelectorAll<HTMLElement>("[data-gh-disconn]").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        const [kind, rawId] = btn.dataset.ghDisconn!.split(":");
+        const id = Number(rawId);
+        if ((kind === "user" || kind === "installation") && Number.isInteger(id) && id > 0) {
+          void ctx.sync.disconnectGitHubConnect(kind, id);
+        }
+      }),
+    );
+    el.querySelector("#ev-gh-cfg-form")?.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const repositoryIds = Array.from(el.querySelectorAll<HTMLInputElement>("[data-gh-repo]:checked"))
+        .map((cb) => {
+          const [iid, rid] = cb.dataset.ghRepo!.split(":").map(Number);
+          return { installationId: iid!, repositoryId: rid! };
+        })
+        .filter((r) => Number.isInteger(r.installationId) && Number.isInteger(r.repositoryId));
+      const excludeConnectedUser = Boolean(el.querySelector<HTMLInputElement>("#ev-gh-ex-self")?.checked);
+      const ignoreBots = Boolean(el.querySelector<HTMLInputElement>("#ev-gh-ign-bots")?.checked);
+      const mergeWindowS = Math.max(0, Number(el.querySelector<HTMLInputElement>("#ev-gh-merge")?.value) || 0);
+      const budgetPerHour = Math.max(1, Number(el.querySelector<HTMLInputElement>("#ev-gh-budget")?.value) || 1);
+      void ctx.sync.saveGitHubConfig({
+        repositoryIds,
+        commentFilters: { excludeConnectedUser, ignoreBots },
+        settings: {
+          intervalS: evs.github.settings.intervalS,
+          mergeWindowS,
+          budgetPerHour,
+          filters: { requireLabels: [], excludeLabels: [], excludeSenders: [] },
+        },
+      });
+    });
+    el.querySelector("#ev-outlook-auth")?.addEventListener("click", () => void ctx.sync.startOutlookOAuth());
+    el.querySelector("#ev-src-settings-form")?.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const formEl = e.currentTarget as HTMLFormElement;
+      const sourceId = formEl.dataset.srcId;
+      if (!sourceId) return;
+      const comma = (v: string) => [...new Set(v.split(/[,，]/).map((x) => x.trim()).filter(Boolean))];
+      const intervalS = Math.max(10, Number(el.querySelector<HTMLInputElement>("#ev-set-int")?.value) || 300);
+      const mergeWindowS = Math.max(0, Number(el.querySelector<HTMLInputElement>("#ev-set-merge")?.value) || 60);
+      const budgetPerHour = Math.max(1, Number(el.querySelector<HTMLInputElement>("#ev-set-budget")?.value) || 20);
+      const start = el.querySelector<HTMLInputElement>("#ev-set-qstart")?.value.trim() || "";
+      const end = el.querySelector<HTMLInputElement>("#ev-set-qend")?.value.trim() || "";
+      const requireLabels = comma(el.querySelector<HTMLInputElement>("#ev-set-req-lbl")?.value ?? "");
+      const excludeLabels = comma(el.querySelector<HTMLInputElement>("#ev-set-exc-lbl")?.value ?? "");
+      const excludeSenders = comma(el.querySelector<HTMLInputElement>("#ev-set-exc-snd")?.value ?? "");
+      void ctx.sync.saveSourceSettings(sourceId, {
+        intervalS,
+        mergeWindowS,
+        budgetPerHour,
+        filters: { requireLabels, excludeLabels, excludeSenders },
+        ...(start || end ? { quietHours: { start, end } } : {}),
+      });
     });
   } else if (evs.subtab === "mail") {
     el.querySelector<HTMLSelectElement>("#mail-mb-sel")?.addEventListener("change", (e) =>

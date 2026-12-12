@@ -1,3 +1,5 @@
+import type { LunarRule } from "../src/shared/lunar";
+
 export interface ToolCategoryMeta {
   id: string;
   label: string;
@@ -93,6 +95,15 @@ export interface SubagentHistoryEntry {
   arguments?: string;
   result?: string;
   text?: string;
+}
+
+export interface ArchivedHistoryEntry {
+  id: number;
+  kind: string;
+  reset: boolean;
+  archiveLabel?: string;
+  archiveAt?: string;
+  messages: { role: string; text: string; toolName?: string }[];
 }
 
 export interface TurnSpanItem {
@@ -240,6 +251,7 @@ export interface EventSourceView {
   enabled: boolean;
   degraded?: boolean;
   canPause?: boolean;
+  reauth?: boolean;
   rules?: string[];
   githubRevision?: string;
   intervalS?: number;
@@ -249,6 +261,29 @@ export interface EventSourceView {
   held?: number;
   failures?: number;
   lastErrorCode?: string;
+  filters?: { requireLabels: string[]; excludeLabels: string[]; excludeSenders: string[] };
+  quietHours?: { start: string; end: string };
+}
+
+export interface GitHubConfigState {
+  configured: boolean;
+  revision: string;
+  slug: string;
+  identities: { id: number; login: string }[];
+  installations: {
+    installationId: number;
+    login: string;
+    status: string;
+    repositories: { id: number; name: string }[];
+  }[];
+  repositoryIds: { installationId: number; repositoryId: number }[];
+  selections: string[];
+  rules: { event: string; actions: "*" | string[]; subject?: "any" | "issue" | "pull_request" }[];
+  commentFilters: { excludeConnectedUser: boolean; ignoreBots: boolean };
+  paused: boolean;
+  settings: { intervalS: number; mergeWindowS: number; budgetPerHour: number };
+  capabilitiesNote: string;
+  pendingOAuth: boolean;
 }
 
 export interface MailMessageView {
@@ -276,12 +311,20 @@ export interface AuditLogView {
   detail: string;
 }
 
+export type ScheduleRuleSpec =
+  | { kind: "rrule"; rrule: string; dtstart?: number | null }
+  | { kind: "at"; at: number }
+  | LunarRule;
+
 export interface ScheduleItemView {
   id: string;
   name: string;
   kind: string;
+  status: string;
   rule: string;
+  ruleLabel: string;
   rrule: string;
+  rawRule: ScheduleRuleSpec;
   thread: string;
   remainSec: number;
   enabled: boolean;
@@ -439,9 +482,12 @@ export interface D7State {
     selectedSpanId: string | null;
     turnRunning: boolean;
     revision: number;
+    historyOpen: boolean;
+    historyLoading: boolean;
     drafts: Record<string, string>;
     threads: ChatThreadItem[];
     messagesByThread: Record<string, ChatMessageItem[]>;
+    historyByThread: Record<string, { entries: ArchivedHistoryEntry[]; next?: string }>;
     subagentHistories: Record<string, SubagentHistoryEntry[]>;
     turnTraces: Record<string, TurnTraceItem>;
     _scrollToBottom?: boolean;
@@ -533,6 +579,13 @@ export interface D7State {
     };
     people: PersonItemView[];
     commitments: CommitmentItemView[];
+    commitmentDraft: {
+      open: boolean | null;
+      title: string;
+      dueAtRaw: string;
+      detail: string;
+      preset: string;
+    };
     skills: SkillItemView[];
     editingSkillName: string | null;
     armedDeleteSkill: string | null;
@@ -544,6 +597,7 @@ export interface D7State {
     selectedSourceId: string | null;
     expandedFeedId: string | null;
     sources: EventSourceView[];
+    github: GitHubConfigState;
     recentRuns: { source: string; status: string; at: string; events: number }[];
     githubReceipts: { id: string; at: string; repo: string; event: string; state: string }[];
     mailDomain: string;
@@ -574,19 +628,23 @@ export interface D7State {
 
   sandbox: {
     activeId: string;
+    activeStorage: "scratch" | "layerfs";
     capacity: number;
     totalBytes: number;
     scratchHasBackup: boolean;
     scratchUpdatedAt: string;
     scratchExpiresAt: string;
     layerfsConfigured: boolean;
+    layerfsObjects: number;
+    layerfsBytes: number;
+    layerfsMaxBytes: number;
     resources: SandboxResourceView[];
     scope: "all" | "home" | "other";
     query: string;
     selectedKey: string | null;
     editing: boolean;
     draftText: string;
-    confirmAction: "stop" | "clear" | null;
+    confirmAction: "stop" | "clear" | "gc" | null;
     containerStatus: string;
     sizeLabel: string;
     files: SandboxFileView[];
@@ -752,6 +810,10 @@ export const CHAT_16 = [
 export function createInitialState(): D7State {
   const hintAuthed =
     typeof document !== "undefined" && document.body?.dataset?.sessionHint === "1";
+  const initialSandboxId =
+    typeof location !== "undefined"
+      ? (new URLSearchParams(location.search).get("sandboxId")?.trim() || "owner")
+      : "owner";
 
   return {
     authenticated: hintAuthed,
@@ -771,6 +833,8 @@ export function createInitialState(): D7State {
       selectedSpanId: null,
       turnRunning: false,
       revision: 0,
+      historyOpen: false,
+      historyLoading: false,
       drafts: { owner: "" },
       threads: [
         {
@@ -789,6 +853,7 @@ export function createInitialState(): D7State {
         },
       ],
       messagesByThread: { owner: [] },
+      historyByThread: {},
       subagentHistories: {},
       turnTraces: {},
     },
@@ -885,6 +950,7 @@ export function createInitialState(): D7State {
       },
       people: [],
       commitments: [],
+      commitmentDraft: { open: null, title: "", dueAtRaw: "", detail: "", preset: "" },
       skills: [],
       editingSkillName: null,
       armedDeleteSkill: null,
@@ -896,6 +962,21 @@ export function createInitialState(): D7State {
       selectedSourceId: null,
       expandedFeedId: null,
       sources: [],
+      github: {
+        configured: false,
+        revision: "0",
+        slug: "",
+        identities: [],
+        installations: [],
+        repositoryIds: [],
+        selections: [],
+        rules: [],
+        commentFilters: { excludeConnectedUser: false, ignoreBots: false },
+        paused: false,
+        settings: { intervalS: 60, mergeWindowS: 30, budgetPerHour: 20 },
+        capabilitiesNote: "未同步",
+        pendingOAuth: false,
+      },
       recentRuns: [],
       githubReceipts: [],
       mailDomain: "mail.example.test",
@@ -925,13 +1006,17 @@ export function createInitialState(): D7State {
     },
 
     sandbox: {
-      activeId: "owner",
+      activeId: initialSandboxId,
+      activeStorage: "scratch",
       capacity: 256,
       totalBytes: 0,
       scratchHasBackup: false,
       scratchUpdatedAt: "—",
       scratchExpiresAt: "—",
       layerfsConfigured: false,
+      layerfsObjects: 0,
+      layerfsBytes: 0,
+      layerfsMaxBytes: 0,
       resources: [
         { id: "owner", label: "owner", storage: "scratch", runningSubagents: 0, status: "stopped", size: "0 B", isDefault: true },
       ],
@@ -995,7 +1080,7 @@ export function createInitialState(): D7State {
       recentWarns1h: 0,
       components: [
         { name: "Worker", key: "worker", note: "ready" },
-        { name: "QQ Bridge", key: "bridge", note: "—" },
+        { name: "IM Bridge", key: "bridge", note: "—" },
         { name: "模型", key: "model", note: "—" },
         { name: "账本", key: "requests", note: "—" },
         { name: "R2", key: "r2", note: "—" },
