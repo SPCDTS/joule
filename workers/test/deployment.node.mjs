@@ -42,6 +42,7 @@ test("正式部署首次登记私有客户端并保留现有资源和全部迁�
   const profile = await read("../deployments/production.json");
   const config = deploymentConfig(base, profile);
   assert.equal(config.name, "cs-agent");
+  assert.equal(config.vars.SANDBOX_SCRATCH_INSTANCE, undefined);
   assert.equal(config.r2_buckets[0].bucket_name, "joule-bucket");
   assert.equal(config.vars.PUBLIC_ORIGIN, "https://agent.spcdts.dev");
   assert.deepEqual(config.tail_consumers, [{ service: "cs-agent-tail" }]);
@@ -67,6 +68,7 @@ test("线上测试档案独占域名、Worker 和 R2，沿用基础迁移与沙�
   const base = parse(await readFile(new URL("../wrangler.jsonc", import.meta.url), "utf8"));
   const config = deploymentConfig(base, await read("../deployments/staging.json"));
   assert.equal(config.name, "joule-staging");
+  assert.equal(config.vars.SANDBOX_SCRATCH_INSTANCE, "basic");
   assert.equal(config.vars.PUBLIC_ORIGIN, "https://joule-staging.spcdts.dev");
   assert.deepEqual(config.routes, [{ pattern: "joule-staging.spcdts.dev", custom_domain: true }]);
   assert.deepEqual(config.r2_buckets, [{ binding: "ASSETS", bucket_name: "joule-staging-assets" }]);

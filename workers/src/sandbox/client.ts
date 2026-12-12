@@ -8,6 +8,8 @@ export const SCRATCH_ROOT = "/scratch", WORKSPACE_ROOT = "/workspace", OUT_ROOT 
 export type WorkspaceStorageKind = "scratch" | "layerfs";
 export type LayerfsMountConfig = { storeBaseUrl: string; storeKey: string; r2Endpoint: string; r2Bucket: string; r2Prefix: string; storeToken: string; r2AccessKey: string; r2SecretKey: string; project?: string; branch?: string };
 export const workspaceRootFor = (storage: WorkspaceStorageKind): string => storage === "layerfs" ? WORKSPACE_ROOT : SCRATCH_ROOT;
+export const workspaceInstanceFor = (storage: WorkspaceStorageKind, scratchInstance?: string): "lite" | "basic" =>
+  storage === "layerfs" || scratchInstance === "basic" ? "basic" : "lite";
 export const SANDBOX_FAILURES = [
   "sandbox_unavailable", "path_denied", "not_found", "is_directory", "not_a_directory", "binary_file", "too_large", "output_limit",
   "skill_deps_install_failed", "skill_markdown_missing", "skill_too_many_files", "skill_too_large", "file_too_large", "files_too_large", "skill_binary_file",

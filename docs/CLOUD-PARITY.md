@@ -6,7 +6,7 @@
 
 | 项目 | 默认限制 |
 | --- | --- |
-| 容器 | 默认 `scratch` 用 `lite`，LayerFS 持久化用 `basic`；按需启动，空闲 3 分钟后停止，不设每日时长、单次寿命或全局并发配额 |
+| 容器 | `scratch` 默认用 `lite`，LayerFS 固定用 `basic`。测试环境设置 `SANDBOX_SCRATCH_INSTANCE=basic`，两种模式规格相同。按需启动，空闲 3 分钟后停止，不设每日时长、单次寿命或全局并发配额 |
 | 沙箱工作台 `/scratch` | 默认 `scratch` 模式：48 小时 TTL；非缓存上限 32 MiB / 5,000 文件；保留 1 份 `DirectoryBackup` 压缩备份 |
 | LayerFS 工作台 `/workspace` | 可选 `layerfs` 模式：无 48 小时过期；经代理 R2 前缀写入（单对象上限 64 MiB，单工作区默认上限 1 GiB，`LAYERFS_MAX_BYTES` 可配） |
 | 沙箱自动导出 `/out` | 单次最多 10 文件 / 20 MiB；命令退出后自动导出至 7 天 `r2://.tmp/...` |

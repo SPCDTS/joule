@@ -7,7 +7,7 @@ import { TokenVault } from "../shared/crypto";
 import { publicOrigin } from "../mcp/config";
 import { logDiag } from "../shared/diagnostics";
 import { SkillStateManager, type SkillBashInput, type SkillRunOutcome, type SkillStateSummary } from "../skill-runtime/state";
-import { classifyContainerExit, workspaceRootFor, type ExecResult, type ExportedOutput, type FileEdit, type ReadResult, type WorkspaceStorageKind } from "./client";
+import { classifyContainerExit, workspaceInstanceFor, workspaceRootFor, type ExecResult, type ExportedOutput, type FileEdit, type ReadResult, type WorkspaceStorageKind } from "./client";
 import { computeLayerfsUsage, deleteLayerfsObjects, layerfsConfigured, layerfsMaxBytes, layerfsStoreFetch, layerfsStoreKey, mintLayerfsCredentials } from "./layerfs-gateway";
 import { nativeSandboxClient } from "./native";
 import { ObjectFiles, persistentFileKey, temporaryFileRef } from "./object-files";
@@ -172,7 +172,7 @@ export class SandboxDO extends DurableObject<Env> {
       this.ready = false; const generation = ++this.runtimeGeneration; this.lastActivityAt = bootStarted;
       const images = container.images as Record<string, Container["images"]["sandbox"]>;
       const image = (this.currentStorage === "layerfs" ? images.sandbox_layerfs : images.sandbox) ?? container.images.sandbox;
-      container.start({ image, enableInternet: true, instance: this.currentStorage === "layerfs" ? "basic" : "lite" });
+      container.start({ image, enableInternet: true, instance: workspaceInstanceFor(this.currentStorage, this.env.SANDBOX_SCRATCH_INSTANCE) });
       this.ctx.waitUntil(container.monitor().catch(async error => {
         if (this.runtimeGeneration !== generation) return;
         const active = this.activeOps > 0;
