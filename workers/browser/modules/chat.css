@@ -492,3 +492,13 @@
     box-shadow: none;
   }
 }
+
+#module-stage[data-module="chat"] .fs-card {
+  contain: layout style;
+}
+
+#module-stage[data-module="chat"] .chat-turn,
+#module-stage[data-module="chat"] #chat-stream-box > .chat-msg {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 48px;
+}

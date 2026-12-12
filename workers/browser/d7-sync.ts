@@ -9,6 +9,7 @@ import {
   readToken,
   restoreSession,
   seedCookieSessionHint,
+  writeToken,
 } from "./api";
 import type {
   ArchivedHistoryEntry,
@@ -44,7 +45,7 @@ import type {
 } from "./d7-state";
 import { formatScheduleRuleZh } from "./ops-format";
 import { runtimeHooks } from "./state";
-import { G, isCuaBridgeToken, isRec, isStr, type MaintenanceOverride, type SourceSettings } from "./types";
+import { G, isCuaBridgeToken, isNum, isRec, isStr, type Guard, type MaintenanceOverride, type RequestDetail, type SourceSettings } from "./types";
 
 export interface D7SyncCallbacks {
   renderOpenModule(forceId?: string): void;
@@ -358,7 +359,103 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
   const blobUrls = new Map<string, string>();
   const liveRefreshTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
+  const MODULE_FRESH_TTL_MS = 15_000;
+  const topicFreshAt = new Map<string, number>();
+  const dirtyTopics = new Set<string>();
+  const inFlightModuleLoad = new Map<string, Promise<void>>();
+  const channelRequests = new Map<string, { path: string; controller: AbortController; promise: Promise<unknown> }>();
+
+  const isAbortError = (err: unknown): boolean =>
+    (err instanceof Error && err.name === "AbortError") ||
+    (typeof DOMException !== "undefined" && err instanceof DOMException && err.name === "AbortError");
+
+  const markModuleFresh = (id: string) => {
+    topicFreshAt.set(id, Date.now());
+    dirtyTopics.delete(id);
+  };
+
+  const markTopicDirty = (id: string) => {
+    dirtyTopics.add(id);
+  };
+
+  const abortChannel = (channel: string) => {
+    const entry = channelRequests.get(channel);
+    if (entry) {
+      entry.controller.abort();
+      channelRequests.delete(channel);
+    }
+  };
+
+  const abortAllChannels = () => {
+    for (const entry of channelRequests.values()) entry.controller.abort();
+    channelRequests.clear();
+  };
+
+  const makeAbortError = () =>
+    typeof DOMException !== "undefined" ? new DOMException("Aborted", "AbortError") : Object.assign(new Error("Aborted"), { name: "AbortError" });
+
+  const readChannel = async <T>(channel: string, guard: Guard<T>, path: string): Promise<T> => {
+    const myEpoch = epoch;
+    const token = readToken();
+    if (!token) {
+      runtimeHooks.showLogin?.("");
+      throw new ApiError(401, null);
+    }
+    const prev = channelRequests.get(channel);
+    if (prev && prev.path === path && !prev.controller.signal.aborted) {
+      return prev.promise as Promise<T>;
+    }
+    if (prev) {
+      prev.controller.abort();
+      channelRequests.delete(channel);
+    }
+    const controller = new AbortController();
+    const run = (async (): Promise<T> => {
+      try {
+        const res = await adminFetch(path, { method: "GET", signal: controller.signal });
+        if (controller.signal.aborted || myEpoch !== epoch) throw makeAbortError();
+        if (res.status === 401) {
+          if (readToken() === token) {
+            writeToken(null);
+            runtimeHooks.showLogin?.("口令无效或已失效，请重新输入");
+          }
+          throw new ApiError(401, null);
+        }
+        const raw = await res.text();
+        if (controller.signal.aborted || myEpoch !== epoch) throw makeAbortError();
+        let data: unknown;
+        try {
+          data = raw ? JSON.parse(raw) : null;
+        } catch {
+          data = { error: raw.slice(0, 60) };
+        }
+        if (!res.ok) throw new ApiError(res.status, data);
+        if (!guard(data)) throw new Error("invalid_admin_response: " + path.split("?")[0]);
+        return data;
+      } finally {
+        if (channelRequests.get(channel)?.controller === controller) channelRequests.delete(channel);
+      }
+    })();
+    channelRequests.set(channel, { path, controller, promise: run });
+    return run;
+  };
+
+  const fetchChannel = async (channel: string, path: string): Promise<Response> => {
+    const prev = channelRequests.get(channel);
+    if (prev) {
+      prev.controller.abort();
+      channelRequests.delete(channel);
+    }
+    const controller = new AbortController();
+    const run = adminFetch(path, { method: "GET", signal: controller.signal }).finally(() => {
+      if (channelRequests.get(channel)?.controller === controller) channelRequests.delete(channel);
+    });
+    channelRequests.set(channel, { path, controller, promise: run });
+    return run;
+  };
+
   const notifyError = (err: unknown) => {
+    if (isAbortError(err)) return;
     cb.showToast(describeError(err), true);
   };
 
@@ -406,6 +503,9 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     const topics = msg.topics.filter((t): t is string => typeof t === "string");
     for (const topic of topics) {
       if (topic === "chat" || topic === "subagents") {
+        markTopicDirty("chat");
+        markTopicDirty("memory");
+        abortChannel("chatThread");
         cb.pulseEdge(state.qqHealth === "ready" ? "qq" : "events", { dir: "toCore", color: "#07bbd1" });
         scheduleTopicRefresh("chat", async () => {
           await loadChat();
@@ -414,6 +514,10 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
           cb.renderOpenModule("chat");
         });
       } else if (topic === "usage") {
+        markTopicDirty("usage");
+        markTopicDirty("model");
+        abortChannel("usageSummary");
+        abortChannel("usageRequests");
         cb.pulseEdge("usage", { dir: "toNode", color: "#07bbd1" });
         scheduleTopicRefresh("usage", async () => {
           await loadUsage();
@@ -421,17 +525,25 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
           cb.renderOpenModule("usage");
         });
       } else if (topic === "alert") {
+        markTopicDirty("diag");
+        markTopicDirty("proposals");
+        abortChannel("logs");
         cb.pulseEdge("proposals", { dir: "toNode", color: "#fcdf00" });
         cb.popEventChip("diag", "收到新告警", true);
         scheduleTopicRefresh("diag", async () => {
           await Promise.all([loadHealth(), loadAlerts(), loadLogs(), loadProposals()]);
+          markModuleFresh("diag");
           cb.syncHudAndTopology();
           cb.renderOpenModule();
         });
       } else if (topic === "health") {
+        markTopicDirty("diag");
+        markTopicDirty("qq");
+        abortChannel("logs");
         cb.pulseEdge("qq", { dir: state.qqHealth === "degraded" ? "toCore" : "toNode", color: state.qqHealth === "degraded" ? "#ff5a36" : "#07bbd1" });
         scheduleTopicRefresh("health", async () => {
           await Promise.all([loadHealth(), loadOverview(), loadAlerts(), loadLogs()]);
+          markModuleFresh("diag");
           cb.syncHudAndTopology();
           cb.renderOpenModule();
         });
@@ -704,8 +816,8 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
   const loadChat = async (threadKey = state.chat.activeThread || "owner") => {
     const tKey = threadKey || "owner";
     const [view, subs] = await Promise.all([
-      readApi(G.chatView, "GET", `/admin/threads/${encodeURIComponent(tKey)}/chat?limit=40`),
-      readApi(G.subagents, "GET", `/admin/threads/${encodeURIComponent(tKey)}/subagents`).catch(() => []),
+      readChannel("chatThread", G.chatView, `/admin/threads/${encodeURIComponent(tKey)}/chat?limit=40`),
+      readChannel("chatSubagents", G.subagents, `/admin/threads/${encodeURIComponent(tKey)}/subagents`).catch(() => []),
     ]);
     if (tKey === state.chat.activeThread) {
       state.chat.turnRunning = view.active > 0;
@@ -727,7 +839,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     if (turnIds.length) {
       const tp = new URLSearchParams();
       for (const tid of turnIds.slice(-8)) tp.append("turn", tid);
-      const prog = await readApi(G.progress, "GET", `/admin/threads/${encodeURIComponent(tKey)}/progress?${tp.toString()}`).catch(() => []);
+      const prog = await readChannel("chatProgress", G.progress, `/admin/threads/${encodeURIComponent(tKey)}/progress?${tp.toString()}`).catch(() => []);
       for (const item of prog) {
         if (item.turnId && Array.isArray(item.steps)) {
           progressMap.set(
@@ -764,11 +876,12 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     }));
     state.chat.revision += 1;
     state.chat._scrollToBottom = true;
+    if (tKey === (state.chat.activeThread || "owner")) markModuleFresh("chat");
   };
 
   const loadTurnTrace = async (turnId: string, threadKey = state.chat.activeThread || "owner") => {
     const tKey = threadKey || "owner";
-    const trace = await readApi(G.turnTrace, "GET", `/admin/threads/${encodeURIComponent(tKey)}/trace?turn=${encodeURIComponent(turnId)}`);
+    const trace = await readChannel("turnTrace", G.turnTrace, `/admin/threads/${encodeURIComponent(tKey)}/trace?turn=${encodeURIComponent(turnId)}`);
     const originMs = trace.started || Date.now();
     const spans: TurnSpanItem[] = trace.observations.map((obs) => {
       const startMs = Math.max(0, obs.started - originMs);
@@ -816,9 +929,78 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     }
   };
 
+  const extractRequestPartText = (val: unknown, depth = 0): string => {
+    if (depth > 4 || val === null || val === undefined) return "";
+    if (typeof val === "string") return val;
+    if (typeof val === "number" || typeof val === "boolean") return String(val);
+    if (Array.isArray(val)) {
+      return val.map((item) => extractRequestPartText(item, depth + 1)).filter(Boolean).join("\n");
+    }
+    if (typeof val === "object") {
+      const rec = val as Record<string, unknown>;
+      const chunks: string[] = [];
+      if (typeof rec.text === "string" && rec.text.length > 0) chunks.push(rec.text);
+      else if (rec.content !== undefined) {
+        const c = extractRequestPartText(rec.content, depth + 1);
+        if (c) chunks.push(c);
+      }
+      if (rec.output !== undefined) {
+        const o = extractRequestPartText(rec.output, depth + 1);
+        if (o) chunks.push(o);
+      }
+      if (rec.arguments !== undefined && chunks.length === 0) {
+        const args = typeof rec.arguments === "string" ? rec.arguments : JSON.stringify(rec.arguments);
+        if (args) chunks.push(rec.name ? `${String(rec.name)}(${args})` : args);
+      }
+      if (rec.summary !== undefined && chunks.length === 0) {
+        const s = extractRequestPartText(rec.summary, depth + 1);
+        if (s) chunks.push(s);
+      }
+      return chunks.join("\n");
+    }
+    return "";
+  };
+
+  const applyRequestDetail = (target: RequestItem, d: RequestDetail) => {
+    const sysText = extractRequestPartText(d.context?.system).trim();
+    target.system = sysText || "(未保留系统提示词快照)";
+    const rawMsgs = d.context?.messages ?? [];
+    target.rawMessages = d.context?.messageCount ?? rawMsgs.length;
+    const parsedMsgs = rawMsgs.map((m) => {
+      const text = extractRequestPartText(m).trim();
+      const rec = m as unknown as Record<string, unknown>;
+      const toolName = isStr(rec.toolName) ? rec.toolName : isStr(rec.name) ? rec.name : undefined;
+      return {
+        role: isStr(rec.role) ? rec.role : isStr(rec.type) ? rec.type : "msg",
+        text,
+        ...(toolName ? { toolName } : {}),
+        ...(typeof rec.truncated === "boolean" ? { truncated: rec.truncated } : {}),
+        ...(isNum(rec.chars) ? { chars: rec.chars } : {}),
+      };
+    });
+    target.contextMessages = parsedMsgs;
+    const nonEmptyTail = parsedMsgs.filter((m) => m.text.length > 0).slice(-8);
+    const msgLines = nonEmptyTail.map(
+      (m) => `[${m.role}${m.toolName ? `:${m.toolName}` : ""}] ${m.text.slice(0, 260)}`,
+    );
+    const respText = extractRequestPartText(d.response).trim();
+    const outText = respText ? `[assistant] ${respText.slice(0, 500)}` : "";
+    const combined = [...msgLines, ...(outText ? [outText] : [])].join("\n");
+    target.io =
+      combined ||
+      (target.rawMessages > 0
+        ? `[trace] 已记录 ${target.rawMessages} 条上下文消息（正文已随保留策略/字符预算省略）`
+        : "(无输入输出文本)");
+    target.tools =
+      d.tools && d.tools.length > 0
+        ? d.tools.map((t) => t.name)
+        : (d.request.toolCalls ?? []).map((t) => t.name);
+    target.detailLoaded = true;
+  };
+
   const loadUsage = async () => {
     const hours = state.usage.period === "24h" ? 24 : state.usage.period === "7d" ? 168 : 720;
-    const until = Date.now();
+    const until = Math.floor(Date.now() / 1000) * 1000;
     const since = until - hours * 3600_000;
     const up = new URLSearchParams({ since: String(since), until: String(until) });
     if (state.usage.filters.thread) up.set("thread", state.usage.filters.thread);
@@ -831,8 +1013,8 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     const rp = new URLSearchParams(up);
     rp.set("limit", "40");
     const [u, rPage] = await Promise.all([
-      readApi(G.usage, "GET", `/admin/usage?${up.toString()}`),
-      readApi(G.requestsPage, "GET", `/admin/requests?${rp.toString()}`),
+      readChannel("usageSummary", G.usage, `/admin/usage?${up.toString()}`),
+      readChannel("usageRequests", G.requestsPage, `/admin/requests?${rp.toString()}`),
     ]);
     const totalIn = u.summary.inputTokens ?? 0;
     const totalOut = u.summary.outputTokens ?? 0;
@@ -921,6 +1103,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         io: prev?.detailLoaded ? prev.io : "点击展开按需拉取 /admin/requests/{id}",
         system: prev?.detailLoaded ? prev.system : "上下文快照未加载",
         rawMessages: prev?.detailLoaded ? prev.rawMessages : 0,
+        ...(prev?.contextMessages ? { contextMessages: prev.contextMessages } : {}),
         detailLoaded: prev?.detailLoaded ?? false,
       };
     });
@@ -930,18 +1113,13 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         : state.usage.requests[0]) || null;
     if (autoTarget && !autoTarget.detailLoaded) {
       try {
-        const d = await readApi(G.requestDetail, "GET", `/admin/requests/${encodeURIComponent(autoTarget.id)}`);
-        autoTarget.system = d.context?.system.text || "(未保留系统提示词快照)";
-        autoTarget.rawMessages = d.context?.messageCount ?? 0;
-        const msgLines = (d.context?.messages ?? []).slice(0, 8).map((m) => `[${m.role}] ${m.text.slice(0, 220)}`);
-        const outText = d.response?.text ? `\n[assistant] ${d.response.text.slice(0, 400)}` : "";
-        autoTarget.io = `${msgLines.join("\n")}${outText}` || "(无输入输出文本)";
-        autoTarget.tools = (d.tools ?? []).map((t) => t.name) || (d.request.toolCalls ?? []).map((t) => t.name);
-        autoTarget.detailLoaded = true;
+        const d = await readChannel("requestDetail", G.requestDetail, `/admin/requests/${encodeURIComponent(autoTarget.id)}`);
+        applyRequestDetail(autoTarget, d);
       } catch {
         // Keep lazy button fallback if detail lookup fails
       }
     }
+    markModuleFresh("usage");
   };
 
   const loadMemory = async () => {
@@ -955,7 +1133,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     if (state.memory.visFilter) mp.set("visibility", state.memory.visFilter);
 
     const [memList, overview, peopleRes, commitsRes, skillsRes, srRes, personaRes] = await Promise.all([
-      readApi(G.mindMemoryList, "GET", `/admin/mind/memories?${mp.toString()}`),
+      readChannel("memoryList", G.mindMemoryList, `/admin/mind/memories?${mp.toString()}`),
       readApi(G.mindOverview, "GET", "/admin/mind/overview"),
       readApi(G.mindPeople, "GET", "/admin/mind/people"),
       readApi(G.mindCommitments, "GET", "/admin/mind/commitments"),
@@ -1063,19 +1241,20 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     const firstSkill =
       state.memory.skills.find((s) => s.name === state.memory.editingSkillName) || state.memory.skills[0];
     if (firstSkill && !firstSkill.loadedDetail) {
-      const sk = await readApi(G.skill, "GET", `/admin/skills/${encodeURIComponent(firstSkill.name)}`).catch(() => null);
+      const sk = await readChannel("skillDetail", G.skill, `/admin/skills/${encodeURIComponent(firstSkill.name)}`).catch(() => null);
       if (sk) {
         firstSkill.md = sk.body;
         firstSkill.loadedDetail = true;
       }
     }
+    markModuleFresh("memory");
   };
 
   const loadAuditLogs = async () => {
     const p = new URLSearchParams({ limit: "50" });
     if (state.events.auditKind) p.set("kind", state.events.auditKind);
     if (state.events.auditResult) p.set("result", state.events.auditResult);
-    const ev = await readApi(G.events, "GET", `/admin/events?${p.toString()}`);
+    const ev = await readChannel("auditLogs", G.events, `/admin/events?${p.toString()}`);
     state.events.auditLogs = ev.events.map((e, i): AuditLogView => {
       const rec = isRec(e.detail) ? e.detail : null;
       const result = rec && isStr(rec.result) ? rec.result : "ok";
@@ -1089,24 +1268,6 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         detail,
       };
     });
-    const autoTarget =
-      (state.usage.expandedReqId
-        ? state.usage.requests.find((r) => r.id === state.usage.expandedReqId)
-        : state.usage.requests[0]) || null;
-    if (autoTarget && !autoTarget.detailLoaded) {
-      try {
-        const d = await readApi(G.requestDetail, "GET", `/admin/requests/${encodeURIComponent(autoTarget.id)}`);
-        autoTarget.system = d.context?.system.text || "(未保留系统提示词快照)";
-        autoTarget.rawMessages = d.context?.messageCount ?? 0;
-        const msgLines = (d.context?.messages ?? []).slice(0, 8).map((m) => `[${m.role}] ${m.text.slice(0, 220)}`);
-        const outText = d.response?.text ? `\n[assistant] ${d.response.text.slice(0, 400)}` : "";
-        autoTarget.io = `${msgLines.join("\n")}${outText}` || "(无输入输出文本)";
-        autoTarget.tools = (d.tools ?? []).map((t) => t.name) || (d.request.toolCalls ?? []).map((t) => t.name);
-        autoTarget.detailLoaded = true;
-      } catch {
-        // Keep lazy button fallback if detail lookup fails
-      }
-    }
   };
 
   const loadMailMessages = async (mailbox: string) => {
@@ -1115,7 +1276,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
       return;
     }
     const q = new URLSearchParams({ mailbox, limit: "30" });
-    const mp = await readApi(G.mailPage, "GET", `/admin/mail/messages?${q.toString()}`);
+    const mp = await readChannel("mailList", G.mailPage, `/admin/mail/messages?${q.toString()}`);
     const existingBody = new Map(state.events.mailMessages.map((m) => [m.id, { body: m.body, attachments: m.attachments, loaded: m.bodyLoaded }]));
     state.events.mailMessages = mp.messages.map((m): MailMessageView => {
       const prev = existingBody.get(m.id);
@@ -1139,7 +1300,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     const activeMail =
       state.events.mailMessages.find((m) => m.id === state.events.selectedMailId) || state.events.mailMessages[0];
     if (activeMail && !activeMail.bodyLoaded) {
-      const detail = await readApi(G.mailDetail, "GET", `/admin/mail/messages/${encodeURIComponent(activeMail.id)}`).catch(() => null);
+      const detail = await readChannel("mailDetail", G.mailDetail, `/admin/mail/messages/${encodeURIComponent(activeMail.id)}`).catch(() => null);
       if (detail) {
         activeMail.body = detail.text || "(空正文)";
         activeMail.attachments = detail.attachments;
@@ -1262,6 +1423,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
       await loadMailMessages(state.events.activeMailbox);
     }
     await loadAuditLogs();
+    markModuleFresh("events");
   };
 
   const loadSchedules = async () => {
@@ -1301,6 +1463,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     if (!state.cron.selectedId || !state.cron.schedules.some((x) => x.id === state.cron.selectedId)) {
       state.cron.selectedId = state.cron.schedules[0]?.id ?? null;
     }
+    markModuleFresh("cron");
   };
 
   const loadWorkspaceFile = async (key: string) => {
@@ -1310,7 +1473,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     if (target.kind === "image") {
       const cacheKey = `${wsId}:${key}`;
       const prevUrl = blobUrls.get(cacheKey);
-      const res = await adminFetch(wsPath("/file", wsId, { key, inline: "1" }));
+      const res = await fetchChannel("workspaceFile", wsPath("/file", wsId, { key, inline: "1" }));
       if (!res.ok) throw new Error(`加载文件失败 (${res.status})`);
       const blob = await res.blob();
       const nextUrl = URL.createObjectURL(blob);
@@ -1321,7 +1484,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
       return;
     }
     if (target.kind === "binary") return;
-    const res = await adminFetch(wsPath("/file", wsId, { key, inline: "1" }));
+    const res = await fetchChannel("workspaceFile", wsPath("/file", wsId, { key, inline: "1" }));
     if (!res.ok) throw new Error(`读取文件失败 (${res.status})`);
     const text = await res.text();
     target.content = text;
@@ -1339,7 +1502,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     state.sandbox.activeId = wsId;
     const activeRes = resourcesRes?.resources.find((r) => r.id === wsId);
     syncSandboxUrlParam(wsId, Boolean(activeRes?.isDefault || wsId === "owner"));
-    const summary = await readApi(G.workspace, "GET", wsPath("", wsId));
+    const summary = await readChannel("workspace", G.workspace, wsPath("", wsId));
     const totalBytes = summary.objects.totalBytes + summary.scratch.sizeBytes + (summary.layerfs?.bytes ?? 0);
     if (resourcesRes) {
       state.sandbox.resources = resourcesRes.resources.map((r): SandboxResourceView => ({
@@ -1394,6 +1557,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         await loadWorkspaceFile(cur.key).catch(() => {});
       }
     }
+    markModuleFresh("sandbox");
   };
 
   const loadMcp = async () => {
@@ -1476,12 +1640,13 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         state.mcp.cloudflare.selectedChangeId = state.mcp.cloudflare.changes[0]?.id ?? null;
       }
     }
+    markModuleFresh("mcp");
   };
 
   const loadProposals = async () => {
     const q = state.proposals.statusFilter ? `?status=${encodeURIComponent(state.proposals.statusFilter)}` : "";
     const [propRes, inboxRes] = await Promise.all([
-      readApi(G.proposals, "GET", `/admin/proposals${q}`),
+      readChannel("proposalsList", G.proposals, `/admin/proposals${q}`),
       readApi(G.mindInbox, "GET", "/admin/mind/inbox"),
     ]);
     state.proposals.items = propRes.proposals.map((p): ProposalItemView => ({
@@ -1509,13 +1674,14 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     if (!state.proposals.selectedInboxId || !state.proposals.inbox.some((x) => x.id === state.proposals.selectedInboxId)) {
       state.proposals.selectedInboxId = state.proposals.inbox[0]?.id ?? null;
     }
+    markModuleFresh("proposals");
   };
 
   const loadLogs = async () => {
     const p = new URLSearchParams({ limit: "40" });
     if (state.diag.logLevel !== "ALL") p.set("level", state.diag.logLevel.toLowerCase());
     if (state.diag.logSub) p.set("subsystem", state.diag.logSub);
-    const data = await readApi(G.diagLogs, "GET", `/admin/logs?${p.toString()}`);
+    const data = await readChannel("logs", G.diagLogs, `/admin/logs?${p.toString()}`);
     state.diag.logs = data.logs.map((l, idx): DiagLogView => ({
       id: String(l.seq ?? `${l.at}-${idx}`),
       sub: l.subsystem || "worker",
@@ -1612,7 +1778,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
   };
 
   const hydrateAll = async () => {
-    await Promise.allSettled([
+    const res = await Promise.allSettled([
       loadHealth(),
       loadOverview(),
       loadSettings(),
@@ -1631,6 +1797,10 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
       loadToolPolicy(),
       loadOpsSettings(),
     ]);
+    const ok = (i: number) => res[i]?.status === "fulfilled";
+    if (ok(2) && ok(3)) markModuleFresh("model");
+    if (ok(1) && ok(2) && ok(4)) markModuleFresh("qq");
+    if (ok(0) && ok(5) && ok(14) && ok(15) && ok(16)) markModuleFresh("diag");
     cb.syncHudAndTopology();
     cb.renderOpenModule();
   };
@@ -1712,23 +1882,37 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
   };
 
   const loadModuleData = async (id: string) => {
-    try {
-      if (id === "chat") await loadChat(state.chat.activeThread);
-      else if (id === "model") await Promise.all([loadModel(), loadSettings()]);
-      else if (id === "usage") await loadUsage();
-      else if (id === "qq") await Promise.all([loadOverview(), loadSettings(), loadDeliveries()]);
-      else if (id === "memory") await loadMemory();
-      else if (id === "events") await loadEvents();
-      else if (id === "cron") await loadSchedules();
-      else if (id === "sandbox") await loadWorkspace(state.sandbox.activeId);
-      else if (id === "mcp") await loadMcp();
-      else if (id === "proposals") await loadProposals();
-      else if (id === "diag") await Promise.all([loadHealth(), loadLogs(), loadToolPolicy(), loadAlerts(), loadOpsSettings()]);
-      cb.syncHudAndTopology();
-      cb.renderOpenModule(id);
-    } catch (err) {
-      notifyError(err);
+    const freshAt = topicFreshAt.get(id) ?? 0;
+    if (!dirtyTopics.has(id) && freshAt > 0 && Date.now() - freshAt < MODULE_FRESH_TTL_MS) {
+      return;
     }
+    const pending = inFlightModuleLoad.get(id);
+    if (pending) return pending;
+    let task: Promise<void> | undefined;
+    task = (async () => {
+      try {
+        if (id === "chat") await loadChat(state.chat.activeThread);
+        else if (id === "model") await Promise.all([loadModel(), loadSettings()]);
+        else if (id === "usage") await loadUsage();
+        else if (id === "qq") await Promise.all([loadOverview(), loadSettings(), loadDeliveries()]);
+        else if (id === "memory") await loadMemory();
+        else if (id === "events") await loadEvents();
+        else if (id === "cron") await loadSchedules();
+        else if (id === "sandbox") await loadWorkspace(state.sandbox.activeId);
+        else if (id === "mcp") await loadMcp();
+        else if (id === "proposals") await loadProposals();
+        else if (id === "diag") await Promise.all([loadHealth(), loadLogs(), loadToolPolicy(), loadAlerts(), loadOpsSettings()]);
+        markModuleFresh(id);
+        cb.syncHudAndTopology();
+        cb.renderOpenModule(id);
+      } catch (err) {
+        notifyError(err);
+      } finally {
+        if (task && inFlightModuleLoad.get(id) === task) inFlightModuleLoad.delete(id);
+      }
+    })();
+    inFlightModuleLoad.set(id, task);
+    return task;
   };
 
   return {
@@ -1789,6 +1973,10 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         return false;
       }
       epoch += 1;
+      abortAllChannels();
+      topicFreshAt.clear();
+      dirtyTopics.clear();
+      inFlightModuleLoad.clear();
       state.authenticated = true;
       state.loginError = "";
       cb.syncAuthUI();
@@ -1800,6 +1988,10 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
 
     async performLogout() {
       epoch += 1;
+      abortAllChannels();
+      topicFreshAt.clear();
+      dirtyTopics.clear();
+      inFlightModuleLoad.clear();
       stopLive();
       await logoutSession().catch(() => {});
       state.authenticated = false;
@@ -1865,7 +2057,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
       cb.renderOpenModule("chat");
       try {
         const q = cursor ? `?cursor=${encodeURIComponent(cursor)}` : "";
-        const view = await readApi(G.history, "GET", `/admin/threads/${encodeURIComponent(tKey)}/history${q}`);
+        const view = await readChannel("threadHistory", G.history, `/admin/threads/${encodeURIComponent(tKey)}/history${q}`);
         const mapped: ArchivedHistoryEntry[] = view.entries.map((e) => ({
           id: e.id,
           kind: e.kind,
@@ -1904,6 +2096,9 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         });
         state.chat.drafts.owner = "";
         state.chat.turnRunning = true;
+        abortChannel("chatThread");
+        abortChannel("chatSubagents");
+        abortChannel("chatProgress");
         cb.pulseEdge("qq", { dir: "toCore", color: "#07bbd1" });
         await loadChat("owner");
         cb.renderOpenModule("chat");
@@ -1922,6 +2117,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
       const tKey = threadKey || "owner";
       try {
         await api("POST", `/admin/threads/${encodeURIComponent(tKey)}/compact`, {});
+        abortChannel("chatThread");
         cb.flashCore();
         cb.showToast("已压缩上下文");
         await loadChat(tKey);
@@ -1938,6 +2134,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
           requestId: crypto.randomUUID(),
           label: `手动归档 ${fmtClock(Date.now())}`,
         });
+        abortChannel("chatThread");
         cb.flashCore();
         cb.showToast("已归档重置，下条消息开启新上下文");
         await loadChat(tKey);
@@ -1951,6 +2148,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
       const tKey = threadKey || "owner";
       try {
         await api("POST", `/admin/threads/${encodeURIComponent(tKey)}/stop`, {});
+        abortChannel("chatThread");
         cb.flashCore("#ff5a36");
         cb.showToast("已请求停止当前回合");
         await loadChat(tKey);
@@ -1963,9 +2161,9 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     async openSubagent(id: string, threadKey = state.chat.activeThread || "owner") {
       const tKey = threadKey || "owner";
       try {
-        const res = await readApi(
+        const res = await readChannel(
+          "subagentHistory",
           G.subagentConv,
-          "GET",
           `/admin/subagents/${encodeURIComponent(id)}/history?thread=${encodeURIComponent(tKey)}`,
         );
         const entries: SubagentHistoryEntry[] = [];
@@ -2110,23 +2308,24 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
       if (!target) return;
       if (state.usage.expandedReqId === reqId && target.detailLoaded) {
         state.usage.expandedReqId = null;
+        state.usage.snapshotOpen = false;
+        state.usage.snapshotLimit = 40;
         cb.renderOpenModule("usage");
         return;
+      }
+      if (state.usage.expandedReqId !== reqId) {
+        state.usage.snapshotOpen = false;
+        state.usage.snapshotLimit = 40;
       }
       state.usage.expandedReqId = reqId;
       cb.renderOpenModule("usage");
       if (target.detailLoaded) return;
       try {
-        const d = await readApi(G.requestDetail, "GET", `/admin/requests/${encodeURIComponent(reqId)}`);
-        target.system = d.context?.system.text || "(未保留系统提示词快照)";
-        target.rawMessages = d.context?.messageCount ?? 0;
-        const msgLines = (d.context?.messages ?? []).slice(0, 6).map((m) => `[${m.role}] ${m.text.slice(0, 220)}`);
-        const outText = d.response?.text ? `\n[assistant] ${d.response.text.slice(0, 400)}` : "";
-        target.io = `${msgLines.join("\n")}${outText}` || "(无输入输出文本)";
-        target.tools = (d.tools ?? []).map((t) => t.name) || (d.request.toolCalls ?? []).map((t) => t.name);
-        target.detailLoaded = true;
+        const d = await readChannel("requestDetail", G.requestDetail, `/admin/requests/${encodeURIComponent(reqId)}`);
+        applyRequestDetail(target, d);
         cb.renderOpenModule("usage");
       } catch (err) {
+        if (isAbortError(err)) return;
         target.io = `加载详情失败：${describeError(err)}`;
         cb.renderOpenModule("usage");
       }
@@ -2187,6 +2386,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
 
     async loadMemory() {
       try {
+        abortChannel("memoryList");
         await loadMemory();
         cb.syncHudAndTopology();
         cb.renderOpenModule("memory");
@@ -2202,6 +2402,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
           existingId ? `/admin/mind/memories/${encodeURIComponent(existingId)}` : "/admin/mind/memories",
           entry,
         );
+        abortChannel("memoryList");
         state.memory.memError = "";
         await loadMemory();
         cb.flashCore();
@@ -2222,6 +2423,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     async forgetMemoryItem(id: string) {
       try {
         await api("DELETE", `/admin/mind/memories/${encodeURIComponent(id)}`);
+        abortChannel("memoryList");
         state.memory.memError = "";
         await loadMemory();
         cb.flashCore();
@@ -2236,6 +2438,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     async restoreMemoryItem(id: string) {
       try {
         await api("POST", `/admin/mind/memories/${encodeURIComponent(id)}/restore`, {});
+        abortChannel("memoryList");
         state.memory.memError = "";
         await loadMemory();
         cb.flashCore();
@@ -2256,6 +2459,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     async consolidateMemory() {
       try {
         const res = await readApi(G.mindConsolidate, "POST", "/admin/mind/consolidate", {});
+        abortChannel("memoryList");
         await loadMemory();
         cb.flashCore();
         cb.syncHudAndTopology();
@@ -2327,6 +2531,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
           ...(input.detail ? { detail: input.detail } : {}),
           dueAt,
         });
+        abortChannel("memoryList");
         state.memory.commitmentDraft = { open: null, title: "", dueAtRaw: "", detail: "", preset: "" };
         await loadMemory();
         cb.flashCore();
@@ -2341,6 +2546,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     async completeCommitment(id: string) {
       try {
         await readApi(G.anyRec, "POST", `/admin/mind/commitments/${encodeURIComponent(id)}/complete`, {});
+        abortChannel("memoryList");
         await loadMemory();
         cb.flashCore();
         cb.syncHudAndTopology();
@@ -2354,6 +2560,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     async cancelCommitment(id: string) {
       try {
         await readApi(G.anyRec, "POST", `/admin/mind/commitments/${encodeURIComponent(id)}/cancel`, {});
+        abortChannel("memoryList");
         await loadMemory();
         cb.flashCore();
         cb.syncHudAndTopology();
@@ -2369,7 +2576,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
       const target = state.memory.skills.find((s) => s.name === name);
       if (target && !target.loadedDetail) {
         try {
-          const sk = await readApi(G.skill, "GET", `/admin/skills/${encodeURIComponent(name)}`);
+          const sk = await readChannel("skillDetail", G.skill, `/admin/skills/${encodeURIComponent(name)}`);
           target.md = sk.body;
           target.loadedDetail = true;
         } catch (err) {
@@ -2668,7 +2875,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
       const target = state.events.mailMessages.find((m) => m.id === id);
       if (target && !target.bodyLoaded) {
         try {
-          const detail = await readApi(G.mailDetail, "GET", `/admin/mail/messages/${encodeURIComponent(id)}`);
+          const detail = await readChannel("mailDetail", G.mailDetail, `/admin/mail/messages/${encodeURIComponent(id)}`);
           target.body = detail.text || "(空正文)";
           target.attachments = detail.attachments;
           target.bodyLoaded = true;
@@ -2767,6 +2974,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
 
     async loadWorkspace(sandboxId?: string) {
       try {
+        abortChannel("workspace");
         await loadWorkspace(sandboxId ?? state.sandbox.activeId);
         cb.flashCore();
         cb.syncHudAndTopology();
@@ -2842,6 +3050,8 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         if (!res.ok) throw new Error(`上传写入失败 (${res.status})`);
         state.sandbox.selectedKey = key;
         state.sandbox.editing = false;
+        abortChannel("workspace");
+        abortChannel("workspaceFile");
         await loadWorkspace(state.sandbox.activeId);
         cb.flashCore();
         cb.renderOpenModule("sandbox");
@@ -2858,6 +3068,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     async deleteWorkspaceFile(key: string) {
       try {
         await api("DELETE", wsPath("/file", state.sandbox.activeId, { key }));
+        abortChannel("workspace");
         if (state.sandbox.selectedKey === key) state.sandbox.selectedKey = null;
         await loadWorkspace(state.sandbox.activeId);
         cb.renderOpenModule("sandbox");

@@ -1,0 +1,35 @@
+// 仅用于 Vitest Miniflare 绑定的合成 RSA-2048 PKCS8 测试私钥，绝不用于任何真实环境或生产签名。
+const PEM_HEADER = "-----BEGIN " + "PRIVATE KEY-----";
+const PEM_FOOTER = "-----END " + "PRIVATE KEY-----";
+
+export const TEST_GITHUB_APP_PRIVATE_KEY: string = [
+  PEM_HEADER,
+  "MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQD0WoEccElXmFcv",
+  "F9vfTO66TjIKqyVq4xJ+uNwC4nzRhEbqZuihgobdTzNjBkKh2Gum/47YNKdlIYuK",
+  "gj7CVIW1HplFlPVXrwNHC2GWQZ+e+hNLt52D6SJ4XOBtgJ0IhKqC4g4gN+4sbl9J",
+  "RXtOm8JmmWYz0EhB62WQ6wemRiDwh4Dhdux73r0XomzCEOAx4U9FrtK3afGeWWrL",
+  "ScoRZu4UijIVUHYWcnkZFWYcLj/ZDSWLMAQp697GNCE2cGCRqoSSIMFx9PfE/rQ9",
+  "/749H1fFgRlOv55XD4GzhSNFEw4/taYMBBNrvTs8e+cDT21jkqonL5oQaxT9B3hd",
+  "X9/60LxpAgMBAAECggEAH5X5XYs4N8316xz663z+2O9VsaJY5l2u3NmZevf66Xxf",
+  "TFp8FLCSLVZZDqJXB6O5mq8rMFByGPUCnCdk5GrXk8d+SYvNQQXa9xqGBU27S+oI",
+  "h3+XKV9/+K4Mxqra4aiAgAWnjMueCnlD8O092LXypZ+LogP46yh6CwcOiJRFGsIw",
+  "nxmF3iv4NfdagLHs0OriXgcP1f1rSYw0qK2tm0vS3RubdFnXc3xfGXH5MacUN75I",
+  "+VwaKmFbGKoo783v4ZxbiTuFO9vXOFCqnucvqC94H2d9CyZByvh96bNmxLteaMTt",
+  "C7RRf3+yg70bu6EpwnRUnqyFjtIe26fUG2I2ecDXtwKBgQD+6TqQWluhDVqIh/m+",
+  "Nv05eYrFscGVs+AodZlFcVCwXwLpDcyhz5i67lEPlvERVd7s7/ukhqUDFgvO78Pb",
+  "dd1gqYvg+pggEmohmJq3LkCnJ6BpHMSCgSTCQLR3cO+rXdTO/CjJy7DfuawUkkbV",
+  "VNve2/oJeuI7Tg9+++A9cAqKBwKBgQD1ZbrXpSLCiJQ9nPgROncylWqZ5sBE3B6v",
+  "xrag+LTD0qzvrFH9LvAG2WZxhG4Qlf3k+Ix2C7Kig2FfKmCuCetqTQcXJrDdMVZW",
+  "vCAJLWMhXhUDlI+qu/ckId02h5rDFIuc8mmNaW/K5mjphYpP77TnN0poq2w+H3u8",
+  "bDtURqaqDwKBgQDaFqR6ODRIt+oLAXrUGKvRboEh3pDnCXvwYZx+YxJLsx4EUkAO",
+  "+FONKrPDiLo6wKL3R+KdwmyPFV+I7m0857w9JRF9rChW2CphD/TeX/4EhMyi4W/m",
+  "z6KpZz5/KeqDTMXzSJ2E+HYdEvd8qiFcBzwNkVp8ndvMLV7on4ocRi1eJQKBgAgu",
+  "eRlBdzQ3K4IWXqrsYRb9pk01RUnGcPt5S5N4V0aEGqHvA9jGHNiNnP3B5Y2GAq4E",
+  "n2I8J5uFd9SdbBXBXOjxYoAiGRl20KMZqJPFwJ1XLqos5NFTbPz2aBKuWLmSUMlN",
+  "x7kgP8rq/apzelYJ7uUakc+Fj5lOoWh5z0yTAnF/AoGBAOmwOT6GlpLy53tok+/n",
+  "ZymypiKtUdWqWBv1bCJSvJhnVYGmmLsKdF9lqWc1lWihB8KK47DnelOdRIn/BvWe",
+  "0vojd/XMcfinUrV4bSr45dcpIb9hteLvw0bAQSC4qMkwrrN3wgtzSnCT3kZFlccn",
+  "BbHfHPXsRkMxbRqbFUEwQImy",
+  PEM_FOOTER,
+  "",
+].join("\n");

@@ -122,7 +122,7 @@
 }
 
 #module-stage[data-module="sandbox"] .sb-split {
-  grid-template-columns: 300px minmax(0, 1fr);
+  grid-template-columns: minmax(320px, 360px) minmax(0, 1fr);
   gap: 12px;
 }
 
@@ -184,9 +184,10 @@
 
 #module-stage[data-module="sandbox"] .sb-folder-left {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 6px;
   min-width: 0;
+  flex: 1 1 auto;
 }
 
 #module-stage[data-module="sandbox"] .sb-folder-badge {
@@ -202,9 +203,9 @@
 
 #module-stage[data-module="sandbox"] .sb-folder-name {
   color: var(--muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.35;
 }
 
 #module-stage[data-module="sandbox"] .sb-folder-cnt {
@@ -527,6 +528,18 @@
     max-height: 240px;
   }
 
+  #module-stage[data-module="sandbox"] .sb-path-pill {
+    white-space: normal;
+    flex-wrap: wrap;
+  }
+
+  #module-stage[data-module="sandbox"] .sb-path-cur,
+  #module-stage[data-module="sandbox"] .sb-file-name {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    line-height: 1.35;
+  }
+
   #module-stage[data-module="sandbox"] .sb-editor-head {
     flex-direction: column;
     align-items: flex-start;
@@ -535,4 +548,15 @@
   #module-stage[data-module="sandbox"] .sb-code-wrap {
     min-height: 240px;
   }
+}
+
+#module-stage[data-module="sandbox"] .fs-card {
+  contain: layout style;
+}
+
+#module-stage[data-module="sandbox"] .sb-file-row,
+#module-stage[data-module="sandbox"] .ws-file-row,
+#module-stage[data-module="sandbox"] .sb-row {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 48px;
 }

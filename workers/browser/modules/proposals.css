@@ -2,10 +2,12 @@
 
 #module-stage[data-module="proposals"] .prop-split {
   min-height: 0;
+  align-items: start;
 }
 
 #module-stage[data-module="proposals"] .prop-list-pane {
   overflow: hidden;
+  max-height: 100%;
 }
 
 #module-stage[data-module="proposals"] .prop-list-count {
@@ -26,7 +28,7 @@
 }
 
 #module-stage[data-module="proposals"] .prop-queue-stream {
-  flex: 1 1 0;
+  flex: 0 1 auto;
 }
 
 #module-stage[data-module="proposals"] .prop-q-card {
@@ -154,6 +156,7 @@
   padding: 16px 18px;
   gap: 14px;
   overflow: hidden;
+  max-height: 100%;
 }
 
 #module-stage[data-module="proposals"] .prop-spotlight-head {
@@ -209,7 +212,7 @@
 }
 
 #module-stage[data-module="proposals"] .prop-spotlight-body {
-  flex: 1 1 0;
+  flex: 0 1 auto;
   min-height: 0;
   overflow-y: auto;
   display: flex;
@@ -335,9 +338,10 @@
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  justify-content: center;
+  justify-content: flex-start;
   gap: 12px;
-  flex: 1 1 auto;
+  flex: 0 0 auto;
+  padding: 4px 0;
 }
 
 #module-stage[data-module="proposals"] .prop-empty-spotlight > .hw-empty-plate {
@@ -401,4 +405,8 @@
   #module-stage[data-module="proposals"] .prop-action-bar {
     flex-wrap: wrap;
   }
+}
+
+#module-stage[data-module="proposals"] .fs-card {
+  contain: layout style;
 }

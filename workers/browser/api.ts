@@ -31,7 +31,10 @@ export const seedCookieSessionHint = () => {
 };
 export const writeToken = (value: string | null) => {
   memoryBearer = value;
-  if (!value) cookieSession = null;
+  if (!value) {
+    cookieSession = null;
+    if (typeof document !== "undefined" && document.body) delete document.body.dataset.sessionHint;
+  }
   try {
     if (value) sessionStorage.setItem(TOKEN_KEY, value);
     else sessionStorage.removeItem(TOKEN_KEY);
@@ -73,6 +76,7 @@ export async function loginSession(token: string): Promise<boolean> {
   if (probe && probe.ok && isSessionResult(probeData)) {
     writeToken(null);
     cookieSession = "session:" + data.session;
+    if (typeof document !== "undefined" && document.body) document.body.dataset.sessionHint = "1";
     return true;
   }
   cookieSession = null;
@@ -81,21 +85,28 @@ export async function loginSession(token: string): Promise<boolean> {
 }
 
 export async function restoreSession(forceCookieCheck = false): Promise<boolean> {
-  if (!forceCookieCheck && readToken()) return true;
-  try {
-    const res = await fetch("/admin/session", { method: "GET", headers: { [ADMIN_CSRF_HEADER]: "1" }, cache: "no-store", credentials: "same-origin", referrerPolicy: "no-referrer" });
-    if (res.ok) {
-      const data: unknown = await res.json();
-      if (isSessionResult(data)) {
-        cookieSession = "session:" + data.session;
-        return true;
-      }
-    }
-    cookieSession = null;
-  } catch {
-    cookieSession = null;
-  }
+  const hasHint = typeof document !== "undefined" && document.body?.dataset?.sessionHint === "1";
+  const hasCookie = hasHint || Boolean(cookieSession);
   const bearer = readBearer();
+  if (!hasCookie && !bearer) return false;
+  if (!forceCookieCheck && readToken()) return true;
+  if (hasCookie) {
+    try {
+      const res = await fetch("/admin/session", { method: "GET", headers: { [ADMIN_CSRF_HEADER]: "1" }, cache: "no-store", credentials: "same-origin", referrerPolicy: "no-referrer" });
+      if (res.ok) {
+        const data: unknown = await res.json();
+        if (isSessionResult(data)) {
+          cookieSession = "session:" + data.session;
+          if (typeof document !== "undefined" && document.body) document.body.dataset.sessionHint = "1";
+          return true;
+        }
+      }
+      cookieSession = null;
+      if (typeof document !== "undefined" && document.body) delete document.body.dataset.sessionHint;
+    } catch {
+      cookieSession = null;
+    }
+  }
   if (!bearer) return false;
   try {
     const bRes = await fetch("/admin/session", {

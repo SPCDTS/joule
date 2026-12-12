@@ -148,6 +148,14 @@ export interface UsageBucketBar {
   outT: number;
 }
 
+export interface RequestContextMessageView {
+  role: string;
+  text: string;
+  toolName?: string;
+  truncated?: boolean;
+  chars?: number;
+}
+
 export interface RequestItem {
   id: string;
   seq?: number;
@@ -170,6 +178,7 @@ export interface RequestItem {
   io: string;
   system: string;
   rawMessages: number;
+  contextMessages?: RequestContextMessageView[];
   detailLoaded?: boolean;
 }
 
@@ -521,6 +530,8 @@ export interface D7State {
     filters: { thread: string; model: string; purpose: string; status: string; actor: string; errorsOnly: boolean };
     page: number;
     expandedReqId: string | null;
+    snapshotOpen: boolean;
+    snapshotLimit: number;
     reqTab: string;
     bars: UsageBucketBar[];
     totalIn: number;
@@ -885,6 +896,8 @@ export function createInitialState(): D7State {
       filters: { thread: "", model: "", purpose: "", status: "", actor: "", errorsOnly: false },
       page: 1,
       expandedReqId: null,
+      snapshotOpen: false,
+      snapshotLimit: 40,
       reqTab: "snapshot",
       bars: [],
       totalIn: 0,

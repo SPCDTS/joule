@@ -54,11 +54,13 @@ function renderHealthTab(state: D7State): string {
           <button type="button" class="diag-core-tile ${beaconCls} ${selected ? "is-selected" : ""} ${sweeping ? "is-sweeping" : ""}" data-diag-sub="${escapeHtml(c.key)}" title="${escapeHtml(c.name)} · ${escapeHtml(c.note)}">
             <div class="diag-core-top">
               <span class="diag-core-name">${escapeHtml(c.name)}</span>
-              <span class="diag-beacon ${beaconCls}" aria-label="${statusText}"></span>
+              <span class="diag-core-top-right">
+                <span class="diag-core-state">${statusText}</span>
+                <span class="diag-beacon ${beaconCls}" aria-label="${statusText}"></span>
+              </span>
             </div>
             <div class="diag-core-foot">
               <span class="diag-core-note">${escapeHtml(c.note)}</span>
-              <span class="diag-core-state">${statusText}</span>
             </div>
           </button>`;
           })
@@ -158,9 +160,9 @@ function renderPolicyTab(state: D7State): string {
               <span class="diag-pol-lbl">${escapeHtml(c.label)}</span>
               <span class="hw-sub-pill diag-cat-chip">${escapeHtml(catLabel)}</span>
             </div>
-            <button type="button" class="policy-cell is-on is-locked" disabled>⊘</button>
-            <button type="button" class="policy-cell ${onA ? "is-on" : ""} ${c.autoLocked ? "is-locked" : ""}" ${c.autoLocked ? "disabled" : ""} data-pol="auto:${escapeHtml(c.id)}">${c.autoLocked ? "⊘" : onA ? "■" : "·"}</button>
-            <button type="button" class="policy-cell ${onE ? "is-on" : ""} ${c.extLocked ? "is-locked" : ""}" ${c.extLocked ? "disabled" : ""} data-pol="ext:${escapeHtml(c.id)}">${c.extLocked ? "⊘" : onE ? "■" : "·"}</button>
+            <button type="button" class="policy-cell is-on is-locked is-locked-allow" disabled aria-label="主人域锁定放行" title="主人域锁定放行">🔒✓</button>
+            <button type="button" class="policy-cell ${onA ? "is-on" : ""} ${c.autoLocked ? "is-locked" : ""}" ${c.autoLocked ? "disabled" : ""} data-pol="auto:${escapeHtml(c.id)}" ${c.autoLocked ? 'aria-label="锁定禁用" title="锁定禁用"' : ""}>${c.autoLocked ? "⊘" : onA ? "■" : "·"}</button>
+            <button type="button" class="policy-cell ${onE ? "is-on" : ""} ${c.extLocked ? "is-locked" : ""}" ${c.extLocked ? "disabled" : ""} data-pol="ext:${escapeHtml(c.id)}" ${c.extLocked ? 'aria-label="锁定禁用" title="锁定禁用"' : ""}>${c.extLocked ? "⊘" : onE ? "■" : "·"}</button>
           </div>`;
           })
           .join("")}

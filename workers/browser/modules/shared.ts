@@ -21,9 +21,9 @@ export interface JouleChipSpec {
 export interface ModCtx {
   replies: Record<string, string>;
   sync: D7SyncController;
-  refresh(): void;
+  refresh(opts?: { sync?: boolean }): void;
   rehydrate(id: string): void;
-  refreshIfActive(id: string): void;
+  refreshIfActive(id: string, opts?: { sync?: boolean }): void;
   isModuleActive(id: string): boolean;
   setSubtab(id: string, subtab: string): void;
   navigate(id: string, subtab?: string | null, opts?: { thread?: string; turnId?: string }): void;
@@ -46,12 +46,460 @@ export function escapeHtml(str: unknown): string {
     .replace(/"/g, "&quot;");
 }
 
-export function setHtml(el: Element, html: string): void {
+/* ---------------- Keyed In-Place DOM Morphing Engine ---------------- */
+
+interface TrackedListener {
+  target: Element;
+  type: string;
+  listener: EventListenerOrEventListenerObject;
+  options: boolean | AddEventListenerOptions | undefined;
+}
+
+const AEL_PATCHED = Symbol.for("joule.morph.ael.patched");
+const IME_PATCHED = Symbol.for("joule.morph.ime.patched");
+
+const morphRoots = new WeakSet<Element>();
+const rootListeners = new WeakMap<Element, TrackedListener[]>();
+const lastMorphVal = new WeakMap<Element, string>();
+const lastMorphChecked = new WeakMap<Element, boolean>();
+const lastMorphOpen = new WeakMap<Element, boolean>();
+let composingEl: Element | null = null;
+
+function ensureMorphHooks(el: Element): void {
+  const doc = el.ownerDocument;
+  if (doc && !(doc as unknown as Record<symbol, boolean>)[IME_PATCHED]) {
+    (doc as unknown as Record<symbol, boolean>)[IME_PATCHED] = true;
+    doc.addEventListener(
+      "compositionstart",
+      (ev) => {
+        if (ev.target && (ev.target as Node).nodeType === 1) composingEl = ev.target as Element;
+      },
+      true,
+    );
+    doc.addEventListener(
+      "compositionend",
+      (ev) => {
+        if (composingEl === ev.target) composingEl = null;
+      },
+      true,
+    );
+  }
+  const win = doc?.defaultView as { Element?: typeof Element } | null;
+  const proto = (win?.Element ?? (typeof Element !== "undefined" ? Element : null))?.prototype as
+    | (Element & Record<symbol, boolean>)
+    | undefined;
+  if (!proto || Object.prototype.hasOwnProperty.call(proto, AEL_PATCHED)) return;
+  proto[AEL_PATCHED] = true;
+  const origAel = proto.addEventListener;
+  proto.addEventListener = function (
+    this: Element,
+    type: string,
+    listener: EventListenerOrEventListenerObject | null,
+    options?: boolean | AddEventListenerOptions,
+  ): void {
+    origAel.call(this, type, listener as EventListenerOrEventListenerObject, options);
+    if (!listener || typeof this.hasAttribute !== "function") return;
+    if (this.hasAttribute("data-port-dock")) return;
+    let cur = this.parentElement;
+    while (cur) {
+      if (morphRoots.has(cur)) {
+        let list = rootListeners.get(cur);
+        if (!list) {
+          list = [];
+          rootListeners.set(cur, list);
+        }
+        list.push({ target: this, type, listener, options });
+        break;
+      }
+      cur = cur.parentElement;
+    }
+  };
+}
+
+function clearRootListeners(el: Element): void {
+  const list = rootListeners.get(el);
+  if (list && list.length > 0) {
+    for (let i = 0; i < list.length; i++) {
+      const rec = list[i]!;
+      rec.target.removeEventListener(rec.type, rec.listener, rec.options);
+    }
+    list.length = 0;
+  }
+}
+
+function getControlKey(el: Element): string {
+  const tag = el.tagName;
+  if (tag === "SELECT") {
+    const opts = el.querySelectorAll("option");
+    for (let i = 0; i < opts.length; i++) {
+      const o = opts[i]!;
+      if (o.hasAttribute("selected")) return o.getAttribute("value") ?? o.textContent ?? "";
+    }
+    return opts[0]?.getAttribute("value") ?? opts[0]?.textContent ?? "";
+  }
+  if (tag === "TEXTAREA") return el.textContent ?? "";
+  return el.getAttribute("value") ?? "";
+}
+
+function seedSubtreeBaselines(root: ParentNode): void {
+  const controls = root.querySelectorAll("details, input, textarea, select");
+  for (let i = 0; i < controls.length; i++) {
+    const node = controls[i]!;
+    const tag = node.tagName;
+    if (tag === "DETAILS") {
+      lastMorphOpen.set(node, node.hasAttribute("open"));
+    } else if (tag === "INPUT") {
+      const tp = (node.getAttribute("type") || "text").toLowerCase();
+      if (tp === "checkbox" || tp === "radio") lastMorphChecked.set(node, node.hasAttribute("checked"));
+      else lastMorphVal.set(node, node.getAttribute("value") ?? "");
+    } else if (tag === "TEXTAREA" || tag === "SELECT") {
+      lastMorphVal.set(node, getControlKey(node));
+    }
+  }
+  if (root instanceof Element) {
+    const tag = root.tagName;
+    if (tag === "DETAILS") lastMorphOpen.set(root, root.hasAttribute("open"));
+    else if (tag === "INPUT") {
+      const tp = (root.getAttribute("type") || "text").toLowerCase();
+      if (tp === "checkbox" || tp === "radio") lastMorphChecked.set(root, root.hasAttribute("checked"));
+      else lastMorphVal.set(root, root.getAttribute("value") ?? "");
+    } else if (tag === "TEXTAREA" || tag === "SELECT") {
+      lastMorphVal.set(root, getControlKey(root));
+    }
+  }
+}
+
+const KEY_ATTRS = [
+  "data-turn",
+  "data-req-id",
+  "data-commitment-id",
+  "data-mem-id",
+  "data-cron-open",
+  "data-al-sel",
+  "data-sb-file",
+  "data-thread-pick",
+  "data-es-sel",
+  "data-panel",
+  "id",
+] as const;
+
+function hasSameDataAttrs(a: Element, b: Element): boolean {
+  const aa = a.attributes;
+  const ba = b.attributes;
+  let aCount = 0;
+  for (let i = 0; i < aa.length; i++) {
+    const attr = aa[i]!;
+    if (!attr.name.startsWith("data-")) continue;
+    if (attr.name === "data-prev-num") continue;
+    aCount++;
+    if (b.getAttribute(attr.name) !== attr.value) return false;
+  }
+  let bCount = 0;
+  for (let i = 0; i < ba.length; i++) {
+    const name = ba[i]!.name;
+    if (!name.startsWith("data-") || name === "data-prev-num") continue;
+    bCount++;
+  }
+  return aCount === bCount;
+}
+
+function getNodeKey(node: Node): string | null {
+  if (node.nodeType !== 1) return null;
+  const el = node as Element;
+  for (let i = 0; i < KEY_ATTRS.length; i++) {
+    const attr = KEY_ATTRS[i]!;
+    const val = el.getAttribute(attr);
+    if (val) return `${el.tagName}\0${attr}\0${val}`;
+  }
+  return null;
+}
+
+function findDirectChildByClass(parent: Element, cls: string): Element | null {
+  const ch = parent.children;
+  for (let i = 0; i < ch.length; i++) {
+    if (ch[i]!.classList.contains(cls)) return ch[i]!;
+  }
+  return null;
+}
+
+function morphAttributes(oldEl: Element, newEl: Element): { skipChildren: boolean } {
+  const tag = oldEl.tagName;
+  const doc = oldEl.ownerDocument;
+  const isFocused = Boolean(doc && doc.activeElement === oldEl);
+  const isComposing = composingEl === oldEl;
+
+  if (tag === "DETAILS") {
+    const nextOpen = newEl.hasAttribute("open");
+    const prevOpen = lastMorphOpen.get(oldEl);
+    if (prevOpen === undefined ? oldEl.hasAttribute("open") !== nextOpen : nextOpen !== prevOpen) {
+      if (nextOpen) oldEl.setAttribute("open", "");
+      else oldEl.removeAttribute("open");
+      (oldEl as HTMLDetailsElement).open = nextOpen;
+    }
+    lastMorphOpen.set(oldEl, nextOpen);
+  }
+
+  let preserveTextarea = false;
+  let preserveInputVal = false;
+  let preserveChecked = false;
+  let nextSelectVal: string | null = null;
+  let liveSelectVal: string | null = null;
+
+  if (tag === "INPUT") {
+    const tp = (newEl.getAttribute("type") || oldEl.getAttribute("type") || "text").toLowerCase();
+    if (tp === "checkbox" || tp === "radio") {
+      const nextChecked = newEl.hasAttribute("checked");
+      const prevChecked = lastMorphChecked.get(oldEl);
+      if (isFocused) {
+        preserveChecked = true;
+      } else if (prevChecked === undefined || nextChecked !== prevChecked) {
+        if (nextChecked) oldEl.setAttribute("checked", "");
+        else oldEl.removeAttribute("checked");
+        (oldEl as HTMLInputElement).checked = nextChecked;
+      } else {
+        preserveChecked = true;
+      }
+      lastMorphChecked.set(oldEl, nextChecked);
+    } else {
+      const nextVal = newEl.getAttribute("value") ?? "";
+      const prevVal = lastMorphVal.get(oldEl);
+      const explicitClear = nextVal === "" && prevVal !== undefined && prevVal !== "" && !isComposing;
+      if ((isFocused || isComposing) && !explicitClear) {
+        preserveInputVal = true;
+      } else if (prevVal === undefined || nextVal !== prevVal || (!isFocused && (oldEl as HTMLInputElement).value !== nextVal)) {
+        if ((oldEl as HTMLInputElement).value !== nextVal) {
+          (oldEl as HTMLInputElement).value = nextVal;
+        }
+      } else {
+        preserveInputVal = true;
+      }
+      lastMorphVal.set(oldEl, nextVal);
+    }
+  } else if (tag === "TEXTAREA") {
+    const nextVal = newEl.textContent ?? "";
+    const prevVal = lastMorphVal.get(oldEl);
+    const explicitClear = nextVal === "" && prevVal !== undefined && prevVal !== "" && !isComposing;
+    if ((isFocused || isComposing) && !explicitClear) {
+      preserveTextarea = true;
+    } else if (prevVal === undefined || nextVal !== prevVal || (!isFocused && (oldEl as HTMLTextAreaElement).value !== nextVal)) {
+      if ((oldEl as HTMLTextAreaElement).value !== nextVal) {
+        (oldEl as HTMLTextAreaElement).value = nextVal;
+      }
+    } else {
+      preserveTextarea = true;
+    }
+    lastMorphVal.set(oldEl, nextVal);
+  } else if (tag === "SELECT") {
+    nextSelectVal = getControlKey(newEl);
+    liveSelectVal = (oldEl as HTMLSelectElement).value;
+  }
+
+  const oldAttrs = oldEl.attributes;
+  for (let i = oldAttrs.length - 1; i >= 0; i--) {
+    const name = oldAttrs[i]!.name;
+    if (name === "open" && tag === "DETAILS") continue;
+    if (name === "value" && tag === "INPUT" && preserveInputVal) continue;
+    if (name === "checked" && tag === "INPUT" && preserveChecked) continue;
+    if (!newEl.hasAttribute(name)) oldEl.removeAttribute(name);
+  }
+
+  const newAttrs = newEl.attributes;
+  for (let i = 0; i < newAttrs.length; i++) {
+    const attr = newAttrs[i]!;
+    const name = attr.name;
+    if (name === "open" && tag === "DETAILS") continue;
+    if (name === "value" && tag === "INPUT" && preserveInputVal) continue;
+    if (name === "checked" && tag === "INPUT" && preserveChecked) continue;
+    if (tag === "CANVAS" && (name === "width" || name === "height") && oldEl.getAttribute(name) === attr.value) continue;
+    if (oldEl.getAttribute(name) !== attr.value) oldEl.setAttribute(name, attr.value);
+  }
+
+  if (tag === "SELECT" && nextSelectVal !== null) {
+    const prevVal = lastMorphVal.get(oldEl);
+    morphChildren(oldEl, Array.from(newEl.childNodes));
+    if (isFocused && liveSelectVal !== null) {
+      (oldEl as HTMLSelectElement).value = liveSelectVal;
+    } else if (prevVal === undefined || nextSelectVal !== prevVal) {
+      (oldEl as HTMLSelectElement).value = nextSelectVal;
+    }
+    lastMorphVal.set(oldEl, nextSelectVal);
+    return { skipChildren: true };
+  }
+
+  return { skipChildren: preserveTextarea };
+}
+
+function morphElement(oldEl: Element, newEl: Element): void {
+  const { skipChildren } = morphAttributes(oldEl, newEl);
+  if (!skipChildren) {
+    morphChildren(oldEl, Array.from(newEl.childNodes));
+  }
+}
+
+function morphChildren(parent: Element, nextNodes: Node[]): void {
+  const oldNodes = Array.from(parent.childNodes);
+  const keyedOld = new Map<string, Element>();
+  const oldKeys = new Map<Node, string>();
+
+  for (let i = 0; i < oldNodes.length; i++) {
+    const n = oldNodes[i]!;
+    const k = getNodeKey(n);
+    if (k && !keyedOld.has(k)) {
+      keyedOld.set(k, n as Element);
+      oldKeys.set(n, k);
+    }
+  }
+
+  const used = new Set<Node>();
+  let oldCursor = 0;
+  let cursorNode = parent.firstChild;
+
+  for (let i = 0; i < nextNodes.length; i++) {
+    const nextNode = nextNodes[i]!;
+    const k = getNodeKey(nextNode);
+    let match: Node | null = null;
+
+    if (k) {
+      const candidate = keyedOld.get(k);
+      if (candidate && !used.has(candidate) && (nextNode.nodeType !== 1 || hasSameDataAttrs(candidate, nextNode as Element))) {
+        match = candidate;
+      }
+    } else {
+      const wantType = nextNode.nodeType;
+      const wantTag = wantType === 1 ? (nextNode as Element).tagName : "";
+      const limit = Math.min(oldNodes.length, oldCursor + 6);
+      for (let j = oldCursor; j < limit; j++) {
+        const cand = oldNodes[j]!;
+        if (used.has(cand) || oldKeys.has(cand)) continue;
+        if (
+          cand.nodeType === wantType &&
+          (wantType !== 1 || ((cand as Element).tagName === wantTag && hasSameDataAttrs(cand as Element, nextNode as Element)))
+        ) {
+          match = cand;
+          if (j === oldCursor) oldCursor++;
+          break;
+        }
+      }
+    }
+
+    if (match) {
+      used.add(match);
+      if (match === cursorNode) {
+        cursorNode = cursorNode.nextSibling;
+      } else {
+        parent.insertBefore(match, cursorNode);
+      }
+      if (match.nodeType === 3 || match.nodeType === 8) {
+        if (match.nodeValue !== nextNode.nodeValue) match.nodeValue = nextNode.nodeValue;
+      } else if (match.nodeType === 1 && nextNode.nodeType === 1) {
+        morphElement(match as Element, nextNode as Element);
+      }
+    } else {
+      if (nextNode.nodeType === 1) seedSubtreeBaselines(nextNode as Element);
+      parent.insertBefore(nextNode, cursorNode);
+    }
+  }
+
+  for (let i = 0; i < oldNodes.length; i++) {
+    const cand = oldNodes[i]!;
+    if (!used.has(cand) && cand.parentNode === parent) {
+      parent.removeChild(cand);
+    }
+  }
+}
+
+export function morphHtml(el: Element, html: string): void {
+  ensureMorphHooks(el);
+  morphRoots.add(el);
+  clearRootListeners(el);
+
   if (!html) {
     el.replaceChildren();
     return;
   }
-  el.replaceChildren(document.createRange().createContextualFragment(html));
+
+  const frag = el.ownerDocument.createRange().createContextualFragment(html);
+  if (!el.firstChild) {
+    seedSubtreeBaselines(frag);
+    el.replaceChildren(frag);
+    return;
+  }
+
+  // Handle #module-stage hydrated structure (.m-body + [data-side-slot] + .stage-chassis-svg)
+  const liveBody = findDirectChildByClass(el, "m-body");
+  if (liveBody) {
+    const fragChildren = Array.from(frag.childNodes);
+    const fragHead = fragChildren.find((n) => n.nodeType === 1 && (n as Element).matches("header.m-head")) as Element | undefined;
+    const fragDock = fragHead?.querySelector("[data-port-dock]") ?? null;
+    const fragModId = fragDock?.getAttribute("data-port-dock") ?? "";
+    const curModId = (el as HTMLElement).dataset?.module ?? "";
+
+    if (fragHead && (!curModId || !fragModId || curModId === fragModId)) {
+      const liveHead = findDirectChildByClass(el, "m-head");
+      const liveFoot = findDirectChildByClass(el, "stage-joule-foot");
+      const liveSideSlot = findDirectChildByClass(el, "stage-side-slot");
+      const liveDock = liveSideSlot?.querySelector("[data-port-dock]") ?? null;
+      const liveChassis = findDirectChildByClass(el, "stage-chassis-svg");
+
+      if (fragDock && liveDock) {
+        morphElement(liveDock, fragDock);
+        fragDock.remove();
+      }
+
+      const bodyNodes: Node[] = [];
+      let fragFoot: Element | null = null;
+      let fragTabs: Element | null = null;
+      for (const n of fragChildren) {
+        if (n === fragHead) continue;
+        if (n.nodeType === 1) {
+          const elem = n as Element;
+          if (elem.matches("footer.stage-joule-foot")) {
+            fragFoot = elem;
+            continue;
+          }
+          if (elem.matches(".m-tabs")) {
+            fragTabs = elem;
+            continue;
+          }
+        }
+        bodyNodes.push(n);
+      }
+
+      if (liveHead) morphElement(liveHead, fragHead);
+      else {
+        seedSubtreeBaselines(fragHead);
+        el.insertBefore(fragHead, liveBody);
+      }
+
+      const liveTabs = findDirectChildByClass(el, "m-tabs");
+      if (fragTabs && liveTabs) morphElement(liveTabs, fragTabs);
+      else if (fragTabs && !liveTabs) {
+        seedSubtreeBaselines(fragTabs);
+        el.insertBefore(fragTabs, liveBody);
+      } else if (!fragTabs && liveTabs) {
+        liveTabs.remove();
+      }
+
+      morphChildren(liveBody, bodyNodes);
+
+      const tailAnchor = liveSideSlot ?? liveChassis ?? null;
+      if (fragFoot && liveFoot) {
+        morphElement(liveFoot, fragFoot);
+      } else if (fragFoot && !liveFoot) {
+        seedSubtreeBaselines(fragFoot);
+        el.insertBefore(fragFoot, tailAnchor);
+      } else if (!fragFoot && liveFoot) {
+        liveFoot.remove();
+      }
+      return;
+    }
+  }
+
+  morphChildren(el, Array.from(frag.childNodes));
+}
+
+export function setHtml(el: Element, html: string): void {
+  morphHtml(el, html);
 }
 
 export function downloadBlob(filename: string, text: string, mime = "text/plain;charset=utf-8"): void {
@@ -269,7 +717,7 @@ export function specGridHTML(items: readonly [string, string, ("accent" | "amber
   return `<div class="hd-spec-grid">${items
     .map(
       ([lbl, val, tone]) =>
-        `<div class="hd-spec-row"><span class="hd-spec-k">${escapeHtml(lbl)}</span><span class="hd-spec-v ${tone || ""}" title="${escapeHtml(val)}">${escapeHtml(val)}</span></div>`,
+        `<div class="hd-spec-row"><span class="hd-spec-k">${escapeHtml(lbl)}</span><span class="hd-spec-v ${tone || ""}${val.length > 28 ? " is-wrap" : ""}" title="${escapeHtml(val)}">${escapeHtml(val)}</span></div>`,
     )
     .join("")}</div>`;
 }

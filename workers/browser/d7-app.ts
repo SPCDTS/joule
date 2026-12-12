@@ -3,6 +3,7 @@ import {
   fmtSec,
   loadModuleRenderer,
   MODULE_SUBTABS,
+  prefetchModule,
   setHtml,
   type ModCtx,
   type ModuleCommandMutator,
@@ -114,6 +115,7 @@ interface SpringCounter {
   val: number;
   vel: number;
   target: number;
+  elapsed: number;
   format: (v: number) => string;
 }
 
@@ -178,7 +180,7 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
   const SVG_NS = "http://www.w3.org/2000/svg";
   const reducedQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
   let reducedMotion = reducedQuery.matches;
-  window.__fps = 60;
+  window.__fps = 0;
 
   /* ---------------- Shared Joule Pixel Palette & 32x32 Sprites ---------------- */
   const SPRITE_SIZE = 32;
@@ -709,16 +711,70 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
     return col;
   }
 
-  function renderSmallGrid(canvas: HTMLCanvasElement, rows: string[], size: number, colorFn: (ch: string, x: number, y: number) => Rgb | null): void {
+  const smallGridCache = new Map<string, HTMLCanvasElement>();
+  const nodeSpriteCache = new Map<string, HTMLCanvasElement>();
+
+  function getCachedGridCanvas(
+    cache: Map<string, HTMLCanvasElement>,
+    key: string,
+    rows: string[],
+    size: number,
+    blockScale: number,
+    colorFn: (ch: string, x: number, y: number) => Rgb | null,
+  ): HTMLCanvasElement | null {
+    const existing = cache.get(key);
+    if (existing) return existing;
+    const off = document.createElement("canvas");
+    const px = Math.max(1, Math.round(size * DPR));
+    off.width = px;
+    off.height = px;
+    const octx = off.getContext("2d");
+    if (!octx) return null;
+    const n = rows.length;
+    const step = size / n;
+    const block = Math.max(1, step - blockScale);
+    octx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    for (let y = 0; y < n; y++) {
+      const row = rows[y]!;
+      for (let x = 0; x < row.length; x++) {
+        const rgb = colorFn(row[x]!, x, y);
+        if (!rgb) continue;
+        octx.fillStyle = `rgb(${rgb[0]},${rgb[1]},${rgb[2]})`;
+        octx.fillRect(x * step, y * step, block, block);
+      }
+    }
+    cache.set(key, off);
+    return off;
+  }
+
+  function renderSmallGrid(
+    canvas: HTMLCanvasElement,
+    rows: string[],
+    size: number,
+    colorFn: (ch: string, x: number, y: number) => Rgb | null,
+    cacheKey?: string,
+  ): void {
+    if (cacheKey && canvas.dataset.spriteKey === cacheKey) return;
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
+    const px = Math.max(1, Math.round(size * DPR));
+    if (canvas.width !== px || canvas.height !== px) {
+      canvas.width = px;
+      canvas.height = px;
+    }
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    ctx.clearRect(0, 0, size, size);
+    if (cacheKey) {
+      const off = getCachedGridCanvas(smallGridCache, cacheKey, rows, size, 0.12, colorFn);
+      if (off) {
+        ctx.drawImage(off, 0, 0, size, size);
+        canvas.dataset.spriteKey = cacheKey;
+        return;
+      }
+    }
     const n = rows.length;
     const step = size / n;
     const block = Math.max(1, step - 0.12);
-    canvas.width = Math.round(size * DPR);
-    canvas.height = Math.round(size * DPR);
-    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
-    ctx.clearRect(0, 0, size, size);
     for (let y = 0; y < n; y++) {
       const row = rows[y]!;
       for (let x = 0; x < row.length; x++) {
@@ -731,10 +787,26 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
   }
 
   function drawCoreShield(): void {
-    renderSmallGrid(coreShieldCanvas, SHIELD_12, 12, (ch) => {
-      if (isFault() && (ch === "G" || ch === "L" || ch === "E")) return (ch === "E" ? PAL.U : PAL.R) ?? null;
-      return PAL[ch] ?? null;
-    });
+    const key = `shield:${isFault() ? "f" : "n"}:${DPR}`;
+    renderSmallGrid(
+      coreShieldCanvas,
+      SHIELD_12,
+      12,
+      (ch) => {
+        if (isFault() && (ch === "G" || ch === "L" || ch === "E")) return (ch === "E" ? PAL.U : PAL.R) ?? null;
+        return PAL[ch] ?? null;
+      },
+      key,
+    );
+  }
+
+  function getNodeSpriteVariant(id: string): string {
+    if (id === "proposals") {
+      if (state.proposals.items.some((p) => p.status === "pending")) return "pending";
+      return state.proposals.items.some((p) => p.status === "approved" || p.status === "executed") ? "approved" : "empty";
+    }
+    if (id === "qq") return state.qqHealth;
+    return "std";
   }
 
   function renderObjectSprite(id: string, glintPhase = -1, faultPhase = 0): void {
@@ -743,14 +815,54 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
     const rows = SPRITES[id];
     if (!canvas || !rows) return;
     const size = 88;
-    const step = size / SPRITE_SIZE;
-    const block = Math.max(1.5, step - 0.28);
-    canvas.width = Math.round(size * DPR);
-    canvas.height = Math.round(size * DPR);
+    const px = Math.round(size * DPR);
+    const isDynamicFault = id === "qq" && state.qqHealth === "degraded" && glintPhase < 0 && faultPhase > 0;
+    const cacheKey = `obj:${id}:${getNodeSpriteVariant(id)}:${DPR}`;
+
+    if (glintPhase < 0 && !isDynamicFault && canvas.dataset.spriteKey === cacheKey) return;
+
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
+    if (canvas.width !== px || canvas.height !== px) {
+      canvas.width = px;
+      canvas.height = px;
+    }
     ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
     ctx.clearRect(0, 0, size, size);
+
+    const step = size / SPRITE_SIZE;
+    const block = Math.max(1.5, step - 0.28);
+
+    if (!isDynamicFault) {
+      const off = getCachedGridCanvas(nodeSpriteCache, cacheKey, rows, size, 0.28, (ch) => resolveSpriteColor(id, ch, 0));
+      if (off) {
+        ctx.drawImage(off, 0, 0, size, size);
+        if (glintPhase < 0) {
+          canvas.dataset.spriteKey = cacheKey;
+          return;
+        }
+        canvas.dataset.spriteKey = "";
+        const sweepPos = glintPhase * (SPRITE_SIZE * 2);
+        for (let y = 0; y < SPRITE_SIZE; y++) {
+          const row = rows[y]!;
+          for (let x = 0; x < SPRITE_SIZE; x++) {
+            const dist = Math.abs(x + y - sweepPos);
+            if (dist >= 5) continue;
+            const baseRgb = resolveSpriteColor(id, row[x]!, faultPhase);
+            if (!baseRgb) continue;
+            const boost = Math.round((1 - dist / 5) * 68);
+            const r = Math.min(255, baseRgb[0] + boost);
+            const g = Math.min(255, baseRgb[1] + boost);
+            const b = Math.min(255, baseRgb[2] + boost);
+            ctx.fillStyle = `rgb(${r},${g},${b})`;
+            ctx.fillRect(x * step, y * step, block, block);
+          }
+        }
+        return;
+      }
+    }
+
+    canvas.dataset.spriteKey = "";
     const sweepPos = glintPhase >= 0 ? glintPhase * (SPRITE_SIZE * 2) : -99;
     for (let y = 0; y < SPRITE_SIZE; y++) {
       const row = rows[y]!;
@@ -805,35 +917,54 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
 
   /* ---------------- Spring Number Counter ---------------- */
   const activeCounters = new Set<SpringCounter>();
+  const springMemo = new Map<string, number>();
   function animateSpringNumber(el: Element | null, targetVal: number, formatFn: (v: number) => string = (v) => String(Math.round(v)), startVal: number | null = null): void {
     if (!(el instanceof HTMLElement)) return;
     if (reducedMotion) {
       el.dataset.prevNum = String(targetVal);
+      if (el.id) springMemo.set(el.id, targetVal);
       el.textContent = formatFn(targetVal);
       return;
     }
-    const start = startVal !== null ? startVal : Number(el.dataset.prevNum ?? 0);
+    const memoVal = el.id ? springMemo.get(el.id) : undefined;
+    const useMemo = memoVal !== undefined && (startVal === null || startVal === 0);
+    const start = useMemo ? memoVal : startVal !== null ? startVal : Number(el.dataset.prevNum ?? 0);
+    for (const c of activeCounters) {
+      if (c.el === el || (el.id && c.el.id === el.id)) activeCounters.delete(c);
+    }
     el.dataset.prevNum = String(targetVal);
-    activeCounters.add({ el, val: start, vel: (targetVal - start) * 2.2, target: targetVal, format: formatFn });
+    if (el.id) springMemo.set(el.id, targetVal);
+    const tol = Math.max(0.45, Math.abs(targetVal) * 0.0005);
+    if (Math.abs(targetVal - start) <= tol) {
+      el.textContent = formatFn(targetVal);
+      return;
+    }
+    el.textContent = formatFn(start);
+    activeCounters.add({ el, val: start, vel: (targetVal - start) * 2.2, target: targetVal, elapsed: 0, format: formatFn });
     ensureLoop();
   }
 
   /* ---------------- Canvases & Camera ---------------- */
   let viewW = window.innerWidth;
   let viewH = window.innerHeight;
+  function syncPooledCanvasSize(canvas: HTMLCanvasElement, ctx: CanvasRenderingContext2D, active: boolean): void {
+    const wantW = active ? Math.max(1, Math.round(viewW * DPR)) : 1;
+    const wantH = active ? Math.max(1, Math.round(viewH * DPR)) : 1;
+    if (canvas.width !== wantW || canvas.height !== wantH) {
+      canvas.width = wantW;
+      canvas.height = wantH;
+    }
+    if (active) ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    else ctx.setTransform(1, 0, 0, 1, 0, 0);
+  }
   function resizeCanvases(): void {
     viewW = window.innerWidth;
     viewH = window.innerHeight;
     auraCanvas.width = Math.max(120, Math.ceil(viewW / 4));
     auraCanvas.height = Math.max(90, Math.ceil(viewH / 4));
-    mapFxCanvas.width = Math.round(viewW * DPR);
-    mapFxCanvas.height = Math.round(viewH * DPR);
-    mapFxCtx.setTransform(DPR, 0, 0, DPR, 0, 0);
-    morphCanvas.width = Math.round(viewW * DPR);
-    morphCanvas.height = Math.round(viewH * DPR);
-    morphCtx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    syncPooledCanvasSize(mapFxCanvas, mapFxCtx, hasMapFxWork());
+    syncPooledCanvasSize(morphCanvas, morphCtx, hasMorphWork());
   }
-  resizeCanvases();
 
   function getOverviewScale(): number {
     return Math.max(0.64, Math.min(0.95, Math.min(viewW / 1240, viewH / 780)));
@@ -939,8 +1070,37 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
   const requestPulses: RequestPulse[] = [];
   const portalPulses: PortalPulse[] = [];
   let portalTraceSampler: PolylineSampler | null = null;
-  let faultRedSparkTimer = 0.35;
   let qqShakeMag = 0;
+  const morphEffects: {
+    particles: MorphParticle[];
+    elapsed: number;
+    revealed: boolean;
+    dissolve: number;
+    onReveal?: () => void;
+    onFinish?: () => void;
+  }[] = [];
+  const burstParticles: BurstParticle[] = [];
+
+  function hasMapFxWork(): boolean {
+    if (reducedMotion || document.hidden) return false;
+    return (
+      requestPulses.length > 0 ||
+      shockwaves.length > 0 ||
+      ambientSparks.length > 0 ||
+      edgeRecords.some((r) => r.sweepT >= 0)
+    );
+  }
+
+  function hasMorphWork(): boolean {
+    if (reducedMotion || document.hidden) return false;
+    return (
+      morphEffects.length > 0 ||
+      burstParticles.length > 0 ||
+      (portalPulses.length > 0 && portalTraceSampler !== null)
+    );
+  }
+
+  resizeCanvases();
 
   function getCoreZones() {
     const statusW = coreStatusPill.offsetWidth || 210;
@@ -1178,8 +1338,24 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
   }
 
   function renderMapFx(dt: number): void {
+    if (reducedMotion || !hasMapFxWork()) {
+      for (const rec of edgeRecords) {
+        if (rec.brightTimer > 0) {
+          rec.brightTimer = Math.max(0, rec.brightTimer - dt);
+          if (rec.brightTimer <= 0) { rec.base.style.stroke = ""; rec.glow.style.strokeOpacity = ""; }
+          else {
+            const u = 1 - rec.brightTimer / 1.15;
+            const boost = u < 0.2 ? u / 0.2 : Math.pow(Math.max(0, 1 - (u - 0.2) / 0.8), 1.6);
+            rec.base.style.stroke = `rgba(7, 187, 209, ${(0.22 + 0.48 * boost).toFixed(3)})`;
+            rec.glow.style.strokeOpacity = (0.5 * boost).toFixed(3);
+          }
+        }
+      }
+      syncPooledCanvasSize(mapFxCanvas, mapFxCtx, false);
+      return;
+    }
+    syncPooledCanvasSize(mapFxCanvas, mapFxCtx, true);
     mapFxCtx.clearRect(0, 0, viewW, viewH);
-    if (reducedMotion) return;
     mapFxCtx.save();
     mapFxCtx.globalCompositeOperation = "lighter";
     const scaleClamped = Math.max(0.75, Math.min(1.4, cam.scale));
@@ -1259,17 +1435,8 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
       mapFxCtx.fillRect(Math.round(s.x - sz * 0.5), Math.round(s.y - sz * 0.5), sz, sz);
     }
     mapFxCtx.restore();
+    if (!hasMapFxWork()) syncPooledCanvasSize(mapFxCanvas, mapFxCtx, false);
   }
-
-  const morphEffects: {
-    particles: MorphParticle[];
-    elapsed: number;
-    revealed: boolean;
-    dissolve: number;
-    onReveal?: () => void;
-    onFinish?: () => void;
-  }[] = [];
-  const burstParticles: BurstParticle[] = [];
 
   function spawnSaveTickBurst(btnEl: Element | null): void {
     if (reducedMotion || !btnEl) return;
@@ -1296,8 +1463,12 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
   }
 
   function renderMorphLayer(dt: number): void {
+    if (reducedMotion || !hasMorphWork()) {
+      syncPooledCanvasSize(morphCanvas, morphCtx, false);
+      return;
+    }
+    syncPooledCanvasSize(morphCanvas, morphCtx, true);
     morphCtx.clearRect(0, 0, viewW, viewH);
-    if (reducedMotion) return;
     const subSteps = dt > 0.02 ? 2 : 1;
     const h = dt / subSteps;
 
@@ -1358,6 +1529,7 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
       }
       morphCtx.restore();
     }
+    if (!hasMorphWork()) syncPooledCanvasSize(morphCanvas, morphCtx, false);
   }
 
   /* ---------------- Two-Beat Causal Spatial Rig ---------------- */
@@ -1683,6 +1855,8 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
       delete moduleStage.dataset.module;
       delete moduleStage.dataset.port;
       delete moduleBackdrop.dataset.port;
+      delete document.body.dataset.port;
+      document.body.style.removeProperty("--hud-dock-clear");
       moduleStage.classList.remove("has-notch");
       moduleStage.style.clipPath = "";
       moduleStage.style.transform = "";
@@ -2099,6 +2273,8 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
   }
 
   function lockSessionUI(): void {
+    cancelQueuedRefresh();
+    springMemo.clear();
     if (activeModule) returnToHub({ skipHash: true });
     state.authenticated = false;
     state.envMenuOpen = false;
@@ -2110,6 +2286,23 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
     applyLockState();
     refreshDynamicUI();
     requestAnimationFrame(() => loginToken.focus({ preventScroll: true }));
+  }
+
+  let warmupScheduled = false;
+  function warmupModulesOnIdle(): void {
+    if (warmupScheduled || !state.authenticated) return;
+    warmupScheduled = true;
+    const ids = PANELS.map((p) => p.id);
+    const run = () => {
+      if (!state.authenticated) return;
+      for (const id of ids) prefetchModule(id);
+    };
+    const w = window as Window & { requestIdleCallback?: (cb: () => void, opts?: { timeout?: number }) => number };
+    if (typeof w.requestIdleCallback === "function") {
+      w.requestIdleCallback(run, { timeout: 1200 });
+    } else {
+      setTimeout(run, 180);
+    }
   }
 
   function unlockSessionUI(): void {
@@ -2124,6 +2317,7 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
     }
     const parsed = parseRouteHash();
     if (parsed.module) enterModule(parsed.module, { subtab: parsed.subtab, skipPush: true });
+    warmupModulesOnIdle();
   }
 
   function setModuleSubtab(id: string, subtab: string): void {
@@ -2154,18 +2348,23 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
       }
     }
     if (activeModule === id) {
-      refreshActiveModule();
+      scheduleActiveRefresh(true);
       syncRouteHash(false);
       return;
     }
+    cancelQueuedRefresh();
+    springMemo.clear();
     if (cronInterval !== null) { clearInterval(cronInterval); cronInterval = null; }
     if (!activeModule && diveClock < 0.02) captureMobileHubSnapshot(id);
 
     activeModule = id;
     diveFocusId = id;
     diveTarget = 1;
+    syncFaultBlinkTimer();
     moduleStage.dataset.module = id;
-    moduleBackdrop.dataset.port = computeStagePort(id);
+    const initialPort = computeStagePort(id);
+    moduleBackdrop.dataset.port = initialPort;
+    document.body.dataset.port = initialPort;
     applyThemeVars(id);
     moduleStage.style.transform = "";
 
@@ -2204,6 +2403,8 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
 
   function returnToHub(opts: { skipHash?: boolean } = {}): void {
     if (!activeModule) return;
+    cancelQueuedRefresh();
+    springMemo.clear();
     measureStageRestRig(activeModule, false);
     activeModule = null;
     diveTarget = 0;
@@ -2213,7 +2414,10 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
     jouleDockBadge.classList.remove("is-visible");
     jouleDockBadge.hidden = true;
     document.body.classList.remove("in-module");
+    delete document.body.dataset.port;
+    document.body.style.removeProperty("--hud-dock-clear");
     pixelHandle?.redraw();
+    syncFaultBlinkTimer();
     if (!opts.skipHash) syncRouteHash(false);
 
     cam.tx = 0;
@@ -2284,10 +2488,11 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
       showNodeChip("qq", "IM 未配置", false);
     }
     ensureLoop();
+    syncFaultBlinkTimer();
     applyThemeVars();
     refreshDynamicUI();
     updateEdgeGeometry();
-    if (activeModule === "diag" || activeModule === "qq" || activeModule === "chat") refreshActiveModule();
+    if (activeModule === "diag" || activeModule === "qq" || activeModule === "chat") scheduleActiveRefresh(false);
     else if (activeModule) syncPortalGeometry();
     syncStaticIfReduced();
   }
@@ -2347,7 +2552,11 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
     const port = rig.port;
     el.dataset.port = port;
     el.dataset.tailDock = rig.bay.hasTailBand ? "1" : "0";
-    if (el === moduleStage) moduleBackdrop.dataset.port = port;
+    if (el === moduleStage) {
+      moduleBackdrop.dataset.port = port;
+      document.body.dataset.port = port;
+      document.body.style.setProperty("--hud-dock-clear", port === "top-right" ? `${rig.bay.bw + 24}px` : "14px");
+    }
     el.style.setProperty("--bay-w", `${rig.bay.bw}px`);
     el.style.setProperty("--bay-h", `${rig.bay.bh}px`);
     el.style.setProperty("--bay-indent-x", `${rig.bay.indentX}px`);
@@ -2357,7 +2566,7 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
     el.style.setProperty("--bay-mob-head-h", `${rig.bay.mobHeadH}px`);
     el.style.setProperty("--bay-mob-foot-h", `${rig.bay.mobFootH}px`);
     el.style.setProperty("--turret-gap", `${rig.bay.turretGap}px`);
-    el.style.setProperty("--pocket-w", `${rig.pocket.pw + 12}px`);
+    el.style.setProperty("--pocket-w", `${rig.pocket.pw + (viewW <= 820 ? 16 : 36)}px`);
     if (dockEl.parentElement !== sideSlot) sideSlot.appendChild(dockEl);
     dockEl.style.left = `${(rig.icon.stageX - rig.icon.size * 0.5).toFixed(2)}px`;
     dockEl.style.top = `${(rig.icon.stageY - rig.icon.size * 0.5).toFixed(2)}px`;
@@ -2385,11 +2594,19 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
     }
     const mini = el.querySelector<HTMLCanvasElement>("[data-mini-sprite]");
     if (mini) {
+      const miniSize = viewW <= 820 ? 32 : 40;
+      const miniVariant = id === "qq" ? state.qqHealth : id === "proposals" ? getNodeSpriteVariant("proposals") : id === "diag" && isFault() ? "f" : "n";
       const rows = id === "chat" ? CHAT_16 : id === "diag" ? SHIELD_12 : SPRITES[id] || SPRITES.model!;
-      renderSmallGrid(mini, rows, viewW <= 820 ? 32 : 40, (ch) => {
-        if (id === "diag" && isFault() && (ch === "G" || ch === "L" || ch === "E")) return (ch === "E" ? PAL.U : PAL.R) ?? null;
-        return resolveSpriteColor(id, ch);
-      });
+      renderSmallGrid(
+        mini,
+        rows,
+        miniSize,
+        (ch) => {
+          if (id === "diag" && isFault() && (ch === "G" || ch === "L" || ch === "E")) return (ch === "E" ? PAL.U : PAL.R) ?? null;
+          return resolveSpriteColor(id, ch);
+        },
+        `mini:${id}:${miniSize}:${miniVariant}:${DPR}`,
+      );
     }
     el.querySelectorAll<HTMLElement>("[data-ask-prompt]").forEach((btn) =>
       btn.addEventListener("click", () => {
@@ -2484,20 +2701,44 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
     sendPortalPulse({ dir: "toPortal", color, duration: 0.26, onArrive: () => flashJouleCore() });
   }
 
+  let refreshRafId: number | null = null;
+  function cancelQueuedRefresh(): void {
+    if (refreshRafId !== null) {
+      cancelAnimationFrame(refreshRafId);
+      refreshRafId = null;
+    }
+  }
+  function scheduleActiveRefresh(syncNow = false): void {
+    if (!activeModule) {
+      cancelQueuedRefresh();
+      return;
+    }
+    if (syncNow || document.hidden || typeof requestAnimationFrame !== "function") {
+      cancelQueuedRefresh();
+      refreshActiveModule();
+      return;
+    }
+    if (refreshRafId !== null) return;
+    refreshRafId = requestAnimationFrame(() => {
+      refreshRafId = null;
+      if (activeModule) refreshActiveModule();
+    });
+  }
+
   let sync!: D7SyncController;
   let currentModuleMutator: ModuleCommandMutator | null = null;
   const moduleCtx: ModCtx = {
     replies: moduleReplies,
     get sync() { return sync; },
-    refresh: () => refreshActiveModule(),
+    refresh: (opts) => scheduleActiveRefresh(Boolean(opts?.sync)),
     rehydrate: (id) => hydrateModuleCommon(id, moduleStage, currentModuleMutator),
-    refreshIfActive: (id) => { if (activeModule === id) refreshActiveModule(); },
+    refreshIfActive: (id, opts) => { if (activeModule === id) scheduleActiveRefresh(Boolean(opts?.sync)); },
     isModuleActive: (id) => activeModule === id,
     setSubtab: (id, subtab) => {
       if (!MODULE_SUBTABS[id]?.includes(subtab)) return;
       setModuleSubtab(id, subtab);
       syncRouteHash(false);
-      refreshActiveModule();
+      scheduleActiveRefresh(true);
     },
     navigate: (id, subtab = null, opts = {}) => enterModule(id, { ...opts, subtab }),
     sendOwnerMessage: (raw) => void sync.sendChat(raw),
@@ -2574,7 +2815,13 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
           </div>
         </div>`);
       const trigger = wrap.querySelector<HTMLElement>(".pixel-obj")!;
-      trigger.addEventListener("pointerenter", () => startSpriteGlint(node.id));
+      trigger.addEventListener("pointerenter", () => {
+        if (state.authenticated) prefetchModule(node.id);
+        startSpriteGlint(node.id);
+      });
+      trigger.addEventListener("focusin", () => {
+        if (state.authenticated) prefetchModule(node.id);
+      });
       trigger.addEventListener("click", (e) => { e.stopPropagation(); if (!state.authenticated) return; toggleModule(node.id); });
       trigger.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); if (!state.authenticated) return; toggleModule(node.id); } });
       nodesLayer.appendChild(wrap);
@@ -2740,7 +2987,7 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
     renderOpenModule: (forceId?: string) => {
       if (!activeModule) return;
       if (forceId && forceId !== activeModule) return;
-      refreshActiveModule();
+      scheduleActiveRefresh(false);
     },
     syncAuthUI: () => {
       if (state.authenticated) {
@@ -2789,7 +3036,11 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
   });
 
   /* ---------------- Event Bindings ---------------- */
+  coreStatusPill.addEventListener("pointerenter", () => { if (state.authenticated) prefetchModule("diag"); });
+  coreStatusPill.addEventListener("focusin", () => { if (state.authenticated) prefetchModule("diag"); });
   coreStatusPill.addEventListener("click", (e) => { e.stopPropagation(); if (!state.authenticated) return; toggleModule("diag"); });
+  jouleWrap.addEventListener("pointerenter", () => { if (state.authenticated) prefetchModule("chat"); });
+  jouleWrap.addEventListener("focusin", () => { if (state.authenticated) prefetchModule("chat"); });
   jouleWrap.addEventListener("click", (e) => {
     e.stopPropagation();
     if (!state.authenticated) { loginToken.focus({ preventScroll: true }); return; }
@@ -3111,18 +3362,38 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
   let rafId: number | null = null;
   let lastTick = performance.now();
   let lastFpsUiTime = 0;
-  let lastQqFaultDraw = 0;
+  let faultBlinkTimer: ReturnType<typeof setTimeout> | null = null;
+  let faultBlinkPhase = 0;
   const fpsFrames: number[] = [];
 
   function setFpsIdle(): void {
+    window.__fps = 0;
     fpsReadout.textContent = "空闲";
+  }
+  function clearFaultBlinkTimer(): void {
+    if (faultBlinkTimer !== null) {
+      clearTimeout(faultBlinkTimer);
+      faultBlinkTimer = null;
+    }
+  }
+  function syncFaultBlinkTimer(): void {
+    clearFaultBlinkTimer();
+    if (!isFault() || activeModule || document.hidden || reducedMotion) return;
+    faultBlinkTimer = setTimeout(() => {
+      faultBlinkTimer = null;
+      if (!isFault() || activeModule || document.hidden || reducedMotion) return;
+      faultBlinkPhase = faultBlinkPhase ? 0 : 1;
+      renderObjectSprite("qq", -1, faultBlinkPhase);
+      syncFaultBlinkTimer();
+    }, 420);
   }
   function stepCriticallyDamped(val: number, vel: number, target: number, stiffness: number, dt: number): [number, number] {
     const nextVel = vel + ((target - val) * stiffness - vel * (2 * Math.sqrt(stiffness))) * dt;
     return [val + nextVel * dt, nextVel];
   }
   function hasActiveWork(): boolean {
-    if (isFault() || faultMix > 0.005 || qqShakeMag > 0.05 || hoveredGlint) return true;
+    const faultTarget = isFault() ? 1 : 0;
+    if (Math.abs(faultTarget - faultMix) > 0.005 || qqShakeMag > 0.05 || hoveredGlint) return true;
     if (Math.abs(diveTarget - diveClock) > 0.0005) return true;
     if (morphEffects.length || burstParticles.length || requestPulses.length || portalPulses.length || shockwaves.length || ambientSparks.length || activeCounters.size) return true;
     if (edgeRecords.some((r) => r.brightTimer > 0 || r.sweepT >= 0) || cam.hasMomentum) return true;
@@ -3132,7 +3403,12 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
 
   function tick(now: number): void {
     rafId = null;
-    if (document.hidden || reducedMotion) { setFpsIdle(); return; }
+    if (document.hidden || reducedMotion) {
+      syncPooledCanvasSize(mapFxCanvas, mapFxCtx, false);
+      syncPooledCanvasSize(morphCanvas, morphCtx, false);
+      setFpsIdle();
+      return;
+    }
     const rawDt = (now - lastTick) / 1000;
     lastTick = now;
     const dt = Math.min(0.033, Math.max(0.001, rawDt));
@@ -3148,23 +3424,8 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
     }
 
     const faultTarget = isFault() ? 1 : 0;
+    const prevFaultMix = faultMix;
     faultMix = Math.abs(faultTarget - faultMix) > 0.002 ? faultMix + (faultTarget - faultMix) * Math.min(1, dt * 4.5) : faultTarget;
-
-    if (isFault()) {
-      faultRedSparkTimer -= dt;
-      if (faultRedSparkTimer <= 0) {
-        faultRedSparkTimer = 0.22 + Math.random() * 0.26;
-        const qqRec = edgeRecords.find((r) => r.id === "qq");
-        if (qqRec?.sampler) {
-          const pt = qqRec.sampler.atDist((0.46 + Math.random() * 0.14) * qqRec.totalLen);
-          spawnAmbientSpark(pt.x, pt.y, "#ff5a36", 3, 0.65);
-        }
-      }
-      if (now - lastQqFaultDraw > 180) {
-        lastQqFaultDraw = now;
-        renderObjectSprite("qq", -1, (Math.sin(now * 0.009) + 1) * 0.5);
-      }
-    }
 
     if (hoveredGlint) {
       hoveredGlint.t += dt * 2.4;
@@ -3221,14 +3482,17 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
 
     for (const c of activeCounters) {
       if (!c.el.isConnected) { activeCounters.delete(c); continue; }
-      [c.val, c.vel] = stepCriticallyDamped(c.val, c.vel, c.target, 165, dt);
+      c.elapsed += dt;
+      [c.val, c.vel] = stepCriticallyDamped(c.val, c.vel, c.target, 240, dt);
       c.el.textContent = c.format(c.val);
-      if (Math.abs(c.target - c.val) < 0.45 && Math.abs(c.vel) < 1.5) {
+      const tol = Math.max(0.45, Math.abs(c.target) * 0.0005);
+      const velTol = Math.max(1.5, Math.abs(c.target) * 0.005);
+      if ((Math.abs(c.target - c.val) < tol && Math.abs(c.vel) < velTol) || c.elapsed >= 0.55) {
         c.el.textContent = c.format(c.target);
         activeCounters.delete(c);
       }
     }
-    if (isFault() || faultMix > 0.005 || camMoved || diveMoved) renderDitherHalo(dt, !isFault() && faultMix <= 0.005);
+    if (faultMix !== prevFaultMix || camMoved || diveMoved) renderDitherHalo(dt, !isFault() && faultMix <= 0.005);
     renderMapFx(dt);
     renderMorphLayer(dt);
     if (hasActiveWork()) rafId = requestAnimationFrame(tick);
@@ -3246,17 +3510,28 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
     reducedMotion = e.matches;
     if (reducedMotion && rafId !== null) { cancelAnimationFrame(rafId); rafId = null; }
     syncStaticIfReduced();
-    if (reducedMotion) setFpsIdle();
-    else ensureLoop();
+    if (reducedMotion) {
+      clearFaultBlinkTimer();
+      syncPooledCanvasSize(mapFxCanvas, mapFxCtx, false);
+      syncPooledCanvasSize(morphCanvas, morphCtx, false);
+      setFpsIdle();
+    } else {
+      ensureLoop();
+      syncFaultBlinkTimer();
+    }
   });
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) {
       if (cronInterval !== null) { clearInterval(cronInterval); cronInterval = null; }
       if (rafId !== null) { cancelAnimationFrame(rafId); rafId = null; }
+      clearFaultBlinkTimer();
+      syncPooledCanvasSize(mapFxCanvas, mapFxCtx, false);
+      syncPooledCanvasSize(morphCanvas, morphCtx, false);
       setFpsIdle();
     } else {
       if (activeModule === "cron" && cronInterval === null) cronInterval = setInterval(tickCronCountdowns, 1000);
       ensureLoop();
+      syncFaultBlinkTimer();
     }
   });
 
@@ -3273,8 +3548,14 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
   if (opts.justUnlocked) showToast("已解锁");
   void sync.bootSession();
   window.addEventListener("beforeunload", () => {
+    cancelQueuedRefresh();
+    clearFaultBlinkTimer();
     if (cronInterval !== null) clearInterval(cronInterval);
     if (rafId !== null) cancelAnimationFrame(rafId);
+    for (const off of smallGridCache.values()) { off.width = 0; off.height = 0; }
+    for (const off of nodeSpriteCache.values()) { off.width = 0; off.height = 0; }
+    smallGridCache.clear();
+    nodeSpriteCache.clear();
     pixelHandle?.dispose();
   });
 }
