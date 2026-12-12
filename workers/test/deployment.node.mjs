@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { parse } from "jsonc-parser";
 import { ensureCloudflareClient } from "../scripts/cloudflare-client.mjs";
-import { deploymentConfig } from "../scripts/deploy.mjs";
+import { deploymentConfig, stagingLayerfsSecrets } from "../scripts/deploy.mjs";
 import { bundleModule } from "./browser-harness.mjs";
 
 const { CHATGPT_HELPER, MCP_CONFIG } = await bundleModule(
@@ -70,6 +70,16 @@ test("线上测试档案独占域名、Worker 和 R2，沿用基础迁移与沙�
   assert.equal(config.vars.PUBLIC_ORIGIN, "https://joule-staging.spcdts.dev");
   assert.deepEqual(config.routes, [{ pattern: "joule-staging.spcdts.dev", custom_domain: true }]);
   assert.deepEqual(config.r2_buckets, [{ binding: "ASSETS", bucket_name: "joule-staging-assets" }]);
+  const secrets = { STAGING_LAYERFS_STORE_TOKEN: "test-store", STAGING_LAYERFS_SIGNING_KEY: "test-sign" };
+  assert.deepEqual(stagingLayerfsSecrets(config, secrets), { LAYERFS_STORE_TOKEN: "test-store", LAYERFS_SIGNING_KEY: "test-sign" });
+  for (const services of [undefined, [{ binding: "LAYERFS_STORE", service: "layerfs-store-worker" }],
+    [...config.services, { binding: "EXTRA", service: "other" }]]) {
+    assert.throws(() => stagingLayerfsSecrets({ ...config, services }, secrets), /独立/);
+  }
+  for (const value of ["", "  ", secrets.STAGING_LAYERFS_STORE_TOKEN]) {
+    assert.throws(() => stagingLayerfsSecrets(config, { ...secrets, STAGING_LAYERFS_SIGNING_KEY: value }), /密钥/);
+  }
+  assert.throws(() => stagingLayerfsSecrets(config, { ...secrets, STAGING_LAYERFS_STORE_TOKEN: "" }), /密钥/);
   assert.equal(config.tail_consumers, undefined);
   assert.equal(config.send_email, undefined);
   assert.deepEqual(config.migrations, base.migrations);

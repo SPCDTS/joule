@@ -37,6 +37,18 @@ export function deploymentConfig(base, profile, env = {}) {
   return { ...base, ...profile, vars, ...(domain ? { send_email: [{ name: 'MAILER' }] } : {}) };
 }
 
+// 测试实例只允许连接专用存储服务，禁止回退到正式实例的凭据。
+export function stagingLayerfsSecrets(config, env) {
+  const services = config.services;
+  if (!Array.isArray(services) || services.length !== 1 || services[0]?.binding !== 'LAYERFS_STORE'
+      || services[0].service !== 'joule-staging-layerfs-store') {
+    throw Error('测试环境必须绑定独立的 LayerFS 服务');
+  }
+  const token = env.STAGING_LAYERFS_STORE_TOKEN?.trim(), key = env.STAGING_LAYERFS_SIGNING_KEY?.trim();
+  if (!token || !key || token === key) throw Error('请配置两项不同的测试环境 LayerFS 密钥');
+  return { LAYERFS_STORE_TOKEN: token, LAYERFS_SIGNING_KEY: key };
+}
+
 export async function prepareDeployment(profilePath, registerClient = false, env = process.env) {
   const source = await readFile(resolve(root, 'wrangler.jsonc'), 'utf8');
   const errors = [];
