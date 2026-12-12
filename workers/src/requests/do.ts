@@ -11,6 +11,8 @@ const ALARM_IDLE_MS = 3600_000, ALARM_URGENT_MS = 5_000, ALARM_RETRY_MS = 60_000
 const MAX_ERROR_DIAG_LOGS = 1500, MAX_WARN_DIAG_LOGS = 500, MAX_TRACE_OBS = 400, MAX_DISPATCHES = 64, encoder = new TextEncoder();
 const RUN_ACTOR_SQL = "CAST(COALESCE(json_extract(record,'$.actor'),'thread') AS TEXT)";
 const RUN_INPUT_SQL = "CAST(COALESCE(NULLIF(json_extract(record,'$.binding.runInputId'),''), json_extract(record,'$.binding.inputId'), '') AS TEXT)";
+const INPUT_ID_SQL = "CAST(COALESCE(json_extract(record,'$.binding.inputId'),'') AS TEXT)";
+const LIFECYCLE_REPORT_RE = /^(?:timeout|watch-(?:sync|progress|stall))@/;
 const LEGACY_TRIGGERS = [
   "request_count_insert", "request_count_delete", "detail_bytes_insert", "detail_bytes_update",
   "detail_bytes_delete", "tool_bytes_insert", "tool_bytes_update", "tool_bytes_delete",
@@ -94,6 +96,8 @@ export class RequestsDO extends DurableObject<Env> {
     sql.exec("CREATE INDEX IF NOT EXISTS requests_turn ON requests(thread,turn_id)");
     sql.exec(`CREATE INDEX IF NOT EXISTS requests_trace_run_input ON requests(thread, ${RUN_ACTOR_SQL}, ${RUN_INPUT_SQL})`);
     sql.exec(`CREATE INDEX IF NOT EXISTS tool_traces_run_input ON tool_traces(thread, ${RUN_ACTOR_SQL}, ${RUN_INPUT_SQL})`);
+    sql.exec(`CREATE INDEX IF NOT EXISTS requests_trace_input ON requests(thread, ${RUN_ACTOR_SQL}, ${INPUT_ID_SQL})`);
+    sql.exec(`CREATE INDEX IF NOT EXISTS tool_traces_trace_input ON tool_traces(thread, ${RUN_ACTOR_SQL}, ${INPUT_ID_SQL})`);
     sql.exec("CREATE INDEX IF NOT EXISTS tool_traces_update_steps ON tool_traces(thread,turn_id,started DESC) WHERE json_extract(record,'$.name') = 'update_steps' AND COALESCE(json_extract(record,'$.actor'),'thread') = 'thread' AND json_extract(record,'$.status') != 'error'");
     for (const trigger of LEGACY_TRIGGERS) sql.exec(`DROP TRIGGER IF EXISTS ${trigger}`);
     for (const table of LEGACY_TABLES) sql.exec(`DROP TABLE IF EXISTS ${table}`);
@@ -367,7 +371,7 @@ export class RequestsDO extends DurableObject<Env> {
     this.ensureMainSchema();
     const sql = this.ctx.storage.sql;
     const seenReq = new Set<string>(), seenTool = new Set<string>(), seenTurn = new Set<string>(), seenDisp = new Set<string>();
-    const observations: TraceObservation[] = [], queue: { actor: string; inputId: string; dispatch: string; checkReport: boolean }[] = [];
+    const observations: TraceObservation[] = [], queue: { actor: string; inputId: string; dispatch: string; checkReport: boolean; startedAt?: number }[] = [];
     let truncated = false;
     const pushObs = (obs: TraceObservation) => {
       if (observations.length >= MAX_TRACE_OBS) { truncated = true; return false; }
@@ -392,10 +396,11 @@ export class RequestsDO extends DurableObject<Env> {
         started: t.startedAt, ended: t.endedAt, input: null, output: null, cached: null, written: null,
         reasoning: null, cost: null, firstEvent: null, firstToken: null, alarmWait: null,
         callId: t.callId, calls: [], parentCall: t.parentCallId ?? "", dispatch,
+        ...(t.dispatch ? { dispatchActor: t.dispatch.actor } : {}),
       });
       if (t.dispatch && queue.length + seenDisp.size < MAX_DISPATCHES) {
         const key = `${t.dispatch.actor}\0${t.dispatch.inputId}`;
-        if (!seenDisp.has(key)) { seenDisp.add(key); queue.push({ actor: t.dispatch.actor, inputId: t.dispatch.inputId, dispatch: t.id, checkReport: true }); }
+        if (!seenDisp.has(key)) { seenDisp.add(key); queue.push({ actor: t.dispatch.actor, inputId: t.dispatch.inputId, dispatch: t.id, checkReport: true, startedAt: t.startedAt }); }
       }
     };
     const addTurn = (m: TurnTiming, dispatch: string) => {
@@ -407,6 +412,54 @@ export class RequestsDO extends DurableObject<Env> {
         callId: "", calls: [], parentCall: "", dispatch,
         timing: { queue: m.queueWaitMs, firstVisible: m.firstDeliveredAt === null ? null : Math.max(0, m.firstDeliveredAt - m.receivedAt), delivery: m.deliveryWaitMs },
       });
+    };
+    const queryBindingRecords = (table: "requests" | "tool_traces", actorName: string, targetInput: string) => [
+      ...sql.exec<{ record: string }>(`SELECT record FROM ${table} WHERE thread=? AND ${RUN_ACTOR_SQL}=? AND ${RUN_INPUT_SQL}=?`, thread, actorName, targetInput),
+      ...sql.exec<{ record: string }>(`SELECT record FROM ${table} WHERE thread=? AND ${RUN_ACTOR_SQL}=? AND ${INPUT_ID_SQL}=?`, thread, actorName, targetInput),
+    ];
+    const collectSubagentReports = (actorName: string, targetInput: string, dispatchAt: number) => {
+      const prefixStart = `subagent-report:${actorName}:`, prefixEnd = `subagent-report:${actorName};`, exactReport = `${prefixStart}${targetInput}`;
+      const absorbedReports = new Set<string>();
+      for (const table of ["requests", "tool_traces"] as const) {
+        for (const row of sql.exec<{ runInput: string }>(`SELECT DISTINCT ${RUN_INPUT_SQL} AS runInput FROM ${table} WHERE thread=? AND ${RUN_ACTOR_SQL}=? AND ${INPUT_ID_SQL}=? AND ${RUN_INPUT_SQL}!='' AND ${RUN_INPUT_SQL}!=?`, thread, actorName, targetInput, targetInput)) {
+          absorbedReports.add(`${prefixStart}${row.runInput}`);
+        }
+      }
+      const candidates = new Map<string, { minAt: number; maxAt: number; timings: TurnTiming[] }>();
+      const touch = (id: string, start: number, end: number | null, timing?: TurnTiming) => {
+        if (!id.startsWith(prefixStart)) return;
+        const hi = end ?? start, cur = candidates.get(id);
+        if (!cur) candidates.set(id, { minAt: start, maxAt: hi, timings: timing ? [timing] : [] });
+        else { cur.minAt = Math.min(cur.minAt, start); cur.maxAt = Math.max(cur.maxAt, hi); if (timing) cur.timings.push(timing); }
+      };
+      for (const row of sql.exec<{ input_id: string; record: string }>("SELECT input_id, record FROM turn_timings WHERE thread=? AND input_id>=? AND input_id<?", thread, prefixStart, prefixEnd)) {
+        const m = JSON.parse(row.record) as TurnTiming;
+        touch(row.input_id, Math.max(m.receivedAt, m.admittedAt), m.endedAt, m);
+      }
+      for (const col of [RUN_INPUT_SQL, INPUT_ID_SQL]) {
+        for (const row of sql.exec<{ record: string }>(`SELECT record FROM requests WHERE thread=? AND ${RUN_ACTOR_SQL}='thread' AND ${col}>=? AND ${col}<?`, thread, prefixStart, prefixEnd)) {
+          const r = JSON.parse(row.record) as RequestRecord;
+          const id = col === INPUT_ID_SQL ? r.binding?.inputId : (r.binding?.runInputId || r.binding?.inputId);
+          if (id) touch(id, r.startedAt, r.endedAt);
+        }
+        for (const row of sql.exec<{ record: string }>(`SELECT record FROM tool_traces WHERE thread=? AND ${RUN_ACTOR_SQL}='thread' AND ${col}>=? AND ${col}<?`, thread, prefixStart, prefixEnd)) {
+          const t = JSON.parse(row.record) as ToolSummary;
+          const id = col === INPUT_ID_SQL ? t.binding.inputId : (t.binding.runInputId || t.binding.inputId);
+          if (id) touch(id, t.startedAt, t.endedAt);
+        }
+      }
+      const exactSpan = candidates.get(exactReport);
+      let episodeEnd = exactSpan && exactSpan.maxAt >= dispatchAt ? exactSpan.maxAt : undefined;
+      if (episodeEnd === undefined) {
+        for (const table of ["requests", "tool_traces"] as const) {
+          const at = sql.exec<{ at: number | null }>(`SELECT MIN(first_at) AS at FROM (SELECT MIN(started) AS first_at, MAX(CASE WHEN ${INPUT_ID_SQL}=? THEN 1 ELSE 0 END) AS has_cur FROM ${table} WHERE thread=? AND ${RUN_ACTOR_SQL}=? AND ${RUN_INPUT_SQL}!='' AND ${RUN_INPUT_SQL}!=? GROUP BY ${RUN_INPUT_SQL}) WHERE first_at>? AND has_cur=0`, targetInput, thread, actorName, targetInput, dispatchAt).one().at;
+          if (at !== null && (episodeEnd === undefined || at < episodeEnd)) episodeEnd = at;
+        }
+      }
+      return [...candidates.entries()].filter(([id, span]) => {
+        if (id === exactReport || absorbedReports.has(id)) return span.maxAt >= dispatchAt;
+        return LIFECYCLE_REPORT_RE.test(id.slice(prefixStart.length)) && span.minAt >= dispatchAt && (episodeEnd === undefined || span.minAt <= episodeEnd);
+      }).sort((a, b) => a[1].minAt - b[1].minAt);
     };
 
     if (turnId.startsWith("request:")) {
@@ -428,15 +481,17 @@ export class RequestsDO extends DurableObject<Env> {
     }
 
     while (queue.length && !truncated) {
-      const { actor, inputId, dispatch, checkReport } = queue.shift()!;
-      for (const row of sql.exec<{ record: string }>(`SELECT record FROM requests WHERE thread=? AND ${RUN_ACTOR_SQL}=? AND ${RUN_INPUT_SQL}=?`, thread, actor, inputId)) addReq(JSON.parse(row.record) as RequestRecord, dispatch);
-      for (const row of sql.exec<{ record: string }>(`SELECT record FROM tool_traces WHERE thread=? AND ${RUN_ACTOR_SQL}=? AND ${RUN_INPUT_SQL}=?`, thread, actor, inputId)) addTool(JSON.parse(row.record) as ToolSummary, dispatch);
+      const { actor, inputId, dispatch, checkReport, startedAt } = queue.shift()!;
+      for (const row of queryBindingRecords("requests", actor, inputId)) addReq(JSON.parse(row.record) as RequestRecord, dispatch);
+      for (const row of queryBindingRecords("tool_traces", actor, inputId)) addTool(JSON.parse(row.record) as ToolSummary, dispatch);
       if (checkReport) {
-        const reportInput = `subagent-report:${actor}:${inputId}`, rKey = `thread\0${reportInput}`;
-        if (!seenDisp.has(rKey) && queue.length + seenDisp.size < MAX_DISPATCHES) {
-          seenDisp.add(rKey);
-          queue.push({ actor: "thread", inputId: reportInput, dispatch: reportInput, checkReport: false });
-          for (const row of sql.exec<{ record: string }>("SELECT record FROM turn_timings WHERE thread=? AND input_id=?", thread, reportInput)) addTurn(JSON.parse(row.record) as TurnTiming, reportInput);
+        for (const [reportInput, span] of collectSubagentReports(actor, inputId, startedAt ?? 0)) {
+          const rKey = `thread\0${reportInput}`;
+          if (!seenDisp.has(rKey) && queue.length + seenDisp.size < MAX_DISPATCHES) {
+            seenDisp.add(rKey);
+            queue.push({ actor: "thread", inputId: reportInput, dispatch: reportInput, checkReport: false });
+            for (const m of span.timings) addTurn(m, reportInput);
+          }
         }
       }
     }

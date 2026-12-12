@@ -2,7 +2,7 @@ import type { DurableObjectSqliteDatabase } from "@earendil-works/pi-durable/sto
 import { canOrchestrateSubagents, canUseCoding, canUseSkillRuntime, isExternalIsolated, type PolicyPrincipal } from "../auth/policy";
 import { isCapabilityEnabled, type ExecutionDomain, type ToolPolicyConfig } from "../auth/tool-policy";
 import { childAddress, fingerprint, importFiles, incomingText, sendAgent, verifyMessage, type AgentMessage, type AgentReceipt, type AgentSend } from "../communication/service";
-import { recall, type RecallOptions } from "../context";
+import { recall, turnInboundMessageIds, type RecallOptions } from "../context";
 import type { Env } from "../env";
 import type { McpAuthority, McpToolSelection } from "../mcp/policy";
 import type { ThreadMcp } from "../mcp";
@@ -14,7 +14,7 @@ import { decodeFileRead, isUnexpectedSandboxFailure, normalizeToolPath, sandboxF
 import { fileKey } from "../sandbox/object-files";
 import type { WorkspaceOperation, WorkspaceRunResult } from "../sandbox/workspace";
 import { classifyError, logDiag } from "../shared/diagnostics";
-import { executeResolvedSkillBash, jsonToolResult, skillRuntimeErrorCode } from "../skill-runtime/tools";
+import { executeResolvedSkillBash, jsonToolResult, skillBashAuditOutcome, skillBashToolResult, skillRuntimeErrorCode } from "../skill-runtime/tools";
 import type { SkillCatalog } from "../skills";
 import { subagentName, type ParentSubagentStatus, type SubagentIdentity, type SubagentReport } from "../subagent/model";
 import type { ParentSubagents, SubagentCaller } from "../subagent/parent";
@@ -55,7 +55,11 @@ export class ThreadSubagentRuntime {
   async subagentContext(id: string, options: RecallOptions): Promise<string> {
     const v = await this.verifiedChild(id); if (!v) throw new Error("subagent_unknown");
     if (v.domain !== "owner" && !isCapabilityEnabled(await this.deps.loadToolPolicy(), v.domain, "qq_read")) throw new Error("permission_denied");
-    return recall(this.deps.database, v.domain === "external" ? scopeOf(v.access.origin.target) : v.access.scope, options);
+    const scope = v.domain === "external" ? scopeOf(v.access.origin.target) : v.access.scope;
+    const excludeMessageIds = v.source.kind === "message" && !isWeb(v.source) && !isInboundMail(v.source) && scope === scopeOf(targetOf(v.source))
+      ? await turnInboundMessageIds(this.deps.database, v.source.turn_id, v.source.platform_message_id)
+      : [];
+    return recall(this.deps.database, scope, options, { excludeMessageIds });
   }
   async subagentMemory(id: string, args: { query?: string; domain?: MindDomain; limit?: number }): Promise<{ text: string; error?: true }> {
     const v = await this.verifiedChild(id);
@@ -111,7 +115,7 @@ export class ThreadSubagentRuntime {
       const res = await executeResolvedSkillBash({ scope: access.authority.scope, skill: call.skill, command: call.command, timeoutSec: call.timeoutSec, snapshot, registry: this.deps.env.REGISTRY.getByName("main"),
         stateSandbox: this.deps.env.SANDBOX.getByName("skill-state:" + call.skill), outputSandbox: this.deps.env.SANDBOX.getByName(access.sandbox?.name ?? access.authority.scope),
         recheckAccess: async () => { const a = await this.validateSubagentAccess(id); if (!a?.capabilities.skillRuntime || a.capabilities.skillRuntime.scope !== a.authority.scope) throw new Error("delegation_denied"); } });
-      code = res.code; outcome = "ok"; return jsonToolResult(res);
+      code = res.code; outcome = skillBashAuditOutcome(res); return skillBashToolResult(res);
     } catch (e) { outcome = skillRuntimeErrorCode(e); return errOut(outcome); }
     finally { await this.deps.audit("skill_runtime", { op: "subagent_bash", subagentId: id, skill: call.skill, scope: access.authority.scope, result: outcome, ...(code !== undefined ? { code } : {}), ms: Date.now() - started }).catch(() => {}); }
   }
@@ -134,6 +138,7 @@ export class ThreadSubagentRuntime {
     };
     const sandbox = this.deps.env.SANDBOX.getByName(access.sandboxName ?? access.sandbox?.name ?? subagentName(await this.deps.namespace(), id));
     if (operation.kind === "read" && operation.path.startsWith("r2://")) {
+      if (operation.path.endsWith("/")) return errOut("is_directory：这是 r2:// 目录前缀；请改用 r2_list({prefix}) 列出目录内容。");
       try { return this.committedReadResult(decodeFileRead(await sandbox.readObject("r2://" + fileKey(operation.path)), operation)); }
       catch (e) { const code = sandboxFailure(e); logFailure("subagent_read", code, e); return errOut(code); }
     }
@@ -173,6 +178,7 @@ export class ThreadSubagentRuntime {
   async subagentCreateOutputPrefix(id: string, prefix?: string) { return (await this.subagentWorkspaceFiles(id)).createOutputPrefix(prefix); }
   async subagentReadObject(id: string, key: string) { return (await this.subagentWorkspaceFiles(id)).readObject(key); }
   async subagentWriteObject(id: string, key: string, content: string | Uint8Array) { return { bytes: (await (await this.subagentWorkspaceFiles(id)).writeObject(key, content)).bytes }; }
+  async subagentListObjects(id: string, prefix?: string, limit?: number) { return (await this.subagentWorkspaceFiles(id)).listObjects(prefix, limit); }
   async subagentReportSource(input: InboundRow | undefined) {
     if (input?.kind !== "subagent" || input.revoked || !input.turn_id || input.user_id === input.self_id || input.session_generation !== await this.deps.sessionGeneration()) return;
     const sourceId = /^subagent-report:([0-9a-f-]{36}):/.exec(input.message_id)?.[1], sourceAccess = sourceId ? await this.subagentAccess(sourceId, true) : undefined;

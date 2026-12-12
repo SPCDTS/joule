@@ -61,10 +61,16 @@ export class ObjectFiles {
     return { deleted };
   }
   async list(prefix = "", limit = 500): Promise<{ files: Array<{ key: string; bytes: number; uploadedAt: number }>; totalBytes: number; truncated: boolean }> {
-    const sub = prefix ? fileKey(prefix.endsWith("/") ? prefix.slice(0, -1) : prefix) : "";
-    if (sub.startsWith(TEMP)) throw new Error("invalid_request");
+    if (/[\\\x00-\x1f]/.test(prefix)) throw new Error("invalid_request");
+    const stripped = prefix.startsWith("r2://") ? prefix.slice(5) : prefix;
+    const normalized = stripped === "/" || stripped === "." || stripped === "./" ? "" : stripped;
+    const trailing = normalized.endsWith("/");
+    const sub = normalized ? fileKey(trailing ? normalized.slice(0, -1) : normalized) + (trailing ? "/" : "") : "";
+    if (sub === ".tmp" || sub.startsWith(TEMP)) throw new Error("invalid_request");
     const root = `${ASSET_PREFIX}/object-files/${this.scope}/`;
-    const page = await this.bucket.list({ prefix: sub ? `${root}${sub}` : root, limit: Math.min(1000, Math.max(1, Math.trunc(limit))) });
+    if (encoder.encode(`${root}${sub}`).length > 1024) throw new Error("invalid_request");
+    const capped = Number.isFinite(limit) ? Math.min(1000, Math.max(1, Math.trunc(limit))) : 500;
+    const page = await this.bucket.list({ prefix: `${root}${sub}`, limit: capped });
     const files = page.objects.map(o => ({ key: o.key.slice(root.length), bytes: o.size, uploadedAt: o.uploaded.getTime() })).sort((a, b) => a.key.localeCompare(b.key));
     return { files, totalBytes: files.reduce((s, i) => s + i.bytes, 0), truncated: page.truncated };
   }

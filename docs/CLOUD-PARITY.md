@@ -62,6 +62,7 @@ BridgeDO 是 QQ 唯一发送事实源，RegistryDO 保存授权、人设、技�
 - `SandboxDO` 的 Cloudflare 容器支持两种可切换存储后端：
   - **默认 `scratch` 模式**：通过原生 `Files` 与 `Container.exec` 操作 `/scratch`（默认工作台 cwd，停机恢复、48 小时 TTL、非缓存内容上限 32 MiB / 5000 文件）、`/out` 与 `/tmp`。`.git`、`node_modules`、`.wrangler`、`__pycache__`、`.pytest_cache`、`.cache`、`.venv` 等缓存目录留在容器内，不计入 `/scratch` 备份配额。
   - **可选 `layerfs` 模式**：按工作区通过 `sandbox_create({storage:"layerfs"})` 或管理台「切换为持久化 LayerFS」启用；容器挂载 LayerFS FUSE 至 `/workspace`（默认 cwd），每次写操作或 `bash` 执行完成后自动向独立的 `layerfs-store-worker`（Service Binding `LAYERFS_STORE`）提交版本历史，容器内仅获短时、限前缀的 `/_internal/layerfs/*` 代理凭据（不注入用户 `bash` 环境），`/workspace` 内缓存随工作区保留，不设 48 小时自动过期，可通过管理台或周期任务清理无用文件并执行存储回收。
+- **命令输出预算、超时重置与 OOM 观测**：`bash` 单次输出合并上限为 48 KiB，同时存在 `stdout` 与 `stderr` 时按预算分别保留尾部与省略提示，并完整保留导出列表与退出状态；`exec` 超时或被信号终止时跳过本次工作区提交并立即重置容器，清除 `setsid` 等脱离进程组的残留后台进程；容器内子进程触发 cgroup `oom_kill` 时，`bash` 返回明确 OOM 提示，`SandboxDO` 累加 `oomCount` 与 `lastOomAt` 遥测并记录 `sandbox_exec_oom_killed` 诊断告警日志。
 - **双模式工作区与资源回收**：`/scratch` 到期（48 小时）由 `SandboxDO` alarm 触发清理（`layerfs` 模式下不安排 48 小时清理）；单轮 `gc`（默认 dry-run）清理过期归档与超期操作结果对象，在 `layerfs` 模式下还会向 `LayerfsStoreDO` 发起 `/v1/gc/run`。通过 `sandbox_create({label?,storage?})` 创建的隔离沙箱共占 256 个槽位，任务结束后可由主 agent 调用 `sandbox_delete({sandboxId})` 或在管理台「工作区」一键回收（先停止容器并清空 `/scratch`、LayerFS 前缀对象与 `r2://` 对象再删除登记；默认工作区或仍有运行中子任务的沙箱禁止删除）。
 - **工作区与持久目录（`r2://home/`）**：`owner` 与开启编码的 `autonomous` 回合访问主人工作区（`r2://home/` 保存长期笔记、草稿与正式交付物，`/scratch` 作临时工作台）；`skill_inspect` 与 `skill_publish` 仅对 `owner` 交互回合开放。白名单 QQ 外部回合与外部子任务启用编码时，统一隔离在独立的 `SandboxDO("ext:<scope>")` 与 `MediaRepository("ext:<scope>")`，无法读写主人工作区或跨会话文件；陌生邮件与事件分诊维持极简只读边界。管理台「工作区」支持多工作区切换、多级目录树预览与在线编辑上传。
 
@@ -69,10 +70,11 @@ BridgeDO 是 QQ 唯一发送事实源，RegistryDO 保存授权、人设、技�
 
 主会话及获准使用相应工作区的子 agent 可以通过 Code Mode 访问独立的 R2 文件存储。同一个 Cloudflare 工作区资源使用同一个私有 key 前缀。容器工作台（`/scratch` 或 `/workspace`）和 `r2://` 持久对象单独保存。
 
+- `r2_list({prefix?,limit?,sandboxId?,workspace?})` 零唤醒列出有权读取的 `r2://` 持久对象目录（保留目录前缀末尾 `/`，支持 `""`、`r2://`、`/`、`.` 作为根目录，拦截 `.tmp` 与 `.tmp/`），返回 `{files:[{key,path,bytes,uploadedAt}],count,totalBytes,truncated}`。主人直连交互回合还可传 `sandboxId` 或 `workspace:"group:<id>"` 列出对应工作区。
 - `r2_write({key,content})` 保存文本；`r2_write({key,path})` 将当前工作台中的文件上传到该 key 持久保存。建议长期文档统一保存到 `home/...` 前缀（即 `r2://home/...`）。
 - `r2_read({key})` 直接读取文本或图片；`r2_read({key,path:"in/file.bin"})` 将原始字节复制进当前工作台供 `bash` 打开。两处副本后续独立修改。
 - `image(block)` 和超长输出自动写入 `r2://.tmp/<时间戳>/codemode/...`，不唤醒 Linux 容器。系统每小时从 R2 清理一批已超过七天的自动输出和默认 QQ 附件，每批最多 1000 个，资源退出后仍可回收。`r2_write` 写入的自选 key 长期保存；`.tmp/` 为系统保留前缀。要保留自动产物，可用 `r2_read({key,path})` 取入 `/scratch`，再用 `r2_write({key:"home/notes/...",path})` 存为 `r2://home/` 持久对象，也可在管理台「工作区」页面查看或删除。
-- 主 agent 可以通过 `send_file({path:"r2://..."})` 转发原始文件。子 agent 汇报其资源 ID 和引用，主人可用 `r2_read({sandboxId,key})` 核对内容再发送。指定 `path` 时，副本写入调用方自己的 `/scratch`。
+- 主 agent 可以通过 `send_file({path:"r2://..."})` 转发原始文件。子 agent 汇报其资源 ID 和引用，主人可用 `r2_list({sandboxId,prefix?})` 或 `r2_read({sandboxId,key})` 核对内容再发送。指定 `path` 时，副本写入调用方自己的 `/scratch`。
 
 ### Skill 专属加密登录态沙箱与信任边界
 
@@ -80,7 +82,7 @@ BridgeDO 是 QQ 唯一发送事实源，RegistryDO 保存授权、人设、技�
 
 - **只读 Skill 物化与可选依赖**：`/opt/skill` 以 `root:root` 只读物化 `SKILL.md` 及技能全部附件；若附件包含 `package.json` + `package-lock.json`，容器冷启动时联网运行 `npm ci --no-audit --no-fund --ignore-scripts --omit=dev --maxsockets=4`（超时 90 秒，结果经 R2 `dir-cache` 跨冷启动缓存）将依赖安装到只读 `/opt/skill-deps`，并通过 `/opt/skill/node_modules` 符号链接与 `NODE_PATH` 同时暴露给 ESM 与 CJS 脚本（不计入状态快照）。
 - **状态隔离与产物出口**：`/opt/skill-state`（同时暴露为 `SKILL_STATE_DIR`、`HOME=/opt/skill-state/home`、`XDG_CONFIG_HOME=/opt/skill-state/.config`、`XDG_DATA_HOME=/opt/skill-state/.local/share`）保存 CLI/SDK/脚本落盘的登录态；`/opt/skill-out`（`SKILL_OUT_DIR`）作为单次运行产物出口，运行结束后校验无软链接并按最多 5 个文件、总计 8 MiB 写入调用方 `r2://.tmp/...` 后清空。
-- **自动加密写回与并发保护**：同一个 Skill 的所有操作（含 `skill_bash`、查看、导入与清空）经串行队列执行（在途总上限 4 个，超限返回 `skill_busy`），避免并发刷新一次性 `refresh_token`。进程正常退出即对 `/opt/skill-state` 做快照，使用 `TokenVault`（`AES-GCM` + AAD 绑定）串行加密写入 R2（保留最近 3 个历史版本并自动清理被淘汰版本不再引用的孤儿密文 blob）；超时或容器异常直接回滚并销毁容器，不提交半截状态。删除 Skill 时同步清理加密登录态。
+- **自动加密写回与并发保护**：同一个 Skill 的所有操作（含 `skill_bash`、查看、导入与清空）经串行队列执行（在途总上限 4 个，超限返回 `skill_busy`），避免并发刷新一次性 `refresh_token`。进程正常退出即对 `/opt/skill-state` 做快照，使用 `TokenVault`（`AES-GCM` + AAD 绑定）串行加密写入 R2（保留最近 3 个历史版本并自动清理被淘汰版本不再引用的孤儿密文 blob）；超时或容器异常直接回滚并销毁容器，不提交半截状态。`skill_bash` 在超时、信号终止或非零退出时返回 `isError: true`，同时保留 `structuredOutput` 与结果 JSON 中的 `ok`、`timedOut`、`rolledBack`、`stateRevision` 及失败说明，确保轨迹失败统计与管理台「只看异常」准确反映失败和回滚。删除 Skill 时同步清理加密登录态。
 - **单主人运行边界**：仅 `owner` 交互回合可调用 `skill_state_import`（从 `/scratch/...` 或 `r2://...` 拷贝）、`skill_state_list` 与 `skill_state_clear`；`owner` 与启用 `skill_bash` 的 `autonomous` 授权回合（及授权子任务）可调用 `skill_list` 与 `skill_bash`。`external` 外部回合可按策略调用只读 `read_skill`，但由 `beforeTool` 硬锁定加密技能容器与登录态管理。
 
 ## 4. MCP 与子 agent 能力委派

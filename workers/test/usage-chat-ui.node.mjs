@@ -121,7 +121,8 @@ test("chat 与 chat-navigation 渲染对话、步骤进度、子会话历史及�
       return Response.json({ entries: [{ id: 1, kind: "pi.user", reset: false, messages: [{ role: "user", text: "核查上下文" }, { role: "assistant", text: "已确认正常" }] }], status: "done", summary: "排查日志", syncedAt: Date.now() });
     }
     if (String(path) === "/admin/tools/tool-nest") {
-      return Response.json({ id: "tool-nest", name: "web_search", status: "error", startedAt: 1700000000200, endedAt: 1700000000400, arguments: { text: JSON.stringify({ q: "test" }), chars: 12, truncated: false }, result: { text: "timeout", chars: 7, truncated: false }, detailAvailable: true });
+      const payload = { ok: false, code: null, timedOut: true, truncated: false, rolledBack: true, stateRevision: "rev-0", stdout: "", stderr: "timeout", outputs: [], message: "Command timed out after 1s; container reset and skill state rolled back to revision rev-0" };
+      return Response.json({ id: "tool-nest", name: "skill_bash", status: "error", startedAt: 1700000000200, endedAt: 1700000000400, arguments: { text: JSON.stringify({ skill: "shop", command: "sleep 5", timeoutSec: 1 }), chars: 48, truncated: false }, result: { text: JSON.stringify(payload), chars: 180, truncated: false }, structuredResult: { text: JSON.stringify(payload, null, 2), chars: 200, truncated: false }, detailAvailable: true });
     }
     if (String(path) === "/admin/threads/owner/trace?turn=turn%3A1") {
       const subId = "22222222-2222-4222-8222-222222222222";
@@ -131,7 +132,7 @@ test("chat 与 chat-navigation 渲染对话、步骤进度、子会话历史及�
         observations: [
           { id: "req-locate", kind: "model", actor: "thread", turn: "turn:1", inputId: "web:1", label: "faux/test", status: "done", started: 1700000000000, ended: 1700000000500, input: 100, output: 20, cached: 60, written: 0, reasoning: 0, cost: 0.003, firstEvent: 50, firstToken: 60, alarmWait: 5, callId: "", calls: ["c1"], parentCall: "", dispatch: "" },
           { id: "tool-outer", kind: "tool", actor: "thread", turn: "turn:1", inputId: "web:1", label: "codemode", status: "done", started: 1700000000100, ended: 1700000000450, input: null, output: null, cached: null, written: null, reasoning: null, cost: null, firstEvent: null, firstToken: null, alarmWait: null, callId: "c1", calls: [], parentCall: "", dispatch: "" },
-          { id: "tool-nest", kind: "tool", actor: "thread", turn: "turn:1", inputId: "web:1", label: "web_search", status: "error", started: 1700000000200, ended: 1700000000400, input: null, output: null, cached: null, written: null, reasoning: null, cost: null, firstEvent: null, firstToken: null, alarmWait: null, callId: "c2", calls: [], parentCall: "c1", dispatch: "" },
+          { id: "tool-nest", kind: "tool", actor: "thread", turn: "turn:1", inputId: "web:1", label: "skill_bash", status: "error", started: 1700000000200, ended: 1700000000400, input: null, output: null, cached: null, written: null, reasoning: null, cost: null, firstEvent: null, firstToken: null, alarmWait: null, callId: "c2", calls: [], parentCall: "c1", dispatch: "" },
           { id: "req-child", kind: "model", actor: subId, turn: "turn:sub", inputId: "task", label: "faux/sub", status: "done", started: 1700000000600, ended: 1700000001000, input: 20, output: 10, cached: 0, written: 0, reasoning: 0, cost: 0.001, firstEvent: 40, firstToken: 40, alarmWait: 0, callId: "", calls: [], parentCall: "", dispatch: "tool-outer" },
           { id: "turn-end", kind: "turn", actor: "thread", turn: "turn:1", inputId: "web:1", label: "web", status: "done", started: 1699999999990, ended: 1700000001200, input: null, output: null, cached: null, written: null, reasoning: null, cost: null, firstEvent: null, firstToken: null, alarmWait: null, callId: "", calls: [], parentCall: "", dispatch: "", timing: { queue: 10, firstVisible: 900, delivery: 0 } },
         ],
@@ -179,14 +180,17 @@ test("chat 与 chat-navigation 渲染对话、步骤进度、子会话历史及�
   await settle();
   const traceDialog = document.getElementById("turn-trace-dialog");
   assert.equal(traceDialog.open, true);
+  assert.match(document.getElementById("trace-summary").textContent, /1 项异常/);
   assert.match(document.getElementById("trace-tree").textContent, /子 agent · 22222222/);
-  assert.match(document.getElementById("trace-inspect").textContent, /timeout/);
+  assert.match(document.getElementById("trace-inspect").textContent, /调用失败/);
+  assert.match(document.getElementById("trace-inspect").textContent, /rolledBack/);
+  assert.match(document.getElementById("trace-inspect").textContent, /rev-0/);
   await click(document.querySelector('#trace-tree .execution-node.model'));
   await settle();
   assert.match(document.getElementById("trace-inspect").textContent, /100 \/ 20/);
   await click(document.getElementById("trace-issues-only"));
   await settle();
-  assert.equal(document.querySelectorAll("#trace-tree .execution-node.tool").length, 2); // outer codemode ancestor + failing web_search
+  assert.equal(document.querySelectorAll("#trace-tree .execution-node.tool").length, 2); // outer codemode ancestor + failing skill_bash
   await click(document.getElementById("trace-close"));
   assert.equal(traceDialog.open, false);
 
@@ -236,6 +240,132 @@ test("chat 与 chat-navigation 渲染对话、步骤进度、子会话历史及�
   const prose = chat.chatProse("````markdown\n```ts\nconst x = 1;\n```\n````");
   assert.equal(prose.querySelectorAll("pre").length, 1);
   assert.match(prose.querySelector("pre code").textContent, /```ts\nconst x = 1;\n```/);
+});
+
+test("执行轨迹正确挂载子任务超时后续回合并支持直接定位到对话或独立轨迹", async () => {
+  const { window, document, click, settle } = mountDom(ADMIN_PAGE_HTML, { token: "synthetic-admin-trace-timeout" });
+  const subId = "33333333-3333-4333-8333-333333333333";
+  const subEmptyId = "44444444-4444-4444-8444-444444444444";
+  const timeoutReportKey = `subagent-report:${subId}:timeout@1700000002000`;
+  const calls = [];
+
+  globalThis.fetch = async path => {
+    calls.push(String(path));
+    if (String(path).startsWith("/admin/threads/owner/chat")) {
+      return Response.json({
+        messages: [
+          { id: "web:1", role: "user", source: "web", name: "主人 (Web)", text: "派出限时任务", at: 1700000000000, status: "done", turnId: "turn:1", assets: [] },
+          { id: "web-out:1", role: "assistant", source: "web", name: "助手", text: "已派出任务", at: 1700000000400, status: null, turnId: "turn:1", assets: [] },
+          { id: "internal:timeout", role: "user", source: "subagent", name: "子 agent", text: `[子 agent 超时] id=${subId} 任务：耗时检查\n已取消`, at: 1700000002000, status: "done", turnId: "turn:timeout-1", assets: [] },
+          { id: "web-out:2", role: "assistant", source: "web", name: "助手", text: "最终超时通知：任务已取消", at: 1700000002500, status: null, turnId: "turn:timeout-1", assets: [] },
+        ],
+        queued: 0, active: 0, limit: 100, revision: 1, delta: false, syncedAt: Date.now(),
+      });
+    }
+    if (String(path).startsWith("/admin/threads/owner/progress")) return Response.json([]);
+    if (String(path) === "/admin/threads/owner/trace?turn=turn%3A1") {
+      return Response.json({
+        thread: "owner", turnId: "turn:1", started: 1700000000000, last: 1700000002600, requests: 3, tools: 2, children: 1, failures: 1, running: 0,
+        input: 120, output: 30, cached: 0, cacheInput: 0, cost: null, truncated: false,
+        observations: [
+          { id: "req-1", kind: "model", actor: "thread", turn: "turn:1", inputId: "web:1", label: "faux/test", status: "done", started: 1700000000000, ended: 1700000000300, input: 60, output: 10, cached: 0, written: 0, reasoning: 0, cost: null, firstEvent: 20, firstToken: 20, alarmWait: 0, callId: "", calls: ["c-spawn"], parentCall: "", dispatch: "" },
+          { id: "tool-spawn", kind: "tool", actor: "thread", turn: "turn:1", inputId: "web:1", label: "subagent", status: "done", started: 1700000000100, ended: 1700000000200, input: null, output: null, cached: null, written: null, reasoning: null, cost: null, firstEvent: null, firstToken: null, alarmWait: null, callId: "c-spawn", calls: [], parentCall: "", dispatch: "", dispatchActor: subId },
+          { id: "req-child", kind: "model", actor: subId, turn: `turn:sub:${subId}:1`, inputId: "task", label: "faux/sub", status: "aborted", started: 1700000000500, ended: 1700000001900, input: 30, output: 5, cached: 0, written: 0, reasoning: 0, cost: null, firstEvent: 20, firstToken: 20, alarmWait: 0, callId: "", calls: [], parentCall: "", dispatch: "tool-spawn" },
+          { id: timeoutReportKey, kind: "turn", actor: "thread", turn: "turn:timeout-1", inputId: timeoutReportKey, label: "web", status: "done", started: 1700000002000, ended: 1700000002600, input: null, output: null, cached: null, written: null, reasoning: null, cost: null, firstEvent: null, firstToken: null, alarmWait: null, callId: "", calls: [], parentCall: "", dispatch: timeoutReportKey, timing: { queue: 5, firstVisible: 400, delivery: 0 } },
+          { id: "req-timeout", kind: "model", actor: "thread", turn: "turn:timeout-1", inputId: timeoutReportKey, label: "faux/test", status: "done", started: 1700000002010, ended: 1700000002400, input: 30, output: 15, cached: 0, written: 0, reasoning: 0, cost: null, firstEvent: 20, firstToken: 20, alarmWait: 0, callId: "", calls: ["c-send"], parentCall: "", dispatch: timeoutReportKey },
+          { id: "tool-send-timeout", kind: "tool", actor: "thread", turn: "turn:timeout-1", inputId: timeoutReportKey, label: "send_message", status: "done", started: 1700000002200, ended: 1700000002350, input: null, output: null, cached: null, written: null, reasoning: null, cost: null, firstEvent: null, firstToken: null, alarmWait: null, callId: "c-send", calls: [], parentCall: "", dispatch: timeoutReportKey },
+        ],
+      });
+    }
+    if (String(path) === "/admin/threads/owner/trace?turn=turn%3Atimeout-1") {
+      return Response.json({
+        thread: "owner", turnId: "turn:timeout-1", started: 1700000002000, last: 1700000002600, requests: 1, tools: 1, children: 0, failures: 0, running: 0,
+        input: 30, output: 15, cached: 0, cacheInput: 0, cost: null, truncated: false,
+        observations: [
+          { id: "req-timeout", kind: "model", actor: "thread", turn: "turn:timeout-1", inputId: timeoutReportKey, label: "faux/test", status: "done", started: 1700000002010, ended: 1700000002400, input: 30, output: 15, cached: 0, written: 0, reasoning: 0, cost: null, firstEvent: 20, firstToken: 20, alarmWait: 0, callId: "", calls: ["c-send"], parentCall: "", dispatch: "" },
+        ],
+      });
+    }
+    if (String(path) === "/admin/requests/req-timeout") {
+      return Response.json({ request: { id: "req-timeout", thread: "owner", actor: "thread", purpose: "conversation", startedAt: 1700000002010, endedAt: 1700000002400, provider: "faux", model: "test", status: "done", inputTokens: 30, outputTokens: 15, cacheRead: 0, cacheWrite: 0, reasoningTokens: 0, durationMs: 390, contextWindow: 8192 }, detailAvailable: false });
+    }
+    if (String(path) === "/admin/tools/tool-send-timeout") {
+      return Response.json({ id: "tool-send-timeout", name: "send_message", status: "done", startedAt: 1700000002200, endedAt: 1700000002350, arguments: { text: JSON.stringify({ text: "最终超时通知：任务已取消", final: true }), chars: 36, truncated: false }, result: { text: JSON.stringify({ status: "sent" }), chars: 17, truncated: false }, detailAvailable: true });
+    }
+    throw new Error("unexpected " + path);
+  };
+
+  const { state, cs, chat, turnTrace } = await bundleModule({
+    contents: 'export { runtimeHooks, state, cs } from "./browser/state"; export * as chat from "./browser/chat"; export * as turnTrace from "./browser/turn-trace";',
+  });
+  state.overview = { threads: [{ key: "owner", name: "主人会话", kind: "owner", stats: {} }], commit: "abc", bridge: { connected: true, selfId: "1", ignored: 0 }, model: { provider: "faux", id: "test" }, sendRules: [], schedule: { active: 0, paused: 0 }, events: { held: 0 }, mcp: [], configured: {} };
+  cs.view = "chat";
+  turnTrace.initTurnTrace();
+  chat.initChat();
+  await chat.loadChat();
+  await settle();
+
+  // Verify pure buildTraceNodes nesting for zero-child fallback & same-turn coalesced reports (no cycle)
+  const fallbackNodes = turnTrace.buildTraceNodes([
+    { id: "r0", kind: "model", actor: "thread", turn: "turn:0", inputId: "web:0", label: "faux/test", status: "done", started: 100, ended: 150, input: 10, output: 5, cached: 0, written: 0, reasoning: 0, cost: null, firstEvent: 10, firstToken: 10, alarmWait: 0, callId: "", calls: ["c0"], parentCall: "", dispatch: "" },
+    { id: "t0", kind: "tool", actor: "thread", turn: "turn:0", inputId: "web:0", label: "subagent", status: "done", started: 110, ended: 120, input: null, output: null, cached: null, written: null, reasoning: null, cost: null, firstEvent: null, firstToken: null, alarmWait: null, callId: "c0", calls: [], parentCall: "", dispatch: "", dispatchActor: subEmptyId },
+    { id: "r1", kind: "model", actor: "thread", turn: "turn:0", inputId: `subagent-report:${subEmptyId}:timeout@500`, label: "faux/test", status: "done", started: 500, ended: 550, input: 10, output: 5, cached: 0, written: 0, reasoning: 0, cost: null, firstEvent: 10, firstToken: 10, alarmWait: 0, callId: "", calls: [], parentCall: "", dispatch: `subagent-report:${subEmptyId}:timeout@500` },
+  ]);
+  const rootGroup = fallbackNodes.get(JSON.stringify(["thread", "turn:0"]));
+  const timeoutFallbackGroup = fallbackNodes.get(JSON.stringify(["thread", "turn:0", `subagent-report:${subEmptyId}:timeout@500`]));
+  assert.equal(rootGroup?.parent, undefined);
+  assert.equal(timeoutFallbackGroup?.parent, "tool/t0");
+  assert.equal(timeoutFallbackGroup?.title, "主 agent · 报告回合（超时）");
+
+  const msgs = document.getElementById("chat-messages");
+  await click(msgs.querySelector('.chat-turn[data-turn="turn:1"] .chat-turn-link'));
+  await settle();
+
+  const treeText = document.getElementById("trace-tree").textContent;
+  assert.match(treeText, /主 agent · 报告回合（超时）/);
+  assert.match(treeText, /send_message/);
+
+  // Inspecting send_message shows delivered web text; inspecting follow-up turn node offers standalone trace & chat jump
+  const sendNode = [...document.querySelectorAll("#trace-tree .execution-node.tool")].find(n => n.textContent.includes("send_message"));
+  assert.ok(sendNode);
+  await click(sendNode);
+  await settle();
+  assert.match(document.getElementById("trace-inspect").textContent, /最终超时通知：任务已取消/);
+
+  const timeoutAgentNode = [...document.querySelectorAll("#trace-tree .execution-node.agent")].find(n => n.textContent.includes("主 agent · 报告回合（超时）"));
+  assert.ok(timeoutAgentNode);
+  await click(timeoutAgentNode);
+  await settle();
+  const inspectBtns = [...document.querySelectorAll("#trace-inspect button")];
+  const traceJump = inspectBtns.find(b => b.textContent === "查看该回合轨迹");
+  const chatJump = inspectBtns.find(b => b.textContent === "定位到对话回合");
+  assert.ok(traceJump);
+  assert.ok(chatJump);
+
+  // Jump to standalone follow-up turn trace
+  await click(traceJump);
+  await settle();
+  assert.equal(document.getElementById("trace-meta").textContent, "turn:timeout-1");
+  assert.ok(calls.includes("/admin/threads/owner/trace?turn=turn%3Atimeout-1"));
+
+  // Re-open original turn trace and jump straight to the follow-up chat turn
+  await click(msgs.querySelector('.chat-turn[data-turn="turn:1"] .chat-turn-link'));
+  await settle();
+  await click([...document.querySelectorAll("#trace-tree .execution-node.agent")].find(n => n.textContent.includes("主 agent · 报告回合（超时）")));
+  await settle();
+
+  let scrolledTurn = null;
+  const origScroll = window.HTMLElement.prototype.scrollIntoView;
+  window.HTMLElement.prototype.scrollIntoView = function () { scrolledTurn = this.dataset?.turn ?? null; };
+  try {
+    await click([...document.querySelectorAll("#trace-inspect button")].find(b => b.textContent === "定位到对话回合"));
+    await settle();
+    assert.equal(document.getElementById("turn-trace-dialog").open, false);
+    assert.equal(scrolledTurn, "turn:timeout-1");
+  } finally {
+    window.HTMLElement.prototype.scrollIntoView = origScroll;
+  }
+  clearTimeout(cs.timer);
 });
 
 function installMockWs() {

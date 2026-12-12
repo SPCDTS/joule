@@ -187,3 +187,55 @@ test("LayerFS 工作区助手以非 root UID 执行时兼容已挂载根目录�
     assert.equal(pkg.files[0]?.path, "SKILL.md");
   } finally { await fs.rm(base, { recursive: true, force: true }); }
 });
+
+test("runtime 基于 cgroup oom_kill 计数增量识别子进程 OOM 且不误报普通非零退出", async () => {
+  const oomBase = await fs.mkdtemp(path.join(tmpdir(), "sandbox-oom-"));
+  const oomScratch = path.join(oomBase, "scratch"), oomOut = path.join(oomBase, "out");
+  const oomState = path.join(oomBase, "skill-state"), oomSkillOut = path.join(oomBase, "skill-out");
+  const oomCode = path.join(oomBase, "skill-code"), oomDeps = path.join(oomBase, "skill-deps"), oomCache = path.join(oomBase, "cache");
+  await Promise.all([oomScratch, oomOut, oomState, oomSkillOut, oomCache].map(d => fs.mkdir(d, { recursive: true })));
+  const oomCounts = [0, 0, 0, 1, 1, 1, 1, 2];
+  const rt = createSandboxRuntime({
+    scratchRoot: oomScratch,
+    exportOutRoot: oomOut,
+    stateRoot: oomState,
+    skillOutRoot: oomSkillOut,
+    skillCodeRoot: oomCode,
+    skillDepsRoot: oomDeps,
+    cacheRoot: oomCache,
+    shell,
+    env: process.platform === "win32" ? { PATH: "/usr/bin:/bin" } : {},
+    readOomKillCount: () => oomCounts.shift() ?? 0,
+  });
+  const makeWritable = target => {
+    if (!existsSync(target)) return;
+    const st = lstatSync(target);
+    if (st.isSymbolicLink()) return;
+    if (st.isDirectory()) { chmodSync(target, 0o755); for (const n of readdirSync(target)) makeWritable(path.join(target, n)); }
+    else chmodSync(target, 0o644);
+  };
+  try {
+    // 1. OOM counter stays unchanged -> exit 137 must NOT set oomKilled
+    const nonOom = await rt.exec({ command: "exit 137", timeoutMs: 10_000 });
+    assert.equal(nonOom.code, 137);
+    assert.equal(nonOom.oomKilled, undefined);
+
+    // 2. OOM counter increments during exec -> oomKilled === true
+    const oomRun = await rt.exec({ command: `${JSON.stringify(process.execPath)} -e 'process.exit(137)'`, timeoutMs: 10_000 });
+    assert.equal(oomRun.code, 137);
+    assert.equal(oomRun.oomKilled, true);
+
+    // 3. Skill bash reports oomKilled only when oom_kill increments
+    await rt.materializeSkill({ revision: "rev-oom", files: { "SKILL.md": "demo", "run.sh": "exit 137\n" } });
+    const skillNonOom = await rt.execSkillBash({ command: "exit 1", timeoutMs: 10_000 });
+    assert.equal(skillNonOom.code, 1);
+    assert.equal(skillNonOom.oomKilled, undefined);
+
+    const skillOom = await rt.execSkillBash({ command: "sh run.sh", timeoutMs: 10_000 });
+    assert.equal(skillOom.code, 137);
+    assert.equal(skillOom.oomKilled, true);
+  } finally {
+    makeWritable(oomBase);
+    await fs.rm(oomBase, { recursive: true, force: true }).catch(() => {});
+  }
+});

@@ -12,17 +12,61 @@ export type TraceNode = {
 
 const ABNORMAL = new Set(["error", "failed", "aborted", "interrupted"]), DOUBLE_ATTRS = new Set(["joule.cost_usd", "cost.total"]);
 
+const SUBAGENT_REPORT_RE = /^subagent-report:([0-9a-f-]{36}):(.+)$/;
+
+function reportKeyOf(r: TraceObservation): string {
+  return r.dispatch.startsWith("subagent-report:") ? r.dispatch : r.inputId;
+}
+
+function agentNodeTitle(r: TraceObservation): string {
+  if (r.actor !== "thread") return "子 agent · " + r.actor.slice(0, 8);
+  if (!r.dispatch) return "主 agent";
+  const suffix = SUBAGENT_REPORT_RE.exec(reportKeyOf(r))?.[2] ?? "";
+  if (suffix.startsWith("timeout@")) return "主 agent · 报告回合（超时）";
+  if (suffix.startsWith("watch-progress@")) return "主 agent · 报告回合（进度巡检）";
+  if (suffix.startsWith("watch-stall@")) return "主 agent · 报告回合（停滞告警）";
+  if (suffix.startsWith("watch-sync@")) return "主 agent · 报告回合（状态同步）";
+  return "主 agent · 报告回合";
+}
+
 export function buildTraceNodes(rows: readonly TraceObservation[]): Map<string, TraceNode> {
   const nodes = new Map<string, TraceNode>(), calls = new Map<string, string>();
-  const group = (r: TraceObservation) => JSON.stringify([r.actor, r.turn]);
+  const group = (r: TraceObservation) => r.actor === "thread" && r.dispatch ? JSON.stringify([r.actor, r.turn, r.dispatch]) : JSON.stringify([r.actor, r.turn]);
   const callKey = (r: TraceObservation, id: string) => JSON.stringify([r.actor, r.turn, id]);
+  const inputs = new Map<string, string>(), childGroups = new Map<string, { id: string; start: number }[]>(), dispatchTools = new Map<string, string>();
   for (const r of rows) {
     if (r.kind === "tool" && r.callId) calls.set(callKey(r, r.callId), "tool/" + r.id);
     if (r.kind === "model") for (const id of r.calls) calls.set("model/" + callKey(r, id), "model/" + r.id);
+    if (r.kind === "tool" && r.dispatchActor) dispatchTools.set(r.dispatchActor, "tool/" + r.id);
+    if (r.actor !== "thread") {
+      const g = group(r);
+      inputs.set("subagent-report:" + r.actor + ":" + r.inputId, g);
+      const list = childGroups.get(r.actor) ?? [];
+      const existing = list.find(x => x.id === g);
+      if (existing) existing.start = Math.min(existing.start, r.started);
+      else list.push({ id: g, start: r.started });
+      childGroups.set(r.actor, list);
+    }
   }
-  const inputs = new Map(rows.filter(r => r.actor !== "thread").map(r => ["subagent-report:" + r.actor + ":" + r.inputId, group(r)]));
+  const matchChildGroup = (actor: string, started: number): string | undefined => {
+    const list = childGroups.get(actor);
+    if (!list?.length) return undefined;
+    let best: { id: string; start: number } | undefined;
+    for (const item of list) if (item.start <= started && (!best || item.start > best.start)) best = item;
+    return (best ?? list[0]!).id;
+  };
   for (const r of rows) {
-    const g = group(r), exists = nodes.get(g), parent = r.dispatch ? (inputs.get(r.inputId) ?? "tool/" + r.dispatch) : undefined;
+    const g = group(r), exists = nodes.get(g);
+    let parent: string | undefined;
+    if (r.dispatch) {
+      if (r.actor === "thread") {
+        const key = reportKeyOf(r), parsed = SUBAGENT_REPORT_RE.exec(key);
+        parent = inputs.get(key) ?? (parsed ? matchChildGroup(parsed[1]!, r.started) ?? dispatchTools.get(parsed[1]!) : undefined);
+      } else {
+        parent = "tool/" + r.dispatch;
+      }
+      if (parent === g) parent = undefined;
+    }
     if (exists) {
       exists.start = Math.min(exists.start, r.started);
       exists.end = exists.end === null || r.ended === null ? null : Math.max(exists.end, r.ended);
@@ -31,7 +75,7 @@ export function buildTraceNodes(rows: readonly TraceObservation[]): Map<string, 
     } else {
       nodes.set(g, {
         id: g, parent, kind: "agent", start: r.started, end: r.ended, row: r, children: [r],
-        title: r.actor === "thread" ? (r.dispatch ? "主 agent · 报告回合" : "主 agent") : "子 agent · " + r.actor.slice(0, 8),
+        title: agentNodeTitle(r),
       });
     }
     const nodeParent = r.kind === "tool" ? ((r.parentCall ? calls.get(callKey(r, r.parentCall)) : undefined) ?? (r.callId ? calls.get("model/" + callKey(r, r.callId)) : undefined)) : undefined;
@@ -118,6 +162,27 @@ function renderSummary(trace: TurnTrace) {
   $("trace-summary").replaceChildren(...parts);
 }
 
+function appendThreadTurnActions(host: HTMLElement, thread: string, turn: string) {
+  if (!turn.startsWith("turn:")) return;
+  const actions: HTMLElement[] = [
+    el("button", {
+      type: "button", className: "btn compact", text: "定位到对话回合",
+      onclick: () => {
+        dlg("turn-trace-dialog").close();
+        runtimeHooks.chooseChat?.(thread, turn);
+        if (cs.view !== "chat") runtimeHooks.consoleView?.("chat");
+      },
+    }),
+  ];
+  if (activeTrace && turn !== activeTrace.turnId) {
+    actions.push(el("button", {
+      type: "button", className: "btn compact", text: "查看该回合轨迹",
+      onclick: () => { void openTurnTrace(thread, turn); },
+    }));
+  }
+  host.append(el("div", { className: "row" }, actions));
+}
+
 async function inspectNode(node: TraceNode, thread: string) {
   const ver = ++inspectVersion, epoch = cs.epoch, host = $("trace-inspect"), r = node.row!;
   const header = el("div", { className: "stack flat-stack" }, [
@@ -136,6 +201,8 @@ async function inspectNode(node: TraceNode, thread: string) {
         el("button", { type: "button", className: "btn compact", text: "查看子 agent 对话", onclick: () => { dlg("turn-trace-dialog").close(); runtimeHooks.chooseSubagent?.(thread, r.actor, ""); } }),
         el("button", { type: "button", className: "btn compact", text: "按此子 agent 筛选请求", onclick: () => { dlg("turn-trace-dialog").close(); runtimeHooks.openUsage?.({ thread, purpose: "subagent", actor: r.actor, label: "子 agent " + r.actor.slice(0, 6) }); } }),
       ]));
+    } else {
+      appendThreadTurnActions(header, thread, r.turn);
     }
     host.replaceChildren(header); return;
   }
@@ -145,6 +212,7 @@ async function inspectNode(node: TraceNode, thread: string) {
       ["总耗时", node.end === null ? "进行中" : duration(Math.max(0, node.end - node.start))],
       ["排队等待", duration(t.queue)], ["首条可见", duration(t.firstVisible)], ["出站投递", duration(t.delivery)],
     ].map(([k, v]) => el("div", { className: "metric-label" }, [k, el("strong", { text: v })]))) : el("p", { className: "muted small", text: "无详细排队耗时" }));
+    if (r.actor === "thread") appendThreadTurnActions(header, thread, r.turn);
     host.replaceChildren(header); return;
   }
   if (node.kind === "tool") {

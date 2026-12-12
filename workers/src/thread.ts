@@ -398,6 +398,7 @@ export class ThreadDO extends DurableObject<Env> {
   subagentCreateOutputPrefix(id: string, prefix?: string) { return this.subagentHost.subagentCreateOutputPrefix(id, prefix); }
   subagentReadObject(id: string, key: string) { return this.subagentHost.subagentReadObject(id, key); }
   subagentWriteObject(...args: Parameters<ThreadSubagentRuntime["subagentWriteObject"]>) { return this.subagentHost.subagentWriteObject(...args); }
+  subagentListObjects(...args: Parameters<ThreadSubagentRuntime["subagentListObjects"]>) { return this.subagentHost.subagentListObjects(...args); }
 
   private wakeBy(at: number) { return wakeAlarmBy(this.ctx.storage, at); }
   private async armPump(afterIdle = false) { const prev = await this.ctx.storage.get<boolean>(AGENT_WAKE); await this.ctx.storage.put(AGENT_WAKE, prev === false ? false : afterIdle); await this.wakeBy(Date.now()); }

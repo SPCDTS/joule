@@ -5,7 +5,7 @@ import { defineExtension, defineTool, section, type ToolExecutionApi, type ToolE
 import { Check } from "typebox/value";
 import type { SandboxDO } from "../sandbox/do";
 import { CreateResourceSchema, ResourceIdSchema, ResourceListSchema, SandboxResourceSchema } from "../sandbox/resources";
-import { CLOUDFLARE_INSTRUCTIONS, CLOUDFLARE_RESOURCE_INSTRUCTIONS, decodeFileRead, EXEC_MAX_TIMEOUT_MS, isUnexpectedSandboxFailure, normalizeToolPath, OUT_ROOT, SCRATCH_ROOT, sandboxFailure, WORKSPACE_ROOT, type SandboxFailure, type ReadResult } from "../sandbox/client";
+import { CLOUDFLARE_INSTRUCTIONS, CLOUDFLARE_RESOURCE_INSTRUCTIONS, decodeFileRead, EXEC_MAX_TIMEOUT_MS, formatBashOutput, isUnexpectedSandboxFailure, normalizeToolPath, OUT_ROOT, SCRATCH_ROOT, sandboxFailure, WORKSPACE_ROOT, type SandboxFailure, type ReadResult } from "../sandbox/client";
 
 type SandboxApi = Pick<SandboxDO, "exec" | "readFile" | "writeFile" | "editFile" | "readObject">;
 type WorkspaceReadInput = NonNullable<Parameters<SandboxApi["readFile"]>[1]> & { workspace: string; path: string };
@@ -27,7 +27,7 @@ const FAILURES: Record<SandboxFailure, string> = {
   operation_expired: "该操作早已执行，详细结果已过期；不会重新运行。", operation_conflict: "同一个操作ID不能执行不同参数。", workspace_conflict: "工作区状态冲突，请重试。",
   blob_corrupt: "文件校验失败，操作未提交。", sandbox_unavailable: "沙箱容器暂时起不来，请稍后再试；一直不行就告诉主人。",
   path_denied: `路径只能在 ${SCRATCH_ROOT}、${WORKSPACE_ROOT} 或 ${OUT_ROOT} 下，也不能经符号链接指到外面。`,
-  not_found: "文件或目录不存在。", is_directory: "这是目录；用 bash 的 ls 查看。", not_a_directory: "工作目录不存在或不是目录。",
+  not_found: "文件或目录不存在；若是目录或不确定文件名，请先用 r2_list（r2://）或 bash 的 ls（容器路径）列出目录，禁止反复猜测文件名。", is_directory: "这是目录；容器路径用 bash 的 ls 查看，r2:// 持久目录用 r2_list({prefix}) 列出内容。", not_a_directory: "工作目录不存在或不是目录。",
   binary_file: "这是非图片二进制文件；可以用 bash（file、xxd 等）查看。", too_large: "文件超过 10 MiB；用 bash 的 head、tail、grep 分段查看。",
   output_limit: "输出超出限制。", skill_deps_install_failed: "技能 npm 依赖安装失败。", skill_markdown_missing: "技能目录缺少 SKILL.md。",
   skill_too_many_files: "技能目录文件数超过上限。", skill_too_large: "SKILL.md 超过大小上限。", file_too_large: "技能附件超过单文件大小上限。",
@@ -94,7 +94,7 @@ export function createCodingExtension(deps: CodingDeps) {
   const tools = [
     codingTool(deps, {
       name: "read", kind: "coding_read", replay: "safe", structuredOutputSchema: SandboxReadOutput,
-      description: `Read a text file or image from the sandbox or private R2 storage. Images return structured content for image(result.image). Text truncates at 2000 lines or 50KB; use offset/limit for large files. Relative paths resolve against workspace root (${SCRATCH_ROOT} or ${WORKSPACE_ROOT}); pass r2://... to read durable objects without booting a container. Owner turns may set workspace="group:<id>" to read that group's r2:// object.`,
+      description: `Read a text file or image from the sandbox or private R2 storage (requires an exact file path; use r2_list for r2:// directories or bash ls for ${SCRATCH_ROOT}/${WORKSPACE_ROOT} directories, never guess filenames). Images return structured content for image(result.image). Text truncates at 2000 lines or 50KB; use offset/limit for large files. Relative paths resolve against workspace root (${SCRATCH_ROOT} or ${WORKSPACE_ROOT}); pass r2://... to read durable objects without booting a container. Owner turns may set workspace="group:<id>" to read that group's r2:// object.`,
       parameters: Type.Object({ ...sandboxTarget,
         path: Type.String({ minLength: 1, description: `Path to read (relative to workspace root, under ${SCRATCH_ROOT}, ${WORKSPACE_ROOT}, ${OUT_ROOT}, or r2://...)` }),
         workspace: Type.Optional(Type.String({ pattern: "^group:[1-9][0-9]{0,19}$", description: "Owner-only target group workspace for r2:// objects; omitted reads the current sandbox" })),
@@ -105,6 +105,9 @@ export function createCodingExtension(deps: CodingDeps) {
         if (workspace !== undefined && sandboxId !== undefined) throw new Error("invalid_request");
         if (workspace !== undefined && !deps.readWorkspace) throw new Error("permission_denied");
         const attachment = await deps.readFile?.({ path, workspace, sandboxId, offset, limit }, api, context);
+        if (!attachment && workspace === undefined && path.startsWith("r2://") && path.endsWith("/")) {
+          throw new Error("is_directory");
+        }
         const file = attachment ?? (workspace !== undefined && deps.readWorkspace
           ? await deps.readWorkspace({ workspace, path, offset, limit }, api, context)
           : path.startsWith("r2://") ? decodeFileRead(await sandbox.readObject(path), { offset, limit }) : await sandbox.readFile(normalizeToolPath(path), { offset, limit }));
@@ -123,16 +126,28 @@ export function createCodingExtension(deps: CodingDeps) {
       run: async ({ path, edits }, sandbox, api) => { const t = normalizeToolPath(path), { replaced } = await sandbox.editFile(t, edits, `task:${api.taskId}`); return { result: text(`Successfully replaced ${replaced} block(s) in ${t}.`) }; },
     }),
     codingTool(deps, {
-      name: "bash", kind: "coding_exec", replay: "unsafe", outputLimits: { retain: "tail" }, audit: ({ command }) => ({ commandLength: command.length }),
-      description: `Execute a bash command in the sandbox (default cwd=${SCRATCH_ROOT} for scratch, ${WORKSPACE_ROOT} for layerfs). Files written to ${OUT_ROOT} export as 7-day r2:// outputs on normal exit. Returns a plain text string (not a {content:[...]} object) containing stdout, stderr (last 64KB each), and non-zero exit status; default timeout ${DEFAULT_TIMEOUT_S}s, max ${EXEC_MAX_TIMEOUT_MS / 1000}s.`,
+      name: "bash", kind: "coding_exec", replay: "unsafe", outputLimits: { retain: "tail", maxLines: 50_000 }, audit: ({ command }) => ({ commandLength: command.length }),
+      description: `Execute a bash command in the sandbox (default cwd=${SCRATCH_ROOT} for scratch, ${WORKSPACE_ROOT} for layerfs). Files written to ${OUT_ROOT} export as 7-day r2:// outputs on normal exit. Returns a plain text string (not a {content:[...]} object) containing stdout, stderr (up to 48KB combined, preserving both stdout and stderr tails when both are present), and non-zero exit status; default timeout ${DEFAULT_TIMEOUT_S}s, max ${EXEC_MAX_TIMEOUT_MS / 1000}s.`,
       parameters: Type.Object({ ...sandboxTarget, command: Type.String({ minLength: 1, description: "Bash command to execute" }), cwd: Type.Optional(Type.String({ minLength: 1, description: "Working directory (defaults to workspace root)" })),
         timeout: Type.Optional(Type.Number({ exclusiveMinimum: 0, maximum: EXEC_MAX_TIMEOUT_MS / 1000, description: `Timeout in seconds (default ${DEFAULT_TIMEOUT_S}, max ${EXEC_MAX_TIMEOUT_MS / 1000})` })) }, { additionalProperties: false }),
       run: async ({ command, cwd, timeout }, sandbox, api) => {
         const seconds = timeout ?? DEFAULT_TIMEOUT_S;
         const run = await sandbox.exec(command, { ...(cwd !== undefined ? { cwd: normalizeToolPath(cwd) } : {}), timeoutMs: Math.ceil(seconds * 1000), operationId: `task:${api.taskId}` });
-        const status = run.timedOut ? `Command timed out after ${seconds} seconds (sandbox commands are capped at ${EXEC_MAX_TIMEOUT_MS / 1000}s; do not repeat the same slow command or install large toolchains—split into smaller steps or use lightweight checks)` : run.code === 0 ? "" : `Command exited with code ${run.code}`;
+        const status = run.timedOut
+          ? `Command timed out after ${seconds} seconds (sandbox container was reset to terminate background processes; uncommitted workspace changes from this command were discarded; sandbox commands are capped at ${EXEC_MAX_TIMEOUT_MS / 1000}s—split into smaller steps or use lightweight checks)`
+          : run.oomKilled
+            ? run.code === null
+              ? "Command killed by container memory limit (OOM; container was reset; reduce peak memory usage or process data in smaller chunks)"
+              : `Command hit container memory limit (OOM, exit code ${run.code}; reduce peak memory usage or process data in smaller chunks)`
+            : run.code === null
+              ? "Command terminated by signal (container was reset; uncommitted workspace changes from this command were discarded)"
+              : run.code === 0 ? "" : `Command exited with code ${run.code}`;
         const exported = run.outputs?.length ? `[exported outputs]\n${run.outputs.map(i => `- ${i.name} (${i.bytes} B) -> ${i.path}`).join("\n")}` : "";
-        return { result: text([run.stdout, run.stderr ? `[stderr]\n${run.stderr}` : "", exported, status].filter(Boolean).join("\n") || "(no output)", status !== ""), outcome: run.timedOut ? "timeout" : "ok", audit: { code: run.code } };
+        return {
+          result: text(formatBashOutput({ stdout: run.stdout, stderr: run.stderr, exported, status }), status !== ""),
+          outcome: run.timedOut ? "timeout" : run.oomKilled ? "oom_killed" : "ok",
+          audit: { code: run.code, ...(run.oomKilled ? { oomKilled: true } : {}) },
+        };
       },
     }),
   ];

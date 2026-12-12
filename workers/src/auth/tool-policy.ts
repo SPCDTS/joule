@@ -148,7 +148,7 @@ export const TOOL_POLICY_CATALOG: readonly ToolCapabilitySpec[] = [
     category: "sandbox",
     label: "编码沙箱与文件",
     description: "在云端 Debian 容器运行脚本命令、读写编辑工作区及 R2 对象。",
-    tools: ["codemode", "bash", "read", "write", "edit", "r2_read", "r2_write"],
+    tools: ["codemode", "bash", "read", "write", "edit", "r2_list", "r2_read", "r2_write"],
     codemode: true,
     defaultOwner: true, defaultAutonomous: true, defaultExternal: true,
     externalIsolated: true,
@@ -372,7 +372,7 @@ export function formatExternalTurnCapabilities(policy: ToolPolicyConfig): string
   if (isCapabilityEnabled(policy, "external", "coding")) enabled.push("codemode 独立隔离沙箱（ext:<scope>）运行脚本与处理文件");
   else disabled.unshift("文件读写与沙箱脚本");
   if (isCapabilityEnabled(policy, "external", "send_file")) enabled.push("send_file 发送隔离沙箱文件");
-  if (isCapabilityEnabled(policy, "external", "generate_image")) enabled.push("generate_image 在本会话隔离媒体空间生图");
+  if (isCapabilityEnabled(policy, "external", "generate_image")) enabled.push("generate_image（经 codemode 调用并在本会话隔离媒体空间生图，用 send_message(images) 发送）");
   else disabled.unshift("生成图片");
   if (isCapabilityEnabled(policy, "external", "web_search")) enabled.push("联网搜索");
   else disabled.unshift("联网搜索");

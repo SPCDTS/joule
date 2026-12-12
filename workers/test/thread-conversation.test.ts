@@ -47,6 +47,7 @@ describe("context & FTS recall", () => {
       await recordMessage(db, input(1, "部署 Cloudflare Workers 注意绑定", 10000001));
       await recordMessage(db, { ...input(2, "已收到绑定清单，异常记录共 3 条，最大单笔金额 92300.00", 10000001), replyToId: "1" }, true);
       await recordMessage(db, input(3, "群聊秘密讨论", 10000003, 200000001));
+      await recordMessage(db, input(4, '请检索 92300 "OR" NEAR/2 (办公) 和 完全不存在的火星词 92300', 10000001));
 
       const ctx = await withReplyContext(db, "private:10000001", "2", "继续看看");
       expect(ctx).toContain("引用消息");
@@ -61,6 +62,14 @@ describe("context & FTS recall", () => {
       expect(await recall(db, "private:10000001", { query: "部署 Cloudflare" })).toContain("部署 Cloudflare Workers");
       expect(await recall(db, "private:10000001", { query: "部署 绑定" })).toContain("部署 Cloudflare Workers");
       expect(await recall(db, "private:10000001", { query: "不存在关键词 Cloudflare" })).toContain("部署 Cloudflare Workers");
+      const fallbackHit = await recall(db, "private:10000001", { query: "完全不存在的火星词 92300" }, { excludeMessageIds: ["4"] });
+      expect(fallbackHit).toContain("92300.00");
+      expect(fallbackHit).not.toContain("请检索");
+      const escapedHit = await recall(db, "private:10000001", { query: '92300 "OR" NEAR/2 (办公)' }, { excludeMessageIds: ["4"] });
+      expect(escapedHit).toContain("92300.00");
+      expect(escapedHit).not.toContain("请检索");
+      expect(await recall(db, "private:10000001", { message_id: "4" }, { excludeMessageIds: ["4"] })).toContain("请检索");
+      expect(await recall(db, "private:10000001", { limit: 10 }, { excludeMessageIds: ["4"] })).toContain("请检索");
       expect(await recall(db, "private:10000001", { query: "NEAR/2 OR *" })).toContain("未找到");
       expect(await recall(db, TEST_GROUP, { query: "Cloudflare" })).toContain("未找到");
     });
@@ -658,5 +667,48 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
     expect(new TextDecoder().decode(extBytes)).toBe("GROUP_ATTACH_BODY");
     const ownerCheck = await env.SANDBOX.getByName("owner").run({ operationId: "grp-no-leak", operation: { kind: "read", path: "/scratch/grp-attach.txt" } });
     expect(JSON.stringify(ownerCheck)).not.toContain("GROUP_ATTACH_BODY");
+  });
+
+  it("drains all queued steer bursts into the active turn (steeringMode=all) and excludes current turn messages from qq_read query", async () => {
+    const { socket, frames } = await connect(sockets);
+    const hold = gate();
+    const { seen, outputs } = twoModels([
+      { tool: "send_message", args: { text: "历史已记录", final: true } },
+      { tool: "qq_read", args: { kind: "context", query: "完全不存在的火星词 92300" }, after: hold.promise },
+      { tool: "send_message", args: { text: "四连发合并终回", final: true } },
+    ], []);
+
+    const t = thread("owner");
+    const histRun = t.submit(input(50, "历史异常记录 92300.00 办公", 10000001));
+    reply(socket, (await action(frames, 0, "send_private_msg")).echo);
+    expect(await histRun).toEqual({ status: "done" });
+
+    try {
+      const r1 = t.submit(input(51, "请检索 完全不存在的火星词 92300", 10000001));
+      await vi.waitFor(async () => expect(seen.parent.length).toBeGreaterThanOrEqual(2), { timeout: 5_000 });
+
+      const r2 = t.submit(input(52, "停，追加条件A", 10000001));
+      const r3 = t.submit(input(53, "再加条件B", 10000001));
+      const r4 = t.submit(input(54, "合并成唯一一条最终回复", 10000001));
+      await vi.waitFor(async () => {
+        const steered = await rows("owner", "SELECT 1 FROM inbound WHERE platform_message_id IN ('52','53','54') AND when_busy='steer'");
+        expect(steered).toHaveLength(3);
+      }, { timeout: 5_000 });
+
+      hold.open();
+      reply(socket, (await action(frames, 1, "send_private_msg")).echo);
+      expect(await Promise.all([r1, r2, r3, r4])).toEqual([
+        { status: "done" }, { status: "done" }, { status: "done" }, { status: "done" },
+      ]);
+
+      expect(outputs.parent[1]).toContain("历史异常记录 92300.00 办公");
+      expect(outputs.parent[1]).not.toContain("请检索 完全不存在的火星词");
+      expect(frames.filter(f => (f as { action?: string }).action === "send_private_msg")).toHaveLength(2);
+      const burstRows = await rows<{ turn_id: string }>("owner", "SELECT turn_id FROM inbound WHERE platform_message_id IN ('51','52','53','54')");
+      expect(burstRows).toHaveLength(4);
+      expect(new Set(burstRows.map(r => r.turn_id)).size).toBe(1);
+    } finally {
+      hold.open();
+    }
   });
 });

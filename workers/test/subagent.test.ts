@@ -131,6 +131,99 @@ describe("SubagentDO lifecycle, steer, timeout, and read-only views", () => {
     }
   });
 
+  it("includes final web notification turns in initial dispatch turn trace for both normal completion and timeout", async () => {
+    const hold = gate();
+    twoModels([
+      spawn("正常完成的网页只读子任务", { summary: "正常完成轨迹验证" }),
+      { tool: "send_message", args: { text: "已派出正常子任务", final: true } },
+      { tool: "send_message", args: { text: "正常结果已交付：42", final: true } },
+      spawn("短期限超时网页只读子任务", { summary: "超时轨迹验证", timeoutMs: 1000 }),
+      { tool: "send_message", args: { text: "已派出限时子任务", final: true } },
+      { tool: "send_message", args: { text: "超时结果已交付：任务超时已取消", final: true } },
+    ], [
+      { tool: "qq_context", args: {} },
+      { text: "子任务核对答案 42" },
+      { text: "迟到的子任务回答", after: hold.promise },
+    ]);
+
+    try {
+      // 1) Normal completion from web chat
+      const webReq1 = crypto.randomUUID();
+      await thread("owner").submitWeb("owner", webReq1, "请派只读子任务并等完成后告知结果");
+      await vi.waitFor(async () => {
+        const chat = await threadView("owner").chatView("owner");
+        expect(chat.messages.some(m => m.source === "web" && m.role === "assistant" && m.text.includes("正常结果已交付：42"))).toBe(true);
+      }, { timeout: 10_000 });
+
+      const sub1 = await onlySubagent("owner");
+      const [turn1Row] = await rows<{ turn_id: string }>("owner", "SELECT turn_id FROM inbound WHERE message_id=?", `web:${webReq1}`);
+      const [report1Row] = await rows<{ turn_id: string }>("owner", "SELECT turn_id FROM inbound WHERE message_id=?", `subagent-report:${sub1.id}:task`);
+      expect(turn1Row?.turn_id).toMatch(/^turn:/);
+      expect(report1Row?.turn_id).toMatch(/^turn:/);
+      expect(report1Row!.turn_id).not.toBe(turn1Row!.turn_id);
+
+      let sendTool1Id = "";
+      await vi.waitFor(async () => {
+        const trace = await (await admin("GET", `/admin/threads/owner/trace?turn=${encodeURIComponent(turn1Row!.turn_id)}`)).json<{
+          observations: { id: string; kind: string; actor: string; turn: string; label: string; dispatch: string }[];
+        }>();
+        const hasChild = trace.observations.some(o => o.actor === sub1.id);
+        const sendObs = trace.observations.find(o => o.kind === "tool" && o.actor === "thread" && o.turn === report1Row!.turn_id && o.label === "send_message");
+        expect(hasChild).toBe(true);
+        expect(sendObs).toBeDefined();
+        sendTool1Id = sendObs!.id;
+      }, { timeout: 5_000 });
+      const tool1Detail = await (await admin("GET", `/admin/tools/${sendTool1Id}`)).json<{ arguments?: { text: string } }>();
+      expect(tool1Detail.arguments?.text).toContain("正常结果已交付：42");
+
+      // 2) Short-deadline timeout from web chat
+      const webReq2 = crypto.randomUUID();
+      await thread("owner").submitWeb("owner", webReq2, "请派一个短期限只读子任务并在超时后告知结果");
+      await vi.waitFor(async () => {
+        const chat = await threadView("owner").chatView("owner");
+        expect(chat.messages.some(m => m.source === "web" && m.role === "assistant" && m.text.includes("已派出限时子任务"))).toBe(true);
+      }, { timeout: 10_000 });
+      const sub2 = (await threadView("owner").subagentList()).find(s => s.id !== sub1.id)!;
+      expect(sub2.status).toBe("running");
+      await vi.waitFor(async () => {
+        const reqs = await env.REQUESTS.getByName("main").list({ since: 0, until: Date.now() + 60_000, thread: "owner", actor: sub2.id, limit: 10 });
+        expect(reqs.requests.length).toBeGreaterThan(0);
+      }, { timeout: 5_000 });
+
+      await rows("owner", "UPDATE subagents SET deadline=? WHERE id=?", Date.now() - 1, sub2.id);
+      await runDurableObjectAlarm(thread("owner"));
+      await vi.waitFor(async () => {
+        const list = await (await admin("GET", "/admin/threads/owner/subagents")).json<SubagentView[]>();
+        expect(list.find(s => s.id === sub2.id)?.status).toBe("timeout");
+        const chat = await threadView("owner").chatView("owner");
+        expect(chat.messages.some(m => m.source === "web" && m.role === "assistant" && m.text.includes("超时结果已交付：任务超时已取消"))).toBe(true);
+      }, { timeout: 10_000 });
+
+      const [turn2Row] = await rows<{ turn_id: string }>("owner", "SELECT turn_id FROM inbound WHERE message_id=?", `web:${webReq2}`);
+      const sub2Prefix = `subagent-report:${sub2.id}:timeout@`;
+      const [timeoutRow] = await rows<{ message_id: string; turn_id: string }>("owner", "SELECT message_id, turn_id FROM inbound WHERE message_id >= ? AND message_id < ?", sub2Prefix, `subagent-report:${sub2.id}:timeoutA`);
+      expect(turn2Row?.turn_id).toMatch(/^turn:/);
+      expect(timeoutRow?.turn_id).toMatch(/^turn:/);
+      expect(timeoutRow!.turn_id).not.toBe(turn2Row!.turn_id);
+
+      let sendTool2Id = "";
+      await vi.waitFor(async () => {
+        const trace = await (await admin("GET", `/admin/threads/owner/trace?turn=${encodeURIComponent(turn2Row!.turn_id)}`)).json<{
+          observations: { id: string; kind: string; actor: string; turn: string; label: string; dispatch: string }[];
+        }>();
+        const hasChild = trace.observations.some(o => o.actor === sub2.id);
+        const sendObs = trace.observations.find(o => o.kind === "tool" && o.actor === "thread" && o.turn === timeoutRow!.turn_id && o.label === "send_message");
+        expect(hasChild).toBe(true);
+        expect(sendObs?.dispatch).toBe(timeoutRow!.message_id);
+        sendTool2Id = sendObs!.id;
+      }, { timeout: 5_000 });
+      const tool2Detail = await (await admin("GET", `/admin/tools/${sendTool2Id}`)).json<{ arguments?: { text: string } }>();
+      expect(tool2Detail.arguments?.text).toContain("超时结果已交付：任务超时已取消");
+    } finally {
+      hold.open();
+    }
+  });
+
   it("dispatches ModelAlarm on first line of SubagentDO.alarm() and drops legacy admin_projection triggers/tables", async () => {
     const sub = child("owner", "22222222-2222-4222-8222-222222222222");
     await runInDurableObject(sub, async (_i, s) => {
@@ -477,5 +570,82 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
       expect(res.isError).toBe(true);
       expect(JSON.stringify(res)).toContain("delegation_denied");
     });
+  });
+
+  it("exposes r2_list to coding subagents without waking container and isolates external ext:<scope> and cross-workspace access", async () => {
+    await env.SANDBOX.getByName("owner").writeObject("inbox-notes/doc-x19.txt", "内容A");
+    await env.SANDBOX.getByName("owner").writeObject("inbox-notes/备注.md", "内容B");
+    await env.SANDBOX.getByName("owner").writeObject("inbox-notes-2/other.txt", "无关");
+    await env.SANDBOX.getByName("group:200000001").writeObject("group-secret.txt", "群文件");
+    await env.SANDBOX.getByName(`ext:${TEST_GROUP}`).writeObject("notes/ext-item.txt", "外部子任务文件");
+
+    const runSpy = vi.spyOn(SandboxDO.prototype, "run");
+    const { outputs } = twoModels([
+      spawn("清点子任务 r2 目录"),
+      { text: "已派出" },
+      { text: "主人汇总完成" },
+      spawn("外部隔离子任务 r2 目录"),
+      { text: "已派出外部" },
+      { text: "外部汇总完成" },
+    ], [
+      {
+        tool: "codemode",
+        args: {
+          code: [
+            'const hasR2List = ALL_TOOLS.some(t => t.name === "r2_list");',
+            'const listed = await tools.r2_list({ prefix: "inbox-notes/" });',
+            'const bodies = await Promise.all(listed.files.map(f => tools.read({ path: f.path })));',
+            'const r2Bodies = await Promise.all(listed.files.map(f => tools.r2_read({ key: f.key })));',
+            'let dirErr = "", wsErr = "", sbxErr = "";',
+            'try { await tools.read({ path: "r2://inbox-notes/" }); } catch (e) { dirErr = String(e); }',
+            'try { await tools.r2_list({ workspace: "group:200000001" }); } catch (e) { wsErr = String(e); }',
+            'try { await tools.r2_list({ sandboxId: "sbx:11111111-1111-4111-8111-111111111111" }); } catch (e) { sbxErr = String(e); }',
+            'text(JSON.stringify({ hasR2List, keys: listed.files.map(f => f.key), texts: bodies.map(b => JSON.parse(b.text).result.text), r2Texts: r2Bodies.map(b => b.text), dirErr, wsErr, sbxErr }));',
+          ].join("\n"),
+        },
+      },
+      { text: "主人子任务清点完成" },
+      {
+        tool: "codemode",
+        args: {
+          code: [
+            'const listed = await tools.r2_list({});',
+            'let wsErr = "";',
+            'try { await tools.r2_list({ workspace: "group:200000001" }); } catch (e) { wsErr = String(e); }',
+            'text(JSON.stringify({ keys: listed.files.map(f => f.key), wsErr }));',
+          ].join("\n"),
+        },
+      },
+      { text: "外部子任务清点完成" },
+    ]);
+
+    expect(await thread("owner").submit(input(701, "派子任务清点 inbox-notes/", 10000001))).toEqual({ status: "done" });
+    await reports("owner", 1);
+    const ownerChildOut = JSON.parse(outputs.child[0]!.slice(outputs.child[0]!.indexOf("{"), outputs.child[0]!.lastIndexOf("}") + 1)) as {
+      hasR2List: boolean;
+      keys: string[];
+      texts: string[];
+      r2Texts: string[];
+      dirErr: string;
+      wsErr: string;
+      sbxErr: string;
+    };
+    expect(ownerChildOut.hasR2List).toBe(true);
+    expect(ownerChildOut.keys).toEqual(["inbox-notes/doc-x19.txt", "inbox-notes/备注.md"]);
+    expect(ownerChildOut.texts).toEqual(["内容A", "内容B"]);
+    expect(ownerChildOut.r2Texts).toEqual(["内容A", "内容B"]);
+    expect(ownerChildOut.dirErr).toContain("is_directory");
+    expect(ownerChildOut.dirErr).toContain("r2_list");
+    expect(ownerChildOut.wsErr).toBe("Error: permission_denied");
+    expect(ownerChildOut.sbxErr).toBe("Error: permission_denied");
+
+    expect(await thread("owner").submit(input(702, "外部群派子任务列目录", 10000004, 200000001, true))).toEqual({ status: "done" });
+    await reports("owner", 2);
+    const extChildOut = JSON.parse(outputs.child[1]!.slice(outputs.child[1]!.indexOf("{"), outputs.child[1]!.lastIndexOf("}") + 1)) as {
+      keys: string[];
+      wsErr: string;
+    };
+    expect(extChildOut).toEqual({ keys: ["notes/ext-item.txt"], wsErr: "Error: permission_denied" });
+    expect(runSpy).not.toHaveBeenCalled();
   });
 });

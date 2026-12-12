@@ -7,7 +7,7 @@ import { TokenVault } from "../src/shared/crypto";
 import { sha256Hex } from "../src/shared/hash";
 import { SkillStateManager } from "../src/skill-runtime/state";
 import worker from "../src/index";
-import { TOKEN, gate, input, scriptedModel, seedPublishSkill } from "./helpers";
+import { TOKEN, admin, gate, input, reports, rows, scriptedModel, seedPublishSkill, spawn, twoModels } from "./helpers";
 
 afterEach(async () => {
   await reset();
@@ -82,6 +82,7 @@ describe("skill state runtime, publishing and scoped grants", () => {
 
       try {
         const r1 = await mgr.runBash({ skill: "shop", revision: "r1", files: {}, installNpmDeps: false, depsHash: "", command: "node login.js", timeoutMs: 5000 });
+        expect(r1.rolledBack).toBe(false);
         expect(decoder.decode(r1.outputs[0]!.data)).toBe('{"ok":true}');
         const prefix = `${await scopePrefix("skill-state:" + state.id.toString())}/skill-state/`;
         for (const obj of (await env.ASSETS.list({ prefix })).objects) {
@@ -91,6 +92,7 @@ describe("skill state runtime, publishing and scoped grants", () => {
 
         const r2 = await mgr.runBash({ skill: "shop", revision: "r1", files: {}, installNpmDeps: false, depsHash: "", command: "sleep 10", timeoutMs: 5000 });
         expect(r2.timedOut).toBe(true);
+        expect(r2.rolledBack).toBe(true);
         expect(r2.stateRevision).toBe(r1.stateRevision);
         expect(fx.ready()).toBe(false);
 
@@ -131,7 +133,7 @@ describe("skill state runtime, publishing and scoped grants", () => {
     await seedShopSkill();
     const scope = "private:10000003", group = "group:200000001";
     const bash = vi.spyOn(SandboxDO.prototype, "skillBash").mockResolvedValue({
-      stdout: "ok", stderr: "", code: 0, timedOut: false, truncated: false, stateRevision: "v1",
+      stdout: "ok", stderr: "", code: 0, timedOut: false, truncated: false, rolledBack: false, stateRevision: "v1",
       outputs: [{ path: "out.txt", bytes: 6, data: encoder.encode("result") }],
     });
     const runSeen = scriptedModel([
@@ -191,5 +193,117 @@ describe("skill state runtime, publishing and scoped grants", () => {
     await ownerDo.submit(input(10, "交互查看技能状态", 10000001));
     expect(seen.outputs[1]).toContain('"skill":"shop"');
     expect(seen.outputs[1]).toContain('"fileCount":0');
+  });
+
+  it("marks timed-out and non-zero skill_bash calls as error in turn trace & tool detail while preserving rollback metadata", async () => {
+    await seedShopSkill();
+    await runInDurableObject(env.SANDBOX.getByName("skill-state:shop"), instance => {
+      const fx = skillSandboxFixture(async ({ stateFiles, command }) => {
+        if (command === "ok-cmd") {
+          stateFiles.set("session.json", encoder.encode('{"auth":"valid"}'));
+          return { stdout: "ok-done", stderr: "", code: 0, timedOut: false, truncated: false, outputs: [] };
+        }
+        if (command === "slow-cmd") {
+          stateFiles.set("dirty.txt", encoder.encode("half-written"));
+          return { stdout: "partial", stderr: "timed out", code: null, timedOut: true, truncated: false, outputs: [] };
+        }
+        if (command === "exit-cmd") {
+          expect(decoder.decode(stateFiles.get("session.json") ?? new Uint8Array())).toBe('{"auth":"valid"}');
+          expect(stateFiles.has("dirty.txt")).toBe(false);
+          return { stdout: "", stderr: "bad exit", code: 2, timedOut: false, truncated: false, outputs: [] };
+        }
+        if (command === "sub-slow-cmd") {
+          stateFiles.set("sub-dirty.txt", encoder.encode("dirty"));
+          return { stdout: "", stderr: "sub timeout", code: null, timedOut: true, truncated: false, outputs: [] };
+        }
+        throw new Error("unexpected_command:" + command);
+      });
+      Object.assign((instance as unknown as { skillState: { deps: Record<string, unknown> } }).skillState.deps, {
+        runtime: fx.client,
+        runtimeReady: fx.ready,
+        resetRuntime: fx.reset,
+      });
+    });
+
+    const { outputs } = twoModels([
+      { tool: "codemode", args: { code: 'text(JSON.stringify(await tools.skill_bash({skill:"shop",command:"ok-cmd"})));' } },
+      { text: "正常命令已完成" },
+      { tool: "codemode", args: { code: 'text(JSON.stringify(await tools.skill_bash({skill:"shop",command:"slow-cmd",timeoutSec:1})));' } },
+      { text: "超时命令已回滚" },
+      { tool: "codemode", args: { code: 'text(JSON.stringify(await tools.skill_bash({skill:"shop",command:"exit-cmd"})));' } },
+      { text: "非零退出已记录" },
+      spawn("子任务技能超时测试"),
+      { text: "已派出子任务" },
+      { text: "子任务汇报已收到" },
+    ], [
+      { tool: "codemode", args: { code: 'text(JSON.stringify(await tools.skill_bash({skill:"shop",command:"sub-slow-cmd",timeoutSec:2})));' } },
+      { text: "子任务超时已回报" },
+    ]);
+
+    const ownerDo = env.THREAD.getByName("owner");
+    const fetchTrace = async (msgId: number) => {
+      const [{ turn_id: turnId }] = await rows<{ turn_id: string }>("owner", "SELECT turn_id FROM inbound WHERE platform_message_id=?", String(msgId));
+      const res = await admin("GET", `/admin/threads/owner/trace?turn=${encodeURIComponent(turnId)}`);
+      expect(res.status).toBe(200);
+      return res.json<{ failures: number; observations: { id: string; actor: string; kind: string; label: string; status: string }[] }>();
+    };
+    const fetchToolDetail = async (id: string) => {
+      const res = await admin("GET", `/admin/tools/${id}`);
+      expect(res.status).toBe(200);
+      return res.json<{ status: string; result?: { text: string }; structuredResult?: { text: string } }>();
+    };
+
+    const parseCodemodeOutput = <T>(raw: string) => JSON.parse(raw.slice(raw.indexOf("\nOutput:\n") + "\nOutput:\n".length)) as T;
+
+    // 1) Normal command: ok=true, rolledBack=false, trace node=done, failures=0
+    expect(await ownerDo.submit(input(20, "运行正常技能命令", 10000001))).toEqual({ status: "done" });
+    const normalScript = parseCodemodeOutput<{ ok: boolean; code: number; timedOut: boolean; rolledBack: boolean; stateRevision: string }>(outputs.parent[0]!);
+    expect(normalScript).toMatchObject({ ok: true, code: 0, timedOut: false, rolledBack: false });
+    expect(normalScript.stateRevision).toBeTruthy();
+
+    const normalTrace = await fetchTrace(20);
+    expect(normalTrace.failures).toBe(0);
+    const normalSkillObs = normalTrace.observations.find(o => o.kind === "tool" && o.label === "skill_bash")!;
+    expect(normalSkillObs.status).toBe("done");
+    const normalDetail = await fetchToolDetail(normalSkillObs.id);
+    expect(normalDetail.status).toBe("done");
+    expect(JSON.parse(normalDetail.structuredResult!.text)).toMatchObject({ ok: true, timedOut: false, rolledBack: false, stateRevision: normalScript.stateRevision });
+
+    // 2) Explicit timeout: script still resolves with structured rollback metadata, trace node=error, failures=1
+    expect(await ownerDo.submit(input(21, "运行显式超时技能命令", 10000001))).toEqual({ status: "done" });
+    const timeoutScript = parseCodemodeOutput<{ ok: boolean; code: null; timedOut: boolean; rolledBack: boolean; stateRevision: string; message?: string }>(outputs.parent[1]!);
+    expect(timeoutScript).toMatchObject({ ok: false, code: null, timedOut: true, rolledBack: true, stateRevision: normalScript.stateRevision });
+    expect(timeoutScript.message).toContain("timed out");
+    expect(timeoutScript.message).toContain("rolled back");
+
+    const timeoutTrace = await fetchTrace(21);
+    expect(timeoutTrace.failures).toBe(1);
+    const timeoutSkillObs = timeoutTrace.observations.find(o => o.kind === "tool" && o.label === "skill_bash")!;
+    expect(timeoutSkillObs.status).toBe("error");
+    const timeoutDetail = await fetchToolDetail(timeoutSkillObs.id);
+    expect(timeoutDetail.status).toBe("error");
+    expect(JSON.parse(timeoutDetail.result!.text)).toMatchObject({ ok: false, code: null, timedOut: true, rolledBack: true, stateRevision: normalScript.stateRevision });
+    expect(JSON.parse(timeoutDetail.structuredResult!.text)).toMatchObject({ ok: false, code: null, timedOut: true, rolledBack: true, stateRevision: normalScript.stateRevision });
+
+    // 3) Post-timeout command confirms dirty state rolled back and non-zero exit also sets error
+    expect(await ownerDo.submit(input(22, "校验回滚并测试非零退出", 10000001))).toEqual({ status: "done" });
+    const exitScript = parseCodemodeOutput<{ ok: boolean; code: number; timedOut: boolean; rolledBack: boolean }>(outputs.parent[2]!);
+    expect(exitScript).toMatchObject({ ok: false, code: 2, timedOut: false, rolledBack: false });
+    const exitTrace = await fetchTrace(22);
+    expect(exitTrace.failures).toBe(1);
+    expect(exitTrace.observations.find(o => o.kind === "tool" && o.label === "skill_bash")?.status).toBe("error");
+
+    // 4) Delegated subagent skill_bash timeout preserves isError & structured rollback across RPC boundary
+    expect(await ownerDo.submit(input(23, "派子任务测超时", 10000001))).toEqual({ status: "done" });
+    await reports("owner", 1);
+    const subScript = parseCodemodeOutput<{ ok: boolean; timedOut: boolean; rolledBack: boolean; stateRevision: string }>(outputs.child[0]!);
+    expect(subScript).toMatchObject({ ok: false, timedOut: true, rolledBack: true });
+    const subTrace = await fetchTrace(23);
+    expect(subTrace.failures).toBe(1);
+    const subSkillObs = subTrace.observations.find(o => o.kind === "tool" && o.label === "skill_bash" && o.actor !== "thread")!;
+    expect(subSkillObs.status).toBe("error");
+    const subDetail = await fetchToolDetail(subSkillObs.id);
+    expect(subDetail.status).toBe("error");
+    expect(JSON.parse(subDetail.structuredResult!.text)).toMatchObject({ ok: false, timedOut: true, rolledBack: true });
   });
 });

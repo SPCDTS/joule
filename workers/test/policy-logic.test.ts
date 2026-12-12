@@ -12,6 +12,7 @@ import { classifyActionTier, classifyToolAction, requiresProposal } from "../src
 import { isOwnerActor, ownerDeliveryTarget, ownerQqId, ownerQqTarget, resolveChannelKind } from "../src/identity";
 import { isLoopOrAutoMail, normalizeSubject } from "../src/mail/guard";
 import { FILE_MAX_BYTES } from "../src/media/model";
+import { PI_SAFETY_RULE } from "../src/prompt";
 import { inboundKey, isAllowed, isTriggered, normalizeMessage, ownerIds, policyFrom, renderText, threadKey, type InboundInput } from "../src/policy";
 import { workspaceExecutionEnv, type WorkspaceFiles } from "../src/sandbox/execution-env";
 import { scheduledInput, type Schedule } from "../src/schedule/model";
@@ -137,11 +138,18 @@ describe("QQ routing & PolicyPrincipal", () => {
     expect(capabilityForToolName("mcp_notion_search_deadbeef")).toBe("mcp_tools");
     expect(capabilityForToolName("skill_list")).toBe("skill_bash");
     expect(capabilityForToolName("read_skill")).toBe("read_skill");
+    expect(capabilityForToolName("r2_list")).toBe("coding");
     expect(isToolAllowedInDomain(DEFAULT_TOOL_POLICY, "external", "bash")).toBe(true);
+    expect(isToolAllowedInDomain(DEFAULT_TOOL_POLICY, "external", "r2_list")).toBe(true);
     expect(isToolAllowedInDomain(DEFAULT_TOOL_POLICY, "external", "mind_remember")).toBe(false);
     expect(isToolAllowedInDomain(normalized, "external", "bash")).toBe(false);
+    expect(isToolAllowedInDomain(normalized, "external", "r2_list")).toBe(false);
     expect(formatExternalTurnCapabilities(DEFAULT_TOOL_POLICY)).toContain("ext:<scope>");
+    expect(formatExternalTurnCapabilities(DEFAULT_TOOL_POLICY)).toContain("generate_image（经 codemode 调用并在本会话隔离媒体空间生图，用 send_message(images) 发送）");
     expect(formatExternalTurnCapabilities(normalized)).toContain("文件读写与沙箱脚本");
+    expect(PI_SAFETY_RULE).toContain("外部通道隔离模式");
+    expect(PI_SAFETY_RULE).toContain("以 <turn-identity> 声明的本回合可用与锁定能力为准");
+    expect(PI_SAFETY_RULE).not.toContain("生图、设备、MCP");
   });
 
   it("renders schedule target hint only for legacy group/private conversations", () => {

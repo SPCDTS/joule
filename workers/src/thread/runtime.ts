@@ -10,7 +10,7 @@ import { canDeliverCrossScope, canManageControlPlane, canManageSkillState, canUs
 import { isCapabilityEnabled, isToolAllowedInDomain, type ToolPolicyConfig } from "../auth/tool-policy";
 import { createAccessExtension } from "../auth/tools";
 import { installCodemode } from "../codemode";
-import { recall } from "../context";
+import { recall, turnInboundMessageIds } from "../context";
 import { issuePairingTicket } from "../cua/pairing";
 import type { Env } from "../env";
 import { createMailExtension } from "../mail/tools";
@@ -73,7 +73,7 @@ export async function openAgentHarness(opts: {
   opts.installBeforeTrace?.(registry, () => harnessRef); registry.install(trace.extension); await opts.installAfterTrace(registry, () => harnessRef, models);
   const harness = await Harness.open(storage, {
     models, registry, env: target => opts.executionEnv(target, () => harnessRef), ...(opts.onWake ? { onWake: opts.onWake } : {}),
-    settings: () => { const keep = opts.switchCompactKeepTokens(); return { stream: { transport: "sse" }, ...(keep !== undefined ? { compaction: { keepRecentTokens: keep }, retry: { enabled: false } } : {}) }; },
+    settings: () => { const keep = opts.switchCompactKeepTokens(); return { stream: { transport: "sse" }, steeringMode: "all", ...(keep !== undefined ? { compaction: { keepRecentTokens: keep }, retry: { enabled: false } } : {}) }; },
   }, context);
   harnessRef = harness;
   const root = await harness.root(context, { agent: modelChange(opts.selection) }), persisted = selectionFromAgent(await root.agent(context), opts.selection);
@@ -346,11 +346,20 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
         allowed: codingAllowed,
         sectionAllowed: async () => true,
         resourceInstructions: true, sandbox: workspaceFor,
-        readWorkspace: async ({ workspace, path, ...opts }, api, c) => { if (!await ownerTaskAllowed(api, c)) throw new Error("permission_denied"); return decodeFileRead(await host.env.SANDBOX.getByName(workspace).readObject("r2://" + fileKey(path)), opts); },
+        readWorkspace: async ({ workspace, path, ...opts }, api, c) => { if (!await ownerTaskAllowed(api, c)) throw new Error("permission_denied"); if (path.endsWith("/")) throw new Error("is_directory"); return decodeFileRead(await host.env.SANDBOX.getByName(workspace).readObject("r2://" + fileKey(path)), opts); },
         record: (kind, detail) => host.audit(kind, detail),
         onError: (info, api, c) => logSandboxError({ tool: info.kind, code: info.code, error: info.error, ms: info.ms, sandboxId: info.sandboxId }, api, c),
       }));
-      registry.install(objectFileTools(async (api, c, sandboxId) => { if (!await (sandboxId ? ownerTaskAllowed : codingAllowed)(api, c)) throw new Error("permission_denied"); return workspaceFor(sandboxId, api, c); }, logSandboxError));
+      registry.install(objectFileTools(
+        async (api, c, sandboxId) => { if (!await (sandboxId ? ownerTaskAllowed : codingAllowed)(api, c)) throw new Error("permission_denied"); return workspaceFor(sandboxId, api, c); },
+        logSandboxError,
+        {
+          listWorkspace: async ({ workspace, prefix, limit }, api, c) => {
+            if (!await ownerTaskAllowed(api, c)) throw new Error("permission_denied");
+            return host.env.SANDBOX.getByName(workspace).listObjects(prefix, limit);
+          },
+        },
+      ));
       registry.install(skillRuntimeExtension({
         namespace: ns, registry: host.env.REGISTRY.getByName("main"),
         caller: async (api, c) => { const [p, policy] = await Promise.all([host.policyPrincipal(await curInput(api, c)), host.loadToolPolicy()]); return p && canUseSkillRuntime(p, policy) ? { scope: ns, origin: p.replyChannel, interactiveOwner: canManageSkillState(p) } : undefined; },
@@ -405,13 +414,16 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
         deliver: async (ref, api, c, target) => { const i = await curInput(api, c); if (!i) throw new Error("media_scope_denied"); return host.deliver(i, "", String(api.taskId), { target, attachments: [ref] }); },
         readContext: async (options, api, c) => {
           const input = await curInput(api, c); if (!input) throw new Error("current input missing");
-          const { target, ...query } = options;
-          if (target && target !== scopeOf(targetOf(input))) {
+          const { target, ...query } = options, scope = scopeOf(targetOf(input));
+          if (target && target !== scope) {
             const p = await host.policyPrincipal(input);
             if (!p || !canDeliverCrossScope(p) || input.revoked) throw new Error("context_denied");
             return { output: [{ type: "text", text: await recall(host.database, target, query) }] };
           }
-          return { output: [{ type: "text", text: await recall(host.database, scopeOf(targetOf(input)), query) }] };
+          const excludeMessageIds = input.kind === "message" && !isWeb(input) && !isInboundMail(input)
+            ? await turnInboundMessageIds(host.database, input.turn_id, input.platform_message_id)
+            : [];
+          return { output: [{ type: "text", text: await recall(host.database, scope, query, { excludeMessageIds }) }] };
         },
         record: (kind, detail) => host.audit(kind, detail),
         log: e => { if (e.state === "failure") logDiag(host.env, host.ctx, { level: "warn", event: "media_stage_failed", thread: ns, code: e.code, status: e.status, detail: { traceId: e.traceId, stage: e.stage, ms: e.ms, ...(e.retcode !== undefined ? { retcode: e.retcode } : {}) } }); else console.info(e); },
