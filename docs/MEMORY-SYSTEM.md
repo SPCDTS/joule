@@ -9,7 +9,7 @@ Joule 采用全局单例 `MindDO` 作为唯一长期记忆与认知事实源；�
   - `visibility` 分为 `owner_private`（仅主人与自主工作回合可见）、`shared_with_person`（在与对应绑定联系人的外部对话及主人上下文中投影）与 `public_self`（Joule 对外公开的身份设定）。
   - `trust` 分为 `owner_direct`、`joule_verified` 与 `external_unverified`（外部通道记录的未核实观察）。
 - **去重、取代与遗忘抑制**：按 `(domain, visibility, subject_person_id, 规整正文)` 对有效（`active`）记忆精确去重（折叠大小写、全半角与标点空白差异）。创建写入（`MindDO.remember`）遇到同范围有效条目时返回已有条目并按需合并 `author` 与 `supersedesId`；管理台编辑（`PUT /admin/mind/memories/:id`）与恢复（`POST /admin/mind/memories/:id/restore`）若会与同范围已有有效条目重复则返回 `409`（`mind_memory_conflict`）。被软删除（`forgotten`）的同指纹条目会阻止后台 `extractor` 再次写入，显式新建仍可创建新有效条目。
-- **中文分词检索与凭据拦截**：使用 `Intl.Segmenter` 结合虚词切分做字面与关键词混合打分（`segmentQueryTokens`），仅实际命中关键词的条目进入评分排序并给予显式来源加权；所有记忆与画像写入口均经 `containsSecret()` 拦截凭据与 Token。
+- **中文分词检索与凭据拦截**：使用 `Intl.Segmenter` 结合虚词切分做字面与关键词混合打分（`segmentQueryTokens`），在 `MindDO` 中维护 NFKC 小写规整正文并在 SQL 层先过滤全库候选（结合精确短语优先、词频 IDF 加权与高频公共词溢出分项召回，避免超过 300 条后漏召回旧记录），同时给予显式来源加权；所有记忆与画像写入口均经 `containsSecret()` 拦截凭据与 Token。
 
 ## 2. 上下文投影、工具与自动化维护
 
