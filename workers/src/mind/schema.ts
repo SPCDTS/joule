@@ -37,6 +37,7 @@ CREATE TABLE IF NOT EXISTS memories (
   trust TEXT NOT NULL,
   kind TEXT NOT NULL,
   text TEXT NOT NULL,
+  text_norm TEXT,
   subject_person_id TEXT,
   source_thread TEXT NOT NULL,
   author TEXT NOT NULL,
@@ -47,6 +48,7 @@ CREATE TABLE IF NOT EXISTS memories (
   updated_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS mind_memories_active ON memories(status, visibility, domain, updated_at DESC);
+CREATE INDEX IF NOT EXISTS mind_memories_domain ON memories(status, domain, updated_at DESC);
 CREATE INDEX IF NOT EXISTS mind_memories_person ON memories(subject_person_id, visibility, status, updated_at DESC);
 CREATE TABLE IF NOT EXISTS commitments (
   id TEXT PRIMARY KEY,

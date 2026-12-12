@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { buildProjection } from "../src/mind/projection";
 import type { MindMemoryRecord } from "../src/mind/types";
-import { rankMemoryCandidates, segmentQueryTokens } from "../src/memory/search";
+import { rankMemoryCandidates, rankMindCandidates, segmentQueryTokens } from "../src/memory/search";
 import type { MemoryRow } from "../src/memory/types";
 
 function makeRow(id: number, text: string, extra: Partial<MemoryRow> = {}): MemoryRow {
@@ -38,6 +38,30 @@ describe("Intl.Segmenter memory search tokenization and weighted ranking", () =>
 
     const literal = segmentQueryTokens("100%_\\字面值").map(t => t.term);
     expect(literal[0]).toBe("100%_\\字面值");
+
+    const longCode = segmentQueryTokens("请查 PRJ/2026/ALPHA-9988 的标签").map(t => t.term);
+    expect(longCode).toContain("prj/2026/alpha-9988");
+  });
+
+  it("ranks rare codenames ahead of noisy common-token matches and normalizes NFKC in MindDO search", () => {
+    const noisy = Array.from({ length: 350 }, (_, i) => ({
+      id: `n-${i}`,
+      text: `项目档案 #${i}：常规无关说明`,
+      author: "dashboard",
+      updatedAt: 2_000_000 + i,
+    }));
+    const rareOld = {
+      id: "old-codename",
+      text: "代号：ＰＲＯＪ－Ｘ９９（标签 emerald-fox）",
+      author: "owner",
+      updatedAt: 1_000_000,
+    };
+    const ranked = rankMindCandidates("项目 档案 proj-x99", [...noisy, rareOld], 10);
+    expect(ranked[0]?.id).toBe("old-codename");
+
+    const exact = { id: "exact", text: "proj-x99", author: "owner", updatedAt: 500 };
+    const exactFirst = rankMindCandidates("PROJ-X99", [rareOld, exact], 10);
+    expect(exactFirst.map(r => r.id)).toEqual(["exact", "old-codename"]);
   });
 
   it("recalls space-separated multi-keyword OR queries without fallback warnings and ranks higher-coverage matches first", () => {
