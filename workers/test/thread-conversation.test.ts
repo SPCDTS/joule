@@ -779,6 +779,27 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
           fauxToolCall("send_message", { text: "步骤校验失败", final: true }),
         ], { stopReason: "toolUse" });
       }
+      if (scenario === 5) {
+        scenario = 6;
+        return fauxAssistantMessage([
+          fauxToolCall("send_file", { path: "r2://ok.txt" }),
+          fauxToolCall("send_message", { text: "附件已一并发送", final: true }),
+        ], { stopReason: "toolUse" });
+      }
+      if (scenario === 6) {
+        scenario = 7;
+        return fauxAssistantMessage([
+          fauxToolCall("send_file", { path: "r2://ok.txt", target: "qq:private:10000001" }),
+          fauxToolCall("send_message", { text: "附件待核对状态", final: true }),
+        ], { stopReason: "toolUse" });
+      }
+      if (scenario === 7) {
+        scenario = 8;
+        return fauxAssistantMessage([
+          fauxToolCall("send_message", { text: "跨通道试发", target: "qq:private:10000001", final: false }),
+          fauxToolCall("send_message", { text: "网页同步结果", final: true }),
+        ], { stopReason: "toolUse" });
+      }
       return fauxAssistantMessage(fauxToolCall("send_message", { text: "收尾汇报", final: true }), { stopReason: "toolUse" });
     };
     const faux = fauxProvider({ models: [{ id: "test" }], tokensPerSecond: Infinity });
@@ -825,6 +846,27 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
       await t.submitWeb("owner", rErrId, "混入失败update_steps");
       await expect.poll(async () => (await rows<{ status: string }>("owner", "SELECT status FROM inbound WHERE message_id=?", `web:${rErrId}`))[0]?.status, { timeout: 5_000 }).toBe("done");
       expect(seenParent.filter(s => s.lastRole === "toolResult")).toHaveLength(3);
+
+      // 6) Positive: send_file(sent) + send_message(final:true) terminates in 1 parent model turn
+      await env.SANDBOX.getByName("owner").writeObject("r2://ok.txt", new TextEncoder().encode("FILE_OK"));
+      const rFileOkId = crypto.randomUUID();
+      await t.submitWeb("owner", rFileOkId, "附带成功文件发送");
+      await expect.poll(async () => (await rows<{ status: string }>("owner", "SELECT status FROM inbound WHERE message_id=?", `web:${rFileOkId}`))[0]?.status, { timeout: 5_000 }).toBe("done");
+      expect(seenParent.filter(s => s.lastRole === "toolResult")).toHaveLength(3);
+
+      // 7) Safety gates: non-'sent' send_file or sibling send_message does NOT terminate early
+      const deliverSpy = vi.spyOn(BridgeDO.prototype, "deliver");
+      deliverSpy.mockResolvedValueOnce({ id: "d-queued", state: "queued", payloadHash: "h1", createdAt: Date.now(), updatedAt: Date.now() });
+      const rFileQueuedId = crypto.randomUUID();
+      await t.submitWeb("owner", rFileQueuedId, "附带入队文件发送");
+      await expect.poll(async () => (await rows<{ status: string }>("owner", "SELECT status FROM inbound WHERE message_id=?", `web:${rFileQueuedId}`))[0]?.status, { timeout: 5_000 }).toBe("done");
+      expect(seenParent.filter(s => s.lastRole === "toolResult")).toHaveLength(4);
+
+      deliverSpy.mockResolvedValueOnce({ id: "d-failed", state: "failed", error: "bridge_err", payloadHash: "h2", createdAt: Date.now(), updatedAt: Date.now() });
+      const rSiblingFailId = crypto.randomUUID();
+      await t.submitWeb("owner", rSiblingFailId, "混入失败跨通道发送");
+      await expect.poll(async () => (await rows<{ status: string }>("owner", "SELECT status FROM inbound WHERE message_id=?", `web:${rSiblingFailId}`))[0]?.status, { timeout: 5_000 }).toBe("done");
+      expect(seenParent.filter(s => s.lastRole === "toolResult")).toHaveLength(5);
 
       childHold.open();
       reply(socket, (await action(frames, 1, "send_private_msg")).echo);
@@ -974,6 +1016,132 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
       subBGate.open();
       slowAGate.open();
       slowBGate.open();
+    }
+  });
+
+  it("isolates subagent report turns across distinct sourceInputId and execution domains", async () => {
+    const { socket, frames } = await connect(sockets);
+    const t = thread("owner");
+    const faux = fauxProvider({ models: [{ id: "test" }], tokensPerSecond: Infinity });
+    const busyGate = gate();
+    const schedChildGate = gate();
+    const qqOwnerChildGate = gate();
+    const seenReportTurns: { user: string; domain?: string; allowManage: boolean }[] = [];
+    let busyEntered = false;
+
+    // Give QQ owner & autonomous schedule distinct policy domains via toolPolicy while sharing identical QQ channel/user/generation
+    const polSnap = await env.REGISTRY.getByName("main").toolPolicy();
+    await env.REGISTRY.getByName("main").putToolPolicy({
+      ...polSnap.value,
+      autonomous: polSnap.value.autonomous.filter(id => id !== "coding"),
+    }, polSnap.revision);
+
+    const respond: FauxResponseFactory = async transcript => {
+      faux.setResponses([respond]);
+      const isSubagent = transcript.messages.some(m => m.role === "system" && m.sections?.subagent);
+      const user = transcript.messages.findLast(m => m.role === "user");
+      const userText = typeof user?.content === "string" ? user.content : user?.content.map(b => b.type === "text" ? b.text : "").join("") ?? "";
+      const lastMsg = transcript.messages.findLast(m => m.role !== "system");
+
+      if (isSubagent) {
+        if (userText.includes("定时子任务")) { await schedChildGate.promise; return fauxAssistantMessage("定时任务输出"); }
+        if (userText.includes("主人子任务")) { await qqOwnerChildGate.promise; return fauxAssistantMessage("主人任务输出"); }
+        return fauxAssistantMessage("ok");
+      }
+      if (lastMsg?.role === "toolResult") {
+        const lastResText = lastMsg.content.filter(b => b.type === "text").map(b => b.text).join("");
+        if (userText.includes("自主派工请求")) return fauxAssistantMessage("");
+        if (userText.includes("[子 agent 完成]") && seenReportTurns.length) {
+          seenReportTurns[seenReportTurns.length - 1]!.allowManage = !lastResText.includes("unavailable") && !lastResText.includes("denied") && !lastResText.includes("is not a function");
+        }
+        return fauxAssistantMessage(fauxToolCall("send_message", { text: "完成", final: true }), { stopReason: "toolUse" });
+      }
+      if (userText.includes("自主派工请求")) {
+        return fauxAssistantMessage([
+          fauxToolCall("subagent", { action: "spawn", task: "定时子任务", summary: "定时检查" }),
+        ], { stopReason: "toolUse" });
+      }
+      if (userText.includes("主人派工请求")) {
+        return fauxAssistantMessage([
+          fauxToolCall("subagent", { action: "spawn", task: "主人子任务", summary: "主人检查" }),
+          fauxToolCall("send_message", { text: "主人已派出", final: true }),
+        ], { stopReason: "toolUse" });
+      }
+      if (userText.includes("占位阻塞回合")) {
+        busyEntered = true;
+        await busyGate.promise;
+        return fauxAssistantMessage(fauxToolCall("send_message", { text: "占位结束", final: true }), { stopReason: "toolUse" });
+      }
+      if (userText.includes("[子 agent 完成]")) {
+        const identity = extractTurnContextSection(userText, "turn-identity");
+        seenReportTurns.push({
+          user: userText,
+          domain: identity.includes("owner") ? "owner" : "other",
+          allowManage: false,
+        });
+        // Probe domain-sensitive codemode r2_list to confirm autonomous report doesn't inherit owner coding permission
+        return fauxAssistantMessage([
+          fauxToolCall("codemode", { code: "return await tools.r2_list({});" }),
+        ], { stopReason: "toolUse" });
+      }
+      return fauxAssistantMessage(fauxToolCall("send_message", { text: "ok", final: true }), { stopReason: "toolUse" });
+    };
+    faux.setResponses([respond]);
+    vi.spyOn(models, "openModels").mockImplementation((_env, credentials) => {
+      const registry = createModels({ credentials });
+      registry.setProvider(faux.provider);
+      return registry;
+    });
+
+    try {
+      // 1) Spawn an autonomous schedule subagent (QQ channel) and an owner QQ subagent (same channel/user/generation, distinct sourceInputId & domain)
+      expect(await t.deliverAutonomous({ messageId: "schedule:run_isolate_1", text: "自主派工请求" })).toBe("accepted");
+      await vi.waitFor(async () => expect(await rows("owner", "SELECT 1 FROM subagents WHERE status='running'")).toHaveLength(1), { timeout: 5_000 });
+      await expect.poll(async () => (await rows<{ status: string }>("owner", "SELECT status FROM inbound WHERE message_id='schedule:run_isolate_1'"))[0]?.status, { timeout: 5_000 }).toBe("done");
+
+      const rOwnerSpawn = t.submit(input(81, "主人派工请求", 10000001));
+      reply(socket, (await action(frames, 0, "send_private_msg")).echo);
+      expect(await rOwnerSpawn).toEqual({ status: "done" });
+      await vi.waitFor(async () => expect(await rows("owner", "SELECT 1 FROM subagents WHERE status='running'")).toHaveLength(2), { timeout: 5_000 });
+
+      // 2) Hold a busy parent turn so BOTH distinct-domain/distinct-sourceInputId subagent reports queue together in inbound
+      const rBusy = t.submit(input(82, "占位阻塞回合", 10000001));
+      await vi.waitFor(() => expect(busyEntered).toBe(true), { timeout: 5_000 });
+
+      schedChildGate.open();
+      qqOwnerChildGate.open();
+      await vi.waitFor(async () => {
+        expect(await rows("owner", "SELECT 1 FROM subagents WHERE status='running'")).toHaveLength(0);
+        expect(await rows("owner", "SELECT 1 FROM inbound WHERE kind='subagent' AND status='queued'")).toHaveLength(2);
+      }, { timeout: 5_000 });
+
+      // Release busy turn -> both queued subagent reports MUST run as TWO separate isolated turns (distinct turn_id, coalesced_into=NULL)
+      busyGate.open();
+      reply(socket, (await action(frames, 1, "send_private_msg")).echo);
+      expect(await rBusy).toEqual({ status: "done" });
+
+      reply(socket, (await action(frames, 2, "send_private_msg")).echo);
+      reply(socket, (await action(frames, 3, "send_private_msg")).echo);
+      await vi.waitFor(async () => expect(await rows("owner", "SELECT 1 FROM inbound WHERE kind='subagent' AND status='done'")).toHaveLength(2), { timeout: 5_000 });
+
+      const reportRows = await rows<{ turn_id: string | null; coalesced_into: string | null }>(
+        "owner", "SELECT turn_id, coalesced_into FROM inbound WHERE kind='subagent' ORDER BY rowid",
+      );
+      expect(reportRows).toHaveLength(2);
+      expect(reportRows.every(r => r.coalesced_into === null && r.turn_id !== null)).toBe(true);
+      expect(new Set(reportRows.map(r => r.turn_id)).size).toBe(2);
+      expect(seenReportTurns).toHaveLength(2);
+      expect(seenReportTurns[0]!.user).toContain("定时任务输出");
+      expect(seenReportTurns[0]!.user).not.toContain("主人任务输出");
+      expect(seenReportTurns[1]!.user).toContain("主人任务输出");
+      expect(seenReportTurns[1]!.user).not.toContain("定时任务输出");
+      // Autonomous domain had 'coding' removed -> denied; owner domain keeps coding access
+      expect(seenReportTurns[0]!.allowManage).toBe(false);
+      expect(seenReportTurns[1]!.allowManage).toBe(true);
+    } finally {
+      busyGate.open();
+      schedChildGate.open();
+      qqOwnerChildGate.open();
     }
   });
 });

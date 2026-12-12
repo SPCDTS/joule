@@ -9,7 +9,7 @@ import {
   watchReportText,
 } from "../src/subagent/model";
 import { CODEMODE_ROUTING_RULE, DELEGATION_RULE, SEND_RULE } from "../src/prompt";
-import { isLifecycleSubagentReport, subagentIdOfReport } from "../src/thread/model";
+import { canCoalesceSubagentRows, isLifecycleSubagentReport, subagentIdOfReport } from "../src/thread/model";
 
 const BASE = 1_700_000_000_000;
 
@@ -153,5 +153,24 @@ describe("watch formatting helpers", () => {
     expect(CODEMODE_ROUTING_RULE).toContain("并行");
     expect(SEND_RULE).toContain("update_steps");
     expect(DELEGATION_RULE).toContain("空输出结束本轮");
+
+    const baseRow = {
+      kind: "subagent" as const,
+      message_id: `subagent-report:${id}:req-1`,
+      reply_channel: "web" as const,
+      chat_kind: "private" as const,
+      chat_id: "10000001",
+      user_id: "owner",
+      session_generation: 0,
+    };
+    const sibRow = { ...baseRow, message_id: "subagent-report:22222222-2222-4222-8222-222222222222:req-2" };
+    const lifecycleRow = { ...baseRow, message_id: "subagent-report:22222222-2222-4222-8222-222222222222:timeout@1700000" };
+    const metaA = { sourceInputId: "web:1", domain: "owner", inboundMail: false, coding: true };
+    expect(canCoalesceSubagentRows(baseRow, sibRow, metaA, { ...metaA })).toBe(true);
+    expect(canCoalesceSubagentRows(baseRow, lifecycleRow, metaA, { ...metaA })).toBe(false);
+    expect(canCoalesceSubagentRows(baseRow, sibRow, metaA, { ...metaA, sourceInputId: "web:2" })).toBe(false);
+    expect(canCoalesceSubagentRows(baseRow, sibRow, metaA, { ...metaA, domain: "autonomous" })).toBe(false);
+    expect(canCoalesceSubagentRows(baseRow, sibRow, metaA, { ...metaA, coding: false })).toBe(false);
+    expect(canCoalesceSubagentRows(baseRow, sibRow, { ...metaA, sourceInputId: "" }, { ...metaA, sourceInputId: "" })).toBe(false);
   });
 });

@@ -52,10 +52,13 @@ import { EXTERNAL_MAIL_TOOLS, isInboundMail, isWeb, isWebAdmin, parseMailMeta, t
 
 const context = BACKGROUND_CONTEXT;
 const EVENT_MODEL_TOOLS = new Set(["send_message", "qq_read", "mind_recall", "mail_read", "web_page", "read_skill"]);
-const TERMINATE_SAFE_TOOLS = new Set(["send_message", "send_file", "update_steps"]);
+const TERMINATE_SAFE_TOOLS = new Set(["update_steps"]);
+const DELIVERY_TOOLS = new Set(["send_message", "send_file"]);
 const TERMINATE_SAFE_SUBAGENT_ACTIONS = new Set(["spawn", "message", "cancel", "set_model"]);
 const hasTerminateDetail = (details: unknown): boolean =>
   typeof details === "object" && details !== null && "terminate" in details && details.terminate === true;
+const hasDeliverySentDetail = (details: unknown): boolean =>
+  typeof details === "object" && details !== null && "status" in details && details.status === "sent";
 const subagentActionOf = (args: unknown): string =>
   typeof args === "object" && args !== null && "action" in args && typeof args.action === "string" ? args.action : "";
 const TerminateRoundTask = defineTask<Record<string, never>, { phase: "run" }, AfterToolsDecision>({
@@ -92,7 +95,7 @@ export async function openAgentHarness(opts: {
   opts.installBeforeTrace?.(registry, () => harnessRef); registry.install(trace.extension); await opts.installAfterTrace(registry, () => harnessRef, models);
   const harness = await Harness.open(storage, {
     models, registry, env: target => opts.executionEnv(target, () => harnessRef), ...(opts.onWake ? { onWake: opts.onWake } : {}),
-    settings: () => { const keep = opts.switchCompactKeepTokens(); return { stream: { transport: "sse" }, steeringMode: "all", followUpMode: "all", ...(keep !== undefined ? { compaction: { keepRecentTokens: keep }, retry: { enabled: false } } : {}) }; },
+    settings: () => { const keep = opts.switchCompactKeepTokens(); return { stream: { transport: "sse" }, steeringMode: "all", ...(keep !== undefined ? { compaction: { keepRecentTokens: keep }, retry: { enabled: false } } : {}) }; },
   }, context);
   harnessRef = harness;
   const root = await harness.root(context, { agent: modelChange(opts.selection) }), persisted = selectionFromAgent(await root.agent(context), opts.selection);
@@ -264,6 +267,7 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
             if (!toolCalls.every(call => {
               const msg = byCallId.get(call.id);
               if (!msg || msg.isError) return false;
+              if (DELIVERY_TOOLS.has(call.name)) return hasDeliverySentDetail(msg.details);
               return TERMINATE_SAFE_TOOLS.has(call.name)
                 || (call.name === "subagent" && TERMINATE_SAFE_SUBAGENT_ACTIONS.has(subagentActionOf(call.arguments)));
             })) return;
@@ -353,14 +357,15 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
                   api.snapshot(LiveDoc, api.conversationId, c),
                   host.hasPendingSubagentWork(input),
                 ]);
-                const hasSiblingStepOrSubagent = Boolean(live?.tools?.some(t => t.taskId !== api.taskId && (t.name === "update_steps" || t.name === "subagent")));
-                if (principal && canUseSteps(principal, policy) && !hasSiblingStepOrSubagent && !pendingSubagent) {
+                const hasOtherToolInRound = Boolean(live?.tools?.some(t => t.taskId !== api.taskId));
+                if (principal && canUseSteps(principal, policy) && !hasOtherToolInRound && !pendingSubagent) {
                   await clearThreadSteps(host.ctx.storage);
                 }
               }
               return {
                 output: [{ type: "text", text: JSON.stringify(receipt) }],
-                ...(shouldTerminate ? { details: { terminate: true as const }, control: { terminate: true as const } } : {}),
+                details: { status: receipt.status, ...(shouldTerminate ? { terminate: true as const } : {}) },
+                ...(shouldTerminate ? { control: { terminate: true as const } } : {}),
               };
             },
           }),

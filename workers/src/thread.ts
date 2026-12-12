@@ -31,7 +31,7 @@ import { safeClip } from "./shared/redact";
 import { SkillCatalog } from "./skills";
 import { RETENTION_MS, subagentName } from "./subagent/model";
 import { ParentSubagents, SUBAGENT_SCHEMA } from "./subagent/parent";
-import { AGENT_WAKE, RECOVERY_MS, RUNTIME_WAKE, dropLegacyProjections, isInboundMail, isLifecycleSubagentReport, isWeb, isWebAdmin, profileOf, subagentIdOfReport, targetOf, turnOrigin, type InboundRow, type TurnResult } from "./thread/model";
+import { AGENT_WAKE, RECOVERY_MS, RUNTIME_WAKE, canCoalesceSubagentRows, dropLegacyProjections, isInboundMail, isLifecycleSubagentReport, isWeb, isWebAdmin, profileOf, subagentIdOfReport, targetOf, turnOrigin, type InboundRow, type SubagentBatchMeta, type TurnResult } from "./thread/model";
 import { ThreadPolicy } from "./thread/policy";
 import { applyToolProfile, openThreadRuntime, readAnswerText, type Runtime } from "./thread/runtime";
 import { ThreadSubagentRuntime } from "./thread/subagent";
@@ -44,11 +44,39 @@ const readCoalesceUntil = (storage: Partial<DurableObjectStorage>) =>
 const clearCoalesce = async (storage: Partial<DurableObjectStorage>) => {
   if (typeof storage.delete === "function") await storage.delete(SUBAGENT_COALESCE_KEY);
 };
-const sameSubagentBatchScope = (a: InboundRow, b: InboundRow) =>
-  a.kind === "subagent" && b.kind === "subagent"
-  && !isLifecycleSubagentReport(a.message_id) && !isLifecycleSubagentReport(b.message_id)
-  && a.reply_channel === b.reply_channel && a.chat_kind === b.chat_kind && a.chat_id === b.chat_id
-  && a.user_id === b.user_id && a.session_generation === b.session_generation;
+async function loadSubagentBatchMetas(
+  db: Pick<DurableObjectSqliteDatabase, "all">,
+  rows: readonly InboundRow[],
+): Promise<Map<string, SubagentBatchMeta>> {
+  const map = new Map<string, SubagentBatchMeta>();
+  const bySubId = new Map<string, string[]>();
+  for (const r of rows) {
+    if (r.kind !== "subagent" || isLifecycleSubagentReport(r.message_id)) continue;
+    const subId = subagentIdOfReport(r.message_id);
+    if (!subId) continue;
+    const list = bySubId.get(subId);
+    if (list) list.push(r.message_id);
+    else bySubId.set(subId, [r.message_id]);
+  }
+  const subIds = [...bySubId.keys()];
+  if (!subIds.length) return map;
+  const records = await db.all<{ id: string; origin_json: string; identity_json: string }>(
+    `SELECT id, origin_json, identity_json FROM subagents WHERE id IN (${subIds.map(() => "?").join(",")})`,
+    ...subIds,
+  );
+  for (const rec of records) {
+    try {
+      const origin = JSON.parse(rec.origin_json) as { sourceInputId?: unknown; domain?: unknown; inboundMail?: unknown; capabilities?: { coding?: unknown } };
+      const identity = JSON.parse(rec.identity_json) as { as?: { owner?: unknown } };
+      const sourceInputId = typeof origin.sourceInputId === "string" ? origin.sourceInputId : "";
+      const owner = identity?.as?.owner === true;
+      const domain = typeof origin.domain === "string" ? origin.domain : owner ? "owner" : "external";
+      const meta: SubagentBatchMeta = { sourceInputId, domain, inboundMail: Boolean(origin.inboundMail), coding: Boolean(origin.capabilities?.coding) };
+      for (const msgId of bySubId.get(rec.id) ?? []) map.set(msgId, meta);
+    } catch {}
+  }
+  return map;
+}
 type Admission = { completion: Promise<TurnResult> };
 
 export class ThreadDO extends DurableObject<Env> {
@@ -325,11 +353,14 @@ export class ThreadDO extends DurableObject<Env> {
       const waitForIdle = () => { if (!afterIdle && !this.idleWait) { this.idleWait = runtime.harness.waitForIdle(context).then(() => { this.idleWait = undefined; return this.requestPump(true); }); this.ctx.waitUntil(this.idleWait); } };
       pumping: for (;;) {
         let rows = (await this.database.all<InboundRow>("SELECT * FROM inbound WHERE status='queued' AND revoked=0 AND when_busy IS NULL ORDER BY rowid")).filter(r => !deferred.has(r.message_id));
+        const metas = await loadSubagentBatchMetas(this.database, rows);
         if (rows.length > 0 && rows.every(r => r.kind === "subagent" && !isLifecycleSubagentReport(r.message_id))) {
           const coalesceUntil = await readCoalesceUntil(this.ctx.storage);
           if (coalesceUntil !== undefined && Date.now() < coalesceUntil) {
             let waitingSibling = false;
+            const head = rows[0]!;
             for (const r of rows) {
+              if (r !== head && !canCoalesceSubagentRows(head, r, metas.get(head.message_id), metas.get(r.message_id))) break;
               if (await this.hasRunningSiblingReport(this.database, r.message_id)) { waitingSibling = true; break; }
             }
             if (waitingSibling) return;
@@ -343,9 +374,17 @@ export class ThreadDO extends DurableObject<Env> {
         if (admissible.length && await this.syncModel(runtime) === "deferred") { if (!this.switchCompacting) waitForIdle(); return; }
         for (let idx = 0; idx < admissible.length;) {
           const row = admissible[idx]!;
-          if (row.kind === "subagent" && !isLifecycleSubagentReport(row.message_id)) {
+          if (row.kind === "subagent") {
             let end = idx + 1;
-            while (end < admissible.length && sameSubagentBatchScope(row, admissible[end]!)) end++;
+            if (!isLifecycleSubagentReport(row.message_id)) {
+              while (end < admissible.length && canCoalesceSubagentRows(row, admissible[end]!, metas.get(row.message_id), metas.get(admissible[end]!.message_id))) end++;
+            }
+            if (!await this.idle(runtime)) {
+              waitForIdle();
+              for (let k = idx; k < end; k++) deferred.add(admissible[k]!.message_id);
+              idx = end;
+              continue;
+            }
             await this.admitSubagentBatch(runtime, admissible.slice(idx, end));
             idx = end;
             continue;
