@@ -337,3 +337,7 @@
     grid-template-columns: 1fr;
   }
 }
+
+#module-stage[data-module="model"] .fs-card {
+  contain: layout style;
+}

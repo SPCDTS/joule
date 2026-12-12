@@ -14,6 +14,7 @@ const request = (path: string, options: RequestInit = {}) =>
 test.beforeAll(async () => {
   const deadline = Date.now() + 90_000;
   const stableMs = process.env.JOULE_E2E_LOCAL_ORIGIN ? 0 : 30_000;
+  const pollMs = process.env.JOULE_E2E_LOCAL_ORIGIN ? 150 : 3000;
   let readySince: number | undefined;
   let reason = '尚未收到响应';
   do {
@@ -45,7 +46,7 @@ test.beforeAll(async () => {
       readySince = undefined;
       reason = error instanceof Error ? error.message : String(error);
     }
-    await delay(3000);
+    await delay(pollMs);
   } while (Date.now() < deadline);
   throw Error('等待测试部署就绪超时。' + reason);
 });

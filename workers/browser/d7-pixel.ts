@@ -85,21 +85,130 @@ function startPixelEngine(canvas: HTMLCanvasElement, cells: PixelCell[]): JouleP
   let pulseTime = -9999;
   let pulseX = LOGICAL_W * 0.5;
   let pulseY = LOGICAL_H * 0.5;
-  const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const reducedQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
+  let reducedMotion = reducedQuery.matches;
   let rafId: number | undefined;
+  let blinkTimer: ReturnType<typeof setTimeout> | undefined;
+  let blinkResetTimer: ReturnType<typeof setTimeout> | undefined;
   let heroVisible = true;
   let pageVisible = !document.hidden;
   let disposed = false;
 
-  const renderFrame = (now: number) => {
-    const isDark = document.body.classList.contains("dark");
-    const isEnergized = document.body.classList.contains("in-module");
+  const spriteCache = new Map<string, HTMLCanvasElement>();
+
+  const isInModule = () => document.body.classList.contains("in-module");
+
+  const getStaticSprite = (isDark: boolean, isEnergized: boolean, blinked: boolean): HTMLCanvasElement | null => {
+    const key = `${isDark ? "d" : "l"}:${isEnergized ? "e" : "i"}:${blinked ? "b" : "n"}`;
+    const cached = spriteCache.get(key);
+    if (cached) return cached;
+    const off = document.createElement("canvas");
+    off.width = Math.round(LOGICAL_W * dpr);
+    off.height = Math.round(LOGICAL_H * dpr);
+    const octx = off.getContext("2d");
+    if (!octx) return null;
+    octx.setTransform(dpr, 0, 0, dpr, 0, 0);
     const drawBlock = isDark ? Math.max(2, step - (isEnergized ? 0.18 : 0.65)) : block;
+    const energizedLift = isEnergized ? 26 : 0;
+    const coreGlow = isEnergized ? 42 : 0;
+    let lastFill = "";
+    for (let i = 0; i < cells.length; i++) {
+      const c = cells[i]!;
+      let fill: string;
+      if (blinked && c.isCore && c.gy >= 39 && c.gy <= 44) {
+        fill = isDark ? "rgb(36,46,58)" : "rgb(28,34,44)";
+      } else if (!isEnergized && (!c.isCore || coreGlow === 0)) {
+        fill = isDark ? c.darkFill : c.lightFill;
+      } else {
+        let rr = isDark ? c.darkR : c.r;
+        let gg = isDark ? c.darkG : c.g;
+        let bb = isDark ? c.darkB : c.b;
+        if (energizedLift > 0) {
+          rr = Math.min(255, rr + energizedLift);
+          gg = Math.min(255, gg + energizedLift + (c.isCyan ? 16 : 0));
+          bb = Math.min(255, bb + energizedLift + (c.isCyan ? 22 : 0));
+        }
+        if (c.isCore && coreGlow > 0) {
+          rr = Math.min(255, rr + coreGlow);
+          gg = Math.min(255, gg + coreGlow);
+        }
+        fill = `rgb(${rr},${gg},${bb})`;
+      }
+      if (fill !== lastFill) {
+        octx.fillStyle = fill;
+        lastFill = fill;
+      }
+      octx.fillRect(c.gx * step, c.gy * step, drawBlock, drawBlock);
+    }
+    spriteCache.set(key, off);
+    return off;
+  };
+
+  const resetCellsHome = () => {
+    for (let i = 0; i < cells.length; i++) {
+      const c = cells[i]!;
+      c.x = c.gx * step;
+      c.y = c.gy * step;
+      c.vx = 0;
+      c.vy = 0;
+    }
+  };
+
+  const blitStaticFrame = (blinked = false) => {
+    if (disposed) return;
+    const isDark = document.body.classList.contains("dark");
+    const isEnergized = isInModule();
+    ctx.clearRect(0, 0, LOGICAL_W, LOGICAL_H);
+    const sprite = getStaticSprite(isDark, isEnergized, blinked && !isEnergized);
+    if (sprite) {
+      ctx.drawImage(sprite, 0, 0, LOGICAL_W, LOGICAL_H);
+      return;
+    }
+    const drawBlock = isDark ? Math.max(2, step - (isEnergized ? 0.18 : 0.65)) : block;
+    for (let i = 0; i < cells.length; i++) {
+      const c = cells[i]!;
+      ctx.fillStyle = isDark ? c.darkFill : c.lightFill;
+      ctx.fillRect(c.gx * step, c.gy * step, drawBlock, drawBlock);
+    }
+  };
+
+  const clearBlinkTimers = () => {
+    if (blinkTimer !== undefined) {
+      clearTimeout(blinkTimer);
+      blinkTimer = undefined;
+    }
+    if (blinkResetTimer !== undefined) {
+      clearTimeout(blinkResetTimer);
+      blinkResetTimer = undefined;
+    }
+  };
+
+  const scheduleBlink = () => {
+    clearBlinkTimers();
+    if (disposed || reducedMotion || !heroVisible || !pageVisible || isInModule() || pointerActive || rafId !== undefined) {
+      return;
+    }
+    blinkTimer = setTimeout(() => {
+      blinkTimer = undefined;
+      if (disposed || reducedMotion || !heroVisible || !pageVisible || isInModule() || pointerActive || rafId !== undefined) {
+        return;
+      }
+      blitStaticFrame(true);
+      blinkResetTimer = setTimeout(() => {
+        blinkResetTimer = undefined;
+        if (!disposed && rafId === undefined) blitStaticFrame(false);
+        scheduleBlink();
+      }, 130);
+    }, 3600 + Math.round(Math.random() * 1800));
+  };
+
+  const renderInteractiveFrame = (now: number): boolean => {
+    const isDark = document.body.classList.contains("dark");
+    const drawBlock = isDark ? Math.max(2, step - 0.65) : block;
     const accentColor = isDark ? "#07bbd1" : "#0d7148";
-    const t = reducedMotion ? 0 : now;
-    const sweep = ((t * 0.048) % (PIXEL_COLS + PIXEL_ROWS + 40)) - 20;
+    const sweep = ((now * 0.048) % (PIXEL_COLS + PIXEL_ROWS + 40)) - 20;
     const pulseElapsed = now - pulseTime;
-    const pulseRadius = !reducedMotion && pulseElapsed >= 0 && pulseElapsed < 800 ? pulseElapsed * 0.68 : -1;
+    const pulseRadius = pulseElapsed >= 0 && pulseElapsed < 800 ? pulseElapsed * 0.68 : -1;
     const pulseDecay = pulseRadius > 0 ? 1 - pulseElapsed / 800 : 0;
     const pulseMin = Math.max(0, pulseRadius - 38);
     const pulseMax = pulseRadius + 38;
@@ -107,24 +216,21 @@ function startPixelEngine(canvas: HTMLCanvasElement, cells: PixelCell[]): JouleP
     const pulseMaxSq = pulseMax * pulseMax;
     const hoverRadSq = 88 * 88;
     const halfBlock = block * 0.5;
-    const energizedLift = isEnergized ? 26 : 0;
-    const coreGlow = isEnergized
-      ? (reducedMotion ? 42 : 28 + Math.round((Math.sin(t * 6e-3) * 0.5 + 0.5) * 34))
-      : (reducedMotion ? 0 : Math.round((Math.sin(t * 5e-3) * 0.5 + 0.5) * 34));
+    const coreGlow = Math.round((Math.sin(now * 5e-3) * 0.5 + 0.5) * 34);
+    let anyMoving = pointerActive || pulseRadius > 0;
     let lastFill = "";
     ctx.clearRect(0, 0, LOGICAL_W, LOGICAL_H);
 
     for (let i = 0; i < cells.length; i++) {
       const c = cells[i]!;
-      const sway = reducedMotion ? 0 : Math.sin(t * 24e-4 + c.gx * 0.1 + c.gy * 0.06) * 1.1;
       const homeX = c.gx * step;
-      const homeY = c.gy * step + sway;
+      const homeY = c.gy * step;
       let fx = 0;
       let fy = 0;
       let hoverFactor = 0;
       const cx = c.x + halfBlock;
       const cy = c.y + halfBlock;
-      if (pointerActive && !reducedMotion) {
+      if (pointerActive) {
         const dx = cx - pointerX;
         const dy = cy - pointerY;
         const distSq = dx * dx + dy * dy;
@@ -152,33 +258,27 @@ function startPixelEngine(canvas: HTMLCanvasElement, cells: PixelCell[]): JouleP
           }
         }
       }
-      if (reducedMotion) {
-        c.x = homeX;
-        c.y = homeY;
-      } else {
-        c.vx = (c.vx + (homeX - c.x) * 0.14 + fx) * 0.74;
-        c.vy = (c.vy + (homeY - c.y) * 0.14 + fy) * 0.74;
-        c.x += c.vx;
-        c.y += c.vy;
+      c.vx = (c.vx + (homeX - c.x) * 0.14 + fx) * 0.74;
+      c.vy = (c.vy + (homeY - c.y) * 0.14 + fy) * 0.74;
+      c.x += c.vx;
+      c.y += c.vy;
+      if (!anyMoving && (Math.abs(homeX - c.x) > 0.08 || Math.abs(homeY - c.y) > 0.08 || Math.abs(c.vx) > 0.08 || Math.abs(c.vy) > 0.08)) {
+        anyMoving = true;
       }
+
       const boost = Math.max(hoverFactor * 75, shockFactor * 110);
       let cyanLift = 0;
-      if (c.isCyan && !reducedMotion) {
+      if (c.isCyan) {
         const glint = Math.max(0, 1 - Math.abs(c.gx + c.gy - sweep) / 8);
         if (glint > 0.1) cyanLift = Math.round(glint * 46);
       }
       let fill: string;
-      if (!isEnergized && boost <= 1 && cyanLift === 0 && (!c.isCore || coreGlow === 0)) {
+      if (boost <= 1 && cyanLift === 0 && (!c.isCore || coreGlow === 0)) {
         fill = isDark ? c.darkFill : c.lightFill;
       } else {
         let rr = isDark ? c.darkR : c.r;
         let gg = isDark ? c.darkG : c.g;
         let bb = isDark ? c.darkB : c.b;
-        if (energizedLift > 0) {
-          rr = Math.min(255, rr + energizedLift);
-          gg = Math.min(255, gg + energizedLift + (c.isCyan ? 16 : 0));
-          bb = Math.min(255, bb + energizedLift + (c.isCyan ? 22 : 0));
-        }
         if (c.isCore && coreGlow > 0) {
           rr = Math.min(255, rr + coreGlow);
           gg = Math.min(255, gg + coreGlow);
@@ -199,7 +299,8 @@ function startPixelEngine(canvas: HTMLCanvasElement, cells: PixelCell[]): JouleP
       }
       ctx.fillRect(c.x, c.y, drawBlock, drawBlock);
     }
-    if (pointerActive && !reducedMotion) {
+
+    if (pointerActive) {
       ctx.save();
       ctx.strokeStyle = accentColor;
       ctx.lineWidth = 1;
@@ -216,38 +317,64 @@ function startPixelEngine(canvas: HTMLCanvasElement, cells: PixelCell[]): JouleP
       ctx.stroke();
       ctx.restore();
     }
+    return anyMoving;
   };
 
-  const loop = (now: number) => {
-    if (disposed) return;
-    renderFrame(now);
-    if (!reducedMotion && heroVisible && pageVisible) {
-      rafId = window.requestAnimationFrame(loop);
-    } else {
-      rafId = undefined;
-    }
-  };
-
-  const syncLoop = () => {
-    if (disposed) return;
-    if (reducedMotion) {
-      renderFrame(performance.now());
-      return;
-    }
-    if (heroVisible && pageVisible) {
-      if (rafId === undefined) rafId = window.requestAnimationFrame(loop);
-    } else if (rafId !== undefined) {
+  const stopLoop = () => {
+    if (rafId !== undefined) {
       window.cancelAnimationFrame(rafId);
       rafId = undefined;
     }
   };
 
+  const loop = (now: number) => {
+    rafId = undefined;
+    if (disposed) return;
+    if (reducedMotion || !heroVisible || !pageVisible || isInModule()) {
+      resetCellsHome();
+      blitStaticFrame(false);
+      scheduleBlink();
+      return;
+    }
+    const keepGoing = renderInteractiveFrame(now);
+    if (keepGoing) {
+      rafId = window.requestAnimationFrame(loop);
+    } else {
+      resetCellsHome();
+      blitStaticFrame(false);
+      scheduleBlink();
+    }
+  };
+
+  const syncState = () => {
+    if (disposed) return;
+    const canAnimate = !reducedMotion && heroVisible && pageVisible && !isInModule();
+    const hasInteractive = pointerActive || (performance.now() - pulseTime < 800);
+    if (!canAnimate) {
+      pointerActive = false;
+      stopLoop();
+      clearBlinkTimers();
+      resetCellsHome();
+      blitStaticFrame(false);
+      return;
+    }
+    if (hasInteractive) {
+      clearBlinkTimers();
+      if (rafId === undefined) rafId = window.requestAnimationFrame(loop);
+    } else if (rafId === undefined) {
+      blitStaticFrame(false);
+      scheduleBlink();
+    }
+  };
+
   const updatePointer = (e: PointerEvent) => {
+    if (isInModule() || reducedMotion) return;
     const rect = canvas.getBoundingClientRect();
     if (!rect.width || !rect.height) return;
     pointerX = ((e.clientX - rect.left) / rect.width) * LOGICAL_W;
     pointerY = ((e.clientY - rect.top) / rect.height) * LOGICAL_H;
     pointerActive = true;
+    syncState();
   };
   const onPointerLeave = () => {
     pointerActive = false;
@@ -255,49 +382,83 @@ function startPixelEngine(canvas: HTMLCanvasElement, cells: PixelCell[]): JouleP
     pointerY = -9999;
   };
   const onPointerDown = (e: PointerEvent) => {
+    if (isInModule() || reducedMotion) return;
     updatePointer(e);
     pulseTime = performance.now();
     pulseX = pointerX;
     pulseY = pointerY;
+    syncState();
   };
   const onVisibilityChange = () => {
     pageVisible = !document.hidden;
-    syncLoop();
+    syncState();
   };
+  const onReducedMotionChange = (e: MediaQueryListEvent) => {
+    reducedMotion = e.matches;
+    syncState();
+  };
+
   canvas.addEventListener("pointermove", updatePointer);
   canvas.addEventListener("pointerenter", updatePointer);
   canvas.addEventListener("pointerleave", onPointerLeave);
   canvas.addEventListener("pointerdown", onPointerDown);
   document.addEventListener("visibilitychange", onVisibilityChange);
+  reducedQuery.addEventListener("change", onReducedMotionChange);
+
   let heroIo: IntersectionObserver | undefined;
   if ("IntersectionObserver" in window) {
     heroIo = new IntersectionObserver(
       (entries) => {
         for (const entry of entries) heroVisible = entry.isIntersecting;
-        syncLoop();
+        syncState();
       },
-      { threshold: 0.02 }
+      { threshold: 0.02 },
     );
     heroIo.observe(canvas);
   }
-  syncLoop();
+
+  let bodyMo: MutationObserver | undefined;
+  if (typeof MutationObserver !== "undefined" && document.body) {
+    bodyMo = new MutationObserver(() => syncState());
+    bodyMo.observe(document.body, { attributes: true, attributeFilter: ["class"] });
+  }
+
+  // Initial crisp paint with 0 idle rAF frames.
+  blitStaticFrame(false);
+  scheduleBlink();
+
   return {
     redraw: () => {
-      if (!disposed) renderFrame(performance.now());
+      if (disposed) return;
+      if (isInModule() || reducedMotion || !heroVisible || !pageVisible) {
+        pointerActive = false;
+        stopLoop();
+        clearBlinkTimers();
+        resetCellsHome();
+        blitStaticFrame(false);
+      } else if (rafId === undefined) {
+        blitStaticFrame(false);
+        scheduleBlink();
+      }
     },
     dispose: () => {
       if (disposed) return;
       disposed = true;
-      if (rafId !== undefined) {
-        window.cancelAnimationFrame(rafId);
-        rafId = undefined;
-      }
+      stopLoop();
+      clearBlinkTimers();
       canvas.removeEventListener("pointermove", updatePointer);
       canvas.removeEventListener("pointerenter", updatePointer);
       canvas.removeEventListener("pointerleave", onPointerLeave);
       canvas.removeEventListener("pointerdown", onPointerDown);
       document.removeEventListener("visibilitychange", onVisibilityChange);
+      reducedQuery.removeEventListener("change", onReducedMotionChange);
       heroIo?.disconnect();
+      bodyMo?.disconnect();
+      for (const off of spriteCache.values()) {
+        off.width = 0;
+        off.height = 0;
+      }
+      spriteCache.clear();
     },
   };
 }

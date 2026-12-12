@@ -110,7 +110,7 @@ function buildTranscriptHTML(ioText: string): string {
   const lines = raw.split("\n");
   const blocks: { role: string; lines: string[] }[] = [];
   for (const line of lines) {
-    const match = /^\[([a-zA-Z0-9_-]+)\]\s*(.*)$/.exec(line);
+    const match = /^\[([a-zA-Z0-9_:-]+)\]\s*(.*)$/.exec(line);
     if (match) {
       blocks.push({ role: match[1]!.toLowerCase(), lines: [match[2] ?? ""] });
     } else if (blocks.length > 0) {
@@ -122,14 +122,62 @@ function buildTranscriptHTML(ioText: string): string {
 
   return blocks
     .map((blk) => {
-      const roleCls = blk.role === "user" ? "is-user" : blk.role === "assistant" ? "is-assistant" : "";
+      const baseRole = blk.role.split(":")[0] || blk.role;
+      const roleCls = baseRole === "user" ? "is-user" : baseRole === "assistant" ? "is-assistant" : "";
       const roleLabel = blk.role === "trace" ? "摘要" : blk.role.toUpperCase();
-      return `<div class="u-turn-msg ${roleCls}"><span class="u-turn-role">${escapeHtml(roleLabel)}</span><div class="u-turn-text">${escapeHtml(blk.lines.join("\n"))}</div></div>`;
+      const bodyText = blk.lines.join("\n").trim();
+      return `<div class="u-turn-msg ${roleCls}"><span class="u-turn-role">${escapeHtml(roleLabel)}</span><div class="u-turn-text${bodyText ? "" : " muted"}">${escapeHtml(bodyText || "（仅结构化调用 / 无文本正文）")}</div></div>`;
     })
     .join("");
 }
 
-function buildReaderHTML(item: RequestItem | null): string {
+function buildContextSnapshotHTML(item: RequestItem, snapshotOpen: boolean, snapshotLimit: number): string {
+  const msgs = item.contextMessages ?? [];
+  const totalMsgs = Math.max(item.rawMessages, msgs.length);
+  const limit = Math.max(20, snapshotLimit || 40);
+  const sliceStart = Math.max(0, msgs.length - limit);
+  const sliced = msgs.slice(sliceStart);
+  const hiddenCaptured = sliceStart;
+  const omittedCapture = Math.max(0, item.rawMessages - msgs.length);
+
+  const listHTML = sliced
+    .map((m, idx) => {
+      const roleLabel = `${m.role}${m.toolName ? `:${m.toolName}` : ""}`.toUpperCase();
+      const text = m.text.trim();
+      const preview =
+        text.length > 600
+          ? `${text.slice(0, 600)}…`
+          : text || (m.chars ? `（早期上下文 · ${m.chars} chars 已由预算截断）` : "（空消息）");
+      const roleCls = m.role === "user" ? "is-user" : m.role === "assistant" ? "is-assistant" : "";
+      return `<div class="u-ctx-msg ${roleCls}">
+        <div class="u-ctx-msg-head"><span class="u-turn-role">#${sliceStart + idx + 1} · ${escapeHtml(roleLabel)}</span>${m.chars ? `<span class="mono muted" style="font-size:10px">${m.chars} chars</span>` : ""}</div>
+        <div class="u-ctx-msg-body${text ? "" : " muted"}">${escapeHtml(preview)}</div>
+      </div>`;
+    })
+    .join("");
+
+  return `
+    <details class="fs-drawer" id="u-ctx-drawer" ${snapshotOpen ? "open" : ""}>
+      <summary>上下文快照 · ${totalMsgs} 消息</summary>
+      <div class="fs-drawer-body">
+        <div class="u-ctx-sec-lbl">SYSTEM PROMPT</div>
+        <pre class="u-sys-code">${escapeHtml(item.system)}</pre>
+        ${
+          msgs.length > 0
+            ? `<div class="u-ctx-meta">
+                <span>已捕获最近 ${msgs.length} 条${omittedCapture > 0 ? `（另有 ${omittedCapture} 条更早消息未入快照）` : ""} · 当前展示 ${sliced.length} 条</span>
+                ${hiddenCaptured > 0 ? `<button type="button" class="px-btn sm" id="u-ctx-more">加载更早消息 (+${Math.min(40, hiddenCaptured)})</button>` : ""}
+              </div>
+              <div class="u-ctx-list">${listHTML}</div>`
+            : item.rawMessages > 0
+              ? `<div class="mono muted" style="font-size:11.5px">共 ${item.rawMessages} 条消息；当前详情为精简元数据视图</div>`
+              : ""
+        }
+      </div>
+    </details>`;
+}
+
+function buildReaderHTML(item: RequestItem | null, snapshotOpen: boolean, snapshotLimit: number): string {
   if (!item) {
     return emptyPlateHTML("EMPTY", "无匹配请求", "调整周期或筛选条件以查看对话转录与令牌分布");
   }
@@ -172,12 +220,7 @@ function buildReaderHTML(item: RequestItem | null): string {
     </div>
     ${item.tools.length ? `<div class="hw-chip-list">${item.tools.map((t) => `<span class="hw-sub-pill">${escapeHtml(t)}</span>`).join("")}</div>` : ""}
     <div class="u-transcript">${buildTranscriptHTML(item.io)}</div>
-    <details class="fs-drawer">
-      <summary>上下文快照 · ${item.rawMessages} 消息</summary>
-      <div class="fs-drawer-body">
-        <pre class="u-sys-code">${escapeHtml(item.system)}</pre>
-      </div>
-    </details>`;
+    ${buildContextSnapshotHTML(item, snapshotOpen, snapshotLimit)}`;
 }
 
 export function renderUsage(
@@ -372,7 +415,7 @@ export function renderUsage(
           ${pagerHTML("u-pg", u.page, total)}
         </section>
         <section class="fs-card u-reader-card">
-          ${buildReaderHTML(selectedReq)}
+          ${buildReaderHTML(selectedReq, u.snapshotOpen, u.snapshotLimit)}
         </section>
       </div>
     </div>
@@ -453,6 +496,15 @@ export function renderUsage(
       if (targetId) void ctx.sync.openRequestDetail(targetId);
     }),
   );
+  const ctxDrawer = el.querySelector<HTMLDetailsElement>("#u-ctx-drawer");
+  ctxDrawer?.addEventListener("toggle", () => {
+    u.snapshotOpen = ctxDrawer.open;
+  });
+  el.querySelector("#u-ctx-more")?.addEventListener("click", () => {
+    u.snapshotOpen = true;
+    u.snapshotLimit = (u.snapshotLimit || 40) + 40;
+    renderUsage(el, state, ctx, { totalIn, totalOut });
+  });
   el.querySelectorAll<HTMLElement>("[data-req-locate]").forEach((locateEl) =>
     locateEl.addEventListener("click", (e) => {
       e.stopPropagation();

@@ -495,7 +495,7 @@ function renderScheduleCardHTML(
         </div>
       </div>
       ${item.pauseReason ? `<div class="px-badge warn">暂停原因 · ${escapeHtml(item.pauseReason)}</div>` : ""}
-      <div class="cron-card-prompt ${isSelected ? "" : "is-clamped"}">${escapeHtml(item.prompt)}</div>
+      <div class="cron-card-prompt"><span class="cron-card-prompt-text ${isSelected ? "" : "is-clamped"}">${escapeHtml(item.prompt)}</span></div>
       ${runsHTML}
       <div class="cron-card-foot">
         <span class="cron-card-rrule" title="${escapeHtml(ruleCodeText)}">${escapeHtml(ruleCodeText)}</span>

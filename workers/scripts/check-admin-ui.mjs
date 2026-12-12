@@ -20,7 +20,7 @@ const server = createServer((req, res) => {
   const pathname = new URL(req.url || "/", "http://127.0.0.1").pathname;
   const f = files[pathname];
   if (!f) { res.writeHead(404).end(); return; }
-  res.setHeader("content-security-policy", "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:");
+  res.setHeader("content-security-policy", "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:");
   res.setHeader("cache-control", "no-store");
   res.writeHead(200, { "content-type": f[0] }).end(f[1]);
 });

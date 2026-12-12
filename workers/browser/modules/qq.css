@@ -252,3 +252,7 @@
     display: none;
   }
 }
+
+#module-stage[data-module="qq"] .fs-card {
+  contain: layout style;
+}

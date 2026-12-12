@@ -272,3 +272,13 @@
     overflow: visible;
   }
 }
+
+#module-stage[data-module="events"] .fs-card,
+#module-stage[data-module="events"] .ev-timeline-card {
+  contain: layout style;
+}
+
+#module-stage[data-module="events"] .ev-tl-item {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 48px;
+}

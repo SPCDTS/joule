@@ -63,6 +63,13 @@
   min-width: 0;
 }
 
+#module-stage[data-module="diag"] .diag-core-top-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
 #module-stage[data-module="diag"] .diag-core-name {
   font-family: var(--mono);
   font-size: 12px;
@@ -92,10 +99,10 @@
 #module-stage[data-module="diag"] .diag-core-note {
   font-family: var(--mono);
   font-size: 11px;
+  line-height: 1.35;
   color: var(--muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+  word-break: break-word;
 }
 
 #module-stage[data-module="diag"] .diag-core-tile.is-err .diag-core-note,
@@ -323,10 +330,40 @@
   flex-shrink: 0;
 }
 
+#module-stage[data-module="diag"] .policy-cell.is-locked.is-locked-allow {
+  border-color: rgba(7, 187, 209, 0.52);
+  background: rgba(7, 187, 209, 0.14);
+  color: var(--ice);
+  font-size: 11px;
+  letter-spacing: -0.05em;
+  opacity: 0.94;
+}
+
 /* Alerts: Master-Detail Cards + Incident Dossier */
+#module-stage[data-module="diag"] .diag-alerts-split {
+  align-items: start;
+}
+
 #module-stage[data-module="diag"] .diag-alerts-list-card,
 #module-stage[data-module="diag"] .diag-dossier-card {
   gap: 10px;
+  align-self: start;
+  max-height: 100%;
+}
+
+#module-stage[data-module="diag"] .diag-dossier-card .hd-spec-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+#module-stage[data-module="diag"] .diag-dossier-card .hd-spec-row {
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+}
+
+#module-stage[data-module="diag"] .diag-dossier-card .hd-spec-v {
+  white-space: normal;
+  word-break: break-word;
+  text-align: right;
 }
 
 #module-stage[data-module="diag"] .diag-alert-card {
@@ -384,8 +421,9 @@
 }
 
 #module-stage[data-module="diag"] .diag-incident-body {
-  flex: 1 1 auto;
-  min-height: 110px;
+  flex: 0 1 auto;
+  min-height: 56px;
+  max-height: 360px;
   overflow-y: auto;
   padding: 12px 14px;
   border: 1px solid var(--line);
@@ -609,4 +647,18 @@
     white-space: normal;
     line-height: 1.3;
   }
+
+  #module-stage[data-module="diag"] .diag-dossier-card .hd-spec-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+#module-stage[data-module="diag"] .fs-card,
+#module-stage[data-module="diag"] .diag-alert-card {
+  contain: layout style;
+}
+
+#module-stage[data-module="diag"] .diag-log-line {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 48px;
 }

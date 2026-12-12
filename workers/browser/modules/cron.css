@@ -200,9 +200,13 @@
   word-break: break-word;
 }
 
-#module-stage[data-module="cron"] .cron-card-prompt.is-clamped {
+#module-stage[data-module="cron"] .cron-card-prompt-text {
+  display: block;
+}
+
+#module-stage[data-module="cron"] .cron-card-prompt-text.is-clamped {
   display: -webkit-box;
-  -webkit-line-clamp: 2;
+  -webkit-line-clamp: 3;
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
@@ -375,4 +379,9 @@
   #module-stage[data-module="cron"] .cron-form-grid {
     grid-template-columns: minmax(0, 1fr);
   }
+}
+
+#module-stage[data-module="cron"] .fs-card,
+#module-stage[data-module="cron"] .cron-card {
+  contain: layout style;
 }

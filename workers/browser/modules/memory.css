@@ -309,7 +309,29 @@
   font-size: 11px;
 }
 
+#module-stage[data-module="memory"] .hd-spec-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+#module-stage[data-module="memory"] .hd-spec-row {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
+#module-stage[data-module="memory"] .hd-spec-k {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+#module-stage[data-module="memory"] .hd-spec-v {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
 @media (max-width: 820px) {
+  #module-stage[data-module="memory"] .hd-spec-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
   #module-stage[data-module="memory"] .mem-skill-studio-split {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -325,4 +347,15 @@
   #module-stage[data-module="memory"] .mem-skill-editor {
     min-height: 240px;
   }
+}
+
+#module-stage[data-module="memory"] .fs-card,
+#module-stage[data-module="memory"] .mem-card {
+  contain: layout style;
+}
+
+#module-stage[data-module="memory"] .mem-card,
+#module-stage[data-module="memory"] .mem-com-card {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 48px;
 }

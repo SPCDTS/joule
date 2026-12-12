@@ -1,7 +1,7 @@
 import { loginSession, readToken, restoreSession, seedCookieSessionHint } from "./api";
 import type { JoulePixelHandle } from "./d7-pixel";
 
-async function startPreAuthBoot(): Promise<void> {
+function startPreAuthBoot(): void {
   const loginForm = document.getElementById("login-form") as HTMLFormElement;
   const loginToken = document.getElementById("login-token") as HTMLInputElement;
   const loginMessage = document.getElementById("login-message")!;
@@ -14,6 +14,11 @@ async function startPreAuthBoot(): Promise<void> {
   loginForm.hidden = false;
   commandBox.hidden = true;
   logoutBtn.hidden = true;
+
+  let booted = false;
+  let loginInFlight = false;
+  const ac = new AbortController();
+  const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
   const pixelPromise: Promise<JoulePixelHandle | null> | null = jouleCanvas
     ? import("./d7-pixel")
@@ -28,22 +33,6 @@ async function startPreAuthBoot(): Promise<void> {
   seedCookieSessionHint();
   const hasHint = Boolean(readToken());
   const eagerAppPromise = hasHint ? import("./d7-app") : null;
-  const restored = await restoreSession(true).catch(() => false);
-
-  if (restored) {
-    const { bootD7App } = await (eagerAppPromise ?? import("./d7-app"));
-    bootD7App({ preauthenticated: true, pixelPromise });
-    return;
-  }
-
-  let booted = false;
-  let loginInFlight = false;
-  const ac = new AbortController();
-  const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-
-  requestAnimationFrame(() => {
-    if (!booted) loginToken.focus({ preventScroll: true });
-  });
 
   const showError = (msg: string) => {
     loginMessage.textContent = msg;
@@ -59,6 +48,7 @@ async function startPreAuthBoot(): Promise<void> {
     });
   };
 
+  // Register submit and input handlers synchronously so fast clicks never trigger native form GET reload.
   loginForm.addEventListener(
     "submit",
     (e) => {
@@ -105,10 +95,14 @@ async function startPreAuthBoot(): Promise<void> {
   loginToken.addEventListener("focus", () => loginForm.classList.add("focused"), { signal: ac.signal });
   loginToken.addEventListener("blur", () => loginForm.classList.remove("focused"), { signal: ac.signal });
   loginToken.addEventListener("pointerdown", (e) => e.stopPropagation(), { signal: ac.signal });
-  jouleWrap.addEventListener("click", (e) => {
-    e.stopPropagation();
-    loginToken.focus({ preventScroll: true });
-  }, { signal: ac.signal });
+  jouleWrap.addEventListener(
+    "click",
+    (e) => {
+      e.stopPropagation();
+      loginToken.focus({ preventScroll: true });
+    },
+    { signal: ac.signal },
+  );
   document.addEventListener(
     "keydown",
     (e) => {
@@ -120,6 +114,22 @@ async function startPreAuthBoot(): Promise<void> {
     },
     { signal: ac.signal },
   );
+
+  void restoreSession(true)
+    .catch(() => false)
+    .then(async (restored) => {
+      if (booted) return;
+      if (restored) {
+        booted = true;
+        ac.abort();
+        const { bootD7App } = await (eagerAppPromise ?? import("./d7-app"));
+        bootD7App({ preauthenticated: true, pixelPromise });
+        return;
+      }
+      requestAnimationFrame(() => {
+        if (!booted) loginToken.focus({ preventScroll: true });
+      });
+    });
 }
 
-void startPreAuthBoot();
+startPreAuthBoot();
