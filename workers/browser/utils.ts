@@ -37,6 +37,7 @@ const ERRORS: Record<string, string> = {
   busy: "会话正在运行或压缩，请先停止或等待完成后重试",
   invalid_cursor: "历史分页标记已失效，请重新打开历史",
   conflict: "数据已被别处修改，请确认最新值后再保存",
+  mind_memory_conflict: "同一领域、可见性与关联对象下已存在相同内容的有效记忆",
   invalid_request: "请求格式不正确",
   invalid_json: "请求格式不正确",
   invalid_query: "查询参数不正确",

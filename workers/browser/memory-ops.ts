@@ -67,7 +67,7 @@ function memoryEditor(row?: MindMemoryRow) {
       const entry: Record<string, unknown> = { text: txt, domain: domain.value, visibility: visibility.value, ...(kindVal ? { kind: kindVal } : {}), subjectPersonId: subjectVal || null };
       save.disabled = true; await api(row ? "PUT" : "POST", row ? "/admin/mind/memories/" + encodeURIComponent(row.id) : "/admin/mind/memories", entry);
       notice("记忆已保存"); if (version === mm.version) dlg("memory-detail").close(); await loadMemory();
-    } catch (err) { result.textContent = err instanceof Error && !(err instanceof ApiError) ? err.message : "保存失败。"; save.disabled = false; }
+    } catch (err) { result.textContent = err instanceof ApiError ? describe(err) : err instanceof Error ? err.message : "保存失败。"; save.disabled = false; }
   });
   $("memory-detail-title").textContent = row ? "编辑大脑记忆" : "新增大脑记忆";
   $("memory-detail-body").replaceChildren(form); if (!dlg("memory-detail").open) dlg("memory-detail").showModal();
