@@ -9,6 +9,16 @@ type SearchToken = { term: string; weight: number };
 export const normalizeMemorySearchText = (text: string) =>
   text.normalize("NFKC").replace(/\s+/g, " ").trim().toLowerCase();
 
+export function extractHanContentSpans(text: string): string[] {
+  const q = normalizeMemorySearchText(text);
+  const out: string[] = [];
+  for (const [run] of q.matchAll(/\p{Script=Han}+/gu)) {
+    const spans = run.split(ZH_SPLIT).filter(Boolean);
+    out.push(...(spans.length ? spans : (run.length >= 2 && !CHAR_STOP.has(run[0]!) ? [run] : [])));
+  }
+  return out;
+}
+
 export function segmentQueryTokens(query: string, maxTokens = 10): SearchToken[] {
   const q = normalizeMemorySearchText(query); if (!q) return [];
   const weights = new Map<string, number>();
@@ -22,16 +32,13 @@ export function segmentQueryTokens(query: string, maxTokens = 10): SearchToken[]
   }
   for (const [ascii] of q.matchAll(/[a-z0-9][a-z0-9_.-]*/gi)) { const c = ascii.replace(/^[._-]+|[._-]+$/g, ""); if (c.length >= 2 && !EN_STOP.has(c)) add(c, 1.25 + Math.min(0.55, c.length * 0.06)); }
   const multi: string[] = [], single: string[] = [];
-  for (const [run] of q.matchAll(/\p{Script=Han}+/gu)) {
-    const spans = run.split(ZH_SPLIT).filter(Boolean);
-    for (const span of spans.length ? spans : (run.length >= 2 && !CHAR_STOP.has(run[0]!) ? [run] : [])) {
-      if (span.length >= 2 && span.length <= 4 && !ZH_STOP.has(span)) { multi.push(span); add(span, 1.35 + (span.length - 2) * 0.2); }
-      for (const p of ZH_SEGMENTER.segment(span)) {
-        const seg = p.isWordLike ? p.segment.trim() : ""; if (!seg || !/\p{Script=Han}/u.test(seg) || ZH_STOP.has(seg)) continue;
-        if (seg.length === 1) { if (!CHAR_STOP.has(seg)) single.push(seg); continue; }
-        multi.push(seg); add(seg, 1.1 + Math.min(0.8, (seg.length - 1) * 0.25));
-        for (let i = 0; seg.length >= 4 && i + 2 <= seg.length; i++) { const bi = seg.slice(i, i + 2); if (!ZH_STOP.has(bi) && !CHAR_STOP.has(bi[0]!) && !CHAR_STOP.has(bi[1]!)) add(bi, 0.65); }
-      }
+  for (const span of extractHanContentSpans(q)) {
+    if (span.length >= 2 && span.length <= 4 && !ZH_STOP.has(span)) { multi.push(span); add(span, 1.35 + (span.length - 2) * 0.2); }
+    for (const p of ZH_SEGMENTER.segment(span)) {
+      const seg = p.isWordLike ? p.segment.trim() : ""; if (!seg || !/\p{Script=Han}/u.test(seg) || ZH_STOP.has(seg)) continue;
+      if (seg.length === 1) { if (!CHAR_STOP.has(seg)) single.push(seg); continue; }
+      multi.push(seg); add(seg, 1.1 + Math.min(0.8, (seg.length - 1) * 0.25));
+      for (let i = 0; seg.length >= 4 && i + 2 <= seg.length; i++) { const bi = seg.slice(i, i + 2); if (!ZH_STOP.has(bi) && !CHAR_STOP.has(bi[0]!) && !CHAR_STOP.has(bi[1]!)) add(bi, 0.65); }
     }
   }
   for (const ch of single) if (!multi.some(w => w.includes(ch))) add(ch, 0.8);

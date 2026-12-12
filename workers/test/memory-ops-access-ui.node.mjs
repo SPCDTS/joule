@@ -9,7 +9,7 @@ test("memory-ops 视图覆盖 MindDO 记忆乱序保护、遗忘操作、Skill �
   window.confirm = () => true;
 
   const calls = [];
-  let waits = [], holdFirstMemory = false, memStatusView = "active";
+  let waits = [], holdFirstMemory = false, memStatusView = "active", consolidateFail = true;
   const memRow = (text, id = "m-1", domain = "owner", status = "active") => ({ id, domain, visibility: "owner_private", trust: "owner_direct", kind: "fact", text, subjectPersonId: null, sourceThread: "owner", author: "dashboard", dueAt: null, doneAt: null, status, createdAt: 1000, updatedAt: 1000 });
   globalThis.fetch = async (path, opts) => {
     const method = opts?.method ?? "GET", url = String(path), body = opts?.body ? JSON.parse(opts.body) : undefined;
@@ -64,7 +64,9 @@ test("memory-ops 视图覆盖 MindDO 记忆乱序保护、遗忘操作、Skill �
     if (url === "/admin/mailboxes") return Response.json({ domain: "mail.example.test", configured: true, addresses: ["bot@mail.example.test"] });
     if (url.startsWith("/admin/mail/messages?")) return Response.json({ messages: [{ id: "a".repeat(64), at: Date.now(), status: "received", sender: "alice@example.test", recipient: "bot@mail.example.test", subject: "测试邮件" }], next: null });
     if (url === `/admin/mail/messages/${"a".repeat(64)}`) return Response.json({ message: { id: "a".repeat(64), at: Date.now(), status: "received", sender: "alice@example.test", recipient: "bot@mail.example.test", replyTo: "alice@example.test", subject: "测试邮件" }, text: "正文", attachments: ["spec.pdf"] });
-    if (url === "/admin/mind/consolidate") return Response.json({ error: "unavailable" }, { status: 500 });
+    if (url === "/admin/mind/consolidate") return consolidateFail
+      ? Response.json({ error: "unavailable" }, { status: 500 })
+      : Response.json({ kind: "consolidate", status: "ok", dedup: 1, semantic: { status: "consolidated", clusters: 1, candidates: 2, merged: 1, superseded: 1, forgotten: 2 }, profile: "synthesized", ms: 20 });
     if (["/admin/github/connect/complete", "/admin/github/connect/sync", "/admin/github/connect/disconnect", "/admin/github/config", "/admin/github/capabilities/refresh"].includes(url)) return Response.json({ ok: true });
     throw new Error("unexpected " + method + " " + url);
   };
@@ -164,6 +166,13 @@ test("memory-ops 视图覆盖 MindDO 记忆乱序保护、遗忘操作、Skill �
   await click(document.getElementById("mem-consolidate"));
   await settle();
   assert.match(document.getElementById("status").textContent, /服务暂不可用/);
+  assert.equal(unhandled, 0);
+
+  // Successful consolidation surfaces semantic + dedup + profile summary cleanly
+  consolidateFail = false;
+  await click(document.getElementById("mem-consolidate"));
+  await settle();
+  assert.match(document.getElementById("status").textContent, /精确去重 1 条；语义整理遗忘 2 条（重复 1、替代 1）；已自动合并更新画像/);
   assert.equal(unhandled, 0);
   } finally {
     process.off("unhandledRejection", onUnhandled);
