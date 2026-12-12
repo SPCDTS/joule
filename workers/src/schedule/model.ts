@@ -3,9 +3,21 @@ import { Type } from "typebox";
 import { Check } from "typebox/value";
 import { BEIJING_OFFSET_MS as SHANGHAI_OFFSET_MS, beijingShortTime } from "../memory/types";
 import { cleanName } from "../policy";
+import {
+  MAX_LUNAR_YEAR,
+  MIN_LUNAR_YEAR,
+  formatLunarRuleZh,
+  lunarDateLabelAt,
+  missedLunarFires,
+  nextLunarFireAt,
+  validateLunarRule,
+  type LunarLeapPolicy,
+  type LunarRule,
+} from "../shared/lunar";
 
+export { formatLunarRuleZh, type LunarLeapPolicy, type LunarRule };
 export type ScheduleConversation = "owner";
-export type ScheduleRule = { kind: "rrule"; rrule: string; dtstart: number } | { kind: "at"; at: number };
+export type ScheduleRule = { kind: "rrule"; rrule: string; dtstart: number } | { kind: "at"; at: number } | LunarRule;
 export type ScheduleStatus = "active" | "paused" | "completed";
 export type ScheduleRunStatus = "queued" | "running" | "sent" | "silent" | "failed" | "skipped";
 export interface ScheduleRun {
@@ -23,9 +35,29 @@ export type UpdateSchedule = Partial<Pick<Schedule, "name" | "prompt" | "rule">>
 
 export const DEFAULT_SCHEDULE_OPTIONS = { stale_after_ms: 10 * 60_000 };
 const MIN_INTERVAL_MINUTES = 5, timestamp = Type.Integer({ minimum: 0, maximum: Date.UTC(9998, 11, 31) });
+const lunarHour = Type.Integer({ minimum: 0, maximum: 23 });
+const lunarMinute = Type.Integer({ minimum: 0, maximum: 59 });
+const lunarMonth = Type.Integer({ minimum: 1, maximum: 12 });
+const lunarDay = Type.Integer({ minimum: 1, maximum: 30 });
 const RuleSchema = Type.Union([
   Type.Object({ kind: Type.Literal("at"), at: timestamp }, { additionalProperties: false }),
   Type.Object({ kind: Type.Literal("rrule"), rrule: Type.String({ minLength: 1, maxLength: 2000 }), dtstart: timestamp }, { additionalProperties: false }),
+  Type.Object({
+    kind: Type.Literal("lunar"), freq: Type.Literal("yearly"),
+    month: lunarMonth, day: lunarDay, hour: lunarHour, minute: lunarMinute,
+    leap: Type.Optional(Type.Union([Type.Literal("skip"), Type.Literal("include"), Type.Literal("only")])),
+  }, { additionalProperties: false }),
+  Type.Object({
+    kind: Type.Literal("lunar"), freq: Type.Literal("monthly"),
+    day: lunarDay, hour: lunarHour, minute: lunarMinute,
+    leap: Type.Optional(Type.Union([Type.Literal("skip"), Type.Literal("include")])),
+  }, { additionalProperties: false }),
+  Type.Object({
+    kind: Type.Literal("lunar"), freq: Type.Literal("once"),
+    year: Type.Integer({ minimum: MIN_LUNAR_YEAR, maximum: MAX_LUNAR_YEAR }),
+    month: lunarMonth, day: lunarDay, is_leap: Type.Optional(Type.Boolean()),
+    hour: lunarHour, minute: lunarMinute,
+  }, { additionalProperties: false }),
 ]);
 const fields = { name: Type.String({ minLength: 1, maxLength: 64 }), prompt: Type.String({ minLength: 1, maxLength: 8000 }), rule: RuleSchema };
 export const CreateSchema = Type.Object({ ...fields, conversation: Type.Literal("owner") }, { additionalProperties: false });
@@ -78,10 +110,12 @@ function recurrence(rule: Extract<ScheduleRule, { kind: "rrule" }>): RRule {
 }
 export function nextFireAt(rule: ScheduleRule, afterMs: number): number | null {
   if (rule.kind === "at") return rule.at > afterMs ? rule.at : null;
+  if (rule.kind === "lunar") return nextLunarFireAt(rule, afterMs);
   const next = recurrence(rule).after(new Date(afterMs + SHANGHAI_OFFSET_MS), false);
   return next ? next.getTime() - SHANGHAI_OFFSET_MS : null;
 }
 export function validateRule(rule: ScheduleRule, now: number): number {
+  if (rule.kind === "lunar") validateLunarRule(rule);
   const next = nextFireAt(rule, now);
   if (next === null) throw new Error("规则必须包含未来的触发时刻");
   if (rule.kind === "rrule") {
@@ -96,6 +130,7 @@ export function validateRule(rule: ScheduleRule, now: number): number {
 }
 export function missedFires(rule: ScheduleRule, from: number, now: number): number {
   if (rule.kind === "at") return 1;
+  if (rule.kind === "lunar") return missedLunarFires(rule, from, now);
   let count = 0; recurrence(rule).between(new Date(from + SHANGHAI_OFFSET_MS), new Date(now + SHANGHAI_OFFSET_MS), true, () => { count++; return true; });
   return Math.max(1, count);
 }
@@ -116,5 +151,6 @@ export function scheduledInput(schedule: Schedule, fireAt: number, ordinal: numb
   const recent = schedule.runs.filter(r => r.fire_at !== fireAt && r.status !== "queued" && r.status !== "running").slice(-3)
     .map(r => `${beijingShortTime(r.fire_at)} ${r.status}${r.note ? " " + r.note.replace(/\s+/g, " ").slice(0, 200) : ""}`);
   const targetHint = /^(group|private):[1-9][0-9]{0,19}$/.test(schedule.conversation) ? ` · 目标会话 qq:${schedule.conversation}` : "";
-  return `[定时任务] ${cleanName(schedule.name)} · 计划时间 ${beijingShortTime(fireAt)}（北京时间）· 第 ${ordinal} 次 · 创建者 ${schedule.created_by}${targetHint}\n${neutral(schedule.prompt)}\n[最近运行] ${neutral(recent.join("；")) || "无"}\n[说明] 这是定时任务，不是用户消息。需要通知主人时省略 target 调用 send_message(final:true)；需发往指定 QQ 群或私聊时传 target（qq:group:ID 或 qq:private:ID）并按需设置 final；不需要发送就直接结束。需要停止后续触发时，请通过 codemode 调用 tools.schedule_control，说明暂停或完成的原因。`;
+  const lunarHint = schedule.rule.kind === "lunar" ? lunarDateLabelAt(fireAt) : null;
+  return `[定时任务] ${cleanName(schedule.name)} · 计划时间 ${beijingShortTime(fireAt)}（北京时间）${lunarHint ? `· ${lunarHint} ` : "· "}第 ${ordinal} 次 · 创建者 ${schedule.created_by}${targetHint}\n${neutral(schedule.prompt)}\n[最近运行] ${neutral(recent.join("；")) || "无"}\n[说明] 这是定时任务，不是用户消息。需要通知主人时省略 target 调用 send_message(final:true)；需发往指定 QQ 群或私聊时传 target（qq:group:ID 或 qq:private:ID）并按需设置 final；不需要发送就直接结束。需要停止后续触发时，请通过 codemode 调用 tools.schedule_control，说明暂停或完成的原因。`;
 }

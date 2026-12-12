@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { inflateSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
-import { buildRruleFromPreset, formatRelativeTime, formatRruleZh, formatUtcToBeijingInput, parseBeijingInputToUtc, parseRruleToPreset } from "../browser/ops-format";
+import { buildRruleFromPreset, formatRelativeTime, formatRruleZh, formatScheduleRuleZh, formatUtcToBeijingInput, parseBeijingInputToUtc, parseRruleToPreset } from "../browser/ops-format";
 import { buildPairingPayload } from "../src/cua/pairing";
 import { BASH_OUTPUT_MAX_BYTES, classifyContainerExit, formatBashOutput } from "../src/sandbox/client";
 import { classifyError } from "../src/shared/diagnostics";
+import { beijingUtcMsToLunar, formatLunarRuleZh, lunarDateLabelAt, lunarToBeijingUtcMs, missedLunarFires, nextLunarFireAt, validateLunarRule } from "../src/shared/lunar";
 import { renderQrPng } from "../src/shared/qrcode-png";
 import { containsSecret, redactInPlace, safeClip } from "../src/shared/redact";
 
@@ -220,5 +221,66 @@ describe("diagnostics error classification", () => {
     expect(utf8Combined).not.toContain("\uFFFD");
     expect(utf8Combined).toContain("OUT_END");
     expect(utf8Combined).toContain("ERR_END");
+  });
+});
+
+describe("lunar calendar schedule helpers", () => {
+  const bjAt = (isoDate: string, hh = 9, mm = 0) => Date.parse(`${isoDate}T${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}:00+08:00`);
+
+  it("converts GB/T 33661-2017 lunar dates and leap months accurately in Beijing time", () => {
+    const cases = [
+      [2025, 6, 1, true, "2025-07-25"],
+      [2026, 1, 1, false, "2026-02-17"],
+      [2026, 12, 29, false, "2027-02-05"],
+      [2027, 1, 1, false, "2027-02-06"],
+      [2028, 1, 1, false, "2028-01-26"],
+      [2028, 5, 1, true, "2028-06-23"],
+      [2029, 12, 30, false, "2030-02-02"],
+      [2030, 1, 1, false, "2030-02-03"],
+      [2033, 11, 1, true, "2033-12-22"],
+    ] as const;
+    for (const [y, m, d, isLeap, solar] of cases) {
+      const utc = lunarToBeijingUtcMs(y, m, d, 9, 0, isLeap);
+      expect(utc).toBe(bjAt(solar, 9, 0));
+      expect(beijingUtcMsToLunar(utc!)).toEqual({ year: y, month: m, day: d, isLeap });
+    }
+    expect(lunarToBeijingUtcMs(2026, 12, 30, 9, 0, false)).toBeNull();
+    expect(lunarDateLabelAt(bjAt("2025-07-25"))).toBe("农历闰六月初一");
+    expect(lunarDateLabelAt(bjAt("2027-02-06"))).toBe("农历正月初一");
+  });
+
+  it("computes nextLunarFireAt, missedLunarFires, leap policies, small-month 30th clamping, and validation errors", () => {
+    // Yearly skip/include/only across 2025 闰六月
+    const beforeJune = bjAt("2025-06-24", 8, 0);
+    expect(nextLunarFireAt({ kind: "lunar", freq: "yearly", month: 6, day: 1, hour: 9, minute: 0, leap: "skip" }, beforeJune)).toBe(bjAt("2025-06-25"));
+    expect(nextLunarFireAt({ kind: "lunar", freq: "yearly", month: 6, day: 1, hour: 9, minute: 0, leap: "skip" }, bjAt("2025-06-25"))).toBe(bjAt("2026-07-14"));
+    expect(nextLunarFireAt({ kind: "lunar", freq: "yearly", month: 6, day: 1, hour: 9, minute: 0, leap: "include" }, bjAt("2025-06-25"))).toBe(bjAt("2025-07-25"));
+    expect(nextLunarFireAt({ kind: "lunar", freq: "yearly", month: 6, day: 1, hour: 9, minute: 0, leap: "only" }, beforeJune)).toBe(bjAt("2025-07-25"));
+    expect(nextLunarFireAt({ kind: "lunar", freq: "yearly", month: 6, day: 1, hour: 9, minute: 0, leap: "only" }, bjAt("2025-07-25"))).toBe(bjAt("2036-07-23"));
+
+    // 除夕 / 三十自动落廿九：2026 腊月小 (2027-02-05), 2027 腊月小 (2028-01-25), 2029 腊月大 (2030-02-02)
+    const eveRule = { kind: "lunar" as const, freq: "yearly" as const, month: 12, day: 30, hour: 18, minute: 0 };
+    expect(nextLunarFireAt(eveRule, bjAt("2027-01-01"))).toBe(bjAt("2027-02-05", 18, 0));
+    expect(nextLunarFireAt(eveRule, bjAt("2029-12-01"))).toBe(bjAt("2030-02-02", 18, 0));
+
+    // Monthly default includes leap month vs skip; 30th clamps to 29th
+    expect(nextLunarFireAt({ kind: "lunar", freq: "monthly", day: 1, hour: 8, minute: 0 }, bjAt("2025-06-25", 9, 0))).toBe(bjAt("2025-07-25", 8, 0));
+    expect(nextLunarFireAt({ kind: "lunar", freq: "monthly", day: 1, hour: 8, minute: 0, leap: "skip" }, bjAt("2025-06-25", 9, 0))).toBe(bjAt("2025-08-23", 8, 0));
+    expect(nextLunarFireAt({ kind: "lunar", freq: "monthly", day: 30, hour: 8, minute: 0 }, bjAt("2027-02-04", 0, 0))).toBe(bjAt("2027-02-05", 8, 0));
+
+    // Once + missed fires + validation errors
+    const once = { kind: "lunar" as const, freq: "once" as const, year: 2027, month: 1, day: 1, hour: 9, minute: 30 };
+    expect(nextLunarFireAt(once, bjAt("2027-02-05"))).toBe(bjAt("2027-02-06", 9, 30));
+    expect(nextLunarFireAt(once, bjAt("2027-02-06", 9, 30))).toBeNull();
+    expect(missedLunarFires({ kind: "lunar", freq: "monthly", day: 1, hour: 8, minute: 0 }, bjAt("2025-06-25", 8, 0), bjAt("2025-08-23", 8, 0))).toBe(3);
+
+    expect(() => validateLunarRule({ kind: "lunar", freq: "once", year: 2026, month: 6, day: 1, is_leap: true, hour: 9, minute: 0 })).toThrow("没有闰六月");
+    expect(() => validateLunarRule({ kind: "lunar", freq: "once", year: 2026, month: 12, day: 30, hour: 9, minute: 0 })).toThrow("小月");
+
+    // Formatting
+    expect(formatLunarRuleZh({ kind: "lunar", freq: "yearly", month: 8, day: 15, hour: 9, minute: 0 })).toBe("每年农历八月十五 09:00");
+    expect(formatLunarRuleZh({ kind: "lunar", freq: "yearly", month: 6, day: 1, hour: 8, minute: 0, leap: "only" })).toBe("每年农历六月初一 08:00（仅闰月）");
+    expect(formatLunarRuleZh({ kind: "lunar", freq: "monthly", day: 15, hour: 9, minute: 0 })).toBe("每月农历十五 09:00");
+    expect(formatScheduleRuleZh(once, () => "unused")).toBe("一次性农历 · 2027年正月初一 09:30");
   });
 });
