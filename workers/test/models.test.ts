@@ -5,7 +5,7 @@ import type { JsonObject } from "@earendil-works/pi-durable";
 import { abortAllDurableObjects, env, evictDurableObject, reset, runInDurableObject } from "cloudflare:test";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { MEMORY_EXTRACT_PROMPT } from "../src/memory/extractor";
+import { isMemoryExtractPrompt } from "../src/memory/extractor";
 import * as models from "../src/models";
 import { ModelAlarm, MODEL_PROVIDERS, remoteCredentials } from "../src/models";
 import { CODEX_BASE_URL, CODEX_CLIENT_ID, CODEX_MODELS_URL, OAuthRefreshError, codexFetch, isChatGPTCredential, isCloudflareEdgeBlock403 } from "../src/models/providers/codex";
@@ -96,7 +96,7 @@ function setupRoleModels(parentSteps: Step[], childSteps: Step[]) {
   const faux = fauxProvider({ models: [{ id: "test" }, { id: "fast" }, { id: "worker" }, { id: "pro", reasoning: true }], tokensPerSecond: Infinity });
   const respond: FauxResponseFactory = transcript => {
     faux.setResponses([respond]);
-    if (transcript.messages.some(m => m.role === "user" && typeof m.content === "string" && m.content.startsWith(MEMORY_EXTRACT_PROMPT))) return fauxAssistantMessage("[]");
+    if (transcript.messages.some(m => m.role === "user" && typeof m.content === "string" && isMemoryExtractPrompt(m.content))) return fauxAssistantMessage("[]");
     const role = transcript.messages.some(m => m.role === "system" && m.sections?.subagent) ? "child" : "parent";
     const lastUser = transcript.messages.findLast(m => m.role === "user");
     const lastText = typeof lastUser?.content === "string" ? lastUser.content : lastUser?.content.map(b => b.type === "text" ? b.text : "").join("") ?? "";

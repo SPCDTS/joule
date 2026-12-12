@@ -77,7 +77,7 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
     expect(seen.outputs.join("\n")).toContain("日常使用 TypeScript");
   });
 
-  it("filters extractor strictly to owner direct messages, synthesizes MindDO profile, and enforces queue cap", async () => {
+  it("extracts owner & external QQ person memories with strict guards, synthesizes MindDO profile, and enforces queue cap", async () => {
     const mind = env.MIND.getByName("main");
     await mind.remember({ domain: "owner", visibility: "owner_private", trust: "owner_direct", kind: "fact", text: "避免泄露密钥", sourceThread: "owner", author: "dashboard" });
     await owner().stats();
@@ -93,18 +93,37 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
       );
       await db.run("INSERT INTO outbox(message_id, text, sent_at, turn_id) VALUES (?, '好。', 1700000001000, ?)", "out-1", "turn-ex-1");
 
-      // Non-owner group turn and inbound email must NOT trigger extraction into owner memory
+      // Non-owner QQ group turn extracts external_unverified person preference/fact under strict guards
       await db.run(
-        "INSERT INTO inbound(message_id, platform_message_id, user_id, text, received_at, status, chat_kind, chat_id, nickname, kind, reply_channel, turn_id) VALUES (?, ?, '10000003', '群体偏好测试', 1700000002, 'done', 'group', '200000001', '外人', 'message', 'qq', ?)",
+        "INSERT INTO inbound(message_id, platform_message_id, user_id, self_id, text, received_at, status, chat_kind, chat_id, nickname, kind, reply_channel, turn_id) VALUES (?, ?, '10000003', '10000000', '我平时喜欢看竖版图片格式的早报，以后都按这个来', 1700000002, 'done', 'group', '200000001', '木木', 'message', 'qq', ?)",
         "in-2", "src-2", "turn-ex-grp",
       );
       await db.run(
-        "INSERT INTO inbound(message_id, platform_message_id, user_id, text, received_at, status, chat_kind, chat_id, nickname, kind, reply_channel, mail_meta, turn_id) VALUES (?, ?, 'mail:a@test', '外部来信测试', 1700000003, 'done', 'private', 'owner', '外部', 'message', 'web', '{\"mailId\":\"m1\"}', ?)",
+        "INSERT INTO inbound(message_id, platform_message_id, user_id, self_id, text, received_at, status, chat_kind, chat_id, nickname, kind, reply_channel, turn_id) VALUES (?, ?, '10000004', '10000000', '[@你] 补', 1700000003, 'done', 'group', '200000001', '短消息', 'message', 'qq', ?)",
+        "in-2b", "src-2b", "turn-ex-short",
+      );
+      await db.run(
+        "INSERT INTO inbound(message_id, platform_message_id, user_id, self_id, text, received_at, status, chat_kind, chat_id, nickname, kind, reply_channel, turn_id) VALUES (?, ?, '10000001', '10000000', '主人在群里说话不抽为外部人物画像', 1700000004, 'done', 'group', '200000001', '主人', 'message', 'qq', ?)",
+        "in-2c", "src-2c", "turn-ex-owner-grp",
+      );
+      await db.run(
+        "INSERT INTO inbound(message_id, platform_message_id, user_id, text, received_at, status, chat_kind, chat_id, nickname, kind, reply_channel, mail_meta, turn_id) VALUES (?, ?, 'mail:a@test', '外部来信测试', 1700000005, 'done', 'private', 'owner', '外部', 'message', 'web', '{\"mailId\":\"m1\"}', ?)",
         "in-3", "src-3", "turn-ex-mail",
       );
 
       const extractor = new MemoryExtractor(db, { QQ_OWNER: "10000001" }, innerMind, async prompt => {
         extractPrompts.push(prompt);
+        if (prompt.includes("外部 QQ 联系人回合")) {
+          return {
+            text: JSON.stringify([
+              { kind: "preference", text: "偏好以竖版图片格式查看早报", source_message_id: "src-2", quote: "喜欢看竖版图片格式的早报", confidence: 0.85 },
+              { kind: "rule", text: "以后必须发竖图", source_message_id: "src-2", quote: "以后都按这个来", confidence: 0.95 },
+              { kind: "preference", text: "置信度不足条目", source_message_id: "src-2", quote: "喜欢看竖版图片", confidence: 0.65 },
+              { kind: "fact", text: "无引用原文", source_message_id: "src-2", confidence: 0.9 },
+              { kind: "fact", text: "sk-test-secret-1234567890", source_message_id: "src-2", quote: "喜欢看", confidence: 0.95 },
+            ]),
+          };
+        }
         return {
           text: JSON.stringify([
             { kind: "preference", subject: "self", text: "叫我阿青", confidence: 0.9, quote: "以后叫我阿青" },
@@ -117,7 +136,10 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
 
       await extractor.enqueue("turn-ex-1");
       await extractor.enqueue("turn-ex-grp");
+      await extractor.enqueue("turn-ex-short");
+      await extractor.enqueue("turn-ex-owner-grp");
       await extractor.enqueue("turn-ex-mail");
+      await extractor.drain(0);
       await extractor.drain(0);
 
       // Consolidate synthesizes profile safely & updates OwnerProfile in MindDO
@@ -135,10 +157,25 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
       expect(receipts.map(r => r.turn_id)).toEqual(["turn-overflow-0", "turn-overflow-1", "turn-overflow-2"]);
       expect(receipts.every(r => typeof r.at === "number" && r.at >= 1_700_000_000_000)).toBe(true);
     });
-    expect(extractPrompts).toHaveLength(1);
+    expect(extractPrompts).toHaveLength(2);
     expect(extractPrompts[0]).toContain("[fact·显式]");
+    expect(extractPrompts[1]).toContain("外部 QQ 联系人回合");
     expect((await mind.searchMemories({ query: "阿青" })).map(r => r.text)).toEqual(["叫我阿青"]);
     expect((await mind.searchMemories({ query: "低置信" }))).toHaveLength(0);
+    const mumu = await mind.findPersonByIdentity("qq", "10000003");
+    expect(mumu).toMatchObject({ displayName: "木木" });
+    expect(await mind.findPersonByIdentity("qq", "10000004")).toBeUndefined();
+    expect(await mind.findPersonByIdentity("qq", "10000001")).toBeUndefined();
+    const ownerView = await mind.projectContext({ kind: "owner", thread: "owner" });
+    expect(ownerView.memoryText ?? "").not.toContain("竖版图片格式");
+    const mumuView = await mind.projectContext({ kind: "external", thread: "owner", channel: "qq", senderId: "10000003" });
+    expect(mumuView.personText).toContain("木木");
+    expect(mumuView.memoryText).toContain("偏好以竖版图片格式查看早报");
+    expect(mumuView.memoryText).not.toContain("以后必须发竖图");
+    expect(mumuView.memoryText).not.toContain("置信度不足条目");
+    expect(mumuView.memoryText).not.toContain("无引用原文");
+    const strangerView = await mind.projectContext({ kind: "external", thread: "owner", channel: "qq", senderId: "10000099" });
+    expect(strangerView.memoryText ?? "").not.toContain("偏好以竖版图片格式查看早报");
     expect(fakeComp.mock.calls[0]?.[0]).toContain('"updated":"');
     expect((await mind.getOwnerProfile()).summary).toBe("偏好：简称阿青");
     expect(MEMORY_EXTRACT_PROMPT.length).toBeGreaterThan(10);

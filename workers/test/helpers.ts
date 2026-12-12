@@ -11,7 +11,7 @@ import type { Env } from "../src/env";
 import { GitHubConnections } from "../src/github/connections";
 import { GitHubInbox } from "../src/github/inbox";
 import worker from "../src/index";
-import { MEMORY_EXTRACT_PROMPT } from "../src/memory/extractor";
+import { isMemoryExtractPrompt } from "../src/memory/extractor";
 import * as models from "../src/models";
 import { inboundKey, normalizeMessage, type InboundInput } from "../src/policy";
 import { relativeSandboxPath, type SandboxClient } from "../src/sandbox/client";
@@ -181,7 +181,7 @@ export function twoModels(parentSteps: Step[], childSteps: Step[]) {
   const captured = new Set<string>();
   const respond: FauxResponseFactory = async (transcript, options) => {
     faux.setResponses([respond]);
-    if (transcript.messages.some(m => m.role === "user" && typeof m.content === "string" && m.content.startsWith(MEMORY_EXTRACT_PROMPT))) return fauxAssistantMessage("[]");
+    if (transcript.messages.some(m => m.role === "user" && typeof m.content === "string" && isMemoryExtractPrompt(m.content))) return fauxAssistantMessage("[]");
     let role: "parent" | "child" = "parent";
     const tools = new Set<string>(), sections: Record<string, string | undefined> = {};
     for (const m of transcript.messages) {
@@ -330,7 +330,7 @@ export function scriptedModel(steps: { name: string; args: JsonObject }[]) {
   const pendingCalls = new Set<string>();
   const respond: FauxResponseFactory = transcript => {
     faux.setResponses([respond]);
-    if (transcript.messages.some(m => m.role === "user" && typeof m.content === "string" && m.content.startsWith(MEMORY_EXTRACT_PROMPT))) return fauxAssistantMessage("[]");
+    if (transcript.messages.some(m => m.role === "user" && typeof m.content === "string" && isMemoryExtractPrompt(m.content))) return fauxAssistantMessage("[]");
     const tools = new Set<string>(), sections: Record<string, string | null> = {};
     for (const m of transcript.messages) if (m.role === "system") {
       Object.assign(sections, m.sections);

@@ -282,11 +282,12 @@ export class ThreadDO extends DurableObject<Env> {
     } finally {
       const ns = await this.namespace(), extractor = await this.extractor(ns);
       const owners = ownerIds(this.env);
-      const ownerDirectFilter = `(reply_channel='web' AND mail_meta IS NULL AND user_id IN ('owner','admin:web')) OR (reply_channel='qq' AND mail_meta IS NULL AND chat_kind='private'${owners.length ? ` AND user_id IN (${owners.map(() => "?").join(",")})` : " AND 0"})`;
+      const ownerIn = owners.length ? `user_id IN (${owners.map(() => "?").join(",")})` : "0";
+      const extractableFilter = `(reply_channel='web' AND mail_meta IS NULL AND user_id IN ('owner','admin:web')) OR (reply_channel='qq' AND mail_meta IS NULL AND (self_id='' OR user_id!=self_id) AND (chat_kind='private' OR NOT (${ownerIn})))`;
       const row = await this.database.transaction(async tx => {
         const r = await tx.get<InboundRow>("UPDATE inbound SET status=?,turn_id=COALESCE(turn_id,?) WHERE message_id=? RETURNING *", status, fallbackTurn ?? null, messageId);
         if (status !== "done" || !r?.turn_id || await tx.get("SELECT 1 FROM inbound WHERE turn_id=? AND status!='done' LIMIT 1", r.turn_id)) return r;
-        if (ns !== "owner" || !await tx.get(`SELECT 1 FROM inbound WHERE turn_id=? AND kind='message' AND (${ownerDirectFilter}) LIMIT 1`, r.turn_id, ...owners)) return r;
+        if (ns !== "owner" || !await tx.get(`SELECT 1 FROM inbound WHERE turn_id=? AND kind='message' AND (${extractableFilter}) LIMIT 1`, r.turn_id, ...owners)) return r;
         await extractor.enqueue(r.turn_id, tx); if (await tx.get("SELECT 1 FROM extract_queue LIMIT 1")) await this.wakeBy(Date.now() + EXTRACT_ALARM_DELAY_MS);
         return r;
       });

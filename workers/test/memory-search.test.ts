@@ -91,7 +91,7 @@ describe("Intl.Segmenter memory search tokenization and weighted ranking", () =>
       ],
       commitments: [{ id: "c1", title: "主人待办：交税", detail: "", status: "active" as const, dueAt: null, thread: "owner", personId: null, firedAt: null, createdAt: 1000, updatedAt: 1000 }],
       inbox: [{ id: "i1", channel: "qq" as const, sourceThread: "group:999", senderId: "333", senderLabel: "Dave", summary: "有人找主人", rawExcerpt: "", status: "unread" as const, createdAt: 1000, updatedAt: 1000 }],
-      person: { id: "p-alice", displayName: "Alice", relationship: "朋友", notes: "仅主人可见备注", createdAt: 1000, updatedAt: 1000 },
+      person: { id: "p-alice", displayName: "Alice", relationship: "朋友", notes: "偏好竖版图片早报，不要泄露 sk-test-secret-1234567890abcdef", createdAt: 1000, updatedAt: 1000 },
     };
 
     const ownerView = buildProjection(data, { kind: "owner", thread: "owner" });
@@ -108,7 +108,9 @@ describe("Intl.Segmenter memory search tokenization and weighted ranking", () =>
     expect(aliceView.selfText).not.toContain("主人私有身份描述");
     expect(aliceView.selfText).toContain("不泄露主人隐私");
     expect(aliceView.personText).toContain("Alice");
-    expect(aliceView.personText).not.toContain("仅主人可见备注");
+    expect(aliceView.personText).toContain("偏好竖版图片早报");
+    expect(aliceView.personText).toContain("[已隐藏]");
+    expect(aliceView.personText).not.toContain("sk-test-secret-1234567890abcdef");
     expect(aliceView.memoryText).toContain("Joule 公开原则");
     expect(aliceView.memoryText).toContain("Alice 喜欢喝乌龙茶");
     expect(aliceView.memoryText).toContain("Alice 本线程未核实观察");
