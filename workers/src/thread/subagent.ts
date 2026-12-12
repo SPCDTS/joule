@@ -101,7 +101,7 @@ export class ThreadSubagentRuntime {
   async subagentSkill(id: string, input: { name: string; path?: string }): ReturnType<SubagentCapabilityHost["subagentSkill"]> {
     const v = await this.verifiedChild(id);
     if (!v || !isCapabilityEnabled(await this.deps.loadToolPolicy(), v.domain, "read_skill")) return errOut("delegation_denied");
-    return await this.validateSubagentAccess(id) ? { output: [{ type: "text", text: await this.deps.skills.read(input.name, input.path) }] } : errOut("delegation_denied");
+    return await this.validateSubagentAccess(id) ? this.deps.skills.read(input.name, input.path) : errOut("delegation_denied");
   }
   async subagentSkillList(id: string): ReturnType<SubagentCapabilityHost["subagentSkillList"]> {
     const access = await this.validateSubagentAccess(id), snapshot = access?.capabilities.skillRuntime;
