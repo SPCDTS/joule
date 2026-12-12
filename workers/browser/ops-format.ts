@@ -1,3 +1,6 @@
+import { formatLunarRuleZh, type LunarRule } from "../src/shared/lunar";
+
+export { formatLunarRuleZh };
 const SHANGHAI_OFFSET_MS = 8 * 3600_000;
 
 export const EVENT_KIND_LABEL: Record<string, string> = {
@@ -109,9 +112,18 @@ export function parseBeijingInputToUtc(value: string): number | null {
   return wall - SHANGHAI_OFFSET_MS;
 }
 
+export function formatScheduleRuleZh(
+  rule: { kind: "rrule"; rrule: string } | { kind: "at"; at: number } | LunarRule,
+  formatAt: (ms: number) => string,
+): string {
+  if (rule.kind === "rrule") return formatRruleZh(rule.rrule);
+  if (rule.kind === "lunar") return formatLunarRuleZh(rule);
+  return "一次性 · " + formatAt(rule.at);
+}
+
 export const formatUtcToBeijingInput = (ms: number) => new Date(ms + SHANGHAI_OFFSET_MS).toISOString().slice(0, 16);
 
-export type SchedulePresetMode = "daily" | "weekly" | "monthly" | "interval" | "at" | "custom";
+export type SchedulePresetMode = "daily" | "weekly" | "monthly" | "interval" | "at" | "lunar_yearly" | "lunar_monthly" | "lunar_once" | "custom";
 type SchedulePreset = { mode: SchedulePresetMode; time: string; days: WeekdayCode[]; monthDay: number; intervalMinutes: number; atValue: string; custom: string };
 
 export function buildRruleFromPreset(input: Pick<SchedulePreset, "mode" | "time" | "days" | "monthDay" | "intervalMinutes" | "custom">): string | null {

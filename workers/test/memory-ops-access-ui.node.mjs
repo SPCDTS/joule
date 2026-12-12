@@ -67,6 +67,14 @@ test("memory-ops 视图覆盖 MindDO 记忆乱序保护、遗忘操作、Skill �
     if (url === "/admin/mind/consolidate") return consolidateFail
       ? Response.json({ error: "unavailable" }, { status: 500 })
       : Response.json({ kind: "consolidate", status: "ok", dedup: 1, semantic: { status: "consolidated", clusters: 1, candidates: 2, merged: 1, superseded: 1, forgotten: 2 }, profile: "synthesized", ms: 20 });
+    if (url === "/admin/schedules" && method === "GET") {
+      return Response.json([
+        { id: "11111111-1111-4111-8111-111111111111", name: "农历中秋", prompt: "祝节日快乐", conversation: "owner", status: "active", rule: { kind: "lunar", freq: "yearly", month: 8, day: 15, hour: 9, minute: 0, leap: "skip" }, runs: [], failures: 0, next_fire_at: Date.UTC(2030, 8, 12, 1, 0) },
+      ]);
+    }
+    if (url === "/admin/schedules" && method === "POST") {
+      return Response.json({ id: "22222222-2222-4222-8222-222222222222", ...body, status: "active", runs: [], failures: 0, next_fire_at: Date.UTC(2050, 0, 23, 1, 0) }, { status: 201 });
+    }
     if (["/admin/github/connect/complete", "/admin/github/connect/sync", "/admin/github/connect/disconnect", "/admin/github/config", "/admin/github/capabilities/refresh"].includes(url)) return Response.json({ ok: true });
     throw new Error("unexpected " + method + " " + url);
   };
@@ -173,6 +181,33 @@ test("memory-ops 视图覆盖 MindDO 记忆乱序保护、遗忘操作、Skill �
   await click(document.getElementById("mem-consolidate"));
   await settle();
   assert.match(document.getElementById("status").textContent, /精确去重 1 条；语义整理遗忘 2 条（重复 1、替代 1）；已自动合并更新画像/);
+
+  // Lunar schedule rendering, edit prefill, preview, and creation
+  await mo.loadSchedules();
+  await settle();
+  assert.match(document.getElementById("schedules").textContent, /每年农历八月十五 09:00/);
+  await click([...document.querySelectorAll("#schedules button")].find(b => b.textContent === "编辑"));
+  assert.equal(document.getElementById("sched-kind").value, "lunar_yearly");
+  assert.equal(document.getElementById("sched-lunar-month").value, "8");
+  assert.equal(document.getElementById("sched-lunar-day").value, "15");
+  assert.match(document.getElementById("sched-preview").textContent, /预览：每年农历八月十五 09:00 · 下次 /);
+  document.getElementById("schedule-dialog").close();
+
+  await click(document.getElementById("schedule-new"));
+  const kindSel = document.getElementById("sched-kind");
+  kindSel.value = "lunar_once";
+  kindSel.dispatchEvent(new window.Event("change", { bubbles: true }));
+  document.getElementById("sched-name").value = "测试农历一次";
+  document.getElementById("sched-prompt").value = "新年提醒";
+  document.getElementById("sched-lunar-year").value = "2050";
+  document.getElementById("sched-lunar-month").value = "1";
+  document.getElementById("sched-lunar-day").value = "1";
+  document.getElementById("sched-time").value = "09:00";
+  kindSel.dispatchEvent(new window.Event("change", { bubbles: true }));
+  assert.match(document.getElementById("sched-preview").textContent, /一次性农历 · 2050年正月初一 09:00 · 下次 /);
+  document.getElementById("schedule-form").dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
+  await settle();
+  assert.ok(calls.some(c => c.url === "/admin/schedules" && c.method === "POST" && c.body?.rule?.kind === "lunar" && c.body?.rule?.freq === "once" && c.body?.rule?.year === 2050));
   assert.equal(unhandled, 0);
   } finally {
     process.off("unhandledRejection", onUnhandled);

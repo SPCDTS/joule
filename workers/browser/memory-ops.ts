@@ -1,7 +1,8 @@
+import { beijingUtcMsToLunar, formatLunarRuleZh, MAX_LUNAR_YEAR, MIN_LUNAR_YEAR, nextLunarFireAt, validateLunarRule, type LunarRule } from "../src/shared/lunar";
 import { ADMIN_PAGE_SIZE } from "../src/shared/page-size";
 import { adminDownload, api, ApiError, readApi, readToken } from "./api";
 import { $, area, btn, clear, det, dlg, el, frm, inp, pill, sel } from "./dom";
-import { buildRruleFromPreset, EVENT_KIND_LABEL, formatRelativeTime, formatRruleZh, formatUtcToBeijingInput, GITHUB_OUTCOME_LABEL, GITHUB_OUTCOME_TONE, GITHUB_STATE_LABEL, parseBeijingInputToUtc, parseRruleToPreset, SOURCE_PAUSE_LABEL, type SchedulePresetMode, type WeekdayCode } from "./ops-format";
+import { buildRruleFromPreset, EVENT_KIND_LABEL, formatRelativeTime, formatRruleZh, formatScheduleRuleZh, formatUtcToBeijingInput, GITHUB_OUTCOME_LABEL, GITHUB_OUTCOME_TONE, GITHUB_STATE_LABEL, parseBeijingInputToUtc, parseRruleToPreset, SOURCE_PAUSE_LABEL, type SchedulePresetMode, type WeekdayCode } from "./ops-format";
 import { cs, paginatedBlock, paginateChildren, runtimeHooks, state } from "./state";
 import { G, GITHUB_CHOICES, isStr, validGitHubRule, type GitHubRule, type GitHubView, type MailDetail, type MailSummary, type MindConsolidateResult, type MindMemoryRow, type Schedule, type Sources } from "./types";
 import { bjTime, bytes, describe, fail, notice, show, time } from "./utils";
@@ -128,11 +129,56 @@ function renderOpsSummary() {
   $("ops-stat-sources").textContent = srcs.length ? `${srcs.filter(s => !s.paused && !s.degraded).length} 正常 · ${srcs.filter(s => s.paused).length} 暂停` : "-";
   $("ops-stat-held").textContent = srcs.length ? String(srcs.reduce((sum, s) => sum + s.held, 0)) : "-";
 }
+const isLunarMode = (mode: SchedulePresetMode): mode is "lunar_yearly" | "lunar_monthly" | "lunar_once" =>
+  mode === "lunar_yearly" || mode === "lunar_monthly" || mode === "lunar_once";
+const pad2 = (n: number) => String(n).padStart(2, "0");
+
+function readLunarRuleFromDialog(mode: "lunar_yearly" | "lunar_monthly" | "lunar_once"): LunarRule | null {
+  const m = /^(\d{2}):(\d{2})$/.exec(inp("sched-time").value.trim());
+  if (!m) return null;
+  const hour = Number(m[1]), minute = Number(m[2]);
+  if (hour > 23 || minute > 59) return null;
+  const month = Number(sel("sched-lunar-month").value), day = Number(sel("sched-lunar-day").value);
+  if (mode === "lunar_monthly") {
+    const leapVal = sel("sched-lunar-leap").value;
+    return { kind: "lunar", freq: "monthly", day, hour, minute, leap: leapVal === "skip" ? "skip" : "include" };
+  }
+  if (mode === "lunar_once") {
+    const year = Math.trunc(Number(inp("sched-lunar-year").value));
+    if (!Number.isFinite(year)) return null;
+    return { kind: "lunar", freq: "once", year, month, day, ...(inp("sched-lunar-isleap").checked ? { is_leap: true } : {}), hour, minute };
+  }
+  const leapVal = sel("sched-lunar-leap").value;
+  return { kind: "lunar", freq: "yearly", month, day, hour, minute, leap: leapVal === "include" || leapVal === "only" ? leapVal : "skip" };
+}
+
 function syncScheduleDialogRule() {
-  const mode = sel("sched-kind").value as SchedulePresetMode;
-  $("sched-time-wrap").hidden = mode !== "daily" && mode !== "weekly" && mode !== "monthly"; $("sched-weekdays-wrap").hidden = mode !== "weekly";
+  const mode = sel("sched-kind").value as SchedulePresetMode, lunar = isLunarMode(mode);
+  $("sched-time-wrap").hidden = mode !== "daily" && mode !== "weekly" && mode !== "monthly" && !lunar;
+  $("sched-weekdays-wrap").hidden = mode !== "weekly";
   $("sched-monthday-wrap").hidden = mode !== "monthly"; $("sched-interval-wrap").hidden = mode !== "interval"; $("sched-at-wrap").hidden = mode !== "at"; $("sched-rrule-wrap").hidden = mode !== "custom";
+  $("sched-lunar-year-wrap").hidden = mode !== "lunar_once";
+  $("sched-lunar-month-wrap").hidden = mode !== "lunar_yearly" && mode !== "lunar_once";
+  $("sched-lunar-day-wrap").hidden = !lunar;
+  $("sched-lunar-leap-wrap").hidden = mode !== "lunar_yearly" && mode !== "lunar_monthly";
+  $("sched-lunar-isleap-wrap").hidden = mode !== "lunar_once";
+  const leapSelect = sel("sched-lunar-leap"), onlyOpt = leapSelect.querySelector<HTMLOptionElement>('option[value="only"]');
+  if (onlyOpt) onlyOpt.hidden = mode === "lunar_monthly";
+  if (mode === "lunar_monthly" && leapSelect.value === "only") leapSelect.value = "include";
+
   if (mode === "at") { const ms = parseBeijingInputToUtc(inp("sched-at").value); $("sched-preview").textContent = ms ? "预览：一次性 · " + bjTime(ms) : "请填写北京时间"; return; }
+  if (lunar) {
+    const rule = readLunarRuleFromDialog(mode);
+    if (!rule) { $("sched-preview").textContent = "触发规则无效"; return; }
+    try {
+      validateLunarRule(rule);
+      const next = nextLunarFireAt(rule, Date.now());
+      $("sched-preview").textContent = next === null
+        ? (rule.freq === "yearly" && rule.leap === "only" ? "未来年份范围内没有对应的闰月" : "该农历时间已过，请选择未来日期")
+        : `预览：${formatLunarRuleZh(rule)} · 下次 ${bjTime(next)}`;
+    } catch (e) { $("sched-preview").textContent = e instanceof Error ? e.message : "农历规则无效"; }
+    return;
+  }
   const days = [...$("sched-weekdays").querySelectorAll<HTMLInputElement>("input:checked")].map(b => b.value as WeekdayCode);
   const rr = buildRruleFromPreset({ mode, time: inp("sched-time").value, days, monthDay: Number(inp("sched-monthday").value), intervalMinutes: Number(inp("sched-interval").value), custom: inp("sched-rrule").value });
   $("sched-preview").textContent = rr ? `预览：${formatRruleZh(rr)} [${rr}]` : "触发规则无效";
@@ -143,10 +189,34 @@ function openScheduleDialog(s?: Schedule, clone = false) {
   const conv = sel("sched-conv"); clear(conv); for (const k of new Set(["owner", ...(s ? [s.conversation] : [])])) conv.append(el("option", { value: k, text: k }));
   conv.value = s?.conversation || "owner"; conv.disabled = edit; inp("sched-name").value = s?.name ?? ""; area("sched-prompt").value = s?.prompt ?? "";
   inp("sched-time").value = "08:00"; inp("sched-monthday").value = "1"; inp("sched-interval").value = "30"; inp("sched-at").value = formatUtcToBeijingInput(Date.now() + 3600_000); inp("sched-rrule").value = "";
+  const curLunarYear = beijingUtcMsToLunar(Date.now())?.year ?? 2026;
+  inp("sched-lunar-year").value = String(Math.min(MAX_LUNAR_YEAR, Math.max(MIN_LUNAR_YEAR, curLunarYear)));
+  sel("sched-lunar-month").value = "1"; sel("sched-lunar-day").value = "1"; sel("sched-lunar-leap").value = "skip"; inp("sched-lunar-isleap").checked = false;
   const wbs = [...$("sched-weekdays").querySelectorAll<HTMLInputElement>("input")]; for (const b of wbs) b.checked = ["MO", "TU", "WE", "TH", "FR"].includes(b.value);
   if (!s) sel("sched-kind").value = "daily";
   else if (s.rule.kind === "at") { sel("sched-kind").value = "at"; inp("sched-at").value = formatUtcToBeijingInput(clone && s.rule.at <= Date.now() ? Date.now() + 3600_000 : s.rule.at); }
-  else { const p = parseRruleToPreset(s.rule.rrule); sel("sched-kind").value = p.mode || "custom"; if (p.time) inp("sched-time").value = p.time; if (p.days) for (const b of wbs) b.checked = p.days.includes(b.value as WeekdayCode); if (p.monthDay !== undefined) inp("sched-monthday").value = String(p.monthDay); if (p.intervalMinutes !== undefined) inp("sched-interval").value = String(p.intervalMinutes); if (p.custom) inp("sched-rrule").value = p.custom; }
+  else if (s.rule.kind === "lunar") {
+    inp("sched-time").value = `${pad2(s.rule.hour)}:${pad2(s.rule.minute)}`;
+    sel("sched-lunar-day").value = String(s.rule.day);
+    if (s.rule.freq === "yearly") {
+      sel("sched-kind").value = "lunar_yearly";
+      sel("sched-lunar-month").value = String(s.rule.month);
+      sel("sched-lunar-leap").value = s.rule.leap ?? "skip";
+    } else if (s.rule.freq === "monthly") {
+      sel("sched-kind").value = "lunar_monthly";
+      sel("sched-lunar-leap").value = s.rule.leap ?? "include";
+    } else {
+      sel("sched-kind").value = "lunar_once";
+      let year = s.rule.year, isLeap = Boolean(s.rule.is_leap);
+      if (clone && nextLunarFireAt(s.rule, Date.now()) === null) {
+        year = Math.max(year, curLunarYear);
+        if (nextLunarFireAt({ ...s.rule, year, is_leap: isLeap }, Date.now()) === null && year < MAX_LUNAR_YEAR) { year++; isLeap = false; }
+      }
+      inp("sched-lunar-year").value = String(year);
+      sel("sched-lunar-month").value = String(s.rule.month);
+      inp("sched-lunar-isleap").checked = isLeap;
+    }
+  } else { const p = parseRruleToPreset(s.rule.rrule); sel("sched-kind").value = p.mode || "custom"; if (p.time) inp("sched-time").value = p.time; if (p.days) for (const b of wbs) b.checked = p.days.includes(b.value as WeekdayCode); if (p.monthDay !== undefined) inp("sched-monthday").value = String(p.monthDay); if (p.intervalMinutes !== undefined) inp("sched-interval").value = String(p.intervalMinutes); if (p.custom) inp("sched-rrule").value = p.custom; }
   syncScheduleDialogRule(); dlg("schedule-dialog").showModal();
 }
 export async function loadSchedules() { renderSchedules(await readApi(G.schedules, "GET", "/admin/schedules")); }
@@ -162,7 +232,7 @@ export function renderSchedules(list: Schedule[]) {
     const act = (a: string, txt: string) => el("button", { className: "btn compact", type: "button", text: txt, onclick: () => void api("POST", `/admin/schedules/${encodeURIComponent(s.id)}/${a}`).then(() => { notice("已执行 " + txt); void loadSchedules(); }, fail) });
     body.append(el("tr", {}, [
       el("td", {}, [el("button", { className: "cell-title-btn", type: "button", text: s.name, onclick: toggle }), el("div", { className: "muted small mono", text: s.conversation })]),
-      el("td", { className: "cell-rule", text: s.rule.kind === "rrule" ? formatRruleZh(s.rule.rrule) : "一次性 · " + bjTime(s.rule.at) }),
+      el("td", { className: "cell-rule", text: formatScheduleRuleZh(s.rule, bjTime) }),
       el("td", {}, [pill(st[0], st[1]), s.failures > 0 ? pill(`失败 ${s.failures}/3`, "bad") : null]),
       el("td", { className: "mono small", text: s.next_fire_at ? bjTime(s.next_fire_at) : "-" }),
       el("td", {}, last && run ? [pill(run[0], run[1]), el("div", { className: "muted small mono", text: bjTime(last.ended_at || last.fire_at) })] : ["-"]),
@@ -322,12 +392,18 @@ export function initMemoryOps() {
   $("schedule-new").addEventListener("click", () => openScheduleDialog());
   $("schedule-search").addEventListener("input", () => { state.scheduleQuery = inp("schedule-search").value; renderSchedules(state.schedules); });
   $("schedule-dialog-close").addEventListener("click", () => dlg("schedule-dialog").close()); $("sched-cancel").addEventListener("click", () => dlg("schedule-dialog").close()); $("ops-detail-close").addEventListener("click", () => dlg("ops-detail").close());
-  for (const id of ["sched-kind", "sched-time", "sched-monthday", "sched-interval", "sched-at", "sched-rrule"]) { $(id).addEventListener("input", syncScheduleDialogRule); $(id).addEventListener("change", syncScheduleDialogRule); }
+  for (const id of ["sched-kind", "sched-time", "sched-monthday", "sched-interval", "sched-at", "sched-rrule", "sched-lunar-year", "sched-lunar-month", "sched-lunar-day", "sched-lunar-leap", "sched-lunar-isleap"]) { $(id).addEventListener("input", syncScheduleDialogRule); $(id).addEventListener("change", syncScheduleDialogRule); }
   $("sched-weekdays").addEventListener("change", syncScheduleDialogRule);
   $("schedule-form").addEventListener("submit", async e => {
     e.preventDefault(); const name = inp("sched-name").value.trim(), prompt = area("sched-prompt").value.trim(), conversation = sel("sched-conv").value || "owner", mode = sel("sched-kind").value as SchedulePresetMode; let rule: Schedule["rule"];
     if (mode === "at") { const at = parseBeijingInputToUtc(inp("sched-at").value); if (at === null) { $("sched-error").textContent = "时间无效"; $("sched-error").hidden = false; return; } rule = { kind: "at", at }; }
-    else { const rrule = buildRruleFromPreset({ mode, time: inp("sched-time").value, days: [...$("sched-weekdays").querySelectorAll<HTMLInputElement>("input:checked")].map(b => b.value as WeekdayCode), monthDay: Number(inp("sched-monthday").value), intervalMinutes: Number(inp("sched-interval").value), custom: inp("sched-rrule").value }); if (!rrule) { $("sched-error").textContent = "规则无效"; $("sched-error").hidden = false; return; } rule = { kind: "rrule", rrule, dtstart: Date.now() }; }
+    else if (isLunarMode(mode)) {
+      const parsed = readLunarRuleFromDialog(mode);
+      if (!parsed) { $("sched-error").textContent = "规则无效"; $("sched-error").hidden = false; return; }
+      try { validateLunarRule(parsed); if (nextLunarFireAt(parsed, Date.now()) === null) throw new Error("规则必须包含未来的触发时刻"); }
+      catch (err) { $("sched-error").textContent = err instanceof Error ? err.message : "农历规则无效"; $("sched-error").hidden = false; return; }
+      rule = parsed;
+    } else { const rrule = buildRruleFromPreset({ mode, time: inp("sched-time").value, days: [...$("sched-weekdays").querySelectorAll<HTMLInputElement>("input:checked")].map(b => b.value as WeekdayCode), monthDay: Number(inp("sched-monthday").value), intervalMinutes: Number(inp("sched-interval").value), custom: inp("sched-rrule").value }); if (!rrule) { $("sched-error").textContent = "规则无效"; $("sched-error").hidden = false; return; } rule = { kind: "rrule", rrule, dtstart: Date.now() }; }
     try { if (state.editingScheduleId) await api("PUT", "/admin/schedules/" + encodeURIComponent(state.editingScheduleId), { name, prompt, rule }); else await api("POST", "/admin/schedules", { name, prompt, conversation, rule }); dlg("schedule-dialog").close(); notice("定时任务已保存"); await loadSchedules(); }
     catch (err) { $("sched-error").textContent = describe(err); $("sched-error").hidden = false; }
   });
