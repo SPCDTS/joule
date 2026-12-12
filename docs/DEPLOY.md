@@ -119,6 +119,8 @@ Windows Sandbox 沿用原 Windows MCP 服务与任务账本。[WSB 配置](WINDO
 
 首次部署前，在同一 Cloudflare 账户创建 `joule-staging-assets` 桶。取与 [沙箱镜像](../workers/sandbox/Dockerfile.layerfs) 相同标签的 [LayerFS 存储 Worker](https://github.com/SPCDTS/layerfs/tree/v2.0.0-cf.1/cloudflare/worker)，保留其 `STORE_DO` 和迁移配置。用独立部署档案将名称设为 `joule-staging-layerfs-store`，将 `PACKS_BUCKET` 指向测试桶，关闭 `workers_dev` 和 `preview_urls`，不绑定公开路由。配置 `LAYERFS_AUTH_TOKEN` 后先部署该服务，再发布 Joule。轮换存储口令时同步更新测试存储服务和 GitHub 测试环境。测试入口仍默认使用 scratch，按需创建独立的 LayerFS 工作区。
 
+[测试部署档案](../workers/deployments/staging.json) 设置 `SANDBOX_SCRATCH_INSTANCE=basic`，让所有新启动的 scratch 容器与 LayerFS 使用相同规格。该配置也会影响测试环境的资源消耗。仅精确值 `basic` 生效，未设置或其他值均使用 `lite`。生产档案未设置此变量。LayerFS 固定使用 `basic`。配置只在容器启动时读取，复测时应创建独立工作区或先停止测试容器。
+
 首次部署可通过 PR 将已验证的提交合入 `staging`。账户须已启用 R2、Containers，并托管测试域名所在的 zone。部署入口为 `node workers/scripts/deploy-staging.mjs`，使用仓库中的测试档案，构建并发布沙箱镜像。该入口下发管理口令，有测试模型密钥时一并设置。
 
 线上验收使用测试环境当前选用的模型，会消耗该账号的额度。使用 ChatGPT 订阅时，先为测试 Worker 单独配置 `OAUTH_STORE_KEY`，再从测试管理台按[模型与 ChatGPT 登录](../workers/README.md#模型与-chatgpt-登录)完成授权并选择模型。部署脚本不生成此密钥。已有实例请保留原值，否则已保存的凭据将无法解密。模型不可用时，对话与容器交付用例会失败，其余用例照常验证。
