@@ -77,6 +77,8 @@ jobs:
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          STAGING_LAYERFS_STORE_TOKEN: ${{ secrets.STAGING_LAYERFS_STORE_TOKEN }}
+          STAGING_LAYERFS_SIGNING_KEY: ${{ secrets.STAGING_LAYERFS_SIGNING_KEY }}
           STAGING_DEEPSEEK_API_KEY: ${{ secrets.STAGING_DEEPSEEK_API_KEY }}
           JOULE_E2E_COMMIT: ${{ github.sha }}
         run: node workers/scripts/deploy-staging.mjs
