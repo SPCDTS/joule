@@ -18,7 +18,7 @@ import { executeResolvedSkillBash, jsonToolResult, skillBashAuditOutcome, skillB
 import type { SkillCatalog } from "../skills";
 import { subagentName, type ParentSubagentStatus, type SubagentIdentity, type SubagentReport } from "../subagent/model";
 import type { ParentSubagents, SubagentCaller } from "../subagent/parent";
-import { isInboundMail, isWeb, isWebAdmin, targetOf, type InboundRow } from "./model";
+import { isInboundMail, isWeb, isWebAdmin, subagentIdOfReport, targetOf, type InboundRow } from "./model";
 
 export interface ThreadSubagentDeps {
   env: Env; ctx: DurableObjectState; database: DurableObjectSqliteDatabase; subagents: ParentSubagents; skills: SkillCatalog;
@@ -181,7 +181,7 @@ export class ThreadSubagentRuntime {
   async subagentListObjects(id: string, prefix?: string, limit?: number) { return (await this.subagentWorkspaceFiles(id)).listObjects(prefix, limit); }
   async subagentReportSource(input: InboundRow | undefined) {
     if (input?.kind !== "subagent" || input.revoked || !input.turn_id || input.user_id === input.self_id || input.session_generation !== await this.deps.sessionGeneration()) return;
-    const sourceId = /^subagent-report:([0-9a-f-]{36}):/.exec(input.message_id)?.[1], sourceAccess = sourceId ? await this.subagentAccess(sourceId, true) : undefined;
+    const sourceId = subagentIdOfReport(input.message_id), sourceAccess = sourceId ? await this.subagentAccess(sourceId, true) : undefined;
     if (!sourceId || !sourceAccess) return;
     const owner = isWebAdmin(input) ? this.deps.ctx.id.equals(this.deps.env.THREAD.idFromName("owner")) : ownerIds(this.deps.env).includes(input.user_id) || (input.user_id === "owner" && sourceAccess.authority.owner);
     if (sourceAccess.authority.actor === input.user_id && sourceAccess.authority.generation === input.session_generation && sourceAccess.authority.replyChannel === input.reply_channel && sourceAccess.authority.owner === owner) return { sourceId, sourceAccess, owner };

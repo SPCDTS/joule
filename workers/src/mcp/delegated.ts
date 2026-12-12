@@ -30,7 +30,7 @@ const strict = { additionalProperties: false } as const, str = (minLength: numbe
 
 export function installDelegatedCapabilities(registry: Registry, host: SubagentCapabilityHost, id: string, capabilities: SubagentCapabilities) {
   const snapshot = capabilities.mcp, catalogs = snapshot ? snapshotCatalogs(snapshot) : [];
-  registry.install(defineExtension({ name: "cs.subagent.skills", tools: [defineTool({ name: "read_skill", description: "读取父线程当前已启用技能或附件；不授予发布技能权限。", parameters: Type.Object({ name: str(1, 64), path: Type.Optional(str(1, 200)) }, strict), replay: "safe", execute: args => host.subagentSkill(id, args) })] }));
+  registry.install(defineExtension({ name: "cs.subagent.skills", tools: [defineTool({ name: "read_skill", description: "读取父线程当前已启用技能的 SKILL.md 或附件（已知路径时可在同轮并行读取）；不授予发布技能权限。", parameters: Type.Object({ name: str(1, 64), path: Type.Optional(str(1, 200)) }, strict), replay: "safe", execute: args => host.subagentSkill(id, args) })] }));
   registry.install(defineExtension({ name: "cs.subagent.coding",
     sections: [section("sandbox", async ({ agent }) => { const access = await host.validateSubagentAccess(id); if (!agent.callable.some(t => t.name === "bash") || !access?.capabilities.coding) return; return CLOUDFLARE_DELEGATED_INSTRUCTIONS + (access.sandbox ? `分配给你的资源 ID：${access.sandbox.id}。同 ID 的 agent 共享文件；只有父 agent 分配的新资源才独立。` : "这是升级前已派出的独立工作区。"); })],
     tools: [

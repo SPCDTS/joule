@@ -1,7 +1,7 @@
 import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context";
 import type { Message } from "@earendil-works/pi-ai";
 import type { MutableModels } from "@earendil-works/pi-ai/models";
-import { AgentDoc, createRegistry, defineExtension, defineTool, GenerationTask, Harness, hook, LiveDoc, section, ToolTask, type Conversation, type EntryId, type HookApi, type Registry, type ToolExecutionApi } from "@earendil-works/pi-durable";
+import { AgentDoc, AssistantEntry, createRegistry, defineExtension, defineTask, defineTool, GenerationTask, Harness, hook, hookTask, LiveDoc, section, ToolResultEntry, ToolTask, type AfterToolsDecision, type Conversation, type EntryId, type HookApi, type Registry, type ToolExecutionApi } from "@earendil-works/pi-durable";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import { openDurableObjectSqliteStorage, type DurableObjectSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import { Type } from "typebox";
@@ -52,6 +52,25 @@ import { EXTERNAL_MAIL_TOOLS, isInboundMail, isWeb, isWebAdmin, parseMailMeta, t
 
 const context = BACKGROUND_CONTEXT;
 const EVENT_MODEL_TOOLS = new Set(["send_message", "qq_read", "mind_recall", "mail_read", "web_page", "read_skill"]);
+const TERMINATE_SAFE_TOOLS = new Set(["send_message", "send_file", "update_steps"]);
+const TERMINATE_SAFE_SUBAGENT_ACTIONS = new Set(["spawn", "message", "cancel", "set_model"]);
+const hasTerminateDetail = (details: unknown): boolean =>
+  typeof details === "object" && details !== null && "terminate" in details && details.terminate === true;
+const subagentActionOf = (args: unknown): string =>
+  typeof args === "object" && args !== null && "action" in args && typeof args.action === "string" ? args.action : "";
+const TerminateRoundTask = defineTask<Record<string, never>, { phase: "run" }, AfterToolsDecision>({
+  name: "cs.terminate-round",
+  version: 1,
+  initial: () => ({ phase: "run" }),
+  phases: {
+    run: async (_task, runtime, c) => {
+      await runtime.commit(async () => ({ status: "terminal", outcome: { status: "completed", result: { terminate: true } } }), c);
+    },
+  },
+  abort: async (_task, runtime, c) => {
+    await runtime.commit(async () => ({ status: "terminal", outcome: { status: "aborted", reason: "aborted" } }), c);
+  },
+});
 export const REPLY_GUARD_PROMPT = "系统提示：你刚才直接输出的文字用户看不到，且本轮尚未调用 send_message 或 send_file 发送任何内容。若需要将上述内容回复给用户，请立即调用 send_message 发送纯文本回复；若本轮确实无需对外回复，请直接结束且不要输出正文。";
 export type SharedHarness = { harness: Harness; root: Conversation; registry: Registry; models: MutableModels; selection: ModelSelection; switchCompactKeepTokens?: number; flushTelemetry(): Promise<void>; clearTraceBinding(expectedTurnId?: string): void };
 export type Runtime = SharedHarness & { profile: ToolProfile; mcp: ThreadMcp; recovered: boolean };
@@ -73,7 +92,7 @@ export async function openAgentHarness(opts: {
   opts.installBeforeTrace?.(registry, () => harnessRef); registry.install(trace.extension); await opts.installAfterTrace(registry, () => harnessRef, models);
   const harness = await Harness.open(storage, {
     models, registry, env: target => opts.executionEnv(target, () => harnessRef), ...(opts.onWake ? { onWake: opts.onWake } : {}),
-    settings: () => { const keep = opts.switchCompactKeepTokens(); return { stream: { transport: "sse" }, steeringMode: "all", ...(keep !== undefined ? { compaction: { keepRecentTokens: keep }, retry: { enabled: false } } : {}) }; },
+    settings: () => { const keep = opts.switchCompactKeepTokens(); return { stream: { transport: "sse" }, steeringMode: "all", followUpMode: "all", ...(keep !== undefined ? { compaction: { keepRecentTokens: keep }, retry: { enabled: false } } : {}) }; },
   }, context);
   harnessRef = harness;
   const root = await harness.root(context, { agent: modelChange(opts.selection) }), persisted = selectionFromAgent(await root.agent(context), opts.selection);
@@ -223,8 +242,51 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
       }));
       registry.install(defineExtension({
         name: "cs-workers",
+        tasks: [TerminateRoundTask],
         hooks: [hook(GenerationTask, {
           afterResponse: async message => { const s = hostedSearchSteps(message); if (s.length) host.ctx.waitUntil(host.audit("web_search", { result: s.some(x => x.item.status !== "completed") ? "error" : "ok", provider: message.provider, calls: s.length, ms: Math.max(...s.map(x => x.endedAt)) - Math.min(...s.map(x => x.startedAt)) }).catch(() => {})); },
+          afterTools: async (assistantId, resultIds, api, callContext) => {
+            if (resultIds.length <= 1) return;
+            const [assistantEntry, ...resultEntries] = await Promise.all([
+              api.entry(AssistantEntry, assistantId, callContext),
+              ...resultIds.map(id => api.entry(ToolResultEntry, id, callContext)),
+            ]);
+            const assistantMsg = assistantEntry?.model?.[0];
+            if (assistantMsg?.role !== "assistant") return;
+            const toolCalls = assistantMsg.content.filter((b): b is Extract<typeof b, { type: "toolCall" }> => b.type === "toolCall");
+            if (!toolCalls.length || resultEntries.length !== toolCalls.length) return;
+            const byCallId = new Map<string, Extract<Message, { role: "toolResult" }>>();
+            for (const entry of resultEntries) {
+              const msg = entry?.model?.[0];
+              if (!msg || msg.role !== "toolResult") return;
+              byCallId.set(msg.toolCallId, msg);
+            }
+            if (!toolCalls.every(call => {
+              const msg = byCallId.get(call.id);
+              if (!msg || msg.isError) return false;
+              return TERMINATE_SAFE_TOOLS.has(call.name)
+                || (call.name === "subagent" && TERMINATE_SAFE_SUBAGENT_ACTIONS.has(subagentActionOf(call.arguments)));
+            })) return;
+            const terminatedSend = toolCalls.some(call => {
+              if (call.name !== "send_message") return false;
+              const msg = byCallId.get(call.id);
+              return msg ? hasTerminateDetail(msg.details) : false;
+            });
+            if (!terminatedSend) return;
+            const input = await curInput(api, callContext);
+            if (input) {
+              const [principal, policy, pendingSubagent] = await Promise.all([
+                host.policyPrincipal(input),
+                host.loadToolPolicy(),
+                host.hasPendingSubagentWork(input),
+              ]);
+              const dispatchedSubagent = toolCalls.some(call => call.name === "subagent" && ["spawn", "message"].includes(subagentActionOf(call.arguments)));
+              if (principal && canUseSteps(principal, policy) && !pendingSubagent && !dispatchedSubagent) {
+                await clearThreadSteps(host.ctx.storage);
+              }
+            }
+            return { tasks: [hookTask(TerminateRoundTask, {})] };
+          },
           onYield: async (answer, api, callContext) => {
             if (answer.stopReason !== "stop" || answer.content.some(b => b.type === "toolCall")) return;
             const text = answer.content.filter((b): b is Extract<typeof b, { type: "text" }> => b.type === "text").map(b => b.text).join("").trim();
@@ -266,10 +328,10 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
           createWebPageTool(),
           host.skills.tool(),
           defineTool({
-            name: "send_message", replay: "unsafe", description: "向用户发送消息。用户只能看到 text 中的纯文本与 images 中的图片。每次调用必须显式传入 final：任务全部完成，或已派出 subagent 且本轮不再继续调工具、等待异步唤醒时传 true（不要发完后再输出「已回复对方」等内部文字）；中间进度消息或发完仍需在同回合继续调工具时传 false。",
+            name: "send_message", replay: "unsafe", description: "向用户发送消息。用户只能看到 text 中的纯文本与 images 中的图片。每次调用必须显式传入 final：任务全部完成，或已派出 subagent 且本轮不再继续调查询/计算工具时传 true（允许同轮与 update_steps / send_file / subagent 派发并行，会在全部成功发送后直接结束本轮，切勿再输出内部确认文字）；中间进度消息或发完仍需在同回合继续调查询/工作区工具时传 false。",
             parameters: Type.Object({
               text: Type.String({ maxLength: 4000, description: "展示给用户的纯文本正文（配 images 时可留空）。不用 Markdown 链接或内部检索引用标记。" }),
-              final: Type.Boolean({ description: "必填：true 表示发送成功后直接结束本回合（适用任务已完成，或已派出 subagent 并等待「[子 agent 完成]」唤醒、本轮不再调工具的情况；勿再输出内部总结）；false 表示中间进度消息或发完仍需在同回合继续调工具。" }),
+              final: Type.Boolean({ description: "必填：true 表示本批工具都成功后直接结束本回合（适用任务已完成，或已派出 subagent 等异步结果；允许与 update_steps / send_file / subagent 派发同轮并行，勿再输出内部总结）；false 表示中间进度消息或发完仍需在同回合继续调工具。" }),
               images: Type.Optional(Type.Array(Type.String({ pattern: "^[a-f0-9]{64}$" }), { maxItems: 5, description: "当前会话已有的图片资产 ID，最多 5 个；邮件、事件或子 agent 直传不可用，已接收的附件请用 send_file。" })),
               target: Type.Optional(Type.String({ pattern: "^qq:(group|private):[1-9][0-9]{0,19}$", description: "默认回复当前通道（Web 回合省略时只展示在 Web）。指定 QQ 目标用 qq:group:ID 或 qq:private:ID（主人直接消息或定时任务回合需发往指定 QQ 时填写）。" })),
             }, { additionalProperties: false }),
@@ -296,7 +358,10 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
                   await clearThreadSteps(host.ctx.storage);
                 }
               }
-              return { output: [{ type: "text", text: JSON.stringify(receipt) }], ...(shouldTerminate ? { control: { terminate: true as const } } : {}) };
+              return {
+                output: [{ type: "text", text: JSON.stringify(receipt) }],
+                ...(shouldTerminate ? { details: { terminate: true as const }, control: { terminate: true as const } } : {}),
+              };
             },
           }),
           host.subagents.tool(async (api, c, sel) => host.subagentCaller(await curInput(api, c), sel), async () => { const s = await host.loadSettings(true); return s.subagentModel ?? s.model; }),

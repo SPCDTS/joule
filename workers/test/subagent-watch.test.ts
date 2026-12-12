@@ -8,6 +8,8 @@ import {
   formatSubagentLiveSummary,
   watchReportText,
 } from "../src/subagent/model";
+import { CODEMODE_ROUTING_RULE, DELEGATION_RULE, SEND_RULE } from "../src/prompt";
+import { isLifecycleSubagentReport, subagentIdOfReport } from "../src/thread/model";
 
 const BASE = 1_700_000_000_000;
 
@@ -137,5 +139,19 @@ describe("watch formatting helpers", () => {
     expect(text).toContain("[子 agent 疑似停滞] id=s1");
     expect(text).toContain("[令牌已隐藏]");
     expect(text).not.toContain("ghp_1234567890abcdefghij1234567890");
+  });
+
+  it("distinguishes lifecycle subagent report keys from normal completions and keeps parallel prompt rules aligned", () => {
+    const id = "11111111-1111-4111-8111-111111111111";
+    expect(subagentIdOfReport(`subagent-report:${id}:req-1`)).toBe(id);
+    expect(subagentIdOfReport("not-a-report")).toBeUndefined();
+    expect(isLifecycleSubagentReport(`subagent-report:${id}:req-1`)).toBe(false);
+    expect(isLifecycleSubagentReport(`subagent-report:${id}:watch-progress@1`)).toBe(true);
+    expect(isLifecycleSubagentReport(`subagent-report:${id}:watch-stall@2`)).toBe(true);
+    expect(isLifecycleSubagentReport(`subagent-report:${id}:timeout@1700000`)).toBe(true);
+
+    expect(CODEMODE_ROUTING_RULE).toContain("并行");
+    expect(SEND_RULE).toContain("update_steps");
+    expect(DELEGATION_RULE).toContain("空输出结束本轮");
   });
 });
