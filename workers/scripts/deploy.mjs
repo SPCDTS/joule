@@ -37,14 +37,14 @@ export function deploymentConfig(base, profile, env = {}) {
   return { ...base, ...profile, vars, ...(domain ? { send_email: [{ name: 'MAILER' }] } : {}) };
 }
 
-export async function prepareDeployment(profilePath, registerClient = false) {
+export async function prepareDeployment(profilePath, registerClient = false, env = process.env) {
   const source = await readFile(resolve(root, 'wrangler.jsonc'), 'utf8');
   const errors = [];
   const base = parse(source, errors, { allowTrailingComma: true });
   if (errors.length) throw new Error('wrangler.jsonc 无效');
   const profile = JSON.parse(await readFile(resolve(root, profilePath), 'utf8'));
-  const config = deploymentConfig(base, profile, process.env);
-  if (registerClient) config.vars.DEVICE_CLOUDFLARE_OAUTH_CLIENT_ID = await ensureCloudflareClient(config.vars);
+  const config = deploymentConfig(base, profile, env);
+  if (registerClient) config.vars.DEVICE_CLOUDFLARE_OAUTH_CLIENT_ID = await ensureCloudflareClient(config.vars, env);
   const path = resolve(root, 'wrangler.deploy.json');
   await writeFile(path, JSON.stringify(config, null, 2) + '\n', 'utf8');
   return path;

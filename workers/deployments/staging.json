@@ -1,0 +1,9 @@
+{
+  "name": "joule-staging",
+  "routes": [{ "pattern": "joule-staging.spcdts.dev", "custom_domain": true }],
+  "r2_buckets": [{ "binding": "ASSETS", "bucket_name": "joule-staging-assets" }],
+  "vars": {
+    "PUBLIC_ORIGIN": "https://joule-staging.spcdts.dev",
+    "MEMORY_EXTRACT_NAMESPACES": ""
+  }
+}

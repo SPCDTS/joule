@@ -268,4 +268,8 @@ export function initMind() {
       show("承诺已创建", "info");
     });
   });
+  // 冷启动时面板可以先于模块显示，表单处理全部绑定后再开放提交。
+  for (const button of document.querySelectorAll<HTMLButtonElement>('ui-tabs-panel[value="memory-mind"] button[type="submit"]')) {
+    button.disabled = false;
+  }
 }

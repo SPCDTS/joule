@@ -113,7 +113,7 @@
       </header>
       <div id="chat-messages" class="chat-messages" role="log" aria-live="polite" aria-relevant="additions"></div>
       <div id="chat-state" role="status"></div>
-      <form id="chat-form" class="chat-composer"><div class="composer-box"><label for="chat-input" class="sr-only">发给当前会话</label><textarea id="chat-input" maxlength="16000" placeholder="输入消息，继续这段对话…" required></textarea><div class="composer-footer"><small>Ctrl / ⌘ + Enter 发送 · 最近 100 条消息</small><button id="chat-send" class="btn primary" type="submit">发送消息</button></div></div></form>
+      <form id="chat-form" class="chat-composer"><div class="composer-box"><label for="chat-input" class="sr-only">发给当前会话</label><textarea id="chat-input" disabled maxlength="16000" placeholder="输入消息，继续这段对话…" required></textarea><div class="composer-footer"><small>Ctrl / ⌘ + Enter 发送 · 最近 100 条消息</small><button id="chat-send" disabled class="btn primary" type="submit">发送消息</button></div></div></form>
     </section>
   </div>
 </section>
@@ -263,7 +263,7 @@
                 <div class="field"><label for="mind-self-persona">自我设定</label><textarea id="mind-self-persona" class="short-area" maxlength="8192"></textarea></div>
                 <div class="field"><label for="mind-self-boundaries">行为边界</label><textarea id="mind-self-boundaries" class="short-area" maxlength="4096"></textarea></div>
                 <div class="field"><label for="mind-self-style">表达风格</label><input id="mind-self-style" type="text" maxlength="4096"></div>
-                <div><button id="mind-self-save" class="btn primary" type="submit">保存自我认知</button></div>
+                <div><button id="mind-self-save" class="btn primary" type="submit" disabled>保存自我认知</button></div>
               </div>
             </form>
             <form id="mind-owner-form" class="card stack">
@@ -271,7 +271,7 @@
               <div class="stack">
                 <div class="field"><label for="mind-owner-summary">主人概况</label><textarea id="mind-owner-summary" class="mid-area" maxlength="8192"></textarea></div>
                 <div class="field"><label for="mind-owner-preferences">偏好与习惯</label><textarea id="mind-owner-preferences" class="mid-area" maxlength="4096"></textarea></div>
-                <div><button id="mind-owner-save" class="btn primary" type="submit">保存主人画像</button></div>
+                <div><button id="mind-owner-save" class="btn primary" type="submit" disabled>保存主人画像</button></div>
               </div>
             </form>
           </div>
@@ -287,7 +287,7 @@
               <div class="field"><label for="mind-person-channel">渠道</label><select id="mind-person-channel"><option value="">暂不绑定</option><option value="qq">QQ</option><option value="email">邮箱</option><option value="github">GitHub</option><option value="web">网页</option></select></div>
               <div class="field"><label for="mind-person-external-id">外部 ID</label><input id="mind-person-external-id" type="text" maxlength="256"></div>
               <div class="field"><label for="mind-person-notes">备注</label><input id="mind-person-notes" type="text" maxlength="2000"></div>
-              <div><button id="mind-person-save" class="btn primary" type="submit">保存联系人</button></div>
+              <div><button id="mind-person-save" class="btn primary" type="submit" disabled>保存联系人</button></div>
             </form>
           </details>
           <div class="scroll"><table class="wide"><thead><tr><th>联系人</th><th>关系</th><th>身份绑定</th><th>备注</th></tr></thead><tbody id="mind-people-list"></tbody></table></div>
@@ -301,7 +301,7 @@
               <div class="field"><label for="mind-commit-title">标题</label><input id="mind-commit-title" type="text" maxlength="240" required></div>
               <div class="field"><label for="mind-commit-detail">说明</label><input id="mind-commit-detail" type="text" maxlength="2000"></div>
               <div class="field"><label for="mind-commit-due">到期时间</label><input id="mind-commit-due" type="datetime-local"></div>
-              <div><button id="mind-commit-save" class="btn primary" type="submit">创建承诺</button></div>
+              <div><button id="mind-commit-save" class="btn primary" type="submit" disabled>创建承诺</button></div>
             </form>
           </details>
           <div class="scroll"><table class="wide"><thead><tr><th>承诺内容</th><th>状态</th><th>到期时间</th><th>操作</th></tr></thead><tbody id="mind-commitments-list"></tbody></table></div>

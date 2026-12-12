@@ -64,9 +64,11 @@ export async function healthReport(env: Env, options: { timeoutMs?: number } = {
     const health = mcpHealth?.[account.server], issue = mcpServerIssue(account, health);
     return { ...account, tools: counts === null ? null : counts[account.server] ?? 0, ...(health ? { health } : {}), ...(issue ? { issue } : {}) };
   }) ?? null;
+  const qqConfigured = Boolean(env.NAPCAT_TOKEN || env.QQ_OWNER);
+  const offlineBridge = qqConfigured ? "degraded" : "unconfigured";
   const components = {
     worker: "ready",
-    bridge: bridge === undefined ? "unavailable" : bridge.connected ? ((bridge.sendRules?.length ?? 0) > 0 ? "degraded" : "ready") : "degraded",
+    bridge: bridge === undefined ? "unavailable" : bridge.connected ? ((bridge.sendRules?.length ?? 0) > 0 ? "degraded" : "ready") : offlineBridge,
     model: "unavailable" in model ? "unavailable" : "ready",
     requests: requests === null ? "unavailable" : requests.detailUtilization >= 0.9 || requests.recentErrors1h >= 20 ? "degraded" : "ready",
     r2,
@@ -74,10 +76,11 @@ export async function healthReport(env: Env, options: { timeoutMs?: number } = {
     schedule: "error" in schedule ? "unavailable" : schedule.abnormalPaused > 0 ? "degraded" : "ready",
     sandbox: sandbox.status === "unavailable" ? "degraded" : sandboxIssue ? "degraded" : "ready",
     mcp: mcp === null ? "unavailable" : mcp.some(a => a.issue !== undefined) ? "degraded" : "ready",
-  } satisfies Record<"worker" | "bridge" | "model" | "requests" | "r2" | "events" | "schedule" | "sandbox" | "mcp", HealthState>;
+  } satisfies Record<"worker" | "bridge" | "model" | "requests" | "r2" | "events" | "schedule" | "sandbox" | "mcp", HealthState | "unconfigured">;
 
-  const coreDead = components.bridge === "unavailable" && components.model === "unavailable" && components.requests === "unavailable";
-  const allHealthy = (["bridge", "model", "requests", "r2", "events", "schedule", "mcp"] as const).every(k => components[k] === "ready") && !sandboxIssue;
+  const coreDead = (components.bridge === "unavailable" || components.bridge === "unconfigured") && components.model === "unavailable" && components.requests === "unavailable";
+  const allHealthy = (components.bridge === "ready" || components.bridge === "unconfigured")
+    && (["model", "requests", "r2", "events", "schedule", "mcp"] as const).every(k => components[k] === "ready") && !sandboxIssue;
   const overall: HealthState = coreDead ? "unavailable" : allHealthy ? "ready" : "degraded";
   const { threads, sendRules, ...connection } = bridge ?? { threads: null, sendRules: null, error: "unavailable" };
   return { overall, sampledAt: now, components, commit: env.JOULE_COMMIT, bridge: connection, model, thread, threads, sendRules, requests, r2: { status: r2 }, mcp, schedule, events, sandbox, alerts };

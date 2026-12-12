@@ -62,6 +62,21 @@ test("正式部署首次登记私有客户端并保留现有资源和全部迁�
   assert.equal(tailConfig.preview_urls, false);
 });
 
+
+test("线上测试档案独占域名、Worker 和 R2，沿用基础迁移与沙箱", async () => {
+  const base = parse(await readFile(new URL("../wrangler.jsonc", import.meta.url), "utf8"));
+  const config = deploymentConfig(base, await read("../deployments/staging.json"));
+  assert.equal(config.name, "joule-staging");
+  assert.equal(config.vars.PUBLIC_ORIGIN, "https://joule-staging.spcdts.dev");
+  assert.deepEqual(config.routes, [{ pattern: "joule-staging.spcdts.dev", custom_domain: true }]);
+  assert.deepEqual(config.r2_buckets, [{ binding: "ASSETS", bucket_name: "joule-staging-assets" }]);
+  assert.equal(config.tail_consumers, undefined);
+  assert.equal(config.send_email, undefined);
+  assert.deepEqual(config.migrations, base.migrations);
+  assert.deepEqual(config.durable_objects, base.durable_objects);
+  assert.deepEqual(config.containers, base.containers);
+});
+
 const { runLogin } = await import("data:text/javascript;base64," + Buffer.from(CHATGPT_HELPER).toString("base64"));
 for (const status of ["ready", "catalog_pending"]) {
   test("ChatGPT 本机助手收回调并保存授权：" + status, async () => {

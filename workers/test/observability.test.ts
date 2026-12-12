@@ -41,6 +41,17 @@ const makeTool = (id: string, turnId: string, overrides: Partial<ToolTrace> = {}
 });
 
 describe("observability, requests ledger, diagnostics and tail worker", () => {
+  it("excludes an unconfigured QQ channel from overall health and flags a configured disconnect", async () => {
+    const report = await healthReport({ ...env, NAPCAT_TOKEN: undefined, QQ_OWNER: undefined });
+    expect(report.components.bridge).toBe("unconfigured");
+    expect(report.overall).toBe("ready");
+    for (const config of [{ NAPCAT_TOKEN: "test-token" }, { QQ_OWNER: "12345" }]) {
+      const offline = await healthReport({ ...env, NAPCAT_TOKEN: undefined, QQ_OWNER: undefined, ...config });
+      expect(offline.components.bridge).toBe("degraded");
+      expect(offline.overall).toBe("degraded");
+    }
+  });
+
   it("drops all legacy retention triggers/tables, degrades snapshot_blobs hash refs gracefully, and handles alarm retention", async () => {
     const store = env.REQUESTS.getByName("main");
     const legacyTriggers = [
