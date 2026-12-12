@@ -259,5 +259,16 @@ test("mind 与 inbox 视图覆盖大脑总览、联系人、承诺、提案审�
   document.getElementById("mind-commit-due").value = "2026-10-30T09:00";
   document.getElementById("mind-commitment-form").dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
   await settle();
+
+  await click([...document.querySelectorAll("#mind-people-list button")].find(b => b.textContent === "编辑"));
+  assert.equal(document.getElementById("mind-person-id").value, "p1");
+  assert.equal(document.getElementById("mind-person-notes").value, "前端");
+  document.getElementById("mind-person-notes").value = "前端，偏好图文说明";
+  document.getElementById("mind-people-form").dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
+  await settle();
+  const editCall = calls.find(c => c.url === "/admin/mind/people" && c.method === "POST");
+  assert.ok(editCall);
+  assert.deepEqual(editCall.body, { id: "p1", displayName: "Alice", relationship: "同事", notes: "前端，偏好图文说明" });
+  await settle();
   assert.ok(calls.some(c => c.url === "/admin/mind/commitments" && c.method === "POST" && c.body?.title === "下月季度汇报" && c.body?.dueAt === Date.UTC(2026, 9, 30, 1, 0)));
 });

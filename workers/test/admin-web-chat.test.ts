@@ -113,12 +113,14 @@ describe("admin routes, session, settings, alerts and web chat", () => {
     expect((await admin("PUT", "/admin/settings", { value: initial.value, expectedRevision: initial.revision })).status).toBe(409);
     expect((await admin("PUT", "/admin/settings", { value: { ...updated, allowGroups: ["1234"] }, expectedRevision: saved.revision })).status).toBe(400);
 
-    // Group input routes to owner without extraction; owner private direct message triggers extraction
+    // Owner-in-group does not enqueue; external QQ group & owner private messages enqueue for extraction
     const ownerDo = env.THREAD.getByName("owner");
-    expect(await ownerDo.submit(input(1, "本群偏好".repeat(25), 10000004, 200000001, true))).toEqual({ status: "done" });
+    expect(await ownerDo.submit(input(0, "主人在群里说话".repeat(10), 10000001, 200000001, true))).toEqual({ status: "done" });
     expect((await threadView(env, "owner").stats()).memory.extractQueue).toBe(0);
-    expect(await ownerDo.submit(input(2, "主人偏好".repeat(25), 10000001))).toEqual({ status: "done" });
+    expect(await ownerDo.submit(input(1, "本群偏好".repeat(25), 10000004, 200000001, true))).toEqual({ status: "done" });
     expect((await threadView(env, "owner").stats()).memory.extractQueue).toBe(1);
+    expect(await ownerDo.submit(input(2, "主人偏好".repeat(25), 10000001))).toEqual({ status: "done" });
+    expect((await threadView(env, "owner").stats()).memory.extractQueue).toBe(2);
 
     // Persona, OpsSettings, Alerts & Deliveries pagination + ack/resolve + recovery notice
     const p0 = await adminJson<{ text: string; revision: string }>("GET", "/admin/persona");

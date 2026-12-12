@@ -1,5 +1,5 @@
 import { readApi } from "./api";
-import { $, area, btn, el, inp, pill, sel } from "./dom";
+import { $, area, btn, det, el, inp, pill, sel } from "./dom";
 import { parseBeijingInputToUtc } from "./ops-format";
 import { paginateChildren } from "./state";
 import { G, type ActionProposal, type MindCommitment, type MindInboxItem, type MindOverview, type MindPerson } from "./types";
@@ -39,6 +39,30 @@ function renderOverview(data: MindOverview) {
   area("mind-owner-preferences").value = data.owner.preferences;
 }
 
+function resetPersonForm() {
+  inp("mind-person-id").value = "";
+  inp("mind-person-name").value = "";
+  inp("mind-person-rel").value = "";
+  sel("mind-person-channel").value = "";
+  inp("mind-person-external-id").value = "";
+  inp("mind-person-notes").value = "";
+  btn("mind-person-save").textContent = "保存联系人";
+  $("mind-person-cancel").hidden = true;
+}
+
+function editPerson(p: MindPerson) {
+  inp("mind-person-id").value = p.id;
+  inp("mind-person-name").value = p.displayName;
+  inp("mind-person-rel").value = p.relationship || "";
+  sel("mind-person-channel").value = "";
+  inp("mind-person-external-id").value = "";
+  inp("mind-person-notes").value = p.notes || "";
+  btn("mind-person-save").textContent = "更新联系人";
+  $("mind-person-cancel").hidden = false;
+  det("mind-people-disclosure").open = true;
+  inp("mind-person-name").focus();
+}
+
 function renderPeople(people: MindPerson[]) {
   const body = $("mind-people-list");
   body.replaceChildren();
@@ -49,9 +73,10 @@ function renderPeople(people: MindPerson[]) {
       accessCell(p.relationship || "-"),
       el("td", { className: "mono small", text: ids }),
       accessCell(p.notes || "-"),
+      el("td", {}, [el("button", { type: "button", className: "btn compact", text: "编辑", onclick: () => editPerson(p) })]),
     ]));
   }
-  if (!people.length) accessEmpty("mind-people-list", 4, "暂无联系人记录");
+  if (!people.length) accessEmpty("mind-people-list", 5, "暂无联系人记录");
   paginateChildren(body);
 }
 
@@ -223,23 +248,24 @@ export function initMind() {
       show("主人画像已保存", "info");
     });
   });
+  $("mind-person-cancel").addEventListener("click", resetPersonForm);
   $("mind-people-form").addEventListener("submit", e => {
     e.preventDefault();
     const displayName = inp("mind-person-name").value.trim();
     if (!displayName) return;
+    const id = inp("mind-person-id").value.trim();
     const channel = sel("mind-person-channel").value as "" | "qq" | "email" | "github" | "web";
     const externalId = inp("mind-person-external-id").value.trim();
+    const rel = inp("mind-person-rel").value.trim();
+    const notes = inp("mind-person-notes").value.trim();
     void accessRun(btn("mind-person-save"), async () => {
       await readApi(G.anyRec, "POST", "/admin/mind/people", {
+        ...(id ? { id } : {}),
         displayName,
-        relationship: inp("mind-person-rel").value.trim() || undefined,
-        notes: inp("mind-person-notes").value.trim() || undefined,
+        ...(id ? { relationship: rel, notes } : { ...(rel ? { relationship: rel } : {}), ...(notes ? { notes } : {}) }),
         ...(channel && externalId ? { channel, externalId } : {}),
       });
-      inp("mind-person-name").value = "";
-      inp("mind-person-rel").value = "";
-      inp("mind-person-external-id").value = "";
-      inp("mind-person-notes").value = "";
+      resetPersonForm();
       await loadMind();
       show("联系人已保存", "info");
     });

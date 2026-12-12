@@ -280,17 +280,18 @@
       <section class="card" id="mind-people-section">
         <div class="section-head"><h2 class="h2">联系人图谱</h2></div>
         <div class="stack">
-          <details class="source form-disclosure"><summary>+ 添加联系人与外部身份</summary>
+          <details id="mind-people-disclosure" class="source form-disclosure"><summary>+ 添加或编辑联系人画像</summary>
             <form id="mind-people-form" class="grid-fields">
+              <input id="mind-person-id" type="hidden">
               <div class="field"><label for="mind-person-name">显示名</label><input id="mind-person-name" type="text" maxlength="120" required></div>
               <div class="field"><label for="mind-person-rel">关系</label><input id="mind-person-rel" type="text" maxlength="120"></div>
               <div class="field"><label for="mind-person-channel">渠道</label><select id="mind-person-channel"><option value="">暂不绑定</option><option value="qq">QQ</option><option value="email">邮箱</option><option value="github">GitHub</option><option value="web">网页</option></select></div>
               <div class="field"><label for="mind-person-external-id">外部 ID</label><input id="mind-person-external-id" type="text" maxlength="256"></div>
-              <div class="field"><label for="mind-person-notes">备注</label><input id="mind-person-notes" type="text" maxlength="2000"></div>
-              <div><button id="mind-person-save" class="btn primary" type="submit">保存联系人</button></div>
+              <div class="field"><label for="mind-person-notes">画像与备注（对该联系人可见）</label><input id="mind-person-notes" type="text" maxlength="2000" placeholder="如：偏好竖版图片早报、称呼习惯（勿写仅主人私密评价）"></div>
+              <div class="row"><button id="mind-person-save" class="btn primary" type="submit">保存联系人</button><button id="mind-person-cancel" class="btn" type="button" hidden>取消编辑</button></div>
             </form>
           </details>
-          <div class="scroll"><table class="wide"><thead><tr><th>联系人</th><th>关系</th><th>身份绑定</th><th>备注</th></tr></thead><tbody id="mind-people-list"></tbody></table></div>
+          <div class="scroll"><table class="wide"><thead><tr><th>联系人</th><th>关系</th><th>身份绑定</th><th>画像与备注</th><th>操作</th></tr></thead><tbody id="mind-people-list"></tbody></table></div>
         </div>
       </section>
       <section class="card" id="mind-commitments-section">

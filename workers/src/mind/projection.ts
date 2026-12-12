@@ -1,4 +1,5 @@
 import { formatBeijingTime } from "../memory/types";
+import { redactInPlace } from "../shared/redact";
 import type {
   CommitmentRecord,
   ExternalInboxItem,
@@ -48,8 +49,12 @@ export function buildProjection(data: ProjectionData, audience: ProjectionAudien
       if (!audience.personId || m.subjectPersonId !== audience.personId) return false;
       return m.trust === "owner_direct" || m.trust === "joule_verified" || m.sourceThread === audience.thread;
     }).slice(0, 12);
+    const personHead = data.person
+      ? `当前外部联系人：${data.person.displayName}${data.person.relationship ? `（${data.person.relationship}）` : ""}`
+      : "";
+    const cleanNotes = data.person?.notes.trim() ? redactInPlace(data.person.notes.trim()).text : "";
     const personText = data.person
-      ? clip(`当前外部联系人：${data.person.displayName}${data.person.relationship ? `（${data.person.relationship}）` : ""}`, 300)
+      ? clip(cleanNotes ? `${personHead}\n画像与备注：${clip(cleanNotes, 400)}` : personHead, 520)
       : undefined;
     const memoryText = visibleMemories.length
       ? visibleMemories.map(m => `- [${m.domain}/${m.trust}] ${clip(m.text, 240)}`).join("\n")
