@@ -1,3 +1,4 @@
+import type { LunarRule } from "../src/shared/lunar";
 export type Guard<T> = (v: unknown) => v is T;
 export const isRec = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 export const isStr = (v: unknown): v is string => typeof v === "string";
@@ -77,7 +78,7 @@ export interface MindMemoryRow { id: string; domain: "self" | "owner" | "person"
 export interface MindMemoryList { items: MindMemoryRow[]; total: number; page: number; limit: number }
 export interface SkillSummary { name: string; description: string; files: unknown[]; enabled: boolean }
 export interface SkillDetail { name: string; body: string; files: Record<string, string> }
-export interface Schedule { id: string; name: string; prompt?: string; conversation: string; status: string; rule: { kind: "rrule"; rrule: string; dtstart?: number | null } | { kind: "at"; at: number }; runs: { status: string; ended_at?: number | null; started_at?: number | null; fire_at: number; reason?: string | null; skipped_count?: number | null; note?: string | null }[]; pause_reason?: string | null; next_fire_at?: number | null; failures: number; created_by?: string | null }
+export interface Schedule { id: string; name: string; prompt?: string; conversation: string; status: string; rule: { kind: "rrule"; rrule: string; dtstart?: number | null } | { kind: "at"; at: number } | LunarRule; runs: { status: string; ended_at?: number | null; started_at?: number | null; fire_at: number; reason?: string | null; skipped_count?: number | null; note?: string | null }[]; pause_reason?: string | null; next_fire_at?: number | null; failures: number; created_by?: string | null }
 export interface SourceSettings { intervalS: number; mergeWindowS: number; budgetPerHour: number; filters: { requireLabels: string[]; excludeLabels: string[]; excludeSenders: string[] }; quietHours?: { start: string; end: string } }
 export interface GitHubRule { event: string; actions: "*" | string[]; subject?: "any" | "issue" | "pull_request" }
 type CapRead = { status: string; fetchedAt?: number; lastAttemptAt?: number; error?: string; data?: { events: string[]; permissions: unknown; repositorySelection?: string; suspendedAt?: string } };

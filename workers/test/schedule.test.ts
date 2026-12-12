@@ -4,11 +4,12 @@ import { DurableObjectSqliteDatabase } from "@earendil-works/pi-durable/storage/
 import { threadView } from "../src/admin/read-views";
 import { MAINTENANCE_CRON, type MaintenanceJob } from "../src/maintenance";
 import { MediaRepository } from "../src/media/repository";
+import { beijingUtcMsToLunar } from "../src/shared/lunar";
 import { nextFireAt, parseBeijingTime as bj, validateRule } from "../src/schedule/model";
 import type { ScheduleRule } from "../src/schedule/model";
 import { ThreadDO } from "../src/thread";
 import worker from "../src/index";
-import { action, adminHealth, connect, input, reply, scriptedModel, twoModels } from "./helpers";
+import { action, adminHealth, connect, input, reply, scriptedModel, TOKEN, twoModels } from "./helpers";
 
 const sockets: WebSocket[] = [];
 afterEach(async () => {
@@ -229,5 +230,51 @@ describe("schedules, chat tools and maintenance cron", () => {
 
     await expect.poll(async () => (await find(sched.id)).runs[0], { timeout: 8_000 }).toMatchObject({ status: "sent", sent: 1 });
     expect(seen.outputs[0]).toContain("昨日群聊已播报内容");
+  });
+
+  it("creates, updates, triggers, and completes lunar schedules via tools.schedule, admin HTTP, and ScheduleDO alarm", async () => {
+    const seen = scriptedModel([
+      { name: "codemode", args: { code: 'text(JSON.stringify(await tools.schedule({ action: "create", name: "农历生日", prompt: "祝主人生日快乐", rule: { lunar: { freq: "yearly", month: 8, day: 15, time: "09:00" } } })));' } },
+      { name: "codemode", args: { code: 'const list = await tools.schedule({ action: "list" }); const id = list.split(" ")[0]; text(JSON.stringify(await tools.schedule({ action: "update", id, rule: { lunar: { freq: "monthly", day: 1, time: "08:30", leap: "skip" } } })));' } },
+    ]);
+    await env.THREAD.getByName("owner").submit(input(60, "设置农历任务", 10000001));
+    expect(seen.outputs[0]).toContain("每年农历八月十五 09:00");
+    expect(seen.outputs[1]).toContain("每月农历初一 08:30（跳过闰月）");
+
+    // Admin HTTP API creates a one-shot lunar schedule and returns 400 for impossible leap month
+    const adminEnvObj = { ...env, ADMIN_TOKEN: TOKEN };
+    const badRes = await worker.fetch(new Request("https://test.local/admin/schedules", {
+      method: "POST",
+      headers: { Authorization: "Bearer " + TOKEN, "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "非法闰月", prompt: "test", conversation: "owner", rule: { kind: "lunar", freq: "once", year: 2026, month: 6, day: 1, is_leap: true, hour: 9, minute: 0 } }),
+    }), adminEnvObj);
+    expect(badRes.status).toBe(400);
+    expect(await badRes.json()).toMatchObject({ error: expect.stringContaining("没有闰六月") });
+
+    const createdRes = await worker.fetch(new Request("https://test.local/admin/schedules", {
+      method: "POST",
+      headers: { Authorization: "Bearer " + TOKEN, "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "元旦过后除夕", prompt: "准备年夜饭", conversation: "owner", rule: { kind: "lunar", freq: "once", year: 2050, month: 1, day: 1, hour: 9, minute: 0 } }),
+    }), adminEnvObj);
+    expect(createdRes.status).toBe(201);
+    const onceSched = await createdRes.json<{ id: string; next_fire_at: number; status: string }>();
+    expect(onceSched.status).toBe("active");
+    expect(onceSched.next_fire_at).toBe(Date.parse("2050-01-23T09:00:00+08:00"));
+
+    // Firing the due one-shot lunar schedule delivers lunar date context and transitions status to completed
+    await evictDurableObject(env.THREAD.getByName("owner"));
+    const { socket, frames } = await connect(sockets);
+    const fired = scriptedModel([{ name: "send_message", args: { text: "年夜提醒已送达", final: true } }]);
+    await runInDurableObject(directory(), (_i, s) => {
+      const yesterday = beijingUtcMsToLunar(Date.now() - 86_400_000)!;
+      const pastRule = JSON.stringify({ kind: "lunar", freq: "once", year: yesterday.year, month: yesterday.month, day: yesterday.day, ...(yesterday.isLeap ? { is_leap: true } : {}), hour: 9, minute: 0 });
+      s.storage.sql.exec("UPDATE schedules SET rule_json = ?, next_fire_at = ? WHERE id = ?", pastRule, Date.now() - 1000, onceSched.id);
+    });
+    await runDurableObjectAlarm(directory());
+    const msg = await action(frames, 0, "send_private_msg");
+    reply(socket, msg.echo);
+    await expect.poll(async () => (await find(onceSched.id)).status, { timeout: 8_000 }).toBe("completed");
+    expect((await find(onceSched.id)).next_fire_at).toBeNull();
+    expect(fired.requests[0]?.user).toContain("农历");
   });
 });
