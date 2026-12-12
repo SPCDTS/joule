@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { normalizeMemoryKey } from "../src/mind/canonical";
 import { buildProjection } from "../src/mind/projection";
 import type { MindMemoryRecord } from "../src/mind/types";
 import { rankMemoryCandidates, rankMindCandidates, segmentQueryTokens } from "../src/memory/search";
@@ -139,5 +140,42 @@ describe("Intl.Segmenter memory search tokenization and weighted ranking", () =>
     expect(aliceView.memoryText).not.toContain("主人银行卡尾号秘密");
     expect(aliceView.memoryText).not.toContain("Bob 私人秘密");
     expect(aliceView.memoryText).not.toContain("Alice 另一群未核实观察");
+  });
+
+  it("canonicalizes case, width, whitespace, and prose punctuation while preserving signs and semantic symbols", () => {
+    expect(normalizeMemoryKey("样本甲 温度读数 +5 ℃")).not.toBe(normalizeMemoryKey("样本甲 温度读数 -5 ℃"));
+    expect(normalizeMemoryKey("样本甲 温度读数 +5 ℃")).not.toBe(normalizeMemoryKey("样本甲 温度读数 5 ℃"));
+    expect(normalizeMemoryKey("样本甲 温度读数 -5 ℃")).not.toBe(normalizeMemoryKey("样本甲 温度读数 5 ℃"));
+
+    // Fullwidth, Unicode minus (U+2212 / superscript minus), prose punctuation, and whitespace still collapse cleanly
+    expect(normalizeMemoryKey("样本甲 温度读数 +5 ℃")).toBe(normalizeMemoryKey("  样本甲   温度读数  ＋5  ℃。"));
+    expect(normalizeMemoryKey("样本甲：温度读数 +5 °C")).toBe(normalizeMemoryKey("样本甲 温度读数 +5 ℃"));
+    expect(normalizeMemoryKey("样本甲 温度读数 -5 ℃")).toBe(normalizeMemoryKey("样本甲 温度读数 －5 ℃"));
+    expect(normalizeMemoryKey("样本甲 温度读数 -5 ℃")).toBe(normalizeMemoryKey("样本甲 温度读数 −5 ℃"));
+    expect(normalizeMemoryKey("样本甲 温度读数 -5 ℃")).toBe(normalizeMemoryKey("样本甲 温度读数 ⁻5 ℃"));
+
+    // Equivalent prose normalization continues to work
+    expect(normalizeMemoryKey("  ＣＯＦＦＥＥ   优先。")).toBe(normalizeMemoryKey("coffee 优先!"));
+    expect(normalizeMemoryKey("coffee 优先!")).toBe(normalizeMemoryKey("coffee 优先"));
+    expect(normalizeMemoryKey("偏好：TypeScript（严格模式）。")).toBe(normalizeMemoryKey("偏好: typescript (严格模式)!"));
+    expect(normalizeMemoryKey("喜欢 `TypeScript`、\"Coffee\"—每天！")).toBe(normalizeMemoryKey("喜欢 typescript coffee 每天"));
+
+    // Semantic math, decimals, percentages, currencies, time colons, and language/symbol suffixes stay distinct
+    expect(normalizeMemoryKey("读数 +5.5 ℃")).toBe(normalizeMemoryKey("读数 ＋5．5 ℃"));
+    expect(normalizeMemoryKey("读数 +5.5 ℃")).not.toBe(normalizeMemoryKey("读数 -5.5 ℃"));
+    expect(normalizeMemoryKey("读数 +.5 ℃")).not.toBe(normalizeMemoryKey("读数 +5 ℃"));
+    expect(normalizeMemoryKey("读数...5 ℃")).toBe(normalizeMemoryKey("读数 5 ℃"));
+    expect(normalizeMemoryKey("增长 +20%")).toBe(normalizeMemoryKey("增长 ＋20％"));
+    expect(normalizeMemoryKey("增长 +20%")).not.toBe(normalizeMemoryKey("下降 -20%"));
+    expect(normalizeMemoryKey("增长 +20%")).not.toBe(normalizeMemoryKey("数量 20"));
+    expect(normalizeMemoryKey("擅长 C++")).not.toBe(normalizeMemoryKey("擅长 C#"));
+    expect(normalizeMemoryKey("擅长 C++")).not.toBe(normalizeMemoryKey("擅长 C"));
+    expect(normalizeMemoryKey("血型 O+")).not.toBe(normalizeMemoryKey("血型 O-"));
+    expect(normalizeMemoryKey("温度 ≥ 5 ℃")).not.toBe(normalizeMemoryKey("温度 ≤ 5 ℃"));
+    expect(normalizeMemoryKey("价格 $100")).not.toBe(normalizeMemoryKey("价格 ¥100"));
+    expect(normalizeMemoryKey("时间 10:30")).toBe(normalizeMemoryKey("时间 10：30"));
+    expect(normalizeMemoryKey("时间 10:30")).not.toBe(normalizeMemoryKey("时间 10 30"));
+    expect(normalizeMemoryKey("v1.2.3.")).toBe(normalizeMemoryKey("v1.2.3"));
+    expect(normalizeMemoryKey("状态 ✅")).not.toBe(normalizeMemoryKey("状态 ❌"));
   });
 });
