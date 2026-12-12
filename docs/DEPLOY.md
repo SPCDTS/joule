@@ -103,16 +103,23 @@ Windows Sandbox 沿用原 Windows MCP 服务与任务账本。[WSB 配置](WINDO
 | `joule-staging.spcdts.dev` | 测试入口，管理台路径为 `/admin/` |
 | `joule-staging` | 独立 Worker，使用自己的 Durable Object 命名空间和沙箱容器 |
 | `joule-staging-assets` | 独立 R2 桶，部署时检查并在缺失时创建 |
+| `joule-staging-layerfs-store` | 仅通过 `LAYERFS_STORE` 服务绑定访问的独立 LayerFS 存储 Worker，使用测试桶 |
 | GitHub Environment「joule-staging」 | 保存测试部署和浏览器登录所需的密钥 |
 
-在「Settings」→「Environments」创建「joule-staging」，将可部署分支限制为 `staging` 和 `main`。在该环境配置以下 Secret。首次部署仅需 Cloudflare 的两项凭据。
+在「Settings」→「Environments」创建「joule-staging」，将可部署分支限制为 `staging` 和 `main`。在该环境配置以下 Secret。Cloudflare 凭据可沿用仓库提供的部署凭据。两项 LayerFS 密钥须使用测试环境专用的独立随机值。
 
 | Secret | 内容 |
 | --- | --- |
 | `CLOUDFLARE_ACCOUNT_ID` | 托管测试 Worker 的账户 ID |
 | `CLOUDFLARE_API_TOKEN` | 可在目标账户发布 Workers、容器，读写测试 R2 桶，并在目标 zone 绑定自定义域名的令牌 |
+| `STAGING_LAYERFS_STORE_TOKEN` | 作为测试实例的 `LAYERFS_STORE_TOKEN`，须与测试存储服务的 `LAYERFS_AUTH_TOKEN` 相同 |
+| `STAGING_LAYERFS_SIGNING_KEY` | 作为测试实例的 `LAYERFS_SIGNING_KEY`，用于签发工作区短期凭据 |
 | `STAGING_ADMIN_TOKEN` | 可选的固定管理口令。缺省时 Actions 为此次部署生成随机口令，仅供该作业的 Chromium 验收。人工登录和独立复验需设置固定口令后重新部署 |
 | `STAGING_DEEPSEEK_API_KEY` | 使用 DeepSeek 时提供的测试专用密钥。通过 ChatGPT 订阅验收时可以留空 |
+
+首次部署前，在同一 Cloudflare 账户创建 `joule-staging-assets` 桶。取与 [沙箱镜像](../workers/sandbox/Dockerfile.layerfs) 相同标签的 [LayerFS 存储 Worker](https://github.com/SPCDTS/layerfs/tree/v2.0.0-cf.1/cloudflare/worker)，保留其 `STORE_DO` 和迁移配置。用独立部署档案将名称设为 `joule-staging-layerfs-store`，将 `PACKS_BUCKET` 指向测试桶，关闭 `workers_dev` 和 `preview_urls`，不绑定公开路由。配置 `LAYERFS_AUTH_TOKEN` 后先部署该服务，再发布 Joule。轮换存储口令时同步更新测试存储服务和 GitHub 测试环境。测试入口仍默认使用 scratch，按需创建独立的 LayerFS 工作区。
+
+[测试部署档案](../workers/deployments/staging.json) 设置 `SANDBOX_SCRATCH_INSTANCE=basic`，让所有新启动的 scratch 容器与 LayerFS 使用相同规格。该配置也会影响测试环境的资源消耗。仅精确值 `basic` 生效，未设置或其他值均使用 `lite`。生产档案未设置此变量。LayerFS 固定使用 `basic`。配置只在容器启动时读取，复测时应创建独立工作区或先停止测试容器。
 
 首次部署可通过 PR 将已验证的提交合入 `staging`。账户须已启用 R2、Containers，并托管测试域名所在的 zone。部署入口为 `node workers/scripts/deploy-staging.mjs`，使用仓库中的测试档案，构建并发布沙箱镜像。该入口下发管理口令，有测试模型密钥时一并设置。
 

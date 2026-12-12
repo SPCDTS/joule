@@ -6,7 +6,7 @@
 
 | 项目 | 默认限制 |
 | --- | --- |
-| 容器 | 默认 `scratch` 用 `lite`，LayerFS 持久化用 `basic`；按需启动，空闲 3 分钟后停止，不设每日时长、单次寿命或全局并发配额 |
+| 容器 | `scratch` 默认用 `lite`，LayerFS 固定用 `basic`。测试环境设置 `SANDBOX_SCRATCH_INSTANCE=basic`，两种模式规格相同。按需启动，空闲 3 分钟后停止，不设每日时长、单次寿命或全局并发配额 |
 | 沙箱工作台 `/scratch` | 默认 `scratch` 模式：48 小时 TTL；非缓存上限 32 MiB / 5,000 文件；保留 1 份 `DirectoryBackup` 压缩备份 |
 | LayerFS 工作台 `/workspace` | 可选 `layerfs` 模式：无 48 小时过期；经代理 R2 前缀写入（单对象上限 64 MiB，单工作区默认上限 1 GiB，`LAYERFS_MAX_BYTES` 可配） |
 | 沙箱自动导出 `/out` | 单次最多 10 文件 / 20 MiB；命令退出后自动导出至 7 天 `r2://.tmp/...` |
@@ -61,7 +61,7 @@ BridgeDO 是 QQ 唯一发送事实源，RegistryDO 保存授权、人设、技�
 
 - `SandboxDO` 的 Cloudflare 容器支持两种可切换存储后端：
   - **默认 `scratch` 模式**：通过原生 `Files` 与 `Container.exec` 操作 `/scratch`（默认工作台 cwd，停机恢复、48 小时 TTL、非缓存内容上限 32 MiB / 5000 文件）、`/out` 与 `/tmp`。`.git`、`node_modules`、`.wrangler`、`__pycache__`、`.pytest_cache`、`.cache`、`.venv` 等缓存目录留在容器内，不计入 `/scratch` 备份配额。
-  - **可选 `layerfs` 模式**：按工作区通过 `sandbox_create({storage:"layerfs"})` 或管理台「切换为持久化 LayerFS」启用；容器挂载 LayerFS FUSE 至 `/workspace`（默认 cwd），每次写操作或 `bash` 执行完成后自动向独立的 `layerfs-store-worker`（Service Binding `LAYERFS_STORE`）提交版本历史，容器内仅获短时、限前缀的 `/_internal/layerfs/*` 代理凭据（不注入用户 `bash` 环境），`/workspace` 内缓存随工作区保留，不设 48 小时自动过期，可通过管理台或周期任务清理无用文件并执行存储回收。
+  - **可选 `layerfs` 模式**：测试环境使用[独立存储服务](DEPLOY.md#线上测试环境)。按工作区通过 `sandbox_create({storage:"layerfs"})` 或管理台「切换为持久化 LayerFS」启用。容器挂载 LayerFS FUSE 至 `/workspace`（默认 cwd），每次写操作或 `bash` 执行完成后自动经 `LAYERFS_STORE` 服务绑定提交版本历史，容器内仅获短时、限前缀的 `/_internal/layerfs/*` 代理凭据（不注入用户 `bash` 环境），`/workspace` 内缓存随工作区保留，不设 48 小时自动过期，可通过管理台或周期任务清理无用文件并执行存储回收。
 - **命令输出预算、超时重置与 OOM 观测**：`bash` 单次输出合并上限为 48 KiB，同时存在 `stdout` 与 `stderr` 时按预算分别保留尾部与省略提示，并完整保留导出列表与退出状态；`exec` 超时或被信号终止时跳过本次工作区提交并立即重置容器，清除 `setsid` 等脱离进程组的残留后台进程；容器内子进程触发 cgroup `oom_kill` 时，`bash` 返回明确 OOM 提示，`SandboxDO` 累加 `oomCount` 与 `lastOomAt` 遥测并记录 `sandbox_exec_oom_killed` 诊断告警日志。
 - **双模式工作区与资源回收**：`/scratch` 到期（48 小时）由 `SandboxDO` alarm 触发清理（`layerfs` 模式下不安排 48 小时清理）；单轮 `gc`（默认 dry-run）清理过期归档与超期操作结果对象，在 `layerfs` 模式下还会向 `LayerfsStoreDO` 发起 `/v1/gc/run`。通过 `sandbox_create({label?,storage?})` 创建的隔离沙箱共占 256 个槽位，任务结束后可由主 agent 调用 `sandbox_delete({sandboxId})` 或在管理台「工作区」一键回收（先停止容器并清空 `/scratch`、LayerFS 前缀对象与 `r2://` 对象再删除登记；默认工作区或仍有运行中子任务的沙箱禁止删除）。
 - **工作区与持久目录（`r2://home/`）**：`owner` 与开启编码的 `autonomous` 回合访问主人工作区（`r2://home/` 保存长期笔记、草稿与正式交付物，`/scratch` 作临时工作台）；`skill_inspect` 与 `skill_publish` 仅对 `owner` 交互回合开放。白名单 QQ 外部回合与外部子任务启用编码时，统一隔离在独立的 `SandboxDO("ext:<scope>")` 与 `MediaRepository("ext:<scope>")`，无法读写主人工作区或跨会话文件；陌生邮件与事件分诊维持极简只读边界。管理台「工作区」支持多工作区切换、多级目录树预览与在线编辑上传。

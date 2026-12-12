@@ -3,7 +3,7 @@ import { inflateSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 import { buildRruleFromPreset, formatRelativeTime, formatRruleZh, formatScheduleRuleZh, formatUtcToBeijingInput, parseBeijingInputToUtc, parseRruleToPreset } from "../browser/ops-format";
 import { buildPairingPayload } from "../src/cua/pairing";
-import { BASH_OUTPUT_MAX_BYTES, classifyContainerExit, formatBashOutput } from "../src/sandbox/client";
+import { BASH_OUTPUT_MAX_BYTES, classifyContainerExit, formatBashOutput, workspaceInstanceFor } from "../src/sandbox/client";
 import { classifyError } from "../src/shared/diagnostics";
 import { beijingUtcMsToLunar, formatLunarRuleZh, lunarDateLabelAt, lunarToBeijingUtcMs, missedLunarFires, nextLunarFireAt, validateLunarRule } from "../src/shared/lunar";
 import { renderQrPng } from "../src/shared/qrcode-png";
@@ -128,6 +128,13 @@ describe("diagnostics error classification", () => {
       errorName: "Error",
       code: "sqlite_busy",
     });
+  });
+
+  it("仅在明确配置 basic 时提升 scratch 规格，LayerFS 始终使用 basic", () => {
+    for (const setting of [undefined, "lite", "invalid", "basic"]) {
+      expect(workspaceInstanceFor("scratch", setting)).toBe(setting === "basic" ? "basic" : "lite");
+      expect(workspaceInstanceFor("layerfs", setting)).toBe("basic");
+    }
   });
 
   it("classifies Cloudflare Container monitor() exits, signals, expected idle stops, and redacts secrets", () => {

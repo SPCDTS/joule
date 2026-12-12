@@ -70,6 +70,8 @@ ScheduleDO 管理定时规则、下次触发和运行状态；EventsDO 管理外
 
 `sandbox/Dockerfile` 与 `sandbox/Dockerfile.layerfs` 属于当前 Cloudflare 部署：前者为默认 `scratch` 模式，后者额外集成 LayerFS FUSE 客户端（仅在工作区切换或创建为 `layerfs` 时使用）。SandboxDO 按需启动容器，通过原生 `container.exec` 调用 `/opt/sandbox/runtime.mjs`，并经 `@cloudflare/sandbox` 的 `Files`（`sandbox-shim`）操作文件；执行命令的用户为 sandbox（uid 1000）。`bash` 默认 60 秒、最长 120 秒（子任务委派最长 60 秒），stdout / stderr 各保留末尾 64 KiB。镜像含 Python、Node、Git 和 curl，具体版本及软件以 Dockerfile 为准。
 
+测试环境使用独立的 LayerFS 存储服务和测试桶，部署前按[线上测试环境](../docs/DEPLOY.md#线上测试环境)配置两项测试专用密钥。测试档案设置 `SANDBOX_SCRATCH_INSTANCE=basic`，新启动的 scratch 与 LayerFS 都使用 `basic`。生产档案保留 scratch 的 `lite` 默认值。
+
 主人可以在 Code Mode 中调用 `sandbox_list({})` 查看默认工作区 ID 和已分配资源，用 `sandbox_create({label?,storage?})` 创建新的独立工作区（`scratch` 为 48 小时 `/scratch`，`layerfs` 为永久 `/workspace`），任务完成后用 `sandbox_delete({sandboxId})` 回收释放配额；管理台「工作区」页也可直接切换沙箱工作区与存储模式、清空 `/scratch` 或触发 LayerFS 存储回收，并在线预览、编辑或上传 `r2://home/` 持久文件。
 
 容器的 `/scratch` 是 `scratch` 模式下 48 小时 TTL 的临时工作台，停止容器时通过 `DirectoryBackup` 将非缓存内容（上限 32 MiB / 5,000 文件，不含符号链接）压缩备份至 R2，重启时恢复；切换为 `layerfs` 模式后，工作区永久持久化于 `/workspace`（每次写操作或 `bash` 后自动提交至 `layerfs-store-worker`，无 48 小时自动过期，受 R2 前缀与 `LAYERFS_MAX_BYTES` 上限保护）。`/out` 中的交付物在命令正常退出后自动导出至 7 天 `r2://.tmp/...`；`r2://home/...` 跨模式长期保留（单文件上限 10 MiB）。完整协议见 [云端功能与契约](../docs/CLOUD-PARITY.md#32-沙箱工作区与持久文件)。
