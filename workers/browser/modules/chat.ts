@@ -1,0 +1,487 @@
+import type {
+  ChatMessageItem,
+  ChatStepItem,
+  D7State,
+  SubagentSummaryItem,
+  TurnSpanItem,
+  TurnTraceItem,
+} from "../d7-state";
+import {
+  buildTurnOtlpJson,
+  downloadBlob,
+  emptyPlateHTML,
+  escapeHtml,
+  formatMdLite,
+  stageHeaderHTML,
+  type ModCtx,
+} from "./shared";
+
+function formatBytes(raw: number): string {
+  const n = Math.max(0, Number(raw) || 0);
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function formatTokens(raw: number): string {
+  const n = Math.max(0, Number(raw) || 0);
+  if (n < 1000) return String(n);
+  if (n < 1_000_000) return `${(n / 1000).toFixed(1)}k`;
+  return `${(n / 1_000_000).toFixed(2)}M`;
+}
+
+function formatDuration(ms: number): string {
+  const n = Math.max(0, Number(ms) || 0);
+  if (n < 1000) return `${Math.round(n)}ms`;
+  return `${(n / 1000).toFixed(2)}s`;
+}
+
+function formatCost(usd: number): string {
+  const n = Math.max(0, Number(usd) || 0);
+  if (n === 0) return "$0.00";
+  if (n < 0.01) return `$${n.toFixed(4)}`;
+  return `$${n.toFixed(2)}`;
+}
+
+function shortId(id: string, len = 10): string {
+  return id.length > len ? `${id.slice(0, len)}…` : id;
+}
+
+function sourceOriginMeta(source: string): {
+  badge: "WEB" | "QQ" | "MAIL" | "SYSTEM";
+  toneClass: string;
+  systemLabel?: string;
+  isSystem: boolean;
+} {
+  const norm = String(source || "").toLowerCase();
+  if (norm === "qq") return { badge: "QQ", toneClass: "is-qq", isSystem: false };
+  if (norm === "mail" || norm === "outlook" || norm === "gmail" || norm === "mailbox") {
+    return { badge: "MAIL", toneClass: "is-mail", isSystem: false };
+  }
+  if (norm === "web" || norm === "model" || norm === "") {
+    return { badge: "WEB", toneClass: "is-web", isSystem: false };
+  }
+  const sysMap: Record<string, string> = {
+    github: "GitHub",
+    event: "外部事件",
+    schedule: "定时任务",
+    subagent: "子任务报告",
+    "agent-in": "Agent 收件",
+    "agent-out": "Agent 发件",
+  };
+  return {
+    badge: "SYSTEM",
+    toneClass: "is-system",
+    systemLabel: sysMap[norm] || norm.toUpperCase(),
+    isSystem: true,
+  };
+}
+
+function subagentStatusMeta(status: string): { label: string; badgeClass: string; pipClass: string } {
+  if (status === "running") return { label: "运行中", badgeClass: "warn", pipClass: "amber" };
+  if (status === "failed" || status === "error") return { label: "失败", badgeClass: "err", pipClass: "red" };
+  if (status === "cancelled") return { label: "已取消", badgeClass: "", pipClass: "muted" };
+  return { label: "已完成", badgeClass: "ok", pipClass: "" };
+}
+
+function stepSymbol(status: ChatStepItem["status"]): string {
+  if (status === "done") return "✓";
+  if (status === "failed") return "✕";
+  if (status === "in_progress") return "●";
+  if (status === "skipped") return "−";
+  return "○";
+}
+
+function spanDepth(span: TurnSpanItem): number {
+  if (!span.parent) return 0;
+  return span.parent.startsWith("tool/") ? 2 : 1;
+}
+
+function renderStepCard(steps: readonly ChatStepItem[]): string {
+  const doneCount = steps.filter((s) => s.status === "done").length;
+  return `
+    <details class="px-fold chat-step-card" open>
+      <summary class="chat-step-summary">${doneCount}/${steps.length} 步骤</summary>
+      <div class="chat-steps">
+        ${steps
+          .map(
+            (s) => `
+          <div class="chat-step is-${escapeHtml(s.status)}">
+            <span class="chat-step-glyph">${stepSymbol(s.status)}</span>
+            <span class="chat-step-title">${escapeHtml(s.title)}</span>
+          </div>`,
+          )
+          .join("")}
+      </div>
+    </details>`;
+}
+
+function renderMessageBubble(m: ChatMessageItem, activeTraceTurnId: string | null): string {
+  const origin = sourceOriginMeta(m.source);
+  if (m.batch) {
+    const firstTwo = m.batch.items.slice(0, 2);
+    const extra = m.batch.items.slice(2);
+    return `
+      <div class="chat-msg is-system">
+        <div class="chat-msg-meta">
+          <span class="chat-src-badge ${origin.toneClass}">${origin.badge}</span>
+          <span class="chat-msg-author">${escapeHtml(m.batch.source.toUpperCase())} · ${m.batch.count} 条</span>
+          <span class="chat-msg-time">${escapeHtml(m.at)}</span>
+        </div>
+        <div class="chat-batch-list">
+          ${firstTwo
+            .map(
+              (it) =>
+                `<div class="chat-batch-row"><strong>${escapeHtml(it.title)}</strong><span class="muted">${escapeHtml(it.summary)}</span></div>`,
+            )
+            .join("")}
+          ${
+            extra.length
+              ? `<details class="px-fold"><summary>其余 ${extra.length} 条</summary>${extra
+                  .map(
+                    (it) =>
+                      `<div class="chat-batch-row"><strong>${escapeHtml(it.title)}</strong><span class="muted">${escapeHtml(it.summary)}</span></div>`,
+                  )
+                  .join("")}</details>`
+              : ""
+          }
+        </div>
+      </div>`;
+  }
+
+  const stepsHTML = m.steps?.length ? renderStepCard(m.steps) : "";
+  const assetsHTML = m.assets?.length
+    ? `<div class="chat-assets-row">${m.assets
+        .map(
+          (a) =>
+            `<button type="button" class="px-btn sm accent" data-chat-asset="${escapeHtml(a.scope)}:${escapeHtml(a.id)}:${escapeHtml(a.name)}" aria-label="下载 ${escapeHtml(a.name)}">↓ ${escapeHtml(a.name)} (${formatBytes(a.bytes)})</button>`,
+        )
+        .join("")}</div>`
+    : "";
+
+  const hasTrace = Boolean(m.turnId && m.role === "assistant");
+  const isFocused = Boolean(hasTrace && m.turnId === activeTraceTurnId);
+  const traceChip =
+    hasTrace && m.turnId
+      ? `<button type="button" class="chat-trace-link ${isFocused ? "is-on" : ""}" data-open-trace="${escapeHtml(m.turnId)}">轨迹 →</button>`
+      : "";
+
+  const roleClass = origin.isSystem ? "is-system" : m.role === "user" ? "is-user" : "is-assistant";
+  const authorLabel =
+    m.role === "user"
+      ? escapeHtml(m.name || "我")
+      : origin.isSystem
+        ? escapeHtml(m.name || origin.systemLabel || "系统")
+        : "Joule";
+  const statusTag =
+    m.status && m.status !== "done" && m.status !== "sent"
+      ? `<span class="chat-msg-status ${m.status === "failed" || m.status === "error" ? "is-err" : "is-warn"}">${escapeHtml(m.status)}</span>`
+      : "";
+
+  return `
+    <article class="chat-msg ${roleClass} ${isFocused ? "is-trace-focused" : ""}" ${hasTrace && m.turnId ? `data-chat-turn="${escapeHtml(m.turnId)}"` : ""}>
+      <div class="chat-msg-meta">
+        <span class="chat-src-badge ${origin.toneClass}">${origin.badge}</span>
+        <span class="chat-msg-author">${authorLabel}</span>
+        ${origin.systemLabel && m.name ? `<span class="chat-msg-sub">${escapeHtml(origin.systemLabel)}</span>` : ""}
+        ${statusTag}
+        <span class="chat-msg-time">${escapeHtml(m.at)}</span>
+        ${traceChip}
+      </div>
+      ${stepsHTML}
+      <div class="chat-msg-body">${formatMdLite(m.text || "")}</div>
+      ${assetsHTML}
+    </article>`;
+}
+
+function renderSubagentMenu(allSubs: readonly SubagentSummaryItem[], viewingSubagentId: string | null): string {
+  if (!allSubs.length) return "";
+  const runningCount = allSubs.filter((s) => s.status === "running").length;
+  return `
+    <details class="chat-sub-pop">
+      <summary class="px-btn sm ${viewingSubagentId ? "accent" : ""}">
+        ${runningCount > 0 ? `<span class="hw-pulse-dot amber"></span>` : ""}
+        <span>子任务 · ${allSubs.length}</span>
+      </summary>
+      <div class="chat-sub-menu">
+        ${allSubs
+          .map((sa) => {
+            const sm = subagentStatusMeta(sa.status);
+            const pipHTML =
+              sa.status === "running"
+                ? `<span class="hw-pulse-dot amber"></span>`
+                : `<span class="p-pip ${sm.pipClass}"></span>`;
+            return `
+              <div class="chat-sub-menu-row">
+                <button type="button" class="m-tree-item ${viewingSubagentId === sa.id ? "is-on" : ""}" data-sub-pick="${escapeHtml(sa.id)}">
+                  <span class="chat-sub-menu-main">${pipHTML}<span class="chat-sub-menu-txt">${escapeHtml(sa.summary)}</span></span>
+                  <span class="mono muted">${sa.stepsDone}/${sa.stepsTotal}</span>
+                </button>
+                ${sa.status === "running" ? `<button type="button" class="chat-sub-cancel" data-sub-cancel="${escapeHtml(sa.id)}" title="取消子任务">×</button>` : ""}
+              </div>`;
+          })
+          .join("")}
+      </div>
+    </details>`;
+}
+
+function renderTraceDrawer(trace: TurnTraceItem, ch: D7State["chat"]): string {
+  const visibleSpans = ch.traceIssuesOnly
+    ? trace.spans.filter((s) => s.status === "error" || s.status === "failed")
+    : trace.spans;
+  const selSpan = trace.spans.find((s) => s.id === ch.selectedSpanId) || visibleSpans[0] || null;
+  const dur = Math.max(1, trace.durationMs);
+
+  return `
+    <aside class="chat-trace-drawer" aria-label="OTLP 回合轨迹">
+      <div class="chat-trace-head">
+        <div class="chat-trace-title">
+          <span class="p-pip ${trace.failures > 0 ? "red" : ""}"></span>
+          <span>轨迹 · ${escapeHtml(shortId(trace.turnId, 14))}</span>
+        </div>
+        <div class="m-row-right">
+          <button type="button" class="px-btn sm ${ch.traceIssuesOnly ? "danger" : ""}" id="trace-issues">异常</button>
+          <button type="button" class="px-btn sm accent" id="trace-otlp">↓ OTLP</button>
+          <button type="button" class="px-btn sm" id="trace-close" aria-label="关闭轨迹">×</button>
+        </div>
+      </div>
+      <div class="chat-trace-metrics">
+        <div class="chat-trace-stat">
+          <span class="hw-kpi-lbl">耗时</span>
+          <span class="mono ${trace.failures > 0 ? "is-err" : ""}">${formatDuration(trace.durationMs)}</span>
+        </div>
+        <div class="chat-trace-stat">
+          <span class="hw-kpi-lbl">请求 / 工具</span>
+          <span class="mono">${trace.requests} / ${trace.tools}</span>
+        </div>
+        <div class="chat-trace-stat">
+          <span class="hw-kpi-lbl">IN / OUT</span>
+          <span class="mono">${formatTokens(trace.inTok)} / ${formatTokens(trace.outTok)}</span>
+        </div>
+        <div class="chat-trace-stat">
+          <span class="hw-kpi-lbl">缓存 / 成本</span>
+          <span class="mono">${formatTokens(trace.cachedTok)} · ${formatCost(trace.costUsd)}</span>
+        </div>
+      </div>
+      <div class="trace-tree">
+        ${
+          visibleSpans
+            .map((s) => {
+              const leftPct = Math.max(0, Math.min(96, (s.startMs / dur) * 100)).toFixed(1);
+              const widthPct = Math.max(5, Math.min(100, ((s.endMs - s.startMs) / dur) * 100)).toFixed(1);
+              const isErr = s.status === "error" || s.status === "failed";
+              const barCls = isErr ? "err" : s.status === "running" ? "warn" : "";
+              const padLeft = spanDepth(s) === 2 ? 20 : spanDepth(s) === 1 ? 12 : 6;
+              return `
+                <button type="button" class="m-tree-item trace-node-btn ${selSpan?.id === s.id ? "is-on" : ""}" style="padding-left:${padLeft}px" data-trace-node="${escapeHtml(s.id)}">
+                  <span class="p-pip ${isErr ? "red" : s.status === "running" ? "amber" : ""}"></span>
+                  <span class="trace-node-title ${isErr ? "is-err" : ""}">${escapeHtml(s.title)}</span>
+                  <span class="trace-bar-track"><span class="trace-bar-fill ${barCls}" style="left:${leftPct}%;width:${widthPct}%"></span></span>
+                  <span class="trace-node-dur">${s.endMs - s.startMs}ms</span>
+                </button>`;
+            })
+            .join("") || `<div class="muted trace-empty-line">当前筛选无异常 Span</div>`
+        }
+      </div>
+      <div class="m-inline-detail trace-detail-pane">
+        ${
+          selSpan
+            ? `<div class="trace-detail-head"><span>${escapeHtml(selSpan.id)}</span><span>${escapeHtml(selSpan.kind)} · ${escapeHtml(selSpan.status)} · ${selSpan.startMs}..${selSpan.endMs}ms</span></div><pre class="chat-code trace-detail-pre">${escapeHtml(JSON.stringify(selSpan.detail, null, 2))}</pre>`
+            : `<span class="muted">无可选 Span 节点</span>`
+        }
+      </div>
+    </aside>`;
+}
+
+export function renderChat(el: HTMLElement, state: D7State, ctx: ModCtx): void {
+  const ch = state.chat;
+  const activeThread = ch.threads.find((t) => t.key === ch.activeThread) || ch.threads[0]!;
+  const msgs = ch.messagesByThread[activeThread.key] || [];
+  const allSubs = ch.threads.flatMap((t) => t.subagents);
+  const trace = ch.activeTraceTurnId ? ch.turnTraces[ch.activeTraceTurnId] ?? null : null;
+
+  const rightHTML = `
+    <button type="button" class="px-btn sm" id="chat-compact">压缩</button>
+    ${ch.turnRunning ? `<button type="button" class="px-btn sm danger" id="chat-stop">停止</button>` : ""}
+    ${ch.viewingSubagentId ? `<button type="button" class="px-btn sm accent" id="chat-back-parent">返回父会话</button>` : ""}`;
+
+  let canvasInnerHTML = "";
+  if (ch.viewingSubagentId) {
+    const entries = ch.subagentHistories[ch.viewingSubagentId] || [];
+    const subMeta = allSubs.find((s) => s.id === ch.viewingSubagentId);
+    const sm = subagentStatusMeta(subMeta?.status || "done");
+    canvasInnerHTML = `
+      <div class="chat-stage-main">
+        <div class="chat-stream" data-scroll-key="subagent-stream">
+          <div class="chat-sub-banner">
+            <div class="chat-sub-banner-main">
+              <span class="chat-src-badge is-system">SUBAGENT</span>
+              <span class="mono chat-sub-banner-id">sub:owner:${escapeHtml(ch.viewingSubagentId)}</span>
+              ${subMeta ? `<span class="chat-sub-banner-title">${escapeHtml(subMeta.summary)}</span>` : ""}
+            </div>
+            ${subMeta ? `<span class="px-badge ${sm.badgeClass}">${sm.label} · ${subMeta.stepsDone}/${subMeta.stepsTotal}</span>` : ""}
+          </div>
+          ${
+            entries
+              .map((e) =>
+                e.role === "tool"
+                  ? `<details class="px-fold chat-tool-fold"><summary><span>${escapeHtml(e.name || "tool")}</span><span class="chat-msg-status ${e.status === "failed" ? "is-err" : ""}">${escapeHtml(e.status || "done")}</span></summary><div class="m-inline-detail"><div class="chat-tool-arg">${escapeHtml(e.arguments || "")}</div><div class="muted chat-tool-res">${escapeHtml(e.result || "")}</div></div></details>`
+                  : `<article class="chat-msg ${e.role === "user" ? "is-user" : "is-assistant"}"><div class="chat-msg-meta"><span class="chat-src-badge is-system">${e.role === "user" ? "TASK" : "SUB"}</span><span class="chat-msg-author">${e.role === "user" ? "任务" : "子任务"}</span><span class="chat-msg-time">${escapeHtml(e.at || "")}</span></div><div class="chat-msg-body">${formatMdLite(e.text || "")}</div></article>`,
+              )
+              .join("") || emptyPlateHTML("SUBAGENT_EMPTY", "暂无子任务历史消息", "等待工具调用或子任务输出")
+          }
+        </div>
+      </div>`;
+  } else {
+    canvasInnerHTML = `
+      <div class="chat-stage-main">
+        <div class="chat-stream" id="chat-stream-box">
+          ${
+            msgs.length
+              ? msgs.map((m) => renderMessageBubble(m, ch.activeTraceTurnId)).join("")
+              : emptyPlateHTML(
+                  "CHAT_STANDBY",
+                  "暂无对话消息",
+                  activeThread.kind === "owner" ? "发送指令给 Joule，或等待通道消息" : "外部会话只读预览",
+                )
+          }
+        </div>
+        <form class="stage-joule-form chat-compose" id="chat-send-form">
+          <span class="stage-joule-caret">&gt;</span>
+          <input type="text" class="stage-joule-input" id="chat-input" value="${escapeHtml(ch.drafts[activeThread.key] || "")}" placeholder="${activeThread.kind === "owner" ? "发送给 Joule…" : "外部会话只读预览…"}" ${activeThread.kind !== "owner" ? "disabled" : ""} autocomplete="off">
+          <button type="submit" class="px-btn sm accent" id="chat-send" ${activeThread.kind !== "owner" ? "disabled" : ""}>发送</button>
+        </form>
+      </div>`;
+  }
+
+  const modelLabel = state.model.current.effort
+    ? `${state.model.current.id} · ${state.model.current.effort}`
+    : state.model.current.id;
+
+  el.innerHTML = `
+    ${stageHeaderHTML("chat", state, rightHTML)}
+    <div class="fs-top-bar m-stagger" style="--row-i:1">
+      <div class="chat-top-left">
+        <div class="chat-thread-tabs">
+          ${ch.threads
+            .map(
+              (t) =>
+                `<button type="button" class="px-btn sm ${!ch.viewingSubagentId && ch.activeThread === t.key ? "accent" : ""}" data-thread-pick="${escapeHtml(t.key)}">${escapeHtml(t.name)} · ${(ch.messagesByThread[t.key] || []).length}</button>`,
+            )
+            .join("")}
+        </div>
+        ${renderSubagentMenu(allSubs, ch.viewingSubagentId)}
+      </div>
+      <div class="chat-top-right">
+        <span class="hw-sub-pill">${escapeHtml(modelLabel)}</span>
+        <span class="hw-sub-pill ${ch.turnRunning ? "is-busy" : state.liveConnected ? "is-live" : ""}">
+          <span class="${ch.turnRunning ? "hw-pulse-dot amber" : state.liveConnected ? "p-pip" : "p-pip muted"}"></span>
+          <span>${ch.turnRunning ? "回复中" : state.liveConnected ? "LIVE" : "轮询"}</span>
+        </span>
+        <button type="button" class="px-btn sm danger" id="chat-reset">归档清空</button>
+      </div>
+    </div>
+    <div class="fs-canvas is-fill ${trace ? "has-trace" : ""} m-stagger" style="--row-i:2">
+      ${canvasInnerHTML}
+      ${trace ? renderTraceDrawer(trace, ch) : ""}
+    </div>`;
+
+  el.querySelector("#chat-back-parent")?.addEventListener("click", () => {
+    ch.viewingSubagentId = null;
+    ctx.refresh();
+  });
+  el.querySelectorAll<HTMLElement>("[data-thread-pick]").forEach((node) =>
+    node.addEventListener("click", () => {
+      ch.activeThread = node.dataset.threadPick!;
+      ch.viewingSubagentId = null;
+      ch.activeTraceTurnId = null;
+      ch._scrollToBottom = true;
+      ctx.refresh();
+    }),
+  );
+  el.querySelectorAll<HTMLElement>("[data-sub-pick]").forEach((node) =>
+    node.addEventListener("click", () => void ctx.sync.openSubagent(node.dataset.subPick!)),
+  );
+  el.querySelectorAll<HTMLElement>("[data-sub-cancel]").forEach((node) =>
+    node.addEventListener("click", (e) => {
+      e.stopPropagation();
+      void ctx.sync.cancelSubagent(node.dataset.subCancel!);
+    }),
+  );
+  el.querySelectorAll<HTMLElement>("[data-chat-asset]").forEach((node) =>
+    node.addEventListener("click", () => {
+      const [scope, id, name] = node.dataset.chatAsset!.split(":");
+      if (scope && id && name) void ctx.sync.downloadChatAsset(scope, id, name);
+    }),
+  );
+  el.querySelectorAll<HTMLElement>("[data-open-trace]").forEach((node) =>
+    node.addEventListener("click", () => {
+      const tid = node.dataset.openTrace!;
+      if (ch.activeTraceTurnId === tid) {
+        ch.activeTraceTurnId = null;
+        ch.selectedSpanId = null;
+        ctx.refresh();
+        return;
+      }
+      const cached = ch.turnTraces[tid];
+      if (cached) {
+        ch.activeTraceTurnId = tid;
+        ch.selectedSpanId = cached.spans[0]?.id || null;
+        ctx.refresh();
+        return;
+      }
+      ch.selectedSpanId = null;
+      void ctx.sync.openTurnTrace(tid);
+    }),
+  );
+  el.querySelector("#trace-close")?.addEventListener("click", () => {
+    ch.activeTraceTurnId = null;
+    ch.selectedSpanId = null;
+    ctx.refresh();
+  });
+  el.querySelector("#trace-issues")?.addEventListener("click", () => {
+    ch.traceIssuesOnly = !ch.traceIssuesOnly;
+    ctx.refresh();
+  });
+  el.querySelector("#trace-otlp")?.addEventListener("click", (e) => {
+    ctx.burst(e.currentTarget as Element);
+    if (!trace) return;
+    downloadBlob(`${trace.turnId}.otlp.json`, buildTurnOtlpJson(trace), "application/json");
+    ctx.toast("已导出 OTLP");
+  });
+  el.querySelectorAll<HTMLElement>("[data-trace-node]").forEach((node) =>
+    node.addEventListener("click", () => {
+      ch.selectedSpanId = node.dataset.traceNode!;
+      ctx.refresh();
+    }),
+  );
+  el.querySelector("#chat-compact")?.addEventListener("click", () => {
+    ctx.pulseCore();
+    void ctx.sync.compactChat();
+  });
+  el.querySelector("#chat-reset")?.addEventListener("click", () => {
+    ctx.pulseCore();
+    void ctx.sync.resetChat();
+  });
+  el.querySelector("#chat-stop")?.addEventListener("click", () => {
+    void ctx.sync.stopChat();
+  });
+  const fieldEl = el.querySelector<HTMLInputElement>("#chat-input");
+  fieldEl?.addEventListener("input", () => {
+    ch.drafts[activeThread.key] = fieldEl.value;
+  });
+  el.querySelector("#chat-send-form")?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const raw = fieldEl?.value.trim() ?? "";
+    if (!raw) return;
+    ch.drafts[activeThread.key] = "";
+    ch._scrollToBottom = true;
+    ctx.sendOwnerMessage(raw);
+  });
+  const stream = el.querySelector<HTMLElement>("#chat-stream-box");
+  if (stream && ch._scrollToBottom) {
+    stream.scrollTop = stream.scrollHeight;
+    ch._scrollToBottom = false;
+    ch._justScrolledBottom = true;
+  }
+}
