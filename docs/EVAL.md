@@ -53,11 +53,11 @@ npm run eval -- report --run .scratch/evals/smoke
 
 ## 浏览器端到端验证
 
-浏览器套件使用 `e2e` 与 `@e2e-dev/web`。本地运行需要 Node.js 24.8 或以上版本、Chromium 和可用回环端口。首次安装后可从根目录重复执行最后一条命令。
+浏览器套件使用 `e2e` 与 `@e2e-dev/web`。本地和 GitHub Actions 均通过 `npm ci` 安装 `e2e/package-lock.json` 锁定的版本。本地运行需要 Node.js 24.8 或以上版本、Chromium 和可用回环端口。首次安装后可从根目录重复执行最后一条命令。
 
 ```sh
 npm run install:workers
-npm --prefix e2e install
+npm --prefix e2e ci
 (cd e2e && npx --no-install playwright install chromium)
 npm run e2e:local
 ```

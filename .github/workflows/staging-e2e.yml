@@ -22,7 +22,7 @@ jobs:
         with:
           node-version: 24
       - run: npm --prefix workers ci
-      - run: npm --prefix e2e install --no-audit --no-fund
+      - run: npm --prefix e2e ci --no-audit --no-fund
       - working-directory: e2e
         run: npx --no-install playwright install --with-deps chromium
       - run: npm run e2e:local
@@ -59,7 +59,7 @@ jobs:
         with:
           node-version: 24
       - run: npm --prefix workers ci
-      - run: npm --prefix e2e install --no-audit --no-fund
+      - run: npm --prefix e2e ci --no-audit --no-fund
       - working-directory: e2e
         run: npx --no-install playwright install --with-deps chromium
       - name: Prepare browser login for this deployment
