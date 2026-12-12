@@ -335,4 +335,97 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
       expect(fakeComp).toHaveBeenCalledTimes(2);
     });
   });
+
+  it("enforces active scope uniqueness on edit and restore, returning 409 while preserving legacy tolerance", async () => {
+    const auth = { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" };
+    const req = (path: string, init: RequestInit = {}) =>
+      worker.fetch(new Request(`https://test${path}`, { ...init, headers: auth }), { ...env, ADMIN_TOKEN: TOKEN });
+    const create = async (body: { text: string; domain?: string; visibility?: string; kind?: string; subjectPersonId?: string | null }) => {
+      const res = await req("/admin/mind/memories", {
+        method: "POST",
+        body: JSON.stringify({ domain: "project", visibility: "owner_private", kind: "fact", ...body }),
+      });
+      expect(res.status).toBe(201);
+      return res.json<{ id: string; text: string; domain: string; visibility: string; subjectPersonId: string | null; status: string }>();
+    };
+    const listActive = async () =>
+      (await (await req("/admin/mind/memories?status=active&limit=100")).json<{ items: Array<{ id: string; text: string; domain: string; visibility: string; subjectPersonId: string | null }> }>()).items;
+
+    // 1. Edit path: 甲 vs 乙 in same scope; editing 乙 to match 甲 (exact or normalized) fails with 409
+    const mA = await create({ text: "项目代号 Apollo" });
+    const mB = await create({ text: "项目代号 Boreas" });
+    const mOtherDomain = await create({ domain: "world", text: "项目代号 Apollo" });
+    const mOtherPerson = await create({ visibility: "shared_with_person", subjectPersonId: "person-1", text: "项目代号 Apollo" });
+
+    for (const duplicateText of ["项目代号 Apollo", "  项目代号   apollo！"]) {
+      const conflictEdit = await req(`/admin/mind/memories/${mB.id}`, {
+        method: "PUT",
+        body: JSON.stringify({ text: duplicateText, domain: "project", visibility: "owner_private" }),
+      });
+      expect(conflictEdit.status).toBe(409);
+      expect(await conflictEdit.json()).toEqual({ error: "mind_memory_conflict" });
+    }
+    // Scope move that collides with existing active memory in target scope also fails with 409
+    const scopeMoveConflict = await req(`/admin/mind/memories/${mOtherDomain.id}`, {
+      method: "PUT",
+      body: JSON.stringify({ domain: "project" }),
+    });
+    expect(scopeMoveConflict.status).toBe(409);
+    expect(await scopeMoveConflict.json()).toEqual({ error: "mind_memory_conflict" });
+
+    // Immediate query confirms no duplicate active records exist and original records stay intact
+    const activeAfterEdit = await listActive();
+    expect(activeAfterEdit.filter(i => i.domain === "project" && i.visibility === "owner_private" && i.text === "项目代号 Apollo").map(i => i.id)).toEqual([mA.id]);
+    expect(activeAfterEdit.find(i => i.id === mB.id)?.text).toBe("项目代号 Boreas");
+    expect(activeAfterEdit.find(i => i.id === mOtherDomain.id)?.domain).toBe("world");
+    expect(activeAfterEdit.some(i => i.id === mOtherPerson.id)).toBe(true);
+
+    // Self-edit (changing casing/kind on the same ID) and cross-scope match succeed
+    expect((await req(`/admin/mind/memories/${mA.id}`, { method: "PUT", body: JSON.stringify({ text: "项目代号 apollo", kind: "rule" }) })).status).toBe(200);
+    expect((await req(`/admin/mind/memories/${mB.id}`, { method: "PUT", body: JSON.stringify({ domain: "self", text: "项目代号 apollo" }) })).status).toBe(200);
+
+    // 2. Restore path: forget 甲 -> explicitly create 甲2 -> restore old 甲 fails with 409; forgetting 甲2 then allows restoring 甲
+    expect((await req(`/admin/mind/memories/${mA.id}`, { method: "DELETE" })).status).toBe(200);
+    const mA2 = await create({ text: "项目代号 Apollo" });
+    expect(mA2.id).not.toBe(mA.id);
+
+    const restoreConflict = await req(`/admin/mind/memories/${mA.id}/restore`, { method: "POST", body: "{}" });
+    expect(restoreConflict.status).toBe(409);
+    expect(await restoreConflict.json()).toEqual({ error: "mind_memory_conflict" });
+
+    const activeAfterRestore = await listActive();
+    expect(activeAfterRestore.filter(i => i.domain === "project" && i.visibility === "owner_private" && !i.subjectPersonId).map(i => i.id)).toEqual([mA2.id]);
+    const forgottenAfterRestore = await (await req("/admin/mind/memories?status=forgotten&limit=100")).json<{ items: Array<{ id: string }> }>();
+    expect(forgottenAfterRestore.items.some(i => i.id === mA.id)).toBe(true);
+
+    expect((await req(`/admin/mind/memories/${mA2.id}`, { method: "DELETE" })).status).toBe(200);
+    const restoreOk = await req(`/admin/mind/memories/${mA.id}/restore`, { method: "POST", body: "{}" });
+    expect(restoreOk.status).toBe(200);
+    expect(await restoreOk.json()).toMatchObject({ id: mA.id, status: "active" });
+
+    // 3. Direct MindDO RPC checks & safe tolerance when legacy duplicates already exist in SQLite
+    const mind = env.MIND.getByName("main");
+    try {
+      await mind.updateMemory(mOtherDomain.id, { domain: "project" });
+      expect.unreachable();
+    } catch (e) {
+      expect(String(e)).toContain("mind_memory_conflict");
+    }
+    try {
+      await mind.restoreMemory(mA2.id);
+      expect.unreachable();
+    } catch (e) {
+      expect(String(e)).toContain("mind_memory_conflict");
+    }
+    const now = Date.now();
+    await runInDurableObject(mind, (_i, s) => {
+      s.storage.sql.exec(
+        "INSERT INTO memories(id,domain,visibility,trust,kind,text,subject_person_id,source_thread,author,due_at,done_at,status,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,NULL,'active',?,?),(?,?,?,?,?,?,?,?,?,?,NULL,'active',?,?)",
+        "legacy-dup-1", "owner", "owner_private", "owner_direct", "fact", "历史重复记忆", null, "owner", "dashboard", null, now - 2000, now - 2000,
+        "legacy-dup-2", "owner", "owner_private", "owner_direct", "fact", "历史重复记忆", null, "owner", "dashboard", null, now - 1000, now - 1000,
+      );
+    });
+    expect((await mind.overview()).counts.memories).toBeGreaterThanOrEqual(2);
+    expect(await mind.updateMemory("legacy-dup-2", { text: "历史去重后新文本" })).toMatchObject({ id: "legacy-dup-2", text: "历史去重后新文本" });
+  });
 });

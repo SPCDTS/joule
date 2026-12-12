@@ -172,6 +172,9 @@ const mindGuarded = (handle: AdminRoute["handle"]): AdminRoute["handle"] => asyn
     if (e instanceof Error && (e.message.includes("mind_empty_memory") || e.message.includes("mind_secret_forbidden"))) {
       return json({ error: "invalid" }, 400);
     }
+    if (e instanceof Error && e.message.includes("mind_memory_conflict")) {
+      return json({ error: "mind_memory_conflict" }, 409);
+    }
     throw e;
   }
 };

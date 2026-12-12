@@ -87,6 +87,8 @@ function guardSecret(...values: Array<string | undefined | null>) {
 const normalizeMemoryKey = (text: string) =>
   text.normalize("NFKC").replace(/[\p{P}\p{S}\s]+/gu, " ").trim().toLowerCase();
 
+const normalizeSubject = (subject: string | null | undefined) => subject?.trim() || null;
+
 export class MindDO extends DurableObject<Env> {
   private readonly sql = this.ctx.storage.sql;
   private initialized?: Promise<void>;
@@ -198,6 +200,26 @@ export class MindDO extends DurableObject<Env> {
     return people.map(p => ({ ...p, identities: links.filter(l => l.personId === p.id) }));
   }
 
+  private findActiveMemoryDuplicate(
+    scope: { domain: MindDomain; visibility: MindVisibility; subjectPersonId: string | null; text: string },
+    excludeId?: string,
+  ): MemoryRow | undefined {
+    const normKey = normalizeMemoryKey(scope.text);
+    const subjKey = scope.subjectPersonId ?? "";
+    const rows = (
+      excludeId
+        ? this.sql.exec<MemoryRow>(
+            "SELECT * FROM memories WHERE domain=? AND visibility=? AND COALESCE(subject_person_id,'')=? AND status='active' AND id!=?",
+            scope.domain, scope.visibility, subjKey, excludeId,
+          )
+        : this.sql.exec<MemoryRow>(
+            "SELECT * FROM memories WHERE domain=? AND visibility=? AND COALESCE(subject_person_id,'')=? AND status='active'",
+            scope.domain, scope.visibility, subjKey,
+          )
+    ).toArray();
+    return rows.find(r => normalizeMemoryKey(r.text) === normKey);
+  }
+
   async remember(input: {
     domain: MindDomain;
     visibility: MindVisibility;
@@ -215,15 +237,16 @@ export class MindDO extends DurableObject<Env> {
     if (!text) throw new Error("mind_empty_memory");
     guardSecret(text);
     const normKey = normalizeMemoryKey(text);
-    const subj = input.subjectPersonId ?? null;
-    const activeRows = this.sql.exec<MemoryRow>(
-      "SELECT * FROM memories WHERE domain=? AND visibility=? AND COALESCE(subject_person_id,'')=? AND status='active'",
-      input.domain, input.visibility, subj ?? "",
-    ).toArray();
-    const dup = activeRows.find(r => normalizeMemoryKey(r.text) === normKey);
-    if (dup) {
-      const now = Date.now();
-      this.ctx.storage.transactionSync(() => {
+    const subj = normalizeSubject(input.subjectPersonId);
+    const now = Date.now();
+    const row = this.ctx.storage.transactionSync(() => {
+      const dup = this.findActiveMemoryDuplicate({
+        domain: input.domain,
+        visibility: input.visibility,
+        subjectPersonId: subj,
+        text,
+      });
+      if (dup) {
         if (input.supersedesId && input.supersedesId !== dup.id) {
           const prev = this.sql.exec<MemoryRow>("SELECT * FROM memories WHERE id=? AND status='active'", input.supersedesId).toArray()[0];
           if (prev && (input.author !== "extractor" || prev.author === "extractor")) {
@@ -233,20 +256,18 @@ export class MindDO extends DurableObject<Env> {
         if (dup.author === "extractor" && input.author !== "extractor") {
           this.sql.exec("UPDATE memories SET author=?,updated_at=? WHERE id=?", input.author, now, dup.id);
         }
-      });
-      return toMemory(this.sql.exec<MemoryRow>("SELECT * FROM memories WHERE id=?", dup.id).one());
-    }
-    if (input.author === "extractor") {
-      const forgotten = this.sql.exec<{ text: string }>(
-        "SELECT text FROM memories WHERE domain=? AND visibility=? AND COALESCE(subject_person_id,'')=? AND status='forgotten'",
-        input.domain, input.visibility, subj ?? "",
-      ).toArray();
-      if (forgotten.some(r => normalizeMemoryKey(r.text) === normKey)) {
-        throw new Error("mind_forgotten_suppressed");
+        return this.sql.exec<MemoryRow>("SELECT * FROM memories WHERE id=?", dup.id).one();
       }
-    }
-    const now = Date.now(), id = crypto.randomUUID();
-    this.ctx.storage.transactionSync(() => {
+      if (input.author === "extractor") {
+        const forgotten = this.sql.exec<{ text: string }>(
+          "SELECT text FROM memories WHERE domain=? AND visibility=? AND COALESCE(subject_person_id,'')=? AND status='forgotten'",
+          input.domain, input.visibility, subj ?? "",
+        ).toArray();
+        if (forgotten.some(r => normalizeMemoryKey(r.text) === normKey)) {
+          throw new Error("mind_forgotten_suppressed");
+        }
+      }
+      const id = crypto.randomUUID();
       if (input.supersedesId) {
         const prev = this.sql.exec<MemoryRow>("SELECT * FROM memories WHERE id=? AND status='active'", input.supersedesId).toArray()[0];
         if (prev && (input.author !== "extractor" || prev.author === "extractor")) {
@@ -257,8 +278,9 @@ export class MindDO extends DurableObject<Env> {
         "INSERT INTO memories(id,domain,visibility,trust,kind,text,subject_person_id,source_thread,author,due_at,done_at,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,NULL,'active',?,?)",
         id, input.domain, input.visibility, input.trust, input.kind ?? input.domain, text, subj, input.sourceThread, input.author, input.dueAt ?? null, now, now,
       );
+      return this.sql.exec<MemoryRow>("SELECT * FROM memories WHERE id=?", id).one();
     });
-    return toMemory(this.sql.exec<MemoryRow>("SELECT * FROM memories WHERE id=?", id).one());
+    return toMemory(row);
   }
 
   private queryScoredMemories(where: string[], args: Array<string | number>, query?: string, rawLimit = 30): MindMemoryRecord[] {
@@ -326,24 +348,61 @@ export class MindDO extends DurableObject<Env> {
 
   async updateMemory(id: string, patch: { text?: string; domain?: MindDomain; visibility?: MindVisibility; kind?: string; subjectPersonId?: string | null }): Promise<MindMemoryRecord | undefined> {
     await this.initialize();
-    const cur = this.sql.exec<MemoryRow>("SELECT * FROM memories WHERE id=?", id).toArray()[0];
-    if (!cur) return undefined;
-    const nextText = (patch.text ?? cur.text).trim();
-    if (!nextText) throw new Error("mind_empty_memory");
-    guardSecret(nextText);
-    const sets: string[] = ["text=?", "updated_at=?", "author=CASE WHEN author='extractor' THEN 'dashboard' ELSE author END"];
-    const args: Array<string | number | null> = [nextText, Date.now()];
-    if (patch.domain !== undefined) { sets.push("domain=?"); args.push(patch.domain); }
-    if (patch.visibility !== undefined) { sets.push("visibility=?"); args.push(patch.visibility); }
-    if (patch.kind !== undefined) { sets.push("kind=?"); args.push(patch.kind); }
-    if (patch.subjectPersonId !== undefined) { sets.push("subject_person_id=?"); args.push(patch.subjectPersonId); }
-    const row = this.sql.exec<MemoryRow>(`UPDATE memories SET ${sets.join(", ")} WHERE id=? RETURNING *`, ...args, id).toArray()[0];
+    if (patch.text !== undefined) {
+      const trimmed = patch.text.trim();
+      if (!trimmed) throw new Error("mind_empty_memory");
+      guardSecret(trimmed);
+    }
+    if (patch.kind !== undefined) guardSecret(patch.kind);
+    if (patch.subjectPersonId) guardSecret(patch.subjectPersonId);
+    const now = Date.now();
+    const row = this.ctx.storage.transactionSync(() => {
+      const cur = this.sql.exec<MemoryRow>("SELECT * FROM memories WHERE id=?", id).toArray()[0];
+      if (!cur) return undefined;
+      const nextText = (patch.text ?? cur.text).trim();
+      if (!nextText) throw new Error("mind_empty_memory");
+      guardSecret(nextText);
+      const nextDomain = patch.domain ?? cur.domain;
+      const nextVisibility = patch.visibility ?? cur.visibility;
+      const nextSubject = patch.subjectPersonId !== undefined ? normalizeSubject(patch.subjectPersonId) : normalizeSubject(cur.subject_person_id);
+      if (cur.status === "active" && this.findActiveMemoryDuplicate({
+        domain: nextDomain,
+        visibility: nextVisibility,
+        subjectPersonId: nextSubject,
+        text: nextText,
+      }, cur.id)) {
+        throw new Error("mind_memory_conflict");
+      }
+      const sets: string[] = ["text=?", "updated_at=?", "author=CASE WHEN author='extractor' THEN 'dashboard' ELSE author END"];
+      const args: Array<string | number | null> = [nextText, now];
+      if (patch.domain !== undefined) { sets.push("domain=?"); args.push(nextDomain); }
+      if (patch.visibility !== undefined) { sets.push("visibility=?"); args.push(nextVisibility); }
+      if (patch.kind !== undefined) { sets.push("kind=?"); args.push(patch.kind); }
+      if (patch.subjectPersonId !== undefined) { sets.push("subject_person_id=?"); args.push(nextSubject); }
+      return this.sql.exec<MemoryRow>(`UPDATE memories SET ${sets.join(", ")} WHERE id=? RETURNING *`, ...args, id).toArray()[0];
+    });
     return row ? toMemory(row) : undefined;
   }
 
   async restoreMemory(id: string): Promise<MindMemoryRecord | undefined> {
     await this.initialize();
-    const row = this.sql.exec<MemoryRow>("UPDATE memories SET status='active',updated_at=? WHERE id=? AND status='forgotten' RETURNING *", Date.now(), id).toArray()[0];
+    const now = Date.now();
+    const row = this.ctx.storage.transactionSync(() => {
+      const cur = this.sql.exec<MemoryRow>("SELECT * FROM memories WHERE id=? AND status='forgotten'", id).toArray()[0];
+      if (!cur) return undefined;
+      if (this.findActiveMemoryDuplicate({
+        domain: cur.domain,
+        visibility: cur.visibility,
+        subjectPersonId: normalizeSubject(cur.subject_person_id),
+        text: cur.text,
+      }, cur.id)) {
+        throw new Error("mind_memory_conflict");
+      }
+      return this.sql.exec<MemoryRow>(
+        "UPDATE memories SET status='active',updated_at=? WHERE id=? AND status='forgotten' RETURNING *",
+        now, id,
+      ).toArray()[0];
+    });
     return row ? toMemory(row) : undefined;
   }
 
