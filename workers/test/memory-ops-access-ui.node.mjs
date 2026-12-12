@@ -9,17 +9,20 @@ test("memory-ops 视图覆盖 MindDO 记忆乱序保护、遗忘操作、Skill �
   window.confirm = () => true;
 
   const calls = [];
-  let waits = [], holdFirstMemory = false;
-  const memRow = (text, id = "m-1", domain = "owner") => ({ id, domain, visibility: "owner_private", trust: "owner_direct", kind: "fact", text, subjectPersonId: null, sourceThread: "owner", author: "dashboard", dueAt: null, doneAt: null, status: "active", createdAt: 1000, updatedAt: 1000 });
+  let waits = [], holdFirstMemory = false, memStatusView = "active", consolidateFail = true;
+  const memRow = (text, id = "m-1", domain = "owner", status = "active") => ({ id, domain, visibility: "owner_private", trust: "owner_direct", kind: "fact", text, subjectPersonId: null, sourceThread: "owner", author: "dashboard", dueAt: null, doneAt: null, status, createdAt: 1000, updatedAt: 1000 });
   globalThis.fetch = async (path, opts) => {
     const method = opts?.method ?? "GET", url = String(path), body = opts?.body ? JSON.parse(opts.body) : undefined;
     calls.push({ method, url, body });
     if (url.startsWith("/admin/mind/memories?") || url === "/admin/mind/memories") {
-      const domain = new URL(url, "http://test").searchParams.get("domain") || "";
-      const respond = () => Response.json({ items: [memRow(domain === "world" ? "世界知识条目" : "全部记忆", domain === "world" ? "m-world" : "m-all", domain || "owner")], total: 1, page: 1, limit: 25 });
+      const sp = new URL(url, "http://test").searchParams;
+      const domain = sp.get("domain") || "", status = sp.get("status") || memStatusView;
+      const respond = () => Response.json({ items: [memRow(status === "forgotten" ? "已遗忘旧记忆" : domain === "world" ? "世界知识条目" : "全部记忆", status === "forgotten" ? "m-old" : domain === "world" ? "m-world" : "m-all", domain || "owner", status)], total: 1, page: 1, limit: 25 });
       if (holdFirstMemory && domain === "") return new Promise(r => waits.push(() => r(respond())));
       return respond();
     }
+    if (url.startsWith("/admin/mind/memories/") && method === "PUT") return Response.json({ error: "mind_memory_conflict" }, { status: 409 });
+    if (url.endsWith("/restore") && url.startsWith("/admin/mind/memories/") && method === "POST") return Response.json({ error: "mind_memory_conflict" }, { status: 409 });
     if (url.startsWith("/admin/mind/memories/") && method === "DELETE") return Response.json({ status: "forgotten" });
     if (url === "/admin/skill-runtime") {
       return Response.json({
@@ -61,7 +64,9 @@ test("memory-ops 视图覆盖 MindDO 记忆乱序保护、遗忘操作、Skill �
     if (url === "/admin/mailboxes") return Response.json({ domain: "mail.example.test", configured: true, addresses: ["bot@mail.example.test"] });
     if (url.startsWith("/admin/mail/messages?")) return Response.json({ messages: [{ id: "a".repeat(64), at: Date.now(), status: "received", sender: "alice@example.test", recipient: "bot@mail.example.test", subject: "测试邮件" }], next: null });
     if (url === `/admin/mail/messages/${"a".repeat(64)}`) return Response.json({ message: { id: "a".repeat(64), at: Date.now(), status: "received", sender: "alice@example.test", recipient: "bot@mail.example.test", replyTo: "alice@example.test", subject: "测试邮件" }, text: "正文", attachments: ["spec.pdf"] });
-    if (url === "/admin/mind/consolidate") return Response.json({ error: "unavailable" }, { status: 500 });
+    if (url === "/admin/mind/consolidate") return consolidateFail
+      ? Response.json({ error: "unavailable" }, { status: 500 })
+      : Response.json({ kind: "consolidate", status: "ok", dedup: 1, semantic: { status: "consolidated", clusters: 1, candidates: 2, merged: 1, superseded: 1, forgotten: 2 }, profile: "synthesized", ms: 20 });
     if (["/admin/github/connect/complete", "/admin/github/connect/sync", "/admin/github/connect/disconnect", "/admin/github/config", "/admin/github/capabilities/refresh"].includes(url)) return Response.json({ ok: true });
     throw new Error("unexpected " + method + " " + url);
   };
@@ -82,6 +87,32 @@ test("memory-ops 视图覆盖 MindDO 记忆乱序保护、遗忘操作、Skill �
   await old;
   assert.match(document.getElementById("memories").textContent, /世界知识条目/);
   assert.doesNotMatch(document.getElementById("memories").textContent, /全部记忆/);
+
+  // 409 conflict on memory edit displays clear error inside dialog without closing it
+  const editBtn = [...document.querySelectorAll("#memories button")].find(b => b.textContent === "编辑");
+  await click(editBtn);
+  const editDlg = document.getElementById("memory-detail");
+  assert.equal(editDlg.open, true);
+  const editForm = editDlg.querySelector("form");
+  editForm.querySelector("textarea").value = "重复的记忆";
+  editForm.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
+  await settle();
+  assert.equal(editDlg.open, true);
+  assert.match(editForm.querySelector('[role="status"]').textContent, /已存在相同内容的有效记忆/);
+  assert.equal(editForm.querySelector('button[type="submit"]').disabled, false);
+  editDlg.close();
+
+  // 409 conflict on memory restore surfaces clear error in #status
+  memStatusView = "forgotten";
+  document.getElementById("mem-status").value = "forgotten";
+  await mo.loadMemory();
+  await settle();
+  const restoreBtn = [...document.querySelectorAll("#memories button")].find(b => b.textContent === "恢复");
+  await click(restoreBtn);
+  assert.match(document.getElementById("status").textContent, /已存在相同内容的有效记忆/);
+  memStatusView = "active";
+  document.getElementById("mem-status").value = "active";
+  assert.equal(unhandled, 0);
 
   await mo.loadSkillRuntime();
   await settle();
@@ -135,6 +166,13 @@ test("memory-ops 视图覆盖 MindDO 记忆乱序保护、遗忘操作、Skill �
   await click(document.getElementById("mem-consolidate"));
   await settle();
   assert.match(document.getElementById("status").textContent, /服务暂不可用/);
+  assert.equal(unhandled, 0);
+
+  // Successful consolidation surfaces semantic + dedup + profile summary cleanly
+  consolidateFail = false;
+  await click(document.getElementById("mem-consolidate"));
+  await settle();
+  assert.match(document.getElementById("status").textContent, /精确去重 1 条；语义整理遗忘 2 条（重复 1、替代 1）；已自动合并更新画像/);
   assert.equal(unhandled, 0);
   } finally {
     process.off("unhandledRejection", onUnhandled);

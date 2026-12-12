@@ -67,7 +67,9 @@ export type ExtractComplete = (prompt: string, signal: AbortSignal) => Promise<{
 export class ExtractTimeout extends Error {}
 export async function completeWithin(complete: ExtractComplete, prompt: string, timeoutMs = EXTRACT_TIMEOUT_MS) {
   const abort = new AbortController(); let timer: ReturnType<typeof setTimeout> | undefined;
-  try { return await Promise.race([complete(prompt, abort.signal), new Promise<never>((_, rej) => { timer = setTimeout(() => { abort.abort(); rej(new ExtractTimeout()); }, timeoutMs); })]); }
+  const run = complete(prompt, abort.signal);
+  run.catch(() => {});
+  try { return await Promise.race([run, new Promise<never>((_, rej) => { timer = setTimeout(() => { rej(new ExtractTimeout()); abort.abort(); }, timeoutMs); })]); }
   finally { clearTimeout(timer); }
 }
 export function directComplete(models: Models, provider: string, id: string, reasoningEffort?: ThinkingLevel): ExtractComplete {

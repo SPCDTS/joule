@@ -216,7 +216,7 @@ npm run check
 完整步骤、Secret 清单与故障排查见 [部署与验证](docs/DEPLOY.md) 与 [Workers 开发与管理](workers/README.md)。
 
 1. **准备部署档案**：复制 `workers/deployments/example.json` 为被 Git 忽略的 `workers/deployments/my.local.json`，填入 Worker 名称、`PUBLIC_ORIGIN`、路由域名与 R2 桶名称。
-2. **配置运行密钥**：参考 `.env.example` 准备 `.env`，若开启 QQ 通道可配置 `NAPCAT_TOKEN` 与 `QQ_OWNER`（可选，不配时仅管理台与自有邮箱/事件运行），按需填入 `DEEPSEEK_APIKEY` 与 `GEMINI_API_KEY`。`ADMIN_TOKEN` 与 `OAUTH_STORE_KEY`（32 字节加密主密钥，已有实例切勿覆盖）由 `workers/scripts/put-secrets.sh` 从 `secrets/admin-token.env` 和 `secrets/oauth-store-key.env` 读取并在缺失时自动生成，不从 `.env` 读取。准备就绪后运行 `bash workers/scripts/put-secrets.sh deployments/my.local.json` 上传。
+2. **配置运行密钥**：参考 `.env.example` 准备 `.env`，若开启 QQ 通道可配置 `NAPCAT_TOKEN` 与 `QQ_OWNER`（可选，不配时仅管理台与自有邮箱/事件运行），按需填入 `DEEPSEEK_APIKEY` 与 `GEMINI_API_KEY`。`ADMIN_TOKEN` 与 `OAUTH_STORE_KEY`（32 字节加密主密钥，已有实例切勿覆盖）由 `workers/scripts/put-secrets.sh` 从 `secrets/admin-token.env` 和 `secrets/oauth-store-key.env` 读取并在缺失时自动生成，不从 `.env` 读取。批量上传要求两项 QQ 配置齐全。接入 QQ 时运行 `bash workers/scripts/put-secrets.sh deployments/my.local.json` 上传。未接入 QQ 时请按[凭据与 NapCat](docs/DEPLOY.md#凭据与-napcat)逐项设置密钥。
 3. **接入模型与设备**：
    - **NapCat**：配置反向 WebSocket 指向 `wss://<Worker 域名>/onebot`，携带相同 `NAPCAT_TOKEN`。
    - **模型账号**：DeepSeek 通过 `DEEPSEEK_API_KEY`（`.env` 中为 `DEEPSEEK_APIKEY`）配置，Gemini 通过 `GEMINI_API_KEY` 配置。个人 ChatGPT 订阅可在 `/admin/` 管理台下载一次性本机配对助手完成 Codex OAuth 登录。
