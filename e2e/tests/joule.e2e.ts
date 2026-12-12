@@ -138,14 +138,35 @@ test.describe('管理员操作', () => {
   test('创建承诺并完成，重新载入后保留完成状态', { session: 'joule-admin' }, async ({ browser }) => {
     const title = 'e2e-' + randomUUID();
     await browser.goto('/admin/#v=memory/memory-mind');
-    await browser.locator('#mind-commitments-section summary').click();
+    const section = '#mind-commitments-section';
+    const row = '#mind-commitments-list tr:has(strong:text-is("' + title + '"))';
+    const pager = section + ' [data-list-pager]';
+    const previous = browser.locator(pager + ' button:enabled:text-is("上一页")');
+    const next = browser.locator(pager + ' button:enabled:text-is("下一页")');
+    // 完成后会重新排序。列表只挂载当前页，刷新后也要重新定位同一条记录。
+    async function findCommitment() {
+      await expect(browser.locator('#mind-commitments-list tr').first()).toBeVisible();
+      const target = browser.locator(row);
+      if (await target.isVisible()) return target;
+      while (await previous.isVisible()) await previous.click();
+      while (!await target.isVisible() && await next.isVisible()) await next.click();
+      await expect(target).toBeVisible();
+      return target;
+    }
+
+    await expect(browser.locator(section + ' summary')).toBeVisible();
+    if (await browser.locator(section + ' details:not([open])').count()) {
+      await browser.locator(section + ' summary').click();
+    }
     await browser.locator('#mind-commit-title').fill(title);
     await browser.locator('#mind-commit-save').click();
-    const row = '#mind-commitments-list tr:has-text("' + title + '")';
+    await expect(browser.locator('#status')).toContainText('承诺已创建');
+    await findCommitment();
     await browser.locator(row + ' button:text-is("完成")').click();
-    await expect(browser.locator(row)).toContainText('已完成');
+    await expect(browser.locator('#status')).toContainText('承诺已标记完成');
+    await expect(await findCommitment()).toContainText('已完成');
     await browser.reload();
-    await expect(browser.locator(row)).toContainText('已完成');
+    await expect(await findCommitment()).toContainText('已完成');
   });
 });
 
