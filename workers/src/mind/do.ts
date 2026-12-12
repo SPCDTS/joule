@@ -7,6 +7,7 @@ import { containsSecret, redactInPlace } from "../shared/redact";
 import { buildProjection } from "./projection";
 import { normalizeMemoryKey } from "./canonical";
 import { MIND_SCHEMA } from "./schema";
+import type { SemanticConsolidationMutation } from "./semantic";
 import type {
   ActionProposalRecord,
   ActionProposalStatus,
@@ -459,7 +460,7 @@ export class MindDO extends DurableObject<Env> {
         throw new Error("mind_memory_conflict");
       }
       return this.sql.exec<MemoryRow>(
-        "UPDATE memories SET status='active',updated_at=? WHERE id=? AND status='forgotten' RETURNING *",
+        "UPDATE memories SET status='active',updated_at=?,author=CASE WHEN author='extractor' THEN 'dashboard' ELSE author END WHERE id=? AND status='forgotten' RETURNING *",
         now, id,
       ).toArray()[0];
     });
@@ -483,6 +484,98 @@ export class MindDO extends DurableObject<Env> {
       }
     });
     return { dedup };
+  }
+
+  async activeMemoriesForConsolidation(limit = 2000): Promise<MindMemoryRecord[]> {
+    await this.initialize();
+    const cap = Math.min(5000, Math.max(1, Math.trunc(limit)));
+    return this.sql.exec<MemoryRow>(
+      "SELECT * FROM memories WHERE status='active' AND trust!='external_unverified' ORDER BY updated_at DESC, created_at DESC, id ASC LIMIT ?",
+      cap,
+    ).toArray().map(toMemory);
+  }
+
+  async applySemanticConsolidations(
+    actions: readonly SemanticConsolidationMutation[],
+  ): Promise<{ merged: number; superseded: number; forgotten: number; skipped: number; forgottenIds: string[] }> {
+    await this.initialize();
+    const now = Date.now();
+    let merged = 0;
+    let superseded = 0;
+    let skipped = 0;
+    const forgottenIds: string[] = [];
+
+    this.ctx.storage.transactionSync(() => {
+      const droppedInTx = new Set<string>();
+      const keptInTx = new Set<string>();
+      for (const action of actions) {
+        if (action.op !== "duplicate" && action.op !== "supersede") {
+          skipped++;
+          continue;
+        }
+        const uniqueDropIds = [...new Set(action.dropIds)];
+        if (!action.keepId || !uniqueDropIds.length || uniqueDropIds.includes(action.keepId) || droppedInTx.has(action.keepId)) {
+          skipped += Math.max(1, uniqueDropIds.length);
+          continue;
+        }
+        const keep = this.sql.exec<MemoryRow>(
+          "SELECT * FROM memories WHERE id=? AND status='active' AND trust!='external_unverified'",
+          action.keepId,
+        ).toArray()[0];
+        if (!keep) {
+          skipped += uniqueDropIds.length;
+          continue;
+        }
+        const keepSubject = normalizeSubject(keep.subject_person_id);
+        const validDrops: MemoryRow[] = [];
+        let allValid = true;
+        for (const dropId of uniqueDropIds) {
+          if (droppedInTx.has(dropId) || keptInTx.has(dropId)) {
+            allValid = false;
+            break;
+          }
+          const drop = this.sql.exec<MemoryRow>(
+            "SELECT * FROM memories WHERE id=? AND status='active'",
+            dropId,
+          ).toArray()[0];
+          if (
+            !drop ||
+            drop.trust === "external_unverified" ||
+            drop.domain !== keep.domain ||
+            drop.visibility !== keep.visibility ||
+            normalizeSubject(drop.subject_person_id) !== keepSubject ||
+            drop.author !== "extractor" ||
+            (action.op === "supersede" && keep.updated_at < drop.updated_at)
+          ) {
+            allValid = false;
+            break;
+          }
+          validDrops.push(drop);
+        }
+        if (!allValid || !validDrops.length) {
+          skipped += uniqueDropIds.length;
+          continue;
+        }
+        keptInTx.add(keep.id);
+        for (const drop of validDrops) {
+          const res = this.sql.exec(
+            "UPDATE memories SET status='forgotten',updated_at=? WHERE id=? AND status='active'",
+            now,
+            drop.id,
+          );
+          if (res.rowsWritten > 0) {
+            droppedInTx.add(drop.id);
+            forgottenIds.push(drop.id);
+            if (action.op === "duplicate") merged++;
+            else superseded++;
+          } else {
+            skipped++;
+          }
+        }
+      }
+    });
+
+    return { merged, superseded, forgotten: forgottenIds.length, skipped, forgottenIds };
   }
 
   async recentMemoriesForProfile(limit = 200): Promise<MindMemoryRecord[]> {

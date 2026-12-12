@@ -6,8 +6,8 @@ import { DurableObjectSqliteDatabase } from "@earendil-works/pi-durable/storage/
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BridgeDO } from "../src/bridge";
 import type { Env } from "../src/env";
-import { runConsolidate, synthesizeMindProfile } from "../src/maintenance/consolidate";
-import { MEMORY_EXTRACT_PROMPT, MemoryExtractor, directComplete } from "../src/memory/extractor";
+import { runConsolidate, semanticConsolidateMemories, synthesizeMindProfile } from "../src/maintenance/consolidate";
+import { ExtractTimeout, MEMORY_EXTRACT_PROMPT, MemoryExtractor, directComplete } from "../src/memory/extractor";
 import type { MindDO } from "../src/mind/do";
 import * as models from "../src/models";
 import worker from "../src/index";
@@ -620,5 +620,222 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
       text: "样本甲 温度读数 -10 ℃", sourceThread: "owner", author: "extractor",
     });
     expect(otherNeg.text).toBe("样本甲 温度读数 -10 ℃");
+  });
+
+  it("performs nightly semantic consolidation, protects manual and restored entries, skips unchanged, and verifies DO transaction guards", async () => {
+    await owner().stats();
+    const mind = env.MIND.getByName("main");
+    const auth = { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" };
+    const t0 = 1_700_000_000_000;
+
+    const dupManual = await mind.remember({ domain: "owner", visibility: "owner_private", trust: "owner_direct", kind: "preference", text: "每天早上喝美式咖啡", sourceThread: "owner", author: "dashboard" });
+    const dupExt = await mind.remember({ domain: "owner", visibility: "owner_private", trust: "joule_verified", kind: "preference", text: "每日早晨习惯喝美式咖啡", sourceThread: "owner", author: "extractor" });
+    const supOld = await mind.remember({ domain: "project", visibility: "owner_private", trust: "joule_verified", kind: "fact", text: "项目部署区域：东京节点", sourceThread: "owner", author: "extractor" });
+    const supNew = await mind.remember({ domain: "project", visibility: "owner_private", trust: "joule_verified", kind: "fact", text: "项目部署区域：新加坡节点", sourceThread: "owner", author: "extractor" });
+    const posExt = await mind.remember({ domain: "world", visibility: "owner_private", trust: "joule_verified", kind: "fact", text: "样本甲 温度读数 +5 ℃", sourceThread: "owner", author: "extractor" });
+    const negExt = await mind.remember({ domain: "world", visibility: "owner_private", trust: "joule_verified", kind: "fact", text: "样本甲 温度读数 -5 ℃", sourceThread: "owner", author: "extractor" });
+    const protManual = await mind.remember({ domain: "owner", visibility: "owner_private", trust: "owner_direct", kind: "fact", text: "主要工作语言：Go", sourceThread: "owner", author: "dashboard" });
+    const protGuess = await mind.remember({ domain: "owner", visibility: "owner_private", trust: "joule_verified", kind: "fact", text: "主要工作语言：Python", sourceThread: "owner", author: "extractor" });
+    const extra1 = await mind.remember({ domain: "owner", visibility: "owner_private", trust: "owner_direct", kind: "fact", text: "忌口：不吃香菜", sourceThread: "owner", author: "owner" });
+    const extra2 = await mind.remember({ domain: "owner", visibility: "owner_private", trust: "owner_direct", kind: "fact", text: "习惯用深色主题", sourceThread: "owner", author: "owner" });
+    const extra3 = await mind.remember({ domain: "owner", visibility: "owner_private", trust: "owner_direct", kind: "fact", text: "周报每周五整理", sourceThread: "owner", author: "owner" });
+
+    await runInDurableObject(mind, (_i, s) => {
+      s.storage.transactionSync(() => {
+        s.storage.sql.exec("UPDATE memories SET created_at=?, updated_at=? WHERE id=?", t0, t0, dupManual.id);
+        s.storage.sql.exec("UPDATE memories SET created_at=?, updated_at=? WHERE id=?", t0 + 1000, t0 + 1000, dupExt.id);
+        s.storage.sql.exec("UPDATE memories SET created_at=?, updated_at=? WHERE id=?", t0, t0, supOld.id);
+        s.storage.sql.exec("UPDATE memories SET created_at=?, updated_at=? WHERE id=?", t0 + 2000, t0 + 2000, supNew.id);
+        s.storage.sql.exec("UPDATE memories SET created_at=?, updated_at=? WHERE id=?", t0, t0, posExt.id);
+        s.storage.sql.exec("UPDATE memories SET created_at=?, updated_at=? WHERE id=?", t0 + 1000, t0 + 1000, negExt.id);
+        s.storage.sql.exec("UPDATE memories SET created_at=?, updated_at=? WHERE id=?", t0, t0, protManual.id);
+        s.storage.sql.exec("UPDATE memories SET created_at=?, updated_at=? WHERE id=?", t0 + 3000, t0 + 3000, protGuess.id);
+        s.storage.sql.exec("UPDATE memories SET created_at=?, updated_at=? WHERE id=?", t0 + 4000, t0 + 4000, extra1.id);
+        s.storage.sql.exec("UPDATE memories SET created_at=?, updated_at=? WHERE id=?", t0 + 4000, t0 + 4000, extra2.id);
+        s.storage.sql.exec("UPDATE memories SET created_at=?, updated_at=? WHERE id=?", t0 + 4000, t0 + 4000, extra3.id);
+      });
+    });
+
+    const parseClustersFromPrompt = (prompt: string) => {
+      const m = /<候选簇>\n([\s\S]*?)\n<\/候选簇>/.exec(prompt);
+      if (!m) return [];
+      return m[1]!.split("\n").map(line => JSON.parse(line) as { clusterId: string; items: Array<{ id: string; text: string }> });
+    };
+
+    const fakeComp = vi.fn(async (prompt: string) => {
+      if (prompt.includes("<候选簇>")) {
+        const clusters = parseClustersFromPrompt(prompt);
+        const actions: Array<Record<string, unknown>> = [];
+        for (const c of clusters) {
+          const ids = new Set(c.items.map(i => i.id));
+          if (ids.has(dupManual.id) && ids.has(dupExt.id)) {
+            actions.push({ clusterId: c.clusterId, op: "duplicate", keepId: dupManual.id, dropIds: [dupExt.id], reason: "等价表达" });
+          } else if (ids.has(supOld.id) && ids.has(supNew.id)) {
+            actions.push({ clusterId: c.clusterId, op: "supersede", keepId: supNew.id, dropIds: [supOld.id], reason: "节点迁移" });
+          } else if (ids.has(protManual.id) && ids.has(protGuess.id)) {
+            // Attempted violation: extractor trying to drop dashboard manual entry
+            actions.push({ clusterId: c.clusterId, op: "supersede", keepId: protGuess.id, dropIds: [protManual.id], reason: "非法覆盖" });
+          } else if (ids.has(posExt.id) && ids.has(negExt.id)) {
+            actions.push({ clusterId: c.clusterId, op: "coexist", reason: "正负对比读数" });
+          }
+        }
+        return { text: JSON.stringify({ actions }), usage: { input: 120, output: 45, cacheRead: 0, cacheWrite: 0, totalTokens: 165, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } };
+      }
+      return { text: JSON.stringify({ profile: "语义整理后画像" }) };
+    });
+
+    await runInDurableObject(owner(), async (inst, state) => {
+      const db = new DurableObjectSqliteDatabase(state.storage);
+      const innerMind = () => (inst as unknown as { env: Env }).env.MIND.getByName("main") as unknown as DurableObjectStub<MindDO>;
+
+      const first = await runConsolidate({ db, kv: state.storage, mind: innerMind(), complete: fakeComp, now: t0 + 10_000 });
+      expect(first).toMatchObject({
+        kind: "consolidate",
+        status: "ok",
+        dedup: 0,
+        profile: "synthesized",
+        semantic: { status: "consolidated", merged: 1, superseded: 1, forgotten: 2, rejected: 1 },
+      });
+      expect(fakeComp).toHaveBeenCalledTimes(2);
+
+      const ev = await db.get<{ detail: string }>("SELECT detail FROM events WHERE kind='memory_consolidate' ORDER BY rowid DESC LIMIT 1");
+      expect(JSON.parse(ev!.detail)).toMatchObject({
+        dedup: 0,
+        profile: "synthesized",
+        semantic: { status: "consolidated", merged: 1, superseded: 1, forgotten: 2, rejected: 1 },
+      });
+
+      // Second non-forced run skips both semantic consolidation and profile synthesis with 0 model calls
+      const second = await runConsolidate({ db, kv: state.storage, mind: innerMind(), complete: fakeComp, now: t0 + 86_400_000 });
+      expect(second.semantic.status).toBe("unchanged");
+      expect(second.profile).toBe("unchanged");
+      expect(fakeComp).toHaveBeenCalledTimes(2);
+    });
+
+    // Soft-forgotten memories stay recoverable while protected & coexisting memories remain active
+    const activeIds = new Set((await mind.listMemories({ status: "active", limit: 100 })).items.map(i => i.id));
+    const forgottenIds = new Set((await mind.listMemories({ status: "forgotten", limit: 100 })).items.map(i => i.id));
+    expect(activeIds.has(dupManual.id)).toBe(true);
+    expect(activeIds.has(supNew.id)).toBe(true);
+    expect(activeIds.has(posExt.id)).toBe(true);
+    expect(activeIds.has(negExt.id)).toBe(true);
+    expect(activeIds.has(protManual.id)).toBe(true);
+    expect(activeIds.has(protGuess.id)).toBe(true);
+    expect(forgottenIds.has(dupExt.id)).toBe(true);
+    expect(forgottenIds.has(supOld.id)).toBe(true);
+
+    // Restoring a soft-forgotten extractor memory promotes author to dashboard and protects it in future consolidations
+    const restoreRes = await worker.fetch(new Request(`https://test/admin/mind/memories/${supOld.id}/restore`, { method: "POST", headers: auth, body: "{}" }), { ...env, ADMIN_TOKEN: TOKEN });
+    expect(restoreRes.status).toBe(200);
+    expect(await restoreRes.json()).toMatchObject({ id: supOld.id, status: "active", author: "dashboard" });
+
+    // Triggering POST /admin/mind/consolidate sees supOld protected even if model tries to supersede it
+    const faux = fauxProvider({ models: [{ id: "test" }], tokensPerSecond: Infinity });
+    const respond: FauxResponseFactory = transcript => {
+      faux.setResponses([respond]);
+      const lastUser = transcript.messages.findLast(m => m.role === "user");
+      const uText = typeof lastUser?.content === "string" ? lastUser.content : "";
+      if (uText.includes("<候选簇>")) {
+        const clusters = parseClustersFromPrompt(uText);
+        const cSup = clusters.find(c => c.items.some(i => i.id === supOld.id));
+        return fauxAssistantMessage(JSON.stringify({
+          actions: cSup ? [{ clusterId: cSup.clusterId, op: "supersede", keepId: supNew.id, dropIds: [supOld.id] }] : [],
+        }));
+      }
+      return fauxAssistantMessage(JSON.stringify({ profile: "恢复后画像" }));
+    };
+    faux.setResponses([respond]);
+    vi.spyOn(models, "openModels").mockImplementation(() => { const m = createModels(); m.setProvider(faux.provider); return m; });
+
+    const consolidateRes = await worker.fetch(new Request("https://test/admin/mind/consolidate", { method: "POST", headers: auth, body: "{}" }), { ...env, ADMIN_TOKEN: TOKEN });
+    expect(consolidateRes.status).toBe(200);
+    const consolidateJson = await consolidateRes.json<{ status: string; profile: string; semantic: { status: string; forgotten: number; rejected?: number } }>();
+    expect(consolidateJson).toMatchObject({
+      status: "ok",
+      profile: "synthesized",
+      semantic: { status: "no_changes", forgotten: 0, rejected: 1 },
+    });
+    expect((await mind.listMemories({ status: "active", limit: 100 })).items.find(i => i.id === supOld.id)).toMatchObject({ status: "active", author: "dashboard" });
+
+    // Direct MindDO transaction checks: rejects cross-scope, non-active, older keepId on supersede, and non-extractor drop
+    const directGuard = await mind.applySemanticConsolidations([
+      { op: "duplicate", keepId: dupManual.id, dropIds: [supNew.id] }, // cross-scope (owner vs project)
+      { op: "duplicate", keepId: dupExt.id, dropIds: [protGuess.id] }, // keepId is forgotten (non-active)
+      { op: "supersede", keepId: posExt.id, dropIds: [negExt.id] }, // keepId older than dropId
+      { op: "duplicate", keepId: dupManual.id, dropIds: [protManual.id] }, // dropId is non-extractor
+    ]);
+    expect(directGuard).toEqual({ merged: 0, superseded: 0, forgotten: 0, skipped: 4, forgottenIds: [] });
+  });
+
+  it("degrades gracefully on semantic timeout, model error, invalid JSON, and no-candidates without blocking profile synthesis", async () => {
+    await owner().stats();
+    const mind = env.MIND.getByName("main");
+    for (const [text, author] of [
+      ["每天早上喜欢喝拿铁", "extractor"],
+      ["每天早晨习惯喝拿铁咖啡", "extractor"],
+      ["主要使用 TypeScript 开发", "owner"],
+      ["忌口：不吃香菜", "owner"],
+      ["回复语言保持中文", "owner"],
+    ] as const) {
+      await mind.remember({ domain: "owner", visibility: "owner_private", trust: "owner_direct", kind: "fact", text, sourceThread: "owner", author });
+    }
+
+    await runInDurableObject(owner(), async (inst, state) => {
+      const db = new DurableObjectSqliteDatabase(state.storage);
+      const innerMind = () => (inst as unknown as { env: Env }).env.MIND.getByName("main") as unknown as DurableObjectStub<MindDO>;
+
+      // Real AbortSignal timeout inside completeWithin
+      const abortComp = vi.fn((_prompt: string, signal: AbortSignal) => new Promise<{ text: string }>((_, reject) => {
+        signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+      }));
+      const timedOut = await semanticConsolidateMemories(innerMind(), abortComp, { kv: state.storage, timeoutMs: 10 });
+      expect(timedOut.status).toBe("timeout");
+
+      // ExtractTimeout during runConsolidate does NOT block synthesizeMindProfile
+      let step = 0;
+      const timeoutThenProfile = vi.fn(async (prompt: string) => {
+        step++;
+        if (prompt.includes("<候选簇>")) throw new ExtractTimeout();
+        return { text: JSON.stringify({ profile: "超时降级画像" }) };
+      });
+      const rTimeout = await runConsolidate({ db, kv: state.storage, mind: innerMind(), complete: timeoutThenProfile, now: Date.now() });
+      expect(rTimeout.semantic.status).toBe("timeout");
+      expect(rTimeout.profile).toBe("synthesized");
+      expect(step).toBe(2);
+
+      // Model error does NOT advance semantic signature (still retries on non-forced run) and does NOT fail runConsolidate
+      const errThenProfile = vi.fn(async (prompt: string) => {
+        if (prompt.includes("<候选簇>")) throw new Error("upstream_502");
+        return { text: JSON.stringify({ profile: "错误降级画像" }) };
+      });
+      const rErr = await runConsolidate({ db, kv: state.storage, mind: innerMind(), complete: errThenProfile, now: Date.now() + 1000 });
+      expect(rErr.semantic.status).toBe("model_error");
+      expect(rErr.profile).toBe("unchanged");
+
+      // Invalid JSON does NOT block forced synthesizeMindProfile
+      const invalidThenProfile = vi.fn(async (prompt: string) => {
+        if (prompt.includes("<候选簇>")) return { text: "{broken json" };
+        return { text: JSON.stringify({ profile: "非法JSON降级画像" }) };
+      });
+      const rInvalid = await runConsolidate({ db, kv: state.storage, mind: innerMind(), complete: invalidThenProfile, now: Date.now() + 2000 }, { force: true });
+      expect(rInvalid.semantic.status).toBe("invalid_json");
+      expect(rInvalid.profile).toBe("synthesized");
+    });
+
+    expect((await mind.getOwnerProfile()).summary).toBe("非法JSON降级画像");
+
+    // When no candidates meet threshold, semanticConsolidateMemories returns no_candidates with 0 model calls
+    const active = await mind.listMemories({ status: "active", limit: 100 });
+    for (const item of active.items) await mind.forgetMemory(item.id);
+    await mind.remember({ domain: "owner", visibility: "owner_private", trust: "joule_verified", kind: "fact", text: "养了一只橘猫", sourceThread: "owner", author: "extractor" });
+    await mind.remember({ domain: "owner", visibility: "owner_private", trust: "joule_verified", kind: "fact", text: "周三去北京出差", sourceThread: "owner", author: "extractor" });
+
+    const neverCalled = vi.fn(async () => ({ text: JSON.stringify({ actions: [] }) }));
+    await runInDurableObject(owner(), async (inst, state) => {
+      const innerMind = () => (inst as unknown as { env: Env }).env.MIND.getByName("main") as unknown as DurableObjectStub<MindDO>;
+      const noCand = await semanticConsolidateMemories(innerMind(), neverCalled, { kv: state.storage, force: true });
+      expect(noCand.status).toBe("no_candidates");
+      expect(neverCalled).not.toHaveBeenCalled();
+    });
   });
 });

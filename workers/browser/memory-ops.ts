@@ -3,18 +3,29 @@ import { adminDownload, api, ApiError, readApi, readToken } from "./api";
 import { $, area, btn, clear, det, dlg, el, frm, inp, pill, sel } from "./dom";
 import { buildRruleFromPreset, EVENT_KIND_LABEL, formatRelativeTime, formatRruleZh, formatUtcToBeijingInput, GITHUB_OUTCOME_LABEL, GITHUB_OUTCOME_TONE, GITHUB_STATE_LABEL, parseBeijingInputToUtc, parseRruleToPreset, SOURCE_PAUSE_LABEL, type SchedulePresetMode, type WeekdayCode } from "./ops-format";
 import { cs, paginatedBlock, paginateChildren, runtimeHooks, state } from "./state";
-import { G, GITHUB_CHOICES, isStr, validGitHubRule, type GitHubRule, type GitHubView, type MailDetail, type MailSummary, type MindMemoryRow, type Schedule, type Sources } from "./types";
+import { G, GITHUB_CHOICES, isStr, validGitHubRule, type GitHubRule, type GitHubView, type MailDetail, type MailSummary, type MindConsolidateResult, type MindMemoryRow, type Schedule, type Sources } from "./types";
 import { bjTime, bytes, describe, fail, notice, show, time } from "./utils";
 
 const MEM_DOMAINS: Record<MindMemoryRow["domain"], string> = { self: "自我", owner: "主人", person: "联系人", world: "世界", project: "项目", commitment: "承诺" };
 const MEM_VISIBILITIES: Record<MindMemoryRow["visibility"], string> = { owner_private: "仅主人", shared_with_person: "共享联系人", public_self: "公开自我" };
 const MEM_STATUSES: Record<MindMemoryRow["status"], string> = { active: "活跃", done: "已完成", forgotten: "已遗忘" };
 const CONSOLIDATE_MSG: Record<string, string> = { synthesized: "已自动合并更新画像", below_threshold: "有效条目不足，未更新画像", unchanged: "依据未变化，无需更新画像", timeout: "模型超时", model_error: "模型调用失败", skipped: "没有需要整理的记忆", ok: "整理已完成" };
+const SEMANTIC_ERR_MSG: Record<string, string> = { timeout: "语义整理超时（已跳过）", model_error: "语义整理模型失败（已跳过）", invalid_json: "语义整理输出无效（已跳过）", store_error: "语义整理写入失败（已跳过）" };
+function formatConsolidateNotice(r: MindConsolidateResult): string {
+  const parts: string[] = [];
+  if (typeof r.dedup === "number" && r.dedup > 0) parts.push(`精确去重 ${r.dedup} 条`);
+  if (r.semantic) {
+    if (r.semantic.forgotten > 0) parts.push(`语义整理遗忘 ${r.semantic.forgotten} 条（重复 ${r.semantic.merged}、替代 ${r.semantic.superseded}）`);
+    else if (SEMANTIC_ERR_MSG[r.semantic.status]) parts.push(SEMANTIC_ERR_MSG[r.semantic.status]!);
+  }
+  const base = CONSOLIDATE_MSG[String(r.profile ?? r.status)] ?? "整理已完成";
+  return parts.length ? `${parts.join("；")}；${base}` : base;
+}
 const SCHED_ST: Record<string, [string, string]> = { active: ["启用", "ok"], paused: ["已暂停", "warn"], completed: ["已结束", "neutral"] };
 const RUN_ST: Record<string, [string, string]> = { queued: ["排队", "warn"], running: ["执行中", "warn"], sent: ["已发送", "ok"], silent: ["没发消息", "neutral"], failed: ["失败", "bad"], skipped: ["跳过", "neutral"] };
 const SOURCE_RUN: Record<string, [string, string]> = { queued: ["处理中", "warn"], sent: ["已发送", "ok"], silent: ["未打扰", "neutral"], failed: ["失败", "bad"] };
 const EVENT_KINDS = ["", "mcp_call", "mcp_catalog", "mcp_management", "memory_extract", "memory_write"];
-const MORE_KINDS = ["cloudflare_management", "cua_pairing", "web_search", "generate_image", "reply_guard", "coding_exec", "coding_read", "coding_write", "coding_edit"];
+const MORE_KINDS = ["memory_consolidate", "cloudflare_management", "cua_pairing", "web_search", "generate_image", "reply_guard", "coding_exec", "coding_read", "coding_write", "coding_edit"];
 const MAIL_ST: Record<string, string> = { received: "收件", sent: "已提交发送", preparing: "正在归档", unknown: "待核实", rejected: "被拒绝" };
 
 const mm = { page: 1, key: "", total: 0, version: 0, loadVersion: 0 };
@@ -296,7 +307,7 @@ export function initMemoryOps() {
   if (boundDoc === document) return; boundDoc = document;
   for (const id of ["mem-status", "mem-domain", "mem-visibility"]) $(id).addEventListener("change", () => { mm.page = 1; void loadMemory(); });
   $("mem-prev").addEventListener("click", () => { mm.page = Math.max(1, mm.page - 1); void loadMemory(); }); $("mem-next").addEventListener("click", () => { mm.page++; void loadMemory(); });
-  $("mem-consolidate").addEventListener("click", async () => { try { const r = await readApi(G.anyRec, "POST", "/admin/mind/consolidate", {}); notice(CONSOLIDATE_MSG[String(r.profile ?? r.status)] ?? "整理已完成"); await loadMemory(); } catch (e) { fail(e); } });
+  $("mem-consolidate").addEventListener("click", async () => { try { const r = await readApi(G.mindConsolidate, "POST", "/admin/mind/consolidate", {}); notice(formatConsolidateNotice(r)); await loadMemory(); } catch (e) { fail(e); } });
   $("mem-refresh").addEventListener("click", () => void loadMemory()); $("mem-add").addEventListener("click", () => memoryEditor());
   for (const ev of ["click", "cancel", "close"] as const) (ev === "click" ? $("memory-detail-close") : $("memory-detail")).addEventListener(ev, () => { if (ev === "click") dlg("memory-detail").close(); mm.version++; });
   $("mem-q").addEventListener("keydown", e => { if (e.key === "Enter") { state.memoryQuery = inp("mem-q").value.trim(); void loadMemory(); } });
