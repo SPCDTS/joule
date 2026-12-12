@@ -425,6 +425,14 @@
   flex-direction: column;
   gap: 8px;
   min-height: 0;
+  flex-shrink: 0;
+}
+
+#module-stage[data-module="usage"] #u-ctx-drawer,
+#module-stage[data-module="usage"] .u-breakdown,
+#module-stage[data-module="usage"] .u-reader-card > .fs-card-head,
+#module-stage[data-module="usage"] .u-reader-card > .hw-chip-list {
+  flex-shrink: 0;
 }
 
 #module-stage[data-module="usage"] .u-turn-msg {
