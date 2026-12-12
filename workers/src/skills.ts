@@ -53,7 +53,7 @@ export function parseSkill(name: string, markdown: string, files?: Record<string
 }
 const esc = (v: string) => v.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;");
 const renderAvailableSkills = (skills: readonly Pick<SkillSummary, "name" | "description">[]) => skills.length ? "<available_skills>\n"
-  + "任务匹配下列技能时，先用 read_skill 读取 SKILL.md（附件传相对 path）；工作区编写的技能可用 skill_inspect 检查、skill_publish 发布。\n"
+  + "任务匹配下列技能时，用 read_skill 读取 SKILL.md（已知附件路径可在同轮并行调用 read_skill({name, path}) 及其他独立只读查询）；工作区编写的技能可用 skill_inspect 检查、skill_publish 发布。\n"
   + skills.map(s => `<skill>\n<name>${esc(s.name)}</name>\n<description>${esc(s.description)}</description>\n</skill>`).join("\n") + "\n</available_skills>" : undefined;
 function readSkill(skill: Skill | undefined, name: string, path: string | undefined): ToolExecutionResult {
   const fail = (text: string): ToolExecutionResult => ({ isError: true, output: [{ type: "text", text }] });
@@ -90,7 +90,7 @@ export class SkillCatalog {
     return defineTool({
       name: "read_skill",
       replay: "safe",
-      description: "读取已启用技能的 SKILL.md（不传 path）或它的附件（path 为技能内的相对路径），返回文本，超过 20000 字截断。",
+      description: "读取已启用技能的 SKILL.md（不传 path）或它的附件（path 为技能内的相对路径），返回文本，超过 20000 字截断。已知路径或后续复核时可与 SKILL.md 及其他只读工具同轮并行多次调用。",
       parameters: Type.Object({ name: Type.String({ minLength: 1, maxLength: 64 }), path: Type.Optional(Type.String({ minLength: 1, maxLength: 200 })) }, { additionalProperties: false }),
       execute: ({ name, path }) => this.read(name, path),
     });

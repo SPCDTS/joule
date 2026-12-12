@@ -8,6 +8,8 @@ import {
   formatSubagentLiveSummary,
   watchReportText,
 } from "../src/subagent/model";
+import { CODEMODE_ROUTING_RULE, DELEGATION_RULE, SEND_RULE } from "../src/prompt";
+import { canCoalesceSubagentRows, isLifecycleSubagentReport, subagentIdOfReport } from "../src/thread/model";
 
 const BASE = 1_700_000_000_000;
 
@@ -137,5 +139,38 @@ describe("watch formatting helpers", () => {
     expect(text).toContain("[子 agent 疑似停滞] id=s1");
     expect(text).toContain("[令牌已隐藏]");
     expect(text).not.toContain("ghp_1234567890abcdefghij1234567890");
+  });
+
+  it("distinguishes lifecycle subagent report keys from normal completions and keeps parallel prompt rules aligned", () => {
+    const id = "11111111-1111-4111-8111-111111111111";
+    expect(subagentIdOfReport(`subagent-report:${id}:req-1`)).toBe(id);
+    expect(subagentIdOfReport("not-a-report")).toBeUndefined();
+    expect(isLifecycleSubagentReport(`subagent-report:${id}:req-1`)).toBe(false);
+    expect(isLifecycleSubagentReport(`subagent-report:${id}:watch-progress@1`)).toBe(true);
+    expect(isLifecycleSubagentReport(`subagent-report:${id}:watch-stall@2`)).toBe(true);
+    expect(isLifecycleSubagentReport(`subagent-report:${id}:timeout@1700000`)).toBe(true);
+
+    expect(CODEMODE_ROUTING_RULE).toContain("并行");
+    expect(SEND_RULE).toContain("update_steps");
+    expect(DELEGATION_RULE).toContain("空输出结束本轮");
+
+    const baseRow = {
+      kind: "subagent" as const,
+      message_id: `subagent-report:${id}:req-1`,
+      reply_channel: "web" as const,
+      chat_kind: "private" as const,
+      chat_id: "10000001",
+      user_id: "owner",
+      session_generation: 0,
+    };
+    const sibRow = { ...baseRow, message_id: "subagent-report:22222222-2222-4222-8222-222222222222:req-2" };
+    const lifecycleRow = { ...baseRow, message_id: "subagent-report:22222222-2222-4222-8222-222222222222:timeout@1700000" };
+    const metaA = { sourceInputId: "web:1", domain: "owner", inboundMail: false, coding: true };
+    expect(canCoalesceSubagentRows(baseRow, sibRow, metaA, { ...metaA })).toBe(true);
+    expect(canCoalesceSubagentRows(baseRow, lifecycleRow, metaA, { ...metaA })).toBe(false);
+    expect(canCoalesceSubagentRows(baseRow, sibRow, metaA, { ...metaA, sourceInputId: "web:2" })).toBe(false);
+    expect(canCoalesceSubagentRows(baseRow, sibRow, metaA, { ...metaA, domain: "autonomous" })).toBe(false);
+    expect(canCoalesceSubagentRows(baseRow, sibRow, metaA, { ...metaA, coding: false })).toBe(false);
+    expect(canCoalesceSubagentRows(baseRow, sibRow, { ...metaA, sourceInputId: "" }, { ...metaA, sourceInputId: "" })).toBe(false);
   });
 });

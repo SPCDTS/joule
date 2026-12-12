@@ -90,7 +90,7 @@ export async function transcriptChat(db: SqliteDatabase, delta?: Delta): Promise
     const waitingInputs = await db.all<{ key: string; kind: string; sender: string | null; body: string | null; placed: number; at: number; status: string | null; turnId: string | null }>(`
       SELECT i.message_id key,i.kind,i.agent_from sender,i.turn_id turnId,0 placed,i.status,NULL body,
         CASE WHEN i.received_at<1e12 THEN i.received_at*1000 ELSE i.received_at END at
-      FROM inbound i WHERE i.status IN ('queued','failed') AND i.kind IN ('agent','subagent','event','schedule')
+      FROM inbound i WHERE i.status IN ('queued','failed') AND COALESCE(i.coalesced_into,'')='' AND i.kind IN ('agent','subagent','event','schedule')
         AND NOT EXISTS(SELECT 1 FROM pi_submissions s JOIN pi_entries e ON e.id=json_extract(s.record,'$.entry') WHERE s.conversation_id=? AND s.request_id=json_quote(i.message_id) AND ${reqId}=i.message_id AND json_extract(s.record,'$.type')='input' AND e.conversation_id=? AND json_extract(e.record,'$.kind')='pi.user')
       ORDER BY at DESC,key DESC LIMIT 100`, root, root);
     for (const r of [...placedInputs, ...waitingInputs]) pushInput(r);

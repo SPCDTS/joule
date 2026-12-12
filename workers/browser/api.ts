@@ -18,7 +18,11 @@ export class ApiError extends Error {
 }
 
 let cookieSession: string | null = null;
-const readBearer = () => { try { return sessionStorage.getItem(TOKEN_KEY); } catch { return null; } };
+let memoryBearer: string | null = null;
+const readBearer = () => {
+  try { return sessionStorage.getItem(TOKEN_KEY) ?? memoryBearer; }
+  catch { return memoryBearer; }
+};
 export const readToken = () => cookieSession ?? readBearer();
 export const seedCookieSessionHint = () => {
   if (!cookieSession && !readBearer() && typeof document !== "undefined" && document.body?.dataset?.sessionHint === "1") {
@@ -26,6 +30,7 @@ export const seedCookieSessionHint = () => {
   }
 };
 export const writeToken = (value: string | null) => {
+  memoryBearer = value;
   if (!value) cookieSession = null;
   try {
     if (value) sessionStorage.setItem(TOKEN_KEY, value);
@@ -60,8 +65,18 @@ export async function loginSession(token: string): Promise<boolean> {
   let data: unknown;
   try { data = raw ? JSON.parse(raw) : null; } catch { data = { error: raw.slice(0, 60) }; }
   if (!res.ok || !isSessionResult(data)) throw new ApiError(res.status, data);
-  writeToken(null);
-  cookieSession = "session:" + data.session;
+  const probe = await fetch("/admin/session", {
+    method: "GET", headers: { [ADMIN_CSRF_HEADER]: "1" },
+    cache: "no-store", credentials: "same-origin", referrerPolicy: "no-referrer",
+  }).catch(() => null);
+  const probeData: unknown = probe && probe.ok ? await probe.json().catch(() => null) : null;
+  if (probe && probe.ok && isSessionResult(probeData)) {
+    writeToken(null);
+    cookieSession = "session:" + data.session;
+    return true;
+  }
+  cookieSession = null;
+  writeToken(token);
   return true;
 }
 
@@ -69,13 +84,34 @@ export async function restoreSession(forceCookieCheck = false): Promise<boolean>
   if (!forceCookieCheck && readToken()) return true;
   try {
     const res = await fetch("/admin/session", { method: "GET", headers: { [ADMIN_CSRF_HEADER]: "1" }, cache: "no-store", credentials: "same-origin", referrerPolicy: "no-referrer" });
-    if (res.status === 401) { cookieSession = null; return false; }
-    if (!res.ok) return false;
-    const data: unknown = await res.json();
-    if (!isSessionResult(data)) return false;
-    cookieSession = "session:" + data.session;
-    return true;
-  } catch { return false; }
+    if (res.ok) {
+      const data: unknown = await res.json();
+      if (isSessionResult(data)) {
+        cookieSession = "session:" + data.session;
+        return true;
+      }
+    }
+    cookieSession = null;
+  } catch {
+    cookieSession = null;
+  }
+  const bearer = readBearer();
+  if (!bearer) return false;
+  try {
+    const bRes = await fetch("/admin/session", {
+      method: "GET",
+      headers: { [ADMIN_CSRF_HEADER]: "1", Authorization: "Bearer " + bearer },
+      cache: "no-store",
+      credentials: "omit",
+      referrerPolicy: "no-referrer",
+    });
+    if (bRes.status === 401) { writeToken(null); return false; }
+    if (!bRes.ok) return false;
+    const bData: unknown = await bRes.json();
+    return isSessionResult(bData);
+  } catch {
+    return false;
+  }
 }
 
 export async function logoutSession(): Promise<void> {

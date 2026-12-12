@@ -31,14 +31,52 @@ import { safeClip } from "./shared/redact";
 import { SkillCatalog } from "./skills";
 import { RETENTION_MS, subagentName } from "./subagent/model";
 import { ParentSubagents, SUBAGENT_SCHEMA } from "./subagent/parent";
-import { AGENT_WAKE, RECOVERY_MS, RUNTIME_WAKE, dropLegacyProjections, isInboundMail, isWeb, isWebAdmin, profileOf, targetOf, turnOrigin, type InboundRow, type TurnResult } from "./thread/model";
+import { AGENT_WAKE, RECOVERY_MS, RUNTIME_WAKE, canCoalesceSubagentRows, dropLegacyProjections, isInboundMail, isLifecycleSubagentReport, isWeb, isWebAdmin, profileOf, subagentIdOfReport, targetOf, turnOrigin, type InboundRow, type SubagentBatchMeta, type TurnResult } from "./thread/model";
 import { ThreadPolicy } from "./thread/policy";
 import { applyToolProfile, openThreadRuntime, readAnswerText, type Runtime } from "./thread/runtime";
 import { ThreadSubagentRuntime } from "./thread/subagent";
 import { injectTurnContexts, prepareTurnContexts, type TurnContextDeps } from "./thread/turn-context";
 import { modelHistory, queryChatView, queryEvents, queryMcpHealth } from "./thread/views";
 
-const context = BACKGROUND_CONTEXT, SETTINGS_TTL_MS = 60_000, TOOL_POLICY_TTL_MS = 5_000;
+const context = BACKGROUND_CONTEXT, SETTINGS_TTL_MS = 60_000, TOOL_POLICY_TTL_MS = 5_000, SUBAGENT_COALESCE_KEY = "subagent_coalesce_until", SUBAGENT_COALESCE_MS = 2_500;
+const readCoalesceUntil = (storage: Partial<DurableObjectStorage>) =>
+  typeof storage.get === "function" ? storage.get<number>(SUBAGENT_COALESCE_KEY) : Promise.resolve(undefined);
+const clearCoalesce = async (storage: Partial<DurableObjectStorage>) => {
+  if (typeof storage.delete === "function") await storage.delete(SUBAGENT_COALESCE_KEY);
+};
+async function loadSubagentBatchMetas(
+  db: Pick<DurableObjectSqliteDatabase, "all">,
+  rows: readonly InboundRow[],
+): Promise<Map<string, SubagentBatchMeta>> {
+  const map = new Map<string, SubagentBatchMeta>();
+  const bySubId = new Map<string, string[]>();
+  for (const r of rows) {
+    if (r.kind !== "subagent" || isLifecycleSubagentReport(r.message_id)) continue;
+    const subId = subagentIdOfReport(r.message_id);
+    if (!subId) continue;
+    const list = bySubId.get(subId);
+    if (list) list.push(r.message_id);
+    else bySubId.set(subId, [r.message_id]);
+  }
+  const subIds = [...bySubId.keys()];
+  if (!subIds.length) return map;
+  const records = await db.all<{ id: string; origin_json: string; identity_json: string }>(
+    `SELECT id, origin_json, identity_json FROM subagents WHERE id IN (${subIds.map(() => "?").join(",")})`,
+    ...subIds,
+  );
+  for (const rec of records) {
+    try {
+      const origin = JSON.parse(rec.origin_json) as { sourceInputId?: unknown; domain?: unknown; inboundMail?: unknown; capabilities?: { coding?: unknown } };
+      const identity = JSON.parse(rec.identity_json) as { as?: { owner?: unknown } };
+      const sourceInputId = typeof origin.sourceInputId === "string" ? origin.sourceInputId : "";
+      const owner = identity?.as?.owner === true;
+      const domain = typeof origin.domain === "string" ? origin.domain : owner ? "owner" : "external";
+      const meta: SubagentBatchMeta = { sourceInputId, domain, inboundMail: Boolean(origin.inboundMail), coding: Boolean(origin.capabilities?.coding) };
+      for (const msgId of bySubId.get(rec.id) ?? []) map.set(msgId, meta);
+    } catch {}
+  }
+  return map;
+}
 type Admission = { completion: Promise<TurnResult> };
 
 export class ThreadDO extends DurableObject<Env> {
@@ -50,6 +88,7 @@ export class ThreadDO extends DurableObject<Env> {
   private runtime?: Promise<Runtime>; private admissions: Promise<void> = Promise.resolve();
   private readonly waiters = new Map<string, (admission: Admission | undefined) => void>(); private readonly settling = new Map<string, Admission>(); private readonly alarmCommands: (() => Promise<void>)[] = [];
   private runtimeStarted = false; private extracting?: Promise<void>; private idleWait?: Promise<void>; private switchCompacting?: Promise<void>;
+  private subagentCoalesceMs = SUBAGENT_COALESCE_MS;
   private readonly skills = new SkillCatalog(() => this.env.REGISTRY.getByName("main"));
   private readonly subagents = new ParentSubagents({
     db: this.database, env: this.env, ctx: this.ctx, thread: () => this.namespace(), wake: i => this.queueInput(i), wakeBy: at => this.wakeBy(at), audit: (k, d) => this.audit(k, d),
@@ -81,6 +120,7 @@ export class ThreadDO extends DurableObject<Env> {
         session_generation: "INTEGER NOT NULL DEFAULT 0", kind: "TEXT NOT NULL DEFAULT 'message'", reply_channel: "TEXT NOT NULL DEFAULT 'qq'", admitted_at: "INTEGER",
         agent_from: "TEXT", agent_hash: "TEXT", agent_files: "TEXT", agent_authority: "TEXT", mission_id: "TEXT", turn_context: "TEXT", workspace_epoch: "TEXT", revoked: "INTEGER NOT NULL DEFAULT 0",
         mail_meta: "TEXT",
+        coalesced_into: "TEXT",
       })) if (!inCols.has(name)) await tx.exec(`ALTER TABLE inbound ADD COLUMN ${name} ${def}`);
       const subCols = await cols("subagents"), outCols = await cols("outbox");
       for (const [n, d] of [["summary", "TEXT"], ["mission_id", "TEXT"], ["revoked", "INTEGER NOT NULL DEFAULT 0"], ["last_watch_at", "INTEGER"], ["last_progress_at", "INTEGER"], ["watch_alert_at", "INTEGER"], ["watch_seq", "INTEGER NOT NULL DEFAULT 0"]] as const) if (!subCols.has(n)) await tx.exec(`ALTER TABLE subagents ADD COLUMN ${n} ${d}`);
@@ -139,7 +179,7 @@ export class ThreadDO extends DurableObject<Env> {
       const keys: string[] = [];
       for (const id of live.run.inputs) { const r = await (await harness.submission(id, callContext))?.status(callContext); if (r?.requestId) keys.push(r.requestId); }
       const turnId = `turn:${live.run.inputs[0]}`;
-      await this.database.transaction(async tx => { for (const k of keys) await tx.run("UPDATE inbound SET turn_id=? WHERE message_id=?", turnId, k); });
+      await this.database.transaction(async tx => { for (const k of keys) await tx.run("UPDATE inbound SET turn_id=? WHERE message_id=? OR coalesced_into=?", turnId, k, k); });
     }
     const inputId = live?.run?.inputs.at(-1), sub = await (inputId ? await harness.submission(inputId, callContext) : undefined)?.status(callContext);
     return sub?.requestId ? this.database.get<InboundRow>("SELECT * FROM inbound WHERE message_id=?", sub.requestId) : undefined;
@@ -162,8 +202,8 @@ export class ThreadDO extends DurableObject<Env> {
       hasPendingSubagentWork: async current => Boolean(
         await this.database.get("SELECT 1 FROM subagents WHERE status='running' AND revoked=0 LIMIT 1")
         || await this.database.get(
-          "SELECT 1 FROM inbound WHERE kind='subagent' AND status='queued' AND revoked=0 AND message_id!=? AND (?='' OR COALESCE(turn_id,'')!=?) LIMIT 1",
-          current.message_id, current.turn_id ?? "", current.turn_id ?? "",
+          "SELECT 1 FROM inbound WHERE kind='subagent' AND status='queued' AND revoked=0 AND message_id!=? AND COALESCE(coalesced_into,'')!=? AND (?='' OR COALESCE(turn_id,'')!=?) LIMIT 1",
+          current.message_id, current.message_id, current.turn_id ?? "", current.turn_id ?? "",
         )
       ),
       syncSelfModel: async () => { await this.loadSettings(true); },
@@ -178,7 +218,7 @@ export class ThreadDO extends DurableObject<Env> {
   }
   private audit(kind: string, detail: object) { return this.database.run("INSERT INTO events(at,kind,detail) VALUES (?,?,?)", Date.now(), kind, JSON.stringify(detail)); }
 
-  private async admit({ harness, root, mcp }: Runtime, row: InboundRow): Promise<Submission> {
+  private async admit({ harness, root, mcp }: Runtime, row: InboundRow, contentOverride?: string): Promise<Submission> {
     const ns = await this.namespace();
     await Promise.all([
       mcp.syncConfig(await this.env.REGISTRY.getByName("main").mcpConfig(ns)),
@@ -191,10 +231,80 @@ export class ThreadDO extends DurableObject<Env> {
       whenBusy = !isWeb(row) && !isInboundMail(row) && row.kind === "message" && active?.kind === "message" && !isWeb(active) && !isInboundMail(active) && active.user_id === row.user_id && active.chat_kind === row.chat_kind && active.chat_id === row.chat_id && !inbox?.items.some(i => i.mode === "followUp") ? "steer" : "followUp";
       await this.database.run("UPDATE inbound SET when_busy=? WHERE message_id=?", whenBusy, row.message_id);
     }
-    const content = row.kind === "message" && !isWeb(row) && !isInboundMail(row) ? await withReplyContext(this.database, scopeOf(targetOf(row)), row.platform_message_id, row.text) : row.text;
+    const content = contentOverride ?? (row.kind === "message" && !isWeb(row) && !isInboundMail(row) ? await withReplyContext(this.database, scopeOf(targetOf(row)), row.platform_message_id, row.text) : row.text);
     const submitted = await withTraceInput(row.message_id, () => root.submit({ type: "input", content, requestId: row.message_id, whenBusy }, context));
     await this.database.run("UPDATE inbound SET admitted_at=COALESCE(admitted_at,?) WHERE message_id=?", Date.now(), row.message_id);
     return submitted;
+  }
+  private async hasRunningSiblingReport(db: Pick<DurableObjectSqliteDatabase, "get">, reportMessageId: string): Promise<boolean> {
+    const subId = subagentIdOfReport(reportMessageId);
+    if (!subId) return false;
+    return Boolean(await db.get(
+      `SELECT 1 FROM subagents s
+       WHERE s.status='running' AND s.revoked=0 AND s.id!=?
+         AND COALESCE(json_extract(s.origin_json,'$.sourceInputId'),'')!=''
+         AND json_extract(s.origin_json,'$.sourceInputId')=(SELECT json_extract(origin_json,'$.sourceInputId') FROM subagents WHERE id=?)
+       LIMIT 1`,
+      subId, subId,
+    ));
+  }
+  private async recoverQueuedRows(runtime: Runtime): Promise<void> {
+    const recoveredRows = await this.database.all<InboundRow>("SELECT * FROM inbound WHERE status='queued' AND revoked=0 AND when_busy IS NOT NULL ORDER BY rowid");
+    const recoveredSubs = new Map<string, Submission>();
+    for (const row of recoveredRows) {
+      if (row.coalesced_into) continue;
+      const followers = recoveredRows.filter(f => f.coalesced_into === row.message_id);
+      const sub = await this.admit(runtime, row, followers.length ? [row.text, ...followers.map(f => f.text)].join("\n\n") : undefined);
+      recoveredSubs.set(row.message_id, sub);
+      this.track(row.message_id, sub);
+    }
+    for (const row of recoveredRows) {
+      if (!row.coalesced_into) continue;
+      const primarySub = recoveredSubs.get(row.coalesced_into);
+      if (primarySub) { this.track(row.message_id, primarySub); continue; }
+      const primary = await this.database.get<Pick<InboundRow, "status">>("SELECT status FROM inbound WHERE message_id=?", row.coalesced_into);
+      if (primary && primary.status !== "queued") {
+        await this.database.run("UPDATE inbound SET when_busy=NULL, coalesced_into=NULL WHERE message_id=? AND status='queued'", row.message_id);
+      } else {
+        this.track(row.message_id, await this.admit(runtime, row));
+      }
+    }
+  }
+  private async admitSubagentBatch(runtime: Runtime, batch: readonly InboundRow[]): Promise<void> {
+    if (!batch.length) return;
+    if (batch.length === 1) {
+      const row = batch[0]!;
+      let sub: Submission | undefined;
+      try { sub = await this.admit(runtime, row); } catch (error) {
+        const ns = await this.namespace();
+        logDiag(this.env, this.ctx, { event: "thread_admit_failed", thread: ns, turnId: row.turn_id ?? undefined, error, detail: { messageId: row.message_id, kind: row.kind } });
+        await this.database.run("UPDATE inbound SET status='failed' WHERE message_id=?", row.message_id);
+        if (ns) notifyAdmin(this.env, this.ctx, { topics: ["chat"], thread: ns, actor: "thread" });
+      }
+      this.track(row.message_id, sub);
+      return;
+    }
+    const primary = batch[0]!, followers = batch.slice(1);
+    let sub: Submission | undefined;
+    try {
+      sub = await this.admit(runtime, primary, batch.map(r => r.text).join("\n\n"));
+      const now = Date.now();
+      await this.database.transaction(async tx => {
+        for (const follower of followers) {
+          await tx.run("UPDATE inbound SET when_busy='followUp', coalesced_into=?, admitted_at=COALESCE(admitted_at,?) WHERE message_id=?", primary.message_id, now, follower.message_id);
+        }
+      });
+    } catch (error) {
+      const ns = await this.namespace();
+      logDiag(this.env, this.ctx, { event: "thread_admit_failed", thread: ns, turnId: primary.turn_id ?? undefined, error, detail: { messageId: primary.message_id, kind: primary.kind, batchSize: batch.length } });
+      await this.database.transaction(async tx => {
+        for (const row of batch) await tx.run("UPDATE inbound SET status='failed' WHERE message_id=?", row.message_id);
+      });
+      if (ns) notifyAdmin(this.env, this.ctx, { topics: ["chat"], thread: ns, actor: "thread" });
+      for (const row of batch) this.track(row.message_id, undefined);
+      return;
+    }
+    for (const row of batch) this.track(row.message_id, sub);
   }
   private async syncModel(runtime: Runtime): Promise<"deferred" | undefined> {
     const selection = await this.loadSettings(true).then(s => s.model, () => runtime.selection);
@@ -237,16 +347,49 @@ export class ThreadDO extends DurableObject<Env> {
         return;
       }
       this.runtimeStarted = true;
-      if (!runtime.recovered) { await this.recoverSessionReset(runtime.root); for (const row of await this.database.all<InboundRow>("SELECT * FROM inbound WHERE status='queued' AND revoked=0 AND when_busy IS NOT NULL ORDER BY rowid")) this.track(row.message_id, await this.admit(runtime, row)); runtime.recovered = true; }
+      if (!runtime.recovered) { await this.recoverSessionReset(runtime.root); await this.recoverQueuedRows(runtime); runtime.recovered = true; }
       runtime.harness.resume();
       const deferred = new Set<string>(), github = (r: InboundRow) => r.kind === "event" && r.message_id.startsWith("evt_github_");
       const waitForIdle = () => { if (!afterIdle && !this.idleWait) { this.idleWait = runtime.harness.waitForIdle(context).then(() => { this.idleWait = undefined; return this.requestPump(true); }); this.ctx.waitUntil(this.idleWait); } };
       pumping: for (;;) {
         let rows = (await this.database.all<InboundRow>("SELECT * FROM inbound WHERE status='queued' AND revoked=0 AND when_busy IS NULL ORDER BY rowid")).filter(r => !deferred.has(r.message_id));
+        const metas = await loadSubagentBatchMetas(this.database, rows);
+        if (rows.length > 0 && rows.every(r => r.kind === "subagent" && !isLifecycleSubagentReport(r.message_id))) {
+          const coalesceUntil = await readCoalesceUntil(this.ctx.storage);
+          if (coalesceUntil !== undefined && Date.now() < coalesceUntil) {
+            let waitingSibling = false;
+            const head = rows[0]!;
+            for (const r of rows) {
+              if (r !== head && !canCoalesceSubagentRows(head, r, metas.get(head.message_id), metas.get(r.message_id))) break;
+              if (await this.hasRunningSiblingReport(this.database, r.message_id)) { waitingSibling = true; break; }
+            }
+            if (waitingSibling) return;
+          }
+          if (coalesceUntil !== undefined) await clearCoalesce(this.ctx.storage);
+        } else {
+          await clearCoalesce(this.ctx.storage);
+        }
         if (rows.some(github) && !await this.idle(runtime)) { waitForIdle(); for (const r of rows) if (github(r)) deferred.add(r.message_id); rows = rows.filter(r => !deferred.has(r.message_id)); }
         const barrier = rows.findIndex(r => profileOf(r, this.env) !== runtime.profile), admissible = rows.slice(0, barrier < 0 ? rows.length : barrier);
         if (admissible.length && await this.syncModel(runtime) === "deferred") { if (!this.switchCompacting) waitForIdle(); return; }
-        for (const row of admissible) {
+        for (let idx = 0; idx < admissible.length;) {
+          const row = admissible[idx]!;
+          if (row.kind === "subagent") {
+            let end = idx + 1;
+            if (!isLifecycleSubagentReport(row.message_id)) {
+              while (end < admissible.length && canCoalesceSubagentRows(row, admissible[end]!, metas.get(row.message_id), metas.get(admissible[end]!.message_id))) end++;
+            }
+            if (!await this.idle(runtime)) {
+              waitForIdle();
+              for (let k = idx; k < end; k++) deferred.add(admissible[k]!.message_id);
+              idx = end;
+              continue;
+            }
+            await this.admitSubagentBatch(runtime, admissible.slice(idx, end));
+            idx = end;
+            continue;
+          }
+          idx++;
           if (github(row)) {
             if (!await this.idle(runtime)) { waitForIdle(); deferred.add(row.message_id); continue pumping; }
             const permit = await this.env.EVENTS.getByName("main").claimGitHubRun(row.message_id);
@@ -284,7 +427,10 @@ export class ThreadDO extends DurableObject<Env> {
       const owners = ownerIds(this.env);
       const ownerDirectFilter = `(reply_channel='web' AND mail_meta IS NULL AND user_id IN ('owner','admin:web')) OR (reply_channel='qq' AND mail_meta IS NULL AND chat_kind='private'${owners.length ? ` AND user_id IN (${owners.map(() => "?").join(",")})` : " AND 0"})`;
       const row = await this.database.transaction(async tx => {
-        const r = await tx.get<InboundRow>("UPDATE inbound SET status=?,turn_id=COALESCE(turn_id,?) WHERE message_id=? RETURNING *", status, fallbackTurn ?? null, messageId);
+        const r = await tx.get<InboundRow>(
+          "UPDATE inbound SET status=?,turn_id=COALESCE(turn_id, CASE WHEN coalesced_into IS NOT NULL THEN (SELECT p.turn_id FROM inbound p WHERE p.message_id=inbound.coalesced_into) END, ?) WHERE message_id=? RETURNING *",
+          status, fallbackTurn ?? null, messageId,
+        );
         if (status !== "done" || !r?.turn_id || await tx.get("SELECT 1 FROM inbound WHERE turn_id=? AND status!='done' LIMIT 1", r.turn_id)) return r;
         if (ns !== "owner" || !await tx.get(`SELECT 1 FROM inbound WHERE turn_id=? AND kind='message' AND (${ownerDirectFilter}) LIMIT 1`, r.turn_id, ...owners)) return r;
         await extractor.enqueue(r.turn_id, tx); if (await tx.get("SELECT 1 FROM extract_queue LIMIT 1")) await this.wakeBy(Date.now() + EXTRACT_ALARM_DELAY_MS);
@@ -320,13 +466,26 @@ export class ThreadDO extends DurableObject<Env> {
   private enqueue(input: InboundInput, wait: boolean): Promise<{ key: string; admitted?: Promise<Admission | undefined> } | undefined> {
     return this.serial(async () => {
       await this.ingest(input); const kind: TurnKind = input.kind ?? "message";
-      if (kind === "subagent") { const id = /^subagent-report:([0-9a-f-]{36}):/.exec(input.messageId)?.[1]; if (!id || !await this.subagentHost.agentChildAllowed(id)) return; }
+      if (kind === "subagent") { const id = subagentIdOfReport(input.messageId); if (!id || !await this.subagentHost.agentChildAllowed(id)) return; }
       const key = kind === "event" || kind === "subagent" ? input.messageId : inboundKey(input);
       if (kind !== "event" && kind !== "subagent" && await this.database.get<InboundRow>("SELECT * FROM inbound WHERE message_id=? AND self_id='' AND user_id=?", input.messageId, input.userId)) return;
       const inserted = await this.database.transaction(async tx => {
         const row = await tx.get<InboundRow>(`INSERT OR IGNORE INTO inbound (message_id,platform_message_id,user_id,self_id,text,received_at,status,chat_kind,chat_id,nickname,scope_name,kind,reply_channel,session_generation) VALUES (?,?,?,?,?,?,'queued',?,?,?,?,?,?,(SELECT generation FROM session_state WHERE id=1)) RETURNING *`,
           key, input.messageId, input.userId, input.selfId, input.text, input.time, input.target.kind, input.target.kind === "group" ? input.target.groupId : input.target.userId, input.nickname, input.scopeName ?? "", kind, input.replyChannel ?? "qq");
-        if (row) await this.armPump(); return row;
+        if (row) {
+          if (kind === "subagent" && !isLifecycleSubagentReport(key)
+            && await this.hasRunningSiblingReport(tx, key)
+            && !await tx.get("SELECT 1 FROM inbound WHERE status='queued' AND revoked=0 AND kind!='subagent' LIMIT 1")) {
+            const now = Date.now(), existing = await readCoalesceUntil(this.ctx.storage);
+            const until = existing !== undefined && existing > now ? existing : now + this.subagentCoalesceMs;
+            await this.ctx.storage.put(SUBAGENT_COALESCE_KEY, until);
+            await this.wakeBy(until);
+          } else {
+            await clearCoalesce(this.ctx.storage);
+            await this.armPump();
+          }
+        }
+        return row;
       });
       if (!inserted) return;
       notifyAdmin(this.env, this.ctx, { topics: ["chat"], thread: await this.namespace(), actor: "thread" });
@@ -351,7 +510,7 @@ export class ThreadDO extends DurableObject<Env> {
           input.messageId, input.mailId, input.sender, input.mailbox, input.text, Date.now() / 1000,
           `mail:${input.sender}`, input.senderLabel ?? input.sender, input.subject ?? "", meta,
         );
-        if (row) await this.armPump();
+        if (row) { await clearCoalesce(this.ctx.storage); await this.armPump(); }
         return row;
       });
       if (inserted) notifyAdmin(this.env, this.ctx, { topics: ["chat"], thread: "owner", actor: "thread" });
@@ -370,7 +529,7 @@ export class ThreadDO extends DurableObject<Env> {
           input.messageId, input.messageId, owner ?? "owner", "", input.text, Date.now() / 1000,
           owner ?? "owner", input.nickname ?? "后台提醒", "", owner ? "qq" : "web",
         );
-        if (row) await this.armPump();
+        if (row) { await clearCoalesce(this.ctx.storage); await this.armPump(); }
         return row;
       });
       if (inserted) notifyAdmin(this.env, this.ctx, { topics: ["chat"], thread: "owner", actor: "thread" });
@@ -385,7 +544,11 @@ export class ThreadDO extends DurableObject<Env> {
   agentReceive(message: AgentMessage) { return this.subagentHost.agentReceive(message); }
   subagentContext(id: string, options: RecallOptions) { return this.subagentHost.subagentContext(id, options); }
   subagentMemory(...args: Parameters<ThreadSubagentRuntime["subagentMemory"]>) { return this.subagentHost.subagentMemory(...args); }
-  cancelSubagent(id: string) { return this.subagentHost.cancelSubagent(id); }
+  async cancelSubagent(id: string) {
+    const res = await this.subagentHost.cancelSubagent(id);
+    if (await readCoalesceUntil(this.ctx.storage) !== undefined) await this.requestPump();
+    return res;
+  }
   validateSubagentAccess(id: string) { return this.subagentHost.validateSubagentAccess(id); }
   subagentMcp(...args: Parameters<ThreadSubagentRuntime["subagentMcp"]>) { return this.subagentHost.subagentMcp(...args); }
   subagentSkill(...args: Parameters<ThreadSubagentRuntime["subagentSkill"]>) { return this.subagentHost.subagentSkill(...args); }
@@ -411,12 +574,20 @@ export class ThreadDO extends DurableObject<Env> {
     return this.database.transaction(async tx => {
       const [deadline, watchAt] = await Promise.all([this.subagents.nextDeadline(tx), this.subagents.nextWatch(tx)]);
       const now = Date.now(), extraction = await tx.get<{ at: number | null }>("SELECT CASE WHEN EXISTS(SELECT 1 FROM extract_queue) THEN ? END AS at", now + EXTRACT_ALARM_DELAY_MS);
-      const due = [await this.ctx.storage.get(AGENT_WAKE) !== undefined ? now : undefined, await this.ctx.storage.get<number>(RUNTIME_WAKE), extraction?.at ?? undefined, deadline === undefined ? undefined : deadline <= now ? now + 30_000 : deadline, watchAt === undefined ? undefined : watchAt <= now ? now + 30_000 : watchAt].filter(at => at !== undefined);
+      const coalesceAt = await readCoalesceUntil(this.ctx.storage);
+      const due = [
+        await this.ctx.storage.get(AGENT_WAKE) !== undefined ? now : undefined,
+        coalesceAt === undefined ? undefined : coalesceAt <= now ? now : coalesceAt,
+        await this.ctx.storage.get<number>(RUNTIME_WAKE),
+        extraction?.at ?? undefined,
+        deadline === undefined ? undefined : deadline <= now ? now + 30_000 : deadline,
+        watchAt === undefined ? undefined : watchAt <= now ? now + 30_000 : watchAt,
+      ].filter(at => at !== undefined);
       if (this.modelAlarm.pending) due.push(Date.now());
       if (due.length) await this.ctx.storage.setAlarm(Math.min(...due)); else await this.ctx.storage.deleteAlarm();
     });
   }
-  private async onAlarm<T>(op: () => Promise<T>): Promise<T> { const res = Promise.withResolvers<T>(); this.alarmCommands.push(async () => { try { res.resolve(await op()); } catch (e) { res.reject(e); } }); await this.requestPump(); return res.promise; }
+  private async onAlarm<T>(op: () => Promise<T>): Promise<T> { const res = Promise.withResolvers<T>(); this.alarmCommands.push(async () => { try { res.resolve(await op()); } catch (e) { res.reject(e); } }); await clearCoalesce(this.ctx.storage); await this.requestPump(); return res.promise; }
   private async eventStatus(row: InboundRow): Promise<EventRunStatus> {
     if (row.status !== "done") return row.status === "failed" ? "failed" : "queued";
     return (await this.database.get("SELECT 1 FROM outbox WHERE input_id=? UNION ALL SELECT 1 FROM web_outputs WHERE input_id=? LIMIT 1", row.message_id, row.message_id)) ? "sent" : "silent";
@@ -470,6 +641,7 @@ export class ThreadDO extends DurableObject<Env> {
       await this.database.transaction(async tx => {
         await tx.run("INSERT INTO inbound(message_id,platform_message_id,user_id,self_id,text,received_at,status,chat_kind,chat_id,nickname,scope_name,kind,reply_channel,session_generation) VALUES(?,?,?,?,?,?,'queued',?,?,?,?,'message','web',(SELECT generation FROM session_state WHERE id=1))",
           key, requestId, thread === "owner" ? "owner" : "admin:web", last?.self_id ?? "", text, Date.now() / 1000, kind, chatId, "主人", scopeName);
+        await clearCoalesce(this.ctx.storage);
         await this.armPump();
       });
       notifyAdmin(this.env, this.ctx, { topics: ["chat"], thread, actor: "thread" });
