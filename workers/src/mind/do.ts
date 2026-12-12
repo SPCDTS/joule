@@ -1,11 +1,13 @@
 import { canonicalProposalPayload } from "../agency/policy";
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "../env";
-import { segmentQueryTokens } from "../memory/search";
+import { normalizeMemorySearchText, rankMindCandidates, segmentQueryTokens } from "../memory/search";
 import { notifyAdmin } from "../requests/live-hub";
 import { containsSecret, redactInPlace } from "../shared/redact";
 import { buildProjection } from "./projection";
+import { normalizeMemoryKey } from "./canonical";
 import { MIND_SCHEMA } from "./schema";
+import type { SemanticConsolidationMutation } from "./semantic";
 import type {
   ActionProposalRecord,
   ActionProposalStatus,
@@ -46,7 +48,7 @@ type SelfRow = { id: string; name: string; persona: string; boundaries: string; 
 type OwnerRow = { id: string; summary: string; preferences: string; updated_at: number };
 type PersonRow = { id: string; display_name: string; relationship: string; notes: string; created_at: number; updated_at: number };
 type IdentityRow = { id: string; person_id: string; channel: "qq" | "email" | "github" | "web"; external_id: string; created_at: number };
-type MemoryRow = { id: string; domain: MindDomain; visibility: MindVisibility; trust: MindTrust; kind: string; text: string; subject_person_id: string | null; source_thread: string; author: string; due_at: number | null; done_at: number | null; status: "active" | "forgotten" | "done"; created_at: number; updated_at: number };
+type MemoryRow = { id: string; domain: MindDomain; visibility: MindVisibility; trust: MindTrust; kind: string; text: string; text_norm?: string | null; subject_person_id: string | null; source_thread: string; author: string; due_at: number | null; done_at: number | null; status: "active" | "forgotten" | "done"; created_at: number; updated_at: number };
 type CommitmentRow = { id: string; title: string; detail: string; status: "active" | "done" | "cancelled"; due_at: number | null; thread: string; person_id: string | null; fired_at: number | null; created_at: number; updated_at: number };
 type InboxRow = { id: string; channel: "qq" | "email"; source_thread: string; sender_id: string; sender_label: string; summary: string; raw_excerpt: string; status: "unread" | "acked" | "dismissed"; created_at: number; updated_at: number };
 type ProposalRow = { id: string; tier: 0 | 1 | 2; action: string; summary: string; payload_json: string; source_thread: string; status: ActionProposalStatus; result_json: string | null; created_at: number; decided_at: number | null };
@@ -84,8 +86,7 @@ function guardSecret(...values: Array<string | undefined | null>) {
   for (const v of values) if (v && containsSecret(v)) throw new Error("mind_secret_forbidden");
 }
 
-const normalizeMemoryKey = (text: string) =>
-  text.normalize("NFKC").replace(/[\p{P}\p{S}\s]+/gu, " ").trim().toLowerCase();
+const normalizeSubject = (subject: string | null | undefined) => subject?.trim() || null;
 
 export class MindDO extends DurableObject<Env> {
   private readonly sql = this.ctx.storage.sql;
@@ -95,6 +96,18 @@ export class MindDO extends DurableObject<Env> {
     return this.initialized ??= (async () => {
       this.sql.exec(MIND_SCHEMA);
       this.sql.exec("DROP TABLE IF EXISTS backfill_state;");
+      const cols = this.sql.exec<{ name: string }>("PRAGMA table_info(memories)").toArray();
+      if (!cols.some(c => c.name === "text_norm")) {
+        this.sql.exec("ALTER TABLE memories ADD COLUMN text_norm TEXT");
+      }
+      const unindexed = this.sql.exec<{ id: string; text: string }>("SELECT id, text FROM memories WHERE text_norm IS NULL").toArray();
+      if (unindexed.length) {
+        this.ctx.storage.transactionSync(() => {
+          for (const r of unindexed) {
+            this.sql.exec("UPDATE memories SET text_norm=? WHERE id=?", normalizeMemorySearchText(r.text), r.id);
+          }
+        });
+      }
     })().catch(e => { this.initialized = undefined; throw e; });
   }
 
@@ -198,6 +211,26 @@ export class MindDO extends DurableObject<Env> {
     return people.map(p => ({ ...p, identities: links.filter(l => l.personId === p.id) }));
   }
 
+  private findActiveMemoryDuplicate(
+    scope: { domain: MindDomain; visibility: MindVisibility; subjectPersonId: string | null; text: string },
+    excludeId?: string,
+  ): MemoryRow | undefined {
+    const normKey = normalizeMemoryKey(scope.text);
+    const subjKey = scope.subjectPersonId ?? "";
+    const rows = (
+      excludeId
+        ? this.sql.exec<MemoryRow>(
+            "SELECT * FROM memories WHERE domain=? AND visibility=? AND COALESCE(subject_person_id,'')=? AND status='active' AND id!=?",
+            scope.domain, scope.visibility, subjKey, excludeId,
+          )
+        : this.sql.exec<MemoryRow>(
+            "SELECT * FROM memories WHERE domain=? AND visibility=? AND COALESCE(subject_person_id,'')=? AND status='active'",
+            scope.domain, scope.visibility, subjKey,
+          )
+    ).toArray();
+    return rows.find(r => normalizeMemoryKey(r.text) === normKey);
+  }
+
   async remember(input: {
     domain: MindDomain;
     visibility: MindVisibility;
@@ -215,15 +248,16 @@ export class MindDO extends DurableObject<Env> {
     if (!text) throw new Error("mind_empty_memory");
     guardSecret(text);
     const normKey = normalizeMemoryKey(text);
-    const subj = input.subjectPersonId ?? null;
-    const activeRows = this.sql.exec<MemoryRow>(
-      "SELECT * FROM memories WHERE domain=? AND visibility=? AND COALESCE(subject_person_id,'')=? AND status='active'",
-      input.domain, input.visibility, subj ?? "",
-    ).toArray();
-    const dup = activeRows.find(r => normalizeMemoryKey(r.text) === normKey);
-    if (dup) {
-      const now = Date.now();
-      this.ctx.storage.transactionSync(() => {
+    const subj = normalizeSubject(input.subjectPersonId);
+    const now = Date.now();
+    const row = this.ctx.storage.transactionSync(() => {
+      const dup = this.findActiveMemoryDuplicate({
+        domain: input.domain,
+        visibility: input.visibility,
+        subjectPersonId: subj,
+        text,
+      });
+      if (dup) {
         if (input.supersedesId && input.supersedesId !== dup.id) {
           const prev = this.sql.exec<MemoryRow>("SELECT * FROM memories WHERE id=? AND status='active'", input.supersedesId).toArray()[0];
           if (prev && (input.author !== "extractor" || prev.author === "extractor")) {
@@ -233,20 +267,18 @@ export class MindDO extends DurableObject<Env> {
         if (dup.author === "extractor" && input.author !== "extractor") {
           this.sql.exec("UPDATE memories SET author=?,updated_at=? WHERE id=?", input.author, now, dup.id);
         }
-      });
-      return toMemory(this.sql.exec<MemoryRow>("SELECT * FROM memories WHERE id=?", dup.id).one());
-    }
-    if (input.author === "extractor") {
-      const forgotten = this.sql.exec<{ text: string }>(
-        "SELECT text FROM memories WHERE domain=? AND visibility=? AND COALESCE(subject_person_id,'')=? AND status='forgotten'",
-        input.domain, input.visibility, subj ?? "",
-      ).toArray();
-      if (forgotten.some(r => normalizeMemoryKey(r.text) === normKey)) {
-        throw new Error("mind_forgotten_suppressed");
+        return this.sql.exec<MemoryRow>("SELECT * FROM memories WHERE id=?", dup.id).one();
       }
-    }
-    const now = Date.now(), id = crypto.randomUUID();
-    this.ctx.storage.transactionSync(() => {
+      if (input.author === "extractor") {
+        const forgotten = this.sql.exec<{ text: string }>(
+          "SELECT text FROM memories WHERE domain=? AND visibility=? AND COALESCE(subject_person_id,'')=? AND status='forgotten'",
+          input.domain, input.visibility, subj ?? "",
+        ).toArray();
+        if (forgotten.some(r => normalizeMemoryKey(r.text) === normKey)) {
+          throw new Error("mind_forgotten_suppressed");
+        }
+      }
+      const id = crypto.randomUUID();
       if (input.supersedesId) {
         const prev = this.sql.exec<MemoryRow>("SELECT * FROM memories WHERE id=? AND status='active'", input.supersedesId).toArray()[0];
         if (prev && (input.author !== "extractor" || prev.author === "extractor")) {
@@ -254,11 +286,44 @@ export class MindDO extends DurableObject<Env> {
         }
       }
       this.sql.exec(
-        "INSERT INTO memories(id,domain,visibility,trust,kind,text,subject_person_id,source_thread,author,due_at,done_at,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,NULL,'active',?,?)",
-        id, input.domain, input.visibility, input.trust, input.kind ?? input.domain, text, subj, input.sourceThread, input.author, input.dueAt ?? null, now, now,
+        "INSERT INTO memories(id,domain,visibility,trust,kind,text,text_norm,subject_person_id,source_thread,author,due_at,done_at,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,NULL,'active',?,?)",
+        id, input.domain, input.visibility, input.trust, input.kind ?? input.domain, text, normalizeMemorySearchText(text), subj, input.sourceThread, input.author, input.dueAt ?? null, now, now,
       );
+      return this.sql.exec<MemoryRow>("SELECT * FROM memories WHERE id=?", id).one();
     });
-    return toMemory(this.sql.exec<MemoryRow>("SELECT * FROM memories WHERE id=?", id).one());
+    return toMemory(row);
+  }
+
+  private collectOverflowCandidates(
+    whereSql: string,
+    args: Array<string | number>,
+    qNorm: string,
+    tokens: ReadonlyArray<{ term: string; weight: number }>,
+    terms: readonly string[],
+    limit: number,
+    initialRows: readonly MemoryRow[],
+  ): { pool: MemoryRow[]; totalDocs: number; termDf: Map<string, number> } {
+    const col = "COALESCE(text_norm, lower(text))";
+    const byId = new Map<string, MemoryRow>(initialRows.map(r => [r.id, r]));
+    const dfSelect = ["COUNT(*) AS n", ...terms.map((_, i) => `SUM(CASE WHEN instr(${col}, ?)>0 THEN 1 ELSE 0 END) AS df_${i}`)].join(", ");
+    const statsRow = this.sql.exec<Record<string, number | null>>(`SELECT ${dfSelect} FROM memories WHERE ${whereSql}`, ...terms, ...args).one();
+    const totalDocs = Math.max(initialRows.length, Number(statsRow.n ?? initialRows.length));
+    const termDf = new Map(terms.map((term, i) => [term, Number(statsRow[`df_${i}`] ?? 0)]));
+    const collect = (extraSql: string, extraArgs: Array<string | number>, cap: number) => {
+      for (const r of this.sql.exec<MemoryRow>(`SELECT * FROM memories WHERE ${whereSql} AND ${extraSql} ORDER BY updated_at DESC LIMIT ?`, ...args, ...extraArgs, cap).toArray()) {
+        byId.set(r.id, r);
+      }
+    };
+
+    if ((termDf.get(qNorm) ?? 0) > 0) collect(`instr(${col}, ?)>0`, [qNorm], Math.max(limit, 100));
+    if (tokens.length >= 2) collect(tokens.map(() => `instr(${col}, ?)>0`).join(" AND "), tokens.map(t => t.term), Math.max(limit, 100));
+    const perTermLimit = Math.max(limit, 60);
+    const sortedTokens = [...tokens].sort((a, b) => (termDf.get(a.term) ?? 0) - (termDf.get(b.term) ?? 0) || b.weight - a.weight);
+    for (const tok of sortedTokens) {
+      if (tok.term === qNorm || (termDf.get(tok.term) ?? 0) === 0) continue;
+      collect(`instr(${col}, ?)>0`, [tok.term], perTermLimit);
+    }
+    return { pool: [...byId.values()], totalDocs, termDf };
   }
 
   private queryScoredMemories(where: string[], args: Array<string | number>, query?: string, rawLimit = 30): MindMemoryRecord[] {
@@ -267,18 +332,36 @@ export class MindDO extends DurableObject<Env> {
     if (!q) {
       return this.sql.exec<MemoryRow>(`SELECT * FROM memories WHERE ${where.join(" AND ")} ORDER BY updated_at DESC LIMIT ?`, ...args, limit).toArray().map(toMemory);
     }
-    const rows = this.sql.exec<MemoryRow>(`SELECT * FROM memories WHERE ${where.join(" AND ")} ORDER BY updated_at DESC LIMIT 300`, ...args).toArray();
+    const qNorm = normalizeMemorySearchText(q);
+    if (!qNorm) return [];
     const tokens = segmentQueryTokens(q, 12);
-    const qNorm = q.normalize("NFKC").toLowerCase();
-    const scored = rows.map(row => {
-      const tNorm = row.text.normalize("NFKC").toLowerCase();
-      let score = tNorm === qNorm ? 1000 : tNorm.includes(qNorm) ? 500 : 0;
-      for (const tok of tokens) if (tNorm.includes(tok.term)) score += tok.weight * 10;
-      if (score > 0 && row.author !== "extractor") score += 0.5;
-      return { row, score };
-    }).filter(x => x.score > 0);
-    scored.sort((a, b) => b.score - a.score || b.row.updated_at - a.row.updated_at);
-    return scored.slice(0, limit).map(x => toMemory(x.row));
+    const terms = [...new Set([qNorm, ...tokens.map(t => t.term)])];
+    const col = "COALESCE(text_norm, lower(text))";
+    const whereSql = where.join(" AND ");
+    const matchOr = terms.map(() => `instr(${col}, ?) > 0`).join(" OR ");
+    const sqlScoreParts = [
+      `CASE WHEN ${col}=? THEN 1000 WHEN instr(${col}, ?)>0 THEN 500 ELSE 0 END`,
+      ...tokens.map(t => `CASE WHEN instr(${col}, ?)>0 THEN ${Number((t.weight * 10).toFixed(4))} ELSE 0 END`),
+      "CASE WHEN author!='extractor' THEN 0.5 ELSE 0 END",
+    ];
+    const scoreArgs: Array<string | number> = [qNorm, qNorm, ...tokens.map(t => t.term)];
+    const CANDIDATE_CAP = 300;
+    const rows = this.sql.exec<MemoryRow>(
+      `SELECT * FROM memories WHERE ${whereSql} AND (${matchOr}) ORDER BY (${sqlScoreParts.join(" + ")}) DESC, updated_at DESC LIMIT ?`,
+      ...args, ...terms, ...scoreArgs, CANDIDATE_CAP + 1,
+    ).toArray();
+    if (!rows.length) return [];
+
+    const overflow = rows.length > CANDIDATE_CAP
+      ? this.collectOverflowCandidates(whereSql, args, qNorm, tokens, terms, limit, rows.slice(0, CANDIDATE_CAP))
+      : undefined;
+    const pool = overflow ? overflow.pool : rows;
+    return rankMindCandidates(
+      q,
+      pool.map(r => ({ ...r, textNorm: r.text_norm ?? undefined, updatedAt: r.updated_at })),
+      limit,
+      overflow ? { totalDocs: overflow.totalDocs, termDf: overflow.termDf } : undefined,
+    ).map(toMemory);
   }
 
   async searchMemories(opts: { query?: string; domain?: MindDomain; visibility?: MindVisibility; personId?: string; includeExternalUnverified?: boolean; limit?: number } = {}): Promise<MindMemoryRecord[]> {
@@ -312,7 +395,7 @@ export class MindDO extends DurableObject<Env> {
     if (opts.visibility) { where.push("visibility=?"); args.push(opts.visibility); }
     const q = (opts.query ?? "").trim();
     for (const kw of q ? segmentQueryTokens(q, 6).map(t => t.term) : []) {
-      where.push("instr(lower(text), lower(?)) > 0");
+      where.push("instr(COALESCE(text_norm, lower(text)), ?) > 0");
       args.push(kw);
     }
     const clause = where.length ? ` WHERE ${where.join(" AND ")}` : "";
@@ -326,24 +409,61 @@ export class MindDO extends DurableObject<Env> {
 
   async updateMemory(id: string, patch: { text?: string; domain?: MindDomain; visibility?: MindVisibility; kind?: string; subjectPersonId?: string | null }): Promise<MindMemoryRecord | undefined> {
     await this.initialize();
-    const cur = this.sql.exec<MemoryRow>("SELECT * FROM memories WHERE id=?", id).toArray()[0];
-    if (!cur) return undefined;
-    const nextText = (patch.text ?? cur.text).trim();
-    if (!nextText) throw new Error("mind_empty_memory");
-    guardSecret(nextText);
-    const sets: string[] = ["text=?", "updated_at=?", "author=CASE WHEN author='extractor' THEN 'dashboard' ELSE author END"];
-    const args: Array<string | number | null> = [nextText, Date.now()];
-    if (patch.domain !== undefined) { sets.push("domain=?"); args.push(patch.domain); }
-    if (patch.visibility !== undefined) { sets.push("visibility=?"); args.push(patch.visibility); }
-    if (patch.kind !== undefined) { sets.push("kind=?"); args.push(patch.kind); }
-    if (patch.subjectPersonId !== undefined) { sets.push("subject_person_id=?"); args.push(patch.subjectPersonId); }
-    const row = this.sql.exec<MemoryRow>(`UPDATE memories SET ${sets.join(", ")} WHERE id=? RETURNING *`, ...args, id).toArray()[0];
+    if (patch.text !== undefined) {
+      const trimmed = patch.text.trim();
+      if (!trimmed) throw new Error("mind_empty_memory");
+      guardSecret(trimmed);
+    }
+    if (patch.kind !== undefined) guardSecret(patch.kind);
+    if (patch.subjectPersonId) guardSecret(patch.subjectPersonId);
+    const now = Date.now();
+    const row = this.ctx.storage.transactionSync(() => {
+      const cur = this.sql.exec<MemoryRow>("SELECT * FROM memories WHERE id=?", id).toArray()[0];
+      if (!cur) return undefined;
+      const nextText = (patch.text ?? cur.text).trim();
+      if (!nextText) throw new Error("mind_empty_memory");
+      guardSecret(nextText);
+      const nextDomain = patch.domain ?? cur.domain;
+      const nextVisibility = patch.visibility ?? cur.visibility;
+      const nextSubject = patch.subjectPersonId !== undefined ? normalizeSubject(patch.subjectPersonId) : normalizeSubject(cur.subject_person_id);
+      if (cur.status === "active" && this.findActiveMemoryDuplicate({
+        domain: nextDomain,
+        visibility: nextVisibility,
+        subjectPersonId: nextSubject,
+        text: nextText,
+      }, cur.id)) {
+        throw new Error("mind_memory_conflict");
+      }
+      const sets: string[] = ["text=?", "text_norm=?", "updated_at=?", "author=CASE WHEN author='extractor' THEN 'dashboard' ELSE author END"];
+      const args: Array<string | number | null> = [nextText, normalizeMemorySearchText(nextText), now];
+      if (patch.domain !== undefined) { sets.push("domain=?"); args.push(nextDomain); }
+      if (patch.visibility !== undefined) { sets.push("visibility=?"); args.push(nextVisibility); }
+      if (patch.kind !== undefined) { sets.push("kind=?"); args.push(patch.kind); }
+      if (patch.subjectPersonId !== undefined) { sets.push("subject_person_id=?"); args.push(nextSubject); }
+      return this.sql.exec<MemoryRow>(`UPDATE memories SET ${sets.join(", ")} WHERE id=? RETURNING *`, ...args, id).toArray()[0];
+    });
     return row ? toMemory(row) : undefined;
   }
 
   async restoreMemory(id: string): Promise<MindMemoryRecord | undefined> {
     await this.initialize();
-    const row = this.sql.exec<MemoryRow>("UPDATE memories SET status='active',updated_at=? WHERE id=? AND status='forgotten' RETURNING *", Date.now(), id).toArray()[0];
+    const now = Date.now();
+    const row = this.ctx.storage.transactionSync(() => {
+      const cur = this.sql.exec<MemoryRow>("SELECT * FROM memories WHERE id=? AND status='forgotten'", id).toArray()[0];
+      if (!cur) return undefined;
+      if (this.findActiveMemoryDuplicate({
+        domain: cur.domain,
+        visibility: cur.visibility,
+        subjectPersonId: normalizeSubject(cur.subject_person_id),
+        text: cur.text,
+      }, cur.id)) {
+        throw new Error("mind_memory_conflict");
+      }
+      return this.sql.exec<MemoryRow>(
+        "UPDATE memories SET status='active',updated_at=?,author=CASE WHEN author='extractor' THEN 'dashboard' ELSE author END WHERE id=? AND status='forgotten' RETURNING *",
+        now, id,
+      ).toArray()[0];
+    });
     return row ? toMemory(row) : undefined;
   }
 
@@ -364,6 +484,98 @@ export class MindDO extends DurableObject<Env> {
       }
     });
     return { dedup };
+  }
+
+  async activeMemoriesForConsolidation(limit = 2000): Promise<MindMemoryRecord[]> {
+    await this.initialize();
+    const cap = Math.min(5000, Math.max(1, Math.trunc(limit)));
+    return this.sql.exec<MemoryRow>(
+      "SELECT * FROM memories WHERE status='active' AND trust!='external_unverified' ORDER BY updated_at DESC, created_at DESC, id ASC LIMIT ?",
+      cap,
+    ).toArray().map(toMemory);
+  }
+
+  async applySemanticConsolidations(
+    actions: readonly SemanticConsolidationMutation[],
+  ): Promise<{ merged: number; superseded: number; forgotten: number; skipped: number; forgottenIds: string[] }> {
+    await this.initialize();
+    const now = Date.now();
+    let merged = 0;
+    let superseded = 0;
+    let skipped = 0;
+    const forgottenIds: string[] = [];
+
+    this.ctx.storage.transactionSync(() => {
+      const droppedInTx = new Set<string>();
+      const keptInTx = new Set<string>();
+      for (const action of actions) {
+        if (action.op !== "duplicate" && action.op !== "supersede") {
+          skipped++;
+          continue;
+        }
+        const uniqueDropIds = [...new Set(action.dropIds)];
+        if (!action.keepId || !uniqueDropIds.length || uniqueDropIds.includes(action.keepId) || droppedInTx.has(action.keepId)) {
+          skipped += Math.max(1, uniqueDropIds.length);
+          continue;
+        }
+        const keep = this.sql.exec<MemoryRow>(
+          "SELECT * FROM memories WHERE id=? AND status='active' AND trust!='external_unverified'",
+          action.keepId,
+        ).toArray()[0];
+        if (!keep) {
+          skipped += uniqueDropIds.length;
+          continue;
+        }
+        const keepSubject = normalizeSubject(keep.subject_person_id);
+        const validDrops: MemoryRow[] = [];
+        let allValid = true;
+        for (const dropId of uniqueDropIds) {
+          if (droppedInTx.has(dropId) || keptInTx.has(dropId)) {
+            allValid = false;
+            break;
+          }
+          const drop = this.sql.exec<MemoryRow>(
+            "SELECT * FROM memories WHERE id=? AND status='active'",
+            dropId,
+          ).toArray()[0];
+          if (
+            !drop ||
+            drop.trust === "external_unverified" ||
+            drop.domain !== keep.domain ||
+            drop.visibility !== keep.visibility ||
+            normalizeSubject(drop.subject_person_id) !== keepSubject ||
+            drop.author !== "extractor" ||
+            (action.op === "supersede" && keep.updated_at < drop.updated_at)
+          ) {
+            allValid = false;
+            break;
+          }
+          validDrops.push(drop);
+        }
+        if (!allValid || !validDrops.length) {
+          skipped += uniqueDropIds.length;
+          continue;
+        }
+        keptInTx.add(keep.id);
+        for (const drop of validDrops) {
+          const res = this.sql.exec(
+            "UPDATE memories SET status='forgotten',updated_at=? WHERE id=? AND status='active'",
+            now,
+            drop.id,
+          );
+          if (res.rowsWritten > 0) {
+            droppedInTx.add(drop.id);
+            forgottenIds.push(drop.id);
+            if (action.op === "duplicate") merged++;
+            else superseded++;
+          } else {
+            skipped++;
+          }
+        }
+      }
+    });
+
+    return { merged, superseded, forgotten: forgottenIds.length, skipped, forgottenIds };
   }
 
   async recentMemoriesForProfile(limit = 200): Promise<MindMemoryRecord[]> {

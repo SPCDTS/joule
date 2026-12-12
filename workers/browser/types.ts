@@ -149,6 +149,12 @@ export interface MindInboxItem {
 export interface ActionProposal {
   id: string; tier: number; action: string; summary: string; payloadJson: string; sourceThread: string; status: "pending" | "approved" | "rejected" | "executed" | "expired"; resultJson: string | null; createdAt: number; decidedAt: number | null;
 }
+export interface MindConsolidateSemantic {
+  status: string; clusters: number; candidates: number; merged: number; superseded: number; forgotten: number; rejected?: number;
+}
+export interface MindConsolidateResult {
+  kind?: string; status: string; dedup?: number; semantic?: MindConsolidateSemantic; profile?: string; ms?: number;
+}
 
 export const ENV_TOOLS = new Set(["env_list", "env_status", "env_submit", "env_job_get", "env_job_cancel", "env_close"]);
 export const isEnvironmentTool = (name: string) => ENV_TOOLS.has(name);
@@ -216,5 +222,6 @@ export const G = {
   mindCommitments: asRec<{ commitments: MindCommitment[] }>(r => isArr(r.commitments) && r.commitments.every(c => isRec(c) && isStr(c.id) && isStr(c.title) && isStr(c.status))),
   mindInbox: asRec<{ items: MindInboxItem[] }>(r => isArr(r.items) && r.items.every(i => isRec(i) && isStr(i.id) && isStr(i.summary) && isStr(i.status))),
   proposals: asRec<{ proposals: ActionProposal[] }>(r => isArr(r.proposals) && r.proposals.every(p => isRec(p) && isStr(p.id) && isStr(p.action) && isStr(p.summary) && isStr(p.status))),
+  mindConsolidate: asRec<MindConsolidateResult>(r => isStr(r.status) && optStr(r.profile) && optNum(r.dedup) && (r.semantic === undefined || (isRec(r.semantic) && isStr(r.semantic.status) && isNum(r.semantic.forgotten)))),
   anyRec: asRec<Record<string, unknown>>(() => true),
 };

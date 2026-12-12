@@ -2,7 +2,7 @@ const SHANGHAI_OFFSET_MS = 8 * 3600_000;
 
 export const EVENT_KIND_LABEL: Record<string, string> = {
   mcp_call: "MCP 调用", mcp_catalog: "MCP 目录", mcp_management: "MCP 管理",
-  memory_extract: "记忆抽取", memory_write: "记忆写入", cloudflare_management: "Cloudflare 管理",
+  memory_extract: "记忆抽取", memory_write: "记忆写入", memory_consolidate: "记忆整理", cloudflare_management: "Cloudflare 管理",
   web_search: "联网搜索", generate_image: "图像生成", reply_guard: "防漏发兜底",
   coding_exec: "沙箱命令", coding_read: "工作区读文件", coding_write: "工作区写文件",
   coding_edit: "工作区改文件", cua_pairing: "设备配对",

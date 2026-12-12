@@ -626,3 +626,72 @@ test("已被后续回合更新的历史未完成步骤卡自动折叠为可展�
   assert.match(latestCard.textContent, /已完成/);
   clearTimeout(cs.timer);
 });
+
+test("read_skill 部分失败回合在执行轨迹弹窗保留成功与失败节点，且「只看异常」仅展示失败调用及原因", async t => {
+  const { document, click, settle } = mountDom(ADMIN_PAGE_HTML, { token: "synthetic-admin-read-skill" });
+  const toolDetails = {
+    "tool-ok": {
+      id: "tool-ok", name: "read_skill", status: "done", startedAt: 1700000000100, endedAt: 1700000000120,
+      arguments: { text: JSON.stringify({ name: "read-test", path: "notes.txt" }), chars: 42, truncated: false },
+      result: { text: "attachment-v2", chars: 13, truncated: false },
+      detailAvailable: true,
+    },
+    "tool-err": {
+      id: "tool-err", name: "read_skill", status: "error", startedAt: 1700000000130, endedAt: 1700000000150,
+      arguments: { text: JSON.stringify({ name: "read-test", path: "missing.txt" }), chars: 44, truncated: false },
+      result: { text: "技能 read-test 没有文件 missing.txt。可用文件：notes.txt", chars: 41, truncated: false },
+      detailAvailable: true,
+    },
+  };
+  t.mock.method(globalThis, "fetch", async path => {
+    const p = String(path);
+    if (p === "/admin/threads/owner/trace?turn=turn%3Aread-mix") {
+      return Response.json({
+        thread: "owner", turnId: "turn:read-mix", started: 1700000000000, last: 1700000000400,
+        requests: 1, tools: 2, children: 0, failures: 1, running: 0,
+        input: 80, output: 20, cached: 0, cacheInput: 0, cost: null, truncated: false,
+        observations: [
+          { id: "req-1", kind: "model", actor: "thread", turn: "turn:read-mix", inputId: "web:mix", label: "faux/test", status: "done", started: 1700000000000, ended: 1700000000200, input: 80, output: 20, cached: 0, written: 0, reasoning: 0, cost: null, firstEvent: 20, firstToken: 20, alarmWait: 0, callId: "", calls: ["c-ok", "c-err"], parentCall: "", dispatch: "" },
+          { id: "tool-ok", kind: "tool", actor: "thread", turn: "turn:read-mix", inputId: "web:mix", label: "read_skill", status: "done", started: 1700000000100, ended: 1700000000120, input: null, output: null, cached: null, written: null, reasoning: null, cost: null, firstEvent: null, firstToken: null, alarmWait: null, callId: "c-ok", calls: [], parentCall: "", dispatch: "" },
+          { id: "tool-err", kind: "tool", actor: "thread", turn: "turn:read-mix", inputId: "web:mix", label: "read_skill", status: "error", started: 1700000000130, ended: 1700000000150, input: null, output: null, cached: null, written: null, reasoning: null, cost: null, firstEvent: null, firstToken: null, alarmWait: null, callId: "c-err", calls: [], parentCall: "", dispatch: "" },
+          { id: "turn-1", kind: "turn", actor: "thread", turn: "turn:read-mix", inputId: "web:mix", label: "web", status: "done", started: 1699999999990, ended: 1700000000400, input: null, output: null, cached: null, written: null, reasoning: null, cost: null, firstEvent: null, firstToken: null, alarmWait: null, callId: "", calls: [], parentCall: "", dispatch: "", timing: { queue: 10, firstVisible: 300, delivery: 0 } },
+        ],
+      });
+    }
+    if (p.startsWith("/admin/tools/")) return Response.json(toolDetails[p.slice("/admin/tools/".length)]);
+    if (p === "/admin/requests/req-1") {
+      return Response.json({ request: { id: "req-1", thread: "owner", actor: "thread", purpose: "conversation", startedAt: 1700000000000, endedAt: 1700000000200, provider: "faux", model: "test", status: "done", inputTokens: 80, outputTokens: 20, cacheRead: 0, cacheWrite: 0, reasoningTokens: 0, durationMs: 200, contextWindow: 8192, binding: { turnId: "turn:read-mix", inputId: "web:mix", generation: 0 } }, detailAvailable: false });
+    }
+    throw new Error("unexpected " + p);
+  });
+
+  const { state, cs, turnTrace } = await bundleModule({
+    contents: 'export { state, cs } from "./browser/state"; export * as turnTrace from "./browser/turn-trace";',
+  });
+  t.after(() => clearTimeout(cs.timer));
+  state.overview = { threads: [{ key: "owner", name: "主人会话", kind: "owner", stats: {} }], commit: "abc", bridge: { connected: true, selfId: "1", ignored: 0 }, model: { provider: "faux", id: "test" }, sendRules: [], schedule: { active: 0, paused: 0 }, events: { held: 0 }, mcp: [], configured: {} };
+  turnTrace.initTurnTrace();
+  await turnTrace.openTurnTrace("owner", "turn:read-mix");
+  await settle();
+
+  assert.match(document.getElementById("trace-summary").textContent, /1 项异常/);
+  const allTools = [...document.querySelectorAll("#trace-tree .execution-node.tool")];
+  assert.equal(allTools.length, 2);
+  assert.equal(allTools.filter(n => n.dataset.issue === "error").length, 1);
+  assert.match(document.getElementById("trace-inspect").textContent, /返回结果 · 错误/);
+  assert.match(document.getElementById("trace-inspect").textContent, /技能 read-test 没有文件 missing\.txt/);
+
+  await click(allTools.find(n => n.dataset.obs === "tool-ok"));
+  await settle();
+  assert.match(document.getElementById("trace-inspect").textContent, /返回结果 · 完成/);
+  assert.match(document.getElementById("trace-inspect").textContent, /attachment-v2/);
+
+  await click(document.getElementById("trace-issues-only"));
+  await settle();
+  assert.doesNotMatch(document.getElementById("trace-tree").textContent, /该回合没有异常记录/);
+  const issueTools = [...document.querySelectorAll("#trace-tree .execution-node.tool")];
+  assert.equal(issueTools.length, 1);
+  assert.equal(issueTools[0].dataset.obs, "tool-err");
+  assert.match(issueTools[0].textContent, /调用失败/);
+  assert.match(document.getElementById("trace-inspect").textContent, /技能 read-test 没有文件 missing\.txt/);
+});

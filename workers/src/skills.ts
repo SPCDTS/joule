@@ -1,5 +1,5 @@
 import { Type, type Static } from "typebox";
-import { defineTool } from "@earendil-works/pi-durable";
+import { defineTool, type ToolExecutionResult } from "@earendil-works/pi-durable";
 
 export const SKILL_MAX_OUTPUT_FILES = 5;
 export const SKILL_MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
@@ -55,11 +55,21 @@ const esc = (v: string) => v.replace(/&/g, "&amp;").replace(/</g, "&lt;").replac
 const renderAvailableSkills = (skills: readonly Pick<SkillSummary, "name" | "description">[]) => skills.length ? "<available_skills>\n"
   + "任务匹配下列技能时，先用 read_skill 读取 SKILL.md（附件传相对 path）；工作区编写的技能可用 skill_inspect 检查、skill_publish 发布。\n"
   + skills.map(s => `<skill>\n<name>${esc(s.name)}</name>\n<description>${esc(s.description)}</description>\n</skill>`).join("\n") + "\n</available_skills>" : undefined;
-function readSkill(skill: Skill | undefined, name: string, path: string | undefined): string {
-  if (!skill?.enabled) return `技能 ${name} 不存在或已停用。`;
-  const text = path === undefined || path === "SKILL.md" ? skill.body : skill.files[path];
-  if (text === undefined) { const names = Object.keys(skill.files); return `技能 ${name} 没有文件 ${path}。${names.length ? "可用文件：" + names.join("、") : "这个技能没有附件。"}`; }
-  const chars = [...text]; return chars.length <= SKILL_LIMITS.readChars ? text : chars.slice(0, SKILL_LIMITS.readChars).join("") + `\n…（已截断，全文 ${chars.length} 字）`;
+function readSkill(skill: Skill | undefined, name: string, path: string | undefined): ToolExecutionResult {
+  const fail = (text: string): ToolExecutionResult => ({ isError: true, output: [{ type: "text", text }] });
+  if (!skill?.enabled) return fail(`技能 ${name} 不存在或已停用。`);
+  const available = () => {
+    const names = Object.keys(skill.files);
+    return names.length ? "可用文件：" + names.join("、") : "这个技能没有附件。";
+  };
+  if (path !== undefined && path !== "SKILL.md") {
+    if (!validPath(path)) return fail(`技能 ${name} 的附件路径 ${path} 非法（须为技能内的相对路径，不能以 / 开头或包含 ..、\\）。${available()}`);
+    if (!Object.hasOwn(skill.files, path)) return fail(`技能 ${name} 没有文件 ${path}。${available()}`);
+  }
+  const text = path === undefined || path === "SKILL.md" ? skill.body : skill.files[path]!;
+  const chars = [...text];
+  const content = chars.length <= SKILL_LIMITS.readChars ? text : chars.slice(0, SKILL_LIMITS.readChars).join("") + `\n…（已截断，全文 ${chars.length} 字）`;
+  return { output: [{ type: "text", text: content }] };
 }
 type SkillSource = { skillsDigest(): Promise<string>; skillsList(): Promise<SkillSummary[]>; skillGet(name: string): Promise<Skill | undefined> };
 export class SkillCatalog {
@@ -73,8 +83,16 @@ export class SkillCatalog {
       this.cache = { at: Date.now(), digest, text }; return text;
     } catch { return cache?.text; }
   }
-  async read(name: string, path?: string) { return readSkill(await this.registry().skillGet(name), name, path); }
-  tool() { return defineTool({ name: "read_skill", replay: "safe", description: "读取已启用技能的 SKILL.md（不传 path）或它的附件（path 为技能内的相对路径），返回文本，超过 20000 字截断。",
-    parameters: Type.Object({ name: Type.String({ minLength: 1, maxLength: 64 }), path: Type.Optional(Type.String({ minLength: 1, maxLength: 200 })) }, { additionalProperties: false }),
-    execute: async ({ name, path }) => ({ output: [{ type: "text", text: await this.read(name, path) }] }) }); }
+  read(name: string, path?: string): Promise<ToolExecutionResult> {
+    return this.registry().skillGet(name).then(skill => readSkill(skill, name, path));
+  }
+  tool() {
+    return defineTool({
+      name: "read_skill",
+      replay: "safe",
+      description: "读取已启用技能的 SKILL.md（不传 path）或它的附件（path 为技能内的相对路径），返回文本，超过 20000 字截断。",
+      parameters: Type.Object({ name: Type.String({ minLength: 1, maxLength: 64 }), path: Type.Optional(Type.String({ minLength: 1, maxLength: 200 })) }, { additionalProperties: false }),
+      execute: ({ name, path }) => this.read(name, path),
+    });
+  }
 }

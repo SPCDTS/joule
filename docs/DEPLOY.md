@@ -50,7 +50,9 @@ npm run check
 - LayerFS 持久化工作区（可选）：如需启用 `storage="layerfs"` 工作区，需先部署绑定相同 R2 桶的 `layerfs-store-worker` 并在 `deployments/<档案>.json` 的 `services` 中绑定 `LAYERFS_STORE`，同时配置相同口令 `LAYERFS_STORE_TOKEN`（与 `layerfs-store-worker` 的 `LAYERFS_AUTH_TOKEN` 一致）及 `LAYERFS_SIGNING_KEY`；单工作区存储上限默认 1 GiB，可通过 `LAYERFS_MAX_BYTES` 调整。
 - MCP：默认服务目录为空，全局限额位于 `workers/src/mcp/config.ts`（`DEFAULT_MCP_LIMITS`）。已有 Registry 中保存的服务与凭据不会被新部署覆盖；新实例通过主人会话或管理台接入，Token 加密保存在 Registry，无需逐个上传 Cloudflare Secret。见 [动态 MCP 接入](MCP-SETUP.md)；Workshop 本机连接见 [本机说明](WORKSHOP-LOCAL.md)。
 
-在具备 Bash、Node.js 和 Wrangler 登录的环境中，可从仓库根运行 `bash workers/scripts/put-secrets.sh deployments/my.local.json`。先准备私有 `secrets/` 目录；脚本读取 `.env`，仅在缺失时生成管理员口令和 OAuth 加密密钥，并通过 stdin 上传。不要覆盖既有 `OAUTH_STORE_KEY`，否则已有凭据无法解密。也可先生成部署配置，再逐项使用 `npx wrangler secret put <名称> --config wrangler.deploy.json`；所有凭据操作必须显式指向同一档案。
+批量上传脚本会校验两项 QQ 配置。接入 QQ 时，在仓库根目录准备好 `.env` 和私有 `secrets/` 目录，使用 Bash、Node.js 和已登录的 Wrangler 执行 `bash workers/scripts/put-secrets.sh deployments/my.local.json`。脚本仅在本机密钥文件缺失时生成管理员口令和 OAuth 加密密钥，并通过标准输入上传。
+
+未接入 QQ 时，在 `workers/` 目录执行 `node scripts/deploy.mjs deployments/my.local.json --prepare-only` 生成部署配置，核对 Worker 名称后用 `npx wrangler secret put <名称> --config wrangler.deploy.json` 逐项设置密钥。所有凭据操作都要显式指向同一档案。不要覆盖既有 `OAUTH_STORE_KEY`，否则已有凭据无法解密。
 
 NapCat 独立运行，在其反向 WebSocket 客户端中配置 `wss://<Worker 域名>/onebot` 和相同的 `NAPCAT_TOKEN`。图片回传设置见 [云端功能与契约](CLOUD-PARITY.md#31-私有媒体与-napcat-附件回传)。仓库不再负责启动或重建 NapCat 容器。
 
@@ -110,8 +112,12 @@ Windows Sandbox 沿用原 Windows MCP 服务与任务账本。[WSB 配置](WINDO
 | `CLOUDFLARE_ACCOUNT_ID` | 托管测试 Worker 的账户 ID |
 | `CLOUDFLARE_API_TOKEN` | 可在目标账户发布 Workers、容器，读写测试 R2 桶，并在目标 zone 绑定自定义域名的令牌 |
 | `STAGING_ADMIN_TOKEN` | 可选的固定管理口令。缺省时 Actions 为此次部署生成随机口令，仅供该作业的 Chromium 验收。人工登录和独立复验需设置固定口令后重新部署 |
-| `STAGING_DEEPSEEK_API_KEY` | 完整模型验收所需的测试专用 DeepSeek 密钥。首次部署可以留空。网页对话用例会产生实际模型调用费用 |
+| `STAGING_DEEPSEEK_API_KEY` | 使用 DeepSeek 时提供的测试专用密钥。通过 ChatGPT 订阅验收时可以留空 |
 
-首次部署可将已通过 PR 检查的提交推到 `staging`。账户须已启用 R2、Containers，并托管测试域名所在的 zone。部署入口为 `node workers/scripts/deploy-staging.mjs`，使用仓库中的测试档案，构建并发布沙箱镜像。该入口下发管理口令，有测试模型密钥时一并设置。缺少可用模型时，对话与容器交付用例会明确失败，其余用例照常验证。QQ、邮箱、设备和 GitHub App 的真实账户接入另行配置。恢复旧版本时，可在专用分支用常规回退提交重新发布，再核对浏览器报告。
+首次部署可通过 PR 将已验证的提交合入 `staging`。账户须已启用 R2、Containers，并托管测试域名所在的 zone。部署入口为 `node workers/scripts/deploy-staging.mjs`，使用仓库中的测试档案，构建并发布沙箱镜像。该入口下发管理口令，有测试模型密钥时一并设置。
+
+线上验收使用测试环境当前选用的模型，会消耗该账号的额度。使用 ChatGPT 订阅时，先为测试 Worker 单独配置 `OAUTH_STORE_KEY`，再从测试管理台按[模型与 ChatGPT 登录](../workers/README.md#模型与-chatgpt-登录)完成授权并选择模型。部署脚本不生成此密钥。已有实例请保留原值，否则已保存的凭据将无法解密。模型不可用时，对话与容器交付用例会失败，其余用例照常验证。
+
+测试环境默认不接入 QQ。`NAPCAT_TOKEN` 和 `QQ_OWNER` 均为空且无连接时，健康报告中的 `components.bridge` 为 `unconfigured`。邮箱、设备和 GitHub App 的真实账户接入另行配置。恢复旧版本时，可在专用分支用常规回退提交重新发布，再核对浏览器报告。
 
 已有部署可独立复验。把要核对的部署 SHA 写入 `JOULE_E2E_COMMIT`，在本机环境提供 `STAGING_ADMIN_TOKEN`，然后运行 `npm run e2e:staging`。浏览器依赖与覆盖范围见[端到端验证](EVAL.md#浏览器端到端验证)。
