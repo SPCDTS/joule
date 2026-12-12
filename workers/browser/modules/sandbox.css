@@ -515,6 +515,19 @@
 }
 
 @media (max-width: 820px) {
+  #module-stage[data-module="sandbox"] .m-head-right {
+    flex-shrink: 1;
+    max-width: 100%;
+    min-width: 0;
+  }
+
+  #module-stage[data-module="sandbox"] .m-head-right .m-row-right,
+  #module-stage[data-module="sandbox"] .sb-head-status {
+    white-space: normal;
+    flex-wrap: wrap;
+    max-width: 100%;
+  }
+
   #module-stage[data-module="sandbox"] .sb-split {
     grid-template-columns: minmax(0, 1fr);
   }

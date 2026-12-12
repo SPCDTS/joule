@@ -315,6 +315,12 @@ async function test({ call, evaluate, errors }) {
     assert.ok(dims.scroll <= dims.inner, `${label} 横向溢出: scrollWidth=${dims.scroll} > innerWidth=${dims.inner}`);
   };
   const count = path => evaluate(p => window.qaCalls.filter(c => c.path === p).length, path);
+  const waitForModuleReady = id => waitFor(
+    mod => document.body.classList.contains("in-module")
+      && document.getElementById("module-stage")?.dataset.module === mod
+      && Boolean(document.querySelector("#module-stage .m-title")?.textContent?.trim()),
+    id,
+  );
 
   await call("Page.addScriptToEvaluateOnNewDocument", { source: "(" + fixtures.toString() + ")(" + JSON.stringify(eventMessages()) + "," + JSON.stringify(fullCommit) + ")" });
   await viewport(1440, 960);
@@ -334,7 +340,7 @@ async function test({ call, evaluate, errors }) {
   // 2. IM routes (#v=im & #v=qq) + Escape return to Hub
   for (const hash of ["#v=im", "#v=qq"]) {
     await evaluate(h => { location.hash = h; }, hash);
-    await waitFor(() => document.body.classList.contains("in-module") && document.getElementById("module-stage")?.dataset.module === "qq");
+    await waitForModuleReady("qq");
     assert.match(await evaluate(() => document.querySelector("#module-stage .m-title")?.textContent || ""), /^IM$/);
     await key("Escape");
     await waitFor(() => !document.body.classList.contains("in-module"));
@@ -363,7 +369,7 @@ async function test({ call, evaluate, errors }) {
   };
   for (const [trigger, modId] of hubModules) {
     await click(trigger);
-    await waitFor(id => document.body.classList.contains("in-module") && document.getElementById("module-stage")?.dataset.module === id, modId);
+    await waitForModuleReady(modId);
     await assertNoOverflow(`desktop-1440-${modId}`);
     if (subtabChecks[modId]) {
       const [attr, tabs] = subtabChecks[modId];
@@ -444,10 +450,10 @@ async function test({ call, evaluate, errors }) {
     await settle();
     await assertNoOverflow(`mobile-${width}-hub`);
     await evaluate(() => { location.hash = "#v=chat"; });
-    await waitFor(() => document.body.classList.contains("in-module") && document.getElementById("module-stage")?.dataset.module === "chat");
+    await waitForModuleReady("chat");
     await assertNoOverflow(`mobile-${width}-chat`);
     await evaluate(() => { location.hash = "#v=diag/policy"; });
-    await waitFor(() => document.body.classList.contains("in-module") && document.getElementById("module-stage")?.dataset.module === "diag");
+    await waitForModuleReady("diag");
     await assertNoOverflow(`mobile-${width}-diag-policy`);
     await key("Escape");
     await waitFor(() => !document.body.classList.contains("in-module"));

@@ -602,6 +602,14 @@
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 
+  #module-stage[data-module="diag"] .diag-core-name {
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+    line-height: 1.25;
+    font-size: 11px;
+  }
+
   #module-stage[data-module="diag"] .diag-log-line {
     flex-direction: column;
     align-items: flex-start;
