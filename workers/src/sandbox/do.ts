@@ -11,10 +11,11 @@ import { classifyContainerExit, workspaceInstanceFor, workspaceRootFor, type Exe
 import { computeLayerfsUsage, deleteLayerfsObjects, layerfsConfigured, layerfsMaxBytes, layerfsStoreFetch, layerfsStoreKey, mintLayerfsCredentials } from "./layerfs-gateway";
 import { nativeSandboxClient } from "./native";
 import { ObjectFiles, persistentFileKey, temporaryFileRef } from "./object-files";
+import type { ColdStart } from "./startup";
 import { WorkspaceManager, type ScratchStatus, type WorkspaceOperation, type WorkspaceRunResult } from "./workspace";
 
 export type SandboxStatus = "running" | "stopped" | "unavailable";
-export type LayerfsSummary = { configured: boolean; storeKey: string; objects: number; bytes: number; maxBytes: number; truncated: boolean };
+export type LayerfsSummary = { lastColdStart?: ColdStart; configured: boolean; storeKey: string; objects: number; bytes: number; maxBytes: number; truncated: boolean };
 type SandboxTelemetry = { bootCount: number; lastBootMs: number | null; lastBootAt: number | null; exitCount: number; lastExitAt: number | null; lastExitCode: string | null; execCount: number; timeoutCount: number; oomCount?: number; lastOomAt?: number | null; scratchRestoreFailures?: number; lastScratchRestoreFailureAt?: number | null; outExportFailures?: number; lastOutExportFailureAt?: number | null };
 const TELEMETRY_KEY = "sandbox:telemetry";
 const EMPTY_TELEMETRY: SandboxTelemetry = { bootCount: 0, lastBootMs: null, lastBootAt: null, exitCount: 0, lastExitAt: null, lastExitCode: null, execCount: 0, timeoutCount: 0, oomCount: 0, lastOomAt: null, scratchRestoreFailures: 0, lastScratchRestoreFailureAt: null, outExportFailures: 0, lastOutExportFailureAt: null };
@@ -68,7 +69,11 @@ export class SandboxDO extends DurableObject<Env> {
     scratchBackup: async () => new DirectoryBackup(await this.startRuntime(), this.ctx.exports.DirectoryBackupGateway, { binding: "ASSETS", prefix: `${await scopePrefix("workspace:" + this.ctx.id)}/scratch/` }),
     dirCache: async () => { const prefix = `${ASSET_PREFIX}/dir-cache/`; return { bucket: this.env.ASSETS, prefix, backup: async () => new DirectoryBackup(await this.startRuntime(), this.ctx.exports.DirectoryBackupGateway, { binding: "ASSETS", prefix }) }; },
   });
+  // 工作区独占的最近一次样本，仅供管理台查询。重置容器后保留，DO 被驱逐时释放。
+  private lastColdStart?: ColdStart;
   private readonly workspace = new WorkspaceManager({
+    onColdStart: this.env.SANDBOX_COLD_TIMING === "1" && this.env.PUBLIC_ORIGIN === "https://joule-staging.spcdts.dev"
+      ? sample => { this.lastColdStart = sample; } : undefined,
     workspace: `workspace:${this.ctx.id.toString()}`, bucket: this.env.ASSETS, storage: this.ctx.storage, runtime: this.client,
     storageMode: () => this.currentStorage,
     layerfsConfig: async () => {
@@ -128,6 +133,7 @@ export class SandboxDO extends DurableObject<Env> {
     const { reset } = await this.workspace.switchStorage(async () => {
       this.ctx.storage.sql.exec("INSERT INTO workspace_config(id, storage) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET storage=excluded.storage", next);
       this.currentStorage = next;
+      this.lastColdStart = undefined;
     });
     await this.reconcileAlarm();
     return { storage: next, reset };
@@ -136,7 +142,7 @@ export class SandboxDO extends DurableObject<Env> {
     if (this.currentStorage !== "layerfs") return null;
     const storeKey = this.layerfsKey();
     const usage = await computeLayerfsUsage(this.env.ASSETS, storeKey);
-    return { configured: layerfsConfigured(this.env), storeKey, ...usage, maxBytes: layerfsMaxBytes(this.env) };
+    return { ...(this.lastColdStart ? { lastColdStart: this.lastColdStart } : {}), configured: layerfsConfigured(this.env), storeKey, ...usage, maxBytes: layerfsMaxBytes(this.env) };
   }
   private async reconcileAlarm(floor?: number | null): Promise<void> {
     const raw = this.workspace.nextScratchExpiry(), next = raw === null ? null : (floor != null ? Math.max(raw, floor) : raw);
@@ -273,6 +279,7 @@ export class SandboxDO extends DurableObject<Env> {
   clearScratch() { return this.workspace.clearScratch(); }
   async purge(): Promise<{ clearedScratch: boolean; reset: boolean; deletedObjects: number }> {
     const ws = await this.workspace.purge();
+    this.lastColdStart = undefined;
     const obj = await this.objects.deleteAll();
     return { ...ws, deletedObjects: obj.deleted };
   }

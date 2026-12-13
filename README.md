@@ -110,7 +110,7 @@ Joule 面向单人自托管部署，是一个以独立个体运行的个人智�
 
 - **QQ、网页、自有邮箱与多渠道协同**：独立运行的 NapCat（可选）通过 `/onebot` 反向 WebSocket 连接 `BridgeDO`；所有入站消息、外部来信与自主任务统一接入 `ThreadDO("owner")`，回复按原入口目标投递（QQ 回对应群/私聊、网页留管理台、自有邮箱来信通过 `external_action(action="mail_reply")` 原路回信并附带 `X-Joule-Loop: 1` 与每发件人每小时 5 次频控保护）。所有 QQ 出站消息写入持久化投递账本并受限速保护，网络中断后保留 `unknown` 状态供只读对账。
 - **多模型推理、联网搜索与生图**：支持 DeepSeek、Google Gemini 与 ChatGPT 订阅账号。ChatGPT 凭据由 `RegistryDO` 串行租约续期。主线程与子任务均支持对应供应商的服务端联网搜索（`web_search`、`deepseek_web_search`、`googleSearch`）与网页抓取，并通过 Codex 接口调用 `gpt-image-2` 生成或编辑图片，产物存入会话私有 R2。
-- **Cloudflare 云端编码容器与持久存储**：`SandboxDO` 按需启动容器，空闲 3 分钟停止。scratch 默认使用 `lite`，LayerFS 使用 `basic`。测试环境的两种模式均使用 `basic`。`r2://home/` 作为 Joule 跨回合持久存储保存长期笔记、草稿与项目交付物；`/scratch` 作为临时工作台以 48 小时 TTL 的 `DirectoryBackup` 压缩备份至 R2（非缓存上限 32 MiB / 5,000 文件），`/out` 产物在命令退出后自动导出至 7 天 `r2://.tmp/...`，支持为子任务分配独立工作区。
+- **Cloudflare 云端编码容器与持久存储**：`SandboxDO` 按需启动容器，空闲 3 分钟停止。scratch 默认使用 `lite`，LayerFS 使用 `basic`。测试环境的两种模式均使用 `basic`。`r2://home/` 作为 Joule 跨回合持久存储保存长期笔记、草稿与项目交付物；`/scratch` 作为临时工作台以 48 小时 TTL 的 `DirectoryBackup` 压缩备份至 R2（非缓存上限 32 MiB / 5,000 文件），`/out` 产物在命令退出后自动导出至 7 天 `r2://.tmp/...`，支持为子任务分配独立工作区。测试环境支持从工作区摘要查看 [LayerFS 冷启动计时](docs/ADMIN-CONSOLE.md#layerfs-冷启动计时)。
 - **个人设备与持久 VM（Cua / Android ARC）**：通过自托管 Cua 反向 MCP 将个人电脑、持久 VM 与 Android 手机接入主人工作线程，开放目录查询（`list_spaces` / `list_tools`）、Shell（`space_bash`）、Linux/macOS 后台任务（`space_job`）、写文件（`space_write`）以及桌面或手机操作（`call_tool`）。详见 [设备接入说明](docs/DEVICE-MCP.md) 与 [Android ARC 配置](docs/android-arc-setup.md)。
 - **Windows Sandbox（WSB）**：由 Windows 宿主机 `runner/` 创建与回收临时环境实例，支持单 session 连续执行、幂等收据查询与到期自动清理。
 

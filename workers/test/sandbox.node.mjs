@@ -5,7 +5,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, symlinkSyn
 import path from "node:path";
 import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
-import { createSandboxRuntime, layerfsLaunch, resolveInside, tailCollector, OUTPUT_CAP } from "../sandbox/runtime.mjs";
+import { createSandboxRuntime, layerfsLaunch, parseLayerfsSpans, timedLayerfsMount, resolveInside, tailCollector, OUTPUT_CAP } from "../sandbox/runtime.mjs";
 import { workspaceControl } from "../sandbox/workspace.mjs";
 
 test("LayerFS 使用匹配镜像布局的调用身份与 daemon 初始化方式", () => {
@@ -14,6 +14,29 @@ test("LayerFS 使用匹配镜像布局的调用身份与 daemon 初始化方式"
     identity: { LAYERFS_AUTHOR: "agent" },
     setup: ["machine", "update", "linux-host", "--daemon", "/usr/local/bin/layerfs-daemon", "--json"],
   });
+});
+
+test("冷启动按命令分隔子阶段，仅保留白名单时长，失败也回收探针文件", async () => {
+  const file = path.join(base, "timing");
+  const mount = async step => {
+    await step("connect", "health 132\ninvalid secret\nopen -2\n");
+    await step("mount", "bind 8\nfuse 4\n");
+    return { mounted: true };
+  };
+  const run = line => fs.appendFile(file, line);
+  const own = async () => {};
+  const result = await timedLayerfsMount(mount, run, own, file);
+  assert.deepEqual(result.timing.steps.map(s => s.spans), [
+    [{ name: "health", us: 132 }], [{ name: "bind", us: 8 }, { name: "fuse", us: 4 }],
+  ]);
+  assert.equal(parseLayerfsSpans("r2 42\n".repeat(100)).length, 24);
+  assert.ok(!existsSync(file) && !JSON.stringify(result).includes("secret"));
+  await assert.rejects(timedLayerfsMount(mount, async () => { throw Error("offline"); }, own, file), /offline/);
+  assert.ok(!existsSync(file));
+  await fs.writeFile(file, "open 55\n");
+  const fallback = await timedLayerfsMount(mount, async () => {}, own, file);
+  assert.deepEqual(fallback.timing.steps[0].spans, []);
+  assert.equal(await fs.readFile(file, "utf8"), "open 55\n");
 });
 
 const base = realpathSync(mkdtempSync(path.join(tmpdir(), "sandbox-node-")));

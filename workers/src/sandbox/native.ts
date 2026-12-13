@@ -1,6 +1,7 @@
 import { type DirectoryBackup, type DirectoryBackupRecord, Files, SandboxFileError, SandboxProtocolError } from "@cloudflare/sandbox";
 import { Type, type Static, type TSchema } from "typebox";
 import { Check } from "typebox/value";
+import { MountProfile } from "./startup";
 import { FILE_MAX_BYTES } from "../media/model";
 import { decodeFileRead, EXEC_MAX_TIMEOUT_MS, OUT_ROOT, relativeSandboxPath, SandboxError, sandboxFailure, sandboxPath, SCRATCH_ROOT, SKILL_OUT_ROOT, WORKSPACE_ROOT, type LayerfsMountConfig, type SandboxClient } from "./client";
 
@@ -41,11 +42,18 @@ export function nativeSandboxClient(deps: Dependencies): SandboxClient {
   const resolveRoot = () => deps.workspaceRoot ? deps.workspaceRoot() : SCRATCH_ROOT;
   const targetPath = (path: string) => { const root = resolveRoot(); return sandboxPath(path, root, [root, OUT_ROOT]); };
   const files = async (): Promise<NativeFiles> => { const c = await deps.container(); return deps.files ? deps.files(c) : new Files(c); };
-  const helper = <S extends TSchema>(action: string, input: object, schema: S, timeoutMs = EXEC_MAX_TIMEOUT_MS, helperUser = "0:0"): Promise<Static<S>> => boundary(async () => {
-    const proc = await (await deps.container()).exec(["/usr/local/bin/node", "/opt/sandbox/runtime.mjs", action], {
+  const helper = <S extends TSchema>(action: string, input: object, schema: S, timeoutMs = EXEC_MAX_TIMEOUT_MS, helperUser = "0:0", clocks?: { containerMs: number; execRequestMs: number }): Promise<Static<S>> => boundary(async () => {
+    const begin = clocks && Date.now();
+    const container = await deps.container();
+    const requested = clocks && Date.now();
+    const proc = await container.exec(["/usr/local/bin/node", "/opt/sandbox/runtime.mjs", action], {
       user: helperUser, cwd: "/", env: { PATH: "/usr/local/bin:/usr/bin:/bin", SANDBOX_WORKSPACE_ROOT: resolveRoot() }, signal: AbortSignal.timeout(timeoutMs + 3000),
       stdin: new Blob([JSON.stringify(input)]).stream(), stdout: "pipe", stderr: "pipe",
     });
+    if (clocks && requested !== undefined && begin !== undefined) {
+      clocks.containerMs = Math.max(0, requested - begin);
+      clocks.execRequestMs = Math.max(0, Date.now() - requested);
+    }
     const output = await proc.output();
     let value: unknown;
     try { value = JSON.parse(decoder.decode(output.stdout)); } catch { throw new SandboxError("sandbox_unavailable"); }
@@ -81,7 +89,11 @@ export function nativeSandboxClient(deps: Dependencies): SandboxClient {
     scratchFingerprint: () => helper("scratchFingerprint", {}, ScratchFingerprint),
     readOutBlob: path => boundary(() => { const n = sandboxPath(path.startsWith("/") ? path : `${OUT_ROOT}/${path}`, OUT_ROOT, [OUT_ROOT]); return bytes(n); }),
     clearOut: async () => { await helper("clearOut", {}, Cleared); },
-    layerfsMount: (config: LayerfsMountConfig) => helper("layerfsMount", config, Type.Object({ mounted: Type.Literal(true), path: Type.String() }, strict), 60_000),
+    layerfsMount: async (config: LayerfsMountConfig) => {
+      const clocks = config.timing ? { containerMs: 0, execRequestMs: 0 } : undefined;
+      const result = await helper("layerfsMount", config, MountProfile, 60_000, "0:0", clocks);
+      return clocks && result.timing ? { ...result, timing: { ...result.timing, ...clocks } } : result;
+    },
     layerfsCommit: (message: string) => helper("layerfsCommit", { message }, Type.Object({ committed: Type.Boolean(), commit: Type.Union([Type.String(), Type.Null()]) }, strict), 60_000),
     layerfsUnmount: async () => { await helper("layerfsUnmount", {}, Type.Object({ unmounted: Type.Literal(true) }, strict), 30_000); },
     ...(deps.dirCache ? {

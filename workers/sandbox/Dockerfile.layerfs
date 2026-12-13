@@ -7,6 +7,7 @@ ARG LAYERFS_SHA256=fe8cf009c390105e8992319b9f0a8cac9499c5ed98261ffbd17fc3aa5d37d
 ARG LAYERFS_DAEMON_SHA256=e2bf87e032b8dd339b63e81d66ebe05c4e2650da46c1f7ef717afe1b88fa8857
 
 # 测试档案指定 Rust 工具链和完整提交。默认使用校验过的发布版。
+COPY joule-timing.rs layerfs-timing.patch /
 WORKDIR /src
 RUN set -eu; mkdir /out; \
     if [ -n "${LAYERFS_BUILD_COMMIT:-}" ]; then \
@@ -17,7 +18,8 @@ RUN set -eu; mkdir /out; \
       git fetch --depth=1 https://github.com/SPCDTS/layerfs.git "$LAYERFS_BUILD_COMMIT"; \
       git checkout -q --detach FETCH_HEAD; \
       test "$(git rev-parse HEAD)" = "$LAYERFS_BUILD_COMMIT"; \
-      LAYERFS_BUILD_DIRTY=false CARGO_NET_GIT_FETCH_WITH_CLI=true \
+      git apply /layerfs-timing.patch; \
+      LAYERFS_BUILD_DIRTY=true CARGO_NET_GIT_FETCH_WITH_CLI=true \
         cargo build --release --locked -p layerfs-cli --features tls --bin layerfs -p layerfs-daemon --bin layerfs-daemon; \
       strip target/release/layerfs target/release/layerfs-daemon; \
       cp target/release/layerfs target/release/layerfs-daemon /out/; \

@@ -6,6 +6,7 @@
   "vars": {
     "PUBLIC_ORIGIN": "https://joule-staging.spcdts.dev",
     "SANDBOX_SCRATCH_INSTANCE": "basic",
+    "SANDBOX_COLD_TIMING": "1",
     "MEMORY_EXTRACT_NAMESPACES": ""
   }
 }

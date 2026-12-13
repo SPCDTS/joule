@@ -87,6 +87,41 @@ export function layerfsLaunch(bundled) {
     : { identity: { LAYERFS_AUTHOR: "agent" }, setup: ["machine", "update", "linux-host", "--daemon", "/usr/local/bin/layerfs-daemon", "--json"] };
 }
 
+// 每次启动都在全新的容器内。只在挂载期间让 CLI 和 daemon 向同一个临时文件追加固定标签和微秒数。
+const PROBE_PATH = "/run/joule-layerfs-timing";
+const PROBE_LINE = /^(probe|health|discover|r2|open|catalog|lease|daemon|bind|fuse) ([0-9]{1,9})$/;
+export function parseLayerfsSpans(text) {
+  return text.split("\n").flatMap(line => {
+    const match = PROBE_LINE.exec(line);
+    return match ? [{ name: match[1], us: Number(match[2]) }] : [];
+  }).slice(0, 24);
+}
+
+export async function timedLayerfsMount(mount, run, own, probePath = PROBE_PATH) {
+  const start = performance.now(), steps = [];
+  // 独占创建，目录归 root 所有。诊断不可用时仍执行原挂载，绝不读取原有文件。
+  const file = await fs.open(probePath, "wx+", 0o600).catch(() => null);
+  try {
+    if (file) await own(probePath).catch(() => {});
+    const result = await mount(async (name, ...args) => {
+      const before = performance.now();
+      const value = await run(...args);
+      const ms = performance.now() - before;
+      const buf = Buffer.alloc(4096);
+      const bytes = file ? await file.read(buf).then(r => r.bytesRead, () => 0) : 0;
+      steps.push({ name, ms, spans: parseLayerfsSpans(buf.toString("ascii", 0, bytes)) });
+      return value;
+    });
+    return { ...result, timing: { ms: performance.now() - start, steps } };
+  } finally {
+    if (file) {
+      await file.close().catch(() => {});
+      await fs.unlink(probePath).catch(() => {});
+    }
+  }
+}
+
+
 export function createSandboxRuntime({
   scratchRoot = "/scratch", exportOutRoot = "/out", stateRoot = "/opt/skill-state", skillOutRoot = "/opt/skill-out",
   scratchMaxBytes = SCRATCH_MAX_BYTES, scratchMaxFiles = SCRATCH_MAX_FILES, shell = "/bin/bash", user, env = {},
@@ -302,34 +337,40 @@ export function createSandboxRuntime({
     return mounts.split("\n").some(line => line.split(" ")[1] === "/workspace" && line.split(" ")[2]?.startsWith("fuse"));
   }
 
-  async function layerfsMount({ storeBaseUrl, storeKey, r2Endpoint, r2Bucket, r2Prefix, storeToken, r2AccessKey, r2SecretKey, project = "workspace", branch = "work" }) {
+  async function layerfsMount(input) {
+    const mount = run => mountWorkspace(input, run);
+    if (input.timing === true) return timedLayerfsMount(mount, runLayerfs, own);
+    return mount((_name, ...args) => runLayerfs(...args));
+  }
+
+  async function mountWorkspace({ storeBaseUrl, storeKey, r2Endpoint, r2Bucket, r2Prefix, storeToken, r2AccessKey, r2SecretKey, project = "workspace", branch = "work" }, step) {
     if (!storeBaseUrl || !storeKey || !r2Endpoint || !r2Bucket || !r2Prefix || !storeToken || !r2AccessKey || !r2SecretKey || branch === "main") fail("invalid_request");
     if (await isWorkspaceMounted()) return { mounted: true, path: "/workspace" };
     await fs.mkdir("/workspace", { recursive: true });
     await fs.chmod("/workspace", 0o755);
     await own("/workspace");
-    await runLayerfs(["home", "init", "--json"], { allowFail: true });
-    if (launch.setup) await runLayerfs(launch.setup);
+    await step("home", ["home", "init", "--json"], { allowFail: true });
+    if (launch.setup) await step("machine", launch.setup);
     const parsedStore = new URL(storeBaseUrl);
     const cfScheme = parsedStore.protocol === "http:" ? "cloudflare+http:" : "cloudflare+https:";
     const basePath = parsedStore.pathname.replace(/\/+$/, "");
     const connectUrl = `${cfScheme}//${parsedStore.host}${basePath}/stores/${encodeURIComponent(storeKey)}?r2=${encodeURIComponent(r2Endpoint)}&bucket=${encodeURIComponent(r2Bucket)}&prefix=${encodeURIComponent(r2Prefix)}`;
-    const connected = await runLayerfs(["store", "connect", "ws", connectUrl, "--user", r2AccessKey, "--password-stdin", "--json"], { stdinText: `${storeToken}\n${r2SecretKey}\n` });
-    await runLayerfs(["store", "attach", "ws", "--machine", "linux-host", "--json"]);
+    const connected = await step("connect", ["store", "connect", "ws", connectUrl, "--user", r2AccessKey, "--password-stdin", "--json"], { stdinText: `${storeToken}\n${r2SecretKey}\n` });
+    await step("attach", ["store", "attach", "ws", "--machine", "linux-host", "--json"]);
     const projects = Array.isArray(connected.data?.projects) ? connected.data.projects : [];
     if (!projects.includes(project)) {
       const seedDir = `/tmp/layerfs-seed-${randomUUID()}`;
       await fs.mkdir(seedDir, { recursive: true });
       await own(seedDir);
-      try { await runLayerfs(["project", "init", `ws/${project}`, seedDir, "--json"]); }
+      try { await step("project", ["project", "init", `ws/${project}`, seedDir, "--json"]); }
       finally { await fs.rm(seedDir, { recursive: true, force: true }).catch(() => {}); }
     }
-    const forkRes = await runLayerfs(["branch", "fork", `ws/${project}`, branch, "main", "--json"], { allowFail: true });
+    const forkRes = await step("branch", ["branch", "fork", `ws/${project}`, branch, "main", "--json"], { allowFail: true });
     if (!forkRes.ok) {
       const detail = `${JSON.stringify(forkRes.data)} ${forkRes.stderr}`.toLowerCase();
       if (!detail.includes("exist")) fail("persistence_failed");
     }
-    await runLayerfs(["workspace", "mount", `ws/${project}`, branch, "--host", "--name", "ws", "--path", "/workspace", "--json"]);
+    await step("mount", ["workspace", "mount", `ws/${project}`, branch, "--host", "--name", "ws", "--path", "/workspace", "--json"]);
     return { mounted: true, path: "/workspace" };
   }
 

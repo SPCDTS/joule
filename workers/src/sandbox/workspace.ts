@@ -1,4 +1,5 @@
 import type { DirectoryBackupRecord } from "@cloudflare/sandbox";
+import { ColdStartTimer, type ColdStart } from "./startup";
 import { FILE_MAX_BYTES } from "../media/model";
 import { scopePrefix } from "../media/repository";
 import { classifyError } from "../shared/diagnostics";
@@ -35,6 +36,7 @@ export class WorkspaceManager {
   constructor(private readonly deps: {
     workspace: string; bucket: R2Bucket; storage: WorkspaceStorage; runtime: SandboxClient;
     storageMode?(): WorkspaceStorageKind;
+    onColdStart?(sample: ColdStart): void;
     layerfsConfig?(): Promise<LayerfsMountConfig>;
     purgeLayerfs?(): Promise<void>;
     gcLayerfs?(options: { dryRun: boolean; graceMs: number }): Promise<{ scanned: number; candidates: number; deleted: number }>;
@@ -151,13 +153,18 @@ export class WorkspaceManager {
     else if (plan.kind === "touch") this.deps.storage.sql.exec("UPDATE workspace_scratch SET expires_at=? WHERE id=1", plan.expiresAt);
     else this.deps.storage.sql.exec("INSERT INTO workspace_scratch(id, record_json, signature, updated_at, expires_at) VALUES (1, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET record_json=excluded.record_json, signature=excluded.signature, updated_at=excluded.updated_at, expires_at=excluded.expires_at", JSON.stringify(plan.record), plan.signature, plan.updatedAt, plan.expiresAt);
   }
-  private async ensureRuntime(): Promise<void> {
+  private async ensureRuntime(timer?: ColdStartTimer): Promise<void> {
     if (this.hydrated && this.deps.runtimeReady()) return;
     this.hydrated = false;
-    await this.deps.resetRuntime();
+    if (timer) await timer.measure("reset", this.deps.resetRuntime);
+    else await this.deps.resetRuntime();
     if (this.mode() === "layerfs") {
       if (!this.deps.layerfsConfig || !this.deps.runtime.layerfsMount) throw new Error("layerfs_unconfigured");
-      await this.deps.runtime.layerfsMount(await this.deps.layerfsConfig());
+      if (timer) {
+        const config = await timer.measure("credentials", this.deps.layerfsConfig);
+        const result = await timer.measure("mount", () => this.deps.runtime.layerfsMount!({ ...config, timing: true }));
+        if (result.timing) timer.sample.helper = result.timing;
+      } else await this.deps.runtime.layerfsMount(await this.deps.layerfsConfig());
     }
     else await this.restoreScratchOnBoot();
     this.hydrated = true;
@@ -200,12 +207,22 @@ export class WorkspaceManager {
     }
   }
   run(input: { operationId: string; operation: WorkspaceOperation }): Promise<WorkspaceRunResult> {
+    const startedAt = this.deps.onColdStart ? Date.now() : undefined;
     return this.serial(async () => {
+      let timer: ColdStartTimer | undefined;
+      const startTimer = () => startedAt !== undefined && this.mode() === "layerfs" && !(this.hydrated && this.deps.runtimeReady())
+        ? new ColdStartTimer(startedAt, input.operation.kind) : undefined;
       let stage: "setup" | "read" | "execute" | "persist" = "setup";
       let diagnosedError: unknown;
       try {
         if (!input.operationId || input.operationId.length > 240) throw new Error("invalid_request");
-        if (input.operation.kind === "read") { await this.ensureRuntime(); stage = "read"; return { status: "committed", result: await this.execute(input.operation) }; }
+        if (input.operation.kind === "read") {
+          timer = startTimer();
+          await this.ensureRuntime(timer);
+          stage = "read";
+          const result = timer ? await timer.measure("execute", () => this.execute(input.operation)) : await this.execute(input.operation);
+          return { status: "committed", result };
+        }
         if (input.operation.kind === "writeBytes" && (!(input.operation.data instanceof Uint8Array) || input.operation.data.byteLength > FILE_MAX_BYTES)) throw new Error("too_large");
         const fingerprint = sha256Hex(JSON.stringify(input.operation.kind === "writeBytes" ? { ...input.operation, data: sha256Hex(input.operation.data) } : input.operation));
         const key = `workspace:op:${sha256Hex(input.operationId)}`, previous = this.loadOp(key);
@@ -224,13 +241,14 @@ export class WorkspaceManager {
           if (!obj) throw new Error("workspace_result_missing");
           return { status: "committed", result: await obj.json<WorkspaceOperationResult>() };
         }
-        await this.ensureRuntime();
+        timer = startTimer();
+        await this.ensureRuntime(timer);
         const epoch = (await this.deps.storage.get<number>(EPOCH) ?? 0) + 1;
         await this.deps.storage.put(EPOCH, epoch); this.saveOp(key, { fingerprint, state: "executing" });
         let executed = false, pendingScratch: ScratchSyncPlan = { kind: "noop" }, exportedOutputs: ExportedOutput[] = [];
         try {
           stage = "execute";
-          const rawResult = await this.execute(input.operation);
+          const rawResult = timer ? await timer.measure("execute", () => this.execute(input.operation)) : await this.execute(input.operation);
           executed = true;
           stage = "persist";
           const execAborted = input.operation.kind === "exec" && "stdout" in rawResult && (rawResult.timedOut || rawResult.code === null);
@@ -240,7 +258,11 @@ export class WorkspaceManager {
             await this.deps.resetRuntime().catch(() => {});
           } else if (this.mode() === "layerfs") {
             if (input.operation.kind === "exec" || isWorkspacePath(this.resolvePath(input.operation.path))) {
-              await this.deps.runtime.layerfsCommit?.(`op:${input.operationId.slice(0, 64)}`);
+              const commit = () => this.deps.runtime.layerfsCommit!(`op:${input.operationId.slice(0, 64)}`);
+              if (this.deps.runtime.layerfsCommit) {
+                if (timer) timer.sample.committed = (await timer.measure("commit", commit)).committed;
+                else await commit();
+              }
             }
           } else if ((input.operation.kind === "exec" && inlineScratch) || (input.operation.kind !== "exec" && isScratchPath(this.resolvePath(input.operation.path)))) {
             pendingScratch = await this.prepareScratchSync(inlineScratch);
@@ -283,6 +305,8 @@ export class WorkspaceManager {
       } catch (error) {
         if (error !== diagnosedError) this.diagUnexpected(stage, input.operation.kind, error);
         throw error;
+      } finally {
+        if (timer) this.deps.onColdStart?.(timer.finish());
       }
     });
   }

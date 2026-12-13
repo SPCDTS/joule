@@ -121,6 +121,10 @@ Windows Sandbox 沿用原 Windows MCP 服务与任务账本。[WSB 配置](WINDO
 
 仅 `joule-staging` 构建 [LayerFS 镜像](../workers/sandbox/Dockerfile.layerfs) 时指定 `LAYERFS_BUILDER` 和 `LAYERFS_BUILD_COMMIT`。镜像按锁文件编译 CLI 和 daemon，容器内的 `/usr/local/bin/layerfs.commit` 可核对源码版本。升级时同步更新固定提交和上方链接，并单独部署同一提交的测试存储服务。生产继续校验并使用 `v2.0.0-cf.1` 发布包。
 
+测试档案设置 `SANDBOX_COLD_TIMING=1`。仅当公开来源为 `https://joule-staging.spcdts.dev` 且开关恰为 `1` 时，Joule 才采集 LayerFS 冷启动计时。移除该变量并重新部署即可停止采集。生产档案未启用此项。
+
+测试镜像在校验固定提交后应用[计时补丁](../workers/sandbox/layerfs-timing.patch)，并以 `LAYERFS_BUILD_DIRTY=true` 编译。镜像内的提交文件表示 fork 基线。探针源码和构建工具只留在构建阶段。更新 fork 时须核对补丁位置，补丁无法应用会终止构建。默认发布包路径跳过此补丁。挂载助手独占创建临时文件，CLI 和 daemon 只追加固定标签与微秒数。助手按命令限量读取并在结束时清理。探针文件不可用时仍可挂载。读数与边界见[管理台说明](ADMIN-CONSOLE.md#layerfs-冷启动计时)。
+
 [测试部署档案](../workers/deployments/staging.json) 设置 `SANDBOX_SCRATCH_INSTANCE=basic`，让所有新启动的 scratch 容器与 LayerFS 使用相同规格。该配置也会影响测试环境的资源消耗。仅精确值 `basic` 生效，未设置或其他值均使用 `lite`。生产档案未设置此变量。LayerFS 固定使用 `basic`。配置只在容器启动时读取，复测时应创建独立工作区或先停止测试容器。
 
 首次部署可通过 PR 将已验证的提交合入 `staging`。账户须已启用 R2、Containers，并托管测试域名所在的 zone。部署入口为 `node workers/scripts/deploy-staging.mjs`，使用仓库中的测试档案，构建并发布沙箱镜像。该入口下发管理口令，有测试模型密钥时一并设置。
