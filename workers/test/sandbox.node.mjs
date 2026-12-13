@@ -5,8 +5,16 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, symlinkSyn
 import path from "node:path";
 import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
-import { createSandboxRuntime, resolveInside, tailCollector, OUTPUT_CAP } from "../sandbox/runtime.mjs";
+import { createSandboxRuntime, layerfsLaunch, resolveInside, tailCollector, OUTPUT_CAP } from "../sandbox/runtime.mjs";
 import { workspaceControl } from "../sandbox/workspace.mjs";
+
+test("LayerFS 使用匹配镜像布局的调用身份与 daemon 初始化方式", () => {
+  assert.deepEqual(layerfsLaunch(true), { identity: { LAYERFS_CALLER: "agent" }, setup: null });
+  assert.deepEqual(layerfsLaunch(false), {
+    identity: { LAYERFS_AUTHOR: "agent" },
+    setup: ["machine", "update", "linux-host", "--daemon", "/usr/local/bin/layerfs-daemon", "--json"],
+  });
+});
 
 const base = realpathSync(mkdtempSync(path.join(tmpdir(), "sandbox-node-")));
 const scratchRoot = path.join(base, "scratch"), exportOutRoot = path.join(base, "out");

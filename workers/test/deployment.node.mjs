@@ -66,7 +66,8 @@ test("正式部署首次登记私有客户端并保留现有资源和全部迁�
 
 test("线上测试档案独占域名、Worker 和 R2，沿用基础迁移与沙箱", async () => {
   const base = parse(await readFile(new URL("../wrangler.jsonc", import.meta.url), "utf8"));
-  const config = deploymentConfig(base, await read("../deployments/staging.json"));
+  const staging = await read("../deployments/staging.json");
+  const config = deploymentConfig(base, staging);
   assert.equal(config.name, "joule-staging");
   assert.equal(config.vars.SANDBOX_SCRATCH_INSTANCE, "basic");
   assert.equal(config.vars.PUBLIC_ORIGIN, "https://joule-staging.spcdts.dev");
@@ -86,7 +87,15 @@ test("线上测试档案独占域名、Worker 和 R2，沿用基础迁移与沙�
   assert.equal(config.send_email, undefined);
   assert.deepEqual(config.migrations, base.migrations);
   assert.deepEqual(config.durable_objects, base.durable_objects);
-  assert.deepEqual(config.containers, base.containers);
+  const layerfs = config.containers.find(c => c.class_name === "SandboxDO").images.sandbox_layerfs;
+  assert.equal(layerfs.build_vars.LAYERFS_BUILDER, "rust:1.85.1-bookworm");
+  assert.match(layerfs.build_vars.LAYERFS_BUILD_COMMIT, /^[0-9a-f]{40}$/);
+  const expected = structuredClone(base.containers);
+  expected.find(c => c.class_name === "SandboxDO").images.sandbox_layerfs.build_vars = layerfs.build_vars;
+  assert.deepEqual(config.containers, expected);
+  assert.equal(base.containers.find(c => c.class_name === "SandboxDO").images.sandbox_layerfs.build_vars, undefined);
+  assert.deepEqual(deploymentConfig(base, await read("../deployments/production.json")).containers, base.containers);
+  assert.throws(() => deploymentConfig({ ...base, containers: [] }, staging), /LayerFS/);
 });
 
 const { runLogin } = await import("data:text/javascript;base64," + Buffer.from(CHATGPT_HELPER).toString("base64"));

@@ -1,7 +1,7 @@
 // 原生 Container.exec 调用的固定本地助手；不监听端口，也不接收宿主命令。
 import { createHash, randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
-import { promises as fs } from "node:fs";
+import { existsSync, promises as fs } from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { pathToFileURL } from "node:url";
@@ -80,6 +80,13 @@ async function defaultReadOomKillCount() {
   return match ? Number(match[1]) : null;
 }
 
+// 新版通过安装目录内的 bundle 定位 daemon，旧版显式登记可执行文件。
+export function layerfsLaunch(bundled) {
+  return bundled
+    ? { identity: { LAYERFS_CALLER: "agent" }, setup: null }
+    : { identity: { LAYERFS_AUTHOR: "agent" }, setup: ["machine", "update", "linux-host", "--daemon", "/usr/local/bin/layerfs-daemon", "--json"] };
+}
+
 export function createSandboxRuntime({
   scratchRoot = "/scratch", exportOutRoot = "/out", stateRoot = "/opt/skill-state", skillOutRoot = "/opt/skill-out",
   scratchMaxBytes = SCRATCH_MAX_BYTES, scratchMaxFiles = SCRATCH_MAX_FILES, shell = "/bin/bash", user, env = {},
@@ -88,6 +95,7 @@ export function createSandboxRuntime({
 } = {}) {
   const stripLayerfsEnv = record => Object.fromEntries(Object.entries(record).filter(([k]) => !k.startsWith("LAYERFS_")));
   const isLayerfs = Boolean(layerfs);
+  const launch = layerfsLaunch(isLayerfs && existsSync("/usr/local/bundle/linux-x86_64/layerfs-daemon"));
   const baseEnv = stripLayerfsEnv({ PATH: "/usr/local/bin:/usr/bin:/bin", LANG: "C.UTF-8", TERM: "dumb", USER: "sandbox", ...env });
   const commandEnv = { ...baseEnv, HOME: "/home/sandbox", UV_CACHE_DIR: isLayerfs ? path.join(scratchRoot, ".uv-cache") : "/tmp/uv-cache" };
   const isRoot = typeof process.getuid === "function" && process.getuid() === 0;
@@ -281,7 +289,7 @@ export function createSandboxRuntime({
   async function runLayerfs(args, { stdinText, timeoutMs = 60_000, allowFail = false } = {}) {
     await fs.mkdir(layerfsRoot, { recursive: true });
     if (user) { await fs.chmod(layerfsRoot, 0o700); await own(layerfsRoot); }
-    const lfsEnv = { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: "/home/sandbox", USER: "sandbox", LAYERFS_ROOT: layerfsRoot, LAYERFS_AUTHOR: "agent" };
+    const lfsEnv = { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: "/home/sandbox", USER: "sandbox", LAYERFS_ROOT: layerfsRoot, ...launch.identity };
     const res = await runProcess({ command: "/usr/local/bin/layerfs", args, cwd: layerfsRoot, processEnv: lfsEnv, timeoutMs, stdinText, killGroupOnExit: false });
     if (res.timedOut) fail("sandbox_unavailable");
     if (res.code !== 0 && !allowFail) fail("persistence_failed");
@@ -301,7 +309,7 @@ export function createSandboxRuntime({
     await fs.chmod("/workspace", 0o755);
     await own("/workspace");
     await runLayerfs(["home", "init", "--json"], { allowFail: true });
-    await runLayerfs(["machine", "update", "linux-host", "--daemon", "/usr/local/bin/layerfs-daemon", "--json"]);
+    if (launch.setup) await runLayerfs(launch.setup);
     const parsedStore = new URL(storeBaseUrl);
     const cfScheme = parsedStore.protocol === "http:" ? "cloudflare+http:" : "cloudflare+https:";
     const basePath = parsedStore.pathname.replace(/\/+$/, "");

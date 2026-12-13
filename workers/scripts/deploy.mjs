@@ -34,7 +34,14 @@ export function deploymentConfig(base, profile, env = {}) {
       throw new Error('启用邮箱需要有效的 MAIL_DOMAIN 与 MAIL_ZONE_ID');
     Object.assign(vars, { MAIL_DOMAIN: domain, MAIL_ZONE_ID: zone, MAIL_WORKER: profile.name });
   }
-  return { ...base, ...profile, vars, ...(domain ? { send_email: [{ name: 'MAILER' }] } : {}) };
+  const config = { ...base, ...profile, vars, ...(domain ? { send_email: [{ name: 'MAILER' }] } : {}) };
+  if (profile.name === 'joule-staging') {
+    config.containers = structuredClone(base.containers);
+    const image = config.containers?.find(c => c.class_name === 'SandboxDO')?.images?.sandbox_layerfs;
+    if (!image?.dockerfile) throw Error('测试环境缺少 LayerFS 构建入口');
+    image.build_vars = { LAYERFS_BUILDER: 'rust:1.85.1-bookworm', LAYERFS_BUILD_COMMIT: 'b948a70e738688dd818ad9daa1d03d8df7bb1ca6' };
+  }
+  return config;
 }
 
 // 测试实例只允许连接专用存储服务，禁止回退到正式实例的凭据。
