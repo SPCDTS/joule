@@ -79,33 +79,52 @@ export function mountDom(html = "<!doctype html><html><body></body></html>", { t
   return { window, document: window.document, storage, settle, click };
 }
 
+const bundleCache = new Map();
+let bundleImportSeq = 0;
+
 /**
  * 用 esbuild 打包浏览器模块，按 specifier 将指定依赖替换为测试桩后以 ESM 导入。
+ * 同一 (entry/contents, mocks) 复用编译产物，通过递增 URL fragment 保证每次调用获得独立 ESM 实例。
  */
 export async function bundleModule(entry, mocks = {}) {
-  const entries = Object.entries(mocks);
-  const plugins = entries.length ? [{
-    name: "browser-test-boundaries",
-    setup(b) {
-      for (const [specifier, contents] of entries) {
-        const filter = new RegExp(`^${specifier.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`);
-        const namespace = `test-mock:${specifier}`;
-        b.onResolve({ filter }, args => ({ path: args.path, namespace }));
-        b.onLoad({ filter: /.*/, namespace }, () => ({ contents, resolveDir: WORKERS_DIR }));
-      }
-    },
-  }] : [];
-  const target = typeof entry === "string"
-    ? { entryPoints: [entry] }
-    : { stdin: { contents: entry.contents, resolveDir: WORKERS_DIR } };
-  const result = await build({
-    absWorkingDir: WORKERS_DIR,
-    ...target,
-    bundle: true,
-    write: false,
-    format: "esm",
-    platform: "node",
-    plugins,
-  });
-  return import("data:text/javascript;base64," + Buffer.from(result.outputFiles[0].text).toString("base64"));
+  const sortedMocks = Object.entries(mocks).sort(([a], [b]) => a.localeCompare(b));
+  const entryKey = typeof entry === "string" ? { entry } : { contents: entry?.contents ?? "" };
+  const cacheKey = JSON.stringify({ entry: entryKey, mocks: sortedMocks });
+
+  let b64Promise = bundleCache.get(cacheKey);
+  if (!b64Promise) {
+    b64Promise = (async () => {
+      const plugins = sortedMocks.length ? [{
+        name: "browser-test-boundaries",
+        setup(b) {
+          for (const [specifier, contents] of sortedMocks) {
+            const filter = new RegExp(`^${specifier.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`);
+            const namespace = `test-mock:${specifier}`;
+            b.onResolve({ filter }, args => ({ path: args.path, namespace }));
+            b.onLoad({ filter: /.*/, namespace }, () => ({ contents, resolveDir: WORKERS_DIR }));
+          }
+        },
+      }] : [];
+      const target = typeof entry === "string"
+        ? { entryPoints: [entry] }
+        : { stdin: { contents: entry.contents, resolveDir: WORKERS_DIR } };
+      const result = await build({
+        absWorkingDir: WORKERS_DIR,
+        ...target,
+        bundle: true,
+        write: false,
+        format: "esm",
+        platform: "node",
+        plugins,
+      });
+      return Buffer.from(result.outputFiles[0].text).toString("base64");
+    })();
+    bundleCache.set(cacheKey, b64Promise);
+    b64Promise.catch(() => {
+      if (bundleCache.get(cacheKey) === b64Promise) bundleCache.delete(cacheKey);
+    });
+  }
+
+  const b64 = await b64Promise;
+  return import(`data:text/javascript;base64,${b64}#v=${++bundleImportSeq}`);
 }
