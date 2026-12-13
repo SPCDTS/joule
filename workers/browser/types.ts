@@ -40,7 +40,7 @@ export interface MessagePart extends TextPart { blocks?: { kind: string; start: 
 export interface RequestRecord {
   seq?: number; id: string; thread: string; actor: string; purpose: string; startedAt: number; endedAt: number | null; provider: string; model: string; status: string;
   inputTokens: number | null; outputTokens: number | null; cacheRead: number | null; cacheWrite: number | null; durationMs: number | null; contextWindow: number;
-  reasoningTokens?: number | null; costUsd?: number | null; ttftMs?: number | null; firstEventMs?: number | null; stopReason?: string; error?: string; detailAvailable?: boolean;
+  reasoningTokens?: number | null; costUsd?: number | null; ttftMs?: number | null; firstEventMs?: number | null; alarmWaitMs?: number | null; stopReason?: string; error?: string; detailAvailable?: boolean;
   binding?: { turnId: string; runInputId?: string; inputId: string; generation: number }; toolCalls?: { id: string; name: string }[];
 }
 export interface RequestsPage { requests: RequestRecord[]; next?: number }

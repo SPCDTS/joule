@@ -25,11 +25,11 @@ const SOURCE_LABELS: Record<string, string> = {
 };
 
 const MAIL_STATUS_TEXT: Record<string, string> = {
-  received: "收件",
-  sent: "已发",
+  received: "已收件",
+  sent: "已提交",
   preparing: "归档中",
-  rejected: "拒收",
-  unknown: "待核",
+  rejected: "已拒收",
+  unknown: "结果待核",
 };
 
 const RUN_STATUS_TEXT: Record<string, string> = {
@@ -74,11 +74,54 @@ function badgeToneForStatus(status: string): string {
   return "";
 }
 
-function ghRuleMatched(source: EventSourceView | undefined, key: "issues" | "pull_requests" | "check_runs"): boolean {
-  const rules = source?.rules ?? [];
-  if (key === "issues") return rules.some((r) => r === "issues" || r.startsWith("issues."));
-  if (key === "pull_requests") return rules.some((r) => r === "pull_requests" || r.startsWith("pull_request"));
-  return rules.some((r) => r === "check_runs" || r.startsWith("check_run") || r.startsWith("workflow_run"));
+type GitHubRuleItem = D7State["events"]["github"]["rules"][number];
+
+function ghRuleMatched(
+  gh: D7State["events"]["github"],
+  source: EventSourceView | undefined,
+  key: "issues" | "pull_requests" | "check_runs",
+): boolean {
+  const structured = gh.rules ?? [];
+  const legacy = source?.rules ?? [];
+  if (key === "issues") {
+    return (
+      structured.some((r) => r.event === "issues") ||
+      legacy.some((r) => r === "issues" || r.startsWith("issues."))
+    );
+  }
+  if (key === "pull_requests") {
+    return (
+      structured.some((r) => r.event === "pull_request" || r.event === "pull_request_review" || r.event === "pull_request_review_comment") ||
+      legacy.some((r) => r === "pull_requests" || r.startsWith("pull_request"))
+    );
+  }
+  return (
+    structured.some((r) => r.event === "workflow_run" || r.event === "check_run") ||
+    legacy.some((r) => r === "check_runs" || r.startsWith("check_run") || r.startsWith("workflow_run"))
+  );
+}
+
+function formatGhRuleChip(rule: GitHubRuleItem): string {
+  const act = rule.actions === "*" ? "*" : rule.actions.join("|");
+  return rule.subject && rule.subject !== "any" ? `${rule.event}.${act}(${rule.subject})` : `${rule.event}.${act}`;
+}
+
+function mergeGitHubRules(existing: GitHubRuleItem[], incoming: GitHubRuleItem): GitHubRuleItem[] {
+  const subject = incoming.subject ?? "any";
+  const next = existing.map((r) => ({ ...r, actions: r.actions === "*" ? ("*" as const) : [...r.actions] }));
+  const idx = next.findIndex((r) => r.event === incoming.event && (r.subject ?? "any") === subject);
+  if (idx === -1) {
+    next.push(incoming);
+    return next;
+  }
+  const cur = next[idx]!;
+  if (cur.actions === "*" || incoming.actions === "*") {
+    next[idx] = { ...cur, actions: "*" };
+  } else {
+    const merged = Array.from(new Set([...cur.actions, ...incoming.actions]));
+    next[idx] = { ...cur, actions: merged };
+  }
+  return next;
 }
 
 function splitAuditDetail(raw: string): { summary: string; pairs: [string, string][]; rawJson: string | null } {
@@ -189,10 +232,11 @@ function renderSourceInstrumentHTML(source: EventSourceView, isSelected: boolean
 function renderSourcesTab(evs: D7State["events"]): string {
   const selectedSource = evs.sources.find((s) => s.id === evs.selectedSourceId) || evs.sources[0] || null;
   const ghSource = evs.sources.find((s) => s.id === "gh");
+  const gh = evs.github;
   const ghButtons = ([["issues", "Issue"], ["pull_requests", "PR"], ["check_runs", "Check"]] as const)
     .map(
       ([k, lbl]) =>
-        `<button type="button" class="px-btn sm ${ghRuleMatched(ghSource, k) ? "accent" : ""}" data-gh-rule="${k}">${lbl}</button>`,
+        `<button type="button" class="px-btn sm ${ghRuleMatched(gh, ghSource, k) ? "accent" : ""}" data-gh-rule="${k}">${lbl}</button>`,
     )
     .join("");
 
@@ -240,7 +284,6 @@ function renderSourcesTab(evs: D7State["events"]): string {
       ])
     : "";
 
-  const gh = evs.github;
   const repoChoices = gh.installations.flatMap((ins) =>
     ins.repositories.map((repo) => ({
       iid: ins.installationId,
@@ -360,9 +403,16 @@ function renderSourcesTab(evs: D7State["events"]): string {
             <button type="submit" class="px-btn sm accent">+ 规则</button>
           </form>
           ${
-            ghSource?.rules?.length
-              ? `<div class="hw-chip-list">${ghSource.rules.slice(0, 6).map((r) => `<span class="hw-chip is-on">${escapeHtml(r)}</span>`).join("")}</div>`
-              : ""
+            gh.rules.length
+              ? `<div class="hw-chip-list">${gh.rules
+                  .map(
+                    (r, idx) =>
+                      `<span class="hw-chip is-on">${escapeHtml(formatGhRuleChip(r))} <button type="button" class="px-btn sm" data-gh-rule-del="${idx}" aria-label="移除规则">×</button></span>`,
+                  )
+                  .join("")}</div>`
+              : gh.selections.length
+                ? `<div class="hw-chip-list">${gh.selections.map((r) => `<span class="hw-chip is-on">${escapeHtml(r)}</span>`).join("")}</div>`
+                : ""
           }
           <div class="fs-stream">
             ${receiptItems || emptyPlateHTML("NO RECEIPTS", "暂无 Webhook 回执", "GitHub 推送到达后将在此显示")}
@@ -630,7 +680,21 @@ export function renderEvents(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
     el.querySelectorAll<HTMLElement>("[data-gh-rule]").forEach((ruleNode) =>
       ruleNode.addEventListener("click", () => {
         const key = ruleNode.dataset.ghRule!;
-        void ctx.sync.saveGitHubRules([{ event: key === "issues" ? "issues" : key === "check_runs" ? "workflow_run" : "pull_request", actions: "*" }]);
+        const targetEvent = key === "issues" ? "issues" : key === "check_runs" ? "workflow_run" : "pull_request";
+        const current = evs.github.rules ?? [];
+        const hasWildcard = current.some((r) => r.event === targetEvent && (r.subject ?? "any") === "any" && r.actions === "*");
+        const nextRules = hasWildcard
+          ? current.filter((r) => !(r.event === targetEvent && (r.subject ?? "any") === "any"))
+          : mergeGitHubRules(current, { event: targetEvent, actions: "*" });
+        void ctx.sync.saveGitHubRules(nextRules);
+      }),
+    );
+    el.querySelectorAll<HTMLElement>("[data-gh-rule-del]").forEach((delNode) =>
+      delNode.addEventListener("click", () => {
+        const idx = Number(delNode.dataset.ghRuleDel);
+        if (!Number.isInteger(idx) || idx < 0) return;
+        const nextRules = (evs.github.rules ?? []).filter((_, i) => i !== idx);
+        void ctx.sync.saveGitHubRules(nextRules);
       }),
     );
     el.querySelector("#ev-gh-rule-form")?.addEventListener("submit", (e) => {
@@ -643,7 +707,11 @@ export function renderEvents(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
         return;
       }
       const actVal = actField?.value || "*";
-      void ctx.sync.saveGitHubRules([{ event: eventName, actions: actVal === "*" ? "*" : [actVal] }]);
+      const nextRules = mergeGitHubRules(evs.github.rules ?? [], {
+        event: eventName,
+        actions: actVal === "*" ? "*" : [actVal],
+      });
+      void ctx.sync.saveGitHubRules(nextRules);
     });
     el.querySelector("#ev-gh-connect")?.addEventListener("click", () => void ctx.sync.startGitHubConnect());
     el.querySelector("#ev-gh-complete")?.addEventListener("click", () => void ctx.sync.completeGitHubConnect());
@@ -682,7 +750,6 @@ export function renderEvents(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
           intervalS: evs.github.settings.intervalS,
           mergeWindowS,
           budgetPerHour,
-          filters: { requireLabels: [], excludeLabels: [], excludeSenders: [] },
         },
       });
     });

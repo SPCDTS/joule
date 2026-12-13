@@ -43,11 +43,12 @@ import type {
   TurnSpanItem,
   TurnTraceItem,
 } from "./d7-state";
-import { formatScheduleRuleZh } from "./ops-format";
+import { formatCuaPairingCommand, formatScheduleRuleZh } from "./ops-format";
 import { runtimeHooks } from "./state";
 import { G, isCuaBridgeToken, isNum, isRec, isStr, type Guard, type MaintenanceOverride, type RequestDetail, type SourceSettings } from "./types";
 
 export interface D7SyncCallbacks {
+  getOpenModule?(): string | null;
   renderOpenModule(forceId?: string): void;
   syncAuthUI(): void;
   syncHudAndTopology(): void;
@@ -134,7 +135,7 @@ export interface D7SyncController {
     rules?: { event: string; actions: "*" | string[]; subject?: "any" | "issue" | "pull_request" }[];
     commentFilters?: { excludeConnectedUser: boolean; ignoreBots: boolean };
     paused?: boolean;
-    settings?: SourceSettings;
+    settings?: Partial<SourceSettings>;
   }): Promise<boolean>;
   saveGitHubRules(rules: { event: string; actions: "*" | string[]; subject?: "any" | "issue" | "pull_request" }[], paused?: boolean): Promise<void>;
   createMailbox(local: string): Promise<void>;
@@ -152,8 +153,8 @@ export interface D7SyncController {
   deleteSandboxResource(id: string): Promise<void>;
   changeSandboxStorage(storage: "scratch" | "layerfs"): Promise<void>;
   loadWorkspaceFile(key: string): Promise<void>;
-  saveWorkspaceFile(key: string, content: string): Promise<void>;
-  uploadWorkspaceFile(key: string, body: Blob | string, contentType?: string): Promise<void>;
+  saveWorkspaceFile(key: string, content: string): Promise<boolean>;
+  uploadWorkspaceFile(key: string, body: Blob | string, contentType?: string): Promise<boolean>;
   downloadWorkspaceFile(key: string): Promise<void>;
   deleteWorkspaceFile(key: string): Promise<void>;
   resetSandboxRuntime(): Promise<void>;
@@ -169,7 +170,6 @@ export interface D7SyncController {
   cuaPair(): Promise<void>;
   cuaRename(space: string, name: string, expectedName: string, expectedRevision: string): Promise<void>;
   cuaTestDevice(id: string): Promise<void>;
-  addAndroidDevice(id: string, name: string, url: string): Promise<void>;
   saveAndroidDevice(input: {
     id: string;
     name?: string;
@@ -193,6 +193,13 @@ export interface D7SyncController {
   decideAlert(id: string, decision: "ack" | "resolve"): Promise<void>;
   saveOpsSettings(): Promise<void>;
   askJoule(moduleId: string, query: string): string;
+}
+
+const MEMORY_PAGE_SIZE = 10;
+
+function formatGitHubRuleLabel(r: { event: string; actions: "*" | string[]; subject?: string }): string {
+  const act = r.actions === "*" ? "*" : r.actions.join("|");
+  return r.subject && r.subject !== "any" ? `${r.event}.${act}(${r.subject})` : `${r.event}.${act}`;
 }
 
 const COMP_META: { key: "worker" | "bridge" | "model" | "requests" | "r2" | "events" | "schedule" | "sandbox" | "mcp"; name: string }[] = [
@@ -326,7 +333,10 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
   let wsWanted = false;
   let wsPingTimer: ReturnType<typeof setInterval> | null = null;
   let wsRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  let healthPollTimer: ReturnType<typeof setInterval> | null = null;
+  let fallbackPollTimer: ReturnType<typeof setTimeout> | null = null;
   let wsBackoff = 1200;
+  let fallbackBackoff = 2500;
   let epoch = 0;
   let mcpRawRows: { server: { id: string; enabled: boolean; transport: { kind?: string; url: string; headers: Record<string, string> }; credential: { kind: string; scope?: string }; resourceAllow: string[] }; revision: string }[] = [];
   let personaRevision = "absent";
@@ -459,16 +469,107 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     cb.showToast(describeError(err), true);
   };
 
+  const isPageVisible = () => typeof document === "undefined" || document.visibilityState !== "hidden";
+
+  const clearFallbackTimer = () => {
+    if (fallbackPollTimer) {
+      clearTimeout(fallbackPollTimer);
+      fallbackPollTimer = null;
+    }
+  };
+
+  const clearPollTimers = () => {
+    if (healthPollTimer) {
+      clearInterval(healthPollTimer);
+      healthPollTimer = null;
+    }
+    clearFallbackTimer();
+    if (wsRetryTimer) {
+      clearTimeout(wsRetryTimer);
+      wsRetryTimer = null;
+    }
+  };
+
+  const scheduleFallbackPoll = () => {
+    clearFallbackTimer();
+    if (!wsWanted || !state.authenticated || state.liveConnected || !isPageVisible()) return;
+    const myEpoch = epoch;
+    const delay = fallbackBackoff;
+    fallbackBackoff = Math.min(10_000, fallbackBackoff * 2);
+    fallbackPollTimer = setTimeout(() => {
+      fallbackPollTimer = null;
+      if (!wsWanted || !state.authenticated || state.liveConnected || myEpoch !== epoch || !isPageVisible()) return;
+      void (async () => {
+        try {
+          await Promise.all([loadHealth(), loadOverview()]);
+          const openId = cb.getOpenModule?.();
+          if (openId) {
+            markTopicDirty(openId);
+            await loadModuleData(openId);
+          } else {
+            cb.syncHudAndTopology();
+          }
+        } catch {}
+        if (wsWanted && state.authenticated && !state.liveConnected && myEpoch === epoch && isPageVisible()) {
+          scheduleFallbackPoll();
+        }
+      })();
+    }, delay);
+  };
+
+  const startHealthPoll = () => {
+    if (healthPollTimer || !wsWanted || !state.authenticated || !isPageVisible()) return;
+    const myEpoch = epoch;
+    healthPollTimer = setInterval(() => {
+      if (!wsWanted || !state.authenticated || myEpoch !== epoch || !isPageVisible()) return;
+      void loadHealth()
+        .then(() => {
+          cb.syncHudAndTopology();
+          cb.renderOpenModule("diag");
+        })
+        .catch(() => {});
+    }, 60_000);
+  };
+
+  const onVisibilityChange = () => {
+    if (!isPageVisible()) {
+      clearPollTimers();
+      return;
+    }
+    if (!wsWanted || !state.authenticated) return;
+    startHealthPoll();
+    void loadHealth()
+      .then(() => {
+        cb.syncHudAndTopology();
+        cb.renderOpenModule("diag");
+      })
+      .catch(() => {});
+    if (!ws || (ws.readyState !== WebSocket.OPEN && ws.readyState !== WebSocket.CONNECTING)) {
+      void connectLiveSocket();
+      scheduleFallbackPoll();
+    }
+  };
+
+  let visibilityBound = false;
+  const bindVisibilityListener = () => {
+    if (visibilityBound || typeof document === "undefined" || typeof document.addEventListener !== "function") return;
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    visibilityBound = true;
+  };
+  const unbindVisibilityListener = () => {
+    if (!visibilityBound || typeof document === "undefined" || typeof document.removeEventListener !== "function") return;
+    document.removeEventListener("visibilitychange", onVisibilityChange);
+    visibilityBound = false;
+  };
+
   const stopLive = () => {
     wsWanted = false;
     if (wsPingTimer) {
       clearInterval(wsPingTimer);
       wsPingTimer = null;
     }
-    if (wsRetryTimer) {
-      clearTimeout(wsRetryTimer);
-      wsRetryTimer = null;
-    }
+    clearPollTimers();
+    unbindVisibilityListener();
     if (ws) {
       try {
         ws.close();
@@ -552,11 +653,11 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
   };
 
   const connectLiveSocket = async () => {
-    if (!wsWanted || !readToken()) return;
+    if (!wsWanted || !readToken() || !isPageVisible()) return;
     const myEpoch = epoch;
     try {
       const { ticket } = await readApi(G.liveTicket, "POST", "/admin/live/ticket", undefined, () => wsWanted && myEpoch === epoch);
-      if (!wsWanted || myEpoch !== epoch) return;
+      if (!wsWanted || myEpoch !== epoch || !isPageVisible()) return;
       const proto = location.protocol === "https:" ? "wss:" : "ws:";
       const sock = new WebSocket(`${proto}//${location.host}/admin/live?ticket=${encodeURIComponent(ticket)}`);
       ws = sock;
@@ -566,6 +667,8 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
           return;
         }
         wsBackoff = 1200;
+        fallbackBackoff = 2500;
+        clearFallbackTimer();
         state.liveConnected = true;
         cb.setLiveState(true);
         if (wsPingTimer) clearInterval(wsPingTimer);
@@ -580,6 +683,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         if (sock === ws) {
           state.liveConnected = false;
           cb.setLiveState(false);
+          scheduleFallbackPoll();
         }
       };
       sock.onclose = () => {
@@ -590,25 +694,27 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         if (sock === ws) ws = null;
         state.liveConnected = false;
         cb.setLiveState(false);
-        if (wsWanted && myEpoch === epoch) {
+        if (wsWanted && myEpoch === epoch && isPageVisible()) {
           const delay = wsBackoff;
           wsBackoff = Math.min(12_000, Math.round(wsBackoff * 1.6));
           wsRetryTimer = setTimeout(() => {
             wsRetryTimer = null;
             void connectLiveSocket();
           }, delay);
+          scheduleFallbackPoll();
         }
       };
     } catch {
       state.liveConnected = false;
       cb.setLiveState(false);
-      if (wsWanted && myEpoch === epoch) {
+      if (wsWanted && myEpoch === epoch && isPageVisible()) {
         const delay = wsBackoff;
         wsBackoff = Math.min(12_000, Math.round(wsBackoff * 1.6));
         wsRetryTimer = setTimeout(() => {
           wsRetryTimer = null;
           void connectLiveSocket();
         }, delay);
+        scheduleFallbackPoll();
       }
     }
   };
@@ -617,7 +723,12 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     stopLive();
     wsWanted = true;
     wsBackoff = 1200;
-    void connectLiveSocket();
+    fallbackBackoff = 2500;
+    bindVisibilityListener();
+    if (isPageVisible()) {
+      startHealthPoll();
+      void connectLiveSocket();
+    }
   };
 
   const loadHealth = async () => {
@@ -962,6 +1073,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
   };
 
   const applyRequestDetail = (target: RequestItem, d: RequestDetail) => {
+    target.alarmWaitMs = d.request.alarmWaitMs ?? target.alarmWaitMs;
     const sysText = extractRequestPartText(d.context?.system).trim();
     target.system = sysText || "(未保留系统提示词快照)";
     const rawMsgs = d.context?.messages ?? [];
@@ -1092,7 +1204,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         model: r.model || "—",
         status: r.status || "done",
         ttftMs: r.ttftMs ?? 0,
-        alarmWaitMs: 0,
+        alarmWaitMs: r.alarmWaitMs ?? 0,
         durMs: r.durationMs ?? 0,
         inTok: r.inputTokens ?? 0,
         outTok: r.outputTokens ?? 0,
@@ -1126,13 +1238,13 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     const mp = new URLSearchParams({
       status: state.memory.statusFilter || "active",
       page: String(state.memory.page),
-      limit: "30",
+      limit: String(MEMORY_PAGE_SIZE),
     });
     if (state.memory.query.trim()) mp.set("q", state.memory.query.trim());
     if (state.memory.domainFilter) mp.set("domain", state.memory.domainFilter);
     if (state.memory.visFilter) mp.set("visibility", state.memory.visFilter);
 
-    const [memList, overview, peopleRes, commitsRes, skillsRes, srRes, personaRes] = await Promise.all([
+    const [firstMemList, overview, peopleRes, commitsRes, skillsRes, srRes, personaRes] = await Promise.all([
       readChannel("memoryList", G.mindMemoryList, `/admin/mind/memories?${mp.toString()}`),
       readApi(G.mindOverview, "GET", "/admin/mind/overview"),
       readApi(G.mindPeople, "GET", "/admin/mind/people"),
@@ -1142,7 +1254,16 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
       readApi(G.persona, "GET", "/admin/persona").catch(() => ({ text: "", revision: "absent" })),
     ]);
 
-    const items: MemoryItemView[] = memList.items.map((m) => ({
+    let memList = firstMemList;
+    const totalPages = Math.max(1, Math.ceil(memList.total / MEMORY_PAGE_SIZE));
+    if (memList.total > 0 && memList.items.length === 0 && state.memory.page > totalPages) {
+      state.memory.page = totalPages;
+      mp.set("page", String(totalPages));
+      memList = await readChannel("memoryList", G.mindMemoryList, `/admin/mind/memories?${mp.toString()}`);
+    }
+    state.memory.total = memList.total;
+
+    const toMemoryView = (m: (typeof memList.items)[number]): MemoryItemView => ({
       id: m.id,
       domain: m.domain,
       visibility: m.visibility,
@@ -1154,15 +1275,23 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
       trust: m.trust,
       sourceThread: m.sourceThread,
       updatedAt: fmtClock(m.updatedAt),
-    }));
+    });
+    const items: MemoryItemView[] = memList.items.map(toMemoryView);
     const unfilteredActive =
       !state.memory.domainFilter &&
       !state.memory.visFilter &&
       !state.memory.query.trim() &&
       (state.memory.statusFilter || "active") === "active";
     if (unfilteredActive) {
+      let domainSourceItems = memList.items;
+      if (memList.total > items.length) {
+        const fullSlice = await readChannel("memoryDomains", G.mindMemoryList, "/admin/mind/memories?status=active&page=1&limit=100").catch(
+          () => null,
+        );
+        if (fullSlice) domainSourceItems = fullSlice.items;
+      }
       const domainCounts = new Map<string, number>();
-      for (const it of items) {
+      for (const it of domainSourceItems) {
         if (it.status === "active") domainCounts.set(it.domain, (domainCounts.get(it.domain) ?? 0) + 1);
       }
       state.memory.domains = DOMAINS_META.map((d): MemoryDomainMeta => ({
@@ -1387,7 +1516,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
       enabled: !gh.value.paused,
       degraded: false,
       canPause: true,
-      rules: gh.value.selections,
+      rules: gh.value.rules?.length ? gh.value.rules.map(formatGitHubRuleLabel) : gh.value.selections,
       githubRevision: gh.revision,
       intervalS: gh.value.settings.intervalS,
       mergeWindowS: gh.value.settings.mergeWindowS,
@@ -1618,6 +1747,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         online: !d.missing && (d.id.startsWith("android:") ? d.status === "ready" : Boolean(cuaData.online && d.status !== "offline" && d.status !== "disconnected")),
         url: d.arc?.url,
         auth: d.arc?.auth,
+        scope: d.arc?.scope,
         ready: d.arc?.ready,
         enabled: d.arc?.enabled,
         revision: d.arc?.revision || cuaData.revision,
@@ -3037,7 +3167,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     },
 
     async saveWorkspaceFile(key: string, content: string) {
-      await this.uploadWorkspaceFile(key, content, "text/plain; charset=utf-8");
+      return await this.uploadWorkspaceFile(key, content, "text/plain; charset=utf-8");
     },
 
     async uploadWorkspaceFile(key: string, body: Blob | string, contentType = "application/octet-stream") {
@@ -3056,8 +3186,10 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         cb.flashCore();
         cb.renderOpenModule("sandbox");
         cb.showToast(`已保存 ${key}`);
+        return true;
       } catch (err) {
         notifyError(err);
+        return false;
       }
     },
 
@@ -3128,7 +3260,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         const res = await readApi(G.anyRec, "POST", "/admin/mcp/manage", {
           action,
           ...payload,
-          ...(action === "put" && isRec(srv) && serverId
+          ...(action === "put" && isRec(srv) && serverId && srv.transport !== "reverse-websocket"
             ? {
                 server: {
                   ...srv,
@@ -3227,11 +3359,12 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
       try {
         const r = await readApi(G.anyRec, "POST", "/admin/cua/pair");
         if (isStr(r.ticket) && isStr(r.origin)) {
-          const cmd = `curl -fsS '${r.origin}/cua/join/mac.sh' | bash -s -- '${r.origin}' '${r.ticket}'`;
+          const cmd = formatCuaPairingCommand("mac", r.origin, r.ticket);
           state.mcp.cua.pendingCards.unshift({
             id: `pending-${Date.now()}`,
             platform: "mac",
             ticket: r.ticket,
+            origin: r.origin,
             cmd,
           });
           cb.flashCore();
@@ -3265,18 +3398,6 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
       } catch (err) {
         notifyError(err);
       }
-    },
-
-    async addAndroidDevice(id: string, name: string, url: string) {
-      await this.saveAndroidDevice({
-        id,
-        name,
-        url,
-        auth: "token",
-        token: "arc-mock-bearer-token-value",
-        enabled: true,
-        expectedRevision: "absent",
-      });
     },
 
     async saveAndroidDevice(input) {
@@ -3502,7 +3623,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         return `IM Bridge=${state.qqHealth} · 群白名单 ${state.qq.allowGroups.length} 个 · 投递 ${state.qq.deliveries.length} 条`;
       }
       if (moduleId === "memory") {
-        return `主脑记忆 ${state.memory.items.filter((m) => m.status === "active").length} 条 · 承诺 ${state.memory.commitments.filter((c) => c.status === "active").length} 项进行中`;
+        return `主脑记忆 ${state.memory.overview.counts.memories || state.memory.total} 条 · 承诺 ${state.memory.commitments.filter((c) => c.status === "active").length} 项进行中`;
       }
       if (moduleId === "events") {
         return `事件源 ${state.events.sources.filter((s) => s.enabled).length}/${state.events.sources.length} 启用 · 邮箱 ${state.events.mailboxes.length} 个`;

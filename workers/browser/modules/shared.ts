@@ -190,14 +190,14 @@ function hasSameDataAttrs(a: Element, b: Element): boolean {
   for (let i = 0; i < aa.length; i++) {
     const attr = aa[i]!;
     if (!attr.name.startsWith("data-")) continue;
-    if (attr.name === "data-prev-num") continue;
+    if (attr.name === "data-prev-num" || attr.name === "data-bound-click") continue;
     aCount++;
     if (b.getAttribute(attr.name) !== attr.value) return false;
   }
   let bCount = 0;
   for (let i = 0; i < ba.length; i++) {
     const name = ba[i]!.name;
-    if (!name.startsWith("data-") || name === "data-prev-num") continue;
+    if (!name.startsWith("data-") || name === "data-prev-num" || name === "data-bound-click") continue;
     bCount++;
   }
   return aCount === bCount;
@@ -298,6 +298,7 @@ function morphAttributes(oldEl: Element, newEl: Element): { skipChildren: boolea
   for (let i = oldAttrs.length - 1; i >= 0; i--) {
     const name = oldAttrs[i]!.name;
     if (name === "open" && tag === "DETAILS") continue;
+    if (name === "data-bound-click" && oldEl.hasAttribute("data-port-dock")) continue;
     if (name === "value" && tag === "INPUT" && preserveInputVal) continue;
     if (name === "checked" && tag === "INPUT" && preserveChecked) continue;
     if (!newEl.hasAttribute(name)) oldEl.removeAttribute(name);
@@ -308,6 +309,7 @@ function morphAttributes(oldEl: Element, newEl: Element): { skipChildren: boolea
     const attr = newAttrs[i]!;
     const name = attr.name;
     if (name === "open" && tag === "DETAILS") continue;
+    if (name === "data-bound-click" && oldEl.hasAttribute("data-port-dock")) continue;
     if (name === "value" && tag === "INPUT" && preserveInputVal) continue;
     if (name === "checked" && tag === "INPUT" && preserveChecked) continue;
     if (tag === "CANVAS" && (name === "width" || name === "height") && oldEl.getAttribute(name) === attr.value) continue;

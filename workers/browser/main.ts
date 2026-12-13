@@ -63,6 +63,7 @@ function startPreAuthBoot(): void {
       void loginSession(raw)
         .catch(() => false)
         .then(async (ok) => {
+          if (booted) return;
           if (!ok) {
             showError("口令无效");
             return;

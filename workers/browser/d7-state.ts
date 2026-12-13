@@ -399,6 +399,7 @@ export interface CuaDeviceView {
   online: boolean;
   url?: string;
   auth?: string;
+  scope?: string;
   ready?: boolean;
   enabled?: boolean;
   revision?: string;
@@ -408,6 +409,7 @@ export interface PendingCuaCard {
   id: string;
   platform: "mac" | "win";
   ticket: string;
+  origin?: string;
   cmd: string;
 }
 
@@ -572,6 +574,7 @@ export interface D7State {
     domainFilter: string;
     visFilter: string;
     page: number;
+    total: number;
     selectedEntryId: string | null;
     memError: string;
     activeTurnRunning: boolean;
@@ -938,6 +941,7 @@ export function createInitialState(): D7State {
       domainFilter: "",
       visFilter: "",
       page: 1,
+      total: 0,
       selectedEntryId: null,
       memError: "",
       activeTurnRunning: false,
