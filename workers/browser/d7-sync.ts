@@ -1733,6 +1733,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     }
     if (cuaData) {
       cuaRevision = cuaData.revision;
+      state.mcp.cua.revision = cuaData.revision;
       state.mcp.cua.configured = Boolean(cuaData.configured);
       state.mcp.cua.enabled = Boolean(cuaData.enabled);
       state.mcp.cua.online = Boolean(cuaData.online);
@@ -1742,6 +1743,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
       state.mcp.cua.devices = cuaData.devices.map((d): CuaDeviceView => ({
         id: d.id,
         name: d.name || d.id,
+        alias: d.alias ?? "",
         os: d.os || (d.id.startsWith("android:") ? "Android" : "Desktop"),
         rtt: d.status === "ready" || d.status === "online" ? "24ms" : d.status || "—",
         online: !d.missing && (d.id.startsWith("android:") ? d.status === "ready" : Boolean(cuaData.online && d.status !== "offline" && d.status !== "disconnected")),
@@ -1752,6 +1754,9 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         enabled: d.arc?.enabled,
         revision: d.arc?.revision || cuaData.revision,
       }));
+      if (state.mcp.cua.editingArcId && !state.mcp.cua.devices.some((x) => x.id === state.mcp.cua.editingArcId)) {
+        state.mcp.cua.editingArcId = null;
+      }
     }
     if (cfStatus) {
       state.mcp.cloudflare.authorized = Boolean(cfStatus.domain && !cfStatus.reauth);
@@ -3270,6 +3275,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
             : {}),
         });
         if (isStr(res.url)) window.open?.(res.url, "_blank", "noopener,noreferrer");
+        state.mcp.cua.editingArcId = null;
         await loadMcp();
         cb.flashCore();
         cb.syncHudAndTopology();
@@ -3326,6 +3332,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     async refreshMcpOAuth(serverId: string) {
       try {
         await api("POST", `/admin/mcp/${encodeURIComponent(serverId)}/refresh`, {});
+        state.mcp.cua.editingArcId = null;
         await loadMcp();
         cb.flashCore();
         cb.syncHudAndTopology();
@@ -3343,6 +3350,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
       }
       try {
         await api("PUT", "/admin/cua/setup", { token: trimmed });
+        state.mcp.cua.editingArcId = null;
         await loadMcp();
         cb.flashCore();
         cb.syncHudAndTopology();
@@ -3378,11 +3386,20 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
 
     async cuaRename(space, name, expectedName, expectedRevision) {
       try {
-        await api("PUT", "/admin/cua/name", { space, name, expectedName, expectedRevision: expectedRevision || cuaRevision });
+        const nextName = name.trim();
+        const dirRev = cuaRevision && cuaRevision !== "absent" ? cuaRevision : expectedRevision;
+        await api("PUT", "/admin/cua/name", {
+          space,
+          name: nextName,
+          expectedName: expectedName ?? "",
+          expectedRevision: dirRev,
+        });
         state.mcp.cua.renamingId = null;
         await loadMcp();
         cb.renderOpenModule("mcp");
+        cb.showToast(nextName ? "设备别名已更新" : "已恢复默认名称");
       } catch (err) {
+        if (err instanceof ApiError && err.status === 409) await loadMcp().catch(() => {});
         notifyError(err);
       }
     },
@@ -3412,6 +3429,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
           enabled: input.enabled ?? true,
           expectedRevision: input.expectedRevision ?? "absent",
         });
+        state.mcp.cua.editingArcId = null;
         await loadMcp();
         cb.flashCore();
         cb.syncHudAndTopology();

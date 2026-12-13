@@ -394,6 +394,7 @@ export interface McpServerView {
 export interface CuaDeviceView {
   id: string;
   name: string;
+  alias?: string;
   os: string;
   rtt: string;
   online: boolean;
@@ -675,10 +676,12 @@ export interface D7State {
       online: boolean;
       bridgeUrl: string;
       setupState: string;
+      revision: string;
       tools: string[];
       filter: "all" | "online" | "offline";
       query: string;
       renamingId: string | null;
+      editingArcId: string | null;
       pendingCards: PendingCuaCard[];
       devices: CuaDeviceView[];
     };
@@ -1059,10 +1062,12 @@ export function createInitialState(): D7State {
         online: false,
         bridgeUrl: "",
         setupState: "new",
+        revision: "",
         tools: [],
         filter: "all",
         query: "",
         renamingId: null,
+        editingArcId: null,
         pendingCards: [],
         devices: [],
       },

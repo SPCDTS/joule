@@ -230,6 +230,7 @@ function renderServersCanvas(m: D7State["mcp"]): string {
 
 function renderCuaCanvas(m: D7State["mcp"]): string {
   const cua = m.cua;
+  const editingArc = cua.editingArcId ? cua.devices.find((d) => d.id === cua.editingArcId && d.id.startsWith("android:")) ?? null : null;
   const devs = cua.devices.filter(
     (d) =>
       (cua.filter === "all" || (cua.filter === "online") === d.online) &&
@@ -273,10 +274,15 @@ function renderCuaCanvas(m: D7State["mcp"]): string {
               <div class="m-row-right">
                 ${
                   cua.renamingId === activeDev.id
-                    ? `<input class="px-input mcp-ren-in" data-ren-in="${escapeHtml(activeDev.id)}" value="${escapeHtml(activeDev.name)}"><button type="button" class="px-btn sm accent" data-ren-save="${escapeHtml(activeDev.id)}">✓</button>`
+                    ? `<input class="px-input mcp-ren-in" data-ren-in="${escapeHtml(activeDev.id)}" value="${escapeHtml(activeDev.alias ?? "")}" placeholder="别名，留空恢复默认…"><button type="button" class="px-btn sm accent" data-ren-save="${escapeHtml(activeDev.id)}">✓</button>`
                     : `<button type="button" class="px-btn sm" data-ren-open="${escapeHtml(activeDev.id)}">改名</button>`
                 }
                 <button type="button" class="px-btn sm" data-cua-ping="${escapeHtml(activeDev.id)}">测速</button>
+                ${
+                  isAndroid
+                    ? `<button type="button" class="px-btn sm" data-cua-edit="${escapeHtml(activeDev.id)}">编辑</button>`
+                    : ""
+                }
                 ${
                   isAndroid && activeDev.auth === "oauth"
                     ? `<button type="button" class="px-btn sm ${activeDev.ready ? "" : "accent"}" data-cua-oauth="${escapeHtml(activeDev.id)}">${activeDev.ready ? "重连 OAuth" : "OAuth 授权"}</button>`
@@ -403,24 +409,28 @@ function renderCuaCanvas(m: D7State["mcp"]): string {
             }
           </div>
 
-          <details class="fs-drawer" ${cua.devices.every((d) => !d.id.startsWith("android:")) ? "open" : ""}>
-            <summary>Android ARC 接入与设备工具 · ${cua.tools.length} 工具</summary>
+          <details class="fs-drawer" id="cua-arc-drawer" ${cua.devices.every((d) => !d.id.startsWith("android:")) || editingArc ? "open" : ""}>
+            <summary>${editingArc ? `编辑 Android ARC · ${escapeHtml(editingArc.id)}` : `Android ARC 接入与设备工具 · ${cua.tools.length} 工具`}</summary>
             <div class="fs-drawer-body">
               <div class="hw-slot-top">
-                <span class="mono muted" style="font-size:11px">注册 Android ARC MCP 端点</span>
+                <span class="mono muted" style="font-size:11px">${editingArc ? `修改 ${escapeHtml(editingArc.id)} 配置与启停` : "注册 Android ARC MCP 端点"}</span>
               </div>
               <form id="cua-arc-form" class="mcp-arc-grid">
-                <input class="px-input" id="arc-in-id" placeholder="空间 ID (如 pixel-9)…" required>
-                <input class="px-input" id="arc-in-name" placeholder="设备别名 (Pixel 9)…" required>
-                <input class="px-input mcp-arc-wide" id="arc-in-url" placeholder="https://arc.example.test/mcp" required>
+                <input class="px-input" id="arc-in-id" value="${escapeHtml(editingArc ? editingArc.id : "")}" placeholder="空间 ID (如 pixel-9)…" ${editingArc ? "readonly" : ""} required>
+                <input class="px-input" id="arc-in-name" value="${escapeHtml(editingArc ? editingArc.name : "")}" placeholder="设备别名 (Pixel 9)…" required>
+                <input class="px-input mcp-arc-wide" id="arc-in-url" value="${escapeHtml(editingArc?.url ?? "")}" placeholder="https://arc.example.test/mcp" required>
                 <select class="px-select" id="arc-in-auth">
-                  <option value="token">Bearer Token</option>
-                  <option value="oauth">OAuth</option>
+                  <option value="token" ${editingArc?.auth !== "oauth" ? "selected" : ""}>Bearer Token</option>
+                  <option value="oauth" ${editingArc?.auth === "oauth" ? "selected" : ""}>OAuth</option>
                 </select>
-                <input class="px-input" id="arc-in-token" type="password" placeholder="ARC Token…">
-                <input class="px-input mcp-arc-wide" id="arc-in-scope" placeholder="OAuth Scope (OAuth 可选)…">
-                <div class="mcp-arc-wide" style="display:flex;justify-content:flex-end">
-                  <button type="submit" class="px-btn sm accent">接入 ARC 设备</button>
+                <input class="px-input" id="arc-in-token" type="password" placeholder="${editingArc ? "留空保留已有 Token…" : "ARC Token…"}">
+                <input class="px-input mcp-arc-wide" id="arc-in-scope" value="${escapeHtml(editingArc?.scope ?? "")}" placeholder="OAuth Scope (OAuth 可选)…">
+                <div class="mcp-arc-wide" style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+                  <label class="mono" style="font-size:11px;display:inline-flex;align-items:center;gap:5px"><input type="checkbox" id="arc-in-enabled" ${editingArc ? (editingArc.enabled !== false ? "checked" : "") : "checked"}><span>启用设备</span></label>
+                  <div class="m-row-right">
+                    ${editingArc ? `<button type="button" class="px-btn sm" id="cua-arc-cancel">取消编辑</button>` : ""}
+                    <button type="submit" class="px-btn sm accent">${editingArc ? "保存设备修改" : "接入 ARC 设备"}</button>
+                  </div>
                 </div>
               </form>
               ${
@@ -709,6 +719,16 @@ export function renderMcp(el: HTMLElement, state: D7State, ctx: ModCtx): void {
       if (!token) return;
       void ctx.sync.cuaSetup(token);
     });
+    el.querySelectorAll<HTMLElement>("[data-cua-edit]").forEach((ctrl) =>
+      ctrl.addEventListener("click", () => {
+        cua.editingArcId = ctrl.dataset.cuaEdit!;
+        ctx.refresh();
+      }),
+    );
+    el.querySelector("#cua-arc-cancel")?.addEventListener("click", () => {
+      cua.editingArcId = null;
+      ctx.refresh();
+    });
     el.querySelector<HTMLFormElement>("#cua-arc-form")?.addEventListener("submit", (ev) => {
       ev.preventDefault();
       const rawId = el.querySelector<HTMLInputElement>("#arc-in-id")?.value.trim() ?? "";
@@ -717,8 +737,11 @@ export function renderMcp(el: HTMLElement, state: D7State, ctx: ModCtx): void {
       const auth = el.querySelector<HTMLSelectElement>("#arc-in-auth")?.value === "oauth" ? "oauth" : "token";
       const token = el.querySelector<HTMLInputElement>("#arc-in-token")?.value.trim() ?? "";
       const scope = el.querySelector<HTMLInputElement>("#arc-in-scope")?.value.trim() ?? "";
+      const enabledEl = el.querySelector<HTMLInputElement>("#arc-in-enabled");
+      const enabled = enabledEl ? enabledEl.checked : true;
       if (!rawId || !url) return;
       const spaceId = rawId.startsWith("android:") ? rawId : `android:${rawId}`;
+      const existing = cua.editingArcId === spaceId ? cua.devices.find((x) => x.id === spaceId) : null;
       void ctx.sync.saveAndroidDevice({
         id: spaceId,
         name: name || rawId,
@@ -726,8 +749,8 @@ export function renderMcp(el: HTMLElement, state: D7State, ctx: ModCtx): void {
         auth,
         ...(auth === "token" && token ? { token } : {}),
         ...(auth === "oauth" && scope ? { scope } : {}),
-        enabled: true,
-        expectedRevision: "absent",
+        enabled,
+        expectedRevision: existing?.revision || "absent",
       });
     });
     el.querySelectorAll<HTMLSelectElement>("[data-pc-plat]").forEach((selectEl) =>
@@ -765,9 +788,9 @@ export function renderMcp(el: HTMLElement, state: D7State, ctx: ModCtx): void {
     el.querySelectorAll<HTMLElement>("[data-ren-save]").forEach((ctrl) =>
       ctrl.addEventListener("click", () => {
         const id = ctrl.dataset.renSave!;
-        const val = el.querySelector<HTMLInputElement>(`[data-ren-in="${id}"]`)?.value.trim();
+        const val = el.querySelector<HTMLInputElement>(`[data-ren-in="${id}"]`)?.value.trim() ?? "";
         const d = cua.devices.find((x) => x.id === id);
-        if (d && val) void ctx.sync.cuaRename(id, val, d.name, d.revision || "");
+        if (d) void ctx.sync.cuaRename(id, val, d.alias ?? "", cua.revision || "");
       }),
     );
     el.querySelectorAll<HTMLElement>("[data-cua-ping]").forEach((ctrl) =>
