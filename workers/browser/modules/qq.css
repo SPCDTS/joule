@@ -1,0 +1,258 @@
+/* im (qq) module styles (D11 Focal-Hierarchy Signal Pipeline) */
+#module-stage[data-module="qq"] .qq-pipeline-hero {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+}
+
+#module-stage[data-module="qq"] .qq-pipeline-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+#module-stage[data-module="qq"] .qq-pipeline-kicker {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--mono);
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+}
+
+#module-stage[data-module="qq"] .qq-pipeline-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+#module-stage[data-module="qq"] .qq-pipeline {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 44px minmax(0, 1fr) 44px minmax(0, 1fr);
+  gap: 6px;
+  align-items: center;
+}
+
+#module-stage[data-module="qq"] .qq-pipe-node {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  background: rgba(8, 11, 18, 0.84);
+  border: 1px solid rgba(136, 148, 170, 0.2);
+  border-radius: 2px;
+  min-width: 0;
+}
+
+#module-stage[data-module="qq"] .qq-pipe-node.is-on {
+  border-color: var(--accent-line);
+}
+
+#module-stage[data-module="qq"] .qq-pipe-node.is-warn {
+  border-color: rgba(252, 223, 0, 0.42);
+}
+
+#module-stage[data-module="qq"] .qq-pipe-node.is-err {
+  border-color: rgba(255, 90, 54, 0.56);
+}
+
+#module-stage[data-module="qq"] .qq-pipe-node-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-family: var(--mono);
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+}
+
+#module-stage[data-module="qq"] .qq-pipe-val {
+  font-family: var(--mono);
+  font-size: 17px;
+  font-weight: 700;
+  color: var(--ink);
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+#module-stage[data-module="qq"] .qq-pipe-val.accent {
+  color: var(--ice);
+}
+
+#module-stage[data-module="qq"] .qq-pipe-val.amber {
+  color: var(--amber);
+}
+
+#module-stage[data-module="qq"] .qq-pipe-val.err {
+  color: #ff9c87;
+}
+
+#module-stage[data-module="qq"] .qq-pipe-sub {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+#module-stage[data-module="qq"] .qq-pipe-link {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--accent);
+}
+
+#module-stage[data-module="qq"] .qq-pipe-link.is-warn {
+  color: var(--amber);
+}
+
+#module-stage[data-module="qq"] .qq-pipe-link.is-err {
+  color: var(--danger);
+}
+
+#module-stage[data-module="qq"] .qq-pipe-svg {
+  width: 44px;
+  height: 16px;
+  display: block;
+}
+
+#module-stage[data-module="qq"] .qq-policy-body {
+  gap: 12px;
+}
+
+#module-stage[data-module="qq"] .qq-policy-sec {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid rgba(136, 148, 170, 0.12);
+}
+
+#module-stage[data-module="qq"] .qq-policy-sec:last-child {
+  padding-bottom: 0;
+  border-bottom: none;
+}
+
+#module-stage[data-module="qq"] .qq-policy-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+#module-stage[data-module="qq"] .qq-tag-rack {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+#module-stage[data-module="qq"] .qq-inline-form {
+  display: flex;
+  gap: 6px;
+  width: 100%;
+}
+
+#module-stage[data-module="qq"] .qq-inline-form .px-btn {
+  flex-shrink: 0;
+}
+
+#module-stage[data-module="qq"] .qq-empty-inline {
+  font-size: 11px;
+}
+
+#module-stage[data-module="qq"] .qq-stream-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+#module-stage[data-module="qq"] .qq-deliv-item {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 9px 11px;
+  background: rgba(8, 11, 18, 0.78);
+  border: 1px solid rgba(136, 148, 170, 0.16);
+  border-left: 2px solid var(--accent);
+  border-radius: 2px;
+}
+
+#module-stage[data-module="qq"] .qq-deliv-item.is-warn {
+  border-left-color: var(--amber);
+}
+
+#module-stage[data-module="qq"] .qq-deliv-item.is-err {
+  border-left-color: var(--danger);
+  border-color: rgba(255, 90, 54, 0.36);
+}
+
+#module-stage[data-module="qq"] .qq-deliv-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+#module-stage[data-module="qq"] .qq-deliv-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+#module-stage[data-module="qq"] .qq-deliv-sub {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--muted);
+}
+
+#module-stage[data-module="qq"] .qq-chip-x {
+  background: transparent;
+  border: none;
+  color: inherit;
+  cursor: pointer;
+  font-family: var(--mono);
+  font-size: 11px;
+  padding: 0 2px;
+  line-height: 1;
+  opacity: 0.85;
+}
+
+#module-stage[data-module="qq"] .qq-chip-x:hover {
+  opacity: 1;
+}
+
+@media (max-width: 820px) {
+  #module-stage[data-module="qq"] .qq-pipeline {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
+  }
+
+  #module-stage[data-module="qq"] .qq-pipe-link {
+    display: none;
+  }
+}
+
+#module-stage[data-module="qq"] .fs-card {
+  contain: layout style;
+}

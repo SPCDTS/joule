@@ -1,0 +1,544 @@
+import type { D7State, SandboxFileView, SandboxResourceView } from "../d7-state";
+import {
+  emptyPlateHTML,
+  escapeHtml,
+  setHtml,
+  stageHeaderHTML,
+  stageJouleFootHTML,
+  type ModCtx,
+} from "./shared";
+
+type ExtTone = "img" | "code" | "doc" | "bin";
+
+interface FolderGroup {
+  dir: string;
+  items: SandboxFileView[];
+}
+
+const MIME_BY_EXT: Record<string, string> = {
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  webp: "image/webp",
+  gif: "image/gif",
+  svg: "image/svg+xml",
+  md: "text/markdown",
+  txt: "text/plain",
+  log: "text/plain",
+  csv: "text/csv",
+  json: "application/json",
+  ts: "text/typescript",
+  tsx: "text/typescript",
+  js: "text/javascript",
+  jsx: "text/javascript",
+  mjs: "text/javascript",
+  css: "text/css",
+  html: "text/html",
+  py: "text/x-python",
+  sh: "text/x-shellscript",
+  yml: "application/yaml",
+  yaml: "application/yaml",
+  toml: "application/toml",
+};
+
+let renamingKey: string | null = null;
+
+function fileExtension(key: string): string {
+  const slash = key.lastIndexOf("/");
+  const base = slash >= 0 ? key.slice(slash + 1) : key;
+  const dot = base.lastIndexOf(".");
+  return dot > 0 && dot < base.length - 1 ? base.slice(dot + 1).toLowerCase() : "";
+}
+
+function getExtMeta(file: SandboxFileView): { badge: string; tone: ExtTone; mime: string } {
+  const rawExt = fileExtension(file.key);
+  const badge = rawExt ? rawExt.toUpperCase().slice(0, 4) : file.kind === "image" ? "IMG" : file.kind === "binary" ? "BIN" : "TXT";
+  const mime =
+    MIME_BY_EXT[rawExt] ??
+    (file.kind === "image" ? "image/*" : file.kind === "binary" ? "application/octet-stream" : "text/plain");
+  if (file.kind === "image") return { badge, tone: "img", mime };
+  if (file.kind === "binary") return { badge, tone: "bin", mime };
+  if (rawExt === "md" || rawExt === "txt" || rawExt === "log" || rawExt === "csv") return { badge, tone: "doc", mime };
+  if (["json", "ts", "tsx", "js", "jsx", "mjs", "py", "sh", "css", "html", "yml", "yaml", "toml"].includes(rawExt)) {
+    return { badge, tone: "code", mime };
+  }
+  return { badge, tone: "doc", mime };
+}
+
+function formatPoolLabel(res: SandboxResourceView): string {
+  return res.isDefault && !res.label.includes("默认") ? `${res.label} (默认)` : res.label;
+}
+
+function formatByteCount(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1048576) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / 1048576).toFixed(2)} MB`;
+}
+
+function computeTextStats(text: string): { lines: number; chars: number; bytesLabel: string } {
+  const lines = text.length === 0 ? 1 : text.split("\n").length;
+  const bytes = new TextEncoder().encode(text).length;
+  return { lines, chars: text.length, bytesLabel: formatByteCount(bytes) };
+}
+
+function lineNumbersHTML(lineCount: number): string {
+  const count = Math.max(1, lineCount);
+  let out = "";
+  for (let idx = 1; idx <= count; idx++) out += `<span>${idx}</span>`;
+  return out;
+}
+
+function groupFilesByFolder(files: SandboxFileView[]): FolderGroup[] {
+  const map = new Map<string, SandboxFileView[]>();
+  for (const file of files) {
+    const slash = file.key.lastIndexOf("/");
+    const dir = slash > 0 ? file.key.slice(0, slash) : "/";
+    const list = map.get(dir);
+    if (list) list.push(file);
+    else map.set(dir, [file]);
+  }
+  return Array.from(map.entries(), ([dir, items]) => ({ dir, items }));
+}
+
+function renderBreadcrumb(key: string): string {
+  const parts = key.split("/");
+  const fileName = parts.pop() ?? key;
+  const dirs = parts.length ? `<span class="sb-crumb-dir">${parts.map((p) => escapeHtml(p)).join(" / ")} /</span>` : "";
+  return `${dirs}<span class="sb-crumb-file">${escapeHtml(fileName)}</span>`;
+}
+
+export function renderSandbox(el: HTMLElement, state: D7State, ctx: ModCtx): void {
+  const sb = state.sandbox;
+  const activeWs = sb.resources.find((r) => r.id === sb.activeId) || sb.resources[0]!;
+  const wsAllFiles = sb.files.filter((f) => f.ws === activeWs.id);
+  const homeCount = wsAllFiles.filter((f) => f.key.startsWith("home/")).length;
+  const otherCount = wsAllFiles.length - homeCount;
+  const wsFiles = wsAllFiles.filter((f) => {
+    if (sb.scope === "home" && !f.key.startsWith("home/")) return false;
+    if (sb.scope === "other" && f.key.startsWith("home/")) return false;
+    if (sb.query && !f.key.toLowerCase().includes(sb.query.toLowerCase())) return false;
+    return true;
+  });
+  const activeFile = wsFiles.find((f) => f.key === sb.selectedKey) || wsFiles[0] || null;
+  if (activeFile && sb.selectedKey !== activeFile.key) {
+    sb.selectedKey = activeFile.key;
+    sb.editing = false;
+  }
+  if (!activeFile || activeFile.key !== renamingKey) renamingKey = null;
+
+  const activeRunning = activeWs.status === "运行中";
+  const storageMode = sb.activeStorage || activeWs.storage;
+  const storageRoot = storageMode === "layerfs" ? "r2://layerfs" : "/scratch";
+  const curDirPath = activeFile
+    ? (activeFile.key.includes("/") ? activeFile.key.slice(0, activeFile.key.lastIndexOf("/")) : "/")
+    : sb.scope === "home"
+      ? "home"
+      : "/";
+
+  const sbHeadRight = `
+    <span class="hw-sub-pill sb-head-status">
+      <span class="${activeRunning ? "hw-pulse-dot" : "p-pip muted"}"></span>
+      <span>${escapeHtml(activeWs.status)}</span>
+      ${
+        storageMode === "layerfs"
+          ? `<span class="muted">· ${sb.layerfsObjects} 对象 (${formatByteCount(sb.layerfsBytes)})</span>`
+          : sb.scratchHasBackup
+            ? `<span class="muted">· 快照 ${escapeHtml(sb.scratchUpdatedAt)}</span>`
+            : ""
+      }
+    </span>
+    <button type="button" class="px-btn sm ${sb.confirmAction === "stop" ? "danger" : ""}" id="sb-stop">${sb.confirmAction === "stop" ? "确认停止" : "停止"}</button>
+    ${
+      storageMode === "layerfs"
+        ? `<button type="button" class="px-btn sm ${sb.confirmAction === "gc" ? "danger" : ""}" id="sb-gc">${sb.confirmAction === "gc" ? "确认 GC" : "GC"}</button>`
+        : `<button type="button" class="px-btn sm ${sb.confirmAction === "clear" ? "danger" : ""}" id="sb-clear">${sb.confirmAction === "clear" ? "确认清理" : "清空"}</button>`
+    }`;
+
+  const poolSwitcherHTML = sb.resources
+    .map((r) => {
+      const isAct = r.id === activeWs.id;
+      const running = r.status === "运行中";
+      const canDel = !r.isDefault && r.runningSubagents === 0;
+      const modeTag = r.storage === "layerfs" ? "r2://" : "/scratch";
+      return `
+        <span class="sb-pool-item">
+          <button type="button" class="px-seg-btn sb-pool-btn ${isAct ? "is-on" : ""}" data-ws="${escapeHtml(r.id)}" title="${escapeHtml(`${formatPoolLabel(r)} · ${modeTag}`)}">
+            <span class="${running ? "hw-pulse-dot" : "p-pip muted"}"></span>
+            <span>${escapeHtml(formatPoolLabel(r))}</span>
+            <span class="sb-pool-mode">${modeTag}</span>
+          </button>
+          ${canDel ? `<button type="button" class="sb-pool-del" data-ws-del="${escapeHtml(r.id)}" aria-label="删除隔离池" title="删除隔离池">×</button>` : ""}
+        </span>`;
+    })
+    .join("");
+
+  const folderGroups = groupFilesByFolder(wsFiles);
+  const treeHTML = folderGroups.length
+    ? folderGroups
+        .map(
+          (grp) => `
+          <div class="sb-folder-group">
+            <div class="sb-folder-head">
+              <span class="sb-folder-left">
+                <span class="sb-folder-badge">DIR</span>
+                <span class="sb-folder-name" title="${escapeHtml(grp.dir)}">${escapeHtml(grp.dir)}</span>
+              </span>
+              <span class="sb-folder-cnt">${grp.items.length}</span>
+            </div>
+            <div class="sb-folder-items">
+              ${grp.items
+                .map((f) => {
+                  const extMeta = getExtMeta(f);
+                  const slash = f.key.lastIndexOf("/");
+                  const fileName = slash >= 0 ? f.key.slice(slash + 1) : f.key;
+                  const isSel = activeFile?.key === f.key;
+                  return `
+                    <button type="button" class="m-tree-item sb-file-row ${isSel ? "is-on" : ""}" data-sb-file="${escapeHtml(f.key)}" title="${escapeHtml(f.key)}">
+                      <span class="sb-file-main">
+                        <span class="sb-ext-badge is-${extMeta.tone}">${escapeHtml(extMeta.badge)}</span>
+                        <span class="sb-file-name">${escapeHtml(fileName)}</span>
+                      </span>
+                      <span class="sb-file-size">${escapeHtml(f.size)}</span>
+                    </button>`;
+                })
+                .join("")}
+            </div>
+          </div>`,
+        )
+        .join("")
+    : `<div class="sb-tree-empty muted">暂无匹配文件</div>`;
+
+  const scopeItems = [
+    ["all", `全部 ${wsAllFiles.length}`],
+    ["home", `home/ ${homeCount}`],
+    ["other", `其他 ${otherCount}`],
+  ] as const;
+
+  let editorPaneHTML = "";
+  if (activeFile) {
+    const extMeta = getExtMeta(activeFile);
+    const editorVal = sb.editing ? sb.draftText : activeFile.content;
+    const stats = computeTextStats(editorVal);
+    const hasSafeBlob = Boolean(activeFile.blobUrl && activeFile.blobUrl.startsWith("blob:"));
+    const isRenaming = renamingKey === activeFile.key;
+
+    let canvasBody = "";
+    if (activeFile.kind === "image") {
+      canvasBody = `
+        <div class="sb-img-preview" id="sb-drop-canvas">
+          ${
+            hasSafeBlob
+              ? `<div class="sb-img-frame"><img src="${escapeHtml(activeFile.blobUrl)}" alt="${escapeHtml(activeFile.key)}"></div>
+                 <div class="sb-img-preview-meta">
+                   <span data-sb-img-dim>${escapeHtml(extMeta.badge)}</span>
+                   <span>·</span>
+                   <span>${escapeHtml(activeFile.size)}</span>
+                   ${activeFile.uploadedAt ? `<span>·</span><span>${escapeHtml(activeFile.uploadedAt)}</span>` : ""}
+                 </div>`
+              : `<span class="muted mono" style="font-size:12px">正在从 Worker 拉取图像…</span>`
+          }
+        </div>`;
+    } else if (activeFile.kind === "binary") {
+      canvasBody = `
+        <div class="sb-binary-wrap" id="sb-drop-canvas">
+          ${emptyPlateHTML("BINARY_OBJECT", activeFile.key, `${activeFile.size} (${activeFile.bytes} B) · ${extMeta.mime}`)}
+        </div>`;
+    } else {
+      canvasBody = `
+        <div class="sb-code-wrap" id="sb-drop-canvas">
+          <div class="sb-gutter" aria-hidden="true">${lineNumbersHTML(stats.lines)}</div>
+          <textarea class="sb-code-area" id="sb-editor" spellcheck="false">${escapeHtml(editorVal)}</textarea>
+        </div>
+        <div class="sb-editor-foot">
+          <span class="mono" data-sb-stat>${stats.lines} 行 · ${stats.chars} 字符 · ${stats.bytesLabel}</span>
+          <span class="mono ${sb.editing ? "sb-dirty-flag" : "muted"}">${sb.editing ? "未保存修改" : "已同步"}</span>
+        </div>`;
+    }
+
+    editorPaneHTML = `
+      <div class="sb-editor-head">
+        <div class="sb-editor-info">
+          ${
+            isRenaming
+              ? `<form class="sb-rename-form" id="sb-rename-form">
+                   <input type="text" class="px-input sb-rename-input" id="sb-rename-input" value="${escapeHtml(activeFile.key)}" spellcheck="false">
+                   <button type="submit" class="px-btn sm accent">确认</button>
+                   <button type="button" class="px-btn sm" id="sb-rename-cancel">取消</button>
+                 </form>`
+              : `<div class="sb-breadcrumb" title="${escapeHtml(activeFile.key)}">${renderBreadcrumb(activeFile.key)}</div>`
+          }
+          <div class="sb-file-meta-bar">
+            <span class="sb-ext-badge is-${extMeta.tone}">${escapeHtml(extMeta.badge)}</span>
+            <span class="hw-sub-pill">${escapeHtml(activeFile.size)}</span>
+            <span class="hw-sub-pill">${escapeHtml(activeFile.uploadedAt || "—")}</span>
+            <span class="hw-sub-pill">${escapeHtml(extMeta.mime)}</span>
+          </div>
+        </div>
+        <div class="m-row-right sb-editor-actions">
+          ${activeFile.kind === "text" ? `<button type="button" class="px-btn sm accent" id="sb-save-file">保存</button>` : ""}
+          ${activeFile.kind === "text" && !isRenaming ? `<button type="button" class="px-btn sm" id="sb-rename-file">重命名</button>` : ""}
+          <button type="button" class="px-btn sm" id="sb-dl-file">下载</button>
+          <button type="button" class="px-btn sm danger" id="sb-del-file">删除</button>
+        </div>
+      </div>
+      ${canvasBody}`;
+  } else {
+    const isFiltered = Boolean(sb.query) || sb.scope !== "all";
+    editorPaneHTML = `
+      <div class="sb-empty-canvas" id="sb-drop-canvas">
+        ${emptyPlateHTML(
+          isFiltered ? "FILTER_EMPTY" : "WORKSPACE_EMPTY",
+          isFiltered ? "当前筛选无匹配文件" : "工作区目录为空",
+          isFiltered ? "清空过滤词或切换路径范围" : "点击顶部「新建」/「上传」，或拖入文件至此",
+        )}
+      </div>`;
+  }
+
+  setHtml(
+    el,
+    `
+    ${stageHeaderHTML("sandbox", state, sbHeadRight)}
+    <section class="sb-topbar m-stagger" style="--row-i:1">
+      <div class="sb-topbar-left">
+        <div class="px-seg sb-pool-seg">
+          ${poolSwitcherHTML}
+          <button type="button" class="px-seg-btn sb-pool-add" id="sb-new-pool" ${sb.resources.length >= sb.capacity ? "disabled" : ""}>+ 新建池</button>
+          ${sb.layerfsConfigured ? `<button type="button" class="px-seg-btn sb-pool-add" id="sb-new-layerfs" ${sb.resources.length >= sb.capacity ? "disabled" : ""}>+ LayerFS 池</button>` : ""}
+        </div>
+        <div class="px-seg sb-mode-seg">
+          <button type="button" class="px-seg-btn ${storageMode === "scratch" ? "is-on" : ""}" data-sb-mode="scratch">/scratch</button>
+          <button type="button" class="px-seg-btn ${storageMode === "layerfs" ? "is-on" : ""}" data-sb-mode="layerfs">r2:// LayerFS</button>
+        </div>
+        <div class="sb-path-pill" title="${escapeHtml(`${storageRoot}/${activeWs.id}/${curDirPath}`)}">
+          <span class="sb-path-root">${escapeHtml(storageRoot)}</span>
+          <span class="sb-path-sep">/</span>
+          <span class="sb-path-cur">${escapeHtml(curDirPath === "/" ? "" : curDirPath)}</span>
+          <span class="sb-path-count">${wsFiles.length} / ${wsAllFiles.length} 项 · ${escapeHtml(sb.sizeLabel)}</span>
+        </div>
+      </div>
+      <div class="sb-topbar-actions">
+        <input type="file" id="sb-file-input" hidden>
+        <button type="button" class="px-btn sm" id="sb-new-file">+ 新建</button>
+        <button type="button" class="px-btn sm accent" id="sb-upload">上传</button>
+        <button type="button" class="px-btn sm" id="sb-refresh">刷新</button>
+      </div>
+    </section>
+    <div class="fs-canvas is-fill m-stagger" style="--row-i:2">
+      <div class="fs-split is-fill sb-split">
+        <aside class="fs-card sb-tree-pane">
+          <div class="sb-tree-controls">
+            <input type="search" class="px-input" id="sb-q" value="${escapeHtml(sb.query)}" placeholder="搜索文件或目录…">
+            <div class="px-seg sb-scope-seg">
+              ${scopeItems
+                .map(([k, lbl]) => `<button type="button" class="px-seg-btn ${sb.scope === k ? "is-on" : ""}" data-sb-sc="${k}">${escapeHtml(lbl)}</button>`)
+                .join("")}
+            </div>
+          </div>
+          <div class="sb-tree-scroll" data-scroll-key="sb-files">
+            ${treeHTML}
+          </div>
+          <button type="button" class="sb-dropzone" id="sb-dropzone">
+            <span class="sb-dropzone-title">拖入或点击上传文件</span>
+            <span class="sb-dropzone-sub">写入 home/uploads/</span>
+          </button>
+        </aside>
+        <section class="fs-card sb-editor-pane">
+          ${editorPaneHTML}
+        </section>
+      </div>
+    </div>
+    ${stageJouleFootHTML("sandbox", [{ label: "查占用", prompt: "检查 r2 与 scratch", reply: `${wsAllFiles.length} 文件 · ${activeWs.size} (${activeWs.storage})` }], ctx.replies)}`,
+  );
+
+  el.querySelectorAll<HTMLElement>("[data-ws-del]").forEach((delEl) =>
+    delEl.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const targetId = delEl.dataset.wsDel;
+      if (targetId) void ctx.sync.deleteSandboxResource(targetId);
+    }),
+  );
+  el.querySelectorAll<HTMLElement>("[data-ws]").forEach((poolEl) =>
+    poolEl.addEventListener("click", () => {
+      const targetId = poolEl.dataset.ws;
+      if (!targetId) return;
+      sb.selectedKey = null;
+      sb.editing = false;
+      sb.confirmAction = null;
+      renamingKey = null;
+      void ctx.sync.loadWorkspace(targetId);
+    }),
+  );
+  el.querySelector("#sb-new-pool")?.addEventListener("click", () => {
+    void ctx.sync.createSandboxResource(`沙箱-${sb.resources.length + 1}`, "scratch");
+  });
+  el.querySelector("#sb-new-layerfs")?.addEventListener("click", () => {
+    void ctx.sync.createSandboxResource(`LayerFS-${sb.resources.length + 1}`, "layerfs");
+  });
+  el.querySelectorAll<HTMLElement>("[data-sb-mode]").forEach((modeEl) =>
+    modeEl.addEventListener("click", () => {
+      const mode = modeEl.dataset.sbMode;
+      if (mode === "scratch" || mode === "layerfs") void ctx.sync.changeSandboxStorage(mode);
+    }),
+  );
+  el.querySelectorAll<HTMLElement>("[data-sb-sc]").forEach((scEl) =>
+    scEl.addEventListener("click", () => {
+      const nextScope = scEl.dataset.sbSc;
+      if (nextScope === "all" || nextScope === "home" || nextScope === "other") {
+        sb.scope = nextScope;
+        ctx.refresh();
+      }
+    }),
+  );
+  el.querySelector<HTMLInputElement>("#sb-q")?.addEventListener("input", (e) => {
+    sb.query = (e.target as HTMLInputElement).value;
+    ctx.refresh();
+  });
+  el.querySelectorAll<HTMLElement>("[data-sb-file]").forEach((rowEl) =>
+    rowEl.addEventListener("click", () => {
+      const key = rowEl.dataset.sbFile;
+      if (key) {
+        renamingKey = null;
+        void ctx.sync.loadWorkspaceFile(key);
+      }
+    }),
+  );
+
+  const editorEl = el.querySelector<HTMLTextAreaElement>("#sb-editor");
+  const gutterEl = el.querySelector<HTMLElement>(".sb-gutter");
+  const statEl = el.querySelector<HTMLElement>("[data-sb-stat]");
+  const dirtyEl = el.querySelector<HTMLElement>(".sb-editor-foot > :last-child");
+  let lastLineCount = editorEl ? (editorEl.value.length === 0 ? 1 : editorEl.value.split("\n").length) : 0;
+
+  editorEl?.addEventListener("scroll", () => {
+    if (gutterEl) gutterEl.scrollTop = editorEl.scrollTop;
+  });
+  editorEl?.addEventListener("input", (e) => {
+    const val = (e.target as HTMLTextAreaElement).value;
+    sb.editing = true;
+    sb.draftText = val;
+    const stats = computeTextStats(val);
+    if (gutterEl && stats.lines !== lastLineCount) {
+      lastLineCount = stats.lines;
+      setHtml(gutterEl, lineNumbersHTML(stats.lines));
+    }
+    if (statEl) statEl.textContent = `${stats.lines} 行 · ${stats.chars} 字符 · ${stats.bytesLabel}`;
+    if (dirtyEl) {
+      dirtyEl.textContent = "未保存修改";
+      dirtyEl.className = "mono sb-dirty-flag";
+    }
+  });
+
+  el.querySelector("#sb-save-file")?.addEventListener("click", (e) => {
+    if (!activeFile) return;
+    ctx.burst(e.currentTarget as Element);
+    const val = editorEl?.value ?? "";
+    void ctx.sync.saveWorkspaceFile(activeFile.key, val);
+  });
+  el.querySelector("#sb-rename-file")?.addEventListener("click", () => {
+    if (!activeFile || activeFile.kind !== "text") return;
+    renamingKey = activeFile.key;
+    ctx.refresh();
+    el.querySelector<HTMLInputElement>("#sb-rename-input")?.select?.();
+  });
+  el.querySelector("#sb-rename-cancel")?.addEventListener("click", () => {
+    renamingKey = null;
+    ctx.refresh();
+  });
+  el.querySelector("#sb-rename-form")?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    if (!activeFile) return;
+    const renameEl = el.querySelector<HTMLInputElement>("#sb-rename-input");
+    const nextKey = renameEl?.value.trim().replace(/^\/+/, "") ?? "";
+    renamingKey = null;
+    if (!nextKey || nextKey === activeFile.key) {
+      ctx.refresh();
+      return;
+    }
+    const content = sb.editing ? sb.draftText : activeFile.content;
+    const oldKey = activeFile.key;
+    void (async () => {
+      const saved = await ctx.sync.saveWorkspaceFile(nextKey, content);
+      if (saved) await ctx.sync.deleteWorkspaceFile(oldKey);
+    })();
+  });
+  el.querySelector("#sb-dl-file")?.addEventListener("click", () => {
+    if (activeFile) void ctx.sync.downloadWorkspaceFile(activeFile.key);
+  });
+  el.querySelector("#sb-del-file")?.addEventListener("click", () => {
+    if (activeFile) void ctx.sync.deleteWorkspaceFile(activeFile.key);
+  });
+  el.querySelector("#sb-new-file")?.addEventListener("click", () => {
+    const key = `home/notes/note-${Date.now().toString().slice(-3)}.md`;
+    void ctx.sync.saveWorkspaceFile(key, "# Note\n");
+  });
+  el.querySelector("#sb-refresh")?.addEventListener("click", () => {
+    void ctx.sync.loadWorkspace(activeWs.id);
+  });
+
+  const uploadFileEl = el.querySelector<HTMLInputElement>("#sb-file-input");
+  el.querySelector("#sb-upload")?.addEventListener("click", () => uploadFileEl?.click());
+  const dropzoneEl = el.querySelector<HTMLElement>("#sb-dropzone");
+  dropzoneEl?.addEventListener("click", () => uploadFileEl?.click());
+  uploadFileEl?.addEventListener("change", () => {
+    const fileObj = uploadFileEl.files?.[0];
+    if (!fileObj) return;
+    void ctx.sync.uploadWorkspaceFile(`home/uploads/${fileObj.name}`, fileObj, fileObj.type || "application/octet-stream");
+  });
+
+  const bindDropTarget = (targetEl: HTMLElement | null) => {
+    if (!targetEl) return;
+    targetEl.addEventListener("dragover", (e) => {
+      e.preventDefault();
+      targetEl.classList.add("is-dragover");
+    });
+    targetEl.addEventListener("dragleave", () => {
+      targetEl.classList.remove("is-dragover");
+    });
+    targetEl.addEventListener("drop", (e) => {
+      e.preventDefault();
+      targetEl.classList.remove("is-dragover");
+      const fileObj = e.dataTransfer?.files?.[0];
+      if (!fileObj) return;
+      void ctx.sync.uploadWorkspaceFile(`home/uploads/${fileObj.name}`, fileObj, fileObj.type || "application/octet-stream");
+    });
+  };
+  bindDropTarget(dropzoneEl);
+  bindDropTarget(el.querySelector<HTMLElement>("#sb-drop-canvas"));
+
+  el.querySelector("#sb-stop")?.addEventListener("click", () => {
+    if (sb.confirmAction !== "stop") {
+      sb.confirmAction = "stop";
+      ctx.refresh();
+      return;
+    }
+    void ctx.sync.resetSandboxRuntime();
+  });
+  el.querySelector("#sb-clear")?.addEventListener("click", () => {
+    if (sb.confirmAction !== "clear") {
+      sb.confirmAction = "clear";
+      ctx.refresh();
+      return;
+    }
+    void ctx.sync.clearSandboxScratch();
+  });
+  el.querySelector("#sb-gc")?.addEventListener("click", () => {
+    if (sb.confirmAction !== "gc") {
+      sb.confirmAction = "gc";
+      ctx.refresh();
+      return;
+    }
+    void ctx.sync.gcSandbox();
+  });
+
+  const imgEl = el.querySelector<HTMLImageElement>(".sb-img-preview img");
+  const imgDimEl = el.querySelector<HTMLElement>("[data-sb-img-dim]");
+  if (imgEl && imgDimEl) {
+    const syncImgDims = () => {
+      if (imgEl.naturalWidth > 0 && imgEl.naturalHeight > 0) {
+        imgDimEl.textContent = `${imgEl.naturalWidth}×${imgEl.naturalHeight}`;
+      }
+    };
+    if (imgEl.complete) syncImgDims();
+    else imgEl.addEventListener("load", syncImgDims, { once: true });
+  }
+}

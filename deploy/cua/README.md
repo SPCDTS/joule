@@ -21,8 +21,8 @@ Linux amd64 可从 [Relay 构建工作流](../../.github/workflows/build-cua-rel
 2. 将本目录的四个 `.service` 文件安装到 `/etc/systemd/system/` 并运行 `systemctl daemon-reload`。在 `/etc/cs-agent/cua/` 建立 `relays/` 和 `spaces/`，目录仅准 root 访问。以下凭据文件均由 root 持有，权限为 `0600`。
 3. 每台设备准备两个独立、随机的秘密。*注册令牌*只给该设备和它的 Relay，放入 `relays/18181.token` 或 `relays/18182.token`，每个文件恰好一行。*设备令牌*供设备验证目录请求，稍后写入对应的 `spaces/<目录端口>.env`。可使用密码管理器分发。令牌应直接写入受保护的文件，避免终端输出和命令行参数。
 4. 按表填写 [Caddyfile](Caddyfile)。域名应直接解析到控制机，公网只开放 443/TCP。若与其他站点共用 Caddy，按下节核对完整配置与监听端口。运行 `systemctl enable --now cua-relay@18181 cua-relay@18182 cua-directory`。
-5. 在 Joule 管理台「模型与接入 → Cua 设备」输入 VPS 桥令牌，点「启用 Cua」。首次可用密码管理器生成 64 个随机十六进制字符。管理台会登记 `cua`、保存加密凭据并显示该桥的 WSS 地址。此时可关闭页面，启用请求已经保存。
-6. 在 VPS 把页面上的 WSS 地址和同一枚令牌写入 `/etc/cs-agent/cua/bridge.env`，格式如下，再运行 `systemctl enable --now cua-directory-bridge`。桥连接后 Joule 自动检测并启用下表的执行工具以及 `list_spaces`、`list_tools`。首次握手失败会在重连时或五分钟内重试。需要自选工具或只读限制的管理员可使用「+ 接入或管理远程 MCP 服务」手工配置。
+5. 在 Joule 管理台「MCP → 设备」输入 32～256 位 VPS 桥令牌并点击「保存桥令牌」。首次可用密码管理器生成 64 个随机十六进制字符。管理台会登记 `cua`、保存加密凭据并显示该桥的 Bridge URL（WSS 地址）。此时可关闭页面，启用请求已经保存。
+6. 在 VPS 把页面上的 WSS 地址和同一枚令牌写入 `/etc/cs-agent/cua/bridge.env`，格式如下，再运行 `systemctl enable --now cua-directory-bridge`。桥连接后 Joule 自动检测并启用下表的执行工具以及 `list_spaces`、`list_tools`。首次握手失败会在重连时或五分钟内重试。需要自选工具或只读限制的管理员可在「MCP → MCP → + 添加 MCP Server」手工配置或调整工具权限。
 
 ```ini
 REVERSE_MCP_URL=wss://agent.example.org/mcp/reverse/cua
@@ -91,7 +91,7 @@ tls {
 
 ## 管理台添加设备
 
-VPS 首次启用管理台配对后，管理员只需在「模型与接入 → Cua 设备」点「+ 添加桌面设备」，在待接入卡片选择 macOS 或 Windows x64 并把生成的命令私下交给设备持有者（也可在主人私聊或管理台主人会话调用 `cua_pair_device` 工具生成一次性命令与二维码）。在设备端 Mac 终端或 Windows PowerShell 运行命令并保持窗口打开后，管理台刷新设备列表并按需启用工具即可在主人工作线程调用。命令仅下载固定版本的原生客户端并核对 SHA-256，使用当前用户身份运行。Windows 使用组织允许的 PowerShell 脚本执行策略。
+VPS 首次启用管理台配对后，管理员只需在「MCP → 设备」点击「+ 生成配对命令」，在待领配对券卡片选择 `macOS` 或 `Windows` 并把生成的命令私下交给设备持有者（也可在主人私聊或管理台主人会话调用 `cua_pair_device` 工具生成一次性命令与二维码）。在设备端 Mac 终端或 Windows PowerShell 运行命令并保持窗口打开后，管理台刷新设备列表并在「MCP → MCP」按需启用工具即可在主人工作线程调用。命令仅下载固定版本的原生客户端并核对 SHA-256，使用当前用户身份运行。Windows 使用组织允许的 PowerShell 脚本执行策略。
 
 配对码由 Joule 签发，十分钟内可在一台设备上兑换。VPS 在兑换时创建该设备专属的两枚随机凭据。设备通过 HTTPS 领取凭据，之后始终使用原生 `cua-spacesd join` 连接 Relay。重复执行同一命令可以恢复传输失败的领取。连接成功后可用终端给出的本机命令重连，配对码到期也不影响重连。Mac 的本地文件位于 `~/Library/Application Support/joule/cua/`，Windows 文件位于 `%LOCALAPPDATA%\joule\cua\`（旧版 `cs-agent/cua/` 目录会在运行时自动迁移）。
 
@@ -131,7 +131,7 @@ MACHINE_ID=computer-alpha
 CUA_ENV_TOKEN=<设备专属令牌>
 ```
 
-运行 `systemctl start cua-directory-register@18281`，仅在设备已加入且能力握手成功后登记该条目。Cua 默认采用 `GetCapabilities.hostname` 作为设备卡名称。旧版曾显式指定名称时，安装新版 register unit、运行 `systemctl daemon-reload`，然后对仍在线的设备重新执行同一个 register 服务即可刷新名称。Space ID 和配对凭据保持有效。第二台设备使用另一份文件和端口。到 Joule 管理台「模型与接入 → Cua 设备」，点「刷新设备」，核对设备名与完整 Space ID；Cua 设备仅向主人工作线程（`owner`、`work:*` 与授权子任务）开放，无需按群聊或私聊逐个分配。列表中的状态反映 Cua 最近的握手结果。管理台可另设显示名（支持中文），清除显示名后恢复设备默认名称。模型按完整 Space ID 调用设备。
+运行 `systemctl start cua-directory-register@18281`，仅在设备已加入且能力握手成功后登记该条目。Cua 默认采用 `GetCapabilities.hostname` 作为设备卡名称。旧版曾显式指定名称时，安装新版 register unit、运行 `systemctl daemon-reload`，然后对仍在线的设备重新执行同一个 register 服务即可刷新名称。Space ID 和配对凭据保持有效。第二台设备使用另一份文件和端口。到 Joule 管理台「MCP → 设备」，核对设备名与完整 Space ID；Cua 设备仅向主人工作线程（`owner`、`work:*` 与授权子任务）开放，无需按群聊或私聊逐个分配。列表中的状态反映 Cua 最近的握手结果。管理台可点击「改名」设置中文显示名，清除显示名后恢复设备默认名称。模型按完整 Space ID 调用设备。
 
 ## 为设备启用执行能力（Shell、后台任务、写文件与完整桌面）
 
@@ -153,7 +153,7 @@ http://127.0.0.1:18281 {
 | `space_write` | 原子写文本到指定绝对路径并自动创建父目录（底层走 `FilesystemService` 上传） | 单次 `content` UTF-8 ≤ 256 KiB |
 | `call_tool` | 透传 `service="driver"` 的完整桌面工具与参数（查询、截图、点击、键入、窗口控制等） | 返回的截图（PNG/JPEG/WebP/GIF）经魔数校验并自动存入当前会话媒体库，给出 `imageId`/`imageIds` |
 
-先在管理台核对设备在线状态，再为 `cua` **重新检测（probe）并启用**所需工具。如果从仅开放目录/只读窗口的旧版本升级，未重新检测直接启用 `space_bash` 或完整 `call_tool` 会返回 `probe_required`。重新检测新契约后启用即可；管理员也可随时为 `call_tool` 勾选「仅允许只读桌面查询」或为 `space_job` 勾选「仅允许查询后台任务」，将已有授权收紧回只读模式（并自动使旧子任务快照失效）。普通 QQ 群聊、外部私聊、外部邮件与被动事件回合不可调用上述设备工具。
+先在管理台核对设备在线状态，再进入「MCP → MCP」为 `cua` **重新点击「探测」并启用**所需工具。如果从仅开放目录或只读窗口的旧版本升级，未重新探测直接启用 `space_bash` 或完整 `call_tool` 会返回 `probe_required`。重新探测新契约后启用即可；管理员也可随时为 `call_tool` 或 `space_job` 开启「只读」限制，将已有授权收紧回只读模式（并自动使旧子任务快照失效）。普通 QQ 群聊、外部私聊、外部邮件与被动事件回合不可调用上述设备工具。
 
 为保护控制机（VPS）本地文件系统与系统安全，反向桥刻意拒绝宿主与设备之间搬运 VPS 本地文件的工具（`upload`、`download`、`send_file`）。要回退某台设备回目录模式，只需移除该回环站点的 `import device-execution`，校验并重载 Caddy。
 

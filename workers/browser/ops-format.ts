@@ -178,3 +178,19 @@ export function parseRruleToPreset(rrule: string): Partial<SchedulePreset> {
   }
   return { mode: "custom", custom: clean };
 }
+
+function escapeSingleQuoted(raw: string, style: "ps" | "sh"): string {
+  return style === "ps" ? raw.replace(/'/g, "''") : raw.replace(/'/g, "'\\''");
+}
+
+/** 生成跨平台 Cua 桌面配对一次性命令，确保 Windows 与 macOS 均传入必需的 Origin 与 Ticket。 */
+export function formatCuaPairingCommand(platform: "mac" | "win", origin: string, ticket: string): string {
+  if (platform === "win") {
+    const psOrigin = escapeSingleQuoted(origin, "ps");
+    const psTicket = escapeSingleQuoted(ticket, "ps");
+    return `$p = Join-Path $env:TEMP ([guid]::NewGuid().ToString() + '.ps1'); try { Invoke-WebRequest -ErrorAction Stop -UseBasicParsing '${psOrigin}/cua/join/windows.ps1' -OutFile $p; & $p -Origin '${psOrigin}' -Ticket '${psTicket}' } finally { Remove-Item -LiteralPath $p -ErrorAction SilentlyContinue }`;
+  }
+  const shOrigin = escapeSingleQuoted(origin, "sh");
+  const shTicket = escapeSingleQuoted(ticket, "sh");
+  return `(p=$(mktemp) || exit 1; trap 'rm -f "$p"' EXIT; curl -fsS '${shOrigin}/cua/join/mac.sh' -o "$p" && /bin/bash "$p" '${shOrigin}' '${shTicket}')`;
+}

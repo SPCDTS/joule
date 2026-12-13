@@ -44,7 +44,7 @@ npm --prefix runner start -- run --config D:\windows-mcp-state\config.json
 
 ### Cloudflare Tunnel 与管理台接入
 
-配置 Tunnel 将专用 HTTPS 域名转发到 `http://127.0.0.1:7791`（`httpHostHeader: localhost:7791`），其余路径返回 404。在管理台「模型与接入 → MCP 服务」登记 `https://<域名>/mcp`、选择 Token 认证填写 `WINDOWS_MCP_TOKEN`，检测后勾选全部 6 个 `env_*` 工具并启用（仅 `env_list`、`env_status`、`env_job_get` 标记为只读）。
+配置 Tunnel 将专用 HTTPS 域名转发到 `http://127.0.0.1:7791`（`httpHostHeader: localhost:7791`），其余路径返回 404。在管理台「MCP → MCP → + 添加 MCP Server」登记 `https://<域名>/mcp`、选择 `Token` 认证并保存，随后在右侧「凭据配置」填写 `WINDOWS_MCP_TOKEN`（`Authorization` 头），点击「探测」后允许全部 6 个 `env_*` 工具并启用（仅 `env_list`、`env_status`、`env_job_get` 标记为「只读」）。
 
 ## Agent 调用流程、单主人隔离与账本
 

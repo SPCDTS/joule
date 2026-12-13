@@ -1,0 +1,284 @@
+/* events module styles (D11 focal hierarchy) */
+
+#module-stage[data-module="events"] .ev-inst-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  flex: 0 0 auto;
+}
+
+#module-stage[data-module="events"] .ev-inst-card {
+  cursor: pointer;
+  gap: 10px;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+
+#module-stage[data-module="events"] .ev-inst-card:hover {
+  border-color: rgba(114, 213, 255, 0.36);
+}
+
+#module-stage[data-module="events"] .ev-inst-card.is-on {
+  border-color: var(--accent);
+  background: rgba(18, 28, 44, 0.9);
+}
+
+#module-stage[data-module="events"] .ev-inst-card.is-err {
+  border-color: rgba(255, 90, 54, 0.5);
+}
+
+#module-stage[data-module="events"] .ev-inst-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--muted);
+}
+
+#module-stage[data-module="events"] .ev-inst-primary {
+  font-family: var(--mono);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+#module-stage[data-module="events"] .ev-gh-form {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+#module-stage[data-module="events"] .ev-gh-form .px-input {
+  flex: 1 1 150px;
+  min-width: 120px;
+}
+
+#module-stage[data-module="events"] .ev-feed-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  background: rgba(9, 13, 20, 0.85);
+  border: 1px solid rgba(114, 213, 255, 0.12);
+  border-radius: 2px;
+  font-size: 13px;
+}
+
+#module-stage[data-module="events"] .ev-feed-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+#module-stage[data-module="events"] .ev-feed-title {
+  font-family: var(--mono);
+  font-size: 13px;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#module-stage[data-module="events"] .ev-mail-bar {
+  padding: 10px 14px;
+}
+
+#module-stage[data-module="events"] .ev-compose-drawer {
+  flex: 0 0 auto;
+  border-color: var(--accent-line);
+  background: rgba(14, 22, 34, 0.92);
+}
+
+#module-stage[data-module="events"] .ev-compose-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+#module-stage[data-module="events"] .ev-compose-fields {
+  display: grid;
+  grid-template-columns: minmax(200px, 1fr) minmax(220px, 1.2fr);
+  gap: 8px;
+}
+
+#module-stage[data-module="events"] .ev-compose-form .px-textarea {
+  min-height: 110px;
+  max-height: 220px;
+  font-size: 13px;
+}
+
+#module-stage[data-module="events"] .ev-letter-item {
+  width: 100%;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  background: rgba(9, 13, 20, 0.84);
+  border: 1px solid rgba(114, 213, 255, 0.12);
+  border-radius: 2px;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+
+#module-stage[data-module="events"] .ev-letter-item:hover {
+  border-color: rgba(114, 213, 255, 0.34);
+}
+
+#module-stage[data-module="events"] .ev-letter-item.is-on {
+  border-color: var(--accent);
+  background: rgba(18, 28, 44, 0.92);
+}
+
+#module-stage[data-module="events"] .ev-letter-peer {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+#module-stage[data-module="events"] .ev-letter-subj {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+#module-stage[data-module="events"] .ev-letter-pane {
+  gap: 12px;
+}
+
+#module-stage[data-module="events"] .ev-letter-body {
+  flex: 1 1 auto;
+  min-height: 140px;
+  padding: 14px 16px;
+  background: rgba(8, 11, 18, 0.9);
+  border: 1px solid rgba(114, 213, 255, 0.12);
+  border-radius: 2px;
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--ink);
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-y: auto;
+  user-select: text;
+}
+
+#module-stage[data-module="events"] .ev-timeline-card {
+  flex: 1 1 0;
+  min-height: 200px;
+  overflow: hidden;
+}
+
+#module-stage[data-module="events"] .ev-timeline-card > .fs-stream {
+  flex: 1 1 0;
+}
+
+#module-stage[data-module="events"] .ev-tl-item {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px 10px 14px;
+  background: rgba(9, 13, 20, 0.84);
+  border: 1px solid rgba(114, 213, 255, 0.12);
+  border-left: 3px solid var(--accent-line);
+  border-radius: 2px;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+
+#module-stage[data-module="events"] .ev-tl-item:hover {
+  border-color: rgba(114, 213, 255, 0.34);
+}
+
+#module-stage[data-module="events"] .ev-tl-item.is-err {
+  border-left-color: var(--danger);
+}
+
+#module-stage[data-module="events"] .ev-tl-item.is-warn {
+  border-left-color: var(--amber);
+}
+
+#module-stage[data-module="events"] .ev-tl-item.is-on {
+  background: rgba(18, 28, 44, 0.9);
+  border-color: var(--accent-line);
+}
+
+#module-stage[data-module="events"] .ev-tl-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+#module-stage[data-module="events"] .ev-tl-summary {
+  font-family: var(--mono);
+  font-size: 13px;
+  color: var(--ink);
+  word-break: break-word;
+}
+
+#module-stage[data-module="events"] .ev-audit-inspector {
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+#module-stage[data-module="events"] .ev-audit-raw {
+  margin: 0;
+  padding: 10px 12px;
+  background: #070a10;
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--muted);
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 200px;
+  overflow-y: auto;
+  user-select: text;
+}
+
+@media (max-width: 820px) {
+  #module-stage[data-module="events"] .ev-inst-grid,
+  #module-stage[data-module="events"] .ev-compose-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  #module-stage[data-module="events"] .ev-timeline-card {
+    flex: 0 0 auto;
+    overflow: visible;
+  }
+
+  #module-stage[data-module="events"] .ev-timeline-card > .fs-stream {
+    flex: 0 0 auto;
+    overflow: visible;
+  }
+}
+
+#module-stage[data-module="events"] .fs-card,
+#module-stage[data-module="events"] .ev-timeline-card {
+  contain: layout style;
+}
+
+#module-stage[data-module="events"] .ev-tl-item {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 48px;
+}

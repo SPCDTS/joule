@@ -1,22 +1,81 @@
 import { createHash } from "node:crypto";
-import { build } from "esbuild";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = new URL("../", import.meta.url);
 const rootDir = fileURLToPath(root);
 const virtualOutDir = resolve(rootDir, ".virtual-admin");
-const shortHash = data => createHash("sha256").update(data).digest("hex").slice(0, 10);
+const shortHash = (data) => createHash("sha256").update(data).digest("hex").slice(0, 10);
+const commit = (process.env.JOULE_COMMIT || "dev").replace(/[^A-Za-z0-9._-]/g, "").slice(0, 7) || "dev";
+const cachePath = join(rootDir, "node_modules/.cache/joule-build-admin.json");
 
+async function collectFiles(dir, out) {
+  const entries = await readdir(dir, { withFileTypes: true });
+  await Promise.all(entries.map(async (entry) => {
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) await collectFiles(full, out);
+    else if (entry.isFile()) out.push(full);
+  }));
+}
+
+async function computeManifestHash() {
+  const inputFiles = [
+    join(rootDir, "src/shared/page-size.ts"),
+    join(rootDir, "scripts/build-admin.mjs"),
+  ];
+  await Promise.all([
+    collectFiles(join(rootDir, "browser"), inputFiles),
+    collectFiles(resolve(rootDir, "../site"), inputFiles),
+    collectFiles(join(rootDir, "device"), inputFiles),
+  ]);
+  const sorted = inputFiles
+    .map((abs) => ({ abs, rel: relative(rootDir, abs).split("\\").join("/") }))
+    .sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0));
+  const contents = await Promise.all(sorted.map((item) => readFile(item.abs)));
+  const hash = createHash("sha256");
+  hash.update(`commit:${commit}\0`);
+  for (let i = 0; i < sorted.length; i++) {
+    hash.update(sorted[i].rel);
+    hash.update("\0");
+    hash.update(contents[i]);
+    hash.update("\0");
+  }
+  return hash.digest("hex");
+}
+
+const manifestHash = await computeManifestHash();
+const forceRebuild = process.argv.includes("--force");
+
+if (!forceRebuild) {
+  try {
+    const rawStamp = await readFile(cachePath, "utf8");
+    const stamp = JSON.parse(rawStamp);
+    if (stamp?.version === 1 && stamp?.manifest === manifestHash && Array.isArray(stamp?.outputs)) {
+      const required = [
+        join(rootDir, "public/index.html"),
+        join(rootDir, "public/_headers"),
+        join(rootDir, "src/admin/app.generated.ts"),
+        ...stamp.outputs.map((rel) => join(rootDir, rel)),
+      ];
+      await Promise.all(required.map((p) => access(p)));
+      process.exit(0);
+    }
+  } catch {
+    // Cache miss or missing output file: proceed with full build.
+  }
+}
+
+const { build } = await import("esbuild");
 const common = { absWorkingDir: rootDir, bundle: true, minify: true, write: false, legalComments: "none", charset: "utf8", logLevel: "warning" };
-const [result, css, htmlTemplate, landingJs, landingCss, landingTemplate, joulePng, pagination, macJoin, windowsJoin] = await Promise.all([
+const [result, css, modulesCss, htmlTemplate, landingJs, landingCss, landingTemplate, joulePng, pagination, macJoin, windowsJoin] = await Promise.all([
   build({
     ...common, entryPoints: ["browser/main.ts"], splitting: true, metafile: true,
     format: "esm", platform: "browser", target: "es2022", outdir: virtualOutDir,
     entryNames: "app.[hash]", chunkNames: "chunks/[name]-[hash]",
   }),
   build({ ...common, entryPoints: ["browser/admin.css"], loader: { ".css": "css" } }),
+  build({ ...common, entryPoints: ["browser/modules.css"], loader: { ".css": "css" } }),
   readFile(new URL("browser/index.html", root), "utf8"),
   build({ ...common, entryPoints: ["../site/landing.ts"], format: "iife", platform: "browser", target: "es2022" }),
   build({ ...common, entryPoints: ["../site/landing.css"], loader: { ".css": "css" } }),
@@ -60,22 +119,26 @@ for (const imp of result.metafile.outputs[adminEntryOutKey]?.imports ?? []) {
   }
 }
 
+const modulesCssText = modulesCss.outputFiles[0].text.trim();
+const modulesCssPath = `/admin/modules.${shortHash(modulesCssText)}.css`;
+adminAssets[modulesCssPath] = modulesCssText;
+
 const landingJsText = landingJs.outputFiles[0].text;
 const landingJsPath = `/landing.${shortHash(landingJsText)}.js`;
 const joulePngPath = `/joule.${shortHash(joulePng)}.png`;
-const commit = (process.env.JOULE_COMMIT || "dev").replace(/[^A-Za-z0-9._-]/g, "").slice(0, 7) || "dev";
 
-const preloadLinks = adminPreloadPaths.map(path => `<link rel="modulepreload" href="${path}">`).join("\n");
+const preloadLinks = adminPreloadPaths.map((path) => `<link rel="modulepreload" href="${path}">`).join("\n");
 const pageHtml = htmlTemplate
   .replace("/*__ADMIN_CSS__*/", () => css.outputFiles[0].text.trim())
   .replace("__ADMIN_PAGE_SIZE__", pageSize)
   .replace('<link rel="modulepreload" href="__ADMIN_ENTRY__">', preloadLinks)
+  .replaceAll("__ADMIN_MODULES_CSS__", modulesCssPath)
   .replaceAll("__ADMIN_ENTRY__", adminEntryPath)
   .replaceAll("__JOULE_PNG__", joulePngPath);
 
 // 压缩会重命名 $，因此在实际打包的管理台源文件中校验静态元素引用。
-const pageIds = new Set([...htmlTemplate.matchAll(/\sid="([^"]+)"/g)].map(match => match[1]));
-await Promise.all(Object.keys(result.metafile.inputs).filter(path => path.startsWith("browser/")).map(async path => {
+const pageIds = new Set([...htmlTemplate.matchAll(/\sid="([^"]+)"/g)].map((match) => match[1]));
+await Promise.all(Object.keys(result.metafile.inputs).filter((path) => path.startsWith("browser/")).map(async (path) => {
   const source = await readFile(new URL(path, root), "utf8");
   for (const [, , id] of source.matchAll(/(?:^|[^A-Za-z0-9_.])(?:\$|input|btn|dlg|frm|det|inp|sel|area)\(\s*(["'])([^"']+)\1\s*\)/g)) {
     if (!pageIds.has(id)) throw new Error(path + " 引用了页面中不存在的元素 #" + id);
@@ -91,7 +154,7 @@ const landingHtml = landingTemplate
 const adminHtmlEtag = shortHash(pageHtml);
 const adminAssetPaths = Object.keys(adminAssets);
 const publicDir = join(rootDir, "public");
-const CSP = "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+const CSP = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 const headersFile = [
   "/",
   "  Cache-Control: public, max-age=60, stale-while-revalidate=3600",
@@ -113,6 +176,12 @@ const headersFile = [
   "  X-Content-Type-Options: nosniff",
   "",
   "/admin/chunks/*.js",
+  "  Cache-Control: public, max-age=31536000, immutable",
+  `  Content-Security-Policy: ${CSP}`,
+  "  Referrer-Policy: no-referrer",
+  "  X-Content-Type-Options: nosniff",
+  "",
+  "/admin/modules.*.css",
   "  Cache-Control: public, max-age=31536000, immutable",
   `  Content-Security-Policy: ${CSP}`,
   "  Referrer-Policy: no-referrer",
@@ -152,6 +221,7 @@ await writeFile(
   + "export const LANDING_JS_PATH = " + JSON.stringify(landingJsPath) + ";\n"
   + "export const ADMIN_PAGE_HTML = " + JSON.stringify(pageHtml) + ";\n"
   + "export const ADMIN_ENTRY_PATH = " + JSON.stringify(adminEntryPath) + ";\n"
+  + "export const ADMIN_MODULES_CSS_PATH = " + JSON.stringify(modulesCssPath) + ";\n"
   + "export const ADMIN_PRELOAD_PATHS: string[] = " + JSON.stringify(adminPreloadPaths) + ";\n"
   + "export const ADMIN_ASSET_PATHS: string[] = " + JSON.stringify(adminAssetPaths) + ";\n"
   + "export const ADMIN_HTML_ETAG = " + JSON.stringify(adminHtmlEtag) + ";\n"
@@ -159,3 +229,14 @@ await writeFile(
   + "export const CUA_WINDOWS_JOIN = " + JSON.stringify(windowsJoin) + ";\n",
   "utf8",
 );
+
+const outputs = [
+  "public/index.html",
+  `public/${landingJsPath.slice(1)}`,
+  `public/${joulePngPath.slice(1)}`,
+  "public/favicon.ico",
+  "public/_headers",
+  ...adminAssetPaths.map((p) => `public/${p.slice(1)}`),
+];
+await mkdir(dirname(cachePath), { recursive: true });
+await writeFile(cachePath, JSON.stringify({ version: 1, manifest: manifestHash, outputs }), "utf8");

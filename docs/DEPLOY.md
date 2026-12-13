@@ -17,7 +17,7 @@ npm run check
 
 部署必须显式选择档案。复制 `workers/deployments/example.json` 为被 Git 忽略的 `my.local.json`，填写自己的 Worker 名称、PUBLIC_ORIGIN、routes 和 R2 桶；可在 vars 中补 Gmail 推送配置，生产也可配置可选 `tail_consumers`。`production.json` 只描述本仓库既有生产实例，CI 显式选择它，既有 Worker、R2 和 DO 数据身份保持不变。新部署不能直接沿用该档案。
 
-正式部署会为档案中的 PUBLIC_ORIGIN 登记或复用 Cloudflare 私有 OAuth 客户端。首次登记需提供部署账户的 `CLOUDFLARE_ACCOUNT_ID` 和含 OAuth Clients Write 权限的 `CLOUDFLARE_API_TOKEN`。已登记的实例可以把公开的 `DEVICE_CLOUDFLARE_OAUTH_CLIENT_ID` 固定在档案 vars 中，后续发布可使用日常部署权限。生成的 `workers/wrangler.deploy.json` 含本次使用的 client ID。实例主人上线后在「模型与接入 → MCP 服务 → Cloudflare 账户管理」授权账户。保留原 OAuth 回调 `/admin/devices/cloudflare/callback` 供既有客户端使用。主人会话可查询授权范围内的 DNS、Tunnel、Workers 与 R2 摘要。创建 DNS 记录、R2 桶或清缓存由主人在管理台逐项批准。
+正式部署会为档案中的 PUBLIC_ORIGIN 登记或复用 Cloudflare 私有 OAuth 客户端。首次登记需提供部署账户的 `CLOUDFLARE_ACCOUNT_ID` 和含 OAuth Clients Write 权限的 `CLOUDFLARE_API_TOKEN`。已登记的实例可以把公开的 `DEVICE_CLOUDFLARE_OAUTH_CLIENT_ID` 固定在档案 vars 中，后续发布可使用日常部署权限。生成的 `workers/wrangler.deploy.json` 含本次使用的 client ID。实例主人上线后在「MCP → Cloudflare」授权账户。保留原 OAuth 回调 `/admin/devices/cloudflare/callback` 供既有客户端使用。主人会话可查询授权范围内的 DNS、Tunnel、Workers 与 R2 摘要。创建 DNS 记录、R2 桶或清缓存由主人在管理台逐项批准。
 
 `npm run deploy -- deployments/my.local.json` 会合并基础配置生成被 Git 忽略的 `workers/wrangler.deploy.json`，然后调用 Wrangler。漏填档案或保留示例域名会在联网前失败。不要手改生成文件或删迁移。
 
@@ -28,13 +28,13 @@ npm run check
 1. 在 Cloudflare Email Service 为选定域名接入 Email Routing 和 Email Sending，并按控制台提示验证 DNS。已有其他邮箱服务的域名应先核对 MX 记录。[接入收信](https://developers.cloudflare.com/email-service/get-started/route-emails/) · [接入发信](https://developers.cloudflare.com/email-service/get-started/send-emails/)
 2. 在 GitHub 的 `workers` 部署环境设置变量 `MAIL_DOMAIN`（例如 `mail.example.com`）和 `MAIL_ZONE_ID`（所属 DNS 区域的 ID）。本地部署也可在部署档案的 `vars` 中填写。部署脚本根据实际 Worker 名称配置路由目标，并添加 `MAILER` 发信绑定。
 3. 创建仅限目标 Zone、具有 **Email Routing Rules Write** 权限的 API 令牌，在 Joule Worker 的 Secrets 中保存为 `MAIL_ROUTING_TOKEN`。此令牌用于管理员点击创建时登记精确地址规则。[路由 API](https://developers.cloudflare.com/api/resources/email_routing/subresources/rules/methods/create/)
-4. 完成部署后，进入「任务与事件 → Joule 邮箱」，填写邮箱名称并点击「创建邮箱」。之后每个新地址均在此创建。Workers Free 可主动发给账号内已验证的目的地址，主动发给其他收件人需要 Workers Paid。[套餐说明](https://developers.cloudflare.com/email-service/platform/pricing/)
+4. 完成部署后，进入「事件源 → Joule 邮箱」，填写邮箱前缀并点击「+」创建邮箱。之后每个新地址均在此创建。Workers Free 可主动发给账号内已验证的目的地址，主动发给其他收件人需要 Workers Paid。[套餐说明](https://developers.cloudflare.com/email-service/platform/pricing/)
 
 ## 连接主人的 Outlook 邮箱
 
 1. 在 Microsoft Entra 的「应用注册」中新建应用。若选择「任何组织目录中的账户和个人 Microsoft 账户」，使用默认登录入口即可。若选择仅个人 Microsoft 账户（Outlook.com 或 Hotmail），将 Worker 的 `OUTLOOK_TENANT_ID` 设为 `consumers`；组织单租户应用则填该组织的目录（租户）ID。在「身份验证」添加 **Web** 平台，重定向 URI 精确填写 `https://<PUBLIC_ORIGIN 的主机名>/admin/`，保留末尾斜杠。使用授权码流程与 PKCE。[注册应用](https://learn.microsoft.com/entra/identity-platform/quickstart-register-app)
 2. 在「API 权限」选择 Microsoft Graph **委托权限**。申请 `User.Read` 核验本人邮箱、`Mail.Read` 读取收件箱、`Mail.Send` 从本人地址发送；登录时还会请求 `offline_access` 以便后台续期。组织禁用了用户同意时，由租户管理员批准。此集成绑定一个主人邮箱。[Graph 权限](https://learn.microsoft.com/graph/permissions-reference)
-3. 在「证书和密码」创建客户端密码。对目标 Worker 分别执行 `npx wrangler secret put OUTLOOK_CLIENT_ID --config wrangler.deploy.json` 和 `npx wrangler secret put OUTLOOK_CLIENT_SECRET --config wrangler.deploy.json`，按提示粘贴应用程序（客户端）ID 和密码的**值**。需要指定登录入口时，同样用 `wrangler secret put OUTLOOK_TENANT_ID --config wrangler.deploy.json` 设置。沿用当前 `OAUTH_STORE_KEY`。应用凭据齐全后，「任务与事件 → 事件来源」显示 Outlook。
+3. 在「证书和密码」创建客户端密码。对目标 Worker 分别执行 `npx wrangler secret put OUTLOOK_CLIENT_ID --config wrangler.deploy.json` 和 `npx wrangler secret put OUTLOOK_CLIENT_SECRET --config wrangler.deploy.json`，按提示粘贴应用程序（客户端）ID 和密码的**值**。需要指定登录入口时，同样用 `wrangler secret put OUTLOOK_TENANT_ID --config wrangler.deploy.json` 设置。沿用当前 `OAUTH_STORE_KEY`。应用凭据齐全后，「事件源 → 来源」显示 Outlook。
 4. 点击「连接 Outlook」，用希望作为发件人的账号登录并同意授权。返回管理台核对显示的发件地址。令牌加密保存在 EventsDO，重新授权限于最初绑定的账号。
 
 首次同步按绑定时间忽略历史邮件；已有 Cron 每五分钟拉取收件箱增量。可以在主人私聊中让 Joule 使用 Outlook 地址发新邮件，或回复最近提醒中的原件。暂停事件来源只暂停收信分诊。发信结果为「已受理」表示 Microsoft 已接受提交；已受理回执保留 30 天。结果待核实的发送标识会继续保留，请先查该账号的「已发送邮件」。授权失效时，管理台会标记降级，并按主人告警设置投递提醒；重新授权后自动关闭对应告警。[增量同步](https://learn.microsoft.com/graph/delta-query-messages) · [Graph 发信](https://learn.microsoft.com/graph/api/user-sendmail)
@@ -44,7 +44,7 @@ npm run check
 私有配置不进入 Git。`.env.example` 只列上传脚本使用的配置名；真实 `.env`、`secrets/` 继续由 Git 忽略。
 
 - 管理台登录使用 `ADMIN_TOKEN`，加密保存 OAuth 凭据使用 `OAUTH_STORE_KEY`。
-- 接入 QQ 时配置 `NAPCAT_TOKEN` 和 `QQ_OWNER`。两项都留空且无连接时，管理台显示「QQ 未配置」，QQ 不影响整体健康状态。
+- 接入 QQ 时配置 `NAPCAT_TOKEN` 和 `QQ_OWNER`。两项都留空且无连接时，管理台显示「IM 未配置」，QQ 通道不影响整体健康状态。
 - 模型：DeepSeek 使用 `DEEPSEEK_API_KEY`，Gemini 使用 `GEMINI_API_KEY`；ChatGPT 订阅在管理台用一次性本机助手完成 Codex 原生授权。流程与诊断见 [模型与登录](../workers/README.md#模型与-chatgpt-登录)。
 - Gmail：按需提供 `GMAIL_CLIENT_ID`、`GMAIL_CLIENT_SECRET`、`GMAIL_REFRESH_TOKEN`，推送来源配置在 Wrangler vars。
 - LayerFS 持久化工作区（可选）：如需启用 `storage="layerfs"` 工作区，需先部署绑定相同 R2 桶的 `layerfs-store-worker` 并在 `deployments/<档案>.json` 的 `services` 中绑定 `LAYERFS_STORE`，同时配置相同口令 `LAYERFS_STORE_TOKEN`（与 `layerfs-store-worker` 的 `LAYERFS_AUTH_TOKEN` 一致）及 `LAYERFS_SIGNING_KEY`；单工作区存储上限默认 1 GiB，可通过 `LAYERFS_MAX_BYTES` 调整。版本配套与旧对象升级边界见 [LayerFS 存储服务与升级条件](#layerfs-存储服务与升级条件)。
