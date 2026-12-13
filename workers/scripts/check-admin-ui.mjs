@@ -4,41 +4,47 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { build } from "esbuild";
-import { ADMIN_ASSET_PATHS, ADMIN_ENTRY_PATH, ADMIN_PAGE_HTML, JOULE_PNG_PATH } from "../src/admin/app.generated.ts";
+import { ADMIN_ASSET_PATHS, ADMIN_PAGE_HTML, JOULE_PNG_PATH } from "../src/admin/app.generated.ts";
 import { openChrome } from "./test-support/chrome.mjs";
 
 const workers = fileURLToPath(new URL("../", import.meta.url));
-const bundleScript = contents => build({ stdin: { contents, resolveDir: workers }, platform: "browser", target: "es2022", bundle: true, write: false }).then(r => r.outputFiles[0].text);
-const agentScript = await bundleScript('import "./browser/ui-sdk"; import "./browser/main"; import {createAgent} from "@ui-sdk/web/agent"; window.qaAgent = createAgent();');
 const files = {
   "/admin/": ["text/html; charset=utf-8", ADMIN_PAGE_HTML],
-  "/admin/?agent-test": ["text/html; charset=utf-8", ADMIN_PAGE_HTML.replaceAll(/<link rel="modulepreload" href="[^"]+">\n?/g, "").replace(`type="module" src="${ADMIN_ENTRY_PATH}"`, 'src="/admin/test-agent.js"')],
-  "/admin/test-agent.js": ["text/javascript; charset=utf-8", agentScript],
   [JOULE_PNG_PATH]: ["image/png", await readFile(join(workers, "public", JOULE_PNG_PATH.slice(1)))],
 };
-let holdSdk = false, releaseSdk = null;
-for (const p of ADMIN_ASSET_PATHS) files[p] = ["text/javascript; charset=utf-8", await readFile(join(workers, "public", p.slice(1)), "utf8")];
-const server = createServer(async (req, res) => {
-  const f = files[req.url];
+for (const p of ADMIN_ASSET_PATHS) {
+  files[p] = [p.endsWith(".css") ? "text/css; charset=utf-8" : "text/javascript; charset=utf-8", await readFile(join(workers, "public", p.slice(1)), "utf8")];
+}
+
+const server = createServer((req, res) => {
+  const pathname = new URL(req.url || "/", "http://127.0.0.1").pathname;
+  const f = files[pathname];
   if (!f) { res.writeHead(404).end(); return; }
-  if (holdSdk && /\/ui-sdk-[^/]+\.js$/.test(req.url)) await new Promise(resolve => { releaseSdk = resolve; });
-  res.setHeader("content-security-policy", "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:");
+  res.setHeader("content-security-policy", "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:");
   res.setHeader("cache-control", "no-store");
   res.writeHead(200, { "content-type": f[0] }).end(f[1]);
 });
 
+const fullCommit = "0123456789abcdef0123456789abcdef01234567";
+
 const eventMessages = () => [
   { id: "m-demo-42", role: "user", source: "gmail", name: "", at: Date.UTC(2026, 11, 1, 2, 30), status: null, turnId: "turn:demo", assets: [],
     text: "[外部事件] gmail · 新邮件 1 件 · 12-01 10:30（北京时间）\n1. ref=m-demo-42 · 设计组 · 主题：管理台键盘验收记录 · 12-01 10:30\n   桌面与手机的会话切换已完成验收。" },
+  { id: "web-out:demo", role: "assistant", source: "web", name: "Joule", at: Date.UTC(2026, 11, 1, 2, 30, 5), status: "done", turnId: "turn:demo", assets: [],
+    text: "桌面与手机端回归核验已记录。" },
   { id: "https://github.com/example/project/pull/42", role: "user", source: "github", name: "", at: Date.UTC(2026, 11, 1, 2, 31), status: null, turnId: null, assets: [],
     text: "[外部事件] github · 事件 1 件 · 12-01 10:31（北京时间）\n1. ref=https://github.com/example/project/pull/42 · reviewer · 主题：example/project: 适配管理台会话导航 · 12-01 10:31\n   opened" },
 ];
 
-function fixtures(messages) {
+function fixtures(messages, commitSha) {
   sessionStorage.setItem("joule-admin-token", "synthetic-browser-test");
-  window.qaCalls = []; window.qaConfirmations = []; window.qaLiveSockets = [];
-  window.confirm = message => { window.qaConfirmations.push(message); return false; };
+  window.qaCalls = [];
+  window.qaLiveSockets = [];
+  window.qaMailbox = "";
+  window.qaReply = null;
+  window.qaPolicyUpdate = null;
+  window.confirm = () => true;
+
   window.WebSocket = class MockWebSocket {
     constructor(url) {
       this.url = url; this.readyState = 0; this.listeners = new Map();
@@ -46,62 +52,145 @@ function fixtures(messages) {
       queueMicrotask(() => { if (this.readyState !== 0) return; this.readyState = 1; this.dispatch("open", {}); });
     }
     addEventListener(type, fn) { if (!this.listeners.has(type)) this.listeners.set(type, new Set()); this.listeners.get(type).add(fn); }
-    dispatch(type, ev = {}) { for (const fn of this.listeners.get(type) ?? []) fn(ev); }
+    dispatch(type, ev = {}) {
+      this["on" + type]?.(ev);
+      for (const fn of this.listeners.get(type) ?? []) fn(ev);
+    }
     send(data) { if (data === "ping") this.dispatch("message", { data: "pong" }); }
     close() { if (this.readyState === 3) return; this.readyState = 3; this.dispatch("close", { code: 1000 }); }
     emitNotice(payload) { this.dispatch("message", { data: JSON.stringify(payload) }); }
   };
+
   const reqRows = [
     { seq: 2, id: "req-done", thread: "owner", actor: "thread", purpose: "conversation", startedAt: Date.UTC(2026, 11, 1, 2, 30), endedAt: Date.UTC(2026, 11, 1, 2, 31), provider: "demo", model: "demo-model", status: "done", inputTokens: 800, outputTokens: 200, cacheRead: 100, cacheWrite: 0, durationMs: 420, contextWindow: 128000, detailAvailable: true },
     { seq: 1, id: "req-err", thread: "owner", actor: "thread", purpose: "conversation", startedAt: Date.UTC(2026, 11, 1, 2, 20), endedAt: Date.UTC(2026, 11, 1, 2, 21), provider: "demo", model: "demo-model", status: "error", inputTokens: 400, outputTokens: 100, cacheRead: 100, cacheWrite: 0, durationMs: 660, contextWindow: 128000, error: "upstream error", detailAvailable: true },
   ];
+  const wsDefaultId = "sbx:" + "1".repeat(64);
+  const wsExtraId = "sbx:" + "2".repeat(64);
+
   window.fetch = async (url, init = {}) => {
-    const u = new URL(String(url), location.origin), path = u.pathname, method = init.method || "GET";
+    const u = new URL(String(url), location.origin);
+    const path = u.pathname;
+    const method = init.method || "GET";
     window.qaCalls.push({ path, method });
+
+    if (path === "/__dev/sim") return new Response("", { status: 404 });
+    if (path === "/admin/session") return Response.json({ ok: true, session: "bearer" });
     if (path === "/admin/live/ticket") return Response.json({ ticket: "a".repeat(64), expiresAt: Date.now() + 30000 });
-    if (path === "/admin/usage" || path === "/admin/requests") { window.qaUsageQueries = window.qaUsageQueries || []; window.qaUsageQueries.push(u.pathname + u.search); }
-    if (path === "/admin/usage") return Response.json({ summary: { inputTokens: 1200, outputTokens: 300, requests: 2, failed: 1, running: 0, measured: 2, cacheRead: 200, cacheInputTokens: 1200, cacheMeasured: 2, avgDuration: 540, doneCount: 1 }, series: [{ at: Date.UTC(2026, 11, 1, 2, 0), inputTokens: 1200, outputTokens: 300 }], models: [{ model: "demo/demo-model", inputTokens: 1200, outputTokens: 300, requests: 2 }], choices: ["demo/demo-model"], bucket: 3600000, retainedSince: Date.UTC(2026, 11, 1, 0, 0) });
-    if (path === "/admin/requests") return Response.json({ requests: u.searchParams.get("status") === "error" ? reqRows.filter(r => r.status === "error") : reqRows });
-    if (path === "/admin/requests/req-err" || path === "/admin/requests/req-done") return Response.json({ request: reqRows.find(r => path.endsWith(r.id)) || reqRows[0], detailAvailable: true, responseAvailable: true, context: { system: { text: "sys" }, messages: [], tools: [], messageCount: 0, toolCount: 0, omittedMessages: 0, truncated: false, chars: { system: 3, messages: 0, tools: 0 } }, response: { text: "模型回复正文" } });
-    if (path === "/admin/permissions") return Response.json({ user: "qq:10000003", scope: "private:10000003", isOwner: false, caps: ["workspace"], targets: [], expiresAt: null, devices: [], skills: ["shop"], mcp: [] });
-    if (path === "/admin/overview") return Response.json({ commit: "preview", bridge: { connected: true, ignored: 0 }, model: { provider: "demo", id: "演示模型" }, sendRules: [], mcp: [], configured: {}, schedule: { active: 0, paused: 0 }, events: { held: 0 }, threads: ["owner", "group:demo"].map((key, i) => ({ key, kind: i ? "group" : "owner", name: i ? "演示会话" : "主人会话", stats: { inbound: { queued: 0, done: 1, failed: 0 }, outbox: 0, memory: { active: 0, profileBytes: 0 }, subagents: { running: i ? 0 : 1 }, lastSentAt: null } })) });
-    if (path === "/admin/health") return Response.json({ overall: "ready", sampledAt: Date.now(), commit: "preview", components: { worker: "ready", bridge: "ready", model: "ready", requests: "ready", r2: "ready", events: "ready", schedule: "ready", sandbox: "ready", mcp: "ready" }, alerts: { active: 0, unacked: 0 }, requests: { detailBytes: 1024, maxDetailBytes: 134217728, detailUtilization: 0.001, recentErrors1h: 0, recentWarns1h: 0, latencyMs: 2 }, r2: { status: "ready" } });
-    if (path === "/admin/cua/devices") return Response.json({ setup: "managed", configured: true, online: true, enabled: true, available: true, revision: "r1", devices: [], grants: [], threads: [{ key: "owner", name: "主人会话" }] });
-    const wsDefaultId = "sbx:" + "1".repeat(64), wsExtraId = "sbx:" + "2".repeat(64);
-    if (path === "/admin/threads/owner/workspace/resources") return Response.json({
-      assignedSandboxId: wsDefaultId, capacity: 256,
-      resources: [
-        { id: wsDefaultId, owner: "owner", createdAt: 0, kind: "cloudflare", providerId: "cloudflare", name: "owner", isDefault: true, runningSubagents: 0 },
-        { id: wsExtraId, owner: "owner", createdAt: Date.UTC(2026, 11, 1, 2, 0), kind: "cloudflare", providerId: "cloudflare", name: "resource:" + "2".repeat(64), label: "代码审计", isDefault: false, runningSubagents: 0 },
-      ],
-    });
+    if (path === "/admin/health") {
+      return Response.json({
+        overall: "ready", sampledAt: Date.now(), commit: commitSha,
+        components: { worker: "ready", bridge: "ready", model: "ready", requests: "ready", r2: "ready", events: "ready", schedule: "ready", sandbox: "ready", mcp: "ready" },
+        alerts: { active: 0, unacked: 0 },
+        requests: { detailBytes: 1024, maxDetailBytes: 134217728, detailUtilization: 0.001, recentErrors1h: 0, recentWarns1h: 0, latencyMs: 2 },
+        r2: { status: "ready" },
+      });
+    }
+    if (path === "/admin/overview") {
+      return Response.json({
+        commit: commitSha,
+        bridge: { connected: true, selfId: "10001", ignored: 0 },
+        model: { provider: "demo", id: "demo-model" },
+        sendRules: [], mcp: [], configured: {},
+        schedule: { active: 1, paused: 0 }, events: { held: 0 },
+        threads: [
+          { key: "owner", kind: "owner", name: "主人会话", stats: { inbound: { queued: 0, done: 1, failed: 0 }, outbox: 0, memory: { active: 1, profileBytes: 120 }, subagents: { running: 1 }, lastSentAt: null } },
+          { key: "group:demo", kind: "group", name: "演示会话", stats: { inbound: { queued: 0, done: 0, failed: 0 }, outbox: 0, memory: { active: 0, profileBytes: 0 }, subagents: { running: 0 }, lastSentAt: null } },
+        ],
+      });
+    }
+    if (path === "/admin/settings") {
+      return Response.json({
+        revision: "0123456789abcdef",
+        value: { groupTrigger: "mention_or_reply", allowGroups: [], allowUsers: [], extractNamespaces: [], model: { provider: "demo", id: "demo-model" } },
+        defaults: { groupTrigger: "mention_or_reply", allowGroups: [], allowUsers: [], extractNamespaces: [], model: { provider: "demo", id: "demo-model" } },
+      });
+    }
+    if (path === "/admin/model") {
+      return Response.json({
+        revision: "0123456789abcdef",
+        current: { provider: "demo", id: "demo-model" },
+        providers: [{ id: "demo", name: "Demo", available: true, models: [{ id: "demo-model", name: "Demo Model" }] }],
+        codex: { status: "logged_out", loggedIn: false, needsReauth: false, hasCredential: false, accounts: [] },
+      });
+    }
+    if (path === "/admin/usage") {
+      return Response.json({
+        summary: { inputTokens: 1200, outputTokens: 300, requests: 2, failed: 1, running: 0, measured: 2, cacheRead: 200, cacheInputTokens: 1200, cacheMeasured: 2, avgDuration: 540, doneCount: 1 },
+        series: [{ at: Date.UTC(2026, 11, 1, 2, 0), inputTokens: 1200, outputTokens: 300 }],
+        models: [{ model: "demo/demo-model", inputTokens: 1200, outputTokens: 300, requests: 2 }],
+        choices: ["demo/demo-model"], bucket: 3600000, retainedSince: Date.UTC(2026, 11, 1, 0, 0),
+      });
+    }
+    if (path === "/admin/requests") return Response.json({ requests: reqRows });
+    if (path.startsWith("/admin/requests/")) {
+      return Response.json({
+        request: reqRows[0], detailAvailable: true, responseAvailable: true,
+        context: { system: { text: "sys" }, messages: [], tools: [], messageCount: 0, toolCount: 0, omittedMessages: 0, truncated: false, chars: { system: 3, messages: 0, tools: 0 } },
+        response: { text: "模型回复正文" },
+      });
+    }
+    if (path === "/admin/tools/tool-demo") {
+      return Response.json({ id: "tool-demo", name: "web_search", status: "done", startedAt: 1700000000100, endedAt: 1700000000500, arguments: { text: "{\"q\":\"demo\"}", chars: 12, truncated: false }, result: { text: "ok", chars: 2, truncated: false }, detailAvailable: true });
+    }
+    if (path.endsWith("/chat")) {
+      const threadMsgs = path.includes("group%3Ademo") ? [] : messages;
+      return Response.json({ messages: threadMsgs, revision: 1, delta: false, active: 0 });
+    }
+    if (path.endsWith("/progress")) return Response.json([]);
+    if (path === "/admin/threads/owner/trace") {
+      return Response.json({
+        thread: "owner", turnId: u.searchParams.get("turn") || "turn:demo", started: 1700000000000, last: 1700000000800,
+        requests: 1, tools: 1, children: 0, failures: 0, running: 0, input: 100, output: 20, cached: 50, cacheInput: 100, cost: 0.002, truncated: false,
+        observations: [
+          { id: "req-done", kind: "model", actor: "thread", turn: "turn:demo", inputId: "web:demo", label: "demo/demo-model", status: "done", started: 1700000000000, ended: 1700000000600, input: 100, output: 20, cached: 50, written: 0, reasoning: 0, cost: 0.002, firstEvent: 80, firstToken: 90, alarmWait: 0, callId: "", calls: ["call-1"], parentCall: "", dispatch: "" },
+          { id: "tool-demo", kind: "tool", actor: "thread", turn: "turn:demo", inputId: "web:demo", label: "web_search", status: "done", started: 1700000000100, ended: 1700000000500, input: null, output: null, cached: null, written: null, reasoning: null, cost: null, firstEvent: null, firstToken: null, alarmWait: null, callId: "call-1", calls: [], parentCall: "", dispatch: "" },
+        ],
+      });
+    }
+    if (path === "/admin/threads/owner/subagents") {
+      return Response.json([{ id: "sample-child", summary: "检查样例", task: "查看测试结果", status: "running", createdAt: 1, lastActiveAt: Date.now() }]);
+    }
+    if (path.endsWith("/subagents")) return Response.json([]);
+    if (path === "/admin/subagents/sample-child/history") return Response.json({ summary: "检查样例", status: "running", syncedAt: 2, entries: [] });
+    if (path.endsWith("/history")) return Response.json({ entries: [] });
+    if (method === "POST" && path === "/admin/threads/owner/compact") return Response.json({ ok: true });
+
+    if (path === "/admin/cua/devices") return Response.json({ setup: "managed", configured: true, online: true, enabled: true, available: true, revision: "r1", devices: [] });
+    if (path === "/admin/mcp/servers") return Response.json({ servers: [] });
+    if (path === "/admin/cloudflare") return Response.json({ available: false, domain: null, scopes: [] });
+    if (path === "/admin/cloudflare/changes") return Response.json([]);
+
+    if (path === "/admin/threads/owner/workspace/resources") {
+      return Response.json({
+        assignedSandboxId: wsDefaultId, capacity: 256,
+        resources: [
+          { id: wsDefaultId, owner: "owner", createdAt: 0, kind: "cloudflare", providerId: "cloudflare", name: "owner", isDefault: true, runningSubagents: 0, storage: "scratch" },
+          { id: wsExtraId, owner: "owner", createdAt: Date.UTC(2026, 11, 1, 2, 0), kind: "cloudflare", providerId: "cloudflare", name: "resource:" + "2".repeat(64), label: "代码审计", isDefault: false, runningSubagents: 0, storage: "layerfs" },
+        ],
+      });
+    }
     if (path === "/admin/threads/owner/workspace") {
       if (u.searchParams.get("sandboxId") === wsExtraId) {
-        return Response.json({ container: "stopped", scratch: { hasBackup: false, sizeBytes: 0, updatedAt: null, expiresAt: null }, objects: { files: [], totalBytes: 0, truncated: false } });
+        return Response.json({ container: "stopped", storage: "layerfs", scratch: { hasBackup: false, sizeBytes: 0, updatedAt: null, expiresAt: null }, layerfs: { configured: true, objects: 0, bytes: 0, maxBytes: 1048576 }, objects: { files: [], totalBytes: 0, truncated: false } });
       }
-      const wsFiles = [
-        { key: "home/notes/demo.md", bytes: 24, uploadedAt: Date.UTC(2026, 11, 1, 2, 10) },
-        { key: "home/projects/app.ts", bytes: 42, uploadedAt: Date.UTC(2026, 11, 1, 2, 12) },
-        ...Array.from({ length: 18 }, (_, i) => ({
-          key: `drafts/cs2-news-brief/20261207-html-${String(i + 1).padStart(2, "0")}/index.html`,
-          bytes: 1200 + i * 37,
-          uploadedAt: Date.UTC(2026, 11, 7, 10, i),
-        })),
-        ...Array.from({ length: 8 }, (_, i) => ({
-          key: `reports/2026-12/day-${String(i + 1).padStart(2, "0")}.md`,
-          bytes: 640 + i * 19,
-          uploadedAt: Date.UTC(2026, 11, 8, 9, i),
-        })),
-      ];
       return Response.json({
-        container: "stopped",
+        container: "stopped", storage: "scratch",
         scratch: { hasBackup: false, sizeBytes: 0, updatedAt: null, expiresAt: null },
-        objects: { files: wsFiles, totalBytes: wsFiles.reduce((s, f) => s + f.bytes, 0), truncated: false },
+        layerfs: { configured: true, objects: 0, bytes: 0, maxBytes: 1048576 },
+        objects: {
+          files: [
+            { key: "home/notes/demo.md", bytes: 24, uploadedAt: Date.UTC(2026, 11, 1, 2, 10) },
+            { key: "home/projects/app.ts", bytes: 42, uploadedAt: Date.UTC(2026, 11, 1, 2, 12) },
+          ],
+          totalBytes: 66, truncated: false,
+        },
       });
     }
     if (path === "/admin/threads/owner/workspace/file") {
       return new Response("# 示例笔记\n持久文件正文", { status: 200, headers: { "Content-Type": "text/plain; charset=utf-8" } });
     }
+
     if (path === "/admin/logs") return Response.json({ logs: [] });
     if (path === "/admin/alerts") return Response.json({ alerts: [] });
     if (path === "/admin/deliveries") return Response.json({ deliveries: [] });
@@ -110,10 +199,10 @@ function fixtures(messages) {
     if (path === "/admin/mind/commitments") return Response.json({ commitments: [{ id: "c1111111-1111-4111-8111-111111111111", title: "跟进验收", detail: "", status: "active", dueAt: null, thread: "owner", personId: null, firedAt: null, createdAt: Date.now(), updatedAt: Date.now() }] });
     if (path === "/admin/mind/memories") return Response.json({ items: [], total: 0, page: 1, limit: 25 });
     if (path === "/admin/mind/inbox") return Response.json({ items: [{ id: "i1111111-1111-4111-8111-111111111111", channel: "email", sourceThread: "owner", senderId: "alice@example.test", senderLabel: "Alice", summary: "进度询问", rawExcerpt: "请查收", status: "unread", createdAt: Date.now(), updatedAt: Date.now() }] });
+    if (path === "/admin/skills") return Response.json({ skills: [{ name: "demo-skill", description: "示例技能", enabled: true, files: 1 }] });
+    if (path === "/admin/skills/demo-skill") return Response.json({ name: "demo-skill", body: "---\nname: demo-skill\ndescription: 示例技能\n---\n", files: {} });
+    if (path === "/admin/skill-runtime") return Response.json({ skills: [] });
     if (path === "/admin/proposals") return Response.json({ proposals: [{ id: "p1111111-1111-4111-8111-111111111111", tier: 2, action: "mail_send", summary: "外发邮件", payloadJson: "{}", sourceThread: "owner", status: "pending", resultJson: null, createdAt: Date.now(), decidedAt: null }] });
-    if (path === "/admin/proposals/p1111111-1111-4111-8111-111111111111/approve") return Response.json({ id: "p1111111-1111-4111-8111-111111111111", status: "approved" });
-    if (path === "/admin/mind/inbox/i1111111-1111-4111-8111-111111111111/ack") return Response.json({ id: "i1111111-1111-4111-8111-111111111111", status: "acked" });
-    if (path === "/admin/grants") return Response.json({ grants: [] });
     if (path === "/admin/ops-settings") return Response.json({ revision: "r1", value: { sendLimits: { perChatMinute: 6, perChatHour: 60, chatBreakerMinutes: 10, globalMinute: 30, globalBreakerMinutes: 5 }, alertOwner: true, alertThrottleMinutes: 10, ownerAlertThrottleMinutes: 10, defaults: { rawDays: 7, rawHardMaxDays: 30, summaryDays: 30, eventsDays: 7, consolidate: true }, threads: {} } });
     if (path === "/admin/persona") return Response.json({ text: "", revision: "r1" });
     if (path === "/admin/tool-policy") {
@@ -130,7 +219,7 @@ function fixtures(messages) {
         domains: [
           { id: "owner", label: "主人直连", badge: "全能力", summary: "主人交互", isolation: "使用 owner 主工作区" },
           { id: "autonomous", label: "后台自主", badge: "Tier 2 审批", summary: "定时任务", isolation: "Tier 2 审批" },
-          { id: "external", label: "外部通道", badge: "沙箱与媒体隔离", summary: "外部 QQ", isolation: "ext:<scope>" },
+          { id: "external", label: "外部通道", badge: "沙箱与媒体隔离", summary: "外部 IM", isolation: "ext:<scope>" },
         ],
         categories: [
           { id: "messaging", label: "消息、媒体与生图", description: "回复" },
@@ -148,241 +237,243 @@ function fixtures(messages) {
       return Response.json(window.qaPolicyFixture);
     }
     if (path === "/admin/events") return Response.json({ events: [] });
-    if (path === "/admin/event-sources") return Response.json({ sources: [], watch: { topic: false }, runs: [], github: { connections: { configured: false, slug: "demo", identities: [], installations: [] }, configured: false, revision: "r1", count: 0, capacity: 0, pendingCapacity: 0, value: { repositoryIds: [], selections: [], paused: false, settings: { intervalS: 60, mergeWindowS: 30, budgetPerHour: 10, filters: { requireLabels: [], excludeLabels: [], excludeSenders: [] } } }, receipts: [] } });
-    if (path.endsWith("/chat")) return Response.json({ messages, revision: 1, delta: false, active: 0 });
-    if (path === "/admin/threads/owner/progress") return Response.json([]);
-    if (path === "/admin/threads/owner/trace") return Response.json({
-      thread: "owner", turnId: u.searchParams.get("turn") || "turn:demo", started: 1700000000000, last: 1700000000800,
-      requests: 1, tools: 1, children: 0, failures: 0, running: 0, input: 100, output: 20, cached: 50, cacheInput: 100, cost: 0.002, truncated: false,
-      observations: [
-        { id: "req-done", kind: "model", actor: "thread", turn: "turn:demo", inputId: "web:demo", label: "demo/demo-model", status: "done", started: 1700000000000, ended: 1700000000600, input: 100, output: 20, cached: 50, written: 0, reasoning: 0, cost: 0.002, firstEvent: 80, firstToken: 90, alarmWait: 0, callId: "", calls: ["call-1"], parentCall: "", dispatch: "" },
-        { id: "tool-demo", kind: "tool", actor: "thread", turn: "turn:demo", inputId: "web:demo", label: "web_search", status: "done", started: 1700000000100, ended: 1700000000500, input: null, output: null, cached: null, written: null, reasoning: null, cost: null, firstEvent: null, firstToken: null, alarmWait: null, callId: "call-1", calls: [], parentCall: "", dispatch: "" },
-      ],
-    });
-    if (path === "/admin/tools/tool-demo") return Response.json({ id: "tool-demo", name: "web_search", status: "done", startedAt: 1700000000100, endedAt: 1700000000500, arguments: { text: "{\"q\":\"demo\"}", chars: 12, truncated: false }, result: { text: "ok", chars: 2, truncated: false }, detailAvailable: true });
-    if (path === "/admin/threads/owner/subagents") return Response.json([{ id: "sample-child", summary: "检查样例", task: "查看测试结果", status: "running", createdAt: 1, lastActiveAt: Date.now() }]);
-    if (path.endsWith("/subagents") || path === "/admin/schedules") return Response.json([]);
-    if (path === "/admin/subagents/sample-child/history") return Response.json({ summary: "检查样例", status: "running", syncedAt: 2, entries: [] });
-    if (path === "/admin/mailboxes") { if (method === "POST") { window.qaMailbox = JSON.parse(init.body).local + "@example.test"; return Response.json({ address: window.qaMailbox }); } return Response.json({ configured: true, domain: "example.test", addresses: window.qaMailbox ? [window.qaMailbox] : [] }); }
+    if (path === "/admin/event-sources") {
+      return Response.json({
+        sources: [], watch: { topic: false }, runs: [],
+        github: { connections: { configured: false, slug: "demo", identities: [], installations: [] }, configured: false, revision: "r1", count: 0, capacity: 0, pendingCapacity: 0, value: { repositoryIds: [], selections: [], paused: false, settings: { intervalS: 60, mergeWindowS: 30, budgetPerHour: 10, filters: { requireLabels: [], excludeLabels: [], excludeSenders: [] } } }, receipts: [] },
+      });
+    }
+    if (path === "/admin/schedules") {
+      return Response.json([
+        { id: "11111111-1111-4111-8111-111111111111", name: "农历中秋", prompt: "祝节日快乐", conversation: "owner", status: "active", rule: { kind: "lunar", freq: "yearly", month: 8, day: 15, hour: 9, minute: 0, leap: "skip" }, runs: [], failures: 0, next_fire_at: Date.UTC(2030, 8, 12, 1, 0) },
+      ]);
+    }
+    if (path === "/admin/mailboxes") {
+      if (method === "POST") {
+        window.qaMailbox = JSON.parse(init.body).local + "@example.test";
+        return Response.json({ address: window.qaMailbox });
+      }
+      return Response.json({ configured: true, domain: "example.test", addresses: window.qaMailbox ? [window.qaMailbox] : [] });
+    }
     if (path.startsWith("/admin/mail/")) {
-      const mail = { id: "a".repeat(64), seq: 1, mailbox: window.qaMailbox, recipient: window.qaMailbox, sender: "Alice@Example.test", replyTo: "Alice@Example.test", subject: "进度", at: Date.now(), status: "received" };
+      const mail = { id: "a".repeat(64), seq: 1, mailbox: window.qaMailbox || "joule@example.test", recipient: window.qaMailbox || "joule@example.test", sender: "Alice@Example.test", replyTo: "Alice@Example.test", subject: "进度", at: Date.now(), status: "received" };
       if (path === "/admin/mail/messages") return Response.json({ messages: [mail], next: null });
       if (path === "/admin/mail/messages/" + mail.id) return Response.json({ message: mail, text: "请查收", attachments: [] });
-      if (path === "/admin/mail/send") { window.qaReply = JSON.parse(init.body); return Response.json({ ...mail, status: "sent" }); }
+      if (path === "/admin/mail/send") {
+        window.qaReply = JSON.parse(init.body);
+        return Response.json({ ...mail, id: "b".repeat(64), status: "sent" });
+      }
     }
-    if (path.endsWith("/history")) return Response.json({ entries: [] });
-    if (method === "POST" && path === "/admin/threads/owner/compact") return new Promise(resolve => { window.qaFinishCompact = () => resolve(Response.json({})); });
-    return new Promise(() => {});
+    return Response.json({ ok: true });
   };
 }
 
 async function test({ call, evaluate, errors }) {
-  const locate = s => evaluate(sel => !!document.querySelector(sel)?.checkVisibility(), s);
-  const waitVisibility = (s, vis) => evaluate(async (sel, exp) => { const end = performance.now() + 2000; while (!!document.querySelector(sel)?.checkVisibility() !== exp) { if (performance.now() >= end) throw Error("超时：" + sel); await new Promise(requestAnimationFrame); } }, s, vis);
-  const assertClosed = async (trig, panel, attr = "aria-expanded") => { assert.equal(await evaluate((s, n) => document.querySelector(s).getAttribute(n), trig, attr), "false"); await waitVisibility(panel, false); };
   const settle = () => evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
-  const click = s => evaluate(sel => document.querySelector(sel).click(), s);
-  const focus = s => evaluate(sel => document.querySelector(sel).focus(), s);
-  const active = () => evaluate(() => document.activeElement?.getAttribute("value") || document.activeElement?.id || document.activeElement?.textContent.trim());
-  const selected = () => evaluate(() => [...document.querySelectorAll('[role="tab"][aria-selected="true"]')].find(n => n.checkVisibility())?.textContent.trim());
-  const count = path => evaluate(p => window.qaCalls.filter(c => c.path === p).length, path);
-  const visibleEntries = () => evaluate(() => window.qaAgent.snapshot().filter(x => !x.offPage && x.component !== "more" && x.component !== "closed"));
-  const perform = async (ref, action, args = []) => { const r = await evaluate((ref, action, args) => window.qaAgent.act({ steps: [{ ref, action, args }] }), ref, action, args); assert.equal(r.ok, true, JSON.stringify(r.error)); await settle(); };
-  const point = async s => { const { x, y } = await evaluate(sel => { const e = document.querySelector(sel); if (!e?.checkVisibility()) throw Error("不可见：" + sel); e.scrollIntoView({ block: "nearest" }); const r = e.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; }, s); await call("Input.dispatchMouseEvent", { type: "mousePressed", button: "left", clickCount: 1, x, y }); await call("Input.dispatchMouseEvent", { type: "mouseReleased", button: "left", clickCount: 1, x, y }); await settle(); };
-  const keys = { ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Home: 36, End: 35, Enter: 13, Escape: 27 };
-  const key = async name => { const p = { key: name, code: name, windowsVirtualKeyCode: keys[name] }; await call("Input.dispatchKeyEvent", { type: name === "Enter" ? "keyDown" : "rawKeyDown", text: name === "Enter" ? "\r" : "", ...p }); await call("Input.dispatchKeyEvent", { type: "keyUp", ...p }); await settle(); };
+  const waitFor = (fn, ...args) => evaluate(async (src, a) => {
+    const pred = new Function("...args", "return (" + src + ")(...args)");
+    const end = performance.now() + 4000;
+    while (!pred(...a)) {
+      if (performance.now() >= end) throw Error("等待条件超时：" + src);
+      await new Promise(requestAnimationFrame);
+    }
+  }, fn.toString(), args);
+  const click = s => evaluate(sel => {
+    const el = document.querySelector(sel);
+    if (!el) throw Error("元素不存在：" + sel);
+    el.click();
+  }, s);
+  const fill = (s, val) => evaluate((sel, v) => {
+    const el = document.querySelector(sel);
+    if (!el) throw Error("输入框不存在：" + sel);
+    el.value = v;
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+  }, s, val);
+  const keys = { Escape: 27, Enter: 13 };
+  const key = async name => {
+    const p = { key: name, code: name, windowsVirtualKeyCode: keys[name] };
+    await call("Input.dispatchKeyEvent", { type: name === "Enter" ? "keyDown" : "rawKeyDown", text: name === "Enter" ? "\r" : "", ...p });
+    await call("Input.dispatchKeyEvent", { type: "keyUp", ...p });
+    await settle();
+  };
   const viewport = (width, height) => call("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: width < 600 });
-  const screenshot = async (name, s) => { if (!process.env.ADMIN_UI_SCREENSHOTS) return; const clip = s && await evaluate(sel => { const r = document.querySelector(sel).getBoundingClientRect(); return { x: r.x + scrollX, y: r.y + scrollY, width: r.width, height: r.height, scale: 1 }; }, s); const { data } = await call("Page.captureScreenshot", { format: "png", clip }); await mkdir(process.env.ADMIN_UI_SCREENSHOTS, { recursive: true }); await writeFile(join(process.env.ADMIN_UI_SCREENSHOTS, name + ".png"), Buffer.from(data, "base64")); };
-  const navigate = async path => { await call("Page.navigate", { url: "http://127.0.0.1:" + server.address().port + path }); await evaluate(async () => { if (document.readyState !== "complete") await new Promise(r => addEventListener("load", r, { once: true })); }); await settle(); assert.ok(await locate("#app")); assert.deepEqual(errors, []); };
+  const screenshot = async (name) => {
+    if (!process.env.ADMIN_UI_SCREENSHOTS) return;
+    const { data } = await call("Page.captureScreenshot", { format: "png" });
+    await mkdir(process.env.ADMIN_UI_SCREENSHOTS, { recursive: true });
+    await writeFile(join(process.env.ADMIN_UI_SCREENSHOTS, name + ".png"), Buffer.from(data, "base64"));
+  };
+  const navigate = async path => {
+    await call("Page.navigate", { url: "http://127.0.0.1:" + server.address().port + path });
+    await evaluate(async () => {
+      if (document.readyState !== "complete") await new Promise(r => addEventListener("load", r, { once: true }));
+    });
+    await settle();
+  };
+  const assertNoOverflow = async (label) => {
+    const dims = await evaluate(() => ({ scroll: document.documentElement.scrollWidth, inner: window.innerWidth }));
+    assert.ok(dims.scroll <= dims.inner, `${label} 横向溢出: scrollWidth=${dims.scroll} > innerWidth=${dims.inner}`);
+  };
+  const count = path => evaluate(p => window.qaCalls.filter(c => c.path === p).length, path);
+  const waitForModuleReady = id => waitFor(
+    mod => document.body.classList.contains("in-module")
+      && document.getElementById("module-stage")?.dataset.module === mod
+      && Boolean(document.querySelector("#module-stage .m-title")?.textContent?.trim()),
+    id,
+  );
 
-  await call("Page.addScriptToEvaluateOnNewDocument", { source: "(" + fixtures.toString() + ")(" + JSON.stringify(eventMessages()) + ")" });
+  await call("Page.addScriptToEvaluateOnNewDocument", { source: "(" + fixtures.toString() + ")(" + JSON.stringify(eventMessages()) + "," + JSON.stringify(fullCommit) + ")" });
   await viewport(1440, 960);
-  const more = 'button[aria-label="更多操作"]';
-  holdSdk = true;
   await navigate("/admin/");
-  assert.equal(await evaluate(() => typeof window.qaAgent), "undefined");
-  await waitVisibility("#requests-list tr", true);
-  assert.equal(await evaluate(() => customElements.get("ui-toggle")), undefined);
-  await click("#req-errors-only button");
-  await settle();
-  assert.deepEqual(await evaluate(() => ({
-    pressedProp: document.getElementById("req-errors-only").pressed,
-    ariaPressed: document.querySelector("#req-errors-only button").getAttribute("aria-pressed"),
-    status: document.getElementById("req-status").value,
-    rows: document.querySelectorAll("#requests-list tr").length,
-  })), { pressedProp: true, ariaPressed: "true", status: "error", rows: 1 });
-  holdSdk = false;
-  releaseSdk?.();
-  releaseSdk = null;
-  await evaluate(() => customElements.whenDefined("ui-toggle"));
-  await settle();
-  assert.deepEqual(await evaluate(() => {
-    const toggle = document.getElementById("req-errors-only");
-    return {
-      isPressed: toggle.api?.isPressed?.(),
-      ariaPressed: toggle.querySelector("button")?.getAttribute("aria-pressed"),
-      status: document.getElementById("req-status").value,
-      rows: document.querySelectorAll("#requests-list tr").length,
-    };
-  }), { isPressed: true, ariaPressed: "true", status: "error", rows: 1 });
-  await click("#req-errors-only button");
-  await settle();
-  assert.deepEqual(await evaluate(() => {
-    const toggle = document.getElementById("req-errors-only");
-    return {
-      isPressed: toggle.api?.isPressed?.(),
-      ariaPressed: toggle.querySelector("button")?.getAttribute("aria-pressed"),
-      status: document.getElementById("req-status").value,
-      rows: document.querySelectorAll("#requests-list tr").length,
-    };
-  }), { isPressed: false, ariaPressed: "false", status: "", rows: 2 });
-  await click("#requests-list button"); await waitVisibility("#request-detail[open]", true);
-  await click("#detail-close"); await waitVisibility("#request-detail[open]", false);
-  await point('[data-view="models"]'); await waitVisibility('[data-management="models"] [role="tab"][aria-selected="true"]', true);
-  await focus('[data-management="models"] [role="tab"][aria-selected="true"]'); const first = await selected();
-  await key("ArrowRight"); assert.equal(await selected(), first); await key("Enter"); assert.notEqual(await selected(), first);
-  await point('[data-view="chat"]'); await waitVisibility(more, true);
-  await focus(more); await key("ArrowDown"); assert.equal(await active(), "requests"); await key("ArrowDown"); assert.equal(await active(), "history");
-  await key("Escape"); assert.ok(await evaluate(s => document.activeElement.matches(s), more)); await assertClosed(more, '[role="menu"]');
 
-  await navigate("/admin/?agent-test");
-  const errToggle = (await visibleEntries()).find(x => x.component === "toggle" && x.label === "仅看异常");
-  assert.ok(errToggle); await perform(errToggle.ref, "toggle");
-  assert.equal(await evaluate(() => document.querySelectorAll("#requests-list tr").length), 1);
+  // 1. Hub render & auth HUD
+  await waitFor(() => document.querySelectorAll("#nodes-layer .node").length === 9);
+  await waitFor(() => !document.getElementById("logout").hidden && document.getElementById("login-form").hidden);
+  assert.equal(await evaluate(() => document.getElementById("command-box").hidden), false);
+  assert.equal(await evaluate(() => document.getElementById("env-pop").hidden), true);
+  assert.equal(await evaluate(() => document.getElementById("commit").textContent), fullCommit);
+  const commitWidth = await evaluate(() => document.getElementById("commit").getBoundingClientRect().width);
+  assert.ok(commitWidth > 0 && commitWidth < 90, `commit 应裁剪至约 7ch 宽度，实际 ${commitWidth}`);
+  await assertNoOverflow("desktop-1440-hub");
+  await screenshot("desktop-hub");
 
-  for (const [view, expected] of Object.entries({ inbox: 2, models: 4, memory: 5, operations: 4, access: 4 })) {
-    await click('[data-view="' + view + '"]'); await settle();
-    const labels = await evaluate(() => [...document.querySelectorAll('[role="tab"]')].filter(el => el.checkVisibility()).map(el => el.textContent.trim()));
-    assert.equal(labels.length, expected, view); assert.equal(await selected(), labels[0]);
-    await evaluate(() => [...document.querySelectorAll('[role="tab"]')].find(n => n.checkVisibility() && n.getAttribute("aria-selected") === "true").focus());
-    const before = await count("/admin/cua/devices");
-    await key("ArrowRight"); assert.equal(await selected(), labels[0]);
-    if (view === "models") { await key("ArrowRight"); assert.equal(await count("/admin/cua/devices"), before); await key("Enter"); assert.equal(await selected(), labels[2]); assert.equal(await count("/admin/cua/devices"), before + 1); }
-    else { await key("Enter"); assert.equal(await selected(), labels[1]); }
-    assert.ok(await evaluate(() => { const tab = [...document.querySelectorAll('[role="tab"][aria-selected="true"]')].find(el => el.checkVisibility()); const p = document.getElementById(tab.getAttribute("aria-controls")); return p?.checkVisibility() && p.getAttribute("aria-labelledby") === tab.id; }));
-    const entries = await visibleEntries();
-    for (const e of entries) assert.ok(e.label, "缺少名称：" + JSON.stringify(e));
-    const tabs = entries.find(x => x.component === "tabs"); assert.ok(tabs);
-    if (view === "inbox") {
-      await perform(tabs.ref, "setValue", ["外部收件箱"]); await waitVisibility("#external-inbox-list tr", true);
-      assert.match(await evaluate(() => document.getElementById("external-inbox-list").textContent), /进度询问/);
-    }
-    if (view === "operations") {
-      await perform(tabs.ref, "setValue", ["Joule 邮箱"]); await focus("#mail-local"); await key("Enter"); await settle();
-      assert.equal(await evaluate(() => document.querySelector("#mail-address").value), "joule@example.test");
-      await click("#mail-list button"); await settle();
-      await evaluate(() => [...document.querySelectorAll("#mail-detail button")].find(b => b.textContent === "回复来信").click());
-      await evaluate(() => { document.querySelector("#mail-to").value = "alice@example.test"; document.querySelector("#mail-text").value = "收到"; document.querySelector("#mail-send").requestSubmit(); });
-      await settle(); assert.equal(await evaluate(() => window.qaReply.replyToId), "a".repeat(64));
-    }
-    if (view === "access") {
-      await perform(tabs.ref, "setValue", ["权限与工具"]); await waitVisibility("#policy-root .policy-domain-card", true);
-      assert.ok(await locate("#policy-search"));
-      await evaluate(() => { const inp = document.querySelector("#policy-search"); inp.value = "subagent"; inp.dispatchEvent(new Event("input", { bubbles: true })); });
-      await settle();
-      await focus(".policy-row[data-cap-id='subagent'] .policy-switch[data-domain='autonomous']");
-      await key("Enter");
-      assert.equal(await evaluate(() => document.activeElement?.matches?.(".policy-row[data-cap-id='subagent'] .policy-switch[data-domain='autonomous']") ?? false), true);
-      await waitVisibility("#policy-save", true);
-      await click("#policy-save");
-      await settle();
-      assert.ok(await evaluate(() => window.qaPolicyUpdate && Array.isArray(window.qaPolicyUpdate.value.autonomous)));
-      await evaluate(() => { const inp = document.querySelector("#policy-search"); inp.value = ""; inp.dispatchEvent(new Event("input", { bubbles: true })); });
-      await settle();
-    }
-    await perform(tabs.ref, "setValue", [labels.at(-1)]); assert.equal(await selected(), labels.at(-1));
+  // 2. IM routes (#v=im & #v=qq) + Escape return to Hub
+  for (const hash of ["#v=im", "#v=qq"]) {
+    await evaluate(h => { location.hash = h; }, hash);
+    await waitForModuleReady("qq");
+    assert.match(await evaluate(() => document.querySelector("#module-stage .m-title")?.textContent || ""), /^IM$/);
+    await key("Escape");
+    await waitFor(() => !document.body.classList.contains("in-module"));
   }
-  await click('[data-view="workspace"]'); await waitVisibility("#workspace-current", true);
-  assert.match(await evaluate(() => document.getElementById("workspace-current").textContent), /owner/);
-  assert.match(await evaluate(() => document.getElementById("workspace-switcher").textContent), /代码审计/);
-  await click("#workspace-tree-toggle"); await settle();
-  const minTreeRowHeight = await evaluate(() => Math.min(...[...document.querySelectorAll(".ws-tree-dir,.ws-file-row")].filter(el => el.checkVisibility()).map(el => el.getBoundingClientRect().height)));
-  assert.ok(minTreeRowHeight >= 24, "树节点行高不能被 flex 挤压塌陷：" + minTreeRowHeight);
-  await click(".ws-file-row"); await waitVisibility("#workspace-file-preview", true);
-  assert.match(await evaluate(() => document.getElementById("workspace-file-preview").textContent), /示例笔记/);
-  await screenshot("desktop-management");
 
-  const nav = (await visibleEntries()).find(x => x.component === "button" && x.label === "与 Joule 对话");
-  assert.ok(nav); await perform(nav.ref, "press");
-  assert.ok(await locate("#view-chat")); assert.ok(await locate("article .mail-item"));
-  assert.ok(await locate('article a[href="https://github.com/example/project/pull/42"]'));
-  await point(".chat-turn-link"); await waitVisibility("#turn-trace-dialog[open]", true);
-  assert.ok(await locate("#trace-tree .execution-node.model"));
-  await point("#trace-tree .execution-node.tool"); await waitVisibility("#trace-inspect .tool-pair", true);
-  await point("#trace-close"); await waitVisibility("#turn-trace-dialog[open]", false);
+  // 3. Visit all 11 modules via Hub clicks & test subtab switching
+  const hubModules = [
+    ["#joule-wrap", "chat"],
+    ['.node[data-id="qq"] .pixel-obj', "qq"],
+    ['.node[data-id="model"] .pixel-obj', "model"],
+    ['.node[data-id="usage"] .pixel-obj', "usage"],
+    ['.node[data-id="memory"] .pixel-obj', "memory"],
+    ['.node[data-id="events"] .pixel-obj', "events"],
+    ['.node[data-id="cron"] .pixel-obj', "cron"],
+    ['.node[data-id="sandbox"] .pixel-obj', "sandbox"],
+    ['.node[data-id="mcp"] .pixel-obj', "mcp"],
+    ['.node[data-id="proposals"] .pixel-obj', "proposals"],
+    ["#core-status-pill", "diag"],
+  ];
+  const subtabChecks = {
+    memory: ["data-mtab", ["entries", "mind", "commitments", "skills", "threads"]],
+    events: ["data-etab", ["sources", "mail", "audit"]],
+    mcp: ["data-mcptab", ["servers", "cua", "cf"]],
+    proposals: ["data-ptab", ["proposals", "inbox"]],
+    diag: ["data-dtab", ["health", "policy", "alerts", "ops"]],
+  };
+  for (const [trigger, modId] of hubModules) {
+    await click(trigger);
+    await waitForModuleReady(modId);
+    await assertNoOverflow(`desktop-1440-${modId}`);
+    if (subtabChecks[modId]) {
+      const [attr, tabs] = subtabChecks[modId];
+      for (const tab of tabs) {
+        await click(`[${attr}="${tab}"]`);
+        await waitFor((a, t) => document.querySelector(`[${a}="${t}"]`)?.classList.contains("is-on"), attr, tab);
+        await assertNoOverflow(`desktop-1440-${modId}-${tab}`);
+      }
+    }
+    if (modId === "cron") {
+      await waitFor(() => /农历中秋|每年农历八月十五/.test(document.getElementById("module-stage")?.textContent || ""));
+    }
+    await key("Escape");
+    await waitFor(() => !document.body.classList.contains("in-module"));
+  }
+
+  // 4. Events -> Joule 邮箱: mailbox create & mail reply POST
+  await evaluate(() => { location.hash = "#v=events/mail"; });
+  await waitFor(() => Boolean(document.querySelector("#mail-mb-create")));
+  await fill("#mail-new-local", "joule");
+  await evaluate(() => document.querySelector("#mail-mb-create").requestSubmit());
+  await waitFor(() => window.qaMailbox === "joule@example.test");
+  await waitFor(() => Boolean(document.querySelector('[data-mail-pick]')));
+  await click('[data-mail-pick]');
+  await waitFor(() => Boolean(document.querySelector("#mail-reply-btn")));
+  await click("#mail-reply-btn");
+  await waitFor(() => Boolean(document.querySelector("#mail-send-form")));
+  await fill("#mail-to", "alice@example.test");
+  await fill("#mail-body", "收到");
+  await evaluate(() => document.querySelector("#mail-send-form").requestSubmit());
+  await waitFor(() => window.qaReply?.replyToId === "a".repeat(64));
+
+  // 5. Diag -> 权限: tool-policy PUT
+  await evaluate(() => { location.hash = "#v=diag/policy"; });
+  await waitFor(() => Boolean(document.querySelector("#pol-q")));
+  await fill("#pol-q", "subagent");
+  await waitFor(() => Boolean(document.querySelector('[data-pol="auto:subagent"]')));
+  await click('[data-pol="auto:subagent"]');
+  await waitFor(() => Boolean(document.querySelector("#pol-save")));
+  await click("#pol-save");
+  await waitFor(() => Boolean(window.qaPolicyUpdate && Array.isArray(window.qaPolicyUpdate.value?.autonomous)));
+
+  // 6. Sandbox: pool switcher + file tree + preview
+  await evaluate(() => { location.hash = "#v=sandbox"; });
+  await waitFor(() => Boolean(document.querySelector('[data-sb-file="home/notes/demo.md"]')));
+  assert.match(await evaluate(() => document.getElementById("module-stage").textContent), /代码审计/);
+  await click('[data-sb-file="home/notes/demo.md"]');
+  await waitFor(() => (document.getElementById("sb-editor")?.value || "").includes("示例笔记"));
+
+  // 7. Chat: trace drawer, compact POST, WS live invalidation triggering chat reload
+  await evaluate(() => { location.hash = "#v=chat"; });
+  await waitFor(() => Boolean(document.querySelector('.chat-turn[data-turn="turn:demo"] .chat-turn-link')));
+  await click('.chat-turn[data-turn="turn:demo"] .chat-turn-link');
+  await waitFor(() => Boolean(document.querySelector("#trace-tree .execution-node")));
+  await click("#trace-close");
+  await waitFor(() => !document.querySelector("#trace-tree"));
+
+  await click("#chat-compact");
+  await waitFor(() => window.qaCalls.some(c => c.path === "/admin/threads/owner/compact" && c.method === "POST"));
+  assert.ok(await evaluate(() => window.qaCalls.some(c => c.method === "POST" && c.path === "/admin/live/ticket")));
+  assert.ok(await evaluate(() => window.qaLiveSockets.some(s => s.url.includes("/admin/live?ticket="))));
+
+  const chatBeforeWs = await count("/admin/threads/owner/chat");
+  await evaluate(() => window.qaLiveSockets.at(-1).emitNotice({ type: "invalidate", topics: ["chat"], thread: "owner", at: Date.now() }));
+  await waitFor(prev => window.qaCalls.filter(c => c.path === "/admin/threads/owner/chat").length > prev, chatBeforeWs);
   await screenshot("desktop-chat");
-  const owner = 'ui-tree-item[value="owner"]', childValue = "subagent:owner/sample-child", child = `ui-tree-item[value="${childValue}"]`, group = 'ui-tree-item[value="group:demo"]';
-  const chatTitle = () => evaluate(() => document.getElementById("chat-title").textContent);
-  await focus(owner); await key("ArrowDown"); assert.equal(await active(), childValue); assert.equal(await chatTitle(), "主人会话");
-  await key("Enter"); assert.equal(await chatTitle(), "检查样例");
-  await point(owner + " .chat-thread-title"); assert.equal(await chatTitle(), "主人会话");
-  await focus(owner); await key("ArrowLeft"); await assertClosed(owner, child);
-  await key("ArrowDown"); assert.equal(await active(), "group:demo"); await key("Enter"); assert.equal(await chatTitle(), "演示会话");
-  await point(owner + " .chat-thread-title"); assert.equal(await chatTitle(), "主人会话"); assert.ok(await locate(child));
-  const tree = (await visibleEntries()).find(x => x.component === "tree" && x.label === "会话与子 agent"); assert.ok(tree);
-  for (const name of ["检查样例", "主人会话"]) { const item = tree.items.find(i => i.label.startsWith(name)); assert.ok(item); await perform(tree.ref, "setValue", [item.label]); assert.equal(await chatTitle(), name); }
 
-  await focus(more); await key("ArrowDown"); await key("ArrowDown"); assert.equal(await active(), "history");
-  await screenshot("desktop-menu"); await key("Escape"); assert.ok(await evaluate(s => document.activeElement.matches(s), more)); await assertClosed(more, '[role="menu"]');
-  await focus(more); await key("ArrowDown"); await key("End"); await key("Enter");
-  assert.equal(await evaluate(() => window.qaConfirmations.length), 1); assert.equal(await count("/admin/threads/owner/reset"), 0);
-  const menu = (await visibleEntries()).find(x => x.component === "menu"); assert.ok(menu);
-  assert.equal((await evaluate(ref => window.qaAgent.act({ steps: [{ ref, action: "press", args: ["归档重置"] }] }), menu.ref)).ok, false);
-  await perform(menu.ref, "press", ["归档历史"]); assert.ok(await locate("#session-history[open]")); await key("Escape");
-
-  const compact = 'ui-menu-item[value="compact"]', requestsItem = 'ui-menu-item[value="requests"]';
-  await point(more); await point(compact); await point(compact); assert.equal(await count("/admin/threads/owner/compact"), 1);
-  await point(child + " .chat-child-title"); assert.equal(await chatTitle(), "检查样例"); await assertClosed(more, '[role="menu"]');
-  await point(more); assert.equal(await locate(compact), false); assert.equal(await locate(requestsItem), true);
-  await point(owner + " .chat-thread-title"); await point(more); await point(compact); assert.equal(await count("/admin/threads/owner/compact"), 1);
-  await evaluate(() => window.qaFinishCompact()); await settle(); await key("Escape");
-  if (await locate("#status")) await point("#status");
+  // 8. 1920x1080 desktop + 390x844 & 320x844 mobile zero horizontal overflow
+  await viewport(1920, 1080);
+  await settle();
+  await assertNoOverflow("desktop-1920-chat");
+  await key("Escape");
+  await waitFor(() => !document.body.classList.contains("in-module"));
+  await assertNoOverflow("desktop-1920-hub");
 
   for (const width of [390, 320]) {
-    await viewport(width, 844); await settle();
-    for (const [trigger, panel] of [["chat-switcher", "chat-thread-list"], ["chat-tools-toggle", "chat-tools"]]) {
-      assert.ok(await locate("#" + trigger)); await assertClosed("#" + trigger, "#" + panel);
-      await focus("#" + trigger); await key("Enter"); assert.ok(await locate("#" + panel)); await key("Enter"); await assertClosed("#" + trigger, "#" + panel);
-      const label = await evaluate(id => document.getElementById(id).textContent.trim(), trigger);
-      const disc = (await visibleEntries()).find(x => x.label === label && x.component === "collapsible"); assert.ok(disc);
-      await perform(disc.ref, "open"); assert.ok(await locate("#" + panel)); await perform(disc.ref, "close"); await assertClosed("#" + trigger, "#" + panel);
-    }
-    await screenshot("mobile-chat-" + width); assert.equal(await evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
-    await point("#chat-switcher"); await point(group + " .chat-thread-title"); assert.equal(await chatTitle(), "演示会话");
-    await assertClosed("#chat-switcher", "#chat-thread-list"); assert.equal(await active(), "chat-switcher");
-    await point("#chat-switcher"); await point(owner + " .chat-thread-title");
-    if (width === 320) {
-      await point('[data-view="access"]');
-      assert.ok(await evaluate(() => { const tabs = document.querySelector('[data-management="access"] [role="tablist"]'); return getComputedStyle(tabs).overflowX === "auto" && tabs.clientWidth <= innerWidth && document.documentElement.scrollWidth <= innerWidth; }));
-      await point('[data-view="chat"]');
-    }
+    await viewport(width, 844);
+    await settle();
+    await assertNoOverflow(`mobile-${width}-hub`);
+    await evaluate(() => { location.hash = "#v=chat"; });
+    await waitForModuleReady("chat");
+    await assertNoOverflow(`mobile-${width}-chat`);
+    await evaluate(() => { location.hash = "#v=diag/policy"; });
+    await waitForModuleReady("diag");
+    await assertNoOverflow(`mobile-${width}-diag-policy`);
+    await key("Escape");
+    await waitFor(() => !document.body.classList.contains("in-module"));
   }
-  await viewport(1440, 960); await settle();
-  await focus(more); await key("ArrowDown"); await key("ArrowDown"); await key("Enter");
-  assert.ok(await evaluate(() => document.getElementById("session-history").contains(document.activeElement)));
-  await key("Escape"); assert.ok(await evaluate(s => document.activeElement.matches(s), more));
-  await key("ArrowDown"); await key("ArrowDown"); await key("Enter"); await point("#session-history-close"); assert.ok(await evaluate(s => document.activeElement.matches(s), more));
+
   assert.deepEqual(await evaluate(() => window.qaCalls.filter(c => c.method !== "GET" && c.path !== "/admin/live/ticket")), [
     { path: "/admin/mailboxes", method: "POST" },
     { path: "/admin/mail/send", method: "POST" },
     { path: "/admin/tool-policy", method: "PUT" },
     { path: "/admin/threads/owner/compact", method: "POST" },
   ]);
-  assert.ok(await evaluate(() => window.qaCalls.some(c => c.method === "POST" && c.path === "/admin/live/ticket")));
-  assert.ok(await evaluate(() => window.qaLiveSockets.some(s => s.url.includes("/admin/live?ticket="))));
-  await point(owner + " .chat-thread-title"); assert.equal(await chatTitle(), "主人会话");
-  assert.match(await evaluate(() => document.getElementById("chat-state").textContent), /实时推送已连接/);
-  const chatBeforeWs = await count("/admin/threads/owner/chat");
-  await evaluate(() => window.qaLiveSockets.at(-1).emitNotice({ type: "invalidate", topics: ["chat"], thread: "owner", at: Date.now() }));
-  await new Promise(r => setTimeout(r, 320)); await settle();
-  assert.ok((await count("/admin/threads/owner/chat")) > chatBeforeWs);
-  await point(child + " .chat-child-title"); assert.equal(await chatTitle(), "检查样例");
-  await point(more); assert.equal(await locate(requestsItem), true); await point(requestsItem);
-  await waitVisibility("#req-actor-scope", true);
-  assert.ok(await evaluate(() => (window.qaUsageQueries || []).some(q => q.includes("actor=sample-child") && q.includes("purpose=subagent"))));
-  await point("#req-actor-clear"); await waitVisibility("#req-actor-scope", false);
   assert.deepEqual(errors, []);
 }
 
-try { server.listen(0, "127.0.0.1"); await once(server, "listening"); await openChrome(test); console.log("管理台桌面与窄屏、键盘、焦点、控件关联和 UI SDK Agent 回归通过。"); }
-finally { server.closeAllConnections(); server.close(); }
+try {
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  await openChrome(test);
+  console.log("D7 空间管理台桌面/窄屏、11 模块、Subtab、WS 推送与交互回归通过。");
+} finally {
+  server.closeAllConnections();
+  server.close();
+}
