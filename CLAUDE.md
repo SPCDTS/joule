@@ -15,7 +15,7 @@
 ## 验证与部署
 
 - 运行环境为 Node.js 24+；真实 WSB smoke 通过 `npm --prefix runner run test:wsb` 单独运行，不放入 Linux CI。
-- `npm run check` 依次执行：类型检查、测试卫生门禁（`npm run test:ci`，校验 `workers` 池 `36` 文件上限与 `afterEach` 清理顺序）、`node` 池纯逻辑单测、`workers` 池按文件隔离并行测试（`isolate: true`，由 `setup-workers.ts` 兜底清理已驱逐 DO 存储并先后执行 `reset()` 与 `vi.restoreAllMocks()`，本机 2 并发、CI 3 并发）、独立 Node 测试、runner 检查与 guest 构建，以及 Worker 打包检查；CI 另附 Vitest 耗时预算校验。
+- `npm run check` 由 `scripts/run-check.mjs` 分两阶段并行编排：第一阶段先构建管理台静态资源与 `runner` 产物，第二阶段并行执行类型检查、测试卫生门禁（`npm run test:ci`，校验 `workers` 池 `36` 文件上限与 `afterEach` 清理顺序）、`node` 池纯逻辑单测、`workers` 池隔离并行测试（`isolate: true`，由 `setup-workers.ts` 兜底清理已驱逐 DO 存储并先后执行 `reset()` 与 `vi.restoreAllMocks()`，本机按 CPU 自适应 2～6 并发，可用 `VITEST_MAX_WORKERS` 覆盖，CI 3 并发）、独立 Node 测试、`runner` 测试以及 Worker 打包 dry-run 检查；CI 另附 Vitest 耗时预算校验。
 - 只在用户明确要求时部署，只部署用户同意上线的提交。PR 合入 main 后会触发 CI 自动部署，因此合并 PR 属于发布操作，仍需相应授权。
 - 部署入口为 `.github/workflows/ci.yml` 或 Workers 的 `npm run deploy`；配置、密钥与验证见 [docs/DEPLOY.md](docs/DEPLOY.md)。
 - `workers/sandbox/Dockerfile` 属于线上 coding 沙箱，必须保留。`scripts/workshop-local.*` 仅连接另一个项目的 CS2 Workshop，云端仍使用该连接。

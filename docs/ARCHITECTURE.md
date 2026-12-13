@@ -59,10 +59,10 @@ QQ、网页、定时任务和事件输入先持久化入队，在同一事务里
 
 ## 5. 请求追踪、执行轨迹与 CodeMode
 
-管理台「用量与请求」与「与 Joule 对话」中的执行轨迹分析统一读取 `RequestsDO`（`workers/src/requests/capture.ts`、`do.ts`），不新增独立采集 Queue、DO 或后台轮询：
+管理台「用量」与「对话」中的执行轨迹分析统一读取 `RequestsDO`（`workers/src/requests/capture.ts`、`do.ts`），不新增独立采集 Queue、DO 或模型回放层：
 
 - **请求与工具采集**：`capture.ts` 记录脱敏后的请求/响应快照、模型用量、回合耗时与工具调用；内部 Code Mode 调用仅计入父工具耗时与子工具轨迹，**内部工具结果不重复膨胀模型上下文**。
-- **回合执行轨迹弹窗**：在「与 Joule 对话」点击回合上的「查看执行轨迹 →」打开「执行轨迹」弹窗，展示该回合关联的模型请求与嵌套工具调用树，支持「只看异常」「刷新」与「导出 OTLP JSON」。
+- **回合执行轨迹抽屉**：在「对话」点击回合上的「轨迹 →」打开「执行轨迹」抽屉，展示该回合关联的模型请求与嵌套工具调用树，支持「异常」筛选、刷新与「↓ OTLP」导出。
 - **查询接口**（全部要求管理员 Bearer 或 `HttpOnly` 会话票据）：
   - `GET /admin/usage`、`GET /admin/requests`（按时间、会话、模型、用途与状态汇总用量与请求列表）
   - `GET /admin/requests/:id`（支持 `?summary=1`，读取单次模型请求元数据与脱敏快照）
@@ -72,7 +72,7 @@ QQ、网页、定时任务和事件输入先持久化入队，在同一事务里
 ## 6. 外部服务与构建边界
 
 - **外部连接**：模型和 Gmail 由 Worker 直接请求；MCP 支持远程 HTTPS 与节点主动注册的反向 WebSocket；CS2 Workshop 与 NapCat 独立运行。原生 coding 工具使用 Cloudflare 容器（`workers/sandbox/Dockerfile`），其他远程环境通过标准 MCP 接入。个人电脑、持久 VM 与 Android 设备见 [Cua 设备接入](DEVICE-MCP.md) 与 [Android ARC 配置](android-arc-setup.md)，临时 WSB 使用 [宿主机 MCP](WINDOWS-MCP.md)。
-- **管理台构建**：浏览器逻辑位于 `workers/browser/`（通过 `tsconfig.browser.json` 严格检查，接口响应经 TypeBox schema 校验），静态页面模板与样式位于 `workers/browser/index.html`、`admin.css` 及 Landing 页 `landing.html` / `landing.css`。`node workers/scripts/build-admin.mjs` 使用 esbuild 代码分割生成 `workers/src/admin/app.generated.ts`（导出 `ADMIN_PAGE_HTML`、`ADMIN_ASSETS`、Landing 资源及 Cua `device/join.{sh,ps1}`），生成文件不提交 Git。
+- **管理台构建**：浏览器逻辑位于 `workers/browser/`（通过 `tsconfig.browser.json` 严格检查，接口响应经运行时类型守卫校验），静态页面模板与内联基础样式位于 `workers/browser/index.html`、`admin.css`，模块化样式位于 `modules.css` 与 `modules/*.css`，Landing 页位于 `landing.html` / `landing.css`。`node workers/scripts/build-admin.mjs` 使用 esbuild 代码分割生成 `workers/src/admin/app.generated.ts`（导出 `ADMIN_PAGE_HTML`、`ADMIN_MODULES_CSS_PATH`、`ADMIN_ASSETS`、Landing 资源及 Cua `device/join.{sh,ps1}`），生成文件不提交 Git。
 - **迁移历史**：`workers/wrangler.jsonc` 的 DO migrations 属于线上 schema 历史，即使旧类已删除也必须完整保留。
 
 相关文档：[云端功能与契约](CLOUD-PARITY.md)、[管理台](ADMIN-CONSOLE.md)、[记忆系统](MEMORY-SYSTEM.md)、[GitHub 事件](GITHUB-EVENTS.md)、[部署与验证](DEPLOY.md)。
