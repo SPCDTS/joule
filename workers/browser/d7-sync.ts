@@ -948,6 +948,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         createdAt: fmtShortClock(s.createdAt),
         stepsDone: s.status === "done" ? 1 : 0,
         stepsTotal: 1,
+        ...(s.workspace ? { workspace: s.workspace } : {}),
       }));
     }
     const turnIds = [...new Set(view.messages.map((m) => m.turnId).filter((x): x is string => Boolean(x)))];
@@ -1644,7 +1645,11 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         id: r.id,
         label: r.label || (r.isDefault ? "owner (默认)" : r.id.slice(0, 14)),
         storage: r.storage ?? "scratch",
+        ...(r.parentSandboxId ? { parentSandboxId: r.parentSandboxId } : {}),
+        ...(r.branch ? { branch: r.branch } : {}),
+        ...(r.readOnly ? { readOnly: true } : {}),
         runningSubagents: r.runningSubagents,
+        ...(r.activeBranches !== undefined ? { activeBranches: r.activeBranches } : {}),
         status: r.id === wsId ? (summary.container === "running" ? "运行中" : "已停止") : (r.runningSubagents > 0 ? "运行中" : "已停止"),
         size: r.id === wsId ? fmtBytes(totalBytes) : "—",
         isDefault: r.isDefault,
@@ -1662,6 +1667,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     state.sandbox.layerfsMaxBytes = summary.layerfs?.maxBytes ?? 0;
     state.sandbox.layerfsLastColdStart = summary.layerfs?.lastColdStart ?? null;
     state.sandbox.layerfsWarm = summary.layerfs?.warm ?? null;
+    state.sandbox.subMounts = summary.subMounts ?? [];
     state.sandbox.containerStatus = summary.container === "running" ? "运行中" : "已停止";
     state.sandbox.sizeLabel = fmtBytes(totalBytes);
     state.sandbox.lifecycle = summary.lifecycle ?? null;

@@ -146,7 +146,49 @@ export function summarizeSubagentCancellation(
     ...extraIds,
   };
 }
-export type SubagentCapabilities = { sandboxId?: string; sandboxExplicit?: boolean; mcp?: McpCapabilitySnapshot; skillRuntime?: SkillRuntimeSnapshot; coding?: boolean };
+export type SubagentWorkspaceMode = "shared" | "isolated" | "branch" | "snapshot";
+export type SubagentWorkspacePlacement = "shared" | "isolated";
+export type SubagentMergeStatus = "none" | "pending" | "merged" | "fast_forward" | "conflict" | "skipped";
+export type SubagentReclaimStatus = "active" | "reclaimed" | "blocked_unknown" | "blocked_pinned" | "failed";
+export type SubagentWorkspaceInfo = {
+  parentSandboxId: string;
+  mode: SubagentWorkspaceMode;
+  placement: SubagentWorkspacePlacement;
+  storageKind: "scratch" | "layerfs";
+  storeKey?: string;
+  project: string;
+  parentBranch?: string;
+  branch?: string;
+  branchId?: string;
+  sandboxId?: string;
+  mountKey?: string;
+  mountPath?: string;
+  baselineCommit?: string | null;
+  baselineDirtyParent?: boolean;
+  headCommit?: string | null;
+  diffSummary?: { files: number; paths: string[] };
+  mergeStatus: SubagentMergeStatus;
+  mergeCommit?: string | null;
+  mergedAt?: number;
+  reclaimStatus: SubagentReclaimStatus;
+};
+export type SubagentCapabilities = {
+  sandboxId?: string;
+  sandboxExplicit?: boolean;
+  sandboxMode?: SubagentWorkspaceMode;
+  placement?: SubagentWorkspacePlacement;
+  storeKey?: string;
+  project?: string;
+  branch?: string;
+  branchId?: string;
+  mountKey?: string;
+  mountPath?: string;
+  baselineCommit?: string;
+  readOnly?: boolean;
+  mcp?: McpCapabilitySnapshot;
+  skillRuntime?: SkillRuntimeSnapshot;
+  coding?: boolean;
+};
 export type SubagentMeta = { parent: string; id: string; task: string; createdAt: number; domain?: ExecutionDomain; identity: SubagentIdentity; model: ModelSelection; lastModelOp?: string; summary?: string; progress?: AgentDescription; activityAt?: number; capabilities?: SubagentCapabilities; status: SubagentStatus; endedAt?: number; reportCount: number; version: number; cancellation?: SubagentCancellation };
 export type SubagentStart = Pick<SubagentMeta, "parent" | "id" | "task" | "summary" | "domain" | "identity" | "model" | "capabilities">;
 export type SubagentReport = { subagentId: string; requestId: string; text: string; identity: SubagentIdentity; outcome: "done" | "failed"; state: SubagentState };

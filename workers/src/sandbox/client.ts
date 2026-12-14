@@ -7,9 +7,33 @@ import { imageMime } from "../media/model";
 import { classifyError } from "../shared/diagnostics";
 import { containsSecret } from "../shared/redact";
 
-export const SCRATCH_ROOT = "/scratch", WORKSPACE_ROOT = "/workspace", OUT_ROOT = "/out", SKILL_STATE_ROOT = "/opt/skill-state", SKILL_OUT_ROOT = "/opt/skill-out", EXEC_MAX_TIMEOUT_MS = 120_000, BASH_OUTPUT_MAX_BYTES = 48 * 1024;
+export const SCRATCH_ROOT = "/scratch", WORKSPACE_ROOT = "/workspace", SUBMOUNT_ROOT_PREFIX = "/workspaces/m", OUT_ROOT = "/out", SKILL_STATE_ROOT = "/opt/skill-state", SKILL_OUT_ROOT = "/opt/skill-out", EXEC_MAX_TIMEOUT_MS = 120_000, BASH_OUTPUT_MAX_BYTES = 48 * 1024;
+export const LAYERFS_SUBMOUNT_ROOT_RE = /^\/workspaces\/m\/[a-z0-9][a-z0-9._-]{0,63}$/;
+export const LAYERFS_SUBMOUNT_PATH_RE = /^\/workspaces\/m\/[a-z0-9][a-z0-9._-]{0,63}(?:\/|$)/;
+export const isLayerfsWorkspaceRoot = (root: string): boolean => root === WORKSPACE_ROOT || LAYERFS_SUBMOUNT_ROOT_RE.test(root);
 export type WorkspaceStorageKind = "scratch" | "layerfs";
-export type LayerfsMountConfig = { timing?: boolean; invalidMountBranch?: boolean; existingOnly?: boolean; storeBaseUrl: string; storeKey: string; r2Endpoint: string; r2Bucket: string; r2Prefix: string; storeToken: string; r2AccessKey: string; r2SecretKey: string; project?: string; branch?: string };
+export type LayerfsMountConfig = {
+  timing?: boolean;
+  invalidMountBranch?: boolean;
+  existingOnly?: boolean;
+  skipFork?: boolean;
+  forkFrom?: string;
+  baselineCommit?: string;
+  mountName?: string;
+  mountPath?: string;
+  readOnly?: boolean;
+  discard?: boolean;
+  storeBaseUrl: string;
+  storeKey: string;
+  r2Endpoint: string;
+  r2Bucket: string;
+  r2Prefix: string;
+  storeToken: string;
+  r2AccessKey: string;
+  r2SecretKey: string;
+  project?: string;
+  branch?: string;
+};
 export const LAYERFS_COMMIT_STATUSES = ["committed", "unchanged", "skipped", "failed", "unknown"] as const;
 export type LayerfsCommitStatus = typeof LAYERFS_COMMIT_STATUSES[number];
 export type SandboxOpTiming = {
@@ -28,12 +52,80 @@ export type LayerfsCommitTiming = CommitHelperTiming & {
   ipcMs?: number;
 };
 export type LayerfsCommitResult = {
-  status?: Extract<LayerfsCommitStatus, "committed" | "unchanged" | "unknown">;
+  status?: Extract<LayerfsCommitStatus, "committed" | "unchanged" | "skipped" | "unknown">;
   committed: boolean;
   commit?: string | null;
   timing?: LayerfsCommitTiming;
   spans?: MountSpan[];
 };
+export type LayerfsBranchStatus = {
+  project: string;
+  branch: string;
+  headCommit: string | null;
+  baseLayer?: string | null;
+  mounted: boolean;
+  dirty: boolean;
+  changesCount: number;
+  branchMoved: boolean;
+  mountName: string;
+};
+export type LayerfsBranchForkResult = {
+  branch: string;
+  commit: string | null;
+  base: string | null;
+  outcome: "forked" | "exists";
+};
+export type LayerfsDiffItem = {
+  path: string;
+  kind?: string;
+  change?: string;
+  size?: number;
+  patch?: string;
+};
+export type LayerfsBranchDiffResult = {
+  from: string | null;
+  to: string | null;
+  items: LayerfsDiffItem[];
+  nextCursor: string | null;
+};
+export type LayerfsMergeConflict = {
+  path: string;
+  kind?: string;
+  detail?: string;
+};
+export type LayerfsBranchMergeResult =
+  | {
+      status: "merged" | "fast_forward" | "unchanged";
+      branch: string;
+      commit: string | null;
+      overwritten: string[];
+      overwrittenCount: number;
+    }
+  | {
+      status: "conflict";
+      branch: string;
+      mergeBase?: string | null;
+      paths: string[];
+      total: number;
+      conflicts: LayerfsMergeConflict[];
+      truncated?: boolean;
+    };
+export type LayerfsBranchPublishResult = {
+  branch: string;
+  commit: string | null;
+  previous: string | null;
+  outcome: "published" | "unchanged";
+};
+export type LayerfsBranchRemoveResult = {
+  removed: boolean;
+  branch: string;
+  alreadyMissing?: boolean;
+};
+export type LayerfsSnapshotEntry = string | { name?: string; path?: string; kind?: string; type?: string; size?: number; mode?: number };
+export type LayerfsSnapshotReadResult =
+  | { kind: "file"; path: string; text?: string; binary?: boolean; size?: number; nextLine?: number | null }
+  | { kind: "list"; path: string; entries: LayerfsSnapshotEntry[]; nextCursor: string | null }
+  | { kind: "stat"; path: string; type?: string; size?: number; mode?: number };
 export type InlineLayerfsCommit =
   | { kind: "ok"; status: Extract<LayerfsCommitStatus, "committed" | "unchanged" | "unknown">; committed: boolean; commit: string | null; timing?: LayerfsCommitTiming }
   | { kind: "error"; status: Extract<LayerfsCommitStatus, "failed" | "unknown">; error: "persistence_failed" | "sandbox_unavailable" | "workspace_quota" | "operation_unknown"; issues?: CommitFailure; timing?: LayerfsCommitTiming };
@@ -42,7 +134,7 @@ export const SANDBOX_FAILURES = [
   "sandbox_unavailable", "path_denied", "not_found", "is_directory", "not_a_directory", "binary_file", "too_large", "output_limit",
   "skill_deps_install_failed", "skill_markdown_missing", "skill_too_many_files", "skill_too_large", "file_too_large", "files_too_large", "skill_binary_file",
   "workspace_quota", "workspace_setup_failed", "persistence_failed", "operation_unknown", "operation_aborted", "operation_expired", "operation_conflict", "workspace_conflict", "blob_corrupt",
-  "offset_out_of_range", "edit_not_found", "edit_ambiguous", "edit_overlap", "permission_denied", "layerfs_unconfigured", "invalid_request", "sandbox_error",
+  "offset_out_of_range", "edit_not_found", "edit_ambiguous", "edit_overlap", "permission_denied", "readonly_workspace", "layerfs_unconfigured", "invalid_request", "sandbox_error",
 ] as const;
 export type SandboxFailure = typeof SANDBOX_FAILURES[number];
 export const sandboxFailure = (error: unknown): SandboxFailure => {
@@ -267,6 +359,7 @@ export const SANDBOX_FAILURE_MESSAGES: Record<SandboxFailure, string> = {
   edit_ambiguous: "有一处 oldText 在文件里出现不止一次；带上更多上下文让它唯一。",
   edit_overlap: "几处 edits 互相重叠；合并成一处。",
   permission_denied: "没有权限。",
+  readonly_workspace: "当前工作区为只读快照，禁止写入或修改文件。",
   layerfs_unconfigured: "持久化 LayerFS 存储尚未完成绑定或密钥配置。",
   invalid_request: "参数无效。",
   sandbox_error: "沙箱返回了意外错误。",
@@ -353,8 +446,20 @@ export type SkillExecResult = Omit<ExecResult, "outputs"> & { outputs: SkillOutp
 export type SkillDirFile = { path: string; bytes: number; sha256: string; text: string };
 export type SkillDirPackage = { files: SkillDirFile[]; packageHash: string };
 
+export function submountRootOf(raw: string): string | undefined {
+  if (!LAYERFS_SUBMOUNT_PATH_RE.test(raw)) return undefined;
+  const thirdSlash = raw.indexOf("/", SUBMOUNT_ROOT_PREFIX.length + 1);
+  return thirdSlash === -1 ? raw : raw.slice(0, thirdSlash);
+}
 export function relativeSandboxPath(raw: string): string {
-  const relative = raw.startsWith(`${SCRATCH_ROOT}/`) ? raw.slice(SCRATCH_ROOT.length + 1) : raw.startsWith(`${WORKSPACE_ROOT}/`) ? raw.slice(WORKSPACE_ROOT.length + 1) : raw;
+  const subRoot = submountRootOf(raw);
+  const relative = raw.startsWith(`${SCRATCH_ROOT}/`)
+    ? raw.slice(SCRATCH_ROOT.length + 1)
+    : raw.startsWith(`${WORKSPACE_ROOT}/`)
+      ? raw.slice(WORKSPACE_ROOT.length + 1)
+      : subRoot && raw.startsWith(`${subRoot}/`)
+        ? raw.slice(subRoot.length + 1)
+        : raw;
   if (!relative || relative.length > 1024 || relative.includes("\\") || relative.includes("\0") || relative.startsWith("/") || relative.split("/").some(p => !p || p === "." || p === "..")) throw new Error("path_denied");
   return relative;
 }
@@ -411,7 +516,10 @@ export function formatBashOutput(input: { stdout: string; stderr: string; export
 
 export function normalizeToolPath(raw: string): string {
   if (raw.includes("\0") || !raw.trim()) throw new Error("invalid_request");
-  if (raw.startsWith("/")) return sandboxPath(raw, SCRATCH_ROOT, [SCRATCH_ROOT, WORKSPACE_ROOT, OUT_ROOT]);
+  if (raw.startsWith("/")) {
+    const subRoot = submountRootOf(raw);
+    return sandboxPath(raw, SCRATCH_ROOT, [SCRATCH_ROOT, WORKSPACE_ROOT, OUT_ROOT, ...(subRoot ? [subRoot] : [])]);
+  }
   const parts: string[] = [];
   for (const part of raw.split("/")) {
     if (!part || part === ".") continue;
@@ -444,8 +552,16 @@ export interface SandboxClient {
   readSkillOutBlob?(path: string): Promise<Uint8Array>;
   clearSkillOut?(): Promise<void>;
   layerfsMount?(config: LayerfsMountConfig, options?: { signal?: AbortSignal }): Promise<{ mounted: boolean; path: string; timing?: MountTiming }>;
-  layerfsCommit?(message: string, options?: { timing?: boolean }): Promise<LayerfsCommitResult>;
-  layerfsUnmount?(): Promise<void>;
+  layerfsCommit?(message: string, options?: { timing?: boolean; mountName?: string; readOnly?: boolean }): Promise<LayerfsCommitResult>;
+  layerfsUnmount?(options?: { mountName?: string; mountPath?: string; discard?: boolean }): Promise<void>;
+  layerfsBranchStatus?(options: { project?: string; branch: string; mountName?: string; mountPath?: string }): Promise<LayerfsBranchStatus>;
+  layerfsBranchFork?(options: { project?: string; branch: string; forkFrom?: string; baselineCommit?: string }): Promise<LayerfsBranchForkResult>;
+  layerfsBranchDiff?(options: { project?: string; ref: string; from?: string; path?: string; withPatch?: boolean; limit?: number; cursor?: string }): Promise<LayerfsBranchDiffResult>;
+  layerfsBranchMerge?(options: { project?: string; into: string; from: string; expected?: string; message?: string }): Promise<LayerfsBranchMergeResult>;
+  layerfsBranchPublish?(options: { project?: string; branch: string; expected?: string; at?: string }): Promise<LayerfsBranchPublishResult>;
+  layerfsBranchRemove?(options: { project?: string; branch: string }): Promise<LayerfsBranchRemoveResult>;
+  layerfsRemount?(config: LayerfsMountConfig): Promise<{ mounted: boolean; path: string; timing?: MountTiming }>;
+  layerfsSnapshotRead?(options: { project?: string; branch: string; path: string; at?: string; mode?: "read" | "list" | "stat"; line?: number; limit?: number; cursor?: string }): Promise<LayerfsSnapshotReadResult>;
 }
 
 const decoder = new TextDecoder("utf-8", { ignoreBOM: true, fatal: false }), encoder = new TextEncoder();
@@ -548,7 +664,7 @@ export const CLOUDFLARE_INSTRUCTIONS =
   `- ${OUT_ROOT}：交付物出口；bash 正常退出后自动将其中文件转存 7 天 r2://.tmp/... 并清空，返回的 r2:// 引用可直接传 send_file({path,sandboxId?}) 发送（最多 10 文件 / 总计 20MiB）。\n` +
   `- /tmp：纯临时缓存（默认 scratch 模式下 UV_CACHE_DIR 在此，LayerFS 模式下缓存保留在 ${WORKSPACE_ROOT}）。\n` +
   `Code Mode 无内置 fetch/fs，请写脚本经 bash 执行；bash / write / edit 直接返回纯文本字符串（非 {content:[...]}，直接 text(out) 输出），而 read 返回 {kind:"text",text} 或 {kind:"image",image}（分别用 text(result.text) / image(result.image) 输出）。清点工作区或只提供目录时，先用 r2_list（r2://）或 bash 的 ls（容器目录）列出有权读取的内容，严禁反复猜测不存在的文件名；若当前工具或路径仅支持按精确文件名读取而无法列目录，尽早说明并请用户提供文件清单。遇 workspace_setup_failed 时工作区准备未完成、命令尚未执行，可按返回步骤排查或重试；遇 workspace_quota / persistence_failed / operation_unknown 时容器已重置回滚，不得宣称成功，也不可盲目重跑有副作用命令。`;
-export const CLOUDFLARE_RESOURCE_INSTRUCTIONS = " 用 sandbox_list 查看可用工作区；主人可用 sandbox_create({label?,storage?}) 创建新的独立工作区（scratch 为 48h 暂存 /scratch，layerfs 为持久化 /workspace），或在派发并行独立子任务时直接给 subagent.spawn 传 sandbox=\"isolated\" 避免共享队列阻塞，任务结束后用 sandbox_delete({sandboxId}) 回收释放配额。";
+export const CLOUDFLARE_RESOURCE_INSTRUCTIONS = " 用 sandbox_list 查看可用工作区；主人可用 sandbox_create({label?,storage?}) 创建新的独立工作区（scratch 为 48h 暂存 /scratch，layerfs 为持久化 /workspace），或在派发并行子任务时给 subagent.spawn 传 sandbox=\"branch\" / \"snapshot\"（同一 LayerFS 仓库多分支/只读快照并发，完成后用 diff/merge/reclaim 管理）或 sandbox=\"isolated\"（全新独立工作区，结束后用 sandbox_delete({sandboxId}) 回收释放配额）。";
 export const CLOUDFLARE_DELEGATED_INSTRUCTIONS =
   `沙箱工具 read / write / edit / bash 仅经 Code Mode 调用，路由至父 agent 分配的工作区（轻量 Debian 沙箱，单条命令最长 ${EXEC_MAX_TIMEOUT_MS / 1000} 秒，勿安装大型工具链如 typescript/@types 或克隆整库；超时应拆步或改轻量检查，不反复重跑）：\n` +
   `- ${SCRATCH_ROOT} 或 ${WORKSPACE_ROOT}（默认 cwd）：取决于工作区存储模式（scratch 为停机恢复/48h 过期，layerfs 为永久持久化）；同 sandboxId 的 agent 共享此目录且容器读写/命令按工作区串行互斥（避免读到未提交半成品或受超时回滚影响）。\n` +

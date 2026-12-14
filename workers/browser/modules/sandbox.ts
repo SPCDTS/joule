@@ -215,8 +215,8 @@ function renderWarmBlock(warm: LayerfsWarmSummaryView | null): string {
     </div>`;
 }
 
-function renderLayerfsDiagnosticsHTML(cold: LayerfsColdStartView | null, warm: LayerfsWarmSummaryView | null): string {
-  if (!cold && !warm) return "";
+function renderLayerfsDiagnosticsHTML(cold: LayerfsColdStartView | null, warm: LayerfsWarmSummaryView | null, subMounts: readonly { mountKey: string; mountPath: string; branch: string; readOnly: boolean }[] = []): string {
+  if (!cold && !warm && !subMounts.length) return "";
   const counts: Record<LayerfsCommitStatus, number> = { committed: 0, unchanged: 0, skipped: 0, failed: 0, unknown: 0 };
   if (warm) {
     for (const key of Object.keys(counts) as LayerfsCommitStatus[]) {
@@ -231,16 +231,17 @@ function renderLayerfsDiagnosticsHTML(cold: LayerfsColdStartView | null, warm: L
       return `<span class="sb-diag-badge is-${m.tone}">${escapeHtml(m.label)} ${counts[k]}</span>`;
     })
     .join("");
+  const subMountPills = subMounts
+    .map((m) => `<span class="hw-sub-pill mono" title="${escapeHtml(m.mountPath)}">${escapeHtml(m.branch)}${m.readOnly ? " (ro)" : ""}</span>`)
+    .join("");
   return `
     <section class="fs-card sb-layerfs-diag m-stagger" style="--row-i:1">
       <div class="sb-diag-head">
         <span class="sb-diag-title">LayerFS 提交与分段计时</span>
         <div class="sb-diag-pills">${pills}</div>
       </div>
-      <div class="sb-diag-grid">
-        ${renderColdStartBlock(cold)}
-        ${renderWarmBlock(warm)}
-      </div>
+      ${subMountPills ? `<div class="sb-diag-line mono">活跃子分支挂载 (${subMounts.length})：${subMountPills}</div>` : ""}
+      ${cold || warm ? `<div class="sb-diag-grid">${renderColdStartBlock(cold)}${renderWarmBlock(warm)}</div>` : ""}
     </section>`;
 }
 
@@ -301,8 +302,10 @@ export function renderSandbox(el: HTMLElement, state: D7State, ctx: ModCtx): voi
     .map((r) => {
       const isAct = r.id === activeWs.id;
       const running = r.status === "运行中";
-      const canDel = !r.isDefault && r.runningSubagents === 0;
-      const modeTag = r.storage === "layerfs" ? "r2://" : "/scratch";
+      const canDel = !r.isDefault && r.runningSubagents === 0 && (r.activeBranches ?? 0) === 0;
+      const modeTag = r.storage === "layerfs"
+        ? (r.branch ? `r2://·${r.branch}${r.readOnly ? "(ro)" : ""}` : "r2://")
+        : "/scratch";
       return `
         <span class="sb-pool-item">
           <button type="button" class="px-seg-btn sb-pool-btn ${isAct ? "is-on" : ""}" data-ws="${escapeHtml(r.id)}" title="${escapeHtml(`${formatPoolLabel(r)} · ${modeTag}`)}">
@@ -466,7 +469,7 @@ export function renderSandbox(el: HTMLElement, state: D7State, ctx: ModCtx): voi
         <button type="button" class="px-btn sm" id="sb-refresh">刷新</button>
       </div>
     </section>
-    ${storageMode === "layerfs" ? renderLayerfsDiagnosticsHTML(sb.layerfsLastColdStart, sb.layerfsWarm) : ""}
+    ${storageMode === "layerfs" ? renderLayerfsDiagnosticsHTML(sb.layerfsLastColdStart, sb.layerfsWarm, sb.subMounts) : ""}
     <div class="fs-canvas is-fill m-stagger" style="--row-i:2">
       <div class="fs-split is-fill sb-split">
         <aside class="fs-card sb-tree-pane">

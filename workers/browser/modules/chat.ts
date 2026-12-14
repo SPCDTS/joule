@@ -12,6 +12,7 @@ import {
   emptyPlateHTML,
   escapeHtml,
   formatMdLite,
+  formatSubagentWorkspaceTag,
   setHtml,
   stageHeaderHTML,
   type ModCtx,
@@ -244,6 +245,7 @@ function renderSubagentMenu(allSubs: readonly SubagentSummaryItem[], viewingSuba
         ${allSubs
           .map((sa) => {
             const sm = subagentStatusMeta(sa.status);
+            const wsTag = formatSubagentWorkspaceTag(sa.workspace);
             const pipHTML =
               sa.status === "running"
                 ? `<span class="hw-pulse-dot amber"></span>`
@@ -252,7 +254,7 @@ function renderSubagentMenu(allSubs: readonly SubagentSummaryItem[], viewingSuba
               <div class="chat-sub-menu-row">
                 <button type="button" class="m-tree-item ${viewingSubagentId === sa.id ? "is-on" : ""}" data-sub-pick="${escapeHtml(sa.id)}">
                   <span class="chat-sub-menu-main">${pipHTML}<span class="chat-sub-menu-txt">${escapeHtml(sa.summary)}</span></span>
-                  <span class="mono muted">${sa.stepsDone}/${sa.stepsTotal}</span>
+                  <span class="mono muted">${wsTag ? `${escapeHtml(wsTag)} · ` : ""}${sa.stepsDone}/${sa.stepsTotal}</span>
                 </button>
                 ${sa.status === "running" ? `<button type="button" class="chat-sub-cancel" data-sub-cancel="${escapeHtml(sa.id)}" title="取消子任务">×</button>` : ""}
               </div>`;
@@ -387,6 +389,7 @@ export function renderChat(el: HTMLElement, state: D7State, ctx: ModCtx): void {
     const entries = ch.subagentHistories[ch.viewingSubagentId] || [];
     const subMeta = allSubs.find((s) => s.id === ch.viewingSubagentId);
     const sm = subagentStatusMeta(subMeta?.status || "done");
+    const subWsTag = formatSubagentWorkspaceTag(subMeta?.workspace);
     canvasInnerHTML = `
       <div class="chat-stage-main">
         <div class="chat-stream" data-scroll-key="subagent-stream">
@@ -395,6 +398,7 @@ export function renderChat(el: HTMLElement, state: D7State, ctx: ModCtx): void {
               <span class="chat-src-badge is-system">SUBAGENT</span>
               <span class="mono chat-sub-banner-id">sub:owner:${escapeHtml(ch.viewingSubagentId)}</span>
               ${subMeta ? `<span class="chat-sub-banner-title">${escapeHtml(subMeta.summary)}</span>` : ""}
+              ${subWsTag ? `<span class="hw-sub-pill mono">${escapeHtml(subWsTag)}</span>` : ""}
             </div>
             ${subMeta ? `<span class="px-badge ${sm.badgeClass}">${sm.label} · ${subMeta.stepsDone}/${subMeta.stepsTotal}</span>` : ""}
           </div>

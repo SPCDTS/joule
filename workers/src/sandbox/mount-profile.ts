@@ -46,7 +46,7 @@ export const CommitHelperTimingSchema = Type.Object({
 export type CommitHelperTiming = Static<typeof CommitHelperTimingSchema>;
 
 export const LayerfsCommitOutputSchema = Type.Object({
-  status: Type.Optional(Type.Union([Type.Literal("committed"), Type.Literal("unchanged"), Type.Literal("unknown")])),
+  status: Type.Optional(Type.Union([Type.Literal("committed"), Type.Literal("unchanged"), Type.Literal("skipped"), Type.Literal("unknown")])),
   committed: Type.Boolean(),
   commit: Type.Union([Type.String(), Type.Null()]),
   timing: Type.Optional(CommitHelperTimingSchema),

@@ -4,7 +4,7 @@ import { Type, type Static, type TSchema } from "typebox";
 import { defineExtension, defineTool, section, type ToolExecutionApi, type ToolExecutionResult, type ToolRegistration } from "@earendil-works/pi-durable";
 import { Check } from "typebox/value";
 import type { SandboxDO } from "../sandbox/do";
-import { CreateResourceSchema, ResourceIdSchema, ResourceListSchema, SandboxResourceSchema } from "../sandbox/resources";
+import { CreateResourceSchema, ResourceIdSchema, ResourceListSchema, SandboxResourceSchema, SandboxToolCreateSchema } from "../sandbox/resources";
 import { CLOUDFLARE_INSTRUCTIONS, CLOUDFLARE_RESOURCE_INSTRUCTIONS, decodeFileRead, EXEC_MAX_TIMEOUT_MS, formatBashOutput, formatSandboxFailure, isLoggableSandboxFailure, isUnexpectedSandboxFailure, normalizeToolPath, OUT_ROOT, SCRATCH_ROOT, sandboxFailure, WORKSPACE_ROOT, type SandboxFailure, type ReadResult } from "../sandbox/client";
 
 type SandboxApi = Pick<SandboxDO, "exec" | "readFile" | "writeFile" | "editFile" | "readObject">;
@@ -173,7 +173,7 @@ export function sandboxResourceTools(resources: { list(): Promise<Static<typeof 
       parameters: Type.Object({}, { additionalProperties: false }), structuredOutputSchema: ResourceListSchema,
       execute: async (_a, api, c) => await resources.allowed(api, c) ? resourceResult(ResourceListSchema, await resources.list()) : text(NOT_ALLOWED, true) }),
     defineTool({ name: "sandbox_create", replay: "safe", callers: ["tools"], description: "Create an isolated Cloudflare sandbox workspace (optional label up to 80 chars; storage: \"scratch\" for 48h /scratch or \"layerfs\" for permanently durable /workspace). Pass the returned id to subagent.spawn.sandboxId to assign it to subagents (or pass sandbox=\"isolated\" directly to subagent.spawn for one-step isolated allocation).",
-      parameters: CreateResourceSchema, structuredOutputSchema: SandboxResourceSchema,
+      parameters: SandboxToolCreateSchema, structuredOutputSchema: SandboxResourceSchema,
       execute: async (args, api, c) => {
         if (!await resources.allowed(api, c)) return text(NOT_ALLOWED, true);
         try { return resourceResult(SandboxResourceSchema, await resources.create("task:" + sha256Hex(String(api.taskId)), args)); }
@@ -182,7 +182,7 @@ export function sandboxResourceTools(resources: { list(): Promise<Static<typeof 
           return text((err instanceof Error && /^[a-z_]{1,100}$/.test(err.message) ? err.message : "sandbox_error") + "：无法创建 Cloudflare 工作区。", true);
         }
       } }),
-    defineTool({ name: "sandbox_delete", replay: "unsafe", callers: ["tools"], description: "Delete an isolated Cloudflare sandbox workspace created by sandbox_create after its subagents finish, purging its container, workspace storage (/scratch backup or LayerFS /workspace), and r2:// files to reclaim the 256-slot quota. Cannot delete the default workspace or a workspace with running subagents.",
+    defineTool({ name: "sandbox_delete", replay: "unsafe", callers: ["tools"], description: "Delete an isolated Cloudflare sandbox workspace created by sandbox_create after its subagents finish, purging its container, workspace storage (/scratch backup or LayerFS /workspace), and r2:// files to reclaim the 256-slot quota. Cannot delete the default workspace or a workspace with running subagents or unreclaimed child branches/snapshots.",
       parameters: Type.Object({ sandboxId: ResourceIdSchema }, { additionalProperties: false }), structuredOutputSchema: DeleteResourceResultSchema,
       execute: async ({ sandboxId }, api, c) => {
         if (!await resources.allowed(api, c)) return text(NOT_ALLOWED, true);
