@@ -350,6 +350,8 @@ test("sandbox、diag 与 proposals 模块覆盖存储模式切换/GC、文件编
   const wsDefaultId = "sbx:" + "1".repeat(64);
   let fileContent = "初始正文";
   let storageMode = "scratch";
+  let layerfsBorrowed = false;
+  let layerfsStoreEpoch = 0;
   let proposalStatus = "pending";
   let inboxStatus = "unread";
   const calls = [];
@@ -370,6 +372,16 @@ test("sandbox、diag 与 proposals 模块覆盖存储模式切换/GC、文件编
     if (url.startsWith("/admin/threads/owner/workspace/gc") && method === "POST") {
       return Response.json({ deleted: 1, freedBytes: 128 });
     }
+    if (url.startsWith("/admin/threads/owner/workspace/reset-layerfs") && method === "POST") {
+      layerfsStoreEpoch += 1;
+      return Response.json({
+        reset: true,
+        previousStoreKey: "a".repeat(32),
+        storeKey: "b".repeat(32),
+        storeEpoch: layerfsStoreEpoch,
+        deletedObjects: 1,
+      });
+    }
     if (url.startsWith("/admin/threads/owner/workspace/file") && method === "GET") {
       return new Response(fileContent, { status: 200, headers: { "Content-Type": "text/plain; charset=utf-8" } });
     }
@@ -388,7 +400,7 @@ test("sandbox、diag 与 proposals 模块覆盖存储模式切换/GC、文件编
         container: "running", storage: storageMode,
         scratch: { hasBackup: true, sizeBytes: 512, updatedAt: 1, expiresAt: 2 },
         layerfs: {
-          configured: true, objects: 1, bytes: 256, maxBytes: 1024 * 1024,
+          configured: true, storeKey: layerfsStoreEpoch > 0 ? "b".repeat(32) : "a".repeat(32), storeEpoch: layerfsStoreEpoch, ...(layerfsBorrowed ? { borrowed: true } : {}), objects: layerfsStoreEpoch > 0 ? 0 : 1, bytes: layerfsStoreEpoch > 0 ? 0 : 256, maxBytes: 1024 * 1024,
           lastColdStart: {
             startedAt: 1700000000000,
             operation: "exec",
@@ -528,6 +540,34 @@ test("sandbox、diag 与 proposals 模块覆盖存储模式切换/GC、文件编
     await click(sb.stage.querySelector("#sb-gc"));
     await settle();
     assert.ok(calls.some(c => c.method === "POST" && c.url.includes("/workspace/gc")));
+
+    // LayerFS reset button opens explicit confirmation copy, supports cancel, and invokes POST /reset-layerfs on confirm
+    const resetBtn = sb.stage.querySelector("#sb-reset-layerfs");
+    assert.ok(resetBtn, "expected LayerFS reset button for non-borrowed layerfs workspace");
+    await click(resetBtn);
+    await settle();
+    const confirmCard = sb.stage.querySelector(".sb-reset-confirm");
+    assert.ok(confirmCard, "expected LayerFS reset confirmation dialog");
+    assert.match(confirmCard.textContent, /清空当前工作区 LayerFS 提交历史/);
+    assert.match(confirmCard.textContent, /r2:\/\/ 持久文件/);
+    await click(sb.stage.querySelector("#sb-reset-layerfs-cancel"));
+    await settle();
+    assert.equal(sb.stage.querySelector(".sb-reset-confirm"), null);
+    assert.equal(calls.some(c => c.method === "POST" && c.url.includes("/workspace/reset-layerfs")), false);
+
+    await click(sb.stage.querySelector("#sb-reset-layerfs"));
+    await settle();
+    await click(sb.stage.querySelector("#sb-reset-layerfs-confirm"));
+    await settle();
+    assert.ok(calls.some(c => c.method === "POST" && c.url.includes("/workspace/reset-layerfs")));
+    assert.equal(sb.stage.querySelector(".sb-reset-confirm"), null);
+
+    // Borrowed child sandbox must hide LayerFS reset button
+    layerfsBorrowed = true;
+    await sb.sync.loadWorkspace(wsDefaultId);
+    await settle();
+    assert.equal(sb.stage.querySelector("#sb-reset-layerfs"), null);
+    layerfsBorrowed = false;
 
     // Rename failure must NOT delete original file
     await click(sb.stage.querySelector("#sb-rename-file"));

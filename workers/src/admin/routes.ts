@@ -193,6 +193,18 @@ const MindMemoryUpdateSchema = Type.Object({
   kind: Type.Optional(Type.String({ minLength: 1, maxLength: 40 })),
   subjectPersonId: Type.Optional(Type.Union([Type.String({ maxLength: 64 }), Type.Null()])),
 }, strict);
+type ThreadSubagentRow = Awaited<ReturnType<ReturnType<typeof threadView>["subagentList"]>>[number];
+function hasActiveSandboxRef(subs: ThreadSubagentRow[], sandboxId: string): boolean {
+  return subs.some(s =>
+    (s.status === "running" && (s.sandboxId === sandboxId || s.workspace?.parentSandboxId === sandboxId))
+    || Boolean(
+      s.workspace
+      && (s.workspace.mode === "branch" || s.workspace.mode === "snapshot")
+      && s.workspace.reclaimStatus !== "reclaimed"
+      && (s.workspace.sandboxId === sandboxId || s.workspace.parentSandboxId === sandboxId),
+    ),
+  );
+}
 const wsRoute = (method: AdminRoute["method"], suffix: string, fn: (api: ReturnType<typeof workspaceView>, ctx: AdminContext) => Promise<Response>): AdminRoute => ({
   method, path: new RegExp(`^/admin/threads/(?<thread>${THREAD_KEY})/workspace${suffix}$`),
   handle: async c => {
@@ -209,7 +221,7 @@ const wsRoute = (method: AdminRoute["method"], suffix: string, fn: (api: ReturnT
     }
     catch (error) {
       const code = error instanceof Error && /^[a-z_]{1,80}$/.test(error.message) ? error.message : "workspace_error";
-      if (code === "not_found" || code === "sandbox_unavailable" || code === "invalid_request" || code === "too_large" || code === "sandbox_in_use" || code === "cannot_delete_default_sandbox" || code === "sandbox_limit" || code === "layerfs_unconfigured") {
+      if (code === "not_found" || code === "sandbox_unavailable" || code === "invalid_request" || code === "too_large" || code === "sandbox_in_use" || code === "cannot_delete_default_sandbox" || code === "cannot_reset_borrowed_store" || code === "sandbox_limit" || code === "layerfs_unconfigured") {
         const status = code === "not_found" ? 404 : code === "sandbox_unavailable" ? 503 : code === "too_large" ? 413 : code === "sandbox_in_use" ? 409 : 400;
         return json({ error: code }, status);
       }
@@ -318,10 +330,7 @@ const ADMIN_ROUTES: AdminRoute[] = [
     const resource = await resources.get(t, id);
     if (!resource) return json({ error: "not_found" }, 404);
     const subs = await threadView(env, t).subagentList();
-    if (subs.some(s =>
-      (s.status === "running" && (s.sandboxId === id || s.workspace?.parentSandboxId === id))
-      || Boolean(s.workspace && (s.workspace.mode === "branch" || s.workspace.mode === "snapshot") && s.workspace.reclaimStatus !== "reclaimed" && (s.workspace.sandboxId === id || s.workspace.parentSandboxId === id)),
-    )) return json({ error: "sandbox_in_use" }, 409);
+    if (hasActiveSandboxRef(subs, id)) return json({ error: "sandbox_in_use" }, 409);
     await env.SANDBOX.getByName(resource.name).purge();
     await resources.delete(t, id);
     await threadView(env, t).markSandboxReclaimed(id).catch(() => {});
@@ -350,16 +359,20 @@ const ADMIN_ROUTES: AdminRoute[] = [
   wsRoute("POST", "/reset-runtime", async api => json(await api.resetRuntime())),
   wsRoute("POST", "/clear-scratch", async api => json(await api.clearScratch())),
   wsRoute("POST", "/gc", async api => json(await api.gc({ dryRun: false }))),
+  wsRoute("POST", "/reset-layerfs", async (api, c) => {
+    const t = c.params.thread!;
+    const resourceId = c.url.searchParams.get("sandboxId") ?? defaultSandboxId(t);
+    const subs = await threadView(c.env, t).subagentList().catch(() => []);
+    if (hasActiveSandboxRef(subs, resourceId)) throw new Error("sandbox_in_use");
+    return json(await api.resetLayerfs());
+  }),
   wsRoute("PUT", "/storage", async (api, c) => {
     const { storage } = await body(c.request, Type.Object({ storage: WorkspaceStorageSchema }, strict), 1024);
     if (storage === "layerfs" && !layerfsConfigured(c.env)) throw new Error("layerfs_unconfigured");
     const t = c.params.thread!;
     const resourceId = c.url.searchParams.get("sandboxId") ?? defaultSandboxId(t);
     const subs = await threadView(c.env, t).subagentList().catch(() => []);
-    if (subs.some(s =>
-      (s.status === "running" && (s.sandboxId === resourceId || s.workspace?.parentSandboxId === resourceId))
-      || Boolean(s.workspace && (s.workspace.mode === "branch" || s.workspace.mode === "snapshot") && s.workspace.reclaimStatus !== "reclaimed" && (s.workspace.sandboxId === resourceId || s.workspace.parentSandboxId === resourceId)),
-    )) throw new Error("sandbox_in_use");
+    if (hasActiveSandboxRef(subs, resourceId)) throw new Error("sandbox_in_use");
     const res = await api.setStorage(storage);
     await c.env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner").setStorage(t, resourceId, storage);
     return json(res);

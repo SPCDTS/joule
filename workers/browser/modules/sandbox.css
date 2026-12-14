@@ -581,6 +581,44 @@
   border-color: rgba(114, 213, 255, 0.22);
 }
 
+#module-stage[data-module="sandbox"] .sb-reset-confirm {
+  padding: 9px 12px;
+  gap: 10px;
+  flex-shrink: 0;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  border-color: rgba(255, 90, 54, 0.52);
+  background: rgba(42, 16, 16, 0.55);
+}
+
+#module-stage[data-module="sandbox"] .sb-reset-confirm-body {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1 1 240px;
+}
+
+#module-stage[data-module="sandbox"] .sb-reset-confirm-title {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #ffb4a2;
+}
+
+#module-stage[data-module="sandbox"] .sb-reset-confirm-desc {
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+#module-stage[data-module="sandbox"] .sb-reset-confirm-actions {
+  flex-shrink: 0;
+}
+
 #module-stage[data-module="sandbox"] .sb-diag-head {
   display: flex;
   align-items: center;

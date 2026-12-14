@@ -1488,14 +1488,20 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     expect(okAfterDel.status).toBe(200);
     expect(okAfterDel.headers.get("X-Layerfs-Quota-Status")).toBe("ready");
 
-    // 4. Out-of-band R2 object synced by gc({ dryRun: false }) and cleared by purge()
+    // 4. Out-of-band R2 object synced by gc({ dryRun: false }) and cleared by purge() with storeEpoch rotation
     await sbx.purge();
-    await env.ASSETS.put(`${prefix}packs/external`, new Uint8Array(6));
+    const postPurgeSummary = await sbx.layerfsSummary();
+    expect(postPurgeSummary?.storeEpoch).toBe(1);
+    expect(postPurgeSummary?.storeKey).not.toBe(storeKey);
+    const postPurgePrefix = layerfsR2Prefix(postPurgeSummary!.storeKey);
+    await env.ASSETS.put(`${postPurgePrefix}packs/external`, new Uint8Array(6));
     await sbx.gc({ dryRun: false, graceMs: 0 });
     expect((await sbx.layerfsSummary())?.bytes).toBe(6);
     await sbx.purge();
+    expect((await sbx.layerfsSummary())?.storeEpoch).toBe(2);
     expect((await sbx.layerfsSummary())?.bytes).toBe(0);
     expect((await sbx.layerfsSummary())?.objects).toBe(0);
+    expect(await env.ASSETS.head(`${postPurgePrefix}packs/external`)).toBeNull();
   });
 
   it("maintains 3m baseline when disabled, extends active keepalive safely across 3m, and isolates/coalesces prewarm lifecycles", async () => {
@@ -3265,7 +3271,274 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
       parentSandboxId: "sbx:parent",
     });
     expect(await childSbx.gc({ dryRun: false })).toMatchObject({ scanned: 0, candidates: 0, deleted: 0, dryRun: false });
+    await expect((async () => await childSbx.resetLayerfs())()).rejects.toThrow("cannot_reset_borrowed_store");
     await childSbx.purge();
     expect(await env.ASSETS.get(protectedR2Key)).not.toBeNull();
+  });
+
+  it("rotates store_epoch on resetLayerfs() and owning purge() while preserving r2:// and /scratch and blocking borrowed/in-use sandboxes", async () => {
+    const sbx = env.SANDBOX.getByName("owner");
+    const mountedStoreKeys: string[] = [];
+    const storeOpenKeys: string[] = [];
+    const unmountEvents: Array<{ discard?: boolean }> = [];
+    let containerRunning = false;
+    let destroyCount = 0;
+
+    const mockStore = {
+      fetch: async (req: RequestInfo | URL) => {
+        const u = new URL(typeof req === "string" ? req : req instanceof URL ? req.href : req.url);
+        const m = /^\/stores\/([^/]+)\/v1\/open$/.exec(u.pathname);
+        if (m) storeOpenKeys.push(m[1]!);
+        if (u.pathname.endsWith("/v1/sync")) {
+          return Response.json({
+            reset_required: false,
+            entries: [{ seq: 1, kind: "initialize_layerstack", payload: { layer_stack: { id: "31" + "cc".repeat(16), name: "workspace" } } }],
+            has_more: false,
+          });
+        }
+        if (u.pathname.endsWith("/v1/gc/run")) return new Response("gc_not_expected_on_reset", { status: 500 });
+        return Response.json({ ok: true, head_seq: 1, snapshot_seq: null, compacted_seq: 0 });
+      },
+    } as unknown as Fetcher;
+
+    const sbxId = await runInDurableObject(sbx, (inst, state) => {
+      Object.assign((inst as unknown as { env: Record<string, unknown> }).env, {
+        LAYERFS_STORE: mockStore,
+        LAYERFS_STORE_TOKEN: "test-store-tok",
+        LAYERFS_SIGNING_KEY: "test-signing-key",
+        PUBLIC_ORIGIN: "https://test",
+      });
+      const internal = inst as unknown as {
+        ready: boolean;
+        client: unknown;
+        workspace: { deps: Record<string, unknown> };
+      };
+      const fakeClient = {
+        ...sandboxRuntimeFixture().client,
+        layerfsMount: async (cfg: { storeKey: string }) => {
+          mountedStoreKeys.push(cfg.storeKey);
+          containerRunning = true;
+          internal.ready = true;
+          return { mounted: true as const, path: "/workspace" };
+        },
+        layerfsUnmount: async (opts?: { discard?: boolean }) => {
+          unmountEvents.push(opts ?? {});
+        },
+        writeFile: async (_p: string, data: string | Uint8Array) => ({
+          bytes: typeof data === "string" ? data.length : data.byteLength,
+        }),
+        layerfsCommit: async () => ({ status: "committed" as const, committed: true, commit: "c_new" }),
+        layerfsBranchStatus: async () => ({ project: "workspace", branch: "work", headCommit: "c_head", baseLayer: null, mounted: true, dirty: false, changesCount: 0 }),
+      };
+      internal.client = fakeClient;
+      internal.workspace.deps.runtime = fakeClient;
+      internal.workspace.deps.runtimeReady = () => containerRunning;
+      internal.workspace.deps.resetRuntime = async () => {
+        const was = containerRunning;
+        containerRunning = false;
+        internal.ready = false;
+        destroyCount += 1;
+        return was;
+      };
+      internal.workspace.deps.warmContainerOnly = async () => {
+        containerRunning = true;
+        internal.ready = true;
+      };
+      // Verify workspace_config lazy column store_epoch exists with default 0
+      const cols = state.storage.sql.exec<{ name: string }>("PRAGMA table_info(workspace_config)").toArray();
+      expect(cols.some(c => c.name === "store_epoch")).toBe(true);
+      return state.id.toString();
+    });
+
+    const httpEnv = {
+      ...env,
+      ADMIN_TOKEN: TOKEN,
+      LAYERFS_STORE: mockStore,
+      LAYERFS_STORE_TOKEN: "test-store-tok",
+      LAYERFS_SIGNING_KEY: "test-signing-key",
+      PUBLIC_ORIGIN: "https://test",
+    };
+    const adminLfs = (method: string, path: string, body?: unknown) => worker.fetch(new Request(`https://test${path}`, {
+      method,
+      headers: { Authorization: `Bearer ${TOKEN}`, ...(body ? { "Content-Type": "application/json" } : {}) },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    }), httpEnv);
+
+    // 1. Calling /reset-layerfs on scratch mode returns 400 invalid_request
+    const scratchReject = await adminLfs("POST", "/admin/threads/owner/workspace/reset-layerfs", {});
+    expect(scratchReject.status).toBe(400);
+    expect(await scratchReject.json()).toEqual({ error: "invalid_request" });
+
+    // 2. Preserve r2:// persistent files and /scratch backup across resetLayerfs()
+    await sbx.writeObject("home/export/keep.txt", "exported-content");
+    await runInDurableObject(sbx, (_inst, state) => {
+      const ws = (_inst as unknown as { workspace: { ensureTables(): void } }).workspace;
+      ws.ensureTables();
+      state.storage.sql.exec(
+        "INSERT OR REPLACE INTO workspace_scratch(id, record_json, signature, updated_at, expires_at) VALUES (1, ?, 'sig', 100, 9999999999999)",
+        JSON.stringify({ id: "keep-scratch", dir: "/scratch", size: 42 }),
+      );
+    });
+
+    expect((await sbx.setStorageMode("layerfs")).storage).toBe("layerfs");
+    const epoch0Key = layerfsStoreKey(`workspace:${sbxId}`);
+    expect(await sbx.layerfsSummary()).toMatchObject({ storeKey: epoch0Key, storeEpoch: 0 });
+    expect((await sbx.layerfsSummary())?.borrowed).toBeUndefined();
+
+    // Initialize epoch 0 store, seed stackIdCache, seed R2 pack + quota ledger, and cancel an op
+    await sbx.writeFile("app.ts", "v1", "op-reset-reuse");
+    await runInDurableObject(sbx, inst => {
+      (inst as unknown as { stackIdCache: Map<string, string> }).stackIdCache.set(`${epoch0Key}:workspace`, "31" + "cc".repeat(16));
+    });
+    expect(mountedStoreKeys).toEqual([epoch0Key]);
+    const oldPackKey = `${layerfsR2Prefix(epoch0Key)}packs/old-v1`;
+    await env.ASSETS.put(oldPackKey, new Uint8Array([1, 2, 3, 4, 5]));
+    const oldQuota = env.LAYERFS_QUOTA.getByName(epoch0Key);
+    const beforeResetQuota = await oldQuota.reconcile({ storeKey: epoch0Key, force: true });
+    expect(beforeResetQuota.objects).toBe(1);
+    expect(beforeResetQuota.bytes).toBe(5);
+    await sbx.cancelOperations({ operationId: "op-cancelled-1" });
+
+    // 3. Running or unreclaimed subagent referencing owner sandbox blocks reset-layerfs with 409 sandbox_in_use
+    const ownerThread = env.THREAD.getByName("owner");
+    await ownerThread.subagentList();
+    const defId = defaultSandboxId("owner");
+    const branchSubId = "33333333-3333-4333-8333-333333333333";
+    await runInDurableObject(ownerThread, (_inst, state) => {
+      state.storage.sql.exec(
+        "INSERT INTO subagents (id, task, summary, created_at, status, identity_json, origin_json, timeout_ms, deadline) VALUES (?, 't', 's', 1, 'done', '{}', ?, 0, 0)",
+        branchSubId, JSON.stringify({ capabilities: { coding: true, sandboxId: defId }, target: { kind: "private", id: "10000001" }, selfId: "1", scopeName: "owner" }),
+      );
+      state.storage.sql.exec(
+        "INSERT INTO subagent_workspaces (subagent_id, parent_sandbox_id, mode, placement, storage_kind, project, branch, merge_status, reclaim_status, created_at, updated_at) VALUES (?, ?, 'branch', 'shared', 'layerfs', 'workspace', 'sa-busy', 'pending', 'active', 1, 1)",
+        branchSubId, defId,
+      );
+    });
+    const busyRes = await adminLfs("POST", "/admin/threads/owner/workspace/reset-layerfs", {});
+    expect(busyRes.status).toBe(409);
+    expect(await busyRes.json()).toEqual({ error: "sandbox_in_use" });
+
+    await runInDurableObject(ownerThread, (_inst, state) => {
+      state.storage.sql.exec("UPDATE subagent_workspaces SET reclaim_status='reclaimed' WHERE subagent_id=?", branchSubId);
+    });
+
+    // 4. Successful POST /reset-layerfs cleans old R2, marks quota purged, rotates storeKey, preserves r2:// & /scratch
+    const destroyBefore = destroyCount;
+    const resetRes = await adminLfs("POST", "/admin/threads/owner/workspace/reset-layerfs", {});
+    expect(resetRes.status).toBe(200);
+    const epoch1Key = layerfsStoreKey(`workspace:${sbxId}:epoch:1`);
+    expect(epoch1Key).not.toBe(epoch0Key);
+    expect(await resetRes.json()).toEqual({
+      reset: true,
+      previousStoreKey: epoch0Key,
+      storeKey: epoch1Key,
+      storeEpoch: 1,
+      deletedObjects: 1,
+    });
+    expect(unmountEvents.some(e => e.discard === true)).toBe(true);
+    expect(destroyCount).toBeGreaterThan(destroyBefore);
+    expect(await env.ASSETS.head(oldPackKey)).toBeNull();
+
+    const afterResetQuota = await oldQuota.summary({ storeKey: epoch0Key, maxBytes: 1024 * 1024, skipAutoReconcile: true });
+    expect(afterResetQuota.status).toBe("ready");
+    expect(afterResetQuota.objects).toBe(0);
+    expect(afterResetQuota.bytes).toBe(0);
+    expect(afterResetQuota.generation).toBeGreaterThanOrEqual(1);
+    expect(afterResetQuota.metrics.deleteRequests).toBeGreaterThanOrEqual(1);
+
+    // Persistent r2:// and /scratch backup are preserved; ops/cancelled/timing/initialized/stackIdCache are cleared
+    expect(new TextDecoder().decode(await sbx.readObject("home/export/keep.txt"))).toBe("exported-content");
+    expect((await sbx.scratchStatus()).hasBackup).toBe(true);
+    await runInDurableObject(sbx, (inst, state) => {
+      const host = inst as unknown as {
+        layerfsInitializedFlag: boolean;
+        stackIdCache: Map<string, string>;
+        workspace: { hasPriorCommittedOps(): boolean };
+      };
+      expect(host.layerfsInitializedFlag).toBe(false);
+      expect(host.stackIdCache.size).toBe(0);
+      expect(host.workspace.hasPriorCommittedOps()).toBe(false);
+      expect(state.storage.sql.exec("SELECT COUNT(*) AS n FROM workspace_cancelled_ops").one().n).toBe(0);
+    });
+
+    // 5. Eviction & restart preserves store_epoch=1; subsequent write mounts brand-new storeKey (even reusing old operationId)
+    await evictDurableObject(sbx);
+    await runInDurableObject(sbx, (inst, state) => {
+      Object.assign((inst as unknown as { env: Record<string, unknown> }).env, {
+        LAYERFS_STORE: mockStore,
+        LAYERFS_STORE_TOKEN: "test-store-tok",
+        LAYERFS_SIGNING_KEY: "test-signing-key",
+        PUBLIC_ORIGIN: "https://test",
+      });
+      const internal = inst as unknown as { ready: boolean; client: unknown; workspace: { deps: Record<string, unknown> } };
+      const fakeClient = {
+        ...sandboxRuntimeFixture().client,
+        layerfsMount: async (cfg: { storeKey: string }) => {
+          mountedStoreKeys.push(cfg.storeKey);
+          containerRunning = true;
+          internal.ready = true;
+          return { mounted: true as const, path: "/workspace" };
+        },
+        writeFile: async (_p: string, data: string | Uint8Array) => ({
+          bytes: typeof data === "string" ? data.length : data.byteLength,
+        }),
+        layerfsCommit: async () => ({ status: "committed" as const, committed: true, commit: "c_fresh" }),
+        layerfsBranchStatus: async () => ({ project: "workspace", branch: "work", headCommit: "c_fresh", baseLayer: null, mounted: true, dirty: false, changesCount: 0 }),
+      };
+      internal.client = fakeClient;
+      internal.workspace.deps.runtime = fakeClient;
+      internal.workspace.deps.runtimeReady = () => containerRunning;
+      internal.workspace.deps.resetRuntime = async () => {
+        containerRunning = false;
+        internal.ready = false;
+        return false;
+      };
+      expect(state.storage.sql.exec<{ store_epoch: number }>("SELECT store_epoch FROM workspace_config WHERE id=1").one().store_epoch).toBe(1);
+    });
+    expect(await sbx.layerfsSummary()).toMatchObject({ storeKey: epoch1Key, storeEpoch: 1, objects: 0, bytes: 0 });
+    await sbx.writeFile("app.ts", "v2", "op-reset-reuse");
+    expect((await sbx.branchBaseline()).storeKey).toBe(epoch1Key);
+    expect(mountedStoreKeys).toEqual([epoch0Key, epoch1Key]);
+    expect(storeOpenKeys).toEqual([epoch1Key]);
+
+    // 6. Borrowed child resource rejects HTTP POST /reset-layerfs with 400 and never rotates parent store
+    const borrowedRes = await env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner").create("owner", "op-borrowed-reset", {
+      label: "borrowed-child",
+      storage: "layerfs",
+      parentSandboxId: defId,
+      branch: "sa-child",
+    });
+    const borrowedStub = env.SANDBOX.getByName(borrowedRes.name);
+    await runInDurableObject(borrowedStub, inst => {
+      Object.assign((inst as unknown as { env: Record<string, unknown> }).env, {
+        LAYERFS_STORE: mockStore,
+        LAYERFS_STORE_TOKEN: "test-store-tok",
+        LAYERFS_SIGNING_KEY: "test-signing-key",
+      });
+    });
+    await borrowedStub.configureLayerfsBinding({
+      storeKey: epoch1Key,
+      project: "workspace",
+      branch: "sa-child",
+      stackId: "31" + "bb".repeat(16),
+      role: "branch_rw",
+      parentSandboxId: defId,
+    });
+    expect(await borrowedStub.layerfsSummary()).toMatchObject({ storeKey: epoch1Key, borrowed: true });
+    const borrowedReject = await adminLfs("POST", `/admin/threads/owner/workspace/reset-layerfs?sandboxId=${encodeURIComponent(borrowedRes.id)}`, {});
+    expect(borrowedReject.status).toBe(400);
+    expect(await borrowedReject.json()).toEqual({ error: "cannot_reset_borrowed_store" });
+    expect((await sbx.layerfsSummary())?.storeKey).toBe(epoch1Key);
+    expect((await sbx.layerfsSummary())?.storeEpoch).toBe(1);
+
+    // 7. Owning purge() clears stackIdCache and rotates store_epoch from 1 -> 2 after cleaning epoch1 R2
+    await env.ASSETS.put(`${layerfsR2Prefix(epoch1Key)}packs/e1`, new Uint8Array([9]));
+    await sbx.purge();
+    const epoch2Key = layerfsStoreKey(`workspace:${sbxId}:epoch:2`);
+    expect(await env.ASSETS.head(`${layerfsR2Prefix(epoch1Key)}packs/e1`)).toBeNull();
+    expect(await sbx.layerfsSummary()).toMatchObject({ storeKey: epoch2Key, storeEpoch: 2, objects: 0, bytes: 0 });
+    await runInDurableObject(sbx, inst => {
+      expect((inst as unknown as { stackIdCache: Map<string, string> }).stackIdCache.size).toBe(0);
+    });
   });
 });
