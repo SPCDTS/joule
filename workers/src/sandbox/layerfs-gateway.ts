@@ -666,8 +666,12 @@ async function handleR2Proxy(request: Request, url: URL, env: Env): Promise<Resp
       if (!(await timingSafeEqualStr(packMatch[1]!, computedPayloadHex))) {
         return s3XmlError(403, "AccessDenied", "Pack key digest does not match uploaded content");
       }
-      if (await env.ASSETS.head(key)) {
-        return s3XmlError(409, "EntityAlreadyExists", "Immutable LayerFS pack already exists");
+      const existing = await env.ASSETS.head(key);
+      if (existing) {
+        return withStorageTelemetry(
+          new Response(null, { status: 200, headers: { ETag: existing.httpEtag } }),
+          { metrics: { ...emptyStorageOpMetrics(), headRequests: 1 }, quotaMs: 0 },
+        );
       }
     }
     const maxBytes = layerfsMaxBytes(env);
@@ -847,7 +851,7 @@ function collectStackIdsFromSync(
       const id = typeof ls?.id === "string" ? ls.id : (typeof ls?.layer_stack_id === "string" ? ls.layer_stack_id : undefined);
       const name = typeof ls?.name === "string" ? ls.name : undefined;
       if (id && name && LAYERFS_STACK_ID_RE.test(id)) stacks.set(id.toLowerCase(), name);
-    } else if (entry.kind === "delete_layerstack" || entry.kind === "retire_layerstack") {
+    } else if (entry.kind === "remove_layerstack" || entry.kind === "delete_layerstack" || entry.kind === "retire_layerstack") {
       const id = typeof payload.layer_stack_id === "string" ? payload.layer_stack_id : (typeof payload.stack === "string" ? payload.stack : undefined);
       if (id) retired.add(id.toLowerCase());
     }
@@ -863,47 +867,54 @@ export async function resolveLayerfsProjectStackId(
   const openRes = await layerfsStoreFetch(env, storeKey, "/v1/open", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ since_seq: 0, sync_limit: 256 }),
+    body: JSON.stringify({ discover: true }),
   });
   if (!openRes.ok) return null;
   const openJson = await openRes.json().catch(() => null) as {
+    ok?: boolean;
     head_seq?: number;
-    snapshot_seq?: number;
-    sync?: { reset_required?: boolean; entries?: unknown[]; has_more?: boolean };
+    snapshot_seq?: number | null;
   } | null;
   if (!openJson) return null;
 
   const stacks = new Map<string, string>();
   const retired = new Set<string>();
-  let afterSeq: number | null = null;
-  let needSnapshot = Boolean(openJson.sync?.reset_required);
+  let afterSeq = 0;
+  let needSnapshot = false;
 
-  if (!needSnapshot && openJson.sync) {
-    afterSeq = collectStackIdsFromSync(openJson.sync.entries, stacks, retired);
-    let pages = 0;
-    while (openJson.sync.has_more && afterSeq !== null && pages < 16) {
-      pages++;
-      const pageRes = await layerfsStoreFetch(env, storeKey, `/v1/sync?after_seq=${afterSeq}&limit=256`);
-      if (!pageRes.ok) break;
-      const pageJson = await pageRes.json().catch(() => null) as { reset_required?: boolean; entries?: unknown[]; has_more?: boolean } | null;
-      if (!pageJson) break;
-      if (pageJson.reset_required) { needSnapshot = true; break; }
-      const nextSeq = collectStackIdsFromSync(pageJson.entries, stacks, retired);
-      if (nextSeq === null || nextSeq === afterSeq) break;
-      afterSeq = nextSeq;
-      if (!pageJson.has_more) break;
+  let pages = 0;
+  while (pages < 16) {
+    pages++;
+    const pageRes = await layerfsStoreFetch(env, storeKey, `/v1/sync?after_seq=${afterSeq}&limit=256`);
+    if (!pageRes.ok) {
+      needSnapshot = pages === 1;
+      break;
     }
+    const pageJson = await pageRes.json().catch(() => null) as { reset_required?: boolean; entries?: unknown[]; has_more?: boolean } | null;
+    if (!pageJson) {
+      needSnapshot = pages === 1;
+      break;
+    }
+    if (pageJson.reset_required) {
+      needSnapshot = true;
+      break;
+    }
+    const nextSeq = collectStackIdsFromSync(pageJson.entries, stacks, retired);
+    if (nextSeq === null || nextSeq === afterSeq) break;
+    afterSeq = nextSeq;
+    if (!pageJson.has_more) break;
   }
 
   if (needSnapshot) {
     const snapRes = await layerfsStoreFetch(env, storeKey, "/v1/snapshot");
     if (snapRes.ok) {
+      let snapAfterSeq: number | null = null;
       const text = await snapRes.text();
       for (const line of text.split("\n")) {
         if (!line.trim()) continue;
         try {
           const rec = JSON.parse(line) as { type?: unknown; table?: unknown; row?: unknown; snapshot_seq?: unknown };
-          if (rec.type === "header" && typeof rec.snapshot_seq === "number") afterSeq = rec.snapshot_seq;
+          if (rec.type === "header" && typeof rec.snapshot_seq === "number") snapAfterSeq = rec.snapshot_seq;
           if (rec.type !== "row" || !rec.row || typeof rec.row !== "object") continue;
           const row = rec.row as Record<string, unknown>;
           if (rec.table === "layer_stack" && typeof row.layer_stack_id === "string" && typeof row.name === "string") {
@@ -913,17 +924,18 @@ export async function resolveLayerfsProjectStackId(
           }
         } catch {}
       }
-      if (afterSeq !== null) {
-        let pages = 0;
-        while (pages < 16) {
-          pages++;
-          const pageRes = await layerfsStoreFetch(env, storeKey, `/v1/sync?after_seq=${afterSeq}&limit=256`);
+      if (snapAfterSeq !== null) {
+        let snapPages = 0;
+        let cursorSeq = snapAfterSeq;
+        while (snapPages < 16) {
+          snapPages++;
+          const pageRes = await layerfsStoreFetch(env, storeKey, `/v1/sync?after_seq=${cursorSeq}&limit=256`);
           if (!pageRes.ok) break;
           const pageJson = await pageRes.json().catch(() => null) as { entries?: unknown[]; has_more?: boolean } | null;
           if (!pageJson) break;
           const nextSeq = collectStackIdsFromSync(pageJson.entries, stacks, retired);
-          if (nextSeq === null || nextSeq === afterSeq || !pageJson.has_more) break;
-          afterSeq = nextSeq;
+          if (nextSeq === null || nextSeq === cursorSeq || !pageJson.has_more) break;
+          cursorSeq = nextSeq;
         }
       }
     }

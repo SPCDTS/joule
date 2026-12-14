@@ -282,17 +282,31 @@ export class ParentSubagents {
       sandboxId,
     ).catch(() => {});
   }
-  async hasSiblingWorkspaceReference(id: string, target: { branch?: string; sandboxId?: string }): Promise<boolean> {
-    const rows = await this.host.db.all<{ subagent_id: string; branch: string | null; sandbox_id: string | null; status: ParentSubagentStatus }>(
-      `SELECT w.subagent_id, w.branch, w.sandbox_id, s.status
-       FROM subagent_workspaces w JOIN subagents s ON s.id = w.subagent_id
-       WHERE w.subagent_id != ? AND w.reclaim_status IN ('active', 'blocked_pinned', 'blocked_unknown')`,
+  async hasSiblingWorkspaceReference(id: string, target: { branch?: string; sandboxId?: string; runningOnly?: boolean }): Promise<boolean> {
+    if (!target.runningOnly) {
+      const wsRows = await this.host.db.all<{ subagent_id: string; branch: string | null; sandbox_id: string | null; status: ParentSubagentStatus }>(
+        `SELECT w.subagent_id, w.branch, w.sandbox_id, s.status
+         FROM subagent_workspaces w JOIN subagents s ON s.id = w.subagent_id
+         WHERE w.subagent_id != ? AND w.reclaim_status IN ('active', 'blocked_pinned', 'blocked_unknown')`,
+        id,
+      ).catch(() => []);
+      if (wsRows.some(r => (target.branch && r.branch === target.branch) || (target.sandboxId && r.sandbox_id === target.sandboxId && r.status === "running"))) {
+        return true;
+      }
+    }
+    const running = await this.host.db.all<{ id: string; origin_json: string }>(
+      "SELECT id, origin_json FROM subagents WHERE id != ? AND status='running'",
       id,
     ).catch(() => []);
-    return rows.some(r =>
-      (target.branch && r.branch === target.branch)
-      || (target.sandboxId && r.sandbox_id === target.sandboxId && r.status === "running"),
-    );
+    for (const r of running) {
+      try {
+        const caps = (JSON.parse(r.origin_json) as { capabilities?: { branch?: string; sandboxId?: string } }).capabilities;
+        if ((target.branch && caps?.branch === target.branch) || (target.sandboxId && caps?.sandboxId === target.sandboxId)) {
+          return true;
+        }
+      } catch {}
+    }
+    return false;
   }
   async spawn(caller: SubagentCaller, task: string, timeoutMs: number | undefined, model: ModelSelection, seed: string, summary?: string, isolated = false, cleanupNewIsolated = false): Promise<Reply> {
     const thread = await this.host.thread(), id = await stableId(`${thread}:${seed}`), now = Date.now();

@@ -968,7 +968,7 @@ export class SandboxDO extends DurableObject<Env> {
     if (found) this.stackIdCache.set(cacheKey, found);
     return found ?? undefined;
   }
-  async branchBaseline(options: { autoCommit?: boolean; commitMessage?: string; project?: string; branch?: string } = {}): Promise<{
+  async branchBaseline(options: { autoCommit?: boolean; commitMessage?: string; project?: string; branch?: string; mountKey?: string } = {}): Promise<{
     storeKey: string;
     project: string;
     branch: string;
@@ -979,15 +979,29 @@ export class SandboxDO extends DurableObject<Env> {
     stackId?: string;
     branchId?: string;
   }> {
-    const project = options.project ?? this.storeBinding?.project ?? "workspace";
-    const branch = options.branch ?? this.storeBinding?.branch ?? "work";
-    if (!isValidLayerfsBranchName(project) || !isValidLayerfsBranchName(branch)) throw new Error("invalid_request");
     this.assertLayerfsCapable("layerfsBranchStatus");
-    return this.trackActivity(() => this.workspace.serialReady(async () => {
-      let status: LayerfsBranchStatus = await this.client.layerfsBranchStatus!({ project, branch, mountName: "ws" });
-      if (status.dirty && options.autoCommit && !this.storeBinding?.readOnly && this.client.layerfsCommit) {
-        await this.client.layerfsCommit(options.commitMessage ?? "checkpoint before branch fork", { mountName: "ws" });
-        status = await this.client.layerfsBranchStatus!({ project, branch, mountName: "ws" });
+    const runStatus = async (
+      client: SandboxClient,
+      mountName: string,
+      mountPath: string | undefined,
+      readOnly: boolean,
+      project: string,
+      branch: string,
+    ) => {
+      let status: LayerfsBranchStatus = await client.layerfsBranchStatus!({
+        project,
+        branch,
+        mountName,
+        ...(mountPath ? { mountPath } : {}),
+      });
+      if (status.dirty && options.autoCommit && !readOnly && client.layerfsCommit) {
+        await client.layerfsCommit(options.commitMessage ?? "checkpoint before branch fork", { mountName });
+        status = await client.layerfsBranchStatus!({
+          project,
+          branch,
+          mountName,
+          ...(mountPath ? { mountPath } : {}),
+        });
       }
       const stackId = this.storeBinding?.stackId ?? await this.resolveProjectStack(project);
       const branchId = stackId ? deriveLayerfsBranchId(stackId, branch) : undefined;
@@ -1002,7 +1016,22 @@ export class SandboxDO extends DurableObject<Env> {
         ...(stackId ? { stackId } : {}),
         ...(branchId ? { branchId } : {}),
       };
-    }));
+    };
+    if (options.mountKey && options.mountKey !== "default") {
+      const sub = this.subMounts.get(options.mountKey);
+      if (!sub) throw new Error("not_found");
+      const project = options.project ?? sub.project;
+      const branch = options.branch ?? sub.branch;
+      if (!isValidLayerfsBranchName(project) || !isValidLayerfsBranchName(branch)) throw new Error("invalid_request");
+      return this.trackActivity(() => sub.workspace.serialReady(async () => {
+        await this.ensureDefaultLayerfsMounted();
+        return runStatus(sub.client, sub.mountName, sub.mountPath, Boolean(sub.readOnly || this.storeBinding?.readOnly), project, branch);
+      }));
+    }
+    const project = options.project ?? this.storeBinding?.project ?? "workspace";
+    const branch = options.branch ?? this.storeBinding?.branch ?? "work";
+    if (!isValidLayerfsBranchName(project) || !isValidLayerfsBranchName(branch)) throw new Error("invalid_request");
+    return this.trackActivity(() => this.workspace.serialReady(() => runStatus(this.client, "ws", undefined, Boolean(this.storeBinding?.readOnly), project, branch)));
   }
   async forkChildBranch(input: {
     mountKey?: string;
@@ -1107,13 +1136,20 @@ export class SandboxDO extends DurableObject<Env> {
             origin,
             nowMs: Date.now(),
           });
-          await this.client.layerfsRemount({
-            ...creds,
-            project,
-            branch: intoBranch,
-            mountName: "ws",
-            mountPath: WORKSPACE_ROOT,
-          });
+          this.workspace.clearHydrated();
+          try {
+            await this.client.layerfsRemount({
+              ...creds,
+              project,
+              branch: intoBranch,
+              mountName: "ws",
+              mountPath: WORKSPACE_ROOT,
+            });
+            this.workspace.markHydrated(creds.expiresAt);
+          } catch (error) {
+            this.workspace.clearHydrated();
+            throw error;
+          }
         }
       }
       return res;

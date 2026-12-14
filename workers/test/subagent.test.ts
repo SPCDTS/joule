@@ -23,8 +23,10 @@ import {
   fakeRemote,
 } from "./helpers";
 import { createRegistry } from "@earendil-works/pi-durable";
+import { Check } from "typebox/value";
 import { installDelegatedCapabilities } from "../src/mcp/delegated";
 import { workspaceExecutionEnv } from "../src/sandbox/execution-env";
+import { SandboxToolCreateSchema } from "../src/sandbox/resources";
 import { sha256Hex } from "../src/shared/hash";
 import { createSubagentCapabilityHost } from "../src/mcp/delegated";
 import { ModelAlarm } from "../src/models";
@@ -1386,7 +1388,13 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
   it("supports sandbox='branch' & 'snapshot' with shared/isolated placements, diff, merge conflicts, remount, and reclaim/sandbox_delete guards", async () => {
     const hold = gate();
     fakeRemote();
-    twoModels([], [{ text: "branch ok", after: hold.promise }, { text: "snap ok", after: hold.promise }, { text: "iso branch ok", after: hold.promise }]);
+    twoModels([], [
+      { text: "branch ok", after: hold.promise },
+      { text: "snap ok", after: hold.promise },
+      { text: "iso branch ok", after: hold.promise },
+      { text: "nested branch ok", after: hold.promise },
+      { text: "grand shared ok", after: hold.promise },
+    ]);
     await login();
     await seedThreadInput("owner", 10000001, 901);
 
@@ -1397,6 +1405,9 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
 
     const branchHeads: Record<string, string | null> = { work: "c_work_base" };
     const mounts = new Map<string, { mountPath: string; branch: string; readOnly: boolean }>();
+    const dirtyBranches = new Set<string>();
+    const commitMounts: string[] = [];
+    const cleanupOrder: string[] = [];
     const filesByPath = new Map<string, string>();
     const remountBranches: string[] = [];
     const removedBranches: string[] = [];
@@ -1404,16 +1415,23 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
     let mergeMode: "conflict" | "merged" = "conflict";
 
     const mockStore = {
-      async fetch(req: RequestInfo | URL) {
+      async fetch(req: RequestInfo | URL, init?: RequestInit) {
         const u = new URL(typeof req === "string" ? req : req instanceof URL ? req.href : req.url);
         if (u.pathname.endsWith("/v1/open")) {
-          return Response.json({
-            sync: {
-              reset_required: false,
-              entries: [{ seq: 1, kind: "initialize_layerstack", payload: { layer_stack: { id: stackId, name: "workspace" } } }],
-              has_more: false,
-            },
-          });
+          const rawText = req instanceof Request ? await req.clone().text() : typeof init?.body === "string" ? init.body : "";
+          const body = rawText ? JSON.parse(rawText) as { discover?: boolean; binding_key?: string } : {};
+          if (body.discover !== true && !body.binding_key) {
+            return Response.json({ code: "invalid_input" }, { status: 400 });
+          }
+          return Response.json({ ok: true, head_seq: 1, snapshot_seq: null, compacted_seq: 0 });
+        }
+        if (u.pathname.endsWith("/v1/sync")) {
+          const afterSeq = Number(u.searchParams.get("after_seq") ?? "0");
+          return Response.json(afterSeq === 0 ? {
+            reset_required: false,
+            entries: [{ seq: 1, kind: "initialize_layerstack", payload: { layer_stack: { id: stackId, name: "workspace" } } }],
+            has_more: false,
+          } : { reset_required: false, entries: [], has_more: false });
         }
         return Response.json({ entries: [], has_more: false });
       },
@@ -1438,9 +1456,13 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
       async layerfsCommit(_msg: string, cOpts?: { mountName?: string; readOnly?: boolean }) {
         if (cOpts?.readOnly || opts.readOnly) return { status: "skipped" as const, committed: false, commit: null };
         const mName = cOpts?.mountName ?? opts.mountName;
+        commitMounts.push(mName);
         const m = mounts.get(mName);
         if (m?.branch === "work") parentDirty = false;
-        if (m) branchHeads[m.branch] = `c_${m.branch}_next`;
+        if (m) {
+          dirtyBranches.delete(m.branch);
+          branchHeads[m.branch] = `c_${m.branch}_next`;
+        }
         return { status: "committed" as const, committed: true, commit: m ? (branchHeads[m.branch] ?? "c_new") : "c_new" };
       },
       async layerfsUnmount(uOpts?: { mountName?: string }) {
@@ -1451,14 +1473,15 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
         return { mounted: true as const, path: "/workspace" };
       },
       async layerfsBranchStatus(sOpts: { branch: string; mountName?: string }) {
+        const dirty = sOpts.branch === "work" ? parentDirty : dirtyBranches.has(sOpts.branch);
         return {
           project: "workspace",
           branch: sOpts.branch,
           headCommit: branchHeads[sOpts.branch] ?? null,
           baseLayer: "layer_0",
           mounted: mounts.has(sOpts.mountName ?? opts.mountName),
-          dirty: sOpts.branch === "work" ? parentDirty : false,
-          changesCount: sOpts.branch === "work" && parentDirty ? 1 : 0,
+          dirty,
+          changesCount: dirty ? 1 : 0,
           branchMoved: false,
           mountName: sOpts.mountName ?? opts.mountName,
         };
@@ -1491,6 +1514,7 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
         return { status: "merged" as const, branch: mOpts.into, commit, overwritten: [], overwrittenCount: 0 };
       },
       async layerfsBranchRemove(rOpts: { branch: string }) {
+        cleanupOrder.push(`remove:${rOpts.branch}`);
         removedBranches.push(rOpts.branch);
         delete branchHeads[rOpts.branch];
         return { removed: true, branch: rOpts.branch };
@@ -1539,12 +1563,20 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
       internal.client = def;
       internal.workspace.deps.runtime = def;
       internal.workspace.deps.runtimeReady = () => true;
+      internal.workspace.deps.resetRuntime = async () => {
+        cleanupOrder.push("purge_child");
+        return true;
+      };
     });
 
     let branchId = "";
     let snapId = "";
     let isoBranchSubId = "";
     let isoBranchSbxId = "";
+    let isoBranchName = "";
+    let grandSharedId = "";
+    let nestedBranchId = "";
+    let ownerInbound: Record<string, unknown> | undefined;
     const outDir = await runInDurableObject(thread("owner"), async inst => {
       const host = inst as unknown as {
         database: { get<T>(sql: string, ...args: unknown[]): Promise<T | undefined> };
@@ -1553,6 +1585,7 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
       };
       Object.assign((host.subagentHost as unknown as { deps: { env: Record<string, unknown> } }).deps.env, lfsEnv);
       const inbound = await host.database.get<Record<string, unknown>>("SELECT * FROM inbound ORDER BY rowid DESC LIMIT 1");
+      ownerInbound = inbound;
       const mkApi = (taskId: string) => ({ conversationId: "conv:branch-suite", taskId } as unknown as Parameters<ReturnType<ParentSubagents["tool"]>["execute"]>[1]);
       const ctx = {} as unknown as Parameters<ReturnType<ParentSubagents["tool"]>["execute"]>[2];
       const callerFn: Parameters<ParentSubagents["tool"]>[0] = (_api, _c, sel) => host.subagentHost.subagentCaller(inbound as never, sel);
@@ -1645,6 +1678,36 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
       expect(isoWs?.placement).toBe("isolated");
       expect(isoWs?.parentSandboxId).toBe(parentResource.id);
       isoBranchSbxId = isoWs!.sandboxId!;
+      isoBranchName = isoWs!.branch!;
+
+      // 4) Nested subagents spawned by branch child: autoCommit uses child mountName, and shared grandchild blocks merge/reclaim while running
+      expect(Check(SandboxToolCreateSchema, { label: "ok", storage: "layerfs" })).toBe(true);
+      expect(Check(SandboxToolCreateSchema, { parentSandboxId: parentResource.id, branch: "sa-x", readOnly: true })).toBe(false);
+      const childInbound = { ...(inbound as Record<string, unknown>), kind: "agent", agent_from: `sub:owner:${branchId}` };
+      const childCallerFn: Parameters<ParentSubagents["tool"]>[0] = (_api, _c, sel) => host.subagentHost.subagentCaller(childInbound as never, sel);
+      const childTool = host.subagents.tool(childCallerFn, async () => ({ provider: "faux", id: "test" }));
+
+      dirtyBranches.add(branchAccess!.capabilities.branch!);
+      commitMounts.length = 0;
+      const resNestedBranch = await childTool.execute({
+        action: "spawn",
+        task: "孙任务分支且 autoCommit",
+        summary: "孙分支",
+        sandbox: "branch",
+        autoCommit: true,
+      }, mkApi("task-nested-branch"), ctx);
+      nestedBranchId = idOf((resNestedBranch.output?.[0] as { text: string }).text);
+      const branchWs = await host.subagents.workspaceOf(branchId);
+      expect(commitMounts.some(m => m !== "ws")).toBe(true);
+      expect(commitMounts).not.toContain("ws");
+      expect((await host.subagents.workspaceOf(nestedBranchId))?.parentBranch).toBe(branchWs?.branch);
+
+      const resGrandShared = await childTool.execute({
+        action: "spawn",
+        task: "共享孙任务继承子分支挂载",
+        summary: "共享孙任务",
+      }, mkApi("task-grand-shared"), ctx);
+      grandSharedId = idOf((resGrandShared.output?.[0] as { text: string }).text);
 
       // While running, merge & reclaim are refused
       const mergeRunning = await tool.execute({ action: "merge", id: branchId }, mkApi("m-run"), ctx);
@@ -1666,22 +1729,56 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
     expect(delParentBusy.status).toBe(409);
     expect(await delParentBusy.json()).toEqual({ error: "sandbox_in_use" });
 
-    // Cancel children cleanly (so they end cleanly without waiting for model turn loop)
+    // Cancel children cleanly (keep grandSharedId running first to verify parent merge/reclaim protection!)
+    expect(await (await admin("POST", `/admin/subagents/${nestedBranchId}/cancel?thread=owner`)).json()).toMatchObject({ status: "cancelled" });
     expect(await (await admin("POST", `/admin/subagents/${branchId}/cancel?thread=owner`)).json()).toMatchObject({ status: "cancelled" });
     expect(await (await admin("POST", `/admin/subagents/${snapId}/cancel?thread=owner`)).json()).toMatchObject({ status: "cancelled" });
     expect(await (await admin("POST", `/admin/subagents/${isoBranchSubId}/cancel?thread=owner`)).json()).toMatchObject({ status: "cancelled" });
 
-    // Finish merge / reclaim checks in ThreadDO
+    // Running shared grandchild must block BOTH merge and reclaim of branchId until it stops
     await runInDurableObject(thread("owner"), async inst => {
       const host = inst as unknown as {
-        database: { get<T>(sql: string, ...args: unknown[]): Promise<T | undefined> };
         subagents: ParentSubagents;
         subagentHost: ThreadSubagentRuntime;
       };
-      const inbound = await host.database.get<Record<string, unknown>>("SELECT * FROM inbound ORDER BY rowid DESC LIMIT 1");
       const mkApi = (taskId: string) => ({ conversationId: "conv:branch-suite", taskId } as unknown as Parameters<ReturnType<ParentSubagents["tool"]>["execute"]>[1]);
       const ctx = {} as unknown as Parameters<ReturnType<ParentSubagents["tool"]>["execute"]>[2];
-      const callerFn: Parameters<ParentSubagents["tool"]>[0] = (_api, _c, sel) => host.subagentHost.subagentCaller(inbound as never, sel);
+      const callerFn: Parameters<ParentSubagents["tool"]>[0] = (_api, _c, sel) => host.subagentHost.subagentCaller(ownerInbound as never, sel);
+      const tool = host.subagents.tool(callerFn, async () => ({ provider: "faux", id: "test" }));
+
+      const mergeBlockedByGrand = await tool.execute({ action: "merge", id: branchId }, mkApi("m-grand-run"), ctx);
+      expect(mergeBlockedByGrand.isError).toBe(true);
+      expect((mergeBlockedByGrand.output?.[0] as { text: string }).text).toContain("共享读写引用");
+
+      const reclaimBlockedByGrand = await tool.execute({ action: "reclaim", id: branchId }, mkApi("r-grand-run"), ctx);
+      expect(reclaimBlockedByGrand.isError).toBe(true);
+      expect((reclaimBlockedByGrand.output?.[0] as { text: string }).text).toContain("blocked_pinned");
+    });
+    expect(await (await admin("POST", `/admin/subagents/${grandSharedId}/cancel?thread=owner`)).json()).toMatchObject({ status: "cancelled" });
+    await runInDurableObject(thread("owner"), async inst => {
+      const host = inst as unknown as {
+        subagents: ParentSubagents;
+        subagentHost: ThreadSubagentRuntime;
+      };
+      const mkApi = (taskId: string) => ({ conversationId: "conv:branch-suite", taskId } as unknown as Parameters<ReturnType<ParentSubagents["tool"]>["execute"]>[1]);
+      const ctx = {} as unknown as Parameters<ReturnType<ParentSubagents["tool"]>["execute"]>[2];
+      const callerFn: Parameters<ParentSubagents["tool"]>[0] = (_api, _c, sel) => host.subagentHost.subagentCaller(ownerInbound as never, sel);
+      const tool = host.subagents.tool(callerFn, async () => ({ provider: "faux", id: "test" }));
+
+      await host.subagents.updateWorkspace(branchId, { reclaimStatus: "active" });
+      const reclaimNested = await tool.execute({ action: "reclaim", id: nestedBranchId, force: true }, mkApi("rec-nested"), ctx);
+      expect(reclaimNested.isError).not.toBe(true);
+    });
+
+    // Finish merge / reclaim checks in ThreadDO
+    await runInDurableObject(thread("owner"), async inst => {
+      const host = inst as unknown as {
+        subagents: ParentSubagents;
+        subagentHost: ThreadSubagentRuntime;
+      };
+      const mkApi = (taskId: string) => ({ conversationId: "conv:branch-suite", taskId } as unknown as Parameters<ReturnType<ParentSubagents["tool"]>["execute"]>[1]);
+      const ctx = {} as unknown as Parameters<ReturnType<ParentSubagents["tool"]>["execute"]>[2];
+      const callerFn: Parameters<ParentSubagents["tool"]>[0] = (_api, _c, sel) => host.subagentHost.subagentCaller(ownerInbound as never, sel);
       const tool = host.subagents.tool(callerFn, async () => ({ provider: "faux", id: "test" }));
 
       // Reclaim unmerged branch with changes refused unless force=true
@@ -1720,11 +1817,16 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
       const reclaimPinnedForce = await tool.execute({ action: "reclaim", id: snapId, force: true }, mkApi("rec-pin-ok"), ctx);
       expect(reclaimPinnedForce.isError).not.toBe(true);
 
-      // Force-reclaim unmerged isolated branch cleans both child branch and isolated resource
+      // Force-reclaim unmerged isolated branch purges child DO BEFORE removing branch on parent (release mount lease first)
+      cleanupOrder.length = 0;
       const reclaimIsoForce = await tool.execute({ action: "reclaim", id: isoBranchSubId, force: true }, mkApi("rec-iso-force"), ctx);
       expect(reclaimIsoForce.isError).not.toBe(true);
     });
     expect(await resourcesDo.get("owner", isoBranchSbxId)).toBeNull();
+    const purgeIdx = cleanupOrder.indexOf("purge_child");
+    const removeIdx = cleanupOrder.indexOf(`remove:${isoBranchName}`);
+    expect(purgeIdx).toBeGreaterThanOrEqual(0);
+    expect(removeIdx).toBeGreaterThan(purgeIdx);
 
     // Parent sandbox STILL protected while un-reclaimed children existed, now deletable once all reclaimed!
     try {
@@ -1758,16 +1860,23 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
     const mounts = new Map<string, boolean>();
     const lfsEnv = {
       LAYERFS_STORE: {
-        async fetch(req: RequestInfo | URL) {
+        async fetch(req: RequestInfo | URL, init?: RequestInit) {
           const u = new URL(typeof req === "string" ? req : req instanceof URL ? req.href : req.url);
           if (u.pathname.endsWith("/v1/open")) {
-            return Response.json({
-              sync: {
-                reset_required: false,
-                entries: [{ seq: 1, kind: "initialize_layerstack", payload: { layer_stack: { id: stackId, name: "workspace" } } }],
-                has_more: false,
-              },
-            });
+            const rawText = req instanceof Request ? await req.clone().text() : typeof init?.body === "string" ? init.body : "";
+            const body = rawText ? JSON.parse(rawText) as { discover?: boolean; binding_key?: string } : {};
+            if (body.discover !== true && !body.binding_key) {
+              return Response.json({ code: "invalid_input" }, { status: 400 });
+            }
+            return Response.json({ ok: true, head_seq: 1, snapshot_seq: null, compacted_seq: 0 });
+          }
+          if (u.pathname.endsWith("/v1/sync")) {
+            const afterSeq = Number(u.searchParams.get("after_seq") ?? "0");
+            return Response.json(afterSeq === 0 ? {
+              reset_required: false,
+              entries: [{ seq: 1, kind: "initialize_layerstack", payload: { layer_stack: { id: stackId, name: "workspace" } } }],
+              has_more: false,
+            } : { reset_required: false, entries: [], has_more: false });
           }
           return Response.json({ entries: [], has_more: false });
         },

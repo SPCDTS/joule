@@ -480,6 +480,7 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
             allowed: ownerTaskAllowed,
             list: () => resources.list(ns),
             create: async (opId, input) => {
+              if (input.parentSandboxId !== undefined || input.branch !== undefined || input.readOnly !== undefined) throw new Error("invalid_request");
               if (input.storage === "layerfs" && !layerfsConfigured(host.env)) throw new Error("layerfs_unconfigured");
               const resource = await resources.create(ns, opId, input);
               if (resource.storage === "layerfs") await host.env.SANDBOX.getByName(resource.name).setStorageMode("layerfs");

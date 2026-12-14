@@ -19,6 +19,11 @@ export const SandboxResourceSchema = Type.Object({
   readOnly: Type.Optional(Type.Boolean()),
 }, { additionalProperties: false });
 export type SandboxResource = Static<typeof SandboxResourceSchema>;
+export const SandboxToolCreateSchema = Type.Object({
+  providerId: Type.Optional(Type.Literal("cloudflare")),
+  label: Type.Optional(Type.String({ minLength: 1, maxLength: 80 })),
+  storage: Type.Optional(WorkspaceStorageSchema),
+}, { additionalProperties: false });
 export const CreateResourceSchema = Type.Object({
   providerId: Type.Optional(Type.Literal("cloudflare")),
   label: Type.Optional(Type.String({ minLength: 1, maxLength: 80 })),

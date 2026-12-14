@@ -1236,7 +1236,7 @@ test("layerfs multi-mount reuse, branch fork/diff/merge/publish/remove, remount,
       process.exit(0);
     }
     if (key === "file stat") {
-      process.stdout.write(JSON.stringify({ type: "file", size: 42, mode: 420 }));
+      process.stdout.write(JSON.stringify({ type: "file", size: 42, mode: "0644" }));
       process.exit(0);
     }
     process.stdout.write(JSON.stringify({ ok: true }));

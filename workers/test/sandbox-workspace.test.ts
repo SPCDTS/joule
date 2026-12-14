@@ -2998,26 +2998,35 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     const fsByMount = new Map<string, string>();
     const unmountCalls: Array<{ mountName?: string; mountPath?: string; discard?: boolean }> = [];
     const remountCalls: Array<{ mountName?: string; branch?: string }> = [];
+    const commitCalls: Array<{ mountName?: string; msg: string }> = [];
+    const dirtyBranches = new Set<string>();
     const removedBranches: string[] = [];
     let parentDirty = false;
+    let remountShouldFail = false;
     let mergeMode: "merged" | "conflict" = "conflict";
     let subAExecEntered = false;
     let releaseSubAExec: (() => void) | null = null;
     let parentResetCount = 0;
 
     const mockStore = {
-      async fetch(req: RequestInfo | URL) {
+      async fetch(req: RequestInfo | URL, init?: RequestInit) {
         const u = new URL(typeof req === "string" ? req : req instanceof URL ? req.href : req.url);
         if (u.pathname.endsWith("/v1/open")) {
-          return Response.json({
-            sync: {
-              reset_required: false,
-              entries: [{ seq: 1, kind: "initialize_layerstack", payload: { layer_stack: { id: stackId, name: "workspace" } } }],
-              has_more: false,
-            },
-          });
+          const rawText = req instanceof Request ? await req.clone().text() : typeof init?.body === "string" ? init.body : "";
+          const body = rawText ? JSON.parse(rawText) as { discover?: boolean; binding_key?: string } : {};
+          if (body.discover !== true && !body.binding_key) {
+            return Response.json({ code: "invalid_input" }, { status: 400 });
+          }
+          return Response.json({ ok: true, head_seq: 1, snapshot_seq: null, compacted_seq: 0 });
         }
-        if (u.pathname.endsWith("/v1/sync")) return Response.json({ entries: [], has_more: false });
+        if (u.pathname.endsWith("/v1/sync")) {
+          const afterSeq = Number(u.searchParams.get("after_seq") ?? "0");
+          return Response.json(afterSeq === 0 ? {
+            reset_required: false,
+            entries: [{ seq: 1, kind: "initialize_layerstack", payload: { layer_stack: { id: stackId, name: "workspace" } } }],
+            has_more: false,
+          } : { reset_required: false, entries: [], has_more: false });
+        }
         if (u.pathname.endsWith("/v1/gc/run")) return new Response("gc_should_not_run_on_child", { status: 500 });
         return Response.json({ ok: true });
       },
@@ -3033,10 +3042,15 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
         });
         return { mounted: true as const, path: cfg.mountPath ?? opts.rootPath };
       },
-      async layerfsCommit(_msg: string, cOpts?: { mountName?: string; readOnly?: boolean }) {
+      async layerfsCommit(msg: string, cOpts?: { mountName?: string; readOnly?: boolean }) {
         if (cOpts?.readOnly || opts.readOnly) return { status: "skipped" as const, committed: false, commit: null };
-        const m = mounts.get(cOpts?.mountName ?? opts.mountName);
-        if (m) branchHeads[m.branch] = `c_${m.branch}_next`;
+        const mName = cOpts?.mountName ?? opts.mountName;
+        commitCalls.push({ mountName: mName, msg });
+        const m = mounts.get(mName);
+        if (m) {
+          dirtyBranches.delete(m.branch);
+          branchHeads[m.branch] = `c_${m.branch}_next`;
+        }
         return { status: "committed" as const, committed: true, commit: m ? (branchHeads[m.branch] ?? "c1") : "c1" };
       },
       async layerfsUnmount(uOpts?: { mountName?: string; mountPath?: string; discard?: boolean }) {
@@ -3044,18 +3058,20 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
         if (uOpts?.mountName) mounts.delete(uOpts.mountName);
       },
       async layerfsRemount(cfg: { mountName?: string; branch?: string }) {
+        if (remountShouldFail) throw new Error("remount_failed");
         remountCalls.push({ mountName: cfg.mountName, branch: cfg.branch });
         return { mounted: true as const, path: "/workspace" };
       },
       async layerfsBranchStatus(sOpts: { branch: string; mountName?: string }) {
+        const dirty = sOpts.branch === "work" ? parentDirty : dirtyBranches.has(sOpts.branch);
         return {
           project: "workspace",
           branch: sOpts.branch,
           headCommit: branchHeads[sOpts.branch] ?? null,
           baseLayer: "layer_0",
           mounted: mounts.has(sOpts.mountName ?? opts.mountName),
-          dirty: sOpts.branch === "work" ? parentDirty : false,
-          changesCount: sOpts.branch === "work" && parentDirty ? 1 : 0,
+          dirty,
+          changesCount: dirty ? 1 : 0,
           branchMoved: false,
           mountName: sOpts.mountName ?? opts.mountName,
         };
@@ -3207,6 +3223,23 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     expect(adminWs.subMounts).toHaveLength(2);
     expect(unmountCalls.some(u => (u.mountName ?? "ws") === "ws")).toBe(false);
     expect(unmountCalls.some(u => Boolean(u.mountName) && u.mountName !== "ws" && u.discard)).toBe(true);
+
+    // branchBaseline({ mountKey: "sub:a", autoCommit: true }) commits ONLY sub:a mountName, never parent "ws"
+    dirtyBranches.add("sa-sub-a");
+    commitCalls.length = 0;
+    const subBase = await parentSbx.branchBaseline({ mountKey: "sub:a", autoCommit: true, commitMessage: "sub checkpoint" });
+    expect(subBase.branch).toBe("sa-sub-a");
+    expect(commitCalls).toEqual([{ mountName: forkA.mountName!, msg: "sub checkpoint" }]);
+
+    // Remount failure after merge clears parent hydrated state so next read cleanly re-hydrates instead of stale cache
+    remountShouldFail = true;
+    await expect((async () => await parentSbx.mergeBranch({ fromBranch: "sa-sub-a", intoBranch: "work" }))()).rejects.toThrow("remount_failed");
+    const hydratedAfterRemountFail = await runInDurableObject(parentSbx, inst =>
+      (inst as unknown as { workspace: { isHydratedReady(): boolean } }).workspace.isHydratedReady(),
+    );
+    expect(hydratedAfterRemountFail).toBe(false);
+    remountShouldFail = false;
+    await expect((async () => await parentSbx.readFile("note.txt"))()).resolves.toBeDefined();
 
     // Reclaim sub-mount unmounts ONLY sub:b and removes its branch
     expect(await parentSbx.reclaimChildMount({ mountKey: "sub:b", branch: "sn-sub-b", discard: true })).toMatchObject({ unmounted: true, branchRemoved: true });

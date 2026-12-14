@@ -1128,7 +1128,8 @@ describe("layerfs-gateway", () => {
     expect((await handleLayerfsGateway(signS3Request({ method: "PUT", url: `${rwCreds.r2Endpoint}/${LAYERFS_BUCKET_NAME}/${snapshotKey}`, body: packBody, accessKey: rwCreds.r2AccessKey, secretKey: rwCreds.r2SecretKey }), env))?.status).toBe(403);
     expect((await handleLayerfsGateway(signS3Request({ method: "PUT", url: `${rwCreds.r2Endpoint}/${LAYERFS_BUCKET_NAME}/${wrongPackKey}`, body: packBody, accessKey: rwCreds.r2AccessKey, secretKey: rwCreds.r2SecretKey }), env))?.status).toBe(403);
     expect((await handleLayerfsGateway(signS3Request({ method: "PUT", url: `${rwCreds.r2Endpoint}/${LAYERFS_BUCKET_NAME}/${validPackKey}`, body: packBody, accessKey: rwCreds.r2AccessKey, secretKey: rwCreds.r2SecretKey }), env))?.status).toBe(200);
-    expect((await handleLayerfsGateway(signS3Request({ method: "PUT", url: `${rwCreds.r2Endpoint}/${LAYERFS_BUCKET_NAME}/${validPackKey}`, body: packBody, accessKey: rwCreds.r2AccessKey, secretKey: rwCreds.r2SecretKey }), env))?.status).toBe(409);
+    // Identical content-addressed pack re-upload returns 200 idempotently (no 409 Refused for LayerFS s3_to_persistence retries)
+    expect((await handleLayerfsGateway(signS3Request({ method: "PUT", url: `${rwCreds.r2Endpoint}/${LAYERFS_BUCKET_NAME}/${validPackKey}`, body: packBody, accessKey: rwCreds.r2AccessKey, secretKey: rwCreds.r2SecretKey }), env))?.status).toBe(200);
     expect((await handleLayerfsGateway(signS3Request({ method: "DELETE", url: `${rwCreds.r2Endpoint}/${LAYERFS_BUCKET_NAME}/${validPackKey}`, accessKey: rwCreds.r2AccessKey, secretKey: rwCreds.r2SecretKey }), env))?.status).toBe(403);
     expect((await handleLayerfsGateway(signS3Request({ method: "GET", url: `${roCreds.r2Endpoint}/${LAYERFS_BUCKET_NAME}/${validPackKey}`, accessKey: roCreds.r2AccessKey, secretKey: roCreds.r2SecretKey }), env))?.status).toBe(200);
   });
@@ -1143,31 +1144,51 @@ describe("layerfs-gateway", () => {
 
     const { bucket } = createMockBucket();
     const expectedStack = "31" + "ab".repeat(16);
+    const retiredStack = "31" + "cd".repeat(16);
     const makeEnv = (mode: "init_changelog" | "snapshot_fallback") => ({
       ASSETS: bucket,
       LAYERFS_STORE_TOKEN: "store-tok",
       LAYERFS_SIGNING_KEY: "f".repeat(64),
       LAYERFS_STORE: {
-        async fetch(req: RequestInfo | URL) {
+        async fetch(req: RequestInfo | URL, init?: RequestInit) {
           const u = new URL(typeof req === "string" ? req : req instanceof URL ? req.href : req.url);
           if (u.pathname.endsWith("/v1/open")) {
+            const rawText = req instanceof Request ? await req.clone().text() : typeof init?.body === "string" ? init.body : "";
+            const body = rawText ? JSON.parse(rawText) as { discover?: boolean; binding_key?: string } : {};
+            if (body.discover !== true && !body.binding_key) {
+              return Response.json({ code: "invalid_input", message: "binding_key hex is required unless discover is true" }, { status: 400 });
+            }
             return Response.json({
-              sync: mode === "init_changelog" ? {
-                reset_required: false,
-                entries: [{ seq: 1, kind: "initialize_layerstack", payload: { layer_stack: { id: expectedStack, name: "workspace" } } }],
-                has_more: false,
-              } : { reset_required: true },
+              ok: true,
+              head_seq: 2,
+              snapshot_seq: mode === "snapshot_fallback" ? 2 : null,
+              compacted_seq: mode === "snapshot_fallback" ? 2 : 0,
             });
+          }
+          if (u.pathname.endsWith("/v1/sync")) {
+            const afterSeq = Number(u.searchParams.get("after_seq") ?? "0");
+            if (mode === "snapshot_fallback" && afterSeq < 2) {
+              return Response.json({ reset_required: true, entries: [], has_more: false });
+            }
+            if (mode === "init_changelog" && afterSeq === 0) {
+              return Response.json({
+                reset_required: false,
+                entries: [
+                  { seq: 1, kind: "initialize_layerstack", payload: { layer_stack: { id: retiredStack, name: "workspace" } } },
+                  { seq: 2, kind: "remove_layerstack", payload: { stack: retiredStack } },
+                  { seq: 3, kind: "initialize_layerstack", payload: { layer_stack: { id: expectedStack, name: "workspace" } } },
+                ],
+                has_more: false,
+              });
+            }
+            return Response.json({ reset_required: false, entries: [], has_more: false });
           }
           if (u.pathname.endsWith("/v1/snapshot")) {
             return new Response(
-              JSON.stringify({ type: "header", snapshot_seq: 1 }) + "\n"
+              JSON.stringify({ type: "header", snapshot_seq: 2 }) + "\n"
               + JSON.stringify({ type: "row", table: "layer_stack", row: { layer_stack_id: expectedStack, name: "workspace" } }) + "\n",
               { headers: { "Content-Type": "application/x-ndjson" } },
             );
-          }
-          if (u.pathname.endsWith("/v1/sync")) {
-            return Response.json({ entries: [], has_more: false });
           }
           return new Response("not found", { status: 404 });
         },

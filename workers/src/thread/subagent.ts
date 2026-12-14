@@ -387,6 +387,7 @@ export class ThreadSubagentRuntime {
           ...(autoCommit ? { autoCommit: true, commitMessage: `checkpoint before ${sandbox} spawn` } : {}),
           ...(sameParentSource && sourceAccess.capabilities.project ? { project: sourceAccess.capabilities.project } : {}),
           ...(sameParentSource && sourceAccess.capabilities.branch ? { branch: sourceAccess.capabilities.branch } : {}),
+          ...(sameParentSource && sourceAccess.capabilities.mountKey ? { mountKey: sourceAccess.capabilities.mountKey } : {}),
         });
         const childId = subagentId ?? crypto.randomUUID();
         const readOnly = sandbox === "snapshot";
@@ -657,6 +658,9 @@ export class ThreadSubagentRuntime {
       return { text: `子 agent ${id} 不是可写分支工作区，无法 merge。`, error: true };
     }
     if (row.status === "running") return { text: `子 agent ${id} 仍在运行中，请等待完成或先 cancel 后再合并。`, error: true };
+    if (await this.deps.subagents.hasSiblingWorkspaceReference(id, { branch: ws.branch, runningOnly: true })) {
+      return { text: `分支 ${ws.branch} 仍有运行中的子任务或孙任务共享读写引用，请等待相关子任务完成或先 cancel 后再合并。`, error: true };
+    }
     if (ws.reclaimStatus === "reclaimed") return { text: `子 agent ${id} 工作区已回收，无法合并。`, error: true };
     if (ws.reclaimStatus === "blocked_unknown") {
       return { text: `禁止自动合并：子 agent ${id} 存在未确认结果的在途/未知操作（blocked_unknown），请先 diff 核实分支状态后再决定。`, error: true };
@@ -775,15 +779,15 @@ export class ThreadSubagentRuntime {
           });
         }
       } else {
-        if (parentResource && ws.branch) {
-          await this.deps.env.SANDBOX.getByName(parentResource.name).removeBranch({ branch: ws.branch, project: ws.project });
-        }
         if (ws.sandboxId) {
           const childRes = await resources.get(ns, ws.sandboxId).catch(() => null);
           if (childRes) {
             await this.deps.env.SANDBOX.getByName(childRes.name).purge();
             await resources.delete(ns, childRes.id);
           }
+        }
+        if (parentResource && ws.branch) {
+          await this.deps.env.SANDBOX.getByName(parentResource.name).removeBranch({ branch: ws.branch, project: ws.project });
         }
       }
     } else if (ws.mode === "isolated" && ws.sandboxId) {

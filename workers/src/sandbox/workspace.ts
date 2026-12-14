@@ -388,6 +388,11 @@ export class WorkspaceManager {
   clearHydrated(): void {
     this.clearRuntimeState();
   }
+  markHydrated(expiresAt?: number | null): void {
+    this.hydrated = true;
+    this.cleanContainerOnly = false;
+    if (expiresAt !== undefined) this.mountedCredsExpiresAt = expiresAt;
+  }
   serialReady<T>(work: () => Promise<T>): Promise<T> {
     return this.serial(async () => {
       await this.ensureRuntime();

@@ -1318,6 +1318,15 @@ export function createSandboxRuntime({
     return { mounted: true, path: mountPath };
   }
 
+  const parseLayerfsMode = (raw) => {
+    if (typeof raw === "number" && Number.isInteger(raw) && raw >= 0) return raw;
+    if (typeof raw === "string") {
+      const trimmed = raw.trim();
+      if (/^[0-7]{1,6}$/.test(trimmed)) return Number.parseInt(trimmed, 8);
+    }
+    return undefined;
+  };
+
   async function layerfsSnapshotRead({ project = "workspace", branch = "work", path: targetPath = "/", at, mode = "read", line, limit, cursor } = {}) {
     if (!isHistoryNameValid(project) || !isHistoryNameValid(branch) || typeof targetPath !== "string" || !targetPath) fail("invalid_request");
     if (at !== undefined && !isCommitOrBranchRef(at)) fail("invalid_request");
@@ -1332,13 +1341,20 @@ export function createSandboxRuntime({
       ];
       const res = await runLayerfs(args, { allowFail: true, timeoutMs: 30_000 });
       if (!res.ok) fail(res.errorClass === "cli_not_found" ? "not_found" : "persistence_failed");
-      return { kind: "list", path: rel, entries: Array.isArray(res.data?.items) ? res.data.items : (Array.isArray(res.data?.entries) ? res.data.entries : []), nextCursor: typeof res.data?.next_cursor === "string" ? res.data.next_cursor : null };
+      const rawEntries = Array.isArray(res.data?.items) ? res.data.items : (Array.isArray(res.data?.entries) ? res.data.entries : []);
+      const entries = rawEntries.map(entry => {
+        if (!entry || typeof entry !== "object") return entry;
+        const parsedMode = parseLayerfsMode(entry.mode);
+        return parsedMode !== undefined ? { ...entry, mode: parsedMode } : entry;
+      });
+      return { kind: "list", path: rel, entries, nextCursor: typeof res.data?.next_cursor === "string" ? res.data.next_cursor : null };
     }
     if (mode === "stat") {
       const args = ["file", "stat", `ws/${project}`, branch, rel, ...(at ? ["--at", at] : []), "--json"];
       const res = await runLayerfs(args, { allowFail: true, timeoutMs: 30_000 });
       if (!res.ok) fail(res.errorClass === "cli_not_found" ? "not_found" : "persistence_failed");
-      return { kind: "stat", path: rel, ...(typeof res.data?.type === "string" ? { type: res.data.type } : {}), ...(typeof res.data?.size === "number" ? { size: res.data.size } : {}), ...(typeof res.data?.mode === "number" ? { mode: res.data.mode } : {}) };
+      const parsedMode = parseLayerfsMode(res.data?.mode);
+      return { kind: "stat", path: rel, ...(typeof res.data?.type === "string" ? { type: res.data.type } : {}), ...(typeof res.data?.size === "number" ? { size: res.data.size } : {}), ...(parsedMode !== undefined ? { mode: parsedMode } : {}) };
     }
     const args = [
       "file", "read", `ws/${project}`, branch, rel,
