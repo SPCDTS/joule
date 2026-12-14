@@ -40,7 +40,8 @@ function setupStage(document, renderFn, initialMod = "usage") {
     springNum: (el, v, fmt) => { if (el) el.textContent = fmt ? fmt(v) : String(v); },
   };
   const sync = d7Bundle.createD7Sync(state, {
-    renderOpenModule: (id) => { if (!id || id === currentMod) renderFn(stage, state, ctx); },
+    getOpenModule: () => currentMod,
+    renderOpenModule: (id) => { if (!id || id === currentMod) ctx.refresh(); },
     syncAuthUI: () => {},
     syncHudAndTopology: () => {},
     showToast: (msg, isErr) => { toasts.push({ msg, isErr: Boolean(isErr) }); },
@@ -532,4 +533,165 @@ test("chat 顶部状态栏区分显示 压缩中 / 切换模型压缩中 / 回�
   assert.match(stage.querySelector("#chat-status-pill").textContent, /回复中/);
   assert.equal(stage.querySelector("#chat-compact").disabled, false);
   assert.match(stage.querySelector(".m-title-row .p-pip")?.className ?? "", /amber/);
+});
+
+test("chat 模块初始贴底、切换线程贴底与上翻后轮询/WS 刷新保持当前位置", async t => {
+  const wsEnv = installMockWs();
+  const { window, document, click, settle } = mountDom(ADMIN_PAGE_HTML, { token: "synthetic-admin-scroll" });
+  const prevLoc = globalThis.location;
+  globalThis.history = { replaceState() {}, pushState() {} };
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+
+  const ownerMsgs = Array.from({ length: 12 }, (_, i) => ({
+    id: `m-${i}`,
+    role: i % 2 === 0 ? "user" : "assistant",
+    source: i % 2 === 0 ? "qq" : "web",
+    name: i % 2 === 0 ? "成员" : "Joule",
+    text: `消息 ${i}`,
+    at: 1700000000000 + i * 1000,
+    status: "done",
+    turnId: `turn:${Math.floor(i / 2)}`,
+    assets: [],
+  }));
+  const groupMsgs = Array.from({ length: 10 }, (_, i) => ({
+    id: `g-${i}`,
+    role: "user",
+    source: "qq",
+    name: "群友",
+    text: `群消息 ${i}`,
+    at: 1700000100000 + i * 1000,
+    status: "done",
+    turnId: null,
+    assets: [],
+  }));
+
+  const installStreamLayout = (stream) => {
+    if (!stream || stream._layoutHooked) return;
+    stream._layoutHooked = true;
+    let rawTop = Number(stream.scrollTop) || 0;
+    Object.defineProperty(stream, "clientHeight", { configurable: true, get: () => 600 });
+    Object.defineProperty(stream, "scrollHeight", {
+      configurable: true,
+      get: () => {
+        const count = stream.querySelectorAll(".chat-msg").length;
+        return count > 0 ? Math.max(600, count * 220) : 600;
+      },
+    });
+    Object.defineProperty(stream, "scrollTop", {
+      configurable: true,
+      get: () => Math.max(0, Math.min(rawTop, Math.max(0, stream.scrollHeight - stream.clientHeight))),
+      set: (v) => {
+        const max = Math.max(0, stream.scrollHeight - stream.clientHeight);
+        rawTop = Math.max(0, Math.min(Number(v) || 0, max));
+      },
+    });
+  };
+
+  let sentCount = 0;
+  let ticketOk = true;
+  globalThis.fetch = async (path, opts) => {
+    const url = String(path);
+    if (url === "/admin/live/ticket") {
+      return ticketOk ? Response.json({ ticket: "c".repeat(64), expiresAt: Date.now() + 30000 }) : new Response("down", { status: 503 });
+    }
+    if (url === "/admin/health") return Response.json({ overall: "ready", sampledAt: 1, commit: "a".repeat(40), components: { worker: "ready", bridge: "unconfigured", model: "ready", requests: "ready", r2: "ready", events: "ready", schedule: "ready", sandbox: "ready", mcp: "ready" }, alerts: null, requests: null, r2: null });
+    if (url === "/admin/overview") return Response.json({ commit: "a".repeat(40), bridge: { connected: true, selfId: null, ignored: 0 }, model: { provider: "faux", id: "test" }, threads: [{ key: "owner", kind: "owner", stats: {} }, { key: "group:test", kind: "group", stats: {} }], sendRules: [], mcp: [], configured: {}, schedule: { active: 0, paused: 0 }, events: { held: 0 } });
+    if (url.startsWith("/admin/threads/owner/chat") && (opts?.method ?? "GET") === "GET") {
+      return Response.json({ messages: ownerMsgs, active: 0, revision: ownerMsgs.length, delta: false });
+    }
+    if (url === "/admin/threads/owner/chat" && opts?.method === "POST") {
+      sentCount++;
+      ownerMsgs.push({ id: `sent-${sentCount}`, role: "user", source: "web", name: "我", text: "新发送", at: Date.now(), status: "done", turnId: null, assets: [] });
+      return Response.json({ ok: true });
+    }
+    if (url.startsWith("/admin/threads/group%3Atest/chat")) {
+      return Response.json({ messages: groupMsgs, active: 0, revision: groupMsgs.length, delta: false });
+    }
+    if (url.startsWith("/admin/threads/") && url.includes("/progress")) return Response.json([]);
+    if (url.endsWith("/subagents")) return Response.json([]);
+    if (url.startsWith("/admin/usage")) return Response.json({ summary: { inputTokens: 0, outputTokens: 0, requests: 0, failed: 0, running: 0, measured: 0, cacheRead: 0, cacheInputTokens: 0, cacheMeasured: 0, avgDuration: null }, series: [], models: [], choices: [], bucket: 3600000, retainedSince: null });
+    if (url.startsWith("/admin/requests?")) return Response.json({ requests: [] });
+    throw new Error("unexpected " + url);
+  };
+
+  t.after(() => {
+    t.mock.timers.reset();
+    globalThis.location = prevLoc;
+    wsEnv.restore();
+  });
+  globalThis.location = { hostname: "staging.example.test", protocol: "https:", host: "staging.example.test", origin: "https://staging.example.test", pathname: "/admin/", search: "", hash: "", href: "https://staging.example.test/admin/", assign() {} };
+
+  const { stage, state, sync, ctx } = setupStage(document, d7Bundle.renderChat, "chat");
+  state.authenticated = true;
+  t.after(() => sync.disconnectLive());
+  const baseRender = ctx.refresh;
+  const renderWithLayout = () => {
+    baseRender();
+    installStreamLayout(stage.querySelector("#chat-stream-box"));
+  };
+  ctx.refresh = renderWithLayout;
+  state.chat.threads = [
+    { key: "owner", name: "主人会话", kind: "owner", queued: 0, done: 1, failed: 0, outbound: 0, memCount: 0, profileBytes: 0, runningSubagents: 0, lastSent: "—", subagents: [] },
+    { key: "group:test", name: "测试群", kind: "group", queued: 0, done: 0, failed: 0, outbound: 0, memCount: 0, profileBytes: 0, runningSubagents: 0, lastSent: "—", subagents: [] },
+  ];
+
+  // 1. 首次渲染（先空态再载入消息）应稳定停在底部
+  renderWithLayout();
+  await sync.loadModuleData("chat");
+  renderWithLayout();
+  let stream = stage.querySelector("#chat-stream-box");
+  assert.equal(stream.scrollTop + stream.clientHeight, stream.scrollHeight);
+  assert.ok(stream.scrollTop > 0);
+
+  // 2. 用户主动上翻后，WS 推送与断线回退轮询到达新消息均不得拉回底部
+  stream.scrollTop = 200;
+  stream.dispatchEvent(new window.Event("scroll"));
+  assert.equal(state.chat._followBottom, false);
+
+  ownerMsgs.push({ id: "m-new-1", role: "assistant", source: "web", name: "Joule", text: "推送消息", at: 1700000050000, status: "done", turnId: "turn:new", assets: [] });
+  sync.reconnectLive();
+  await settle();
+  wsEnv.instances.at(-1).open();
+  wsEnv.instances.at(-1).emit("message", { data: JSON.stringify({ type: "invalidate", topics: ["chat"], thread: "owner", at: Date.now() }) });
+  t.mock.timers.tick(100);
+  await settle();
+  stream = stage.querySelector("#chat-stream-box");
+  assert.match(stage.textContent, /推送消息/);
+  assert.equal(stream.scrollTop, 200);
+  assert.equal(state.chat._scrollToBottom ?? false, false);
+
+  // 断线触发真实回退轮询，新消息渲染后仍保持用户当前滚动偏移
+  ticketOk = false;
+  ownerMsgs.push({ id: "m-new-2", role: "assistant", source: "web", name: "Joule", text: "轮询消息", at: 1700000060000, status: "done", turnId: "turn:poll", assets: [] });
+  wsEnv.instances.at(-1).close();
+  await settle();
+  t.mock.timers.tick(2600);
+  await settle();
+  assert.match(stage.textContent, /轮询消息/);
+  assert.equal(stage.querySelector("#chat-stream-box").scrollTop, 200);
+
+  // 3. 切换线程（首次无缓存先渲染空态，再异步加载消息）应贴底
+  await click(stage.querySelector('[data-thread-pick="group:test"]'));
+  await settle();
+  stream = stage.querySelector("#chat-stream-box");
+  assert.equal(stream.scrollTop + stream.clientHeight, stream.scrollHeight);
+  assert.ok(stream.scrollTop > 0);
+
+  // 4. 切回 owner 后在上翻状态下发送消息应贴底
+  await click(stage.querySelector('[data-thread-pick="owner"]'));
+  await settle();
+  stream = stage.querySelector("#chat-stream-box");
+  assert.equal(stream.scrollTop + stream.clientHeight, stream.scrollHeight);
+  stream.scrollTop = 180;
+  stream.dispatchEvent(new window.Event("scroll"));
+  const input = stage.querySelector("#chat-input");
+  input.value = "继续";
+  input.dispatchEvent(new window.Event("input", { bubbles: true }));
+  stage.querySelector("#chat-send-form").dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
+  await settle();
+  t.mock.timers.tick(700);
+  await settle();
+  stream = stage.querySelector("#chat-stream-box");
+  assert.match(stage.textContent, /新发送/);
+  assert.equal(stream.scrollTop + stream.clientHeight, stream.scrollHeight);
 });
