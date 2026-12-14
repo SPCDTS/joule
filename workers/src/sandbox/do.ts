@@ -473,20 +473,20 @@ export class SandboxDO extends DurableObject<Env> {
       const binding = this.storeBinding;
       let scope: Parameters<typeof mintLayerfsCredentials>[0]["scope"];
       if (binding) {
+        let branchId = binding.branchId;
+        let stackId = binding.stackId;
+        if (!branchId) {
+          stackId ??= (await resolveLayerfsProjectStackId(this.env, binding.storeKey, binding.project)) ?? undefined;
+          if (stackId) branchId = deriveLayerfsBranchId(stackId, binding.branch);
+        }
         if (binding.readOnly || binding.role === "ro") {
           scope = {
             role: "ro",
-            ...(binding.stackId ? { stackId: binding.stackId } : {}),
-            ...(binding.branchId ? { branchId: binding.branchId } : {}),
+            ...(stackId ? { stackId } : {}),
+            ...(branchId ? { branchId } : {}),
             branch: binding.branch,
           };
         } else {
-          let branchId = binding.branchId;
-          let stackId = binding.stackId;
-          if (!branchId) {
-            stackId ??= (await resolveLayerfsProjectStackId(this.env, binding.storeKey, binding.project)) ?? undefined;
-            if (stackId) branchId = deriveLayerfsBranchId(stackId, binding.branch);
-          }
           if (!branchId) throw new Error("layerfs_unconfigured");
           scope = { role: "branch_rw", branchId, ...(stackId ? { stackId } : {}), branch: binding.branch };
         }
@@ -709,7 +709,7 @@ export class SandboxDO extends DurableObject<Env> {
     if (input.baselineCommit !== undefined && !isValidLayerfsCommitRef(input.baselineCommit)) throw new Error("invalid_request");
     let stackId = input.stackId?.toLowerCase();
     let branchId = input.branchId?.toLowerCase();
-    if (!branchId && role === "branch_rw") {
+    if (!branchId) {
       stackId ??= (await resolveLayerfsProjectStackId(this.env, input.storeKey, project)) ?? undefined;
       if (stackId) branchId = deriveLayerfsBranchId(stackId, input.branch);
     }
@@ -1486,15 +1486,30 @@ export class SandboxDO extends DurableObject<Env> {
     this.assertLayerfsCapable("layerfsBranchStatus");
     if (input.mountKey && input.mountKey !== "default") {
       const sub = this.subMounts.get(input.mountKey);
-      if (sub && sub.client.layerfsBranchStatus) {
+      if (sub && sub.client.layerfsBranchStatus && this.isContainerReady() && sub.workspace.isHydratedReady()) {
         await this.ensureDefaultLayerfsMounted();
         return this.trackActivity(() => sub.workspace.serialReady(async () => {
-          return sub.client.layerfsBranchStatus!({ project, branch: input.branch, mountName: sub.mountName });
+          return sub.client.layerfsBranchStatus!({
+            project,
+            branch: input.branch,
+            mountName: sub.mountName,
+            mountPath: sub.mountPath,
+          });
         }), { touchContainerIdle: true });
       }
     }
+    const activeBranch = this.storeBinding?.branch ?? "work";
+    const skipWorkspaceStatus = Boolean(
+      (input.mountKey && input.mountKey !== "default")
+      || input.branch !== activeBranch,
+    );
     return this.trackActivity(() => this.workspace.serialReady(async () => {
-      return this.client.layerfsBranchStatus!({ project, branch: input.branch, mountName: "ws" });
+      return this.client.layerfsBranchStatus!({
+        project,
+        branch: input.branch,
+        mountName: "ws",
+        ...(skipWorkspaceStatus ? { skipWorkspaceStatus: true } : {}),
+      });
     }), { touchContainerIdle: true });
   }
   async reclaimChildMount(input: { mountKey?: string; branch?: string; project?: string; discard?: boolean }): Promise<{ unmounted: boolean; branchRemoved?: boolean; alreadyMissing?: boolean }> {
@@ -1777,6 +1792,9 @@ export class SandboxDO extends DurableObject<Env> {
     this.abortPendingPrewarm("purge");
     await this.clearSubMounts();
     const hadStoreBinding = Boolean(this.storeBinding);
+    if (hadStoreBinding) {
+      await this.workspace.unmountOnly(true).catch(() => {});
+    }
     const ws = await this.workspace.purge();
     this.ctx.storage.sql.exec("DELETE FROM workspace_store_binding");
     this.storeBinding = null;

@@ -3,7 +3,8 @@ import { abortAllDurableObjects, env, evictDurableObject, reset, runDurableObjec
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { normalizeToolPath, parseCommitFailure, parseWorkspaceSetupFailure, SandboxError, sandboxPath } from "../src/sandbox/client";
-import { LAYERFS_BUCKET_NAME, layerfsR2Prefix, layerfsStoreKey, mintLayerfsCredentials } from "../src/sandbox/layerfs-gateway";
+import { handleLayerfsGateway, LAYERFS_BUCKET_NAME, layerfsR2Prefix, layerfsStoreKey, mintLayerfsCredentials } from "../src/sandbox/layerfs-gateway";
+import { deriveLayerfsBranchId } from "../src/sandbox/layerfs-identity";
 import type { LayerfsQuotaLedger } from "../src/sandbox/layerfs-quota-ledger";
 import { nativeSandboxClient, type NativeContainer, type NativeFiles } from "../src/sandbox/native";
 import { ObjectFiles, cleanupTemporaryObjects, persistentFileKey, temporaryFileRef } from "../src/sandbox/object-files";
@@ -4261,5 +4262,170 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     } finally {
       nowSpy.mockRestore();
     }
+  });
+
+  it("resolves stackId/branchId for ro bindings and avoids cold child submounts in branchHead after container restart", async () => {
+    const roAutoSbx = env.SANDBOX.getByName("ro-auto-scope");
+    let roMintedToken = "";
+    let childMountCount = 0;
+    const branchHeadCalls: Array<{ branch: string; mountName?: string; skipWorkspaceStatus?: boolean }> = [];
+    const stackId = "31" + "ee".repeat(16);
+    const parentStoreKey = layerfsStoreKey("workspace:ro-scope-parent");
+    const roBranch = "sn-ro-auto";
+    const LAYER_0 = "32" + "01".repeat(32);
+    const C_PARENT_HEAD = "12" + "90".repeat(32);
+
+    const storeEntries: Array<{ seq: number; kind: string; payload: Record<string, unknown> }> = [
+      { seq: 1, kind: "initialize_layerstack", payload: { layer_stack: { id: stackId, name: "workspace" } } },
+    ];
+    const sharedStoreMock = {
+      async fetch(req: RequestInfo | URL, init?: RequestInit) {
+        const request = new Request(req, init);
+        const u = new URL(request.url);
+        if (u.pathname.endsWith("/v1/open")) {
+          return Response.json({ ok: true, head_seq: storeEntries.length, snapshot_seq: null, compacted_seq: 0 });
+        }
+        if (u.pathname.endsWith("/v1/sync")) {
+          const afterSeq = Number(u.searchParams.get("after_seq") ?? "0");
+          return Response.json({ reset_required: false, entries: storeEntries.filter(e => e.seq > afterSeq), has_more: false });
+        }
+        if (u.pathname.endsWith("/v1/history/op")) {
+          const body = await request.json() as { op?: string; intent?: Record<string, unknown> };
+          if (body.op === "gc_register_mount" && body.intent) {
+            storeEntries.push({ seq: storeEntries.length + 1, kind: "gc_register", payload: body.intent });
+            return Response.json({ markers: { kind: "not_read" } });
+          }
+          return Response.json({ released: true });
+        }
+        return Response.json({ ok: true });
+      },
+    } as unknown as Fetcher;
+
+    const lfsAutoEnv = {
+      LAYERFS_STORE: sharedStoreMock,
+      LAYERFS_STORE_TOKEN: "tok",
+      LAYERFS_SIGNING_KEY: "signing-secret-key",
+      PUBLIC_ORIGIN: "https://joule.test",
+    };
+
+    await runInDurableObject(roAutoSbx, inst => {
+      Object.assign((inst as unknown as { env: Record<string, unknown> }).env, lfsAutoEnv);
+      const internal = inst as unknown as {
+        client: unknown;
+        isContainerReady: () => boolean;
+        workspace: { deps: Record<string, unknown> };
+      };
+      const fakeRoClient = {
+        ...sandboxRuntimeFixture().client,
+        async layerfsMount(cfg: { storeToken: string }) {
+          roMintedToken = cfg.storeToken;
+          return { mounted: true as const, path: "/workspace" };
+        },
+        async readFile() {
+          return { text: "ro-ok", startLine: 1, endLine: 1, totalLines: 1 };
+        },
+      };
+      internal.client = fakeRoClient;
+      internal.isContainerReady = () => true;
+      internal.workspace.deps.runtime = fakeRoClient;
+      internal.workspace.deps.runtimeReady = () => true;
+    });
+
+    await roAutoSbx.configureLayerfsBinding({
+      storeKey: parentStoreKey,
+      project: "workspace",
+      branch: roBranch,
+      readOnly: true,
+      role: "ro",
+      parentSandboxId: "sbx:parent",
+    });
+    expect(await roAutoSbx.readFile("README.md")).toMatchObject({ text: "ro-ok" });
+    expect(roMintedToken).toMatch(/^lfs2\./);
+    const derivedRoBranchId = deriveLayerfsBranchId(stackId, roBranch);
+    const gwEnv = { ...env, ...lfsAutoEnv } as unknown as Env;
+    const roGwReg = await handleLayerfsGateway(new Request(`https://joule.test/_internal/layerfs/stores/${parentStoreKey}/v1/history/op`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${roMintedToken}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        op: "gc_register_mount",
+        intent: { op_id: "aa".repeat(16), kind: "mount", scope_kind: "branch", scope_id: derivedRoBranchId, project_id: stackId, branch: roBranch },
+        stack: stackId,
+      }),
+    }), gwEnv);
+    expect(roGwReg?.status).toBe(200);
+    const roGwRel = await handleLayerfsGateway(new Request(`https://joule.test/_internal/layerfs/stores/${parentStoreKey}/v1/history/op`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${roMintedToken}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ op: "gc_release", op_id: "aa".repeat(16) }),
+    }), gwEnv);
+    expect(roGwRel?.status).toBe(200);
+    await roAutoSbx.purge();
+
+    const restartParent = env.SANDBOX.getByName("restart-submount-check");
+    let containerUp = false;
+    await runInDurableObject(restartParent, inst => {
+      Object.assign((inst as unknown as { env: Record<string, unknown> }).env, lfsAutoEnv);
+      const internal = inst as unknown as {
+        client: unknown;
+        isContainerReady: () => boolean;
+        createSubClient: (rec: { mountKey: string; mountName: string; mountPath: string; readOnly: boolean }) => unknown;
+        workspace: { deps: Record<string, unknown> };
+      };
+      const defClient = {
+        ...sandboxRuntimeFixture().client,
+        async layerfsMount() {
+          containerUp = true;
+          return { mounted: true as const, path: "/workspace" };
+        },
+        async layerfsBranchFork(opts: { branch: string }) {
+          return { branch: opts.branch, commit: C_PARENT_HEAD, base: LAYER_0, outcome: "forked" as const };
+        },
+        async layerfsBranchStatus(opts: { branch: string; mountName?: string; skipWorkspaceStatus?: boolean }) {
+          branchHeadCalls.push(opts);
+          return {
+            project: "workspace",
+            branch: opts.branch,
+            headCommit: C_PARENT_HEAD,
+            baseLayer: LAYER_0,
+            mounted: !opts.skipWorkspaceStatus,
+            dirty: !opts.skipWorkspaceStatus,
+            changesCount: opts.skipWorkspaceStatus ? 0 : 2,
+            branchMoved: false,
+            mountName: opts.mountName ?? "ws",
+          };
+        },
+        async layerfsBranchRemove(opts: { branch: string }) {
+          return { removed: true, branch: opts.branch };
+        },
+      };
+      internal.client = defClient;
+      internal.isContainerReady = () => containerUp;
+      internal.workspace.deps.runtime = defClient;
+      internal.workspace.deps.runtimeReady = () => containerUp;
+      internal.createSubClient = () => ({
+        ...defClient,
+        async layerfsMount() {
+          childMountCount += 1;
+          throw new Error("should_not_cold_mount_dead_child");
+        },
+      });
+    });
+    await restartParent.setStorageMode("layerfs");
+    containerUp = true;
+    await restartParent.forkChildBranch({
+      mountKey: "sub:restarted",
+      project: "workspace",
+      branch: "sa-restarted",
+      forkFrom: "work",
+      baselineCommit: C_PARENT_HEAD,
+      registerSubMount: true,
+    });
+    containerUp = false;
+    const headAfterRestart = await restartParent.branchHead({ project: "workspace", branch: "sa-restarted", mountKey: "sub:restarted" });
+    expect(childMountCount).toBe(0);
+    expect(headAfterRestart).toMatchObject({ headCommit: C_PARENT_HEAD, dirty: false, mounted: false });
+    expect(branchHeadCalls.some(c => c.branch === "sa-restarted" && c.skipWorkspaceStatus === true)).toBe(true);
+    await restartParent.reclaimChildMount({ mountKey: "sub:restarted", branch: "sa-restarted", discard: true });
+    await restartParent.purge();
   });
 });

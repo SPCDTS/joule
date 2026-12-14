@@ -157,11 +157,44 @@ export const WORKSPACE_SETUP_ERROR_CLASSES = [
   "cli_invalid_input", "cli_cancelled", "cli_quota", "cli_precondition", "cli_internal", "cli_other", "unknown",
 ] as const;
 export const WORKSPACE_SETUP_CONNECTION_STEPS = ["store", "transport", "auth", "r2", "bucket", "bootstrap", "metadata", "probe", "other"] as const;
+export const LAYERFS_CLI_CODES = [
+  "NotFound",
+  "Exists",
+  "InUse",
+  "Busy",
+  "Unresolved",
+  "Conflict",
+  "Dirty",
+  "Capacity",
+  "InvalidInput",
+  "Unsupported",
+  "Unavailable",
+  "Stopped",
+  "Failed",
+  "Unknown",
+] as const;
+export const WORKSPACE_SETUP_CLI_PHASES = [
+  "admission",
+  "binding",
+  "bind_snapshot",
+  "bind_root",
+  "bind_open",
+  "attach",
+  "attach_writeback",
+  "owner_submission",
+  "history",
+  "registry",
+  "kernel",
+  "kernel_teardown",
+  "mount_ending",
+  "other",
+] as const;
 
 export const WorkspaceSetupStepSchema = Type.Enum(WORKSPACE_SETUP_STEPS);
 export const WorkspaceSetupLastCompletedStepSchema = Type.Enum(["none", ...WORKSPACE_SETUP_STEPS] as const);
 export const WorkspaceSetupErrorClassSchema = Type.Enum(WORKSPACE_SETUP_ERROR_CLASSES);
 export const WorkspaceSetupConnectionStepSchema = Type.Enum(WORKSPACE_SETUP_CONNECTION_STEPS);
+export const WorkspaceSetupCliPhaseSchema = Type.Enum(WORKSPACE_SETUP_CLI_PHASES);
 export const WorkspaceSetupStepTimingSchema = Type.Object({
   step: WorkspaceSetupStepSchema,
   status: Type.Enum(["ok", "failed", "skipped"] as const),
@@ -172,6 +205,8 @@ export const WorkspaceSetupFailureSchema = Type.Object({
   failedStep: WorkspaceSetupStepSchema,
   lastCompletedStep: WorkspaceSetupLastCompletedStepSchema,
   errorClass: WorkspaceSetupErrorClassSchema,
+  cliCode: Type.Optional(Type.Enum(LAYERFS_CLI_CODES)),
+  cliPhase: Type.Optional(WorkspaceSetupCliPhaseSchema),
   connectionStep: Type.Optional(WorkspaceSetupConnectionStepSchema),
   exitCode: Type.Optional(Type.Integer({ minimum: 0, maximum: 255 })),
   signal: Type.Optional(Type.String({ pattern: "^SIG[A-Z0-9]{1,12}$" })),
@@ -182,6 +217,7 @@ export const WorkspaceSetupFailureSchema = Type.Object({
 export type WorkspaceSetupStep = typeof WORKSPACE_SETUP_STEPS[number];
 export type WorkspaceSetupErrorClass = typeof WORKSPACE_SETUP_ERROR_CLASSES[number];
 export type WorkspaceSetupConnectionStep = typeof WORKSPACE_SETUP_CONNECTION_STEPS[number];
+export type WorkspaceSetupCliPhase = typeof WORKSPACE_SETUP_CLI_PHASES[number];
 export type WorkspaceSetupFailure = Static<typeof WorkspaceSetupFailureSchema>;
 
 export const COMMIT_FAILURE_STAGES = [
@@ -211,22 +247,6 @@ export const COMMIT_ERROR_CLASSES = [
   "invalid_json",
   "container_unavailable",
   "unknown",
-] as const;
-export const LAYERFS_CLI_CODES = [
-  "NotFound",
-  "Exists",
-  "InUse",
-  "Busy",
-  "Unresolved",
-  "Conflict",
-  "Dirty",
-  "Capacity",
-  "InvalidInput",
-  "Unsupported",
-  "Unavailable",
-  "Stopped",
-  "Failed",
-  "Unknown",
 ] as const;
 export const COMMIT_CLI_PHASES = [
   "admission",
@@ -300,6 +320,8 @@ export const workspaceSetupDiagDetail = (setup: WorkspaceSetupFailure): Record<s
   errorClass: setup.errorClass,
   mountMs: setup.ms,
   completedSteps: setup.steps.filter(s => s.status === "ok").map(s => s.step).join(",") || "none",
+  ...(setup.cliCode ? { cliCode: setup.cliCode } : {}),
+  ...(setup.cliPhase ? { cliPhase: setup.cliPhase } : {}),
   ...(setup.connectionStep ? { connectionStep: setup.connectionStep } : {}),
   ...(setup.exitCode !== undefined ? { exitCode: setup.exitCode } : {}),
   ...(setup.signal ? { signal: setup.signal } : {}),
@@ -376,6 +398,8 @@ export function formatSandboxFailure(code: SandboxFailure, error?: unknown, extr
     const setup = extractWorkspaceSetupFailure(error, extraIssues);
     if (!setup) return base;
     const parts = [`步骤=${setup.failedStep}`, `最后完成=${setup.lastCompletedStep}`, `分类=${setup.errorClass}`];
+    if (setup.cliCode) parts.push(`CLI码=${setup.cliCode}`);
+    if (setup.cliPhase) parts.push(`阶段=${setup.cliPhase}`);
     if (setup.connectionStep) parts.push(`连接阶段=${setup.connectionStep}`);
     if (setup.exitCode !== undefined) parts.push(`退出码=${setup.exitCode}`);
     if (setup.signal) parts.push(`信号=${setup.signal}`);
@@ -559,7 +583,7 @@ export interface SandboxClient {
   layerfsMount?(config: LayerfsMountConfig, options?: { signal?: AbortSignal }): Promise<{ mounted: boolean; path: string; timing?: MountTiming }>;
   layerfsCommit?(message: string, options?: { timing?: boolean; mountName?: string; readOnly?: boolean }): Promise<LayerfsCommitResult>;
   layerfsUnmount?(options?: { mountName?: string; mountPath?: string; discard?: boolean }): Promise<void>;
-  layerfsBranchStatus?(options: { project?: string; branch: string; mountName?: string; mountPath?: string }): Promise<LayerfsBranchStatus>;
+  layerfsBranchStatus?(options: { project?: string; branch: string; mountName?: string; mountPath?: string; skipWorkspaceStatus?: boolean }): Promise<LayerfsBranchStatus>;
   layerfsBranchFork?(options: { project?: string; branch: string; forkFrom?: string; baselineCommit?: string }): Promise<LayerfsBranchForkResult>;
   layerfsBranchDiff?(options: { project?: string; ref: string; from?: string; path?: string; withPatch?: boolean; limit?: number; cursor?: string }): Promise<LayerfsBranchDiffResult>;
   layerfsBranchMerge?(options: { project?: string; into: string; from: string; expected?: string; message?: string }): Promise<LayerfsBranchMergeResult>;
