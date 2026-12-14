@@ -1,8 +1,10 @@
 import { createHash, createHmac } from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import type { Env } from "../src/env";
 import {
   computeLayerfsUsage,
+  deleteLayerfsObjectsWithStats,
   handleLayerfsGateway,
   LAYERFS_BUCKET_NAME,
   LAYERFS_MAX_OBJECT_BYTES,
@@ -11,20 +13,64 @@ import {
   layerfsStoreKey,
   mintLayerfsCredentials,
 } from "../src/sandbox/layerfs-gateway";
+import {
+  LayerfsQuotaLedger,
+  type LayerfsQuotaLedgerOptions,
+  type QuotaSqlCursor,
+  type QuotaSqlRow,
+  type QuotaSqlStorage,
+} from "../src/sandbox/layerfs-quota-ledger";
 
-function createMockBucket(): R2Bucket {
-  const store = new Map<string, { data: Uint8Array; httpEtag: string; uploaded: Date; customMetadata: Record<string, string>; contentType: string }>();
-  return {
+type BucketEntry = {
+  data: Uint8Array;
+  httpEtag: string;
+  uploaded: Date;
+  customMetadata: Record<string, string>;
+  contentType: string;
+};
+
+interface MockBucketOptions {
+  listPageSize?: number;
+  headDelayMs?: number;
+  putDelayMs?: number;
+  listDelayMs?: number;
+  onList?: (opts: R2ListOptions) => void | Promise<void>;
+  onHead?: (key: string) => void | Promise<void>;
+  onPut?: (key: string, bytes: Uint8Array, rawPut: () => void) => void | Promise<void>;
+  onDelete?: (keys: string[]) => void | Promise<void>;
+}
+
+function createMockBucket(options: MockBucketOptions = {}) {
+  const store = new Map<string, BucketEntry>();
+  const calls = { list: 0, head: 0, put: 0, delete: 0 };
+  const delay = (ms?: number) => (ms && ms > 0 ? new Promise<void>(r => setTimeout(r, ms)) : Promise.resolve());
+
+  const bucket = {
     async list(opts: R2ListOptions = {}) {
+      calls.list += 1;
+      await delay(options.listDelayMs);
+      if (options.onList) await options.onList(opts);
       const prefix = opts.prefix ?? "";
-      const keys = [...store.keys()].filter(k => k.startsWith(prefix)).sort();
-      const objects = keys.slice(0, opts.limit ?? 1000).map(key => {
+      const allKeys = [...store.keys()].filter(k => k.startsWith(prefix)).sort();
+      const remainingKeys = opts.cursor ? allKeys.filter(k => k > opts.cursor!) : allKeys;
+      const effectiveLimit = Math.min(opts.limit ?? 1000, options.listPageSize ?? 1000);
+      const slice = remainingKeys.slice(0, effectiveLimit);
+      const truncated = remainingKeys.length > effectiveLimit;
+      const objects = slice.map(key => {
         const entry = store.get(key)!;
         return { key, size: entry.data.byteLength, httpEtag: entry.httpEtag, uploaded: entry.uploaded };
       });
-      return { objects, truncated: false, delimitedPrefixes: [] } as unknown as R2Objects;
+      return {
+        objects,
+        truncated,
+        ...(truncated && slice.length > 0 ? { cursor: slice.at(-1)! } : {}),
+        delimitedPrefixes: [],
+      } as unknown as R2Objects;
     },
     async head(key: string) {
+      calls.head += 1;
+      await delay(options.headDelayMs);
+      if (options.onHead) await options.onHead(key);
       const entry = store.get(key);
       if (!entry) return null;
       return {
@@ -55,25 +101,93 @@ function createMockBucket(): R2Bucket {
       } as unknown as R2ObjectBody;
     },
     async put(key: string, value: ReadableStream | ArrayBuffer | ArrayBufferView | string | null, opts?: R2PutOptions) {
+      calls.put += 1;
+      await delay(options.putDelayMs);
       let bytes: Uint8Array;
       if (typeof value === "string") bytes = new TextEncoder().encode(value);
       else if (value instanceof Uint8Array) bytes = new Uint8Array(value);
       else if (value instanceof ArrayBuffer) bytes = new Uint8Array(value);
       else bytes = new Uint8Array(0);
       const httpEtag = `"${createHash("md5").update(bytes).digest("hex")}"`;
-      store.set(key, {
-        data: bytes,
-        httpEtag,
-        uploaded: new Date("2026-12-09T00:00:00.000Z"),
-        customMetadata: opts?.customMetadata ?? {},
-        contentType: (opts?.httpMetadata && "contentType" in opts.httpMetadata && opts.httpMetadata.contentType) || "application/octet-stream",
-      });
+      const write = () => {
+        store.set(key, {
+          data: bytes,
+          httpEtag,
+          uploaded: new Date("2026-12-09T00:00:00.000Z"),
+          customMetadata: opts?.customMetadata ?? {},
+          contentType: (opts?.httpMetadata && "contentType" in opts.httpMetadata && opts.httpMetadata.contentType) || "application/octet-stream",
+        });
+      };
+      if (options.onPut) await options.onPut(key, bytes, write);
+      else write();
       return { key, size: bytes.byteLength, httpEtag } as unknown as R2Object;
     },
     async delete(keys: string | string[]) {
-      for (const k of Array.isArray(keys) ? keys : [keys]) store.delete(k);
+      calls.delete += 1;
+      const list = Array.isArray(keys) ? keys : [keys];
+      if (options.onDelete) await options.onDelete(list);
+      for (const k of list) store.delete(k);
     },
   } as unknown as R2Bucket;
+
+  return { bucket, store, calls };
+}
+
+function createNodeSqlStorage(): QuotaSqlStorage {
+  const db = new DatabaseSync(":memory:");
+  return {
+    exec<T extends QuotaSqlRow>(query: string, ...bindings: unknown[]): QuotaSqlCursor<T> {
+      const trimmed = query.trim();
+      const stmt = db.prepare(trimmed);
+      const params = bindings as Array<null | number | bigint | string | Uint8Array>;
+      if (/^(SELECT|PRAGMA|WITH|EXPLAIN)\b/i.test(trimmed)) {
+        const rows = stmt.all(...params) as T[];
+        return { toArray: () => rows };
+      }
+      stmt.run(...params);
+      return { toArray: () => [] };
+    },
+  };
+}
+
+function createNodeQuotaNamespace(
+  bucket: R2Bucket,
+  options: LayerfsQuotaLedgerOptions = {},
+) {
+  const sqls = new Map<string, QuotaSqlStorage>();
+  const ledgers = new Map<string, LayerfsQuotaLedger>();
+
+  const getLedger = (name: string) => {
+    let sql = sqls.get(name);
+    if (!sql) {
+      sql = createNodeSqlStorage();
+      sqls.set(name, sql);
+    }
+    let ledger = ledgers.get(name);
+    if (!ledger) {
+      ledger = new LayerfsQuotaLedger(sql, bucket, options);
+      ledgers.set(name, ledger);
+    }
+    return ledger;
+  };
+
+  const namespace = {
+    getByName(name: string) {
+      return getLedger(name);
+    },
+  } as unknown as Env["LAYERFS_QUOTA"];
+
+  return {
+    namespace,
+    getLedger,
+    restartLedger(name: string, nextOpts: LayerfsQuotaLedgerOptions = options) {
+      const sql = sqls.get(name) ?? createNodeSqlStorage();
+      sqls.set(name, sql);
+      const fresh = new LayerfsQuotaLedger(sql, bucket, nextOpts);
+      ledgers.set(name, fresh);
+      return fresh;
+    },
+  };
 }
 
 function signS3Request(input: {
@@ -139,8 +253,10 @@ function signS3Request(input: {
 describe("layerfs-gateway", () => {
   it("proxies authenticated store requests and rejects invalid/mismatched/expired tokens", async () => {
     const storeCalls: Array<{ url: string; auth: string | null; method: string }> = [];
+    const { bucket } = createMockBucket();
     const env = {
-      ASSETS: createMockBucket(),
+      ASSETS: bucket,
+      LAYERFS_QUOTA: createNodeQuotaNamespace(bucket).namespace,
       LAYERFS_STORE: {
         async fetch(input: RequestInfo | URL, init?: RequestInit) {
           const req = new Request(input, init);
@@ -208,9 +324,10 @@ describe("layerfs-gateway", () => {
   });
 
   it("enforces SigV4, prefix confinement, Range GET, max object cap, and store quota on R2 proxy", async () => {
-    const bucket = createMockBucket();
+    const { bucket } = createMockBucket();
     const env = {
       ASSETS: bucket,
+      LAYERFS_QUOTA: createNodeQuotaNamespace(bucket).namespace,
       LAYERFS_STORE: { fetch: async () => Response.json({ ok: true }) } as unknown as Fetcher,
       LAYERFS_STORE_TOKEN: "master-store-token",
       LAYERFS_SIGNING_KEY: "signing-secret-key",
@@ -349,5 +466,541 @@ describe("layerfs-gateway", () => {
     }), env);
     expect(delRes?.status).toBe(204);
     expect(await computeLayerfsUsage(bucket, storeKeyA)).toEqual({ objects: 0, bytes: 0, truncated: false });
+  });
+
+  it("eliminates per-PUT full LIST scans after initial bootstrap and isolates per-store budgets", async () => {
+    const { bucket, calls } = createMockBucket({ listPageSize: 2 });
+    const quota = createNodeQuotaNamespace(bucket, { maxPages: 20, pageLimit: 2 });
+    const env = {
+      ASSETS: bucket,
+      LAYERFS_QUOTA: quota.namespace,
+      LAYERFS_SIGNING_KEY: "signing-secret-key",
+      LAYERFS_MAX_BYTES: "25",
+    } as unknown as Env;
+
+    const storeKeyA = layerfsStoreKey("store-a");
+    const storeKeyB = layerfsStoreKey("store-b");
+    const credsA = await mintLayerfsCredentials({ signingKey: env.LAYERFS_SIGNING_KEY!, storeKey: storeKeyA, origin: "https://joule.example" });
+    const credsB = await mintLayerfsCredentials({ signingKey: env.LAYERFS_SIGNING_KEY!, storeKey: storeKeyB, origin: "https://joule.example" });
+
+    // Pre-seed existing Store A with 10 objects (1 byte each = 10 B across 5 pages)
+    for (let i = 0; i < 10; i++) {
+      await bucket.put(`${layerfsR2Prefix(storeKeyA)}packs/seed-${i}`, new Uint8Array([1]));
+    }
+    calls.list = 0;
+    calls.head = 0;
+    calls.put = 0;
+
+    // First PUT initializes Store A ledger via bounded LIST scan (5 pages)
+    const firstRes = await handleLayerfsGateway(signS3Request({
+      method: "PUT",
+      url: `${credsA.r2Endpoint}/${LAYERFS_BUCKET_NAME}/${layerfsR2Prefix(storeKeyA)}packs/w0`,
+      body: "12345",
+      accessKey: credsA.r2AccessKey,
+      secretKey: credsA.r2SecretKey,
+    }), env);
+    expect(firstRes?.status).toBe(200);
+    expect(firstRes?.headers.get("X-Layerfs-Quota-Status")).toBe("ready");
+    expect(firstRes?.headers.get("X-Layerfs-Storage-Requests")).toBe("list=5,pages=5,head=1,put=1,delete=0");
+    expect(firstRes?.headers.get("Server-Timing")).toContain("quota;dur=");
+    expect(calls.list).toBe(5);
+
+    // Steady-state writes execute 0 LIST calls regardless of object count
+    for (let i = 1; i <= 5; i++) {
+      const res = await handleLayerfsGateway(signS3Request({
+        method: "PUT",
+        url: `${credsA.r2Endpoint}/${LAYERFS_BUCKET_NAME}/${layerfsR2Prefix(storeKeyA)}packs/w${i}`,
+        body: "ab",
+        accessKey: credsA.r2AccessKey,
+        secretKey: credsA.r2SecretKey,
+      }), env);
+      expect(res?.status).toBe(200);
+      expect(res?.headers.get("X-Layerfs-Storage-Requests")).toBe("list=0,pages=0,head=1,put=1,delete=0");
+    }
+    expect(calls.list).toBe(5); // Unchanged!
+    expect(calls.head).toBe(6);
+    expect(calls.put).toBe(6);
+
+    // Store A is at 10 + 5 + 10 = 25/25 bytes; next write fails 507 without impacting Store B
+    const fullA = await handleLayerfsGateway(signS3Request({
+      method: "PUT",
+      url: `${credsA.r2Endpoint}/${LAYERFS_BUCKET_NAME}/${layerfsR2Prefix(storeKeyA)}packs/over`,
+      body: "x",
+      accessKey: credsA.r2AccessKey,
+      secretKey: credsA.r2SecretKey,
+    }), env);
+    expect(fullA?.status).toBe(507);
+
+    const okB = await handleLayerfsGateway(signS3Request({
+      method: "PUT",
+      url: `${credsB.r2Endpoint}/${LAYERFS_BUCKET_NAME}/${layerfsR2Prefix(storeKeyB)}packs/b1`,
+      body: "1234567890",
+      accessKey: credsB.r2AccessKey,
+      secretKey: credsB.r2SecretKey,
+    }), env);
+    expect(okB?.status).toBe(200);
+    const sumA = await quota.getLedger(storeKeyA).summary({ storeKey: storeKeyA, maxBytes: 25 });
+    const sumB = await quota.getLedger(storeKeyB).summary({ storeKey: storeKeyB, maxBytes: 25 });
+    expect({ objects: sumA.objects, bytes: sumA.bytes, reserved: sumA.reservedBytes }).toEqual({ objects: 16, bytes: 25, reserved: 0 });
+    expect({ objects: sumB.objects, bytes: sumB.bytes, reserved: sumB.reservedBytes }).toEqual({ objects: 1, bytes: 10, reserved: 0 });
+  });
+
+  it("prevents concurrent quota overruns, serializes same-key overwrites, and allows duplicate writes at capacity", async () => {
+    const { bucket, store } = createMockBucket({ headDelayMs: 4, putDelayMs: 8 });
+    const quota = createNodeQuotaNamespace(bucket);
+    const env = {
+      ASSETS: bucket,
+      LAYERFS_QUOTA: quota.namespace,
+      LAYERFS_SIGNING_KEY: "signing-secret-key",
+      LAYERFS_MAX_BYTES: "30",
+    } as unknown as Env;
+    const storeKey = layerfsStoreKey("concurrent");
+    const creds = await mintLayerfsCredentials({ signingKey: env.LAYERFS_SIGNING_KEY!, storeKey, origin: "https://joule.example" });
+    const prefix = layerfsR2Prefix(storeKey);
+
+    // Warm up initialization
+    await quota.getLedger(storeKey).summary({ storeKey, maxBytes: 30 });
+
+    // 1. Concurrent writes on distinct keys approaching 30B limit (3 x 15B): at most 2 succeed, total <= 30B
+    const concurrentResults = await Promise.all([
+      handleLayerfsGateway(signS3Request({ method: "PUT", url: `${creds.r2Endpoint}/${LAYERFS_BUCKET_NAME}/${prefix}packs/k1`, body: "a".repeat(15), accessKey: creds.r2AccessKey, secretKey: creds.r2SecretKey }), env),
+      handleLayerfsGateway(signS3Request({ method: "PUT", url: `${creds.r2Endpoint}/${LAYERFS_BUCKET_NAME}/${prefix}packs/k2`, body: "b".repeat(15), accessKey: creds.r2AccessKey, secretKey: creds.r2SecretKey }), env),
+      handleLayerfsGateway(signS3Request({ method: "PUT", url: `${creds.r2Endpoint}/${LAYERFS_BUCKET_NAME}/${prefix}packs/k3`, body: "c".repeat(15), accessKey: creds.r2AccessKey, secretKey: creds.r2SecretKey }), env),
+    ]);
+    const statuses = concurrentResults.map(r => r?.status).sort();
+    expect(statuses).toEqual([200, 200, 507]);
+    const actualAfterRace = [...store.values()].reduce((s, e) => s + e.data.byteLength, 0);
+    expect(actualAfterRace).toBe(30);
+    let summary = await quota.getLedger(storeKey).summary({ storeKey, maxBytes: 30 });
+    expect({ objects: summary.objects, bytes: summary.bytes, reserved: summary.reservedBytes }).toEqual({ objects: 2, bytes: 30, reserved: 0 });
+
+    // 2. Duplicate PUT at 100% capacity (30/30B) on existing key succeeds cleanly without false 507
+    const winningKey = concurrentResults[0]?.status === 200 ? `${prefix}packs/k1` : `${prefix}packs/k2`;
+    const dupRes = await handleLayerfsGateway(signS3Request({
+      method: "PUT",
+      url: `${creds.r2Endpoint}/${LAYERFS_BUCKET_NAME}/${winningKey}`,
+      body: "d".repeat(15),
+      accessKey: creds.r2AccessKey,
+      secretKey: creds.r2SecretKey,
+    }), env);
+    expect(dupRes?.status).toBe(200);
+
+    // 3. Same-key shrink (15 -> 5) frees 10B for another key, and concurrent same-key overwrites stay exact
+    const shrinkRes = await handleLayerfsGateway(signS3Request({
+      method: "PUT",
+      url: `${creds.r2Endpoint}/${LAYERFS_BUCKET_NAME}/${winningKey}`,
+      body: "s".repeat(5),
+      accessKey: creds.r2AccessKey,
+      secretKey: creds.r2SecretKey,
+    }), env);
+    expect(shrinkRes?.status).toBe(200);
+    summary = await quota.getLedger(storeKey).summary({ storeKey, maxBytes: 30 });
+    expect(summary.bytes).toBe(20);
+
+    // Concurrent overwrites on the same key (5 -> 12 and 5 -> 3) serialize cleanly and match actual R2 size
+    const sameKeyRes = await Promise.all([
+      handleLayerfsGateway(signS3Request({ method: "PUT", url: `${creds.r2Endpoint}/${LAYERFS_BUCKET_NAME}/${winningKey}`, body: "x".repeat(12), accessKey: creds.r2AccessKey, secretKey: creds.r2SecretKey }), env),
+      handleLayerfsGateway(signS3Request({ method: "PUT", url: `${creds.r2Endpoint}/${LAYERFS_BUCKET_NAME}/${winningKey}`, body: "y".repeat(3), accessKey: creds.r2AccessKey, secretKey: creds.r2SecretKey }), env),
+    ]);
+    expect(sameKeyRes.map(r => r?.status)).toEqual([200, 200]);
+    const actualSameKey = [...store.values()].reduce((s, e) => s + e.data.byteLength, 0);
+    summary = await quota.getLedger(storeKey).summary({ storeKey, maxBytes: 30 });
+    expect(summary.bytes).toBe(actualSameKey);
+    expect(summary.objects).toBe(store.size);
+    expect(summary.reservedBytes).toBe(0);
+  });
+
+  it("releases reservation on definitive upload failure and fails closed on unknown outcomes & service outages", async () => {
+    let putBehavior: "ok" | "fail_before_write" | "write_then_throw" = "ok";
+    let headShouldFail = false;
+    let listShouldFail = false;
+    const { bucket, calls } = createMockBucket({
+      onList: async () => {
+        if (listShouldFail) throw new Error("r2_list_down");
+      },
+      onHead: async () => {
+        if (headShouldFail) throw new Error("r2_head_down");
+      },
+      onPut: async (_key, _bytes, write) => {
+        if (putBehavior === "fail_before_write") throw new Error("r2_put_rejected");
+        if (putBehavior === "write_then_throw") {
+          write();
+          throw new Error("r2_put_timeout");
+        }
+        write();
+      },
+    });
+    const quota = createNodeQuotaNamespace(bucket);
+    const env = {
+      ASSETS: bucket,
+      LAYERFS_QUOTA: quota.namespace,
+      LAYERFS_SIGNING_KEY: "signing-secret-key",
+      LAYERFS_MAX_BYTES: "20",
+    } as unknown as Env;
+    const storeKey = layerfsStoreKey("failures");
+    const creds = await mintLayerfsCredentials({ signingKey: env.LAYERFS_SIGNING_KEY!, storeKey, origin: "https://joule.example" });
+    const prefix = layerfsR2Prefix(storeKey);
+
+    // Seed 10B via normal PUT (initializes via 1 LIST)
+    expect((await handleLayerfsGateway(signS3Request({ method: "PUT", url: `${creds.r2Endpoint}/${LAYERFS_BUCKET_NAME}/${prefix}packs/base`, body: "0123456789", accessKey: creds.r2AccessKey, secretKey: creds.r2SecretKey }), env))?.status).toBe(200);
+    const baselineLists = calls.list;
+
+    // 1. Definitive failure before R2 write -> 503, reservation released with 0 LISTs, valid 10B write succeeds
+    putBehavior = "fail_before_write";
+    const failRes = await handleLayerfsGateway(signS3Request({ method: "PUT", url: `${creds.r2Endpoint}/${LAYERFS_BUCKET_NAME}/${prefix}packs/fail1`, body: "abcdefghij", accessKey: creds.r2AccessKey, secretKey: creds.r2SecretKey }), env);
+    expect(failRes?.status).toBe(503);
+    expect(calls.list).toBe(baselineLists);
+    let summary = await quota.getLedger(storeKey).summary({ storeKey, maxBytes: 20 });
+    expect({ status: summary.status, bytes: summary.bytes, reserved: summary.reservedBytes }).toEqual({ status: "ready", bytes: 10, reserved: 0 });
+
+    // 2. Put wrote 6B then threw while error-probe HEAD failed -> unknown outcome locks reservation and prevents quota relaxation
+    let failNextHead = false;
+    const { bucket: bUnknown, calls: uCalls } = createMockBucket({
+      onList: async () => {
+        if (listShouldFail) throw new Error("r2_list_down");
+      },
+      onHead: async () => {
+        if (headShouldFail || failNextHead) {
+          failNextHead = false;
+          throw new Error("r2_head_down");
+        }
+      },
+      onPut: async (_key, _bytes, write) => {
+        if (putBehavior === "fail_before_write") throw new Error("r2_put_rejected");
+        if (putBehavior === "write_then_throw") {
+          write();
+          failNextHead = true;
+          throw new Error("r2_put_timeout");
+        }
+        write();
+      },
+    });
+    const qUnknown = createNodeQuotaNamespace(bUnknown);
+    const envUnknown = { ...env, ASSETS: bUnknown, LAYERFS_QUOTA: qUnknown.namespace };
+    putBehavior = "ok";
+    expect((await handleLayerfsGateway(signS3Request({ method: "PUT", url: `${creds.r2Endpoint}/${LAYERFS_BUCKET_NAME}/${prefix}packs/base`, body: "0123456789", accessKey: creds.r2AccessKey, secretKey: creds.r2SecretKey }), envUnknown))?.status).toBe(200);
+
+    putBehavior = "write_then_throw";
+    const unknownRes = await handleLayerfsGateway(signS3Request({ method: "PUT", url: `${creds.r2Endpoint}/${LAYERFS_BUCKET_NAME}/${prefix}packs/maybe`, body: "123456", accessKey: creds.r2AccessKey, secretKey: creds.r2SecretKey }), envUnknown);
+    expect(unknownRes?.status).toBe(503);
+    expect(unknownRes?.headers.get("X-Layerfs-Quota-Status")).toBe("reconcile_required");
+
+    // While R2 LIST is down, unknown outcome keeps reservation locked and refuses to relax quota
+    listShouldFail = true;
+    putBehavior = "ok";
+    const blockedWhileDown = await handleLayerfsGateway(signS3Request({ method: "PUT", url: `${creds.r2Endpoint}/${LAYERFS_BUCKET_NAME}/${prefix}packs/next`, body: "12345", accessKey: creds.r2AccessKey, secretKey: creds.r2SecretKey }), envUnknown);
+    expect(blockedWhileDown?.status).toBe(503);
+
+    // Once R2 recovers, next PUT reconciles automatically; actual R2 is 16B so +5B=21 > 20 -> 507, while +4B=20 <= 20 -> 200
+    listShouldFail = false;
+    const overAfterReconcile = await handleLayerfsGateway(signS3Request({ method: "PUT", url: `${creds.r2Endpoint}/${LAYERFS_BUCKET_NAME}/${prefix}packs/next`, body: "12345", accessKey: creds.r2AccessKey, secretKey: creds.r2SecretKey }), envUnknown);
+    expect(overAfterReconcile?.status).toBe(507);
+    const okAfterReconcile = await handleLayerfsGateway(signS3Request({ method: "PUT", url: `${creds.r2Endpoint}/${LAYERFS_BUCKET_NAME}/${prefix}packs/next`, body: "1234", accessKey: creds.r2AccessKey, secretKey: creds.r2SecretKey }), envUnknown);
+    expect(okAfterReconcile?.status).toBe(200);
+    summary = await qUnknown.getLedger(storeKey).summary({ storeKey, maxBytes: 20 });
+    expect({ status: summary.status, bytes: summary.bytes, driftBytes: summary.driftBytes }).toEqual({ status: "ready", bytes: 20, driftBytes: 6 });
+    expect(uCalls.list).toBeGreaterThanOrEqual(2);
+
+    // 4. Write-then-throw with working HEAD probe settles via committed_on_probe without waiting for reconcile
+    const { bucket: b2 } = createMockBucket({
+      onPut: async (_k, _b, write) => {
+        write();
+        throw new Error("timeout_after_write");
+      },
+    });
+    const q2 = createNodeQuotaNamespace(b2);
+    const env2 = { ...env, ASSETS: b2, LAYERFS_QUOTA: q2.namespace, LAYERFS_MAX_BYTES: "15" } as unknown as Env;
+    const probeRes = await handleLayerfsGateway(signS3Request({ method: "PUT", url: `${creds.r2Endpoint}/${LAYERFS_BUCKET_NAME}/${prefix}packs/p1`, body: "1234567890", accessKey: creds.r2AccessKey, secretKey: creds.r2SecretKey }), env2);
+    expect(probeRes?.status).toBe(503);
+    const sum2 = await q2.getLedger(storeKey).summary({ storeKey, maxBytes: 15 });
+    expect({ status: sum2.status, bytes: sum2.bytes, objects: sum2.objects }).toEqual({ status: "ready", bytes: 10, objects: 1 });
+
+    // 5. Missing/broken quota DO binding fails closed with 503 on both PUT and DELETE
+    const noQuotaEnv = { ...env, LAYERFS_QUOTA: undefined } as unknown as Env;
+    expect((await handleLayerfsGateway(signS3Request({ method: "PUT", url: `${creds.r2Endpoint}/${LAYERFS_BUCKET_NAME}/${prefix}packs/x`, body: "1", accessKey: creds.r2AccessKey, secretKey: creds.r2SecretKey }), noQuotaEnv))?.status).toBe(503);
+    expect((await handleLayerfsGateway(signS3Request({ method: "DELETE", url: `${creds.r2Endpoint}/${LAYERFS_BUCKET_NAME}/${prefix}packs/x`, accessKey: creds.r2AccessKey, secretKey: creds.r2SecretKey }), noQuotaEnv))?.status).toBe(503);
+  });
+
+  it("handles small-page truncation fail-closed, DELETE recovery, purge generation fencing, restart recovery, and periodic alarm reconciliation", async () => {
+    let nowMs = 1_000_000;
+    const { bucket, store } = createMockBucket({ listPageSize: 2 });
+    const quota = createNodeQuotaNamespace(bucket, {
+      maxPages: 2,
+      pageLimit: 2,
+      leaseTtlMs: 200,
+      reconcileIntervalMs: 5_000,
+      now: () => nowMs,
+    });
+    const env = {
+      ASSETS: bucket,
+      LAYERFS_QUOTA: quota.namespace,
+      LAYERFS_SIGNING_KEY: "signing-secret-key",
+      LAYERFS_MAX_BYTES: "100",
+    } as unknown as Env;
+    const storeKey = layerfsStoreKey("trunc-and-recover");
+    const creds = await mintLayerfsCredentials({ signingKey: env.LAYERFS_SIGNING_KEY!, storeKey, origin: "https://joule.example" });
+    const prefix = layerfsR2Prefix(storeKey);
+
+    // Seed 5 objects x 4B = 20B (< maxBytes 100B, yet exceeds maxPages=2 * pageLimit=2 = 4 objects)
+    for (let i = 0; i < 5; i++) {
+      await bucket.put(`${prefix}packs/obj-${i}`, new Uint8Array([1, 2, 3, 4]));
+    }
+
+    // Truncated scan MUST fail closed (507) even though partial bytes (16) < maxBytes (100)
+    const truncPut = await handleLayerfsGateway(signS3Request({
+      method: "PUT",
+      url: `${creds.r2Endpoint}/${LAYERFS_BUCKET_NAME}/${prefix}packs/new`,
+      body: "abcd",
+      accessKey: creds.r2AccessKey,
+      secretKey: creds.r2SecretKey,
+    }), env);
+    expect(truncPut?.status).toBe(507);
+    expect(truncPut?.headers.get("X-Layerfs-Quota-Status")).toBe("truncated");
+
+    // DELETE 2 objects via S3 gateway (5 -> 3 objects); next PUT reconciles and succeeds!
+    for (let i = 0; i < 2; i++) {
+      const delRes = await handleLayerfsGateway(signS3Request({
+        method: "DELETE",
+        url: `${creds.r2Endpoint}/${LAYERFS_BUCKET_NAME}/${prefix}packs/obj-${i}`,
+        accessKey: creds.r2AccessKey,
+        secretKey: creds.r2SecretKey,
+      }), env);
+      expect(delRes?.status).toBe(204);
+    }
+    const recoveredPut = await handleLayerfsGateway(signS3Request({
+      method: "PUT",
+      url: `${creds.r2Endpoint}/${LAYERFS_BUCKET_NAME}/${prefix}packs/new`,
+      body: "abcd",
+      accessKey: creds.r2AccessKey,
+      secretKey: creds.r2SecretKey,
+    }), env);
+    expect(recoveredPut?.status).toBe(200);
+    expect(recoveredPut?.headers.get("X-Layerfs-Quota-Status")).toBe("ready");
+
+    // Simulate out-of-band R2 write (drift) + periodic alarm reconciliation
+    quota.getLedger(storeKey).setScanBounds({ maxPages: 10, pageLimit: 2 });
+    await bucket.put(`${prefix}packs/external-gc`, new Uint8Array(10));
+    nowMs += 6_000;
+    const alarmRes = await quota.getLedger(storeKey).onAlarm();
+    expect(alarmRes?.reconciled).toBe(true);
+    let summary = await quota.getLedger(storeKey).summary({ storeKey, maxBytes: 100 });
+    expect(summary.bytes).toBe(26); // 3*4 + 4 + 10
+    expect(summary.objects).toBe(5);
+    expect(summary.driftBytes).toBe(10);
+    expect(summary.driftObjects).toBe(1);
+
+    // Simulate DO restart with an in-flight lease left open (worker crashed before commitPut)
+    const ledger = quota.getLedger(storeKey);
+    const leaked = await ledger.reservePut({
+      storeKey,
+      objectKey: `${prefix}packs/crashed`,
+      newBytes: 70,
+      maxBytes: 100,
+      leaseTtlMs: 200,
+    });
+    expect(leaked.ok).toBe(true);
+
+    // Restart DO over the same persisted SQLite DB while lease has not expired yet
+    const restarted = quota.restartLedger(storeKey, {
+      maxPages: 10,
+      pageLimit: 2,
+      leaseTtlMs: 200,
+      reconcileIntervalMs: 5_000,
+      now: () => nowMs,
+    });
+    const blockedByRestartedLease = await restarted.reservePut({
+      storeKey,
+      objectKey: `${prefix}packs/other`,
+      newBytes: 10, // 26 + 70 + 10 = 106 > 100
+      maxBytes: 100,
+    });
+    expect(blockedByRestartedLease.ok).toBe(false);
+
+    // Advance past lease TTL -> alarm promotes expired lease to unknown and reconciles actual R2 (26B)
+    nowMs += 300;
+    const healed = await restarted.onAlarm();
+    expect(healed?.reconciled).toBe(true);
+    summary = await restarted.summary({ storeKey, maxBytes: 100 });
+    expect({ status: summary.status, bytes: summary.bytes, reserved: summary.reservedBytes }).toEqual({
+      status: "ready",
+      bytes: 26,
+      reserved: 0,
+    });
+
+    // Purge with generation++ fences in-flight pre-purge leases
+    const prePurgeLease = await restarted.reservePut({
+      storeKey,
+      objectKey: `${prefix}packs/pre-purge`,
+      newBytes: 5,
+      maxBytes: 100,
+    });
+    expect(prePurgeLease.ok).toBe(true);
+    if (!prePurgeLease.ok) throw new Error("unreachable");
+
+    const delStats = await deleteLayerfsObjectsWithStats(bucket, storeKey, { maxPages: 10, pageLimit: 2 });
+    expect(delStats.deleted).toBe(5);
+    expect(store.size).toBe(0);
+    const purged = await restarted.markPurged({
+      storeKey,
+      truncated: delStats.truncated,
+      listCalls: delStats.listCalls,
+      listPages: delStats.listPages,
+      listMs: delStats.listMs,
+      deleteCalls: delStats.deleteCalls,
+      deleteMs: delStats.deleteMs,
+    });
+    expect(purged.status).toBe("ready");
+    expect(purged.generation).toBeGreaterThan(prePurgeLease.generation);
+
+    // Stale commit from pre-purge generation triggers reconcile_required rather than corrupting post-purge bytes
+    const staleCommit = await restarted.commitPut({
+      storeKey,
+      leaseId: prePurgeLease.leaseId,
+      generation: prePurgeLease.generation,
+      putMs: 1,
+    });
+    expect(staleCommit.staleGeneration).toBe(true);
+    expect(staleCommit.status).toBe("reconcile_required");
+    summary = await restarted.summary({ storeKey, maxBytes: 100 });
+    expect({ status: summary.status, bytes: summary.bytes, objects: summary.objects }).toEqual({
+      status: "ready",
+      bytes: 0,
+      objects: 0,
+    });
+  });
+
+  it("re-reads store state/lease after settlePutAfterError HEAD and fences ultra-late commits after reconcile clears unknown leases", async () => {
+    const storeKey = layerfsStoreKey("review-races");
+    const prefix = layerfsR2Prefix(storeKey);
+    const probeKey = `${prefix}packs/probe`;
+    const siblingKey = `${prefix}packs/sibling`;
+    const purgeRaceKey = `${prefix}packs/purge-race`;
+
+    let nowMs = 10_000;
+    let onProbeHead: (() => Promise<void>) | null = null;
+    const { store, bucket } = createMockBucket({
+      onHead: async key => {
+        if ((key === probeKey || key === purgeRaceKey) && onProbeHead) {
+          const hook = onProbeHead;
+          onProbeHead = null;
+          await hook();
+        }
+      },
+    });
+    const quota = createNodeQuotaNamespace(bucket, {
+      leaseTtlMs: 500,
+      now: () => nowMs,
+    });
+    const ledger = quota.getLedger(storeKey);
+
+    // Bootstrap empty store
+    expect((await ledger.summary({ storeKey, maxBytes: 200 })).status).toBe("ready");
+
+    // 1) Cross-key commitPut while settlePutAfterError awaits R2 HEAD must not be overwritten
+    const probeLease = await ledger.reservePut({ storeKey, objectKey: probeKey, newBytes: 15, maxBytes: 200 });
+    const siblingLease = await ledger.reservePut({ storeKey, objectKey: siblingKey, newBytes: 25, maxBytes: 200 });
+    expect(probeLease.ok && siblingLease.ok).toBe(true);
+    if (!probeLease.ok || !siblingLease.ok) throw new Error("unreachable");
+
+    // Simulate both writes actually landing in R2 while probeKey triggers settlePutAfterError
+    store.set(probeKey, {
+      data: new Uint8Array(15),
+      httpEtag: '"probe"',
+      uploaded: new Date(nowMs),
+      customMetadata: {},
+      contentType: "application/octet-stream",
+    });
+    store.set(siblingKey, {
+      data: new Uint8Array(25),
+      httpEtag: '"sibling"',
+      uploaded: new Date(nowMs),
+      customMetadata: {},
+      contentType: "application/octet-stream",
+    });
+
+    onProbeHead = async () => {
+      const siblingCommit = await ledger.commitPut({
+        storeKey,
+        leaseId: siblingLease.leaseId,
+        generation: siblingLease.generation,
+        putMs: 1,
+      });
+      expect(siblingCommit.bytes).toBe(25);
+    };
+
+    const settled = await ledger.settlePutAfterError({
+      storeKey,
+      leaseId: probeLease.leaseId,
+      generation: probeLease.generation,
+      putMs: 3,
+    });
+    expect(settled.outcome).toBe("committed_on_probe");
+
+    const afterSiblingAndProbe = await ledger.summary({ storeKey, maxBytes: 200, skipAutoReconcile: true });
+    expect({ bytes: afterSiblingAndProbe.bytes, objects: afterSiblingAndProbe.objects, reserved: afterSiblingAndProbe.reservedBytes }).toEqual({
+      bytes: 40,
+      objects: 2,
+      reserved: 0,
+    });
+
+    // 2) Concurrent markPurged while settlePutAfterError awaits HEAD must hit generation fence rather than restoring pre-purge bytes
+    const purgeRaceLease = await ledger.reservePut({ storeKey, objectKey: purgeRaceKey, newBytes: 12, maxBytes: 200 });
+    expect(purgeRaceLease.ok).toBe(true);
+    if (!purgeRaceLease.ok) throw new Error("unreachable");
+
+    onProbeHead = async () => {
+      store.clear();
+      await ledger.markPurged({ storeKey, truncated: false });
+    };
+
+    const staleSettle = await ledger.settlePutAfterError({
+      storeKey,
+      leaseId: purgeRaceLease.leaseId,
+      generation: purgeRaceLease.generation,
+      putMs: 2,
+    });
+    expect(staleSettle.outcome).toBe("unknown");
+    expect(staleSettle.status).toBe("reconcile_required");
+    const postPurgeSummary = await ledger.summary({ storeKey, maxBytes: 200 });
+    expect({ status: postPurgeSummary.status, bytes: postPurgeSummary.bytes, objects: postPurgeSummary.objects }).toEqual({
+      status: "ready",
+      bytes: 0,
+      objects: 0,
+    });
+
+    // 3) Reconcile clearing expired unknown leases increments generation so ultra-late commitPut triggers reconcile_required
+    const slowLease = await ledger.reservePut({ storeKey, objectKey: `${prefix}packs/slow`, newBytes: 30, maxBytes: 200 });
+    expect(slowLease.ok).toBe(true);
+    if (!slowLease.ok) throw new Error("unreachable");
+
+    nowMs += 600;
+    const reconciled = await ledger.reconcile({ storeKey, force: true });
+    expect(reconciled.reconciled).toBe(true);
+    expect(reconciled.status).toBe("ready");
+    expect(reconciled.generation).toBeGreaterThan(slowLease.generation);
+
+    // Late R2 write completes and reports commitPut from pre-reconcile generation
+    store.set(`${prefix}packs/slow`, {
+      data: new Uint8Array(30),
+      httpEtag: '"slow"',
+      uploaded: new Date(nowMs),
+      customMetadata: {},
+      contentType: "application/octet-stream",
+    });
+    const ultraLate = await ledger.commitPut({
+      storeKey,
+      leaseId: slowLease.leaseId,
+      generation: slowLease.generation,
+      putMs: 4,
+    });
+    expect(ultraLate.staleGeneration).toBe(true);
+    expect(ultraLate.status).toBe("reconcile_required");
+
+    const recovered = await ledger.summary({ storeKey, maxBytes: 200 });
+    expect({ status: recovered.status, bytes: recovered.bytes, objects: recovered.objects }).toEqual({
+      status: "ready",
+      bytes: 30,
+      objects: 1,
+    });
   });
 });

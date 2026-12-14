@@ -1,7 +1,10 @@
+import { createHash, createHmac } from "node:crypto";
 import { abortAllDurableObjects, env, evictDurableObject, reset, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { normalizeToolPath, parseWorkspaceSetupFailure, SandboxError, sandboxPath } from "../src/sandbox/client";
+import { LAYERFS_BUCKET_NAME, layerfsR2Prefix, layerfsStoreKey, mintLayerfsCredentials } from "../src/sandbox/layerfs-gateway";
+import type { LayerfsQuotaLedger } from "../src/sandbox/layerfs-quota-ledger";
 import { nativeSandboxClient, type NativeContainer, type NativeFiles } from "../src/sandbox/native";
 import { ObjectFiles, cleanupTemporaryObjects, persistentFileKey, temporaryFileRef } from "../src/sandbox/object-files";
 import { SandboxDO, createWorkspaceAdminApi } from "../src/sandbox/do";
@@ -1388,5 +1391,104 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     const unknownReplay = await env.SANDBOX.getByName("owner").run({ operationId: "direct-unknown", operation: { kind: "exec", command: "echo maybe" } });
     expect(unknownReplay).toEqual({ status: "unknown", operationId: "direct-unknown" });
     expect(execCalls).toEqual(["echo step2", "echo step3", "echo once", "echo maybe"]);
+  });
+
+  it("enforces LayerfsQuotaDO atomic ledger, truncation protection, eviction/alarm recovery, and GC/purge sync in real workerd", async () => {
+    const signPutOrDel = (method: "PUT" | "DELETE", url: string, accessKey: string, secretKey: string, body = "") => {
+      const u = new URL(url);
+      const bodyBytes = method === "DELETE" ? new Uint8Array(0) : encoder.encode(body);
+      const payloadHash = createHash("sha256").update(bodyBytes).digest("hex");
+      const amzDate = "20261214T060000Z";
+      const date = amzDate.slice(0, 8);
+      const headers: Record<string, string> = { host: u.host, "x-amz-date": amzDate, "x-amz-content-sha256": payloadHash };
+      const signed = ["host", "x-amz-content-sha256", "x-amz-date"];
+      const canonical = [method, u.pathname, "", signed.map(n => `${n}:${headers[n]}\n`).join(""), signed.join(";"), payloadHash].join("\n");
+      const scope = `${date}/auto/s3/aws4_request`;
+      const sts = ["AWS4-HMAC-SHA256", amzDate, scope, createHash("sha256").update(canonical).digest("hex")].join("\n");
+      const hmac = (k: Buffer | string, m: string) => createHmac("sha256", k).update(m).digest();
+      const kSign = hmac(hmac(hmac(hmac(`AWS4${secretKey}`, date), "auto"), "s3"), "aws4_request");
+      headers.Authorization = `AWS4-HMAC-SHA256 Credential=${accessKey}/${scope}, SignedHeaders=${signed.join(";")}, Signature=${hmac(kSign, sts).toString("hex")}`;
+      return new Request(u.toString(), { method, headers, ...(method === "PUT" ? { body: bodyBytes } : {}) });
+    };
+
+    const sbx = env.SANDBOX.getByName("owner");
+    const mockStore = { fetch: async () => Response.json({ state: "mark_history", head_seq: 1, incarnation: 1 }) } as unknown as Fetcher;
+    await runInDurableObject(sbx, inst => {
+      Object.assign((inst as unknown as { env: Record<string, unknown> }).env, {
+        LAYERFS_STORE: mockStore,
+        LAYERFS_STORE_TOKEN: "test-store-tok",
+        LAYERFS_SIGNING_KEY: "test-signing-key",
+        LAYERFS_MAX_BYTES: "30",
+      });
+    });
+    expect((await sbx.setStorageMode("layerfs")).storage).toBe("layerfs");
+    const initialSummary = await sbx.layerfsSummary();
+    const storeKey = initialSummary!.storeKey;
+    const prefix = layerfsR2Prefix(storeKey);
+    const creds = await mintLayerfsCredentials({ signingKey: "test-signing-key", storeKey, origin: "https://test" });
+    const gwEnv = { ...env, LAYERFS_STORE: mockStore, LAYERFS_STORE_TOKEN: "test-store-tok", LAYERFS_SIGNING_KEY: "test-signing-key", LAYERFS_MAX_BYTES: "30" };
+
+    // 1. Concurrent PUTs via real worker.fetch + LayerfsQuotaDO + Miniflare R2 prevent over-allocation
+    const race = await Promise.all([
+      worker.fetch(signPutOrDel("PUT", `${creds.r2Endpoint}/${LAYERFS_BUCKET_NAME}/${prefix}packs/a`, creds.r2AccessKey, creds.r2SecretKey, "a".repeat(15)), gwEnv),
+      worker.fetch(signPutOrDel("PUT", `${creds.r2Endpoint}/${LAYERFS_BUCKET_NAME}/${prefix}packs/b`, creds.r2AccessKey, creds.r2SecretKey, "b".repeat(15)), gwEnv),
+      worker.fetch(signPutOrDel("PUT", `${creds.r2Endpoint}/${LAYERFS_BUCKET_NAME}/${prefix}packs/c`, creds.r2AccessKey, creds.r2SecretKey, "c".repeat(15)), gwEnv),
+    ]);
+    expect(race.map(r => r.status).sort()).toEqual([200, 200, 507]);
+    const winner = race[0].status === 200 ? "a" : "b";
+
+    // Steady-state write uses 0 LIST calls and duplicate PUT at 30/30 succeeds
+    const dup = await worker.fetch(signPutOrDel("PUT", `${creds.r2Endpoint}/${LAYERFS_BUCKET_NAME}/${prefix}packs/${winner}`, creds.r2AccessKey, creds.r2SecretKey, "d".repeat(15)), gwEnv);
+    expect(dup.status).toBe(200);
+    expect(dup.headers.get("X-Layerfs-Storage-Requests")).toBe("list=0,pages=0,head=1,put=1,delete=0");
+    expect((await sbx.layerfsSummary())?.bytes).toBe(30);
+
+    // 2. Eviction + stalled lease recovery via real LayerfsQuotaDO alarm (deterministic future alarm, no timer race)
+    const quotaStub = env.LAYERFS_QUOTA.getByName(storeKey);
+    await worker.fetch(signPutOrDel("DELETE", `${creds.r2Endpoint}/${LAYERFS_BUCKET_NAME}/${prefix}packs/${winner}`, creds.r2AccessKey, creds.r2SecretKey), gwEnv);
+    const stalled = await quotaStub.reservePut({ storeKey, objectKey: `${prefix}packs/stalled`, newBytes: 15, maxBytes: 30, leaseTtlMs: 60_000 });
+    expect(stalled.ok).toBe(true);
+    await evictDurableObject(quotaStub);
+    await runInDurableObject(quotaStub, async (_inst, state) => {
+      state.storage.sql.exec("UPDATE reservations SET expires_at = 1 WHERE status = 'reserved'");
+      await state.storage.setAlarm(Date.now() + 60_000);
+    });
+    expect(await runDurableObjectAlarm(quotaStub)).toBe(true);
+    const healedSummary = await sbx.layerfsSummary();
+    expect(healedSummary?.ledgerStatus).toBe("ready");
+    expect(healedSummary?.reservedBytes).toBe(0);
+    expect(healedSummary?.bytes).toBe(15);
+
+    // 3. Small-page truncation fixture in real LayerfsQuotaDO + Miniflare R2 fails closed then recovers after DELETE
+    const truncStoreKey = layerfsStoreKey("existing-truncated-store");
+    const truncPrefix = layerfsR2Prefix(truncStoreKey);
+    const truncCreds = await mintLayerfsCredentials({ signingKey: "test-signing-key", storeKey: truncStoreKey, origin: "https://test" });
+    const truncQuotaStub = env.LAYERFS_QUOTA.getByName(truncStoreKey);
+    for (let i = 0; i < 5; i++) {
+      await env.ASSETS.put(`${truncPrefix}packs/seed-${i}`, new Uint8Array([1, 2, 3, 4]));
+    }
+    await runInDurableObject(truncQuotaStub, inst => {
+      const ledger = (inst as unknown as { ledger: LayerfsQuotaLedger }).ledger;
+      ledger.setScanBounds({ maxPages: 2, pageLimit: 2 });
+    });
+    const truncRes = await worker.fetch(signPutOrDel("PUT", `${truncCreds.r2Endpoint}/${LAYERFS_BUCKET_NAME}/${truncPrefix}packs/over`, truncCreds.r2AccessKey, truncCreds.r2SecretKey, "xy"), gwEnv);
+    expect(truncRes.status).toBe(507);
+    expect(truncRes.headers.get("X-Layerfs-Quota-Status")).toBe("truncated");
+
+    for (let i = 0; i < 2; i++) {
+      expect((await worker.fetch(signPutOrDel("DELETE", `${truncCreds.r2Endpoint}/${LAYERFS_BUCKET_NAME}/${truncPrefix}packs/seed-${i}`, truncCreds.r2AccessKey, truncCreds.r2SecretKey), gwEnv)).status).toBe(204);
+    }
+    const okAfterDel = await worker.fetch(signPutOrDel("PUT", `${truncCreds.r2Endpoint}/${LAYERFS_BUCKET_NAME}/${truncPrefix}packs/ok`, truncCreds.r2AccessKey, truncCreds.r2SecretKey, "xy"), gwEnv);
+    expect(okAfterDel.status).toBe(200);
+    expect(okAfterDel.headers.get("X-Layerfs-Quota-Status")).toBe("ready");
+
+    // 4. Out-of-band R2 object synced by gc({ dryRun: false }) and cleared by purge()
+    await sbx.purge();
+    await env.ASSETS.put(`${prefix}packs/external`, new Uint8Array(6));
+    await sbx.gc({ dryRun: false, graceMs: 0 });
+    expect((await sbx.layerfsSummary())?.bytes).toBe(6);
+    await sbx.purge();
+    expect((await sbx.layerfsSummary())?.bytes).toBe(0);
+    expect((await sbx.layerfsSummary())?.objects).toBe(0);
   });
 });

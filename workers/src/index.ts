@@ -23,6 +23,7 @@ export { EventsDO } from "./events/do";
 export { SubagentDO } from "./subagent/do";
 export { DirectoryBackupGateway } from "@cloudflare/sandbox";
 export { SandboxDO } from "./sandbox/do";
+export { LayerfsQuotaDO } from "./sandbox/layerfs-quota";
 export { CloudflareWorkspaceResourcesDO } from "./sandbox/resources";
 export { MindDO } from "./mind/do";
 
