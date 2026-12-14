@@ -25,7 +25,7 @@ import { ModelAlarm } from "../src/models";
 import { toolNames } from "../src/mcp/config";
 import { SandboxDO } from "../src/sandbox/do";
 import { defaultSandboxLifecyclePolicy } from "../src/sandbox/lifecycle";
-import { defaultSandboxId } from "../src/sandbox/resources";
+import { CloudflareWorkspaceResourcesDO, defaultSandboxId } from "../src/sandbox/resources";
 import { SubagentDO } from "../src/subagent/do";
 import { PROGRESS_NUDGE_MS, STALL_THRESHOLD_MS, WATCH_INTERVAL_MS, reportText } from "../src/subagent/model";
 import { ThreadSubagentRuntime } from "../src/thread/subagent";
@@ -961,5 +961,133 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
         }).catch(() => {});
       }
     }
+  });
+
+  it("prevents isolated sandbox slot leaks on timeoutMs/model/admission/storage errors and keeps same-seed replays safe", async () => {
+    const resourcesDo = env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner");
+    const createSpy = vi.spyOn(CloudflareWorkspaceResourcesDO.prototype, "create");
+    const purgeSpy = vi.spyOn(SandboxDO.prototype, "purge");
+
+    // 1. Pre-allocation checks: invalid timeoutMs & model() failure never allocate a 256-slot resource
+    twoModels([
+      { tool: "subagent", args: { action: "spawn", task: "超时边界溢出", summary: "超时溢出检查", sandbox: "isolated", timeoutMs: Number.MAX_SAFE_INTEGER } },
+      { text: "拦截超时溢出" },
+    ], []);
+
+    await thread("owner").submit(input(810, "用溢出 timeoutMs 尝试隔离派发", 10000001));
+    expect((await resourcesDo.list("owner")).resources).toHaveLength(1);
+    expect(createSpy).not.toHaveBeenCalled();
+
+    // Seed an active owner inbound message row on owner ThreadDO so caller() resolves a valid owner turn
+    await seedThreadInput("owner", 10000001, 811);
+
+    // 2. SubagentDO.start() failure rolls back newly created isolated resource & strips sandboxId; same-seed replay does not reallocate or return deleted sandboxId
+    const startSpy = vi.spyOn(SubagentDO.prototype, "start").mockRejectedValueOnce(new Error("start_boom"));
+    const replayToolOutputs = await runInDurableObject(thread("owner"), async inst => {
+      const host = inst as unknown as {
+        database: { get<T>(sql: string, ...args: unknown[]): Promise<T | undefined> };
+        subagents: ParentSubagents;
+        subagentHost: { subagentCaller: ThreadSubagentRuntime["subagentCaller"]; deps: { env: Record<string, unknown> } };
+      };
+      const inbound = await host.database.get<Record<string, unknown>>(
+        "SELECT * FROM inbound ORDER BY rowid DESC LIMIT 1",
+      );
+      expect(inbound).toBeTruthy();
+
+      const mkApi = (taskId: string) => ({ conversationId: "conv:leak-check", taskId } as unknown as Parameters<ReturnType<ParentSubagents["tool"]>["execute"]>[1]);
+      const ctx = {} as unknown as Parameters<ReturnType<ParentSubagents["tool"]>["execute"]>[2];
+      const callerFn: Parameters<ParentSubagents["tool"]>[0] = (api, _c, sel) => {
+        void api;
+        return host.subagentHost.subagentCaller(inbound as never, sel);
+      };
+
+      // First test failing model() before allocation
+      const failingModelTool = host.subagents.tool(callerFn, async () => { throw new Error("model_unavailable"); });
+      await expect(failingModelTool.execute(
+        { action: "spawn", task: "模型解析失败", summary: "模型失败无泄漏", sandbox: "isolated" },
+        mkApi("task-model-fail"),
+        ctx,
+      )).rejects.toThrow("model_unavailable");
+      expect(createSpy).not.toHaveBeenCalled();
+
+      // Now run failing SubagentDO.start() on a fresh deterministic seed
+      const tool = host.subagents.tool(callerFn, async () => ({ provider: "faux", id: "test" }));
+      const firstFail = await tool.execute(
+        { action: "spawn", task: "启动失败隔离任务", summary: "启动失败回收", sandbox: "isolated" },
+        mkApi("task-start-fail"),
+        ctx,
+      );
+      // Same-seed replay must NOT allocate a resource or expose a deleted sandboxId
+      const replayFail = await tool.execute(
+        { action: "spawn", task: "启动失败隔离任务", summary: "启动失败回收", sandbox: "isolated" },
+        mkApi("task-start-fail"),
+        ctx,
+      );
+      const listAfterFail = await tool.execute({ action: "list" }, mkApi("task-list-after-fail"), ctx);
+
+      // Next, test replay of an ALREADY-admitted isolated child preserves its active sandbox
+      const admittedFirst = await tool.execute(
+        { action: "spawn", task: "成功隔离任务", summary: "正常保留工作区", sandbox: "isolated" },
+        mkApi("task-admit-ok"),
+        ctx,
+      );
+      const admittedReplay = await tool.execute(
+        { action: "spawn", task: "成功隔离任务", summary: "正常保留工作区", sandbox: "isolated" },
+        mkApi("task-admit-ok"),
+        ctx,
+      );
+
+      // Finally, test setStorageMode('layerfs') failure inside subagentCaller rolls back newly allocated resource
+      const prevEnv = {
+        LAYERFS_STORE: host.subagentHost.deps.env.LAYERFS_STORE,
+        LAYERFS_STORE_TOKEN: host.subagentHost.deps.env.LAYERFS_STORE_TOKEN,
+        LAYERFS_SIGNING_KEY: host.subagentHost.deps.env.LAYERFS_SIGNING_KEY,
+      };
+      Object.assign(host.subagentHost.deps.env, {
+        LAYERFS_STORE: {},
+        LAYERFS_STORE_TOKEN: "tok",
+        LAYERFS_SIGNING_KEY: "a".repeat(64),
+      });
+      const setStorageSpy = vi.spyOn(SandboxDO.prototype, "setStorageMode").mockRejectedValueOnce(new Error("storage_mode_boom"));
+      let storageErr = "";
+      try {
+        await host.subagentHost.subagentCaller(inbound as never, {
+          spawn: true,
+          sandbox: "isolated",
+          sandboxStorage: "layerfs",
+          sandboxSeed: "conv:leak-check:task-layerfs-fail",
+          sandboxLabel: "切层失败回收",
+        });
+      } catch (err) {
+        storageErr = err instanceof Error ? err.message : "";
+      } finally {
+        setStorageSpy.mockRestore();
+        Object.assign(host.subagentHost.deps.env, prevEnv);
+      }
+
+      return { firstFail, replayFail, listAfterFail, admittedFirst, admittedReplay, storageErr };
+    });
+
+    expect(startSpy).toHaveBeenCalledTimes(3); // 1 failed start + 2 idempotent start calls for task-admit-ok
+    expect(replayToolOutputs.firstFail.isError).toBe(true);
+    expect(replayToolOutputs.firstFail.output?.[0]).toMatchObject({ type: "text", text: expect.stringContaining("子 agent 启动失败") });
+    expect(replayToolOutputs.replayFail.isError).toBe(true);
+    expect(replayToolOutputs.replayFail.output?.[0]).toMatchObject({ type: "text", text: expect.stringContaining("子 agent 启动失败") });
+    // list must NOT reference any deleted sandboxId on the failed row
+    const listText = (replayToolOutputs.listAfterFail.output?.[0] as { text: string } | undefined)?.text ?? "";
+    const failedLine = listText.split("\n").find(l => l.includes("启动失败隔离任务")) ?? "";
+    expect(failedLine).toContain("失败");
+    expect(failedLine).not.toContain("sbx:");
+    // Only 2 resources remain (default owner + the 1 active admitted isolated child; both failed allocations were cleaned up!)
+    const finalList = await resourcesDo.list("owner");
+    expect(finalList.resources).toHaveLength(2);
+    expect(purgeSpy).toHaveBeenCalled();
+    expect(replayToolOutputs.storageErr).toBe("storage_mode_boom");
+    expect((replayToolOutputs.admittedFirst.output?.[0] as { text: string } | undefined)?.text ?? "").toContain("独立工作区");
+    expect((replayToolOutputs.admittedReplay.output?.[0] as { text: string } | undefined)?.text ?? "").toContain("独立工作区");
+    // Clean up the 1 admitted child's sandbox
+    const okIso = finalList.resources.find(r => r.id !== finalList.assignedSandboxId)!;
+    await env.SANDBOX.getByName(okIso.name).purge();
+    expect(await resourcesDo.delete("owner", okIso.id)).toMatchObject({ deleted: true });
   });
 });

@@ -222,18 +222,34 @@ export class ThreadSubagentRuntime {
           throw new Error("permission_denied");
         }
         if (sandboxStorage === "layerfs" && !layerfsConfigured(this.deps.env)) throw new Error("layerfs_unconfigured");
+      } else if (!coding || isExt) {
+        if (sandboxId || sandboxStorage) throw new Error("permission_denied");
+      }
+      const freshMcp = authority && mcp ? await mcp.captureCapabilities(authority, mcpTools, principal.domain === "autonomous" ? { readOnlyOnly: true } : undefined) : undefined, skillRuntime = !isExt && canUseSkillRuntime(principal, policy) ? await this.deps.env.REGISTRY.getByName("main").skillRuntimeSnapshot(scope) : undefined;
+      if (sandbox === "isolated") {
         const resources = this.deps.env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner");
         const opId = "sub-" + sha256Hex(`${scope}:${sandboxSeed ?? crypto.randomUUID()}`).slice(0, 48);
         const trimmedLabel = sandboxLabel?.trim();
         const label = trimmedLabel ? trimmedLabel.slice(0, 80) : undefined;
+        const expectedId = "sbx:" + sha256Hex(scope + ":create:" + opId);
+        const existed = await resources.get(scope, expectedId);
         resource = await resources.create(scope, opId, { ...(label ? { label } : {}), ...(sandboxStorage ? { storage: sandboxStorage } : {}) });
-        if (resource.storage === "layerfs") await this.deps.env.SANDBOX.getByName(resource.name).setStorageMode("layerfs");
+        if (resource.storage === "layerfs") {
+          try {
+            await this.deps.env.SANDBOX.getByName(resource.name).setStorageMode("layerfs");
+          } catch (error) {
+            if (!existed) {
+              await this.deps.env.SANDBOX.getByName(resource.name).purge().catch(() => {});
+              await resources.delete(scope, resource.id).catch(() => {});
+            }
+            throw error;
+          }
+        }
       } else if (coding && !isExt) {
         const resources = this.deps.env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner");
         resource = await resources.get(scope, sandboxId ?? sourceAccess?.capabilities.sandboxId ?? (await resources.list(scope)).assignedSandboxId);
         if (!resource) throw new Error("sandbox_not_assigned");
-      } else if (sandboxId || sandboxStorage) throw new Error("permission_denied");
-      const freshMcp = authority && mcp ? await mcp.captureCapabilities(authority, mcpTools, principal.domain === "autonomous" ? { readOnlyOnly: true } : undefined) : undefined, skillRuntime = !isExt && canUseSkillRuntime(principal, policy) ? await this.deps.env.REGISTRY.getByName("main").skillRuntimeSnapshot(scope) : undefined;
+      }
       capabilities = { coding, ...(!isExt && resource ? { sandboxId: resource.id, ...(sandboxExplicit ? { sandboxExplicit: true } : {}) } : {}), ...(freshMcp && (freshMcp.tools.length || freshMcp.resourceAllow?.length) ? { mcp: freshMcp } : {}), ...(skillRuntime?.grants.length ? { skillRuntime } : {}) };
     }
     return {

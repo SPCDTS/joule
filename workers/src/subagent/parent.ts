@@ -59,6 +59,13 @@ type Host = { db: DurableObjectSqliteDatabase; env: Env; ctx?: { waitUntil(promi
 const STATUS_TEXT: Record<ParentSubagentStatus, string> = { running: "运行中", done: "已完成", failed: "失败", cancelled: "已取消", timeout: "已超时" };
 const ENDED = "('cancelled', 'timeout')", span = (ms: number) => ms < 60_000 ? `${Math.round(ms / 1000)} 秒` : `${Math.round(ms / 60_000)} 分钟`;
 const reply = (text: string, error = false, dispatch?: Dispatch) => ({ ...(dispatch ? { details: { dispatch } } : {}), ...(error ? { isError: true } : {}), output: [{ type: "text" as const, text }] });
+const validSpawnTimeout = (timeoutMs: number | undefined, now = Date.now()) =>
+  timeoutMs === undefined || (Number.isSafeInteger(timeoutMs) && timeoutMs >= MIN_TIMEOUT_MS && Number.isSafeInteger(now + timeoutMs));
+const stripSandboxCapability = (origin: SubagentOrigin): SubagentOrigin => {
+  if (!origin.capabilities) return origin;
+  const { sandboxId: _id, sandboxExplicit: _ex, ...rest } = origin.capabilities;
+  return { ...origin, capabilities: rest };
+};
 const PARAMETERS = Type.Object({
   action: Type.Union([Type.Literal("spawn"), Type.Literal("message"), Type.Literal("set_model"), Type.Literal("list"), Type.Literal("cancel")]),
   sandboxId: Type.Optional(ResourceIdSchema),
@@ -86,14 +93,52 @@ export class ParentSubagents {
     const origin = JSON.parse(row.origin_json) as SubagentOrigin, as = confirmedIdentity(identity, ownerIds(this.host.env)).as;
     return { messageId: key, selfId: origin.selfId, userId: as?.userId ?? "", nickname: as?.nickname ?? "", target: origin.target, text, routeText: text, time: Date.now() / 1000, mentionedSelf: false, replyToId: null, imageCount: 0, scopeName: origin.scopeName, replyChannel: origin.replyChannel, kind: "subagent" };
   }
-  async spawn(caller: SubagentCaller, task: string, timeoutMs: number | undefined, model: ModelSelection, seed: string, summary?: string, isolated = false): Promise<Reply> {
+  private async cleanupIsolatedSandbox(scope: string, sandboxId: string): Promise<void> {
+    const resources = this.host.env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner");
+    const resource = await resources.get(scope, sandboxId).catch(() => null);
+    if (!resource) return;
+    await this.host.env.SANDBOX.getByName(resource.name).purge().catch(() => {});
+    await resources.delete(scope, sandboxId).catch(() => {});
+  }
+  async spawn(caller: SubagentCaller, task: string, timeoutMs: number | undefined, model: ModelSelection, seed: string, summary?: string, isolated = false, cleanupNewIsolated = false): Promise<Reply> {
     const thread = await this.host.thread(), id = await stableId(`${thread}:${seed}`), now = Date.now();
-    if (timeoutMs !== undefined && (!Number.isSafeInteger(timeoutMs) || timeoutMs < MIN_TIMEOUT_MS || !Number.isSafeInteger(now + timeoutMs))) return { text: "timeoutMs 必须为至少 1000 的安全整数，且截止时间不能溢出。", error: true };
+    const allocatedSbxId = caller.origin.capabilities?.sandboxId;
+    const cleanupIfFresh = async () => {
+      if (cleanupNewIsolated && allocatedSbxId) await this.cleanupIsolatedSandbox(thread, allocatedSbxId);
+    };
+    if (!validSpawnTimeout(timeoutMs, now)) {
+      await cleanupIfFresh();
+      return { text: "timeoutMs 必须为至少 1000 的安全整数，且截止时间不能溢出。", error: true };
+    }
+    const existing = await this.row(id);
+    if (existing?.status === "failed") {
+      await cleanupIfFresh();
+      return { text: "子 agent 启动失败，请稍后再试。", error: true };
+    }
     const timeout = timeoutMs ?? 0, origin: SubagentOrigin = { ...caller.origin, model };
-    await this.host.db.run(`INSERT OR IGNORE INTO subagents (id,task,summary,created_at,status,identity_json,origin_json,timeout_ms,deadline,last_progress_at) VALUES (?,?,?,?,'running',?,?,?,?,?)`, id, task, shortSummary(summary || task), now, JSON.stringify(caller.identity), JSON.stringify(origin), timeout, timeout ? now + timeout : 0, now);
-    const row = (await this.row(id))!;
-    try { await this.apply(id, await this.child(thread, id).start({ parent: thread, id, task: row.task, summary: row.summary ?? shortSummary(row.task), ...(origin.domain ? { domain: origin.domain } : {}), identity: JSON.parse(row.identity_json) as SubagentIdentity, model, capabilities: (JSON.parse(row.origin_json) as SubagentOrigin).capabilities })); }
-    catch (error) { logDiag(this.host.env, this.host.ctx, { event: "subagent_start_failed", thread, actor: id, error }); await this.host.db.run("UPDATE subagents SET status='failed',ended_at=? WHERE id=? AND status='running'", Date.now(), id); notifyAdmin(this.host.env, this.host.ctx, { topics: ["subagents", "chat"], thread, actor: id }); return { text: "子 agent 启动失败，请稍后再试。", error: true }; }
+    let row: Row;
+    try {
+      await this.host.db.run(`INSERT OR IGNORE INTO subagents (id,task,summary,created_at,status,identity_json,origin_json,timeout_ms,deadline,last_progress_at) VALUES (?,?,?,?,'running',?,?,?,?,?)`, id, task, shortSummary(summary || task), now, JSON.stringify(caller.identity), JSON.stringify(origin), timeout, timeout ? now + timeout : 0, now);
+      row = (await this.row(id))!;
+    } catch (error) {
+      await cleanupIfFresh();
+      throw error;
+    }
+    let started: SubagentState;
+    try {
+      started = await this.child(thread, id).start({ parent: thread, id, task: row.task, summary: row.summary ?? shortSummary(row.task), ...(origin.domain ? { domain: origin.domain } : {}), identity: JSON.parse(row.identity_json) as SubagentIdentity, model, capabilities: (JSON.parse(row.origin_json) as SubagentOrigin).capabilities });
+    } catch (error) {
+      logDiag(this.host.env, this.host.ctx, { event: "subagent_start_failed", thread, actor: id, error });
+      let nextOrigin = origin;
+      if (cleanupNewIsolated && !existing && allocatedSbxId) {
+        await this.cleanupIsolatedSandbox(thread, allocatedSbxId);
+        nextOrigin = stripSandboxCapability(origin);
+      }
+      await this.host.db.run("UPDATE subagents SET status='failed',ended_at=?,origin_json=? WHERE id=? AND status='running'", Date.now(), JSON.stringify(nextOrigin), id);
+      notifyAdmin(this.host.env, this.host.ctx, { topics: ["subagents", "chat"], thread, actor: id });
+      return { text: "子 agent 启动失败，请稍后再试。", error: true };
+    }
+    await this.apply(id, started);
     const nextWatch = now + WATCH_INTERVAL_MS;
     await this.host.wakeBy(row.deadline ? Math.min(row.deadline, nextWatch) : nextWatch);
     await this.host.audit("subagent_spawn", { id, model: `${model.provider}/${model.id}`, timeoutMs: row.timeout_ms, chars: row.task.length, ...(isolated ? { isolated: true } : {}), ...(origin.capabilities?.sandboxId ? { sandboxId: origin.capabilities.sandboxId } : {}) });
@@ -303,24 +348,42 @@ export class ParentSubagents {
         if (args.mode && args.action !== "message") return reply("mode 只用于 message。", true);
         if (args.mode === "steer" && args.model) return reply("mode='steer' 不能与 model 切换同用；需要切换模型请省略 mode。", true);
         if (args.action === "spawn" && (!args.task || args.id || args.text)) return reply("spawn 需要 task 与任务短简介 summary（可选 timeoutMs、model、sandbox）", true);
+        if (args.action === "spawn" && !validSpawnTimeout(args.timeoutMs)) return reply("timeoutMs 必须为至少 1000 的安全整数，且截止时间不能溢出。", true);
         if (args.action === "set_model" && (!args.id || !args.model)) return reply("set_model 需要 id 与 model", true);
         if (args.action === "message" && (!args.id || !args.text)) return reply("message 需要 id 与 text", true);
         if (args.action === "cancel" && !args.id) return reply("cancel 需要 id", true);
         const seed = `${api.conversationId}:${api.taskId}`;
-        if (args.action === "spawn" && args.sandbox === "isolated" && args.model) {
+        let preResolvedModel: ModelSelection | undefined;
+        let existingIsolatedRow: Row | undefined;
+        let replayIsolatedSandboxId: string | undefined;
+        if (args.action === "spawn" && args.sandbox === "isolated") {
           const preWho = await caller(api, context, { spawn: false });
           if (!preWho) return reply("子 agent 只能在有效任务回合使用（用户消息、已确证的子 agent 汇报或自有子 agent 阶段通信）；本轮请勿重试。", true);
-          if (preWho.identity.turn !== "message" || !preWho.identity.as?.owner) return reply("只有 owner 权限的非子任务交互回合可以指定或切换子 agent 的模型。", true);
-          const check = await this.host.env.REGISTRY.getByName("main").validateModel(args.model);
-          if (!check.ok) return reply(`目标模型不可用（${check.reason}），请先经 codemode 调用 model_manage 查看已就绪模型。`, true);
+          if (args.model) {
+            if (preWho.identity.turn !== "message" || !preWho.identity.as?.owner) return reply("只有 owner 权限的非子任务交互回合可以指定或切换子 agent 的模型。", true);
+            const check = await this.host.env.REGISTRY.getByName("main").validateModel(args.model);
+            if (!check.ok) return reply(`目标模型不可用（${check.reason}），请先经 codemode 调用 model_manage 查看已就绪模型。`, true);
+            preResolvedModel = args.model;
+          } else {
+            preResolvedModel = await model();
+          }
+          const thread = await this.host.thread();
+          existingIsolatedRow = await this.row(await stableId(`${thread}:${seed}`));
+          if (existingIsolatedRow?.status === "failed") {
+            return reply("子 agent 启动失败，请稍后再试。", true);
+          }
+          if (existingIsolatedRow) {
+            replayIsolatedSandboxId = (JSON.parse(existingIsolatedRow.origin_json) as SubagentOrigin).capabilities?.sandboxId;
+          }
         }
+        const allocatingNewIsolated = args.action === "spawn" && args.sandbox === "isolated" && !existingIsolatedRow;
         let who: SubagentCaller | undefined;
         try {
           who = await caller(api, context, {
             spawn: args.action === "spawn",
-            sandboxId: args.sandboxId,
-            sandbox: args.sandbox,
-            sandboxStorage: args.sandboxStorage,
+            sandboxId: replayIsolatedSandboxId ?? args.sandboxId,
+            sandbox: existingIsolatedRow ? undefined : args.sandbox,
+            sandboxStorage: existingIsolatedRow ? undefined : args.sandboxStorage,
             sandboxSeed: seed,
             sandboxLabel: args.summary,
             mcpTools: args.mcpTools,
@@ -341,7 +404,19 @@ export class ParentSubagents {
           const check = await this.host.env.REGISTRY.getByName("main").validateModel(args.model);
           if (!check.ok) return reply(`目标模型不可用（${check.reason}），请先经 codemode 调用 model_manage 查看已就绪模型。`, true);
         }
-        if (args.action === "spawn") { const res = await this.spawn(who, args.task!, args.timeoutMs, args.model ?? await model(), seed, args.summary, args.sandbox === "isolated"); return reply(res.text, res.error, res.dispatch); }
+        if (args.action === "spawn") {
+          const allocatedId = allocatingNewIsolated ? who.origin.capabilities?.sandboxId : undefined;
+          let spawnEntered = false;
+          try {
+            const selectedModel = preResolvedModel ?? args.model ?? await model();
+            spawnEntered = true;
+            const res = await this.spawn(who, args.task!, args.timeoutMs, selectedModel, seed, args.summary, args.sandbox === "isolated", allocatingNewIsolated);
+            return reply(res.text, res.error, res.dispatch);
+          } catch (error) {
+            if (!spawnEntered && allocatedId) await this.cleanupIsolatedSandbox(await this.host.thread(), allocatedId);
+            throw error;
+          }
+        }
         if (args.action === "message") { const res = await this.message(who, args.id!, args.text!, seed, args.model, args.mode === "steer"); return reply(res.text, res.error, res.dispatch); }
         if (args.action === "cancel") { const st = await this.cancel(args.id!); return st ? reply(`子 agent ${args.id}：${STATUS_TEXT[st]}`) : reply(`本会话没有子 agent ${args.id}`, true); }
         const items = await this.list(), running = items.filter(v => v.status === "running");
