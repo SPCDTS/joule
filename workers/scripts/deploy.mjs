@@ -39,7 +39,11 @@ export function deploymentConfig(base, profile, env = {}) {
     config.containers = structuredClone(base.containers);
     const image = config.containers?.find(c => c.class_name === 'SandboxDO')?.images?.sandbox_layerfs;
     if (!image?.dockerfile) throw Error('测试环境缺少 LayerFS 构建入口');
-    image.build_vars = { LAYERFS_BUILDER: 'rust:1.85.1-bookworm', LAYERFS_BUILD_COMMIT: 'b948a70e738688dd818ad9daa1d03d8df7bb1ca6' };
+    image.build_vars = {
+      LAYERFS_BUILDER: 'rust:1.85.1-bookworm',
+      LAYERFS_BUILD_COMMIT: 'b948a70e738688dd818ad9daa1d03d8df7bb1ca6',
+      LAYERFS_BUILD_DIRTY: 'false',
+    };
   }
   return config;
 }
