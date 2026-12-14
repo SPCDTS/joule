@@ -72,9 +72,9 @@ ScheduleDO 管理定时规则、下次触发和运行状态；EventsDO 管理外
 
 `sandbox/Dockerfile` 与 `sandbox/Dockerfile.layerfs` 属于当前 Cloudflare 部署：前者为默认 `scratch` 模式，后者额外集成 LayerFS FUSE 客户端（仅在工作区切换或创建为 `layerfs` 时使用）。SandboxDO 按需启动容器，通过原生 `container.exec` 调用 `/opt/sandbox/runtime.mjs`，并经 `@cloudflare/sandbox` 的 `Files`（`sandbox-shim`）操作文件；执行命令的用户为 sandbox（uid 1000）。`bash` 默认 60 秒、最长 120 秒（子任务委派最长 60 秒），stdout / stderr 各保留末尾 64 KiB。镜像含 Python、Node、Git 和 curl，具体版本及软件以 Dockerfile 为准。
 
-主人可以在 Code Mode 中调用 `sandbox_list({})` 查看默认工作区 ID 和已分配资源，用 `sandbox_create({label?,storage?})` 创建新的独立工作区（`scratch` 为 48 小时 `/scratch`，`layerfs` 为永久 `/workspace`），任务完成后用 `sandbox_delete({sandboxId})` 回收释放配额；管理台「沙箱」模块也可直接切换沙箱工作区与存储模式、清空 `/scratch` 或触发 LayerFS 存储回收，并在线预览、编辑或上传 `r2://home/` 持久文件。
+主人可以在 Code Mode 中调用 `sandbox_list({})` 查看默认工作区 ID 和已分配资源，用 `sandbox_create({label?,storage?})` 创建新的独立工作区（`scratch` 为 48 小时 `/scratch`，`layerfs` 为永久 `/workspace`），任务完成后用 `sandbox_delete({sandboxId})` 回收释放配额；管理台「沙箱」模块也可直接切换沙箱工作区与存储模式、清空 `/scratch`、触发 LayerFS 存储回收或执行「重置 LayerFS 存储」（清空旧存储对象并切换至新 `storeKey`，同时保留 `r2://` 持久文件），并在线预览、编辑或上传 `r2://home/` 持久文件。
 
-容器的 `/scratch` 是 `scratch` 模式下 48 小时 TTL 的临时工作台，停止容器时通过 `DirectoryBackup` 将非缓存内容（上限 32 MiB / 5,000 文件，不含符号链接）压缩备份至 R2，重启时恢复。切换为 `layerfs` 模式后，工作区永久持久化于 `/workspace` 且无 48 小时自动过期，受 R2 前缀与 `LAYERFS_MAX_BYTES` 上限保护。每次工作区写操作或 `bash` 后会调用 `layerfsCommit` 检查并按需提交至 `layerfs-store-worker`，区分实际提交、无变更、未调用、失败与结果未知五态，并在管理台展示最近冷启动与热调用有界分段计时，详见 [LayerFS 提交状态与分段计时](../docs/ADMIN-CONSOLE.md#layerfs-提交状态与分段计时)。`/out` 中的交付物在命令正常退出后自动导出至 7 天 `r2://.tmp/...`；`r2://home/...` 跨模式长期保留（单文件上限 10 MiB）。完整协议见 [云端功能与契约](../docs/CLOUD-PARITY.md#32-沙箱工作区与持久文件)。
+容器的 `/scratch` 是 `scratch` 模式下 48 小时 TTL 的临时工作台，停止容器时通过 `DirectoryBackup` 将非缓存内容（上限 32 MiB / 5,000 文件，不含符号链接）压缩备份至 R2，重启时恢复。切换为 `layerfs` 模式后，工作区永久持久化于 `/workspace` 且无 48 小时自动过期，受 R2 前缀与 `LAYERFS_MAX_BYTES` 上限保护。每次工作区写操作或 `bash` 后会调用 `layerfsCommit` 检查并按需提交至 `layerfs-store-worker`，区分实际提交、无变更、未调用、失败与结果未知五态，并在管理台展示最近冷启动与热调用有界分段计时，详见 [LayerFS 提交状态与分段计时](../docs/ADMIN-CONSOLE.md#layerfs-提交状态与分段计时)。`/out` 中的交付物在命令正常退出后自动导出至 7 天 `r2://.tmp/...`；`r2://home/...` 跨模式长期保留（单文件上限 10 MiB）。存储版本兼容与旧对象切换步骤见 [LayerFS 存储服务与升级条件](../docs/DEPLOY.md#layerfs-存储服务与升级条件)，完整协议见 [云端功能与契约](../docs/CLOUD-PARITY.md#32-沙箱工作区与持久文件)。
 
 本地测试配置不启动 Cloudflare 容器。`test/sandbox-*.node.mjs` 在普通 Node 环境测试运行时脚本与文件操作；workerd 测试使用沙箱接口替身。Worker dry-run 不验证远端容器构建。
 

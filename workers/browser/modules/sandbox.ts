@@ -266,6 +266,8 @@ export function renderSandbox(el: HTMLElement, state: D7State, ctx: ModCtx): voi
 
   const activeRunning = activeWs.status === "运行中";
   const storageMode = sb.activeStorage || activeWs.storage;
+  const isBorrowedLayerfs = Boolean(sb.layerfsBorrowed || activeWs.parentSandboxId || activeWs.branch);
+  const canResetLayerfs = storageMode === "layerfs" && !isBorrowedLayerfs;
   const storageRoot = storageMode === "layerfs" ? "r2://layerfs" : "/scratch";
   const curDirPath = activeFile
     ? (activeFile.key.includes("/") ? activeFile.key.slice(0, activeFile.key.lastIndexOf("/")) : "/")
@@ -294,7 +296,7 @@ export function renderSandbox(el: HTMLElement, state: D7State, ctx: ModCtx): voi
     <button type="button" class="px-btn sm ${sb.confirmAction === "stop" ? "danger" : ""}" id="sb-stop">${sb.confirmAction === "stop" ? "确认停止" : "停止"}</button>
     ${
       storageMode === "layerfs"
-        ? `<button type="button" class="px-btn sm ${sb.confirmAction === "gc" ? "danger" : ""}" id="sb-gc">${sb.confirmAction === "gc" ? "确认 GC" : "GC"}</button>`
+        ? `<button type="button" class="px-btn sm ${sb.confirmAction === "gc" ? "danger" : ""}" id="sb-gc">${sb.confirmAction === "gc" ? "确认 GC" : "GC"}</button>${canResetLayerfs ? `<button type="button" class="px-btn sm danger" id="sb-reset-layerfs">重置 LayerFS 存储</button>` : ""}`
         : `<button type="button" class="px-btn sm ${sb.confirmAction === "clear" ? "danger" : ""}" id="sb-clear">${sb.confirmAction === "clear" ? "确认清理" : "清空"}</button>`
     }`;
 
@@ -469,6 +471,20 @@ export function renderSandbox(el: HTMLElement, state: D7State, ctx: ModCtx): voi
         <button type="button" class="px-btn sm" id="sb-refresh">刷新</button>
       </div>
     </section>
+    ${
+      canResetLayerfs && sb.confirmAction === "reset_layerfs"
+        ? `<section class="fs-card sb-reset-confirm m-stagger" style="--row-i:1" role="alertdialog" aria-labelledby="sb-reset-confirm-title">
+             <div class="sb-reset-confirm-body">
+               <div class="sb-reset-confirm-title" id="sb-reset-confirm-title">确认重置 LayerFS 存储？</div>
+               <div class="sb-reset-confirm-desc">此操作会清空当前工作区 LayerFS 提交历史并切换到全新存储对象，但保留 <code>r2://</code> 持久文件。如需保留工作区文件，请先保存至 <code>r2://</code> 或下载到本地。</div>
+             </div>
+             <div class="m-row-right sb-reset-confirm-actions">
+               <button type="button" class="px-btn sm" id="sb-reset-layerfs-cancel">取消</button>
+               <button type="button" class="px-btn sm danger" id="sb-reset-layerfs-confirm">确认重置 LayerFS</button>
+             </div>
+           </section>`
+        : ""
+    }
     ${storageMode === "layerfs" ? renderLayerfsDiagnosticsHTML(sb.layerfsLastColdStart, sb.layerfsWarm, sb.subMounts) : ""}
     <div class="fs-canvas is-fill m-stagger" style="--row-i:2">
       <div class="fs-split is-fill sb-split">
@@ -675,6 +691,17 @@ export function renderSandbox(el: HTMLElement, state: D7State, ctx: ModCtx): voi
       return;
     }
     void ctx.sync.gcSandbox();
+  });
+  el.querySelector("#sb-reset-layerfs")?.addEventListener("click", () => {
+    sb.confirmAction = sb.confirmAction === "reset_layerfs" ? null : "reset_layerfs";
+    ctx.refresh();
+  });
+  el.querySelector("#sb-reset-layerfs-cancel")?.addEventListener("click", () => {
+    sb.confirmAction = null;
+    ctx.refresh();
+  });
+  el.querySelector("#sb-reset-layerfs-confirm")?.addEventListener("click", () => {
+    void ctx.sync.resetSandboxLayerfs();
   });
 
   const imgEl = el.querySelector<HTMLImageElement>(".sb-img-preview img");

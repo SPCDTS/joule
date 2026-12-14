@@ -213,6 +213,8 @@ export interface LayerfsWarmSummaryView {
 export interface LayerfsSummary {
   configured: boolean;
   storeKey: string;
+  storeEpoch?: number;
+  borrowed?: boolean;
   objects: number;
   bytes: number;
   maxBytes: number;

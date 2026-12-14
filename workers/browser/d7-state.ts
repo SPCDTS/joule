@@ -656,6 +656,8 @@ export interface D7State {
     scratchUpdatedAt: string;
     scratchExpiresAt: string;
     layerfsConfigured: boolean;
+    layerfsBorrowed: boolean;
+    layerfsStoreEpoch: number;
     layerfsObjects: number;
     layerfsBytes: number;
     layerfsMaxBytes: number;
@@ -668,7 +670,7 @@ export interface D7State {
     selectedKey: string | null;
     editing: boolean;
     draftText: string;
-    confirmAction: "stop" | "clear" | "gc" | null;
+    confirmAction: "stop" | "clear" | "gc" | "reset_layerfs" | null;
     containerStatus: string;
     sizeLabel: string;
     lifecycle: import("./types").SandboxLifecycleSnapshot | null;
@@ -1059,6 +1061,8 @@ export function createInitialState(): D7State {
       scratchUpdatedAt: "—",
       scratchExpiresAt: "—",
       layerfsConfigured: false,
+      layerfsBorrowed: false,
+      layerfsStoreEpoch: 0,
       layerfsObjects: 0,
       layerfsBytes: 0,
       layerfsMaxBytes: 0,

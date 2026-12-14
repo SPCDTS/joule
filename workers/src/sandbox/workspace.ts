@@ -1265,6 +1265,28 @@ export class WorkspaceManager {
       return { cleared: Boolean(row), reset };
     });
   }
+  private async clearOpsTimingAndEpoch(): Promise<void> {
+    this.deps.storage.sql.exec("DELETE FROM workspace_ops");
+    this.deps.storage.sql.exec("DELETE FROM workspace_cancelled_ops");
+    this.clearTimingState();
+    this.timingTracker.reset();
+    this.clearRuntimeState();
+    await this.deps.storage.delete(this.quotaRejectedKey()).catch(() => {});
+    await this.deps.storage.put(this.epochKey(), (await this.deps.storage.get<number>(this.epochKey()) ?? 0) + 1);
+  }
+  resetLayerfs<T>(onReset: () => Promise<T>): Promise<T> {
+    return this.serial(async () => {
+      this.clearRuntimeState();
+      if (this.mode() === "layerfs" && this.deps.runtimeReady()) {
+        await this.deps.runtime.layerfsUnmount?.({ discard: true }).catch(() => {});
+      }
+      this.ensureTables();
+      await this.deps.resetRuntime();
+      const result = await onReset();
+      await this.clearOpsTimingAndEpoch();
+      return result;
+    });
+  }
   purge(): Promise<{ clearedScratch: boolean; reset: boolean }> {
     return this.serial(async () => {
       if (this.mode() === "layerfs" && this.deps.runtimeReady()) await this.deps.runtime.layerfsUnmount?.().catch(() => {});
@@ -1275,13 +1297,8 @@ export class WorkspaceManager {
       await this.sweepPrefix(`${await this.resultsPrefix()}/`, 200, false, () => false);
       await this.deps.purgeLayerfs?.();
       this.deps.storage.sql.exec("DELETE FROM workspace_scratch");
-      this.deps.storage.sql.exec("DELETE FROM workspace_ops");
-      this.deps.storage.sql.exec("DELETE FROM workspace_cancelled_ops");
-      this.clearTimingState();
       await this.notifyScratchChanged();
-      this.timingTracker.reset();
-      this.clearRuntimeState();
-      await this.deps.storage.put(this.epochKey(), (await this.deps.storage.get<number>(this.epochKey()) ?? 0) + 1);
+      await this.clearOpsTimingAndEpoch();
       const reset = Boolean(await this.deps.resetRuntime());
       return { clearedScratch: Boolean(row), reset };
     });

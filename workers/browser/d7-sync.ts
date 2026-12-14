@@ -160,6 +160,7 @@ export interface D7SyncController {
   resetSandboxRuntime(): Promise<void>;
   clearSandboxScratch(): Promise<void>;
   gcSandbox(): Promise<void>;
+  resetSandboxLayerfs(): Promise<void>;
   loadMcp(): Promise<void>;
   mcpManageAction(action: "put" | "login" | "probe" | "activate" | "disable" | "remove", payload: Record<string, unknown>): Promise<void>;
   loginMcpServer(serverId: string): Promise<string | null>;
@@ -230,8 +231,9 @@ const ERROR_TEXT: Record<string, string> = {
   invalid_query: "查询参数无效",
   not_found: "目标记录不存在",
   mind_memory_conflict: "已存在相同内容的有效记忆",
-  sandbox_in_use: "沙箱仍有子任务在运行，暂不能回收",
+  sandbox_in_use: "沙箱仍有运行中子任务或未回收分支/快照，暂不能变更或重置",
   cannot_delete_default_sandbox: "默认 owner 工作区不可删除",
+  cannot_reset_borrowed_store: "借用父存储的子沙箱不支持重置 LayerFS 存储",
   unavailable: "当前服务暂不可用",
 };
 
@@ -1662,6 +1664,8 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     state.sandbox.scratchUpdatedAt = summary.scratch.updatedAt ? fmtClock(summary.scratch.updatedAt) : "—";
     state.sandbox.scratchExpiresAt = summary.scratch.expiresAt ? fmtClock(summary.scratch.expiresAt) : "—";
     state.sandbox.layerfsConfigured = Boolean(summary.layerfs?.configured);
+    state.sandbox.layerfsBorrowed = Boolean(summary.layerfs?.borrowed || activeRes?.parentSandboxId || activeRes?.branch);
+    state.sandbox.layerfsStoreEpoch = summary.layerfs?.storeEpoch ?? 0;
     state.sandbox.layerfsObjects = summary.layerfs?.objects ?? 0;
     state.sandbox.layerfsBytes = summary.layerfs?.bytes ?? 0;
     state.sandbox.layerfsMaxBytes = summary.layerfs?.maxBytes ?? 0;
@@ -3145,6 +3149,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
 
     async loadWorkspace(sandboxId?: string) {
       try {
+        state.sandbox.confirmAction = null;
         abortChannel("workspace");
         await loadWorkspace(sandboxId ?? state.sandbox.activeId);
         cb.flashCore();
@@ -3186,6 +3191,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
 
     async changeSandboxStorage(storage: "scratch" | "layerfs") {
       try {
+        state.sandbox.confirmAction = null;
         await api("PUT", wsPath("/storage", state.sandbox.activeId), { storage });
         await loadWorkspace(state.sandbox.activeId);
         cb.flashCore();
@@ -3283,6 +3289,19 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         cb.flashCore();
         cb.renderOpenModule("sandbox");
         cb.showToast("已完成 GC");
+      } catch (err) {
+        notifyError(err);
+      }
+    },
+
+    async resetSandboxLayerfs() {
+      try {
+        await api("POST", wsPath("/reset-layerfs", state.sandbox.activeId), {});
+        state.sandbox.confirmAction = null;
+        await loadWorkspace(state.sandbox.activeId);
+        cb.flashCore();
+        cb.renderOpenModule("sandbox");
+        cb.showToast("已重置 LayerFS 存储并切换至新实例");
       } catch (err) {
         notifyError(err);
       }
