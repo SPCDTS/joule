@@ -189,7 +189,7 @@ export interface DeliveryItem { id: string; createdAt: number; state: string; me
 export interface WorkspaceObject { key: string; bytes: number; uploadedAt: number }
 export type LayerfsCommitStatus = "committed" | "unchanged" | "skipped" | "failed" | "unknown";
 export interface LayerfsPercentileStats { count: number; windowCount: number; p50: number; p95: number; min: number; max: number; avg: number }
-export interface SandboxCliStepsView { dispatchMs?: number; recordsMs?: number; hostArgsMs?: number; storeOpenMs?: number; commitRpcMs?: number; closeStoresMs?: number; closeSessionsMs?: number }
+export interface SandboxCliStepsView { dispatchMs?: number; byNameMs?: number; recordsMs?: number; hostArgsMs?: number; storeOpenMs?: number; commitRpcMs?: number; closeStoresMs?: number; closeSessionsMs?: number }
 export interface SandboxResourceSnapshotView {
   capturedAt?: number;
   helperUserCpuMs?: number;
@@ -240,7 +240,7 @@ export interface LayerfsColdStartView {
 }
 export type WarmBreakdownKey =
   | "containerMs" | "execRequestMs" | "ipcMs" | "startupMs" | "helperMs" | "commandMs" | "resolveMs" | "ioMs" | "cliMs" | "daemonMs"
-  | "dispatchMs" | "recordsMs" | "hostArgsMs" | "storeOpenMs" | "commitRpcMs" | "closeStoresMs" | "closeSessionsMs"
+  | "dispatchMs" | "byNameMs" | "recordsMs" | "hostArgsMs" | "storeOpenMs" | "commitRpcMs" | "closeStoresMs" | "closeSessionsMs"
   | "cgroupMemKb" | "daemonRssKb";
 export interface LayerfsWarmGroupView {
   count: number; windowCount: number; failedCount: number; commitCounts: Record<LayerfsCommitStatus, number>;

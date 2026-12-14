@@ -551,7 +551,7 @@ describe("layerfs cold/warm timing aggregation and bounded storage", () => {
       commitDetail: {
         helperMs: 25,
         cliMs: 22,
-        cliSteps: { dispatchMs: 1, recordsMs: 2, hostArgsMs: 1, storeOpenMs: 6, commitRpcMs: 9, closeStoresMs: 1, closeSessionsMs: 2 },
+        cliSteps: { dispatchMs: 1, byNameMs: 1.2, recordsMs: 2, hostArgsMs: 1, storeOpenMs: 6, commitRpcMs: 9, closeStoresMs: 1, closeSessionsMs: 2 },
         resources: { capturedAt: 1001, cgroupMemoryBytes: 64 * 1024 * 1024, daemonPid: 42, daemonRssKb: 16384 },
       },
     });
@@ -569,7 +569,7 @@ describe("layerfs cold/warm timing aggregation and bounded storage", () => {
         helperMs: 62,
         cliMs: 58,
         traceReadMs: 0.2,
-        cliSteps: { dispatchMs: 1.5, recordsMs: 2.5, hostArgsMs: 1, storeOpenMs: 8, commitRpcMs: 41, closeStoresMs: 1, closeSessionsMs: 3 },
+        cliSteps: { dispatchMs: 1.5, byNameMs: 3.5, recordsMs: 2.5, hostArgsMs: 1, storeOpenMs: 8, commitRpcMs: 41, closeStoresMs: 1, closeSessionsMs: 3 },
         resources: { capturedAt: 2001, cgroupMemoryBytes: 96 * 1024 * 1024, cgroupMemoryPeakBytes: 128 * 1024 * 1024, daemonPid: 42, daemonRssKb: 20480 },
       },
       samplingOverheadMs: 0.3,
@@ -577,6 +577,7 @@ describe("layerfs cold/warm timing aggregation and bounded storage", () => {
     const summary = summarizeWarmTiming(state)!;
     expect(summary.commitModes).toEqual({ inline: 0, separate: 1, skipped: 0 });
     expect(summary.lastResources).toMatchObject({ daemonPid: 42, daemonRssKb: 20480, cgroupMemoryPeakBytes: 128 * 1024 * 1024 });
+    expect(summary.byOperation.exec?.breakdown.byNameMs?.p50).toBe(3.5);
     expect(summary.byOperation.exec?.breakdown.storeOpenMs?.p50).toBe(8);
     expect(summary.byOperation.exec?.breakdown.commitRpcMs?.p50).toBe(41);
     expect(summary.byOperation.exec?.breakdown.closeSessionsMs?.p50).toBe(3);

@@ -31,6 +31,7 @@ export type MountTiming = Static<typeof mountTimingSchema> & { containerMs?: num
 
 export const CliStepsSchema = Type.Object({
   dispatchMs: Type.Optional(ms),
+  byNameMs: Type.Optional(ms),
   recordsMs: Type.Optional(ms),
   hostArgsMs: Type.Optional(ms),
   storeOpenMs: Type.Optional(ms),
