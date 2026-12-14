@@ -405,6 +405,7 @@ export function parseLayerfsTraceSteps(raw, cliMs) {
   if (typeof raw !== "string" || !raw) return undefined;
   const sums = {
     dispatchMs: 0,
+    byNameMs: 0,
     recordsMs: 0,
     hostArgsMs: 0,
     storeOpenMs: 0,
@@ -427,6 +428,7 @@ export function parseLayerfsTraceSteps(raw, cliMs) {
     if ((op === "close" || !op) && step === "stores") { sums.closeStoresMs += durMs; matched++; }
     else if ((op === "close" || !op) && step === "sessions") { sums.closeSessionsMs += durMs; matched++; }
     else if (step === "dispatch") { sums.dispatchMs += durMs; matched++; }
+    else if (step === "by_name") { sums.byNameMs += durMs; matched++; }
     else if (step === "records") { sums.recordsMs += durMs; matched++; }
     else if (step === "host_args") { sums.hostArgsMs += durMs; matched++; }
     else if (step === "store_open") { sums.storeOpenMs += durMs; matched++; }
@@ -441,6 +443,7 @@ export function parseLayerfsTraceSteps(raw, cliMs) {
     }
   }
   if (typeof cliMs === "number" && Number.isFinite(cliMs) && cliMs >= 0) {
+    // 差值口径：CLI 总耗时扣除已识别 LAYERFS_TRACE_STEP 步骤后的剩余时长（包含 daemon RPC 与未打点启动/收尾耗时），并非 daemon 内部直接计时。
     out.commitRpcMs = roundMs(Math.max(0, cliMs - accounted));
   }
   return Object.keys(out).length ? out : undefined;
@@ -470,12 +473,27 @@ function parseNonNegInt(text) {
   return Number.isSafeInteger(n) && n >= 0 ? n : undefined;
 }
 
-function collectDaemonProcStats({ procDir = "/proc", daemonRoot = "/var/lib/layerfs/sandbox/linux-host/daemon" } = {}) {
+function collectDaemonProcStats({ procDir = "/proc", daemonRoot = "/var/lib/layerfs/sandbox/host/daemon", mountName } = {}) {
   let dirs;
   try { dirs = readdirSync(daemonRoot, { withFileTypes: true }); } catch { return undefined; }
-  for (const entry of dirs.slice(0, 8)) {
-    if (!entry.isDirectory()) continue;
-    const rawRec = readTextBoundedSync(path.join(daemonRoot, entry.name, "record.json"), 8192);
+  const seen = new Set();
+  const candidates = [];
+  if (isMountNameValid(mountName) && !mountName.startsWith(".")) {
+    seen.add(mountName);
+    candidates.push(mountName);
+  }
+  if (!seen.has("ws")) {
+    seen.add("ws");
+    candidates.push("ws");
+  }
+  for (const entry of dirs) {
+    if (!entry.isDirectory() || entry.name.startsWith(".") || seen.has(entry.name)) continue;
+    seen.add(entry.name);
+    candidates.push(entry.name);
+    if (candidates.length >= 10) break;
+  }
+  for (const dirName of candidates) {
+    const rawRec = readTextBoundedSync(path.join(daemonRoot, dirName, "record.json"), 8192);
     if (!rawRec) continue;
     let pid;
     try { pid = JSON.parse(rawRec)?.pid; } catch { continue; }
@@ -505,7 +523,7 @@ function collectDaemonProcStats({ procDir = "/proc", daemonRoot = "/var/lib/laye
   return undefined;
 }
 
-export function collectResourceSnapshot({ includeDaemon = false, cgroupDir = "/sys/fs/cgroup", procDir = "/proc", daemonRoot = "/var/lib/layerfs/sandbox/linux-host/daemon" } = {}) {
+export function collectResourceSnapshot({ includeDaemon = false, cgroupDir = "/sys/fs/cgroup", procDir = "/proc", daemonRoot = "/var/lib/layerfs/sandbox/host/daemon", mountName } = {}) {
   const out = { capturedAt: Date.now() };
   try {
     const ru = process.resourceUsage();
@@ -537,7 +555,7 @@ export function collectResourceSnapshot({ includeDaemon = false, cgroupDir = "/s
     }
   }
   if (includeDaemon) {
-    const d = collectDaemonProcStats({ procDir, daemonRoot });
+    const d = collectDaemonProcStats({ procDir, daemonRoot, mountName });
     if (d) Object.assign(out, d);
   }
   return Object.keys(out).length > 1 ? out : undefined;
@@ -655,7 +673,7 @@ export function createSandboxRuntime({
   execRegistryDir = path.join(os.tmpdir(), ".sandbox-exec"),
   cgroupDir = "/sys/fs/cgroup",
   procDir = "/proc",
-  daemonRoot = path.join(layerfsRoot, "sandbox", "linux-host", "daemon"),
+  daemonRoot = path.join(layerfsRoot, "sandbox", "host", "daemon"),
 } = {}) {
   let traceSeq = 0;
   const stripLayerfsEnv = record => Object.fromEntries(Object.entries(record).filter(([k]) => !k.startsWith("LAYERFS_")));
@@ -874,7 +892,7 @@ export function createSandboxRuntime({
     const startupMs = finiteMs(_startupMs);
     const buildTiming = (helperMs, includeResources = false) => {
       if (timing !== true) return {};
-      const resources = includeResources ? collectResourceSnapshot({ includeDaemon: isLayerfs, cgroupDir, procDir, daemonRoot }) : undefined;
+      const resources = includeResources ? collectResourceSnapshot({ includeDaemon: isLayerfs, cgroupDir, procDir, daemonRoot, mountName: defaultMountName }) : undefined;
       return { timing: { helperMs, commandMs, ...(startupMs !== undefined ? { startupMs } : {}), ...(resources ? { resources } : {}) } };
     };
     if (res.timedOut || res.aborted || res.code === null) return { ...res, ...buildTiming(roundMs(performance.now() - helperStart), true) };
@@ -1283,7 +1301,7 @@ export function createSandboxRuntime({
         const cliMs = roundMs(performance.now() - cliStart);
         const startupMs = finiteMs(_startupMs);
         const cliSteps = wantTiming ? parseLayerfsTraceSteps(rawTrace, cliMs) : undefined;
-        const resources = wantTiming ? collectResourceSnapshot({ includeDaemon: isLayerfs, cgroupDir, procDir, daemonRoot }) : undefined;
+        const resources = wantTiming ? collectResourceSnapshot({ includeDaemon: isLayerfs, cgroupDir, procDir, daemonRoot, mountName }) : undefined;
         const code = error?.message === "sandbox_unavailable" ? "operation_unknown" : "persistence_failed";
         return {
           ok: false,
@@ -1318,7 +1336,7 @@ export function createSandboxRuntime({
       const effectiveCliMs = reportedCliMs ?? cliMs;
       const startupMs = finiteMs(_startupMs);
       const cliSteps = wantTiming ? parseLayerfsTraceSteps(rawTrace, effectiveCliMs) : undefined;
-      const resources = wantTiming ? collectResourceSnapshot({ includeDaemon: isLayerfs, cgroupDir, procDir, daemonRoot }) : undefined;
+      const resources = wantTiming ? collectResourceSnapshot({ includeDaemon: isLayerfs, cgroupDir, procDir, daemonRoot, mountName }) : undefined;
       const commitTiming = wantTiming ? {
         timing: {
           helperMs: roundMs(performance.now() - helperStart),
@@ -1354,11 +1372,11 @@ export function createSandboxRuntime({
   }
 
   async function sandboxStats() {
-    const resources = collectResourceSnapshot({ includeDaemon: isLayerfs, cgroupDir, procDir, daemonRoot });
+    const resources = collectResourceSnapshot({ includeDaemon: isLayerfs, cgroupDir, procDir, daemonRoot, mountName: defaultMountName });
     if (!isLayerfs) {
       return { ...(resources ? { resources } : {}) };
     }
-    const res = await runLayerfs(["sandbox", "get", "linux-host", "--with", "stats", "--json"], { allowFail: true, timeoutMs: 3_000 });
+    const res = await runLayerfs(["sandbox", "get", "host", "--with", "stats", "--json"], { allowFail: true, timeoutMs: 3_000 });
     const stats = res.ok ? parseSandboxDaemonStats(res.data) : undefined;
     return {
       ...(stats ? { stats } : {}),

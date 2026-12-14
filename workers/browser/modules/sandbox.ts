@@ -130,10 +130,11 @@ function formatCliStepsTokens(detail?: LayerfsOpDetailView): string {
   if (!s) return "";
   const parts: string[] = [];
   if (s.dispatchMs !== undefined) parts.push(`dispatch ${fmtMs(s.dispatchMs)}`);
+  if (s.byNameMs !== undefined) parts.push(`byName ${fmtMs(s.byNameMs)}`);
   if (s.recordsMs !== undefined) parts.push(`records ${fmtMs(s.recordsMs)}`);
   if (s.hostArgsMs !== undefined) parts.push(`hostArgs ${fmtMs(s.hostArgsMs)}`);
   if (s.storeOpenMs !== undefined) parts.push(`storeOpen ${fmtMs(s.storeOpenMs)}`);
-  if (s.commitRpcMs !== undefined) parts.push(`commitRpc ${fmtMs(s.commitRpcMs)}`);
+  if (s.commitRpcMs !== undefined) parts.push(`commitRpc(余) ${fmtMs(s.commitRpcMs)}`);
   if (s.closeStoresMs !== undefined) parts.push(`closeStores ${fmtMs(s.closeStoresMs)}`);
   if (s.closeSessionsMs !== undefined) parts.push(`closeSess ${fmtMs(s.closeSessionsMs)}`);
   return parts.join(" · ");
@@ -198,8 +199,9 @@ function renderWarmGroupRow(label: string, group: LayerfsWarmGroupView): string 
   const split = [
     b.startupMs ? `启动 P50 ${fmtMs(b.startupMs.p50)}` : "",
     b.cliMs ? `CLI P50 ${fmtMs(b.cliMs.p50)}` : "",
+    b.byNameMs ? `byName ${fmtMs(b.byNameMs.p50)}` : "",
     b.storeOpenMs ? `open ${fmtMs(b.storeOpenMs.p50)}` : "",
-    b.commitRpcMs ? `rpc ${fmtMs(b.commitRpcMs.p50)}` : "",
+    b.commitRpcMs ? `rpc(余) ${fmtMs(b.commitRpcMs.p50)}` : "",
     b.closeSessionsMs ? `close ${fmtMs(b.closeSessionsMs.p50)}` : "",
     b.daemonMs ? `daemon P50 ${fmtMs(b.daemonMs.p50)}` : "",
     b.ioMs ? `I/O P50 ${fmtMs(b.ioMs.p50)}` : "",

@@ -239,7 +239,7 @@ function fixtures(messages, groupMessages, commitSha) {
               phases: { reset: 8, credentials: 6, mount: 310, execute: 52, commit: 36 },
               helper: { ms: 295, startupMs: 45, containerMs: 4, execRequestMs: 6, ipcMs: 10, steps: [{ name: "mount", ms: 180, spans: [] }] },
               executeDetail: { containerMs: 1, execRequestMs: 4, ipcMs: 7, startupMs: 28, helperMs: 12, commandMs: 8 },
-              commitDetail: { containerMs: 1, execRequestMs: 3, ipcMs: 5, startupMs: 22, helperMs: 5, cliMs: 27, cliSteps: { dispatchMs: 1, recordsMs: 2, hostArgsMs: 1, storeOpenMs: 5, commitRpcMs: 15, closeStoresMs: 1, closeSessionsMs: 2 }, daemonMs: 14 },
+              commitDetail: { containerMs: 1, execRequestMs: 3, ipcMs: 5, startupMs: 22, helperMs: 5, cliMs: 27, cliSteps: { dispatchMs: 1, byNameMs: 3, recordsMs: 2, hostArgsMs: 1, storeOpenMs: 5, commitRpcMs: 12, closeStoresMs: 1, closeSessionsMs: 2 }, daemonMs: 14 },
               commitStatus: "unchanged", committed: false, commitMode: "inline", samplingOverheadMs: 1,
             },
             warm: {
@@ -538,7 +538,9 @@ async function test({ call, evaluate, errors }) {
   assert.match(await evaluate(() => document.querySelector(".sb-layerfs-diag").textContent), /无变更 2/);
   assert.match(await evaluate(() => document.querySelector(".sb-layerfs-diag").textContent), /内联 exec\+commit/);
   assert.match(await evaluate(() => document.querySelector(".sb-layerfs-diag").textContent), /daemon #102/);
+  assert.match(await evaluate(() => document.querySelector(".sb-layerfs-diag").textContent), /byName 3 ms/);
   assert.match(await evaluate(() => document.querySelector(".sb-layerfs-diag").textContent), /storeOpen 5 ms/);
+  assert.match(await evaluate(() => document.querySelector(".sb-layerfs-diag").textContent), /commitRpc\(余\) 12 ms/);
   await assertNoOverflow("desktop-sandbox-layerfs");
 
   // 7. Chat: trace drawer, compact POST, WS live invalidation, scroll-up preservation & thread switch bottom pinning
