@@ -5,7 +5,7 @@ import { defineExtension, defineTool, section, type ToolExecutionApi, type ToolE
 import { Check } from "typebox/value";
 import type { SandboxDO } from "../sandbox/do";
 import { CreateResourceSchema, ResourceIdSchema, ResourceListSchema, SandboxResourceSchema } from "../sandbox/resources";
-import { CLOUDFLARE_INSTRUCTIONS, CLOUDFLARE_RESOURCE_INSTRUCTIONS, decodeFileRead, EXEC_MAX_TIMEOUT_MS, formatBashOutput, isUnexpectedSandboxFailure, normalizeToolPath, OUT_ROOT, SCRATCH_ROOT, sandboxFailure, WORKSPACE_ROOT, type SandboxFailure, type ReadResult } from "../sandbox/client";
+import { CLOUDFLARE_INSTRUCTIONS, CLOUDFLARE_RESOURCE_INSTRUCTIONS, decodeFileRead, EXEC_MAX_TIMEOUT_MS, formatBashOutput, formatSandboxFailure, isUnexpectedSandboxFailure, normalizeToolPath, OUT_ROOT, SCRATCH_ROOT, sandboxFailure, WORKSPACE_ROOT, type SandboxFailure, type ReadResult } from "../sandbox/client";
 
 type SandboxApi = Pick<SandboxDO, "exec" | "readFile" | "writeFile" | "editFile" | "readObject">;
 type WorkspaceReadInput = NonNullable<Parameters<SandboxApi["readFile"]>[1]> & { workspace: string; path: string };
@@ -20,22 +20,6 @@ type CodingDeps = {
   onError?(info: { kind: CodingAuditKind; code: SandboxFailure; error: unknown; ms: number; sandboxId?: string }, api: ToolExecutionApi, context: Context): void | Promise<void>;
 };
 const DEFAULT_TIMEOUT_S = 60, NOT_ALLOWED = "本回合无权使用沙箱工具。";
-const FAILURES: Record<SandboxFailure, string> = {
-  workspace_quota: "操作被拒绝：/scratch 归档单次非缓存内容最多 32MiB / 5000 个文件且禁符号链接（写入单文件上限 10MiB）；临时大文件、下载或含软链目录请放 /tmp，大交付物放 /out 或 r2://；容器已重置，未提交变更已丢弃。",
-  persistence_failed: "命令已执行，但持久化失败；文件变更未确认，不能当作成功，也不要盲目重跑有副作用的命令。",
-  operation_unknown: "命令结果不确定，系统不会自动重新运行；请先检查外部副作用与已提交文件。",
-  operation_expired: "该操作早已执行，详细结果已过期；不会重新运行。", operation_conflict: "同一个操作ID不能执行不同参数。", workspace_conflict: "工作区状态冲突，请重试。",
-  blob_corrupt: "文件校验失败，操作未提交。", sandbox_unavailable: "沙箱容器暂时起不来，请稍后再试；一直不行就告诉主人。",
-  path_denied: `路径只能在 ${SCRATCH_ROOT}、${WORKSPACE_ROOT} 或 ${OUT_ROOT} 下，也不能经符号链接指到外面。`,
-  not_found: "文件或目录不存在；若是目录或不确定文件名，请先用 r2_list（r2://）或 bash 的 ls（容器路径）列出目录，禁止反复猜测文件名。", is_directory: "这是目录；容器路径用 bash 的 ls 查看，r2:// 持久目录用 r2_list({prefix}) 列出内容。", not_a_directory: "工作目录不存在或不是目录。",
-  binary_file: "这是非图片二进制文件；可以用 bash（file、xxd 等）查看。", too_large: "文件超过 10 MiB；用 bash 的 head、tail、grep 分段查看。",
-  output_limit: "输出超出限制。", skill_deps_install_failed: "技能 npm 依赖安装失败。", skill_markdown_missing: "技能目录缺少 SKILL.md。",
-  skill_too_many_files: "技能目录文件数超过上限。", skill_too_large: "SKILL.md 超过大小上限。", file_too_large: "技能附件超过单文件大小上限。",
-  files_too_large: "技能附件总大小超过上限。", skill_binary_file: "技能目录仅允许 UTF-8 文本文件，禁止二进制或 NUL 字节。",
-  offset_out_of_range: "offset 超过了文件总行数。", edit_not_found: "有一处 oldText 在文件里找不到；先 read 确认原文（含空白与缩进）。",
-  edit_ambiguous: "有一处 oldText 在文件里出现不止一次；带上更多上下文让它唯一。", edit_overlap: "几处 edits 互相重叠；合并成一处。",
-  permission_denied: "没有权限。", layerfs_unconfigured: "持久化 LayerFS 存储尚未完成绑定或密钥配置。", invalid_request: "参数无效。", sandbox_error: "沙箱返回了意外错误。",
-};
 export const SandboxReadOutput = Type.Union([
   Type.Object({ kind: Type.Literal("text"), text: Type.String() }, { additionalProperties: false }),
   Type.Object({ kind: Type.Literal("image"), image: Type.Object({ type: Type.Literal("image"), data: Type.String(), mimeType: Type.String() }, { additionalProperties: false }) }, { additionalProperties: false }),
@@ -66,8 +50,7 @@ function codingTool<P extends TSchema>(deps: CodingDeps, { kind, audit, run, ...
       const code = sandboxFailure(error), ms = Date.now() - started;
       await deps.record(kind, { result: code, ...before, ms });
       if (isUnexpectedSandboxFailure(code)) await Promise.resolve(deps.onError?.({ kind, code, error, ms, ...(sandboxId ? { sandboxId } : {}) }, api, context)).catch(() => {});
-      const detail = code === "workspace_quota" && error instanceof Error && error.message.includes(":") ? `\n${error.message.slice(error.message.indexOf(":") + 1, 1800)}` : "";
-      return text(`${code}：${FAILURES[code]}${detail}`, true);
+      return text(formatSandboxFailure(code, error), true);
     }
   } });
 }

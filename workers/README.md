@@ -80,12 +80,12 @@ ScheduleDO 管理定时规则、下次触发和运行状态；EventsDO 管理外
 
 ## 验证
 
-从仓库根运行 `npm run check`，会依次执行：
+从仓库根运行 `npm run check`，由 `scripts/run-check.mjs` 先构建管理台资源与 `runner` 产物，再并行执行：
 
 1. `workers`（服务端与浏览器端）与 `runner` 的 TypeScript 类型检查。
 2. `npm run test:ci`（仓库脚本单测与测试卫生门禁）。
-3. `vitest run`，覆盖 `node` 池纯逻辑与 `workers` 池 Worker / DO 业务与权限（本机默认 2 并发，CI 3 并发）。
+3. `vitest run`，覆盖 `node` 池纯逻辑与 `workers` 池 Worker / DO 业务与权限（本机按 CPU 自适应 2～6 并发，可用 `VITEST_MAX_WORKERS` 覆盖，CI 3 并发）。
 4. `npm run test:node`，运行 `workers/test/*.node.mjs`（管理台 UI、部署配置、沙箱脚本与登录助手等）与 `runner` 测试。
-5. `runner` 构建（guest 执行器、WSB 启动助手与 Cua 反向桥）及 Wrangler 默认开发配置（`wrangler.jsonc`）与 `tail-consumer` 的 dry-run 打包检查，不发布容器。
+5. Wrangler 默认开发配置（`wrangler.jsonc`）与 `tail-consumer` 的 dry-run 打包检查，不发布容器。
 
 `vitest.config.ts` 通过 `@cloudflare/vitest-plugin`（`wrangler.test.jsonc`）运行 `workers` 池以匹配部署兼容日期。锁文件中的运行时版本保持原样；更换测试工具版本需要单独验证。CI 使用 Ubuntu 与 Node.js 24。

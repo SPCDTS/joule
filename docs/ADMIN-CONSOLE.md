@@ -29,7 +29,7 @@
 
 ## 2. 管理 HTTP 接口
 
-所有数据与写接口均要求 `Authorization: Bearer <ADMIN_TOKEN>` 或经 `POST /admin/session` 签发的 `__Host-joule_admin` `HttpOnly` 会话票据 + `X-Joule-Admin: 1` 同源头（静态壳 `/admin/`、`/admin/app.<hash>.js`、`/admin/chunks/*`、下载助手与公开回调页除外；会话查询与退出走 `GET/DELETE /admin/session`）：
+所有数据与写接口均要求 `Authorization: Bearer <ADMIN_TOKEN>` 或经 `POST /admin/session` 签发的 `__Host-joule_admin` `HttpOnly` 会话票据 + `X-Joule-Admin: 1` 同源头（静态壳 `/admin/`、`/admin/app.<hash>.js`、`/admin/modules.<hash>.css`、`/admin/chunks/*`、下载助手与公开回调页除外；会话查询与退出走 `GET/DELETE /admin/session`）：
 
 | 分组 | 接口 | 用途 |
 | --- | --- | --- |
@@ -54,12 +54,14 @@
 - `phases.mount` 包含容器拉起和挂载助手返回的全过程。`helper.containerMs` 与 `helper.execRequestMs` 是取得容器和发起首次执行的接口耗时。平台可能延后实际启动，不能据此单独计算镜像拉取时间。`helper.ms` 是容器内挂载助手用时，差额还含进程启动与通信。
 - `helper.steps` 按 CLI 顺序记录 `name` 和 `ms`。每步的 `spans` 只记录固定的 `name` 和微秒数 `us`，每步至多 24 条。连通性探测 `probe` 包含并行的 R2 探测和存储检查。daemon 就绪过程可能包含远程打开、本地目录同步和租约。父子耗时、重叠子阶段不能相加。缺失读数不代表零耗时。
 
+当挂载助手返回结构化的 `workspace_setup_failed` 时，`lastColdStart.setupFailure` 保留通过白名单验证的失败步骤、上个完成步骤、错误分类和各步耗时。此时没有用户操作执行与提交计时。无法校验的诊断会被丢弃。
+
 ## 3. 代码结构与构建
 
 | 模块 | 职责 |
 | --- | --- |
-| `workers/browser/index.html`、`admin.css`、`modules/*.css` | 空间管理台静态页面壳与样式（构建时由 esbuild 压缩 CSS 并内联生成 `ADMIN_PAGE_HTML`） |
-| `workers/browser/{main,d7-app,d7-state,d7-sync,d7-modules,d7-pixel,api,ops-format}.ts` 与 `workers/browser/modules/*.ts` | 空间画布引擎、全局状态、后台同步控制器、11 个功能模块、响应契约校验与农历/RRULE 格式化（经 `tsconfig.browser.json` 严格检查，由 `workers/scripts/build-admin.mjs` 代码分割打包为 `ADMIN_ASSETS`） |
+| `workers/browser/index.html`、`admin.css`、`modules.css`、`modules/*.css` | 空间管理台静态页面壳与样式（`admin.css` 由 esbuild 压缩并内联生成 `ADMIN_PAGE_HTML`，`modules.css` 与 `modules/*.css` 打包为 `/admin/modules.<hash>.css` 放入 `ADMIN_ASSETS` 并受 `style-src 'self'` 放行） |
+| `workers/browser/{main,d7-app,d7-state,d7-sync,d7-modules,d7-pixel,api,ops-format,types}.ts` 与 `workers/browser/modules/*.ts` | 空间画布引擎、全局状态、后台同步控制器、11 个功能模块、响应契约校验与农历/RRULE 格式化（经 `tsconfig.browser.json` 严格检查，由 `workers/scripts/build-admin.mjs` 代码分割打包为 `ADMIN_ASSETS`） |
 | `workers/src/admin/routes.ts`、`cua-mail-routes.ts` 及子路由 | 统一 Bearer / `HttpOnly` 会话票据鉴权、参数校验与 DO RPC 转发 |
 | `workers/src/requests/` | `capture.ts`（模型请求、脱敏快照与工具执行追踪采集）、`do.ts`（SQLite 索引、聚合、回合轨迹与保留清理）、`live-hub.ts`（`/admin/live` 实时推送中心）、`types.ts`（数据结构定义） |
 
@@ -71,7 +73,7 @@
 - **Agent 自观测（仅主人权限）**：仅在 `owner` 命名空间注入 Code Mode `runtime-ops` 命名空间（`tools.ops_health`、`tools.ops_usage`、`tools.ops_requests`、`tools.ops_inspect`、`tools.ops_logs` 及沙箱资源工具）。SQL 层默认过滤当前回合自身请求以避免递归干扰；单次输出限 48 KB，跨会话记录强制仅返回摘要。
 - **模型自管理（仅主人权限）**：在主人会话确证 `owner` 的非 `subagent` 交互消息回合中，主 agent 可通过 `codemode`（`model` 命名空间下的 `tools.model_manage`）查询可用模型目录（含推理能力标记）、切换自身模型（`target='self'`）、子任务默认模型（`target='subagent'` / `'both'` / `inheritSelf=true` / `subagentId`）、后台轻量模型（`target='background'`）或开关 `replyGuard`。主线程也可在 `subagent` 的 `spawn` / `message` / `set_model` 中按实例指定或切换子任务模型；子 agent 自身、子任务汇报回合、群聊、非主人成员与自动事件或定时回合一律禁止或隔离，变更记入 `model_change` 审计事件。
 - **拓扑简介**：父 agent 在 `spawn` 填写 `summary`（建议 15 到 30 字）；子 agent 在工具调用前写首行 `【进度】...`，最终回答以 `【结果】...` 开头（向父线程汇报时自动剥离前缀），展示限 60 字并脱敏。
-- **实时推送与按需轮询**：页面可见时通过 `/admin/live` WebSocket 接收实时推送（80ms 主题防抖合并刷新）；WS 连接时兜底健康与总览轮询维持低频心跳，WS 断线时按指数退避重连，并在页面可见且已登录时定期轮询 `/admin/health`（隐藏或登出后停止）。
+- **实时推送与按需轮询**：页面可见时通过 `/admin/live` WebSocket 接收实时推送（80ms 主题防抖合并刷新），并在页面可见且已登录时每 60 秒轮询一次 `/admin/health`；WS 断线时按指数退避重连，同时启用 2.5～10 秒回退轮询刷新总览、健康与当前打开模块；页面隐藏或登出后立即停止上述轮询与重连定时器。
 - **网页通道隔离**：网页输入仅开放 `owner` 会话（写入 `inbound`，`reply_channel = "web"`、`user_id = "owner"`），不进入 IM `messages`、`outbox`；只有 `owner` 直连消息（网页与主人 IM 私聊）可进入自动记忆抽取并写入全局 `MindDO`；同一子任务不允许跨回复入口追加指令。
 - **视觉规范**：系统中文无衬线字体、`tabular-nums` 等宽数字、动态内容使用 `escapeHtml` 或 `textContent` 转义；桌面端空间画布支持缩放平移，窄屏（820px 及以下）切换响应式全宽模块舞台，保持零横向溢出。
 
@@ -93,6 +95,6 @@ Joule 采用单主人单会话架构，所有渠道共享 `owner` 会话的静�
 
 域名接入后，在「事件源 → Joule 邮箱」填写前缀并点击「+」创建邮箱。例如在 `mail.example.com` 下创建 `joule` 后，可把 `joule@mail.example.com` 交给联系人。同名地址已有其他邮件路由时，管理台会提示换名。[域名与令牌配置](DEPLOY.md#启用-joule-邮箱)
 
-在邮箱选择器切换地址即可查看收发历史、点击「写信」或点击「回复」回信。点击一封邮件可读正文、查看附件名称并点击「↓ .eml」下载含附件的完整邮件。单封来信支持到 25 MiB，4 MiB 以内提供正文预览。列表中的「已提交」表示 Cloudflare 已接受投递；「结果待核」可通过 Cloudflare 的发信活动日志核对。
+在「事件源 → Joule 邮箱」切换地址即可查看收发历史、点击「写信」或点击「回复」回信。点击一封邮件可读正文、查看附件名称并点击「↓ .eml」下载含附件的完整邮件。单封来信支持到 25 MiB，4 MiB 以内提供正文预览。列表中的「已提交」表示 Cloudflare 已接受投递；「结果待核」可通过 Cloudflare 的发信活动日志核对。
 
 原件保存在现有私有 R2 桶的 `joule/v1/mail/owner/` 下，邮箱列表和邮件索引由 EventsDO 的 SQLite 保存。主人可以在管理台或私聊会话中让 Joule 通过 `mail_read` 与 `codemode`（`mail` 命名空间）查看邮箱、发信或回信。陌生或外部联系人的来信经 `owner` 会话的 `external` 外部来信受限模式接收入站，通过 `external_action(action="mail_reply")` 原路回信并附带 `X-Joule-Loop: 1` 与每发件人每小时 5 次回信频控，同时向主人摘要汇报。

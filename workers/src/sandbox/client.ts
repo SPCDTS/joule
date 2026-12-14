@@ -1,6 +1,8 @@
-import type { MountTiming } from "./startup";
+import type { MountTiming } from "./mount-profile";
 import type { DirectoryBackupRecord } from "@cloudflare/sandbox";
 import { Buffer } from "node:buffer";
+import { Type, type Static } from "typebox";
+import { Check } from "typebox/value";
 import { imageMime } from "../media/model";
 import { classifyError } from "../shared/diagnostics";
 import { containsSecret } from "../shared/redact";
@@ -14,7 +16,7 @@ export const workspaceInstanceFor = (storage: WorkspaceStorageKind, scratchInsta
 export const SANDBOX_FAILURES = [
   "sandbox_unavailable", "path_denied", "not_found", "is_directory", "not_a_directory", "binary_file", "too_large", "output_limit",
   "skill_deps_install_failed", "skill_markdown_missing", "skill_too_many_files", "skill_too_large", "file_too_large", "files_too_large", "skill_binary_file",
-  "workspace_quota", "persistence_failed", "operation_unknown", "operation_expired", "operation_conflict", "workspace_conflict", "blob_corrupt",
+  "workspace_quota", "workspace_setup_failed", "persistence_failed", "operation_unknown", "operation_expired", "operation_conflict", "workspace_conflict", "blob_corrupt",
   "offset_out_of_range", "edit_not_found", "edit_ambiguous", "edit_overlap", "permission_denied", "layerfs_unconfigured", "invalid_request", "sandbox_error",
 ] as const;
 export type SandboxFailure = typeof SANDBOX_FAILURES[number];
@@ -22,8 +24,127 @@ export const sandboxFailure = (error: unknown): SandboxFailure => {
   const code = error instanceof Error ? error.message.split(":")[0] : undefined;
   return SANDBOX_FAILURES.find(item => item === code) ?? "sandbox_error";
 };
-const UNEXPECTED_SANDBOX_FAILURES = new Set<SandboxFailure>(["sandbox_error", "sandbox_unavailable", "persistence_failed", "blob_corrupt", "operation_unknown"]);
+const UNEXPECTED_SANDBOX_FAILURES = new Set<SandboxFailure>(["sandbox_error", "sandbox_unavailable", "workspace_setup_failed", "persistence_failed", "blob_corrupt", "operation_unknown"]);
 export const isUnexpectedSandboxFailure = (code: SandboxFailure): boolean => UNEXPECTED_SANDBOX_FAILURES.has(code);
+
+export const WORKSPACE_SETUP_STEPS = ["prepare", "home", "machine", "connect", "attach", "project", "branch", "mount", "verify"] as const;
+export const WORKSPACE_SETUP_ERROR_CLASSES = [
+  "timeout", "signaled", "binary_missing", "fs_permission", "fs_not_found", "fs_io",
+  "mount_not_present", "fuse_error", "network_error", "invalid_json", "nonzero_exit",
+  "cli_unavailable", "cli_auth", "cli_not_found", "cli_conflict", "cli_busy",
+  "cli_invalid_input", "cli_cancelled", "cli_quota", "cli_precondition", "cli_internal", "cli_other", "unknown",
+] as const;
+export const WORKSPACE_SETUP_CONNECTION_STEPS = ["store", "transport", "auth", "r2", "bucket", "bootstrap", "metadata", "probe", "other"] as const;
+
+export const WorkspaceSetupStepSchema = Type.Enum(WORKSPACE_SETUP_STEPS);
+export const WorkspaceSetupLastCompletedStepSchema = Type.Enum(["none", ...WORKSPACE_SETUP_STEPS] as const);
+export const WorkspaceSetupErrorClassSchema = Type.Enum(WORKSPACE_SETUP_ERROR_CLASSES);
+export const WorkspaceSetupConnectionStepSchema = Type.Enum(WORKSPACE_SETUP_CONNECTION_STEPS);
+export const WorkspaceSetupStepTimingSchema = Type.Object({
+  step: WorkspaceSetupStepSchema,
+  status: Type.Enum(["ok", "failed", "skipped"] as const),
+  ms: Type.Integer({ minimum: 0, maximum: 3_600_000 }),
+}, { additionalProperties: false });
+
+export const WorkspaceSetupFailureSchema = Type.Object({
+  failedStep: WorkspaceSetupStepSchema,
+  lastCompletedStep: WorkspaceSetupLastCompletedStepSchema,
+  errorClass: WorkspaceSetupErrorClassSchema,
+  connectionStep: Type.Optional(WorkspaceSetupConnectionStepSchema),
+  exitCode: Type.Optional(Type.Integer({ minimum: 0, maximum: 255 })),
+  signal: Type.Optional(Type.String({ pattern: "^SIG[A-Z0-9]{1,12}$" })),
+  ms: Type.Integer({ minimum: 0, maximum: 3_600_000 }),
+  steps: Type.Array(WorkspaceSetupStepTimingSchema, { maxItems: 10 }),
+}, { additionalProperties: false });
+
+export type WorkspaceSetupStep = typeof WORKSPACE_SETUP_STEPS[number];
+export type WorkspaceSetupErrorClass = typeof WORKSPACE_SETUP_ERROR_CLASSES[number];
+export type WorkspaceSetupConnectionStep = typeof WORKSPACE_SETUP_CONNECTION_STEPS[number];
+export type WorkspaceSetupFailure = Static<typeof WorkspaceSetupFailureSchema>;
+
+export const parseWorkspaceSetupFailure = (raw: unknown): WorkspaceSetupFailure | undefined =>
+  Check(WorkspaceSetupFailureSchema, raw) ? raw : undefined;
+
+export const extractWorkspaceSetupFailure = (error: unknown, issues?: unknown): WorkspaceSetupFailure | undefined => {
+  if (issues !== undefined) return parseWorkspaceSetupFailure(issues);
+  if (error instanceof SandboxError && error.issues !== undefined) return parseWorkspaceSetupFailure(error.issues);
+  if (!(error instanceof Error)) return undefined;
+  const idx = error.message.indexOf(":");
+  if (idx <= 0 || error.message.slice(0, idx) !== "workspace_setup_failed") return undefined;
+  const raw = error.message.slice(idx + 1).trim();
+  if (!raw.startsWith("{")) return undefined;
+  try { return parseWorkspaceSetupFailure(JSON.parse(raw)); } catch { return undefined; }
+};
+
+export const workspaceSetupDiagDetail = (setup: WorkspaceSetupFailure): Record<string, string | number> => ({
+  failedStep: setup.failedStep,
+  lastCompletedStep: setup.lastCompletedStep,
+  errorClass: setup.errorClass,
+  mountMs: setup.ms,
+  completedSteps: setup.steps.filter(s => s.status === "ok").map(s => s.step).join(",") || "none",
+  ...(setup.connectionStep ? { connectionStep: setup.connectionStep } : {}),
+  ...(setup.exitCode !== undefined ? { exitCode: setup.exitCode } : {}),
+  ...(setup.signal ? { signal: setup.signal } : {}),
+});
+
+export const SANDBOX_FAILURE_MESSAGES: Record<SandboxFailure, string> = {
+  workspace_quota: "操作被拒绝：/scratch 归档单次非缓存内容最多 32MiB / 5000 个文件且禁符号链接（写入单文件上限 10MiB）；临时大文件、下载或含软链目录请放 /tmp，大交付物放 /out 或 r2://；容器已重置，未提交变更已丢弃。",
+  workspace_setup_failed: "工作区准备或挂载失败，命令尚未执行；未产生命令执行副作用，可稍后重试或检查工作区存储状态。",
+  persistence_failed: "命令已执行，但持久化失败；文件变更未确认，不能当作成功，也不要盲目重跑有副作用的命令。",
+  operation_unknown: "命令执行状态未知，系统不会自动重新运行；请先检查外部副作用与已提交文件，不要盲目重试有副作用的命令。",
+  operation_expired: "该操作早已执行，详细结果已过期；不会重新运行。",
+  operation_conflict: "同一个操作ID不能执行不同参数。",
+  workspace_conflict: "工作区状态冲突，请重试。",
+  blob_corrupt: "文件校验失败，操作未提交。",
+  sandbox_unavailable: "沙箱容器暂时起不来，请稍后再试；一直不行就告诉主人。",
+  path_denied: `路径只能在 ${SCRATCH_ROOT}、${WORKSPACE_ROOT} 或 ${OUT_ROOT} 下，也不能经符号链接指到外面。`,
+  not_found: "文件或目录不存在；若是目录或不确定文件名，请先用 r2_list（r2://）或 bash 的 ls（容器路径）列出目录，禁止反复猜测文件名。",
+  is_directory: "这是目录；容器路径用 bash 的 ls 查看，r2:// 持久目录用 r2_list({prefix}) 列出内容。",
+  not_a_directory: "工作目录不存在或不是目录。",
+  binary_file: "这是非图片二进制文件；可以用 bash（file、xxd 等）查看。",
+  too_large: "文件超过 10 MiB；用 bash 的 head、tail、grep 分段查看。",
+  output_limit: "输出超出限制。",
+  skill_deps_install_failed: "技能 npm 依赖安装失败。",
+  skill_markdown_missing: "技能目录缺少 SKILL.md。",
+  skill_too_many_files: "技能目录文件数超过上限。",
+  skill_too_large: "SKILL.md 超过大小上限。",
+  file_too_large: "技能附件超过单文件大小上限。",
+  files_too_large: "技能附件总大小超过上限。",
+  skill_binary_file: "技能目录仅允许 UTF-8 文本文件，禁止二进制或 NUL 字节。",
+  offset_out_of_range: "offset 超过了文件总行数。",
+  edit_not_found: "有一处 oldText 在文件里找不到；先 read 确认原文（含空白与缩进）。",
+  edit_ambiguous: "有一处 oldText 在文件里出现不止一次；带上更多上下文让它唯一。",
+  edit_overlap: "几处 edits 互相重叠；合并成一处。",
+  permission_denied: "没有权限。",
+  layerfs_unconfigured: "持久化 LayerFS 存储尚未完成绑定或密钥配置。",
+  invalid_request: "参数无效。",
+  sandbox_error: "沙箱返回了意外错误。",
+};
+
+export function formatSandboxFailure(code: SandboxFailure, error?: unknown, extraIssues?: unknown): string {
+  const base = `${code}：${SANDBOX_FAILURE_MESSAGES[code]}`;
+  if (code === "workspace_setup_failed") {
+    const setup = extractWorkspaceSetupFailure(error, extraIssues);
+    if (!setup) return base;
+    const parts = [`步骤=${setup.failedStep}`, `最后完成=${setup.lastCompletedStep}`, `分类=${setup.errorClass}`];
+    if (setup.connectionStep) parts.push(`连接阶段=${setup.connectionStep}`);
+    if (setup.exitCode !== undefined) parts.push(`退出码=${setup.exitCode}`);
+    if (setup.signal) parts.push(`信号=${setup.signal}`);
+    parts.push(`耗时=${setup.ms}ms`);
+    return `${base}（${parts.join("，")}）`;
+  }
+  if (code === "workspace_quota") {
+    const rawDetail = error instanceof Error && error.message.includes(":")
+      ? error.message.slice(error.message.indexOf(":") + 1, 1800)
+      : error instanceof SandboxError && error.issues !== undefined
+        ? JSON.stringify(error.issues).slice(0, 1800)
+        : extraIssues !== undefined
+          ? JSON.stringify(extraIssues).slice(0, 1800)
+          : "";
+    return rawDetail ? `${base}\n${rawDetail}` : base;
+  }
+  return base;
+}
 
 export type ExportedOutput = { path: string; name: string; bytes: number };
 export type ScratchStamp = { empty: boolean; signature: string; totalBytes?: number; fileCount?: number; overLimit?: boolean };
@@ -231,11 +352,11 @@ export const CLOUDFLARE_INSTRUCTIONS =
   `- r2://：显式持久化存储。跨周保留的文件用 r2_list({prefix?,limit?,sandboxId?,workspace?}) 列出目录，用 r2_write({key,content|path}) / r2_read({key,path?}) / read({path:"r2://..."}) 读写（主人私聊可用 r2_list({workspace:"group:群号",prefix?}) 与 read({workspace:"group:群号",path:"r2://..."}) 零唤醒只读群对象）。\n` +
   `- ${OUT_ROOT}：交付物出口；bash 正常退出后自动将其中文件转存 7 天 r2://.tmp/... 并清空，返回的 r2:// 引用可直接传 send_file({path,sandboxId?}) 发送（最多 10 文件 / 总计 20MiB）。\n` +
   `- /tmp：纯临时缓存（默认 scratch 模式下 UV_CACHE_DIR 在此，LayerFS 模式下缓存保留在 ${WORKSPACE_ROOT}）。\n` +
-  `Code Mode 无内置 fetch/fs，请写脚本经 bash 执行；bash / write / edit 直接返回纯文本字符串（非 {content:[...]}，直接 text(out) 输出），而 read 返回 {kind:"text",text} 或 {kind:"image",image}（分别用 text(result.text) / image(result.image) 输出）。清点工作区或只提供目录时，先用 r2_list（r2://）或 bash 的 ls（容器目录）列出有权读取的内容，严禁反复猜测不存在的文件名；若当前工具或路径仅支持按精确文件名读取而无法列目录，尽早说明并请用户提供文件清单。遇 workspace_quota / persistence_failed / operation_unknown 时容器已重置回滚，不可宣称成功或盲目重跑有副作用命令。`;
+  `Code Mode 无内置 fetch/fs，请写脚本经 bash 执行；bash / write / edit 直接返回纯文本字符串（非 {content:[...]}，直接 text(out) 输出），而 read 返回 {kind:"text",text} 或 {kind:"image",image}（分别用 text(result.text) / image(result.image) 输出）。清点工作区或只提供目录时，先用 r2_list（r2://）或 bash 的 ls（容器目录）列出有权读取的内容，严禁反复猜测不存在的文件名；若当前工具或路径仅支持按精确文件名读取而无法列目录，尽早说明并请用户提供文件清单。遇 workspace_setup_failed 时工作区准备未完成、命令尚未执行，可按返回步骤排查或重试；遇 workspace_quota / persistence_failed / operation_unknown 时容器已重置回滚，不得宣称成功，也不可盲目重跑有副作用命令。`;
 export const CLOUDFLARE_RESOURCE_INSTRUCTIONS = " 用 sandbox_list 查看可用工作区；主人可用 sandbox_create({label?,storage?}) 创建新的独立工作区（scratch 为 48h 暂存 /scratch，layerfs 为持久化 /workspace），任务结束后用 sandbox_delete({sandboxId}) 回收释放配额。";
 export const CLOUDFLARE_DELEGATED_INSTRUCTIONS =
   `沙箱工具 read / write / edit / bash 仅经 Code Mode 调用，路由至父 agent 分配的工作区（轻量 Debian 沙箱，单条命令最长 ${EXEC_MAX_TIMEOUT_MS / 1000} 秒，勿安装大型工具链如 typescript/@types 或克隆整库；超时应拆步或改轻量检查，不反复重跑）：\n` +
   `- ${SCRATCH_ROOT} 或 ${WORKSPACE_ROOT}（默认 cwd）：取决于工作区存储模式（scratch 为停机恢复/48h 过期，layerfs 为永久持久化）；同 sandboxId 的 agent 共享此目录。\n` +
   `- ${OUT_ROOT}：交付物出口，bash 正常退出后自动转存 7 天 r2://.tmp/... 并清空。\n` +
   `- /tmp：临时缓存与大下载；r2://：长期文件，用 r2_list({prefix?,limit?}) 列出目录，用 r2_write({key,content|path}) / r2_read({key,path}) 读写；清点或先列目录再读文件时可在同一次 codemode 脚本内顺序 await tools.r2_list 与 tools.r2_read/tools.read，严禁反复猜测不存在的文件名，若无法列目录则尽早汇报并请求清单。\n` +
-  `- bash / write / edit 直接返回纯文本字符串（非 {content:[...]}），read 返回 {kind:"text",text} 或 {kind:"image",image}，分别用 text(result.text) / image(result.image) 输出；汇报产物时附上 sandboxId 与路径或 r2:// 引用。`;
+  `- bash / write / edit 直接返回纯文本字符串（非 {content:[...]}），read 返回 {kind:"text",text} 或 {kind:"image",image}，分别用 text(result.text) / image(result.image) 输出；遇 workspace_setup_failed 时工作区准备未完成、命令尚未执行，遇 workspace_quota / persistence_failed / operation_unknown 时不得宣称成功，也不可盲目重跑有副作用命令；汇报产物时附上 sandboxId 与路径或 r2:// 引用。`;

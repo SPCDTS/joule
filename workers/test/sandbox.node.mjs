@@ -270,3 +270,184 @@ test("runtime 基于 cgroup oom_kill 计数增量识别子进程 OOM 且不误�
     await fs.rm(oomBase, { recursive: true, force: true }).catch(() => {});
   }
 });
+
+test("layerfsMount reports sanitized sub-stage failures without leaking secrets or paths, and keeps layerfsCommit as persistence_failed", async () => {
+  const base = mkdtempSync(path.join(tmpdir(), "joule-lfs-mount-"));
+  const scenarioPath = path.join(base, "scenario.json");
+  const fakeJsPath = path.join(base, "fake-layerfs.mjs");
+  const fakeBin = path.join(base, "fake-layerfs");
+  const layerfsRoot = path.join(base, "var-layerfs");
+  const workspaceMountRoot = path.join(base, "workspace");
+  const mountCfg = {
+    storeBaseUrl: "https://store.secret.example/_internal/layerfs",
+    storeKey: "store-key-secret-0123",
+    r2Endpoint: "https://r2.secret.example",
+    r2Bucket: "private-bucket-name",
+    r2Prefix: "tenants/secret-prefix",
+    storeToken: "tok-super-secret-value",
+    r2AccessKey: "AKIA_SECRET_ACCESS",
+    r2SecretKey: "SECRET_R2_KEY_VALUE",
+    project: "workspace",
+    branch: "work",
+  };
+  let mountedNow = false;
+  const writeScenario = data => writeFileSync(scenarioPath, JSON.stringify(data));
+  try {
+    writeFileSync(fakeJsPath, [
+      'import fs from "node:fs";',
+      `const scenario = JSON.parse(fs.readFileSync(${JSON.stringify(scenarioPath)}, "utf8"));`,
+      'const key = process.argv.slice(2, 4).join(" ");',
+      'const rule = scenario[key] || { code: 0, stdout: { ok: true } };',
+      'if (rule.sleepMs) await new Promise(r => setTimeout(r, rule.sleepMs));',
+      'if (rule.stdout !== undefined) process.stdout.write(typeof rule.stdout === "string" ? rule.stdout : JSON.stringify(rule.stdout));',
+      'if (rule.stderr !== undefined) process.stderr.write(typeof rule.stderr === "string" ? rule.stderr : JSON.stringify(rule.stderr));',
+      'if (rule.signal) { process.kill(process.pid, rule.signal); await new Promise(() => {}); }',
+      'process.exit(rule.code ?? 0);',
+    ].join("\n"));
+    writeFileSync(fakeBin, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(fakeJsPath)} "$@"\n`);
+    chmodSync(fakeBin, 0o755);
+
+    const makeRuntime = (overrides = {}) => createSandboxRuntime({
+      scratchRoot: workspaceMountRoot,
+      exportOutRoot: path.join(base, "out"),
+      stateRoot: path.join(base, "skill-state"),
+      skillOutRoot: path.join(base, "skill-out"),
+      layerfsRoot,
+      layerfsBin: fakeBin,
+      layerfsDaemonBin: "/usr/local/bin/layerfs-daemon",
+      workspaceMountRoot,
+      fuseDevicePath: "",
+      isWorkspaceMounted: () => mountedNow,
+      layerfsVerifyAttempts: 2,
+      layerfsVerifyDelayMs: 5,
+      layerfsTimeoutMs: 5000,
+      ...overrides,
+    });
+
+    // 1. Sub-stage failure during store connect: structured refusal + raw secrets in stderr must never leak
+    writeScenario({
+      "home init": { code: 0, stdout: { initialized: true } },
+      "machine update": { code: 0, stdout: { ok: true } },
+      "store connect": {
+        code: 125,
+        stdout: "",
+        stderr: `warning cloudflare+https://store.secret.example/_internal/layerfs/stores/store-key-secret-0123 token=${mountCfg.storeToken} path=${workspaceMountRoot}\n` +
+          JSON.stringify({ code: "Unavailable", message: "connect failed at https://r2.secret.example", next: { step: "transport", url: mountCfg.r2Endpoint } }),
+      },
+    });
+    const rt = makeRuntime();
+    await assert.rejects(() => rt.layerfsMount(mountCfg), err => {
+      assert.equal(err.message, "workspace_setup_failed");
+      assert.equal(err.issues.failedStep, "connect");
+      assert.equal(err.issues.lastCompletedStep, "machine");
+      assert.equal(err.issues.errorClass, "cli_unavailable");
+      assert.equal(err.issues.connectionStep, "transport");
+      assert.equal(err.issues.exitCode, 125);
+      assert.equal(err.issues.steps.map(s => `${s.step}:${s.status}`).join(","), "prepare:ok,home:ok,machine:ok,connect:failed");
+      const dumped = JSON.stringify(err.issues);
+      for (const secret of [mountCfg.storeBaseUrl, mountCfg.storeKey, mountCfg.r2Endpoint, mountCfg.r2Bucket, mountCfg.r2Prefix, mountCfg.storeToken, mountCfg.r2AccessKey, mountCfg.r2SecretKey, workspaceMountRoot, "cloudflare+https"]) {
+        assert.equal(dumped.includes(secret), false, `unexpected leak: ${secret}`);
+      }
+      return true;
+    });
+
+    // 2. Branch failure (non-Exists) records project skipped when workspace already in store, and lastCompletedStep=attach
+    writeScenario({
+      "home init": { code: 1, stderr: '{"code":"Exists"}' },
+      "machine update": { code: 0, stdout: {} },
+      "store connect": { code: 0, stdout: { projects: ["workspace"] } },
+      "store attach": { code: 0, stdout: {} },
+      "branch fork": { code: 125, stderr: JSON.stringify({ code: "Unavailable" }) },
+    });
+    await assert.rejects(() => rt.layerfsMount(mountCfg), err => {
+      assert.equal(err.message, "workspace_setup_failed");
+      assert.equal(err.issues.failedStep, "branch");
+      assert.equal(err.issues.lastCompletedStep, "attach");
+      assert.equal(err.issues.errorClass, "cli_unavailable");
+      assert.deepEqual(err.issues.steps.map(s => [s.step, s.status]), [
+        ["prepare", "ok"], ["home", "skipped"], ["machine", "ok"], ["connect", "ok"], ["attach", "ok"], ["project", "skipped"], ["branch", "failed"],
+      ]);
+      return true;
+    });
+
+    // 3. Branch Exists is tolerated; mount terminated by SIGTERM reports signaled
+    writeScenario({
+      "home init": { code: 0, stdout: {} },
+      "machine update": { code: 0, stdout: {} },
+      "store connect": { code: 0, stdout: { projects: ["workspace"] } },
+      "store attach": { code: 0, stdout: {} },
+      "branch fork": { code: 125, stderr: JSON.stringify({ code: "Exists" }) },
+      "workspace mount": { signal: "SIGTERM" },
+    });
+    await assert.rejects(() => rt.layerfsMount(mountCfg), err => {
+      assert.equal(err.message, "workspace_setup_failed");
+      assert.equal(err.issues.failedStep, "mount");
+      assert.equal(err.issues.lastCompletedStep, "branch");
+      assert.equal(err.issues.errorClass, "signaled");
+      assert.equal(err.issues.signal, "SIGTERM");
+      return true;
+    });
+
+    // 4. Mount exits 0 without FUSE mount present -> verify fails with mount_not_present
+    writeScenario({
+      "home init": { code: 0, stdout: {} },
+      "machine update": { code: 0, stdout: {} },
+      "store connect": { code: 0, stdout: { projects: ["workspace"] } },
+      "store attach": { code: 0, stdout: {} },
+      "branch fork": { code: 0, stdout: {} },
+      "workspace mount": { code: 0, stdout: { mounted: true } },
+      "workspace commit": { code: 125, stderr: JSON.stringify({ code: "Unavailable" }) },
+    });
+    mountedNow = false;
+    await assert.rejects(() => rt.layerfsMount(mountCfg), err => {
+      assert.equal(err.message, "workspace_setup_failed");
+      assert.equal(err.issues.failedStep, "verify");
+      assert.equal(err.issues.lastCompletedStep, "mount");
+      assert.equal(err.issues.errorClass, "mount_not_present");
+      return true;
+    });
+
+    // 5. Mount timeout under budget fails cleanly with errorClass=timeout; missing binary fails with binary_missing
+    writeScenario({
+      "home init": { code: 0, stdout: {} },
+      "machine update": { code: 0, stdout: {} },
+      "store connect": { code: 0, stdout: { projects: ["workspace"] } },
+      "store attach": { code: 0, stdout: {} },
+      "branch fork": { code: 0, stdout: {} },
+      "workspace mount": { sleepMs: 1200 },
+    });
+    await assert.rejects(() => makeRuntime({ layerfsTimeoutMs: 500 }).layerfsMount(mountCfg), err => {
+      assert.equal(err.message, "workspace_setup_failed");
+      assert.equal(err.issues.failedStep, "mount");
+      assert.equal(err.issues.errorClass, "timeout");
+      return true;
+    });
+    await assert.rejects(() => makeRuntime({ layerfsBin: path.join(base, "missing-layerfs") }).layerfsMount(mountCfg), err => {
+      assert.equal(err.message, "workspace_setup_failed");
+      assert.equal(err.issues.failedStep, "home");
+      assert.equal(err.issues.lastCompletedStep, "prepare");
+      assert.equal(err.issues.errorClass, "binary_missing");
+      return true;
+    });
+
+    // 6. Successful mount + commit failure preserves persistence_failed for post-execution persistence
+    writeScenario({
+      "home init": { code: 0, stdout: {} },
+      "machine update": { code: 0, stdout: {} },
+      "store connect": { code: 0, stdout: { projects: ["workspace"] } },
+      "store attach": { code: 0, stdout: {} },
+      "branch fork": { code: 0, stdout: {} },
+      "workspace mount": { code: 0, stdout: {} },
+      "workspace commit": { code: 125, stderr: JSON.stringify({ code: "Unavailable" }) },
+    });
+    let checks = 0;
+    const timed = await makeRuntime({ isWorkspaceMounted: () => ++checks > 1 }).layerfsMount({ ...mountCfg, timing: true });
+    assert.equal(timed.mounted, true);
+    assert.deepEqual(timed.timing.steps.map(s => s.name), ["home", "machine", "connect", "attach", "branch", "mount"]);
+    mountedNow = true;
+    assert.deepEqual(await rt.layerfsMount(mountCfg), { mounted: true, path: workspaceMountRoot });
+    await assert.rejects(() => rt.layerfsCommit({ message: "test" }), err => err.message === "persistence_failed");
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});

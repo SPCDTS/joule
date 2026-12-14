@@ -37,6 +37,8 @@ description: 自定义技能说明
 描述触发条件与执行约束。
 `;
 
+let memSearchTimer: ReturnType<typeof setTimeout> | null = null;
+
 function formatBytesShort(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
   if (bytes < 1024) return `${Math.round(bytes)} B`;
@@ -155,18 +157,21 @@ export function renderMemory(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
   let bodyHTML = "";
 
   if (tab === "entries") {
+    const queryLower = mem.query.trim().toLowerCase();
     const filtered = mem.items.filter((it) => {
       if (mem.statusFilter !== "all" && it.status !== mem.statusFilter) return false;
       if (mem.domainFilter && it.domain !== mem.domainFilter) return false;
       if (mem.visFilter && it.visibility !== mem.visFilter) return false;
-      if (mem.query && !it.text.toLowerCase().includes(mem.query.toLowerCase())) return false;
+      if (queryLower && !it.text.toLowerCase().includes(queryLower)) return false;
       return true;
     });
-    const pages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+    const totalMatching = Math.max(mem.total || 0, filtered.length);
+    const pages = Math.max(1, Math.ceil(totalMatching / PAGE_SIZE));
     if (mem.page > pages) mem.page = pages;
-    const pageRows = filtered.slice((mem.page - 1) * PAGE_SIZE, mem.page * PAGE_SIZE);
+    const pageRows =
+      mem.items.length > PAGE_SIZE ? filtered.slice((mem.page - 1) * PAGE_SIZE, mem.page * PAGE_SIZE) : filtered;
     const selectedEntry =
-      filtered.find((it) => it.id === mem.selectedEntryId) || pageRows[0] || filtered[0] || null;
+      pageRows.find((it) => it.id === mem.selectedEntryId) || pageRows[0] || null;
     if (selectedEntry && mem.selectedEntryId !== selectedEntry.id) {
       mem.selectedEntryId = selectedEntry.id;
     }
@@ -177,8 +182,8 @@ export function renderMemory(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
       ...d,
       liveCount: getDomainCount(state, d.id),
     }));
-    const totalIndexed = domCounts.reduce((acc, d) => acc + d.liveCount, 0);
-    const activeCount = mem.items.filter((m) => m.status === "active").length;
+    const totalIndexed = mem.overview.counts.memories || domCounts.reduce((acc, d) => acc + d.liveCount, 0);
+    const activeCount = mem.overview.counts.memories || mem.items.filter((m) => m.status === "active").length;
     const subjectName = selectedEntry?.subject
       ? mem.people.find((p) => p.id === selectedEntry.subject)?.name || selectedEntry.subject
       : "";
@@ -214,8 +219,8 @@ export function renderMemory(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
         <div class="fs-hero mem-hero-wrap">
           <div class="hw-slot-top" style="flex-wrap:wrap;gap:12px">
             <div class="fs-hero-metrics">
-              ${fsHeroMetricHTML("活跃记忆", String(activeCount), `共 ${mem.items.length} 条记录`, "accent")}
-              ${fsHeroMetricHTML("当前视图", String(filtered.length), mem.domainFilter ? `${domainNameMap.get(mem.domainFilter) || mem.domainFilter}域` : "全 6 域")}
+              ${fsHeroMetricHTML("活跃记忆", String(activeCount), `当前筛选 ${totalMatching} 条`, "accent")}
+              ${fsHeroMetricHTML("当前视图", String(totalMatching), mem.domainFilter ? `${domainNameMap.get(mem.domainFilter) || mem.domainFilter}域` : "全 6 域")}
               ${fsHeroMetricHTML("索引总量", String(totalIndexed), `${mem.people.length} 位联系人`)}
             </div>
             <div class="mem-hero-controls">
@@ -257,7 +262,7 @@ export function renderMemory(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
               </div>`;
               })
               .join("") || emptyPlateHTML("MEM_EMPTY", "暂无匹配记忆", "调整域过滤或展开右侧「+ 新建记忆」添加条目")}
-            ${pagerHTML("mem-pg", mem.page, filtered.length)}
+            ${pagerHTML("mem-pg", mem.page, totalMatching, PAGE_SIZE)}
           </div>
           <div class="fs-stream m-scroll-pane" data-scroll-key="mem-inspector">
             <div class="fs-card">
@@ -756,7 +761,11 @@ export function renderMemory(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
     el.querySelector<HTMLInputElement>("#mem-q")?.addEventListener("input", (e) => {
       mem.query = (e.target as HTMLInputElement).value;
       mem.page = 1;
-      ctx.refresh();
+      if (memSearchTimer) clearTimeout(memSearchTimer);
+      memSearchTimer = setTimeout(() => {
+        memSearchTimer = null;
+        void ctx.sync.loadMemory();
+      }, 220);
     });
     el.querySelector<HTMLSelectElement>("#mem-st")?.addEventListener("change", (e) => {
       mem.statusFilter = (e.target as HTMLSelectElement).value;
@@ -769,12 +778,17 @@ export function renderMemory(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
       void ctx.sync.loadMemory();
     });
     el.querySelector("#mem-pg-prev")?.addEventListener("click", () => {
-      mem.page = Math.max(1, mem.page - 1);
-      ctx.refresh();
+      const nextPage = Math.max(1, mem.page - 1);
+      if (nextPage === mem.page) return;
+      mem.page = nextPage;
+      void ctx.sync.loadMemory();
     });
     el.querySelector("#mem-pg-next")?.addEventListener("click", () => {
-      mem.page += 1;
-      ctx.refresh();
+      const pages = Math.max(1, Math.ceil(Math.max(mem.total || 0, mem.items.length) / PAGE_SIZE));
+      const nextPage = Math.min(pages, mem.page + 1);
+      if (nextPage === mem.page) return;
+      mem.page = nextPage;
+      void ctx.sync.loadMemory();
     });
     el.querySelector("#mem-consolidate")?.addEventListener("click", (e) => {
       ctx.burst(e.currentTarget as Element);

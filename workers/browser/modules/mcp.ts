@@ -1,5 +1,5 @@
-import { api } from "../api";
 import type { CuaDeviceView, D7State } from "../d7-state";
+import { formatCuaPairingCommand } from "../ops-format";
 import {
   emptyPlateHTML,
   escapeHtml,
@@ -97,7 +97,7 @@ function renderServersCanvas(m: D7State["mcp"]): string {
       );
     }
     const needOAuth = activeSrv.auth === "oauth" && !activeSrv.credentialSet;
-    const isTokenAuth = activeSrv.auth !== "oauth" && activeSrv.transport !== "reverse-websocket";
+    const isTokenAuth = activeSrv.auth === "token" && activeSrv.transport !== "reverse-websocket";
     const allowCount = activeSrv.tools.filter((t) => t.allow).length;
     const roCount = activeSrv.tools.filter((t) => t.readOnly).length;
     const rules = activeSrv.resourceAllow
@@ -118,12 +118,17 @@ function renderServersCanvas(m: D7State["mcp"]): string {
           <span class="px-badge ${activeSrv.tone === "warn" ? "warn" : activeSrv.enabled ? "ok" : ""}">${escapeHtml(activeSrv.status)}</span>
         </div>
         <div class="m-row-right">
+          <button type="button" class="px-btn sm" data-mcp-ref="${escapeHtml(activeSrv.id)}">探测</button>
           ${
-            needOAuth
-              ? `<button type="button" class="px-btn sm" data-mcp-ref="${escapeHtml(activeSrv.id)}">探测</button>`
-              : activeSrv.auth === "oauth"
-                ? `<button type="button" class="px-btn sm" data-mcp-oauth="${escapeHtml(activeSrv.id)}">重连 OAuth</button>`
-                : ""
+            activeSrv.auth === "oauth"
+              ? `<button type="button" class="px-btn sm ${needOAuth ? "accent" : ""}" data-mcp-oauth="${escapeHtml(activeSrv.id)}">${needOAuth ? "OAuth 登录" : "重连 OAuth"}</button>`
+              : ""
+          }
+          ${
+            activeSrv.auth === "oauth" && activeSrv.credentialSet
+              ? `<button type="button" class="px-btn sm" data-mcp-oauth-refresh="${escapeHtml(activeSrv.id)}">刷新目录</button>
+                 <button type="button" class="px-btn sm" data-mcp-logout="${escapeHtml(activeSrv.id)}">登出 OAuth</button>`
+              : ""
           }
           <button type="button" class="px-btn sm danger" data-mcp-del="${escapeHtml(activeSrv.id)}">${armedDeleteServerId === activeSrv.id ? "确认移除" : "移除"}</button>
         </div>
@@ -203,6 +208,7 @@ function renderServersCanvas(m: D7State["mcp"]): string {
                   <select class="px-select" id="mcp-new-auth">
                     <option value="oauth">OAuth</option>
                     <option value="token">Token</option>
+                    <option value="none">无认证 (none)</option>
                     <option value="reverse-websocket">反向 WS</option>
                   </select>
                 </div>
@@ -210,6 +216,7 @@ function renderServersCanvas(m: D7State["mcp"]): string {
                   <input class="px-input" id="mcp-new-url" placeholder="https://mcp.example.com/mcp">
                   <button type="submit" class="px-btn sm accent">保存</button>
                 </div>
+                <input class="px-input" id="mcp-new-scope" placeholder="OAuth Scope (仅 OAuth 可选)…">
               </form>
             </div>
           </details>
@@ -223,6 +230,7 @@ function renderServersCanvas(m: D7State["mcp"]): string {
 
 function renderCuaCanvas(m: D7State["mcp"]): string {
   const cua = m.cua;
+  const editingArc = cua.editingArcId ? cua.devices.find((d) => d.id === cua.editingArcId && d.id.startsWith("android:")) ?? null : null;
   const devs = cua.devices.filter(
     (d) =>
       (cua.filter === "all" || (cua.filter === "online") === d.online) &&
@@ -266,10 +274,20 @@ function renderCuaCanvas(m: D7State["mcp"]): string {
               <div class="m-row-right">
                 ${
                   cua.renamingId === activeDev.id
-                    ? `<input class="px-input mcp-ren-in" data-ren-in="${escapeHtml(activeDev.id)}" value="${escapeHtml(activeDev.name)}"><button type="button" class="px-btn sm accent" data-ren-save="${escapeHtml(activeDev.id)}">✓</button>`
+                    ? `<input class="px-input mcp-ren-in" data-ren-in="${escapeHtml(activeDev.id)}" value="${escapeHtml(activeDev.alias ?? "")}" placeholder="别名，留空恢复默认…"><button type="button" class="px-btn sm accent" data-ren-save="${escapeHtml(activeDev.id)}">✓</button>`
                     : `<button type="button" class="px-btn sm" data-ren-open="${escapeHtml(activeDev.id)}">改名</button>`
                 }
                 <button type="button" class="px-btn sm" data-cua-ping="${escapeHtml(activeDev.id)}">测速</button>
+                ${
+                  isAndroid
+                    ? `<button type="button" class="px-btn sm" data-cua-edit="${escapeHtml(activeDev.id)}">编辑</button>`
+                    : ""
+                }
+                ${
+                  isAndroid && activeDev.auth === "oauth"
+                    ? `<button type="button" class="px-btn sm ${activeDev.ready ? "" : "accent"}" data-cua-oauth="${escapeHtml(activeDev.id)}">${activeDev.ready ? "重连 OAuth" : "OAuth 授权"}</button>`
+                    : ""
+                }
               </div>
               ${
                 isAndroid
@@ -369,26 +387,50 @@ function renderCuaCanvas(m: D7State["mcp"]): string {
               pendingHTML ||
               `<div class="mono muted" style="font-size:11px">点击右上「+ 生成配对命令」签发一次性 macOS / Windows 接入脚本。</div>`
             }
+            ${
+              cua.setupState === "new" || !cua.configured
+                ? `<form id="cua-setup-form" class="mcp-form-stack" style="margin-top:8px">
+                    <div class="mcp-form-row">
+                      <input class="px-input" id="cua-setup-token" type="password" placeholder="首次启用：输入 32~256 位 Cua 桥令牌…" autocomplete="off" required>
+                      <button type="submit" class="px-btn sm accent">保存桥令牌</button>
+                    </div>
+                  </form>`
+                : `<details class="fs-drawer" style="margin-top:8px">
+                    <summary>更新 Cua 桥令牌</summary>
+                    <div class="fs-drawer-body">
+                      <form id="cua-setup-form" class="mcp-form-stack">
+                        <div class="mcp-form-row">
+                          <input class="px-input" id="cua-setup-token" type="password" placeholder="输入新的 32~256 位 Cua 桥令牌…" autocomplete="off" required>
+                          <button type="submit" class="px-btn sm accent">保存桥令牌</button>
+                        </div>
+                      </form>
+                    </div>
+                  </details>`
+            }
           </div>
 
-          <details class="fs-drawer" ${cua.devices.every((d) => !d.id.startsWith("android:")) ? "open" : ""}>
-            <summary>Android ARC 接入与设备工具 · ${cua.tools.length} 工具</summary>
+          <details class="fs-drawer" id="cua-arc-drawer" ${cua.devices.every((d) => !d.id.startsWith("android:")) || editingArc ? "open" : ""}>
+            <summary>${editingArc ? `编辑 Android ARC · ${escapeHtml(editingArc.id)}` : `Android ARC 接入与设备工具 · ${cua.tools.length} 工具`}</summary>
             <div class="fs-drawer-body">
               <div class="hw-slot-top">
-                <span class="mono muted" style="font-size:11px">注册 Android ARC MCP 端点</span>
-                <button type="button" class="px-btn sm" id="cua-arc-add">+ 快速示例设备</button>
+                <span class="mono muted" style="font-size:11px">${editingArc ? `修改 ${escapeHtml(editingArc.id)} 配置与启停` : "注册 Android ARC MCP 端点"}</span>
               </div>
               <form id="cua-arc-form" class="mcp-arc-grid">
-                <input class="px-input" id="arc-in-id" placeholder="空间 ID (如 pixel-9)…" required>
-                <input class="px-input" id="arc-in-name" placeholder="设备别名 (Pixel 9)…" required>
-                <input class="px-input mcp-arc-wide" id="arc-in-url" placeholder="https://arc.example.test/mcp" required>
+                <input class="px-input" id="arc-in-id" value="${escapeHtml(editingArc ? editingArc.id : "")}" placeholder="空间 ID (如 pixel-9)…" ${editingArc ? "readonly" : ""} required>
+                <input class="px-input" id="arc-in-name" value="${escapeHtml(editingArc ? editingArc.name : "")}" placeholder="设备别名 (Pixel 9)…" required>
+                <input class="px-input mcp-arc-wide" id="arc-in-url" value="${escapeHtml(editingArc?.url ?? "")}" placeholder="https://arc.example.test/mcp" required>
                 <select class="px-select" id="arc-in-auth">
-                  <option value="token">Bearer Token</option>
-                  <option value="oauth">OAuth</option>
+                  <option value="token" ${editingArc?.auth !== "oauth" ? "selected" : ""}>Bearer Token</option>
+                  <option value="oauth" ${editingArc?.auth === "oauth" ? "selected" : ""}>OAuth</option>
                 </select>
-                <input class="px-input" id="arc-in-token" type="password" placeholder="ARC Token…">
-                <div class="mcp-arc-wide" style="display:flex;justify-content:flex-end">
-                  <button type="submit" class="px-btn sm accent">接入 ARC 设备</button>
+                <input class="px-input" id="arc-in-token" type="password" placeholder="${editingArc ? "留空保留已有 Token…" : "ARC Token…"}">
+                <input class="px-input mcp-arc-wide" id="arc-in-scope" value="${escapeHtml(editingArc?.scope ?? "")}" placeholder="OAuth Scope (OAuth 可选)…">
+                <div class="mcp-arc-wide" style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+                  <label class="mono" style="font-size:11px;display:inline-flex;align-items:center;gap:5px"><input type="checkbox" id="arc-in-enabled" ${editingArc ? (editingArc.enabled !== false ? "checked" : "") : "checked"}><span>启用设备</span></label>
+                  <div class="m-row-right">
+                    ${editingArc ? `<button type="button" class="px-btn sm" id="cua-arc-cancel">取消编辑</button>` : ""}
+                    <button type="submit" class="px-btn sm accent">${editingArc ? "保存设备修改" : "接入 ARC 设备"}</button>
+                  </div>
                 </div>
               </form>
               ${
@@ -561,7 +603,15 @@ export function renderMcp(el: HTMLElement, state: D7State, ctx: ModCtx): void {
     );
 
     el.querySelectorAll<HTMLElement>("[data-mcp-oauth]").forEach((ctrl) =>
-      ctrl.addEventListener("click", () => void ctx.sync.refreshMcpOAuth(ctrl.dataset.mcpOauth!)),
+      ctrl.addEventListener("click", () => void ctx.sync.loginMcpServer(ctrl.dataset.mcpOauth!)),
+    );
+
+    el.querySelectorAll<HTMLElement>("[data-mcp-oauth-refresh]").forEach((ctrl) =>
+      ctrl.addEventListener("click", () => void ctx.sync.refreshMcpOAuth(ctrl.dataset.mcpOauthRefresh!)),
+    );
+
+    el.querySelectorAll<HTMLElement>("[data-mcp-logout]").forEach((ctrl) =>
+      ctrl.addEventListener("click", () => void ctx.sync.logoutMcpServer(ctrl.dataset.mcpLogout!)),
     );
 
     el.querySelectorAll<HTMLElement>("[data-mcp-ref]").forEach((ctrl) =>
@@ -632,10 +682,15 @@ export function renderMcp(el: HTMLElement, state: D7State, ctx: ModCtx): void {
       const id = el.querySelector<HTMLInputElement>("#mcp-new-id")?.value.trim() ?? "";
       const auth = el.querySelector<HTMLSelectElement>("#mcp-new-auth")?.value ?? "token";
       const url = el.querySelector<HTMLInputElement>("#mcp-new-url")?.value.trim() ?? "";
+      const scope = el.querySelector<HTMLInputElement>("#mcp-new-scope")?.value.trim() ?? "";
       if (!id) return;
+      if (auth !== "reverse-websocket" && !url) return;
       void ctx.sync.mcpManageAction("put", {
         expectedRevision: "absent",
-        server: auth === "reverse-websocket" ? { id, transport: "reverse-websocket" } : { id, url, auth },
+        server:
+          auth === "reverse-websocket"
+            ? { id, transport: "reverse-websocket" }
+            : { id, url, auth, ...(auth === "oauth" && scope ? { scope } : {}) },
       });
     });
   } else if (m.subtab === "cua") {
@@ -658,9 +713,21 @@ export function renderMcp(el: HTMLElement, state: D7State, ctx: ModCtx): void {
       }),
     );
     el.querySelector("#cua-pair-btn")?.addEventListener("click", () => void ctx.sync.cuaPair());
-    el.querySelector("#cua-arc-add")?.addEventListener("click", () => {
-      const n = cua.devices.filter((d) => d.id.startsWith("android:")).length + 1;
-      void ctx.sync.addAndroidDevice(`android:phone-${n}`, `Android-${n}`, `https://phone${n}.arc.example.com/mcp`);
+    el.querySelector<HTMLFormElement>("#cua-setup-form")?.addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      const token = el.querySelector<HTMLInputElement>("#cua-setup-token")?.value.trim() ?? "";
+      if (!token) return;
+      void ctx.sync.cuaSetup(token);
+    });
+    el.querySelectorAll<HTMLElement>("[data-cua-edit]").forEach((ctrl) =>
+      ctrl.addEventListener("click", () => {
+        cua.editingArcId = ctrl.dataset.cuaEdit!;
+        ctx.refresh();
+      }),
+    );
+    el.querySelector("#cua-arc-cancel")?.addEventListener("click", () => {
+      cua.editingArcId = null;
+      ctx.refresh();
     });
     el.querySelector<HTMLFormElement>("#cua-arc-form")?.addEventListener("submit", (ev) => {
       ev.preventDefault();
@@ -669,36 +736,30 @@ export function renderMcp(el: HTMLElement, state: D7State, ctx: ModCtx): void {
       const url = el.querySelector<HTMLInputElement>("#arc-in-url")?.value.trim() ?? "";
       const auth = el.querySelector<HTMLSelectElement>("#arc-in-auth")?.value === "oauth" ? "oauth" : "token";
       const token = el.querySelector<HTMLInputElement>("#arc-in-token")?.value.trim() ?? "";
+      const scope = el.querySelector<HTMLInputElement>("#arc-in-scope")?.value.trim() ?? "";
+      const enabledEl = el.querySelector<HTMLInputElement>("#arc-in-enabled");
+      const enabled = enabledEl ? enabledEl.checked : true;
       if (!rawId || !url) return;
       const spaceId = rawId.startsWith("android:") ? rawId : `android:${rawId}`;
-      void (async () => {
-        try {
-          await api("PUT", "/admin/cua/android/devices", {
-            id: spaceId,
-            name: name || rawId,
-            url,
-            auth,
-            ...(auth === "token" && token ? { token } : {}),
-            enabled: true,
-            expectedRevision: "absent",
-          });
-          await ctx.sync.loadMcp();
-          ctx.pulseCore();
-          ctx.toast(`已接入 ${spaceId}`);
-        } catch (err) {
-          ctx.toast(err instanceof Error ? err.message : "ARC 接入失败", true);
-        }
-      })();
+      const existing = cua.editingArcId === spaceId ? cua.devices.find((x) => x.id === spaceId) : null;
+      void ctx.sync.saveAndroidDevice({
+        id: spaceId,
+        name: name || rawId,
+        url,
+        auth,
+        ...(auth === "token" && token ? { token } : {}),
+        ...(auth === "oauth" && scope ? { scope } : {}),
+        enabled,
+        expectedRevision: existing?.revision || "absent",
+      });
     });
     el.querySelectorAll<HTMLSelectElement>("[data-pc-plat]").forEach((selectEl) =>
       selectEl.addEventListener("change", () => {
         const pc = cua.pendingCards.find((x) => x.id === selectEl.dataset.pcPlat);
         if (pc) {
           pc.platform = selectEl.value as "mac" | "win";
-          pc.cmd =
-            selectEl.value === "win"
-              ? `irm ${location.origin}/cua/join/windows.ps1 | iex`
-              : `curl -fsS ${location.origin}/cua/join/mac.sh | bash -s -- ${location.origin} ${pc.ticket}`;
+          const origin = pc.origin || location.origin;
+          pc.cmd = formatCuaPairingCommand(pc.platform, origin, pc.ticket);
           ctx.refresh();
         }
       }),
@@ -727,13 +788,16 @@ export function renderMcp(el: HTMLElement, state: D7State, ctx: ModCtx): void {
     el.querySelectorAll<HTMLElement>("[data-ren-save]").forEach((ctrl) =>
       ctrl.addEventListener("click", () => {
         const id = ctrl.dataset.renSave!;
-        const val = el.querySelector<HTMLInputElement>(`[data-ren-in="${id}"]`)?.value.trim();
+        const val = el.querySelector<HTMLInputElement>(`[data-ren-in="${id}"]`)?.value.trim() ?? "";
         const d = cua.devices.find((x) => x.id === id);
-        if (d && val) void ctx.sync.cuaRename(id, val, d.name, d.revision || "");
+        if (d) void ctx.sync.cuaRename(id, val, d.alias ?? "", cua.revision || "");
       }),
     );
     el.querySelectorAll<HTMLElement>("[data-cua-ping]").forEach((ctrl) =>
       ctrl.addEventListener("click", () => void ctx.sync.cuaTestDevice(ctrl.dataset.cuaPing!)),
+    );
+    el.querySelectorAll<HTMLElement>("[data-cua-oauth]").forEach((ctrl) =>
+      ctrl.addEventListener("click", () => void ctx.sync.startAndroidOAuth(ctrl.dataset.cuaOauth!)),
     );
     el.querySelectorAll<HTMLElement>("[data-cua-del]").forEach((ctrl) =>
       ctrl.addEventListener("click", () => {
@@ -746,18 +810,8 @@ export function renderMcp(el: HTMLElement, state: D7State, ctx: ModCtx): void {
           return;
         }
         armedDeleteCuaId = null;
-        void (async () => {
-          try {
-            await api("DELETE", `/admin/cua/android/devices/${encodeURIComponent(id)}`, {
-              expectedRevision: d.revision || "absent",
-            });
-            if (selectedCuaId === id) selectedCuaId = null;
-            await ctx.sync.loadMcp();
-            ctx.toast(`已移除 ${d.name}`);
-          } catch (err) {
-            ctx.toast(err instanceof Error ? err.message : "删除失败", true);
-          }
-        })();
+        if (selectedCuaId === id) selectedCuaId = null;
+        void ctx.sync.deleteAndroidDevice(id, d.revision || "absent");
       }),
     );
   } else {

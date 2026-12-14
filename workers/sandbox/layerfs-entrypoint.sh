@@ -2,12 +2,36 @@
 set -eu
 
 if [ -e /dev/fuse ]; then
-  chmod 0666 /dev/fuse
+  chmod 0666 /dev/fuse || true
 fi
 
-mkdir -p /var/lib/layerfs /workspace /scratch /out /opt/skill-state /opt/skill-out
-chmod 0700 /var/lib/layerfs
-chmod 0755 /workspace /scratch /out
-chown -R sandbox:sandbox /var/lib/layerfs /workspace /scratch /out /opt/skill-state /opt/skill-out
+workspace_mounted=0
+if [ -r /proc/mounts ]; then
+  while read -r _ mount_point fs_type _; do
+    case "$mount_point:$fs_type" in
+      /workspace:fuse*) workspace_mounted=1; break ;;
+    esac
+  done < /proc/mounts
+fi
+
+ensure_dir() {
+  dir="$1"
+  mode="$2"
+  if [ "$dir" = "/workspace" ] && [ "$workspace_mounted" = 1 ]; then
+    return 0
+  fi
+  [ -d "$dir" ] || mkdir -p "$dir"
+  chmod "$mode" "$dir" || true
+  if [ "$(stat -c '%U:%G' "$dir" 2>/dev/null || printf '')" != "sandbox:sandbox" ]; then
+    chown sandbox:sandbox "$dir" || true
+  fi
+}
+
+ensure_dir /var/lib/layerfs 0700
+ensure_dir /workspace 0755
+ensure_dir /scratch 0755
+ensure_dir /out 0755
+ensure_dir /opt/skill-state 0755
+ensure_dir /opt/skill-out 0755
 
 exec "$@"

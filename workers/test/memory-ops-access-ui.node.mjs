@@ -77,9 +77,16 @@ test("memory 模块覆盖 409 冲突提示、遗忘恢复、整理、承诺创�
     if (url.startsWith("/admin/mind/memories?") || url === "/admin/mind/memories") {
       const sp = new URL(url, "http://test").searchParams;
       const domain = sp.get("domain") || "", status = sp.get("status") || memStatusView;
+      const page = Number(sp.get("page") || "1"), limit = Number(sp.get("limit") || "10");
+      if (domain === "" && status === "active" && limit === 10 && page === 2) {
+        return Response.json({
+          items: [memRow("第2页记忆", "m-page2", "owner", "active")],
+          total: 25, page: 2, limit: 10,
+        });
+      }
       return Response.json({
         items: [memRow(status === "forgotten" ? "已遗忘旧记忆" : domain === "world" ? "世界知识条目" : "全部记忆", status === "forgotten" ? "m-old" : domain === "world" ? "m-world" : "m-all", domain || "owner", status)],
-        total: 1, page: 1, limit: 25,
+        total: status === "active" && !domain ? 25 : 1, page, limit,
       });
     }
     if (url.startsWith("/admin/mind/memories/") && method === "PUT") return Response.json({ error: "mind_memory_conflict" }, { status: 409 });
@@ -177,6 +184,19 @@ test("memory 模块覆盖 409 冲突提示、遗忘恢复、整理、承诺创�
     await settle();
     assert.ok(calls.some(c => c.url === "/admin/skill-runtime/shop/state/clear" && c.method === "POST"));
     assert.equal(unhandled, 0);
+
+    // 验证记忆服务端分页：首次传 limit=10 保留 total=25，切回 active 后点下一页拉取 page=2
+    assert.ok(calls.some(c => c.url.includes("/admin/mind/memories?") && c.url.includes("limit=10")));
+    await click(stage.querySelector('[data-mtab="entries"]'));
+    await settle();
+    const statusSel2 = stage.querySelector("#mem-st");
+    statusSel2.value = "active";
+    statusSel2.dispatchEvent(new window.Event("change", { bubbles: true }));
+    await settle();
+    await click(stage.querySelector("#mem-pg-next"));
+    await settle();
+    assert.ok(calls.some(c => c.url.includes("/admin/mind/memories?") && c.url.includes("page=2") && c.url.includes("limit=10")));
+    assert.match(stage.textContent, /第2页记忆/);
   } finally {
     process.off("unhandledRejection", onUnhandled);
   }
@@ -201,7 +221,7 @@ test("events 模块覆盖 GitHub App、事件源设置与 Joule 邮箱收发", a
         outlook: { address: "me@example.test", reauth: false },
         github: {
           configured: true, revision: "1",
-          value: { repositoryIds: [{ installationId: 456, repositoryId: 42 }], selections: ["issues"], rules: [], commentFilters: { excludeConnectedUser: true, ignoreBots: false }, paused: false, settings: { intervalS: 300, mergeWindowS: 60, budgetPerHour: 20 } },
+          value: { repositoryIds: [{ installationId: 456, repositoryId: 42 }], selections: ["issues"], rules: [{ event: "push", actions: "*" }], commentFilters: { excludeConnectedUser: true, ignoreBots: false }, paused: false, settings: { intervalS: 300, mergeWindowS: 60, budgetPerHour: 20, filters: { requireLabels: ["bug"], excludeLabels: ["wontfix"], excludeSenders: ["renovate"] } } },
           connections: { slug: "test-app", installations: [{ installationId: 456, user: { id: 7, login: "owner" }, repositories: [{ id: 42, name: "SPCDTS/cs_agent" }] }], identities: [{ id: 7, login: "owner" }] },
           receipts: [{ delivery_id: "del-01", received_at: now, repository: "SPCDTS/cs_agent", event: "push", action: "", state: "done", reason: null, outcome: "silent" }],
         },
@@ -230,10 +250,16 @@ test("events 模块覆盖 GitHub App、事件源设置与 Joule 邮箱收发", a
   assert.match(stage.textContent, /me@example\.test/);
 
   await click(stage.querySelector("#ev-gh-cap-refresh"));
+  await click(stage.querySelector('[data-gh-rule="issues"]'));
+  await settle();
   stage.querySelector("#ev-gh-cfg-form").dispatchEvent(new window.Event("submit", { cancelable: true }));
   await settle();
   assert.ok(calls.some(c => c.url === "/admin/github/capabilities/refresh" && c.method === "POST"));
-  assert.ok(calls.some(c => c.url === "/admin/github/config" && c.method === "PUT"));
+  const ghRulePut = calls.find(c => c.url === "/admin/github/config" && c.method === "PUT" && c.body?.value?.rules?.some(r => r.event === "issues"));
+  assert.ok(ghRulePut);
+  assert.ok(ghRulePut.body.value.rules.some(r => r.event === "push"));
+  const ghCfgPut = calls.filter(c => c.url === "/admin/github/config" && c.method === "PUT").at(-1);
+  assert.deepEqual(ghCfgPut.body.value.settings.filters, { requireLabels: ["bug"], excludeLabels: ["wontfix"], excludeSenders: ["renovate"] });
 
   await click(stage.querySelector('[data-es-sel="gmail"]'));
   stage.querySelector("#ev-src-settings-form").dispatchEvent(new window.Event("submit", { cancelable: true }));
@@ -348,8 +374,14 @@ test("sandbox、diag 与 proposals 模块覆盖存储模式切换/GC、文件编
       return new Response(fileContent, { status: 200, headers: { "Content-Type": "text/plain; charset=utf-8" } });
     }
     if (url.startsWith("/admin/threads/owner/workspace/file") && method === "PUT") {
+      if (url.includes("fail-rename.txt")) {
+        return Response.json({ error: "unavailable" }, { status: 500 });
+      }
       fileContent = String(body ?? "");
       return Response.json({ key: "reports/a.txt", bytes: fileContent.length });
+    }
+    if (url.startsWith("/admin/threads/owner/workspace/file") && method === "DELETE") {
+      return Response.json({ ok: true });
     }
     if (url.startsWith("/admin/threads/owner/workspace")) {
       return Response.json({
@@ -407,6 +439,14 @@ test("sandbox、diag 与 proposals 模块覆盖存储模式切换/GC、文件编
     await click(sb.stage.querySelector("#sb-gc"));
     await settle();
     assert.ok(calls.some(c => c.method === "POST" && c.url.includes("/workspace/gc")));
+
+    // Rename failure must NOT delete original file
+    await click(sb.stage.querySelector("#sb-rename-file"));
+    await settle();
+    sb.stage.querySelector("#sb-rename-input").value = "reports/fail-rename.txt";
+    sb.stage.querySelector("#sb-rename-form").dispatchEvent(new window.Event("submit", { cancelable: true }));
+    await settle();
+    assert.equal(calls.some(c => c.method === "DELETE" && c.url.includes("/workspace/file")), false);
 
     // 2. Diag: logs + tool-policy PUT
     const dg = setupStage(document, d7Bundle.renderDiag, "diag");
