@@ -124,7 +124,12 @@ export async function transcriptChat(db: SqliteDatabase, delta?: Delta): Promise
   }
   output.push(...sent.values()); return output;
 }
-export async function queryChatView(db: SqliteDatabase, revision: number, delta?: { after: number; pending: string[]; revision?: number }) {
+export async function queryChatView(
+  db: SqliteDatabase,
+  revision: number,
+  delta?: { after: number; pending: string[]; revision?: number },
+  state?: { switchCompacting?: boolean },
+) {
   if (delta?.revision !== undefined && delta.revision !== revision) delta = undefined;
   const pendingSet = new Set(delta?.pending ?? []), afterSec = delta ? Math.floor(delta.after / 1000) : 0;
   const pendingQq = delta ? [...pendingSet].map(id => /^qq:(\d+)$/.exec(id)?.[1]).filter(Boolean).map(Number) : [];
@@ -157,11 +162,15 @@ export async function queryChatView(db: SqliteDatabase, revision: number, delta?
     ...(delta ? [delta.after] : []));
   const queued = (await db.get<{ n: number }>("SELECT COUNT(*) AS n FROM inbound WHERE status='queued' AND reply_channel='web'"))?.n ?? 0;
   const active = (await db.get<{ n: number }>("SELECT COUNT(*) AS n FROM inbound WHERE status='queued'"))?.n ?? 0;
+  const hasTasks = await db.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pi_tasks'");
+  const taskCompacting = !!hasTasks && !!await db.get("SELECT 1 FROM pi_tasks WHERE kind='pi.compaction' AND status!='terminal' LIMIT 1");
+  const switchCompacting = Boolean(state?.switchCompacting);
+  const compacting = switchCompacting || taskCompacting;
   const byId = new Map<string, ChatRow>();
   for (const r of [...qqRows, ...webInRows, ...webOutRows]) if (!delta || r.at >= delta.after || pendingSet.has(r.id)) byId.set(r.id, r);
   for (const row of await transcriptChat(db, delta)) byId.set(row.id, row);
   const merged = [...byId.values()].sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-  return { messages: merged.slice(-100).map(({ assets_json, ...r }) => ({ ...r, text: r.source === "qq" || r.source === "web" || r.source === "mail" ? safeChatText(r.text, r.text.length) : r.text, assets: JSON.parse(assets_json) as AssetRef[] })), queued, active, limit: 100, revision, delta: !!delta, syncedAt: Date.now() };
+  return { messages: merged.slice(-100).map(({ assets_json, ...r }) => ({ ...r, text: r.source === "qq" || r.source === "web" || r.source === "mail" ? safeChatText(r.text, r.text.length) : r.text, assets: JSON.parse(assets_json) as AssetRef[] })), queued, active, compacting, switchCompacting, limit: 100, revision, delta: !!delta, syncedAt: Date.now() };
 }
 export async function queryEvents(db: SqliteDatabase, q: EventQuery) {
   const where: string[] = [], args: SqliteValue[] = [];

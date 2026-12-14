@@ -1,7 +1,7 @@
 import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context";
 import type { Message } from "@earendil-works/pi-ai";
 import type { MutableModels } from "@earendil-works/pi-ai/models";
-import { AgentDoc, AssistantEntry, createRegistry, defineExtension, defineTask, defineTool, GenerationTask, Harness, hook, hookTask, LiveDoc, section, ToolResultEntry, ToolTask, type AfterToolsDecision, type Conversation, type EntryId, type HookApi, type Registry, type ToolExecutionApi } from "@earendil-works/pi-durable";
+import { AgentDoc, AssistantEntry, CompactionTask, createRegistry, defineExtension, defineTask, defineTool, GenerationTask, Harness, hook, hookTask, LiveDoc, section, ToolResultEntry, ToolTask, type AfterToolsDecision, type Conversation, type EntryId, type HookApi, type Registry, type ToolExecutionApi } from "@earendil-works/pi-durable";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import { openDurableObjectSqliteStorage, type DurableObjectSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import { Type } from "typebox";
@@ -88,11 +88,28 @@ export async function openAgentHarness(opts: {
   executionEnv: (target: { conversationId: Conversation["id"]; cwd?: string; read: Pick<Harness, "snapshot"> }, getHarness: () => Harness) => ExecutionEnv | Promise<ExecutionEnv | undefined>;
   searchEnabled?: () => boolean;
   onWake?: (wake: ReturnType<Harness["wake"]>) => void;
+  compactionModel?: () => ModelSelection | undefined | Promise<ModelSelection | undefined>;
+  onCompactionStart?: () => void;
 }): Promise<SharedHarness> {
   let harnessRef!: Harness;
   const trace = requestTrace(opts.env, opts.ctx, opts.thread, (api, c) => opts.resolveTrace(harnessRef, api, c), opts.actor);
-  const models = captureModels(opts.models, opts.env, opts.ctx, { thread: opts.thread, actor: opts.actor, purpose: opts.purpose }, trace.binding, opts.searchEnabled);
+  const models = captureModels(
+    opts.models,
+    opts.env,
+    opts.ctx,
+    { thread: opts.thread, actor: opts.actor, purpose: opts.purpose },
+    trace.binding,
+    opts.searchEnabled,
+    opts.compactionModel ? { model: opts.compactionModel } : undefined,
+  );
   const storage = await openDurableObjectSqliteStorage(opts.storage, { prefix: "pi_" }), registry = createRegistry();
+  if (opts.onCompactionStart) {
+    const notify = opts.onCompactionStart;
+    registry.install(defineExtension({
+      name: "cs-compaction-notify",
+      hooks: [hook(CompactionTask, { beforeCompact: async () => { notify(); return undefined; } })],
+    }));
+  }
   opts.installBeforeTrace?.(registry, () => harnessRef); registry.install(trace.extension); await opts.installAfterTrace(registry, () => harnessRef, models);
   const harness = await Harness.open(storage, {
     models, registry, env: target => opts.executionEnv(target, () => harnessRef), ...(opts.onWake ? { onWake: opts.onWake } : {}),
@@ -124,7 +141,7 @@ interface ThreadRuntimeHost {
   scheduleAccess(input: InboundRow | undefined): Promise<ScheduleAccess>; mcpAuthority(input: InboundRow | undefined): Promise<McpAuthority | undefined>;
   deliver(input: InboundRow, text: string, outputId: string, options?: { target?: Target; attachments?: AssetRef[] }): Promise<{ status: string; message_id?: string; reason?: string }>;
   hasPendingSubagentWork(current: Pick<InboundRow, "message_id" | "turn_id">): Promise<boolean>;
-  syncSelfModel(): Promise<void>; audit(kind: string, detail: object): Promise<unknown>; runtimeWake(wake: ReturnType<Harness["wake"]>): Promise<void>; closed(): void;
+  syncSelfModel(): Promise<void>; audit(kind: string, detail: object): Promise<unknown>; runtimeWake(wake: ReturnType<Harness["wake"]>): Promise<void>; onCompactionStart?(): void; closed(): void;
 }
 export async function applyToolProfile(runtime: Runtime, profile: ToolProfile, storage: DurableObjectStorage): Promise<void> { await storage.put("tool_profile", profile); runtime.profile = profile; }
 export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtime> {
@@ -150,6 +167,8 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
   const shared = await openAgentHarness({
     env: host.env, ctx: host.ctx, storage: host.ctx.storage, thread: ns, actor: "thread", purpose: "conversation", models: host.models(), selection,
     searchEnabled: () => host.searchAllowed(),
+    compactionModel: async () => (await host.loadSettings(true)).backgroundModel,
+    onCompactionStart: host.onCompactionStart,
     switchCompactKeepTokens: () => runtimeRef?.switchCompactKeepTokens, onWake: wake => host.ctx.waitUntil(host.runtimeWake(wake)),
     resolveTrace: async (harness, api, c) => {
       const input = await host.currentInput(harness, api, api.conversationId, c);

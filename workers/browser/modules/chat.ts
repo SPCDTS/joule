@@ -348,10 +348,12 @@ export function renderChat(el: HTMLElement, state: D7State, ctx: ModCtx): void {
   const allSubs = activeThread.subagents.length ? activeThread.subagents : ch.threads.flatMap((t) => t.subagents);
   const trace = ch.activeTraceTurnId ? ch.turnTraces[ch.activeTraceTurnId] ?? null : null;
   const historyState = ch.historyByThread[activeThread.key];
+  const chatBusyLabel = ch.switchCompacting ? "切换模型压缩中" : ch.compacting ? "压缩中" : ch.turnRunning ? "回复中" : "";
+  const chatBusy = Boolean(chatBusyLabel);
 
   const rightHTML = `
     <button type="button" class="px-btn sm ${ch.historyOpen ? "accent" : ""}" id="chat-history-btn">归档历史</button>
-    <button type="button" class="px-btn sm" id="chat-compact">压缩</button>
+    <button type="button" class="px-btn sm" id="chat-compact"${ch.compacting || ch.switchCompacting ? " disabled" : ""}>${ch.switchCompacting ? "切模型压缩中" : ch.compacting ? "压缩中…" : "压缩"}</button>
     ${ch.turnRunning ? `<button type="button" class="px-btn sm danger" id="chat-stop">停止</button>` : ""}
     ${ch.viewingSubagentId ? `<button type="button" class="px-btn sm accent" id="chat-back-parent">返回父会话</button>` : ""}`;
 
@@ -457,9 +459,9 @@ export function renderChat(el: HTMLElement, state: D7State, ctx: ModCtx): void {
       </div>
       <div class="chat-top-right">
         <span class="hw-sub-pill">${escapeHtml(modelLabel)}</span>
-        <span class="hw-sub-pill ${ch.turnRunning ? "is-busy" : state.liveConnected ? "is-live" : ""}">
-          <span class="${ch.turnRunning ? "hw-pulse-dot amber" : state.liveConnected ? "p-pip" : "p-pip muted"}"></span>
-          <span>${ch.turnRunning ? "回复中" : state.liveConnected ? "LIVE" : "轮询"}</span>
+        <span class="hw-sub-pill ${chatBusy ? "is-busy" : state.liveConnected ? "is-live" : ""}" id="chat-status-pill">
+          <span class="${chatBusy ? "hw-pulse-dot amber" : state.liveConnected ? "p-pip" : "p-pip muted"}"></span>
+          <span>${chatBusyLabel || (state.liveConnected ? "LIVE" : "轮询")}</span>
         </span>
         <button type="button" class="px-btn sm danger" id="chat-reset">归档清空</button>
       </div>

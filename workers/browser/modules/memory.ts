@@ -633,6 +633,9 @@ export function renderMemory(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
     const sharedCount = activeItems.filter((m) => m.visibility === "shared_with_person").length;
     const publicCount = activeItems.filter((m) => m.visibility === "public_self").length;
     const enabledSkills = mem.skills.filter((s) => s.enabled).length;
+    const ownerCompacting = state.chat.activeThread === ownerKey ? (state.chat.switchCompacting ? "切换模型压缩中" : state.chat.compacting ? "压缩中" : "") : "";
+    const ownerStatusText = ownerCompacting || (mem.activeTurnRunning ? "运行中" : "空闲");
+    const ownerStatusTone = ownerCompacting || mem.activeTurnRunning ? "amber" : "accent";
 
     bodyHTML = `
       <div class="fs-canvas is-fill m-stagger" style="--row-i:2">
@@ -641,11 +644,11 @@ export function renderMemory(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
             ${fsHeroMetricHTML("主会话", ownerThread?.name || "主人会话", `THREAD_KEY = ${ownerKey}`, "accent")}
             ${fsHeroMetricHTML("对话回合", String(totalDone), `出站投递 ${totalOut}`)}
             ${fsHeroMetricHTML("记忆作用域", String(ownerThread?.memCount ?? mem.overview.counts.memories), `画像 ${formatBytesShort(ownerThread?.profileBytes ?? 0)}`)}
-            ${fsHeroMetricHTML("运行状态", mem.activeTurnRunning ? "运行中" : "空闲", `子任务 ${ownerThread?.runningSubagents ?? 0}`, mem.activeTurnRunning ? "amber" : "accent")}
+            ${fsHeroMetricHTML("运行状态", ownerStatusText, `子任务 ${ownerThread?.runningSubagents ?? 0}`, ownerStatusTone)}
           </div>
           <div class="m-row-right">
             <button type="button" class="px-btn sm accent" data-th-enter="${escapeHtml(ownerKey)}">进入对话 →</button>
-            <button type="button" class="px-btn sm" data-th-compact="${escapeHtml(ownerKey)}">压缩</button>
+            <button type="button" class="px-btn sm" data-th-compact="${escapeHtml(ownerKey)}"${ownerCompacting ? " disabled" : ""}>${ownerCompacting ? "压缩中…" : "压缩"}</button>
             <button type="button" class="px-btn sm ${mem.activeTurnRunning ? "danger" : ""}" data-th-stop="${escapeHtml(ownerKey)}">${mem.activeTurnRunning ? "停止" : "闲"}</button>
           </div>
         </div>

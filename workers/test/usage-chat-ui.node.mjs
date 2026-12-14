@@ -468,3 +468,68 @@ test("d7-sync WS 断线回退轮询、可见周期健康检查与隐藏暂停", 
   await flush();
   assert.equal(overviewCount, ovConnected);
 });
+
+test("chat 顶部状态栏区分显示 压缩中 / 切换模型压缩中 / 回复中，并在发起压缩时更新按钮与提示", async () => {
+  const { document, click, settle } = mountDom(ADMIN_PAGE_HTML, { token: "synthetic-admin-test" });
+  const toasts = [];
+  let chatResponse = { messages: [], queued: 0, active: 0, compacting: false, switchCompacting: false, limit: 40, revision: 1, delta: false, syncedAt: 1 };
+  globalThis.fetch = async (path, opts) => {
+    const url = String(path);
+    if (url.startsWith("/admin/threads/owner/chat")) return Response.json(chatResponse);
+    if (url === "/admin/threads/owner/subagents") return Response.json([]);
+    if (url === "/admin/threads/owner/compact" && opts?.method === "POST") {
+      chatResponse = { ...chatResponse, compacting: true, revision: 2 };
+      return Response.json({ status: "started", taskId: 7 });
+    }
+    throw new Error("unexpected " + url);
+  };
+
+  const { stage, state, sync, render } = setupStage(document, d7Bundle.renderChat, "chat");
+  const origToast = sync;
+  void origToast;
+  const stageCtx = d7Bundle.createD7Sync(state, {
+    renderOpenModule: (id) => { if (!id || id === "chat") d7Bundle.renderChat(stage, state, { ...mockCtx(state, stage, toasts), sync: stageCtx }); },
+    syncAuthUI: () => {},
+    syncHudAndTopology: () => {},
+    showToast: (msg) => { toasts.push(msg); },
+    pulseEdge: () => {},
+    popEventChip: () => {},
+    setLiveState: () => {},
+    setEnvSimAvailable: () => {},
+    flashCore: () => {},
+  });
+  function mockCtx(st, stg, toastArr) {
+    return {
+      replies: {}, sync: stageCtx, refresh: () => d7Bundle.renderChat(stg, st, mockCtx(st, stg, toastArr)),
+      rehydrate: () => {}, refreshIfActive: () => {}, isModuleActive: () => true, setSubtab: () => {}, navigate: () => {},
+      sendOwnerMessage: () => {}, setQQHealth: () => {}, syncHub: () => {}, pulseCore: () => {}, burst: () => {},
+      toast: (msg) => { toastArr.push(msg); }, springNum: () => {},
+    };
+  }
+  state.liveConnected = true;
+
+  // 1. 点击压缩按钮 -> POST 返回 202 后进入「压缩中」，按钮禁用并弹出「已发起上下文压缩」
+  d7Bundle.renderChat(stage, state, mockCtx(state, stage, toasts));
+  await click(stage.querySelector("#chat-compact"));
+  await settle();
+  assert.ok(toasts.includes("已发起上下文压缩"));
+  assert.match(stage.querySelector("#chat-status-pill").textContent, /压缩中/);
+  assert.equal(stage.querySelector("#chat-compact").disabled, true);
+  assert.match(stage.querySelector(".m-title-row .p-pip")?.className ?? "", /amber/);
+
+  // 2. 切模型阻塞期间即便 active > 0，优先展示「切换模型压缩中」
+  chatResponse = { ...chatResponse, active: 1, compacting: true, switchCompacting: true, revision: 3 };
+  await stageCtx.loadChatThread("owner");
+  await settle();
+  assert.match(stage.querySelector("#chat-status-pill").textContent, /切换模型压缩中/);
+  assert.equal(stage.querySelector("#chat-compact").disabled, true);
+  assert.match(stage.querySelector("#chat-compact").textContent, /切模型压缩中/);
+
+  // 3. 切模型压缩结束、队列消息进入推理 -> 回落展示「回复中」
+  chatResponse = { ...chatResponse, active: 1, compacting: false, switchCompacting: false, revision: 4 };
+  await stageCtx.loadChatThread("owner");
+  await settle();
+  assert.match(stage.querySelector("#chat-status-pill").textContent, /回复中/);
+  assert.equal(stage.querySelector("#chat-compact").disabled, false);
+  assert.match(stage.querySelector(".m-title-row .p-pip")?.className ?? "", /amber/);
+});

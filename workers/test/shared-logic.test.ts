@@ -1,6 +1,21 @@
 import assert from "node:assert/strict";
 import { inflateSync } from "node:zlib";
+import { createModels } from "@earendil-works/pi-ai/models";
+import { deepseekProvider } from "@earendil-works/pi-ai/providers/deepseek";
+import { googleProvider } from "@earendil-works/pi-ai/providers/google";
 import { describe, expect, it } from "vitest";
+import { codexModel } from "../src/models/providers/codex";
+import {
+  boundCompactionResult,
+  COMPACTION_MAX_CHARS,
+  COMPACTION_MAX_OUTPUT_TOKENS,
+  COMPACTION_REASONING_MAX_OUTPUT_TOKENS,
+  COMPACTION_SUMMARY_MAX_TOKENS,
+  estimateTextTokens,
+  prepareCompactionRequest,
+  PRIOR_SUMMARY_COMPACTION_BUDGET_TOKENS,
+  selectCompactionModel,
+} from "../src/models";
 import { buildRruleFromPreset, formatRelativeTime, formatRruleZh, formatScheduleRuleZh, formatUtcToBeijingInput, parseBeijingInputToUtc, parseRruleToPreset } from "../browser/ops-format";
 import { buildPairingPayload } from "../src/cua/pairing";
 import { BASH_OUTPUT_MAX_BYTES, classifyContainerExit, commitFailureDiagDetail, extractCommitFailure, extractWorkspaceSetupFailure, formatBashOutput, formatSandboxFailure, isLoggableSandboxFailure, parseCommitFailure, parseWorkspaceSetupFailure, SandboxError, workspaceSetupDiagDetail, type CommitFailure, type WorkspaceSetupFailure } from "../src/sandbox/client";
@@ -573,5 +588,100 @@ describe("workspace timing tracker", () => {
 
     tracker.reset();
     expect(tracker.summary()).toEqual({ totalOps: 0, contendedOps: 0, maxQueueMs: 0, byOp: {} });
+  });
+});
+
+describe("compaction request normalization & summary caps", () => {
+  it("clamps Codex/DeepSeek/Gemini reasoning and maxTokens, trims bloated prior summaries, and routes backgroundModel safely", async () => {
+    const astra = codexModel({
+      slug: "gpt-6.3-astra",
+      display_name: "GPT-6.3 Astra",
+      visibility: "list",
+      input_modalities: ["text", "image"],
+      context_window: 272_000,
+      max_output_tokens: 128_000,
+      supported_reasoning_levels: [{ effort: "low" }, { effort: "medium" }, { effort: "high" }, { effort: "xhigh" }],
+    });
+    const registryModels = createModels({
+      credentials: {
+        read: async p => (p === "deepseek" ? { type: "api_key", key: "k" } : undefined),
+        list: async () => [],
+        modify: async (_id, fn) => fn(undefined),
+        delete: async () => {},
+      },
+    });
+    registryModels.setProvider(deepseekProvider());
+    registryModels.setProvider(googleProvider());
+    const deepseekFlash = registryModels.getModel("deepseek", "deepseek-flash")!;
+    const gemini4 = registryModels.getModel("google", "gemini-4-neon")!;
+
+    const hugePrior = Array.from({ length: 80 }, (_, i) => `- 旧摘要条目 ${i}: ${"历史细节".repeat(80)}`).join("\n");
+    const rawUserPrompt = [
+      "<conversation>",
+      "[User]: The conversation history before this point was compacted into the following summary:",
+      "",
+      "<summary>",
+      hugePrior,
+      "</summary>",
+      "",
+      "[User]: 最新问题请保持",
+      "</conversation>",
+      "",
+      "The messages above are a conversation to summarize. Create a structured context checkpoint summary that another LLM will use to continue the work. If the conversation starts with an earlier summary, preserve its information and fold the newer messages into it.",
+      "",
+      "Keep each section concise. Preserve exact file paths, function names, and error messages.",
+    ].join("\n");
+    const rawCtx = {
+      messages: [
+        { role: "system" as const, content: "You are a context summarization assistant. Your task is to read a conversation.", timestamp: 1 },
+        { role: "user" as const, content: [{ type: "text" as const, text: rawUserPrompt }], timestamp: 2 },
+      ],
+    };
+
+    // Codex Astra: supportsMaxOutputTokens=false, drops inherited high -> minimal (mapped to low), shrinks huge <summary> even below 272k window
+    const codexPrep = prepareCompactionRequest(astra, rawCtx, { maxTokens: 13_107, reasoning: "high" });
+    expect(codexPrep.options.reasoning).toBe("minimal");
+    expect(codexPrep.options.maxTokens).toBe(13_107);
+    const codexSys = codexPrep.context.messages[0]!.content as string;
+    const codexText = (codexPrep.context.messages[1]!.content as { text: string }[])[0]!.text;
+    expect(codexSys).toContain("Conciseness requirement:");
+    expect(codexText).toContain("retain ONLY active goals");
+    expect(codexText).toContain("[User]: 最新问题请保持");
+    expect(codexText).toContain("earlier summary truncated");
+    const priorMatch = /<summary>\n([\s\S]*?)\n<\/summary>/.exec(codexText);
+    expect(priorMatch).not.toBeNull();
+    expect(estimateTextTokens(priorMatch![0])).toBeLessThanOrEqual(PRIOR_SUMMARY_COMPACTION_BUDGET_TOKENS);
+
+    // DeepSeek Flash: disables reasoning (undefined) and caps maxTokens <= 4096
+    const dsPrep = prepareCompactionRequest(deepseekFlash, rawCtx, { maxTokens: 13_107, reasoning: "high" });
+    expect(dsPrep.options.reasoning).toBeUndefined();
+    expect(dsPrep.options.maxTokens).toBe(COMPACTION_MAX_OUTPUT_TOKENS);
+
+    // Gemini 4 Neon: clamps reasoning to low (minimum supported) and caps maxTokens <= 6144
+    const g4Prep = prepareCompactionRequest(gemini4, rawCtx, { maxTokens: 13_107, reasoning: "high" });
+    expect(g4Prep.options.reasoning).toBe("low");
+    expect(g4Prep.options.maxTokens).toBe(COMPACTION_REASONING_MAX_OUTPUT_TOKENS);
+
+    // boundCompactionResult bounds runaway outputs cleanly while preserving normal/error responses
+    const bloated = Array.from({ length: 300 }, (_, i) => `- Section line ${i}: ${"x".repeat(160)}`).join("\n");
+    const bounded = boundCompactionResult({
+      role: "assistant",
+      content: [{ type: "text", text: bloated }],
+      api: "openai-codex-responses",
+      provider: "openai-codex",
+      model: "gpt-6.3-astra",
+      usage: { input: 100, output: 15_000, cacheRead: 0, cacheWrite: 0, totalTokens: 15_100, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+      stopReason: "stop",
+      timestamp: 3,
+    });
+    const outSummary = bounded.content[0]!.type === "text" ? bounded.content[0]!.text : "";
+    expect(outSummary.length).toBeLessThanOrEqual(COMPACTION_MAX_CHARS);
+    expect(estimateTextTokens(outSummary)).toBeLessThanOrEqual(COMPACTION_SUMMARY_MAX_TOKENS);
+    expect(outSummary).toContain("summary truncated at compaction budget");
+
+    // selectCompactionModel chooses valid callable backgroundModel and falls back otherwise
+    expect((await selectCompactionModel(registryModels, astra, { provider: "deepseek", id: "deepseek-flash" }, rawCtx)).id).toBe("deepseek-flash");
+    expect((await selectCompactionModel(registryModels, astra, { provider: "google", id: "gemini-4-neon" }, rawCtx)).id).toBe("gpt-6.3-astra");
+    expect((await selectCompactionModel({ getModel: () => ({ ...deepseekFlash, contextWindow: 100 }), checkAuth: async () => ({ source: "env", type: "api_key" }) }, astra, { provider: "deepseek", id: "deepseek-flash" }, rawCtx)).id).toBe("gpt-6.3-astra");
   });
 });

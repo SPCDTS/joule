@@ -1234,4 +1234,91 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
       pwGate.open();
     }
   });
+
+  it("exposes compacting and switchCompacting state in read-only chatView without opening Harness", async () => {
+    const compactGate = gate();
+    try {
+      const { openModels, remoteCredentials } = models;
+      const store = remoteCredentials(() => env.REGISTRY.getByName("main"));
+      await store.modify("google", async () => ({ type: "api_key", key: "synthetic-gemini" }));
+      const gMod = openModels(env, store).getModels("google")[0]!;
+
+      const testAuth = { apiKey: { resolve: () => ({ auth: { apiKey: "synthetic" } }), check: () => ({ source: "env" as const, type: "api_key" as const }) } };
+      const faux = fauxProvider({ models: [{ id: "test" }], tokensPerSecond: Infinity });
+      const respond: FauxResponseFactory = t => {
+        faux.setResponses([respond]);
+        const isCompaction = t.messages.some(m => m.role === "system" && typeof m.content === "string" && m.content.includes("context summarization assistant"));
+        if (isCompaction) {
+          return (async () => {
+            await compactGate.promise;
+            return fauxAssistantMessage("## Goal\n切换摘要");
+          })() as never;
+        }
+        const lastRole = t.messages.findLast(m => m.role !== "system")?.role;
+        return lastRole === "toolResult"
+          ? fauxAssistantMessage("done")
+          : fauxAssistantMessage(fauxToolCall("send_message", { text: "已回复", final: true }), { stopReason: "toolUse" });
+      };
+      faux.setResponses([respond]);
+
+      const fauxG = fauxProvider({ provider: "google", models: [{ id: gMod.id }], tokensPerSecond: Infinity });
+      const gRespond: FauxResponseFactory = t => {
+        fauxG.setResponses([gRespond]);
+        const lastRole = t.messages.findLast(m => m.role !== "system")?.role;
+        return lastRole === "toolResult"
+          ? fauxAssistantMessage("done")
+          : fauxAssistantMessage(fauxToolCall("send_message", { text: "新模型完成", final: true }), { stopReason: "toolUse" });
+      };
+      fauxG.setResponses([gRespond]);
+
+      vi.spyOn(models, "openModels").mockImplementation((_env, credentials) => {
+        const registry = createModels({ credentials });
+        registry.setProvider({ ...faux.provider, auth: testAuth } as never);
+        registry.setProvider({ ...fauxG.provider, auth: testAuth } as never);
+        return registry;
+      });
+
+      const t = thread("owner");
+      await t.submitWeb("owner", crypto.randomUUID(), "积累上下文 " + "文".repeat(2_800));
+      await expect.poll(async () => (await threadView("owner").chatView("owner")).active, { timeout: 6_000 }).toBe(0);
+
+      // Verify active pi.compaction task row makes chatView report compacting=true without open()
+      await runInDurableObject(t, (_i, s) => {
+        s.storage.sql.exec("INSERT INTO pi_tasks(id,conversation_id,kind,status,abort_requested,background,record) VALUES(999,1,'pi.compaction','running',0,0,'{}')");
+      });
+      const openSpy = vi.spyOn(ThreadDO.prototype as unknown as { open(): unknown }, "open");
+      const taskView = await threadView("owner").chatView("owner");
+      expect(taskView.compacting).toBe(true);
+      expect(taskView.switchCompacting).toBe(false);
+      expect(openSpy).not.toHaveBeenCalled();
+      await runInDurableObject(t, (_i, s) => {
+        s.storage.sql.exec("DELETE FROM pi_tasks WHERE id=999");
+      });
+      openSpy.mockRestore();
+
+      // Switch model -> submit turn -> syncModel enters switchCompacting until compactGate opens
+      const reg = env.REGISTRY.getByName("main");
+      const mv = await reg.modelView();
+      await reg.updateModels({ model: { provider: "google", id: gMod.id } });
+      expect(mv.current.provider).toBe("faux");
+
+      await t.submitWeb("owner", crypto.randomUUID(), "切换模型时消息");
+      await expect.poll(async () => await threadView("owner").chatView("owner"), { timeout: 6_000 }).toMatchObject({
+        compacting: true,
+        switchCompacting: true,
+      });
+      expect((await threadView("owner").chatView("owner")).active).toBeGreaterThanOrEqual(1);
+
+      compactGate.open();
+      await expect.poll(async () => await threadView("owner").chatView("owner"), { timeout: 6_000 }).toMatchObject({
+        active: 0,
+        compacting: false,
+        switchCompacting: false,
+      });
+      const finalChat = await threadView("owner").chatView("owner");
+      expect(finalChat.messages.some(m => m.text === "新模型完成")).toBe(true);
+    } finally {
+      compactGate.open();
+    }
+  });
 });

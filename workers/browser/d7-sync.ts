@@ -939,6 +939,8 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     ]);
     if (tKey === state.chat.activeThread) {
       state.chat.turnRunning = view.active > 0;
+      state.chat.switchCompacting = Boolean(view.switchCompacting);
+      state.chat.compacting = Boolean(view.compacting || view.switchCompacting);
       state.memory.activeTurnRunning = view.active > 0;
     }
     const targetThread = state.chat.threads.find((t) => t.key === tKey);
@@ -2210,6 +2212,11 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
 
     async loadChatThread(threadKey = state.chat.activeThread || "owner") {
       const tKey = threadKey || "owner";
+      if (tKey !== state.chat.activeThread) {
+        state.chat.turnRunning = false;
+        state.chat.compacting = false;
+        state.chat.switchCompacting = false;
+      }
       state.chat.activeThread = tKey;
       try {
         await loadChat(tKey);
@@ -2289,10 +2296,12 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
       const tKey = threadKey || "owner";
       try {
         await api("POST", `/admin/threads/${encodeURIComponent(tKey)}/compact`, {});
+        if (tKey === (state.chat.activeThread || "owner")) state.chat.compacting = true;
         abortChannel("chatThread");
         cb.flashCore();
-        cb.showToast("已压缩上下文");
+        cb.showToast("已发起上下文压缩");
         await loadChat(tKey);
+        cb.syncHudAndTopology();
         cb.renderOpenModule("chat");
       } catch (err) {
         notifyError(err);

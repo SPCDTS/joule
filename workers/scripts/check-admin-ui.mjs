@@ -68,6 +68,7 @@ function fixtures(messages, commitSha) {
   const wsDefaultId = "sbx:" + "1".repeat(64);
   const wsExtraId = "sbx:" + "2".repeat(64);
 
+  window.qaCompactState = { compacting: false, switchCompacting: false };
   window.fetch = async (url, init = {}) => {
     const u = new URL(String(url), location.origin);
     const path = u.pathname;
@@ -135,7 +136,15 @@ function fixtures(messages, commitSha) {
     }
     if (path.endsWith("/chat")) {
       const threadMsgs = path.includes("group%3Ademo") ? [] : messages;
-      return Response.json({ messages: threadMsgs, revision: 1, delta: false, active: 0 });
+      const st = window.qaCompactState;
+      return Response.json({
+        messages: threadMsgs,
+        revision: 1,
+        delta: false,
+        active: st.switchCompacting ? 1 : 0,
+        compacting: st.compacting || st.switchCompacting,
+        switchCompacting: st.switchCompacting,
+      });
     }
     if (path.endsWith("/progress")) return Response.json([]);
     if (path === "/admin/threads/owner/trace") {
@@ -171,7 +180,10 @@ function fixtures(messages, commitSha) {
     if (path.endsWith("/subagents")) return Response.json([]);
     if (path === "/admin/subagents/sample-child/history") return Response.json({ summary: "检查样例", status: "running", syncedAt: 2, entries: [] });
     if (path.endsWith("/history")) return Response.json({ entries: [] });
-    if (method === "POST" && path === "/admin/threads/owner/compact") return Response.json({ ok: true });
+    if (method === "POST" && path === "/admin/threads/owner/compact") {
+      window.qaCompactState.compacting = true;
+      return Response.json({ status: "started", taskId: 1 });
+    }
 
     if (path === "/admin/cua/devices") return Response.json({ setup: "managed", configured: true, online: true, enabled: true, available: true, revision: "r1", devices: [] });
     if (path === "/admin/mcp/servers") return Response.json({ servers: [] });
@@ -483,12 +495,27 @@ async function test({ call, evaluate, errors }) {
 
   await click("#chat-compact");
   await waitFor(() => window.qaCalls.some(c => c.path === "/admin/threads/owner/compact" && c.method === "POST"));
+  await waitFor(() => /压缩中/.test(document.querySelector("#chat-status-pill")?.textContent || ""));
+  assert.equal(await evaluate(() => Boolean(document.querySelector("#chat-compact")?.disabled)), true);
   assert.ok(await evaluate(() => window.qaCalls.some(c => c.method === "POST" && c.path === "/admin/live/ticket")));
   assert.ok(await evaluate(() => window.qaLiveSockets.some(s => s.url.includes("/admin/live?ticket="))));
 
+  const chatBeforeSwitch = await count("/admin/threads/owner/chat");
+  await evaluate(() => {
+    window.qaCompactState.switchCompacting = true;
+    window.qaLiveSockets.at(-1).emitNotice({ type: "invalidate", topics: ["chat"], thread: "owner", at: Date.now() });
+  });
+  await waitFor(prev => window.qaCalls.filter(c => c.path === "/admin/threads/owner/chat").length > prev, chatBeforeSwitch);
+  await waitFor(() => /切换模型压缩中/.test(document.querySelector("#chat-status-pill")?.textContent || ""));
+  await assertNoOverflow("desktop-chat-switch-compacting");
+
   const chatBeforeWs = await count("/admin/threads/owner/chat");
-  await evaluate(() => window.qaLiveSockets.at(-1).emitNotice({ type: "invalidate", topics: ["chat"], thread: "owner", at: Date.now() }));
+  await evaluate(() => {
+    window.qaCompactState = { compacting: false, switchCompacting: false };
+    window.qaLiveSockets.at(-1).emitNotice({ type: "invalidate", topics: ["chat"], thread: "owner", at: Date.now() });
+  });
   await waitFor(prev => window.qaCalls.filter(c => c.path === "/admin/threads/owner/chat").length > prev, chatBeforeWs);
+  await waitFor(() => !/压缩中/.test(document.querySelector("#chat-status-pill")?.textContent || ""));
   await screenshot("desktop-chat");
 
   // 8. 1920x1080 desktop + 390x844 & 320x844 mobile zero horizontal overflow

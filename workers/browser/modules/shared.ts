@@ -566,7 +566,7 @@ function getIdentityMeta(id: string, state: D7State): { name: string; badge: str
     chat: {
       name: state.chat.viewingSubagentId ? `子任务 · ${state.chat.viewingSubagentId}` : (curThread?.name || "对话"),
       badge: state.chat.viewingSubagentId ? "只读" : state.liveConnected ? "LIVE" : "轮询",
-      tone: state.chat.turnRunning ? "amber" : "green",
+      tone: state.chat.turnRunning || state.chat.compacting || state.chat.switchCompacting ? "amber" : "green",
     },
     model: { name: "模型", badge: `r${state.model.revNum}`, tone: "green" },
     usage: { name: "用量", badge: "", tone: "green" },
