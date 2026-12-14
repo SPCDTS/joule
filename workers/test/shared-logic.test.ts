@@ -5,7 +5,7 @@ import { buildRruleFromPreset, formatRelativeTime, formatRruleZh, formatSchedule
 import { buildPairingPayload } from "../src/cua/pairing";
 import { BASH_OUTPUT_MAX_BYTES, classifyContainerExit, commitFailureDiagDetail, extractCommitFailure, extractWorkspaceSetupFailure, formatBashOutput, formatSandboxFailure, isLoggableSandboxFailure, parseCommitFailure, parseWorkspaceSetupFailure, SandboxError, workspaceSetupDiagDetail, type CommitFailure, type WorkspaceSetupFailure } from "../src/sandbox/client";
 import { createEmptyTimingState, MAX_WARM_BUCKET_SAMPLES, parseLayerfsTimingState, recordColdSample, recordWarmSample, summarizeWarmTiming } from "../src/sandbox/startup";
-import { isWorkspaceRunContended, WorkspaceTimingTracker } from "../src/sandbox/timing";
+import { isWorkspaceRunContended, workspaceQueueWaitMs, WorkspaceTimingTracker } from "../src/sandbox/timing";
 import { classifyError } from "../src/shared/diagnostics";
 import { beijingUtcMsToLunar, formatLunarRuleZh, lunarDateLabelAt, lunarToBeijingUtcMs, missedLunarFires, nextLunarFireAt, validateLunarRule } from "../src/shared/lunar";
 import { renderQrPng } from "../src/shared/qrcode-png";
@@ -525,6 +525,22 @@ describe("layerfs cold/warm timing aggregation and bounded storage", () => {
 });
 
 describe("workspace timing tracker", () => {
+  it("空队列跨毫秒不记竞争，真实排队即使不足一毫秒也记一次", () => {
+    const tracker = new WorkspaceTimingTracker();
+    for (const [queuedAhead, elapsed] of [[0, 1], [0, 55], [1, 0], [2, 12]] as const) {
+      tracker.record({
+        mode: "layerfs", op: "read", status: "committed", cold: false, replayed: false,
+        queuedAhead, queueMs: workspaceQueueWaitMs(queuedAhead, elapsed),
+        setupMs: 0, executeMs: 0, commitMs: 0, totalMs: elapsed,
+      });
+    }
+    expect(tracker.summary()).toMatchObject({
+      totalOps: 4, contendedOps: 2, maxQueueMs: 12,
+      byOp: { read: { contendedCount: 2, avgQueueMs: 3, maxQueueMs: 12 } },
+    });
+    expect(workspaceQueueWaitMs(1, -1)).toBe(0);
+  });
+
   it("aggregates queue/setup/execute/commit phases, contention counts, percentiles, and reset cleanly", () => {
     const tracker = new WorkspaceTimingTracker();
     expect(isWorkspaceRunContended({ queuedAhead: 0, queueMs: 0 })).toBe(false);
