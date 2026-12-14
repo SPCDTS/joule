@@ -300,8 +300,9 @@ export class WorkspaceManager {
             started = true;
             await this.deps.warmContainerOnly();
             if (cancelled()) {
+              await finishOutcome({ status: "cancelled" });
               await this.deps.resetRuntime().catch(() => {});
-              return await finishOutcome({ status: "cancelled" });
+              return { status: "cancelled" };
             }
             this.cleanContainerOnly = true;
             return await finishOutcome({ status: "warmed", mode: "container_only" });
@@ -314,14 +315,16 @@ export class WorkspaceManager {
           started = true;
           const { expiresAt, ...mountConfig } = await this.deps.layerfsConfig({ ttlMs: opts.credentialTtlMs, existingOnly: true });
           if (cancelled()) {
+            await finishOutcome({ status: "cancelled" });
             await this.deps.resetRuntime().catch(() => {});
-            return await finishOutcome({ status: "cancelled" });
+            return { status: "cancelled" };
           }
           await this.deps.runtime.layerfsMount({ ...mountConfig, existingOnly: true }, { signal: opts.signal });
           if (cancelled()) {
-            await this.deps.runtime.layerfsUnmount?.().catch(() => {});
+            await finishOutcome({ status: "cancelled" });
+            if (this.deps.runtimeReady()) await this.deps.runtime.layerfsUnmount?.().catch(() => {});
             await this.deps.resetRuntime().catch(() => {});
-            return await finishOutcome({ status: "cancelled" });
+            return { status: "cancelled" };
           }
           this.hydrated = true;
           this.mountedCredsExpiresAt = typeof expiresAt === "number" ? expiresAt : null;
@@ -340,19 +343,21 @@ export class WorkspaceManager {
           await this.deps.warmContainerOnly?.();
         }
         if (cancelled()) {
+          await finishOutcome({ status: "cancelled" });
           await this.deps.resetRuntime().catch(() => {});
-          return await finishOutcome({ status: "cancelled" });
+          return { status: "cancelled" };
         }
         this.hydrated = true;
         return await finishOutcome({ status: "warmed", mode: "scratch" });
       } catch (error) {
+        const wasReady = this.deps.runtimeReady();
         this.clearRuntimeState();
-        if (this.mode() === "layerfs") await this.deps.runtime.layerfsUnmount?.().catch(() => {});
-        await this.deps.resetRuntime().catch(() => {});
         const outcome: WorkspacePrewarmOutcome = cancelled()
           ? { status: "cancelled" }
           : { status: "failed", reason: sandboxFailure(error), error };
         if (started) await opts.hooks?.onFinish?.(outcome);
+        if (this.mode() === "layerfs" && wasReady) await this.deps.runtime.layerfsUnmount?.().catch(() => {});
+        await this.deps.resetRuntime().catch(() => {});
         return outcome;
       }
     }).finally(() => {

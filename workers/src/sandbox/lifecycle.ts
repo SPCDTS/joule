@@ -261,9 +261,9 @@ export function evaluateKeepalive(
 
   const ep = state.episode;
   const crossedBaseIdle = Boolean(ep && ep.lastOpAt !== null && ep.appliedIdleMs > SANDBOX_BASE_IDLE_MS && now > ep.lastOpAt + SANDBOX_BASE_IDLE_MS);
-  const nextExtensions = ep && ep.appliedIdleMs > SANDBOX_BASE_IDLE_MS
-    ? ep.extensionCount + (crossedBaseIdle ? 1 : 0)
-    : 1;
+  const nextExtensions = !ep || ep.extensionCount === 0
+    ? 1
+    : ep.extensionCount + (crossedBaseIdle || ep.appliedIdleMs <= SANDBOX_BASE_IDLE_MS ? 1 : 0);
   if (nextExtensions > ka.maxConsecutiveExtensions) {
     return { idleMs: SANDBOX_BASE_IDLE_MS, extended: false, reason: "capped_extensions" };
   }
@@ -410,7 +410,7 @@ export function recordWorkspaceOpBegin(
         state.keepaliveBudgetWindow = pushBudgetEntry(state.keepaliveBudgetWindow, now, tailMs);
       }
       if (keepalive.extended) ep.extensionCount += 1;
-    } else if (keepalive.extended && ep.appliedIdleMs <= SANDBOX_BASE_IDLE_MS) {
+    } else if (keepalive.extended && ep.extensionCount === 0) {
       ep.extensionCount = 1;
     }
     if (keepalive.extended && (ep.appliedIdleMs <= SANDBOX_BASE_IDLE_MS || wasKeepaliveHit)) {

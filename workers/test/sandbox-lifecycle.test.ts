@@ -84,6 +84,13 @@ describe("sandbox lifecycle policy, keepalive, prewarm, and intent resolution", 
     recordWorkspaceOpBegin(state, { now: t3, coldBoot: false, keepalive: d4, turnId: "t3", turnFirst: true });
     expect(state.metrics.keepaliveCappedCount).toBe(1);
 
+    // Subsequent op within 3m of fallback stays capped for the remainder of the container episode
+    expect(evaluateKeepalive(state, policy, "layerfs", t3 + 60_000)).toEqual({
+      idleMs: 180_000,
+      extended: false,
+      reason: "capped_extensions",
+    });
+
     const snap = buildLifecycleSnapshot(state, policy, { containerAvailable: true, containerRunning: true, now: t3 + 100 });
     expect(snap.coldStartCount).toBe(1);
     expect(snap.warmHitCount).toBe(3);

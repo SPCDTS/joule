@@ -110,6 +110,13 @@ export class SandboxDO extends DurableObject<Env> {
       const cols = this.ctx.storage.sql.exec<{ name: string }>("PRAGMA table_info(workspace_config)").toArray();
       if (!cols.some(c => c.name === "layerfs_initialized")) {
         this.ctx.storage.sql.exec("ALTER TABLE workspace_config ADD COLUMN layerfs_initialized INTEGER NOT NULL DEFAULT 0");
+        const existing = this.ctx.storage.sql.exec<{ storage: string }>("SELECT storage FROM workspace_config WHERE id=1").toArray()[0];
+        if (existing?.storage === "layerfs") {
+          const opsTable = this.ctx.storage.sql.exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type='table' AND name='workspace_ops'").toArray();
+          if (opsTable.length && this.ctx.storage.sql.exec("SELECT 1 FROM workspace_ops WHERE state='committed' LIMIT 1").toArray()[0]) {
+            this.ctx.storage.sql.exec("UPDATE workspace_config SET layerfs_initialized=1 WHERE id=1");
+          }
+        }
       }
       const row = this.ctx.storage.sql.exec<{ storage: string; layerfs_initialized?: number }>("SELECT storage, layerfs_initialized FROM workspace_config WHERE id=1").toArray()[0];
       if (row?.storage === "layerfs") this.currentStorage = "layerfs";
@@ -144,7 +151,7 @@ export class SandboxDO extends DurableObject<Env> {
       if (probe) this.mountProbeUntil = 0;
       return { ...creds, project: "workspace", branch: "work", ...(probe ? { invalidMountBranch: true } : {}), ...(opts?.existingOnly ? { existingOnly: true } : {}) };
     },
-    layerfsInitialized: () => this.layerfsInitializedFlag || this.workspace.hasPriorCommittedOps(),
+    layerfsInitialized: () => this.layerfsInitializedFlag,
     onLayerfsInitialized: () => this.markLayerfsInitialized(),
     warmContainerOnly: async () => { await this.startRuntime(this.nextIdleTimeoutMs ?? undefined); },
     purgeLayerfs: async () => {
@@ -243,12 +250,16 @@ export class SandboxDO extends DurableObject<Env> {
         this.nextIdleTimeoutMs = null;
         const { transition } = handle as { transition: WorkspaceOpTransition };
         await this.mutateLifecycleState(s => {
+          const finishedAt = Date.now();
           recordWorkspaceOpEnd(s, {
-            finishedAt: Date.now(),
+            finishedAt,
             durationMs: outcome.durationMs,
             isFirstOp: transition.isFirstOp,
             failed: outcome.failed,
           });
+          if (outcome.failed && !this.ctx.container?.running) {
+            settleEpisodeOnStop(s, finishedAt, "observed_stopped");
+          }
         }).catch(() => {});
       },
     },

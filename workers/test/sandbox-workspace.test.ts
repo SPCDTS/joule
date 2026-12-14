@@ -1503,9 +1503,11 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
       const timeouts: number[] = [];
       let resolveMonitor: ((code?: unknown) => void) | null = null;
       let mountCalls = 0;
+      let unmountCalls = 0;
       let existingOnlyMounts = 0;
       let mountEntered = false;
       let failMount = false;
+      let failConfig = false;
       let credTtl = 2 * 3600_000;
 
       const fakeContainer = {
@@ -1525,12 +1527,15 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
         const wsDeps = (inst as unknown as { workspace: { deps: Record<string, unknown> } }).workspace.deps;
         Object.assign(wsDeps, {
           storageMode: () => "layerfs",
-          layerfsConfig: async (opts?: { ttlMs?: number; existingOnly?: boolean }) => ({
-            storeBaseUrl: "https://joule.test/_internal/layerfs", storeKey: "0".repeat(32), r2Endpoint: "https://r2.test", r2Bucket: "b", r2Prefix: "p",
-            storeToken: "tok", r2AccessKey: "ak", r2SecretKey: "sk", project: "workspace", branch: "work",
-            expiresAt: now + (opts?.ttlMs ?? credTtl),
-            ...(opts?.existingOnly ? { existingOnly: true } : {}),
-          }),
+          layerfsConfig: async (opts?: { ttlMs?: number; existingOnly?: boolean }) => {
+            if (failConfig) throw new Error("layerfs_unconfigured");
+            return {
+              storeBaseUrl: "https://joule.test/_internal/layerfs", storeKey: "0".repeat(32), r2Endpoint: "https://r2.test", r2Bucket: "b", r2Prefix: "p",
+              storeToken: "tok", r2AccessKey: "ak", r2SecretKey: "sk", project: "workspace", branch: "work",
+              expiresAt: now + (opts?.ttlMs ?? credTtl),
+              ...(opts?.existingOnly ? { existingOnly: true } : {}),
+            };
+          },
           runtime: {
             layerfsMount: async (cfg: { existingOnly?: boolean }) => {
               if (holdMountGate) {
@@ -1544,7 +1549,7 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
               return { mounted: true as const, path: "/workspace" };
             },
             layerfsCommit: async () => ({ committed: true, commit: "c-1" }),
-            layerfsUnmount: async () => {},
+            layerfsUnmount: async () => { unmountCalls++; },
             exec: async (cmd: string) => {
               await (inst as unknown as { startRuntime(): Promise<unknown> }).startRuntime();
               return { stdout: `ok:${cmd}`, stderr: "", code: 0, timedOut: false, truncated: false };
@@ -1654,7 +1659,7 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
       expect(existingOnlyMounts).toBe(1);
       expect((await sbx.lifecycleStatus()).prewarmHits).toBe(2);
 
-      // 5. Unused prewarm stop records waste & triggers cooldown; subsequent prewarm mount failure records prewarmFailures safely
+      // 5. Unused prewarm stop records waste & triggers cooldown; failure before boot never spawns unmount or double-counts waste
       await sbx.resetRuntime();
       now += 10_000;
       expect(await sbx.prewarm({ threadId: "owner", reason: "recent_workspace" })).toMatchObject({ status: "warmed", mode: "mounted" });
@@ -1665,11 +1670,37 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
       expect(await sbx.prewarm({ threadId: "owner" })).toEqual({ status: "skipped", reason: "cooldown" });
 
       now += 10_000;
-      failMount = true;
+      const unmountsBeforeFail = unmountCalls;
+      failConfig = true;
       const failPw = await sbx.prewarm({ threadId: "owner" });
       expect(failPw).toMatchObject({ status: "failed" });
+      failConfig = false;
+      expect(unmountCalls).toBe(unmountsBeforeFail);
+      expect(running).toBe(false);
+      const afterFailStats = await sbx.lifecycleStatus();
+      expect(afterFailStats.prewarmFailures).toBe(1);
+      expect(afterFailStats.prewarmWasted).toBe(1);
+
+      now += 10_000;
+      failMount = true;
+      expect(await sbx.prewarm({ threadId: "owner" })).toMatchObject({ status: "failed" });
       failMount = false;
-      expect((await sbx.lifecycleStatus()).prewarmFailures).toBe(1);
+      const afterMountFail = await sbx.lifecycleStatus();
+      expect(afterMountFail.prewarmFailures).toBe(2);
+      expect(afterMountFail.prewarmWasted).toBe(1);
+
+      // 5b. Prior committed ops on scratch must NOT mark a newly switched layerfs workspace as layerfs-initialized
+      await runInDurableObject(sbx, async inst => {
+        const hostInst = inst as unknown as { currentStorage: string; layerfsInitializedFlag: boolean; workspace: { hasPriorCommittedOps(): boolean; deps: Record<string, unknown> } };
+        expect(hostInst.workspace.hasPriorCommittedOps()).toBe(true);
+        hostInst.layerfsInitializedFlag = false;
+        expect((hostInst.workspace.deps.layerfsInitialized as () => boolean)()).toBe(false);
+      });
+      now += 10_000;
+      const mountsBeforeSwitchPw = mountCalls;
+      expect(await sbx.prewarm({ threadId: "owner", reason: "switched_layerfs" })).toEqual({ status: "warmed", mode: "container_only" });
+      expect(mountCalls).toBe(mountsBeforeSwitchPw);
+      await sbx.resetRuntime();
 
       // 6. Real demand op succeeds cleanly after prewarm failure and remounts when credentials near expiry
       now += 10_000;
