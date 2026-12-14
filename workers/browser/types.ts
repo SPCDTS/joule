@@ -159,11 +159,13 @@ export interface WorkspaceObject { key: string; bytes: number; uploadedAt: numbe
 export type LayerfsCommitStatus = "committed" | "unchanged" | "skipped" | "failed" | "unknown";
 export interface LayerfsPercentileStats { count: number; windowCount: number; p50: number; p95: number; min: number; max: number; avg: number }
 export interface LayerfsOpDetailView { containerMs?: number; execRequestMs?: number; ipcMs?: number; startupMs?: number; helperMs?: number; commandMs?: number; resolveMs?: number; ioMs?: number; cliMs?: number; daemonMs?: number }
+export interface LayerfsCommitFailureView { stage: string; errorClass: string; cliCode?: string; cliPhase?: string; attempted?: boolean; oomKilled?: boolean; exitCode?: number; signal?: string; quotaRejected?: number; ms: number }
 export interface LayerfsColdStartView {
   startedAt: number; operation: string; totalMs: number; phases: Record<string, number>;
   helper?: { ms: number; startupMs?: number; containerMs?: number; execRequestMs?: number; ipcMs?: number; steps: { name: string; ms: number; spans: { name: string; us: number }[] }[] };
   executeDetail?: LayerfsOpDetailView; commitDetail?: LayerfsOpDetailView;
   setupFailure?: { failedStep: string; lastCompletedStep: string; errorClass: string; connectionStep?: string; exitCode?: number; signal?: string; ms: number };
+  commitFailure?: LayerfsCommitFailureView;
   failedAt?: string; commitStatus: LayerfsCommitStatus; committed: boolean; samplingOverheadMs?: number;
 }
 export interface LayerfsWarmGroupView {
@@ -177,7 +179,7 @@ export interface LayerfsWarmSummaryView {
   byOperation: Partial<Record<"read" | "exec" | "mutate", LayerfsWarmGroupView>>;
   byCommitStatus: Partial<Record<LayerfsCommitStatus, LayerfsWarmGroupView>>;
   samplingOverheadMs?: LayerfsPercentileStats;
-  lastSample?: { startedAt: number; operation: string; outcome: string; commitStatus: LayerfsCommitStatus; committed: boolean; totalMs: number; executeMs?: number; commitMs?: number; executeDetail?: LayerfsOpDetailView; commitDetail?: LayerfsOpDetailView; samplingOverheadMs?: number };
+  lastSample?: { startedAt: number; operation: string; outcome: string; commitStatus: LayerfsCommitStatus; committed: boolean; totalMs: number; executeMs?: number; commitMs?: number; executeDetail?: LayerfsOpDetailView; commitDetail?: LayerfsOpDetailView; commitFailure?: LayerfsCommitFailureView; samplingOverheadMs?: number };
 }
 export interface LayerfsSummary {
   configured: boolean;

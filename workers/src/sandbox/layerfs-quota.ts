@@ -64,7 +64,7 @@ export class LayerfsQuotaDO extends DurableObject<Env> {
     return this.ledger.reconcile(input);
   }
 
-  summary(input: { storeKey: string; maxBytes: number }): Promise<LayerfsQuotaSummary> {
+  summary(input: { storeKey: string; maxBytes: number; skipAutoReconcile?: boolean }): Promise<LayerfsQuotaSummary> {
     return this.ledger.summary(input);
   }
 

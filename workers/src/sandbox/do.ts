@@ -205,6 +205,12 @@ export class SandboxDO extends DurableObject<Env> {
       const usage = await computeLayerfsUsage(this.env.ASSETS, storeKey);
       return { scanned: usage.objects, candidates: 0, deleted: Math.max(0, before.objects - usage.objects) };
     },
+    layerfsQuotaSummary: this.env.LAYERFS_QUOTA
+      ? async () => {
+          const storeKey = this.layerfsKey();
+          return this.env.LAYERFS_QUOTA!.getByName(storeKey).summary({ storeKey, maxBytes: layerfsMaxBytes(this.env), skipAutoReconcile: true });
+        }
+      : undefined,
     runtimeReady: () => this.ready && Boolean(this.ctx.container?.running), resetRuntime: () => this.destroyRuntime(),
     exportOutput: async (rel, bytes): Promise<ExportedOutput> => {
       const ref = temporaryFileRef(`out/${crypto.randomUUID()}-${cleanFileName(rel.split("/").at(-1) ?? rel)}`);
@@ -477,7 +483,10 @@ export class SandboxDO extends DurableObject<Env> {
   }
   private async result(operation: WorkspaceOperation, operationId?: string, turn?: { turnId?: string; turnFirst?: boolean }) {
     const run = await this.run({ operationId: operationId ?? crypto.randomUUID(), operation, ...turn });
-    if (run.status !== "committed") throw new Error(run.status === "unknown" ? "operation_unknown" : run.error + (run.issues ? `:${JSON.stringify(run.issues)}` : ""));
+    if (run.status !== "committed") {
+      const code = run.status === "unknown" ? "operation_unknown" : run.error;
+      throw new Error(run.issues !== undefined ? `${code}:${JSON.stringify(run.issues)}` : code);
+    }
     return run.result;
   }
   async exec(cmd: string, options: { cwd?: string; timeoutMs: number; operationId?: string; turnId?: string; turnFirst?: boolean }): Promise<ExecResult> { const r = await this.result({ kind: "exec", command: cmd, cwd: options.cwd, timeoutMs: options.timeoutMs }, options.operationId, { turnId: options.turnId, turnFirst: options.turnFirst }); if (!("stdout" in r)) throw new Error("sandbox_error"); return r; }

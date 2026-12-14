@@ -3,12 +3,12 @@ import { FILE_MAX_BYTES } from "../media/model";
 import { scopePrefix } from "../media/repository";
 import { classifyError } from "../shared/diagnostics";
 import { sha256Hex } from "../shared/hash";
-import { extractWorkspaceSetupFailure, isUnexpectedSandboxFailure, OUT_ROOT, relativeSandboxPath, SandboxError, sandboxFailure, sandboxPath, SCRATCH_ROOT, WORKSPACE_ROOT, workspaceRootFor, workspaceSetupDiagDetail, type ExecResult, type ExportedOutput, type FileEdit, type InlineLayerfsCommit, type LayerfsMountConfig, type ReadResult, type SandboxClient, type SandboxFailure, type ScratchStamp, type SkillDirPackage, type WorkspaceStorageKind } from "./client";
+import { commitFailureDiagDetail, extractCommitFailure, extractWorkspaceSetupFailure, isLoggableSandboxFailure, isUnexpectedSandboxFailure, OUT_ROOT, relativeSandboxPath, SandboxError, sandboxFailure, sandboxPath, SCRATCH_ROOT, WORKSPACE_ROOT, workspaceRootFor, workspaceSetupDiagDetail, type CommitFailure, type ExecResult, type ExportedOutput, type FileEdit, type InlineLayerfsCommit, type LayerfsMountConfig, type ReadResult, type SandboxClient, type SandboxFailure, type ScratchStamp, type SkillDirPackage, type WorkspaceStorageKind } from "./client";
 import { LayerfsOpTimer, parseLayerfsTimingState, recordColdSample, recordWarmSample, summarizeWarmTiming, type ColdStart, type LayerfsTimingState, type LayerfsWarmSummary, type WarmOperationSample } from "./startup";
 
 export const SCRATCH_TTL_MS = 48 * 3600_000;
 const SCRATCH_MAX_BYTES = 32 * 1024 * 1024, SCRATCH_MAX_FILES = 5000, OUT_MAX_FILES = 10, OUT_MAX_TOTAL_BYTES = 20 * 1024 * 1024;
-const OP_RESULT_RETENTION = 32, OP_HISTORY_RETENTION_MS = 30 * 86400_000, OP_HISTORY_MAX_ROWS = 500, EPOCH = "workspace:epoch";
+const OP_RESULT_RETENTION = 32, OP_HISTORY_RETENTION_MS = 30 * 86400_000, OP_HISTORY_MAX_ROWS = 500, EPOCH = "workspace:epoch", QUOTA_REJECTED_KEY = "workspace:layerfs_quota_rejected";
 
 export type WorkspaceOperation =
   | { kind: "exec"; command: string; cwd?: string; timeoutMs?: number }
@@ -17,7 +17,7 @@ export type WorkspaceOperation =
   | { kind: "writeBytes"; path: string; data: Uint8Array }
   | { kind: "edit"; path: string; edits: FileEdit[] };
 type WorkspaceOperationResult = ExecResult | ReadResult | { bytes: number } | { replaced: number };
-export type WorkspaceRunResult = { status: "committed"; result: WorkspaceOperationResult } | { status: "unknown"; operationId: string } | { status: "failed"; error: string; issues?: unknown };
+export type WorkspaceRunResult = { status: "committed"; result: WorkspaceOperationResult } | { status: "unknown"; operationId: string; issues?: unknown } | { status: "failed"; error: string; issues?: unknown };
 export type WorkspacePrewarmOutcome =
   | { status: "warmed"; mode: "mounted" | "container_only" | "scratch"; expiresAt?: number }
   | { status: "already_warm" | "coalesced" | "cancelled" | "skipped_uninitialized" }
@@ -30,7 +30,7 @@ export type WorkspaceRuntimeHooks = {
 type WorkspaceStorage = Pick<DurableObjectStorage, "get" | "put" | "delete" | "sql" | "transaction">;
 export type ScratchStatus = { hasBackup: boolean; sizeBytes: number; updatedAt: number | null; expiresAt: number | null };
 type OperationResultRef = { kind: "inline"; value: WorkspaceOperationResult } | { kind: "r2"; key: string };
-type OperationRecord = { fingerprint: string; state: "executing" | "unknown" } | { fingerprint: string; state: "committed"; result: OperationResultRef } | { fingerprint: string; state: "expired" } | { fingerprint: string; state: "failed"; error: string; issues?: unknown };
+type OperationRecord = { fingerprint: string; state: "executing" | "unknown"; issues?: unknown } | { fingerprint: string; state: "committed"; result: OperationResultRef } | { fingerprint: string; state: "expired" } | { fingerprint: string; state: "failed"; error: string; issues?: unknown };
 type OpRow = { op_key: string; fingerprint: string; state: string; result_json: string | null; error: string | null; issues_json: string | null; updated_at: number };
 type ScratchRow = { record_json: string; signature: string; updated_at: number; expires_at: number };
 type ScratchSyncPlan = { kind: "noop" } | { kind: "delete"; oldRecordJson: string } | { kind: "touch"; expiresAt: number } | { kind: "replace"; record: DirectoryBackupRecord; signature: string; updatedAt: number; expiresAt: number; oldRecordJson?: string };
@@ -59,6 +59,7 @@ export class WorkspaceManager {
     warmContainerOnly?(): Promise<void>;
     purgeLayerfs?(): Promise<void>;
     gcLayerfs?(options: { dryRun: boolean; graceMs: number }): Promise<{ scanned: number; candidates: number; deleted: number }>;
+    layerfsQuotaSummary?(): Promise<{ metrics: { putRejectedQuota: number } } | null>;
     resetRuntime(): Promise<unknown>; runtimeReady(): boolean;
     exportOutput?(relativePath: string, bytes: Uint8Array): Promise<ExportedOutput>; discardOutput?(ref: string): Promise<void>;
     onScratchChanged?(): Promise<void>; onDiag?(input: { level?: "warn" | "error"; event: string; stage?: string; error?: unknown; code?: string; detail?: Record<string, string | number | boolean | null> }): void;
@@ -77,14 +78,51 @@ export class WorkspaceManager {
   }
   private diagUnexpected(stage: "setup" | "read" | "execute" | "persist", op: WorkspaceOperation["kind"] | "readBlob", error: unknown, reportedCode?: SandboxFailure) {
     const effective = reportedCode ?? sandboxFailure(error);
-    if (!isUnexpectedSandboxFailure(effective)) return;
+    if (!isLoggableSandboxFailure(effective, error)) return;
     // Prefer classified platform/SQLite code (e.g. sqlite_constraint, r2_error) so "sandbox_error" / "persistence_failed" never shadows the real cause.
     const code = classifyError(error).code ?? effective;
     const setup = effective === "workspace_setup_failed" ? extractWorkspaceSetupFailure(error) : undefined;
+    const commit = effective === "persistence_failed" || effective === "workspace_quota" || effective === "operation_unknown" ? extractCommitFailure(error) : undefined;
     this.diag({
-      level: "error", event: "workspace_op_failed", stage, error, code,
-      detail: { op, sandboxCode: effective, ...(setup ? workspaceSetupDiagDetail(setup) : {}) },
+      level: effective === "workspace_quota" ? "warn" : "error", event: "workspace_op_failed", stage, error, code,
+      detail: { op, sandboxCode: effective, ...(setup ? workspaceSetupDiagDetail(setup) : {}), ...(commit ? commitFailureDiagDetail(commit) : {}) },
     });
+  }
+  private async normalizeLayerfsCommitError(
+    commitError: unknown,
+    commitStartedAt: number,
+  ): Promise<{ code: "workspace_quota" | "persistence_failed" | "operation_unknown"; error: Error; commitFailure?: CommitFailure }> {
+    const rawCode = sandboxFailure(commitError);
+    const parsed = extractCommitFailure(commitError);
+    const elapsedMs = Math.min(3_600_000, Math.max(0, Date.now() - commitStartedAt));
+    let quotaRejectedDelta = 0;
+    if (this.deps.layerfsQuotaSummary) {
+      const summary = await this.deps.layerfsQuotaSummary().catch(() => null);
+      if (summary) {
+        const after = summary.metrics.putRejectedQuota;
+        const prev = await this.deps.storage.get<number>(QUOTA_REJECTED_KEY) ?? 0;
+        const baseline = after < prev ? 0 : prev;
+        quotaRejectedDelta = Math.max(0, after - baseline);
+        await this.deps.storage.put(QUOTA_REJECTED_KEY, after).catch(() => {});
+      }
+    }
+    if (quotaRejectedDelta > 0 || rawCode === "workspace_quota") {
+      const base = parsed ?? { stage: "persist_store" as const, errorClass: "quota_exceeded" as const, ms: elapsedMs };
+      const enriched: CommitFailure = {
+        ...base,
+        errorClass: base.errorClass === "no_space" || base.errorClass === "payload_too_large" ? base.errorClass : "quota_exceeded",
+        ...(quotaRejectedDelta > 0 ? { quotaRejected: quotaRejectedDelta } : {}),
+      };
+      return { code: "workspace_quota", error: new SandboxError("workspace_quota", enriched), commitFailure: enriched };
+    }
+    if (rawCode === "operation_unknown" || rawCode === "sandbox_unavailable") {
+      const commitFailure: CommitFailure = parsed ?? { stage: "persist_unknown", errorClass: "container_unavailable", ms: elapsedMs };
+      return { code: "operation_unknown", error: new SandboxError("operation_unknown", commitFailure), commitFailure };
+    }
+    if (parsed) {
+      return { code: "persistence_failed", error: new SandboxError("persistence_failed", parsed), commitFailure: parsed };
+    }
+    return { code: "persistence_failed", error: commitError instanceof Error ? commitError : new Error("persistence_failed") };
   }
   serial<T>(work: () => Promise<T>): Promise<T> { const p = this.queue.then(work, work); this.queue = p.catch(() => undefined); return p; }
   private ensureTables() {
@@ -134,15 +172,16 @@ export class WorkspaceManager {
     if (row.state === "committed" && row.result_json) return { fingerprint: row.fingerprint, state: "committed", result: JSON.parse(row.result_json) as OperationResultRef };
     if (row.state === "failed") return { fingerprint: row.fingerprint, state: "failed", error: row.error ?? "sandbox_error", ...(row.issues_json ? { issues: JSON.parse(row.issues_json) as unknown } : {}) };
     if (row.state === "expired") return { fingerprint: row.fingerprint, state: "expired" };
-    return { fingerprint: row.fingerprint, state: row.state === "unknown" ? "unknown" : "executing" };
+    return { fingerprint: row.fingerprint, state: row.state === "unknown" ? "unknown" : "executing", ...(row.state === "unknown" && row.issues_json ? { issues: JSON.parse(row.issues_json) as unknown } : {}) };
   }
   private saveOp(opKey: string, record: OperationRecord, now = Date.now()) {
     this.ensureTables();
+    const issuesJson = (record.state === "failed" || record.state === "unknown") && record.issues !== undefined ? JSON.stringify(record.issues) : null;
     this.deps.storage.sql.exec(
       `INSERT INTO workspace_ops(op_key, fingerprint, state, revision, result_json, error, issues_json, updated_at) VALUES (?, ?, ?, '0', ?, ?, ?, ?)
        ON CONFLICT(op_key) DO UPDATE SET fingerprint=excluded.fingerprint, state=excluded.state, revision=excluded.revision, result_json=excluded.result_json, error=excluded.error, issues_json=excluded.issues_json, updated_at=excluded.updated_at`,
       opKey, record.fingerprint, record.state, record.state === "committed" ? JSON.stringify(record.result) : null,
-      record.state === "failed" ? record.error : null, record.state === "failed" && record.issues !== undefined ? JSON.stringify(record.issues) : null, now,
+      record.state === "failed" ? record.error : null, issuesJson, now,
     );
   }
   private async expireOldOps(now = Date.now()) {
@@ -465,9 +504,11 @@ export class WorkspaceManager {
         if (previous) {
           if (previous.fingerprint !== fingerprint) throw new Error("operation_conflict");
           if (previous.state === "executing" || previous.state === "unknown") {
-            this.clearRuntimeState(); this.saveOp(key, { ...previous, state: "unknown" });
+            const unknownIssues = previous.issues;
+            this.clearRuntimeState();
+            this.saveOp(key, { ...previous, state: "unknown", ...(unknownIssues !== undefined ? { issues: unknownIssues } : {}) });
             await this.deps.storage.put(EPOCH, (await this.deps.storage.get<number>(EPOCH) ?? 0) + 1); await this.deps.resetRuntime();
-            return { status: "unknown", operationId: input.operationId };
+            return { status: "unknown", operationId: input.operationId, ...(unknownIssues !== undefined ? { issues: unknownIssues } : {}) };
           }
           if (previous.state === "expired") return { status: "failed", error: "operation_expired" };
           if (previous.state === "failed") return { status: "failed", error: previous.error, issues: previous.issues };
@@ -508,21 +549,36 @@ export class WorkspaceManager {
                 if (inlineCommit.timing) timer.commitDetail = inlineCommit.timing;
                 if (inlineCommit.kind === "error") timer.failedAt = "commit";
               }
-              if (inlineCommit.kind === "error") throw new Error(inlineCommit.error);
+              if (inlineCommit.kind === "error") {
+                const commitErr = inlineCommit.issues !== undefined
+                  ? new SandboxError(inlineCommit.error, inlineCommit.issues)
+                  : new Error(inlineCommit.error);
+                const commitStarted = Date.now() - Math.round(inlineCommit.timing?.helperMs ?? 0);
+                const normalized = await this.normalizeLayerfsCommitError(commitErr, commitStarted);
+                if (timer) {
+                  timer.commitStatus = normalized.code === "operation_unknown" ? "unknown" : "failed";
+                  if (normalized.commitFailure) timer.commitFailure = normalized.commitFailure;
+                }
+                throw normalized.error;
+              }
             } else if (input.operation.kind === "exec" || isWorkspacePath(this.resolvePath(input.operation.path))) {
               if (this.deps.runtime.layerfsCommit) {
-                if (timer) {
-                  try {
+                const commitStarted = Date.now();
+                try {
+                  if (timer) {
                     const commitRes = await timer.measure("commit", () => this.deps.runtime.layerfsCommit!(commitMsg, { timing: true }));
                     timer.commitStatus = commitRes.status ?? (commitRes.committed ? "committed" : "unchanged");
                     if (commitRes.timing) timer.commitDetail = commitRes.timing;
-                  } catch (commitError) {
-                    const commitCode = commitError instanceof Error ? commitError.message : "";
-                    timer.commitStatus = commitCode === "sandbox_unavailable" ? "unknown" : "failed";
-                    throw commitError;
+                  } else {
+                    await this.deps.runtime.layerfsCommit(commitMsg);
                   }
-                } else {
-                  await this.deps.runtime.layerfsCommit(commitMsg);
+                } catch (commitError) {
+                  const normalized = await this.normalizeLayerfsCommitError(commitError, commitStarted);
+                  if (timer) {
+                    timer.commitStatus = normalized.code === "operation_unknown" ? "unknown" : "failed";
+                    if (normalized.commitFailure) timer.commitFailure = normalized.commitFailure;
+                  }
+                  throw normalized.error;
                 }
               }
             }
@@ -550,13 +606,16 @@ export class WorkspaceManager {
           if (exportedOutputs.length && this.deps.discardOutput) await Promise.all(exportedOutputs.map(i => this.deps.discardOutput!(i.path).catch(() => {})));
           this.clearRuntimeState();
           const code = error instanceof Error ? error.message : "sandbox_error";
-          if (!executed && code === "sandbox_unavailable" && input.operation.kind === "exec") {
+          if ((!executed && code === "sandbox_unavailable" && input.operation.kind === "exec") || (executed && code === "operation_unknown")) {
             if (timer) timer.outcome = "unknown";
-            this.diagUnexpected("execute", input.operation.kind, error, "operation_unknown");
+            this.diagUnexpected(executed ? "persist" : "execute", input.operation.kind, error, "operation_unknown");
             diagnosedError = error;
             stage = "persist";
             opFailed = true;
-            this.saveOp(key, { fingerprint, state: "unknown" }); await this.deps.resetRuntime(); return { status: "unknown", operationId: input.operationId };
+            const unknownIssues = executed && error instanceof SandboxError && error.issues !== undefined ? error.issues : undefined;
+            this.saveOp(key, { fingerprint, state: "unknown", ...(unknownIssues !== undefined ? { issues: unknownIssues } : {}) });
+            await this.deps.resetRuntime();
+            return { status: "unknown", operationId: input.operationId, ...(unknownIssues !== undefined ? { issues: unknownIssues } : {}) };
           }
           if (timer) timer.outcome = "failed";
           const passthrough = ["workspace_quota", "blob_corrupt", "workspace_conflict", "output_limit", "path_denied"];

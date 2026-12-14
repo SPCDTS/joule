@@ -33,7 +33,53 @@ const LAYERFS_CODE_CLASS_MAP = {
   internal: "cli_internal", io: "cli_internal", unknown: "cli_internal",
 };
 const LAYERFS_CONNECT_STEP_SET = new Set(WORKSPACE_SETUP_CONNECTION_STEPS);
+const LAYERFS_CLI_CODES = new Set([
+  "NotFound", "Exists", "InUse", "Busy", "Unresolved", "Conflict", "Dirty",
+  "Capacity", "InvalidInput", "Unsupported", "Unavailable", "Stopped", "Failed", "Unknown",
+]);
+const COMMIT_CLI_PHASE_MAP = new Map([
+  ["admission", "admission"],
+  ["owner_submission", "admission"],
+  ["binding", "binding"],
+  ["uptodate", "uptodate"],
+  ["capture", "capture"],
+  ["commit_capture", "capture"],
+  ["begin", "begin"],
+  ["commit_begin", "begin"],
+  ["construct", "construct"],
+  ["commit_construct", "construct"],
+  ["finish", "finish"],
+  ["commit_finish", "finish"],
+  ["validate", "validate"],
+  ["commit_validate", "validate"],
+  ["publish", "publish"],
+  ["commit_publish", "publish"],
+  ["install", "install"],
+  ["commit_install", "install"],
+  ["drain", "drain"],
+  ["history", "history"],
+  ["kernel", "kernel"],
+  ["teardown", "teardown"],
+  ["kernel_teardown", "teardown"],
+  ["receive", "receive"],
+]);
 const normalizeToken = raw => raw.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "");
+function normalizeCommitCliCode(raw) {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (LAYERFS_CLI_CODES.has(trimmed)) return trimmed;
+  const norm = normalizeToken(trimmed);
+  for (const candidate of LAYERFS_CLI_CODES) {
+    if (normalizeToken(candidate) === norm) return candidate;
+  }
+  return undefined;
+}
+function normalizeCommitCliPhase(raw) {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  return COMMIT_CLI_PHASE_MAP.get(normalizeToken(trimmed)) ?? "other";
+}
 function parseJsonRecord(text) {
   if (typeof text !== "string") return null;
   const trimmed = text.trim();
@@ -238,6 +284,123 @@ export function classifyLayerfsCommit(res) {
   return { status, committed: status === "committed", commit };
 }
 
+export function classifyLayerfsCommitFailure(res, { ms = 0 } = {}) {
+  const durationMs = Math.min(3_600_000, Math.max(0, Math.round(Number.isFinite(ms) ? ms : 0)));
+  const dataObj = res?.data && typeof res.data === "object" && !Array.isArray(res.data) && Object.keys(res.data).length > 0 ? res.data : null;
+  const parsed = parseJsonRecord(res?.stderr) ?? dataObj ?? parseJsonRecord(res?.stdout);
+  const rawPublic = typeof parsed?.error === "string"
+    ? parsed.error
+    : (typeof parsed?.code === "string" ? parsed.code : (typeof parsed?.error?.code === "string" ? parsed.error.code : ""));
+  const rawDetailCode = typeof parsed?.detail?.code === "string" ? parsed.detail.code : "";
+  const cliCode = normalizeCommitCliCode(rawPublic);
+  const cliPhase = normalizeCommitCliPhase(parsed?.detail?.phase ?? parsed?.phase);
+  const attempted = typeof parsed?.attempted === "boolean"
+    ? parsed.attempted
+    : (typeof parsed?.detail?.attempted === "boolean" ? parsed.detail.attempted : undefined);
+  const outcomeUnknown = parsed?.outcome === "unknown" || parsed?.detail?.outcome === "unknown";
+  const oomKilled = res?.oomKilled === true ? true : undefined;
+  const signal = typeof res?.signal === "string" && /^SIG[A-Z0-9]{1,12}$/.test(res.signal) ? res.signal : undefined;
+  const exitCode = !res?.spawnErrorCode && typeof res?.exitCode === "number" && Number.isInteger(res.exitCode) && res.exitCode >= 0 && res.exitCode <= 255
+    ? res.exitCode
+    : (!res?.spawnErrorCode && typeof res?.code === "number" && Number.isInteger(res.code) && res.code >= 0 && res.code <= 255 ? res.code : undefined);
+
+  const normPublic = rawPublic ? normalizeToken(rawPublic) : "";
+  const normDetail = rawDetailCode ? normalizeToken(rawDetailCode) : "";
+  const hasCode = (token) => normPublic === token || normDetail === token;
+
+  let code = "persistence_failed";
+  let stage = "commit_cli";
+  let errorClass = "nonzero_exit";
+
+  if (oomKilled) {
+    code = "operation_unknown";
+    errorClass = "oom_killed";
+  } else if (res?.timedOut) {
+    code = "operation_unknown";
+    stage = "commit_timeout";
+    errorClass = "cli_timeout";
+  } else if (res?.spawnErrorCode) {
+    stage = "commit_prepare";
+    if (res.spawnErrorCode === "ENOSPC" || res.spawnErrorCode === "EDQUOT") {
+      code = "workspace_quota";
+      errorClass = "no_space";
+    } else {
+      errorClass = "spawn_failed";
+    }
+  } else if (signal && exitCode === undefined) {
+    code = "operation_unknown";
+    errorClass = "process_killed";
+  } else if (hasCode("capacity") || hasCode("no_space") || hasCode("quota_exceeded")) {
+    code = "workspace_quota";
+    errorClass = hasCode("no_space") ? "no_space" : "quota_exceeded";
+  } else if (hasCode("too_large") || hasCode("payload_too_large")) {
+    code = "workspace_quota";
+    errorClass = "payload_too_large";
+  } else if (normPublic === "stopped" || exitCode === 130) {
+    code = "operation_unknown";
+    errorClass = "cli_stopped";
+  } else if (normPublic === "unknown" || normPublic === "unresolved" || outcomeUnknown || attempted === true) {
+    code = "operation_unknown";
+    errorClass = "cli_outcome_unknown";
+  } else if (
+    normPublic === "unavailable" || normPublic === "service_unavailable" || normPublic === "timeout" ||
+    normPublic === "timed_out" || normPublic === "stale_store" || normPublic === "stale_sandbox" ||
+    normPublic === "denied" || normPublic === "unauthorized"
+  ) {
+    errorClass = "gateway_unavailable";
+  } else if (normPublic === "busy" || normPublic === "in_use" || normPublic === "mounts_active" || normPublic === "busy_op") {
+    errorClass = "cli_busy";
+  } else if (normPublic === "conflict" || normPublic === "dirty" || normPublic === "head_moved") {
+    errorClass = "cli_conflict";
+  } else if (normPublic === "invalid_input" || normPublic === "invalid" || normPublic === "not_found" || normPublic === "unsupported" || normPublic === "exists") {
+    errorClass = "cli_invalid_input";
+  } else if (normPublic === "failed") {
+    errorClass = "cli_rejected";
+  } else {
+    const rawStderr = typeof res?.stderr === "string" ? res.stderr : "";
+    if (/\bno space\b|\benospc\b|\bedquot\b|\bdisk full\b|\bsqlite_full\b/i.test(rawStderr)) {
+      code = "workspace_quota";
+      errorClass = "no_space";
+    } else if (/\b507\b|insufficient\s*storage|\bquota\b/i.test(rawStderr)) {
+      code = "workspace_quota";
+      errorClass = "quota_exceeded";
+    } else if (/\b413\b|entity\s*too\s*large|payload\s*too\s*large/i.test(rawStderr)) {
+      code = "workspace_quota";
+      errorClass = "payload_too_large";
+    } else if (/\boom\b|out of memory/i.test(rawStderr)) {
+      code = "operation_unknown";
+      errorClass = "oom_killed";
+    } else if (/\btimed?\s*out\b|\betimedout\b/i.test(rawStderr)) {
+      code = "operation_unknown";
+      stage = "commit_timeout";
+      errorClass = "cli_timeout";
+    } else if (/\b502\b|\b503\b|\b504\b|unavailable|connection reset|econnrefused|econnreset|broken pipe|\beof\b/i.test(rawStderr)) {
+      errorClass = "gateway_unavailable";
+    } else if (!parsed && (exitCode === undefined || exitCode === 0)) {
+      stage = "commit_parse";
+      errorClass = "invalid_json";
+    } else if (res?.ok) {
+      stage = "commit_parse";
+      errorClass = "invalid_json";
+    }
+  }
+
+  return {
+    code,
+    issues: {
+      stage,
+      errorClass,
+      ...(cliCode ? { cliCode } : {}),
+      ...(cliPhase ? { cliPhase } : {}),
+      ...(attempted !== undefined ? { attempted } : {}),
+      ...(oomKilled !== undefined ? { oomKilled } : {}),
+      ...(exitCode !== undefined ? { exitCode } : {}),
+      ...(signal ? { signal } : {}),
+      ms: durationMs,
+    },
+  };
+}
+
 export function extractLayerfsCommitTiming(data, probeSpans = []) {
   const rawTiming = data?.timing && typeof data.timing === "object" && !Array.isArray(data.timing) ? data.timing : null;
   const jsonSpans = parseJsonSpans(rawTiming?.spans);
@@ -316,7 +479,7 @@ export function createSandboxRuntime({
     }
   };
 
-  async function runProcess({ command, args, cwd, processEnv, timeoutMs, shellMode = false, stdinText, killGroupOnExit = true, trackOom = false, includeSignal = false }) {
+  async function runProcess({ command, args, cwd, processEnv, timeoutMs, shellMode = false, stdinText, killGroupOnExit = true, trackOom = false, trackOomOnTimeout = false, includeSignal = false }) {
     const oomBefore = trackOom ? await Promise.resolve(readOomKillCount()).catch(() => null) : null;
     const raw = await new Promise((resolve, reject) => {
       const hasStdin = stdinText !== undefined;
@@ -326,7 +489,17 @@ export function createSandboxRuntime({
       if (hasStdin && child.stdin) child.stdin.end(stdinText);
       const stdout = tailCollector(), stderr = tailCollector();
       let timedOut = false, settled = false, spawnErrorCode = null;
-      const kill = () => { if (!child.pid) return; try { if (process.platform === "win32") child.kill("SIGKILL"); else process.kill(-child.pid, "SIGKILL"); } catch (e) { if (e.code !== "ESRCH") throw e; } };
+      const kill = () => {
+        if (!child.pid) return;
+        try {
+          if (process.platform === "win32") child.kill("SIGKILL");
+          else process.kill(-child.pid, "SIGKILL");
+        } catch (e) {
+          if (e.code === "ESRCH") return;
+          if (process.platform === "darwin" && e.code === "EPERM" && (child.exitCode !== null || child.signalCode !== null)) return;
+          throw e;
+        }
+      };
       const timer = setTimeout(() => { timedOut = true; try { kill(); } catch (e) { reject(e); } }, timeoutMs);
       const finish = (code, signal) => {
         if (settled) return;
@@ -344,7 +517,7 @@ export function createSandboxRuntime({
       child.once("close", finish);
       child.once("exit", () => { if (timedOut || killGroupOnExit) { try { kill(); } catch (e) { reject(e); } } setTimeout(() => { child.stdout.destroy(); child.stderr.destroy(); finish(child.exitCode, child.signalCode); }, 1000).unref(); });
     });
-    if (!trackOom || raw.timedOut || oomBefore === null) return raw;
+    if (!trackOom || (raw.timedOut && !trackOomOnTimeout) || oomBefore === null) return raw;
     const oomAfter = await Promise.resolve(readOomKillCount()).catch(() => null);
     return oomAfter !== null && oomAfter > oomBefore ? { ...raw, oomKilled: true } : raw;
   }
@@ -431,6 +604,7 @@ export function createSandboxRuntime({
           committed: false,
           commit: null,
           error: commitOutcome.error,
+          ...(commitOutcome.issues ? { issues: commitOutcome.issues } : {}),
           ...(commitOutcome.timing ? { timing: commitOutcome.timing } : {}),
         };
     return { ...baseResult, layerfsCommit: inlineCommit };
@@ -522,19 +696,29 @@ export function createSandboxRuntime({
 
   const setupExecFailure = info => Object.assign(new Error("workspace_setup_failed"), { setupFailureInfo: info });
 
-  async function runLayerfs(args, { stdinText, timeoutMs = 60_000, allowFail = false, failCode = "persistence_failed" } = {}) {
+  async function runLayerfs(args, { stdinText, timeoutMs = 60_000, allowFail = false, failCode = "persistence_failed", trackOom = false, allowTimeout = false } = {}) {
     await fs.mkdir(layerfsRoot, { recursive: true });
     if (user) { await fs.chmod(layerfsRoot, 0o700); await own(layerfsRoot); }
     const lfsEnv = { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: "/home/sandbox", USER: "sandbox", LAYERFS_ROOT: layerfsRoot, ...launch.identity };
-    const res = await runProcess({ command: layerfsBin, args, cwd: layerfsRoot, processEnv: lfsEnv, timeoutMs, stdinText, killGroupOnExit: false, includeSignal: true });
+    const res = await runProcess({
+      command: layerfsBin, args, cwd: layerfsRoot, processEnv: lfsEnv, timeoutMs, stdinText,
+      killGroupOnExit: false, trackOom, trackOomOnTimeout: allowTimeout && trackOom, includeSignal: true,
+    });
     if (res.timedOut) {
+      if (allowTimeout) {
+        return {
+          ok: false, timedOut: true, exitCode: res.code ?? null, signal: res.signal ?? null,
+          oomKilled: Boolean(res.oomKilled), data: null, stdout: res.stdout, stderr: res.stderr,
+          spawnErrorCode: res.spawnErrorCode ?? null,
+        };
+      }
       if (failCode === "workspace_setup_failed") throw setupExecFailure({ errorClass: "timeout" });
       fail("sandbox_unavailable");
     }
     const parsedStdout = parseJsonRecord(res.stdout);
     const stdoutBlank = res.stdout.trim() === "";
     if (res.code === 0 && (parsedStdout !== null || stdoutBlank)) {
-      return { ok: true, data: parsedStdout ?? {}, stderr: res.stderr, spawnErrorCode: null };
+      return { ok: true, data: parsedStdout ?? {}, stdout: res.stdout, stderr: res.stderr, spawnErrorCode: null, oomKilled: Boolean(res.oomKilled) };
     }
     const failureInfo = classifyLayerfsFailure(res);
     if (!allowFail) {
@@ -542,8 +726,8 @@ export function createSandboxRuntime({
       fail(failCode);
     }
     return {
-      ok: false, data: parsedStdout ?? {}, stderr: res.stderr,
-      spawnErrorCode: res.spawnErrorCode ?? null, ...failureInfo,
+      ok: false, data: parsedStdout ?? {}, stdout: res.stdout, stderr: res.stderr,
+      spawnErrorCode: res.spawnErrorCode ?? null, oomKilled: Boolean(res.oomKilled), ...failureInfo,
     };
   }
 
@@ -670,18 +854,23 @@ export function createSandboxRuntime({
       const cliStart = performance.now();
       let res;
       try {
-        res = await runLayerfs(["workspace", "commit", "host:ws", "-m", msg, "--detail", "--json"], { allowFail: true, timeoutMs: layerfsCommitTimeoutMs });
-        if (!res.ok && res.exitCode === 2 && !res.spawnErrorCode && /--detail|unknown option|unexpected argument/i.test(res.stderr ?? "")) {
-          res = await runLayerfs(["workspace", "commit", "host:ws", "-m", msg, "--json"], { allowFail: true, timeoutMs: layerfsCommitTimeoutMs });
+        res = await runLayerfs(["workspace", "commit", "host:ws", "-m", msg, "--detail", "--json"], { allowFail: true, timeoutMs: layerfsCommitTimeoutMs, trackOom: true, allowTimeout: true });
+        if (!res.ok && res.exitCode === 2 && !res.spawnErrorCode && !res.timedOut && /--detail|unknown option|unexpected argument/i.test(res.stderr ?? "")) {
+          res = await runLayerfs(["workspace", "commit", "host:ws", "-m", msg, "--json"], { allowFail: true, timeoutMs: layerfsCommitTimeoutMs, trackOom: true, allowTimeout: true });
         }
       } catch (error) {
         const cliMs = roundMs(performance.now() - cliStart);
         const startupMs = finiteMs(_startupMs);
-        const code = error?.message === "sandbox_unavailable" ? "sandbox_unavailable" : "persistence_failed";
+        const code = error?.message === "sandbox_unavailable" ? "operation_unknown" : "persistence_failed";
         return {
           ok: false,
-          status: code === "sandbox_unavailable" ? "unknown" : "failed",
+          status: code === "operation_unknown" ? "unknown" : "failed",
           error: code,
+          issues: {
+            stage: "commit_cli",
+            errorClass: code === "operation_unknown" ? "container_unavailable" : "unknown",
+            ms: Math.min(3_600_000, Math.max(0, Math.round(cliMs))),
+          },
           ...(wantTiming ? {
             timing: {
               helperMs: roundMs(performance.now() - helperStart),
@@ -710,7 +899,16 @@ export function createSandboxRuntime({
           ...(spans ? { spans } : {}),
         },
       } : {};
-      if (!classified) return { ok: false, status: "failed", error: "persistence_failed", ...commitTiming };
+      if (!classified) {
+        const failure = classifyLayerfsCommitFailure(res, { ms: cliMs });
+        return {
+          ok: false,
+          status: failure.code === "operation_unknown" ? "unknown" : "failed",
+          error: failure.code,
+          issues: failure.issues,
+          ...commitTiming,
+        };
+      }
       return { ok: true, result: { ...classified, ...commitTiming } };
     } finally {
       if (probeFile) {
@@ -722,7 +920,7 @@ export function createSandboxRuntime({
 
   async function layerfsCommit(options = {}) {
     const outcome = await runLayerfsCommitCore(options);
-    if (!outcome.ok) fail(outcome.error);
+    if (!outcome.ok) fail(outcome.error, outcome.issues);
     return outcome.result;
   }
 

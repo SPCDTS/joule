@@ -5,7 +5,7 @@ import { defineExtension, defineTool, section, type ToolExecutionApi, type ToolE
 import { Check } from "typebox/value";
 import type { SandboxDO } from "../sandbox/do";
 import { CreateResourceSchema, ResourceIdSchema, ResourceListSchema, SandboxResourceSchema } from "../sandbox/resources";
-import { CLOUDFLARE_INSTRUCTIONS, CLOUDFLARE_RESOURCE_INSTRUCTIONS, decodeFileRead, EXEC_MAX_TIMEOUT_MS, formatBashOutput, formatSandboxFailure, isUnexpectedSandboxFailure, normalizeToolPath, OUT_ROOT, SCRATCH_ROOT, sandboxFailure, WORKSPACE_ROOT, type SandboxFailure, type ReadResult } from "../sandbox/client";
+import { CLOUDFLARE_INSTRUCTIONS, CLOUDFLARE_RESOURCE_INSTRUCTIONS, decodeFileRead, EXEC_MAX_TIMEOUT_MS, formatBashOutput, formatSandboxFailure, isLoggableSandboxFailure, isUnexpectedSandboxFailure, normalizeToolPath, OUT_ROOT, SCRATCH_ROOT, sandboxFailure, WORKSPACE_ROOT, type SandboxFailure, type ReadResult } from "../sandbox/client";
 
 type SandboxApi = Pick<SandboxDO, "exec" | "readFile" | "writeFile" | "editFile" | "readObject">;
 type WorkspaceReadInput = NonNullable<Parameters<SandboxApi["readFile"]>[1]> & { workspace: string; path: string };
@@ -51,7 +51,7 @@ function codingTool<P extends TSchema>(deps: CodingDeps, { kind, audit, run, ...
     } catch (error) {
       const code = sandboxFailure(error), ms = Date.now() - started;
       await deps.record(kind, { result: code, ...before, ms });
-      if (isUnexpectedSandboxFailure(code)) await Promise.resolve(deps.onError?.({ kind, code, error, ms, ...(sandboxId ? { sandboxId } : {}) }, api, context)).catch(() => {});
+      if (isLoggableSandboxFailure(code, error)) await Promise.resolve(deps.onError?.({ kind, code, error, ms, ...(sandboxId ? { sandboxId } : {}) }, api, context)).catch(() => {});
       return text(formatSandboxFailure(code, error), true);
     }
   } });
