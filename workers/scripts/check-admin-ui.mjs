@@ -149,7 +149,24 @@ function fixtures(messages, commitSha) {
       });
     }
     if (path === "/admin/threads/owner/subagents") {
-      return Response.json([{ id: "sample-child", summary: "检查样例", task: "查看测试结果", status: "running", createdAt: 1, lastActiveAt: Date.now() }]);
+      return Response.json([{
+        id: "sample-child",
+        summary: "检查样例",
+        task: "查看测试结果",
+        status: "running",
+        createdAt: 1,
+        lastActiveAt: Date.now(),
+        workspace: {
+          parentSandboxId: wsDefaultId,
+          mode: "branch",
+          placement: "shared",
+          storageKind: "layerfs",
+          project: "workspace",
+          branch: "sa-sample-child",
+          mergeStatus: "pending",
+          reclaimStatus: "active",
+        },
+      }]);
     }
     if (path.endsWith("/subagents")) return Response.json([]);
     if (path === "/admin/subagents/sample-child/history") return Response.json({ summary: "检查样例", status: "running", syncedAt: 2, entries: [] });
@@ -174,6 +191,7 @@ function fixtures(messages, commitSha) {
       if (u.searchParams.get("sandboxId") === wsExtraId) {
         return Response.json({
           container: "stopped", storage: "layerfs",
+          subMounts: [{ mountKey: "sub:sample-child", mountPath: "/workspaces/m/001122334455", branch: "sa-sample-child", readOnly: false }],
           scratch: { hasBackup: false, sizeBytes: 0, updatedAt: null, expiresAt: null },
           layerfs: {
             configured: true, objects: 3, bytes: 2048, maxBytes: 1048576, truncated: false,

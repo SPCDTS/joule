@@ -1,4 +1,4 @@
-import type { D7State, TurnTraceItem } from "../d7-state";
+import type { D7State, SubagentSummaryItem, TurnTraceItem } from "../d7-state";
 import type { D7SyncController } from "../d7-sync";
 
 export const MODULE_SUBTABS: Record<string, string[]> = {
@@ -784,4 +784,14 @@ export function humanizeRrule(rrule: string): string {
   }
   if (freq === "MONTHLY") return `每月 ${parts.BYMONTHDAY || "1"} 日 ${hh}:${mm}`;
   return raw;
+}
+
+export function formatSubagentWorkspaceTag(ws: SubagentSummaryItem["workspace"]): string {
+  if (!ws) return "";
+  const modeLabel = ws.mode === "branch" ? "分支" : ws.mode === "snapshot" ? "快照" : ws.mode === "isolated" ? "隔离" : "共享";
+  const parts = [`${modeLabel}(${ws.placement === "isolated" ? "独" : "共"})`];
+  if (ws.branch) parts.push(ws.branch);
+  if (ws.mode === "branch" && ws.mergeStatus !== "none") parts.push(ws.mergeStatus);
+  if (ws.reclaimStatus !== "active") parts.push(ws.reclaimStatus);
+  return parts.join(" · ");
 }

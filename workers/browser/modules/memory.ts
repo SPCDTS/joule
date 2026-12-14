@@ -3,6 +3,7 @@ import {
   PAGE_SIZE,
   emptyPlateHTML,
   escapeHtml,
+  formatSubagentWorkspaceTag,
   fsHeroMetricHTML,
   hwMeterHTML,
   pagerHTML,
@@ -721,14 +722,17 @@ export function renderMemory(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
               <div style="display:flex;flex-direction:column;gap:7px">
                 ${subagents
                   .map(
-                    (sa) => `
+                    (sa) => {
+                      const wsTag = formatSubagentWorkspaceTag(sa.workspace);
+                      return `
                   <div class="mem-person-card">
                     <div class="hw-slot-top">
                       <span class="m-row-main" style="gap:6px"><span class="p-pip ${sa.status === "failed" ? "red" : sa.status === "running" ? "amber" : ""}"></span><strong class="mono">${escapeHtml(sa.id.slice(0, 8))}</strong></span>
-                      <span class="hw-sub-pill">${escapeHtml(sa.status)} · ${sa.stepsDone}/${sa.stepsTotal}</span>
+                      <span class="hw-sub-pill">${escapeHtml(sa.status)}${wsTag ? ` · ${escapeHtml(wsTag)}` : ""} · ${sa.stepsDone}/${sa.stepsTotal}</span>
                     </div>
                     <div class="mono muted" style="font-size:11px">${escapeHtml(sa.summary)}</div>
-                  </div>`,
+                  </div>`;
+                    },
                   )
                   .join("") || emptyPlateHTML("THREAD_SCOPE_OK", "主会话边界已隔离", "当前无运行中异步子任务；外部消息经 ExternalInbox 隔离入站")}
               </div>

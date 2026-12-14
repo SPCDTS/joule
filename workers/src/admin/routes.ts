@@ -274,11 +274,21 @@ const ADMIN_ROUTES: AdminRoute[] = [
       threadView(env, t).subagentList().catch(() => []),
     ]);
     const runningBySandbox = new Map<string, number>();
+    const activeBranchesBySandbox = new Map<string, number>();
     for (const s of subs) {
       if (s.status === "running" && s.sandboxId) runningBySandbox.set(s.sandboxId, (runningBySandbox.get(s.sandboxId) ?? 0) + 1);
+      if (s.workspace && (s.workspace.mode === "branch" || s.workspace.mode === "snapshot") && s.workspace.reclaimStatus !== "reclaimed") {
+        const targets = new Set([s.workspace.parentSandboxId, ...(s.workspace.sandboxId ? [s.workspace.sandboxId] : [])]);
+        for (const tid of targets) activeBranchesBySandbox.set(tid, (activeBranchesBySandbox.get(tid) ?? 0) + 1);
+      }
     }
     const resources = list.resources
-      .map(r => ({ ...r, isDefault: r.id === list.assignedSandboxId, runningSubagents: runningBySandbox.get(r.id) ?? 0 }))
+      .map(r => ({
+        ...r,
+        isDefault: r.id === list.assignedSandboxId,
+        runningSubagents: runningBySandbox.get(r.id) ?? 0,
+        activeBranches: activeBranchesBySandbox.get(r.id) ?? 0,
+      }))
       .sort((a, b) => Number(b.isDefault) - Number(a.isDefault) || b.createdAt - a.createdAt);
     return json({ assignedSandboxId: list.assignedSandboxId, capacity: SANDBOX_RESOURCE_LIMIT, resources });
   } },
@@ -308,9 +318,13 @@ const ADMIN_ROUTES: AdminRoute[] = [
     const resource = await resources.get(t, id);
     if (!resource) return json({ error: "not_found" }, 404);
     const subs = await threadView(env, t).subagentList();
-    if (subs.some(s => s.status === "running" && s.sandboxId === id)) return json({ error: "sandbox_in_use" }, 409);
+    if (subs.some(s =>
+      (s.status === "running" && (s.sandboxId === id || s.workspace?.parentSandboxId === id))
+      || Boolean(s.workspace && (s.workspace.mode === "branch" || s.workspace.mode === "snapshot") && s.workspace.reclaimStatus !== "reclaimed" && (s.workspace.sandboxId === id || s.workspace.parentSandboxId === id)),
+    )) return json({ error: "sandbox_in_use" }, 409);
     await env.SANDBOX.getByName(resource.name).purge();
     await resources.delete(t, id);
+    await threadView(env, t).markSandboxReclaimed(id).catch(() => {});
     return json({ deleted: true, id });
   } },
   wsRoute("GET", "", async api => json(await api.summary())),
@@ -342,7 +356,10 @@ const ADMIN_ROUTES: AdminRoute[] = [
     const t = c.params.thread!;
     const resourceId = c.url.searchParams.get("sandboxId") ?? defaultSandboxId(t);
     const subs = await threadView(c.env, t).subagentList().catch(() => []);
-    if (subs.some(s => s.status === "running" && s.sandboxId === resourceId)) throw new Error("sandbox_in_use");
+    if (subs.some(s =>
+      (s.status === "running" && (s.sandboxId === resourceId || s.workspace?.parentSandboxId === resourceId))
+      || Boolean(s.workspace && (s.workspace.mode === "branch" || s.workspace.mode === "snapshot") && s.workspace.reclaimStatus !== "reclaimed" && (s.workspace.sandboxId === resourceId || s.workspace.parentSandboxId === resourceId)),
+    )) throw new Error("sandbox_in_use");
     const res = await api.setStorage(storage);
     await c.env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner").setStorage(t, resourceId, storage);
     return json(res);
