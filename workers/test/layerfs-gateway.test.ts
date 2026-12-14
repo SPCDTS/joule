@@ -1033,6 +1033,7 @@ describe("layerfs-gateway", () => {
 
   it("enforces readonly and single-branch ACLs across DO and R2 gateway proxies", async () => {
     const { bucket } = createMockBucket();
+    const snapshot = Uint8Array.of(0x4c, 0x46, 0x53, 0x4e, 0x41, 0x50, 0x30, 0x31, 0, 0xff);
     const forwarded: Array<{ path: string; method: string; op?: string }> = [];
     const env = {
       ASSETS: bucket,
@@ -1047,6 +1048,9 @@ describe("layerfs-gateway", () => {
             try { op = (JSON.parse(txt) as { op?: string }).op; } catch {}
           }
           forwarded.push({ path: url.pathname, method: req.method, ...(op ? { op } : {}) });
+          if (url.pathname.endsWith("/v1/snapshot") && url.searchParams.get("format") === "bin" && url.searchParams.get("seq") === "7") {
+            return new Response(snapshot, { headers: { "Content-Type": "application/vnd.layerfs.snapshot; version=1" } });
+          }
           return Response.json({ ok: true });
         },
       } as unknown as Fetcher,
@@ -1091,6 +1095,9 @@ describe("layerfs-gateway", () => {
     expect((await callStore(roCreds.storeToken, "GET", "/v1/health"))?.status).toBe(200);
     expect((await callStore(roCreds.storeToken, "POST", "/v1/open", { discover: true }))?.status).toBe(200);
     expect((await callStore(roCreds.storeToken, "GET", "/v1/sync?after_seq=0"))?.status).toBe(200);
+    const binary = await callStore(roCreds.storeToken, "GET", "/v1/snapshot?seq=7&format=bin");
+    expect(binary?.headers.get("Content-Type")).toBe("application/vnd.layerfs.snapshot; version=1");
+    expect(new Uint8Array(await binary!.arrayBuffer())).toEqual(snapshot);
     expect((await callStore(roCreds.storeToken, "POST", "/v1/lease/heartbeat", { lease_id: "l1", machine: "m", holder: "h" }))?.status).toBe(200);
     expect((await callStore(roCreds.storeToken, "POST", "/v1/lease/heartbeat", { lease_id: "l1", release: true }))?.status).toBe(403);
     expect((await callStore(roCreds.storeToken, "POST", "/v1/commit/fused", { branch: childBranchId }))?.status).toBe(403);

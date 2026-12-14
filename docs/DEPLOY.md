@@ -122,7 +122,7 @@ Windows Sandbox 沿用原 Windows MCP 服务与任务账本。[WSB 配置](WINDO
 | `joule-staging.spcdts.dev` | 测试入口，管理台路径为 `/admin/` |
 | `joule-staging` | 独立 Worker，使用自己的 Durable Object 命名空间和沙箱容器 |
 | `joule-staging-assets` | 独立 R2 桶，部署时检查并在缺失时创建 |
-| `joule-staging-layerfs-store` | 独立部署的测试存储服务，配套的客户端固定在 `SPCDTS/layerfs@b948a70e`。生产仍使用校验过的 `v2.0.0-cf.1` |
+| `joule-staging-layerfs-store` | 测试存储服务与沙箱客户端使用同一提交 [SPCDTS/layerfs@a6c64995](https://github.com/SPCDTS/layerfs/commit/a6c6499591f57085d6ba4274e0d1d6b13ec7b4b8)。生产仍使用校验过的 `v2.0.0-cf.1` |
 | GitHub Environment「joule-staging」 | 保存测试部署和浏览器登录所需的密钥 |
 
 在「Settings」→「Environments」创建「joule-staging」，仅允许 `main` 和可信的实验分支。工作流会执行所选分支的部署脚本。Cloudflare 两项凭据由仓库提供，测试专用密钥放在该环境中。[复用工作流](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows)要求调用方逐项传递密钥名。主干工作流显式传递下列六项，部署作业优先读取同名环境密钥。传名和配置非空值是两项独立检查，使用 ChatGPT 订阅时仍可省略 DeepSeek 的值。
@@ -136,7 +136,11 @@ Windows Sandbox 沿用原 Windows MCP 服务与任务账本。[WSB 配置](WINDO
 | `STAGING_ADMIN_TOKEN` | 主干发布必需。缺失时停止发布并保留原口令。仅单独运行「staging e2e」时允许缺省，此时随机生成的临时口令会替换原值，仅供本次浏览器验收 |
 | `STAGING_DEEPSEEK_API_KEY` | 使用 DeepSeek 时提供的测试专用密钥。通过 ChatGPT 订阅验收时可以留空 |
 
-首次部署前先配置与测试客户端配套的 LayerFS 存储服务，单独运行「staging e2e」可验证配置。账户须已启用 R2、Containers，并托管测试域名所在的 zone。部署入口为 `node workers/scripts/deploy-staging.mjs`，使用仓库中的测试档案，构建并发布沙箱镜像。该入口下发管理口令，有测试模型密钥时一并设置。
+Joule 工作流只构建沙箱客户端。升级测试环境时，先从 [测试档案指定的提交](../workers/scripts/deploy.mjs) 单独发布 `cloudflare/worker` 到 `joule-staging-layerfs-store`，保留原有的 `LAYERFS_AUTH_TOKEN` 和 `LayerfsStoreDO`，将 `PACKS_BUCKET` 绑定到 `joule-staging-assets`。再运行「staging e2e」验证部署。
+
+从 `b948a70e` 升级到 `a6c64995` 时，新服务同时写入 NDJSON 和二进制快照。客户端请求二进制快照时，服务仍能从已有的 NDJSON 快照恢复。这条升级路径无需重置存储，不适用于生产的 `v2.0.0-cf.1`。
+
+账户须已启用 R2、Containers，并托管测试域名所在的 zone。部署入口为 `node workers/scripts/deploy-staging.mjs`，使用仓库中的测试档案，构建并发布沙箱镜像。该入口下发管理口令，有测试模型密钥时一并设置。
 
 线上验收使用测试环境当前选用的模型，会消耗该账号的额度。使用 ChatGPT 订阅时，先为测试 Worker 单独配置 `OAUTH_STORE_KEY`，再从测试管理台按[模型与 ChatGPT 登录](../workers/README.md#模型与-chatgpt-登录)完成授权并选择模型。部署脚本不生成此密钥。已有实例请保留原值，否则已保存的凭据将无法解密。模型不可用时，对话与容器交付用例会失败，其余用例照常验证。
 
