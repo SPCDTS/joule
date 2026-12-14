@@ -6,6 +6,7 @@ import {
   effectiveSandboxInlineCommit,
   effectiveSandboxScratchInstance,
   emptyLifecycleState,
+  episodeIdleDeadline,
   evaluateKeepalive,
   evaluatePrewarmEligibility,
   percentileMs,
@@ -207,5 +208,41 @@ describe("sandbox lifecycle policy, keepalive, prewarm, and intent resolution", 
       text: "再运行一次测试看看报错",
       recentWorkspace: { name: "resource:abc", at: now - 20 * 60_000, generation: 2 },
     })).toBeNull();
+  });
+
+  it("computes episodeIdleDeadline and counts per-workspace firstOp on new turnId even when turnFirst=false", () => {
+    const policy = defaultSandboxLifecyclePolicy();
+    const state = emptyLifecycleState();
+    const t0 = 1_700_000_000_000;
+
+    expect(episodeIdleDeadline(null)).toBeNull();
+    beginPrewarmEpisode(state, 120_000, t0);
+    expect(episodeIdleDeadline(state.episode)).toBe(t0 + 120_000);
+
+    // Prewarm hit counts firstOp once; second op in same turn does not double-count
+    const kaOff = evaluateKeepalive(state, policy, "layerfs", t0 + 10_000);
+    const hit1 = recordWorkspaceOpBegin(state, { now: t0 + 10_000, coldBoot: false, keepalive: kaOff, turnId: "turn-a", turnFirst: true });
+    expect(hit1.wasPrewarmHit).toBe(true);
+    expect(hit1.isFirstOp).toBe(true);
+    recordWorkspaceOpEnd(state, { finishedAt: t0 + 10_250, durationMs: 250, isFirstOp: hit1.isFirstOp, failed: false });
+    expect(episodeIdleDeadline(state.episode)).toBe(t0 + 10_250 + 180_000);
+
+    const sameTurn = recordWorkspaceOpBegin(state, { now: t0 + 12_000, coldBoot: false, keepalive: kaOff, turnId: "turn-a", turnFirst: false });
+    expect(sameTurn.isFirstOp).toBe(false);
+    recordWorkspaceOpEnd(state, { finishedAt: t0 + 12_100, durationMs: 100, isFirstOp: sameTurn.isFirstOp, failed: false });
+
+    // Even if caller passed turnFirst=false (e.g. legacy turn-only tracking across multiple running stores),
+    // a new turnId for this workspace still records its firstOp once without counting subsequent ops in turn-b.
+    const nextTurnWrongFlag = recordWorkspaceOpBegin(state, { now: t0 + 25_000, coldBoot: false, keepalive: kaOff, turnId: "turn-b", turnFirst: false });
+    expect(nextTurnWrongFlag.isFirstOp).toBe(true);
+    recordWorkspaceOpEnd(state, { finishedAt: t0 + 25_400, durationMs: 400, isFirstOp: nextTurnWrongFlag.isFirstOp, failed: false });
+
+    const nextTurnSecondOp = recordWorkspaceOpBegin(state, { now: t0 + 26_000, coldBoot: false, keepalive: kaOff, turnId: "turn-b", turnFirst: false });
+    expect(nextTurnSecondOp.isFirstOp).toBe(false);
+    recordWorkspaceOpEnd(state, { finishedAt: t0 + 26_150, durationMs: 150, isFirstOp: nextTurnSecondOp.isFirstOp, failed: false });
+
+    const snap = buildLifecycleSnapshot(state, policy, { containerAvailable: true, containerRunning: true, now: t0 + 27_000 });
+    expect(snap.firstOpCount).toBe(2);
+    expect(snap.lastFirstOpMs).toBe(400);
   });
 });

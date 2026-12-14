@@ -229,6 +229,12 @@ function sumBudgetWindow(entries: readonly BudgetEntry[], now: number): number {
   return total;
 }
 
+/** 返回当前容器运行周期的绝对空闲到期时间戳（毫秒）。 */
+export function episodeIdleDeadline(episode: ActiveContainerEpisode | null): number | null {
+  if (!episode) return null;
+  return (episode.lastOpAt ?? episode.bootedAt) + episode.appliedIdleMs;
+}
+
 /** 计算当前运行中容器已进入保温延长期（超过 3 分钟基线）的实时增量毫秒数。 */
 export function liveEpisodeKeepaliveTailMs(episode: ActiveContainerEpisode | null, now: number): number {
   if (!episode || episode.lastOpAt === null || episode.appliedIdleMs <= SANDBOX_BASE_IDLE_MS) return 0;
@@ -240,7 +246,7 @@ export function liveEpisodeKeepaliveTailMs(episode: ActiveContainerEpisode | nul
 /** 计算当前尚未消费的预启动容器已占用的实时毫秒数。 */
 export function liveEpisodePrewarmMs(episode: ActiveContainerEpisode | null, now: number): number {
   if (!episode || episode.origin !== "prewarm" || episode.lastOpAt !== null) return 0;
-  const maxDeadline = episode.bootedAt + episode.appliedIdleMs;
+  const maxDeadline = episodeIdleDeadline(episode)!;
   return Math.max(0, Math.min(now, maxDeadline) - episode.bootedAt);
 }
 
@@ -477,8 +483,9 @@ export function recordWorkspaceOpBegin(
   state.recentOpAt.push(now);
   if (state.recentOpAt.length > MAX_RECENT_OPS) state.recentOpAt = state.recentOpAt.slice(-MAX_RECENT_OPS);
 
+  const isNewTurnForSandbox = turnId !== undefined ? (prevLastOpAt === null || prevTurnKey !== turnId) : false;
   const isFirstOp = turnFirst !== undefined
-    ? Boolean(turnFirst || coldBoot || wasPrewarmHit)
+    ? Boolean(turnFirst || coldBoot || wasPrewarmHit || isNewTurnForSandbox)
     : turnId !== undefined
       ? Boolean(coldBoot || wasPrewarmHit || prevLastOpAt === null || prevTurnKey !== turnId)
       : Boolean(coldBoot || wasPrewarmHit || prevLastOpAt === null || now - prevLastOpAt >= FIRST_OP_TURN_GAP_MS);
@@ -570,11 +577,11 @@ export function buildLifecycleSnapshot(
     phase = "running_prewarmed";
     prewarmedPending = true;
     idleTimeoutMs = ep.appliedIdleMs;
-    idleExpiresAt = ep.bootedAt + ep.appliedIdleMs;
+    idleExpiresAt = episodeIdleDeadline(ep);
   } else if (ep && ep.lastOpAt !== null) {
     idleTimeoutMs = ep.appliedIdleMs;
     baseExpiresAt = ep.lastOpAt + SANDBOX_BASE_IDLE_MS;
-    idleExpiresAt = ep.lastOpAt + ep.appliedIdleMs;
+    idleExpiresAt = episodeIdleDeadline(ep);
     keepaliveArmed = ep.appliedIdleMs > SANDBOX_BASE_IDLE_MS;
     keepaliveActive = keepaliveArmed && now > baseExpiresAt;
     phase = keepaliveActive ? "running_keepalive" : "running_base";

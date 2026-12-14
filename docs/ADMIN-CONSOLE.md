@@ -55,6 +55,7 @@
 - **热调用有界聚合（`layerfs.warm` / `scratch.warm`）**：按操作分组（`read` / `exec` / `mutate`）与提交状态分组统计总调用次数 `totalOps`、`coldStarts`、`commitCounts`、`coldCommitCounts` 与提交路径分布 `commitModes`（`inline` / `separate` / `skipped`）。每个分组各自维护最多 128 条最近样本的有界滑动窗口，并据此输出总耗时、执行耗时、提交耗时、分段明细（含 `cliSteps` 各阶段、`cgroupMemKb` 与 `daemonRssKb`）与采样开销 `samplingOverheadMs` 的 `p50`、`p95`、`min`、`max` 与全量累计均值 `avg`，同时保留最近一次热样本 `lastSample` 与最近资源快照 `lastResources`。
 - **容器资源与实验对照**：在采样开启时，容器内助手随 `exec` 与 `layerfsCommit` 补充当前与峰值 `cgroup` 内存、内存上限、CPU 与限流计数、进程数、助手进程 CPU/RSS，以及按数字 PID 只读 `/proc/<pid>/{status,stat}` 得到的 `layerfs-daemon` RSS/HWM/线程数/CPU；对运行中的 LayerFS 容器调用 `GET /admin/threads/:thread/workspace?stats=1` 时额外按需采集 `layerfs sandbox get linux-host --with stats --json` 的数值槽位与 overlay 占用摘要。管理员可在「诊断 → 配额」或环境变量中切换 `inlineCommit`（立即刷新 `owner` 与隔离沙箱策略缓存，默认开启）与 `scratchInstance`（`lite` 256 MiB 默认，可切 `basic` 1 GiB 用于同规格实验对照；`scratchInstance` 仅在下一次容器冷启动时生效，切换前需先停止或重置当前容器或新建工作区）。
 - **工作区排队与全阶段分段耗时（`timing`）**：`WorkspaceSummary.timing` 与 `SandboxDO.telemetry()` 覆盖 `scratch` 与 `layerfs` 双模式，按操作类型拆分排队等待 `queueMs`、挂载或恢复 `setupMs`、执行 `executeMs` 与提交持久化 `commitMs` 均值，并统计并发排队次数 `contendedOps` 与峰值排队耗时 `maxQueueMs`。若入队时前方没有操作，异步调度时间只计入总耗时。单次入队排队达到阈值（默认 1,000 ms）时记录脱敏后的 `workspace_queue_wait` 诊断告警。
+- **生命周期状态与空闲停机结算**：`GET /admin/health`、`GET /admin/threads/:thread/workspace` 与管理台状态轮询只读观测容器生命周期，不会续延容器空闲窗口或阻碍 `SandboxDO` alarm 按 `idleExpiresAt` 准时卸载并停止容器。容器到达空闲期限停机或查询发现逾期且无在途操作时，即时回收并结算 `prewarmWasted` 与额外容器秒数；同一回合访问多个工作区时，每个工作区独立统计一次 `firstOp`。
 
 ### 在 staging 验证挂载失败
 

@@ -16,7 +16,7 @@ type CodingDeps = {
   sandbox(id: string | undefined, api: ToolExecutionApi, context: Context): SandboxApi | Promise<SandboxApi>; resourceInstructions?: boolean;
   readFile?(input: { path: string; workspace?: string; sandboxId?: string; offset?: number; limit?: number }, api: ToolExecutionApi, context: Context): Promise<ReadResult | undefined>;
   readWorkspace?(input: WorkspaceReadInput, api: ToolExecutionApi, context: Context): Promise<ReadResult>;
-  turnInfo?(api: Pick<ToolExecutionApi, "snapshot" | "conversationId" | "taskId">, context: Context): { turnId?: string; turnFirst?: boolean } | Promise<{ turnId?: string; turnFirst?: boolean }>;
+  turnInfo?(api: Pick<ToolExecutionApi, "snapshot" | "conversationId" | "taskId">, context: Context, target?: { sandboxId?: string }): { turnId?: string; turnFirst?: boolean } | Promise<{ turnId?: string; turnFirst?: boolean }>;
   onContainerUse?(info: { kind: CodingAuditKind; sandboxId?: string }, api: ToolExecutionApi, context: Context): void | Promise<void>;
   record(kind: CodingAuditKind, detail: object): Promise<unknown>;
   onError?(info: { kind: CodingAuditKind; code: SandboxFailure; error: unknown; ms: number; sandboxId?: string }, api: ToolExecutionApi, context: Context): void | Promise<void>;
@@ -94,7 +94,7 @@ export function createCodingExtension(deps: CodingDeps) {
           throw new Error("is_directory");
         }
         if (!attachment && workspace === undefined && !path.startsWith("r2://")) {
-          const turn = await deps.turnInfo?.(api, context);
+          const turn = await deps.turnInfo?.(api, context, { sandboxId });
           const file = await sandbox.readFile(normalizeToolPath(path), { offset, limit, ...turn });
           await Promise.resolve(deps.onContainerUse?.({ kind: "coding_read", sandboxId }, api, context)).catch(() => {});
           return { result: readToolResult(file) };
@@ -110,7 +110,7 @@ export function createCodingExtension(deps: CodingDeps) {
       description: `Write content to a sandbox file (${SCRATCH_ROOT}, ${WORKSPACE_ROOT}, or ${OUT_ROOT}). Relative paths resolve against the workspace root; use r2_write for explicit R2 objects. Creates parent directories automatically.`,
       parameters: Type.Object({ ...sandboxTarget, path: Type.String({ minLength: 1, description: `Path to write (relative to workspace root or under ${SCRATCH_ROOT}, ${WORKSPACE_ROOT}, or ${OUT_ROOT})` }), content: Type.String({ description: "File content to write" }) }, { additionalProperties: false }),
       run: async ({ path, content, sandboxId }, sandbox, api, context) => {
-        const t = normalizeToolPath(path), turn = await deps.turnInfo?.(api, context);
+        const t = normalizeToolPath(path), turn = await deps.turnInfo?.(api, context, { sandboxId });
         const { bytes } = await sandbox.writeFile(t, content, `task:${api.taskId}`, turn);
         await Promise.resolve(deps.onContainerUse?.({ kind: "coding_write", sandboxId }, api, context)).catch(() => {});
         return { result: text(`Successfully wrote ${bytes} bytes to ${t}`) };
@@ -120,7 +120,7 @@ export function createCodingExtension(deps: CodingDeps) {
       name: "edit", kind: "coding_edit", replay: "safe", parameters: EditParams, prepareArguments: prepareEditArguments,
       description: "Edit a single sandbox file using exact text replacement. Every edits[].oldText must match a unique, non-overlapping region of the original file; merge adjacent changes into one edit.",
       run: async ({ path, edits, sandboxId }, sandbox, api, context) => {
-        const t = normalizeToolPath(path), turn = await deps.turnInfo?.(api, context);
+        const t = normalizeToolPath(path), turn = await deps.turnInfo?.(api, context, { sandboxId });
         const { replaced } = await sandbox.editFile(t, edits, `task:${api.taskId}`, turn);
         await Promise.resolve(deps.onContainerUse?.({ kind: "coding_edit", sandboxId }, api, context)).catch(() => {});
         return { result: text(`Successfully replaced ${replaced} block(s) in ${t}.`) };
@@ -132,7 +132,7 @@ export function createCodingExtension(deps: CodingDeps) {
       parameters: Type.Object({ ...sandboxTarget, command: Type.String({ minLength: 1, description: "Bash command to execute" }), cwd: Type.Optional(Type.String({ minLength: 1, description: "Working directory (defaults to workspace root)" })),
         timeout: Type.Optional(Type.Number({ exclusiveMinimum: 0, maximum: EXEC_MAX_TIMEOUT_MS / 1000, description: `Timeout in seconds (default ${DEFAULT_TIMEOUT_S}, max ${EXEC_MAX_TIMEOUT_MS / 1000})` })) }, { additionalProperties: false }),
       run: async ({ command, cwd, timeout, sandboxId }, sandbox, api, context) => {
-        const seconds = timeout ?? DEFAULT_TIMEOUT_S, turn = await deps.turnInfo?.(api, context);
+        const seconds = timeout ?? DEFAULT_TIMEOUT_S, turn = await deps.turnInfo?.(api, context, { sandboxId });
         const run = await sandbox.exec(command, { ...(cwd !== undefined ? { cwd: normalizeToolPath(cwd) } : {}), timeoutMs: Math.ceil(seconds * 1000), operationId: `task:${api.taskId}`, ...turn });
         await Promise.resolve(deps.onContainerUse?.({ kind: "coding_exec", sandboxId }, api, context)).catch(() => {});
         const status = run.timedOut
