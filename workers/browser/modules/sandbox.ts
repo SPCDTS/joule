@@ -125,6 +125,20 @@ const OP_GROUP_LABELS: Record<"read" | "exec" | "mutate", string> = {
 const fmtMs = (n?: number): string => (typeof n === "number" && Number.isFinite(n) ? `${Math.round(n * 10) / 10} ms` : "—");
 const fmtPair = (s?: LayerfsPercentileStats): string => (s ? `P50 ${fmtMs(s.p50)} · P95 ${fmtMs(s.p95)}` : "—");
 
+function formatCliStepsTokens(detail?: LayerfsOpDetailView): string {
+  const s = detail?.cliSteps;
+  if (!s) return "";
+  const parts: string[] = [];
+  if (s.dispatchMs !== undefined) parts.push(`dispatch ${fmtMs(s.dispatchMs)}`);
+  if (s.recordsMs !== undefined) parts.push(`records ${fmtMs(s.recordsMs)}`);
+  if (s.hostArgsMs !== undefined) parts.push(`hostArgs ${fmtMs(s.hostArgsMs)}`);
+  if (s.storeOpenMs !== undefined) parts.push(`storeOpen ${fmtMs(s.storeOpenMs)}`);
+  if (s.commitRpcMs !== undefined) parts.push(`commitRpc ${fmtMs(s.commitRpcMs)}`);
+  if (s.closeStoresMs !== undefined) parts.push(`closeStores ${fmtMs(s.closeStoresMs)}`);
+  if (s.closeSessionsMs !== undefined) parts.push(`closeSess ${fmtMs(s.closeSessionsMs)}`);
+  return parts.join(" · ");
+}
+
 function formatOpDetailTokens(detail?: LayerfsOpDetailView): string {
   if (!detail) return "";
   const parts: string[] = [];
@@ -132,6 +146,8 @@ function formatOpDetailTokens(detail?: LayerfsOpDetailView): string {
   if (detail.helperMs !== undefined) parts.push(`助手 ${fmtMs(detail.helperMs)}`);
   if (detail.ipcMs !== undefined) parts.push(`IPC ${fmtMs(detail.ipcMs)}`);
   if (detail.cliMs !== undefined) parts.push(`CLI ${fmtMs(detail.cliMs)}`);
+  const stepStr = formatCliStepsTokens(detail);
+  if (stepStr) parts.push(`[${stepStr}]`);
   if (detail.daemonMs !== undefined) parts.push(`daemon ${fmtMs(detail.daemonMs)}`);
   if (detail.commandMs !== undefined) parts.push(`命令 ${fmtMs(detail.commandMs)}`);
   if (detail.resolveMs !== undefined) parts.push(`解析 ${fmtMs(detail.resolveMs)}`);
@@ -182,8 +198,13 @@ function renderWarmGroupRow(label: string, group: LayerfsWarmGroupView): string 
   const split = [
     b.startupMs ? `启动 P50 ${fmtMs(b.startupMs.p50)}` : "",
     b.cliMs ? `CLI P50 ${fmtMs(b.cliMs.p50)}` : "",
+    b.storeOpenMs ? `open ${fmtMs(b.storeOpenMs.p50)}` : "",
+    b.commitRpcMs ? `rpc ${fmtMs(b.commitRpcMs.p50)}` : "",
+    b.closeSessionsMs ? `close ${fmtMs(b.closeSessionsMs.p50)}` : "",
     b.daemonMs ? `daemon P50 ${fmtMs(b.daemonMs.p50)}` : "",
     b.ioMs ? `I/O P50 ${fmtMs(b.ioMs.p50)}` : "",
+    b.cgroupMemKb ? `mem ${Math.round(b.cgroupMemKb.p50 / 1024)} MiB` : "",
+    b.daemonRssKb ? `daemonRSS ${Math.round(b.daemonRssKb.p50 / 1024)} MiB` : "",
   ].filter(Boolean).join(" · ");
   return `
     <div class="sb-diag-row mono">
@@ -203,20 +224,62 @@ function renderWarmBlock(warm: LayerfsWarmSummaryView | null): string {
     .map((k) => renderWarmGroupRow(COMMIT_STATUS_META[k].label, warm.byCommitStatus[k]!))
     .join("");
   const overhead = warm.samplingOverheadMs ? `采样开销 ${fmtPair(warm.samplingOverheadMs)}` : "";
+  const modeNote = warm.commitModes
+    ? `内联 ${warm.commitModes.inline ?? 0} / 独立 ${warm.commitModes.separate ?? 0} / 跳过 ${warm.commitModes.skipped ?? 0}`
+    : "";
   return `
     <div class="sb-diag-col">
       <div class="sb-diag-sub">
         <span>热调用聚合</span>
         <span class="mono muted">${warm.totalOps} 次（窗口 ${warm.windowSize} · 冷启动 ${warm.coldStarts}）</span>
         ${overhead ? `<span class="mono muted">· ${escapeHtml(overhead)}</span>` : ""}
+        ${modeNote ? `<span class="mono muted">· ${escapeHtml(modeNote)}</span>` : ""}
       </div>
       ${opRows || `<div class="muted mono">暂无热调用样本</div>`}
       ${statusRows ? `<div class="sb-diag-split-rows">${statusRows}</div>` : ""}
     </div>`;
 }
 
-function renderLayerfsDiagnosticsHTML(cold: LayerfsColdStartView | null, warm: LayerfsWarmSummaryView | null, subMounts: readonly { mountKey: string; mountPath: string; branch: string; readOnly: boolean }[] = []): string {
-  if (!cold && !warm && !subMounts.length) return "";
+function formatResourceLine(res: import("../types").SandboxResourceSnapshotView | null, stats: import("../types").SandboxDaemonStatsView | null): string {
+  const parts: string[] = [];
+  if (res?.cgroupMemoryBytes !== undefined) {
+    const cur = formatByteCount(res.cgroupMemoryBytes);
+    const peak = res.cgroupMemoryPeakBytes !== undefined ? ` / 峰值 ${formatByteCount(res.cgroupMemoryPeakBytes)}` : "";
+    const lim = res.cgroupMemoryLimitBytes !== undefined ? ` / 上限 ${formatByteCount(res.cgroupMemoryLimitBytes)}` : "";
+    parts.push(`cgroup 内存 ${cur}${peak}${lim}`);
+  }
+  if (res?.cgroupCpuUsageMs !== undefined) {
+    const th = res.cgroupNrThrottled ? ` · 限流 ${res.cgroupNrThrottled} 次 (${fmtMs(res.cgroupThrottledMs)})` : "";
+    parts.push(`cgroup CPU ${fmtMs(res.cgroupCpuUsageMs)}${th}`);
+  }
+  if (res?.cgroupPidsCurrent !== undefined) parts.push(`进程数 ${res.cgroupPidsCurrent}`);
+  if (res?.daemonPid !== undefined) {
+    const rss = res.daemonRssKb !== undefined ? ` RSS ${formatByteCount(res.daemonRssKb * 1024)}` : "";
+    const hwm = res.daemonHwmKb !== undefined ? ` (HWM ${formatByteCount(res.daemonHwmKb * 1024)})` : "";
+    const thr = res.daemonThreads !== undefined ? ` ${res.daemonThreads}t` : "";
+    parts.push(`daemon #${res.daemonPid}${rss}${hwm}${thr}`);
+  }
+  if (stats) {
+    const slots = stats.poolRunning !== undefined || stats.poolVacant !== undefined
+      ? `槽位 run ${stats.poolRunning ?? 0}/vac ${stats.poolVacant ?? 0}`
+      : "";
+    if (slots) parts.push(slots);
+    if (stats.overlayBytes !== undefined) parts.push(`overlay ${formatByteCount(stats.overlayBytes)}`);
+  }
+  return parts.join(" · ");
+}
+
+function renderWorkspaceDiagnosticsHTML(
+  storageMode: "scratch" | "layerfs",
+  cold: LayerfsColdStartView | null,
+  warm: LayerfsWarmSummaryView | null,
+  subMounts: readonly { mountKey: string; mountPath: string; branch: string; readOnly: boolean }[] = [],
+  instanceInfo: import("../types").WorkspaceInstanceView | null = null,
+  resourceSnapshot: import("../types").SandboxResourceSnapshotView | null = null,
+  daemonStats: import("../types").SandboxDaemonStatsView | null = null,
+): string {
+  const res = resourceSnapshot ?? warm?.lastResources ?? null;
+  if (!cold && !warm && !subMounts.length && !res && !daemonStats && !instanceInfo?.restartRequired) return "";
   const counts: Record<LayerfsCommitStatus, number> = { committed: 0, unchanged: 0, skipped: 0, failed: 0, unknown: 0 };
   if (warm) {
     for (const key of Object.keys(counts) as LayerfsCommitStatus[]) {
@@ -234,12 +297,22 @@ function renderLayerfsDiagnosticsHTML(cold: LayerfsColdStartView | null, warm: L
   const subMountPills = subMounts
     .map((m) => `<span class="hw-sub-pill mono" title="${escapeHtml(m.mountPath)}">${escapeHtml(m.branch)}${m.readOnly ? " (ro)" : ""}</span>`)
     .join("");
+  const instanceBadges = instanceInfo
+    ? [
+        `<span class="hw-sub-pill mono">规格 ${escapeHtml(instanceInfo.active ?? instanceInfo.configured)}${instanceInfo.active ? " (运行中)" : " (目标)"}</span>`,
+        ...(storageMode === "layerfs" ? [`<span class="hw-sub-pill mono">${instanceInfo.inlineCommit ? "内联 exec+commit" : "双调用 exec+commit"}</span>`] : []),
+        ...(instanceInfo.restartRequired ? `<span class="sb-diag-badge is-warn">配置 ${escapeHtml(instanceInfo.configured)} 将于下次冷启动生效</span>` : []),
+      ].join("")
+    : "";
+  const resLine = formatResourceLine(res, daemonStats);
+  const title = storageMode === "layerfs" ? "LayerFS 提交与分段计时" : "工作区执行与分段计时 (/scratch)";
   return `
     <section class="fs-card sb-layerfs-diag m-stagger" style="--row-i:1">
       <div class="sb-diag-head">
-        <span class="sb-diag-title">LayerFS 提交与分段计时</span>
-        <div class="sb-diag-pills">${pills}</div>
+        <span class="sb-diag-title">${escapeHtml(title)}</span>
+        <div class="sb-diag-pills">${instanceBadges}${pills}</div>
       </div>
+      ${resLine ? `<div class="sb-diag-line mono muted">容器资源：${escapeHtml(resLine)}</div>` : ""}
       ${subMountPills ? `<div class="sb-diag-line mono">活跃子分支挂载 (${subMounts.length})：${subMountPills}</div>` : ""}
       ${cold || warm ? `<div class="sb-diag-grid">${renderColdStartBlock(cold)}${renderWarmBlock(warm)}</div>` : ""}
     </section>`;
@@ -485,7 +558,15 @@ export function renderSandbox(el: HTMLElement, state: D7State, ctx: ModCtx): voi
            </section>`
         : ""
     }
-    ${storageMode === "layerfs" ? renderLayerfsDiagnosticsHTML(sb.layerfsLastColdStart, sb.layerfsWarm, sb.subMounts) : ""}
+    ${renderWorkspaceDiagnosticsHTML(
+      storageMode,
+      storageMode === "layerfs" ? sb.layerfsLastColdStart : sb.scratchLastColdStart,
+      storageMode === "layerfs" ? sb.layerfsWarm : sb.scratchWarm,
+      storageMode === "layerfs" ? sb.subMounts : [],
+      sb.instanceInfo,
+      sb.resourceSnapshot,
+      sb.daemonStats,
+    )}
     <div class="fs-canvas is-fill m-stagger" style="--row-i:2">
       <div class="fs-split is-fill sb-split">
         <aside class="fs-card sb-tree-pane">

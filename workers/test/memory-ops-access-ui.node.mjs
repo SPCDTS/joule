@@ -654,13 +654,17 @@ test("sandbox、diag 与 proposals 模块覆盖存储模式切换/GC、文件编
     await settle();
     await click(dg.stage.querySelector("#ops-ka-tog"));
     await click(dg.stage.querySelector("#ops-pw-tog"));
+    await click(dg.stage.querySelector("#ops-inline-commit-tog"));
     dg.stage.querySelector("#ops-ka-idle").value = "12";
+    dg.stage.querySelector("#ops-scratch-inst").value = "basic";
     dg.stage.querySelector("#ops-set-form").dispatchEvent(new window.Event("submit", { cancelable: true }));
     await settle();
     const opsPut = calls.find(c => c.method === "PUT" && c.url === "/admin/ops-settings");
     assert.equal(opsPut?.body?.value?.sandbox?.keepalive?.enabled, true);
     assert.equal(opsPut?.body?.value?.sandbox?.keepalive?.idleMs, 12 * 60_000);
     assert.equal(opsPut?.body?.value?.sandbox?.prewarm?.enabled, true);
+    assert.equal(opsPut?.body?.value?.sandbox?.inlineCommit, false);
+    assert.equal(opsPut?.body?.value?.sandbox?.scratchInstance, "basic");
 
     // 3. Proposals & external inbox
     const pr = setupStage(document, d7Bundle.renderProposal, "proposals");

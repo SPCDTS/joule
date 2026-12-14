@@ -3541,4 +3541,234 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
       expect((inst as unknown as { stackIdCache: Map<string, string> }).stackIdCache.size).toBe(0);
     });
   });
+
+  it("supports scratchInstance cold-restart spec selection, inlineCommit dual-call fallback with immediate ops-settings cache invalidation across isolated pools, unified scratch timing, and ?stats=1 diagnostics", async () => {
+    resetDiagRateLimiterForTest();
+    const encoder = new TextEncoder();
+    const lfsEnv = {
+      ...env,
+      ADMIN_TOKEN: TOKEN,
+      PUBLIC_ORIGIN: "https://joule.test",
+      LAYERFS_STORE: { async fetch() { return Response.json({ ok: true }); } } as never,
+      LAYERFS_STORE_TOKEN: "test-store-tok",
+      LAYERFS_SIGNING_KEY: "test-signing-key",
+    };
+    const adminOpsFetch = (method: string, path: string, body?: unknown) => worker.fetch(new Request(`https://joule.test${path}`, {
+      method,
+      headers: { Authorization: `Bearer ${TOKEN}`, ...(body !== undefined ? { "Content-Type": "application/json" } : {}) },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    }), lfsEnv);
+
+    const makeMockSandbox = (storageMode: "scratch" | "layerfs") => {
+      let running = false;
+      const startedInstances: Array<string | undefined> = [];
+      const containerActions: Array<{ action: string; hasCommitMessage: boolean }> = [];
+      let resolveMonitor: ((code?: unknown) => void) | null = null;
+      const root = storageMode === "layerfs" ? "/workspace" : "/scratch";
+      const fileMap = new Map<string, string>();
+
+      const fakeContainer = {
+        images: { sandbox: "img-scratch", sandbox_layerfs: "img-layerfs" },
+        get running() { return running; },
+        start(opts?: { instance?: string }) {
+          running = true;
+          startedInstances.push(opts?.instance);
+        },
+        monitor() {
+          return new Promise(resolve => { resolveMonitor = resolve; });
+        },
+        async setInactivityTimeout() {},
+        async destroy() {
+          running = false;
+          resolveMonitor?.(0);
+          resolveMonitor = null;
+        },
+        async exec(cmd: string[], opts?: { stdin?: unknown }) {
+          const action = String(cmd.at(-1) ?? "");
+          const inp = await new Response(opts?.stdin as ReadableStream).json() as { timing?: boolean; commitMessage?: string; command?: string };
+          containerActions.push({ action, hasCommitMessage: Boolean(inp.commitMessage) });
+          let payload: unknown;
+          if (action === "exec") {
+            const resources = {
+              capturedAt: 1_700_000_000_000,
+              cgroupMemoryBytes: 64 * 1024 * 1024,
+              cgroupMemoryPeakBytes: 96 * 1024 * 1024,
+              cgroupMemoryLimitBytes: startedInstances.at(-1) === "basic" ? 1024 * 1024 * 1024 : 256 * 1024 * 1024,
+              ...(storageMode === "layerfs" ? { daemonPid: 42, daemonRssKb: 16384 } : {}),
+            };
+            payload = {
+              stdout: "ok\n",
+              stderr: "",
+              code: 0,
+              timedOut: false,
+              truncated: false,
+              ...(storageMode === "scratch" ? {
+                scratch: { empty: false, signature: sha256Hex(inp.command ?? "ok"), totalBytes: 12, fileCount: 1, overLimit: false },
+              } : {}),
+              ...(inp.timing ? { timing: { helperMs: 4, startupMs: 1.5, commandMs: 2, ...(inp.commitMessage ? {} : { resources }) } } : {}),
+              ...(storageMode === "layerfs" && inp.commitMessage ? {
+                layerfsCommit: {
+                  status: "unchanged",
+                  committed: false,
+                  commit: "base-0",
+                  ...(inp.timing ? { timing: { helperMs: 10, cliMs: 8, cliSteps: { dispatchMs: 1, storeOpenMs: 2, commitRpcMs: 4, closeSessionsMs: 1 }, resources } } : {}),
+                },
+              } : {}),
+            };
+          } else if (action === "layerfsCommit") {
+            payload = {
+              status: "committed",
+              committed: true,
+              commit: "c-dual-1",
+              ...(inp.timing ? {
+                timing: {
+                  helperMs: 14,
+                  cliMs: 11,
+                  startupMs: 2,
+                  cliSteps: { dispatchMs: 1, storeOpenMs: 3, commitRpcMs: 5, closeSessionsMs: 2 },
+                  resources: { capturedAt: 1_700_000_000_100, cgroupMemoryBytes: 80 * 1024 * 1024, daemonPid: 42, daemonRssKb: 18432 },
+                },
+              } : {}),
+            };
+          } else if (action === "layerfsMount") {
+            payload = { mounted: true, path: "/workspace", ...(inp.timing ? { timing: { ms: 25, startupMs: 2, steps: [] } } : {}) };
+          } else if (action === "sandboxStats") {
+            payload = {
+              stats: { daemonPid: 42, poolVacant: 6, poolRunning: 1, reservedVacant: 2, reservedRunning: 0, overlayBytes: 4096, sampledAt: 1_700_000_000_200 },
+              resources: { capturedAt: 1_700_000_000_200, cgroupMemoryBytes: 82 * 1024 * 1024, daemonPid: 42, daemonRssKb: 18432 },
+            };
+          } else {
+            payload = { unmounted: true };
+          }
+          return {
+            stdin: null, stdout: null, stderr: null, pid: 1, isPty: false, exitCode: Promise.resolve(0), kill() {}, resize() {},
+            async output() { return { stdout: await new Blob([JSON.stringify(payload)]).arrayBuffer(), stderr: new ArrayBuffer(0), exitCode: 0 }; },
+          };
+        },
+      };
+
+      const mockFiles: NativeFiles = {
+        readFile: vi.fn(async p => new Response(encoder.encode(fileMap.get(p) ?? ""))),
+        writeFile: vi.fn(async (p, v) => { fileMap.set(p, typeof v === "string" ? v : new TextDecoder().decode(v)); }),
+        stat: vi.fn(async () => ({ type: "file" as const, size: 2n, mode: 420, uid: 1000, gid: 1000, accessedAt: new Date(), modifiedAt: new Date(), changedAt: new Date() })),
+        mkdir: vi.fn(async () => {}),
+        remove: vi.fn(async () => {}),
+      };
+
+      return { fakeContainer, mockFiles, root, startedInstances, containerActions };
+    };
+
+    const wireSandbox = async (stub: DurableObjectStub<SandboxDO>, mock: ReturnType<typeof makeMockSandbox>, storageMode: "scratch" | "layerfs") => {
+      await runInDurableObject(stub, inst => {
+        Object.assign((inst as unknown as { env: Record<string, unknown> }).env, lfsEnv);
+        Object.defineProperty((inst as unknown as { ctx: DurableObjectState }).ctx, "container", { configurable: true, get: () => mock.fakeContainer });
+        const client = nativeSandboxClient({
+          container: () => (inst as unknown as { startRuntime(): Promise<Container> }).startRuntime(),
+          files: () => mock.mockFiles,
+          workspaceRoot: () => mock.root,
+          ...(storageMode === "scratch" ? {
+            scratchBackup: async () => ({
+              backup: async () => ({ id: "bak-1", dir: "/scratch", size: 16, sha256: sha256Hex("bak"), format: "tar+zstd/1" as const }),
+              restore: async () => {},
+            }),
+          } : {}),
+        });
+        Object.assign(inst as unknown as { client: typeof client }, { client });
+        const wsDeps = (inst as unknown as { workspace: { deps: Record<string, unknown> } }).workspace.deps;
+        Object.assign(wsDeps, { runtime: client });
+      });
+    };
+
+    // 1. owner scratch defaults to "lite", collects scratch warm breakdown/resources, then switches to "basic" after cold restart
+    const ownerSbx = env.SANDBOX.getByName("owner");
+    const scratchMock = makeMockSandbox("scratch");
+    await wireSandbox(ownerSbx, scratchMock, "scratch");
+
+    expect((await ownerSbx.run({ operationId: "sc-cold-1", operation: { kind: "exec", command: "echo hi" } })).status).toBe("committed");
+    expect(scratchMock.startedInstances).toEqual(["lite"]);
+    expect((await ownerSbx.run({ operationId: "sc-warm-1", operation: { kind: "exec", command: "echo hi" } })).status).toBe("committed");
+
+    const scratchSummaryRes = await adminOpsFetch("GET", "/admin/threads/owner/workspace");
+    expect(scratchSummaryRes.status).toBe(200);
+    const scratchSummary = await scratchSummaryRes.json() as {
+      layerfs: unknown;
+      instance?: { active: string | null; configured: string; configuredScratch: string; inlineCommit: boolean; restartRequired: boolean };
+      resources?: { cgroupMemoryBytes?: number; cgroupMemoryLimitBytes?: number };
+      scratch: { lastColdStart?: { operation: string; commitStatus: string }; warm?: { totalOps: number; byOperation: { exec?: { breakdown: { cgroupMemKb?: { p50: number } } } } } };
+    };
+    expect(scratchSummary.layerfs).toBeNull();
+    expect(scratchSummary.instance).toEqual({ active: "lite", configured: "lite", configuredScratch: "lite", inlineCommit: true, restartRequired: false });
+    expect(scratchSummary.resources?.cgroupMemoryLimitBytes).toBe(256 * 1024 * 1024);
+    expect(scratchSummary.scratch.lastColdStart?.operation).toBe("exec");
+    expect(scratchSummary.scratch.warm?.totalOps).toBe(1);
+    expect(scratchSummary.scratch.warm?.byOperation.exec?.breakdown.cgroupMemKb?.p50).toBe(64 * 1024);
+
+    // Switch scratchInstance to "basic" while running -> marks restartRequired without killing active container
+    const opsSnap1 = await (await adminOpsFetch("GET", "/admin/ops-settings")).json() as { revision: string; value: Record<string, unknown> & { sandbox: Record<string, unknown> } };
+    const putBasic = await adminOpsFetch("PUT", "/admin/ops-settings", {
+      expected: opsSnap1.revision,
+      value: { ...opsSnap1.value, sandbox: { ...opsSnap1.value.sandbox, scratchInstance: "basic", inlineCommit: true } },
+    });
+    expect(putBasic.status).toBe(200);
+    const pendingRestart = await (await adminOpsFetch("GET", "/admin/threads/owner/workspace")).json() as {
+      instance?: { active: string | null; configured: string; restartRequired: boolean };
+    };
+    expect(pendingRestart.instance).toMatchObject({ active: "lite", configured: "basic", restartRequired: true });
+
+    await ownerSbx.resetRuntime();
+    expect((await ownerSbx.run({ operationId: "sc-cold-2", operation: { kind: "exec", command: "echo basic" } })).status).toBe("committed");
+    expect(scratchMock.startedInstances).toEqual(["lite", "basic"]);
+    const afterBasicRestart = await (await adminOpsFetch("GET", "/admin/threads/owner/workspace")).json() as {
+      instance?: { active: string | null; configured: string; restartRequired: boolean };
+      resources?: { cgroupMemoryLimitBytes?: number };
+    };
+    expect(afterBasicRestart.instance).toMatchObject({ active: "basic", configured: "basic", restartRequired: false });
+    expect(afterBasicRestart.resources?.cgroupMemoryLimitBytes).toBe(1024 * 1024 * 1024);
+
+    // 2. Isolated LayerFS pool runs single-call inline by default, then PUT /admin/ops-settings immediately invalidates its cache and flips to dual-call
+    const createdLfsRes = await adminOpsFetch("POST", "/admin/threads/owner/workspace/resources", { label: "ab-iso", storage: "layerfs" });
+    expect(createdLfsRes.status).toBe(201);
+    const createdLfs = await createdLfsRes.json() as { id: string; name: string };
+    const isoSbx = env.SANDBOX.getByName(createdLfs.name);
+    const lfsMock = makeMockSandbox("layerfs");
+    await wireSandbox(isoSbx, lfsMock, "layerfs");
+
+    expect((await isoSbx.run({ operationId: "lfs-inline-cold", operation: { kind: "exec", command: "ls" } })).status).toBe("committed");
+    expect((await isoSbx.run({ operationId: "lfs-inline-warm", operation: { kind: "exec", command: "pwd" } })).status).toBe("committed");
+    expect(lfsMock.startedInstances).toEqual(["basic"]);
+    expect(lfsMock.containerActions).toEqual([
+      { action: "layerfsMount", hasCommitMessage: false },
+      { action: "exec", hasCommitMessage: true },
+      { action: "exec", hasCommitMessage: true },
+    ]);
+
+    const opsSnap2 = await (await adminOpsFetch("GET", "/admin/ops-settings")).json() as { revision: string; value: Record<string, unknown> & { sandbox: Record<string, unknown> } };
+    const putDual = await adminOpsFetch("PUT", "/admin/ops-settings", {
+      expected: opsSnap2.revision,
+      value: { ...opsSnap2.value, sandbox: { ...opsSnap2.value.sandbox, inlineCommit: false } },
+    });
+    expect(putDual.status).toBe(200);
+
+    // Immediately executes WITHOUT waiting for POLICY_CACHE_MS and without manual invalidateLifecyclePolicy()
+    expect((await isoSbx.run({ operationId: "lfs-dual-warm", operation: { kind: "exec", command: "pwd" } })).status).toBe("committed");
+    expect(lfsMock.containerActions.slice(3)).toEqual([
+      { action: "exec", hasCommitMessage: false },
+      { action: "layerfsCommit", hasCommitMessage: false },
+    ]);
+
+    const lfsStatsRes = await adminOpsFetch("GET", `/admin/threads/owner/workspace?sandboxId=${encodeURIComponent(createdLfs.id)}&stats=1`);
+    expect(lfsStatsRes.status).toBe(200);
+    const lfsStats = await lfsStatsRes.json() as {
+      instance?: { active: string | null; configured: string; inlineCommit: boolean; restartRequired: boolean };
+      daemonStats?: { daemonPid?: number; poolVacant?: number; overlayBytes?: number };
+      resources?: { daemonPid?: number; daemonRssKb?: number };
+      layerfs?: { warm?: { commitModes?: { inline: number; separate: number; skipped: number }; byOperation: { exec?: { breakdown: { commitRpcMs?: { p50: number }; storeOpenMs?: { p50: number } } } } } };
+    };
+    expect(lfsStats.instance).toEqual({ active: "basic", configured: "basic", configuredScratch: "basic", inlineCommit: false, restartRequired: false });
+    expect(lfsStats.daemonStats).toMatchObject({ daemonPid: 42, poolVacant: 6, poolRunning: 1, overlayBytes: 4096 });
+    expect(lfsStats.resources).toMatchObject({ daemonPid: 42, daemonRssKb: 18432 });
+    expect(lfsStats.layerfs?.warm?.commitModes).toEqual({ inline: 1, separate: 1, skipped: 0 });
+    expect(lfsStats.layerfs?.warm?.byOperation.exec?.breakdown.storeOpenMs?.p50).toBeTypeOf("number");
+    expect(lfsStats.layerfs?.warm?.byOperation.exec?.breakdown.commitRpcMs?.p50).toBeTypeOf("number");
+  });
 });

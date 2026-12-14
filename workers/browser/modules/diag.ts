@@ -460,6 +460,14 @@ function renderOpsTab(state: D7State): string {
               <div class="diag-ops-label"><span>预启动适用存储</span><span class="diag-ops-hint">prewarm.storageScope</span></div>
               <div class="diag-ops-ctrl"><select class="px-select" id="ops-pw-scope"><option value="all" ${ops.prewarmScope === "all" ? "selected" : ""}>all</option><option value="layerfs" ${ops.prewarmScope === "layerfs" ? "selected" : ""}>layerfs</option></select></div>
             </label>
+            <div class="diag-ops-row">
+              <div class="diag-ops-label"><span>Bash 单次内联提交（exec+commit）</span><span class="diag-ops-hint">sandbox.inlineCommit · 关闭可切回双调用以便实验对照</span></div>
+              <div class="diag-ops-ctrl"><button type="button" class="px-switch ${ops.inlineCommit ? "is-on" : ""}" id="ops-inline-commit-tog" aria-label="Bash 单次内联提交"></button></div>
+            </div>
+            <label class="diag-ops-row">
+              <div class="diag-ops-label"><span>scratch 容器规格（下一次冷启动生效）</span><span class="diag-ops-hint">sandbox.scratchInstance · 切换前请先停止当前容器或新建工作区</span></div>
+              <div class="diag-ops-ctrl"><select class="px-select" id="ops-scratch-inst"><option value="lite" ${ops.scratchInstance === "lite" ? "selected" : ""}>lite (256 MiB)</option><option value="basic" ${ops.scratchInstance === "basic" ? "selected" : ""}>basic (1 GiB)</option></select></div>
+            </label>
           </div>
         </section>
         <div class="diag-ops-bar">
@@ -636,6 +644,10 @@ export function renderDiag(el: HTMLElement, state: D7State, ctx: ModCtx): void {
       dg.opsSettings.prewarmEnabled = !dg.opsSettings.prewarmEnabled;
       ctx.refresh();
     });
+    el.querySelector("#ops-inline-commit-tog")?.addEventListener("click", () => {
+      dg.opsSettings.inlineCommit = !dg.opsSettings.inlineCommit;
+      ctx.refresh();
+    });
     el.querySelector("#ops-set-form")?.addEventListener("submit", (e) => {
       e.preventDefault();
       const ops = dg.opsSettings;
@@ -662,6 +674,7 @@ export function renderDiag(el: HTMLElement, state: D7State, ctx: ModCtx): void {
       ops.prewarmCooldownSec = Number(el.querySelector<HTMLInputElement>("#ops-pw-cd")?.value) || ops.prewarmCooldownSec;
       ops.prewarmBudgetMin = Number(el.querySelector<HTMLInputElement>("#ops-pw-bud")?.value) || ops.prewarmBudgetMin;
       ops.prewarmScope = el.querySelector<HTMLSelectElement>("#ops-pw-scope")?.value === "layerfs" ? "layerfs" : "all";
+      ops.scratchInstance = el.querySelector<HTMLSelectElement>("#ops-scratch-inst")?.value === "basic" ? "basic" : "lite";
       void ctx.sync.saveOpsSettings();
     });
   }

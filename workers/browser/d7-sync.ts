@@ -1672,6 +1672,11 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     state.sandbox.layerfsMaxBytes = summary.layerfs?.maxBytes ?? 0;
     state.sandbox.layerfsLastColdStart = summary.layerfs?.lastColdStart ?? null;
     state.sandbox.layerfsWarm = summary.layerfs?.warm ?? null;
+    state.sandbox.scratchLastColdStart = summary.scratch.lastColdStart ?? null;
+    state.sandbox.scratchWarm = summary.scratch.warm ?? null;
+    state.sandbox.instanceInfo = summary.instance ?? null;
+    state.sandbox.resourceSnapshot = summary.resources ?? null;
+    state.sandbox.daemonStats = summary.daemonStats ?? null;
     state.sandbox.subMounts = summary.subMounts ?? [];
     state.sandbox.containerStatus = summary.container === "running" ? "运行中" : "已停止";
     state.sandbox.sizeLabel = fmtBytes(totalBytes);
@@ -1946,6 +1951,8 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
       prewarmBudgetMin: Math.round((pw?.maxExtraRuntimeMs ?? 900_000) / 60_000),
       prewarmRecentWindowMin: Math.round((pw?.recentWindowMs ?? 900_000) / 60_000),
       prewarmScope: pw?.storageScope ?? "all",
+      inlineCommit: v.sandbox?.inlineCommit ?? true,
+      scratchInstance: v.sandbox?.scratchInstance ?? "lite",
       threads: structuredClone(v.threads),
     };
   };
@@ -3710,6 +3717,8 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
             recentWindowMs: Math.min(3_600_000, Math.max(60_000, Math.round(os.prewarmRecentWindowMin * 60_000))),
             storageScope: os.prewarmScope,
           },
+          inlineCommit: os.inlineCommit,
+          scratchInstance: os.scratchInstance,
         },
       };
       try {
