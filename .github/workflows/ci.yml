@@ -147,6 +147,11 @@ jobs:
     secrets:
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      # 显式传递名称，值由声明 joule-staging 的部署作业从对应环境读取。
+      STAGING_ADMIN_TOKEN: ${{ secrets.STAGING_ADMIN_TOKEN }}
+      STAGING_LAYERFS_STORE_TOKEN: ${{ secrets.STAGING_LAYERFS_STORE_TOKEN }}
+      STAGING_LAYERFS_SIGNING_KEY: ${{ secrets.STAGING_LAYERFS_SIGNING_KEY }}
+      STAGING_DEEPSEEK_API_KEY: ${{ secrets.STAGING_DEEPSEEK_API_KEY }}
 
   deploy-workers:
     name: deploy workers

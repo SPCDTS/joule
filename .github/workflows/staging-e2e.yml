@@ -13,15 +13,15 @@ on:
         required: true
       CLOUDFLARE_API_TOKEN:
         required: true
-      # 由 joule-staging 环境注入，无需向调用方开放。
+      # 调用方须逐项传名。required 校验传参，非空值由发布步骤另行校验。
       STAGING_ADMIN_TOKEN:
-        required: false
+        required: true
       STAGING_LAYERFS_STORE_TOKEN:
-        required: false
+        required: true
       STAGING_LAYERFS_SIGNING_KEY:
-        required: false
+        required: true
       STAGING_DEEPSEEK_API_KEY:
-        required: false
+        required: true
     outputs:
       verified:
         value: ${{ jobs.staging.outputs.verified }}
@@ -99,9 +99,14 @@ jobs:
           fi
       - name: Prepare browser login for this deployment
         env:
+          PROMOTION: ${{ inputs.promotion }}
           STAGING_ADMIN_TOKEN: ${{ secrets.STAGING_ADMIN_TOKEN }}
         shell: bash
         run: |
+          if [[ "$PROMOTION" == true && ! "$STAGING_ADMIN_TOKEN" =~ [^[:space:]] ]]; then
+            echo "::error::主干发布缺少 STAGING_ADMIN_TOKEN，已停止以保留现有管理口令。"
+            exit 1
+          fi
           if [[ -z "$STAGING_ADMIN_TOKEN" ]]; then
             STAGING_ADMIN_TOKEN=$(openssl rand -hex 32)
             echo "::add-mask::$STAGING_ADMIN_TOKEN"

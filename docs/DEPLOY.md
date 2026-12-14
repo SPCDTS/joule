@@ -121,7 +121,7 @@ Windows Sandbox 沿用原 Windows MCP 服务与任务账本。[WSB 配置](WINDO
 | `joule-staging-layerfs-store` | 独立部署的测试存储服务，配套的客户端固定在 `SPCDTS/layerfs@b948a70e`。生产仍使用校验过的 `v2.0.0-cf.1` |
 | GitHub Environment「joule-staging」 | 保存测试部署和浏览器登录所需的密钥 |
 
-在「Settings」→「Environments」创建「joule-staging」，仅允许 `main` 和可信的实验分支。工作流会执行所选分支的部署脚本。Cloudflare 两项凭据由仓库提供，测试专用密钥放在该环境中。
+在「Settings」→「Environments」创建「joule-staging」，仅允许 `main` 和可信的实验分支。工作流会执行所选分支的部署脚本。Cloudflare 两项凭据由仓库提供，测试专用密钥放在该环境中。[复用工作流](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows)要求调用方逐项传递密钥名。主干工作流显式传递下列六项，部署作业优先读取同名环境密钥。传名和配置非空值是两项独立检查，使用 ChatGPT 订阅时仍可省略 DeepSeek 的值。
 
 | Secret | 内容 |
 | --- | --- |
@@ -129,7 +129,7 @@ Windows Sandbox 沿用原 Windows MCP 服务与任务账本。[WSB 配置](WINDO
 | `CLOUDFLARE_API_TOKEN` | 可在目标账户发布 Workers、容器，读写测试 R2 桶，并在目标 zone 绑定自定义域名的令牌 |
 | `STAGING_LAYERFS_STORE_TOKEN` | 与测试存储服务一致的独立口令 |
 | `STAGING_LAYERFS_SIGNING_KEY` | 测试专用签名密钥，不能与口令相同 |
-| `STAGING_ADMIN_TOKEN` | 可选的固定管理口令。缺省时 Actions 为此次部署生成随机口令，仅供该作业的 Chromium 验收。人工登录和独立复验需设置固定口令后重新部署 |
+| `STAGING_ADMIN_TOKEN` | 主干发布必需。缺失时停止发布并保留原口令。仅单独运行「staging e2e」时允许缺省，此时随机生成的临时口令会替换原值，仅供本次浏览器验收 |
 | `STAGING_DEEPSEEK_API_KEY` | 使用 DeepSeek 时提供的测试专用密钥。通过 ChatGPT 订阅验收时可以留空 |
 
 首次部署前先配置与测试客户端配套的 LayerFS 存储服务，单独运行「staging e2e」可验证配置。账户须已启用 R2、Containers，并托管测试域名所在的 zone。部署入口为 `node workers/scripts/deploy-staging.mjs`，使用仓库中的测试档案，构建并发布沙箱镜像。该入口下发管理口令，有测试模型密钥时一并设置。
