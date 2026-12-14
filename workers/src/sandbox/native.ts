@@ -2,7 +2,7 @@ import { type DirectoryBackup, type DirectoryBackupRecord, Files, SandboxFileErr
 import { Type, type Static, type TSchema } from "typebox";
 import { Check } from "typebox/value";
 import { FILE_MAX_BYTES } from "../media/model";
-import { decodeFileRead, EXEC_MAX_TIMEOUT_MS, OUT_ROOT, parseCommitFailure, parseWorkspaceSetupFailure, relativeSandboxPath, SandboxError, sandboxFailure, sandboxPath, SCRATCH_ROOT, SKILL_OUT_ROOT, WORKSPACE_ROOT, type CommitFailure, type InlineLayerfsCommit, type LayerfsMountConfig, type SandboxClient, type SandboxOpTiming } from "./client";
+import { decodeFileRead, EXEC_MAX_TIMEOUT_MS, isLayerfsWorkspaceRoot, OUT_ROOT, parseCommitFailure, parseWorkspaceSetupFailure, relativeSandboxPath, SandboxError, sandboxFailure, sandboxPath, SCRATCH_ROOT, SKILL_OUT_ROOT, type CommitFailure, type InlineLayerfsCommit, type LayerfsBranchDiffResult, type LayerfsBranchForkResult, type LayerfsBranchMergeResult, type LayerfsBranchPublishResult, type LayerfsBranchRemoveResult, type LayerfsBranchStatus, type LayerfsMountConfig, type LayerfsSnapshotReadResult, type SandboxClient, type SandboxOpTiming } from "./client";
 import { ExecLayerfsCommitSchema, LayerfsCommitOutputSchema, MountProfile, OpHelperTimingSchema } from "./mount-profile";
 
 export type NativeContainer = Pick<Container, "exec">;
@@ -11,6 +11,8 @@ const SCRATCH_EXCLUDES = [".git/", "node_modules/", ".wrangler/", "__pycache__/"
 type Dependencies = {
   container(): Promise<NativeContainer>;
   workspaceRoot?(): string;
+  mountName?(): string | undefined;
+  readOnly?(): boolean;
   scratchBackup?(): Promise<Pick<DirectoryBackup, "backup" | "restore">>;
   dirCache?(): Promise<{ bucket: R2Bucket; prefix: string; backup(): Promise<Pick<DirectoryBackup, "backup" | "restore">> }>;
   files?(container: NativeContainer): NativeFiles;
@@ -21,7 +23,76 @@ const SkillOutput = Type.Object({ path: Type.String(), bytes: Type.Integer({ min
 const ScratchFingerprint = Type.Object({ empty: Type.Boolean(), signature: sha, totalBytes: Type.Integer({ minimum: 0 }), fileCount: Type.Integer({ minimum: 0 }), overLimit: Type.Boolean() }, strict);
 const Exec = Type.Object({ stdout: Type.String(), stderr: Type.String(), code: Type.Union([Type.Integer(), Type.Null()]), timedOut: Type.Boolean(), aborted: Type.Optional(Type.Boolean()), truncated: Type.Boolean(), oomKilled: Type.Optional(Type.Boolean()), outFiles: Type.Optional(Type.Array(SkillOutput)), outError: Type.Optional(Type.String()), scratch: Type.Optional(ScratchFingerprint), timing: Type.Optional(OpHelperTimingSchema), layerfsCommit: Type.Optional(ExecLayerfsCommitSchema) }, strict);
 const AbortExec = Type.Object({ status: Type.Union([Type.Literal("killed"), Type.Literal("exited"), Type.Literal("not_started"), Type.Literal("not_found"), Type.Literal("still_running")]), confirmed: Type.Boolean() }, strict);
-const ResolvedPath = Type.String({ pattern: "^/(?:scratch|workspace|out)(?:/|$)" });
+const ResolvedPath = Type.String({ pattern: "^/(?:scratch|workspace|workspaces/m/[a-z0-9][a-z0-9._-]{0,63}|out)(?:/|$)" });
+const NullableStr = Type.Union([Type.String(), Type.Null()]);
+const BranchStatusSchema = Type.Object({
+  project: Type.String(),
+  branch: Type.String(),
+  headCommit: NullableStr,
+  baseLayer: Type.Optional(NullableStr),
+  mounted: Type.Boolean(),
+  dirty: Type.Boolean(),
+  changesCount: Type.Integer({ minimum: 0 }),
+  branchMoved: Type.Boolean(),
+  mountName: Type.String(),
+}, strict);
+const BranchForkSchema = Type.Object({
+  branch: Type.String(),
+  commit: NullableStr,
+  base: NullableStr,
+  outcome: Type.Union([Type.Literal("forked"), Type.Literal("exists")]),
+}, strict);
+const BranchDiffSchema = Type.Object({
+  from: NullableStr,
+  to: NullableStr,
+  items: Type.Array(Type.Record(Type.String(), Type.Unknown())),
+  nextCursor: NullableStr,
+}, strict);
+const BranchMergeSchema = Type.Union([
+  Type.Object({
+    status: Type.Union([Type.Literal("merged"), Type.Literal("fast_forward"), Type.Literal("unchanged")]),
+    branch: Type.String(),
+    commit: NullableStr,
+    overwritten: Type.Array(Type.String()),
+    overwrittenCount: Type.Integer({ minimum: 0 }),
+  }, strict),
+  Type.Object({
+    status: Type.Literal("conflict"),
+    branch: Type.String(),
+    mergeBase: Type.Optional(NullableStr),
+    paths: Type.Array(Type.String()),
+    total: Type.Integer({ minimum: 0 }),
+    conflicts: Type.Array(Type.Unknown()),
+    truncated: Type.Optional(Type.Boolean()),
+  }, strict),
+]);
+const BranchPublishSchema = Type.Object({
+  branch: Type.String(),
+  commit: NullableStr,
+  previous: NullableStr,
+  outcome: Type.Union([Type.Literal("published"), Type.Literal("unchanged")]),
+}, strict);
+const BranchRemoveSchema = Type.Object({
+  removed: Type.Boolean(),
+  branch: Type.String(),
+  alreadyMissing: Type.Optional(Type.Boolean()),
+}, strict);
+const SnapshotEntrySchema = Type.Union([
+  Type.String(),
+  Type.Object({
+    name: Type.Optional(Type.String()),
+    path: Type.Optional(Type.String()),
+    kind: Type.Optional(Type.String()),
+    type: Type.Optional(Type.String()),
+    size: Type.Optional(Type.Integer({ minimum: 0 })),
+    mode: Type.Optional(Type.Integer({ minimum: 0 })),
+  }, { additionalProperties: true }),
+]);
+const SnapshotReadSchema = Type.Union([
+  Type.Object({ kind: Type.Literal("file"), path: Type.String(), text: Type.Optional(Type.String()), binary: Type.Optional(Type.Boolean()), size: Type.Optional(Type.Integer({ minimum: 0 })), nextLine: Type.Optional(Type.Union([Type.Integer({ minimum: 1 }), Type.Null()])) }, strict),
+  Type.Object({ kind: Type.Literal("list"), path: Type.String(), entries: Type.Array(SnapshotEntrySchema), nextCursor: NullableStr }, strict),
+  Type.Object({ kind: Type.Literal("stat"), path: Type.String(), type: Type.Optional(Type.String()), size: Type.Optional(Type.Integer({ minimum: 0 })), mode: Type.Optional(Type.Integer({ minimum: 0 })) }, strict),
+]);
 const ResolvedTimed = Type.Union([
   ResolvedPath,
   Type.Object({ path: ResolvedPath, timing: Type.Optional(OpHelperTimingSchema) }, strict),
@@ -65,6 +136,8 @@ export function nativeSandboxClient(deps: Dependencies): SandboxClient {
   }
   const boundary = async <T>(work: () => Promise<T>): Promise<T> => { try { return await work(); } catch (e) { return failure(e); } };
   const resolveRoot = () => deps.workspaceRoot ? deps.workspaceRoot() : SCRATCH_ROOT;
+  const resolveMountName = () => deps.mountName?.() ?? "ws";
+  const isReadOnly = () => Boolean(deps.readOnly?.());
   const targetPath = (path: string) => { const root = resolveRoot(); return sandboxPath(path, root, [root, OUT_ROOT]); };
   const files = async (): Promise<NativeFiles> => { const c = await deps.container(); return deps.files ? deps.files(c) : new Files(c); };
   const helper = <S extends TSchema>(action: string, input: object, schema: S, timeoutMs = EXEC_MAX_TIMEOUT_MS, helperUser = "0:0", clocks?: HelperClocks, abortSignal?: AbortSignal): Promise<Static<S>> => boundary(async () => {
@@ -79,8 +152,14 @@ export function nativeSandboxClient(deps: Dependencies): SandboxClient {
     let execReturned = 0;
     let output;
     try {
+      const env: Record<string, string> = {
+        PATH: "/usr/local/bin:/usr/bin:/bin",
+        SANDBOX_WORKSPACE_ROOT: resolveRoot(),
+        LAYERFS_MOUNT_NAME: resolveMountName(),
+        ...(isReadOnly() ? { LAYERFS_READ_ONLY: "1" } : {}),
+      };
       const proc = await container.exec(["/usr/local/bin/node", "/opt/sandbox/runtime.mjs", action], {
-        user: helperUser, cwd: "/", env: { PATH: "/usr/local/bin:/usr/bin:/bin", SANDBOX_WORKSPACE_ROOT: resolveRoot() }, signal: timeoutController.signal,
+        user: helperUser, cwd: "/", env, signal: timeoutController.signal,
         stdin: new Blob([JSON.stringify(input)]).stream(), stdout: "pipe", stderr: "pipe",
       });
       execReturned = clocks ? Date.now() : 0;
@@ -140,7 +219,7 @@ export function nativeSandboxClient(deps: Dependencies): SandboxClient {
     }
     return value;
   });
-  const workspaceHelperUser = () => resolveRoot() === WORKSPACE_ROOT ? user : "0:0";
+  const workspaceHelperUser = () => isLayerfsWorkspaceRoot(resolveRoot()) ? user : "0:0";
   const resolve = async (path: string, timing?: boolean): Promise<{ path: string; timing?: SandboxOpTiming }> => {
     if (!timing) {
       return { path: await helper("resolve", { path: targetPath(path) }, ResolvedPath, EXEC_MAX_TIMEOUT_MS, workspaceHelperUser()) };
@@ -207,8 +286,14 @@ export function nativeSandboxClient(deps: Dependencies): SandboxClient {
     readOutBlob: path => boundary(() => { const n = sandboxPath(path.startsWith("/") ? path : `${OUT_ROOT}/${path}`, OUT_ROOT, [OUT_ROOT]); return bytes(n); }),
     clearOut: async () => { await helper("clearOut", {}, Cleared); },
     layerfsMount: async (config: LayerfsMountConfig, options?: { signal?: AbortSignal }) => {
-      const clocks = config.timing ? { containerMs: 0, execRequestMs: 0, roundTripMs: 0 } : undefined;
-      const result = await helper("layerfsMount", config, MountProfile, 60_000, "0:0", clocks, options?.signal);
+      const mountConfig: LayerfsMountConfig = {
+        mountName: config.mountName ?? resolveMountName(),
+        mountPath: config.mountPath ?? resolveRoot(),
+        ...(config.readOnly !== undefined ? { readOnly: config.readOnly } : isReadOnly() ? { readOnly: true } : {}),
+        ...config,
+      };
+      const clocks = mountConfig.timing ? { containerMs: 0, execRequestMs: 0, roundTripMs: 0 } : undefined;
+      const result = await helper("layerfsMount", mountConfig, MountProfile, 60_000, "0:0", clocks, options?.signal);
       return clocks && result.timing
         ? {
             ...result,
@@ -221,12 +306,16 @@ export function nativeSandboxClient(deps: Dependencies): SandboxClient {
           }
         : result;
     },
-    layerfsCommit: async (message: string, options?: { timing?: boolean }) => {
+    layerfsCommit: async (message: string, options?: { timing?: boolean; mountName?: string; readOnly?: boolean }) => {
+      if (isReadOnly() || options?.readOnly) {
+        return { status: "skipped", committed: false, commit: null };
+      }
       const commitStarted = Date.now();
       const clocks = options?.timing ? { containerMs: 0, execRequestMs: 0, roundTripMs: 0 } : undefined;
+      const mountName = options?.mountName ?? resolveMountName();
       let raw: Static<typeof LayerfsCommitOutputSchema>;
       try {
-        raw = await helper("layerfsCommit", { message, ...(options?.timing ? { timing: true } : {}) }, LayerfsCommitOutputSchema, LAYERFS_COMMIT_TIMEOUT_MS, "0:0", clocks);
+        raw = await helper("layerfsCommit", { message, mountName, ...(options?.timing ? { timing: true } : {}) }, LayerfsCommitOutputSchema, LAYERFS_COMMIT_TIMEOUT_MS, "0:0", clocks);
       } catch (error) {
         if (error instanceof SandboxError && error.issues === undefined && error.message === "sandbox_unavailable") {
           throw new SandboxError("operation_unknown", {
@@ -253,7 +342,44 @@ export function nativeSandboxClient(deps: Dependencies): SandboxClient {
         ...(timing ? { timing } : {}),
       };
     },
-    layerfsUnmount: async () => { await helper("layerfsUnmount", {}, Type.Object({ unmounted: Type.Literal(true) }, strict), 30_000); },
+    layerfsUnmount: async (options?: { mountName?: string; mountPath?: string; discard?: boolean }) => {
+      await helper(
+        "layerfsUnmount",
+        {
+          mountName: options?.mountName ?? resolveMountName(),
+          mountPath: options?.mountPath ?? resolveRoot(),
+          discard: options?.discard ?? isReadOnly(),
+        },
+        Type.Object({ unmounted: Type.Literal(true) }, strict),
+        30_000,
+      );
+    },
+    layerfsBranchStatus: (options): Promise<LayerfsBranchStatus> =>
+      helper(
+        "layerfsBranchStatus",
+        {
+          ...(options.project ? { project: options.project } : {}),
+          branch: options.branch,
+          mountName: options.mountName ?? resolveMountName(),
+          mountPath: resolveRoot(),
+        },
+        BranchStatusSchema,
+        35_000,
+      ),
+    layerfsBranchFork: (options): Promise<LayerfsBranchForkResult> =>
+      helper("layerfsBranchFork", options, BranchForkSchema, 35_000),
+    layerfsBranchDiff: (options): Promise<LayerfsBranchDiffResult> =>
+      helper("layerfsBranchDiff", options, BranchDiffSchema, 35_000) as Promise<LayerfsBranchDiffResult>,
+    layerfsBranchMerge: (options): Promise<LayerfsBranchMergeResult> =>
+      helper("layerfsBranchMerge", options, BranchMergeSchema, LAYERFS_COMMIT_TIMEOUT_MS + 5_000) as Promise<LayerfsBranchMergeResult>,
+    layerfsBranchPublish: (options): Promise<LayerfsBranchPublishResult> =>
+      helper("layerfsBranchPublish", options, BranchPublishSchema, LAYERFS_COMMIT_TIMEOUT_MS + 5_000),
+    layerfsBranchRemove: (options): Promise<LayerfsBranchRemoveResult> =>
+      helper("layerfsBranchRemove", options, BranchRemoveSchema, 35_000),
+    layerfsRemount: (config: LayerfsMountConfig) =>
+      helper("layerfsRemount", { mountName: config.mountName ?? resolveMountName(), mountPath: config.mountPath ?? resolveRoot(), ...config }, MountProfile, 60_000),
+    layerfsSnapshotRead: (options): Promise<LayerfsSnapshotReadResult> =>
+      helper("layerfsSnapshotRead", options, SnapshotReadSchema, 35_000),
     ...(deps.dirCache ? {
       restoreCachedDir: async (cacheKey: string, targetDir: string) => {
         if (!/^[a-zA-Z0-9._-]{1,128}$/.test(cacheKey) || !targetDir.startsWith("/opt/") || targetDir.includes("..") || targetDir.includes("\0")) return false;
@@ -276,7 +402,7 @@ export function nativeSandboxClient(deps: Dependencies): SandboxClient {
       if (!Number.isFinite(options.timeoutMs)) return Promise.reject(new SandboxError("invalid_request"));
       if (options.operationId !== undefined && (!options.operationId || options.operationId.length > 240)) return Promise.reject(new SandboxError("invalid_request"));
       const timeoutMs = Math.min(EXEC_MAX_TIMEOUT_MS, Math.max(1, Math.trunc(options.timeoutMs)));
-      const commitMessage = resolveRoot() === WORKSPACE_ROOT && typeof options.layerfsCommitMessage === "string" && options.layerfsCommitMessage.trim()
+      const commitMessage = isLayerfsWorkspaceRoot(resolveRoot()) && !isReadOnly() && typeof options.layerfsCommitMessage === "string" && options.layerfsCommitMessage.trim()
         ? options.layerfsCommitMessage
         : undefined;
       const wantTiming = Boolean(options.timing || options.onTiming);
@@ -351,8 +477,12 @@ export function nativeSandboxClient(deps: Dependencies): SandboxClient {
       const content = await bytes(path, options.timing || options.onTiming ? options.onTiming : undefined);
       return decodeFileRead(content, options);
     }),
-    writeFile: (path, text, options) => boundary(() => write(path, text, options?.timing || options?.onTiming ? options?.onTiming : undefined)),
+    writeFile: (path, text, options) => boundary(async () => {
+      if (isReadOnly()) throw new SandboxError("readonly_workspace");
+      return write(path, text, options?.timing || options?.onTiming ? options?.onTiming : undefined);
+    }),
     editFile: (path, edits, options) => boundary(async () => {
+      if (isReadOnly()) throw new SandboxError("readonly_workspace");
       if (!edits.length || edits.some(e => !e.oldText)) throw new SandboxError("invalid_request");
       let readTiming: SandboxOpTiming = {};
       const original = await readResolvedBytes(path, options?.timing || options?.onTiming ? t => { readTiming = t; } : undefined);

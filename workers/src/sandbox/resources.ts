@@ -14,12 +14,18 @@ export const SandboxResourceSchema = Type.Object({
   id: ResourceIdSchema, owner: NameSchema, createdAt: Type.Number(), kind: Type.Literal("cloudflare"), providerId: Type.Literal("cloudflare"), name: NameSchema, sourceId: Type.Optional(ResourceIdSchema),
   label: Type.Optional(Type.String({ minLength: 1, maxLength: 80 })),
   storage: Type.Optional(WorkspaceStorageSchema),
+  parentSandboxId: Type.Optional(ResourceIdSchema),
+  branch: Type.Optional(Type.String({ minLength: 1, maxLength: 63 })),
+  readOnly: Type.Optional(Type.Boolean()),
 }, { additionalProperties: false });
 export type SandboxResource = Static<typeof SandboxResourceSchema>;
 export const CreateResourceSchema = Type.Object({
   providerId: Type.Optional(Type.Literal("cloudflare")),
   label: Type.Optional(Type.String({ minLength: 1, maxLength: 80 })),
   storage: Type.Optional(WorkspaceStorageSchema),
+  parentSandboxId: Type.Optional(ResourceIdSchema),
+  branch: Type.Optional(Type.String({ minLength: 1, maxLength: 63 })),
+  readOnly: Type.Optional(Type.Boolean()),
 }, { additionalProperties: false });
 export const ResourceListSchema = Type.Object({ assignedSandboxId: ResourceIdSchema, resources: Type.Array(SandboxResourceSchema) });
 type ResourceRecord = { kind: "ready" | "preparing"; resource: SandboxResource; fingerprint?: string };
@@ -50,8 +56,31 @@ export class CloudflareWorkspaceResourcesDO extends DurableObject<Env> {
     const label = input.label === undefined ? undefined : input.label.trim();
     if (input.label !== undefined && !label) throw new Error("invalid_request");
     const storage: WorkspaceStorageKind = input.storage ?? "scratch";
-    const id = "sbx:" + sha256Hex(owner + ":create:" + operationId), fingerprint = JSON.stringify({ providerId: "cloudflare", ...(label ? { label } : {}), ...(storage !== "scratch" ? { storage } : {}) });
-    const resource: SandboxResource = { id, owner, createdAt: Date.now(), kind: "cloudflare", providerId: "cloudflare", name: "resource:" + id.slice(4), ...(label ? { label } : {}), storage };
+    const branch = input.branch?.trim() || undefined;
+    const parentSandboxId = input.parentSandboxId;
+    const readOnly = input.readOnly ? true : undefined;
+    const id = "sbx:" + sha256Hex(owner + ":create:" + operationId);
+    const fingerprint = JSON.stringify({
+      providerId: "cloudflare",
+      ...(label ? { label } : {}),
+      ...(storage !== "scratch" ? { storage } : {}),
+      ...(parentSandboxId ? { parentSandboxId } : {}),
+      ...(branch ? { branch } : {}),
+      ...(readOnly ? { readOnly: true } : {}),
+    });
+    const resource: SandboxResource = {
+      id,
+      owner,
+      createdAt: Date.now(),
+      kind: "cloudflare",
+      providerId: "cloudflare",
+      name: "resource:" + id.slice(4),
+      ...(label ? { label } : {}),
+      storage,
+      ...(parentSandboxId ? { parentSandboxId } : {}),
+      ...(branch ? { branch } : {}),
+      ...(readOnly ? { readOnly } : {}),
+    };
     const record = await this.ctx.storage.transaction(async tx => {
       const prior = await tx.get<ResourceRecord>(key(id));
       if (prior) return prior;

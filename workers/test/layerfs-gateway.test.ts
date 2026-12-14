@@ -12,11 +12,13 @@ import {
   layerfsR2Prefix,
   layerfsStoreKey,
   mintLayerfsCredentials,
+  resolveLayerfsProjectStackId,
 } from "../src/sandbox/layerfs-gateway";
 import {
   blake3,
   deriveLayerfsBranchId,
   isValidLayerfsBranchName,
+  snapshotBranchName,
   subagentBranchName,
 } from "../src/sandbox/layerfs-identity";
 import {
@@ -1129,5 +1131,51 @@ describe("layerfs-gateway", () => {
     expect((await handleLayerfsGateway(signS3Request({ method: "PUT", url: `${rwCreds.r2Endpoint}/${LAYERFS_BUCKET_NAME}/${validPackKey}`, body: packBody, accessKey: rwCreds.r2AccessKey, secretKey: rwCreds.r2SecretKey }), env))?.status).toBe(409);
     expect((await handleLayerfsGateway(signS3Request({ method: "DELETE", url: `${rwCreds.r2Endpoint}/${LAYERFS_BUCKET_NAME}/${validPackKey}`, accessKey: rwCreds.r2AccessKey, secretKey: rwCreds.r2SecretKey }), env))?.status).toBe(403);
     expect((await handleLayerfsGateway(signS3Request({ method: "GET", url: `${roCreds.r2Endpoint}/${LAYERFS_BUCKET_NAME}/${validPackKey}`, accessKey: roCreds.r2AccessKey, secretKey: roCreds.r2SecretKey }), env))?.status).toBe(200);
+  });
+
+  it("formats snapshotBranchName and resolves project stackId from initialize_layerstack or snapshot", async () => {
+    const subId = "12345678-90AB-CDEF-1234-567890ABCDEF";
+    const snapBranch = snapshotBranchName(subId);
+    expect(snapBranch).toMatch(/^sn-/);
+    expect(isValidLayerfsBranchName(snapBranch)).toBe(true);
+    expect(snapBranch.length).toBeLessThanOrEqual(63);
+    expect(snapshotBranchName(subId, 2)).toMatch(/-r2$/);
+
+    const { bucket } = createMockBucket();
+    const expectedStack = "31" + "ab".repeat(16);
+    const makeEnv = (mode: "init_changelog" | "snapshot_fallback") => ({
+      ASSETS: bucket,
+      LAYERFS_STORE_TOKEN: "store-tok",
+      LAYERFS_SIGNING_KEY: "f".repeat(64),
+      LAYERFS_STORE: {
+        async fetch(req: RequestInfo | URL) {
+          const u = new URL(typeof req === "string" ? req : req instanceof URL ? req.href : req.url);
+          if (u.pathname.endsWith("/v1/open")) {
+            return Response.json({
+              sync: mode === "init_changelog" ? {
+                reset_required: false,
+                entries: [{ seq: 1, kind: "initialize_layerstack", payload: { layer_stack: { id: expectedStack, name: "workspace" } } }],
+                has_more: false,
+              } : { reset_required: true },
+            });
+          }
+          if (u.pathname.endsWith("/v1/snapshot")) {
+            return new Response(
+              JSON.stringify({ type: "header", snapshot_seq: 1 }) + "\n"
+              + JSON.stringify({ type: "row", table: "layer_stack", row: { layer_stack_id: expectedStack, name: "workspace" } }) + "\n",
+              { headers: { "Content-Type": "application/x-ndjson" } },
+            );
+          }
+          if (u.pathname.endsWith("/v1/sync")) {
+            return Response.json({ entries: [], has_more: false });
+          }
+          return new Response("not found", { status: 404 });
+        },
+      },
+    }) as unknown as Env;
+
+    const sk = layerfsStoreKey("workspace:stack-probe");
+    expect(await resolveLayerfsProjectStackId(makeEnv("init_changelog"), sk, "workspace")).toBe(expectedStack);
+    expect(await resolveLayerfsProjectStackId(makeEnv("snapshot_fallback"), sk, "workspace")).toBe(expectedStack);
   });
 });

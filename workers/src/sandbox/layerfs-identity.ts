@@ -167,16 +167,25 @@ export function deriveLayerfsBranchId(stackIdHex: string, branchName: string): s
   return bytesToHex(branchId);
 }
 
-/** Format a valid LayerFS subagent branch name (`<= 63` lowercase `[a-z0-9._-]`, never `main` or `work`). */
-export function subagentBranchName(subagentId: string, attempt = 1): string {
+function formatSubagentBranch(prefix: "sa" | "sn", subagentId: string, attempt = 1): string {
   const clean = subagentId.toLowerCase().replace(/[^a-z0-9_-]+/g, "");
   const suffix = attempt > 1 ? `-r${Math.trunc(attempt)}` : "";
-  const base = `sa-${clean}`.slice(0, Math.max(1, 63 - suffix.length));
+  const base = `${prefix}-${clean}`.slice(0, Math.max(1, 63 - suffix.length));
   const candidate = `${base}${suffix}`.replace(/[^a-z0-9]+$/g, "");
   if (!LAYERFS_BRANCH_NAME_RE.test(candidate) || candidate === "main" || candidate === "work") {
     throw new Error("invalid_request");
   }
   return candidate;
+}
+
+/** Format a valid LayerFS subagent branch name (`<= 63` lowercase `[a-z0-9._-]`, never `main` or `work`). */
+export function subagentBranchName(subagentId: string, attempt = 1): string {
+  return formatSubagentBranch("sa", subagentId, attempt);
+}
+
+/** Format a valid LayerFS read-only snapshot branch name (`<= 63` lowercase `[a-z0-9._-]`). */
+export function snapshotBranchName(subagentId: string, attempt = 1): string {
+  return formatSubagentBranch("sn", subagentId, attempt);
 }
 
 export function isValidLayerfsBranchName(name: string): boolean {

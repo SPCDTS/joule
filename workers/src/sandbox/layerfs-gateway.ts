@@ -24,6 +24,7 @@ export {
   computeLayerfsUsage,
   deleteLayerfsObjects,
   deleteLayerfsObjectsWithStats,
+  LAYERFS_STORE_KEY_PATTERN,
   layerfsR2Prefix,
   layerfsStoreKey,
   scanLayerfsUsage,
@@ -137,8 +138,8 @@ async function deriveScopedR2SecretKey(signingKey: string, roleTag: "adm" | "rw"
   return toHex(await hmacSha256(signingKey, `layerfs-r2-v2:${roleTag}:${storeKey}:${expSec}`));
 }
 
-function normalizeScope(scope?: LayerfsCredentialScope): LayerfsCredentialScope {
-  if (!scope || !scope.role || scope.role === "admin") return { role: "admin" };
+function normalizeScope(scope?: LayerfsCredentialScope): { role: "admin" } | { role: "ro"; stackId?: string; branchId?: string; branch?: string } | { role: "branch_rw"; branchId: string; stackId?: string; branch?: string } {
+  if (!scope || (scope.role !== "ro" && scope.role !== "branch_rw")) return { role: "admin" };
   if (scope.stackId !== undefined && !LAYERFS_STACK_ID_RE.test(scope.stackId)) throw new Error("invalid_request");
   if (scope.branch !== undefined && !LAYERFS_BRANCH_NAME_RE.test(scope.branch)) throw new Error("invalid_request");
   if (scope.role === "ro") {
@@ -176,7 +177,7 @@ export async function mintLayerfsCredentials(input: {
   const expSec = Math.floor((nowMs + ttlMs) / 1000);
   const baseOrigin = input.origin.replace(/\/+$/, "");
 
-  if (scope.role === "admin" || !scope.role) {
+  if (scope.role === "admin") {
     const [storeSig, r2SecretKey] = await Promise.all([
       deriveStoreTokenSig(input.signingKey, input.storeKey, expSec),
       deriveR2SecretKey(input.signingKey, input.storeKey, expSec),
@@ -822,6 +823,116 @@ async function handleR2Proxy(request: Request, url: URL, env: Env): Promise<Resp
     );
   }
   return s3XmlError(405, "MethodNotAllowed", `Unsupported method: ${request.method}`);
+}
+
+function collectStackIdsFromSync(
+  entries: unknown,
+  stacks: Map<string, string>,
+  retired: Set<string>,
+): number | null {
+  if (!Array.isArray(entries)) return null;
+  let lastSeq: number | null = null;
+  for (const raw of entries) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+    const entry = raw as { seq?: unknown; kind?: unknown; payload?: unknown };
+    if (typeof entry.seq === "number" && Number.isInteger(entry.seq)) lastSeq = entry.seq;
+    const payload = entry.payload && typeof entry.payload === "object" && !Array.isArray(entry.payload)
+      ? entry.payload as Record<string, unknown>
+      : null;
+    if (!payload) continue;
+    if (entry.kind === "initialize_layerstack") {
+      const ls = payload.layer_stack && typeof payload.layer_stack === "object" && !Array.isArray(payload.layer_stack)
+        ? payload.layer_stack as Record<string, unknown>
+        : null;
+      const id = typeof ls?.id === "string" ? ls.id : (typeof ls?.layer_stack_id === "string" ? ls.layer_stack_id : undefined);
+      const name = typeof ls?.name === "string" ? ls.name : undefined;
+      if (id && name && LAYERFS_STACK_ID_RE.test(id)) stacks.set(id.toLowerCase(), name);
+    } else if (entry.kind === "delete_layerstack" || entry.kind === "retire_layerstack") {
+      const id = typeof payload.layer_stack_id === "string" ? payload.layer_stack_id : (typeof payload.stack === "string" ? payload.stack : undefined);
+      if (id) retired.add(id.toLowerCase());
+    }
+  }
+  return lastSeq;
+}
+
+export async function resolveLayerfsProjectStackId(
+  env: Pick<Env, "LAYERFS_STORE" | "LAYERFS_STORE_TOKEN">,
+  storeKey: string,
+  project: string,
+): Promise<string | null> {
+  const openRes = await layerfsStoreFetch(env, storeKey, "/v1/open", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ since_seq: 0, sync_limit: 256 }),
+  });
+  if (!openRes.ok) return null;
+  const openJson = await openRes.json().catch(() => null) as {
+    head_seq?: number;
+    snapshot_seq?: number;
+    sync?: { reset_required?: boolean; entries?: unknown[]; has_more?: boolean };
+  } | null;
+  if (!openJson) return null;
+
+  const stacks = new Map<string, string>();
+  const retired = new Set<string>();
+  let afterSeq: number | null = null;
+  let needSnapshot = Boolean(openJson.sync?.reset_required);
+
+  if (!needSnapshot && openJson.sync) {
+    afterSeq = collectStackIdsFromSync(openJson.sync.entries, stacks, retired);
+    let pages = 0;
+    while (openJson.sync.has_more && afterSeq !== null && pages < 16) {
+      pages++;
+      const pageRes = await layerfsStoreFetch(env, storeKey, `/v1/sync?after_seq=${afterSeq}&limit=256`);
+      if (!pageRes.ok) break;
+      const pageJson = await pageRes.json().catch(() => null) as { reset_required?: boolean; entries?: unknown[]; has_more?: boolean } | null;
+      if (!pageJson) break;
+      if (pageJson.reset_required) { needSnapshot = true; break; }
+      const nextSeq = collectStackIdsFromSync(pageJson.entries, stacks, retired);
+      if (nextSeq === null || nextSeq === afterSeq) break;
+      afterSeq = nextSeq;
+      if (!pageJson.has_more) break;
+    }
+  }
+
+  if (needSnapshot) {
+    const snapRes = await layerfsStoreFetch(env, storeKey, "/v1/snapshot");
+    if (snapRes.ok) {
+      const text = await snapRes.text();
+      for (const line of text.split("\n")) {
+        if (!line.trim()) continue;
+        try {
+          const rec = JSON.parse(line) as { type?: unknown; table?: unknown; row?: unknown; snapshot_seq?: unknown };
+          if (rec.type === "header" && typeof rec.snapshot_seq === "number") afterSeq = rec.snapshot_seq;
+          if (rec.type !== "row" || !rec.row || typeof rec.row !== "object") continue;
+          const row = rec.row as Record<string, unknown>;
+          if (rec.table === "layer_stack" && typeof row.layer_stack_id === "string" && typeof row.name === "string") {
+            stacks.set(row.layer_stack_id.toLowerCase(), row.name);
+          } else if (rec.table === "layer_stack_retired" && typeof row.layer_stack_id === "string") {
+            retired.add(row.layer_stack_id.toLowerCase());
+          }
+        } catch {}
+      }
+      if (afterSeq !== null) {
+        let pages = 0;
+        while (pages < 16) {
+          pages++;
+          const pageRes = await layerfsStoreFetch(env, storeKey, `/v1/sync?after_seq=${afterSeq}&limit=256`);
+          if (!pageRes.ok) break;
+          const pageJson = await pageRes.json().catch(() => null) as { entries?: unknown[]; has_more?: boolean } | null;
+          if (!pageJson) break;
+          const nextSeq = collectStackIdsFromSync(pageJson.entries, stacks, retired);
+          if (nextSeq === null || nextSeq === afterSeq || !pageJson.has_more) break;
+          afterSeq = nextSeq;
+        }
+      }
+    }
+  }
+
+  for (const [id, name] of [...stacks.entries()].reverse()) {
+    if (name === project && !retired.has(id)) return id;
+  }
+  return null;
 }
 
 export async function handleLayerfsGateway(request: Request, env: Env): Promise<Response | null> {
