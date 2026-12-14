@@ -3771,4 +3771,212 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     expect(lfsStats.layerfs?.warm?.byOperation.exec?.breakdown.storeOpenMs?.p50).toBeTypeOf("number");
     expect(lfsStats.layerfs?.warm?.byOperation.exec?.breakdown.commitRpcMs?.p50).toBeTypeOf("number");
   });
+
+  it("invalidates and cancels unused prewarm across owner and isolated pools on ops-settings disable while preserving consumed containers and single-counting natural expiry", async () => {
+    let now = 1_700_000_000_000;
+    const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => now);
+    try {
+      const encoder = new TextEncoder();
+      const baseEnv: Record<string, unknown> = {
+        ...env,
+        ADMIN_TOKEN: TOKEN,
+        PUBLIC_ORIGIN: "https://joule.test",
+        LAYERFS_STORE: { async fetch() { return Response.json({ ok: true }); } } as never,
+        LAYERFS_STORE_TOKEN: "test-store-tok",
+        LAYERFS_SIGNING_KEY: "test-signing-key",
+      };
+      const adminOpsFetch = (method: string, path: string, body?: unknown, envOverrides: Record<string, unknown> = {}) => worker.fetch(new Request(`https://joule.test${path}`, {
+        method,
+        headers: { Authorization: `Bearer ${TOKEN}`, ...(body !== undefined ? { "Content-Type": "application/json" } : {}) },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      }), { ...baseEnv, ...envOverrides } as never);
+
+      const makeMock = (storageMode: "scratch" | "layerfs") => {
+        let running = false;
+        let resolveMonitor: ((code?: unknown) => void) | null = null;
+        const fakeContainer = {
+          images: { sandbox: "img-scratch", sandbox_layerfs: "img-layerfs" },
+          get running() { return running; },
+          start() { running = true; },
+          monitor() { return new Promise(resolve => { resolveMonitor = resolve; }); },
+          async setInactivityTimeout() {},
+          async destroy() {
+            running = false;
+            resolveMonitor?.(0);
+            resolveMonitor = null;
+          },
+          async exec(cmd: string[]) {
+            const action = String(cmd.at(-1) ?? "");
+            const payload = action === "layerfsMount"
+              ? { mounted: true, path: "/workspace" }
+              : action === "exec"
+                ? {
+                    stdout: "ok\n",
+                    stderr: "",
+                    code: 0,
+                    timedOut: false,
+                    truncated: false,
+                    ...(storageMode === "layerfs" ? { layerfsCommit: { status: "unchanged", committed: false, commit: "c-0" } } : {}),
+                  }
+                : { unmounted: true };
+            return {
+              stdin: null, stdout: null, stderr: null, pid: 1, isPty: false, exitCode: Promise.resolve(0), kill() {}, resize() {},
+              async output() { return { stdout: await new Blob([JSON.stringify(payload)]).arrayBuffer(), stderr: new ArrayBuffer(0), exitCode: 0 }; },
+            };
+          },
+        };
+        const mockFiles: NativeFiles = {
+          readFile: vi.fn(async () => new Response(encoder.encode(""))),
+          writeFile: vi.fn(async () => {}),
+          stat: vi.fn(async () => ({ type: "file" as const, size: 2n, mode: 420, uid: 1000, gid: 1000, accessedAt: new Date(), modifiedAt: new Date(), changedAt: new Date() })),
+          mkdir: vi.fn(async () => {}),
+          remove: vi.fn(async () => {}),
+        };
+        return {
+          fakeContainer,
+          stopNaturally() {
+            running = false;
+            resolveMonitor?.(0);
+            resolveMonitor = null;
+          },
+          setRunning(next: boolean) { running = next; },
+          finishMonitor() {
+            resolveMonitor?.(0);
+            resolveMonitor = null;
+          },
+          async wire(stub: DurableObjectStub<SandboxDO>, envOverrides: Record<string, unknown> = {}) {
+            await runInDurableObject(stub, inst => {
+              Object.assign((inst as unknown as { env: Record<string, unknown> }).env, { ...baseEnv, ...envOverrides });
+              Object.defineProperty((inst as unknown as { ctx: DurableObjectState }).ctx, "container", { configurable: true, get: () => fakeContainer });
+              const client = nativeSandboxClient({
+                container: () => (inst as unknown as { startRuntime(): Promise<Container> }).startRuntime(),
+                files: () => mockFiles,
+                workspaceRoot: () => storageMode === "layerfs" ? "/workspace" : "/scratch",
+              });
+              Object.assign(inst as unknown as { client: typeof client }, { client });
+              const wsDeps = (inst as unknown as { workspace: { deps: Record<string, unknown> } }).workspace.deps;
+              Object.assign(wsDeps, { runtime: client });
+            });
+          },
+        };
+      };
+
+      const ownerSbx = env.SANDBOX.getByName("owner");
+      const ownerMock = makeMock("scratch");
+      await ownerMock.wire(ownerSbx);
+
+      const createdIsoRes = await adminOpsFetch("POST", "/admin/threads/owner/workspace/resources", { label: "pw-iso", storage: "layerfs" });
+      expect(createdIsoRes.status).toBe(201);
+      const createdIso = await createdIsoRes.json() as { id: string; name: string };
+      const isoSbx = env.SANDBOX.getByName(createdIso.name);
+      const isoMock = makeMock("layerfs");
+      await isoMock.wire(isoSbx);
+
+      const putPrewarm = async (enabled: boolean, overrides: Record<string, unknown> = {}) => {
+        const snap = await (await adminOpsFetch("GET", "/admin/ops-settings", undefined, overrides)).json() as {
+          revision: string;
+          value: Record<string, unknown> & { sandbox: Record<string, unknown> & { prewarm: Record<string, unknown> } };
+        };
+        const res = await adminOpsFetch("PUT", "/admin/ops-settings", {
+          expected: snap.revision,
+          value: {
+            ...snap.value,
+            sandbox: {
+              ...snap.value.sandbox,
+              prewarm: { ...snap.value.sandbox.prewarm, enabled, cooldownMs: 5_000 },
+            },
+          },
+        }, overrides);
+        expect(res.status).toBe(200);
+      };
+
+      // 1. Explicit toggle-off stops unused prewarm on BOTH owner and isolated pool, and immediately updates cached policy
+      await putPrewarm(true);
+      expect(await ownerSbx.prewarm({ threadId: "owner", reason: "explicit_workspace_path" })).toMatchObject({ status: "warmed" });
+      expect(await isoSbx.prewarm({ threadId: "owner", reason: "explicit_workspace_path" })).toMatchObject({ status: "warmed" });
+      expect(ownerMock.fakeContainer.running).toBe(true);
+      expect(isoMock.fakeContainer.running).toBe(true);
+      expect((await ownerSbx.lifecycleStatus()).phase).toBe("running_prewarmed");
+      expect((await isoSbx.lifecycleStatus()).phase).toBe("running_prewarmed");
+
+      now += 15_000;
+      await putPrewarm(false);
+      expect(ownerMock.fakeContainer.running).toBe(false);
+      expect(isoMock.fakeContainer.running).toBe(false);
+      expect((await ownerSbx.lifecycleStatus()).prewarmWasted).toBe(1);
+      expect((await isoSbx.lifecycleStatus()).prewarmWasted).toBe(1);
+      expect((await ownerSbx.instanceSummary()).active).toBeNull();
+      expect(await ownerSbx.prewarm({ threadId: "owner" })).toEqual({ status: "skipped", reason: "disabled" });
+      expect(await isoSbx.prewarm({ threadId: "owner" })).toEqual({ status: "skipped", reason: "disabled" });
+
+      // 2. Explicit toggle-off does NOT kill a prewarmed container already consumed by a real op (lastOpAt !== null)
+      now += 10_000;
+      await putPrewarm(true);
+      expect(await isoSbx.prewarm({ threadId: "owner", reason: "recent_workspace" })).toMatchObject({ status: "warmed" });
+      now += 10_000;
+      expect((await isoSbx.run({ operationId: "pw-consumed-1", operation: { kind: "exec", command: "ls" }, turnId: "t1", turnFirst: true })).status).toBe("committed");
+      expect((await isoSbx.lifecycleStatus()).prewarmHits).toBe(1);
+
+      await putPrewarm(false);
+      expect(isoMock.fakeContainer.running).toBe(true);
+      expect((await isoSbx.lifecycleStatus()).prewarmWasted).toBe(1);
+      expect((await isoSbx.lifecycleStatus()).prewarmHits).toBe(1);
+      await isoSbx.resetRuntime();
+
+      // 3a. Natural expiry past idleExpiresAt settles prewarmWasted once and clears bootedInstance; later ops-settings save does not double-count
+      await putPrewarm(true);
+      expect(await ownerSbx.prewarm({ threadId: "owner", reason: "explicit_workspace_path" })).toMatchObject({ status: "warmed" });
+      expect((await ownerSbx.instanceSummary()).active).toBe("lite");
+      now += 180_000;
+      await runInDurableObject(ownerSbx, () => { ownerMock.stopNaturally(); });
+      await vi.waitFor(async () => {
+        const snap = await ownerSbx.lifecycleStatus();
+        expect(snap.phase).toBe("stopped");
+        expect(snap.prewarmWasted).toBe(2);
+      }, { timeout: 3_000 });
+      expect((await ownerSbx.lifecycleStatus()).prewarmExtraSec).toBe(135);
+      expect((await ownerSbx.instanceSummary()).active).toBeNull();
+
+      await putPrewarm(false);
+      expect((await ownerSbx.lifecycleStatus()).prewarmWasted).toBe(2);
+      expect((await ownerSbx.lifecycleStatus()).prewarmExtraSec).toBe(135);
+
+      // 3b. Natural stop before monitor settles + ops-settings toggle-off settles once without double-count when delayed monitor finishes
+      await putPrewarm(true);
+      expect(await ownerSbx.prewarm({ threadId: "owner", reason: "explicit_workspace_path" })).toMatchObject({ status: "warmed" });
+      now += 180_000;
+      ownerMock.setRunning(false);
+      await putPrewarm(false);
+      expect((await ownerSbx.lifecycleStatus()).phase).toBe("stopped");
+      expect((await ownerSbx.lifecycleStatus()).prewarmWasted).toBe(3);
+      expect((await ownerSbx.lifecycleStatus()).prewarmExtraSec).toBe(255);
+      await runInDurableObject(ownerSbx, () => { ownerMock.finishMonitor(); });
+      await new Promise(resolve => setTimeout(resolve, 20));
+      expect((await ownerSbx.lifecycleStatus()).prewarmWasted).toBe(3);
+
+      // 4. Env fallback (SANDBOX_PREWARM_ENABLED="1") with legacy OpsSettings omitting .sandbox does not trigger false prewarm cancellation
+      await ownerMock.wire(ownerSbx, { SANDBOX_PREWARM_ENABLED: "1" });
+      const reg = env.REGISTRY.getByName("main");
+      const curOps = await reg.opsSettings();
+      const legacyVal = { ...curOps.value };
+      delete (legacyVal as { sandbox?: unknown }).sandbox;
+      await reg.putOpsSettings(legacyVal, curOps.revision);
+      await ownerSbx.invalidateLifecyclePolicy();
+
+      expect(await ownerSbx.prewarm({ threadId: "owner", reason: "explicit_workspace_path" })).toMatchObject({ status: "warmed" });
+      expect(ownerMock.fakeContainer.running).toBe(true);
+
+      const legacySnap = await reg.opsSettings();
+      const putLegacyUnrelated = await adminOpsFetch("PUT", "/admin/ops-settings", {
+        expected: legacySnap.revision,
+        value: { ...legacySnap.value, alertOwner: !legacySnap.value.alertOwner },
+      }, { SANDBOX_PREWARM_ENABLED: "1" });
+      expect(putLegacyUnrelated.status).toBe(200);
+      expect(ownerMock.fakeContainer.running).toBe(true);
+      expect((await ownerSbx.lifecycleStatus()).prewarmWasted).toBe(3);
+      await ownerSbx.resetRuntime();
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
 });
