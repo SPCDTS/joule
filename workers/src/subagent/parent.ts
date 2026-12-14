@@ -11,6 +11,7 @@ import { ResourceIdSchema, WorkspaceStorageSchema, type WorkspaceStorageKind } f
 import { ownerIds, scopeOf, type InboundInput, type Target } from "../policy";
 import { ModelSelectionSchema, type ModelSelection } from "../settings";
 import { formatBeijingTime } from "../memory/types";
+import type { WorkspaceCancelSummary } from "../sandbox/client";
 import { notifyAdmin } from "../requests/live-hub";
 import { logDiag } from "../shared/diagnostics";
 import {
@@ -28,8 +29,10 @@ import {
   shortSummary,
   stableId,
   subagentName,
+  summarizeSubagentCancellation,
   watchReportText,
   type ParentSubagentStatus,
+  type SubagentCancellation,
   type SubagentCapabilities,
   type SubagentIdentity,
   type SubagentReport,
@@ -38,7 +41,7 @@ import {
   type SubagentWatchConfig,
 } from "./model";
 
-export const SUBAGENT_SCHEMA = `CREATE TABLE IF NOT EXISTS subagents (id TEXT PRIMARY KEY, task TEXT NOT NULL, summary TEXT, created_at INTEGER NOT NULL, status TEXT NOT NULL CHECK (status IN ('running', 'done', 'failed', 'cancelled', 'timeout')), ended_at INTEGER, identity_json TEXT NOT NULL, last_report_at INTEGER, origin_json TEXT NOT NULL, timeout_ms INTEGER NOT NULL, deadline INTEGER NOT NULL, child_version INTEGER NOT NULL DEFAULT 0, last_watch_at INTEGER, last_progress_at INTEGER, watch_alert_at INTEGER, watch_seq INTEGER NOT NULL DEFAULT 0); CREATE INDEX IF NOT EXISTS subagents_deadline ON subagents(status, deadline);`;
+export const SUBAGENT_SCHEMA = `CREATE TABLE IF NOT EXISTS subagents (id TEXT PRIMARY KEY, task TEXT NOT NULL, summary TEXT, created_at INTEGER NOT NULL, status TEXT NOT NULL CHECK (status IN ('running', 'done', 'failed', 'cancelled', 'timeout')), ended_at INTEGER, identity_json TEXT NOT NULL, last_report_at INTEGER, origin_json TEXT NOT NULL, timeout_ms INTEGER NOT NULL, deadline INTEGER NOT NULL, child_version INTEGER NOT NULL DEFAULT 0, last_watch_at INTEGER, last_progress_at INTEGER, watch_alert_at INTEGER, watch_seq INTEGER NOT NULL DEFAULT 0, cancel_detail_json TEXT); CREATE INDEX IF NOT EXISTS subagents_deadline ON subagents(status, deadline);`;
 export type SubagentOrigin = { sourceInputId?: string; workspaceEpoch?: string; domain?: ExecutionDomain; inboundMail?: true; capabilities?: SubagentCapabilities; model?: ModelSelection; generation?: number; target: Target; selfId: string; scopeName: string; replyChannel?: "web" };
 export type SubagentCaller = { identity: SubagentIdentity; origin: SubagentOrigin };
 export type SubagentCallerSelection = {
@@ -51,10 +54,10 @@ export type SubagentCallerSelection = {
   mcpTools?: McpToolSelection;
 };
 export type SubagentView = { id: string; task: string; summary: string; status: ParentSubagentStatus; createdAt: number; deadline: number | null; endedAt?: number; lastReportAt?: number; spawner?: string; sandboxId?: string; model?: ModelSelection };
-type Row = { id: string; task: string; summary: string | null; created_at: number; status: ParentSubagentStatus; ended_at: number | null; identity_json: string; last_report_at: number | null; origin_json: string; timeout_ms: number; deadline: number; child_version: number; revoked?: number | null; last_watch_at: number | null; last_progress_at: number | null; watch_alert_at: number | null; watch_seq: number | null };
+type Row = { id: string; task: string; summary: string | null; created_at: number; status: ParentSubagentStatus; ended_at: number | null; identity_json: string; last_report_at: number | null; origin_json: string; timeout_ms: number; deadline: number; child_version: number; revoked?: number | null; last_watch_at: number | null; last_progress_at: number | null; watch_alert_at: number | null; watch_seq: number | null; cancel_detail_json?: string | null };
 type Dispatch = { actor: string; inputId: string };
 type Reply = { text: string; error?: true; dispatch?: Dispatch };
-type Host = { db: DurableObjectSqliteDatabase; env: Env; ctx?: { waitUntil(promise: Promise<unknown>): void }; thread(): Promise<string>; communicate(to: string, text: string, seed: string, identity: SubagentIdentity, nextModel?: ModelSelection, childSteer?: boolean): Promise<AgentReceipt>; wake(input: InboundInput): Promise<"accepted" | "duplicate">; wakeBy(at: number): Promise<void>; audit(kind: string, detail: object): Promise<unknown> };
+type Host = { db: DurableObjectSqliteDatabase; env: Env; ctx?: { waitUntil(promise: Promise<unknown>): void }; thread(): Promise<string>; communicate(to: string, text: string, seed: string, identity: SubagentIdentity, nextModel?: ModelSelection, childSteer?: boolean): Promise<AgentReceipt>; wake(input: InboundInput): Promise<"accepted" | "duplicate">; wakeBy(at: number): Promise<void>; audit(kind: string, detail: object): Promise<unknown>; cancelWorkspace?(id: string, confirmTimeoutMs?: number): Promise<WorkspaceCancelSummary | "no_sandbox"> };
 
 const STATUS_TEXT: Record<ParentSubagentStatus, string> = { running: "运行中", done: "已完成", failed: "失败", cancelled: "已取消", timeout: "已超时" };
 const ENDED = "('cancelled', 'timeout')", span = (ms: number) => ms < 60_000 ? `${Math.round(ms / 1000)} 秒` : `${Math.round(ms / 60_000)} 分钟`;
@@ -83,6 +86,7 @@ const PARAMETERS = Type.Object({
 const DESCRIPTION = "管理后台独立上下文子 agent（spawn 派出 / message 追问 / set_model 切换模型 / list 查看 / cancel 取消）。多个独立子任务可在同一轮内并行多次调用 spawn；spawn 立即返回，结果以“[子 agent 完成]”自动唤醒父回合，勿轮询 list，本轮无后续工具时用 send_message(final:true) 结束等待。运行中紧急纠偏或同步契约变更用 message(mode=\"steer\") 在下一工具边界注入。默认继承子任务默认模型或主模型（主人会话可用 model 指定/切换），并继承当前租约的技能、工作区与 MCP（传 mcpTools 可收敛权限，空数组为不授 MCP）。同一 sandboxId 的容器工作区（/scratch 或 /workspace）串行执行以保护未提交修改与回滚；独立并行子任务或遇长构建时应传 sandbox=\"isolated\"（或先调 sandbox_create 再传不同 sandboxId）获得各自隔离容器队列，完成后按需 sandbox_delete 回收；跨子任务共享只读定稿产物可用 r2://（r2_read/r2_list 不进容器队列）。子 agent 不能发 QQ、改权限/模型或发布技能。";
 
 export class ParentSubagents {
+  private readonly cancellingTools = new Set<string>();
   constructor(private readonly host: Host) {}
   private child(thread: string, id: string) { return this.host.env.SUBAGENT.getByName(subagentName(thread, id)); }
   private row(id: string) { return this.host.db.get<Row>("SELECT * FROM subagents WHERE id=?", id); }
@@ -220,13 +224,66 @@ export class ParentSubagents {
     if (rpcResult.result === "updated") await this.host.audit("model_change", { target: "subagent_instance", subagentId: id, model: `${nextModel.provider}/${nextModel.id}`, result: "ok" });
     return { text: `已将子 agent ${id} 的模型切换为 ${nextModel.provider}/${nextModel.id}${nextModel.reasoningEffort ? `（推理 ${nextModel.reasoningEffort}）` : ""}，自下一条子任务输入起生效。` };
   }
-  async cancel(id: string): Promise<ParentSubagentStatus | undefined> {
-    const row = await this.row(id); if (!row || row.status !== "running") return row?.status;
+  private parseCancelDetail(raw: string | null | undefined): SubagentCancellation | undefined {
+    if (!raw) return undefined;
+    try { return JSON.parse(raw) as SubagentCancellation; } catch { return undefined; }
+  }
+  async cancelWithDetails(id: string, confirmTimeoutMs?: number): Promise<{ id: string; status: ParentSubagentStatus; cancellation: SubagentCancellation } | undefined> {
+    const row = await this.row(id); if (!row) return undefined;
     const thread = await this.host.thread();
-    try { await this.apply(id, await this.child(thread, id).cancel()); } catch (error) { logDiag(this.host.env, this.host.ctx, { event: "subagent_cancel_failed", thread, actor: id, error }); }
-    await this.host.db.run("UPDATE subagents SET status='cancelled',ended_at=? WHERE id=? AND status='running'", Date.now(), id);
-    notifyAdmin(this.host.env, this.host.ctx, { topics: ["subagents", "chat"], thread, actor: id });
-    return (await this.row(id))?.status;
+    if (row.status !== "running") {
+      if (row.status === "cancelled" || row.status === "timeout") {
+        let cancellation = this.parseCancelDetail(row.cancel_detail_json);
+        if ((!cancellation || cancellation.confirmation === "unknown") && this.host.cancelWorkspace) {
+          const wsRes = await this.host.cancelWorkspace(id, confirmTimeoutMs).catch(() => "unreachable" as const);
+          const next = summarizeSubagentCancellation("cancelled", wsRes, true);
+          if (!cancellation || next.confirmation === "confirmed") {
+            cancellation = next;
+            await this.host.db.run("UPDATE subagents SET cancel_detail_json=? WHERE id=?", JSON.stringify(cancellation), id);
+            await this.host.env.REQUESTS.getByName("main").updateCancelledTools(thread, id, (row.ended_at ?? row.created_at) - 5_000, cancellation).catch(() => {});
+          }
+        }
+        return {
+          id,
+          status: row.status,
+          cancellation: cancellation ?? { cancelScheduling: true, abortRequested: false, confirmation: "confirmed", stage: "idle", status: "nothing_running", mayHaveSideEffects: false, message: "已取消子任务后续调度；当前无在途操作。" },
+        };
+      }
+      const wsRes = this.host.cancelWorkspace ? await this.host.cancelWorkspace(id, confirmTimeoutMs).catch(() => "no_sandbox" as const) : "no_sandbox" as const;
+      return { id, status: row.status, cancellation: summarizeSubagentCancellation(row.status, wsRes, false) };
+    }
+    const cancelStartedAt = Date.now();
+    this.cancellingTools.add(id);
+    try {
+      await this.host.db.run("UPDATE subagents SET revoked=1 WHERE id=? AND status='running'", id);
+      const wsPromise = this.host.cancelWorkspace
+        ? this.host.cancelWorkspace(id, confirmTimeoutMs).catch(() => "unreachable" as const)
+        : Promise.resolve("no_sandbox" as const);
+      const childPromise = this.child(thread, id).cancel({ propagateWorkspace: false, ...(confirmTimeoutMs !== undefined ? { confirmTimeoutMs } : {}) }).catch(error => {
+        logDiag(this.host.env, this.host.ctx, { event: "subagent_cancel_failed", thread, actor: id, error });
+        return undefined;
+      });
+      const [wsRes, childState] = await Promise.all([wsPromise, childPromise]);
+      const finishedBeforeCancel = childState && (childState.status === "done" || childState.status === "failed")
+        && (wsRes === "no_sandbox" || (typeof wsRes === "object" && wsRes.preventedQueued === 0 && wsRes.abortedInFlight === 0 && wsRes.committingIds.length === 0));
+      if (finishedBeforeCancel) {
+        await this.apply(id, childState);
+        const finalRow = await this.row(id);
+        const status = finalRow?.status ?? childState.status;
+        return { id, status, cancellation: summarizeSubagentCancellation(status, wsRes, false) };
+      }
+      if (childState) await this.apply(id, childState);
+      const cancellation = summarizeSubagentCancellation("cancelled", wsRes, true);
+      await this.host.db.run("UPDATE subagents SET status='cancelled',ended_at=COALESCE(ended_at,?),cancel_detail_json=? WHERE id=? AND status='running'", Date.now(), JSON.stringify(cancellation), id);
+      await this.host.env.REQUESTS.getByName("main").updateCancelledTools(thread, id, cancelStartedAt - 1_000, cancellation).catch(() => {});
+      notifyAdmin(this.host.env, this.host.ctx, { topics: ["subagents", "chat"], thread, actor: id });
+      return { id, status: (await this.row(id))?.status ?? "cancelled", cancellation };
+    } finally {
+      this.cancellingTools.delete(id);
+    }
+  }
+  async cancel(id: string): Promise<ParentSubagentStatus | undefined> {
+    return (await this.cancelWithDetails(id))?.status;
   }
   async report(report: SubagentReport): Promise<"accepted" | "duplicate" | "ignored"> {
     const row = await this.row(report.subagentId);
@@ -241,12 +298,31 @@ export class ParentSubagents {
   async expire(now: number): Promise<void> {
     const thread = await this.host.thread();
     for (const row of await this.host.db.all<Row>("SELECT * FROM subagents WHERE status='running' AND revoked=0 AND deadline>0 AND deadline<=?", now)) {
-      try { const st = await this.child(thread, row.id).cancel(); if (st.status === "done" || st.status === "failed") { await this.apply(row.id, st); continue; } }
-      catch (error) { logDiag(this.host.env, this.host.ctx, { event: "subagent_cancel_failed", thread, actor: row.id, error }); }
-      await this.host.wake(this.input(row, JSON.parse(row.identity_json) as SubagentIdentity, reportKey(row.id, `timeout@${row.deadline}`), reportText("timeout", row.id, row.task, `超过限时 ${span(row.timeout_ms)} 仍未完成，已取消。`)));
-      await this.host.db.run("UPDATE subagents SET status='timeout',ended_at=? WHERE id=? AND status='running'", now, row.id);
-      await this.host.audit("subagent_report", { id: row.id, outcome: "timeout", ms: now - row.created_at, chars: 0 });
-      notifyAdmin(this.host.env, this.host.ctx, { topics: ["subagents", "chat"], thread, actor: row.id });
+      const cancelStartedAt = Date.now();
+      this.cancellingTools.add(row.id);
+      try {
+        const [wsRes, childState] = await Promise.all([
+          this.host.cancelWorkspace ? this.host.cancelWorkspace(row.id).catch(() => "unreachable" as const) : Promise.resolve("no_sandbox" as const),
+          this.child(thread, row.id).cancel({ propagateWorkspace: false }).catch(error => {
+            logDiag(this.host.env, this.host.ctx, { event: "subagent_cancel_failed", thread, actor: row.id, error });
+            return undefined;
+          }),
+        ]);
+        const finishedBeforeCancel = childState && (childState.status === "done" || childState.status === "failed")
+          && (wsRes === "no_sandbox" || (typeof wsRes === "object" && wsRes.preventedQueued === 0 && wsRes.abortedInFlight === 0 && wsRes.committingIds.length === 0));
+        if (finishedBeforeCancel) { await this.apply(row.id, childState); continue; }
+        const cancellation = summarizeSubagentCancellation("cancelled", wsRes, true);
+        const timeoutNote = cancellation.mayHaveSideEffects
+          ? `超过限时 ${span(row.timeout_ms)} 仍未完成，已取消（${cancellation.message}）。`
+          : `超过限时 ${span(row.timeout_ms)} 仍未完成，已取消。`;
+        await this.host.wake(this.input(row, JSON.parse(row.identity_json) as SubagentIdentity, reportKey(row.id, `timeout@${row.deadline}`), reportText("timeout", row.id, row.task, timeoutNote)));
+        await this.host.db.run("UPDATE subagents SET status='timeout',ended_at=?,cancel_detail_json=? WHERE id=? AND status='running'", now, JSON.stringify(cancellation), row.id);
+        await this.host.env.REQUESTS.getByName("main").updateCancelledTools(thread, row.id, cancelStartedAt - 1_000, cancellation).catch(() => {});
+        await this.host.audit("subagent_report", { id: row.id, outcome: "timeout", ms: now - row.created_at, chars: 0 });
+        notifyAdmin(this.host.env, this.host.ctx, { topics: ["subagents", "chat"], thread, actor: row.id });
+      } finally {
+        this.cancellingTools.delete(row.id);
+      }
     }
   }
   async recordChildProgress(id: string, now = Date.now()): Promise<void> {
@@ -328,6 +404,7 @@ export class ParentSubagents {
     });
   }
   async access(id: string, completed = false): Promise<{ scope: string; identity: SubagentIdentity; origin: SubagentOrigin; revoked: boolean } | undefined> {
+    if (!completed && this.cancellingTools.has(id)) return;
     const row = await this.row(id);
     if (!row || row.status !== "running" && !(completed && (row.status === "done" || row.status === "failed"))) return;
     const origin = JSON.parse(row.origin_json) as SubagentOrigin, revoked = Boolean(row.revoked) || !await this.sourceActive(origin);
@@ -418,7 +495,7 @@ export class ParentSubagents {
           }
         }
         if (args.action === "message") { const res = await this.message(who, args.id!, args.text!, seed, args.model, args.mode === "steer"); return reply(res.text, res.error, res.dispatch); }
-        if (args.action === "cancel") { const st = await this.cancel(args.id!); return st ? reply(`子 agent ${args.id}：${STATUS_TEXT[st]}`) : reply(`本会话没有子 agent ${args.id}`, true); }
+        if (args.action === "cancel") { const res = await this.cancelWithDetails(args.id!); return res ? reply(`子 agent ${args.id}：${STATUS_TEXT[res.status]}（${res.cancellation.message}）`) : reply(`本会话没有子 agent ${args.id}`, true); }
         const items = await this.list(), running = items.filter(v => v.status === "running");
         const liveMap = new Map<string, SubagentWatchChild>();
         if (running.length) {

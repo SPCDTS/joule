@@ -457,6 +457,7 @@ export function createSandboxRuntime({
   probePath = PROBE_PATH,
   workspaceMountRoot = "/workspace", fuseDevicePath = "/dev/fuse", isWorkspaceMounted: isMountedOverride,
   layerfsVerifyAttempts = 5, layerfsVerifyDelayMs = 20, layerfsTimeoutMs = 55_000, layerfsCommitTimeoutMs = 60_000,
+  execRegistryDir = path.join(os.tmpdir(), ".sandbox-exec"),
 } = {}) {
   const stripLayerfsEnv = record => Object.fromEntries(Object.entries(record).filter(([k]) => !k.startsWith("LAYERFS_")));
   const isLayerfs = Boolean(layerfs);
@@ -467,6 +468,59 @@ export function createSandboxRuntime({
   const own = async file => { if (user && isRoot) await fs.chown(file, user.uid, user.gid); };
   const stateWorkspace = workspaceControl({ root: stateRoot, own }), sandboxRoots = [scratchRoot, exportOutRoot];
   const resetOwnedDir = async dir => { await fs.rm(dir, { recursive: true, force: true }); await fs.mkdir(dir, { recursive: true }); await own(dir); return { cleared: true }; };
+  const ensureExecRegistry = async () => {
+    await fs.mkdir(execRegistryDir, { recursive: true });
+    if (isRoot) await fs.chmod(execRegistryDir, 0o1777).catch(() => {});
+  };
+  const execPaths = operationId => {
+    const hash = createHash("sha256").update(operationId).digest("hex");
+    return { metaPath: path.join(execRegistryDir, `${hash}.json`), abortPath: path.join(execRegistryDir, `${hash}.abort`) };
+  };
+  const fileExists = target => fs.access(target).then(() => true, () => false);
+  const parseLinuxProcStat = text => {
+    const endComm = text.lastIndexOf(")");
+    if (endComm < 0) return null;
+    const fields = text.slice(endComm + 2).trim().split(/\s+/);
+    if (fields.length < 20) return null;
+    const pgrp = Number(fields[2]), startTicks = fields[19];
+    return Number.isInteger(pgrp) ? { state: fields[0], pgrp, startTicks } : null;
+  };
+  const readLinuxProcStat = async pid => parseLinuxProcStat(await fs.readFile(`/proc/${pid}/stat`, "utf8").catch(() => ""));
+  const readLinuxProcUid = async pid => {
+    const status = await fs.readFile(`/proc/${pid}/status`, "utf8").catch(() => "");
+    const m = /^Uid:\s+(\d+)/m.exec(status);
+    return m ? Number(m[1]) : null;
+  };
+  const isProcessGroupAlive = async (pid, meta) => {
+    if (!Number.isInteger(pid) || pid <= 1 || pid === process.pid || pid === process.ppid) return false;
+    if (meta?.pgid !== undefined && meta.pgid !== pid) return false;
+    if (await fileExists("/proc/self/stat")) {
+      const stat = await readLinuxProcStat(pid);
+      if (!stat) return false;
+      if (process.platform !== "win32" && stat.pgrp !== pid) return false;
+      if (meta?.startTicks && stat.startTicks !== meta.startTicks) return false;
+      if (typeof meta?.uid === "number") {
+        const procUid = await readLinuxProcUid(pid);
+        if (procUid !== null && procUid !== meta.uid) return false;
+      }
+      if (stat.state !== "Z") return true;
+      const entries = await fs.readdir("/proc").catch(() => []);
+      for (const name of entries) {
+        if (!/^\d+$/.test(name)) continue;
+        const otherPid = Number(name);
+        if (otherPid === pid || otherPid <= 1) continue;
+        const childStat = await readLinuxProcStat(otherPid);
+        if (childStat && childStat.pgrp === pid && childStat.state !== "Z") return true;
+      }
+      return false;
+    }
+    try {
+      process.kill(process.platform === "win32" ? pid : -pid, 0);
+      return true;
+    } catch (e) {
+      return e.code !== "ESRCH";
+    }
+  };
   const ensureSandboxDirs = async () => {
     for (const dir of sandboxRoots) {
       const st = await fs.stat(dir).catch(() => null);
@@ -479,7 +533,16 @@ export function createSandboxRuntime({
     }
   };
 
-  async function runProcess({ command, args, cwd, processEnv, timeoutMs, shellMode = false, stdinText, killGroupOnExit = true, trackOom = false, trackOomOnTimeout = false, includeSignal = false }) {
+  async function runProcess({ command, args, cwd, processEnv, timeoutMs, shellMode = false, stdinText, killGroupOnExit = true, trackOom = false, trackOomOnTimeout = false, includeSignal = false, operationId }) {
+    let paths = null;
+    if (operationId !== undefined) {
+      if (typeof operationId !== "string" || !operationId || operationId.length > 240) fail("invalid_request");
+      await ensureExecRegistry();
+      paths = execPaths(operationId);
+      if (await fileExists(paths.abortPath)) {
+        return { stdout: "", stderr: "", code: null, timedOut: false, aborted: true, truncated: false };
+      }
+    }
     const oomBefore = trackOom ? await Promise.resolve(readOomKillCount()).catch(() => null) : null;
     const raw = await new Promise((resolve, reject) => {
       const hasStdin = stdinText !== undefined;
@@ -488,36 +551,63 @@ export function createSandboxRuntime({
       });
       if (hasStdin && child.stdin) child.stdin.end(stdinText);
       const stdout = tailCollector(), stderr = tailCollector();
-      let timedOut = false, settled = false, spawnErrorCode = null;
-      const kill = () => {
+      let timedOut = false, settled = false, spawnErrorCode = null, childExited = false, abortedByCancel = false;
+      let metaWrite = Promise.resolve();
+      const killSignal = sig => {
         if (!child.pid) return;
         try {
-          if (process.platform === "win32") child.kill("SIGKILL");
-          else process.kill(-child.pid, "SIGKILL");
+          if (process.platform === "win32") child.kill(sig);
+          else process.kill(-child.pid, sig);
         } catch (e) {
           if (e.code === "ESRCH") return;
           if (process.platform === "darwin" && e.code === "EPERM" && (child.exitCode !== null || child.signalCode !== null)) return;
           throw e;
         }
       };
+      const kill = () => killSignal("SIGKILL");
+      child.once("exit", () => {
+        childExited = true;
+        if (timedOut || killGroupOnExit) { try { kill(); } catch (e) { reject(e); } }
+        setTimeout(() => { child.stdout.destroy(); child.stderr.destroy(); finish(child.exitCode, child.signalCode); }, 1000).unref();
+      });
+      if (paths && child.pid) {
+        metaWrite = (async () => {
+          if (childExited) return;
+          const startTicks = (await readLinuxProcStat(child.pid).catch(() => null))?.startTicks;
+          const uid = user && isRoot ? user.uid : typeof process.getuid === "function" ? process.getuid() : undefined;
+          if (childExited) return;
+          await fs.writeFile(paths.metaPath, JSON.stringify({
+            pid: child.pid, pgid: child.pid, ...(startTicks ? { startTicks } : {}), ...(uid !== undefined ? { uid } : {}), operationId, createdAt: Date.now(),
+          }), { mode: 0o644 }).catch(() => {});
+          if (!childExited && await fileExists(paths.abortPath)) {
+            abortedByCancel = true;
+            try { killSignal("SIGTERM"); } catch {}
+            setTimeout(() => { if (!childExited) try { killSignal("SIGKILL"); } catch {} }, 100).unref();
+          }
+        })();
+      }
       const timer = setTimeout(() => { timedOut = true; try { kill(); } catch (e) { reject(e); } }, timeoutMs);
       const finish = (code, signal) => {
         if (settled) return;
         settled = true; clearTimeout(timer);
         if (timedOut || killGroupOnExit) { try { kill(); } catch (e) { reject(e); return; } }
-        const out = stdout.result(), err = stderr.result();
-        resolve({
-          stdout: out.text, stderr: err.text, code: timedOut ? null : code, timedOut, truncated: out.truncated || err.truncated,
-          ...(includeSignal && !timedOut && typeof signal === "string" ? { signal } : {}),
-          ...(includeSignal && spawnErrorCode ? { spawnErrorCode } : {}),
-        });
+        void (async () => {
+          await metaWrite.catch(() => {});
+          const aborted = paths ? (abortedByCancel || await fileExists(paths.abortPath)) : false;
+          if (paths) await fs.unlink(paths.metaPath).catch(() => {});
+          const out = stdout.result(), err = stderr.result();
+          resolve({
+            stdout: out.text, stderr: err.text, code: timedOut || aborted ? null : code, timedOut, ...(aborted ? { aborted: true } : {}), truncated: out.truncated || err.truncated,
+            ...(includeSignal && !timedOut && !aborted && typeof signal === "string" ? { signal } : {}),
+            ...(includeSignal && spawnErrorCode ? { spawnErrorCode } : {}),
+          });
+        })();
       };
       child.stdout.on("data", c => stdout.push(c)); child.stderr.on("data", c => stderr.push(c));
       child.once("error", e => { spawnErrorCode = typeof e?.code === "string" ? e.code : "ERR"; stderr.push(Buffer.from(e.message)); finish(127, null); });
       child.once("close", finish);
-      child.once("exit", () => { if (timedOut || killGroupOnExit) { try { kill(); } catch (e) { reject(e); } } setTimeout(() => { child.stdout.destroy(); child.stderr.destroy(); finish(child.exitCode, child.signalCode); }, 1000).unref(); });
     });
-    if (!trackOom || (raw.timedOut && !trackOomOnTimeout) || oomBefore === null) return raw;
+    if (!trackOom || (raw.timedOut && !trackOomOnTimeout) || raw.aborted || oomBefore === null) return raw;
     const oomAfter = await Promise.resolve(readOomKillCount()).catch(() => null);
     return oomAfter !== null && oomAfter > oomBefore ? { ...raw, oomKilled: true } : raw;
   }
@@ -569,21 +659,25 @@ export function createSandboxRuntime({
     return { empty: entries.length === 0 && !overLimit, signature: createHash("sha256").update(entries.join("\n")).digest("hex"), totalBytes, fileCount, overLimit };
   }
 
-  async function exec({ command, cwd, timeoutMs = 60000, timing = false, commitMessage, _startupMs } = {}) {
+  async function exec({ command, cwd, timeoutMs = 60000, operationId, timing = false, commitMessage, _startupMs } = {}) {
     const helperStart = performance.now();
     if (typeof command !== "string" || !command.trim() || !Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > MAX_TIMEOUT_MS) fail("invalid_request");
+    if (operationId !== undefined && (typeof operationId !== "string" || !operationId || operationId.length > 240)) fail("invalid_request");
     if (commitMessage !== undefined && (typeof commitMessage !== "string" || !commitMessage.trim())) fail("invalid_request");
     await ensureSandboxDirs();
     const dir = await resolveInsideAny(sandboxRoots, cwd ?? scratchRoot, scratchRoot);
     if (!(await fs.stat(dir)).isDirectory()) fail("not_a_directory");
     const cmdStart = performance.now();
-    const res = await runProcess({ command, cwd: dir, processEnv: commandEnv, timeoutMs, shellMode: true, trackOom: true });
+    const res = await runProcess({ command, cwd: dir, processEnv: commandEnv, timeoutMs, shellMode: true, trackOom: true, operationId });
     const commandMs = roundMs(performance.now() - cmdStart);
     const startupMs = finiteMs(_startupMs);
     const buildTiming = helperMs => timing === true
       ? { timing: { helperMs, commandMs, ...(startupMs !== undefined ? { startupMs } : {}) } }
       : {};
-    if (res.timedOut || res.code === null) return { ...res, ...buildTiming(roundMs(performance.now() - helperStart)) };
+    if (res.timedOut || res.aborted || res.code === null) return { ...res, ...buildTiming(roundMs(performance.now() - helperStart)) };
+    if (operationId !== undefined && await fileExists(execPaths(operationId).abortPath)) {
+      return { ...res, code: null, aborted: true, ...buildTiming(roundMs(performance.now() - helperStart)) };
+    }
     let outFiles, outError;
     try { const s = await scanOut(); if (s.length) outFiles = s; } catch (e) { outError = e?.message || "output_limit"; }
     const scratch = isLayerfs ? undefined : await scratchFingerprint();
@@ -608,6 +702,52 @@ export function createSandboxRuntime({
           ...(commitOutcome.timing ? { timing: commitOutcome.timing } : {}),
         };
     return { ...baseResult, layerfsCommit: inlineCommit };
+  }
+
+  async function abortExec({ operationId, graceMs = 250, killWaitMs = 500 } = {}) {
+    if (typeof operationId !== "string" || !operationId || operationId.length > 240) fail("invalid_request");
+    const grace = Number.isFinite(graceMs) ? Math.max(0, Math.min(5_000, Math.trunc(graceMs))) : 250;
+    const killWait = Number.isFinite(killWaitMs) ? Math.max(20, Math.min(5_000, Math.trunc(killWaitMs))) : 500;
+    await ensureExecRegistry();
+    const paths = execPaths(operationId);
+    await fs.writeFile(paths.abortPath, JSON.stringify({ operationId, abortedAt: Date.now() }), { mode: 0o644 });
+    let rawMeta = await fs.readFile(paths.metaPath, "utf8").catch(() => null);
+    if (rawMeta === null) {
+      await new Promise(r => setTimeout(r, 25));
+      rawMeta = await fs.readFile(paths.metaPath, "utf8").catch(() => null);
+    }
+    if (rawMeta === null) return { status: "not_started", confirmed: true };
+    let meta;
+    try { meta = JSON.parse(rawMeta); } catch { meta = null; }
+    const pid = meta?.pid;
+    if (!Number.isInteger(pid) || pid <= 1 || pid === process.pid || pid === process.ppid) {
+      await fs.unlink(paths.metaPath).catch(() => {});
+      return { status: "not_found", confirmed: false };
+    }
+    if (!await isProcessGroupAlive(pid, meta)) return { status: "exited", confirmed: true };
+    const target = process.platform === "win32" ? pid : -pid;
+    const signalTarget = sig => {
+      try { process.kill(target, sig); return true; }
+      catch (e) { if (e.code === "ESRCH") return "esrch"; return false; }
+    };
+    const waitDead = async budgetMs => {
+      const deadline = Date.now() + budgetMs;
+      while (true) {
+        if (!await isProcessGroupAlive(pid, meta)) return true;
+        const left = deadline - Date.now();
+        if (left <= 0) return false;
+        await new Promise(r => setTimeout(r, Math.min(20, left)));
+      }
+    };
+    const term = signalTarget("SIGTERM");
+    if (term === "esrch") return { status: "exited", confirmed: true };
+    if (!term) return { status: "still_running", confirmed: false };
+    if (await waitDead(grace)) return { status: "killed", confirmed: true };
+    const kill = signalTarget("SIGKILL");
+    if (kill === "esrch" || !await isProcessGroupAlive(pid, meta)) return { status: "killed", confirmed: true };
+    if (!kill) return { status: "still_running", confirmed: false };
+    if (await waitDead(killWait)) return { status: "killed", confirmed: true };
+    return { status: "still_running", confirmed: false };
   }
 
   async function materializeSkill({ files, revision, installNpmDeps = false, depsHash = "" }) {
@@ -931,7 +1071,7 @@ export function createSandboxRuntime({
 
   return {
     resolve: async (raw, scope = "sandbox") => scope === "skill-state" ? resolveInside(stateRoot, raw) : scope === "skill-out" ? resolveInside(skillOutRoot, raw) : (await ensureSandboxDirs(), resolveInsideAny(sandboxRoots, raw, scratchRoot)),
-    exec, scratchFingerprint, clearOut: () => resetOwnedDir(exportOutRoot), readSkillDir, materializeSkill, execSkillBash,
+    exec, abortExec, scratchFingerprint, clearOut: () => resetOwnedDir(exportOutRoot), readSkillDir, materializeSkill, execSkillBash,
     layerfsMount, layerfsCommit, layerfsUnmount,
     skillStateSnapshot: async () => { await fs.mkdir(stateRoot, { recursive: true }); await own(stateRoot); return stateWorkspace.scan(); },
     skillStateRestore: async ({ stage, snapshot }) => {
@@ -956,7 +1096,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       return input?.timing === true ? { path: resolved, timing: { helperMs: roundMs(performance.now() - start), startupMs } } : resolved;
     };
     const handlers = {
-      resolve: resolveAction, exec: () => runtime.exec(timedInput), scratchFingerprint: () => runtime.scratchFingerprint(),
+      resolve: resolveAction, exec: () => runtime.exec(timedInput), abortExec: () => runtime.abortExec(input), scratchFingerprint: () => runtime.scratchFingerprint(),
       clearOut: () => runtime.clearOut(), readSkillDir: () => runtime.readSkillDir(input), materializeSkill: () => runtime.materializeSkill(input),
       execSkillBash: () => runtime.execSkillBash(input), skillStateSnapshot: () => runtime.skillStateSnapshot(),
       skillStateRestore: () => runtime.skillStateRestore(input), clearSkillOut: () => runtime.clearSkillOut(),

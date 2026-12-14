@@ -1019,6 +1019,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
           alarmWait: obs.alarmWait,
           ...(obs.stopReason ? { stopReason: obs.stopReason } : {}),
           ...(obs.error ? { error: obs.error } : {}),
+          ...(obs.cancellation ? { cancellation: obs.cancellation } : {}),
         },
       };
     });
@@ -2354,8 +2355,11 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     async cancelSubagent(id: string, threadKey = state.chat.activeThread || "owner") {
       const tKey = threadKey || "owner";
       try {
-        await api("POST", `/admin/subagents/${encodeURIComponent(id)}/cancel?thread=${encodeURIComponent(tKey)}`);
-        cb.showToast("已取消子任务");
+        const res = await api("POST", `/admin/subagents/${encodeURIComponent(id)}/cancel?thread=${encodeURIComponent(tKey)}`);
+        const rec = isRec(res) && isRec(res.cancellation) ? res.cancellation : null;
+        const msg = rec && isStr(rec.message) ? rec.message : "已取消子任务";
+        const isWarn = Boolean(rec && rec.confirmation === "unknown");
+        cb.showToast(msg, isWarn);
         await loadChat(tKey);
         cb.renderOpenModule("chat");
       } catch (err) {

@@ -19,7 +19,8 @@ const user = "1000:1000", strict = { additionalProperties: false }, sha = Type.S
 const LAYERFS_COMMIT_TIMEOUT_MS = 60_000;
 const SkillOutput = Type.Object({ path: Type.String(), bytes: Type.Integer({ minimum: 0 }), sha256: sha }, strict);
 const ScratchFingerprint = Type.Object({ empty: Type.Boolean(), signature: sha, totalBytes: Type.Integer({ minimum: 0 }), fileCount: Type.Integer({ minimum: 0 }), overLimit: Type.Boolean() }, strict);
-const Exec = Type.Object({ stdout: Type.String(), stderr: Type.String(), code: Type.Union([Type.Integer(), Type.Null()]), timedOut: Type.Boolean(), truncated: Type.Boolean(), oomKilled: Type.Optional(Type.Boolean()), outFiles: Type.Optional(Type.Array(SkillOutput)), outError: Type.Optional(Type.String()), scratch: Type.Optional(ScratchFingerprint), timing: Type.Optional(OpHelperTimingSchema), layerfsCommit: Type.Optional(ExecLayerfsCommitSchema) }, strict);
+const Exec = Type.Object({ stdout: Type.String(), stderr: Type.String(), code: Type.Union([Type.Integer(), Type.Null()]), timedOut: Type.Boolean(), aborted: Type.Optional(Type.Boolean()), truncated: Type.Boolean(), oomKilled: Type.Optional(Type.Boolean()), outFiles: Type.Optional(Type.Array(SkillOutput)), outError: Type.Optional(Type.String()), scratch: Type.Optional(ScratchFingerprint), timing: Type.Optional(OpHelperTimingSchema), layerfsCommit: Type.Optional(ExecLayerfsCommitSchema) }, strict);
+const AbortExec = Type.Object({ status: Type.Union([Type.Literal("killed"), Type.Literal("exited"), Type.Literal("not_started"), Type.Literal("not_found"), Type.Literal("still_running")]), confirmed: Type.Boolean() }, strict);
 const ResolvedPath = Type.String({ pattern: "^/(?:scratch|workspace|out)(?:/|$)" });
 const ResolvedTimed = Type.Union([
   ResolvedPath,
@@ -67,18 +68,37 @@ export function nativeSandboxClient(deps: Dependencies): SandboxClient {
   const targetPath = (path: string) => { const root = resolveRoot(); return sandboxPath(path, root, [root, OUT_ROOT]); };
   const files = async (): Promise<NativeFiles> => { const c = await deps.container(); return deps.files ? deps.files(c) : new Files(c); };
   const helper = <S extends TSchema>(action: string, input: object, schema: S, timeoutMs = EXEC_MAX_TIMEOUT_MS, helperUser = "0:0", clocks?: HelperClocks, abortSignal?: AbortSignal): Promise<Static<S>> => boundary(async () => {
-    abortSignal?.throwIfAborted();
+    if (abortSignal?.aborted) throw new SandboxError("sandbox_unavailable");
     const startedAt = Date.now(), begin = clocks ? startedAt : 0;
     const container = await deps.container();
     const requested = clocks ? Date.now() : 0;
-    const timeoutSignal = AbortSignal.timeout(timeoutMs + 3000);
-    const signal = abortSignal ? AbortSignal.any([timeoutSignal, abortSignal]) : timeoutSignal;
-    const proc = await container.exec(["/usr/local/bin/node", "/opt/sandbox/runtime.mjs", action], {
-      user: helperUser, cwd: "/", env: { PATH: "/usr/local/bin:/usr/bin:/bin", SANDBOX_WORKSPACE_ROOT: resolveRoot() }, signal,
-      stdin: new Blob([JSON.stringify(input)]).stream(), stdout: "pipe", stderr: "pipe",
-    });
-    const execReturned = clocks ? Date.now() : 0;
-    const output = await proc.output();
+    const timeoutController = new AbortController();
+    const timer = setTimeout(() => timeoutController.abort(new Error("timeout")), timeoutMs + 3000);
+    const onCallerAbort = () => timeoutController.abort(abortSignal?.reason);
+    abortSignal?.addEventListener("abort", onCallerAbort, { once: true });
+    let execReturned = 0;
+    let output;
+    try {
+      const proc = await container.exec(["/usr/local/bin/node", "/opt/sandbox/runtime.mjs", action], {
+        user: helperUser, cwd: "/", env: { PATH: "/usr/local/bin:/usr/bin:/bin", SANDBOX_WORKSPACE_ROOT: resolveRoot() }, signal: timeoutController.signal,
+        stdin: new Blob([JSON.stringify(input)]).stream(), stdout: "pipe", stderr: "pipe",
+      });
+      execReturned = clocks ? Date.now() : 0;
+      output = abortSignal
+        ? await new Promise<Awaited<ReturnType<typeof proc.output>>>((resolve, reject) => {
+            if (abortSignal.aborted) { reject(new SandboxError("sandbox_unavailable")); return; }
+            const onAbort = () => reject(new SandboxError("sandbox_unavailable"));
+            abortSignal.addEventListener("abort", onAbort, { once: true });
+            proc.output().then(
+              v => { abortSignal.removeEventListener("abort", onAbort); resolve(v); },
+              e => { abortSignal.removeEventListener("abort", onAbort); reject(e); },
+            );
+          })
+        : await proc.output();
+    } finally {
+      clearTimeout(timer);
+      abortSignal?.removeEventListener("abort", onCallerAbort);
+    }
     if (clocks) {
       clocks.containerMs = Math.max(0, requested - begin);
       clocks.execRequestMs = Math.max(0, execReturned - requested);
@@ -254,6 +274,7 @@ export function nativeSandboxClient(deps: Dependencies): SandboxClient {
     } : {}),
     exec: async (command, options) => {
       if (!Number.isFinite(options.timeoutMs)) return Promise.reject(new SandboxError("invalid_request"));
+      if (options.operationId !== undefined && (!options.operationId || options.operationId.length > 240)) return Promise.reject(new SandboxError("invalid_request"));
       const timeoutMs = Math.min(EXEC_MAX_TIMEOUT_MS, Math.max(1, Math.trunc(options.timeoutMs)));
       const commitMessage = resolveRoot() === WORKSPACE_ROOT && typeof options.layerfsCommitMessage === "string" && options.layerfsCommitMessage.trim()
         ? options.layerfsCommitMessage
@@ -266,6 +287,7 @@ export function nativeSandboxClient(deps: Dependencies): SandboxClient {
           command,
           cwd: targetPath(options.cwd ?? resolveRoot()),
           timeoutMs,
+          ...(options.operationId ? { operationId: options.operationId } : {}),
           ...(wantTiming ? { timing: true } : {}),
           ...(commitMessage ? { commitMessage } : {}),
         },
@@ -273,6 +295,7 @@ export function nativeSandboxClient(deps: Dependencies): SandboxClient {
         timeoutMs + (commitMessage ? LAYERFS_COMMIT_TIMEOUT_MS : 0),
         workspaceHelperUser(),
         clocks,
+        options.signal,
       );
       const { timing: helperTiming, layerfsCommit: inlineCommit, ...clean } = raw;
       const execHelperMs = helperTiming?.helperMs ?? 0;
@@ -312,6 +335,17 @@ export function nativeSandboxClient(deps: Dependencies): SandboxClient {
         options.onLayerfsCommit(reportedCommit);
       }
       return clean;
+    },
+    abortExec: ({ operationId, graceMs, killWaitMs }) => {
+      if (!operationId || operationId.length > 240) return Promise.reject(new SandboxError("invalid_request"));
+      const totalTimeout = Math.min(EXEC_MAX_TIMEOUT_MS, (graceMs ?? 250) + (killWaitMs ?? 500) + 5_000);
+      return helper(
+        "abortExec",
+        { operationId, ...(graceMs !== undefined ? { graceMs } : {}), ...(killWaitMs !== undefined ? { killWaitMs } : {}) },
+        AbortExec,
+        totalTimeout,
+        "0:0",
+      );
     },
     readFile: (path, options = {}) => boundary(async () => {
       const content = await bytes(path, options.timing || options.onTiming ? options.onTiming : undefined);

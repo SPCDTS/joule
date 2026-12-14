@@ -23,7 +23,7 @@ import { openAgentHarness, readAnswerText, type SharedHarness } from "../thread/
 import { querySubagentConversation } from "../thread/views";
 import { createWebPageTool } from "../tools/web-page";
 import { objectFileTools } from "../tools/object-files";
-import { RETENTION_MS, responseDescription, shortSummary, SUBAGENT_PROGRESS_RULE, subagentName, type SubagentLiveActivity, type SubagentMeta, type SubagentReport, type SubagentStart, type SubagentState } from "./model";
+import { RETENTION_MS, responseDescription, shortSummary, SUBAGENT_PROGRESS_RULE, subagentName, summarizeSubagentCancellation, type SubagentCancellation, type SubagentLiveActivity, type SubagentMeta, type SubagentReport, type SubagentStart, type SubagentState } from "./model";
 
 const context = BACKGROUND_CONTEXT, HEARTBEAT_MS = 60_000;
 const SUBAGENT_RULE = "你是主 agent 派出的子 agent，负责独立把任务完整推进到验收标准：\n" +
@@ -170,27 +170,55 @@ export class SubagentDO extends DurableObject<Env> {
     });
     return { result, state: state(meta) };
   }
-  async cancel(): Promise<SubagentState> {
+  private async hasLiveTasks(): Promise<boolean> {
+    if (this.runtime) return true;
+    const hasTable = await this.database.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='tasks'");
+    if (!hasTable) return false;
+    return Boolean(await this.database.get("SELECT 1 FROM tasks WHERE status!='terminal' LIMIT 1"));
+  }
+  async cancel(options?: { propagateWorkspace?: boolean; confirmTimeoutMs?: number }): Promise<SubagentState> {
     await this.initialize(); let changed = false;
+    let cancelStartedAt = Date.now();
     const meta = await this.update(async (meta, tx) => {
       if (meta.status !== "running") return false;
+      cancelStartedAt = Date.now();
       await tx.run("UPDATE inbox SET status='cancelled' WHERE status IN ('queued','running')");
-      meta.status = "cancelled"; delete meta.progress; meta.endedAt = Date.now(); return changed = true;
+      meta.status = "cancelled"; delete meta.progress; meta.endedAt = cancelStartedAt; return changed = true;
     });
     if (changed) {
       this.activeTools.clear(); this.livePhase = "idle";
       await this.database.transaction(() => wakeAlarmBy(this.ctx.storage, Date.now()));
-      if (this.runtime) await this.runtime.then(r => { r.clearTraceBinding(); return r.flushTelemetry(); }).catch(() => {});
-      this.ctx.waitUntil(this.env.REQUESTS.getByName("main").settleRunningTools(meta.parent, meta.id, undefined, "aborted", Date.now()).catch(() => {}));
+      if (this.runtime) {
+        this.ctx.waitUntil(this.runtime.then(r => r.root.abort(context)).catch(() => {}));
+        await this.runtime.then(r => { r.clearTraceBinding(); return r.flushTelemetry(); }).catch(() => {});
+      }
+      const pendingCancellation: SubagentCancellation & { pending?: boolean } = {
+        cancelScheduling: true,
+        abortRequested: true,
+        confirmation: "unknown",
+        stage: "executing",
+        status: "abort_requested_unknown",
+        mayHaveSideEffects: true,
+        pending: true,
+        message: "已取消子任务后续调度；已请求中止在途操作，等待执行端确认。",
+      };
+      await this.env.REQUESTS.getByName("main").settleRunningTools(meta.parent, meta.id, undefined, "aborted", cancelStartedAt, pendingCancellation).catch(() => {});
+      if (options?.propagateWorkspace !== false) {
+        const wsRes = await this.env.THREAD.getByName(meta.parent).cancelSubagentWorkspace(meta.id, options?.confirmTimeoutMs).catch(() => "unreachable" as const);
+        const cancellation = summarizeSubagentCancellation("cancelled", wsRes, true);
+        await this.env.REQUESTS.getByName("main").updateCancelledTools(meta.parent, meta.id, cancelStartedAt - 1_000, cancellation).catch(() => {});
+        await this.update(async latest => { latest.cancellation = cancellation; return true; });
+        return { ...state(meta), cancellation };
+      }
     }
-    return state(meta);
+    return { ...state(meta), ...(meta.cancellation ? { cancellation: meta.cancellation } : {}) };
   }
   async status() { const meta = await this.meta(); if (!meta) return; const rows = await this.database.all<{ status: InboxStatus; n: number }>("SELECT status, COUNT(*) AS n FROM inbox GROUP BY status"); return { meta, inbox: Object.fromEntries(rows.map(r => [r.status, r.n])) as Partial<Record<InboxStatus, number>>, live: this.liveSnapshot(meta) }; }
   override async alarm(): Promise<void> {
     this.modelAlarm.dispatch();
     const meta = await this.meta();
     if (meta && meta.status !== "cancelled" && Date.now() >= (meta.endedAt ?? Infinity) + RETENTION_MS && await this.database.get("SELECT 1 FROM inbox WHERE status='answered' LIMIT 1") && await this.env.THREAD.getByName(meta.parent).agentChildAllowed(meta.id)) { await this.ctx.storage.setAlarm(Date.now() + HEARTBEAT_MS); this.kick(); return; }
-    if (meta && Date.now() < (meta.endedAt ?? Infinity) + RETENTION_MS) { await this.update(async () => false); if (meta.status === "cancelled") { await (await this.open()).root.abort(context); return; } this.kick(); return; }
+    if (meta && Date.now() < (meta.endedAt ?? Infinity) + RETENTION_MS) { await this.update(async () => false); if (meta.status === "cancelled") { if (await this.hasLiveTasks()) await (await this.open()).root.abort(context); return; } this.kick(); return; }
     const runtime = await this.runtime?.catch(() => undefined); await runtime?.harness.close(context).catch(() => {});
     this.runtime = undefined; await this.ctx.storage.deleteAlarm(); await this.ctx.storage.deleteAll(); this.initialized = undefined;
   }

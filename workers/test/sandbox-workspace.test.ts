@@ -2623,4 +2623,365 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
       expect(await wsB.readFile("confirmed.txt")).toMatchObject({ text: `persisted-b-${mode}` });
     }
   });
+
+  describe("operation cancellation and phased confirmation", () => {
+    const createCancelHarness = async () => {
+      const sbx = env.SANDBOX.getByName("owner");
+      const mockStore = { fetch: async () => Response.json({ state: "mark_history", head_seq: 1, incarnation: 1 }) } as unknown as Fetcher;
+      await runInDurableObject(sbx, inst => {
+        Object.assign((inst as unknown as { env: Record<string, unknown> }).env, {
+          LAYERFS_STORE: mockStore,
+          LAYERFS_STORE_TOKEN: "test-store-tok",
+          LAYERFS_SIGNING_KEY: "test-signing-key",
+        });
+      });
+      expect((await sbx.setStorageMode("layerfs")).storage).toBe("layerfs");
+
+      const committedStore = new Map<string, string>();
+      let uncommittedFs = new Map<string, string>();
+      let mounted = false;
+      let commitCount = 0;
+      let resetCount = 0;
+      let holdMount = false;
+      let mountEntered = false;
+      let releaseMount: (() => void) | null = null;
+      const execHolds = new Map<string, { resolveAbort: (killed: boolean) => void; command: string }>();
+      const abortedOps: string[] = [];
+      const executedOps: string[] = [];
+
+      const installHost = async () => {
+        await runInDurableObject(sbx, inst => {
+          const ws = (inst as unknown as { workspace: { deps: Record<string, unknown> } }).workspace;
+          ws.deps.runtime = {
+            async layerfsMount() {
+              if (holdMount) {
+                mountEntered = true;
+                await new Promise<void>(resolve => { releaseMount = resolve; });
+              }
+              uncommittedFs = new Map(committedStore);
+              mounted = true;
+              return { mounted: true, path: "/workspace" };
+            },
+            async layerfsCommit() {
+              commitCount++;
+              committedStore.clear();
+              for (const [k, v] of uncommittedFs.entries()) committedStore.set(k, v);
+              return { status: "committed", committed: true, commit: `c-${commitCount}` };
+            },
+            async layerfsUnmount() { mounted = false; },
+            async readBlob(p: string) {
+              const val = uncommittedFs.get(p);
+              if (val === undefined) throw new SandboxError("not_found");
+              return encoder.encode(val);
+            },
+            async readFile(p: string) {
+              const val = uncommittedFs.get(p);
+              if (val === undefined) throw new SandboxError("not_found");
+              return { text: val, startLine: 1, endLine: 1, totalLines: 1 };
+            },
+            async writeFile(p: string, content: string | Uint8Array) {
+              const text = typeof content === "string" ? content : new TextDecoder().decode(content);
+              uncommittedFs.set(p, text);
+              return { bytes: text.length };
+            },
+            async editFile() { return { replaced: 1 }; },
+            async exec(command: string, opts: { operationId?: string; timeoutMs: number }) {
+              const opId = opts.operationId ?? "";
+              executedOps.push(opId || command);
+              if (command.includes("HOLD_START:")) {
+                const marker = command.split("HOLD_START:")[1]!.split(":")[0]!;
+                uncommittedFs.set(`/workspace/${marker}`, "started");
+                const killed = await new Promise<boolean>(resolve => {
+                  execHolds.set(opId, { resolveAbort: resolve, command });
+                });
+                execHolds.delete(opId);
+                if (killed) return { stdout: "", stderr: "", code: null, timedOut: false, aborted: true, truncated: false };
+                uncommittedFs.set("/workspace/cancelend.txt", "ended");
+                return { stdout: "done", stderr: "", code: 0, timedOut: false, truncated: false };
+              }
+              if (command.startsWith("WRITE:")) {
+                const [, path, text] = command.split(":");
+                uncommittedFs.set(path!, text!);
+              }
+              return { stdout: "ok", stderr: "", code: 0, timedOut: false, truncated: false };
+            },
+            async abortExec(input: { operationId: string }) {
+              abortedOps.push(input.operationId);
+              const pending = execHolds.get(input.operationId);
+              if (pending) { pending.resolveAbort(true); return { status: "killed" as const, confirmed: true }; }
+              return { status: "not_started" as const, confirmed: true };
+            },
+          };
+          ws.deps.runtimeReady = () => mounted;
+          ws.deps.resetRuntime = async () => { resetCount++; mounted = false; uncommittedFs = new Map(); return true; };
+        });
+      };
+
+      await installHost();
+      return {
+        sbx, installHost, execHolds, abortedOps, executedOps,
+        uncommittedFs: () => uncommittedFs,
+        commitCount: () => commitCount,
+        resetCount: () => resetCount,
+        setHoldMount: (v: boolean) => { holdMount = v; mountEntered = false; },
+        mountEntered: () => mountEntered,
+        releaseMount: () => runInDurableObject(sbx, () => { holdMount = false; releaseMount?.(); releaseMount = null; }),
+      };
+    };
+
+    it("aborts executing operations by prefix and preserves peer commits across immediate stop", async () => {
+      const h = await createCancelHarness();
+      expect(await h.sbx.run({ operationId: "sub:peer:w1", operation: { kind: "write", path: "cancelpeer.txt", text: "peer" } })).toEqual({ status: "committed", result: { bytes: 4 } });
+      const commitsBeforeAbort = h.commitCount();
+
+      const slowExec = h.sbx.run({ operationId: "sub:t1:exec-1", operation: { kind: "exec", command: "HOLD_START:cancelstart.txt:sleep24", timeoutMs: 60_000 } });
+      await vi.waitFor(() => expect(h.execHolds.has("sub:t1:exec-1")).toBe(true), { timeout: 3_000 });
+      expect(h.uncommittedFs().get("/workspace/cancelstart.txt")).toBe("started");
+
+      expect(await h.sbx.cancelOperations({ operationPrefix: "sub:t1:" })).toMatchObject({
+        matched: 1, preventedQueued: 0, abortedInFlight: 1, confirmed: "confirmed", status: "aborted_confirmed", mayHaveSideEffects: false,
+      });
+      expect(h.abortedOps).toContain("sub:t1:exec-1");
+      expect(h.commitCount()).toBe(commitsBeforeAbort);
+      expect(h.resetCount()).toBeGreaterThan(0);
+      expect(await slowExec).toEqual({ status: "aborted", operationId: "sub:t1:exec-1", stage: "executing", confirmation: "confirmed", mayHaveSideEffects: false });
+
+      // Idempotent replay of aborted operation and repeated cancel
+      expect(await h.sbx.run({ operationId: "sub:t1:exec-1", operation: { kind: "exec", command: "HOLD_START:cancelstart.txt:sleep24", timeoutMs: 60_000 } })).toEqual({
+        status: "aborted", operationId: "sub:t1:exec-1", stage: "executing", confirmation: "confirmed", mayHaveSideEffects: false,
+      });
+      expect(await h.sbx.cancelOperations({ operationPrefix: "sub:t1:" })).toMatchObject({ status: "aborted_confirmed", confirmed: "confirmed", mayHaveSideEffects: false });
+
+      // Path 1: Immediate container stop & eviction read-back -> only peer file exists
+      await h.sbx.resetRuntime();
+      await evictDurableObject(h.sbx);
+      await h.installHost();
+      expect(await h.sbx.run({ operationId: "verify:peer:1", operation: { kind: "read", path: "cancelpeer.txt" } })).toMatchObject({ status: "committed", result: { text: "peer" } });
+      await expect((async () => await h.sbx.readFile("cancelstart.txt"))()).rejects.toThrow("not_found");
+      await expect((async () => await h.sbx.readFile("cancelend.txt"))()).rejects.toThrow("not_found");
+    });
+
+    it("discards aborted dirty writes even when same workspace later commits normal ops before stop", async () => {
+      const h = await createCancelHarness();
+      expect(await h.sbx.run({ operationId: "sub:peer:w1", operation: { kind: "write", path: "cancelpeer.txt", text: "peer" } })).toEqual({ status: "committed", result: { bytes: 4 } });
+
+      const dirtyExec = h.sbx.run({ operationId: "sub:t2:exec-dirty", operation: { kind: "exec", command: "HOLD_START:cancelstart.txt:dirty", timeoutMs: 60_000 } });
+      await vi.waitFor(() => expect(h.execHolds.has("sub:t2:exec-dirty")).toBe(true), { timeout: 3_000 });
+      expect((await h.sbx.cancelOperations({ operationPrefix: "sub:t2:" })).status).toBe("aborted_confirmed");
+      expect((await dirtyExec).status).toBe("aborted");
+
+      // Path 2 (SPCDTS persistence follow-up): subsequent read + write/commit on same workspace BEFORE stop/eviction
+      expect(await h.sbx.run({ operationId: "sub:peer:read-mid", operation: { kind: "read", path: "cancelpeer.txt" } })).toMatchObject({ status: "committed", result: { text: "peer" } });
+      expect(await h.sbx.run({ operationId: "sub:peer:write-after", operation: { kind: "write", path: "after.txt", text: "after-ok" } })).toEqual({ status: "committed", result: { bytes: 8 } });
+
+      await h.sbx.resetRuntime();
+      await evictDurableObject(h.sbx);
+      await h.installHost();
+      expect(await h.sbx.readFile("cancelpeer.txt")).toMatchObject({ text: "peer" });
+      expect(await h.sbx.readFile("after.txt")).toMatchObject({ text: "after-ok" });
+      await expect((async () => await h.sbx.readFile("cancelstart.txt"))()).rejects.toThrow("not_found");
+    });
+
+    it("aborts queued and setup operations by prefix while isolating peers and blocking late RPCs", async () => {
+      const h = await createCancelHarness();
+      expect(await h.sbx.run({ operationId: "sub:peer:w1", operation: { kind: "write", path: "cancelpeer.txt", text: "peer" } })).toEqual({ status: "committed", result: { bytes: 4 } });
+
+      // Queued cancellation stops waiting ops before start, preserves concurrent peer ops, and blocks late RPCs (including reads)
+      const peerHold = h.sbx.run({ operationId: "sub:peer:hold", operation: { kind: "exec", command: "HOLD_START:peerhold.txt:wait", timeoutMs: 60_000 } });
+      await vi.waitFor(() => expect(h.execHolds.has("sub:peer:hold")).toBe(true), { timeout: 3_000 });
+      const queuedTarget = h.sbx.run({ operationId: "sub:q1:queued-exec", operation: { kind: "exec", command: "WRITE:/workspace/q.txt:never", timeoutMs: 60_000 } });
+      const queuedPeer = h.sbx.run({ operationId: "sub:peer:queued-write", operation: { kind: "write", path: "peer2.txt", text: "p2" } });
+
+      expect(await h.sbx.cancelOperations({ operationPrefix: "sub:q1:" })).toMatchObject({
+        matched: 1, preventedQueued: 1, abortedInFlight: 0, confirmed: "confirmed", status: "aborted_confirmed", mayHaveSideEffects: false,
+      });
+      expect(await queuedTarget).toEqual({ status: "aborted", operationId: "sub:q1:queued-exec", stage: "queued", confirmation: "confirmed", mayHaveSideEffects: false });
+      expect(h.executedOps).not.toContain("sub:q1:queued-exec");
+      expect(await h.sbx.run({ operationId: "sub:q1:late-read", operation: { kind: "read", path: "cancelpeer.txt" } })).toEqual({
+        status: "aborted", operationId: "sub:q1:late-read", stage: "queued", confirmation: "confirmed", mayHaveSideEffects: false,
+      });
+
+      await runInDurableObject(h.sbx, () => { h.execHolds.get("sub:peer:hold")!.resolveAbort(false); });
+      expect((await peerHold).status).toBe("committed");
+      expect((await queuedPeer).status).toBe("committed");
+      expect(await h.sbx.readFile("peer2.txt")).toMatchObject({ text: "p2" });
+      await expect((async () => await h.sbx.readFile("q.txt"))()).rejects.toThrow("not_found");
+      expect(await h.sbx.run({ operationId: "sub:new-spawn:w1", operation: { kind: "write", path: "fresh.txt", text: "fresh" } })).toEqual({ status: "committed", result: { bytes: 5 } });
+
+      // Setup-stage cancellation interrupts before execute() runs
+      await h.sbx.resetRuntime();
+      h.setHoldMount(true);
+      const setupOp = h.sbx.run({ operationId: "sub:setup1:exec", operation: { kind: "exec", command: "WRITE:/workspace/setup.txt:never", timeoutMs: 60_000 } });
+      await vi.waitFor(() => expect(h.mountEntered()).toBe(true), { timeout: 3_000 });
+      const setupCancelPromise = h.sbx.cancelOperations({ operationPrefix: "sub:setup1:", confirmTimeoutMs: 1_000 });
+      await vi.waitFor(async () => {
+        const requested = await runInDurableObject(h.sbx, inst => (inst as unknown as { workspace: { activeOp?: { abortRequested?: boolean } | null } }).workspace.activeOp?.abortRequested === true);
+        expect(requested).toBe(true);
+      }, { timeout: 3_000 });
+      await h.releaseMount();
+      expect(await setupCancelPromise).toMatchObject({ status: "aborted_confirmed", confirmed: "confirmed", mayHaveSideEffects: false, abortedInFlight: 1 });
+      expect(await setupOp).toEqual({ status: "aborted", operationId: "sub:setup1:exec", stage: "setup", confirmation: "confirmed", mayHaveSideEffects: false });
+      expect(h.executedOps).not.toContain("sub:setup1:exec");
+    });
+  });
+
+  it("preserves committing/committed operations and reports unknown confirmation when execution runtime fails or DO evicts mid-exec", async () => {
+    const sbx = env.SANDBOX.getByName("owner");
+    const mockStore = { fetch: async () => Response.json({ state: "mark_history", head_seq: 1, incarnation: 1 }) } as unknown as Fetcher;
+    await runInDurableObject(sbx, inst => {
+      Object.assign((inst as unknown as { env: Record<string, unknown> }).env, {
+        LAYERFS_STORE: mockStore,
+        LAYERFS_STORE_TOKEN: "test-store-tok",
+        LAYERFS_SIGNING_KEY: "test-signing-key",
+      });
+    });
+    expect((await sbx.setStorageMode("layerfs")).storage).toBe("layerfs");
+
+    const committedStore = new Map<string, string>();
+    let uncommittedFs = new Map<string, string>();
+    let mounted = false;
+    let holdCommit = false;
+    let commitEntered = false;
+    let releaseCommit: (() => void) | null = null;
+    let holdExecHang = false;
+    let execHangEntered = false;
+    let releaseExecHang: (() => void) | null = null;
+    let abortMode: "ok" | "throw" | "still_running" = "ok";
+
+    await runInDurableObject(sbx, inst => {
+      const ws = (inst as unknown as { workspace: { deps: Record<string, unknown> } }).workspace;
+      ws.deps.runtime = {
+        async layerfsMount() {
+          uncommittedFs = new Map(committedStore);
+          mounted = true;
+          return { mounted: true, path: "/workspace" };
+        },
+        async layerfsCommit() {
+          if (holdCommit) {
+            commitEntered = true;
+            await new Promise<void>(resolve => { releaseCommit = resolve; });
+          }
+          committedStore.clear();
+          for (const [k, v] of uncommittedFs.entries()) committedStore.set(k, v);
+          return { status: "committed", committed: true, commit: "c-commit" };
+        },
+        async layerfsUnmount() {
+          mounted = false;
+        },
+        async readBlob(p: string) {
+          const val = uncommittedFs.get(p);
+          if (val === undefined) throw new SandboxError("not_found");
+          return encoder.encode(val);
+        },
+        async readFile(p: string) {
+          const val = uncommittedFs.get(p);
+          if (val === undefined) throw new SandboxError("not_found");
+          return { text: val, startLine: 1, endLine: 1, totalLines: 1 };
+        },
+        async writeFile(p: string, content: string | Uint8Array) {
+          const text = typeof content === "string" ? content : new TextDecoder().decode(content);
+          uncommittedFs.set(p, text);
+          return { bytes: text.length };
+        },
+        async editFile() {
+          return { replaced: 1 };
+        },
+        async exec(command: string) {
+          if (command === "HANG_UNKNOWN" && holdExecHang) {
+            execHangEntered = true;
+            await new Promise<void>(resolve => { releaseExecHang = resolve; });
+          }
+          return { stdout: "ok", stderr: "", code: 0, timedOut: false, truncated: false };
+        },
+        async abortExec() {
+          if (abortMode === "throw") throw new Error("sandbox_unavailable");
+          if (abortMode === "still_running") return { status: "still_running" as const, confirmed: false };
+          return { status: "killed" as const, confirmed: true };
+        },
+      };
+      ws.deps.runtimeReady = () => mounted;
+      ws.deps.resetRuntime = async () => {
+        mounted = false;
+        uncommittedFs = new Map();
+        return true;
+      };
+    });
+
+    // 1. Cancel during committing does NOT roll back or cancel commit; reports committing (unknown) then already_committed
+    holdCommit = true;
+    commitEntered = false;
+    const commitRun = sbx.run({
+      operationId: "sub:c1:write-1",
+      operation: { kind: "write", path: "committed.txt", text: "safe" },
+    });
+    await vi.waitFor(() => expect(commitEntered).toBe(true), { timeout: 3_000 });
+
+    const duringCommit = await sbx.cancelOperations({ operationId: "sub:c1:write-1", confirmTimeoutMs: 60 });
+    expect(duringCommit).toMatchObject({
+      status: "committing",
+      confirmed: "unknown",
+      mayHaveSideEffects: true,
+      committingIds: ["sub:c1:write-1"],
+    });
+    expect(mounted).toBe(true);
+
+    await runInDurableObject(sbx, () => {
+      holdCommit = false;
+      releaseCommit?.();
+      releaseCommit = null;
+    });
+    expect(await commitRun).toEqual({ status: "committed", result: { bytes: 4 } });
+    expect(committedStore.get("/workspace/committed.txt")).toBe("safe");
+
+    const afterCommit = await sbx.cancelOperations({ operationId: "sub:c1:write-1" });
+    expect(afterCommit).toMatchObject({
+      status: "already_committed",
+      confirmed: "confirmed",
+      mayHaveSideEffects: true,
+      committedIds: ["sub:c1:write-1"],
+    });
+
+    // 2. Unconfirmed abort (abortExec fails + exec hangs past confirmTimeoutMs) degrades to abort_requested_unknown
+    abortMode = "throw";
+    holdExecHang = true;
+    execHangEntered = false;
+    const hungExec = sbx.run({
+      operationId: "sub:u1:hang",
+      operation: { kind: "exec", command: "HANG_UNKNOWN", timeoutMs: 60_000 },
+    });
+    await vi.waitFor(() => expect(execHangEntered).toBe(true), { timeout: 3_000 });
+    const unknownSummary = await sbx.cancelOperations({ operationPrefix: "sub:u1:", confirmTimeoutMs: 60 });
+    expect(unknownSummary).toMatchObject({
+      status: "abort_requested_unknown",
+      confirmed: "unknown",
+      mayHaveSideEffects: true,
+      abortedInFlight: 1,
+    });
+    await runInDurableObject(sbx, () => {
+      holdExecHang = false;
+      releaseExecHang?.();
+      releaseExecHang = null;
+    });
+    expect(await hungExec).toMatchObject({
+      status: "aborted",
+      stage: "executing",
+      confirmation: "unknown",
+      mayHaveSideEffects: true,
+    });
+    abortMode = "ok";
+
+    // 3. Mid-exec DO restart recovery marks orphaned executing op as unknown with side-effect warning
+    await runInDurableObject(sbx, (_inst, state) => {
+      const opId = "sub:evict:orphaned";
+      state.storage.sql.exec(
+        "INSERT OR REPLACE INTO workspace_ops(op_key, op_id, fingerprint, state, revision, updated_at) VALUES (?, ?, 'fp-evict', 'executing', '0', ?)",
+        `workspace:op:${sha256Hex(opId)}`, opId, Date.now(),
+      );
+    });
+    expect(await sbx.cancelOperations({ operationPrefix: "sub:evict:" })).toMatchObject({
+      status: "abort_requested_unknown",
+      confirmed: "unknown",
+      mayHaveSideEffects: true,
+    });
+  });
 });

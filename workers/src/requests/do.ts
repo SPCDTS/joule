@@ -2,7 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import type { Env } from "../env";
 import type { DiagQuery, DiagRecord } from "../shared/diagnostics";
 import { AdminLiveHub } from "./live-hub";
-import type { AdminLiveNoticeInput, AdminLiveTicket, MessagePart, RequestDetail, RequestFilters, RequestQuery, RequestRecord, ToolSummary, ToolTrace, TraceObservation, TurnProgress, TurnTiming, TurnTrace } from "./types";
+import type { AdminLiveNoticeInput, AdminLiveTicket, MessagePart, RequestDetail, RequestFilters, RequestQuery, RequestRecord, ToolCancellationInfo, ToolSummary, ToolTrace, TraceObservation, TurnProgress, TurnTiming, TurnTrace } from "./types";
 
 const DAY = 86_400_000, METADATA_MS = 30 * DAY, DETAILS_MS = 7 * DAY;
 const MAX_REQUESTS = 20_000, MAX_TOOL_TRACES = 50_000, MAX_TURN_TIMINGS = 20_000, MAX_DETAIL_BYTES = 128 * 1024 * 1024;
@@ -168,9 +168,38 @@ export class RequestsDO extends DurableObject<Env> {
     this.ctx.storage.transactionSync(() => {
       for (const trace of traces) {
         if (trace.startedAt < now - METADATA_MS) continue;
-        const prev = sql.exec<{ record: string; bytes: number }>("SELECT record, bytes FROM tool_traces WHERE id=?", trace.id).toArray()[0];
-        const prevStatus = prev ? (JSON.parse(prev.record) as ToolSummary).status : undefined;
-        if (prevStatus && prevStatus !== "running" && (prevStatus !== "interrupted" || trace.status === "running")) continue;
+        const prev = sql.exec<{ record: string; payload: string | null; bytes: number }>("SELECT record, payload, bytes FROM tool_traces WHERE id=?", trace.id).toArray()[0];
+        const prevSummary = prev ? (JSON.parse(prev.record) as ToolSummary) : undefined;
+        const prevStatus = prevSummary?.status;
+        if (prevStatus && prevStatus !== "running") {
+          const upgradingAborted = prevStatus === "aborted" && trace.startedAt >= now - DETAILS_MS;
+          const upgradingInterrupted = prevStatus === "interrupted" && trace.status !== "running";
+          if (!upgradingAborted && !upgradingInterrupted) continue;
+          if (upgradingAborted) {
+            const { arguments: args, result, structuredResult, ...rawSummary } = trace;
+            const prevPayload = prev?.payload ? JSON.parse(prev.payload) as { arguments?: unknown; result?: unknown; structuredResult?: unknown } : {};
+            const keepPrevCancellation = Boolean(prevSummary?.cancellation && !prevSummary.cancellation.pending);
+            const nextSummary: ToolSummary = {
+              ...rawSummary,
+              status: "aborted",
+              endedAt: prevSummary?.endedAt ?? trace.endedAt,
+              ...(keepPrevCancellation ? { cancellation: prevSummary!.cancellation } : rawSummary.cancellation ? { cancellation: rawSummary.cancellation } : {}),
+            };
+            const mergedPayload = {
+              arguments: args ?? prevPayload.arguments,
+              result: keepPrevCancellation && prevPayload.result ? prevPayload.result : (result ?? prevPayload.result),
+              ...(keepPrevCancellation && prevPayload.structuredResult ? { structuredResult: prevPayload.structuredResult } : (structuredResult ?? prevPayload.structuredResult) ? { structuredResult: structuredResult ?? prevPayload.structuredResult } : {}),
+            };
+            const payload = JSON.stringify(mergedPayload);
+            const bytes = encoder.encode(payload).byteLength;
+            sql.exec("UPDATE tool_traces SET record=?, payload=?, bytes=? WHERE id=?", JSON.stringify(nextSummary), payload, bytes, trace.id);
+            delta += bytes - (prev?.bytes ?? 0);
+            wrote = true;
+            const actor = trace.actor ?? "thread";
+            if (actor !== "thread" || trace.name === "update_steps") chatActors.set(`${trace.thread}\0${actor}`, { thread: trace.thread, actor });
+            continue;
+          }
+        }
         const { arguments: args, result, structuredResult, ...summary } = trace;
         const payload = trace.startedAt >= now - DETAILS_MS ? JSON.stringify({ arguments: args, result, structuredResult }) : null;
         const bytes = payload === null ? 0 : encoder.encode(payload).byteLength;
@@ -194,23 +223,67 @@ export class RequestsDO extends DurableObject<Env> {
     }
   }
 
-  async settleRunningTools(thread: string, actor: string, turnId: string | undefined, status: "aborted" | "interrupted", endedAt = Date.now()): Promise<number> {
+  private applyCancellationToRows(rows: { id: string; record: string; payload: string | null; bytes: number }[], status: "aborted" | "interrupted", endedAt: number, cancellation?: ToolCancellationInfo): { count: number; delta: number } {
+    const sql = this.ctx.storage.sql;
+    let delta = 0;
+    for (const row of rows) {
+      const s = JSON.parse(row.record) as ToolSummary;
+      s.status = status;
+      s.endedAt ??= endedAt;
+      if (cancellation) s.cancellation = cancellation;
+      if (cancellation && row.payload !== null) {
+        try {
+          const parsed = JSON.parse(row.payload) as { arguments?: unknown; result?: unknown; structuredResult?: unknown };
+          const text = cancellation.message.slice(0, 12_000);
+          const structText = JSON.stringify({ cancellation }, null, 2).slice(0, 12_000);
+          const nextPayload = JSON.stringify({
+            arguments: parsed.arguments,
+            result: { text, chars: cancellation.message.length, truncated: cancellation.message.length > 12_000 },
+            structuredResult: { text: structText, chars: structText.length, truncated: false },
+          });
+          const nextBytes = encoder.encode(nextPayload).byteLength;
+          sql.exec("UPDATE tool_traces SET record=?, payload=?, bytes=? WHERE id=?", JSON.stringify(s), nextPayload, nextBytes, row.id);
+          delta += nextBytes - row.bytes;
+          continue;
+        } catch {}
+      }
+      sql.exec("UPDATE tool_traces SET record=? WHERE id=?", JSON.stringify(s), row.id);
+    }
+    return { count: rows.length, delta };
+  }
+
+  async settleRunningTools(thread: string, actor: string, turnId: string | undefined, status: "aborted" | "interrupted", endedAt = Date.now(), cancellation?: ToolCancellationInfo): Promise<number> {
     this.ensureMainSchema();
     const sql = this.ctx.storage.sql;
-    let count = 0;
+    const baseBytes = this.ensureDetailBytes();
+    let res = { count: 0, delta: 0 };
     this.ctx.storage.transactionSync(() => {
-      const rows = sql.exec<{ id: string; record: string }>(
-        `SELECT id, record FROM tool_traces WHERE thread=? AND COALESCE(json_extract(record,'$.actor'),'thread')=? AND json_extract(record,'$.status')='running'${turnId ? " AND turn_id=?" : ""}`,
+      const rows = sql.exec<{ id: string; record: string; payload: string | null; bytes: number }>(
+        `SELECT id, record, payload, bytes FROM tool_traces WHERE thread=? AND COALESCE(json_extract(record,'$.actor'),'thread')=? AND json_extract(record,'$.status')='running'${turnId ? " AND turn_id=?" : ""}`,
         thread, actor, ...(turnId ? [turnId] : []),
       ).toArray();
-      for (const row of rows) {
-        const s = JSON.parse(row.record) as ToolSummary; s.status = status; s.endedAt = endedAt;
-        sql.exec("UPDATE tool_traces SET record=? WHERE id=?", JSON.stringify(s), row.id);
-      }
-      count = rows.length;
+      res = this.applyCancellationToRows(rows, status, endedAt, cancellation);
     });
-    if (count > 0) this.live().broadcast({ topics: ["chat"], thread, actor });
-    return count;
+    if (res.delta !== 0) this.approxDetailBytes = Math.max(0, baseBytes + res.delta);
+    if (res.count > 0) this.live().broadcast({ topics: ["chat"], thread, actor });
+    return res.count;
+  }
+
+  async updateCancelledTools(thread: string, actor: string, sinceEndedAt: number, cancellation: ToolCancellationInfo, now = Date.now()): Promise<number> {
+    this.ensureMainSchema();
+    const sql = this.ctx.storage.sql;
+    const baseBytes = this.ensureDetailBytes();
+    let res = { count: 0, delta: 0 };
+    this.ctx.storage.transactionSync(() => {
+      const rows = sql.exec<{ id: string; record: string; payload: string | null; bytes: number }>(
+        `SELECT id, record, payload, bytes FROM tool_traces WHERE thread=? AND COALESCE(json_extract(record,'$.actor'),'thread')=? AND (json_extract(record,'$.status')='running' OR (json_extract(record,'$.status')='aborted' AND (json_extract(record,'$.endedAt') IS NULL OR CAST(json_extract(record,'$.endedAt') AS INTEGER)>=?)))`,
+        thread, actor, sinceEndedAt,
+      ).toArray();
+      res = this.applyCancellationToRows(rows, "aborted", now, cancellation);
+    });
+    if (res.delta !== 0) this.approxDetailBytes = Math.max(0, baseBytes + res.delta);
+    if (res.count > 0) this.live().broadcast({ topics: ["chat"], thread, actor });
+    return res.count;
   }
 
   async recordTurnTiming(timing: TurnTiming): Promise<void> {
@@ -397,6 +470,7 @@ export class RequestsDO extends DurableObject<Env> {
         reasoning: null, cost: null, firstEvent: null, firstToken: null, alarmWait: null,
         callId: t.callId, calls: [], parentCall: t.parentCallId ?? "", dispatch,
         ...(t.dispatch ? { dispatchActor: t.dispatch.actor } : {}),
+        ...(t.cancellation ? { cancellation: t.cancellation } : {}),
       });
       if (t.dispatch && queue.length + seenDisp.size < MAX_DISPATCHES) {
         const key = `${t.dispatch.actor}\0${t.dispatch.inputId}`;

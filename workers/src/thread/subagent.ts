@@ -10,7 +10,7 @@ import type { SubagentCapabilityHost, SubagentCodingOperation } from "../mcp/del
 import type { MindDomain } from "../mind/types";
 import { isOwnerActor } from "../identity";
 import { ownerIds, scopeOf } from "../policy";
-import { commitFailureDiagDetail, decodeFileRead, extractCommitFailure, extractWorkspaceSetupFailure, formatSandboxFailure, isLoggableSandboxFailure, normalizeToolPath, sandboxFailure, workspaceSetupDiagDetail, type ReadResult, type SandboxFailure } from "../sandbox/client";
+import { commitFailureDiagDetail, decodeFileRead, extractCommitFailure, extractWorkspaceSetupFailure, formatSandboxFailure, isLoggableSandboxFailure, normalizeToolPath, sandboxFailure, workspaceSetupDiagDetail, type ReadResult, type SandboxFailure, type WorkspaceCancelSummary } from "../sandbox/client";
 import { layerfsConfigured } from "../sandbox/layerfs-gateway";
 import { fileKey } from "../sandbox/object-files";
 import type { WorkspaceOperation, WorkspaceRunResult } from "../sandbox/workspace";
@@ -18,8 +18,8 @@ import { classifyError, logDiag } from "../shared/diagnostics";
 import { sha256Hex } from "../shared/hash";
 import { executeResolvedSkillBash, jsonToolResult, skillBashAuditOutcome, skillBashToolResult, skillRuntimeErrorCode } from "../skill-runtime/tools";
 import type { SkillCatalog } from "../skills";
-import { subagentName, type ParentSubagentStatus, type SubagentIdentity, type SubagentReport } from "../subagent/model";
-import type { ParentSubagents, SubagentCaller, SubagentCallerSelection } from "../subagent/parent";
+import { confirmedIdentity, subagentName, summarizeSubagentCancellation, type ParentSubagentStatus, type SubagentCancellation, type SubagentIdentity, type SubagentReport } from "../subagent/model";
+import type { ParentSubagents, SubagentCaller, SubagentCallerSelection, SubagentOrigin } from "../subagent/parent";
 import { isInboundMail, isWeb, isWebAdmin, subagentIdOfReport, targetOf, type InboundRow } from "./model";
 
 export interface ThreadSubagentDeps {
@@ -76,7 +76,28 @@ export class ThreadSubagentRuntime {
     }
     catch (e) { return { text: e instanceof Error ? e.message : "记忆操作失败", error: true }; }
   }
-  async cancelSubagent(id: string): Promise<ParentSubagentStatus | undefined> { await this.deps.initialize(); return this.deps.subagents.cancel(id); }
+  async cancelSubagent(id: string, confirmTimeoutMs?: number): Promise<{ id: string; status: ParentSubagentStatus; cancellation: SubagentCancellation } | undefined> {
+    await this.deps.initialize();
+    return this.deps.subagents.cancelWithDetails(id, confirmTimeoutMs);
+  }
+  async cancelSubagentOperations(id: string, confirmTimeoutMs?: number): Promise<WorkspaceCancelSummary | "no_sandbox"> {
+    await this.deps.initialize();
+    const row = await this.deps.database.get<{ identity_json: string; origin_json: string }>("SELECT identity_json, origin_json FROM subagents WHERE id=?", id);
+    if (!row) return "no_sandbox";
+    const origin = JSON.parse(row.origin_json) as SubagentOrigin;
+    if (!origin.capabilities?.coding) return "no_sandbox";
+    const identity = confirmedIdentity(JSON.parse(row.identity_json) as SubagentIdentity, ownerIds(this.deps.env));
+    const ns = await this.deps.namespace();
+    const isExternal = origin.domain === "external" || !identity.as?.owner;
+    const scope = isExternal ? scopeOf(origin.target) : ns;
+    let sandboxName: string | undefined;
+    if (isExternal) sandboxName = "ext:" + scope;
+    else if (origin.capabilities.sandboxId !== undefined) {
+      sandboxName = (await this.deps.env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner").get(scope, origin.capabilities.sandboxId))?.name;
+    } else sandboxName = subagentName(ns, id);
+    if (!sandboxName) return "no_sandbox";
+    return this.deps.env.SANDBOX.getByName(sandboxName).cancelOperations({ operationPrefix: "sub:" + id + ":", ...(confirmTimeoutMs !== undefined ? { confirmTimeoutMs } : {}) });
+  }
   validateSubagentAccess(id: string): ReturnType<SubagentCapabilityHost["validateSubagentAccess"]> { return this.subagentAccess(id); }
   async subagentAccess(id: string, completed = false) {
     const v = await this.verifiedChild(id, completed); if (!v) return;
@@ -166,6 +187,26 @@ export class ThreadSubagentRuntime {
       return errOut(formatSandboxFailure(code, e));
     }
     if (result.status !== "committed") {
+      if (result.status === "aborted") {
+        const cancellation = summarizeSubagentCancellation("cancelled", {
+          matched: 1,
+          preventedQueued: result.stage === "queued" || result.stage === "setup" ? 1 : 0,
+          abortedInFlight: result.stage === "executing" ? 1 : 0,
+          confirmed: result.confirmation,
+          status: result.confirmation === "confirmed" ? "aborted_confirmed" : "abort_requested_unknown",
+          mayHaveSideEffects: result.mayHaveSideEffects,
+          committingIds: [],
+          committedIds: [],
+          operations: [{ operationId: result.operationId, stage: result.stage, status: result.confirmation === "confirmed" ? "aborted_confirmed" : "abort_requested_unknown", confirmation: result.confirmation, mayHaveSideEffects: result.mayHaveSideEffects }],
+        }, true);
+        logFailure(`subagent_${operation.kind}`, "operation_aborted", undefined, { stage: result.stage, confirmation: result.confirmation, mayHaveSideEffects: result.mayHaveSideEffects });
+        return {
+          isError: true as const,
+          output: [{ type: "text" as const, text: `operation_aborted：${cancellation.message}` }],
+          details: { cancellation },
+          diagnostics: [{ severity: result.mayHaveSideEffects ? "warn" : "info", code: "operation_aborted", message: cancellation.message }],
+        };
+      }
       const code: SandboxFailure = result.status === "failed" ? sandboxFailure(new Error(result.error)) : "operation_unknown";
       const issues = "issues" in result ? result.issues : undefined;
       logFailure(`subagent_${operation.kind}`, code, undefined, { status: result.status }, issues);
@@ -193,7 +234,10 @@ export class ThreadSubagentRuntime {
     if (!await this.deps.env.SUBAGENT.getByName(subagentName(await this.deps.namespace(), id)).agentFileAllowed(n)) throw new Error("delegation_denied");
     return { bytes: await (await this.subagentAttachmentWorkspace(id)).readObject(n), mime: "application/octet-stream", name: n.split("/").at(-1) ?? "file" };
   }
-  async subagentWriteFile(id: string, path: string, content: string | Uint8Array, operationId?: string) { return { bytes: (await (await this.subagentWorkspaceFiles(id)).writeFile(normalizeToolPath(path), content, operationId)).bytes }; }
+  async subagentWriteFile(id: string, path: string, content: string | Uint8Array, operationId?: string) {
+    const scopedOpId = `sub:${id}:${operationId ?? crypto.randomUUID()}`;
+    return { bytes: (await (await this.subagentWorkspaceFiles(id)).writeFile(normalizeToolPath(path), content, scopedOpId)).bytes };
+  }
   async subagentCreateOutputPrefix(id: string, prefix?: string) { return (await this.subagentWorkspaceFiles(id)).createOutputPrefix(prefix); }
   async subagentReadObject(id: string, key: string) { return (await this.subagentWorkspaceFiles(id)).readObject(key); }
   async subagentWriteObject(id: string, key: string, content: string | Uint8Array) { return { bytes: (await (await this.subagentWorkspaceFiles(id)).writeObject(key, content)).bytes }; }
