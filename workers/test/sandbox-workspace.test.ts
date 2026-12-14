@@ -449,6 +449,7 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
       },
     } as unknown as Fetcher;
 
+    const samples: import("../src/sandbox/startup").ColdStart[] = [];
     const mountedDirs: string[] = [];
     const commits: string[] = [];
     let unmounted = 0;
@@ -490,6 +491,12 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
       expect(state).toBeDefined();
     });
 
+    await runInDurableObject(sbx, async inst => {
+      const deps = (inst as unknown as { workspace: { deps: Record<string, unknown> } }).workspace.deps;
+      expect(deps.onColdStart).toBeUndefined();
+      deps.onColdStart = (t: typeof samples[number]) => samples.push(t);
+    });
+
     // Switch default sandbox to layerfs
     expect(await sbx.setStorageMode("layerfs")).toEqual({ storage: "layerfs", reset: false });
     expect(await sbx.storageMode()).toBe("layerfs");
@@ -500,6 +507,10 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     const execOut = await sbx.exec("pwd", { timeoutMs: 5000, operationId: "op-lfs-2" });
     expect(execOut.stdout).toBe("/workspace");
     expect(mountedDirs.length).toBe(1);
+    expect(samples).toHaveLength(1);
+    expect(samples[0]).toMatchObject({ operation: "write", committed: true,
+      phases: { reset: expect.any(Number), credentials: expect.any(Number), mount: expect.any(Number), execute: expect.any(Number), commit: expect.any(Number) } });
+    expect(JSON.stringify(samples)).not.toMatch(/test-store-tok|test-signing-key|notes|persistent/);
     expect(commits.length).toBe(2);
 
     const summary = await createWorkspaceAdminApi({ sandbox: () => sbx }).summary();
@@ -616,7 +627,7 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     expect(skillDirCalls).toEqual(["/workspace/skills/demo"]);
 
     // 5. Verify nativeSandboxClient uses uid:gid 1000:1000 for LayerFS workspace helper calls while keeping 0:0 for privileged/scratch calls
-    const makeHelperHarness = (root: string) => {
+    const makeHelperHarness = (root: string, timing?: unknown) => {
       const execUsers: Array<{ action: string; user: string | undefined }> = [];
       const container: NativeContainer = {
         async exec(cmd, opts) {
@@ -626,7 +637,7 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
           const payload = action === "exec" ? { stdout: "ok\n", stderr: "", code: 0, timedOut: false, truncated: false }
             : action === "resolve" ? inp.scope === "skill-state" ? "/opt/skill-state/state.json" : (inp.path ?? `${root}/a.txt`)
               : action === "readSkillDir" ? { files: [{ path: "SKILL.md", bytes: 4, sha256: "a".repeat(64), text: "body" }], packageHash: "b".repeat(64) }
-                : action === "layerfsMount" ? { mounted: true, path: "/workspace" }
+                : action === "layerfsMount" ? { mounted: true, path: "/workspace", timing }
                   : action === "layerfsCommit" ? { committed: true, commit: "c1" }
                     : action === "layerfsUnmount" ? { unmounted: true }
                       : { cleared: true };
@@ -652,6 +663,11 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     await lfsHarness.client.readSkillStateBlob!("state.json");
     await lfsHarness.client.clearOut!();
     await lfsHarness.client.layerfsMount!({ storeBaseUrl: "https://e.test/_internal/layerfs", storeKey: "0".repeat(32), r2Endpoint: "https://e.test", r2Bucket: "b", r2Prefix: "p", storeToken: "t", r2AccessKey: "k", r2SecretKey: "s" });
+    const config = { timing: true, storeBaseUrl: "https://e.test", storeKey: "a", r2Endpoint: "https://e.test", r2Bucket: "b", r2Prefix: "p", storeToken: "t", r2AccessKey: "k", r2SecretKey: "s" };
+    const timing = { ms: 6, steps: [{ name: "mount", ms: 4, spans: [{ name: "fuse", us: 204 }] }] };
+    const measured = await makeHelperHarness("/workspace", timing).client.layerfsMount!(config);
+    expect(measured.timing).toMatchObject({ ...timing, containerMs: expect.any(Number), execRequestMs: expect.any(Number) });
+    await expect(makeHelperHarness("/workspace", { ...timing, extra: "invalid" }).client.layerfsMount!(config)).rejects.toThrow("sandbox_unavailable");
     await lfsHarness.client.layerfsCommit!("m");
     await lfsHarness.client.layerfsUnmount!();
     expect(lfsHarness.execUsers).toEqual([

@@ -1,3 +1,4 @@
+import type { MountTiming } from "./startup";
 import type { DirectoryBackupRecord } from "@cloudflare/sandbox";
 import { Buffer } from "node:buffer";
 import { imageMime } from "../media/model";
@@ -6,7 +7,7 @@ import { containsSecret } from "../shared/redact";
 
 export const SCRATCH_ROOT = "/scratch", WORKSPACE_ROOT = "/workspace", OUT_ROOT = "/out", SKILL_STATE_ROOT = "/opt/skill-state", SKILL_OUT_ROOT = "/opt/skill-out", EXEC_MAX_TIMEOUT_MS = 120_000, BASH_OUTPUT_MAX_BYTES = 48 * 1024;
 export type WorkspaceStorageKind = "scratch" | "layerfs";
-export type LayerfsMountConfig = { storeBaseUrl: string; storeKey: string; r2Endpoint: string; r2Bucket: string; r2Prefix: string; storeToken: string; r2AccessKey: string; r2SecretKey: string; project?: string; branch?: string };
+export type LayerfsMountConfig = { timing?: boolean; storeBaseUrl: string; storeKey: string; r2Endpoint: string; r2Bucket: string; r2Prefix: string; storeToken: string; r2AccessKey: string; r2SecretKey: string; project?: string; branch?: string };
 export const workspaceRootFor = (storage: WorkspaceStorageKind): string => storage === "layerfs" ? WORKSPACE_ROOT : SCRATCH_ROOT;
 export const workspaceInstanceFor = (storage: WorkspaceStorageKind, scratchInstance?: string): "lite" | "basic" =>
   storage === "layerfs" || scratchInstance === "basic" ? "basic" : "lite";
@@ -126,7 +127,7 @@ export interface SandboxClient {
   skillStateRestore?(snapshot: RuntimeSnapshot, readBlob: (file: RuntimeFile) => Promise<Uint8Array>): Promise<void>;
   readSkillOutBlob?(path: string): Promise<Uint8Array>;
   clearSkillOut?(): Promise<void>;
-  layerfsMount?(config: LayerfsMountConfig): Promise<{ mounted: boolean; path: string }>;
+  layerfsMount?(config: LayerfsMountConfig): Promise<{ mounted: boolean; path: string; timing?: MountTiming }>;
   layerfsCommit?(message: string): Promise<{ committed: boolean; commit?: string | null }>;
   layerfsUnmount?(): Promise<void>;
 }

@@ -46,6 +46,14 @@
 | 工作区与媒体 | `GET/POST /admin/threads/:thread/workspace/resources`、`DELETE /admin/threads/:thread/workspace/resources/:id`、`GET /admin/threads/:thread/workspace`、`PUT /admin/threads/:thread/workspace/storage`、`GET/PUT/DELETE /admin/threads/:thread/workspace/file?key=...`、`POST /admin/threads/:thread/workspace/{reset-runtime,clear-scratch,gc}`、`POST/GET /media/assets/:scope[/:id]` | 隔离沙箱池列举/创建/回收、`/scratch` 与 `layerfs` 存储模式切换、LayerFS 存储回收、`/scratch` 备份查看与清空、`r2://` 持久对象分组查看/在线预览（`inline=1`）/上传编辑/下载/删除、容器停止与私有媒体 |
 | Outlook 与 Joule 邮箱 | `POST /admin/outlook/{start,complete}`、`GET/POST /admin/mailboxes`、`GET /admin/mail/messages[/:id[/raw]]`、`POST /admin/mail/send` | 微软 Outlook 授权绑定，以及 Joule 自有邮箱地址创建、收发历史、`.eml` 下载与发信 |
 
+### LayerFS 冷启动计时
+
+测试环境开启[冷启动采集](DEPLOY.md#线上测试环境)后，使用管理台鉴权请求 `GET /admin/threads/:thread/workspace?sandboxId=...`，查看 `layerfs.lastColdStart`。每个 SandboxDO 只在内存中保存最近一次触发挂载的工作区工具操作。热调用及重放已完成的操作不会覆盖读数。切换存储、回收工作区或 DO 被驱逐后读数消失。不记录命令、路径、凭据或命令输出。
+
+- `startedAt` 是操作入队时的 Unix 毫秒时间。`operation` 为操作种类。`totalMs` 从入队计至工作区操作结束，包括排队和结果保存，不含模型推理。独立记录的 `phases` 含重置、签发凭据、挂载、执行及按需提交。某阶段抛错时标记 `failedAt`，未执行的阶段省略。可选的 `committed` 表示提交助手返回的结果。
+- `phases.mount` 包含容器拉起和挂载助手返回的全过程。`helper.containerMs` 与 `helper.execRequestMs` 是取得容器和发起首次执行的接口耗时。平台可能延后实际启动，不能据此单独计算镜像拉取时间。`helper.ms` 是容器内挂载助手用时，差额还含进程启动与通信。
+- `helper.steps` 按 CLI 顺序记录 `name` 和 `ms`。每步的 `spans` 只记录固定的 `name` 和微秒数 `us`，每步至多 24 条。连通性探测 `probe` 包含并行的 R2 探测和存储检查。daemon 就绪过程可能包含远程打开、本地目录同步和租约。父子耗时、重叠子阶段不能相加。缺失读数不代表零耗时。
+
 ## 3. 代码结构与构建
 
 | 模块 | 职责 |

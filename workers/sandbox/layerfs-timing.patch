@@ -1,0 +1,89 @@
+--- a/control/crates/layerfs-store/src/backend/cloudflare/check.rs
++++ b/control/crates/layerfs-store/src/backend/cloudflare/check.rs
+@@ -2,2 +2,3 @@
+ //! R2 `ListObjectsV2(max-keys=1)`), plus machine attachment/detachment.
++include!("/joule-timing.rs");
+ use super::login;
+@@ -203,2 +204,3 @@
+ fn probe_r2(selection: &CloudflareSelection, deadline: Instant) -> Result<()> {
++    let _joule_r2 = JouleSpan::start("r2");
+     let client = S3Client::new(s3_config(selection))
+@@ -249,2 +251,3 @@
+     }
++    let _joule_probe = JouleSpan::start("probe");
+     let mut bounded = selection.clone();
+@@ -257,3 +260,6 @@
+         let mut worker = WorkerProbe::new(&bounded);
++        let joule_health = JouleSpan::start("health");
+         let health = worker.check_health(deadline);
++        drop(joule_health);
++        let joule_discover = JouleSpan::start("discover");
+         let binding = if health.is_ok() {
+@@ -263,2 +269,3 @@
+         };
++        drop(joule_discover);
+         let r2 = match r2_handle {
+--- a/engine/crates/layerfs-persistence/src/config/cloudflare.rs
++++ b/engine/crates/layerfs-persistence/src/config/cloudflare.rs
+@@ -2,2 +2,3 @@
+ //! handle composition over Durable Object catalog + R2 pack storage.
++include!("/joule-timing.rs");
+ use crate::backend::{
+@@ -351,2 +352,3 @@
+         }
++        let joule_open = JouleSpan::start("open");
+         let open_reply = client
+@@ -354,2 +356,3 @@
+             .map_err(DoError::into_persistence)?;
++        drop(joule_open);
+         let meta = OpenMetadata::from_open_json(&open_reply)?;
+@@ -371,2 +374,3 @@
+
++        let joule_catalog = JouleSpan::start("catalog");
+         let catalog = Arc::new(LocalCatalog::open_or_rehydrate(
+@@ -376,2 +380,3 @@
+         )?);
++        drop(joule_catalog);
+         let cache = Arc::new(PackCache::open(
+@@ -397,2 +402,3 @@
+         let lease = writable.then(|| {
++            let _joule_lease = JouleSpan::start("lease");
+             LeaseHandle::start(
+--- a/control/crates/layerfs-workspace/src/machine/serve.rs
++++ b/control/crates/layerfs-workspace/src/machine/serve.rs
+@@ -12,2 +12,3 @@
+ //! place of the path, [`by_name`]).
++include!("/joule-timing.rs");
+ use super::values;
+@@ -143,2 +144,3 @@
+     let k = workspaces.unwrap_or(WORKSPACES);
++    let joule_daemon = JouleSpan::start("daemon");
+     let (state, _) = layerfs_sandbox::route::place::place(host, k, force).map_err(|refusal| {
+@@ -149,2 +151,3 @@
+     })?;
++    drop(joule_daemon);
+     let held = (workspaces_now.iter())
+--- a/engine/crates/layerfs-daemon/src/workspace/route/dispatch.rs
++++ b/engine/crates/layerfs-daemon/src/workspace/route/dispatch.rs
+@@ -1,2 +1,3 @@
+ //! Explicit control operations with short local admission and original receipts.
++include!("/joule-timing.rs");
+ use super::super::{
+@@ -240,2 +241,3 @@
+         }
++        let joule_bind = JouleSpan::start("bind");
+         let bound = match crate::telemetry::phase(timing, "store.bind", || match intent {
+@@ -273,2 +275,3 @@
+         };
++        drop(joule_bind);
+         let token = WorkspaceToken {
+--- a/engine/crates/layerfs-daemon/src/workspace/fuse/attach.rs
++++ b/engine/crates/layerfs-daemon/src/workspace/fuse/attach.rs
+@@ -1,2 +1,3 @@
+ //! One kernel Attach: engine mount owner, the mount's request owner, then a serving session.
++include!("/joule-timing.rs");
+ use super::{
+@@ -73,2 +74,3 @@
+         let outcome = match crate::telemetry::phase(timing, "kernel.attach", || {
++            let _joule_fuse = JouleSpan::start("fuse");
+             self.attach_admitted(&serving, (token, name, target), &workspace, writeback)

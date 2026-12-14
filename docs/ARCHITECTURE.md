@@ -34,6 +34,7 @@
 | `SubagentDO` | 子任务独立执行、心跳与结束 14 天后清理 |
 | `SandboxDO` + R2 | 按需编码容器（默认 `scratch` 模式用 `workers/sandbox/Dockerfile`，生产规格为 `lite`，测试档案为 `basic`，空闲 3 分钟停止，`/scratch` 48 小时压缩备份；可选 `layerfs` 模式用 `workers/sandbox/Dockerfile.layerfs` `basic` 规格将 LayerFS FUSE 挂载于 `/workspace`，经 `/_internal/layerfs/*` 与 `LAYERFS_STORE` Service Binding 永久持久化，无 48 小时过期）、`/out` 自动导出与 `r2://` 持久对象 |
 | `CloudflareWorkspaceResourcesDO` | 显式 Cloudflare 工作区资源登记与分配 |
+测试环境的 SandboxDO 在内存中保留本工作区最近一次 [LayerFS 冷启动计时](ADMIN-CONSOLE.md#layerfs-冷启动计时)，不新增持久化表。
 
 ## 4. 执行恢复、查询隔离与模型出站
 
