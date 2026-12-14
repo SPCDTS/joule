@@ -98,6 +98,10 @@ export class ThreadDO extends DurableObject<Env> {
     db: this.database, env: this.env, ctx: this.ctx, thread: () => this.namespace(), wake: i => this.queueInput(i), wakeBy: at => this.wakeBy(at), audit: (k, d) => this.audit(k, d),
     communicate: (to, text, seed, id, childModel, childSteer) => this.subagentHost.sendAgentMessage({ to, text, ...(childModel ? { childModel } : {}), ...(childSteer ? { childSteer: true as const } : {}) }, seed, undefined, id),
     cancelWorkspace: (id, confirmTimeoutMs) => this.subagentHost.cancelSubagentOperations(id, confirmTimeoutMs),
+    cleanupWorkspaceOnFailedSpawn: (id, caps, init) => this.subagentHost.cleanupWorkspaceOnFailedSpawn(id, caps, init),
+    diffWorkspace: id => this.subagentHost.diffSubagentWorkspace(id),
+    mergeWorkspace: (id, opts) => this.subagentHost.mergeSubagentWorkspace(id, opts),
+    reclaimWorkspace: (id, opts) => this.subagentHost.reclaimSubagentWorkspace(id, opts),
   });
   private readonly deliveryHost = new ThreadDeliveryHost({ env: this.env, ctx: this.ctx, database: this.database, initialize: () => this.initialize(), namespace: () => this.namespace(), sessionGeneration: () => this.sessionGeneration(), resolvePolicyPrincipal: (i, o) => this.policy.resolvePolicyPrincipal(i, o) });
   private readonly policy: ThreadPolicy = new ThreadPolicy({ env: this.env, database: this.database, namespace: () => this.namespace(), sessionGeneration: () => this.sessionGeneration(), loadToolPolicy: f => this.loadToolPolicy(f), subagentAccess: (id, c) => this.subagentHost.subagentAccess(id, c), subagentReportSource: i => this.subagentHost.subagentReportSource(i) });
@@ -127,8 +131,9 @@ export class ThreadDO extends DurableObject<Env> {
         mail_meta: "TEXT",
         coalesced_into: "TEXT",
       })) if (!inCols.has(name)) await tx.exec(`ALTER TABLE inbound ADD COLUMN ${name} ${def}`);
-      const subCols = await cols("subagents"), outCols = await cols("outbox");
+      const subCols = await cols("subagents"), outCols = await cols("outbox"), subWsCols = await cols("subagent_workspaces");
       for (const [n, d] of [["summary", "TEXT"], ["mission_id", "TEXT"], ["revoked", "INTEGER NOT NULL DEFAULT 0"], ["last_watch_at", "INTEGER"], ["last_progress_at", "INTEGER"], ["watch_alert_at", "INTEGER"], ["watch_seq", "INTEGER NOT NULL DEFAULT 0"], ["cancel_detail_json", "TEXT"]] as const) if (!subCols.has(n)) await tx.exec(`ALTER TABLE subagents ADD COLUMN ${n} ${d}`);
+      if (subWsCols.size > 0 && !subWsCols.has("parent_branch")) await tx.exec("ALTER TABLE subagent_workspaces ADD COLUMN parent_branch TEXT");
       for (const [n, d] of [["turn_id", "TEXT"], ["delivery_id", "TEXT"], ["input_id", "TEXT"]] as const) if (!outCols.has(n)) await tx.exec(`ALTER TABLE outbox ADD COLUMN ${n} ${d}`);
       if (!(await cols("web_outputs")).has("assets_json")) await tx.exec("ALTER TABLE web_outputs ADD COLUMN assets_json TEXT NOT NULL DEFAULT '[]'");
       await tx.exec(`CREATE UNIQUE INDEX IF NOT EXISTS outbox_delivery ON outbox(delivery_id); CREATE INDEX IF NOT EXISTS outgoing_intents_input ON outgoing_intents(input_id); CREATE INDEX IF NOT EXISTS inbound_turn ON inbound(turn_id); CREATE INDEX IF NOT EXISTS outbox_turn ON outbox(turn_id); CREATE INDEX IF NOT EXISTS inbound_platform ON inbound(platform_message_id,user_id,chat_kind,chat_id); CREATE INDEX IF NOT EXISTS outbox_message ON outbox(message_id); CREATE INDEX IF NOT EXISTS events_kind_at ON events(kind, at DESC); CREATE INDEX IF NOT EXISTS inbound_status_channel ON inbound(status, reply_channel); CREATE INDEX IF NOT EXISTS inbound_web_recent ON inbound(received_at DESC, message_id DESC) WHERE reply_channel='web' AND kind='message'; CREATE INDEX IF NOT EXISTS web_outputs_at ON web_outputs(at DESC, id DESC);`);
@@ -161,6 +166,7 @@ export class ThreadDO extends DurableObject<Env> {
     return { ...await modelHistory(this.database, cursor), busy: !!await this.database.get("SELECT 1 FROM inbound WHERE status='queued' AND revoked=0 LIMIT 1"), compacting: !!hasTasks && !!await this.database.get("SELECT 1 FROM pi_tasks WHERE kind='pi.compaction' AND status!='terminal' LIMIT 1") };
   }
   async subagentList() { await this.initialize(); return (await this.subagents.list()).map(i => ({ ...i, lastActiveAt: Math.max(i.createdAt, i.lastReportAt ?? 0, i.endedAt ?? 0) })); }
+  async markSandboxReclaimed(sandboxId: string) { await this.initialize(); await this.subagents.markSandboxReclaimed(sandboxId); }
   async subagentHistory(id: string, cursor?: string) {
     await this.initialize();
     const child = await this.database.get<{ ended_at: number | null }>("SELECT ended_at FROM subagents WHERE id=?", id);

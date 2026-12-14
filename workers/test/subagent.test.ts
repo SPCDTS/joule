@@ -22,6 +22,11 @@ import {
   twoModels,
   fakeRemote,
 } from "./helpers";
+import { createRegistry } from "@earendil-works/pi-durable";
+import { installDelegatedCapabilities } from "../src/mcp/delegated";
+import { workspaceExecutionEnv } from "../src/sandbox/execution-env";
+import { sha256Hex } from "../src/shared/hash";
+import { createSubagentCapabilityHost } from "../src/mcp/delegated";
 import { ModelAlarm } from "../src/models";
 import { toolNames } from "../src/mcp/config";
 import { SandboxDO } from "../src/sandbox/do";
@@ -1375,6 +1380,567 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
       expect(await env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner").delete("owner", isoResource.id)).toMatchObject({ deleted: true });
     } finally {
       hold.open();
+    }
+  });
+
+  it("supports sandbox='branch' & 'snapshot' with shared/isolated placements, diff, merge conflicts, remount, and reclaim/sandbox_delete guards", async () => {
+    const hold = gate();
+    fakeRemote();
+    twoModels([], [{ text: "branch ok", after: hold.promise }, { text: "snap ok", after: hold.promise }, { text: "iso branch ok", after: hold.promise }]);
+    await login();
+    await seedThreadInput("owner", 10000001, 901);
+
+    const resourcesDo = env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner");
+    const parentResource = await resourcesDo.create("owner", "layerfs-parent-branch", { label: "repo", storage: "layerfs" });
+    const parentSbx = env.SANDBOX.getByName(parentResource.name);
+    const stackId = "31" + "cc".repeat(16);
+
+    const branchHeads: Record<string, string | null> = { work: "c_work_base" };
+    const mounts = new Map<string, { mountPath: string; branch: string; readOnly: boolean }>();
+    const filesByPath = new Map<string, string>();
+    const remountBranches: string[] = [];
+    const removedBranches: string[] = [];
+    let parentDirty = true;
+    let mergeMode: "conflict" | "merged" = "conflict";
+
+    const mockStore = {
+      async fetch(req: RequestInfo | URL) {
+        const u = new URL(typeof req === "string" ? req : req instanceof URL ? req.href : req.url);
+        if (u.pathname.endsWith("/v1/open")) {
+          return Response.json({
+            sync: {
+              reset_required: false,
+              entries: [{ seq: 1, kind: "initialize_layerstack", payload: { layer_stack: { id: stackId, name: "workspace" } } }],
+              has_more: false,
+            },
+          });
+        }
+        return Response.json({ entries: [], has_more: false });
+      },
+    };
+    const lfsEnv = {
+      LAYERFS_STORE: mockStore,
+      LAYERFS_STORE_TOKEN: "tok",
+      LAYERFS_SIGNING_KEY: "a".repeat(64),
+      PUBLIC_ORIGIN: "https://joule.test",
+    };
+
+    const makeRuntime = (opts: { mountKey: string; mountName: string; rootPath: string; readOnly: boolean }) => ({
+      ...sandboxRuntimeFixture().client,
+      async layerfsMount(cfg: { branch?: string; mountName?: string; mountPath?: string; readOnly?: boolean }) {
+        mounts.set(cfg.mountName ?? opts.mountName, {
+          mountPath: cfg.mountPath ?? opts.rootPath,
+          branch: cfg.branch ?? "work",
+          readOnly: Boolean(cfg.readOnly),
+        });
+        return { mounted: true as const, path: cfg.mountPath ?? opts.rootPath };
+      },
+      async layerfsCommit(_msg: string, cOpts?: { mountName?: string; readOnly?: boolean }) {
+        if (cOpts?.readOnly || opts.readOnly) return { status: "skipped" as const, committed: false, commit: null };
+        const mName = cOpts?.mountName ?? opts.mountName;
+        const m = mounts.get(mName);
+        if (m?.branch === "work") parentDirty = false;
+        if (m) branchHeads[m.branch] = `c_${m.branch}_next`;
+        return { status: "committed" as const, committed: true, commit: m ? (branchHeads[m.branch] ?? "c_new") : "c_new" };
+      },
+      async layerfsUnmount(uOpts?: { mountName?: string }) {
+        if (uOpts?.mountName) mounts.delete(uOpts.mountName);
+      },
+      async layerfsRemount(cfg: { branch?: string }) {
+        if (cfg.branch) remountBranches.push(cfg.branch);
+        return { mounted: true as const, path: "/workspace" };
+      },
+      async layerfsBranchStatus(sOpts: { branch: string; mountName?: string }) {
+        return {
+          project: "workspace",
+          branch: sOpts.branch,
+          headCommit: branchHeads[sOpts.branch] ?? null,
+          baseLayer: "layer_0",
+          mounted: mounts.has(sOpts.mountName ?? opts.mountName),
+          dirty: sOpts.branch === "work" ? parentDirty : false,
+          changesCount: sOpts.branch === "work" && parentDirty ? 1 : 0,
+          branchMoved: false,
+          mountName: sOpts.mountName ?? opts.mountName,
+        };
+      },
+      async layerfsBranchFork(fOpts: { branch: string; baselineCommit?: string }) {
+        branchHeads[fOpts.branch] = fOpts.baselineCommit ?? branchHeads.work ?? "c_work_base";
+        return { branch: fOpts.branch, commit: branchHeads[fOpts.branch] ?? null, base: branchHeads.work ?? null, outcome: "forked" as const };
+      },
+      async layerfsBranchDiff(dOpts: { ref: string; from?: string }) {
+        return {
+          from: dOpts.from ?? "c_work_base",
+          to: branchHeads[dOpts.ref] ?? null,
+          items: dOpts.ref.startsWith("sn-") ? [] : [{ path: "src/feature.ts", change: "modified" }],
+          nextCursor: null,
+        };
+      },
+      async layerfsBranchMerge(mOpts: { into: string }) {
+        if (mergeMode === "conflict") {
+          return {
+            status: "conflict" as const,
+            branch: mOpts.into,
+            mergeBase: "c_work_base",
+            paths: ["src/feature.ts"],
+            total: 1,
+            conflicts: [{ path: "src/feature.ts", kind: "content" }],
+          };
+        }
+        const commit = "c_merged_parent";
+        branchHeads[mOpts.into] = commit;
+        return { status: "merged" as const, branch: mOpts.into, commit, overwritten: [], overwrittenCount: 0 };
+      },
+      async layerfsBranchRemove(rOpts: { branch: string }) {
+        removedBranches.push(rOpts.branch);
+        delete branchHeads[rOpts.branch];
+        return { removed: true, branch: rOpts.branch };
+      },
+      async writeFile(p: string, data: string | Uint8Array) {
+        if (opts.readOnly) throw new Error("readonly_workspace");
+        const txt = typeof data === "string" ? data : new TextDecoder().decode(data);
+        filesByPath.set(p, txt);
+        return { bytes: txt.length };
+      },
+      async readFile(p: string) {
+        return { text: filesByPath.get(p) ?? "ok", startLine: 1, endLine: 1, totalLines: 1 };
+      },
+    });
+
+    await runInDurableObject(parentSbx, inst => {
+      Object.assign((inst as unknown as { env: Record<string, unknown> }).env, lfsEnv);
+      const internal = inst as unknown as {
+        client: unknown;
+        isContainerReady: () => boolean;
+        createSubClient: (rec: { mountKey: string; mountName: string; mountPath: string; readOnly: boolean }) => unknown;
+        workspace: { deps: Record<string, unknown> };
+      };
+      const def = makeRuntime({ mountKey: "default", mountName: "ws", rootPath: "/workspace", readOnly: false });
+      internal.client = def;
+      internal.isContainerReady = () => mounts.has("ws");
+      internal.createSubClient = rec => makeRuntime({ mountKey: rec.mountKey, mountName: rec.mountName, rootPath: rec.mountPath, readOnly: rec.readOnly });
+      internal.workspace.deps.runtime = def;
+      internal.workspace.deps.runtimeReady = () => mounts.has("ws");
+      internal.workspace.deps.resetRuntime = async () => { mounts.delete("ws"); return true; };
+    });
+    await parentSbx.setStorageMode("layerfs");
+    mounts.set("ws", { mountPath: "/workspace", branch: "work", readOnly: false });
+
+    // Pre-wire expected isolated child SandboxDO for task-iso-branch
+    const isoSeed = "conv:branch-suite:task-iso-branch";
+    const isoOpId = "sub-" + sha256Hex(`owner:${isoSeed}`).slice(0, 48);
+    const isoChildName = "resource:" + sha256Hex(`owner:create:${isoOpId}`);
+    await runInDurableObject(env.SANDBOX.getByName(isoChildName), inst => {
+      Object.assign((inst as unknown as { env: Record<string, unknown> }).env, lfsEnv);
+      const internal = inst as unknown as {
+        client: unknown;
+        workspace: { deps: Record<string, unknown> };
+      };
+      const def = makeRuntime({ mountKey: "default", mountName: "ws", rootPath: "/workspace", readOnly: false });
+      internal.client = def;
+      internal.workspace.deps.runtime = def;
+      internal.workspace.deps.runtimeReady = () => true;
+    });
+
+    let branchId = "";
+    let snapId = "";
+    let isoBranchSubId = "";
+    let isoBranchSbxId = "";
+    const outDir = await runInDurableObject(thread("owner"), async inst => {
+      const host = inst as unknown as {
+        database: { get<T>(sql: string, ...args: unknown[]): Promise<T | undefined> };
+        subagents: ParentSubagents;
+        subagentHost: ThreadSubagentRuntime;
+      };
+      Object.assign((host.subagentHost as unknown as { deps: { env: Record<string, unknown> } }).deps.env, lfsEnv);
+      const inbound = await host.database.get<Record<string, unknown>>("SELECT * FROM inbound ORDER BY rowid DESC LIMIT 1");
+      const mkApi = (taskId: string) => ({ conversationId: "conv:branch-suite", taskId } as unknown as Parameters<ReturnType<ParentSubagents["tool"]>["execute"]>[1]);
+      const ctx = {} as unknown as Parameters<ReturnType<ParentSubagents["tool"]>["execute"]>[2];
+      const callerFn: Parameters<ParentSubagents["tool"]>[0] = (_api, _c, sel) => host.subagentHost.subagentCaller(inbound as never, sel);
+      const tool = host.subagents.tool(callerFn, async () => ({ provider: "faux", id: "test" }));
+
+      // 1) Shared branch spawn when parent is dirty + autoCommit=false -> baselineDirtyParent warning
+      const resBranch = await tool.execute({
+        action: "spawn",
+        task: "在独立分支修改 feature.ts",
+        summary: "分支并行开发",
+        sandboxId: parentResource.id,
+        sandbox: "branch",
+        sandboxPlacement: "shared",
+      }, mkApi("task-branch-1"), ctx);
+      branchId = idOf((resBranch.output?.[0] as { text: string }).text);
+      expect((resBranch.output?.[0] as { text: string }).text).toContain("父工作区存在未提交改动");
+
+      // Idempotent replay with same taskId must reuse same branch without creating duplicate
+      const resReplay = await tool.execute({
+        action: "spawn",
+        task: "在独立分支修改 feature.ts",
+        summary: "分支并行开发",
+        sandboxId: parentResource.id,
+        sandbox: "branch",
+        sandboxPlacement: "shared",
+      }, mkApi("task-branch-1"), ctx);
+      expect(idOf((resReplay.output?.[0] as { text: string }).text)).toBe(branchId);
+
+      // 2) Snapshot spawn with autoCommit=true cleans parent dirty first, strips write/edit tools & blocks writes
+      const resSnap = await tool.execute({
+        action: "spawn",
+        task: "只读审阅仓库快照",
+        summary: "只读快照审阅",
+        sandboxId: parentResource.id,
+        sandbox: "snapshot",
+        autoCommit: true,
+      }, mkApi("task-snap-1"), ctx);
+      snapId = idOf((resSnap.output?.[0] as { text: string }).text);
+      expect(parentDirty).toBe(false);
+
+      const snapAccess = await host.subagentHost.validateSubagentAccess(snapId);
+      expect(snapAccess?.capabilities.readOnly).toBe(true);
+      expect(snapAccess?.capabilities.mountPath).toMatch(/^\/workspaces\/m\/[a-f0-9]{12}$/);
+
+      const reg = createRegistry();
+      const del = installDelegatedCapabilities(reg, createSubagentCapabilityHost(() => host.subagentHost), snapId, snapAccess!.capabilities);
+      const delegatedNames = reg.snapshot().tools().map(t => t.tool.name);
+      expect(delegatedNames).toContain("bash");
+      expect(delegatedNames).toContain("read");
+      expect(delegatedNames).not.toContain("write");
+      expect(delegatedNames).not.toContain("edit");
+      await del.close();
+
+      const snapWriteRes = await host.subagentHost.subagentCoding(snapId, { kind: "write", operationId: "w-snap", path: "nope.txt", content: "x" });
+      expect(snapWriteRes.isError).toBe(true);
+      expect((snapWriteRes.output?.[0] as { text: string }).text).toContain("readonly_workspace");
+      await expect(host.subagentHost.subagentWriteFile(snapId, "nope.txt", "x")).rejects.toThrow("readonly_workspace");
+      const snapEnv = workspaceExecutionEnv({
+        id: "test:snap",
+        cwd: snapAccess!.capabilities.mountPath,
+        readOnly: true,
+        files: async () => ({
+          readBlob: p => host.subagentHost.subagentReadBlob(snapId, p),
+          writeFile: (p, c, op) => host.subagentHost.subagentWriteFile(snapId, p, c, op),
+          createOutputPrefix: p => host.subagentHost.subagentCreateOutputPrefix(snapId, p),
+          readObject: k => host.subagentHost.subagentReadObject(snapId, k),
+          writeObject: (k, c) => host.subagentHost.subagentWriteObject(snapId, k, c),
+        }),
+      });
+      const envWrite = await snapEnv.writeFile("nope.txt", "x", {} as never);
+      expect(envWrite.ok).toBe(false);
+
+      // Branch child CAN write in its submount!
+      const branchWriteRes = await host.subagentHost.subagentCoding(branchId, { kind: "write", operationId: "w-branch", path: "src/feature.ts", content: "v2" });
+      expect(branchWriteRes.isError).not.toBe(true);
+      const branchAccess = await host.subagentHost.validateSubagentAccess(branchId);
+      expect(filesByPath.get(`${branchAccess!.capabilities.mountPath}/src/feature.ts`)).toBe("v2");
+
+      // 3) Isolated placement branch spawn allocates child SandboxResource with parentSandboxId
+      const resIsoBranch = await tool.execute({
+        action: "spawn",
+        task: "独立容器运行分支任务",
+        summary: "独立容器分支",
+        sandboxId: parentResource.id,
+        sandbox: "branch",
+        sandboxPlacement: "isolated",
+      }, mkApi("task-iso-branch"), ctx);
+      isoBranchSubId = idOf((resIsoBranch.output?.[0] as { text: string }).text);
+      const isoWs = await host.subagents.workspaceOf(isoBranchSubId);
+      expect(isoWs?.placement).toBe("isolated");
+      expect(isoWs?.parentSandboxId).toBe(parentResource.id);
+      isoBranchSbxId = isoWs!.sandboxId!;
+
+      // While running, merge & reclaim are refused
+      const mergeRunning = await tool.execute({ action: "merge", id: branchId }, mkApi("m-run"), ctx);
+      expect(mergeRunning.isError).toBe(true);
+      const reclaimRunning = await tool.execute({ action: "reclaim", id: branchId, force: true }, mkApi("r-run"), ctx);
+      expect(reclaimRunning.isError).toBe(true);
+
+      // diff works even while running
+      const diffRes = await tool.execute({ action: "diff", id: branchId }, mkApi("diff-1"), ctx);
+      expect(diffRes.isError).not.toBe(true);
+      expect((diffRes.output?.[0] as { text: string }).text).toContain("src/feature.ts");
+
+      return { toolApiReady: true };
+    });
+    expect(outDir.toolApiReady).toBe(true);
+
+    // Admin DELETE parent resource MUST return 409 sandbox_in_use while branches/snapshots exist
+    const delParentBusy = await admin("DELETE", `/admin/threads/owner/workspace/resources/${parentResource.id}`);
+    expect(delParentBusy.status).toBe(409);
+    expect(await delParentBusy.json()).toEqual({ error: "sandbox_in_use" });
+
+    // Cancel children cleanly (so they end cleanly without waiting for model turn loop)
+    expect(await (await admin("POST", `/admin/subagents/${branchId}/cancel?thread=owner`)).json()).toMatchObject({ status: "cancelled" });
+    expect(await (await admin("POST", `/admin/subagents/${snapId}/cancel?thread=owner`)).json()).toMatchObject({ status: "cancelled" });
+    expect(await (await admin("POST", `/admin/subagents/${isoBranchSubId}/cancel?thread=owner`)).json()).toMatchObject({ status: "cancelled" });
+
+    // Finish merge / reclaim checks in ThreadDO
+    await runInDurableObject(thread("owner"), async inst => {
+      const host = inst as unknown as {
+        database: { get<T>(sql: string, ...args: unknown[]): Promise<T | undefined> };
+        subagents: ParentSubagents;
+        subagentHost: ThreadSubagentRuntime;
+      };
+      const inbound = await host.database.get<Record<string, unknown>>("SELECT * FROM inbound ORDER BY rowid DESC LIMIT 1");
+      const mkApi = (taskId: string) => ({ conversationId: "conv:branch-suite", taskId } as unknown as Parameters<ReturnType<ParentSubagents["tool"]>["execute"]>[1]);
+      const ctx = {} as unknown as Parameters<ReturnType<ParentSubagents["tool"]>["execute"]>[2];
+      const callerFn: Parameters<ParentSubagents["tool"]>[0] = (_api, _c, sel) => host.subagentHost.subagentCaller(inbound as never, sel);
+      const tool = host.subagents.tool(callerFn, async () => ({ provider: "faux", id: "test" }));
+
+      // Reclaim unmerged branch with changes refused unless force=true
+      const reclaimUnmerged = await tool.execute({ action: "reclaim", id: branchId }, mkApi("rec-unmerged"), ctx);
+      expect(reclaimUnmerged.isError).toBe(true);
+      expect((reclaimUnmerged.output?.[0] as { text: string }).text).toContain("未合并");
+
+      // Parent dirty refuses merge; conflict sets mergeStatus='conflict'; clean merged updates status and remounts
+      parentDirty = true;
+      const mergeDirty = await tool.execute({ action: "merge", id: branchId }, mkApi("m-dirty"), ctx);
+      expect(mergeDirty.isError).toBe(true);
+      expect((mergeDirty.output?.[0] as { text: string }).text).toContain("未提交修改");
+
+      parentDirty = false;
+      mergeMode = "conflict";
+      const mergeConflict = await tool.execute({ action: "merge", id: branchId }, mkApi("m-conflict"), ctx);
+      expect(mergeConflict.isError).toBe(true);
+      expect((await host.subagents.workspaceOf(branchId))?.mergeStatus).toBe("conflict");
+
+      mergeMode = "merged";
+      const mergeOk = await tool.execute({ action: "merge", id: branchId }, mkApi("m-ok"), ctx);
+      expect(mergeOk.isError).not.toBe(true);
+      expect((await host.subagents.workspaceOf(branchId))?.mergeStatus).toBe("merged");
+      expect(remountBranches).toContain("work");
+
+      // After merge, reclaim succeeds!
+      const reclaimBranch = await tool.execute({ action: "reclaim", id: branchId }, mkApi("rec-ok"), ctx);
+      expect(reclaimBranch.isError).not.toBe(true);
+      expect((await host.subagents.workspaceOf(branchId))?.reclaimStatus).toBe("reclaimed");
+
+      // Reclaim blocked_pinned snapshot fails without force, succeeds with force
+      await host.subagents.updateWorkspace(snapId, { reclaimStatus: "blocked_pinned" });
+      const reclaimPinned = await tool.execute({ action: "reclaim", id: snapId }, mkApi("rec-pin-fail"), ctx);
+      expect(reclaimPinned.isError).toBe(true);
+      expect((reclaimPinned.output?.[0] as { text: string }).text).toContain("blocked_pinned");
+      const reclaimPinnedForce = await tool.execute({ action: "reclaim", id: snapId, force: true }, mkApi("rec-pin-ok"), ctx);
+      expect(reclaimPinnedForce.isError).not.toBe(true);
+
+      // Force-reclaim unmerged isolated branch cleans both child branch and isolated resource
+      const reclaimIsoForce = await tool.execute({ action: "reclaim", id: isoBranchSubId, force: true }, mkApi("rec-iso-force"), ctx);
+      expect(reclaimIsoForce.isError).not.toBe(true);
+    });
+    expect(await resourcesDo.get("owner", isoBranchSbxId)).toBeNull();
+
+    // Parent sandbox STILL protected while un-reclaimed children existed, now deletable once all reclaimed!
+    try {
+      const delParentOk = await admin("DELETE", `/admin/threads/owner/workspace/resources/${parentResource.id}`);
+      expect(delParentOk.status).toBe(200);
+    } finally {
+      hold.open();
+    }
+  });
+
+  it("blocks merge and reclaim with blocked_unknown when cancel ends with unknown confirmation, and unblocks on confirm or force", async () => {
+    const hold = gate();
+    fakeRemote();
+    twoModels([], [
+      { text: "slow child 1", after: hold.promise },
+      { text: "slow child 2", after: hold.promise },
+    ]);
+    await login();
+    await seedThreadInput("owner", 10000001, 902);
+
+    const resourcesDo = env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner");
+    const parentResource = await resourcesDo.create("owner", "layerfs-unknown-guard", { label: "unk-repo", storage: "layerfs" });
+    const parentSbx = env.SANDBOX.getByName(parentResource.name);
+    const stackId = "31" + "dd".repeat(16);
+    let commitThrow = false;
+    let commitGateEntered = false;
+    let releaseCommit: () => void = () => {};
+    let abortThrow = true;
+    let execEntered = false;
+    let releaseExec: () => void = () => {};
+    const mounts = new Map<string, boolean>();
+    const lfsEnv = {
+      LAYERFS_STORE: {
+        async fetch(req: RequestInfo | URL) {
+          const u = new URL(typeof req === "string" ? req : req instanceof URL ? req.href : req.url);
+          if (u.pathname.endsWith("/v1/open")) {
+            return Response.json({
+              sync: {
+                reset_required: false,
+                entries: [{ seq: 1, kind: "initialize_layerstack", payload: { layer_stack: { id: stackId, name: "workspace" } } }],
+                has_more: false,
+              },
+            });
+          }
+          return Response.json({ entries: [], has_more: false });
+        },
+      },
+      LAYERFS_STORE_TOKEN: "tok",
+      LAYERFS_SIGNING_KEY: "a".repeat(64),
+      PUBLIC_ORIGIN: "https://joule.test",
+    };
+
+    const makeRt = () => ({
+      ...sandboxRuntimeFixture().client,
+      async layerfsMount(cfg: { mountName?: string; mountPath?: string }) {
+        mounts.set(cfg.mountName ?? "ws", true);
+        return { mounted: true as const, path: cfg.mountPath ?? "/workspace" };
+      },
+      async layerfsCommit() {
+        if (commitThrow) {
+          commitGateEntered = true;
+          await new Promise<void>(resolve => { releaseCommit = resolve; });
+        }
+        return { status: "committed" as const, committed: true, commit: "c_next" };
+      },
+      async layerfsUnmount() {},
+      async layerfsBranchStatus(s: { branch: string; mountName?: string }) {
+        return { project: "workspace", branch: s.branch, headCommit: "c_0", baseLayer: "l0", mounted: true, dirty: false, changesCount: 0, branchMoved: false, mountName: s.mountName ?? "ws" };
+      },
+      async layerfsBranchFork(f: { branch: string }) { return { branch: f.branch, commit: "c_0", base: "c_0", outcome: "forked" as const }; },
+      async layerfsBranchDiff() { return { from: "c_0", to: "c_next", items: [{ path: "x.ts", change: "modified" }], nextCursor: null }; },
+      async layerfsBranchMerge(m: { into: string }) { return { status: "merged" as const, branch: m.into, commit: "c_m", overwritten: [], overwrittenCount: 0 }; },
+      async layerfsBranchRemove(r: { branch: string }) { return { removed: true, branch: r.branch }; },
+      async exec() {
+        execEntered = true;
+        await new Promise<void>(resolve => { releaseExec = resolve; });
+        return { stdout: "done", stderr: "", code: 0, timedOut: false, truncated: false };
+      },
+      async abortExec() {
+        if (abortThrow) throw new Error("sandbox_unavailable");
+        releaseExec();
+        return { status: "killed" as const, confirmed: true };
+      },
+    });
+
+    await runInDurableObject(parentSbx, inst => {
+      Object.assign((inst as unknown as { env: Record<string, unknown> }).env, lfsEnv);
+      const internal = inst as unknown as {
+        client: unknown;
+        isContainerReady: () => boolean;
+        createSubClient: () => unknown;
+        workspace: { deps: Record<string, unknown> };
+      };
+      const def = makeRt();
+      internal.client = def;
+      internal.isContainerReady = () => true;
+      internal.createSubClient = makeRt;
+      internal.workspace.deps.runtime = def;
+      internal.workspace.deps.runtimeReady = () => true;
+    });
+    await parentSbx.setStorageMode("layerfs");
+
+    let subId = "";
+    let subForceId = "";
+    let inbound: Record<string, unknown> | undefined;
+    let codingPromise: Promise<unknown> | undefined;
+    let execPromise: Promise<unknown> | undefined;
+    try {
+      await runInDurableObject(thread("owner"), async inst => {
+        const host = inst as unknown as {
+          database: { get<T>(sql: string, ...args: unknown[]): Promise<T | undefined> };
+          subagents: ParentSubagents;
+          subagentHost: ThreadSubagentRuntime;
+        };
+        Object.assign((host.subagentHost as unknown as { deps: { env: Record<string, unknown> } }).deps.env, lfsEnv);
+        inbound = await host.database.get<Record<string, unknown>>("SELECT * FROM inbound ORDER BY rowid DESC LIMIT 1");
+        const mkApi = (taskId: string) => ({ conversationId: "conv:unk-suite", taskId } as unknown as Parameters<ReturnType<ParentSubagents["tool"]>["execute"]>[1]);
+        const ctx = {} as unknown as Parameters<ReturnType<ParentSubagents["tool"]>["execute"]>[2];
+        const callerFn: Parameters<ParentSubagents["tool"]>[0] = (_api, _c, sel) => host.subagentHost.subagentCaller(inbound as never, sel);
+        const tool = host.subagents.tool(callerFn, async () => ({ provider: "faux", id: "test" }));
+
+        const res = await tool.execute({
+          action: "spawn",
+          task: "长提交测试未知确认后重查解锁",
+          summary: "未知确认重查解锁",
+          sandboxId: parentResource.id,
+          sandbox: "branch",
+        }, mkApi("task-unk-1"), ctx);
+        subId = idOf((res.output?.[0] as { text: string }).text);
+
+        const res2 = await tool.execute({
+          action: "spawn",
+          task: "长执行测试未知确认后强删",
+          summary: "未知确认强删",
+          sandboxId: parentResource.id,
+          sandbox: "branch",
+        }, mkApi("task-unk-2"), ctx);
+        subForceId = idOf((res2.output?.[0] as { text: string }).text);
+      });
+
+      const sbxCoding = (id: string, operation: Record<string, unknown>) =>
+        (thread("owner") as unknown as { subagentCoding(subId: string, op: Record<string, unknown>): Promise<unknown> }).subagentCoding(id, operation);
+
+      // Case 1: cancel during in-flight committing stage -> blocked_unknown; once commit finishes, re-confirm transitions to active
+      commitThrow = true;
+      codingPromise = sbxCoding(subId, { kind: "write", operationId: "op-commit-hang", path: "f.ts", content: "v1" });
+      await vi.waitFor(() => expect(commitGateEntered).toBe(true), { timeout: 3_000 });
+
+      const cancelUnknown = await thread("owner").cancelSubagentDetailed(subId, 30);
+      expect(cancelUnknown?.cancellation.confirmation).toBe("unknown");
+
+      await runInDurableObject(thread("owner"), async inst => {
+        const host = inst as unknown as {
+          subagents: ParentSubagents;
+          subagentHost: ThreadSubagentRuntime;
+        };
+        const mkApi = (taskId: string) => ({ conversationId: "conv:unk-suite", taskId } as unknown as Parameters<ReturnType<ParentSubagents["tool"]>["execute"]>[1]);
+        const ctx = {} as unknown as Parameters<ReturnType<ParentSubagents["tool"]>["execute"]>[2];
+        const callerFn: Parameters<ParentSubagents["tool"]>[0] = (_api, _c, sel) => host.subagentHost.subagentCaller(inbound as never, sel);
+        const tool = host.subagents.tool(callerFn, async () => ({ provider: "faux", id: "test" }));
+
+        expect((await host.subagents.workspaceOf(subId))?.reclaimStatus).toBe("blocked_unknown");
+
+        const mergeBlocked = await tool.execute({ action: "merge", id: subId }, mkApi("m-unk"), ctx);
+        expect(mergeBlocked.isError).toBe(true);
+        expect((mergeBlocked.output?.[0] as { text: string }).text).toContain("blocked_unknown");
+
+        const reclaimBlocked = await tool.execute({ action: "reclaim", id: subId }, mkApi("r-unk"), ctx);
+        expect(reclaimBlocked.isError).toBe(true);
+        expect((reclaimBlocked.output?.[0] as { text: string }).text).toContain("blocked_unknown");
+      });
+
+      commitThrow = false;
+      await runInDurableObject(parentSbx, () => { releaseCommit(); });
+      await codingPromise;
+
+      const reconfirm = await thread("owner").cancelSubagentDetailed(subId, 30);
+      expect(reconfirm?.cancellation.confirmation).toBe("confirmed");
+
+      // Case 2: aborted exec timing out confirmation -> blocked_unknown; force=true reclaim still works directly
+      execPromise = sbxCoding(subForceId, { kind: "exec", operationId: "op-exec-hang", command: "sleep 10", timeoutMs: 30_000 });
+      await vi.waitFor(() => expect(execEntered).toBe(true), { timeout: 3_000 });
+      const cancelExecUnknown = await thread("owner").cancelSubagentDetailed(subForceId, 30);
+      expect(cancelExecUnknown?.cancellation.confirmation).toBe("unknown");
+      await runInDurableObject(parentSbx, () => { releaseExec(); });
+      await execPromise;
+
+      await runInDurableObject(thread("owner"), async inst => {
+        const host = inst as unknown as {
+          subagents: ParentSubagents;
+          subagentHost: ThreadSubagentRuntime;
+        };
+        const mkApi = (taskId: string) => ({ conversationId: "conv:unk-suite", taskId } as unknown as Parameters<ReturnType<ParentSubagents["tool"]>["execute"]>[1]);
+        const ctx = {} as unknown as Parameters<ReturnType<ParentSubagents["tool"]>["execute"]>[2];
+        const callerFn: Parameters<ParentSubagents["tool"]>[0] = (_api, _c, sel) => host.subagentHost.subagentCaller(inbound as never, sel);
+        const tool = host.subagents.tool(callerFn, async () => ({ provider: "faux", id: "test" }));
+
+        expect((await host.subagents.workspaceOf(subId))?.reclaimStatus).toBe("active");
+        const mergeUnlocked = await tool.execute({ action: "merge", id: subId }, mkApi("m-ok"), ctx);
+        expect(mergeUnlocked.isError).not.toBe(true);
+        const reclaimUnlocked = await tool.execute({ action: "reclaim", id: subId }, mkApi("r-ok"), ctx);
+        expect(reclaimUnlocked.isError).not.toBe(true);
+        expect((await host.subagents.workspaceOf(subId))?.reclaimStatus).toBe("reclaimed");
+
+        expect((await host.subagents.workspaceOf(subForceId))?.reclaimStatus).toBe("blocked_unknown");
+        const reclaimForce = await tool.execute({ action: "reclaim", id: subForceId, force: true }, mkApi("r-force"), ctx);
+        expect(reclaimForce.isError).not.toBe(true);
+        expect((await host.subagents.workspaceOf(subForceId))?.reclaimStatus).toBe("reclaimed");
+      });
+    } finally {
+      await runInDurableObject(parentSbx, () => { releaseCommit(); releaseExec(); }).catch(() => {});
+      await codingPromise?.catch(() => {});
+      await execPromise?.catch(() => {});
+      hold.open();
+      await parentSbx.purge().catch(() => {});
+      await resourcesDo.delete("owner", parentResource.id).catch(() => {});
     }
   });
 });

@@ -489,9 +489,21 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
               const resource = await resources.get(ns, sandboxId);
               if (!resource) throw new Error("not_found");
               if (resource.name === ns) throw new Error("cannot_delete_default_sandbox");
-              if ((await host.subagents.list()).some(s => s.status === "running" && s.sandboxId === sandboxId)) throw new Error("sandbox_in_use");
+              const children = await host.subagents.list();
+              if (children.some(s =>
+                (s.status === "running" && (s.sandboxId === sandboxId || s.workspace?.parentSandboxId === sandboxId))
+                || Boolean(
+                  s.workspace
+                  && (s.workspace.mode === "branch" || s.workspace.mode === "snapshot")
+                  && s.workspace.reclaimStatus !== "reclaimed"
+                  && (s.workspace.sandboxId === sandboxId || s.workspace.parentSandboxId === sandboxId),
+                )
+              )) {
+                throw new Error("sandbox_in_use");
+              }
               await host.env.SANDBOX.getByName(resource.name).purge();
               await resources.delete(ns, sandboxId);
+              await host.subagents.markSandboxReclaimed(sandboxId).catch(() => {});
               await host.onSandboxDeleted?.(resource.name);
               await host.audit("sandbox_delete", { sandboxId, name: resource.name });
               return { deleted: true as const, sandboxId };

@@ -182,7 +182,7 @@ export function sandboxResourceTools(resources: { list(): Promise<Static<typeof 
           return text((err instanceof Error && /^[a-z_]{1,100}$/.test(err.message) ? err.message : "sandbox_error") + "：无法创建 Cloudflare 工作区。", true);
         }
       } }),
-    defineTool({ name: "sandbox_delete", replay: "unsafe", callers: ["tools"], description: "Delete an isolated Cloudflare sandbox workspace created by sandbox_create after its subagents finish, purging its container, workspace storage (/scratch backup or LayerFS /workspace), and r2:// files to reclaim the 256-slot quota. Cannot delete the default workspace or a workspace with running subagents.",
+    defineTool({ name: "sandbox_delete", replay: "unsafe", callers: ["tools"], description: "Delete an isolated Cloudflare sandbox workspace created by sandbox_create after its subagents finish, purging its container, workspace storage (/scratch backup or LayerFS /workspace), and r2:// files to reclaim the 256-slot quota. Cannot delete the default workspace or a workspace with running subagents or unreclaimed child branches/snapshots.",
       parameters: Type.Object({ sandboxId: ResourceIdSchema }, { additionalProperties: false }), structuredOutputSchema: DeleteResourceResultSchema,
       execute: async ({ sandboxId }, api, c) => {
         if (!await resources.allowed(api, c)) return text(NOT_ALLOWED, true);

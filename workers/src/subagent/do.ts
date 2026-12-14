@@ -14,6 +14,7 @@ import { ModelAlarm, compactAndSwitchModel, loadProviderCatalogs, modelChange, o
 import { appendTurnContext, PI_SAFETY_RULE, WEB_RULE } from "../prompt";
 import { withTraceInput } from "../requests/capture";
 import { notifyAdmin } from "../requests/live-hub";
+import { workspaceRootFor } from "../sandbox/client";
 import { workspaceExecutionEnv } from "../sandbox/execution-env";
 import type { ModelSelection } from "../settings";
 import { wakeBy as wakeAlarmBy } from "../shared/alarm";
@@ -374,7 +375,7 @@ export class SubagentDO extends DurableObject<Env> {
         if (meta.capabilities?.coding) registry.install(objectFileTools(async (_api, _c, sandboxId) => { if (sandboxId !== undefined) throw new Error("permission_denied"); if (!(await parent().validateSubagentAccess(meta.id))?.capabilities.coding) throw new Error("permission_denied"); return files(); }));
         delegated = installDelegatedCapabilities(registry, createSubagentCapabilityHost(parent), meta.id, meta.capabilities ?? {});
       },
-      executionEnv: async target => { const a = await parent().validateSubagentAccess(meta.id); if (a?.capabilities.coding) return workspaceExecutionEnv({ id: "cloudflare:" + this.env.SANDBOX.idFromName(a.sandboxName ?? a.sandbox?.name ?? subagentName(meta.parent, meta.id)), cwd: target.cwd, files: async () => files() }); },
+      executionEnv: async target => { const a = await parent().validateSubagentAccess(meta.id); if (a?.capabilities.coding) return workspaceExecutionEnv({ id: "cloudflare:" + this.env.SANDBOX.idFromName(a.sandboxName ?? a.sandbox?.name ?? subagentName(meta.parent, meta.id)), cwd: target.cwd ?? a.capabilities.mountPath ?? workspaceRootFor(a.sandbox?.storage ?? "scratch"), readOnly: Boolean(a.capabilities.readOnly), files: async () => files() }); },
     });
     if (usesDynamicCatalog(shared.selection.provider) && !usesDynamicCatalog(meta.model.provider)) await this.refreshCatalogs().catch(() => {});
     void shared.harness.closed.then(() => { this.runtime = undefined; void delegated.close(); });
