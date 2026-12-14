@@ -301,7 +301,7 @@ function renderWorkspaceDiagnosticsHTML(
     ? [
         `<span class="hw-sub-pill mono">规格 ${escapeHtml(instanceInfo.active ?? instanceInfo.configured)}${instanceInfo.active ? " (运行中)" : " (目标)"}</span>`,
         ...(storageMode === "layerfs" ? [`<span class="hw-sub-pill mono">${instanceInfo.inlineCommit ? "内联 exec+commit" : "双调用 exec+commit"}</span>`] : []),
-        ...(instanceInfo.restartRequired ? `<span class="sb-diag-badge is-warn">配置 ${escapeHtml(instanceInfo.configured)} 将于下次冷启动生效</span>` : []),
+        ...(instanceInfo.restartRequired ? [`<span class="sb-diag-badge is-warn">配置 ${escapeHtml(instanceInfo.configured)} 将于下次冷启动生效</span>`] : []),
       ].join("")
     : "";
   const resLine = formatResourceLine(res, daemonStats);

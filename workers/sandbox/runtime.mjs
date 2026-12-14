@@ -1272,6 +1272,7 @@ export function createSandboxRuntime({
       try {
         res = await runLayerfs(["workspace", "commit", `host:${mountName}`, "-m", msg, "--detail", "--json"], { allowFail: true, timeoutMs: layerfsCommitTimeoutMs, trackOom: true, allowTimeout: true, extraEnv: traceExtraEnv });
         if (!res.ok && res.exitCode === 2 && !res.spawnErrorCode && !res.timedOut && /--detail|unknown option|unexpected argument/i.test(res.stderr ?? "")) {
+          if (tracePath) { try { unlinkSync(tracePath); } catch {} }
           rawTrace = "";
           res = await runLayerfs(["workspace", "commit", `host:${mountName}`, "-m", msg, "--json"], { allowFail: true, timeoutMs: layerfsCommitTimeoutMs, trackOom: true, allowTimeout: true, extraEnv: traceExtraEnv });
         }

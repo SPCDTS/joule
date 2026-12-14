@@ -903,6 +903,7 @@ export class SandboxDO extends DurableObject<Env> {
       }).finally(() => {
         if (this.runtimeGeneration === generation) {
           this.ready = false;
+          this.bootedInstance = null;
           this.prewarmLease = null;
           for (const sub of this.subMounts.values()) sub.workspace.clearHydrated();
           this.ctx.waitUntil(this.mutateLifecycleState(s => { settleEpisodeOnStop(s, Date.now(), "observed_stopped"); }).catch(() => {}));
