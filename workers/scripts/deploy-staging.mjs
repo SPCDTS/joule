@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
-import { prepareDeployment } from './deploy.mjs';
+import { prepareDeployment, stagingLayerfsSecrets } from './deploy.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 process.chdir(root);
@@ -17,13 +17,14 @@ if (!/^[a-f0-9]{32}$/.test(account ?? '') || !token || !admin || !/^[a-f0-9]{40}
 const configPath = await prepareDeployment('deployments/staging.json', false, {});
 const config = JSON.parse(await readFile(configPath, 'utf8'));
 const bucket = config.r2_buckets[0].bucket_name;
-if (config.name !== 'joule-staging' || bucket !== 'joule-staging-assets'
+if (config.r2_buckets.length !== 1 || config.name !== 'joule-staging' || bucket !== 'joule-staging-assets'
     || config.vars.PUBLIC_ORIGIN !== 'https://joule-staging.spcdts.dev'
     || config.routes?.length !== 1 || config.routes[0].pattern !== new URL(config.vars.PUBLIC_ORIGIN).hostname
     || !config.routes[0].custom_domain || config.tail_consumers?.length || config.send_email) {
   throw Error('配置指向测试环境之外的资源');
 }
 
+const layerfs = stagingLayerfsSecrets(config, process.env);
 const endpoint = 'https://api.cloudflare.com/client/v4/accounts/' + account + '/r2/buckets';
 const options = { headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' }, redirect: 'error' };
 const lookup = await fetch(endpoint + '/' + bucket, { ...options, signal: AbortSignal.timeout(15_000) });
@@ -37,7 +38,7 @@ if (lookup.status === 404) {
 const temp = await mkdtemp(join(tmpdir(), 'joule-staging-'));
 try {
   const path = join(temp, 'bindings.json');
-  await writeFile(path, JSON.stringify({ ADMIN_TOKEN: admin, ...(modelKey ? { DEEPSEEK_API_KEY: modelKey } : {}) }), { mode: 0o600 });
+  await writeFile(path, JSON.stringify({ ADMIN_TOKEN: admin, ...layerfs, ...(modelKey ? { DEEPSEEK_API_KEY: modelKey } : {}) }), { mode: 0o600 });
   const result = spawnSync(process.execPath, ['node_modules/wrangler/bin/wrangler.js', 'deploy', '--config', configPath,
     '--var', 'JOULE_COMMIT:' + commit, '--secrets-file', path], { stdio: 'inherit' });
   if (result.error) throw result.error;

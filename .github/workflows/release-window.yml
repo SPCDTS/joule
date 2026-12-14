@@ -1,0 +1,37 @@
+name: release window
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - 'docs/**'
+      - README.md
+      - AGENTS.md
+      - CLAUDE.md
+      - CONTRIBUTING.md
+      - SECURITY.md
+
+# 只让一个计时器运行。保留最新待处理推送，已被上一批覆盖的提交直接退出。
+concurrency:
+  group: joule-main-window
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  batch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Batch main changes for ten minutes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/release-window.mjs

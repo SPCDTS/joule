@@ -1,8 +1,7 @@
 name: ci
 
 on:
-  push:
-    branches: [main]
+  # release window 和手动紧急发布共用此入口。由 GitHub 在派发时固定 main SHA。
   pull_request:
   workflow_dispatch:
 
@@ -139,11 +138,20 @@ jobs:
             test "$NATIVE_RESULT" = skipped
           fi
 
+  staging:
+    needs: check
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/staging-e2e.yml
+    with:
+      promotion: true
+    secrets:
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+
   deploy-workers:
     name: deploy workers
-    needs: [check, native-changes]
-    # 原生测试允许按变更跳过；显式状态函数避免其 skipped 状态继续阻断部署。
-    if: ${{ !cancelled() && needs.check.result == 'success' && needs.native-changes.outputs.code == 'true' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+    needs: staging
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && needs.staging.outputs.verified == github.sha
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: workers
@@ -158,6 +166,11 @@ jobs:
           cache: npm
           cache-dependency-path: workers/package-lock.json
       - run: npm --prefix workers ci
+      - name: Reject a stale release retry
+        if: github.run_attempt > 1
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
       - run: node scripts/deploy.mjs deployments/production.json --prepare-for-deploy
         working-directory: workers
         env:
@@ -185,11 +198,8 @@ jobs:
 
   deploy-vps:
     name: deploy Cua VPS
-    needs: [check, deploy-workers]
-    if: >-
-      ${{ !cancelled() && needs.check.result == 'success' &&
-          (needs.deploy-workers.result == 'success' || needs.deploy-workers.result == 'skipped') &&
-          github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+    needs: deploy-workers
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 12
     environment: vps
@@ -231,6 +241,11 @@ jobs:
           VPS_DEPLOY_KEY: ${{ secrets.VPS_DEPLOY_KEY }}
         run: |
           set -euo pipefail
+          # 接收端只信任 main 当前提交。下一批会包含本批的桥变更。
+          if [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" != "$GITHUB_SHA" ]]; then
+            echo "::notice::main 已前进，跳过旧版 VPS 归档。若只有文档变化，请在 main 手动运行 ci 核对桥版本。"
+            exit 0
+          fi
           umask 077
           staging=$(mktemp -d)
           trap 'rm -rf -- "$staging"' EXIT

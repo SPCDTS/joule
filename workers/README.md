@@ -2,6 +2,8 @@
 
 此目录包含项目部署在 Cloudflare Workers 的应用。开发、测试和部署入口见 [根 README](../README.md) 与 [部署说明](../docs/DEPLOY.md)。当前能力见 [云端功能与资源预算](../docs/CLOUD-PARITY.md)，管理台交互见 [管理台说明](../docs/ADMIN-CONSOLE.md)。
 
+主干发布使用 [部署窗口和 staging 验收](../docs/DEPLOY.md#发布)。测试实例绑定独立的 LayerFS Store，凭据和压测暂停变量见[线上测试环境](../docs/DEPLOY.md#线上测试环境)。
+
 ## 管理台
 
 打开 `/admin/` 并输入 `ADMIN_TOKEN`，经 `POST /admin/session` 校验后签发 30 天有效期的 `__Host-joule_admin` 会话票据（本地 HTTP 为 `joule_admin`；属性为 `HttpOnly; SameSite=Strict`）。前端不留存明文口令，所有请求携带 `X-Joule-Admin: 1` 同源头校验并在 401 时清除登录态退回登录页，同时保留 `Authorization: Bearer` 兼容脚本调用。浏览器源码通过 esbuild 代码分割构建为带哈希的 `/admin/app.<hash>.js` 与 `/admin/chunks/*.js`；静态资源不包含私有数据，数据接口在 `src/admin/routes.ts` 等路由模块中鉴权。
