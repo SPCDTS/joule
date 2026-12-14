@@ -387,7 +387,49 @@ test("sandbox、diag 与 proposals 模块覆盖存储模式切换/GC、文件编
       return Response.json({
         container: "running", storage: storageMode,
         scratch: { hasBackup: true, sizeBytes: 512, updatedAt: 1, expiresAt: 2 },
-        layerfs: { configured: true, objects: 1, bytes: 256, maxBytes: 1024 * 1024 },
+        layerfs: {
+          configured: true, objects: 1, bytes: 256, maxBytes: 1024 * 1024,
+          lastColdStart: {
+            startedAt: 1700000000000,
+            operation: "exec",
+            totalMs: 420,
+            phases: { reset: 12, credentials: 8, mount: 310, execute: 50, commit: 40 },
+            commitStatus: "committed",
+            committed: true,
+          },
+          warm: {
+            updatedAt: 1700000001000,
+            windowSize: 128,
+            totalOps: 5,
+            coldStarts: 1,
+            commitCounts: { committed: 1, unchanged: 2, skipped: 1, failed: 0, unknown: 1 },
+            coldCommitCounts: { committed: 1, unchanged: 0, skipped: 0, failed: 0, unknown: 0 },
+            byOperation: {
+              read: {
+                count: 1, windowCount: 1, failedCount: 0,
+                commitCounts: { committed: 0, unchanged: 0, skipped: 1, failed: 0, unknown: 0 },
+                totalMs: { count: 1, windowCount: 1, p50: 8, p95: 8, min: 8, max: 8, avg: 8 },
+                breakdown: {},
+              },
+              exec: {
+                count: 4, windowCount: 4, failedCount: 0,
+                commitCounts: { committed: 1, unchanged: 2, skipped: 0, failed: 0, unknown: 1 },
+                totalMs: { count: 4, windowCount: 4, p50: 35, p95: 60, min: 20, max: 60, avg: 38 },
+                commitMs: { count: 4, windowCount: 4, p50: 15, p95: 25, min: 10, max: 25, avg: 16 },
+                breakdown: { daemonMs: { count: 4, windowCount: 4, p50: 4, p95: 7, min: 3, max: 7, avg: 4.5 } },
+              },
+            },
+            byCommitStatus: {
+              unchanged: {
+                count: 2, windowCount: 2, failedCount: 0,
+                commitCounts: { committed: 0, unchanged: 2, skipped: 0, failed: 0, unknown: 0 },
+                totalMs: { count: 2, windowCount: 2, p50: 25, p95: 30, min: 20, max: 30, avg: 25 },
+                breakdown: {},
+              },
+            },
+            samplingOverheadMs: { count: 6, windowCount: 6, p50: 0.4, p95: 0.9, min: 0.2, max: 0.9, avg: 0.5 },
+          },
+        },
         objects: { files: [{ key: "reports/a.txt", bytes: fileContent.length, uploadedAt: Date.now() }], totalBytes: fileContent.length, truncated: false },
       });
     }
@@ -435,6 +477,15 @@ test("sandbox、diag 与 proposals 模块覆盖存储模式切换/GC、文件编
     await click(sb.stage.querySelector('[data-sb-mode="layerfs"]'));
     await settle();
     assert.ok(calls.some(c => c.method === "PUT" && c.url.includes("/workspace/storage") && c.body?.storage === "layerfs"));
+    const diagPanel = sb.stage.querySelector(".sb-layerfs-diag");
+    assert.ok(diagPanel, "expected LayerFS diagnostics panel when switched to layerfs");
+    assert.ok(diagPanel.textContent.includes("实际提交 2"));
+    assert.ok(diagPanel.textContent.includes("无变更 2"));
+    assert.ok(diagPanel.textContent.includes("未调用 1"));
+    assert.ok(diagPanel.textContent.includes("提交失败 0"));
+    assert.ok(diagPanel.textContent.includes("结果未知 1"));
+    assert.ok(diagPanel.textContent.includes("P50 35 ms"));
+    assert.ok(diagPanel.textContent.includes("P95 60 ms"));
     await click(sb.stage.querySelector("#sb-gc"));
     await click(sb.stage.querySelector("#sb-gc"));
     await settle();

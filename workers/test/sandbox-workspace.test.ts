@@ -451,6 +451,9 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
 
     const mountedDirs: string[] = [];
     const commits: string[] = [];
+    let commitMode: "committed" | "unchanged" | "unknown" | "fail_persist" | "fail_unavail" = "committed";
+    let commitSeq = 0;
+    let currentHead = "base-0";
     let unmounted = 0;
     let fakeReady = false;
     const files = new Map<string, string>();
@@ -466,21 +469,56 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
       Object.assign(wsDeps, {
         runtime: {
           ...host.client,
-          exec: vi.fn(async (_cmd: string, opts: { cwd?: string }) => ({ stdout: opts.cwd ?? "", stderr: "", code: 0, timedOut: false, truncated: false })),
-          writeFile: vi.fn(async (p: string, data: string | Uint8Array) => {
+          exec: vi.fn(async (_cmd: string, opts: { cwd?: string; timing?: boolean; onTiming?: (t: Record<string, number>) => void }) => {
+            if (opts.timing) opts.onTiming?.({ containerMs: 3, execRequestMs: 2, ipcMs: 1, startupMs: 1, helperMs: 2, commandMs: 1 });
+            return { stdout: opts.cwd ?? "", stderr: "", code: 0, timedOut: false, truncated: false };
+          }),
+          writeFile: vi.fn(async (p: string, data: string | Uint8Array, opts?: { timing?: boolean; onTiming?: (t: Record<string, number>) => void }) => {
+            if (opts?.timing) opts.onTiming?.({ resolveMs: 4, ioMs: 2, startupMs: 1, helperMs: 3, ipcMs: 1 });
             const text = typeof data === "string" ? data : new TextDecoder().decode(data);
             files.set(p, text);
             return { bytes: text.length };
           }),
-          readFile: vi.fn(async (p: string) => ({ text: files.get(p) ?? "", startLine: 1, endLine: 1, totalLines: 1 })),
-          layerfsMount: vi.fn(async (cfg: { r2Prefix: string; storeBaseUrl: string; branch?: string }) => {
+          readFile: vi.fn(async (p: string, opts?: { timing?: boolean; onTiming?: (t: Record<string, number>) => void }) => {
+            if (opts?.timing) opts.onTiming?.({ resolveMs: 2, ioMs: 1, helperMs: 2 });
+            return { text: files.get(p) ?? "", startLine: 1, endLine: 1, totalLines: 1 };
+          }),
+          layerfsMount: vi.fn(async (cfg: { r2Prefix: string; storeBaseUrl: string; branch?: string; timing?: boolean }) => {
             fakeReady = true;
             mountedDirs.push(`${cfg.r2Prefix}:${cfg.branch ?? ""}`);
-            return { mounted: true as const, path: "/workspace" };
+            return {
+              mounted: true as const,
+              path: "/workspace",
+              ...(cfg.timing ? { timing: { ms: 42, startupMs: 3, ipcMs: 0, steps: [] } } : {}),
+            };
           }),
-          layerfsCommit: vi.fn(async (msg: string) => {
+          layerfsCommit: vi.fn(async (msg: string, opts?: { timing?: boolean }) => {
             commits.push(msg);
-            return { committed: true, commit: "c1" };
+            if (commitMode === "fail_persist") throw new Error("persistence_failed");
+            if (commitMode === "fail_unavail") throw new Error("sandbox_unavailable");
+            if (commitMode === "committed") {
+              currentHead = `c${++commitSeq}`;
+              return {
+                status: "committed" as const,
+                committed: true,
+                commit: currentHead,
+                ...(opts?.timing ? { timing: { helperMs: 8, startupMs: 2, cliMs: 5, daemonMs: 4 } } : {}),
+              };
+            }
+            if (commitMode === "unchanged") {
+              return {
+                status: "unchanged" as const,
+                committed: false,
+                commit: currentHead,
+                ...(opts?.timing ? { timing: { helperMs: 5, startupMs: 1, cliMs: 3, daemonMs: 2 } } : {}),
+              };
+            }
+            return {
+              status: "unknown" as const,
+              committed: false,
+              commit: currentHead,
+              ...(opts?.timing ? { timing: { helperMs: 6, cliMs: 4 } } : {}),
+            };
           }),
           layerfsUnmount: vi.fn(async () => { unmounted += 1; }),
         },
@@ -494,23 +532,108 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     expect(await sbx.setStorageMode("layerfs")).toEqual({ storage: "layerfs", reset: false });
     expect(await sbx.storageMode()).toBe("layerfs");
 
-    // Relative write/exec resolve under /workspace and trigger LayerFS commit without scheduling 48h expiry
+    // 2a. Cold write -> committed; warm read-only exec -> unchanged with non-empty head; read + /out write -> skipped; legacy -> unknown
     await sbx.writeFile("notes/todo.md", "persistent", "op-lfs-1");
-    expect(files.has("/workspace/notes/todo.md")).toBe(true);
-    const execOut = await sbx.exec("pwd", { timeoutMs: 5000, operationId: "op-lfs-2" });
+    expect(files.get("/workspace/notes/todo.md")).toBe("persistent");
+    commitMode = "unchanged";
+    const execOut = await sbx.exec("printf 'readonly-secret-tok'", { timeoutMs: 5000, operationId: "op-lfs-2" });
     expect(execOut.stdout).toBe("/workspace");
+    expect(await sbx.readFile("notes/todo.md")).toMatchObject({ text: "persistent" });
+    await sbx.writeFile("/out/report.txt", "artifact", "op-lfs-out");
+    commitMode = "unknown";
+    await sbx.exec("echo legacy-command", { timeoutMs: 5000, operationId: "op-lfs-legacy" });
     expect(mountedDirs.length).toBe(1);
-    expect(commits.length).toBe(2);
+    expect(commits.length).toBe(3);
 
-    const summary = await createWorkspaceAdminApi({ sandbox: () => sbx }).summary();
+    // Idempotent replay must not re-execute commit or add duplicate warm timing samples
+    commitMode = "committed";
+    const execReplay = await sbx.exec("printf 'readonly-secret-tok'", { timeoutMs: 5000, operationId: "op-lfs-2" });
+    expect(execReplay).toEqual(execOut);
+    expect(commits.length).toBe(3);
+
+    const adminApi = createWorkspaceAdminApi({ sandbox: () => sbx });
+    const summary = await adminApi.summary();
     expect(summary.storage).toBe("layerfs");
     expect(summary.layerfs?.configured).toBe(true);
     expect(summary.layerfs?.maxBytes).toBeGreaterThan(0);
+    expect(summary.layerfs?.lastColdStart).toMatchObject({
+      operation: "write",
+      commitStatus: "committed",
+      committed: true,
+      helper: { ms: 42, startupMs: 3 },
+      executeDetail: { resolveMs: 4, ioMs: 2, startupMs: 1, helperMs: 3 },
+      commitDetail: { helperMs: 8, startupMs: 2, cliMs: 5, daemonMs: 4 },
+    });
+    expect(summary.layerfs?.lastColdStart?.phases).toEqual(expect.objectContaining({
+      reset: expect.any(Number),
+      credentials: expect.any(Number),
+      mount: expect.any(Number),
+      execute: expect.any(Number),
+      commit: expect.any(Number),
+    }));
+    expect(summary.layerfs?.warm).toMatchObject({
+      totalOps: 4,
+      coldStarts: 1,
+      coldCommitCounts: { committed: 1, unchanged: 0, skipped: 0, failed: 0, unknown: 0 },
+      commitCounts: { committed: 0, unchanged: 1, skipped: 2, failed: 0, unknown: 1 },
+      byOperation: {
+        exec: { count: 2 },
+        read: { count: 1 },
+        mutate: { count: 1 },
+      },
+      byCommitStatus: {
+        unchanged: { count: 1, commitCounts: { unchanged: 1 } },
+        skipped: { count: 2, commitCounts: { skipped: 2 } },
+        unknown: { count: 1, commitCounts: { unknown: 1 } },
+      },
+    });
+    expect(summary.layerfs?.warm?.samplingOverheadMs?.count).toBeGreaterThanOrEqual(4);
+    const diagJson = JSON.stringify(summary.layerfs);
+    for (const sensitive of ["notes/todo.md", "readonly-secret-tok", "echo legacy-command", "/out/report.txt", "test-store-tok", "test-signing-key"]) {
+      expect(diagJson).not.toContain(sensitive);
+    }
+
+    // Timing persists across runtime resets, and captures failed / unknown commit outcomes on subsequent cold boots
+    await sbx.resetRuntime();
+    expect((await adminApi.summary()).layerfs?.warm?.totalOps).toBe(4);
+    commitMode = "fail_persist";
+    expect(await sbx.run({ operationId: "op-lfs-fail", operation: { kind: "write", path: "notes/fail.md", text: "fail" } })).toEqual({ status: "failed", error: "persistence_failed" });
+    expect((await adminApi.summary()).layerfs?.lastColdStart).toMatchObject({
+      operation: "write",
+      commitStatus: "failed",
+      committed: false,
+      failedAt: "commit",
+    });
+    commitMode = "fail_unavail";
+    expect(await sbx.run({ operationId: "op-lfs-unavail", operation: { kind: "exec", command: "echo unavail", timeoutMs: 5000 } })).toEqual({ status: "failed", error: "persistence_failed" });
+    const afterFailures = await adminApi.summary();
+    expect(afterFailures.layerfs?.lastColdStart).toMatchObject({
+      operation: "exec",
+      commitStatus: "unknown",
+      committed: false,
+      failedAt: "commit",
+    });
+    expect(afterFailures.layerfs?.warm?.coldStarts).toBe(3);
+    expect(afterFailures.layerfs?.warm?.coldCommitCounts).toEqual({ committed: 1, unchanged: 0, skipped: 0, failed: 1, unknown: 1 });
+
+    // SANDBOX_COLD_TIMING="0" disables timing recording without breaking workspace ops
+    await runInDurableObject(sbx, async inst => {
+      (inst as unknown as { env: Record<string, unknown> }).env.SANDBOX_COLD_TIMING = "0";
+    });
+    commitMode = "unchanged";
+    await sbx.exec("echo timing-off", { timeoutMs: 5000, operationId: "op-lfs-notiming" });
+    expect((await adminApi.summary()).layerfs?.warm?.coldStarts).toBe(3);
+    expect((await adminApi.summary()).layerfs?.warm?.totalOps).toBe(4);
+    await runInDurableObject(sbx, async inst => {
+      delete (inst as unknown as { env: Record<string, unknown> }).env.SANDBOX_COLD_TIMING;
+    });
+    commitMode = "committed";
+
     await runInDurableObject(sbx, async (_inst, state) => {
       expect(await state.storage.getAlarm()).toBeNull();
     });
 
-    // Seed an R2 pack object for this storeKey, run GC & purge, verify store DO calls and R2 deletion
+    // Seed an R2 pack object for this storeKey, run GC & purge, verify store DO calls, timing clear, and R2 deletion
     const storePrefix = `layerfs/${summary.layerfs!.storeKey}/packs/deadbeef`;
     await env.ASSETS.put(storePrefix, new Uint8Array([1, 2, 3]));
     await sbx.gc({ dryRun: false, graceMs: 0 });
@@ -519,6 +642,8 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     await sbx.purge();
     expect(unmounted).toBeGreaterThanOrEqual(1);
     expect(await env.ASSETS.head(storePrefix)).toBeNull();
+    expect((await adminApi.summary()).layerfs?.lastColdStart).toBeUndefined();
+    expect((await adminApi.summary()).layerfs?.warm).toBeUndefined();
 
     // Switch back to scratch succeeds and persists
     expect((await sbx.setStorageMode("scratch")).storage).toBe("scratch");
@@ -538,11 +663,17 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
       body: body === undefined ? undefined : JSON.stringify(body),
     }), lfsEnv);
 
+    const probeRejected = await adminLfsFetch("POST", "/admin/threads/owner/workspace/resources?layerfsProbe=invalid-branch", { label: "探针拒绝", storage: "layerfs" });
+    expect(probeRejected.status).toBe(400);
+
     const createdLfsRes = await adminLfsFetch("POST", "/admin/threads/owner/workspace/resources", { label: "持久工程", storage: "layerfs" });
     expect(createdLfsRes.status).toBe(201);
     const createdLfs = await createdLfsRes.json() as { id: string; name: string; storage?: string };
     expect(createdLfs.storage).toBe("layerfs");
     expect(await env.SANDBOX.getByName(createdLfs.name).storageMode()).toBe("layerfs");
+    const wsSummaryRes = await adminLfsFetch("GET", `/admin/threads/owner/workspace?sandboxId=${encodeURIComponent(createdLfs.id)}`);
+    expect(wsSummaryRes.status).toBe(200);
+    expect((await wsSummaryRes.json() as { layerfs?: { configured: boolean } }).layerfs?.configured).toBe(true);
 
     const ownerThread = env.THREAD.getByName("owner");
     await ownerThread.subagentList();
@@ -563,6 +694,48 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     expect(await switchedRes.json()).toEqual({ storage: "scratch", reset: false });
     expect((await env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner").get("owner", createdLfs.id))?.storage).toBe("scratch");
     expect((await adminLfsFetch("POST", `/admin/threads/owner/workspace/gc?sandboxId=${encodeURIComponent(createdLfs.id)}`, {})).status).toBe(200);
+
+    // Staging-gated layerfsProbe=invalid-branch acceptance (route forwarding + SandboxDO config)
+    expect((await adminLfsFetch("DELETE", `/admin/threads/owner/workspace/resources/${encodeURIComponent(createdLfs.id)}`)).status).toBe(200);
+    const probeCalls: Array<{ name: string; storage: string; probe: boolean | undefined }> = [];
+    const stagingProbeRes = await worker.fetch(new Request("https://test/admin/threads/owner/workspace/resources?layerfsProbe=invalid-branch", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ label: "探测分支", storage: "layerfs" }),
+    }), {
+      ...lfsEnv,
+      PUBLIC_ORIGIN: "https://joule-staging.spcdts.dev",
+      SANDBOX_COLD_TIMING: "1",
+      SANDBOX: {
+        getByName(name: string) {
+          return {
+            async setStorageMode(storage: string, probe?: boolean) {
+              probeCalls.push({ name, storage, probe });
+              return { storage, reset: false };
+            },
+          };
+        },
+      } as unknown as typeof env.SANDBOX,
+    });
+    expect(stagingProbeRes.status).toBe(201);
+    const stagingProbe = await stagingProbeRes.json() as { id: string; name: string };
+    expect(probeCalls).toEqual([{ name: stagingProbe.name, storage: "layerfs", probe: true }]);
+    await env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner").delete("owner", stagingProbe.id);
+
+    const probeDo = env.SANDBOX.getByName("probe-staging-do");
+    await runInDurableObject(probeDo, async inst => {
+      Object.assign((inst as unknown as { env: Record<string, unknown> }).env, {
+        LAYERFS_STORE: mockStore,
+        LAYERFS_STORE_TOKEN: "test-store-tok",
+        LAYERFS_SIGNING_KEY: "test-signing-key",
+        PUBLIC_ORIGIN: "https://joule-staging.spcdts.dev",
+        SANDBOX_COLD_TIMING: "1",
+      });
+      await expect(inst.setStorageMode("layerfs", true)).resolves.toEqual({ storage: "layerfs", reset: false });
+      const wsDeps = (inst as unknown as { workspace: { deps: { layerfsConfig?: () => Promise<{ invalidMountBranch?: boolean }> } } }).workspace.deps;
+      expect((await wsDeps.layerfsConfig?.())?.invalidMountBranch).toBe(true);
+      await inst.purge();
+    });
 
     // 4. Verify normalizeToolPath, qq_attachment, and inspectWorkspaceSkill accept relative and /workspace paths
     expect(normalizeToolPath("in/a.bin")).toBe("in/a.bin");
@@ -616,18 +789,27 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     expect(skillDirCalls).toEqual(["/workspace/skills/demo"]);
 
     // 5. Verify nativeSandboxClient uses uid:gid 1000:1000 for LayerFS workspace helper calls while keeping 0:0 for privileged/scratch calls
-    const makeHelperHarness = (root: string) => {
+    const makeHelperHarness = (root: string, opts: { commitMode?: "legacy" | "unchanged"; timing?: boolean; legacyResolveString?: boolean } = {}) => {
       const execUsers: Array<{ action: string; user: string | undefined }> = [];
       const container: NativeContainer = {
-        async exec(cmd, opts) {
+        async exec(cmd, execOpts) {
           const action = String(cmd.at(-1) ?? "");
-          execUsers.push({ action, user: opts?.user });
-          const inp = await new Response(opts?.stdin as ReadableStream).json() as { path?: string; scope?: string };
-          const payload = action === "exec" ? { stdout: "ok\n", stderr: "", code: 0, timedOut: false, truncated: false }
-            : action === "resolve" ? inp.scope === "skill-state" ? "/opt/skill-state/state.json" : (inp.path ?? `${root}/a.txt`)
+          execUsers.push({ action, user: execOpts?.user });
+          const inp = await new Response(execOpts?.stdin as ReadableStream).json() as { path?: string; scope?: string; timing?: boolean };
+          const payload = action === "exec"
+            ? { stdout: "ok\n", stderr: "", code: 0, timedOut: false, truncated: false, ...(inp.timing ? { timing: { helperMs: 3, startupMs: 1, commandMs: 1 } } : {}) }
+            : action === "resolve"
+              ? inp.scope === "skill-state"
+                ? "/opt/skill-state/state.json"
+                : inp.timing && !opts.legacyResolveString
+                  ? { path: inp.path ?? `${root}/a.txt`, timing: { helperMs: 2, startupMs: 1 } }
+                  : (inp.path ?? `${root}/a.txt`)
               : action === "readSkillDir" ? { files: [{ path: "SKILL.md", bytes: 4, sha256: "a".repeat(64), text: "body" }], packageHash: "b".repeat(64) }
-                : action === "layerfsMount" ? { mounted: true, path: "/workspace" }
-                  : action === "layerfsCommit" ? { committed: true, commit: "c1" }
+                : action === "layerfsMount" ? { mounted: true, path: "/workspace", ...(inp.timing ? { timing: { ms: 12, startupMs: 2, steps: [] } } : {}) }
+                  : action === "layerfsCommit"
+                    ? opts.commitMode === "unchanged"
+                      ? { status: "unchanged", committed: false, commit: "head-1", ...(inp.timing ? { timing: { helperMs: 4, startupMs: 1, cliMs: 2, daemonMs: 2 } } : {}) }
+                      : { committed: true, commit: "c1" }
                     : action === "layerfsUnmount" ? { unmounted: true }
                       : { cleared: true };
           return { stdin: null, stdout: null, stderr: null, pid: 1, isPty: false, exitCode: Promise.resolve(0), kill() {}, resize() {},
@@ -645,15 +827,37 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     };
 
     const lfsHarness = makeHelperHarness("/workspace");
-    await lfsHarness.client.exec("pwd", { timeoutMs: 5000 });
+    const timedExecSamples: unknown[] = [];
+    const execTimedOut = await lfsHarness.client.exec("pwd", { timeoutMs: 5000, timing: true, onTiming: t => timedExecSamples.push(t) });
+    expect("timing" in execTimedOut).toBe(false);
+    expect(timedExecSamples[0]).toMatchObject({ helperMs: 3, startupMs: 1, commandMs: 1 });
     await lfsHarness.client.readFile("a.txt");
     await lfsHarness.client.writeFile("b.txt", "hi");
     await lfsHarness.client.readSkillDir!("skills/demo");
     await lfsHarness.client.readSkillStateBlob!("state.json");
     await lfsHarness.client.clearOut!();
     await lfsHarness.client.layerfsMount!({ storeBaseUrl: "https://e.test/_internal/layerfs", storeKey: "0".repeat(32), r2Endpoint: "https://e.test", r2Bucket: "b", r2Prefix: "p", storeToken: "t", r2AccessKey: "k", r2SecretKey: "s" });
-    await lfsHarness.client.layerfsCommit!("m");
+    expect(await lfsHarness.client.layerfsCommit!("m")).toEqual({ status: "unknown", committed: false, commit: "c1" });
     await lfsHarness.client.layerfsUnmount!();
+
+    const unchangedHarness = makeHelperHarness("/workspace", { commitMode: "unchanged", timing: true });
+    expect(await unchangedHarness.client.layerfsCommit!("ro", { timing: true })).toMatchObject({
+      status: "unchanged",
+      committed: false,
+      commit: "head-1",
+      timing: { helperMs: 4, startupMs: 1, cliMs: 2, daemonMs: 2 },
+    });
+
+    const legacyResolveHarness = makeHelperHarness("/workspace", { legacyResolveString: true });
+    const legacyTimings: unknown[] = [];
+    expect(await legacyResolveHarness.client.readFile("a.txt", { timing: true, onTiming: t => legacyTimings.push(t) })).toMatchObject({ text: "ok" });
+    expect(await legacyResolveHarness.client.writeFile("b.txt", "hi", { timing: true, onTiming: t => legacyTimings.push(t) })).toEqual({ bytes: 2 });
+    expect(await legacyResolveHarness.client.editFile("a.txt", [{ oldText: "ok", newText: "new" }], { timing: true, onTiming: t => legacyTimings.push(t) })).toEqual({ replaced: 1 });
+    expect(legacyTimings).toHaveLength(3);
+    for (const sample of legacyTimings) {
+      expect(sample).toMatchObject({ ioMs: expect.any(Number) });
+      expect((sample as { helperMs?: unknown }).helperMs).toBeUndefined();
+    }
     expect(lfsHarness.execUsers).toEqual([
       { action: "exec", user: "1000:1000" },
       { action: "resolve", user: "1000:1000" },

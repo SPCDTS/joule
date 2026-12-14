@@ -11,6 +11,7 @@ import { catalogFailure, modelLoginErrorCode, refreshFailure, TokenResponseSchem
 import { LoginCallback } from "../outlook/auth";
 import type { EventQuery, RequestFilters } from "../requests/types";
 import { layerfsConfigured } from "../sandbox/layerfs-gateway";
+import { layerfsMountProbeEnabled } from "../sandbox/startup";
 import { CreateResourceSchema, defaultSandboxId, ResourceIdSchema, SANDBOX_RESOURCE_LIMIT, WorkspaceStorageSchema } from "../sandbox/resources";
 import { CreateSchema as ScheduleCreateSchema, UpdateSchema as ScheduleUpdateSchema } from "../schedule/model";
 import { ToolPolicyConfigSchema } from "../auth/tool-policy";
@@ -265,12 +266,16 @@ const ADMIN_ROUTES: AdminRoute[] = [
       .sort((a, b) => Number(b.isDefault) - Number(a.isDefault) || b.createdAt - a.createdAt);
     return json({ assignedSandboxId: list.assignedSandboxId, capacity: SANDBOX_RESOURCE_LIMIT, resources });
   } },
-  { method: "POST", path: new RegExp(`^/admin/threads/(?<thread>${THREAD_KEY})/workspace/resources$`), handle: async ({ env, params, request }) => {
+  { method: "POST", path: new RegExp(`^/admin/threads/(?<thread>${THREAD_KEY})/workspace/resources$`), handle: async ({ env, params, request, url }) => {
     const input = await body(request, CreateResourceSchema, 4096);
+    const probe = url.searchParams.get("layerfsProbe");
+    if (probe !== null && (probe !== "invalid-branch" || !layerfsMountProbeEnabled(env) || params.thread !== "owner" || input.storage !== "layerfs")) {
+      return json({ error: "invalid_request" }, 400);
+    }
     try {
       if (input.storage === "layerfs" && !layerfsConfigured(env)) return json({ error: "layerfs_unconfigured" }, 400);
       const r = await env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner").create(params.thread!, "admin-" + crypto.randomUUID(), input);
-      if (r.storage === "layerfs") await env.SANDBOX.getByName(r.name).setStorageMode("layerfs");
+      if (r.storage === "layerfs") await env.SANDBOX.getByName(r.name).setStorageMode("layerfs", probe === "invalid-branch");
       return json({ ...r, isDefault: false, runningSubagents: 0 }, 201);
     } catch (error) {
       const code = error instanceof Error && /^[a-z_]{1,80}$/.test(error.message) ? error.message : "workspace_error";

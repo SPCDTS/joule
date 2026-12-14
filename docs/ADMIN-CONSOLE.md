@@ -43,8 +43,20 @@
 | MCP 与设备 | `GET /admin/mcp/servers`、`POST /admin/mcp/manage`、`PUT /admin/mcp/servers/:id/credentials`、`POST /admin/mcp/:server/{login-link,logout,refresh}` | 动态 MCP 服务配置、凭据更新、OAuth 登录登出与目录刷新 |
 | Cua 设备目录 | `GET /admin/cua/devices`、`POST /admin/cua/pair`、`PUT /admin/cua/setup`、`PUT /admin/cua/name`、`PUT /admin/cua/android/devices`、`DELETE/POST /admin/cua/android/devices/:space[/test\|oauth/start]` | 查看桥接状态、配对码签发、首次启用、设备改名与桌面/Android ARC 设备管理（仅主人线程使用） |
 | Cloudflare 账户管理 | `GET /admin/cloudflare`、`POST /admin/cloudflare/{start,complete}`、`GET /admin/cloudflare/changes`、`POST /admin/cloudflare/changes/:id/{approve,reject}`、`GET /admin/devices/cloudflare/callback` | 查看账户授权、OAuth 回调完成及审核模型提交的资源变更 |
-| 工作区与媒体 | `GET/POST /admin/threads/:thread/workspace/resources`、`DELETE /admin/threads/:thread/workspace/resources/:id`、`GET /admin/threads/:thread/workspace`、`PUT /admin/threads/:thread/workspace/storage`、`GET/PUT/DELETE /admin/threads/:thread/workspace/file?key=...`、`POST /admin/threads/:thread/workspace/{reset-runtime,clear-scratch,gc}`、`POST/GET /media/assets/:scope[/:id]` | 隔离沙箱池列举/创建/回收、`/scratch` 与 `layerfs` 存储模式切换、LayerFS 存储回收、`/scratch` 备份查看与清空、`r2://` 持久对象分组查看/在线预览（`inline=1`）/上传编辑/下载/删除、容器停止与私有媒体 |
+| 工作区与媒体 | `GET/POST /admin/threads/:thread/workspace/resources`、`DELETE /admin/threads/:thread/workspace/resources/:id`、`GET /admin/threads/:thread/workspace`、`PUT /admin/threads/:thread/workspace/storage`、`GET/PUT/DELETE /admin/threads/:thread/workspace/file?key=...`、`POST /admin/threads/:thread/workspace/{reset-runtime,clear-scratch,gc}`、`POST/GET /media/assets/:scope[/:id]` | 隔离沙箱池列举/创建/回收、`/scratch` 与 `layerfs` 存储模式切换、LayerFS 提交状态与冷热分段计时诊断、LayerFS 存储回收、`/scratch` 备份查看与清空、`r2://` 持久对象分组查看/在线预览（`inline=1`）/上传编辑/下载/删除、容器停止与私有媒体 |
 | Outlook 与 Joule 邮箱 | `POST /admin/outlook/{start,complete}`、`GET/POST /admin/mailboxes`、`GET /admin/mail/messages[/:id[/raw]]`、`POST /admin/mail/send` | 微软 Outlook 授权绑定，以及 Joule 自有邮箱地址创建、收发历史、`.eml` 下载与发信 |
+
+### LayerFS 提交状态与分段计时
+
+在 LayerFS 模式下，`GET /admin/threads/:thread/workspace` 返回 `layerfs.lastColdStart` 与 `layerfs.warm`，管理台「沙箱」模块同步展示五态提交统计、最近冷启动详情与热调用聚合。每次计时摘要持久化在对应 `SandboxDO` 的有界 SQLite 记录中，容器空闲重启后仍保留，切换存储模式或回收工作区后清空。若环境设置了 `SANDBOX_COLD_TIMING=0`，则关闭工作区计时采样，仅保留提交状态判别。所有计时字段均不记录原始命令、文件路径、命令输出或凭据。
+
+- **五态提交语义（`commitStatus`）**：`committed` 表示产生实际新提交；`unchanged` 表示工作区无变更且未生成新提交；`skipped` 表示本次操作未调用 `layerfsCommit`，例如 `read`、超限或中止的 `exec` 以及向 `/out` 写入；`failed` 表示提交阶段明确失败；`unknown` 表示旧版 CLI 缺少 `unchanged` 与 `outcome` 判据、字段互相冲突或提交跨越容器边界超时。向后兼容字段 `committed` 仅在 `commitStatus === "committed"` 时为 `true`。
+- **冷启动详情（`layerfs.lastColdStart`）**：保留最近一次触发容器启动或挂载的工作区操作，热调用及幂等重放不会覆盖读数。`totalMs` 从操作入队计至工作区操作结束，`phases` 按阶段记录 `reset`、`credentials`、`mount`、`execute` 与 `commit`。`helper` 记录容器拉起与挂载助手分段耗时；若测试镜像附带 `/run/joule-layerfs-timing` 探针还会记录子步 `spans`，默认发布版中挂载步骤 `spans` 为空数组且提交 `spans` 省略。`executeDetail` 与 `commitDetail` 进一步拆分 `containerMs`、`execRequestMs`、`ipcMs`、容器内助手启动 `startupMs`、助手处理 `helperMs`、CLI 调用 `cliMs`、命令或文件系统耗时 `commandMs` / `resolveMs` / `ioMs` 及可选的 `daemonMs`。某阶段失败时标记 `failedAt`，挂载准备拒绝时保留白名单校验后的 `setupFailure`。
+- **热调用有界聚合（`layerfs.warm`）**：按操作分组（`read` / `exec` / `mutate`）与提交状态分组统计总调用次数 `totalOps`、`coldStarts`、`commitCounts` 与 `coldCommitCounts`。每个分组各自维护最多 128 条最近样本的有界滑动窗口，并据此输出总耗时、执行耗时、提交耗时、分段明细与采样开销 `samplingOverheadMs` 的 `p50`、`p95`、`min`、`max` 与全量累计均值 `avg`，同时保留最近一次热样本 `lastSample`。
+
+### 在 staging 验证挂载失败
+
+在满足测试环境来源校验且 `SANDBOX_COLD_TIMING=1` 时，管理员可用 `POST /admin/threads/owner/workspace/resources?layerfsProbe=invalid-branch` 新建隔离测试工作区，请求体为 `{"storage":"layerfs","label":"mount-test"}`。其他环境、线程、存储类型或未知探针值返回 400。此选项不适用于已有工作区，探针在工作区内存中保留 2 分钟且仅对首次挂载生效一次。
 
 ## 3. 代码结构与构建
 

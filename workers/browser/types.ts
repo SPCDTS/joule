@@ -118,7 +118,30 @@ export interface DiagLog { seq?: number; at: number; level: "warn" | "error"; ev
 export interface AuditEvent { id?: number | string; at: number; kind: string; detail: unknown }
 export interface DeliveryItem { id: string; createdAt: number; state: string; messageId?: string; error?: string }
 export interface WorkspaceObject { key: string; bytes: number; uploadedAt: number }
-export interface LayerfsSummary { configured: boolean; storeKey: string; objects: number; bytes: number; maxBytes: number; truncated: boolean }
+export type LayerfsCommitStatus = "committed" | "unchanged" | "skipped" | "failed" | "unknown";
+export interface LayerfsPercentileStats { count: number; windowCount: number; p50: number; p95: number; min: number; max: number; avg: number }
+export interface LayerfsOpDetailView { containerMs?: number; execRequestMs?: number; ipcMs?: number; startupMs?: number; helperMs?: number; commandMs?: number; resolveMs?: number; ioMs?: number; cliMs?: number; daemonMs?: number }
+export interface LayerfsColdStartView {
+  startedAt: number; operation: string; totalMs: number; phases: Record<string, number>;
+  helper?: { ms: number; startupMs?: number; containerMs?: number; execRequestMs?: number; ipcMs?: number; steps: { name: string; ms: number; spans: { name: string; us: number }[] }[] };
+  executeDetail?: LayerfsOpDetailView; commitDetail?: LayerfsOpDetailView;
+  setupFailure?: { failedStep: string; lastCompletedStep: string; errorClass: string; connectionStep?: string; exitCode?: number; signal?: string; ms: number };
+  failedAt?: string; commitStatus: LayerfsCommitStatus; committed: boolean; samplingOverheadMs?: number;
+}
+export interface LayerfsWarmGroupView {
+  count: number; windowCount: number; failedCount: number; commitCounts: Record<LayerfsCommitStatus, number>;
+  totalMs: LayerfsPercentileStats; executeMs?: LayerfsPercentileStats; commitMs?: LayerfsPercentileStats;
+  breakdown: Partial<Record<"containerMs" | "execRequestMs" | "ipcMs" | "startupMs" | "helperMs" | "commandMs" | "resolveMs" | "ioMs" | "cliMs" | "daemonMs", LayerfsPercentileStats>>;
+}
+export interface LayerfsWarmSummaryView {
+  updatedAt: number | null; windowSize: number; totalOps: number; coldStarts: number;
+  commitCounts: Record<LayerfsCommitStatus, number>; coldCommitCounts: Record<LayerfsCommitStatus, number>;
+  byOperation: Partial<Record<"read" | "exec" | "mutate", LayerfsWarmGroupView>>;
+  byCommitStatus: Partial<Record<LayerfsCommitStatus, LayerfsWarmGroupView>>;
+  samplingOverheadMs?: LayerfsPercentileStats;
+  lastSample?: { startedAt: number; operation: string; outcome: string; commitStatus: LayerfsCommitStatus; committed: boolean; totalMs: number; executeMs?: number; commitMs?: number; executeDetail?: LayerfsOpDetailView; commitDetail?: LayerfsOpDetailView; samplingOverheadMs?: number };
+}
+export interface LayerfsSummary { configured: boolean; storeKey: string; objects: number; bytes: number; maxBytes: number; truncated: boolean; lastColdStart?: LayerfsColdStartView | null; warm?: LayerfsWarmSummaryView | null }
 export interface WorkspaceSummary { container: string; storage?: "scratch" | "layerfs"; layerfs?: LayerfsSummary | null; scratch: { hasBackup: boolean; sizeBytes: number; updatedAt: number | null; expiresAt: number | null }; objects: { files: WorkspaceObject[]; totalBytes: number; truncated: boolean } }
 export interface WorkspaceResourceItem { id: string; owner: string; createdAt: number; kind: "cloudflare"; providerId: "cloudflare"; name: string; sourceId?: string; label?: string; storage?: "scratch" | "layerfs"; isDefault: boolean; runningSubagents: number }
 export interface WorkspaceResourcesResponse { assignedSandboxId: string; capacity: number; resources: WorkspaceResourceItem[] }

@@ -1654,6 +1654,8 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     state.sandbox.layerfsObjects = summary.layerfs?.objects ?? 0;
     state.sandbox.layerfsBytes = summary.layerfs?.bytes ?? 0;
     state.sandbox.layerfsMaxBytes = summary.layerfs?.maxBytes ?? 0;
+    state.sandbox.layerfsLastColdStart = summary.layerfs?.lastColdStart ?? null;
+    state.sandbox.layerfsWarm = summary.layerfs?.warm ?? null;
     state.sandbox.containerStatus = summary.container === "running" ? "运行中" : "已停止";
     state.sandbox.sizeLabel = fmtBytes(totalBytes);
 

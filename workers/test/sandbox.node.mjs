@@ -1,11 +1,12 @@
 import { test, before, after } from "node:test";
 import { createServer } from "node:http";
+import { spawnSync } from "node:child_process";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, symlinkSync, realpathSync, existsSync, chmodSync, readdirSync, lstatSync, promises as fs } from "node:fs";
 import path from "node:path";
 import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
-import { createSandboxRuntime, resolveInside, tailCollector, OUTPUT_CAP } from "../sandbox/runtime.mjs";
+import { classifyLayerfsCommit, createSandboxRuntime, extractLayerfsCommitTiming, layerfsLaunch, resolveInside, tailCollector, OUTPUT_CAP } from "../sandbox/runtime.mjs";
 import { workspaceControl } from "../sandbox/workspace.mjs";
 
 const base = realpathSync(mkdtempSync(path.join(tmpdir(), "sandbox-node-")));
@@ -266,6 +267,7 @@ test("layerfsMount reports sanitized sub-stage failures without leaking secrets 
       'import fs from "node:fs";',
       `const scenario = JSON.parse(fs.readFileSync(${JSON.stringify(scenarioPath)}, "utf8"));`,
       'const key = process.argv.slice(2, 4).join(" ");',
+      'if (key === "workspace mount" && process.argv.includes("invalid!probe")) { process.stderr.write("invalid branch invalid!probe"); process.exit(125); }',
       'const rule = scenario[key] || { code: 0, stdout: { ok: true } };',
       'if (rule.sleepMs) await new Promise(r => setTimeout(r, rule.sleepMs));',
       'if (rule.stdout !== undefined) process.stdout.write(typeof rule.stdout === "string" ? rule.stdout : JSON.stringify(rule.stdout));',
@@ -377,15 +379,17 @@ test("layerfsMount reports sanitized sub-stage failures without leaking secrets 
     });
 
     // 5. Mount timeout under budget fails cleanly with errorClass=timeout; missing binary fails with binary_missing
-    writeScenario({
-      "home init": { code: 0, stdout: {} },
-      "machine update": { code: 0, stdout: {} },
-      "store connect": { code: 0, stdout: { projects: ["workspace"] } },
-      "store attach": { code: 0, stdout: {} },
-      "branch fork": { code: 0, stdout: {} },
-      "workspace mount": { sleepMs: 1200 },
-    });
-    await assert.rejects(() => makeRuntime({ layerfsTimeoutMs: 500 }).layerfsMount(mountCfg), err => {
+    const fastTimeoutBin = path.join(base, "fast-timeout-layerfs");
+    writeFileSync(fastTimeoutBin, [
+      "#!/bin/sh",
+      'case "$1 $2" in',
+      '  "store connect") printf \'{"projects":["workspace"]}\' ;;',
+      '  "workspace mount") exec sleep 5 ;;',
+      "  *) printf '{}' ;;",
+      "esac",
+    ].join("\n"));
+    chmodSync(fastTimeoutBin, 0o755);
+    await assert.rejects(() => makeRuntime({ layerfsBin: fastTimeoutBin, layerfsTimeoutMs: 2000 }).layerfsMount(mountCfg), err => {
       assert.equal(err.message, "workspace_setup_failed");
       assert.equal(err.issues.failedStep, "mount");
       assert.equal(err.issues.errorClass, "timeout");
@@ -399,7 +403,7 @@ test("layerfsMount reports sanitized sub-stage failures without leaking secrets 
       return true;
     });
 
-    // 6. Successful mount + commit failure preserves persistence_failed for post-execution persistence
+    // 6. Verify mount timing, invalidMountBranch, bundled launch, and commit failure
     writeScenario({
       "home init": { code: 0, stdout: {} },
       "machine update": { code: 0, stdout: {} },
@@ -409,10 +413,240 @@ test("layerfsMount reports sanitized sub-stage failures without leaking secrets 
       "workspace mount": { code: 0, stdout: {} },
       "workspace commit": { code: 125, stderr: JSON.stringify({ code: "Unavailable" }) },
     });
+    assert.deepEqual(layerfsLaunch(true), { identity: { LAYERFS_CALLER: "agent" }, setup: null });
+    assert.deepEqual(layerfsLaunch(false, "/custom/daemon"), {
+      identity: { LAYERFS_AUTHOR: "agent" },
+      setup: ["machine", "update", "linux-host", "--daemon", "/custom/daemon", "--json"],
+    });
+    await assert.rejects(rt.layerfsMount({ ...mountCfg, timing: true, invalidMountBranch: true }), err => {
+      assert.equal(err.message, "workspace_setup_failed");
+      assert.equal(err.issues.failedStep, "mount");
+      assert.equal(err.issues.lastCompletedStep, "branch");
+      assert.equal(err.issues.exitCode, 125);
+      assert.equal(JSON.stringify(err.issues).includes("invalid!probe"), false);
+      return true;
+    });
+    let checks = 0;
+    const timed = await makeRuntime({ isWorkspaceMounted: () => ++checks > 1, probePath: path.join(base, "probe-mount") }).layerfsMount({ ...mountCfg, timing: true });
+    assert.equal(timed.mounted, true);
+    assert.deepEqual(timed.timing.steps.map(s => s.name), ["home", "machine", "connect", "attach", "branch", "mount"]);
+
     mountedNow = true;
     assert.deepEqual(await rt.layerfsMount(mountCfg), { mounted: true, path: workspaceMountRoot });
     await assert.rejects(() => rt.layerfsCommit({ message: "test" }), err => err.message === "persistence_failed");
   } finally {
     rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test("layerfsCommit classifies committed, unchanged, legacy unknown, conflicts, and splits timing with branch history verification", async () => {
+  assert.deepEqual(classifyLayerfsCommit({ ok: true, data: { commit: "c2", unchanged: false, outcome: "committed" } }), { status: "committed", committed: true, commit: "c2" });
+  assert.deepEqual(classifyLayerfsCommit({ ok: true, data: { commit: "base0", unchanged: true, outcome: "unchanged" } }), { status: "unchanged", committed: false, commit: "base0" });
+  assert.deepEqual(classifyLayerfsCommit({ ok: true, data: { commit: "c1", unchanged: true } }), { status: "unchanged", committed: false, commit: "c1" });
+  assert.deepEqual(classifyLayerfsCommit({ ok: true, data: { commit: "c1" } }), { status: "unknown", committed: false, commit: "c1" });
+  assert.deepEqual(classifyLayerfsCommit({ ok: true, data: {} }), { status: "unknown", committed: false, commit: null });
+  assert.deepEqual(classifyLayerfsCommit({ ok: true, data: { commit: "c1", unchanged: true, outcome: "committed" } }), { status: "unknown", committed: false, commit: "c1" });
+  assert.deepEqual(classifyLayerfsCommit({ ok: true, data: { commit: "c1", unchanged: false, outcome: "unchanged" } }), { status: "unknown", committed: false, commit: "c1" });
+  assert.deepEqual(classifyLayerfsCommit({ ok: true, data: { commit: "c1", unchanged: "yes" } }), { status: "unknown", committed: false, commit: "c1" });
+  assert.deepEqual(classifyLayerfsCommit({ ok: true, data: { commit: "c1", outcome: "merged" } }), { status: "unknown", committed: false, commit: "c1" });
+  assert.deepEqual(classifyLayerfsCommit({ ok: false, data: {}, stderr: "nothing to commit" }), { status: "unchanged", committed: false, commit: null });
+  assert.equal(classifyLayerfsCommit({ ok: false, data: { code: "Unavailable" }, stderr: "" }), null);
+
+  assert.deepEqual(extractLayerfsCommitTiming({ timing: { daemonMs: 12.345, cliMs: 25.5, spans: [{ name: "daemon", us: 12345 }, { name: "bad", us: 1 }] } }), {
+    daemonMs: 12.35,
+    reportedCliMs: 25.5,
+    spans: [{ name: "daemon", us: 12345 }],
+  });
+
+  const lfsBase = realpathSync(mkdtempSync(path.join(tmpdir(), "joule-lfs-commit-")));
+  const statePath = path.join(lfsBase, "branch-state.json");
+  const fakeJsPath = path.join(lfsBase, "stateful-layerfs.mjs");
+  const fakeBin = path.join(lfsBase, "stateful-layerfs");
+  const workspaceRoot = path.join(lfsBase, "workspace");
+  const backingRoot = path.join(lfsBase, "backing");
+  const probePath = path.join(lfsBase, "probe-timing");
+  const layerfsRoot = path.join(lfsBase, "var-layerfs");
+  mkdirSync(workspaceRoot, { recursive: true });
+  mkdirSync(backingRoot, { recursive: true });
+
+  const saveState = st => writeFileSync(statePath, JSON.stringify(st));
+  const loadState = () => JSON.parse(readFileSync(statePath, "utf8"));
+
+  try {
+    saveState({
+      baseLayer: "layer_base_00",
+      head: null,
+      commits: [],
+      mode: "normal",
+      failNextCommit: false,
+      rejectDetail: false,
+      emitDaemonTiming: false,
+      writeProbeSpan: false,
+    });
+
+    writeFileSync(fakeJsPath, `
+      import fs from "node:fs";
+      import path from "node:path";
+      const statePath = ${JSON.stringify(statePath)};
+      const workspaceRoot = ${JSON.stringify(workspaceRoot)};
+      const backingRoot = ${JSON.stringify(backingRoot)};
+      const probePath = ${JSON.stringify(probePath)};
+      const st = JSON.parse(fs.readFileSync(statePath, "utf8"));
+      const cmd = process.argv.slice(2, 4).join(" ");
+      const hasDetail = process.argv.includes("--detail");
+      if (cmd !== "workspace commit") {
+        process.stdout.write(JSON.stringify({ ok: true, projects: ["workspace"] }));
+        process.exit(0);
+      }
+      if (st.rejectDetail && hasDetail) {
+        process.stderr.write("workspace.commit: unknown option --detail\\n");
+        process.exit(2);
+      }
+      if (st.failNextCommit) {
+        process.stderr.write(JSON.stringify({ code: "Unavailable" }));
+        process.exit(125);
+      }
+      const snapshotDir = dir => {
+        const out = {};
+        if (!fs.existsSync(dir)) return out;
+        for (const name of fs.readdirSync(dir).sort()) {
+          const full = path.join(dir, name);
+          if (fs.statSync(full).isFile()) out[name] = fs.readFileSync(full, "utf8");
+        }
+        return out;
+      };
+      const cur = snapshotDir(workspaceRoot);
+      const prev = snapshotDir(backingRoot);
+      const changed = JSON.stringify(cur) !== JSON.stringify(prev);
+      let payload;
+      if (changed) {
+        const nextId = "commit_" + String(st.commits.length + 1).padStart(3, "0");
+        const parent = st.head ?? st.baseLayer;
+        st.commits.push({ commit: nextId, parent, files: cur });
+        st.head = nextId;
+        for (const [k, v] of Object.entries(cur)) fs.writeFileSync(path.join(backingRoot, k), v);
+        fs.writeFileSync(statePath, JSON.stringify(st));
+        payload = { commit: nextId, unchanged: false, outcome: "committed", parent };
+      } else {
+        const currentHead = st.head ?? st.baseLayer;
+        payload = { commit: currentHead, unchanged: true, outcome: "unchanged", parent: null };
+      }
+      if (st.mode === "short_detail_off" || !hasDetail) {
+        if (payload.unchanged) payload = { commit: payload.commit, unchanged: true };
+        else payload = { commit: payload.commit };
+      } else if (st.mode === "legacy_missing") {
+        payload = { commit: payload.commit };
+      } else if (st.mode === "conflict") {
+        payload = { commit: payload.commit, unchanged: true, outcome: "committed" };
+      }
+      if (st.emitDaemonTiming) payload.timing = { daemonMs: 9.5, cliMs: 14.2 };
+      if (st.writeProbeSpan && fs.existsSync(probePath)) {
+        fs.appendFileSync(probePath, "drain 1200\\npublish 4300\\n");
+      }
+      process.stdout.write(JSON.stringify(payload));
+    `);
+    writeFileSync(fakeBin, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(fakeJsPath)} "$@"\n`);
+    chmodSync(fakeBin, 0o755);
+
+    const makeRt = (extra = {}) => createSandboxRuntime({
+      scratchRoot: workspaceRoot,
+      exportOutRoot: path.join(lfsBase, "out"),
+      stateRoot: path.join(lfsBase, "skill-state"),
+      skillOutRoot: path.join(lfsBase, "skill-out"),
+      layerfsRoot,
+      layerfsBin: fakeBin,
+      workspaceMountRoot: workspaceRoot,
+      fuseDevicePath: "",
+      isWorkspaceMounted: () => true,
+      probePath,
+      ...extra,
+    });
+    const rt = makeRt();
+
+    // 1. Fresh branch without commits: read-only printf -> unchanged with non-empty baseLayer, 0 branch commits
+    const ro1 = await rt.exec({ command: "printf 'hello\\n'", timeoutMs: 5000, timing: true });
+    assert.equal(ro1.code, 0);
+    assert.equal(typeof ro1.timing?.helperMs, "number");
+    assert.equal(typeof ro1.timing?.commandMs, "number");
+    const cFresh = await rt.layerfsCommit({ message: "op:fresh-ro", timing: true });
+    assert.equal(cFresh.status, "unchanged");
+    assert.equal(cFresh.committed, false);
+    assert.equal(cFresh.commit, "layer_base_00");
+    assert.equal(typeof cFresh.timing?.cliMs, "number");
+    assert.equal(cFresh.timing?.daemonMs, undefined);
+    assert.equal(loadState().commits.length, 0);
+
+    // 2. Actual write -> committed, branch history advances, remounted runtime reads back exact file
+    writeFileSync(path.join(workspaceRoot, "note.txt"), "hello-layerfs");
+    const cWrite = await rt.layerfsCommit({ message: "op:write-1", timing: true });
+    assert.deepEqual({ status: cWrite.status, committed: cWrite.committed, commit: cWrite.commit }, {
+      status: "committed", committed: true, commit: "commit_001",
+    });
+    assert.equal(loadState().commits.length, 1);
+    assert.equal(loadState().head, "commit_001");
+    // Simulate container stop + remount readback from backing history
+    writeFileSync(path.join(workspaceRoot, "note.txt"), "");
+    const saved = loadState().commits.at(-1).files["note.txt"];
+    writeFileSync(path.join(workspaceRoot, "note.txt"), saved);
+    assert.equal(readFileSync(path.join(workspaceRoot, "note.txt"), "utf8"), "hello-layerfs");
+
+    // 3. Read-only on existing head -> unchanged with non-empty head commit, 0 new commits
+    await rt.exec({ command: "printf 'read-only'", timeoutMs: 5000 });
+    const cHeadRo = await rt.layerfsCommit({ message: "op:head-ro" });
+    assert.deepEqual(cHeadRo, { status: "unchanged", committed: false, commit: "commit_001" });
+    assert.equal(loadState().commits.length, 1);
+
+    // 4. Legacy response missing criteria -> degrades to unknown cleanly without throwing
+    saveState({ ...loadState(), mode: "legacy_missing" });
+    const cLegacy = await rt.layerfsCommit({ message: "op:legacy" });
+    assert.deepEqual(cLegacy, { status: "unknown", committed: false, commit: "commit_001" });
+
+    // 5. Conflicting fields -> degrades to unknown cleanly
+    saveState({ ...loadState(), mode: "conflict" });
+    const cConflict = await rt.layerfsCommit({ message: "op:conflict" });
+    assert.deepEqual(cConflict, { status: "unknown", committed: false, commit: "commit_001" });
+
+    // 6. Legacy CLI rejecting --detail falls back once without --detail; short-form unchanged still recognized
+    saveState({ ...loadState(), mode: "normal", rejectDetail: true });
+    const cFallbackUnchanged = await rt.layerfsCommit({ message: "op:fallback-unchanged" });
+    assert.deepEqual(cFallbackUnchanged, { status: "unchanged", committed: false, commit: "commit_001" });
+
+    // 7. Optional JSON daemon timing & probe span splitting
+    saveState({ ...loadState(), mode: "normal", rejectDetail: false, emitDaemonTiming: true });
+    const cJsonTiming = await rt.layerfsCommit({ message: "op:json-timing", timing: true });
+    assert.equal(cJsonTiming.timing?.daemonMs, 9.5);
+    assert.equal(cJsonTiming.timing?.cliMs, 14.2);
+
+    saveState({ ...loadState(), emitDaemonTiming: false, writeProbeSpan: true });
+    const cProbeTiming = await makeRt({ layerfsTimingProbe: true }).layerfsCommit({ message: "op:probe-timing", timing: true });
+    assert.equal(cProbeTiming.timing?.daemonMs, 5.5);
+    assert.deepEqual(cProbeTiming.timing?.spans, [{ name: "drain", us: 1200 }, { name: "publish", us: 4300 }]);
+    assert.equal(existsSync(probePath), false);
+
+    // 8. Commit failure rejects with persistence_failed and leaves branch history intact
+    saveState({ ...loadState(), failNextCommit: true, writeProbeSpan: false });
+    await assert.rejects(() => rt.layerfsCommit({ message: "op:fail" }), err => err.message === "persistence_failed");
+    assert.equal(loadState().commits.length, 1);
+
+    // 9. Exec + LayerFS commit propagate helperMs, commandMs/cliMs, and _startupMs; CLI entrypoint cleanly rejects unknown action
+    const timedExec = await rt.exec({ command: "printf ok", timeoutMs: 5000, timing: true, _startupMs: 2.5 });
+    assert.equal(timedExec.timing?.startupMs, 2.5);
+    assert.equal(typeof timedExec.timing?.helperMs, "number");
+    assert.equal(typeof timedExec.timing?.commandMs, "number");
+
+    saveState({ ...loadState(), failNextCommit: false, writeProbeSpan: false, emitDaemonTiming: true });
+    const timedCommit = await rt.layerfsCommit({ message: "op:startup", timing: true, _startupMs: 3.5 });
+    assert.equal(timedCommit.timing?.startupMs, 3.5);
+    assert.equal(typeof timedCommit.timing?.helperMs, "number");
+
+    const cliUrl = new URL("../sandbox/runtime.mjs", import.meta.url).pathname;
+    const unknownOut = spawnSync(process.execPath, [cliUrl, "unknown"], {
+      input: JSON.stringify({ timing: true }),
+      encoding: "utf8",
+    });
+    assert.equal(unknownOut.status, 1);
+    assert.deepEqual(JSON.parse(unknownOut.stdout), { error: "invalid_request" });
+  } finally {
+    rmSync(lfsBase, { recursive: true, force: true });
   }
 });

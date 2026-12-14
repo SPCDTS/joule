@@ -11,10 +11,11 @@ import { classifyContainerExit, SandboxError, workspaceRootFor, type ExecResult,
 import { computeLayerfsUsage, deleteLayerfsObjects, layerfsConfigured, layerfsMaxBytes, layerfsStoreFetch, layerfsStoreKey, mintLayerfsCredentials } from "./layerfs-gateway";
 import { nativeSandboxClient } from "./native";
 import { ObjectFiles, persistentFileKey, temporaryFileRef } from "./object-files";
+import { layerfsMountProbeEnabled, layerfsTimingEnabled, type ColdStart, type LayerfsWarmSummary } from "./startup";
 import { WorkspaceManager, type ScratchStatus, type WorkspaceOperation, type WorkspaceRunResult } from "./workspace";
 
 export type SandboxStatus = "running" | "stopped" | "unavailable";
-export type LayerfsSummary = { configured: boolean; storeKey: string; objects: number; bytes: number; maxBytes: number; truncated: boolean };
+export type LayerfsSummary = { lastColdStart?: ColdStart; warm?: LayerfsWarmSummary; configured: boolean; storeKey: string; objects: number; bytes: number; maxBytes: number; truncated: boolean };
 type SandboxTelemetry = { bootCount: number; lastBootMs: number | null; lastBootAt: number | null; exitCount: number; lastExitAt: number | null; lastExitCode: string | null; execCount: number; timeoutCount: number; oomCount?: number; lastOomAt?: number | null; scratchRestoreFailures?: number; lastScratchRestoreFailureAt?: number | null; outExportFailures?: number; lastOutExportFailureAt?: number | null };
 const TELEMETRY_KEY = "sandbox:telemetry";
 const EMPTY_TELEMETRY: SandboxTelemetry = { bootCount: 0, lastBootMs: null, lastBootAt: null, exitCount: 0, lastExitAt: null, lastExitCode: null, execCount: 0, timeoutCount: 0, oomCount: 0, lastOomAt: null, scratchRestoreFailures: 0, lastScratchRestoreFailureAt: null, outExportFailures: 0, lastOutExportFailureAt: null };
@@ -62,6 +63,8 @@ export class SandboxDO extends DurableObject<Env> {
     });
   }
   private readonly objects = new ObjectFiles(this.env.ASSETS, this.ctx.id.toString());
+  // 仅管理台在测试环境创建测试资源时可设置，只影响首次挂载，不写入持久化状态。
+  private mountProbeUntil = 0;
   private readonly client = nativeSandboxClient({
     container: () => this.startRuntime(),
     workspaceRoot: () => workspaceRootFor(this.currentStorage),
@@ -71,12 +74,15 @@ export class SandboxDO extends DurableObject<Env> {
   private readonly workspace = new WorkspaceManager({
     workspace: `workspace:${this.ctx.id.toString()}`, bucket: this.env.ASSETS, storage: this.ctx.storage, runtime: this.client,
     storageMode: () => this.currentStorage,
+    timingEnabled: () => layerfsTimingEnabled(this.env),
     layerfsConfig: async () => {
       if (!layerfsConfigured(this.env) || !this.env.LAYERFS_SIGNING_KEY?.trim()) throw new Error("layerfs_unconfigured");
       const origin = publicOrigin(this.env.PUBLIC_ORIGIN);
       if (!origin) throw new Error("layerfs_unconfigured");
       const creds = await mintLayerfsCredentials({ signingKey: this.env.LAYERFS_SIGNING_KEY.trim(), storeKey: this.layerfsKey(), origin });
-      return { ...creds, project: "workspace", branch: "work" };
+      const probe = this.mountProbeUntil > Date.now() && layerfsMountProbeEnabled(this.env);
+      this.mountProbeUntil = 0;
+      return { ...creds, project: "workspace", branch: "work", ...(probe ? { invalidMountBranch: true } : {}) };
     },
     purgeLayerfs: async () => {
       const storeKey = this.layerfsKey();
@@ -121,13 +127,15 @@ export class SandboxDO extends DurableObject<Env> {
   private container(): Container { const c = this.ctx.container; if (!c) throw new Error("sandbox_unavailable"); return c; }
   private layerfsKey(): string { return layerfsStoreKey(`workspace:${this.ctx.id.toString()}`); }
   async storageMode(): Promise<WorkspaceStorageKind> { return this.currentStorage; }
-  async setStorageMode(next: WorkspaceStorageKind): Promise<{ storage: WorkspaceStorageKind; reset: boolean }> {
+  async setStorageMode(next: WorkspaceStorageKind, probe = false): Promise<{ storage: WorkspaceStorageKind; reset: boolean }> {
     if (next !== "scratch" && next !== "layerfs") throw new Error("invalid_request");
+    if (probe && (next !== "layerfs" || !layerfsMountProbeEnabled(this.env))) throw new Error("invalid_request");
     if (next === "layerfs" && !layerfsConfigured(this.env)) throw new Error("layerfs_unconfigured");
     if (next === this.currentStorage) return { storage: next, reset: false };
     const { reset } = await this.workspace.switchStorage(async () => {
       this.ctx.storage.sql.exec("INSERT INTO workspace_config(id, storage) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET storage=excluded.storage", next);
       this.currentStorage = next;
+      this.mountProbeUntil = probe ? Date.now() + 120_000 : 0;
     });
     await this.reconcileAlarm();
     return { storage: next, reset };
@@ -136,7 +144,8 @@ export class SandboxDO extends DurableObject<Env> {
     if (this.currentStorage !== "layerfs") return null;
     const storeKey = this.layerfsKey();
     const usage = await computeLayerfsUsage(this.env.ASSETS, storeKey);
-    return { configured: layerfsConfigured(this.env), storeKey, ...usage, maxBytes: layerfsMaxBytes(this.env) };
+    const timing = this.workspace.layerfsTiming();
+    return { ...timing, configured: layerfsConfigured(this.env), storeKey, ...usage, maxBytes: layerfsMaxBytes(this.env) };
   }
   private async reconcileAlarm(floor?: number | null): Promise<void> {
     const raw = this.workspace.nextScratchExpiry(), next = raw === null ? null : (floor != null ? Math.max(raw, floor) : raw);
@@ -281,6 +290,7 @@ export class SandboxDO extends DurableObject<Env> {
   clearScratch() { return this.workspace.clearScratch(); }
   async purge(): Promise<{ clearedScratch: boolean; reset: boolean; deletedObjects: number }> {
     const ws = await this.workspace.purge();
+    this.mountProbeUntil = 0;
     const obj = await this.objects.deleteAll();
     return { ...ws, deletedObjects: obj.deleted };
   }
