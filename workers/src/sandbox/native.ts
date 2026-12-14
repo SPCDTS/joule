@@ -20,7 +20,10 @@ const SkillOutput = Type.Object({ path: Type.String(), bytes: Type.Integer({ min
 const ScratchFingerprint = Type.Object({ empty: Type.Boolean(), signature: sha, totalBytes: Type.Integer({ minimum: 0 }), fileCount: Type.Integer({ minimum: 0 }), overLimit: Type.Boolean() }, strict);
 const Exec = Type.Object({ stdout: Type.String(), stderr: Type.String(), code: Type.Union([Type.Integer(), Type.Null()]), timedOut: Type.Boolean(), truncated: Type.Boolean(), oomKilled: Type.Optional(Type.Boolean()), outFiles: Type.Optional(Type.Array(SkillOutput)), outError: Type.Optional(Type.String()), scratch: Type.Optional(ScratchFingerprint), timing: Type.Optional(OpHelperTimingSchema) }, strict);
 const ResolvedPath = Type.String({ pattern: "^/(?:scratch|workspace|out)(?:/|$)" });
-const ResolvedTimed = Type.Object({ path: ResolvedPath, timing: Type.Optional(OpHelperTimingSchema) }, strict);
+const ResolvedTimed = Type.Union([
+  ResolvedPath,
+  Type.Object({ path: ResolvedPath, timing: Type.Optional(OpHelperTimingSchema) }, strict),
+]);
 const SkillExec = Type.Object({ stdout: Type.String(), stderr: Type.String(), code: Type.Union([Type.Integer(), Type.Null()]), timedOut: Type.Boolean(), truncated: Type.Boolean(), oomKilled: Type.Optional(Type.Boolean()), outputs: Type.Array(SkillOutput) }, strict);
 const SkillDirPackage = Type.Object({ files: Type.Array(Type.Object({ path: Type.String({ minLength: 1 }), bytes: Type.Integer({ minimum: 0 }), sha256: sha, text: Type.String() }, strict)), packageHash: sha }, strict);
 const BackupRecordSchema = Type.Object({ id: Type.String({ minLength: 1 }), dir: Type.String({ minLength: 1 }), size: Type.Integer({ minimum: 0 }), name: Type.Optional(Type.String()), sha256: sha, format: Type.Literal("tar+zstd/1") }, { additionalProperties: true });
@@ -93,13 +96,14 @@ export function nativeSandboxClient(deps: Dependencies): SandboxClient {
     }
     const clocks: HelperClocks = { containerMs: 0, execRequestMs: 0, roundTripMs: 0 };
     const out = await helper("resolve", { path: targetPath(path), timing: true }, ResolvedTimed, EXEC_MAX_TIMEOUT_MS, workspaceHelperUser(), clocks);
+    if (typeof out === "string") return { path: out };
     const helperMs = out.timing?.helperMs ?? 0;
     return {
       path: out.path,
       timing: {
         containerMs: clocks.containerMs,
         execRequestMs: clocks.execRequestMs,
-        ipcMs: computeIpcMs(clocks, helperMs, out.timing?.startupMs),
+        ...(out.timing ? { ipcMs: computeIpcMs(clocks, helperMs, out.timing.startupMs) } : {}),
         ...(out.timing?.startupMs !== undefined ? { startupMs: out.timing.startupMs } : {}),
         ...(out.timing ? { helperMs } : {}),
         resolveMs: clocks.roundTripMs,

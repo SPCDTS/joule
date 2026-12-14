@@ -384,14 +384,12 @@ export class WorkspaceManager {
               recordColdSample(state, sample);
               this.saveTimingState(state);
               this.lastTimingOverheadMs = Math.max(0, Date.now() - overheadStart);
-              sample.samplingOverheadMs = this.lastTimingOverheadMs;
               this.deps.onColdStart?.(sample);
             } else {
               const sample = timer.finishWarm(this.lastTimingOverheadMs);
               recordWarmSample(state, sample);
               this.saveTimingState(state);
               this.lastTimingOverheadMs = Math.max(0, Date.now() - overheadStart);
-              sample.samplingOverheadMs = this.lastTimingOverheadMs;
               this.deps.onWarmSample?.(sample);
             }
           } catch {}

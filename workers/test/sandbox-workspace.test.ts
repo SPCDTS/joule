@@ -789,7 +789,7 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     expect(skillDirCalls).toEqual(["/workspace/skills/demo"]);
 
     // 5. Verify nativeSandboxClient uses uid:gid 1000:1000 for LayerFS workspace helper calls while keeping 0:0 for privileged/scratch calls
-    const makeHelperHarness = (root: string, opts: { commitMode?: "legacy" | "unchanged"; timing?: boolean } = {}) => {
+    const makeHelperHarness = (root: string, opts: { commitMode?: "legacy" | "unchanged"; timing?: boolean; legacyResolveString?: boolean } = {}) => {
       const execUsers: Array<{ action: string; user: string | undefined }> = [];
       const container: NativeContainer = {
         async exec(cmd, execOpts) {
@@ -801,7 +801,7 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
             : action === "resolve"
               ? inp.scope === "skill-state"
                 ? "/opt/skill-state/state.json"
-                : inp.timing
+                : inp.timing && !opts.legacyResolveString
                   ? { path: inp.path ?? `${root}/a.txt`, timing: { helperMs: 2, startupMs: 1 } }
                   : (inp.path ?? `${root}/a.txt`)
               : action === "readSkillDir" ? { files: [{ path: "SKILL.md", bytes: 4, sha256: "a".repeat(64), text: "body" }], packageHash: "b".repeat(64) }
@@ -847,6 +847,17 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
       commit: "head-1",
       timing: { helperMs: 4, startupMs: 1, cliMs: 2, daemonMs: 2 },
     });
+
+    const legacyResolveHarness = makeHelperHarness("/workspace", { legacyResolveString: true });
+    const legacyTimings: unknown[] = [];
+    expect(await legacyResolveHarness.client.readFile("a.txt", { timing: true, onTiming: t => legacyTimings.push(t) })).toMatchObject({ text: "ok" });
+    expect(await legacyResolveHarness.client.writeFile("b.txt", "hi", { timing: true, onTiming: t => legacyTimings.push(t) })).toEqual({ bytes: 2 });
+    expect(await legacyResolveHarness.client.editFile("a.txt", [{ oldText: "ok", newText: "new" }], { timing: true, onTiming: t => legacyTimings.push(t) })).toEqual({ replaced: 1 });
+    expect(legacyTimings).toHaveLength(3);
+    for (const sample of legacyTimings) {
+      expect(sample).toMatchObject({ ioMs: expect.any(Number) });
+      expect((sample as { helperMs?: unknown }).helperMs).toBeUndefined();
+    }
     expect(lfsHarness.execUsers).toEqual([
       { action: "exec", user: "1000:1000" },
       { action: "resolve", user: "1000:1000" },
