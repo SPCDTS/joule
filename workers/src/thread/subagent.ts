@@ -761,7 +761,10 @@ export class ThreadSubagentRuntime {
           parentSbx.branchHead({ project: ws.project, branch: ws.branch, ...(ws.placement === "shared" && ws.mountKey ? { mountKey: ws.mountKey } : {}) }).catch(() => null),
         ]);
         if (diff) diffCount = diff.items.length;
-        if (diff && diff.items.length === 0 && !status?.dirty && (!ws.baselineCommit || status?.headCommit === ws.baselineCommit)) {
+        const headMatchesBaseline = !ws.baselineCommit
+          ? !status?.headCommit || status.headCommit === status.baseLayer
+          : status?.headCommit === ws.baselineCommit || (!status?.headCommit && status?.baseLayer === ws.baselineCommit);
+        if (diff && diff.items.length === 0 && status && !status.dirty && headMatchesBaseline) {
           emptyUnchanged = true;
         }
       }

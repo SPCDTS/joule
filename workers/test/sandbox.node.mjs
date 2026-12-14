@@ -244,6 +244,7 @@ test("runtime 基于 cgroup oom_kill 计数增量识别子进程 OOM 且不误�
 test("layerfsMount reports sanitized sub-stage failures without leaking secrets or paths, and keeps layerfsCommit as persistence_failed", async () => {
   const base = mkdtempSync(path.join(tmpdir(), "joule-lfs-mount-"));
   const scenarioPath = path.join(base, "scenario.json");
+  const callsPath = path.join(base, "calls.jsonl");
   const fakeJsPath = path.join(base, "fake-layerfs.mjs");
   const fakeBin = path.join(base, "fake-layerfs");
   const layerfsRoot = path.join(base, "var-layerfs");
@@ -261,14 +262,20 @@ test("layerfsMount reports sanitized sub-stage failures without leaking secrets 
     branch: "work",
   };
   let mountedNow = false;
-  const writeScenario = data => writeFileSync(scenarioPath, JSON.stringify(data));
+  const writeScenario = data => {
+    writeFileSync(callsPath, "");
+    writeFileSync(scenarioPath, JSON.stringify(data));
+  };
+  const readCalls = () => readFileSync(callsPath, "utf8").split("\n").filter(Boolean).map(l => JSON.parse(l));
   try {
     writeFileSync(fakeJsPath, [
       'import fs from "node:fs";',
+      `fs.appendFileSync(${JSON.stringify(callsPath)}, JSON.stringify(process.argv.slice(2)) + "\\n");`,
       `const scenario = JSON.parse(fs.readFileSync(${JSON.stringify(scenarioPath)}, "utf8"));`,
       'const key = process.argv.slice(2, 4).join(" ");',
       'if (key === "workspace mount" && process.argv.includes("invalid!probe")) { process.stderr.write("invalid branch invalid!probe"); process.exit(125); }',
       'const rule = scenario[key] || { code: 0, stdout: { ok: true } };',
+      'if (rule.rejectDetail && process.argv.includes("--detail")) { process.stderr.write("unknown option: --detail"); process.exit(2); }',
       'if (rule.sleepMs) await new Promise(r => setTimeout(r, rule.sleepMs));',
       'if (rule.stdout !== undefined) process.stdout.write(typeof rule.stdout === "string" ? rule.stdout : JSON.stringify(rule.stdout));',
       'if (rule.stderr !== undefined) process.stderr.write(typeof rule.stderr === "string" ? rule.stderr : JSON.stringify(rule.stderr));',
@@ -458,6 +465,7 @@ test("layerfsMount reports sanitized sub-stage failures without leaking secrets 
       "machine update": { code: 0, stdout: {} },
       "store connect": { code: 0, stdout: { projects: [] } },
       "store attach": { code: 0, stdout: {} },
+      "project get": { code: 125, stderr: JSON.stringify({ error: "NotFound" }) },
       "project init": { code: 0, stdout: {} },
       "branch fork": { code: 0, stdout: {} },
     });
@@ -466,8 +474,101 @@ test("layerfsMount reports sanitized sub-stage failures without leaking secrets 
       assert.equal(err.message, "workspace_setup_failed");
       assert.equal(err.issues.failedStep, "project");
       assert.equal(err.issues.errorClass, "cli_not_found");
+      assert.equal(err.issues.cliCode, "NotFound");
       return true;
     });
+    assert.equal(readCalls().some(c => c[0] === "project" && c[1] === "init"), false);
+
+    // 8. store connect returning { ok: true, outcome: "updated", projects: null } probes read-only `project get` before deciding
+    writeScenario({
+      "home init": { code: 0, stdout: {} },
+      "machine update": { code: 0, stdout: {} },
+      "store connect": { code: 0, stdout: { ok: true, outcome: "updated", projects: null, projects_count: null } },
+      "store attach": { code: 0, stdout: {} },
+      "project get": { code: 0, stdout: { project: "workspace" } },
+      "workspace mount": { code: 0, stdout: { mounted: true } },
+    });
+    mountedNow = true;
+    assert.deepEqual(await rt.layerfsMount({ ...mountCfg, existingOnly: true, skipFork: true }), { mounted: true, path: workspaceMountRoot });
+    mountedNow = false;
+    writeScenario({
+      "home init": { code: 0, stdout: {} },
+      "machine update": { code: 0, stdout: {} },
+      "store connect": { code: 0, stdout: { ok: true, outcome: "updated", projects: null, projects_count: null } },
+      "store attach": { code: 0, stdout: {} },
+      "project get": { code: 0, stdout: { project: "workspace" } },
+      "workspace mount": { code: 0, stdout: { mounted: true } },
+    });
+    const updatedRes = await makeRuntime({
+      isWorkspaceMounted: () => readCalls().some(c => c[0] === "workspace" && c[1] === "mount"),
+    }).layerfsMount({ ...mountCfg, existingOnly: true, skipFork: true });
+    assert.deepEqual(updatedRes, { mounted: true, path: workspaceMountRoot });
+    const updatedCalls = readCalls();
+    assert.equal(updatedCalls.some(c => c[0] === "project" && c[1] === "get"), true);
+    assert.equal(updatedCalls.some(c => c[0] === "project" && c[1] === "init"), false);
+    assert.equal(updatedCalls.some(c => c[0] === "branch" && c[1] === "fork"), false);
+
+    // 8b. Non-existingOnly with `updated` + projects: null skips `project init` when `project get` succeeds, and runs `project init` only when `project get` returns NotFound
+    writeScenario({
+      "home init": { code: 0, stdout: {} },
+      "machine update": { code: 0, stdout: {} },
+      "store connect": { code: 0, stdout: { ok: true, outcome: "updated", projects: null } },
+      "store attach": { code: 0, stdout: {} },
+      "project get": { code: 0, stdout: { project: "workspace" } },
+      "branch fork": { code: 0, stdout: {} },
+      "workspace mount": { code: 0, stdout: { mounted: true } },
+    });
+    await makeRuntime({
+      isWorkspaceMounted: () => readCalls().some(c => c[0] === "workspace" && c[1] === "mount"),
+    }).layerfsMount(mountCfg);
+    assert.equal(readCalls().some(c => c[0] === "project" && c[1] === "init"), false);
+
+    writeScenario({
+      "home init": { code: 0, stdout: {} },
+      "machine update": { code: 0, stdout: {} },
+      "store connect": { code: 0, stdout: { ok: true, outcome: "updated", projects: null } },
+      "store attach": { code: 0, stdout: {} },
+      "project get": { code: 125, stderr: JSON.stringify({ error: "NotFound" }) },
+      "project init": { code: 0, stdout: {} },
+      "branch fork": { code: 0, stdout: {} },
+      "workspace mount": { code: 0, stdout: { mounted: true } },
+    });
+    await makeRuntime({
+      isWorkspaceMounted: () => readCalls().some(c => c[0] === "workspace" && c[1] === "mount"),
+    }).layerfsMount(mountCfg);
+    assert.equal(readCalls().some(c => c[0] === "project" && c[1] === "init"), true);
+
+    // 9. mount --detail --json exposes closed-enum cliCode + cliPhase on refusal (and falls back on exit 2 --detail unsupported)
+    writeScenario({
+      "home init": { code: 0, stdout: {} },
+      "machine update": { code: 0, stdout: {} },
+      "store connect": { code: 0, stdout: { projects: ["workspace"] } },
+      "store attach": { code: 0, stdout: {}, rejectDetail: true },
+      "workspace mount": {
+        code: 125,
+        stderr: JSON.stringify({
+          error: "Failed",
+          message: `rejected at ${mountCfg.storeBaseUrl} token=${mountCfg.storeToken}`,
+          fix: null,
+          detail: { phase: "bind Snapshot", url: mountCfg.r2Endpoint },
+        }),
+      },
+    });
+    await assert.rejects(() => rt.layerfsMount({ ...mountCfg, existingOnly: true, skipFork: true }), err => {
+      assert.equal(err.message, "workspace_setup_failed");
+      assert.equal(err.issues.failedStep, "mount");
+      assert.equal(err.issues.lastCompletedStep, "attach");
+      assert.equal(err.issues.errorClass, "cli_internal");
+      assert.equal(err.issues.cliCode, "Failed");
+      assert.equal(err.issues.cliPhase, "bind_snapshot");
+      assert.equal(err.issues.exitCode, 125);
+      const dumped = JSON.stringify(err.issues);
+      assert.equal(dumped.includes(mountCfg.storeBaseUrl), false);
+      assert.equal(dumped.includes(mountCfg.storeToken), false);
+      assert.equal(dumped.includes(mountCfg.r2Endpoint), false);
+      return true;
+    });
+    assert.equal(readCalls().filter(c => c[0] === "store" && c[1] === "attach").length, 2);
   } finally {
     rmSync(base, { recursive: true, force: true });
   }
@@ -1190,7 +1291,11 @@ test("layerfs multi-mount reuse, branch fork/diff/merge/publish/remove, remount,
       process.exit(0);
     }
     if (key === "workspace status") {
-      process.stdout.write(JSON.stringify({ changes: [], changes_count: 0, branch_moved: false, base_layer: LAYER_0 }));
+      if (st.parentDirtyBranch) {
+        process.stdout.write(JSON.stringify({ branch: "work", changes: [{ path: "parent.txt", change: "modified" }], changes_count: 1, branch_moved: false, base_layer: LAYER_0 }));
+      } else {
+        process.stdout.write(JSON.stringify({ changes: [], changes_count: 0, branch_moved: false, base_layer: LAYER_0 }));
+      }
       process.exit(0);
     }
     if (key === "workspace mount") {
@@ -1345,6 +1450,19 @@ test("layerfs multi-mount reuse, branch fork/diff/merge/publish/remove, remount,
     assert.equal(st.headCommit, C_HEAD);
     assert.equal(st.baseLayer, LAYER_0);
     assert.equal(st.dirty, false);
+
+    // When parent `ws` has dirty edits on `"work"` or skipWorkspaceStatus=true, querying child `"sa-sub1"` MUST NOT report dirty: true
+    writeFileSync(statePath, JSON.stringify({ parentDirtyBranch: true, rejectDetail: true, mergeConflict: false, missingRemove: false }));
+    const childStWithDirtyParent = await rt.layerfsBranchStatus({ project: "workspace", branch: "sa-sub1", mountName: "ws" });
+    assert.equal(childStWithDirtyParent.dirty, false);
+    assert.equal(childStWithDirtyParent.mounted, false);
+    assert.equal(childStWithDirtyParent.headCommit, C_HEAD);
+    writeFileSync(logPath, "");
+    const skippedWsSt = await rt.layerfsBranchStatus({ project: "workspace", branch: "work", mountName: "ws", skipWorkspaceStatus: true });
+    assert.equal(skippedWsSt.dirty, false);
+    assert.equal(skippedWsSt.mounted, false);
+    assert.equal(readLogs().some(c => c[0] === "workspace" && c[1] === "status"), false);
+    writeFileSync(statePath, JSON.stringify({ rejectDetail: true, mergeConflict: false, missingRemove: false }));
 
     const forked = await rt.layerfsBranchFork({ project: "workspace", branch: "sa-sub1", forkFrom: "work", baselineCommit: C_BASE });
     assert.equal(forked.outcome, "forked");

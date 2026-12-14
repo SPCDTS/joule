@@ -452,7 +452,7 @@ async function retryOnce<T>(work: () => Promise<T>): Promise<T> {
   }
 }
 
-const RO_ALLOWED_STORE_ROUTES = new Set(["GET /v1/health", "POST /v1/open", "GET /v1/sync", "GET /v1/snapshot", "GET /v1/commit/by-attempt", "POST /v1/lease/heartbeat"]);
+const RO_ALLOWED_STORE_ROUTES = new Set(["GET /v1/health", "POST /v1/open", "GET /v1/sync", "GET /v1/snapshot", "GET /v1/commit/by-attempt", "POST /v1/history/op", "POST /v1/lease/heartbeat"]);
 const BRANCH_RW_ALLOWED_STORE_ROUTES = new Set([
   "GET /v1/health", "POST /v1/open", "GET /v1/sync", "GET /v1/snapshot", "GET /v1/commit/by-attempt",
   "POST /v1/reserve", "POST /v1/lane/hold", "POST /v1/lane/pass", "POST /v1/publish",
@@ -460,6 +460,8 @@ const BRANCH_RW_ALLOWED_STORE_ROUTES = new Set([
 ]);
 const BRANCH_RW_METADATA_OPS = new Set(["reserve_inodes", "record_bindings", "record_overflow_bindings", "record_file_digests"]);
 const BRANCH_RW_MUTATION_OPS = new Set(["commit_branch", "merge_into_branch"]);
+const SCOPED_MOUNT_GC_OPS = new Set(["gc_register_mount", "gc_release", "gc_mark_uncertain"]);
+const GC_OP_ID_RE = /^[0-9a-f]{32}$/i;
 
 function parseJsonBodyRecord(body: Uint8Array | undefined): Record<string, unknown> | null {
   if (!body) return null;
@@ -471,40 +473,94 @@ function parseJsonBodyRecord(body: Uint8Array | undefined): Record<string, unkno
   }
 }
 
-function authorizeStoreRequest(claims: LayerfsTokenClaims, method: string, v1Path: string, body: Uint8Array | undefined): Response | null {
-  if (claims.role === "admin") return null;
+type ScopedClaims = Extract<LayerfsTokenClaims, { role: "ro" | "branch_rw" }>;
+type StoreAuthResult = { error: Response } | { verifyMountOpId?: string };
+
+function scopedScopeError(role: ScopedClaims["role"], message: string): Response {
+  return storeJsonError(403, role === "ro" ? "readonly_token" : "branch_scope_denied", message);
+}
+
+function authorizeScopedMountGcOp(
+  claims: ScopedClaims,
+  parsed: Record<string, unknown>,
+  op: string,
+): StoreAuthResult {
+  if (!claims.branchId) {
+    return { error: scopedScopeError(claims.role, "Scoped token without branchId cannot manage branch mount intents") };
+  }
+  if (op === "gc_register_mount") {
+    const rawIntent = parsed.intent;
+    if (!rawIntent || typeof rawIntent !== "object" || Array.isArray(rawIntent)) {
+      return { error: storeJsonError(400, "invalid_input", "invalid gc_register_mount intent JSON") };
+    }
+    const intent = rawIntent as Record<string, unknown>;
+    if (typeof intent.op_id !== "string" || !GC_OP_ID_RE.test(intent.op_id)) {
+      return { error: storeJsonError(400, "invalid_input", "invalid gc_register_mount intent.op_id") };
+    }
+    const scopeId = typeof intent.scope_id === "string" ? intent.scope_id.toLowerCase() : "";
+    const projectId = typeof intent.project_id === "string" ? intent.project_id.toLowerCase() : null;
+    const reqStack = typeof parsed.stack === "string" ? parsed.stack.toLowerCase() : null;
+    if (
+      intent.kind !== "mount"
+      || intent.scope_kind !== "branch"
+      || scopeId !== claims.branchId
+      || (claims.stackId && ((intent.project_id !== undefined && intent.project_id !== null && projectId !== claims.stackId)
+        || (parsed.stack !== undefined && parsed.stack !== null && reqStack !== claims.stackId)))
+      || (claims.branch && intent.branch !== undefined && intent.branch !== null && intent.branch !== claims.branch)
+    ) {
+      return { error: scopedScopeError(claims.role, "Scoped token can only register mount intent for its assigned branch") };
+    }
+    return {};
+  }
+  if (typeof parsed.op_id !== "string" || !GC_OP_ID_RE.test(parsed.op_id)) {
+    return { error: storeJsonError(400, "invalid_input", `invalid ${op} op_id`) };
+  }
+  return { verifyMountOpId: parsed.op_id.toLowerCase() };
+}
+
+function authorizeStoreRequest(claims: LayerfsTokenClaims, method: string, v1Path: string, body: Uint8Array | undefined): StoreAuthResult {
+  if (claims.role === "admin") return {};
   const routeKey = `${method.toUpperCase()} ${v1Path}`;
   if (claims.role === "ro") {
     if (!RO_ALLOWED_STORE_ROUTES.has(routeKey)) {
-      return storeJsonError(403, "readonly_token", "Read-only LayerFS token cannot invoke write or management endpoints");
+      return { error: storeJsonError(403, "readonly_token", "Read-only LayerFS token cannot invoke write or management endpoints") };
     }
     if (routeKey === "POST /v1/lease/heartbeat") {
       const parsed = parseJsonBodyRecord(body);
-      if (!parsed) return storeJsonError(400, "invalid_input", "invalid lease heartbeat JSON");
+      if (!parsed) return { error: storeJsonError(400, "invalid_input", "invalid lease heartbeat JSON") };
       if (parsed.release === true) {
-        return storeJsonError(403, "readonly_token", "Read-only LayerFS token cannot release leases");
+        return { error: storeJsonError(403, "readonly_token", "Read-only LayerFS token cannot release leases") };
       }
+      return {};
     }
-    return null;
+    if (routeKey === "POST /v1/history/op") {
+      const parsed = parseJsonBodyRecord(body);
+      if (!parsed || typeof parsed.op !== "string") return { error: storeJsonError(400, "invalid_input", "invalid history/op JSON") };
+      if (SCOPED_MOUNT_GC_OPS.has(parsed.op)) {
+        return authorizeScopedMountGcOp(claims, parsed, parsed.op);
+      }
+      return { error: storeJsonError(403, "readonly_token", `Read-only LayerFS token cannot execute history op ${parsed.op}`) };
+    }
+    return {};
   }
   if (!BRANCH_RW_ALLOWED_STORE_ROUTES.has(routeKey)) {
-    return storeJsonError(403, "branch_scope_denied", `Scoped branch token cannot call ${routeKey}`);
+    return { error: storeJsonError(403, "branch_scope_denied", `Scoped branch token cannot call ${routeKey}`) };
   }
   if (routeKey === "POST /v1/commit/fused") {
     const parsed = parseJsonBodyRecord(body);
-    if (!parsed) return storeJsonError(400, "invalid_input", "invalid fused commit JSON");
+    if (!parsed) return { error: storeJsonError(400, "invalid_input", "invalid fused commit JSON") };
     if (typeof parsed.branch !== "string" || parsed.branch.toLowerCase() !== claims.branchId) {
-      return storeJsonError(403, "branch_scope_denied", "Scoped branch token cannot commit to another branch");
+      return { error: storeJsonError(403, "branch_scope_denied", "Scoped branch token cannot commit to another branch") };
     }
   } else if (routeKey === "POST /v1/history/op") {
     const parsed = parseJsonBodyRecord(body);
-    if (!parsed || typeof parsed.op !== "string") return storeJsonError(400, "invalid_input", "invalid history/op JSON");
-    if (BRANCH_RW_METADATA_OPS.has(parsed.op)) return null;
+    if (!parsed || typeof parsed.op !== "string") return { error: storeJsonError(400, "invalid_input", "invalid history/op JSON") };
+    if (BRANCH_RW_METADATA_OPS.has(parsed.op)) return {};
     if (BRANCH_RW_MUTATION_OPS.has(parsed.op)) {
       if (typeof parsed.branch !== "string" || parsed.branch.toLowerCase() !== claims.branchId) {
-        return storeJsonError(403, "branch_scope_denied", "Scoped branch token cannot mutate another branch");
+        return { error: storeJsonError(403, "branch_scope_denied", "Scoped branch token cannot mutate another branch") };
       }
-      return null;
+      return {};
     }
     if (parsed.op === "fork") {
       if (
@@ -512,13 +568,149 @@ function authorizeStoreRequest(claims: LayerfsTokenClaims, method: string, v1Pat
         || (claims.stackId && (typeof parsed.stack !== "string" || parsed.stack.toLowerCase() !== claims.stackId))
         || (claims.branch && parsed.name !== claims.branch)
       ) {
-        return storeJsonError(403, "branch_scope_denied", "Scoped branch token can only fork its assigned branch");
+        return { error: storeJsonError(403, "branch_scope_denied", "Scoped branch token can only fork its assigned branch") };
       }
-      return null;
+      return {};
     }
-    return storeJsonError(403, "branch_scope_denied", `Scoped branch token cannot execute history op ${parsed.op}`);
+    if (SCOPED_MOUNT_GC_OPS.has(parsed.op)) {
+      return authorizeScopedMountGcOp(claims, parsed, parsed.op);
+    }
+    return { error: storeJsonError(403, "branch_scope_denied", `Scoped branch token cannot execute history op ${parsed.op}`) };
   }
-  return null;
+  return {};
+}
+
+type OwnershipVerdict = "owned" | "foreign" | "not_found";
+
+function classifyGcRegisterEntry(rawPayload: unknown, claims: ScopedClaims, opIdHex: string): OwnershipVerdict {
+  if (!rawPayload || typeof rawPayload !== "object" || Array.isArray(rawPayload)) return "not_found";
+  const payload = rawPayload as Record<string, unknown>;
+  const opId = typeof payload.op_id === "string" ? payload.op_id.toLowerCase() : "";
+  if (opId !== opIdHex) return "not_found";
+  const scopeId = typeof payload.scope_id === "string" ? payload.scope_id.toLowerCase() : "";
+  const branch = typeof payload.branch === "string" ? payload.branch : null;
+  if (
+    payload.kind !== "mount"
+    || payload.scope_kind !== "branch"
+    || !claims.branchId
+    || scopeId !== claims.branchId
+    || (claims.branch && branch !== null && branch !== claims.branch)
+  ) {
+    return "foreign";
+  }
+  return "owned";
+}
+
+function scanEntriesForMountIntent(
+  entries: unknown,
+  claims: ScopedClaims,
+  opIdHex: string,
+): { verdict: OwnershipVerdict; lastSeq: number | null } {
+  if (!Array.isArray(entries)) return { verdict: "not_found", lastSeq: null };
+  let lastSeq: number | null = null;
+  for (const raw of entries) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+    const entry = raw as { seq?: unknown; kind?: unknown; payload?: unknown };
+    if (typeof entry.seq === "number" && Number.isInteger(entry.seq)) lastSeq = entry.seq;
+    if (entry.kind !== "gc_register") continue;
+    const verdict = classifyGcRegisterEntry(entry.payload, claims, opIdHex);
+    if (verdict !== "not_found") return { verdict, lastSeq };
+  }
+  return { verdict: "not_found", lastSeq };
+}
+
+async function verifyBranchMountIntentOwnership(
+  env: Pick<Env, "LAYERFS_STORE" | "LAYERFS_STORE_TOKEN">,
+  storeKey: string,
+  claims: ScopedClaims,
+  opIdHex: string,
+): Promise<boolean> {
+  if (!claims.branchId || !GC_OP_ID_RE.test(opIdHex)) return false;
+  const openRes = await layerfsStoreFetch(env, storeKey, "/v1/open", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ discover: true }),
+  });
+  if (!openRes.ok) return false;
+  const openJson = await openRes.json().catch(() => null) as {
+    head_seq?: unknown;
+    compacted_seq?: unknown;
+  } | null;
+  const headSeq = typeof openJson?.head_seq === "number" && Number.isInteger(openJson.head_seq) && openJson.head_seq >= 0
+    ? openJson.head_seq
+    : null;
+  const compactedSeq = typeof openJson?.compacted_seq === "number" && Number.isInteger(openJson.compacted_seq) && openJson.compacted_seq >= 0
+    ? openJson.compacted_seq
+    : 0;
+
+  // 大多数挂载卸载发生在近期变更窗口内，先查尾部窗口避免全量翻页。
+  const tailAfter = headSeq !== null ? Math.max(compactedSeq, headSeq - 512) : 0;
+  let needSnapshot = false;
+  let scanCursor: number | null = null;
+  const tailRes = await layerfsStoreFetch(env, storeKey, `/v1/sync?after_seq=${tailAfter}&limit=512`);
+  if (tailRes.ok) {
+    const tailJson = await tailRes.json().catch(() => null) as {
+      reset_required?: boolean;
+      entries?: unknown[];
+      has_more?: boolean;
+    } | null;
+    if (tailJson) {
+      if (tailJson.reset_required) {
+        needSnapshot = true;
+      } else {
+        const { verdict, lastSeq } = scanEntriesForMountIntent(tailJson.entries, claims, opIdHex);
+        if (verdict === "owned") return true;
+        if (verdict === "foreign") return false;
+        if (tailAfter === 0) {
+          if (!tailJson.has_more || lastSeq === null || lastSeq === 0) return false;
+          scanCursor = lastSeq;
+        }
+      }
+    }
+  } else if (tailAfter === 0) {
+    needSnapshot = true;
+  }
+
+  let afterSeq = scanCursor ?? 0;
+  if (needSnapshot || tailAfter > 0) {
+    const snapRes = await layerfsStoreFetch(env, storeKey, "/v1/snapshot");
+    if (snapRes.ok) {
+      let snapAfterSeq: number | null = null;
+      const text = await snapRes.text();
+      for (const line of text.split("\n")) {
+        if (!line.trim()) continue;
+        try {
+          const rec = JSON.parse(line) as { type?: unknown; table?: unknown; row?: unknown; snapshot_seq?: unknown };
+          if (rec.type === "header" && typeof rec.snapshot_seq === "number" && Number.isInteger(rec.snapshot_seq)) {
+            snapAfterSeq = rec.snapshot_seq;
+          }
+          if (rec.type !== "row" || rec.table !== "gc_intent") continue;
+          const verdict = classifyGcRegisterEntry(rec.row, claims, opIdHex);
+          if (verdict === "owned") return true;
+          if (verdict === "foreign") return false;
+        } catch {}
+      }
+      if (snapAfterSeq !== null) afterSeq = Math.max(afterSeq, snapAfterSeq);
+    }
+  }
+
+  for (let pages = 0; pages < 32; pages++) {
+    const pageRes = await layerfsStoreFetch(env, storeKey, `/v1/sync?after_seq=${afterSeq}&limit=512`);
+    if (!pageRes.ok) break;
+    const pageJson = await pageRes.json().catch(() => null) as {
+      reset_required?: boolean;
+      entries?: unknown[];
+      has_more?: boolean;
+    } | null;
+    if (!pageJson || pageJson.reset_required) break;
+    const { verdict, lastSeq } = scanEntriesForMountIntent(pageJson.entries, claims, opIdHex);
+    if (verdict === "owned") return true;
+    if (verdict === "foreign") return false;
+    if (!pageJson.has_more || lastSeq === null || lastSeq === afterSeq) break;
+    afterSeq = lastSeq;
+    if (tailAfter > 0 && afterSeq >= tailAfter) break;
+  }
+  return false;
 }
 
 async function handleStoreProxy(request: Request, url: URL, env: Env, storeKey: string, v1Path: string): Promise<Response> {
@@ -548,8 +740,14 @@ async function handleStoreProxy(request: Request, url: URL, env: Env, storeKey: 
       return storeJsonError(400, "invalid_input", "failed to read LayerFS store request body");
     }
   }
-  const denied = authorizeStoreRequest(claims, request.method, v1Path, body);
-  if (denied) return denied;
+  const authResult = authorizeStoreRequest(claims, request.method, v1Path, body);
+  if ("error" in authResult) return authResult.error;
+  if (authResult.verifyMountOpId && claims.role !== "admin") {
+    const owned = await verifyBranchMountIntentOwnership(env, storeKey, claims, authResult.verifyMountOpId);
+    if (!owned) {
+      return scopedScopeError(claims.role, "Scoped token cannot release or mark unowned mount intent");
+    }
+  }
   return env.LAYERFS_STORE!.fetch(
     `https://layerfs-store.internal/stores/${encodeURIComponent(storeKey)}${v1Path}${url.search}`,
     { method: request.method, headers: forwardHeaders, ...(body !== undefined ? { body } : {}), signal: AbortSignal.timeout(LAYERFS_UPSTREAM_TIMEOUT_MS) },

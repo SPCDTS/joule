@@ -2166,4 +2166,337 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
       await resourcesDo.delete("owner", parentResource.id).catch(() => {});
     }
   });
+
+  it("reclaims pre-execution failed shared empty branches cleanly after container restart, and drives isolated 2-write-1-read through real gateway ACLs", async () => {
+    const { handleLayerfsGateway } = await import("../src/sandbox/layerfs-gateway");
+    const { deriveLayerfsBranchId } = await import("../src/sandbox/layerfs-identity");
+    const hold = gate();
+    fakeRemote();
+    twoModels([], [
+      { text: "shared empty fail", after: hold.promise },
+      { text: "shared writer ok", after: hold.promise },
+      { text: "iso w1 ok", after: hold.promise },
+      { text: "iso w2 ok", after: hold.promise },
+      { text: "iso ro ok", after: hold.promise },
+    ]);
+    await login();
+    await seedThreadInput("owner", 10000001, 903);
+
+    const resourcesDo = env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner");
+    const parentResource = await resourcesDo.create("owner", "layerfs-p0-unblock", { label: "p0", storage: "layerfs" });
+    const parentSbx = env.SANDBOX.getByName(parentResource.name);
+    const stackId = "31" + "ef".repeat(16);
+    const LAYER_0 = "32" + "01".repeat(32);
+    const C_BASE = "12" + "55".repeat(32);
+    const C_MERGED = "12" + "77".repeat(32);
+
+    const branchHeads: Record<string, string | null> = { work: C_BASE };
+    const mounts = new Map<string, { branch: string; readOnly: boolean; path: string }>();
+    const dirtyBranches = new Set<string>(["work"]);
+    const committedDiffs = new Map<string, Array<{ path: string; change: string }>>();
+    const failBranches = new Set<string>();
+    const activeGatewayIntents = new Map<string, Record<string, unknown>>();
+    const changeLog: Array<{ seq: number; kind: string; payload: Record<string, unknown> }> = [
+      { seq: 1, kind: "initialize_layerstack", payload: { layer_stack: { id: stackId, name: "workspace" } } },
+    ];
+    let childSubMountAttempts = 0;
+
+    const realGatewayStore = {
+      async fetch(req: RequestInfo | URL, init?: RequestInit) {
+        const request = new Request(req, init);
+        const u = new URL(request.url);
+        const txt = request.method === "POST" ? await request.text() : "";
+        const body = txt ? JSON.parse(txt) as Record<string, unknown> : {};
+        if (u.pathname.endsWith("/v1/health")) return Response.json({ ok: true });
+        if (u.pathname.endsWith("/v1/open")) {
+          return Response.json({ ok: true, head_seq: changeLog.at(-1)?.seq ?? 0, snapshot_seq: null, compacted_seq: 0 });
+        }
+        if (u.pathname.endsWith("/v1/sync")) {
+          const afterSeq = Number(u.searchParams.get("after_seq") ?? "0");
+          return Response.json({ reset_required: false, entries: changeLog.filter(e => e.seq > afterSeq), has_more: false });
+        }
+        if (u.pathname.endsWith("/v1/lease/heartbeat")) {
+          return Response.json({ lease_id: body.lease_id, active: body.release !== true, expires_ms: Date.now() + 60_000 });
+        }
+        if (u.pathname.endsWith("/v1/history/op")) {
+          if (body.op === "gc_register_mount") {
+            const intent = body.intent as Record<string, unknown>;
+            activeGatewayIntents.set(String(intent.op_id).toLowerCase(), intent);
+            changeLog.push({ seq: changeLog.length + 1, kind: "gc_register", payload: intent });
+            return Response.json({ markers: { kind: "not_read" } });
+          }
+          if (body.op === "gc_release") {
+            return Response.json({ released: activeGatewayIntents.delete(String(body.op_id).toLowerCase()) });
+          }
+          if (body.op === "gc_remove_branch") {
+            const branchId = String(body.branch).toLowerCase();
+            for (const intent of activeGatewayIntents.values()) {
+              if (String(intent.scope_id).toLowerCase() === branchId && intent.kind === "mount") {
+                return Response.json({ error: { code: "busy_op", message: "mount active" } }, { status: 409 });
+              }
+            }
+            return Response.json({ ok: true });
+          }
+          return Response.json({ ok: true });
+        }
+        return Response.json({ ok: true });
+      },
+    } as unknown as Fetcher;
+
+    const lfsEnv = {
+      LAYERFS_STORE: realGatewayStore,
+      LAYERFS_STORE_TOKEN: "tok",
+      LAYERFS_SIGNING_KEY: "b".repeat(64),
+      PUBLIC_ORIGIN: "https://joule.test",
+    };
+
+    const callGatewayMountLifecycle = async (cfg: { storeBaseUrl?: string; storeKey?: string; storeToken?: string; branch?: string }, opHex: string) => {
+      const gwEnv = { ...env, ...lfsEnv } as unknown as Env;
+      const bId = deriveLayerfsBranchId(stackId, cfg.branch ?? "work");
+      const base = `${cfg.storeBaseUrl}/stores/${cfg.storeKey}`;
+      const openRes = await handleLayerfsGateway(new Request(`${base}/v1/open`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${cfg.storeToken}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ discover: true }),
+      }), gwEnv);
+      expect(openRes?.status).toBe(200);
+      const regRes = await handleLayerfsGateway(new Request(`${base}/v1/history/op`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${cfg.storeToken}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          op: "gc_register_mount",
+          intent: { op_id: opHex, kind: "mount", scope_kind: "branch", scope_id: bId, project_id: stackId, branch: cfg.branch },
+          stack: stackId,
+        }),
+      }), gwEnv);
+      expect(regRes?.status).toBe(200);
+    };
+
+    const releaseGatewayMount = async (cfg: { storeBaseUrl?: string; storeKey?: string; storeToken?: string }, opHex: string) => {
+      const gwEnv = { ...env, ...lfsEnv } as unknown as Env;
+      const res = await handleLayerfsGateway(new Request(`${cfg.storeBaseUrl}/stores/${cfg.storeKey}/v1/history/op`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${cfg.storeToken}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ op: "gc_release", op_id: opHex }),
+      }), gwEnv);
+      expect(res?.status).toBe(200);
+    };
+
+    const makeMockClient = (opts: { mountName: string; rootPath: string; readOnly: boolean; gwOpHex?: string }) => {
+      let mountedCfg: { storeBaseUrl?: string; storeKey?: string; storeToken?: string; branch?: string } | null = null;
+      return {
+        ...sandboxRuntimeFixture().client,
+        async layerfsMount(cfg: { storeBaseUrl?: string; storeKey?: string; storeToken?: string; branch?: string; mountName?: string; mountPath?: string; readOnly?: boolean }) {
+          if (opts.mountName !== "ws") {
+            childSubMountAttempts += 1;
+            if (cfg.branch && failBranches.has(cfg.branch)) {
+              throw new Error(`workspace_setup_failed:${JSON.stringify({
+                failedStep: "project", lastCompletedStep: "attach", errorClass: "cli_not_found", cliCode: "NotFound", exitCode: 125, ms: 50,
+                steps: [{ step: "attach", status: "ok", ms: 10 }, { step: "project", status: "failed", ms: 40 }],
+              })}`);
+            }
+          }
+          if (opts.gwOpHex && cfg.storeBaseUrl && cfg.storeToken) {
+            await callGatewayMountLifecycle(cfg, opts.gwOpHex);
+            mountedCfg = cfg;
+          }
+          mounts.set(cfg.mountName ?? opts.mountName, { branch: cfg.branch ?? "work", readOnly: Boolean(cfg.readOnly), path: cfg.mountPath ?? opts.rootPath });
+          return { mounted: true as const, path: cfg.mountPath ?? opts.rootPath };
+        },
+        async layerfsUnmount(uOpts?: { mountName?: string }) {
+          if (mountedCfg && opts.gwOpHex) {
+            await releaseGatewayMount(mountedCfg, opts.gwOpHex);
+            mountedCfg = null;
+          }
+          mounts.delete(uOpts?.mountName ?? opts.mountName);
+        },
+        async layerfsRemount(cfg: { branch?: string }) {
+          mounts.set("ws", { branch: cfg.branch ?? "work", readOnly: false, path: "/workspace" });
+          return { mounted: true as const, path: "/workspace" };
+        },
+        async layerfsBranchStatus(sOpts: { branch: string; mountName?: string; skipWorkspaceStatus?: boolean }) {
+          const m = sOpts.skipWorkspaceStatus ? undefined : mounts.get(sOpts.mountName ?? opts.mountName);
+          const dirty = !sOpts.skipWorkspaceStatus && m?.branch === sOpts.branch && dirtyBranches.has(sOpts.branch);
+          return {
+            project: "workspace",
+            branch: sOpts.branch,
+            headCommit: branchHeads[sOpts.branch] ?? null,
+            baseLayer: LAYER_0,
+            mounted: Boolean(m && m.branch === sOpts.branch),
+            dirty,
+            changesCount: dirty ? 1 : 0,
+            branchMoved: false,
+            mountName: sOpts.mountName ?? opts.mountName,
+          };
+        },
+        async layerfsBranchFork(fOpts: { branch: string; baselineCommit?: string }) {
+          branchHeads[fOpts.branch] = fOpts.baselineCommit ?? C_BASE;
+          return { branch: fOpts.branch, commit: branchHeads[fOpts.branch] ?? null, base: LAYER_0, outcome: "forked" as const };
+        },
+        async layerfsBranchDiff(dOpts: { ref: string }) {
+          return { from: C_BASE, to: branchHeads[dOpts.ref] ?? null, items: committedDiffs.get(dOpts.ref) ?? [], nextCursor: null };
+        },
+        async layerfsBranchMerge(mOpts: { into: string; from: string }) {
+          branchHeads[mOpts.into] = C_MERGED;
+          return { status: "merged" as const, branch: mOpts.into, commit: C_MERGED, overwritten: [], overwrittenCount: 0 };
+        },
+        async layerfsBranchRemove(rOpts: { branch: string }) {
+          const branchId = deriveLayerfsBranchId(stackId, rOpts.branch);
+          const res = await realGatewayStore.fetch(`https://layerfs-store.internal/stores/k/v1/history/op`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ op: "gc_remove_branch", branch: branchId }),
+          });
+          if (!res.ok) throw new Error("workspace_conflict");
+          delete branchHeads[rOpts.branch];
+          return { removed: true, branch: rOpts.branch };
+        },
+        async writeFile(p: string) {
+          if (opts.readOnly) throw new Error("readonly_workspace");
+          const m = mounts.get(opts.mountName);
+          if (m) {
+            branchHeads[m.branch] = "12" + sha256Hex(`write:${m.branch}:${p}`);
+            committedDiffs.set(m.branch, [{ path: p, change: "modified" }]);
+          }
+          return { bytes: 5 };
+        },
+        async readFile() {
+          return { text: "ok", startLine: 1, endLine: 1, totalLines: 1 };
+        },
+      };
+    };
+
+    let parentContainerUp = true;
+    await runInDurableObject(parentSbx, inst => {
+      Object.assign((inst as unknown as { env: Record<string, unknown> }).env, lfsEnv);
+      const internal = inst as unknown as {
+        client: unknown;
+        isContainerReady: () => boolean;
+        createSubClient: (rec: { mountKey: string; mountName: string; mountPath: string; readOnly: boolean }) => unknown;
+        workspace: { deps: Record<string, unknown> };
+      };
+      const def = makeMockClient({ mountName: "ws", rootPath: "/workspace", readOnly: false });
+      internal.client = def;
+      internal.isContainerReady = () => parentContainerUp;
+      internal.workspace.deps.runtime = def;
+      internal.workspace.deps.runtimeReady = () => parentContainerUp;
+      internal.workspace.deps.resetRuntime = async () => { parentContainerUp = false; mounts.clear(); return true; };
+      internal.createSubClient = rec => makeMockClient({ mountName: rec.mountName, rootPath: rec.mountPath, readOnly: rec.readOnly });
+    });
+    await parentSbx.setStorageMode("layerfs");
+    mounts.set("ws", { branch: "work", readOnly: false, path: "/workspace" });
+
+    const wireIso = async (taskId: string, readOnly: boolean, gwOpHex: string) => {
+      const isoSeed = `conv:p0-unblock:${taskId}`;
+      const isoOpId = "sub-" + sha256Hex(`owner:${isoSeed}`).slice(0, 48);
+      const childName = "resource:" + sha256Hex(`owner:create:${isoOpId}`);
+      await runInDurableObject(env.SANDBOX.getByName(childName), inst => {
+        Object.assign((inst as unknown as { env: Record<string, unknown> }).env, lfsEnv);
+        const internal = inst as unknown as { client: unknown; workspace: { deps: Record<string, unknown> } };
+        const def = makeMockClient({ mountName: "ws", rootPath: "/workspace", readOnly, gwOpHex });
+        internal.client = def;
+        internal.workspace.deps.runtime = def;
+        internal.workspace.deps.runtimeReady = () => mounts.has("ws") || true;
+        internal.workspace.deps.resetRuntime = async () => true;
+      });
+    };
+    await wireIso("iso-w1", false, "c1".repeat(16));
+    await wireIso("iso-w2", false, "c2".repeat(16));
+    await wireIso("iso-ro", true, "c3".repeat(16));
+
+    let sharedEmptyId = "";
+    let sharedWriterId = "";
+    let isoW1Id = "";
+    let isoW2Id = "";
+    let isoRoId = "";
+    let ownerInbound: Record<string, unknown> | undefined;
+
+    await runInDurableObject(thread("owner"), async inst => {
+      const host = inst as unknown as {
+        database: { get<T>(sql: string, ...args: unknown[]): Promise<T | undefined> };
+        subagents: ParentSubagents;
+        subagentHost: ThreadSubagentRuntime;
+      };
+      Object.assign((host.subagentHost as unknown as { deps: { env: Record<string, unknown> } }).deps.env, lfsEnv);
+      ownerInbound = await host.database.get<Record<string, unknown>>("SELECT * FROM inbound ORDER BY rowid DESC LIMIT 1");
+      const mkApi = (taskId: string) => ({ conversationId: "conv:p0-unblock", taskId } as unknown as Parameters<ReturnType<ParentSubagents["tool"]>["execute"]>[1]);
+      const ctx = {} as unknown as Parameters<ReturnType<ParentSubagents["tool"]>["execute"]>[2];
+      const callerFn: Parameters<ParentSubagents["tool"]>[0] = (_api, _c, sel) => host.subagentHost.subagentCaller(ownerInbound as never, sel);
+      const tool = host.subagents.tool(callerFn, async () => ({ provider: "faux", id: "test" }));
+
+      // Shared branch that fails pre-execution on first write (never mounts submount)
+      const rSharedEmpty = await tool.execute({
+        action: "spawn", task: "empty fail", sandboxId: parentResource.id, sandbox: "branch", sandboxPlacement: "shared", commit: C_BASE,
+      }, mkApi("shared-empty"), ctx);
+      sharedEmptyId = idOf((rSharedEmpty.output?.[0] as { text: string }).text);
+      failBranches.add((await host.subagents.workspaceOf(sharedEmptyId))!.branch!);
+      const preExecErr = await host.subagentHost.subagentCoding(sharedEmptyId, { kind: "write", operationId: "w-se", path: "a.ts", content: "x" });
+      expect(preExecErr.isError).toBe(true);
+      expect((preExecErr.output?.[0] as { text: string }).text).toContain("workspace_setup_failed");
+
+      // Shared writer that commits changes (must still refuse regular reclaim)
+      const rSharedWriter = await tool.execute({
+        action: "spawn", task: "real work", sandboxId: parentResource.id, sandbox: "branch", sandboxPlacement: "shared", commit: C_BASE,
+      }, mkApi("shared-writer"), ctx);
+      sharedWriterId = idOf((rSharedWriter.output?.[0] as { text: string }).text);
+      expect((await host.subagentHost.subagentCoding(sharedWriterId, { kind: "write", operationId: "w-sw", path: "real.ts", content: "ok" })).isError).not.toBe(true);
+
+      // Isolated 2 writers + 1 reader cold-mounting via real handleLayerfsGateway ACLs (gc_register_mount)
+      isoW1Id = idOf(((await tool.execute({ action: "spawn", task: "iso w1", sandboxId: parentResource.id, sandbox: "branch", sandboxPlacement: "isolated", commit: C_BASE }, mkApi("iso-w1"), ctx)).output?.[0] as { text: string }).text);
+      isoW2Id = idOf(((await tool.execute({ action: "spawn", task: "iso w2", sandboxId: parentResource.id, sandbox: "branch", sandboxPlacement: "isolated", commit: C_BASE }, mkApi("iso-w2"), ctx)).output?.[0] as { text: string }).text);
+      isoRoId = idOf(((await tool.execute({ action: "spawn", task: "iso ro", sandboxId: parentResource.id, sandbox: "snapshot", sandboxPlacement: "isolated", commit: C_BASE }, mkApi("iso-ro"), ctx)).output?.[0] as { text: string }).text);
+
+      expect((await host.subagentHost.subagentCoding(isoW1Id, { kind: "write", operationId: "w-iw1", path: "w1.ts", content: "1" })).isError).not.toBe(true);
+      expect((await host.subagentHost.subagentCoding(isoW2Id, { kind: "write", operationId: "w-iw2", path: "w2.ts", content: "2" })).isError).not.toBe(true);
+      expect((await host.subagentHost.subagentCoding(isoRoId, { kind: "read", operationId: "r-iro", path: "README.md" })).isError).not.toBe(true);
+      expect(activeGatewayIntents.size).toBe(3);
+    });
+
+    for (const sid of [sharedEmptyId, sharedWriterId, isoW1Id, isoW2Id, isoRoId]) {
+      expect(await (await admin("POST", `/admin/subagents/${sid}/cancel?thread=owner`)).json()).toMatchObject({ status: "cancelled" });
+    }
+
+    // Simulate container restart + dirty parent `/workspace` before reclaiming empty shared branch
+    parentContainerUp = false;
+    mounts.clear();
+    dirtyBranches.add("work");
+    const subAttemptsBeforeReclaim = childSubMountAttempts;
+
+    await runInDurableObject(thread("owner"), async inst => {
+      const host = inst as unknown as { subagents: ParentSubagents; subagentHost: ThreadSubagentRuntime };
+      const mkApi = (taskId: string) => ({ conversationId: "conv:p0-unblock", taskId } as unknown as Parameters<ReturnType<ParentSubagents["tool"]>["execute"]>[1]);
+      const ctx = {} as unknown as Parameters<ReturnType<ParentSubagents["tool"]>["execute"]>[2];
+      const callerFn: Parameters<ParentSubagents["tool"]>[0] = (_api, _c, sel) => host.subagentHost.subagentCaller(ownerInbound as never, sel);
+      const tool = host.subagents.tool(callerFn, async () => ({ provider: "faux", id: "test" }));
+
+      // Regular reclaim (NO force) on pre-execution failed empty shared branch after restart MUST succeed and MUST NOT cold-mount child submount!
+      const reclaimEmpty = await tool.execute({ action: "reclaim", id: sharedEmptyId }, mkApi("rec-empty"), ctx);
+      expect(reclaimEmpty.isError).not.toBe(true);
+      expect(childSubMountAttempts).toBe(subAttemptsBeforeReclaim);
+      expect((await host.subagents.workspaceOf(sharedEmptyId))?.mergeStatus).toBe("skipped");
+      expect((await host.subagents.workspaceOf(sharedEmptyId))?.reclaimStatus).toBe("reclaimed");
+
+      // Unmerged shared writer with real changes MUST STILL refuse regular reclaim
+      const reclaimDirtyBlocked = await tool.execute({ action: "reclaim", id: sharedWriterId }, mkApi("rec-dirty"), ctx);
+      expect(reclaimDirtyBlocked.isError).toBe(true);
+      expect((reclaimDirtyBlocked.output?.[0] as { text: string }).text).toContain("未合并");
+
+      // Clean parent dirty flag, then diff -> merge -> remount -> regular reclaim on isolated 2w + 1r (with gc_release before branch remove!)
+      dirtyBranches.delete("work");
+      expect((await tool.execute({ action: "diff", id: isoW1Id }, mkApi("d-iw1"), ctx)).isError).not.toBe(true);
+      expect((await tool.execute({ action: "merge", id: isoW1Id }, mkApi("m-iw1"), ctx)).isError).not.toBe(true);
+      expect((await tool.execute({ action: "merge", id: isoW2Id }, mkApi("m-iw2"), ctx)).isError).not.toBe(true);
+      expect((await tool.execute({ action: "reclaim", id: isoW1Id }, mkApi("r-iw1"), ctx)).isError).not.toBe(true);
+      expect((await tool.execute({ action: "reclaim", id: isoW2Id }, mkApi("r-iw2"), ctx)).isError).not.toBe(true);
+      expect((await tool.execute({ action: "reclaim", id: isoRoId }, mkApi("r-iro"), ctx)).isError).not.toBe(true);
+      expect(activeGatewayIntents.size).toBe(0);
+      expect((await tool.execute({ action: "reclaim", id: sharedWriterId, force: true }, mkApi("r-sw"), ctx)).isError).not.toBe(true);
+    });
+
+    try {
+      expect((await admin("DELETE", `/admin/threads/owner/workspace/resources/${parentResource.id}`)).status).toBe(200);
+    } finally {
+      hold.open();
+    }
+  });
 });

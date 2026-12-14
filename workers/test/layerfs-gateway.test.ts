@@ -1172,6 +1172,268 @@ describe("layerfs-gateway", () => {
     expect((await handleLayerfsGateway(signS3Request({ method: "GET", url: `${roCreds.r2Endpoint}/${LAYERFS_BUCKET_NAME}/${validPackKey}`, accessKey: roCreds.r2AccessKey, secretKey: roCreds.r2SecretKey }), env))?.status).toBe(200);
   });
 
+  it("handles full isolated cold-mount HTTP sequence (connect -> gc_register_mount -> commit -> gc_release/uncertain) for branch_rw and ro while blocking cross-branch release", async () => {
+    const { bucket } = createMockBucket();
+    const storeKey = layerfsStoreKey("workspace:isolated-e2e");
+    const prefix = layerfsR2Prefix(storeKey);
+    const seedPack = new TextEncoder().encode("seed-pack-bytes");
+    const seedDigest = createHash("sha256").update(seedPack).digest("hex");
+    const seedPackKey = `${prefix}packs/${seedDigest}`;
+    await bucket.put(seedPackKey, seedPack);
+
+    const stackId = "31" + "12".repeat(16);
+    const parentBranchId = deriveLayerfsBranchId(stackId, "work");
+    const rwBranch = subagentBranchName("11111111-1111-1111-1111-111111111111");
+    const rwBranchId = deriveLayerfsBranchId(stackId, rwBranch);
+    const roBranch = snapshotBranchName("22222222-2222-2222-2222-222222222222");
+    const roBranchId = deriveLayerfsBranchId(stackId, roBranch);
+    const siblingBranchId = deriveLayerfsBranchId(stackId, "sa-sibling");
+    const headCommit = "12" + "aa".repeat(32);
+
+    const parentMountOp = "11".repeat(16);
+    const rwMountOp = "22".repeat(16);
+    const roMountOp = "33".repeat(16);
+    const compactedMountOp = "44".repeat(16);
+
+    const activeIntents = new Map<string, Record<string, unknown>>();
+    const changeLog: Array<{ seq: number; kind: string; payload: Record<string, unknown> }> = [
+      { seq: 1, kind: "initialize_layerstack", payload: { layer_stack: { id: stackId, name: "workspace" } } },
+    ];
+    let compactedSeq = 0;
+    let snapshotSeq = 0;
+    const compactedRows: Array<Record<string, unknown>> = [];
+
+    const appendIntent = (intent: Record<string, unknown>) => {
+      const opId = String(intent.op_id).toLowerCase();
+      activeIntents.set(opId, intent);
+      const seq = changeLog.length + 1;
+      changeLog.push({ seq, kind: "gc_register", payload: intent });
+      return seq;
+    };
+    appendIntent({
+      op_id: parentMountOp,
+      kind: "mount",
+      scope_kind: "branch",
+      scope_id: parentBranchId,
+      project_id: stackId,
+      branch: "work",
+    });
+
+    const storeCalls: Array<{ method: string; path: string; op?: string }> = [];
+    const env = {
+      ASSETS: bucket,
+      LAYERFS_QUOTA: createNodeQuotaNamespace(bucket).namespace,
+      LAYERFS_STORE_TOKEN: "master-store-token",
+      LAYERFS_SIGNING_KEY: "signing-secret-key",
+      LAYERFS_STORE: {
+        async fetch(input: RequestInfo | URL, init?: RequestInit) {
+          const req = new Request(input, init);
+          const url = new URL(req.url);
+          const text = req.method === "POST" ? await req.text() : "";
+          const body = text ? JSON.parse(text) as Record<string, unknown> : {};
+          storeCalls.push({ method: req.method, path: url.pathname, ...(typeof body.op === "string" ? { op: body.op } : {}) });
+
+          if (url.pathname.endsWith("/v1/health")) return Response.json({ ok: true, server_version: 2 });
+          if (url.pathname.endsWith("/v1/open")) {
+            return Response.json({
+              ok: true,
+              head_seq: changeLog.at(-1)?.seq ?? 0,
+              compacted_seq: compactedSeq,
+              snapshot_seq: snapshotSeq || null,
+            });
+          }
+          if (url.pathname.endsWith("/v1/sync")) {
+            const afterSeq = Number(url.searchParams.get("after_seq") ?? "0");
+            const limit = Number(url.searchParams.get("limit") ?? "256");
+            if (afterSeq < compactedSeq) {
+              return Response.json({ reset_required: true, compacted_seq: compactedSeq, entries: [], has_more: false });
+            }
+            const filtered = changeLog.filter(e => e.seq > afterSeq);
+            const slice = filtered.slice(0, limit);
+            return Response.json({
+              reset_required: false,
+              head_seq: changeLog.at(-1)?.seq ?? 0,
+              entries: slice,
+              has_more: filtered.length > slice.length,
+            });
+          }
+          if (url.pathname.endsWith("/v1/snapshot")) {
+            if (url.searchParams.get("format") === "bin") {
+              return new Response(Uint8Array.of(1, 2, 3), { headers: { "Content-Type": "application/vnd.layerfs.snapshot; version=1" } });
+            }
+            const lines = [
+              JSON.stringify({ type: "header", snapshot_seq: snapshotSeq }),
+              JSON.stringify({ type: "row", table: "layer_stack", row: { layer_stack_id: stackId, name: "workspace" } }),
+              ...compactedRows.map(row => JSON.stringify({ type: "row", table: "gc_intent", row })),
+            ];
+            return new Response(lines.join("\n") + "\n", { headers: { "Content-Type": "application/x-ndjson" } });
+          }
+          if (url.pathname.endsWith("/v1/lease/heartbeat")) {
+            return Response.json({ lease_id: body.lease_id, active: body.release !== true, expires_ms: body.release ? 0 : Date.now() + 120_000 });
+          }
+          if (url.pathname.endsWith("/v1/history/op")) {
+            if (body.op === "gc_register_mount") {
+              appendIntent(body.intent as Record<string, unknown>);
+              return Response.json({ markers: { kind: "not_read" } });
+            }
+            if (body.op === "gc_release") {
+              const released = activeIntents.delete(String(body.op_id).toLowerCase());
+              return Response.json({ released });
+            }
+            if (body.op === "gc_mark_uncertain") {
+              const opId = String(body.op_id).toLowerCase();
+              return Response.json({ marked: activeIntents.has(opId) });
+            }
+            return Response.json({ ok: true });
+          }
+          return Response.json({ ok: true });
+        },
+      } as unknown as Fetcher,
+    } as unknown as Env;
+
+    const [rwCreds, roCreds] = await Promise.all([
+      mintLayerfsCredentials({
+        signingKey: env.LAYERFS_SIGNING_KEY!,
+        storeKey,
+        origin: "https://joule.example",
+        scope: { role: "branch_rw", stackId, branch: rwBranch, branchId: rwBranchId },
+      }),
+      mintLayerfsCredentials({
+        signingKey: env.LAYERFS_SIGNING_KEY!,
+        storeKey,
+        origin: "https://joule.example",
+        scope: { role: "ro", stackId, branch: roBranch, branchId: roBranchId },
+      }),
+    ]);
+
+    const callStore = (creds: Awaited<ReturnType<typeof mintLayerfsCredentials>>, method: string, v1Path: string, body?: unknown) =>
+      handleLayerfsGateway(
+        new Request(`${creds.storeBaseUrl}/stores/${storeKey}${v1Path}`, {
+          method,
+          headers: {
+            Authorization: `Bearer ${creds.storeToken}`,
+            ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
+          },
+          ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+        }),
+        env,
+      );
+
+    // 1. Both branch_rw and ro execute exact cold-mount HTTP sequence:
+    //    /v1/health -> R2 ListObjectsV2 -> /v1/open -> /v1/snapshot + /v1/sync -> /v1/lease/heartbeat -> /v1/history/op (gc_register_mount) -> R2 HEAD/GET
+    for (const [creds, branch, branchId, opId] of [
+      [rwCreds, rwBranch, rwBranchId, rwMountOp],
+      [roCreds, roBranch, roBranchId, roMountOp],
+    ] as const) {
+      expect((await callStore(creds, "GET", "/v1/health"))?.status).toBe(200);
+      expect((await handleLayerfsGateway(signS3Request({
+        method: "GET",
+        url: `${creds.r2Endpoint}/${LAYERFS_BUCKET_NAME}?list-type=2&prefix=${encodeURIComponent(prefix)}&max-keys=1`,
+        accessKey: creds.r2AccessKey,
+        secretKey: creds.r2SecretKey,
+      }), env))?.status).toBe(200);
+      expect((await callStore(creds, "POST", "/v1/open", { discover: true }))?.status).toBe(200);
+      expect((await callStore(creds, "GET", "/v1/sync?after_seq=0&limit=256"))?.status).toBe(200);
+      expect((await callStore(creds, "POST", "/v1/lease/heartbeat", {
+        lease_id: `lease-${branch}`,
+        machine: "sandbox",
+        holder: "ws",
+        ttl_ms: 120_000,
+        pinned_roots: [headCommit],
+      }))?.status).toBe(200);
+
+      const regRes = await callStore(creds, "POST", "/v1/history/op", {
+        op: "gc_register_mount",
+        intent: {
+          op_id: opId,
+          kind: "mount",
+          scope_kind: "branch",
+          scope_id: branchId,
+          project_id: stackId,
+          workspace: "aa".repeat(32),
+          sandbox: "host",
+          machine: "linux-host",
+          project: "workspace",
+          branch,
+          owner_runtime: "pid:100@1",
+          owner_boot: "boot:abc",
+          phase: null,
+          machine_incarnation: null,
+          sandbox_generation: null,
+          uncertain: false,
+        },
+        stack: stackId,
+        node: headCommit,
+      });
+      expect(regRes?.status).toBe(200);
+      expect((await handleLayerfsGateway(signS3Request({
+        method: "HEAD",
+        url: `${creds.r2Endpoint}/${LAYERFS_BUCKET_NAME}/${seedPackKey}`,
+        accessKey: creds.r2AccessKey,
+        secretKey: creds.r2SecretKey,
+      }), env))?.status).toBe(200);
+      const rangeGet = await handleLayerfsGateway(signS3Request({
+        method: "GET",
+        url: `${creds.r2Endpoint}/${LAYERFS_BUCKET_NAME}/${seedPackKey}`,
+        accessKey: creds.r2AccessKey,
+        secretKey: creds.r2SecretKey,
+        extraHeaders: { range: "bytes=0-3" },
+      }), env);
+      expect(rangeGet?.status).toBe(206);
+      expect(new TextDecoder().decode(await rangeGet!.arrayBuffer())).toBe("seed");
+    }
+
+    // 2. Cross-branch / escalation gc_register_mount & non-mount history ops are blocked for both ro and branch_rw
+    for (const creds of [rwCreds, roCreds]) {
+      expect((await callStore(creds, "POST", "/v1/history/op", {
+        op: "gc_register_mount",
+        intent: { op_id: "55".repeat(16), kind: "mount", scope_kind: "branch", scope_id: parentBranchId, project_id: stackId, branch: "work" },
+        stack: stackId,
+      }))?.status).toBe(403);
+      expect((await callStore(creds, "POST", "/v1/history/op", {
+        op: "gc_register_mount",
+        intent: { op_id: "56".repeat(16), kind: "mount", scope_kind: "branch", scope_id: siblingBranchId, project_id: stackId, branch: "sa-sibling" },
+        stack: stackId,
+      }))?.status).toBe(403);
+      expect((await callStore(creds, "POST", "/v1/history/op", {
+        op: "gc_register_mount",
+        intent: { op_id: "57".repeat(16), kind: "removal", scope_kind: "branch", scope_id: creds === rwCreds ? rwBranchId : roBranchId, project_id: stackId },
+      }))?.status).toBe(403);
+      expect((await callStore(creds, "POST", "/v1/history/op", {
+        op: "gc_register_mount",
+        intent: { op_id: "58".repeat(16), kind: "mount", scope_kind: "project", scope_id: stackId, project_id: stackId },
+      }))?.status).toBe(403);
+    }
+    expect((await callStore(roCreds, "POST", "/v1/history/op", { op: "commit_branch", branch: roBranchId }))?.status).toBe(403);
+    expect((await callStore(roCreds, "POST", "/v1/history/op", { op: "gc_remove_branch", branch: roBranchId }))?.status).toBe(403);
+
+    // 3. Cross-branch gc_release / gc_mark_uncertain (using parent's op_id visible in /v1/sync) MUST return 403
+    expect((await callStore(rwCreds, "POST", "/v1/history/op", { op: "gc_release", op_id: parentMountOp }))?.status).toBe(403);
+    expect((await callStore(roCreds, "POST", "/v1/history/op", { op: "gc_mark_uncertain", op_id: rwMountOp }))?.status).toBe(403);
+    expect(activeIntents.has(parentMountOp)).toBe(true);
+
+    // 4. Child tokens CAN gc_mark_uncertain and gc_release their OWN mount intent op_id, and release rw lease cleanly
+    expect((await callStore(roCreds, "POST", "/v1/history/op", { op: "gc_mark_uncertain", op_id: roMountOp }))?.status).toBe(200);
+    expect((await callStore(roCreds, "POST", "/v1/history/op", { op: "gc_release", op_id: roMountOp }))?.status).toBe(200);
+    expect((await callStore(rwCreds, "POST", "/v1/history/op", { op: "gc_release", op_id: rwMountOp }))?.status).toBe(200);
+    expect((await callStore(rwCreds, "POST", "/v1/lease/heartbeat", { lease_id: `lease-${rwBranch}`, release: true }))?.status).toBe(200);
+    expect(activeIntents.has(roMountOp)).toBe(false);
+    expect(activeIntents.has(rwMountOp)).toBe(false);
+
+    // 5. Snapshot-compacted fallback: when change_log is compacted past mount registration, gateway verifies ownership via /v1/snapshot gc_intent rows
+    const compactedRow = { op_id: compactedMountOp, kind: "mount", scope_kind: "branch", scope_id: rwBranchId, project_id: stackId, branch: rwBranch };
+    const compactSeq = appendIntent(compactedRow);
+    compactedRows.push(compactedRow);
+    snapshotSeq = compactSeq + 5;
+    compactedSeq = compactSeq + 5;
+    for (let i = 0; i < 6; i++) {
+      changeLog.push({ seq: changeLog.length + 1, kind: "noop", payload: {} });
+    }
+    expect((await callStore(rwCreds, "POST", "/v1/history/op", { op: "gc_release", op_id: compactedMountOp }))?.status).toBe(200);
+    expect((await callStore(roCreds, "POST", "/v1/history/op", { op: "gc_release", op_id: compactedMountOp }))?.status).toBe(403);
+    expect(activeIntents.has(compactedMountOp)).toBe(false);
+  });
+
   it("formats snapshotBranchName and resolves project stackId from initialize_layerstack or snapshot", async () => {
     const subId = "12345678-90AB-CDEF-1234-567890ABCDEF";
     const snapBranch = snapshotBranchName(subId);

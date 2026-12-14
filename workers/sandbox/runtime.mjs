@@ -37,6 +37,21 @@ const LAYERFS_CLI_CODES = new Set([
   "NotFound", "Exists", "InUse", "Busy", "Unresolved", "Conflict", "Dirty",
   "Capacity", "InvalidInput", "Unsupported", "Unavailable", "Stopped", "Failed", "Unknown",
 ]);
+const SETUP_CLI_PHASE_MAP = new Map([
+  ["admission", "admission"],
+  ["binding", "binding"],
+  ["bind_snapshot", "bind_snapshot"],
+  ["bind_root", "bind_root"],
+  ["bind_open", "bind_open"],
+  ["attach", "attach"],
+  ["attach_writeback", "attach_writeback"],
+  ["owner_submission", "owner_submission"],
+  ["history", "history"],
+  ["registry", "registry"],
+  ["kernel", "kernel"],
+  ["kernel_teardown", "kernel_teardown"],
+  ["mount_ending", "mount_ending"],
+]);
 const COMMIT_CLI_PHASE_MAP = new Map([
   ["admission", "admission"],
   ["owner_submission", "admission"],
@@ -74,11 +89,11 @@ function normalizeCommitCliCode(raw) {
   }
   return undefined;
 }
-function normalizeCommitCliPhase(raw) {
+function normalizeCliPhase(raw, phaseMap) {
   if (typeof raw !== "string") return undefined;
   const trimmed = raw.trim();
   if (!trimmed) return undefined;
-  return COMMIT_CLI_PHASE_MAP.get(normalizeToken(trimmed)) ?? "other";
+  return phaseMap.get(normalizeToken(trimmed)) ?? "other";
 }
 function parseJsonRecord(text) {
   if (typeof text !== "string") return null;
@@ -127,15 +142,25 @@ export function classifyLayerfsFailure({ stdout = "", stderr = "", code = null, 
   const exitCode = !spawnErrorCode && typeof code === "number" && Number.isInteger(code) ? code : undefined;
   const parsed = parseJsonRecord(stderr) ?? parseJsonRecord(stdout);
   const rawCode = typeof parsed?.code === "string" ? parsed.code : (typeof parsed?.error === "string" ? parsed.error : (typeof parsed?.error?.code === "string" ? parsed.error.code : ""));
+  const detailCode = typeof parsed?.detail?.code === "string" ? parsed.detail.code : "";
+  const cliCode = !spawnErrorCode && !(validSignal && exitCode === undefined) ? normalizeCommitCliCode(rawCode) : undefined;
+  const rawPhase = typeof parsed?.detail?.phase === "string" ? parsed.detail.phase : (typeof parsed?.phase === "string" ? parsed.phase : "");
+  const cliPhase = !spawnErrorCode && !(validSignal && exitCode === undefined) ? normalizeCliPhase(rawPhase, SETUP_CLI_PHASE_MAP) : undefined;
   const connectionStep = parsed ? classifyConnectionStep(parsed) : undefined;
   let errorClass;
   if (spawnErrorCode) errorClass = classifyStderrFallback(stderr, spawnErrorCode);
   else if (validSignal && exitCode === undefined) errorClass = "signaled";
-  else if (rawCode) errorClass = LAYERFS_CODE_CLASS_MAP[normalizeToken(rawCode)] ?? "cli_other";
+  else if (rawCode || detailCode) {
+    errorClass = (detailCode ? LAYERFS_CODE_CLASS_MAP[normalizeToken(detailCode)] : undefined)
+      ?? (rawCode ? LAYERFS_CODE_CLASS_MAP[normalizeToken(rawCode)] : undefined)
+      ?? "cli_other";
+  }
   else if (exitCode === 0) errorClass = "invalid_json";
   else errorClass = classifyStderrFallback(stderr, null);
   return {
     errorClass,
+    ...(cliCode ? { cliCode } : {}),
+    ...(cliPhase ? { cliPhase } : {}),
     ...(connectionStep ? { connectionStep } : {}),
     ...(exitCode !== undefined ? { exitCode } : {}),
     ...(validSignal ? { signal: validSignal } : {}),
@@ -293,7 +318,7 @@ export function classifyLayerfsCommitFailure(res, { ms = 0 } = {}) {
     : (typeof parsed?.code === "string" ? parsed.code : (typeof parsed?.error?.code === "string" ? parsed.error.code : ""));
   const rawDetailCode = typeof parsed?.detail?.code === "string" ? parsed.detail.code : "";
   const cliCode = normalizeCommitCliCode(rawPublic);
-  const cliPhase = normalizeCommitCliPhase(parsed?.detail?.phase ?? parsed?.phase);
+  const cliPhase = normalizeCliPhase(parsed?.detail?.phase ?? parsed?.phase, COMMIT_CLI_PHASE_MAP);
   const attempted = typeof parsed?.attempted === "boolean"
     ? parsed.attempted
     : (typeof parsed?.detail?.attempted === "boolean" ? parsed.detail.attempted : undefined);
@@ -1142,6 +1167,8 @@ export function createSandboxRuntime({
           failedStep: step,
           lastCompletedStep,
           errorClass: info.errorClass ?? "unknown",
+          ...(info.cliCode ? { cliCode: info.cliCode } : {}),
+          ...(info.cliPhase ? { cliPhase: info.cliPhase } : {}),
           ...(info.connectionStep ? { connectionStep: info.connectionStep } : {}),
           ...(info.exitCode !== undefined ? { exitCode: info.exitCode } : {}),
           ...(info.signal ? { signal: info.signal } : {}),
@@ -1149,6 +1176,14 @@ export function createSandboxRuntime({
           steps,
         });
       }
+    };
+    const runDetail = async (step, args, { allowFail = false, ...rest } = {}) => {
+      let res = await run(step, [...args, "--detail", "--json"], { ...rest, allowFail: true, failCode: "workspace_setup_failed" });
+      if (!res.ok && res.exitCode === 2 && !res.spawnErrorCode && !res.timedOut && /--detail|unknown option|unexpected argument/i.test(res.stderr ?? "")) {
+        res = await run(step, [...args, "--json"], { ...rest, allowFail: true, failCode: "workspace_setup_failed" });
+      }
+      if (!res.ok && !allowFail) throw setupExecFailure(res);
+      return res;
     };
     await runStep("prepare", async () => {
       if (isRoot && fuseDevicePath && await fs.stat(fuseDevicePath).catch(() => null)) {
@@ -1178,7 +1213,7 @@ export function createSandboxRuntime({
       const cfScheme = parsedStore.protocol === "http:" ? "cloudflare+http:" : "cloudflare+https:";
       const basePath = parsedStore.pathname.replace(/\/+$/, "");
       const connectUrl = `${cfScheme}//${parsedStore.host}${basePath}/stores/${encodeURIComponent(storeKey)}?r2=${encodeURIComponent(r2Endpoint)}&bucket=${encodeURIComponent(r2Bucket)}&prefix=${encodeURIComponent(r2Prefix)}`;
-      const connRes = await run("connect", ["store", "connect", "ws", connectUrl, "--user", r2AccessKey, "--password-stdin", "--json"], { allowFail: true, stdinText: `${storeToken}\n${r2SecretKey}\n`, failCode: "workspace_setup_failed", timeoutMs: stepTimeout() });
+      const connRes = await runDetail("connect", ["store", "connect", "ws", connectUrl, "--user", r2AccessKey, "--password-stdin"], { allowFail: true, stdinText: `${storeToken}\n${r2SecretKey}\n`, timeoutMs: stepTimeout() });
       if (connRes.ok) {
         connected = connRes;
         return "ok";
@@ -1186,7 +1221,7 @@ export function createSandboxRuntime({
       if (connRes.spawnErrorCode) throw setupExecFailure(connRes);
       const detail = `${JSON.stringify(connRes.data)} ${connRes.stderr}`.toLowerCase();
       if (connRes.errorClass === "cli_conflict" || detail.includes("exist")) {
-        const fallback = await run("connect", ["store", "get", "ws", "--json"], { allowFail: true, failCode: "workspace_setup_failed", timeoutMs: stepTimeout() });
+        const fallback = await runDetail("connect", ["store", "get", "ws"], { allowFail: true, timeoutMs: stepTimeout() });
         if (fallback.spawnErrorCode) throw setupExecFailure(fallback);
         if (fallback.ok) {
           connected = fallback;
@@ -1198,7 +1233,7 @@ export function createSandboxRuntime({
     });
     await runStep("attach", async () => {
       if (alreadyConnected) return "skipped";
-      const attachRes = await run("attach", ["store", "attach", "ws", "--machine", "linux-host", "--json"], { allowFail: true, failCode: "workspace_setup_failed", timeoutMs: stepTimeout() });
+      const attachRes = await runDetail("attach", ["store", "attach", "ws", "--machine", "linux-host"], { allowFail: true, timeoutMs: stepTimeout() });
       if (attachRes.ok) return "ok";
       if (attachRes.spawnErrorCode) throw setupExecFailure(attachRes);
       const detail = `${JSON.stringify(attachRes.data)} ${attachRes.stderr}`.toLowerCase();
@@ -1208,22 +1243,27 @@ export function createSandboxRuntime({
     await runStep("project", async () => {
       const projects = Array.isArray(connected?.data?.projects) ? connected.data.projects : [];
       if (projects.includes(project)) return "skipped";
-      if (alreadyConnected) {
-        const projGet = await run("project", ["project", "get", `ws/${project}`, "--json"], { allowFail: true, failCode: "workspace_setup_failed", timeoutMs: stepTimeout() });
-        if (projGet.spawnErrorCode) throw setupExecFailure(projGet);
-        if (projGet.ok) return "skipped";
+      const projGet = await runDetail("project", ["project", "get", `ws/${project}`], { allowFail: true, timeoutMs: stepTimeout() });
+      if (projGet.spawnErrorCode) throw setupExecFailure(projGet);
+      if (projGet.ok) return "skipped";
+      if (existingOnly) {
+        throw setupExecFailure(projGet.errorClass && projGet.errorClass !== "nonzero_exit"
+          ? projGet
+          : { ...projGet, errorClass: "cli_not_found" });
       }
-      if (existingOnly) throw setupExecFailure({ errorClass: "cli_not_found" });
+      if (projGet.errorClass !== "cli_not_found" && projGet.errorClass !== "nonzero_exit") {
+        throw setupExecFailure(projGet);
+      }
       const seedDir = path.join(os.tmpdir(), `layerfs-seed-${randomUUID()}`);
       await fs.mkdir(seedDir, { recursive: true });
       await own(seedDir);
-      try { await run("project", ["project", "init", `ws/${project}`, seedDir, "--json"], { failCode: "workspace_setup_failed", timeoutMs: stepTimeout() }); }
+      try { await runDetail("project", ["project", "init", `ws/${project}`, seedDir], { timeoutMs: stepTimeout() }); }
       finally { await fs.rm(seedDir, { recursive: true, force: true }).catch(() => {}); }
     });
     await runStep("branch", async () => {
       if (existingOnly || skipFork) return "skipped";
-      const forkArgs = ["branch", "fork", `ws/${project}`, branch, forkFrom || "main", ...(baselineCommit ? ["--at", baselineCommit] : []), "--json"];
-      const forkRes = await run("branch", forkArgs, { allowFail: true, failCode: "workspace_setup_failed", timeoutMs: stepTimeout() });
+      const forkArgs = ["branch", "fork", `ws/${project}`, branch, forkFrom || "main", ...(baselineCommit ? ["--at", baselineCommit] : [])];
+      const forkRes = await runDetail("branch", forkArgs, { allowFail: true, timeoutMs: stepTimeout() });
       if (forkRes.ok) return "ok";
       if (forkRes.spawnErrorCode) throw setupExecFailure(forkRes);
       const detail = `${JSON.stringify(forkRes.data)} ${forkRes.stderr}`.toLowerCase();
@@ -1232,7 +1272,7 @@ export function createSandboxRuntime({
     });
     await runStep("mount", async () => {
       // 固定非法名称只传给最终挂载，不改变实际创建的工作分支。
-      await run("mount", ["workspace", "mount", `ws/${project}`, invalidMountBranch ? "invalid!probe" : branch, "--host", "--name", mountName, "--path", mountPath, "--json"], { failCode: "workspace_setup_failed", timeoutMs: stepTimeout() });
+      await runDetail("mount", ["workspace", "mount", `ws/${project}`, invalidMountBranch ? "invalid!probe" : branch, "--host", "--name", mountName, "--path", mountPath], { timeoutMs: stepTimeout() });
     });
     await runStep("verify", async () => {
       const attempts = Math.max(1, Number(layerfsVerifyAttempts) || 1);
@@ -1399,14 +1439,16 @@ export function createSandboxRuntime({
     return { unmounted: true };
   }
 
-  async function layerfsBranchStatus({ project = "workspace", branch = "work", mountName = defaultMountName, mountPath = workspaceMountRoot } = {}) {
+  async function layerfsBranchStatus({ project = "workspace", branch = "work", mountName = defaultMountName, mountPath = workspaceMountRoot, skipWorkspaceStatus = false } = {}) {
     if (!isHistoryNameValid(project) || !isHistoryNameValid(branch) || !isMountNameValid(mountName) || !isAllowedMountPath(mountPath)) fail("invalid_request");
     const [mounted, wsRes, branchRes] = await Promise.all([
-      isWorkspaceMounted(mountPath),
-      runLayerfs(["workspace", "status", `host:${mountName}`, "--json"], { allowFail: true, timeoutMs: 30_000 }),
+      skipWorkspaceStatus ? Promise.resolve(false) : isWorkspaceMounted(mountPath),
+      skipWorkspaceStatus ? Promise.resolve({ ok: false, data: {} }) : runLayerfs(["workspace", "status", `host:${mountName}`, "--json"], { allowFail: true, timeoutMs: 30_000 }),
       runLayerfs(["branch", "get", `ws/${project}`, branch, "--json"], { allowFail: true, timeoutMs: 30_000 }),
     ]);
-    const wsData = wsRes.ok && wsRes.data ? wsRes.data : {};
+    const rawWsData = wsRes.ok && wsRes.data ? wsRes.data : {};
+    const wsMatchesBranch = mounted && (typeof rawWsData.branch !== "string" || !rawWsData.branch || rawWsData.branch === branch);
+    const wsData = wsMatchesBranch ? rawWsData : {};
     const branchData = branchRes.ok && branchRes.data ? branchRes.data : {};
     if (!branchRes.ok) {
       fail(branchRes.errorClass === "cli_not_found" ? "not_found" : "persistence_failed");
@@ -1424,7 +1466,7 @@ export function createSandboxRuntime({
       branch,
       headCommit,
       baseLayer,
-      mounted,
+      mounted: wsMatchesBranch,
       dirty: changesCount > 0 || changes.length > 0,
       changesCount,
       branchMoved: Boolean(wsData.branch_moved),

@@ -308,6 +308,8 @@ describe("workspace setup failure schema & formatting", () => {
       failedStep: "connect",
       lastCompletedStep: "machine",
       errorClass: "cli_unavailable",
+      cliCode: "Failed",
+      cliPhase: "bind_snapshot",
       connectionStep: "transport",
       exitCode: 125,
       ms: 412,
@@ -321,6 +323,8 @@ describe("workspace setup failure schema & formatting", () => {
     expect(parseWorkspaceSetupFailure(valid)).toEqual(valid);
     expect(parseWorkspaceSetupFailure({ ...valid, stderr: "https://secret.test/token", extra: 1 })).toBeUndefined();
     expect(parseWorkspaceSetupFailure({ ...valid, failedStep: "arbitrary" })).toBeUndefined();
+    expect(parseWorkspaceSetupFailure({ ...valid, cliCode: "Arbitrary" })).toBeUndefined();
+    expect(parseWorkspaceSetupFailure({ ...valid, cliPhase: "secret/path" })).toBeUndefined();
     expect(parseWorkspaceSetupFailure({ ...valid, signal: "rm -rf /" })).toBeUndefined();
 
     const rpcErr = new Error(`workspace_setup_failed:${JSON.stringify(valid)}`);
@@ -333,6 +337,8 @@ describe("workspace setup failure schema & formatting", () => {
       errorClass: "cli_unavailable",
       mountMs: 412,
       completedSteps: "prepare,home,machine",
+      cliCode: "Failed",
+      cliPhase: "bind_snapshot",
       connectionStep: "transport",
       exitCode: 125,
     });
@@ -342,8 +348,10 @@ describe("workspace setup failure schema & formatting", () => {
     const setupMsg = formatSandboxFailure("workspace_setup_failed", new Error("workspace_setup_failed"), {
       failedStep: "mount",
       lastCompletedStep: "branch",
-      errorClass: "signaled",
-      signal: "SIGTERM",
+      errorClass: "cli_internal",
+      cliCode: "Failed",
+      cliPhase: "bind_snapshot",
+      exitCode: 125,
       ms: 2643,
       steps: [{ step: "mount", status: "failed", ms: 2643 }],
     });
@@ -351,8 +359,10 @@ describe("workspace setup failure schema & formatting", () => {
     expect(setupMsg).toContain("未产生命令执行副作用");
     expect(setupMsg).toContain("步骤=mount");
     expect(setupMsg).toContain("最后完成=branch");
-    expect(setupMsg).toContain("分类=signaled");
-    expect(setupMsg).toContain("信号=SIGTERM");
+    expect(setupMsg).toContain("分类=cli_internal");
+    expect(setupMsg).toContain("CLI码=Failed");
+    expect(setupMsg).toContain("阶段=bind_snapshot");
+    expect(setupMsg).toContain("退出码=125");
     expect(setupMsg).toContain("耗时=2643ms");
     expect(setupMsg).not.toContain("命令已执行");
 
