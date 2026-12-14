@@ -648,4 +648,68 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
     expect(extChildOut).toEqual({ keys: ["notes/ext-item.txt"], wsErr: "Error: permission_denied" });
     expect(runSpy).not.toHaveBeenCalled();
   });
+
+  it("distinguishes subagent workspace_setup_failed, persistence_failed, and operation_unknown without rpc_failed masking", async () => {
+    const hold = gate();
+    try {
+      twoModels([spawn("子任务异常分类验证"), { text: "已派出" }], [{ text: "子任务完成", after: hold.promise }]);
+      expect(await thread("owner").submit(input(703, "派子任务验证错误处理", 10000001))).toEqual({ status: "done" });
+      const sub = await onlySubagent("owner");
+
+      const setupPayload = {
+        failedStep: "connect",
+        lastCompletedStep: "machine",
+        errorClass: "cli_unavailable",
+        connectionStep: "transport",
+        exitCode: 125,
+        ms: 410,
+        steps: [
+          { step: "prepare", status: "ok", ms: 2 },
+          { step: "home", status: "ok", ms: 5 },
+          { step: "machine", status: "ok", ms: 10 },
+          { step: "connect", status: "failed", ms: 393 },
+        ],
+      };
+
+      const runSpy = vi.spyOn(SandboxDO.prototype, "run")
+        .mockRejectedValueOnce(new Error(`workspace_setup_failed:${JSON.stringify(setupPayload)}`))
+        .mockResolvedValueOnce({ status: "failed", error: "persistence_failed" })
+        .mockResolvedValueOnce({ status: "unknown", operationId: `sub:${sub.id}:op-unknown` });
+
+      const setupRes = await runInDurableObject(thread("owner"), i => i.subagentCoding(sub.id, { kind: "exec", operationId: "op-setup", command: "echo hi", timeoutMs: 60_000 }));
+      expect(setupRes.isError).toBe(true);
+      const setupText = (setupRes.output ?? []).map(b => b.type === "text" ? b.text : "").join("");
+      expect(setupText).toContain("workspace_setup_failed");
+      expect(setupText).toContain("命令尚未执行");
+      expect(setupText).toContain("步骤=connect");
+      expect(setupText).toContain("最后完成=machine");
+      expect(setupText).toContain("连接阶段=transport");
+      expect(setupText).not.toContain("rpc_failed");
+      expect(setupText).not.toContain("命令已执行");
+
+      const persistRes = await runInDurableObject(thread("owner"), i => i.subagentCoding(sub.id, { kind: "exec", operationId: "op-persist", command: "echo hi", timeoutMs: 60_000 }));
+      expect(persistRes.isError).toBe(true);
+      const persistText = (persistRes.output ?? []).map(b => b.type === "text" ? b.text : "").join("");
+      expect(persistText).toContain("persistence_failed");
+      expect(persistText).toContain("命令已执行，但持久化失败");
+
+      const unknownRes = await runInDurableObject(thread("owner"), i => i.subagentCoding(sub.id, { kind: "exec", operationId: "op-unknown", command: "echo hi", timeoutMs: 60_000 }));
+      expect(unknownRes.isError).toBe(true);
+      const unknownText = (unknownRes.output ?? []).map(b => b.type === "text" ? b.text : "").join("");
+      expect(unknownText).toContain("operation_unknown");
+      expect(unknownText).toContain("命令执行状态未知");
+      expect(unknownText).toContain("不要盲目重试有副作用的命令");
+      expect(runSpy).toHaveBeenCalledTimes(3);
+
+      const logRes = await admin("GET", "/admin/logs?subsystem=sandbox&code=workspace_setup_failed&limit=10");
+      expect(logRes.status).toBe(200);
+      const logs = ((await logRes.json()) as { logs: Array<{ event: string; actor?: string; detail?: Record<string, unknown> }> }).logs;
+      expect(logs.some(l => l.event === "sandbox_tool_failed" && l.actor === sub.id && l.detail?.failedStep === "connect" && l.detail?.connectionStep === "transport")).toBe(true);
+
+      hold.open();
+      await reports("owner", 1);
+    } finally {
+      hold.open();
+    }
+  });
 });

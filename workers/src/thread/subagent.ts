@@ -10,7 +10,7 @@ import type { SubagentCapabilityHost, SubagentCodingOperation } from "../mcp/del
 import type { MindDomain } from "../mind/types";
 import { isOwnerActor } from "../identity";
 import { ownerIds, scopeOf } from "../policy";
-import { decodeFileRead, isUnexpectedSandboxFailure, normalizeToolPath, sandboxFailure, type ReadResult, type SandboxFailure } from "../sandbox/client";
+import { decodeFileRead, extractWorkspaceSetupFailure, formatSandboxFailure, isUnexpectedSandboxFailure, normalizeToolPath, sandboxFailure, workspaceSetupDiagDetail, type ReadResult, type SandboxFailure } from "../sandbox/client";
 import { fileKey } from "../sandbox/object-files";
 import type { WorkspaceOperation, WorkspaceRunResult } from "../sandbox/workspace";
 import { classifyError, logDiag } from "../shared/diagnostics";
@@ -127,13 +127,19 @@ export class ThreadSubagentRuntime {
     const access = await this.validateSubagentAccess(id);
     if (operation.kind === "read" && access && !access.capabilities.coding) { try { return this.committedReadResult(decodeFileRead((await this.subagentReadBlob(id, operation.path)).bytes, operation)); } catch { return errOut("delegation_denied"); } }
     if (!access?.capabilities.coding) return errOut("delegation_denied");
-    const logFailure = (tool: string, code: SandboxFailure, error?: unknown, extra?: Record<string, string | number | boolean | null>) => {
+    const logFailure = (tool: string, code: SandboxFailure, error?: unknown, extra?: Record<string, string | number | boolean | null>, issues?: unknown) => {
       if (!isUnexpectedSandboxFailure(code)) return;
+      const setup = code === "workspace_setup_failed" ? extractWorkspaceSetupFailure(error, issues) : undefined;
       logDiag(this.deps.env, this.deps.ctx, {
         subsystem: "sandbox", thread: access.authority.scope, actor: id, event: "sandbox_tool_failed",
         code: (error !== undefined ? classifyError(error).code : undefined) ?? code,
         ...(error !== undefined ? { error } : {}),
-        detail: { tool, sandboxCode: code, ...(access.capabilities.sandboxId ? { sandboxId: access.capabilities.sandboxId } : {}), ...(extra ?? {}) },
+        detail: {
+          tool, sandboxCode: code,
+          ...(access.capabilities.sandboxId ? { sandboxId: access.capabilities.sandboxId } : {}),
+          ...(setup ? workspaceSetupDiagDetail(setup) : {}),
+          ...(extra ?? {}),
+        },
       });
     };
     const sandbox = this.deps.env.SANDBOX.getByName(access.sandboxName ?? access.sandbox?.name ?? subagentName(await this.deps.namespace(), id));
@@ -147,14 +153,20 @@ export class ThreadSubagentRuntime {
     catch (e) { return errOut(sandboxFailure(e)); }
     let result: WorkspaceRunResult;
     try { result = await sandbox.run({ operationId: "sub:" + id + ":" + operation.operationId, operation: op }) as unknown as WorkspaceRunResult; }
-    catch (e) { logFailure(`subagent_${operation.kind}`, sandboxFailure(e), e); throw e; }
+    catch (e) {
+      const code = sandboxFailure(e);
+      logFailure(`subagent_${operation.kind}`, code, e);
+      return errOut(formatSandboxFailure(code, e));
+    }
     if (result.status !== "committed") {
       const code: SandboxFailure = result.status === "failed" ? sandboxFailure(new Error(result.error)) : "operation_unknown";
-      logFailure(`subagent_${operation.kind}`, code, undefined, { status: result.status });
+      const issues = result.status === "failed" ? result.issues : undefined;
+      logFailure(`subagent_${operation.kind}`, code, undefined, { status: result.status }, issues);
+      return errOut(formatSandboxFailure(code, result.status === "failed" ? new Error(result.error) : undefined, issues));
     }
-    if (result.status === "committed" && "kind" in result.result && result.result.kind === "image") { const image = { type: "image" as const, data: result.result.data, mimeType: result.result.mimeType }; return { output: [image], structuredOutput: { kind: "image", image } }; }
+    if ("kind" in result.result && result.result.kind === "image") { const image = { type: "image" as const, data: result.result.data, mimeType: result.result.mimeType }; return { output: [image], structuredOutput: { kind: "image", image } }; }
     const value = JSON.stringify(result);
-    return { ...(result.status === "committed" ? {} : { isError: true }), output: [{ type: "text", text: value }], ...(operation.kind === "read" && result.status === "committed" ? { structuredOutput: { kind: "text", text: value } } : {}) };
+    return { output: [{ type: "text", text: value }], ...(operation.kind === "read" ? { structuredOutput: { kind: "text", text: value } } : {}) };
   }
   private async subagentWorkspaceFiles(id: string, completed = false) { const a = await this.subagentAccess(id, completed); if (!a?.capabilities.coding) throw new Error("delegation_denied"); return this.deps.env.SANDBOX.getByName(a.sandboxName ?? a.sandbox?.name ?? subagentName(await this.deps.namespace(), id)); }
   private async subagentAttachmentWorkspace(id: string) {

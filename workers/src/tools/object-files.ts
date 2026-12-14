@@ -2,7 +2,7 @@ import type { Context } from "@earendil-works/chord/context";
 import { defineExtension, defineTool, type ToolExecutionApi, type ToolExecutionResult } from "@earendil-works/pi-durable";
 import { Type } from "typebox";
 import { SandboxReadOutput, readToolResult } from "./coding";
-import { decodeFileRead, isUnexpectedSandboxFailure, normalizeToolPath, sandboxFailure, type SandboxFailure } from "../sandbox/client";
+import { decodeFileRead, formatSandboxFailure, isUnexpectedSandboxFailure, normalizeToolPath, sandboxFailure, type SandboxFailure } from "../sandbox/client";
 import { ResourceIdSchema } from "../sandbox/resources";
 import { persistentFileKey } from "../sandbox/object-files";
 import type { SandboxDO } from "../sandbox/do";
@@ -26,12 +26,15 @@ const R2ListOutput = Type.Object({
   truncated: Type.Boolean(),
 }, { additionalProperties: false });
 const reply = (text: string): ToolExecutionResult => ({ output: [{ type: "text", text }] });
-const formatObjectToolError = (tool: ObjectToolName, code: SandboxFailure): string => {
+const formatObjectToolError = (tool: ObjectToolName, code: SandboxFailure, error?: unknown): string => {
   if (tool === "r2_read" && code === "is_directory") {
     return `${code}：这是 r2:// 目录前缀；请改用 r2_list({prefix}) 列出目录内容，严禁反复试猜文件名。`;
   }
   if (tool === "r2_read" && code === "not_found") {
     return `${code}：对象不存在；若是目录或不确定文件名，请先用 r2_list({prefix}) 列出目录，不要猜测文件名。`;
+  }
+  if (isUnexpectedSandboxFailure(code) || code === "workspace_quota" || code === "layerfs_unconfigured") {
+    return formatSandboxFailure(code, error);
   }
   return code;
 };
@@ -52,7 +55,7 @@ export function objectFileTools(
     catch (error) {
       const code = sandboxFailure(error);
       if (isUnexpectedSandboxFailure(code)) await Promise.resolve(onError?.({ tool, code, error, ...(sandboxId ? { sandboxId } : {}) }, api, context)).catch(() => {});
-      return { ...reply(formatObjectToolError(tool, code)), isError: true };
+      return { ...reply(formatObjectToolError(tool, code, error)), isError: true };
     }
   };
   const run = (tool: ObjectToolName, api: ToolExecutionApi, context: Context, fn: (store: Access) => Promise<ToolExecutionResult>, sandboxId?: string, readKey?: string) =>

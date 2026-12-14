@@ -7,7 +7,7 @@ import { TokenVault } from "../shared/crypto";
 import { publicOrigin } from "../mcp/config";
 import { logDiag } from "../shared/diagnostics";
 import { SkillStateManager, type SkillBashInput, type SkillRunOutcome, type SkillStateSummary } from "../skill-runtime/state";
-import { classifyContainerExit, workspaceRootFor, type ExecResult, type ExportedOutput, type FileEdit, type ReadResult, type WorkspaceStorageKind } from "./client";
+import { classifyContainerExit, SandboxError, workspaceRootFor, type ExecResult, type ExportedOutput, type FileEdit, type ReadResult, type WorkspaceStorageKind } from "./client";
 import { computeLayerfsUsage, deleteLayerfsObjects, layerfsConfigured, layerfsMaxBytes, layerfsStoreFetch, layerfsStoreKey, mintLayerfsCredentials } from "./layerfs-gateway";
 import { nativeSandboxClient } from "./native";
 import { ObjectFiles, persistentFileKey, temporaryFileRef } from "./object-files";
@@ -216,7 +216,15 @@ export class SandboxDO extends DurableObject<Env> {
   }
   run(input: { operationId: string; operation: WorkspaceOperation }): Promise<WorkspaceRunResult> {
     return this.trackActivity(async () => {
-      const out = await this.workspace.run(input);
+      let out: WorkspaceRunResult;
+      try {
+        out = await this.workspace.run(input);
+      } catch (error) {
+        if (error instanceof SandboxError && error.issues !== undefined) {
+          throw new Error(`${error.message}:${JSON.stringify(error.issues)}`);
+        }
+        throw error;
+      }
       if (input.operation.kind === "exec" && out.status === "committed" && "stdout" in out.result) {
         const timedOut = Boolean(out.result.timedOut), oomKilled = Boolean(out.result.oomKilled), now = Date.now();
         this.ctx.waitUntil(this.updateTelemetry(t => ({

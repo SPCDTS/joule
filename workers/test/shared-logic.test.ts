@@ -3,7 +3,7 @@ import { inflateSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 import { buildRruleFromPreset, formatRelativeTime, formatRruleZh, formatScheduleRuleZh, formatUtcToBeijingInput, parseBeijingInputToUtc, parseRruleToPreset } from "../browser/ops-format";
 import { buildPairingPayload } from "../src/cua/pairing";
-import { BASH_OUTPUT_MAX_BYTES, classifyContainerExit, formatBashOutput } from "../src/sandbox/client";
+import { BASH_OUTPUT_MAX_BYTES, classifyContainerExit, extractWorkspaceSetupFailure, formatBashOutput, formatSandboxFailure, parseWorkspaceSetupFailure, workspaceSetupDiagDetail, type WorkspaceSetupFailure } from "../src/sandbox/client";
 import { classifyError } from "../src/shared/diagnostics";
 import { beijingUtcMsToLunar, formatLunarRuleZh, lunarDateLabelAt, lunarToBeijingUtcMs, missedLunarFires, nextLunarFireAt, validateLunarRule } from "../src/shared/lunar";
 import { renderQrPng } from "../src/shared/qrcode-png";
@@ -282,5 +282,69 @@ describe("lunar calendar schedule helpers", () => {
     expect(formatLunarRuleZh({ kind: "lunar", freq: "yearly", month: 6, day: 1, hour: 8, minute: 0, leap: "only" })).toBe("每年农历六月初一 08:00（仅闰月）");
     expect(formatLunarRuleZh({ kind: "lunar", freq: "monthly", day: 15, hour: 9, minute: 0 })).toBe("每月农历十五 09:00");
     expect(formatScheduleRuleZh(once, () => "unused")).toBe("一次性农历 · 2027年正月初一 09:30");
+  });
+});
+
+describe("workspace setup failure schema & formatting", () => {
+  it("validates closed-enum WorkspaceSetupFailure and strips untrusted keys or malformed payloads", () => {
+    const valid: WorkspaceSetupFailure = {
+      failedStep: "connect",
+      lastCompletedStep: "machine",
+      errorClass: "cli_unavailable",
+      connectionStep: "transport",
+      exitCode: 125,
+      ms: 412,
+      steps: [
+        { step: "prepare", status: "ok", ms: 2 },
+        { step: "home", status: "ok", ms: 8 },
+        { step: "machine", status: "ok", ms: 15 },
+        { step: "connect", status: "failed", ms: 387 },
+      ],
+    };
+    expect(parseWorkspaceSetupFailure(valid)).toEqual(valid);
+    expect(parseWorkspaceSetupFailure({ ...valid, stderr: "https://secret.test/token", extra: 1 })).toBeUndefined();
+    expect(parseWorkspaceSetupFailure({ ...valid, failedStep: "arbitrary" })).toBeUndefined();
+    expect(parseWorkspaceSetupFailure({ ...valid, signal: "rm -rf /" })).toBeUndefined();
+
+    const rpcErr = new Error(`workspace_setup_failed:${JSON.stringify(valid)}`);
+    expect(extractWorkspaceSetupFailure(rpcErr)).toEqual(valid);
+    expect(extractWorkspaceSetupFailure(new Error(`workspace_setup_failed:${JSON.stringify({ ...valid, url: "https://leak" })}`))).toBeUndefined();
+    expect(classifyError(rpcErr).code).toBe("workspace_setup_failed");
+    expect(workspaceSetupDiagDetail(valid)).toEqual({
+      failedStep: "connect",
+      lastCompletedStep: "machine",
+      errorClass: "cli_unavailable",
+      mountMs: 412,
+      completedSteps: "prepare,home,machine",
+      connectionStep: "transport",
+      exitCode: 125,
+    });
+  });
+
+  it("separates workspace_setup_failed, persistence_failed, and operation_unknown guidance cleanly", () => {
+    const setupMsg = formatSandboxFailure("workspace_setup_failed", new Error("workspace_setup_failed"), {
+      failedStep: "mount",
+      lastCompletedStep: "branch",
+      errorClass: "signaled",
+      signal: "SIGTERM",
+      ms: 2643,
+      steps: [{ step: "mount", status: "failed", ms: 2643 }],
+    });
+    expect(setupMsg).toContain("命令尚未执行");
+    expect(setupMsg).toContain("未产生命令执行副作用");
+    expect(setupMsg).toContain("步骤=mount");
+    expect(setupMsg).toContain("最后完成=branch");
+    expect(setupMsg).toContain("分类=signaled");
+    expect(setupMsg).toContain("信号=SIGTERM");
+    expect(setupMsg).toContain("耗时=2643ms");
+    expect(setupMsg).not.toContain("命令已执行");
+
+    const persistMsg = formatSandboxFailure("persistence_failed");
+    expect(persistMsg).toContain("命令已执行，但持久化失败");
+    expect(persistMsg).toContain("不要盲目重跑有副作用的命令");
+
+    const unknownMsg = formatSandboxFailure("operation_unknown");
+    expect(unknownMsg).toContain("命令执行状态未知");
+    expect(unknownMsg).toContain("不要盲目重试有副作用的命令");
   });
 });
