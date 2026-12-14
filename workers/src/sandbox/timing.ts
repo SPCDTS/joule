@@ -66,6 +66,10 @@ function percentile(values: readonly number[], q: number): number {
   return roundMs(sorted[rank]!);
 }
 
+// 空队列也需要等一个微任务，跨过时钟刻度的这段时间只计入总耗时。
+export const workspaceQueueWaitMs = (queuedAhead: number, elapsedMs: number): number =>
+  queuedAhead > 0 ? Math.max(0, elapsedMs) : 0;
+
 export const isWorkspaceRunContended = (timing: Pick<WorkspaceRunTiming, "queuedAhead" | "queueMs">): boolean =>
   timing.queuedAhead > 0 || timing.queueMs > 0;
 

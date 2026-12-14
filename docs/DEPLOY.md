@@ -70,8 +70,10 @@ NapCat 独立运行，在其反向 WebSocket 客户端中配置 `wss://<Worker �
 仅在用户明确授权发布时执行。GitHub 仓库配置 `CLOUDFLARE_API_TOKEN`、`CLOUDFLARE_ACCOUNT_ID`，部署 job 使用 `workers` environment。
 
 - 代码变更时，PR 和 main 的 CI 拆分为并行 `workers checks`（含 `typecheck`、`deploy/cua/ci` Python 单测、`test:ci`、Vitest `node` 池、`eval` 冒烟、`test:node`、Chrome 管理台 UI 校验及 `build`）与 2-shard `workers tests`（含耗时预算汇总）；runner 或 CI 改动还会在 Windows 上运行 WSB runner 测试；纯文档改动（`docs/` 与根目录 5 个说明文件）跳过 `workers` 检查。合并必需的 `workers check` 汇总相关检查结果。
-- 推送或手动触发 `main` 后，CI 等待 `workers check` 通过，先等待 Worker 部署成功或跳过（纯文档改动会跳过 `deploy-workers`），再将 Cua 反向桥发布到 VPS。可在 Actions 查看 `deploy Cua VPS` 的独立结果。首次配置和故障处理见 [VPS 自动发布](../deploy/cua/README.md#通过-github-actions-发布反向桥)。
-- `main` 上代码检查成功后，CI 先部署独立 Tail Consumer Worker（`workers/tail-consumer/wrangler.jsonc`），再自动发布主 Worker 和 coding 沙箱，并把提交号写入 `JOULE_COMMIT`。因此通过 GitHub 合并 PR 属于发布操作；禁止直接推送 main。
+- 合并涉及代码的 PR 到 `main` 会启动 [release window](../.github/workflows/release-window.yml)。首个推送从工作流创建时起计时 10 分钟，期间的合并不延长窗口。纯文档推送不开窗，也不单独发布 VPS。窗口任务只在 `main` 运行，通过临时 `GITHUB_TOKEN` 的 `actions: write` 权限派发 [ci](../.github/workflows/ci.yml)，无需额外令牌。
+- 到期由 GitHub 在派发时固定当时的 `main` SHA。队列延迟可能推迟实际派发。已包含在此前候选中的推送直接跳过，包括候选检查失败的情况。新推送进入下一批。同一时间只运行一条主干发布流程，繁忙时保留最新待发布批次。
+- 每批运行完整 CI，包括 Windows 检查。`workers check` 通过后调用 [staging e2e](../.github/workflows/staging-e2e.yml)，先跑本地浏览器与合成评测，再部署至独立的测试环境。远端验收成功且回传的提交号与候选一致，才会先发布 Tail Consumer、再发布生产 Worker 和沙箱，最后核对 [Cua VPS](../deploy/cua/README.md#通过-github-actions-发布反向桥)。两个环境按同一 Joule 提交分别构建，资源和 LayerFS 版本按各自档案选择。
+- **紧急发布或失败重试**。在「Actions」选择「ci」和 `main`，点击「Run workflow」。只跳过等待，保留所有检查。自动窗口会识别已经派发的提交。失败时查看「ci」里的失败步骤和验收报告，修复后合并新 PR 或在 `main` 重新派发。禁止直推主干，合并 PR 仍需发布授权。
 - 手动发布在 `workers/` 运行 `npm run deploy -- deployments/my.local.json --var JOULE_COMMIT:<已批准的提交号>`；检查待发布差异和目标账号，不上传私有本机目录。
 
 ## 上线核对
@@ -105,25 +107,32 @@ Windows Sandbox 沿用原 Windows MCP 服务与任务账本。[WSB 配置](WINDO
 
 ## 线上测试环境
 
-`staging` 分支的推送触发「staging e2e」。工作流先在临时 workerd 运行 Chromium 用例和全部合成评测，再将同一 SHA 部署到测试环境。也可在 GitHub Actions 手动选择 `main` 或 `staging` 运行这个工作流。整个线上部署与浏览器验收串行。PR 仅运行本地作业。
+常规发布只使用 `main`。PR 只运行本地验证。测试环境支持手动部署受信任的实验分支，实验不会触发生产发布。
+
+1. 压测前在「Settings」→「Environments」→「joule-staging」的「Environment variables」将 `STAGING_PAUSED` 设为 `true`。等待在途部署结束。后续发布会在写入测试环境前停止，生产保持原版本。
+2. 在「Actions」→「staging e2e」选择包含本工作流的受信分支，点击「Run workflow」。手动和自动部署共用同一把并发锁。不要再推送到保留旧工作流的历史 `staging` 分支。
+3. 压测结束后删除变量或设为 `false`。若有积压变更，在 `main` 手动运行「ci」一次即可。清除变量本身不会触发部署。
 
 | 测试资源 | 用途 |
 | --- | --- |
 | `joule-staging.spcdts.dev` | 测试入口，管理台路径为 `/admin/` |
 | `joule-staging` | 独立 Worker，使用自己的 Durable Object 命名空间和沙箱容器 |
 | `joule-staging-assets` | 独立 R2 桶，部署时检查并在缺失时创建 |
+| `joule-staging-layerfs-store` | 独立部署的测试存储服务，配套的客户端固定在 `SPCDTS/layerfs@b948a70e`。生产仍使用校验过的 `v2.0.0-cf.1` |
 | GitHub Environment「joule-staging」 | 保存测试部署和浏览器登录所需的密钥 |
 
-在「Settings」→「Environments」创建「joule-staging」，将可部署分支限制为 `staging` 和 `main`。在该环境配置以下 Secret。首次部署仅需 Cloudflare 的两项凭据。
+在「Settings」→「Environments」创建「joule-staging」，仅允许 `main` 和可信的实验分支。工作流会执行所选分支的部署脚本。Cloudflare 两项凭据由仓库提供，测试专用密钥放在该环境中。[复用工作流](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows)要求调用方逐项传递密钥名。主干工作流显式传递下列六项，部署作业优先读取同名环境密钥。传名和配置非空值是两项独立检查，使用 ChatGPT 订阅时仍可省略 DeepSeek 的值。
 
 | Secret | 内容 |
 | --- | --- |
 | `CLOUDFLARE_ACCOUNT_ID` | 托管测试 Worker 的账户 ID |
 | `CLOUDFLARE_API_TOKEN` | 可在目标账户发布 Workers、容器，读写测试 R2 桶，并在目标 zone 绑定自定义域名的令牌 |
-| `STAGING_ADMIN_TOKEN` | 可选的固定管理口令。缺省时 Actions 为此次部署生成随机口令，仅供该作业的 Chromium 验收。人工登录和独立复验需设置固定口令后重新部署 |
+| `STAGING_LAYERFS_STORE_TOKEN` | 与测试存储服务一致的独立口令 |
+| `STAGING_LAYERFS_SIGNING_KEY` | 测试专用签名密钥，不能与口令相同 |
+| `STAGING_ADMIN_TOKEN` | 主干发布必需。缺失时停止发布并保留原口令。仅单独运行「staging e2e」时允许缺省，此时随机生成的临时口令会替换原值，仅供本次浏览器验收 |
 | `STAGING_DEEPSEEK_API_KEY` | 使用 DeepSeek 时提供的测试专用密钥。通过 ChatGPT 订阅验收时可以留空 |
 
-首次部署可通过 PR 将已验证的提交合入 `staging`。账户须已启用 R2、Containers，并托管测试域名所在的 zone。部署入口为 `node workers/scripts/deploy-staging.mjs`，使用仓库中的测试档案，构建并发布沙箱镜像。该入口下发管理口令，有测试模型密钥时一并设置。
+首次部署前先配置与测试客户端配套的 LayerFS 存储服务，单独运行「staging e2e」可验证配置。账户须已启用 R2、Containers，并托管测试域名所在的 zone。部署入口为 `node workers/scripts/deploy-staging.mjs`，使用仓库中的测试档案，构建并发布沙箱镜像。该入口下发管理口令，有测试模型密钥时一并设置。
 
 线上验收使用测试环境当前选用的模型，会消耗该账号的额度。使用 ChatGPT 订阅时，先为测试 Worker 单独配置 `OAUTH_STORE_KEY`，再从测试管理台按[模型与 ChatGPT 登录](../workers/README.md#模型与-chatgpt-登录)完成授权并选择模型。部署脚本不生成此密钥。已有实例请保留原值，否则已保存的凭据将无法解密。模型不可用时，对话与容器交付用例会失败，其余用例照常验证。
 

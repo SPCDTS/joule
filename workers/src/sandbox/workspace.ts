@@ -5,7 +5,7 @@ import { classifyError } from "../shared/diagnostics";
 import { sha256Hex } from "../shared/hash";
 import { commitFailureDiagDetail, extractCommitFailure, extractWorkspaceSetupFailure, isLoggableSandboxFailure, isUnexpectedSandboxFailure, OUT_ROOT, relativeSandboxPath, SandboxError, sandboxFailure, sandboxPath, SCRATCH_ROOT, WORKSPACE_ROOT, workspaceRootFor, workspaceSetupDiagDetail, type AbortExecResult, type CancelConfirmation, type CommitFailure, type ExecResult, type ExportedOutput, type FileEdit, type InlineLayerfsCommit, type LayerfsMountConfig, type ReadResult, type SandboxClient, type SandboxFailure, type ScratchStamp, type SkillDirPackage, type WorkspaceCancelStage, type WorkspaceCancelStatus, type WorkspaceCancelSummary, type WorkspaceOperationCancellation, type WorkspaceStorageKind } from "./client";
 import { LayerfsOpTimer, parseLayerfsTimingState, recordColdSample, recordWarmSample, summarizeWarmTiming, type ColdStart, type LayerfsTimingState, type LayerfsWarmSummary, type WarmOperationSample } from "./startup";
-import { WorkspaceTimingTracker, type WorkspaceRunTiming, type WorkspaceTimingSummary } from "./timing";
+import { workspaceQueueWaitMs, WorkspaceTimingTracker, type WorkspaceRunTiming, type WorkspaceTimingSummary } from "./timing";
 
 export const SCRATCH_TTL_MS = 48 * 3600_000;
 const SCRATCH_MAX_BYTES = 32 * 1024 * 1024, SCRATCH_MAX_FILES = 5000, OUT_MAX_FILES = 10, OUT_MAX_TOTAL_BYTES = 20 * 1024 * 1024;
@@ -175,7 +175,7 @@ export class WorkspaceManager {
     this.serialPending += 1;
     const runSlot = async () => {
       const dequeuedAt = Date.now();
-      const queueMs = Math.max(0, dequeuedAt - enqueuedAt);
+      const queueMs = workspaceQueueWaitMs(queuedAhead, dequeuedAt - enqueuedAt);
       try {
         return await work({ enqueuedAt, dequeuedAt, queueMs, queuedAhead });
       } finally {
@@ -618,7 +618,7 @@ export class WorkspaceManager {
       : sha256Hex(JSON.stringify(input.operation.kind === "writeBytes" ? { ...input.operation, data: sha256Hex(input.operation.data) } : input.operation));
     const mode = this.mode();
     const makeEarlyTiming = (enqueuedAt: number, queuedAhead: number, confirmation: CancelConfirmation, isReplay = false): WorkspaceRunTiming => {
-      const qMs = Math.max(0, Date.now() - enqueuedAt);
+      const totalMs = Math.max(0, Date.now() - enqueuedAt);
       return {
         mode,
         op: input.operation.kind,
@@ -626,11 +626,11 @@ export class WorkspaceManager {
         cold: false,
         replayed: isReplay,
         queuedAhead,
-        queueMs: qMs,
+        queueMs: workspaceQueueWaitMs(queuedAhead, totalMs),
         setupMs: 0,
         executeMs: 0,
         commitMs: 0,
-        totalMs: qMs,
+        totalMs,
       };
     };
     if (this.isCancelledOp(input.operationId)) {

@@ -33,7 +33,7 @@ REVERSE_MCP_TOKEN=<管理员生成并在服务凭据中保存的令牌>
 
 ### 通过 GitHub Actions 发布反向桥
 
-每次推送到 `main` 或在 Actions 选中 `main` 手动运行 `ci`，`deploy Cua VPS` 都会核对 VPS 版本。它等待 `workers check` 和本次需要的 Worker 发布成功，用 runner 的锁文件构建桥，并将 bundle 和对应的 systemd unit 一起发布。相同内容只检查连接并更新提交记录。原生 Cua 和 Relay 的安装、共享 Caddy 的路由、配对容量和设备凭据由控制机管理员维护。管理台配对还需完成下方「首次配置 VPS 配对入口」。
+[发布窗口](../../docs/DEPLOY.md#发布)结束或在 `main` 手动运行 `ci` 后，只有 staging 验收和生产 Worker 发布成功才会执行 `deploy Cua VPS`。接收端仅接受当前 `main` 的归档。若主干已前进，旧归档会跳过，由下一批核对。若仅有文档提交导致跳过，可在 `main` 手动运行 `ci`。工作流用 runner 的锁文件构建桥，并将 bundle 和对应的 systemd unit 一起发布。相同内容只检查连接并更新提交记录。原生 Cua 和 Relay 的安装、共享 Caddy 的路由、配对容量和设备凭据由控制机管理员维护。管理台配对还需完成下方「首次配置 VPS 配对入口」。
 
 **首次接入一台已运行反向桥的 VPS**
 

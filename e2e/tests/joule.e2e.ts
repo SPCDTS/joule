@@ -4,11 +4,21 @@ import { createHash, randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { test } from '@e2e-dev/web';
 import { expect, secrets } from 'e2e';
+import { inSandbox, verifyLayerfs } from '../staging-smoke.mjs';
 import { commit, origin } from '../target.mjs';
 
 const authorization = { Authorization: 'Bearer ' + process.env.STAGING_ADMIN_TOKEN };
 const request = (path: string, options: RequestInit = {}) =>
   fetch(new URL(path, origin), { ...options, redirect: 'error', signal: AbortSignal.timeout(10_000) });
+
+async function admin(path: string, method = 'GET', data?: unknown) {
+  const response = await fetch(new URL(path, origin), {
+    method, headers: { ...authorization, 'Content-Type': 'application/json' },
+    body: JSON.stringify(data), redirect: 'error', signal: AbortSignal.timeout(30_000),
+  });
+  assert.ok(response.ok, method + ' ' + path.split('?')[0] + ' HTTP ' + response.status);
+  return response.json();
+}
 
 // 先核对正在服务的版本，再写入测试数据。新版本或域名尚在传播时有界重试。
 test.beforeAll(async () => {
@@ -122,18 +132,20 @@ test.describe('管理员操作', () => {
     test.skip(Boolean(process.env.JOULE_E2E_LOCAL_ORIGIN), '本地 workerd 没有容器引擎');
     test.setTimeout(180_000);
     await requireModel();
-    const marker = 'joule-file-' + randomUUID(), name = marker + '.txt';
-    await browser.locator('button[data-view="chat"]').click();
-    await browser.locator('#chat-input').fill(
-      '请用沙箱 bash 在 /out 写入文件 ' + name + '，文件内容只有 ' + marker
-      + '，没有换行。请用 send_file 将导出的文件发到当前网页对话。',
-    );
-    await browser.locator('#chat-send').click();
-    const attachment = browser.locator('.chat-message[data-source="web"] button[aria-label="下载 ' + name + '"]');
-    await expect(attachment).toBeVisible({ timeout: 145_000 });
-    const file = await browser.waitForDownload(() => attachment.click());
-    assert.equal(file.suggestedFilename, name);
-    assert.deepEqual(await readFile(file.absolutePath), Buffer.from(marker));
+    await inSandbox(admin, 'scratch', async (id: string) => {
+      const marker = 'joule-file-' + randomUUID(), name = marker + '.txt';
+      await browser.locator('button[data-view="chat"]').click();
+      await browser.locator('#chat-input').fill(
+        '请在指定的 Scratch 沙箱执行。bash 和 send_file 均须指定 sandboxId="' + id + '"。用 bash 在 /out 写入文件 ' + name + '，文件内容只有 ' + marker
+        + '，没有换行。请用 send_file 将导出的文件发到当前网页对话。',
+      );
+      await browser.locator('#chat-send').click();
+      const attachment = browser.locator('.chat-message[data-source="web"] button[aria-label="下载 ' + name + '"]');
+      await expect(attachment).toBeVisible({ timeout: 145_000 });
+      const file = await browser.waitForDownload(() => attachment.click());
+      assert.equal(file.suggestedFilename, name);
+      assert.deepEqual(await readFile(file.absolutePath), Buffer.from(marker));
+    });
   });
 
   test('创建承诺并完成，重新载入后保留完成状态', { session: 'joule-admin' }, async ({ browser }) => {
@@ -176,4 +188,25 @@ test('上传附件，凭返回的引用下载并逐字节核对', async () => {
   assert.equal(download.status, 200);
   assert.deepEqual(Buffer.from(await download.arrayBuffer()), Buffer.from(payload));
   assert.equal((await request(path + '/' + ref.id)).status, 401);
+});
+
+test('写入私有记忆，检索后遗忘', async () => {
+  const path = '/admin/mind/memories';
+  const text = '发布验收 ' + randomUUID().replaceAll('-', '').slice(0, 12);
+  const memory = await admin(path, 'POST', { domain: 'owner', visibility: 'owner_private', kind: 'fact', text });
+  assert.match(memory.id, /^[a-f0-9-]{36}$/);
+  try {
+    const list = await admin(path + '?q=' + encodeURIComponent(text));
+    assert.ok(list.items.some((m: { id: string; text: string }) => m.id === memory.id && m.text === text));
+  } finally {
+    assert.equal((await admin(path + '/' + memory.id, 'DELETE')).status, 'forgotten');
+  }
+});
+
+test('子任务写入 LayerFS 并回报，重启后由新子任务读回', async () => {
+  test.skip(Boolean(process.env.JOULE_E2E_LOCAL_ORIGIN), '本地 workerd 没有容器引擎');
+  test.setTimeout(300_000);
+  await requireModel();
+  await verifyLayerfs(admin);
+  assert.equal((await admin('/admin/health')).commit, commit, '验收期间版本已变化');
 });

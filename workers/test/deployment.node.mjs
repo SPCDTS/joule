@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { parse } from "jsonc-parser";
 import { ensureCloudflareClient } from "../scripts/cloudflare-client.mjs";
-import { deploymentConfig } from "../scripts/deploy.mjs";
+import { deploymentConfig, stagingLayerfsSecrets } from "../scripts/deploy.mjs";
 import { bundleModule } from "./browser-harness.mjs";
 
 const { CHATGPT_HELPER, MCP_CONFIG } = await bundleModule(
@@ -42,6 +42,8 @@ test("正式部署首次登记私有客户端并保留现有资源和全部迁�
   const profile = await read("../deployments/production.json");
   const config = deploymentConfig(base, profile);
   assert.equal(config.name, "cs-agent");
+  assert.equal(config.vars.SANDBOX_SCRATCH_INSTANCE, undefined);
+  assert.equal(config.vars.SANDBOX_COLD_TIMING, undefined);
   assert.equal(config.r2_buckets[0].bucket_name, "joule-bucket");
   assert.equal(config.vars.PUBLIC_ORIGIN, "https://agent.spcdts.dev");
   assert.deepEqual(config.tail_consumers, [{ service: "cs-agent-tail" }]);
@@ -65,16 +67,37 @@ test("正式部署首次登记私有客户端并保留现有资源和全部迁�
 
 test("线上测试档案独占域名、Worker 和 R2，沿用基础迁移与沙箱", async () => {
   const base = parse(await readFile(new URL("../wrangler.jsonc", import.meta.url), "utf8"));
-  const config = deploymentConfig(base, await read("../deployments/staging.json"));
+  const staging = await read("../deployments/staging.json");
+  const config = deploymentConfig(base, staging);
   assert.equal(config.name, "joule-staging");
+  assert.equal(config.vars.SANDBOX_SCRATCH_INSTANCE, undefined);
+  assert.equal(config.vars.SANDBOX_COLD_TIMING, undefined);
   assert.equal(config.vars.PUBLIC_ORIGIN, "https://joule-staging.spcdts.dev");
   assert.deepEqual(config.routes, [{ pattern: "joule-staging.spcdts.dev", custom_domain: true }]);
   assert.deepEqual(config.r2_buckets, [{ binding: "ASSETS", bucket_name: "joule-staging-assets" }]);
+  const secrets = { STAGING_LAYERFS_STORE_TOKEN: "test-store", STAGING_LAYERFS_SIGNING_KEY: "test-sign" };
+  assert.deepEqual(stagingLayerfsSecrets(config, secrets), { LAYERFS_STORE_TOKEN: "test-store", LAYERFS_SIGNING_KEY: "test-sign" });
+  for (const services of [undefined, [{ binding: "LAYERFS_STORE", service: "layerfs-store-worker" }],
+    [...config.services, { binding: "EXTRA", service: "other" }]]) {
+    assert.throws(() => stagingLayerfsSecrets({ ...config, services }, secrets), /独立/);
+  }
+  for (const value of ["", "  ", secrets.STAGING_LAYERFS_STORE_TOKEN]) {
+    assert.throws(() => stagingLayerfsSecrets(config, { ...secrets, STAGING_LAYERFS_SIGNING_KEY: value }), /密钥/);
+  }
+  assert.throws(() => stagingLayerfsSecrets(config, { ...secrets, STAGING_LAYERFS_STORE_TOKEN: "" }), /密钥/);
   assert.equal(config.tail_consumers, undefined);
   assert.equal(config.send_email, undefined);
   assert.deepEqual(config.migrations, base.migrations);
   assert.deepEqual(config.durable_objects, base.durable_objects);
-  assert.deepEqual(config.containers, base.containers);
+  const layerfs = config.containers.find(c => c.class_name === "SandboxDO").images.sandbox_layerfs;
+  assert.equal(layerfs.build_vars.LAYERFS_BUILDER, "rust:1.85.1-bookworm");
+  assert.match(layerfs.build_vars.LAYERFS_BUILD_COMMIT, /^[0-9a-f]{40}$/);
+  const expected = structuredClone(base.containers);
+  expected.find(c => c.class_name === "SandboxDO").images.sandbox_layerfs.build_vars = layerfs.build_vars;
+  assert.deepEqual(config.containers, expected);
+  assert.equal(base.containers.find(c => c.class_name === "SandboxDO").images.sandbox_layerfs.build_vars, undefined);
+  assert.deepEqual(deploymentConfig(base, await read("../deployments/production.json")).containers, base.containers);
+  assert.throws(() => deploymentConfig({ ...base, containers: [] }, staging), /LayerFS/);
 });
 
 const { runLogin } = await import("data:text/javascript;base64," + Buffer.from(CHATGPT_HELPER).toString("base64"));

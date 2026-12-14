@@ -2,9 +2,29 @@ name: staging e2e
 
 on:
   pull_request:
-  push:
-    branches: [staging]
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      promotion:
+        type: boolean
+        required: true
+    secrets:
+      CLOUDFLARE_ACCOUNT_ID:
+        required: true
+      CLOUDFLARE_API_TOKEN:
+        required: true
+      # 调用方须逐项传名。required 校验传参，非空值由发布步骤另行校验。
+      STAGING_ADMIN_TOKEN:
+        required: true
+      STAGING_LAYERFS_STORE_TOKEN:
+        required: true
+      STAGING_LAYERFS_SIGNING_KEY:
+        required: true
+      STAGING_DEEPSEEK_API_KEY:
+        required: true
+    outputs:
+      verified:
+        value: ${{ jobs.staging.outputs.verified }}
 
 permissions:
   contents: read
@@ -41,10 +61,12 @@ jobs:
 
   staging:
     name: Deploy and verify staging
-    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/staging' || github.ref == 'refs/heads/main')
+    if: github.event_name == 'workflow_dispatch' && github.ref_type == 'branch'
+    outputs:
+      verified: ${{ steps.verify.outputs.commit }}
     needs: browser
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 35
     environment:
       name: joule-staging
       url: https://joule-staging.spcdts.dev
@@ -62,11 +84,29 @@ jobs:
       - run: npm --prefix e2e ci --no-audit --no-fund
       - working-directory: e2e
         run: npx --no-install playwright install --with-deps chromium
+      - name: Respect the staging experiment lock
+        env:
+          PAUSED: ${{ vars.STAGING_PAUSED }}
+          PROMOTION: ${{ inputs.promotion }}
+        run: |
+          if [[ "$PROMOTION" == true && -n "$PAUSED" && "$PAUSED" != false ]]; then
+            echo "::error::staging 已暂停自动发布。压测完成后清除 STAGING_PAUSED 并在 main 手动运行 ci。"
+            exit 1
+          fi
+          if [[ "$PROMOTION" != true && "$GITHUB_REF" != refs/heads/main && "$PAUSED" != true ]]; then
+            echo "::error::手动部署实验分支前请先将 joule-staging 的 STAGING_PAUSED 设为 true。"
+            exit 1
+          fi
       - name: Prepare browser login for this deployment
         env:
+          PROMOTION: ${{ inputs.promotion }}
           STAGING_ADMIN_TOKEN: ${{ secrets.STAGING_ADMIN_TOKEN }}
         shell: bash
         run: |
+          if [[ "$PROMOTION" == true && ! "$STAGING_ADMIN_TOKEN" =~ [^[:space:]] ]]; then
+            echo "::error::主干发布缺少 STAGING_ADMIN_TOKEN，已停止以保留现有管理口令。"
+            exit 1
+          fi
           if [[ -z "$STAGING_ADMIN_TOKEN" ]]; then
             STAGING_ADMIN_TOKEN=$(openssl rand -hex 32)
             echo "::add-mask::$STAGING_ADMIN_TOKEN"
@@ -77,13 +117,18 @@ jobs:
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          STAGING_LAYERFS_STORE_TOKEN: ${{ secrets.STAGING_LAYERFS_STORE_TOKEN }}
+          STAGING_LAYERFS_SIGNING_KEY: ${{ secrets.STAGING_LAYERFS_SIGNING_KEY }}
           STAGING_DEEPSEEK_API_KEY: ${{ secrets.STAGING_DEEPSEEK_API_KEY }}
           JOULE_E2E_COMMIT: ${{ github.sha }}
         run: node workers/scripts/deploy-staging.mjs
       - name: Verify deployed commit in Chromium
+        id: verify
         env:
           JOULE_E2E_COMMIT: ${{ github.sha }}
-        run: npm run e2e:staging
+        run: |
+          npm run e2e:staging
+          echo "commit=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
