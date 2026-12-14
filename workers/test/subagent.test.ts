@@ -1,7 +1,8 @@
-import { env, reset, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
+import { env, evictDurableObject, reset, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   TEST_GROUP,
+  TOKEN,
   admin,
   adminStatus,
   child,
@@ -32,6 +33,7 @@ import { ThreadSubagentRuntime } from "../src/thread/subagent";
 import type { ParentSubagents } from "../src/subagent/parent";
 import { ThreadDO } from "../src/thread";
 import type { SubagentView } from "../src/subagent/parent";
+import worker from "../src/index";
 
 afterEach(async () => {
   await reset();
@@ -1089,5 +1091,290 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
     const okIso = finalList.resources.find(r => r.id !== finalList.assignedSandboxId)!;
     await env.SANDBOX.getByName(okIso.name).purge();
     expect(await resourcesDo.delete("owner", okIso.id)).toMatchObject({ deleted: true });
+  });
+
+  const createSubagentCancelHost = async () => {
+    fakeRemote();
+    await login();
+    const sbxRes = await (await worker.fetch(new Request("https://test/admin/threads/owner/workspace/resources", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ label: "cancel-shared", storage: "scratch" }),
+    }), { ...env, ADMIN_TOKEN: TOKEN })).json<{ id: string; name: string }>();
+
+    const sbxStub = env.SANDBOX.getByName(sbxRes.name);
+    const committedFiles = new Map<string, Uint8Array>();
+    let liveFiles = new Map<string, Uint8Array>();
+    let containerUp = false;
+    const runningAborts = new Map<string, (killed: boolean) => void>();
+    const abortCalls: string[] = [];
+    let abortBehavior: "ok" | "unknown" = "ok";
+
+    const installWorkspaceHost = async () => {
+      await runInDurableObject(sbxStub, inst => {
+        const ws = (inst as unknown as { workspace: { deps: Record<string, unknown> } }).workspace;
+        ws.deps.runtime = {
+          scratchFingerprint: async () => {
+            const entries = [...liveFiles.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+            const text = entries.map(([k, v]) => `${k}:${v.byteLength}:${new TextDecoder().decode(v)}`).join("|");
+            return { empty: entries.length === 0, signature: text || "empty", totalBytes: text.length, fileCount: entries.length, overLimit: false };
+          },
+          backupScratch: async () => {
+            committedFiles.clear();
+            for (const [k, v] of liveFiles.entries()) committedFiles.set(k, new Uint8Array(v));
+            return { id: `snap-${committedFiles.size}`, dir: "/scratch", size: committedFiles.size };
+          },
+          restoreScratch: async () => {
+            liveFiles = new Map([...committedFiles.entries()].map(([k, v]) => [k, new Uint8Array(v)]));
+          },
+          readFile: async (p: string) => {
+            const v = liveFiles.get(p);
+            if (!v) throw new Error("not_found");
+            return { text: new TextDecoder().decode(v), startLine: 1, endLine: 1, totalLines: 1 };
+          },
+          writeFile: async (p: string, c: string | Uint8Array) => {
+            const b = typeof c === "string" ? new TextEncoder().encode(c) : new Uint8Array(c);
+            liveFiles.set(p, b);
+            return { bytes: b.byteLength };
+          },
+          editFile: async () => ({ replaced: 1 }),
+          exec: async (cmd: string, opts: { operationId?: string; signal?: AbortSignal }) => {
+            containerUp = true;
+            if (cmd.includes("HOLD_EXEC")) {
+              liveFiles.set("/scratch/cancelstart.txt", new TextEncoder().encode("started"));
+              const killed = await new Promise<boolean>(resolve => {
+                const onSignal = () => resolve(false);
+                opts.signal?.addEventListener("abort", onSignal, { once: true });
+                runningAborts.set(opts.operationId ?? "", k => {
+                  opts.signal?.removeEventListener("abort", onSignal);
+                  resolve(k);
+                });
+              });
+              runningAborts.delete(opts.operationId ?? "");
+              if (killed) return { stdout: "started", stderr: "", code: null, timedOut: false, aborted: true, truncated: false };
+              liveFiles.set("/scratch/cancelend.txt", new TextEncoder().encode("ended"));
+              return { stdout: "finished", stderr: "", code: 0, timedOut: false, truncated: false, scratch: { empty: false, signature: "done", totalBytes: 20, fileCount: 2, overLimit: false } };
+            }
+            if (cmd.includes("WRITE_PEER")) liveFiles.set("/scratch/cancelpeer.txt", new TextEncoder().encode("peer"));
+            return { stdout: "peer-ok", stderr: "", code: 0, timedOut: false, truncated: false, scratch: { empty: false, signature: "peer", totalBytes: 4, fileCount: 1, overLimit: false } };
+          },
+          abortExec: async (input: { operationId: string }) => {
+            abortCalls.push(input.operationId);
+            if (abortBehavior === "unknown") throw new Error("sandbox_unavailable");
+            const killer = runningAborts.get(input.operationId);
+            if (killer) { killer(true); return { status: "killed" as const, confirmed: true }; }
+            return { status: "not_started" as const, confirmed: true };
+          },
+        };
+        ws.deps.runtimeReady = () => containerUp;
+        ws.deps.resetRuntime = async () => { containerUp = false; liveFiles = new Map(); return true; };
+      });
+    };
+    await installWorkspaceHost();
+    return {
+      sbxRes, sbxStub, runningAborts, abortCalls, installWorkspaceHost,
+      setAbortBehavior: (b: "ok" | "unknown") => { abortBehavior = b; },
+    };
+  };
+
+  it("propagates subagent admin cancel to SandboxDO & RequestsDO with peer isolation, repeat idempotency, and re-spawn", async () => {
+    const h = await createSubagentCancelHost();
+    twoModels([
+      spawn("同伴写入", { sandboxId: h.sbxRes.id }),
+      { text: "已派出同伴" },
+      { text: "已收到同伴结果" },
+      spawn("目标长耗时执行", { sandboxId: h.sbxRes.id }),
+      { text: "已派出目标" },
+      { tool: "subagent", args: { action: "spawn", task: "重派新任务", sandboxId: h.sbxRes.id } },
+      { text: "重派已启动" },
+      { text: "已收到重派结果" },
+    ], [
+      { tool: "codemode", args: { code: 'text(await tools.bash({command:"WRITE_PEER"}));' } },
+      { text: "同伴完成" },
+      { tool: "codemode", args: { code: 'text(await tools.bash({command:"HOLD_EXEC", timeout:60}));' } },
+      { tool: "codemode", args: { code: 'text(await tools.write({path:"respawn.txt", content:"ok"})); text(await tools.read({path:"cancelpeer.txt"}));' } },
+      { text: "重派完成" },
+    ]);
+
+    expect(await thread("owner").submit(input(800, "同伴写入", 10000001))).toEqual({ status: "done" });
+    await reports("owner", 1);
+    const peerSub = await onlySubagent("owner");
+
+    expect(await thread("owner").submit(input(801, "并发长耗时目标", 10000001))).toEqual({ status: "done" });
+    const targetSub = (await threadView("owner").subagentList()).find(s => s.id !== peerSub.id)!;
+
+    await vi.waitFor(() => expect([...h.runningAborts.keys()].some(op => op.startsWith(`sub:${targetSub.id}:`))).toBe(true), { timeout: 5_000 });
+    await vi.waitFor(async () => {
+      const reqs = await env.REQUESTS.getByName("main").list({ since: 0, until: Date.now() + 60_000, thread: "owner", actor: targetSub.id, limit: 10 });
+      expect(reqs.requests.length).toBeGreaterThan(0);
+    }, { timeout: 5_000 });
+
+    const cancelBody = await (await admin("POST", `/admin/subagents/${targetSub.id}/cancel?thread=owner`)).json<{ id: string; status: string; cancellation: { cancelScheduling: boolean; abortRequested: boolean; confirmation: string; stage: string; status: string; mayHaveSideEffects: boolean; message: string } }>();
+    expect(cancelBody).toMatchObject({
+      id: targetSub.id,
+      status: "cancelled",
+      cancellation: { cancelScheduling: true, abortRequested: true, confirmation: "confirmed", stage: "executing", status: "aborted_confirmed", mayHaveSideEffects: false },
+    });
+    expect(h.abortCalls.some(op => op.startsWith(`sub:${targetSub.id}:`))).toBe(true);
+
+    const repeatRes = await (await admin("POST", `/admin/subagents/${targetSub.id}/cancel?thread=owner`)).json<typeof cancelBody>();
+    expect(repeatRes).toMatchObject({ id: targetSub.id, status: "cancelled", cancellation: { confirmation: "confirmed", status: "aborted_confirmed", mayHaveSideEffects: false } });
+
+    const [targetSubRow] = await rows<{ origin_json: string }>("owner", "SELECT origin_json FROM subagents WHERE id=?", targetSub.id);
+    const targetSourceId = (JSON.parse(targetSubRow!.origin_json) as { sourceInputId: string }).sourceInputId;
+    const [parentDispatchRow] = await rows<{ turn_id: string }>("owner", "SELECT turn_id FROM inbound WHERE message_id=?", targetSourceId);
+    await vi.waitFor(async () => {
+      const trace = await (await admin("GET", `/admin/threads/owner/trace?turn=${encodeURIComponent(parentDispatchRow!.turn_id)}`)).json<{
+        observations: Array<{ id: string; kind: string; actor: string; status: string; cancellation?: { confirmation: string; status: string; mayHaveSideEffects: boolean } }>;
+      }>();
+      const toolObs = trace.observations.find(o => o.kind === "tool" && o.actor === targetSub.id);
+      expect(toolObs).toMatchObject({ status: "aborted", cancellation: { confirmation: "confirmed", status: "aborted_confirmed", mayHaveSideEffects: false } });
+      const detail = await (await admin("GET", `/admin/tools/${toolObs!.id}`)).json<{ status: string; result?: { text: string }; cancellation?: { confirmation: string } }>();
+      expect(detail.status).toBe("aborted");
+      expect(detail.cancellation?.confirmation).toBe("confirmed");
+      expect(detail.result?.text).toContain("已确认执行端终止");
+    }, { timeout: 5_000 });
+
+    const afterCoding = await runInDurableObject(thread("owner"), i => i.subagentCoding(targetSub.id, { kind: "read", operationId: "after-cancel-r", path: "cancelpeer.txt" }));
+    expect(afterCoding.isError).toBe(true);
+
+    expect(await thread("owner").submit(input(802, "重派验证", 10000001))).toEqual({ status: "done" });
+    await reports("owner", 2);
+    await h.sbxStub.resetRuntime();
+    await evictDurableObject(h.sbxStub);
+    await h.installWorkspaceHost();
+    expect(await h.sbxStub.readFile("cancelpeer.txt")).toMatchObject({ text: "peer" });
+    expect(await h.sbxStub.readFile("respawn.txt")).toMatchObject({ text: "ok" });
+    await expect((async () => await h.sbxStub.readFile("cancelstart.txt"))()).rejects.toThrow("not_found");
+    await expect((async () => await h.sbxStub.readFile("cancelend.txt"))()).rejects.toThrow("not_found");
+  });
+
+  it("reports confirmed tool cancel and explicit unknown side-effects warning when abort confirmation fails", async () => {
+    const h = await createSubagentCancelHost();
+    let toolCancelId = "";
+    const holdUnknown = gate();
+    const { outputs } = twoModels([
+      spawn("父工具确认取消", { sandboxId: h.sbxRes.id }),
+      { text: "已派出父工具取消目标" },
+      () => ({ tool: "subagent", args: { action: "cancel", id: toolCancelId } }),
+      { text: "父工具已处理取消" },
+      spawn("未知确认测试", { sandboxId: h.sbxRes.id }),
+      { text: "已派出未知测试" },
+    ], [
+      { tool: "codemode", args: { code: 'text(await tools.bash({command:"HOLD_EXEC", timeout:60}));' } },
+      { tool: "codemode", args: { code: 'text(await tools.bash({command:"HOLD_EXEC", timeout:60}));' } },
+      { text: "不会完成", after: holdUnknown.promise },
+    ]);
+
+    expect(await thread("owner").submit(input(803, "派出父工具取消目标", 10000001))).toEqual({ status: "done" });
+    const toolCancelSub = (await threadView("owner").subagentList()).find(s => s.task.includes("父工具确认取消"))!;
+    toolCancelId = toolCancelSub.id;
+    await vi.waitFor(() => expect([...h.runningAborts.keys()].some(op => op.startsWith(`sub:${toolCancelSub.id}:`))).toBe(true), { timeout: 5_000 });
+    expect(await thread("owner").submit(input(804, "调用subagent取消", 10000001))).toEqual({ status: "done" });
+    expect((await threadView("owner").subagentList()).find(s => s.id === toolCancelSub.id)?.status).toBe("cancelled");
+    expect(outputs.parent.some(o => o.includes("已确认执行端终止"))).toBe(true);
+
+    h.setAbortBehavior("unknown");
+    expect(await thread("owner").submit(input(805, "未知确认取消", 10000001))).toEqual({ status: "done" });
+    const unkSub = (await threadView("owner").subagentList()).find(s => s.task.includes("未知确认测试"))!;
+    await vi.waitFor(() => expect([...h.runningAborts.keys()].some(op => op.startsWith(`sub:${unkSub.id}:`))).toBe(true), { timeout: 5_000 });
+
+    const [unkSubRow] = await rows<{ origin_json: string }>("owner", "SELECT origin_json FROM subagents WHERE id=?", unkSub.id);
+    const unkSourceId = (JSON.parse(unkSubRow!.origin_json) as { sourceInputId: string }).sourceInputId;
+    const [unkDispatchRow] = await rows<{ turn_id: string }>("owner", "SELECT turn_id FROM inbound WHERE message_id=?", unkSourceId);
+    const cancelUnkDirect = await runInDurableObject(thread("owner"), i => i.cancelSubagentDetailed(unkSub.id, 60));
+    expect(cancelUnkDirect?.cancellation).toMatchObject({
+      cancelScheduling: true, abortRequested: true, confirmation: "unknown", status: "abort_requested_unknown", mayHaveSideEffects: true,
+    });
+    expect(cancelUnkDirect?.cancellation.message).toContain("仍可能有副作用");
+    await vi.waitFor(async () => {
+      const trace = await (await admin("GET", `/admin/threads/owner/trace?turn=${encodeURIComponent(unkDispatchRow!.turn_id)}`)).json<{
+        observations: Array<{ id: string; kind: string; actor: string; status: string; cancellation?: { confirmation: string; mayHaveSideEffects: boolean } }>;
+      }>();
+      const unkObs = trace.observations.find(o => o.kind === "tool" && o.actor === unkSub.id);
+      expect(unkObs?.status).toBe("aborted");
+      expect(unkObs?.cancellation).toMatchObject({ confirmation: "unknown", mayHaveSideEffects: true });
+      const unkDetail = await (await admin("GET", `/admin/tools/${unkObs!.id}`)).json<{ result?: { text: string } }>();
+      expect(unkDetail.result?.text).toContain("仍可能有副作用");
+    }, { timeout: 5_000 });
+    holdUnknown.open();
+    await runInDurableObject(h.sbxStub, () => {
+      for (const kill of h.runningAborts.values()) kill(true);
+      h.runningAborts.clear();
+    });
+  });
+
+  it("propagates expire() and ThreadDO.stop() to SandboxDO.cancelOperations", async () => {
+    const cancelSpy = vi.spyOn(ThreadSubagentRuntime.prototype, "cancelSubagentOperations");
+    const hold = gate();
+    try {
+      twoModels(
+        [spawn("超时停工作区", { timeoutMs: 1000 }), { text: "已派出" }, { text: "超时结果" }, spawn("stop停工作区"), { text: "已派出2" }],
+        [{ text: "迟到", after: hold.promise }, { text: "stop迟到", after: hold.promise }],
+      );
+      expect(await thread("owner").submit(input(810, "超时取消工作区", 10000001))).toEqual({ status: "done" });
+      const sub1 = await onlySubagent("owner");
+      await rows("owner", "UPDATE subagents SET deadline=? WHERE id=?", Date.now() - 1, sub1.id);
+      await runDurableObjectAlarm(thread("owner"));
+      expect((await threadView("owner").subagentList()).find(s => s.id === sub1.id)?.status).toBe("timeout");
+      await reports("owner", 1);
+      expect(cancelSpy).toHaveBeenCalledWith(sub1.id, undefined);
+      const spyResult1 = await (cancelSpy.mock.results[0]?.value as Promise<unknown>);
+      const [sub1Row] = await rows<{ origin_json: string }>("owner", "SELECT origin_json FROM subagents WHERE id=?", sub1.id);
+      expect({ spyResult1, origin: JSON.parse(sub1Row!.origin_json) }).toMatchObject({ spyResult1: { status: "nothing_running" } });
+      const cancelledAfterExpire = await runInDurableObject(env.SANDBOX.getByName("owner"), (_inst, state) =>
+        state.storage.sql.exec<{ pattern: string }>("SELECT pattern FROM workspace_cancelled_ops ORDER BY pattern").toArray(),
+      );
+      expect(cancelledAfterExpire.some(r => r.pattern === `sub:${sub1.id}:`)).toBe(true);
+
+      expect(await thread("owner").submit(input(811, "stop取消工作区", 10000001))).toEqual({ status: "done" });
+      const sub2 = (await threadView("owner").subagentList()).find(s => s.id !== sub1.id)!;
+      expect(sub2.status).toBe("running");
+      await thread("owner").stop();
+      expect(cancelSpy).toHaveBeenCalledWith(sub2.id, undefined);
+      expect((await threadView("owner").subagentList()).find(s => s.id === sub2.id)?.status).toBe("cancelled");
+      const cancelledAfterStop = await runInDurableObject(env.SANDBOX.getByName("owner"), (_inst, state) =>
+        state.storage.sql.exec<{ pattern: string }>("SELECT pattern FROM workspace_cancelled_ops ORDER BY pattern").toArray(),
+      );
+      expect(cancelledAfterStop.some(r => r.pattern === `sub:${sub2.id}:`)).toBe(true);
+    } finally {
+      hold.open();
+    }
+  });
+
+  it("propagates subagent cancel for sandbox='isolated' exclusively to the allocated SandboxDO", async () => {
+    const hold = gate();
+    try {
+      twoModels(
+        [{ tool: "subagent", args: { action: "spawn", task: "隔离并行工作区任务", summary: "隔离并行", sandbox: "isolated" } }, { text: "已派出隔离任务" }],
+        [{ text: "隔离完成", after: hold.promise }],
+      );
+      expect(await thread("owner").submit(input(812, "派出隔离沙箱测试取消", 10000001))).toEqual({ status: "done" });
+      const isoSub = await onlySubagent("owner");
+      expect(isoSub.sandboxId).toBeDefined();
+
+      const resList = await env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner").list("owner");
+      const isoResource = resList.resources.find(r => r.id === isoSub.sandboxId)!;
+      expect(isoResource).toBeDefined();
+      expect(isoResource.name).not.toBe("owner");
+
+      const cancelBody = await (await admin("POST", `/admin/subagents/${isoSub.id}/cancel?thread=owner`)).json<{ status: string; cancellation: { cancelScheduling: boolean; confirmation: string } }>();
+      expect(cancelBody).toMatchObject({ status: "cancelled", cancellation: { cancelScheduling: true, confirmation: "confirmed" } });
+
+      const isoCancelled = await runInDurableObject(env.SANDBOX.getByName(isoResource.name), (_inst, state) =>
+        state.storage.sql.exec<{ pattern: string }>("SELECT pattern FROM workspace_cancelled_ops ORDER BY pattern").toArray(),
+      );
+      expect(isoCancelled.some(r => r.pattern === `sub:${isoSub.id}:`)).toBe(true);
+
+      const ownerHasCancelledTable = await runInDurableObject(env.SANDBOX.getByName("owner"), (_inst, state) =>
+        state.storage.sql.exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type='table' AND name='workspace_cancelled_ops'").toArray(),
+      );
+      expect(ownerHasCancelledTable).toHaveLength(0);
+
+      await env.SANDBOX.getByName(isoResource.name).purge();
+      expect(await env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner").delete("owner", isoResource.id)).toMatchObject({ deleted: true });
+    } finally {
+      hold.open();
+    }
   });
 });

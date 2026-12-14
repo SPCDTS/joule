@@ -262,9 +262,17 @@ function renderSubagentMenu(allSubs: readonly SubagentSummaryItem[], viewingSuba
     </details>`;
 }
 
+function isSpanIssue(span: TurnSpanItem): boolean {
+  if (span.status === "error" || span.status === "failed") return true;
+  const cancel = span.detail && typeof span.detail === "object" && !Array.isArray(span.detail)
+    ? (span.detail as { cancellation?: { confirmation?: unknown; mayHaveSideEffects?: unknown } }).cancellation
+    : undefined;
+  return Boolean(cancel && (cancel.confirmation === "unknown" || cancel.mayHaveSideEffects === true));
+}
+
 function renderTraceDrawer(trace: TurnTraceItem, ch: D7State["chat"]): string {
   const visibleSpans = ch.traceIssuesOnly
-    ? trace.spans.filter((s) => s.status === "error" || s.status === "failed")
+    ? trace.spans.filter(isSpanIssue)
     : trace.spans;
   const selSpan = trace.spans.find((s) => s.id === ch.selectedSpanId) || visibleSpans[0] || null;
   const dur = Math.max(1, trace.durationMs);
@@ -306,12 +314,12 @@ function renderTraceDrawer(trace: TurnTraceItem, ch: D7State["chat"]): string {
             .map((s) => {
               const leftPct = Math.max(0, Math.min(96, (s.startMs / dur) * 100)).toFixed(1);
               const widthPct = Math.max(5, Math.min(100, ((s.endMs - s.startMs) / dur) * 100)).toFixed(1);
-              const isErr = s.status === "error" || s.status === "failed";
-              const barCls = isErr ? "err" : s.status === "running" ? "warn" : "";
+              const isErr = isSpanIssue(s);
+              const barCls = isErr ? "err" : s.status === "running" || s.status === "aborted" ? "warn" : "";
               const padLeft = spanDepth(s) === 2 ? 20 : spanDepth(s) === 1 ? 12 : 6;
               return `
                 <button type="button" class="m-tree-item trace-node-btn execution-node ${selSpan?.id === s.id ? "is-on" : ""}" style="padding-left:${padLeft}px" data-trace-node="${escapeHtml(s.id)}">
-                  <span class="p-pip ${isErr ? "red" : s.status === "running" ? "amber" : ""}"></span>
+                  <span class="p-pip ${isErr ? "red" : s.status === "running" || s.status === "aborted" ? "amber" : ""}"></span>
                   <span class="trace-node-title ${isErr ? "is-err" : ""}">${escapeHtml(s.title)}</span>
                   <span class="trace-bar-track"><span class="trace-bar-fill ${barCls}" style="left:${leftPct}%;width:${widthPct}%"></span></span>
                   <span class="trace-node-dur">${s.endMs - s.startMs}ms</span>

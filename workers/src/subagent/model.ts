@@ -4,6 +4,7 @@ import type { McpCapabilitySnapshot } from "../mcp/policy";
 import type { SkillRuntimeSnapshot } from "../skills";
 import type { ModelSelection } from "../settings";
 import type { TurnKind } from "../policy";
+import type { CancelConfirmation, WorkspaceCancelStage, WorkspaceCancelStatus, WorkspaceCancelSummary } from "../sandbox/client";
 import { sha256Hex } from "../shared/hash";
 import { containsSecret, redactInPlace } from "../shared/redact";
 import { stripProviderMarkup } from "../send-clean";
@@ -13,9 +14,140 @@ type SubagentPerson = { userId: string; nickname: string; owner: boolean; admin?
 export type SubagentIdentity = { turn: TurnKind; as?: SubagentPerson };
 export type SubagentStatus = "running" | "done" | "failed" | "cancelled";
 export type ParentSubagentStatus = SubagentStatus | "timeout";
-export type SubagentState = { status: SubagentStatus; version: number };
+export type SubagentCancellation = {
+  cancelScheduling: boolean;
+  abortRequested: boolean;
+  confirmation: CancelConfirmation;
+  stage: WorkspaceCancelStage;
+  status: WorkspaceCancelStatus;
+  mayHaveSideEffects: boolean;
+  message: string;
+  committingIds?: string[];
+  committedIds?: string[];
+};
+export type SubagentState = { status: SubagentStatus; version: number; cancellation?: SubagentCancellation };
+export function summarizeSubagentCancellation(
+  childStatus: ParentSubagentStatus,
+  workspace: WorkspaceCancelSummary | "unreachable" | "no_sandbox",
+  cancelScheduling = true,
+): SubagentCancellation {
+  if (
+    (childStatus === "done" || childStatus === "failed")
+    && (workspace === "no_sandbox" || (typeof workspace === "object" && workspace.preventedQueued === 0 && workspace.abortedInFlight === 0 && workspace.committingIds.length === 0))
+  ) {
+    const committedIds = typeof workspace === "object" ? workspace.committedIds : [];
+    return {
+      cancelScheduling: false,
+      abortRequested: false,
+      confirmation: "confirmed",
+      stage: committedIds.length ? "committed" : "idle",
+      status: committedIds.length ? "already_committed" : "nothing_running",
+      mayHaveSideEffects: false,
+      message: "子任务已结束，无需取消后续调度，当前无在途工作区操作。",
+      ...(committedIds.length ? { committedIds } : {}),
+    };
+  }
+  if (workspace === "unreachable") {
+    return {
+      cancelScheduling,
+      abortRequested: true,
+      confirmation: "unknown",
+      stage: "executing",
+      status: "abort_requested_unknown",
+      mayHaveSideEffects: true,
+      message: "已取消子任务后续调度；已请求中止在途操作，但未收到执行端终止确认，结果未知，仍可能有副作用。",
+    };
+  }
+  if (workspace === "no_sandbox") {
+    return {
+      cancelScheduling,
+      abortRequested: false,
+      confirmation: "confirmed",
+      stage: "idle",
+      status: "nothing_running",
+      mayHaveSideEffects: false,
+      message: "已取消子任务后续调度；当前无关联工作区在途操作。",
+    };
+  }
+  const priorNote = workspace.committedIds.length > 0 && workspace.status !== "already_committed"
+    ? `（此前同子任务另有 ${workspace.committedIds.length} 次已提交工作区操作予以保留）`
+    : "";
+  const extraIds = {
+    ...(workspace.committingIds.length ? { committingIds: workspace.committingIds } : {}),
+    ...(workspace.committedIds.length ? { committedIds: workspace.committedIds } : {}),
+  };
+  if (workspace.status === "abort_requested_unknown") {
+    return {
+      cancelScheduling,
+      abortRequested: true,
+      confirmation: "unknown",
+      stage: workspace.operations.find(o => o.status === "abort_requested_unknown")?.stage ?? "executing",
+      status: "abort_requested_unknown",
+      mayHaveSideEffects: true,
+      message: `已取消子任务后续调度；已请求中止在途操作，但未收到执行端终止确认，结果未知，仍可能有副作用。${priorNote}`,
+      ...extraIds,
+    };
+  }
+  if (workspace.status === "committing") {
+    return {
+      cancelScheduling,
+      abortRequested: true,
+      confirmation: "unknown",
+      stage: "committing",
+      status: "committing",
+      mayHaveSideEffects: true,
+      message: `已取消子任务后续调度；已请求中止在途操作，但当前操作已进入提交阶段（未中止提交），结果尚未确认，仍可能有副作用。${priorNote}`,
+      ...extraIds,
+    };
+  }
+  if (workspace.status === "already_committed") {
+    return {
+      cancelScheduling,
+      abortRequested: true,
+      confirmation: "confirmed",
+      stage: "committed",
+      status: "already_committed",
+      mayHaveSideEffects: true,
+      message: "已取消子任务后续调度；已请求中止在途操作，但目标工作区操作已完成提交并保留结果（已有持久化副作用）。",
+      ...extraIds,
+    };
+  }
+  if (workspace.status === "aborted_confirmed") {
+    const abortedOps = workspace.operations.filter(o => o.status === "aborted_confirmed");
+    const stage: WorkspaceCancelStage = abortedOps.some(o => o.stage === "executing")
+      ? "executing"
+      : abortedOps.some(o => o.stage === "setup")
+        ? "setup"
+        : "queued";
+    const message = stage === "executing"
+      ? `已取消子任务后续调度；已请求中止在途操作；已确认执行端终止且未提交写入已丢弃。${priorNote}`
+      : stage === "setup"
+        ? `已取消子任务后续调度；已拦截准备阶段的工作区操作（未执行命令，无副作用）。${priorNote}`
+        : `已取消子任务后续调度；已阻止排队中的工作区操作启动（无副作用）。${priorNote}`;
+    return {
+      cancelScheduling,
+      abortRequested: true,
+      confirmation: "confirmed",
+      stage,
+      status: "aborted_confirmed",
+      mayHaveSideEffects: false,
+      message,
+      ...extraIds,
+    };
+  }
+  return {
+    cancelScheduling,
+    abortRequested: true,
+    confirmation: "confirmed",
+    stage: "idle",
+    status: "nothing_running",
+    mayHaveSideEffects: false,
+    message: `已取消子任务后续调度；已请求检查工作区，当前无在途操作。${priorNote}`,
+    ...extraIds,
+  };
+}
 export type SubagentCapabilities = { sandboxId?: string; sandboxExplicit?: boolean; mcp?: McpCapabilitySnapshot; skillRuntime?: SkillRuntimeSnapshot; coding?: boolean };
-export type SubagentMeta = { parent: string; id: string; task: string; createdAt: number; domain?: ExecutionDomain; identity: SubagentIdentity; model: ModelSelection; lastModelOp?: string; summary?: string; progress?: AgentDescription; activityAt?: number; capabilities?: SubagentCapabilities; status: SubagentStatus; endedAt?: number; reportCount: number; version: number };
+export type SubagentMeta = { parent: string; id: string; task: string; createdAt: number; domain?: ExecutionDomain; identity: SubagentIdentity; model: ModelSelection; lastModelOp?: string; summary?: string; progress?: AgentDescription; activityAt?: number; capabilities?: SubagentCapabilities; status: SubagentStatus; endedAt?: number; reportCount: number; version: number; cancellation?: SubagentCancellation };
 export type SubagentStart = Pick<SubagentMeta, "parent" | "id" | "task" | "summary" | "domain" | "identity" | "model" | "capabilities">;
 export type SubagentReport = { subagentId: string; requestId: string; text: string; identity: SubagentIdentity; outcome: "done" | "failed"; state: SubagentState };
 

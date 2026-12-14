@@ -7,7 +7,7 @@ import { TokenVault } from "../shared/crypto";
 import { publicOrigin } from "../mcp/config";
 import { logDiag } from "../shared/diagnostics";
 import { SkillStateManager, type SkillBashInput, type SkillRunOutcome, type SkillStateSummary } from "../skill-runtime/state";
-import { classifyContainerExit, SandboxError, workspaceRootFor, type ExecResult, type ExportedOutput, type FileEdit, type ReadResult, type WorkspaceStorageKind } from "./client";
+import { classifyContainerExit, SandboxError, workspaceRootFor, type ExecResult, type ExportedOutput, type FileEdit, type ReadResult, type WorkspaceCancelSummary, type WorkspaceStorageKind } from "./client";
 import { computeLayerfsUsage, deleteLayerfsObjectsWithStats, layerfsConfigured, layerfsMaxBytes, layerfsStoreFetch, layerfsStoreKey, mintLayerfsCredentials } from "./layerfs-gateway";
 import type { LayerfsLedgerStatus, LayerfsStoreMetrics } from "./layerfs-quota-ledger";
 import {
@@ -32,11 +32,12 @@ import { nativeSandboxClient } from "./native";
 import { ObjectFiles, persistentFileKey, temporaryFileRef } from "./object-files";
 import { layerfsMountProbeEnabled, layerfsTimingEnabled, type ColdStart, type LayerfsWarmSummary } from "./startup";
 import { isWorkspaceRunContended, type WorkspaceRunTiming, type WorkspaceTimingSummary } from "./timing";
-import { WorkspaceManager, type ScratchStatus, type WorkspaceOperation, type WorkspaceOperationResult, type WorkspacePrewarmOutcome, type WorkspaceRunResult } from "./workspace";
+import { WorkspaceManager, type ScratchStatus, type WorkspaceCancelInput, type WorkspaceOperation, type WorkspaceOperationResult, type WorkspacePrewarmOutcome, type WorkspaceRunResult } from "./workspace";
 
 export type SandboxRunWithTimingResult =
   | { outcome: { status: "committed"; result: WorkspaceOperationResult }; timing: WorkspaceRunTiming }
   | { outcome: { status: "unknown"; operationId: string; issuesJson?: string }; timing: WorkspaceRunTiming }
+  | { outcome: Extract<WorkspaceRunResult, { status: "aborted" }>; timing: WorkspaceRunTiming }
   | { outcome: { status: "failed"; error: string; issuesJson?: string }; timing: WorkspaceRunTiming };
 
 export type SandboxStatus = "running" | "stopped" | "unavailable";
@@ -525,14 +526,20 @@ export class SandboxDO extends DurableObject<Env> {
         timing,
       };
     }
+    if (outcome.status === "aborted") {
+      return { outcome, timing };
+    }
     return { outcome, timing };
   }
   async timingSummary(): Promise<WorkspaceTimingSummary> { return this.workspace.timingSummary(); }
+  cancelOperations(input: WorkspaceCancelInput): Promise<WorkspaceCancelSummary> {
+    return this.workspace.cancelOperations(input);
+  }
   private async result(operation: WorkspaceOperation, operationId?: string, turn?: { turnId?: string; turnFirst?: boolean }) {
     const run = await this.run({ operationId: operationId ?? crypto.randomUUID(), operation, ...turn });
     if (run.status !== "committed") {
-      const code = run.status === "unknown" ? "operation_unknown" : run.error;
-      throw new Error(run.issues !== undefined ? `${code}:${JSON.stringify(run.issues)}` : code);
+      const code = run.status === "aborted" ? "operation_aborted" : run.status === "unknown" ? "operation_unknown" : run.error;
+      throw new Error("issues" in run && run.issues !== undefined ? `${code}:${JSON.stringify(run.issues)}` : code);
     }
     return run.result;
   }

@@ -103,7 +103,7 @@ BridgeDO 是 QQ 唯一发送事实源，RegistryDO 保存授权、人设、技�
 - 派出参数支持可选 `mcpTools: [{ server, tools }]` 收窄原始工具名，可选 `sandboxId`（来自 `sandbox_list` / `sandbox_create`，省略继承父默认工作区；同一 ID 共享 `/scratch` 与 `r2://` 并共用容器串行队列）或 `sandbox="isolated"`（搭配可选 `sandboxStorage="scratch" | "layerfs"`，仅主人直连且开启 `sandbox_manage` 时可用，在派发时自动分配独立隔离工作区；任务完成后可用 `sandbox_delete` 回收隔离沙箱）。子 agent 没有发送、鉴权、技能发布、跨线程写入或继续派出子 agent 的工具。
 - 宿主在 `tools/call` 的 `params._meta["joule/caller"]` 注入不可伪造的调用 scope（以及 Windows MCP 的授权环境范围 `environments`），模型工具参数不能覆盖。
 - 自托管 Cua 通过 `list_spaces` 和 `list_tools`（`service=driver`）展示设备目录及其 Driver 工具契约（仅限主人工作线程与授权子任务）。`call_tool` 返回的合法截图写入调用方私有 R2 并附带 `structuredContent.imageId` / `imageIds`，可用于 `send_message.images`。
-- Cloudflare 编码沙箱和独立 Windows Sandbox MCP 依据各自的执行权限运行任务。`/scratch` 归档与 `r2://` 持久对象属于会话的 Cloudflare 编码沙箱。停止子任务后仍需对已经提交的 WSB 命令显式取消并等待确认。
+- Cloudflare 编码沙箱和独立 Windows Sandbox MCP 依据各自的执行权限运行任务。`/scratch` 归档与 `r2://` 持久对象属于会话的 Cloudflare 编码沙箱。取消、超时或停止子任务时，宿主同步撤销子任务权限、阻断后续调度与排队工作区操作，并按 `operationId` 向所属 `SandboxDO` 与容器助手（`abortExec`）发送进程组终止与未提交变更清理；正在提交或已提交的操作保留持久化一致性而不回滚。调用返回与 `RequestsDO` 工具轨迹明确区分取消后续调度、已请求中止、已确认终止及结果未知（未收到执行端确认时提示仍可能有副作用）。停止子任务后仍需对已经提交的 WSB 命令显式取消并等待确认。
 
 ### 4.2 资源、图片与统一返回契约
 

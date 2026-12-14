@@ -3,7 +3,7 @@ import { FILE_MAX_BYTES } from "../media/model";
 import { scopePrefix } from "../media/repository";
 import { classifyError } from "../shared/diagnostics";
 import { sha256Hex } from "../shared/hash";
-import { commitFailureDiagDetail, extractCommitFailure, extractWorkspaceSetupFailure, isLoggableSandboxFailure, isUnexpectedSandboxFailure, OUT_ROOT, relativeSandboxPath, SandboxError, sandboxFailure, sandboxPath, SCRATCH_ROOT, WORKSPACE_ROOT, workspaceRootFor, workspaceSetupDiagDetail, type CommitFailure, type ExecResult, type ExportedOutput, type FileEdit, type InlineLayerfsCommit, type LayerfsMountConfig, type ReadResult, type SandboxClient, type SandboxFailure, type ScratchStamp, type SkillDirPackage, type WorkspaceStorageKind } from "./client";
+import { commitFailureDiagDetail, extractCommitFailure, extractWorkspaceSetupFailure, isLoggableSandboxFailure, isUnexpectedSandboxFailure, OUT_ROOT, relativeSandboxPath, SandboxError, sandboxFailure, sandboxPath, SCRATCH_ROOT, WORKSPACE_ROOT, workspaceRootFor, workspaceSetupDiagDetail, type AbortExecResult, type CancelConfirmation, type CommitFailure, type ExecResult, type ExportedOutput, type FileEdit, type InlineLayerfsCommit, type LayerfsMountConfig, type ReadResult, type SandboxClient, type SandboxFailure, type ScratchStamp, type SkillDirPackage, type WorkspaceCancelStage, type WorkspaceCancelStatus, type WorkspaceCancelSummary, type WorkspaceOperationCancellation, type WorkspaceStorageKind } from "./client";
 import { LayerfsOpTimer, parseLayerfsTimingState, recordColdSample, recordWarmSample, summarizeWarmTiming, type ColdStart, type LayerfsTimingState, type LayerfsWarmSummary, type WarmOperationSample } from "./startup";
 import { WorkspaceTimingTracker, type WorkspaceRunTiming, type WorkspaceTimingSummary } from "./timing";
 
@@ -18,7 +18,12 @@ export type WorkspaceOperation =
   | { kind: "writeBytes"; path: string; data: Uint8Array }
   | { kind: "edit"; path: string; edits: FileEdit[] };
 export type WorkspaceOperationResult = ExecResult | ReadResult | { bytes: number } | { replaced: number };
-export type WorkspaceRunResult = { status: "committed"; result: WorkspaceOperationResult } | { status: "unknown"; operationId: string; issues?: unknown } | { status: "failed"; error: string; issues?: unknown };
+export type WorkspaceRunResult =
+  | { status: "committed"; result: WorkspaceOperationResult }
+  | { status: "unknown"; operationId: string; issues?: unknown }
+  | { status: "aborted"; operationId: string; stage: "queued" | "setup" | "executing"; confirmation: CancelConfirmation; mayHaveSideEffects: boolean }
+  | { status: "failed"; error: string; issues?: unknown };
+export type WorkspaceCancelInput = { operationId?: string; operationPrefix?: string; confirmTimeoutMs?: number };
 export type WorkspacePrewarmOutcome =
   | { status: "warmed"; mode: "mounted" | "container_only" | "scratch"; expiresAt?: number }
   | { status: "already_warm" | "coalesced" | "cancelled" | "skipped_uninitialized" }
@@ -31,8 +36,31 @@ export type WorkspaceRuntimeHooks = {
 type WorkspaceStorage = Pick<DurableObjectStorage, "get" | "put" | "delete" | "sql" | "transaction">;
 export type ScratchStatus = { hasBackup: boolean; sizeBytes: number; updatedAt: number | null; expiresAt: number | null };
 type OperationResultRef = { kind: "inline"; value: WorkspaceOperationResult } | { kind: "r2"; key: string };
-type OperationRecord = { fingerprint: string; state: "executing" | "unknown"; issues?: unknown } | { fingerprint: string; state: "committed"; result: OperationResultRef } | { fingerprint: string; state: "expired" } | { fingerprint: string; state: "failed"; error: string; issues?: unknown };
-type OpRow = { op_key: string; fingerprint: string; state: string; result_json: string | null; error: string | null; issues_json: string | null; updated_at: number };
+type OperationRecord =
+  | { fingerprint: string; state: "executing" | "unknown"; issues?: unknown }
+  | { fingerprint: string; state: "committed"; result: OperationResultRef }
+  | { fingerprint: string; state: "aborted"; stage: "queued" | "setup" | "executing"; confirmation: CancelConfirmation; mayHaveSideEffects: boolean }
+  | { fingerprint: string; state: "expired" }
+  | { fingerprint: string; state: "failed"; error: string; issues?: unknown };
+type OpRow = { op_key: string; op_id?: string | null; fingerprint: string; state: string; result_json: string | null; error: string | null; issues_json: string | null; updated_at: number };
+type PendingOp = {
+  operationId: string;
+  cancelled: boolean;
+  settledEarly: boolean;
+  resolveEarly: (res: WorkspaceRunResult) => void;
+};
+type ActiveOp = {
+  operationId: string;
+  kind: WorkspaceOperation["kind"];
+  stage: "setup" | "executing" | "committing" | "read";
+  abortRequested: boolean;
+  abortController: AbortController;
+  settledPromise: Promise<WorkspaceRunResult>;
+  abortExecPromise?: Promise<AbortExecResult | undefined>;
+  executionAbortConfirmed?: boolean;
+  abortExecStatus?: AbortExecResult["status"];
+  activeCancelPromise?: Promise<WorkspaceOperationCancellation[]>;
+};
 type ScratchRow = { record_json: string; signature: string; updated_at: number; expires_at: number };
 type ScratchSyncPlan = { kind: "noop" } | { kind: "delete"; oldRecordJson: string } | { kind: "touch"; expiresAt: number } | { kind: "replace"; record: DirectoryBackupRecord; signature: string; updatedAt: number; expiresAt: number; oldRecordJson?: string };
 
@@ -50,6 +78,8 @@ export class WorkspaceManager {
   private timingState?: LayerfsTimingState;
   private lastTimingOverheadMs = 0;
   private readonly timingTracker = new WorkspaceTimingTracker();
+  private readonly pendingOps = new Set<PendingOp>();
+  private activeOp: ActiveOp | null = null;
   constructor(private readonly deps: {
     workspace: string; bucket: R2Bucket; storage: WorkspaceStorage; runtime: SandboxClient;
     storageMode?(): WorkspaceStorageKind;
@@ -173,11 +203,15 @@ export class WorkspaceManager {
   private ensureTables() {
     if (this.tablesReady) return;
     this.deps.storage.sql.exec(`
-      CREATE TABLE IF NOT EXISTS workspace_ops (op_key TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, state TEXT NOT NULL, revision TEXT NOT NULL DEFAULT '0', result_json TEXT, error TEXT, issues_json TEXT, updated_at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS workspace_ops (op_key TEXT PRIMARY KEY, op_id TEXT, fingerprint TEXT NOT NULL, state TEXT NOT NULL, revision TEXT NOT NULL DEFAULT '0', result_json TEXT, error TEXT, issues_json TEXT, updated_at INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS workspace_ops_state_idx ON workspace_ops(state, updated_at);
+      CREATE TABLE IF NOT EXISTS workspace_cancelled_ops (match_key TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK (kind IN ('exact', 'prefix')), pattern TEXT NOT NULL, created_at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS workspace_scratch (id INTEGER PRIMARY KEY CHECK(id = 1), record_json TEXT NOT NULL, signature TEXT NOT NULL, updated_at INTEGER NOT NULL, expires_at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS workspace_layerfs_timing (id INTEGER PRIMARY KEY CHECK(id = 1), state_json TEXT NOT NULL, updated_at INTEGER NOT NULL);
     `);
+    const cols = this.deps.storage.sql.exec<{ name: string }>("PRAGMA table_info(workspace_ops)").toArray();
+    if (!cols.some(c => c.name === "op_id")) this.deps.storage.sql.exec("ALTER TABLE workspace_ops ADD COLUMN op_id TEXT");
+    this.deps.storage.sql.exec("CREATE INDEX IF NOT EXISTS workspace_ops_op_id_idx ON workspace_ops(op_id)");
     this.tablesReady = true;
   }
   private loadTimingState(): LayerfsTimingState {
@@ -210,24 +244,49 @@ export class WorkspaceManager {
       ...(warm ? { warm } : {}),
     };
   }
+  private parseAbortedMeta(raw: string | null): { stage: "queued" | "setup" | "executing"; confirmation: CancelConfirmation; mayHaveSideEffects: boolean } {
+    if (!raw) return { stage: "executing", confirmation: "confirmed", mayHaveSideEffects: false };
+    try {
+      const p = JSON.parse(raw) as { stage?: unknown; confirmation?: unknown; mayHaveSideEffects?: unknown };
+      const stage = p.stage === "queued" || p.stage === "setup" || p.stage === "executing" ? p.stage : "executing";
+      const confirmation: CancelConfirmation = p.confirmation === "unknown" ? "unknown" : "confirmed";
+      const mayHaveSideEffects = typeof p.mayHaveSideEffects === "boolean" ? p.mayHaveSideEffects : confirmation === "unknown";
+      return { stage, confirmation, mayHaveSideEffects };
+    } catch {
+      return { stage: "executing", confirmation: "unknown", mayHaveSideEffects: true };
+    }
+  }
   private loadOp(opKey: string): OperationRecord | undefined {
     this.ensureTables();
-    const row = this.deps.storage.sql.exec<OpRow>("SELECT op_key, fingerprint, state, result_json, error, issues_json, updated_at FROM workspace_ops WHERE op_key = ?", opKey).toArray()[0];
+    const row = this.deps.storage.sql.exec<OpRow>("SELECT op_key, op_id, fingerprint, state, result_json, error, issues_json, updated_at FROM workspace_ops WHERE op_key = ?", opKey).toArray()[0];
     if (!row) return undefined;
     if (row.state === "committed" && row.result_json) return { fingerprint: row.fingerprint, state: "committed", result: JSON.parse(row.result_json) as OperationResultRef };
+    if (row.state === "aborted") return { fingerprint: row.fingerprint, state: "aborted", ...this.parseAbortedMeta(row.result_json) };
     if (row.state === "failed") return { fingerprint: row.fingerprint, state: "failed", error: row.error ?? "sandbox_error", ...(row.issues_json ? { issues: JSON.parse(row.issues_json) as unknown } : {}) };
     if (row.state === "expired") return { fingerprint: row.fingerprint, state: "expired" };
     return { fingerprint: row.fingerprint, state: row.state === "unknown" ? "unknown" : "executing", ...(row.state === "unknown" && row.issues_json ? { issues: JSON.parse(row.issues_json) as unknown } : {}) };
   }
-  private saveOp(opKey: string, record: OperationRecord, now = Date.now()) {
+  private saveOp(opKey: string, record: OperationRecord, now = Date.now(), opId?: string) {
     this.ensureTables();
     const issuesJson = (record.state === "failed" || record.state === "unknown") && record.issues !== undefined ? JSON.stringify(record.issues) : null;
+    const resultJson = record.state === "committed"
+      ? JSON.stringify(record.result)
+      : record.state === "aborted"
+        ? JSON.stringify({ stage: record.stage, confirmation: record.confirmation, mayHaveSideEffects: record.mayHaveSideEffects })
+        : null;
     this.deps.storage.sql.exec(
-      `INSERT INTO workspace_ops(op_key, fingerprint, state, revision, result_json, error, issues_json, updated_at) VALUES (?, ?, ?, '0', ?, ?, ?, ?)
-       ON CONFLICT(op_key) DO UPDATE SET fingerprint=excluded.fingerprint, state=excluded.state, revision=excluded.revision, result_json=excluded.result_json, error=excluded.error, issues_json=excluded.issues_json, updated_at=excluded.updated_at`,
-      opKey, record.fingerprint, record.state, record.state === "committed" ? JSON.stringify(record.result) : null,
+      `INSERT INTO workspace_ops(op_key, op_id, fingerprint, state, revision, result_json, error, issues_json, updated_at) VALUES (?, ?, ?, ?, '0', ?, ?, ?, ?)
+       ON CONFLICT(op_key) DO UPDATE SET op_id=COALESCE(excluded.op_id, workspace_ops.op_id), fingerprint=excluded.fingerprint, state=excluded.state, revision=excluded.revision, result_json=excluded.result_json, error=excluded.error, issues_json=excluded.issues_json, updated_at=excluded.updated_at`,
+      opKey, opId ?? null, record.fingerprint, record.state, resultJson,
       record.state === "failed" ? record.error : null, issuesJson, now,
     );
+  }
+  private isCancelledOp(operationId: string): boolean {
+    this.ensureTables();
+    return Boolean(this.deps.storage.sql.exec(
+      "SELECT 1 FROM workspace_cancelled_ops WHERE (kind='exact' AND pattern=?) OR (kind='prefix' AND length(pattern)>0 AND substr(?, 1, length(pattern))=pattern) LIMIT 1",
+      operationId, operationId,
+    ).toArray()[0]);
   }
   private async expireOldOps(now = Date.now()) {
     this.ensureTables();
@@ -238,8 +297,9 @@ export class WorkspaceManager {
       try { const p = JSON.parse(row.result_json) as OperationResultRef; if (p.kind === "r2") r2Keys.push(p.key); } catch {}
     }
     if (r2Keys.length) await this.deps.bucket.delete(r2Keys).catch(error => this.diag({ level: "error", event: "workspace_result_cleanup_failed", error, detail: { count: r2Keys.length } }));
-    this.deps.storage.sql.exec("DELETE FROM workspace_ops WHERE state IN ('expired', 'failed') AND updated_at < ?", now - OP_HISTORY_RETENTION_MS);
-    this.deps.storage.sql.exec("DELETE FROM workspace_ops WHERE state IN ('expired', 'failed') AND op_key IN (SELECT op_key FROM workspace_ops ORDER BY rowid DESC LIMIT -1 OFFSET ?)", OP_HISTORY_MAX_ROWS);
+    this.deps.storage.sql.exec("DELETE FROM workspace_ops WHERE state IN ('expired', 'failed', 'aborted') AND updated_at < ?", now - OP_HISTORY_RETENTION_MS);
+    this.deps.storage.sql.exec("DELETE FROM workspace_ops WHERE state IN ('expired', 'failed', 'aborted') AND op_key IN (SELECT op_key FROM workspace_ops ORDER BY rowid DESC LIMIT -1 OFFSET ?)", OP_HISTORY_MAX_ROWS);
+    this.deps.storage.sql.exec("DELETE FROM workspace_cancelled_ops WHERE created_at < ?", now - OP_HISTORY_RETENTION_MS);
   }
   private async resultsPrefix() { return `${await scopePrefix(this.deps.workspace)}/sandbox/results`; }
   private async scratchPrefix() { return `${await scopePrefix(this.deps.workspace)}/scratch`; }
@@ -491,11 +551,13 @@ export class WorkspaceManager {
   private execute(
     op: WorkspaceOperation,
     timer?: LayerfsOpTimer,
+    operationId?: string,
+    signal?: AbortSignal,
     execCommit?: { layerfsCommitMessage: string; onLayerfsCommit: (commit: InlineLayerfsCommit) => void },
   ): Promise<WorkspaceOperationResult> {
     const timingOpts = timer ? { timing: true as const, onTiming: (detail: NonNullable<LayerfsOpTimer["executeDetail"]>) => { timer.executeDetail = detail; } } : {};
     switch (op.kind) {
-      case "exec": return this.deps.runtime.exec(op.command, { cwd: op.cwd ? this.resolvePath(op.cwd) : this.rootPath(), timeoutMs: op.timeoutMs ?? 60000, ...timingOpts, ...(execCommit ?? {}) });
+      case "exec": return this.deps.runtime.exec(op.command, { cwd: op.cwd ? this.resolvePath(op.cwd) : this.rootPath(), timeoutMs: op.timeoutMs ?? 60000, ...(operationId ? { operationId } : {}), ...(signal ? { signal } : {}), ...timingOpts, ...(execCommit ?? {}) });
       case "read": return this.deps.runtime.readFile(this.resolvePath(op.path), { offset: op.offset, limit: op.limit, ...timingOpts });
       case "write": return this.deps.runtime.writeFile(this.resolvePath(op.path), op.text, timingOpts);
       case "writeBytes": return this.deps.runtime.writeFile(this.resolvePath(op.path), op.data, timingOpts);
@@ -506,9 +568,66 @@ export class WorkspaceManager {
     return (await this.runWithTiming(input)).outcome;
   }
   runWithTiming(input: { operationId: string; operation: WorkspaceOperation; turnId?: string; turnFirst?: boolean }): Promise<{ outcome: WorkspaceRunResult; timing: WorkspaceRunTiming }> {
+    if (!input.operationId || input.operationId.length > 240) return Promise.reject(new Error("invalid_request"));
+    if (input.operation.kind === "writeBytes" && (!(input.operation.data instanceof Uint8Array) || input.operation.data.byteLength > FILE_MAX_BYTES)) return Promise.reject(new Error("too_large"));
+    const key = `workspace:op:${sha256Hex(input.operationId)}`;
+    const fingerprint = input.operation.kind === "read"
+      ? ""
+      : sha256Hex(JSON.stringify(input.operation.kind === "writeBytes" ? { ...input.operation, data: sha256Hex(input.operation.data) } : input.operation));
+    const mode = this.mode();
+    const makeEarlyTiming = (enqueuedAt: number, queuedAhead: number, confirmation: CancelConfirmation, isReplay = false): WorkspaceRunTiming => {
+      const qMs = Math.max(0, Date.now() - enqueuedAt);
+      return {
+        mode,
+        op: input.operation.kind,
+        status: confirmation === "confirmed" ? "failed" : "unknown",
+        cold: false,
+        replayed: isReplay,
+        queuedAhead,
+        queueMs: qMs,
+        setupMs: 0,
+        executeMs: 0,
+        commitMs: 0,
+        totalMs: qMs,
+      };
+    };
+    if (this.isCancelledOp(input.operationId)) {
+      const now = Date.now();
+      if (input.operation.kind === "read") {
+        return Promise.resolve({ outcome: { status: "aborted", operationId: input.operationId, stage: "queued", confirmation: "confirmed", mayHaveSideEffects: false }, timing: makeEarlyTiming(now, 0, "confirmed") });
+      }
+      if (this.activeOp?.operationId !== input.operationId) {
+        const prev = this.loadOp(key);
+        if (!prev) {
+          this.saveOp(key, { fingerprint, state: "aborted", stage: "queued", confirmation: "confirmed", mayHaveSideEffects: false }, now, input.operationId);
+          return Promise.resolve({ outcome: { status: "aborted", operationId: input.operationId, stage: "queued", confirmation: "confirmed", mayHaveSideEffects: false }, timing: makeEarlyTiming(now, 0, "confirmed") });
+        }
+        if (prev.fingerprint !== fingerprint) return Promise.reject(new Error("operation_conflict"));
+        if (prev.state === "aborted") {
+          return Promise.resolve({ outcome: { status: "aborted", operationId: input.operationId, stage: prev.stage, confirmation: prev.confirmation, mayHaveSideEffects: prev.mayHaveSideEffects }, timing: makeEarlyTiming(now, 0, prev.confirmation, true) });
+        }
+      }
+    }
     const timingEnabled = this.deps.timingEnabled ? this.deps.timingEnabled() : true;
-    return this.serialQueued(async ({ enqueuedAt, queueMs, queuedAhead }) => {
-      const mode = this.mode();
+    const queuedAheadSnapshot = this.serialPending;
+    const enqueuedAtSnapshot = Date.now();
+    let resolveOuter!: (res: { outcome: WorkspaceRunResult; timing: WorkspaceRunTiming }) => void;
+    let rejectOuter!: (err: unknown) => void;
+    const outer = new Promise<{ outcome: WorkspaceRunResult; timing: WorkspaceRunTiming }>((resolve, reject) => { resolveOuter = resolve; rejectOuter = reject; });
+    const pending: PendingOp = {
+      operationId: input.operationId,
+      cancelled: false,
+      settledEarly: false,
+      resolveEarly: res => {
+        if (pending.settledEarly) return;
+        pending.settledEarly = true;
+        resolveOuter({ outcome: res, timing: makeEarlyTiming(enqueuedAtSnapshot, queuedAheadSnapshot, res.status === "aborted" ? res.confirmation : "confirmed") });
+      },
+    };
+    this.pendingOps.add(pending);
+
+    void this.serialQueued(async ({ enqueuedAt, queueMs, queuedAhead }) => {
+      this.pendingOps.delete(pending);
       let timer: LayerfsOpTimer | undefined;
       const startTimer = () => timingEnabled && mode === "layerfs"
         ? new LayerfsOpTimer(enqueuedAt, input.operation.kind, !(this.hydrated && this.deps.runtimeReady()))
@@ -543,17 +662,26 @@ export class WorkspaceManager {
       };
       const runExecute = async (
         opTimer?: LayerfsOpTimer,
+        operationId?: string,
+        signal?: AbortSignal,
         execCommit?: { layerfsCommitMessage: string; onLayerfsCommit: (commit: InlineLayerfsCommit) => void },
       ) => {
         const started = Date.now();
         try {
-          return opTimer ? await opTimer.measure("execute", () => this.execute(input.operation, opTimer, execCommit)) : await this.execute(input.operation, undefined, execCommit);
+          return opTimer
+            ? await opTimer.measure("execute", () => this.execute(input.operation, opTimer, operationId, signal, execCommit))
+            : await this.execute(input.operation, undefined, operationId, signal, execCommit);
         } finally {
           executeMs = Math.max(0, Date.now() - started);
         }
       };
+      let active: ActiveOp | null = null;
+      let resolveSettled: ((res: WorkspaceRunResult) => void) | undefined;
+      let settledResult: WorkspaceRunResult | undefined;
+      const finishRun = (res: WorkspaceRunResult): WorkspaceRunResult => { settledResult = res; return res; };
       const finalize = (outcome: WorkspaceRunResult): { outcome: WorkspaceRunResult; timing: WorkspaceRunTiming } => {
-        status = outcome.status;
+        finishRun(outcome);
+        status = outcome.status === "aborted" ? (outcome.confirmation === "confirmed" ? "failed" : "unknown") : outcome.status;
         const timing: WorkspaceRunTiming = {
           mode,
           op: input.operation.kind,
@@ -571,30 +699,18 @@ export class WorkspaceManager {
         return { outcome, timing };
       };
       try {
-        if (!input.operationId || input.operationId.length > 240) throw new Error("invalid_request");
-        if (input.operation.kind === "read") {
-          timer = startTimer();
-          await runSetup(timer);
-          stage = "read";
-          try {
-            return finalize({ status: "committed", result: await runExecute(timer) });
-          } catch (error) {
-            if (timer) timer.outcome = "failed";
-            opFailed = isUnexpectedSandboxFailure(sandboxFailure(error));
-            throw error;
-          }
-        }
-        if (input.operation.kind === "writeBytes" && (!(input.operation.data instanceof Uint8Array) || input.operation.data.byteLength > FILE_MAX_BYTES)) throw new Error("too_large");
-        const fingerprint = sha256Hex(JSON.stringify(input.operation.kind === "writeBytes" ? { ...input.operation, data: sha256Hex(input.operation.data) } : input.operation));
-        const key = `workspace:op:${sha256Hex(input.operationId)}`, previous = this.loadOp(key);
+        const previous = input.operation.kind === "read" ? undefined : this.loadOp(key);
         if (previous) {
           replayed = true;
           if (previous.fingerprint !== fingerprint) throw new Error("operation_conflict");
+          if (previous.state === "aborted") {
+            return finalize({ status: "aborted", operationId: input.operationId, stage: previous.stage, confirmation: previous.confirmation, mayHaveSideEffects: previous.mayHaveSideEffects });
+          }
           if (previous.state === "executing" || previous.state === "unknown") {
             const unknownIssues = previous.issues;
             const commitStart = Date.now();
             this.clearRuntimeState();
-            this.saveOp(key, { ...previous, state: "unknown", ...(unknownIssues !== undefined ? { issues: unknownIssues } : {}) });
+            this.saveOp(key, { ...previous, state: "unknown", ...(unknownIssues !== undefined ? { issues: unknownIssues } : {}) }, Date.now(), input.operationId);
             await this.deps.storage.put(EPOCH, (await this.deps.storage.get<number>(EPOCH) ?? 0) + 1); await this.deps.resetRuntime();
             commitMs = Math.max(0, Date.now() - commitStart);
             return finalize({ status: "unknown", operationId: input.operationId, ...(unknownIssues !== undefined ? { issues: unknownIssues } : {}) });
@@ -607,10 +723,62 @@ export class WorkspaceManager {
           if (!obj) throw new Error("workspace_result_missing");
           return finalize({ status: "committed", result: await obj.json<WorkspaceOperationResult>() });
         }
+        if (pending.cancelled || this.isCancelledOp(input.operationId)) {
+          if (input.operation.kind !== "read") {
+            this.saveOp(key, { fingerprint, state: "aborted", stage: "queued", confirmation: "confirmed", mayHaveSideEffects: false }, Date.now(), input.operationId);
+          }
+          const earlyRes: WorkspaceRunResult = { status: "aborted", operationId: input.operationId, stage: "queued", confirmation: "confirmed", mayHaveSideEffects: false };
+          return pending.settledEarly
+            ? { outcome: finishRun(earlyRes), timing: makeEarlyTiming(enqueuedAtSnapshot, queuedAheadSnapshot, "confirmed") }
+            : finalize(earlyRes);
+        }
+
+        const settledPromise = new Promise<WorkspaceRunResult>(r => { resolveSettled = r; });
+        active = {
+          operationId: input.operationId,
+          kind: input.operation.kind,
+          stage: "setup",
+          abortRequested: false,
+          abortController: new AbortController(),
+          settledPromise,
+        };
+        this.activeOp = active;
+
+        if (input.operation.kind === "read") {
+          timer = startTimer();
+          await runSetup(timer);
+          if (active.abortRequested || this.isCancelledOp(input.operationId)) {
+            if (timer) { timer.outcome = "failed"; timer.commitStatus = "skipped"; }
+            return finalize({ status: "aborted", operationId: input.operationId, stage: "setup", confirmation: "confirmed", mayHaveSideEffects: false });
+          }
+          active.stage = "read";
+          stage = "read";
+          try {
+            const result = await runExecute(timer, input.operationId, active.abortController.signal);
+            if (active.abortRequested || this.isCancelledOp(input.operationId)) {
+              if (timer) { timer.outcome = "failed"; timer.commitStatus = "skipped"; }
+              return finalize({ status: "aborted", operationId: input.operationId, stage: "executing", confirmation: "confirmed", mayHaveSideEffects: false });
+            }
+            return finalize({ status: "committed", result });
+          } catch (error) {
+            if (active.abortRequested || this.isCancelledOp(input.operationId)) {
+              if (timer) { timer.outcome = "failed"; timer.commitStatus = "skipped"; }
+              return finalize({ status: "aborted", operationId: input.operationId, stage: "executing", confirmation: "confirmed", mayHaveSideEffects: false });
+            }
+            if (timer) timer.outcome = "failed";
+            opFailed = isUnexpectedSandboxFailure(sandboxFailure(error));
+            throw error;
+          }
+        }
         timer = startTimer();
         await runSetup(timer);
+        if (active.abortRequested || this.isCancelledOp(input.operationId)) {
+          if (timer) { timer.outcome = "failed"; timer.commitStatus = "skipped"; }
+          this.saveOp(key, { fingerprint, state: "aborted", stage: "setup", confirmation: "confirmed", mayHaveSideEffects: false }, Date.now(), input.operationId);
+          return finalize({ status: "aborted", operationId: input.operationId, stage: "setup", confirmation: "confirmed", mayHaveSideEffects: false });
+        }
         const epoch = (await this.deps.storage.get<number>(EPOCH) ?? 0) + 1;
-        await this.deps.storage.put(EPOCH, epoch); this.saveOp(key, { fingerprint, state: "executing" });
+        await this.deps.storage.put(EPOCH, epoch); this.saveOp(key, { fingerprint, state: "executing" }, Date.now(), input.operationId);
         let executed = false, pendingScratch: ScratchSyncPlan = { kind: "noop" }, exportedOutputs: ExportedOutput[] = [];
         let inlineCommit: InlineLayerfsCommit | undefined;
         let inlineCommitMs = 0;
@@ -619,65 +787,95 @@ export class WorkspaceManager {
           ? { layerfsCommitMessage: commitMsg, onLayerfsCommit: (commit: InlineLayerfsCommit) => { inlineCommit = commit; } }
           : undefined;
         let commitStartedAt = 0;
+        const abortCleanupAfterExecute = async (rawAborted: boolean, failedInExecute: boolean) => {
+          const cleanupStart = Date.now();
+          if (active?.abortExecPromise) {
+            await Promise.race([active.abortExecPromise, new Promise(r => setTimeout(r, 200))]).catch(() => {});
+          }
+          this.clearRuntimeState();
+          let resetOk = true;
+          try { await this.deps.resetRuntime(); } catch { resetOk = false; }
+          await this.deps.storage.put(EPOCH, (await this.deps.storage.get<number>(EPOCH) ?? 0) + 1).catch(() => {});
+          commitMs = Math.max(0, Date.now() - cleanupStart);
+          const safeAgainstInlineCommit = !(failedInExecute && Boolean(execCommit) && active?.abortExecStatus === "exited");
+          const execConfirmed = failedInExecute
+            ? active?.executionAbortConfirmed === true && safeAgainstInlineCommit
+            : rawAborted || active?.executionAbortConfirmed === true || (active?.executionAbortConfirmed !== false && (input.operation.kind !== "exec" || !this.deps.runtime.abortExec));
+          const confirmed = execConfirmed && resetOk;
+          if (!confirmed) opFailed = true;
+          const confirmation: CancelConfirmation = confirmed ? "confirmed" : "unknown";
+          if (timer) { timer.outcome = confirmed ? "failed" : "unknown"; timer.commitStatus = "skipped"; }
+          this.saveOp(key, { fingerprint, state: "aborted", stage: "executing", confirmation, mayHaveSideEffects: !confirmed }, Date.now(), input.operationId);
+          return finalize({ status: "aborted", operationId: input.operationId, stage: "executing", confirmation, mayHaveSideEffects: !confirmed });
+        };
         try {
+          active.stage = "executing";
           stage = "execute";
-          const rawResult = await runExecute(timer, execCommit);
+          const rawResult = await runExecute(timer, input.operationId, active.abortController.signal, execCommit);
           executed = true;
+          const rawAborted = input.operation.kind === "exec" && "stdout" in rawResult && Boolean(rawResult.aborted);
+          if (!inlineCommit && (active.abortRequested || rawAborted || this.isCancelledOp(input.operationId))) {
+            stage = "persist";
+            return await abortCleanupAfterExecute(rawAborted, false);
+          }
           stage = "persist";
           commitStartedAt = Date.now();
-          const execAborted = input.operation.kind === "exec" && "stdout" in rawResult && (rawResult.timedOut || rawResult.code === null);
+          const execAborted = input.operation.kind === "exec" && "stdout" in rawResult && (rawResult.timedOut || rawResult.aborted || rawResult.code === null);
           const inlineScratch = input.operation.kind === "exec" && "stdout" in rawResult ? rawResult.scratch : undefined;
           if (execAborted) {
             this.clearRuntimeState();
             await this.deps.resetRuntime().catch(() => {});
-          } else if (this.mode() === "layerfs") {
-            if (inlineCommit) {
-              inlineCommitMs = Math.min(executeMs, Math.max(0, Math.round(inlineCommit.timing?.helperMs ?? 0)));
-              if (inlineCommitMs > 0) executeMs = Math.max(0, executeMs - inlineCommitMs);
-              if (timer) {
-                const combinedMs = timer.phases.execute ?? 0;
-                const phaseCommitMs = Math.max(0, Math.round((inlineCommit.timing?.helperMs ?? 0) * 100) / 100);
-                timer.phases.execute = Math.max(0, Math.round((combinedMs - phaseCommitMs) * 100) / 100);
-                timer.phases.commit = phaseCommitMs;
-                timer.commitStatus = inlineCommit.status;
-                if (inlineCommit.timing) timer.commitDetail = inlineCommit.timing;
-                if (inlineCommit.kind === "error") timer.failedAt = "commit";
-              }
-              if (inlineCommit.kind === "error") {
-                const commitErr = inlineCommit.issues !== undefined
-                  ? new SandboxError(inlineCommit.error, inlineCommit.issues)
-                  : new Error(inlineCommit.error);
-                const commitStarted = Date.now() - Math.round(inlineCommit.timing?.helperMs ?? 0);
-                const normalized = await this.normalizeLayerfsCommitError(commitErr, commitStarted);
+          } else {
+            active.stage = "committing";
+            if (this.mode() === "layerfs") {
+              if (inlineCommit) {
+                inlineCommitMs = Math.min(executeMs, Math.max(0, Math.round(inlineCommit.timing?.helperMs ?? 0)));
+                if (inlineCommitMs > 0) executeMs = Math.max(0, executeMs - inlineCommitMs);
                 if (timer) {
-                  timer.commitStatus = normalized.code === "operation_unknown" ? "unknown" : "failed";
-                  if (normalized.commitFailure) timer.commitFailure = normalized.commitFailure;
+                  const combinedMs = timer.phases.execute ?? 0;
+                  const phaseCommitMs = Math.max(0, Math.round((inlineCommit.timing?.helperMs ?? 0) * 100) / 100);
+                  timer.phases.execute = Math.max(0, Math.round((combinedMs - phaseCommitMs) * 100) / 100);
+                  timer.phases.commit = phaseCommitMs;
+                  timer.commitStatus = inlineCommit.status;
+                  if (inlineCommit.timing) timer.commitDetail = inlineCommit.timing;
+                  if (inlineCommit.kind === "error") timer.failedAt = "commit";
                 }
-                throw normalized.error;
-              }
-            } else if (input.operation.kind === "exec" || isWorkspacePath(this.resolvePath(input.operation.path))) {
-              if (this.deps.runtime.layerfsCommit) {
-                const commitStarted = Date.now();
-                try {
-                  if (timer) {
-                    const commitRes = await timer.measure("commit", () => this.deps.runtime.layerfsCommit!(commitMsg, { timing: true }));
-                    timer.commitStatus = commitRes.status ?? (commitRes.committed ? "committed" : "unchanged");
-                    if (commitRes.timing) timer.commitDetail = commitRes.timing;
-                  } else {
-                    await this.deps.runtime.layerfsCommit(commitMsg);
-                  }
-                } catch (commitError) {
-                  const normalized = await this.normalizeLayerfsCommitError(commitError, commitStarted);
+                if (inlineCommit.kind === "error") {
+                  const commitErr = inlineCommit.issues !== undefined
+                    ? new SandboxError(inlineCommit.error, inlineCommit.issues)
+                    : new Error(inlineCommit.error);
+                  const commitStarted = Date.now() - Math.round(inlineCommit.timing?.helperMs ?? 0);
+                  const normalized = await this.normalizeLayerfsCommitError(commitErr, commitStarted);
                   if (timer) {
                     timer.commitStatus = normalized.code === "operation_unknown" ? "unknown" : "failed";
                     if (normalized.commitFailure) timer.commitFailure = normalized.commitFailure;
                   }
                   throw normalized.error;
                 }
+              } else if (input.operation.kind === "exec" || isWorkspacePath(this.resolvePath(input.operation.path))) {
+                if (this.deps.runtime.layerfsCommit) {
+                  const commitStarted = Date.now();
+                  try {
+                    if (timer) {
+                      const commitRes = await timer.measure("commit", () => this.deps.runtime.layerfsCommit!(commitMsg, { timing: true }));
+                      timer.commitStatus = commitRes.status ?? (commitRes.committed ? "committed" : "unchanged");
+                      if (commitRes.timing) timer.commitDetail = commitRes.timing;
+                    } else {
+                      await this.deps.runtime.layerfsCommit(commitMsg);
+                    }
+                  } catch (commitError) {
+                    const normalized = await this.normalizeLayerfsCommitError(commitError, commitStarted);
+                    if (timer) {
+                      timer.commitStatus = normalized.code === "operation_unknown" ? "unknown" : "failed";
+                      if (normalized.commitFailure) timer.commitFailure = normalized.commitFailure;
+                    }
+                    throw normalized.error;
+                  }
+                }
               }
+            } else if ((input.operation.kind === "exec" && inlineScratch) || (input.operation.kind !== "exec" && isScratchPath(this.resolvePath(input.operation.path)))) {
+              pendingScratch = await this.prepareScratchSync(inlineScratch);
             }
-          } else if ((input.operation.kind === "exec" && inlineScratch) || (input.operation.kind !== "exec" && isScratchPath(this.resolvePath(input.operation.path)))) {
-            pendingScratch = await this.prepareScratchSync(inlineScratch);
           }
           if (await this.deps.storage.get<number>(EPOCH) !== epoch) throw new Error("workspace_conflict");
           const result = input.operation.kind === "exec" && "stdout" in rawResult ? await this.collectExecOutputs(rawResult) : rawResult;
@@ -686,7 +884,7 @@ export class WorkspaceManager {
           const stored: OperationResultRef = new TextEncoder().encode(encoded).length <= 32768 ? { kind: "inline", value: result } : { kind: "r2", key: resultKey };
           if (stored.kind === "r2") await this.deps.bucket.put(resultKey, encoded, { httpMetadata: { contentType: "application/json" } });
           await this.deps.storage.transaction(async tx => { if (await tx.get<number>(EPOCH) !== epoch) throw new Error("workspace_conflict"); });
-          this.applyScratchPlan(pendingScratch); this.saveOp(key, { fingerprint, state: "committed", result: stored });
+          this.applyScratchPlan(pendingScratch); this.saveOp(key, { fingerprint, state: "committed", result: stored }, Date.now(), input.operationId);
           const committed = pendingScratch; pendingScratch = { kind: "noop" }; exportedOutputs = [];
           if (committed.kind !== "noop") {
             if (committed.kind === "delete") await this.deleteScratchObject(committed.oldRecordJson);
@@ -699,6 +897,11 @@ export class WorkspaceManager {
         } catch (error) {
           if (pendingScratch.kind === "replace") await this.deleteScratchObjectById(pendingScratch.record.id);
           if (exportedOutputs.length && this.deps.discardOutput) await Promise.all(exportedOutputs.map(i => this.deps.discardOutput!(i.path).catch(() => {})));
+          if (active.abortRequested && active.stage === "executing") {
+            stage = "persist";
+            diagnosedError = error;
+            return await abortCleanupAfterExecute(false, true);
+          }
           this.clearRuntimeState();
           const code = error instanceof Error ? error.message : "sandbox_error";
           if ((!executed && code === "sandbox_unavailable" && input.operation.kind === "exec") || (executed && code === "operation_unknown")) {
@@ -708,7 +911,7 @@ export class WorkspaceManager {
             stage = "persist";
             opFailed = true;
             const unknownIssues = executed && error instanceof SandboxError && error.issues !== undefined ? error.issues : undefined;
-            this.saveOp(key, { fingerprint, state: "unknown", ...(unknownIssues !== undefined ? { issues: unknownIssues } : {}) });
+            this.saveOp(key, { fingerprint, state: "unknown", ...(unknownIssues !== undefined ? { issues: unknownIssues } : {}) }, Date.now(), input.operationId);
             await this.deps.resetRuntime();
             if (executed && commitStartedAt > 0) commitMs = Math.max(0, Date.now() - commitStartedAt) + inlineCommitMs;
             return finalize({ status: "unknown", operationId: input.operationId, ...(unknownIssues !== undefined ? { issues: unknownIssues } : {}) });
@@ -721,13 +924,14 @@ export class WorkspaceManager {
           this.diagUnexpected(executed ? "persist" : "execute", input.operation.kind, error, failureCode);
           diagnosedError = error;
           stage = "persist";
-          this.saveOp(key, failure); await this.deps.resetRuntime();
+          this.saveOp(key, failure, Date.now(), input.operationId); await this.deps.resetRuntime();
           if (executed && commitStartedAt > 0) commitMs = Math.max(0, Date.now() - commitStartedAt) + inlineCommitMs;
           return finalize({ status: "failed", error: failure.error, ...("issues" in failure ? { issues: failure.issues } : {}) });
         }
       } catch (error) {
         if (isUnexpectedSandboxFailure(sandboxFailure(error))) opFailed = true;
         if (error !== diagnosedError) this.diagUnexpected(stage, input.operation.kind, error);
+        settledResult = { status: "failed", error: error instanceof Error ? error.message : "sandbox_error" };
         this.recordRunTiming({
           mode,
           op: input.operation.kind,
@@ -743,6 +947,10 @@ export class WorkspaceManager {
         });
         throw error;
       } finally {
+        if (active) {
+          if (this.activeOp === active) this.activeOp = null;
+          resolveSettled?.(settledResult ?? { status: "failed", error: "sandbox_error" });
+        }
         if (timer) {
           try {
             const overheadStart = Date.now();
@@ -766,7 +974,160 @@ export class WorkspaceManager {
           await hooks.finish(opHandle, { failed: opFailed, durationMs: Math.max(0, Date.now() - opStartedAt) });
         }
       }
-    });
+    }).then(
+      res => { if (!pending.settledEarly) resolveOuter(res); },
+      err => { if (!pending.settledEarly) rejectOuter(err); },
+    );
+
+    return outer;
+  }
+  async cancelOperations(input: WorkspaceCancelInput): Promise<WorkspaceCancelSummary> {
+    const operationId = typeof input.operationId === "string" && input.operationId.length > 0 && input.operationId.length <= 240 ? input.operationId : undefined;
+    const operationPrefix = typeof input.operationPrefix === "string" && input.operationPrefix.length > 0 && input.operationPrefix.length <= 240 ? input.operationPrefix : undefined;
+    if ((input.operationId !== undefined && !operationId) || (input.operationPrefix !== undefined && !operationPrefix) || (!operationId && !operationPrefix)) {
+      throw new SandboxError("invalid_request");
+    }
+    const confirmTimeoutMs = Math.max(20, Math.min(10_000, Math.trunc(input.confirmTimeoutMs ?? 3_000)));
+    this.ensureTables();
+    const now = Date.now();
+    if (operationId) {
+      this.deps.storage.sql.exec("INSERT INTO workspace_cancelled_ops(match_key, kind, pattern, created_at) VALUES (?, 'exact', ?, ?) ON CONFLICT(match_key) DO UPDATE SET created_at=excluded.created_at", `exact:${operationId}`, operationId, now);
+    }
+    if (operationPrefix) {
+      this.deps.storage.sql.exec("INSERT INTO workspace_cancelled_ops(match_key, kind, pattern, created_at) VALUES (?, 'prefix', ?, ?) ON CONFLICT(match_key) DO UPDATE SET created_at=excluded.created_at", `prefix:${operationPrefix}`, operationPrefix, now);
+    }
+
+    const matches = (id: string) => (operationId !== undefined && id === operationId) || (operationPrefix !== undefined && id.startsWith(operationPrefix));
+    const operations: WorkspaceOperationCancellation[] = [];
+    const seenIds = new Set<string>();
+    const committingIds: string[] = [];
+    const committedIds: string[] = [];
+    let preventedQueued = 0, abortedInFlight = 0;
+
+    for (const pending of [...this.pendingOps]) {
+      if (!matches(pending.operationId)) continue;
+      seenIds.add(pending.operationId);
+      pending.cancelled = true;
+      pending.resolveEarly({ status: "aborted", operationId: pending.operationId, stage: "queued", confirmation: "confirmed", mayHaveSideEffects: false });
+      preventedQueued++;
+      operations.push({ operationId: pending.operationId, stage: "queued", status: "aborted_confirmed", confirmation: "confirmed", mayHaveSideEffects: false });
+    }
+
+    const active = this.activeOp;
+    if (active && matches(active.operationId)) {
+      seenIds.add(active.operationId);
+      const cancelActive = active.activeCancelPromise ??= (async (): Promise<WorkspaceOperationCancellation[]> => {
+        const waitSettled = (ms: number) => Promise.race([
+          active.settledPromise.then(res => ({ settled: true as const, res })),
+          new Promise<{ settled: false }>(r => setTimeout(() => r({ settled: false }), ms)),
+        ]);
+
+        if (active.stage === "committing") {
+          const outcome = await waitSettled(confirmTimeoutMs);
+          if (!outcome.settled) {
+            return [{ operationId: active.operationId, stage: "committing", status: "committing", confirmation: "unknown", mayHaveSideEffects: true }];
+          }
+          if (outcome.res.status === "committed") {
+            return [{ operationId: active.operationId, stage: "committed", status: "already_committed", confirmation: "confirmed", mayHaveSideEffects: true }];
+          }
+          return [{ operationId: active.operationId, stage: "committing", status: "abort_requested_unknown", confirmation: "unknown", mayHaveSideEffects: true, detail: outcome.res.status }];
+        }
+
+        active.abortRequested = true;
+        if (active.stage === "setup" || active.stage === "read") {
+          const wasRead = active.stage === "read";
+          const outcome = await waitSettled(confirmTimeoutMs);
+          if (outcome.settled) {
+            if (outcome.res.status === "aborted") {
+              return [{ operationId: active.operationId, stage: outcome.res.stage, status: outcome.res.confirmation === "confirmed" ? "aborted_confirmed" : "abort_requested_unknown", confirmation: outcome.res.confirmation, mayHaveSideEffects: outcome.res.mayHaveSideEffects }];
+            }
+            if (outcome.res.status === "committed") {
+              return [{ operationId: active.operationId, stage: wasRead ? "executing" : "committed", status: wasRead ? "aborted_confirmed" : "already_committed", confirmation: "confirmed", mayHaveSideEffects: !wasRead }];
+            }
+            return [{ operationId: active.operationId, stage: wasRead ? "executing" : "setup", status: "abort_requested_unknown", confirmation: "unknown", mayHaveSideEffects: !wasRead }];
+          }
+          active.abortController.abort();
+          this.clearRuntimeState();
+          await this.deps.storage.put(EPOCH, (await this.deps.storage.get<number>(EPOCH) ?? 0) + 1).catch(() => {});
+          await this.deps.resetRuntime().catch(() => {});
+          return [{ operationId: active.operationId, stage: wasRead ? "executing" : "setup", status: wasRead ? "aborted_confirmed" : "abort_requested_unknown", confirmation: wasRead ? "confirmed" : "unknown", mayHaveSideEffects: !wasRead }];
+        }
+
+        const deadline = Date.now() + confirmTimeoutMs;
+        if (active.kind === "exec" && this.deps.runtime.abortExec) {
+          active.abortExecPromise ??= this.deps.runtime.abortExec({ operationId: active.operationId })
+            .then(res => { active.abortExecStatus = res?.status; active.executionAbortConfirmed = res?.confirmed === true; return res; })
+            .catch(() => { active.executionAbortConfirmed = false; return undefined; });
+          const execRes = await Promise.race([
+            active.abortExecPromise,
+            new Promise<undefined>(r => setTimeout(() => r(undefined), Math.max(20, deadline - Date.now()))),
+          ]);
+          if (execRes === undefined && active.executionAbortConfirmed === undefined) {
+            active.executionAbortConfirmed = false;
+          }
+        }
+        const remaining = Math.max(20, deadline - Date.now());
+        const outcome = await waitSettled(remaining);
+        if (outcome.settled) {
+          if (outcome.res.status === "aborted") {
+            return [{ operationId: active.operationId, stage: outcome.res.stage, status: outcome.res.confirmation === "confirmed" ? "aborted_confirmed" : "abort_requested_unknown", confirmation: outcome.res.confirmation, mayHaveSideEffects: outcome.res.mayHaveSideEffects, resetPerformed: outcome.res.confirmation === "confirmed" }];
+          }
+          if (outcome.res.status === "committed") {
+            return [{ operationId: active.operationId, stage: "committed", status: "already_committed", confirmation: "confirmed", mayHaveSideEffects: true }];
+          }
+          return [{ operationId: active.operationId, stage: "executing", status: "abort_requested_unknown", confirmation: "unknown", mayHaveSideEffects: true, detail: outcome.res.status }];
+        }
+        active.abortController.abort();
+        this.clearRuntimeState();
+        await this.deps.storage.put(EPOCH, (await this.deps.storage.get<number>(EPOCH) ?? 0) + 1).catch(() => {});
+        await this.deps.resetRuntime().catch(() => false);
+        return [{ operationId: active.operationId, stage: "executing", status: "abort_requested_unknown", confirmation: "unknown", mayHaveSideEffects: true, detail: "confirm_timeout" }];
+      })();
+
+      for (const item of await cancelActive) {
+        operations.push(item);
+        if (item.stage === "committing") committingIds.push(item.operationId);
+        else if (item.stage === "committed") committedIds.push(item.operationId);
+        else abortedInFlight++;
+      }
+    }
+
+    const histRows = operationId && operationPrefix
+      ? this.deps.storage.sql.exec<OpRow>("SELECT op_key, op_id, fingerprint, state, result_json, error, issues_json, updated_at FROM workspace_ops WHERE op_id IS NOT NULL AND (op_key=? OR substr(op_id, 1, length(?))=?) ORDER BY rowid DESC LIMIT 100", `workspace:op:${sha256Hex(operationId)}`, operationPrefix, operationPrefix).toArray()
+      : operationId
+        ? this.deps.storage.sql.exec<OpRow>("SELECT op_key, op_id, fingerprint, state, result_json, error, issues_json, updated_at FROM workspace_ops WHERE op_key=?", `workspace:op:${sha256Hex(operationId)}`).toArray()
+        : this.deps.storage.sql.exec<OpRow>("SELECT op_key, op_id, fingerprint, state, result_json, error, issues_json, updated_at FROM workspace_ops WHERE op_id IS NOT NULL AND substr(op_id, 1, length(?))=? ORDER BY rowid DESC LIMIT 100", operationPrefix!, operationPrefix!).toArray();
+
+    for (const row of histRows) {
+      const id = row.op_id ?? operationId ?? row.op_key;
+      if (seenIds.has(id)) continue;
+      seenIds.add(id);
+      if (row.state === "committed") {
+        committedIds.push(id);
+        operations.push({ operationId: id, stage: "committed", status: "already_committed", confirmation: "confirmed", mayHaveSideEffects: true });
+      } else if (row.state === "aborted") {
+        const meta = this.parseAbortedMeta(row.result_json);
+        operations.push({ operationId: id, stage: meta.stage, status: meta.confirmation === "confirmed" ? "aborted_confirmed" : "abort_requested_unknown", confirmation: meta.confirmation, mayHaveSideEffects: meta.mayHaveSideEffects });
+      } else if (row.state === "executing" || row.state === "unknown") {
+        this.saveOp(row.op_key, { fingerprint: row.fingerprint, state: "unknown" }, Date.now(), row.op_id ?? undefined);
+        operations.push({ operationId: id, stage: "executing", status: "abort_requested_unknown", confirmation: "unknown", mayHaveSideEffects: true, detail: row.state === "executing" ? "evicted_while_executing" : "unknown" });
+      }
+    }
+
+    const hasUnknownAbort = operations.some(o => o.status === "abort_requested_unknown");
+    const hasConfirmedAbort = operations.some(o => o.status === "aborted_confirmed");
+    const status: WorkspaceCancelStatus = hasUnknownAbort
+      ? "abort_requested_unknown"
+      : committingIds.length > 0
+        ? "committing"
+        : hasConfirmedAbort
+          ? "aborted_confirmed"
+          : committedIds.length > 0
+            ? "already_committed"
+            : "nothing_running";
+    const confirmed: CancelConfirmation = status === "abort_requested_unknown" || status === "committing" ? "unknown" : "confirmed";
+    const mayHaveSideEffects = status === "abort_requested_unknown" || status === "committing" || status === "already_committed";
+    return { matched: operations.length, preventedQueued, abortedInFlight, confirmed, status, mayHaveSideEffects, committingIds, committedIds, operations };
   }
   readBlob(path: string, maxBytes = FILE_MAX_BYTES, opts?: { turnId?: string; turnFirst?: boolean }): Promise<{ bytes: Uint8Array; mime: string; name: string }> {
     return this.serialQueued(async ({ queuedAhead, queueMs }) => {
@@ -870,6 +1231,7 @@ export class WorkspaceManager {
       await this.deps.purgeLayerfs?.();
       this.deps.storage.sql.exec("DELETE FROM workspace_scratch");
       this.deps.storage.sql.exec("DELETE FROM workspace_ops");
+      this.deps.storage.sql.exec("DELETE FROM workspace_cancelled_ops");
       this.clearTimingState();
       await this.notifyScratchChanged();
       this.timingTracker.reset();

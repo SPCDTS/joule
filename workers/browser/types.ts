@@ -59,12 +59,24 @@ export interface ChatMessage { id: string; role: string; source: string; name: s
 export interface ChatView { messages: ChatMessage[]; revision?: number; delta: boolean; active: number; syncedAt?: number }
 export interface StepItem { title: string; status: "pending" | "in_progress" | "done" | "failed" | "skipped" }
 export interface TurnProgress { turnId: string; active: boolean; steps: StepItem[] }
+export interface ToolCancellationInfo {
+  cancelScheduling: boolean;
+  abortRequested: boolean;
+  confirmation: "confirmed" | "unknown";
+  stage: string;
+  status: string;
+  mayHaveSideEffects: boolean;
+  message: string;
+  committingIds?: string[];
+  committedIds?: string[];
+}
 export interface TraceObservation {
   id: string; kind: "model" | "tool" | "turn"; actor: string; turn: string; inputId: string; label: string; status: string;
   started: number; ended: number | null; input: number | null; output: number | null; cached: number | null; written: number | null;
   reasoning: number | null; cost: number | null; firstEvent: number | null; firstToken: number | null; alarmWait: number | null;
   stopReason?: string; error?: string; callId: string; calls: string[]; parentCall: string; dispatch: string; dispatchActor?: string;
   timing?: { queue: number; firstVisible: number | null; delivery: number | null };
+  cancellation?: ToolCancellationInfo;
 }
 export interface TurnTrace {
   thread: string; turnId: string; started: number; last: number; requests: number; tools: number; children: number; failures: number; running: number;

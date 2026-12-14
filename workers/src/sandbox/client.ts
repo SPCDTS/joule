@@ -41,7 +41,7 @@ export const workspaceRootFor = (storage: WorkspaceStorageKind): string => stora
 export const SANDBOX_FAILURES = [
   "sandbox_unavailable", "path_denied", "not_found", "is_directory", "not_a_directory", "binary_file", "too_large", "output_limit",
   "skill_deps_install_failed", "skill_markdown_missing", "skill_too_many_files", "skill_too_large", "file_too_large", "files_too_large", "skill_binary_file",
-  "workspace_quota", "workspace_setup_failed", "persistence_failed", "operation_unknown", "operation_expired", "operation_conflict", "workspace_conflict", "blob_corrupt",
+  "workspace_quota", "workspace_setup_failed", "persistence_failed", "operation_unknown", "operation_aborted", "operation_expired", "operation_conflict", "workspace_conflict", "blob_corrupt",
   "offset_out_of_range", "edit_not_found", "edit_ambiguous", "edit_overlap", "permission_denied", "layerfs_unconfigured", "invalid_request", "sandbox_error",
 ] as const;
 export type SandboxFailure = typeof SANDBOX_FAILURES[number];
@@ -242,6 +242,7 @@ export const SANDBOX_FAILURE_MESSAGES: Record<SandboxFailure, string> = {
   workspace_setup_failed: "工作区准备或挂载失败，命令尚未执行；未产生命令执行副作用，可稍后重试或检查工作区存储状态。",
   persistence_failed: "命令已执行，但持久化失败；文件变更未确认，不能当作成功，也不要盲目重跑有副作用的命令。",
   operation_unknown: "命令执行状态未知，系统不会自动重新运行；请先检查外部副作用与已提交文件，不要盲目重试有副作用的命令。",
+  operation_aborted: "工作区操作已中止，未提交的容器改动已取消或丢弃。",
   operation_expired: "该操作早已执行，详细结果已过期；不会重新运行。",
   operation_conflict: "同一个操作ID不能执行不同参数。",
   workspace_conflict: "工作区状态冲突，请重试。",
@@ -310,9 +311,38 @@ export function formatSandboxFailure(code: SandboxFailure, error?: unknown, extr
   return base;
 }
 
+export type CancelConfirmation = "confirmed" | "unknown";
+export type WorkspaceCancelStage = "queued" | "setup" | "executing" | "committing" | "committed" | "idle";
+export type WorkspaceCancelStatus =
+  | "aborted_confirmed"
+  | "abort_requested_unknown"
+  | "committing"
+  | "already_committed"
+  | "nothing_running";
+export type WorkspaceOperationCancellation = {
+  operationId: string;
+  stage: WorkspaceCancelStage;
+  status: WorkspaceCancelStatus;
+  confirmation: CancelConfirmation;
+  mayHaveSideEffects: boolean;
+  resetPerformed?: boolean;
+  detail?: string;
+};
+export type WorkspaceCancelSummary = {
+  matched: number;
+  preventedQueued: number;
+  abortedInFlight: number;
+  confirmed: CancelConfirmation;
+  status: WorkspaceCancelStatus;
+  mayHaveSideEffects: boolean;
+  committingIds: string[];
+  committedIds: string[];
+  operations: WorkspaceOperationCancellation[];
+};
+export type AbortExecResult = { status: "killed" | "exited" | "not_started" | "not_found" | "still_running"; confirmed: boolean };
 export type ExportedOutput = { path: string; name: string; bytes: number };
 export type ScratchStamp = { empty: boolean; signature: string; totalBytes?: number; fileCount?: number; overLimit?: boolean };
-export type ExecResult = { stdout: string; stderr: string; code: number | null; timedOut: boolean; truncated: boolean; oomKilled?: boolean; outputs?: ExportedOutput[]; outFiles?: SkillOutputMeta[]; outError?: string; scratch?: ScratchStamp };
+export type ExecResult = { stdout: string; stderr: string; code: number | null; timedOut: boolean; aborted?: boolean; truncated: boolean; oomKilled?: boolean; outputs?: ExportedOutput[]; outFiles?: SkillOutputMeta[]; outError?: string; scratch?: ScratchStamp };
 export type ReadResult = { text: string; startLine: number; endLine: number; totalLines: number } | { kind: "image"; data: string; mimeType: string };
 type RuntimeFile = { path: string; sha256: string; bytes: number; mode: number };
 export type RuntimeSnapshot = { files: RuntimeFile[]; directories: string[]; totalBytes: number };
@@ -402,7 +432,8 @@ export interface SandboxClient {
   clearOut?(): Promise<void>;
   restoreCachedDir?(cacheKey: string, targetDir: string): Promise<boolean>;
   saveCachedDir?(cacheKey: string, sourceDir: string): Promise<void>;
-  exec(cmd: string, options: { cwd?: string; timeoutMs: number; timing?: boolean; onTiming?: (timing: SandboxOpTiming) => void; layerfsCommitMessage?: string; onLayerfsCommit?: (commit: InlineLayerfsCommit) => void }): Promise<ExecResult>;
+  exec(cmd: string, options: { cwd?: string; timeoutMs: number; operationId?: string; signal?: AbortSignal; timing?: boolean; onTiming?: (timing: SandboxOpTiming) => void; layerfsCommitMessage?: string; onLayerfsCommit?: (commit: InlineLayerfsCommit) => void }): Promise<ExecResult>;
+  abortExec?(input: { operationId: string; graceMs?: number; killWaitMs?: number }): Promise<AbortExecResult>;
   readFile(path: string, options?: { offset?: number; limit?: number; timing?: boolean; onTiming?: (timing: SandboxOpTiming) => void }): Promise<ReadResult>;
   writeFile(path: string, content: string | Uint8Array, options?: { timing?: boolean; onTiming?: (timing: SandboxOpTiming) => void }): Promise<{ bytes: number }>;
   editFile(path: string, edits: FileEdit[], options?: { timing?: boolean; onTiming?: (timing: SandboxOpTiming) => void }): Promise<{ replaced: number }>;

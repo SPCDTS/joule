@@ -10,7 +10,7 @@ import { agentSearchOption, hostedSearchSteps } from "../models/hosted-search";
 import { clampCompactionContext } from "../models/switch-compact";
 import { logDiag } from "../shared/diagnostics";
 import { boundedText, errorSummary, redactInPlace, safeText } from "../shared/redact";
-import type { ContentBlock, ContextSnapshot, MessagePart, RequestBinding, RequestDetail, RequestRecord, RequestScope, StepItem, StepStatus, TextPart, ToolTrace } from "./types";
+import type { ContentBlock, ContextSnapshot, MessagePart, RequestBinding, RequestDetail, RequestRecord, RequestScope, StepItem, StepStatus, TextPart, ToolCancellationInfo, ToolTrace } from "./types";
 
 const admission = new AsyncLocalStorage<string>();
 export const withTraceInput = <T>(id: string, run: () => T): T => admission.run(id, run);
@@ -190,10 +190,28 @@ function extractStepsSnapshot(name: string, args: unknown): StepItem[] | undefin
   }
   return out;
 }
-function toolResultSnapshot(result: ToolExecutionResult) {
+function extractToolCancellation(result: ToolExecutionResult): ToolCancellationInfo | undefined {
+  const d = result.details && typeof result.details === "object" && !Array.isArray(result.details) ? (result.details as Record<string, unknown>).cancellation : undefined;
+  if (!d || typeof d !== "object" || Array.isArray(d)) return undefined;
+  const r = d as Record<string, unknown>;
+  if (typeof r.message !== "string" || typeof r.status !== "string" || (r.confirmation !== "confirmed" && r.confirmation !== "unknown")) return undefined;
+  return {
+    cancelScheduling: Boolean(r.cancelScheduling),
+    abortRequested: Boolean(r.abortRequested),
+    confirmation: r.confirmation,
+    stage: typeof r.stage === "string" ? r.stage : "executing",
+    status: r.status,
+    mayHaveSideEffects: Boolean(r.mayHaveSideEffects),
+    message: r.message,
+    ...(Array.isArray(r.committingIds) ? { committingIds: r.committingIds.filter((v): v is string => typeof v === "string") } : {}),
+    ...(Array.isArray(r.committedIds) ? { committedIds: r.committedIds.filter((v): v is string => typeof v === "string") } : {}),
+  };
+}
+function toolResultSnapshot(result: ToolExecutionResult, cancellation?: ToolCancellationInfo) {
   const output = result.output?.map(p => p.type === "text" ? p.text : "[图片内容省略]").join("\n");
   const diagnostics = result.diagnostics?.map(d => d.message).join("\n");
-  const structured = result.structuredOutput === undefined ? undefined : JSON.stringify(result.structuredOutput, (key, value: unknown) => {
+  const rawStructured = result.structuredOutput !== undefined ? result.structuredOutput : cancellation ? { cancellation } : undefined;
+  const structured = rawStructured === undefined ? undefined : JSON.stringify(rawStructured, (key, value: unknown) => {
     if (typeof value === "string" && (/^(blob|base64|image_base64|audio_base64)$/i.test(key) || /^data:[^,]*;base64,/i.test(value))) return "[二进制内容省略]";
     if (value && typeof value === "object" && !Array.isArray(value) && ("type" in value && ["image", "audio"].includes(String(value.type)) || "mimeType" in value && ("data" in value || "blob" in value))) return "[二进制或资源内容省略]";
     return value;
@@ -263,10 +281,13 @@ export function requestTrace(
           const rawDispatch = details && call.name === "subagent" ? details.dispatch : undefined;
           const d = rawDispatch && typeof rawDispatch === "object" && !Array.isArray(rawDispatch) ? rawDispatch as Record<string, unknown> : undefined;
           const dispatch = d && typeof d.actor === "string" && d.actor && typeof d.inputId === "string" && d.inputId ? { actor: d.actor, inputId: d.inputId } : undefined;
-          const steps = result.isError ? undefined : extractStepsSnapshot(call.name, call.arguments);
+          const cancellation = extractToolCancellation(result);
+          const abortedDiag = Boolean(cancellation) || Boolean(result.diagnostics?.some(diag => diag.code === "operation_aborted" || diag.code === "aborted"));
+          const status = abortedDiag ? "aborted" : result.isError ? "error" : "done";
+          const steps = result.isError || abortedDiag ? undefined : extractStepsSnapshot(call.name, call.arguments);
           sink.enqueue({ id: memo.id, thread, actor, binding: memo.binding, callId: call.id, ...(call.parent ? { parentCallId: call.parent.callId } : {}),
-            name: call.name, ...(steps !== undefined ? { steps } : {}), ...(dispatch ? { dispatch } : {}), startedAt: memo.at, endedAt: Date.now(), status: result.isError ? "error" : "done",
-            arguments: boundedText(JSON.stringify(call.arguments, null, 2)), ...toolResultSnapshot(result) });
+            name: call.name, ...(steps !== undefined ? { steps } : {}), ...(dispatch ? { dispatch } : {}), ...(cancellation ? { cancellation } : {}), startedAt: memo.at, endedAt: Date.now(), status,
+            arguments: boundedText(JSON.stringify(call.arguments, null, 2)), ...toolResultSnapshot(result, cancellation) });
         } catch (error) { logDiag(env, ctx, { event: "tool_trace_end_failed", thread, actor, turnId: binding?.turnId, error, detail: { tool: call.name } }); }
       },
     }),

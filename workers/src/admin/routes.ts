@@ -436,7 +436,7 @@ const ADMIN_ROUTES: AdminRoute[] = [
   } },
   { method: "POST", path: new RegExp(`^/admin/threads/(?<key>${THREAD_KEY})/stop$`), handle: async ({ env, params }) => json(await env.THREAD.getByName(params.key!).stop()) },
   { method: "GET", path: new RegExp(`^/admin/threads/(?<key>${THREAD_KEY})/subagents$`), handle: async ({ env, params }) => json(await threadView(env, params.key!).subagentList()) },
-  { method: "POST", path: new RegExp(`^/admin/subagents/(?<id>${SUBAGENT_ID})/cancel$`), handle: async ({ env, url, params }) => { const st = await env.THREAD.getByName(threadParam(url)).cancelSubagent(params.id!); if (!st) throw new HttpError(404, "not_found"); return json({ id: params.id, status: st }); } },
+  { method: "POST", path: new RegExp(`^/admin/subagents/(?<id>${SUBAGENT_ID})/cancel$`), handle: async ({ env, url, params }) => { const res = await env.THREAD.getByName(threadParam(url)).cancelSubagentDetailed(params.id!); if (!res) throw new HttpError(404, "not_found"); return json(res); } },
   { method: "GET", path: new RegExp(`^/admin/subagents/(?<id>${SUBAGENT_ID})/history$`), handle: async ({ env, url, params }) => {
     try { const r = await threadView(env, threadParam(url)).subagentHistory(params.id!, url.searchParams.get("cursor") ?? undefined); if (!r) throw new HttpError(404, "not_found"); return json(r); }
     catch (e) { if (e instanceof Error && e.message.includes("invalid_cursor")) throw new HttpError(400, "invalid_cursor"); throw e; }

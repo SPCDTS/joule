@@ -200,7 +200,15 @@ test("chat 模块渲染对话、IM 徽章、步骤卡、附件下载、执行轨
           observations: [
             { id: "req-1", kind: "model", actor: "thread", turn: "turn:1", inputId: "web:1", label: "faux/test", status: "done", started: 1700000000000, ended: 1700000000500, input: 100, output: 20, cached: 50, written: 0, reasoning: 0, cost: 0.003, firstEvent: 50, firstToken: 60, alarmWait: 0, callId: "", calls: ["c1"], parentCall: "", dispatch: "" },
             { id: "tool-err", kind: "tool", actor: "thread", turn: "turn:1", inputId: "web:1", label: "skill_bash", status: "error", started: 1700000000100, ended: 1700000000400, input: null, output: null, cached: null, written: null, reasoning: null, cost: null, firstEvent: null, firstToken: null, alarmWait: null, callId: "c1", calls: [], parentCall: "", dispatch: "", error: "timeout" },
+            { id: "tool-unk", kind: "tool", actor: "11111111-1111-4111-8111-111111111111", turn: "turn:sub:1", inputId: "task", label: "bash", status: "aborted", started: 1700000000200, ended: 1700000000350, input: null, output: null, cached: null, written: null, reasoning: null, cost: null, firstEvent: null, firstToken: null, alarmWait: null, callId: "c2", calls: [], parentCall: "", dispatch: "", cancellation: { cancelScheduling: true, abortRequested: true, confirmation: "unknown", stage: "executing", status: "abort_requested_unknown", mayHaveSideEffects: true, message: "结果未知，仍可能有副作用" } },
           ],
+        });
+      }
+      if (url === "/admin/subagents/11111111-1111-4111-8111-111111111111/cancel?thread=owner" && opts?.method === "POST") {
+        return Response.json({
+          id: "11111111-1111-4111-8111-111111111111",
+          status: "cancelled",
+          cancellation: { cancelScheduling: true, abortRequested: true, confirmation: "unknown", stage: "executing", status: "abort_requested_unknown", mayHaveSideEffects: true, message: "未收到执行端终止确认，仍可能有副作用" },
         });
       }
       if (url === "/admin/threads/group%3Atest/history") {
@@ -233,14 +241,20 @@ test("chat 模块渲染对话、IM 徽章、步骤卡、附件下载、执行轨
     await settle();
     assert.deepEqual(capturedDownload, { href: "blob:test-asset", download: "report.txt" });
 
-    // Trace drawer + issues filter + close
+    // Trace drawer + issues filter + close (includes unconfirmed cancellation spans)
     await click(stage.querySelector('.chat-turn[data-turn="turn:1"] .chat-turn-link'));
     await settle();
-    assert.equal(stage.querySelectorAll("#trace-tree .execution-node").length, 2);
+    assert.equal(stage.querySelectorAll("#trace-tree .execution-node").length, 3);
     await click(stage.querySelector("#trace-issues"));
-    assert.equal(stage.querySelectorAll("#trace-tree .execution-node").length, 1);
+    assert.equal(stage.querySelectorAll("#trace-tree .execution-node").length, 2);
+    await click(stage.querySelector('[data-trace-node="tool-unk"]'));
+    assert.match(stage.querySelector(".trace-detail-pane").textContent, /mayHaveSideEffects/);
     await click(stage.querySelector("#trace-close"));
     assert.equal(stage.querySelector("#trace-tree"), null);
+
+    // Subagent cancel surfaces server cancellation confirmation / side-effects toast
+    await sync.cancelSubagent("11111111-1111-4111-8111-111111111111", "owner");
+    assert.ok(calls.some(([m, u]) => m === "POST" && u === "/admin/subagents/11111111-1111-4111-8111-111111111111/cancel?thread=owner"));
 
     // Subagent inspection
     await click(stage.querySelector('[data-sub-pick="11111111-1111-4111-8111-111111111111"]'));

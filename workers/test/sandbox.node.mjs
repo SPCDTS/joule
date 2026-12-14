@@ -1046,3 +1046,83 @@ test("layerfsCommit separates quota refusals, definite failures, OOM/timeout/unk
     rmSync(lfsBase, { recursive: true, force: true });
   }
 });
+
+test("abortExec targets in-flight operationId process group, prevents queued spawn, and validates PID bounds", async () => {
+  const regDir = path.join(base, "exec-registry");
+  const wsDir = path.join(base, "abort-scratch");
+  mkdirSync(wsDir, { recursive: true });
+  const rt = createSandboxRuntime({ scratchRoot: wsDir, exportOutRoot, stateRoot, skillOutRoot, shell, execRegistryDir: regDir, env: process.platform === "win32" ? { PATH: "/usr/bin:/bin" } : {} });
+
+  // 1. Pre-spawn .abort barrier stops exec before child spawns
+  const preAbort = await rt.abortExec({ operationId: "op-pre-aborted" });
+  assert.deepEqual(preAbort, { status: "not_started", confirmed: true });
+  const blocked = await rt.exec({ command: "printf spawned > never.txt", timeoutMs: 5000, operationId: "op-pre-aborted" });
+  assert.equal(blocked.aborted, true);
+  assert.equal(blocked.code, null);
+  assert.equal(blocked.timedOut, false);
+  assert.equal(existsSync(path.join(wsDir, "never.txt")), false);
+
+  // 2. Kill in-flight bash + sleep by operationId before end marker is written (even with inline commitMessage)
+  const fakeLayerfsDir = path.join(base, "abort-lfs-commit");
+  const lfsCallsPath = path.join(fakeLayerfsDir, "calls.txt");
+  const fakeLfsJs = path.join(fakeLayerfsDir, "lfs.mjs");
+  const fakeLfsBin = path.join(fakeLayerfsDir, "lfs");
+  mkdirSync(fakeLayerfsDir, { recursive: true });
+  writeFileSync(fakeLfsJs, `import { appendFileSync } from "node:fs"; appendFileSync(${JSON.stringify(lfsCallsPath)}, "commit\\n"); process.stdout.write(JSON.stringify({ commit: "c_1", unchanged: false, outcome: "committed" }));`);
+  writeFileSync(fakeLfsBin, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(fakeLfsJs)} "$@"\n`);
+  chmodSync(fakeLfsBin, 0o755);
+  const lfsRt = createSandboxRuntime({
+    scratchRoot: wsDir,
+    exportOutRoot,
+    stateRoot,
+    skillOutRoot,
+    layerfs: true,
+    layerfsBin: fakeLfsBin,
+    workspaceMountRoot: wsDir,
+    fuseDevicePath: "",
+    isWorkspaceMounted: () => true,
+    shell,
+    execRegistryDir: regDir,
+    env: process.platform === "win32" ? { PATH: "/usr/bin:/bin" } : {},
+  });
+
+  const opId = "sub:child-1:exec-1";
+  const running = lfsRt.exec({
+    command: "printf started > cancelstart.txt && sleep 20 && printf ended > cancelend.txt && printf TARGET",
+    timeoutMs: 30000,
+    operationId: opId,
+    commitMessage: "op:aborted-inline",
+  });
+  const startDeadline = Date.now() + 3000;
+  while (!existsSync(path.join(wsDir, "cancelstart.txt")) && Date.now() < startDeadline) {
+    await new Promise(r => setTimeout(r, 20));
+  }
+  assert.equal(readFileSync(path.join(wsDir, "cancelstart.txt"), "utf8"), "started");
+
+  const abortedAt = Date.now();
+  const killRes = await lfsRt.abortExec({ operationId: opId, graceMs: 150, killWaitMs: 400 });
+  assert.equal(killRes.confirmed, true);
+  assert.equal(killRes.status, "killed");
+
+  const execRes = await running;
+  assert.ok(Date.now() - abortedAt < 5000);
+  assert.equal(execRes.aborted, true);
+  assert.equal(execRes.timedOut, false);
+  assert.equal(execRes.code, null);
+  assert.equal(execRes.layerfsCommit, undefined);
+  assert.equal(existsSync(lfsCallsPath), false);
+  assert.equal(existsSync(path.join(wsDir, "cancelend.txt")), false);
+
+  await new Promise(r => setTimeout(r, 200));
+  assert.equal(existsSync(path.join(wsDir, "cancelend.txt")), false);
+
+  // 3. Rejects invalid operationId & unsafe PID metadata (PID <= 1 / self)
+  await assert.rejects(() => rt.abortExec({ operationId: "" }), /invalid_request/);
+  const unsafeOp = "op-unsafe-pid";
+  const unsafeHash = createHash("sha256").update(unsafeOp).digest("hex");
+  mkdirSync(regDir, { recursive: true });
+  writeFileSync(path.join(regDir, `${unsafeHash}.json`), JSON.stringify({ pid: 1, pgid: 1 }));
+  assert.deepEqual(await rt.abortExec({ operationId: unsafeOp }), { status: "not_found", confirmed: false });
+  writeFileSync(path.join(regDir, `${unsafeHash}.json`), JSON.stringify({ pid: process.pid, pgid: process.pid }));
+  assert.deepEqual(await rt.abortExec({ operationId: unsafeOp }), { status: "not_found", confirmed: false });
+});
