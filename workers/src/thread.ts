@@ -18,7 +18,7 @@ import { MCP_POLICY_SCHEMA } from "./mcp/policy";
 import { MCP_CATALOG_SCHEMA } from "./mcp/schema";
 import { MediaRepository, gcMediaTickets } from "./media/repository";
 import { EXTRACT_ALARM_DELAY_MS, EXTRACT_SCHEMA, MemoryExtractor, directComplete, type ExtractComplete } from "./memory/extractor";
-import { ModelAlarm, compactAndSwitchModel, hydrateCatalogs, isModelCallable, modelChange, openModels, planSwitchCompaction, remoteCredentials, sameSelection, type ProviderCatalogs } from "./models";
+import { DEFAULT_SWITCH_COMPACT_TIMEOUT_MS, ModelAlarm, compactAndSwitchModel, hydrateCatalogs, isModelCallable, modelChange, openModels, planSwitchCompaction, remoteCredentials, sameSelection, type ProviderCatalogs } from "./models";
 import { inboundKey, ownerIds, scopeOf, type InboundInput, type Target, type TurnKind } from "./policy";
 import { captureModels, withTraceInput } from "./requests/capture";
 import { notifyAdmin } from "./requests/live-hub";
@@ -91,8 +91,9 @@ export class ThreadDO extends DurableObject<Env> {
   private runtime?: Promise<Runtime>; private admissions: Promise<void> = Promise.resolve();
   private readonly waiters = new Map<string, (admission: Admission | undefined) => void>(); private readonly settling = new Map<string, Admission>(); private readonly alarmCommands: (() => Promise<void>)[] = [];
   private readonly activePrewarms = new Map<string, Promise<unknown>>();
-  private runtimeStarted = false; private extracting?: Promise<void>; private idleWait?: Promise<void>; private switchCompacting?: Promise<void>;
+  private runtimeStarted = false; private extracting?: Promise<void>; private idleWait?: Promise<void>; private switchCompacting?: Promise<void>; private hadCompaction = false;
   private subagentCoalesceMs = SUBAGENT_COALESCE_MS;
+  private switchCompactTimeoutMs = DEFAULT_SWITCH_COMPACT_TIMEOUT_MS;
   private readonly skills = new SkillCatalog(() => this.env.REGISTRY.getByName("main"));
   private readonly subagents = new ParentSubagents({
     db: this.database, env: this.env, ctx: this.ctx, thread: () => this.namespace(), wake: i => this.queueInput(i), wakeBy: at => this.wakeBy(at), audit: (k, d) => this.audit(k, d),
@@ -142,7 +143,7 @@ export class ThreadDO extends DurableObject<Env> {
       await tx.run("UPDATE inbound SET chat_id=user_id WHERE chat_id=''"); await tx.run("UPDATE inbound SET platform_message_id=message_id WHERE platform_message_id=''");
     });
   }
-  async chatView(thread: string, delta?: { after: number; pending: string[]; revision?: number }) { await this.initialize(); await this.bindNamespace(thread); return queryChatView(this.database, await this.sessionGeneration(), delta); }
+  async chatView(thread: string, delta?: { after: number; pending: string[]; revision?: number }) { await this.initialize(); await this.bindNamespace(thread); return queryChatView(this.database, await this.sessionGeneration(), delta, { switchCompacting: Boolean(this.switchCompacting) }); }
   async stats() {
     await this.initialize();
     const inbound = { queued: 0, done: 0, failed: 0 }, summaries = { day: 0, week: 0 };
@@ -160,10 +161,13 @@ export class ThreadDO extends DurableObject<Env> {
   async events(q: EventQuery) { await this.initialize(); return queryEvents(this.database, q); }
   async mcpToolCounts(): Promise<Record<string, number>> { await this.initialize(); return Object.fromEntries((await this.database.all<{ server_id: string; n: number }>("SELECT server_id,COUNT(*) AS n FROM mcp_catalog GROUP BY server_id")).map(r => [r.server_id, r.n])); }
   async mcpHealth(windowMs = 86_400_000) { await this.initialize(); return queryMcpHealth(this.database, windowMs); }
+  private async hasActiveCompactionTask(): Promise<boolean> {
+    const hasTasks = await this.database.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pi_tasks'");
+    return !!hasTasks && !!await this.database.get("SELECT 1 FROM pi_tasks WHERE kind='pi.compaction' AND status!='terminal' LIMIT 1");
+  }
   async sessionHistory(thread: string, cursor?: string) {
     await this.initialize(); await this.bindNamespace(thread);
-    const hasTasks = await this.database.get("SELECT 1 FROM sqlite_master WHERE name='pi_tasks'");
-    return { ...await modelHistory(this.database, cursor), busy: !!await this.database.get("SELECT 1 FROM inbound WHERE status='queued' AND revoked=0 LIMIT 1"), compacting: !!hasTasks && !!await this.database.get("SELECT 1 FROM pi_tasks WHERE kind='pi.compaction' AND status!='terminal' LIMIT 1") };
+    return { ...await modelHistory(this.database, cursor), busy: !!await this.database.get("SELECT 1 FROM inbound WHERE status='queued' AND revoked=0 LIMIT 1"), compacting: await this.hasActiveCompactionTask() };
   }
   async subagentList() { await this.initialize(); return (await this.subagents.list()).map(i => ({ ...i, lastActiveAt: Math.max(i.createdAt, i.lastReportAt ?? 0, i.endedAt ?? 0) })); }
   async markSandboxReclaimed(sandboxId: string) { await this.initialize(); await this.subagents.markSandboxReclaimed(sandboxId); }
@@ -221,6 +225,7 @@ export class ThreadDO extends DurableObject<Env> {
         )
       ),
       syncSelfModel: async () => { await this.loadSettings(true); },
+      onCompactionStart: () => { this.hadCompaction = true; void this.namespace().then(ns => { if (ns) notifyAdmin(this.env, this.ctx, { topics: ["chat"], thread: ns, actor: "thread" }); }).catch(() => {}); },
       audit: (k, d) => this.audit(k, d), runtimeWake: w => this.runtimeWake(w), closed: () => { this.runtime = undefined; this.runtimeStarted = false; },
     });
   }
@@ -327,13 +332,20 @@ export class ThreadDO extends DurableObject<Env> {
     if (live?.run || live?.compactions?.length) return "deferred";
     const plan = inbox?.items.length || (runtime.selection.provider === selection.provider && runtime.selection.id === selection.id) ? undefined : planSwitchCompaction(await runtime.root.context(context));
     if (!plan) { await runtime.root.configure(modelChange(selection), context); runtime.selection = selection; return; }
-    const job = compactAndSwitchModel(runtime, () => this.models(), selection, plan.keepRecentTokens, {
+    const ns = await this.namespace().catch(() => "");
+    const job = Promise.resolve().then(() => compactAndSwitchModel(runtime, () => this.models(), selection, plan.keepRecentTokens, {
       onPrimaryCompacted: async (taskId, from) => { await this.audit("session_compact", { taskId, status: "terminal", reason: "model_switch", model: `${from.provider}/${from.id}` }); },
-      onPrimaryFailed: async (from, to, error) => { logDiag(this.env, this.ctx, { level: "warn", event: "model_switch_compact_failed", thread: await this.namespace().catch(() => undefined), ...(error !== undefined ? { error } : {}), detail: { from: `${from.provider}/${from.id}`, to: `${to.provider}/${to.id}` } }); },
+      onPrimaryFailed: async (from, to, error) => { logDiag(this.env, this.ctx, { level: "warn", event: "model_switch_compact_failed", thread: ns || undefined, ...(error !== undefined ? { error } : {}), detail: { from: `${from.provider}/${from.id}`, to: `${to.provider}/${to.id}` } }); },
       onFallbackCompacted: async (taskId, to) => { await this.audit("session_compact", { taskId, status: "terminal", reason: "model_switch_fallback", model: `${to.provider}/${to.id}` }); },
-      onFallbackFailed: async error => { logDiag(this.env, this.ctx, { level: "warn", event: "model_switch_fallback_compact_failed", thread: await this.namespace().catch(() => undefined), error }); },
-    }).catch(async error => { logDiag(this.env, this.ctx, { event: "model_switch_failed", thread: await this.namespace().catch(() => undefined), error }); }).finally(async () => { this.switchCompacting = undefined; await this.requestPump(true).catch(() => {}); });
-    this.switchCompacting = job; this.ctx.waitUntil(job); return "deferred";
+      onFallbackFailed: async error => { logDiag(this.env, this.ctx, { level: "warn", event: "model_switch_fallback_compact_failed", thread: ns || undefined, error }); },
+    }, { timeoutMs: this.switchCompactTimeoutMs })).catch(async error => { logDiag(this.env, this.ctx, { event: "model_switch_failed", thread: ns || undefined, error }); }).finally(async () => {
+      this.switchCompacting = undefined;
+      if (ns) notifyAdmin(this.env, this.ctx, { topics: ["chat"], thread: ns, actor: "thread" });
+      await this.requestPump(true).catch(() => {});
+    });
+    this.switchCompacting = job;
+    if (ns) notifyAdmin(this.env, this.ctx, { topics: ["chat"], thread: ns, actor: "thread" });
+    this.ctx.waitUntil(job); return "deferred";
   }
   private async idle({ harness, root }: Runtime): Promise<boolean> {
     if (this.switchCompacting) return false;
@@ -706,6 +718,11 @@ export class ThreadDO extends DurableObject<Env> {
   private requestPump(afterIdle = false) { return this.database.transaction(() => this.armPump(afterIdle)); }
   private async runtimeWake(wake: ReturnType<Harness["wake"]>) {
     await this.database.transaction(async () => { const at = wake.active ? Date.now() + (this.runtimeStarted ? RECOVERY_MS : 0) : wake.at; if (at === undefined) await this.ctx.storage.delete(RUNTIME_WAKE); else { await this.ctx.storage.put(RUNTIME_WAKE, at); await this.wakeBy(at); } });
+    if (this.hadCompaction && !await this.hasActiveCompactionTask()) {
+      this.hadCompaction = false;
+      const ns = await this.namespace().catch(() => "");
+      if (ns) notifyAdmin(this.env, this.ctx, { topics: ["chat"], thread: ns, actor: "thread" });
+    }
     if (!wake.active && wake.at === undefined) await this.rearmAlarm();
   }
   private rearmAlarm(): Promise<void> {
@@ -851,10 +868,13 @@ export class ThreadDO extends DurableObject<Env> {
       if (!sameSelection(desired, runtime.selection) && await this.idle(runtime) && !await isModelCallable(this.models(), runtime.selection)) { await root.configure(modelChange(desired), context); runtime.selection = desired; }
       if (await this.idle(runtime)) runtime.clearTraceBinding();
       const task = await withTraceInput(`compact:${crypto.randomUUID()}`, () => root.compact(instructions, context));
+      notifyAdmin(this.env, this.ctx, { topics: ["chat"], thread, actor: "thread" });
       this.ctx.waitUntil(harness.waitForTask(task, context).then(async r => {
         if (!sameSelection(desired, runtime.selection) && await this.idle(runtime)) { await root.configure(modelChange(desired), context); runtime.selection = desired; }
         await this.audit("session_compact", { taskId: Number(task), status: r.state.status });
-      }).catch(() => {}));
+      }).catch(() => {}).finally(() => {
+        notifyAdmin(this.env, this.ctx, { topics: ["chat"], thread, actor: "thread" });
+      }));
       return { status: "started" as const, taskId: Number(task) };
     }));
   }

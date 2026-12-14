@@ -7,7 +7,8 @@ import { defineExtension, GenerationTask, hook, ToolTask, type HookApi, type Too
 import type { Env } from "../env";
 import { withAlarmWaitObserver } from "../models/alarm";
 import { agentSearchOption, hostedSearchSteps } from "../models/hosted-search";
-import { clampCompactionContext } from "../models/switch-compact";
+import { boundCompactionResult, prepareCompactionRequest, selectCompactionModel } from "../models/switch-compact";
+import type { ModelSelection } from "../settings";
 import { logDiag } from "../shared/diagnostics";
 import { boundedText, errorSummary, redactInPlace, safeText } from "../shared/redact";
 import type { ContentBlock, ContextSnapshot, MessagePart, RequestBinding, RequestDetail, RequestRecord, RequestScope, StepItem, StepStatus, TextPart, ToolCancellationInfo, ToolTrace } from "./types";
@@ -84,7 +85,15 @@ function hasTokenDelta(event: unknown): boolean {
   return !!content && Array.isArray(content.parts) && content.parts.some(p => !!p && typeof p === "object" && ((typeof (p as Record<string, unknown>).text === "string" && ((p as Record<string, unknown>).text as string).length > 0) || "functionCall" in p));
 }
 
-export function captureModels(base: MutableModels, env: Env, ctx: Pick<DurableObjectState, "waitUntil">, scope: RequestScope, binding?: () => RequestBinding | undefined, searchEnabled?: () => boolean): MutableModels {
+export function captureModels(
+  base: MutableModels,
+  env: Env,
+  ctx: Pick<DurableObjectState, "waitUntil">,
+  scope: RequestScope,
+  binding?: () => RequestBinding | undefined,
+  searchEnabled?: () => boolean,
+  compaction?: { model?: () => ModelSelection | undefined | Promise<ModelSelection | undefined> },
+): MutableModels {
   const observe = (model: Model<Api>, context: Context, start: (notice: (e: unknown) => void, res: (r: Parameters<NonNullable<StreamOptions["onResponse"]>>[0]) => void) => AssistantMessageEventStream, purpose = scope.purpose) => {
     const startedAt = Date.now(), requestId = crypto.randomUUID();
     let reported = false, cacheReported = false, cacheWriteReported = false;
@@ -170,7 +179,21 @@ export function captureModels(base: MutableModels, env: Env, ctx: Pick<DurableOb
   const stream: MutableModels["stream"] = (m, c, o) => observe(m, c, (n, r) => base.stream<Api>(m, c, { ...o, ...search(), ...events(n, r, o) }));
   const streamSimple: MutableModels["streamSimple"] = (m, c, o) => observe(m, c, (n, r) => base.streamSimple(m, c, { ...o, ...search(), ...events(n, r, o) }));
   const complete: MutableModels["complete"] = (m, c, o) => stream(m, c, o).result();
-  const completeSimple: MutableModels["completeSimple"] = (m, c, o) => { const clamped = clampCompactionContext(m, c, o); return observe(m, clamped, (n, r) => base.streamSimple(m, clamped, { ...o, ...events(n, r, o) }), "compaction").result(); };
+  const completeSimple: MutableModels["completeSimple"] = async (m, c, o) => {
+    const loadBg = compaction?.model;
+    const bg = loadBg ? await Promise.resolve(loadBg()).catch(() => undefined) : undefined;
+    const target = await selectCompactionModel(base, m, bg, c, o);
+    const { context: preparedContext, options: rawPreparedOptions } = prepareCompactionRequest(target, c, o);
+    const { apiKey: _crossProviderKey, ...restOptions } = rawPreparedOptions;
+    const preparedOptions = target.provider !== m.provider ? restOptions : rawPreparedOptions;
+    const result = await observe(
+      target,
+      preparedContext,
+      (n, r) => base.streamSimple(target, preparedContext, { ...preparedOptions, ...events(n, r, preparedOptions) }),
+      "compaction",
+    ).result();
+    return boundCompactionResult(result);
+  };
   const overrides = { stream, streamSimple, complete, completeSimple };
   return new Proxy(base, { get(target, key) { if (Object.hasOwn(overrides, key)) return Reflect.get(overrides, key); const v = Reflect.get(target, key, target); return typeof v === "function" ? v.bind(target) : v; } });
 }

@@ -499,6 +499,8 @@ export interface D7State {
     traceIssuesOnly: boolean;
     selectedSpanId: string | null;
     turnRunning: boolean;
+    compacting: boolean;
+    switchCompacting: boolean;
     revision: number;
     historyOpen: boolean;
     historyLoading: boolean;
@@ -877,6 +879,8 @@ export function createInitialState(): D7State {
       traceIssuesOnly: false,
       selectedSpanId: null,
       turnRunning: false,
+      compacting: false,
+      switchCompacting: false,
       revision: 0,
       historyOpen: false,
       historyLoading: false,

@@ -13,8 +13,8 @@
 
 11 个模块的具体能力如下：
 
-- **「对话」**（`#v=chat`）：支持查看 `owner` 主会话与只读外部会话，并可切换查看子任务历史（含工作区模式、分支、合并与回收状态徽标）及「归档历史」分页。主会话按回合展示步骤进展卡，点击「轨迹 →」打开执行轨迹抽屉（支持「异常」筛选与「↓ OTLP」导出，详见 [架构与运行设计](ARCHITECTURE.md#5-请求追踪执行轨迹与-codemode)），附件支持原始字节下载。网页发言仅限 `owner` 会话，使用稳定 UUID 防重放。
-- **「模型」**（`#v=model`）：配置默认主对话、子任务委派与后台压缩三档模型及推理强度（使用 revision CAS 并发保护），提供预设组合切换与 `replyGuard` 防漏发开关，并支持 Codex 原生 OAuth 多账号授权、目录刷新与登出。
+- **「对话」**（`#v=chat`）：支持查看 `owner` 主会话与只读外部会话，并可切换查看子任务历史（含工作区模式、分支、合并与回收状态徽标）及「归档历史」分页。顶部状态栏实时展示「切换模型压缩中」「压缩中」「回复中」「LIVE」或「轮询」，压缩进行期间禁用重复触发按钮并在「记忆 → 会话」同步状态。主会话按回合展示步骤进展卡，点击「轨迹 →」打开执行轨迹抽屉（支持「异常」筛选与「↓ OTLP」导出，详见 [架构与运行设计](ARCHITECTURE.md#5-请求追踪执行轨迹与-codemode)），附件支持原始字节下载。网页发言仅限 `owner` 会话，使用稳定 UUID 防重放。
+- **「模型」**（`#v=model`）：配置默认主对话、子任务委派与后台压缩（`backgroundModel`）三档模型及推理强度（使用 revision CAS 并发保护），已配置的可用轻量 `backgroundModel` 在上下文适配时同时承接对话历史压缩，提供预设组合切换与 `replyGuard` 防漏发开关，并支持 Codex 原生 OAuth 多账号授权、目录刷新与登出。
 - **「用量」**（`#v=usage`）：按 `24H`、`7D`、`30D`、会话、模型、用途、状态与「异常」筛选聚合统计，展示 Token 步进波形图、模型占比分布与请求明细列表，支持按需拉取脱敏上下文快照、定位对应对话回合与导出 OTLP JSON。
 - **「IM」**（`#v=im`）：展示 `BridgeDO (IM)` 信号管线（入站触发策略、白名单门禁与 `NapCat / OneBot` 协议适配器状态）、群聊与私聊策略保存、防刷熔断解除，以及出站投递回执流与「核对」操作。
 - **「记忆」**（`#v=memory`）：分「记忆」「大脑」「承诺」「技能」「会话」五个子标签，涵盖统一长期记忆筛选、增删改、遗忘恢复与触发整理（编辑或恢复与同范围有效记忆重复时返回 `409`）、`MindDO` 自我认知与主人画像和联系人图谱、承诺待办创建与完成或取消、技能 `SKILL.md` 编辑启停与加密登录态清理，以及活跃会话与运行中子任务概览（详见 [记忆系统](MEMORY-SYSTEM.md)）。
@@ -35,7 +35,7 @@
 | --- | --- | --- |
 | 总览与健康 | `GET /admin/health`、`GET /admin/overview`、`GET /admin/logs`、`POST /admin/live/ticket`、`GET /admin/live` | 组件健康（3 秒超时降级，含 `requests`、`r2`、MCP、沙箱遥测及工作区排队与分段耗时摘要、未确认或未关闭告警计数）、全局总览、分级诊断日志（支持按 `subsystem`/`code`/`fingerprint` 筛选）及实时推送 WebSocket |
 | 用量与追踪 | `GET /admin/usage`、`GET /admin/requests`、`GET /admin/requests/:id`、`GET /admin/tools/:id` | 用量汇总、请求分页、单次模型请求详情与工具执行详情 |
-| 会话与续聊 | `GET/POST /admin/threads/:key/chat`、`GET /admin/threads/:key/history`、`GET /admin/threads/:key/progress`、`GET /admin/threads/:key/trace`、`POST /admin/threads/:key/{stop,compact,reset}`、`GET /admin/threads/:key/subagents`、`GET /admin/subagents/:id/history`、`POST /admin/subagents/:id/cancel` | 网页续聊（202 入队）、历史分页、聊天步骤进度、回合执行轨迹与子任务控制（取消子任务返回 `cancellation` 分阶段确认结论与副作用提示） |
+| 会话与续聊 | `GET/POST /admin/threads/:key/chat`、`GET /admin/threads/:key/history`、`GET /admin/threads/:key/progress`、`GET /admin/threads/:key/trace`、`POST /admin/threads/:key/{stop,compact,reset}`、`GET /admin/threads/:key/subagents`、`GET /admin/subagents/:id/history`、`POST /admin/subagents/:id/cancel` | 网页续聊（202 入队）与实时压缩态（`compacting`、`switchCompacting`）、历史分页、聊天步骤进度、回合执行轨迹与子任务控制（取消子任务返回 `cancellation` 分阶段确认结论与副作用提示） |
 | 模型与设置 | `GET/PUT /admin/settings`、`GET/PUT /admin/model`、`GET /admin/model/oauth/codex/helper.mjs`、`POST /admin/model/oauth/codex/{start,select,catalog,logout}`、`POST /admin/model/oauth/codex/bridge/{begin,complete}`、`POST /admin/send-rules/release` | 运行设置 CAS、主模型 / 子任务默认模型 / 后台模型（`backgroundModel`）选择、Codex 多账号管理、本机辅助脚本与解封发送规则 |
 | 大脑与记忆 | `GET/PUT /admin/mind/overview`、`PUT /admin/mind/{self,owner}`、`GET/POST /admin/mind/people`、`GET/POST /admin/mind/memories`、`PUT/DELETE /admin/mind/memories/:id`、`POST /admin/mind/memories/:id/restore`、`POST /admin/mind/consolidate`、`GET/POST /admin/mind/commitments`、`POST /admin/mind/commitments/:id/{complete,cancel}`、`GET /admin/mind/inbox`、`POST /admin/mind/inbox/:id/{ack,dismiss}`、`GET /admin/proposals`、`POST /admin/proposals/:id/{approve,reject}` | `MindDO` 自我认知、主人画像、联系人图谱、统一记忆增删改查/整理（整理依次执行精确去重、语义去重替代与画像合成；编辑或恢复与同范围有效记忆重复时返回 `409`）、承诺管理、外部收件箱分诊与 Tier 2 提案审批 |
 | 技能与运维 | `GET/PUT/DELETE /admin/skills[/:name]`、`POST /admin/skills/:name/{enable,disable}`、`GET /admin/skill-runtime`、`POST /admin/skill-runtime/:name/state/clear`、`GET/PUT /admin/persona`、`GET/PUT /admin/ops-settings`、`GET/PUT /admin/tool-policy`、`GET /admin/alerts`、`POST /admin/alerts/:id/{ack,resolve}`、`GET /admin/deliveries`、`POST /admin/deliveries/:id/reconcile` | 技能编辑启停与加密登录态清理、人设、运维设置、执行域与工具策略 CAS、告警确认或关闭与发送账本核对 |
