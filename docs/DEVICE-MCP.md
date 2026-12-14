@@ -1,6 +1,6 @@
 # 个人设备与持久 VM 的 Cua 接入
 
-**接入新设备**　管理员在「模型与接入 → Cua 设备」点「+ 添加桌面设备」，在待接入卡片中选择系统并把生成的命令（或在主人私聊 / 管理台主人会话通过 `codemode` 调用 `cua` 命名空间下的 `tools.cua_pair_device` 工具生成的一次性命令与二维码）交给设备用户在 Mac 终端或 Windows PowerShell 运行。刷新设备列表并在工具目录启用所需能力后，主人工作线程即可调用。VPS 首次需要安装配对组件，后续新增设备均可在管理台操作。[设备配对与 VPS 首次配置](../deploy/cua/README.md#管理台添加设备)
+**接入新设备**　管理员在「MCP → 设备」点击「+ 生成配对命令」，在待领配对券卡片中选择系统并把生成的命令（或在主人私聊 / 管理台主人会话通过 `codemode` 调用 `cua` 命名空间下的 `tools.cua_pair_device` 工具生成的一次性命令与二维码）交给设备用户在 Mac 终端或 Windows PowerShell 运行。点击右上刷新后并在「MCP → MCP」工具目录启用所需能力，主人工作线程即可调用。VPS 首次需要安装配对组件，后续新增设备均可在管理台操作。[设备配对与 VPS 首次配置](../deploy/cua/README.md#管理台添加设备)
 
 Joule 通过名为 `cua` 的反向 MCP 访问自托管的 Cua Spaces。设备卡给出名称、完整 Space ID、系统和上游报告的状态。设备卡名称默认采用 Cua 握手时读到的系统主机名。主人可在管理台设置中文或其他显示名，清空后恢复默认名称；改名不影响设备启用状态。模型先用 `list_spaces` 找到设备，再在后续调用中传回同一张卡的完整 ID。
 
@@ -13,7 +13,7 @@ Joule 通过名为 `cua` 的反向 MCP 访问自托管的 Cua Spaces。设备卡
 | `space_write` | 传入 `space`、目标绝对路径 `path` 与文本 `content`（单次 UTF-8 ≤ 256 KiB），原子覆盖写入并创建父目录 | 同上 |
 | `call_tool` | 传入 `space`、`service=driver`、Driver 工具名 `tool` 与 `arguments`。支持完整桌面查询与输入操作；返回图片会自动写入当前会话媒体库并附带 `structuredContent.imageId` / `imageIds` | 同上 |
 
-后四项沿用 Cua 原生工具名。在控制机为目标设备启用执行路由后，还需在管理台重新检测并启用对应工具。管理员可在管理台为 `call_tool` 勾选「仅允许只读桌面查询」、为 `space_job` 勾选「仅允许查询后台任务」，从而把对应工具收敛为只读；`list_spaces` 与 `list_tools` 固定只读，`space_bash` 与 `space_write` 固定读写执行。普通 QQ 群聊、外部私聊、外部邮件与被动事件回合均不开放 Cua 设备执行能力。
+后四项沿用 Cua 原生工具名。在控制机为目标设备启用执行路由后，还需在管理台「MCP → MCP」重新点击「探测」并启用对应工具。管理员可在工具列表中为 `call_tool` 与 `space_job` 切换「只读」标志，从而将其收敛为仅查询模式；`list_spaces` 与 `list_tools` 固定只读，`space_bash` 与 `space_write` 固定读写执行。普通 QQ 群聊、外部私聊、外部邮件与被动事件回合均不开放 Cua 设备执行能力。
 
 为避免把控制机（VPS）本地文件系统暴露给会话或触发上游 `local:<name>` 同名复用与递归删除子树风险，反向桥刻意不向模型开放宿主传文件工具（`upload`、`download`、`send_file`）及原生生命周期工具（`create_space`、`delete_space`、`remove_space`、`add_space` 等）。设备端回复图片时，可将结果中的 `structuredContent.imageId` 放入 `send_message.images` 回传聊天窗口。遇到执行结果未知（`outcome_unknown`），先通过查询状态确认再决定下一步，切勿盲目重复写操作。
 
@@ -27,13 +27,13 @@ Joule 通过名为 `cua` 的反向 MCP 访问自托管的 Cua Spaces。设备卡
 
 静态模式需要核对设备身份。Cua SDK 0.31.0 按主机名和端口构造 `direct:<host:port>`。同一 Relay 的多个 URL 即便路径含有不同 machine ID，在聚合目录里仍可能得到同一个 ID，后登记的设备可能覆盖原端点。每台设备需要独立且稳定的内部主机名或端口，并将该地址和允许注册的设备身份绑定。换机时先在控制机清理旧设备登记，核对新设备身份与 Space ID 后再启用。[Cua 0.31.0 的设备登记实现](https://github.com/trycua/cua/blob/cua-sdk-v0.31.0/libs/cua/crates/cua-spaces/src/spaces.rs#L1322-L1382)
 
-公网入口只接受所需的设备注册流量。设备代理路径 `/m/<machine-id>/…` 和聚合 MCP 仅能从内部访问。设备与控制端凭据分开保存，按各自身份鉴权。管理台中的「节点在线」表示反向桥已连接 Worker。设备状态和 Driver 工具目录要从对应的 Space 查询。安装步骤、按设备分配端口的示例和凭据轮换方式见[控制机部署指南](../deploy/cua/README.md)。
+公网入口只接受所需的设备注册流量。设备代理路径 `/m/<machine-id>/…` 和聚合 MCP 仅能从内部访问。设备与控制端凭据分开保存，按各自身份鉴权。管理台中的「WS 中继在线」表示反向桥已连接 Worker。设备状态和 Driver 工具目录要从对应的 Space 查询。安装步骤、按设备分配端口的示例和凭据轮换方式见[控制机部署指南](../deploy/cua/README.md)。
 
 ## 单主人接入与生产验收
 
-首次配置时，在「模型与接入 → Cua 设备」输入 VPS 桥令牌并点「启用 Cua」。页面会显示 VPS 应连接的 WSS 地址。桥使用同一枚令牌连回后，Joule 自动检测并启用设备工具。设备端登记及 VPS 配置见[部署指南](../deploy/cua/README.md#安装控制机)。
+首次配置时，在「MCP → 设备」的桌面配对卡片中输入 32～256 位 VPS 桥令牌并点击「保存桥令牌」。页面会显示 VPS 应连接的 Bridge URL（WSS 地址）。桥使用同一枚令牌连回后，Joule 自动检测并启用设备工具。设备端登记及 VPS 配置见[部署指南](../deploy/cua/README.md#安装控制机)。
 
-Cua 桌面设备与 Android ARC 设备仅服务 `owner` 与启用 `mcp_tools` 的 `autonomous` 回合，`external` 外部回合永久锁定不开放任何设备工具。`autonomous` 自主子任务仅可调用只读设备查询（`list_spaces` / `list_tools`），写入类操作须由父自主回合发起 Tier 2 审批；管理员也可在管理台为 `call_tool` 与 `space_job` 勾选只读限制。
+Cua 桌面设备与 Android ARC 设备仅服务 `owner` 与启用 `mcp_tools` 的 `autonomous` 回合，`external` 外部回合永久锁定不开放任何设备工具。`autonomous` 自主子任务仅可调用只读设备查询（`list_spaces` / `list_tools`），写入类操作须由父自主回合发起 Tier 2 审批；管理员也可在管理台为 `call_tool` 与 `space_job` 开启「只读」限制。
 
 上线前使用两个可区分的设备身份验收目录、执行与隔离。每个身份使用各自的注册令牌、设备令牌、Relay 和目录端口。协议回归可用返回不同执行结果的探针，真实 Shell/写文件/桌面操作以真实设备核验：
 

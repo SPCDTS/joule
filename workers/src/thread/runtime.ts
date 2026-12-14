@@ -25,7 +25,7 @@ import { ownerIds, scopeOf, type Target, type TurnKind } from "../policy";
 import { BASE_IDENTITY_RULE, CODEMODE_ROUTING_RULE, DELEGATION_RULE, DIGITAL_HOME_RULE, PI_SAFETY_RULE, SEND_RULE, WEB_RULE } from "../prompt";
 import { captureModels, requestTrace } from "../requests/capture";
 import type { RequestBinding } from "../requests/types";
-import { decodeFileRead, sandboxFailure, type SandboxFailure } from "../sandbox/client";
+import { decodeFileRead, extractWorkspaceSetupFailure, sandboxFailure, workspaceSetupDiagDetail, type SandboxFailure } from "../sandbox/client";
 import { workspaceExecutionEnv } from "../sandbox/execution-env";
 import { layerfsConfigured } from "../sandbox/layerfs-gateway";
 import { fileKey } from "../sandbox/object-files";
@@ -406,10 +406,16 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
         c: Context,
       ) => {
         const turnId = (await curInput(api, c).catch(() => undefined))?.turn_id ?? undefined;
+        const setup = info.code === "workspace_setup_failed" ? extractWorkspaceSetupFailure(info.error) : undefined;
         logDiag(host.env, host.ctx, {
           subsystem: "sandbox", thread: ns, ...(turnId ? { turnId } : {}),
           event: "sandbox_tool_failed", code: classifyError(info.error).code ?? info.code, error: info.error,
-          detail: { tool: info.tool, sandboxCode: info.code, ...(info.ms !== undefined ? { ms: info.ms } : {}), ...(info.sandboxId ? { sandboxId: info.sandboxId } : {}) },
+          detail: {
+            tool: info.tool, sandboxCode: info.code,
+            ...(setup ? workspaceSetupDiagDetail(setup) : {}),
+            ...(info.ms !== undefined ? { ms: info.ms } : {}),
+            ...(info.sandboxId ? { sandboxId: info.sandboxId } : {}),
+          },
         });
       };
       registry.install(createCodingExtension({

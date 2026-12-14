@@ -504,6 +504,7 @@ export function renderUsage(
     u.snapshotOpen = true;
     u.snapshotLimit = (u.snapshotLimit || 40) + 40;
     renderUsage(el, state, ctx, { totalIn, totalOut });
+    ctx.rehydrate("usage");
   });
   el.querySelectorAll<HTMLElement>("[data-req-locate]").forEach((locateEl) =>
     locateEl.addEventListener("click", (e) => {

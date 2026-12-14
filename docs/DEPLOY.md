@@ -17,7 +17,7 @@ npm run check
 
 部署必须显式选择档案。复制 `workers/deployments/example.json` 为被 Git 忽略的 `my.local.json`，填写自己的 Worker 名称、PUBLIC_ORIGIN、routes 和 R2 桶；可在 vars 中补 Gmail 推送配置，生产也可配置可选 `tail_consumers`。`production.json` 只描述本仓库既有生产实例，CI 显式选择它，既有 Worker、R2 和 DO 数据身份保持不变。新部署不能直接沿用该档案。
 
-正式部署会为档案中的 PUBLIC_ORIGIN 登记或复用 Cloudflare 私有 OAuth 客户端。首次登记需提供部署账户的 `CLOUDFLARE_ACCOUNT_ID` 和含 OAuth Clients Write 权限的 `CLOUDFLARE_API_TOKEN`。已登记的实例可以把公开的 `DEVICE_CLOUDFLARE_OAUTH_CLIENT_ID` 固定在档案 vars 中，后续发布可使用日常部署权限。生成的 `workers/wrangler.deploy.json` 含本次使用的 client ID。实例主人上线后在「模型与接入 → MCP 服务 → Cloudflare 账户管理」授权账户。保留原 OAuth 回调 `/admin/devices/cloudflare/callback` 供既有客户端使用。主人会话可查询授权范围内的 DNS、Tunnel、Workers 与 R2 摘要。创建 DNS 记录、R2 桶或清缓存由主人在管理台逐项批准。
+正式部署会为档案中的 PUBLIC_ORIGIN 登记或复用 Cloudflare 私有 OAuth 客户端。首次登记需提供部署账户的 `CLOUDFLARE_ACCOUNT_ID` 和含 OAuth Clients Write 权限的 `CLOUDFLARE_API_TOKEN`。已登记的实例可以把公开的 `DEVICE_CLOUDFLARE_OAUTH_CLIENT_ID` 固定在档案 vars 中，后续发布可使用日常部署权限。生成的 `workers/wrangler.deploy.json` 含本次使用的 client ID。实例主人上线后在「MCP → Cloudflare」授权账户。保留原 OAuth 回调 `/admin/devices/cloudflare/callback` 供既有客户端使用。主人会话可查询授权范围内的 DNS、Tunnel、Workers 与 R2 摘要。创建 DNS 记录、R2 桶或清缓存由主人在管理台逐项批准。
 
 `npm run deploy -- deployments/my.local.json` 会合并基础配置生成被 Git 忽略的 `workers/wrangler.deploy.json`，然后调用 Wrangler。漏填档案或保留示例域名会在联网前失败。不要手改生成文件或删迁移。
 
@@ -28,13 +28,13 @@ npm run check
 1. 在 Cloudflare Email Service 为选定域名接入 Email Routing 和 Email Sending，并按控制台提示验证 DNS。已有其他邮箱服务的域名应先核对 MX 记录。[接入收信](https://developers.cloudflare.com/email-service/get-started/route-emails/) · [接入发信](https://developers.cloudflare.com/email-service/get-started/send-emails/)
 2. 在 GitHub 的 `workers` 部署环境设置变量 `MAIL_DOMAIN`（例如 `mail.example.com`）和 `MAIL_ZONE_ID`（所属 DNS 区域的 ID）。本地部署也可在部署档案的 `vars` 中填写。部署脚本根据实际 Worker 名称配置路由目标，并添加 `MAILER` 发信绑定。
 3. 创建仅限目标 Zone、具有 **Email Routing Rules Write** 权限的 API 令牌，在 Joule Worker 的 Secrets 中保存为 `MAIL_ROUTING_TOKEN`。此令牌用于管理员点击创建时登记精确地址规则。[路由 API](https://developers.cloudflare.com/api/resources/email_routing/subresources/rules/methods/create/)
-4. 完成部署后，进入「任务与事件 → Joule 邮箱」，填写邮箱名称并点击「创建邮箱」。之后每个新地址均在此创建。Workers Free 可主动发给账号内已验证的目的地址，主动发给其他收件人需要 Workers Paid。[套餐说明](https://developers.cloudflare.com/email-service/platform/pricing/)
+4. 完成部署后，进入「事件源 → Joule 邮箱」，填写邮箱前缀并点击「+」创建邮箱。之后每个新地址均在此创建。Workers Free 可主动发给账号内已验证的目的地址，主动发给其他收件人需要 Workers Paid。[套餐说明](https://developers.cloudflare.com/email-service/platform/pricing/)
 
 ## 连接主人的 Outlook 邮箱
 
 1. 在 Microsoft Entra 的「应用注册」中新建应用。若选择「任何组织目录中的账户和个人 Microsoft 账户」，使用默认登录入口即可。若选择仅个人 Microsoft 账户（Outlook.com 或 Hotmail），将 Worker 的 `OUTLOOK_TENANT_ID` 设为 `consumers`；组织单租户应用则填该组织的目录（租户）ID。在「身份验证」添加 **Web** 平台，重定向 URI 精确填写 `https://<PUBLIC_ORIGIN 的主机名>/admin/`，保留末尾斜杠。使用授权码流程与 PKCE。[注册应用](https://learn.microsoft.com/entra/identity-platform/quickstart-register-app)
 2. 在「API 权限」选择 Microsoft Graph **委托权限**。申请 `User.Read` 核验本人邮箱、`Mail.Read` 读取收件箱、`Mail.Send` 从本人地址发送；登录时还会请求 `offline_access` 以便后台续期。组织禁用了用户同意时，由租户管理员批准。此集成绑定一个主人邮箱。[Graph 权限](https://learn.microsoft.com/graph/permissions-reference)
-3. 在「证书和密码」创建客户端密码。对目标 Worker 分别执行 `npx wrangler secret put OUTLOOK_CLIENT_ID --config wrangler.deploy.json` 和 `npx wrangler secret put OUTLOOK_CLIENT_SECRET --config wrangler.deploy.json`，按提示粘贴应用程序（客户端）ID 和密码的**值**。需要指定登录入口时，同样用 `wrangler secret put OUTLOOK_TENANT_ID --config wrangler.deploy.json` 设置。沿用当前 `OAUTH_STORE_KEY`。应用凭据齐全后，「任务与事件 → 事件来源」显示 Outlook。
+3. 在「证书和密码」创建客户端密码。对目标 Worker 分别执行 `npx wrangler secret put OUTLOOK_CLIENT_ID --config wrangler.deploy.json` 和 `npx wrangler secret put OUTLOOK_CLIENT_SECRET --config wrangler.deploy.json`，按提示粘贴应用程序（客户端）ID 和密码的**值**。需要指定登录入口时，同样用 `wrangler secret put OUTLOOK_TENANT_ID --config wrangler.deploy.json` 设置。沿用当前 `OAUTH_STORE_KEY`。应用凭据齐全后，「事件源 → 来源」显示 Outlook。
 4. 点击「连接 Outlook」，用希望作为发件人的账号登录并同意授权。返回管理台核对显示的发件地址。令牌加密保存在 EventsDO，重新授权限于最初绑定的账号。
 
 首次同步按绑定时间忽略历史邮件；已有 Cron 每五分钟拉取收件箱增量。可以在主人私聊中让 Joule 使用 Outlook 地址发新邮件，或回复最近提醒中的原件。暂停事件来源只暂停收信分诊。发信结果为「已受理」表示 Microsoft 已接受提交；已受理回执保留 30 天。结果待核实的发送标识会继续保留，请先查该账号的「已发送邮件」。授权失效时，管理台会标记降级，并按主人告警设置投递提醒；重新授权后自动关闭对应告警。[增量同步](https://learn.microsoft.com/graph/delta-query-messages) · [Graph 发信](https://learn.microsoft.com/graph/api/user-sendmail)
@@ -44,10 +44,10 @@ npm run check
 私有配置不进入 Git。`.env.example` 只列上传脚本使用的配置名；真实 `.env`、`secrets/` 继续由 Git 忽略。
 
 - 管理台登录使用 `ADMIN_TOKEN`，加密保存 OAuth 凭据使用 `OAUTH_STORE_KEY`。
-- 接入 QQ 时配置 `NAPCAT_TOKEN` 和 `QQ_OWNER`。两项都留空且无连接时，管理台显示「QQ 未配置」，QQ 不影响整体健康状态。
+- 接入 QQ 时配置 `NAPCAT_TOKEN` 和 `QQ_OWNER`。两项都留空且无连接时，管理台显示「IM 未配置」，QQ 通道不影响整体健康状态。
 - 模型：DeepSeek 使用 `DEEPSEEK_API_KEY`，Gemini 使用 `GEMINI_API_KEY`；ChatGPT 订阅在管理台用一次性本机助手完成 Codex 原生授权。流程与诊断见 [模型与登录](../workers/README.md#模型与-chatgpt-登录)。
 - Gmail：按需提供 `GMAIL_CLIENT_ID`、`GMAIL_CLIENT_SECRET`、`GMAIL_REFRESH_TOKEN`，推送来源配置在 Wrangler vars。
-- LayerFS 持久化工作区（可选）：如需启用 `storage="layerfs"` 工作区，需先部署绑定相同 R2 桶的 `layerfs-store-worker` 并在 `deployments/<档案>.json` 的 `services` 中绑定 `LAYERFS_STORE`，同时配置相同口令 `LAYERFS_STORE_TOKEN`（与 `layerfs-store-worker` 的 `LAYERFS_AUTH_TOKEN` 一致）及 `LAYERFS_SIGNING_KEY`；单工作区存储上限默认 1 GiB，可通过 `LAYERFS_MAX_BYTES` 调整。
+- LayerFS 持久化工作区（可选）：如需启用 `storage="layerfs"` 工作区，需先部署绑定相同 R2 桶的 `layerfs-store-worker` 并在 `deployments/<档案>.json` 的 `services` 中绑定 `LAYERFS_STORE`，同时配置相同口令 `LAYERFS_STORE_TOKEN`（与 `layerfs-store-worker` 的 `LAYERFS_AUTH_TOKEN` 一致）及 `LAYERFS_SIGNING_KEY`；单工作区存储上限默认 1 GiB，可通过 `LAYERFS_MAX_BYTES` 调整。版本配套与旧对象升级边界见 [LayerFS 存储服务与升级条件](#layerfs-存储服务与升级条件)。
 - MCP：默认服务目录为空，全局限额位于 `workers/src/mcp/config.ts`（`DEFAULT_MCP_LIMITS`）。已有 Registry 中保存的服务与凭据不会被新部署覆盖；新实例通过主人会话或管理台接入，Token 加密保存在 Registry，无需逐个上传 Cloudflare Secret。见 [动态 MCP 接入](MCP-SETUP.md)；Workshop 本机连接见 [本机说明](WORKSHOP-LOCAL.md)。
 
 批量上传脚本会校验两项 QQ 配置。接入 QQ 时，在仓库根目录准备好 `.env` 和私有 `secrets/` 目录，使用 Bash、Node.js 和已登录的 Wrangler 执行 `bash workers/scripts/put-secrets.sh deployments/my.local.json`。脚本仅在本机密钥文件缺失时生成管理员口令和 OAuth 加密密钥，并通过标准输入上传。
@@ -55,6 +55,14 @@ npm run check
 未接入 QQ 时，在 `workers/` 目录执行 `node scripts/deploy.mjs deployments/my.local.json --prepare-only` 生成部署配置，核对 Worker 名称后用 `npx wrangler secret put <名称> --config wrangler.deploy.json` 逐项设置密钥。所有凭据操作都要显式指向同一档案。不要覆盖既有 `OAUTH_STORE_KEY`，否则已有凭据无法解密。
 
 NapCat 独立运行，在其反向 WebSocket 客户端中配置 `wss://<Worker 域名>/onebot` 和相同的 `NAPCAT_TOKEN`。图片回传设置见 [云端功能与契约](CLOUD-PARITY.md#31-私有媒体与-napcat-附件回传)。仓库不再负责启动或重建 NapCat 容器。
+
+## LayerFS 存储服务与升级条件
+
+`layerfs-store-worker`（Durable Object 类 `LayerfsStoreDO`）与客户端同步逻辑位于独立仓库 [SPCDTS/layerfs](https://github.com/SPCDTS/layerfs)。Joule 本仓的 [LayerFS 沙箱镜像](../workers/sandbox/Dockerfile.layerfs) 默认构建参数校验并下载 `v2.0.0-cf.1` 发布包。部署或升级 LayerFS 时，沙箱镜像内置客户端须与目标环境 `layerfs-store-worker` 的提交或发布版本匹配，并按以下条件区分工作区存储对象：
+
+- **新建工作区与全新存储对象**：在空 R2 前缀和尚未初始化的 `LayerfsStoreDO` 存储对象上，可直接配套部署新版本（例如基于 `SPCDTS/layerfs` 提交 `b948a70e`）的客户端镜像与同提交 `layerfs-store-worker`。首次初始化将按新版表结构创建 `"commit"` 表的 `caller` 列，无需迁移存量结构。在存储服务完成存量升级迁移前，任何跨版本测试或新版验证都必须使用新建工作区与全新存储对象及独立前缀，不能接入旧存储对象。
+- **复用由 `v2.0.0-cf.1` 初始化的旧存储对象**：由 `v2.0.0-cf.1`（提交 `dad89e87`）初始化的存储对象在 `"commit"` 表中使用 `author` 列，历史 `change_log` 与已生成的 R2 快照也保存 `"author"` 字段，且两版均声明 `schema_version = 1`。因此，仅重放新版 `CREATE TABLE IF NOT EXISTS` 不会改名旧列。在 `SPCDTS/layerfs` 存储服务尚未实现幂等升级迁移并完成「旧版写入历史、升级同一存储对象后读取与增量提交、重启校验」验收前，禁止用 `b948a70e` 客户端或未带迁移的存储服务复用旧存储对象。
+- **跨版本升级实现与回滚边界**：存储服务升级需同时覆盖三处兼容处理，才能让旧工作区平滑接入新版客户端。第一，把 `"commit"` 表的 `author` 列幂等重命名为 `caller`；第二，兼容转换或补齐既有 `change_log` 中的 `"author"` 为 `"caller"`；第三，对已生成的旧 R2 快照按迁移后的状态刷新，避免客户端冷重启重建本地缓存时因缺少 `caller` 导致身份校验失败。一旦旧存储对象向 `caller` 结构完成迁移，不可将 `layerfs-store-worker` 或客户端直接回滚到未改造的 `v2.0.0-cf.1` 继续读写同一存储对象。需要保留无损回退路径时，应新建隔离工作区与全新存储对象进行验证，不要原地改写既有旧对象。
 
 ## 发布
 
@@ -131,6 +139,6 @@ Windows Sandbox 沿用原 Windows MCP 服务与任务账本。[WSB 配置](WINDO
 
 线上验收使用测试环境当前选用的模型，会消耗该账号的额度。使用 ChatGPT 订阅时，先为测试 Worker 单独配置 `OAUTH_STORE_KEY`，再从测试管理台按[模型与 ChatGPT 登录](../workers/README.md#模型与-chatgpt-登录)完成授权并选择模型。部署脚本不生成此密钥。已有实例请保留原值，否则已保存的凭据将无法解密。模型不可用时，对话与容器交付用例会失败，其余用例照常验证。
 
-测试环境默认不接入 QQ。`NAPCAT_TOKEN` 和 `QQ_OWNER` 均为空且无连接时，健康报告中的 `components.bridge` 为 `unconfigured`。邮箱、设备和 GitHub App 的真实账户接入另行配置。恢复旧版本时，可在专用分支用常规回退提交重新发布，再核对浏览器报告。
+测试环境默认不接入 QQ。`NAPCAT_TOKEN` 和 `QQ_OWNER` 均为空且无连接时，健康报告中的 `components.bridge` 为 `unconfigured`。邮箱、设备和 GitHub App 的真实账户接入另行配置。恢复旧版本时，可在专用分支用常规回退提交重新发布，再核对浏览器报告。若在测试环境验证新版 LayerFS 镜像与存储服务，须遵循 [LayerFS 存储服务与升级条件](#layerfs-存储服务与升级条件) 中的新建对象隔离与回滚边界。
 
 已有部署可独立复验。把要核对的部署 SHA 写入 `JOULE_E2E_COMMIT`，在本机环境提供 `STAGING_ADMIN_TOKEN`，然后运行 `npm run e2e:staging`。浏览器依赖与覆盖范围见[端到端验证](EVAL.md#浏览器端到端验证)。

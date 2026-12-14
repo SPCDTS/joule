@@ -4,7 +4,7 @@ import { FILE_MAX_BYTES } from "../media/model";
 import { scopePrefix } from "../media/repository";
 import { classifyError } from "../shared/diagnostics";
 import { sha256Hex } from "../shared/hash";
-import { isUnexpectedSandboxFailure, OUT_ROOT, relativeSandboxPath, SandboxError, sandboxFailure, sandboxPath, SCRATCH_ROOT, WORKSPACE_ROOT, workspaceRootFor, type ExecResult, type ExportedOutput, type FileEdit, type LayerfsMountConfig, type ReadResult, type SandboxClient, type SandboxFailure, type ScratchStamp, type SkillDirPackage, type WorkspaceStorageKind } from "./client";
+import { extractWorkspaceSetupFailure, isUnexpectedSandboxFailure, OUT_ROOT, relativeSandboxPath, SandboxError, sandboxFailure, sandboxPath, SCRATCH_ROOT, WORKSPACE_ROOT, workspaceRootFor, workspaceSetupDiagDetail, type ExecResult, type ExportedOutput, type FileEdit, type LayerfsMountConfig, type ReadResult, type SandboxClient, type SandboxFailure, type ScratchStamp, type SkillDirPackage, type WorkspaceStorageKind } from "./client";
 
 export const SCRATCH_TTL_MS = 48 * 3600_000;
 const SCRATCH_MAX_BYTES = 32 * 1024 * 1024, SCRATCH_MAX_FILES = 5000, OUT_MAX_FILES = 10, OUT_MAX_TOTAL_BYTES = 20 * 1024 * 1024;
@@ -60,7 +60,11 @@ export class WorkspaceManager {
     if (!isUnexpectedSandboxFailure(effective)) return;
     // Prefer classified platform/SQLite code (e.g. sqlite_constraint, r2_error) so "sandbox_error" / "persistence_failed" never shadows the real cause.
     const code = classifyError(error).code ?? effective;
-    this.diag({ level: "error", event: "workspace_op_failed", stage, error, code, detail: { op, sandboxCode: effective } });
+    const setup = effective === "workspace_setup_failed" ? extractWorkspaceSetupFailure(error) : undefined;
+    this.diag({
+      level: "error", event: "workspace_op_failed", stage, error, code,
+      detail: { op, sandboxCode: effective, ...(setup ? workspaceSetupDiagDetail(setup) : {}) },
+    });
   }
   serial<T>(work: () => Promise<T>): Promise<T> { const p = this.queue.then(work, work); this.queue = p.catch(() => undefined); return p; }
   private ensureTables() {
@@ -158,15 +162,24 @@ export class WorkspaceManager {
     this.hydrated = false;
     if (timer) await timer.measure("reset", this.deps.resetRuntime);
     else await this.deps.resetRuntime();
-    if (this.mode() === "layerfs") {
-      if (!this.deps.layerfsConfig || !this.deps.runtime.layerfsMount) throw new Error("layerfs_unconfigured");
-      if (timer) {
-        const config = await timer.measure("credentials", this.deps.layerfsConfig);
-        const result = await timer.measure("mount", () => this.deps.runtime.layerfsMount!({ ...config, timing: true }));
-        if (result.timing) timer.sample.helper = result.timing;
-      } else await this.deps.runtime.layerfsMount(await this.deps.layerfsConfig());
+    try {
+      if (this.mode() === "layerfs") {
+        if (!this.deps.layerfsConfig || !this.deps.runtime.layerfsMount) throw new Error("layerfs_unconfigured");
+        if (timer) {
+          const config = await timer.measure("credentials", this.deps.layerfsConfig);
+          const result = await timer.measure("mount", () => this.deps.runtime.layerfsMount!({ ...config, timing: true }));
+          if (result.timing) timer.sample.helper = result.timing;
+        } else await this.deps.runtime.layerfsMount(await this.deps.layerfsConfig());
+      }
+      else await this.restoreScratchOnBoot();
+    } catch (error) {
+      if (timer?.sample.failedAt === "mount") {
+        const failure = extractWorkspaceSetupFailure(error);
+        if (failure) timer.sample.setupFailure = failure;
+      }
+      if (this.mode() === "layerfs") await this.deps.resetRuntime().catch(() => {});
+      throw error;
     }
-    else await this.restoreScratchOnBoot();
     this.hydrated = true;
   }
   private async collectExecOutputs(exec: ExecResult): Promise<ExecResult> {

@@ -70,7 +70,7 @@ ScheduleDO 管理定时规则、下次触发和运行状态；EventsDO 管理外
 
 `sandbox/Dockerfile` 与 `sandbox/Dockerfile.layerfs` 属于当前 Cloudflare 部署：前者为默认 `scratch` 模式，后者额外集成 LayerFS FUSE 客户端（仅在工作区切换或创建为 `layerfs` 时使用）。SandboxDO 按需启动容器，通过原生 `container.exec` 调用 `/opt/sandbox/runtime.mjs`，并经 `@cloudflare/sandbox` 的 `Files`（`sandbox-shim`）操作文件；执行命令的用户为 sandbox（uid 1000）。`bash` 默认 60 秒、最长 120 秒（子任务委派最长 60 秒），stdout / stderr 各保留末尾 64 KiB。镜像含 Python、Node、Git 和 curl，具体版本及软件以 Dockerfile 为准。
 
-测试环境使用独立的 LayerFS 存储服务和测试桶，部署前按[线上测试环境](../docs/DEPLOY.md#线上测试环境)配置两项测试专用密钥。测试档案设置 `SANDBOX_SCRATCH_INSTANCE=basic`，新启动的 scratch 与 LayerFS 都使用 `basic`。测试镜像从固定的 fork 提交构建 LayerFS 客户端和 daemon。生产档案保留 scratch 的 `lite` 默认值和 LayerFS 发布包。测试档案还设置 `SANDBOX_COLD_TIMING=1`，通过已鉴权的工作区摘要返回最近一次 [LayerFS 冷启动计时](../docs/ADMIN-CONSOLE.md#layerfs-冷启动计时)。
+测试环境使用独立的 LayerFS 存储服务和测试桶，部署前按[线上测试环境](../docs/DEPLOY.md#线上测试环境)配置两项测试专用密钥。测试档案设置 `SANDBOX_SCRATCH_INSTANCE=basic`，新启动的 scratch 与 LayerFS 都使用 `basic`。测试镜像从固定的 fork 提交构建 LayerFS 客户端和 daemon。生产档案保留 scratch 的 `lite` 默认值和 LayerFS 发布包。测试档案还设置 `SANDBOX_COLD_TIMING=1`，通过已鉴权的工作区摘要返回最近一次 [LayerFS 冷启动计时](../docs/ADMIN-CONSOLE.md#layerfs-冷启动计时)。管理员可在 staging 新建隔离工作区时[验证一次挂载失败](../docs/ADMIN-CONSOLE.md#在-staging-验证挂载失败)。
 
 主人可以在 Code Mode 中调用 `sandbox_list({})` 查看默认工作区 ID 和已分配资源，用 `sandbox_create({label?,storage?})` 创建新的独立工作区（`scratch` 为 48 小时 `/scratch`，`layerfs` 为永久 `/workspace`），任务完成后用 `sandbox_delete({sandboxId})` 回收释放配额；管理台「沙箱」模块也可直接切换沙箱工作区与存储模式、清空 `/scratch` 或触发 LayerFS 存储回收，并在线预览、编辑或上传 `r2://home/` 持久文件。
 
@@ -80,12 +80,12 @@ ScheduleDO 管理定时规则、下次触发和运行状态；EventsDO 管理外
 
 ## 验证
 
-从仓库根运行 `npm run check`，会依次执行：
+从仓库根运行 `npm run check`，由 `scripts/run-check.mjs` 先构建管理台资源与 `runner` 产物，再并行执行：
 
 1. `workers`（服务端与浏览器端）与 `runner` 的 TypeScript 类型检查。
 2. `npm run test:ci`（仓库脚本单测与测试卫生门禁）。
-3. `vitest run`，覆盖 `node` 池纯逻辑与 `workers` 池 Worker / DO 业务与权限（本机默认 2 并发，CI 3 并发）。
+3. `vitest run`，覆盖 `node` 池纯逻辑与 `workers` 池 Worker / DO 业务与权限（本机按 CPU 自适应 2～6 并发，可用 `VITEST_MAX_WORKERS` 覆盖，CI 3 并发）。
 4. `npm run test:node`，运行 `workers/test/*.node.mjs`（管理台 UI、部署配置、沙箱脚本与登录助手等）与 `runner` 测试。
-5. `runner` 构建（guest 执行器、WSB 启动助手与 Cua 反向桥）及 Wrangler 默认开发配置（`wrangler.jsonc`）与 `tail-consumer` 的 dry-run 打包检查，不发布容器。
+5. Wrangler 默认开发配置（`wrangler.jsonc`）与 `tail-consumer` 的 dry-run 打包检查，不发布容器。
 
 `vitest.config.ts` 通过 `@cloudflare/vitest-plugin`（`wrangler.test.jsonc`）运行 `workers` 池以匹配部署兼容日期。锁文件中的运行时版本保持原样；更换测试工具版本需要单独验证。CI 使用 Ubuntu 与 Node.js 24。

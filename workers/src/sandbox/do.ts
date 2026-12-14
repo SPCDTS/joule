@@ -7,11 +7,11 @@ import { TokenVault } from "../shared/crypto";
 import { publicOrigin } from "../mcp/config";
 import { logDiag } from "../shared/diagnostics";
 import { SkillStateManager, type SkillBashInput, type SkillRunOutcome, type SkillStateSummary } from "../skill-runtime/state";
-import { classifyContainerExit, workspaceInstanceFor, workspaceRootFor, type ExecResult, type ExportedOutput, type FileEdit, type ReadResult, type WorkspaceStorageKind } from "./client";
+import { classifyContainerExit, SandboxError, workspaceInstanceFor, workspaceRootFor, type ExecResult, type ExportedOutput, type FileEdit, type ReadResult, type WorkspaceStorageKind } from "./client";
 import { computeLayerfsUsage, deleteLayerfsObjects, layerfsConfigured, layerfsMaxBytes, layerfsStoreFetch, layerfsStoreKey, mintLayerfsCredentials } from "./layerfs-gateway";
 import { nativeSandboxClient } from "./native";
 import { ObjectFiles, persistentFileKey, temporaryFileRef } from "./object-files";
-import type { ColdStart } from "./startup";
+import { layerfsColdTimingEnabled, type ColdStart } from "./startup";
 import { WorkspaceManager, type ScratchStatus, type WorkspaceOperation, type WorkspaceRunResult } from "./workspace";
 
 export type SandboxStatus = "running" | "stopped" | "unavailable";
@@ -71,8 +71,10 @@ export class SandboxDO extends DurableObject<Env> {
   });
   // 工作区独占的最近一次样本，仅供管理台查询。重置容器后保留，DO 被驱逐时释放。
   private lastColdStart?: ColdStart;
+  // 仅管理台创建测试资源时可设置。探针只影响此 DO 的首次挂载，不写入持久化状态。
+  private mountProbeUntil = 0;
   private readonly workspace = new WorkspaceManager({
-    onColdStart: this.env.SANDBOX_COLD_TIMING === "1" && this.env.PUBLIC_ORIGIN === "https://joule-staging.spcdts.dev"
+    onColdStart: layerfsColdTimingEnabled(this.env)
       ? sample => { this.lastColdStart = sample; } : undefined,
     workspace: `workspace:${this.ctx.id.toString()}`, bucket: this.env.ASSETS, storage: this.ctx.storage, runtime: this.client,
     storageMode: () => this.currentStorage,
@@ -81,7 +83,9 @@ export class SandboxDO extends DurableObject<Env> {
       const origin = publicOrigin(this.env.PUBLIC_ORIGIN);
       if (!origin) throw new Error("layerfs_unconfigured");
       const creds = await mintLayerfsCredentials({ signingKey: this.env.LAYERFS_SIGNING_KEY.trim(), storeKey: this.layerfsKey(), origin });
-      return { ...creds, project: "workspace", branch: "work" };
+      const probe = this.mountProbeUntil > Date.now() && layerfsColdTimingEnabled(this.env);
+      this.mountProbeUntil = 0;
+      return { ...creds, project: "workspace", branch: "work", ...(probe ? { invalidMountBranch: true } : {}) };
     },
     purgeLayerfs: async () => {
       const storeKey = this.layerfsKey();
@@ -126,13 +130,15 @@ export class SandboxDO extends DurableObject<Env> {
   private container(): Container { const c = this.ctx.container; if (!c) throw new Error("sandbox_unavailable"); return c; }
   private layerfsKey(): string { return layerfsStoreKey(`workspace:${this.ctx.id.toString()}`); }
   async storageMode(): Promise<WorkspaceStorageKind> { return this.currentStorage; }
-  async setStorageMode(next: WorkspaceStorageKind): Promise<{ storage: WorkspaceStorageKind; reset: boolean }> {
+  async setStorageMode(next: WorkspaceStorageKind, probe = false): Promise<{ storage: WorkspaceStorageKind; reset: boolean }> {
     if (next !== "scratch" && next !== "layerfs") throw new Error("invalid_request");
+    if (probe && (next !== "layerfs" || !layerfsColdTimingEnabled(this.env))) throw new Error("invalid_request");
     if (next === "layerfs" && !layerfsConfigured(this.env)) throw new Error("layerfs_unconfigured");
     if (next === this.currentStorage) return { storage: next, reset: false };
     const { reset } = await this.workspace.switchStorage(async () => {
       this.ctx.storage.sql.exec("INSERT INTO workspace_config(id, storage) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET storage=excluded.storage", next);
       this.currentStorage = next;
+      this.mountProbeUntil = probe ? Date.now() + 120_000 : 0;
       this.lastColdStart = undefined;
     });
     await this.reconcileAlarm();
@@ -222,7 +228,15 @@ export class SandboxDO extends DurableObject<Env> {
   }
   run(input: { operationId: string; operation: WorkspaceOperation }): Promise<WorkspaceRunResult> {
     return this.trackActivity(async () => {
-      const out = await this.workspace.run(input);
+      let out: WorkspaceRunResult;
+      try {
+        out = await this.workspace.run(input);
+      } catch (error) {
+        if (error instanceof SandboxError && error.issues !== undefined) {
+          throw new Error(`${error.message}:${JSON.stringify(error.issues)}`);
+        }
+        throw error;
+      }
       if (input.operation.kind === "exec" && out.status === "committed" && "stdout" in out.result) {
         const timedOut = Boolean(out.result.timedOut), oomKilled = Boolean(out.result.oomKilled), now = Date.now();
         this.ctx.waitUntil(this.updateTelemetry(t => ({
@@ -279,6 +293,7 @@ export class SandboxDO extends DurableObject<Env> {
   clearScratch() { return this.workspace.clearScratch(); }
   async purge(): Promise<{ clearedScratch: boolean; reset: boolean; deletedObjects: number }> {
     const ws = await this.workspace.purge();
+    this.mountProbeUntil = 0;
     this.lastColdStart = undefined;
     const obj = await this.objects.deleteAll();
     return { ...ws, deletedObjects: obj.deleted };

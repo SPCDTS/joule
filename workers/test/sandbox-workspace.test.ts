@@ -1,7 +1,7 @@
 import { abortAllDurableObjects, env, evictDurableObject, reset, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { normalizeToolPath, sandboxPath } from "../src/sandbox/client";
+import { normalizeToolPath, parseWorkspaceSetupFailure, SandboxError, sandboxPath } from "../src/sandbox/client";
 import { nativeSandboxClient, type NativeContainer, type NativeFiles } from "../src/sandbox/native";
 import { ObjectFiles, cleanupTemporaryObjects, persistentFileKey, temporaryFileRef } from "../src/sandbox/object-files";
 import { SandboxDO, createWorkspaceAdminApi } from "../src/sandbox/do";
@@ -494,6 +494,7 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     await runInDurableObject(sbx, async inst => {
       const deps = (inst as unknown as { workspace: { deps: Record<string, unknown> } }).workspace.deps;
       expect(deps.onColdStart).toBeUndefined();
+      await expect(inst.setStorageMode("layerfs", true)).rejects.toThrow("invalid_request");
       deps.onColdStart = (t: typeof samples[number]) => samples.push(t);
     });
 
@@ -549,6 +550,8 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
       body: body === undefined ? undefined : JSON.stringify(body),
     }), lfsEnv);
 
+    const probeUrl = "/admin/threads/owner/workspace/resources?layerfsProbe=invalid-branch";
+    expect((await adminLfsFetch("POST", probeUrl, { storage: "layerfs" })).status).toBe(400);
     const createdLfsRes = await adminLfsFetch("POST", "/admin/threads/owner/workspace/resources", { label: "持久工程", storage: "layerfs" });
     expect(createdLfsRes.status).toBe(201);
     const createdLfs = await createdLfsRes.json() as { id: string; name: string; storage?: string };
@@ -574,6 +577,21 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     expect(await switchedRes.json()).toEqual({ storage: "scratch", reset: false });
     expect((await env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner").get("owner", createdLfs.id))?.storage).toBe("scratch");
     expect((await adminLfsFetch("POST", `/admin/threads/owner/workspace/gc?sandboxId=${encodeURIComponent(createdLfs.id)}`, {})).status).toBe(200);
+
+    // 单次测试故障只在已开启采集的 staging 发给首次挂载。
+    await runInDurableObject(env.SANDBOX.getByName(createdLfs.name), async inst => {
+      const harness = inst as unknown as { env: Record<string, unknown>; workspace: { deps: { layerfsConfig(): Promise<{ invalidMountBranch?: boolean; branch?: string }> } } };
+      const old = { PUBLIC_ORIGIN: harness.env.PUBLIC_ORIGIN, SANDBOX_COLD_TIMING: harness.env.SANDBOX_COLD_TIMING };
+      try {
+        Object.assign(harness.env, { PUBLIC_ORIGIN: "https://joule-staging.spcdts.dev", SANDBOX_COLD_TIMING: "0" });
+        await expect(inst.setStorageMode("layerfs", true)).rejects.toThrow("invalid_request");
+        harness.env.SANDBOX_COLD_TIMING = "1";
+        await inst.setStorageMode("layerfs", true);
+        expect(await harness.workspace.deps.layerfsConfig()).toMatchObject({ invalidMountBranch: true, branch: "work" });
+        expect(await harness.workspace.deps.layerfsConfig()).not.toHaveProperty("invalidMountBranch");
+        await inst.setStorageMode("scratch");
+      } finally { Object.assign(harness.env, old); }
+    });
 
     // 4. Verify normalizeToolPath, qq_attachment, and inspectWorkspaceSkill accept relative and /workspace paths
     expect(normalizeToolPath("in/a.bin")).toBe("in/a.bin");
@@ -1041,5 +1059,170 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     };
     expect(harnessCheck).toMatchObject({ hasStdout: true, hasHeader: true, hasTail: true });
     expect(harnessCheck.lines).toBeGreaterThan(2000);
+  });
+
+  it("distinguishes workspace_setup_failed, persistence_failed, and operation_unknown through SandboxDO, coding tools, model outputs, and ops_logs", async () => {
+    const cold: import("../src/sandbox/startup").ColdStart[] = [];
+    let mountBehavior: "fail_mount" | "ok" = "fail_mount";
+    let execBehavior: "ok" | "unavailable" = "ok";
+    let commitBehavior: "ok" | "fail" = "ok";
+    let fakeReady = false;
+    const execCalls: string[] = [];
+    const encoder = new TextEncoder();
+
+    const setupFailure = {
+      failedStep: "mount" as const,
+      lastCompletedStep: "branch" as const,
+      errorClass: "cli_unavailable" as const,
+      exitCode: 125,
+      ms: 2643,
+      steps: [
+        { step: "prepare" as const, status: "ok" as const, ms: 3 },
+        { step: "home" as const, status: "ok" as const, ms: 5 },
+        { step: "machine" as const, status: "ok" as const, ms: 12 },
+        { step: "connect" as const, status: "ok" as const, ms: 120 },
+        { step: "attach" as const, status: "ok" as const, ms: 35 },
+        { step: "project" as const, status: "skipped" as const, ms: 0 },
+        { step: "branch" as const, status: "ok" as const, ms: 60 },
+        { step: "mount" as const, status: "failed" as const, ms: 2408 },
+      ],
+    };
+
+    // 1. nativeSandboxClient strips malformed/leaky issues at boundary while preserving valid setup failures
+    const badClient = nativeSandboxClient({
+      container: async () => ({
+        exec: async () => ({
+          output: async () => ({
+            exitCode: 1,
+            stdout: encoder.encode(JSON.stringify({ error: "workspace_setup_failed", issues: { ...setupFailure, stderr: "https://secret.test/token=abc" } })),
+            stderr: new Uint8Array(),
+          }),
+        }) as unknown as Awaited<ReturnType<NativeContainer["exec"]>>,
+      }),
+    });
+    await expect(badClient.layerfsMount!({
+      storeBaseUrl: "https://e.test/_internal/layerfs", storeKey: "0".repeat(32), r2Endpoint: "https://r2.test", r2Bucket: "b", r2Prefix: "p",
+      storeToken: "t", r2AccessKey: "k", r2SecretKey: "s",
+    })).rejects.toMatchObject({ message: "workspace_setup_failed", issues: undefined });
+    expect(parseWorkspaceSetupFailure({ ...setupFailure, extra: "leak" })).toBeUndefined();
+
+    await runInDurableObject(env.SANDBOX.getByName("owner"), async inst => {
+      const wsDeps = (inst as unknown as { workspace: { deps: Record<string, unknown> } }).workspace.deps;
+      Object.assign(wsDeps, {
+        onColdStart: (sample: typeof cold[number]) => cold.push(sample),
+        storageMode: () => "layerfs",
+        layerfsConfig: async () => ({
+          storeBaseUrl: "https://joule.test/_internal/layerfs", storeKey: "0".repeat(32), r2Endpoint: "https://r2.test", r2Bucket: "b", r2Prefix: "p",
+          storeToken: "tok", r2AccessKey: "ak", r2SecretKey: "sk", project: "workspace", branch: "work",
+        }),
+        runtimeReady: () => fakeReady,
+        resetRuntime: async () => { const prev = fakeReady; fakeReady = false; return prev; },
+        runtime: {
+          layerfsMount: async () => {
+            if (mountBehavior === "fail_mount") throw new SandboxError("workspace_setup_failed", setupFailure);
+            fakeReady = true;
+            return { mounted: true as const, path: "/workspace" };
+          },
+          layerfsCommit: async () => {
+            if (commitBehavior === "fail") throw new Error("persistence_failed");
+            return { committed: true, commit: "c-ok" };
+          },
+          layerfsUnmount: async () => {},
+          exec: async (command: string) => {
+            execCalls.push(command);
+            if (execBehavior === "unavailable") throw new Error("sandbox_unavailable");
+            return { stdout: `ran:${command}`, stderr: "", code: 0, timedOut: false, truncated: false };
+          },
+          readFile: async () => ({ text: "data", startLine: 1, endLine: 1, totalLines: 1 }),
+          writeFile: async () => ({ bytes: 4 }),
+          editFile: async () => ({ replaced: 1 }),
+          readBlob: async () => new Uint8Array([1]),
+        },
+      });
+    });
+
+    const seen = scriptedModel([
+      { name: "codemode", args: { code: 'try { text(await tools.bash({ command: "echo step1" })); } catch (e) { text("M1:" + String(e)); }' } },
+      { name: "", args: {} },
+      { name: "codemode", args: { code: 'try { text(await tools.bash({ command: "echo step2" })); } catch (e) { text("M2:" + String(e)); }' } },
+      { name: "", args: {} },
+      { name: "codemode", args: { code: 'try { text(await tools.bash({ command: "echo step3" })); } catch (e) { text("M3:" + String(e)); }' } },
+      { name: "", args: {} },
+    ]);
+
+    // Scenario A: setup/mount failure -> command never executes, model sees workspace_setup_failed + sanitized steps, logs capture details
+    await env.THREAD.getByName("owner").submit(input(811, "冷恢复挂载失败测试", 10000001));
+    expect(execCalls).toHaveLength(0);
+    expect(cold).toHaveLength(1);
+    expect(cold[0]).toMatchObject({ operation: "exec", failedAt: "mount", setupFailure });
+    expect(cold[0]?.phases).not.toHaveProperty("execute");
+    expect(cold[0]?.phases).not.toHaveProperty("commit");
+    const outSetup = seen.outputs[0] ?? "";
+    expect(outSetup).toContain("M1:");
+    expect(outSetup).toContain("workspace_setup_failed");
+    expect(outSetup).toContain("命令尚未执行");
+    expect(outSetup).toContain("未产生命令执行副作用");
+    expect(outSetup).toContain("步骤=mount");
+    expect(outSetup).toContain("最后完成=branch");
+    expect(outSetup).toContain("分类=cli_unavailable");
+    expect(outSetup).toContain("退出码=125");
+    expect(outSetup).toContain("耗时=2643ms");
+    expect(outSetup).not.toContain("命令已执行");
+    expect(seen.requests[1]?.rawMessages).toContain("workspace_setup_failed");
+
+    const diagRes = await adminFetch("GET", "/admin/logs?subsystem=sandbox&limit=20");
+    expect(diagRes.status).toBe(200);
+    const diagLogs = ((await diagRes.json()) as { logs: Array<{ event: string; code: string; detail?: Record<string, unknown> }> }).logs;
+    const opFail = diagLogs.find(l => l.event === "workspace_op_failed" && l.code === "workspace_setup_failed");
+    const toolFail = diagLogs.find(l => l.event === "sandbox_tool_failed" && l.code === "workspace_setup_failed");
+    expect(opFail?.detail).toMatchObject({
+      op: "exec", sandboxCode: "workspace_setup_failed", failedStep: "mount", lastCompletedStep: "branch",
+      errorClass: "cli_unavailable", mountMs: 2643, exitCode: 125,
+      completedSteps: "prepare,home,machine,connect,attach,branch",
+    });
+    expect(toolFail?.detail).toMatchObject({
+      tool: "coding_exec", sandboxCode: "workspace_setup_failed", failedStep: "mount", lastCompletedStep: "branch",
+      errorClass: "cli_unavailable", mountMs: 2643, exitCode: 125,
+    });
+
+    // Scenario B: mount succeeds, exec runs, layerfsCommit fails -> persistence_failed + executed warning + idempotent replay
+    mountBehavior = "ok";
+    commitBehavior = "fail";
+    await env.THREAD.getByName("owner").submit(input(812, "已执行但提交失败测试", 10000001));
+    expect(execCalls).toEqual(["echo step2"]);
+    const outPersist = seen.outputs[1] ?? "";
+    expect(outPersist).toContain("M2:");
+    expect(outPersist).toContain("persistence_failed");
+    expect(outPersist).toContain("命令已执行，但持久化失败");
+    expect(outPersist).toContain("不要盲目重跑有副作用的命令");
+
+    // Scenario C: mount succeeds, exec throws sandbox_unavailable -> operation_unknown + never blindly retry side-effectful commands
+    commitBehavior = "ok";
+    execBehavior = "unavailable";
+    await env.THREAD.getByName("owner").submit(input(813, "执行状态未知测试", 10000001));
+    expect(execCalls).toEqual(["echo step2", "echo step3"]);
+    const outUnknown = seen.outputs[2] ?? "";
+    expect(outUnknown).toContain("M3:");
+    expect(outUnknown).toContain("operation_unknown");
+    expect(outUnknown).toContain("命令执行状态未知");
+    expect(outUnknown).toContain("不要盲目重试有副作用的命令");
+
+    // Verify WorkspaceManager idempotent replay for both persistence_failed and operation_unknown
+    execBehavior = "ok";
+    commitBehavior = "fail";
+    const persistRun = await env.SANDBOX.getByName("owner").run({ operationId: "direct-persist-fail", operation: { kind: "exec", command: "echo once" } });
+    expect(persistRun).toEqual({ status: "failed", error: "persistence_failed" });
+    const persistReplay = await env.SANDBOX.getByName("owner").run({ operationId: "direct-persist-fail", operation: { kind: "exec", command: "echo once" } });
+    expect(persistReplay).toEqual({ status: "failed", error: "persistence_failed" });
+    expect(execCalls).toEqual(["echo step2", "echo step3", "echo once"]);
+
+    commitBehavior = "ok";
+    execBehavior = "unavailable";
+    const unknownRun = await env.SANDBOX.getByName("owner").run({ operationId: "direct-unknown", operation: { kind: "exec", command: "echo maybe" } });
+    expect(unknownRun).toEqual({ status: "unknown", operationId: "direct-unknown" });
+    execBehavior = "ok";
+    const unknownReplay = await env.SANDBOX.getByName("owner").run({ operationId: "direct-unknown", operation: { kind: "exec", command: "echo maybe" } });
+    expect(unknownReplay).toEqual({ status: "unknown", operationId: "direct-unknown" });
+    expect(execCalls).toEqual(["echo step2", "echo step3", "echo once", "echo maybe"]);
   });
 });

@@ -2984,6 +2984,7 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
 
   /* ---------------- Wire Real Backend Sync Controller ---------------- */
   sync = createD7Sync(state, {
+    getOpenModule: () => activeModule,
     renderOpenModule: (forceId?: string) => {
       if (!activeModule) return;
       if (forceId && forceId !== activeModule) return;

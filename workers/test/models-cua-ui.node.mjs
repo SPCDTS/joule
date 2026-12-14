@@ -165,28 +165,43 @@ test("mcp 与 cua 模块覆盖 MCP 授权/启停、桌面配对、Cua 启用及 
   const calls = [];
   let androidCreated = false;
   let androidRemoved = false;
+  let phone1Alias = undefined;
+  let pixel9Url = "https://pixel9.example.test/mcp";
 
   globalThis.fetch = async (path, opts) => {
     const method = opts?.method ?? "GET", url = String(path), body = opts?.body ? JSON.parse(opts.body) : undefined;
     calls.push({ method, url, body });
     if (method === "GET" && url === "/admin/mcp/servers") {
       return Response.json({
-        servers: [{
-          server: {
-            id: "notion", enabled: true,
-            transport: { kind: "streamable-http", url: "https://mcp.notion.com/mcp", headers: {} },
-            credential: { kind: "oauth", accountId: "a", revision: "1", clientMetadataUrl: "https://a.test/c" },
-            access: { kind: "owner-private", revision: "r1" },
-            tools: { allow: ["notion-search"], readOnly: ["notion-search"] },
-            replay: "unsafe", resourceAllow: ["notion://docs/"],
+        servers: [
+          {
+            server: {
+              id: "notion", enabled: true,
+              transport: { kind: "streamable-http", url: "https://mcp.notion.com/mcp", headers: {} },
+              credential: { kind: "oauth", accountId: "a", revision: "1", clientMetadataUrl: "https://a.test/c" },
+              access: { kind: "owner-private", revision: "r1" },
+              tools: { allow: ["notion-search"], readOnly: ["notion-search"] },
+              replay: "unsafe", resourceAllow: ["notion://docs/"],
+            },
+            revision: "r1", credentialSet: false,
           },
-          revision: "r1", credentialSet: false,
-        }],
+          {
+            server: {
+              id: "linear", enabled: true,
+              transport: { kind: "streamable-http", url: "https://mcp.linear.app/mcp", headers: {} },
+              credential: { kind: "oauth", accountId: "b", revision: "2", clientMetadataUrl: "https://b.test/c" },
+              access: { kind: "owner-private", revision: "r2" },
+              tools: { allow: ["linear-list"], readOnly: ["linear-list"] },
+              replay: "unsafe", resourceAllow: [],
+            },
+            revision: "r2", credentialSet: true,
+          },
+        ],
       });
     }
-    if (method === "POST" && url === "/admin/mcp/notion/login-link") return Response.json({ url: "https://mcp.example.test/oauth" });
-    if (method === "POST" && url === "/admin/mcp/notion/logout") return Response.json({ ok: true });
-    if (method === "POST" && url === "/admin/mcp/notion/refresh") return Response.json({ results: [] });
+    if (method === "POST" && /^\/admin\/mcp\/(notion|linear)\/login-link$/.test(url)) return Response.json({ url: "https://mcp.example.test/oauth" });
+    if (method === "POST" && /^\/admin\/mcp\/(notion|linear)\/logout$/.test(url)) return Response.json({ ok: true });
+    if (method === "POST" && /^\/admin\/mcp\/(notion|linear)\/refresh$/.test(url)) return Response.json({ results: [] });
     if (method === "POST" && url === "/admin/mcp/manage") return Response.json({ ok: true });
     if (method === "GET" && url === "/admin/cua/devices") {
       const devs = [
@@ -194,27 +209,37 @@ test("mcp 与 cua 模块覆盖 MCP 授权/启停、桌面配对、Cua 启用及 
       ];
       if (!androidRemoved) {
         devs.push({
-          id: "android:phone-1", name: "Pixel", defaultName: "Pixel", os: "android", status: "ready",
+          id: "android:phone-1", name: phone1Alias ?? "Pixel", defaultName: "Pixel", ...(phone1Alias !== undefined ? { alias: phone1Alias } : {}), os: "android", status: "ready",
           arc: { url: "https://phone.example.test/mcp", auth: "token", enabled: true, revision: "arc-1", credentialSet: true, ready: true },
         });
       }
       if (androidCreated) {
         devs.push({
           id: "android:pixel-9", name: "pixel-9", defaultName: "pixel-9", os: "android", status: "ready",
-          arc: { url: "https://pixel9.example.test/mcp", auth: "token", enabled: true, revision: "arc-2", credentialSet: true, ready: true },
+          arc: { url: pixel9Url, auth: "oauth", scope: "device:read", enabled: true, revision: "arc-2", credentialSet: false, ready: false },
         });
       }
       return Response.json({
-        setup: "configured", bridgeUrl: "wss://agent.example/mcp/reverse/cua", configured: true, enabled: true, online: true, available: true, revision: "rev-1",
+        setup: "new", bridgeUrl: "wss://agent.example/mcp/reverse/cua", configured: true, enabled: true, online: true, available: true, revision: "cua-dir-rev-1",
         tools: ["list_spaces", "list_tools", "call_tool"],
         devices: devs,
       });
     }
     if (method === "POST" && url === "/admin/cua/pair") return Response.json({ ticket: "pair-ticket", expires: Date.now() + 150, origin: "https://agent.example" });
     if (method === "PUT" && url === "/admin/cua/setup") return Response.json({ saved: true });
-    if (method === "PUT" && url === "/admin/cua/name") return Response.json({ name: body.name });
+    if (method === "PUT" && url === "/admin/cua/name") {
+      if (body.expectedRevision !== "cua-dir-rev-1" || body.expectedName !== (phone1Alias ?? "")) {
+        return Response.json({ error: "conflict" }, { status: 409 });
+      }
+      phone1Alias = body.name ? body.name : undefined;
+      return Response.json({ name: body.name });
+    }
+    if (method === "POST" && url.startsWith("/admin/cua/android/devices/") && url.endsWith("/oauth/start")) {
+      return Response.json({ url: "https://arc.example.test/oauth" });
+    }
     if (method === "PUT" && url === "/admin/cua/android/devices") {
       androidCreated = true;
+      pixel9Url = body.url;
       return Response.json({ device: { space: "android:" + body.id.replace(/^android:/, "") } });
     }
     if (method === "DELETE" && url === "/admin/cua/android/devices/android%3Aphone-1") {
@@ -232,16 +257,47 @@ test("mcp 与 cua 模块覆盖 MCP 授权/启停、桌面配对、Cua 启用及 
   render();
   await settle();
 
-  // MCP OAuth 刷新、登录链接/登出及启停
+  // MCP OAuth 登录链接([data-mcp-oauth] -> login-link)、目录刷新([data-mcp-oauth-refresh])、登出([data-mcp-logout])及新增认证选项
   await click(stage.querySelector('[data-mcp-oauth="notion"]'));
   await click(stage.querySelector('[data-mcp-tog="notion"]'));
-  assert.equal(await sync.loginMcpServer("notion"), "https://mcp.example.test/oauth");
-  await sync.logoutMcpServer("notion");
+  await click(stage.querySelector('[data-mcp-open="linear"]'));
   await settle();
-  assert.ok(calls.some(c => c.url === "/admin/mcp/notion/refresh" && c.method === "POST"));
+  await click(stage.querySelector('[data-mcp-oauth-refresh="linear"]'));
+  await click(stage.querySelector('[data-mcp-logout="linear"]'));
+  await settle();
   assert.ok(calls.some(c => c.url === "/admin/mcp/notion/login-link" && c.method === "POST"));
-  assert.ok(calls.some(c => c.url === "/admin/mcp/notion/logout" && c.method === "POST"));
+  assert.ok(calls.some(c => c.url === "/admin/mcp/linear/refresh" && c.method === "POST"));
+  assert.ok(calls.some(c => c.url === "/admin/mcp/linear/logout" && c.method === "POST"));
   assert.ok(calls.some(c => c.url === "/admin/mcp/manage" && c.body?.action === "disable"));
+
+  const setVal = (sel, val, evName = "input") => {
+    const el = stage.querySelector(sel);
+    el.value = val;
+    el.dispatchEvent(new window.Event(evName, { bubbles: true }));
+  };
+  assert.ok(stage.querySelector('#mcp-new-auth option[value="none"]'));
+  setVal("#mcp-new-id", "docs");
+  setVal("#mcp-new-auth", "none", "change");
+  setVal("#mcp-new-url", "https://docs.example.test/mcp");
+  stage.querySelector("#mcp-add-form").dispatchEvent(new window.Event("submit", { cancelable: true }));
+  await settle();
+  assert.ok(calls.some(c => c.url === "/admin/mcp/manage" && c.body?.action === "put" && c.body?.server?.id === "docs" && c.body?.server?.auth === "none"));
+
+  setVal("#mcp-new-id", "scoped-oauth");
+  setVal("#mcp-new-auth", "oauth", "change");
+  setVal("#mcp-new-url", "https://oauth.example.test/mcp");
+  setVal("#mcp-new-scope", "read write");
+  stage.querySelector("#mcp-add-form").dispatchEvent(new window.Event("submit", { cancelable: true }));
+  await settle();
+  assert.ok(calls.some(c => c.url === "/admin/mcp/manage" && c.body?.action === "put" && c.body?.server?.id === "scoped-oauth" && c.body?.server?.scope === "read write"));
+
+  setVal("#mcp-new-id", "edge-ws");
+  setVal("#mcp-new-auth", "reverse-websocket", "change");
+  setVal("#mcp-new-url", "");
+  stage.querySelector("#mcp-add-form").dispatchEvent(new window.Event("submit", { cancelable: true }));
+  await settle();
+  const revPut = calls.find(c => c.url === "/admin/mcp/manage" && c.body?.action === "put" && c.body?.server?.id === "edge-ws");
+  assert.deepEqual(revPut?.body?.server, { id: "edge-ws", transport: "reverse-websocket" });
 
   // Switch to Cua subtab
   state.mcp.subtab = "cua";
@@ -249,38 +305,69 @@ test("mcp 与 cua 模块覆盖 MCP 授权/启停、桌面配对、Cua 启用及 
   await settle();
   assert.match(stage.textContent, /MacBook/);
   assert.match(stage.textContent, /Pixel/);
+  assert.equal(stage.querySelector("#cua-arc-add"), null);
 
-  // Cua pairing & setup
+  // Cua pairing & #cua-setup-form (Windows command passes -Origin & -Ticket)
   await click(stage.querySelector("#cua-pair-btn"));
   await settle();
-  assert.ok(stage.querySelector("[data-pc-plat]"));
-  assert.equal(await sync.cuaSetup("a".repeat(32)), true);
-  assert.ok(calls.some(c => c.url === "/admin/cua/setup" && c.method === "PUT"));
+  const platSel = stage.querySelector("[data-pc-plat]");
+  assert.ok(platSel);
+  platSel.value = "win";
+  platSel.dispatchEvent(new window.Event("change", { bubbles: true }));
+  await settle();
+  assert.match(stage.querySelector(".mcp-cmd-box").textContent, /-Origin 'https:\/\/agent\.example' -Ticket 'pair-ticket'/);
 
-  // Add Android ARC device via #cua-arc-form
-  const setVal = (sel, val) => {
-    const el = stage.querySelector(sel);
-    el.value = val;
-    el.dispatchEvent(new window.Event("input", { bubbles: true }));
-  };
+  setVal("#cua-setup-token", "a".repeat(32));
+  stage.querySelector("#cua-setup-form").dispatchEvent(new window.Event("submit", { cancelable: true }));
+  await settle();
+  assert.ok(calls.some(c => c.url === "/admin/cua/setup" && c.method === "PUT" && c.body?.token === "a".repeat(32)));
+
+  // Add Android ARC device via #cua-arc-form (OAuth + scope) & trigger OAuth login
   setVal("#arc-in-id", "pixel-9");
   setVal("#arc-in-name", "Pixel 9");
   setVal("#arc-in-url", "https://pixel9.example.test/mcp");
-  setVal("#arc-in-token", "tok-9");
+  setVal("#arc-in-auth", "oauth", "change");
+  setVal("#arc-in-scope", "device:read");
   stage.querySelector("#cua-arc-form").dispatchEvent(new window.Event("submit", { cancelable: true }));
   await settle();
   const putArc = calls.find(c => c.url === "/admin/cua/android/devices" && c.method === "PUT");
   assert.deepEqual(putArc.body, {
-    id: "android:pixel-9", name: "Pixel 9", url: "https://pixel9.example.test/mcp", auth: "token", token: "tok-9", enabled: true, expectedRevision: "absent",
+    id: "android:pixel-9", name: "Pixel 9", url: "https://pixel9.example.test/mcp", auth: "oauth", scope: "device:read", enabled: true, expectedRevision: "absent",
   });
+  // Edit existing Android ARC device (sends expectedRevision: "arc-2")
+  await click(stage.querySelector('[data-cua-sel="android:pixel-9"]'));
+  await click(stage.querySelector('[data-cua-oauth="android:pixel-9"]'));
+  await settle();
+  assert.ok(calls.some(c => c.url === "/admin/cua/android/devices/android%3Apixel-9/oauth/start" && c.method === "POST"));
+  await click(stage.querySelector('[data-cua-edit="android:pixel-9"]'));
+  await settle();
+  setVal("#arc-in-url", "https://pixel9-v2.example.test/mcp");
+  stage.querySelector("#cua-arc-form").dispatchEvent(new window.Event("submit", { cancelable: true }));
+  await settle();
+  const editArc = calls.filter(c => c.url === "/admin/cua/android/devices" && c.method === "PUT").at(-1);
+  assert.equal(editArc.body.expectedRevision, "arc-2");
+  assert.equal(editArc.body.url, "https://pixel9-v2.example.test/mcp");
 
-  // Select android:phone-1, rename device, and two-step delete
+  // Select android:phone-1, rename device (uses directory revision & expectedName=""), then reset to ""
   await click(stage.querySelector('[data-cua-sel="android:phone-1"]'));
   await click(stage.querySelector('[data-ren-open="android:phone-1"]'));
+  assert.equal(stage.querySelector('[data-ren-in="android:phone-1"]').value, "");
   setVal('[data-ren-in="android:phone-1"]', "新像素");
   await click(stage.querySelector('[data-ren-save="android:phone-1"]'));
   await settle();
-  assert.ok(calls.some(c => c.url === "/admin/cua/name" && c.body?.name === "新像素"));
+  const renameSet = calls.find(c => c.url === "/admin/cua/name" && c.body?.name === "新像素");
+  assert.deepEqual(renameSet.body, {
+    space: "android:phone-1", name: "新像素", expectedName: "", expectedRevision: "cua-dir-rev-1",
+  });
+
+  await click(stage.querySelector('[data-ren-open="android:phone-1"]'));
+  setVal('[data-ren-in="android:phone-1"]', "");
+  await click(stage.querySelector('[data-ren-save="android:phone-1"]'));
+  await settle();
+  const renameClr = calls.filter(c => c.url === "/admin/cua/name").at(-1);
+  assert.deepEqual(renameClr.body, {
+    space: "android:phone-1", name: "", expectedName: "新像素", expectedRevision: "cua-dir-rev-1",
+  });
 
   // Two-step delete Android ARC device
   await click(stage.querySelector('[data-cua-del="android:phone-1"]'));

@@ -9,6 +9,7 @@ const d7Bundle = await bundleModule({
     'export * from "./browser/d7-sync";',
     'export { renderUsage } from "./browser/modules/usage";',
     'export { renderChat } from "./browser/modules/chat";',
+    'export { setHtml } from "./browser/modules/shared";',
     'export * as apiMod from "./browser/api";',
     'export { runtimeHooks } from "./browser/state";',
   ].join("\n"),
@@ -19,12 +20,13 @@ function setupStage(document, renderFn, initialMod = "usage") {
   const state = d7Bundle.createInitialState();
   const toasts = [];
   const navigations = [];
+  const rehydrates = [];
   let currentMod = initialMod;
   const ctx = {
     replies: {},
     sync: null,
     refresh: () => renderFn(stage, state, ctx),
-    rehydrate: () => {},
+    rehydrate: (id) => { rehydrates.push(id); },
     refreshIfActive: (id) => { if (id === currentMod) renderFn(stage, state, ctx); },
     isModuleActive: (id) => id === currentMod,
     setSubtab: () => {},
@@ -49,7 +51,7 @@ function setupStage(document, renderFn, initialMod = "usage") {
     flashCore: () => {},
   });
   ctx.sync = sync;
-  return { stage, state, sync, ctx, toasts, navigations, setCurrentMod: (m) => { currentMod = m; }, render: () => renderFn(stage, state, ctx) };
+  return { stage, state, sync, ctx, toasts, navigations, rehydrates, setCurrentMod: (m) => { currentMod = m; }, render: () => renderFn(stage, state, ctx) };
 }
 
 function installMockWs() {
@@ -92,8 +94,8 @@ test("usage 模块加载统计、波形图、请求明细、异常筛选与按�
       const sp = new URL(url, "http://test").searchParams;
       const errOnly = sp.get("status") === "error";
       const rows = [
-        { seq: 2, id: "req-1", thread: "owner", actor: "thread", purpose: "conversation", startedAt: Date.now(), endedAt: Date.now(), provider: "faux", model: "test", status: "done", inputTokens: 800, outputTokens: 200, cacheRead: 200, cacheWrite: 0, reasoningTokens: 40, durationMs: 500, contextWindow: 8192, detailAvailable: true, binding: { turnId: "turn:1" } },
-        { seq: 1, id: "req-err", thread: "owner", actor: "thread", purpose: "conversation", startedAt: Date.now() - 60_000, endedAt: Date.now() - 59_000, provider: "faux", model: "test", status: "error", inputTokens: 200, outputTokens: 50, cacheRead: 0, cacheWrite: 0, reasoningTokens: 0, durationMs: 300, contextWindow: 8192, detailAvailable: true },
+        { seq: 2, id: "req-1", thread: "owner", actor: "thread", purpose: "conversation", startedAt: Date.now(), endedAt: Date.now(), provider: "faux", model: "test", status: "done", alarmWaitMs: 32, inputTokens: 800, outputTokens: 200, cacheRead: 200, cacheWrite: 0, reasoningTokens: 40, durationMs: 500, contextWindow: 8192, detailAvailable: true, binding: { turnId: "turn:1" } },
+        { seq: 1, id: "req-err", thread: "owner", actor: "thread", purpose: "conversation", startedAt: Date.now() - 60_000, endedAt: Date.now() - 59_000, provider: "faux", model: "test", status: "error", alarmWaitMs: 0, inputTokens: 200, outputTokens: 50, cacheRead: 0, cacheWrite: 0, reasoningTokens: 0, durationMs: 300, contextWindow: 8192, detailAvailable: true },
       ];
       return Response.json({ requests: errOnly ? rows.filter(r => r.status === "error") : rows });
     }
@@ -103,9 +105,9 @@ test("usage 模块加载统计、波形图、请求明细、异常筛选与按�
         tools: [{ id: "11111111-2222-4333-8444-555555555555", callId: "call_1", name: "codemode", status: "done", detailAvailable: true }],
         context: {
           system: { text: "sys-prompt-ok", chars: 13, truncated: false },
-          messages: [{ role: "user", text: "hello", chars: 5, truncated: false }],
+          messages: Array.from({ length: 45 }, (_, i) => ({ role: "user", text: `hello ${i}`, chars: 8, truncated: false })),
           tools: [{ name: "codemode", text: "{}", chars: 2, truncated: false }],
-          messageCount: 1, toolCount: 1, omittedMessages: 0, chars: { system: 13, messages: 5, tools: 2 }, truncated: false,
+          messageCount: 45, toolCount: 1, omittedMessages: 0, chars: { system: 13, messages: 360, tools: 2 }, truncated: false,
         },
         response: { text: "完成答复", chars: 4, truncated: false },
         detailAvailable: true,
@@ -114,17 +116,30 @@ test("usage 模块加载统计、波形图、请求明细、异常筛选与按�
     throw new Error("unexpected " + url);
   };
 
-  const { stage, sync, render, navigations } = setupStage(document, d7Bundle.renderUsage, "usage");
+  const { stage, state, sync, render, navigations, rehydrates } = setupStage(document, d7Bundle.renderUsage, "usage");
   await sync.loadModuleData("usage");
   render();
   await settle();
 
+  assert.equal(state.usage.requests[0].alarmWaitMs, 32);
   assert.equal(stage.querySelector("#u-in").textContent, "1,000");
   assert.equal(stage.querySelector("#u-out").textContent, "250");
   assert.ok(stage.querySelectorAll(".u-wave-svg rect").length > 0);
   assert.equal(stage.querySelectorAll(".u-req-item").length, 2);
   assert.match(stage.querySelector(".u-reader-card").textContent, /sys-prompt-ok/);
   assert.match(stage.querySelector(".u-reader-card").textContent, /完成答复/);
+
+  await click(stage.querySelector("#u-ctx-more"));
+  await settle();
+  assert.equal(rehydrates.includes("usage"), true);
+
+  // morphAttributes 应保留 [data-port-dock] 上的 data-bound-click 属性
+  const host = document.createElement("div");
+  d7Bundle.setHtml(host, '<button type="button" data-port-dock="chat">dock</button>');
+  const dockBtn = host.querySelector("[data-port-dock]");
+  dockBtn.dataset.boundClick = "1";
+  d7Bundle.setHtml(host, '<button type="button" data-port-dock="chat" class="is-on">dock</button>');
+  assert.equal(host.querySelector("[data-port-dock]")?.dataset.boundClick, "1");
 
   await click(stage.querySelector('[data-req-locate]'));
   assert.equal(navigations.at(-1)?.id, "chat");
@@ -348,4 +363,94 @@ test("d7-sync WebSocket 实时推送刷新对话、非本机跳过 /__dev/sim �
   assert.match(loginPrompted, /口令无效/);
   const secretCall = fetched.find(f => f.url === "/admin/secret-check");
   assert.equal(secretCall.headers["X-Joule-Admin"], "1");
+});
+
+test("d7-sync WS 断线回退轮询、可见周期健康检查与隐藏暂停", async t => {
+  const wsEnv = installMockWs();
+  const { window, document } = mountDom(ADMIN_PAGE_HTML, { token: "synthetic-admin-live" });
+  const prevLoc = globalThis.location;
+  let healthCount = 0;
+  let overviewCount = 0;
+  let liveTicketOk = false;
+
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  t.after(() => {
+    t.mock.timers.reset();
+    globalThis.location = prevLoc;
+    wsEnv.restore();
+  });
+
+  globalThis.fetch = async (path) => {
+    const url = String(path);
+    if (url === "/admin/live/ticket") {
+      return liveTicketOk ? Response.json({ ticket: "b".repeat(64), expiresAt: Date.now() + 30000 }) : new Response("down", { status: 503 });
+    }
+    if (url === "/admin/health") {
+      healthCount++;
+      return Response.json({ overall: "ready", sampledAt: 1, commit: "a".repeat(40), components: { worker: "ready", bridge: "unconfigured", model: "ready", requests: "ready", r2: "ready", events: "ready", schedule: "ready", sandbox: "ready", mcp: "ready" }, alerts: null, requests: null, r2: null });
+    }
+    if (url === "/admin/overview") {
+      overviewCount++;
+      return Response.json({ commit: "a".repeat(40), bridge: { connected: true, selfId: null, ignored: 0 }, model: { provider: "faux", id: "test" }, threads: [{ key: "owner", kind: "owner", stats: {} }], sendRules: [], mcp: [], configured: {}, schedule: { active: 0, paused: 0 }, events: { held: 0 } });
+    }
+    throw new Error("unexpected " + url);
+  };
+
+  globalThis.location = { hostname: "staging.example.test", protocol: "https:", host: "staging.example.test", origin: "https://staging.example.test", pathname: "/admin/", search: "", hash: "", href: "https://staging.example.test/admin/", assign() {} };
+  const state = d7Bundle.createInitialState();
+  state.authenticated = true;
+  const sync = d7Bundle.createD7Sync(state, {
+    getOpenModule: () => null,
+    renderOpenModule: () => {},
+    syncAuthUI: () => {},
+    syncHudAndTopology: () => {},
+    showToast: () => {},
+    pulseEdge: () => {},
+    popEventChip: () => {},
+    setLiveState: () => {},
+    setEnvSimAvailable: () => {},
+    flashCore: () => {},
+  });
+  t.after(() => sync.disconnectLive());
+
+  const flush = async () => {
+    for (let i = 0; i < 15; i++) await Promise.resolve();
+  };
+
+  // 触发 reconnectLive：ticket 返回 503，启动回退轮询与 60s 健康定时器
+  sync.reconnectLive();
+  await flush();
+  assert.equal(state.liveConnected, false);
+
+  const ovBefore = overviewCount;
+  const hlBefore = healthCount;
+  t.mock.timers.tick(2600);
+  await flush();
+  assert.ok(overviewCount > ovBefore);
+  assert.ok(healthCount > hlBefore);
+
+  // 页面隐藏后停止回退轮询与健康定时器
+  Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
+  document.dispatchEvent(new window.Event("visibilitychange"));
+  await flush();
+  const ovHidden = overviewCount;
+  const hlHidden = healthCount;
+  t.mock.timers.tick(65_000);
+  await flush();
+  assert.equal(overviewCount, ovHidden);
+  assert.equal(healthCount, hlHidden);
+
+  // 恢复可见立即检查健康并恢复 WS；WS 连接成功后停止回退轮询
+  liveTicketOk = true;
+  Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+  document.dispatchEvent(new window.Event("visibilitychange"));
+  await flush();
+  assert.ok(healthCount > hlHidden);
+  assert.ok(wsEnv.instances.length >= 1);
+  wsEnv.instances.at(-1).open();
+  assert.equal(state.liveConnected, true);
+  const ovConnected = overviewCount;
+  t.mock.timers.tick(10_000);
+  await flush();
+  assert.equal(overviewCount, ovConnected);
 });

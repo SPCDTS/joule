@@ -438,7 +438,7 @@ export function renderSandbox(el: HTMLElement, state: D7State, ctx: ModCtx): voi
     if (!activeFile || activeFile.kind !== "text") return;
     renamingKey = activeFile.key;
     ctx.refresh();
-    el.querySelector<HTMLInputElement>("#sb-rename-input")?.select();
+    el.querySelector<HTMLInputElement>("#sb-rename-input")?.select?.();
   });
   el.querySelector("#sb-rename-cancel")?.addEventListener("click", () => {
     renamingKey = null;
@@ -457,8 +457,8 @@ export function renderSandbox(el: HTMLElement, state: D7State, ctx: ModCtx): voi
     const content = sb.editing ? sb.draftText : activeFile.content;
     const oldKey = activeFile.key;
     void (async () => {
-      await ctx.sync.saveWorkspaceFile(nextKey, content);
-      await ctx.sync.deleteWorkspaceFile(oldKey);
+      const saved = await ctx.sync.saveWorkspaceFile(nextKey, content);
+      if (saved) await ctx.sync.deleteWorkspaceFile(oldKey);
     })();
   });
   el.querySelector("#sb-dl-file")?.addEventListener("click", () => {

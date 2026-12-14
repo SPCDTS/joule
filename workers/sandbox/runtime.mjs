@@ -8,10 +8,106 @@ import { pathToFileURL } from "node:url";
 import { CACHE_DIR_NAMES, FILE_LIMIT, isBareGitDir, relativePath, setTreeOwner, workspaceControl } from "./workspace.mjs";
 
 export const OUTPUT_CAP = 64 * 1024;
+export const WORKSPACE_SETUP_STEPS = ["prepare", "home", "machine", "connect", "attach", "project", "branch", "mount", "verify"];
+export const WORKSPACE_SETUP_ERROR_CLASSES = [
+  "timeout", "signaled", "binary_missing", "fs_permission", "fs_not_found", "fs_io",
+  "mount_not_present", "fuse_error", "network_error", "invalid_json", "nonzero_exit",
+  "cli_unavailable", "cli_auth", "cli_not_found", "cli_conflict", "cli_busy",
+  "cli_invalid_input", "cli_cancelled", "cli_quota", "cli_precondition", "cli_internal", "cli_other", "unknown",
+];
+export const WORKSPACE_SETUP_CONNECTION_STEPS = ["store", "transport", "auth", "r2", "bucket", "bootstrap", "metadata", "probe", "other"];
+const LAYERFS_CODE_CLASS_MAP = {
+  unavailable: "cli_unavailable", service_unavailable: "cli_unavailable",
+  unauthorized: "cli_auth", forbidden: "cli_auth", auth: "cli_auth", auth_failed: "cli_auth", unauthenticated: "cli_auth",
+  not_found: "cli_not_found",
+  conflict: "cli_conflict", exists: "cli_conflict", already_exists: "cli_conflict",
+  busy: "cli_busy",
+  timeout: "timeout", timed_out: "timeout",
+  invalid_input: "cli_invalid_input", invalid_argument: "cli_invalid_input", bad_request: "cli_invalid_input", invalid: "cli_invalid_input", unsupported: "cli_invalid_input",
+  cancelled: "cli_cancelled", canceled: "cli_cancelled",
+  not_mounted: "mount_not_present",
+  mount_failed: "fuse_error", fuse: "fuse_error", fuse_error: "fuse_error",
+  permission_denied: "fs_permission",
+  quota_exceeded: "cli_quota", payload_too_large: "cli_quota", resource_exhausted: "cli_quota",
+  precondition_failed: "cli_precondition", failed_precondition: "cli_precondition",
+  internal: "cli_internal", io: "cli_internal", unknown: "cli_internal",
+};
+const LAYERFS_CONNECT_STEP_SET = new Set(WORKSPACE_SETUP_CONNECTION_STEPS);
+const normalizeToken = raw => raw.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "");
+function parseJsonRecord(text) {
+  if (typeof text !== "string") return null;
+  const trimmed = text.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
+  } catch {}
+  const lines = trimmed.split(/\r?\n/);
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i].trim();
+    if (!line.startsWith("{") || !line.endsWith("}")) continue;
+    try {
+      const parsed = JSON.parse(line);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
+    } catch {}
+  }
+  return null;
+}
+function classifyConnectionStep(record) {
+  const raw = typeof record?.next?.step === "string" ? record.next.step : (typeof record?.step === "string" ? record.step : "");
+  if (!raw.trim()) return undefined;
+  const normalized = normalizeToken(raw);
+  if (LAYERFS_CONNECT_STEP_SET.has(normalized)) return normalized;
+  if (normalized === "store_probe") return "store";
+  return "other";
+}
+function classifyStderrFallback(stderr, spawnErrorCode) {
+  if (spawnErrorCode === "ENOENT") return "binary_missing";
+  if (spawnErrorCode === "EACCES" || spawnErrorCode === "EPERM") return "fs_permission";
+  if (spawnErrorCode) return "fs_io";
+  if (typeof stderr === "string") {
+    if (/\bpermission denied\b|\beacces\b|\beperm\b/i.test(stderr)) return "fs_permission";
+    if (/dev\/fuse|\bfusermount/i.test(stderr)) return "fuse_error";
+    if (/\btimed?\s*out\b|\betimedout\b/i.test(stderr)) return "timeout";
+    if (/\beconnrefused\b|\beconnreset\b|\benetunreach\b|\behostunreach\b|\bdns\b|\btls\b|\bssl\b|\bnetwork\b/i.test(stderr)) return "network_error";
+    if (/\bbusy\b|\bebusy\b/i.test(stderr)) return "cli_busy";
+    if (/\bno such file or directory\b|\benoent\b/i.test(stderr)) return "fs_not_found";
+  }
+  return "nonzero_exit";
+}
+export function classifyLayerfsFailure({ stdout = "", stderr = "", code = null, signal = null, timedOut = false, spawnErrorCode = null } = {}) {
+  if (timedOut) return { errorClass: "timeout" };
+  const validSignal = typeof signal === "string" && /^SIG[A-Z0-9]{1,12}$/.test(signal) ? signal : undefined;
+  const exitCode = !spawnErrorCode && typeof code === "number" && Number.isInteger(code) ? code : undefined;
+  const parsed = parseJsonRecord(stderr) ?? parseJsonRecord(stdout);
+  const rawCode = typeof parsed?.code === "string" ? parsed.code : (typeof parsed?.error === "string" ? parsed.error : (typeof parsed?.error?.code === "string" ? parsed.error.code : ""));
+  const connectionStep = parsed ? classifyConnectionStep(parsed) : undefined;
+  let errorClass;
+  if (spawnErrorCode) errorClass = classifyStderrFallback(stderr, spawnErrorCode);
+  else if (validSignal && exitCode === undefined) errorClass = "signaled";
+  else if (rawCode) errorClass = LAYERFS_CODE_CLASS_MAP[normalizeToken(rawCode)] ?? "cli_other";
+  else if (exitCode === 0) errorClass = "invalid_json";
+  else errorClass = classifyStderrFallback(stderr, null);
+  return {
+    errorClass,
+    ...(connectionStep ? { connectionStep } : {}),
+    ...(exitCode !== undefined ? { exitCode } : {}),
+    ...(validSignal ? { signal: validSignal } : {}),
+  };
+}
+function classifySetupError(err) {
+  if (err?.setupFailureInfo) return err.setupFailureInfo;
+  if (err?.setupErrorClass) return { errorClass: err.setupErrorClass };
+  const code = typeof err?.code === "string" ? err.code : undefined;
+  if (code === "ENOENT") return { errorClass: "fs_not_found" };
+  if (code === "EACCES" || code === "EPERM") return { errorClass: "fs_permission" };
+  if (code) return { errorClass: "fs_io" };
+  return { errorClass: "unknown" };
+}
 const SCRATCH_MAX_BYTES = 32 * 1024 * 1024, SCRATCH_MAX_FILES = 5000, MAX_TIMEOUT_MS = 120000;
 const SKILL_OUT_MAX_FILES = 5, SKILL_OUT_MAX_BYTES = 8 * 1024 * 1024, SANDBOX_OUT_MAX_FILES = 10, SANDBOX_OUT_MAX_TOTAL_BYTES = 20 * 1024 * 1024;
 const SKILL_PKG_MAX_FILES = 128, SKILL_PKG_MAX_MARKDOWN_BYTES = 256 * 1024, SKILL_PKG_MAX_FILE_BYTES = 256 * 1024, SKILL_PKG_MAX_FILES_BYTES = 512 * 1024;
-const fail = code => { throw new Error(code); };
+const fail = (code, issues) => { const err = new Error(code); if (issues !== undefined) err.issues = issues; throw err; };
 const within = (root, file) => { const rel = path.relative(root, file); return rel === "" || (rel !== ".." && !rel.startsWith(".." + path.sep) && !path.isAbsolute(rel)); };
 
 async function realpathLoose(file, depth = 0) {
@@ -81,10 +177,10 @@ async function defaultReadOomKillCount() {
 }
 
 // 新版通过安装目录内的 bundle 定位 daemon，旧版显式登记可执行文件。
-export function layerfsLaunch(bundled) {
+export function layerfsLaunch(bundled, daemonBin = "/usr/local/bin/layerfs-daemon") {
   return bundled
     ? { identity: { LAYERFS_CALLER: "agent" }, setup: null }
-    : { identity: { LAYERFS_AUTHOR: "agent" }, setup: ["machine", "update", "linux-host", "--daemon", "/usr/local/bin/layerfs-daemon", "--json"] };
+    : { identity: { LAYERFS_AUTHOR: "agent" }, setup: ["machine", "update", "linux-host", "--daemon", daemonBin, "--json"] };
 }
 
 // 每次启动都在全新的容器内。只在挂载期间让 CLI 和 daemon 向同一个临时文件追加固定标签和微秒数。
@@ -121,16 +217,18 @@ export async function timedLayerfsMount(mount, run, own, probePath = PROBE_PATH)
   }
 }
 
-
 export function createSandboxRuntime({
   scratchRoot = "/scratch", exportOutRoot = "/out", stateRoot = "/opt/skill-state", skillOutRoot = "/opt/skill-out",
   scratchMaxBytes = SCRATCH_MAX_BYTES, scratchMaxFiles = SCRATCH_MAX_FILES, shell = "/bin/bash", user, env = {},
   skillCodeRoot = "/opt/skill", skillDepsRoot = "/opt/skill-deps", cacheRoot = "/tmp/skill-cache", layerfsRoot = "/var/lib/layerfs",
   layerfs = scratchRoot === "/workspace", readOomKillCount = defaultReadOomKillCount,
+  layerfsBin = "/usr/local/bin/layerfs", layerfsDaemonBin = "/usr/local/bin/layerfs-daemon",
+  workspaceMountRoot = "/workspace", fuseDevicePath = "/dev/fuse", isWorkspaceMounted: isMountedOverride,
+  layerfsVerifyAttempts = 5, layerfsVerifyDelayMs = 20, layerfsTimeoutMs = 55_000,
 } = {}) {
   const stripLayerfsEnv = record => Object.fromEntries(Object.entries(record).filter(([k]) => !k.startsWith("LAYERFS_")));
   const isLayerfs = Boolean(layerfs);
-  const launch = layerfsLaunch(isLayerfs && existsSync("/usr/local/bundle/linux-x86_64/layerfs-daemon"));
+  const launch = layerfsLaunch(isLayerfs && existsSync("/usr/local/bundle/linux-x86_64/layerfs-daemon"), layerfsDaemonBin);
   const baseEnv = stripLayerfsEnv({ PATH: "/usr/local/bin:/usr/bin:/bin", LANG: "C.UTF-8", TERM: "dumb", USER: "sandbox", ...env });
   const commandEnv = { ...baseEnv, HOME: "/home/sandbox", UV_CACHE_DIR: isLayerfs ? path.join(scratchRoot, ".uv-cache") : "/tmp/uv-cache" };
   const isRoot = typeof process.getuid === "function" && process.getuid() === 0;
@@ -149,7 +247,7 @@ export function createSandboxRuntime({
     }
   };
 
-  async function runProcess({ command, args, cwd, processEnv, timeoutMs, shellMode = false, stdinText, killGroupOnExit = true, trackOom = false }) {
+  async function runProcess({ command, args, cwd, processEnv, timeoutMs, shellMode = false, stdinText, killGroupOnExit = true, trackOom = false, includeSignal = false }) {
     const oomBefore = trackOom ? await Promise.resolve(readOomKillCount()).catch(() => null) : null;
     const raw = await new Promise((resolve, reject) => {
       const hasStdin = stdinText !== undefined;
@@ -158,18 +256,22 @@ export function createSandboxRuntime({
       });
       if (hasStdin && child.stdin) child.stdin.end(stdinText);
       const stdout = tailCollector(), stderr = tailCollector();
-      let timedOut = false, settled = false;
+      let timedOut = false, settled = false, spawnErrorCode = null;
       const kill = () => { if (!child.pid) return; try { if (process.platform === "win32") child.kill("SIGKILL"); else process.kill(-child.pid, "SIGKILL"); } catch (e) { if (e.code !== "ESRCH") throw e; } };
       const timer = setTimeout(() => { timedOut = true; try { kill(); } catch (e) { reject(e); } }, timeoutMs);
-      const finish = (code, _signal) => {
+      const finish = (code, signal) => {
         if (settled) return;
         settled = true; clearTimeout(timer);
         if (timedOut || killGroupOnExit) { try { kill(); } catch (e) { reject(e); return; } }
         const out = stdout.result(), err = stderr.result();
-        resolve({ stdout: out.text, stderr: err.text, code: timedOut ? null : code, timedOut, truncated: out.truncated || err.truncated });
+        resolve({
+          stdout: out.text, stderr: err.text, code: timedOut ? null : code, timedOut, truncated: out.truncated || err.truncated,
+          ...(includeSignal && !timedOut && typeof signal === "string" ? { signal } : {}),
+          ...(includeSignal && spawnErrorCode ? { spawnErrorCode } : {}),
+        });
       };
       child.stdout.on("data", c => stdout.push(c)); child.stderr.on("data", c => stderr.push(c));
-      child.once("error", e => { stderr.push(Buffer.from(e.message)); finish(127, null); });
+      child.once("error", e => { spawnErrorCode = typeof e?.code === "string" ? e.code : "ERR"; stderr.push(Buffer.from(e.message)); finish(127, null); });
       child.once("close", finish);
       child.once("exit", () => { if (timedOut || killGroupOnExit) { try { kill(); } catch (e) { reject(e); } } setTimeout(() => { child.stdout.destroy(); child.stderr.destroy(); finish(child.exitCode, child.signalCode); }, 1000).unref(); });
     });
@@ -321,57 +423,138 @@ export function createSandboxRuntime({
     return { files, packageHash: createHash("sha256").update(JSON.stringify(files.map(f => [f.path, f.sha256]))).digest("hex") };
   }
 
-  async function runLayerfs(args, { stdinText, timeoutMs = 60_000, allowFail = false } = {}) {
+  const setupExecFailure = info => Object.assign(new Error("workspace_setup_failed"), { setupFailureInfo: info });
+
+  async function runLayerfs(args, { stdinText, timeoutMs = 60_000, allowFail = false, failCode = "persistence_failed" } = {}) {
     await fs.mkdir(layerfsRoot, { recursive: true });
     if (user) { await fs.chmod(layerfsRoot, 0o700); await own(layerfsRoot); }
     const lfsEnv = { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: "/home/sandbox", USER: "sandbox", LAYERFS_ROOT: layerfsRoot, ...launch.identity };
-    const res = await runProcess({ command: "/usr/local/bin/layerfs", args, cwd: layerfsRoot, processEnv: lfsEnv, timeoutMs, stdinText, killGroupOnExit: false });
-    if (res.timedOut) fail("sandbox_unavailable");
-    if (res.code !== 0 && !allowFail) fail("persistence_failed");
-    try { return { ok: res.code === 0, data: JSON.parse(res.stdout.trim() || "{}"), stderr: res.stderr }; }
-    catch { if (!allowFail) fail("persistence_failed"); return { ok: res.code === 0, data: {}, stderr: res.stderr }; }
+    const res = await runProcess({ command: layerfsBin, args, cwd: layerfsRoot, processEnv: lfsEnv, timeoutMs, stdinText, killGroupOnExit: false, includeSignal: true });
+    if (res.timedOut) {
+      if (failCode === "workspace_setup_failed") throw setupExecFailure({ errorClass: "timeout" });
+      fail("sandbox_unavailable");
+    }
+    const parsedStdout = parseJsonRecord(res.stdout);
+    const stdoutBlank = res.stdout.trim() === "";
+    if (res.code === 0 && (parsedStdout !== null || stdoutBlank)) {
+      return { ok: true, data: parsedStdout ?? {}, stderr: res.stderr, spawnErrorCode: null };
+    }
+    const failureInfo = classifyLayerfsFailure(res);
+    if (!allowFail) {
+      if (failCode === "workspace_setup_failed") throw setupExecFailure(failureInfo);
+      fail(failCode);
+    }
+    return {
+      ok: false, data: parsedStdout ?? {}, stderr: res.stderr,
+      spawnErrorCode: res.spawnErrorCode ?? null, ...failureInfo,
+    };
   }
 
   async function isWorkspaceMounted() {
+    if (isMountedOverride) return Boolean(await isMountedOverride());
     const mounts = await fs.readFile("/proc/mounts", "utf8").catch(() => "");
-    return mounts.split("\n").some(line => line.split(" ")[1] === "/workspace" && line.split(" ")[2]?.startsWith("fuse"));
+    return mounts.split("\n").some(line => line.split(" ")[1] === workspaceMountRoot && line.split(" ")[2]?.startsWith("fuse"));
   }
 
-  async function layerfsMount(input) {
-    const mount = run => mountWorkspace(input, run);
-    if (input.timing === true) return timedLayerfsMount(mount, runLayerfs, own);
-    return mount((_name, ...args) => runLayerfs(...args));
-  }
-
-  async function mountWorkspace({ storeBaseUrl, storeKey, r2Endpoint, r2Bucket, r2Prefix, storeToken, r2AccessKey, r2SecretKey, project = "workspace", branch = "work" }, step) {
-    if (!storeBaseUrl || !storeKey || !r2Endpoint || !r2Bucket || !r2Prefix || !storeToken || !r2AccessKey || !r2SecretKey || branch === "main") fail("invalid_request");
-    if (await isWorkspaceMounted()) return { mounted: true, path: "/workspace" };
-    await fs.mkdir("/workspace", { recursive: true });
-    await fs.chmod("/workspace", 0o755);
-    await own("/workspace");
-    await step("home", ["home", "init", "--json"], { allowFail: true });
-    if (launch.setup) await step("machine", launch.setup);
-    const parsedStore = new URL(storeBaseUrl);
-    const cfScheme = parsedStore.protocol === "http:" ? "cloudflare+http:" : "cloudflare+https:";
-    const basePath = parsedStore.pathname.replace(/\/+$/, "");
-    const connectUrl = `${cfScheme}//${parsedStore.host}${basePath}/stores/${encodeURIComponent(storeKey)}?r2=${encodeURIComponent(r2Endpoint)}&bucket=${encodeURIComponent(r2Bucket)}&prefix=${encodeURIComponent(r2Prefix)}`;
-    const connected = await step("connect", ["store", "connect", "ws", connectUrl, "--user", r2AccessKey, "--password-stdin", "--json"], { stdinText: `${storeToken}\n${r2SecretKey}\n` });
-    await step("attach", ["store", "attach", "ws", "--machine", "linux-host", "--json"]);
-    const projects = Array.isArray(connected.data?.projects) ? connected.data.projects : [];
-    if (!projects.includes(project)) {
-      const seedDir = `/tmp/layerfs-seed-${randomUUID()}`;
+  async function mountWorkspace({ parsedStore, storeKey, r2Endpoint, r2Bucket, r2Prefix, storeToken, r2AccessKey, r2SecretKey, project, branch, invalidMountBranch }, run) {
+    const mountStartedAt = Date.now(), mountDeadline = mountStartedAt + layerfsTimeoutMs, steps = [];
+    let lastCompletedStep = "none";
+    const stepTimeout = () => {
+      const remaining = mountDeadline - Date.now();
+      if (remaining <= 0) throw setupExecFailure({ errorClass: "timeout" });
+      return remaining;
+    };
+    const runStep = async (step, fn) => {
+      const startedAt = Date.now();
+      try {
+        const outcome = await fn();
+        const status = outcome === "skipped" ? "skipped" : "ok";
+        steps.push({ step, status, ms: Math.max(0, Date.now() - startedAt) });
+        if (status === "ok") lastCompletedStep = step;
+      } catch (err) {
+        steps.push({ step, status: "failed", ms: Math.max(0, Date.now() - startedAt) });
+        const info = classifySetupError(err);
+        fail("workspace_setup_failed", {
+          failedStep: step,
+          lastCompletedStep,
+          errorClass: info.errorClass ?? "unknown",
+          ...(info.connectionStep ? { connectionStep: info.connectionStep } : {}),
+          ...(info.exitCode !== undefined ? { exitCode: info.exitCode } : {}),
+          ...(info.signal ? { signal: info.signal } : {}),
+          ms: Math.max(0, Date.now() - mountStartedAt),
+          steps,
+        });
+      }
+    };
+    await runStep("prepare", async () => {
+      if (isRoot && fuseDevicePath && await fs.stat(fuseDevicePath).catch(() => null)) {
+        await fs.chmod(fuseDevicePath, 0o666);
+      }
+      await fs.mkdir(workspaceMountRoot, { recursive: true });
+      await fs.chmod(workspaceMountRoot, 0o755);
+      await own(workspaceMountRoot);
+      await fs.mkdir(layerfsRoot, { recursive: true });
+      if (user) { await fs.chmod(layerfsRoot, 0o700); await own(layerfsRoot); }
+    });
+    await runStep("home", async () => {
+      const homeRes = await run("home", ["home", "init", "--json"], { allowFail: true, failCode: "workspace_setup_failed", timeoutMs: stepTimeout() });
+      if (homeRes.spawnErrorCode) throw setupExecFailure(homeRes);
+      return homeRes.ok ? "ok" : "skipped";
+    });
+    await runStep("machine", async () => {
+      if (!launch.setup) return "skipped";
+      await run("machine", launch.setup, { failCode: "workspace_setup_failed", timeoutMs: stepTimeout() });
+    });
+    let connected;
+    await runStep("connect", async () => {
+      const cfScheme = parsedStore.protocol === "http:" ? "cloudflare+http:" : "cloudflare+https:";
+      const basePath = parsedStore.pathname.replace(/\/+$/, "");
+      const connectUrl = `${cfScheme}//${parsedStore.host}${basePath}/stores/${encodeURIComponent(storeKey)}?r2=${encodeURIComponent(r2Endpoint)}&bucket=${encodeURIComponent(r2Bucket)}&prefix=${encodeURIComponent(r2Prefix)}`;
+      connected = await run("connect", ["store", "connect", "ws", connectUrl, "--user", r2AccessKey, "--password-stdin", "--json"], { stdinText: `${storeToken}\n${r2SecretKey}\n`, failCode: "workspace_setup_failed", timeoutMs: stepTimeout() });
+    });
+    await runStep("attach", async () => {
+      await run("attach", ["store", "attach", "ws", "--machine", "linux-host", "--json"], { failCode: "workspace_setup_failed", timeoutMs: stepTimeout() });
+    });
+    await runStep("project", async () => {
+      const projects = Array.isArray(connected?.data?.projects) ? connected.data.projects : [];
+      if (projects.includes(project)) return "skipped";
+      const seedDir = path.join(os.tmpdir(), `layerfs-seed-${randomUUID()}`);
       await fs.mkdir(seedDir, { recursive: true });
       await own(seedDir);
-      try { await step("project", ["project", "init", `ws/${project}`, seedDir, "--json"]); }
+      try { await run("project", ["project", "init", `ws/${project}`, seedDir, "--json"], { failCode: "workspace_setup_failed", timeoutMs: stepTimeout() }); }
       finally { await fs.rm(seedDir, { recursive: true, force: true }).catch(() => {}); }
-    }
-    const forkRes = await step("branch", ["branch", "fork", `ws/${project}`, branch, "main", "--json"], { allowFail: true });
-    if (!forkRes.ok) {
+    });
+    await runStep("branch", async () => {
+      const forkRes = await run("branch", ["branch", "fork", `ws/${project}`, branch, "main", "--json"], { allowFail: true, failCode: "workspace_setup_failed", timeoutMs: stepTimeout() });
+      if (forkRes.ok) return "ok";
+      if (forkRes.spawnErrorCode) throw setupExecFailure(forkRes);
       const detail = `${JSON.stringify(forkRes.data)} ${forkRes.stderr}`.toLowerCase();
-      if (!detail.includes("exist")) fail("persistence_failed");
-    }
-    await step("mount", ["workspace", "mount", `ws/${project}`, branch, "--host", "--name", "ws", "--path", "/workspace", "--json"]);
-    return { mounted: true, path: "/workspace" };
+      if (forkRes.errorClass === "cli_conflict" || detail.includes("exist")) return "ok";
+      throw setupExecFailure(forkRes);
+    });
+    await runStep("mount", async () => {
+      // 固定非法名称只传给最终挂载，不改变实际创建的工作分支。
+      await run("mount", ["workspace", "mount", `ws/${project}`, invalidMountBranch ? "invalid!probe" : branch, "--host", "--name", "ws", "--path", workspaceMountRoot, "--json"], { failCode: "workspace_setup_failed", timeoutMs: stepTimeout() });
+    });
+    await runStep("verify", async () => {
+      const attempts = Math.max(1, Number(layerfsVerifyAttempts) || 1);
+      for (let i = 0; i < attempts; i++) {
+        if (await isWorkspaceMounted()) return "ok";
+        if (i + 1 < attempts && layerfsVerifyDelayMs > 0) await new Promise(r => setTimeout(r, layerfsVerifyDelayMs));
+      }
+      throw Object.assign(new Error("mount_not_present"), { setupErrorClass: "mount_not_present" });
+    });
+    return { mounted: true, path: workspaceMountRoot };
+  }
+
+  async function layerfsMount({ storeBaseUrl, storeKey, r2Endpoint, r2Bucket, r2Prefix, storeToken, r2AccessKey, r2SecretKey, project = "workspace", branch = "work", timing = false, invalidMountBranch = false }) {
+    if (!storeBaseUrl || !storeKey || !r2Endpoint || !r2Bucket || !r2Prefix || !storeToken || !r2AccessKey || !r2SecretKey || branch === "main") fail("invalid_request");
+    let parsedStore;
+    try { parsedStore = new URL(storeBaseUrl); } catch { fail("invalid_request"); }
+    if (await isWorkspaceMounted()) return { mounted: true, path: workspaceMountRoot };
+    const mount = run => mountWorkspace({ parsedStore, storeKey, r2Endpoint, r2Bucket, r2Prefix, storeToken, r2AccessKey, r2SecretKey, project, branch, invalidMountBranch: timing === true && invalidMountBranch === true }, run);
+    if (timing === true) return timedLayerfsMount(mount, runLayerfs, own);
+    return mount((_name, ...args) => runLayerfs(...args));
   }
 
   async function layerfsCommit({ message = "workspace commit" } = {}) {

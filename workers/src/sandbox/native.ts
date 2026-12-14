@@ -1,9 +1,9 @@
 import { type DirectoryBackup, type DirectoryBackupRecord, Files, SandboxFileError, SandboxProtocolError } from "@cloudflare/sandbox";
 import { Type, type Static, type TSchema } from "typebox";
 import { Check } from "typebox/value";
-import { MountProfile } from "./startup";
+import { MountProfile } from "./mount-profile";
 import { FILE_MAX_BYTES } from "../media/model";
-import { decodeFileRead, EXEC_MAX_TIMEOUT_MS, OUT_ROOT, relativeSandboxPath, SandboxError, sandboxFailure, sandboxPath, SCRATCH_ROOT, SKILL_OUT_ROOT, WORKSPACE_ROOT, type LayerfsMountConfig, type SandboxClient } from "./client";
+import { decodeFileRead, EXEC_MAX_TIMEOUT_MS, OUT_ROOT, parseWorkspaceSetupFailure, relativeSandboxPath, SandboxError, sandboxFailure, sandboxPath, SCRATCH_ROOT, SKILL_OUT_ROOT, WORKSPACE_ROOT, type LayerfsMountConfig, type SandboxClient } from "./client";
 
 export type NativeContainer = Pick<Container, "exec">;
 export type NativeFiles = Pick<Files, "readFile" | "writeFile" | "stat" | "mkdir" | "remove">;
@@ -57,7 +57,10 @@ export function nativeSandboxClient(deps: Dependencies): SandboxClient {
     const output = await proc.output();
     let value: unknown;
     try { value = JSON.parse(decoder.decode(output.stdout)); } catch { throw new SandboxError("sandbox_unavailable"); }
-    if (Check(Failure, value)) throw new SandboxError(sandboxFailure(new Error(value.error)), value.issues);
+    if (Check(Failure, value)) {
+      const code = sandboxFailure(new Error(value.error));
+      throw new SandboxError(code, code === "workspace_setup_failed" ? parseWorkspaceSetupFailure(value.issues) : value.issues);
+    }
     if (output.exitCode !== 0 || !Check(schema, value)) throw new SandboxError("sandbox_unavailable");
     return value;
   });

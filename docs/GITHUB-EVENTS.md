@@ -24,10 +24,10 @@ Worker Secrets（通过 `wrangler secret put` 写入，不入库不落日志）�
 
 ### 1.2 管理台连接与勾选
 
-1. 在管理台「任务与事件 → 事件来源 → GitHub App」安装/调整 App 仓库授权。
-2. 点击「连接 / 添加 GitHub 身份」完成 OAuth，返回管理台后显式点击「确认连接刚授权的 GitHub 身份」（公开回调页使用 nonce CSP、`no-store`、`no-referrer`，清理 URL 并仅在同浏览器 `sessionStorage` 暂存有限长 `code`/`state`，真正消费在已鉴权的 `POST /admin/github/connect/complete`）。
+1. 在管理台「事件源 → 来源」展开「GitHub App 授权、仓库与设置」，安装或调整 App 仓库授权。
+2. 点击「连接 GitHub 身份」完成 OAuth，返回管理台后显式点击「确认连接刚授权的 GitHub 身份」（公开回调页使用 nonce CSP、`no-store`、`no-referrer`，清理 URL 并仅在同浏览器 `sessionStorage` 暂存有限长 `code`/`state`，真正消费在已鉴权的 `POST /admin/github/connect/complete`）。
 3. 服务端按**用户可访问仓库 ∩ App 安装仓库的稳定数字 ID** 取交集（仓库名仅显示与构造链接，不授权）。
-4. 勾选 `installationId + repositoryId` 与事件规则并保存（默认未暂停，默认不监听任何仓库；列表每页 10 条，保留打开草稿与 CAS 冲突）。
+4. 勾选 `installationId + repositoryId` 与事件规则并点击「保存配置」（或通过快捷规则开关及「+ 规则」增减，新增与切换会保留既有规则及过滤条件；默认未暂停，默认不监听任何仓库）。
 
 管理 API（均要求 Bearer `ADMIN_TOKEN` 或 `HttpOnly` 会话票据 + `X-Joule-Admin: 1`）：`POST /admin/github/connect/{start,complete,sync,disconnect}`、`PUT /admin/github/config`、`POST /admin/github/capabilities/refresh`、`GET /admin/github/receipts/:id`。
 
