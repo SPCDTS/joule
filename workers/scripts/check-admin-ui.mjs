@@ -28,6 +28,17 @@ const server = createServer((req, res) => {
 const fullCommit = "0123456789abcdef0123456789abcdef01234567";
 
 const eventMessages = () => [
+  ...Array.from({ length: 18 }, (_, i) => ({
+    id: `hist-${i}`,
+    role: i % 2 === 0 ? "user" : "assistant",
+    source: i % 2 === 0 ? "qq" : "web",
+    name: i % 2 === 0 ? "成员" : "Joule",
+    at: Date.UTC(2026, 11, 1, 2, i),
+    status: "done",
+    turnId: `turn:hist:${Math.floor(i / 2)}`,
+    assets: [],
+    text: `历史消息 #${i + 1}\n` + Array.from({ length: 5 }, (__, line) => `第 ${line + 1} 行：用于撑高聊天流内容验证自动贴底。`).join("\n"),
+  })),
   { id: "m-demo-42", role: "user", source: "gmail", name: "", at: Date.UTC(2026, 11, 1, 2, 30), status: null, turnId: "turn:demo", assets: [],
     text: "[外部事件] gmail · 新邮件 1 件 · 12-01 10:30（北京时间）\n1. ref=m-demo-42 · 设计组 · 主题：管理台键盘验收记录 · 12-01 10:30\n   桌面与手机的会话切换已完成验收。" },
   { id: "web-out:demo", role: "assistant", source: "web", name: "Joule", at: Date.UTC(2026, 11, 1, 2, 30, 5), status: "done", turnId: "turn:demo", assets: [],
@@ -36,10 +47,24 @@ const eventMessages = () => [
     text: "[外部事件] github · 事件 1 件 · 12-01 10:31（北京时间）\n1. ref=https://github.com/example/project/pull/42 · reviewer · 主题：example/project: 适配管理台会话导航 · 12-01 10:31\n   opened" },
 ];
 
-function fixtures(messages, commitSha) {
+const groupDemoMessages = () => Array.from({ length: 16 }, (_, i) => ({
+  id: `group-msg-${i}`,
+  role: "user",
+  source: "qq",
+  name: `群友${i}`,
+  at: Date.UTC(2026, 11, 1, 3, i),
+  status: "done",
+  turnId: null,
+  assets: [],
+  text: `演示群消息 #${i + 1}\n` + Array.from({ length: 5 }, (__, line) => `群消息细节第 ${line + 1} 行：验证切换线程自动贴底。`).join("\n"),
+}));
+
+function fixtures(messages, groupMessages, commitSha) {
   sessionStorage.setItem("joule-admin-token", "synthetic-browser-test");
   window.qaCalls = [];
   window.qaLiveSockets = [];
+  window.qaOwnerMessages = messages;
+  window.qaGroupMessages = groupMessages;
   window.qaMailbox = "";
   window.qaReply = null;
   window.qaPolicyUpdate = null;
@@ -135,11 +160,11 @@ function fixtures(messages, commitSha) {
       return Response.json({ id: "tool-demo", name: "web_search", status: "done", startedAt: 1700000000100, endedAt: 1700000000500, arguments: { text: "{\"q\":\"demo\"}", chars: 12, truncated: false }, result: { text: "ok", chars: 2, truncated: false }, detailAvailable: true });
     }
     if (path.endsWith("/chat")) {
-      const threadMsgs = path.includes("group%3Ademo") ? [] : messages;
+      const threadMsgs = path.includes("group%3Ademo") ? window.qaGroupMessages : window.qaOwnerMessages;
       const st = window.qaCompactState;
       return Response.json({
         messages: threadMsgs,
-        revision: 1,
+        revision: threadMsgs.length,
         delta: false,
         active: st.switchCompacting ? 1 : 0,
         compacting: st.compacting || st.switchCompacting,
@@ -383,7 +408,7 @@ async function test({ call, evaluate, errors }) {
     id,
   );
 
-  await call("Page.addScriptToEvaluateOnNewDocument", { source: "(" + fixtures.toString() + ")(" + JSON.stringify(eventMessages()) + "," + JSON.stringify(fullCommit) + ")" });
+  await call("Page.addScriptToEvaluateOnNewDocument", { source: "(" + fixtures.toString() + ")(" + JSON.stringify(eventMessages()) + "," + JSON.stringify(groupDemoMessages()) + "," + JSON.stringify(fullCommit) + ")" });
   await viewport(1440, 960);
   await navigate("/admin/");
 
@@ -428,9 +453,27 @@ async function test({ call, evaluate, errors }) {
     proposals: ["data-ptab", ["proposals", "inbox"]],
     diag: ["data-dtab", ["health", "policy", "alerts", "ops"]],
   };
+  const assertChatAtBottom = async (label) => {
+    await waitFor(() => {
+      const b = document.getElementById("chat-stream-box");
+      return Boolean(b && b.clientHeight > 0 && b.scrollHeight > b.clientHeight + 200);
+    });
+    await evaluate(() => new Promise((r) => setTimeout(r, 120)));
+    const dims = await evaluate(() => {
+      const b = document.getElementById("chat-stream-box");
+      return b ? { st: b.scrollTop, ch: b.clientHeight, sh: b.scrollHeight } : null;
+    });
+    assert.ok(dims && dims.st > 200 && dims.st + dims.ch >= dims.sh - 2, `${label} 未贴底: ${JSON.stringify(dims)}`);
+  };
+
   for (const [trigger, modId] of hubModules) {
     await click(trigger);
     await waitForModuleReady(modId);
+    if (modId === "chat") {
+      await assertChatAtBottom("首次从总览进入会话");
+      const cv = await evaluate(() => getComputedStyle(document.querySelector(".chat-turn")).contentVisibility);
+      assert.equal(cv, "visible");
+    }
     await assertNoOverflow(`desktop-1440-${modId}`);
     if (subtabChecks[modId]) {
       const [attr, tabs] = subtabChecks[modId];
@@ -446,6 +489,13 @@ async function test({ call, evaluate, errors }) {
     await key("Escape");
     await waitFor(() => !document.body.classList.contains("in-module"));
   }
+
+  // 3b. 返回总览后再重进会话仍稳定贴底
+  await click("#joule-wrap");
+  await waitForModuleReady("chat");
+  await assertChatAtBottom("返回总览后重进会话");
+  await key("Escape");
+  await waitFor(() => !document.body.classList.contains("in-module"));
 
   // 4. Events -> Joule 邮箱: mailbox create & mail reply POST
   await evaluate(() => { location.hash = "#v=events/mail"; });
@@ -485,9 +535,10 @@ async function test({ call, evaluate, errors }) {
   assert.match(await evaluate(() => document.querySelector(".sb-layerfs-diag").textContent), /无变更 2/);
   await assertNoOverflow("desktop-sandbox-layerfs");
 
-  // 7. Chat: trace drawer, compact POST, WS live invalidation triggering chat reload
+  // 7. Chat: trace drawer, compact POST, WS live invalidation, scroll-up preservation & thread switch bottom pinning
   await evaluate(() => { location.hash = "#v=chat"; });
   await waitFor(() => Boolean(document.querySelector('.chat-turn[data-turn="turn:demo"] .chat-turn-link')));
+  await assertChatAtBottom("路由重进会话");
   await click('.chat-turn[data-turn="turn:demo"] .chat-turn-link');
   await waitFor(() => Boolean(document.querySelector("#trace-tree .execution-node")));
   await click("#trace-close");
@@ -509,6 +560,16 @@ async function test({ call, evaluate, errors }) {
   await waitFor(() => /切换模型压缩中/.test(document.querySelector("#chat-status-pill")?.textContent || ""));
   await assertNoOverflow("desktop-chat-switch-compacting");
 
+  // 用户主动上翻后，后续 WS 推送（含新消息与压缩状态恢复）不得把视口拉回底部
+  await evaluate(() => {
+    const b = document.getElementById("chat-stream-box");
+    b.scrollTop = 180;
+    b.dispatchEvent(new Event("scroll"));
+    window.qaOwnerMessages = [
+      ...window.qaOwnerMessages,
+      { id: "ws-new-msg", role: "assistant", source: "web", name: "Joule", at: Date.UTC(2026, 11, 1, 2, 32), status: "done", turnId: "turn:ws-new", assets: [], text: "上翻后到达的新回复\n".repeat(4) },
+    ];
+  });
   const chatBeforeWs = await count("/admin/threads/owner/chat");
   await evaluate(() => {
     window.qaCompactState = { compacting: false, switchCompacting: false };
@@ -516,6 +577,18 @@ async function test({ call, evaluate, errors }) {
   });
   await waitFor(prev => window.qaCalls.filter(c => c.path === "/admin/threads/owner/chat").length > prev, chatBeforeWs);
   await waitFor(() => !/压缩中/.test(document.querySelector("#chat-status-pill")?.textContent || ""));
+  await waitFor(() => Boolean(document.querySelector('[data-chat-turn="turn:ws-new"]')));
+  await settle();
+  const afterScrollUpTop = await evaluate(() => document.getElementById("chat-stream-box").scrollTop);
+  assert.ok(Math.abs(afterScrollUpTop - 180) <= 2, `用户上翻位置被刷新覆盖: scrollTop=${afterScrollUpTop}`);
+
+  // 切换线程及切回主人线程均应自动定位到底部
+  await click('[data-thread-pick="group:demo"]');
+  await waitFor(() => document.querySelectorAll("#chat-stream-box .chat-msg").length === 16);
+  await assertChatAtBottom("切换到演示群线程");
+  await click('[data-thread-pick="owner"]');
+  await waitFor(() => Boolean(document.querySelector('[data-chat-turn="turn:ws-new"]')));
+  await assertChatAtBottom("切回主人线程");
   await screenshot("desktop-chat");
 
   // 8. 1920x1080 desktop + 390x844 & 320x844 mobile zero horizontal overflow

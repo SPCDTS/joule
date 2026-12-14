@@ -7,16 +7,50 @@ import type {
   TurnTraceItem,
 } from "../d7-state";
 import {
+  alignChatStreamAfterResize,
   buildTurnOtlpJson,
   downloadBlob,
   emptyPlateHTML,
   escapeHtml,
   formatMdLite,
   formatSubagentWorkspaceTag,
+  isChatStreamNearBottom,
+  pinChatStreamToBottom,
   setHtml,
   stageHeaderHTML,
+  syncChatStreamScrollOnEvent,
   type ModCtx,
 } from "./shared";
+
+let streamResizeObserver: ResizeObserver | null = null;
+let observedStream: HTMLElement | null = null;
+let observedChatState: D7State["chat"] | null = null;
+
+function disconnectChatStreamObserver(): void {
+  streamResizeObserver?.disconnect();
+  observedStream = null;
+  observedChatState = null;
+}
+
+function observeChatStreamResize(stream: HTMLElement, chat: D7State["chat"]): void {
+  if (typeof ResizeObserver === "undefined") return;
+  if (!streamResizeObserver) {
+    streamResizeObserver = new ResizeObserver(() => {
+      if (!observedStream || !observedChatState || !observedStream.isConnected) {
+        disconnectChatStreamObserver();
+        return;
+      }
+      alignChatStreamAfterResize(observedStream, observedChatState);
+    });
+  }
+  streamResizeObserver.disconnect();
+  observedStream = stream;
+  observedChatState = chat;
+  streamResizeObserver.observe(stream);
+  for (let i = 0; i < stream.children.length; i++) {
+    streamResizeObserver.observe(stream.children[i]!);
+  }
+}
 
 function formatBytes(raw: number): string {
   const n = Math.max(0, Number(raw) || 0);
@@ -441,6 +475,16 @@ export function renderChat(el: HTMLElement, state: D7State, ctx: ModCtx): void {
     ? `${state.model.current.id} · ${state.model.current.effort}`
     : state.model.current.id;
 
+  const existingStream = el.querySelector<HTMLElement>("#chat-stream-box");
+  const streamStayedMounted = Boolean(existingStream);
+  const hasScrollableExisting = Boolean(
+    existingStream && existingStream.scrollHeight > existingStream.clientHeight + 2,
+  );
+  if (!ch._scrollToBottom && hasScrollableExisting && existingStream && !isChatStreamNearBottom(existingStream)) {
+    ch._followBottom = false;
+  }
+  const wasNearBottom = existingStream ? isChatStreamNearBottom(existingStream) : true;
+
   setHtml(
     el,
     `
@@ -474,6 +518,8 @@ export function renderChat(el: HTMLElement, state: D7State, ctx: ModCtx): void {
 
   el.querySelector("#chat-back-parent")?.addEventListener("click", () => {
     ch.viewingSubagentId = null;
+    ch._scrollToBottom = true;
+    ch._followBottom = true;
     ctx.refresh();
   });
   el.querySelectorAll<HTMLElement>("[data-thread-pick]").forEach((node) =>
@@ -484,6 +530,7 @@ export function renderChat(el: HTMLElement, state: D7State, ctx: ModCtx): void {
       ch.activeTraceTurnId = null;
       ch.historyOpen = false;
       ch._scrollToBottom = true;
+      ch._followBottom = true;
       ctx.refresh();
       void ctx.sync.loadChatThread(nextKey);
     }),
@@ -491,10 +538,16 @@ export function renderChat(el: HTMLElement, state: D7State, ctx: ModCtx): void {
   el.querySelector("#chat-history-btn")?.addEventListener("click", () => {
     ch.historyOpen = !ch.historyOpen;
     if (ch.historyOpen) void ctx.sync.loadThreadHistory(activeThread.key, false);
-    else ctx.refresh();
+    else {
+      ch._scrollToBottom = true;
+      ch._followBottom = true;
+      ctx.refresh();
+    }
   });
   el.querySelector("#chat-history-close")?.addEventListener("click", () => {
     ch.historyOpen = false;
+    ch._scrollToBottom = true;
+    ch._followBottom = true;
     ctx.refresh();
   });
   el.querySelector("#chat-history-older")?.addEventListener("click", () => {
@@ -580,12 +633,32 @@ export function renderChat(el: HTMLElement, state: D7State, ctx: ModCtx): void {
     if (!raw) return;
     ch.drafts[activeThread.key] = "";
     ch._scrollToBottom = true;
+    ch._followBottom = true;
     ctx.sendOwnerMessage(raw);
   });
   const stream = el.querySelector<HTMLElement>("#chat-stream-box");
-  if (stream && ch._scrollToBottom) {
-    stream.scrollTop = stream.scrollHeight;
-    ch._scrollToBottom = false;
-    ch._justScrolledBottom = true;
+  if (!stream) {
+    disconnectChatStreamObserver();
+    ch._justScrolledBottom = false;
+    return;
   }
+  stream.addEventListener("scroll", () => syncChatStreamScrollOnEvent(stream, ch), { passive: true });
+  stream.addEventListener("load", () => alignChatStreamAfterResize(stream, ch), { capture: true, passive: true });
+  if (msgs.length === 0) {
+    stream.scrollTop = 0;
+    // Keep _scrollToBottom armed until the first non-empty batch renders, while preventing stale prevStreamTop restore.
+    ch._justScrolledBottom = Boolean(ch._scrollToBottom);
+  } else {
+    const shouldScrollBottom = Boolean(
+      ch._scrollToBottom || (ch._followBottom !== false && (streamStayedMounted ? wasNearBottom : true)),
+    );
+    if (shouldScrollBottom) {
+      pinChatStreamToBottom(stream, ch);
+      ch._scrollToBottom = false;
+      ch._justScrolledBottom = true;
+    } else {
+      ch._justScrolledBottom = false;
+    }
+  }
+  observeChatStreamResize(stream, ch);
 }

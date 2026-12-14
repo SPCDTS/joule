@@ -996,7 +996,6 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         : {}),
     }));
     state.chat.revision += 1;
-    state.chat._scrollToBottom = true;
     if (tKey === (state.chat.activeThread || "owner")) markModuleFresh("chat");
   };
 
@@ -2216,6 +2215,8 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         state.chat.turnRunning = false;
         state.chat.compacting = false;
         state.chat.switchCompacting = false;
+        state.chat._scrollToBottom = true;
+        state.chat._followBottom = true;
       }
       state.chat.activeThread = tKey;
       try {
@@ -2275,6 +2276,8 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         });
         state.chat.drafts.owner = "";
         state.chat.turnRunning = true;
+        state.chat._scrollToBottom = true;
+        state.chat._followBottom = true;
         abortChannel("chatThread");
         abortChannel("chatSubagents");
         abortChannel("chatProgress");

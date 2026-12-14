@@ -795,3 +795,78 @@ export function formatSubagentWorkspaceTag(ws: SubagentSummaryItem["workspace"])
   if (ws.reclaimStatus !== "active") parts.push(ws.reclaimStatus);
   return parts.join(" · ");
 }
+
+const CHAT_BOTTOM_THRESHOLD = 8;
+
+interface ChatStreamTrack {
+  pinnedTop: number;
+  scrollHeight: number;
+  clientHeight: number;
+  ignoreNextPinScroll: boolean;
+}
+
+const chatStreamTracks = new WeakMap<Element, ChatStreamTrack>();
+
+/** Return true when the chat stream has no overflow or is within threshold of the bottom. */
+export function isChatStreamNearBottom(stream: Element, threshold = CHAT_BOTTOM_THRESHOLD): boolean {
+  const maxScroll = Math.max(0, stream.scrollHeight - stream.clientHeight);
+  if (maxScroll <= 2) return true;
+  return stream.scrollTop + stream.clientHeight >= stream.scrollHeight - threshold;
+}
+
+/** Scroll a chat stream container to the bottom and record tracking metadata for resize/scroll reconciliation. */
+export function pinChatStreamToBottom(stream: HTMLElement, chat: D7State["chat"]): void {
+  const prevTop = stream.scrollTop;
+  const scrollHeight = stream.scrollHeight;
+  const clientHeight = stream.clientHeight;
+  stream.scrollTop = scrollHeight;
+  const nextTop = stream.scrollTop;
+  chat._followBottom = true;
+  chatStreamTracks.set(stream, {
+    pinnedTop: nextTop,
+    scrollHeight,
+    clientHeight,
+    ignoreNextPinScroll: Math.abs(nextTop - prevTop) > 1,
+  });
+}
+
+/** Update sticky-bottom follow state on scroll events while ignoring our own programmatic scroll-to-bottom event. */
+export function syncChatStreamScrollOnEvent(stream: HTMLElement, chat: D7State["chat"]): void {
+  const track = chatStreamTracks.get(stream);
+  if (track?.ignoreNextPinScroll && Math.abs(stream.scrollTop - track.pinnedTop) <= 2 && chat._followBottom !== false) {
+    track.ignoreNextPinScroll = false;
+    return;
+  }
+  chat._followBottom = isChatStreamNearBottom(stream);
+  chatStreamTracks.set(stream, {
+    pinnedTop: stream.scrollTop,
+    scrollHeight: stream.scrollHeight,
+    clientHeight: stream.clientHeight,
+    ignoreNextPinScroll: false,
+  });
+}
+
+/** Re-align a pinned chat stream to the bottom when layout height changes, unless the user already scrolled up. */
+export function alignChatStreamAfterResize(stream: HTMLElement, chat: D7State["chat"]): void {
+  if (chat._followBottom === false) return;
+  const track = chatStreamTracks.get(stream);
+  if (track) {
+    const prevMaxScroll = Math.max(0, track.scrollHeight - track.clientHeight);
+    const userMovedUp =
+      !isChatStreamNearBottom(stream) &&
+      prevMaxScroll > 2 &&
+      stream.scrollTop < prevMaxScroll - CHAT_BOTTOM_THRESHOLD &&
+      stream.scrollTop < track.pinnedTop - 2;
+    if (userMovedUp) {
+      chat._followBottom = false;
+      chatStreamTracks.set(stream, {
+        pinnedTop: stream.scrollTop,
+        scrollHeight: stream.scrollHeight,
+        clientHeight: stream.clientHeight,
+        ignoreNextPinScroll: false,
+      });
+      return;
+    }
+  }
+  pinChatStreamToBottom(stream, chat);
+}

@@ -512,6 +512,7 @@ export interface D7State {
     turnTraces: Record<string, TurnTraceItem>;
     _scrollToBottom?: boolean;
     _justScrolledBottom?: boolean;
+    _followBottom?: boolean;
   };
 
   model: {
@@ -905,6 +906,8 @@ export function createInitialState(): D7State {
       historyByThread: {},
       subagentHistories: {},
       turnTraces: {},
+      _scrollToBottom: true,
+      _followBottom: true,
     },
 
     model: {

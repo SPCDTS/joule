@@ -1,8 +1,10 @@
 import {
+  alignChatStreamAfterResize,
   escapeHtml,
   fmtSec,
   loadModuleRenderer,
   MODULE_SUBTABS,
+  pinChatStreamToBottom,
   prefetchModule,
   setHtml,
   type ModCtx,
@@ -2338,6 +2340,11 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
     envPop.hidden = true;
     if (opts.subtab) setModuleSubtab(id, opts.subtab);
     if (id === "chat") {
+      const threadChanged = Boolean(
+        opts.thread &&
+          state.chat.threads.some((t) => t.key === opts.thread) &&
+          state.chat.activeThread !== opts.thread,
+      );
       if (opts.thread && state.chat.threads.some((t) => t.key === opts.thread)) {
         state.chat.activeThread = opts.thread;
         state.chat.viewingSubagentId = null;
@@ -2345,6 +2352,10 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
       if (opts.turnId && state.chat.turnTraces[opts.turnId]) {
         state.chat.activeTraceTurnId = opts.turnId;
         state.chat.selectedSpanId = state.chat.turnTraces[opts.turnId]!.spans[0]?.id || null;
+      }
+      if (threadChanged) {
+        state.chat._scrollToBottom = true;
+        state.chat._followBottom = true;
       }
     }
     if (activeModule === id) {
@@ -2368,7 +2379,11 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
     applyThemeVars(id);
     moduleStage.style.transform = "";
 
-    if (id === "chat") state.chat._scrollToBottom = true;
+    if (id === "chat") {
+      state.chat._scrollToBottom = true;
+      state.chat._followBottom = true;
+      state.chat._justScrolledBottom = false;
+    }
     document.body.classList.add("in-module");
     pixelHandle?.redraw();
     flashJouleCore();
@@ -2622,8 +2637,8 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
       askJouleSelfIntrospect(raw, `已执行「${raw}」`, id, (txt) => onJouleCommand?.(txt));
     });
     if (id === "chat" && state.chat._justScrolledBottom) {
-      const streamBox = el.querySelector("#chat-stream-box");
-      if (streamBox) streamBox.scrollTop = streamBox.scrollHeight;
+      const streamBox = el.querySelector<HTMLElement>("#chat-stream-box");
+      if (streamBox) pinChatStreamToBottom(streamBox, state.chat);
     }
   }
 
@@ -2654,10 +2669,10 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
 
     const newBody = moduleStage.querySelector(":scope > .m-body");
     if (newBody && prevBodyTop > 0) newBody.scrollTop = prevBodyTop;
-    const newStream = moduleStage.querySelector("#chat-stream-box");
+    const newStream = moduleStage.querySelector<HTMLElement>("#chat-stream-box");
     if (state.chat._justScrolledBottom) {
       state.chat._justScrolledBottom = false;
-      if (newStream) newStream.scrollTop = newStream.scrollHeight;
+      if (newStream) pinChatStreamToBottom(newStream, state.chat);
     } else if (newStream && prevStreamTop > 0) {
       newStream.scrollTop = prevStreamTop;
     }
@@ -2760,6 +2775,7 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
         loadedRenderers.set(id, fn);
         if (activeModule === id) {
           renderModuleStage(id);
+          if (id === "chat") state.chat._justScrolledBottom = false;
           measureStageRestRig(id, !stageRigMetrics || stageRigMetrics.id !== id);
           if (!reducedMotion) syncCoreAndChoreography();
           syncPortalGeometry();
@@ -3542,7 +3558,14 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
   buildNodes();
   buildEdges();
   refreshDynamicUI();
-  document.fonts?.ready.then(() => { updateEdgeGeometry(); syncCameraDOM(); });
+  document.fonts?.ready.then(() => {
+    updateEdgeGeometry();
+    syncCameraDOM();
+    if (activeModule === "chat") {
+      const streamBox = moduleStage.querySelector<HTMLElement>("#chat-stream-box");
+      if (streamBox) alignChatStreamAfterResize(streamBox, state.chat);
+    }
+  });
   syncCameraDOM();
   renderDitherHalo(0, true);
   setFpsIdle();
