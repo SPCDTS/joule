@@ -92,12 +92,23 @@ test("线上测试档案独占域名、Worker 和 R2，沿用基础迁移与沙�
   const layerfs = config.containers.find(c => c.class_name === "SandboxDO").images.sandbox_layerfs;
   assert.equal(layerfs.build_vars.LAYERFS_BUILDER, "rust:1.85.1-bookworm");
   assert.match(layerfs.build_vars.LAYERFS_BUILD_COMMIT, /^[0-9a-f]{40}$/);
+  assert.equal(layerfs.build_vars.LAYERFS_BUILD_DIRTY, "false");
   const expected = structuredClone(base.containers);
   expected.find(c => c.class_name === "SandboxDO").images.sandbox_layerfs.build_vars = layerfs.build_vars;
   assert.deepEqual(config.containers, expected);
   assert.equal(base.containers.find(c => c.class_name === "SandboxDO").images.sandbox_layerfs.build_vars, undefined);
   assert.deepEqual(deploymentConfig(base, await read("../deployments/production.json")).containers, base.containers);
   assert.throws(() => deploymentConfig({ ...base, containers: [] }, staging), /LayerFS/);
+
+  const dockerfile = await readFile(new URL("../sandbox/Dockerfile.layerfs", import.meta.url), "utf8");
+  const declaredArgs = new Set([...dockerfile.matchAll(/^ARG\s+([A-Z0-9_]+)/gm)].map(m => m[1]));
+  for (const key of Object.keys(layerfs.build_vars)) {
+    assert.ok(declaredArgs.has(key), `Dockerfile.layerfs 缺少 ARG ${key}`);
+  }
+  assert.match(dockerfile, /^ARG\s+LAYERFS_BUILD_DIRTY=false\b/m);
+  const commitBuild = dockerfile.match(/if \[ -n "\$\{LAYERFS_BUILD_COMMIT:-\}" \]; then([\s\S]*?)\n\s*else\b/)?.[1] ?? "";
+  const cargoStatement = commitBuild.replace(/\\\r?\n/g, " ").split(";").find(stmt => /\bcargo\s+build\b/.test(stmt)) ?? "";
+  assert.match(cargoStatement, /\bLAYERFS_BUILD_DIRTY=false\b/);
 });
 
 const { runLogin } = await import("data:text/javascript;base64," + Buffer.from(CHATGPT_HELPER).toString("base64"));
