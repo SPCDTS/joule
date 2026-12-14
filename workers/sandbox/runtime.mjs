@@ -1,7 +1,7 @@
 // 原生 Container.exec 调用的固定本地助手；不监听端口，也不接收宿主命令。
 import { createHash, randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
-import { existsSync, openSync, readSync, closeSync, readdirSync, readFileSync, unlinkSync, promises as fs } from "node:fs";
+import { existsSync, lstatSync, openSync, readSync, closeSync, readdirSync, readFileSync, unlinkSync, promises as fs } from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { pathToFileURL } from "node:url";
@@ -498,9 +498,25 @@ function parseNonNegInt(text) {
   return Number.isSafeInteger(n) && n >= 0 ? n : undefined;
 }
 
-function collectDaemonProcStats({ procDir = "/proc", daemonRoot = "/var/lib/layerfs/sandbox/host/daemon", mountName } = {}) {
+// 与 LayerFS `home_in` 对齐：仅当根级存在 `layerfs.json`（lstat）时直接使用根路径，否则回落到 `<root>/home`。
+export function resolveLayerfsHome(layerfsRoot = "/var/lib/layerfs") {
+  const root = typeof layerfsRoot === "string" && layerfsRoot ? layerfsRoot : "/var/lib/layerfs";
+  try {
+    lstatSync(path.join(root, "layerfs.json"));
+    return root;
+  } catch {
+    return path.join(root, "home");
+  }
+}
+
+function resolveLayerfsDaemonRoot(layerfsRoot = "/var/lib/layerfs") {
+  return path.join(resolveLayerfsHome(layerfsRoot), "sandbox", "host", "daemon");
+}
+
+export function collectDaemonProcStats({ procDir = "/proc", daemonRoot, layerfsRoot = "/var/lib/layerfs", mountName } = {}) {
+  const resolvedDaemonRoot = daemonRoot ?? resolveLayerfsDaemonRoot(layerfsRoot);
   let dirs;
-  try { dirs = readdirSync(daemonRoot, { withFileTypes: true }); } catch { return undefined; }
+  try { dirs = readdirSync(resolvedDaemonRoot, { withFileTypes: true }); } catch { return undefined; }
   const seen = new Set();
   const candidates = [];
   if (isMountNameValid(mountName) && !mountName.startsWith(".")) {
@@ -518,23 +534,28 @@ function collectDaemonProcStats({ procDir = "/proc", daemonRoot = "/var/lib/laye
     if (candidates.length >= 10) break;
   }
   for (const dirName of candidates) {
-    const rawRec = readTextBoundedSync(path.join(daemonRoot, dirName, "record.json"), 8192);
+    const rawRec = readTextBoundedSync(path.join(resolvedDaemonRoot, dirName, "record.json"), 8192);
     if (!rawRec) continue;
     let pid;
     try { pid = JSON.parse(rawRec)?.pid; } catch { continue; }
     if (!Number.isSafeInteger(pid) || pid <= 1) continue;
     const statRaw = readTextBoundedSync(path.join(procDir, String(pid), "stat"), 4096);
     if (!statRaw) continue;
-    const endComm = statRaw.lastIndexOf(")");
-    if (endComm < 0) continue;
+    const openComm = statRaw.indexOf("("), endComm = statRaw.lastIndexOf(")");
+    if (openComm < 0 || endComm <= openComm) continue;
+    if (statRaw.slice(openComm + 1, endComm) !== "layerfs-daemon") continue;
     const fields = statRaw.slice(endComm + 2).trim().split(/\s+/);
     if (fields.length < 15 || fields[0] === "Z") continue;
+    const statusRaw = readTextBoundedSync(path.join(procDir, String(pid), "status"), 8192);
+    if (statusRaw) {
+      const procName = /^Name:\s*(.+)$/m.exec(statusRaw)?.[1]?.trim();
+      if (procName !== undefined && procName !== "layerfs-daemon") continue;
+    }
     const out = { daemonPid: pid };
     const utime = Number(fields[11]), stime = Number(fields[12]);
     if (Number.isFinite(utime) && Number.isFinite(stime) && utime >= 0 && stime >= 0) {
       out.daemonCpuMs = roundMs(((utime + stime) / 100) * 1000);
     }
-    const statusRaw = readTextBoundedSync(path.join(procDir, String(pid), "status"), 8192);
     if (statusRaw) {
       const rss = /^VmRSS:\s+(\d+)\s+kB$/m.exec(statusRaw);
       const hwm = /^VmHWM:\s+(\d+)\s+kB$/m.exec(statusRaw);
@@ -548,7 +569,7 @@ function collectDaemonProcStats({ procDir = "/proc", daemonRoot = "/var/lib/laye
   return undefined;
 }
 
-export function collectResourceSnapshot({ includeDaemon = false, cgroupDir = "/sys/fs/cgroup", procDir = "/proc", daemonRoot = "/var/lib/layerfs/sandbox/host/daemon", mountName } = {}) {
+export function collectResourceSnapshot({ includeDaemon = false, cgroupDir = "/sys/fs/cgroup", procDir = "/proc", daemonRoot, layerfsRoot = "/var/lib/layerfs", mountName } = {}) {
   const out = { capturedAt: Date.now() };
   try {
     const ru = process.resourceUsage();
@@ -580,7 +601,7 @@ export function collectResourceSnapshot({ includeDaemon = false, cgroupDir = "/s
     }
   }
   if (includeDaemon) {
-    const d = collectDaemonProcStats({ procDir, daemonRoot, mountName });
+    const d = collectDaemonProcStats({ procDir, daemonRoot, layerfsRoot, mountName });
     if (d) Object.assign(out, d);
   }
   return Object.keys(out).length > 1 ? out : undefined;
@@ -698,13 +719,14 @@ export function createSandboxRuntime({
   execRegistryDir = path.join(os.tmpdir(), ".sandbox-exec"),
   cgroupDir = "/sys/fs/cgroup",
   procDir = "/proc",
-  daemonRoot = path.join(layerfsRoot, "sandbox", "host", "daemon"),
+  daemonRoot,
 } = {}) {
   let traceSeq = 0;
   const stripLayerfsEnv = record => Object.fromEntries(Object.entries(record).filter(([k]) => !k.startsWith("LAYERFS_")));
   const isLayerfs = Boolean(layerfs);
   const defaultMountName = isMountNameValid(layerfsMountName) ? layerfsMountName : "ws";
   const defaultReadOnly = Boolean(layerfsReadOnly);
+  const sampleResources = (mountName = defaultMountName) => collectResourceSnapshot({ includeDaemon: isLayerfs, cgroupDir, procDir, daemonRoot, layerfsRoot, mountName });
   const launch = layerfsLaunch(isLayerfs && layerfsBundled, layerfsDaemonBin);
   const baseEnv = stripLayerfsEnv({ PATH: "/usr/local/bin:/usr/bin:/bin", LANG: "C.UTF-8", TERM: "dumb", USER: "sandbox", ...env });
   const commandEnv = { ...baseEnv, HOME: "/home/sandbox", UV_CACHE_DIR: isLayerfs && !defaultReadOnly ? path.join(scratchRoot, ".uv-cache") : "/tmp/uv-cache" };
@@ -917,7 +939,7 @@ export function createSandboxRuntime({
     const startupMs = finiteMs(_startupMs);
     const buildTiming = (helperMs, includeResources = false) => {
       if (timing !== true) return {};
-      const resources = includeResources ? collectResourceSnapshot({ includeDaemon: isLayerfs, cgroupDir, procDir, daemonRoot, mountName: defaultMountName }) : undefined;
+      const resources = includeResources ? sampleResources() : undefined;
       return { timing: { helperMs, commandMs, ...(startupMs !== undefined ? { startupMs } : {}), ...(resources ? { resources } : {}) } };
     };
     if (res.timedOut || res.aborted || res.code === null) return { ...res, ...buildTiming(roundMs(performance.now() - helperStart), true) };
@@ -1341,7 +1363,7 @@ export function createSandboxRuntime({
         const cliMs = roundMs(performance.now() - cliStart);
         const startupMs = finiteMs(_startupMs);
         const cliSteps = wantTiming ? parseLayerfsTraceSteps(rawTrace, cliMs) : undefined;
-        const resources = wantTiming ? collectResourceSnapshot({ includeDaemon: isLayerfs, cgroupDir, procDir, daemonRoot, mountName }) : undefined;
+        const resources = wantTiming ? sampleResources(mountName) : undefined;
         const code = error?.message === "sandbox_unavailable" ? "operation_unknown" : "persistence_failed";
         return {
           ok: false,
@@ -1376,7 +1398,7 @@ export function createSandboxRuntime({
       const effectiveCliMs = reportedCliMs ?? cliMs;
       const startupMs = finiteMs(_startupMs);
       const cliSteps = wantTiming ? parseLayerfsTraceSteps(rawTrace, effectiveCliMs) : undefined;
-      const resources = wantTiming ? collectResourceSnapshot({ includeDaemon: isLayerfs, cgroupDir, procDir, daemonRoot, mountName }) : undefined;
+      const resources = wantTiming ? sampleResources(mountName) : undefined;
       const commitTiming = wantTiming ? {
         timing: {
           helperMs: roundMs(performance.now() - helperStart),
@@ -1412,7 +1434,7 @@ export function createSandboxRuntime({
   }
 
   async function sandboxStats() {
-    const resources = collectResourceSnapshot({ includeDaemon: isLayerfs, cgroupDir, procDir, daemonRoot, mountName: defaultMountName });
+    const resources = sampleResources();
     if (!isLayerfs) {
       return { ...(resources ? { resources } : {}) };
     }
