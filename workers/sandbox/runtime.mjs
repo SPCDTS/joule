@@ -293,7 +293,7 @@ export function createSandboxRuntime({
   layerfsTimingProbe = existsSync("/usr/local/bin/layerfs.commit"),
   probePath = PROBE_PATH,
   workspaceMountRoot = "/workspace", fuseDevicePath = "/dev/fuse", isWorkspaceMounted: isMountedOverride,
-  layerfsVerifyAttempts = 5, layerfsVerifyDelayMs = 20, layerfsTimeoutMs = 55_000,
+  layerfsVerifyAttempts = 5, layerfsVerifyDelayMs = 20, layerfsTimeoutMs = 55_000, layerfsCommitTimeoutMs = 60_000,
 } = {}) {
   const stripLayerfsEnv = record => Object.fromEntries(Object.entries(record).filter(([k]) => !k.startsWith("LAYERFS_")));
   const isLayerfs = Boolean(layerfs);
@@ -396,9 +396,10 @@ export function createSandboxRuntime({
     return { empty: entries.length === 0 && !overLimit, signature: createHash("sha256").update(entries.join("\n")).digest("hex"), totalBytes, fileCount, overLimit };
   }
 
-  async function exec({ command, cwd, timeoutMs = 60000, timing = false, _startupMs } = {}) {
+  async function exec({ command, cwd, timeoutMs = 60000, timing = false, commitMessage, _startupMs } = {}) {
     const helperStart = performance.now();
     if (typeof command !== "string" || !command.trim() || !Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > MAX_TIMEOUT_MS) fail("invalid_request");
+    if (commitMessage !== undefined && (typeof commitMessage !== "string" || !commitMessage.trim())) fail("invalid_request");
     await ensureSandboxDirs();
     const dir = await resolveInsideAny(sandboxRoots, cwd ?? scratchRoot, scratchRoot);
     if (!(await fs.stat(dir)).isDirectory()) fail("not_a_directory");
@@ -406,13 +407,33 @@ export function createSandboxRuntime({
     const res = await runProcess({ command, cwd: dir, processEnv: commandEnv, timeoutMs, shellMode: true, trackOom: true });
     const commandMs = roundMs(performance.now() - cmdStart);
     const startupMs = finiteMs(_startupMs);
-    const buildTiming = () => timing === true
-      ? { timing: { helperMs: roundMs(performance.now() - helperStart), commandMs, ...(startupMs !== undefined ? { startupMs } : {}) } }
+    const buildTiming = helperMs => timing === true
+      ? { timing: { helperMs, commandMs, ...(startupMs !== undefined ? { startupMs } : {}) } }
       : {};
-    if (res.timedOut || res.code === null) return { ...res, ...buildTiming() };
+    if (res.timedOut || res.code === null) return { ...res, ...buildTiming(roundMs(performance.now() - helperStart)) };
     let outFiles, outError;
     try { const s = await scanOut(); if (s.length) outFiles = s; } catch (e) { outError = e?.message || "output_limit"; }
-    return { ...res, ...(outFiles ? { outFiles } : {}), ...(outError ? { outError } : {}), ...(isLayerfs ? {} : { scratch: await scratchFingerprint() }), ...buildTiming() };
+    const scratch = isLayerfs ? undefined : await scratchFingerprint();
+    const execHelperMs = roundMs(performance.now() - helperStart);
+    const baseResult = {
+      ...res,
+      ...(outFiles ? { outFiles } : {}),
+      ...(outError ? { outError } : {}),
+      ...(scratch ? { scratch } : {}),
+      ...buildTiming(execHelperMs),
+    };
+    if (!isLayerfs || commitMessage === undefined) return baseResult;
+    const commitOutcome = await runLayerfsCommitCore({ message: commitMessage, timing });
+    const inlineCommit = commitOutcome.ok
+      ? commitOutcome.result
+      : {
+          status: commitOutcome.status,
+          committed: false,
+          commit: null,
+          error: commitOutcome.error,
+          ...(commitOutcome.timing ? { timing: commitOutcome.timing } : {}),
+        };
+    return { ...baseResult, layerfsCommit: inlineCommit };
   }
 
   async function materializeSkill({ files, revision, installNpmDeps = false, depsHash = "" }) {
@@ -639,7 +660,7 @@ export function createSandboxRuntime({
     return mount((_name, ...args) => runLayerfs(...args));
   }
 
-  async function layerfsCommit({ message = "workspace commit", timing = false, _startupMs } = {}) {
+  async function runLayerfsCommitCore({ message = "workspace commit", timing = false, _startupMs } = {}) {
     const helperStart = performance.now();
     const msg = String(message || "workspace commit");
     const wantTiming = timing === true;
@@ -647,24 +668,40 @@ export function createSandboxRuntime({
     try {
       if (probeFile) await own(probePath).catch(() => {});
       const cliStart = performance.now();
-      let res = await runLayerfs(["workspace", "commit", "host:ws", "-m", msg, "--detail", "--json"], { allowFail: true });
-      if (!res.ok && res.exitCode === 2 && !res.spawnErrorCode && /--detail|unknown option|unexpected argument/i.test(res.stderr ?? "")) {
-        res = await runLayerfs(["workspace", "commit", "host:ws", "-m", msg, "--json"], { allowFail: true });
+      let res;
+      try {
+        res = await runLayerfs(["workspace", "commit", "host:ws", "-m", msg, "--detail", "--json"], { allowFail: true, timeoutMs: layerfsCommitTimeoutMs });
+        if (!res.ok && res.exitCode === 2 && !res.spawnErrorCode && /--detail|unknown option|unexpected argument/i.test(res.stderr ?? "")) {
+          res = await runLayerfs(["workspace", "commit", "host:ws", "-m", msg, "--json"], { allowFail: true, timeoutMs: layerfsCommitTimeoutMs });
+        }
+      } catch (error) {
+        const cliMs = roundMs(performance.now() - cliStart);
+        const startupMs = finiteMs(_startupMs);
+        const code = error?.message === "sandbox_unavailable" ? "sandbox_unavailable" : "persistence_failed";
+        return {
+          ok: false,
+          status: code === "sandbox_unavailable" ? "unknown" : "failed",
+          error: code,
+          ...(wantTiming ? {
+            timing: {
+              helperMs: roundMs(performance.now() - helperStart),
+              cliMs,
+              ...(startupMs !== undefined ? { startupMs } : {}),
+            },
+          } : {}),
+        };
       }
       const cliMs = roundMs(performance.now() - cliStart);
       const classified = classifyLayerfsCommit(res);
-      if (!classified) fail("persistence_failed");
-      if (!wantTiming) return classified;
       let probeSpans = [];
-      if (probeFile) {
+      if (wantTiming && probeFile) {
         const buf = Buffer.alloc(4096);
         const bytes = await probeFile.read(buf).then(r => r.bytesRead, () => 0);
         probeSpans = parseLayerfsSpans(buf.toString("ascii", 0, bytes));
       }
-      const { daemonMs, reportedCliMs, spans } = extractLayerfsCommitTiming(res.data, probeSpans);
+      const { daemonMs, reportedCliMs, spans } = wantTiming ? extractLayerfsCommitTiming(res.data, probeSpans) : {};
       const startupMs = finiteMs(_startupMs);
-      return {
-        ...classified,
+      const commitTiming = wantTiming ? {
         timing: {
           helperMs: roundMs(performance.now() - helperStart),
           cliMs: reportedCliMs ?? cliMs,
@@ -672,13 +709,21 @@ export function createSandboxRuntime({
           ...(daemonMs !== undefined ? { daemonMs } : {}),
           ...(spans ? { spans } : {}),
         },
-      };
+      } : {};
+      if (!classified) return { ok: false, status: "failed", error: "persistence_failed", ...commitTiming };
+      return { ok: true, result: { ...classified, ...commitTiming } };
     } finally {
       if (probeFile) {
         await probeFile.close().catch(() => {});
         await fs.unlink(probePath).catch(() => {});
       }
     }
+  }
+
+  async function layerfsCommit(options = {}) {
+    const outcome = await runLayerfsCommitCore(options);
+    if (!outcome.ok) fail(outcome.error);
+    return outcome.result;
   }
 
   async function layerfsUnmount() {

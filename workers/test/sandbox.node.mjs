@@ -677,3 +677,182 @@ test("layerfsCommit classifies committed, unchanged, legacy unknown, conflicts, 
     rmSync(lfsBase, { recursive: true, force: true });
   }
 });
+
+test("exec with inline commitMessage runs single-call commit across read-only, write, non-zero exit, timeout, and failure modes", async () => {
+  const baseDir = realpathSync(mkdtempSync(path.join(tmpdir(), "joule-lfs-inline-")));
+  const statePath = path.join(baseDir, "branch-state.json");
+  const fakeJsPath = path.join(baseDir, "inline-layerfs.mjs");
+  const fakeBin = path.join(baseDir, "inline-layerfs");
+  const workspaceRoot = path.join(baseDir, "workspace");
+  const backingRoot = path.join(baseDir, "backing");
+  const layerfsRoot = path.join(baseDir, "var-layerfs");
+  mkdirSync(workspaceRoot, { recursive: true });
+  mkdirSync(backingRoot, { recursive: true });
+
+  const saveState = st => writeFileSync(statePath, JSON.stringify(st));
+  const loadState = () => JSON.parse(readFileSync(statePath, "utf8"));
+
+  try {
+    saveState({
+      baseLayer: "layer_base_inline",
+      head: null,
+      commits: [],
+      commitCalls: 0,
+      failMode: "none",
+    });
+
+    writeFileSync(fakeJsPath, `
+      import fs from "node:fs";
+      import path from "node:path";
+      const statePath = ${JSON.stringify(statePath)};
+      const workspaceRoot = ${JSON.stringify(workspaceRoot)};
+      const backingRoot = ${JSON.stringify(backingRoot)};
+      const st = JSON.parse(fs.readFileSync(statePath, "utf8"));
+      st.commitCalls += 1;
+      fs.writeFileSync(statePath, JSON.stringify(st));
+      if (st.failMode === "conflict") {
+        process.stderr.write(JSON.stringify({ code: "Conflict", message: "head moved" }));
+        process.exit(125);
+      }
+      if (st.failMode === "timeout") {
+        await new Promise(r => setTimeout(r, 3000));
+        process.exit(0);
+      }
+      const snap = dir => {
+        const out = {};
+        if (!fs.existsSync(dir)) return out;
+        for (const name of fs.readdirSync(dir).sort()) {
+          const full = path.join(dir, name);
+          if (fs.statSync(full).isFile()) out[name] = fs.readFileSync(full, "utf8");
+        }
+        return out;
+      };
+      const cur = snap(workspaceRoot), prev = snap(backingRoot);
+      const changed = JSON.stringify(cur) !== JSON.stringify(prev);
+      let payload;
+      if (changed) {
+        const nextId = "c_" + String(st.commits.length + 1).padStart(3, "0");
+        st.commits.push({ commit: nextId, files: cur });
+        st.head = nextId;
+        for (const [k, v] of Object.entries(cur)) fs.writeFileSync(path.join(backingRoot, k), v);
+        fs.writeFileSync(statePath, JSON.stringify(st));
+        payload = { commit: nextId, unchanged: false, outcome: "committed", timing: { daemonMs: 6.5, cliMs: 11.2 } };
+      } else {
+        payload = { commit: st.head ?? st.baseLayer, unchanged: true, outcome: "unchanged", timing: { daemonMs: 3.1, cliMs: 7.4 } };
+      }
+      process.stdout.write(JSON.stringify(payload));
+    `);
+    writeFileSync(fakeBin, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(fakeJsPath)} "$@"\n`);
+    chmodSync(fakeBin, 0o755);
+
+    const rt = createSandboxRuntime({
+      scratchRoot: workspaceRoot,
+      exportOutRoot: path.join(baseDir, "out"),
+      stateRoot: path.join(baseDir, "skill-state"),
+      skillOutRoot: path.join(baseDir, "skill-out"),
+      layerfs: true,
+      layerfsRoot,
+      layerfsBin: fakeBin,
+      workspaceMountRoot: workspaceRoot,
+      fuseDevicePath: "",
+      isWorkspaceMounted: () => true,
+      layerfsCommitTimeoutMs: 1000,
+      shell,
+      env: { ...(process.platform === "win32" ? { PATH: "/usr/bin:/bin" } : {}), LAYERFS_SIGNING_KEY: "secret-inline-key" },
+    });
+
+    // 1. Read-only exec with commitMessage -> unchanged, 0 commits, preserves timing without duplicate startupMs
+    const ro = await rt.exec({ command: "printf '%s' \"$LAYERFS_SIGNING_KEY\" && echo ro-ok", timeoutMs: 5000, timing: true, commitMessage: "op:ro", _startupMs: 2.5 });
+    assert.equal(ro.code, 0);
+    assert.equal(ro.stdout.trim(), "ro-ok");
+    assert.equal(ro.timing?.startupMs, 2.5);
+    assert.equal(typeof ro.timing?.helperMs, "number");
+    assert.equal(typeof ro.timing?.commandMs, "number");
+    assert.equal(ro.layerfsCommit?.status, "unchanged");
+    assert.equal(ro.layerfsCommit?.committed, false);
+    assert.equal(ro.layerfsCommit?.commit, "layer_base_inline");
+    assert.equal(ro.layerfsCommit?.timing?.daemonMs, 3.1);
+    assert.equal(ro.layerfsCommit?.timing?.startupMs, undefined);
+    assert.equal(loadState().commits.length, 0);
+    assert.equal(loadState().commitCalls, 1);
+
+    // 2. Write exec -> committed, readable after overlay reset from backing store
+    const wr = await rt.exec({ command: "printf 'persisted-v1' > a.txt", timeoutMs: 5000, timing: true, commitMessage: "op:write" });
+    assert.equal(wr.code, 0);
+    assert.equal(wr.layerfsCommit?.status, "committed");
+    assert.equal(wr.layerfsCommit?.committed, true);
+    assert.equal(wr.layerfsCommit?.commit, "c_001");
+    assert.equal(loadState().commits.length, 1);
+
+    // 3. Write followed by non-zero exit -> still runs commit and persists
+    const nz = await rt.exec({ command: "printf 'partial-write' > err.txt; exit 7", timeoutMs: 5000, timing: true, commitMessage: "op:nonzero" });
+    assert.equal(nz.code, 7);
+    assert.equal(nz.timedOut, false);
+    assert.equal(nz.layerfsCommit?.status, "committed");
+    assert.equal(nz.layerfsCommit?.committed, true);
+    assert.equal(nz.layerfsCommit?.commit, "c_002");
+    assert.equal(loadState().commits.length, 2);
+    assert.equal(readFileSync(path.join(backingRoot, "err.txt"), "utf8"), "partial-write");
+
+    // 4. Timeout -> skips commit completely and preserves previous head
+    const timed = await rt.exec({ command: "printf 'dropped' > tmp.txt; sleep 5", timeoutMs: 150, timing: true, commitMessage: "op:timeout" });
+    assert.equal(timed.timedOut, true);
+    assert.equal(timed.code, null);
+    assert.equal(timed.layerfsCommit, undefined);
+    assert.equal(loadState().commits.length, 2);
+    assert.equal(loadState().commitCalls, 3);
+
+    // 5. Commit conflict/refusal & commit CLI timeout -> preserves exec output and reports failed/unknown persistence
+    saveState({ ...loadState(), failMode: "conflict" });
+    const conflict = await rt.exec({ command: "echo ran-before-conflict", timeoutMs: 5000, timing: true, commitMessage: "op:conflict" });
+    assert.equal(conflict.code, 0);
+    assert.equal(conflict.stdout, "ran-before-conflict\n");
+    assert.equal(conflict.layerfsCommit?.status, "failed");
+    assert.equal(conflict.layerfsCommit?.committed, false);
+    assert.equal(conflict.layerfsCommit?.commit, null);
+    assert.equal(conflict.layerfsCommit?.error, "persistence_failed");
+    assert.equal(typeof conflict.layerfsCommit?.timing?.cliMs, "number");
+
+    saveState({ ...loadState(), failMode: "timeout" });
+    const commitTimed = await rt.exec({ command: "echo ran-before-commit-timeout", timeoutMs: 5000, timing: true, commitMessage: "op:commit-timeout" });
+    assert.equal(commitTimed.code, 0);
+    assert.equal(commitTimed.stdout, "ran-before-commit-timeout\n");
+    assert.equal(commitTimed.layerfsCommit?.status, "unknown");
+    assert.equal(commitTimed.layerfsCommit?.committed, false);
+    assert.equal(commitTimed.layerfsCommit?.commit, null);
+    assert.equal(commitTimed.layerfsCommit?.error, "sandbox_unavailable");
+    assert.equal(typeof commitTimed.layerfsCommit?.timing?.cliMs, "number");
+
+    // 6. Invalid commitMessage and path boundary rejected cleanly
+    await assert.rejects(() => rt.exec({ command: "echo hi", timeoutMs: 5000, commitMessage: "   " }), /invalid_request/);
+    await assert.rejects(() => rt.exec({ command: "echo hi", cwd: baseDir, timeoutMs: 5000, commitMessage: "op:escape" }), /path_denied/);
+
+    // 7. Single Node CLI entrypoint validates commitMessage & scratch mode ignores commitMessage
+    saveState({ ...loadState(), failMode: "none" });
+    const cliUrl = new URL("../sandbox/runtime.mjs", import.meta.url).pathname;
+    const cliInvalidRes = spawnSync(process.execPath, [cliUrl, "exec"], {
+      env: { ...process.env, SANDBOX_WORKSPACE_ROOT: "/workspace" },
+      input: JSON.stringify({ command: "echo cli-ro", timeoutMs: 5000, timing: true, commitMessage: "" }),
+      encoding: "utf8",
+    });
+    assert.equal(cliInvalidRes.status, 1);
+    assert.equal(JSON.parse(cliInvalidRes.stdout).error, "invalid_request");
+
+    const scratchRt = createSandboxRuntime({
+      scratchRoot: workspaceRoot,
+      exportOutRoot: path.join(baseDir, "out"),
+      stateRoot: path.join(baseDir, "skill-state"),
+      skillOutRoot: path.join(baseDir, "skill-out"),
+      layerfs: false,
+      layerfsBin: fakeBin,
+      shell,
+    });
+    const scratchCallsBefore = loadState().commitCalls;
+    const scratchExec = await scratchRt.exec({ command: "echo scratch-only", timeoutMs: 5000, commitMessage: "op:ignored" });
+    assert.equal(scratchExec.code, 0);
+    assert.equal(scratchExec.layerfsCommit, undefined);
+    assert.equal(loadState().commitCalls, scratchCallsBefore);
+  } finally {
+    rmSync(baseDir, { recursive: true, force: true });
+  }
+});
