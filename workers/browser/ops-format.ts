@@ -1,8 +1,11 @@
+import { formatLunarRuleZh, type LunarRule } from "../src/shared/lunar";
+
+export { formatLunarRuleZh };
 const SHANGHAI_OFFSET_MS = 8 * 3600_000;
 
 export const EVENT_KIND_LABEL: Record<string, string> = {
   mcp_call: "MCP 调用", mcp_catalog: "MCP 目录", mcp_management: "MCP 管理",
-  memory_extract: "记忆抽取", memory_write: "记忆写入", cloudflare_management: "Cloudflare 管理",
+  memory_extract: "记忆抽取", memory_write: "记忆写入", memory_consolidate: "记忆整理", cloudflare_management: "Cloudflare 管理",
   web_search: "联网搜索", generate_image: "图像生成", reply_guard: "防漏发兜底",
   coding_exec: "沙箱命令", coding_read: "工作区读文件", coding_write: "工作区写文件",
   coding_edit: "工作区改文件", cua_pairing: "设备配对",
@@ -109,9 +112,18 @@ export function parseBeijingInputToUtc(value: string): number | null {
   return wall - SHANGHAI_OFFSET_MS;
 }
 
+export function formatScheduleRuleZh(
+  rule: { kind: "rrule"; rrule: string } | { kind: "at"; at: number } | LunarRule,
+  formatAt: (ms: number) => string,
+): string {
+  if (rule.kind === "rrule") return formatRruleZh(rule.rrule);
+  if (rule.kind === "lunar") return formatLunarRuleZh(rule);
+  return "一次性 · " + formatAt(rule.at);
+}
+
 export const formatUtcToBeijingInput = (ms: number) => new Date(ms + SHANGHAI_OFFSET_MS).toISOString().slice(0, 16);
 
-export type SchedulePresetMode = "daily" | "weekly" | "monthly" | "interval" | "at" | "custom";
+export type SchedulePresetMode = "daily" | "weekly" | "monthly" | "interval" | "at" | "lunar_yearly" | "lunar_monthly" | "lunar_once" | "custom";
 type SchedulePreset = { mode: SchedulePresetMode; time: string; days: WeekdayCode[]; monthDay: number; intervalMinutes: number; atValue: string; custom: string };
 
 export function buildRruleFromPreset(input: Pick<SchedulePreset, "mode" | "time" | "days" | "monthDay" | "intervalMinutes" | "custom">): string | null {
@@ -165,4 +177,20 @@ export function parseRruleToPreset(rrule: string): Partial<SchedulePreset> {
     if (Number.isInteger(interval) && interval >= 1) return { mode: "interval", intervalMinutes: interval * 60 };
   }
   return { mode: "custom", custom: clean };
+}
+
+function escapeSingleQuoted(raw: string, style: "ps" | "sh"): string {
+  return style === "ps" ? raw.replace(/'/g, "''") : raw.replace(/'/g, "'\\''");
+}
+
+/** 生成跨平台 Cua 桌面配对一次性命令，确保 Windows 与 macOS 均传入必需的 Origin 与 Ticket。 */
+export function formatCuaPairingCommand(platform: "mac" | "win", origin: string, ticket: string): string {
+  if (platform === "win") {
+    const psOrigin = escapeSingleQuoted(origin, "ps");
+    const psTicket = escapeSingleQuoted(ticket, "ps");
+    return `$p = Join-Path $env:TEMP ([guid]::NewGuid().ToString() + '.ps1'); try { Invoke-WebRequest -ErrorAction Stop -UseBasicParsing '${psOrigin}/cua/join/windows.ps1' -OutFile $p; & $p -Origin '${psOrigin}' -Ticket '${psTicket}' } finally { Remove-Item -LiteralPath $p -ErrorAction SilentlyContinue }`;
+  }
+  const shOrigin = escapeSingleQuoted(origin, "sh");
+  const shTicket = escapeSingleQuoted(ticket, "sh");
+  return `(p=$(mktemp) || exit 1; trap 'rm -f "$p"' EXIT; curl -fsS '${shOrigin}/cua/join/mac.sh' -o "$p" && /bin/bash "$p" '${shOrigin}' '${shTicket}')`;
 }

@@ -18,7 +18,11 @@ export class ApiError extends Error {
 }
 
 let cookieSession: string | null = null;
-const readBearer = () => { try { return sessionStorage.getItem(TOKEN_KEY); } catch { return null; } };
+let memoryBearer: string | null = null;
+const readBearer = () => {
+  try { return sessionStorage.getItem(TOKEN_KEY) ?? memoryBearer; }
+  catch { return memoryBearer; }
+};
 export const readToken = () => cookieSession ?? readBearer();
 export const seedCookieSessionHint = () => {
   if (!cookieSession && !readBearer() && typeof document !== "undefined" && document.body?.dataset?.sessionHint === "1") {
@@ -26,7 +30,11 @@ export const seedCookieSessionHint = () => {
   }
 };
 export const writeToken = (value: string | null) => {
-  if (!value) cookieSession = null;
+  memoryBearer = value;
+  if (!value) {
+    cookieSession = null;
+    if (typeof document !== "undefined" && document.body) delete document.body.dataset.sessionHint;
+  }
   try {
     if (value) sessionStorage.setItem(TOKEN_KEY, value);
     else sessionStorage.removeItem(TOKEN_KEY);
@@ -60,22 +68,61 @@ export async function loginSession(token: string): Promise<boolean> {
   let data: unknown;
   try { data = raw ? JSON.parse(raw) : null; } catch { data = { error: raw.slice(0, 60) }; }
   if (!res.ok || !isSessionResult(data)) throw new ApiError(res.status, data);
-  writeToken(null);
-  cookieSession = "session:" + data.session;
+  const probe = await fetch("/admin/session", {
+    method: "GET", headers: { [ADMIN_CSRF_HEADER]: "1" },
+    cache: "no-store", credentials: "same-origin", referrerPolicy: "no-referrer",
+  }).catch(() => null);
+  const probeData: unknown = probe && probe.ok ? await probe.json().catch(() => null) : null;
+  if (probe && probe.ok && isSessionResult(probeData)) {
+    writeToken(null);
+    cookieSession = "session:" + data.session;
+    if (typeof document !== "undefined" && document.body) document.body.dataset.sessionHint = "1";
+    return true;
+  }
+  cookieSession = null;
+  writeToken(token);
   return true;
 }
 
 export async function restoreSession(forceCookieCheck = false): Promise<boolean> {
+  const hasHint = typeof document !== "undefined" && document.body?.dataset?.sessionHint === "1";
+  const hasCookie = hasHint || Boolean(cookieSession);
+  const bearer = readBearer();
+  if (!hasCookie && !bearer) return false;
   if (!forceCookieCheck && readToken()) return true;
+  if (hasCookie) {
+    try {
+      const res = await fetch("/admin/session", { method: "GET", headers: { [ADMIN_CSRF_HEADER]: "1" }, cache: "no-store", credentials: "same-origin", referrerPolicy: "no-referrer" });
+      if (res.ok) {
+        const data: unknown = await res.json();
+        if (isSessionResult(data)) {
+          cookieSession = "session:" + data.session;
+          if (typeof document !== "undefined" && document.body) document.body.dataset.sessionHint = "1";
+          return true;
+        }
+      }
+      cookieSession = null;
+      if (typeof document !== "undefined" && document.body) delete document.body.dataset.sessionHint;
+    } catch {
+      cookieSession = null;
+    }
+  }
+  if (!bearer) return false;
   try {
-    const res = await fetch("/admin/session", { method: "GET", headers: { [ADMIN_CSRF_HEADER]: "1" }, cache: "no-store", credentials: "same-origin", referrerPolicy: "no-referrer" });
-    if (res.status === 401) { cookieSession = null; return false; }
-    if (!res.ok) return false;
-    const data: unknown = await res.json();
-    if (!isSessionResult(data)) return false;
-    cookieSession = "session:" + data.session;
-    return true;
-  } catch { return false; }
+    const bRes = await fetch("/admin/session", {
+      method: "GET",
+      headers: { [ADMIN_CSRF_HEADER]: "1", Authorization: "Bearer " + bearer },
+      cache: "no-store",
+      credentials: "omit",
+      referrerPolicy: "no-referrer",
+    });
+    if (bRes.status === 401) { writeToken(null); return false; }
+    if (!bRes.ok) return false;
+    const bData: unknown = await bRes.json();
+    return isSessionResult(bData);
+  } catch {
+    return false;
+  }
 }
 
 export async function logoutSession(): Promise<void> {

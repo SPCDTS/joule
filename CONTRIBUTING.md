@@ -27,7 +27,9 @@ npm run check
 2. 任何测试文件自定义 `afterEach` 必须严格按顺序执行：先关闭客户端 WebSocket 与句柄，再 `await reset()`，如确需显式中止活跃 DO 再调用 `await abortAllDurableObjects()`，最后按需 `vi.restoreAllMocks()`；禁止在 `reset()` 前调用 `abortAllDurableObjects()` 或先还原 mock。
 3. 业务代码中 DO 内延迟异步工作（如遥测聚合、日志与回执同步）必须挂载 `ctx.waitUntil()` 并控制队列与重试有界，避免无界定时循环长期悬停 DO。
 
-`npm run test:ci` 自动执行测试卫生门禁，包括：禁止过程命名文件、禁止超过 12 秒超时、纯逻辑分流至 `NODE_TESTS`、`workers` 池 36 文件上限，以及 `afterEach` 清理顺序校验；CI 还会输出 Vitest 耗时摘要并校验耗时预算。仅修改 `docs/` 或根目录 5 个说明文档（`README.md`、`AGENTS.md`、`CLAUDE.md`、`CONTRIBUTING.md`、`SECURITY.md`）时跳过 `workers` 检查与 `deploy-workers`，但合并 `main` 后仍会运行 `deploy-vps` 核对 Cua 反向桥（修改 `workers/README.md` 会触发完整检查）。合并 main 后的代码发布仍须通过该提交的完整检查。
+`npm run test:ci` 自动执行测试卫生门禁，包括：禁止过程命名文件、禁止超过 12 秒超时、纯逻辑分流至 `NODE_TESTS`、`workers` 池 36 文件上限，以及 `afterEach` 清理顺序校验；CI 还会输出 Vitest 耗时摘要并校验耗时预算。仅修改 `docs/` 或根目录 5 个说明文档（`README.md`、`AGENTS.md`、`CLAUDE.md`、`CONTRIBUTING.md`、`SECURITY.md`）时跳过 `workers` 检查与 `deploy-workers`，也不会触发 VPS 发布。修改 `workers/README.md` 会触发完整检查。主干代码合并进入 [10 分钟发布窗口](docs/DEPLOY.md#发布)，候选提交通过完整 CI 和真实 staging 验收后自动发布生产。
+
+PR 的「staging e2e」在本地 workerd 验证 Chromium 操作与合成渠道场景。运行入口为 `npm run e2e:local`，依赖安装见[浏览器端到端验证](docs/EVAL.md#浏览器端到端验证)。
 
 ## 测试取舍
 

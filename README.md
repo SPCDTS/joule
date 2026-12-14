@@ -54,9 +54,11 @@ Joule 面向单人自托管部署，是一个以独立个体运行的个人智�
 
 ---
 
+`main` 上的代码变更按 [10 分钟发布窗口](docs/DEPLOY.md#发布)合批。候选提交通过完整 CI 和 staging 验收后自动发布到生产。实验分支的手动部署和暂停方法见[线上测试环境](docs/DEPLOY.md#线上测试环境)。
+
 ## 设计定位
 
-- **单一主会话与三域可配权限控制**：系统以单一 `owner` 会话连续运行并保持静态工具列表以稳定前置缓存；权限收敛为「主人直连（`owner`）」「后台自主（`autonomous`）」「外部通道（`external`）」三大执行域，支持在管理台「运维与诊断 → 权限与工具」动态配置各域可用能力，同时对白名单 QQ 的沙箱、子任务与媒体强制绑定独立 `ext:<scope>` 隔离，并对外部来信、个人设备、MCP 与 `owner_private` 记忆执行硬边界防线。
+- **单一主会话与三域可配权限控制**：系统以单一 `owner` 会话连续运行并保持静态工具列表以稳定前置缓存；权限收敛为「主人直连（`owner`）」「后台自主（`autonomous`）」「外部通道（`external`）」三大执行域，支持在管理台「诊断 → 权限」动态配置各域可用能力，同时对白名单 QQ 的沙箱、子任务与媒体强制绑定独立 `ext:<scope>` 隔离，并对外部来信、个人设备、MCP 与 `owner_private` 记忆执行硬边界防线。
 - **统一大脑（MindDO）与分级自治**：全局单例 `MindDO` 保存 Joule 自我认知、主人画像、联系人图谱、分级记忆（`owner_private` / `shared_with_person` / `public_self`）、承诺与待办、外部收件箱以及 Tier 2 高风险动作提案（`ActionProposal`）。到期承诺通过 `MindDO.alarm()` 直接唤醒 `owner` 会话的自主工作回合推进；自主回合调用 Tier 2 高风险外发或控制面动作时自动挂起生成提案，待主人在管理台或对话中批准。
 - **虚拟 Actor 休眠与持久工作区**：每个会话对应一个 `ThreadDO`，每个子任务对应一个 `SubagentDO`。个人电脑休眠时，QQ 消息、邮件、GitHub 事件、定时任务与工作流仍在云端按需唤醒推进；持久笔记与项目产物保存在 `r2://home/` 中，`/scratch` 仅作临时容器工作台。需要重执行时再按需拉起 Cloudflare 编码容器，或经反向连接连回你自己的 Mac、Linux、Windows 与 Android 设备。
 - **直连权威 DO 与集中遥测**：管理台会话、大脑、配置与写操作直接访问权威业务 DO（`ThreadDO`、`SubagentDO`、`MindDO`、`ScheduleDO`、`EventsDO`、`RegistryDO`、`BridgeDO`、`SandboxDO`）；请求明细、用量统计、工具轨迹、分级诊断日志与 `/admin/live` 实时推送由单例 `RequestsDO` 集中承载。
@@ -119,7 +121,7 @@ Joule 面向单人自托管部署，是一个以独立个体运行的个人智�
 - **Code Mode 编排与能力衰减委派**：`ThreadDO("owner")` 固定只向模型直接暴露 11 个顶层静态工具，其余写操作、发信、定时、生图、MCP 与沙箱控制面工具统一放入 `codemode` 按需脚本调用，大体积中间输出落盘 R2 不挤占主对话上下文。主线程派生 `SubagentDO` 时冻结能力快照，权限只能按 `mcpTools` 与当前授权交集收窄（Capability Attenuation），不能扩大。宿主在每次调用注入不可伪造的 `params._meta["joule/caller"]`，并按会话代次（Fencing Epoch）与任务租约（`MissionLease`）即时生效撤权。
 - **统一大脑记忆、信息墙与分级自治**：`MindDO` 管理跨通道分级记忆、自我认知、主人画像、联系人图谱、到期自动唤醒 `owner` 自主回合的承诺清单与外部收件箱；各回合按严格上下文投影接收所需信息，`owner_private` 记忆与敏感凭据不会投影到外部来信或非主人对话回合。自主回合触发 Tier 2 高风险外发动作时自动挂起生成 `ActionProposal`，等待主人批准。
 - **技能双版本 CAS 发布与事件引擎**：主人在编码工作区编写、自检技能并通过内容哈希与 Registry 修订号双版本 CAS 发布；每个技能拥有 AES-GCM 加密隔离登录态沙箱。`ScheduleDO` 负责定时任务，`EventsDO` 处理 Gmail 推送、Outlook 增量同步、Joule 邮箱收发与 GitHub App Webhook，并将重要动态路由至 `MindDO` / `owner` 私聊或邮件会话。
-- **以个人智能体为核心的管理台**：`/admin/` 分为「与 Joule 共事」（对话、提案与收件箱、大脑与记忆、工作区）与「系统与连接」（模型与接入、任务与事件、运维与诊断、用量与请求），提供用量趋势、调用树、OTLP JSON 导出及各类运维配置。
+- **以个人智能体为核心的空间管理台**：`/admin/` 以空间拓扑总览（Hub）为核心，点击中央像素核心打开「对话」，顶部状态胶囊打开「诊断」，外围围绕 9 个节点模块（「IM」、「模型」、「用量」、「记忆」、「事件源」、「定时任务」、「沙箱」、「MCP」、「提案」），支持 `/` 命令面板、用量趋势、调用树、OTLP JSON 导出及各类运维配置。
 
 ---
 
@@ -184,13 +186,15 @@ npm run install:workers
 npm run check
 ```
 
-`npm run check` 依次执行：
+`npm run check` 采用两阶段流水线（`scripts/run-check.mjs`）：先一次性构建管理台前端与 `runner` 产物，再并行执行以下校验：
 
-1. `workers` 与 `runner` 的 TypeScript 类型检查（含管理台浏览器源码构建与检查）。
+1. `workers`（服务端与浏览器端）与 `runner` 的 TypeScript 类型检查（含管理台 UI 构建产物检查）。
 2. 仓库脚本单测（`scripts/*.test.mjs`）与测试卫生门禁（`scripts/check-test-hygiene.mjs`）。
-3. 轻量 `node` 池纯逻辑单测，以及 `workerd` 运行时中的业务、权限、恢复与路由契约测试（本机默认最多并发 2 个测试文件）。
+3. `vitest` 双池测试：轻量 `node` 池纯逻辑单测，以及 `workerd` 运行时中的业务、权限、恢复与路由契约测试（本机按 CPU 自适应 2～6 并发、CI 3 并发，均以 `isolate: true` 隔离执行）。
 4. 独立 Node 环境测试（管理台 UI、部署配置、采集器、沙箱脚本、Codex 登录助手、技能导入与 `runner` 单元测试）。
-5. `runner` 来宾执行器、WSB 启动助手与 Cua 反向桥构建，以及 Wrangler 默认开发配置（`workers/wrangler.jsonc`）与 `tail-consumer` 的 dry-run 打包检查（`--containers-rollout=none`）。
+5. Wrangler 默认开发配置（`workers/wrangler.jsonc`）与 `tail-consumer` 的 dry-run 打包检查（`--containers-rollout=none`）。
+
+浏览器端到端用例覆盖真实管理台、网页回复、执行轨迹和 R2 附件。测试实例采用独立的 Worker、域名与存储。见[端到端验证](docs/EVAL.md#浏览器端到端验证)与[线上测试环境](docs/DEPLOY.md#线上测试环境)。
 
 ### 常用命令
 
@@ -199,7 +203,7 @@ npm run check
 | `npm run install:workers` | 在当前 worktree 独立安装 `workers/` 和 `runner/` 依赖 |
 | `npm run dev` | 启动本地 Wrangler 开发服务（自动监听并构建 Landing 页与管理台前端） |
 | `npm run typecheck` | 执行 `workers`（服务端与浏览器端）与 `runner` 类型检查 |
-| `npm test` | 运行 `node` 纯逻辑与 `workerd` 业务测试（排查时可加 `-- --maxWorkers=1` 串行运行） |
+| `npm test` | 运行 `node` 纯逻辑与 `workerd` 业务测试（排查时可设置 `VITEST_MAX_WORKERS=1` 或 `-- --maxWorkers=1` 串行运行） |
 | `npm run test:related -- src/<文件>.ts` | 根据静态 import 关系仅运行单模块改动相关的测试（路径相对 `workers/`） |
 | `npm run eval` | 在本地运行 agent 案例并生成可离线查看的 [评测报告](docs/EVAL.md) |
 | `npm run test:node` | 运行 `workers` 独立 Node 测试与 `runner` 测试 |
@@ -214,7 +218,7 @@ npm run check
 完整步骤、Secret 清单与故障排查见 [部署与验证](docs/DEPLOY.md) 与 [Workers 开发与管理](workers/README.md)。
 
 1. **准备部署档案**：复制 `workers/deployments/example.json` 为被 Git 忽略的 `workers/deployments/my.local.json`，填入 Worker 名称、`PUBLIC_ORIGIN`、路由域名与 R2 桶名称。
-2. **配置运行密钥**：参考 `.env.example` 准备 `.env`，若开启 QQ 通道可配置 `NAPCAT_TOKEN` 与 `QQ_OWNER`（可选，不配时仅管理台与自有邮箱/事件运行），按需填入 `DEEPSEEK_APIKEY` 与 `GEMINI_API_KEY`。`ADMIN_TOKEN` 与 `OAUTH_STORE_KEY`（32 字节加密主密钥，已有实例切勿覆盖）由 `workers/scripts/put-secrets.sh` 从 `secrets/admin-token.env` 和 `secrets/oauth-store-key.env` 读取并在缺失时自动生成，不从 `.env` 读取。准备就绪后运行 `bash workers/scripts/put-secrets.sh deployments/my.local.json` 上传。
+2. **配置运行密钥**：参考 `.env.example` 准备 `.env`，若开启 QQ 通道可配置 `NAPCAT_TOKEN` 与 `QQ_OWNER`（可选，不配时仅管理台与自有邮箱/事件运行），按需填入 `DEEPSEEK_APIKEY` 与 `GEMINI_API_KEY`。`ADMIN_TOKEN` 与 `OAUTH_STORE_KEY`（32 字节加密主密钥，已有实例切勿覆盖）由 `workers/scripts/put-secrets.sh` 从 `secrets/admin-token.env` 和 `secrets/oauth-store-key.env` 读取并在缺失时自动生成，不从 `.env` 读取。批量上传要求两项 QQ 配置齐全。接入 QQ 时运行 `bash workers/scripts/put-secrets.sh deployments/my.local.json` 上传。未接入 QQ 时请按[凭据与 NapCat](docs/DEPLOY.md#凭据与-napcat)逐项设置密钥。
 3. **接入模型与设备**：
    - **NapCat**：配置反向 WebSocket 指向 `wss://<Worker 域名>/onebot`，携带相同 `NAPCAT_TOKEN`。
    - **模型账号**：DeepSeek 通过 `DEEPSEEK_API_KEY`（`.env` 中为 `DEEPSEEK_APIKEY`）配置，Gemini 通过 `GEMINI_API_KEY` 配置。个人 ChatGPT 订阅可在 `/admin/` 管理台下载一次性本机配对助手完成 Codex OAuth 登录。

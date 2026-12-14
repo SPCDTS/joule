@@ -168,7 +168,12 @@ export function createMediaExtension(deps: MediaDeps) {
         const repository = await trace.run("repository", () => deps.repository(api, context)), sandbox = await deps.sandbox(api, context, args.sandboxId);
         const ref = await trace.run("export", () => sandbox.exportAsset(args.path, repository.scope, args.name));
         const to: Target | undefined = args.target ? args.target.startsWith("qq:group:") ? { kind: "group", groupId: args.target.slice(9) } : { kind: "private", userId: args.target.slice(11) } : undefined;
-        return text(JSON.stringify(await trace.run("deliver", () => deps.deliver(ref, api, context, to))));
+        const receipt = await trace.run("deliver", () => deps.deliver(ref, api, context, to));
+        const status = typeof receipt === "object" && receipt !== null && "status" in receipt && typeof receipt.status === "string" ? receipt.status : undefined;
+        return {
+          ...text(JSON.stringify(receipt)),
+          ...(status !== undefined ? { details: { status } } : {}),
+        };
       }),
     })].map(tool => ({ ...tool, callers: ["model"] as const })),
   });

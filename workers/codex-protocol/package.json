@@ -2,6 +2,6 @@
   "name": "joule-codex-protocol",
   "private": true,
   "devDependencies": {
-    "@openai/codex": "0.173.0"
+    "@openai/codex": "0.177.3"
   }
 }

@@ -11,7 +11,7 @@ import { ownerIds, scopeOf } from "../policy";
 import { attachTurnContext, escapeTurnContextTags, EVENT_TURN_IDENTITY, formatTurnTime, renderTurnContext, subagentTurnIdentity, turnIdentity, wrapUntrustedExternalMessage } from "../prompt";
 import { replyGuardEnabled, type Settings } from "../settings";
 import { formatTurnStepsContext, loadActiveThreadSteps } from "../tools/steps";
-import { externalScopeOf, isExternalUntrustedRow, isWeb, parseMailMeta, targetOf, type InboundRow } from "./model";
+import { externalScopeOf, isExternalUntrustedRow, isLifecycleSubagentReport, isWeb, parseMailMeta, subagentIdOfReport, targetOf, type InboundRow } from "./model";
 
 export interface TurnContextDeps {
   env: Env; ctx: DurableObjectState; database: DurableObjectSqliteDatabase; namespace(): Promise<string>; sessionGeneration(): Promise<number>;
@@ -33,7 +33,22 @@ export async function turnContextSections(deps: TurnContextDeps, row: InboundRow
   } else if (row.kind === "event") {
     identity = EVENT_TURN_IDENTITY;
   } else if (row.kind === "subagent") {
+    const reportSubId = subagentIdOfReport(row.message_id);
+    const runningSiblings = reportSubId && !isLifecycleSubagentReport(row.message_id)
+      ? await deps.database.all<{ id: string; summary: string | null }>(
+        `SELECT id, summary FROM subagents
+         WHERE status='running' AND revoked=0 AND id!=?
+           AND COALESCE(json_extract(origin_json,'$.sourceInputId'),'')!=''
+           AND json_extract(origin_json,'$.sourceInputId')=(SELECT json_extract(origin_json,'$.sourceInputId') FROM subagents WHERE id=?)
+         ORDER BY created_at ASC LIMIT 8`,
+        reportSubId, reportSubId,
+      )
+      : [];
+    const siblingNote = runningSiblings.length
+      ? ` 同批仍有 ${runningSiblings.length} 个并行子 agent 运行中（${runningSiblings.map(s => `${s.id}（${s.summary || "执行中"}）`).join("、")}）；若需等齐后再汇总且当前无本地工具或纠偏要做，直接空输出结束本轮继续等待（勿调 update_steps、subagent(list) 或发送中间消息）。`
+      : "";
     identity = subagentTurnIdentity({ userId: row.user_id, nickname: row.nickname, target: targetOf(row), scopeName: row.scope_name }, isOwnerActor(deps.env, row.user_id, row.reply_channel), isWeb(row))
+      + siblingNote
       + (principal && isExternalIsolated(principal) ? ` ${formatExternalTurnCapabilities(activePolicy)}` : "");
   } else {
     const remind = row.kind === "message" && replyGuardEnabled(await deps.loadSettings(), deps.env);
@@ -89,23 +104,26 @@ export async function turnContextSections(deps: TurnContextDeps, row: InboundRow
     { key: "turn-steps", value: activeSteps ? formatTurnStepsContext(activeSteps) : undefined },
   ];
 }
-export async function prepareTurnContexts(deps: TurnContextDeps, harness: Harness, read: Pick<Harness, "snapshot">, conversationId: Conversation["id"], callContext: Context): Promise<void> {
+export type PreparedTurnContext = { row?: InboundRow; principal?: PolicyPrincipal; policy: ToolPolicyConfig };
+
+export async function prepareTurnContexts(deps: TurnContextDeps, harness: Harness, read: Pick<Harness, "snapshot">, conversationId: Conversation["id"], callContext: Context): Promise<PreparedTurnContext | undefined> {
   const live = await read.snapshot(LiveDoc, conversationId, callContext), keys: string[] = [];
-  if (!live?.run?.inputs.length) return;
+  if (!live?.run?.inputs.length) return undefined;
   for (const id of live.run.inputs) { const r = await (await harness.submission(id, callContext))?.status(callContext); if (r?.requestId) keys.push(r.requestId); }
-  if (!keys.length) return;
+  if (!keys.length) return undefined;
   const turnId = `turn:${live.run.inputs[0]}`;
-  await deps.database.transaction(async tx => { for (const key of keys) await tx.run("UPDATE inbound SET turn_id=? WHERE message_id=?", turnId, key); });
+  await deps.database.transaction(async tx => { for (const key of keys) await tx.run("UPDATE inbound SET turn_id=? WHERE message_id=? OR coalesced_into=?", turnId, key, key); });
   const policy = await deps.loadToolPolicy(true);
   for (const key of keys) {
     const row = await deps.database.get<InboundRow>("SELECT * FROM inbound WHERE message_id=?", key);
     if (row && row.turn_context === null) await deps.database.run("UPDATE inbound SET turn_context=? WHERE message_id=? AND turn_context IS NULL", renderTurnContext(await turnContextSections(deps, row, policy)), key);
   }
+  const activeRow = await deps.database.get<InboundRow>("SELECT * FROM inbound WHERE message_id=?", keys[keys.length - 1]!) ?? undefined;
+  const activePrincipal = await deps.resolvePolicyPrincipal(activeRow, { readOnly: true });
   if (deps.onSearchAllowed) {
-    const activeRow = await deps.database.get<InboundRow>("SELECT * FROM inbound WHERE message_id=?", keys[keys.length - 1]!);
-    const activePrincipal = await deps.resolvePolicyPrincipal(activeRow, { readOnly: true });
     deps.onSearchAllowed(Boolean(activePrincipal && !activePrincipal.inboundMail && !activePrincipal.eventTriage && isCapabilityEnabled(policy, activePrincipal.domain, "web_search")));
   }
+  return { row: activeRow, principal: activePrincipal, policy };
 }
 type MatchedInboundRow = Pick<InboundRow, "turn_context" | "kind" | "reply_channel" | "chat_kind" | "chat_id" | "user_id" | "nickname" | "scope_name" | "mail_meta"> & {
   ts: number;

@@ -1,5 +1,9 @@
+import { createModels } from "@earendil-works/pi-ai/models";
+import { fauxAssistantMessage, fauxProvider, fauxToolCall, type FauxResponseFactory } from "@earendil-works/pi-ai/providers/faux";
 import { abortAllDurableObjects, env, reset, runInDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { MEMORY_EXTRACT_PROMPT } from "../src/memory/extractor";
+import * as models from "../src/models";
 import type { SandboxClient, SkillExecResult } from "../src/sandbox/client";
 import { SandboxDO } from "../src/sandbox/do";
 import { scopePrefix } from "../src/media/repository";
@@ -7,7 +11,7 @@ import { TokenVault } from "../src/shared/crypto";
 import { sha256Hex } from "../src/shared/hash";
 import { SkillStateManager } from "../src/skill-runtime/state";
 import worker from "../src/index";
-import { TOKEN, admin, gate, input, reports, rows, scriptedModel, seedPublishSkill, spawn, twoModels } from "./helpers";
+import { TOKEN, admin, gate, input, reports, rows, scriptedModel, seedPublishSkill, spawn, thread, threadView, twoModels } from "./helpers";
 
 afterEach(async () => {
   await reset();
@@ -305,5 +309,202 @@ describe("skill state runtime, publishing and scoped grants", () => {
     const subDetail = await fetchToolDetail(subSkillObs.id);
     expect(subDetail.status).toBe("error");
     expect(JSON.parse(subDetail.structuredResult!.text)).toMatchObject({ ok: false, timedOut: true, rolledBack: true });
+  });
+
+  it("marks disabled-skill, missing-attachment, and subagent read_skill failures as error in web turn traces while keeping valid reads done", async () => {
+    const adminJson = (method: string, path: string, body?: unknown) => worker.fetch(new Request(`https://test${path}`, {
+      method,
+      headers: { Authorization: `Bearer ${TOKEN}`, ...(body === undefined ? {} : { "Content-Type": "application/json" }) },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    }), { ...env, ADMIN_TOKEN: TOKEN });
+
+    const putSkill = async (notesText: string) => {
+      const res = await adminJson("PUT", "/admin/skills/read-test", {
+        markdown: "---\nname: read-test\ndescription: 轨迹核对测试技能\n---\n测试技能正文",
+        files: { "notes.txt": notesText },
+      });
+      expect(res.status).toBe(200);
+    };
+    await putSkill("attachment-v1");
+
+    type TraceResult = {
+      failures: number;
+      observations: { id: string; actor: string; kind: string; label: string; status: string }[];
+    };
+    type ToolResult = { status: string; arguments?: { text: string }; result?: { text: string } };
+    type ModelScript = (toolResults: { toolCallId: string; isError?: boolean; text: string }[], round: number) => ReturnType<typeof fauxAssistantMessage>;
+
+    const scripts: { parent: ModelScript[]; child: ModelScript[] } = {
+      parent: [
+        // Turn 1: read body + attachment v1 (succeeds)
+        (_r, round) => round === 0
+          ? fauxAssistantMessage([fauxToolCall("read_skill", { name: "read-test" }), fauxToolCall("read_skill", { name: "read-test", path: "notes.txt" })], { stopReason: "toolUse" })
+          : fauxAssistantMessage(fauxToolCall("send_message", { text: "正文与附件v1读取完成", final: true }), { stopReason: "toolUse" }),
+        // Turn 2: read updated attachment v2 (succeeds)
+        (_r, round) => round === 0
+          ? fauxAssistantMessage(fauxToolCall("read_skill", { name: "read-test", path: "notes.txt" }), { stopReason: "toolUse" })
+          : fauxAssistantMessage(fauxToolCall("send_message", { text: "附件v2读取完成", final: true }), { stopReason: "toolUse" }),
+        // Turn 3: disabled skill -> read attachment (fails)
+        (_r, round) => round === 0
+          ? fauxAssistantMessage(fauxToolCall("read_skill", { name: "read-test", path: "notes.txt" }), { stopReason: "toolUse" })
+          : fauxAssistantMessage(fauxToolCall("send_message", { text: "附件读取失败：已停用", final: true }), { stopReason: "toolUse" }),
+        // Turn 4: disabled skill -> read body (fails)
+        (_r, round) => round === 0
+          ? fauxAssistantMessage(fauxToolCall("read_skill", { name: "read-test" }), { stopReason: "toolUse" })
+          : fauxAssistantMessage(fauxToolCall("send_message", { text: "正文读取失败：已停用", final: true }), { stopReason: "toolUse" }),
+        // Turn 5: re-enabled skill -> parallel read existing attachment + missing attachment in same round
+        (_r, round) => round === 0
+          ? fauxAssistantMessage([fauxToolCall("read_skill", { name: "read-test", path: "notes.txt" }), fauxToolCall("read_skill", { name: "read-test", path: "missing.txt" })], { stopReason: "toolUse" })
+          : fauxAssistantMessage(fauxToolCall("send_message", { text: "已读到现有附件并报告 missing.txt 缺失", final: true }), { stopReason: "toolUse" }),
+        // Turn 6: subagent reads valid + missing attachment
+        (_r, round) => round === 0
+          ? fauxAssistantMessage(fauxToolCall("subagent", { action: "spawn", task: "子任务读取技能与缺失附件" }), { stopReason: "toolUse" })
+          : fauxAssistantMessage(fauxToolCall("send_message", { text: "已派出子任务读取技能", final: true }), { stopReason: "toolUse" }),
+        () => fauxAssistantMessage(fauxToolCall("send_message", { text: "子任务技能读取汇报已收到", final: true }), { stopReason: "toolUse" }),
+        // Turn 7: subagent reads disabled skill
+        (_r, round) => round === 0
+          ? fauxAssistantMessage(fauxToolCall("subagent", { action: "spawn", task: "子任务读取已停用技能" }), { stopReason: "toolUse" })
+          : fauxAssistantMessage(fauxToolCall("send_message", { text: "已派出子任务检查停用技能", final: true }), { stopReason: "toolUse" }),
+        () => fauxAssistantMessage(fauxToolCall("send_message", { text: "停用技能子任务汇报已收到", final: true }), { stopReason: "toolUse" }),
+      ],
+      child: [
+        (_r, round) => round === 0
+          ? fauxAssistantMessage([fauxToolCall("read_skill", { name: "read-test", path: "notes.txt" }), fauxToolCall("read_skill", { name: "read-test", path: "missing-sub.txt" })], { stopReason: "toolUse" })
+          : fauxAssistantMessage("子任务读取完成并识别缺失附件"),
+        (_r, round) => round === 0
+          ? fauxAssistantMessage(fauxToolCall("read_skill", { name: "read-test" }), { stopReason: "toolUse" })
+          : fauxAssistantMessage("子任务识别技能已停用"),
+      ],
+    };
+
+    const capturedToolResults: { parent: { toolCallId: string; isError?: boolean; text: string }[][]; child: { toolCallId: string; isError?: boolean; text: string }[][] } = { parent: [], child: [] };
+    const seenIds = new Set<string>();
+    const activeTurn = { parent: undefined as { script: ModelScript; round: number; results: { toolCallId: string; isError?: boolean; text: string }[] } | undefined, child: undefined as { script: ModelScript; round: number; results: { toolCallId: string; isError?: boolean; text: string }[] } | undefined };
+    const faux = fauxProvider({ models: [{ id: "test" }], tokensPerSecond: Infinity });
+    const respond: FauxResponseFactory = transcript => {
+      faux.setResponses([respond]);
+      if (transcript.messages.some(m => m.role === "user" && typeof m.content === "string" && m.content.startsWith(MEMORY_EXTRACT_PROMPT))) return fauxAssistantMessage("[]");
+      const role: "parent" | "child" = transcript.messages.some(m => m.role === "system" && Boolean(m.sections?.subagent)) ? "child" : "parent";
+      for (const m of transcript.messages) if (m.role === "toolResult" && m.toolName === "read_skill" && !seenIds.has(m.toolCallId)) {
+        seenIds.add(m.toolCallId);
+        activeTurn[role]?.results.push({ toolCallId: m.toolCallId, isError: m.isError, text: m.content.filter(b => b.type === "text").map(b => b.text).join("") });
+      }
+      const last = transcript.messages.findLast(m => m.role !== "system");
+      if (last?.role === "user") {
+        const script = scripts[role].shift()!;
+        const turnState = { script, round: 0, results: [] as { toolCallId: string; isError?: boolean; text: string }[] };
+        activeTurn[role] = turnState;
+        capturedToolResults[role].push(turnState.results);
+        return script(turnState.results, 0);
+      }
+      const turnState = activeTurn[role]!;
+      turnState.round++;
+      return turnState.script(turnState.results, turnState.round);
+    };
+    faux.setResponses([respond]);
+    vi.spyOn(models, "openModels").mockImplementation((_env, credentials) => {
+      const reg = createModels({ credentials });
+      reg.setProvider(faux.provider);
+      return reg;
+    });
+
+    const runWebTurn = async (prompt: string, expectedReply: string, expectedReadCount: number) => {
+      const reqId = crypto.randomUUID();
+      await thread("owner").submitWeb("owner", reqId, prompt);
+      await vi.waitFor(async () => {
+        const chat = await threadView("owner").chatView("owner");
+        expect(chat.messages.some(m => m.source === "web" && m.role === "assistant" && m.text.includes(expectedReply))).toBe(true);
+      }, { timeout: 10_000 });
+      const [{ turn_id: turnId }] = await rows<{ turn_id: string }>("owner", "SELECT turn_id FROM inbound WHERE message_id=?", `web:${reqId}`);
+      expect(turnId).toMatch(/^turn:/);
+      let trace!: TraceResult;
+      await vi.waitFor(async () => {
+        const res = await admin("GET", `/admin/threads/owner/trace?turn=${encodeURIComponent(turnId)}`);
+        expect(res.status).toBe(200);
+        trace = await res.json<TraceResult>();
+        expect(trace.observations.filter(o => o.kind === "tool" && o.label === "read_skill" && o.status !== "running")).toHaveLength(expectedReadCount);
+      }, { timeout: 5_000 });
+      return trace;
+    };
+    const fetchToolDetail = async (id: string) => {
+      const res = await admin("GET", `/admin/tools/${id}`);
+      expect(res.status).toBe(200);
+      return res.json<ToolResult>();
+    };
+
+    // 1. Enabled skill: read body + attachment v1, then replace attachment and read v2
+    const t1 = await runWebTurn("读取测试技能正文和附件", "正文与附件v1读取完成", 2);
+    expect(t1.failures).toBe(0);
+    const t1Tools = t1.observations.filter(o => o.kind === "tool" && o.label === "read_skill");
+    expect(t1Tools.map(o => o.status)).toEqual(["done", "done"]);
+    const t1Details = await Promise.all(t1Tools.map(o => fetchToolDetail(o.id)));
+    expect(t1Details.map(d => d.result?.text).sort()).toEqual([
+      "---\nname: read-test\ndescription: 轨迹核对测试技能\n---\n测试技能正文",
+      "attachment-v1",
+    ]);
+    expect(capturedToolResults.parent[0]!.map(r => r.isError)).toEqual([false, false]);
+
+    await putSkill("attachment-v2");
+    const t2 = await runWebTurn("重新读取替换后的附件", "附件v2读取完成", 1);
+    expect(t2.failures).toBe(0);
+    const t2Tool = t2.observations.find(o => o.kind === "tool" && o.label === "read_skill")!;
+    expect(t2Tool.status).toBe("done");
+    expect((await fetchToolDetail(t2Tool.id)).result?.text).toBe("attachment-v2");
+
+    // 2. Disabled skill: reading attachment and body in two web turns both record error + reason
+    expect((await adminJson("POST", "/admin/skills/read-test/disable")).status).toBe(200);
+    const t3 = await runWebTurn("读取停用技能附件", "附件读取失败：已停用", 1);
+    expect(t3.failures).toBe(1);
+    const t3Tool = t3.observations.find(o => o.kind === "tool" && o.label === "read_skill")!;
+    expect(t3Tool.status).toBe("error");
+    const t3Detail = await fetchToolDetail(t3Tool.id);
+    expect(t3Detail.status).toBe("error");
+    expect(t3Detail.result?.text).toBe("技能 read-test 不存在或已停用。");
+    expect(capturedToolResults.parent[2]![0]!.isError).toBe(true);
+
+    const t4 = await runWebTurn("读取停用技能正文", "正文读取失败：已停用", 1);
+    expect(t4.failures).toBe(1);
+    const t4Tool = t4.observations.find(o => o.kind === "tool" && o.label === "read_skill")!;
+    expect(t4Tool.status).toBe("error");
+    const t4Detail = await fetchToolDetail(t4Tool.id);
+    expect(t4Detail.status).toBe("error");
+    expect(t4Detail.result?.text).toBe("技能 read-test 不存在或已停用。");
+    expect(capturedToolResults.parent[3]![0]!.isError).toBe(true);
+
+    // 3. Re-enable skill: simultaneous existing + missing attachment keeps success done and failure error
+    expect((await adminJson("POST", "/admin/skills/read-test/enable")).status).toBe(200);
+    const t5 = await runWebTurn("同时读取存在和缺失的附件", "已读到现有附件并报告 missing.txt 缺失", 2);
+    expect(t5.failures).toBe(1);
+    const t5Tools = t5.observations.filter(o => o.kind === "tool" && o.label === "read_skill");
+    expect(t5Tools).toHaveLength(2);
+    const t5Details = await Promise.all(t5Tools.map(o => fetchToolDetail(o.id)));
+    const okDetail = t5Details.find(d => d.status === "done")!;
+    const errDetail = t5Details.find(d => d.status === "error")!;
+    expect(okDetail.result?.text).toBe("attachment-v2");
+    expect(errDetail.result?.text).toContain("技能 read-test 没有文件 missing.txt。");
+    expect(errDetail.result?.text).toContain("notes.txt");
+    expect(capturedToolResults.parent[4]!.map(r => r.isError)).toEqual([false, true]);
+
+    // 4. Subagent delegated read_skill (mixed success/missing, then disabled skill)
+    const t6 = await runWebTurn("派子任务读存在和缺失附件", "子任务技能读取汇报已收到", 2);
+    await reports("owner", 1);
+    expect(t6.failures).toBe(1);
+    const t6ChildTools = t6.observations.filter(o => o.kind === "tool" && o.label === "read_skill" && o.actor !== "thread");
+    expect(t6ChildTools).toHaveLength(2);
+    const t6Details = await Promise.all(t6ChildTools.map(o => fetchToolDetail(o.id)));
+    expect(t6Details.find(d => d.status === "done")?.result?.text).toBe("attachment-v2");
+    expect(t6Details.find(d => d.status === "error")?.result?.text).toContain("技能 read-test 没有文件 missing-sub.txt。");
+    expect(capturedToolResults.child[0]!.map(r => r.isError)).toEqual([false, true]);
+
+    expect((await adminJson("POST", "/admin/skills/read-test/disable")).status).toBe(200);
+    const t7 = await runWebTurn("派子任务读已停用技能", "停用技能子任务汇报已收到", 1);
+    await reports("owner", 2);
+    expect(t7.failures).toBe(1);
+    const t7ChildTool = t7.observations.find(o => o.kind === "tool" && o.label === "read_skill" && o.actor !== "thread")!;
+    expect(t7ChildTool.status).toBe("error");
+    const t7Detail = await fetchToolDetail(t7ChildTool.id);
+    expect(t7Detail.status).toBe("error");
+    expect(t7Detail.result?.text).toBe("技能 read-test 不存在或已停用。");
+    expect(capturedToolResults.child[1]![0]!.isError).toBe(true);
   });
 });

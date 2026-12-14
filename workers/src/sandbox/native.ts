@@ -2,7 +2,8 @@ import { type DirectoryBackup, type DirectoryBackupRecord, Files, SandboxFileErr
 import { Type, type Static, type TSchema } from "typebox";
 import { Check } from "typebox/value";
 import { FILE_MAX_BYTES } from "../media/model";
-import { decodeFileRead, EXEC_MAX_TIMEOUT_MS, OUT_ROOT, relativeSandboxPath, SandboxError, sandboxFailure, sandboxPath, SCRATCH_ROOT, SKILL_OUT_ROOT, WORKSPACE_ROOT, type LayerfsMountConfig, type SandboxClient } from "./client";
+import { decodeFileRead, EXEC_MAX_TIMEOUT_MS, isLayerfsWorkspaceRoot, OUT_ROOT, parseCommitFailure, parseWorkspaceSetupFailure, relativeSandboxPath, SandboxError, sandboxFailure, sandboxPath, SCRATCH_ROOT, SKILL_OUT_ROOT, type CommitFailure, type InlineLayerfsCommit, type LayerfsBranchDiffResult, type LayerfsBranchForkResult, type LayerfsBranchMergeResult, type LayerfsBranchPublishResult, type LayerfsBranchRemoveResult, type LayerfsBranchStatus, type LayerfsMountConfig, type LayerfsSnapshotReadResult, type SandboxClient, type SandboxOpTiming } from "./client";
+import { ExecLayerfsCommitSchema, LayerfsCommitOutputSchema, MountProfile, OpHelperTimingSchema } from "./mount-profile";
 
 export type NativeContainer = Pick<Container, "exec">;
 export type NativeFiles = Pick<Files, "readFile" | "writeFile" | "stat" | "mkdir" | "remove">;
@@ -10,20 +11,116 @@ const SCRATCH_EXCLUDES = [".git/", "node_modules/", ".wrangler/", "__pycache__/"
 type Dependencies = {
   container(): Promise<NativeContainer>;
   workspaceRoot?(): string;
+  mountName?(): string | undefined;
+  readOnly?(): boolean;
   scratchBackup?(): Promise<Pick<DirectoryBackup, "backup" | "restore">>;
   dirCache?(): Promise<{ bucket: R2Bucket; prefix: string; backup(): Promise<Pick<DirectoryBackup, "backup" | "restore">> }>;
   files?(container: NativeContainer): NativeFiles;
 };
 const user = "1000:1000", strict = { additionalProperties: false }, sha = Type.String({ pattern: "^[a-f0-9]{64}$" });
+const LAYERFS_COMMIT_TIMEOUT_MS = 60_000;
 const SkillOutput = Type.Object({ path: Type.String(), bytes: Type.Integer({ minimum: 0 }), sha256: sha }, strict);
 const ScratchFingerprint = Type.Object({ empty: Type.Boolean(), signature: sha, totalBytes: Type.Integer({ minimum: 0 }), fileCount: Type.Integer({ minimum: 0 }), overLimit: Type.Boolean() }, strict);
-const Exec = Type.Object({ stdout: Type.String(), stderr: Type.String(), code: Type.Union([Type.Integer(), Type.Null()]), timedOut: Type.Boolean(), truncated: Type.Boolean(), oomKilled: Type.Optional(Type.Boolean()), outFiles: Type.Optional(Type.Array(SkillOutput)), outError: Type.Optional(Type.String()), scratch: Type.Optional(ScratchFingerprint) }, strict);
+const Exec = Type.Object({ stdout: Type.String(), stderr: Type.String(), code: Type.Union([Type.Integer(), Type.Null()]), timedOut: Type.Boolean(), aborted: Type.Optional(Type.Boolean()), truncated: Type.Boolean(), oomKilled: Type.Optional(Type.Boolean()), outFiles: Type.Optional(Type.Array(SkillOutput)), outError: Type.Optional(Type.String()), scratch: Type.Optional(ScratchFingerprint), timing: Type.Optional(OpHelperTimingSchema), layerfsCommit: Type.Optional(ExecLayerfsCommitSchema) }, strict);
+const AbortExec = Type.Object({ status: Type.Union([Type.Literal("killed"), Type.Literal("exited"), Type.Literal("not_started"), Type.Literal("not_found"), Type.Literal("still_running")]), confirmed: Type.Boolean() }, strict);
+const ResolvedPath = Type.String({ pattern: "^/(?:scratch|workspace|workspaces/m/[a-z0-9][a-z0-9._-]{0,63}|out)(?:/|$)" });
+const NullableStr = Type.Union([Type.String(), Type.Null()]);
+const BranchStatusSchema = Type.Object({
+  project: Type.String(),
+  branch: Type.String(),
+  headCommit: NullableStr,
+  baseLayer: Type.Optional(NullableStr),
+  mounted: Type.Boolean(),
+  dirty: Type.Boolean(),
+  changesCount: Type.Integer({ minimum: 0 }),
+  branchMoved: Type.Boolean(),
+  mountName: Type.String(),
+}, strict);
+const BranchForkSchema = Type.Object({
+  branch: Type.String(),
+  commit: NullableStr,
+  base: NullableStr,
+  outcome: Type.Union([Type.Literal("forked"), Type.Literal("exists")]),
+}, strict);
+const BranchDiffSchema = Type.Object({
+  from: NullableStr,
+  to: NullableStr,
+  items: Type.Array(Type.Record(Type.String(), Type.Unknown())),
+  nextCursor: NullableStr,
+}, strict);
+const BranchMergeSchema = Type.Union([
+  Type.Object({
+    status: Type.Union([Type.Literal("merged"), Type.Literal("fast_forward"), Type.Literal("unchanged")]),
+    branch: Type.String(),
+    commit: NullableStr,
+    overwritten: Type.Array(Type.String()),
+    overwrittenCount: Type.Integer({ minimum: 0 }),
+  }, strict),
+  Type.Object({
+    status: Type.Literal("conflict"),
+    branch: Type.String(),
+    mergeBase: Type.Optional(NullableStr),
+    paths: Type.Array(Type.String()),
+    total: Type.Integer({ minimum: 0 }),
+    conflicts: Type.Array(Type.Unknown()),
+    truncated: Type.Optional(Type.Boolean()),
+  }, strict),
+]);
+const BranchPublishSchema = Type.Object({
+  branch: Type.String(),
+  commit: NullableStr,
+  previous: NullableStr,
+  outcome: Type.Union([Type.Literal("published"), Type.Literal("unchanged")]),
+}, strict);
+const BranchRemoveSchema = Type.Object({
+  removed: Type.Boolean(),
+  branch: Type.String(),
+  alreadyMissing: Type.Optional(Type.Boolean()),
+}, strict);
+const SnapshotEntrySchema = Type.Union([
+  Type.String(),
+  Type.Object({
+    name: Type.Optional(Type.String()),
+    path: Type.Optional(Type.String()),
+    kind: Type.Optional(Type.String()),
+    type: Type.Optional(Type.String()),
+    size: Type.Optional(Type.Integer({ minimum: 0 })),
+    mode: Type.Optional(Type.Integer({ minimum: 0 })),
+  }, { additionalProperties: true }),
+]);
+const SnapshotReadSchema = Type.Union([
+  Type.Object({ kind: Type.Literal("file"), path: Type.String(), text: Type.Optional(Type.String()), binary: Type.Optional(Type.Boolean()), size: Type.Optional(Type.Integer({ minimum: 0 })), nextLine: Type.Optional(Type.Union([Type.Integer({ minimum: 1 }), Type.Null()])) }, strict),
+  Type.Object({ kind: Type.Literal("list"), path: Type.String(), entries: Type.Array(SnapshotEntrySchema), nextCursor: NullableStr }, strict),
+  Type.Object({ kind: Type.Literal("stat"), path: Type.String(), type: Type.Optional(Type.String()), size: Type.Optional(Type.Integer({ minimum: 0 })), mode: Type.Optional(Type.Integer({ minimum: 0 })) }, strict),
+]);
+const ResolvedTimed = Type.Union([
+  ResolvedPath,
+  Type.Object({ path: ResolvedPath, timing: Type.Optional(OpHelperTimingSchema) }, strict),
+]);
 const SkillExec = Type.Object({ stdout: Type.String(), stderr: Type.String(), code: Type.Union([Type.Integer(), Type.Null()]), timedOut: Type.Boolean(), truncated: Type.Boolean(), oomKilled: Type.Optional(Type.Boolean()), outputs: Type.Array(SkillOutput) }, strict);
 const SkillDirPackage = Type.Object({ files: Type.Array(Type.Object({ path: Type.String({ minLength: 1 }), bytes: Type.Integer({ minimum: 0 }), sha256: sha, text: Type.String() }, strict)), packageHash: sha }, strict);
 const BackupRecordSchema = Type.Object({ id: Type.String({ minLength: 1 }), dir: Type.String({ minLength: 1 }), size: Type.Integer({ minimum: 0 }), name: Type.Optional(Type.String()), sha256: sha, format: Type.Literal("tar+zstd/1") }, { additionalProperties: true });
 const Ready = Type.Object({ ready: Type.Literal(true) }, strict), Cleared = Type.Object({ cleared: Type.Literal(true) }, strict);
 const Failure = Type.Object({ error: Type.String(), issues: Type.Optional(Type.Unknown()) }, strict), Restored = Type.Object({ restored: Type.Literal(true) }, strict);
 const decoder = new TextDecoder("utf-8", { ignoreBOM: true, fatal: false }), encoder = new TextEncoder();
+type HelperClocks = { containerMs: number; execRequestMs: number; roundTripMs: number };
+const roundMs = (n: number) => Math.max(0, Math.round(n * 100) / 100);
+const sumOpt = (a?: number, b?: number) => a === undefined && b === undefined ? undefined : roundMs((a ?? 0) + (b ?? 0));
+function mergeOpTiming(a: SandboxOpTiming, b: SandboxOpTiming): SandboxOpTiming {
+  return {
+    ...(sumOpt(a.containerMs, b.containerMs) !== undefined ? { containerMs: sumOpt(a.containerMs, b.containerMs) } : {}),
+    ...(sumOpt(a.execRequestMs, b.execRequestMs) !== undefined ? { execRequestMs: sumOpt(a.execRequestMs, b.execRequestMs) } : {}),
+    ...(sumOpt(a.ipcMs, b.ipcMs) !== undefined ? { ipcMs: sumOpt(a.ipcMs, b.ipcMs) } : {}),
+    ...(sumOpt(a.startupMs, b.startupMs) !== undefined ? { startupMs: sumOpt(a.startupMs, b.startupMs) } : {}),
+    ...(sumOpt(a.helperMs, b.helperMs) !== undefined ? { helperMs: sumOpt(a.helperMs, b.helperMs) } : {}),
+    ...(sumOpt(a.commandMs, b.commandMs) !== undefined ? { commandMs: sumOpt(a.commandMs, b.commandMs) } : {}),
+    ...(sumOpt(a.resolveMs, b.resolveMs) !== undefined ? { resolveMs: sumOpt(a.resolveMs, b.resolveMs) } : {}),
+    ...(sumOpt(a.ioMs, b.ioMs) !== undefined ? { ioMs: sumOpt(a.ioMs, b.ioMs) } : {}),
+  };
+}
+function computeIpcMs(clocks: HelperClocks, helperMs: number, startupMs?: number): number {
+  return roundMs(clocks.roundTripMs - clocks.containerMs - helperMs - (startupMs ?? 0));
+}
 
 export function nativeSandboxClient(deps: Dependencies): SandboxClient {
   function failure(error: unknown): never {
@@ -39,22 +136,110 @@ export function nativeSandboxClient(deps: Dependencies): SandboxClient {
   }
   const boundary = async <T>(work: () => Promise<T>): Promise<T> => { try { return await work(); } catch (e) { return failure(e); } };
   const resolveRoot = () => deps.workspaceRoot ? deps.workspaceRoot() : SCRATCH_ROOT;
+  const resolveMountName = () => deps.mountName?.() ?? "ws";
+  const isReadOnly = () => Boolean(deps.readOnly?.());
   const targetPath = (path: string) => { const root = resolveRoot(); return sandboxPath(path, root, [root, OUT_ROOT]); };
   const files = async (): Promise<NativeFiles> => { const c = await deps.container(); return deps.files ? deps.files(c) : new Files(c); };
-  const helper = <S extends TSchema>(action: string, input: object, schema: S, timeoutMs = EXEC_MAX_TIMEOUT_MS, helperUser = "0:0"): Promise<Static<S>> => boundary(async () => {
-    const proc = await (await deps.container()).exec(["/usr/local/bin/node", "/opt/sandbox/runtime.mjs", action], {
-      user: helperUser, cwd: "/", env: { PATH: "/usr/local/bin:/usr/bin:/bin", SANDBOX_WORKSPACE_ROOT: resolveRoot() }, signal: AbortSignal.timeout(timeoutMs + 3000),
-      stdin: new Blob([JSON.stringify(input)]).stream(), stdout: "pipe", stderr: "pipe",
-    });
-    const output = await proc.output();
+  const helper = <S extends TSchema>(action: string, input: object, schema: S, timeoutMs = EXEC_MAX_TIMEOUT_MS, helperUser = "0:0", clocks?: HelperClocks, abortSignal?: AbortSignal): Promise<Static<S>> => boundary(async () => {
+    if (abortSignal?.aborted) throw new SandboxError("sandbox_unavailable");
+    const startedAt = Date.now(), begin = clocks ? startedAt : 0;
+    const container = await deps.container();
+    const requested = clocks ? Date.now() : 0;
+    const timeoutController = new AbortController();
+    const timer = setTimeout(() => timeoutController.abort(new Error("timeout")), timeoutMs + 3000);
+    const onCallerAbort = () => timeoutController.abort(abortSignal?.reason);
+    abortSignal?.addEventListener("abort", onCallerAbort, { once: true });
+    let execReturned = 0;
+    let output;
+    try {
+      const env: Record<string, string> = {
+        PATH: "/usr/local/bin:/usr/bin:/bin",
+        SANDBOX_WORKSPACE_ROOT: resolveRoot(),
+        LAYERFS_MOUNT_NAME: resolveMountName(),
+        ...(isReadOnly() ? { LAYERFS_READ_ONLY: "1" } : {}),
+      };
+      const proc = await container.exec(["/usr/local/bin/node", "/opt/sandbox/runtime.mjs", action], {
+        user: helperUser, cwd: "/", env, signal: timeoutController.signal,
+        stdin: new Blob([JSON.stringify(input)]).stream(), stdout: "pipe", stderr: "pipe",
+      });
+      execReturned = clocks ? Date.now() : 0;
+      output = abortSignal
+        ? await new Promise<Awaited<ReturnType<typeof proc.output>>>((resolve, reject) => {
+            if (abortSignal.aborted) { reject(new SandboxError("sandbox_unavailable")); return; }
+            const onAbort = () => reject(new SandboxError("sandbox_unavailable"));
+            abortSignal.addEventListener("abort", onAbort, { once: true });
+            proc.output().then(
+              v => { abortSignal.removeEventListener("abort", onAbort); resolve(v); },
+              e => { abortSignal.removeEventListener("abort", onAbort); reject(e); },
+            );
+          })
+        : await proc.output();
+    } finally {
+      clearTimeout(timer);
+      abortSignal?.removeEventListener("abort", onCallerAbort);
+    }
+    if (clocks) {
+      clocks.containerMs = Math.max(0, requested - begin);
+      clocks.execRequestMs = Math.max(0, execReturned - requested);
+      clocks.roundTripMs = Math.max(0, Date.now() - begin);
+    }
+    const safeExitCode = Number.isInteger(output.exitCode) && output.exitCode >= 0 && output.exitCode <= 255 ? output.exitCode : undefined;
+    const helperMs = () => Math.min(3_600_000, Math.max(0, Date.now() - startedAt));
     let value: unknown;
-    try { value = JSON.parse(decoder.decode(output.stdout)); } catch { throw new SandboxError("sandbox_unavailable"); }
-    if (Check(Failure, value)) throw new SandboxError(sandboxFailure(new Error(value.error)), value.issues);
-    if (output.exitCode !== 0 || !Check(schema, value)) throw new SandboxError("sandbox_unavailable");
+    try { value = JSON.parse(decoder.decode(output.stdout)); } catch {
+      if (action === "layerfsCommit") {
+        throw new SandboxError("operation_unknown", {
+          stage: "commit_parse",
+          errorClass: output.stdout.byteLength > 0 ? "invalid_json" : (safeExitCode !== undefined && safeExitCode > 0 ? "nonzero_exit" : "container_unavailable"),
+          ...(safeExitCode !== undefined ? { exitCode: safeExitCode } : {}),
+          ms: helperMs(),
+        } satisfies CommitFailure);
+      }
+      throw new SandboxError("sandbox_unavailable");
+    }
+    if (Check(Failure, value)) {
+      const code = sandboxFailure(new Error(value.error));
+      const issues = code === "workspace_setup_failed"
+        ? parseWorkspaceSetupFailure(value.issues)
+        : (code === "persistence_failed" || code === "operation_unknown" || code === "workspace_quota")
+          ? parseCommitFailure(value.issues)
+          : undefined;
+      throw new SandboxError(code, issues);
+    }
+    if (output.exitCode !== 0 || !Check(schema, value)) {
+      if (action === "layerfsCommit") {
+        throw new SandboxError("operation_unknown", {
+          stage: "commit_parse",
+          errorClass: output.exitCode !== 0 ? "nonzero_exit" : "invalid_json",
+          ...(safeExitCode !== undefined ? { exitCode: safeExitCode } : {}),
+          ms: helperMs(),
+        } satisfies CommitFailure);
+      }
+      throw new SandboxError("sandbox_unavailable");
+    }
     return value;
   });
-  const workspaceHelperUser = () => resolveRoot() === WORKSPACE_ROOT ? user : "0:0";
-  const resolve = (path: string) => helper("resolve", { path: targetPath(path) }, Type.String({ pattern: "^/(?:scratch|workspace|out)(?:/|$)" }), EXEC_MAX_TIMEOUT_MS, workspaceHelperUser());
+  const workspaceHelperUser = () => isLayerfsWorkspaceRoot(resolveRoot()) ? user : "0:0";
+  const resolve = async (path: string, timing?: boolean): Promise<{ path: string; timing?: SandboxOpTiming }> => {
+    if (!timing) {
+      return { path: await helper("resolve", { path: targetPath(path) }, ResolvedPath, EXEC_MAX_TIMEOUT_MS, workspaceHelperUser()) };
+    }
+    const clocks: HelperClocks = { containerMs: 0, execRequestMs: 0, roundTripMs: 0 };
+    const out = await helper("resolve", { path: targetPath(path), timing: true }, ResolvedTimed, EXEC_MAX_TIMEOUT_MS, workspaceHelperUser(), clocks);
+    if (typeof out === "string") return { path: out };
+    const helperMs = out.timing?.helperMs ?? 0;
+    return {
+      path: out.path,
+      timing: {
+        containerMs: clocks.containerMs,
+        execRequestMs: clocks.execRequestMs,
+        ...(out.timing ? { ipcMs: computeIpcMs(clocks, helperMs, out.timing.startupMs) } : {}),
+        ...(out.timing?.startupMs !== undefined ? { startupMs: out.timing.startupMs } : {}),
+        ...(out.timing ? { helperMs } : {}),
+        resolveMs: clocks.roundTripMs,
+      },
+    };
+  };
   async function bytesAt(absolute: string): Promise<Uint8Array> {
     const fs = await files(), stat = await fs.stat(absolute, { user });
     if (stat.type === "directory") throw new SandboxError("is_directory");
@@ -64,14 +249,33 @@ export function nativeSandboxClient(deps: Dependencies): SandboxClient {
     if (result.byteLength > FILE_MAX_BYTES) throw new SandboxError("too_large");
     return result;
   }
-  const bytes = async (path: string) => bytesAt(await resolve(path));
-  async function write(path: string, content: string | Uint8Array) {
+  const readResolvedBytes = async (path: string, onTiming?: (t: SandboxOpTiming) => void) => {
+    const resolved = await resolve(path, Boolean(onTiming));
+    const ioStart = onTiming ? Date.now() : 0;
+    const data = await bytesAt(resolved.path);
+    if (onTiming) {
+      onTiming({ ...(resolved.timing ?? {}), ioMs: Math.max(0, Date.now() - ioStart) });
+    }
+    return { path: resolved.path, data };
+  };
+  const bytes = async (path: string, onTiming?: (t: SandboxOpTiming) => void) => (await readResolvedBytes(path, onTiming)).data;
+  async function writeAt(absolute: string, content: string | Uint8Array, resolveTiming?: SandboxOpTiming, onTiming?: (t: SandboxOpTiming) => void) {
     const size = typeof content === "string" ? encoder.encode(content).byteLength : content.byteLength;
     if (size > FILE_MAX_BYTES) throw new SandboxError("too_large");
-    const absolute = await resolve(path), fs = await files();
+    const ioStart = onTiming ? Date.now() : 0;
+    const fs = await files();
     await fs.mkdir(absolute.slice(0, absolute.lastIndexOf("/")), { recursive: true, user });
     await fs.writeFile(absolute, content, { user });
+    if (onTiming) {
+      onTiming({ ...(resolveTiming ?? {}), ioMs: Math.max(0, Date.now() - ioStart) });
+    }
     return { bytes: size };
+  }
+  async function write(path: string, content: string | Uint8Array, onTiming?: (t: SandboxOpTiming) => void) {
+    const size = typeof content === "string" ? encoder.encode(content).byteLength : content.byteLength;
+    if (size > FILE_MAX_BYTES) throw new SandboxError("too_large");
+    const resolved = await resolve(path, Boolean(onTiming));
+    return writeAt(resolved.path, content, resolved.timing, onTiming);
   }
   return {
     readBlob: path => boundary(() => bytes(path)),
@@ -81,9 +285,101 @@ export function nativeSandboxClient(deps: Dependencies): SandboxClient {
     scratchFingerprint: () => helper("scratchFingerprint", {}, ScratchFingerprint),
     readOutBlob: path => boundary(() => { const n = sandboxPath(path.startsWith("/") ? path : `${OUT_ROOT}/${path}`, OUT_ROOT, [OUT_ROOT]); return bytes(n); }),
     clearOut: async () => { await helper("clearOut", {}, Cleared); },
-    layerfsMount: (config: LayerfsMountConfig) => helper("layerfsMount", config, Type.Object({ mounted: Type.Literal(true), path: Type.String() }, strict), 60_000),
-    layerfsCommit: (message: string) => helper("layerfsCommit", { message }, Type.Object({ committed: Type.Boolean(), commit: Type.Union([Type.String(), Type.Null()]) }, strict), 60_000),
-    layerfsUnmount: async () => { await helper("layerfsUnmount", {}, Type.Object({ unmounted: Type.Literal(true) }, strict), 30_000); },
+    layerfsMount: async (config: LayerfsMountConfig, options?: { signal?: AbortSignal }) => {
+      const mountConfig: LayerfsMountConfig = {
+        mountName: config.mountName ?? resolveMountName(),
+        mountPath: config.mountPath ?? resolveRoot(),
+        ...(config.readOnly !== undefined ? { readOnly: config.readOnly } : isReadOnly() ? { readOnly: true } : {}),
+        ...config,
+      };
+      const clocks = mountConfig.timing ? { containerMs: 0, execRequestMs: 0, roundTripMs: 0 } : undefined;
+      const result = await helper("layerfsMount", mountConfig, MountProfile, 60_000, "0:0", clocks, options?.signal);
+      return clocks && result.timing
+        ? {
+            ...result,
+            timing: {
+              ...result.timing,
+              containerMs: clocks.containerMs,
+              execRequestMs: clocks.execRequestMs,
+              ipcMs: computeIpcMs(clocks, result.timing.ms, result.timing.startupMs),
+            },
+          }
+        : result;
+    },
+    layerfsCommit: async (message: string, options?: { timing?: boolean; mountName?: string; readOnly?: boolean }) => {
+      if (isReadOnly() || options?.readOnly) {
+        return { status: "skipped", committed: false, commit: null };
+      }
+      const commitStarted = Date.now();
+      const clocks = options?.timing ? { containerMs: 0, execRequestMs: 0, roundTripMs: 0 } : undefined;
+      const mountName = options?.mountName ?? resolveMountName();
+      let raw: Static<typeof LayerfsCommitOutputSchema>;
+      try {
+        raw = await helper("layerfsCommit", { message, mountName, ...(options?.timing ? { timing: true } : {}) }, LayerfsCommitOutputSchema, LAYERFS_COMMIT_TIMEOUT_MS, "0:0", clocks);
+      } catch (error) {
+        if (error instanceof SandboxError && error.issues === undefined && error.message === "sandbox_unavailable") {
+          throw new SandboxError("operation_unknown", {
+            stage: "persist_unknown",
+            errorClass: "container_unavailable",
+            ms: Math.min(3_600_000, Math.max(0, Date.now() - commitStarted)),
+          } satisfies CommitFailure);
+        }
+        throw error;
+      }
+      const status = raw.status ?? (raw.committed === false ? "unchanged" : "unknown");
+      const timing = clocks && raw.timing
+        ? {
+            ...raw.timing,
+            containerMs: clocks.containerMs,
+            execRequestMs: clocks.execRequestMs,
+            ipcMs: computeIpcMs(clocks, raw.timing.helperMs, raw.timing.startupMs),
+          }
+        : undefined;
+      return {
+        status,
+        committed: status === "committed",
+        commit: raw.commit,
+        ...(timing ? { timing } : {}),
+      };
+    },
+    layerfsUnmount: async (options?: { mountName?: string; mountPath?: string; discard?: boolean }) => {
+      await helper(
+        "layerfsUnmount",
+        {
+          mountName: options?.mountName ?? resolveMountName(),
+          mountPath: options?.mountPath ?? resolveRoot(),
+          discard: options?.discard ?? isReadOnly(),
+        },
+        Type.Object({ unmounted: Type.Literal(true) }, strict),
+        30_000,
+      );
+    },
+    layerfsBranchStatus: (options): Promise<LayerfsBranchStatus> =>
+      helper(
+        "layerfsBranchStatus",
+        {
+          ...(options.project ? { project: options.project } : {}),
+          branch: options.branch,
+          mountName: options.mountName ?? resolveMountName(),
+          mountPath: resolveRoot(),
+        },
+        BranchStatusSchema,
+        35_000,
+      ),
+    layerfsBranchFork: (options): Promise<LayerfsBranchForkResult> =>
+      helper("layerfsBranchFork", options, BranchForkSchema, 35_000),
+    layerfsBranchDiff: (options): Promise<LayerfsBranchDiffResult> =>
+      helper("layerfsBranchDiff", options, BranchDiffSchema, 35_000) as Promise<LayerfsBranchDiffResult>,
+    layerfsBranchMerge: (options): Promise<LayerfsBranchMergeResult> =>
+      helper("layerfsBranchMerge", options, BranchMergeSchema, LAYERFS_COMMIT_TIMEOUT_MS + 5_000) as Promise<LayerfsBranchMergeResult>,
+    layerfsBranchPublish: (options): Promise<LayerfsBranchPublishResult> =>
+      helper("layerfsBranchPublish", options, BranchPublishSchema, LAYERFS_COMMIT_TIMEOUT_MS + 5_000),
+    layerfsBranchRemove: (options): Promise<LayerfsBranchRemoveResult> =>
+      helper("layerfsBranchRemove", options, BranchRemoveSchema, 35_000),
+    layerfsRemount: (config: LayerfsMountConfig) =>
+      helper("layerfsRemount", { mountName: config.mountName ?? resolveMountName(), mountPath: config.mountPath ?? resolveRoot(), ...config }, MountProfile, 60_000),
+    layerfsSnapshotRead: (options): Promise<LayerfsSnapshotReadResult> =>
+      helper("layerfsSnapshotRead", options, SnapshotReadSchema, 35_000),
     ...(deps.dirCache ? {
       restoreCachedDir: async (cacheKey: string, targetDir: string) => {
         if (!/^[a-zA-Z0-9._-]{1,128}$/.test(cacheKey) || !targetDir.startsWith("/opt/") || targetDir.includes("..") || targetDir.includes("\0")) return false;
@@ -102,18 +398,96 @@ export function nativeSandboxClient(deps: Dependencies): SandboxClient {
         await cache.bucket.put(`${cache.prefix}${cacheKey}.json`, JSON.stringify(record), { httpMetadata: { contentType: "application/json" } });
       },
     } : {}),
-    exec: (command, options) => {
+    exec: async (command, options) => {
       if (!Number.isFinite(options.timeoutMs)) return Promise.reject(new SandboxError("invalid_request"));
+      if (options.operationId !== undefined && (!options.operationId || options.operationId.length > 240)) return Promise.reject(new SandboxError("invalid_request"));
       const timeoutMs = Math.min(EXEC_MAX_TIMEOUT_MS, Math.max(1, Math.trunc(options.timeoutMs)));
-      return helper("exec", { command, cwd: targetPath(options.cwd ?? resolveRoot()), timeoutMs }, Exec, timeoutMs, workspaceHelperUser());
+      const commitMessage = isLayerfsWorkspaceRoot(resolveRoot()) && !isReadOnly() && typeof options.layerfsCommitMessage === "string" && options.layerfsCommitMessage.trim()
+        ? options.layerfsCommitMessage
+        : undefined;
+      const wantTiming = Boolean(options.timing || options.onTiming);
+      const clocks = wantTiming ? { containerMs: 0, execRequestMs: 0, roundTripMs: 0 } : undefined;
+      const raw = await helper(
+        "exec",
+        {
+          command,
+          cwd: targetPath(options.cwd ?? resolveRoot()),
+          timeoutMs,
+          ...(options.operationId ? { operationId: options.operationId } : {}),
+          ...(wantTiming ? { timing: true } : {}),
+          ...(commitMessage ? { commitMessage } : {}),
+        },
+        Exec,
+        timeoutMs + (commitMessage ? LAYERFS_COMMIT_TIMEOUT_MS : 0),
+        workspaceHelperUser(),
+        clocks,
+        options.signal,
+      );
+      const { timing: helperTiming, layerfsCommit: inlineCommit, ...clean } = raw;
+      const execHelperMs = helperTiming?.helperMs ?? 0;
+      const commitHelperMs = inlineCommit?.timing?.helperMs ?? 0;
+      if (clocks && options.onTiming) {
+        options.onTiming({
+          containerMs: clocks.containerMs,
+          execRequestMs: clocks.execRequestMs,
+          ...(helperTiming ? {
+            ipcMs: computeIpcMs(clocks, execHelperMs + commitHelperMs, helperTiming.startupMs),
+            ...(helperTiming.startupMs !== undefined ? { startupMs: helperTiming.startupMs } : {}),
+            helperMs: helperTiming.helperMs,
+            ...(helperTiming.commandMs !== undefined ? { commandMs: helperTiming.commandMs } : {}),
+          } : {}),
+        });
+      }
+      if (inlineCommit && options.onLayerfsCommit) {
+        let reportedCommit: InlineLayerfsCommit;
+        if ("error" in inlineCommit) {
+          const issues = parseCommitFailure(inlineCommit.issues);
+          reportedCommit = {
+            kind: "error",
+            status: inlineCommit.status,
+            error: inlineCommit.error,
+            ...(issues ? { issues } : {}),
+            ...(inlineCommit.timing ? { timing: inlineCommit.timing } : {}),
+          };
+        } else {
+          reportedCommit = {
+            kind: "ok",
+            status: inlineCommit.status,
+            committed: inlineCommit.committed,
+            commit: inlineCommit.commit,
+            ...(inlineCommit.timing ? { timing: inlineCommit.timing } : {}),
+          };
+        }
+        options.onLayerfsCommit(reportedCommit);
+      }
+      return clean;
     },
-    readFile: (path, options = {}) => boundary(async () => decodeFileRead(await bytes(path), options)),
-    writeFile: (path, text) => boundary(() => write(path, text)),
-    editFile: (path, edits) => boundary(async () => {
+    abortExec: ({ operationId, graceMs, killWaitMs }) => {
+      if (!operationId || operationId.length > 240) return Promise.reject(new SandboxError("invalid_request"));
+      const totalTimeout = Math.min(EXEC_MAX_TIMEOUT_MS, (graceMs ?? 250) + (killWaitMs ?? 500) + 5_000);
+      return helper(
+        "abortExec",
+        { operationId, ...(graceMs !== undefined ? { graceMs } : {}), ...(killWaitMs !== undefined ? { killWaitMs } : {}) },
+        AbortExec,
+        totalTimeout,
+        "0:0",
+      );
+    },
+    readFile: (path, options = {}) => boundary(async () => {
+      const content = await bytes(path, options.timing || options.onTiming ? options.onTiming : undefined);
+      return decodeFileRead(content, options);
+    }),
+    writeFile: (path, text, options) => boundary(async () => {
+      if (isReadOnly()) throw new SandboxError("readonly_workspace");
+      return write(path, text, options?.timing || options?.onTiming ? options?.onTiming : undefined);
+    }),
+    editFile: (path, edits, options) => boundary(async () => {
+      if (isReadOnly()) throw new SandboxError("readonly_workspace");
       if (!edits.length || edits.some(e => !e.oldText)) throw new SandboxError("invalid_request");
-      const original = await bytes(path);
-      if (original.includes(0)) throw new SandboxError("binary_file");
-      const content = decoder.decode(original);
+      let readTiming: SandboxOpTiming = {};
+      const original = await readResolvedBytes(path, options?.timing || options?.onTiming ? t => { readTiming = t; } : undefined);
+      if (original.data.includes(0)) throw new SandboxError("binary_file");
+      const content = decoder.decode(original.data);
       const spans = edits.map(({ oldText, newText }) => {
         const at = content.indexOf(oldText);
         if (at < 0) throw new SandboxError("edit_not_found");
@@ -123,7 +497,9 @@ export function nativeSandboxClient(deps: Dependencies): SandboxClient {
       if (spans.some((s, i) => i > 0 && s.at < spans[i - 1]!.end)) throw new SandboxError("edit_overlap");
       let result = "", cursor = 0;
       for (const s of spans) { result += content.slice(cursor, s.at) + s.newText; cursor = s.end; }
-      await write(path, result + content.slice(cursor));
+      let writeTiming: SandboxOpTiming = {};
+      await writeAt(original.path, result + content.slice(cursor), undefined, options?.timing || options?.onTiming ? t => { writeTiming = t; } : undefined);
+      if (options?.onTiming) options.onTiming(mergeOpTiming(readTiming, writeTiming));
       return { replaced: spans.length };
     }),
     materializeSkill: async input => { await helper("materializeSkill", input, Ready, 95_000); },

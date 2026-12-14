@@ -11,6 +11,7 @@ import { catalogFailure, modelLoginErrorCode, refreshFailure, TokenResponseSchem
 import { LoginCallback } from "../outlook/auth";
 import type { EventQuery, RequestFilters } from "../requests/types";
 import { layerfsConfigured } from "../sandbox/layerfs-gateway";
+import { layerfsMountProbeEnabled } from "../sandbox/startup";
 import { CreateResourceSchema, defaultSandboxId, ResourceIdSchema, SANDBOX_RESOURCE_LIMIT, WorkspaceStorageSchema } from "../sandbox/resources";
 import { CreateSchema as ScheduleCreateSchema, UpdateSchema as ScheduleUpdateSchema } from "../schedule/model";
 import { ToolPolicyConfigSchema } from "../auth/tool-policy";
@@ -28,7 +29,7 @@ import { threadView, workspaceView, type AdminContext, type AdminRoute } from ".
 
 export type { AdminContext, AdminRoute } from "./read-views";
 
-const CSP = "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+const CSP = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 const THREAD_KEY = "owner";
 const SERVER = "[A-Za-z][A-Za-z0-9_-]{0,63}", SOURCE = "[A-Za-z][A-Za-z0-9_:-]{0,63}", SKILL = "[^/]{1,128}", strict = { additionalProperties: false } as const;
 const SECRET_NAMES = ["ADMIN_TOKEN", "NAPCAT_TOKEN", "QQ_OWNER", "QQ_ALLOW_USERS", "QQ_ALLOW_GROUPS", "OAUTH_STORE_KEY", ...PROVIDER_SECRET_NAMES] as const;
@@ -172,6 +173,9 @@ const mindGuarded = (handle: AdminRoute["handle"]): AdminRoute["handle"] => asyn
     if (e instanceof Error && (e.message.includes("mind_empty_memory") || e.message.includes("mind_secret_forbidden"))) {
       return json({ error: "invalid" }, 400);
     }
+    if (e instanceof Error && e.message.includes("mind_memory_conflict")) {
+      return json({ error: "mind_memory_conflict" }, 409);
+    }
     throw e;
   }
 };
@@ -189,6 +193,18 @@ const MindMemoryUpdateSchema = Type.Object({
   kind: Type.Optional(Type.String({ minLength: 1, maxLength: 40 })),
   subjectPersonId: Type.Optional(Type.Union([Type.String({ maxLength: 64 }), Type.Null()])),
 }, strict);
+type ThreadSubagentRow = Awaited<ReturnType<ReturnType<typeof threadView>["subagentList"]>>[number];
+function hasActiveSandboxRef(subs: ThreadSubagentRow[], sandboxId: string): boolean {
+  return subs.some(s =>
+    (s.status === "running" && (s.sandboxId === sandboxId || s.workspace?.parentSandboxId === sandboxId))
+    || Boolean(
+      s.workspace
+      && (s.workspace.mode === "branch" || s.workspace.mode === "snapshot")
+      && s.workspace.reclaimStatus !== "reclaimed"
+      && (s.workspace.sandboxId === sandboxId || s.workspace.parentSandboxId === sandboxId),
+    ),
+  );
+}
 const wsRoute = (method: AdminRoute["method"], suffix: string, fn: (api: ReturnType<typeof workspaceView>, ctx: AdminContext) => Promise<Response>): AdminRoute => ({
   method, path: new RegExp(`^/admin/threads/(?<thread>${THREAD_KEY})/workspace${suffix}$`),
   handle: async c => {
@@ -205,7 +221,7 @@ const wsRoute = (method: AdminRoute["method"], suffix: string, fn: (api: ReturnT
     }
     catch (error) {
       const code = error instanceof Error && /^[a-z_]{1,80}$/.test(error.message) ? error.message : "workspace_error";
-      if (code === "not_found" || code === "sandbox_unavailable" || code === "invalid_request" || code === "too_large" || code === "sandbox_in_use" || code === "cannot_delete_default_sandbox" || code === "sandbox_limit" || code === "layerfs_unconfigured") {
+      if (code === "not_found" || code === "sandbox_unavailable" || code === "invalid_request" || code === "too_large" || code === "sandbox_in_use" || code === "cannot_delete_default_sandbox" || code === "cannot_reset_borrowed_store" || code === "sandbox_limit" || code === "layerfs_unconfigured") {
         const status = code === "not_found" ? 404 : code === "sandbox_unavailable" ? 503 : code === "too_large" ? 413 : code === "sandbox_in_use" ? 409 : 400;
         return json({ error: code }, status);
       }
@@ -227,15 +243,31 @@ const ADMIN_ROUTES: AdminRoute[] = [
     catch (e) { if (e instanceof Error && e.message.includes("invalid_persona")) throw new HttpError(400, "invalid_persona"); throw e; }
   } },
   { method: "GET", path: "/admin/ops-settings", handle: async ({ env }) => json(await env.REGISTRY.getByName("main").opsSettings()) },
-  { method: "PUT", path: "/admin/ops-settings", handle: async ({ env, request }) => {
+  { method: "PUT", path: "/admin/ops-settings", handle: async ({ env, ctx, request }) => {
     const input = await body(request, Type.Object({ value: OpsSettingsSchema, expected: Type.String({ minLength: 1, maxLength: 100 }) }, strict), 1048576);
     const res = await env.REGISTRY.getByName("main").putOpsSettings(input.value, input.expected);
+    if (res.ok) {
+      const ownerSb = env.SANDBOX.getByName("owner");
+      const bg = (async () => {
+        await ownerSb.invalidateLifecyclePolicy().catch(() => {});
+        if (!res.current.value.sandbox?.prewarm.enabled) {
+          await ownerSb.cancelPrewarm().catch(() => {});
+        }
+      })();
+      if (ctx) ctx.waitUntil(bg);
+      else await bg;
+    }
     return json(res, res.ok ? 200 : 409);
   } },
   { method: "GET", path: "/admin/tool-policy", handle: async ({ env }) => json(await env.REGISTRY.getByName("main").toolPolicy()) },
-  { method: "PUT", path: "/admin/tool-policy", handle: async ({ env, request }) => {
+  { method: "PUT", path: "/admin/tool-policy", handle: async ({ env, ctx, request }) => {
     const input = await body(request, Type.Object({ value: ToolPolicyConfigSchema, expected: Type.String({ minLength: 1, maxLength: 100 }) }, strict), 65536);
     const res = await env.REGISTRY.getByName("main").putToolPolicy(input.value, input.expected);
+    if (res.ok && !res.current.value.autonomous.includes("coding")) {
+      const bg = env.SANDBOX.getByName("owner").cancelPrewarm().catch(() => {});
+      if (ctx) ctx.waitUntil(bg);
+      else await bg;
+    }
     return json(res, res.ok ? 200 : 409);
   } },
   { method: "GET", path: "/admin/alerts", handle: async ({ env, url }) => { const rows = await env.REGISTRY.getByName("main").alerts(ADMIN_PAGE_SIZE + 1, cursorParam(url)); return json({ alerts: rows.slice(0, ADMIN_PAGE_SIZE), next: nextAdminCursor(rows, r => ({ at: r.updatedAt, id: r.id })) }); } },
@@ -254,20 +286,34 @@ const ADMIN_ROUTES: AdminRoute[] = [
       threadView(env, t).subagentList().catch(() => []),
     ]);
     const runningBySandbox = new Map<string, number>();
+    const activeBranchesBySandbox = new Map<string, number>();
     for (const s of subs) {
       if (s.status === "running" && s.sandboxId) runningBySandbox.set(s.sandboxId, (runningBySandbox.get(s.sandboxId) ?? 0) + 1);
+      if (s.workspace && (s.workspace.mode === "branch" || s.workspace.mode === "snapshot") && s.workspace.reclaimStatus !== "reclaimed") {
+        const targets = new Set([s.workspace.parentSandboxId, ...(s.workspace.sandboxId ? [s.workspace.sandboxId] : [])]);
+        for (const tid of targets) activeBranchesBySandbox.set(tid, (activeBranchesBySandbox.get(tid) ?? 0) + 1);
+      }
     }
     const resources = list.resources
-      .map(r => ({ ...r, isDefault: r.id === list.assignedSandboxId, runningSubagents: runningBySandbox.get(r.id) ?? 0 }))
+      .map(r => ({
+        ...r,
+        isDefault: r.id === list.assignedSandboxId,
+        runningSubagents: runningBySandbox.get(r.id) ?? 0,
+        activeBranches: activeBranchesBySandbox.get(r.id) ?? 0,
+      }))
       .sort((a, b) => Number(b.isDefault) - Number(a.isDefault) || b.createdAt - a.createdAt);
     return json({ assignedSandboxId: list.assignedSandboxId, capacity: SANDBOX_RESOURCE_LIMIT, resources });
   } },
-  { method: "POST", path: new RegExp(`^/admin/threads/(?<thread>${THREAD_KEY})/workspace/resources$`), handle: async ({ env, params, request }) => {
+  { method: "POST", path: new RegExp(`^/admin/threads/(?<thread>${THREAD_KEY})/workspace/resources$`), handle: async ({ env, params, request, url }) => {
     const input = await body(request, CreateResourceSchema, 4096);
+    const probe = url.searchParams.get("layerfsProbe");
+    if (probe !== null && (probe !== "invalid-branch" || !layerfsMountProbeEnabled(env) || params.thread !== "owner" || input.storage !== "layerfs")) {
+      return json({ error: "invalid_request" }, 400);
+    }
     try {
       if (input.storage === "layerfs" && !layerfsConfigured(env)) return json({ error: "layerfs_unconfigured" }, 400);
       const r = await env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner").create(params.thread!, "admin-" + crypto.randomUUID(), input);
-      if (r.storage === "layerfs") await env.SANDBOX.getByName(r.name).setStorageMode("layerfs");
+      if (r.storage === "layerfs") await env.SANDBOX.getByName(r.name).setStorageMode("layerfs", probe === "invalid-branch");
       return json({ ...r, isDefault: false, runningSubagents: 0 }, 201);
     } catch (error) {
       const code = error instanceof Error && /^[a-z_]{1,80}$/.test(error.message) ? error.message : "workspace_error";
@@ -284,9 +330,10 @@ const ADMIN_ROUTES: AdminRoute[] = [
     const resource = await resources.get(t, id);
     if (!resource) return json({ error: "not_found" }, 404);
     const subs = await threadView(env, t).subagentList();
-    if (subs.some(s => s.status === "running" && s.sandboxId === id)) return json({ error: "sandbox_in_use" }, 409);
+    if (hasActiveSandboxRef(subs, id)) return json({ error: "sandbox_in_use" }, 409);
     await env.SANDBOX.getByName(resource.name).purge();
     await resources.delete(t, id);
+    await threadView(env, t).markSandboxReclaimed(id).catch(() => {});
     return json({ deleted: true, id });
   } },
   wsRoute("GET", "", async api => json(await api.summary())),
@@ -312,13 +359,20 @@ const ADMIN_ROUTES: AdminRoute[] = [
   wsRoute("POST", "/reset-runtime", async api => json(await api.resetRuntime())),
   wsRoute("POST", "/clear-scratch", async api => json(await api.clearScratch())),
   wsRoute("POST", "/gc", async api => json(await api.gc({ dryRun: false }))),
+  wsRoute("POST", "/reset-layerfs", async (api, c) => {
+    const t = c.params.thread!;
+    const resourceId = c.url.searchParams.get("sandboxId") ?? defaultSandboxId(t);
+    const subs = await threadView(c.env, t).subagentList().catch(() => []);
+    if (hasActiveSandboxRef(subs, resourceId)) throw new Error("sandbox_in_use");
+    return json(await api.resetLayerfs());
+  }),
   wsRoute("PUT", "/storage", async (api, c) => {
     const { storage } = await body(c.request, Type.Object({ storage: WorkspaceStorageSchema }, strict), 1024);
     if (storage === "layerfs" && !layerfsConfigured(c.env)) throw new Error("layerfs_unconfigured");
     const t = c.params.thread!;
     const resourceId = c.url.searchParams.get("sandboxId") ?? defaultSandboxId(t);
     const subs = await threadView(c.env, t).subagentList().catch(() => []);
-    if (subs.some(s => s.status === "running" && s.sandboxId === resourceId)) throw new Error("sandbox_in_use");
+    if (hasActiveSandboxRef(subs, resourceId)) throw new Error("sandbox_in_use");
     const res = await api.setStorage(storage);
     await c.env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner").setStorage(t, resourceId, storage);
     return json(res);
@@ -412,7 +466,7 @@ const ADMIN_ROUTES: AdminRoute[] = [
   } },
   { method: "POST", path: new RegExp(`^/admin/threads/(?<key>${THREAD_KEY})/stop$`), handle: async ({ env, params }) => json(await env.THREAD.getByName(params.key!).stop()) },
   { method: "GET", path: new RegExp(`^/admin/threads/(?<key>${THREAD_KEY})/subagents$`), handle: async ({ env, params }) => json(await threadView(env, params.key!).subagentList()) },
-  { method: "POST", path: new RegExp(`^/admin/subagents/(?<id>${SUBAGENT_ID})/cancel$`), handle: async ({ env, url, params }) => { const st = await env.THREAD.getByName(threadParam(url)).cancelSubagent(params.id!); if (!st) throw new HttpError(404, "not_found"); return json({ id: params.id, status: st }); } },
+  { method: "POST", path: new RegExp(`^/admin/subagents/(?<id>${SUBAGENT_ID})/cancel$`), handle: async ({ env, url, params }) => { const res = await env.THREAD.getByName(threadParam(url)).cancelSubagentDetailed(params.id!); if (!res) throw new HttpError(404, "not_found"); return json(res); } },
   { method: "GET", path: new RegExp(`^/admin/subagents/(?<id>${SUBAGENT_ID})/history$`), handle: async ({ env, url, params }) => {
     try { const r = await threadView(env, threadParam(url)).subagentHistory(params.id!, url.searchParams.get("cursor") ?? undefined); if (!r) throw new HttpError(404, "not_found"); return json(r); }
     catch (e) { if (e instanceof Error && e.message.includes("invalid_cursor")) throw new HttpError(400, "invalid_cursor"); throw e; }

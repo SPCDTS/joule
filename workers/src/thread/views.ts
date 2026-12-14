@@ -33,7 +33,7 @@ export function historyEntry(entry: EntryRecord, format: "history" | "chat" = "h
 type ChatRow = { id: string; role: "user" | "assistant"; source: string; name: string; text: string; at: number; status: string | null; turnId: string | null; assets_json: string };
 type Delta = { after: number; pending: string[] };
 const root = Number(ROOT_CONVERSATION_ID), address = new RegExp(SESSION_PATTERN), hidden = "[内容已隐藏]", bounded = (expr: string) => `CASE WHEN typeof(${expr})='text' AND length(${expr})<=24000 THEN ${expr} END`;
-const EVENT_RESULT_PATH: Record<string, string> = { mcp_call: "$.result", mcp_catalog: "$.status", memory_extract: "$.status", cloudflare_management: "$.result", web_search: "$.result", generate_image: "$.result", runtime_ops: "$.result", model_change: "$.result", media_recall: "$.result", media_send: "$.result", coding_exec: "$.result", coding_read: "$.result", coding_write: "$.result", coding_edit: "$.result", cua_pairing: "$.result", skill_runtime: "$.result", agent_send: "$.status", session_compact: "$.status" };
+const EVENT_RESULT_PATH: Record<string, string> = { mcp_call: "$.result", mcp_catalog: "$.status", memory_extract: "$.status", memory_consolidate: "$.status", cloudflare_management: "$.result", web_search: "$.result", generate_image: "$.result", runtime_ops: "$.result", model_change: "$.result", media_recall: "$.result", media_send: "$.result", coding_exec: "$.result", coding_read: "$.result", coding_write: "$.result", coding_edit: "$.result", cua_pairing: "$.result", skill_runtime: "$.result", agent_send: "$.status", session_compact: "$.status" };
 const MCP_SERVER_FAILURE_RESULTS = new Set(["not_started", "outcome_unknown", "remote_error", "result_rejected"]);
 export function safeChatText(text: string, limit = 4000): string { try { assertNoCredentials(text); } catch { return hidden; } return text.slice(0, limit); }
 function inputCard(kind: string, body: string | null, sender: string | null) {
@@ -90,7 +90,7 @@ export async function transcriptChat(db: SqliteDatabase, delta?: Delta): Promise
     const waitingInputs = await db.all<{ key: string; kind: string; sender: string | null; body: string | null; placed: number; at: number; status: string | null; turnId: string | null }>(`
       SELECT i.message_id key,i.kind,i.agent_from sender,i.turn_id turnId,0 placed,i.status,NULL body,
         CASE WHEN i.received_at<1e12 THEN i.received_at*1000 ELSE i.received_at END at
-      FROM inbound i WHERE i.status IN ('queued','failed') AND i.kind IN ('agent','subagent','event','schedule')
+      FROM inbound i WHERE i.status IN ('queued','failed') AND COALESCE(i.coalesced_into,'')='' AND i.kind IN ('agent','subagent','event','schedule')
         AND NOT EXISTS(SELECT 1 FROM pi_submissions s JOIN pi_entries e ON e.id=json_extract(s.record,'$.entry') WHERE s.conversation_id=? AND s.request_id=json_quote(i.message_id) AND ${reqId}=i.message_id AND json_extract(s.record,'$.type')='input' AND e.conversation_id=? AND json_extract(e.record,'$.kind')='pi.user')
       ORDER BY at DESC,key DESC LIMIT 100`, root, root);
     for (const r of [...placedInputs, ...waitingInputs]) pushInput(r);

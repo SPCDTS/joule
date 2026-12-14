@@ -28,11 +28,12 @@
 | `MindDO` | 统一大脑单例（`v13` 迁移）：维护 `self_identity`、`owner_profile`、`people`、分级记忆、`commitments`（通过 `alarm()` 唤醒 `owner` 自主回合）、`external_inbox` 与 Tier 2 `action_proposals` |
 | `BridgeDO` | NapCat 连接、聊天目录、发送规则与投递账本（不运行模型；回执未知保持 `unknown` 不盲目重发） |
 | `RegistryDO` | 运行设置、运维设置、统一告警状态机（含恢复通知与确认/关闭）、模型账号、技能、人设与动态 MCP 服务配置（写操作使用 revision CAS） |
-| `ThreadDO` | 单一 `owner` 会话执行引擎，承接 Web、QQ 全部私聊/群聊、外部邮箱来信与自主定时/承诺回合，管理输入准入、per-chat/per-sender `steer`、`beforeTool` 权限门禁与工具状态（`thread.ts`、`thread/runtime.ts`、`thread/views.ts`；管理 HTTP 路由在 `admin/routes.ts` 与 `admin/cua-mail-routes.ts`） |
+| `ThreadDO` | 单一 `owner` 会话执行引擎，承接 Web、QQ 全部私聊/群聊、外部邮箱来信与自主定时/承诺回合，管理输入准入、per-chat/per-sender `steer`、`beforeTool` 权限门禁、子任务工作区映射表 `subagent_workspaces` 与工具状态（`thread.ts`、`thread/runtime.ts`、`thread/views.ts`、`thread/subagent.ts`；管理 HTTP 路由在 `admin/routes.ts` 与 `admin/cua-mail-routes.ts`） |
 | `RequestsDO` | 集中记录模型请求明细、用量统计、工具执行追踪、回合执行轨迹、分级诊断日志与 `/admin/live` 实时推送中心 |
 | `ScheduleDO` / `EventsDO` | `ScheduleDO` 靠自身 DO alarm 调度定时任务；`EventsDO` 管理外部事件来源（GitHub App / Gmail / Outlook / Joule 邮箱）与投递状态；每 5 分钟 Cron 驱动事件/发送/告警/Cua 轮询及每小时临时文件清理，每日 UTC 19:30 由 Worker `scheduled()` 直接触发各线程维护 |
 | `SubagentDO` | 子任务独立执行、心跳与结束 14 天后清理 |
-| `SandboxDO` + R2 | 按需编码容器（默认 `scratch` 模式用 `workers/sandbox/Dockerfile` `lite` 规格，空闲 3 分钟停止，`/scratch` 48 小时压缩备份；可选 `layerfs` 模式用 `workers/sandbox/Dockerfile.layerfs` `basic` 规格将 LayerFS FUSE 挂载于 `/workspace`，经 `/_internal/layerfs/*` 与 `LAYERFS_STORE` Service Binding 永久持久化，无 48 小时过期）、`/out` 自动导出与 `r2://` 持久对象 |
+| `SandboxDO` + R2 | 按需编码容器（默认 `scratch` 模式用 `workers/sandbox/Dockerfile` `lite` 规格，空闲 3 分钟停止，`/scratch` 48 小时压缩备份；可选 `layerfs` 模式用 `workers/sandbox/Dockerfile.layerfs` `basic` 规格将 LayerFS FUSE 挂载于 `/workspace` 及按子分支隔离的 `/workspaces/m/<hash>` 多挂载点，经 `/_internal/layerfs/*` 与 `LAYERFS_STORE` Service Binding 永久持久化，无 48 小时过期）、`/out` 自动导出与 `r2://` 持久对象 |
+| `LayerfsQuotaDO` | 按 `storeKey` 隔离的 LayerFS 配额账本（`v14` 迁移）：维护 `store_state`、`reservations` 与存储请求计数耗时，执行同键串行与原子预留结算，处理列表截断、写入结果未知与定期对账 |
 | `CloudflareWorkspaceResourcesDO` | 显式 Cloudflare 工作区资源登记与分配 |
 
 ## 4. 执行恢复、查询隔离与模型出站
@@ -43,7 +44,7 @@ QQ、网页、定时任务和事件输入先持久化入队，在同一事务里
 
 主 agent 与子 agent 共用 `ModelAlarm`：在每次模型 HTTP 请求（Codex、DeepSeek、Gemini）由 SDK 准备完成后，安排原执行 DO 的新 alarm；**`ThreadDO.alarm()` 与 `SubagentDO.alarm()` 第一行必须同步调用 `this.modelAlarm.dispatch()`，前面绝不能插入存储读取、配置读取或 RPC 的 `await`**，以隔离入站请求上下文对出站请求的影响。Codex 的 SSE 请求在进入 `ModelAlarm` 前还原 pi-ai 生成的 Zstd 请求体为原始 JSON，并移除压缩标记与旧 `Content-Length`，保留完整上下文、图片、认证、响应流与取消信号，不额外重试模型或工具。
 
-`ThreadDO` 将新输入、模型出站、Pi 恢复时间、记忆抽取、子 agent 截止时间以及运行中子 agent 的 3 分钟静默巡检合并到单个 alarm，选择最早到期项；无待办时删除闹钟。巡检只读取 `SubagentDO.status()` 实时活动快照，对持续 6 分钟未回报的活跃子任务触发进度巡检唤醒（随后 10 分钟冷却），对超过 5 分钟无模型或工具活动的子任务触发停滞提醒，也会修复终态未同步的记录。
+`ThreadDO` 将新输入、同批子 agent 完成回报的 2.5 秒合并窗口、模型出站、Pi 恢复时间、记忆抽取、子 agent 截止时间以及运行中子 agent 的 3 分钟静默巡检合并到单个 alarm，选择最早到期项；无待办时删除闹钟。同批次仍有活跃兄弟子任务时，首份完成回报最多等待 2.5 秒以便与后续兄弟回报合并为单次父回合唤醒，最后一份完成、超时、取消或普通入站消息到达时立即提前放行，闲置后按同批次、同执行域与同沙箱权限合并接纳。巡检只读取 `SubagentDO.status()` 实时活动快照，对持续 6 分钟未回报的活跃子任务触发进度巡检唤醒（随后 10 分钟冷却），对超过 5 分钟无模型或工具活动的子任务触发停滞提醒，也会修复终态未同步的记录。
 
 ### 4.2 职责分离与遥测写入
 
@@ -59,10 +60,10 @@ QQ、网页、定时任务和事件输入先持久化入队，在同一事务里
 
 ## 5. 请求追踪、执行轨迹与 CodeMode
 
-管理台「用量与请求」与「与 Joule 对话」中的执行轨迹分析统一读取 `RequestsDO`（`workers/src/requests/capture.ts`、`do.ts`），不新增独立采集 Queue、DO 或后台轮询：
+管理台「用量」与「对话」中的执行轨迹分析统一读取 `RequestsDO`（`workers/src/requests/capture.ts`、`do.ts`），不新增独立采集 Queue、DO 或模型回放层：
 
 - **请求与工具采集**：`capture.ts` 记录脱敏后的请求/响应快照、模型用量、回合耗时与工具调用；内部 Code Mode 调用仅计入父工具耗时与子工具轨迹，**内部工具结果不重复膨胀模型上下文**。
-- **回合执行轨迹弹窗**：在「与 Joule 对话」点击回合上的「查看执行轨迹 →」打开「执行轨迹」弹窗，展示该回合关联的模型请求与嵌套工具调用树，支持「只看异常」「刷新」与「导出 OTLP JSON」。
+- **回合执行轨迹抽屉**：在「对话」点击回合上的「轨迹 →」打开「执行轨迹」抽屉，展示该回合关联的模型请求与嵌套工具调用树，支持「异常」筛选、刷新与「↓ OTLP」导出。
 - **查询接口**（全部要求管理员 Bearer 或 `HttpOnly` 会话票据）：
   - `GET /admin/usage`、`GET /admin/requests`（按时间、会话、模型、用途与状态汇总用量与请求列表）
   - `GET /admin/requests/:id`（支持 `?summary=1`，读取单次模型请求元数据与脱敏快照）
@@ -72,7 +73,7 @@ QQ、网页、定时任务和事件输入先持久化入队，在同一事务里
 ## 6. 外部服务与构建边界
 
 - **外部连接**：模型和 Gmail 由 Worker 直接请求；MCP 支持远程 HTTPS 与节点主动注册的反向 WebSocket；CS2 Workshop 与 NapCat 独立运行。原生 coding 工具使用 Cloudflare 容器（`workers/sandbox/Dockerfile`），其他远程环境通过标准 MCP 接入。个人电脑、持久 VM 与 Android 设备见 [Cua 设备接入](DEVICE-MCP.md) 与 [Android ARC 配置](android-arc-setup.md)，临时 WSB 使用 [宿主机 MCP](WINDOWS-MCP.md)。
-- **管理台构建**：浏览器逻辑位于 `workers/browser/`（通过 `tsconfig.browser.json` 严格检查，接口响应经 TypeBox schema 校验），静态页面模板与样式位于 `workers/browser/index.html`、`admin.css` 及 Landing 页 `landing.html` / `landing.css`。`node workers/scripts/build-admin.mjs` 使用 esbuild 代码分割生成 `workers/src/admin/app.generated.ts`（导出 `ADMIN_PAGE_HTML`、`ADMIN_ASSETS`、Landing 资源及 Cua `device/join.{sh,ps1}`），生成文件不提交 Git。
+- **管理台构建**：浏览器逻辑位于 `workers/browser/`（通过 `tsconfig.browser.json` 严格检查，接口响应经运行时类型守卫校验），静态页面模板与内联基础样式位于 `workers/browser/index.html`、`admin.css`，模块化样式位于 `modules.css` 与 `modules/*.css`，Landing 页位于 `landing.html` / `landing.css`。`node workers/scripts/build-admin.mjs` 使用 esbuild 代码分割生成 `workers/src/admin/app.generated.ts`（导出 `ADMIN_PAGE_HTML`、`ADMIN_MODULES_CSS_PATH`、`ADMIN_ASSETS`、Landing 资源及 Cua `device/join.{sh,ps1}`），生成文件不提交 Git。
 - **迁移历史**：`workers/wrangler.jsonc` 的 DO migrations 属于线上 schema 历史，即使旧类已删除也必须完整保留。
 
 相关文档：[云端功能与契约](CLOUD-PARITY.md)、[管理台](ADMIN-CONSOLE.md)、[记忆系统](MEMORY-SYSTEM.md)、[GitHub 事件](GITHUB-EVENTS.md)、[部署与验证](DEPLOY.md)。

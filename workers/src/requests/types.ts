@@ -38,10 +38,23 @@ export type TurnTiming = {
   receivedAt: number; admittedAt: number; queueWaitMs: number; firstDeliveredAt: number | null;
   deliveryWaitMs: number | null; endedAt: number; totalMs: number;
 };
+export type ToolCancellationInfo = {
+  cancelScheduling: boolean;
+  abortRequested: boolean;
+  confirmation: "confirmed" | "unknown";
+  stage: string;
+  status: string;
+  mayHaveSideEffects: boolean;
+  message: string;
+  pending?: boolean;
+  committingIds?: string[];
+  committedIds?: string[];
+};
 export type ToolSummary = {
   id: string; thread: string; actor?: string; binding: RequestBinding; callId: string; parentCallId?: string;
   name: string; dispatch?: { actor: string; inputId: string }; steps?: StepItem[];
   startedAt: number; endedAt: number | null; status: RequestStatus; detailAvailable?: boolean;
+  cancellation?: ToolCancellationInfo;
 };
 export type ToolTrace = ToolSummary & { arguments: TextPart; result?: TextPart; structuredResult?: TextPart };
 export type RequestDetail = { request: RequestRecord; context: ContextSnapshot; response?: MessagePart };
@@ -54,6 +67,7 @@ export type TraceObservation = {
   reasoning: number | null; cost: number | null; firstEvent: number | null; firstToken: number | null; alarmWait: number | null;
   stopReason?: string; error?: string; callId: string; calls: string[]; parentCall: string; dispatch: string; dispatchActor?: string;
   timing?: { queue: number; firstVisible: number | null; delivery: number | null };
+  cancellation?: ToolCancellationInfo;
 };
 export type TurnTrace = {
   thread: string; turnId: string; started: number; last: number; requests: number; tools: number; children: number; failures: number; running: number;

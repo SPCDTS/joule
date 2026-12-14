@@ -6,9 +6,9 @@
 
 | 项目 | 默认限制 |
 | --- | --- |
-| 容器 | 默认 `scratch` 用 `lite`，LayerFS 持久化用 `basic`；按需启动，空闲 3 分钟后停止，不设每日时长、单次寿命或全局并发配额 |
+| 容器 | 默认 `scratch` 用 `lite`，LayerFS 持久化用 `basic`；按需启动，基础空闲 3 分钟后停止（活动保温与推理期定向预启动默认关闭），不设每日时长、单次寿命或全局并发配额 |
 | 沙箱工作台 `/scratch` | 默认 `scratch` 模式：48 小时 TTL；非缓存上限 32 MiB / 5,000 文件；保留 1 份 `DirectoryBackup` 压缩备份 |
-| LayerFS 工作台 `/workspace` | 可选 `layerfs` 模式：无 48 小时过期；经代理 R2 前缀写入（单对象上限 64 MiB，单工作区默认上限 1 GiB，`LAYERFS_MAX_BYTES` 可配） |
+| LayerFS 工作台 `/workspace` | 可选 `layerfs` 模式：无 48 小时过期；经代理 R2 前缀写入（单对象上限 64 MiB，单工作区默认上限 1 GiB，`LAYERFS_MAX_BYTES` 可配），由按 Store 隔离的 `LayerfsQuotaDO` 执行原子预留与定期对账 |
 | 沙箱自动导出 `/out` | 单次最多 10 文件 / 20 MiB；命令退出后自动导出至 7 天 `r2://.tmp/...` |
 | 持久对象 `r2://` | 单文件上限 10 MiB，与容器工作台分离长期保存 |
 | Skill 加密状态 | `/opt/skill-state` 上限 50 MiB / 单文件 10 MiB / 20,000 项，保留最近 3 版密文 |
@@ -42,7 +42,7 @@ BridgeDO 是 QQ 唯一发送事实源，RegistryDO 保存授权、人设、技�
 - **单主人与隔离通道**：管理台 `admin:web` 与可选的 `QQ_OWNER` 统一识别为主人（`workers/src/identity.ts`）。已移除外部多租户能力授权、`ScheduleDO` 非主人调度及跨主线程 `agent_send`；普通 QQ `group:<id>` 与 `private:<id>` 保留纯对话并严格零高危工具。
 - **分级自治与提案（`ActionProposal`）**：`autonomous` 后台自主回合支持 Tier 0/1 工具自动执行，Tier 2 高风险外发、控制面操作与 MCP 写工具调用由 `beforeTool` 自动拦截并写入 `MindDO` 的 `action_proposals` 队列，待主人确认后放行；自主子任务仅继承只读 MCP 工具，不可绕过提案审批执行写操作。
 - **人设与技能 CAS**：`persona` / `setPersona` 与 memory profile 独立；`skillRevision` / `skillPublish(input, expected | "absent")` 原子 CAS，所有变更递增独立修订防 ABA。
-- **运维配置与告警**：`opsSettings` / `putOpsSettings` 独立 CAS，管理发送限速（默认每会话 6/分、60/时、全局 30/分、熔断 60/10 分）、告警节流（同类 10 分钟、owner 私聊 30 分钟）及各线程保留期/整理开关。`Thread` 回合结算调用 `recordTurn`；网页来源告警仅在管理台展示。5 分钟 Cron 驱动 `Bridge.tick()` 与 `Registry.opsTick()`。
+- **运维配置与告警**：`opsSettings` / `putOpsSettings` 独立 CAS，管理发送限速（默认每会话 6/分、60/时、全局 30/分、熔断 60/10 分）、告警节流（同类 10 分钟、owner 私聊 30 分钟）、各线程保留期与整理开关，以及 `sandbox` 生命周期策略（`keepalive` 与 `prewarm` 默认均关闭，并支持通过 `SANDBOX_KEEPALIVE_ENABLED`、`SANDBOX_PREWARM_ENABLED` 配置初始开关）。`Thread` 回合结算调用 `recordTurn`；网页来源告警仅在管理台展示。5 分钟 Cron 驱动 `Bridge.tick()` 与 `Registry.opsTick()`。
 
 ## 3. 私有媒体、持久工作区与 Code Mode 文件环境
 
@@ -61,10 +61,24 @@ BridgeDO 是 QQ 唯一发送事实源，RegistryDO 保存授权、人设、技�
 
 - `SandboxDO` 的 Cloudflare 容器支持两种可切换存储后端：
   - **默认 `scratch` 模式**：通过原生 `Files` 与 `Container.exec` 操作 `/scratch`（默认工作台 cwd，停机恢复、48 小时 TTL、非缓存内容上限 32 MiB / 5000 文件）、`/out` 与 `/tmp`。`.git`、`node_modules`、`.wrangler`、`__pycache__`、`.pytest_cache`、`.cache`、`.venv` 等缓存目录留在容器内，不计入 `/scratch` 备份配额。
-  - **可选 `layerfs` 模式**：按工作区通过 `sandbox_create({storage:"layerfs"})` 或管理台「切换为持久化 LayerFS」启用；容器挂载 LayerFS FUSE 至 `/workspace`（默认 cwd），每次写操作或 `bash` 执行完成后自动向独立的 `layerfs-store-worker`（Service Binding `LAYERFS_STORE`）提交版本历史，容器内仅获短时、限前缀的 `/_internal/layerfs/*` 代理凭据（不注入用户 `bash` 环境），`/workspace` 内缓存随工作区保留，不设 48 小时自动过期，可通过管理台或周期任务清理无用文件并执行存储回收。
+  - **可选 `layerfs` 模式**：按工作区通过 `sandbox_create({storage:"layerfs"})` 或管理台「沙箱」切换为 `layerfs` 模式启用；容器挂载 LayerFS FUSE 至 `/workspace`（默认 cwd），每次写操作或正常退出的 `bash` 执行完成后（`bash` 与提交检查在单次 `container.exec` 内顺序完成，`edit` 仅解析一次路径）向独立的 `layerfs-store-worker`（Service Binding `LAYERFS_STORE`）发起 `workspace commit --detail --json` 检查或提交版本历史。助手与工作区严格区分五态提交结果（`committed` 实际新提交、`unchanged` 无变更、`skipped` 未调用、`failed` 提交失败、`unknown` 缺少判据或字段冲突降级），不把无变更或旧版缺判据响应误记为新提交，并保持原操作成功、持久化和 `op_history` 幂等重放语义不变。冷/热操作的执行与提交分段计时持久化于 `SandboxDO` 有界窗口中（详见 [LayerFS 提交状态与分段计时](ADMIN-CONSOLE.md#layerfs-提交状态与分段计时)），容器内仅获短时、限前缀的 `/_internal/layerfs/*` 代理凭据（不注入用户 `bash` 环境），`/workspace` 内缓存随工作区保留，不设 48 小时自动过期，可通过管理台或周期任务清理无用文件并执行存储回收。S3 代理写入由按 `storeKey` 隔离的 `LayerfsQuotaDO` 维护原子配额账本（`reservePut` / `commitPut` / `settlePutAfterError`），同键写删串行化、异键并发预留，稳态写入无需每次全前缀 `LIST` 扫描；遇既有未建账 Store 执行一次有界扫描，若发生列表截断、写入结果未知或账本服务中断则保持保守锁定并禁止放宽限额，待删除、GC 或周期对账（6 小时）核实实际 R2 用量后恢复。每个工作区的存储键由 `store_epoch` 隔离，重置或回收后自动轮转至全新 `LayerfsStoreDO` 实例。版本配套与旧存储对象迁移流程见 [LayerFS 存储服务与升级条件](DEPLOY.md#layerfs-存储服务与升级条件)。
 - **命令输出预算、超时重置与 OOM 观测**：`bash` 单次输出合并上限为 48 KiB，同时存在 `stdout` 与 `stderr` 时按预算分别保留尾部与省略提示，并完整保留导出列表与退出状态；`exec` 超时或被信号终止时跳过本次工作区提交并立即重置容器，清除 `setsid` 等脱离进程组的残留后台进程；容器内子进程触发 cgroup `oom_kill` 时，`bash` 返回明确 OOM 提示，`SandboxDO` 累加 `oomCount` 与 `lastOomAt` 遥测并记录 `sandbox_exec_oom_killed` 诊断告警日志。
-- **双模式工作区与资源回收**：`/scratch` 到期（48 小时）由 `SandboxDO` alarm 触发清理（`layerfs` 模式下不安排 48 小时清理）；单轮 `gc`（默认 dry-run）清理过期归档与超期操作结果对象，在 `layerfs` 模式下还会向 `LayerfsStoreDO` 发起 `/v1/gc/run`。通过 `sandbox_create({label?,storage?})` 创建的隔离沙箱共占 256 个槽位，任务结束后可由主 agent 调用 `sandbox_delete({sandboxId})` 或在管理台「工作区」一键回收（先停止容器并清空 `/scratch`、LayerFS 前缀对象与 `r2://` 对象再删除登记；默认工作区或仍有运行中子任务的沙箱禁止删除）。
-- **工作区与持久目录（`r2://home/`）**：`owner` 与开启编码的 `autonomous` 回合访问主人工作区（`r2://home/` 保存长期笔记、草稿与正式交付物，`/scratch` 作临时工作台）；`skill_inspect` 与 `skill_publish` 仅对 `owner` 交互回合开放。白名单 QQ 外部回合与外部子任务启用编码时，统一隔离在独立的 `SandboxDO("ext:<scope>")` 与 `MediaRepository("ext:<scope>")`，无法读写主人工作区或跨会话文件；陌生邮件与事件分诊维持极简只读边界。管理台「工作区」支持多工作区切换、多级目录树预览与在线编辑上传。
+- **工作区准备、持久化与执行状态错误语义**：容器准备或 LayerFS 挂载失败统一返回 `workspace_setup_failed`，明确说明命令尚未执行且未产生命令副作用。该错误经结构白名单校验后仅保留 `failedStep`、`lastCompletedStep`、`errorClass`、可选 `connectionStep`、退出码或信号名及耗时，绝不回传凭据、地址、容器路径或原始 `stderr`，并同步写入 `workspace_op_failed` 与 `sandbox_tool_failed` 诊断日志。命令已执行但持久提交受阻时，经封闭白名单校验 `CommitFailureSchema` 仅保留 `stage`、`errorClass`、可选 `cliCode`、`cliPhase`、`attempted`、`oomKilled`、`quotaRejected`、`exitCode`、`signal` 与耗时 `ms`，并按三类语义区分输出与日志（均不回传凭据、地址、路径、命令或原始 `stderr`）：存储配额或容量拒绝（`Capacity`、`NoSpace`、`TooLarge`、`ENOSPC`、`507`/`413` 或 `LayerfsQuotaDO.putRejectedQuota` 增量）返回 `workspace_quota` 并以 `warn` 级别记录；确定未落盘的提交拒绝返回 `persistence_failed`；提交超时、`oom_kill`、信号终止、容器断连、响应异常或返回 `Unknown`/`Unresolved`/`Stopped`/`attempted: true` 时返回 `operation_unknown`，在 `workspace_ops` 持久保留 `unknown` 状态、重置容器并禁止自动重放原有命令。
+- **共享工作区一致性语义、分段耗时与并行路径**：
+  - 入队时已有在途操作（`queuedAhead > 0`）就记一次竞争，即使等待不足一毫秒。空队列的 `queueMs` 固定为零，调度开销仍计入 `totalMs`。提前取消沿用同一计时口径。
+  - 同一非分支 `sandboxId` 对应单个工作区执行队列，所有工作树操作（`bash`、`read`、`write`、`edit`、`readBlob`、`readSkillDir`）均通过对应 `WorkspaceManager.serial` 严格串行互斥，防止未提交半写入与异常回滚互相污染。
+  - 针对已启用 `layerfs` 模式的仓库，主会话或具备编码权限的回合可通过 `subagent(action="spawn", sandbox="branch" | "snapshot", sandboxPlacement?, commit?, autoCommit?)` 在同一 Store 上派生独立分支或只读固定快照，避免全量新建空白池：
+    - **可写子分支（`sandbox="branch"`）**：基于父分支当前已提交头（或 `commit` 指定提交；设 `autoCommit=true` 时先自动提交父分支未落盘更改，否则保留警告）派生独立子分支。`sandboxPlacement="shared"`（默认）在同一 `SandboxDO` 容器内挂入独立 `/workspaces/m/<12位哈希>` 目录，复用冷启动容器并为每个子挂载点分配独立 `WorkspaceManager` 队列、操作计数与中止边界以并行执行。`sandboxPlacement="isolated"` 创建子 `SandboxResource` 与独立容器，并通过 `configureLayerfsBinding` 与网关分支作用域凭据（`branch_rw`）只写自身分支，其 `purge` 与 `gc` 严禁删除共享 Store 的 R2 对象。
+    - **只读快照（`sandbox="snapshot"`）**：固定挂载父分支指定或当前提交的只读快照分支，移除 `write` 与 `edit` 工具，并在工具入口、`WorkspaceManager`、容器写操作检查（跳过 `layerfsCommit`）与 LayerFS 网关 `ro` 凭据四层拦截写入与提交。
+    - **检视、合并与安全回收**：父会话通过 `subagent(action="diff", id)` 查看子分支相对基线的变更文件，通过 `subagent(action="merge", id, targetBranch?, expectedTargetCommit?)` 执行三方合并（父分支脏工作区先拦截，合并冲突保留分支细节且不改写目标分支，成功合并后自动将父 `/workspace` 重挂到最新头），并通过 `subagent(action="reclaim", id, force?)` 卸载子挂载点、移除分支或回收隔离容器。运行中子任务、未合并且有变更分支、被同组引用的固定分支（`blocked_pinned`）以及取消/超时/提交结果未知工作区（`blocked_unknown`）默认禁止回收或自动合并；`sandbox_delete` 与管理台删除池操作也会先核查上述活跃分支与快照引用。
+  - 完全独立的空环境仍可传 `subagent(action="spawn", sandbox="isolated", sandboxStorage?)` 或调用 `sandbox_create` 分配各自独立 `sandboxId`。跨子任务共享只读定稿输入或导出产物时可使用 `r2://`（`r2_list`、`r2_read` 与 `read({path:"r2://..."})`），该路径直接访问 R2 `ObjectFiles`，不进入容器串行队列也不唤醒容器。`scratch` 持久化快照为整包 `.tar.zst` 归档，`LayerfsStoreDO` 仅提供打包块同步与提交接口，二者均不支持在容器外按单文件直接读取未导出工作树。
+- **双模式工作区与资源回收**：`/scratch` 到期（48 小时）由 `SandboxDO` alarm 触发清理（`layerfs` 模式下不安排 48 小时清理）；单轮 `gc`（默认 dry-run）清理过期归档与超期操作结果对象，在 `layerfs` 模式下还会向 `LayerfsStoreDO` 发起 `/v1/gc/run` 并触发 `LayerfsQuotaDO` 对账。通过 `sandbox_create({label?,storage?})` 创建的隔离沙箱共占 256 个槽位，任务结束后可由主 agent 调用 `sandbox_delete({sandboxId})` 或在管理台「沙箱」一键回收（先停止容器并清空 `/scratch`、LayerFS 前缀对象、`LayerfsQuotaDO` 账本与 `r2://` 对象再删除登记，非借用工作区同步递增 `store_epoch`；默认工作区或仍有运行中子任务的沙箱禁止删除）。对于需要保留工作区 ID 与 `r2://` 持久文件的非借用 `layerfs` 工作区（包括默认工作区），可在无运行中子任务与未回收分支或快照时，通过管理台「重置 LayerFS 存储」（`POST /admin/threads/:thread/workspace/reset-layerfs`）清空旧 `storeKey` 的 LayerFS 对象与提交历史、保留 `r2://` 持久对象与 `/scratch` 备份，并递增 `store_epoch` 切换到全新 `LayerfsStoreDO` 实例；借用父 Store 的子沙箱禁止调用 `reset-layerfs`。
+- **活动保温、定向非阻塞预启动与拆分遥测**：
+  - **基线对照组**：保留 `SandboxDO.IDLE_MS`（3 分钟）作为基础空闲停机时间；`keepalive` 与 `prewarm` 默认关闭，开启与调参前先在真实测试环境对照延迟与额外容器秒数。
+  - **活动保温（`keepalive`）**：仅当活跃窗口内真实容器操作（不含只读 `r2://`、管理查询、技能脚本及预热自身）达到最低次数时，才延长 `setInactivityTimeout`（默认示例 10 分钟），并强制受连续延长次数与滚动 1 小时额外运行时长上限约束。
+  - **推理期定向预启动（`prewarm`）**：仅在模型推理期通过异步非阻塞路径派发，不阻塞就绪的模型请求与 `ThreadDO.alarm()` 首行派发；仅对已授权 `coding` 且明确指明目标工作区的回合生效，普通闲聊、只读事件、外部来信及纯 `r2://` 查询均不触发。同一工作区并发预热与正式请求自动单飞合并；未初始化 `layerfs` 仅预热空容器而不提前初始化项目或分支，已初始化 `layerfs` 使用短时限前缀凭据按 `existingOnly` 只读预挂载；预热失败仅记诊断与指标而不中断主流程；会话重置、手动停止、停用编码权限、取消子任务或回收工作区时立即取消并清理未消费的预热容器。
+  - **指标拆分口径**：`SandboxDO.telemetry()` 与 `lifecycleStatus()` 暴露 `running_base`、`running_keepalive`、`running_prewarmed`、`stopped` 与 `unavailable` 状态，并分别统计冷启动比例、保温命中与额外秒数、预热命中/浪费/合并/错误率与额外秒数，以及首条命令 P50/P95 耗时；遥测与日志不记录原始命令、文件路径或凭据。
+- **工作区与持久目录（`r2://home/`）**：`owner` 与开启编码的 `autonomous` 回合访问主人工作区（`r2://home/` 保存长期笔记、草稿与正式交付物，`/scratch` 作临时工作台）；`skill_inspect` 与 `skill_publish` 仅对 `owner` 交互回合开放。白名单 QQ 外部回合与外部子任务启用编码时，统一隔离在独立的 `SandboxDO("ext:<scope>")` 与 `MediaRepository("ext:<scope>")`，无法读写主人工作区或跨会话文件；陌生邮件与事件分诊维持极简只读边界。管理台「沙箱」支持多工作区切换、多级目录树预览与在线编辑上传。
 
 ### 3.3 Code Mode 输出文件环境
 
@@ -73,7 +87,7 @@ BridgeDO 是 QQ 唯一发送事实源，RegistryDO 保存授权、人设、技�
 - `r2_list({prefix?,limit?,sandboxId?,workspace?})` 零唤醒列出有权读取的 `r2://` 持久对象目录（保留目录前缀末尾 `/`，支持 `""`、`r2://`、`/`、`.` 作为根目录，拦截 `.tmp` 与 `.tmp/`），返回 `{files:[{key,path,bytes,uploadedAt}],count,totalBytes,truncated}`。主人直连交互回合还可传 `sandboxId` 或 `workspace:"group:<id>"` 列出对应工作区。
 - `r2_write({key,content})` 保存文本；`r2_write({key,path})` 将当前工作台中的文件上传到该 key 持久保存。建议长期文档统一保存到 `home/...` 前缀（即 `r2://home/...`）。
 - `r2_read({key})` 直接读取文本或图片；`r2_read({key,path:"in/file.bin"})` 将原始字节复制进当前工作台供 `bash` 打开。两处副本后续独立修改。
-- `image(block)` 和超长输出自动写入 `r2://.tmp/<时间戳>/codemode/...`，不唤醒 Linux 容器。系统每小时从 R2 清理一批已超过七天的自动输出和默认 QQ 附件，每批最多 1000 个，资源退出后仍可回收。`r2_write` 写入的自选 key 长期保存；`.tmp/` 为系统保留前缀。要保留自动产物，可用 `r2_read({key,path})` 取入 `/scratch`，再用 `r2_write({key:"home/notes/...",path})` 存为 `r2://home/` 持久对象，也可在管理台「工作区」页面查看或删除。
+- `image(block)` 和超长输出自动写入 `r2://.tmp/<时间戳>/codemode/...`，不唤醒 Linux 容器。系统每小时从 R2 清理一批已超过七天的自动输出和默认 QQ 附件，每批最多 1000 个，资源退出后仍可回收。`r2_write` 写入的自选 key 长期保存；`.tmp/` 为系统保留前缀。要保留自动产物，可用 `r2_read({key,path})` 取入 `/scratch`，再用 `r2_write({key:"home/notes/...",path})` 存为 `r2://home/` 持久对象，也可在管理台「沙箱」模块查看或删除。
 - 主 agent 可以通过 `send_file({path:"r2://..."})` 转发原始文件。子 agent 汇报其资源 ID 和引用，主人可用 `r2_list({sandboxId,prefix?})` 或 `r2_read({sandboxId,key})` 核对内容再发送。指定 `path` 时，副本写入调用方自己的 `/scratch`。
 
 ### Skill 专属加密登录态沙箱与信任边界
@@ -82,18 +96,18 @@ BridgeDO 是 QQ 唯一发送事实源，RegistryDO 保存授权、人设、技�
 
 - **只读 Skill 物化与可选依赖**：`/opt/skill` 以 `root:root` 只读物化 `SKILL.md` 及技能全部附件；若附件包含 `package.json` + `package-lock.json`，容器冷启动时联网运行 `npm ci --no-audit --no-fund --ignore-scripts --omit=dev --maxsockets=4`（超时 90 秒，结果经 R2 `dir-cache` 跨冷启动缓存）将依赖安装到只读 `/opt/skill-deps`，并通过 `/opt/skill/node_modules` 符号链接与 `NODE_PATH` 同时暴露给 ESM 与 CJS 脚本（不计入状态快照）。
 - **状态隔离与产物出口**：`/opt/skill-state`（同时暴露为 `SKILL_STATE_DIR`、`HOME=/opt/skill-state/home`、`XDG_CONFIG_HOME=/opt/skill-state/.config`、`XDG_DATA_HOME=/opt/skill-state/.local/share`）保存 CLI/SDK/脚本落盘的登录态；`/opt/skill-out`（`SKILL_OUT_DIR`）作为单次运行产物出口，运行结束后校验无软链接并按最多 5 个文件、总计 8 MiB 写入调用方 `r2://.tmp/...` 后清空。
-- **自动加密写回与并发保护**：同一个 Skill 的所有操作（含 `skill_bash`、查看、导入与清空）经串行队列执行（在途总上限 4 个，超限返回 `skill_busy`），避免并发刷新一次性 `refresh_token`。进程正常退出即对 `/opt/skill-state` 做快照，使用 `TokenVault`（`AES-GCM` + AAD 绑定）串行加密写入 R2（保留最近 3 个历史版本并自动清理被淘汰版本不再引用的孤儿密文 blob）；超时或容器异常直接回滚并销毁容器，不提交半截状态。`skill_bash` 在超时、信号终止或非零退出时返回 `isError: true`，同时保留 `structuredOutput` 与结果 JSON 中的 `ok`、`timedOut`、`rolledBack`、`stateRevision` 及失败说明，确保轨迹失败统计与管理台「只看异常」准确反映失败和回滚。删除 Skill 时同步清理加密登录态。
-- **单主人运行边界**：仅 `owner` 交互回合可调用 `skill_state_import`（从 `/scratch/...` 或 `r2://...` 拷贝）、`skill_state_list` 与 `skill_state_clear`；`owner` 与启用 `skill_bash` 的 `autonomous` 授权回合（及授权子任务）可调用 `skill_list` 与 `skill_bash`。`external` 外部回合可按策略调用只读 `read_skill`，但由 `beforeTool` 硬锁定加密技能容器与登录态管理。
+- **自动加密写回与并发保护**：同一个 Skill 的所有操作（含 `skill_bash`、查看、导入与清空）经串行队列执行（在途总上限 4 个，超限返回 `skill_busy`），避免并发刷新一次性 `refresh_token`。进程正常退出即对 `/opt/skill-state` 做快照，使用 `TokenVault`（`AES-GCM` + AAD 绑定）串行加密写入 R2（保留最近 3 个历史版本并自动清理被淘汰版本不再引用的孤儿密文 blob）；超时或容器异常直接回滚并销毁容器，不提交半截状态。`skill_bash` 在超时、信号终止或非零退出时返回 `isError: true`，同时保留 `structuredOutput` 与结果 JSON 中的 `ok`、`timedOut`、`rolledBack`、`stateRevision` 及失败说明，确保轨迹失败统计与管理台「异常」筛选准确反映失败和回滚。删除 Skill 时同步清理加密登录态。
+- **单主人运行边界**：仅 `owner` 交互回合可调用 `skill_state_import`（从 `/scratch/...` 或 `r2://...` 拷贝）、`skill_state_list` 与 `skill_state_clear`；`owner` 与启用 `skill_bash` 的 `autonomous` 授权回合（及授权子任务）可调用 `skill_list` 与 `skill_bash`。`external` 外部回合可按策略调用只读 `read_skill`，但由 `beforeTool` 硬锁定加密技能容器与登录态管理。`read_skill` 在技能不存在或已停用、附件路径非法或附件缺失时返回 `isError: true` 并保留具体原因，确保执行轨迹失败计数与管理台「异常」筛选准确标识异常。
 
 ## 4. MCP 与子 agent 能力委派
 
 ### 4.1 主/子 agent 委派与能力边界
 
 - 主线程复用 `ThreadMcp` 连接、目录缓存与队列；子 agent 只保存派出时的有界目录快照（`catalogJson`），所有 MCP 调用经父线程 `SubagentCapabilityHost`（`workers/src/mcp/delegated.ts`）代理并重核父 scope、当前 `generation` 与取消状态。目录快照只能缩小权限，不能扩大。
-- 派出参数支持可选 `mcpTools: [{ server, tools }]` 收窄原始工具名，可选 `sandboxId`（来自 `sandbox_list` / `sandbox_create`，省略继承父默认工作区；同一 ID 共享 `/scratch` 与 `r2://`；任务完成后可用 `sandbox_delete` 回收隔离沙箱）。子 agent 没有发送、鉴权、技能发布、跨线程写入或继续派出子 agent 的工具。
+- 派出参数支持可选 `mcpTools: [{ server, tools }]` 收窄原始工具名，可选 `sandboxId`（来自 `sandbox_list` / `sandbox_create`，省略继承父默认工作区；同一 ID 共享 `/scratch` 与 `r2://` 并共用容器串行队列）或 `sandbox="isolated"`（搭配可选 `sandboxStorage="scratch" | "layerfs"`，仅主人直连且开启 `sandbox_manage` 时可用，在派发时自动分配独立隔离工作区；任务完成后可用 `sandbox_delete` 回收隔离沙箱）。子 agent 没有发送、鉴权、技能发布、跨线程写入或继续派出子 agent 的工具。
 - 宿主在 `tools/call` 的 `params._meta["joule/caller"]` 注入不可伪造的调用 scope（以及 Windows MCP 的授权环境范围 `environments`），模型工具参数不能覆盖。
 - 自托管 Cua 通过 `list_spaces` 和 `list_tools`（`service=driver`）展示设备目录及其 Driver 工具契约（仅限主人工作线程与授权子任务）。`call_tool` 返回的合法截图写入调用方私有 R2 并附带 `structuredContent.imageId` / `imageIds`，可用于 `send_message.images`。
-- Cloudflare 编码沙箱和独立 Windows Sandbox MCP 依据各自的执行权限运行任务。`/scratch` 归档与 `r2://` 持久对象属于会话的 Cloudflare 编码沙箱。停止子任务后仍需对已经提交的 WSB 命令显式取消并等待确认。
+- Cloudflare 编码沙箱和独立 Windows Sandbox MCP 依据各自的执行权限运行任务。`/scratch` 归档与 `r2://` 持久对象属于会话的 Cloudflare 编码沙箱。取消、超时或停止子任务时，宿主同步撤销子任务权限、阻断后续调度与排队工作区操作，并按 `operationId` 向所属 `SandboxDO` 与容器助手（`abortExec`）发送进程组终止与未提交变更清理；正在提交或已提交的操作保留持久化一致性而不回滚。调用返回与 `RequestsDO` 工具轨迹明确区分取消后续调度、已请求中止、已确认终止及结果未知（未收到执行端确认时提示仍可能有副作用）。停止子任务后仍需对已经提交的 WSB 命令显式取消并等待确认。
 
 ### 4.2 资源、图片与统一返回契约
 

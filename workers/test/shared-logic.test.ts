@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
 import { inflateSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
-import { buildRruleFromPreset, formatRelativeTime, formatRruleZh, formatUtcToBeijingInput, parseBeijingInputToUtc, parseRruleToPreset } from "../browser/ops-format";
+import { buildRruleFromPreset, formatRelativeTime, formatRruleZh, formatScheduleRuleZh, formatUtcToBeijingInput, parseBeijingInputToUtc, parseRruleToPreset } from "../browser/ops-format";
 import { buildPairingPayload } from "../src/cua/pairing";
-import { BASH_OUTPUT_MAX_BYTES, classifyContainerExit, formatBashOutput } from "../src/sandbox/client";
+import { BASH_OUTPUT_MAX_BYTES, classifyContainerExit, commitFailureDiagDetail, extractCommitFailure, extractWorkspaceSetupFailure, formatBashOutput, formatSandboxFailure, isLoggableSandboxFailure, parseCommitFailure, parseWorkspaceSetupFailure, SandboxError, workspaceSetupDiagDetail, type CommitFailure, type WorkspaceSetupFailure } from "../src/sandbox/client";
+import { createEmptyTimingState, MAX_WARM_BUCKET_SAMPLES, parseLayerfsTimingState, recordColdSample, recordWarmSample, summarizeWarmTiming } from "../src/sandbox/startup";
+import { isWorkspaceRunContended, workspaceQueueWaitMs, WorkspaceTimingTracker } from "../src/sandbox/timing";
 import { classifyError } from "../src/shared/diagnostics";
+import { beijingUtcMsToLunar, formatLunarRuleZh, lunarDateLabelAt, lunarToBeijingUtcMs, missedLunarFires, nextLunarFireAt, validateLunarRule } from "../src/shared/lunar";
 import { renderQrPng } from "../src/shared/qrcode-png";
 import { containsSecret, redactInPlace, safeClip } from "../src/shared/redact";
 
@@ -220,5 +223,355 @@ describe("diagnostics error classification", () => {
     expect(utf8Combined).not.toContain("\uFFFD");
     expect(utf8Combined).toContain("OUT_END");
     expect(utf8Combined).toContain("ERR_END");
+  });
+});
+
+describe("lunar calendar schedule helpers", () => {
+  const bjAt = (isoDate: string, hh = 9, mm = 0) => Date.parse(`${isoDate}T${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}:00+08:00`);
+
+  it("converts GB/T 33661-2017 lunar dates and leap months accurately in Beijing time", () => {
+    const cases = [
+      [2025, 6, 1, true, "2025-07-25"],
+      [2026, 1, 1, false, "2026-02-17"],
+      [2026, 12, 29, false, "2027-02-05"],
+      [2027, 1, 1, false, "2027-02-06"],
+      [2028, 1, 1, false, "2028-01-26"],
+      [2028, 5, 1, true, "2028-06-23"],
+      [2029, 12, 30, false, "2030-02-02"],
+      [2030, 1, 1, false, "2030-02-03"],
+      [2033, 11, 1, true, "2033-12-22"],
+    ] as const;
+    for (const [y, m, d, isLeap, solar] of cases) {
+      const utc = lunarToBeijingUtcMs(y, m, d, 9, 0, isLeap);
+      expect(utc).toBe(bjAt(solar, 9, 0));
+      expect(beijingUtcMsToLunar(utc!)).toEqual({ year: y, month: m, day: d, isLeap });
+    }
+    expect(lunarToBeijingUtcMs(2026, 12, 30, 9, 0, false)).toBeNull();
+    expect(lunarDateLabelAt(bjAt("2025-07-25"))).toBe("农历闰六月初一");
+    expect(lunarDateLabelAt(bjAt("2027-02-06"))).toBe("农历正月初一");
+  });
+
+  it("computes nextLunarFireAt, missedLunarFires, leap policies, small-month 30th clamping, and validation errors", () => {
+    // Yearly skip/include/only across 2025 闰六月
+    const beforeJune = bjAt("2025-06-24", 8, 0);
+    expect(nextLunarFireAt({ kind: "lunar", freq: "yearly", month: 6, day: 1, hour: 9, minute: 0, leap: "skip" }, beforeJune)).toBe(bjAt("2025-06-25"));
+    expect(nextLunarFireAt({ kind: "lunar", freq: "yearly", month: 6, day: 1, hour: 9, minute: 0, leap: "skip" }, bjAt("2025-06-25"))).toBe(bjAt("2026-07-14"));
+    expect(nextLunarFireAt({ kind: "lunar", freq: "yearly", month: 6, day: 1, hour: 9, minute: 0, leap: "include" }, bjAt("2025-06-25"))).toBe(bjAt("2025-07-25"));
+    expect(nextLunarFireAt({ kind: "lunar", freq: "yearly", month: 6, day: 1, hour: 9, minute: 0, leap: "only" }, beforeJune)).toBe(bjAt("2025-07-25"));
+    expect(nextLunarFireAt({ kind: "lunar", freq: "yearly", month: 6, day: 1, hour: 9, minute: 0, leap: "only" }, bjAt("2025-07-25"))).toBe(bjAt("2036-07-23"));
+
+    // 除夕 / 三十自动落廿九：2026 腊月小 (2027-02-05), 2027 腊月小 (2028-01-25), 2029 腊月大 (2030-02-02)
+    const eveRule = { kind: "lunar" as const, freq: "yearly" as const, month: 12, day: 30, hour: 18, minute: 0 };
+    expect(nextLunarFireAt(eveRule, bjAt("2027-01-01"))).toBe(bjAt("2027-02-05", 18, 0));
+    expect(nextLunarFireAt(eveRule, bjAt("2029-12-01"))).toBe(bjAt("2030-02-02", 18, 0));
+
+    // Monthly default includes leap month vs skip; 30th clamps to 29th
+    expect(nextLunarFireAt({ kind: "lunar", freq: "monthly", day: 1, hour: 8, minute: 0 }, bjAt("2025-06-25", 9, 0))).toBe(bjAt("2025-07-25", 8, 0));
+    expect(nextLunarFireAt({ kind: "lunar", freq: "monthly", day: 1, hour: 8, minute: 0, leap: "skip" }, bjAt("2025-06-25", 9, 0))).toBe(bjAt("2025-08-23", 8, 0));
+    expect(nextLunarFireAt({ kind: "lunar", freq: "monthly", day: 30, hour: 8, minute: 0 }, bjAt("2027-02-04", 0, 0))).toBe(bjAt("2027-02-05", 8, 0));
+
+    // Once + missed fires + validation errors
+    const once = { kind: "lunar" as const, freq: "once" as const, year: 2027, month: 1, day: 1, hour: 9, minute: 30 };
+    expect(nextLunarFireAt(once, bjAt("2027-02-05"))).toBe(bjAt("2027-02-06", 9, 30));
+    expect(nextLunarFireAt(once, bjAt("2027-02-06", 9, 30))).toBeNull();
+    expect(missedLunarFires({ kind: "lunar", freq: "monthly", day: 1, hour: 8, minute: 0 }, bjAt("2025-06-25", 8, 0), bjAt("2025-08-23", 8, 0))).toBe(3);
+
+    expect(() => validateLunarRule({ kind: "lunar", freq: "once", year: 2026, month: 6, day: 1, is_leap: true, hour: 9, minute: 0 })).toThrow("没有闰六月");
+    expect(() => validateLunarRule({ kind: "lunar", freq: "once", year: 2026, month: 12, day: 30, hour: 9, minute: 0 })).toThrow("小月");
+
+    // Formatting
+    expect(formatLunarRuleZh({ kind: "lunar", freq: "yearly", month: 8, day: 15, hour: 9, minute: 0 })).toBe("每年农历八月十五 09:00");
+    expect(formatLunarRuleZh({ kind: "lunar", freq: "yearly", month: 6, day: 1, hour: 8, minute: 0, leap: "only" })).toBe("每年农历六月初一 08:00（仅闰月）");
+    expect(formatLunarRuleZh({ kind: "lunar", freq: "monthly", day: 15, hour: 9, minute: 0 })).toBe("每月农历十五 09:00");
+    expect(formatScheduleRuleZh(once, () => "unused")).toBe("一次性农历 · 2027年正月初一 09:30");
+  });
+});
+
+describe("workspace setup failure schema & formatting", () => {
+  it("validates closed-enum WorkspaceSetupFailure and strips untrusted keys or malformed payloads", () => {
+    const valid: WorkspaceSetupFailure = {
+      failedStep: "connect",
+      lastCompletedStep: "machine",
+      errorClass: "cli_unavailable",
+      connectionStep: "transport",
+      exitCode: 125,
+      ms: 412,
+      steps: [
+        { step: "prepare", status: "ok", ms: 2 },
+        { step: "home", status: "ok", ms: 8 },
+        { step: "machine", status: "ok", ms: 15 },
+        { step: "connect", status: "failed", ms: 387 },
+      ],
+    };
+    expect(parseWorkspaceSetupFailure(valid)).toEqual(valid);
+    expect(parseWorkspaceSetupFailure({ ...valid, stderr: "https://secret.test/token", extra: 1 })).toBeUndefined();
+    expect(parseWorkspaceSetupFailure({ ...valid, failedStep: "arbitrary" })).toBeUndefined();
+    expect(parseWorkspaceSetupFailure({ ...valid, signal: "rm -rf /" })).toBeUndefined();
+
+    const rpcErr = new Error(`workspace_setup_failed:${JSON.stringify(valid)}`);
+    expect(extractWorkspaceSetupFailure(rpcErr)).toEqual(valid);
+    expect(extractWorkspaceSetupFailure(new Error(`workspace_setup_failed:${JSON.stringify({ ...valid, url: "https://leak" })}`))).toBeUndefined();
+    expect(classifyError(rpcErr).code).toBe("workspace_setup_failed");
+    expect(workspaceSetupDiagDetail(valid)).toEqual({
+      failedStep: "connect",
+      lastCompletedStep: "machine",
+      errorClass: "cli_unavailable",
+      mountMs: 412,
+      completedSteps: "prepare,home,machine",
+      connectionStep: "transport",
+      exitCode: 125,
+    });
+  });
+
+  it("separates workspace_setup_failed, persistence_failed, and operation_unknown guidance cleanly", () => {
+    const setupMsg = formatSandboxFailure("workspace_setup_failed", new Error("workspace_setup_failed"), {
+      failedStep: "mount",
+      lastCompletedStep: "branch",
+      errorClass: "signaled",
+      signal: "SIGTERM",
+      ms: 2643,
+      steps: [{ step: "mount", status: "failed", ms: 2643 }],
+    });
+    expect(setupMsg).toContain("命令尚未执行");
+    expect(setupMsg).toContain("未产生命令执行副作用");
+    expect(setupMsg).toContain("步骤=mount");
+    expect(setupMsg).toContain("最后完成=branch");
+    expect(setupMsg).toContain("分类=signaled");
+    expect(setupMsg).toContain("信号=SIGTERM");
+    expect(setupMsg).toContain("耗时=2643ms");
+    expect(setupMsg).not.toContain("命令已执行");
+
+    const persistMsg = formatSandboxFailure("persistence_failed");
+    expect(persistMsg).toContain("命令已执行，但持久化失败");
+    expect(persistMsg).toContain("不要盲目重跑有副作用的命令");
+
+    const unknownMsg = formatSandboxFailure("operation_unknown");
+    expect(unknownMsg).toContain("命令执行状态未知");
+    expect(unknownMsg).toContain("不要盲目重试有副作用的命令");
+  });
+
+  it("validates CommitFailureSchema strictly, rejects leaks, and separates quota, failure, and unknown commit guidance", () => {
+    const validQuota: CommitFailure = {
+      stage: "commit_cli",
+      errorClass: "quota_exceeded",
+      cliCode: "Capacity",
+      cliPhase: "publish",
+      attempted: true,
+      quotaRejected: 2,
+      exitCode: 125,
+      ms: 10824,
+    };
+    expect(parseCommitFailure(validQuota)).toEqual(validQuota);
+    expect(parseCommitFailure({ ...validQuota, stderr: "https://secret.test/token", url: "https://x" })).toBeUndefined();
+    expect(parseCommitFailure({ ...validQuota, stage: "arbitrary" })).toBeUndefined();
+    expect(parseCommitFailure({ ...validQuota, cliPhase: "/var/lib/layerfs/secret" })).toBeUndefined();
+    expect(parseCommitFailure({ ...validQuota, signal: "kill -9" })).toBeUndefined();
+
+    const quotaErr = new Error(`workspace_quota:${JSON.stringify(validQuota)}`);
+    expect(extractCommitFailure(quotaErr)).toEqual(validQuota);
+    expect(extractCommitFailure(new Error(`workspace_quota:${JSON.stringify({ ...validQuota, extra: "leak" })}`))).toBeUndefined();
+    expect(classifyError(quotaErr).code).toBe("workspace_quota");
+    expect(isLoggableSandboxFailure("workspace_quota", quotaErr)).toBe(true);
+    expect(isLoggableSandboxFailure("workspace_quota", new SandboxError("workspace_quota", [{ path: "/scratch", code: "scratch_too_large" }]))).toBe(false);
+    expect(commitFailureDiagDetail(validQuota)).toEqual({
+      commitStage: "commit_cli",
+      commitErrorClass: "quota_exceeded",
+      commitMs: 10824,
+      cliCode: "Capacity",
+      cliPhase: "publish",
+      attempted: true,
+      quotaRejected: 2,
+      exitCode: 125,
+    });
+
+    const quotaMsg = formatSandboxFailure("workspace_quota", quotaErr);
+    expect(quotaMsg).toContain("workspace_quota");
+    expect(quotaMsg).toContain("命令已执行");
+    expect(quotaMsg).toContain("配额或容量上限拒绝提交");
+    expect(quotaMsg).toContain("阶段=commit_cli");
+    expect(quotaMsg).toContain("分类=quota_exceeded");
+    expect(quotaMsg).toContain("CLI码=Capacity");
+    expect(quotaMsg).toContain("配额拒绝=2");
+
+    const scratchQuotaMsg = formatSandboxFailure("workspace_quota", new SandboxError("workspace_quota", [{ path: "/scratch", code: "scratch_too_large" }]));
+    expect(scratchQuotaMsg).toContain("/scratch 归档单次非缓存内容最多 32MiB");
+
+    const unknownCommit: CommitFailure = {
+      stage: "commit_timeout",
+      errorClass: "oom_killed",
+      oomKilled: true,
+      signal: "SIGKILL",
+      ms: 10824,
+    };
+    const unknownRpcErr = new Error(`operation_unknown:${JSON.stringify(unknownCommit)}`);
+    expect(extractCommitFailure(unknownRpcErr)).toEqual(unknownCommit);
+    expect(classifyError(unknownRpcErr).code).toBe("operation_unknown");
+    const unknownMsg = formatSandboxFailure("operation_unknown", unknownRpcErr);
+    expect(unknownMsg).toContain("命令已执行，但工作区提交结果未知");
+    expect(unknownMsg).toContain("严禁盲目重试有副作用的命令");
+    expect(unknownMsg).toContain("阶段=commit_timeout");
+    expect(unknownMsg).toContain("OOM=true");
+    expect(unknownMsg).toContain("信号=SIGKILL");
+
+    const persistCommit: CommitFailure = {
+      stage: "commit_cli",
+      errorClass: "cli_rejected",
+      cliCode: "Failed",
+      cliPhase: "publish",
+      exitCode: 125,
+      ms: 420,
+    };
+    const persistMsg = formatSandboxFailure("persistence_failed", new Error(`persistence_failed:${JSON.stringify(persistCommit)}`));
+    expect(persistMsg).toContain("命令已执行，但持久化失败");
+    expect(persistMsg).toContain("阶段=commit_cli");
+    expect(persistMsg).toContain("提交段=publish");
+  });
+});
+
+describe("layerfs cold/warm timing aggregation and bounded storage", () => {
+  it("tracks 5-state commitCounts, coldStart details, per-group bounded P50/P95 without cross-eviction, and recovers from corrupt storage", () => {
+    const state = createEmptyTimingState();
+    recordColdSample(state, {
+      startedAt: 1000,
+      operation: "exec",
+      totalMs: 420,
+      phases: { reset: 10, credentials: 5, mount: 310, execute: 50, commit: 45 },
+      commitStatus: "unchanged",
+      committed: false,
+      samplingOverheadMs: 1,
+    });
+
+    for (let i = 1; i <= 150; i++) {
+      recordWarmSample(state, {
+        startedAt: 2000 + i,
+        operation: "read",
+        outcome: "ok",
+        commitStatus: "skipped",
+        committed: false,
+        totalMs: i,
+        executeMs: i - 0.5,
+        executeDetail: { containerMs: 1, execRequestMs: 2, ipcMs: 3, startupMs: 20, helperMs: 4, resolveMs: 29, ioMs: 2 },
+        samplingOverheadMs: 0.5,
+      });
+    }
+    for (let i = 1; i <= 40; i++) {
+      recordWarmSample(state, {
+        startedAt: 3000 + i,
+        operation: "write",
+        outcome: "ok",
+        commitStatus: "committed",
+        committed: true,
+        totalMs: 100 + i,
+        executeMs: 20,
+        commitMs: 80 + i,
+        commitDetail: { containerMs: 1, execRequestMs: 2, ipcMs: 4, startupMs: 25, helperMs: 50 + i, cliMs: 48 + i, daemonMs: 30 },
+        samplingOverheadMs: 1,
+      });
+    }
+    recordWarmSample(state, {
+      startedAt: 4000,
+      operation: "exec",
+      outcome: "ok",
+      commitStatus: "unknown",
+      committed: false,
+      totalMs: 60,
+      executeMs: 25,
+      commitMs: 35,
+      samplingOverheadMs: 0.5,
+    });
+    recordWarmSample(state, {
+      startedAt: 4001,
+      operation: "exec",
+      outcome: "failed",
+      commitStatus: "failed",
+      committed: false,
+      totalMs: 70,
+      executeMs: 20,
+      commitMs: 50,
+      samplingOverheadMs: 0.5,
+    });
+
+    const summary = summarizeWarmTiming(state)!;
+    expect(summary.coldStarts).toBe(1);
+    expect(summary.totalOps).toBe(192);
+    expect(summary.windowSize).toBe(MAX_WARM_BUCKET_SAMPLES);
+    expect(summary.coldCommitCounts).toEqual({ committed: 0, unchanged: 1, skipped: 0, failed: 0, unknown: 0 });
+    expect(summary.commitCounts).toEqual({ committed: 40, unchanged: 0, skipped: 150, failed: 1, unknown: 1 });
+
+    // Bounded window keeps last 128 reads (23..150) while preserving exact count=150 and full avg=75.5, without evicting mutate/exec
+    const readStats = summary.byOperation.read!;
+    expect(readStats.count).toBe(150);
+    expect(readStats.windowCount).toBe(128);
+    expect(readStats.totalMs.min).toBe(23);
+    expect(readStats.totalMs.max).toBe(150);
+    expect(readStats.totalMs.avg).toBe(75.5);
+    expect(readStats.totalMs.p50).toBe(86);
+    expect(readStats.totalMs.p95).toBe(144);
+    expect(readStats.breakdown.ioMs?.p50).toBe(2);
+
+    const mutateStats = summary.byOperation.mutate!;
+    expect(mutateStats.count).toBe(40);
+    expect(mutateStats.windowCount).toBe(40);
+    expect(mutateStats.commitCounts.committed).toBe(40);
+    expect(mutateStats.breakdown.cliMs?.p50).toBe(68);
+    expect(mutateStats.breakdown.daemonMs?.p50).toBe(30);
+    expect(summary.byCommitStatus.unknown?.count).toBe(1);
+    expect(summary.byCommitStatus.failed?.failedCount).toBe(1);
+
+    const roundTrip = parseLayerfsTimingState(JSON.stringify(state));
+    expect(summarizeWarmTiming(roundTrip)).toEqual(summary);
+    expect(parseLayerfsTimingState("{corrupt")).toEqual(createEmptyTimingState());
+  });
+});
+
+describe("workspace timing tracker", () => {
+  it("空队列跨毫秒不记竞争，真实排队即使不足一毫秒也记一次", () => {
+    const tracker = new WorkspaceTimingTracker();
+    for (const [queuedAhead, elapsed] of [[0, 1], [0, 55], [1, 0], [2, 12]] as const) {
+      tracker.record({
+        mode: "layerfs", op: "read", status: "committed", cold: false, replayed: false,
+        queuedAhead, queueMs: workspaceQueueWaitMs(queuedAhead, elapsed),
+        setupMs: 0, executeMs: 0, commitMs: 0, totalMs: elapsed,
+      });
+    }
+    expect(tracker.summary()).toMatchObject({
+      totalOps: 4, contendedOps: 2, maxQueueMs: 12,
+      byOp: { read: { contendedCount: 2, avgQueueMs: 3, maxQueueMs: 12 } },
+    });
+    expect(workspaceQueueWaitMs(1, -1)).toBe(0);
+  });
+
+  it("aggregates queue/setup/execute/commit phases, contention counts, percentiles, and reset cleanly", () => {
+    const tracker = new WorkspaceTimingTracker();
+    expect(isWorkspaceRunContended({ queuedAhead: 0, queueMs: 0 })).toBe(false);
+    expect(isWorkspaceRunContended({ queuedAhead: 1, queueMs: 0 })).toBe(true);
+    expect(isWorkspaceRunContended({ queuedAhead: 0, queueMs: 12 })).toBe(true);
+
+    tracker.record({
+      mode: "layerfs", op: "exec", status: "committed", cold: true, replayed: false,
+      queuedAhead: 0, queueMs: 0, setupMs: 120, executeMs: 300, commitMs: 40, totalMs: 460,
+    });
+    for (let i = 1; i <= 70; i++) {
+      tracker.record({
+        mode: "layerfs", op: "read", status: "committed", cold: false, replayed: false,
+        queuedAhead: i <= 7 ? i : 0, queueMs: i <= 7 ? i * 10 : 0, setupMs: 0, executeMs: 10 + i, commitMs: 0, totalMs: 10 + i + (i <= 7 ? i * 10 : 0),
+      });
+    }
+    const summary = tracker.summary();
+    expect(summary.totalOps).toBe(71);
+    expect(summary.contendedOps).toBe(7);
+    expect(summary.maxQueueMs).toBe(70);
+    expect(summary.lastRun?.op).toBe("read");
+    expect(summary.byOp.exec).toMatchObject({
+      count: 1, contendedCount: 0, coldCount: 1, replayedCount: 0,
+      avgSetupMs: 120, avgExecuteMs: 300, avgCommitMs: 40, p50TotalMs: 460, p95TotalMs: 460,
+    });
+    expect(summary.byOp.read?.count).toBe(70);
+    expect(summary.byOp.read?.contendedCount).toBe(7);
+    expect(summary.byOp.read?.maxQueueMs).toBe(70);
+    expect(summary.byOp.read?.p95TotalMs).toBeGreaterThanOrEqual(summary.byOp.read!.p50TotalMs);
+
+    tracker.reset();
+    expect(tracker.summary()).toEqual({ totalOps: 0, contendedOps: 0, maxQueueMs: 0, byOp: {} });
   });
 });

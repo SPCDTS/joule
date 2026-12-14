@@ -5,8 +5,16 @@ import { summaryLabel, type SummaryRow } from "../context";
 import { ExtractTimeout, completeWithin, type ExtractComplete } from "../memory/extractor";
 import { BEIJING_OFFSET_S as TZ, PROFILE_MAX_BYTES, formatBeijingTime } from "../memory/types";
 import type { MindDO } from "../mind/do";
+import {
+  SEMANTIC_MODEL_TIMEOUT_MS,
+  buildSemanticConsolidationPlan,
+  parseSemanticReply,
+  validateSemanticActions,
+} from "../mind/semantic";
+import type { MindMemoryRecord } from "../mind/types";
 import { cleanName } from "../policy";
 import { classifyError } from "../shared/diagnostics";
+import { sha256Hex } from "../shared/hash";
 import { containsSecret } from "../shared/redact";
 
 export type MaintenanceConfig = { rawDays: number; rawHardMaxDays: number; summaryDays: number; eventsDays: number };
@@ -83,12 +91,161 @@ export async function runAging({ db, kv, complete, config, now }: MaintenanceCon
 }
 
 const CONSOLIDATE_LAST_RUN_KEY = "maint:consolidate_last_run", PROFILE_SYNTHESIS_SIG_KEY = "maint:profile_synthesis_sig", PROFILE_SYNTHESIS_MIN = 5;
+const SEMANTIC_CONSOLIDATE_STATE_KEY = "maint:semantic_consolidate_state";
 const ProfileReply = Type.Object({ profile: Type.String() }, { additionalProperties: false });
 const safe = (text: string) => text.replace(/</g, "‹"), utf8Bytes = (text: string) => new TextEncoder().encode(text).byteLength;
 async function memoriesSignature(rows: readonly { id: string; updatedAt: number }[]): Promise<string> {
   const raw = rows.map(r => `${r.id}:${r.updatedAt}`).sort().join("|");
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(raw));
   return Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, "0")).join("");
+}
+
+type SemanticConsolidateState = { sig: string; watermark: number };
+
+export type SemanticConsolidateStatus =
+  | "unchanged"
+  | "no_candidates"
+  | "consolidated"
+  | "no_changes"
+  | "timeout"
+  | "model_error"
+  | "invalid_json"
+  | "store_error";
+
+export type SemanticConsolidateSummary = {
+  status: SemanticConsolidateStatus;
+  clusters: number;
+  candidates: number;
+  merged: number;
+  superseded: number;
+  forgotten: number;
+  rejected?: number;
+  usage?: { input: number; output: number };
+};
+
+function semanticMemoriesSignature(rows: readonly MindMemoryRecord[]): string {
+  const raw = rows
+    .map(r => `${r.id}:${r.updatedAt}:${r.domain}:${r.visibility}:${r.subjectPersonId ?? ""}:${r.author}:${r.text}`)
+    .sort()
+    .join("\n");
+  return sha256Hex(raw);
+}
+
+function maxMemoryUpdatedAt(rows: readonly MindMemoryRecord[], floor = 0): number {
+  let max = floor;
+  for (const r of rows) if (r.updatedAt > max) max = r.updatedAt;
+  return max;
+}
+
+export async function semanticConsolidateMemories(
+  mind: DurableObjectStub<MindDO>,
+  complete: ExtractComplete,
+  options: { force?: boolean; kv?: Pick<DurableObjectStorage, "get" | "put">; timeoutMs?: number } = {},
+): Promise<SemanticConsolidateSummary> {
+  let active: MindMemoryRecord[];
+  try {
+    active = await mind.activeMemoriesForConsolidation();
+  } catch {
+    return { status: "store_error", clusters: 0, candidates: 0, merged: 0, superseded: 0, forgotten: 0 };
+  }
+
+  const sig = semanticMemoriesSignature(active);
+  const prev = options.kv ? await options.kv.get<SemanticConsolidateState>(SEMANTIC_CONSOLIDATE_STATE_KEY) : undefined;
+  if (!options.force && prev?.sig === sig) {
+    return { status: "unchanged", clusters: 0, candidates: 0, merged: 0, superseded: 0, forgotten: 0 };
+  }
+
+  const watermarkFloor = prev?.watermark ?? 0;
+  const plan = buildSemanticConsolidationPlan(active, { watermark: watermarkFloor });
+  const candidates = plan.clusters.reduce((n, c) => n + c.items.length, 0);
+  if (!plan.clusters.length) {
+    if (options.kv) {
+      await options.kv.put(SEMANTIC_CONSOLIDATE_STATE_KEY, { sig, watermark: maxMemoryUpdatedAt(active, watermarkFloor) });
+    }
+    return { status: "no_candidates", clusters: 0, candidates: 0, merged: 0, superseded: 0, forgotten: 0 };
+  }
+
+  let rawText: string;
+  let usage: { input: number; output: number } | undefined;
+  try {
+    const res = await completeWithin(complete, plan.prompt, options.timeoutMs ?? SEMANTIC_MODEL_TIMEOUT_MS);
+    rawText = res.text;
+    if (res.usage) usage = { input: res.usage.input, output: res.usage.output };
+  } catch (err) {
+    return {
+      status: err instanceof ExtractTimeout ? "timeout" : "model_error",
+      clusters: plan.clusters.length,
+      candidates,
+      merged: 0,
+      superseded: 0,
+      forgotten: 0,
+    };
+  }
+
+  const parsed = parseSemanticReply(rawText);
+  if (!parsed) {
+    return {
+      status: "invalid_json",
+      clusters: plan.clusters.length,
+      candidates,
+      merged: 0,
+      superseded: 0,
+      forgotten: 0,
+      ...(usage ? { usage } : {}),
+    };
+  }
+
+  const { mutations, rejected } = validateSemanticActions(plan.clusters, parsed);
+  if (!mutations.length) {
+    if (options.kv) {
+      await options.kv.put(SEMANTIC_CONSOLIDATE_STATE_KEY, { sig, watermark: maxMemoryUpdatedAt(active, watermarkFloor) });
+    }
+    return {
+      status: "no_changes",
+      clusters: plan.clusters.length,
+      candidates,
+      merged: 0,
+      superseded: 0,
+      forgotten: 0,
+      ...(rejected > 0 ? { rejected } : {}),
+      ...(usage ? { usage } : {}),
+    };
+  }
+
+  let applied: Awaited<ReturnType<MindDO["applySemanticConsolidations"]>>;
+  try {
+    applied = await mind.applySemanticConsolidations(mutations);
+  } catch {
+    return {
+      status: "store_error",
+      clusters: plan.clusters.length,
+      candidates,
+      merged: 0,
+      superseded: 0,
+      forgotten: 0,
+      ...(usage ? { usage } : {}),
+    };
+  }
+
+  const droppedSet = new Set(applied.forgottenIds);
+  const remaining = droppedSet.size > 0 ? active.filter(m => !droppedSet.has(m.id)) : active;
+  const postSig = droppedSet.size > 0 ? semanticMemoriesSignature(remaining) : sig;
+  const watermark = maxMemoryUpdatedAt(remaining, watermarkFloor);
+  if (options.kv) {
+    await options.kv.put(SEMANTIC_CONSOLIDATE_STATE_KEY, { sig: postSig, watermark });
+  }
+
+  const totalRejected = rejected + applied.skipped;
+  return {
+    status: applied.forgotten > 0 ? "consolidated" : "no_changes",
+    clusters: plan.clusters.length,
+    candidates,
+    merged: applied.merged,
+    superseded: applied.superseded,
+    forgotten: applied.forgotten,
+    ...(totalRejected > 0 ? { rejected: totalRejected } : {}),
+    ...(usage ? { usage } : {}),
+  };
 }
 function parseProfile(raw: string): string | undefined {
   const fenced = /^```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n?```$/i.exec(raw.trim());
@@ -134,8 +291,9 @@ export async function synthesizeMindProfile(mind: DurableObjectStub<MindDO>, com
 export async function runConsolidate({ db, kv, mind, complete, now }: Pick<MaintenanceContext, "db" | "kv" | "mind" | "complete" | "now">, options: { force?: boolean } = {}) {
   const started = Date.now();
   const { dedup } = await mind.dedupMemories();
+  const semantic = await semanticConsolidateMemories(mind, complete, { ...options, kv });
   const out = await synthesizeMindProfile(mind, complete, { ...options, kv });
-  const report = { kind: "consolidate" as const, status: "ok" as const, dedup, profile: out.result, ms: Date.now() - started };
+  const report = { kind: "consolidate" as const, status: "ok" as const, dedup, semantic, profile: out.result, ms: Date.now() - started };
   await db.run("INSERT INTO events(at, kind, detail) VALUES (?, 'memory_consolidate', ?)", Date.now(), JSON.stringify(report));
   await kv.put(CONSOLIDATE_LAST_RUN_KEY, now); return report;
 }

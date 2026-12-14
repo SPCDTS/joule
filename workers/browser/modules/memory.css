@@ -1,0 +1,361 @@
+/* memory module D11 focal-hierarchy & domain-native styles */
+
+#module-stage[data-module="memory"] .mem-hero-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+#module-stage[data-module="memory"] .mem-hero-controls {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+#module-stage[data-module="memory"] .mem-spectrum-bar {
+  display: flex;
+  align-items: stretch;
+  width: 100%;
+  height: 10px;
+  border-radius: 2px;
+  overflow: hidden;
+  background: rgba(136, 148, 170, 0.12);
+  gap: 2px;
+}
+
+#module-stage[data-module="memory"] .mem-spectrum-seg {
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  background: var(--dom-c, var(--accent));
+  transition: opacity 0.14s ease, filter 0.14s ease;
+}
+
+#module-stage[data-module="memory"] .mem-spectrum-seg:hover {
+  filter: brightness(1.18);
+}
+
+#module-stage[data-module="memory"] .mem-spectrum-seg.is-dim {
+  opacity: 0.24;
+}
+
+#module-stage[data-module="memory"] .mem-spectrum-pills {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+#module-stage[data-module="memory"] .mem-dom-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 9px;
+  border-radius: 2px;
+  border: 1px solid var(--line);
+  background: rgba(10, 14, 22, 0.85);
+  color: var(--ink);
+  font-family: var(--mono);
+  font-size: 11px;
+  cursor: pointer;
+  transition: border-color 0.12s ease, opacity 0.12s ease, background 0.12s ease;
+}
+
+#module-stage[data-module="memory"] .mem-dom-pill:hover {
+  border-color: var(--line-strong);
+}
+
+#module-stage[data-module="memory"] .mem-dom-pill.is-dim {
+  opacity: 0.42;
+}
+
+#module-stage[data-module="memory"] .mem-dom-pill.is-on {
+  border-color: var(--dom-c, var(--accent));
+  background: rgba(255, 255, 255, 0.06);
+}
+
+#module-stage[data-module="memory"] .mem-dom-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 1px;
+  background: var(--dom-c, var(--accent));
+  flex-shrink: 0;
+}
+
+#module-stage[data-module="memory"] .mem-card {
+  position: relative;
+  padding-left: 17px;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+
+#module-stage[data-module="memory"] .mem-card::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 3px;
+  background: var(--dom-c, var(--accent));
+}
+
+#module-stage[data-module="memory"] .mem-card:hover {
+  border-color: rgba(114, 213, 255, 0.34);
+}
+
+#module-stage[data-module="memory"] .mem-card.is-on {
+  border-color: var(--accent-line);
+  background: rgba(18, 28, 44, 0.88);
+}
+
+#module-stage[data-module="memory"] .mem-card-excerpt {
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--ink);
+  word-break: break-word;
+}
+
+#module-stage[data-module="memory"] .mem-card.is-forgotten .mem-card-excerpt {
+  color: var(--faint);
+  text-decoration: line-through;
+}
+
+#module-stage[data-module="memory"] .mem-card-foot {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+#module-stage[data-module="memory"] .mem-reader-ta {
+  min-height: 112px;
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+#module-stage[data-module="memory"] .mem-scope-strip {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+#module-stage[data-module="memory"] .mem-scope-box {
+  padding: 7px 9px;
+  border-radius: 2px;
+  border: 1px solid var(--line);
+  background: rgba(8, 11, 18, 0.8);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+#module-stage[data-module="memory"] .mem-scope-box.is-on {
+  border-color: var(--accent-line);
+  background: rgba(7, 187, 209, 0.08);
+}
+
+#module-stage[data-module="memory"] .mem-scope-box.is-warn {
+  border-color: rgba(252, 223, 0, 0.42);
+}
+
+#module-stage[data-module="memory"] .mem-scope-box.is-err {
+  border-color: rgba(255, 90, 54, 0.48);
+}
+
+#module-stage[data-module="memory"] .mem-field-lbl {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--muted);
+  min-width: 0;
+}
+
+#module-stage[data-module="memory"] .mem-mind-ta {
+  min-height: 68px;
+}
+
+#module-stage[data-module="memory"] .mem-dom-summary-row {
+  display: grid;
+  grid-template-columns: 76px 1fr 44px;
+  align-items: center;
+  gap: 10px;
+  font-family: var(--mono);
+  font-size: 11.5px;
+}
+
+#module-stage[data-module="memory"] .mem-person-card {
+  padding: 10px 12px;
+  gap: 6px;
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  background: rgba(10, 14, 22, 0.72);
+  display: flex;
+  flex-direction: column;
+}
+
+#module-stage[data-module="memory"] .mem-com-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
+  gap: 12px;
+  align-content: start;
+}
+
+#module-stage[data-module="memory"] .mem-com-card {
+  justify-content: space-between;
+  border-left: 3px solid var(--line-strong);
+}
+
+#module-stage[data-module="memory"] .mem-com-card.is-active {
+  border-left-color: var(--amber);
+}
+
+#module-stage[data-module="memory"] .mem-com-card.is-overdue {
+  border-left-color: var(--danger);
+}
+
+#module-stage[data-module="memory"] .mem-com-card.is-done {
+  border-left-color: var(--accent);
+  opacity: 0.84;
+}
+
+#module-stage[data-module="memory"] .mem-ttl-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 2px;
+  border: 1px solid var(--line);
+  background: rgba(8, 11, 18, 0.9);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--ink);
+}
+
+#module-stage[data-module="memory"] .mem-ttl-pill.amber {
+  border-color: rgba(252, 223, 0, 0.45);
+  color: var(--amber);
+}
+
+#module-stage[data-module="memory"] .mem-ttl-pill.err {
+  border-color: rgba(255, 90, 54, 0.55);
+  color: #ff9c87;
+}
+
+#module-stage[data-module="memory"] .mem-ttl-pill.accent {
+  border-color: var(--accent-line);
+  color: var(--ice);
+}
+
+#module-stage[data-module="memory"] .mem-skill-studio-split {
+  grid-template-columns: minmax(280px, 340px) minmax(0, 1fr);
+}
+
+#module-stage[data-module="memory"] .mem-skill-card {
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+
+#module-stage[data-module="memory"] .mem-skill-card:hover {
+  border-color: rgba(114, 213, 255, 0.34);
+}
+
+#module-stage[data-module="memory"] .mem-skill-card.is-on {
+  border-color: var(--accent-line);
+  background: rgba(18, 28, 44, 0.88);
+}
+
+#module-stage[data-module="memory"] .mem-skill-studio {
+  height: 100%;
+  min-height: 0;
+}
+
+#module-stage[data-module="memory"] .mem-skill-editor {
+  flex: 1 1 0;
+  min-height: 240px;
+  resize: none;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+#module-stage[data-module="memory"] .mem-ring-wrap {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 6px 0;
+}
+
+#module-stage[data-module="memory"] .mem-ring-legend {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+#module-stage[data-module="memory"] .mem-ring-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 10px;
+  border-radius: 2px;
+  border: 1px solid var(--line);
+  background: rgba(8, 11, 18, 0.8);
+  font-family: var(--mono);
+  font-size: 11px;
+}
+
+#module-stage[data-module="memory"] .hd-spec-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+#module-stage[data-module="memory"] .hd-spec-row {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
+#module-stage[data-module="memory"] .hd-spec-k {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+#module-stage[data-module="memory"] .hd-spec-v {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+@media (max-width: 820px) {
+  #module-stage[data-module="memory"] .hd-spec-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  #module-stage[data-module="memory"] .mem-skill-studio-split {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  #module-stage[data-module="memory"] .mem-scope-strip {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  #module-stage[data-module="memory"] .mem-com-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  #module-stage[data-module="memory"] .mem-skill-editor {
+    min-height: 240px;
+  }
+}
+
+#module-stage[data-module="memory"] .fs-card,
+#module-stage[data-module="memory"] .mem-card {
+  contain: layout style;
+}
+
+#module-stage[data-module="memory"] .mem-card,
+#module-stage[data-module="memory"] .mem-com-card {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 48px;
+}

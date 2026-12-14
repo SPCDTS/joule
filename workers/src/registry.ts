@@ -18,7 +18,7 @@ import { McpServerStore, type ServerSelectionInput, type ServerSetupInput } from
 import { MODEL_CREDENTIALS_SCHEMA, SqlCredentialStore, openModels, providerStatuses, selectionProblem, usesDynamicCatalog, type CredentialLease, type ProviderStatus } from "./models";
 import { CODEX_PROVIDER, accountCodexCatalog, fetchCatalog, refreshNeedsReauth, type RefreshFailure } from "./models/providers/codex";
 import { CHATGPT_SCHEMA, ChatGPTAccounts, type ChatGPTView } from "./models/providers/codex/accounts";
-import { defaultOpsSettings, defaultSettings, effectiveSettings, opsSettingsRevision, OpsSettingsSchema, ModelSelectionSchema, settingsRevision, type ModelSelection, type OpsSettings, type OpsSettingsSnapshot, type Settings, type SettingsSnapshot } from "./settings";
+import { defaultOpsSettings, defaultSettings, effectiveSandboxLifecyclePolicy, effectiveSettings, opsSettingsRevision, OpsSettingsSchema, ModelSelectionSchema, settingsRevision, type ModelSelection, type OpsSettings, type OpsSettingsSnapshot, type Settings, type SettingsSnapshot } from "./settings";
 import { notifyAdmin } from "./requests/live-hub";
 import { TokenVault, randomSecret } from "./shared/crypto";
 import { createDiagRecord } from "./shared/diagnostics";
@@ -206,14 +206,16 @@ export class RegistryDO extends DurableObject<Env> {
   }
   private bumpSkillRevision(name: string): void { this.ctx.storage.sql.exec("INSERT INTO settings(key,value,revision,updated_at) VALUES (?,'',?,?) ON CONFLICT(key) DO UPDATE SET revision=excluded.revision,updated_at=excluded.updated_at", `skill:${name}`, crypto.randomUUID(), Date.now()); }
   opsSettings(): OpsSettingsSnapshot {
-    const row = this.ctx.storage.sql.exec<{ value: string; updated_at: number }>("SELECT value,updated_at FROM settings WHERE key='ops'").toArray()[0], value: unknown = row ? JSON.parse(row.value) : defaultOpsSettings(this.env);
-    if (!Check(OpsSettingsSchema, value)) throw new Error("invalid_stored_ops_settings");
+    const row = this.ctx.storage.sql.exec<{ value: string; updated_at: number }>("SELECT value,updated_at FROM settings WHERE key='ops'").toArray()[0], raw: unknown = row ? JSON.parse(row.value) : defaultOpsSettings(this.env);
+    if (!Check(OpsSettingsSchema, raw)) throw new Error("invalid_stored_ops_settings");
+    const value: OpsSettings = { ...raw, sandbox: effectiveSandboxLifecyclePolicy(raw, this.env) };
     return { value, revision: opsSettingsRevision(value), updatedAt: row?.updated_at ?? null };
   }
   putOpsSettings(value: OpsSettings, expected: string) {
     if (!Check(OpsSettingsSchema, value)) throw new Error("invalid_ops_settings");
     const current = this.opsSettings(); if (current.revision !== expected) return { ok: false, current };
-    this.ctx.storage.sql.exec("INSERT INTO settings(key,value,revision,updated_at) VALUES ('ops',?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,revision=excluded.revision,updated_at=excluded.updated_at", JSON.stringify(value), opsSettingsRevision(value), Date.now());
+    const next: OpsSettings = { ...value, sandbox: effectiveSandboxLifecyclePolicy(value, this.env) };
+    this.ctx.storage.sql.exec("INSERT INTO settings(key,value,revision,updated_at) VALUES ('ops',?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,revision=excluded.revision,updated_at=excluded.updated_at", JSON.stringify(next), opsSettingsRevision(next), Date.now());
     return { ok: true, current: this.opsSettings() };
   }
   private notifyAlertChange(): void { notifyAdmin(this.env, this.ctx, { topics: ["alert", "health"] }); }

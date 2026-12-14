@@ -1,3 +1,4 @@
+import type { LunarRule } from "../src/shared/lunar";
 export type Guard<T> = (v: unknown) => v is T;
 export const isRec = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 export const isStr = (v: unknown): v is string => typeof v === "string";
@@ -21,10 +22,11 @@ export interface Settings { value: SettingsValue; defaults: SettingsValue; overr
 export type HealthState = "ready" | "degraded" | "unavailable";
 export interface HealthReport {
   overall: HealthState; sampledAt: number; commit: string;
-  components: Record<"worker" | "bridge" | "model" | "requests" | "r2" | "events" | "schedule" | "sandbox" | "mcp", HealthState>;
+  components: { bridge: HealthState | "unconfigured" } & Record<"worker" | "model" | "requests" | "r2" | "events" | "schedule" | "sandbox" | "mcp", HealthState>;
   alerts: { active: number; unacked: number } | null;
   requests: { detailBytes: number; maxDetailBytes: number; detailUtilization: number; recentErrors1h: number; recentWarns1h: number; latencyMs: number } | null;
   r2: { status: HealthState }; mcp?: { server: string; enabled: boolean; login: string; tools: number | null; issue?: string; health?: Record<string, unknown> }[] | null;
+  sandbox?: { status: string; lifecycle?: SandboxLifecycleSnapshot } | null;
 }
 export interface ThreadStats { error?: string; inbound?: { queued: number; done: number; failed: number }; outbox?: number; memory?: { active: number; profileBytes: number }; subagents?: { running: number }; lastSentAt?: number | null }
 export interface Overview {
@@ -39,7 +41,7 @@ export interface MessagePart extends TextPart { blocks?: { kind: string; start: 
 export interface RequestRecord {
   seq?: number; id: string; thread: string; actor: string; purpose: string; startedAt: number; endedAt: number | null; provider: string; model: string; status: string;
   inputTokens: number | null; outputTokens: number | null; cacheRead: number | null; cacheWrite: number | null; durationMs: number | null; contextWindow: number;
-  reasoningTokens?: number | null; costUsd?: number | null; ttftMs?: number | null; firstEventMs?: number | null; stopReason?: string; error?: string; detailAvailable?: boolean;
+  reasoningTokens?: number | null; costUsd?: number | null; ttftMs?: number | null; firstEventMs?: number | null; alarmWaitMs?: number | null; stopReason?: string; error?: string; detailAvailable?: boolean;
   binding?: { turnId: string; runInputId?: string; inputId: string; generation: number }; toolCalls?: { id: string; name: string }[];
 }
 export interface RequestsPage { requests: RequestRecord[]; next?: number }
@@ -57,12 +59,24 @@ export interface ChatMessage { id: string; role: string; source: string; name: s
 export interface ChatView { messages: ChatMessage[]; revision?: number; delta: boolean; active: number; syncedAt?: number }
 export interface StepItem { title: string; status: "pending" | "in_progress" | "done" | "failed" | "skipped" }
 export interface TurnProgress { turnId: string; active: boolean; steps: StepItem[] }
+export interface ToolCancellationInfo {
+  cancelScheduling: boolean;
+  abortRequested: boolean;
+  confirmation: "confirmed" | "unknown";
+  stage: string;
+  status: string;
+  mayHaveSideEffects: boolean;
+  message: string;
+  committingIds?: string[];
+  committedIds?: string[];
+}
 export interface TraceObservation {
   id: string; kind: "model" | "tool" | "turn"; actor: string; turn: string; inputId: string; label: string; status: string;
   started: number; ended: number | null; input: number | null; output: number | null; cached: number | null; written: number | null;
   reasoning: number | null; cost: number | null; firstEvent: number | null; firstToken: number | null; alarmWait: number | null;
   stopReason?: string; error?: string; callId: string; calls: string[]; parentCall: string; dispatch: string; dispatchActor?: string;
   timing?: { queue: number; firstVisible: number | null; delivery: number | null };
+  cancellation?: ToolCancellationInfo;
 }
 export interface TurnTrace {
   thread: string; turnId: string; started: number; last: number; requests: number; tools: number; children: number; failures: number; running: number;
@@ -70,14 +84,31 @@ export interface TurnTrace {
   truncated: boolean; observations: TraceObservation[];
 }
 export type ChatTarget = { kind: "thread"; thread: string } | { kind: "subagent"; thread: string; id: string; summary: string };
-export interface SubagentItem { id: string; task: string; summary: string; status: string; createdAt: number; lastActiveAt: number; model?: ModelSelection; deadline?: number | null; endedAt?: number | null; spawner?: string | null }
+export interface SubagentWorkspaceView {
+  parentSandboxId: string;
+  mode: "shared" | "isolated" | "branch" | "snapshot";
+  placement: "shared" | "isolated";
+  storageKind: "scratch" | "layerfs";
+  project: string;
+  parentBranch?: string;
+  branch?: string;
+  mountPath?: string;
+  baselineCommit?: string | null;
+  baselineDirtyParent?: boolean;
+  headCommit?: string | null;
+  diffSummary?: { files: number; paths: string[] };
+  mergeStatus: "none" | "pending" | "merged" | "fast_forward" | "conflict" | "skipped";
+  mergeCommit?: string | null;
+  reclaimStatus: "active" | "reclaimed" | "blocked_unknown" | "blocked_pinned" | "failed";
+}
+export interface SubagentItem { id: string; task: string; summary: string; status: string; createdAt: number; lastActiveAt: number; model?: ModelSelection; deadline?: number | null; endedAt?: number | null; spawner?: string | null; workspace?: SubagentWorkspaceView }
 export interface SessionHistory { entries: { id: number; kind: string; reset: boolean; archive?: { label: string; at: number }; messages: { role: string; text: string; toolName?: string }[] }[]; next?: string }
 export interface SubagentConversation { entries: { id: number; kind: string; reset: boolean; archive?: { label: string; at: number }; messages: { role: string; text: string; at?: number; toolName?: string; isError?: boolean; toolCalls?: { id: string; name: string; arguments: string }[] }[] }[]; next?: string; status: "running" | "done" | "failed" | "cancelled"; summary: string; syncedAt?: number }
 export interface MindMemoryRow { id: string; domain: "self" | "owner" | "person" | "world" | "project" | "commitment"; visibility: "owner_private" | "shared_with_person" | "public_self"; trust: string; kind: string; text: string; subjectPersonId: string | null; sourceThread: string; author: string; dueAt: number | null; doneAt: number | null; status: "active" | "forgotten" | "done"; createdAt: number; updatedAt: number }
 export interface MindMemoryList { items: MindMemoryRow[]; total: number; page: number; limit: number }
 export interface SkillSummary { name: string; description: string; files: unknown[]; enabled: boolean }
 export interface SkillDetail { name: string; body: string; files: Record<string, string> }
-export interface Schedule { id: string; name: string; prompt?: string; conversation: string; status: string; rule: { kind: "rrule"; rrule: string; dtstart?: number | null } | { kind: "at"; at: number }; runs: { status: string; ended_at?: number | null; started_at?: number | null; fire_at: number; reason?: string | null; skipped_count?: number | null; note?: string | null }[]; pause_reason?: string | null; next_fire_at?: number | null; failures: number; created_by?: string | null }
+export interface Schedule { id: string; name: string; prompt?: string; conversation: string; status: string; rule: { kind: "rrule"; rrule: string; dtstart?: number | null } | { kind: "at"; at: number } | LunarRule; runs: { status: string; ended_at?: number | null; started_at?: number | null; fire_at: number; reason?: string | null; skipped_count?: number | null; note?: string | null }[]; pause_reason?: string | null; next_fire_at?: number | null; failures: number; created_by?: string | null }
 export interface SourceSettings { intervalS: number; mergeWindowS: number; budgetPerHour: number; filters: { requireLabels: string[]; excludeLabels: string[]; excludeSenders: string[] }; quietHours?: { start: string; end: string } }
 export interface GitHubRule { event: string; actions: "*" | string[]; subject?: "any" | "issue" | "pull_request" }
 type CapRead = { status: string; fetchedAt?: number; lastAttemptAt?: number; error?: string; data?: { events: string[]; permissions: unknown; repositorySelection?: string; suspendedAt?: string } };
@@ -96,7 +127,44 @@ export interface MailPage { messages: MailSummary[]; next: number | null }
 export interface MailDetail { message: MailSummary; text: string; attachments: string[] }
 export interface Persona { text: string; revision: string }
 export interface MaintenanceOverride { rawDays?: number; rawHardMaxDays?: number; summaryDays?: number; eventsDays?: number; consolidate?: boolean }
-export interface OpsValue { sendLimits: Record<"perChatMinute" | "perChatHour" | "chatBreakerMinutes" | "globalMinute" | "globalBreakerMinutes", number>; alertOwner: boolean; alertThrottleMinutes: number; ownerAlertThrottleMinutes: number; defaults: Required<MaintenanceOverride>; threads: Record<string, MaintenanceOverride> }
+export interface SandboxLifecyclePolicy {
+  keepalive: { enabled: boolean; idleMs: number; activeWindowMs: number; minRecentOps: number; maxConsecutiveExtensions: number; maxExtraRuntimeMs: number; storageScope: "all" | "layerfs" };
+  prewarm: { enabled: boolean; idleMs: number; credentialTtlMs: number; maxConcurrency: number; cooldownMs: number; maxExtraRuntimeMs: number; recentWindowMs: number; storageScope: "all" | "layerfs" };
+}
+export interface SandboxLifecycleSnapshot {
+  phase: "stopped" | "unavailable" | "running_base" | "running_keepalive" | "running_prewarmed";
+  keepaliveActive: boolean;
+  keepaliveArmed: boolean;
+  prewarmedPending: boolean;
+  idleTimeoutMs: number | null;
+  baseExpiresAt: number | null;
+  idleExpiresAt: number | null;
+  recentActiveOps: number;
+  workspaceOpCount: number;
+  coldStartCount: number;
+  coldStartRatio: number;
+  warmHitCount: number;
+  workspaceErrorCount: number;
+  workspaceErrorRate: number;
+  keepaliveArmedCount: number;
+  keepaliveHitCount: number;
+  keepaliveCappedCount: number;
+  keepaliveExtraSec: number;
+  prewarmAttempts: number;
+  prewarmCoalesced: number;
+  prewarmHits: number;
+  prewarmWasted: number;
+  prewarmFailures: number;
+  prewarmErrorRate: number;
+  prewarmHitRate: number;
+  prewarmExtraSec: number;
+  extraContainerSeconds: number;
+  firstOpCount: number;
+  lastFirstOpMs: number | null;
+  firstOpP50Ms: number | null;
+  firstOpP95Ms: number | null;
+}
+export interface OpsValue { sendLimits: Record<"perChatMinute" | "perChatHour" | "chatBreakerMinutes" | "globalMinute" | "globalBreakerMinutes", number>; alertOwner: boolean; alertThrottleMinutes: number; ownerAlertThrottleMinutes: number; defaults: Required<MaintenanceOverride>; threads: Record<string, MaintenanceOverride>; sandbox?: SandboxLifecyclePolicy }
 export type ToolDomainId = "owner" | "autonomous" | "external";
 export interface ToolPolicyConfig { owner: string[]; autonomous: string[]; external: string[] }
 export interface ToolDomainMeta { id: ToolDomainId; label: string; badge: string; summary: string; isolation: string }
@@ -117,9 +185,50 @@ export interface DiagLog { seq?: number; at: number; level: "warn" | "error"; ev
 export interface AuditEvent { id?: number | string; at: number; kind: string; detail: unknown }
 export interface DeliveryItem { id: string; createdAt: number; state: string; messageId?: string; error?: string }
 export interface WorkspaceObject { key: string; bytes: number; uploadedAt: number }
-export interface LayerfsSummary { configured: boolean; storeKey: string; objects: number; bytes: number; maxBytes: number; truncated: boolean }
-export interface WorkspaceSummary { container: string; storage?: "scratch" | "layerfs"; layerfs?: LayerfsSummary | null; scratch: { hasBackup: boolean; sizeBytes: number; updatedAt: number | null; expiresAt: number | null }; objects: { files: WorkspaceObject[]; totalBytes: number; truncated: boolean } }
-export interface WorkspaceResourceItem { id: string; owner: string; createdAt: number; kind: "cloudflare"; providerId: "cloudflare"; name: string; sourceId?: string; label?: string; storage?: "scratch" | "layerfs"; isDefault: boolean; runningSubagents: number }
+export type LayerfsCommitStatus = "committed" | "unchanged" | "skipped" | "failed" | "unknown";
+export interface LayerfsPercentileStats { count: number; windowCount: number; p50: number; p95: number; min: number; max: number; avg: number }
+export interface LayerfsOpDetailView { containerMs?: number; execRequestMs?: number; ipcMs?: number; startupMs?: number; helperMs?: number; commandMs?: number; resolveMs?: number; ioMs?: number; cliMs?: number; daemonMs?: number }
+export interface LayerfsCommitFailureView { stage: string; errorClass: string; cliCode?: string; cliPhase?: string; attempted?: boolean; oomKilled?: boolean; exitCode?: number; signal?: string; quotaRejected?: number; ms: number }
+export interface LayerfsColdStartView {
+  startedAt: number; operation: string; totalMs: number; phases: Record<string, number>;
+  helper?: { ms: number; startupMs?: number; containerMs?: number; execRequestMs?: number; ipcMs?: number; steps: { name: string; ms: number; spans: { name: string; us: number }[] }[] };
+  executeDetail?: LayerfsOpDetailView; commitDetail?: LayerfsOpDetailView;
+  setupFailure?: { failedStep: string; lastCompletedStep: string; errorClass: string; connectionStep?: string; exitCode?: number; signal?: string; ms: number };
+  commitFailure?: LayerfsCommitFailureView;
+  failedAt?: string; commitStatus: LayerfsCommitStatus; committed: boolean; samplingOverheadMs?: number;
+}
+export interface LayerfsWarmGroupView {
+  count: number; windowCount: number; failedCount: number; commitCounts: Record<LayerfsCommitStatus, number>;
+  totalMs: LayerfsPercentileStats; executeMs?: LayerfsPercentileStats; commitMs?: LayerfsPercentileStats;
+  breakdown: Partial<Record<"containerMs" | "execRequestMs" | "ipcMs" | "startupMs" | "helperMs" | "commandMs" | "resolveMs" | "ioMs" | "cliMs" | "daemonMs", LayerfsPercentileStats>>;
+}
+export interface LayerfsWarmSummaryView {
+  updatedAt: number | null; windowSize: number; totalOps: number; coldStarts: number;
+  commitCounts: Record<LayerfsCommitStatus, number>; coldCommitCounts: Record<LayerfsCommitStatus, number>;
+  byOperation: Partial<Record<"read" | "exec" | "mutate", LayerfsWarmGroupView>>;
+  byCommitStatus: Partial<Record<LayerfsCommitStatus, LayerfsWarmGroupView>>;
+  samplingOverheadMs?: LayerfsPercentileStats;
+  lastSample?: { startedAt: number; operation: string; outcome: string; commitStatus: LayerfsCommitStatus; committed: boolean; totalMs: number; executeMs?: number; commitMs?: number; executeDetail?: LayerfsOpDetailView; commitDetail?: LayerfsOpDetailView; commitFailure?: LayerfsCommitFailureView; samplingOverheadMs?: number };
+}
+export interface LayerfsSummary {
+  configured: boolean;
+  storeKey: string;
+  storeEpoch?: number;
+  borrowed?: boolean;
+  objects: number;
+  bytes: number;
+  maxBytes: number;
+  truncated: boolean;
+  reservedBytes?: number;
+  ledgerStatus?: string;
+  reconciledAt?: number | null;
+  driftBytes?: number;
+  lastColdStart?: LayerfsColdStartView | null;
+  warm?: LayerfsWarmSummaryView | null;
+}
+export interface WorkspaceSubMountView { mountKey: string; mountPath: string; branch: string; readOnly: boolean }
+export interface WorkspaceSummary { container: string; storage?: "scratch" | "layerfs"; layerfs?: LayerfsSummary | null; scratch: { hasBackup: boolean; sizeBytes: number; updatedAt: number | null; expiresAt: number | null }; subMounts?: WorkspaceSubMountView[]; objects: { files: WorkspaceObject[]; totalBytes: number; truncated: boolean }; lifecycle?: SandboxLifecycleSnapshot }
+export interface WorkspaceResourceItem { id: string; owner: string; createdAt: number; kind: "cloudflare"; providerId: "cloudflare"; name: string; sourceId?: string; label?: string; storage?: "scratch" | "layerfs"; parentSandboxId?: string; branch?: string; readOnly?: boolean; isDefault: boolean; runningSubagents: number; activeBranches?: number }
 export interface WorkspaceResourcesResponse { assignedSandboxId: string; capacity: number; resources: WorkspaceResourceItem[] }
 export interface McpServerRecord { online?: boolean; server: { id: string; enabled: boolean; transport: { kind?: string; url: string; headers: Record<string, string> }; credential: { kind: string; scope?: string }; resourceAllow: string[]; access: { revision?: string }; tools: { allow: string[]; readOnly?: string[] } }; revision: string; credentialSet: boolean; discovered: { name: string; description: string; declaration?: string; inputSchema?: string; outputSchema?: string; schemaTruncated?: boolean }[] | null }
 export interface SkillRuntimeOverview { skills: { skill: string; description: string; enabled: boolean; deps: string | null; state: { error: "unavailable" } | { skill: string; updatedAt: number; totalBytes: number; fileCount: number; files: { path: string; bytes: number }[] } }[] }
@@ -148,6 +257,12 @@ export interface MindInboxItem {
 }
 export interface ActionProposal {
   id: string; tier: number; action: string; summary: string; payloadJson: string; sourceThread: string; status: "pending" | "approved" | "rejected" | "executed" | "expired"; resultJson: string | null; createdAt: number; decidedAt: number | null;
+}
+export interface MindConsolidateSemantic {
+  status: string; clusters: number; candidates: number; merged: number; superseded: number; forgotten: number; rejected?: number;
+}
+export interface MindConsolidateResult {
+  kind?: string; status: string; dedup?: number; semantic?: MindConsolidateSemantic; profile?: string; ms?: number;
 }
 
 export const ENV_TOOLS = new Set(["env_list", "env_status", "env_submit", "env_job_get", "env_job_cancel", "env_close"]);
@@ -216,5 +331,6 @@ export const G = {
   mindCommitments: asRec<{ commitments: MindCommitment[] }>(r => isArr(r.commitments) && r.commitments.every(c => isRec(c) && isStr(c.id) && isStr(c.title) && isStr(c.status))),
   mindInbox: asRec<{ items: MindInboxItem[] }>(r => isArr(r.items) && r.items.every(i => isRec(i) && isStr(i.id) && isStr(i.summary) && isStr(i.status))),
   proposals: asRec<{ proposals: ActionProposal[] }>(r => isArr(r.proposals) && r.proposals.every(p => isRec(p) && isStr(p.id) && isStr(p.action) && isStr(p.summary) && isStr(p.status))),
+  mindConsolidate: asRec<MindConsolidateResult>(r => isStr(r.status) && optStr(r.profile) && optNum(r.dedup) && (r.semantic === undefined || (isRec(r.semantic) && isStr(r.semantic.status) && isNum(r.semantic.forgotten)))),
   anyRec: asRec<Record<string, unknown>>(() => true),
 };
