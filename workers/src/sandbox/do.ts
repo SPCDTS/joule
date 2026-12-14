@@ -10,7 +10,7 @@ import { logDiag } from "../shared/diagnostics";
 import { SkillStateManager, type SkillBashInput, type SkillRunOutcome, type SkillStateSummary } from "../skill-runtime/state";
 import { classifyContainerExit, SandboxError, WORKSPACE_ROOT, workspaceRootFor, type ExecResult, type ExportedOutput, type FileEdit, type LayerfsBranchDiffResult, type LayerfsBranchForkResult, type LayerfsBranchMergeResult, type LayerfsBranchPublishResult, type LayerfsBranchRemoveResult, type LayerfsBranchStatus, type LayerfsSnapshotReadResult, type ReadResult, type SandboxClient, type SandboxDaemonStats, type SandboxResourceSnapshot, type WorkspaceCancelSummary, type WorkspaceOperationCancellation, type WorkspaceStorageKind } from "./client";
 import { computeLayerfsUsage, deleteLayerfsObjectsWithStats, LAYERFS_STORE_KEY_PATTERN, layerfsConfigured, layerfsMaxBytes, layerfsStoreFetch, layerfsStoreKey, mintLayerfsCredentials, resolveLayerfsProjectStackId } from "./layerfs-gateway";
-import { deriveLayerfsBranchId, isValidLayerfsBranchName, LAYERFS_BRANCH_ID_RE, LAYERFS_STACK_ID_RE } from "./layerfs-identity";
+import { deriveLayerfsBranchId, isValidLayerfsBranchName, isValidLayerfsCommitOrBranchRef, isValidLayerfsCommitRef, LAYERFS_BRANCH_ID_RE, LAYERFS_STACK_ID_RE } from "./layerfs-identity";
 import type { LayerfsLedgerStatus, LayerfsStoreMetrics } from "./layerfs-quota-ledger";
 import {
   beginPrewarmEpisode,
@@ -669,6 +669,7 @@ export class SandboxDO extends DurableObject<Env> {
     if (input.branch === "main" && !readOnly) throw new Error("invalid_request");
     if (input.branchId !== undefined && !LAYERFS_BRANCH_ID_RE.test(input.branchId)) throw new Error("invalid_request");
     if (input.stackId !== undefined && !LAYERFS_STACK_ID_RE.test(input.stackId)) throw new Error("invalid_request");
+    if (input.baselineCommit !== undefined && !isValidLayerfsCommitRef(input.baselineCommit)) throw new Error("invalid_request");
     let stackId = input.stackId?.toLowerCase();
     let branchId = input.branchId?.toLowerCase();
     if (!branchId && role === "branch_rw") {
@@ -1135,7 +1136,10 @@ export class SandboxDO extends DurableObject<Env> {
   }): Promise<LayerfsBranchForkResult & { storeKey: string; project: string; stackId?: string; branchId?: string; mountName?: string; mountPath?: string }> {
     const project = input.project ?? "workspace";
     const forkFrom = input.forkFrom ?? "work";
-    if (!isValidLayerfsBranchName(project) || !isValidLayerfsBranchName(input.branch) || !isValidLayerfsBranchName(forkFrom) || input.branch === "main") {
+    if (!isValidLayerfsBranchName(project) || !isValidLayerfsBranchName(input.branch) || !isValidLayerfsCommitOrBranchRef(forkFrom) || input.branch === "main") {
+      throw new Error("invalid_request");
+    }
+    if (input.baselineCommit !== undefined && !isValidLayerfsCommitRef(input.baselineCommit)) {
       throw new Error("invalid_request");
     }
     this.assertLayerfsCapable("layerfsBranchFork");
@@ -1186,6 +1190,9 @@ export class SandboxDO extends DurableObject<Env> {
   }
   async diffBranch(input: { project?: string; ref: string; from?: string; path?: string; withPatch?: boolean; limit?: number; cursor?: string }): Promise<LayerfsBranchDiffResult> {
     const project = input.project ?? "workspace";
+    if (!isValidLayerfsBranchName(project) || !isValidLayerfsCommitOrBranchRef(input.ref) || (input.from !== undefined && !isValidLayerfsCommitOrBranchRef(input.from))) {
+      throw new Error("invalid_request");
+    }
     this.assertLayerfsCapable("layerfsBranchDiff");
     return this.trackActivity(() => this.workspace.serialReady(async () => {
       return this.client.layerfsBranchDiff!({ ...input, project });
@@ -1201,7 +1208,10 @@ export class SandboxDO extends DurableObject<Env> {
   }): Promise<LayerfsBranchMergeResult | { status: "parent_dirty"; branch: string; changesCount: number }> {
     const project = input.project ?? "workspace";
     const intoBranch = input.intoBranch ?? "work";
-    if (!isValidLayerfsBranchName(project) || !isValidLayerfsBranchName(intoBranch) || intoBranch === "main") {
+    if (!isValidLayerfsBranchName(project) || !isValidLayerfsBranchName(intoBranch) || !isValidLayerfsBranchName(input.fromBranch) || intoBranch === "main") {
+      throw new Error("invalid_request");
+    }
+    if (input.expectedHead !== undefined && !isValidLayerfsCommitRef(input.expectedHead)) {
       throw new Error("invalid_request");
     }
     this.assertLayerfsCapable("layerfsBranchMerge");
@@ -1249,6 +1259,12 @@ export class SandboxDO extends DurableObject<Env> {
   async publishBranch(input: { branch?: string; expected?: string; at?: string; project?: string } = {}): Promise<LayerfsBranchPublishResult> {
     const project = input.project ?? "workspace";
     const branch = input.branch ?? "work";
+    if (!isValidLayerfsBranchName(project) || !isValidLayerfsBranchName(branch) || branch === "main") {
+      throw new Error("invalid_request");
+    }
+    if ((input.expected !== undefined && !isValidLayerfsCommitRef(input.expected)) || (input.at !== undefined && !isValidLayerfsCommitRef(input.at))) {
+      throw new Error("invalid_request");
+    }
     this.assertLayerfsCapable("layerfsBranchPublish");
     return this.trackActivity(() => this.workspace.serialReady(async () => {
       return this.client.layerfsBranchPublish!({ project, branch, ...(input.expected ? { expected: input.expected } : {}), ...(input.at ? { at: input.at } : {}) });
@@ -1256,6 +1272,9 @@ export class SandboxDO extends DurableObject<Env> {
   }
   async removeBranch(input: { branch: string; project?: string }): Promise<LayerfsBranchRemoveResult> {
     const project = input.project ?? "workspace";
+    if (!isValidLayerfsBranchName(project) || !isValidLayerfsBranchName(input.branch) || input.branch === "main") {
+      throw new Error("invalid_request");
+    }
     this.assertLayerfsCapable("layerfsBranchRemove");
     return this.trackActivity(() => this.workspace.serialReady(async () => {
       return this.client.layerfsBranchRemove!({ project, branch: input.branch });
@@ -1263,6 +1282,9 @@ export class SandboxDO extends DurableObject<Env> {
   }
   async snapshotRead(input: { project?: string; branch: string; path: string; at?: string; mode?: "read" | "list" | "stat"; line?: number; limit?: number; cursor?: string }): Promise<LayerfsSnapshotReadResult> {
     const project = input.project ?? "workspace";
+    if (!isValidLayerfsBranchName(project) || !isValidLayerfsBranchName(input.branch) || !input.path || (input.at !== undefined && !isValidLayerfsCommitRef(input.at))) {
+      throw new Error("invalid_request");
+    }
     this.assertLayerfsCapable("layerfsSnapshotRead");
     return this.trackActivity(() => this.workspace.serialReady(async () => {
       return this.client.layerfsSnapshotRead!({ ...input, project });
@@ -1270,6 +1292,9 @@ export class SandboxDO extends DurableObject<Env> {
   }
   async branchHead(input: { branch: string; project?: string; mountKey?: string }): Promise<LayerfsBranchStatus> {
     const project = input.project ?? "workspace";
+    if (!isValidLayerfsBranchName(project) || !isValidLayerfsBranchName(input.branch)) {
+      throw new Error("invalid_request");
+    }
     this.assertLayerfsCapable("layerfsBranchStatus");
     if (input.mountKey && input.mountKey !== "default") {
       const sub = this.subMounts.get(input.mountKey);
@@ -1286,6 +1311,8 @@ export class SandboxDO extends DurableObject<Env> {
   }
   async reclaimChildMount(input: { mountKey?: string; branch?: string; project?: string; discard?: boolean }): Promise<{ unmounted: boolean; branchRemoved?: boolean; alreadyMissing?: boolean }> {
     const project = input.project ?? "workspace";
+    if (!isValidLayerfsBranchName(project)) throw new Error("invalid_request");
+    if (input.branch !== undefined && !isValidLayerfsBranchName(input.branch)) throw new Error("invalid_request");
     let unmounted = false;
     if (input.mountKey && input.mountKey !== "default") {
       const sub = this.subMounts.get(input.mountKey);

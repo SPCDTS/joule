@@ -3,6 +3,7 @@ import { Type, type Static } from "typebox";
 import { Check } from "typebox/value";
 import type { Env } from "../env";
 import { sha256Hex } from "../shared/hash";
+import { isValidLayerfsBranchName } from "./layerfs-identity";
 
 export const SANDBOX_RESOURCE_LIMIT = 256;
 export const defaultSandboxId = (owner: string) => "sbx:" + sha256Hex(owner + ":cloudflare");
@@ -62,6 +63,7 @@ export class CloudflareWorkspaceResourcesDO extends DurableObject<Env> {
     if (input.label !== undefined && !label) throw new Error("invalid_request");
     const storage: WorkspaceStorageKind = input.storage ?? "scratch";
     const branch = input.branch?.trim() || undefined;
+    if (storage === "layerfs" && branch !== undefined && !isValidLayerfsBranchName(branch)) throw new Error("invalid_request");
     const parentSandboxId = input.parentSandboxId;
     const readOnly = input.readOnly ? true : undefined;
     const id = "sbx:" + sha256Hex(owner + ":create:" + operationId);

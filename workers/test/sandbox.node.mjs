@@ -1164,16 +1164,33 @@ test("layerfs multi-mount reuse, branch fork/diff/merge/publish/remove, remount,
       process.stdout.write(JSON.stringify({ project: "ws/workspace", ok: true }));
       process.exit(0);
     }
+    const LAYER_0 = "32" + "01".repeat(32);
+    const C_BASE = "12" + "ab".repeat(32);
+    const C_HEAD = "12" + "cd".repeat(32);
+    const C_MERGE_1 = "12" + "ef".repeat(32);
+    const C_PUB = "32" + "22".repeat(32);
     if (key === "branch fork") {
-      process.stdout.write(JSON.stringify({ branch: argv[3], commit: "c_base", base: argv[4], outcome: "forked" }));
+      if (st.forkExists) {
+        process.stderr.write(JSON.stringify({ code: "Exists", message: "branch exists" }));
+        process.exit(125);
+      }
+      if (st.forkNotFound) {
+        process.stderr.write(JSON.stringify({ code: "NotFound", message: "missing source" }));
+        process.exit(125);
+      }
+      if (st.forkInvalidInput) {
+        process.stderr.write(JSON.stringify({ code: "InvalidInput", message: "bad ref" }));
+        process.exit(125);
+      }
+      process.stdout.write(JSON.stringify({ branch: argv[3], commit: C_BASE, base: LAYER_0, outcome: "forked" }));
       process.exit(0);
     }
     if (key === "branch get") {
-      process.stdout.write(JSON.stringify({ branch: argv[3], commit: "c_head", base_layer: "layer_0" }));
+      process.stdout.write(JSON.stringify({ branch: argv[3], commit: C_HEAD, base: LAYER_0 }));
       process.exit(0);
     }
     if (key === "workspace status") {
-      process.stdout.write(JSON.stringify({ changes: [], changes_count: 0, branch_moved: false, base_layer: "layer_0" }));
+      process.stdout.write(JSON.stringify({ changes: [], changes_count: 0, branch_moved: false, base_layer: LAYER_0 }));
       process.exit(0);
     }
     if (key === "workspace mount") {
@@ -1192,8 +1209,8 @@ test("layerfs multi-mount reuse, branch fork/diff/merge/publish/remove, remount,
         process.exit(2);
       }
       process.stdout.write(JSON.stringify({
-        from: "c_base",
-        to: "c_head",
+        from: C_BASE,
+        to: C_HEAD,
         items: [{ path: "src/app.ts", change: "modified" }],
         next_cursor: null,
       }));
@@ -1204,7 +1221,7 @@ test("layerfs multi-mount reuse, branch fork/diff/merge/publish/remove, remount,
         process.stderr.write(JSON.stringify({
           code: "Conflict",
           detail: {
-            mergeBase: "c_base",
+            mergeBase: C_BASE,
             paths: ["src/app.ts"],
             total: 1,
             conflicts: [{ path: "src/app.ts", kind: "content", detail: "both modified" }],
@@ -1212,14 +1229,22 @@ test("layerfs multi-mount reuse, branch fork/diff/merge/publish/remove, remount,
         }));
         process.exit(125);
       }
-      process.stdout.write(JSON.stringify({ status: "merged", branch: argv[3], commit: "c_merge_1", overwritten: [], overwritten_count: 0 }));
+      if (st.mergeOverwrittenNull) {
+        process.stdout.write(JSON.stringify({ status: "merged", branch: argv[3], commit: C_MERGE_1, overwritten: ["src/a.ts", "src/b.ts"], overwritten_count: null }));
+        process.exit(0);
+      }
+      process.stdout.write(JSON.stringify({ status: "merged", branch: argv[3], commit: C_MERGE_1, overwritten: [], overwritten_count: 0 }));
       process.exit(0);
     }
     if (key === "branch publish") {
-      process.stdout.write(JSON.stringify({ branch: argv[3], commit: "c_pub", previous: "c_base", outcome: "published" }));
+      process.stdout.write(JSON.stringify({ branch: argv[3], commit: C_PUB, previous: LAYER_0, outcome: "published" }));
       process.exit(0);
     }
     if (key === "branch remove") {
+      if (st.inUseRemove) {
+        process.stderr.write(JSON.stringify({ code: "InUse", message: "mounts active" }));
+        process.exit(125);
+      }
       if (st.missingRemove) {
         process.stderr.write(JSON.stringify({ code: "NotFound" }));
         process.exit(125);
@@ -1260,6 +1285,12 @@ test("layerfs multi-mount reuse, branch fork/diff/merge/publish/remove, remount,
     env: process.platform === "win32" ? { PATH: "/usr/bin:/bin" } : {},
   });
 
+  const LAYER_0 = "32" + "01".repeat(32);
+  const C_BASE = "12" + "ab".repeat(32);
+  const C_HEAD = "12" + "cd".repeat(32);
+  const C_MERGE_1 = "12" + "ef".repeat(32);
+  const C_PUB = "32" + "22".repeat(32);
+
   // Override mkdir/fsrm side effects on /workspaces/m/... by testing mount via mocked isWorkspaceMounted
   const origExec = await Promise.resolve().then(async () => {
     const mountRes = await rt.layerfsMount({
@@ -1273,6 +1304,7 @@ test("layerfs multi-mount reuse, branch fork/diff/merge/publish/remove, remount,
       r2SecretKey: "sk",
       project: "workspace",
       branch: "sn-sub1",
+      baselineCommit: C_BASE,
       mountName: "ws_sub01",
       mountPath: wsDir,
       readOnly: true,
@@ -1311,42 +1343,101 @@ test("layerfs multi-mount reuse, branch fork/diff/merge/publish/remove, remount,
 
     // Branch status / fork / diff (triggers --detail fallback retry!) / merge / conflict / publish / remove / snapshotRead
     const st = await rt.layerfsBranchStatus({ project: "workspace", branch: "sa-sub1", mountName: "ws" });
-    assert.equal(st.headCommit, "c_head");
+    assert.equal(st.headCommit, C_HEAD);
+    assert.equal(st.baseLayer, LAYER_0);
     assert.equal(st.dirty, false);
 
-    const forked = await rt.layerfsBranchFork({ project: "workspace", branch: "sa-sub1", forkFrom: "work", baselineCommit: "c_base" });
+    const forked = await rt.layerfsBranchFork({ project: "workspace", branch: "sa-sub1", forkFrom: "work", baselineCommit: C_BASE });
     assert.equal(forked.outcome, "forked");
+    assert.equal(forked.commit, C_BASE);
+    assert.equal(forked.base, LAYER_0);
 
-    const diffed = await rt.layerfsBranchDiff({ project: "workspace", ref: "sa-sub1", from: "c_base" });
+    const forkedFromLayer = await rt.layerfsBranchFork({ project: "workspace", branch: "sa-sub2", forkFrom: "main", baselineCommit: LAYER_0 });
+    assert.equal(forkedFromLayer.outcome, "forked");
+
+    writeFileSync(statePath, JSON.stringify({ forkExists: true }));
+    const forkedExists = await rt.layerfsBranchFork({ project: "workspace", branch: "sa-sub1", forkFrom: "work", baselineCommit: C_BASE });
+    assert.equal(forkedExists.outcome, "exists");
+    assert.equal(forkedExists.commit, C_HEAD);
+    assert.equal(forkedExists.base, LAYER_0);
+
+    writeFileSync(statePath, JSON.stringify({ forkNotFound: true }));
+    await assert.rejects(() => rt.layerfsBranchFork({ project: "workspace", branch: "sa-sub1", forkFrom: "work" }), /not_found/);
+    writeFileSync(statePath, JSON.stringify({ forkInvalidInput: true }));
+    await assert.rejects(() => rt.layerfsBranchFork({ project: "workspace", branch: "sa-sub1", forkFrom: "work" }), /invalid_request/);
+    writeFileSync(statePath, JSON.stringify({ rejectDetail: true, mergeConflict: false, missingRemove: false }));
+
+    const diffed = await rt.layerfsBranchDiff({ project: "workspace", ref: "sa-sub1", from: C_BASE });
     assert.deepEqual(diffed.items, [{ path: "src/app.ts", change: "modified" }]);
+    const diffedByIds = await rt.layerfsBranchDiff({ project: "workspace", ref: C_HEAD, from: LAYER_0 });
+    assert.equal(diffedByIds.from, C_BASE);
 
-    const merged = await rt.layerfsBranchMerge({ project: "workspace", into: "work", from: "sa-sub1" });
+    const merged = await rt.layerfsBranchMerge({ project: "workspace", into: "work", from: "sa-sub1", expected: C_BASE });
     assert.equal(merged.status, "merged");
-    assert.equal(merged.commit, "c_merge_1");
+    assert.equal(merged.commit, C_MERGE_1);
+    assert.equal(merged.overwrittenCount, 0);
+
+    writeFileSync(statePath, JSON.stringify({ mergeOverwrittenNull: true }));
+    const mergedNullCount = await rt.layerfsBranchMerge({ project: "workspace", into: "work", from: "sa-sub1" });
+    assert.equal(mergedNullCount.status, "merged");
+    assert.equal(mergedNullCount.overwrittenCount, 2);
 
     writeFileSync(statePath, JSON.stringify({ rejectDetail: false, mergeConflict: true, missingRemove: false }));
     const conflict = await rt.layerfsBranchMerge({ project: "workspace", into: "work", from: "sa-sub1" });
     assert.equal(conflict.status, "conflict");
     if (conflict.status === "conflict") {
       assert.deepEqual(conflict.paths, ["src/app.ts"]);
-      assert.equal(conflict.mergeBase, "c_base");
+      assert.equal(conflict.mergeBase, C_BASE);
       assert.equal(conflict.total, 1);
     }
 
-    const pub = await rt.layerfsBranchPublish({ project: "workspace", branch: "work", at: "c_merge_1" });
+    const pub = await rt.layerfsBranchPublish({ project: "workspace", branch: "work", at: C_MERGE_1, expected: LAYER_0 });
     assert.equal(pub.outcome, "published");
+    assert.equal(pub.commit, C_PUB);
 
+    writeFileSync(statePath, JSON.stringify({ inUseRemove: true }));
+    await assert.rejects(() => rt.layerfsBranchRemove({ project: "workspace", branch: "sa-sub1" }), /workspace_conflict/);
+
+    writeFileSync(statePath, JSON.stringify({ rejectDetail: false, mergeConflict: false, missingRemove: false }));
     assert.deepEqual(await rt.layerfsBranchRemove({ project: "workspace", branch: "sa-sub1" }), { removed: true, branch: "sa-sub1" });
     writeFileSync(statePath, JSON.stringify({ rejectDetail: false, mergeConflict: false, missingRemove: true }));
     assert.deepEqual(await rt.layerfsBranchRemove({ project: "workspace", branch: "sa-sub1" }), { removed: true, branch: "sa-sub1", alreadyMissing: true });
 
-    const snapFile = await rt.layerfsSnapshotRead({ project: "workspace", branch: "sn-sub1", path: "/app.ts", at: "c_base", mode: "read" });
+    const snapFile = await rt.layerfsSnapshotRead({ project: "workspace", branch: "sn-sub1", path: "/app.ts", at: C_BASE, mode: "read" });
     assert.deepEqual(snapFile, { kind: "file", path: "/app.ts", text: "hello snapshot", binary: false, size: 14, nextLine: null });
+    const snapLayerFile = await rt.layerfsSnapshotRead({ project: "workspace", branch: "sn-sub1", path: "/app.ts", at: LAYER_0, mode: "read" });
+    assert.equal(snapLayerFile.kind, "file");
     const snapList = await rt.layerfsSnapshotRead({ project: "workspace", branch: "sn-sub1", path: "/", mode: "list" });
     assert.equal(snapList.kind, "list");
     assert.equal(snapList.entries.length, 1);
     const snapStat = await rt.layerfsSnapshotRead({ project: "workspace", branch: "sn-sub1", path: "/app.ts", mode: "stat" });
     assert.deepEqual(snapStat, { kind: "stat", path: "/app.ts", type: "file", size: 42, mode: 420 });
+
+    // Confirm invalid names, 0x-prefixed refs, over-long refs, and CLI flag injection reject cleanly before invoking CLI
+    writeFileSync(logPath, "[]");
+    await assert.rejects(() => rt.layerfsMount({
+      storeBaseUrl: "https://joule.test/_internal/layerfs",
+      storeKey: "a".repeat(32),
+      storeToken: "tok",
+      r2Endpoint: "https://r2.test",
+      r2Bucket: "b",
+      r2Prefix: "p/",
+      r2AccessKey: "ak",
+      r2SecretKey: "sk",
+      project: "workspace",
+      branch: "sn-sub2",
+      baselineCommit: `0x${C_BASE}`,
+    }), /invalid_request/);
+    await assert.rejects(() => rt.layerfsBranchFork({ project: "workspace", branch: "-bad", forkFrom: "work" }), /invalid_request/);
+    await assert.rejects(() => rt.layerfsBranchFork({ project: "workspace", branch: "sa-sub1", forkFrom: "work", baselineCommit: "-flag" }), /invalid_request/);
+    await assert.rejects(() => rt.layerfsBranchFork({ project: "workspace", branch: "sa-sub1", forkFrom: "work", baselineCommit: `0x${C_BASE}` }), /invalid_request/);
+    await assert.rejects(() => rt.layerfsBranchFork({ project: "workspace", branch: "sa-sub1", forkFrom: "work", baselineCommit: `${C_BASE}aa` }), /invalid_request/);
+    await assert.rejects(() => rt.layerfsBranchDiff({ project: "workspace", ref: "--help" }), /invalid_request/);
+    await assert.rejects(() => rt.layerfsBranchMerge({ project: "workspace", into: "work", from: "--help" }), /invalid_request/);
+    await assert.rejects(() => rt.layerfsBranchMerge({ project: "workspace", into: "work", from: "sa-sub1", expected: `0x${C_BASE}` }), /invalid_request/);
+    await assert.rejects(() => rt.layerfsBranchPublish({ project: "workspace", branch: "work", at: "-bad" }), /invalid_request/);
+    await assert.rejects(() => rt.layerfsSnapshotRead({ project: "workspace", branch: "sn-sub1", path: "/app.ts", at: `0x${C_BASE}` }), /invalid_request/);
+    assert.equal(JSON.parse(readFileSync(logPath, "utf8")).length, 0);
 
     // Confirm invalid submount paths still fail path validation cleanly
     await assert.rejects(() => rt.layerfsUnmount({ mountName: "ws_001122334455", mountPath: "/etc/nope" }), /invalid_request/);

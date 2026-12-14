@@ -7,6 +7,7 @@ import type { AgentReceipt } from "../communication/service";
 import type { ExecutionDomain } from "../auth/tool-policy";
 import type { Env } from "../env";
 import { McpToolSelectionSchema, type McpToolSelection } from "../mcp/policy";
+import { LAYERFS_BRANCH_NAME_RE, LAYERFS_COMMIT_REF_RE } from "../sandbox/layerfs-identity";
 import { ResourceIdSchema, WorkspaceStorageSchema, type WorkspaceStorageKind } from "../sandbox/resources";
 import { ownerIds, scopeOf, type InboundInput, type Target } from "../policy";
 import { ModelSelectionSchema, type ModelSelection } from "../settings";
@@ -179,8 +180,8 @@ const workspaceInfoFromRow = (row: WorkspaceRow): SubagentWorkspaceInfo => {
     reclaimStatus: row.reclaim_status,
   };
 };
-const COMMIT_REF_SCHEMA = Type.String({ pattern: "^[A-Za-z0-9._:/-]{1,128}$", description: "可选：LayerFS 提交或引用 ID" });
-const BRANCH_REF_SCHEMA = Type.String({ pattern: "^[a-z0-9][a-z0-9._-]{0,62}$", description: "merge 可选：目标父分支名（默认使用派发时记录的父分支）" });
+const COMMIT_REF_SCHEMA = Type.String({ pattern: LAYERFS_COMMIT_REF_RE.source, description: "可选：LayerFS Commit/Layer ID（66 位无前缀小写十六进制，或 8–66 位前缀）" });
+const BRANCH_REF_SCHEMA = Type.String({ pattern: LAYERFS_BRANCH_NAME_RE.source, description: "merge 可选：目标父分支名（默认使用派发时记录的父分支）" });
 const PARAMETERS = Type.Object({
   action: Type.Union([
     Type.Literal("spawn"),

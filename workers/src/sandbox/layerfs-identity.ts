@@ -16,6 +16,10 @@ export const LAYERFS_BRANCH_NAME_RE = /^[a-z0-9](?:[a-z0-9._-]{0,61}[a-z0-9])?$/
 export const LAYERFS_STACK_ID_RE = /^31[0-9a-f]{32}$/i;
 export const LAYERFS_BRANCH_ID_RE = /^11[0-9a-f]{32}$/i;
 export const LAYERFS_NODE_ID_RE = /^(?:12|32)[0-9a-f]{64}$/i;
+export const LAYERFS_COMMIT_ID_RE = /^12[0-9a-f]{64}$/;
+export const LAYERFS_LAYER_ID_RE = /^32[0-9a-f]{64}$/;
+// LayerFS `resolve::commit` accepts full 66-char unprefixed lowercase CommitId/LayerId or an 8..66 hex prefix.
+export const LAYERFS_COMMIT_REF_RE = /^[0-9a-f]{8,66}$/;
 
 function rotr(x: number, n: number): number {
   return (x >>> n) | (x << (32 - n));
@@ -190,4 +194,12 @@ export function snapshotBranchName(subagentId: string, attempt = 1): string {
 
 export function isValidLayerfsBranchName(name: string): boolean {
   return LAYERFS_BRANCH_NAME_RE.test(name);
+}
+
+export function isValidLayerfsCommitRef(ref: string): boolean {
+  return LAYERFS_COMMIT_REF_RE.test(ref);
+}
+
+export function isValidLayerfsCommitOrBranchRef(ref: string): boolean {
+  return isValidLayerfsBranchName(ref) || isValidLayerfsCommitRef(ref);
 }
