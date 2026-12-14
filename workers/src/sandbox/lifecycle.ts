@@ -46,14 +46,48 @@ export const SandboxPrewarmPolicySchema = Type.Object({
 }, { additionalProperties: false });
 export type SandboxPrewarmPolicy = Static<typeof SandboxPrewarmPolicySchema>;
 
+export const SandboxScratchInstanceSchema = Type.Union([Type.Literal("lite"), Type.Literal("basic")]);
+export type SandboxScratchInstance = Static<typeof SandboxScratchInstanceSchema>;
+
 export const SandboxLifecyclePolicySchema = Type.Object({
   keepalive: SandboxKeepalivePolicySchema,
   prewarm: SandboxPrewarmPolicySchema,
+  inlineCommit: Type.Optional(Type.Boolean()),
+  scratchInstance: Type.Optional(SandboxScratchInstanceSchema),
 }, { additionalProperties: false });
 export type SandboxLifecyclePolicy = Static<typeof SandboxLifecyclePolicySchema>;
 
+export type SandboxPolicyEnv = {
+  SANDBOX_KEEPALIVE_ENABLED?: string;
+  SANDBOX_PREWARM_ENABLED?: string;
+  SANDBOX_INLINE_COMMIT?: string;
+  SANDBOX_SCRATCH_INSTANCE?: string;
+};
+
+export function defaultSandboxInlineCommit(env: Pick<SandboxPolicyEnv, "SANDBOX_INLINE_COMMIT"> = {}): boolean {
+  return env.SANDBOX_INLINE_COMMIT !== "0" && env.SANDBOX_INLINE_COMMIT !== "false";
+}
+
+export function defaultSandboxScratchInstance(env: Pick<SandboxPolicyEnv, "SANDBOX_SCRATCH_INSTANCE"> = {}): SandboxScratchInstance {
+  return env.SANDBOX_SCRATCH_INSTANCE === "basic" ? "basic" : "lite";
+}
+
+export function effectiveSandboxInlineCommit(
+  policy: Pick<SandboxLifecyclePolicy, "inlineCommit"> | undefined,
+  env?: Pick<SandboxPolicyEnv, "SANDBOX_INLINE_COMMIT">,
+): boolean {
+  return policy?.inlineCommit ?? defaultSandboxInlineCommit(env);
+}
+
+export function effectiveSandboxScratchInstance(
+  policy: Pick<SandboxLifecyclePolicy, "scratchInstance"> | undefined,
+  env?: Pick<SandboxPolicyEnv, "SANDBOX_SCRATCH_INSTANCE">,
+): SandboxScratchInstance {
+  return policy?.scratchInstance ?? defaultSandboxScratchInstance(env);
+}
+
 export function defaultSandboxLifecyclePolicy(
-  env: { SANDBOX_KEEPALIVE_ENABLED?: string; SANDBOX_PREWARM_ENABLED?: string } = {},
+  env: SandboxPolicyEnv = {},
 ): SandboxLifecyclePolicy {
   return {
     keepalive: {
@@ -75,6 +109,8 @@ export function defaultSandboxLifecyclePolicy(
       recentWindowMs: DEFAULT_PREWARM_RECENT_WINDOW_MS,
       storageScope: "all",
     },
+    inlineCommit: defaultSandboxInlineCommit(env),
+    scratchInstance: defaultSandboxScratchInstance(env),
   };
 }
 

@@ -1,5 +1,12 @@
 import { Type, type Static } from "typebox";
-import { defaultSandboxLifecyclePolicy, SandboxLifecyclePolicySchema, type SandboxLifecyclePolicy } from "./sandbox/lifecycle";
+import {
+  defaultSandboxLifecyclePolicy,
+  effectiveSandboxInlineCommit,
+  effectiveSandboxScratchInstance,
+  SandboxLifecyclePolicySchema,
+  type SandboxLifecyclePolicy,
+  type SandboxPolicyEnv,
+} from "./sandbox/lifecycle";
 import { sha256Hex } from "./shared/hash";
 import { idList } from "./shared/qq-scope";
 
@@ -48,15 +55,24 @@ export function settingsRevision(value: Settings): string {
     ...(replyGuard !== undefined ? { replyGuard } : {}) })).slice(0, 16);
 }
 export type OpsSettingsSnapshot = { value: OpsSettings; revision: string; updatedAt: number | null };
-export function defaultOpsSettings(env: { HISTORY_RAW_DAYS?: string; HISTORY_RAW_HARD_MAX_DAYS?: string; HISTORY_SUMMARY_DAYS?: string; EVENTS_RETENTION_DAYS?: string; SANDBOX_KEEPALIVE_ENABLED?: string; SANDBOX_PREWARM_ENABLED?: string }): OpsSettings {
+export function defaultOpsSettings(env: { HISTORY_RAW_DAYS?: string; HISTORY_RAW_HARD_MAX_DAYS?: string; HISTORY_SUMMARY_DAYS?: string; EVENTS_RETENTION_DAYS?: string } & SandboxPolicyEnv): OpsSettings {
   const days = (v: string | undefined, fb: number) => v !== undefined && /^\d+$/.test(v) && Number(v) <= 3650 ? Number(v) : fb;
   return { sendLimits: { ...DEFAULT_SEND_LIMITS }, alertOwner: true, alertThrottleMinutes: 10, ownerAlertThrottleMinutes: 30,
     defaults: { rawDays: days(env.HISTORY_RAW_DAYS, 30), rawHardMaxDays: days(env.HISTORY_RAW_HARD_MAX_DAYS, 90), summaryDays: days(env.HISTORY_SUMMARY_DAYS, 365), eventsDays: days(env.EVENTS_RETENTION_DAYS, 30), consolidate: true }, threads: {},
     sandbox: defaultSandboxLifecyclePolicy(env) };
 }
-export const effectiveSandboxLifecyclePolicy = (
+export function effectiveSandboxLifecyclePolicy(
   value: Pick<OpsSettings, "sandbox"> | undefined,
-  env?: { SANDBOX_KEEPALIVE_ENABLED?: string; SANDBOX_PREWARM_ENABLED?: string },
-): SandboxLifecyclePolicy => value?.sandbox ?? defaultSandboxLifecyclePolicy(env);
+  env?: SandboxPolicyEnv,
+): SandboxLifecyclePolicy {
+  const stored = value?.sandbox;
+  if (!stored) return defaultSandboxLifecyclePolicy(env);
+  return {
+    keepalive: stored.keepalive,
+    prewarm: stored.prewarm,
+    inlineCommit: effectiveSandboxInlineCommit(stored, env),
+    scratchInstance: effectiveSandboxScratchInstance(stored, env),
+  };
+}
 export const threadOpsSettings = (value: OpsSettings, thread: string): OpsSettings["defaults"] => ({ ...value.defaults, ...value.threads[thread] });
 export const opsSettingsRevision = (value: OpsSettings) => sha256Hex(JSON.stringify({ ...value, threads: Object.fromEntries(Object.entries(value.threads).sort(([a], [b]) => a.localeCompare(b))) })).slice(0, 16);

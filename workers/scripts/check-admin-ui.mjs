@@ -227,7 +227,9 @@ function fixtures(messages, groupMessages, commitSha) {
     if (path === "/admin/threads/owner/workspace") {
       if (u.searchParams.get("sandboxId") === wsExtraId) {
         return Response.json({
-          container: "stopped", storage: "layerfs",
+          container: "running", storage: "layerfs",
+          instance: { active: "basic", configured: "basic", configuredScratch: "lite", inlineCommit: true, restartRequired: false },
+          resources: { capturedAt: Date.UTC(2026, 11, 1, 2, 11), cgroupMemoryBytes: 128 * 1024 * 1024, cgroupMemoryPeakBytes: 192 * 1024 * 1024, cgroupMemoryLimitBytes: 1024 * 1024 * 1024, cgroupCpuUsageMs: 420, cgroupPidsCurrent: 6, daemonPid: 102, daemonRssKb: 32768, daemonHwmKb: 49152, daemonThreads: 4 },
           subMounts: [{ mountKey: "sub:sample-child", mountPath: "/workspaces/m/001122334455", branch: "sa-sample-child", readOnly: false }],
           scratch: { hasBackup: false, sizeBytes: 0, updatedAt: null, expiresAt: null },
           layerfs: {
@@ -237,16 +239,17 @@ function fixtures(messages, groupMessages, commitSha) {
               phases: { reset: 8, credentials: 6, mount: 310, execute: 52, commit: 36 },
               helper: { ms: 295, startupMs: 45, containerMs: 4, execRequestMs: 6, ipcMs: 10, steps: [{ name: "mount", ms: 180, spans: [] }] },
               executeDetail: { containerMs: 1, execRequestMs: 4, ipcMs: 7, startupMs: 28, helperMs: 12, commandMs: 8 },
-              commitDetail: { containerMs: 1, execRequestMs: 3, ipcMs: 5, startupMs: 22, helperMs: 5, cliMs: 27, daemonMs: 14 },
-              commitStatus: "unchanged", committed: false, samplingOverheadMs: 1,
+              commitDetail: { containerMs: 1, execRequestMs: 3, ipcMs: 5, startupMs: 22, helperMs: 5, cliMs: 27, cliSteps: { dispatchMs: 1, recordsMs: 2, hostArgsMs: 1, storeOpenMs: 5, commitRpcMs: 15, closeStoresMs: 1, closeSessionsMs: 2 }, daemonMs: 14 },
+              commitStatus: "unchanged", committed: false, commitMode: "inline", samplingOverheadMs: 1,
             },
             warm: {
               updatedAt: Date.UTC(2026, 11, 1, 2, 11), windowSize: 128, totalOps: 5, coldStarts: 1,
               commitCounts: { committed: 2, unchanged: 1, skipped: 2, failed: 0, unknown: 0 },
               coldCommitCounts: { committed: 0, unchanged: 1, skipped: 0, failed: 0, unknown: 0 },
+              commitModes: { inline: 1, separate: 2, skipped: 2 },
               byOperation: {
                 read: { count: 2, windowCount: 2, failedCount: 0, commitCounts: { committed: 0, unchanged: 0, skipped: 2, failed: 0, unknown: 0 }, totalMs: { count: 2, windowCount: 2, p50: 14, p95: 18, min: 10, max: 18, avg: 14 }, executeMs: { count: 2, windowCount: 2, p50: 13, p95: 17, min: 9, max: 17, avg: 13 }, breakdown: { ioMs: { count: 2, windowCount: 2, p50: 3, p95: 4, min: 2, max: 4, avg: 3 } } },
-                exec: { count: 1, windowCount: 1, failedCount: 0, commitCounts: { committed: 0, unchanged: 1, skipped: 0, failed: 0, unknown: 0 }, totalMs: { count: 1, windowCount: 1, p50: 38, p95: 38, min: 38, max: 38, avg: 38 }, executeMs: { count: 1, windowCount: 1, p50: 18, p95: 18, min: 18, max: 18, avg: 18 }, commitMs: { count: 1, windowCount: 1, p50: 19, p95: 19, min: 19, max: 19, avg: 19 }, breakdown: { cliMs: { count: 1, windowCount: 1, p50: 15, p95: 15, min: 15, max: 15, avg: 15 } } },
+                exec: { count: 1, windowCount: 1, failedCount: 0, commitCounts: { committed: 0, unchanged: 1, skipped: 0, failed: 0, unknown: 0 }, totalMs: { count: 1, windowCount: 1, p50: 38, p95: 38, min: 38, max: 38, avg: 38 }, executeMs: { count: 1, windowCount: 1, p50: 18, p95: 18, min: 18, max: 18, avg: 18 }, commitMs: { count: 1, windowCount: 1, p50: 19, p95: 19, min: 19, max: 19, avg: 19 }, breakdown: { cliMs: { count: 1, windowCount: 1, p50: 15, p95: 15, min: 15, max: 15, avg: 15 }, storeOpenMs: { count: 1, windowCount: 1, p50: 4, p95: 4, min: 4, max: 4, avg: 4 }, commitRpcMs: { count: 1, windowCount: 1, p50: 9, p95: 9, min: 9, max: 9, avg: 9 } } },
                 mutate: { count: 2, windowCount: 2, failedCount: 0, commitCounts: { committed: 2, unchanged: 0, skipped: 0, failed: 0, unknown: 0 }, totalMs: { count: 2, windowCount: 2, p50: 44, p95: 52, min: 36, max: 52, avg: 44 }, executeMs: { count: 2, windowCount: 2, p50: 16, p95: 20, min: 12, max: 20, avg: 16 }, commitMs: { count: 2, windowCount: 2, p50: 27, p95: 31, min: 23, max: 31, avg: 27 }, breakdown: { cliMs: { count: 2, windowCount: 2, p50: 21, p95: 25, min: 17, max: 25, avg: 21 }, daemonMs: { count: 2, windowCount: 2, p50: 11, p95: 13, min: 9, max: 13, avg: 11 } } },
               },
               byCommitStatus: {
@@ -533,6 +536,9 @@ async function test({ call, evaluate, errors }) {
   await waitFor(() => Boolean(document.querySelector(".sb-layerfs-diag")));
   assert.match(await evaluate(() => document.querySelector(".sb-layerfs-diag").textContent), /实际提交 2/);
   assert.match(await evaluate(() => document.querySelector(".sb-layerfs-diag").textContent), /无变更 2/);
+  assert.match(await evaluate(() => document.querySelector(".sb-layerfs-diag").textContent), /内联 exec\+commit/);
+  assert.match(await evaluate(() => document.querySelector(".sb-layerfs-diag").textContent), /daemon #102/);
+  assert.match(await evaluate(() => document.querySelector(".sb-layerfs-diag").textContent), /storeOpen 5 ms/);
   await assertNoOverflow("desktop-sandbox-layerfs");
 
   // 7. Chat: trace drawer, compact POST, WS live invalidation, scroll-up preservation & thread switch bottom pinning

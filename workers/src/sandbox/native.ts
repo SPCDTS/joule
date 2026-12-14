@@ -3,7 +3,7 @@ import { Type, type Static, type TSchema } from "typebox";
 import { Check } from "typebox/value";
 import { FILE_MAX_BYTES } from "../media/model";
 import { decodeFileRead, EXEC_MAX_TIMEOUT_MS, isLayerfsWorkspaceRoot, OUT_ROOT, parseCommitFailure, parseWorkspaceSetupFailure, relativeSandboxPath, SandboxError, sandboxFailure, sandboxPath, SCRATCH_ROOT, SKILL_OUT_ROOT, type CommitFailure, type InlineLayerfsCommit, type LayerfsBranchDiffResult, type LayerfsBranchForkResult, type LayerfsBranchMergeResult, type LayerfsBranchPublishResult, type LayerfsBranchRemoveResult, type LayerfsBranchStatus, type LayerfsMountConfig, type LayerfsSnapshotReadResult, type SandboxClient, type SandboxOpTiming } from "./client";
-import { ExecLayerfsCommitSchema, LayerfsCommitOutputSchema, MountProfile, OpHelperTimingSchema } from "./mount-profile";
+import { ExecLayerfsCommitSchema, LayerfsCommitOutputSchema, MountProfile, OpHelperTimingSchema, SandboxDaemonStatsSchema, SandboxResourceSnapshotSchema } from "./mount-profile";
 
 export type NativeContainer = Pick<Container, "exec">;
 export type NativeFiles = Pick<Files, "readFile" | "writeFile" | "stat" | "mkdir" | "remove">;
@@ -102,11 +102,16 @@ const SkillDirPackage = Type.Object({ files: Type.Array(Type.Object({ path: Type
 const BackupRecordSchema = Type.Object({ id: Type.String({ minLength: 1 }), dir: Type.String({ minLength: 1 }), size: Type.Integer({ minimum: 0 }), name: Type.Optional(Type.String()), sha256: sha, format: Type.Literal("tar+zstd/1") }, { additionalProperties: true });
 const Ready = Type.Object({ ready: Type.Literal(true) }, strict), Cleared = Type.Object({ cleared: Type.Literal(true) }, strict);
 const Failure = Type.Object({ error: Type.String(), issues: Type.Optional(Type.Unknown()) }, strict), Restored = Type.Object({ restored: Type.Literal(true) }, strict);
+const SandboxStatsOutputSchema = Type.Object({
+  stats: Type.Optional(SandboxDaemonStatsSchema),
+  resources: Type.Optional(SandboxResourceSnapshotSchema),
+}, strict);
 const decoder = new TextDecoder("utf-8", { ignoreBOM: true, fatal: false }), encoder = new TextEncoder();
 type HelperClocks = { containerMs: number; execRequestMs: number; roundTripMs: number };
 const roundMs = (n: number) => Math.max(0, Math.round(n * 100) / 100);
 const sumOpt = (a?: number, b?: number) => a === undefined && b === undefined ? undefined : roundMs((a ?? 0) + (b ?? 0));
 function mergeOpTiming(a: SandboxOpTiming, b: SandboxOpTiming): SandboxOpTiming {
+  const resources = b.resources ?? a.resources;
   return {
     ...(sumOpt(a.containerMs, b.containerMs) !== undefined ? { containerMs: sumOpt(a.containerMs, b.containerMs) } : {}),
     ...(sumOpt(a.execRequestMs, b.execRequestMs) !== undefined ? { execRequestMs: sumOpt(a.execRequestMs, b.execRequestMs) } : {}),
@@ -116,6 +121,7 @@ function mergeOpTiming(a: SandboxOpTiming, b: SandboxOpTiming): SandboxOpTiming 
     ...(sumOpt(a.commandMs, b.commandMs) !== undefined ? { commandMs: sumOpt(a.commandMs, b.commandMs) } : {}),
     ...(sumOpt(a.resolveMs, b.resolveMs) !== undefined ? { resolveMs: sumOpt(a.resolveMs, b.resolveMs) } : {}),
     ...(sumOpt(a.ioMs, b.ioMs) !== undefined ? { ioMs: sumOpt(a.ioMs, b.ioMs) } : {}),
+    ...(resources ? { resources } : {}),
   };
 }
 function computeIpcMs(clocks: HelperClocks, helperMs: number, startupMs?: number): number {
@@ -435,6 +441,7 @@ export function nativeSandboxClient(deps: Dependencies): SandboxClient {
             ...(helperTiming.startupMs !== undefined ? { startupMs: helperTiming.startupMs } : {}),
             helperMs: helperTiming.helperMs,
             ...(helperTiming.commandMs !== undefined ? { commandMs: helperTiming.commandMs } : {}),
+            ...(helperTiming.resources ? { resources: helperTiming.resources } : {}),
           } : {}),
         });
       }
@@ -523,5 +530,12 @@ export function nativeSandboxClient(deps: Dependencies): SandboxClient {
     }),
     readSkillOutBlob: path => boundary(async () => bytesAt(await helper("resolve", { path: relativeSandboxPath(path.startsWith(`${SKILL_OUT_ROOT}/`) ? path.slice(SKILL_OUT_ROOT.length + 1) : path), scope: "skill-out" }, Type.String({ pattern: "^/opt/skill-out/.+" })))),
     clearSkillOut: async () => { await helper("clearSkillOut", {}, Cleared); },
+    sandboxStats: async options => {
+      try {
+        return await helper("sandboxStats", {}, SandboxStatsOutputSchema, options?.timeoutMs ?? 5_000);
+      } catch {
+        return null;
+      }
+    },
   };
 }

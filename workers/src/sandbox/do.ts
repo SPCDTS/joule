@@ -8,7 +8,7 @@ import { TokenVault } from "../shared/crypto";
 import { publicOrigin } from "../mcp/config";
 import { logDiag } from "../shared/diagnostics";
 import { SkillStateManager, type SkillBashInput, type SkillRunOutcome, type SkillStateSummary } from "../skill-runtime/state";
-import { classifyContainerExit, SandboxError, WORKSPACE_ROOT, workspaceRootFor, type ExecResult, type ExportedOutput, type FileEdit, type LayerfsBranchDiffResult, type LayerfsBranchForkResult, type LayerfsBranchMergeResult, type LayerfsBranchPublishResult, type LayerfsBranchRemoveResult, type LayerfsBranchStatus, type LayerfsSnapshotReadResult, type ReadResult, type SandboxClient, type WorkspaceCancelSummary, type WorkspaceOperationCancellation, type WorkspaceStorageKind } from "./client";
+import { classifyContainerExit, SandboxError, WORKSPACE_ROOT, workspaceRootFor, type ExecResult, type ExportedOutput, type FileEdit, type LayerfsBranchDiffResult, type LayerfsBranchForkResult, type LayerfsBranchMergeResult, type LayerfsBranchPublishResult, type LayerfsBranchRemoveResult, type LayerfsBranchStatus, type LayerfsSnapshotReadResult, type ReadResult, type SandboxClient, type SandboxDaemonStats, type SandboxResourceSnapshot, type WorkspaceCancelSummary, type WorkspaceOperationCancellation, type WorkspaceStorageKind } from "./client";
 import { computeLayerfsUsage, deleteLayerfsObjectsWithStats, LAYERFS_STORE_KEY_PATTERN, layerfsConfigured, layerfsMaxBytes, layerfsStoreFetch, layerfsStoreKey, mintLayerfsCredentials, resolveLayerfsProjectStackId } from "./layerfs-gateway";
 import { deriveLayerfsBranchId, isValidLayerfsBranchName, LAYERFS_BRANCH_ID_RE, LAYERFS_STACK_ID_RE } from "./layerfs-identity";
 import type { LayerfsLedgerStatus, LayerfsStoreMetrics } from "./layerfs-quota-ledger";
@@ -17,6 +17,8 @@ import {
   buildLifecycleSnapshot,
   cloneLifecycleState,
   defaultSandboxLifecyclePolicy,
+  effectiveSandboxInlineCommit,
+  effectiveSandboxScratchInstance,
   evaluateKeepalive,
   evaluatePrewarmEligibility,
   recordPrewarmFailure,
@@ -28,6 +30,7 @@ import {
   type SandboxLifecyclePolicy,
   type SandboxLifecycleSnapshot,
   type SandboxLifecycleState,
+  type SandboxScratchInstance,
   type WorkspaceOpTransition,
 } from "./lifecycle";
 import { nativeSandboxClient } from "./native";
@@ -64,14 +67,25 @@ export type LayerfsSummary = {
 type SandboxTelemetry = { bootCount: number; lastBootMs: number | null; lastBootAt: number | null; exitCount: number; lastExitAt: number | null; lastExitCode: string | null; execCount: number; timeoutCount: number; oomCount?: number; lastOomAt?: number | null; scratchRestoreFailures?: number; lastScratchRestoreFailureAt?: number | null; outExportFailures?: number; lastOutExportFailureAt?: number | null; contendedOps?: number; maxQueueMs?: number; lastQueueMs?: number; lastTiming?: WorkspaceRunTiming };
 const TELEMETRY_KEY = "sandbox:telemetry";
 const LIFECYCLE_KEY = "sandbox:lifecycle";
-const POLICY_CACHE_MS = 5_000;
+const POLICY_CACHE_MS = 2_000;
 const EMPTY_TELEMETRY: SandboxTelemetry = { bootCount: 0, lastBootMs: null, lastBootAt: null, exitCount: 0, lastExitAt: null, lastExitCode: null, execCount: 0, timeoutCount: 0, oomCount: 0, lastOomAt: null, scratchRestoreFailures: 0, lastScratchRestoreFailureAt: null, outExportFailures: 0, lastOutExportFailureAt: null, contendedOps: 0, maxQueueMs: 0 };
+
+export type WorkspaceInstanceInfo = {
+  active: SandboxScratchInstance | null;
+  configured: SandboxScratchInstance;
+  configuredScratch: SandboxScratchInstance;
+  inlineCommit: boolean;
+  restartRequired: boolean;
+};
 
 export type WorkspaceSummary = {
   container: SandboxStatus;
   storage?: WorkspaceStorageKind;
+  instance?: WorkspaceInstanceInfo;
+  resources?: SandboxResourceSnapshot;
+  daemonStats?: SandboxDaemonStats;
   layerfs?: LayerfsSummary | null;
-  scratch: ScratchStatus;
+  scratch: ScratchStatus & { lastColdStart?: ColdStart; warm?: LayerfsWarmSummary };
   timing?: WorkspaceTimingSummary;
   subMounts?: Array<{ mountKey: string; mountPath: string; branch: string; readOnly: boolean }>;
   subMountTimings?: Record<string, WorkspaceTimingSummary>;
@@ -80,15 +94,19 @@ export type WorkspaceSummary = {
 };
 type AdminSandboxHandle = Pick<SandboxDO, "status" | "storageMode" | "setStorageMode" | "layerfsSummary" | "scratchStatus" | "listObjects" | "readObject" | "writeObject" | "deleteObject" | "resetRuntime" | "clearScratch" | "resetLayerfs" | "purge" | "gc"> & {
   lifecycleStatus?: SandboxDO["lifecycleStatus"];
+  instanceSummary?(): Promise<WorkspaceInstanceInfo>;
+  scratchTimingSummary?(): Promise<{ lastColdStart?: ColdStart; warm?: LayerfsWarmSummary } | null>;
+  workspaceResources?(): Promise<SandboxResourceSnapshot | null>;
+  sandboxStats?(): Promise<{ stats?: SandboxDaemonStats; resources?: SandboxResourceSnapshot } | null>;
   timingSummary?(): Promise<WorkspaceTimingSummary>;
   subMountSummary?(): Array<{ mountKey: string; mountPath: string; branch: string; readOnly: boolean }> | Promise<Array<{ mountKey: string; mountPath: string; branch: string; readOnly: boolean }>>;
   subMountTimings?(): Record<string, WorkspaceTimingSummary> | Promise<Record<string, WorkspaceTimingSummary>>;
 };
 export function createWorkspaceAdminApi(deps: { sandbox(): AdminSandboxHandle | Promise<AdminSandboxHandle> }) {
   return {
-    async summary(): Promise<WorkspaceSummary> {
+    async summary(options?: { includeStats?: boolean }): Promise<WorkspaceSummary> {
       const sb = await deps.sandbox();
-      const [container, storage, layerfs, scratch, objects, lifecycle, timing, subMounts, subMountTimings] = await Promise.all([
+      const [container, storage, layerfs, scratch, objects, lifecycle, timing, subMounts, subMountTimings, instance, scratchTiming, resources, liveStats] = await Promise.all([
         sb.status(),
         typeof sb.storageMode === "function" ? sb.storageMode() : Promise.resolve("scratch" as WorkspaceStorageKind),
         typeof sb.layerfsSummary === "function" ? sb.layerfsSummary() : Promise.resolve(null),
@@ -98,12 +116,20 @@ export function createWorkspaceAdminApi(deps: { sandbox(): AdminSandboxHandle | 
         typeof sb.timingSummary === "function" ? sb.timingSummary() : Promise.resolve(undefined),
         typeof sb.subMountSummary === "function" ? Promise.resolve(sb.subMountSummary()).catch(() => undefined) : Promise.resolve(undefined),
         typeof sb.subMountTimings === "function" ? Promise.resolve(sb.subMountTimings()).catch(() => undefined) : Promise.resolve(undefined),
+        typeof sb.instanceSummary === "function" ? sb.instanceSummary().catch(() => undefined) : Promise.resolve(undefined),
+        typeof sb.scratchTimingSummary === "function" ? sb.scratchTimingSummary().catch(() => null) : Promise.resolve(null),
+        typeof sb.workspaceResources === "function" ? sb.workspaceResources().catch(() => null) : Promise.resolve(null),
+        options?.includeStats && typeof sb.sandboxStats === "function" ? sb.sandboxStats().catch(() => null) : Promise.resolve(null),
       ]);
+      const resolvedResources = liveStats?.resources ?? resources ?? undefined;
       return {
         container,
         storage,
+        ...(instance ? { instance } : {}),
+        ...(resolvedResources ? { resources: resolvedResources } : {}),
+        ...(liveStats?.stats ? { daemonStats: liveStats.stats } : {}),
         layerfs,
-        scratch,
+        scratch: scratchTiming && storage === "scratch" ? { ...scratch, ...scratchTiming } : scratch,
         ...(timing ? { timing } : {}),
         ...(subMounts?.length ? { subMounts } : {}),
         ...(subMountTimings && Object.keys(subMountTimings).length ? { subMountTimings } : {}),
@@ -207,6 +233,7 @@ function mergeCancelSummaries(items: WorkspaceCancelSummary[]): WorkspaceCancelS
 export class SandboxDO extends DurableObject<Env> {
   static readonly IDLE_MS = SANDBOX_BASE_IDLE_MS;
   private ready = false;
+  private bootedInstance: SandboxScratchInstance | null = null;
   private runtimeGeneration = 0;
   private currentStorage: WorkspaceStorageKind = "scratch";
   private layerfsInitializedFlag = false;
@@ -358,6 +385,7 @@ export class SandboxDO extends DurableObject<Env> {
       timingTableEnabled: false,
       storageMode: () => "layerfs",
       timingEnabled: () => layerfsTimingEnabled(this.env),
+      inlineCommitEnabled: async () => effectiveSandboxInlineCommit(await this.loadSandboxPolicy(), this.env),
       layerfsConfig: async opts => {
         if (!layerfsConfigured(this.env) || !this.env.LAYERFS_SIGNING_KEY?.trim()) throw new Error("layerfs_unconfigured");
         const origin = publicOrigin(this.env.PUBLIC_ORIGIN);
@@ -411,6 +439,7 @@ export class SandboxDO extends DurableObject<Env> {
     readOnly: () => Boolean(this.storeBinding?.readOnly),
     storageMode: () => this.currentStorage,
     timingEnabled: () => layerfsTimingEnabled(this.env),
+    inlineCommitEnabled: async () => effectiveSandboxInlineCommit(await this.loadSandboxPolicy(), this.env),
     layerfsConfig: async opts => {
       if (!layerfsConfigured(this.env) || !this.env.LAYERFS_SIGNING_KEY?.trim()) throw new Error("layerfs_unconfigured");
       const origin = publicOrigin(this.env.PUBLIC_ORIGIN);
@@ -771,8 +800,35 @@ export class SandboxDO extends DurableObject<Env> {
     this.lifecycleQueue = run.then(() => undefined, () => undefined);
     return run;
   }
-  async invalidateLifecyclePolicy(): Promise<void> {
+  async invalidateLifecyclePolicy(options?: { cancelPrewarm?: boolean }): Promise<void> {
     this.cachedPolicy = null;
+    if (options?.cancelPrewarm) await this.cancelPrewarm().catch(() => {});
+  }
+  async instanceSummary(): Promise<WorkspaceInstanceInfo> {
+    const policy = await this.loadSandboxPolicy();
+    const configuredScratch = effectiveSandboxScratchInstance(policy, this.env);
+    const configured: SandboxScratchInstance = this.currentStorage === "layerfs" ? "basic" : configuredScratch;
+    const running = Boolean(this.ctx.container?.running);
+    const active = running ? this.bootedInstance : null;
+    return {
+      active,
+      configured,
+      configuredScratch,
+      inlineCommit: effectiveSandboxInlineCommit(policy, this.env),
+      restartRequired: Boolean(running && active && active !== configured),
+    };
+  }
+  async scratchTimingSummary(): Promise<{ lastColdStart?: ColdStart; warm?: LayerfsWarmSummary } | null> {
+    if (this.currentStorage !== "scratch") return null;
+    const t = this.workspace.workspaceTiming();
+    return t.lastColdStart || t.warm ? t : null;
+  }
+  async workspaceResources(): Promise<SandboxResourceSnapshot | null> {
+    return this.workspace.latestResources() ?? null;
+  }
+  async sandboxStats(): Promise<{ stats?: SandboxDaemonStats; resources?: SandboxResourceSnapshot } | null> {
+    if (!this.ctx.container?.running || !this.client.sandboxStats) return null;
+    return this.client.sandboxStats();
   }
   private async loadSandboxPolicy(fresh = false): Promise<SandboxLifecyclePolicy> {
     const now = Date.now();
@@ -805,11 +861,14 @@ export class SandboxDO extends DurableObject<Env> {
   private async startRuntimeImpl(idleTimeoutMsOverride?: number): Promise<Container> {
     const container = this.container(), booting = !container.running, bootStarted = booting ? Date.now() : 0, scope = this.alertScope();
     if (booting) {
+      const policy = await this.loadSandboxPolicy(true);
+      const instance: SandboxScratchInstance = this.currentStorage === "layerfs" ? "basic" : effectiveSandboxScratchInstance(policy, this.env);
+      this.bootedInstance = instance;
       this.ready = false; const generation = ++this.runtimeGeneration; this.lastActivityAt = bootStarted;
       for (const sub of this.subMounts.values()) sub.workspace.clearHydrated();
       const images = container.images as Record<string, Container["images"]["sandbox"]>;
       const image = (this.currentStorage === "layerfs" ? images.sandbox_layerfs : images.sandbox) ?? container.images.sandbox;
-      container.start({ image, enableInternet: true, instance: this.currentStorage === "layerfs" ? "basic" : "lite" });
+      container.start({ image, enableInternet: true, instance });
       this.ctx.waitUntil(container.monitor().catch(async error => {
         if (this.runtimeGeneration !== generation) return;
         const active = this.activeOps > 0;
@@ -1262,13 +1321,23 @@ export class SandboxDO extends DurableObject<Env> {
   async lifecycleStatus(): Promise<SandboxLifecycleSnapshot> {
     return this.snapshotLifecycle();
   }
-  async telemetry(): Promise<{ status: SandboxStatus } & SandboxTelemetry & { lifecycle: SandboxLifecycleSnapshot; timing: WorkspaceTimingSummary }> {
-    const [status, stored, lifecycle] = await Promise.all([
+  async telemetry(): Promise<{ status: SandboxStatus } & SandboxTelemetry & { lifecycle: SandboxLifecycleSnapshot; timing: WorkspaceTimingSummary; instance?: WorkspaceInstanceInfo; resources?: SandboxResourceSnapshot }> {
+    const [status, stored, lifecycle, instance, resources] = await Promise.all([
       this.status(),
       this.ctx.storage.get<SandboxTelemetry>(TELEMETRY_KEY),
       this.snapshotLifecycle(),
+      this.instanceSummary(),
+      this.workspaceResources(),
     ]);
-    return { status, ...EMPTY_TELEMETRY, ...(stored ?? EMPTY_TELEMETRY), lifecycle, timing: this.workspace.timingSummary() };
+    return {
+      status,
+      ...EMPTY_TELEMETRY,
+      ...(stored ?? EMPTY_TELEMETRY),
+      lifecycle,
+      timing: this.workspace.timingSummary(),
+      instance,
+      ...(resources ? { resources } : {}),
+    };
   }
   async prewarm(input: { threadId?: string; turnId?: string; reason?: string } = {}): Promise<
     | WorkspacePrewarmOutcome
@@ -1420,6 +1489,7 @@ export class SandboxDO extends DurableObject<Env> {
   private async destroyRuntime(reason: "explicit_stop" | "observed_stopped" = "explicit_stop"): Promise<boolean> {
     const c = this.ctx.container;
     this.ready = false;
+    this.bootedInstance = null;
     ++this.runtimeGeneration;
     for (const sub of this.subMounts.values()) sub.workspace.clearHydrated();
     const running = Boolean(c?.running);

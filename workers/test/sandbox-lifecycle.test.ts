@@ -3,6 +3,8 @@ import {
   beginPrewarmEpisode,
   buildLifecycleSnapshot,
   defaultSandboxLifecyclePolicy,
+  effectiveSandboxInlineCommit,
+  effectiveSandboxScratchInstance,
   emptyLifecycleState,
   evaluateKeepalive,
   evaluatePrewarmEligibility,
@@ -21,14 +23,23 @@ describe("sandbox lifecycle policy, keepalive, prewarm, and intent resolution", 
     expect(SANDBOX_BASE_IDLE_MS).toBe(180_000);
     expect(off.keepalive.enabled).toBe(false);
     expect(off.prewarm.enabled).toBe(false);
+    expect(off.inlineCommit).toBe(true);
+    expect(off.scratchInstance).toBe("lite");
 
     const on = defaultSandboxLifecyclePolicy({
       SANDBOX_KEEPALIVE_ENABLED: "true",
       SANDBOX_PREWARM_ENABLED: "1",
+      SANDBOX_INLINE_COMMIT: "0",
+      SANDBOX_SCRATCH_INSTANCE: "basic",
     });
     expect(on.keepalive.enabled).toBe(true);
     expect(on.prewarm.enabled).toBe(true);
     expect(on.keepalive.idleMs).toBe(600_000);
+    expect(on.inlineCommit).toBe(false);
+    expect(on.scratchInstance).toBe("basic");
+    expect(effectiveSandboxInlineCommit(undefined, { SANDBOX_INLINE_COMMIT: "false" })).toBe(false);
+    expect(effectiveSandboxScratchInstance({ scratchInstance: "basic" })).toBe("basic");
+    expect(effectiveSandboxScratchInstance({})).toBe("lite");
   });
 
   it("activates keepalive only for active windows and enforces extension & budget caps", () => {

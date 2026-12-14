@@ -15,7 +15,7 @@ import { layerfsMountProbeEnabled } from "../sandbox/startup";
 import { CreateResourceSchema, defaultSandboxId, ResourceIdSchema, SANDBOX_RESOURCE_LIMIT, WorkspaceStorageSchema } from "../sandbox/resources";
 import { CreateSchema as ScheduleCreateSchema, UpdateSchema as ScheduleUpdateSchema } from "../schedule/model";
 import { ToolPolicyConfigSchema } from "../auth/tool-policy";
-import { ModelSelectionSchema, OpsSettingsSchema, QQ_ID, SettingsSchema, type Settings } from "../settings";
+import { effectiveSandboxLifecyclePolicy, ModelSelectionSchema, OpsSettingsSchema, QQ_ID, SettingsSchema, type Settings } from "../settings";
 import { classifyError, createDiagRecord, logDiag, type DiagQuery, type DiagSubsystem } from "../shared/diagnostics";
 import { adminJson as json, adminPlain as plain, API_HEADERS, etagMatches, HttpError, readAdminBody } from "../shared/http";
 import { BodyLimitError, readBoundedBytes } from "../shared/http-body";
@@ -247,12 +247,16 @@ const ADMIN_ROUTES: AdminRoute[] = [
     const input = await body(request, Type.Object({ value: OpsSettingsSchema, expected: Type.String({ minLength: 1, maxLength: 100 }) }, strict), 1048576);
     const res = await env.REGISTRY.getByName("main").putOpsSettings(input.value, input.expected);
     if (res.ok) {
-      const ownerSb = env.SANDBOX.getByName("owner");
+      const prewarmOn = effectiveSandboxLifecyclePolicy(res.current.value, env).prewarm.enabled;
       const bg = (async () => {
-        await ownerSb.invalidateLifecyclePolicy().catch(() => {});
-        if (!res.current.value.sandbox?.prewarm.enabled) {
-          await ownerSb.cancelPrewarm().catch(() => {});
+        const listed = await env.CLOUDFLARE_WORKSPACE_RESOURCES?.getByName("owner").list("owner").catch(() => null);
+        const names = new Set<string>(["owner"]);
+        for (const r of listed?.resources ?? []) {
+          if (r.name) names.add(r.name);
         }
+        await Promise.allSettled([...names].map(name =>
+          env.SANDBOX.getByName(name).invalidateLifecyclePolicy({ cancelPrewarm: !prewarmOn }).catch(() => {}),
+        ));
       })();
       if (ctx) ctx.waitUntil(bg);
       else await bg;
@@ -336,7 +340,7 @@ const ADMIN_ROUTES: AdminRoute[] = [
     await threadView(env, t).markSandboxReclaimed(id).catch(() => {});
     return json({ deleted: true, id });
   } },
-  wsRoute("GET", "", async api => json(await api.summary())),
+  wsRoute("GET", "", async (api, c) => json(await api.summary({ includeStats: c.url.searchParams.get("stats") === "1" }))),
   wsRoute("GET", "/file", async (api, c) => {
     const f = await api.download({ key: c.url.searchParams.get("key") ?? "" });
     const inline = c.url.searchParams.get("inline") === "1";

@@ -1,4 +1,4 @@
-import { LAYERFS_COMMIT_STATUSES, parseCommitFailure, parseWorkspaceSetupFailure, type CommitFailure, type LayerfsCommitStatus, type LayerfsCommitTiming, type SandboxOpTiming, type WorkspaceSetupFailure } from "./client";
+import { LAYERFS_COMMIT_STATUSES, parseCommitFailure, parseWorkspaceSetupFailure, type CliSteps, type CommitFailure, type LayerfsCommitStatus, type LayerfsCommitTiming, type SandboxOpTiming, type SandboxResourceSnapshot, type WorkspaceSetupFailure } from "./client";
 import type { MountTiming } from "./mount-profile";
 
 export const layerfsMountProbeEnabled = (env: { PUBLIC_ORIGIN?: string; SANDBOX_COLD_TIMING?: string }) =>
@@ -12,6 +12,7 @@ export const MAX_WARM_BUCKET_SAMPLES = 128;
 export type LayerfsOperationKind = "exec" | "read" | "write" | "writeBytes" | "edit";
 export type WarmOperationGroup = "read" | "exec" | "mutate";
 export type LayerfsTimingPhase = "reset" | "credentials" | "mount" | "execute" | "commit";
+export type WorkspaceCommitMode = "inline" | "separate" | "skipped";
 
 export type ColdStart = {
   startedAt: number;
@@ -26,6 +27,7 @@ export type ColdStart = {
   failedAt?: LayerfsTimingPhase;
   commitStatus: LayerfsCommitStatus;
   committed: boolean;
+  commitMode?: WorkspaceCommitMode;
   samplingOverheadMs?: number;
 };
 
@@ -35,6 +37,7 @@ export type WarmOperationSample = {
   outcome: "ok" | "failed" | "unknown";
   commitStatus: LayerfsCommitStatus;
   committed: boolean;
+  commitMode?: WorkspaceCommitMode;
   totalMs: number;
   executeMs?: number;
   commitMs?: number;
@@ -44,10 +47,7 @@ export type WarmOperationSample = {
   samplingOverheadMs?: number;
 };
 
-const METRIC_KEYS = [
-  "totalMs",
-  "executeMs",
-  "commitMs",
+const BREAKDOWN_KEYS = [
   "containerMs",
   "execRequestMs",
   "ipcMs",
@@ -58,6 +58,22 @@ const METRIC_KEYS = [
   "ioMs",
   "cliMs",
   "daemonMs",
+  "dispatchMs",
+  "recordsMs",
+  "hostArgsMs",
+  "storeOpenMs",
+  "commitRpcMs",
+  "closeStoresMs",
+  "closeSessionsMs",
+  "cgroupMemKb",
+  "daemonRssKb",
+] as const;
+
+const METRIC_KEYS = [
+  "totalMs",
+  "executeMs",
+  "commitMs",
+  ...BREAKDOWN_KEYS,
   "overheadMs",
 ] as const;
 type MetricKey = typeof METRIC_KEYS[number];
@@ -96,6 +112,8 @@ export type LayerfsWarmSummary = {
   byOperation: Partial<Record<WarmOperationGroup, WarmGroupSummary>>;
   byCommitStatus: Partial<Record<LayerfsCommitStatus, WarmGroupSummary>>;
   samplingOverheadMs?: PercentileStats;
+  commitModes?: Record<WorkspaceCommitMode, number>;
+  lastResources?: SandboxResourceSnapshot;
   lastSample?: WarmOperationSample;
 };
 
@@ -117,6 +135,8 @@ export type LayerfsTimingState = {
   lastColdStart?: ColdStart;
   warmTotalOps: number;
   warmCommitCounts: Record<LayerfsCommitStatus, number>;
+  warmCommitModes?: Record<WorkspaceCommitMode, number>;
+  lastResources?: SandboxResourceSnapshot;
   buckets: Record<string, WarmBucket>;
   lastWarmSample?: WarmOperationSample;
 };
@@ -125,6 +145,10 @@ const roundMs = (n: number): number => Math.max(0, Math.round(n * 100) / 100);
 const emptyCommitCounts = (): Record<LayerfsCommitStatus, number> => ({
   committed: 0, unchanged: 0, skipped: 0, failed: 0, unknown: 0,
 });
+const emptyCommitModes = (): Record<WorkspaceCommitMode, number> => ({
+  inline: 0, separate: 0, skipped: 0,
+});
+const COMMIT_MODES = ["inline", "separate", "skipped"] as const;
 export const operationGroupFor = (op: LayerfsOperationKind): WarmOperationGroup =>
   op === "read" ? "read" : op === "exec" ? "exec" : "mutate";
 
@@ -162,6 +186,27 @@ export function parseLayerfsTimingState(raw: string | null | undefined): Layerfs
     };
     copyCounts(rec.coldCommitCounts, base.coldCommitCounts);
     copyCounts(rec.warmCommitCounts, base.warmCommitCounts);
+    if (rec.warmCommitModes && typeof rec.warmCommitModes === "object" && !Array.isArray(rec.warmCommitModes)) {
+      const modes = emptyCommitModes();
+      let hasAny = false;
+      for (const mode of COMMIT_MODES) {
+        const val = (rec.warmCommitModes as Record<string, unknown>)[mode];
+        if (typeof val === "number" && Number.isInteger(val) && val >= 0) {
+          modes[mode] = val;
+          hasAny = true;
+        }
+      }
+      if (hasAny) base.warmCommitModes = modes;
+    }
+    if (rec.lastResources && typeof rec.lastResources === "object" && !Array.isArray(rec.lastResources)) {
+      const cleanRes: SandboxResourceSnapshot = {};
+      for (const [k, v] of Object.entries(rec.lastResources as Record<string, unknown>)) {
+        if (typeof v === "number" && Number.isFinite(v) && v >= 0) {
+          (cleanRes as Record<string, number>)[k] = v;
+        }
+      }
+      if (Object.keys(cleanRes).length) base.lastResources = cleanRes;
+    }
     if (rec.lastColdStart && typeof rec.lastColdStart === "object" && !Array.isArray(rec.lastColdStart)) {
       const cold = { ...(rec.lastColdStart as ColdStart) };
       if (cold.setupFailure !== undefined) {
@@ -211,6 +256,8 @@ export function parseLayerfsTimingState(raw: string | null | undefined): Layerfs
 function toCompactSample(sample: WarmOperationSample): CompactSample {
   const exec = sample.executeDetail;
   const commit = sample.commitDetail;
+  const steps: CliSteps | undefined = commit?.cliSteps;
+  const res: SandboxResourceSnapshot | undefined = commit?.resources ?? exec?.resources;
   const pick = (v?: number) => typeof v === "number" && Number.isFinite(v) && v >= 0 ? roundMs(v) : undefined;
   const add = (a?: number, b?: number) => a === undefined && b === undefined ? undefined : roundMs((a ?? 0) + (b ?? 0));
   const raw: CompactSample = {
@@ -227,7 +274,18 @@ function toCompactSample(sample: WarmOperationSample): CompactSample {
     ioMs: pick(exec?.ioMs),
     cliMs: pick(commit?.cliMs),
     daemonMs: pick(commit?.daemonMs),
-    overheadMs: pick(sample.samplingOverheadMs),
+    dispatchMs: pick(steps?.dispatchMs),
+    recordsMs: pick(steps?.recordsMs),
+    hostArgsMs: pick(steps?.hostArgsMs),
+    storeOpenMs: pick(steps?.storeOpenMs),
+    commitRpcMs: pick(steps?.commitRpcMs),
+    closeStoresMs: pick(steps?.closeStoresMs),
+    closeSessionsMs: pick(steps?.closeSessionsMs),
+    cgroupMemKb: res?.cgroupMemoryBytes !== undefined ? Math.round(res.cgroupMemoryBytes / 1024) : undefined,
+    daemonRssKb: pick(res?.daemonRssKb),
+    overheadMs: pick(sample.samplingOverheadMs !== undefined || commit?.traceReadMs !== undefined
+      ? (sample.samplingOverheadMs ?? 0) + (commit?.traceReadMs ?? 0)
+      : undefined),
   };
   const compact: CompactSample = {};
   for (const key of METRIC_KEYS) {
@@ -241,6 +299,8 @@ export function recordColdSample(state: LayerfsTimingState, sample: ColdStart): 
   state.coldStarts += 1;
   state.coldCommitCounts[sample.commitStatus] = (state.coldCommitCounts[sample.commitStatus] ?? 0) + 1;
   state.lastColdStart = sample;
+  const res = sample.commitDetail?.resources ?? sample.executeDetail?.resources;
+  if (res) state.lastResources = res;
   state.updatedAt = Math.max(state.updatedAt ?? 0, sample.startedAt);
 }
 
@@ -265,6 +325,12 @@ export function recordWarmSample(state: LayerfsTimingState, sample: WarmOperatio
   }
   state.warmTotalOps += 1;
   state.warmCommitCounts[sample.commitStatus] = (state.warmCommitCounts[sample.commitStatus] ?? 0) + 1;
+  if (sample.commitMode) {
+    state.warmCommitModes ??= emptyCommitModes();
+    state.warmCommitModes[sample.commitMode] = (state.warmCommitModes[sample.commitMode] ?? 0) + 1;
+  }
+  const res = sample.commitDetail?.resources ?? sample.executeDetail?.resources;
+  if (res) state.lastResources = res;
   state.lastWarmSample = sample;
   state.updatedAt = Math.max(state.updatedAt ?? 0, sample.startedAt);
 }
@@ -293,21 +359,9 @@ function summarizeBucketList(buckets: WarmBucket[]): WarmGroupSummary | undefine
   let windowCount = 0;
   let failedCount = 0;
   const commitCounts = emptyCommitCounts();
-  const valuesByMetric: Record<MetricKey, number[]> = {
-    totalMs: [], executeMs: [], commitMs: [], containerMs: [], execRequestMs: [],
-    ipcMs: [], startupMs: [], helperMs: [], commandMs: [], resolveMs: [], ioMs: [],
-    cliMs: [], daemonMs: [], overheadMs: [],
-  };
-  const sumsByMetric: Record<MetricKey, number> = {
-    totalMs: 0, executeMs: 0, commitMs: 0, containerMs: 0, execRequestMs: 0,
-    ipcMs: 0, startupMs: 0, helperMs: 0, commandMs: 0, resolveMs: 0, ioMs: 0,
-    cliMs: 0, daemonMs: 0, overheadMs: 0,
-  };
-  const countsByMetric: Record<MetricKey, number> = {
-    totalMs: 0, executeMs: 0, commitMs: 0, containerMs: 0, execRequestMs: 0,
-    ipcMs: 0, startupMs: 0, helperMs: 0, commandMs: 0, resolveMs: 0, ioMs: 0,
-    cliMs: 0, daemonMs: 0, overheadMs: 0,
-  };
+  const valuesByMetric = Object.fromEntries(METRIC_KEYS.map(k => [k, [] as number[]])) as Record<MetricKey, number[]>;
+  const sumsByMetric = Object.fromEntries(METRIC_KEYS.map(k => [k, 0])) as Record<MetricKey, number>;
+  const countsByMetric = Object.fromEntries(METRIC_KEYS.map(k => [k, 0])) as Record<MetricKey, number>;
 
   for (const b of buckets) {
     count += b.count;
@@ -330,9 +384,8 @@ function summarizeBucketList(buckets: WarmBucket[]): WarmGroupSummary | undefine
   if (!totalStats) return undefined;
   const executeStats = computePercentiles(valuesByMetric.executeMs, countsByMetric.executeMs, sumsByMetric.executeMs);
   const commitStats = computePercentiles(valuesByMetric.commitMs, countsByMetric.commitMs, sumsByMetric.commitMs);
-  const breakdownKeys = ["containerMs", "execRequestMs", "ipcMs", "startupMs", "helperMs", "commandMs", "resolveMs", "ioMs", "cliMs", "daemonMs"] as const;
   const breakdown: WarmBreakdownStats = {};
-  for (const key of breakdownKeys) {
+  for (const key of BREAKDOWN_KEYS) {
     const stats = computePercentiles(valuesByMetric[key], countsByMetric[key], sumsByMetric[key]);
     if (stats) breakdown[key] = stats;
   }
@@ -373,6 +426,7 @@ export function summarizeWarmTiming(state: LayerfsTimingState): LayerfsWarmSumma
     }
   }
   const samplingOverheadMs = computePercentiles(overheadValues, overheadCount, overheadSum);
+  const hasCommitModes = state.warmCommitModes && COMMIT_MODES.some(m => (state.warmCommitModes![m] ?? 0) > 0);
   return {
     updatedAt: state.updatedAt,
     windowSize: MAX_WARM_BUCKET_SAMPLES,
@@ -383,6 +437,8 @@ export function summarizeWarmTiming(state: LayerfsTimingState): LayerfsWarmSumma
     byOperation,
     byCommitStatus,
     ...(samplingOverheadMs ? { samplingOverheadMs } : {}),
+    ...(hasCommitModes ? { commitModes: { ...state.warmCommitModes! } } : {}),
+    ...(state.lastResources ? { lastResources: state.lastResources } : {}),
     ...(state.lastWarmSample ? { lastSample: state.lastWarmSample } : {}),
   };
 }
@@ -401,6 +457,7 @@ export class LayerfsOpTimer {
   failedAt?: LayerfsTimingPhase;
   outcome: "ok" | "failed" | "unknown" = "ok";
   commitStatus: LayerfsCommitStatus = "skipped";
+  commitMode?: WorkspaceCommitMode;
 
   constructor(startedAt: number, operation: LayerfsOperationKind, cold: boolean) {
     this.startedAt = startedAt;
@@ -434,6 +491,7 @@ export class LayerfsOpTimer {
       ...(this.failedAt ? { failedAt: this.failedAt } : {}),
       commitStatus: this.commitStatus,
       committed: this.commitStatus === "committed",
+      ...(this.commitMode ? { commitMode: this.commitMode } : {}),
       ...(samplingOverheadMs !== undefined ? { samplingOverheadMs: roundMs(samplingOverheadMs) } : {}),
     };
   }
@@ -445,6 +503,7 @@ export class LayerfsOpTimer {
       outcome: this.outcome,
       commitStatus: this.commitStatus,
       committed: this.commitStatus === "committed",
+      ...(this.commitMode ? { commitMode: this.commitMode } : {}),
       totalMs: roundMs(Math.max(0, Date.now() - this.startedAt)),
       ...(this.phases.execute !== undefined ? { executeMs: this.phases.execute } : {}),
       ...(this.phases.commit !== undefined ? { commitMs: this.phases.commit } : {}),

@@ -3,7 +3,7 @@ import { FILE_MAX_BYTES } from "../media/model";
 import { scopePrefix } from "../media/repository";
 import { classifyError } from "../shared/diagnostics";
 import { sha256Hex } from "../shared/hash";
-import { commitFailureDiagDetail, extractCommitFailure, extractWorkspaceSetupFailure, isLoggableSandboxFailure, isUnexpectedSandboxFailure, OUT_ROOT, relativeSandboxPath, SandboxError, sandboxFailure, sandboxPath, SCRATCH_ROOT, WORKSPACE_ROOT, workspaceRootFor, workspaceSetupDiagDetail, type AbortExecResult, type CancelConfirmation, type CommitFailure, type ExecResult, type ExportedOutput, type FileEdit, type InlineLayerfsCommit, type LayerfsMountConfig, type ReadResult, type SandboxClient, type SandboxFailure, type ScratchStamp, type SkillDirPackage, type WorkspaceCancelStage, type WorkspaceCancelStatus, type WorkspaceCancelSummary, type WorkspaceOperationCancellation, type WorkspaceStorageKind } from "./client";
+import { commitFailureDiagDetail, extractCommitFailure, extractWorkspaceSetupFailure, isLoggableSandboxFailure, isUnexpectedSandboxFailure, OUT_ROOT, relativeSandboxPath, SandboxError, sandboxFailure, sandboxPath, SCRATCH_ROOT, WORKSPACE_ROOT, workspaceRootFor, workspaceSetupDiagDetail, type AbortExecResult, type CancelConfirmation, type CommitFailure, type ExecResult, type ExportedOutput, type FileEdit, type InlineLayerfsCommit, type LayerfsMountConfig, type ReadResult, type SandboxClient, type SandboxFailure, type SandboxResourceSnapshot, type ScratchStamp, type SkillDirPackage, type WorkspaceCancelStage, type WorkspaceCancelStatus, type WorkspaceCancelSummary, type WorkspaceOperationCancellation, type WorkspaceStorageKind } from "./client";
 import { LayerfsOpTimer, parseLayerfsTimingState, recordColdSample, recordWarmSample, summarizeWarmTiming, type ColdStart, type LayerfsTimingState, type LayerfsWarmSummary, type WarmOperationSample } from "./startup";
 import { workspaceQueueWaitMs, WorkspaceTimingTracker, type WorkspaceRunTiming, type WorkspaceTimingSummary } from "./timing";
 
@@ -88,6 +88,7 @@ export class WorkspaceManager {
     timingTableEnabled?: boolean;
     storageMode?(): WorkspaceStorageKind;
     timingEnabled?(): boolean;
+    inlineCommitEnabled?(): boolean | Promise<boolean>;
     onColdStart?(sample: ColdStart): void;
     onWarmSample?(sample: WarmOperationSample): void;
     queueWarnMs?: number;
@@ -252,14 +253,19 @@ export class WorkspaceManager {
     this.ensureTables();
     this.deps.storage.sql.exec("DELETE FROM workspace_layerfs_timing WHERE id=1");
   }
-  layerfsTiming(): { lastColdStart?: ColdStart; warm?: LayerfsWarmSummary } {
-    if (this.mode() !== "layerfs") return {};
+  workspaceTiming(): { lastColdStart?: ColdStart; warm?: LayerfsWarmSummary } {
     const state = this.loadTimingState();
     const warm = summarizeWarmTiming(state);
     return {
       ...(state.lastColdStart ? { lastColdStart: state.lastColdStart } : {}),
       ...(warm ? { warm } : {}),
     };
+  }
+  layerfsTiming(): { lastColdStart?: ColdStart; warm?: LayerfsWarmSummary } {
+    return this.mode() === "layerfs" ? this.workspaceTiming() : {};
+  }
+  latestResources(): SandboxResourceSnapshot | undefined {
+    return this.loadTimingState().lastResources;
   }
   private parseAbortedMeta(raw: string | null): { stage: "queued" | "setup" | "executing"; confirmation: CancelConfirmation; mayHaveSideEffects: boolean } {
     if (!raw) return { stage: "executing", confirmation: "confirmed", mayHaveSideEffects: false };
@@ -436,6 +442,8 @@ export class WorkspaceManager {
           this.mountedCredsExpiresAt = typeof expiresAt === "number" ? expiresAt : null;
         }
         await this.deps.onLayerfsInitialized?.();
+      } else if (timer) {
+        await timer.measure("mount", () => this.restoreScratchOnBoot());
       } else {
         await this.restoreScratchOnBoot();
       }
@@ -671,7 +679,7 @@ export class WorkspaceManager {
     void this.serialQueued(async ({ enqueuedAt, queueMs, queuedAhead }) => {
       this.pendingOps.delete(pending);
       let timer: LayerfsOpTimer | undefined;
-      const startTimer = () => timingEnabled && mode === "layerfs"
+      const startTimer = () => timingEnabled
         ? new LayerfsOpTimer(enqueuedAt, input.operation.kind, !(this.hydrated && this.deps.runtimeReady()))
         : undefined;
       let stage: "setup" | "read" | "execute" | "persist" = "setup";
@@ -798,16 +806,17 @@ export class WorkspaceManager {
           try {
             const result = await runExecute(timer, input.operationId, active.abortController.signal);
             if (active.abortRequested || this.isCancelledOp(input.operationId)) {
-              if (timer) { timer.outcome = "failed"; timer.commitStatus = "skipped"; }
+              if (timer) { timer.outcome = "failed"; timer.commitStatus = "skipped"; timer.commitMode = "skipped"; }
               return finalize({ status: "aborted", operationId: input.operationId, stage: "executing", confirmation: "confirmed", mayHaveSideEffects: false });
             }
+            if (timer) timer.commitMode = "skipped";
             return finalize({ status: "committed", result });
           } catch (error) {
             if (active.abortRequested || this.isCancelledOp(input.operationId)) {
-              if (timer) { timer.outcome = "failed"; timer.commitStatus = "skipped"; }
+              if (timer) { timer.outcome = "failed"; timer.commitStatus = "skipped"; timer.commitMode = "skipped"; }
               return finalize({ status: "aborted", operationId: input.operationId, stage: "executing", confirmation: "confirmed", mayHaveSideEffects: false });
             }
-            if (timer) timer.outcome = "failed";
+            if (timer) { timer.outcome = "failed"; timer.commitMode = "skipped"; }
             opFailed = isUnexpectedSandboxFailure(sandboxFailure(error));
             throw error;
           }
@@ -826,7 +835,9 @@ export class WorkspaceManager {
         let inlineCommitMs = 0;
         const isReadOnly = Boolean(this.deps.readOnly?.());
         const commitMsg = `op:${input.operationId.slice(0, 64)}`;
-        const execCommit = !isReadOnly && input.operation.kind === "exec" && this.mode() === "layerfs"
+        const useInlineCommit = !isReadOnly && input.operation.kind === "exec" && mode === "layerfs"
+          && (this.deps.inlineCommitEnabled ? await this.deps.inlineCommitEnabled() : true);
+        const execCommit = useInlineCommit
           ? { layerfsCommitMessage: commitMsg, onLayerfsCommit: (commit: InlineLayerfsCommit) => { inlineCommit = commit; } }
           : undefined;
         let commitStartedAt = 0;
@@ -866,6 +877,7 @@ export class WorkspaceManager {
           const execAborted = input.operation.kind === "exec" && "stdout" in rawResult && (rawResult.timedOut || rawResult.aborted || rawResult.code === null);
           const inlineScratch = input.operation.kind === "exec" && "stdout" in rawResult ? rawResult.scratch : undefined;
           if (execAborted) {
+            if (timer) timer.commitMode = "skipped";
             this.clearRuntimeState();
             await this.deps.resetRuntime().catch(() => {});
           } else {
@@ -880,6 +892,7 @@ export class WorkspaceManager {
                   timer.phases.execute = Math.max(0, Math.round((combinedMs - phaseCommitMs) * 100) / 100);
                   timer.phases.commit = phaseCommitMs;
                   timer.commitStatus = inlineCommit.status;
+                  timer.commitMode = "inline";
                   if (inlineCommit.timing) timer.commitDetail = inlineCommit.timing;
                   if (inlineCommit.kind === "error") timer.failedAt = "commit";
                 }
@@ -896,12 +909,13 @@ export class WorkspaceManager {
                   throw normalized.error;
                 }
               } else if (isReadOnly) {
-                if (timer) timer.commitStatus = "skipped";
+                if (timer) { timer.commitStatus = "skipped"; timer.commitMode = "skipped"; }
               } else if (input.operation.kind === "exec" || isUnderRoot(this.resolvePath(input.operation.path), this.rootPath())) {
                 if (this.deps.runtime.layerfsCommit) {
                   const commitStarted = Date.now();
                   try {
                     if (timer) {
+                      timer.commitMode = "separate";
                       const commitRes = await timer.measure("commit", () => this.deps.runtime.layerfsCommit!(commitMsg, { timing: true }));
                       timer.commitStatus = commitRes.status ?? (commitRes.committed ? "committed" : "unchanged");
                       if (commitRes.timing) timer.commitDetail = commitRes.timing;
@@ -917,9 +931,27 @@ export class WorkspaceManager {
                     throw normalized.error;
                   }
                 }
+              } else if (timer) {
+                timer.commitMode = "skipped";
               }
             } else if ((input.operation.kind === "exec" && inlineScratch) || (input.operation.kind !== "exec" && isScratchPath(this.resolvePath(input.operation.path)))) {
-              pendingScratch = await this.prepareScratchSync(inlineScratch);
+              pendingScratch = timer
+                ? await timer.measure("commit", () => this.prepareScratchSync(inlineScratch))
+                : await this.prepareScratchSync(inlineScratch);
+              if (timer) {
+                if (pendingScratch.kind === "replace" || pendingScratch.kind === "delete") {
+                  timer.commitStatus = "committed";
+                  timer.commitMode = "separate";
+                } else if (pendingScratch.kind === "touch" || (pendingScratch.kind === "noop" && this.deps.runtime.backupScratch)) {
+                  timer.commitStatus = "unchanged";
+                  timer.commitMode = inlineScratch ? "inline" : "separate";
+                } else {
+                  timer.commitStatus = "skipped";
+                  timer.commitMode = "skipped";
+                }
+              }
+            } else if (timer) {
+              timer.commitMode = "skipped";
             }
           }
           if (await this.deps.storage.get<number>(this.epochKey()) !== epoch) throw new Error("workspace_conflict");
@@ -950,7 +982,10 @@ export class WorkspaceManager {
           this.clearRuntimeState();
           const code = error instanceof Error ? error.message : "sandbox_error";
           if ((!executed && code === "sandbox_unavailable" && input.operation.kind === "exec") || (executed && code === "operation_unknown")) {
-            if (timer) timer.outcome = "unknown";
+            if (timer) {
+              timer.outcome = "unknown";
+              if (executed && stage === "persist" && timer.commitStatus === "skipped") timer.commitStatus = "unknown";
+            }
             this.diagUnexpected(executed ? "persist" : "execute", input.operation.kind, error, "operation_unknown");
             diagnosedError = error;
             stage = "persist";
@@ -961,7 +996,10 @@ export class WorkspaceManager {
             if (executed && commitStartedAt > 0) commitMs = Math.max(0, Date.now() - commitStartedAt) + inlineCommitMs;
             return finalize({ status: "unknown", operationId: input.operationId, ...(unknownIssues !== undefined ? { issues: unknownIssues } : {}) });
           }
-          if (timer) timer.outcome = "failed";
+          if (timer) {
+            timer.outcome = "failed";
+            if (executed && stage === "persist" && timer.commitStatus === "skipped") timer.commitStatus = "failed";
+          }
           const passthrough = ["workspace_quota", "blob_corrupt", "workspace_conflict", "output_limit", "path_denied"];
           const failure = { fingerprint, state: "failed", error: executed && !passthrough.includes(code) ? "persistence_failed" : code, ...(error instanceof SandboxError && error.issues !== undefined ? { issues: error.issues } : {}) } satisfies OperationRecord;
           const failureCode = sandboxFailure(new Error(failure.error));

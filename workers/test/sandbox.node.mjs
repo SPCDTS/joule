@@ -6,7 +6,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, symlinkSyn
 import path from "node:path";
 import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
-import { classifyLayerfsCommit, classifyLayerfsCommitFailure, createSandboxRuntime, extractLayerfsCommitTiming, layerfsLaunch, resolveInside, tailCollector, OUTPUT_CAP } from "../sandbox/runtime.mjs";
+import { classifyLayerfsCommit, classifyLayerfsCommitFailure, collectResourceSnapshot, createSandboxRuntime, extractLayerfsCommitTiming, layerfsLaunch, parseLayerfsTraceSteps, parseSandboxDaemonStats, resolveInside, tailCollector, OUTPUT_CAP } from "../sandbox/runtime.mjs";
 import { workspaceControl } from "../sandbox/workspace.mjs";
 
 const base = realpathSync(mkdtempSync(path.join(tmpdir(), "sandbox-node-")));
@@ -1356,4 +1356,159 @@ test("layerfs multi-mount reuse, branch fork/diff/merge/publish/remove, remount,
   });
   void origExec;
   rmSync(mBase, { recursive: true, force: true });
+});
+
+test("runtime collects CLI step traces numerically, cleans temp trace files, collects cgroup/daemon proc resources, and parses daemon stats safely", async () => {
+  const tBase = realpathSync(mkdtempSync(path.join(tmpdir(), "sandbox-trace-")));
+  const cgDir = path.join(tBase, "cgroup");
+  const pDir = path.join(tBase, "proc");
+  const lfsDir = path.join(tBase, "lfs");
+  const dRoot = path.join(lfsDir, "sandbox", "linux-host", "daemon");
+  const traceSeenFile = path.join(tBase, "seen-traces.txt");
+  const fakeJs = path.join(tBase, "fake-lfs.mjs");
+  const fakeBin = path.join(tBase, "fake-lfs");
+  try {
+    mkdirSync(cgDir, { recursive: true });
+    mkdirSync(path.join(pDir, "777"), { recursive: true });
+    mkdirSync(path.join(dRoot, "inst-1"), { recursive: true });
+    mkdirSync(path.join(tBase, "ws"), { recursive: true });
+    writeFileSync(path.join(cgDir, "memory.current"), String(64 * 1024 * 1024));
+    writeFileSync(path.join(cgDir, "memory.peak"), String(96 * 1024 * 1024));
+    writeFileSync(path.join(cgDir, "memory.max"), String(1024 * 1024 * 1024));
+    writeFileSync(path.join(cgDir, "pids.current"), "5");
+    writeFileSync(path.join(cgDir, "cpu.stat"), "usage_usec 25000\nuser_usec 15000\nsystem_usec 10000\nnr_throttled 2\nthrottled_usec 4000\n");
+    writeFileSync(path.join(dRoot, "inst-1", "record.json"), JSON.stringify({ pid: 777 }));
+    writeFileSync(path.join(pDir, "777", "stat"), "777 (layerfs-daemon) S 1 777 777 0 -1 0 0 0 0 0 12 3 0 0 20 0 4 0 100 0 0");
+    writeFileSync(path.join(pDir, "777", "status"), "Name:\tlayerfs-daemon\nVmHWM:\t   24576 kB\nVmRSS:\t   18432 kB\nThreads:\t4\n");
+
+    const parsedSteps = parseLayerfsTraceSteps(
+      [
+        JSON.stringify({ event: "step", op: "workspace.commit", step: "dispatch", us: 1200, secret: "https://user:pass@evil.test/bucket" }),
+        JSON.stringify({ event: "step", op: "workspace.commit", step: "records", us: 800 }),
+        JSON.stringify({ event: "step", op: "workspace.commit", step: "host_args", us: 400 }),
+        JSON.stringify({ event: "step", op: "workspace.commit", step: "store_open", us: 5600 }),
+        JSON.stringify({ event: "step", op: "close", step: "stores", us: 1000 }),
+        JSON.stringify({ event: "step", op: "close", step: "sessions", us: 2500 }),
+        "not-json https://secret-token@evil.test",
+      ].join("\n"),
+      30,
+    );
+    assert.deepEqual(parsedSteps, {
+      dispatchMs: 1.2,
+      recordsMs: 0.8,
+      hostArgsMs: 0.4,
+      storeOpenMs: 5.6,
+      closeStoresMs: 1,
+      closeSessionsMs: 2.5,
+      commitRpcMs: 18.5,
+    });
+    assert.equal(JSON.stringify(parsedSteps).includes("evil.test"), false);
+
+    const directSnap = collectResourceSnapshot({ includeDaemon: true, cgroupDir: cgDir, procDir: pDir, daemonRoot: dRoot });
+    assert.equal(directSnap?.cgroupMemoryBytes, 64 * 1024 * 1024);
+    assert.equal(directSnap?.cgroupMemoryLimitBytes, 1024 * 1024 * 1024);
+    assert.equal(directSnap?.cgroupNrThrottled, 2);
+    assert.equal(directSnap?.daemonPid, 777);
+    assert.equal(directSnap?.daemonRssKb, 18432);
+    assert.equal(directSnap?.daemonHwmKb, 24576);
+    assert.equal(directSnap?.daemonThreads, 4);
+    assert.equal(directSnap?.daemonCpuMs, 150);
+
+    const parsedDaemonStats = parseSandboxDaemonStats({
+      stats: {
+        daemon: { pid: 777, started_at: "2026-12-14T10:00:00Z", binary_path: "/usr/local/bin/secret" },
+        daemon_capacity: { admission: { pool_vacant: 7, pool_running: 1, reserved_vacant: 2, reserved_running: 0 }, retained: ["w1"] },
+        workspaces: [{ workspace: "/workspace/secret", overlay_bytes: 4096 }],
+      },
+    });
+    assert.equal(parsedDaemonStats?.daemonPid, 777);
+    assert.equal(parsedDaemonStats?.poolVacant, 7);
+    assert.equal(parsedDaemonStats?.poolRunning, 1);
+    assert.equal(parsedDaemonStats?.retainedCount, 1);
+    assert.equal(parsedDaemonStats?.overlayBytes, 4096);
+    assert.equal(JSON.stringify(parsedDaemonStats).includes("secret"), false);
+
+    writeFileSync(fakeJs, `
+import { appendFileSync } from "node:fs";
+const args = process.argv.slice(2);
+if (args[0] === "sandbox" && args[1] === "get") {
+  process.stdout.write(JSON.stringify({ stats: { daemon: { pid: 777 }, daemon_capacity: { admission: { pool_vacant: 8, pool_running: 1 } }, workspaces: [{ overlay_bytes: 1024 }] } }));
+  process.exit(0);
+}
+if (process.env.LAYERFS_TRACE) {
+  appendFileSync(${JSON.stringify(traceSeenFile)}, process.env.LAYERFS_TRACE + "\\n");
+  if (process.env.LAYERFS_TRACE_STEP === "1") {
+    appendFileSync(process.env.LAYERFS_TRACE, [
+      JSON.stringify({ event: "step", op: "workspace.commit", step: "dispatch", us: 1000, path: "https://secret@evil.test/p" }),
+      JSON.stringify({ event: "step", op: "workspace.commit", step: "store_open", us: 4000 }),
+      JSON.stringify({ event: "step", op: "close", step: "sessions", us: 2000 }),
+    ].join("\\n") + "\\n");
+  }
+} else {
+  appendFileSync(${JSON.stringify(traceSeenFile)}, "NO_TRACE\\n");
+}
+process.stdout.write(JSON.stringify({ commit: "c_trace_1", unchanged: true, outcome: "unchanged" }));
+`);
+    writeFileSync(fakeBin, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(fakeJs)} "$@"\n`);
+    chmodSync(fakeBin, 0o755);
+
+    const rt = createSandboxRuntime({
+      scratchRoot: path.join(tBase, "ws"),
+      exportOutRoot,
+      stateRoot,
+      skillOutRoot,
+      layerfs: true,
+      layerfsRoot: lfsDir,
+      layerfsBin: fakeBin,
+      workspaceMountRoot: path.join(tBase, "ws"),
+      fuseDevicePath: "",
+      isWorkspaceMounted: () => true,
+      shell,
+      cgroupDir: cgDir,
+      procDir: pDir,
+      daemonRoot: dRoot,
+      env: process.platform === "win32" ? { PATH: "/usr/bin:/bin" } : {},
+    });
+
+    const untraced = await rt.layerfsCommit({ message: "op:untraced", timing: false });
+    assert.equal(untraced.status, "unchanged");
+    assert.equal(untraced.timing, undefined);
+
+    const traced = await rt.layerfsCommit({ message: "op:traced", timing: true });
+    assert.equal(traced.status, "unchanged");
+    assert.ok(traced.timing?.cliSteps?.storeOpenMs === 4);
+    assert.ok(traced.timing?.cliSteps?.closeSessionsMs === 2);
+    assert.ok(typeof traced.timing?.traceReadMs === "number");
+    assert.equal(traced.timing?.resources?.daemonRssKb, 18432);
+    assert.equal(JSON.stringify(traced).includes("evil.test"), false);
+    assert.equal(JSON.stringify(traced).includes(".lfs-trace-"), false);
+
+    const seen = readFileSync(traceSeenFile, "utf8").trim().split("\n");
+    assert.equal(seen[0], "NO_TRACE");
+    assert.equal(existsSync(seen[1]), false);
+
+    const statsRes = await rt.sandboxStats();
+    assert.equal(statsRes.stats?.poolVacant, 8);
+    assert.equal(statsRes.stats?.overlayBytes, 1024);
+    assert.equal(statsRes.resources?.cgroupMemoryLimitBytes, 1024 * 1024 * 1024);
+
+    // Scratch exec also attaches container/cgroup resource telemetry when timing=true
+    const scratchRt = createSandboxRuntime({
+      scratchRoot: path.join(tBase, "ws"),
+      exportOutRoot,
+      stateRoot,
+      skillOutRoot,
+      layerfs: false,
+      shell,
+      cgroupDir: cgDir,
+      procDir: pDir,
+      env: process.platform === "win32" ? { PATH: "/usr/bin:/bin" } : {},
+    });
+    const scratchExec = await scratchRt.exec({ command: "printf ok", timing: true });
+    assert.equal(scratchExec.code, 0);
+    assert.equal(scratchExec.timing?.resources?.cgroupMemoryBytes, 64 * 1024 * 1024);
+    assert.equal(scratchExec.timing?.resources?.daemonPid, undefined);
+  } finally {
+    rmSync(tBase, { recursive: true, force: true });
+  }
 });

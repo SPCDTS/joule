@@ -130,6 +130,8 @@ export interface MaintenanceOverride { rawDays?: number; rawHardMaxDays?: number
 export interface SandboxLifecyclePolicy {
   keepalive: { enabled: boolean; idleMs: number; activeWindowMs: number; minRecentOps: number; maxConsecutiveExtensions: number; maxExtraRuntimeMs: number; storageScope: "all" | "layerfs" };
   prewarm: { enabled: boolean; idleMs: number; credentialTtlMs: number; maxConcurrency: number; cooldownMs: number; maxExtraRuntimeMs: number; recentWindowMs: number; storageScope: "all" | "layerfs" };
+  inlineCommit?: boolean;
+  scratchInstance?: "lite" | "basic";
 }
 export interface SandboxLifecycleSnapshot {
   phase: "stopped" | "unavailable" | "running_base" | "running_keepalive" | "running_prewarmed";
@@ -187,7 +189,46 @@ export interface DeliveryItem { id: string; createdAt: number; state: string; me
 export interface WorkspaceObject { key: string; bytes: number; uploadedAt: number }
 export type LayerfsCommitStatus = "committed" | "unchanged" | "skipped" | "failed" | "unknown";
 export interface LayerfsPercentileStats { count: number; windowCount: number; p50: number; p95: number; min: number; max: number; avg: number }
-export interface LayerfsOpDetailView { containerMs?: number; execRequestMs?: number; ipcMs?: number; startupMs?: number; helperMs?: number; commandMs?: number; resolveMs?: number; ioMs?: number; cliMs?: number; daemonMs?: number }
+export interface SandboxCliStepsView { dispatchMs?: number; recordsMs?: number; hostArgsMs?: number; storeOpenMs?: number; commitRpcMs?: number; closeStoresMs?: number; closeSessionsMs?: number }
+export interface SandboxResourceSnapshotView {
+  capturedAt?: number;
+  helperUserCpuMs?: number;
+  helperSysCpuMs?: number;
+  helperMaxRssKb?: number;
+  cgroupMemoryBytes?: number;
+  cgroupMemoryPeakBytes?: number;
+  cgroupMemoryLimitBytes?: number;
+  cgroupCpuUsageMs?: number;
+  cgroupCpuUserMs?: number;
+  cgroupCpuSysMs?: number;
+  cgroupNrThrottled?: number;
+  cgroupThrottledMs?: number;
+  cgroupPidsCurrent?: number;
+  daemonPid?: number;
+  daemonRssKb?: number;
+  daemonHwmKb?: number;
+  daemonThreads?: number;
+  daemonCpuMs?: number;
+}
+export interface SandboxDaemonStatsView {
+  daemonPid?: number;
+  daemonStartedAt?: number;
+  poolVacant?: number;
+  poolRunning?: number;
+  reservedVacant?: number;
+  reservedRunning?: number;
+  retainedCount?: number;
+  overlayBytes?: number;
+  sampledAt: number;
+}
+export interface WorkspaceInstanceView {
+  active: "lite" | "basic" | null;
+  configured: "lite" | "basic";
+  configuredScratch: "lite" | "basic";
+  inlineCommit: boolean;
+  restartRequired: boolean;
+}
+export interface LayerfsOpDetailView { containerMs?: number; execRequestMs?: number; ipcMs?: number; startupMs?: number; helperMs?: number; commandMs?: number; resolveMs?: number; ioMs?: number; cliMs?: number; daemonMs?: number; cliSteps?: SandboxCliStepsView; traceReadMs?: number; resources?: SandboxResourceSnapshotView }
 export interface LayerfsCommitFailureView { stage: string; errorClass: string; cliCode?: string; cliPhase?: string; attempted?: boolean; oomKilled?: boolean; exitCode?: number; signal?: string; quotaRejected?: number; ms: number }
 export interface LayerfsColdStartView {
   startedAt: number; operation: string; totalMs: number; phases: Record<string, number>;
@@ -195,12 +236,16 @@ export interface LayerfsColdStartView {
   executeDetail?: LayerfsOpDetailView; commitDetail?: LayerfsOpDetailView;
   setupFailure?: { failedStep: string; lastCompletedStep: string; errorClass: string; connectionStep?: string; exitCode?: number; signal?: string; ms: number };
   commitFailure?: LayerfsCommitFailureView;
-  failedAt?: string; commitStatus: LayerfsCommitStatus; committed: boolean; samplingOverheadMs?: number;
+  failedAt?: string; commitStatus: LayerfsCommitStatus; committed: boolean; commitMode?: "inline" | "separate" | "skipped"; samplingOverheadMs?: number;
 }
+export type WarmBreakdownKey =
+  | "containerMs" | "execRequestMs" | "ipcMs" | "startupMs" | "helperMs" | "commandMs" | "resolveMs" | "ioMs" | "cliMs" | "daemonMs"
+  | "dispatchMs" | "recordsMs" | "hostArgsMs" | "storeOpenMs" | "commitRpcMs" | "closeStoresMs" | "closeSessionsMs"
+  | "cgroupMemKb" | "daemonRssKb";
 export interface LayerfsWarmGroupView {
   count: number; windowCount: number; failedCount: number; commitCounts: Record<LayerfsCommitStatus, number>;
   totalMs: LayerfsPercentileStats; executeMs?: LayerfsPercentileStats; commitMs?: LayerfsPercentileStats;
-  breakdown: Partial<Record<"containerMs" | "execRequestMs" | "ipcMs" | "startupMs" | "helperMs" | "commandMs" | "resolveMs" | "ioMs" | "cliMs" | "daemonMs", LayerfsPercentileStats>>;
+  breakdown: Partial<Record<WarmBreakdownKey, LayerfsPercentileStats>>;
 }
 export interface LayerfsWarmSummaryView {
   updatedAt: number | null; windowSize: number; totalOps: number; coldStarts: number;
@@ -208,7 +253,9 @@ export interface LayerfsWarmSummaryView {
   byOperation: Partial<Record<"read" | "exec" | "mutate", LayerfsWarmGroupView>>;
   byCommitStatus: Partial<Record<LayerfsCommitStatus, LayerfsWarmGroupView>>;
   samplingOverheadMs?: LayerfsPercentileStats;
-  lastSample?: { startedAt: number; operation: string; outcome: string; commitStatus: LayerfsCommitStatus; committed: boolean; totalMs: number; executeMs?: number; commitMs?: number; executeDetail?: LayerfsOpDetailView; commitDetail?: LayerfsOpDetailView; commitFailure?: LayerfsCommitFailureView; samplingOverheadMs?: number };
+  commitModes?: Record<"inline" | "separate" | "skipped", number>;
+  lastResources?: SandboxResourceSnapshotView;
+  lastSample?: { startedAt: number; operation: string; outcome: string; commitStatus: LayerfsCommitStatus; committed: boolean; commitMode?: "inline" | "separate" | "skipped"; totalMs: number; executeMs?: number; commitMs?: number; executeDetail?: LayerfsOpDetailView; commitDetail?: LayerfsOpDetailView; commitFailure?: LayerfsCommitFailureView; samplingOverheadMs?: number };
 }
 export interface LayerfsSummary {
   configured: boolean;
@@ -227,7 +274,18 @@ export interface LayerfsSummary {
   warm?: LayerfsWarmSummaryView | null;
 }
 export interface WorkspaceSubMountView { mountKey: string; mountPath: string; branch: string; readOnly: boolean }
-export interface WorkspaceSummary { container: string; storage?: "scratch" | "layerfs"; layerfs?: LayerfsSummary | null; scratch: { hasBackup: boolean; sizeBytes: number; updatedAt: number | null; expiresAt: number | null }; subMounts?: WorkspaceSubMountView[]; objects: { files: WorkspaceObject[]; totalBytes: number; truncated: boolean }; lifecycle?: SandboxLifecycleSnapshot }
+export interface WorkspaceSummary {
+  container: string;
+  storage?: "scratch" | "layerfs";
+  instance?: WorkspaceInstanceView;
+  resources?: SandboxResourceSnapshotView;
+  daemonStats?: SandboxDaemonStatsView;
+  layerfs?: LayerfsSummary | null;
+  scratch: { hasBackup: boolean; sizeBytes: number; updatedAt: number | null; expiresAt: number | null; lastColdStart?: LayerfsColdStartView | null; warm?: LayerfsWarmSummaryView | null };
+  subMounts?: WorkspaceSubMountView[];
+  objects: { files: WorkspaceObject[]; totalBytes: number; truncated: boolean };
+  lifecycle?: SandboxLifecycleSnapshot;
+}
 export interface WorkspaceResourceItem { id: string; owner: string; createdAt: number; kind: "cloudflare"; providerId: "cloudflare"; name: string; sourceId?: string; label?: string; storage?: "scratch" | "layerfs"; parentSandboxId?: string; branch?: string; readOnly?: boolean; isDefault: boolean; runningSubagents: number; activeBranches?: number }
 export interface WorkspaceResourcesResponse { assignedSandboxId: string; capacity: number; resources: WorkspaceResourceItem[] }
 export interface McpServerRecord { online?: boolean; server: { id: string; enabled: boolean; transport: { kind?: string; url: string; headers: Record<string, string> }; credential: { kind: string; scope?: string }; resourceAllow: string[]; access: { revision?: string }; tools: { allow: string[]; readOnly?: string[] } }; revision: string; credentialSet: boolean; discovered: { name: string; description: string; declaration?: string; inputSchema?: string; outputSchema?: string; schemaTruncated?: boolean }[] | null }

@@ -13,4 +13,5 @@ export interface Env extends Omit<Cloudflare.Env, "MODEL_PROVIDER" | "MODEL_ID" 
   SANDBOX_COLD_TIMING?: string;
   LAYERFS_STORE?: Fetcher; LAYERFS_STORE_TOKEN?: string; LAYERFS_SIGNING_KEY?: string; LAYERFS_MAX_BYTES?: string;
   SANDBOX_KEEPALIVE_ENABLED?: string; SANDBOX_PREWARM_ENABLED?: string;
+  SANDBOX_INLINE_COMMIT?: string; SANDBOX_SCRATCH_INSTANCE?: string;
 }

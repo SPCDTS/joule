@@ -2,7 +2,7 @@ import type { DirectoryBackupRecord } from "@cloudflare/sandbox";
 import { Buffer } from "node:buffer";
 import { Type, type Static } from "typebox";
 import { Check } from "typebox/value";
-import type { CommitHelperTiming, MountSpan, MountTiming } from "./mount-profile";
+import type { CliSteps, CommitHelperTiming, MountSpan, MountTiming, SandboxDaemonStats, SandboxResourceSnapshot } from "./mount-profile";
 import { imageMime } from "../media/model";
 import { classifyError } from "../shared/diagnostics";
 import { containsSecret } from "../shared/redact";
@@ -36,6 +36,7 @@ export type LayerfsMountConfig = {
 };
 export const LAYERFS_COMMIT_STATUSES = ["committed", "unchanged", "skipped", "failed", "unknown"] as const;
 export type LayerfsCommitStatus = typeof LAYERFS_COMMIT_STATUSES[number];
+export type { CliSteps, SandboxDaemonStats, SandboxResourceSnapshot } from "./mount-profile";
 export type SandboxOpTiming = {
   containerMs?: number;
   execRequestMs?: number;
@@ -45,11 +46,15 @@ export type SandboxOpTiming = {
   commandMs?: number;
   resolveMs?: number;
   ioMs?: number;
+  resources?: SandboxResourceSnapshot;
 };
 export type LayerfsCommitTiming = CommitHelperTiming & {
   containerMs?: number;
   execRequestMs?: number;
   ipcMs?: number;
+  cliSteps?: CliSteps;
+  traceReadMs?: number;
+  resources?: SandboxResourceSnapshot;
 };
 export type LayerfsCommitResult = {
   status?: Extract<LayerfsCommitStatus, "committed" | "unchanged" | "skipped" | "unknown">;
@@ -562,6 +567,7 @@ export interface SandboxClient {
   layerfsBranchRemove?(options: { project?: string; branch: string }): Promise<LayerfsBranchRemoveResult>;
   layerfsRemount?(config: LayerfsMountConfig): Promise<{ mounted: boolean; path: string; timing?: MountTiming }>;
   layerfsSnapshotRead?(options: { project?: string; branch: string; path: string; at?: string; mode?: "read" | "list" | "stat"; line?: number; limit?: number; cursor?: string }): Promise<LayerfsSnapshotReadResult>;
+  sandboxStats?(options?: { timeoutMs?: number }): Promise<{ stats?: SandboxDaemonStats; resources?: SandboxResourceSnapshot } | null>;
 }
 
 const decoder = new TextDecoder("utf-8", { ignoreBOM: true, fatal: false }), encoder = new TextEncoder();

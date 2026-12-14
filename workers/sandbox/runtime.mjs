@@ -1,7 +1,7 @@
 // 原生 Container.exec 调用的固定本地助手；不监听端口，也不接收宿主命令。
 import { createHash, randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
-import { existsSync, promises as fs } from "node:fs";
+import { existsSync, openSync, readSync, closeSync, readdirSync, readFileSync, unlinkSync, promises as fs } from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { pathToFileURL } from "node:url";
@@ -401,6 +401,190 @@ export function classifyLayerfsCommitFailure(res, { ms = 0 } = {}) {
   };
 }
 
+export function parseLayerfsTraceSteps(raw, cliMs) {
+  if (typeof raw !== "string" || !raw) return undefined;
+  const sums = {
+    dispatchMs: 0,
+    recordsMs: 0,
+    hostArgsMs: 0,
+    storeOpenMs: 0,
+    closeStoresMs: 0,
+    closeSessionsMs: 0,
+  };
+  let matched = 0;
+  for (const line of raw.split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed[0] !== "{") continue;
+    let obj;
+    try { obj = JSON.parse(trimmed); } catch { continue; }
+    if (!obj || typeof obj !== "object" || obj.event !== "step") continue;
+    const durMs = typeof obj.us === "number" && Number.isFinite(obj.us) && obj.us >= 0
+      ? obj.us / 1000
+      : (typeof obj.ms === "number" && Number.isFinite(obj.ms) && obj.ms >= 0 ? obj.ms : null);
+    if (durMs === null) continue;
+    const op = typeof obj.op === "string" ? obj.op : "";
+    const step = typeof obj.step === "string" ? obj.step : "";
+    if ((op === "close" || !op) && step === "stores") { sums.closeStoresMs += durMs; matched++; }
+    else if ((op === "close" || !op) && step === "sessions") { sums.closeSessionsMs += durMs; matched++; }
+    else if (step === "dispatch") { sums.dispatchMs += durMs; matched++; }
+    else if (step === "records") { sums.recordsMs += durMs; matched++; }
+    else if (step === "host_args") { sums.hostArgsMs += durMs; matched++; }
+    else if (step === "store_open") { sums.storeOpenMs += durMs; matched++; }
+  }
+  if (!matched) return undefined;
+  const out = {};
+  let accounted = 0;
+  for (const [key, val] of Object.entries(sums)) {
+    if (val > 0) {
+      out[key] = roundMs(val);
+      accounted += val;
+    }
+  }
+  if (typeof cliMs === "number" && Number.isFinite(cliMs) && cliMs >= 0) {
+    out.commitRpcMs = roundMs(Math.max(0, cliMs - accounted));
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
+function readTextBoundedSync(filePath, maxBytes = 65_536) {
+  let fd;
+  try {
+    fd = openSync(filePath, "r");
+    const buf = Buffer.allocUnsafe(maxBytes);
+    const bytes = readSync(fd, buf, 0, maxBytes, 0);
+    return buf.toString("utf8", 0, bytes);
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) {
+      try { closeSync(fd); } catch {}
+    }
+  }
+}
+
+function parseNonNegInt(text) {
+  if (typeof text !== "string") return undefined;
+  const trimmed = text.trim();
+  if (!/^\d+$/.test(trimmed)) return undefined;
+  const n = Number(trimmed);
+  return Number.isSafeInteger(n) && n >= 0 ? n : undefined;
+}
+
+function collectDaemonProcStats({ procDir = "/proc", daemonRoot = "/var/lib/layerfs/sandbox/linux-host/daemon" } = {}) {
+  let dirs;
+  try { dirs = readdirSync(daemonRoot, { withFileTypes: true }); } catch { return undefined; }
+  for (const entry of dirs.slice(0, 8)) {
+    if (!entry.isDirectory()) continue;
+    const rawRec = readTextBoundedSync(path.join(daemonRoot, entry.name, "record.json"), 8192);
+    if (!rawRec) continue;
+    let pid;
+    try { pid = JSON.parse(rawRec)?.pid; } catch { continue; }
+    if (!Number.isSafeInteger(pid) || pid <= 1) continue;
+    const statRaw = readTextBoundedSync(path.join(procDir, String(pid), "stat"), 4096);
+    if (!statRaw) continue;
+    const endComm = statRaw.lastIndexOf(")");
+    if (endComm < 0) continue;
+    const fields = statRaw.slice(endComm + 2).trim().split(/\s+/);
+    if (fields.length < 15 || fields[0] === "Z") continue;
+    const out = { daemonPid: pid };
+    const utime = Number(fields[11]), stime = Number(fields[12]);
+    if (Number.isFinite(utime) && Number.isFinite(stime) && utime >= 0 && stime >= 0) {
+      out.daemonCpuMs = roundMs(((utime + stime) / 100) * 1000);
+    }
+    const statusRaw = readTextBoundedSync(path.join(procDir, String(pid), "status"), 8192);
+    if (statusRaw) {
+      const rss = /^VmRSS:\s+(\d+)\s+kB$/m.exec(statusRaw);
+      const hwm = /^VmHWM:\s+(\d+)\s+kB$/m.exec(statusRaw);
+      const threads = /^Threads:\s+(\d+)$/m.exec(statusRaw);
+      if (rss) out.daemonRssKb = Number(rss[1]);
+      if (hwm) out.daemonHwmKb = Number(hwm[1]);
+      if (threads) out.daemonThreads = Number(threads[1]);
+    }
+    return out;
+  }
+  return undefined;
+}
+
+export function collectResourceSnapshot({ includeDaemon = false, cgroupDir = "/sys/fs/cgroup", procDir = "/proc", daemonRoot = "/var/lib/layerfs/sandbox/linux-host/daemon" } = {}) {
+  const out = { capturedAt: Date.now() };
+  try {
+    const ru = process.resourceUsage();
+    out.helperUserCpuMs = roundMs(ru.userCPUTime / 1000);
+    out.helperSysCpuMs = roundMs(ru.systemCPUTime / 1000);
+    const rssKb = process.platform === "darwin" ? Math.round(ru.maxRSS / 1024) : Math.round(ru.maxRSS);
+    if (Number.isSafeInteger(rssKb) && rssKb >= 0) out.helperMaxRssKb = rssKb;
+  } catch {}
+  const memCur = parseNonNegInt(readTextBoundedSync(path.join(cgroupDir, "memory.current"), 64));
+  const memPeak = parseNonNegInt(readTextBoundedSync(path.join(cgroupDir, "memory.peak"), 64));
+  const memMax = parseNonNegInt(readTextBoundedSync(path.join(cgroupDir, "memory.max"), 64));
+  const pidsCur = parseNonNegInt(readTextBoundedSync(path.join(cgroupDir, "pids.current"), 64));
+  if (memCur !== undefined) out.cgroupMemoryBytes = memCur;
+  if (memPeak !== undefined) out.cgroupMemoryPeakBytes = memPeak;
+  if (memMax !== undefined) out.cgroupMemoryLimitBytes = memMax;
+  if (pidsCur !== undefined) out.cgroupPidsCurrent = pidsCur;
+  const cpuStat = readTextBoundedSync(path.join(cgroupDir, "cpu.stat"), 1024);
+  if (cpuStat) {
+    for (const line of cpuStat.split("\n")) {
+      const m = /^([a-z_]+)\s+(\d+)$/.exec(line.trim());
+      if (!m) continue;
+      const val = Number(m[2]);
+      if (!Number.isFinite(val) || val < 0) continue;
+      if (m[1] === "usage_usec") out.cgroupCpuUsageMs = roundMs(val / 1000);
+      else if (m[1] === "user_usec") out.cgroupCpuUserMs = roundMs(val / 1000);
+      else if (m[1] === "system_usec") out.cgroupCpuSysMs = roundMs(val / 1000);
+      else if (m[1] === "nr_throttled" && Number.isSafeInteger(val)) out.cgroupNrThrottled = val;
+      else if (m[1] === "throttled_usec") out.cgroupThrottledMs = roundMs(val / 1000);
+    }
+  }
+  if (includeDaemon) {
+    const d = collectDaemonProcStats({ procDir, daemonRoot });
+    if (d) Object.assign(out, d);
+  }
+  return Object.keys(out).length > 1 ? out : undefined;
+}
+
+export function parseSandboxDaemonStats(data) {
+  const s = data?.stats && typeof data.stats === "object" && !Array.isArray(data.stats) ? data.stats : (data && typeof data === "object" && !Array.isArray(data) ? data : null);
+  if (!s) return undefined;
+  const out = { sampledAt: Date.now() };
+  const intOpt = v => Number.isSafeInteger(v) && v >= 0 ? v : undefined;
+  if (s.daemon && typeof s.daemon === "object") {
+    const pid = intOpt(s.daemon.pid);
+    if (pid !== undefined && pid >= 2) out.daemonPid = pid;
+    if (typeof s.daemon.started_at === "number" && Number.isSafeInteger(s.daemon.started_at) && s.daemon.started_at >= 0) {
+      out.daemonStartedAt = s.daemon.started_at;
+    } else if (typeof s.daemon.started_at === "string") {
+      const parsed = Date.parse(s.daemon.started_at);
+      if (Number.isFinite(parsed) && parsed >= 0) out.daemonStartedAt = Math.round(parsed);
+    }
+  }
+  const adm = s.daemon_capacity?.admission;
+  if (adm && typeof adm === "object") {
+    const pv = intOpt(adm.pool_vacant), pr = intOpt(adm.pool_running);
+    const rv = intOpt(adm.reserved_vacant), rr = intOpt(adm.reserved_running);
+    if (pv !== undefined) out.poolVacant = pv;
+    if (pr !== undefined) out.poolRunning = pr;
+    if (rv !== undefined) out.reservedVacant = rv;
+    if (rr !== undefined) out.reservedRunning = rr;
+  }
+  if (s.daemon_capacity) {
+    const ret = Array.isArray(s.daemon_capacity.retained)
+      ? s.daemon_capacity.retained.length
+      : intOpt(s.daemon_capacity.retained_count ?? s.daemon_capacity.retained);
+    if (ret !== undefined) out.retainedCount = ret;
+  }
+  if (Array.isArray(s.workspaces)) {
+    let overlaySum = 0;
+    let sawOverlay = false;
+    for (const ws of s.workspaces) {
+      const ob = intOpt(ws?.overlay_bytes);
+      if (ob !== undefined) { overlaySum += ob; sawOverlay = true; }
+    }
+    if (sawOverlay) out.overlayBytes = overlaySum;
+  }
+  return Object.keys(out).length > 1 ? out : undefined;
+}
+
 export function extractLayerfsCommitTiming(data, probeSpans = []) {
   const rawTiming = data?.timing && typeof data.timing === "object" && !Array.isArray(data.timing) ? data.timing : null;
   const jsonSpans = parseJsonSpans(rawTiming?.spans);
@@ -468,7 +652,11 @@ export function createSandboxRuntime({
   fuseDevicePath = "/dev/fuse", isWorkspaceMounted: isMountedOverride,
   layerfsVerifyAttempts = 5, layerfsVerifyDelayMs = 20, layerfsTimeoutMs = 55_000, layerfsCommitTimeoutMs = 60_000,
   execRegistryDir = path.join(os.tmpdir(), ".sandbox-exec"),
+  cgroupDir = "/sys/fs/cgroup",
+  procDir = "/proc",
+  daemonRoot = path.join(layerfsRoot, "sandbox", "linux-host", "daemon"),
 } = {}) {
+  let traceSeq = 0;
   const stripLayerfsEnv = record => Object.fromEntries(Object.entries(record).filter(([k]) => !k.startsWith("LAYERFS_")));
   const isLayerfs = Boolean(layerfs);
   const defaultMountName = isMountNameValid(layerfsMountName) ? layerfsMountName : "ws";
@@ -683,25 +871,28 @@ export function createSandboxRuntime({
     const res = await runProcess({ command, cwd: dir, processEnv: commandEnv, timeoutMs, shellMode: true, trackOom: true, operationId });
     const commandMs = roundMs(performance.now() - cmdStart);
     const startupMs = finiteMs(_startupMs);
-    const buildTiming = helperMs => timing === true
-      ? { timing: { helperMs, commandMs, ...(startupMs !== undefined ? { startupMs } : {}) } }
-      : {};
-    if (res.timedOut || res.aborted || res.code === null) return { ...res, ...buildTiming(roundMs(performance.now() - helperStart)) };
+    const buildTiming = (helperMs, includeResources = false) => {
+      if (timing !== true) return {};
+      const resources = includeResources ? collectResourceSnapshot({ includeDaemon: isLayerfs, cgroupDir, procDir, daemonRoot }) : undefined;
+      return { timing: { helperMs, commandMs, ...(startupMs !== undefined ? { startupMs } : {}), ...(resources ? { resources } : {}) } };
+    };
+    if (res.timedOut || res.aborted || res.code === null) return { ...res, ...buildTiming(roundMs(performance.now() - helperStart), true) };
     if (operationId !== undefined && await fileExists(execPaths(operationId).abortPath)) {
-      return { ...res, code: null, aborted: true, ...buildTiming(roundMs(performance.now() - helperStart)) };
+      return { ...res, code: null, aborted: true, ...buildTiming(roundMs(performance.now() - helperStart), true) };
     }
     let outFiles, outError;
     try { const s = await scanOut(); if (s.length) outFiles = s; } catch (e) { outError = e?.message || "output_limit"; }
     const scratch = isLayerfs ? undefined : await scratchFingerprint();
     const execHelperMs = roundMs(performance.now() - helperStart);
+    const willCommitInline = Boolean(isLayerfs && !defaultReadOnly && commitMessage !== undefined);
     const baseResult = {
       ...res,
       ...(outFiles ? { outFiles } : {}),
       ...(outError ? { outError } : {}),
       ...(scratch ? { scratch } : {}),
-      ...buildTiming(execHelperMs),
+      ...buildTiming(execHelperMs, !willCommitInline),
     };
-    if (!isLayerfs || defaultReadOnly || commitMessage === undefined) return baseResult;
+    if (!willCommitInline) return baseResult;
     const commitOutcome = await runLayerfsCommitCore({ message: commitMessage, timing, mountName: defaultMountName });
     const inlineCommit = commitOutcome.ok
       ? commitOutcome.result
@@ -848,10 +1039,13 @@ export function createSandboxRuntime({
 
   const setupExecFailure = info => Object.assign(new Error("workspace_setup_failed"), { setupFailureInfo: info });
 
-  async function runLayerfs(args, { stdinText, timeoutMs = 60_000, allowFail = false, failCode = "persistence_failed", trackOom = false, allowTimeout = false } = {}) {
+  async function runLayerfs(args, { stdinText, timeoutMs = 60_000, allowFail = false, failCode = "persistence_failed", trackOom = false, allowTimeout = false, extraEnv } = {}) {
     await fs.mkdir(layerfsRoot, { recursive: true });
     if (user) { await fs.chmod(layerfsRoot, 0o700); await own(layerfsRoot); }
-    const lfsEnv = { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: "/home/sandbox", USER: "sandbox", LAYERFS_ROOT: layerfsRoot, ...launch.identity };
+    const lfsEnv = {
+      PATH: "/usr/local/bin:/usr/bin:/bin", HOME: "/home/sandbox", USER: "sandbox", LAYERFS_ROOT: layerfsRoot, ...launch.identity,
+      ...(typeof extraEnv?.LAYERFS_TRACE === "string" ? { LAYERFS_TRACE: extraEnv.LAYERFS_TRACE, LAYERFS_TRACE_STEP: extraEnv.LAYERFS_TRACE_STEP ?? "1" } : {}),
+    };
     const res = await runProcess({
       command: layerfsBin, args, cwd: layerfsRoot, processEnv: lfsEnv, timeoutMs, stdinText,
       killGroupOnExit: false, trackOom, trackOomOnTimeout: allowTimeout && trackOom, includeSignal: true,
@@ -1058,18 +1252,36 @@ export function createSandboxRuntime({
     const msg = String(message || "workspace commit");
     const wantTiming = timing === true;
     const probeFile = wantTiming && layerfsTimingProbe ? await fs.open(probePath, "wx+", 0o600).catch(() => null) : null;
+    const tracePath = wantTiming
+      ? path.join(os.tmpdir(), `.lfs-trace-${process.pid}-${++traceSeq}-${randomUUID().slice(0, 8)}.jsonl`)
+      : null;
+    const traceExtraEnv = tracePath ? { LAYERFS_TRACE: tracePath, LAYERFS_TRACE_STEP: "1" } : undefined;
+    let rawTrace = "";
+    let traceReadMs;
+    const consumeTrace = () => {
+      if (!tracePath) return;
+      const traceStart = performance.now();
+      try { rawTrace = readTextBoundedSync(tracePath, 65_536) ?? ""; } catch {}
+      try { unlinkSync(tracePath); } catch {}
+      traceReadMs = roundMs(performance.now() - traceStart);
+    };
     try {
       if (probeFile) await own(probePath).catch(() => {});
       const cliStart = performance.now();
       let res;
       try {
-        res = await runLayerfs(["workspace", "commit", `host:${mountName}`, "-m", msg, "--detail", "--json"], { allowFail: true, timeoutMs: layerfsCommitTimeoutMs, trackOom: true, allowTimeout: true });
+        res = await runLayerfs(["workspace", "commit", `host:${mountName}`, "-m", msg, "--detail", "--json"], { allowFail: true, timeoutMs: layerfsCommitTimeoutMs, trackOom: true, allowTimeout: true, extraEnv: traceExtraEnv });
         if (!res.ok && res.exitCode === 2 && !res.spawnErrorCode && !res.timedOut && /--detail|unknown option|unexpected argument/i.test(res.stderr ?? "")) {
-          res = await runLayerfs(["workspace", "commit", `host:${mountName}`, "-m", msg, "--json"], { allowFail: true, timeoutMs: layerfsCommitTimeoutMs, trackOom: true, allowTimeout: true });
+          rawTrace = "";
+          res = await runLayerfs(["workspace", "commit", `host:${mountName}`, "-m", msg, "--json"], { allowFail: true, timeoutMs: layerfsCommitTimeoutMs, trackOom: true, allowTimeout: true, extraEnv: traceExtraEnv });
         }
+        consumeTrace();
       } catch (error) {
+        consumeTrace();
         const cliMs = roundMs(performance.now() - cliStart);
         const startupMs = finiteMs(_startupMs);
+        const cliSteps = wantTiming ? parseLayerfsTraceSteps(rawTrace, cliMs) : undefined;
+        const resources = wantTiming ? collectResourceSnapshot({ includeDaemon: isLayerfs, cgroupDir, procDir, daemonRoot }) : undefined;
         const code = error?.message === "sandbox_unavailable" ? "operation_unknown" : "persistence_failed";
         return {
           ok: false,
@@ -1085,6 +1297,9 @@ export function createSandboxRuntime({
               helperMs: roundMs(performance.now() - helperStart),
               cliMs,
               ...(startupMs !== undefined ? { startupMs } : {}),
+              ...(cliSteps ? { cliSteps } : {}),
+              ...(traceReadMs !== undefined ? { traceReadMs } : {}),
+              ...(resources ? { resources } : {}),
             },
           } : {}),
         };
@@ -1098,14 +1313,20 @@ export function createSandboxRuntime({
         probeSpans = parseLayerfsSpans(buf.toString("ascii", 0, bytes));
       }
       const { daemonMs, reportedCliMs, spans } = wantTiming ? extractLayerfsCommitTiming(res.data, probeSpans) : {};
+      const effectiveCliMs = reportedCliMs ?? cliMs;
       const startupMs = finiteMs(_startupMs);
+      const cliSteps = wantTiming ? parseLayerfsTraceSteps(rawTrace, effectiveCliMs) : undefined;
+      const resources = wantTiming ? collectResourceSnapshot({ includeDaemon: isLayerfs, cgroupDir, procDir, daemonRoot }) : undefined;
       const commitTiming = wantTiming ? {
         timing: {
           helperMs: roundMs(performance.now() - helperStart),
-          cliMs: reportedCliMs ?? cliMs,
+          cliMs: effectiveCliMs,
           ...(startupMs !== undefined ? { startupMs } : {}),
           ...(daemonMs !== undefined ? { daemonMs } : {}),
           ...(spans ? { spans } : {}),
+          ...(cliSteps ? { cliSteps } : {}),
+          ...(traceReadMs !== undefined ? { traceReadMs } : {}),
+          ...(resources ? { resources } : {}),
         },
       } : {};
       if (!classified) {
@@ -1120,11 +1341,27 @@ export function createSandboxRuntime({
       }
       return { ok: true, result: { ...classified, ...commitTiming } };
     } finally {
+      if (tracePath) {
+        try { unlinkSync(tracePath); } catch {}
+      }
       if (probeFile) {
         await probeFile.close().catch(() => {});
         await fs.unlink(probePath).catch(() => {});
       }
     }
+  }
+
+  async function sandboxStats() {
+    const resources = collectResourceSnapshot({ includeDaemon: isLayerfs, cgroupDir, procDir, daemonRoot });
+    if (!isLayerfs) {
+      return { ...(resources ? { resources } : {}) };
+    }
+    const res = await runLayerfs(["sandbox", "get", "linux-host", "--with", "stats", "--json"], { allowFail: true, timeoutMs: 3_000 });
+    const stats = res.ok ? parseSandboxDaemonStats(res.data) : undefined;
+    return {
+      ...(stats ? { stats } : {}),
+      ...(resources ? { resources } : {}),
+    };
   }
 
   async function layerfsCommit(options = {}) {
@@ -1386,6 +1623,7 @@ export function createSandboxRuntime({
       await fs.mkdir(stateRoot, { recursive: true }); await own(stateRoot); return stateWorkspace.restoreFromDir(stage, snapshot);
     },
     clearSkillOut: () => resetOwnedDir(skillOutRoot),
+    sandboxStats,
   };
 }
 
@@ -1417,6 +1655,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       layerfsBranchRemove: () => runtime.layerfsBranchRemove(input),
       layerfsRemount: () => runtime.layerfsRemount(timedInput),
       layerfsSnapshotRead: () => runtime.layerfsSnapshotRead(input),
+      sandboxStats: () => runtime.sandboxStats(),
     };
     if (!Object.hasOwn(handlers, action)) fail("invalid_request");
     process.stdout.write(JSON.stringify(await handlers[action]()));

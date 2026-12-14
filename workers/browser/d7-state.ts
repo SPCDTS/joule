@@ -667,6 +667,11 @@ export interface D7State {
     layerfsMaxBytes: number;
     layerfsLastColdStart: LayerfsColdStartView | null;
     layerfsWarm: LayerfsWarmSummaryView | null;
+    scratchLastColdStart: LayerfsColdStartView | null;
+    scratchWarm: LayerfsWarmSummaryView | null;
+    instanceInfo: import("./types").WorkspaceInstanceView | null;
+    resourceSnapshot: import("./types").SandboxResourceSnapshotView | null;
+    daemonStats: import("./types").SandboxDaemonStatsView | null;
     subMounts: WorkspaceSubMountView[];
     resources: SandboxResourceView[];
     scope: "all" | "home" | "other";
@@ -779,6 +784,8 @@ export interface D7State {
       prewarmBudgetMin: number;
       prewarmRecentWindowMin: number;
       prewarmScope: "all" | "layerfs";
+      inlineCommit: boolean;
+      scratchInstance: "lite" | "basic";
       threads: Record<string, { rawDays?: number; summaryDays?: number; consolidate?: boolean }>;
     };
   };
@@ -1077,6 +1084,11 @@ export function createInitialState(): D7State {
       layerfsMaxBytes: 0,
       layerfsLastColdStart: null,
       layerfsWarm: null,
+      scratchLastColdStart: null,
+      scratchWarm: null,
+      instanceInfo: null,
+      resourceSnapshot: null,
+      daemonStats: null,
       subMounts: [],
       resources: [
         { id: "owner", label: "owner", storage: "scratch", runningSubagents: 0, status: "stopped", size: "0 B", isDefault: true },
@@ -1207,6 +1219,8 @@ export function createInitialState(): D7State {
         prewarmBudgetMin: 15,
         prewarmRecentWindowMin: 15,
         prewarmScope: "all",
+        inlineCommit: true,
+        scratchInstance: "lite",
         threads: {},
       },
     },
