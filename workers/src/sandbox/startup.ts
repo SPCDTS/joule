@@ -1,6 +1,9 @@
 import type { WorkspaceSetupFailure } from "./client";
 import type { MountTiming } from "./mount-profile";
 
+export const layerfsColdTimingEnabled = (env: { PUBLIC_ORIGIN: string; SANDBOX_COLD_TIMING?: string }) =>
+  env.PUBLIC_ORIGIN === "https://joule-staging.spcdts.dev" && env.SANDBOX_COLD_TIMING === "1";
+
 type Phase = "reset" | "credentials" | "mount" | "execute" | "commit";
 export type ColdStart = {
   startedAt: number; operation: "exec" | "read" | "write" | "writeBytes" | "edit"; totalMs: number;

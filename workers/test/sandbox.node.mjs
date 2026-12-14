@@ -297,6 +297,7 @@ test("layerfsMount reports sanitized sub-stage failures without leaking secrets 
       'import fs from "node:fs";',
       `const scenario = JSON.parse(fs.readFileSync(${JSON.stringify(scenarioPath)}, "utf8"));`,
       'const key = process.argv.slice(2, 4).join(" ");',
+      'if (key === "workspace mount" && process.argv[5] === "invalid!probe") { process.stderr.write(JSON.stringify({ code: "InvalidInput" })); process.exit(125); }',
       'const rule = scenario[key] || { code: 0, stdout: { ok: true } };',
       'if (rule.sleepMs) await new Promise(r => setTimeout(r, rule.sleepMs));',
       'if (rule.stdout !== undefined) process.stdout.write(typeof rule.stdout === "string" ? rule.stdout : JSON.stringify(rule.stdout));',
@@ -439,6 +440,14 @@ test("layerfsMount reports sanitized sub-stage failures without leaking secrets 
       "branch fork": { code: 0, stdout: {} },
       "workspace mount": { code: 0, stdout: {} },
       "workspace commit": { code: 125, stderr: JSON.stringify({ code: "Unavailable" }) },
+    });
+    await assert.rejects(rt.layerfsMount({ ...mountCfg, timing: true, invalidMountBranch: true }), err => {
+      assert.equal(err.message, "workspace_setup_failed");
+      assert.equal(err.issues.failedStep, "mount");
+      assert.equal(err.issues.lastCompletedStep, "branch");
+      assert.equal(err.issues.exitCode, 125);
+      assert.equal(JSON.stringify(err.issues).includes("invalid!probe"), false);
+      return true;
     });
     let checks = 0;
     const timed = await makeRuntime({ isWorkspaceMounted: () => ++checks > 1 }).layerfsMount({ ...mountCfg, timing: true });

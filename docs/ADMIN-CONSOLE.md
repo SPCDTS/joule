@@ -56,6 +56,12 @@
 
 当挂载助手返回结构化的 `workspace_setup_failed` 时，`lastColdStart.setupFailure` 保留通过白名单验证的失败步骤、上个完成步骤、错误分类和各步耗时。此时没有用户操作执行与提交计时。无法校验的诊断会被丢弃。
 
+### 在 staging 验证挂载失败
+
+仅在 staging 开启冷启动计时后，管理员可用 `POST /admin/threads/owner/workspace/resources?layerfsProbe=invalid-branch` 新建隔离测试工作区，请求体为 `{"storage":"layerfs","label":"mount-test"}`。其他环境、线程、存储类型或未知探针值返回 400。此选项不适用于已有工作区。
+
+首次挂载时，助手仍创建正常的 `work` 分支，仅在最终的 `workspace mount` 命令中使用固定非法分支名，由真实 CLI 拒绝请求。探针只在该工作区内存中保留两分钟，使用一次、切换存储、回收资源或 DO 驱逐后失效。用无副作用的命令触发并核对 `workspace_setup_failed` 与 `lastColdStart.setupFailure`，再验证下一次挂载恢复。完成后回收该工作区。
+
 ## 3. 代码结构与构建
 
 | 模块 | 职责 |

@@ -494,6 +494,7 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     await runInDurableObject(sbx, async inst => {
       const deps = (inst as unknown as { workspace: { deps: Record<string, unknown> } }).workspace.deps;
       expect(deps.onColdStart).toBeUndefined();
+      await expect(inst.setStorageMode("layerfs", true)).rejects.toThrow("invalid_request");
       deps.onColdStart = (t: typeof samples[number]) => samples.push(t);
     });
 
@@ -549,6 +550,8 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
       body: body === undefined ? undefined : JSON.stringify(body),
     }), lfsEnv);
 
+    const probeUrl = "/admin/threads/owner/workspace/resources?layerfsProbe=invalid-branch";
+    expect((await adminLfsFetch("POST", probeUrl, { storage: "layerfs" })).status).toBe(400);
     const createdLfsRes = await adminLfsFetch("POST", "/admin/threads/owner/workspace/resources", { label: "持久工程", storage: "layerfs" });
     expect(createdLfsRes.status).toBe(201);
     const createdLfs = await createdLfsRes.json() as { id: string; name: string; storage?: string };
@@ -574,6 +577,21 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     expect(await switchedRes.json()).toEqual({ storage: "scratch", reset: false });
     expect((await env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner").get("owner", createdLfs.id))?.storage).toBe("scratch");
     expect((await adminLfsFetch("POST", `/admin/threads/owner/workspace/gc?sandboxId=${encodeURIComponent(createdLfs.id)}`, {})).status).toBe(200);
+
+    // 单次测试故障只在已开启采集的 staging 发给首次挂载。
+    await runInDurableObject(env.SANDBOX.getByName(createdLfs.name), async inst => {
+      const harness = inst as unknown as { env: Record<string, unknown>; workspace: { deps: { layerfsConfig(): Promise<{ invalidMountBranch?: boolean; branch?: string }> } } };
+      const old = { PUBLIC_ORIGIN: harness.env.PUBLIC_ORIGIN, SANDBOX_COLD_TIMING: harness.env.SANDBOX_COLD_TIMING };
+      try {
+        Object.assign(harness.env, { PUBLIC_ORIGIN: "https://joule-staging.spcdts.dev", SANDBOX_COLD_TIMING: "0" });
+        await expect(inst.setStorageMode("layerfs", true)).rejects.toThrow("invalid_request");
+        harness.env.SANDBOX_COLD_TIMING = "1";
+        await inst.setStorageMode("layerfs", true);
+        expect(await harness.workspace.deps.layerfsConfig()).toMatchObject({ invalidMountBranch: true, branch: "work" });
+        expect(await harness.workspace.deps.layerfsConfig()).not.toHaveProperty("invalidMountBranch");
+        await inst.setStorageMode("scratch");
+      } finally { Object.assign(harness.env, old); }
+    });
 
     // 4. Verify normalizeToolPath, qq_attachment, and inspectWorkspaceSkill accept relative and /workspace paths
     expect(normalizeToolPath("in/a.bin")).toBe("in/a.bin");

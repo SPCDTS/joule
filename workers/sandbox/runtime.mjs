@@ -456,7 +456,7 @@ export function createSandboxRuntime({
     return mounts.split("\n").some(line => line.split(" ")[1] === workspaceMountRoot && line.split(" ")[2]?.startsWith("fuse"));
   }
 
-  async function mountWorkspace({ parsedStore, storeKey, r2Endpoint, r2Bucket, r2Prefix, storeToken, r2AccessKey, r2SecretKey, project, branch }, run) {
+  async function mountWorkspace({ parsedStore, storeKey, r2Endpoint, r2Bucket, r2Prefix, storeToken, r2AccessKey, r2SecretKey, project, branch, invalidMountBranch }, run) {
     const mountStartedAt = Date.now(), mountDeadline = mountStartedAt + layerfsTimeoutMs, steps = [];
     let lastCompletedStep = "none";
     const stepTimeout = () => {
@@ -533,7 +533,8 @@ export function createSandboxRuntime({
       throw setupExecFailure(forkRes);
     });
     await runStep("mount", async () => {
-      await run("mount", ["workspace", "mount", `ws/${project}`, branch, "--host", "--name", "ws", "--path", workspaceMountRoot, "--json"], { failCode: "workspace_setup_failed", timeoutMs: stepTimeout() });
+      // 固定非法名称只传给最终挂载，不改变实际创建的工作分支。
+      await run("mount", ["workspace", "mount", `ws/${project}`, invalidMountBranch ? "invalid!probe" : branch, "--host", "--name", "ws", "--path", workspaceMountRoot, "--json"], { failCode: "workspace_setup_failed", timeoutMs: stepTimeout() });
     });
     await runStep("verify", async () => {
       const attempts = Math.max(1, Number(layerfsVerifyAttempts) || 1);
@@ -546,12 +547,12 @@ export function createSandboxRuntime({
     return { mounted: true, path: workspaceMountRoot };
   }
 
-  async function layerfsMount({ storeBaseUrl, storeKey, r2Endpoint, r2Bucket, r2Prefix, storeToken, r2AccessKey, r2SecretKey, project = "workspace", branch = "work", timing = false }) {
+  async function layerfsMount({ storeBaseUrl, storeKey, r2Endpoint, r2Bucket, r2Prefix, storeToken, r2AccessKey, r2SecretKey, project = "workspace", branch = "work", timing = false, invalidMountBranch = false }) {
     if (!storeBaseUrl || !storeKey || !r2Endpoint || !r2Bucket || !r2Prefix || !storeToken || !r2AccessKey || !r2SecretKey || branch === "main") fail("invalid_request");
     let parsedStore;
     try { parsedStore = new URL(storeBaseUrl); } catch { fail("invalid_request"); }
     if (await isWorkspaceMounted()) return { mounted: true, path: workspaceMountRoot };
-    const mount = run => mountWorkspace({ parsedStore, storeKey, r2Endpoint, r2Bucket, r2Prefix, storeToken, r2AccessKey, r2SecretKey, project, branch }, run);
+    const mount = run => mountWorkspace({ parsedStore, storeKey, r2Endpoint, r2Bucket, r2Prefix, storeToken, r2AccessKey, r2SecretKey, project, branch, invalidMountBranch: timing === true && invalidMountBranch === true }, run);
     if (timing === true) return timedLayerfsMount(mount, runLayerfs, own);
     return mount((_name, ...args) => runLayerfs(...args));
   }
