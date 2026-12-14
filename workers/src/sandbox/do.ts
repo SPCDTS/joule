@@ -31,7 +31,13 @@ import {
 import { nativeSandboxClient } from "./native";
 import { ObjectFiles, persistentFileKey, temporaryFileRef } from "./object-files";
 import { layerfsMountProbeEnabled, layerfsTimingEnabled, type ColdStart, type LayerfsWarmSummary } from "./startup";
-import { WorkspaceManager, type ScratchStatus, type WorkspaceOperation, type WorkspacePrewarmOutcome, type WorkspaceRunResult } from "./workspace";
+import { isWorkspaceRunContended, type WorkspaceRunTiming, type WorkspaceTimingSummary } from "./timing";
+import { WorkspaceManager, type ScratchStatus, type WorkspaceOperation, type WorkspaceOperationResult, type WorkspacePrewarmOutcome, type WorkspaceRunResult } from "./workspace";
+
+export type SandboxRunWithTimingResult =
+  | { outcome: { status: "committed"; result: WorkspaceOperationResult }; timing: WorkspaceRunTiming }
+  | { outcome: { status: "unknown"; operationId: string; issuesJson?: string }; timing: WorkspaceRunTiming }
+  | { outcome: { status: "failed"; error: string; issuesJson?: string }; timing: WorkspaceRunTiming };
 
 export type SandboxStatus = "running" | "stopped" | "unavailable";
 export type { SandboxLifecycleSnapshot };
@@ -50,27 +56,28 @@ export type LayerfsSummary = {
   driftBytes?: number;
   metrics?: LayerfsStoreMetrics;
 };
-type SandboxTelemetry = { bootCount: number; lastBootMs: number | null; lastBootAt: number | null; exitCount: number; lastExitAt: number | null; lastExitCode: string | null; execCount: number; timeoutCount: number; oomCount?: number; lastOomAt?: number | null; scratchRestoreFailures?: number; lastScratchRestoreFailureAt?: number | null; outExportFailures?: number; lastOutExportFailureAt?: number | null };
+type SandboxTelemetry = { bootCount: number; lastBootMs: number | null; lastBootAt: number | null; exitCount: number; lastExitAt: number | null; lastExitCode: string | null; execCount: number; timeoutCount: number; oomCount?: number; lastOomAt?: number | null; scratchRestoreFailures?: number; lastScratchRestoreFailureAt?: number | null; outExportFailures?: number; lastOutExportFailureAt?: number | null; contendedOps?: number; maxQueueMs?: number; lastQueueMs?: number; lastTiming?: WorkspaceRunTiming };
 const TELEMETRY_KEY = "sandbox:telemetry";
 const LIFECYCLE_KEY = "sandbox:lifecycle";
 const POLICY_CACHE_MS = 5_000;
-const EMPTY_TELEMETRY: SandboxTelemetry = { bootCount: 0, lastBootMs: null, lastBootAt: null, exitCount: 0, lastExitAt: null, lastExitCode: null, execCount: 0, timeoutCount: 0, oomCount: 0, lastOomAt: null, scratchRestoreFailures: 0, lastScratchRestoreFailureAt: null, outExportFailures: 0, lastOutExportFailureAt: null };
+const EMPTY_TELEMETRY: SandboxTelemetry = { bootCount: 0, lastBootMs: null, lastBootAt: null, exitCount: 0, lastExitAt: null, lastExitCode: null, execCount: 0, timeoutCount: 0, oomCount: 0, lastOomAt: null, scratchRestoreFailures: 0, lastScratchRestoreFailureAt: null, outExportFailures: 0, lastOutExportFailureAt: null, contendedOps: 0, maxQueueMs: 0 };
 
-export type WorkspaceSummary = { container: SandboxStatus; storage?: WorkspaceStorageKind; layerfs?: LayerfsSummary | null; scratch: ScratchStatus; objects: { files: Array<{ key: string; bytes: number; uploadedAt: number }>; totalBytes: number; truncated: boolean }; lifecycle?: SandboxLifecycleSnapshot };
-type AdminSandboxHandle = Pick<SandboxDO, "status" | "storageMode" | "setStorageMode" | "layerfsSummary" | "scratchStatus" | "listObjects" | "readObject" | "writeObject" | "deleteObject" | "resetRuntime" | "clearScratch" | "purge" | "gc"> & { lifecycleStatus?: SandboxDO["lifecycleStatus"] };
+export type WorkspaceSummary = { container: SandboxStatus; storage?: WorkspaceStorageKind; layerfs?: LayerfsSummary | null; scratch: ScratchStatus; timing?: WorkspaceTimingSummary; objects: { files: Array<{ key: string; bytes: number; uploadedAt: number }>; totalBytes: number; truncated: boolean }; lifecycle?: SandboxLifecycleSnapshot };
+type AdminSandboxHandle = Pick<SandboxDO, "status" | "storageMode" | "setStorageMode" | "layerfsSummary" | "scratchStatus" | "listObjects" | "readObject" | "writeObject" | "deleteObject" | "resetRuntime" | "clearScratch" | "purge" | "gc"> & { lifecycleStatus?: SandboxDO["lifecycleStatus"]; timingSummary?(): Promise<WorkspaceTimingSummary> };
 export function createWorkspaceAdminApi(deps: { sandbox(): AdminSandboxHandle | Promise<AdminSandboxHandle> }) {
   return {
     async summary(): Promise<WorkspaceSummary> {
       const sb = await deps.sandbox();
-      const [container, storage, layerfs, scratch, objects, lifecycle] = await Promise.all([
+      const [container, storage, layerfs, scratch, objects, lifecycle, timing] = await Promise.all([
         sb.status(),
         typeof sb.storageMode === "function" ? sb.storageMode() : Promise.resolve("scratch" as WorkspaceStorageKind),
         typeof sb.layerfsSummary === "function" ? sb.layerfsSummary() : Promise.resolve(null),
         sb.scratchStatus(),
         sb.listObjects("", 500),
         typeof sb.lifecycleStatus === "function" ? sb.lifecycleStatus().catch(() => undefined) : Promise.resolve(undefined),
+        typeof sb.timingSummary === "function" ? sb.timingSummary() : Promise.resolve(undefined),
       ]);
-      return { container, storage, layerfs, scratch, objects, ...(lifecycle ? { lifecycle } : {}) };
+      return { container, storage, layerfs, scratch, ...(timing ? { timing } : {}), objects, ...(lifecycle ? { lifecycle } : {}) };
     },
     async download(input: { key: string }): Promise<{ bytes: Uint8Array; name: string }> { const key = persistentFileKey(input.key); return { bytes: await (await deps.sandbox()).readObject(key), name: key.split("/").at(-1) ?? "file" }; },
     async write(input: { key: string; bytes: Uint8Array }): Promise<{ key: string; bytes: number }> { const key = persistentFileKey(input.key); const { bytes } = await (await deps.sandbox()).writeObject(key, input.bytes); return { key, bytes }; },
@@ -447,40 +454,80 @@ export class SandboxDO extends DurableObject<Env> {
     }
     return container;
   }
-  run(input: { operationId: string; operation: WorkspaceOperation; turnId?: string; turnFirst?: boolean }): Promise<WorkspaceRunResult> {
+  private runTracked(input: { operationId: string; operation: WorkspaceOperation; turnId?: string; turnFirst?: boolean }): Promise<{ outcome: WorkspaceRunResult; timing: WorkspaceRunTiming }> {
     return this.trackActivity(async () => {
-      let out: WorkspaceRunResult;
+      let run: { outcome: WorkspaceRunResult; timing: WorkspaceRunTiming };
       try {
-        out = await this.workspace.run(input);
+        run = await this.workspace.runWithTiming(input);
       } catch (error) {
         if (error instanceof SandboxError && error.issues !== undefined) {
           throw new Error(`${error.message}:${JSON.stringify(error.issues)}`);
         }
         throw error;
       }
-      if (input.operation.kind === "exec" && out.status === "committed" && "stdout" in out.result) {
-        const timedOut = Boolean(out.result.timedOut), oomKilled = Boolean(out.result.oomKilled), now = Date.now();
+      const { outcome: out, timing } = run;
+      const isCommittedExec = input.operation.kind === "exec" && out.status === "committed" && "stdout" in out.result;
+      const contended = isWorkspaceRunContended(timing) && (timing.queuedAhead > 0 || timing.queueMs >= 50);
+      if (isCommittedExec || contended) {
+        const timedOut = isCommittedExec && Boolean((out.result as ExecResult).timedOut);
+        const oomKilled = isCommittedExec && Boolean((out.result as ExecResult).oomKilled);
+        const now = Date.now();
         this.ctx.waitUntil(this.updateTelemetry(t => ({
           ...t,
-          execCount: t.execCount + 1,
-          timeoutCount: t.timeoutCount + (timedOut ? 1 : 0),
-          oomCount: (t.oomCount ?? 0) + (oomKilled ? 1 : 0),
-          ...(oomKilled ? { lastOomAt: now } : {}),
+          ...(isCommittedExec ? {
+            execCount: t.execCount + 1,
+            timeoutCount: t.timeoutCount + (timedOut ? 1 : 0),
+            oomCount: (t.oomCount ?? 0) + (oomKilled ? 1 : 0),
+            ...(oomKilled ? { lastOomAt: now } : {}),
+          } : {}),
+          ...(contended ? { contendedOps: (t.contendedOps ?? 0) + 1 } : {}),
+          maxQueueMs: Math.max(t.maxQueueMs ?? 0, timing.queueMs),
+          lastQueueMs: timing.queueMs,
+          lastTiming: timing,
         })).catch(() => {}));
-        if (oomKilled) {
+        if (isCommittedExec && oomKilled) {
+          const execOut = out.result as ExecResult;
           logDiag(this.env, this.ctx, {
             level: "warn",
             subsystem: "sandbox",
             actor: this.alertScope(),
             event: "sandbox_exec_oom_killed",
             code: "oom_killed",
-            detail: { timedOut, ...(out.result.code !== null ? { exitCode: out.result.code } : {}) },
+            detail: { timedOut, ...(execOut.code !== null ? { exitCode: execOut.code } : {}) },
           });
         }
       }
-      return out;
+      return run;
     });
   }
+  async run(input: { operationId: string; operation: WorkspaceOperation; turnId?: string; turnFirst?: boolean }): Promise<WorkspaceRunResult> {
+    return (await this.runTracked(input)).outcome;
+  }
+  async runWithTiming(input: { operationId: string; operation: WorkspaceOperation; turnId?: string; turnFirst?: boolean }): Promise<SandboxRunWithTimingResult> {
+    const { outcome, timing } = await this.runTracked(input);
+    if (outcome.status === "failed") {
+      return {
+        outcome: {
+          status: "failed",
+          error: outcome.error,
+          ...(outcome.issues !== undefined ? { issuesJson: JSON.stringify(outcome.issues) } : {}),
+        },
+        timing,
+      };
+    }
+    if (outcome.status === "unknown") {
+      return {
+        outcome: {
+          status: "unknown",
+          operationId: outcome.operationId,
+          ...(outcome.issues !== undefined ? { issuesJson: JSON.stringify(outcome.issues) } : {}),
+        },
+        timing,
+      };
+    }
+    return { outcome, timing };
+  }
+  async timingSummary(): Promise<WorkspaceTimingSummary> { return this.workspace.timingSummary(); }
   private async result(operation: WorkspaceOperation, operationId?: string, turn?: { turnId?: string; turnFirst?: boolean }) {
     const run = await this.run({ operationId: operationId ?? crypto.randomUUID(), operation, ...turn });
     if (run.status !== "committed") {
@@ -521,13 +568,13 @@ export class SandboxDO extends DurableObject<Env> {
   async lifecycleStatus(): Promise<SandboxLifecycleSnapshot> {
     return this.snapshotLifecycle();
   }
-  async telemetry(): Promise<{ status: SandboxStatus } & SandboxTelemetry & { lifecycle: SandboxLifecycleSnapshot }> {
+  async telemetry(): Promise<{ status: SandboxStatus } & SandboxTelemetry & { lifecycle: SandboxLifecycleSnapshot; timing: WorkspaceTimingSummary }> {
     const [status, stored, lifecycle] = await Promise.all([
       this.status(),
       this.ctx.storage.get<SandboxTelemetry>(TELEMETRY_KEY),
       this.snapshotLifecycle(),
     ]);
-    return { status, ...EMPTY_TELEMETRY, ...(stored ?? EMPTY_TELEMETRY), lifecycle };
+    return { status, ...EMPTY_TELEMETRY, ...(stored ?? EMPTY_TELEMETRY), lifecycle, timing: this.workspace.timingSummary() };
   }
   async prewarm(input: { threadId?: string; turnId?: string; reason?: string } = {}): Promise<
     | WorkspacePrewarmOutcome

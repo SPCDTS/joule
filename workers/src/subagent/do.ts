@@ -308,7 +308,7 @@ export class SubagentDO extends DurableObject<Env> {
         registry.install(defineExtension({
           name: "cs-subagent",
           sections: [
-            section("agent-session", () => "agentSessionId=" + subagentName(meta.parent, meta.id) + "；父会话 agentSessionId=" + meta.parent + "。同 sandboxId 子 agent 直接读写约定的 /scratch/... 或 r2:// 共享产物；在长任务达成关键里程碑、遇明显卡点或需向父会话传递工作区文件时可用 agent_send 发给父会话（不会直接发 QQ，由父会话决定是否同步主人）。"),
+            section("agent-session", () => "agentSessionId=" + subagentName(meta.parent, meta.id) + "；父会话 agentSessionId=" + meta.parent + "。同 sandboxId 子 agent 共享容器串行队列，容器读写 /scratch 或 /workspace 会与同组长命令排队，而 r2:// 读写（r2_list/r2_read/read）不进容器队列可并发读取；在长任务达成关键里程碑、遇明显卡点或需向父会话传递工作区文件时可用 agent_send 发给父会话（不会直接发 QQ，由父会话决定是否同步主人）。"),
             section("subagent", () => SUBAGENT_RULE + "\n" + SUBAGENT_PROGRESS_RULE + "\n" + WEB_RULE + "\n" + PI_SAFETY_RULE),
           ],
           hooks: [

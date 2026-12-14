@@ -7,7 +7,7 @@ import type { AgentReceipt } from "../communication/service";
 import type { ExecutionDomain } from "../auth/tool-policy";
 import type { Env } from "../env";
 import { McpToolSelectionSchema, type McpToolSelection } from "../mcp/policy";
-import { ResourceIdSchema } from "../sandbox/resources";
+import { ResourceIdSchema, WorkspaceStorageSchema, type WorkspaceStorageKind } from "../sandbox/resources";
 import { ownerIds, scopeOf, type InboundInput, type Target } from "../policy";
 import { ModelSelectionSchema, type ModelSelection } from "../settings";
 import { formatBeijingTime } from "../memory/types";
@@ -41,6 +41,15 @@ import {
 export const SUBAGENT_SCHEMA = `CREATE TABLE IF NOT EXISTS subagents (id TEXT PRIMARY KEY, task TEXT NOT NULL, summary TEXT, created_at INTEGER NOT NULL, status TEXT NOT NULL CHECK (status IN ('running', 'done', 'failed', 'cancelled', 'timeout')), ended_at INTEGER, identity_json TEXT NOT NULL, last_report_at INTEGER, origin_json TEXT NOT NULL, timeout_ms INTEGER NOT NULL, deadline INTEGER NOT NULL, child_version INTEGER NOT NULL DEFAULT 0, last_watch_at INTEGER, last_progress_at INTEGER, watch_alert_at INTEGER, watch_seq INTEGER NOT NULL DEFAULT 0); CREATE INDEX IF NOT EXISTS subagents_deadline ON subagents(status, deadline);`;
 export type SubagentOrigin = { sourceInputId?: string; workspaceEpoch?: string; domain?: ExecutionDomain; inboundMail?: true; capabilities?: SubagentCapabilities; model?: ModelSelection; generation?: number; target: Target; selfId: string; scopeName: string; replyChannel?: "web" };
 export type SubagentCaller = { identity: SubagentIdentity; origin: SubagentOrigin };
+export type SubagentCallerSelection = {
+  spawn?: boolean;
+  sandboxId?: string;
+  sandbox?: "shared" | "isolated";
+  sandboxStorage?: WorkspaceStorageKind;
+  sandboxSeed?: string;
+  sandboxLabel?: string;
+  mcpTools?: McpToolSelection;
+};
 export type SubagentView = { id: string; task: string; summary: string; status: ParentSubagentStatus; createdAt: number; deadline: number | null; endedAt?: number; lastReportAt?: number; spawner?: string; sandboxId?: string; model?: ModelSelection };
 type Row = { id: string; task: string; summary: string | null; created_at: number; status: ParentSubagentStatus; ended_at: number | null; identity_json: string; last_report_at: number | null; origin_json: string; timeout_ms: number; deadline: number; child_version: number; revoked?: number | null; last_watch_at: number | null; last_progress_at: number | null; watch_alert_at: number | null; watch_seq: number | null };
 type Dispatch = { actor: string; inputId: string };
@@ -50,9 +59,19 @@ type Host = { db: DurableObjectSqliteDatabase; env: Env; ctx?: { waitUntil(promi
 const STATUS_TEXT: Record<ParentSubagentStatus, string> = { running: "运行中", done: "已完成", failed: "失败", cancelled: "已取消", timeout: "已超时" };
 const ENDED = "('cancelled', 'timeout')", span = (ms: number) => ms < 60_000 ? `${Math.round(ms / 1000)} 秒` : `${Math.round(ms / 60_000)} 分钟`;
 const reply = (text: string, error = false, dispatch?: Dispatch) => ({ ...(dispatch ? { details: { dispatch } } : {}), ...(error ? { isError: true } : {}), output: [{ type: "text" as const, text }] });
+const validSpawnTimeout = (timeoutMs: number | undefined, now = Date.now()) =>
+  timeoutMs === undefined || (Number.isSafeInteger(timeoutMs) && timeoutMs >= MIN_TIMEOUT_MS && Number.isSafeInteger(now + timeoutMs));
+const stripSandboxCapability = (origin: SubagentOrigin): SubagentOrigin => {
+  if (!origin.capabilities) return origin;
+  const { sandboxId: _id, sandboxExplicit: _ex, ...rest } = origin.capabilities;
+  return { ...origin, capabilities: rest };
+};
 const PARAMETERS = Type.Object({
   action: Type.Union([Type.Literal("spawn"), Type.Literal("message"), Type.Literal("set_model"), Type.Literal("list"), Type.Literal("cancel")]),
-  sandboxId: Type.Optional(ResourceIdSchema), mcpTools: Type.Optional(McpToolSelectionSchema),
+  sandboxId: Type.Optional(ResourceIdSchema),
+  sandbox: Type.Optional(Type.Union([Type.Literal("shared"), Type.Literal("isolated")], { description: "spawn 可选：shared（默认，沿用当前或指定 sandboxId 工作区；同 ID 容器操作串行互斥）或 isolated（为主人直连会话新建并绑定全新独立隔离工作区，避免与长命令阻塞；勿与 sandboxId 同传）" })),
+  sandboxStorage: Type.Optional(Type.Union([WorkspaceStorageSchema.anyOf[0], WorkspaceStorageSchema.anyOf[1]], { description: "spawn 且 sandbox='isolated' 时可选：scratch（默认，48h 暂存 /scratch）或 layerfs（持久化 /workspace）" })),
+  mcpTools: Type.Optional(McpToolSelectionSchema),
   model: Type.Optional(Type.Object({ ...ModelSelectionSchema.properties }, { additionalProperties: false, description: "仅主人交互会话可用：为 spawn / message / set_model 显式指定或切换该子 agent 的模型（省略时沿用子任务默认模型或主模型）" })),
   task: Type.Optional(Type.String({ minLength: 1, maxLength: 20000, description: "spawn 必填：自包含的任务目标、上下文与验收标准；若涉及已启用技能须写明技能名，便于子 agent 用 read_skill 读取" })),
   summary: Type.Optional(Type.String({ minLength: 1, maxLength: 80, description: "spawn 必填：15–30 字中文任务简介（供管理台展示，不含凭据或原始参数）" })),
@@ -61,7 +80,7 @@ const PARAMETERS = Type.Object({
   mode: Type.Optional(Type.Union([Type.Literal("followUp"), Type.Literal("steer")], { description: "message 可选：followUp（默认，当前步骤完成后再处理）或 steer（若子 agent 正在运行，在下一工具边界立即注入纠偏；不可与 model 同用）" })),
   timeoutMs: Type.Optional(Type.Integer({ minimum: MIN_TIMEOUT_MS, description: "spawn 可选：明确截止时长（毫秒）；无硬期限请省略" })),
 }, { additionalProperties: false });
-const DESCRIPTION = "管理后台独立上下文子 agent（spawn 派出 / message 追问 / set_model 切换模型 / list 查看 / cancel 取消）。多个独立子任务可在同一轮内并行多次调用 spawn；spawn 立即返回，结果以“[子 agent 完成]”自动唤醒父回合，勿轮询 list，本轮无后续工具时用 send_message(final:true) 结束等待。运行中紧急纠偏或同步契约变更用 message(mode=\"steer\") 在下一工具边界注入。默认继承子任务默认模型或主模型（主人会话可用 model 指定/切换），并继承当前租约的技能、工作区与 MCP（传 mcpTools 可收敛权限，空数组为不授 MCP）。传 sandboxId 绑定已有工作区（同 ID 共享；需隔离先调 sandbox_create）。子 agent 不能发 QQ、改权限/模型或发布技能。";
+const DESCRIPTION = "管理后台独立上下文子 agent（spawn 派出 / message 追问 / set_model 切换模型 / list 查看 / cancel 取消）。多个独立子任务可在同一轮内并行多次调用 spawn；spawn 立即返回，结果以“[子 agent 完成]”自动唤醒父回合，勿轮询 list，本轮无后续工具时用 send_message(final:true) 结束等待。运行中紧急纠偏或同步契约变更用 message(mode=\"steer\") 在下一工具边界注入。默认继承子任务默认模型或主模型（主人会话可用 model 指定/切换），并继承当前租约的技能、工作区与 MCP（传 mcpTools 可收敛权限，空数组为不授 MCP）。同一 sandboxId 的容器工作区（/scratch 或 /workspace）串行执行以保护未提交修改与回滚；独立并行子任务或遇长构建时应传 sandbox=\"isolated\"（或先调 sandbox_create 再传不同 sandboxId）获得各自隔离容器队列，完成后按需 sandbox_delete 回收；跨子任务共享只读定稿产物可用 r2://（r2_read/r2_list 不进容器队列）。子 agent 不能发 QQ、改权限/模型或发布技能。";
 
 export class ParentSubagents {
   constructor(private readonly host: Host) {}
@@ -74,19 +93,59 @@ export class ParentSubagents {
     const origin = JSON.parse(row.origin_json) as SubagentOrigin, as = confirmedIdentity(identity, ownerIds(this.host.env)).as;
     return { messageId: key, selfId: origin.selfId, userId: as?.userId ?? "", nickname: as?.nickname ?? "", target: origin.target, text, routeText: text, time: Date.now() / 1000, mentionedSelf: false, replyToId: null, imageCount: 0, scopeName: origin.scopeName, replyChannel: origin.replyChannel, kind: "subagent" };
   }
-  async spawn(caller: SubagentCaller, task: string, timeoutMs: number | undefined, model: ModelSelection, seed: string, summary?: string): Promise<Reply> {
+  private async cleanupIsolatedSandbox(scope: string, sandboxId: string): Promise<void> {
+    const resources = this.host.env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner");
+    const resource = await resources.get(scope, sandboxId).catch(() => null);
+    if (!resource) return;
+    await this.host.env.SANDBOX.getByName(resource.name).purge().catch(() => {});
+    await resources.delete(scope, sandboxId).catch(() => {});
+  }
+  async spawn(caller: SubagentCaller, task: string, timeoutMs: number | undefined, model: ModelSelection, seed: string, summary?: string, isolated = false, cleanupNewIsolated = false): Promise<Reply> {
     const thread = await this.host.thread(), id = await stableId(`${thread}:${seed}`), now = Date.now();
-    if (timeoutMs !== undefined && (!Number.isSafeInteger(timeoutMs) || timeoutMs < MIN_TIMEOUT_MS || !Number.isSafeInteger(now + timeoutMs))) return { text: "timeoutMs 必须为至少 1000 的安全整数，且截止时间不能溢出。", error: true };
+    const allocatedSbxId = caller.origin.capabilities?.sandboxId;
+    const cleanupIfFresh = async () => {
+      if (cleanupNewIsolated && allocatedSbxId) await this.cleanupIsolatedSandbox(thread, allocatedSbxId);
+    };
+    if (!validSpawnTimeout(timeoutMs, now)) {
+      await cleanupIfFresh();
+      return { text: "timeoutMs 必须为至少 1000 的安全整数，且截止时间不能溢出。", error: true };
+    }
+    const existing = await this.row(id);
+    if (existing?.status === "failed") {
+      await cleanupIfFresh();
+      return { text: "子 agent 启动失败，请稍后再试。", error: true };
+    }
     const timeout = timeoutMs ?? 0, origin: SubagentOrigin = { ...caller.origin, model };
-    await this.host.db.run(`INSERT OR IGNORE INTO subagents (id,task,summary,created_at,status,identity_json,origin_json,timeout_ms,deadline,last_progress_at) VALUES (?,?,?,?,'running',?,?,?,?,?)`, id, task, shortSummary(summary || task), now, JSON.stringify(caller.identity), JSON.stringify(origin), timeout, timeout ? now + timeout : 0, now);
-    const row = (await this.row(id))!;
-    try { await this.apply(id, await this.child(thread, id).start({ parent: thread, id, task: row.task, summary: row.summary ?? shortSummary(row.task), ...(origin.domain ? { domain: origin.domain } : {}), identity: JSON.parse(row.identity_json) as SubagentIdentity, model, capabilities: (JSON.parse(row.origin_json) as SubagentOrigin).capabilities })); }
-    catch (error) { logDiag(this.host.env, this.host.ctx, { event: "subagent_start_failed", thread, actor: id, error }); await this.host.db.run("UPDATE subagents SET status='failed',ended_at=? WHERE id=? AND status='running'", Date.now(), id); notifyAdmin(this.host.env, this.host.ctx, { topics: ["subagents", "chat"], thread, actor: id }); return { text: "子 agent 启动失败，请稍后再试。", error: true }; }
+    let row: Row;
+    try {
+      await this.host.db.run(`INSERT OR IGNORE INTO subagents (id,task,summary,created_at,status,identity_json,origin_json,timeout_ms,deadline,last_progress_at) VALUES (?,?,?,?,'running',?,?,?,?,?)`, id, task, shortSummary(summary || task), now, JSON.stringify(caller.identity), JSON.stringify(origin), timeout, timeout ? now + timeout : 0, now);
+      row = (await this.row(id))!;
+    } catch (error) {
+      await cleanupIfFresh();
+      throw error;
+    }
+    let started: SubagentState;
+    try {
+      started = await this.child(thread, id).start({ parent: thread, id, task: row.task, summary: row.summary ?? shortSummary(row.task), ...(origin.domain ? { domain: origin.domain } : {}), identity: JSON.parse(row.identity_json) as SubagentIdentity, model, capabilities: (JSON.parse(row.origin_json) as SubagentOrigin).capabilities });
+    } catch (error) {
+      logDiag(this.host.env, this.host.ctx, { event: "subagent_start_failed", thread, actor: id, error });
+      let nextOrigin = origin;
+      if (cleanupNewIsolated && !existing && allocatedSbxId) {
+        await this.cleanupIsolatedSandbox(thread, allocatedSbxId);
+        nextOrigin = stripSandboxCapability(origin);
+      }
+      await this.host.db.run("UPDATE subagents SET status='failed',ended_at=?,origin_json=? WHERE id=? AND status='running'", Date.now(), JSON.stringify(nextOrigin), id);
+      notifyAdmin(this.host.env, this.host.ctx, { topics: ["subagents", "chat"], thread, actor: id });
+      return { text: "子 agent 启动失败，请稍后再试。", error: true };
+    }
+    await this.apply(id, started);
     const nextWatch = now + WATCH_INTERVAL_MS;
     await this.host.wakeBy(row.deadline ? Math.min(row.deadline, nextWatch) : nextWatch);
-    await this.host.audit("subagent_spawn", { id, model: `${model.provider}/${model.id}`, timeoutMs: row.timeout_ms, chars: row.task.length });
+    await this.host.audit("subagent_spawn", { id, model: `${model.provider}/${model.id}`, timeoutMs: row.timeout_ms, chars: row.task.length, ...(isolated ? { isolated: true } : {}), ...(origin.capabilities?.sandboxId ? { sandboxId: origin.capabilities.sandboxId } : {}) });
     notifyAdmin(this.host.env, this.host.ctx, { topics: ["subagents", "chat"], thread, actor: id });
-    return { dispatch: { actor: id, inputId: "task" }, text: `已派出子 agent ${id}（模型 ${model.provider}/${model.id}，${row.timeout_ms ? "限时 " + span(row.timeout_ms) : "不设自动超时"}），完成后结果会作为「[子 agent 完成]」输入交回给你。` };
+    const sbxId = origin.capabilities?.sandboxId;
+    const sandboxNote = isolated && sbxId ? `独立工作区 ${sbxId}（完成后按需用 sandbox_delete 回收），` : sbxId && !isolated ? `工作区 ${sbxId}，` : "";
+    return { dispatch: { actor: id, inputId: "task" }, text: `已派出子 agent ${id}（模型 ${model.provider}/${model.id}，${sandboxNote}${row.timeout_ms ? "限时 " + span(row.timeout_ms) : "不设自动超时"}），完成后结果会作为「[子 agent 完成]」输入交回给你。` };
   }
   private async sourceActive(origin: SubagentOrigin, tx: SqliteExecutor = this.host.db): Promise<boolean> {
     if (!origin.sourceInputId || origin.generation === undefined) return false;
@@ -278,26 +337,88 @@ export class ParentSubagents {
     const thread = await this.host.thread(), c = await this.child(thread, id).status();
     if (c) { await this.apply(id, { status: c.meta.status, version: c.meta.version }); notifyAdmin(this.host.env, this.host.ctx, { topics: ["subagents", "chat"], thread, actor: id }); }
   }
-  tool(caller: (api: ToolExecutionApi, context: Context, selection: { spawn?: boolean; sandboxId?: string; mcpTools?: McpToolSelection }) => Promise<SubagentCaller | undefined>, model: () => Promise<ModelSelection>) {
+  tool(caller: (api: ToolExecutionApi, context: Context, selection: SubagentCallerSelection) => Promise<SubagentCaller | undefined>, model: () => Promise<ModelSelection>) {
     return defineTool({
       name: "subagent", description: DESCRIPTION, parameters: PARAMETERS, replay: "safe",
       execute: async (args, api, context) => {
-        if ((args.sandboxId || args.mcpTools) && args.action !== "spawn") return reply("sandboxId 与 mcpTools 只用于 spawn；已有子任务不能改绑。", true);
+        if ((args.sandboxId || args.sandbox || args.sandboxStorage || args.mcpTools) && args.action !== "spawn") return reply("sandboxId、sandbox、sandboxStorage 与 mcpTools 只用于 spawn；已有子任务不能改绑。", true);
+        if (args.sandboxId && args.sandbox === "isolated") return reply("sandboxId 与 sandbox='isolated' 不能同时传入；绑定已有工作区请只传 sandboxId，新建隔离工作区请传 sandbox='isolated'。", true);
+        if (args.sandboxStorage && args.sandbox !== "isolated") return reply("sandboxStorage 仅可与 sandbox='isolated' 同用。", true);
         if (args.model && !["spawn", "message", "set_model"].includes(args.action)) return reply("model 只用于 spawn、message 或 set_model。", true);
         if (args.mode && args.action !== "message") return reply("mode 只用于 message。", true);
         if (args.mode === "steer" && args.model) return reply("mode='steer' 不能与 model 切换同用；需要切换模型请省略 mode。", true);
-        const who = await caller(api, context, { spawn: args.action === "spawn", sandboxId: args.sandboxId, mcpTools: args.mcpTools });
-        if (!who) return reply("子 agent 只能在有效任务回合使用（用户消息、已确证的子 agent 汇报或自有子 agent 阶段通信）；本轮请勿重试。", true);
+        if (args.action === "spawn" && (!args.task || args.id || args.text)) return reply("spawn 需要 task 与任务短简介 summary（可选 timeoutMs、model、sandbox）", true);
+        if (args.action === "spawn" && !validSpawnTimeout(args.timeoutMs)) return reply("timeoutMs 必须为至少 1000 的安全整数，且截止时间不能溢出。", true);
+        if (args.action === "set_model" && (!args.id || !args.model)) return reply("set_model 需要 id 与 model", true);
+        if (args.action === "message" && (!args.id || !args.text)) return reply("message 需要 id 与 text", true);
+        if (args.action === "cancel" && !args.id) return reply("cancel 需要 id", true);
         const seed = `${api.conversationId}:${api.taskId}`;
-        if (args.action === "set_model") { if (!args.id || !args.model) return reply("set_model 需要 id 与 model", true); const res = await this.setModel(who, args.id, args.model, seed); return reply(res.text, res.error); }
-        if (args.model) {
+        let preResolvedModel: ModelSelection | undefined;
+        let existingIsolatedRow: Row | undefined;
+        let replayIsolatedSandboxId: string | undefined;
+        if (args.action === "spawn" && args.sandbox === "isolated") {
+          const preWho = await caller(api, context, { spawn: false });
+          if (!preWho) return reply("子 agent 只能在有效任务回合使用（用户消息、已确证的子 agent 汇报或自有子 agent 阶段通信）；本轮请勿重试。", true);
+          if (args.model) {
+            if (preWho.identity.turn !== "message" || !preWho.identity.as?.owner) return reply("只有 owner 权限的非子任务交互回合可以指定或切换子 agent 的模型。", true);
+            const check = await this.host.env.REGISTRY.getByName("main").validateModel(args.model);
+            if (!check.ok) return reply(`目标模型不可用（${check.reason}），请先经 codemode 调用 model_manage 查看已就绪模型。`, true);
+            preResolvedModel = args.model;
+          } else {
+            preResolvedModel = await model();
+          }
+          const thread = await this.host.thread();
+          existingIsolatedRow = await this.row(await stableId(`${thread}:${seed}`));
+          if (existingIsolatedRow?.status === "failed") {
+            return reply("子 agent 启动失败，请稍后再试。", true);
+          }
+          if (existingIsolatedRow) {
+            replayIsolatedSandboxId = (JSON.parse(existingIsolatedRow.origin_json) as SubagentOrigin).capabilities?.sandboxId;
+          }
+        }
+        const allocatingNewIsolated = args.action === "spawn" && args.sandbox === "isolated" && !existingIsolatedRow;
+        let who: SubagentCaller | undefined;
+        try {
+          who = await caller(api, context, {
+            spawn: args.action === "spawn",
+            sandboxId: replayIsolatedSandboxId ?? args.sandboxId,
+            sandbox: existingIsolatedRow ? undefined : args.sandbox,
+            sandboxStorage: existingIsolatedRow ? undefined : args.sandboxStorage,
+            sandboxSeed: seed,
+            sandboxLabel: args.summary,
+            mcpTools: args.mcpTools,
+          });
+        } catch (error) {
+          const code = error instanceof Error ? error.message : "sandbox_error";
+          if (code === "permission_denied") return reply("当前回合无权新建或指定该工作区。", true);
+          if (code === "sandbox_not_assigned") return reply("指定的 sandboxId 不存在或无权访问；请先用 sandbox_list 查看可用工作区。", true);
+          if (code === "sandbox_limit") return reply("隔离工作区已达 256 个上限，请先用 sandbox_delete 回收已完成的隔离工作区。", true);
+          if (code === "layerfs_unconfigured") return reply("LayerFS 存储未配置，无法创建 layerfs 隔离工作区；请改用 scratch 或省略 sandboxStorage。", true);
+          if (code === "invalid_request" || code === "operation_conflict") return reply(`工作区分配参数无效（${code}）。`, true);
+          throw error;
+        }
+        if (!who) return reply("子 agent 只能在有效任务回合使用（用户消息、已确证的子 agent 汇报或自有子 agent 阶段通信）；本轮请勿重试。", true);
+        if (args.action === "set_model") { const res = await this.setModel(who, args.id!, args.model!, seed); return reply(res.text, res.error); }
+        if (args.model && !(args.action === "spawn" && args.sandbox === "isolated")) {
           if (who.identity.turn !== "message" || !who.identity.as?.owner) return reply("只有 owner 权限的非子任务交互回合可以指定或切换子 agent 的模型。", true);
           const check = await this.host.env.REGISTRY.getByName("main").validateModel(args.model);
           if (!check.ok) return reply(`目标模型不可用（${check.reason}），请先经 codemode 调用 model_manage 查看已就绪模型。`, true);
         }
-        if (args.action === "spawn") { if (!args.task || args.id || args.text) return reply("spawn 需要 task 与任务短简介 summary（可选 timeoutMs、model）", true); const res = await this.spawn(who, args.task, args.timeoutMs, args.model ?? await model(), seed, args.summary); return reply(res.text, res.error, res.dispatch); }
-        if (args.action === "message") { if (!args.id || !args.text) return reply("message 需要 id 与 text", true); const res = await this.message(who, args.id, args.text, seed, args.model, args.mode === "steer"); return reply(res.text, res.error, res.dispatch); }
-        if (args.action === "cancel") { if (!args.id) return reply("cancel 需要 id", true); const st = await this.cancel(args.id); return st ? reply(`子 agent ${args.id}：${STATUS_TEXT[st]}`) : reply(`本会话没有子 agent ${args.id}`, true); }
+        if (args.action === "spawn") {
+          const allocatedId = allocatingNewIsolated ? who.origin.capabilities?.sandboxId : undefined;
+          let spawnEntered = false;
+          try {
+            const selectedModel = preResolvedModel ?? args.model ?? await model();
+            spawnEntered = true;
+            const res = await this.spawn(who, args.task!, args.timeoutMs, selectedModel, seed, args.summary, args.sandbox === "isolated", allocatingNewIsolated);
+            return reply(res.text, res.error, res.dispatch);
+          } catch (error) {
+            if (!spawnEntered && allocatedId) await this.cleanupIsolatedSandbox(await this.host.thread(), allocatedId);
+            throw error;
+          }
+        }
+        if (args.action === "message") { const res = await this.message(who, args.id!, args.text!, seed, args.model, args.mode === "steer"); return reply(res.text, res.error, res.dispatch); }
+        if (args.action === "cancel") { const st = await this.cancel(args.id!); return st ? reply(`子 agent ${args.id}：${STATUS_TEXT[st]}`) : reply(`本会话没有子 agent ${args.id}`, true); }
         const items = await this.list(), running = items.filter(v => v.status === "running");
         const liveMap = new Map<string, SubagentWatchChild>();
         if (running.length) {

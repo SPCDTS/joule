@@ -5,6 +5,7 @@ import { buildRruleFromPreset, formatRelativeTime, formatRruleZh, formatSchedule
 import { buildPairingPayload } from "../src/cua/pairing";
 import { BASH_OUTPUT_MAX_BYTES, classifyContainerExit, commitFailureDiagDetail, extractCommitFailure, extractWorkspaceSetupFailure, formatBashOutput, formatSandboxFailure, isLoggableSandboxFailure, parseCommitFailure, parseWorkspaceSetupFailure, SandboxError, workspaceSetupDiagDetail, type CommitFailure, type WorkspaceSetupFailure } from "../src/sandbox/client";
 import { createEmptyTimingState, MAX_WARM_BUCKET_SAMPLES, parseLayerfsTimingState, recordColdSample, recordWarmSample, summarizeWarmTiming } from "../src/sandbox/startup";
+import { isWorkspaceRunContended, WorkspaceTimingTracker } from "../src/sandbox/timing";
 import { classifyError } from "../src/shared/diagnostics";
 import { beijingUtcMsToLunar, formatLunarRuleZh, lunarDateLabelAt, lunarToBeijingUtcMs, missedLunarFires, nextLunarFireAt, validateLunarRule } from "../src/shared/lunar";
 import { renderQrPng } from "../src/shared/qrcode-png";
@@ -520,5 +521,41 @@ describe("layerfs cold/warm timing aggregation and bounded storage", () => {
     const roundTrip = parseLayerfsTimingState(JSON.stringify(state));
     expect(summarizeWarmTiming(roundTrip)).toEqual(summary);
     expect(parseLayerfsTimingState("{corrupt")).toEqual(createEmptyTimingState());
+  });
+});
+
+describe("workspace timing tracker", () => {
+  it("aggregates queue/setup/execute/commit phases, contention counts, percentiles, and reset cleanly", () => {
+    const tracker = new WorkspaceTimingTracker();
+    expect(isWorkspaceRunContended({ queuedAhead: 0, queueMs: 0 })).toBe(false);
+    expect(isWorkspaceRunContended({ queuedAhead: 1, queueMs: 0 })).toBe(true);
+    expect(isWorkspaceRunContended({ queuedAhead: 0, queueMs: 12 })).toBe(true);
+
+    tracker.record({
+      mode: "layerfs", op: "exec", status: "committed", cold: true, replayed: false,
+      queuedAhead: 0, queueMs: 0, setupMs: 120, executeMs: 300, commitMs: 40, totalMs: 460,
+    });
+    for (let i = 1; i <= 70; i++) {
+      tracker.record({
+        mode: "layerfs", op: "read", status: "committed", cold: false, replayed: false,
+        queuedAhead: i <= 7 ? i : 0, queueMs: i <= 7 ? i * 10 : 0, setupMs: 0, executeMs: 10 + i, commitMs: 0, totalMs: 10 + i + (i <= 7 ? i * 10 : 0),
+      });
+    }
+    const summary = tracker.summary();
+    expect(summary.totalOps).toBe(71);
+    expect(summary.contendedOps).toBe(7);
+    expect(summary.maxQueueMs).toBe(70);
+    expect(summary.lastRun?.op).toBe("read");
+    expect(summary.byOp.exec).toMatchObject({
+      count: 1, contendedCount: 0, coldCount: 1, replayedCount: 0,
+      avgSetupMs: 120, avgExecuteMs: 300, avgCommitMs: 40, p50TotalMs: 460, p95TotalMs: 460,
+    });
+    expect(summary.byOp.read?.count).toBe(70);
+    expect(summary.byOp.read?.contendedCount).toBe(7);
+    expect(summary.byOp.read?.maxQueueMs).toBe(70);
+    expect(summary.byOp.read?.p95TotalMs).toBeGreaterThanOrEqual(summary.byOp.read!.p50TotalMs);
+
+    tracker.reset();
+    expect(tracker.summary()).toEqual({ totalOps: 0, contendedOps: 0, maxQueueMs: 0, byOp: {} });
   });
 });

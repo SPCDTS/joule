@@ -25,6 +25,7 @@ import { ModelAlarm } from "../src/models";
 import { toolNames } from "../src/mcp/config";
 import { SandboxDO } from "../src/sandbox/do";
 import { defaultSandboxLifecyclePolicy } from "../src/sandbox/lifecycle";
+import { CloudflareWorkspaceResourcesDO, defaultSandboxId } from "../src/sandbox/resources";
 import { SubagentDO } from "../src/subagent/do";
 import { PROGRESS_NUDGE_MS, STALL_THRESHOLD_MS, WATCH_INTERVAL_MS, reportText } from "../src/subagent/model";
 import { ThreadSubagentRuntime } from "../src/thread/subagent";
@@ -802,5 +803,291 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
       childHold.open();
       extHold.open();
     }
+  });
+
+  it("supports subagent(spawn, sandbox='isolated'), enforces sandbox_manage policy & clean validation, and runs isolated + r2:// reads while shared bash is pinned", async () => {
+    const ownerSbx = env.SANDBOX.getByName("owner");
+    await ownerSbx.writeObject("shared/marker.txt", "r2-marker-body");
+    let ownerExecStarted = false;
+    let releaseOwnerExec: (() => void) | undefined;
+    let ownerExecReleased = false;
+    let ownerReady = false;
+    await runInDurableObject(ownerSbx, inst => {
+      const wsDeps = (inst as unknown as { workspace: { deps: Record<string, unknown> } }).workspace.deps;
+      Object.assign(wsDeps, {
+        runtimeReady: () => ownerReady,
+        resetRuntime: async () => { const prev = ownerReady; ownerReady = false; return prev; },
+        runtime: {
+          ...sandboxRuntimeFixture().client,
+          exec: async (cmd: string) => {
+            ownerReady = true;
+            if (cmd.includes("long-shared-job")) {
+              ownerExecStarted = true;
+              await new Promise<void>(resolve => {
+                releaseOwnerExec = resolve;
+              });
+            }
+            return { stdout: `done:${cmd}`, stderr: "", code: 0, timedOut: false, truncated: false };
+          },
+        },
+      });
+    });
+
+    // Spy on SandboxDO.run for isolated resources by wiring prototype or intercepting via SandboxDO.prototype
+    const origRun = SandboxDO.prototype.run;
+    vi.spyOn(SandboxDO.prototype, "run").mockImplementation(async function (this: SandboxDO, req) {
+      const wsDeps = (this as unknown as { workspace: { deps: Record<string, unknown> } }).workspace.deps;
+      if (!(wsDeps as { __isoWired?: boolean }).__isoWired && (this as unknown as { ctx: DurableObjectState }).ctx.id.toString() !== env.SANDBOX.idFromName("owner").toString()) {
+        const host = sandboxRuntimeFixture();
+        Object.assign(wsDeps, { __isoWired: true, runtime: host.client, runtimeReady: host.ready, resetRuntime: host.reset });
+      }
+      return origRun.call(this, req);
+    });
+
+    const { outputs } = twoModels([
+      // Validation errors & model precheck without leaking isolated slots
+      { tool: "subagent", args: { action: "list", sandbox: "isolated" } },
+      { tool: "subagent", args: { action: "spawn", task: "冲突参数", sandboxId: defaultSandboxId("owner"), sandbox: "isolated" } },
+      { tool: "subagent", args: { action: "spawn", task: "storage缺isolated", sandboxStorage: "layerfs" } },
+      { tool: "subagent", args: { action: "spawn", task: "无效模型", sandbox: "isolated", model: { provider: "missing", id: "bad" } } },
+      { text: "校验完成" },
+      // External QQ & autonomous schedule denial for sandbox='isolated'
+      { tool: "subagent", args: { action: "spawn", task: "外部越权隔离", sandbox: "isolated" } },
+      { text: "外部拒绝对话" },
+      { tool: "subagent", args: { action: "spawn", task: "自主越权隔离", sandbox: "isolated" } },
+      { text: "自主拒绝对话" },
+      // 1) Shared long bash child on owner workspace
+      spawn("长耗时共享构建", { summary: "共享沙箱长耗时执行" }),
+      { text: "已派出长任务" },
+      // 2) Isolated child spawned while shared bash is pinned inside execute()
+      spawn("隔离并行写入并读取", { summary: "隔离沙箱并行执行", sandbox: "isolated" }),
+      { text: "已派出隔离任务" },
+      { text: "收到隔离任务结果" },
+      // 3) Shared r2:// read child spawned while shared bash is still pinned inside execute()
+      spawn("同工作区无锁读取 r2 标记", { summary: "同工作区读取 r2 对象" }),
+      { text: "已派出 r2 读取任务" },
+      { text: "收到 r2 读取结果" },
+    ], [
+      // Child 1: long bash on shared owner SandboxDO (remains blocked until cancelled)
+      { tool: "codemode", args: { code: 'text(await tools.bash({ command: "long-shared-job" }))' } },
+      // Child 2: isolated write + read + bash on dedicated SandboxDO
+      { tool: "codemode", args: { code: 'await tools.write({ path: "iso.txt", content: "iso-data" }); const r = await tools.read({ path: "iso.txt" }); const b = await tools.bash({ command: "echo iso-ok" }); text(JSON.stringify({ text: r.text, bash: b }));' } },
+      { text: "隔离任务完成" },
+      // Child 3: r2:// read on shared owner SandboxDO without waiting on long bash
+      { tool: "codemode", args: { code: 'const r = await tools.read({ path: "r2://shared/marker.txt" }); text(r.text);' } },
+      { text: "r2 读取完成" },
+    ]);
+
+    try {
+      const resourcesDo = env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner");
+      // Validation errors + invalid model never create extra resources
+      await thread("owner").submit(input(801, "校验参数与无效模型", 10000001));
+      expect(outputs.parent[0]).toContain("只用于 spawn");
+      expect(outputs.parent[1]).toContain("不能同时传入");
+      expect(outputs.parent[2]).toContain("sandboxStorage 仅可与");
+      expect(outputs.parent[3]).toContain("目标模型不可用");
+      expect((await resourcesDo.list("owner")).resources).toHaveLength(1);
+
+      // Attempting to grant sandbox_manage to external/autonomous is ignored by normalizeToolPolicy, and both remain denied
+      const pol = await env.REGISTRY.getByName("main").toolPolicy();
+      const attemptUnlock = await env.REGISTRY.getByName("main").putToolPolicy({
+        ...pol.value,
+        autonomous: [...pol.value.autonomous, "sandbox_manage"],
+        external: [...pol.value.external, "sandbox_manage"],
+      }, pol.revision);
+      expect(attemptUnlock.ok).toBe(true);
+      if (attemptUnlock.ok) {
+        expect(attemptUnlock.current.value.autonomous).not.toContain("sandbox_manage");
+        expect(attemptUnlock.current.value.external).not.toContain("sandbox_manage");
+      }
+
+      // External QQ denied sandbox='isolated'
+      await thread("owner").submit(input(802, "外部尝试隔离子任务", 10000004, 200000001, true));
+      expect(outputs.parent[4]).toContain("无权新建或指定该工作区");
+
+      // Autonomous schedule turn denied sandbox='isolated' (sandbox_manage is owner-only)
+      expect(await thread("owner").deliverAutonomous({ messageId: "schedule:iso-deny:1", text: "自主尝试隔离" })).toBe("accepted");
+      await vi.waitFor(async () => {
+        expect(outputs.parent.length).toBeGreaterThanOrEqual(6);
+        expect(await rows<{ status: string }>("owner", "SELECT status FROM inbound WHERE message_id = ?", "schedule:iso-deny:1")).toEqual([{ status: "done" }]);
+      }, { timeout: 5_000 });
+      expect(outputs.parent[5]).toContain("无权新建或指定该工作区");
+      if (attemptUnlock.ok) await env.REGISTRY.getByName("main").putToolPolicy(pol.defaults, attemptUnlock.current.revision);
+
+      // Spawn Child 1 (shared long bash) and wait until it is pinned inside SandboxDO execute()
+      await thread("owner").submit(input(804, "先派共享长任务", 10000001));
+      await vi.waitFor(() => {
+        expect(ownerExecStarted).toBe(true);
+      }, { timeout: 3_000, interval: 10 });
+
+      // Spawn Child 2 (sandbox='isolated') while Child 1 is STILL blocked inside execute()
+      await thread("owner").submit(input(805, "长任务执行中派隔离子任务", 10000001));
+      const isoReport = await reports("owner", 1);
+      expect(isoReport[0]?.text).toContain("隔离任务完成");
+      expect(outputs.child.some(o => o.includes("iso-data") && o.includes("ok"))).toBe(true);
+      const listAfterIso = await resourcesDo.list("owner");
+      expect(listAfterIso.resources).toHaveLength(2);
+      const isoResource = listAfterIso.resources.find(r => r.id !== listAfterIso.assignedSandboxId)!;
+      expect(outputs.parent.some(o => o.includes(`独立工作区 ${isoResource.id}`))).toBe(true);
+      const isoTel = await env.SANDBOX.getByName(isoResource.name).telemetry();
+      expect(isoTel.timing.maxQueueMs).toBe(0);
+      expect(isoTel.timing.contendedOps).toBe(0);
+
+      // Spawn Child 3 (r2:// read on shared owner SandboxDO) while Child 1 is STILL blocked inside execute()
+      await thread("owner").submit(input(806, "长任务执行中派 r2 无锁读取", 10000001));
+      const r2Reports = await reports("owner", 2);
+      expect(r2Reports[1]?.text).toContain("r2 读取完成");
+      expect(outputs.child.at(-1)).toContain("r2-marker-body");
+
+      // Cancel Child 1 while blocked -> Child 2's isolated workspace stays intact and deletable after completion
+      const runningSub = (await threadView("owner").subagentList()).find(s => s.status === "running")!;
+      await env.THREAD.getByName("owner").cancelSubagent(runningSub.id);
+      expect(await env.SANDBOX.getByName(isoResource.name).readFile("iso.txt")).toMatchObject({ text: "iso-data" });
+
+      // Purge + delete isolated resource
+      await env.SANDBOX.getByName(isoResource.name).purge();
+      expect(await resourcesDo.delete("owner", isoResource.id)).toMatchObject({ deleted: true });
+
+      // Release Child 1's blocked exec cleanly
+      ownerExecReleased = true;
+      await runInDurableObject(ownerSbx, () => {
+        releaseOwnerExec?.();
+      });
+      await vi.waitFor(async () => expect((await child("owner", runningSub.id).status())?.meta.status).toBe("cancelled"), { timeout: 5_000 });
+    } finally {
+      if (!ownerExecReleased) {
+        await runInDurableObject(ownerSbx, () => {
+          releaseOwnerExec?.();
+        }).catch(() => {});
+      }
+    }
+  });
+
+  it("prevents isolated sandbox slot leaks on timeoutMs/model/admission/storage errors and keeps same-seed replays safe", async () => {
+    const resourcesDo = env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner");
+    const createSpy = vi.spyOn(CloudflareWorkspaceResourcesDO.prototype, "create");
+    const purgeSpy = vi.spyOn(SandboxDO.prototype, "purge");
+
+    // 1. Pre-allocation checks: invalid timeoutMs & model() failure never allocate a 256-slot resource
+    twoModels([
+      { tool: "subagent", args: { action: "spawn", task: "超时边界溢出", summary: "超时溢出检查", sandbox: "isolated", timeoutMs: Number.MAX_SAFE_INTEGER } },
+      { text: "拦截超时溢出" },
+    ], []);
+
+    await thread("owner").submit(input(810, "用溢出 timeoutMs 尝试隔离派发", 10000001));
+    expect((await resourcesDo.list("owner")).resources).toHaveLength(1);
+    expect(createSpy).not.toHaveBeenCalled();
+
+    // Seed an active owner inbound message row on owner ThreadDO so caller() resolves a valid owner turn
+    await seedThreadInput("owner", 10000001, 811);
+
+    // 2. SubagentDO.start() failure rolls back newly created isolated resource & strips sandboxId; same-seed replay does not reallocate or return deleted sandboxId
+    const startSpy = vi.spyOn(SubagentDO.prototype, "start").mockRejectedValueOnce(new Error("start_boom"));
+    const replayToolOutputs = await runInDurableObject(thread("owner"), async inst => {
+      const host = inst as unknown as {
+        database: { get<T>(sql: string, ...args: unknown[]): Promise<T | undefined> };
+        subagents: ParentSubagents;
+        subagentHost: { subagentCaller: ThreadSubagentRuntime["subagentCaller"]; deps: { env: Record<string, unknown> } };
+      };
+      const inbound = await host.database.get<Record<string, unknown>>(
+        "SELECT * FROM inbound ORDER BY rowid DESC LIMIT 1",
+      );
+      expect(inbound).toBeTruthy();
+
+      const mkApi = (taskId: string) => ({ conversationId: "conv:leak-check", taskId } as unknown as Parameters<ReturnType<ParentSubagents["tool"]>["execute"]>[1]);
+      const ctx = {} as unknown as Parameters<ReturnType<ParentSubagents["tool"]>["execute"]>[2];
+      const callerFn: Parameters<ParentSubagents["tool"]>[0] = (api, _c, sel) => {
+        void api;
+        return host.subagentHost.subagentCaller(inbound as never, sel);
+      };
+
+      // First test failing model() before allocation
+      const failingModelTool = host.subagents.tool(callerFn, async () => { throw new Error("model_unavailable"); });
+      await expect(failingModelTool.execute(
+        { action: "spawn", task: "模型解析失败", summary: "模型失败无泄漏", sandbox: "isolated" },
+        mkApi("task-model-fail"),
+        ctx,
+      )).rejects.toThrow("model_unavailable");
+      expect(createSpy).not.toHaveBeenCalled();
+
+      // Now run failing SubagentDO.start() on a fresh deterministic seed
+      const tool = host.subagents.tool(callerFn, async () => ({ provider: "faux", id: "test" }));
+      const firstFail = await tool.execute(
+        { action: "spawn", task: "启动失败隔离任务", summary: "启动失败回收", sandbox: "isolated" },
+        mkApi("task-start-fail"),
+        ctx,
+      );
+      // Same-seed replay must NOT allocate a resource or expose a deleted sandboxId
+      const replayFail = await tool.execute(
+        { action: "spawn", task: "启动失败隔离任务", summary: "启动失败回收", sandbox: "isolated" },
+        mkApi("task-start-fail"),
+        ctx,
+      );
+      const listAfterFail = await tool.execute({ action: "list" }, mkApi("task-list-after-fail"), ctx);
+
+      // Next, test replay of an ALREADY-admitted isolated child preserves its active sandbox
+      const admittedFirst = await tool.execute(
+        { action: "spawn", task: "成功隔离任务", summary: "正常保留工作区", sandbox: "isolated" },
+        mkApi("task-admit-ok"),
+        ctx,
+      );
+      const admittedReplay = await tool.execute(
+        { action: "spawn", task: "成功隔离任务", summary: "正常保留工作区", sandbox: "isolated" },
+        mkApi("task-admit-ok"),
+        ctx,
+      );
+
+      // Finally, test setStorageMode('layerfs') failure inside subagentCaller rolls back newly allocated resource
+      const prevEnv = {
+        LAYERFS_STORE: host.subagentHost.deps.env.LAYERFS_STORE,
+        LAYERFS_STORE_TOKEN: host.subagentHost.deps.env.LAYERFS_STORE_TOKEN,
+        LAYERFS_SIGNING_KEY: host.subagentHost.deps.env.LAYERFS_SIGNING_KEY,
+      };
+      Object.assign(host.subagentHost.deps.env, {
+        LAYERFS_STORE: {},
+        LAYERFS_STORE_TOKEN: "tok",
+        LAYERFS_SIGNING_KEY: "a".repeat(64),
+      });
+      const setStorageSpy = vi.spyOn(SandboxDO.prototype, "setStorageMode").mockRejectedValueOnce(new Error("storage_mode_boom"));
+      let storageErr = "";
+      try {
+        await host.subagentHost.subagentCaller(inbound as never, {
+          spawn: true,
+          sandbox: "isolated",
+          sandboxStorage: "layerfs",
+          sandboxSeed: "conv:leak-check:task-layerfs-fail",
+          sandboxLabel: "切层失败回收",
+        });
+      } catch (err) {
+        storageErr = err instanceof Error ? err.message : "";
+      } finally {
+        setStorageSpy.mockRestore();
+        Object.assign(host.subagentHost.deps.env, prevEnv);
+      }
+
+      return { firstFail, replayFail, listAfterFail, admittedFirst, admittedReplay, storageErr };
+    });
+
+    expect(startSpy).toHaveBeenCalledTimes(3); // 1 failed start + 2 idempotent start calls for task-admit-ok
+    expect(replayToolOutputs.firstFail.isError).toBe(true);
+    expect(replayToolOutputs.firstFail.output?.[0]).toMatchObject({ type: "text", text: expect.stringContaining("子 agent 启动失败") });
+    expect(replayToolOutputs.replayFail.isError).toBe(true);
+    expect(replayToolOutputs.replayFail.output?.[0]).toMatchObject({ type: "text", text: expect.stringContaining("子 agent 启动失败") });
+    // list must NOT reference any deleted sandboxId on the failed row
+    const listText = (replayToolOutputs.listAfterFail.output?.[0] as { text: string } | undefined)?.text ?? "";
+    const failedLine = listText.split("\n").find(l => l.includes("启动失败隔离任务")) ?? "";
+    expect(failedLine).toContain("失败");
+    expect(failedLine).not.toContain("sbx:");
+    // Only 2 resources remain (default owner + the 1 active admitted isolated child; both failed allocations were cleaned up!)
+    const finalList = await resourcesDo.list("owner");
+    expect(finalList.resources).toHaveLength(2);
+    expect(purgeSpy).toHaveBeenCalled();
+    expect(replayToolOutputs.storageErr).toBe("storage_mode_boom");
+    expect((replayToolOutputs.admittedFirst.output?.[0] as { text: string } | undefined)?.text ?? "").toContain("独立工作区");
+    expect((replayToolOutputs.admittedReplay.output?.[0] as { text: string } | undefined)?.text ?? "").toContain("独立工作区");
+    // Clean up the 1 admitted child's sandbox
+    const okIso = finalList.resources.find(r => r.id !== finalList.assignedSandboxId)!;
+    await env.SANDBOX.getByName(okIso.name).purge();
+    expect(await resourcesDo.delete("owner", okIso.id)).toMatchObject({ deleted: true });
   });
 });
