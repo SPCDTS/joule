@@ -601,14 +601,18 @@ export class LayerfsQuotaLedger {
         if (!scan.truncated) this.sql.exec("DELETE FROM reservations WHERE status = 'unknown'");
         this.sql.exec(
           `UPDATE store_state SET
-            status = ?, committed_bytes = ?, committed_objects = ?, initialized_at = COALESCE(initialized_at, ?),
+            status = ?, committed_bytes = ?, committed_objects = ?,
+            generation = generation + CASE WHEN ? = 1 THEN 0 ELSE 1 END,
+            initialized_at = COALESCE(initialized_at, ?),
             reconciled_at = CASE WHEN ? = 1 THEN reconciled_at ELSE ? END,
             last_reconcile_ms = ?,
             last_drift_bytes = CASE WHEN ? = 1 THEN last_drift_bytes ELSE ? END,
             last_drift_objects = CASE WHEN ? = 1 THEN last_drift_objects ELSE ? END,
             reconcile_count = reconcile_count + CASE WHEN ? = 1 THEN 0 ELSE 1 END
           WHERE id = 1`,
-          nextStatus, scan.bytes, scan.objects, finishedAt,
+          nextStatus, scan.bytes, scan.objects,
+          scan.truncated ? 1 : 0,
+          finishedAt,
           scan.truncated ? 1 : 0, finishedAt, reconcileMs,
           scan.truncated ? 1 : 0, driftBytes,
           scan.truncated ? 1 : 0, driftObjects,
@@ -847,6 +851,11 @@ export class LayerfsQuotaLedger {
       const lease = this.loadLeaseSync(input.leaseId);
       if (!lease) {
         this.activeLeaseIds.delete(input.leaseId);
+        if (input.generation !== state.generation) {
+          const nextStatus = this.recordStaleGenerationMutation(state, undefined, {});
+          await this.syncAlarm();
+          return { outcome: "unknown", status: nextStatus, headRequests: 0, headMs: 0 };
+        }
         return { outcome: "released", status: asLedgerStatus(state.status), headRequests: 0, headMs: 0 };
       }
       if (lease.generation !== state.generation) {
@@ -855,37 +864,76 @@ export class LayerfsQuotaLedger {
         return { outcome: "unknown", status: nextStatus, headRequests: 0, headMs: 0 };
       }
 
+      const objectKey = lease.object_key;
+      const oldSize = lease.old_size;
+      const oldEtag = lease.old_etag;
+      const newBytes = lease.new_bytes;
+
       const headStart = performance.now();
       let headObj: R2Object | null | undefined;
       let headFailed = false;
       try {
-        headObj = await this.bucket.head(lease.object_key);
+        headObj = await this.bucket.head(objectKey);
       } catch {
         headFailed = true;
       }
       const headMs = Math.round(Math.max(0, performance.now() - headStart));
 
+      // Re-read store_state and lease after async R2 HEAD because concurrent other-key settlements,
+      // lease expiry, reconciliation, or purge may have mutated SQLite while HEAD was in flight.
+      const latestState = this.ensureStoreSync(input.storeKey);
+      const latestLease = this.loadLeaseSync(input.leaseId);
+      if (!latestLease) {
+        this.activeLeaseIds.delete(input.leaseId);
+        if (input.generation !== latestState.generation) {
+          const nextStatus = this.recordStaleGenerationMutation(latestState, undefined, {
+            headRequests: 1,
+            headMs,
+            putRequests: 1,
+            putMs: input.putMs,
+            putUnknown: 1,
+          });
+          await this.syncAlarm();
+          return { outcome: "unknown", status: nextStatus, headRequests: 1, headMs };
+        }
+        this.addMetricsSync({ headRequests: 1, headMs });
+        await this.syncAlarm();
+        return { outcome: "released", status: asLedgerStatus(latestState.status), headRequests: 1, headMs };
+      }
+
+      if (latestLease.generation !== latestState.generation) {
+        const nextStatus = this.recordStaleGenerationMutation(latestState, latestLease, {
+          headRequests: 1,
+          headMs,
+          putRequests: 1,
+          putMs: input.putMs,
+          putUnknown: 1,
+        });
+        await this.syncAlarm();
+        return { outcome: "unknown", status: nextStatus, headRequests: 1, headMs };
+      }
+
       if (!headFailed) {
         const unchanged =
-          (lease.old_size === null && headObj === null) ||
-          (lease.old_size !== null && headObj !== null && headObj !== undefined && headObj.size === lease.old_size && headObj.httpEtag === lease.old_etag);
+          (oldSize === null && headObj === null) ||
+          (oldSize !== null && headObj !== null && headObj !== undefined && headObj.size === oldSize && headObj.httpEtag === oldEtag);
 
         if (unchanged) {
           this.sql.exec("DELETE FROM reservations WHERE lease_id = ?", input.leaseId);
           this.activeLeaseIds.delete(input.leaseId);
           this.addMetricsSync({ headRequests: 1, headMs, putRequests: 1, putMs: input.putMs, putFailed: 1 });
-          this.wakeKey(lease.object_key);
+          this.wakeKey(objectKey);
           this.wakeReconcileWaiters();
           await this.syncAlarm();
           return { outcome: "released", status: asLedgerStatus(this.ensureStoreSync(input.storeKey).status), headRequests: 1, headMs };
         }
 
         const committedOnProbe =
-          headObj !== null && headObj !== undefined && headObj.size === lease.new_bytes && (lease.old_size === null || headObj.httpEtag !== lease.old_etag);
+          headObj !== null && headObj !== undefined && headObj.size === newBytes && (oldSize === null || headObj.httpEtag !== oldEtag);
         if (committedOnProbe) {
-          this.applyPutSettlementSync(state, lease);
+          this.applyPutSettlementSync(latestState, latestLease);
           this.addMetricsSync({ headRequests: 1, headMs, putRequests: 1, putMs: input.putMs });
-          this.wakeKey(lease.object_key);
+          this.wakeKey(objectKey);
           this.wakeReconcileWaiters();
           await this.syncAlarm();
           return { outcome: "committed_on_probe", status: asLedgerStatus(this.ensureStoreSync(input.storeKey).status), headRequests: 1, headMs };
@@ -894,15 +942,15 @@ export class LayerfsQuotaLedger {
 
       this.sql.exec("UPDATE reservations SET status = 'unknown' WHERE lease_id = ?", input.leaseId);
       this.activeLeaseIds.delete(input.leaseId);
-      if (state.status === "ready") this.sql.exec("UPDATE store_state SET status = 'reconcile_required' WHERE id = 1");
+      if (latestState.status === "ready") this.sql.exec("UPDATE store_state SET status = 'reconcile_required' WHERE id = 1");
       this.addMetricsSync({ headRequests: 1, headMs, putRequests: 1, putMs: input.putMs, putUnknown: 1 });
       this.onDiag?.({
         level: "warn",
         event: "layerfs_quota_unknown",
         code: headFailed ? "head_probe_failed" : "write_outcome_unknown",
-        detail: { storeKeyPrefix: input.storeKey.slice(0, 8), reservedDelta: lease.reserved_delta },
+        detail: { storeKeyPrefix: input.storeKey.slice(0, 8), reservedDelta: latestLease.reserved_delta },
       });
-      this.wakeKey(lease.object_key);
+      this.wakeKey(objectKey);
       this.wakeReconcileWaiters();
       await this.syncAlarm();
       return { outcome: "unknown", status: asLedgerStatus(this.ensureStoreSync(input.storeKey).status), headRequests: 1, headMs };

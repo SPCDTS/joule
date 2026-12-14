@@ -868,4 +868,139 @@ describe("layerfs-gateway", () => {
       objects: 0,
     });
   });
+
+  it("re-reads store state/lease after settlePutAfterError HEAD and fences ultra-late commits after reconcile clears unknown leases", async () => {
+    const storeKey = layerfsStoreKey("review-races");
+    const prefix = layerfsR2Prefix(storeKey);
+    const probeKey = `${prefix}packs/probe`;
+    const siblingKey = `${prefix}packs/sibling`;
+    const purgeRaceKey = `${prefix}packs/purge-race`;
+
+    let nowMs = 10_000;
+    let onProbeHead: (() => Promise<void>) | null = null;
+    const { store, bucket } = createMockBucket({
+      onHead: async key => {
+        if ((key === probeKey || key === purgeRaceKey) && onProbeHead) {
+          const hook = onProbeHead;
+          onProbeHead = null;
+          await hook();
+        }
+      },
+    });
+    const quota = createNodeQuotaNamespace(bucket, {
+      leaseTtlMs: 500,
+      now: () => nowMs,
+    });
+    const ledger = quota.getLedger(storeKey);
+
+    // Bootstrap empty store
+    expect((await ledger.summary({ storeKey, maxBytes: 200 })).status).toBe("ready");
+
+    // 1) Cross-key commitPut while settlePutAfterError awaits R2 HEAD must not be overwritten
+    const probeLease = await ledger.reservePut({ storeKey, objectKey: probeKey, newBytes: 15, maxBytes: 200 });
+    const siblingLease = await ledger.reservePut({ storeKey, objectKey: siblingKey, newBytes: 25, maxBytes: 200 });
+    expect(probeLease.ok && siblingLease.ok).toBe(true);
+    if (!probeLease.ok || !siblingLease.ok) throw new Error("unreachable");
+
+    // Simulate both writes actually landing in R2 while probeKey triggers settlePutAfterError
+    store.set(probeKey, {
+      data: new Uint8Array(15),
+      httpEtag: '"probe"',
+      uploaded: new Date(nowMs),
+      customMetadata: {},
+      contentType: "application/octet-stream",
+    });
+    store.set(siblingKey, {
+      data: new Uint8Array(25),
+      httpEtag: '"sibling"',
+      uploaded: new Date(nowMs),
+      customMetadata: {},
+      contentType: "application/octet-stream",
+    });
+
+    onProbeHead = async () => {
+      const siblingCommit = await ledger.commitPut({
+        storeKey,
+        leaseId: siblingLease.leaseId,
+        generation: siblingLease.generation,
+        putMs: 1,
+      });
+      expect(siblingCommit.bytes).toBe(25);
+    };
+
+    const settled = await ledger.settlePutAfterError({
+      storeKey,
+      leaseId: probeLease.leaseId,
+      generation: probeLease.generation,
+      putMs: 3,
+    });
+    expect(settled.outcome).toBe("committed_on_probe");
+
+    const afterSiblingAndProbe = await ledger.summary({ storeKey, maxBytes: 200, skipAutoReconcile: true });
+    expect({ bytes: afterSiblingAndProbe.bytes, objects: afterSiblingAndProbe.objects, reserved: afterSiblingAndProbe.reservedBytes }).toEqual({
+      bytes: 40,
+      objects: 2,
+      reserved: 0,
+    });
+
+    // 2) Concurrent markPurged while settlePutAfterError awaits HEAD must hit generation fence rather than restoring pre-purge bytes
+    const purgeRaceLease = await ledger.reservePut({ storeKey, objectKey: purgeRaceKey, newBytes: 12, maxBytes: 200 });
+    expect(purgeRaceLease.ok).toBe(true);
+    if (!purgeRaceLease.ok) throw new Error("unreachable");
+
+    onProbeHead = async () => {
+      store.clear();
+      await ledger.markPurged({ storeKey, truncated: false });
+    };
+
+    const staleSettle = await ledger.settlePutAfterError({
+      storeKey,
+      leaseId: purgeRaceLease.leaseId,
+      generation: purgeRaceLease.generation,
+      putMs: 2,
+    });
+    expect(staleSettle.outcome).toBe("unknown");
+    expect(staleSettle.status).toBe("reconcile_required");
+    const postPurgeSummary = await ledger.summary({ storeKey, maxBytes: 200 });
+    expect({ status: postPurgeSummary.status, bytes: postPurgeSummary.bytes, objects: postPurgeSummary.objects }).toEqual({
+      status: "ready",
+      bytes: 0,
+      objects: 0,
+    });
+
+    // 3) Reconcile clearing expired unknown leases increments generation so ultra-late commitPut triggers reconcile_required
+    const slowLease = await ledger.reservePut({ storeKey, objectKey: `${prefix}packs/slow`, newBytes: 30, maxBytes: 200 });
+    expect(slowLease.ok).toBe(true);
+    if (!slowLease.ok) throw new Error("unreachable");
+
+    nowMs += 600;
+    const reconciled = await ledger.reconcile({ storeKey, force: true });
+    expect(reconciled.reconciled).toBe(true);
+    expect(reconciled.status).toBe("ready");
+    expect(reconciled.generation).toBeGreaterThan(slowLease.generation);
+
+    // Late R2 write completes and reports commitPut from pre-reconcile generation
+    store.set(`${prefix}packs/slow`, {
+      data: new Uint8Array(30),
+      httpEtag: '"slow"',
+      uploaded: new Date(nowMs),
+      customMetadata: {},
+      contentType: "application/octet-stream",
+    });
+    const ultraLate = await ledger.commitPut({
+      storeKey,
+      leaseId: slowLease.leaseId,
+      generation: slowLease.generation,
+      putMs: 4,
+    });
+    expect(ultraLate.staleGeneration).toBe(true);
+    expect(ultraLate.status).toBe("reconcile_required");
+
+    const recovered = await ledger.summary({ storeKey, maxBytes: 200 });
+    expect({ status: recovered.status, bytes: recovered.bytes, objects: recovered.objects }).toEqual({
+      status: "ready",
+      bytes: 30,
+      objects: 1,
+    });
+  });
 });
