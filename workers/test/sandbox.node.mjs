@@ -1134,10 +1134,12 @@ test("layerfs multi-mount reuse, branch fork/diff/merge/publish/remove, remount,
   const mountedMarker = path.join(mBase, "mounted.flag");
   const fakeJs = path.join(mBase, "cli.mjs");
   const fakeBin = path.join(mBase, "cli");
-  const logPath = path.join(mBase, "invocations.json");
+  const logPath = path.join(mBase, "invocations.jsonl");
+  const subMountPath = "/workspaces/m/001122334455";
+  const readLogs = () => readFileSync(logPath, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line));
   mkdirSync(subMount, { recursive: true });
   mkdirSync(wsDir, { recursive: true });
-  writeFileSync(logPath, "[]");
+  writeFileSync(logPath, "");
 
   const mountedPaths = new Set();
   const statePath = path.join(mBase, "cli-state.json");
@@ -1146,9 +1148,7 @@ test("layerfs multi-mount reuse, branch fork/diff/merge/publish/remove, remount,
   writeFileSync(fakeJs, `
     import fs from "node:fs";
     const argv = process.argv.slice(2);
-    const logs = JSON.parse(fs.readFileSync(${JSON.stringify(logPath)}, "utf8"));
-    logs.push(argv);
-    fs.writeFileSync(${JSON.stringify(logPath)}, JSON.stringify(logs));
+    fs.appendFileSync(${JSON.stringify(logPath)}, JSON.stringify(argv) + "\\n");
     const st = JSON.parse(fs.readFileSync(${JSON.stringify(statePath)}, "utf8"));
     const key = argv.slice(0, 2).join(" ");
 
@@ -1269,7 +1269,6 @@ test("layerfs multi-mount reuse, branch fork/diff/merge/publish/remove, remount,
   writeFileSync(fakeBin, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(fakeJs)} "$@"\n`);
   chmodSync(fakeBin, 0o755);
 
-  const subMountPath = "/workspaces/m/001122334455";
   const rt = createSandboxRuntime({
     scratchRoot: wsDir,
     exportOutRoot,
@@ -1311,11 +1310,11 @@ test("layerfs multi-mount reuse, branch fork/diff/merge/publish/remove, remount,
       skipFork: true,
     });
     assert.deepEqual(mountRes, { mounted: true, path: wsDir });
-    const callsAfterMount = JSON.parse(readFileSync(logPath, "utf8"));
+    const callsAfterMount = readLogs();
     assert.ok(callsAfterMount.some(c => c[0] === "store" && c[1] === "get" && c[2] === "ws"));
     const wMountCall = callsAfterMount.find(c => c[0] === "workspace" && c[1] === "mount");
     assert.ok(wMountCall.includes("--host") && wMountCall.includes("--name") && wMountCall.includes("ws_sub01") && !wMountCall.includes("--read-only"));
-    writeFileSync(logPath, "[]");
+    writeFileSync(logPath, "");
 
     const remountRes = await rt.layerfsRemount({
       storeBaseUrl: "https://joule.test/_internal/layerfs",
@@ -1332,14 +1331,14 @@ test("layerfs multi-mount reuse, branch fork/diff/merge/publish/remove, remount,
       mountPath: wsDir,
     });
     assert.deepEqual(remountRes, { mounted: true, path: wsDir });
-    writeFileSync(logPath, "[]");
+    writeFileSync(logPath, "");
     // Verify read-only commit skips CLI completely
     assert.deepEqual(await rt.layerfsCommit({ mountName: "ws_001122334455", readOnly: true }), {
       status: "skipped",
       committed: false,
       commit: null,
     });
-    assert.equal(JSON.parse(readFileSync(logPath, "utf8")).length, 0);
+    assert.equal(readLogs().length, 0);
 
     // Branch status / fork / diff (triggers --detail fallback retry!) / merge / conflict / publish / remove / snapshotRead
     const st = await rt.layerfsBranchStatus({ project: "workspace", branch: "sa-sub1", mountName: "ws" });
@@ -1414,7 +1413,7 @@ test("layerfs multi-mount reuse, branch fork/diff/merge/publish/remove, remount,
     assert.deepEqual(snapStat, { kind: "stat", path: "/app.ts", type: "file", size: 42, mode: 420 });
 
     // Confirm invalid names, 0x-prefixed refs, over-long refs, and CLI flag injection reject cleanly before invoking CLI
-    writeFileSync(logPath, "[]");
+    writeFileSync(logPath, "");
     await assert.rejects(() => rt.layerfsMount({
       storeBaseUrl: "https://joule.test/_internal/layerfs",
       storeKey: "a".repeat(32),
@@ -1437,7 +1436,7 @@ test("layerfs multi-mount reuse, branch fork/diff/merge/publish/remove, remount,
     await assert.rejects(() => rt.layerfsBranchMerge({ project: "workspace", into: "work", from: "sa-sub1", expected: `0x${C_BASE}` }), /invalid_request/);
     await assert.rejects(() => rt.layerfsBranchPublish({ project: "workspace", branch: "work", at: "-bad" }), /invalid_request/);
     await assert.rejects(() => rt.layerfsSnapshotRead({ project: "workspace", branch: "sn-sub1", path: "/app.ts", at: `0x${C_BASE}` }), /invalid_request/);
-    assert.equal(JSON.parse(readFileSync(logPath, "utf8")).length, 0);
+    assert.equal(readLogs().length, 0);
 
     // Confirm invalid submount paths still fail path validation cleanly
     await assert.rejects(() => rt.layerfsUnmount({ mountName: "ws_001122334455", mountPath: "/etc/nope" }), /invalid_request/);
