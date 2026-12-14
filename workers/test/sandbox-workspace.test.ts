@@ -2999,7 +2999,10 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     const protectedR2Key = `${layerfsR2Prefix(parentStoreKey)}packs/protected01`;
     await env.ASSETS.put(protectedR2Key, "immutable-parent-pack");
 
-    const branchHeads: Record<string, string | null> = { work: "c_work_0" };
+    const LAYER_0 = "32" + "01".repeat(32);
+    const C_WORK_0 = "12" + "10".repeat(32);
+    const C_MERGED_FINAL = "12" + "99".repeat(32);
+    const branchHeads: Record<string, string | null> = { work: C_WORK_0 };
     const mounts = new Map<string, { mountPath: string; branch: string; readOnly: boolean }>();
     const fsByMount = new Map<string, string>();
     const unmountCalls: Array<{ mountName?: string; mountPath?: string; discard?: boolean }> = [];
@@ -3055,9 +3058,9 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
         const m = mounts.get(mName);
         if (m) {
           dirtyBranches.delete(m.branch);
-          branchHeads[m.branch] = `c_${m.branch}_next`;
+          branchHeads[m.branch] = "12" + sha256Hex(`commit:${m.branch}`).slice(0, 64);
         }
-        return { status: "committed" as const, committed: true, commit: m ? (branchHeads[m.branch] ?? "c1") : "c1" };
+        return { status: "committed" as const, committed: true, commit: m ? (branchHeads[m.branch] ?? C_WORK_0) : C_WORK_0 };
       },
       async layerfsUnmount(uOpts?: { mountName?: string; mountPath?: string; discard?: boolean }) {
         unmountCalls.push(uOpts ?? {});
@@ -3074,7 +3077,7 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
           project: "workspace",
           branch: sOpts.branch,
           headCommit: branchHeads[sOpts.branch] ?? null,
-          baseLayer: "layer_0",
+          baseLayer: LAYER_0,
           mounted: mounts.has(sOpts.mountName ?? opts.mountName),
           dirty,
           changesCount: dirty ? 1 : 0,
@@ -3083,12 +3086,12 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
         };
       },
       async layerfsBranchFork(fOpts: { branch: string; baselineCommit?: string }) {
-        branchHeads[fOpts.branch] = fOpts.baselineCommit ?? branchHeads.work ?? "c_work_0";
+        branchHeads[fOpts.branch] = fOpts.baselineCommit ?? branchHeads.work ?? C_WORK_0;
         return { branch: fOpts.branch, commit: branchHeads[fOpts.branch] ?? null, base: branchHeads.work ?? null, outcome: "forked" as const };
       },
       async layerfsBranchDiff(dOpts: { ref: string; from?: string }) {
         return {
-          from: dOpts.from ?? "c_work_0",
+          from: dOpts.from ?? C_WORK_0,
           to: branchHeads[dOpts.ref] ?? null,
           items: [{ path: `${opts.rootPath}/out.txt`, change: "added" }],
           nextCursor: null,
@@ -3099,15 +3102,14 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
           return {
             status: "conflict" as const,
             branch: mOpts.into,
-            mergeBase: "c_work_0",
+            mergeBase: C_WORK_0,
             paths: ["shared.txt"],
             total: 1,
             conflicts: [{ path: "shared.txt", kind: "content" }],
           };
         }
-        const mergedCommit = "c_merged_final";
-        branchHeads[mOpts.into] = mergedCommit;
-        return { status: "merged" as const, branch: mOpts.into, commit: mergedCommit, overwritten: [], overwrittenCount: 0 };
+        branchHeads[mOpts.into] = C_MERGED_FINAL;
+        return { status: "merged" as const, branch: mOpts.into, commit: C_MERGED_FINAL, overwritten: [], overwrittenCount: 0 };
       },
       async layerfsBranchRemove(rOpts: { branch: string }) {
         removedBranches.push(rOpts.branch);
@@ -3165,12 +3167,30 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     await parentSbx.setStorageMode("layerfs");
     mounts.set("ws", { mountPath: "/workspace", branch: "work", readOnly: false });
 
+    // DO boundary guards reject 0x refs, CLI flag injection, and invalid branch names before invoking container
+    await expect((async () => await parentSbx.forkChildBranch({ branch: "sa-bad", forkFrom: "work", baselineCommit: `0x${C_WORK_0}` }))()).rejects.toThrow("invalid_request");
+    await expect((async () => await parentSbx.forkChildBranch({ branch: "-bad", forkFrom: "work" }))()).rejects.toThrow("invalid_request");
+    await expect((async () => await parentSbx.diffBranch({ ref: "--help" }))()).rejects.toThrow("invalid_request");
+    await expect((async () => await parentSbx.mergeBranch({ fromBranch: "sa-sub-a", intoBranch: "work", expectedHead: "-bad" }))()).rejects.toThrow("invalid_request");
+    await expect((async () => await parentSbx.publishBranch({ branch: "main" }))()).rejects.toThrow("invalid_request");
+    await expect((async () => await parentSbx.removeBranch({ branch: "main" }))()).rejects.toThrow("invalid_request");
+    await expect((async () => await parentSbx.snapshotRead({ branch: "sn-sub-b", path: "/file.txt", at: `0x${C_WORK_0}` }))()).rejects.toThrow("invalid_request");
+
+    // 2 writers + 1 reader on shared container with real 66-hex CommitId / LayerId baselines
     const forkA = await parentSbx.forkChildBranch({
       mountKey: "sub:a",
       project: "workspace",
       branch: "sa-sub-a",
       forkFrom: "work",
-      baselineCommit: "c_work_0",
+      baselineCommit: C_WORK_0,
+      registerSubMount: true,
+    });
+    const forkC = await parentSbx.forkChildBranch({
+      mountKey: "sub:c",
+      project: "workspace",
+      branch: "sa-sub-c",
+      forkFrom: "work",
+      baselineCommit: C_WORK_0,
       registerSubMount: true,
     });
     const forkB = await parentSbx.forkChildBranch({
@@ -3178,14 +3198,15 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
       project: "workspace",
       branch: "sn-sub-b",
       forkFrom: "work",
-      baselineCommit: "c_work_0",
+      baselineCommit: LAYER_0,
       readOnly: true,
       registerSubMount: true,
     });
     expect(forkA.mountPath).toMatch(/^\/workspaces\/m\/[a-f0-9]{12}$/);
     expect(forkB.mountPath).toMatch(/^\/workspaces\/m\/[a-f0-9]{12}$/);
-    expect(forkA.mountPath).not.toBe(forkB.mountPath);
-    expect(await parentSbx.subMountSummary()).toHaveLength(2);
+    expect(forkC.mountPath).toMatch(/^\/workspaces\/m\/[a-f0-9]{12}$/);
+    expect(new Set([forkA.mountPath, forkB.mountPath, forkC.mountPath]).size).toBe(3);
+    expect(await parentSbx.subMountSummary()).toHaveLength(3);
 
     // Parallel sub-mounts: blocked HOLD_A on sub:a must not block readFile on sub:b
     const execAPromise = parentSbx.run({
@@ -3214,19 +3235,21 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     expect(parentResetCount).toBe(resetsBeforeCancel);
     expect(mounts.has("ws")).toBe(true);
 
-    // Parent dirty guard, conflict response, then successful merge + remountParent
+    // Parent dirty guard, conflict response, then successful merge (with expectedHead) + remountParent
     parentDirty = true;
     expect(await parentSbx.mergeBranch({ fromBranch: "sa-sub-a", intoBranch: "work" })).toEqual({ status: "parent_dirty", branch: "work", changesCount: 1 });
     parentDirty = false;
     mergeMode = "conflict";
-    expect(await parentSbx.mergeBranch({ fromBranch: "sa-sub-a", intoBranch: "work" })).toMatchObject({ status: "conflict", paths: ["shared.txt"], mergeBase: "c_work_0" });
+    expect(await parentSbx.mergeBranch({ fromBranch: "sa-sub-a", intoBranch: "work", expectedHead: C_WORK_0 })).toMatchObject({ status: "conflict", paths: ["shared.txt"], mergeBase: C_WORK_0 });
     mergeMode = "merged";
-    expect(await parentSbx.mergeBranch({ fromBranch: "sa-sub-a", intoBranch: "work" })).toMatchObject({ status: "merged", commit: "c_merged_final" });
+    expect(await parentSbx.diffBranch({ ref: "sa-sub-c", from: C_WORK_0 })).toMatchObject({ from: C_WORK_0 });
+    expect(await parentSbx.mergeBranch({ fromBranch: "sa-sub-a", intoBranch: "work", expectedHead: C_WORK_0 })).toMatchObject({ status: "merged", commit: C_MERGED_FINAL });
+    expect(await parentSbx.mergeBranch({ fromBranch: "sa-sub-c", intoBranch: "work", expectedHead: C_MERGED_FINAL })).toMatchObject({ status: "merged", commit: C_MERGED_FINAL });
     expect(remountCalls.some(r => r.mountName === "ws" && r.branch === "work")).toBe(true);
 
     // Admin summary exposes active subMounts without secrets; cancelA discarded only sub:a mount, never parent ws
     const adminWs = await createWorkspaceAdminApi({ sandbox: () => parentSbx }).summary();
-    expect(adminWs.subMounts).toHaveLength(2);
+    expect(adminWs.subMounts).toHaveLength(3);
     expect(unmountCalls.some(u => (u.mountName ?? "ws") === "ws")).toBe(false);
     expect(unmountCalls.some(u => Boolean(u.mountName) && u.mountName !== "ws" && u.discard)).toBe(true);
 
@@ -3247,9 +3270,11 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     remountShouldFail = false;
     await expect((async () => await parentSbx.readFile("note.txt"))()).resolves.toBeDefined();
 
-    // Reclaim sub-mount unmounts ONLY sub:b and removes its branch
+    // Reclaim sub-mount unmounts ONLY target submount and removes its branch
     expect(await parentSbx.reclaimChildMount({ mountKey: "sub:b", branch: "sn-sub-b", discard: true })).toMatchObject({ unmounted: true, branchRemoved: true });
+    expect(await parentSbx.reclaimChildMount({ mountKey: "sub:c", branch: "sa-sub-c", discard: true })).toMatchObject({ unmounted: true, branchRemoved: true });
     expect(removedBranches).toContain("sn-sub-b");
+    expect(removedBranches).toContain("sa-sub-c");
     expect(mounts.has("ws")).toBe(true);
 
     // Borrowed child SandboxDO purge & gc MUST NOT touch parent Store R2 objects
@@ -3267,9 +3292,16 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
       branch: "sa-iso",
       stackId,
       branchId: forkA.branchId,
+      baselineCommit: C_WORK_0,
       role: "branch_rw",
       parentSandboxId: "sbx:parent",
     });
+    await expect((async () => await childSbx.configureLayerfsBinding({
+      storeKey: parentStoreKey,
+      project: "workspace",
+      branch: "sa-iso-bad",
+      baselineCommit: `0x${C_WORK_0}`,
+    }))()).rejects.toThrow("invalid_request");
     expect(await childSbx.gc({ dryRun: false })).toMatchObject({ scanned: 0, candidates: 0, deleted: 0, dryRun: false });
     await expect((async () => await childSbx.resetLayerfs())()).rejects.toThrow("cannot_reset_borrowed_store");
     await childSbx.purge();
@@ -3327,8 +3359,8 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
         writeFile: async (_p: string, data: string | Uint8Array) => ({
           bytes: typeof data === "string" ? data.length : data.byteLength,
         }),
-        layerfsCommit: async () => ({ status: "committed" as const, committed: true, commit: "c_new" }),
-        layerfsBranchStatus: async () => ({ project: "workspace", branch: "work", headCommit: "c_head", baseLayer: null, mounted: true, dirty: false, changesCount: 0 }),
+        layerfsCommit: async () => ({ status: "committed" as const, committed: true, commit: "12" + "aa".repeat(32) }),
+        layerfsBranchStatus: async () => ({ project: "workspace", branch: "work", headCommit: "12" + "bb".repeat(32), baseLayer: null, mounted: true, dirty: false, changesCount: 0 }),
       };
       internal.client = fakeClient;
       internal.workspace.deps.runtime = fakeClient;
@@ -3482,8 +3514,8 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
         writeFile: async (_p: string, data: string | Uint8Array) => ({
           bytes: typeof data === "string" ? data.length : data.byteLength,
         }),
-        layerfsCommit: async () => ({ status: "committed" as const, committed: true, commit: "c_fresh" }),
-        layerfsBranchStatus: async () => ({ project: "workspace", branch: "work", headCommit: "c_fresh", baseLayer: null, mounted: true, dirty: false, changesCount: 0 }),
+        layerfsCommit: async () => ({ status: "committed" as const, committed: true, commit: "12" + "cc".repeat(32) }),
+        layerfsBranchStatus: async () => ({ project: "workspace", branch: "work", headCommit: "12" + "cc".repeat(32), baseLayer: null, mounted: true, dirty: false, changesCount: 0 }),
       };
       internal.client = fakeClient;
       internal.workspace.deps.runtime = fakeClient;

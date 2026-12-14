@@ -12,7 +12,7 @@ import { isOwnerActor } from "../identity";
 import { ownerIds, scopeOf } from "../policy";
 import { commitFailureDiagDetail, decodeFileRead, extractCommitFailure, extractWorkspaceSetupFailure, formatSandboxFailure, isLoggableSandboxFailure, normalizeToolPath, sandboxFailure, WORKSPACE_ROOT, workspaceRootFor, workspaceSetupDiagDetail, type ReadResult, type SandboxFailure, type WorkspaceCancelSummary } from "../sandbox/client";
 import { layerfsConfigured } from "../sandbox/layerfs-gateway";
-import { snapshotBranchName, subagentBranchName } from "../sandbox/layerfs-identity";
+import { isValidLayerfsBranchName, isValidLayerfsCommitRef, snapshotBranchName, subagentBranchName } from "../sandbox/layerfs-identity";
 import { fileKey } from "../sandbox/object-files";
 import type { WorkspaceOperation, WorkspaceRunResult } from "../sandbox/workspace";
 import { classifyError, logDiag } from "../shared/diagnostics";
@@ -313,7 +313,7 @@ export class ThreadSubagentRuntime {
     if (sandboxId && sandbox === "isolated") throw new Error("invalid_request");
     if (sandboxStorage && sandbox !== "isolated") throw new Error("invalid_request");
     if ((sandboxPlacement || commit !== undefined || autoCommit !== undefined) && !isBranchMode) throw new Error("invalid_request");
-    if (commit !== undefined && !/^[A-Za-z0-9._:/-]{1,128}$/.test(commit)) throw new Error("invalid_request");
+    if (commit !== undefined && !isValidLayerfsCommitRef(commit)) throw new Error("invalid_request");
     const sourceAccess = principal.sourceChildId ? await this.subagentAccess(principal.sourceChildId, true) : undefined;
     const isExt = isExternalIsolated(principal);
     let capabilities: SubagentCaller["origin"]["capabilities"] = { coding: false };
@@ -666,6 +666,12 @@ export class ThreadSubagentRuntime {
       return { text: `禁止自动合并：子 agent ${id} 存在未确认结果的在途/未知操作（blocked_unknown），请先 diff 核实分支状态后再决定。`, error: true };
     }
     const intoBranch = opts.targetBranch ?? ws.parentBranch ?? "work";
+    if (!isValidLayerfsBranchName(intoBranch) || intoBranch === "main") {
+      return { text: `目标父分支「${intoBranch}」非法，无法 merge。`, error: true };
+    }
+    if (opts.expectedTargetCommit !== undefined && !isValidLayerfsCommitRef(opts.expectedTargetCommit)) {
+      return { text: "expectedTargetCommit 格式非法，须为 8–66 位无前缀小写十六进制提交或层 ID。", error: true };
+    }
     if (ws.mergeStatus === "merged" || ws.mergeStatus === "fast_forward") {
       return { text: `分支 ${ws.branch} 已合并到 ${intoBranch}${ws.mergeCommit ? `（提交 ${ws.mergeCommit}）` : ""}（幂等跳过）。` };
     }

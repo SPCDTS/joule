@@ -18,6 +18,10 @@ import {
   blake3,
   deriveLayerfsBranchId,
   isValidLayerfsBranchName,
+  isValidLayerfsCommitOrBranchRef,
+  isValidLayerfsCommitRef,
+  LAYERFS_COMMIT_ID_RE,
+  LAYERFS_LAYER_ID_RE,
   snapshotBranchName,
   subagentBranchName,
 } from "../src/sandbox/layerfs-identity";
@@ -1029,6 +1033,33 @@ describe("layerfs-gateway", () => {
     expect(isValidLayerfsBranchName(generated)).toBe(true);
     expect(generated.endsWith("-r2")).toBe(true);
     expect(generated.length).toBeLessThanOrEqual(63);
+
+    const commitId = "12" + "ab".repeat(32);
+    const layerId = "32" + "cd".repeat(32);
+    expect(LAYERFS_COMMIT_ID_RE.test(commitId)).toBe(true);
+    expect(LAYERFS_LAYER_ID_RE.test(layerId)).toBe(true);
+    expect(isValidLayerfsCommitRef(commitId)).toBe(true);
+    expect(isValidLayerfsCommitRef(layerId)).toBe(true);
+    expect(isValidLayerfsCommitRef(commitId.slice(0, 8))).toBe(true);
+    expect(isValidLayerfsCommitOrBranchRef(commitId)).toBe(true);
+    expect(isValidLayerfsCommitOrBranchRef(layerId)).toBe(true);
+    expect(isValidLayerfsBranchName(commitId)).toBe(false);
+    expect(isValidLayerfsBranchName(layerId)).toBe(false);
+
+    for (const badCommit of ["", "1234567", "0x" + commitId, commitId.toUpperCase(), commitId + "ff", "--expected", "-at", "../head", "work", "c_base"]) {
+      expect(isValidLayerfsCommitRef(badCommit)).toBe(false);
+    }
+    for (const badBranch of ["", "-bad", "bad-", ".dot", "dot.", ".", "..", "z".repeat(64), "a/b", "Work"]) {
+      expect(isValidLayerfsBranchName(badBranch)).toBe(false);
+      expect(isValidLayerfsCommitOrBranchRef(badBranch)).toBe(false);
+    }
+    expect(isValidLayerfsBranchName("a".repeat(64))).toBe(false);
+    expect(isValidLayerfsCommitRef("a".repeat(64))).toBe(true);
+    expect(isValidLayerfsCommitOrBranchRef("a".repeat(64))).toBe(true);
+    for (const goodBranch of ["a", "main", "work", "sa-worker-1", "a".repeat(63)]) {
+      expect(isValidLayerfsBranchName(goodBranch)).toBe(true);
+      expect(isValidLayerfsCommitOrBranchRef(goodBranch)).toBe(true);
+    }
   });
 
   it("enforces readonly and single-branch ACLs across DO and R2 gateway proxies", async () => {
