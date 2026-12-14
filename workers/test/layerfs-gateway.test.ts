@@ -12,7 +12,15 @@ import {
   layerfsR2Prefix,
   layerfsStoreKey,
   mintLayerfsCredentials,
+  resolveLayerfsProjectStackId,
 } from "../src/sandbox/layerfs-gateway";
+import {
+  blake3,
+  deriveLayerfsBranchId,
+  isValidLayerfsBranchName,
+  snapshotBranchName,
+  subagentBranchName,
+} from "../src/sandbox/layerfs-identity";
 import {
   LayerfsQuotaLedger,
   type LayerfsQuotaLedgerOptions,
@@ -1002,5 +1010,193 @@ describe("layerfs-gateway", () => {
       bytes: 30,
       objects: 1,
     });
+  });
+
+  it("derives BLAKE3 digests and valid LayerFS branch identities deterministically", () => {
+    const toHex = (bytes: Uint8Array) => Buffer.from(bytes).toString("hex");
+    expect(toHex(blake3(new Uint8Array(0)))).toBe("af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262");
+    expect(toHex(blake3(new TextEncoder().encode("abc")))).toBe("6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85");
+    expect(blake3(new Uint8Array(2500).fill(0x41)).length).toBe(32);
+
+    const stackId = "31" + "ab".repeat(16);
+    const branchId = deriveLayerfsBranchId(stackId, "sa-worker-1");
+    expect(branchId).toMatch(/^11[0-9a-f]{32}$/);
+    expect(deriveLayerfsBranchId(stackId.toUpperCase(), "sa-worker-1")).toBe(branchId);
+    expect(() => deriveLayerfsBranchId("11" + "ab".repeat(16), "sa-worker-1")).toThrow("invalid_request");
+    expect(() => deriveLayerfsBranchId(stackId, "bad/branch")).toThrow("invalid_request");
+
+    const generated = subagentBranchName("01234567-89ab-cdef-0123-456789abcdef", 2);
+    expect(isValidLayerfsBranchName(generated)).toBe(true);
+    expect(generated.endsWith("-r2")).toBe(true);
+    expect(generated.length).toBeLessThanOrEqual(63);
+  });
+
+  it("enforces readonly and single-branch ACLs across DO and R2 gateway proxies", async () => {
+    const { bucket } = createMockBucket();
+    const forwarded: Array<{ path: string; method: string; op?: string }> = [];
+    const env = {
+      ASSETS: bucket,
+      LAYERFS_QUOTA: createNodeQuotaNamespace(bucket).namespace,
+      LAYERFS_STORE: {
+        async fetch(input: RequestInfo | URL, init?: RequestInit) {
+          const req = new Request(input, init);
+          const url = new URL(req.url);
+          let op: string | undefined;
+          if (req.method === "POST") {
+            const txt = await req.text().catch(() => "");
+            try { op = (JSON.parse(txt) as { op?: string }).op; } catch {}
+          }
+          forwarded.push({ path: url.pathname, method: req.method, ...(op ? { op } : {}) });
+          return Response.json({ ok: true });
+        },
+      } as unknown as Fetcher,
+      LAYERFS_STORE_TOKEN: "master-store-token",
+      LAYERFS_SIGNING_KEY: "signing-secret-key",
+    } as unknown as Env;
+
+    const storeKey = layerfsStoreKey("workspace:parent-do");
+    const stackId = "31" + "12".repeat(16);
+    const childBranch = subagentBranchName("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
+    const childBranchId = deriveLayerfsBranchId(stackId, childBranch);
+    const parentBranchId = deriveLayerfsBranchId(stackId, "work");
+    const siblingBranchId = deriveLayerfsBranchId(stackId, "sa-sibling");
+
+    const roCreds = await mintLayerfsCredentials({
+      signingKey: env.LAYERFS_SIGNING_KEY!,
+      storeKey,
+      origin: "https://joule.example",
+      scope: { role: "ro", stackId, branch: childBranch, branchId: childBranchId },
+    });
+    const rwCreds = await mintLayerfsCredentials({
+      signingKey: env.LAYERFS_SIGNING_KEY!,
+      storeKey,
+      origin: "https://joule.example",
+      scope: { role: "branch_rw", stackId, branch: childBranch, branchId: childBranchId },
+    });
+
+    const callStore = (token: string, method: string, v1Path: string, body?: unknown) =>
+      handleLayerfsGateway(
+        new Request(`${roCreds.storeBaseUrl}/stores/${storeKey}${v1Path}`, {
+          method,
+          headers: {
+            Authorization: `Bearer ${token}`,
+            ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
+          },
+          ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+        }),
+        env,
+      );
+
+    // Read-only token allows reads + non-release lease heartbeat, blocks every write/mutation endpoint
+    expect((await callStore(roCreds.storeToken, "GET", "/v1/health"))?.status).toBe(200);
+    expect((await callStore(roCreds.storeToken, "POST", "/v1/open", { discover: true }))?.status).toBe(200);
+    expect((await callStore(roCreds.storeToken, "GET", "/v1/sync?after_seq=0"))?.status).toBe(200);
+    expect((await callStore(roCreds.storeToken, "POST", "/v1/lease/heartbeat", { lease_id: "l1", machine: "m", holder: "h" }))?.status).toBe(200);
+    expect((await callStore(roCreds.storeToken, "POST", "/v1/lease/heartbeat", { lease_id: "l1", release: true }))?.status).toBe(403);
+    expect((await callStore(roCreds.storeToken, "POST", "/v1/commit/fused", { branch: childBranchId }))?.status).toBe(403);
+    expect((await callStore(roCreds.storeToken, "POST", "/v1/reserve", { packs: 1 }))?.status).toBe(403);
+    expect((await callStore(roCreds.storeToken, "POST", "/v1/publish", {}))?.status).toBe(403);
+    expect((await callStore(roCreds.storeToken, "POST", "/v1/lane/hold", {}))?.status).toBe(403);
+    expect((await callStore(roCreds.storeToken, "POST", "/v1/history/op", { op: "commit_branch", branch: childBranchId }))?.status).toBe(403);
+    expect((await callStore(roCreds.storeToken, "POST", "/v1/gc/run", {}))?.status).toBe(403);
+
+    // Branch RW token allows only its own branch commits / merges / metadata ops, rejects parent, sibling, main, and GC
+    expect((await callStore(rwCreds.storeToken, "POST", "/v1/commit/fused", { branch: childBranchId }))?.status).toBe(200);
+    expect((await callStore(rwCreds.storeToken, "POST", "/v1/commit/fused", { branch: parentBranchId }))?.status).toBe(403);
+    expect((await callStore(rwCreds.storeToken, "POST", "/v1/commit/fused", { branch: siblingBranchId }))?.status).toBe(403);
+    expect((await callStore(rwCreds.storeToken, "POST", "/v1/history/op", { op: "commit_branch", branch: childBranchId }))?.status).toBe(200);
+    expect((await callStore(rwCreds.storeToken, "POST", "/v1/history/op", { op: "commit_branch", branch: parentBranchId }))?.status).toBe(403);
+    expect((await callStore(rwCreds.storeToken, "POST", "/v1/history/op", { op: "merge_into_branch", branch: childBranchId }))?.status).toBe(200);
+    expect((await callStore(rwCreds.storeToken, "POST", "/v1/history/op", { op: "merge_into_branch", branch: siblingBranchId }))?.status).toBe(403);
+    expect((await callStore(rwCreds.storeToken, "POST", "/v1/history/op", { op: "add_layer_with_root", branch: childBranchId }))?.status).toBe(403);
+    expect((await callStore(rwCreds.storeToken, "POST", "/v1/history/op", { op: "mark_branch_removed", branch: childBranchId }))?.status).toBe(403);
+    expect((await callStore(rwCreds.storeToken, "POST", "/v1/history/op", { op: "mark_stack_deleted", stack: stackId }))?.status).toBe(403);
+    expect((await callStore(rwCreds.storeToken, "POST", "/v1/history/op", { op: "fork", stack: stackId, branch: siblingBranchId, name: "sa-sibling" }))?.status).toBe(403);
+    expect((await callStore(rwCreds.storeToken, "POST", "/v1/history/op", { op: "record_file_digests", items: [] }))?.status).toBe(200);
+    expect((await callStore(rwCreds.storeToken, "POST", "/v1/gc/run", {}))?.status).toBe(403);
+    expect((await callStore(rwCreds.storeToken, "POST", "/v1/snapshot", {}))?.status).toBe(403);
+
+    // R2 proxy: ro blocks PUT/DELETE; branch_rw enforces SHA-256 content-addressed packs and blocks overwrite/DELETE
+    const prefix = layerfsR2Prefix(storeKey);
+    const packBody = new TextEncoder().encode("pack-payload-immutable");
+    const packDigest = createHash("sha256").update(packBody).digest("hex");
+    const validPackKey = `${prefix}packs/${packDigest}`;
+    const wrongPackKey = `${prefix}packs/${"0".repeat(64)}`;
+    const snapshotKey = `${prefix}snapshots/0001.ndjson.gz`;
+
+    expect((await handleLayerfsGateway(signS3Request({ method: "PUT", url: `${roCreds.r2Endpoint}/${LAYERFS_BUCKET_NAME}/${validPackKey}`, body: packBody, accessKey: roCreds.r2AccessKey, secretKey: roCreds.r2SecretKey }), env))?.status).toBe(403);
+    expect((await handleLayerfsGateway(signS3Request({ method: "PUT", url: `${rwCreds.r2Endpoint}/${LAYERFS_BUCKET_NAME}/${snapshotKey}`, body: packBody, accessKey: rwCreds.r2AccessKey, secretKey: rwCreds.r2SecretKey }), env))?.status).toBe(403);
+    expect((await handleLayerfsGateway(signS3Request({ method: "PUT", url: `${rwCreds.r2Endpoint}/${LAYERFS_BUCKET_NAME}/${wrongPackKey}`, body: packBody, accessKey: rwCreds.r2AccessKey, secretKey: rwCreds.r2SecretKey }), env))?.status).toBe(403);
+    expect((await handleLayerfsGateway(signS3Request({ method: "PUT", url: `${rwCreds.r2Endpoint}/${LAYERFS_BUCKET_NAME}/${validPackKey}`, body: packBody, accessKey: rwCreds.r2AccessKey, secretKey: rwCreds.r2SecretKey }), env))?.status).toBe(200);
+    // Identical content-addressed pack re-upload returns 200 idempotently (no 409 Refused for LayerFS s3_to_persistence retries)
+    expect((await handleLayerfsGateway(signS3Request({ method: "PUT", url: `${rwCreds.r2Endpoint}/${LAYERFS_BUCKET_NAME}/${validPackKey}`, body: packBody, accessKey: rwCreds.r2AccessKey, secretKey: rwCreds.r2SecretKey }), env))?.status).toBe(200);
+    expect((await handleLayerfsGateway(signS3Request({ method: "DELETE", url: `${rwCreds.r2Endpoint}/${LAYERFS_BUCKET_NAME}/${validPackKey}`, accessKey: rwCreds.r2AccessKey, secretKey: rwCreds.r2SecretKey }), env))?.status).toBe(403);
+    expect((await handleLayerfsGateway(signS3Request({ method: "GET", url: `${roCreds.r2Endpoint}/${LAYERFS_BUCKET_NAME}/${validPackKey}`, accessKey: roCreds.r2AccessKey, secretKey: roCreds.r2SecretKey }), env))?.status).toBe(200);
+  });
+
+  it("formats snapshotBranchName and resolves project stackId from initialize_layerstack or snapshot", async () => {
+    const subId = "12345678-90AB-CDEF-1234-567890ABCDEF";
+    const snapBranch = snapshotBranchName(subId);
+    expect(snapBranch).toMatch(/^sn-/);
+    expect(isValidLayerfsBranchName(snapBranch)).toBe(true);
+    expect(snapBranch.length).toBeLessThanOrEqual(63);
+    expect(snapshotBranchName(subId, 2)).toMatch(/-r2$/);
+
+    const { bucket } = createMockBucket();
+    const expectedStack = "31" + "ab".repeat(16);
+    const retiredStack = "31" + "cd".repeat(16);
+    const makeEnv = (mode: "init_changelog" | "snapshot_fallback") => ({
+      ASSETS: bucket,
+      LAYERFS_STORE_TOKEN: "store-tok",
+      LAYERFS_SIGNING_KEY: "f".repeat(64),
+      LAYERFS_STORE: {
+        async fetch(req: RequestInfo | URL, init?: RequestInit) {
+          const u = new URL(typeof req === "string" ? req : req instanceof URL ? req.href : req.url);
+          if (u.pathname.endsWith("/v1/open")) {
+            const rawText = req instanceof Request ? await req.clone().text() : typeof init?.body === "string" ? init.body : "";
+            const body = rawText ? JSON.parse(rawText) as { discover?: boolean; binding_key?: string } : {};
+            if (body.discover !== true && !body.binding_key) {
+              return Response.json({ code: "invalid_input", message: "binding_key hex is required unless discover is true" }, { status: 400 });
+            }
+            return Response.json({
+              ok: true,
+              head_seq: 2,
+              snapshot_seq: mode === "snapshot_fallback" ? 2 : null,
+              compacted_seq: mode === "snapshot_fallback" ? 2 : 0,
+            });
+          }
+          if (u.pathname.endsWith("/v1/sync")) {
+            const afterSeq = Number(u.searchParams.get("after_seq") ?? "0");
+            if (mode === "snapshot_fallback" && afterSeq < 2) {
+              return Response.json({ reset_required: true, entries: [], has_more: false });
+            }
+            if (mode === "init_changelog" && afterSeq === 0) {
+              return Response.json({
+                reset_required: false,
+                entries: [
+                  { seq: 1, kind: "initialize_layerstack", payload: { layer_stack: { id: retiredStack, name: "workspace" } } },
+                  { seq: 2, kind: "remove_layerstack", payload: { stack: retiredStack } },
+                  { seq: 3, kind: "initialize_layerstack", payload: { layer_stack: { id: expectedStack, name: "workspace" } } },
+                ],
+                has_more: false,
+              });
+            }
+            return Response.json({ reset_required: false, entries: [], has_more: false });
+          }
+          if (u.pathname.endsWith("/v1/snapshot")) {
+            return new Response(
+              JSON.stringify({ type: "header", snapshot_seq: 2 }) + "\n"
+              + JSON.stringify({ type: "row", table: "layer_stack", row: { layer_stack_id: expectedStack, name: "workspace" } }) + "\n",
+              { headers: { "Content-Type": "application/x-ndjson" } },
+            );
+          }
+          return new Response("not found", { status: 404 });
+        },
+      },
+    }) as unknown as Env;
+
+    const sk = layerfsStoreKey("workspace:stack-probe");
+    expect(await resolveLayerfsProjectStackId(makeEnv("init_changelog"), sk, "workspace")).toBe(expectedStack);
+    expect(await resolveLayerfsProjectStackId(makeEnv("snapshot_fallback"), sk, "workspace")).toBe(expectedStack);
   });
 });

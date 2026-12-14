@@ -1,5 +1,5 @@
 import type { LunarRule } from "../src/shared/lunar";
-import type { LayerfsColdStartView, LayerfsWarmSummaryView } from "./types";
+import type { LayerfsColdStartView, LayerfsWarmSummaryView, SubagentWorkspaceView, WorkspaceSubMountView } from "./types";
 
 export interface ToolCategoryMeta {
   id: string;
@@ -35,6 +35,7 @@ export interface SubagentSummaryItem {
   createdAt: string;
   stepsDone: number;
   stepsTotal: number;
+  workspace?: SubagentWorkspaceView;
 }
 
 export interface ChatThreadItem {
@@ -352,7 +353,11 @@ export interface SandboxResourceView {
   id: string;
   label: string;
   storage: "scratch" | "layerfs";
+  parentSandboxId?: string;
+  branch?: string;
+  readOnly?: boolean;
   runningSubagents: number;
+  activeBranches?: number;
   status: string;
   size: string;
   isDefault: boolean;
@@ -656,6 +661,7 @@ export interface D7State {
     layerfsMaxBytes: number;
     layerfsLastColdStart: LayerfsColdStartView | null;
     layerfsWarm: LayerfsWarmSummaryView | null;
+    subMounts: WorkspaceSubMountView[];
     resources: SandboxResourceView[];
     scope: "all" | "home" | "other";
     query: string;
@@ -1058,6 +1064,7 @@ export function createInitialState(): D7State {
       layerfsMaxBytes: 0,
       layerfsLastColdStart: null,
       layerfsWarm: null,
+      subMounts: [],
       resources: [
         { id: "owner", label: "owner", storage: "scratch", runningSubagents: 0, status: "stopped", size: "0 B", isDefault: true },
       ],

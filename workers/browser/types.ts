@@ -84,7 +84,24 @@ export interface TurnTrace {
   truncated: boolean; observations: TraceObservation[];
 }
 export type ChatTarget = { kind: "thread"; thread: string } | { kind: "subagent"; thread: string; id: string; summary: string };
-export interface SubagentItem { id: string; task: string; summary: string; status: string; createdAt: number; lastActiveAt: number; model?: ModelSelection; deadline?: number | null; endedAt?: number | null; spawner?: string | null }
+export interface SubagentWorkspaceView {
+  parentSandboxId: string;
+  mode: "shared" | "isolated" | "branch" | "snapshot";
+  placement: "shared" | "isolated";
+  storageKind: "scratch" | "layerfs";
+  project: string;
+  parentBranch?: string;
+  branch?: string;
+  mountPath?: string;
+  baselineCommit?: string | null;
+  baselineDirtyParent?: boolean;
+  headCommit?: string | null;
+  diffSummary?: { files: number; paths: string[] };
+  mergeStatus: "none" | "pending" | "merged" | "fast_forward" | "conflict" | "skipped";
+  mergeCommit?: string | null;
+  reclaimStatus: "active" | "reclaimed" | "blocked_unknown" | "blocked_pinned" | "failed";
+}
+export interface SubagentItem { id: string; task: string; summary: string; status: string; createdAt: number; lastActiveAt: number; model?: ModelSelection; deadline?: number | null; endedAt?: number | null; spawner?: string | null; workspace?: SubagentWorkspaceView }
 export interface SessionHistory { entries: { id: number; kind: string; reset: boolean; archive?: { label: string; at: number }; messages: { role: string; text: string; toolName?: string }[] }[]; next?: string }
 export interface SubagentConversation { entries: { id: number; kind: string; reset: boolean; archive?: { label: string; at: number }; messages: { role: string; text: string; at?: number; toolName?: string; isError?: boolean; toolCalls?: { id: string; name: string; arguments: string }[] }[] }[]; next?: string; status: "running" | "done" | "failed" | "cancelled"; summary: string; syncedAt?: number }
 export interface MindMemoryRow { id: string; domain: "self" | "owner" | "person" | "world" | "project" | "commitment"; visibility: "owner_private" | "shared_with_person" | "public_self"; trust: string; kind: string; text: string; subjectPersonId: string | null; sourceThread: string; author: string; dueAt: number | null; doneAt: number | null; status: "active" | "forgotten" | "done"; createdAt: number; updatedAt: number }
@@ -207,8 +224,9 @@ export interface LayerfsSummary {
   lastColdStart?: LayerfsColdStartView | null;
   warm?: LayerfsWarmSummaryView | null;
 }
-export interface WorkspaceSummary { container: string; storage?: "scratch" | "layerfs"; layerfs?: LayerfsSummary | null; scratch: { hasBackup: boolean; sizeBytes: number; updatedAt: number | null; expiresAt: number | null }; objects: { files: WorkspaceObject[]; totalBytes: number; truncated: boolean }; lifecycle?: SandboxLifecycleSnapshot }
-export interface WorkspaceResourceItem { id: string; owner: string; createdAt: number; kind: "cloudflare"; providerId: "cloudflare"; name: string; sourceId?: string; label?: string; storage?: "scratch" | "layerfs"; isDefault: boolean; runningSubagents: number }
+export interface WorkspaceSubMountView { mountKey: string; mountPath: string; branch: string; readOnly: boolean }
+export interface WorkspaceSummary { container: string; storage?: "scratch" | "layerfs"; layerfs?: LayerfsSummary | null; scratch: { hasBackup: boolean; sizeBytes: number; updatedAt: number | null; expiresAt: number | null }; subMounts?: WorkspaceSubMountView[]; objects: { files: WorkspaceObject[]; totalBytes: number; truncated: boolean }; lifecycle?: SandboxLifecycleSnapshot }
+export interface WorkspaceResourceItem { id: string; owner: string; createdAt: number; kind: "cloudflare"; providerId: "cloudflare"; name: string; sourceId?: string; label?: string; storage?: "scratch" | "layerfs"; parentSandboxId?: string; branch?: string; readOnly?: boolean; isDefault: boolean; runningSubagents: number; activeBranches?: number }
 export interface WorkspaceResourcesResponse { assignedSandboxId: string; capacity: number; resources: WorkspaceResourceItem[] }
 export interface McpServerRecord { online?: boolean; server: { id: string; enabled: boolean; transport: { kind?: string; url: string; headers: Record<string, string> }; credential: { kind: string; scope?: string }; resourceAllow: string[]; access: { revision?: string }; tools: { allow: string[]; readOnly?: string[] } }; revision: string; credentialSet: boolean; discovered: { name: string; description: string; declaration?: string; inputSchema?: string; outputSchema?: string; schemaTruncated?: boolean }[] | null }
 export interface SkillRuntimeOverview { skills: { skill: string; description: string; enabled: boolean; deps: string | null; state: { error: "unavailable" } | { skill: string; updatedAt: number; totalBytes: number; fileCount: number; files: { path: string; bytes: number }[] } }[] }

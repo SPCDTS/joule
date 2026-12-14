@@ -65,7 +65,7 @@ type ScratchRow = { record_json: string; signature: string; updated_at: number; 
 type ScratchSyncPlan = { kind: "noop" } | { kind: "delete"; oldRecordJson: string } | { kind: "touch"; expiresAt: number } | { kind: "replace"; record: DirectoryBackupRecord; signature: string; updatedAt: number; expiresAt: number; oldRecordJson?: string };
 
 const isScratchPath = (p: string) => p === SCRATCH_ROOT || p.startsWith(SCRATCH_ROOT + "/");
-const isWorkspacePath = (p: string) => p === WORKSPACE_ROOT || p.startsWith(WORKSPACE_ROOT + "/");
+const isUnderRoot = (p: string, root: string) => p === root || p.startsWith(root + "/");
 
 export class WorkspaceManager {
   private queue: Promise<unknown> = Promise.resolve();
@@ -82,6 +82,10 @@ export class WorkspaceManager {
   private activeOp: ActiveOp | null = null;
   constructor(private readonly deps: {
     workspace: string; bucket: R2Bucket; storage: WorkspaceStorage; runtime: SandboxClient;
+    opNamespace?: string;
+    rootPath?(): string;
+    readOnly?(): boolean;
+    timingTableEnabled?: boolean;
     storageMode?(): WorkspaceStorageKind;
     timingEnabled?(): boolean;
     onColdStart?(sample: ColdStart): void;
@@ -102,8 +106,14 @@ export class WorkspaceManager {
     onRunTiming?(timing: WorkspaceRunTiming): void;
   }) {}
 
+  private mountKey(): string { return this.deps.opNamespace || "default"; }
+  private epochKey(): string { return this.deps.opNamespace ? `${EPOCH}:${this.deps.opNamespace}` : EPOCH; }
+  private quotaRejectedKey(): string { return this.deps.opNamespace ? `${QUOTA_REJECTED_KEY}:${this.deps.opNamespace}` : QUOTA_REJECTED_KEY; }
+  private opKey(operationId: string): string {
+    return `workspace:op:${sha256Hex(this.deps.opNamespace ? `${this.deps.opNamespace}:${operationId}` : operationId)}`;
+  }
   private mode(): WorkspaceStorageKind { return this.deps.storageMode ? this.deps.storageMode() : "scratch"; }
-  private rootPath(): string { return workspaceRootFor(this.mode()); }
+  private rootPath(): string { return this.deps.rootPath ? this.deps.rootPath() : workspaceRootFor(this.mode()); }
   private resolvePath(raw: string): string { const root = this.rootPath(); return sandboxPath(raw, root, [root, OUT_ROOT]); }
 
   private diag(input: { level?: "warn" | "error"; event: string; stage?: string; error?: unknown; code?: string; detail?: Record<string, string | number | boolean | null> }) {
@@ -135,10 +145,10 @@ export class WorkspaceManager {
       const summary = await this.deps.layerfsQuotaSummary().catch(() => null);
       if (summary) {
         const after = summary.metrics.putRejectedQuota;
-        const prev = await this.deps.storage.get<number>(QUOTA_REJECTED_KEY) ?? 0;
+        const prev = await this.deps.storage.get<number>(this.quotaRejectedKey()) ?? 0;
         const baseline = after < prev ? 0 : prev;
         quotaRejectedDelta = Math.max(0, after - baseline);
-        await this.deps.storage.put(QUOTA_REJECTED_KEY, after).catch(() => {});
+        await this.deps.storage.put(this.quotaRejectedKey(), after).catch(() => {});
       }
     }
     if (quotaRejectedDelta > 0 || rawCode === "workspace_quota") {
@@ -211,11 +221,16 @@ export class WorkspaceManager {
     `);
     const cols = this.deps.storage.sql.exec<{ name: string }>("PRAGMA table_info(workspace_ops)").toArray();
     if (!cols.some(c => c.name === "op_id")) this.deps.storage.sql.exec("ALTER TABLE workspace_ops ADD COLUMN op_id TEXT");
+    if (!cols.some(c => c.name === "mount_key")) this.deps.storage.sql.exec("ALTER TABLE workspace_ops ADD COLUMN mount_key TEXT");
     this.deps.storage.sql.exec("CREATE INDEX IF NOT EXISTS workspace_ops_op_id_idx ON workspace_ops(op_id)");
     this.tablesReady = true;
   }
   private loadTimingState(): LayerfsTimingState {
     if (this.timingState) return this.timingState;
+    if (this.deps.timingTableEnabled === false) {
+      this.timingState = parseLayerfsTimingState(undefined);
+      return this.timingState;
+    }
     this.ensureTables();
     const row = this.deps.storage.sql.exec<{ state_json: string }>("SELECT state_json FROM workspace_layerfs_timing WHERE id=1").toArray()[0];
     this.timingState = parseLayerfsTimingState(row?.state_json);
@@ -223,6 +238,7 @@ export class WorkspaceManager {
   }
   private saveTimingState(state: LayerfsTimingState, now = Date.now()) {
     this.timingState = state;
+    if (this.deps.timingTableEnabled === false) return;
     this.ensureTables();
     this.deps.storage.sql.exec(
       "INSERT INTO workspace_layerfs_timing(id, state_json, updated_at) VALUES (1, ?, ?) ON CONFLICT(id) DO UPDATE SET state_json=excluded.state_json, updated_at=excluded.updated_at",
@@ -232,6 +248,7 @@ export class WorkspaceManager {
   private clearTimingState() {
     this.timingState = undefined;
     this.lastTimingOverheadMs = 0;
+    if (this.deps.timingTableEnabled === false) return;
     this.ensureTables();
     this.deps.storage.sql.exec("DELETE FROM workspace_layerfs_timing WHERE id=1");
   }
@@ -275,9 +292,9 @@ export class WorkspaceManager {
         ? JSON.stringify({ stage: record.stage, confirmation: record.confirmation, mayHaveSideEffects: record.mayHaveSideEffects })
         : null;
     this.deps.storage.sql.exec(
-      `INSERT INTO workspace_ops(op_key, op_id, fingerprint, state, revision, result_json, error, issues_json, updated_at) VALUES (?, ?, ?, ?, '0', ?, ?, ?, ?)
-       ON CONFLICT(op_key) DO UPDATE SET op_id=COALESCE(excluded.op_id, workspace_ops.op_id), fingerprint=excluded.fingerprint, state=excluded.state, revision=excluded.revision, result_json=excluded.result_json, error=excluded.error, issues_json=excluded.issues_json, updated_at=excluded.updated_at`,
-      opKey, opId ?? null, record.fingerprint, record.state, resultJson,
+      `INSERT INTO workspace_ops(op_key, op_id, mount_key, fingerprint, state, revision, result_json, error, issues_json, updated_at) VALUES (?, ?, ?, ?, ?, '0', ?, ?, ?, ?)
+       ON CONFLICT(op_key) DO UPDATE SET op_id=COALESCE(excluded.op_id, workspace_ops.op_id), mount_key=COALESCE(excluded.mount_key, workspace_ops.mount_key), fingerprint=excluded.fingerprint, state=excluded.state, revision=excluded.revision, result_json=excluded.result_json, error=excluded.error, issues_json=excluded.issues_json, updated_at=excluded.updated_at`,
+      opKey, opId ?? null, this.mountKey(), record.fingerprint, record.state, resultJson,
       record.state === "failed" ? record.error : null, issuesJson, now,
     );
   }
@@ -367,6 +384,28 @@ export class WorkspaceManager {
   hasPriorCommittedOps(): boolean {
     this.ensureTables();
     return Boolean(this.deps.storage.sql.exec("SELECT 1 FROM workspace_ops WHERE state='committed' LIMIT 1").toArray()[0]);
+  }
+  clearHydrated(): void {
+    this.clearRuntimeState();
+  }
+  markHydrated(expiresAt?: number | null): void {
+    this.hydrated = true;
+    this.cleanContainerOnly = false;
+    if (expiresAt !== undefined) this.mountedCredsExpiresAt = expiresAt;
+  }
+  serialReady<T>(work: () => Promise<T>): Promise<T> {
+    return this.serial(async () => {
+      await this.ensureRuntime();
+      return work();
+    });
+  }
+  unmountOnly(discard = false): Promise<void> {
+    return this.serial(async () => {
+      if (this.mode() === "layerfs" && this.deps.runtimeReady() && this.hydrated) {
+        await this.deps.runtime.layerfsUnmount?.({ discard }).catch(() => {});
+      }
+      this.clearRuntimeState();
+    });
   }
   private clearRuntimeState() {
     this.hydrated = false;
@@ -569,8 +608,11 @@ export class WorkspaceManager {
   }
   runWithTiming(input: { operationId: string; operation: WorkspaceOperation; turnId?: string; turnFirst?: boolean }): Promise<{ outcome: WorkspaceRunResult; timing: WorkspaceRunTiming }> {
     if (!input.operationId || input.operationId.length > 240) return Promise.reject(new Error("invalid_request"));
+    if (this.deps.readOnly?.() && (input.operation.kind === "write" || input.operation.kind === "writeBytes" || input.operation.kind === "edit")) {
+      return Promise.reject(new SandboxError("readonly_workspace"));
+    }
     if (input.operation.kind === "writeBytes" && (!(input.operation.data instanceof Uint8Array) || input.operation.data.byteLength > FILE_MAX_BYTES)) return Promise.reject(new Error("too_large"));
-    const key = `workspace:op:${sha256Hex(input.operationId)}`;
+    const key = this.opKey(input.operationId);
     const fingerprint = input.operation.kind === "read"
       ? ""
       : sha256Hex(JSON.stringify(input.operation.kind === "writeBytes" ? { ...input.operation, data: sha256Hex(input.operation.data) } : input.operation));
@@ -711,7 +753,7 @@ export class WorkspaceManager {
             const commitStart = Date.now();
             this.clearRuntimeState();
             this.saveOp(key, { ...previous, state: "unknown", ...(unknownIssues !== undefined ? { issues: unknownIssues } : {}) }, Date.now(), input.operationId);
-            await this.deps.storage.put(EPOCH, (await this.deps.storage.get<number>(EPOCH) ?? 0) + 1); await this.deps.resetRuntime();
+            await this.deps.storage.put(this.epochKey(), (await this.deps.storage.get<number>(this.epochKey()) ?? 0) + 1); await this.deps.resetRuntime();
             commitMs = Math.max(0, Date.now() - commitStart);
             return finalize({ status: "unknown", operationId: input.operationId, ...(unknownIssues !== undefined ? { issues: unknownIssues } : {}) });
           }
@@ -777,13 +819,14 @@ export class WorkspaceManager {
           this.saveOp(key, { fingerprint, state: "aborted", stage: "setup", confirmation: "confirmed", mayHaveSideEffects: false }, Date.now(), input.operationId);
           return finalize({ status: "aborted", operationId: input.operationId, stage: "setup", confirmation: "confirmed", mayHaveSideEffects: false });
         }
-        const epoch = (await this.deps.storage.get<number>(EPOCH) ?? 0) + 1;
-        await this.deps.storage.put(EPOCH, epoch); this.saveOp(key, { fingerprint, state: "executing" }, Date.now(), input.operationId);
+        const epoch = (await this.deps.storage.get<number>(this.epochKey()) ?? 0) + 1;
+        await this.deps.storage.put(this.epochKey(), epoch); this.saveOp(key, { fingerprint, state: "executing" }, Date.now(), input.operationId);
         let executed = false, pendingScratch: ScratchSyncPlan = { kind: "noop" }, exportedOutputs: ExportedOutput[] = [];
         let inlineCommit: InlineLayerfsCommit | undefined;
         let inlineCommitMs = 0;
+        const isReadOnly = Boolean(this.deps.readOnly?.());
         const commitMsg = `op:${input.operationId.slice(0, 64)}`;
-        const execCommit = input.operation.kind === "exec" && this.mode() === "layerfs"
+        const execCommit = !isReadOnly && input.operation.kind === "exec" && this.mode() === "layerfs"
           ? { layerfsCommitMessage: commitMsg, onLayerfsCommit: (commit: InlineLayerfsCommit) => { inlineCommit = commit; } }
           : undefined;
         let commitStartedAt = 0;
@@ -795,7 +838,7 @@ export class WorkspaceManager {
           this.clearRuntimeState();
           let resetOk = true;
           try { await this.deps.resetRuntime(); } catch { resetOk = false; }
-          await this.deps.storage.put(EPOCH, (await this.deps.storage.get<number>(EPOCH) ?? 0) + 1).catch(() => {});
+          await this.deps.storage.put(this.epochKey(), (await this.deps.storage.get<number>(this.epochKey()) ?? 0) + 1).catch(() => {});
           commitMs = Math.max(0, Date.now() - cleanupStart);
           const safeAgainstInlineCommit = !(failedInExecute && Boolean(execCommit) && active?.abortExecStatus === "exited");
           const execConfirmed = failedInExecute
@@ -852,7 +895,9 @@ export class WorkspaceManager {
                   }
                   throw normalized.error;
                 }
-              } else if (input.operation.kind === "exec" || isWorkspacePath(this.resolvePath(input.operation.path))) {
+              } else if (isReadOnly) {
+                if (timer) timer.commitStatus = "skipped";
+              } else if (input.operation.kind === "exec" || isUnderRoot(this.resolvePath(input.operation.path), this.rootPath())) {
                 if (this.deps.runtime.layerfsCommit) {
                   const commitStarted = Date.now();
                   try {
@@ -877,13 +922,13 @@ export class WorkspaceManager {
               pendingScratch = await this.prepareScratchSync(inlineScratch);
             }
           }
-          if (await this.deps.storage.get<number>(EPOCH) !== epoch) throw new Error("workspace_conflict");
+          if (await this.deps.storage.get<number>(this.epochKey()) !== epoch) throw new Error("workspace_conflict");
           const result = input.operation.kind === "exec" && "stdout" in rawResult ? await this.collectExecOutputs(rawResult) : rawResult;
           if (input.operation.kind === "exec" && "outputs" in result && result.outputs?.length) exportedOutputs = result.outputs;
           const resultKey = `${await this.resultsPrefix()}/${sha256Hex(input.operationId)}`, encoded = JSON.stringify(result);
           const stored: OperationResultRef = new TextEncoder().encode(encoded).length <= 32768 ? { kind: "inline", value: result } : { kind: "r2", key: resultKey };
           if (stored.kind === "r2") await this.deps.bucket.put(resultKey, encoded, { httpMetadata: { contentType: "application/json" } });
-          await this.deps.storage.transaction(async tx => { if (await tx.get<number>(EPOCH) !== epoch) throw new Error("workspace_conflict"); });
+          await this.deps.storage.transaction(async tx => { if (await tx.get<number>(this.epochKey()) !== epoch) throw new Error("workspace_conflict"); });
           this.applyScratchPlan(pendingScratch); this.saveOp(key, { fingerprint, state: "committed", result: stored }, Date.now(), input.operationId);
           const committed = pendingScratch; pendingScratch = { kind: "noop" }; exportedOutputs = [];
           if (committed.kind !== "noop") {
@@ -1048,7 +1093,7 @@ export class WorkspaceManager {
           }
           active.abortController.abort();
           this.clearRuntimeState();
-          await this.deps.storage.put(EPOCH, (await this.deps.storage.get<number>(EPOCH) ?? 0) + 1).catch(() => {});
+          await this.deps.storage.put(this.epochKey(), (await this.deps.storage.get<number>(this.epochKey()) ?? 0) + 1).catch(() => {});
           await this.deps.resetRuntime().catch(() => {});
           return [{ operationId: active.operationId, stage: wasRead ? "executing" : "setup", status: wasRead ? "aborted_confirmed" : "abort_requested_unknown", confirmation: wasRead ? "confirmed" : "unknown", mayHaveSideEffects: !wasRead }];
         }
@@ -1079,7 +1124,7 @@ export class WorkspaceManager {
         }
         active.abortController.abort();
         this.clearRuntimeState();
-        await this.deps.storage.put(EPOCH, (await this.deps.storage.get<number>(EPOCH) ?? 0) + 1).catch(() => {});
+        await this.deps.storage.put(this.epochKey(), (await this.deps.storage.get<number>(this.epochKey()) ?? 0) + 1).catch(() => {});
         await this.deps.resetRuntime().catch(() => false);
         return [{ operationId: active.operationId, stage: "executing", status: "abort_requested_unknown", confirmation: "unknown", mayHaveSideEffects: true, detail: "confirm_timeout" }];
       })();
@@ -1093,10 +1138,10 @@ export class WorkspaceManager {
     }
 
     const histRows = operationId && operationPrefix
-      ? this.deps.storage.sql.exec<OpRow>("SELECT op_key, op_id, fingerprint, state, result_json, error, issues_json, updated_at FROM workspace_ops WHERE op_id IS NOT NULL AND (op_key=? OR substr(op_id, 1, length(?))=?) ORDER BY rowid DESC LIMIT 100", `workspace:op:${sha256Hex(operationId)}`, operationPrefix, operationPrefix).toArray()
+      ? this.deps.storage.sql.exec<OpRow>("SELECT op_key, op_id, fingerprint, state, result_json, error, issues_json, updated_at FROM workspace_ops WHERE COALESCE(mount_key,'default')=? AND op_id IS NOT NULL AND (op_key=? OR substr(op_id, 1, length(?))=?) ORDER BY rowid DESC LIMIT 100", this.mountKey(), this.opKey(operationId), operationPrefix, operationPrefix).toArray()
       : operationId
-        ? this.deps.storage.sql.exec<OpRow>("SELECT op_key, op_id, fingerprint, state, result_json, error, issues_json, updated_at FROM workspace_ops WHERE op_key=?", `workspace:op:${sha256Hex(operationId)}`).toArray()
-        : this.deps.storage.sql.exec<OpRow>("SELECT op_key, op_id, fingerprint, state, result_json, error, issues_json, updated_at FROM workspace_ops WHERE op_id IS NOT NULL AND substr(op_id, 1, length(?))=? ORDER BY rowid DESC LIMIT 100", operationPrefix!, operationPrefix!).toArray();
+        ? this.deps.storage.sql.exec<OpRow>("SELECT op_key, op_id, fingerprint, state, result_json, error, issues_json, updated_at FROM workspace_ops WHERE COALESCE(mount_key,'default')=? AND op_key=?", this.mountKey(), this.opKey(operationId)).toArray()
+        : this.deps.storage.sql.exec<OpRow>("SELECT op_key, op_id, fingerprint, state, result_json, error, issues_json, updated_at FROM workspace_ops WHERE COALESCE(mount_key,'default')=? AND op_id IS NOT NULL AND substr(op_id, 1, length(?))=? ORDER BY rowid DESC LIMIT 100", this.mountKey(), operationPrefix!, operationPrefix!).toArray();
 
     for (const row of histRows) {
       const id = row.op_id ?? operationId ?? row.op_key;
@@ -1189,7 +1234,7 @@ export class WorkspaceManager {
     return this.serial(async () => {
       if (this.mode() === "layerfs" && this.deps.runtimeReady()) await this.deps.runtime.layerfsUnmount?.().catch(() => {});
       this.clearRuntimeState();
-      await this.deps.storage.put(EPOCH, (await this.deps.storage.get<number>(EPOCH) ?? 0) + 1);
+      await this.deps.storage.put(this.epochKey(), (await this.deps.storage.get<number>(this.epochKey()) ?? 0) + 1);
       return { reset: Boolean(await this.deps.resetRuntime()) };
     });
   }
@@ -1200,7 +1245,7 @@ export class WorkspaceManager {
       this.clearTimingState();
       this.timingTracker.reset();
       this.clearRuntimeState();
-      await this.deps.storage.put(EPOCH, (await this.deps.storage.get<number>(EPOCH) ?? 0) + 1);
+      await this.deps.storage.put(this.epochKey(), (await this.deps.storage.get<number>(this.epochKey()) ?? 0) + 1);
       return { reset: Boolean(await this.deps.resetRuntime()) };
     });
   }
@@ -1215,7 +1260,7 @@ export class WorkspaceManager {
       await this.notifyScratchChanged();
       this.timingTracker.reset();
       this.clearRuntimeState();
-      await this.deps.storage.put(EPOCH, (await this.deps.storage.get<number>(EPOCH) ?? 0) + 1);
+      await this.deps.storage.put(this.epochKey(), (await this.deps.storage.get<number>(this.epochKey()) ?? 0) + 1);
       const reset = Boolean(await this.deps.resetRuntime());
       return { cleared: Boolean(row), reset };
     });
@@ -1236,7 +1281,7 @@ export class WorkspaceManager {
       await this.notifyScratchChanged();
       this.timingTracker.reset();
       this.clearRuntimeState();
-      await this.deps.storage.put(EPOCH, (await this.deps.storage.get<number>(EPOCH) ?? 0) + 1);
+      await this.deps.storage.put(this.epochKey(), (await this.deps.storage.get<number>(this.epochKey()) ?? 0) + 1);
       const reset = Boolean(await this.deps.resetRuntime());
       return { clearedScratch: Boolean(row), reset };
     });

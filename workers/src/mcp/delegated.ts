@@ -31,14 +31,28 @@ const strict = { additionalProperties: false } as const, str = (minLength: numbe
 export function installDelegatedCapabilities(registry: Registry, host: SubagentCapabilityHost, id: string, capabilities: SubagentCapabilities) {
   const snapshot = capabilities.mcp, catalogs = snapshot ? snapshotCatalogs(snapshot) : [];
   registry.install(defineExtension({ name: "cs.subagent.skills", tools: [defineTool({ name: "read_skill", description: "读取父线程当前已启用技能的 SKILL.md 或附件（已知路径时可在同轮并行读取）；不授予发布技能权限。", parameters: Type.Object({ name: str(1, 64), path: Type.Optional(str(1, 200)) }, strict), replay: "safe", execute: args => host.subagentSkill(id, args) })] }));
+  const defaultRoot = capabilities.mountPath ?? "/scratch";
   registry.install(defineExtension({ name: "cs.subagent.coding",
-    sections: [section("sandbox", async ({ agent }) => { const access = await host.validateSubagentAccess(id); if (!agent.callable.some(t => t.name === "bash") || !access?.capabilities.coding) return; return CLOUDFLARE_DELEGATED_INSTRUCTIONS + (access.sandbox ? `分配给你的资源 ID：${access.sandbox.id}。同 ID 的 agent 共享文件；只有父 agent 分配的新资源才独立。` : "这是升级前已派出的独立工作区。"); })],
+    sections: [section("sandbox", async ({ agent }) => {
+      const access = await host.validateSubagentAccess(id);
+      if (!agent.callable.some(t => t.name === "bash") || !access?.capabilities.coding) return;
+      const caps = access.capabilities;
+      const mountRoot = caps.mountPath ?? "/scratch";
+      const extra = caps.readOnly
+        ? `当前工作区为只读快照固定挂载（路径：${mountRoot}${caps.branch ? `，分支：${caps.branch}` : ""}${caps.baselineCommit ? `，基线提交：${caps.baselineCommit}` : ""}）；禁止修改工作区文件或执行提交。`
+        : caps.sandboxMode === "branch"
+          ? `当前工作区挂载在独立 LayerFS 分支「${caps.branch ?? "unknown"}」（路径：${mountRoot}${caps.baselineCommit ? `，基线提交：${caps.baselineCommit}` : ""}${caps.placement ? `，布局：${caps.placement}` : ""}）；你的修改会隔离在此分支上，由父 agent 统一合并与回收。`
+          : access.sandbox
+            ? `分配给你的资源 ID：${access.sandbox.id}（挂载路径：${mountRoot}）。同 ID 的 agent 共享文件；只有父 agent 分配的新资源或分支才独立。`
+            : "这是升级前已派出的独立工作区。";
+      return CLOUDFLARE_DELEGATED_INSTRUCTIONS + extra;
+    })],
     tools: [
-      defineTool({ name: "bash", callers: ["tools"], description: `Run a bash command in the assigned Cloudflare sandbox workspace (default cwd=/scratch), default 60s, max ${EXEC_MAX_TIMEOUT_MS / 1000}s. Files written to /out export to r2:// on normal exit. Agents sharing the same sandboxId share this workspace.`, parameters: Type.Object({ command: Type.String({ minLength: 1 }), cwd: Type.Optional(Type.String({ minLength: 1 })), timeout: Type.Optional(Type.Number({ minimum: 1, maximum: EXEC_MAX_TIMEOUT_MS / 1000 })) }, strict), replay: "unsafe", execute: (args, api) => host.subagentCoding(id, { kind: "exec", operationId: String(api.taskId), command: args.command, ...(args.cwd ? { cwd: args.cwd } : {}), timeoutMs: (args.timeout ?? 60) * 1000 }) }),
-      defineTool({ name: "read", callers: ["tools"], structuredOutputSchema: SandboxReadOutput, description: "Read a text file or image from the assigned sandbox workspace (requires an exact file path; relative paths resolve against /scratch; also supports r2://...; use r2_list for r2:// directories or bash ls for /scratch directories, never guess filenames).", parameters: Type.Object({ path: Type.String({ minLength: 1 }), offset: Type.Optional(Type.Integer({ minimum: 1 })), limit: Type.Optional(Type.Integer({ minimum: 1 })) }, strict), replay: "safe", execute: (args, api) => host.subagentCoding(id, { kind: "read", operationId: String(api.taskId), ...args }) }),
-      defineTool({ name: "write", callers: ["tools"], description: "Write text content to a file in the assigned sandbox workspace (relative paths resolve against /scratch; use r2_write for permanent files).", parameters: Type.Object({ path: Type.String({ minLength: 1 }), content: Type.String() }, strict), replay: "unsafe", execute: (args, api) => host.subagentCoding(id, { kind: "write", operationId: String(api.taskId), ...args }) }),
+      defineTool({ name: "bash", callers: ["tools"], description: `Run a bash command in the assigned Cloudflare sandbox workspace (default cwd=${defaultRoot}), default 60s, max ${EXEC_MAX_TIMEOUT_MS / 1000}s. Files written to /out export to r2:// on normal exit.${capabilities.readOnly ? " This workspace is mounted read-only; writes inside the mount fail." : " Agents sharing the same non-branch sandboxId share this workspace."}`, parameters: Type.Object({ command: Type.String({ minLength: 1 }), cwd: Type.Optional(Type.String({ minLength: 1 })), timeout: Type.Optional(Type.Number({ minimum: 1, maximum: EXEC_MAX_TIMEOUT_MS / 1000 })) }, strict), replay: "unsafe", execute: (args, api) => host.subagentCoding(id, { kind: "exec", operationId: String(api.taskId), command: args.command, ...(args.cwd ? { cwd: args.cwd } : {}), timeoutMs: (args.timeout ?? 60) * 1000 }) }),
+      defineTool({ name: "read", callers: ["tools"], structuredOutputSchema: SandboxReadOutput, description: `Read a text file or image from the assigned sandbox workspace (requires an exact file path; relative paths resolve against ${defaultRoot}; also supports r2://...; use r2_list for r2:// directories or bash ls for workspace directories, never guess filenames).`, parameters: Type.Object({ path: Type.String({ minLength: 1 }), offset: Type.Optional(Type.Integer({ minimum: 1 })), limit: Type.Optional(Type.Integer({ minimum: 1 })) }, strict), replay: "safe", execute: (args, api) => host.subagentCoding(id, { kind: "read", operationId: String(api.taskId), ...args }) }),
+      defineTool({ name: "write", callers: ["tools"], description: `Write text content to a file in the assigned sandbox workspace (relative paths resolve against ${defaultRoot}; use r2_write for permanent files).`, parameters: Type.Object({ path: Type.String({ minLength: 1 }), content: Type.String() }, strict), replay: "unsafe", execute: (args, api) => host.subagentCoding(id, { kind: "write", operationId: String(api.taskId), ...args }) }),
       defineTool({ name: "edit", callers: ["tools"], description: "Edit a file in the assigned sandbox workspace using exact text replacement.", parameters: Type.Object({ path: Type.String({ minLength: 1 }), edits: Type.Array(Type.Object({ oldText: Type.String({ minLength: 1 }), newText: Type.String() }, strict), { minItems: 1 }) }, strict), replay: "unsafe", execute: (args, api) => host.subagentCoding(id, { kind: "edit", operationId: String(api.taskId), ...args }) }),
-    ].filter(t => capabilities.coding || t.name === "read"),
+    ].filter(t => (capabilities.coding && !(capabilities.readOnly && (t.name === "write" || t.name === "edit"))) || t.name === "read"),
   }));
   if (catalogs.length) {
     registry.install(defineExtension({ name: "cs.subagent.mcp", sections: [section("mcp-delegation", () => "MCP 只能使用派出目录、环境范围与父线程当前授权的交集；写调用可能等待逐次审批。网页来源保持网页，不得另行通知 QQ。" + MCP_RESULT_INSTRUCTIONS + (snapshot?.cua ? " " + cuaMcpInstructions(true) : ""))] }));
@@ -73,10 +87,25 @@ export function createSubagentCapabilityHost(stub: object | (() => object)): Sub
       return mcpFailure(code === "denied" || code === "delegation_denied" || code === "permission_denied" ? "denied" : code === "timeout" ? "timeout" : "rpc_failed", code === "denied" || code === "delegation_denied" || code === "permission_denied" ? undefined : code);
     }
   };
+  const placementSchema = Type.Union([Type.Literal("shared"), Type.Literal("isolated")]);
+  const modeSchema = Type.Union([placementSchema, Type.Literal("branch"), Type.Literal("snapshot")]);
   const accessSchema = Type.Object({
     authority: McpAuthoritySchema, sandbox: Type.Optional(SandboxResourceSchema), sandboxName: Type.Optional(Type.String()),
     capabilities: Type.Object({
-      sandboxId: Type.Optional(Type.String()), coding: Type.Optional(Type.Boolean()), skillRuntime: Type.Optional(SkillRuntimeSnapshotSchema),
+      sandboxId: Type.Optional(Type.String()),
+      sandboxExplicit: Type.Optional(Type.Boolean()),
+      sandboxMode: Type.Optional(modeSchema),
+      placement: Type.Optional(placementSchema),
+      storeKey: Type.Optional(Type.String()),
+      project: Type.Optional(Type.String()),
+      branch: Type.Optional(Type.String()),
+      branchId: Type.Optional(Type.String()),
+      mountKey: Type.Optional(Type.String()),
+      mountPath: Type.Optional(Type.String()),
+      baselineCommit: Type.Optional(Type.String()),
+      readOnly: Type.Optional(Type.Boolean()),
+      coding: Type.Optional(Type.Boolean()),
+      skillRuntime: Type.Optional(SkillRuntimeSnapshotSchema),
       mcp: Type.Optional(Type.Object({ scope: Type.String(), actor: Type.String(), generation: Type.Integer({ minimum: 0 }), replyChannel: Type.Union([Type.Literal("web"), Type.Literal("qq")]), catalogJson: Type.String(), tools: Type.Array(Type.String()), environments: Type.Optional(EnvironmentSnapshotsSchema), cua: Type.Optional(CuaSnapshot), resourceAllow: Type.Optional(Type.Array(Type.Object({ server: Type.String(), prefixes: Type.Array(Type.String()) }))) })),
     }),
   });

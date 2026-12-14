@@ -35,29 +35,97 @@ import {
   type SubagentCancellation,
   type SubagentCapabilities,
   type SubagentIdentity,
+  type SubagentMergeStatus,
+  type SubagentReclaimStatus,
   type SubagentReport,
   type SubagentState,
   type SubagentWatchChild,
   type SubagentWatchConfig,
+  type SubagentWorkspaceInfo,
+  type SubagentWorkspaceMode,
+  type SubagentWorkspacePlacement,
 } from "./model";
 
-export const SUBAGENT_SCHEMA = `CREATE TABLE IF NOT EXISTS subagents (id TEXT PRIMARY KEY, task TEXT NOT NULL, summary TEXT, created_at INTEGER NOT NULL, status TEXT NOT NULL CHECK (status IN ('running', 'done', 'failed', 'cancelled', 'timeout')), ended_at INTEGER, identity_json TEXT NOT NULL, last_report_at INTEGER, origin_json TEXT NOT NULL, timeout_ms INTEGER NOT NULL, deadline INTEGER NOT NULL, child_version INTEGER NOT NULL DEFAULT 0, last_watch_at INTEGER, last_progress_at INTEGER, watch_alert_at INTEGER, watch_seq INTEGER NOT NULL DEFAULT 0, cancel_detail_json TEXT); CREATE INDEX IF NOT EXISTS subagents_deadline ON subagents(status, deadline);`;
+export const SUBAGENT_SCHEMA = `CREATE TABLE IF NOT EXISTS subagents (id TEXT PRIMARY KEY, task TEXT NOT NULL, summary TEXT, created_at INTEGER NOT NULL, status TEXT NOT NULL CHECK (status IN ('running', 'done', 'failed', 'cancelled', 'timeout')), ended_at INTEGER, identity_json TEXT NOT NULL, last_report_at INTEGER, origin_json TEXT NOT NULL, timeout_ms INTEGER NOT NULL, deadline INTEGER NOT NULL, child_version INTEGER NOT NULL DEFAULT 0, last_watch_at INTEGER, last_progress_at INTEGER, watch_alert_at INTEGER, watch_seq INTEGER NOT NULL DEFAULT 0, cancel_detail_json TEXT); CREATE INDEX IF NOT EXISTS subagents_deadline ON subagents(status, deadline); CREATE TABLE IF NOT EXISTS subagent_workspaces (subagent_id TEXT PRIMARY KEY, parent_sandbox_id TEXT NOT NULL, mode TEXT NOT NULL CHECK (mode IN ('shared', 'isolated', 'branch', 'snapshot')), placement TEXT NOT NULL CHECK (placement IN ('shared', 'isolated')), storage_kind TEXT NOT NULL CHECK (storage_kind IN ('scratch', 'layerfs')), store_key TEXT, project TEXT NOT NULL, parent_branch TEXT, branch TEXT, branch_id TEXT, sandbox_id TEXT, mount_key TEXT, mount_path TEXT, baseline_commit TEXT, baseline_dirty_parent INTEGER NOT NULL DEFAULT 0, head_commit TEXT, diff_summary_json TEXT, merge_status TEXT NOT NULL DEFAULT 'none' CHECK (merge_status IN ('none', 'pending', 'merged', 'fast_forward', 'conflict', 'skipped')), merge_commit TEXT, merged_at INTEGER, reclaim_status TEXT NOT NULL DEFAULT 'active' CHECK (reclaim_status IN ('active', 'reclaimed', 'blocked_unknown', 'blocked_pinned', 'failed')), created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL); CREATE INDEX IF NOT EXISTS subagent_workspaces_parent ON subagent_workspaces(parent_sandbox_id, reclaim_status);`;
+export type SubagentWorkspaceInit = {
+  parentSandboxId: string;
+  mode: SubagentWorkspaceMode;
+  placement: SubagentWorkspacePlacement;
+  storageKind: WorkspaceStorageKind;
+  storeKey?: string;
+  project: string;
+  parentBranch?: string;
+  branch?: string;
+  branchId?: string;
+  sandboxId?: string;
+  mountKey?: string;
+  mountPath?: string;
+  baselineCommit?: string | null;
+  baselineDirtyParent?: boolean;
+  headCommit?: string | null;
+  mergeStatus?: SubagentMergeStatus;
+  reclaimStatus?: SubagentReclaimStatus;
+};
 export type SubagentOrigin = { sourceInputId?: string; workspaceEpoch?: string; domain?: ExecutionDomain; inboundMail?: true; capabilities?: SubagentCapabilities; model?: ModelSelection; generation?: number; target: Target; selfId: string; scopeName: string; replyChannel?: "web" };
-export type SubagentCaller = { identity: SubagentIdentity; origin: SubagentOrigin };
+export type SubagentCaller = { identity: SubagentIdentity; origin: SubagentOrigin; workspaceInit?: SubagentWorkspaceInit };
 export type SubagentCallerSelection = {
   spawn?: boolean;
+  subagentId?: string;
   sandboxId?: string;
-  sandbox?: "shared" | "isolated";
+  sandbox?: SubagentWorkspaceMode;
+  sandboxPlacement?: SubagentWorkspacePlacement;
   sandboxStorage?: WorkspaceStorageKind;
   sandboxSeed?: string;
   sandboxLabel?: string;
+  commit?: string;
+  autoCommit?: boolean;
   mcpTools?: McpToolSelection;
 };
-export type SubagentView = { id: string; task: string; summary: string; status: ParentSubagentStatus; createdAt: number; deadline: number | null; endedAt?: number; lastReportAt?: number; spawner?: string; sandboxId?: string; model?: ModelSelection };
+export type SubagentView = { id: string; task: string; summary: string; status: ParentSubagentStatus; createdAt: number; deadline: number | null; endedAt?: number; lastReportAt?: number; spawner?: string; sandboxId?: string; model?: ModelSelection; workspace?: SubagentWorkspaceInfo };
 type Row = { id: string; task: string; summary: string | null; created_at: number; status: ParentSubagentStatus; ended_at: number | null; identity_json: string; last_report_at: number | null; origin_json: string; timeout_ms: number; deadline: number; child_version: number; revoked?: number | null; last_watch_at: number | null; last_progress_at: number | null; watch_alert_at: number | null; watch_seq: number | null; cancel_detail_json?: string | null };
+type WorkspaceRow = {
+  subagent_id: string;
+  parent_sandbox_id: string;
+  mode: SubagentWorkspaceMode;
+  placement: SubagentWorkspacePlacement;
+  storage_kind: WorkspaceStorageKind;
+  store_key: string | null;
+  project: string;
+  parent_branch: string | null;
+  branch: string | null;
+  branch_id: string | null;
+  sandbox_id: string | null;
+  mount_key: string | null;
+  mount_path: string | null;
+  baseline_commit: string | null;
+  baseline_dirty_parent: number;
+  head_commit: string | null;
+  diff_summary_json: string | null;
+  merge_status: SubagentMergeStatus;
+  merge_commit: string | null;
+  merged_at: number | null;
+  reclaim_status: SubagentReclaimStatus;
+  created_at: number;
+  updated_at: number;
+};
 type Dispatch = { actor: string; inputId: string };
-type Reply = { text: string; error?: true; dispatch?: Dispatch };
-type Host = { db: DurableObjectSqliteDatabase; env: Env; ctx?: { waitUntil(promise: Promise<unknown>): void }; thread(): Promise<string>; communicate(to: string, text: string, seed: string, identity: SubagentIdentity, nextModel?: ModelSelection, childSteer?: boolean): Promise<AgentReceipt>; wake(input: InboundInput): Promise<"accepted" | "duplicate">; wakeBy(at: number): Promise<void>; audit(kind: string, detail: object): Promise<unknown>; cancelWorkspace?(id: string, confirmTimeoutMs?: number): Promise<WorkspaceCancelSummary | "no_sandbox"> };
+export type SubagentReply = { text: string; error?: true; dispatch?: Dispatch };
+type Reply = SubagentReply;
+type Host = {
+  db: DurableObjectSqliteDatabase;
+  env: Env;
+  ctx?: { waitUntil(promise: Promise<unknown>): void };
+  thread(): Promise<string>;
+  communicate(to: string, text: string, seed: string, identity: SubagentIdentity, nextModel?: ModelSelection, childSteer?: boolean): Promise<AgentReceipt>;
+  wake(input: InboundInput): Promise<"accepted" | "duplicate">;
+  wakeBy(at: number): Promise<void>;
+  audit(kind: string, detail: object): Promise<unknown>;
+  cancelWorkspace?(id: string, confirmTimeoutMs?: number): Promise<WorkspaceCancelSummary | "no_sandbox">;
+  cleanupWorkspaceOnFailedSpawn?(id: string, capabilities: SubagentCapabilities, workspaceInit?: SubagentWorkspaceInit): Promise<void>;
+  diffWorkspace?(id: string): Promise<SubagentReply>;
+  mergeWorkspace?(id: string, opts: { targetBranch?: string; expectedTargetCommit?: string; message?: string }): Promise<SubagentReply>;
+  reclaimWorkspace?(id: string, opts: { force?: boolean }): Promise<SubagentReply>;
+};
 
 const STATUS_TEXT: Record<ParentSubagentStatus, string> = { running: "运行中", done: "已完成", failed: "失败", cancelled: "已取消", timeout: "已超时" };
 const ENDED = "('cancelled', 'timeout')", span = (ms: number) => ms < 60_000 ? `${Math.round(ms / 1000)} 秒` : `${Math.round(ms / 60_000)} 分钟`;
@@ -66,24 +134,92 @@ const validSpawnTimeout = (timeoutMs: number | undefined, now = Date.now()) =>
   timeoutMs === undefined || (Number.isSafeInteger(timeoutMs) && timeoutMs >= MIN_TIMEOUT_MS && Number.isSafeInteger(now + timeoutMs));
 const stripSandboxCapability = (origin: SubagentOrigin): SubagentOrigin => {
   if (!origin.capabilities) return origin;
-  const { sandboxId: _id, sandboxExplicit: _ex, ...rest } = origin.capabilities;
+  const {
+    sandboxId: _id,
+    sandboxExplicit: _ex,
+    sandboxMode: _sm,
+    placement: _pl,
+    storeKey: _sk,
+    project: _pr,
+    branch: _br,
+    branchId: _bi,
+    mountKey: _mk,
+    mountPath: _mp,
+    baselineCommit: _bc,
+    readOnly: _ro,
+    ...rest
+  } = origin.capabilities;
   return { ...origin, capabilities: rest };
 };
+const workspaceInfoFromRow = (row: WorkspaceRow): SubagentWorkspaceInfo => {
+  let diffSummary: { files: number; paths: string[] } | undefined;
+  if (row.diff_summary_json) {
+    try { diffSummary = JSON.parse(row.diff_summary_json) as { files: number; paths: string[] }; } catch {}
+  }
+  return {
+    parentSandboxId: row.parent_sandbox_id,
+    mode: row.mode,
+    placement: row.placement,
+    storageKind: row.storage_kind,
+    ...(row.store_key ? { storeKey: row.store_key } : {}),
+    project: row.project,
+    ...(row.parent_branch ? { parentBranch: row.parent_branch } : {}),
+    ...(row.branch ? { branch: row.branch } : {}),
+    ...(row.branch_id ? { branchId: row.branch_id } : {}),
+    ...(row.sandbox_id ? { sandboxId: row.sandbox_id } : {}),
+    ...(row.mount_key ? { mountKey: row.mount_key } : {}),
+    ...(row.mount_path ? { mountPath: row.mount_path } : {}),
+    ...(row.baseline_commit !== null ? { baselineCommit: row.baseline_commit } : { baselineCommit: null }),
+    ...(row.baseline_dirty_parent ? { baselineDirtyParent: true } : {}),
+    ...(row.head_commit !== null ? { headCommit: row.head_commit } : {}),
+    ...(diffSummary ? { diffSummary } : {}),
+    mergeStatus: row.merge_status,
+    ...(row.merge_commit !== null ? { mergeCommit: row.merge_commit } : {}),
+    ...(row.merged_at !== null ? { mergedAt: row.merged_at } : {}),
+    reclaimStatus: row.reclaim_status,
+  };
+};
+const COMMIT_REF_SCHEMA = Type.String({ pattern: "^[A-Za-z0-9._:/-]{1,128}$", description: "可选：LayerFS 提交或引用 ID" });
+const BRANCH_REF_SCHEMA = Type.String({ pattern: "^[a-z0-9][a-z0-9._-]{0,62}$", description: "merge 可选：目标父分支名（默认使用派发时记录的父分支）" });
 const PARAMETERS = Type.Object({
-  action: Type.Union([Type.Literal("spawn"), Type.Literal("message"), Type.Literal("set_model"), Type.Literal("list"), Type.Literal("cancel")]),
+  action: Type.Union([
+    Type.Literal("spawn"),
+    Type.Literal("message"),
+    Type.Literal("set_model"),
+    Type.Literal("list"),
+    Type.Literal("cancel"),
+    Type.Literal("diff"),
+    Type.Literal("merge"),
+    Type.Literal("reclaim"),
+  ]),
   sandboxId: Type.Optional(ResourceIdSchema),
-  sandbox: Type.Optional(Type.Union([Type.Literal("shared"), Type.Literal("isolated")], { description: "spawn 可选：shared（默认，沿用当前或指定 sandboxId 工作区；同 ID 容器操作串行互斥）或 isolated（为主人直连会话新建并绑定全新独立隔离工作区，避免与长命令阻塞；勿与 sandboxId 同传）" })),
+  sandbox: Type.Optional(Type.Union([
+    Type.Literal("shared"),
+    Type.Literal("isolated"),
+    Type.Literal("branch"),
+    Type.Literal("snapshot"),
+  ], {
+    description: "spawn 可选：shared（默认，沿用当前或指定 sandboxId 工作区）；isolated（新建全新独立隔离工作区）；branch（基于当前 LayerFS Store 派生独立可写子分支）；snapshot（基于当前或指定提交挂载只读固定快照）",
+  })),
+  sandboxPlacement: Type.Optional(Type.Union([Type.Literal("shared"), Type.Literal("isolated")], {
+    description: "spawn 且 sandbox 为 branch 或 snapshot 时可选：shared（默认，共享容器多挂载点并发运行）或 isolated（独立容器绑定同一 Store 分支运行）",
+  })),
   sandboxStorage: Type.Optional(Type.Union([WorkspaceStorageSchema.anyOf[0], WorkspaceStorageSchema.anyOf[1]], { description: "spawn 且 sandbox='isolated' 时可选：scratch（默认，48h 暂存 /scratch）或 layerfs（持久化 /workspace）" })),
+  commit: Type.Optional(COMMIT_REF_SCHEMA),
+  autoCommit: Type.Optional(Type.Boolean({ description: "spawn 且 sandbox 为 branch 或 snapshot 时可选：父分支有未提交更改时是否先自动提交再派生（默认 false）" })),
   mcpTools: Type.Optional(McpToolSelectionSchema),
   model: Type.Optional(Type.Object({ ...ModelSelectionSchema.properties }, { additionalProperties: false, description: "仅主人交互会话可用：为 spawn / message / set_model 显式指定或切换该子 agent 的模型（省略时沿用子任务默认模型或主模型）" })),
   task: Type.Optional(Type.String({ minLength: 1, maxLength: 20000, description: "spawn 必填：自包含的任务目标、上下文与验收标准；若涉及已启用技能须写明技能名，便于子 agent 用 read_skill 读取" })),
   summary: Type.Optional(Type.String({ minLength: 1, maxLength: 80, description: "spawn 必填：15–30 字中文任务简介（供管理台展示，不含凭据或原始参数）" })),
-  id: Type.Optional(Type.String({ pattern: `^${SUBAGENT_ID}$`, description: "message / set_model / cancel 必填：spawn 或 list 返回的子 agent ID" })),
+  id: Type.Optional(Type.String({ pattern: `^${SUBAGENT_ID}$`, description: "message / set_model / cancel / diff / merge / reclaim 必填：spawn 或 list 返回的子 agent ID" })),
   text: Type.Optional(Type.String({ minLength: 1, maxLength: 20000, description: "message 必填：追加给该子 agent 的说明" })),
   mode: Type.Optional(Type.Union([Type.Literal("followUp"), Type.Literal("steer")], { description: "message 可选：followUp（默认，当前步骤完成后再处理）或 steer（若子 agent 正在运行，在下一工具边界立即注入纠偏；不可与 model 同用）" })),
   timeoutMs: Type.Optional(Type.Integer({ minimum: MIN_TIMEOUT_MS, description: "spawn 可选：明确截止时长（毫秒）；无硬期限请省略" })),
+  targetBranch: Type.Optional(BRANCH_REF_SCHEMA),
+  expectedTargetCommit: Type.Optional(COMMIT_REF_SCHEMA),
+  force: Type.Optional(Type.Boolean({ description: "reclaim 可选：强制回收未合并分支或 blocked_unknown / blocked_pinned 工作区（运行中子 agent 仍需先 cancel）" })),
 }, { additionalProperties: false });
-const DESCRIPTION = "管理后台独立上下文子 agent（spawn 派出 / message 追问 / set_model 切换模型 / list 查看 / cancel 取消）。多个独立子任务可在同一轮内并行多次调用 spawn；spawn 立即返回，结果以“[子 agent 完成]”自动唤醒父回合，勿轮询 list，本轮无后续工具时用 send_message(final:true) 结束等待。运行中紧急纠偏或同步契约变更用 message(mode=\"steer\") 在下一工具边界注入。默认继承子任务默认模型或主模型（主人会话可用 model 指定/切换），并继承当前租约的技能、工作区与 MCP（传 mcpTools 可收敛权限，空数组为不授 MCP）。同一 sandboxId 的容器工作区（/scratch 或 /workspace）串行执行以保护未提交修改与回滚；独立并行子任务或遇长构建时应传 sandbox=\"isolated\"（或先调 sandbox_create 再传不同 sandboxId）获得各自隔离容器队列，完成后按需 sandbox_delete 回收；跨子任务共享只读定稿产物可用 r2://（r2_read/r2_list 不进容器队列）。子 agent 不能发 QQ、改权限/模型或发布技能。";
+const DESCRIPTION = "管理后台独立上下文子 agent（spawn 派出 / message 追问 / set_model 切换模型 / list 查看 / cancel 取消 / diff 查看分支变更 / merge 合并分支到父分支 / reclaim 卸载并回收分支或快照）。多个独立子任务可在同一轮内并行多次调用 spawn；spawn 立即返回，结果以“[子 agent 完成]”自动唤醒父回合，勿轮询 list，本轮无后续工具时用 send_message(final:true) 结束等待。运行中紧急纠偏或同步契约变更用 message(mode=\"steer\")。同一 sandboxId 的共享非分支工作区按队列串行执行；多子任务并行修改同一 LayerFS 仓库请传 sandbox=\"branch\"（支持 sandboxPlacement=\"shared\" 同容器多挂载并发或 \"isolated\" 独立容器绑定同 Store），只读代码审查/对照请传 sandbox=\"snapshot\"，完成后分别用 diff / merge / reclaim 校验、合并并回收。完全独立的 scratch/layerfs 工作区可传 sandbox=\"isolated\"。跨子任务共享只读定稿产物可用 r2://（不进容器队列）。子 agent 不能发 QQ、改权限/模型或发布技能。";
 
 export class ParentSubagents {
   private readonly cancellingTools = new Set<string>();
@@ -104,10 +240,84 @@ export class ParentSubagents {
     await this.host.env.SANDBOX.getByName(resource.name).purge().catch(() => {});
     await resources.delete(scope, sandboxId).catch(() => {});
   }
+  async workspaceOf(id: string): Promise<SubagentWorkspaceInfo | undefined> {
+    const row = await this.host.db.get<WorkspaceRow>("SELECT * FROM subagent_workspaces WHERE subagent_id=?", id).catch(() => undefined);
+    return row ? workspaceInfoFromRow(row) : undefined;
+  }
+  async updateWorkspace(
+    id: string,
+    patch: {
+      headCommit?: string | null;
+      diffSummary?: { files: number; paths: string[] };
+      mergeStatus?: SubagentMergeStatus;
+      mergeCommit?: string | null;
+      mergedAt?: number;
+      reclaimStatus?: SubagentReclaimStatus;
+    },
+  ): Promise<void> {
+    const sets: string[] = [];
+    const params: (string | number | null)[] = [];
+    if (patch.headCommit !== undefined) { sets.push("head_commit=?"); params.push(patch.headCommit); }
+    if (patch.diffSummary !== undefined) { sets.push("diff_summary_json=?"); params.push(JSON.stringify(patch.diffSummary)); }
+    if (patch.mergeStatus !== undefined) { sets.push("merge_status=?"); params.push(patch.mergeStatus); }
+    if (patch.mergeCommit !== undefined) { sets.push("merge_commit=?"); params.push(patch.mergeCommit); }
+    if (patch.mergedAt !== undefined) { sets.push("merged_at=?"); params.push(patch.mergedAt); }
+    if (patch.reclaimStatus !== undefined) { sets.push("reclaim_status=?"); params.push(patch.reclaimStatus); }
+    if (!sets.length) return;
+    sets.push("updated_at=?");
+    params.push(Date.now(), id);
+    await this.host.db.run(`UPDATE subagent_workspaces SET ${sets.join(",")} WHERE subagent_id=?`, ...params).catch(() => {});
+  }
+  async markWorkspaceUnknown(id: string): Promise<void> {
+    await this.host.db.run(
+      "UPDATE subagent_workspaces SET reclaim_status='blocked_unknown', updated_at=? WHERE subagent_id=? AND reclaim_status IN ('active', 'blocked_pinned')",
+      Date.now(),
+      id,
+    ).catch(() => {});
+  }
+  async markSandboxReclaimed(sandboxId: string): Promise<void> {
+    await this.host.db.run(
+      "UPDATE subagent_workspaces SET reclaim_status='reclaimed', updated_at=? WHERE sandbox_id=? AND reclaim_status!='reclaimed'",
+      Date.now(),
+      sandboxId,
+    ).catch(() => {});
+  }
+  async hasSiblingWorkspaceReference(id: string, target: { branch?: string; sandboxId?: string; runningOnly?: boolean }): Promise<boolean> {
+    if (!target.runningOnly) {
+      const wsRows = await this.host.db.all<{ subagent_id: string; branch: string | null; sandbox_id: string | null; status: ParentSubagentStatus }>(
+        `SELECT w.subagent_id, w.branch, w.sandbox_id, s.status
+         FROM subagent_workspaces w JOIN subagents s ON s.id = w.subagent_id
+         WHERE w.subagent_id != ? AND w.reclaim_status IN ('active', 'blocked_pinned', 'blocked_unknown')`,
+        id,
+      ).catch(() => []);
+      if (wsRows.some(r => (target.branch && r.branch === target.branch) || (target.sandboxId && r.sandbox_id === target.sandboxId && r.status === "running"))) {
+        return true;
+      }
+    }
+    const running = await this.host.db.all<{ id: string; origin_json: string }>(
+      "SELECT id, origin_json FROM subagents WHERE id != ? AND status='running'",
+      id,
+    ).catch(() => []);
+    for (const r of running) {
+      try {
+        const caps = (JSON.parse(r.origin_json) as { capabilities?: { branch?: string; sandboxId?: string } }).capabilities;
+        if ((target.branch && caps?.branch === target.branch) || (target.sandboxId && caps?.sandboxId === target.sandboxId)) {
+          return true;
+        }
+      } catch {}
+    }
+    return false;
+  }
   async spawn(caller: SubagentCaller, task: string, timeoutMs: number | undefined, model: ModelSelection, seed: string, summary?: string, isolated = false, cleanupNewIsolated = false): Promise<Reply> {
     const thread = await this.host.thread(), id = await stableId(`${thread}:${seed}`), now = Date.now();
     const allocatedSbxId = caller.origin.capabilities?.sandboxId;
+    const allocatedFresh = cleanupNewIsolated || caller.origin.capabilities?.sandboxMode === "branch" || caller.origin.capabilities?.sandboxMode === "snapshot";
     const cleanupIfFresh = async () => {
+      if (!allocatedFresh) return;
+      if (this.host.cleanupWorkspaceOnFailedSpawn && caller.origin.capabilities) {
+        await this.host.cleanupWorkspaceOnFailedSpawn(id, caller.origin.capabilities, caller.workspaceInit).catch(() => {});
+        return;
+      }
       if (cleanupNewIsolated && allocatedSbxId) await this.cleanupIsolatedSandbox(thread, allocatedSbxId);
     };
     if (!validSpawnTimeout(timeoutMs, now)) {
@@ -122,7 +332,16 @@ export class ParentSubagents {
     const timeout = timeoutMs ?? 0, origin: SubagentOrigin = { ...caller.origin, model };
     let row: Row;
     try {
-      await this.host.db.run(`INSERT OR IGNORE INTO subagents (id,task,summary,created_at,status,identity_json,origin_json,timeout_ms,deadline,last_progress_at) VALUES (?,?,?,?,'running',?,?,?,?,?)`, id, task, shortSummary(summary || task), now, JSON.stringify(caller.identity), JSON.stringify(origin), timeout, timeout ? now + timeout : 0, now);
+      await this.host.db.transaction(async tx => {
+        await tx.run(`INSERT OR IGNORE INTO subagents (id,task,summary,created_at,status,identity_json,origin_json,timeout_ms,deadline,last_progress_at) VALUES (?,?,?,?,'running',?,?,?,?,?)`, id, task, shortSummary(summary || task), now, JSON.stringify(caller.identity), JSON.stringify(origin), timeout, timeout ? now + timeout : 0, now);
+        if (!existing && caller.workspaceInit) {
+          const w = caller.workspaceInit;
+          await tx.run(
+            `INSERT OR IGNORE INTO subagent_workspaces (subagent_id,parent_sandbox_id,mode,placement,storage_kind,store_key,project,parent_branch,branch,branch_id,sandbox_id,mount_key,mount_path,baseline_commit,baseline_dirty_parent,head_commit,merge_status,reclaim_status,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+            id, w.parentSandboxId, w.mode, w.placement, w.storageKind, w.storeKey ?? null, w.project, w.parentBranch ?? null, w.branch ?? null, w.branchId ?? null, w.sandboxId ?? null, w.mountKey ?? null, w.mountPath ?? null, w.baselineCommit ?? null, w.baselineDirtyParent ? 1 : 0, w.headCommit ?? w.baselineCommit ?? null, w.mergeStatus ?? (w.mode === "branch" ? "pending" : "none"), w.reclaimStatus ?? "active", now, now,
+          );
+        }
+      });
       row = (await this.row(id))!;
     } catch (error) {
       await cleanupIfFresh();
@@ -134,9 +353,10 @@ export class ParentSubagents {
     } catch (error) {
       logDiag(this.host.env, this.host.ctx, { event: "subagent_start_failed", thread, actor: id, error });
       let nextOrigin = origin;
-      if (cleanupNewIsolated && !existing && allocatedSbxId) {
-        await this.cleanupIsolatedSandbox(thread, allocatedSbxId);
+      if (allocatedFresh && !existing) {
+        await cleanupIfFresh();
         nextOrigin = stripSandboxCapability(origin);
+        await this.host.db.run("UPDATE subagent_workspaces SET reclaim_status='failed',updated_at=? WHERE subagent_id=?", Date.now(), id).catch(() => {});
       }
       await this.host.db.run("UPDATE subagents SET status='failed',ended_at=?,origin_json=? WHERE id=? AND status='running'", Date.now(), JSON.stringify(nextOrigin), id);
       notifyAdmin(this.host.env, this.host.ctx, { topics: ["subagents", "chat"], thread, actor: id });
@@ -145,10 +365,28 @@ export class ParentSubagents {
     await this.apply(id, started);
     const nextWatch = now + WATCH_INTERVAL_MS;
     await this.host.wakeBy(row.deadline ? Math.min(row.deadline, nextWatch) : nextWatch);
-    await this.host.audit("subagent_spawn", { id, model: `${model.provider}/${model.id}`, timeoutMs: row.timeout_ms, chars: row.task.length, ...(isolated ? { isolated: true } : {}), ...(origin.capabilities?.sandboxId ? { sandboxId: origin.capabilities.sandboxId } : {}) });
+    const effectiveCaps = (JSON.parse(row.origin_json) as SubagentOrigin).capabilities;
+    await this.host.audit("subagent_spawn", {
+      id,
+      model: `${model.provider}/${model.id}`,
+      timeoutMs: row.timeout_ms,
+      chars: row.task.length,
+      ...(isolated ? { isolated: true } : {}),
+      ...(effectiveCaps?.sandboxId ? { sandboxId: effectiveCaps.sandboxId } : {}),
+      ...(effectiveCaps?.sandboxMode ? { sandboxMode: effectiveCaps.sandboxMode } : {}),
+      ...(effectiveCaps?.placement ? { placement: effectiveCaps.placement } : {}),
+      ...(effectiveCaps?.branch ? { branch: effectiveCaps.branch } : {}),
+    });
     notifyAdmin(this.host.env, this.host.ctx, { topics: ["subagents", "chat"], thread, actor: id });
-    const sbxId = origin.capabilities?.sandboxId;
-    const sandboxNote = isolated && sbxId ? `独立工作区 ${sbxId}（完成后按需用 sandbox_delete 回收），` : sbxId && !isolated ? `工作区 ${sbxId}，` : "";
+    const sbxId = effectiveCaps?.sandboxId;
+    const dirtyWarning = caller.workspaceInit?.baselineDirtyParent ? "（提示：父工作区存在未提交改动，未纳入此次基线）" : "";
+    const sandboxNote = effectiveCaps?.sandboxMode === "branch"
+      ? `分支 ${effectiveCaps.branch ?? ""}（挂载 ${effectiveCaps.mountPath ?? "/workspace"}，布局 ${effectiveCaps.placement ?? "shared"}${effectiveCaps.baselineCommit ? `，基线 ${effectiveCaps.baselineCommit}` : ""}）${dirtyWarning}，完成后请用 subagent(action="diff"/"merge"/"reclaim") 检查合并与回收，`
+      : effectiveCaps?.sandboxMode === "snapshot"
+        ? `只读快照 ${effectiveCaps.branch ?? ""}（挂载 ${effectiveCaps.mountPath ?? "/workspace"}，布局 ${effectiveCaps.placement ?? "shared"}${effectiveCaps.baselineCommit ? `，提交 ${effectiveCaps.baselineCommit}` : ""}；只读不可写）${dirtyWarning}，完成后请用 subagent(action="reclaim") 解除固定并回收，`
+        : isolated && sbxId
+          ? `独立工作区 ${sbxId}（完成后按需用 sandbox_delete 或 reclaim 回收），`
+          : sbxId && !isolated ? `工作区 ${sbxId}，` : "";
     return { dispatch: { actor: id, inputId: "task" }, text: `已派出子 agent ${id}（模型 ${model.provider}/${model.id}，${sandboxNote}${row.timeout_ms ? "限时 " + span(row.timeout_ms) : "不设自动超时"}），完成后结果会作为「[子 agent 完成]」输入交回给你。` };
   }
   private async sourceActive(origin: SubagentOrigin, tx: SqliteExecutor = this.host.db): Promise<boolean> {
@@ -240,6 +478,11 @@ export class ParentSubagents {
           if (!cancellation || next.confirmation === "confirmed") {
             cancellation = next;
             await this.host.db.run("UPDATE subagents SET cancel_detail_json=? WHERE id=?", JSON.stringify(cancellation), id);
+            if (next.confirmation === "confirmed") {
+              await this.host.db.run("UPDATE subagent_workspaces SET reclaim_status='active', updated_at=? WHERE subagent_id=? AND reclaim_status='blocked_unknown'", Date.now(), id).catch(() => {});
+            } else if (next.confirmation === "unknown") {
+              await this.markWorkspaceUnknown(id);
+            }
             await this.host.env.REQUESTS.getByName("main").updateCancelledTools(thread, id, (row.ended_at ?? row.created_at) - 5_000, cancellation).catch(() => {});
           }
         }
@@ -274,6 +517,7 @@ export class ParentSubagents {
       }
       if (childState) await this.apply(id, childState);
       const cancellation = summarizeSubagentCancellation("cancelled", wsRes, true);
+      if (cancellation.confirmation === "unknown") await this.markWorkspaceUnknown(id);
       await this.host.db.run("UPDATE subagents SET status='cancelled',ended_at=COALESCE(ended_at,?),cancel_detail_json=? WHERE id=? AND status='running'", Date.now(), JSON.stringify(cancellation), id);
       await this.host.env.REQUESTS.getByName("main").updateCancelledTools(thread, id, cancelStartedAt - 1_000, cancellation).catch(() => {});
       notifyAdmin(this.host.env, this.host.ctx, { topics: ["subagents", "chat"], thread, actor: id });
@@ -312,6 +556,7 @@ export class ParentSubagents {
           && (wsRes === "no_sandbox" || (typeof wsRes === "object" && wsRes.preventedQueued === 0 && wsRes.abortedInFlight === 0 && wsRes.committingIds.length === 0));
         if (finishedBeforeCancel) { await this.apply(row.id, childState); continue; }
         const cancellation = summarizeSubagentCancellation("cancelled", wsRes, true);
+        if (cancellation.confirmation === "unknown") await this.markWorkspaceUnknown(row.id);
         const timeoutNote = cancellation.mayHaveSideEffects
           ? `超过限时 ${span(row.timeout_ms)} 仍未完成，已取消（${cancellation.message}）。`
           : `超过限时 ${span(row.timeout_ms)} 仍未完成，已取消。`;
@@ -398,9 +643,33 @@ export class ParentSubagents {
     return db.get<{ at: number | null }>("SELECT MIN(COALESCE(last_watch_at, created_at)+?) AS at FROM subagents WHERE status='running' AND revoked=0", intervalMs).then(r => r?.at ?? undefined);
   }
   async list(): Promise<SubagentView[]> {
-    return (await this.host.db.all<Row>("SELECT * FROM subagents ORDER BY created_at DESC LIMIT 50")).map(row => {
+    const rows = await this.host.db.all<Row>("SELECT * FROM subagents ORDER BY created_at DESC LIMIT 50");
+    const wsMap = new Map<string, SubagentWorkspaceInfo>();
+    if (rows.length > 0) {
+      const placeholders = rows.map(() => "?").join(",");
+      const wsRows = await this.host.db.all<WorkspaceRow>(
+        `SELECT * FROM subagent_workspaces WHERE subagent_id IN (${placeholders})`,
+        ...rows.map(r => r.id),
+      ).catch(() => [] as WorkspaceRow[]);
+      for (const ws of wsRows) wsMap.set(ws.subagent_id, workspaceInfoFromRow(ws));
+    }
+    return rows.map(row => {
       const as = (JSON.parse(row.identity_json) as SubagentIdentity).as, origin = JSON.parse(row.origin_json) as SubagentOrigin, sandboxId = origin.capabilities?.sandboxId;
-      return { ...(sandboxId ? { sandboxId } : {}), ...(origin.model ? { model: origin.model } : {}), id: row.id, task: clip(row.task, 200), summary: row.summary ?? shortSummary(row.task), status: row.status, createdAt: row.created_at, deadline: row.deadline || null, ...(row.ended_at === null ? {} : { endedAt: row.ended_at }), ...(row.last_report_at === null ? {} : { lastReportAt: row.last_report_at }), ...(as ? { spawner: `${as.owner ? "owner" : "成员"} ${as.userId}` } : {}) };
+      const workspace = wsMap.get(row.id);
+      return {
+        ...(sandboxId ? { sandboxId } : {}),
+        ...(origin.model ? { model: origin.model } : {}),
+        ...(workspace ? { workspace } : {}),
+        id: row.id,
+        task: clip(row.task, 200),
+        summary: row.summary ?? shortSummary(row.task),
+        status: row.status,
+        createdAt: row.created_at,
+        deadline: row.deadline || null,
+        ...(row.ended_at === null ? {} : { endedAt: row.ended_at }),
+        ...(row.last_report_at === null ? {} : { lastReportAt: row.last_report_at }),
+        ...(as ? { spawner: `${as.owner ? "owner" : "成员"} ${as.userId}` } : {}),
+      };
     });
   }
   async access(id: string, completed = false): Promise<{ scope: string; identity: SubagentIdentity; origin: SubagentOrigin; revoked: boolean } | undefined> {
@@ -418,9 +687,20 @@ export class ParentSubagents {
     return defineTool({
       name: "subagent", description: DESCRIPTION, parameters: PARAMETERS, replay: "safe",
       execute: async (args, api, context) => {
-        if ((args.sandboxId || args.sandbox || args.sandboxStorage || args.mcpTools) && args.action !== "spawn") return reply("sandboxId、sandbox、sandboxStorage 与 mcpTools 只用于 spawn；已有子任务不能改绑。", true);
+        if ((args.sandboxId || args.sandbox || args.sandboxStorage || args.sandboxPlacement || args.commit !== undefined || args.autoCommit !== undefined || args.mcpTools) && args.action !== "spawn") {
+          return reply("sandboxId、sandbox、sandboxPlacement、sandboxStorage、commit、autoCommit 与 mcpTools 只用于 spawn；已有子任务不能改绑。", true);
+        }
         if (args.sandboxId && args.sandbox === "isolated") return reply("sandboxId 与 sandbox='isolated' 不能同时传入；绑定已有工作区请只传 sandboxId，新建隔离工作区请传 sandbox='isolated'。", true);
         if (args.sandboxStorage && args.sandbox !== "isolated") return reply("sandboxStorage 仅可与 sandbox='isolated' 同用。", true);
+        if ((args.sandboxPlacement || args.commit !== undefined || args.autoCommit !== undefined) && args.sandbox !== "branch" && args.sandbox !== "snapshot") {
+          return reply("sandboxPlacement、commit 与 autoCommit 仅可与 sandbox='branch' 或 'snapshot' 同用。", true);
+        }
+        if ((args.targetBranch !== undefined || args.expectedTargetCommit !== undefined) && args.action !== "merge") {
+          return reply("targetBranch 与 expectedTargetCommit 仅可与 action='merge' 同用。", true);
+        }
+        if (args.force !== undefined && args.action !== "reclaim") {
+          return reply("force 仅可与 action='reclaim' 同用。", true);
+        }
         if (args.model && !["spawn", "message", "set_model"].includes(args.action)) return reply("model 只用于 spawn、message 或 set_model。", true);
         if (args.mode && args.action !== "message") return reply("mode 只用于 message。", true);
         if (args.mode === "steer" && args.model) return reply("mode='steer' 不能与 model 切换同用；需要切换模型请省略 mode。", true);
@@ -428,12 +708,20 @@ export class ParentSubagents {
         if (args.action === "spawn" && !validSpawnTimeout(args.timeoutMs)) return reply("timeoutMs 必须为至少 1000 的安全整数，且截止时间不能溢出。", true);
         if (args.action === "set_model" && (!args.id || !args.model)) return reply("set_model 需要 id 与 model", true);
         if (args.action === "message" && (!args.id || !args.text)) return reply("message 需要 id 与 text", true);
-        if (args.action === "cancel" && !args.id) return reply("cancel 需要 id", true);
+        if ((args.action === "cancel" || args.action === "diff" || args.action === "merge" || args.action === "reclaim") && !args.id) {
+          return reply(`${args.action} 需要 id`, true);
+        }
         const seed = `${api.conversationId}:${api.taskId}`;
+        const allocatesNewWorkspace = args.action === "spawn"
+          && (args.sandbox === "isolated" || args.sandbox === "branch" || args.sandbox === "snapshot");
         let preResolvedModel: ModelSelection | undefined;
-        let existingIsolatedRow: Row | undefined;
-        let replayIsolatedSandboxId: string | undefined;
-        if (args.action === "spawn" && args.sandbox === "isolated") {
+        let existingRow: Row | undefined;
+        let expectedSubagentId: string | undefined;
+        let replaySandboxId: string | undefined;
+        if (args.action === "spawn") {
+          expectedSubagentId = await stableId(`${await this.host.thread()}:${seed}`);
+        }
+        if (allocatesNewWorkspace) {
           const preWho = await caller(api, context, { spawn: false });
           if (!preWho) return reply("子 agent 只能在有效任务回合使用（用户消息、已确证的子 agent 汇报或自有子 agent 阶段通信）；本轮请勿重试。", true);
           if (args.model) {
@@ -444,25 +732,28 @@ export class ParentSubagents {
           } else {
             preResolvedModel = await model();
           }
-          const thread = await this.host.thread();
-          existingIsolatedRow = await this.row(await stableId(`${thread}:${seed}`));
-          if (existingIsolatedRow?.status === "failed") {
+          existingRow = await this.row(expectedSubagentId!);
+          if (existingRow?.status === "failed") {
             return reply("子 agent 启动失败，请稍后再试。", true);
           }
-          if (existingIsolatedRow) {
-            replayIsolatedSandboxId = (JSON.parse(existingIsolatedRow.origin_json) as SubagentOrigin).capabilities?.sandboxId;
+          if (existingRow) {
+            replaySandboxId = (JSON.parse(existingRow.origin_json) as SubagentOrigin).capabilities?.sandboxId;
           }
         }
-        const allocatingNewIsolated = args.action === "spawn" && args.sandbox === "isolated" && !existingIsolatedRow;
+        const allocatingNew = allocatesNewWorkspace && !existingRow;
         let who: SubagentCaller | undefined;
         try {
           who = await caller(api, context, {
             spawn: args.action === "spawn",
-            sandboxId: replayIsolatedSandboxId ?? args.sandboxId,
-            sandbox: existingIsolatedRow ? undefined : args.sandbox,
-            sandboxStorage: existingIsolatedRow ? undefined : args.sandboxStorage,
+            ...(expectedSubagentId ? { subagentId: expectedSubagentId } : {}),
+            sandboxId: replaySandboxId ?? args.sandboxId,
+            sandbox: existingRow ? undefined : args.sandbox,
+            sandboxPlacement: existingRow ? undefined : args.sandboxPlacement,
+            sandboxStorage: existingRow ? undefined : args.sandboxStorage,
             sandboxSeed: seed,
             sandboxLabel: args.summary,
+            commit: existingRow ? undefined : args.commit,
+            autoCommit: existingRow ? undefined : args.autoCommit,
             mcpTools: args.mcpTools,
           });
         } catch (error) {
@@ -470,32 +761,63 @@ export class ParentSubagents {
           if (code === "permission_denied") return reply("当前回合无权新建或指定该工作区。", true);
           if (code === "sandbox_not_assigned") return reply("指定的 sandboxId 不存在或无权访问；请先用 sandbox_list 查看可用工作区。", true);
           if (code === "sandbox_limit") return reply("隔离工作区已达 256 个上限，请先用 sandbox_delete 回收已完成的隔离工作区。", true);
-          if (code === "layerfs_unconfigured") return reply("LayerFS 存储未配置，无法创建 layerfs 隔离工作区；请改用 scratch 或省略 sandboxStorage。", true);
-          if (code === "invalid_request" || code === "operation_conflict") return reply(`工作区分配参数无效（${code}）。`, true);
+          if (code === "layerfs_unconfigured") return reply("LayerFS 存储未配置，无法创建 layerfs 工作区或分支；请改用 scratch 或省略相关参数。", true);
+          if (code === "layerfs_required") return reply("sandbox='branch' / 'snapshot' 需要基于 layerfs 持久化工作区（当前父工作区为 scratch）；请先切换到 layerfs 工作区，或改用 sandbox='isolated'。", true);
+          if (code === "readonly_workspace") return reply("当前只读快照工作区不能派生可写子分支。", true);
+          if (code === "not_found" || code === "commit_not_found") return reply("指定的分支或提交不存在，请检查 commit 或父工作区状态。", true);
+          if (code === "layerfs_conflict" || code === "operation_conflict" || code === "invalid_request") return reply(`工作区分配参数无效或冲突（${code}）。`, true);
           throw error;
         }
         if (!who) return reply("子 agent 只能在有效任务回合使用（用户消息、已确证的子 agent 汇报或自有子 agent 阶段通信）；本轮请勿重试。", true);
         if (args.action === "set_model") { const res = await this.setModel(who, args.id!, args.model!, seed); return reply(res.text, res.error); }
-        if (args.model && !(args.action === "spawn" && args.sandbox === "isolated")) {
+        if (args.model && !allocatesNewWorkspace) {
           if (who.identity.turn !== "message" || !who.identity.as?.owner) return reply("只有 owner 权限的非子任务交互回合可以指定或切换子 agent 的模型。", true);
           const check = await this.host.env.REGISTRY.getByName("main").validateModel(args.model);
           if (!check.ok) return reply(`目标模型不可用（${check.reason}），请先经 codemode 调用 model_manage 查看已就绪模型。`, true);
         }
         if (args.action === "spawn") {
-          const allocatedId = allocatingNewIsolated ? who.origin.capabilities?.sandboxId : undefined;
+          const allocatedId = allocatingNew ? who.origin.capabilities?.sandboxId : undefined;
           let spawnEntered = false;
           try {
             const selectedModel = preResolvedModel ?? args.model ?? await model();
             spawnEntered = true;
-            const res = await this.spawn(who, args.task!, args.timeoutMs, selectedModel, seed, args.summary, args.sandbox === "isolated", allocatingNewIsolated);
+            const isolatedPlacement = args.sandbox === "isolated" || who.origin.capabilities?.placement === "isolated";
+            const res = await this.spawn(who, args.task!, args.timeoutMs, selectedModel, seed, args.summary, isolatedPlacement, allocatingNew);
             return reply(res.text, res.error, res.dispatch);
           } catch (error) {
-            if (!spawnEntered && allocatedId) await this.cleanupIsolatedSandbox(await this.host.thread(), allocatedId);
+            if (!spawnEntered && allocatingNew && who.origin.capabilities) {
+              if (this.host.cleanupWorkspaceOnFailedSpawn) {
+                await this.host.cleanupWorkspaceOnFailedSpawn(expectedSubagentId!, who.origin.capabilities, who.workspaceInit).catch(() => {});
+              } else if (allocatedId) {
+                await this.cleanupIsolatedSandbox(await this.host.thread(), allocatedId);
+              }
+            }
             throw error;
           }
         }
         if (args.action === "message") { const res = await this.message(who, args.id!, args.text!, seed, args.model, args.mode === "steer"); return reply(res.text, res.error, res.dispatch); }
         if (args.action === "cancel") { const res = await this.cancelWithDetails(args.id!); return res ? reply(`子 agent ${args.id}：${STATUS_TEXT[res.status]}（${res.cancellation.message}）`) : reply(`本会话没有子 agent ${args.id}`, true); }
+        if (args.action === "diff" || args.action === "merge" || args.action === "reclaim") {
+          if (!who.identity.as?.owner || who.origin.domain === "external") return reply("只有 owner 会话可以操作子任务分支 diff / merge / reclaim。", true);
+          if (args.action === "diff") {
+            const res = this.host.diffWorkspace ? await this.host.diffWorkspace(args.id!) : { text: "当前运行环境不支持分支 diff。", error: true as const };
+            return reply(res.text, res.error);
+          }
+          if (args.action === "merge") {
+            const res = this.host.mergeWorkspace
+              ? await this.host.mergeWorkspace(args.id!, {
+                ...(args.targetBranch ? { targetBranch: args.targetBranch } : {}),
+                ...(args.expectedTargetCommit ? { expectedTargetCommit: args.expectedTargetCommit } : {}),
+                ...(args.summary ? { message: args.summary } : {}),
+              })
+              : { text: "当前运行环境不支持分支 merge。", error: true as const };
+            return reply(res.text, res.error);
+          }
+          const res = this.host.reclaimWorkspace
+            ? await this.host.reclaimWorkspace(args.id!, { ...(args.force !== undefined ? { force: args.force } : {}) })
+            : { text: "当前运行环境不支持工作区 reclaim。", error: true as const };
+          return reply(res.text, res.error);
+        }
         const items = await this.list(), running = items.filter(v => v.status === "running");
         const liveMap = new Map<string, SubagentWatchChild>();
         if (running.length) {
@@ -506,7 +828,10 @@ export class ParentSubagents {
         return reply(items.map(v => {
           const live = liveMap.get(v.id);
           const liveText = !live ? "" : live === "unreachable" ? " · 实时状态暂不可达" : ` · ${formatSubagentLiveSummary(now, { createdAt: v.createdAt, progress: live.progress, activityAt: live.activityAt, live: live.live })}`;
-          return `${v.id} · ${STATUS_TEXT[v.status]}${v.model ? ` · 模型 ${v.model.provider}/${v.model.id}` : ""}${v.sandboxId ? " · 沙箱 " + v.sandboxId : ""} · 派出 ${formatBeijingTime(v.createdAt)}（北京时间）${liveText} · 任务：${clip(v.task.replace(/\s+/g, " "), 80)}`;
+          const wsText = v.workspace
+            ? ` · 模式 ${v.workspace.mode}(${v.workspace.placement})${v.workspace.branch ? ` · 分支 ${v.workspace.branch}` : ""} · 合并 ${v.workspace.mergeStatus} · 回收 ${v.workspace.reclaimStatus}`
+            : "";
+          return `${v.id} · ${STATUS_TEXT[v.status]}${v.model ? ` · 模型 ${v.model.provider}/${v.model.id}` : ""}${v.sandboxId ? " · 沙箱 " + v.sandboxId : ""}${wsText} · 派出 ${formatBeijingTime(v.createdAt)}（北京时间）${liveText} · 任务：${clip(v.task.replace(/\s+/g, " "), 80)}`;
         }).join("\n") || "本会话没有子 agent。");
       },
     });

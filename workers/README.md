@@ -66,7 +66,7 @@ ScheduleDO 管理定时规则、下次触发和运行状态；EventsDO 管理外
 
 每 5 分钟的触发用于外部事件兜底；每日 UTC 19:30（北京时间 03:30）执行聊天摘要、记忆整理与保留清理。维护任务由 `src/maintenance/` 分段处理。
 
-子任务使用独立 SubagentDO，并保存派出者身份与父线程状态；MCP、技能和工作区权限在使用时重新检查。Cloudflare 子任务默认继承父线程工作区。派出时传 `sandboxId` 可以分配已存在的工作区，同一 ID 共享文件（不同工作区各自独立，不支持父子克隆或按路径合并）。传 `mcpTools` 可以把子任务的 MCP 工具收窄到指定服务和原始工具名。当前配额与身份规则以 [云端功能与契约](../docs/CLOUD-PARITY.md) 为准。
+子任务使用独立 SubagentDO，并保存派出者身份与父线程状态；MCP、技能和工作区权限在使用时重新检查。Cloudflare 子任务默认继承父线程工作区（同一 `sandboxId` 非分支挂载共享文件与串行队列）。对于已切换为 `layerfs` 的工作区，主会话可传入 `sandbox="branch"`（支持 `sandboxPlacement="shared"` 同容器 `/workspaces/m/<hash>` 多挂载并发或 `"isolated"` 独立容器绑定同 Store 分支）或 `sandbox="snapshot"`（只读固定提交快照）在同一 Store 上并行开发或审阅，并通过 `subagent` 的 `diff` / `merge` / `reclaim` 动作检视差异、三方合并与安全回收；完全独立的工作区仍可传 `sandbox="isolated"` 或 `sandboxId`。传 `mcpTools` 可以把子任务的 MCP 工具收窄到指定服务和原始工具名。当前配额与身份规则以 [云端功能与契约](../docs/CLOUD-PARITY.md) 为准。
 
 ## 编码沙箱与持久文件
 
