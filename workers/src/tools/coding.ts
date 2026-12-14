@@ -16,6 +16,8 @@ type CodingDeps = {
   sandbox(id: string | undefined, api: ToolExecutionApi, context: Context): SandboxApi | Promise<SandboxApi>; resourceInstructions?: boolean;
   readFile?(input: { path: string; workspace?: string; sandboxId?: string; offset?: number; limit?: number }, api: ToolExecutionApi, context: Context): Promise<ReadResult | undefined>;
   readWorkspace?(input: WorkspaceReadInput, api: ToolExecutionApi, context: Context): Promise<ReadResult>;
+  turnInfo?(api: Pick<ToolExecutionApi, "snapshot" | "conversationId" | "taskId">, context: Context): { turnId?: string; turnFirst?: boolean } | Promise<{ turnId?: string; turnFirst?: boolean }>;
+  onContainerUse?(info: { kind: CodingAuditKind; sandboxId?: string }, api: ToolExecutionApi, context: Context): void | Promise<void>;
   record(kind: CodingAuditKind, detail: object): Promise<unknown>;
   onError?(info: { kind: CodingAuditKind; code: SandboxFailure; error: unknown; ms: number; sandboxId?: string }, api: ToolExecutionApi, context: Context): void | Promise<void>;
 };
@@ -91,9 +93,15 @@ export function createCodingExtension(deps: CodingDeps) {
         if (!attachment && workspace === undefined && path.startsWith("r2://") && path.endsWith("/")) {
           throw new Error("is_directory");
         }
+        if (!attachment && workspace === undefined && !path.startsWith("r2://")) {
+          const turn = await deps.turnInfo?.(api, context);
+          const file = await sandbox.readFile(normalizeToolPath(path), { offset, limit, ...turn });
+          await Promise.resolve(deps.onContainerUse?.({ kind: "coding_read", sandboxId }, api, context)).catch(() => {});
+          return { result: readToolResult(file) };
+        }
         const file = attachment ?? (workspace !== undefined && deps.readWorkspace
           ? await deps.readWorkspace({ workspace, path, offset, limit }, api, context)
-          : path.startsWith("r2://") ? decodeFileRead(await sandbox.readObject(path), { offset, limit }) : await sandbox.readFile(normalizeToolPath(path), { offset, limit }));
+          : decodeFileRead(await sandbox.readObject(path), { offset, limit }));
         return { result: readToolResult(file) };
       },
     }),
@@ -101,21 +109,32 @@ export function createCodingExtension(deps: CodingDeps) {
       name: "write", kind: "coding_write", replay: "safe",
       description: `Write content to a sandbox file (${SCRATCH_ROOT}, ${WORKSPACE_ROOT}, or ${OUT_ROOT}). Relative paths resolve against the workspace root; use r2_write for explicit R2 objects. Creates parent directories automatically.`,
       parameters: Type.Object({ ...sandboxTarget, path: Type.String({ minLength: 1, description: `Path to write (relative to workspace root or under ${SCRATCH_ROOT}, ${WORKSPACE_ROOT}, or ${OUT_ROOT})` }), content: Type.String({ description: "File content to write" }) }, { additionalProperties: false }),
-      run: async ({ path, content }, sandbox, api) => { const t = normalizeToolPath(path), { bytes } = await sandbox.writeFile(t, content, `task:${api.taskId}`); return { result: text(`Successfully wrote ${bytes} bytes to ${t}`) }; },
+      run: async ({ path, content, sandboxId }, sandbox, api, context) => {
+        const t = normalizeToolPath(path), turn = await deps.turnInfo?.(api, context);
+        const { bytes } = await sandbox.writeFile(t, content, `task:${api.taskId}`, turn);
+        await Promise.resolve(deps.onContainerUse?.({ kind: "coding_write", sandboxId }, api, context)).catch(() => {});
+        return { result: text(`Successfully wrote ${bytes} bytes to ${t}`) };
+      },
     }),
     codingTool(deps, {
       name: "edit", kind: "coding_edit", replay: "safe", parameters: EditParams, prepareArguments: prepareEditArguments,
       description: "Edit a single sandbox file using exact text replacement. Every edits[].oldText must match a unique, non-overlapping region of the original file; merge adjacent changes into one edit.",
-      run: async ({ path, edits }, sandbox, api) => { const t = normalizeToolPath(path), { replaced } = await sandbox.editFile(t, edits, `task:${api.taskId}`); return { result: text(`Successfully replaced ${replaced} block(s) in ${t}.`) }; },
+      run: async ({ path, edits, sandboxId }, sandbox, api, context) => {
+        const t = normalizeToolPath(path), turn = await deps.turnInfo?.(api, context);
+        const { replaced } = await sandbox.editFile(t, edits, `task:${api.taskId}`, turn);
+        await Promise.resolve(deps.onContainerUse?.({ kind: "coding_edit", sandboxId }, api, context)).catch(() => {});
+        return { result: text(`Successfully replaced ${replaced} block(s) in ${t}.`) };
+      },
     }),
     codingTool(deps, {
       name: "bash", kind: "coding_exec", replay: "unsafe", outputLimits: { retain: "tail", maxLines: 50_000 }, audit: ({ command }) => ({ commandLength: command.length }),
       description: `Execute a bash command in the sandbox (default cwd=${SCRATCH_ROOT} for scratch, ${WORKSPACE_ROOT} for layerfs). Files written to ${OUT_ROOT} export as 7-day r2:// outputs on normal exit. Returns a plain text string (not a {content:[...]} object) containing stdout, stderr (up to 48KB combined, preserving both stdout and stderr tails when both are present), and non-zero exit status; default timeout ${DEFAULT_TIMEOUT_S}s, max ${EXEC_MAX_TIMEOUT_MS / 1000}s.`,
       parameters: Type.Object({ ...sandboxTarget, command: Type.String({ minLength: 1, description: "Bash command to execute" }), cwd: Type.Optional(Type.String({ minLength: 1, description: "Working directory (defaults to workspace root)" })),
         timeout: Type.Optional(Type.Number({ exclusiveMinimum: 0, maximum: EXEC_MAX_TIMEOUT_MS / 1000, description: `Timeout in seconds (default ${DEFAULT_TIMEOUT_S}, max ${EXEC_MAX_TIMEOUT_MS / 1000})` })) }, { additionalProperties: false }),
-      run: async ({ command, cwd, timeout }, sandbox, api) => {
-        const seconds = timeout ?? DEFAULT_TIMEOUT_S;
-        const run = await sandbox.exec(command, { ...(cwd !== undefined ? { cwd: normalizeToolPath(cwd) } : {}), timeoutMs: Math.ceil(seconds * 1000), operationId: `task:${api.taskId}` });
+      run: async ({ command, cwd, timeout, sandboxId }, sandbox, api, context) => {
+        const seconds = timeout ?? DEFAULT_TIMEOUT_S, turn = await deps.turnInfo?.(api, context);
+        const run = await sandbox.exec(command, { ...(cwd !== undefined ? { cwd: normalizeToolPath(cwd) } : {}), timeoutMs: Math.ceil(seconds * 1000), operationId: `task:${api.taskId}`, ...turn });
+        await Promise.resolve(deps.onContainerUse?.({ kind: "coding_exec", sandboxId }, api, context)).catch(() => {});
         const status = run.timedOut
           ? `Command timed out after ${seconds} seconds (sandbox container was reset to terminate background processes; uncommitted workspace changes from this command were discarded; sandbox commands are capped at ${EXEC_MAX_TIMEOUT_MS / 1000}s—split into smaller steps or use lightweight checks)`
           : run.oomKilled

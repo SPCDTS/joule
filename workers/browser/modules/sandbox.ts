@@ -270,7 +270,13 @@ export function renderSandbox(el: HTMLElement, state: D7State, ctx: ModCtx): voi
       ? "home"
       : "/";
 
+  const lc = sb.lifecycle;
+  const lcPhaseText = !lc ? "" : lc.phase === "running_keepalive" ? "保温中" : lc.phase === "running_prewarmed" ? "已预热" : lc.phase === "running_base" ? "基线 3m" : lc.phase === "unavailable" ? "不可用" : "已停止";
+  const lcBadgeHTML = lc
+    ? `<span class="hw-sub-pill sb-lifecycle-pill" title="冷启 ${lc.coldStartCount}/${lc.workspaceOpCount} · 保温命中 ${lc.keepaliveHitCount} (+${lc.keepaliveExtraSec}s) · 预热 命中 ${lc.prewarmHits}/浪费 ${lc.prewarmWasted}/失败 ${lc.prewarmFailures} (+${lc.prewarmExtraSec}s) · 首条 P50 ${lc.firstOpP50Ms ?? "—"}ms / P95 ${lc.firstOpP95Ms ?? "—"}ms">${escapeHtml(lcPhaseText)} · 冷启 ${Math.round(lc.coldStartRatio * 100)}% · P50 ${lc.firstOpP50Ms ?? "—"}ms · +${lc.extraContainerSeconds}s</span>`
+    : "";
   const sbHeadRight = `
+    ${lcBadgeHTML}
     <span class="hw-sub-pill sb-head-status">
       <span class="${activeRunning ? "hw-pulse-dot" : "p-pip muted"}"></span>
       <span>${escapeHtml(activeWs.status)}</span>

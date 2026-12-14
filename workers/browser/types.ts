@@ -26,6 +26,7 @@ export interface HealthReport {
   alerts: { active: number; unacked: number } | null;
   requests: { detailBytes: number; maxDetailBytes: number; detailUtilization: number; recentErrors1h: number; recentWarns1h: number; latencyMs: number } | null;
   r2: { status: HealthState }; mcp?: { server: string; enabled: boolean; login: string; tools: number | null; issue?: string; health?: Record<string, unknown> }[] | null;
+  sandbox?: { status: string; lifecycle?: SandboxLifecycleSnapshot } | null;
 }
 export interface ThreadStats { error?: string; inbound?: { queued: number; done: number; failed: number }; outbox?: number; memory?: { active: number; profileBytes: number }; subagents?: { running: number }; lastSentAt?: number | null }
 export interface Overview {
@@ -97,7 +98,44 @@ export interface MailPage { messages: MailSummary[]; next: number | null }
 export interface MailDetail { message: MailSummary; text: string; attachments: string[] }
 export interface Persona { text: string; revision: string }
 export interface MaintenanceOverride { rawDays?: number; rawHardMaxDays?: number; summaryDays?: number; eventsDays?: number; consolidate?: boolean }
-export interface OpsValue { sendLimits: Record<"perChatMinute" | "perChatHour" | "chatBreakerMinutes" | "globalMinute" | "globalBreakerMinutes", number>; alertOwner: boolean; alertThrottleMinutes: number; ownerAlertThrottleMinutes: number; defaults: Required<MaintenanceOverride>; threads: Record<string, MaintenanceOverride> }
+export interface SandboxLifecyclePolicy {
+  keepalive: { enabled: boolean; idleMs: number; activeWindowMs: number; minRecentOps: number; maxConsecutiveExtensions: number; maxExtraRuntimeMs: number; storageScope: "all" | "layerfs" };
+  prewarm: { enabled: boolean; idleMs: number; credentialTtlMs: number; maxConcurrency: number; cooldownMs: number; maxExtraRuntimeMs: number; recentWindowMs: number; storageScope: "all" | "layerfs" };
+}
+export interface SandboxLifecycleSnapshot {
+  phase: "stopped" | "unavailable" | "running_base" | "running_keepalive" | "running_prewarmed";
+  keepaliveActive: boolean;
+  keepaliveArmed: boolean;
+  prewarmedPending: boolean;
+  idleTimeoutMs: number | null;
+  baseExpiresAt: number | null;
+  idleExpiresAt: number | null;
+  recentActiveOps: number;
+  workspaceOpCount: number;
+  coldStartCount: number;
+  coldStartRatio: number;
+  warmHitCount: number;
+  workspaceErrorCount: number;
+  workspaceErrorRate: number;
+  keepaliveArmedCount: number;
+  keepaliveHitCount: number;
+  keepaliveCappedCount: number;
+  keepaliveExtraSec: number;
+  prewarmAttempts: number;
+  prewarmCoalesced: number;
+  prewarmHits: number;
+  prewarmWasted: number;
+  prewarmFailures: number;
+  prewarmErrorRate: number;
+  prewarmHitRate: number;
+  prewarmExtraSec: number;
+  extraContainerSeconds: number;
+  firstOpCount: number;
+  lastFirstOpMs: number | null;
+  firstOpP50Ms: number | null;
+  firstOpP95Ms: number | null;
+}
+export interface OpsValue { sendLimits: Record<"perChatMinute" | "perChatHour" | "chatBreakerMinutes" | "globalMinute" | "globalBreakerMinutes", number>; alertOwner: boolean; alertThrottleMinutes: number; ownerAlertThrottleMinutes: number; defaults: Required<MaintenanceOverride>; threads: Record<string, MaintenanceOverride>; sandbox?: SandboxLifecyclePolicy }
 export type ToolDomainId = "owner" | "autonomous" | "external";
 export interface ToolPolicyConfig { owner: string[]; autonomous: string[]; external: string[] }
 export interface ToolDomainMeta { id: ToolDomainId; label: string; badge: string; summary: string; isolation: string }
@@ -155,7 +193,7 @@ export interface LayerfsSummary {
   lastColdStart?: LayerfsColdStartView | null;
   warm?: LayerfsWarmSummaryView | null;
 }
-export interface WorkspaceSummary { container: string; storage?: "scratch" | "layerfs"; layerfs?: LayerfsSummary | null; scratch: { hasBackup: boolean; sizeBytes: number; updatedAt: number | null; expiresAt: number | null }; objects: { files: WorkspaceObject[]; totalBytes: number; truncated: boolean } }
+export interface WorkspaceSummary { container: string; storage?: "scratch" | "layerfs"; layerfs?: LayerfsSummary | null; scratch: { hasBackup: boolean; sizeBytes: number; updatedAt: number | null; expiresAt: number | null }; objects: { files: WorkspaceObject[]; totalBytes: number; truncated: boolean }; lifecycle?: SandboxLifecycleSnapshot }
 export interface WorkspaceResourceItem { id: string; owner: string; createdAt: number; kind: "cloudflare"; providerId: "cloudflare"; name: string; sourceId?: string; label?: string; storage?: "scratch" | "layerfs"; isDefault: boolean; runningSubagents: number }
 export interface WorkspaceResourcesResponse { assignedSandboxId: string; capacity: number; resources: WorkspaceResourceItem[] }
 export interface McpServerRecord { online?: boolean; server: { id: string; enabled: boolean; transport: { kind?: string; url: string; headers: Record<string, string> }; credential: { kind: string; scope?: string }; resourceAllow: string[]; access: { revision?: string }; tools: { allow: string[]; readOnly?: string[] } }; revision: string; credentialSet: boolean; discovered: { name: string; description: string; declaration?: string; inputSchema?: string; outputSchema?: string; schemaTruncated?: boolean }[] | null }

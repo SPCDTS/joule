@@ -6,7 +6,7 @@
 
 | 项目 | 默认限制 |
 | --- | --- |
-| 容器 | 默认 `scratch` 用 `lite`，LayerFS 持久化用 `basic`；按需启动，空闲 3 分钟后停止，不设每日时长、单次寿命或全局并发配额 |
+| 容器 | 默认 `scratch` 用 `lite`，LayerFS 持久化用 `basic`；按需启动，基础空闲 3 分钟后停止（活动保温与推理期定向预启动默认关闭），不设每日时长、单次寿命或全局并发配额 |
 | 沙箱工作台 `/scratch` | 默认 `scratch` 模式：48 小时 TTL；非缓存上限 32 MiB / 5,000 文件；保留 1 份 `DirectoryBackup` 压缩备份 |
 | LayerFS 工作台 `/workspace` | 可选 `layerfs` 模式：无 48 小时过期；经代理 R2 前缀写入（单对象上限 64 MiB，单工作区默认上限 1 GiB，`LAYERFS_MAX_BYTES` 可配），由按 Store 隔离的 `LayerfsQuotaDO` 执行原子预留与定期对账 |
 | 沙箱自动导出 `/out` | 单次最多 10 文件 / 20 MiB；命令退出后自动导出至 7 天 `r2://.tmp/...` |
@@ -42,7 +42,7 @@ BridgeDO 是 QQ 唯一发送事实源，RegistryDO 保存授权、人设、技�
 - **单主人与隔离通道**：管理台 `admin:web` 与可选的 `QQ_OWNER` 统一识别为主人（`workers/src/identity.ts`）。已移除外部多租户能力授权、`ScheduleDO` 非主人调度及跨主线程 `agent_send`；普通 QQ `group:<id>` 与 `private:<id>` 保留纯对话并严格零高危工具。
 - **分级自治与提案（`ActionProposal`）**：`autonomous` 后台自主回合支持 Tier 0/1 工具自动执行，Tier 2 高风险外发、控制面操作与 MCP 写工具调用由 `beforeTool` 自动拦截并写入 `MindDO` 的 `action_proposals` 队列，待主人确认后放行；自主子任务仅继承只读 MCP 工具，不可绕过提案审批执行写操作。
 - **人设与技能 CAS**：`persona` / `setPersona` 与 memory profile 独立；`skillRevision` / `skillPublish(input, expected | "absent")` 原子 CAS，所有变更递增独立修订防 ABA。
-- **运维配置与告警**：`opsSettings` / `putOpsSettings` 独立 CAS，管理发送限速（默认每会话 6/分、60/时、全局 30/分、熔断 60/10 分）、告警节流（同类 10 分钟、owner 私聊 30 分钟）及各线程保留期/整理开关。`Thread` 回合结算调用 `recordTurn`；网页来源告警仅在管理台展示。5 分钟 Cron 驱动 `Bridge.tick()` 与 `Registry.opsTick()`。
+- **运维配置与告警**：`opsSettings` / `putOpsSettings` 独立 CAS，管理发送限速（默认每会话 6/分、60/时、全局 30/分、熔断 60/10 分）、告警节流（同类 10 分钟、owner 私聊 30 分钟）、各线程保留期与整理开关，以及 `sandbox` 生命周期策略（`keepalive` 与 `prewarm` 默认均关闭，并支持通过 `SANDBOX_KEEPALIVE_ENABLED`、`SANDBOX_PREWARM_ENABLED` 配置初始开关）。`Thread` 回合结算调用 `recordTurn`；网页来源告警仅在管理台展示。5 分钟 Cron 驱动 `Bridge.tick()` 与 `Registry.opsTick()`。
 
 ## 3. 私有媒体、持久工作区与 Code Mode 文件环境
 
@@ -65,6 +65,11 @@ BridgeDO 是 QQ 唯一发送事实源，RegistryDO 保存授权、人设、技�
 - **命令输出预算、超时重置与 OOM 观测**：`bash` 单次输出合并上限为 48 KiB，同时存在 `stdout` 与 `stderr` 时按预算分别保留尾部与省略提示，并完整保留导出列表与退出状态；`exec` 超时或被信号终止时跳过本次工作区提交并立即重置容器，清除 `setsid` 等脱离进程组的残留后台进程；容器内子进程触发 cgroup `oom_kill` 时，`bash` 返回明确 OOM 提示，`SandboxDO` 累加 `oomCount` 与 `lastOomAt` 遥测并记录 `sandbox_exec_oom_killed` 诊断告警日志。
 - **工作区准备、持久化与执行状态错误语义**：容器准备或 LayerFS 挂载失败统一返回 `workspace_setup_failed`，明确说明命令尚未执行且未产生命令副作用。该错误经结构白名单校验后仅保留 `failedStep`、`lastCompletedStep`、`errorClass`、可选 `connectionStep`、退出码或信号名及耗时，绝不回传凭据、地址、容器路径或原始 `stderr`，并同步写入 `workspace_op_failed` 与 `sandbox_tool_failed` 诊断日志。命令已执行但 `layerfsCommit` 或 `/scratch` 写回失败返回 `persistence_failed`。执行状态未知时返回 `operation_unknown`，并保留禁止盲目重试有副作用命令的提示。
 - **双模式工作区与资源回收**：`/scratch` 到期（48 小时）由 `SandboxDO` alarm 触发清理（`layerfs` 模式下不安排 48 小时清理）；单轮 `gc`（默认 dry-run）清理过期归档与超期操作结果对象，在 `layerfs` 模式下还会向 `LayerfsStoreDO` 发起 `/v1/gc/run` 并触发 `LayerfsQuotaDO` 对账。通过 `sandbox_create({label?,storage?})` 创建的隔离沙箱共占 256 个槽位，任务结束后可由主 agent 调用 `sandbox_delete({sandboxId})` 或在管理台「沙箱」一键回收（先停止容器并清空 `/scratch`、LayerFS 前缀对象、`LayerfsQuotaDO` 账本与 `r2://` 对象再删除登记；默认工作区或仍有运行中子任务的沙箱禁止删除）。
+- **活动保温、定向非阻塞预启动与拆分遥测**：
+  - **基线对照组**：保留 `SandboxDO.IDLE_MS`（3 分钟）作为基础空闲停机时间；`keepalive` 与 `prewarm` 默认关闭，开启与调参前先在真实测试环境对照延迟与额外容器秒数。
+  - **活动保温（`keepalive`）**：仅当活跃窗口内真实容器操作（不含只读 `r2://`、管理查询、技能脚本及预热自身）达到最低次数时，才延长 `setInactivityTimeout`（默认示例 10 分钟），并强制受连续延长次数与滚动 1 小时额外运行时长上限约束。
+  - **推理期定向预启动（`prewarm`）**：仅在模型推理期通过异步非阻塞路径派发，不阻塞就绪的模型请求与 `ThreadDO.alarm()` 首行派发；仅对已授权 `coding` 且明确指明目标工作区的回合生效，普通闲聊、只读事件、外部来信及纯 `r2://` 查询均不触发。同一工作区并发预热与正式请求自动单飞合并；未初始化 `layerfs` 仅预热空容器而不提前初始化项目或分支，已初始化 `layerfs` 使用短时限前缀凭据按 `existingOnly` 只读预挂载；预热失败仅记诊断与指标而不中断主流程；会话重置、手动停止、停用编码权限、取消子任务或回收工作区时立即取消并清理未消费的预热容器。
+  - **指标拆分口径**：`SandboxDO.telemetry()` 与 `lifecycleStatus()` 暴露 `running_base`、`running_keepalive`、`running_prewarmed`、`stopped` 与 `unavailable` 状态，并分别统计冷启动比例、保温命中与额外秒数、预热命中/浪费/合并/错误率与额外秒数，以及首条命令 P50/P95 耗时；遥测与日志不记录原始命令、文件路径或凭据。
 - **工作区与持久目录（`r2://home/`）**：`owner` 与开启编码的 `autonomous` 回合访问主人工作区（`r2://home/` 保存长期笔记、草稿与正式交付物，`/scratch` 作临时工作台）；`skill_inspect` 与 `skill_publish` 仅对 `owner` 交互回合开放。白名单 QQ 外部回合与外部子任务启用编码时，统一隔离在独立的 `SandboxDO("ext:<scope>")` 与 `MediaRepository("ext:<scope>")`，无法读写主人工作区或跨会话文件；陌生邮件与事件分诊维持极简只读边界。管理台「沙箱」支持多工作区切换、多级目录树预览与在线编辑上传。
 
 ### 3.3 Code Mode 输出文件环境

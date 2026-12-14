@@ -1,0 +1,193 @@
+import { describe, expect, it } from "vitest";
+import {
+  beginPrewarmEpisode,
+  buildLifecycleSnapshot,
+  defaultSandboxLifecyclePolicy,
+  emptyLifecycleState,
+  evaluateKeepalive,
+  evaluatePrewarmEligibility,
+  percentileMs,
+  recordPrewarmFailure,
+  recordWorkspaceOpBegin,
+  recordWorkspaceOpEnd,
+  resolvePrewarmIntent,
+  SANDBOX_BASE_IDLE_MS,
+  settleEpisodeOnStop,
+} from "../src/sandbox/lifecycle";
+
+describe("sandbox lifecycle policy, keepalive, prewarm, and intent resolution", () => {
+  it("preserves 3-minute baseline by default and allows opt-in env defaults", () => {
+    const off = defaultSandboxLifecyclePolicy();
+    expect(SANDBOX_BASE_IDLE_MS).toBe(180_000);
+    expect(off.keepalive.enabled).toBe(false);
+    expect(off.prewarm.enabled).toBe(false);
+
+    const on = defaultSandboxLifecyclePolicy({
+      SANDBOX_KEEPALIVE_ENABLED: "true",
+      SANDBOX_PREWARM_ENABLED: "1",
+    });
+    expect(on.keepalive.enabled).toBe(true);
+    expect(on.prewarm.enabled).toBe(true);
+    expect(on.keepalive.idleMs).toBe(600_000);
+  });
+
+  it("activates keepalive only for active windows and enforces extension & budget caps", () => {
+    const t0 = 1_700_000_000_000;
+    const policy = defaultSandboxLifecyclePolicy({ SANDBOX_KEEPALIVE_ENABLED: "true" });
+    policy.keepalive.maxConsecutiveExtensions = 2;
+    policy.keepalive.maxExtraRuntimeMs = 15 * 60_000;
+    const state = emptyLifecycleState();
+
+    // First op has < minRecentOps (2) recent ops -> stays on 3m baseline
+    const d1 = evaluateKeepalive(state, policy, "layerfs", t0);
+    expect(d1).toEqual({ idleMs: 180_000, extended: false, reason: "not_active" });
+    const tr1 = recordWorkspaceOpBegin(state, { now: t0, coldBoot: true, keepalive: d1, turnId: "t1", turnFirst: true });
+    expect(tr1).toEqual({ wasColdStart: true, wasPrewarmHit: false, wasKeepaliveHit: false, isFirstOp: true });
+    recordWorkspaceOpEnd(state, { finishedAt: t0 + 3000, durationMs: 3000, isFirstOp: tr1.isFirstOp, failed: false });
+
+    // Second op within activeWindowMs activates 10m keepalive
+    const t1 = t0 + 40_000;
+    const d2 = evaluateKeepalive(state, policy, "layerfs", t1);
+    expect(d2).toEqual({ idleMs: 600_000, extended: true, reason: "active" });
+    const tr2 = recordWorkspaceOpBegin(state, { now: t1, coldBoot: false, keepalive: d2, turnId: "t1", turnFirst: false });
+    expect(tr2.wasKeepaliveHit).toBe(false);
+    expect(state.metrics.keepaliveArmedCount).toBe(1);
+    recordWorkspaceOpEnd(state, { finishedAt: t1 + 400, durationMs: 400, isFirstOp: tr2.isFirstOp, failed: false });
+
+    // storageScope="layerfs" skips scratch workspaces even when active
+    const layerfsOnly = structuredClone(policy);
+    layerfsOnly.keepalive.storageScope = "layerfs";
+    expect(evaluateKeepalive(state, layerfsOnly, "scratch", t1 + 10_000)).toEqual({
+      idleMs: 180_000,
+      extended: false,
+      reason: "storage_scope",
+    });
+
+    // Op after 5 minutes (crossing 3m baseline under 10m keepalive) scores keepalive hit & extra runtime
+    const t2 = t1 + 5 * 60_000;
+    const liveDuringKeepalive = buildLifecycleSnapshot(state, policy, { containerAvailable: true, containerRunning: true, now: t2 });
+    expect(liveDuringKeepalive.phase).toBe("running_keepalive");
+    expect(liveDuringKeepalive.keepaliveActive).toBe(true);
+    expect(liveDuringKeepalive.keepaliveExtraSec).toBeCloseTo(120, 0);
+
+    const d3 = evaluateKeepalive(state, policy, "layerfs", t2);
+    expect(d3).toEqual({ idleMs: 600_000, extended: true, reason: "active" });
+    const tr3 = recordWorkspaceOpBegin(state, { now: t2, coldBoot: false, keepalive: d3, turnId: "t2", turnFirst: true });
+    expect(tr3.wasKeepaliveHit).toBe(true);
+    expect(state.metrics.keepaliveHitCount).toBe(1);
+    recordWorkspaceOpEnd(state, { finishedAt: t2 + 350, durationMs: 350, isFirstOp: tr3.isFirstOp, failed: false });
+
+    // Next op after another 5m hits maxConsecutiveExtensions=2 -> falls back to 3m baseline
+    const t3 = t2 + 5 * 60_000;
+    const d4 = evaluateKeepalive(state, policy, "layerfs", t3);
+    expect(d4).toEqual({ idleMs: 180_000, extended: false, reason: "capped_extensions" });
+    recordWorkspaceOpBegin(state, { now: t3, coldBoot: false, keepalive: d4, turnId: "t3", turnFirst: true });
+    expect(state.metrics.keepaliveCappedCount).toBe(1);
+
+    const snap = buildLifecycleSnapshot(state, policy, { containerAvailable: true, containerRunning: true, now: t3 + 100 });
+    expect(snap.coldStartCount).toBe(1);
+    expect(snap.warmHitCount).toBe(3);
+    expect(snap.coldStartRatio).toBe(0.25);
+    expect(snap.firstOpP50Ms).toBe(350);
+    expect(snap.firstOpP95Ms).toBe(3000);
+    expect(percentileMs([100, 200, 300, 400, 500], 0.95)).toBe(500);
+  });
+
+  it("accounts for prewarm hits, wasted stops, failures, cooldowns, and rolling budget caps", () => {
+    const t0 = 1_700_000_000_000;
+    const policy = defaultSandboxLifecyclePolicy({ SANDBOX_PREWARM_ENABLED: "true" });
+    policy.prewarm.cooldownMs = 30_000;
+    policy.prewarm.maxExtraRuntimeMs = 150_000;
+    const state = emptyLifecycleState();
+
+    // 1. Prewarmed then wasted when container stops without ops -> cooldown + budget accrue
+    const e1 = evaluatePrewarmEligibility(state, policy, "layerfs", t0);
+    expect(e1.allowed).toBe(true);
+    beginPrewarmEpisode(state, 120_000, t0);
+    expect(buildLifecycleSnapshot(state, policy, { containerAvailable: true, containerRunning: true, now: t0 + 10_000 }).phase).toBe("running_prewarmed");
+    expect(settleEpisodeOnStop(state, t0 + 90_000, "observed_stopped")).toBe(true);
+    expect(state.metrics.prewarmWasted).toBe(1);
+    expect(state.metrics.prewarmExtraMs).toBe(90_000);
+
+    // During cooldown (< 30s after waste) -> denied
+    expect(evaluatePrewarmEligibility(state, policy, "layerfs", t0 + 100_000)).toEqual({ allowed: false, reason: "cooldown" });
+
+    // 2. After cooldown -> fails once -> enters cooldown again, no error leaked into firstOp samples
+    const tFail = t0 + 130_000;
+    expect(evaluatePrewarmEligibility(state, policy, "layerfs", tFail).allowed).toBe(true);
+    beginPrewarmEpisode(state, 120_000, tFail);
+    recordPrewarmFailure(state, tFail + 5_000);
+    expect(state.metrics.prewarmFailures).toBe(1);
+    expect(evaluatePrewarmEligibility(state, policy, "layerfs", tFail + 10_000)).toEqual({ allowed: false, reason: "cooldown" });
+
+    // 3. After cooldown -> prewarm hit consumes prewarm episode cleanly
+    const tHit = tFail + 40_000;
+    expect(evaluatePrewarmEligibility(state, policy, "layerfs", tHit).allowed).toBe(true);
+    beginPrewarmEpisode(state, 120_000, tHit);
+    const keepalive = evaluateKeepalive(state, policy, "layerfs", tHit + 65_000);
+    const hitTr = recordWorkspaceOpBegin(state, { now: tHit + 65_000, coldBoot: false, keepalive, turnId: "hit", turnFirst: true });
+    expect(hitTr).toEqual({ wasColdStart: false, wasPrewarmHit: true, wasKeepaliveHit: false, isFirstOp: true });
+    recordWorkspaceOpEnd(state, { finishedAt: tHit + 65_380, durationMs: 380, isFirstOp: true, failed: false });
+
+    // Rolling prewarm budget used = 90s + 5s + 65s = 160s >= 150s -> budget cap denies next prewarm
+    expect(evaluatePrewarmEligibility(state, policy, "layerfs", tHit + 70_000)).toEqual({ allowed: false, reason: "budget" });
+
+    const snap = buildLifecycleSnapshot(state, policy, { containerAvailable: true, containerRunning: true, now: tHit + 70_000 });
+    expect(snap.prewarmAttempts).toBe(3);
+    expect(snap.prewarmHits).toBe(1);
+    expect(snap.prewarmWasted).toBe(1);
+    expect(snap.prewarmFailures).toBe(1);
+    expect(snap.prewarmHitRate).toBe(0.5);
+    expect(snap.prewarmExtraSec).toBe(160);
+    expect(snap.firstOpP50Ms).toBe(380);
+  });
+
+  it("targets only explicit or active workspaces and ignores plain chat, r2-only, and event turns", () => {
+    const now = 1_700_000_000_000;
+    const base = { kind: "message" as const, currentGeneration: 2, recentWindowMs: 15 * 60_000, nowMs: now };
+
+    expect(resolvePrewarmIntent({ ...base, text: "你好，今天怎么样？" })).toBeNull();
+    expect(resolvePrewarmIntent({ ...base, text: "谢谢！" })).toBeNull();
+    expect(resolvePrewarmIntent({ ...base, text: "LayerFS 是什么意思" })).toBeNull();
+    expect(resolvePrewarmIntent({ ...base, text: "读取 r2://home/report.md 看看" })).toBeNull();
+    expect(resolvePrewarmIntent({ ...base, kind: "event", text: "运行 /workspace/a.sh" })).toBeNull();
+    expect(resolvePrewarmIntent({ ...base, inboundMail: true, text: "运行 /workspace/a.sh" })).toBeNull();
+    expect(resolvePrewarmIntent({ ...base, kind: "subagent", text: "子任务完成，改了 /workspace/app.ts" })).toBeNull();
+
+    const sbxId = "sbx:11111111-1111-4111-8111-111111111111";
+    expect(resolvePrewarmIntent({ ...base, text: `请在 ${sbxId} 里跑测试` })).toEqual({
+      kind: "resource",
+      resourceId: sbxId,
+      reason: "message_sandbox_id",
+    });
+    expect(resolvePrewarmIntent({ ...base, text: "看看 /workspace/src/main.ts 第 10 行" })).toEqual({
+      kind: "default",
+      reason: "explicit_workspace_path",
+    });
+    expect(resolvePrewarmIntent({ ...base, text: "用 bash 跑一下 npm test" })).toEqual({
+      kind: "default",
+      reason: "explicit_workspace_command",
+    });
+
+    // Follow-up action verb reuses same-generation recent workspace within window, ignoring stale generation/window
+    expect(resolvePrewarmIntent({
+      ...base,
+      text: "再运行一次测试看看报错",
+      recentWorkspace: { name: "resource:abc", at: now - 60_000, generation: 2 },
+    })).toEqual({
+      kind: "named",
+      sandboxName: "resource:abc",
+      reason: "recent_workspace",
+    });
+    expect(resolvePrewarmIntent({
+      ...base,
+      text: "再运行一次测试看看报错",
+      recentWorkspace: { name: "resource:abc", at: now - 60_000, generation: 1 },
+    })).toBeNull();
+    expect(resolvePrewarmIntent({
+      ...base,
+      text: "再运行一次测试看看报错",
+      recentWorkspace: { name: "resource:abc", at: now - 20 * 60_000, generation: 2 },
+    })).toBeNull();
+  });
+});

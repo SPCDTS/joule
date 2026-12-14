@@ -24,6 +24,7 @@ import {
 import { ModelAlarm } from "../src/models";
 import { toolNames } from "../src/mcp/config";
 import { SandboxDO } from "../src/sandbox/do";
+import { defaultSandboxLifecyclePolicy } from "../src/sandbox/lifecycle";
 import { SubagentDO } from "../src/subagent/do";
 import { PROGRESS_NUDGE_MS, STALL_THRESHOLD_MS, WATCH_INTERVAL_MS, reportText } from "../src/subagent/model";
 import { ThreadSubagentRuntime } from "../src/thread/subagent";
@@ -710,6 +711,60 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
       await reports("owner", 1);
     } finally {
       hold.open();
+    }
+  });
+
+  it("prewarms explicit coding subagent workspace non-blockingly, skips non-coding subagents, and cancels on cancelSubagent", async () => {
+    const childHold = gate();
+    const extHold = gate();
+    try {
+      const reg = env.REGISTRY.getByName("main");
+      const opsSnap = await reg.opsSettings();
+      const policy = defaultSandboxLifecyclePolicy();
+      policy.prewarm.enabled = true;
+      await reg.putOpsSettings({ ...opsSnap.value, sandbox: policy }, opsSnap.revision);
+
+      const polSnap = await reg.toolPolicy();
+      await reg.putToolPolicy({
+        ...polSnap.value,
+        external: polSnap.value.external.filter(c => c !== "coding"),
+      }, polSnap.revision);
+
+      const res = await env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner").create("owner", "op-sub-pw-1", { label: "pw-pool" });
+      const prewarmCalls: Array<{ threadId?: string; turnId?: string; reason?: string }> = [];
+      const prewarmSpy = vi.spyOn(SandboxDO.prototype, "prewarm").mockImplementation(async arg => {
+        prewarmCalls.push(arg ?? {});
+        return { status: "warmed" as const, mode: "scratch" as const };
+      });
+      const cancelSpy = vi.spyOn(SandboxDO.prototype, "cancelPrewarm").mockResolvedValue({ cancelled: true, reset: true });
+
+      twoModels([
+        { tool: "subagent", args: { action: "spawn", task: "在工作区跑检查", summary: "带明确工作区子任务", sandboxId: res.id } },
+        { text: "已派出编码子任务" },
+        { tool: "subagent", args: { action: "spawn", task: "纯聊天总结", summary: "外部只读子任务" } },
+        { text: "已派出只读子任务" },
+      ], [
+        { text: "编码完成", after: childHold.promise },
+        { text: "总结完成", after: extHold.promise },
+      ]);
+
+      expect(await thread("owner").submit(input(704, "派带明确 sandboxId 的编码子任务", 10000001))).toEqual({ status: "done" });
+      const codingSub = await onlySubagent("owner");
+      await vi.waitFor(() => expect(prewarmCalls.length).toBe(1), { timeout: 5_000 });
+      expect(prewarmCalls[0]).toMatchObject({ threadId: `owner:sub:${codingSub.id}`, turnId: `sub:${codingSub.id}`, reason: "subagent_targeted" });
+
+      expect(await runInDurableObject(thread("owner"), i => i.cancelSubagent(codingSub.id))).toBe("cancelled");
+      await vi.waitFor(() => expect(cancelSpy).toHaveBeenCalled(), { timeout: 3_000 });
+      childHold.open();
+
+      // External non-coding subagent must never dispatch prewarm
+      expect(await thread("owner").submit(input(705, "外部成员派普通总结子任务", 10000004, 200000001, true))).toEqual({ status: "done" });
+      extHold.open();
+      await reports("owner", 1);
+      expect(prewarmSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      childHold.open();
+      extHold.open();
     }
   });
 });

@@ -665,6 +665,7 @@ export interface D7State {
     confirmAction: "stop" | "clear" | "gc" | null;
     containerStatus: string;
     sizeLabel: string;
+    lifecycle: import("./types").SandboxLifecycleSnapshot | null;
     files: SandboxFileView[];
   };
 
@@ -751,6 +752,21 @@ export interface D7State {
       summaryDays: number;
       eventsDays: number;
       consolidateNightly: boolean;
+      keepaliveEnabled: boolean;
+      keepaliveIdleMin: number;
+      keepaliveWindowMin: number;
+      keepaliveMinOps: number;
+      keepaliveMaxExt: number;
+      keepaliveBudgetMin: number;
+      keepaliveScope: "all" | "layerfs";
+      prewarmEnabled: boolean;
+      prewarmIdleSec: number;
+      prewarmTtlMin: number;
+      prewarmConcurrency: number;
+      prewarmCooldownSec: number;
+      prewarmBudgetMin: number;
+      prewarmRecentWindowMin: number;
+      prewarmScope: "all" | "layerfs";
       threads: Record<string, { rawDays?: number; summaryDays?: number; consolidate?: boolean }>;
     };
   };
@@ -1053,6 +1069,7 @@ export function createInitialState(): D7State {
       confirmAction: null,
       containerStatus: "stopped",
       sizeLabel: "0 B",
+      lifecycle: null,
       files: [],
     },
 
@@ -1155,6 +1172,21 @@ export function createInitialState(): D7State {
         summaryDays: 365,
         eventsDays: 30,
         consolidateNightly: true,
+        keepaliveEnabled: false,
+        keepaliveIdleMin: 10,
+        keepaliveWindowMin: 15,
+        keepaliveMinOps: 2,
+        keepaliveMaxExt: 4,
+        keepaliveBudgetMin: 30,
+        keepaliveScope: "all",
+        prewarmEnabled: false,
+        prewarmIdleSec: 120,
+        prewarmTtlMin: 15,
+        prewarmConcurrency: 1,
+        prewarmCooldownSec: 60,
+        prewarmBudgetMin: 15,
+        prewarmRecentWindowMin: 15,
+        prewarmScope: "all",
         threads: {},
       },
     },

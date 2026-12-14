@@ -10,12 +10,31 @@ import { SkillStateManager, type SkillBashInput, type SkillRunOutcome, type Skil
 import { classifyContainerExit, SandboxError, workspaceRootFor, type ExecResult, type ExportedOutput, type FileEdit, type ReadResult, type WorkspaceStorageKind } from "./client";
 import { computeLayerfsUsage, deleteLayerfsObjectsWithStats, layerfsConfigured, layerfsMaxBytes, layerfsStoreFetch, layerfsStoreKey, mintLayerfsCredentials } from "./layerfs-gateway";
 import type { LayerfsLedgerStatus, LayerfsStoreMetrics } from "./layerfs-quota-ledger";
+import {
+  beginPrewarmEpisode,
+  buildLifecycleSnapshot,
+  cloneLifecycleState,
+  defaultSandboxLifecyclePolicy,
+  evaluateKeepalive,
+  evaluatePrewarmEligibility,
+  recordPrewarmFailure,
+  recordWorkspaceOpBegin,
+  recordWorkspaceOpEnd,
+  SANDBOX_BASE_IDLE_MS,
+  settleEpisodeOnStop,
+  type KeepaliveDecision,
+  type SandboxLifecyclePolicy,
+  type SandboxLifecycleSnapshot,
+  type SandboxLifecycleState,
+  type WorkspaceOpTransition,
+} from "./lifecycle";
 import { nativeSandboxClient } from "./native";
 import { ObjectFiles, persistentFileKey, temporaryFileRef } from "./object-files";
 import { layerfsMountProbeEnabled, layerfsTimingEnabled, type ColdStart, type LayerfsWarmSummary } from "./startup";
-import { WorkspaceManager, type ScratchStatus, type WorkspaceOperation, type WorkspaceRunResult } from "./workspace";
+import { WorkspaceManager, type ScratchStatus, type WorkspaceOperation, type WorkspacePrewarmOutcome, type WorkspaceRunResult } from "./workspace";
 
 export type SandboxStatus = "running" | "stopped" | "unavailable";
+export type { SandboxLifecycleSnapshot };
 export type LayerfsSummary = {
   lastColdStart?: ColdStart;
   warm?: LayerfsWarmSummary;
@@ -33,22 +52,25 @@ export type LayerfsSummary = {
 };
 type SandboxTelemetry = { bootCount: number; lastBootMs: number | null; lastBootAt: number | null; exitCount: number; lastExitAt: number | null; lastExitCode: string | null; execCount: number; timeoutCount: number; oomCount?: number; lastOomAt?: number | null; scratchRestoreFailures?: number; lastScratchRestoreFailureAt?: number | null; outExportFailures?: number; lastOutExportFailureAt?: number | null };
 const TELEMETRY_KEY = "sandbox:telemetry";
+const LIFECYCLE_KEY = "sandbox:lifecycle";
+const POLICY_CACHE_MS = 5_000;
 const EMPTY_TELEMETRY: SandboxTelemetry = { bootCount: 0, lastBootMs: null, lastBootAt: null, exitCount: 0, lastExitAt: null, lastExitCode: null, execCount: 0, timeoutCount: 0, oomCount: 0, lastOomAt: null, scratchRestoreFailures: 0, lastScratchRestoreFailureAt: null, outExportFailures: 0, lastOutExportFailureAt: null };
 
-export type WorkspaceSummary = { container: SandboxStatus; storage?: WorkspaceStorageKind; layerfs?: LayerfsSummary | null; scratch: ScratchStatus; objects: { files: Array<{ key: string; bytes: number; uploadedAt: number }>; totalBytes: number; truncated: boolean } };
-type AdminSandboxHandle = Pick<SandboxDO, "status" | "storageMode" | "setStorageMode" | "layerfsSummary" | "scratchStatus" | "listObjects" | "readObject" | "writeObject" | "deleteObject" | "resetRuntime" | "clearScratch" | "purge" | "gc">;
+export type WorkspaceSummary = { container: SandboxStatus; storage?: WorkspaceStorageKind; layerfs?: LayerfsSummary | null; scratch: ScratchStatus; objects: { files: Array<{ key: string; bytes: number; uploadedAt: number }>; totalBytes: number; truncated: boolean }; lifecycle?: SandboxLifecycleSnapshot };
+type AdminSandboxHandle = Pick<SandboxDO, "status" | "storageMode" | "setStorageMode" | "layerfsSummary" | "scratchStatus" | "listObjects" | "readObject" | "writeObject" | "deleteObject" | "resetRuntime" | "clearScratch" | "purge" | "gc"> & { lifecycleStatus?: SandboxDO["lifecycleStatus"] };
 export function createWorkspaceAdminApi(deps: { sandbox(): AdminSandboxHandle | Promise<AdminSandboxHandle> }) {
   return {
     async summary(): Promise<WorkspaceSummary> {
       const sb = await deps.sandbox();
-      const [container, storage, layerfs, scratch, objects] = await Promise.all([
+      const [container, storage, layerfs, scratch, objects, lifecycle] = await Promise.all([
         sb.status(),
         typeof sb.storageMode === "function" ? sb.storageMode() : Promise.resolve("scratch" as WorkspaceStorageKind),
         typeof sb.layerfsSummary === "function" ? sb.layerfsSummary() : Promise.resolve(null),
         sb.scratchStatus(),
         sb.listObjects("", 500),
+        typeof sb.lifecycleStatus === "function" ? sb.lifecycleStatus().catch(() => undefined) : Promise.resolve(undefined),
       ]);
-      return { container, storage, layerfs, scratch, objects };
+      return { container, storage, layerfs, scratch, objects, ...(lifecycle ? { lifecycle } : {}) };
     },
     async download(input: { key: string }): Promise<{ bytes: Uint8Array; name: string }> { const key = persistentFileKey(input.key); return { bytes: await (await deps.sandbox()).readObject(key), name: key.split("/").at(-1) ?? "file" }; },
     async write(input: { key: string; bytes: Uint8Array }): Promise<{ key: string; bytes: number }> { const key = persistentFileKey(input.key); const { bytes } = await (await deps.sandbox()).writeObject(key, input.bytes); return { key, bytes }; },
@@ -63,18 +85,35 @@ export function createWorkspaceAdminApi(deps: { sandbox(): AdminSandboxHandle | 
 export type WorkspaceAdminApi = ReturnType<typeof createWorkspaceAdminApi>;
 
 export class SandboxDO extends DurableObject<Env> {
-  static readonly IDLE_MS = 3 * 60 * 1000;
+  static readonly IDLE_MS = SANDBOX_BASE_IDLE_MS;
   private ready = false;
   private runtimeGeneration = 0;
   private currentStorage: WorkspaceStorageKind = "scratch";
+  private layerfsInitializedFlag = false;
   private activeOps = 0;
   private lastActivityAt = 0;
+  private lifecycleCache: SandboxLifecycleState | null = null;
+  private lifecycleQueue: Promise<void> = Promise.resolve();
+  private cachedPolicy: { policy: SandboxLifecyclePolicy; at: number } | null = null;
+  private nextIdleTimeoutMs: number | null = null;
+  private prewarmToken = 0;
+  private prewarmAbort: AbortController | null = null;
+  private prewarmInFlightPromise: Promise<
+    | WorkspacePrewarmOutcome
+    | { status: "skipped"; reason: "disabled" | "storage_scope" | "cooldown" | "budget" | "sandbox_unavailable" }
+  > | null = null;
+  private prewarmLease: { threadId?: string; turnId?: string; reason?: string; expiresAt: number } | null = null;
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.ctx.blockConcurrencyWhile(async () => {
       this.ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS workspace_config (id INTEGER PRIMARY KEY CHECK(id = 1), storage TEXT NOT NULL DEFAULT 'scratch')");
-      const row = this.ctx.storage.sql.exec<{ storage: string }>("SELECT storage FROM workspace_config WHERE id=1").toArray()[0];
+      const cols = this.ctx.storage.sql.exec<{ name: string }>("PRAGMA table_info(workspace_config)").toArray();
+      if (!cols.some(c => c.name === "layerfs_initialized")) {
+        this.ctx.storage.sql.exec("ALTER TABLE workspace_config ADD COLUMN layerfs_initialized INTEGER NOT NULL DEFAULT 0");
+      }
+      const row = this.ctx.storage.sql.exec<{ storage: string; layerfs_initialized?: number }>("SELECT storage, layerfs_initialized FROM workspace_config WHERE id=1").toArray()[0];
       if (row?.storage === "layerfs") this.currentStorage = "layerfs";
+      this.layerfsInitializedFlag = Boolean(row?.layerfs_initialized);
     });
   }
   private readonly objects = new ObjectFiles(this.env.ASSETS, this.ctx.id.toString());
@@ -90,15 +129,24 @@ export class SandboxDO extends DurableObject<Env> {
     workspace: `workspace:${this.ctx.id.toString()}`, bucket: this.env.ASSETS, storage: this.ctx.storage, runtime: this.client,
     storageMode: () => this.currentStorage,
     timingEnabled: () => layerfsTimingEnabled(this.env),
-    layerfsConfig: async () => {
+    layerfsConfig: async opts => {
       if (!layerfsConfigured(this.env) || !this.env.LAYERFS_SIGNING_KEY?.trim()) throw new Error("layerfs_unconfigured");
       const origin = publicOrigin(this.env.PUBLIC_ORIGIN);
       if (!origin) throw new Error("layerfs_unconfigured");
-      const creds = await mintLayerfsCredentials({ signingKey: this.env.LAYERFS_SIGNING_KEY.trim(), storeKey: this.layerfsKey(), origin });
-      const probe = this.mountProbeUntil > Date.now() && layerfsMountProbeEnabled(this.env);
-      this.mountProbeUntil = 0;
-      return { ...creds, project: "workspace", branch: "work", ...(probe ? { invalidMountBranch: true } : {}) };
+      const creds = await mintLayerfsCredentials({
+        signingKey: this.env.LAYERFS_SIGNING_KEY.trim(),
+        storeKey: this.layerfsKey(),
+        origin,
+        nowMs: Date.now(),
+        ...(opts?.ttlMs !== undefined ? { ttlMs: opts.ttlMs } : {}),
+      });
+      const probe = !opts?.existingOnly && this.mountProbeUntil > Date.now() && layerfsMountProbeEnabled(this.env);
+      if (probe) this.mountProbeUntil = 0;
+      return { ...creds, project: "workspace", branch: "work", ...(probe ? { invalidMountBranch: true } : {}), ...(opts?.existingOnly ? { existingOnly: true } : {}) };
     },
+    layerfsInitialized: () => this.layerfsInitializedFlag || this.workspace.hasPriorCommittedOps(),
+    onLayerfsInitialized: () => this.markLayerfsInitialized(),
+    warmContainerOnly: async () => { await this.startRuntime(this.nextIdleTimeoutMs ?? undefined); },
     purgeLayerfs: async () => {
       const storeKey = this.layerfsKey();
       const del = await deleteLayerfsObjectsWithStats(this.env.ASSETS, storeKey);
@@ -161,6 +209,49 @@ export class SandboxDO extends DurableObject<Env> {
       const at = Date.now();
       this.ctx.waitUntil(this.updateTelemetry(t => kind === "scratch_restore_failed" ? { ...t, scratchRestoreFailures: (t.scratchRestoreFailures ?? 0) + 1, lastScratchRestoreFailureAt: at } : { ...t, outExportFailures: (t.outExportFailures ?? 0) + 1, lastOutExportFailureAt: at }).catch(() => {}));
     },
+    runtimeHooks: {
+      prepare: async () => {
+        const now = Date.now();
+        const policy = await this.loadSandboxPolicy();
+        const containerRunning = Boolean(this.ctx.container?.running);
+        let state = await this.readLifecycleState();
+        if (!containerRunning && state.episode) {
+          this.prewarmLease = null;
+          ({ state } = await this.mutateLifecycleState(s => { settleEpisodeOnStop(s, now, "observed_stopped"); }));
+        }
+        const keepalive = evaluateKeepalive(state, policy, this.currentStorage, now);
+        this.nextIdleTimeoutMs = keepalive.idleMs;
+        return { keepalive };
+      },
+      ready: async (prep, boot) => {
+        const { keepalive } = prep as { keepalive: KeepaliveDecision };
+        const now = Date.now();
+        if (!boot.coldBoot && this.ctx.container?.running) {
+          await this.ctx.container.setInactivityTimeout(keepalive.idleMs).catch(() => {});
+        }
+        const { result: transition } = await this.mutateLifecycleState(s => recordWorkspaceOpBegin(s, {
+          now,
+          coldBoot: boot.coldBoot,
+          keepalive,
+          turnId: boot.turnId,
+          turnFirst: boot.turnFirst,
+        }));
+        if (transition.wasPrewarmHit || transition.wasColdStart) this.prewarmLease = null;
+        return { transition };
+      },
+      finish: async (handle, outcome) => {
+        this.nextIdleTimeoutMs = null;
+        const { transition } = handle as { transition: WorkspaceOpTransition };
+        await this.mutateLifecycleState(s => {
+          recordWorkspaceOpEnd(s, {
+            finishedAt: Date.now(),
+            durationMs: outcome.durationMs,
+            isFirstOp: transition.isFirstOp,
+            failed: outcome.failed,
+          });
+        }).catch(() => {});
+      },
+    },
   });
   private readonly skillState = new SkillStateManager({
     workspaceId: this.ctx.id.toString(), bucket: this.env.ASSETS, storage: this.ctx.storage, vault: new TokenVault(this.env.OAUTH_STORE_KEY),
@@ -175,6 +266,10 @@ export class SandboxDO extends DurableObject<Env> {
     if (probe && (next !== "layerfs" || !layerfsMountProbeEnabled(this.env))) throw new Error("invalid_request");
     if (next === "layerfs" && !layerfsConfigured(this.env)) throw new Error("layerfs_unconfigured");
     if (next === this.currentStorage) return { storage: next, reset: false };
+    ++this.prewarmToken;
+    this.prewarmAbort?.abort("storage_mode_changed");
+    this.prewarmAbort = null;
+    this.prewarmLease = null;
     const { reset } = await this.workspace.switchStorage(async () => {
       this.ctx.storage.sql.exec("INSERT INTO workspace_config(id, storage) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET storage=excluded.storage", next);
       this.currentStorage = next;
@@ -236,7 +331,52 @@ export class SandboxDO extends DurableObject<Env> {
       this.lastActivityAt = Date.now();
     }
   }
-  private async startRuntime(): Promise<Container> {
+  private markLayerfsInitialized(): void {
+    if (this.layerfsInitializedFlag) return;
+    this.ctx.storage.sql.exec(
+      "INSERT INTO workspace_config(id, storage, layerfs_initialized) VALUES (1, ?, 1) ON CONFLICT(id) DO UPDATE SET layerfs_initialized=1",
+      this.currentStorage,
+    );
+    this.layerfsInitializedFlag = true;
+  }
+  private async readLifecycleState(): Promise<SandboxLifecycleState> {
+    if (this.lifecycleCache) return cloneLifecycleState(this.lifecycleCache);
+    const stored = await this.ctx.storage.get<SandboxLifecycleState>(LIFECYCLE_KEY);
+    const cloned = cloneLifecycleState(stored);
+    this.lifecycleCache = cloned;
+    return cloneLifecycleState(cloned);
+  }
+  private mutateLifecycleState<T>(mutate: (state: SandboxLifecycleState) => T): Promise<{ state: SandboxLifecycleState; result: T }> {
+    const run = this.lifecycleQueue.then(async () => {
+      const state = await this.readLifecycleState();
+      const result = mutate(state);
+      await this.ctx.storage.put(LIFECYCLE_KEY, state);
+      this.lifecycleCache = cloneLifecycleState(state);
+      return { state, result };
+    });
+    this.lifecycleQueue = run.then(() => undefined, () => undefined);
+    return run;
+  }
+  async invalidateLifecyclePolicy(): Promise<void> {
+    this.cachedPolicy = null;
+  }
+  private async loadSandboxPolicy(fresh = false): Promise<SandboxLifecyclePolicy> {
+    const now = Date.now();
+    if (!fresh && this.cachedPolicy && now - this.cachedPolicy.at < POLICY_CACHE_MS) {
+      return this.cachedPolicy.policy;
+    }
+    let policy: SandboxLifecyclePolicy | undefined;
+    try {
+      const ops = await this.env.REGISTRY.getByName("main").opsSettings();
+      policy = ops?.value?.sandbox;
+    } catch {
+      // Fallback to env defaults when RegistryDO is unavailable in isolated tests.
+    }
+    const resolved = policy ?? defaultSandboxLifecyclePolicy(this.env);
+    this.cachedPolicy = { policy: resolved, at: now };
+    return resolved;
+  }
+  private async startRuntime(idleTimeoutMsOverride?: number): Promise<Container> {
     const container = this.container(), booting = !container.running, bootStarted = booting ? Date.now() : 0, scope = this.alertScope();
     if (booting) {
       this.ready = false; const generation = ++this.runtimeGeneration; this.lastActivityAt = bootStarted;
@@ -274,9 +414,15 @@ export class SandboxDO extends DurableObject<Env> {
           episode: `${this.ctx.id.toString()}:${generation}`,
           message: `沙箱容器异常退出（${exit.summary}），后续调用将自动重建。`,
         }).catch(() => {});
-      }).finally(() => { if (this.runtimeGeneration === generation) this.ready = false; }));
+      }).finally(() => {
+        if (this.runtimeGeneration === generation) {
+          this.ready = false;
+          this.prewarmLease = null;
+          this.ctx.waitUntil(this.mutateLifecycleState(s => { settleEpisodeOnStop(s, Date.now(), "observed_stopped"); }).catch(() => {}));
+        }
+      }));
     }
-    await container.setInactivityTimeout(SandboxDO.IDLE_MS);
+    await container.setInactivityTimeout(idleTimeoutMsOverride ?? this.nextIdleTimeoutMs ?? SandboxDO.IDLE_MS);
     this.ready = true; this.lastActivityAt = Date.now();
     if (booting) {
       const now = Date.now();
@@ -284,7 +430,7 @@ export class SandboxDO extends DurableObject<Env> {
     }
     return container;
   }
-  run(input: { operationId: string; operation: WorkspaceOperation }): Promise<WorkspaceRunResult> {
+  run(input: { operationId: string; operation: WorkspaceOperation; turnId?: string; turnFirst?: boolean }): Promise<WorkspaceRunResult> {
     return this.trackActivity(async () => {
       let out: WorkspaceRunResult;
       try {
@@ -318,40 +464,231 @@ export class SandboxDO extends DurableObject<Env> {
       return out;
     });
   }
-  private async result(operation: WorkspaceOperation, operationId?: string) {
-    const run = await this.run({ operationId: operationId ?? crypto.randomUUID(), operation });
+  private async result(operation: WorkspaceOperation, operationId?: string, turn?: { turnId?: string; turnFirst?: boolean }) {
+    const run = await this.run({ operationId: operationId ?? crypto.randomUUID(), operation, ...turn });
     if (run.status !== "committed") throw new Error(run.status === "unknown" ? "operation_unknown" : run.error + (run.issues ? `:${JSON.stringify(run.issues)}` : ""));
     return run.result;
   }
-  async exec(cmd: string, options: { cwd?: string; timeoutMs: number; operationId?: string }): Promise<ExecResult> { const r = await this.result({ kind: "exec", command: cmd, cwd: options.cwd, timeoutMs: options.timeoutMs }, options.operationId); if (!("stdout" in r)) throw new Error("sandbox_error"); return r; }
-  async readFile(path: string, options: { offset?: number; limit?: number } = {}): Promise<ReadResult> { const r = await this.result({ kind: "read", path, ...options }); if (!("text" in r) && !("kind" in r)) throw new Error("sandbox_error"); return r; }
-  async writeFile(path: string, content: string | Uint8Array, operationId?: string): Promise<{ bytes: number }> { const r = await this.result(typeof content === "string" ? { kind: "write", path, text: content } : { kind: "writeBytes", path, data: content }, operationId); if (!("bytes" in r)) throw new Error("sandbox_error"); return r; }
+  async exec(cmd: string, options: { cwd?: string; timeoutMs: number; operationId?: string; turnId?: string; turnFirst?: boolean }): Promise<ExecResult> { const r = await this.result({ kind: "exec", command: cmd, cwd: options.cwd, timeoutMs: options.timeoutMs }, options.operationId, { turnId: options.turnId, turnFirst: options.turnFirst }); if (!("stdout" in r)) throw new Error("sandbox_error"); return r; }
+  async readFile(path: string, options: { offset?: number; limit?: number; turnId?: string; turnFirst?: boolean } = {}): Promise<ReadResult> { const r = await this.result({ kind: "read", path, offset: options.offset, limit: options.limit }, undefined, { turnId: options.turnId, turnFirst: options.turnFirst }); if (!("text" in r) && !("kind" in r)) throw new Error("sandbox_error"); return r; }
+  async writeFile(path: string, content: string | Uint8Array, operationId?: string, turn?: { turnId?: string; turnFirst?: boolean }): Promise<{ bytes: number }> { const r = await this.result(typeof content === "string" ? { kind: "write", path, text: content } : { kind: "writeBytes", path, data: content }, operationId, turn); if (!("bytes" in r)) throw new Error("sandbox_error"); return r; }
   readObject(key: string) { return this.objects.read(key); }
   writeObject(key: string, content: string | Uint8Array) { return this.objects.write(key, content); }
   deleteObject(key: string) { return this.objects.delete(key); }
   listObjects(prefix?: string, limit?: number) { return this.objects.list(prefix, limit); }
   createOutputPrefix(prefix = "output-") { return Promise.resolve(this.objects.outputPrefix(prefix)); }
-  async editFile(path: string, edits: FileEdit[], operationId?: string): Promise<{ replaced: number }> { const r = await this.result({ kind: "edit", path, edits }, operationId); if (!("replaced" in r)) throw new Error("sandbox_error"); return r; }
-  readBlob(path: string, maxBytes?: number) { return this.trackActivity(() => this.workspace.readBlob(path, maxBytes)); }
-  readSkillDir(path: string) { return this.trackActivity(() => this.workspace.readSkillDir(path)); }
+  async editFile(path: string, edits: FileEdit[], operationId?: string, turn?: { turnId?: string; turnFirst?: boolean }): Promise<{ replaced: number }> { const r = await this.result({ kind: "edit", path, edits }, operationId, turn); if (!("replaced" in r)) throw new Error("sandbox_error"); return r; }
+  readBlob(path: string, maxBytes?: number, turn?: { turnId?: string; turnFirst?: boolean }) { return this.trackActivity(() => this.workspace.readBlob(path, maxBytes, turn)); }
+  readSkillDir(path: string, turn?: { turnId?: string; turnFirst?: boolean }) { return this.trackActivity(() => this.workspace.readSkillDir(path, turn)); }
   async scratchStatus() { return this.workspace.scratchStatus(); }
   async exportAsset(path: string, scope: string, name?: string): Promise<AssetRef> {
     const file = path.startsWith("r2://") ? { bytes: await this.readObject(path), name: path.split("/").at(-1)! } : await this.readBlob(path);
     return new MediaRepository({ bucket: this.env.ASSETS, scope }).put({ ...file, name: name ?? file.name, kind: imageMime(file.bytes) ? "image" : "file" });
   }
   async status(): Promise<SandboxStatus> { const c = this.ctx.container; return !c ? "unavailable" : c.running ? "running" : "stopped"; }
-  async telemetry(): Promise<{ status: SandboxStatus } & SandboxTelemetry> { return { status: await this.status(), ...EMPTY_TELEMETRY, ...((await this.ctx.storage.get<SandboxTelemetry>(TELEMETRY_KEY)) ?? EMPTY_TELEMETRY) }; }
-  private async destroyRuntime(): Promise<boolean> {
-    const c = this.ctx.container; this.ready = false; ++this.runtimeGeneration;
-    if (!c?.running) return false;
-    await c.destroy("reset sandbox container"); return true;
+  private async snapshotLifecycle(now = Date.now()): Promise<SandboxLifecycleSnapshot> {
+    const c = this.ctx.container;
+    const containerAvailable = Boolean(c);
+    const containerRunning = Boolean(c?.running);
+    const policy = await this.loadSandboxPolicy();
+    let state = await this.readLifecycleState();
+    if (!containerRunning && state.episode) {
+      this.prewarmLease = null;
+      ({ state } = await this.mutateLifecycleState(s => { settleEpisodeOnStop(s, now, "observed_stopped"); }));
+    }
+    return buildLifecycleSnapshot(state, policy, { containerAvailable, containerRunning, now });
+  }
+  async lifecycleStatus(): Promise<SandboxLifecycleSnapshot> {
+    return this.snapshotLifecycle();
+  }
+  async telemetry(): Promise<{ status: SandboxStatus } & SandboxTelemetry & { lifecycle: SandboxLifecycleSnapshot }> {
+    const [status, stored, lifecycle] = await Promise.all([
+      this.status(),
+      this.ctx.storage.get<SandboxTelemetry>(TELEMETRY_KEY),
+      this.snapshotLifecycle(),
+    ]);
+    return { status, ...EMPTY_TELEMETRY, ...(stored ?? EMPTY_TELEMETRY), lifecycle };
+  }
+  async prewarm(input: { threadId?: string; turnId?: string; reason?: string } = {}): Promise<
+    | WorkspacePrewarmOutcome
+    | { status: "skipped"; reason: "disabled" | "storage_scope" | "cooldown" | "budget" | "sandbox_unavailable" }
+  > {
+    if (this.prewarmInFlightPromise) {
+      const outcome = await this.prewarmInFlightPromise;
+      if (outcome.status === "skipped") return outcome;
+      if (outcome.status === "already_warm") return { status: "already_warm" };
+      await this.mutateLifecycleState(s => { s.metrics.prewarmCoalesced += 1; }).catch(() => {});
+      return { status: "coalesced" };
+    }
+    const run = this.executePrewarm(input).finally(() => {
+      if (this.prewarmInFlightPromise === run) this.prewarmInFlightPromise = null;
+    });
+    this.prewarmInFlightPromise = run;
+    return run;
+  }
+  private async executePrewarm(input: { threadId?: string; turnId?: string; reason?: string }): Promise<
+    | WorkspacePrewarmOutcome
+    | { status: "skipped"; reason: "disabled" | "storage_scope" | "cooldown" | "budget" | "sandbox_unavailable" }
+  > {
+    if (!this.ctx.container) return { status: "skipped", reason: "sandbox_unavailable" };
+    if (this.workspace.isPrewarmInFlight()) {
+      const outcome = await this.workspace.prewarm({ credentialTtlMs: 180_000 });
+      if (outcome.status === "coalesced") {
+        await this.mutateLifecycleState(s => { s.metrics.prewarmCoalesced += 1; }).catch(() => {});
+      }
+      return outcome;
+    }
+    if (this.activeOps > 0 || this.ctx.container.running || this.workspace.isPrewarmReady()) {
+      return { status: "already_warm" };
+    }
+    const token = this.prewarmToken;
+    const now = Date.now();
+    const policy = await this.loadSandboxPolicy();
+    if (token !== this.prewarmToken) return { status: "cancelled" };
+    let state = await this.readLifecycleState();
+    if (token !== this.prewarmToken) return { status: "cancelled" };
+    if (!this.ctx.container.running && state.episode) {
+      this.prewarmLease = null;
+      ({ state } = await this.mutateLifecycleState(s => { settleEpisodeOnStop(s, now, "observed_stopped"); }));
+      if (token !== this.prewarmToken) return { status: "cancelled" };
+    }
+    const elig = evaluatePrewarmEligibility(state, policy, this.currentStorage, now);
+    if (!elig.allowed) {
+      if (elig.reason === "cooldown" || elig.reason === "budget") {
+        await this.mutateLifecycleState(s => {
+          if (elig.reason === "cooldown") s.metrics.prewarmSkippedCooldown += 1;
+          else s.metrics.prewarmSkippedBudget += 1;
+        }).catch(() => {});
+      }
+      return { status: "skipped", reason: elig.reason };
+    }
+
+    const ac = new AbortController();
+    this.prewarmAbort = ac;
+    this.prewarmLease = {
+      ...(input.threadId ? { threadId: input.threadId } : {}),
+      ...(input.turnId ? { turnId: input.turnId } : {}),
+      ...(input.reason ? { reason: input.reason } : {}),
+      expiresAt: now + elig.credentialTtlMs,
+    };
+
+    const outcome = await this.workspace.prewarm({
+      credentialTtlMs: elig.credentialTtlMs,
+      signal: ac.signal,
+      isCancelled: () => token !== this.prewarmToken,
+      hooks: {
+        onStart: async () => {
+          this.nextIdleTimeoutMs = elig.idleMs;
+          await this.mutateLifecycleState(s => { beginPrewarmEpisode(s, elig.idleMs, Date.now()); });
+        },
+        onFinish: async res => {
+          this.nextIdleTimeoutMs = null;
+          if (res.status === "warmed") {
+            if (token !== this.prewarmToken) {
+              this.prewarmLease = null;
+              await this.destroyRuntime("explicit_stop").catch(() => {});
+              return;
+            }
+            const nowDone = Date.now();
+            if (this.ctx.container?.running) {
+              await this.ctx.container.setInactivityTimeout(elig.idleMs).catch(() => {});
+            }
+            await this.mutateLifecycleState(s => {
+              if (s.episode?.origin === "prewarm" && s.episode.lastOpAt === null) {
+                s.episode.lastTimeoutSetAt = nowDone;
+                s.episode.appliedIdleMs = elig.idleMs;
+              }
+            }).catch(() => {});
+            return;
+          }
+          if (res.status === "failed") {
+            this.prewarmLease = null;
+            await this.mutateLifecycleState(s => { recordPrewarmFailure(s, Date.now()); }).catch(() => {});
+            logDiag(this.env, this.ctx, {
+              level: "warn",
+              subsystem: "sandbox",
+              actor: this.alertScope(),
+              event: "sandbox_prewarm_failed",
+              code: res.reason,
+              error: res.error,
+              detail: { storage: this.currentStorage, reason: input.reason ?? "targeted" },
+            });
+            return;
+          }
+          if (res.status === "cancelled") {
+            this.prewarmLease = null;
+            await this.mutateLifecycleState(s => { settleEpisodeOnStop(s, Date.now(), "explicit_stop"); }).catch(() => {});
+          }
+        },
+      },
+    });
+    if (this.prewarmAbort === ac) this.prewarmAbort = null;
+    if (outcome.status === "coalesced") {
+      await this.mutateLifecycleState(s => { s.metrics.prewarmCoalesced += 1; }).catch(() => {});
+    }
+    return outcome;
+  }
+  async cancelPrewarm(opts: { threadId?: string; turnId?: string } = {}): Promise<{ cancelled: boolean; reset: boolean }> {
+    const lease = this.prewarmLease;
+    if (opts.threadId && lease && lease.threadId && lease.threadId !== opts.threadId) {
+      return { cancelled: false, reset: false };
+    }
+    if (opts.turnId && lease?.turnId && lease.turnId !== opts.turnId) {
+      return { cancelled: false, reset: false };
+    }
+    let cancelled = false;
+    if (this.prewarmAbort || this.prewarmInFlightPromise || this.workspace.isPrewarmInFlight()) {
+      ++this.prewarmToken;
+      this.prewarmAbort?.abort("prewarm_cancelled");
+      this.prewarmAbort = null;
+      cancelled = true;
+    }
+    this.prewarmLease = null;
+    const { reset } = await this.workspace.cancelUnusedPrewarm(async () => {
+      const state = await this.readLifecycleState();
+      if (!state.episode || state.episode.origin !== "prewarm" || state.episode.lastOpAt !== null) return false;
+      if (opts.threadId && lease?.threadId && lease.threadId !== opts.threadId) return false;
+      return true;
+    });
+    if (reset) {
+      cancelled = true;
+      await this.mutateLifecycleState(s => { settleEpisodeOnStop(s, Date.now(), "explicit_stop"); }).catch(() => {});
+    }
+    return { cancelled, reset };
+  }
+  private async destroyRuntime(reason: "explicit_stop" | "observed_stopped" = "explicit_stop"): Promise<boolean> {
+    const c = this.ctx.container;
+    this.ready = false;
+    ++this.runtimeGeneration;
+    const running = Boolean(c?.running);
+    if (running) await c!.destroy("reset sandbox container");
+    await this.mutateLifecycleState(s => { settleEpisodeOnStop(s, Date.now(), reason); }).catch(() => {});
+    return running;
   }
   gc(options?: Parameters<WorkspaceManager["gc"]>[0]) { return this.workspace.gc(options); }
-  resetRuntime() { return this.workspace.resetRuntime(); }
-  clearScratch() { return this.workspace.clearScratch(); }
+  resetRuntime() {
+    ++this.prewarmToken;
+    this.prewarmAbort?.abort("runtime_reset");
+    this.prewarmAbort = null;
+    this.prewarmLease = null;
+    return this.workspace.resetRuntime();
+  }
+  clearScratch() {
+    ++this.prewarmToken;
+    this.prewarmAbort?.abort("clear_scratch");
+    this.prewarmAbort = null;
+    this.prewarmLease = null;
+    return this.workspace.clearScratch();
+  }
   async purge(): Promise<{ clearedScratch: boolean; reset: boolean; deletedObjects: number }> {
+    ++this.prewarmToken;
+    this.prewarmAbort?.abort("purge");
+    this.prewarmAbort = null;
+    this.prewarmLease = null;
     const ws = await this.workspace.purge();
     this.mountProbeUntil = 0;
+    this.ctx.storage.sql.exec("UPDATE workspace_config SET layerfs_initialized=0 WHERE id=1");
+    this.layerfsInitializedFlag = false;
     const obj = await this.objects.deleteAll();
     return { ...ws, deletedObjects: obj.deleted };
   }

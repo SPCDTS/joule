@@ -65,12 +65,15 @@ export function nativeSandboxClient(deps: Dependencies): SandboxClient {
   const resolveRoot = () => deps.workspaceRoot ? deps.workspaceRoot() : SCRATCH_ROOT;
   const targetPath = (path: string) => { const root = resolveRoot(); return sandboxPath(path, root, [root, OUT_ROOT]); };
   const files = async (): Promise<NativeFiles> => { const c = await deps.container(); return deps.files ? deps.files(c) : new Files(c); };
-  const helper = <S extends TSchema>(action: string, input: object, schema: S, timeoutMs = EXEC_MAX_TIMEOUT_MS, helperUser = "0:0", clocks?: HelperClocks): Promise<Static<S>> => boundary(async () => {
+  const helper = <S extends TSchema>(action: string, input: object, schema: S, timeoutMs = EXEC_MAX_TIMEOUT_MS, helperUser = "0:0", clocks?: HelperClocks, abortSignal?: AbortSignal): Promise<Static<S>> => boundary(async () => {
+    abortSignal?.throwIfAborted();
     const begin = clocks ? Date.now() : 0;
     const container = await deps.container();
     const requested = clocks ? Date.now() : 0;
+    const timeoutSignal = AbortSignal.timeout(timeoutMs + 3000);
+    const signal = abortSignal ? AbortSignal.any([timeoutSignal, abortSignal]) : timeoutSignal;
     const proc = await container.exec(["/usr/local/bin/node", "/opt/sandbox/runtime.mjs", action], {
-      user: helperUser, cwd: "/", env: { PATH: "/usr/local/bin:/usr/bin:/bin", SANDBOX_WORKSPACE_ROOT: resolveRoot() }, signal: AbortSignal.timeout(timeoutMs + 3000),
+      user: helperUser, cwd: "/", env: { PATH: "/usr/local/bin:/usr/bin:/bin", SANDBOX_WORKSPACE_ROOT: resolveRoot() }, signal,
       stdin: new Blob([JSON.stringify(input)]).stream(), stdout: "pipe", stderr: "pipe",
     });
     const execReturned = clocks ? Date.now() : 0;
@@ -149,9 +152,9 @@ export function nativeSandboxClient(deps: Dependencies): SandboxClient {
     scratchFingerprint: () => helper("scratchFingerprint", {}, ScratchFingerprint),
     readOutBlob: path => boundary(() => { const n = sandboxPath(path.startsWith("/") ? path : `${OUT_ROOT}/${path}`, OUT_ROOT, [OUT_ROOT]); return bytes(n); }),
     clearOut: async () => { await helper("clearOut", {}, Cleared); },
-    layerfsMount: async (config: LayerfsMountConfig) => {
+    layerfsMount: async (config: LayerfsMountConfig, options?: { signal?: AbortSignal }) => {
       const clocks = config.timing ? { containerMs: 0, execRequestMs: 0, roundTripMs: 0 } : undefined;
-      const result = await helper("layerfsMount", config, MountProfile, 60_000, "0:0", clocks);
+      const result = await helper("layerfsMount", config, MountProfile, 60_000, "0:0", clocks, options?.signal);
       return clocks && result.timing
         ? {
             ...result,

@@ -293,6 +293,7 @@ export class SubagentDO extends DurableObject<Env> {
     const parent = () => this.env.THREAD.getByName(meta.parent);
     const files = () => ({ readBlob: (p: string) => parent().subagentReadBlob(meta.id, p), writeFile: (p: string, c: string | Uint8Array, op?: string) => parent().subagentWriteFile(meta.id, p, c, op), createOutputPrefix: (prefix?: string) => parent().subagentCreateOutputPrefix(meta.id, prefix), readObject: (k: string) => parent().subagentReadObject(meta.id, k), writeObject: (k: string, c: string | Uint8Array) => parent().subagentWriteObject(meta.id, k, c), listObjects: (prefix?: string, limit?: number) => parent().subagentListObjects(meta.id, prefix, limit) });
     let runtimeRef: SharedHarness | undefined, delegated!: ReturnType<typeof installDelegatedCapabilities>;
+    let prewarmDispatched = false;
     const shared = await openAgentHarness({
       env: this.env, ctx: this.ctx, storage: this.ctx.storage, thread: meta.parent, actor: meta.id, purpose: "subagent",
       models: openModels(this.env, remoteCredentials(() => this.env.REGISTRY.getByName("main")), this.modelAlarm.fetch, () => this.catalogs), selection: meta.model, switchCompactKeepTokens: () => runtimeRef?.switchCompactKeepTokens,
@@ -312,7 +313,14 @@ export class SubagentDO extends DurableObject<Env> {
           ],
           hooks: [
             hook(GenerationTask, {
-              beforeRequest: async () => { this.lastEventAt = Date.now(); if (this.activeTools.size === 0) this.livePhase = "model"; },
+              beforeRequest: async () => {
+                this.lastEventAt = Date.now();
+                if (this.activeTools.size === 0) this.livePhase = "model";
+                if (!prewarmDispatched && meta.capabilities?.coding) {
+                  prewarmDispatched = true;
+                  this.ctx.waitUntil(Promise.resolve().then(() => parent().prewarmSubagentWorkspace(meta.id)).catch(() => {}));
+                }
+              },
               afterResponse: async message => {
                 this.lastEventAt = Date.now();
                 if (this.activeTools.size === 0) this.livePhase = "idle";

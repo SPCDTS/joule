@@ -434,6 +434,33 @@ test("layerfsMount reports sanitized sub-stage failures without leaking secrets 
     mountedNow = true;
     assert.deepEqual(await rt.layerfsMount(mountCfg), { mounted: true, path: workspaceMountRoot });
     await assert.rejects(() => rt.layerfsCommit({ message: "test" }), err => err.message === "persistence_failed");
+
+    // 7. existingOnly mount (used by prewarm) mounts existing project/branch cleanly and refuses to run project init or branch fork
+    writeScenario({
+      "home init": { code: 0, stdout: {} },
+      "machine update": { code: 0, stdout: {} },
+      "store connect": { code: 0, stdout: { projects: ["workspace"] } },
+      "store attach": { code: 0, stdout: {} },
+      "workspace mount": { code: 0, stdout: {} },
+    });
+    mountedNow = true;
+    assert.deepEqual(await rt.layerfsMount({ ...mountCfg, existingOnly: true }), { mounted: true, path: workspaceMountRoot });
+
+    writeScenario({
+      "home init": { code: 0, stdout: {} },
+      "machine update": { code: 0, stdout: {} },
+      "store connect": { code: 0, stdout: { projects: [] } },
+      "store attach": { code: 0, stdout: {} },
+      "project init": { code: 0, stdout: {} },
+      "branch fork": { code: 0, stdout: {} },
+    });
+    mountedNow = false;
+    await assert.rejects(() => rt.layerfsMount({ ...mountCfg, existingOnly: true }), err => {
+      assert.equal(err.message, "workspace_setup_failed");
+      assert.equal(err.issues.failedStep, "project");
+      assert.equal(err.issues.errorClass, "cli_not_found");
+      return true;
+    });
   } finally {
     rmSync(base, { recursive: true, force: true });
   }

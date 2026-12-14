@@ -1,4 +1,5 @@
 import { Type, type Static } from "typebox";
+import { defaultSandboxLifecyclePolicy, SandboxLifecyclePolicySchema, type SandboxLifecyclePolicy } from "./sandbox/lifecycle";
 import { sha256Hex } from "./shared/hash";
 import { idList } from "./shared/qq-scope";
 
@@ -26,7 +27,8 @@ export const MaintenanceOverrideSchema = Type.Partial(MaintenanceSettingsSchema)
 export type MaintenanceOverride = Static<typeof MaintenanceOverrideSchema>;
 export const OpsSettingsSchema = Type.Object({ sendLimits: SendLimitsSchema, alertOwner: Type.Boolean(), alertThrottleMinutes: Type.Integer({ minimum: 10, maximum: 1440 }),
   ownerAlertThrottleMinutes: Type.Integer({ minimum: 30, maximum: 1440 }), defaults: MaintenanceSettingsSchema,
-  threads: Type.Record(Type.String({ pattern: `^(owner|group:${QQ_ID}|private:${QQ_ID})$` }), MaintenanceOverrideSchema, { maxProperties: 500 }) }, { additionalProperties: false });
+  threads: Type.Record(Type.String({ pattern: `^(owner|group:${QQ_ID}|private:${QQ_ID})$` }), MaintenanceOverrideSchema, { maxProperties: 500 }),
+  sandbox: Type.Optional(SandboxLifecyclePolicySchema) }, { additionalProperties: false });
 export type OpsSettings = Static<typeof OpsSettingsSchema>;
 export type SettingsSnapshot = { value: Settings; revision: string; defaults: Settings; overrides: Settings | null; updatedAt: number | null };
 type SettingsEnv = { QQ_ALLOW_USERS?: string; QQ_ALLOW_GROUPS?: string; QQ_GROUP_MENTIONS?: string | boolean; MEMORY_EXTRACT_NAMESPACES?: string; MODEL_PROVIDER?: string; MODEL_ID?: string };
@@ -46,10 +48,15 @@ export function settingsRevision(value: Settings): string {
     ...(replyGuard !== undefined ? { replyGuard } : {}) })).slice(0, 16);
 }
 export type OpsSettingsSnapshot = { value: OpsSettings; revision: string; updatedAt: number | null };
-export function defaultOpsSettings(env: { HISTORY_RAW_DAYS?: string; HISTORY_RAW_HARD_MAX_DAYS?: string; HISTORY_SUMMARY_DAYS?: string; EVENTS_RETENTION_DAYS?: string }): OpsSettings {
+export function defaultOpsSettings(env: { HISTORY_RAW_DAYS?: string; HISTORY_RAW_HARD_MAX_DAYS?: string; HISTORY_SUMMARY_DAYS?: string; EVENTS_RETENTION_DAYS?: string; SANDBOX_KEEPALIVE_ENABLED?: string; SANDBOX_PREWARM_ENABLED?: string }): OpsSettings {
   const days = (v: string | undefined, fb: number) => v !== undefined && /^\d+$/.test(v) && Number(v) <= 3650 ? Number(v) : fb;
   return { sendLimits: { ...DEFAULT_SEND_LIMITS }, alertOwner: true, alertThrottleMinutes: 10, ownerAlertThrottleMinutes: 30,
-    defaults: { rawDays: days(env.HISTORY_RAW_DAYS, 30), rawHardMaxDays: days(env.HISTORY_RAW_HARD_MAX_DAYS, 90), summaryDays: days(env.HISTORY_SUMMARY_DAYS, 365), eventsDays: days(env.EVENTS_RETENTION_DAYS, 30), consolidate: true }, threads: {} };
+    defaults: { rawDays: days(env.HISTORY_RAW_DAYS, 30), rawHardMaxDays: days(env.HISTORY_RAW_HARD_MAX_DAYS, 90), summaryDays: days(env.HISTORY_SUMMARY_DAYS, 365), eventsDays: days(env.EVENTS_RETENTION_DAYS, 30), consolidate: true }, threads: {},
+    sandbox: defaultSandboxLifecyclePolicy(env) };
 }
+export const effectiveSandboxLifecyclePolicy = (
+  value: Pick<OpsSettings, "sandbox"> | undefined,
+  env?: { SANDBOX_KEEPALIVE_ENABLED?: string; SANDBOX_PREWARM_ENABLED?: string },
+): SandboxLifecyclePolicy => value?.sandbox ?? defaultSandboxLifecyclePolicy(env);
 export const threadOpsSettings = (value: OpsSettings, thread: string): OpsSettings["defaults"] => ({ ...value.defaults, ...value.threads[thread] });
 export const opsSettingsRevision = (value: OpsSettings) => sha256Hex(JSON.stringify({ ...value, threads: Object.fromEntries(Object.entries(value.threads).sort(([a], [b]) => a.localeCompare(b))) })).slice(0, 16);

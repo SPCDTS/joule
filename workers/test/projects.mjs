@@ -7,6 +7,7 @@ export const NODE_TESTS = [
   "test/mcp-logic.test.ts",
   "test/memory-search.test.ts",
   "test/policy-logic.test.ts",
+  "test/sandbox-lifecycle.test.ts",
   "test/shared-logic.test.ts",
   "test/skill-runtime-manifest.test.ts",
   "test/subagent-watch.test.ts",

@@ -104,11 +104,13 @@ export async function turnContextSections(deps: TurnContextDeps, row: InboundRow
     { key: "turn-steps", value: activeSteps ? formatTurnStepsContext(activeSteps) : undefined },
   ];
 }
-export async function prepareTurnContexts(deps: TurnContextDeps, harness: Harness, read: Pick<Harness, "snapshot">, conversationId: Conversation["id"], callContext: Context): Promise<void> {
+export type PreparedTurnContext = { row?: InboundRow; principal?: PolicyPrincipal; policy: ToolPolicyConfig };
+
+export async function prepareTurnContexts(deps: TurnContextDeps, harness: Harness, read: Pick<Harness, "snapshot">, conversationId: Conversation["id"], callContext: Context): Promise<PreparedTurnContext | undefined> {
   const live = await read.snapshot(LiveDoc, conversationId, callContext), keys: string[] = [];
-  if (!live?.run?.inputs.length) return;
+  if (!live?.run?.inputs.length) return undefined;
   for (const id of live.run.inputs) { const r = await (await harness.submission(id, callContext))?.status(callContext); if (r?.requestId) keys.push(r.requestId); }
-  if (!keys.length) return;
+  if (!keys.length) return undefined;
   const turnId = `turn:${live.run.inputs[0]}`;
   await deps.database.transaction(async tx => { for (const key of keys) await tx.run("UPDATE inbound SET turn_id=? WHERE message_id=? OR coalesced_into=?", turnId, key, key); });
   const policy = await deps.loadToolPolicy(true);
@@ -116,11 +118,12 @@ export async function prepareTurnContexts(deps: TurnContextDeps, harness: Harnes
     const row = await deps.database.get<InboundRow>("SELECT * FROM inbound WHERE message_id=?", key);
     if (row && row.turn_context === null) await deps.database.run("UPDATE inbound SET turn_context=? WHERE message_id=? AND turn_context IS NULL", renderTurnContext(await turnContextSections(deps, row, policy)), key);
   }
+  const activeRow = await deps.database.get<InboundRow>("SELECT * FROM inbound WHERE message_id=?", keys[keys.length - 1]!) ?? undefined;
+  const activePrincipal = await deps.resolvePolicyPrincipal(activeRow, { readOnly: true });
   if (deps.onSearchAllowed) {
-    const activeRow = await deps.database.get<InboundRow>("SELECT * FROM inbound WHERE message_id=?", keys[keys.length - 1]!);
-    const activePrincipal = await deps.resolvePolicyPrincipal(activeRow, { readOnly: true });
     deps.onSearchAllowed(Boolean(activePrincipal && !activePrincipal.inboundMail && !activePrincipal.eventTriage && isCapabilityEnabled(policy, activePrincipal.domain, "web_search")));
   }
+  return { row: activeRow, principal: activePrincipal, policy };
 }
 type MatchedInboundRow = Pick<InboundRow, "turn_context" | "kind" | "reply_channel" | "chat_kind" | "chat_id" | "user_id" | "nickname" | "scope_name" | "mail_meta"> & {
   ts: number;

@@ -9,7 +9,7 @@ import { containsSecret } from "../shared/redact";
 
 export const SCRATCH_ROOT = "/scratch", WORKSPACE_ROOT = "/workspace", OUT_ROOT = "/out", SKILL_STATE_ROOT = "/opt/skill-state", SKILL_OUT_ROOT = "/opt/skill-out", EXEC_MAX_TIMEOUT_MS = 120_000, BASH_OUTPUT_MAX_BYTES = 48 * 1024;
 export type WorkspaceStorageKind = "scratch" | "layerfs";
-export type LayerfsMountConfig = { timing?: boolean; invalidMountBranch?: boolean; storeBaseUrl: string; storeKey: string; r2Endpoint: string; r2Bucket: string; r2Prefix: string; storeToken: string; r2AccessKey: string; r2SecretKey: string; project?: string; branch?: string };
+export type LayerfsMountConfig = { timing?: boolean; invalidMountBranch?: boolean; existingOnly?: boolean; storeBaseUrl: string; storeKey: string; r2Endpoint: string; r2Bucket: string; r2Prefix: string; storeToken: string; r2AccessKey: string; r2SecretKey: string; project?: string; branch?: string };
 export const LAYERFS_COMMIT_STATUSES = ["committed", "unchanged", "skipped", "failed", "unknown"] as const;
 export type LayerfsCommitStatus = typeof LAYERFS_COMMIT_STATUSES[number];
 export type SandboxOpTiming = {
@@ -270,7 +270,7 @@ export interface SandboxClient {
   skillStateRestore?(snapshot: RuntimeSnapshot, readBlob: (file: RuntimeFile) => Promise<Uint8Array>): Promise<void>;
   readSkillOutBlob?(path: string): Promise<Uint8Array>;
   clearSkillOut?(): Promise<void>;
-  layerfsMount?(config: LayerfsMountConfig): Promise<{ mounted: boolean; path: string; timing?: MountTiming }>;
+  layerfsMount?(config: LayerfsMountConfig, options?: { signal?: AbortSignal }): Promise<{ mounted: boolean; path: string; timing?: MountTiming }>;
   layerfsCommit?(message: string, options?: { timing?: boolean }): Promise<LayerfsCommitResult>;
   layerfsUnmount?(): Promise<void>;
 }

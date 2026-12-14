@@ -28,6 +28,8 @@ import { BridgeDO } from "../src/bridge";
 import { MediaRepository } from "../src/media/repository";
 import { ModelAlarm } from "../src/models";
 import { PI_SAFETY_RULE } from "../src/prompt";
+import { SandboxDO } from "../src/sandbox/do";
+import { defaultSandboxLifecyclePolicy } from "../src/sandbox/lifecycle";
 import { ThreadDO } from "../src/thread";
 import worker from "../src/index";
 
@@ -1189,4 +1191,47 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
       }
     },
   );
+
+  it("triggers non-blocking targeted prewarm during inference without delaying model dispatch, skips plain/r2 chat, and cancels on reset", async () => {
+    const pwGate = gate();
+    try {
+      const reg = env.REGISTRY.getByName("main");
+      const opsSnap = await reg.opsSettings();
+      const policy = defaultSandboxLifecyclePolicy();
+      policy.prewarm.enabled = true;
+      await reg.putOpsSettings({ ...opsSnap.value, sandbox: policy }, opsSnap.revision);
+
+      const dispatchSpy = vi.spyOn(ModelAlarm.prototype, "dispatch");
+      const prewarmSpy = vi.spyOn(SandboxDO.prototype, "prewarm").mockImplementation(async () => {
+        await pwGate.promise;
+        return { status: "warmed" as const, mode: "scratch" as const };
+      });
+      const cancelSpy = vi.spyOn(SandboxDO.prototype, "cancelPrewarm").mockResolvedValue({ cancelled: true, reset: false });
+
+      twoModels([
+        { tool: "send_message", args: { text: "你好", final: true } },
+        { tool: "send_message", args: { text: "只查 R2", final: true } },
+        { tool: "send_message", args: { text: "准备检查", final: true } },
+      ], []);
+
+      const t = thread("owner");
+      // 1. Plain chat & r2:// requests never invoke prewarm
+      expect(await t.submit(input(901, "你好，今天过得怎么样？", 10000001))).toEqual({ status: "done" });
+      expect(await t.submit(input(902, "帮我读取 r2://home/notes.md", 10000001))).toEqual({ status: "done" });
+      expect(prewarmSpy).not.toHaveBeenCalled();
+
+      // 2. Targeted workspace turn schedules non-blocking prewarm while model completes even if pwGate is still closed
+      expect(await t.submit(input(903, "用 bash 检查 /workspace/src/main.ts", 10000001))).toEqual({ status: "done" });
+      expect(dispatchSpy).toHaveBeenCalled();
+      await vi.waitFor(() => expect(prewarmSpy).toHaveBeenCalledTimes(1), { timeout: 3_000 });
+      expect(prewarmSpy.mock.calls[0]?.[0]).toMatchObject({ threadId: "owner", reason: "explicit_workspace_path" });
+      pwGate.open();
+
+      // 3. Session reset cancels tracked prewarm targets
+      expect(await t.resetSession("owner", "req-pw-reset-1", "测试重置")).toMatchObject({ status: "reset" });
+      expect(cancelSpy).toHaveBeenCalled();
+    } finally {
+      pwGate.open();
+    }
+  });
 });

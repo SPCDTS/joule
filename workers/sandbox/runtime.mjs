@@ -532,7 +532,7 @@ export function createSandboxRuntime({
     return mounts.split("\n").some(line => line.split(" ")[1] === workspaceMountRoot && line.split(" ")[2]?.startsWith("fuse"));
   }
 
-  async function mountWorkspace({ parsedStore, storeKey, r2Endpoint, r2Bucket, r2Prefix, storeToken, r2AccessKey, r2SecretKey, project, branch, invalidMountBranch }, run) {
+  async function mountWorkspace({ parsedStore, storeKey, r2Endpoint, r2Bucket, r2Prefix, storeToken, r2AccessKey, r2SecretKey, project, branch, existingOnly = false, invalidMountBranch }, run) {
     const mountStartedAt = Date.now(), mountDeadline = mountStartedAt + layerfsTimeoutMs, steps = [];
     let lastCompletedStep = "none";
     const stepTimeout = () => {
@@ -594,6 +594,7 @@ export function createSandboxRuntime({
     await runStep("project", async () => {
       const projects = Array.isArray(connected?.data?.projects) ? connected.data.projects : [];
       if (projects.includes(project)) return "skipped";
+      if (existingOnly) throw setupExecFailure({ errorClass: "cli_not_found" });
       const seedDir = path.join(os.tmpdir(), `layerfs-seed-${randomUUID()}`);
       await fs.mkdir(seedDir, { recursive: true });
       await own(seedDir);
@@ -601,6 +602,7 @@ export function createSandboxRuntime({
       finally { await fs.rm(seedDir, { recursive: true, force: true }).catch(() => {}); }
     });
     await runStep("branch", async () => {
+      if (existingOnly) return "skipped";
       const forkRes = await run("branch", ["branch", "fork", `ws/${project}`, branch, "main", "--json"], { allowFail: true, failCode: "workspace_setup_failed", timeoutMs: stepTimeout() });
       if (forkRes.ok) return "ok";
       if (forkRes.spawnErrorCode) throw setupExecFailure(forkRes);
@@ -623,12 +625,12 @@ export function createSandboxRuntime({
     return { mounted: true, path: workspaceMountRoot };
   }
 
-  async function layerfsMount({ storeBaseUrl, storeKey, r2Endpoint, r2Bucket, r2Prefix, storeToken, r2AccessKey, r2SecretKey, project = "workspace", branch = "work", timing = false, invalidMountBranch = false, _startupMs } = {}) {
+  async function layerfsMount({ storeBaseUrl, storeKey, r2Endpoint, r2Bucket, r2Prefix, storeToken, r2AccessKey, r2SecretKey, project = "workspace", branch = "work", existingOnly = false, timing = false, invalidMountBranch = false, _startupMs } = {}) {
     if (!storeBaseUrl || !storeKey || !r2Endpoint || !r2Bucket || !r2Prefix || !storeToken || !r2AccessKey || !r2SecretKey || branch === "main") fail("invalid_request");
     let parsedStore;
     try { parsedStore = new URL(storeBaseUrl); } catch { fail("invalid_request"); }
     if (await isWorkspaceMounted()) return { mounted: true, path: workspaceMountRoot };
-    const mount = run => mountWorkspace({ parsedStore, storeKey, r2Endpoint, r2Bucket, r2Prefix, storeToken, r2AccessKey, r2SecretKey, project, branch, invalidMountBranch: timing === true && invalidMountBranch === true }, run);
+    const mount = run => mountWorkspace({ parsedStore, storeKey, r2Endpoint, r2Bucket, r2Prefix, storeToken, r2AccessKey, r2SecretKey, project, branch, existingOnly: Boolean(existingOnly), invalidMountBranch: timing === true && invalidMountBranch === true }, run);
     if (timing === true) {
       const result = await timedLayerfsMount(mount, runLayerfs, own, probePath);
       const startupMs = finiteMs(_startupMs);
