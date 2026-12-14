@@ -6,7 +6,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, symlinkSyn
 import path from "node:path";
 import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
-import { classifyLayerfsCommit, classifyLayerfsCommitFailure, collectResourceSnapshot, createSandboxRuntime, extractLayerfsCommitTiming, layerfsLaunch, parseLayerfsTraceSteps, parseSandboxDaemonStats, resolveInside, tailCollector, OUTPUT_CAP } from "../sandbox/runtime.mjs";
+import { classifyLayerfsCommit, classifyLayerfsCommitFailure, collectDaemonProcStats, collectResourceSnapshot, createSandboxRuntime, extractLayerfsCommitTiming, layerfsLaunch, parseLayerfsTraceSteps, parseSandboxDaemonStats, resolveInside, resolveLayerfsHome, tailCollector, OUTPUT_CAP } from "../sandbox/runtime.mjs";
 import { workspaceControl } from "../sandbox/workspace.mjs";
 
 const base = realpathSync(mkdtempSync(path.join(tmpdir(), "sandbox-node-")));
@@ -1506,8 +1506,9 @@ test("runtime collects CLI step traces numerically, cleans temp trace files, col
     assert.equal(wrongRootSnap?.daemonPid, undefined);
     assert.equal(wrongRootSnap?.daemonRssKb, undefined);
 
-    // Real --host layout writes sandbox/host/daemon/ws/record.json
+    // Flat layout marks <layerfsRoot>/layerfs.json and writes sandbox/host/daemon/ws/record.json
     mkdirSync(path.join(hostDaemonRoot, "ws"), { recursive: true });
+    writeFileSync(path.join(lfsDir, "layerfs.json"), JSON.stringify({ layout: 4, id: "0".repeat(32) }));
     writeFileSync(path.join(hostDaemonRoot, "ws", "record.json"), JSON.stringify({ pid: 777 }));
 
     const directSnap = collectResourceSnapshot({ includeDaemon: true, cgroupDir: cgDir, procDir: pDir, daemonRoot: hostDaemonRoot });
@@ -1621,6 +1622,12 @@ process.stdout.write(JSON.stringify({ commit: "c_trace_1", unchanged: true, outc
     assert.equal(statsRes.resources?.daemonRssKb, 18432);
     assert.equal(statsRes.resources?.daemonThreads, 4);
 
+    const execRes = await rt.exec({ command: "printf flat-ok", timing: true });
+    assert.equal(execRes.code, 0);
+    assert.equal(execRes.timing?.resources?.daemonPid, 777);
+    assert.equal(execRes.timing?.resources?.daemonRssKb, 18432);
+    assert.equal(execRes.timing?.resources?.daemonThreads, 4);
+
     // Scratch exec also attaches container/cgroup resource telemetry when timing=true
     const scratchRt = createSandboxRuntime({
       scratchRoot: path.join(tBase, "ws"),
@@ -1637,6 +1644,166 @@ process.stdout.write(JSON.stringify({ commit: "c_trace_1", unchanged: true, outc
     assert.equal(scratchExec.code, 0);
     assert.equal(scratchExec.timing?.resources?.cgroupMemoryBytes, 64 * 1024 * 1024);
     assert.equal(scratchExec.timing?.resources?.daemonPid, undefined);
+  } finally {
+    rmSync(tBase, { recursive: true, force: true });
+  }
+});
+
+test("runtime resolves LayerFS home_in layouts (root/home vs flat) and safely skips missing, dead, zombie, or non-daemon PIDs", async () => {
+  const tBase = realpathSync(mkdtempSync(path.join(tmpdir(), "sandbox-home-in-")));
+  const cgDir = path.join(tBase, "cgroup");
+  const pDir = path.join(tBase, "proc");
+  const containerRoot = path.join(tBase, "container-lfs");
+  const fallbackRoot = path.join(tBase, "fallback-lfs");
+  const flatRoot = path.join(tBase, "flat-lfs");
+  const symlinkFlatRoot = path.join(tBase, "symlink-flat-lfs");
+  const fakeJs = path.join(tBase, "fake-lfs.mjs");
+  const fakeBin = path.join(tBase, "fake-lfs");
+  try {
+    mkdirSync(cgDir, { recursive: true });
+    mkdirSync(path.join(pDir, "515"), { recursive: true });
+    mkdirSync(path.join(pDir, "666"), { recursive: true });
+    mkdirSync(path.join(pDir, "778"), { recursive: true });
+    mkdirSync(path.join(tBase, "ws"), { recursive: true });
+    writeFileSync(path.join(cgDir, "memory.current"), String(32 * 1024 * 1024));
+    writeFileSync(path.join(cgDir, "pids.current"), "4");
+    writeFileSync(path.join(pDir, "515", "stat"), "515 (layerfs-daemon) S 1 515 515 0 -1 0 0 0 0 0 20 5 0 0 20 0 9 0 100 0 0");
+    writeFileSync(path.join(pDir, "515", "status"), "Name:\tlayerfs-daemon\nVmHWM:\t   31192 kB\nVmRSS:\t   31192 kB\nThreads:\t9\n");
+    writeFileSync(path.join(pDir, "666", "stat"), "666 (sleep) S 1 666 666 0 -1 0 0 0 0 0 1 1 0 0 20 0 1 0 100 0 0");
+    writeFileSync(path.join(pDir, "666", "status"), "Name:\tsleep\nVmHWM:\t   1024 kB\nVmRSS:\t   512 kB\nThreads:\t1\n");
+    writeFileSync(path.join(pDir, "778", "stat"), "778 (layerfs-daemon) Z 1 778 778 0 -1 0 0 0 0 0 1 1 0 0 20 0 1 0 100 0 0");
+    writeFileSync(path.join(pDir, "778", "status"), "Name:\tlayerfs-daemon\nVmHWM:\t   1024 kB\nVmRSS:\t   512 kB\nThreads:\t1\n");
+
+    // 1. Standard container layout: no root layerfs.json, home/layerfs.json present
+    mkdirSync(path.join(containerRoot, "home", "sandbox", "host", "daemon", "ws"), { recursive: true });
+    writeFileSync(path.join(containerRoot, "home", "layerfs.json"), JSON.stringify({ layout: 4, id: "1".repeat(32) }));
+    assert.equal(resolveLayerfsHome(containerRoot), path.join(containerRoot, "home"));
+
+    // 2. Fallback layout: no layerfs.json at root or home -> still defaults to <root>/home
+    mkdirSync(path.join(fallbackRoot, "sandbox", "host", "daemon", "ws"), { recursive: true });
+    writeFileSync(path.join(fallbackRoot, "sandbox", "host", "daemon", "ws", "record.json"), JSON.stringify({ pid: 515 }));
+    mkdirSync(path.join(fallbackRoot, "home", "sandbox", "host", "daemon", "ws"), { recursive: true });
+    assert.equal(resolveLayerfsHome(fallbackRoot), path.join(fallbackRoot, "home"));
+    // Missing record.json under home/sandbox/host/daemon/ws must not fall back to root-level sandbox/host/daemon without root layerfs.json
+    assert.equal(collectDaemonProcStats({ procDir: pDir, layerfsRoot: fallbackRoot }), undefined);
+    const missingRecSnap = collectResourceSnapshot({ includeDaemon: true, cgroupDir: cgDir, procDir: pDir, layerfsRoot: fallbackRoot });
+    assert.equal(missingRecSnap?.cgroupMemoryBytes, 32 * 1024 * 1024);
+    assert.equal(missingRecSnap?.daemonPid, undefined);
+
+    writeFileSync(path.join(fallbackRoot, "home", "sandbox", "host", "daemon", "ws", "record.json"), JSON.stringify({ pid: 515 }));
+    const fallbackHomeSnap = collectResourceSnapshot({ includeDaemon: true, cgroupDir: cgDir, procDir: pDir, layerfsRoot: fallbackRoot });
+    assert.equal(fallbackHomeSnap?.daemonPid, 515);
+    assert.equal(fallbackHomeSnap?.daemonRssKb, 31192);
+    assert.equal(fallbackHomeSnap?.daemonThreads, 9);
+
+    // 3. Flat layout (including symlinked layerfs.json matching lstat semantics): prefers <root> even if home/layerfs.json exists
+    mkdirSync(path.join(flatRoot, "sandbox", "host", "daemon", "ws"), { recursive: true });
+    mkdirSync(path.join(flatRoot, "home", "sandbox", "host", "daemon", "ws"), { recursive: true });
+    writeFileSync(path.join(flatRoot, "layerfs.json"), JSON.stringify({ layout: 4, id: "2".repeat(32) }));
+    writeFileSync(path.join(flatRoot, "home", "layerfs.json"), JSON.stringify({ layout: 4, id: "3".repeat(32) }));
+    writeFileSync(path.join(flatRoot, "sandbox", "host", "daemon", "ws", "record.json"), JSON.stringify({ pid: 515 }));
+    assert.equal(resolveLayerfsHome(flatRoot), flatRoot);
+    assert.equal(collectDaemonProcStats({ procDir: pDir, layerfsRoot: flatRoot })?.daemonPid, 515);
+
+    mkdirSync(symlinkFlatRoot, { recursive: true });
+    symlinkSync(path.join(symlinkFlatRoot, "missing-target.json"), path.join(symlinkFlatRoot, "layerfs.json"));
+    assert.equal(resolveLayerfsHome(symlinkFlatRoot), symlinkFlatRoot);
+
+    // Explicit daemonRoot override is respected regardless of layerfsRoot
+    const explicitOverrideSnap = collectResourceSnapshot({
+      includeDaemon: true,
+      cgroupDir: cgDir,
+      procDir: pDir,
+      layerfsRoot: flatRoot,
+      daemonRoot: path.join(containerRoot, "home", "sandbox", "host", "daemon"),
+    });
+    assert.equal(explicitOverrideSnap?.daemonPid, undefined);
+
+    mkdirSync(path.join(pDir, "779"), { recursive: true });
+    mkdirSync(path.join(pDir, "780"), { recursive: true });
+    writeFileSync(path.join(pDir, "779", "stat"), "779 (layerfs-daemon) S 1 779 779 0 -1 0 0 0 0 0 1 1 0 0 20 0 1 0 100 0 0");
+    writeFileSync(path.join(pDir, "779", "status"), "Name:\tbash\nVmHWM:\t   1024 kB\nVmRSS:\t   512 kB\nThreads:\t1\n");
+    writeFileSync(path.join(pDir, "780", "stat"), "780 (layerfs-daemon) S 1 780 780 0 -1 0 0 0 0 0 10 5 0 0 20 0 1 0 100 0 0");
+
+    // 4. Stale/dead PID, zombie PID, and recycled non-layerfs-daemon PID are skipped safely
+    writeFileSync(path.join(containerRoot, "home", "sandbox", "host", "daemon", "ws", "record.json"), JSON.stringify({ pid: 999999 }));
+    assert.equal(collectDaemonProcStats({ procDir: pDir, layerfsRoot: containerRoot }), undefined);
+
+    writeFileSync(path.join(containerRoot, "home", "sandbox", "host", "daemon", "ws", "record.json"), JSON.stringify({ pid: 666 }));
+    assert.equal(collectDaemonProcStats({ procDir: pDir, layerfsRoot: containerRoot }), undefined);
+
+    writeFileSync(path.join(containerRoot, "home", "sandbox", "host", "daemon", "ws", "record.json"), JSON.stringify({ pid: 778 }));
+    assert.equal(collectDaemonProcStats({ procDir: pDir, layerfsRoot: containerRoot }), undefined);
+
+    writeFileSync(path.join(containerRoot, "home", "sandbox", "host", "daemon", "ws", "record.json"), JSON.stringify({ pid: 779 }));
+    assert.equal(collectDaemonProcStats({ procDir: pDir, layerfsRoot: containerRoot }), undefined);
+
+    writeFileSync(path.join(containerRoot, "home", "sandbox", "host", "daemon", "ws", "record.json"), JSON.stringify({ pid: 780 }));
+    assert.deepEqual(collectDaemonProcStats({ procDir: pDir, layerfsRoot: containerRoot }), { daemonPid: 780, daemonCpuMs: 150 });
+
+    // Submount with stale PID safely falls through to live ws daemon record
+    mkdirSync(path.join(containerRoot, "home", "sandbox", "host", "daemon", "ws_stale"), { recursive: true });
+    writeFileSync(path.join(containerRoot, "home", "sandbox", "host", "daemon", "ws_stale", "record.json"), JSON.stringify({ pid: 666 }));
+    writeFileSync(path.join(containerRoot, "home", "sandbox", "host", "daemon", "ws", "record.json"), JSON.stringify({ pid: 515 }));
+    const fallthroughStats = collectDaemonProcStats({ procDir: pDir, layerfsRoot: containerRoot, mountName: "ws_stale" });
+    assert.equal(fallthroughStats?.daemonPid, 515);
+    assert.equal(fallthroughStats?.daemonRssKb, 31192);
+    assert.equal(fallthroughStats?.daemonThreads, 9);
+
+    // 5. createSandboxRuntime on container layout (resolving dynamically across exec, layerfsCommit, and sandboxStats)
+    writeFileSync(fakeJs, `
+const args = process.argv.slice(2);
+if (args[0] === "sandbox" && args[1] === "get") {
+  process.stdout.write(JSON.stringify({ stats: { daemon: { pid: 515 }, daemon_capacity: { admission: { pool_vacant: 7, pool_running: 1 } } } }));
+  process.exit(0);
+}
+process.stdout.write(JSON.stringify({ commit: "c_home_1", unchanged: true, outcome: "unchanged" }));
+`);
+    writeFileSync(fakeBin, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(fakeJs)} "$@"\n`);
+    chmodSync(fakeBin, 0o755);
+
+    const lateRoot = path.join(tBase, "late-container-lfs");
+    const lateRt = createSandboxRuntime({
+      scratchRoot: path.join(tBase, "ws"),
+      exportOutRoot,
+      stateRoot,
+      skillOutRoot,
+      layerfs: true,
+      layerfsRoot: lateRoot,
+      layerfsBin: fakeBin,
+      workspaceMountRoot: path.join(tBase, "ws"),
+      fuseDevicePath: "",
+      isWorkspaceMounted: () => true,
+      shell,
+      cgroupDir: cgDir,
+      procDir: pDir,
+      env: process.platform === "win32" ? { PATH: "/usr/bin:/bin" } : {},
+    });
+
+    // Populate home/layerfs.json and daemon record after runtime creation (simulating cold-start mount)
+    mkdirSync(path.join(lateRoot, "home", "sandbox", "host", "daemon", "ws"), { recursive: true });
+    writeFileSync(path.join(lateRoot, "home", "layerfs.json"), JSON.stringify({ layout: 4, id: "4".repeat(32) }));
+    writeFileSync(path.join(lateRoot, "home", "sandbox", "host", "daemon", "ws", "record.json"), JSON.stringify({ pid: 515 }));
+
+    const execRes = await lateRt.exec({ command: "printf home-ok", timing: true });
+    assert.equal(execRes.code, 0);
+    assert.equal(execRes.timing?.resources?.daemonPid, 515);
+    assert.equal(execRes.timing?.resources?.daemonRssKb, 31192);
+    assert.equal(execRes.timing?.resources?.daemonHwmKb, 31192);
+    assert.equal(execRes.timing?.resources?.daemonThreads, 9);
+    assert.equal(execRes.timing?.resources?.daemonCpuMs, 250);
+
+    const commitRes = await lateRt.layerfsCommit({ message: "op:home", timing: true });
+    assert.equal(commitRes.status, "unchanged");
+    assert.equal(commitRes.timing?.resources?.daemonPid, 515);
+    assert.equal(commitRes.timing?.resources?.daemonRssKb, 31192);
+    assert.equal(commitRes.timing?.resources?.daemonThreads, 9);
+
+    const statsRes = await lateRt.sandboxStats();
+    assert.equal(statsRes.stats?.poolRunning, 1);
+    assert.equal(statsRes.resources?.daemonPid, 515);
+    assert.equal(statsRes.resources?.daemonRssKb, 31192);
+    assert.equal(statsRes.resources?.daemonThreads, 9);
   } finally {
     rmSync(tBase, { recursive: true, force: true });
   }
